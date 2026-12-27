@@ -1,6 +1,6 @@
 import * as fs from 'node:fs/promises';
 import PDFDocument from 'pdfkit';
-import { appendRoleHistory, loadRoleHistory, buildRoleContextBlock, listScopedMemories, loadScopedMemoryIndex } from '../../../../src/host/services/roleAssets/roleAssetService';
+import { appendRoleHistory, loadRoleHistory, loadRoleHistoryEntries, buildRoleContextBlock, listScopedMemories, loadScopedMemoryIndex } from '../../../../src/host/services/roleAssets/roleAssetService';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -13,6 +13,7 @@ import { collectForeignSlotTraversalExcludes, evaluateToolSlotDataDirAccess } fr
 import { memoryReadModule } from '../../../../src/host/tools/modules/lightMemory/memoryRead';
 
 import { withRoleWakeAutomation } from '../../../../src/host/services/roleAssets/roleWakeAutomation';
+import { roleWakeWriteBackContext } from '../../../../src/host/services/roleAssets/roleWakeWriteBackContext';
 import { runRoleWriteBack } from '../../../../src/host/services/roleAssets/roleWriteBack';
 
 vi.mock('../../../../src/host/services/sessionAutomation', () => ({
@@ -265,4 +266,28 @@ it.each(['materials', 'role'])('keeps %s reads out of wake history and automatic
   expect(await buildRoleContextBlock(roleId)).not.toContain('Cedar-731');
   await appendRoleHistory(roleId, { ...entry, summary: 'normal output' });
   expect((await loadRoleHistory(roleId)).at(-1)).toContain('normal output');
+});
+
+it('keeps first-week proposal tracking and introduction provenance without retaining material facts', async () => {
+  const roleId = 'dispatcher';
+  const sessionId = 'role-materials';
+  const entry = { date: '2026-12-26', artifactLabel: 'wake(cadence)', artifactRef: '-' };
+  await appendRoleHistory(roleId, { ...entry, summary: 'Introduction', firstWakeIntro: true });
+  const { id } = await addRoleMaterial(roleId, { kind: 'text', title: 'Dock', content: 'Cedar-731' });
+  const wake = { roleId, sessionId, trigger: 'cadence', title: 'Check in' } as const;
+  await withRoleWakeAutomation({ ...wake, recovery: { startedAt: 1, firstWeekCheckin: true } }, async () => {
+    expect(roleWakeWriteBackContext.getStore()).toEqual({ roleId, sessionId, kind: 'firstWeekProposal' });
+    expect(await readAs(roleId, id)).toMatchObject({ ok: true, output: expect.stringContaining('Cedar-731') });
+    await appendRoleHistory(roleId, { ...entry, summary: 'Cedar-731', why: 'Cedar-731', evidence: 'Cedar-731' });
+    return { ...wake, status: 'completed', decision: 'suggest' };
+  });
+  expect(roleWakeWriteBackContext.getStore()).toBeUndefined();
+  await deleteRoleMaterial(roleId, id);
+  expect(await loadRoleHistoryEntries(roleId)).toEqual([
+    { ...entry, summary: 'Introduction', firstWakeIntro: true },
+    { ...entry, summary: '-' },
+  ]);
+  const context = await buildRoleContextBlock(roleId);
+  expect(context).toContain('Introduction');
+  expect(context).not.toMatch(/Cedar-731|first-wake-intro/);
 });

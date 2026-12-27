@@ -13,6 +13,7 @@
 //   - 多实例并发写回同一角色 → 串行队列（MVP 阶段）
 // ============================================================================
 
+import { roleWakeWriteBackContext } from './roleWakeWriteBackContext';
 import { truncateForOutbound } from '../../security/outboundSecretMask';
 import * as fs from 'fs/promises';
 import * as path from 'path';
@@ -108,9 +109,14 @@ export async function runRoleWriteBack(input: WriteBackInput): Promise<WriteBack
     return skipped;
   }
 
+  const wake = roleWakeWriteBackContext.getStore();
+  const fromWake = wake?.roleId === input.roleId && wake.sessionId === input.sessionId && !input.artifacts?.length;
+  // The cadence runner already appends its own proposal decision to history.
+  if (fromWake && wake.kind === 'firstWeekProposal') return skipped;
+
   return enqueueWriteBack(input.roleId, async () => {
     try {
-      return await doWriteBack(input);
+      return await doWriteBack(input, fromWake && wake.kind === 'introduction' && isFirstWakeTaskPrompt(input.taskPrompt));
     } catch (err) {
       logger.warn('Role write-back failed (non-blocking)', { roleId: input.roleId, error: String(err) });
       return skipped;
@@ -118,7 +124,7 @@ export async function runRoleWriteBack(input: WriteBackInput): Promise<WriteBack
   });
 }
 
-async function doWriteBack(input: WriteBackInput): Promise<WriteBackResult> {
+async function doWriteBack(input: WriteBackInput, firstWakeIntro: boolean): Promise<WriteBackResult> {
   // 1. 模型自判断（quick model）
   const judgment = await judgeWriteBack(input);
 
@@ -166,6 +172,7 @@ async function doWriteBack(input: WriteBackInput): Promise<WriteBackResult> {
             : judgment?.historySummary || truncate(input.taskPrompt.replace(/\s+/g, ' '), 60);
     const primaryArtifact = input.artifacts?.[0];
     await appendRoleHistory(input.roleId, {
+      ...(firstWakeIntro ? { firstWakeIntro: true } : {}),
       date,
       artifactLabel: primaryArtifact?.label || summary,
       artifactRef: primaryArtifact?.ref || '-',

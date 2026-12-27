@@ -397,13 +397,14 @@ export async function executeExcelAutomate(
       const result = (await executePythonScript('excel_recalc.py', pyArgs)) as FormulaValidateResult & {
         success: boolean;
         error?: string;
+        code?: string;
       };
       if (!result.success) {
         onProgress?.({ stage: 'completing', percent: 100 });
         return {
           ok: false,
-          error: result.error || '公式验证失败',
-          code: 'EXCEL_ERROR',
+          error: result.error || 'Formula validation failed',
+          code: result.code ?? 'EXCEL_ERROR',
         };
       }
 

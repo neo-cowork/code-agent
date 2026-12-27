@@ -6,6 +6,7 @@
 
 | 分组 | 工作流 | 负责什么 |
 |------|--------|----------|
+| 正式版业务冒烟 | `business-smoke.yml` | 发布成功后独立只读核验双架构下载和签名，桌面业务按 [验收清单](../docs/dev/business-smoke.md) 另验 |
 | 发布 | `release.yml` | tag 触发的 macOS / Windows 构建、签名、公证和 GitHub Release 发布 |
 | Renderer | `renderer-bundle.yml` | renderer capability diff、hot-update smoke、bundle 发布 |
 | 平台构建 | `build-windows-test.yml`、`build-x64-test.yml`、`build-dev-macos.yml` | Windows 和 Intel macOS 构建验证（Windows 构建可选手动 GUI 取证场景，见 [操作手册](../docs/testing/windows-gui-realrun.md)）；`build-dev-macos.yml` 为每 2 小时/手动触发的免签名 Apple Silicon Dev `.app` 预打包 |

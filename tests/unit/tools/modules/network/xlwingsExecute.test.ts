@@ -116,9 +116,10 @@ describe('xlwingsExecuteModule (native)', () => {
       const result = await run({ operation: 'check' });
       expect(result.ok).toBe(false);
       if (!result.ok) {
-        expect(result.error).toContain('xlwings 未安装');
-        expect(result.code).toBe('ENV_DEPENDENCY_MISSING');
-        expect(result.meta).toEqual({ dependency: 'xlwings', installHint: 'pip install xlwings' });
+        expect(result.error).toContain('Edit the file directly');
+        expect(result.code).toBe('EXCEL_APP_UNAVAILABLE');
+        expect(result.meta).toBeUndefined();
+        expect(result.error).not.toMatch(/pip|python/i);
       }
     });
 
@@ -127,9 +128,10 @@ describe('xlwingsExecuteModule (native)', () => {
       const result = await run({ operation: 'check' });
       expect(result.ok).toBe(false);
       if (!result.ok) {
-        expect(result.error).toContain('Excel 不可用');
-        expect(result.code).toBe('ENV_DEPENDENCY_MISSING');
-        expect(result.meta).toEqual({ dependency: 'Microsoft Excel', installHint: 'install Microsoft Excel' });
+        expect(result.error).toContain('operate on screen');
+        expect(result.code).toBe('EXCEL_APP_UNAVAILABLE');
+        expect(result.meta).toBeUndefined();
+        expect(result.error).not.toMatch(/pip|python/i);
       }
     });
 
@@ -139,6 +141,17 @@ describe('xlwingsExecuteModule (native)', () => {
       expect(result.ok).toBe(true);
       if (result.ok) expect(result.output).toContain('xlwings 环境就绪');
     });
+
+    // A failed probe says nothing about Excel. Its own cause must come back as is.
+    it.each(['check', 'write'])('returns the real cause when the probe fails before %s', async (operation) => {
+      executePythonScriptMock.mockResolvedValueOnce({ success: false, error: 'Python 脚本超时 (120s): xlwings_bridge.py' });
+      const result = await run({ operation, range: 'B20', data: [[42]] });
+      expect(result.ok).toBe(false);
+      if (result.ok) throw new Error('Expected the probe to fail');
+      expect(result.code).not.toBe('EXCEL_APP_UNAVAILABLE');
+      expect(result.error).toContain('Python 脚本超时 (120s): xlwings_bridge.py');
+      expect(executePythonScriptMock).toHaveBeenCalledTimes(1);
+    });
   });
 
   describe('environment guard for non-check operations', () => {
@@ -146,7 +159,7 @@ describe('xlwingsExecuteModule (native)', () => {
       executePythonScriptMock.mockResolvedValue({ xlwings_available: false, excel_available: true });
       const result = await run({ operation: 'list_sheets' });
       expect(result.ok).toBe(false);
-      if (!result.ok) expect(result.error).toContain('xlwings 未安装');
+      if (!result.ok) expect(result.error).toContain('Edit the file directly');
     });
   });
 

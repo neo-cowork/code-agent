@@ -105,7 +105,7 @@ import {
   storeWakeProposalsFromWake,
 } from '../../../../src/host/services/roleAssets/roleWakeFindWork';
 import { appendRoleHistory, ensureRoleAssetDirs, loadRoleHistory } from '../../../../src/host/services/roleAssets/roleAssetService';
-import { getRoleWakeLedgerPath, getRoleWakeProposalsPath } from '../../../../src/host/services/roleAssets/roleAssetPaths';
+import { getRoleDir, getRoleWakeLedgerPath, getRoleWakeProposalsPath } from '../../../../src/host/services/roleAssets/roleAssetPaths';
 import { ROLE_PROACTIVITY } from '../../../../src/shared/constants';
 import type { CapabilityCenterItem } from '../../../../src/shared/contract/capability';
 
@@ -193,6 +193,7 @@ describe('roleWakeFindWork — ① wakeRole 行为', () => {
     harness.listCapabilities.mockImplementation(async () => ({ items: [] }));
   });
   afterEach(async () => {
+    vi.useRealTimers();
     await fs.rm(harness.configDir.dir, { recursive: true, force: true });
   });
 
@@ -306,7 +307,13 @@ describe('roleWakeFindWork — ① wakeRole 行为', () => {
     expect(harness.notifyRoleWakeOutput).toHaveBeenCalledTimes(2);
   });
 
-  it('records a no-products silence without invoking the model', async () => {
+  async function startDayEight(): Promise<void> {
+    const { birthtimeMs } = await fs.stat(getRoleDir(RESEARCHER));
+    vi.setSystemTime(new Date(Math.ceil(birthtimeMs) + 7 * 24 * 60 * 60 * 1000));
+  }
+
+  it('records a no-products silence on Day 8 without invoking the model', async () => {
+    await startDayEight();
     await wakeRole(RESEARCHER, 'cadence');
     expect((await rawWakeRows()).map((line) => JSON.parse(line))).toMatchObject([
       { decision: 'silent', reason: 'no_products', basisIds: [] },
@@ -368,7 +375,8 @@ describe('roleWakeFindWork — ① wakeRole 行为', () => {
     expect(result.decision).toBe('report');
   });
 
-  it('空履历 + 无已连接源：维持既有静默，不烧模型 token', async () => {
+  it('首周过后，空履历 + 无已连接源：维持既有静默，不烧模型 token', async () => {
+    await startDayEight();
     primeWakeOutput('不应被调用');
     const result = await wakeRole(RESEARCHER, 'cadence');
     expect(result.status).toBe('completed');

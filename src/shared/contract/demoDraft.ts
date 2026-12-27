@@ -1,3 +1,4 @@
+import type { DesktopSource, DesktopStep } from './desktopDemo';
 import type { DemoControl, DemoStep } from './demoObservation';
 
 export const demoColumns = ['action', 'before', 'after', 'mismatch'] as const;
@@ -10,7 +11,8 @@ export type DemoValue = {
   fixed?: string[];
 };
 export type DemoRow = {
-  kind: DemoStep['kind'];
+  kind: DemoStep['kind'] | DesktopStep['kind'];
+  desktopTarget?: { sheet: string; address?: string } | { fileName: string };
   targets: (DemoControl | Extract<DemoStep, { kind: 'navigation' | 'download' }>)[];
   events: number[];
   cells: Record<typeof demoColumns[number], { text: string; origin: 'observed' | 'inferred' | 'edited' }>;
@@ -18,6 +20,8 @@ export type DemoRow = {
 };
 export type DemoDraft = {
   siteOrigin?: string;
+  desktopSource?: DesktopSource;
+  copyEvent?: number;
   language: 'zh' | 'en';
   revision: number;
   steps: DemoRow[];
@@ -41,11 +45,14 @@ export function demoReadiness(draft: DemoDraft) {
     }
     if (demoColumns.some(key => !cells[key].text.trim())) missing.push({ step: index + 1 });
   });
-  if (!draft.siteOrigin || !/^https?:\/\//.test(draft.siteOrigin) || !draft.steps.length || !draft.success.trim() || (downloadEvent !== undefined &&
+  const bound = draft.desktopSource
+    ? draft.desktopSource.appId === 'com.microsoft.Excel' && !!draft.desktopSource.fileName
+    : !!draft.siteOrigin && /^https?:\/\//.test(draft.siteOrigin);
+  if (!bound || !draft.steps.length || !draft.success.trim() || (downloadEvent !== undefined &&
     !draft.steps.some(row => row.kind === 'download' && row.events.includes(downloadEvent)))) {
     missing.push({ success: true });
   }
-  return { trialReady: missing.length === 0, missing };
+  return { trialReady: !draft.desktopSource && missing.length === 0, missing };
 }
 
 export type TrialStep = {

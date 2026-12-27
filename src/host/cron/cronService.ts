@@ -27,7 +27,6 @@ import {
   type ResolveRuntimeDefinition,
 } from './cronAutomationBridge';
 import {
-  isCronAgentActionResult,
   assertSupportedEveryScheduleUnit,
   type SupportedEveryTimeUnit,
 } from './cronNormalizers';
@@ -35,8 +34,7 @@ import { cronPreapprovalMetadata } from './cronPreapproval';
 import { executeCronAction } from './cronActionExecutor';
 import { loadCronJobsFromDatabase, reconcileCronJobsFromDatabase } from './cronJobLoader';
 import { deleteMailboxDigestJobState, normalizeAndAssertMailboxDigestOnSave, prepareMailboxDigestOnSave } from './cronMailboxDigestSource';
-import { applyCronRunOutcome } from './cronRunCostMeter';
-import { wakeStoppedExecutionStatus } from '../services/roleAssets/roleWakeCancellation';
+import { settleLocalCronAction, applyCronRunOutcome } from './cronRunCostMeter';
 import { getEventBus } from '../services/eventing/bus';
 import { persistCronMissedTrace } from './cronMissedTrace';
 import {
@@ -866,11 +864,7 @@ export class CronService implements Disposable {
       } else {
         const result = await this.executeAction(definition, definition.action, definition.timeout ?? undefined, execution.id, eventPayloadBlock, trigger,
           ...(definition.action.type === 'demonstration' && !manual ? [execution.scheduledAt] as const : []));
-        if (isCronAgentActionResult(result)) execution.sessionId = result.sessionId;
-        const wakeStop = wakeStoppedExecutionStatus(definition.action.type, result);
-        execution.status = wakeStop ?? 'completed';
-        execution.result = wakeStop ? undefined : result;
-        applyCronRunOutcome(execution, result);
+        const wakeStop = settleLocalCronAction(execution, definition.action.type, result);
         if (!wakeStop && definition.action.type !== 'agent' && definition.action.type !== 'demonstration') await this.deliverCronResult(definition, result, execution.id);
       }
     } catch (error) {
@@ -906,7 +900,7 @@ export class CronService implements Disposable {
         await this.updateJob(definition.id, { enabled: false });
       }
       if (execution.status !== 'running') {
-        execution.completedAt = Date.now();
+        execution.completedAt ??= Date.now();
         execution.duration = execution.completedAt - execution.startedAt!;
         await saveCronExecution(execution);
         await recordCronAutomationExecution(definition, execution, this.resolveAutomationRuntime, definition.runsOn === 'cloud');
@@ -972,7 +966,7 @@ export class CronService implements Disposable {
     }
   }
 
-  private executeAction(
+  private async executeAction(
     definition: CronJobDefinition,
     action: CronJobAction,
     timeout?: number,
@@ -982,14 +976,25 @@ export class CronService implements Disposable {
     // host 绑定的回复目的地登记进会话；其余分支不消费。
     eventTrigger?: CronExecutionTrigger, tick?: number,
   ): Promise<unknown> {
-    return executeCronAction({
+    // The agent selects its outgoing text before returning the full run result.
+    // Wait for that result so the send reservation can checkpoint it atomically.
+    let deliver: (() => Promise<void>) | undefined;
+    const result = await executeCronAction({
       loadJob: (jobId) => this.jobs.get(jobId)?.definition,
       updateJob: (jobId, updates) => this.updateJob(jobId, updates),
-      deliverCronResult: (job, result, execId, gate) => this.deliverCronResult(job, result, execId, gate),
+      deliverCronResult: async (job, text, execId, gate) => {
+        deliver = () => this.deliverCronResult(job, text, execId, gate);
+      },
       recordExecutionSessionId: (jobId, execId, sessionId) => this.recordExecutionSessionId(jobId, execId, sessionId),
       executeDemo: async (def, act, execId, record, t) =>
         (await import('./cronDemoAction')).executeDemo(this, def, act, execId, record, t),
     }, definition, action, timeout, executionId, eventPayloadBlock, eventTrigger, tick);
+    if (deliver) {
+      const run = this.executions.get(definition.id)?.find(item => item.id === executionId);
+      if (run) settleLocalCronAction(run, action.type, result);
+      await deliver();
+    }
+    return result;
   }
 
   /**
@@ -1036,11 +1041,7 @@ export class CronService implements Disposable {
 
     try {
       const result = await this.executeAction(current, current.action, current.timeout ?? undefined, execution.id, eventPayloadBlock, execution.trigger);
-      if (isCronAgentActionResult(result)) execution.sessionId = result.sessionId;
-      const wakeStop = wakeStoppedExecutionStatus(current.action.type, result);
-      execution.status = wakeStop ?? 'completed';
-      execution.result = wakeStop ? undefined : result;
-      applyCronRunOutcome(execution, result);
+      settleLocalCronAction(execution, current.action.type, result);
     } catch (error) {
       execution.status = 'failed';
       execution.error = cronFailureSourceText(error);

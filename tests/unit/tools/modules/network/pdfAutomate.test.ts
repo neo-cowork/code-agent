@@ -80,11 +80,18 @@ describe('pdfAutomateModule (native dispatcher)', () => {
       expect(pdfAutomateModule.schema.inputSchema.required).toEqual(['action']);
     });
 
-    it('exposes 7 actions via enum', () => {
-      const actionProp = (pdfAutomateModule.schema.inputSchema.properties as Record<string, { enum?: string[] }>).action;
-      expect(actionProp.enum).toEqual([
-        'generate', 'compress', 'read', 'merge', 'split', 'extract_tables', 'convert_to_docx',
+    it('exposes only the six supported actions, without PDF-to-Word conversion', () => {
+      const { description, inputSchema, pathAuthority } = pdfAutomateModule.schema;
+      const properties = inputSchema.properties as Record<string, { enum?: string[]; description?: string }>;
+      expect(properties.action.enum).toEqual([
+        'generate', 'compress', 'read', 'merge', 'split', 'extract_tables',
       ]);
+      expect(description).not.toMatch(/convert_to_docx|word|docx/i);
+      expect(properties.input_path.description).not.toContain('convert_to_docx');
+      expect(properties).not.toHaveProperty('start_page');
+      expect(properties).not.toHaveProperty('end_page');
+      expect(pathAuthority?.flatMap((rule) => rule.kind === 'path' ? rule.whenValues ?? [] : []))
+        .not.toContain('convert_to_docx');
     });
   });
 
@@ -93,6 +100,17 @@ describe('pdfAutomateModule (native dispatcher)', () => {
       const result = await run({ action: 'bogus' });
       expect(result.ok).toBe(false);
       if (!result.ok) expect(result.code).toBe('INVALID_ARGS');
+    });
+
+    it('rejects the withdrawn convert_to_docx action without calling Python', async () => {
+      executePythonScriptMock.mockResolvedValue({ success: false, error: 'Unexpected Python call' });
+      const result = await run({ action: 'convert_to_docx', input_path: 'a.pdf' });
+      expect(executePythonScriptMock).not.toHaveBeenCalled();
+      expect(result).toEqual({
+        ok: false,
+        code: 'INVALID_ARGS',
+        error: 'Unknown action: "convert_to_docx". Valid actions: generate, compress, read, merge, split, extract_tables',
+      });
     });
 
     it('returns PERMISSION_DENIED when canUseTool denies', async () => {
@@ -289,34 +307,6 @@ describe('pdfAutomateModule (native dispatcher)', () => {
         expect(result.output).toContain('提取到 1 个表格');
         expect(result.output).toContain('共 7 行');
       }
-    });
-  });
-
-  describe('convert_to_docx action', () => {
-    it('rejects missing input_path', async () => {
-      const result = await run({ action: 'convert_to_docx' });
-      expect(result.ok).toBe(false);
-    });
-
-    it('passes through page range params', async () => {
-      executePythonScriptMock.mockResolvedValue({
-        success: true,
-        output_path: '/tmp/work/a.docx',
-        file_size: 4096,
-      });
-      const result = await run({
-        action: 'convert_to_docx',
-        input_path: 'a.pdf',
-        start_page: 0,
-        end_page: 3,
-      });
-      expect(result.ok).toBe(true);
-      const argsArr = executePythonScriptMock.mock.calls[0][1] as string[];
-      const sentParams = JSON.parse(argsArr[argsArr.indexOf('--params') + 1]);
-      expect(sentParams.start_page).toBe(0);
-      expect(sentParams.end_page).toBe(3);
-      expect(sentParams.input_path).toBe('/tmp/work/a.pdf');
-      if (result.ok) expect(result.output).toContain('PDF 已转换为 DOCX');
     });
   });
 
