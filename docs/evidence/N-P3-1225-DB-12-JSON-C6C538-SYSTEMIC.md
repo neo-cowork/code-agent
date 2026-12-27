@@ -286,3 +286,71 @@ npm run gates:fast
 ```
 
 The sync command reports its own comparison base. No new prompt recording or receipt edits. No renderer or test changes in r2. The targeted Chromium check ran locally. Full Swarm CI and the fast stages blocked by the absent `code-agent-private-archive/eval` remain pending downstream.
+
+## Rework r3 (2026-12-26)
+
+### ② and ④ · G1 remains open
+
+Fetched PR #5433 at `6a7f7f466ff81caf3aeef43378d9b530b76e0381` and main at `e3bc95da5418ac2705c193a0e7b39aeb7616fee9`. No merge. The selected Linux sandbox had no authorized dogfood seat attached. The freshly built artifacts match both r2 hashes. The launcher exited at the credential prerequisite (`scripts/verify-slotless.mjs:823–824`), before authentication or a model request. Home path redacted.
+
+```text
+npm run build:web && npm run build:renderer
+  ✓ Web Server → dist/web/webServer.bundle.cjs (35812ms)
+✓ built in 1m 12s
+sha256sum dist/web/webServer.bundle.cjs dist/renderer/index.html
+57b30cd872e8fc6335a6474c13b57c8e90d11306778c283951179eeff16b1cb2  dist/web/webServer.bundle.cjs
+959f9256a9350aa9771711c0b7640084f5b127542a3714166c2275b41b2614bd  dist/renderer/index.html
+node scripts/verify-slotless.mjs N-P3-1225-DB-12-JSON-C6C538-SYSTEMIC --reuse-dist --clean-account
+verify-slotless: dogfood credential file is required: ~/.ship/secrets/neo-dogfood.env
+slotless=1
+resolveSlotlessSelection()
+{ providerId: 'custom-tokenrhythm', modelOverride: undefined }
+```
+
+The provider string is a fallback in `scripts/lib/slotlessProvider.mjs`. No model ID, run ID or first reply exists for this attempt. No credentials were copied or alternative model used. The pending case requires an authenticated queue seat with these exact inputs.
+
+- Request “请在后台整理这周测试项目的待办，按截止日期列出负责人。”
+- Result “Alex will retest checkout by Thursday. Sam will update the test log by Friday.”
+- Internal label `WeeklyDigest`
+
+The first reply still needs review for natural Chinese, Alex’s checkout retest by Thursday, Sam’s test log update by Friday, deadline order and absence of English prose, internal labels and invented short names. No new behavior was observed to justify a prompt change.
+
+### ①–④ · Local checks
+
+Main contains `1b2f3fdd7f`. Both returns in `foregroundWake.ts:319–323` use the explicit reply language. Both cron paths use the localized digest (`cronAgentPrompt.ts:175–181,212,238`). The branch adds naming guidance in `backgroundWakeMessage.ts:24–29`. The tests establish what reaches the model. The r2 scheduled run and screenshot and both independent mutation controls above remain applicable. No source or test bytes changed since those controls.
+
+```text
+git diff --quiet 6f1b268913 HEAD -- src tests
+src_tests_diff=0
+git grep -n 'if (!targetChannel)' origin/main HEAD -- src/host/cron/cronResultDelivery.ts
+origin/main:src/host/cron/cronResultDelivery.ts:488:  if (!targetChannel) return { delivered: false };
+HEAD:src/host/cron/cronResultDelivery.ts:488:  if (!targetChannel) return { delivered: false, note: 'no_delivery_channel' };
+npm ci --replace-registry-host=always --no-audit --no-fund
+npm error Error: getaddrinfo EAI_AGAIN api.nuget.org
+npm ci --offline --ignore-scripts --replace-registry-host=always --no-audit --no-fund
+added 1346 packages in 1m
+npm run rebuild-native:system
+[rebuild-native-system] better-sqlite3 Node-API smoke passed on v24.22.3
+npm run typecheck
+> node node_modules/typescript7/bin/tsc --noEmit
+typecheck=0
+npx vitest run --maxWorkers=2 tests/unit/services/foregroundWake.test.ts tests/unit/agent/runtime/backgroundWakeMessage.test.ts tests/unit/cron/cronResultDelivery.test.ts tests/unit/cron/cronRoleNotifyWhenCompletion.integration.test.ts tests/unit/cron/cronAgentPromptReplyLanguage.test.ts tests/unit/cron/cronService.test.ts tests/renderer/components/CronExecutionPushNote.test.tsx
+ Test Files  7 passed (7)
+      Tests  195 passed (195)
+npx eslint $(git diff --name-only origin/main...HEAD | grep -E 'tsx?$')
+lint=0
+node scripts/host-chinese-error-ratchet.mjs && node scripts/attention-budget-ratchet.mjs
+[host-chinese-error-ratchet] 中文 error 字面量 current=146 baseline=146
+[host-chinese-error-ratchet] ✓ 等于基线，通过（未新增）
+[attention-budget-ratchet] 本地无守卫静态注入总量 current=86 baseline=86
+[attention-budget-ratchet] ✓ 注入点计数、无守卫静态总量与语音固定开销均未超基线
+PROMPT_RECEIPTS=1 npx tsx scripts/check-prompt-gate-evidence.ts --receipt-path
+docs/eval/prompt-receipts/b1af60352df5ed5f63be897b995755d16e6429e8a22562b3720a9bc82ec8bc0b.json
+npm run -s check:snapshot-replay-sync
+[snapshot-replay-sync-gate] ✓ 快照基线与模型可见行为面同步（base=c28f957913，敏感变更 0 个，快照变更 0 个（渲染 0，持久 0），用例 8 条，三层旁路 write-file 齐全）
+npm run gates:fast
+▶ gates:fast inputs
+✗ gates:fast FAILED: FAIL: private inputs missing. receipt=369381b4-a2e3-4ba1-b45f-4dc46d30c5ab
+```
+
+The fast gate stopped at inputs because `code-agent-private-archive/eval` is absent. Private cases, subsequent gate stages and Swarm CI remain pending downstream. No new UI or prompt change. The queue owns the receipt.
