@@ -62,7 +62,7 @@ const EN_ALT_APP_PATTERN =
   /\b(?:open|launch|start)\s+(?:the\s+)?[A-Za-z0-9][A-Za-z0-9 .+-]{0,30}?\s+\bor\b\s+(?:the\s+)?([A-Za-z0-9][A-Za-z0-9 .+-]{0,30}?)(?=\s*(?:,|;|\.|!|\?|\band\b|\bto\b|\bfor\b|$))/gi;
 
 const ZH_OPEN_APP_PATTERN =
-  /(?:\u6253\u5f00|\u542f\u52a8|\u5f00\u542f|\u5207\u5230|\u5207\u6362\u5230)\s*(?:\u4e00\u4e0b|\u4e00\u4e2a|\u4e2a)?\s*([A-Za-z0-9\u4e00-\u9fff][A-Za-z0-9\u4e00-\u9fff .+-]{0,24}?)(?=(?:[\uff0c\u3002\uff01\uff1f\u3001\uff1b\uff1a,.!?]|\u5427|\u554a|\u5462|\u7136\u540e|并|放到|切到|移到|\u518d|\u6211|\u5e2e\u6211|\u770b\u4e00\u4e0b|\u67e5\u4e00\u4e0b|\u770b\u770b|\u5199|\u7b97\u4e00\u4e0b|\u8ba1\u7b97\u4e00\u4e0b|\u91cc|\u4e2d|\u4e0a|\u628a|\u6216\u8005|\u8fd8\u662f|$))/g;
+  /(?:\u6253\u5f00|\u542f\u52a8|\u5f00\u542f|\u5207\u5230|\u5207\u6362\u5230)\s*(?:\u4e00\u4e0b|\u4e00\u4e2a|\u4e2a)?\s*([A-Za-z0-9\u4e00-\u9fff][A-Za-z0-9\u4e00-\u9fff .+-]{0,24}?)(?=(?:[\uff0c\u3002\uff01\uff1f\u3001\uff1b\uff1a,.!?]|\u5427|\u554a|\u5462|\u7136\u540e|并|(?:放|移|切)(?:到|$)|\u518d|\u6211|\u5e2e\u6211|\u770b\u4e00\u4e0b|\u67e5\u4e00\u4e0b|\u770b\u770b|\u5199|\u7b97\u4e00\u4e0b|\u8ba1\u7b97\u4e00\u4e0b|\u91cc|\u4e2d|\u4e0a|\u628a|\u6216\u8005|\u8fd8\u662f|$))/g;
 
 const ZH_ALT_APP_PATTERN =
   /(?:\u6253\u5f00|\u542f\u52a8|\u5f00\u542f)\s*[A-Za-z0-9\u4e00-\u9fff][A-Za-z0-9\u4e00-\u9fff .+-]{0,16}?(?:\u6216\u8005|\u8fd8\u662f)\s*([A-Za-z0-9\u4e00-\u9fff][A-Za-z0-9\u4e00-\u9fff .+-]{0,20}?)(?=(?:[\uff0c\u3002\uff01\uff1f\u3001\uff1b\uff1a,.!?]|\u5427|\u554a|\u5462|$))/g;
@@ -135,10 +135,13 @@ const FRONT_COMMANDS = [
 
 export function parseEarlyFrontRequest(text: string): { targetApp: string; rest: string } | undefined {
   const command = text.trim().replace(/^(?:(?:请|麻烦你?|帮我|给我)\s*|(?:please|can you|could you)\s+)+/i, '');
-  if (/\b(?:don['’]?t|do not|never|not|maybe|or|instead)\b|别|不要|不用|不必|不想|或者|还是/i.test(command)) return;
+  // Negation belongs to the action it modifies. In particular, 分别 in a
+  // follow-on task does not withdraw the preceding foreground command.
+  if (/\b(?:don['’]?t|do not|never|not)\s+(?:bring|put|move|switch|open|activate)\b|(?:(?<!分)别|不要|不用|不必|不想)(?:再)?(?:把|将|放|移|切|置顶|打开)/i.test(command)) return;
   for (const pattern of FRONT_COMMANDS) {
     const match = pattern.exec(command);
     if (!match) continue;
+    if (/\b(?:don['’]?t|do not|never|not|maybe|or|instead)\b|别|不要|不用|不必|不想|或者|还是/i.test(match[0])) return;
     const targetApp = match[1].trim();
     if (!targetApp || VAGUE_CANDIDATE_TOKENS.has(targetApp.toLowerCase())
       || /\b(?:and|to|then|it)\b|^它$|^最?前面$|^前台$|并|然后|以及|打开|切到/i.test(targetApp)) return;

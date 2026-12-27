@@ -493,7 +493,7 @@ describe('Voice early first-step open (production path)', () => {
     harness.launch = null;
     harness.frontFails = false;
     harness.listApps.mockReset().mockImplementation(async (_id, _server, tool) => ({
-      success: tool === 'list_apps', metadata: { mcpStructuredContent: { apps: [{ pid: 417, name: 'Calculator' }] } },
+      success: tool === 'list_apps', metadata: { mcpStructuredContent: { apps: [{ pid: 417, name: 'Calculator', bundle_id: 'com.apple.calculator' }] } },
     }));
     harness.toolExecutionDelayMs = 80;
     harness.cuaLaunchRegistered = true;
@@ -1030,7 +1030,7 @@ describe('Voice early first-step open (production path)', () => {
 
     onEvent({ type: 'speech.started', candidateId: 'utt-cu-1' });
     vi.advanceTimersByTime(250);
-    onEvent({ type: 'user.transcript', text: 'Open Calculator', done: false, candidateId: 'utt-cu-1', itemId: 'turn-cu-1' });
+    onEvent({ type: 'user.transcript', text: 'Open Calculator in the foreground', done: false, candidateId: 'utt-cu-1', itemId: 'turn-cu-1' });
     await vi.advanceTimersByTimeAsync(80);
     await flushMicrotasks();
 

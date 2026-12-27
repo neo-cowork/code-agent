@@ -213,7 +213,7 @@ export function handleVoiceEarlyFirstStepTranscript(input: {
     } else if (candidate.earlyOpenActionKey.startsWith('open_application:')) {
       void dispatchVoiceIntent({
         kind: 'update_early_focus', utteranceId: candidateId,
-        transcript: targets.length === 1 ? trimmed : '',
+        transcript: trimmed,
       });
     }
   }

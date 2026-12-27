@@ -71,6 +71,7 @@ interface EarlyFirstStepRecord {
 
 export interface VoiceEarlyFirstStepLedger {
   currentUtteranceId: string | null;
+  deferredLegacy?: { utteranceId: string; resume: (text: string) => void };
   recordsByUtterance: Map<string, EarlyFirstStepRecord>;
   utteranceByWorkItem: Map<string, string>;
   retractedUtterances: Map<string, { mode: EarlyFirstStepRetractionKind; speech?: string; appStop?: boolean }>;
@@ -88,6 +89,7 @@ export function createVoiceEarlyFirstStepLedger(): VoiceEarlyFirstStepLedger {
 }
 
 export function noteEarlyUtteranceStarted(state: LedgerState, utteranceId: string): void {
+  state.earlyFirstStep.deferredLegacy = undefined;
   state.earlyFirstStep.currentUtteranceId = utteranceId;
 }
 
@@ -280,15 +282,17 @@ async function frontAfterLaunch(state: LedgerState, record: EarlyFirstStepRecord
 }
 
 export function updateEarlyFocus(state: LedgerState, intent: Extract<VoiceIntent, { kind: 'update_early_focus' }>): void {
+  const deferred = state.earlyFirstStep.deferredLegacy;
+  if (deferred?.utteranceId === intent.utteranceId) return deferred.resume(intent.transcript);
   const record = state.earlyFirstStep.recordsByUtterance.get(intent.utteranceId);
-  if (record?.action.kind !== 'open_application' || record.toolName === 'computer_use'
-    || record.retracted || record.focusOutcome) return;
+  if (record?.action.kind !== 'open_application' || record.retracted || record.focusOutcome) return;
   const request = matchingFrontRequest(record, intent.transcript);
   if (!record.canFront?.() || (record.frontRequested && !request)) {
-    void cancelPendingFocus(state, record);
+    if (record.toolName === 'computer_use') void cancelPendingOpen(state, record);
+    else void cancelPendingFocus(state, record);
     return;
   }
-  if (request) {
+  if (request && record.toolName !== 'computer_use') {
     record.frontRequested = true;
     void frontAfterLaunch(state, record);
   }
@@ -393,6 +397,26 @@ export async function dispatchEarlyFirstStepIntent(
   };
 
   record.frontRequested = !!matchingFrontRequest(record, intent.transcript);
+  // open -a activates unconditionally. With no background-capable tool,
+  // leave the full turn untouched unless the same speaker later asks for focus.
+  if (record.toolName === 'computer_use' && !record.frontRequested) {
+    logger.info('voice early first step deferred', {
+      utteranceId: record.utteranceId, turnId, focus: 'kept', focusReason: 'not_requested', reason: 'legacy_open_activates',
+    });
+    state.earlyFirstStep.deferredLegacy = {
+      utteranceId: record.utteranceId,
+      resume: transcript => {
+        if (!record.canFront?.()) {
+          state.earlyFirstStep.deferredLegacy = undefined;
+          return;
+        }
+        if (!matchingFrontRequest(record, transcript)) return;
+        state.earlyFirstStep.deferredLegacy = undefined;
+        void dispatchEarlyFirstStepIntent(state, { ...intent, transcript }, deps);
+      },
+    };
+    return 'EARLY_FIRST_STEP_DEFERRED';
+  }
   state.earlyFirstStep.recordsByUtterance.set(intent.utteranceId, record);
   state.earlyFirstStep.utteranceByWorkItem.set(workItemId, intent.utteranceId);
   state.pendingStartedAtById.set(workItemId, dispatchedAt);
@@ -458,7 +482,15 @@ export async function dispatchEarlyFirstStepIntent(
       onManagedPageKept: serviceKey => { record.keptServiceKey = serviceKey; },
       title: record.title,
       turnId,
-      validateToolCall: (toolName, params) => assertAllowedBoundedEarlyToolCall(toolName, params, workbenchPolicy),
+      validateToolCall: (toolName, params) => {
+        const check = assertAllowedBoundedEarlyToolCall(toolName, params, workbenchPolicy);
+        if (!check.ok || keepManagedPage) return check;
+        if (toolName !== record.toolName || check.actionKey !== record.actionKey
+          || (toolName === 'computer_use' && (!record.canFront?.() || isCancelled()))) {
+          return { ok: false, code: 'CANCELLED' };
+        }
+        return check;
+      },
     });
 
     const started = result.metadata?.executionStarted === true;
@@ -538,6 +570,7 @@ export async function retractEarlyFirstStepIntent(
   state: LedgerState,
   intent: Extract<VoiceIntent, { kind: 'retract_early_first_step' }>,
 ): Promise<string> {
+  if (state.earlyFirstStep.deferredLegacy?.utteranceId === intent.utteranceId) state.earlyFirstStep.deferredLegacy = undefined;
   const direct = state.earlyFirstStep.recordsByUtterance.get(intent.utteranceId);
   if (intent.mode === 'cancel_pending') {
     // No retracted ledger entry, delegate suppression or acknowledgment on a prefix.
@@ -609,6 +642,7 @@ export async function retractEarlyFirstStepIntent(
 }
 
 export async function abortEarlyFirstStepsOnEndCall(state: LedgerState): Promise<void> {
+  state.earlyFirstStep.deferredLegacy = undefined;
   for (const record of state.earlyFirstStep.recordsByUtterance.values()) {
     if (record.frontRequested) void cancelPendingFocus(state, record);
     if (

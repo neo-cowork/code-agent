@@ -142,6 +142,85 @@ export function registerEarlyForegroundCases(h: Harness, startCall: () => Promis
       }
     });
 
+    it.each(['whole', 'extended'])('retains focus when 分别 describes later work (%s)', async mode => {
+      grant();
+      const command = '把计算器放到最前面';
+      const text = command + '，我要分别算一下房租和水电费';
+      const { caption, stop, delegate } = await begin(mode === 'whole' ? text : command);
+      await tick(40);
+      if (mode === 'extended') caption(text);
+      await tick();
+      expect(calls()).toEqual([{ toolName: launch, params: { name: 'Calculator' } }, { toolName: front, params }]);
+      expect(h.toolCalls[1].endedAt).toBeLessThan(Date.now());
+      stop();
+      caption(text, true);
+      await delegate(text);
+      expect(h.startBackgroundTask).toHaveBeenCalledTimes(1);
+    });
+
+    it('keeps the first instruction when another open is appended', async () => {
+      grant();
+      const { caption, delegate } = await begin(p2);
+      await tick(40);
+      const text = p2 + '，然后打开备忘录';
+      caption(text);
+      await tick();
+      expect(calls()).toEqual([{ toolName: launch, params: { name: 'Calculator' } }, { toolName: front, params }]);
+      await delegate(text);
+      expect(h.startBackgroundTask).toHaveBeenCalledTimes(1);
+    });
+
+    it('keeps an unfinished foreground suffix through the next caption', async () => {
+      grant();
+      const { caption } = await begin(ordinary);
+      await tick(120);
+      for (const suffix of ['放', '放到', '放到最', '放到最前', '放到最前面']) caption(ordinary + suffix);
+      await tick();
+      expect(calls()).toEqual([{ toolName: launch, params: { name: 'Calculator' } }, { toolName: front, params }]);
+    });
+
+    it.each([ordinary, 'Open Calculator'])('defers activating legacy fallback for %s and preserves the full request', async text => {
+      grant();
+      h.cuaLaunchRegistered = false;
+      const { caption, stop, delegate } = await begin(text);
+      await tick();
+      stop();
+      caption(text, true);
+      await tick();
+      expect(calls()).toEqual([]);
+      expect(log('voice early first step deferred')).toMatchObject([{ ...kept, reason: 'legacy_open_activates' }]);
+      expect(log(dispatch)).toHaveLength(0);
+      if (process.env.VOICE_FOCUS_TRACE) {
+        process.stdout.write(JSON.stringify({ legacy: 'ordinary', calls: calls(), deferred: log('voice early first step deferred') }) + '\n');
+      }
+      await delegate(text);
+      expect(h.startBackgroundTask).toHaveBeenCalledTimes(1);
+    });
+
+    it('can activate the legacy fallback once when the next caption explicitly requests it', async () => {
+      grant();
+      h.cuaLaunchRegistered = false;
+      const { caption } = await begin(ordinary);
+      await tick();
+      expect(calls()).toEqual([]);
+      caption(p2);
+      await tick();
+      expect(calls()).toEqual([{ toolName: 'computer_use', params: { action: 'open_application', targetApp: 'Calculator' } }]);
+      expect(log(dispatch)).toMatchObject([{ focus: 'foreground', focusReason: 'legacy_open_activates' }]);
+    });
+
+    it('withdraws an activating fallback before permission resolves', async () => {
+      h.cuaLaunchRegistered = false;
+      h.permissionBehavior = 'pending';
+      const { caption } = await begin(english);
+      await tick();
+      expect(h.permissionRequests).toMatchObject([{ tool: 'computer_use' }]);
+      caption("Open Calculator, don't bring it to the front");
+      h.pendingPermissionResolvers.shift()?.({ approved: true, approvalSource: 'user' });
+      await tick();
+      expect(calls()).toEqual([]);
+    });
+
     it('legacy open activates without another action', async () => {
       grant();
       h.cuaLaunchRegistered = false;
@@ -149,6 +228,9 @@ export function registerEarlyForegroundCases(h: Harness, startCall: () => Promis
       await tick();
       expect(calls()).toEqual([{ toolName: 'computer_use', params: { action: 'open_application', targetApp: 'Calculator' } }]);
       expect(log(dispatch)).toMatchObject([{ focus: 'foreground', focusReason: 'legacy_open_activates' }]);
+      if (process.env.VOICE_FOCUS_TRACE) {
+        process.stdout.write(JSON.stringify({ legacy: 'explicit', calls: calls(), dispatch: log(dispatch), settled: log(settled) }) + '\n');
+      }
     });
 
     it.each(['stop during launch', 'stop after launch', 'replacement', 'speaker mismatch', 'call end', 'withdrawal'])(

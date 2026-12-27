@@ -13,12 +13,12 @@ The voice transport and driver were simulated. The tests enter through `attachVo
 | P2 completed in final caption | launch_app → bring_to_front | One activation after speech stopped |
 | P6 | launch_app | No activation |
 
-In the host log, match `voice early first step dispatched` and `voice early first step focus settled` by workItemId and utteranceId. Ordinary CUA opens log `kept / not_requested`. A later foreground request changes the settlement to `foreground / explicit_request / fronted` on success. The fallback logs `foreground / legacy_open_activates`.
+In the host log, match `voice early first step dispatched` and `voice early first step focus settled` by workItemId and utteranceId. Ordinary CUA opens log `kept / not_requested`. A later foreground request changes the settlement to `foreground / explicit_request / fronted` on success. When only the activating fallback is available, ordinary opens stay with the full turn. A later explicit request in the same utterance can still trigger it. The fallback logs `foreground / legacy_open_activates`.
 
 The tests assert one work item and one first action. Session approval required no additional prompt. Allow-once produced two approval requests. Denial of the second preserved the launch and passed the unfinished request to the full turn. Stops, replacement, mismatched speaker, end of call, missing PID, failed launch, foreign app and negation produced no activation.
 
 ## Checks
 
-- The focused run passed all 129 tests in voiceEarlyFirstStep.test.ts and voiceWebDestination.test.ts. Four directory suites were assigned to Swarm CI.
-- Removing activation failed the P1 ordering test. Removing caption updates failed split P2. Removing PID equality failed the foreign PID test. After restoring each file from a backup, all 129 tests passed.
+- The focused run passed all 137 tests in voiceEarlyFirstStep.test.ts and voiceWebDestination.test.ts. Four directory suites were assigned to Swarm CI.
+- Removing activation failed the P1 ordering test. Removing caption updates failed split P2. Removing PID equality failed the foreign PID test. Four more mutations covered 分别 in a follow-up request, an appended second action, an incomplete suffix and an ordinary legacy open. After restoring each file from a backup, all 137 tests passed.
 - On the official Jev route, the original questions deferred five of five P1 trials despite a correct candidate. With the final questions, P1–P6 were each accepted five of five times. A question, a hedge, two targets, negation and a click request were all rejected. Thresholds were unchanged.
