@@ -598,12 +598,19 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
-      - name: Bundle lsof / ps / pgrep / pkill / sqlite3 / unzip / zip with their libraries
+      - name: Supply the local PDF extractor for role material tests
+        run: |
+          if ! command -v pdftotext >/dev/null; then
+            sudo apt-get -o Acquire::Retries=3 update
+            sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends poppler-utils
+          fi
+
+      - name: Bundle lsof / ps / pgrep / pkill / sqlite3 / unzip / zip / pdftotext with their libraries
         run: |
           set -euo pipefail
           out="$RUNNER_TEMP/container-tools"
           mkdir -p "$out/bin" "$out/real" "$out/lib"
-          for tool in lsof ps pgrep pkill sqlite3 unzip zip; do
+          for tool in lsof ps pgrep pkill sqlite3 unzip zip pdftotext; do
             src="$(command -v "$tool")"
             cp "$src" "$out/real/$tool"
             # libc 家族容器里自带且必须同一份，其余依赖库随包带走
@@ -620,6 +627,7 @@ jobs:
           "$out/bin/ps" --version
           "$out/bin/sqlite3" --version
           "$out/bin/unzip" -v > /dev/null
+          "$out/bin/pdftotext" -v
 
       - name: Upload tools bundle
         uses: actions/upload-artifact@v4

@@ -26,7 +26,6 @@ import os from 'node:os';
 import path from 'node:path';
 import { addRoleMaterial, deleteRoleMaterial } from '../../../src/host/services/roleAssets/roleMaterials';
 import { memoryReadModule } from '../../../src/host/tools/modules/lightMemory/memoryRead';
-import type { ToolContext } from '../../../src/host/protocol/tools';
 import { resolveTurnToolFace } from '../../../src/host/agent/runtime/turnToolFace';
 import { resolveRoleChatToolFace } from '../../../src/host/app/morningBriefSaveDraftTools';
 import { getTextForegroundToolNamesForPrompt } from '../../../src/host/app/sessionCommandCenterBrain';
@@ -312,7 +311,12 @@ describe('ordered tool faces through production inference', () => {
     expect((await finalNames(ctx)).sort()).toEqual([...declared, 'MemoryRead'].sort());
     const handler = await memoryReadModule.createHandler();
     const read = (scope: string, filename: string) => handler.execute(
-      { scope, filename }, { abortSignal: new AbortController().signal, subagent: { agentRole: id } } as ToolContext,
+      { scope, filename },
+      {
+        sessionId: 'restricted-role', workingDir: roles.dir, abortSignal: new AbortController().signal,
+        logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() },
+        subagent: { agentRole: id }, emit: vi.fn(),
+      },
       async () => ({ allow: true }),
     );
     expect(await read('materials', note.id)).toMatchObject({ ok: true, output: expect.stringContaining('Cedar-731') });

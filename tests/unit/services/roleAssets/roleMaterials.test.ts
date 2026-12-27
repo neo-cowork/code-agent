@@ -11,7 +11,6 @@ import { getRoleDir } from '../../../../src/host/services/roleAssets/roleAssetPa
 import { addRoleMaterial, deleteRoleMaterial, listRoleMaterials } from '../../../../src/host/services/roleAssets/roleMaterials';
 import { collectForeignSlotTraversalExcludes, evaluateToolSlotDataDirAccess } from '../../../../src/host/security/slotDataDirGuard';
 import { memoryReadModule } from '../../../../src/host/tools/modules/lightMemory/memoryRead';
-import type { ToolContext } from '../../../../src/host/protocol/tools';
 
 let root: string;
 const signal = new AbortController().signal;
@@ -31,7 +30,11 @@ async function readAs(roleId: string | undefined, filename: string, scope = 'mat
   const handler = await memoryReadModule.createHandler();
   return handler.execute(
     { scope, filename, roleId: 'role-a' },
-    { abortSignal: signal, logger: { debug: vi.fn() }, subagent: roleId ? { agentRole: roleId } : undefined } as ToolContext,
+    {
+      sessionId: 'role-materials', workingDir: root, abortSignal: signal, emit: vi.fn(),
+      logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() },
+      subagent: roleId ? { agentRole: roleId } : undefined,
+    },
     async () => ({ allow: true }),
   );
 }
