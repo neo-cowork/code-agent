@@ -64,6 +64,8 @@ export interface RoleMemoryFile extends RoleMemoryEntry {
 }
 
 export interface RoleHistoryEntry {
+  /** Persisted provenance only. Never included in displayed or injected summaries. */
+  firstWakeIntro?: true;
   /** 日期（YYYY-MM-DD） */
   date: string;
   /** 产物名（或任务一句话总结） */
@@ -355,13 +357,14 @@ export async function loadScopedMemoryIndex(target: ScopedMemoryTarget): Promise
 
 const HISTORY_WHY_SEP = ' | why: ';
 const HISTORY_EVIDENCE_SEP = ' | evidence: ';
+const FIRST_WAKE_INTRO_MARKER = ' <!-- first-wake-intro -->';
 
 function flattenHistoryText(text: string): string {
   return text.replace(/\s+/g, ' ').trim();
 }
 
 /** 履历落盘格式：单物理行。why / evidence 是独立字段，不占用 summary 截断预算。 */
-function formatRoleHistoryLine(entry: RoleHistoryEntry): string {
+export function formatRoleHistoryLine(entry: RoleHistoryEntry): string {
   const label = entry.artifactRef && entry.artifactRef !== '-'
     ? `[${entry.artifactLabel}](${entry.artifactRef})`
     : entry.artifactLabel;
@@ -377,7 +380,8 @@ function formatRoleHistoryLine(entry: RoleHistoryEntry): string {
 export function parseRoleHistoryLine(raw: string): RoleHistoryEntry | null {
   const trimmed = raw.trim();
   if (!trimmed.startsWith('- ')) return null;
-  let body = trimmed.slice(2);
+  const firstWakeIntro = trimmed.endsWith(FIRST_WAKE_INTRO_MARKER);
+  let body = firstWakeIntro ? trimmed.slice(2, -FIRST_WAKE_INTRO_MARKER.length) : trimmed.slice(2);
   let evidence: string | undefined;
   let why: string | undefined;
   const evidenceIdx = body.lastIndexOf(HISTORY_EVIDENCE_SEP);
@@ -408,6 +412,7 @@ export function parseRoleHistoryLine(raw: string): RoleHistoryEntry | null {
     artifactLabel,
     artifactRef,
     summary,
+    ...(firstWakeIntro ? { firstWakeIntro: true } : {}),
     ...(why ? { why } : {}),
     ...(evidence ? { evidence } : {}),
   };
@@ -429,11 +434,12 @@ function collectHistoryBlocks(content: string): string[] {
 export async function appendRoleHistory(roleId: string, entry: RoleHistoryEntry): Promise<void> {
   await ensureRoleAssetDirs(roleId);
   const historyPath = getRoleHistoryPath(roleId);
-  await fs.appendFile(historyPath, `${formatRoleHistoryLine(entry)}\n`, 'utf-8');
+  const marker = entry.firstWakeIntro ? FIRST_WAKE_INTRO_MARKER : '';
+  await fs.appendFile(historyPath, `${formatRoleHistoryLine(entry)}${marker}\n`, 'utf-8');
 }
 
 /** 读取履历最近 N 条（结构化；旧多行格式会拼回并抽出 why） */
-async function loadRoleHistoryEntries(roleId: string, maxEntries?: number, onIncomplete?: () => void): Promise<RoleHistoryEntry[]> {
+export async function loadRoleHistoryEntries(roleId: string, maxEntries?: number, onIncomplete?: () => void): Promise<RoleHistoryEntry[]> {
   try {
     const content = await fs.readFile(getRoleHistoryPath(roleId), 'utf-8');
     const blocks = collectHistoryBlocks(content);
