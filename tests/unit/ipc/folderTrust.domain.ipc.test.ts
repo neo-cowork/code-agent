@@ -1,3 +1,5 @@
+import { homedir } from 'node:os';
+import { join } from 'node:path';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { IPC_DOMAINS, type IPCRequest, type IPCResponse } from '../../../src/shared/ipc';
 
@@ -45,6 +47,11 @@ describe('folderTrust.ipc dispatch 特征', () => {
     expect(h.evaluate).toHaveBeenLastCalledWith('/explicit');
     await call('get');
     expect(h.evaluate).toHaveBeenLastCalledWith('/app/wd');
+  });
+
+  it('expands a home-relative project folder before setting trust', async () => {
+    await call('set', { workingDirectory: '~/workspace/main', state: 'trusted', decidedBy: 'project-settings' });
+    expect(h.set).toHaveBeenCalledWith(join(homedir(), 'workspace/main'), 'trusted', 'project-settings');
   });
 
   it('set：state 只认 trusted / blocked（INVALID_PAYLOAD 逐字）；合法则透传 decidedBy', async () => {

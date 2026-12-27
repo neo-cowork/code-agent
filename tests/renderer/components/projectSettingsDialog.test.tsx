@@ -116,6 +116,28 @@ describe('ProjectSettingsDialog', () => {
     return within(await screen.findByTestId('project-source-row'));
   }
 
+  it('keeps a healthy main folder and its read-only access when added again', async () => {
+    const base = detail();
+    base.sources[0]!.access = 'read_only';
+    mocks.getProjectDetail.mockResolvedValue(base);
+    mocks.isWebMode.mockReturnValue(true);
+    mocks.isTauriMode.mockReturnValue(false);
+    mocks.invokeDomain.mockResolvedValue({ state: 'trusted', canonicalRealpath: '/repo/main' });
+    render(<ProjectSettingsDialog projectId="project-1" open onClose={() => undefined} />);
+    const copy = en.sidebarProject.settings;
+    await screen.findByText('Trusted');
+    fireEvent.change(screen.getByRole('textbox', { name: copy.sourcePathAria }), { target: { value: '/repo/main/' } });
+    fireEvent.click(screen.getByRole('button', { name: copy.addFolder }));
+    await waitFor(() => expect(mocks.invokeDomain).toHaveBeenCalled());
+    const save = screen.getByRole('button', { name: copy.save });
+    await waitFor(() => expect(save.hasAttribute('disabled')).toBe(false));
+    expect(screen.getAllByTestId('project-source-row')).toHaveLength(1);
+    fireEvent.click(save);
+    expect(mocks.updateProject.mock.calls[0][0].sources).toStrictEqual([
+      { id: 'source-primary', path: '/repo/main', role: 'primary', access: 'read_only', trustState: 'trusted' },
+    ]);
+  });
+
   it('repairs the blocked main folder when an alias resolves to the same path', async () => {
     await blockedRow(true);
     const copy = en.sidebarProject.settings;
