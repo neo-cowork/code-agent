@@ -10,6 +10,7 @@ const state = vi.hoisted(() => ({
   orchestrator: null as unknown,
   runProcess: vi.fn(),
   runLog: vi.fn(),
+  streamLog: vi.fn(async (_args: string[]) => ({ stdout: '' })),
   recordEvent: vi.fn(async () => undefined),
   notifyTaskComplete: vi.fn(),
   log: { info: vi.fn(), debug: vi.fn(), warn: vi.fn(), error: vi.fn() },
@@ -26,6 +27,7 @@ vi.mock('child_process', async (importOriginal) => {
         args: string[],
         options: unknown,
       ) => {
+        if (file === 'log' && args[0] === 'stream') return state.streamLog(args);
         if (file === 'log') return state.runLog(file, args, options);
         if (file === 'osascript') return state.runProcess(file, args, options);
         return promisify(original.execFile)(file, args, options as import('child_process').ExecFileOptions);
@@ -178,6 +180,7 @@ beforeEach(() => {
   state.db = new Database(':memory:');
   state.db.pragma('foreign_keys = ON');
   state.db.exec(SCHEMA);
+  state.streamLog.mockReset();
   state.notifyTaskComplete.mockClear();
   state.recordEvent.mockClear();
   state.log.warn.mockClear();

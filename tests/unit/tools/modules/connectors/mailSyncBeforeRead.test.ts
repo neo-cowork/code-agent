@@ -7,9 +7,10 @@ import { promisify } from 'node:util';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { CanUseToolFn, ToolContext } from '../../../../../src/host/protocol/tools';
 
-const { runProcess, runLog, processes, log } = vi.hoisted(() => ({
+const { runProcess, runLog, streamLog, processes, log } = vi.hoisted(() => ({
   runProcess: vi.fn(),
   runLog: vi.fn(),
+  streamLog: vi.fn(async (_args: string[]) => ({ stdout: '' })),
   processes: [] as string[],
   log: { info: vi.fn(), debug: vi.fn(), warn: vi.fn(), error: vi.fn() },
 }));
@@ -24,6 +25,7 @@ vi.mock('child_process', async (importOriginal) => {
         args: string[],
         options: unknown,
       ) => {
+        if (file === 'log' && args[0] === 'stream') return streamLog(args);
         if (file === 'log') {
           processes.push('log');
           return runLog(file, args, options);
@@ -163,6 +165,7 @@ beforeEach(() => {
   processes.length = 0;
   log.info.mockClear();
   log.warn.mockClear();
+  streamLog.mockReset();
   runLog.mockReset();
   runLog.mockImplementation(async (_file: string, args: string[]) => {
     const reply = args.at(-1) === 'process == "Mail"'
@@ -237,6 +240,9 @@ describe('Mail sync log availability through list_messages', () => {
 it.each([['IMAP', 'ok'], ['POP', 'checked'], ['Exchange', 'checked']])(
   'chat list_messages: %s inbox arrival confirms only its own account despite quarantine', async (account, state) => {
     const received = localIso(clock + 1_000);
+    streamLog.mockResolvedValueOnce({ stdout: state === 'ok' ? logReply(logLine(account, FETCHED, clock + 100))
+      : ['Beginning to check for mail with progress 0x1', 'Connected to server', 'Finished checking for mail']
+        .map(step => JSON.stringify({ timestamp: logTime(clock + 100), eventMessage: `[${account}] ${step}` })).join('\n') });
     syncReplies = [`${account}|before|A|0|0|\n${account}|${state}\nWork|before|B|0|0|\nWork|ok`];
     inboxReplies = [`${account}|after|A|1|642|${received}\n${account}|${received}\nWork|after|B|0|0|\nWork|\n#account|${account}\n#account|Work`];
     logReplies = [logReply()];
@@ -245,6 +251,8 @@ it.each([['IMAP', 'ok'], ['POP', 'checked'], ['Exchange', 'checked']])(
     expect(all.ok && all.meta?.mailSync).toEqual({
       ok: false, accounts: [account], failures: [{ account: 'Work', reason: 'not_fetched' }], reused: false,
     });
+    expect(streamLog).toHaveBeenCalledTimes(1);
+    expect(streamLog.mock.calls[0][0]).toEqual(expect.arrayContaining(['stream', '--timeout', '--predicate', '--style', 'ndjson']));
     const [sync, inbox] = scripts();
     const sample = sync.script.indexOf('set initialInbox to mailbox "INBOX" of acc');
     expect(sample).toBeGreaterThan(0);
@@ -423,6 +431,7 @@ describe('mail list_messages on Mac Mail: refresh first', () => {
       expect(result.ok).toBe(true);
       expect(runProcess).not.toHaveBeenCalled();
       expect(runLog).not.toHaveBeenCalled();
+      expect(streamLog).not.toHaveBeenCalled();
     } finally {
       getConnectorRegistry().unregister(MAILBOX_CONNECTOR_ID);
     }
@@ -444,6 +453,15 @@ describe('accounts without IMAP sync activity', () => {
       expect(list.ok && list.meta?.mailSync).toMatchObject({ ok: false, accounts: [], reused: false });
       expect(syncCalls()[0].script).toContain('set end of outputLines to accName & "|checked"');
     });
+
+  it('partial POP checks across saved and live logs cannot be stitched into a fetch', async () => {
+    syncReplies = ['POP|before|A|0|0|\nPOP|checked'];
+    inboxReplies = ['POP|after|A|0|0|\nPOP|\n#account|POP'];
+    logReplies = [checkLog('POP', begin, 'Connected to server')];
+    streamLog.mockResolvedValueOnce({ stdout: checkLog('POP', end) });
+    const list = await runMail({ action: 'list_messages', account: 'POP', mailbox: 'INBOX' });
+    expect(list.ok && list.meta?.mailSync).toMatchObject({ ok: false, failures: [{ account: 'POP', reason: 'not_fetched' }] });
+  });
 
   it('a connected and completed POP check confirms a quiet inbox without IMAP logs', async () => {
     syncReplies = ['POP|checked'];
@@ -630,6 +648,12 @@ describe('Mail took the refresh: did Mail actually fetch the inbox from the serv
     expect(result.ok && result.meta?.mailSync).toEqual({ ok: true, accounts: ['163'], failures: [], reused: false });
   });
 
+  it('a failed stream leaves the saved fetch path intact', async () => {
+    streamLog.mockRejectedValueOnce(new Error('cannot stream'));
+    const result = await runMail({ action: 'list_messages', account: '163', mailbox: 'INBOX' });
+    expect(result.ok && result.meta?.mailSync).toMatchObject({ ok: true, accounts: ['163'] });
+  });
+
   it('a fetch logged with the account name shown in full (private data visible) counts', async () => {
     logReplies = [logReply(logLine('163', FETCHED))];
     const result = await runMail({ action: 'list_messages', account: '163', mailbox: 'INBOX' });
@@ -712,6 +736,7 @@ describe('only an approved mail tool call refreshes Mail', () => {
     expect(refused).toMatchObject({ ok: false, code: 'PERMISSION_DENIED' });
     expect(runProcess).not.toHaveBeenCalled();
     expect(runLog).not.toHaveBeenCalled();
+    expect(streamLog).not.toHaveBeenCalled();
     expect(syncLogs('info')).toEqual([]);
     expect(syncLogs('warn')).toEqual([]);
   });
@@ -737,6 +762,7 @@ describe('other readers of the Mail connector', () => {
       expect(syncCalls()).toHaveLength(0);
       expect(inboxCalls()).toHaveLength(0);
       expect(runLog).not.toHaveBeenCalled();
+      expect(streamLog).not.toHaveBeenCalled();
       expect(syncLogs('info')).toEqual([]);
     } finally {
       if (platform) Object.defineProperty(process, 'platform', platform);

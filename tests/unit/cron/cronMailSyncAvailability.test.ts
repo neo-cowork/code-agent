@@ -105,6 +105,13 @@ const quarantine = 'QUARANTINED DUE TO HIGH LOGGING VOLUME';
 it.each([
   ['quarantine', true],
   ['silent', true],
+  ['already local, identical inbox', true],
+  ['live only with failed show', true],
+  ['local move within 30 seconds', false],
+  ['both dropped', false],
+  ['live offline', false],
+  ['live timestamp before refresh', false],
+  ['live other account', false],
   ['contract already local and another arrival', true],
   ['dropped', true],
   ['offline', false],
@@ -119,10 +126,12 @@ it.each([
   ['count alone', false],
 ] as const)('CronService.triggerJob with missing inbox completion: %s', async (scenario, confirmed) => {
   const account = `Work-${scenario}`;
+  state.runProcess.mockClear();
   const now = new Date(2026, 11, 5, 8, 30);
   const local = (offset: number) => new Date(now.getTime() + offset - now.getTimezoneOffset() * 60_000).toISOString().slice(0, 19);
-  const received = local(scenario === 'old envelope' ? -3_600_000 : scenario === 'future date' ? 60_000 : 2_000);
-  const unchanged = scenario === 'other folders' || scenario === 'unchanged';
+  const received = local(scenario === 'old envelope' ? -3_600_000 : scenario === 'future date' ? 60_000
+    : scenario === 'local move within 30 seconds' ? -30_000 : 2_000);
+  const unchanged = ['other folders', 'unchanged', 'already local, identical inbox', 'live only with failed show'].includes(scenario);
   const alreadyLocal = scenario === 'contract already local and another arrival';
   const before = alreadyLocal ? `1|642|${local(-10_000)}` : unchanged ? `2|642|${local(-10_000)}` : `1|641|${local(-7_200_000)}`;
   const newest = unchanged ? local(-10_000) : received;
@@ -146,14 +155,31 @@ it.each([
     }
     throw new Error('unexpected Mail script');
   });
+  state.streamLog.mockImplementation(async () => {
+    const owner = scenario === 'live other account' ? 'Home' : account;
+    const timestamp = logTime(now.getTime() + (scenario === 'live timestamp before refresh' ? -1 : 1000));
+    const entry = (folder: string, text: string) => JSON.stringify({
+      category: 'IMAPSyncActivity', timestamp, eventMessage: `[${owner} - ${folder}] <Sync> ${text}`,
+    });
+    const fetched = 'Sync UIDs operation finished';
+    if (scenario === 'other folders') return { stdout: ['Sent', 'Archive', 'Trash'].map(f => entry(f, fetched)).join('\n') };
+    if (['unchanged', 'local move within 30 seconds', 'both dropped', 'old envelope', 'future date', 'count alone'].includes(scenario)) {
+      return { stdout: entry('Inbox', 'Created mailbox sync task') };
+    }
+    return { stdout: scenario === 'live offline'
+      ? [entry('Inbox', fetched), entry('Inbox', 'Stopping because account went offline')].join('\n')
+      : entry('Inbox', fetched) };
+  });
   state.runLog.mockImplementation(async (_file: string, args: string[]) => {
+    if (scenario === 'live only with failed show') throw new Error('log show failed');
     const event = (eventMessage: string) => JSON.stringify({ timestamp: logTime(Date.now()), eventMessage });
     const broad = args.at(-1) === 'process == "Mail"';
     if (scenario === 'offline') return { stdout: event(`[${account} - Inbox] Stopping because account went offline`) };
     if (scenario === 'other folders') return { stdout: ['Sent', 'Archive', 'Trash'].map(
       folder => event(`[${account} - ${folder}] Sync UIDs operation finished`),
     ).join('\n') };
-    if (scenario === 'dropped') return { stdout: broad
+    if (scenario === 'live offline') return { stdout: event(`[${account} - Inbox] Sync UIDs operation finished`) };
+    if (scenario === 'dropped' || scenario === 'both dropped') return { stdout: broad
       ? (event('Mail activity') + '\n').repeat(20_000)
       : event(`[${account} - Inbox] Created mailbox sync task`) };
     if (!broad || scenario === 'silent') return { stdout: '' };
@@ -165,18 +191,21 @@ it.each([
   vi.setSystemTime(now);
   const result = await runTriage(account);
   expect(result).toMatchObject({ urgency: confirmed ? 'must_today' : 'can_wait' });
+  expect(state.streamLog).toHaveBeenCalledTimes(1);
+  expect(state.streamLog.mock.invocationCallOrder[0]).toBeLessThan(state.runProcess.mock.invocationCallOrder[0]);
   expect(state.notifyTaskComplete).toHaveBeenCalledTimes(confirmed ? 1 : 0);
   if (confirmed) {
     expect(result?.digest.summary).toContain('urgency: must_today\n今天必须处理：客户要求你今天 11:00 前本人到场签合同');
     expect(state.notifyTaskComplete.mock.calls[0][1]).toEqual({ force: true, urgent: true });
     expect(state.log.info).toHaveBeenCalledWith('Mail sync before read', expect.objectContaining({
-      accounts: [account], inboxArrivals: [account], reused: false,
+      accounts: [account], liveInboxFetches: [account], reused: false,
+      ...(!unchanged ? { inboxArrivals: [account] } : {}),
     }));
   } else {
     expect(result?.digest.summary).toMatch(/^urgency: can_wait\n/);
     expect(state.log.warn).toHaveBeenCalledWith('Mail sync before read', expect.objectContaining({
       failures: [{ account, reason: scenario === 'unreadable' ? 'script_error'
-        : scenario === 'offline' || scenario === 'account failure after quarantine' ? 'offline' : 'not_fetched' }],
+        : scenario === 'offline' || scenario === 'live offline' || scenario === 'account failure after quarantine' ? 'offline' : 'not_fetched' }],
     }));
   }
 });

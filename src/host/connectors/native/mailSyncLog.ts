@@ -12,7 +12,8 @@
 // The log names an account as "<first two characters>..."<length chars> unless private data is shown;
 // a label that fits more than one enabled account is not attributed. Anything that cannot be read or
 // attributed is no log evidence. Even an active log can drop individual lines before quarantine.
-// The caller checks the inbox independently for unresolved accounts. Explicit offline evidence wins.
+// Observe the filtered live feed during the refresh too. Streamed events need not be retained by
+// log show. Either source may lose events. Never splice a partial check from one into the other.
 // With no inbox result, check Mail's broader log: quarantine or silence means the log is unavailable.
 // A failed availability check leaves the read unconfirmed without assuming the log was unavailable.
 // ============================================================================
@@ -28,11 +29,15 @@ type InboxSyncLogState = 'fetched' | 'offline' | 'none' | 'unavailable';
 type LogAvailabilityIssue = 'quarantined' | 'no_mail_lines' | 'availability_check_failed';
 const MAIL_PREDICATE = 'process == "Mail"';
 
+function queryMailLog(range: string[], predicate: string, signal?: AbortSignal) {
+  return execFileAsync('log', [
+    ...range, '--style', 'ndjson', '--predicate', predicate,
+  ], { timeout: MAIL_APP_SYNC.SYNC_LOG_TIMEOUT_MS, maxBuffer: 8 * 1024 * 1024, signal });
+}
+
 async function showMailLog(sinceMs: number, predicate: string): Promise<string> {
   const seconds = Math.max(1, Math.ceil((Date.now() - sinceMs) / 1000) + 1);
-  const { stdout } = await execFileAsync('log', [
-    'show', '--last', `${seconds}s`, '--style', 'ndjson', '--predicate', predicate,
-  ], { timeout: MAIL_APP_SYNC.SYNC_LOG_TIMEOUT_MS, maxBuffer: 8 * 1024 * 1024 });
+  const { stdout } = await queryMailLog(['show', '--last', `${seconds}s`], predicate);
   return String(stdout);
 }
 
@@ -61,7 +66,7 @@ async function checkAvailability(
       sawEvent = true;
       if (message.includes('QUARANTINED DUE TO HIGH LOGGING VOLUME')) quarantined = true;
       // A dropped completion can coincide with an account-level failure outside the IMAP filter.
-      // A broad log may veto an arrival but never confirm one from activity in another folder.
+      // A broad log may veto a live fetch but never confirm one from activity in another folder.
       const event = message.match(CHECK_LABEL);
       if (!event || !isFailure(event[2])) continue;
       const label = message.match(INBOX_LABEL)?.[1] ?? event[1];
@@ -117,9 +122,7 @@ function recordCheck(
   states: Map<string, InboxSyncLogState>,
 ): void {
   if (states.get(name) === 'offline') return;
-  if (isFailure(step)) {
-    states.set(name, 'offline');
-  } else if (step.startsWith('Beginning to check for mail with progress')) {
+  if (step.startsWith('Beginning to check for mail with progress')) {
     phases.set(name, 'started');
     states.set(name, 'none');
   } else if (phases.get(name) === 'started' && (step === 'Connected to server' || step.startsWith('Connected:'))) {
@@ -130,46 +133,75 @@ function recordCheck(
   }
 }
 
-/**
- * For each target account, what Mail's sync log says about its inbox since `sinceMs`; undefined when
- * the log could not be read. `enabled` is every enabled account, so an ambiguous label is left out.
- */
+function parseFetches(
+  stdout: string, targets: readonly string[], enabled: readonly string[], sinceMs: number, checkedOnly: readonly string[],
+): Map<string, InboxSyncLogState> {
+  const states = new Map<string, InboxSyncLogState>(targets.map((name) => [name, 'none']));
+  const phases = new Map<string, 'started' | 'connected'>();
+  for (const message of eventsSince(stdout, sinceMs)) {
+    const inbox = message.match(INBOX_LABEL);
+    const check = !inbox ? message.match(CHECK_LABEL) : null;
+    const label = inbox?.[1] ?? check?.[1];
+    if (!label) continue;
+    const owners = enabled.filter((name) => labelFits(label, name));
+    if (owners.length !== 1 || !states.has(owners[0])) continue;
+    const step = inbox ? message.slice(inbox[0].length) : check?.[2] ?? '';
+    if (isFailure(step)) {
+      states.set(owners[0], 'offline');
+      continue;
+    }
+    if (checkedOnly.includes(owners[0])) {
+      if (check) recordCheck(owners[0], check[2], phases, states);
+      continue;
+    }
+    if (inbox && step.includes(FETCHED) && states.get(owners[0]) === 'none') states.set(owners[0], 'fetched');
+  }
+  return states;
+}
+
+const ALL_FILTER = `((${IMAP_FILTER}) OR (${CHECK_FILTER}))`;
+
+/** Compare complete checks separately. An explicit failure from either source overrides a fetch. */
 export async function readInboxSyncLog(
   targets: readonly string[],
   enabled: readonly string[],
   sinceMs: number,
   checkedOnly: readonly string[] = [],
-): Promise<{ states: Map<string, InboxSyncLogState>; availabilityIssue?: LogAvailabilityIssue } | undefined> {
-  let stdout: string;
-  try {
-    const filter = checkedOnly.length ? `((${IMAP_FILTER}) OR (${CHECK_FILTER}))` : IMAP_FILTER;
-    stdout = await showMailLog(sinceMs, `${MAIL_PREDICATE} AND ${filter}`);
-  } catch {
-    return undefined;
-  }
-  const states = new Map<string, InboxSyncLogState>(targets.map((name) => [name, 'none']));
-  const phases = new Map<string, 'started' | 'connected'>();
-  for (const message of eventsSince(stdout, sinceMs)) {
-    const inbox = message.match(INBOX_LABEL);
-    const check = !inbox && checkedOnly.length ? message.match(CHECK_LABEL) : null;
-    const label = inbox?.[1] ?? check?.[1];
-    if (!label) continue;
-    const owners = enabled.filter((name) => labelFits(label, name));
-    if (owners.length !== 1 || !states.has(owners[0])) continue;
-    if (checkedOnly.includes(owners[0])) {
-      if (check) recordCheck(owners[0], check[2], phases, states);
-      continue;
-    }
-    if (!inbox) continue;
-    if (isFailure(message.slice(inbox[0].length))) states.set(owners[0], 'offline');
-    else if (message.includes(FETCHED) && states.get(owners[0]) === 'none') states.set(owners[0], 'fetched');
-  }
+  live?: Promise<string>,
+): Promise<{ states: Map<string, InboxSyncLogState>; availabilityIssue?: LogAvailabilityIssue; liveFetches: Set<string> } | undefined> {
+  const filter = checkedOnly.length ? ALL_FILTER : IMAP_FILTER;
+  const [saved, streamed] = await Promise.all([
+    showMailLog(sinceMs, `${MAIL_PREDICATE} AND ${filter}`).catch(() => undefined), live,
+  ]);
+  const states = parseFetches(saved ?? '', targets, enabled, sinceMs, checkedOnly);
+  const observed = parseFetches(streamed ?? '', targets, enabled, sinceMs, checkedOnly);
   const unresolved = targets.filter(name => states.get(name) === 'none');
-  const availabilityIssue = unresolved.length ? await checkAvailability(sinceMs, unresolved, states) : undefined;
-  if (availabilityIssue === 'quarantined' || availabilityIssue === 'no_mail_lines') {
-    for (const name of unresolved) {
-      if (states.get(name) === 'none') states.set(name, 'unavailable');
-    }
+  const availabilityIssue = saved !== undefined && unresolved.length
+    ? await checkAvailability(sinceMs, unresolved, states) : undefined;
+  const liveFetches = new Set<string>();
+  for (const name of targets) {
+    if (observed.get(name) === 'offline') states.set(name, 'offline');
+    if (states.get(name) !== 'none') continue;
+    if (observed.get(name) === 'fetched') liveFetches.add(name);
+    if (availabilityIssue === 'quarantined' || availabilityIssue === 'no_mail_lines') states.set(name, 'unavailable');
   }
-  return { states, availabilityIssue };
+  if (saved === undefined && !liveFetches.size && ![...states.values()].includes('offline')) return;
+  return { states, availabilityIssue, liveFetches };
 }
+
+// Start before asking Mail to sync. Filter at the source rather than buffering all Mail activity.
+// --timeout is in seconds. execFile also enforces a wall-clock deadline and bounds memory.
+readInboxSyncLog.observe = async (signal: AbortSignal) => {
+  const stream = queryMailLog(
+    ['stream', '--timeout', String(Math.ceil(MAIL_APP_SYNC.SETTLE_MS / 1000))],
+    `${MAIL_PREDICATE} AND ((${IMAP_FILTER} AND composedMessage CONTAINS "${FETCHED}") OR (${CHECK_FILTER}))`, signal,
+  );
+  const events = stream.then(({ stdout }) => String(stdout), () => '');
+  // Wait for log's filter header so a fast account cannot finish while the observer is spawning.
+  // Failure or a silent exit still releases the caller to run the normal saved-log check.
+  await new Promise<void>(resolve => {
+    stream.child?.stdout?.once('data', () => resolve());
+    void events.then(() => resolve());
+  });
+  return { events };
+};

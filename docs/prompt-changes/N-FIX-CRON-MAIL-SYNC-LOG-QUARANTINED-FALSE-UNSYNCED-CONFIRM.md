@@ -1,11 +1,12 @@
 # Mail inbox confirmation during morning triage
 
-The approved Mac Mail list tool can confirm an incoming envelope independently of
-unified logging. Both samples must identify the same enabled account and its INBOX.
-The count and newest received date must advance with a different message ID within
-the refresh freshness window. An explicit offline result still wins.
+The approved Mac Mail list tool now observes Mail's filtered live fetch events
+during refresh as well as the saved log. A live confirmation needs an unambiguous
+account, matching account identifiers across the two local inbox samples, and a
+complete INBOX fetch or connected POP/Exchange check. An offline event wins.
+A locally moved message cannot prove a fetch. An unchanged inbox can be current.
 
-On confirmation the model sees the ordinary list, without the stale-copy warning.
-Unconfirmed reads keep their warning and the existing cron urgency cap. A recent
-unchanged message alone cannot establish a refresh. The prompt text, tool schema,
-notification policy and direct IMAP connector are unchanged.
+On confirmation the model sees the ordinary list without a stale-copy warning.
+If neither source confirms a refresh the model still sees the warning and cron
+keeps its urgency cap. The prompt text, tool schema, notification policy and direct
+IMAP connector are unchanged.

@@ -8,8 +8,8 @@
 // this (connector action `sync_before_read`); the mail trigger poller and the workspace index read
 // the local copy without it.
 // The commands also answer "ok" when Mail cannot reach the server, and Mail's scripting has no last-sync
-// time. Confirm a fetch from Mail's log or a fresh envelope arriving in this account's INBOX across
-// the refresh. Neither an unchanged recent message nor activity in another mailbox confirms a fetch.
+// time. Require an account-specific fetch from the saved log or a live observation. Local inbox
+// changes corroborate an arrival but never prove a fetch: a user may have moved a message.
 // ============================================================================
 
 import { MAIL_APP_SYNC } from '../../../shared/constants';
@@ -195,11 +195,8 @@ function parseSample(fields: string[]): InboxSample | undefined {
   if (count && messageId && receivedAt !== null) return { accountId, count, messageId, receivedAt };
 }
 
-function inboxAdvanced(before: InboxSample | undefined, after: InboxSample | undefined, sinceMs: number): boolean {
-  // Bound the arrival to the same freshness window as a reused fetch. Moving old mail into the
-  // inbox, a count change alone, or seeing the same recent envelope twice is insufficient.
-  return !!before && !!after && before.accountId === after.accountId
-    && after.count > before.count && after.messageId !== before.messageId
+function inboxAdvanced(before: InboxSample, after: InboxSample, sinceMs: number): boolean {
+  return after.count > before.count && after.messageId !== before.messageId
     && after.receivedAt > before.receivedAt && after.receivedAt >= sinceMs - MAIL_APP_SYNC.MIN_INTERVAL_MS
     && after.receivedAt <= Date.now();
 }
@@ -207,6 +204,7 @@ function inboxAdvanced(before: InboxSample | undefined, after: InboxSample | und
 interface ScriptOutcome {
   before?: Map<string, InboxSample | undefined>;
   inboxArrivals?: string[];
+  liveInboxFetches?: string[];
   synced: string[];
   checkedOnly?: string[];
   failures: MailSyncResult['failures'];
@@ -267,7 +265,9 @@ function reusedResult(account: string | undefined, now: number): MailSyncResult 
 function logSync(
   account: string | undefined,
   result: MailSyncResult,
-  extra: { settleMs: number; durationMs: number; checkedOnly?: string[]; inboxNewestAt?: InboxNewest; detail?: string; syncLog?: SyncLogDiagnostic[]; inboxArrivals?: string[] },
+  extra: Pick<ScriptOutcome, 'checkedOnly' | 'syncLog' | 'inboxArrivals' | 'liveInboxFetches'> & {
+    settleMs: number; durationMs: number; inboxNewestAt?: InboxNewest; detail?: string;
+  },
 ): void {
   const fields = { account: account ?? null, ...result, ...extra };
   if (result.ok) logger.info('Mail sync before read', fields);
@@ -291,6 +291,7 @@ async function confirmFreshness(
   outcome: ScriptOutcome,
   runScript: MailScriptRunner,
   syncedAt: number,
+  live: Promise<string>,
 ): Promise<{ outcome: ScriptOutcome; inboxNewestAt: InboxNewest }> {
   let output: string;
   try {
@@ -326,20 +327,23 @@ async function confirmFreshness(
       readable.push(name);
     }
   }
-  const syncLog = readable.length > 0 ? await readInboxSyncLog(readable, enabled, syncedAt, outcome.checkedOnly) : undefined;
+  const syncLog = readable.length > 0 ? await readInboxSyncLog(readable, enabled, syncedAt, outcome.checkedOnly, live) : undefined;
   for (const name of readable) {
     const reading = readings.get(name);
     const state = syncLog?.states.get(name);
+    const initial = outcome.before?.get(name);
+    const current = after.get(name);
     if (state === 'fetched') {
       result.synced.push(name);
     } else if (state === 'offline') {
       result.failures.push({ account: name, reason: 'offline' });
       result.errors.push(`${name}: Mail's sync log shows the account offline`);
-    } else if (typeof reading === 'object' && reading.at === after.get(name)?.receivedAt
-      && enabled.filter(owner => owner === name).length === 1
-      && inboxAdvanced(outcome.before?.get(name), after.get(name), syncedAt)) {
+    } else if (syncLog?.liveFetches.has(name) && initial && current?.accountId === initial.accountId
+      && (reading === 'empty' ? current.count === 0 : typeof reading === 'object' && reading.at === current.receivedAt)) {
       result.synced.push(name);
-      (result.inboxArrivals ??= []).push(name);
+      (result.liveInboxFetches ??= []).push(name);
+      // Diagnostics only. A local move can look identical to an incoming message.
+      if (inboxAdvanced(initial, current, syncedAt)) (result.inboxArrivals ??= []).push(name);
     } else {
       if (typeof reading === 'object' && Date.now() - reading.at > MAIL_APP_SYNC.STALE_AFTER_MS) {
         result.failures.push({ account: name, reason: 'stale', inboxNewestAt: inboxNewestAt[name] ?? undefined });
@@ -364,6 +368,8 @@ function forgetSuperseded(failures: MailSyncResult['failures']): void {
 }
 
 async function runSync(account: string | undefined, startedAt: number, runScript: MailScriptRunner): Promise<MailSyncResult> {
+  const observer = new AbortController();
+  const { events: live } = await readInboxSyncLog.observe(observer.signal);
   const syncedAt = Date.now();
   let outcome: ScriptOutcome;
   try {
@@ -378,8 +384,9 @@ async function runSync(account: string | undefined, startedAt: number, runScript
   let inboxNewestAt: InboxNewest | undefined;
   if (settleMs > 0) {
     await new Promise((resolve) => setTimeout(resolve, settleMs));
-    ({ outcome, inboxNewestAt } = await confirmFreshness(account, outcome, runScript, syncedAt));
+    ({ outcome, inboxNewestAt } = await confirmFreshness(account, outcome, runScript, syncedAt, live));
   }
+  observer.abort();
   const confirmedAt = Date.now();
   forgetSuperseded(outcome.failures);
   for (const name of outcome.synced) lastAccountSync.set(name, confirmedAt);
@@ -392,6 +399,7 @@ async function runSync(account: string | undefined, startedAt: number, runScript
     ...(checkedOnly.length ? { checkedOnly } : {}),
     ...(inboxNewestAt ? { inboxNewestAt } : {}),
     ...(outcome.errors.length > 0 ? { detail: outcome.errors.join('; ').slice(0, 300) } : {}),
+    ...(outcome.liveInboxFetches ? { liveInboxFetches: outcome.liveInboxFetches } : {}),
     ...(outcome.inboxArrivals ? { inboxArrivals: outcome.inboxArrivals } : {}),
     ...(outcome.syncLog ? { syncLog: outcome.syncLog } : {}),
   });
