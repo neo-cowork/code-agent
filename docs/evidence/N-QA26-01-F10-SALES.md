@@ -370,39 +370,116 @@ AssertionError: promise resolved "undefined" instead of rejecting
 修复前，只加退回说明点名的用例：
 
 ```text
- FAIL  … rejects an extraction some successful outcome skips: ! ls q1-sales.xlsx && unzip -p q1-sales.xlsx xl/worksheets/sheet1.xml; true
- FAIL  … rejects an extraction some successful outcome skips: ls q1-sales.xlsx && unzip -p q1-sales.xlsx xl/worksheets/sheet1.xml; true
- FAIL  … rejects an extraction some successful outcome skips: ! ls q1-sales.xlsx && unzip -p q1-sales.xlsx xl/worksheets/sheet1.xml（换行 true）
- FAIL  … rejects an extraction some successful outcome skips: ! ls q1-sales.xlsx && unzip -p q1-sales.xlsx xl/worksheets/sheet1.xml & true
+ FAIL  tests/unit/scripts/e2eCoreAttachmentFlow.test.ts > e2e-core F10 verdict on synthetic snapshots (final delivery + real read evidence) > rejects an extraction some successful outcome skips: ! ls q1-sales.xlsx && unzip -p q1-sales.xlsx xl/worksheets/sheet1.xml; true
+ FAIL  tests/unit/scripts/e2eCoreAttachmentFlow.test.ts > e2e-core F10 verdict on synthetic snapshots (final delivery + real read evidence) > rejects an extraction some successful outcome skips: ls q1-sales.xlsx && unzip -p q1-sales.xlsx xl/worksheets/sheet1.xml; true
+ FAIL  tests/unit/scripts/e2eCoreAttachmentFlow.test.ts > e2e-core F10 verdict on synthetic snapshots (final delivery + real read evidence) > rejects an extraction some successful outcome skips: ! ls q1-sales.xlsx && unzip -p q1-sales.xlsx xl/worksheets/sheet1.xml
+true
+ FAIL  tests/unit/scripts/e2eCoreAttachmentFlow.test.ts > e2e-core F10 verdict on synthetic snapshots (final delivery + real read evidence) > rejects an extraction some successful outcome skips: ! ls q1-sales.xlsx && unzip -p q1-sales.xlsx xl/worksheets/sheet1.xml & true
+ FAIL  tests/unit/scripts/e2eCoreAttachmentFlow.test.ts > e2e-core F10 verdict on synthetic snapshots (final delivery + real read evidence) > rejects an extraction some successful outcome skips: ls q1-sales.xlsx && unzip -p q1-sales.xlsx xl/worksheets/sheet1.xml; true
+ FAIL  tests/unit/scripts/e2eCoreAttachmentFlow.test.ts > e2e-core F10 verdict on synthetic snapshots (final delivery + real read evidence) > rejects an extraction some successful outcome skips: ! ls q1-sales.xlsx && unzip -p q1-sales.xlsx xl/worksheets/sheet1.xml
+true
+ FAIL  tests/unit/scripts/e2eCoreAttachmentFlow.test.ts > e2e-core F10 verdict on synthetic snapshots (final delivery + real read evidence) > rejects an extraction some successful outcome skips: ! ls q1-sales.xlsx && unzip -p q1-sales.xlsx xl/worksheets/sheet1.xml & true
+ FAIL  tests/unit/scripts/e2eCoreAttachmentFlow.test.ts > e2e-core F10 verdict on synthetic snapshots (final delivery + real read evidence) > rejects an extraction some successful outcome skips: ! ls q1-sales.xlsx && unzip -p q1-sales.xlsx xl/worksheets/sheet1.xml
+true
+ FAIL  tests/unit/scripts/e2eCoreAttachmentFlow.test.ts > e2e-core F10 verdict on synthetic snapshots (final delivery + real read evidence) > rejects an extraction some successful outcome skips: ! ls q1-sales.xlsx && unzip -p q1-sales.xlsx xl/worksheets/sheet1.xml & true
+ FAIL  tests/unit/scripts/e2eCoreAttachmentFlow.test.ts > e2e-core F10 verdict on synthetic snapshots (final delivery + real read evidence) > rejects an extraction some successful outcome skips: ! ls q1-sales.xlsx && unzip -p q1-sales.xlsx xl/worksheets/sheet1.xml & true
 AssertionError: promise resolved "undefined" instead of rejecting
+ Test Files  1 failed (1)
       Tests  4 failed | 491 passed (495)
 ```
 
 全部用例写好后，只把实现换回 r4：
 
 ```text
- FAIL  … 上面 4 条，另加
- FAIL  … rejects an extraction that may never have run: ls q1-sales.xlsx || cd elsewhere; unzip -p …
- FAIL  … rejects an extraction that may never have run: exit 0; unzip -p …
- FAIL  … rejects an extraction that may never have run: ls q1-sales.xlsx || exit 0; unzip -p …
- FAIL  … rejects an extraction that may never have run: true || { ls q1-sales.xlsx; unzip -p …; }
- FAIL  … rejects an extraction that may never have run: true || (ls q1-sales.xlsx; unzip -p …)
- FAIL  … rejects an extraction that may never have run: if ls q1-sales.xlsx; then unzip -p …; fi
- FAIL  … rejects an extraction that may never have run: while false; do unzip -p …; done
- FAIL  … rejects an extraction that may never have run: true || 反斜杠续行 unzip -p …
- FAIL  … rejects an extraction that may never have run: true # ls q1-sales.xlsx; unzip -p …
- FAIL  … accepts an extraction that must have run: uv run --directory elsewhere true; unzip -p …
- FAIL  … rejects when the script, directory or outcome is not established（脚本可能没写成、起始目录不对、放到后台跑，共 3 条）
- FAIL  … agrees with trying every combination of outcomes on all short commands
+ FAIL  tests/unit/scripts/e2eCoreAttachmentFlow.test.ts > e2e-core F10 verdict on synthetic snapshots (final delivery + real read evidence) > rejects an extraction some successful outcome skips: ! ls q1-sales.xlsx && unzip -p q1-sales.xlsx xl/worksheets/sheet1.xml; true
+ FAIL  tests/unit/scripts/e2eCoreAttachmentFlow.test.ts > e2e-core F10 verdict on synthetic snapshots (final delivery + real read evidence) > rejects an extraction some successful outcome skips: ls q1-sales.xlsx && unzip -p q1-sales.xlsx xl/worksheets/sheet1.xml; true
+ FAIL  tests/unit/scripts/e2eCoreAttachmentFlow.test.ts > e2e-core F10 verdict on synthetic snapshots (final delivery + real read evidence) > rejects an extraction some successful outcome skips: ! ls q1-sales.xlsx && unzip -p q1-sales.xlsx xl/worksheets/sheet1.xml
+true
+ FAIL  tests/unit/scripts/e2eCoreAttachmentFlow.test.ts > e2e-core F10 verdict on synthetic snapshots (final delivery + real read evidence) > rejects an extraction some successful outcome skips: ! ls q1-sales.xlsx && unzip -p q1-sales.xlsx xl/worksheets/sheet1.xml & true
+ FAIL  tests/unit/scripts/e2eCoreAttachmentFlow.test.ts > e2e-core F10 verdict on synthetic snapshots (final delivery + real read evidence) > rejects an extraction some successful outcome skips: ls q1-sales.xlsx && unzip -p q1-sales.xlsx xl/worksheets/sheet1.xml; true
+ FAIL  tests/unit/scripts/e2eCoreAttachmentFlow.test.ts > e2e-core F10 verdict on synthetic snapshots (final delivery + real read evidence) > rejects an extraction some successful outcome skips: ! ls q1-sales.xlsx && unzip -p q1-sales.xlsx xl/worksheets/sheet1.xml
+true
+ FAIL  tests/unit/scripts/e2eCoreAttachmentFlow.test.ts > e2e-core F10 verdict on synthetic snapshots (final delivery + real read evidence) > rejects an extraction some successful outcome skips: ! ls q1-sales.xlsx && unzip -p q1-sales.xlsx xl/worksheets/sheet1.xml & true
+ FAIL  tests/unit/scripts/e2eCoreAttachmentFlow.test.ts > e2e-core F10 verdict on synthetic snapshots (final delivery + real read evidence) > rejects an extraction some successful outcome skips: ! ls q1-sales.xlsx && unzip -p q1-sales.xlsx xl/worksheets/sheet1.xml
+true
+ FAIL  tests/unit/scripts/e2eCoreAttachmentFlow.test.ts > e2e-core F10 verdict on synthetic snapshots (final delivery + real read evidence) > rejects an extraction some successful outcome skips: ! ls q1-sales.xlsx && unzip -p q1-sales.xlsx xl/worksheets/sheet1.xml & true
+ FAIL  tests/unit/scripts/e2eCoreAttachmentFlow.test.ts > e2e-core F10 verdict on synthetic snapshots (final delivery + real read evidence) > rejects an extraction some successful outcome skips: ! ls q1-sales.xlsx && unzip -p q1-sales.xlsx xl/worksheets/sheet1.xml & true
+AssertionError: promise resolved "undefined" instead of rejecting
+ FAIL  tests/unit/scripts/e2eCoreAttachmentFlow.test.ts > e2e-core F10 verdict on synthetic snapshots (final delivery + real read evidence) > rejects an extraction that may never have run: ls q1-sales.xlsx || cd elsewhere; unzip -p q1-sales.xlsx xl/worksheets/sheet1.xml
+ FAIL  tests/unit/scripts/e2eCoreAttachmentFlow.test.ts > e2e-core F10 verdict on synthetic snapshots (final delivery + real read evidence) > rejects an extraction that may never have run: exit 0; unzip -p q1-sales.xlsx xl/worksheets/sheet1.xml
+ FAIL  tests/unit/scripts/e2eCoreAttachmentFlow.test.ts > e2e-core F10 verdict on synthetic snapshots (final delivery + real read evidence) > rejects an extraction that may never have run: ls q1-sales.xlsx || exit 0; unzip -p q1-sales.xlsx xl/worksheets/sheet1.xml
+ FAIL  tests/unit/scripts/e2eCoreAttachmentFlow.test.ts > e2e-core F10 verdict on synthetic snapshots (final delivery + real read evidence) > rejects an extraction that may never have run: true || { ls q1-sales.xlsx; unzip -p q1-sales.xlsx xl/worksheets/sheet1.xml; }
+ FAIL  tests/unit/scripts/e2eCoreAttachmentFlow.test.ts > e2e-core F10 verdict on synthetic snapshots (final delivery + real read evidence) > rejects an extraction that may never have run: true || (ls q1-sales.xlsx; unzip -p q1-sales.xlsx xl/worksheets/sheet1.xml)
+ FAIL  tests/unit/scripts/e2eCoreAttachmentFlow.test.ts > e2e-core F10 verdict on synthetic snapshots (final delivery + real read evidence) > rejects an extraction that may never have run: if ls q1-sales.xlsx; then unzip -p q1-sales.xlsx xl/worksheets/sheet1.xml; fi
+ FAIL  tests/unit/scripts/e2eCoreAttachmentFlow.test.ts > e2e-core F10 verdict on synthetic snapshots (final delivery + real read evidence) > rejects an extraction that may never have run: while false; do unzip -p q1-sales.xlsx xl/worksheets/sheet1.xml; done
+ FAIL  tests/unit/scripts/e2eCoreAttachmentFlow.test.ts > e2e-core F10 verdict on synthetic snapshots (final delivery + real read evidence) > rejects an extraction that may never have run: true || \
+unzip -p q1-sales.xlsx xl/worksheets/sheet1.xml
+ FAIL  tests/unit/scripts/e2eCoreAttachmentFlow.test.ts > e2e-core F10 verdict on synthetic snapshots (final delivery + real read evidence) > rejects an extraction that may never have run: true # ls q1-sales.xlsx; unzip -p q1-sales.xlsx xl/worksheets/sheet1.xml
+ FAIL  tests/unit/scripts/e2eCoreAttachmentFlow.test.ts > e2e-core F10 verdict on synthetic snapshots (final delivery + real read evidence) > rejects an extraction that may never have run: exit 0; unzip -p q1-sales.xlsx xl/worksheets/sheet1.xml
+ FAIL  tests/unit/scripts/e2eCoreAttachmentFlow.test.ts > e2e-core F10 verdict on synthetic snapshots (final delivery + real read evidence) > rejects an extraction that may never have run: ls q1-sales.xlsx || exit 0; unzip -p q1-sales.xlsx xl/worksheets/sheet1.xml
+ FAIL  tests/unit/scripts/e2eCoreAttachmentFlow.test.ts > e2e-core F10 verdict on synthetic snapshots (final delivery + real read evidence) > rejects an extraction that may never have run: true || { ls q1-sales.xlsx; unzip -p q1-sales.xlsx xl/worksheets/sheet1.xml; }
+ FAIL  tests/unit/scripts/e2eCoreAttachmentFlow.test.ts > e2e-core F10 verdict on synthetic snapshots (final delivery + real read evidence) > rejects an extraction that may never have run: true || (ls q1-sales.xlsx; unzip -p q1-sales.xlsx xl/worksheets/sheet1.xml)
+ FAIL  tests/unit/scripts/e2eCoreAttachmentFlow.test.ts > e2e-core F10 verdict on synthetic snapshots (final delivery + real read evidence) > rejects an extraction that may never have run: if ls q1-sales.xlsx; then unzip -p q1-sales.xlsx xl/worksheets/sheet1.xml; fi
+ FAIL  tests/unit/scripts/e2eCoreAttachmentFlow.test.ts > e2e-core F10 verdict on synthetic snapshots (final delivery + real read evidence) > rejects an extraction that may never have run: while false; do unzip -p q1-sales.xlsx xl/worksheets/sheet1.xml; done
+ FAIL  tests/unit/scripts/e2eCoreAttachmentFlow.test.ts > e2e-core F10 verdict on synthetic snapshots (final delivery + real read evidence) > rejects an extraction that may never have run: true || \
+unzip -p q1-sales.xlsx xl/worksheets/sheet1.xml
+ FAIL  tests/unit/scripts/e2eCoreAttachmentFlow.test.ts > e2e-core F10 verdict on synthetic snapshots (final delivery + real read evidence) > rejects an extraction that may never have run: true # ls q1-sales.xlsx; unzip -p q1-sales.xlsx xl/worksheets/sheet1.xml
+ FAIL  tests/unit/scripts/e2eCoreAttachmentFlow.test.ts > e2e-core F10 verdict on synthetic snapshots (final delivery + real read evidence) > rejects an extraction that may never have run: ls q1-sales.xlsx || exit 0; unzip -p q1-sales.xlsx xl/worksheets/sheet1.xml
+ FAIL  tests/unit/scripts/e2eCoreAttachmentFlow.test.ts > e2e-core F10 verdict on synthetic snapshots (final delivery + real read evidence) > rejects an extraction that may never have run: true || { ls q1-sales.xlsx; unzip -p q1-sales.xlsx xl/worksheets/sheet1.xml; }
+ FAIL  tests/unit/scripts/e2eCoreAttachmentFlow.test.ts > e2e-core F10 verdict on synthetic snapshots (final delivery + real read evidence) > rejects an extraction that may never have run: true || (ls q1-sales.xlsx; unzip -p q1-sales.xlsx xl/worksheets/sheet1.xml)
+ FAIL  tests/unit/scripts/e2eCoreAttachmentFlow.test.ts > e2e-core F10 verdict on synthetic snapshots (final delivery + real read evidence) > rejects an extraction that may never have run: if ls q1-sales.xlsx; then unzip -p q1-sales.xlsx xl/worksheets/sheet1.xml; fi
+ FAIL  tests/unit/scripts/e2eCoreAttachmentFlow.test.ts > e2e-core F10 verdict on synthetic snapshots (final delivery + real read evidence) > rejects an extraction that may never have run: while false; do unzip -p q1-sales.xlsx xl/worksheets/sheet1.xml; done
+ FAIL  tests/unit/scripts/e2eCoreAttachmentFlow.test.ts > e2e-core F10 verdict on synthetic snapshots (final delivery + real read evidence) > rejects an extraction that may never have run: true || \
+unzip -p q1-sales.xlsx xl/worksheets/sheet1.xml
+ FAIL  tests/unit/scripts/e2eCoreAttachmentFlow.test.ts > e2e-core F10 verdict on synthetic snapshots (final delivery + real read evidence) > rejects an extraction that may never have run: true # ls q1-sales.xlsx; unzip -p q1-sales.xlsx xl/worksheets/sheet1.xml
+ FAIL  tests/unit/scripts/e2eCoreAttachmentFlow.test.ts > e2e-core F10 verdict on synthetic snapshots (final delivery + real read evidence) > rejects an extraction that may never have run: true || { ls q1-sales.xlsx; unzip -p q1-sales.xlsx xl/worksheets/sheet1.xml; }
+ FAIL  tests/unit/scripts/e2eCoreAttachmentFlow.test.ts > e2e-core F10 verdict on synthetic snapshots (final delivery + real read evidence) > rejects an extraction that may never have run: true || (ls q1-sales.xlsx; unzip -p q1-sales.xlsx xl/worksheets/sheet1.xml)
+ FAIL  tests/unit/scripts/e2eCoreAttachmentFlow.test.ts > e2e-core F10 verdict on synthetic snapshots (final delivery + real read evidence) > rejects an extraction that may never have run: if ls q1-sales.xlsx; then unzip -p q1-sales.xlsx xl/worksheets/sheet1.xml; fi
+ FAIL  tests/unit/scripts/e2eCoreAttachmentFlow.test.ts > e2e-core F10 verdict on synthetic snapshots (final delivery + real read evidence) > rejects an extraction that may never have run: while false; do unzip -p q1-sales.xlsx xl/worksheets/sheet1.xml; done
+ FAIL  tests/unit/scripts/e2eCoreAttachmentFlow.test.ts > e2e-core F10 verdict on synthetic snapshots (final delivery + real read evidence) > rejects an extraction that may never have run: true || \
+unzip -p q1-sales.xlsx xl/worksheets/sheet1.xml
+ FAIL  tests/unit/scripts/e2eCoreAttachmentFlow.test.ts > e2e-core F10 verdict on synthetic snapshots (final delivery + real read evidence) > rejects an extraction that may never have run: true # ls q1-sales.xlsx; unzip -p q1-sales.xlsx xl/worksheets/sheet1.xml
+ FAIL  tests/unit/scripts/e2eCoreAttachmentFlow.test.ts > e2e-core F10 verdict on synthetic snapshots (final delivery + real read evidence) > rejects an extraction that may never have run: true || (ls q1-sales.xlsx; unzip -p q1-sales.xlsx xl/worksheets/sheet1.xml)
+ FAIL  tests/unit/scripts/e2eCoreAttachmentFlow.test.ts > e2e-core F10 verdict on synthetic snapshots (final delivery + real read evidence) > rejects an extraction that may never have run: if ls q1-sales.xlsx; then unzip -p q1-sales.xlsx xl/worksheets/sheet1.xml; fi
+ FAIL  tests/unit/scripts/e2eCoreAttachmentFlow.test.ts > e2e-core F10 verdict on synthetic snapshots (final delivery + real read evidence) > rejects an extraction that may never have run: while false; do unzip -p q1-sales.xlsx xl/worksheets/sheet1.xml; done
+ FAIL  tests/unit/scripts/e2eCoreAttachmentFlow.test.ts > e2e-core F10 verdict on synthetic snapshots (final delivery + real read evidence) > rejects an extraction that may never have run: true || \
+unzip -p q1-sales.xlsx xl/worksheets/sheet1.xml
+ FAIL  tests/unit/scripts/e2eCoreAttachmentFlow.test.ts > e2e-core F10 verdict on synthetic snapshots (final delivery + real read evidence) > rejects an extraction that may never have run: true # ls q1-sales.xlsx; unzip -p q1-sales.xlsx xl/worksheets/sheet1.xml
+ FAIL  tests/unit/scripts/e2eCoreAttachmentFlow.test.ts > e2e-core F10 verdict on synthetic snapshots (final delivery + real read evidence) > rejects an extraction that may never have run: if ls q1-sales.xlsx; then unzip -p q1-sales.xlsx xl/worksheets/sheet1.xml; fi
+ FAIL  tests/unit/scripts/e2eCoreAttachmentFlow.test.ts > e2e-core F10 verdict on synthetic snapshots (final delivery + real read evidence) > rejects an extraction that may never have run: while false; do unzip -p q1-sales.xlsx xl/worksheets/sheet1.xml; done
+ FAIL  tests/unit/scripts/e2eCoreAttachmentFlow.test.ts > e2e-core F10 verdict on synthetic snapshots (final delivery + real read evidence) > rejects an extraction that may never have run: true || \
+unzip -p q1-sales.xlsx xl/worksheets/sheet1.xml
+ FAIL  tests/unit/scripts/e2eCoreAttachmentFlow.test.ts > e2e-core F10 verdict on synthetic snapshots (final delivery + real read evidence) > rejects an extraction that may never have run: true # ls q1-sales.xlsx; unzip -p q1-sales.xlsx xl/worksheets/sheet1.xml
+ FAIL  tests/unit/scripts/e2eCoreAttachmentFlow.test.ts > e2e-core F10 verdict on synthetic snapshots (final delivery + real read evidence) > rejects an extraction that may never have run: while false; do unzip -p q1-sales.xlsx xl/worksheets/sheet1.xml; done
+ FAIL  tests/unit/scripts/e2eCoreAttachmentFlow.test.ts > e2e-core F10 verdict on synthetic snapshots (final delivery + real read evidence) > rejects an extraction that may never have run: true || \
+unzip -p q1-sales.xlsx xl/worksheets/sheet1.xml
+ FAIL  tests/unit/scripts/e2eCoreAttachmentFlow.test.ts > e2e-core F10 verdict on synthetic snapshots (final delivery + real read evidence) > rejects an extraction that may never have run: true # ls q1-sales.xlsx; unzip -p q1-sales.xlsx xl/worksheets/sheet1.xml
+ FAIL  tests/unit/scripts/e2eCoreAttachmentFlow.test.ts > e2e-core F10 verdict on synthetic snapshots (final delivery + real read evidence) > rejects an extraction that may never have run: true || \
+unzip -p q1-sales.xlsx xl/worksheets/sheet1.xml
+ FAIL  tests/unit/scripts/e2eCoreAttachmentFlow.test.ts > e2e-core F10 verdict on synthetic snapshots (final delivery + real read evidence) > rejects an extraction that may never have run: true # ls q1-sales.xlsx; unzip -p q1-sales.xlsx xl/worksheets/sheet1.xml
+ FAIL  tests/unit/scripts/e2eCoreAttachmentFlow.test.ts > e2e-core F10 verdict on synthetic snapshots (final delivery + real read evidence) > rejects an extraction that may never have run: true # ls q1-sales.xlsx; unzip -p q1-sales.xlsx xl/worksheets/sheet1.xml
+AssertionError: promise resolved "undefined" instead of rejecting
+ FAIL  tests/unit/scripts/e2eCoreAttachmentFlow.test.ts > e2e-core F10 verdict on synthetic snapshots (final delivery + real read evidence) > accepts an extraction that must have run: uv run --directory elsewhere true; unzip -p q1-sales.xlsx xl/worksheets/sheet1.xml
+AssertionError: promise rejected "Error: 没有读取本题 q1-sales.xlsx 的工具成功事件：
+ FAIL  tests/unit/scripts/e2eCoreAttachmentFlow.test.ts > e2e-core F10 verdict on synthetic snapshots (final delivery + real read evidence) > rejects when the script, directory or outcome is not established (脚本可能没写成，跑它失败也看不出来)
+ FAIL  tests/unit/scripts/e2eCoreAttachmentFlow.test.ts > e2e-core F10 verdict on synthetic snapshots (final delivery + real read evidence) > rejects when the script, directory or outcome is not established (起始目录不是本题的工作目录)
+ FAIL  tests/unit/scripts/e2eCoreAttachmentFlow.test.ts > e2e-core F10 verdict on synthetic snapshots (final delivery + real read evidence) > rejects when the script, directory or outcome is not established (放到后台跑，成功只是启动了)
+ FAIL  tests/unit/scripts/e2eCoreAttachmentFlow.test.ts > e2e-core F10 verdict on synthetic snapshots (final delivery + real read evidence) > rejects when the script, directory or outcome is not established (起始目录不是本题的工作目录)
+ FAIL  tests/unit/scripts/e2eCoreAttachmentFlow.test.ts > e2e-core F10 verdict on synthetic snapshots (final delivery + real read evidence) > rejects when the script, directory or outcome is not established (放到后台跑，成功只是启动了)
+ FAIL  tests/unit/scripts/e2eCoreAttachmentFlow.test.ts > e2e-core F10 verdict on synthetic snapshots (final delivery + real read evidence) > rejects when the script, directory or outcome is not established (放到后台跑，成功只是启动了)
+AssertionError: promise resolved "undefined" instead of rejecting
+ FAIL  tests/unit/scripts/e2eCoreAttachmentFlow.test.ts > e2e-core F10 verdict on synthetic snapshots (final delivery + real read evidence) > agrees with trying every combination of outcomes on all short commands
 AssertionError: expected [ …(119) ] to deeply equal []
+ Test Files  1 failed (1)
       Tests  18 failed | 507 passed (525)
 ```
 
 只撤销轮次起点修复：
 
 ```text
- FAIL  … keeps the read made before the work was handed to the background
+ FAIL  tests/unit/scripts/e2eCoreAttachmentFlow.test.ts > e2e-core F10 verdict on synthetic snapshots (final delivery + real read evidence) > keeps the read made before the work was handed to the background
 AssertionError: promise rejected "Error: 没有读取本题 q1-sales.xlsx 的工具成功事件：
+ Test Files  1 failed (1)
       Tests  1 failed | 526 passed (527)
 ```
 
