@@ -113,6 +113,8 @@ export function resolveStoppedTaskOutcome(input: {
   /** detail 已是宿主按结构化结局写好的折叠句（见 backgroundRunOutcome）：原样当失败说明，不再按措辞改写。 */
   hostWritten?: boolean;
   requestedFileDelivered?: boolean;
+  /** An additional negative signal only. It cannot supply a missing receipt. */
+  reportedUnfinished?: boolean;
   /** 停下前已经送出的点击、按键、输入：说明里先请用户核对目标窗口，再谈继续。 */
   sentActions?: SentActions;
 }): StoppedTaskOutcome {
@@ -149,7 +151,7 @@ export function resolveStoppedTaskOutcome(input: {
         kind: 'error',
       };
     }
-    if (!input.requestedFileDelivered && opensWithUnfinished(detail)) {
+    if (!input.requestedFileDelivered && (input.reportedUnfinished || opensWithUnfinished(detail))) {
       // notice → task.stopped.content → 对话里的红色失败块（只放首行）；detail → [任务结果] 行 / 查看详情（全文）。
       const plain = toPlainText(detail);
       const firstLine = plain.split('\n').map((line) => line.trim()).find(Boolean) ?? '';

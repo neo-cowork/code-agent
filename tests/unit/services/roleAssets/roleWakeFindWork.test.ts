@@ -105,7 +105,7 @@ import {
   storeWakeProposalsFromWake,
 } from '../../../../src/host/services/roleAssets/roleWakeFindWork';
 import { appendRoleHistory, ensureRoleAssetDirs, loadRoleHistory } from '../../../../src/host/services/roleAssets/roleAssetService';
-import { getRoleWakeLedgerPath, getRoleWakeProposalsPath } from '../../../../src/host/services/roleAssets/roleAssetPaths';
+import { getRoleDir, getRoleWakeLedgerPath, getRoleWakeProposalsPath } from '../../../../src/host/services/roleAssets/roleAssetPaths';
 import { WAKE_CREATE_ROLE_PREFIX } from '../../../../src/shared/contract/roleAssets';
 import { ROLE_PROACTIVITY } from '../../../../src/shared/constants';
 import type { CapabilityCenterItem } from '../../../../src/shared/contract/capability';
@@ -194,6 +194,7 @@ describe('roleWakeFindWork — ① wakeRole 行为', () => {
     harness.listCapabilities.mockImplementation(async () => ({ items: [] }));
   });
   afterEach(async () => {
+    vi.useRealTimers();
     await fs.rm(harness.configDir.dir, { recursive: true, force: true });
   });
 
@@ -307,7 +308,13 @@ describe('roleWakeFindWork — ① wakeRole 行为', () => {
     expect(harness.notifyRoleWakeOutput).toHaveBeenCalledTimes(2);
   });
 
-  it('records a no-products silence without invoking the model', async () => {
+  async function startDayEight(): Promise<void> {
+    const { birthtimeMs } = await fs.stat(getRoleDir(RESEARCHER));
+    vi.setSystemTime(new Date(Math.ceil(birthtimeMs) + 7 * 24 * 60 * 60 * 1000));
+  }
+
+  it('records a no-products silence on Day 8 without invoking the model', async () => {
+    await startDayEight();
     await wakeRole(RESEARCHER, 'cadence');
     expect((await rawWakeRows()).map((line) => JSON.parse(line))).toMatchObject([
       { decision: 'silent', reason: 'no_products', basisIds: [] },
@@ -369,7 +376,8 @@ describe('roleWakeFindWork — ① wakeRole 行为', () => {
     expect(result.decision).toBe('report');
   });
 
-  it('空履历 + 无已连接源：维持既有静默，不烧模型 token', async () => {
+  it('首周过后，空履历 + 无已连接源：维持既有静默，不烧模型 token', async () => {
+    await startDayEight();
     primeWakeOutput('不应被调用');
     const result = await wakeRole(RESEARCHER, 'cadence');
     expect(result.status).toBe('completed');
@@ -522,6 +530,29 @@ describe('roleWakeFindWork — ① wakeRole 行为', () => {
       roleId: RESEARCHER,
       finalOutput: PROPOSALS_FENCE([{ ...createRoleProposal, draft: { name: 'Supplier' }, prompt: 'Draft' }]),
     })).toBe(0);
+  });
+
+  it('serializes dismissal with a scheduled update and counts only new cards that fit', async () => {
+    const store = (...items: unknown[]) => storeWakeProposalsFromWake({
+      roleId: RESEARCHER, finalOutput: PROPOSALS_FENCE(items),
+    });
+    const renamed = { ...createRoleProposal, title: 'Delegate supplier follow-up' };
+    const brief = { title: 'Research brief', prompt: 'Draft the weekly research brief' };
+    const outline = { title: 'Interview outline', prompt: 'Plan an interview' };
+    const overflow = { title: 'Watch list', prompt: 'Draft a watch list' };
+
+    expect(await store(createRoleProposal, renamed)).toBe(1);
+    expect(await store(renamed)).toBe(0);
+    expect(await Promise.all([
+      dismissWakeProposal(RESEARCHER, createRoleProposal.title),
+      store(renamed, brief),
+    ])).toEqual([{ success: true }, 1]);
+    expect(await store(renamed, outline, overflow)).toBe(1);
+    expect(await store(overflow)).toBe(0);
+    expect(await listWakeProposals(RESEARCHER)).toMatchObject([brief, outline]);
+    expect(await acceptWakeProposal(RESEARCHER, brief.title)).toEqual({ prompt: brief.prompt });
+    expect(await store(renamed)).toBe(0);
+    expect(await listWakeProposals(RESEARCHER)).toMatchObject([outline]);
   });
 
   it.each([

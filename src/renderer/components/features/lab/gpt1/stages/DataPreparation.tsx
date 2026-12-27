@@ -8,18 +8,6 @@ import { ChevronRight, Plus, Database, BarChart3, FileText } from 'lucide-react'
 import { useI18n } from '../../../../../hooks/useI18n';
 import { interpolatePlural } from '../../../../../i18n/interpolate';
 
-// 示例对话数据
-const sampleDialogues = [
-  { user: '你好', assistant: '你好！很高兴和你聊天。' },
-  { user: '今天天气怎么样', assistant: '我无法看到外面的天气，你那里天气如何？' },
-  { user: '你叫什么名字', assistant: '我是一个AI助手，你可以叫我小助手。' },
-  { user: '给我讲个笑话', assistant: '好的！为什么程序员不喜欢户外？因为有太多的bugs！' },
-  { user: '你会做什么', assistant: '我可以回答问题、聊天、讲笑话，还能帮你思考问题。' },
-  { user: '你喜欢什么颜色', assistant: '作为AI，我没有真正的偏好，但我觉得蓝色很平静。' },
-  { user: '帮我写一首诗', assistant: '春风拂面暖，花开满园香。愿你心情好，快乐每一天。' },
-  { user: '今天心情不好', assistant: '我理解你的感受。要不要聊聊发生了什么？我在这里陪你。' },
-];
-
 // 数据统计
 const dataStats = {
   dialoguePatterns: 27,
@@ -35,8 +23,9 @@ interface Props {
 export const DataPreparation: React.FC<Props> = ({ onComplete }) => {
   const { t } = useI18n();
   const dp = t.labGpt1.dataPreparation;
+  const sampleDialogues = t.labSamples.gpt1.sampleDialogues;
   const [customDialogue, setCustomDialogue] = useState({ user: '', assistant: '' });
-  const [addedDialogues, setAddedDialogues] = useState<typeof sampleDialogues>([]);
+  const [addedDialogues, setAddedDialogues] = useState<Array<{ user: string; assistant: string }>>([]);
 
   const handleAddDialogue = () => {
     if (customDialogue.user.trim() && customDialogue.assistant.trim()) {

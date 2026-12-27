@@ -11,12 +11,13 @@
 import * as fs from 'fs/promises';
 import * as path from 'path';
 import { getHostUiLocale } from '../../config/hostUiLocale';
+import { formatFirstWeekFindWorkPrompt } from '../../prompts/roleFirstWeekFindWork';
 import { createLogger } from '../infra/logger';
 import { ROLE_PROACTIVITY } from '../../../shared/constants';
 import { WAKE_CREATE_ROLE_PREFIX, type RoleProactivityConfig, type RoleWakeDecision, type RoleWakeProposal } from '../../../shared/contract/roleAssets';
 import { getRoleWakeProposalsPath, isSafeRoleId } from './roleAssetPaths';
 import { listConnectedSourceNames } from './roleFirstWake';
-import { topicExcludeHits } from './wakeRationale';
+import { formatTopicPreferencePrompt, topicExcludeHits } from './wakeRationale';
 
 const logger = createLogger('RoleWakeFindWork');
 
@@ -291,6 +292,11 @@ export async function resolveWakeExternalDelta(input: {
   };
 }
 
+export async function buildFirstWeekFindWorkPrompt(roleId: string, config: RoleProactivityConfig): Promise<string> {
+  const avoidTitles = activeAvoidTitles(await readWakeProposalsState(roleId));
+  return formatFirstWeekFindWorkPrompt(formatTopicPreferencePrompt(config), avoidTitles, getHostUiLocale());
+}
+
 /** 醒来跑完后：解析提议块并落盘（与决策无关；无块/坏块不动现有 pending）。返回入库条数。 */
 export async function storeWakeProposalsFromWake(input: {
   roleId: string;
@@ -305,13 +311,13 @@ export async function storeWakeProposalsFromWake(input: {
       avoidRoleKeys: [...state.proposals.flatMap(roleKeys), ...activeDismissals(state).flatMap((entry) => entry.roleKeys ?? [])],
       ...(input.config ? { config: input.config } : {}),
     });
-    if (parsed.length === 0) return 0;
-    logger.info('Wake proposals stored', { roleId: input.roleId, stored: parsed.length });
+    const added = parsed.slice(0, Math.max(0, ROLE_PROACTIVITY.MAX_PROPOSALS - state.proposals.length));
+    if (added.length === 0) return 0;
+    logger.info('Wake proposals stored', { roleId: input.roleId, stored: added.length });
     const createdAt = new Date().toISOString();
-    state.proposals = [...state.proposals, ...parsed.map((p) => ({ ...p, createdAt }))]
-      .slice(0, ROLE_PROACTIVITY.MAX_PROPOSALS);
+    state.proposals.push(...added.map((p) => ({ ...p, createdAt })));
     await writeWakeProposalsState(input.roleId, state);
-    return parsed.length;
+    return added.length;
   });
 }
 

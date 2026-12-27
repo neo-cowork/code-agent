@@ -3,50 +3,35 @@
 // 与首次醒来卡同位挂在专家主会话顶部（RoleFirstWakeThreadBanner）。点击 = 以提议
 // prompt 在该专家会话开一轮对话（发送/写日历仍走审批）；「先不」= 搁置期内不再出现。
 // ============================================================================
-import React, { useEffect, useState } from 'react';
+import React, { useState } from 'react';
 import type { RoleWakeProposal } from '@shared/contract/roleAssets';
 import { useI18n } from '../../../hooks/useI18n';
 import { DomainInvokeError } from '../../../services/ipcService';
-import { acceptWakeProposal, dismissWakeProposal, getFirstWake, listWakeProposals } from '../../../services/rolesClient';
-import { useAppStore } from '../../../stores/appStore';
+import { acceptWakeProposal, dismissWakeProposal } from '../../../services/rolesClient';
 import { Button } from '../../primitives/Button';
 import { startCreateRoleChat } from '../../../utils/startCreateRoleChat';
+import { useWakeProposals } from './useWakeProposals';
 import { prepareExpertThread } from '../../../utils/inviteExpert';
 
 interface RoleWakeProposalsCardProps {
   roleId: string;
   /** 包一层会话顶部的栏宽（与 RoleFirstWakeCard.framed 同款）。 */
   framed?: boolean;
-  /** The expert welcome page already loaded the proposals it wants to display. */
-  loadedProposals?: RoleWakeProposal[];
 }
 
-export const RoleWakeProposalsCard: React.FC<RoleWakeProposalsCardProps> = ({ roleId, framed = false, loadedProposals }) => {
+export const RoleWakeProposalsCard: React.FC<RoleWakeProposalsCardProps> = ({ roleId, framed }) => {
+  const { proposals, remove } = useWakeProposals(roleId);
+  return <RoleWakeProposalList roleId={roleId} framed={framed} proposals={proposals} remove={remove} />;
+};
+
+export const RoleWakeProposalList: React.FC<RoleWakeProposalsCardProps & {
+  proposals: RoleWakeProposal[];
+  remove: (title: string) => void;
+}> = ({ roleId, framed, proposals, remove }) => {
   const { t } = useI18n();
   const copy = t.roleWakeProposals;
-  const firstWakeCardRoleId = useAppStore((state) => state.firstWakeCardRoleId);
-  const [proposals, setProposals] = useState<RoleWakeProposal[] | null>(null);
   const [busy, setBusy] = useState(false);
-
-  useEffect(() => {
-    let cancelled = false;
-    // 首次醒来卡片可见时不出现（2026-11-05 owner 返修 A）：只允许无首次醒来卡时渲染
-    // （firstWake 为 null 或已 skipped），避免两套建议和「先不用 / 先不」同时竞争。
-    void Promise.all([loadedProposals ?? listWakeProposals(roleId), getFirstWake(roleId)])
-      .then(([next, wake]) => {
-        if (cancelled) return;
-        const firstWakeVisible = wake !== null && wake !== undefined && wake.state !== 'skipped';
-        setProposals(firstWakeVisible ? [] : next);
-      })
-      .catch(() => { if (!cancelled) setProposals([]); });
-    return () => { cancelled = true; };
-  }, [roleId, firstWakeCardRoleId, loadedProposals]);
-
-  if (firstWakeCardRoleId === roleId || proposals === null || proposals.length === 0) return null;
-
-  const remove = (title: string): void => {
-    setProposals((prev) => (prev ?? []).filter((p) => p.title !== title));
-  };
+  if (!proposals.length) return null;
 
   const handleAccept = async (proposal: RoleWakeProposal): Promise<void> => {
     if (busy) return;

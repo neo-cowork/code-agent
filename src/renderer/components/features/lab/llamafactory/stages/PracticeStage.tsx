@@ -346,7 +346,7 @@ export const PracticeStage: React.FC<PracticeStageProps> = ({ onBack }) => {
           {p.takeaways.map((item) => (
             <li key={item.label} className="flex items-start gap-2">
               <span className="text-badge-warning">•</span>
-              <span><strong className="text-zinc-400">{item.label}</strong>：{item.text}</span>
+              <span><strong className="text-zinc-400">{item.label}</strong>{t.punctuation.colon}{item.text}</span>
             </li>
           ))}
         </ul>

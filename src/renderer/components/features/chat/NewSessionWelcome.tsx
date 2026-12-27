@@ -14,12 +14,13 @@ import { formatRelativeTime } from '../../../utils/i18nTime';
 import { useProjectNameStore } from '../../../stores/projectNameStore';
 import { isBlankNewSession, type SessionWithMeta } from '../../../stores/sessionStore';
 import { DomainInvokeError } from '../../../services/ipcService';
-import { acceptWakeProposal, listRoles, listWakeProposals } from '../../../services/rolesClient';
+import { acceptWakeProposal, listRoles } from '../../../services/rolesClient';
 import { PlanetSphere } from '../../brand/PlanetSphere';
 import { resolveRoleIcon } from '../shared/RoleIcon';
 import { usePinnedLibraryItems } from './ChatInput/PinnedLibraryChips';
 import { resolveBannerRoleId } from './RoleFirstWakeCard';
-import { RoleWakeProposalsCard } from './RoleWakeProposalsCard';
+import { RoleWakeProposalList } from './RoleWakeProposalsCard';
+import { useWakeProposals } from './useWakeProposals';
 
 type ResumableSession = Pick<
   SessionWithMeta,
@@ -81,8 +82,9 @@ export function buildDefaultSuggestions(t: Translations): SuggestionItem[] {
 interface ExpertRoleInfo {
   /** 展示名（RolePanelEntry.displayName；缺省回退 roleId，同 RoleFirstWakeCard 的兜底） */
   name: string;
-  cards: SuggestionItem[];
-  roleDrafts: RoleWakeProposal[];
+  roleId: string;
+  icon?: string;
+  quickPrompts: readonly string[];
 }
 
 function buildExpertRoleCards(
@@ -160,7 +162,11 @@ export const NewSessionWelcome: React.FC<{
   // 分支接住，显示「继续上次的会话：{角色名}」+「这条会话还没有内容」，对刚建好的
   // 专家 thread 自相矛盾（2026-11-05 owner 返修）。专家分支优先于 resumed 分支。
   const expertRoleId = resolveBannerRoleId(session ?? undefined);
-  const [expert, setExpert] = useState<ExpertRoleInfo | null>(null);
+  const [info, setExpert] = useState<ExpertRoleInfo | null>(null);
+  const expert = info?.roleId === expertRoleId ? info : null;
+  const { proposals, remove: removeWakeProposalCard } = useWakeProposals(expertRoleId);
+  const roleDrafts = proposals.filter((proposal) => proposal.kind === 'create_role');
+  const cards = expert ? buildExpertRoleCards(expert.icon, expert.quickPrompts, proposals, 4 - roleDrafts.length) : [];
 
   useEffect(() => {
     if (!expertRoleId) {
@@ -169,20 +175,20 @@ export const NewSessionWelcome: React.FC<{
     }
     let cancelled = false;
     // 卡片数据只取角色既有数据（醒来提议 + 快捷开场 prompt），不加模型调用、不编造。
-    void Promise.all([listRoles(), listWakeProposals(expertRoleId)])
-      .then(([entries, proposals]) => {
+    void listRoles()
+      .then((entries) => {
         if (cancelled) return;
         const entry = entries.find((candidate) => candidate.roleId === expertRoleId);
-        const roleDrafts = proposals.filter((proposal) => proposal.kind === 'create_role');
         setExpert({
+          roleId: expertRoleId,
+          icon: entry?.icon,
           name: (entry?.displayName?.trim() ? localizeBuiltinRole(expertRoleId, { name: entry.displayName.trim() }, language).name : '') || expertRoleId,
-          cards: buildExpertRoleCards(entry?.icon, localizeBuiltinRoleCopy(expertRoleId, { quickPrompts: entry?.quickPrompts ?? [] }, language).quickPrompts, proposals, 4 - roleDrafts.length),
-          roleDrafts,
+          quickPrompts: localizeBuiltinRoleCopy(expertRoleId, { quickPrompts: entry?.quickPrompts ?? [] }, language).quickPrompts,
         });
       })
       .catch(() => {
         // roles IPC 不可用：保底用 roleId 命名、不摆卡（展示名兜底与 RoleFirstWakeCard 一致）
-        if (!cancelled) setExpert({ name: expertRoleId, cards: [], roleDrafts: [] });
+        if (!cancelled) setExpert(null);
       });
     return () => { cancelled = true; };
   }, [expertRoleId, language]);
@@ -210,12 +216,6 @@ export const NewSessionWelcome: React.FC<{
       return;
     }
     onSend(prompt);
-  };
-  const removeWakeProposalCard = (title: string) => {
-    setExpert((current) => current ? {
-      ...current,
-      cards: current.cards.filter((card) => card.wakeProposalTitle !== title),
-    } : current);
   };
   const handleSuggestionActivate = (prompt: string, wakeProposalTitle?: string) => {
     if (!expertRoleId) {
@@ -283,16 +283,16 @@ export const NewSessionWelcome: React.FC<{
           </div>
         )}
 
-        {expertRoleId && expert && expert.roleDrafts.length > 0 && (
-          <RoleWakeProposalsCard roleId={expertRoleId} loadedProposals={expert.roleDrafts} />
+        {expertRoleId && expert && roleDrafts.length > 0 && (
+          <RoleWakeProposalList roleId={expertRoleId} proposals={roleDrafts} remove={removeWakeProposalCard} />
         )}
         {expertRoleId ? (
           // 专家空态：只摆角色自己的建议（醒来提议 + 快捷开场 prompt，≤4 张，同一
           // 一键直发 / 填草稿行为），不受工作区或 pin 材料影响；角色没有建议时不摆，绝不回退到
           // 与专家无关的通用职场模板卡。
-          expert !== null && expert.cards.length > 0 && (
+          cards.length > 0 && (
             <div className="grid grid-cols-2 gap-3">
-              {expert.cards.map((card, index) => (
+              {cards.map((card, index) => (
                 <SuggestionCard
                   key={`${card.prompt}-${index}`}
                   {...card}
