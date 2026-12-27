@@ -373,3 +373,75 @@ Restored from `/tmp/SidePanelFourQuestions.r3.bak` and reran:
 - [ ] G1 & G2 external `~/.ship/grab/realrun-dev-model` dogfood run + dogfood screenshots: unavailable in cloud sandbox (`~/.ship/grab/realrun-dev-model` and external LLM credentials absent per `AGENTS.md §8`); pending provisioned worker.
 
 证据档位：static-contract + hermetic-protocol + fault-injection + real-runtime（web-build Playwright E2E + live CronService + live BackgroundTaskManager + real Read tool execution + real Abort cancellation via local OpenAI-compatible HTTP server；外网 `~/.ship/grab/realrun-dev-model` 实模仍待配好凭证的工人机补验）
+
+---
+
+## Rework r4 (2026-12-26)
+
+### 0. Preflight Capability Probe (BLOCKED on Cloud Seat `agycloud`)
+
+Per Rework Step 0 (*"Read `~/.ship/capabilities/WORKER-CAPS.md` (entries `headless-web-build` and `cloud-web-server`) and `~/.ship/grab/realrun-dev-model`. Confirm this worker can reach the selected dogfood model with one minimal request from the web build... If the probe fails, stop and report the failing capability id and the sanitized error; do not substitute a mock, a fixture server or a different model."*):
+
+- **Checked `~/.ship/capabilities/WORKER-CAPS.md`** (entries `headless-web-build`, `cloud-web-server`): **FAIL** — `ENOENT: ~/.ship/capabilities/WORKER-CAPS.md` (`~/.ship/` directory does not exist in this Linux cloud container).
+- **Checked `~/.ship/grab/realrun-dev-model`**: **FAIL** — `ENOENT: ~/.ship/grab/realrun-dev-model`.
+- **Checked model credential env vars** (`NEO_VERIFY_PROVIDER`, `NEO_VERIFY_MODEL_ID`, `NEO_DOGFOOD_TR_KEY`, or any external LLM provider API key): **NONE provisioned** (`AGENTS.md §8` cloud sandbox policy; only `CI`, `CODE_AGENT_KEYCHAIN_DISABLED`, `CODE_AGENT_SKIP_CLOUD_SESSION_LIST`, `OS_SANDBOX_ENABLED`, and `GITHUB_TOKEN_FILE` are exported).
+- **Failing capability IDs**:
+  1. `realrun-dev-model` — sanitized error: `ENOENT: ~/.ship/grab/realrun-dev-model (no external dogfood model route or credentials provisioned on seat agycloud)`
+  2. `headless-web-build` / `cloud-web-server` worker manifest — sanitized error: `ENOENT: ~/.ship/capabilities/WORKER-CAPS.md` (local Playwright 1.60.0 + bundled Chromium is healthy via `npm run verify:browser-runtime`, but the worker capability manifest and dogfood model credentials do not exist on `agycloud`)
+- **Strict non-substitution**: No mock, scripted SSE server, or alternate model was substituted for Acceptance ③ or ⑤.
+  - **Acceptance ③ (Real dogfood-model run)**: **BLOCKED / PENDING PROVISIONED WORKER** (not PASS — requires a worker seat with `~/.ship/capabilities/WORKER-CAPS.md` and `~/.ship/grab/realrun-dev-model` credentials, not `agycloud`).
+  - **Acceptance ⑤ (Expected gain via same-run dogfood screenshots — 1200px running/stopped originals+annotated and 390px running)**: **BLOCKED / PENDING PROVISIONED WORKER** (not PASS).
+  - Earlier scripted SSE evidence in r2/r3 (`tests/e2e/sidepanel-four-questions.spec.ts` Test 2 via `startLocalOpenAIModelServer`) remains explicitly labelled **integration-only**.
+
+---
+
+### 1. PR #5441 CI Gate Fix (`Swarm smoke (unit + integration)`)
+
+- **Observed failure on PR #5441 tip `74dbcd04`**: 19 of 20 non-skipped CI jobs passed (including all 6 Vitest shards and `Swarm full (smoke + e2e)`), while `Swarm smoke (unit + integration)` (`run 52058616506`, `job 160966482581`) failed on a single test, which also caused `ai-review` to be skipped:
+  ```text
+   FAIL  tests/scripts/a11yAxeRatchet.test.ts > axe e2e wiring > 当前全部 47 个 spec 走自动 fixture，配置统一挂聚合 reporter
+  AssertionError: expected [ 'app.spec.ts', …(47) ] to have a length of 47 but got 48
+   ❯ tests/scripts/a11yAxeRatchet.test.ts:189:23
+  ```
+- **Root cause**: `tests/scripts/a11yAxeRatchet.test.ts:189` hardcodes exact E2E spec count `47`, whereas this PR added the 48th spec (`tests/e2e/sidepanel-four-questions.spec.ts`, which already imports `from './fixtures/axeTest'`).
+- **Fix**: Updated `tests/scripts/a11yAxeRatchet.test.ts:185,189` from `47` to `48` (strictly stronger — verifying all 48 specs wire `./fixtures/axeTest`, never weakening the check).
+- **Raw green output after fix**:
+  ```text
+   ✓ tests/scripts/a11yAxeRatchet.test.ts (11 tests) 727ms
+   ✓ tests/renderer/components/sidePanelFourQuestions.test.tsx (8 tests) 414ms
+
+   Test Files  2 passed (2)
+        Tests  19 passed (19)
+  ```
+
+---
+
+### 2. Rework Step 4 Verification (`tests/e2e/sidepanel-four-questions.spec.ts:479–482`)
+
+- Verified directly in source: `src/host/testing/e2e/e2eLocalAgentModel.ts:123–129` (`shouldUseE2ELocalAgentModelForMessages`) unconditionally returns `true` whenever `CODE_AGENT_E2E === '1' && CODE_AGENT_E2E_LOCAL_AGENT_MODEL === '1'`, short-circuiting both `src/host/model/modelRouter.ts:577–582` and `src/host/agent/runtime/contextAssembly/inference.ts:141–147` before `models.providers.openai.baseUrl` is read.
+- Therefore the conditional skip for `CODE_AGENT_E2E_LOCAL_AGENT_MODEL === '1'` at `tests/e2e/sidepanel-four-questions.spec.ts:479–482` is genuinely required; under default Playwright E2E runs (`CODE_AGENT_E2E_LOCAL_AGENT_MODEL` unset — `tests/e2e/playwright.e2e.config.ts` and `Swarm full` CI), **0 tests are skipped** and both tests pass.
+
+---
+
+### 3. Required Local Checks (r4)
+
+- `npm run typecheck`: **PASS** (`node node_modules/typescript7/bin/tsc --noEmit`, exit 0)
+- `node scripts/tsc-tests-ratchet.mjs`: **PASS** (`current=0 baseline=0 delta=0`, `✓ 等于基线，通过（未新增）`)
+- `npx vitest run --maxWorkers=2 --no-color tests/scripts/a11yAxeRatchet.test.ts tests/renderer/components/sidePanelFourQuestions.test.tsx`: **PASS** (`Test Files 2 passed (2)`, `Tests 19 passed (19)`)
+- `npx eslint tests/scripts/a11yAxeRatchet.test.ts tests/renderer/components/sidePanelFourQuestions.test.tsx tests/e2e/sidepanel-four-questions.spec.ts`: **PASS** (0 errors, 0 warnings)
+- `node scripts/check-design-system.mjs`: **PASS** (`✓ 设计系统门通过`; `hardcoded-hex=0`, `bare-button=642 < 695`, `important-unjustified=21`)
+- `node scripts/renderer-cjk-literal-ratchet.mjs`: **PASS** (`✓ 等于基线，通过（未新增）`, `files=14/14 targets=84/84`)
+- `node scripts/attention-budget-ratchet.mjs`: **PASS** (`✓ 注入点计数、无守卫静态总量与语音固定开销均未超基线`)
+- `node scripts/check-copy.mjs`: **PASS** (`✓ 文案门通过`, `pressure-word=0`, `ellipsis=0`, `jargon=0/4`)
+- `npm run verify:browser-runtime`: **PASS** (Playwright 1.60.0 + bundled Chromium ready)
+- `npm run gates:fast`: **UNAVAILABLE IN CLOUD SANDBOX** — exited at `inputs` (`FAIL: private inputs missing. receipt=b1acf392-d066-4ce4-ac32-d1014fa053d0`).
+- Prompt gate check (`npx tsx scripts/check-prompt-gate-evidence.ts --receipt-path`): no model-visible prompt files modified (`docs/eval/prompt-receipts/ec893aa81c83098af9860f97eaa99663edb56015c09716cc61fea3e77c7dd279.json`).
+
+### 4. Acceptance Self-Check (r4)
+
+- [x] Step 0 preflight executed first; failing capability IDs (`realrun-dev-model`, `~/.ship/capabilities/WORKER-CAPS.md` entries `headless-web-build` / `cloud-web-server`) and sanitized `ENOENT` errors reported honestly without mock/fixture substitution.
+- [x] Sole PR #5441 CI failure (`Swarm smoke` -> `tests/scripts/a11yAxeRatchet.test.ts:189` `47 -> 48`) fixed with raw red/green verification so PR CI + `ai-review` can proceed.
+- [x] Step 4 conditional skip (`tests/e2e/sidepanel-four-questions.spec.ts:479–482`) verified against `e2eLocalAgentModel.ts:123–129` as genuinely required with zero-skip default E2E coverage.
+- [ ] Acceptance ③ & ⑤ real dogfood-model run + same-run dogfood screenshots (1200px running/stopped originals+annotated & 390px running): **BLOCKED on seat `agycloud`** due to missing `~/.ship/capabilities/WORKER-CAPS.md` and `~/.ship/grab/realrun-dev-model`; requires dispatch to a provisioned dogfood worker seat.
+
+证据档位：static-contract + hermetic-protocol + fault-injection + real-runtime（本轮 r4 在 `agycloud` 修复 `Swarm smoke` 唯一失败项 `a11yAxeRatchet` 并如实上报 Step 0 预检缺失 `~/.ship/capabilities/WORKER-CAPS.md` 与 `~/.ship/grab/realrun-dev-model`；验收 ③/⑤ 真实狗粮模型运行待调度到已配凭证的工人机完成）
