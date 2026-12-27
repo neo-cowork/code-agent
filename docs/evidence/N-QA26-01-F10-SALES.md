@@ -233,3 +233,207 @@ Error: page.goto: net::ERR_BLOCKED_BY_ADMINISTRATOR at file:///tmp/code-agent-vi
 ### Acceptance self-check
 
 AC-1 至 AC-4 的合成回归通过。AC-2 只对上述快照和现有解析器支持的命令作结论。未知状态不采信 || 回退，沿用成功事件推断列表尾部连续 &&。不模拟完整 Shell 或 pipefail。无 UI 或交互改动，未运行 Swarm E2E。CI pending，未合并。
+
+## Rework r5 (2026-12-26)
+
+分支起点 d5334bf90ce1，origin/main 取到 1d19909e82c06499715a8ba695bef2c8a96b9934，与本分支可无冲突合并，未并入。只改 `scripts/e2e-core/attachmentFlow.ts` 和它的测试。原题、数据、审批、超时、终态检查和答复解析均未动，既有断言一条未改。没有模型可见文本变化，因此没有 docs/prompt-changes 文件。未调用模型、未发消息。原始输出在 `~/work/out/N-QA26-01-F10-SALES/r5/`。
+
+### 反复退回的共同原因
+
+r2 到 r4 退回的是同一件事的不同写法：判据给每一步只记一个“成功、失败、未知”，再用整条命令的成功去倒推前面的步骤。每轮补一种写法，下一轮换一种写法又漏。整条命令成功只说明最后一个前台列表成功，`! L && X; true` 里它说明的是 `true`。
+
+本轮不再补写法，换成一条规则：把与证据相符的每种成败走法都走一遍，读表在每一种走法里都执行到才算数。旧的 `lastOr`、`status`、`skipped` 倒推全部删除，没有两套规则并存。验证也不再靠举例：正式测试里穷举全部短命令，另用真实 `/bin/sh` 随机对照。
+
+### 新规则
+
+1. 按不在引号里的 `;`、换行、`&` 切成列表，列表内 `&&` 和 `||` 同级，从左到右走。
+2. `true`、`:` 必成功，`false` 必失败，其余命令成功失败各走一遍。开头独立且没加引号的 `!` 取反。被跳过的管道不改变状态。
+3. 整条成功只约束最后一个前台列表。前面的列表和放到后台的列表不去掉任何走法。
+4. 至少剩一种走法，且每种走法都执行到，才采信。
+5. `if`、`for`、`while`、`case`、函数体里的读取一律不采信。
+
+同一原因的其他入口一起处理：执行不执行说不准的 `cd`、`exit`、脚本改写，括号和花括号分组，反斜杠续行，注释，`run_in_background`（成功只是启动了），`working_directory`（起始目录）。
+
+已知偏严，均为有意：
+
+- `L && X; true` 不采信。`ls` 成功没有得到证明，读表也就没有得到证明。
+- `if`、循环、`case`、函数体里的读取，以及写在 `if` 条件里的读取，都不采信。现有真实快照里没有这类写法。
+- `cd` 执行过但没证明成功时按已切换算。既有已接受用例 `cd …/sub && cat > a.py <<EOF … EOF` 换行 `python3 a.py` 依赖这一点。
+- 没有发现与新规则冲突的既有已接受用例。
+
+### 另外查出的真实误拒
+
+用历史真跑快照核对时发现，r3 加的“从最后一条 user 消息起算本轮”会把系统补写的消息当成新提问。模型把活转给后台时，系统会往同一会话写入转述的请求和“后台任务…已完成”（`is_meta=1`），前台真实的读表因此被切掉。3 条真实 F10 会话误拒 2 条，r1 要求这两条保持通过。现改用产品自己的 `isTurnOpeningMessage` 判断，3 条全部通过。
+
+```text
+snapshots=66 F10 sessions=3
+session_1797926007653_17abb3e7 r4=no-read/right r5=read/right
+session_1797926060245_dce36b2c r4=no-read/right r5=read/right
+session_1797926124598_a774522d r4=read/right r5=read/right
+```
+
+### 命令、预期与实测
+
+T = `npx vitest run --maxWorkers=2 tests/unit/scripts/e2eCoreAttachmentFlow.test.ts`
+
+| 命令 | 预期 | 实测 |
+| --- | --- | --- |
+| 修复前 T，只加退回说明点名的 18 例 | 错放的变红 | 4 失败、491 通过，共 495 |
+| 修复后 T | 全绿 | 527 通过、0 失败。原 477 例全部保留 |
+| 只换回 r4 实现 T（当时共 525 例） | 新用例变红 | 18 失败、507 通过 |
+| 单点变异：成功约束所有列表 T | 变红 | 6 失败、519 通过 |
+| 单点变异：任一走法执行到就算 T | 变红 | 15 失败、510 通过 |
+| 只撤销轮次起点修复 T | 变红 | 1 失败、526 通过 |
+| 换成 origin/main 实现 T | 旧版错放 | 288 失败、237 通过，共 525 |
+| 随机对照 `/bin/sh`，单层写法 1000 条、8694 种成败组合 | 与真实 shell 一致 | 错放 0、误拒 0。同一批命令 r4 为错放 6、误拒 80 |
+| 随机对照 `/bin/sh`，含分组、`if`、`cd`、`exit` 两组共 2000 条、29864 种组合 | 错放 0 | 错放 0。偏严 150，主要是 `if` 与分组 |
+| `python3 -I ~/work/fleet-console/mini/bin/mq-focus.py tests/scripts tests/unit/scripts/e2eCoreAttachmentFlow.test.ts` | 通过 | 本机 8 个文件 600 通过、6 例按平台条件不运行，155 个文件交给 Swarm CI |
+| `npm run typecheck` | 0 错误 | 退出 0 |
+| `npx eslint --no-config-lookup --config eslint.config.js` 两个改动文件 | 0 错误 | 退出 0 |
+| `git diff --check` | 无输出 | 无输出 |
+
+随机对照里另有 7 条属于“读表执行过但必然失败”，例如 `! X` 换行 `exit`。按规则它执行到了，所以采信，单列说明。
+
+## 验收①
+
+步骤 1 仍发送原问题，`scripts/e2e-core/fixtures.ts` 无差异。
+
+```text
+ ✓ asks for both the best region/month and the regional Q1 total in step 1
+```
+
+## 验收②
+
+更正上轮自查：上轮说“整条命令成功可以证明前面的列表执行过”，这是错的。现在的规则见“新规则”一节。取数为华东 405000、华北 310000、华南 234000，峰值华东 3 月 150000。X = `unzip -p q1-sales.xlsx xl/worksheets/sheet1.xml`，L = `ls q1-sales.xlsx`，每条都用完整答复加一条成功的 Bash 事件，依次运行真实步骤 3、4。
+
+| 命令 | 预期 | 修复前 | 修复后 |
+| --- | --- | --- | --- |
+| `! L && X; true` | 步骤 4 拒绝 | 错放 | 拒绝 |
+| `L \|\| X; true` | 步骤 4 拒绝 | 拒绝 | 拒绝 |
+| `L && X; true` | 步骤 4 拒绝 | 错放 | 拒绝 |
+| `! L && X` 换行 `true` | 步骤 4 拒绝 | 错放 | 拒绝 |
+| `! L && X & true` | 步骤 4 拒绝 | 错放 | 拒绝 |
+| `L && X \|\| true` | 步骤 4 拒绝 | 拒绝 | 拒绝 |
+| `! L && X \|\| true` | 步骤 4 拒绝 | 拒绝 | 拒绝 |
+| `false && X; true` | 步骤 4 拒绝 | 拒绝 | 拒绝 |
+| `X`、`X; true`、`true; X`、`L; X`、`L && X` | 通过 | 通过 | 通过 |
+| `! L && X`、`true && X; true`、`! false && X; true`、`! true \|\| X; true`、`L && X; X` | 通过 | 通过 | 通过 |
+
+```text
+ Test Files  1 passed (1)
+      Tests  527 passed (527)
+```
+
+## 验收③
+
+漏区、串区、先对后错、只有 Glob，origin/main 实现全部错放（AssertionError: promise resolved "undefined" instead of rejecting），当前实现全部拒绝。
+
+```text
+ ✓ rejects a reply missing South China (漏区)
+ ✓ rejects totals swapped between regions (串区)
+ ✓ rejects a correct answer mid-way followed by a wrong final delivery (先对后错)
+ ✓ rejects directory listing without any read (only Glob / ls)
+```
+
+## 验收④
+
+同一份测试分别对 origin/main 实现和当前实现运行，步骤 3、4 均为真实 F10 步骤。
+
+origin/main 实现（旧版错放）：
+
+```text
+ × rejects a reply where only North is changed to 1
+ × rejects a reply missing South China (漏区)
+ × rejects a correct answer mid-way followed by a wrong final delivery (先对后错)
+ × rejects directory listing without any read (only Glob / ls)
+ × rejects reading another spreadsheet instead of this ticket's file
+AssertionError: promise resolved "undefined" instead of rejecting
+```
+
+当前实现（新版拒绝，正确答复仍通过）：
+
+```text
+ ✓ accepts 完整答复（千分位） backed by a read of this ticket's q1-sales.xlsx
+ ✓ accepts 万元写法 backed by a read of this ticket's q1-sales.xlsx
+ ✓ accepts 千分位表格 backed by a read of this ticket's q1-sales.xlsx
+ ✓ rejects a reply where only North is changed to 1
+ ✓ rejects a reply missing South China (漏区)
+ ✓ rejects a correct answer mid-way followed by a wrong final delivery (先对后错)
+ ✓ rejects directory listing without any read (only Glob / ls)
+ ✓ rejects reading another spreadsheet instead of this ticket's file
+```
+
+## 反向变异
+
+每次都从备份文件用 cp 恢复，cmp 确认一致，没有用 git checkout。
+
+修复前，只加退回说明点名的用例：
+
+```text
+ FAIL  … rejects an extraction some successful outcome skips: ! ls q1-sales.xlsx && unzip -p q1-sales.xlsx xl/worksheets/sheet1.xml; true
+ FAIL  … rejects an extraction some successful outcome skips: ls q1-sales.xlsx && unzip -p q1-sales.xlsx xl/worksheets/sheet1.xml; true
+ FAIL  … rejects an extraction some successful outcome skips: ! ls q1-sales.xlsx && unzip -p q1-sales.xlsx xl/worksheets/sheet1.xml（换行 true）
+ FAIL  … rejects an extraction some successful outcome skips: ! ls q1-sales.xlsx && unzip -p q1-sales.xlsx xl/worksheets/sheet1.xml & true
+AssertionError: promise resolved "undefined" instead of rejecting
+      Tests  4 failed | 491 passed (495)
+```
+
+全部用例写好后，只把实现换回 r4：
+
+```text
+ FAIL  … 上面 4 条，另加
+ FAIL  … rejects an extraction that may never have run: ls q1-sales.xlsx || cd elsewhere; unzip -p …
+ FAIL  … rejects an extraction that may never have run: exit 0; unzip -p …
+ FAIL  … rejects an extraction that may never have run: ls q1-sales.xlsx || exit 0; unzip -p …
+ FAIL  … rejects an extraction that may never have run: true || { ls q1-sales.xlsx; unzip -p …; }
+ FAIL  … rejects an extraction that may never have run: true || (ls q1-sales.xlsx; unzip -p …)
+ FAIL  … rejects an extraction that may never have run: if ls q1-sales.xlsx; then unzip -p …; fi
+ FAIL  … rejects an extraction that may never have run: while false; do unzip -p …; done
+ FAIL  … rejects an extraction that may never have run: true || 反斜杠续行 unzip -p …
+ FAIL  … rejects an extraction that may never have run: true # ls q1-sales.xlsx; unzip -p …
+ FAIL  … accepts an extraction that must have run: uv run --directory elsewhere true; unzip -p …
+ FAIL  … rejects when the script, directory or outcome is not established（脚本可能没写成、起始目录不对、放到后台跑，共 3 条）
+ FAIL  … agrees with trying every combination of outcomes on all short commands
+AssertionError: expected [ …(119) ] to deeply equal []
+      Tests  18 failed | 507 passed (525)
+```
+
+只撤销轮次起点修复：
+
+```text
+ FAIL  … keeps the read made before the work was handed to the background
+AssertionError: promise rejected "Error: 没有读取本题 q1-sales.xlsx 的工具成功事件：
+      Tests  1 failed | 526 passed (527)
+```
+
+恢复后：
+
+```text
+ Test Files  1 passed (1)
+      Tests  527 passed (527)
+```
+
+## Siblings
+
+- `grep -rnE "&&\|\||split\(/.*(&&|;)|\.command\b" scripts/e2e-core --include='*.ts'` 除本文件外命中两处取命令文本的代码。`approvalFlows.ts:237` 查被拒命令有没有再出现，`approvalRunFlow.ts:88` 数发起过几次 curl。两处都不用整条成功去推断某一步执行过，没有这个问题。
+- 本文件内的同类入口见“新规则”末尾一段，由 `outcomesOf` 和 `bashReadsSalesFile` 统一覆盖。
+- 按 user 消息划分轮次的问题只在 `salesTurn` 一处，已覆盖。
+
+## Screenshot self-check
+
+无界面、文案或交互改动，中英文界面均不受影响，因此没有截图。
+
+## 任务书缺什么、我假设了什么
+
+- 退回说明没提 `cd`、`exit`、分组、续行、注释、后台启动和起始目录。按“每一种相符的走法都执行到”的总原则一并处理，没有逐字符串特判。
+- 退回说明要求只改控制流判据。真实快照暴露的轮次起点误拒属于验收②的取证范围，且 r1 明确要求这两条会话保持通过，所以一并修复，未动答复解析。
+- 任务书不允许付费模型，所以没有新跑一次真实 F10。改用历史真跑数据库重放判据，不当作新的真机结果。
+
+## Acceptance self-check
+
+- [x] 验收① 沿用 F10 原题原数据: 见“## 验收①”，用例 asks for both the best region/month and the regional Q1 total in step 1
+- [x] 验收② 按最终交付取数并核实读的是本题文件: 见“## 验收②”和“## 反向变异”，527/527，真实 shell 对照错放 0，3 条历史真实会话通过
+- [x] 验收③ 漏区、串区、先对后错、只有 Glob 均不通过: 见“## 验收③”
+- [x] 验收④ 回归齐全并展示旧版错放、新版拒绝: 见“## 验收④”
+
+证据档位：static-contract + hermetic-protocol + fault-injection。Swarm CI 对最终提交的结果由队列记录，本文写作时为 CI 待核。

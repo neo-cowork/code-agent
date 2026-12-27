@@ -20,7 +20,7 @@ import { f10 } from '../../../scripts/e2e-core/attachmentFlow';
 const WORKSPACE = '/tmp/f10-workspace';
 const SALES_PATH = `${WORKSPACE}/q1-sales.xlsx`;
 
-type MessageRow = { session_id: string; role: string; content: string; timestamp?: number; metadata?: string; tool_calls?: string };
+type MessageRow = { session_id: string; role: string; content: string; timestamp?: number; metadata?: string; tool_calls?: string; is_meta?: number };
 type ToolEventRow = Record<string, unknown> & { session_id: string; tool_name: string; phase: string; status?: string | null };
 
 function createStepEnv(
@@ -1228,6 +1228,119 @@ describe('e2e-core F10 verdict on synthetic snapshots (final delivery + real rea
     await expect(runVerdictSteps(bash(command))).resolves.toBeUndefined();
   });
 
+  const listing = 'ls q1-sales.xlsx';
+
+  // 整条命令成功只说明最后一个前台列表成功，不能倒推前面的列表走了哪条分支
+  it.each([
+    `! ${listing} && ${extract}; true`,
+    `${listing} || ${extract}; true`,
+    `${listing} && ${extract}; true`,
+    `! ${listing} && ${extract}\ntrue`,
+    `! ${listing} && ${extract} & true`,
+    `${listing} && ${extract} || true`,
+    `! ${listing} && ${extract} || true`,
+    `false && ${extract}; true`,
+  ])('rejects an extraction some successful outcome skips: %s', async (command) => {
+    await expect(runVerdictSteps(bash(command))).rejects.toThrow('没有读取本题 q1-sales.xlsx');
+  });
+
+  it.each([
+    extract,
+    `${extract}; true`,
+    `true; ${extract}`,
+    `${listing}; ${extract}`,
+    `${listing} && ${extract}`,
+    `! ${listing} && ${extract}`,
+    `true && ${extract}; true`,
+    `! false && ${extract}; true`,
+    `! true || ${extract}; true`,
+    `${listing} && ${extract}; ${extract}`,
+  ])('accepts an extraction every successful outcome runs: %s', async (command) => {
+    await expect(runVerdictSteps(bash(command))).resolves.toBeUndefined();
+  });
+
+  // 同一条规则的其他入口：执行不执行说不准的 cd / exit、成块结构、续行和注释、引号和 heredoc 里的文字
+  it.each([
+    `${listing} || cd elsewhere; ${extract}`,
+    `exit 0; ${extract}`,
+    `${listing} || exit 0; ${extract}`,
+    `true || { ${listing}; ${extract}; }`,
+    `true || (${listing}; ${extract})`,
+    `! (${extract})`,
+    `if ${listing}; then ${extract}; fi`,
+    `while false; do ${extract}; done`,
+    `case a in b) ${extract};; esac`,
+    `show() { ${extract}; }; true`,
+    `true || \\\n${extract}`,
+    `true # ${listing}; ${extract}`,
+    `echo "skip; ${extract}"`,
+    `cat > notes.txt <<'EOF'\n${extract}\nEOF`,
+  ])('rejects an extraction that may never have run: %s', async (command) => {
+    await expect(runVerdictSteps(bash(command))).rejects.toThrow('没有读取本题 q1-sales.xlsx');
+  });
+
+  it.each([
+    `${listing} || exit 1; ${extract}`,
+    `[ -f q1-sales.xlsx ] || { echo missing; exit 1; }; ${extract}`,
+    `(cd ${WORKSPACE} && ${extract})`,
+    `{ ${listing}; ${extract}; }`,
+    `(cd elsewhere && ls); ${extract}`,
+    `${extract} 2>&1 | head -5`,
+    `${extract} &> sheet.xml`,
+    `echo 'a; b & c' && ${extract}`,
+    `${listing} && \\\n${extract}`,
+    `uv run --directory elsewhere true; ${extract}`,
+  ])('accepts an extraction that must have run: %s', async (command) => {
+    await expect(runVerdictSteps(bash(command))).resolves.toBeUndefined();
+  });
+
+  const loads = "import pandas as pd\nprint(pd.read_excel('q1-sales.xlsx'))";
+  it.each<[string, string, string | null, Record<string, unknown>]>([
+    ['脚本可能被改写过', `${listing} && echo 'print(1)' > a.py; python3 a.py`, loads, {}],
+    ['脚本可能没写成，跑它失败也看不出来', `${listing} && cat > a.py <<'EOF'\n${loads}\nEOF\npython3 a.py; true`, null, {}],
+    ['条件块里可能改了脚本', `if ${listing}; then echo 'print(1)' > a.py; fi; python3 a.py`, loads, {}],
+    ['起始目录不是本题的工作目录', extract, null, { working_directory: 'elsewhere' }],
+    ['放到后台跑，成功只是启动了', `${listing} && ${extract}`, null, { run_in_background: true }],
+  ])('rejects when the script, directory or outcome is not established (%s)', async (_label, command, script, params) => {
+    const write = script === null ? [] : toolCall('write', 'Write', { file_path: `${WORKSPACE}/a.py`, content: script });
+    const env = createStepEnv([PROMPT, assistant(FULL_REPLY)], [...write, ...toolCall('exec', 'Bash', { command, ...params })]);
+    await expect(runVerdictSteps(env)).rejects.toThrow('没有读取本题 q1-sales.xlsx');
+  });
+
+  // 不靠举例：短命令全列出来，未知命令的成败每种组合各跑一遍，和判据逐条对照
+  it('agrees with trying every combination of outcomes on all short commands', async () => {
+    type Step = { sep: string; not: boolean; cmd: string };
+    const step = (cmd: string, not = false): Step => ({ sep: '', not, cmd });
+    const every = ['true', 'false', listing, extract].flatMap((cmd) => [step(cmd), step(cmd, true)]);
+    const core = [step('true'), step(listing), step(listing, true), step(extract)];
+    const then = (heads: Step[][], tails: Step[]) => heads.flatMap((head) => [' && ', ' || ', '; ', ' & '].flatMap((sep) => tails.map((t) => [...head, { ...t, sep }])));
+    const commands = [...every.map((s) => [s]), ...then(every.map((s) => [s]), every), ...then(then(core.map((s) => [s]), core), core)];
+    const wrong: string[] = [];
+    let compared = 0;
+    for (const steps of commands) {
+      const successes: Array<Array<boolean | undefined>> = [];
+      for (let bits = 0; bits < 2 ** steps.length; bits++) {
+        let ok = true;
+        const results = steps.map(({ sep, not, cmd }, i) => {
+          if ((sep === ' && ' && !ok) || (sep === ' || ' && ok)) return undefined;
+          const result = cmd === 'true' || (cmd !== 'false' && ((bits >> i) & 1) === 1);
+          ok = result !== not;
+          return result;
+        });
+        if (ok) successes.push(results);
+      }
+      // 怎么走都不会成功的命令，不可能有成功事件
+      if (!successes.length) continue;
+      compared++;
+      const proven = steps.some((s, i) => s.cmd === extract && successes.every((r) => r[i] !== undefined) && successes.some((r) => r[i]));
+      const command = steps.map((s) => `${s.sep}${s.not ? '! ' : ''}${s.cmd}`).join('');
+      const accepted = await runVerdictSteps(bash(command)).then(() => true, () => false);
+      if (accepted !== proven) wrong.push(`${accepted ? '错放' : '误拒'} ${command}`);
+    }
+    expect(wrong).toEqual([]);
+    expect(compared).toBeGreaterThan(1000);
+  });
+
   it.each(['   ', FULL_REPLY + '\n\n[cancelled]'])('rejects undelivered reply [%s]', async (reply) => {
     const env = createStepEnv([PROMPT, assistant(FULL_REPLY), PROMPT, assistant(reply)], READ_SALES);
     await expect(runVerdictSteps(env)).rejects.toThrow('本轮没有交付');
@@ -1237,6 +1350,22 @@ describe('e2e-core F10 verdict on synthetic snapshots (final delivery + real rea
     const env = createStepEnv([PROMPT, assistant('旧答复'), PROMPT,
       { ...assistant(''), tool_calls: '[{"id":"call-exec-read"}]' }, assistant(FULL_REPLY)], READ_SALES);
     await expect(runVerdictSteps(env)).resolves.toBeUndefined();
+  });
+
+  // 真实快照的形状：前台读完表把活转给后台，系统在同一个会话里补写转述的请求和完成唤醒（role=user、is_meta=1）
+  const relayed = (source: string, content: string, timestamp: number): MessageRow =>
+    ({ ...user(content), timestamp, is_meta: 1, metadata: JSON.stringify({ relayedInput: { source, taskId: 'work-1', title: '看一下 q1-sales.xlsx' } }) });
+  const handedOff = (final: string) => createStepEnv([
+    { ...PROMPT, timestamp: 10 }, relayed('delegated-task', PROMPT.content, 30), { ...assistant(FULL_REPLY), timestamp: 40 },
+    relayed('background-wake', '后台任务 看一下 已完成，结果摘要：…', 50), { ...assistant(final), timestamp: 60 },
+  ], READ_SALES.map((event) => ({ ...event, recorded_at: 20 })));
+
+  it('keeps the read made before the work was handed to the background', async () => {
+    await expect(runVerdictSteps(handedOff(FULL_REPLY))).resolves.toBeUndefined();
+  });
+
+  it('still judges only the last reply after a background hand-off', async () => {
+    await expect(runVerdictSteps(handedOff(FULL_REPLY.replace('310,000', '1')))).rejects.toThrow('华北合计 310,000');
   });
 
   it('rejects an earlier read with a current answer', async () => {
