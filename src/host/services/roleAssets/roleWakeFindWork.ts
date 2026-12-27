@@ -88,11 +88,11 @@ function buildWakeExternalDeltaSection(input: WakeExternalDeltaInput): string {
 // 解析与落盘
 // ----------------------------------------------------------------------------
 
-/** 解析提议块：坏 JSON / 无围栏 / 非数组 → 空表（不重试不重发）；按 avoidTitles 与排除话题过滤。 */
+/** 解析提议块：坏 JSON / 无围栏 / 非数组 → 空表（不重试不重发）；按待处理、驳回记录与排除话题过滤。 */
 function parseWakeProposals(input: {
   finalOutput: string;
-  avoidTitles: readonly string[];
-  avoidRoleKeys: readonly string[];
+  pending: readonly RoleWakeProposal[];
+  dismissed: WakeProposalsState['dismissed'];
   config?: RoleProactivityConfig;
 }): RoleWakeProposal[] {
   const block = input.finalOutput.match(PROPOSALS_BLOCK_PATTERN)?.[1];
@@ -104,8 +104,23 @@ function parseWakeProposals(input: {
     return [];
   }
   if (!Array.isArray(parsed)) return [];
-  const seen = new Set(input.avoidTitles.map((t) => t.trim()));
-  const seenRoleKeys = new Set(input.avoidRoleKeys);
+  const seen = new Set([...input.pending, ...input.dismissed].map((entry) => entry.title.trim()));
+  const seenRoleKeys = new Set(input.pending.flatMap(roleKeys));
+  const seenWork: RoleWork[] = [];
+  for (const proposal of input.pending) {
+    if (proposal.kind === 'create_role') {
+      seenWork.push(roleWork(proposal.title, proposal.draft.responsibilities, proposal.draft.initialRoutine));
+    }
+  }
+  for (const { title, roleKeys: keys } of input.dismissed) {
+    keys?.forEach((key) => seenRoleKeys.add(key));
+    // Old records have only the compact duties|routine key. It can match
+    // exactly, but only the second, original pair preserves word boundaries.
+    const pair = keys?.filter((key) => key.includes('|'))[1];
+    if (!pair) continue;
+    const separator = pair.indexOf('|');
+    seenWork.push(roleWork(title, pair.slice(0, separator), pair.slice(separator + 1), true));
+  }
   const proposals: RoleWakeProposal[] = [];
   for (const item of parsed as unknown[]) {
     if (proposals.length >= ROLE_PROACTIVITY.MAX_PROPOSALS) break;
@@ -115,10 +130,14 @@ function parseWakeProposals(input: {
       ? Object.values(proposal.draft).join('\n')
       : proposal.prompt;
     if (topicExcludeHits(`${proposal.title}\n${details}`, input.config?.topicsExclude)) continue;
-    const keys = roleKeys(proposal);
-    if (keys.some((key) => seenRoleKeys.has(key))) continue;
-    if (proposal.kind === 'create_role' && matchesDismissedWork(proposal.draft, input.avoidRoleKeys)) continue;
-    keys.forEach((key) => seenRoleKeys.add(key));
+    if (proposal.kind === 'create_role') {
+      const keys = roleKeys(proposal);
+      const work = roleWork(proposal.title, proposal.draft.responsibilities, proposal.draft.initialRoutine);
+      if (keys.some((key) => (!key.includes('|') || work.terms.size > 0) && seenRoleKeys.has(key))) continue;
+      if (seenWork.some((previous) => sameRoleWork(work, previous))) continue;
+      keys.forEach((key) => seenRoleKeys.add(key));
+      seenWork.push(work);
+    }
     seen.add(proposal.title);
     proposals.push(proposal);
   }
@@ -163,56 +182,70 @@ function roleKeys(proposal: RoleWakeProposal): string[] {
   ].filter((key) => /[\p{L}\p{N}]/u.test(key));
 }
 
-// Older dismissals already store normalized duties|routine. Preserve word
-// boundaries for new drafts so English paraphrases can also be compared.
+// Calendar tokens are independent of position, so "Fri mornings", "on Friday"
+// and "every Friday at 9 AM" leave the same work. Keep clocks out of the
+// segmenter, which otherwise splits the parts of a time into ordinary numbers.
 const segmenter = new Intl.Segmenter('zh', { granularity: 'word' });
+const weekday = /\b(?:mon(?:day)?|tue(?:sday)?|wed(?:nesday)?|thu(?:r|rs|rsday)?|fri(?:day)?|sat(?:urday)?|sun(?:day)?)s?\b/gu;
+const dayPart = /\b(?:morning|afternoon|evening|night|noon|midday|midnight|dawn|dusk|lunchtime)s?\b/gu;
+const frequency = /\b(?:daily|weekly|monthly|quarterly|yearly|annually|hourly|every(?:day)?|each|once|twice|per|basis|(?:weekday|weekend|workday|day|week|month|quarter|year|hour)s?)\b/gu;
+const clock = /\b\d{1,2}(?::\d{2}(?::\d{2})?(?:\s*[ap]\.?m)?|\s*[ap]\.?m)\b\.?/gu;
+const chineseSchedule = /(?:每个?)?(?:周|星期|礼拜)[一二三四五六日天末1-7]|每个?(?:工作日|周|星期|礼拜|天|日|月|年|季度|小时|早|晚)|凌晨|清晨|早晨|早上|上午|中午|下午|傍晚|晚上|夜间|晚间/gu;
+const chineseClock = /[零〇一二两三四五六七八九十\d]{1,3}[点时](?:钟|半|[零〇一二三四五六七八九十\d]{1,3}分?)?/gu;
 
-// Keep a count attached to its entire schedule, including "once every Friday".
-// A standalone "once" or "week" can still be part of the work itself.
-const cadencePhrases = [
-  /(?:each|every|per|a)\s+(?:day|week|month|quarter|year)/,
-  /(?:each|every|on|per)\s+(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday)s?/,
-  /(?:on\s+a\s+)?(?:daily|weekly|monthly|quarterly|yearly|annually)(?:\s+basis)?/,
-].map(pattern => pattern.source).join('|');
-const englishCadence = new RegExp(String.raw`\b(?:(?:once|twice)\s+)?(?:${cadencePhrases})\b`, 'gu');
-
-function workTerms(text: string): Set<string> {
-  const work = text.normalize('NFKC').toLowerCase()
-    .replace(englishCadence, ' ')
-    .replace(/每(?:个)?(?:周|星期|礼拜)[一二三四五六日天]?|每(?:天|日|月|年|季度)/gu, ' ');
-  return new Set(Array.from(segmenter.segment(work))
-    .filter(({ isWordLike, segment }) => isWordLike && segment.length > 1)
-    .map(({ segment }) => segment)
-    .filter((term) => !/^(检查|核对|跟踪|负责|the|and|for|review|check|track)$/u.test(term)));
+function stripSchedule(text: string): string {
+  return text.replace(weekday, ' ').replace(dayPart, ' ').replace(frequency, ' ')
+    .replace(clock, ' ').replace(/\bat\s+\d{1,2}\b/gu, ' ')
+    .replace(chineseSchedule, ' ').replace(chineseClock, ' ');
 }
 
-function sameWorkTerms(left: Set<string>, right: Set<string>): boolean {
-  return left.size > 0 && left.size === right.size && [...left].every((term) => right.has(term));
+const connectors = new Set('the and or for of to with on at by in from during before after'.split(' '));
+const actions = /^(?:track|review|check|monitor|follow|handle|manage|audit|verify|inspect|screen|oversee)(?:s|ed|ing)?$|^(?:up|followup|检查|核对|跟踪|追踪|核查|审核|复核|跟进|监控|负责|处理|管理)$/u;
+const roles = /^(?:role|owner|assistant|specialist|manager|coordinator|reviewer|analyst|agent|auditor)s?$|^(?:专员|角色|助手|助理|负责人|人员)$/u;
+
+function workField(text: string) {
+  const work = stripSchedule(text.normalize('NFKC').toLowerCase());
+  const words = Array.from(segmenter.segment(work))
+    .filter(({ isWordLike, segment }) => isWordLike && segment.length > 1 && !connectors.has(segment))
+    .map(({ segment }) => segment);
+  const objects = new Set(words.filter((word) => !actions.test(word) && !roles.test(word)));
+  // Field equality retains the action. Generic instructions alone identify no job.
+  return { text: objects.size ? words.join(' ') : '', objects };
 }
 
-function matchesDismissedWork(
-  draft: Extract<RoleWakeProposal, { kind: 'create_role' }>['draft'],
-  keys: readonly string[],
-): boolean {
-  const duties = workTerms(draft.responsibilities);
-  const routine = workTerms(draft.initialRoutine);
-  const terms = new Set([...duties, ...routine]);
-  return keys.some((key) => {
-    const separator = key.indexOf('|');
-    if (separator < 0) return false;
-    const previousDuties = workTerms(key.slice(0, separator));
-    if (![...duties].some((term) => previousDuties.has(term))) return false;
-    const previousRoutine = workTerms(key.slice(separator + 1));
-    // "Review every Friday" inherits its subject from the duty. Require matching
-    // nonempty duties first, and keep any explicit routine subject distinct.
-    if (sameWorkTerms(duties, previousDuties) && sameWorkTerms(
-      routine.size ? routine : duties,
-      previousRoutine.size ? previousRoutine : previousDuties,
-    )) return true;
-    const previous = new Set([...previousDuties, ...previousRoutine]);
-    const common = [...terms].filter((term) => previous.has(term)).length;
-    return common >= 3 && 2 * common >= Math.min(terms.size, previous.size);
-  });
+function roleWork(title: string, responsibilities: string, initialRoutine: string, dismissed = false) {
+  const duties = workField(responsibilities);
+  const routine = workField(initialRoutine);
+  const terms = new Set([...duties.objects, ...routine.objects]);
+  // A title and a concrete routine can explicitly identify a separate job
+  // ("Refund checks" / "Check refunds") despite mentioning invoices as context.
+  const [object] = routine.objects;
+  const titleObjects = workField(title).objects;
+  const [subject] = titleObjects;
+  const focus = titleObjects.size === 1 && routine.objects.size === 1 && !duties.objects.has(object)
+    && (subject === object || subject + 's' === object) ? object : undefined;
+  return { duties, routine, terms, focus, dismissed };
+}
+
+type RoleWork = ReturnType<typeof roleWork>;
+
+function sameRoleWork(candidate: RoleWork, previous: RoleWork): boolean {
+  // A dismissal applies to either unchanged field. Pending cards can share
+  // a duty (e.g. invoice tracking) while dealing with distinct routines.
+  if (previous.dismissed && candidate.routine.text && candidate.routine.text === previous.routine.text) return true;
+  const sameDuty = previous.dismissed && candidate.duties.text !== '' && candidate.duties.text === previous.duties.text;
+  if (sameDuty && candidate.routine.text && previous.routine.text) return true;
+  const smaller = Math.min(candidate.terms.size, previous.terms.size);
+  if (!smaller) return false;
+  // One shared duty can be incidental when the other title and routine
+  // independently name a different job. Preserve that distinction for
+  // an implicit routine or a rewritten duty (invoice tracking vs refunds).
+  if (smaller === 1 && ((candidate.focus && !previous.terms.has(candidate.focus))
+    || (previous.focus && !candidate.terms.has(previous.focus)))) return false;
+  if (sameDuty) return true;
+  const common = [...candidate.terms].filter((term) => previous.terms.has(term)).length;
+  if (smaller < 3) return common === smaller;
+  return common >= 3 && 2 * common >= smaller;
 }
 
 async function readWakeProposalsState(roleId: string): Promise<WakeProposalsState> {
@@ -313,8 +346,8 @@ export async function storeWakeProposalsFromWake(input: {
   return updateProposals(input.roleId, async (state) => {
     const parsed = parseWakeProposals({
       finalOutput: input.finalOutput,
-      avoidTitles: activeAvoidTitles(state),
-      avoidRoleKeys: [...state.proposals.flatMap(roleKeys), ...activeDismissals(state).flatMap((entry) => entry.roleKeys ?? [])],
+      pending: state.proposals,
+      dismissed: activeDismissals(state),
       ...(input.config ? { config: input.config } : {}),
     });
     const added = parsed.slice(0, Math.max(0, ROLE_PROACTIVITY.MAX_PROPOSALS - state.proposals.length));

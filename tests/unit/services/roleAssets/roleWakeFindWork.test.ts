@@ -660,6 +660,141 @@ describe('roleWakeFindWork — ① wakeRole 行为', () => {
     }
   });
 
+  describe('new-role cooldown by work object', () => {
+    function proposal(title: string, name: string, responsibilities: string, initialRoutine: string) {
+      return { kind: 'create_role', title, draft: { name, responsibilities, initialRoutine } };
+    }
+    const invoice = (routine: string, duty = 'Track invoices') =>
+      proposal('Invoice review', 'Invoice auditor', duty, routine);
+    const billing = (routine: string, duty = 'Track invoices') =>
+      proposal('Weekly billing check', 'Billing reviewer', duty, routine);
+    const friday = invoice('Review invoices on Friday mornings');
+    const bare = billing('Review invoices Friday mornings');
+    const chinese = proposal('核账', '票据员', '核对发票', '每周五上午核对发票');
+    const store = (item: typeof friday, roleId = RESEARCHER) =>
+      storeWakeProposalsFromWake({ roleId, finalOutput: PROPOSALS_FENCE([item]) });
+
+    it.each([
+      { variant: 'on Friday mornings → Friday mornings', original: friday, repeat: bare },
+      { variant: 'Friday mornings → on Friday mornings', original: bare, repeat: friday },
+      ...['every Friday', 'Fridays', 'Fri morning', 'weekly', '', 'on Wednesdays',
+        'each THURS. evening at 9:15 p.m.', 'at 06:30 on Sat', 'twice daily', 'monthly'].map(schedule => ({
+        variant: `on Friday mornings → ${schedule || 'no schedule'}`,
+        original: friday, repeat: billing(`Check invoices ${schedule}`.trim(), 'Monitor invoices'),
+      })),
+      {
+        variant: 'unchanged responsibilities alone',
+        original: friday, repeat: proposal('Collections', 'Account lead', 'Track invoices', 'Summarize overdue balances'),
+      },
+      {
+        variant: 'identical duties with disjoint explicit routines',
+        original: invoice('Review refunds weekly'),
+        repeat: proposal('New filings', 'Tax advisor', 'Track invoices', 'Prepare tax returns'),
+      },
+      {
+        variant: 'normalized responsibilities alone',
+        original: invoice('Review refunds weekly'), repeat: billing('Prepare payment summaries', 'Every Monday, TRACK invoices!'),
+      },
+      {
+        variant: 'unchanged routine alone',
+        original: friday, repeat: billing('Review invoices on Friday mornings', 'Reconcile payments and tax records'),
+      },
+      {
+        variant: 'normalized routine alone',
+        original: invoice('Review invoices on Friday mornings', 'Check receipts'),
+        repeat: billing('At 8 AM each Tue, REVIEW invoices.', 'Reconcile payments and tax records'),
+      },
+      {
+        variant: 'one object inside expanded work',
+        original: friday, repeat: billing('Follow up on overdue invoices', 'Monitor supplier invoices'),
+      },
+      {
+        variant: 'two objects inside expanded work in reverse',
+        original: invoice('Check overdue refunds', 'Track supplier invoices'),
+        repeat: billing('Monitor invoices', 'Follow up on refunds'),
+      },
+      {
+        variant: 'generic role and action words',
+        original: invoice('Friday morning follow-up on invoices', 'Invoice specialist monitoring invoices'),
+        repeat: billing('Check invoices each week', 'Assistant to review invoices'),
+      },
+      {
+        variant: 'Chinese weekday and time of day',
+        original: chinese, repeat: proposal('账务检查', '账务专员', '检查发票', '周五早上检查发票'),
+      },
+      {
+        variant: 'Chinese clock and reordered weekday',
+        original: chinese, repeat: proposal('账务检查', '账务专员', '跟进发票', '检查发票，每个星期一下午三点半'),
+      },
+    ])('suppresses $variant until the exact deadline', async ({ original, repeat }) => {
+      vi.useFakeTimers({ toFake: ['Date'] });
+      const expiry = Date.now() + 7 * 24 * 60 * 60 * 1000;
+      expect(await store(original)).toBe(1);
+      expect(await dismissWakeProposal(RESEARCHER, original.title)).toEqual({ success: true });
+      vi.setSystemTime(expiry - 1);
+      expect(await store(repeat)).toBe(0);
+      expect(await listWakeProposals(RESEARCHER)).toEqual([]);
+      vi.setSystemTime(expiry);
+      expect(await store(repeat)).toBe(1);
+      expect(await listWakeProposals(RESEARCHER)).toMatchObject([repeat]);
+    });
+
+    it.each([
+      {
+        variant: 'recruiting on the same mornings', original: friday,
+        other: proposal('Hiring', 'Recruiter', 'Screen candidates', 'Review candidates Friday mornings'),
+      },
+      {
+        variant: 'Chinese recruiting at the same time', original: chinese,
+        other: proposal('招聘', '招聘专员', '筛选候选人', '每周五上午核对候选人'),
+      },
+      {
+        variant: 'shared calendar and generic verbs alone',
+        original: invoice('Review every Friday morning at 10:30 AM'),
+        other: billing('Review every Friday morning at 10:30 AM', 'Track candidates'),
+      },
+      {
+        variant: 'no work objects in either field',
+        original: invoice('Check weekly', 'Review'), other: billing('Check weekly', 'Review'),
+      },
+      {
+        variant: 'different objects with the same schedule in both fields',
+        original: invoice('Review invoices at 10:30 AM', 'Friday mornings monitor invoices'),
+        other: billing('Review candidates at 10:30 AM', 'Friday mornings monitor candidates'),
+      },
+      {
+        variant: 'matching clock minutes and no shared object',
+        original: invoice('Check at 17:30'), other: billing('Review at 17:30', 'Track candidates'),
+      },
+      {
+        variant: 'only two terms shared between longer jobs',
+        original: invoice('Review late payments', 'Track supplier invoices'),
+        other: billing('Monitor late shipments', 'Track supplier deliveries'),
+      },
+    ])('allows $variant during cooldown', async ({ original, other }) => {
+      expect(await store(original)).toBe(1);
+      expect(await dismissWakeProposal(RESEARCHER, original.title)).toEqual({ success: true });
+      expect(await store(other)).toBe(1);
+      expect(await listWakeProposals(RESEARCHER)).toMatchObject([other]);
+    });
+
+    it('scopes dismissal by source role', async () => {
+      expect(await store(friday)).toBe(1);
+      expect(await dismissWakeProposal(RESEARCHER, friday.title)).toEqual({ success: true });
+      expect(await store(bare, 'Analyst')).toBe(1);
+      expect(await listWakeProposals('Analyst')).toMatchObject([bare]);
+      expect(await store(bare)).toBe(0);
+    });
+
+    it('uses the same work comparison within a wake and against pending proposals', async () => {
+      expect(await storeWakeProposalsFromWake({
+        roleId: RESEARCHER, finalOutput: PROPOSALS_FENCE([friday, bare]),
+      })).toBe(1);
+      expect(await store(bare)).toBe(0);
+      expect(await listWakeProposals(RESEARCHER)).toMatchObject([friday]);
+    });
+  });
+
   it('does not infer a common topic from generic verbs and a shared schedule alone', async () => {
     const store = (title: string, name: string, responsibilities: string, initialRoutine: string) =>
       storeWakeProposalsFromWake({
