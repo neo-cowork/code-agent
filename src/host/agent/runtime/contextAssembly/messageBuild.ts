@@ -8,6 +8,7 @@ import { resolveTriggerTokens } from '../../../context/triggerTokens';
 import { withTelemetryRecoveryNoticeForModel } from '../../../../shared/telemetryRecovery';
 import { withMailboxRepliesForModel } from '../../../services/mailboxWaitReply/replyContent';
 import type { ModelMessage } from '../../../agent/loopTypes';
+import { appendSubagentResultVision } from './subagentResultVision';
 import { projectToolCallForModel, formatToolCallForHistory, buildMultimodalContent } from '../../../agent/messageHandling/converter';
 import {
   injectWorkingDirectoryContext,
@@ -20,10 +21,7 @@ import { withMemoryBackgroundGuidance } from '../../../memory/memoryContextGuida
 import { buildFailureJournalBlock } from '../../../lightMemory/failureJournal';
 import { loadRelevantSkills, buildSkillInjectionBlock } from '../../../lightMemory/skillLoader';
 import { getRepoMap } from '../../../context/repoMap';
-import {
-  DEFAULT_COMPRESSION_PIPELINE_ENABLED,
-  getCompressionPipelineOverride,
-} from '../../../context/compressionPipeline';
+import { DEFAULT_COMPRESSION_PIPELINE_ENABLED, getCompressionPipelineOverride } from '../../../context/compressionPipeline';
 import { buildSessionMetadataBlock } from '../../../lightMemory/sessionMetadata';
 import { appendPinnedLibraryPromptBlock, getSessionPinFingerprint } from './libraryPins';
 import { injectRuntimeModelIdentity } from './runtimeModelIdentity';
@@ -1149,6 +1147,8 @@ export async function buildModelMessages(ctx: ContextAssemblyCtx): Promise<Model
       modelMessageSourceIds.push(entry.originMessageId);
     }
   }
+
+  await appendSubagentResultVision(ctx, contextApiView, modelMessages, modelMessageSourceIds, imageBudgetResult);
 
   // 动态尾巴：位于全部历史之后的 transient system 消息（每请求重建，不参与
   // provider prompt cache 前缀；Anthropic 路径不在其上打 cache_control 断点）

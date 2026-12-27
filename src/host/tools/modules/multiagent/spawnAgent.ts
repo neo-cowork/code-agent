@@ -1,3 +1,4 @@
+import { readSubagentResultImages } from '../../../../shared/contract/subagentResultImage';
 import { SubagentCompletionFacts } from '../../../agent/subagentCompletionFacts';
 import { truncateAtWordBoundary } from '../../../utils/truncate';
 import { createBackgroundSnapshotRelay, publishBackgroundSubagentVisibility, resolveSingleSpawnRunScope } from '../../../agent/multiagentTools/spawnAgentForegroundBackground';
@@ -137,6 +138,7 @@ async function runBackgroundSubagent(
   const tokensUsed = typeof bgResult.metadata?.tokensUsed === 'number'
     ? bgResult.metadata.tokensUsed
     : undefined;
+  const images = readSubagentResultImages(bgResult.metadata?.images);
   const filesChanged = Array.isArray(bgResult.metadata?.filesChanged)
     ? bgResult.metadata.filesChanged.filter((file): file is string => typeof file === 'string')
     : undefined;
@@ -154,6 +156,7 @@ async function runBackgroundSubagent(
     ...(tokensUsed !== undefined ? { tokensUsed } : {}),
     ...(failureCode ? { failureCode } : {}),
     ...(missingTools && missingTools.length > 0 ? { missingTools } : {}),
+    ...(images.length ? { images } : {}),
     ...(filesChanged && filesChanged.length > 0 ? { filesChanged } : {}),
   };
 }
