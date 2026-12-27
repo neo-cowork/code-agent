@@ -358,8 +358,10 @@ describe('deferred tool preload', () => {
   });
 
   it.each([
-    ['zh', `过去 7 天有 4 次空转唤醒（主要来源：定时唤醒）\n\n${expertZh.expert.roleDetail.idleWake.prompt}`],
-    ['en', `4 idle wakes in the last 7 days (primary source: schedule)\n\n${expertEn.expert.roleDetail.idleWake.prompt}`],
+    ['zh', `过去 7 天有 4 次空转唤醒（主要来源：定时唤醒）\n\n${expertZh.expert.roleDetail.idleWake.prompt}\n${expertZh.expert.roleDetail.idleWake.approval}`],
+    ['zh', `过去 7 天有 4 次空转唤醒（主要来源：定时唤醒）\n\n${expertZh.expert.roleDetail.idleWake.scheduledReview}\n${expertZh.expert.roleDetail.idleWake.approval}`],
+    ['en', `4 idle wakes in the last 7 days (primary source: schedule)\n\n${expertEn.expert.roleDetail.idleWake.prompt}\n${expertEn.expert.roleDetail.idleWake.approval}`],
+    ['en', `4 idle wakes in the last 7 days (primary source: schedule)\n\n${expertEn.expert.roleDetail.idleWake.scheduledReview}\n${expertEn.expert.roleDetail.idleWake.approval}`],
   ] as const)('preloads set_role_proactivity for plain-language idle-wake cadence handoff (%s)', (_lang, content) => {
     expect(content).not.toContain('set_role_proactivity');
     expect(getDeferredToolsToPreloadForTurn(runtime({

@@ -122,6 +122,7 @@ describe('RosterPage', () => {
     const seed = useAppStore.getState().pendingRoleChatSeed;
     expect(seed).toContain(language === 'en' ? 'Every 3 hours' : '每 3 小时');
     expect(seed).toContain(language === 'en' ? 'schedule one wake per day' : '每天只定时唤醒一次');
+    expect(seed).toContain(language === 'en' ? 'send me a card proposing to schedule' : '请发一张确认卡，提议改为');
     expect(seed).not.toMatch(/once_a_day|set_role_proactivity/);
     expect(invoke.mock.calls.some(([, action]) => action === 'setProactivity')).toBe(false);
   });

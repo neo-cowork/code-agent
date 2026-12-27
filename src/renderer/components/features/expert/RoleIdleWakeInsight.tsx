@@ -32,7 +32,7 @@ export function RoleIdleWakeInsight({ roleId, summary }: { roleId: string; summa
       : interpolate(copy.currentSetting, { level: copy.levels[summary.currentLevel] })
     : undefined;
   const review = source === 'schedule' && summary.currentCadence && summary.currentLevel !== 'silent'
-    ? `${copy.scheduledReview}\n${copy.prompt}`
+    ? copy.scheduledReview
     : copy.prompt;
   const header = currentSetting ? `${message}\n${currentSetting}` : message;
   return (
@@ -40,7 +40,7 @@ export function RoleIdleWakeInsight({ roleId, summary }: { roleId: string; summa
       <p>{message}</p>
       <Button type="button" variant="ghost" size="sm" onClick={() => void goToExpertThread(roleId, {
         title: roleName(roleId),
-        seed: `${header}\n\n${review}`,
+        seed: `${header}\n\n${review}\n${copy.approval}`,
       })}>
         {copy.action}
       </Button>
