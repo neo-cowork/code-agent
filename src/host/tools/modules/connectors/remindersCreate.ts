@@ -337,7 +337,7 @@ async function executeRemindersCreate(
     }
 
     const { reminders: copy } = getHostConnectorCopy(getHostUiLocale());
-    const partial = findPartialReminder(items, args, copy);
+    const partial = described.code === 'timeout' ? findPartialReminder(items, args, copy) : undefined;
     if (partial) {
       const partialList = partial.item.list || String(args.list ?? '');
       const partialMessage = copy.partialCreated(partialList, partial.item.title, partial.reasons);

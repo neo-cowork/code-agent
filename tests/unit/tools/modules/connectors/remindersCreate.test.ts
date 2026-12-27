@@ -324,6 +324,18 @@ describe('remindersCreateModule (native)', () => {
       }
     });
 
+    it('does not turn a confirmed non-timeout failure into a partial write for an older namesake', async () => {
+      execMock.mockRejectedValueOnce(Object.assign(new Error('Command failed: osascript'), {
+        stderr: 'Reminders got an error: unknown failure (-10000)',
+      })).mockResolvedValueOnce({ data: [{ id: 'older', list: 'Work', title: 'Ship PR', completed: false }] });
+      const result = await run({ ...validArgs, notes: 'new report', remind_at_ms: 1_800_000_000_000 });
+      expect(result.ok).toBe(false);
+      if (!result.ok) {
+        expect(result.meta?.createOutcome).toBeUndefined();
+        expect(result.error).toContain('Nothing was created.');
+      }
+    });
+
     it('returns ok:false Nothing was created on non-timeout failure when reconcile finds no matching item', async () => {
       const osascriptError = Object.assign(
         new Error('Command failed: osascript -e \'tell application "Reminders" to make new reminder\''),

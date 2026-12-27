@@ -10,7 +10,7 @@ import { withTurnCorrelation } from '../../session/assistantCorrelation';
 import type { SessionCommandTask } from './sessionCommandCenter';
 import { buildSensitiveStepTaskReply } from './taskResultHandback';
 import { buildSessionTaskResultMessage } from './sessionCommandTaskRestartRecovery';
-import { readTaskUnconfirmedWriteOutcome } from './sessionTaskOutcomeFields';
+import { readTaskUnconfirmedWriteOutcome, type readOutcomeFields } from './sessionTaskOutcomeFields';
 import { normalizeBackgroundTaskReportText } from './backgroundTaskReportCleanup';
 import { createSessionAccessRetry, isSessionNotAccessibleError, type SessionAccessRetryOutcome } from './sessionAccessRetry';
 import { recordBackgroundWakeFailureNoteWithOwnerRetry } from './backgroundWakeNoteRetry';
@@ -88,7 +88,7 @@ function formatDeclinedClosingLine(raw: string | undefined): string | undefined 
  * addMessageToSession 走幂等分支（更新而非插入），不会写出第二行。
  */
 export async function projectTerminalResult(
-  task: SessionCommandTask,
+  task: SessionCommandTask & Pick<ReturnType<typeof readOutcomeFields>, 'unconfirmedWriteNotice'>,
   status: TerminalResultStatus,
 ): Promise<void> {
   // 模型读 resultText，卡片读 backgroundTaskResult.summary；共用构造器负责净化。
@@ -106,7 +106,6 @@ export async function projectTerminalResult(
     const { getTaskManager } = await import('../../task/TaskManager');
     getTaskManager().broadcastPersistedMessage(task.sessionId, resultMessage);
   }
-  if (unconfirmedWriteOutcome) return;
   if (task.screenshotReport) {
     const { getTaskManager } = await import('../../task/TaskManager');
     await getTaskManager().deliverForegroundReply(task.sessionId, {
@@ -124,12 +123,13 @@ export async function projectTerminalResult(
   }
   // Close the originating turn with the verified failure instead of a system-only stop
   // note. The stable id also covers projection retries after session access returns.
+  const stopContent = [task.stopped?.content, task.unconfirmedWriteNotice].filter(Boolean).join('\n\n');
   if (task.leftoverPaths?.length && task.stopped) {
     const { getTaskManager } = await import('../../task/TaskManager');
     await getTaskManager().deliverForegroundReply(task.sessionId, {
       id: `session-delete-incomplete-${task.id}`,
       role: 'assistant',
-      content: task.stopped.content,
+      content: stopContent,
       timestamp: Date.now(),
       ...(task.parentTurnId ? { metadata: withTurnCorrelation(undefined, task.parentTurnId) } : {}),
     });
@@ -142,7 +142,10 @@ export async function projectTerminalResult(
     const locale = resolveLocale();
     const mailBlocked = task.verdict === 'mail_send_blocked';
     const title = mailBlocked ? toolUserLabel('mail_send', locale) : stopNoteTitleForTask(task, locale);
-    await recordBackgroundTaskStopNote(task.sessionId, title, task.stopped.content, {
+    // Suppress only the generic failure note replaced by the fixed reminder reply.
+    // The caller skips foreground wake for step limits and other independent stops.
+    if (unconfirmedWriteOutcome && task.stopped.kind === 'error' && !mailBlocked) return;
+    await recordBackgroundTaskStopNote(task.sessionId, title, stopContent, {
       taskId: task.id, kind: task.stopped.kind,
       ...(mailBlocked ? { keepInTranscript: true } : {}),
     });

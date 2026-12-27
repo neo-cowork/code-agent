@@ -18,7 +18,9 @@ export function parseUnconfirmedWriteOutcome(value: unknown): UnconfirmedWriteOu
 
 export function readTaskUnconfirmedWriteOutcome(task: object | undefined): UnconfirmedWriteOutcome | undefined {
   if (!task || !('unconfirmedWriteOutcome' in task)) return undefined;
-  return parseUnconfirmedWriteOutcome((task as { unconfirmedWriteOutcome?: unknown }).unconfirmedWriteOutcome);
+  // An incomplete deletion is a verified failure, including on deferred projection.
+  if ('leftoverPaths' in task && task.leftoverPaths) return undefined;
+  return parseUnconfirmedWriteOutcome(task.unconfirmedWriteOutcome);
 }
 
 /** task_completed / task_error 事件数据 → 任务上要记的结局与原始详情。形状不对一律当没有。 */
@@ -29,6 +31,7 @@ export function readOutcomeFields(event: object | undefined): {
   sensitiveStepReport?: string;
   verdict?: SessionTaskDeliveryFailure;
   unconfirmedWriteOutcome?: UnconfirmedWriteOutcome;
+  unconfirmedWriteNotice?: string;
 } {
   const data = event as {
     desktopVerification?: unknown;
@@ -37,6 +40,7 @@ export function readOutcomeFields(event: object | undefined): {
     sensitiveStepReport?: unknown;
     verdict?: unknown;
     unconfirmedWriteOutcome?: unknown;
+    error?: unknown;
   } | undefined;
   const raw = data?.outcome as { status?: unknown; reason?: unknown } | undefined;
   const status = raw?.status;
@@ -50,7 +54,9 @@ export function readOutcomeFields(event: object | undefined): {
   return { ...(data?.desktopVerification === 'unverified' ? { desktopVerification: 'unverified' } : {}),
     ...(outcome ? { outcome } : {}), ...(rawDetail ? { rawDetail } : {}), ...(verdict ? { verdict } : {}),
     ...(sensitiveStepReport ? { sensitiveStepReport } : {}),
-    ...(unconfirmedWriteOutcome ? { unconfirmedWriteOutcome } : {}) };
+    ...(unconfirmedWriteOutcome ? { unconfirmedWriteOutcome } : {}),
+    // Settlement can replace detail with an independent delete-incomplete verdict.
+    ...(unconfirmedWriteOutcome && typeof data?.error === 'string' ? { unconfirmedWriteNotice: data.error } : {}) };
 }
 
 /** 折叠那一句 + 原始详情。折叠面（summary / failure.message）只用 detail；给模型的结果文本与成员页展开详情带上 rawDetail。 */

@@ -894,3 +894,30 @@ docs/eval/prompt-receipts/b9a70fa92d2858648f8543fb1a12f689a5fc3e99a642c04ab8ec8c
 - [x] 验收③ 立即核对为空后迟到落库: 验收③、FINAL_PRESENTATION_D_ZH 和 FINAL_PRESENTATION_D_EN，写入一次，迟到后仅一条。
 - [x] 验收④ 真实工具三种状态和脚本次数: 验收④、本轮反向变异及恢复后的 mq-focus 结果。
 - [x] 验收⑤ Expected gain: 验收⑤、真实运行、Screenshot self-check、B1/B2/C/D 原始宿主记录及预审后混合摘要、状态行及中英文同屏原图的逐字节核对。
+
+## 第二次预审与最终宿主复验
+bffc065afc 验收可收，代码预审指出混合任务漏掉独立停止通知。修复后保留删除残留的失败结论和步数上限说明，均附提醒核对指引。普通超时只走一次固定回复。同名半成品仅在超时时认定。两次预审用完，正式审查交队列。原件 `~/work/out/N-FIX-REMINDER-CREATE-TIMEOUT-PARTIAL-DUP/r5/review/prereview.log` 和 `~/work/out/N-FIX-REMINDER-CREATE-TIMEOUT-PARTIAL-DUP/r5/close/` 下的 red.log、green.log、focus.log、eslint.log、ratchets.log、receipt-path.log、check.log。
+先用 terminalReminderNotices.test.ts 和 remindersCreate.test.ts 复现，后经 mq-focus.py 跑 18 文件，500 通过、0 失败、0 跳过。变更文件 ESLint 0 错误、同一命名警告，文案、注意力和中文错误检查通过。bffc065afc 的两张带查询行 Web 图仍对应本版 renderer 树 aad4c100ba91503e43dd323cdab48a0d106c9015，shared、夹具、依赖与配置均未变。新增组合用宿主投影实测。保留两项 Nit，独立说明中含重试词的句子可能被过滤，任务的未确认字段仍靠运行时读取。
+
+```text
+AssertionError: expected undefined to be 'session-delete-incomplete-reminder-ta…' // Object.is equality
+AssertionError: expected undefined to be 'step_cap' // Object.is equality
+AssertionError: expected 'partial' to be undefined
+      Tests  3 failed | 75 passed (78)
+      Tests  78 passed (78)
+      Tests  500 passed (500)
+✖ 1 problem (0 errors, 1 warning)
+[host-chinese-error-ratchet] ✓ 低于基线 8 个；由队列基线单统一处理，单卡未删中文 error 文案时不要改动基线
+[attention-budget-ratchet] ✓ 注入点计数、无守卫静态总量与语音固定开销均未超基线
+[check-copy] ✓ 文案门通过
+docs/eval/prompt-receipts/b9a70fa92d2858648f8543fb1a12f689a5fc3e99a642c04ab8ec8c2a19fb7787.json
+```
+
+证据档位：static-contract + hermetic-protocol + fault-injection + real-runtime（受控 Web）。最终全仓检查由 CI 执行。
+
+## Acceptance self-check
+- [x] 验收① createReminder 一次创建带齐属性: 验收①、真实连接器脚本和中断用例，见本轮定向测试。
+- [x] 验收② 同标题但缺时间或缺备注: 验收②、FINAL_PRESENTATION_C_ZH 和 FINAL_PRESENTATION_C_EN，回执与最终回复均披露已有项。
+- [x] 验收③ 立即核对为空后迟到落库: 验收③、FINAL_PRESENTATION_D_ZH 和 FINAL_PRESENTATION_D_EN，写入一次，迟到后仅一条。
+- [x] 验收④ 真实工具三种状态和脚本次数: 验收④、本轮反向变异及恢复后的 mq-focus 结果。
+- [x] 验收⑤ Expected gain: 验收⑤、真实运行、Screenshot self-check、B1/B2/C/D 原始宿主记录及中英文原图、任务进度查询与混合任务停止说明。

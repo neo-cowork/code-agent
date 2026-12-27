@@ -13,3 +13,5 @@ No tool schema, permission policy, system prompt, or `awaiting_permission` flow 
 ## Delegated reports and status checks
 
 An unconfirmed reminder still supplies the foreground warning. The parent’s task result and expanded details now retain independent work reported by the child, such as a budget summary. Verbatim tool guidance stays out of that report. A later `task_status` lookup describes this write as unverified, so a model checking the task does not interpret a timeout as a confirmed failure. The persisted result also carries an optional `unconfirmedWrite` flag for the renderer to settle earlier status checks without changing unrelated unverified results.
+
+An independent stop still needs its own notice. If a deletion is known to be incomplete, the task result stays failed and the closing reply includes both the deletion failure and the reminder warning. A step-limit notice likewise retains the warning. A prior reminder with the same title only triggers partial-write handling on timeout.
