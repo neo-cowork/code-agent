@@ -1,3 +1,4 @@
+import { withMaterialReadTracking } from './roleMaterialPrivacy';
 import { captureLoopOwnerStamp } from '../../loop/loopOwnership';
 import type { RoleWakeResult, RoleWakeTrigger } from '../../../shared/contract/roleAssets';
 import { getSessionAutomationService } from '../sessionAutomation';
@@ -61,7 +62,7 @@ export async function withRoleWakeAutomation(input: {
     }
   };
   try {
-    const result = await run();
+    const result = await withMaterialReadTracking(input.sessionId, !!input.resuming, run);
     if (result.status === 'interrupted' || result.status === 'cancelled') {
       const interrupted = result.status === 'interrupted';
       const finishedAt = Date.now();

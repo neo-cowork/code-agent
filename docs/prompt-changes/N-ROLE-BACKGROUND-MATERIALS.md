@@ -7,3 +7,5 @@ The host selects the role from the execution context. Links and notes also have 
 The general request replay corpus does not exercise these reads. The role material, inference and Bash regressions cover ownership, scope, deletion, PDF extraction and isolation independently.
 
 Subagents use the same per-role material discovery path when the role has a tool list but omits MemoryRead. The candidate is added before the existing spawn, parent, run and role restrictions. A caller's narrower permissions still apply. The stored tool declaration is unchanged. Role IDs retain internal spaces across lookup and execution.
+
+The role context directs the model to cite the original title, file name or link, and to keep lookup IDs and tool diagnostics out of answers. It omits the duplicate private filenames from the injected memory index. They remain in the role's stored index. Denials of direct file or shell access use the same neutral wording across roles.

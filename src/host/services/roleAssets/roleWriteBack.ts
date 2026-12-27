@@ -38,6 +38,8 @@ import {
   type ScopedMemoryTarget,
 } from './roleAssetService';
 
+import { usedMaterialsDuringWake } from './roleMaterialPrivacy';
+
 const logger = createLogger('RoleWriteBack');
 
 // ----------------------------------------------------------------------------
@@ -102,7 +104,7 @@ function enqueueWriteBack<T>(roleId: string, job: () => Promise<T>): Promise<T> 
 export async function runRoleWriteBack(input: WriteBackInput): Promise<WriteBackResult> {
   const skipped: WriteBackResult = { executed: false, written: 0, rejected: 0, historyAppended: false };
 
-  if (!(await isPersistentRole(input.roleId))) {
+  if (usedMaterialsDuringWake() || !(await isPersistentRole(input.roleId))) {
     return skipped;
   }
 

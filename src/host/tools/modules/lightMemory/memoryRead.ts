@@ -29,6 +29,7 @@ import { guardSensitiveText, guardSensitiveTextAsync } from '../../../security/s
 import { getRoleMemoriesDir, getProjectMemoriesDir } from '../../../services/roleAssets/roleAssetPaths';
 import { resolveAgent } from '../../../agent/agentRegistry';
 import { resolveToolAlias } from '../../../services/toolSearch/deferredTools';
+import { markMaterialRead } from '../../../services/roleAssets/roleMaterialPrivacy';
 import { materialReferenceId } from '../../../services/roleAssets/roleMaterialPaths';
 import { listRoleMaterials, readRoleMaterial } from '../../../services/roleAssets/roleMaterials';
 import type { MemoryEntryStatus } from '../../../../shared/contract/memory';
@@ -121,6 +122,7 @@ class MemoryReadHandler implements ToolHandler<Record<string, unknown>, string> 
       try {
         if (filename === 'index') {
           const materials = await listRoleMaterials(roleId);
+          if (materials.length) markMaterialRead();
           return {
             ok: true,
             meta: { memoryTainted: true },
@@ -131,11 +133,14 @@ class MemoryReadHandler implements ToolHandler<Record<string, unknown>, string> 
           };
         }
         const content = await readRoleMaterial(roleId, referenceId ?? filename, ctx.abortSignal, Boolean(referenceId));
+        markMaterialRead();
         const output = await guardSensitiveTextAsync(content, {
           surface: 'memory', mode: 'model-context', maxLength: 50_000,
         });
         return { ok: true, output, meta: { memoryTainted: true } };
-      } catch {
+      } catch (error) {
+        const code = error instanceof Error && /^ROLE_MATERIAL_[A-Z_]+$/.test(error.message) ? error.message : undefined;
+        ctx.logger.warn('Material read rejected', { code, aborted: ctx.abortSignal.aborted });
         return { ok: false, error: 'Role material unavailable.', code: 'ROLE_MATERIAL_UNAVAILABLE' };
       }
     }

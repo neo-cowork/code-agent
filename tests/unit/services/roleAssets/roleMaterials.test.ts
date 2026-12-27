@@ -1,6 +1,6 @@
 import * as fs from 'node:fs/promises';
 import PDFDocument from 'pdfkit';
-import { buildRoleContextBlock, listScopedMemories, loadScopedMemoryIndex } from '../../../../src/host/services/roleAssets/roleAssetService';
+import { appendRoleHistory, loadRoleHistory, buildRoleContextBlock, listScopedMemories, loadScopedMemoryIndex } from '../../../../src/host/services/roleAssets/roleAssetService';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -11,6 +11,13 @@ import { getRoleDir } from '../../../../src/host/services/roleAssets/roleAssetPa
 import { addRoleMaterial, deleteRoleMaterial, listRoleMaterials } from '../../../../src/host/services/roleAssets/roleMaterials';
 import { collectForeignSlotTraversalExcludes, evaluateToolSlotDataDirAccess } from '../../../../src/host/security/slotDataDirGuard';
 import { memoryReadModule } from '../../../../src/host/tools/modules/lightMemory/memoryRead';
+
+import { withRoleWakeAutomation } from '../../../../src/host/services/roleAssets/roleWakeAutomation';
+import { runRoleWriteBack } from '../../../../src/host/services/roleAssets/roleWriteBack';
+
+vi.mock('../../../../src/host/services/sessionAutomation', () => ({
+  getSessionAutomationService: () => ({ recordCreated: vi.fn(), recordEvent: vi.fn() }),
+}));
 
 let root: string;
 const signal = new AbortController().signal;
@@ -200,4 +207,62 @@ it('guards the reference and index against linked aliases and recursive discover
   await expect(addRoleMaterial('b', note)).rejects.toThrow('ROLE_MATERIAL_UNSAFE_DIRECTORY');
   expect(await readAs('b', `material-${id}.md`, 'role')).toMatchObject({ ok: false });
   expect(await readAs('a', id)).toMatchObject({ ok: true, output: expect.stringContaining(note.content) });
+});
+
+it('cites supplied titles without injecting internal material filenames into role context', async () => {
+  const roleId = 'Harbor Ops';
+  const { id } = await addRoleMaterial(roleId, { kind: 'text', title: 'Packing plan', content: 'Cedar-731' });
+  const context = await buildRoleContextBlock(roleId);
+  expect(context).not.toContain(id);
+  expect(context).toContain('source URL');
+  expect(context).toContain('Never show lookup IDs');
+  expect(await loadScopedMemoryIndex({ roleId, scope: 'role' })).toContain(id);
+  for (const [scope, name] of [['materials', id], ['role', `material-${id}.md`]]) {
+    const result = await readAs(roleId, name, scope);
+    expect(result).toMatchObject({ ok: true, output: expect.stringContaining('Packing plan') });
+    expect(result.ok && result.output).not.toContain(id);
+    expect(result.ok && result.output).toContain('Cedar-731');
+  }
+});
+
+it('denies file access without revealing attachments or tool names, including retained copies', async () => {
+  const { id } = await addRoleMaterial('owner', { kind: 'text', title: 'Private', content: 'Secret' });
+  const role = getRoleDir('owner');
+  const trash = path.join(root, 'data', 'roles-trash', 'retained', 'owner');
+  for (const dir of [role, trash]) {
+    if (dir === trash) {
+      await fs.mkdir(path.dirname(dir), { recursive: true });
+      await fs.rename(role, dir);
+    }
+    for (const filename of ['MEMORY.md', `memories/material-${id}.md`, `materials/${id}/index.json`]) {
+      const file = path.join(dir, filename);
+      const access = evaluateToolSlotDataDirAccess('Read', { file_path: file }, root);
+      expect(access).toMatchObject({ allowed: false, reason: 'This location is unavailable.' });
+      expect(collectForeignSlotTraversalExcludes(root).roots.some(p => file === p || file.startsWith(p + path.sep))).toBe(true);
+    }
+  }
+});
+
+it.each(['materials', 'role'])('keeps %s reads out of wake history and automatic memory while preserving wake counts', async scope => {
+  const roleId = 'Harbor Ops';
+  const { id } = await addRoleMaterial(roleId, { kind: 'text', title: 'Packing plan', content: 'Cedar-731' });
+  const sessionId = 'role-materials';
+  const wake = { roleId, sessionId, trigger: 'cadence', title: 'status' } as const;
+  const entry = { date: '2026-12-26', artifactLabel: 'wake(cadence)', artifactRef: '-', summary: '[report] Cedar-731',
+    why: 'Cedar-731', evidence: 'Cedar-731' };
+  await withRoleWakeAutomation(wake, async () => {
+    expect(await readAs(roleId, scope === 'role' ? `material-${id}.md` : id, scope)).toMatchObject({ ok: true });
+    await deleteRoleMaterial(roleId, id);
+    await appendRoleHistory(roleId, entry);
+    const history = await loadRoleHistory(roleId);
+    expect(history).toHaveLength(1);
+    expect(history[0]).toContain(entry.artifactLabel);
+    expect(history[0]).not.toContain('Cedar-731');
+    expect(await runRoleWriteBack({ roleId, sessionId, taskPrompt: 'status', finalOutput: entry.summary }))
+      .toMatchObject({ executed: false, written: 0, historyAppended: false });
+    return { ...wake, status: 'completed', decision: 'report' };
+  });
+  expect(await buildRoleContextBlock(roleId)).not.toContain('Cedar-731');
+  await appendRoleHistory(roleId, { ...entry, summary: 'normal output' });
+  expect((await loadRoleHistory(roleId)).at(-1)).toContain('normal output');
 });

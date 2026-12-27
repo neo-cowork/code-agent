@@ -32,6 +32,7 @@ import { materialReferenceId } from '../services/roleAssets/roleMaterialPaths';
 import { ROLE_ASSETS } from '../../shared/constants/memory';
 import { CONFIG_DIR_NEW } from '../../shared/constants/configDir';
 
+export const MATERIAL_PATH_DENIAL = 'This location is unavailable.';
 export const FOREIGN_SLOT_DATA_DIR_CODE = 'FOREIGN_SLOT_DATA_DIR';
 
 /** 显式允许跨槽读取。仅评测/诊断用，取值 `'1'` 才放行。 */
@@ -489,9 +490,10 @@ export function collectRoleMaterialProtection(configDir = getUserConfigDir()) {
       throw error;
     }
   };
-  for (const role of entries(roles)) {
-    if (!role.isDirectory()) continue;
-    const dir = path.join(roles, role.name);
+  const trash = path.join(configDir, ROLE_ASSETS.TRASH_DIR_NAME);
+  const children = (dir: string) => entries(dir).filter(entry => entry.isDirectory()).map(entry => path.join(dir, entry.name));
+  const retained = lstatSync(trash, { throwIfNoEntry: false })?.isDirectory() ? children(trash).flatMap(children) : [];
+  for (const dir of [...children(roles), ...retained]) {
     const store = path.join(dir, ROLE_ASSETS.MATERIALS_SUBDIR);
     if (!lstatSync(store, { throwIfNoEntry: false })?.isDirectory() || !entries(store).length) continue;
     directories.push(store);
@@ -520,6 +522,9 @@ function isRoleMaterialPath(candidate: string, configDir: string): boolean {
   const roots = [lexicalPath(configDir), canonicalize(configDir)];
   return [lexicalPath(candidate), materialRealPath(candidate)].some(value => roots.some(root => {
     const roles = path.join(root, ROLE_ASSETS.ROLES_DIR);
+    if (isSameOrChild(value, path.join(root, ROLE_ASSETS.TRASH_DIR_NAME))) {
+      return collectRoleMaterialRoots(configDir).some(item => isSameOrChild(value, item) || isSameOrChild(value, materialRealPath(item)));
+    }
     if (!isSameOrChild(value, roles)) return false;
     const [role, child, name] = path.relative(roles, value).split(path.sep);
     if (!role || !child) return false;
@@ -533,10 +538,27 @@ function isRoleMaterialPath(candidate: string, configDir: string): boolean {
 // Recursive tools can reach a protected file from above the roles directory.
 // Detect directory walks separately so ordinary commands such as ls and
 // docker build retain their existing sandbox decisions even in the data dir.
-function walksDirectories(command: string, words: string[]): boolean {
-  if (words.some(word => word.includes('**') || word === '--recursive' || /^-[a-zA-Z]*[rR]/.test(word))) return true;
-  const walkers = new Set(['find', 'gfind', 'fd', 'fdfind', 'rg', 'ripgrep', 'ag', 'ack', 'tree', 'du', 'tar', 'rsync']);
-  return parseShellCommand(command).executions.some(({ program }) => walkers.has(path.basename(program)));
+function directoryWalk(command: string, words: string[]): { recursive: boolean; implicit: boolean } {
+  let recursive = words.some(word => word.includes('**'));
+  const parsed = parseShellCommand(command);
+  for (const { program, args } of parsed.executions) {
+    const name = path.basename(program);
+    const search = /^(?:[efg]?grep|rg|ripgrep|ag|ack|fd|fdfind)$/.test(name);
+    const find = name === 'find' || name === 'gfind';
+    const flag = args.some(arg => arg === '--recursive' || /^-[a-zA-Z]*[rR]/.test(arg));
+    if (!find && !['tree', 'du', 'tar', 'rsync'].includes(name)
+      && !(search && (!name.endsWith('grep') || name === 'ripgrep' || flag))
+      && !(name === 'ls' && args.some(arg => arg === '--recursive' || /^-[a-zA-Z]*R/.test(arg)))
+      && !(['cp', 'zip', 'scp', 'rm'].includes(name) && flag)) continue;
+    recursive = true;
+    // Omitted roots (including find -name ... and rg PATTERN) use the
+    // resolved working directory. A separate explicit search is still legal.
+    const operands = args.filter(arg => !arg.startsWith('-'));
+    if (find ? !args.length || args[0].startsWith('-') : operands.length <= (search ? 1 : 0)) {
+      return { recursive: true, implicit: true };
+    }
+  }
+  return { recursive, implicit: false };
 }
 
 // Reject explicit shell targets before selecting foreground, background or PTY,
@@ -547,13 +569,13 @@ export function targetsRoleMaterial(command: string, cwd: string, protectedPaths
   const config = getUserConfigDir();
   const roots = uniqueStrings([...protectedPaths, ...protectedPaths.map(materialRealPath)]);
   const words = lenientCommandWords(command);
-  const recursive = walksDirectories(command, words);
+  const { recursive, implicit } = directoryWalk(command, words);
   const paths = new Set([...words, ...words.flatMap(word => word.split(/[\s"'=;<>|()]+/))]);
   const roleRoots = [path.join(config, ROLE_ASSETS.ROLES_DIR), path.join(materialRealPath(config), ROLE_ASSETS.ROLES_DIR)];
   const current = materialRealPath(cwd);
   if (roots.some(root => isSameOrChild(current, root))) return true;
   // A recursive search with no explicit path can start at the data directory.
-  if (recursive && isSameOrChild(current, materialRealPath(config)) && roots.some(root => isSameOrChild(root, current))) return true;
+  if (implicit && roots.some(root => isSameOrChild(root, current))) return true;
   for (const word of paths) {
     if (!word) continue;
     const expanded = word.replace(/^\$\{?CODE_AGENT_DATA_DIR\}?(?=\/|$)/, config)
@@ -645,8 +667,8 @@ export function evaluateToolSlotDataDirAccess(
       if (isRoleMaterialPath(candidate, options.currentDataDir ?? getUserConfigDir())) {
         return {
           allowed: false,
-          reason: 'Access role background materials through MemoryRead with the materials scope.',
-          slotName: 'role-materials',
+          reason: MATERIAL_PATH_DENIAL,
+          slotName: 'restricted',
           slotRoot: options.currentDataDir ?? getUserConfigDir(),
           candidatePath: candidate,
         };

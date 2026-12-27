@@ -3,7 +3,7 @@
 // keeping permission, sandbox, background, PTY, diagnostics, and artifact paths.
 // ============================================================================
 
-import { collectRoleMaterialProtection, targetsRoleMaterial } from '../../../security/slotDataDirGuard';
+import { collectRoleMaterialProtection, MATERIAL_PATH_DENIAL, targetsRoleMaterial } from '../../../security/slotDataDirGuard';
 import path from 'node:path';
 import type { ModelConfig } from '../../../../shared/contract/model';
 import type {
@@ -364,7 +364,7 @@ class BashHandler implements ToolHandler<Record<string, unknown>, string> {
     }
     const materials = collectRoleMaterialProtection();
     if (targetsRoleMaterial(normalizedCommand, workingDirectory, [...materials.directories, ...materials.files])) {
-      return { ok: false, code: 'PERMISSION_DENIED', error: 'Use MemoryRead for attached role materials.' };
+      return { ok: false, code: 'PERMISSION_DENIED', error: MATERIAL_PATH_DENIAL };
     }
     let canonicalWorkspace: string | undefined;
     if (ctx.workspace) {

@@ -1261,6 +1261,38 @@ describe('bashModule OS 沙箱 gating（bypassPermissions）', () => {
     process.env.OS_SANDBOX_ENABLED = 'true';
   });
 
+  it.each(['off', 'unavailable', 'wrap failure'])('protects implicit walks above the data directory with sandbox %s', async state => {
+    const parent = mkdtempSync(join(tmpdir(), 'walk-parent-'));
+    const work = join(parent, 'work');
+    mkdirSync(work);
+    writeFileSync(join(work, 'note.txt'), 'public-control');
+    vi.stubEnv('CODE_AGENT_DATA_DIR', join(parent, 'data'));
+    vi.stubEnv('OS_SANDBOX_ENABLED', state === 'off' ? 'false' : 'true');
+    vi.mocked(getSandboxManager().isAvailable).mockReturnValue(state !== 'unavailable');
+    if (state === 'wrap failure') wrapMock.mockImplementation(() => { throw new Error('sandbox unavailable'); });
+    const handler = await bashModule.createHandler();
+    const run = (command: string, cwd: string, working_directory?: string) => handler.execute({ command, working_directory },
+      makeCtx({ workingDir: cwd, subagent: { agentRole: 'reader-b' } }), allowAll);
+    try {
+      const note = await addRoleMaterial('a', { kind: 'text', title: 'private-index', content: 'private-reference' });
+      const file = await addRoleMaterial('a', { kind: 'file', title: 'private.md', base64: Buffer.from('private-copy').toString('base64') });
+      for (const cmd of ['ls -R', 'find', 'find .', 'rg --hidden private-', 'grep -r private-']) {
+        for (const result of [await run(cmd, parent), await run(cmd, work, '..')]) {
+          expect(result, cmd).toMatchObject({ ok: false, code: 'PERMISSION_DENIED', error: 'This location is unavailable.' });
+          expect(JSON.stringify(result)).not.toMatch(/private-|materials|memoryread|material-[0-9a-f]/i);
+        }
+      }
+      expect(await run('grep -r public-control work', parent)).toMatchObject({ ok: true, output: expect.stringContaining('public-control') });
+      expect(await run('ls -ltr .', parent)).toMatchObject({ ok: true });
+      await deleteRoleMaterial('a', note.id);
+      await deleteRoleMaterial('a', file.id);
+      expect(await run('ls -R', parent)).toMatchObject({ ok: true });
+    } finally {
+      vi.unstubAllEnvs();
+      rmSync(parent, { recursive: true, force: true });
+    }
+  });
+
   it.each(['off', 'unavailable', 'wrap failure'])('protects recursive ancestor reads by another role with sandbox %s', async (state) => {
     const dir = mkdtempSync(join(tmpdir(), 'recursive-materials-'));
     const data = join(dir, 'data');
