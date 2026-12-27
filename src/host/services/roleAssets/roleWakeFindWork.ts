@@ -17,6 +17,7 @@ import { ROLE_PROACTIVITY } from '../../../shared/constants';
 import { WAKE_CREATE_ROLE_PREFIX, type RoleProactivityConfig, type RoleWakeDecision, type RoleWakeProposal } from '../../../shared/contract/roleAssets';
 import { getRoleWakeProposalsPath, isSafeRoleId } from './roleAssetPaths';
 import { listConnectedSourceNames } from './roleFirstWake';
+import { isSameRoleWork, readRoleWork, type NewRoleSuggestion } from './roleWorkComparison';
 import { formatTopicPreferencePrompt, topicExcludeHits } from './wakeRationale';
 
 const logger = createLogger('RoleWakeFindWork');
@@ -29,7 +30,8 @@ const PROMPT_MAX_CHARS = 500;
 /** wake-proposals.json 落盘形状（dismissed 名单是 host 私有，不出 IPC）。 */
 interface WakeProposalsState {
   proposals: RoleWakeProposal[];
-  dismissed: Array<{ title: string; dismissedAt: string; roleKeys?: string[] }>;
+  /** draft: the dismissed new-role suggestion, kept verbatim for later comparison. */
+  dismissed: Array<{ title: string; dismissedAt: string; draft?: NewRoleSuggestion['draft'] }>;
 }
 
 // ----------------------------------------------------------------------------
@@ -105,18 +107,10 @@ function parseWakeProposals(input: {
   }
   if (!Array.isArray(parsed)) return [];
   const seen = new Set([...input.pending, ...input.dismissed].map((entry) => entry.title.trim()));
-  const seenRoleKeys = new Set(input.pending.flatMap(roleKeys));
-  const seenWork: RoleWork[] = [];
-  for (const proposal of input.pending) {
-    if (proposal.kind === 'create_role') {
-      seenWork.push(roleWork(proposal.title, proposal.draft.responsibilities, proposal.draft.initialRoutine));
-    }
-  }
-  for (const { title, roleKeys: keys } of input.dismissed) {
-    keys?.forEach((key) => seenRoleKeys.add(key));
-    const work = dismissedWork(title, keys ?? []);
-    if (work) seenWork.push(work);
-  }
+  const knownRoles = [
+    ...input.pending.flatMap((entry) => (entry.kind === 'create_role' ? [knownRole(entry, false)] : [])),
+    ...input.dismissed.flatMap(({ title, draft }) => (draft ? [knownRole({ title, draft }, true)] : [])),
+  ];
   const proposals: RoleWakeProposal[] = [];
   for (const item of parsed as unknown[]) {
     if (proposals.length >= ROLE_PROACTIVITY.MAX_PROPOSALS) break;
@@ -127,12 +121,9 @@ function parseWakeProposals(input: {
       : proposal.prompt;
     if (topicExcludeHits(`${proposal.title}\n${details}`, input.config?.topicsExclude)) continue;
     if (proposal.kind === 'create_role') {
-      const keys = roleKeys(proposal);
-      const work = roleWork(proposal.title, proposal.draft.responsibilities, proposal.draft.initialRoutine);
-      if (keys.some((key) => (!key.includes('|') || work.terms.size > 0) && seenRoleKeys.has(key))) continue;
-      if (seenWork.some((previous) => sameRoleWork(work, previous))) continue;
-      keys.forEach((key) => seenRoleKeys.add(key));
-      seenWork.push(work);
+      const role = knownRole(proposal, false);
+      if (knownRoles.some((known) => isKnownRole(role, known))) continue;
+      knownRoles.push(role);
     }
     seen.add(proposal.title);
     proposals.push(proposal);
@@ -167,102 +158,21 @@ function normalizeTopic(value: string): string {
   return value.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
 }
 
-function roleKeys(proposal: RoleWakeProposal): string[] {
-  if (proposal.kind !== 'create_role') return [];
-  const { name, responsibilities, initialRoutine } = proposal.draft;
-  const topic = normalizeTopic(name).replace(/(?:role|assistant|specialist|专员|角色|助手|助理)$/u, '');
-  return [
-    normalizeTopic(proposal.title),
-    topic,
-    [responsibilities, initialRoutine].map(normalizeTopic).join('|'),
-  ].filter((key) => /[\p{L}\p{N}]/u.test(key));
+interface KnownRole {
+  labels: string[];
+  work: ReturnType<typeof readRoleWork>;
+  dismissed: boolean;
 }
 
-// Calendar tokens are independent of position, so "Fri mornings", "on Friday"
-// and "every Friday at 9 AM" leave the same work. Keep clocks out of the
-// segmenter, which otherwise splits the parts of a time into ordinary numbers.
-const segmenter = new Intl.Segmenter('zh', { granularity: 'word' });
-const weekday = /\b(?:mon(?:day)?|tue(?:sday)?|wed(?:nesday)?|thu(?:r|rs|rsday)?|fri(?:day)?|sat(?:urday)?|sun(?:day)?)s?\b/gu;
-const dayPart = /\b(?:morning|afternoon|evening|night|noon|midday|midnight|dawn|dusk|lunchtime)s?\b/gu;
-const frequency = /\b(?:daily|weekly|monthly|quarterly|yearly|annually|hourly|every(?:day)?|each|once|twice|per|basis|(?:weekday|weekend|workday|day|week|month|quarter|year|hour)s?)\b/gu;
-const clock = /\b\d{1,2}(?::\d{2}(?::\d{2})?(?:\s*[ap]\.?m)?|\s*[ap]\.?m)\b\.?/gu;
-const chineseSchedule = /(?:每个?)?(?:周|星期|礼拜)[一二三四五六日天末1-7]|每个?(?:工作日|周|星期|礼拜|天|日|月|年|季度|小时|早|晚)|凌晨|清晨|早晨|早上|上午|中午|下午|傍晚|晚上|夜间|晚间/gu;
-const chineseClock = /[零〇一二两三四五六七八九十\d]{1,3}[点时](?:钟|半|[零〇一二三四五六七八九十\d]{1,3}分?)?/gu;
-
-function stripSchedule(text: string): string {
-  return text.replace(weekday, ' ').replace(dayPart, ' ').replace(frequency, ' ')
-    .replace(clock, ' ').replace(/\bat\s+\d{1,2}\b/gu, ' ')
-    .replace(chineseSchedule, ' ').replace(chineseClock, ' ');
+function knownRole({ title, draft }: NewRoleSuggestion, dismissed: boolean): KnownRole {
+  const name = normalizeTopic(draft.name).replace(/(?:role|assistant|specialist|专员|角色|助手|助理)$/u, '');
+  return { labels: [normalizeTopic(title), name].filter(Boolean), work: readRoleWork({ title, draft }), dismissed };
 }
 
-const connectors = new Set('the and or for of to with on at by in from during before after'.split(' '));
-const actions = /^(?:track|review|check|monitor|follow|handle|manage|audit|verify|inspect|screen|oversee)(?:s|ed|ing)?$|^(?:up|followup|检查|核对|跟踪|追踪|核查|审核|复核|跟进|监控|负责|处理|管理)$/u;
-const roles = /^(?:role|owner|assistant|specialist|manager|coordinator|reviewer|analyst|agent|auditor)s?$|^(?:专员|角色|助手|助理|负责人|人员)$/u;
-
-function workField(text: string) {
-  const work = stripSchedule(text.normalize('NFKC').toLowerCase());
-  const words = Array.from(segmenter.segment(work))
-    .filter(({ isWordLike, segment }) => isWordLike && segment.length > 1 && !connectors.has(segment))
-    .map(({ segment }) => segment);
-  // "Reviews invoices" starts with a verb. After a predicate, an ambiguous
-  // plural can be the object instead ("monitor reviews", "track checks").
-  const predicate = words.findIndex((word) => actions.test(word));
-  const objects = new Set(words.filter((word, index) => {
-    if (roles.test(word)) return false;
-    if (!actions.test(word)) return true;
-    return predicate >= 0 && index > predicate && word.endsWith('s');
-  }));
-  // Field equality retains the action. Generic instructions alone identify no job.
-  return { text: objects.size ? words.join(' ') : '', objects };
-}
-
-function roleWork(title: string, responsibilities: string, initialRoutine: string, dismissed = false) {
-  const duties = workField(responsibilities);
-  const routine = workField(initialRoutine);
-  const terms = new Set([...duties.objects, ...routine.objects]);
-  // A title and a concrete routine can explicitly identify a separate job
-  // ("Refund checks" / "Check refunds") despite mentioning invoices as context.
-  const [object] = routine.objects;
-  const titleObjects = workField(title).objects;
-  const [subject] = titleObjects;
-  const focus = titleObjects.size === 1 && routine.objects.size === 1 && !duties.objects.has(object)
-    && (subject === object || subject + 's' === object) ? object : undefined;
-  return { duties, routine, terms, focus, dismissed };
-}
-
-type RoleWork = ReturnType<typeof roleWork>;
-
-function dismissedWork(title: string, keys: readonly string[]): RoleWork | undefined {
-  // Existing records hold a compact pair and then the original text. Use the
-  // compact duty to distinguish the field boundary from pipes in the duty.
-  const [compact, original] = keys.filter((key) => key.includes('|'));
-  if (!original) return; // Compact-only entries still participate in exact matching.
-  const [duty] = compact.split('|');
-  for (let i = original.indexOf('|'); i >= 0; i = original.indexOf('|', i + 1)) {
-    const responsibilities = original.slice(0, i);
-    if (normalizeTopic(responsibilities) === duty) {
-      return roleWork(title, responsibilities, original.slice(i + 1), true);
-    }
-  }
-}
-
-function sameRoleWork(candidate: RoleWork, previous: RoleWork): boolean {
-  // A dismissal applies to either unchanged field. Pending cards can share
-  // a duty (e.g. invoice tracking) while dealing with distinct routines.
-  if (previous.dismissed && candidate.routine.text && candidate.routine.text === previous.routine.text) return true;
-  const sameDuty = previous.dismissed && candidate.duties.text !== '' && candidate.duties.text === previous.duties.text;
-  if (sameDuty && candidate.routine.text && previous.routine.text) return true;
-  const smaller = Math.min(candidate.terms.size, previous.terms.size);
-  if (!smaller) return false;
-  // One shared duty can be incidental when the other title and routine
-  // independently name a different job. Preserve that distinction for
-  // an implicit routine or a rewritten duty (invoice tracking vs refunds).
-  if (smaller === 1 && ((candidate.focus && !previous.terms.has(candidate.focus))
-    || (previous.focus && !candidate.terms.has(previous.focus)))) return false;
-  if (sameDuty) return true;
-  const common = [...candidate.terms].filter((term) => previous.terms.has(term)).length;
-  if (smaller < 3) return common === smaller;
-  return common >= 3 && 2 * common >= smaller;
+/** The one check for pending cards, dismissals and repeats within a single wake. */
+function isKnownRole(candidate: KnownRole, known: KnownRole): boolean {
+  return candidate.labels.some((label) => known.labels.includes(label))
+    || isSameRoleWork(candidate.work, known.work, known.dismissed);
 }
 
 async function readWakeProposalsState(roleId: string): Promise<WakeProposalsState> {
@@ -450,7 +360,7 @@ export async function dismissWakeProposal(roleId: string, title: string): Promis
     state.dismissed.push({
       title: found.title,
       dismissedAt: new Date().toISOString(),
-      ...(found.kind === 'create_role' ? { roleKeys: [...roleKeys(found), found.draft.responsibilities + '|' + found.draft.initialRoutine] } : {}),
+      ...(found.kind === 'create_role' ? { draft: found.draft } : {}),
     });
     await writeWakeProposalsState(roleId, state);
     return { success: true };

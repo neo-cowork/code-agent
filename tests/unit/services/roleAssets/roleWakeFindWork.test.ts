@@ -676,6 +676,11 @@ describe('roleWakeFindWork — ① wakeRole 行为', () => {
 
     it.each([
       {
+        variant: 'an identical draft about the audit',
+        original: proposal('Annual audit', 'Audit tracker', 'Track the audit', 'Review the audit weekly'),
+        repeat: proposal('Audit progress', 'Compliance coordinator', 'Track the audit', 'Review the audit weekly'),
+      },
+      {
         variant: 'reviews as the object of a generic action',
         original: proposal('App Store reviews', 'App feedback monitor', 'Monitor reviews', 'Check reviews every Friday'),
         repeat: proposal('Weekly App Store reviews', 'Store review coordinator', 'Monitor reviews', 'Check reviews every Friday'),
