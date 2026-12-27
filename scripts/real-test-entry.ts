@@ -27,6 +27,7 @@ Module.prototype.require = function(id: string) {
 import path from 'path';
 import fs from 'fs/promises';
 import * as testing from '../src/host/testing/index';
+import { createStandaloneTestRunner } from '../src/host/testing/standaloneRunner';
 import { DEFAULT_PROVIDER, DEFAULT_MODEL } from '../src/shared/constants';
 
 // ============================================================================
@@ -132,16 +133,11 @@ async function main() {
     process.exit(1);
   }
 
-  const agent = new testing.StandaloneAgentAdapter({
-    workingDirectory: projectRoot,
-    modelConfig: { provider: args.provider, model: args.model, apiKey },
-  });
-
   if (args.runs > 1) {
     console.log(`📊 Repeated-trial mode: running each case ${args.runs} times via TestRunner\n`);
   }
 
-  const runner = new testing.TestRunner(config, agent);
+  const runner = createStandaloneTestRunner(config, { provider: args.provider, model: args.model, apiKey });
 
   runner.addEventListener((event) => {
     switch (event.type) {

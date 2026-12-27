@@ -6,8 +6,8 @@ import path from 'path';
 import fs from 'fs/promises';
 import type { SessionContext } from '../protocol/events';
 import type { TestRunSummary } from './types';
-import { TestRunner, createDefaultConfig } from './testRunner';
-import { StandaloneAgentAdapter } from './agentAdapter';
+import { createDefaultConfig } from './testRunner';
+import { createStandaloneTestRunner } from './standaloneRunner';
 import { generateConsoleReport, saveReport } from './reportGenerator';
 import { createLogger } from '../services/infra/logger';
 import { getTestDirs, resolvePathWithFallback } from '../config';
@@ -97,18 +97,11 @@ export async function runAutoTests(
     return null;
   }
 
-  // Create agent adapter
-  const agent = new StandaloneAgentAdapter({
-    workingDirectory,
-    modelConfig: {
-      provider: config.provider,
-      model: config.model,
-      apiKey: process.env.DEEPSEEK_API_KEY || process.env.OPENAI_API_KEY,
-    },
+  const runner = createStandaloneTestRunner(runnerConfig, {
+    provider: config.provider,
+    model: config.model,
+    apiKey: process.env.DEEPSEEK_API_KEY || process.env.OPENAI_API_KEY,
   });
-
-  // Create and run test runner
-  const runner = new TestRunner(runnerConfig, agent);
 
   // Add console logging for real-time updates
   if (config.verbose) {
