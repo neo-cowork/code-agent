@@ -2,9 +2,10 @@ const APPEND_INTENT = /(?:^|[,:.!?]\s+|\bplease\s+)append\b|\b(?:add|insert|type
 const INLINE_LINE = /\bappend (?:the )?line ([^\r\n.]+?) to the only editable document text area, preserving its existing text\./i;
 const REFERENTIAL_LINE = /\bappend the requested\b[^.\r\n]*\bline at the end of the document\b/i;
 
-// Nested or unbalanced quotes yield no span, so a fragment never becomes the literal.
 const QUOTES = /"[^"\r\n]*"(?!\w)|“[^“”\r\n]*”|(?<!\w)'[^'\r\n]*'(?!\w)|‘[^‘’\r\n]*’|「[^「」\r\n]*」|『[^『』\r\n]*』/g;
-const END = /末尾|文末|结尾|最后(?!一行(?:的|中|里|内))/;
+// Left over after masking: nested, unclosed or multi-line quotes. English apostrophes are not quotes.
+const UNPAIRED_QUOTE = /[“”‘「」『』]|(?<!\w)’/;
+const END = /末尾|文末|结尾|最后(?!一行(?:的|中|里|内)|一步|在)/;
 const VERB = '(?:追加|添加|新增|附加|插入(?!光标|点|符)|加(?![载粗密深重快])|(?<![改重覆大小拼])写|输入|键入)';
 const ADD = new RegExp(VERB);
 const NEGATED = new RegExp(`(?:不(?:要|许|得|能|用|必|可|准|想|需要?|应|该)|禁止|无需|避免|勿|(?<![特分个级区])别).*?${VERB}|不(?:再|(?:在|往|向).*?)?${VERB}`);
@@ -22,10 +23,10 @@ const OTHER_TEXT = /原文|原有|已有|现有|保留|[以这]下|行/;
 const FOLLOWING_INSTRUCTION = /^\s*[。.！!，,；;、（(]{1,2}\s*(?:请|并|且|然后|再)*(?:不|只|仅|勿|别|保留|保持|完成|保存|按|确认|其他|其它|其余)/;
 const ALTERNATIVE = /^\s*(?:[，,。；;、（(]|和|或|以及|并)/;
 
-const OTHER_FIELD = /搜索|查找|检索|文件名|窗口名|文档名|另存|命名|面板|对话框|弹窗/;
+const OTHER_FIELD = /搜索|查找|检索|文件名|窗口名|文档名|另存|命名|面板|弹窗|选择器|(?<!编辑|文本)[框栏]|(?:(?:command|cmd|control|ctrl)\s*[+-]|⌘)\s*(?:shift\s*[+-]\s*|⇧\s*)?[fos]\b/i;
 const DOCUMENT_PLACE = /正文|文末|末尾|结尾|最后|文档|文本/;
 const DOCUMENT_CONTEXT = /正文|文末|文档末尾|文本区|(?:回到|切回|点击)文档|追加|添加|新增|(?:输入|键入|写入)这一行/;
-const FILE_NAME = /^\S+\.[a-z][a-z0-9]{0,4}$/i;
+const FILE_NAME = /\S\.[a-z][a-z0-9]{0,8}$/i;
 const BARE_INPUT = /(?:输入|键入|写入?)(?:上|了)?\s*$/;
 
 function isNegated(clause: string): boolean {
@@ -57,6 +58,10 @@ function introducesDocumentLine(before: string, elsewhere: boolean): boolean {
     && !targetsOtherField(before, elsewhere);
 }
 
+function isFileInput(text: string, before: string): boolean {
+  return FILE_NAME.test(text) && BARE_INPUT.test(before) && !END.test(before.split(CLAUSE_BREAK).at(-1) ?? '');
+}
+
 /** Drops notes on how to type the line, which can stand between the instruction and its colon. */
 function withoutTypingNotes(before: string): string {
   const note = /^(.*)[，,]([^，,。；;！？!?]*)$/.exec(before);
@@ -84,6 +89,9 @@ function candidates(task: string): Set<string> {
   for (const row of task.split(/\r?\n/)) {
     // Preserve offsets so punctuation inside a quotation never becomes an instruction.
     const masked = row.replace(QUOTES, span => '■'.repeat(span.length));
+    // A fragment of a badly quoted line must never stand in for the whole line.
+    if (UNPAIRED_QUOTE.test(masked) || /""/.test(row)) continue;
+    let context = masked;
     let previousEnd: number | undefined;
     for (const quote of row.matchAll(QUOTES)) {
       const text = quote[0].slice(1, -1);
@@ -92,7 +100,7 @@ function candidates(task: string): Set<string> {
       if (/^\s*(?:这个|的)?(?:文件|窗口|文档)/.test(after)) continue;
       const clause = before.split(CLAUSE_BREAK).at(-1) ?? '';
       const nextClause = after.split(CLAUSE_BREAK, 1)[0];
-      if (FILE_NAME.test(text) && BARE_INPUT.test(before) && !END.test(clause)) continue;
+      if (isFileInput(text, before)) continue;
       const coordinated = previousEnd !== undefined && /^\s*(?:和|或|、|以及)\s*$/.test(before.slice(previousEnd));
       if (coordinated || /\b(?:append|add) (?:the |a |this )?(?:new )?line\s*$/i.test(before)
         || /\b(?:append|add)\s*$/i.test(before) && /^\s*(?:at|to) the end\b/i.test(after)
@@ -108,12 +116,13 @@ function candidates(task: string): Set<string> {
     for (const colon of masked.matchAll(/[：:]/g)) {
       const before = withoutTypingNotes(masked.slice(0, colon.index));
       if (!introducesDocumentLine(before, elsewhere)) continue;
-      const rest = row.slice(colon.index + 1).trimStart();
-      if (FILE_NAME.test(rest) && BARE_INPUT.test(before) && !END.test(before.split(CLAUSE_BREAK).at(-1) ?? '')) continue;
-      for (const line of linesAfterColon(rest)) lines.add(line);
+      const found = linesAfterColon(row.slice(colon.index + 1).trimStart()).filter(line => !isFileInput(line, before));
+      for (const line of found) lines.add(line);
+      // The requested text says nothing about which field later steps use.
+      if (found.length) context = masked.slice(0, colon.index);
       break;
     }
-    elsewhere = targetsOtherField(masked, elsewhere);
+    elsewhere = targetsOtherField(context, elsewhere);
   }
   return lines;
 }
