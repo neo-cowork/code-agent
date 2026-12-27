@@ -102,7 +102,7 @@ export async function projectTerminalResult(
     status, resultText, `session-task-result-${task.id}`, resolveLocale(), task.deliverableArtifacts, task.outcome,
   );
   await getSessionManager().addMessageToSession(task.sessionId, resultMessage);
-  if (task.desktopVerification && status !== 'cancelled') {
+  if ((task.desktopVerification || unconfirmedWriteOutcome) && status !== 'cancelled') {
     const { getTaskManager } = await import('../../task/TaskManager');
     getTaskManager().broadcastPersistedMessage(task.sessionId, resultMessage);
   }

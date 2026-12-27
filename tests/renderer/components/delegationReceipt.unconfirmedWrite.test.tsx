@@ -24,14 +24,14 @@ vi.mock('../../../src/renderer/stores/backgroundTaskStore', () => ({
 }));
 
 vi.mock('../../../src/renderer/stores/sessionStore', () => ({
-  useSessionStore: (selector: (state: { currentSessionId: string; runningSessionIds: Set<string>; sessions: unknown[] }) => unknown) => (
-    selector({ currentSessionId: 'session-1', runningSessionIds: new Set(), sessions: [] })
+  useSessionStore: (selector: (state: { currentSessionId: string; runningSessionIds: Set<string>; sessions: unknown[]; hasOlderSessions: boolean }) => unknown) => (
+    selector({ currentSessionId: 'session-1', runningSessionIds: new Set(), sessions: [], hasOlderSessions: false })
   ),
 }));
 
 vi.mock('../../../src/renderer/stores/sessionListPagination', () => ({
-  useSessionListLoadStore: (selector: (state: { hasOlderSessions: boolean; settled: boolean }) => unknown) => (
-    selector({ hasOlderSessions: false, settled: true })
+  useSessionListLoadStore: (selector: (state: { settled: boolean }) => unknown) => (
+    selector({ settled: true })
   ),
 }));
 

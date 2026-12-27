@@ -812,3 +812,85 @@ docs/eval/prompt-receipts/b9a70fa92d2858648f8543fb1a12f689a5fc3e99a642c04ab8ec8c
 - [x] 验收③ 立即核对为空后迟到落库: 验收③、FINAL_PRESENTATION_D_ZH 和 FINAL_PRESENTATION_D_EN，写入一次，迟到后仅一条。
 - [x] 验收④ 真实工具三种状态和脚本次数: 验收④、本轮反向变异及恢复后的 mq-focus 结果。
 - [x] 验收⑤ Expected gain: 验收⑤、真实运行、Screenshot self-check、B1/B2/C/D 原始宿主记录及两张同屏 PNG 的逐字节核对。
+
+## 验收⑤ 预审后补验
+
+预审对 4d7774ba72 的五项验收结论为可收。代码预审发现两个回归，原件 `~/work/out/N-FIX-REMINDER-CREATE-TIMEOUT-PARTIAL-DUP/r5/prereview.log`。以下是同轮新提交的证据。前文保留首次交付候选的原始记录。
+
+- 混合任务的独立摘要被提前返回吞掉。backgroundRunOutcome.ts 在普通超时保留正文和标记内的 otherWork、结构化 outcome，将独立工作放入任务结果和展开详情。折叠面及前台最后回复沿用提醒回执，阻止把原始工具指引转给用户。测试同时注入两句预算摘要和工具原错，并单测仅写在标记里的摘要。
+- 文字会话内提前查询的状态卡停在进行中。经 git grep 核对 finalizeSessionTaskStatus、sessionTaskMeta、buildSessionTaskResultMessage 及所有 readSessionTask 消费处。未确认写入的终态消息增加可选 unconfirmedWrite，并在持久化后广播。实时、重载和再次查询均读到未确认，后续同名结果不覆盖首次终态。未带该标记的普通 unverified、其他任务、已完成、确定失败、权限分支维持原行为。
+- 跨连接器目录的理由是处理同一提醒写入的用户可见结果。指挥台和任务层负责传递与恢复，shared 和 renderer 负责标记、卡片和双语呈现。docs、宿主集成与 Web 测试保留模型可见变化、回归与可移植证据。修正了 hasOlderSessions 测试替身归属。委派用例等待真实前台收尾再恢复临时 HOME，消除了关停时的目录竞态。
+
+## 回归红绿记录
+
+对 4d7774ba72 先加用例，工具与界面共 6 条新增失败。修复后同两套测试全部通过。第一轮红来自修复前的实现，没有改写该提交。原单要求的备份、反向变异及恢复见上方「反向变异」。
+原件 `~/work/out/N-FIX-REMINDER-CREATE-TIMEOUT-PARTIAL-DUP/r5/review/red.log` 和 `~/work/out/N-FIX-REMINDER-CREATE-TIMEOUT-PARTIAL-DUP/r5/review/isolated.log`。
+
+```text
+AssertionError: expected '[Task result] Submit Q1 | not verifie…' to contain 'Finance approved the budget. The revi…'
+AssertionError: expected 'Submit Q1　进行中' to contain '未确认'
+AssertionError: expected 'Submit Q1 — Running' to contain 'Unconfirmed'
+AssertionError: expected '●查看后台任务进度Web standards　进行中：Reading th…' to contain 'Web standards　未确认'
+AssertionError: expected '●Checked background task progressWeb …' to contain 'Web standards — Unconfirmed'
+ Test Files  2 failed (2)
+      Tests  6 failed | 27 passed (33)
+ Test Files  2 passed (2)
+      Tests  33 passed (33)
+```
+
+## 真实运行
+
+复用隔离的中英文 Playwright Web 构建流程与同一对消息，夹具增加运行中查询和终态广播。点击展开回合，再展开操作组。七处内容完整入镜。两个构建的 src 树均为 61a096c5a9fd7cdaceafb9d09e7dc58fc258577d，用例 blob 为 b90f1b46fa2153e1b8c41c5797050448223e53b0。原件 `~/work/out/N-FIX-REMINDER-CREATE-TIMEOUT-PARTIAL-DUP/r5/review/green-poll-zh/web.log` 与 `~/work/out/N-FIX-REMINDER-CREATE-TIMEOUT-PARTIAL-DUP/r5/review/green-poll-en/web.log`，宿主及卡片原件 `~/work/out/N-FIX-REMINDER-CREATE-TIMEOUT-PARTIAL-DUP/r5/review/presentation.log`，交叉核对 `~/work/out/N-FIX-REMINDER-CREATE-TIMEOUT-PARTIAL-DUP/r5/review/check-artifacts.log`。
+
+```text
+[reminder-unconfirmed-card] zh {"prompt":"明天上午9点提醒我提交 Q1 预算报告，备注：评审前附上财务工作簿","headline":"创建提醒：提交 Q1 预算报告 · 未确认","detail":"创建结果未确认：未能核对提醒事项列表，请先在提醒事项中查看是否已保存，不要盲目重试。","actions":["查看详情"],"retryCount":0,"status":"●\n查看后台任务进度\nQ1 预算报告　未确认","reply":"创建结果未确认：未能核对提醒事项列表，请先在提醒事项中查看是否已保存，不要盲目重试。","memberBar":"1 个代理 · 未确认 · Q1 预算报告\n›"}
+  1 passed (18.4s)
+[reminder-unconfirmed-card] en {"prompt":"Remind me tomorrow at 9am to submit the Q1 budget report with note \"attach finance workbook before review\"","headline":"Create reminder: Submit Q1 budget report · unconfirmed","detail":"Creation result is unconfirmed: check Reminders first to see whether the reminder was saved, and do not retry blindly.","actions":["View details"],"retryCount":0,"status":"●\nChecked background task progress\nSubmit Q1 — Unconfirmed","reply":"Creation result is unconfirmed: check Reminders first to see whether the reminder was saved, and do not retry blindly.","memberBar":"1 agent · Unconfirmed · Submit Q1\n›"}
+  1 passed (17.4s)
+reminder-unconfirmed-card-zh.png 93659 bytes 1440x900 SHA256=c3ef3200f86302afc3c87ca6eb6af49cab8ba1799e896530bd76c35c43cdee32 playwright=out=git source=b1e49671fed2 fixture=b90f1b46fa21
+B1_ZH create=1 list=1 matches=1 host=card=web-reply actions=details retry=0
+B2_ZH create=1 list=1 matches=1 host=card=web-reply actions=details retry=0
+C_ZH create=1 list=1 matches=1 partial disclosed
+D_ZH create=1 list=1 matches=1 late write timed with notes
+reminder-unconfirmed-card-en.png 85182 bytes 1440x900 SHA256=92dc7b6acbf70889e81abe2b7c24920c6baca94ff35575c8a5020a40d4965fd4 playwright=out=git source=b1e49671fed2 fixture=b90f1b46fa21
+B1_EN create=1 list=1 matches=1 host=card=web-reply actions=details retry=0
+B2_EN create=1 list=1 matches=1 host=card=web-reply actions=details retry=0
+C_EN create=1 list=1 matches=1 partial disclosed
+D_EN create=1 list=1 matches=1 late write timed with notes
+```
+
+## Screenshot self-check
+
+- `~/work/out/N-FIX-REMINDER-CREATE-TIMEOUT-PARTIAL-DUP/shots/poll/reminder-unconfirmed-card-zh.png` 已打开。明早 9 点预算报告与备注、卡片、查看详情、核对指引、最终回复、成员栏同屏。查看后台任务进度一行也显示“Q1 预算报告　未确认”。除 Neo 和 Q1 外未见英文，无内部工具名、绝对路径或 Markdown 标记。
+- `~/work/out/N-FIX-REMINDER-CREATE-TIMEOUT-PARTIAL-DUP/shots/poll/reminder-unconfirmed-card-en.png` 已打开。9am、预算报告及备注、未确认卡片、View details、核对指引、最终回复、成员栏同屏。Checked background task progress 一行显示“Submit Q1 — Unconfirmed”。未见中文、内部工具名、绝对路径或 Markdown 标记。
+- 两图仅在拍摄时遮挡会话列表与账号，卡片仅一个操作。查询行绿点表示查询调用成功，右端为提醒结果。两个系统提示均说明未接入模型。此项为受控事件的真实 Web 构建和独立宿主测试，提醒写入仍为桩。
+
+![中文提醒、状态查询、最终回复与成员栏](N-FIX-REMINDER-CREATE-TIMEOUT-PARTIAL-DUP/poll/reminder-unconfirmed-card-zh.png)
+
+![Reminder, status check, reply and member bar](N-FIX-REMINDER-CREATE-TIMEOUT-PARTIAL-DUP/poll/reminder-unconfirmed-card-en.png)
+
+## 本轮最终测试
+
+`~/work/out/N-FIX-REMINDER-CREATE-TIMEOUT-PARTIAL-DUP/r5/review/focus.zsh` 通过 mq-focus.py 指定 17 文件。496 通过、0 失败、0 跳过。指定委派与卡片两文件另取详细记录，30 条包含在 496 内。Web 通过 2、失败 0、跳过 0。此前每页 axe 报告的两个类型和数量相同。30 个变更 TS / TSX 文件用根配置 ESLint 退出 0，保留基线命名警告。原件为 `~/work/out/N-FIX-REMINDER-CREATE-TIMEOUT-PARTIAL-DUP/r5/review/focus.log`、`~/work/out/N-FIX-REMINDER-CREATE-TIMEOUT-PARTIAL-DUP/r5/review/presentation.log`、`~/work/out/N-FIX-REMINDER-CREATE-TIMEOUT-PARTIAL-DUP/r5/review/eslint.log`、`~/work/out/N-FIX-REMINDER-CREATE-TIMEOUT-PARTIAL-DUP/r5/review/ratchets.log` 和 `~/work/out/N-FIX-REMINDER-CREATE-TIMEOUT-PARTIAL-DUP/r5/review/receipt-path.log`。模型说明已补，回执路径不变。
+
+```text
+focused 17 delegated to Swarm CI 23
+ Test Files  17 passed (17)
+      Tests  496 passed (496)
+ Test Files  2 passed (2)
+      Tests  30 passed (30)
+✖ 1 problem (0 errors, 1 warning)
+[host-chinese-error-ratchet] ✓ 低于基线 8 个；由队列基线单统一处理，单卡未删中文 error 文案时不要改动基线
+[attention-budget-ratchet] ✓ 注入点计数、无守卫静态总量与语音固定开销均未超基线
+[check-copy] ✓ 文案门通过
+docs/eval/prompt-receipts/b9a70fa92d2858648f8543fb1a12f689a5fc3e99a642c04ab8ec8c2a19fb7787.json
+```
+
+证据档位：static-contract + hermetic-protocol + fault-injection + real-runtime（Web）。最终类型检查与全仓 CI 待核。
+
+## Acceptance self-check
+- [x] 验收① createReminder 一次创建带齐属性: 验收①、真实连接器脚本和中断用例，见本轮定向测试。
+- [x] 验收② 同标题但缺时间或缺备注: 验收②、FINAL_PRESENTATION_C_ZH 和 FINAL_PRESENTATION_C_EN，回执与最终回复均披露已有项。
+- [x] 验收③ 立即核对为空后迟到落库: 验收③、FINAL_PRESENTATION_D_ZH 和 FINAL_PRESENTATION_D_EN，写入一次，迟到后仅一条。
+- [x] 验收④ 真实工具三种状态和脚本次数: 验收④、本轮反向变异及恢复后的 mq-focus 结果。
+- [x] 验收⑤ Expected gain: 验收⑤、真实运行、Screenshot self-check、B1/B2/C/D 原始宿主记录及预审后混合摘要、状态行及中英文同屏原图的逐字节核对。

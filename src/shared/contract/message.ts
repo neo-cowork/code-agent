@@ -631,6 +631,8 @@ export interface MessageMetadata {
   /** 后台任务统一终态投影，供后续 turn 做短名指代与状态追问。 */
   backgroundTaskResult?: {
     desktopVerification?: 'unverified';
+    /** The attempt has ended, but its write may still commit. */
+    unconfirmedWrite?: true;
     source: 'agent-result';
     taskId: string;
     shortName: string;

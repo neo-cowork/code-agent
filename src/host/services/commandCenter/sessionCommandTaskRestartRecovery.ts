@@ -236,6 +236,7 @@ export function buildSessionTaskResultMessage(
         taskId: task.id,
         shortName: task.shortName,
         status: resultStatus,
+        ...(task.unconfirmedWriteOutcome ? { unconfirmedWrite: true } : {}),
         summary,
         ...(outcome ? { outcome } : {}),
         ...(artifacts.length ? { artifacts } : {}),

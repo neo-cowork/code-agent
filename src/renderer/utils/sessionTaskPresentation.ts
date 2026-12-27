@@ -8,6 +8,7 @@ interface SessionTaskItem {
   shortName: string;
   status: SessionTaskStatus;
   desktopVerification?: 'unverified';
+  unconfirmedWrite?: true;
   detail?: string;
 }
 
@@ -27,7 +28,7 @@ export function readSessionTask(metadata: Record<string, unknown> | undefined): 
   const tasks: SessionTaskItem[] = [];
   for (const item of candidate.tasks) {
     if (!item || typeof item !== 'object' || Array.isArray(item)) return null;
-    const task = item as { shortName?: unknown; status?: unknown; detail?: unknown; desktopVerification?: unknown };
+    const task = item as { shortName?: unknown; status?: unknown; detail?: unknown; desktopVerification?: unknown; unconfirmedWrite?: unknown };
     if (
       typeof task.shortName !== 'string'
       || !task.shortName.trim()
@@ -38,6 +39,7 @@ export function readSessionTask(metadata: Record<string, unknown> | undefined): 
     tasks.push({
       shortName: task.shortName,
       status: task.status as SessionTaskStatus,
+      ...(task.status === 'failed' && task.unconfirmedWrite === true ? { unconfirmedWrite: true as const } : {}),
       ...(task.desktopVerification === 'unverified' ? { desktopVerification: 'unverified' as const } : {}),
       ...(task.detail ? { detail: task.detail } : {}),
     });
@@ -77,6 +79,7 @@ function formatStructuredSessionTaskOutput(
     : '';
   const first = sessionTask.tasks[0];
   const status = (task: SessionTaskItem): string => {
+    if (task.unconfirmedWrite) return t.chat.delegationReceipt.unconfirmed;
     const label = copy.status[task.status];
     if (!task.desktopVerification) return label;
     // A failure elsewhere stays visible next to the unconfirmed desktop change.

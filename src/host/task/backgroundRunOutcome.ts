@@ -68,14 +68,14 @@ const SENSITIVE_REPORT_TOPICS = {
 const UNSAFE_HAND_BACK_REPORT = /再(?:点|试|做|执行)|重试|重复|确认点中|\b(?:retry|repeat|try again|(?:click|press|tap|submit) (?:it|again)|(?:clicked|pressed|tapped) (?:it|once|there)|click landed)\b/iu;
 const INTERNAL_CUA_REPORT = /元素编号|界面快照|坐标定位|控件树|终端命令|\b(?:AXPress|AXButton|element_index|element (?:index|number)|cua-driver|desktop accessibility|coordinates?|terminal commands?)\b/iu;
 
-function cleanIndependentReport(text: string | undefined, isSensitive: (text: string) => boolean): string {
+function cleanIndependentReport(text: string | undefined, isSensitive: (text: string) => boolean, separator = '\n'): string {
   return stripCardToolCallMarkup(removeTaskOutcomeMarkerTokens(text ?? ''))
     .split(/\n+|(?<=[。！？])|(?<=[.!?])\s+/u)
     .map((line) => line.trim())
     .filter((line) => /[\p{L}\p{N}]/u.test(line) && !isSensitive(line)
       && !UNSAFE_HAND_BACK_REPORT.test(line) && !INTERNAL_CUA_REPORT.test(line)
       && !matchRawExecutionDetails(line).length)
-    .join('\n');
+    .join(separator);
 }
 
 function resolveSensitiveStepReport(messages: readonly Message[], locale: SessionTaskResultStatusWordLocale) {
@@ -136,7 +136,7 @@ export function leavesOnlyHandedBackSteps(
 
 function resolveUnconfirmedReminderCreate(
   messages: readonly Message[],
-): { outcome: UnconfirmedWriteOutcome; userMessage: string } | undefined {
+) {
   const callsById = new Map<string, string>();
   const resolver = getToolResolver();
   let lastFailedWrite: { toolName: string; result: NonNullable<Message['toolResults']>[number] } | undefined;
@@ -168,7 +168,7 @@ function resolveUnconfirmedReminderCreate(
   const createOutcome = parseUnconfirmedWriteOutcome(candidate.metadata?.createOutcome);
   if (!createOutcome) return undefined;
   const userMessage = typeof candidate.userMessage === 'string' ? candidate.userMessage.trim() : '';
-  return userMessage ? { outcome: createOutcome, userMessage } : undefined;
+  return userMessage ? { outcome: createOutcome, userMessage, result: candidate } : undefined;
 }
 
 type BackgroundRunTerminal = (
@@ -346,11 +346,23 @@ export function resolveBackgroundRunTerminal(input: {
   if (!handback && deliveryFailure === 'write_failed') {
     const unconfirmedReminder = resolveUnconfirmedReminderCreate(messages);
     if (unconfirmedReminder) {
+      // The receipt owns the headline. Keep independent work in the result and
+      // expanded detail, excluding any verbatim echo of the tool's private guidance.
+      const { result, userMessage } = unconfirmedReminder;
+      const isEcho = (sentence: string) => [result.error, result.output, userMessage]
+        .some(value => value?.includes(sentence));
+      const clean = (part?: string) => (part ?? '').split('\n')
+        .map(line => cleanIndependentReport(line, isEcho, ' ')).join('\n').trim();
+      const report = [parsed.otherWork, text].map(clean).filter(Boolean);
+      const reason = clean(outcome?.reason);
+      const rawDetail = [...new Set(report)].join('\n\n') || reason;
       return {
         type: 'task_error',
         data: {
           ...desktopField,
-          error: unconfirmedReminder.userMessage,
+          error: userMessage,
+          ...(rawDetail ? { rawDetail } : {}),
+          ...(outcome ? { outcome: { status: outcome.status, ...(reason ? { reason } : {}) } } : {}),
           unconfirmedWriteOutcome: unconfirmedReminder.outcome,
         },
       };

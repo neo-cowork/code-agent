@@ -20,7 +20,13 @@ export function finalizeSessionTaskStatus(toolCall: ToolCall, messages: readonly
     const finalResult = laterMessages.find((message) =>
       message.metadata?.backgroundTaskResult?.shortName === task.shortName,
     )?.metadata?.backgroundTaskResult;
-    if (!finalResult || finalResult.status === 'unverified') return task;
+    if (!finalResult) return task;
+    if (finalResult.status === 'unverified') {
+      // Other unverified results (e.g. voice work) do not settle a text poll.
+      if (!finalResult.unconfirmedWrite) return task;
+      changed = true;
+      return { shortName: task.shortName, status: 'failed' as const, unconfirmedWrite: true as const };
+    }
 
     changed = true;
     return { shortName: task.shortName, status: finalResult.status,

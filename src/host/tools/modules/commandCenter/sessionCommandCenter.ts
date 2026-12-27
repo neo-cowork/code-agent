@@ -54,7 +54,8 @@ import {
 import { getSessionManager } from '../../../services/infra/sessionManager';
 import { buildBackgroundTaskOverflowQuestion } from '../../../../shared/i18n/backgroundTaskOverflow';
 import { formatDelegateTaskReceipt, sessionTaskStatusLabel } from '../../../../shared/i18n/sessionTaskStatus';
-import type { SessionTaskResultStatusWordLocale } from '../../../../shared/constants/sessionCommandCenter';
+import { readTaskUnconfirmedWriteOutcome } from '../../../services/commandCenter/sessionTaskOutcomeFields';
+import { formatSessionTaskResultStatusWord, type SessionTaskResultStatusWordLocale } from '../../../../shared/constants/sessionCommandCenter';
 import { resolveSessionTaskResultLocale } from '../../../services/commandCenter/sessionTaskResultLocale';
 import { stripInlineFileActionsForPlainText } from '../../../services/commandCenter/backgroundTaskReportCleanup';
 
@@ -158,8 +159,11 @@ function sessionTaskMeta(
     sessionTask: {
       outcome,
       tasks: tasks.map((task) => {
-        const detail = stripInlineFileActionsForPlainText(task.resultDisplayText ?? task.resultText ?? task.detail ?? task.summary);
+        const unconfirmedWrite = readTaskUnconfirmedWriteOutcome(task);
+        const detail = stripInlineFileActionsForPlainText(unconfirmedWrite
+          ? task.detail : task.resultDisplayText ?? task.resultText ?? task.detail ?? task.summary);
         return { ...(task.desktopVerification ? { desktopVerification: task.desktopVerification } : {}),
+          ...(unconfirmedWrite ? { unconfirmedWrite: true } : {}),
           ...(includeTaskIds ? { taskId: task.id } : {}), shortName: task.shortName, status: task.status, ...(detail ? { detail } : {}) };
       }),
     },
@@ -587,7 +591,10 @@ export async function executeTaskStatus(
     const resultText = task.resultText ?? task.summary;
     const activeIndex = activeIds.indexOf(task.id);
     const label = activeIndex >= 0 ? `${activeIndex + 1}.` : '-';
-    return `${label} ${task.shortName}：${sessionTaskStatusLabel(awaitingApproval.has(task.id) ? 'awaiting_approval' : task.status)}${resultText ? `：${resultText}` : ''}`;
+    const status = readTaskUnconfirmedWriteOutcome(task)
+      ? formatSessionTaskResultStatusWord('unverified', resolveSessionTaskResultLocale())
+      : sessionTaskStatusLabel(awaitingApproval.has(task.id) ? 'awaiting_approval' : task.status);
+    return `${label} ${task.shortName}：${status}${resultText ? `：${resultText}` : ''}`;
   });
   const result: ToolResult<string> = {
     ok: true,

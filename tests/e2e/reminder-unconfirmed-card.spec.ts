@@ -189,6 +189,20 @@ for (const language of ['zh', 'en'] as const) {
         },
       },
     };
+    const poll: ToolCall = {
+      id: `poll-${taskId}`, name: 'task_status', arguments: {},
+      result: {
+        toolCallId: `poll-${taskId}`, success: true, output: copy.shortName,
+        metadata: { sessionTask: { outcome: 'status', tasks: [{ shortName: copy.shortName, status: 'running' }] } },
+      },
+    };
+    const taskResult: Message = {
+      id: `session-task-result-${taskId}`, role: 'system', timestamp: now - 1_000, content: unconfirmedMessage,
+      metadata: { backgroundTaskResult: {
+        source: 'agent-result', taskId, shortName: copy.shortName, status: 'unverified',
+        unconfirmedWrite: true, summary: unconfirmedMessage,
+      } },
+    };
     const userMessage: Message = {
       id: `fixture-user-${language}`,
       role: 'user',
@@ -200,8 +214,8 @@ for (const language of ['zh', 'en'] as const) {
       role: 'assistant',
       content: copy.handoffText,
       timestamp: now - 2_000,
-      toolCalls: [delegateCall],
-      toolResults: [delegateCall.result!],
+      toolCalls: [delegateCall, poll],
+      toolResults: [delegateCall.result!, poll.result!],
     };
     const finalReplyMessage: Message = {
       id: `session-write-unconfirmed-${taskId}`,
@@ -218,6 +232,7 @@ for (const language of ['zh', 'en'] as const) {
         sessionId,
         data: { taskId, sessionId, status: 'failed', updatedAt: now - 1_000 },
       },
+      { type: 'message', sessionId, data: taskResult },
       { type: 'message', sessionId, data: finalReplyMessage },
       { type: 'agent_complete', sessionId, data: null },
     ]);
@@ -235,6 +250,8 @@ for (const language of ['zh', 'en'] as const) {
     const expand = page.getByTitle(language === 'zh' ? '展开本轮' : 'Expand this turn', { exact: true });
     await expect(expand).toHaveAttribute('aria-expanded', 'false');
     await expand.click();
+    // The poll and delegation are grouped inside the turn.
+    await page.getByTestId('tool-group-head-label').click();
 
     const headline = page.getByTestId('delegation-headline');
     await expect(headline).toBeVisible({ timeout: 15_000 });
@@ -250,6 +267,10 @@ for (const language of ['zh', 'en'] as const) {
     await expect(page.getByTestId('delegation-retry')).toHaveCount(0);
     await expect(page.getByTestId('delegation-view-details')).toHaveText(copy.expectedViewDetails);
 
+    const statusRow = page.getByTestId('tool-call-row-task_status');
+    await expect(statusRow).toContainText(copy.shortName);
+    await expect(statusRow).toContainText(language === 'zh' ? '未确认' : 'Unconfirmed');
+    await expect(statusRow).not.toContainText(language === 'zh' ? '进行中' : 'Running');
     const prompt = page.getByTestId('user-message-content');
     await expect(prompt).toHaveText(copy.userPrompt);
     await expect(headline).toHaveText(`${copy.taskTitle} · ${copy.expectedHeadlinePart}`);
@@ -264,7 +285,7 @@ for (const language of ['zh', 'en'] as const) {
       });
     });
 
-    for (const surface of [prompt, headline, detail, actions, reply, memberBar]) {
+    for (const surface of [prompt, headline, detail, actions, statusRow, reply, memberBar]) {
       await expect(surface).toBeVisible();
       await expect(surface).toBeInViewport({ ratio: 1 });
     }
@@ -274,6 +295,7 @@ for (const language of ['zh', 'en'] as const) {
       detail: await detail.innerText(),
       actions: await actions.allInnerTexts(),
       retryCount: await page.getByTestId('delegation-retry').count(),
+      status: await statusRow.innerText(),
       reply: await reply.innerText(),
       memberBar: await memberBar.innerText(),
     })}`);

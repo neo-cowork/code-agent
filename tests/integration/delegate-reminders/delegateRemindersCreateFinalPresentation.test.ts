@@ -82,11 +82,15 @@ import {
   getSessionCommandCenter,
   resetSessionCommandCenterForTest,
 } from '../../../src/host/services/commandCenter/sessionCommandCenter';
-import { executeDelegateTask } from '../../../src/host/tools/modules/commandCenter/sessionCommandCenter';
+import * as foreground from '../../../src/host/services/commandCenter/foregroundWake';
+import { executeDelegateTask, executeTaskStatus } from '../../../src/host/tools/modules/commandCenter/sessionCommandCenter';
 import { getConnectorRegistry } from '../../../src/host/connectors';
 import { resetProtocolRegistry } from '../../../src/host/tools/protocolRegistry';
 import { initTaskManager, resetTaskManager } from '../../../src/host/task/TaskManager';
 import { getBackgroundTaskLedger, resetBackgroundTaskLedgerForTest } from '../../../src/host/task/backgroundTaskLedger';
+import { TASK_OUTCOME_MARKER } from '../../../src/host/task/taskOutcomeMarkerStrip';
+import { finalizeSessionTaskStatus } from '../../../src/renderer/utils/sessionTaskStatusFinalize';
+import { formatSessionTaskOutput } from '../../../src/renderer/utils/sessionTaskPresentation';
 import { ModelRouter } from '../../../src/host/model/modelRouter';
 import { createWorkspaceScope } from '../../../src/host/runtime/workspaceScope';
 import { projectTurns } from '../../../src/renderer/hooks/useTurnProjection';
@@ -112,7 +116,8 @@ type FaultMode =
   | 'confirmed_read_failed'
   | 'awaiting_permission'
   | 'not_authorized';
-type ChildReplyStyle = 'realistic_structured' | 'echo_tool_error';
+const summary = 'Finance approved the budget. The review is on Thursday.';
+type ChildReplyStyle = 'realistic_structured' | 'echo_tool_error' | 'summary' | 'marker';
 
 type ConnectorRun = {
   connector: Connector;
@@ -333,7 +338,9 @@ async function runDelegatedThroughFinalPresentation(input: {
   });
   resetSessionCommandCenterForTest();
 
-  const userPrompt = input.locale === 'zh' ? PROMPT_ZH : PROMPT_EN;
+  const userPrompt = input.replyStyle === 'summary' || input.replyStyle === 'marker'
+    ? `Summarize the budget discussion. ${PROMPT_EN}`
+    : input.locale === 'zh' ? PROMPT_ZH : PROMPT_EN;
   const delegateCallId = `delegate-call-${input.sessionId}`;
   const parentTurnId = `turn-${input.sessionId}`;
   const session: TestSession = {
@@ -425,6 +432,8 @@ async function runDelegatedThroughFinalPresentation(input: {
     bgResultMessage,
     stopNoteMessage,
     finalAssistantMessage,
+    liveResults: events.flatMap(({ event }) =>
+      event.type === 'message' && (event.data as Message).metadata?.backgroundTaskResult ? [event.data as Message] : []),
     broadcastAssistantMessages,
     finalVisibleReply,
     delegationPresentation,
@@ -435,7 +444,14 @@ async function runDelegatedThroughFinalPresentation(input: {
 }
 
 describe('delegated reminders_create final user-facing presentation', () => {
+  const wakes: Promise<void>[] = [];
   beforeEach(() => {
+    const wake = foreground.createForegroundWake();
+    vi.spyOn(foreground, 'createForegroundWake').mockReturnValue((task, status) => {
+      const run = wake(task, status);
+      wakes.push(run);
+      return run;
+    });
     Object.defineProperty(process, 'platform', { value: 'darwin', configurable: true });
     resetProtocolRegistry();
     resetBackgroundTaskLedgerForTest();
@@ -500,15 +516,20 @@ describe('delegated reminders_create final user-facing presentation', () => {
       if (latestToolResult) {
         const resultText = messageText(latestToolResult);
         const succeeded = /^(?:已创建提醒|Reminder created|Reminder already exists)/u.test(resultText.trim());
-        const content = succeeded
+        const mixed = activeReplyStyle === 'summary' || activeReplyStyle === 'marker';
+        const content = mixed
+          ? TASK_OUTCOME_MARKER + JSON.stringify({
+            status: 'partial', reason: 'Reminder not confirmed', otherWork: activeReplyStyle === 'marker' ? summary : undefined,
+          }) + (activeReplyStyle === 'summary' ? `\n${summary}\n${resultText}` : '')
+          : succeeded
           ? (activeLocale === 'zh'
-            ? `<<TASK_OUTCOME>>{"status":"done","reason":"提醒已创建"}\n已在提醒事项中创建「${TITLE}」。`
-            : `<<TASK_OUTCOME>>{"status":"done","reason":"Reminder created"}\nCreated the reminder "${TITLE}".`)
+            ? `${TASK_OUTCOME_MARKER}{"status":"done","reason":"提醒已创建"}\n已在提醒事项中创建「${TITLE}」。`
+            : `${TASK_OUTCOME_MARKER}{"status":"done","reason":"Reminder created"}\nCreated the reminder "${TITLE}".`)
           : activeReplyStyle === 'echo_tool_error'
             ? resultText
             : activeLocale === 'zh'
-              ? '<<TASK_OUTCOME>>{"status":"failed","reason":"提醒事项创建超时未确认"}\n已尝试创建提醒，但系统响应超时，请先在提醒事项中核对。'
-              : '<<TASK_OUTCOME>>{"status":"failed","reason":"Reminder creation timed out without confirmation"}\nAttempted to create the reminder, but Reminders timed out; check Reminders first.';
+              ? `${TASK_OUTCOME_MARKER}{"status":"failed","reason":"提醒事项创建超时未确认"}\n已尝试创建提醒，但系统响应超时，请先在提醒事项中核对。`
+              : `${TASK_OUTCOME_MARKER}{"status":"failed","reason":"Reminder creation timed out without confirmation"}\nAttempted to create the reminder, but Reminders timed out; check Reminders first.`;
         onStream?.({ type: 'text', content });
         onStream?.({ type: 'complete', finishReason: 'stop' });
         return {
@@ -549,6 +570,9 @@ describe('delegated reminders_create final user-facing presentation', () => {
   });
 
   afterEach(async () => {
+    // A terminal row can precede the foreground turn. Keep HOME and model
+    // isolation in place until that turn has released its workspace.
+    await Promise.all(wakes.splice(0));
     modelInference?.mockRestore();
     vi.restoreAllMocks();
     vi.unstubAllEnvs();
@@ -720,6 +744,43 @@ describe('delegated reminders_create final user-facing presentation', () => {
       expect(out.finalVisibleReply).not.toMatch(/[\u4e00-\u9fff]/);
       expect(out.toolReceipt?.name).toBe(`Reminder creation uncertain: ${TITLE}`);
     }
+  });
+
+  it.each(['summary', 'marker'] as const)('retains independent work from the child %s without echoing the write error', async (replyStyle) => {
+    const out = await runDelegatedThroughFinalPresentation({
+      sessionId: `presentation-mixed-${replyStyle}`, mode: 'empty_then_late_commit', locale: 'en', replyStyle,
+    });
+    const result = out.bgResultMessage?.metadata?.backgroundTaskResult;
+    expect(out.bgResultMessage?.content).toContain(summary);
+    expect(result?.outcome).toEqual({ status: 'partial', reason: 'Reminder not confirmed' });
+    expect(out.ledgerTask?.metadata?.resultMarkdown).toContain(summary);
+    expect(result?.status).toBe('unverified');
+    expect(result?.summary).toBe(out.finalVisibleReply);
+    expect(out.finalVisibleReply).toContain('uncertain');
+    expect(out.foregroundModelCalls).toBe(0);
+    for (const value of [out.bgResultMessage?.content, out.ledgerTask?.metadata?.resultMarkdown, out.finalVisibleReply]) {
+      expect(value).not.toMatch(/Do not work around this|osascript|reminders_create|__NEO_TASK_OUTCOME__/i);
+    }
+  });
+
+  it.each(['zh', 'en'] as const)('finishes a running status poll live, on reload and on a new lookup (%s)', async (locale) => {
+    const sessionId = `presentation-poll-${locale}`;
+    const out = await runDelegatedThroughFinalPresentation({ sessionId, mode: 'list_fails_then_late_commit', locale });
+    const t = locale === 'zh' ? zh : en;
+    const poll: ToolCall = {
+      id: 'poll', name: 'task_status', arguments: {},
+      result: { toolCallId: 'poll', success: true, output: '', metadata: {
+        sessionTask: { outcome: 'status', tasks: [{ shortName: out.task.shortName, status: 'running' }] },
+      } },
+    };
+    const first: Message = { id: 'poll-msg', role: 'assistant', content: '', timestamp: 0, toolCalls: [poll] };
+    for (const messages of [[out.bgResultMessage!], out.liveResults]) {
+      const card = finalizeSessionTaskStatus(poll, [first, ...messages]);
+      expect(formatSessionTaskOutput(card.result?.metadata, '', t)).toContain(t.chat.delegationReceipt.unconfirmed);
+    }
+    const after = await executeTaskStatus({}, toolContext(sessionId, 'turn'), allowTool);
+    expect(after.ok && formatSessionTaskOutput(after.meta, '', t)).toContain(t.chat.delegationReceipt.unconfirmed);
+    expect(after.ok && after.output).not.toContain('未完成');
   });
 
   it('strips internal tool guidance even when the delegated child echoes raw tool error text verbatim', async () => {

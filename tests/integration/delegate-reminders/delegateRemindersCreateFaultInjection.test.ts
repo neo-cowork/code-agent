@@ -66,6 +66,7 @@ import {
   getSessionCommandCenter,
   resetSessionCommandCenterForTest,
 } from '../../../src/host/services/commandCenter/sessionCommandCenter';
+import * as foreground from '../../../src/host/services/commandCenter/foregroundWake';
 import { executeDelegateTask } from '../../../src/host/tools/modules/commandCenter/sessionCommandCenter';
 import { getConnectorRegistry } from '../../../src/host/connectors';
 import { resetProtocolRegistry } from '../../../src/host/tools/protocolRegistry';
@@ -359,7 +360,14 @@ function setupTaskManager(): Array<{ sessionId: string; event: AgentEvent }> {
 }
 
 describe('delegated reminders_create timeout fault injection', () => {
+  const wakes: Promise<void>[] = [];
   beforeEach(() => {
+    const wake = foreground.createForegroundWake();
+    vi.spyOn(foreground, 'createForegroundWake').mockReturnValue((task, status) => {
+      const run = wake(task, status);
+      wakes.push(run);
+      return run;
+    });
     Object.defineProperty(process, 'platform', { value: 'darwin', configurable: true });
     resetProtocolRegistry();
     workspaceRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'neo-reminder-fault-'));
@@ -472,6 +480,9 @@ describe('delegated reminders_create timeout fault injection', () => {
   });
 
   afterEach(async () => {
+    // A terminal row can precede the foreground turn. Keep HOME and model
+    // isolation in place until that turn has released its workspace.
+    await Promise.all(wakes.splice(0));
     modelInference?.mockRestore();
     vi.restoreAllMocks();
     vi.unstubAllEnvs();
