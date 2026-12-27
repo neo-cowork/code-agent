@@ -17,4 +17,6 @@ the saved paths or the sent input labels without echoing the provider error.
 
 The failed wake distinguishes a recorded write from the background task's final
 delivery checks. A later read can establish specific observations but cannot
-retroactively finish those checks. The footer names the outstanding check.
+retroactively finish those checks. The footer on the main chat's reply names
+the outstanding check. If the report itself fails, the host keeps its existing
+standalone warning for each unverified file.

@@ -616,6 +616,23 @@ describe('delegate_task persists only the drafted plan as the background run use
     expect(reply.content).not.toContain(' · not verified');
   });
 
+  it('qualifies the Chinese footer on a reply but keeps standalone warnings short when the report also fails', async () => {
+    const { withBackgroundCompletionWake } = await import('../../../../src/host/task/backgroundCompletionWakeScope');
+    const { failedOutputSummary, reconcileFinalOutputs } = await import('../../../../src/host/agent/runtime/requestedOutputs');
+    writeFileSync(path.join(root, 'decisions.md'), 'notes');
+    const ctx = {
+      sessionId: 'chat-session', workingDirectory: root,
+      messages: [{ role: 'user', content: '保存 decisions.md 和 actions.md', timestamp: 1 }],
+      requestedOutputs: { inputs: [], outputs: ['decisions.md', 'actions.md'].map(file => ({ file, format: 'markdown' })) },
+    } as unknown as Parameters<typeof failedOutputSummary>[0];
+    const reply = { role: 'assistant', content: '后台任务中途停止，已保存 decisions.md。' } as Message;
+    await withBackgroundCompletionWake(ctx.sessionId, () => reconcileFinalOutputs(ctx, reply), true, 'notes');
+    expect(reply.content).toContain('decisions.md · 后台任务未核实最终交付结果');
+    expect(reply.content).toContain('actions.md · 后台任务未核实最终交付结果');
+    const warning = await withBackgroundCompletionWake(ctx.sessionId, () => failedOutputSummary(ctx), true, 'notes');
+    expect(warning).toBe('- decisions.md · 未核实\n- actions.md · 未核实');
+  });
+
   it('keeps a delivered Return on the real delegated run after first-byte timeout', async () => {
     const workspace = path.join(root, 'workspace');
     mkdirSync(workspace);

@@ -876,11 +876,12 @@ export async function stoppedFileSummary(
   const { written, hasProducingAction, turnStartedAt } = collectCurrentTurnOutputAttribution(ctx);
   const resolvedRoot = resolve(ctx.workingDirectory).normalize('NFC');
   const realRoot = safeRealpath(resolvedRoot);
+  // Only a reply can describe later checks that need distinguishing from the task's own checks.
+  const unverified = reply && backgroundWakeForSession(ctx.sessionId)?.failed
+    ? BACKGROUND_DELIVERY_UNVERIFIED[english ? 'en' : 'zh']
+    : english ? 'not verified' : '未核实';
   const lines = (await Promise.all(names.slice(0, TURN_OUTCOME.MAX_DELIVERABLE_CLAIMS).map(async name => {
     const file = resolve(ctx.workingDirectory, name);
-    const unverified = backgroundWakeForSession(ctx.sessionId)?.failed
-      ? BACKGROUND_DELIVERY_UNVERIFIED[english ? 'en' : 'zh']
-      : english ? 'not verified' : '未核实';
     const normalizedFile = file.normalize('NFC');
     const realFile = realRoot ? resolve(realRoot, name).normalize('NFC') : undefined;
     const inWritten = written.has(normalizedFile) || (realFile !== undefined && written.has(realFile));
