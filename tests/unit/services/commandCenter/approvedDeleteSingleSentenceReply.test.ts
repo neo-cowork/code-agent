@@ -105,7 +105,7 @@ function wakeToolFace(manager: TestTaskManager, userText: string): string[] {
   }, Message['metadata']];
   const tools = ['Read', 'Write', 'delegate_task', 'spawn_agent'].map((name) => ({
     name, description: name, inputSchema: { type: 'object' as const, properties: {} },
-    requiresPermission: false, permissionLevel: 'read' as const,
+    outputSchema: { type: 'object' as const, properties: {} }, requiresPermission: false, permissionLevel: 'read' as const,
   }));
   return filterToolsByRunPolicy(tools, {
     ...options,
