@@ -500,7 +500,10 @@ export function createRealtimeTransport(profile: RealtimeVoiceProviderProfile): 
       if (ws.readyState !== WebSocket.OPEN) return;
       ws.send(JSON.stringify({
         type: 'conversation.item.create',
-        item: { type: 'function_call_output', call_id: callId, output },
+        // XML calls only have a local correlation id. The upstream never issued it.
+        item: origin === 'xml_fallback'
+          ? { type: 'message', role: 'user', content: [{ type: 'input_text', text: '[BACKEND] ' + output }] }
+          : { type: 'function_call_output', call_id: callId, output },
       }));
       sentResponseInstructions = '';
 
