@@ -2,7 +2,7 @@
 // Test Runner - Execute test cases against the agent
 // ============================================================================
 
-import { blindPrompt, isExcelBlindSetup, runBlindVariant } from './excel59196';
+import { blindPrompt, isExcelBlindSetup, runBlindVariant, type GradeArtifact } from './excel59196';
 import { exec } from 'child_process';
 import { promisify } from 'util';
 import os from 'os';
@@ -611,12 +611,14 @@ export class TestRunner {
       agent: this.agent,
       workingDirectory: this.config.workingDirectory,
     },
+    gradeArtifact?: GradeArtifact,
   ): Promise<TestResult> {
     if (isExcelBlindSetup(testCase) && testCase.answerSide !== 'missing' && !context.agent.usesMockEvalPolicy?.()) {
-      const request = { ...testCase, setup: undefined, prompt: blindPrompt(testCase.prompt, this.config.excel59196Mode ?? 'values') };
+      const mode = this.config.excel59196Mode ?? 'values';
+      const request = { ...testCase, setup: undefined, prompt: blindPrompt(testCase.prompt, mode) };
       return this.runParallelCaseTrials(request, 3, context, trial => runBlindVariant(
-        this.config.testCaseDir, trial + 1, this.agentFactory, this.isolatedExecutionFactory,
-        isolated => this.runSingleTest(request, isolated),
+        this.config.testCaseDir, trial + 1, mode, this.agentFactory, this.isolatedExecutionFactory,
+        (isolated, grade) => this.runSingleTest(request, isolated, grade),
       ));
     }
     const { agent, workingDirectory } = context;
@@ -952,6 +954,18 @@ export class TestRunner {
         result.failureStage = 'infra';
       }
 
+      // The workbook is an additional requirement. Preserve earlier assertion and execution failures.
+      if (gradeArtifact && result.status === 'passed') {
+        const verdict = result.errors.length ? 'agent-error' : await gradeArtifact().catch(error => {
+          result.score = 0;
+          throw error;
+        });
+        if (verdict !== 'pass') {
+          result.status = 'failed';
+          result.score = 0;
+          result.failureReason ??= result.errors[0] ?? `59196: ${verdict}`;
+        }
+      }
       completedExecution = true;
     } catch (error: unknown) {
       const message = error instanceof Error ? error.message : String(error);

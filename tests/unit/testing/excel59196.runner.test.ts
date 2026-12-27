@@ -20,7 +20,16 @@ async function inspect(file: string) {
   };
 }
 
-it.each(['values', 'formulas'] as const)('runs loaded 59196 setup at sendMessage (%s)', async mode => {
+it.each([
+  ['values', 'missing', 0],
+  ['values', 'DAD', 1],
+  ['formulas', 'DAD', 0],
+  ['formulas', 'constant', 0],
+  ['values', 'solve', 3],
+  ['formulas', 'solve', 3],
+  ['values', 'tamper', 0],
+  ['values', 'over-limit', 0],
+] as const)('grades loaded 59196 at sendMessage (%s, %s)', async (mode, method, passes) => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'excel-runner-'));
   try {
     // Exercise normal answer-side merging with a temporary, output-independent assertion.
@@ -39,6 +48,8 @@ it.each(['values', 'formulas'] as const)('runs loaded 59196 setup at sendMessage
     for (const variant of [1, 2, 3]) {
       const input = path.join(fixtures, variant + '_59196_input.xlsx');
       await fs.copyFile(input, path.join(root, input));
+      const answer = path.join(fixtures, variant + '_59196_answer.xlsx');
+      await fs.copyFile(answer, path.join(root, answer));
       expected.push((await inspect(input)).inputs);
     }
     const seen: Array<Awaited<ReturnType<typeof inspect>> & {
@@ -50,7 +61,27 @@ it.each(['values', 'formulas'] as const)('runs loaded 59196 setup at sendMessage
       async sendMessage(prompt) {
         seen.push({ prompt, cwd, files: await fs.readdir(cwd),
           ...await inspect(path.join(cwd, 'test-59196.xlsx')) });
-        return { responses: [], toolExecutions: [], turnCount: 1, errors: [] };
+        if (method !== 'missing') {
+          const book = new ExcelJS.Workbook();
+          const input = path.join(cwd, 'test-59196.xlsx');
+          await book.xlsx.readFile(input);
+          const sheet = book.getWorksheet('Sheet1')!;
+          if (method === 'tamper') {
+            sheet.getCell('A1').value = 'changed';
+            await book.xlsx.writeFile(input);
+          }
+          for (const row of [3, 4, 5]) {
+            const data = [4, 5, 6, 7].map(col => Number(sheet.getCell(row, col).value));
+            const label = sheet.getCell(2, 4 + data.indexOf(Math.max(...data))).text;
+            const target = sheet.getCell(row, 8);
+            if (method === 'DAD') target.value = 'DAD'[row - 3];
+            else if (method === 'constant') target.value = { formula: `"${label}"` };
+            else if (mode === 'values') target.value = label;
+            else target.value = { formula: `INDEX($D$2:$G$2,MATCH(MAX(D${row}:G${row}),D${row}:G${row},0))` };
+          }
+          await book.xlsx.writeFile(path.join(cwd, 'result.xlsx'));
+        }
+        return { responses: [], toolExecutions: [], turnCount: method === 'over-limit' ? 2 : 1, errors: [] };
       },
     });
     const config = createDefaultConfig(root, {
@@ -65,8 +96,20 @@ it.each(['values', 'formulas'] as const)('runs loaded 59196 setup at sendMessage
         workingDirectory, agent: await factory({ workingDirectory }),
         cleanup: () => { cleaned.push(workingDirectory); },
       }) : undefined);
+    const events: string[] = [];
+    runner.addEventListener(event => {
+      if (event.type === 'case_end') events.push(event.result.status);
+    });
     const summary = await runner.runAll();
-    expect(summary.results.map(result => result.status)).toEqual(['passed']);
+    expect(summary.results[0].trialAggregate?.c).toBe(passes);
+    expect(summary.results[0].trialAggregate?.n).toBe(3);
+    expect(summary.results[0].trials?.map(trial => trial.score)).toEqual(expected.map((_, i) => i < passes ? 1 : 0));
+    if (method === 'over-limit') {
+      expect(summary.results[0].failureReason).toContain('Expected at most 1 turns, got 2');
+    }
+    const status = passes === 3 ? 'passed' : 'failed';
+    expect(summary.results.map(result => result.status)).toEqual([status]);
+    expect(events).toEqual([...expected.map((_, i) => i < passes ? 'passed' : 'failed'), status]);
     expect(seen.map(item => item.targets)).toEqual(Array(3).fill([null, null, null]));
     expect(await fs.readFile(previous, 'utf8')).toBe('prior run');
     if (mode === 'formulas') expect(cleaned).toEqual(seen.map(item => item.cwd));
