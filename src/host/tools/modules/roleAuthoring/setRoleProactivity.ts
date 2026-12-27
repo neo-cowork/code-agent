@@ -17,6 +17,7 @@ import type {
   ToolResult,
 } from '../../../protocol/tools';
 import { ROLE_PROACTIVITY } from '../../../../shared/constants';
+import { localizeBuiltinRole } from '../../../../shared/localizeBuiltinRole';
 import { formatCronExpressionLabel } from '../../../../shared/cronHumanize';
 import { readPersistedExpertThread } from '../../../../shared/contract/expertThread';
 import type { RoleProactivityConfig, RoleProactivityLevel } from '../../../../shared/contract/roleAssets';
@@ -45,8 +46,8 @@ const LEVEL_LABELS: Record<HostUiLocale, Record<RoleProactivityLevel, string>> =
 interface ProactivityCopy {
   noSchedule: string;
   cadenceWrap: (cadence: string) => string;
-  unchanged: (roleId: string, current: string) => string;
-  header: (roleId: string) => string;
+  unchanged: (roleName: string, current: string) => string;
+  header: (roleName: string) => string;
   row: (label: string, value: string) => string;
   frequency: string;
   never: string;
@@ -56,7 +57,7 @@ interface ProactivityCopy {
   quietRange: (start: string, end: string) => string;
   notSet: string;
   quietUnchanged: string;
-  success: (roleId: string, restatement: string) => string;
+  success: (roleName: string, restatement: string) => string;
   syncDone: (registered: number, removed: number) => string;
   syncSkipped: string;
   syncLine: (status: string) => string;
@@ -67,8 +68,8 @@ const COPY: Record<HostUiLocale, ProactivityCopy> = {
   zh: {
     noSchedule: '（无定时）',
     cadenceWrap: (cadence) => `（${cadence}）`,
-    unchanged: (roleId, current) => `角色「${roleId}」的主动性配置没有需要变更的内容，未弹出确认卡。当前：${current}。`,
-    header: (roleId) => `角色「${roleId}」主动性调整：`,
+    unchanged: (roleName, current) => `角色「${roleName}」的主动性配置没有需要变更的内容，未弹出确认卡。当前：${current}。`,
+    header: (roleName) => `角色「${roleName}」主动性调整：`,
     row: (label, value) => `${label}：${value}`,
     frequency: '打扰频率',
     never: '永远别提',
@@ -78,7 +79,7 @@ const COPY: Record<HostUiLocale, ProactivityCopy> = {
     quietRange: (start, end) => `${start} 至 ${end}`,
     notSet: '未设置',
     quietUnchanged: '未变',
-    success: (roleId, restatement) => `已按用户确认更新「${roleId}」的主动性：\n${restatement}\n`,
+    success: (roleName, restatement) => `已按用户确认更新「${roleName}」的主动性：\n${restatement}\n`,
     syncDone: (registered, removed) => `已同步（注册/更新 ${registered}、移除 ${removed}）`,
     syncSkipped: '本次未同步（下次启动兜底）',
     syncLine: (status) => `定时任务同步：${status}。`,
@@ -87,8 +88,8 @@ const COPY: Record<HostUiLocale, ProactivityCopy> = {
   en: {
     noSchedule: '(no schedule)',
     cadenceWrap: (cadence) => ` (${cadence})`,
-    unchanged: (roleId, current) => `Role "${roleId}" proactivity settings need no change; no confirmation card was shown. Current: ${current}.`,
-    header: (roleId) => `Role "${roleId}" proactivity changes:`,
+    unchanged: (roleName, current) => `Role "${roleName}" proactivity settings need no change; no confirmation card was shown. Current: ${current}.`,
+    header: (roleName) => `Role "${roleName}" proactivity changes:`,
     row: (label, value) => `${label}: ${value}`,
     frequency: 'How often to interrupt',
     never: 'Never mention',
@@ -98,7 +99,7 @@ const COPY: Record<HostUiLocale, ProactivityCopy> = {
     quietRange: (start, end) => `${start} to ${end}`,
     notSet: 'Not set',
     quietUnchanged: 'unchanged',
-    success: (roleId, restatement) => `Updated proactivity for "${roleId}" as the user confirmed:\n${restatement}\n`,
+    success: (roleName, restatement) => `Updated proactivity for "${roleName}" as the user confirmed:\n${restatement}\n`,
     syncDone: (registered, removed) => `synced (registered/updated ${registered}, removed ${removed})`,
     syncSkipped: 'not synced this time (will catch up on next start)',
     syncLine: (status) => `Scheduled task sync: ${status}. `,
@@ -251,16 +252,18 @@ export async function executeSetRoleProactivity(
     && JSON.stringify(nextTopicsExclude) === JSON.stringify(current.topicsExclude ?? []);
   const locale = getHostUiLocale();
   const copy = COPY[locale];
+  // Match the confirmation card's display name. Only the stored ID identifies the write target.
+  const roleName = localizeBuiltinRole(roleId, { name: roleId }, locale).name;
   if (unchanged) {
     return {
       ok: true,
-      output: copy.unchanged(roleId, frequencyLabel(current.level, current.cadence, locale)),
+      output: copy.unchanged(roleName, frequencyLabel(current.level, current.cadence, locale)),
       meta: { roleId, changed: false },
     };
   }
 
   // ---- 审批卡文案：逐字段「旧 -> 新」，大白话 ----
-  const lines: string[] = [copy.header(roleId)];
+  const lines: string[] = [copy.header(roleName)];
   if (nextLevel !== current.level || nextCadence !== current.cadence) {
     lines.push(
       copy.row(copy.frequency, `${frequencyLabel(current.level, current.cadence, locale)} -> ${frequencyLabel(nextLevel, nextCadence, locale)}`),
@@ -316,7 +319,7 @@ export async function executeSetRoleProactivity(
       const hostReason = permissionDenialError(schema.name, 'user');
       return {
         ok: false,
-        error: `User declined the confirmation card for role "${roleId}". The confirmation card is now closed and no proactivity or cadence changes were written; the role's current settings remain unchanged. Confirm clearly to the user using plain user-facing names (never internal level codes such as silent, daily, or realtime) that no changes were made, and do not say a confirmation card is still open or waiting for approval.`,
+        error: `User declined the confirmation card for role "${roleName}". The confirmation card is now closed and no proactivity or cadence changes were written; the role's current settings remain unchanged. Confirm clearly to the user using plain user-facing names (never internal level codes such as silent, daily, or realtime) that no changes were made, and do not say a confirmation card is still open or waiting for approval.`,
         code: 'PERMISSION_DENIED',
         meta: {
           roleId,
@@ -362,7 +365,7 @@ export async function executeSetRoleProactivity(
     return {
       ok: true,
       output:
-        copy.success(roleId, restatement) +
+        copy.success(roleName, restatement) +
         copy.syncLine(synced ? copy.syncDone(synced.registered.length, synced.removed.length) : copy.syncSkipped) +
         copy.confirmHint,
       meta: { roleId, changed: true, proactivity, synced },

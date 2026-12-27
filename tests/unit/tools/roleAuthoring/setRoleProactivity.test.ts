@@ -403,6 +403,65 @@ describe('set_role_proactivity English UI (ui.language: en)', () => {
     await fs.mkdir(path.join(mockConfigDir.dir, 'roles', 'researcher'), { recursive: true });
   });
 
+  it.each(['decline', 'approve'] as const)('uses the card name for the %s reply and the thread ID for writes', async (decision) => {
+    const roleId = '溯真';
+    const name = 'Suzhen';
+    await fs.mkdir(path.join(mockConfigDir.dir, 'roles', roleId));
+    // A second role with the same visible name must never become the write target.
+    await fs.mkdir(path.join(mockConfigDir.dir, 'roles', name));
+    mockSession.value = { metadata: { expertThread: { roleId, setAt: 1 } } };
+    await seedOverride(roleId, { level: 'realtime', cadence: '0 0 */3 * * *' });
+    const before = await readConfigJsonBytes();
+    const handler = await toolModule.setRoleProactivityModule.createHandler();
+    const confirm = decision === 'approve' ? allow : deny;
+    const result = await handler.execute({ once_a_day: true }, makeCtx(), confirm);
+
+    expect(confirm).toHaveBeenCalledTimes(1);
+    const [, , reason, hint] = confirm.mock.calls[0];
+    expect(hint).toMatchObject({ forceConfirm: true, details: { roleId } });
+    expect(result.meta).toMatchObject({ roleId, changed: decision === 'approve' });
+    expect(await readStoredOverride(name)).toBeUndefined();
+    const reply = result.ok ? result.output : result.error;
+    expect(reply).not.toContain(roleId);
+    expect(reply).toContain(name);
+    expect(reason).toContain('Role "Suzhen" proactivity changes');
+    expect(reason).not.toContain(roleId);
+    if (decision === 'decline') {
+      expect(expectFail(result).meta?.denialSource).toBe('user');
+      expect(await readConfigJsonBytes()).toEqual(before);
+      expect(cronJobs.created).toHaveLength(0);
+      return;
+    }
+    expect(result.ok).toBe(true);
+    expect(await readStoredOverride(roleId)).toMatchObject({ level: 'daily', cadence: '0 0 9 * * *' });
+    expect(cronJobs.created).toMatchObject([{ action: { roleId } }]);
+
+    const replay = await handler.execute({ once_a_day: true }, makeCtx(), allow);
+    expect(replay).toMatchObject({ ok: true, meta: { roleId, changed: false } });
+    expect(replay.ok && replay.output).toContain(name);
+    expect(replay.ok && replay.output).not.toContain(roleId);
+    expect(allow).toHaveBeenCalledTimes(1);
+    expect(cronJobs.created).toHaveLength(1);
+  });
+
+  it('does not write when the turn is cancelled while the confirmation card is open', async () => {
+    await seedOverride('研究员', { level: 'realtime', cadence: '0 0 */3 * * *' });
+    const before = await readConfigJsonBytes();
+    const controller = new AbortController();
+    const handler = await toolModule.setRoleProactivityModule.createHandler();
+    const result = await handler.execute(
+      { roleId: '研究员', once_a_day: true },
+      makeCtx({ abortSignal: controller.signal }),
+      async () => {
+        controller.abort();
+        return { allow: true };
+      },
+    );
+    expect(expectFail(result).code).toBe('ABORTED');
+    expect(await readConfigJsonBytes()).toEqual(before);
+    expect(cronJobs.created).toHaveLength(0);
+  });
+
   it('restates the card old -> new in English and confirms in English', async () => {
     await seedOverride('researcher', {
       level: 'realtime',
