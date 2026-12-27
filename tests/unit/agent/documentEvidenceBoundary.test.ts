@@ -295,7 +295,7 @@ it.each([
     modelRouter: router, onEvent, control: ControlState.forTest(), contextHealth: ContextHealthState.forTest(),
     messages: [], artifact: ArtifactState.forTest(),
   };
-  const ctx = { runtime, inferenceRecovery: {}, taskProgress: { emitTaskProgress: vi.fn() },
+  const ctx = { runtime, inferenceRecovery: {}, compressionRecovery: {}, taskProgress: { emitTaskProgress: vi.fn() },
     recordTokenUsage: vi.fn(), buildModelMessages: async () => [{ role: 'user', content: '整理说明' }],
     checkAndAutoCompress: vi.fn(),
   } as unknown as ContextAssemblyCtx;
