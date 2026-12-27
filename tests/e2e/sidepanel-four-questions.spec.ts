@@ -462,6 +462,8 @@ async function openBoundSession(
   workspaceDir: string,
   title: string,
 ): Promise<{ token: string; sessionId: string }> {
+  // With this switch on, the server answers from its built-in model and never calls ours.
+  expect(process.env.CODE_AGENT_E2E_LOCAL_AGENT_MODEL, 'This spec brings its own scripted model: unset CODE_AGENT_E2E_LOCAL_AGENT_MODEL').not.toBe('1');
   const token = await acquireToken(request);
   const headers = { Authorization: `Bearer ${token}` };
   const currentSettingsResp = await request.get('/api/settings', { headers });
