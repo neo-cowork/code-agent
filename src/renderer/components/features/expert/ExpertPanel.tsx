@@ -18,7 +18,8 @@ import { Quote, RefreshCw, Search, UserRound, Users } from 'lucide-react';
 import type { RolePanelEntry } from '@shared/contract/roleAssets';
 import type { TeamRecipe } from '@shared/contract/teamRecipe';
 import { TEAM_RECIPES } from '@shared/constants/teamRecipeCatalog';
-import { RECOMMENDED_MCP_SERVERS } from '@shared/constants/mcpCatalog';
+import { connectorDisplayName } from '../../../utils/connectorDisplayName';
+import { translateCatalogText } from '../../../utils/catalogText';
 import { groupToolsForConsent } from '@shared/constants/toolConsentGroups';
 import type { RolePackActionResult } from '../../../services/rolesClient';
 import {
@@ -51,7 +52,7 @@ import { groupRolesByCategory, matchesRoleSearch } from './roleCategoryGroups';
 import { HubTabHeader } from '../capabilityHub/HubTabHeader';
 import { localizeBuiltinRoleCopy } from '@shared/localizeBuiltinRoleCopy';
 import { localizeRoleWakeTitle } from '@shared/cronSessionTitle';
-import { interpolatePlural } from '../../../i18n/interpolate';
+import { interpolate, interpolatePlural } from '../../../i18n/interpolate';
 import { useLocalizeRole } from '../../../hooks/useLocalizeRole';
 
 type ExpertTab = 'mine' | 'discover';
@@ -197,8 +198,11 @@ export const ExpertPanel: React.FC = () => {
   const consentToolSummary = groupToolsForConsent(pendingConsent?.tools ?? []);
   /** 连接器给用户看产品名（技术 id 只留在详情页）；目录里查不到就退回 id，别让一项依赖消失。 */
   const describeConnector = (connector: { id: string; reason?: string }): string => {
-    const name = RECOMMENDED_MCP_SERVERS.find((server) => server.id === connector.id)?.name ?? connector.id;
-    return connector.reason ? `${name}（${connector.reason}）` : name;
+    const name = connectorDisplayName(connector.id, language);
+    const reason = translateCatalogText(connector.reason, language);
+    return reason
+      ? interpolate(t.expert.rolePackConsent.connectorWithReason, { name, reason })
+      : name;
   };
   /** 权限档说结果，不吐 strict/development/ci；复用「安全」页那套已经写成人话的档位描述。 */
   const describePermissionPreset = (preset: 'strict' | 'development' | 'ci'): string => {

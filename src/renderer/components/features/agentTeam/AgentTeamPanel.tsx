@@ -27,6 +27,9 @@ import type { SwarmAgentState } from '@shared/contract/swarm';
 import ipcService from '../../../services/ipcService';
 import { IPC_CHANNELS } from '@shared/ipc';
 import { useI18n } from '../../../hooks/useI18n';
+import { defaultLanguage } from '../../../i18n';
+import { interpolate, interpolatePlural } from '../../../i18n/interpolate';
+import { agentTeamPanelCopy } from '../../../i18n/agentTeamPanel';
 import { formatDateTime } from '../../../utils/formatDateTime';
 
 // ============================================================================
@@ -172,6 +175,8 @@ const MessageItem: React.FC<{ message: TeammateMessageDisplay; currentAgentId?: 
 
 // 任务分配概览
 const TaskAssignments: React.FC<{ agents: SwarmAgentState[] }> = ({ agents }) => {
+  const { language = defaultLanguage } = useI18n();
+  const copy = agentTeamPanelCopy[language] ?? agentTeamPanelCopy[defaultLanguage];
   const [expanded, setExpanded] = useState(false);
   const activeAgents = agents.filter(a => a.status === 'running' || a.status === 'completed' || a.status === 'failed');
 
@@ -184,7 +189,7 @@ const TaskAssignments: React.FC<{ agents: SwarmAgentState[] }> = ({ agents }) =>
         className="w-full flex items-center gap-2 px-3 py-2 text-xs text-zinc-400 hover:text-zinc-200 transition-colors"
       >
         <ListTodo className="w-3.5 h-3.5" />
-        <span className="font-medium">任务分配</span>
+        <span className="font-medium">{copy.taskAssignments}</span>
         <span className="text-zinc-600 ml-auto">{activeAgents.length}</span>
         {expanded ? (
           <ChevronDown className="w-3 h-3 text-zinc-600" />
@@ -225,6 +230,8 @@ export const AgentTeamPanel: React.FC<AgentTeamPanelProps> = ({
   initialAgentId,
   onClose,
 }) => {
+  const { language = defaultLanguage } = useI18n();
+  const copy = agentTeamPanelCopy[language] ?? agentTeamPanelCopy[defaultLanguage];
   const { agents, isRunning, messages: liveMessages, activeTreeId } = useSwarmStore();
   const selectedAgentId = useAppStore((state) => state.selectedSwarmAgentId);
   const setSelectedAgentId = useAppStore((state) => state.setSelectedSwarmAgentId);
@@ -321,7 +328,7 @@ export const AgentTeamPanel: React.FC<AgentTeamPanelProps> = ({
         <div className="px-4 py-3 border-b border-zinc-700 flex items-center justify-between">
           <div>
             <h3 className="text-sm font-medium text-zinc-200">Agent Teams</h3>
-            <p className="text-xs text-zinc-500 mt-0.5">Agent 间通信</p>
+            <p className="text-xs text-zinc-500 mt-0.5">{copy.subtitle}</p>
           </div>
           {onClose && (
             <button
@@ -335,8 +342,8 @@ export const AgentTeamPanel: React.FC<AgentTeamPanelProps> = ({
         <div className="flex-1 flex items-center justify-center">
           <div className="text-center text-zinc-500">
             <Users className="w-12 h-12 mx-auto mb-3 opacity-30" />
-            <p className="text-sm">暂无活跃的 Agent 团队</p>
-            <p className="text-xs mt-1">当多 Agent 协作任务启动时显示</p>
+            <p className="text-sm">{copy.emptyTitle}</p>
+            <p className="text-xs mt-1">{copy.emptyHint}</p>
           </div>
         </div>
       </div>
@@ -353,12 +360,12 @@ export const AgentTeamPanel: React.FC<AgentTeamPanelProps> = ({
             {isRunning && (
               <span className="flex items-center gap-1 text-xs text-badge-info">
                 <Clock className="w-3 h-3 animate-pulse" />
-                运行中
+                {copy.running}
               </span>
             )}
           </h3>
           <p className="text-xs text-zinc-500 mt-0.5">
-            {agents.length} 个 Agent · {messages.length} 条消息
+            {interpolatePlural(copy.agentCount, agents.length)} · {interpolatePlural(copy.messageCount, messages.length)}
           </p>
         </div>
         {onClose && (
@@ -391,8 +398,8 @@ export const AgentTeamPanel: React.FC<AgentTeamPanelProps> = ({
         {filteredMessages.length === 0 ? (
           <div className="flex items-center justify-center h-full text-zinc-600 text-xs">
             {selectedAgent
-              ? `暂无与 ${selectedAgent.name} 的消息`
-              : '选择一个 Agent 查看消息'}
+              ? interpolate(copy.noMessagesForAgent, { name: selectedAgent.name })
+              : copy.selectAgentPrompt}
           </div>
         ) : (
           <>

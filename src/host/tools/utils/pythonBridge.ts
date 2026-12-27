@@ -7,6 +7,7 @@
 import { spawn } from 'child_process';
 import * as path from 'path';
 import * as fs from 'fs';
+import { applyManagedPython } from '../modules/shell/managedPythonEnv';
 import { app } from '../../platform';
 
 const PYTHON_SCRIPT_TIMEOUT = 120_000; // 2 分钟默认超时
@@ -18,6 +19,7 @@ type ProcessWithResourcesPath = NodeJS.Process & {
 export interface PythonResult {
   success: boolean;
   error?: string;
+  code?: string;
   [key: string]: unknown;
 }
 
@@ -62,9 +64,15 @@ export async function executePythonScript(
   args: string[],
   timeout: number = PYTHON_SCRIPT_TIMEOUT
 ): Promise<PythonResult> {
+  const env: Record<string, string> = {};
+  const blocked = applyManagedPython(env, '$NEO_PYTHON');
+  if (blocked) {
+    return { success: false, code: blocked.code, error: blocked.error };
+  }
+
   return new Promise((resolve) => {
     const scriptPath = resolveScriptPath(scriptName);
-    const python = spawn('python3', [scriptPath, ...args]);
+    const python = spawn(env.NEO_PYTHON, [scriptPath, ...args]);
 
     let stdout = '';
     let stderr = '';

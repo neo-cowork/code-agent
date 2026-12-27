@@ -14,6 +14,7 @@ import type {
   ToolResult,
 } from '../../../protocol/tools';
 import type { Message, MessageAttachment } from '../../../../shared/contract';
+import { isRelayedInputMessage } from '../../../../shared/contract/message';
 import { CANCELLATION_TIMEOUTS } from '../../../../shared/constants/timeouts';
 import { bindRequestedOutputs } from '../../../task/requestedOutputSlots';
 import { approvalReceipt } from '../../../task/backgroundApproval';
@@ -244,6 +245,7 @@ export async function executeDelegateTask(
   let pptRunning: SessionCommandTask | undefined;
   let pptUnresolved: string | undefined;
   let originalRequest: string | undefined;
+  let namingRequest = ctx.spawnNamingUserPrompt;
   let confirmBeforeRun = args.confirm_before_run === true;
   if (ctx.sourceMessageId) {
     try {
@@ -254,7 +256,10 @@ export async function executeDelegateTask(
         // 库内还原消息整段以恢复提示开头：剥掉后才算 <original_user_request> 的用户原话，
         // 只剩提示残留时当没有原文（不以免责声明充数）。
         const cleanedSource = stripTelemetryRecoveryNoticeOrResidue(source.content);
-        if (cleanedSource.trim()) originalRequest = cleanedSource;
+        if (cleanedSource.trim()) {
+          originalRequest = cleanedSource;
+          if (!isRelayedInputMessage(source) && !source.metadata?.delegationSource) namingRequest ??= cleanedSource;
+        }
         if (originalRequest && !ctx.spawnParentRunId && !ctx.questionTask && !ctx.spawnDepth && !options.pendingDraftPath) {
           route = pptSampleRoute(originalRequest, source.id, messages, workspaceScope,
             () => getSessionCommandCenter().list(session), { title, plan: rawPrompt, laneKey, submissionKey }, { signal: ctx.abortSignal, logger: ctx.logger })
@@ -349,6 +354,7 @@ export async function executeDelegateTask(
       ...(pptSample ? { pptSample } : {}),
       displayContent: delegatedPlanText(prompt),
       browserShellDetourUserPrompt: originalRequest ?? '',
+      ...(namingRequest ? { spawnNamingUserPrompt: namingRequest } : {}),
       toolScope: inheritBackgroundToolScope(ctx),
       executionIntent: ctx.executionIntent,
     },

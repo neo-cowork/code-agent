@@ -14,6 +14,12 @@ function recipientList(value: unknown): string[] {
   return items.flatMap((item) => (typeof item === 'string' && item.trim() ? [item.trim()] : []));
 }
 
+/** 这封邮件会用到的收件人，按栏分开、原样保留；不是邮件工具返回 undefined。 */
+export function mailRecipients(toolName: string, args: Record<string, unknown>): { to: string[]; cc: string[]; bcc: string[] } | undefined {
+  if (toolName !== 'mail_send' && toolName !== 'mail_draft') return undefined;
+  return { to: recipientList(args.to), cc: recipientList(args.cc), bcc: recipientList(args.bcc) };
+}
+
 /** 「a@b.co」或「Name <a@b.co>」。 */
 function isRealAddress(entry: string): boolean {
   const address = /<([^<>]*)>$/.exec(entry)?.[1]?.trim() ?? entry;
