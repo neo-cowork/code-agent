@@ -99,6 +99,8 @@ describe('new-role suggestions after a dismissal', () => {
     ['another job on the same Chinese channel', ['社媒运营', '社媒编辑', '策划社媒帖子并回复评论', '每周四起草下周的社媒帖子'], ['社媒投放', '投放专员', '核对社媒广告预算和消耗', '每周一汇总社媒广告花费']],
     ['the same report about another document', ['Vendor invoices', 'Payables lead', 'Track vendor invoices', 'Draft an invoice summary weekly'], ['Vendor contracts', 'Contracts lead', 'Track vendor contracts', 'Draft a contract summary weekly']],
     ['the same Chinese report about another document', ['供应商发票', '应付专员', '跟踪供应商发票', '每周起草发票摘要'], ['供应商合同', '合同专员', '跟踪供应商合同', '每周起草合同摘要']],
+    ['a second instruction about another document', ['供应商发票', '应付专员', '整理供应商发票并撰写摘要', '每周起草发票摘要'], ['供应商合同', '合同专员', '整理供应商合同并撰写摘要', '每周起草合同摘要']],
+    ['the same two instructions for another customer matter', ['客户合同', '合同专员', '整理客户合同并撰写摘要', '每周更新合同摘要'], ['客户投诉', '客服专员', '整理客户投诉并撰写摘要', '每周更新投诉摘要']],
     ['another Chinese specialty', ['审核进度', '审核专员', '跟踪审核', '每周复核审核'], ['招聘', '招聘专员', '跟踪简历', '每周复核简历']],
   ])('allows %s in both directions', async (_case, first, second) => {
     await suggestAndDismiss(first);
@@ -139,6 +141,15 @@ describe('new-role suggestions after a dismissal', () => {
     [
       ['舆情跟进', '舆情专员', '收集竞品舆情并标出负面报道', '每天早上汇总舆情简报'],
       ['媒体监测', '公关助理', '整理负面报道和竞品动态', '每日更新舆情摘要'],
+    ],
+    [
+      ['短视频剪辑', '视频剪辑师', '剪辑短视频并撰写视频标题', '每周剪辑三条短视频'],
+      ['视频制作', '内容制作', '制作短视频，撰写标题与封面文案', '每周交付一批短视频'],
+    ],
+    // 并 starts another instruction, so 撰写 is an action and not something to work on.
+    [
+      ['论文速读', '文献助理', '检索新论文并撰写摘要', '每周挑选五篇论文写摘要'],
+      ['文献综述', '研究助理', '整理新论文，提炼论文摘要和结论', '每周一更新论文摘要列表'],
     ],
   ];
   it.each(jobs.map(([original, rewrite], index) => ({ job: original[0], original, rewrite, index })))(

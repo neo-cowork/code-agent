@@ -35,8 +35,12 @@ const CALENDAR = new RegExp(`^(?:${WEEKDAY}|${DAY_PART})$`, 'u');
 const TIME_UNIT = new RegExp(`^${UNIT}$`, 'u');
 
 const JOINERS = words('and or to then 并 并且 和 及 以及 与 或 然后');
+/** These join instructions, never two things to work on. */
+const NEXT_INSTRUCTION = words('then 并 并且 然后');
 const ARTICLES = words('the a an our your their all any this these');
 const LINKING_WORDS = words('for of with on at by in from during before after about as into via who that which is are not still yet 的 了 在 对 把 将 为 从 向 给 等');
+/** 5, 三条, 一批 */
+const QUANTITY = /^(?:\d+|[一二两三四五六七八九十百千几]+\p{Script=Han})$/u;
 const HAN_CHARACTER = /^\p{Script=Han}$/u;
 const isFunctionWord = (word: string): boolean => JOINERS.has(word) || ARTICLES.has(word) || LINKING_WORDS.has(word);
 
@@ -56,7 +60,7 @@ interface Field {
   vague: boolean;
   /** What the work is about. */
   objects: Set<string>;
-  /** Opening words that may be verbs missing from GENERIC ("Reconcile invoices"). */
+  /** Words that open an instruction and may be verbs missing from GENERIC ("Reconcile invoices"). */
   openers: Set<string>;
   /** Weak evidence: recognised in a match, never counted as a difference. */
   hints: Set<string>;
@@ -83,9 +87,11 @@ function readField(raw: string): Field {
     let named = false; // this clause already has something to work on
     let afterVerb = false;
     let afterNoun = false;
+    let nextInstruction = false;
     tokens.forEach((token, index) => {
       if (isFunctionWord(token)) {
         opening = JOINERS.has(token);
+        nextInstruction = NEXT_INSTRUCTION.has(token);
         afterVerb = afterNoun = false;
         return;
       }
@@ -108,13 +114,13 @@ function readField(raw: string): Field {
       }
       const weak = GENERIC.test(word)
         ? /(?:ing|ed)$/u.test(word) || (afterNoun && !plural)
-        : word.length === 1 || /^\d+$/u.test(word) || (TIME_UNIT.test(token) && !afterVerb);
+        : word.length === 1 || QUANTITY.test(word) || (TIME_UNIT.test(token) && !afterVerb);
       if (weak) hints.add(word);
-      else if (opening && !named && !GENERIC.test(word)
+      else if (opening && (!named || nextInstruction) && !GENERIC.test(word)
         && (leadsOn || (next !== undefined && (ARTICLES.has(next) || (!plural && LINKING_WORDS.has(next)))))) openers.add(word);
       else objects.add(word);
       named = true;
-      opening = afterVerb = false;
+      opening = afterVerb = nextInstruction = false;
       afterNoun = !GENERIC.test(word);
     });
   }
