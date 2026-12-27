@@ -591,3 +591,88 @@ The current browser selector is tests/e2e/swarm-chain.spec.ts. Earlier paths abo
 |Three PNGs|3|3|3|3|
 
 This rework leaves the model contract and existing ticket prompt note unchanged. npx tsx scripts/check-prompt-gate-evidence.ts --receipt-path returned docs/eval/prompt-receipts/ec893aa81c83098af9860f97eaa99663edb56015c09716cc61fea3e77c7dd279.json. No manual receipt or version changes. The executor remains 1,161 lines. No event schema or protected file edits in this rework.
+
+
+## Integration at 239c729ba00cacdd0049ca512207dbec179b687d
+
+Started directly at fetched PR #5405 tip `c86d9ef5872a8ad47cafb9eec84f382f6ad86757`. The second parent is fetched `origin/main` at `863f62a27a7baa55febdf25092ca7281f79fcb01`. Both ancestry checks passed. The sole conflict was concurrent additions to the request-replay README. Kept main's Excel entry and the delegated image entry. Main's tests and unrelated agent.ts changes were retained. No protected files were edited in this rework.
+
+Compared the 42 production paths in the feature diff at the merge against `65c55ce9769b90ce045cb834c59e54fea0ed49bb` (last test commit documented by `71662e5c4d963ceb325dbf6d509040e3170a735f`). Five changed. Shared contract message.ts affects review of ①. Context assembly inference.ts and messageBuild.ts, model/types.ts and TurnCard.tsx affect ②, ④ and ⑤. Executor and boundary logic for ③ stayed identical. The earlier walkthrough at `d3a637bbc452a9d6a10bae431203eaaf75bd1b71` also predates ToolStepGroup changes. All five criteria were rerun. Earlier screenshots remain historical. ESLint found 1002 counted lines in messageBuild.ts after integration. Commit `96a2811f81402728d7fa54578de5b43386b0248b` only folds a compression import onto one line. Final checks use that code.
+
+## 验收条件对照
+
+> ① `SubagentResult` carries deduplicated, boundary-validated image references produced by subagents/delegated roles (screenshots and generated images inside workspace/artifact dirs), persisted to parent session history.
+
+Passed. Vitest below ran subagentExecutor.contextCompression, subagentResultImages, spawnAgent.filesChangedLedger and SessionRepository.runtimeState. They exercise real executor completion, canonical deduplication, worktree retention and history round trips.
+
+> ② When the parent model supports vision, returned images are passed so the parent model can inspect them during synthesis; the parent UI renders image previews that survive session reload.
+
+Passed. contextAssembly.test.ts verifies grouped tool responses, session-scoped wake images and vision gating. turnCard.workDetail and toolCallDisplay.subagentImages cover folded and live rendering. Chromium checked one and three decoded previews before and after reload.
+
+> ③ Reverse check: subagent runs with no images or with out-of-bounds image paths attach zero images and emit zero errors.
+
+Passed. Executor cases outside and none assert no references or tool errors. Collector cases include missing files, symlink escapes and sibling session paths.
+
+> ④ Automated tests cover ①–③ through the real `SubagentExecutor` / result-collector production path (plus renderer preview test). Reverse mutation: bypass boundary validation or strip `images` propagation on a backed-up copy, run vitest to paste raw red lines, restore from backup, and rerun to green.
+
+Passed. The mutation below failed twice in one run. The restored suite includes both renderer files and the real executor.
+
+> ⑤ Expected gain: Screenshots and charts produced by subagents appear directly in the parent conversation and can be visually summarized by the parent model, proven by executor, persistence, and UI preview tests.
+
+Passed at the model input and browser. See the fresh [parent timeline](N-SUBAGENT-RESULT-IMAGES/orders-parent.png), [reloaded timeline](N-SUBAGENT-RESULT-IMAGES/orders-reload.png) and [PNG decoded from the model input](N-SUBAGENT-RESULT-IMAGES/orders-wire.png). The scripted reader recovered 32, 44, 39, 61, 68 and 81 from the bar heights.
+
+## 反向变异
+
+Backed up src/host/agent/subagentResultImages.ts, removed only the roots.some containment guard at line 67, ran the collector suite, restored with cp and confirmed equality with cmp. The restored command includes both required executor and collector tests.
+
+```text
+npx vitest run --maxWorkers=2 tests/unit/agent/subagentResultImages.test.ts
+ FAIL  tests/unit/agent/subagentResultImages.test.ts > subagent result images > collects changed files and tool artifacts, rejects escapes and fake images, and rechecks before loading vision bytes
+AssertionError: expected [ { …(2) }, { …(2) } ] to deeply equal [ { …(2) } ]
+ FAIL  tests/unit/agent/subagentResultImages.test.ts > subagent result images > collects a managed screenshot from the current session and rejects sibling session screenshots
+AssertionError: expected [ { …(2) }, { …(2) } ] to deeply equal [ { …(2) } ]
+      Tests  2 failed | 4 passed (6)
+npx vitest run --maxWorkers=2 $(git diff --name-only origin/main HEAD -- tests | grep -E '\.test\.tsx?$')
+ Test Files  11 passed (11)
+      Tests  279 passed (279)
+```
+
+## Acceptance self-check
+
+```text
+npm run typecheck (exit 0)
+> node node_modules/typescript7/bin/tsc --noEmit
+npx vitest run --maxWorkers=2 $(git diff --name-only origin/main HEAD -- tests | grep -E '\.test\.tsx?$')
+ Test Files  11 passed (11)
+      Tests  279 passed (279)
+npx eslint $(git diff --name-only origin/main HEAD -- '*.ts' '*.tsx') (exit 0)
+✖ 5 problems (0 errors, 5 warnings)
+node scripts/host-chinese-error-ratchet.mjs && node scripts/check-design-system.mjs && node scripts/attention-budget-ratchet.mjs
+[host-chinese-error-ratchet] ✓ 低于基线 8 个；由队列基线单统一处理，单卡未删中文 error 文案时不要改动基线
+✓ 设计系统门通过
+[attention-budget-ratchet] ✓ 注入点计数、无守卫静态总量与语音固定开销均未超基线
+npm run verify:browser-runtime && npx playwright test --config tests/e2e/playwright.e2e.config.ts tests/e2e/swarm-chain.spec.ts tests/e2e/orders-temp.spec.ts
+  ✓  1 tests/e2e/orders-temp.spec.ts:76:3 › delegated image pixels are visible in the parent timeline after reloading (1 images) (24.2s)
+  ✓  2 tests/e2e/swarm-chain.spec.ts:75:1 › swarm event 从 EventBus 一路传到 DOM (5.3s)
+  ✓  3 tests/e2e/swarm-chain.spec.ts:197:1 › dev route 拒绝格式非法的 body (3.6s)
+  ✓  4 tests/e2e/swarm-chain.spec.ts:208:1 › pending launch request 会以内联卡片出现在聊天区 (3.6s)
+  ✓  5 tests/e2e/swarm-chain.spec.ts:275:3 › delegated image pixels are visible in the parent timeline after reloading (1 images) (23.8s)
+  ✓  6 tests/e2e/swarm-chain.spec.ts:275:3 › delegated image pixels are visible in the parent timeline after reloading (3 images) (30.7s)
+  6 passed (1.9m)
+Scans: 6; rules with violations: 4; violating nodes: 50.
+npm run gates:fast
+▶ gates:fast inputs
+✗ gates:fast FAILED: FAIL: private inputs missing. receipt=3958f6d2-cfd8-488a-94b8-f1c91cca246c
+```
+
+Only the inputs stage failed. Cloud lacks code-agent-private-archive/eval. The receipt marks these stages not run — provider, private, src-typecheck, shell, no-direct-app-exec, commit-checks, vitest, package-typechecks, tests-typecheck, shared-host-boundary, user-visible-leak. Standalone results above are independent. PR #5405 remains draft. The five warnings are non-null assertions in converter.ts. Axe counts are nonblocking page-level findings.
+
+## 任务书缺什么、我假设了什么
+
+Used the affected swarm-chain spec with installed Chromium and ffmpeg via temporary Playwright links. The diagnostic reported partial caches. The initial server start lacked pty.node. Rebuilt node-pty with matching Node headers. Five tracked tests and one temporary screenshot case passed. The latter used the same session fixture with a 640×330 chart and checked naturalWidth 640. Both screenshots show the test account, disconnected model banner and a gradient across the lower labels. The six bars remain readable.
+
+The scripted input check and browser fixture ran separately. A temporary contextAssembly test copy substituted the same chart. An initial compressed-byte comparison failed because the output PNG had RGB instead of RGBA. Sharp decoded identical 844800-byte RGBA buffers. The RGB fixture passed the original byte check. A scripted reader of the projected block counted teal pixels down each bar center and rounded height divided by 2.5. Both vision and text-only cases passed (2 passed, 69 filtered). No tracked test was weakened. No live external model or semantic quality evaluation ran. The queue owns evaluation.
+
+Kept the existing ticket-named docs/prompt-changes/N-SUBAGENT-RESULT-IMAGES.md under the redispatch rule. `npx tsx scripts/check-prompt-gate-evidence.ts --receipt-path` returned `docs/eval/prompt-receipts/0db0595545399783b55e72906418c12b3cc02811eaa1e1cc93d1e90c265216f1.json`. No receipt or PROMPT_VERSION edits. Executor remains 1161 lines. No agentEventSchemas.ts changes.
+
+证据档位：static-contract + hermetic-protocol + fault-injection + real-runtime
