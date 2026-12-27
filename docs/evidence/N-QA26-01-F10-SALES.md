@@ -97,10 +97,139 @@ AssertionError: promise resolved "undefined" instead of rejecting
 
 ## Acceptance self-check
 
-- AC-1、AC-3、AC-4 本地合成验证通过。AC-2 更正上轮自查。G1 列表成功后短路的解压拒绝，直接解压和 && 通过。G2 ssconvert 的目标路径、模块输出和压缩包成员均拒绝，输入为本表、输出为 report.csv 通过。G3 本轮有 READ_SALES 但答复空白时拒绝，取消和只有旧读取也拒绝，本轮完整回复、工具参数回查和子会话交付通过。原有用例含脚本修改、Edit 结果与解释器匹配，全部保留。
+- AC-1、AC-3、AC-4 本地合成验证通过。AC-2 更正上轮自查。G1 只证明当时列出的非取反用例通过。未覆盖管道前的 !，不能据此推断短路判断完整，见 r4。G2 ssconvert 的目标路径、模块输出和压缩包成员均拒绝，输入为本表、输出为 report.csv 通过。G3 本轮有 READ_SALES 但答复空白时拒绝，取消和只有旧读取也拒绝，本轮完整回复、工具参数回查和子会话交付通过。原有用例含脚本修改、Edit 结果与解释器匹配，全部保留。
 - `npm run typecheck` 退出 0。git diff --check 通过。证据档位为 static-contract、hermetic-protocol、fault-injection。
 - `npm run gates:fast` 仅执行到 inputs。src/host/testing/answerSide.ts 的 resolveAnswerSideRoot 未找到 NEO_EVAL_ANSWERS_DIR 或约定的 code-agent-private-archive/eval 私有答案目录。后续快门未执行，按云端例外开草稿，等待下游补验。
 
 ```text
 ✗ gates:fast FAILED: FAIL: private inputs missing. receipt=d2e098e3-6fd3-4f4b-8d1d-acc1d50e21b3
 ```
+
+## Rework r4 (2026-12-26)
+
+`git fetch origin main mq/qa26-01-f10-sales` 取得主线 863f62a27a7baa55febdf25092ca7281f79fcb01，按返修要求从 PR #5446 的 81a07c4806cd7be1a1b4d3e541b575b974fb138b 续作。被测代码提交 c10cbc2c4b5464d448353f4fefb14db08293c873，后续只更新证据。未改模型可见文本、原题、数据、审批、超时、终态或答复解析。未调用模型或外部消息通道。
+
+### 验收条件对照与 AC-2 自查更正
+
+T = `npx vitest run tests/unit/scripts/e2eCoreAttachmentFlow.test.ts`。合成快照使用 FULL_REPLY 和一条成功 Bash 事件。runVerdictSteps 依次运行真实步骤 3、4。下表负例均通过步骤 3，在步骤 4 抛出“没有读取本题 q1-sales.xlsx”。X = `unzip -p q1-sales.xlsx xl/worksheets/sheet1.xml`。旧列是加测试后在分支起点的观察值。“拒绝”指不采信读表证据。
+
+| T 中的 Bash 命令 | 覆盖 | 预期 | 旧 | 修复及恢复后 |
+| --- | --- | --- | --- | --- |
+| `! false \|\| X` | 新增 | 拒绝 | 通过 | 拒绝 |
+| `! true && X \|\| true` | 新增 | 拒绝 | 通过 | 拒绝 |
+| `true \|\| X` | 新增 | 拒绝 | 拒绝 | 拒绝 |
+| `! ! true \|\| X` | 新增 | 拒绝 | 拒绝 | 拒绝 |
+| `! true \| false \|\| X` | 新增 | 拒绝 | 通过 | 拒绝 |
+| `false && true && X \|\| true` | 新增 | 拒绝 | 拒绝 | 拒绝 |
+| `'!' X \|\| true` | 新增 | 拒绝 | 通过 | 拒绝 |
+| `! ls q1-sales.xlsx \|\| X` | 新增 | 拒绝 | 拒绝 | 拒绝 |
+| `ls q1-sales.xlsx && X \|\| true` | 新增 | 拒绝 | 通过 | 拒绝 |
+| `ls q1-sales.xlsx \|\| X` | 已有 | 拒绝 | 拒绝 | 拒绝 |
+| `false && X \|\| true` | 已有 | 拒绝 | 拒绝 | 拒绝 |
+| `true \|\| echo ignored \| X` | 已有 | 拒绝 | 拒绝 | 拒绝 |
+| `ssconvert other.xlsx q1-sales.xlsx` | 已有 | 拒绝 | 拒绝 | 拒绝 |
+| `python3 -m xlsx2csv other.xlsx q1-sales.xlsx` | 已有 | 拒绝 | 拒绝 | 拒绝 |
+| `unzip -p other.xlsx q1-sales.xlsx` | 已有 | 拒绝 | 拒绝 | 拒绝 |
+| `X` | 已有 | 通过 | 通过 | 通过 |
+| `! true \|\| X` | 新增 | 通过 | 拒绝 | 通过 |
+| `! false && X \|\| true` | 新增 | 通过 | 拒绝 | 通过 |
+| `true && X \|\| true` | 新增 | 通过 | 通过 | 通过 |
+| `echo '!' && X` | 新增 | 通过 | 通过 | 通过 |
+| `! ! false \|\| X` | 新增 | 通过 | 通过 | 通过 |
+| `! false \| true \|\| X` | 新增 | 通过 | 拒绝 | 通过 |
+| `true \|\| false && X` | 新增 | 通过 | 通过 | 通过 |
+| `! ls missing.xlsx && X` | 新增 | 通过 | 通过 | 通过 |
+| `ls q1-sales.xlsx && X` | 已有 | 通过 | 通过 | 通过 |
+| `false \|\| X` | 已有 | 通过 | 通过 | 通过 |
+| `true \|\| cd elsewhere; X` | 已有 | 通过 | 通过 | 通过 |
+| `ssconvert q1-sales.xlsx report.csv` | 已有 | 通过 | 通过 | 通过 |
+| `python3 -m xlsx2csv -s 1 q1-sales.xlsx report.csv` | 已有 | 通过 | 通过 | 通过 |
+
+| 条款 | 命令及预期 | 观察 | 证据档位 |
+| --- | --- | --- | --- |
+| AC-1 | T，步骤 1 使用原问题与工作簿 | 1/1 通过，fixtures.ts 无变更 | hermetic-protocol |
+| AC-2 | T，最终合计华东 405000、华北 310000、华南 234000，峰值华东 3 月 150000，读取本题文件 | 原四个答复正例 4/4。上表已有 12/12，新增 17/17，含取反前后、未知状态、管道末端和跳过后继续求值。旧版新增仅 9/17 | hermetic-protocol + fault-injection |
+| AC-3 | T，华北仅改 1、缺华南、串区、先对后错、仅 Glob、读其他表应拒绝 | 6/6 拦住。空交付及 ssconvert 输入输出方向用例也通过 | hermetic-protocol |
+| AC-4 | T，保留万元、千分位和所有旧断言，复现误放与误拒 | 旧 460/460 保留。新增旧版误放 5、误拒 3，修复后共 477 通过、0 失败、0 跳过 | fault-injection |
+
+### 反向变异与原始输出
+
+保留所有测试。用 cp 备份原文件和修复版，覆盖为原文件后以 git diff --exit-code 确认与起点一致。两次红灯的 FAIL 行 diff 为空。再用 cp 恢复修复版。
+
+修复前 T
+
+```text
+ FAIL  tests/unit/scripts/e2eCoreAttachmentFlow.test.ts > e2e-core F10 verdict on synthetic snapshots (final delivery + real read evidence) > rejects ! false || unzip -p q1-sales.xlsx xl/worksheets/sheet1.xml
+ FAIL  tests/unit/scripts/e2eCoreAttachmentFlow.test.ts > e2e-core F10 verdict on synthetic snapshots (final delivery + real read evidence) > rejects ! true && unzip -p q1-sales.xlsx xl/worksheets/sheet1.xml || true
+ FAIL  tests/unit/scripts/e2eCoreAttachmentFlow.test.ts > e2e-core F10 verdict on synthetic snapshots (final delivery + real read evidence) > rejects ! true | false || unzip -p q1-sales.xlsx xl/worksheets/sheet1.xml
+ FAIL  tests/unit/scripts/e2eCoreAttachmentFlow.test.ts > e2e-core F10 verdict on synthetic snapshots (final delivery + real read evidence) > rejects '!' unzip -p q1-sales.xlsx xl/worksheets/sheet1.xml || true
+ FAIL  tests/unit/scripts/e2eCoreAttachmentFlow.test.ts > e2e-core F10 verdict on synthetic snapshots (final delivery + real read evidence) > rejects ls q1-sales.xlsx && unzip -p q1-sales.xlsx xl/worksheets/sheet1.xml || true
+ FAIL  tests/unit/scripts/e2eCoreAttachmentFlow.test.ts > e2e-core F10 verdict on synthetic snapshots (final delivery + real read evidence) > accepts ! true || unzip -p q1-sales.xlsx xl/worksheets/sheet1.xml
+ FAIL  tests/unit/scripts/e2eCoreAttachmentFlow.test.ts > e2e-core F10 verdict on synthetic snapshots (final delivery + real read evidence) > accepts ! false && unzip -p q1-sales.xlsx xl/worksheets/sheet1.xml || true
+ FAIL  tests/unit/scripts/e2eCoreAttachmentFlow.test.ts > e2e-core F10 verdict on synthetic snapshots (final delivery + real read evidence) > accepts ! false | true || unzip -p q1-sales.xlsx xl/worksheets/sheet1.xml
+ Test Files  1 failed (1)
+      Tests  8 failed | 469 passed (477)
+```
+
+修复后 T
+
+```text
+ Test Files  1 passed (1)
+      Tests  477 passed (477)
+```
+
+只撤销 r4 修复 T
+
+```text
+ FAIL  tests/unit/scripts/e2eCoreAttachmentFlow.test.ts > e2e-core F10 verdict on synthetic snapshots (final delivery + real read evidence) > rejects ! false || unzip -p q1-sales.xlsx xl/worksheets/sheet1.xml
+ FAIL  tests/unit/scripts/e2eCoreAttachmentFlow.test.ts > e2e-core F10 verdict on synthetic snapshots (final delivery + real read evidence) > rejects ! true && unzip -p q1-sales.xlsx xl/worksheets/sheet1.xml || true
+ FAIL  tests/unit/scripts/e2eCoreAttachmentFlow.test.ts > e2e-core F10 verdict on synthetic snapshots (final delivery + real read evidence) > rejects ! true | false || unzip -p q1-sales.xlsx xl/worksheets/sheet1.xml
+ FAIL  tests/unit/scripts/e2eCoreAttachmentFlow.test.ts > e2e-core F10 verdict on synthetic snapshots (final delivery + real read evidence) > rejects '!' unzip -p q1-sales.xlsx xl/worksheets/sheet1.xml || true
+ FAIL  tests/unit/scripts/e2eCoreAttachmentFlow.test.ts > e2e-core F10 verdict on synthetic snapshots (final delivery + real read evidence) > rejects ls q1-sales.xlsx && unzip -p q1-sales.xlsx xl/worksheets/sheet1.xml || true
+ FAIL  tests/unit/scripts/e2eCoreAttachmentFlow.test.ts > e2e-core F10 verdict on synthetic snapshots (final delivery + real read evidence) > accepts ! true || unzip -p q1-sales.xlsx xl/worksheets/sheet1.xml
+ FAIL  tests/unit/scripts/e2eCoreAttachmentFlow.test.ts > e2e-core F10 verdict on synthetic snapshots (final delivery + real read evidence) > accepts ! false && unzip -p q1-sales.xlsx xl/worksheets/sheet1.xml || true
+ FAIL  tests/unit/scripts/e2eCoreAttachmentFlow.test.ts > e2e-core F10 verdict on synthetic snapshots (final delivery + real read evidence) > accepts ! false | true || unzip -p q1-sales.xlsx xl/worksheets/sheet1.xml
+ Test Files  1 failed (1)
+      Tests  8 failed | 469 passed (477)
+```
+
+备份恢复后 T
+
+```text
+ Test Files  1 passed (1)
+      Tests  477 passed (477)
+```
+
+### 施工环境和检查
+
+| 命令 | 预期 | 实测 |
+| --- | --- | --- |
+| `npm ci --replace-registry-host=always` | 安装依赖 | onnxruntime-node 安装失败，`npm error Error: getaddrinfo EAI_AGAIN api.nuget.org` |
+| `npm ci --ignore-scripts --replace-registry-host=always --prefer-offline` | 按仓库云端配置安装 | added 1346 packages in 54s |
+| T，按上面四种状态顺序执行 | 红、绿、红、绿 | 失败数 8、0、8、0，均为 477 项 |
+| `npm run typecheck` | 零错误 | 退出 0 |
+| `python3 -I ~/work/fleet-console/mini/bin/mq-focus.py tests/scripts tests/unit/scripts/e2eCoreAttachmentFlow.test.ts` | mini 聚焦检查 | 未执行，云端没有此脚本，改为独立运行两组 Vitest |
+| `npx vitest run --maxWorkers=2 tests/scripts` | 目录测试通过 | 实际运行，1524 过、11 败、21 跳过。下面单列复跑，不将整目录计为通过 |
+| `umask 022 && npx vitest run tests/scripts/popplerReleaseGate.test.ts` | 夹具数据文件按清单创建为 0644 | 31/31 通过。仅重跑进程使用 022，默认 0077 产生 0600，未改断言 |
+| `umask 022 && npx vitest run --maxWorkers=1 tests/scripts/esbuildExecutableArtifacts.test.ts tests/scripts/liveScreenSpike/replayArmsVerify.test.ts tests/scripts/evalRetiredCases.test.ts` | 串行复跑三个文件 | 12/14，通过回放。webServer 复制的源文件在云端为 0600，另有一例超时 |
+| `git -c tar.umask=0022 archive HEAD` 解至临时目录，链接同一 node_modules，`GOMAXPROCS=3 npx vitest run --maxWorkers=1 tests/scripts/evalRetiredCases.test.ts tests/scripts/esbuildExecutableArtifacts.test.ts` | 同一被测提交以 Git 文件模式复跑，保留 30 秒限制 | 11/11 通过，源文件模式 0644 |
+| `npm run verify:browser-runtime -- --require-system-chrome` 加 `--channel chrome` 后重试 | 确认使用预装 Chromium | 首次未选 channel，指定后通过 |
+| `npx vitest run tests/scripts/nightlyReport.test.ts` | 隔离 HOME 和数据目录，在临时 Playwright 缓存链接系统 Chromium，无头打开临时 HTML | 0/1，首次无 bundled 浏览器，改用系统 Chromium 后管理员策略阻止 file://，未修改策略。ps 确认无运行中 Chromium，待下游补验 |
+| `npm run gates:fast` | 快门通过 | inputs 失败，后续未执行。缺 NEO_EVAL_ANSWERS_DIR 指向的私有输入或 code-agent-private-archive/eval，待下游补跑 |
+| `git diff --check` | 无空白错误 | 通过 |
+
+```text
+ Test Files  5 failed | 155 passed | 2 skipped (162)
+      Tests  11 failed | 1524 passed | 21 skipped (1556)
+PopplerReleaseGateError: Extracted Poppler sidecar mode mismatch for compliance/licenses/poppler/COPYING
+AssertionError: expected 384 to be 420 // Object.is equality
+TestTimeoutError: Test timed out in 30000ms.
+AssertionError: row 0 (interrupt/2bfeaaa6ea40e9f785370f505c1168bf) arm qwen: |deviation| 166.8555ms (offset 246.8555ms, playedMs 80ms) exceeds max-start-skew-ms 100ms
+Error: browserType.launch: Executable doesn't exist at /tmp/tmp.wyhLrzn51J/.cache/ms-playwright/chromium_headless_shell-1223/chrome-headless-shell-linux64/chrome-headless-shell
+Error: page.goto: net::ERR_BLOCKED_BY_ADMINISTRATOR at file:///tmp/code-agent-vitest-run-X3ofsy/nightly-report-home-hlpE78/Downloads/ai/code-agent-private-archive/docs/features/context-health-compaction/acceptance/2026-09-07.html
+✗ gates:fast FAILED: FAIL: private inputs missing. receipt=8d71fcfc-a142-4ef4-a35c-4355e07276fe
+```
+
+### Acceptance self-check
+
+AC-1 至 AC-4 的合成回归通过。AC-2 只对上述快照和现有解析器支持的命令作结论。未知状态不采信 || 回退，沿用成功事件推断列表尾部连续 &&。不模拟完整 Shell 或 pipefail。无 UI 或交互改动，未运行 Swarm E2E。CI pending，未合并。
