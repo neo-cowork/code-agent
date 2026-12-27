@@ -402,7 +402,7 @@ impl AppState {
 // 主动收 webServer；但真机孤儿（连续 3 代 msedgewebview2，最老存活 4 天）
 // 来自**任务管理器"结束任务"/进程崩溃**——这类情况下本进程的任何清理代码
 // 都不会跑，只能靠：
-//   1. webServer(node.exe) 自己监听 stdin EOF 自杀（webServer.ts 已有，
+//   1. webServer(node.exe) 收到裸 EOF 后忙则留守，空闲退出（webServer.ts，
 //      `Command::stdin(Stdio::piped())` 保证父进程消失时子进程收到 EOF）；
 //   2. WebView2 的浏览器/GPU/渲染子进程不是我们 `Command::spawn()` 出来的，
 //      没有那根 stdin 管道，只能靠 WebView2 自己的心跳检测宿主存活——真机

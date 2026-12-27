@@ -25,8 +25,9 @@ it('Windows shell attach and daemon lock are both enabled by default', () => {
   expect(read('esbuild.config.ts')).not.toContain('NEO_WINDOWS_REALRUN_ATTACH_BUILD');
 });
 
-it.each(['', 'build-only', 'ctrl-p-ctrl-f-session-search', 'resident-host-quit-cim-baseline', 'resident-host-attach-lifecycle', 'resident-host-nonascii-path', 'stop-and-quit-resume'])(
-  'pairs packaged web and Rust compile inputs for "%s"', scenario => {
+const scenarios = ['', 'build-only', 'ctrl-p-ctrl-f-session-search', 'resident-host-quit-cim-baseline', 'resident-host-attach-lifecycle', 'resident-host-nonascii-path', 'stop-and-quit-resume'];
+it.each(scenarios.flatMap(scenario => [false, true].map(withFeature => ({ scenario, withFeature }))))(
+  'pairs packaged web and Rust compile inputs for "$scenario" (feature=$withFeature)', ({ scenario, withFeature }) => {
     const enabled = scenario === 'resident-host-attach-lifecycle' || scenario === 'resident-host-nonascii-path';
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'win-build-'));
     try {
@@ -52,6 +53,9 @@ it.each(['', 'build-only', 'ctrl-p-ctrl-f-session-search', 'resident-host-quit-c
       expect(read('src-tauri/src/resident_host_windows.rs')).toContain(
         'WINDOWS_ATTACH_ENABLED: bool = cfg!(windows);');
 
+      // Keep the workflow assertions above, then exercise both build inputs per scenario.
+      if (withFeature) env.NEO_WINDOWS_TEST_FEATURE = feature;
+      else delete env.NEO_WINDOWS_TEST_FEATURE;
       // Run the actual bundler in isolation, with a small web entry exposing the production constant.
       for (const sub of ['src/web', 'scripts/ci']) fs.mkdirSync(path.join(dir, sub), { recursive: true });
       for (const input of ['node_modules', 'src/host', 'src/shared', 'scripts/lib']) {
@@ -75,7 +79,7 @@ it.each(['', 'build-only', 'ctrl-p-ctrl-f-session-search', 'resident-host-quit-c
       expect(read(path.join(dir, 'dist/web/webServer.cjs'))).toContain(path.basename(payload));
       expect(JSON.parse(read('src-tauri/tauri.conf.json')).bundle.resources['../' + payload]).toBe(payload);
       const result = execFileSync(process.execPath, ['-p', "require('./" + payload + "').WEB_DAEMON.WINDOWS_LOCK_ENABLED"], {
-        cwd: dir, encoding: 'utf8', env: { ...env, NEO_WINDOWS_TEST_FEATURE: enabled ? '' : feature },
+        cwd: dir, encoding: 'utf8', env: { ...env, NEO_WINDOWS_TEST_FEATURE: withFeature ? '' : feature },
       });
       expect(result.trim()).toBe('true');
     } finally {

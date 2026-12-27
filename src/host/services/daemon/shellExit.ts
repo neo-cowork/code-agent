@@ -100,7 +100,7 @@ export function createDaemonExitRechecker(input: {
   getSnapshot: () => DaemonIdleSnapshot | undefined;
   shutdown: () => void | Promise<void>;
   /** The original pipe cannot be restored by a new Windows shell. */
-  rendererStreams?: Iterable<Pick<import('node:http').ServerResponse, 'destroyed' | 'once'>>;
+  rendererStreams?: Iterable<{ destroyed: boolean; once(event: 'close', listener: () => void): unknown }>;
   stdinEofIsQuitCommand?: () => boolean;
   /** 声明的退出意图（quit-intent stop 路由 / 进程内 setter 写入）；缺省 none = 既有行为。 */
   getQuitIntent?: () => DaemonQuitIntent;
