@@ -103,3 +103,10 @@ snapshot replay passed: 8 条会话 17 轮逐字节一致，无 degraded 轮
 ```
 
 证据档位：static-contract（typecheck、ESLint、棘轮门）+ hermetic-protocol（工具、确认卡与真实 Chromium 中的 IPC 检查）+ fault-injection（移除元数据后两条用例失败、还原后通过）
+
+## After merging main at e3bc95da54
+
+- The card overflowed the 1200×800 window by 14 px on main as well. The run location now sits on one line with its label, and file-bound cards omit it because those tasks only run locally. All eight browser cases report no overflow, including the target-file card in both languages.
+- The displayed path folds the home folder to `~`. The saved metadata keeps the full path.
+- A workspace opened through a link keeps the conversation's own path, so the preview finds the job. Links that lead outside are still rejected.
+- Planned actions on a file-bound card come from the user's request. The fixed refresh steps previously showed up there as "Save note".
