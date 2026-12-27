@@ -367,6 +367,13 @@ describe('roleWakeFindWork — ① wakeRole 行为', () => {
     expect(wakePrompt).toContain('已连接源：Calendar、Mail、Reminders');
   });
 
+  it('reports all unread sources despite silence with English markers in either case', async () => {
+    harness.declaredTools.value = ['calendar', 'mail'];
+    primeNativeSources();
+    primeWakeOutput('Not read: Calendar (offline)\nNOT READ: Mail (offline)\n<decision>silence</decision>');
+    expect((await wakeRole(RESEARCHER, 'cadence')).decision).toBe('report');
+  });
+
   it('强制失败：声明 calendar+mail 的角色两源都「未读取」+ 模型选沉默 → 仍纠正为 report', async () => {
     harness.declaredTools.value = ['calendar', 'mail'];
     primeNativeSources();
