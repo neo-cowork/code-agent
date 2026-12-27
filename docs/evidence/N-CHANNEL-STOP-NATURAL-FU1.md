@@ -218,3 +218,56 @@ NOT_RUN gates:fast / private-inputs / mini
 The three named test files are outside the lane's usual home directories. The ticket explicitly assigns them because the regression crosses channel ingress, orchestration, the model wire, tool cancellation and localized replies. The changes cover those boundaries only. The two required documentation files record evidence and prompt impact. All files are below 1000 lines.
 
 The Linux cloud image does not supply an init reaper. The three runs assume normal orphan reaping. The control without it is recorded above. A slow webFetch checks abort only on entry and may still return the winding-down text. That path, other tools, network transit and phone rendering remain outside this proof.
+
+## Rework r2 (2026-12-27)
+
+G1 / ③ remains open. Started at `40168a845dc2f7d68aaf0e4106c9fca7d781a969`. Only this evidence changed. The earlier timing runs, negative control and restored results stand. The prompt-change note is unchanged.
+
+### 真实运行
+
+**Hermetic registration check** with the mocked Telegram API
+
+```text
+npx vitest run --maxWorkers=2 tests/unit/channels/telegramCommandMenu.test.ts
+ Test Files  1 passed (1)
+      Tests  2 passed (2)
+   Duration  4.35s (transform 69%, import 28%, setup 2%, worker 1%)
+```
+
+The test checked both command lists and all three zh descriptions (停止正在运行的任务, 开始新的对话, 查看当前状态). It also covered registration failure.
+
+**Read-only live check** after the menu test
+
+No authorized mini connection was configured in Cloud. I checked the host name `mini` from the brief. Resolution failed before HTTP. No credentials were transferred and no Bot API calls were made.
+
+```text
+getaddrinfo EAI_AGAIN mini
+```
+
+- [ ] getMyCommands(language_code=zh) — unproven, no response.
+- [ ] getMyCommands(default language, parameter omitted) — unproven, no response.
+
+The registration table above cannot establish the test bot's current settings. Phone display remains unverified.
+
+### Local checks and handoff
+
+The initial install hit `getaddrinfo EAI_AGAIN api.nuget.org` in onnxruntime-node. The repository's Cloud setup with install scripts disabled and an explicit native rebuild succeeded.
+
+```text
+[rebuild-native-system] better-sqlite3 Node-API smoke passed on v24.22.3
+npm run typecheck
+> node node_modules/typescript7/bin/tsc --noEmit
+exit 0
+npx eslint tests/integration/channels/channelNaturalStop.test.ts tests/unit/channels/channelSlashCommands.test.ts tests/unit/channels/telegramCommandMenu.test.ts
+eslint=0
+resolveAnswerSideRoot probe
+MISSING
+NOT_RUN gates:fast / private-inputs / mini
+npx tsx scripts/check-prompt-gate-evidence.ts --receipt-path
+docs/eval/prompt-receipts/b9a70fa92d2858648f8543fb1a12f689a5fc3e99a642c04ab8ec8c2a19fb7787.json
+```
+
+- [ ] Mini focus command listed above remains pending. The runner is unavailable in Cloud. Downstream gates:fast requires private inputs on the delivered HEAD.
+- [ ] Final HEAD CI typecheck and queue prompt gate remain pending separately.
+
+No UI or interaction code changed, so browser E2E did not apply.
