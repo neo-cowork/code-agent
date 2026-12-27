@@ -7,6 +7,7 @@ import type { Session } from '../../shared/contract';
 import type { CreateSessionConfig } from '../../shared/contract/appService';
 import {
   EXPERT_THREAD_METADATA_KEY,
+  isWorkingTaskStatus,
   type ExpertRosterActivity,
   type ExpertRosterActivityRequest,
   type ExpertRosterChat,
@@ -96,10 +97,8 @@ export class SessionLifecycleAppService {
     for (const candidate of candidates) {
       const { sessionId, roleId, kind, title, workspace, workspaceKey, bound, updatedAt, status, origin } = candidate;
       const { status: taskStatus } = tasks.getSessionState(sessionId);
-      let busy = (taskStatus !== 'idle' && taskStatus !== 'error')
-        || tasks.hasActivePrimaryRun(sessionId)
-        || !!this.deps.hasActiveRun?.(sessionId)
-        || activeBgBySession.has(sessionId);
+      let working = isWorkingTaskStatus(taskStatus);
+      let parked = false;
       let waiting = pendingInputSessionIds.has(sessionId) || waitingBgBySession.has(sessionId);
 
       if (this.deps.durableRunReadService?.readSessionReplay) {
@@ -109,11 +108,13 @@ export class SessionLifecycleAppService {
         }));
         const projected = projectDurableRunToSessionPayload(run, origin);
         waiting ||= projected.durableWaitingInput === true;
-        busy ||= projected.status === 'running';
+        working ||= projected.status === 'running';
+        parked = (run.status === 'waiting' || run.status === 'paused') && projected.status !== 'running';
       }
-      if (this.deps.durableRunReadService) {
-        busy ||= !!await this.deps.durableRunReadService.hasActiveSessionRoot(sessionId);
-      }
+      working ||= !!await this.deps.durableRunReadService?.hasActiveSessionRoot(sessionId, { excludeParked: true });
+      // The registry can keep the slot of a run that is parked until the user continues it.
+      working ||= !parked && (tasks.hasActivePrimaryRun(sessionId) || !!this.deps.hasActiveRun?.(sessionId));
+      const busy = (working && taskStatus !== 'paused') || activeBgBySession.has(sessionId);
 
       if (!busy && !waiting && (kind === 'wake' || (kind === 'other' && !drafts.has(sessionId)))) continue;
 

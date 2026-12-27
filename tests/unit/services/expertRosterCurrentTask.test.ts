@@ -8,16 +8,22 @@ import { SessionLifecycleAppService } from '../../../src/host/app/sessionLifecyc
 import { sessionRoutes, type SessionCommandContext } from '../../../src/host/ipc/domainRoutes/sessionRoutes';
 import { installDomainRoutes } from '../../../src/host/ipc/domainRoutes/registry';
 import { PendingApprovalRepository } from '../../../src/host/services/core/repositories/PendingApprovalRepository';
+import { DurableRunReadService } from '../../../src/host/app/durableRunReadService';
+import { resolveDurableRunRollout } from '../../../src/host/app/durableRunRollout';
 import type { DatabaseService } from '../../../src/host/services/core/databaseService';
 import { IPC_DOMAINS } from '../../../src/shared/ipc/domains';
 import { ROLE_ASSETS } from '../../../src/shared/constants';
 import type { ExpertRosterActivity } from '../../../src/shared/contract/expertThread';
+import type { RunEnvelope } from '../../../src/shared/contract/durableRun';
 
 vi.unmock('better-sqlite3');
 
 let db: Database.Database;
 let dir: string;
 const running = new Set<string>();
+const taskStatus = new Map<string, string>();
+/** Stored runs per chat, oldest first, as the durable reader returns them. */
+const runs = new Map<string, RunEnvelope[]>();
 
 vi.mock('../../../src/host/services/core/databaseService', () => ({
   getDatabase: (): Pick<DatabaseService, 'isReady' | 'getDb' | 'getPendingApprovalRepo'> => ({
@@ -51,16 +57,31 @@ function say(sessionId: string, content: string, options: { role?: string; meta?
     .run(`m-${messageSeq}`, sessionId, options.role ?? 'user', content, 1000 + messageSeq, options.meta ? 1 : 0, options.visibility ?? 'active');
 }
 
+function storeRun(sessionId: string, status: RunEnvelope['status'], options: Partial<RunEnvelope> = {}) {
+  const stored = runs.get(sessionId) ?? [];
+  runs.set(sessionId, [...stored, {
+    schemaVersion: 1, runId: `run-${sessionId}-${stored.length}`, sessionId, engine: { kind: 'native' }, status,
+    attempt: 1, cursor: { nextEventSeq: 1, checkpointSeq: 0 }, createdAt: 1, updatedAt: 2, ...options,
+  }]);
+}
+
+const durableRuns = new DurableRunReadService(resolveDurableRunRollout({}), {
+  getLatestBySession: async (id) => runs.get(id)?.at(-1) ?? null,
+  getLatestActiveRootBySession: async (id) => runs.get(id)
+    ?.findLast((run) => !run.parentRunId && !['completed', 'failed', 'cancelled'].includes(run.status)) ?? null,
+}, () => true);
+
 async function read(payload?: unknown): Promise<ExpertRosterActivity> {
   const lifecycle = new SessionLifecycleAppService({
     getTaskManager: () => ({
-      getSessionState: (id: string) => ({ status: running.has(id) ? 'running' : 'idle' }),
+      getSessionState: (id: string) => ({ status: taskStatus.get(id) ?? (running.has(id) ? 'running' : 'idle') }),
       hasActivePrimaryRun: (id: string) => running.has(id),
     }) as unknown as import('../../../src/host/task').TaskManager,
     getConfigService: () => null,
     getCurrentSessionId: () => null,
     setCurrentSessionId: vi.fn(),
     getWorkingDirectory: () => undefined,
+    durableRunReadService: durableRuns,
   });
   const handlers = new Map<string, (event: unknown, request: unknown) => Promise<unknown>>();
   installDomainRoutes(
@@ -78,6 +99,8 @@ async function read(payload?: unknown): Promise<ExpertRosterActivity> {
 describe('expertRosterActivity: what each expert is working on', () => {
   beforeEach(() => {
     running.clear();
+    taskStatus.clear();
+    runs.clear();
     dir = mkdtempSync(join(tmpdir(), 'expert-roster-task-'));
     db = new Database(join(dir, 'test.db'));
     applyTestSessionSchema(db);
@@ -174,5 +197,46 @@ describe('expertRosterActivity: what each expert is working on', () => {
     const data = await read();
     expect(Object.keys(data).sort()).toEqual(['__proto__', 'constructor', 'plain', 'toString']);
     expect(new Map(Object.entries(data)).get('__proto__')?.[0].sessionId).toBe('home-__proto__');
+  });
+
+  it('does not call an expert working once the user stopped or paused the run', async () => {
+    for (const id of ['stopped', 'residue', 'quota', 'paused-run', 'paused-task']) {
+      insertHome(`home-${id}`, id);
+      say(`home-${id}`, 'Write the weekly summary');
+    }
+    storeRun('home-stopped', 'waiting', { interruptCause: 'user_stop' });
+    // The registry may keep the slot of a stopped run until the user continues it.
+    storeRun('home-residue', 'waiting', { interruptCause: 'user_stop' });
+    taskStatus.set('home-residue', 'idle');
+    running.add('home-residue');
+    storeRun('home-quota', 'waiting', { interruptCause: 'quota_wait' });
+    storeRun('home-paused-run', 'paused');
+    storeRun('home-paused-task', 'running');
+    taskStatus.set('home-paused-task', 'paused');
+    running.add('home-paused-task');
+
+    const data = await read();
+    for (const id of ['stopped', 'residue', 'quota', 'paused-run', 'paused-task']) {
+      expect({ id, busy: data[id][0].busy, waiting: data[id][0].waiting, task: data[id][0].currentTask })
+        .toEqual({ id, busy: false, waiting: false, task: undefined });
+    }
+  });
+
+  it('keeps an expert working while any part of the run is live', async () => {
+    for (const id of ['live', 'child-done', 'child-parked', 'resent', 'cancelling', 'queued']) insertHome(`home-${id}`, id);
+    storeRun('home-live', 'running');
+    storeRun('home-child-done', 'running');
+    storeRun('home-child-done', 'completed', { parentRunId: 'run-home-child-done-0' });
+    storeRun('home-child-parked', 'running');
+    storeRun('home-child-parked', 'waiting', { parentRunId: 'run-home-child-parked-0', interruptCause: 'user_stop' });
+    storeRun('home-resent', 'waiting', { interruptCause: 'user_stop' });
+    running.add('home-resent');
+    taskStatus.set('home-cancelling', 'cancelling');
+    taskStatus.set('home-queued', 'queued');
+
+    const data = await read();
+    for (const id of ['live', 'child-done', 'child-parked', 'resent', 'cancelling', 'queued']) {
+      expect({ id, busy: data[id][0].busy }).toEqual({ id, busy: true });
+    }
   });
 });

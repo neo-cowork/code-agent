@@ -12,7 +12,7 @@ import { useAppStore } from '../../../src/renderer/stores/appStore';
 import { useBackgroundTaskStore } from '../../../src/renderer/stores/backgroundTaskStore';
 import { useRoleLabelsStore } from '../../../src/renderer/stores/roleLabelsStore';
 import { useSessionStore } from '../../../src/renderer/stores/sessionStore';
-import { useTaskStore } from '../../../src/renderer/stores/taskStore';
+import { useTaskStore, type SessionStatus } from '../../../src/renderer/stores/taskStore';
 
 const invoke = vi.hoisted(() => vi.fn());
 vi.mock('../../../src/renderer/services/ipcService', async (importOriginal) => {
@@ -86,6 +86,23 @@ describe('RosterPage: what each expert is working on', () => {
     busy = false;
     await act(async () => { useBackgroundTaskStore.setState({ tasks: [{ ...task, status: 'completed' } as Task] }); });
     await waitFor(() => expect(screen.queryByRole('img', { name: 'Working' })).toBeNull());
+  });
+
+  it('shows Working for a queued or running chat, and not after the user stopped or paused it', async () => {
+    setup([role('product', 'Muzhi')], () => ({ product: [chat('s-product', 'Muzhi')] }));
+    render(<RosterPage onNewChat={vi.fn()} />);
+    await screen.findByTestId('roster-expand-product');
+    const dotAfter = async (status: SessionStatus) => {
+      await act(async () => { useTaskStore.getState().updateSessionState('s-product', { status }); });
+      return screen.queryByRole('img', { name: 'Working' }) !== null;
+    };
+    const seen: Record<string, boolean> = {};
+    for (const status of ['queued', 'running', 'cancelling', 'cancelled', 'paused', 'idle', 'error'] as const) {
+      seen[status] = await dotAfter(status);
+    }
+    expect(seen).toEqual({
+      queued: true, running: true, cancelling: true, cancelled: false, paused: false, idle: false, error: false,
+    });
   });
 
   it('asks the host for chats that hold an unsent draft even when they are not loaded', async () => {

@@ -1,6 +1,7 @@
 import type { Task } from '@shared/contract/backgroundTask';
 import { isTerminalTaskStatus } from '@shared/contract/backgroundTask';
 import {
+  isWorkingTaskStatus,
   readPersistedExpertThread,
   type ExpertRosterActivity,
   type ExpertRosterChat,
@@ -193,7 +194,7 @@ export function buildExpertRosterSummaries(
     const taskState = sources.sessionStates[sessionId];
     const rendererBusy = sources.runningSessionIds.has(sessionId)
       || loaded?.status === 'running'
-      || (taskState?.status !== undefined && taskState.status !== 'idle' && taskState.status !== 'error')
+      || isWorkingTaskStatus(taskState?.status)
       || activeBgSessionIds.has(sessionId);
     const liveWaiting = liveWaitingIds.has(sessionId);
     const answeredLocally = sources.answeredLocallyIds?.has(sessionId) ?? false;

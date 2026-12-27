@@ -51,6 +51,11 @@ export interface ExpertHomeLinks {
   sides: (ExpertChatLink & { busy: boolean })[];
 }
 
+/** Task states in which an expert is getting on with the work. Paused and stopped chats are not. */
+export function isWorkingTaskStatus(status: string | undefined): boolean {
+  return status === 'running' || status === 'queued' || status === 'cancelling';
+}
+
 export type ExpertRosterChatKind = 'home' | 'side' | 'wake' | 'other';
 
 export interface ExpertRosterChat extends ExpertChatLink {
