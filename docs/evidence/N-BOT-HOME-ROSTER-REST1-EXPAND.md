@@ -453,3 +453,62 @@ Per the Rework r2 instruction ("If this seat has no harness or model, paste the 
 - [ ] G1 (Supplements Acceptance ⑧, ⑨, ⑩): Live dogfood LLM realrun (`~/work/fleet-console/mini/bin/neo-realrun.mjs` + `~/.ship/grab/realrun-dev-model`), `sessions` row matching, raw `permission_request` event & approval response, separate `zh`/`en` screenshots with visible assertions, and `## Screenshot self-check` — blocked on this Linux cloud sandbox seat (missing harness and model; raw failing `ls` output recorded at top of section); requires a Mac mini seat.
 
 证据档位（Rework r2）：static-contract + hermetic-protocol（无代码改动；先前轮次已含 fault-injection；G1 / ⑧–⑩ real-runtime dogfood 模型实测与 `zh`/`en` 截图自检因云端沙箱无 mini harness 与 dogfood 模型未勾选，需 Mac mini 席位执行）
+
+---
+
+## Rework r3 (2026-12-26)
+
+### Step 0 — Mini harness & dogfood model availability probe (blocked on cloud sandbox seat)
+
+Raw output of Step 0 (`$HOME` shown as `~` per `AGENTS.md §5.8`):
+
+```text
+$ hostname; uname -s; ls -l ~/work/fleet-console/mini/bin/neo-realrun.mjs ~/.ship/grab/realrun-dev-model 2>&1; echo "EXIT=$?"
+devbox
+Linux
+ls: cannot access '~/work/fleet-console/mini/bin/neo-realrun.mjs': No such file or directory
+ls: cannot access '~/.ship/grab/realrun-dev-model': No such file or directory
+EXIT=2
+```
+
+Additional parent-directory check (`$HOME` shown as `~`):
+
+```text
+$ ls -la ~/work ~/.ship 2>&1
+ls: cannot access '~/work': No such file or directory
+ls: cannot access '~/.ship': No such file or directory
+```
+
+This rework round (`Rework r3`) was again dispatched to a Linux cloud sandbox seat (`devbox`, `Linux`, Ubuntu 24.04, Node `v24.15.0`) that has neither `~/work/fleet-console/mini/bin/neo-realrun.mjs`, nor `~/work/fleet-console/mini/fixtures/realrun/{会议纪要.md,项目周报.md}`, nor `~/.ship/grab/realrun-dev-model`.
+
+Per Rework r3 Step 0 ("If either file is missing, put that raw output at the top of the rework section, leave the gap unchecked, make no code changes and stop. Do not substitute mocks or seeded UI state for the run"):
+
+- **Ledger clause ⑤ ("预期收益：不点进会话就知道谁在等自己、各在忙什么") / original brief items ⑧, ⑨, ⑩ remain unchecked** and require dispatch to a Mac mini seat with the realrun harness, fixtures, and dogfood model.
+- **No code changes** were made in Rework r3; the branch remains on accepted code commit `d9ab164702998bb34327b4318b38b6270a63dbca` (starting from tip `857a1054d6fb3056514baca0b7e27d564debb092`, where PR #5353 CI was all green) plus this evidence-only commit. No mocks or seeded UI state were substituted for the realrun, and no new regression test is needed since no code changed.
+- **No model-visible prompt changes** (`npx tsx scripts/check-prompt-gate-evidence.ts` and `bash scripts/check-prompt-version-bump.sh` both pass).
+- **Evidence class honesty**: Rework r3 does **not** claim `real-runtime` for ledger clause ⑤ / brief ⑧–⑩ (no dogfood model run, no `sessions` row match, no raw `permission_request` stream capture, no `zh`/`en` screenshots or `## Screenshot self-check` could run on this seat). Prior round `fault-injection` and built-web Chromium Teammates structural smoke remain recorded above; r3 itself only re-verified `static-contract` and `hermetic-protocol` on `857a1054d6fb3056514baca0b7e27d564debb092`.
+
+### Rework r3 Local Verification Summary (on unchanged code tip `857a1054d6fb`, separate from CI)
+
+- `npm run -s typecheck`: **PASS** (`TYPECHECK_EXIT=0`, 0 errors)
+- `npx vitest run tests/unit/services/expertRosterActivity.test.ts tests/unit/services/expertHomes.test.ts tests/renderer/components/RosterPageExpand.test.tsx tests/renderer/components/RosterPage.test.tsx`: **PASS** (`Test Files 4 passed (4) | Tests 32 passed (32)`, 0 failed)
+- `node scripts/host-chinese-error-ratchet.mjs`: **PASS** (`中文 error 字面量 current=146 baseline=146`, `内联中文 current=0 baseline=0`)
+- `node scripts/attention-budget-ratchet.mjs`: **PASS** (`本地无守卫静态注入总量 current=86 baseline=86`, `实时语音条件路径 current=103 baseline=103`)
+- `node scripts/check-copy.mjs`: **PASS** (`pressure-word=0`, `ellipsis=0`, `jargon=0/4`)
+- `node scripts/check-design-system.mjs`: **PASS** (`✓ 设计系统门通过`)
+- `npx tsx scripts/check-prompt-gate-evidence.ts`: **PASS** (`Prompt gate evidence gate passed.`)
+- `bash scripts/check-provider-symmetry.sh --quiet`: **PASS**
+- `node scripts/shell-fail-loud-lint.mjs`: **PASS** (`扫描 48 个 .sh 文件，命中 0 处`)
+- `node scripts/ci/check-no-direct-app-exec.mjs`: **PASS** (`扫描 486 个脚本，白名单外 0 处`)
+- `node scripts/ci/shared-host-boundary.mjs`: **PASS** (`扫描 2444 个目标源文件，违规 0 处`)
+- `node scripts/ci/user-visible-leak.mjs`: **PASS** (`scanned 2444 files; 0 baseline hits`)
+- `bash scripts/check-prompt-version-bump.sh --base "$(git merge-base origin/main HEAD)" --head HEAD`: **PASS**
+- `npm run gates:fast`: Stopped at `inputs` (`✗ gates:fast FAILED: FAIL: private inputs missing. receipt=32d741e2-11c4-4e9b-be94-b005c2cb2f23`, `GATES_FAST_EXIT=1`) because the private `code-agent-eval-answers` sibling repository is not mounted in this cloud sandbox; all non-private sub-gates ran directly and passed above.
+- Playwright E2E: not re-run in r3 because zero code/UI files changed (`857a1054d6fb` already passed PR #5353 CI `Swarm full (smoke + e2e)` and all 6 Vitest shards).
+- PR CI (`Swarm CI`): previously all green on `857a1054d6fb`; **pending** for this evidence-only commit on PR #5353.
+
+### Rework r3 Checklist
+
+- [ ] Ledger clause ⑤ ("预期收益：不点进会话就知道谁在等自己、各在忙什么") / Acceptance ⑧, ⑨, ⑩: Fresh web build two-expert dogfood LLM realrun (`~/work/fleet-console/mini/bin/neo-realrun.mjs` + `~/.ship/grab/realrun-dev-model`), `sessions` row matching, raw `permission_request` event & approval response, separate `zh`/`en` screenshots for (a)/(b)/(c) with visible assertions, and `## Screenshot self-check` — blocked on this Linux cloud sandbox seat (`devbox` / `Linux`, missing harness and model; Step 0 raw output recorded at top of section); requires a Mac mini seat.
+
+证据档位（Rework r3）：static-contract + hermetic-protocol（无代码改动；先前轮次已含 fault-injection；ledger clause ⑤ / ⑧–⑩ real-runtime dogfood 模型实测与 `zh`/`en` 截图自检因云端沙箱无 mini harness 与 dogfood 模型未勾选，需 Mac mini 席位执行）
