@@ -520,3 +520,36 @@ The private screenshot archive and its `race.cjs` and `run-race.sh` were absent 
 The normal install hit `getaddrinfo EAI_AGAIN api.nuget.org`. Used the Cloud ignore-scripts bootstrap and rebuilt SQLite and node-pty. No prompt content changed. `npx tsx scripts/check-prompt-gate-evidence.ts --receipt-path` returned `docs/eval/prompt-receipts/b1af60352df5ed5f63be897b995755d16e6429e8a22562b3720a9bc82ec8bc0b.json`. The queue owns the receipt.
 
 证据档位：static-contract + hermetic-protocol + fault-injection + real-runtime (Chromium overview)
+
+## Rework r4 (2026-12-26)
+
+R1 to R3 each corrected one stand-in for "whose browser is this" and broke another. The tab strip and the browser view decided separately, a record restored from disk counted as a running browser, and "the host has not answered" looked the same as "nothing is running". R3 therefore told a conversation with saved history that another conversation had the browser when none was running.
+
+R4 replaces those checks with one decision:
+
+- `isEndedSurfaceSessionV1`: a completed, failed or restored record is history. Restored `running` and `waiting_human` records are included.
+- `useWorkbenchBrowserSession` keeps each host answer together with the conversation it was asked about. It reports `ownershipPending` until the first answer and drops answers for a conversation the user has left.
+- `useBrowserScene` returns the page on screen and the input lock. The tab strip and the browser view both read it. Input is held without a claim about another conversation while the answer is pending, locked with the notice while another conversation has a running browser, and open when nothing is running.
+- Neo's pointer is drawn only over a running page that this conversation owns. The host run showed the other conversation's pointer over ended pages, which the merge base does too.
+
+`browserAgentWindowToolbar.test.tsx` changed only its fixture. A page the user opened in this process is a live record, and the fixture had marked it as restored. No assertion changed.
+
+### Checks
+
+| Check | Result |
+| --- | --- |
+| Previous five source files with the new tests | 14 failed, 14 passed |
+| Fixed files restored from the backup copy | 28 passed |
+| Real host and production renderer, nine steps in zh and en | 18 of 18 |
+| Eight fresh conversations per language at 0 ms and 800 ms, opened and reopened, sampled every 20 ms | 64 of 64 opens without the other page, an unlocked address bar or a viewport request |
+
+Saved sign-in page with no browser running: [zh](N-BROWSER-INLINE-ACTIVITY-CARD-FU1-TAB-SCENE-BIND/r4/zh-saved-login.png) · [en](N-BROWSER-INLINE-ACTIVITY-CARD-FU1-TAB-SCENE-BIND/r4/en-saved-login.png)
+
+### Known limits
+
+- The owner record still guesses the conversation on screen when it first sees a running browser, for example after a renderer reload.
+- Pointer events carry no conversation. With two running browsers, the last pointer can appear over the other one until its next event.
+- The chat card for a restored sign-in still says it is waiting for the user, because it also offers to continue from the checkpoint.
+- Leaving a conversation can close a page the user opened there when the panel collapses before the conversation changes. This is on the merge base.
+
+证据档位：static-contract + hermetic-protocol + fault-injection + real-runtime
