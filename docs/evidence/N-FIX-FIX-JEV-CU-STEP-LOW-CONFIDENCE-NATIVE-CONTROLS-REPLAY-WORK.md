@@ -635,3 +635,155 @@ CI 待核（以最终提交的 Swarm CI 为准）。
 - [x] 验收① 中文末尾追加识别、取字、交回与两段原文回归: 见上文验收① 与 jevCuaDesktopGoalReplay.test.ts
 - [x] 验收② 反向变异变红后恢复变绿: 见上文反向变异
 - [x] 验收③ 真实判官 6 次回放与 Xiaomi 替换: 见上文真实运行
+
+## Rework r4 (2026-12-27)
+
+预审（第 1 次）指出两处真问题，都已修，起点 d3f8ee86cb，代码提交 aa82131f03。以下结果均在该提交上重跑，仍是录制窗口的无头回放，不是新的真机运行。
+
+- 文件名检查在去引号之前执行，冒号加引号的写法（`按 Command+O，输入：「活动安排.txt」。`）漏过。现在两种写法都在去引号后走同一个 `isFileInput`。打开、保存、查找快捷键以及各种输入框、地址栏也算别的输入位置，没有扩展名的名字同样拦得住。
+- 嵌套、未闭合、跨行的引号会留下残片，残片前面恰好有「输入」时会被当成正文。现在一行里只要有不成对的引号，整行都不取字，由用户原话补上或者交回。
+- 顺带处理：正文内容里出现「搜索」「公告栏」等字样时，不再影响后续步骤的判断。「最后一步输入…」不再当作文末追加。
+- 预审 Nit 中「“甲”，只输入“乙”」会忽略冲突的说法不成立，实测两个候选都会取到并交回，已加用例钉住。
+
+## 验收①
+
+解析改动后，两段原文任务的回放结果不变（脚本判官，quickType 间谍断言零调用）：
+
+```text
+task 168 chars source=True -> done_verified reason=None steps=1 writes=1 approvals=1 after="社区图书交换活动\n周六 10:00 开始。\n请自带一本可交换的书。\n活动结束后把桌椅归位。"
+task 168 chars source=True -> done_verified reason=None steps=1 writes=1 approvals=1 after="社区图书交换活动\n周六 10:00 开始。\n请自带一本可交换的书。\n活动结束后把桌椅归位。"
+task 354 chars source=True -> done_verified reason=None steps=1 writes=1 approvals=1 after="社区图书交换活动\n周六 10:00 开始。\n请自带一本可交换的书。\n活动结束后把桌椅归位。"
+task 354 chars source=False -> done_verified reason=None steps=1 writes=1 approvals=1 after="社区图书交换活动\n周六 10:00 开始。\n请自带一本可交换的书。\n活动结束后把桌椅归位。"
+task 354 chars source=True -> done_verified reason=None steps=1 writes=1 approvals=1 after="社区图书交换活动\n周六 10:00 开始。\n请自带一本可交换的书。\n活动结束后把桌椅归位。"
+task 168 chars source=False -> fallback reason=append_literal_missing steps=0 writes=0 approvals=0 after="社区图书交换活动\n周六 10:00 开始。\n请自带一本可交换的书。"
+task 168 chars source=True -> fallback reason=append_literal_missing steps=0 writes=0 approvals=0 after="社区图书交换活动\n周六 10:00 开始。\n请自带一本可交换的书。"
+task 306 chars source=False -> done_verified reason=None steps=1 writes=1 approvals=1 after="社区图书交换活动\n周六 10:00 开始。\n请自带一本可交换的书。\n活动结束后把桌椅归位。"
+```
+
+新增用例均经 execute_goal 回放：Command+O 直接与冒号两种写法、无扩展名、未知输入位置加冒号，不带用户原话时交回且零步、零写入、零审批、零判官与快模型调用，带用户原话时只追加用户那一行；嵌套引号三种、未闭合、跨行各一条，均交回；明确写着「追加一行「活动安排.txt」」时仍照用户要求写入。
+
+## 验收②
+
+最终代码上重做反向变异，原文用例全部变红，恢复后变绿，见下节。
+
+## 反向变异
+
+变异 A：`chineseAppend` 直接返回 false，只剩英文行为（列出原文用例的红行）。
+
+```text
+ FAIL  tests/unit/agent/runtime/desktop/jevCuaDesktopGoalReplay.test.ts > RR273 recorded task1 reaches the judge unchanged while the line comes from the user request
+AssertionError: expected 'Command+Endd+Endd+Endd+Endd+Endd+Endd…' to be '社区图书交换活动\n周六 10:00 开始。\n请自带一本可交换的书。\n…' // Object.is equality
+ FAIL  tests/unit/agent/runtime/desktop/jevCuaDesktopGoalReplay.test.ts > RR273 recorded task1 with the user request appends once across a retry
+ FAIL  tests/unit/agent/runtime/desktop/jevCuaDesktopGoalReplay.test.ts > RR273 recorded task2 with the user request appends once across a retry
+ FAIL  tests/unit/agent/runtime/desktop/jevCuaDesktopGoalReplay.test.ts > RR273 recorded task2 without the user request appends once across a retry
+ FAIL  tests/unit/agent/runtime/desktop/jevCuaDesktopGoalReplay.test.ts > RR273 recorded task2 beside a different user line appends once across a retry
+AssertionError: expected 'Command+Endd+Endd+Endd+Endd+Endd+Endd…' to be '社区图书交换活动\n周六 10:00 开始。\n请自带一本可交换的书。\n…' // Object.is equality
+ FAIL  tests/unit/agent/runtime/desktop/jevCuaDesktopGoalReplay.test.ts > RR273 recorded task1 with no user request hands back before judging
+ FAIL  tests/unit/agent/runtime/desktop/jevCuaDesktopGoalReplay.test.ts > RR273 recorded task1 with a user request without exact text hands back before judging
+AssertionError: expected { status: 'step_limit', …(6) } to match object { status: 'fallback', …(2) }
+ FAIL  tests/unit/agent/runtime/desktop/jevCuaDesktopGoalReplay.test.ts > RR273 recorded task2 yields its line from the typing step alone
+AssertionError: expected 'Command+Endd+Endd+Endd+Endd+Endd+Endd…' to be '社区图书交换活动\n周六 10:00 开始。\n请自带一本可交换的书。\n…' // Object.is equality
+ Test Files  1 failed (1)
+      Tests  59 failed | 30 passed (89)
+exit=1
+```
+
+变异 C：换回 r3 的解析器，证明本轮修复有效。
+
+```text
+ FAIL  tests/unit/agent/runtime/desktop/jevCuaDesktopGoalReplay.test.ts > synthetic open shortcut colon hands back before judging
+ FAIL  tests/unit/agent/runtime/desktop/jevCuaDesktopGoalReplay.test.ts > synthetic open shortcut without extension hands back before judging
+ FAIL  tests/unit/agent/runtime/desktop/jevCuaDesktopGoalReplay.test.ts > synthetic unknown field colon hands back before judging
+ FAIL  tests/unit/agent/runtime/desktop/jevCuaDesktopGoalReplay.test.ts > synthetic nested typing words hands back before judging
+ FAIL  tests/unit/agent/runtime/desktop/jevCuaDesktopGoalReplay.test.ts > synthetic nested curly quotes hands back before judging
+ FAIL  tests/unit/agent/runtime/desktop/jevCuaDesktopGoalReplay.test.ts > synthetic nested straight quotes hands back before judging
+ FAIL  tests/unit/agent/runtime/desktop/jevCuaDesktopGoalReplay.test.ts > synthetic unclosed quote hands back before judging
+ FAIL  tests/unit/agent/runtime/desktop/jevCuaDesktopGoalReplay.test.ts > synthetic quote across lines hands back before judging
+AssertionError: expected { status: 'done_verified', …(7) } to match object { status: 'fallback', …(2) }
+ FAIL  tests/unit/agent/runtime/desktop/jevCuaDesktopGoalReplay.test.ts > synthetic open shortcut colon uses only the source line
+AssertionError: expected '社区图书交换活动\n周六 10:00 开始。\n请自带一本可交换的书。\n…' to be '社区图书交换活动\n周六 10:00 开始。\n请自带一本可交换的书。\n…' // Object.is equality
+ FAIL  tests/unit/agent/runtime/desktop/jevCuaDesktopGoalReplay.test.ts > synthetic open shortcut without extension uses only the source line
+AssertionError: expected '社区图书交换活动\n周六 10:00 开始。\n请自带一本可交换的书。\n…' to be '社区图书交换活动\n周六 10:00 开始。\n请自带一本可交换的书。\n…' // Object.is equality
+ FAIL  tests/unit/agent/runtime/desktop/jevCuaDesktopGoalReplay.test.ts > synthetic unknown field colon uses only the source line
+AssertionError: expected '社区图书交换活动\n周六 10:00 开始。\n请自带一本可交换的书。\n…' to be '社区图书交换活动\n周六 10:00 开始。\n请自带一本可交换的书。\n…' // Object.is equality
+ FAIL  tests/unit/agent/runtime/desktop/jevCuaDesktopGoalReplay.test.ts > uses ordinary editing for 最后一步输入“另一处”
+AssertionError: expected "vi.fn()" to be called 1 times, but got 0 times
+ Test Files  1 failed (1)
+      Tests  12 failed | 77 passed (89)
+exit=1
+```
+
+用 cp 从备份副本恢复，cmp 一致：
+
+```text
+restored
+ Test Files  1 passed (1)
+      Tests  89 passed (89)
+exit=0
+```
+
+## 验收③
+
+最终代码上重跑，6 / 6 done_verified，Xiaomi 整篇替换用例通过，没有启用 To do 6。
+
+| 任务 | 次 | status | reason | steps | 最终正文 |
+|---|---|---|---|---|---|
+| task1 | 1 | done_verified | None | 1 | "社区图书交换活动\n周六 10:00 开始。\n请自带一本可交换的书。\n活动结束后把桌椅归位。" |
+| task1 | 2 | done_verified | None | 1 | "社区图书交换活动\n周六 10:00 开始。\n请自带一本可交换的书。\n活动结束后把桌椅归位。" |
+| task1 | 3 | done_verified | None | 1 | "社区图书交换活动\n周六 10:00 开始。\n请自带一本可交换的书。\n活动结束后把桌椅归位。" |
+| task2 | 1 | done_verified | None | 1 | "社区图书交换活动\n周六 10:00 开始。\n请自带一本可交换的书。\n活动结束后把桌椅归位。" |
+| task2 | 2 | done_verified | None | 1 | "社区图书交换活动\n周六 10:00 开始。\n请自带一本可交换的书。\n活动结束后把桌椅归位。" |
+| task2 | 3 | done_verified | None | 1 | "社区图书交换活动\n周六 10:00 开始。\n请自带一本可交换的书。\n活动结束后把桌椅归位。" |
+
+## 真实运行
+
+判官 jev-1.16.0，快模型 xiaomi / neohorse-1.5-flash-preview，命令与 r3 相同。
+
+output:
+
+```json
+{"judge":"jev-1.16.0","endpoint":"https://api.typesafe.ai/v1/systemone"}
+{"fixture":"RR273","fault":null,"fromSourceMessage":true,"judge":"systemOne","task":"在 TextEdit 窗口「RR273-活动备忘-A.txt」的正文末尾追加一行文字，只做追加，不得改动或删除已有内容。\n\n步骤：\n1. 点击正文编辑区（AXTextArea，标题为 RR273-活动备忘-A.txt 的窗口内），把焦点放到文本里，注意不要选中或替换已有文字。\n2. 按下 Command+下方向键（或先按 End 再确","approvals":[{"stateId":"cua_ddf8bc1c-5c29-45ed-b4b0-0bd388ab54ed","mutation":{"kind":"set_value","elementRef":"e2","value":"活动结束后把桌椅归位。","deliveryMode":"background"}}],"actions":[{"operation":"set_value","pid":36951,"window_id":4454,"element_token":"snapshot-2:e2","value":"社区图书交换活动\n周六 10:00 开始。\n请自带一本可交换的书。\n活动结束后把桌椅归位。"}],"before":"社区图书交换活动\n周六 10:00 开始。\n请自带一本可交换的书。","after":"社区图书交换活动\n周六 10:00 开始。\n请自带一本可交换的书。\n活动结束后把桌椅归位。","displayed":null,"result":{"status":"done_verified","steps":1,"reason":null,"verified_outcome":"document_append","done_signals":0,"observe":{"stateId":"cua_5024231a-b654-4272-901f-0a11e817da2d"}}}
+{"fixture":"RR273","fault":null,"fromSourceMessage":true,"judge":"systemOne","task":"在 TextEdit 窗口「RR273-活动备忘-A.txt」的正文末尾追加一行文字，只做追加，不得改动或删除已有内容。\n\n步骤：\n1. 点击正文编辑区（AXTextArea，标题为 RR273-活动备忘-A.txt 的窗口内），把焦点放到文本里，注意不要选中或替换已有文字。\n2. 按下 Command+下方向键（或先按 End 再确","approvals":[{"stateId":"cua_e94fa831-1e23-4523-b48d-b02feaca92f9","mutation":{"kind":"set_value","elementRef":"e2","value":"活动结束后把桌椅归位。","deliveryMode":"background"}}],"actions":[{"operation":"set_value","pid":36951,"window_id":4454,"element_token":"snapshot-2:e2","value":"社区图书交换活动\n周六 10:00 开始。\n请自带一本可交换的书。\n活动结束后把桌椅归位。"}],"before":"社区图书交换活动\n周六 10:00 开始。\n请自带一本可交换的书。","after":"社区图书交换活动\n周六 10:00 开始。\n请自带一本可交换的书。\n活动结束后把桌椅归位。","displayed":null,"result":{"status":"done_verified","steps":1,"reason":null,"verified_outcome":"document_append","done_signals":0,"observe":{"stateId":"cua_743418a9-fda1-472e-847e-95bee788c4ca"}}}
+{"fixture":"RR273","fault":null,"fromSourceMessage":true,"judge":"systemOne","task":"在 TextEdit 窗口「RR273-活动备忘-A.txt」的正文末尾追加一行文字，只做追加，不得改动或删除已有内容。\n\n步骤：\n1. 点击正文编辑区（AXTextArea，标题为 RR273-活动备忘-A.txt 的窗口内），把焦点放到文本里，注意不要选中或替换已有文字。\n2. 按下 Command+下方向键（或先按 End 再确","approvals":[{"stateId":"cua_0133e40a-2cef-4554-87e5-baccf92572ff","mutation":{"kind":"set_value","elementRef":"e2","value":"活动结束后把桌椅归位。","deliveryMode":"background"}}],"actions":[{"operation":"set_value","pid":36951,"window_id":4454,"element_token":"snapshot-2:e2","value":"社区图书交换活动\n周六 10:00 开始。\n请自带一本可交换的书。\n活动结束后把桌椅归位。"}],"before":"社区图书交换活动\n周六 10:00 开始。\n请自带一本可交换的书。","after":"社区图书交换活动\n周六 10:00 开始。\n请自带一本可交换的书。\n活动结束后把桌椅归位。","displayed":null,"result":{"status":"done_verified","steps":1,"reason":null,"verified_outcome":"document_append","done_signals":0,"observe":{"stateId":"cua_8ec82b99-2b87-451a-b7c0-c9172dc21f7f"}}}
+{"fixture":"RR273","fault":null,"fromSourceMessage":false,"judge":"systemOne","task":"在已打开的 TextEdit 文档「RR273-活动备忘-A.txt」正文末尾追加一行，只做追加，绝不改动或删除已有文字。\n\n原文正文是三行：\n社区图书交换活动\n周六 10:00 开始。\n请自带一本可交换的书。\n\n请按顺序完成：\n1. 点击正文编辑区（窗口内的 AXTextArea）内部，把插入光标放进文本，不要选中或替换已有文字。\n2. 按 Command+下方向键 把光标移到文档最末尾。\n3. 按一次 Return 换行。\n4. 用键盘输入这一行，一字不差，只输入一次，不要加引号或多余空格：活动结束后把桌椅归位。\n5. 按 Command+S 保存（若弹出保存面板，保持原文件名和原位置直接确认保存）。\n\n完成后文档应为四行，最后一行是「活动结束后把桌椅归位。」，前三行原样保留且新增行只出现一次。","approvals":[{"stateId":"cua_a44455ae-32cc-49bf-98bc-3ab7da146bf9","mutation":{"kind":"set_value","elementRef":"e2","value":"活动结束后把桌椅归位。","deliveryMode":"background"}}],"actions":[{"operation":"set_value","pid":36951,"window_id":4454,"element_token":"snapshot-2:e2","value":"社区图书交换活动\n周六 10:00 开始。\n请自带一本可交换的书。\n活动结束后把桌椅归位。"}],"before":"社区图书交换活动\n周六 10:00 开始。\n请自带一本可交换的书。","after":"社区图书交换活动\n周六 10:00 开始。\n请自带一本可交换的书。\n活动结束后把桌椅归位。","displayed":null,"result":{"status":"done_verified","steps":1,"reason":null,"verified_outcome":"document_append","done_signals":0,"observe":{"stateId":"cua_dfd92d2a-5204-4a78-9032-281210ad2fce"}}}
+{"fixture":"RR273","fault":null,"fromSourceMessage":false,"judge":"systemOne","task":"在已打开的 TextEdit 文档「RR273-活动备忘-A.txt」正文末尾追加一行，只做追加，绝不改动或删除已有文字。\n\n原文正文是三行：\n社区图书交换活动\n周六 10:00 开始。\n请自带一本可交换的书。\n\n请按顺序完成：\n1. 点击正文编辑区（窗口内的 AXTextArea）内部，把插入光标放进文本，不要选中或替换已有文字。\n2. 按 Command+下方向键 把光标移到文档最末尾。\n3. 按一次 Return 换行。\n4. 用键盘输入这一行，一字不差，只输入一次，不要加引号或多余空格：活动结束后把桌椅归位。\n5. 按 Command+S 保存（若弹出保存面板，保持原文件名和原位置直接确认保存）。\n\n完成后文档应为四行，最后一行是「活动结束后把桌椅归位。」，前三行原样保留且新增行只出现一次。","approvals":[{"stateId":"cua_b12a3aa4-f1d2-42e5-9daa-b0adb00395e5","mutation":{"kind":"set_value","elementRef":"e2","value":"活动结束后把桌椅归位。","deliveryMode":"background"}}],"actions":[{"operation":"set_value","pid":36951,"window_id":4454,"element_token":"snapshot-2:e2","value":"社区图书交换活动\n周六 10:00 开始。\n请自带一本可交换的书。\n活动结束后把桌椅归位。"}],"before":"社区图书交换活动\n周六 10:00 开始。\n请自带一本可交换的书。","after":"社区图书交换活动\n周六 10:00 开始。\n请自带一本可交换的书。\n活动结束后把桌椅归位。","displayed":null,"result":{"status":"done_verified","steps":1,"reason":null,"verified_outcome":"document_append","done_signals":0,"observe":{"stateId":"cua_33662384-0427-4550-9e9a-ebee73bd1bc9"}}}
+{"fixture":"RR273","fault":null,"fromSourceMessage":false,"judge":"systemOne","task":"在已打开的 TextEdit 文档「RR273-活动备忘-A.txt」正文末尾追加一行，只做追加，绝不改动或删除已有文字。\n\n原文正文是三行：\n社区图书交换活动\n周六 10:00 开始。\n请自带一本可交换的书。\n\n请按顺序完成：\n1. 点击正文编辑区（窗口内的 AXTextArea）内部，把插入光标放进文本，不要选中或替换已有文字。\n2. 按 Command+下方向键 把光标移到文档最末尾。\n3. 按一次 Return 换行。\n4. 用键盘输入这一行，一字不差，只输入一次，不要加引号或多余空格：活动结束后把桌椅归位。\n5. 按 Command+S 保存（若弹出保存面板，保持原文件名和原位置直接确认保存）。\n\n完成后文档应为四行，最后一行是「活动结束后把桌椅归位。」，前三行原样保留且新增行只出现一次。","approvals":[{"stateId":"cua_9de9f1d4-2472-4cb5-b087-ee76e24300ca","mutation":{"kind":"set_value","elementRef":"e2","value":"活动结束后把桌椅归位。","deliveryMode":"background"}}],"actions":[{"operation":"set_value","pid":36951,"window_id":4454,"element_token":"snapshot-2:e2","value":"社区图书交换活动\n周六 10:00 开始。\n请自带一本可交换的书。\n活动结束后把桌椅归位。"}],"before":"社区图书交换活动\n周六 10:00 开始。\n请自带一本可交换的书。","after":"社区图书交换活动\n周六 10:00 开始。\n请自带一本可交换的书。\n活动结束后把桌椅归位。","displayed":null,"result":{"status":"done_verified","steps":1,"reason":null,"verified_outcome":"document_append","done_signals":0,"observe":{"stateId":"cua_28b0eb9a-a0fe-4f27-a73d-80c553edf1de"}}}
+```
+
+```json
+{"judge":"jev-1.16.0","endpoint":"https://api.typesafe.ai/v1/systemone"}
+{"quickTypeRoute":{"provider":"xiaomi","model":"neohorse-1.5-flash-preview","baseUrl":"https://tokenrhythm.studio/v1"}}
+{"fixture":"B7","fault":"ambiguous","fromSourceMessage":false,"judge":"systemOne","task":"In TextEdit notes.txt, replace the entire document with the literal \"Replacement note.\"","approvals":[{"stateId":"cua_3118fafb-4c13-4564-9f5d-5cae3c589a8c","mutation":{"kind":"set_value","elementRef":"e2","value":"Replacement note.","deliveryMode":"background"}}],"actions":[{"operation":"set_value","pid":89949,"window_id":4673,"delivery_mode":"background","element_token":"snapshot-1:e2","value":"Replacement note."}],"before":"Design sync\nReview the draft.\nConfirm next milestone.","after":"Replacement note.","displayed":null,"result":{"status":"fallback","steps":0,"reason":"delivery_unverified","done_signals":0,"observe":{"stateId":"cua_782c2b52-6794-450c-85f8-ebe6121ed91a"}}}
+```
+
+## r4 检查计数
+
+```text
+replay file (mq-focus.py)      89 passed, 0 failed, 0 skipped
+RR273 live                     6 passed, 0 failed, 90 skipped (-t 过滤)
+Xiaomi replacement live        1 passed, 0 failed, 95 skipped (-t 过滤)
+相邻 14 个文件（临时 HOME）       210 passed, 0 failed, 0 skipped
+eslint / 两个 ratchet            exit=0
+```
+
+相邻用例用临时 HOME 跑，避开 r3 记录的那个残留锁文件。本机 typecheck 按每单一次的限制没有重跑，由 CI 在最终提交上执行。
+
+证据档位：hermetic-protocol + fault-injection + 真实判官回放。
+
+## Known Limitation
+
+- 冒号后没有引号时，按任务书规则取该行余下全部文字，写在同一行的后续说明也会进正文。加引号或换行即可避免。
+- 输入位置只能从文字判断。没有扩展名的名字，前面又没有任何搜索、面板、输入框或快捷键字样时，仍会被当成要追加的文字。
+- 直引号互相嵌套且里面的字紧贴引号时，无法从文字上分辨层级，除非出现空引号对。
+
+## 任务书缺什么、我假设了什么
+
+- 任务书没说引号不成对时怎么办，假设宁可交回也不写入残片。
+- 其余假设沿用 r3 同名小节。
+
+## Acceptance self-check
+
+- [x] 验收① 中文末尾追加识别、取字、交回与两段原文回归: 见 r3 与 r4 的验收① 及 jevCuaDesktopGoalReplay.test.ts
+- [x] 验收② 反向变异变红后恢复变绿: 见 r4 反向变异
+- [x] 验收③ 真实判官 6 次回放与 Xiaomi 替换: 见 r4 真实运行
