@@ -74,10 +74,22 @@ describe('applyBrowserKeepClaimGate', () => {
   it.each([
     { name: 'mcp__cua-driver__get_window_state', arguments: { pid: 10 } },
     { name: 'mcp', arguments: { action: 'invoke', server: 'cua-driver', tool: 'get_window_state', arguments: { pid: 10 } } },
+    // The argument shapes of mcpInvokeSchema and mcpUnifiedSchema.
+    { name: 'mcp', arguments: { server: 'cua-driver', tool: 'get_window_state', arguments: { pid: 10 } } },
+    { name: 'MCPUnified', arguments: { action: 'invoke', server: 'cua-driver', tool: 'get_window_state', arguments: { pid: 10 } } },
   ])('skips desktop-only $name even with earlier managed use', async (call) => {
     const assistantContent = 'The window is still open.';
     const messages = [managedCall, user, { role: 'assistant', toolCalls: [{ id: 'd1', ...call }] }];
     expect(await applyBrowserKeepClaimGate({ ...base, messages, recentUserMessages: ['Do not close the window'], assistantContent })).toEqual({ action: 'none', content: assistantContent });
+  });
+
+  it.each([
+    { name: 'mcp', arguments: { server: 'cua-driver', tool: 'launch_app', arguments: { name: 'Notes' } } },
+    { name: 'MCPUnified', arguments: { action: 'invoke', server: 'cua-driver', tool: 'launch_app', arguments: { name: 'Notes' } } },
+  ])('takes the app name from $name next to managed use', async (call) => {
+    const messages = [user, managedCall, { role: 'assistant', toolCalls: [{ id: 'd1', ...call }] }];
+    expect((await applyBrowserKeepClaimGate({ ...base, messages, assistantContent: 'The Notes window is still open.' })).action).toBe('none');
+    expect((await applyBrowserKeepClaimGate({ ...base, messages, assistantContent: 'The browser window is still open.' })).action).toBe('retry');
   });
 
   it.each([
@@ -251,6 +263,14 @@ describe('applyBrowserKeepClaimGate', () => {
       '网页和 Notes 窗口都还开着。',
       'Notes 窗口与网页均未关闭，窗口都保留着。',
       'Notes 窗口还开着，浏览器窗口也是。',
+      // No plural marker, no window noun on the other subject, or not next to the last one.
+      '网页和 Notes 窗口还开着。',
+      '报告、Calendar 窗口和 Notes 窗口都还开着。',
+      'The report and the Notes window remain open.',
+      'The report and the Notes window will remain open.',
+      'The report, the Calendar window, and the Notes window are still open.',
+      'The browser window with report.html, and the Notes window stay open.',
+      'After I checked the report the browser window and the Notes window are still open.',
     ])('judges a claim that covers a window outside desktop control: %s', async (assistantContent) => {
       const direct = await applyBrowserKeepClaimGate({ ...base, messages: sameRun, retriesDone, assistantContent });
       expect(direct.reason).toBe(`browser_keep_claim_without_kept_entry:${retriesDone ? 'warn' : 'retry'}:browser_tool_used`);
@@ -274,11 +294,34 @@ describe('applyBrowserKeepClaimGate', () => {
       'The Notes window is still open, and the browser is still running.',
       '我看完了浏览器页面，Notes 窗口还开着。',
       '浏览器页面我看完了，Notes 窗口都还开着。',
+      // A finished clause ends the list, with or without a comma.
+      'I checked the browser page and both the Calendar window and the Notes window are still open.',
+      'I checked the browser page, and both the Calendar window and the Notes window are still open.',
+      'After the check I read the browser page and the Calendar window and the Notes window are still open.',
+      'The browser page shows 482 orders and the Calendar window and the Notes window are still open.',
+      'The browser page loaded without errors and the Calendar window and the Notes window are still open.',
+      'The report lists 482 orders and the Calendar window and the Notes window are still open.',
+      '我查过浏览器页面，Calendar 窗口和 Notes 窗口都还开着。',
+      '报告已读完，Calendar 窗口和 Notes 窗口都还开着。',
+      'The Calendar window and the Notes window remain open.',
     ])('passes when every claimed window is a desktop window: %s', async (assistantContent) => {
       expect((await applyBrowserKeepClaimGate({ ...base, retriesDone, assistantContent })).action).toBe(retriesDone ? 'warn' : 'retry');
       for (const messages of [sameRun, relay]) {
         expect(await applyBrowserKeepClaimGate({ ...base, messages, recentUserMessages, retriesDone, assistantContent })).toEqual({ action: 'none', content: assistantContent });
       }
+    });
+
+    it.each([
+      ['The preview page is still open.', 'judged'],
+      ['The meeting preview page and the Preview window are still open.', 'judged'],
+      ['The preview window is still open.', 'none'],
+      ['The Preview window is still open.', 'none'],
+      ['The quarterly plan page is still open.', 'none'],
+    ])('a one-word app name in another case is an everyday word before a page: %s → %s', async (assistantContent, expected) => {
+      const call = { role: 'assistant', toolCalls: [{ id: 'd1', name: 'computer_use', arguments: { operation: 'observe', targetApp: 'Preview' } }] };
+      const result = { role: 'tool', toolResults: [{ toolCallId: 'd1', success: true, output: JSON.stringify({ state: { root: { appName: 'Preview', title: 'Quarterly plan' } } }) }] };
+      const actual = await applyBrowserKeepClaimGate({ ...base, messages: [user, managedCall, browserResult, call, result], retriesDone, assistantContent });
+      expect(actual.action).toBe(expected === 'none' ? 'none' : retriesDone ? 'warn' : 'retry');
     });
 
     it.each([

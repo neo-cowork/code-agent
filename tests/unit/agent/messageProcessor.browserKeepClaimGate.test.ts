@@ -142,6 +142,8 @@ describe('MessageProcessor browser keep-claim gate', () => {
       'The browser window and the Notes window are still open.',
       'The Notes window and the browser window are still open.',
       'Both the browser window with report.html and the Notes window are still open.',
+      'The report and the Notes window remain open.',
+      '网页和 Notes 窗口还开着。',
     ])('retries once, then warns: %s', async (claim) => {
       const { assembly, reply } = setup(prompt, { toolsUsed: [], recordedMessages });
       expect(await reply(claim, 2)).toBe('continue');
@@ -163,6 +165,25 @@ describe('MessageProcessor browser keep-claim gate', () => {
       expect(assembly.injectSystemMessage).not.toHaveBeenCalledWith(expect.anything(), 'browser-keep-claim-guard');
       expect((assembly.addAndPersistMessage.mock.calls[0][0] as { content: string }).content).toBe(claim);
     });
+  });
+
+  it.each([
+    ['I checked the browser page and both the Calendar window and the Notes window are still open.', 'desktop'],
+    ['I checked the browser page, and both the Calendar window and the Notes window are still open.', 'desktop'],
+    ['The report, the Calendar window, and the Notes window are still open.', 'mixed'],
+  ])('two desktop windows next to a managed page: %s (%s)', async (claim, owner) => {
+    const observed = (id: string, appName: string) => [
+      { role: 'assistant', content: '', toolCalls: [{ id, name: 'computer_use', arguments: { operation: 'observe', targetApp: appName } }] },
+      { role: 'tool', content: '', toolResults: [{ toolCallId: id, success: true, output: JSON.stringify({ version: 1, operation: 'observe', state: { version: 1, root: { appName, title: appName } } }) }] },
+    ];
+    const managed = [
+      { role: 'assistant', content: '', toolCalls: [{ id: 'open', name: 'Browser', arguments: { action: 'navigate', engine: 'managed', url: 'https://example.com/' } }] },
+      { role: 'tool', content: '', toolResults: [{ toolCallId: 'open', success: true, output: 'Navigated to: https://example.com/\nTitle: Daily report', metadata: { engine: 'managed' } }] },
+    ];
+    const { assembly, reply } = setup('Read the report, Calendar and Notes. Do not close the windows.', { toolsUsed: [], recordedMessages: [...managed, ...observed('c', 'Calendar'), ...observed('n', 'Notes')] });
+    if (owner === 'mixed') expect(await reply(claim, 2)).toBe('continue');
+    expect(await reply(claim, 3)).toBe('break');
+    expect((assembly.addAndPersistMessage.mock.calls[0][0] as { content: string }).content).toBe(owner === 'mixed' ? `${BROWSER_KEEP_CLAIM_GATE_WARNING.zh}\n\n${claim}` : claim);
   });
 
   it('retries the first false "window kept" claim, then persists the warning prefix on the second', async () => {
