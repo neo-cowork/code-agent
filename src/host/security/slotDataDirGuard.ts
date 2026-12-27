@@ -579,8 +579,13 @@ function directoryWalk(command: string) {
       ...segment.reads.map(read => read.path),
       ...segment.redirects.map(redirect => redirect.path),
     ]);
-  let recursive = words.some(word => word.includes('**'));
-  for (const { program, args } of parsed.executions) {
+  // Keep direct access checks for the entire command, but associate a walk
+  // with its own argv. Splitting an unrelated awk program or status message
+  // on spaces can turn an arithmetic slash into a request to traverse /.
+  const traversal = new Set(words.filter(word => word.includes('**')));
+  let implicit = false;
+  let indirect = parsed.parsingFailed || parsed.uncertain.length > 0;
+  for (const { program, args, wrappers } of parsed.executions) {
     const name = path.basename(program);
     const search = /^(?:[efg]?grep|rg|ripgrep|ag|ack|fd|fdfind)$/.test(name);
     const find = name === 'find' || name === 'gfind';
@@ -589,17 +594,26 @@ function directoryWalk(command: string) {
       && !(search && (!name.endsWith('grep') || name === 'ripgrep' || flag))
       && !(name === 'ls' && args.some(arg => arg === '--recursive' || /^-[a-zA-Z]*R/.test(arg)))
       && !(['cp', 'zip', 'scp', 'rm'].includes(name) && flag)) continue;
-    recursive = true;
+    const searchArgs = search ? searchOperands([program, ...args]) : undefined;
+    const candidates = searchArgs?.candidates.slice(1) ?? args;
+    for (const arg of candidates) {
+      traversal.add(arg);
+      if (arg.startsWith('-') && arg.includes('=')) traversal.add(arg.slice(arg.indexOf('=') + 1));
+    }
+    // A wrapper, shell expansion or nested command can supply a root from
+    // outside this argv. Retain the broader scan when it cannot be isolated.
+    indirect ||= wrappers.length > 0 || candidates.some(arg => /[$`]/.test(arg) || arg === '-exec' || arg === '-execdir');
     // Omitted roots (including find -name ... and rg PATTERN) use the
     // resolved working directory. A separate explicit search is still legal.
-    const searchArgs = search ? searchOperands([program, ...args]) : undefined;
     const operands = args.filter(arg => !arg.startsWith('-'));
-    const implicit = find ? !args.length || args[0].startsWith('-') : operands.length <= (search ? 1 : 0);
-    if (searchArgs?.implicit ?? implicit) {
-      return { words, recursive: true, implicit: true };
+    implicit ||= searchArgs?.implicit ?? (find ? !args.length || args[0].startsWith('-') : operands.length <= (search ? 1 : 0));
+  }
+  if (implicit || traversal.size) {
+    for (const { program, args } of parsed.executions) {
+      if (['cd', 'pushd'].includes(path.basename(program))) args.forEach(arg => traversal.add(arg));
     }
   }
-  return { words, recursive, implicit: false };
+  return { words, traversal, implicit, scanAll: indirect && (implicit || traversal.size > 0) };
 }
 
 // Reject explicit shell targets before selecting foreground, background or PTY,
@@ -609,8 +623,8 @@ export function targetsRoleMaterial(command: string, cwd: string, protectedPaths
   if (!protectedPaths.length) return false;
   const config = getUserConfigDir();
   const roots = uniqueStrings([...protectedPaths, ...protectedPaths.map(materialRealPath)]);
-  const { words, recursive, implicit } = directoryWalk(command);
-  const paths = new Set([...words, ...words.flatMap(word => word.split(/[\s"'=;<>|()]+/))]);
+  const { words, traversal, implicit, scanAll } = directoryWalk(command);
+  const paths = new Set([...traversal, ...words, ...words.flatMap(word => word.split(/[\s"'=;<>|()]+/))]);
   const roleRoots = [path.join(config, ROLE_ASSETS.ROLES_DIR), path.join(materialRealPath(config), ROLE_ASSETS.ROLES_DIR)];
   const current = materialRealPath(cwd);
   if (roots.some(root => isSameOrChild(current, root))) return true;
@@ -624,6 +638,7 @@ export function targetsRoleMaterial(command: string, cwd: string, protectedPaths
     const actual = materialRealPath(candidate);
     if (roots.some(root => isSameOrChild(candidate, root) || isSameOrChild(actual, root))) return true;
     // Passing a role directory to a recursive utility also targets the store.
+    const recursive = scanAll || traversal.has(word);
     if ((recursive || roleRoots.some(root => isSameOrChild(actual, root)))
       && roots.some(root => isSameOrChild(root, actual))) return true;
     if (globLiteralPrefix(expanded) === expanded) continue;

@@ -1285,6 +1285,11 @@ describe('bashModule OS 沙箱 gating（bypassPermissions）', () => {
       expect(await run('grep -r public-control work', parent)).toMatchObject({ ok: true, output: expect.stringContaining('public-control') });
       writeFileSync(join(work, 'formula.txt'), 'value = a / b');
       expect(await run('grep -rn "a / b" work', parent)).toMatchObject({ ok: true, output: expect.stringContaining('value = a / b') });
+      expect(await run("du -sk work | awk '{print $1 / 1024}'", parent)).toMatchObject({
+        ok: true, output: expect.stringMatching(/^\d+(?:\.\d+)?$/m),
+      });
+      expect(await run("cp -r work out && echo 'done / ok'", parent)).toMatchObject({ ok: true, output: expect.stringContaining('done / ok') });
+      expect(readFileSync(join(parent, 'out', 'note.txt'), 'utf8')).toBe('public-control');
       expect(await run('ls -ltr .', parent)).toMatchObject({ ok: true });
       await deleteRoleMaterial('a', note.id);
       await deleteRoleMaterial('a', file.id);
@@ -1347,6 +1352,9 @@ describe('bashModule OS 沙箱 gating（bypassPermissions）', () => {
     const searches = [
       'rg "// TODO" src', 'grep -rn "a / b" src', 'rg "/" src', 'grep -r -e "a / b" src',
       'rg -g "*.ts" "// TODO" src | grep -n "a / b"', 'rg "// TODO" src && grep -rn "a / b" src',
+      "du -sk src | awk '{print $1 / 1024}'", "cp -r src out && echo 'done / ok'",
+      'echo / && find src', 'du -sk src | sed "s| / | data |"', 'echo data && ls -R src',
+      'find "src / assets" -type f', 'tar -cf out.tar src && printf "%s" /',
     ];
     const probe = async () => Promise.all(searches.map(async command => {
       const result = await run(command);
@@ -1363,6 +1371,10 @@ describe('bashModule OS 沙箱 gating（bypassPermissions）', () => {
         'rg "// TODO"', 'grep -rn "a / b" data', 'rg "// TODO" alias', 'rg "/" /', 'rg --files data',
         'rg "a / b" src && grep -r private data', 'rg "a / b" src < data/roles/owner/MEMORY.md',
         'grep -r -f data/roles/owner/MEMORY.md src', 'rg -g "*.ts" "a / b"', 'rg -e "a / b" "$CODE_AGENT_DATA_DIR"',
+        "du -sk alias | awk '{print $1 / 1024}'", "cp -r data out && echo 'done / ok'",
+        'du -sk src && find data', 'echo src && find /', 'du -sk src | cat data/roles/owner/MEMORY.md',
+        'find src && ls -R', 'cd data && du -sk .', 'root=data; find "$root"', 'tar --directory=data -cf copy.tar .',
+        'echo ok && sh -c "du -sk alias"', 'find src | cat < data/roles/owner/MEMORY.md',
       ]) {
         expect(await run(command), command).toMatchObject({ ok: false, code: 'PERMISSION_DENIED' });
       }
