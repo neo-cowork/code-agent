@@ -94,6 +94,7 @@ export type CuaJevStepDispatch = (
 ) => Promise<ToolResult<string>>;
 
 interface CuaJevStepRunInput {
+  sourceAppendLine?: string;
   task?: string;
   target?: { pid: number; windowId: number };
   jevBudgetUsd?: number;
@@ -462,7 +463,7 @@ async function runCuaJevStepLoop(
   const rootTarget = { pid: selection.root.pid, windowId: selection.root.windowId };
 
   const append = selection.root.appName === 'TextEdit' && isAppendIntent(task);
-  const line = append ? appendLiteral(task) : undefined;
+  const line = append ? appendLiteral(task) ?? input.sourceAppendLine : undefined;
   // A unique document text area belongs to the window. Its AX ref and body can change
   // after delivery, and the task can be rephrased, so none of those identify the append.
   const appendKey = line !== undefined

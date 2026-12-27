@@ -1,25 +1,71 @@
 const APPEND_INTENT = /(?:^|[,:.!?]\s+|\bplease\s+)append\b|\b(?:add|insert|type|write)\b[^\r\n]*\b(?:at|to) the end\b/i;
-const QUOTED_LINE = /\b(?:append|add) (?:the )?line (?:'([^'\r\n]+)'|"([^"\r\n]+)"|“([^”\r\n]+)”)(?=\s|[.,]|$)/gi;
 const INLINE_LINE = /\bappend (?:the )?line ([^\r\n.]+?) to the only editable document text area, preserving its existing text\./i;
 const REFERENTIAL_LINE = /\bappend the requested\b[^.\r\n]*\bline at the end of the document\b/i;
 
+const QUOTES = /"[^"\r\n]*"|“[^”\r\n]*”|'[^'\r\n]*'|‘[^’\r\n]*’|「[^」\r\n]*」|『[^』\r\n]*』/g;
+const END = /末尾|文末|结尾|最后(?!一行(?:的|中|里|内))/;
+const ADD = /追加|添加|新增|加(?!载)|(?<!改|重|覆)写|输入/;
+const NEGATED = /(?:不要|不许|不得|禁止|无需|不用|不能|别|勿|不再|不)(?!替换|覆盖|修改|改动|删除).*?(?:追加|添加|新增|加|写|输入)/;
+const LINE_PREFIX = /(?:追加|添加|新增|加|写入?|输入|键入)(?:上|了)?\s*(?:(?:以下|下面|这|另|下列)?一?新?的?(?:行|行文字|行文本|行内容|内容|文字|文本))?\s*$/;
+const LAST_LINE = /最后一行\s*(?:是|为|应为|应该是)\s*[：:]?\s*$/;
+
+function chineseAppend(masked: string): boolean {
+  return masked.split(/[，,。；;！？!?\r\n]/).some((clause) =>
+    END.test(clause) && ADD.test(clause) && !NEGATED.test(clause)
+    && !/(?:改写|重写|覆盖|修改|替换).*最后一行|最后一行.*(?:改成|改为|替换|改写|重写)/.test(clause));
+}
+
 export function isAppendIntent(task: string): boolean {
-  return APPEND_INTENT.test(task.replace(/"[^"\r\n]*"|“[^”\r\n]*”|'[^'\r\n]*'/g, ''));
+  const masked = task.replace(QUOTES, ' ');
+  return APPEND_INTENT.test(masked) || chineseAppend(masked);
+}
+
+function candidates(task: string): Set<string> {
+  const lines = new Set<string>();
+  const inline = INLINE_LINE.exec(task)?.[1];
+  if (inline) {
+    const quoted = inline.match(QUOTES)?.[0];
+    lines.add(quoted === inline ? inline.slice(1, -1) : inline);
+  }
+  for (const row of task.split(/\r?\n/)) {
+    // Preserve offsets so punctuation inside a quotation never becomes an instruction.
+    const masked = row.replace(QUOTES, span => '■'.repeat(span.length));
+    for (const quote of row.matchAll(QUOTES)) {
+      const before = masked.slice(0, quote.index);
+      const after = masked.slice(quote.index + quote[0].length);
+      if (/^\s*(?:文件|窗口|文档|这个文件|这个窗口|这个文档)/.test(after)) continue;
+      if (/\b(?:append|add) (?:the |a |this )?(?:new )?line\s*$/i.test(before)
+        || /\b(?:append|add)\s*$/i.test(before) && /^\s*(?:at|to) the end\b/i.test(after)
+        || LINE_PREFIX.test(before) || LAST_LINE.test(before)
+        || (/(?:把|将)\s*$/.test(before) && /^\s*(?:这行)?(?:追加|添加|加|写入|输入)(?:到|至)/.test(after))) {
+        lines.add(quote[0].slice(1, -1));
+      }
+    }
+    for (const colon of masked.matchAll(/[：:]/g)) {
+      if (!LINE_PREFIX.test(masked.slice(0, colon.index))) continue;
+      const rest = row.slice(colon.index + 1).trimStart();
+      const quoted = rest.match(QUOTES)?.[0];
+      if (quoted && rest.startsWith(quoted) && /^[。.!！]?$/.test(rest.slice(quoted.length))) {
+        lines.add(quoted.slice(1, -1));
+      } else if (rest) {
+        lines.add(rest);
+      }
+      break;
+    }
+  }
+  return lines;
 }
 
 export function appendLiteral(task: string): string | undefined {
-  const matches = [...task.matchAll(QUOTED_LINE)];
-  if (matches.length > 1) return undefined;
-  const [quoted] = matches;
-  return quoted?.[1] ?? quoted?.[2] ?? quoted?.[3] ?? INLINE_LINE.exec(task)?.[1];
+  const lines = candidates(task);
+  return lines.size === 1 ? lines.values().next().value : undefined;
 }
 
-export function carryAppendLiteral(task: string, userRequest: string): string {
-  if (appendLiteral(task) || !REFERENTIAL_LINE.test(task)) return task;
+export function carryAppendLiteral(task: string, userRequest: string): string | undefined {
+  if (candidates(task).size || !(REFERENTIAL_LINE.test(task) || chineseAppend(task.replace(QUOTES, ' ')))) {
+    return undefined;
+  }
   // Use the user's request before any supplied tool-call JSON or fixture instructions.
   const request = userRequest.split(/\r?\n\s*\r?\n/, 1)[0] ?? '';
-  const line = isAppendIntent(request) ? appendLiteral(request) : undefined;
-  if (!line) return task;
-  const delimiter = line.includes('"') ? "'" : '"';
-  return task.replace(REFERENTIAL_LINE, () => `append the line ${delimiter}${line}${delimiter} at the end of the document`);
+  return isAppendIntent(request) ? appendLiteral(request) : undefined;
 }
