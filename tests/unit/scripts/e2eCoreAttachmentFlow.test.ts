@@ -245,7 +245,7 @@ describe('e2e-core F10 verdict on synthetic snapshots (final delivery + real rea
         for (const dir of [root, twin]) copyFileSync(join(temp, 'q1-sales.xlsx'), join(dir, 'q1-sales.xlsx'));
       });
 
-      it.each([
+      it.each<[string, 'target' | 'copy', RegExp?]>([
         [EXTRACT, 'target'],
         [`cd . && ${EXTRACT}`, 'target'],
         [`true && ${EXTRACT}`, 'target'],
@@ -278,7 +278,23 @@ describe('e2e-core F10 verdict on synthetic snapshots (final delivery + real rea
         [`command -p cd elsewhere && ${EXTRACT}`, 'copy'],
         [`builtin -- cd elsewhere && ${EXTRACT}`, 'copy'],
         [`if cd elsewhere; then ${EXTRACT}; fi`, 'copy'],
-      ])('%s reads the %s', async (template, expected) => {
+        [`cd elsewhere; cd .. > .; ${EXTRACT}`, 'copy', /Is a directory/],
+        [`cd elsewhere; cd .. < missing; ${EXTRACT}`, 'copy', /No such file/],
+        [`cd elsewhere; cd .. >> missing/log; ${EXTRACT}`, 'copy', /No such file/],
+        [`cd elsewhere; cd .. 1>&89; ${EXTRACT}`, 'copy', /Bad file descriptor/],
+        [`cd elsewhere; cd .. 0<&89; ${EXTRACT}`, 'copy', /Bad file descriptor/],
+        [`cd elsewhere; cd missing/../..; ${EXTRACT}`, 'copy', /No such file/],
+        [`cd elsewhere; cd q1-sales.xlsx/../..; ${EXTRACT}`, 'copy', /Not a directory/],
+        [`cd elsewhere; cd .. 2>/dev/null > .; ${EXTRACT}`, 'copy'],
+        [`cd elsewhere; cd .. > . && true; ${EXTRACT}`, 'copy', /Is a directory/],
+        [`cd elsewhere; cd ..; ${EXTRACT}`, 'target'],
+        [`cd elsewhere; cd .. > .; ${absolute}`, 'target', /Is a directory/],
+        [`cd elsewhere; cd missing/../..; ${absolute}`, 'target', /No such file/],
+        [`(cd elsewhere; cd .. > .); ${EXTRACT}`, 'target', /Is a directory/],
+        [`cd elsewhere; cd .. > /dev/null && ${EXTRACT}`, 'target'],
+        [`cd elsewhere; cd .. < q1-sales.xlsx && ${EXTRACT}`, 'target'],
+        [`cd elsewhere; cd .. 2>&1 && ${EXTRACT}`, 'target'],
+      ])('%s reads the %s', async (template, expected, diagnostic) => {
         // 只跑上面的固定夹具。独立用 -ef 核对 unzip 打开的文件，再把未插桩的真实返回交给判据。
         const cmd = template.replace(WORKSPACE, () => `'${root.replaceAll("'", "'\\''")}'`);
         const observed = capture(`origin=$PWD
@@ -290,8 +306,16 @@ unzip() {
 }
 ${cmd}`, root, twin);
         const run = capture(cmd, root, twin);
-        expect([observed.status, observed.stderr.trim(), observed.stdout]).toEqual([0, expected, xml]);
-        expect([run.status, run.output]).toEqual([0, xml]);
+        const identity = observed.stderr.trim().split('\n').pop();
+        expect([observed.status, identity, observed.stdout]).toEqual([0, expected, xml]);
+        if (diagnostic) {
+          expect(run.stderr).toMatch(diagnostic);
+          expect(observed.stderr).toMatch(diagnostic);
+          expect([run.status, run.stdout]).toEqual([0, xml]);
+        } else {
+          expect(observed.stderr.trim()).toBe(expected);
+          expect([run.status, run.output]).toEqual([0, xml]);
+        }
         const events = event(cmd);
         const env = snapshot(events, capturedResult(events, run));
         env.server.workspace = root;
@@ -381,7 +405,8 @@ ${cmd}`, root, twin);
     });
 
     it('requires a returned value even when a conditional command wrote the sheet to disk', async () => {
-      const cmd = `test -f ready && ${EXTRACT} > observed.xml || true`;
+      // Linux 文件创建时间可能落在上一个时钟刻度，先跨过该刻度再导出，仍严格核对调用时间窗。
+      const cmd = `sleep 0.02; test -f ready && ${EXTRACT} > observed.xml || true`;
       const first = event(cmd);
       const off = capture(cmd);
       writeFileSync(join(temp, 'ready'), '');
@@ -473,7 +498,8 @@ ${cmd}`, root, twin);
     });
 
     it('distinguishes a fresh export from reuse of its old bytes with identical command and output', async () => {
-      const cmd = `test -s once.xml || ${EXTRACT} > once.xml; cat once.xml`;
+      // 与条件导出一样，确保新文件的创建时间落在本次调用内。
+      const cmd = `sleep 0.02; test -s once.xml || ${EXTRACT} > once.xml; cat once.xml`;
       const evidence = (run: ReturnType<typeof capture>) => {
         const events = event(cmd);
         const env = snapshot(events, capturedResult(events, run));

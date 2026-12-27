@@ -1128,15 +1128,20 @@ function freshExport(workspace: string, target: string, start: number, end: numb
 // 再用原解析器分词。每个子 shell 继承入口目录，退出时扔掉自己的目录，文件写入仍然共享。
 const ENTER = '\uE002';
 const LEAVE = '\uE003';
-const SHELL_PART = /\\[\s\S]|\$'(?:[^'\\]|\\[\s\S])*'|'[^']*'|"(?:[^"\\]|\\[\s\S])*"|(?<![^\s;&|()])#[^\n]*|[()]/g;
+// 解析器不把 2>&1、0<&3 等描述符复制记作文件读写，分词前保留它们的存在。
+const FD_REDIRECT = '\uE004';
+const SHELL_PART = /\\[\s\S]|\$'(?:[^'\\]|\\[\s\S])*'|'[^']*'|"(?:[^"\\]|\\[\s\S])*"|(?<![^\s;&|()])#[^\n]*|(?<![^\s;&|()])\d+[<>]&|[<>]&|[()]/g;
 
-function cdTarget(cwd: Cwd, words: string[]): Cwd {
+function cdTarget(cwd: Cwd, words: string[]): { target: Cwd; mayFail: boolean } {
   const args = words.slice(1);
   while (/^-[LP]+$/.test(args[0] ?? '')) args.shift();
   if (args[0] === '--') args.shift();
   // 无参 cd 依赖 HOME，cd - 依赖 OLDPWD，两者都不能从本机环境补。
-  if (args.length !== 1 || !args[0] || args[0].startsWith('-')) return null;
-  return shellPath(cwd, args[0]);
+  if (args.length !== 1 || !args[0] || args[0].startsWith('-')) return { target: null, mayFail: true };
+  // path.resolve 会消去 name/..，但 Bash 必须先能进入 name。快照不能证明它是目录。
+  const parts = args[0].split('/');
+  const mayFail = parts.slice(0, parts.lastIndexOf('..') + 1).some(part => part && part !== '.' && part !== '..');
+  return { target: shellPath(cwd, args[0]), mayFail };
 }
 
 // 连接符只限定目录。&& 后的读取沿成功分支定位，但下一条独立命令也可能从
@@ -1145,8 +1150,11 @@ type DirectoryScope = { cwd: Cwd; listStart: Cwd; bypassed?: Cwd };
 const joinDirectories = (cwd: Cwd, other?: Cwd): Cwd => other === undefined || cwd === other ? cwd : null;
 
 function scopedCommands(shell: string, initial: Cwd) {
-  if (shell.includes(ENTER) || shell.includes(LEAVE)) return [];
-  const marked = shell.replace(SHELL_PART, part => part === '(' ? ` ${ENTER} ` : part === ')' ? ` ${LEAVE} ` : part);
+  if ([ENTER, LEAVE, FD_REDIRECT].some(marker => shell.includes(marker))) return [];
+  const marked = shell.replace(SHELL_PART, part => {
+    if (/^\d*[<>]&$/.test(part)) return ` ${FD_REDIRECT} ${part}`;
+    return part === '(' ? ` ${ENTER} ` : part === ')' ? ` ${LEAVE} ` : part;
+  });
   const { segments } = parseShellCommand(marked);
   const frame = (cwd: Cwd): DirectoryScope => ({ cwd, listStart: cwd });
   const parents: DirectoryScope[] = [];
@@ -1161,7 +1169,7 @@ function scopedCommands(shell: string, initial: Cwd) {
         parents.push(scope);
         scope = frame(scope.cwd);
         previous = undefined;
-      } else if (word !== LEAVE) words.push(word);
+      } else if (word !== LEAVE && word !== FD_REDIRECT) words.push(word);
     }
 
     const cwd = scope.cwd;
@@ -1186,7 +1194,15 @@ function scopedCommands(shell: string, initial: Cwd) {
         if (before === '&&' && !succeeds) scope.bypassed = joinDirectories(cwd, scope.bypassed);
         const uncertain = (before === '||' && simple !== 'false') || after === '||'
           || conditional || words.includes('!');
-        scope.cwd = !uncertain && builtin[0] === 'cd' ? cdTarget(cwd, builtin) : null;
+        if (uncertain || builtin[0] !== 'cd') scope.cwd = null;
+        else {
+          const { target, mayFail } = cdTarget(cwd, builtin);
+          // 重定向在 cd 启动前完成。失败仍留在原目录，跳过 && 链后与成功分支汇合。
+          if (mayFail || segment.redirects.length || segment.reads.length || segment.words.includes(FD_REDIRECT)) {
+            scope.bypassed = joinDirectories(cwd, scope.bypassed);
+          }
+          scope.cwd = target;
+        }
       }
     }
     for (const word of segment.words) if (word === LEAVE) scope = parents.pop() ?? frame(null);
