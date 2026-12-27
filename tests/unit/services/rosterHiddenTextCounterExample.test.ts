@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import Database from 'better-sqlite3';
 import { applyTestSessionSchema } from '../../utils/applyTestSessionSchema';
+import type { DatabaseService } from '../../../src/host/services/core/databaseService';
 import {
   runSessionMessagesFtsCount,
   runSessionMessagesFtsSearch,
@@ -18,18 +19,16 @@ let db: Database.Database;
 let dir: string;
 
 vi.mock('../../../src/host/services/core/databaseService', () => ({
-  getDatabase: () => ({
+  getDatabase: (): Pick<DatabaseService, 'isReady' | 'getDb' | 'getMessages' | 'getSessionSearchMeta'
+    | 'searchSessionTitles' | 'searchSessionMessagesFts' | 'countSessionMessagesFts'> => ({
     isReady: true,
     getDb: () => db,
     getMessages: () => [],
-    getSessionSearchMeta: (ids: string[], userId: string | null, projectScope?: unknown) =>
-      getSessionSearchMeta(db, ids, userId, projectScope as Parameters<typeof getSessionSearchMeta>[3]),
-    searchSessionTitles: (query: string, userId: string | null, opts?: unknown) =>
-      searchSessionTitles(db, query, userId, opts as Parameters<typeof searchSessionTitles>[3]),
-    searchSessionMessagesFts: (query: string, opts?: unknown) =>
-      runSessionMessagesFtsSearch(db, query, opts as Parameters<typeof runSessionMessagesFtsSearch>[2]),
-    countSessionMessagesFts: (query: string, opts?: unknown) =>
-      runSessionMessagesFtsCount(db, query, opts as Parameters<typeof runSessionMessagesFtsCount>[2]),
+    getSessionSearchMeta: (ids, userId, projectScope) => getSessionSearchMeta(db, ids, userId, projectScope),
+    searchSessionTitles: (query, userId, limit, projectScope, includeArchived) =>
+      searchSessionTitles(db, query, userId, limit, projectScope, includeArchived),
+    searchSessionMessagesFts: (query, options) => runSessionMessagesFtsSearch(db, query, options),
+    countSessionMessagesFts: (query, options) => runSessionMessagesFtsCount(db, query, options),
   }),
 }));
 

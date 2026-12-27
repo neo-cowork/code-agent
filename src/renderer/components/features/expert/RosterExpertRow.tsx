@@ -122,6 +122,7 @@ export function RosterExpertRow({
         >
           {visibleChats.map((chat) => {
             const displayTitle = getLocalizedSessionTitle(chat.title, language);
+            const currentTask = (chat.waiting || chat.busy) && chat.currentTask !== displayTitle ? chat.currentTask : undefined;
             const workspaceLabel = chat.kind === 'home' ? (chat.workspace ?? quickLabel) : null;
             return (
               <button /* ds-allow:button: compact expanded chat navigation item */
@@ -131,11 +132,22 @@ export function RosterExpertRow({
                 data-testid={`roster-chat-${chat.sessionId}`}
                 onClick={() => onOpenChat(chat.sessionId)}
               >
-                <span className="flex min-w-0 items-center gap-2">
-                  <span className="truncate">{displayTitle}</span>
-                  {workspaceLabel && (
-                    <span className="shrink-0 truncate text-[11px] text-zinc-500" data-testid={`roster-chat-workspace-${chat.sessionId}`}>
-                      {workspaceLabel}
+                <span className="min-w-0">
+                  <span className="flex min-w-0 items-center gap-2">
+                    <span className="truncate">{displayTitle}</span>
+                    {workspaceLabel && (
+                      <span className="shrink-0 truncate text-[11px] text-zinc-500" data-testid={`roster-chat-workspace-${chat.sessionId}`}>
+                        {workspaceLabel}
+                      </span>
+                    )}
+                  </span>
+                  {currentTask && (
+                    <span
+                      className="block truncate text-[11px] leading-4 text-zinc-400"
+                      title={currentTask}
+                      data-testid={`roster-chat-task-${chat.sessionId}`}
+                    >
+                      {currentTask}
                     </span>
                   )}
                 </span>

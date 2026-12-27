@@ -5,6 +5,7 @@ import type { ExpertHomeRequest, ExpertHomeResult, ExpertHomeLinks } from '../..
 import { SESSION_PROJECT_PINNED_METADATA_KEY, UNSORTED_PROJECT_ID } from '../../../../shared/contract/project';
 import { getProjectKey } from '../../roleAssets/roleAssetPaths';
 import { isPlannedSessionWorkDirectory } from '../../../config/sessionWorkDirectory';
+import { SESSION_FTS_SOURCE_WHERE } from '../database/sessionMessagesFts';
 
 interface Row {
   id: string;
@@ -141,6 +142,18 @@ export function expertHomeLinks(db: Database.Database, owner: string | null, id:
     homes: bound.filter(row => workspace(db, row).key !== workspace(db, current).key).map(row => link(db, row)),
     sides: sides.map(row => ({ ...link(db, row), busy: busy(row.id) })),
   };
+}
+
+/** Newest visible user message per chat, one statement for all chats. Hidden text follows the message-search rule. */
+export function latestVisibleUserMessages(db: Database.Database, sessionIds: readonly string[]): Map<string, string> {
+  if (sessionIds.length === 0) return new Map();
+  const rows = db.prepare(`SELECT ids.value AS id, (
+      SELECT content FROM messages
+      WHERE session_id = ids.value AND visibility = 'active' AND role = 'user' AND TRIM(content) != ''
+        AND ${SESSION_FTS_SOURCE_WHERE}
+      ORDER BY timestamp DESC, messages.rowid DESC LIMIT 1
+    ) AS text FROM json_each(?) ids`).all(JSON.stringify(sessionIds)) as Array<{ id: string; text: string | null }>;
+  return new Map(rows.flatMap(({ id, text }) => (text === null ? [] : [[id, text] as const])));
 }
 
 interface RosterCandidateRow extends Row {

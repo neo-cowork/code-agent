@@ -134,6 +134,23 @@ export function collectLiveWaitingSessionIds(sources: LiveRosterSources): Set<st
   return ids;
 }
 
+/**
+ * Changes whenever a chat starts, stops or parks according to the task stores, so the page
+ * re-reads the host snapshot. Progress updates of a running task do not change it.
+ */
+export function rosterActivityRefreshKey(sources: Pick<LiveRosterSources, 'sessionStates' | 'backgroundTasks'>): string {
+  const marks = new Set<string>();
+  for (const [sessionId, state] of Object.entries(sources.sessionStates)) {
+    if (state?.status && state.status !== 'idle') marks.add(`${sessionId}:${state.status}`);
+  }
+  for (const task of sources.backgroundTasks) {
+    if (task.sessionId && !isTerminalTaskStatus(task.status)) {
+      marks.add(`${task.sessionId}:task:${task.status === 'waiting_input'}`);
+    }
+  }
+  return [...marks].sort().join('|');
+}
+
 export function buildExpertRosterSummaries(
   hostActivity: ExpertRosterActivity | null,
   sources: LiveRosterSources,

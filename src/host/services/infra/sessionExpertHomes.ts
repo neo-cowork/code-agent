@@ -1,5 +1,5 @@
 import type { ExpertHomeRequest } from '../../../shared/contract/expertThread';
-import { expertHomeLinks, listExpertRosterCandidates, resolveExpertHome } from '../core/repositories/expertHomes';
+import { expertHomeLinks, latestVisibleUserMessages, listExpertRosterCandidates, resolveExpertHome } from '../core/repositories/expertHomes';
 import { getAuthService } from '../auth/authService';
 import { getDatabase } from '../core';
 import type { SessionManager } from './sessionManager';
@@ -26,4 +26,8 @@ export function listHomeLinks(owner: string | null, id: string, busy: (id: strin
 export function listCurrentOwnerRosterCandidates() {
   const owner = getAuthService().getCurrentUser()?.id ?? null;
   return listExpertRosterCandidates(connection(), owner);
+}
+
+export function readLatestVisibleUserMessages(sessionIds: readonly string[]) {
+  return latestVisibleUserMessages(connection(), sessionIds);
 }

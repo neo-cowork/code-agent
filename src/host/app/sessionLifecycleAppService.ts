@@ -8,13 +8,16 @@ import type { CreateSessionConfig } from '../../shared/contract/appService';
 import {
   EXPERT_THREAD_METADATA_KEY,
   type ExpertRosterActivity,
+  type ExpertRosterActivityRequest,
+  type ExpertRosterChat,
   type PersistedExpertThread,
 } from '../../shared/contract/expertThread';
 import { normalizeAgentEngineSession } from '../../shared/contract/agentEngine';
 import type { TaskManager } from '../task';
 import type { ConfigService } from '../services';
 import { getSessionManager, type SessionWithMessages } from '../services';
-import { listCurrentOwnerRosterCandidates } from '../services/infra/sessionExpertHomes';
+import { listCurrentOwnerRosterCandidates, readLatestVisibleUserMessages } from '../services/infra/sessionExpertHomes';
+import { describeCurrentTask } from '../services/roleAssets/visibleWorkText';
 import { loadStreamSnapshotForSession } from './streamSnapshotLoader';
 import { rehydrateModelOverrideFromSession } from '../session/modelOverridePersistence';
 import { resolveSessionDefaultModelConfig } from '../services/core/sessionDefaults';
@@ -72,7 +75,7 @@ export class SessionLifecycleAppService {
     return links;
   }
 
-  async expertRosterActivity(): Promise<ExpertRosterActivity> {
+  async expertRosterActivity(request: ExpertRosterActivityRequest = {}): Promise<ExpertRosterActivity> {
     const tasks = this.deps.getTaskManager();
     const candidates = listCurrentOwnerRosterCandidates();
     if (candidates.length === 0) return {};
@@ -86,7 +89,10 @@ export class SessionLifecycleAppService {
       if (task.status === 'waiting_input') waitingBgBySession.add(task.sessionId);
     }
 
-    const byRole: ExpertRosterActivity = {};
+    const drafts = new Set(request.draftSessionIds);
+    // Role ids are user-chosen; a Map keeps ids such as "constructor" from hitting Object.prototype.
+    const byRole = new Map<string, ExpertRosterChat[]>();
+    const active: ExpertRosterChat[] = [];
     for (const candidate of candidates) {
       const { sessionId, roleId, kind, title, workspace, workspaceKey, bound, updatedAt, status, origin } = candidate;
       const { status: taskStatus } = tasks.getSessionState(sessionId);
@@ -109,9 +115,9 @@ export class SessionLifecycleAppService {
         busy ||= !!await this.deps.durableRunReadService.hasActiveSessionRoot(sessionId);
       }
 
-      if ((kind === 'wake' || kind === 'other') && !busy && !waiting) continue;
+      if (!busy && !waiting && (kind === 'wake' || (kind === 'other' && !drafts.has(sessionId)))) continue;
 
-      (byRole[roleId] ??= []).push({
+      const chat: ExpertRosterChat = {
         sessionId,
         title,
         workspace,
@@ -121,10 +127,20 @@ export class SessionLifecycleAppService {
         waiting,
         ...(kind === 'home' && workspaceKey !== undefined ? { workspaceKey } : {}),
         ...(bound ? { bound: true } : {}),
-      });
+      };
+      if (busy || waiting) active.push(chat);
+      const chats = byRole.get(roleId);
+      if (chats) chats.push(chat);
+      else byRole.set(roleId, [chat]);
     }
 
-    return byRole;
+    const requests = readLatestVisibleUserMessages(active.map((chat) => chat.sessionId));
+    for (const chat of active) {
+      const currentTask = describeCurrentTask(requests.get(chat.sessionId) ?? '');
+      if (currentTask) chat.currentTask = currentTask;
+    }
+
+    return Object.fromEntries(byRole);
   }
 
   async createSession(config?: CreateSessionConfig, permissionModeSource?: 'settings-default'): Promise<Session> {

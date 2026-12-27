@@ -59,6 +59,13 @@ export interface ExpertRosterChat extends ExpertChatLink {
   waiting: boolean;
   workspaceKey?: string;
   bound?: boolean;
+  /** Latest visible request in this chat, shortened. Only set while the chat is waiting or busy. */
+  currentTask?: string;
+}
+
+export interface ExpertRosterActivityRequest {
+  /** Chats holding an unsent draft on this device. The host cannot see drafts. */
+  draftSessionIds?: string[];
 }
 
 export type ExpertRosterActivity = Record<string, ExpertRosterChat[]>;

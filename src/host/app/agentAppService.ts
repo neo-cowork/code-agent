@@ -1200,8 +1200,8 @@ export class AgentAppServiceImpl implements AgentApplicationService {
     return this.sessionLifecycle.expertHomeLinks(id);
   }
 
-  async expertRosterActivity() {
-    return this.sessionLifecycle.expertRosterActivity();
+  async expertRosterActivity(...args: Parameters<SessionLifecycleAppService['expertRosterActivity']>) {
+    return this.sessionLifecycle.expertRosterActivity(...args);
   }
 
   async findExpertThreadSession(roleId: string): Promise<{ sessionId: string | null }> {

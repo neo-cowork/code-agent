@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react';
 import { ChevronDown, ChevronRight, Search, Users } from 'lucide-react';
-import type { ExpertRosterActivity } from '@shared/contract/expertThread';
+import type { ExpertRosterActivity, ExpertRosterActivityRequest } from '@shared/contract/expertThread';
 import { IPC_DOMAINS } from '@shared/ipc';
 import { localizeBuiltinRole } from '@shared/localizeBuiltinRole';
 import { localizeBuiltinRoleCopy } from '@shared/localizeBuiltinRoleCopy';
@@ -19,7 +19,7 @@ import { Button } from '../../primitives/Button';
 import { Input } from '../../primitives/Input';
 import { FullScreenPage, FullScreenPageHeader } from '../shared/FullScreenPage';
 import { NeoBrandMark } from '../sidebar/NeoBrandMark';
-import { subscribeComposerDraftChanges } from '../chat/ChatInput/composerDraftStore';
+import { listComposerDraftSessionIds, subscribeComposerDraftChanges } from '../chat/ChatInput/composerDraftStore';
 import { groupRolesByCategory } from './roleCategoryGroups';
 import { formatRoleHistoryLine } from './roleHistoryPresentation';
 import { RosterExpertRow } from './RosterExpertRow';
@@ -27,6 +27,7 @@ import {
   buildExpertRosterSummaries,
   collectLiveWaitingSessionIds,
   loadFoldedRosterGroups,
+  rosterActivityRefreshKey,
   saveFoldedRosterGroups,
 } from './rosterActivityModel';
 
@@ -34,6 +35,11 @@ const logger = createLogger('RosterPage');
 const rowClass = 'flex w-full items-center gap-3 rounded-lg px-3 py-3 text-left hover:bg-zinc-800/70 focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-zinc-500';
 const nameClass = 'block truncate text-sm font-medium text-zinc-200';
 const detailClass = 'block truncate text-xs text-zinc-400';
+const withToggled = (ids: ReadonlySet<string>, id: string) => {
+  const next = new Set(ids);
+  if (!next.delete(id)) next.add(id);
+  return next;
+};
 const groupHeaderClass = 'mt-3 mb-1 flex w-full items-center gap-2 rounded-md px-3 py-1.5 text-left text-xs font-medium text-zinc-400 hover:bg-zinc-800/50 hover:text-zinc-200 focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-zinc-500';
 
 export function RosterPage({ onNewChat }: { onNewChat: () => void }) {
@@ -46,8 +52,8 @@ export function RosterPage({ onNewChat }: { onNewChat: () => void }) {
   const [activityError, setActivityError] = useState(false);
   const [retryToken, bumpRetry] = useReducer((n: number) => n + 1, 0);
   const [draftRevision, refreshDrafts] = useReducer((n: number) => n + 1, 0);
-  const [expandedRoles, setExpandedRoles] = useState<Record<string, boolean>>({});
-  const [showAllRoles, setShowAllRoles] = useState<Record<string, boolean>>({});
+  const [expandedRoles, setExpandedRoles] = useState<ReadonlySet<string>>(new Set());
+  const [showAllRoles, setShowAllRoles] = useState<ReadonlySet<string>>(new Set());
   const [foldedGroups, setFoldedGroups] = useState<Record<string, boolean>>(() => loadFoldedRosterGroups());
 
   const sessions = useSessionStore((state) => state.sessions);
@@ -106,9 +112,18 @@ export function RosterPage({ onNewChat }: { onNewChat: () => void }) {
   }
   prevLiveWaitingRef.current = liveWaitingIds;
 
+  const refreshKey = useMemo(
+    () => rosterActivityRefreshKey({ sessionStates, backgroundTasks }),
+    [sessionStates, backgroundTasks],
+  );
+  // draftRevision re-reads localStorage; the joined ids only change when a draft appears or goes away.
+  const draftSessionKey = useMemo(() => listComposerDraftSessionIds().join('\n'), [draftRevision]);
+
   useEffect(() => {
     let active = true;
-    void ipcService.invokeDomain<ExpertRosterActivity | null>(IPC_DOMAINS.SESSION, 'expertRosterActivity')
+    void ipcService.invokeDomain<ExpertRosterActivity | null>(IPC_DOMAINS.SESSION, 'expertRosterActivity', {
+      draftSessionIds: draftSessionKey ? draftSessionKey.split('\n') : [],
+    } satisfies ExpertRosterActivityRequest)
       .then((result) => {
         if (!active) return;
         answeredLocallyRef.current.clear();
@@ -124,6 +139,8 @@ export function RosterPage({ onNewChat }: { onNewChat: () => void }) {
     return () => { active = false; };
   }, [
     retryToken,
+    refreshKey,
+    draftSessionKey,
     sessions,
     runningSessionIds,
     pendingPermissionRequest,
@@ -217,11 +234,11 @@ export function RosterPage({ onNewChat }: { onNewChat: () => void }) {
         copy={text}
         summary={summaries.get(roleId)}
         hideWaitingCount={activityError}
-        expanded={Boolean(expandedRoles[roleId])}
-        showAll={Boolean(showAllRoles[roleId])}
+        expanded={expandedRoles.has(roleId)}
+        showAll={showAllRoles.has(roleId)}
         onOpenHome={() => void goToExpertThread(roleId, { title: name })}
-        onToggleExpand={() => setExpandedRoles((prev) => ({ ...prev, [roleId]: !prev[roleId] }))}
-        onShowAll={() => setShowAllRoles((prev) => ({ ...prev, [roleId]: true }))}
+        onToggleExpand={() => setExpandedRoles((prev) => withToggled(prev, roleId))}
+        onShowAll={() => setShowAllRoles((prev) => new Set(prev).add(roleId))}
         onOpenChat={handleOpenChat}
       />
     );

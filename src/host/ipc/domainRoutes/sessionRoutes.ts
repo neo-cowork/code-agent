@@ -302,7 +302,12 @@ const SESSION_HANDLERS: DomainRouteHandlers<SessionDomainRequest, SessionCommand
   expertHomeLinks: async (ctx, payload) => (await ctx.sessions()).expertHomeLinks(
     requireTrimmed((payload as { sessionId?: string })?.sessionId, 'sessionId is required'),
   ),
-  expertRosterActivity: async (ctx) => (await ctx.sessions()).expertRosterActivity(),
+  expertRosterActivity: async (ctx, payload) => {
+    const ids = (payload as { draftSessionIds?: unknown } | undefined)?.draftSessionIds;
+    return (await ctx.sessions()).expertRosterActivity({
+      draftSessionIds: Array.isArray(ids) ? ids.filter((id): id is string => typeof id === 'string') : [],
+    });
+  },
 
   findExpertThread: async (ctx, payload) =>
     (await ctx.sessions()).findExpertThreadSession(
