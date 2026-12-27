@@ -76,7 +76,7 @@ function Recording({ session }: { session: string }) {
     const action = desktopAction(step, language);
     return step.kind === 'cell' ? [action, step.value, d.inferred].join(' · ') : action;
   };
-  return <section data-testid="desktop-demo" className="space-y-2 rounded-lg border border-zinc-700/50 p-3 text-xs">
+  return <section data-testid="desktop-demo" className="mb-2 space-y-2 rounded-lg border border-zinc-700/50 p-3 text-xs">
     {editing && <DemoDraftEditor desktop conversationId={session} recordingId={editing}
       onSaved={() => { saved.current = true; }} onClose={() => { edit(undefined); if (saved.current) close(); }} />}
     {error && <div role="alert">{error} <Button type="button" size="sm" onClick={() => void send('desktopState')}>{d.retry}</Button></div>}
