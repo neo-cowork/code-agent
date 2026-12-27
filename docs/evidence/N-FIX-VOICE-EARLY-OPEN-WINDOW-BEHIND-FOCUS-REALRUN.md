@@ -19,6 +19,6 @@ The tests assert one work item and one first action. Session approval required n
 
 ## Checks
 
-- The focused run passed all 137 tests in voiceEarlyFirstStep.test.ts and voiceWebDestination.test.ts. Four directory suites were assigned to Swarm CI.
-- Removing activation failed the P1 ordering test. Removing caption updates failed split P2. Removing PID equality failed the foreign PID test. Four more mutations covered 分别 in a follow-up request, an appended second action, an incomplete suffix and an ordinary legacy open. After restoring each file from a backup, all 137 tests passed.
+- The focused run passed all 148 tests in voiceEarlyFirstStep.test.ts and voiceWebDestination.test.ts. Four directory suites were assigned to Swarm CI.
+- Removing activation failed the P1 ordering test. Removing caption updates failed split P2. Removing PID equality failed the foreign PID test. Four more mutations covered 分别 in a follow-up request, an appended second action, an incomplete suffix and an ordinary legacy open. Reverting the final parser changes broke six cases involving polite requests, withdrawing activation and excluding rent from a subsequent spending calculation. After restoring each file from a backup, all 148 tests passed.
 - On the official Jev route, the original questions deferred five of five P1 trials despite a correct candidate. With the final questions, P1–P6 were each accepted five of five times. A question, a hedge, two targets, negation and a click request were all rejected. Thresholds were unchanged.

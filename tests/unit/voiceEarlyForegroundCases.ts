@@ -127,6 +127,7 @@ export function registerEarlyForegroundCases(h: Harness, startCall: () => Promis
     });
 
     it.each([ordinary, 'Open Calculator', "Open Calculator, don't bring it to the front", '打开计算器，不要放到最前面',
+      '打开计算器我想把备忘录放到最前面', 'Open Calculator for a report and bring it to the front',
       'Open Calculator and bring Notes to the front', 'Open Calculator to check the foreground color',
     ])('P6 or no explicit same-app request keeps focus for %s', async text => {
       grant();
@@ -140,6 +141,66 @@ export function registerEarlyForegroundCases(h: Harness, startCall: () => Promis
       if (text === ordinary && process.env.VOICE_FOCUS_TRACE) {
         process.stdout.write(JSON.stringify({ id: 'P6', calls: h.toolCalls, dispatch: log(dispatch) }) + '\n');
       }
+    });
+
+    it.each(['whole', 'extended'])('retains the spending exclusion without cancelling activation (%s)', async mode => {
+      grant();
+      const first = '把计算器放到最前面';
+      const text = first + '，算一下这月开销，不要把房租算进去';
+      const { caption, stop, delegate } = await begin(mode === 'whole' ? text : first);
+      await tick(40);
+      if (mode === 'extended') caption(text);
+      await tick();
+      expect(calls()).toEqual([{ toolName: launch, params: { name: 'Calculator' } }, { toolName: front, params }]);
+      expect(h.toolCalls[0].endedAt).toBeLessThanOrEqual(h.toolCalls[1].startedAt);
+      const speechStoppedAt = Date.now();
+      expect(h.toolCalls[1].endedAt).toBeLessThan(speechStoppedAt);
+      stop();
+      caption(text, true);
+      const result = await delegate(text);
+      expect(h.startBackgroundTask).toHaveBeenCalledTimes(1);
+      const prompt = h.startBackgroundTask.mock.calls[0][2];
+      expect(prompt).toContain('算一下这月开销，不要把房租算进去');
+      expect(log(settled)).toMatchObject([{ ...foreground, outcome: 'fronted' }]);
+      if (process.env.VOICE_FOCUS_TRACE) {
+        process.stdout.write(JSON.stringify({ mode, calls: h.toolCalls, speechStoppedAt, dispatch: log(dispatch), settled: log(settled), result, prompt }) + '\n');
+      }
+    });
+
+    it.each([
+      ['把计算器放到最前面', '，先不要前置了'],
+      [p2, '，不要把它放到前台'],
+      [english, ", don't bring it to the front"],
+    ])('cancels a withdrawn activation during launch for %s%s', async (prefix, withdrawal) => {
+      grant();
+      const { caption } = await begin(prefix);
+      await tick(40);
+      caption(prefix + withdrawal);
+      await tick();
+      expect(calls().filter(c => c.toolName === front)).toHaveLength(0);
+      expect(log(settled)).toMatchObject([{ outcome: 'cancelled' }]);
+      if (process.env.VOICE_FOCUS_TRACE) {
+        process.stdout.write(JSON.stringify({ withdrawal, calls: h.toolCalls, dispatch: log(dispatch), settled: log(settled) }) + '\n');
+      }
+    });
+
+    it.each([
+      ['Open Calculator', ' for me and bring it to the front'],
+      ['Open Calculator', ' please and bring it to the front'],
+      [ordinary, '帮我放到最前面'],
+      [ordinary, '把它放到最前面'],
+    ])('keeps polite app boundaries in %s%s', async (prefix, suffix) => {
+      grant();
+      const { caption, stop, delegate } = await begin(prefix);
+      await tick(120);
+      const text = prefix + suffix;
+      caption(text);
+      await tick();
+      expect(calls()).toEqual([{ toolName: launch, params: { name: 'Calculator' } }, { toolName: front, params }]);
+      stop();
+      caption(text, true);
+      expect(await delegate(text)).toContain('already open');
+      expect(h.startBackgroundTask).not.toHaveBeenCalled();
     });
 
     it.each(['whole', 'extended'])('retains focus when 分别 describes later work (%s)', async mode => {

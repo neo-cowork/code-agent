@@ -127,17 +127,19 @@ export function detectEarlyFirstStepRetraction(text: string): EarlyFirstStepRetr
 // the remainder so reconciliation never discards an additional instruction.
 const FRONT_COMMANDS = [
   /^(?:把|将)\s*([\p{L}\d .+-]{1,40}?)\s*(?:(?:放|移|切换?|调|带|提)(?:到|至)|置于)(?:最?前面|前台|最前端|顶层)/u,
-  /^(?:打开|启动|开启)\s*(?:一下)?\s*([\p{L}\d .+-]{1,40}?)\s*[，,]?\s*(?:并且?|然后|再)?(?:把它|将它)?(?:(?:放|移|切换?|调|带|提)(?:到|至)(?:最?前面|前台|最前端|顶层)|置顶)/u,
+  /^(?:打开|启动|开启)\s*(?:一下)?\s*([\p{L}\d .+-]{1,40}?)\s*[，,]?\s*(?:并且?|然后|再)?(?:请|帮我|给我)?(?:把它|将它)?(?:(?:放|移|切换?|调|带|提)(?:到|至)(?:最?前面|前台|最前端|顶层)|置顶)/u,
   /^切换?到\s*([\p{L}\d .+-]{1,40}?)(?=[，,。.!！?？]|然后|吧|$)/u,
   /^(?:bring|put|move|switch)\s+(?:the\s+)?([a-z0-9][a-z0-9 .+-]{0,40}?)\s+(?:(?:to|in|into)\s+(?:the\s+)?(?:front|foreground)|on top)\b/i,
-  /^(?:open|launch|start)\s+(?:the\s+)?([a-z0-9][a-z0-9 .+-]{0,40}?)(?:,\s*|\s+)(?:(?:and\s+)?(?:bring|put|move|switch)\s+it\s+)?(?:(?:to|in|into)\s+(?:the\s+)?(?:front|foreground)|on top)\b/i,
+  /^(?:open|launch|start)\s+(?:the\s+)?([a-z0-9][a-z0-9 .+-]{0,40}?)(?:\s+(?:for me|please))?(?:,\s*|\s+)(?:(?:and\s+)?(?:bring|put|move|switch)\s+it\s+)?(?:(?:to|in|into)\s+(?:the\s+)?(?:front|foreground)|on top)\b/i,
 ];
+
+const WITHDRAW_FRONT_ZH =
+  /(?:(?<!分)别|不要|不用|不必|不想|取消)\s*(?:再)?(?:(?:把|将)[\p{L}\d .+-]{1,40}?)?(?:前置|置顶|(?:放|移|切换?|调|带|提|置)(?:到|至|在|于)(?:最?前面|前台|最前端|顶层))/u;
+const WITHDRAW_FRONT_EN =
+  /\b(?:don['’]?t|do not|never|not)\s+(?:activate|foreground|(?:bring|put|move|switch)\s+[\w .+-]{1,40}?\s+(?:(?:to|in|into)\s+(?:the\s+)?(?:front|foreground)|on top))\b/i;
 
 export function parseEarlyFrontRequest(text: string): { targetApp: string; rest: string } | undefined {
   const command = text.trim().replace(/^(?:(?:请|麻烦你?|帮我|给我)\s*|(?:please|can you|could you)\s+)+/i, '');
-  // Negation belongs to the action it modifies. In particular, 分别 in a
-  // follow-on task does not withdraw the preceding foreground command.
-  if (/\b(?:don['’]?t|do not|never|not)\s+(?:bring|put|move|switch|open|activate)\b|(?:(?<!分)别|不要|不用|不必|不想)(?:再)?(?:把|将|放|移|切|置顶|打开)/i.test(command)) return;
   for (const pattern of FRONT_COMMANDS) {
     const match = pattern.exec(command);
     if (!match) continue;
@@ -145,7 +147,17 @@ export function parseEarlyFrontRequest(text: string): { targetApp: string; rest:
     const targetApp = match[1].trim();
     if (!targetApp || VAGUE_CANDIDATE_TOKENS.has(targetApp.toLowerCase())
       || /\b(?:and|to|then|it)\b|^它$|^最?前面$|^前台$|并|然后|以及|打开|切到/i.test(targetApp)) return;
-    return { targetApp, rest: command.slice(match[0].length).trim() };
+    // Never absorb a second action or a qualifier that already ended the
+    // ordinary open target. Leave that candidate to the normal extractor.
+    const openPattern = /^(?:open|launch|start)\b/i.test(command) ? EN_OPEN_APP_PATTERN : ZH_OPEN_APP_PATTERN;
+    const open = command.matchAll(openPattern).next().value;
+    if (open?.index === 0 && !open[1].trim().startsWith(targetApp)) return;
+
+    const rest = command.slice(match[0].length).trim();
+    // A later constraint may negate an unrelated action. Require a focus
+    // verb or destination, not just a negated 把 clause.
+    if (WITHDRAW_FRONT_ZH.test(rest) || WITHDRAW_FRONT_EN.test(rest)) return;
+    return { targetApp, rest };
   }
 }
 
