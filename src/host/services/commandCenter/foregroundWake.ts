@@ -655,7 +655,7 @@ export function createForegroundWake(
       );
       const originalUserRequest = extractUserRequest(originalUserMessage?.content ?? task.prompt);
       // Ask before the busy checks below, so none of them goes stale while the answer is pending.
-      const deletionRemainder = status === 'completed' && !!task.pendingDraftPath && !task.stopped
+      const deletionRemainder = !!task.pendingDraftPath && (status === 'failed' || !task.stopped)
         && !hasUserDeclinedBackground(originalUserRequest, session.messages)
         && await asksBeyondDeletion(originalUserRequest, task.pendingDraftPath);
 
@@ -694,6 +694,11 @@ export function createForegroundWake(
       }
 
       const continueAfterDeletion = deletionRemainder && consecutive + 1 < MAX_CONSECUTIVE_WAKES;
+      if (task.leftoverPaths && !continueAfterDeletion) {
+        // The terminal projection already told the user that the file is still there.
+        noticeReason = 'delete_incomplete_fixed_reply';
+        return;
+      }
 
       const orchestrator = manager.getOrCreateCurrentOrchestrator(sessionId);
       if (!orchestrator) {
@@ -827,7 +832,7 @@ export function createForegroundWake(
         : [];
       const allowContinuationDelegate = continueAfterDeletion || missingRequestedOutputs.length > 0;
       // wake_noop 会把整轮标成隐藏：模型写了「先去看窗口」又顺手调它，用户就什么也看不到（FB-6022）。
-      const mustReport = continueAfterDeletion || (status === 'failed' && task.sentActions === true);
+      const mustReport = (continueAfterDeletion && !task.leftoverPaths) || (status === 'failed' && task.sentActions === true);
 
       const brainOptions = withSessionCommandCenterBrain({
         mode: 'normal',
@@ -863,7 +868,7 @@ export function createForegroundWake(
         ...(!allowContinuationDelegate && task.options?.requestedOutputs
           ? { requestedOutputs: task.options.requestedOutputs }
           : {}),
-        turnSystemContext: [continueAfterDeletion ? buildDeletionRemainderWakeContract() : allowContinuationDelegate ? buildContinuationWakeContract(missingRequestedOutputs) : foregroundWakeContract(mustReport ? WAKE_MUST_REPORT_RULE : WAKE_NOOP_RULE)],
+        turnSystemContext: [continueAfterDeletion ? buildDeletionRemainderWakeContract(task.leftoverPaths ? 'reported' : status === 'failed' ? 'failed' : 'deleted') : allowContinuationDelegate ? buildContinuationWakeContract(missingRequestedOutputs) : foregroundWakeContract(mustReport ? WAKE_MUST_REPORT_RULE : WAKE_NOOP_RULE)],
         terminalErrorSink: (data: unknown) => {
           if (capturedError === null || capturedError === 'Max iterations reached') {
             capturedError = getAgentErrorMessage(data) ?? 'wake turn failed';

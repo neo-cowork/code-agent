@@ -225,6 +225,10 @@ describe('SessionCommandCenter + createForegroundWake single-sentence delete rec
     toolCalls?: Array<{ id: string; name: string; arguments: Record<string, unknown>; observedCwd?: string }>;
     /** The host cut this task's plan down to the first file of a longer request. */
     hostScoped?: boolean;
+    /** The user refused the removal, so no approved target was ever recorded. */
+    denied?: boolean;
+    /** The task itself ended in an error instead of finishing. */
+    taskError?: string;
   }) {
     const manager = new TestTaskManager();
     const center = new SessionCommandCenter(manager as unknown as TaskManager, {
@@ -257,7 +261,7 @@ describe('SessionCommandCenter + createForegroundWake single-sentence delete rec
       fs.writeFileSync(target, 'temp');
       return target;
     });
-    recordApprovedRmSettlementTargets(SESSION_ID, spawned.task.id, fullPaths);
+    if (!input.denied) recordApprovedRmSettlementTargets(SESSION_ID, spawned.task.id, fullPaths);
     for (const call of input.toolCalls ?? []) {
       manager.emitAgentEvent(SESSION_ID, {
         type: 'tool_call_start',
@@ -284,7 +288,9 @@ describe('SessionCommandCenter + createForegroundWake single-sentence delete rec
       ...fullPaths.map((target) => `- ${target}: 已删除`),
     ].join('\n');
 
-    manager.emitTaskEvent({
+    manager.emitTaskEvent(input.taskError ? {
+      type: 'task_error', sessionId: SESSION_ID, data: { taskId: spawned.task.id, error: input.taskError },
+    } : {
       type: 'task_completed',
       sessionId: SESSION_ID,
       data: {
@@ -531,6 +537,50 @@ describe('SessionCommandCenter + createForegroundWake single-sentence delete rec
     }
   });
 
+  // Real run yd2 2026-12-27: the refused deletion was reported, and the notes summary was dropped without a word.
+  it.each([
+    ['the file is still there', undefined, '用户已经看到这个结果', true],
+    ['the task failed', 'The deletion was denied', '没有删掉和摘要里写明的原因', false],
+  ] as const)('continues the rest of the request when %s', async (_label, taskError, outcome, mayStaySilent) => {
+    signals.mockResolvedValue({ otherWork: true });
+    const request = `先把 ${path.join(tempDir, 'temp-draft.txt')} 删掉，然后把 meeting-notes.md 整理成 summary.md`;
+    const { manager, center } = await runTrackedDelete({
+      userText: request, fileNames: ['temp-draft.txt'], hostScoped: true, unlinkAll: false, denied: true, taskError,
+    });
+    try {
+      await vi.waitFor(() => expect(manager.sendMessage).toHaveBeenCalledTimes(1));
+      const [, , options] = manager.sendMessage.mock.calls[0] as unknown as [string, undefined, {
+        turnSystemContext: string[]; allowedToolNames: string[];
+      }];
+      const contract = options.turnSystemContext.join('\n');
+      expect(contract).toContain(outcome);
+      expect(contract).toContain('不要重试删除');
+      expect(contract).not.toContain('已经完成');
+      expect(options.allowedToolNames.includes('wake_noop')).toBe(mayStaySilent);
+      expect(wakeToolFace(manager, request)).toEqual(['Read', 'delegate_task']);
+      expect(manager.deliverForegroundReply).not.toHaveBeenCalled();
+      expect(center.list(SESSION_ID)[0]?.status).toBe('failed');
+    } finally {
+      center.dispose();
+    }
+  });
+
+  it('adds no second turn when the only thing asked for was the deletion that did not happen', async () => {
+    signals.mockResolvedValue({ otherWork: false });
+    const { manager, center } = await runTrackedDelete({
+      userText: `帮我把 ${path.join(tempDir, 'temp-draft.txt')} 删掉`, fileNames: ['temp-draft.txt'], hostScoped: true, unlinkAll: false, denied: true,
+    });
+    try {
+      await vi.waitFor(() => expect(signals).toHaveBeenCalledTimes(1));
+      await new Promise((resolve) => { setTimeout(resolve, 20); });
+      expect(manager.sendMessage).not.toHaveBeenCalled();
+      expect(manager.deliverForegroundReply).not.toHaveBeenCalled();
+      expect(center.list(SESSION_ID)[0]?.leftoverPaths).toHaveLength(1);
+    } finally {
+      center.dispose();
+    }
+  });
+
   it('never asks about the rest of a request whose task the host did not narrow', async () => {
     const { manager, center } = await runTrackedDelete({ userText: '帮我在后台删掉 iota.tmp', fileNames: ['iota.tmp'] });
     try {
@@ -551,6 +601,8 @@ describe('SessionCommandCenter + createForegroundWake single-sentence delete rec
       expect(manager.deliverForegroundReply).not.toHaveBeenCalled();
       expect(center.list(SESSION_ID)[0]?.deletedTargetBasenames).toBeUndefined();
       expect(center.list(SESSION_ID)[0]?.leftoverPaths).toHaveLength(1);
+      expect(signals).not.toHaveBeenCalled();
+      expect(manager.sendMessage).not.toHaveBeenCalled();
     } finally {
       center.dispose();
     }

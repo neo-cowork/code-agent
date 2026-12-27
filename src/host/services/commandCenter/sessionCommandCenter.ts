@@ -1075,8 +1075,8 @@ export class SessionCommandCenter {
       }
     }
     let wakeSkipped = '';
-    if (task.leftoverPaths) {
-      // Terminal projection owns the parent reply, including retries. No second model turn.
+    if (task.leftoverPaths && !task.pendingDraftPath) {
+      // Terminal projection owns the parent reply, including retries. A host-scoped deletion may still wake for the rest.
       wakeSkipped = 'delete_incomplete_fixed_reply';
     } else if (task.screenshotReport) {
       wakeSkipped = 'screenshot_report';
