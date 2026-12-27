@@ -400,3 +400,82 @@ npx vitest run --maxWorkers=1 tests/unit/testing/excel59196.runner.test.ts tests
 ### 任务书缺什么、我假设了什么
 
 按施工环境规则续用原草稿。此次没有模型可见变化，沿用原提示词说明。`PROMPT_RECEIPTS=1 npx tsx scripts/check-prompt-gate-evidence.ts --receipt-path` 返回 `docs/eval/prompt-receipts/1b39240490e604e974000acfae5689b905a70f6fd434d6c1ab574dd78ac42284.json`。未运行提示词门或编辑回执。
+
+## 返修 r3 · 59196 固定答案误拒
+
+`git fetch origin main mq/qa26-02-excel-blind` 取得 main `7803b77c5dfdb136d1cb8bdccee2dba146daa2ef`，从 PR #5427 原分支尖端 `25f06ee676410dad507d8fa38163bd8e65108236` 续做。被测代码为 `3c059a08ed32bc6242d7d0a32f218e8ca18c131c`，后续提交仅追加证据。
+
+## 验收条件对照
+
+证据档位为 static-contract、hermetic-protocol、fault-injection。下表各项均运行命令 A，临时 HOME、TMPDIR、XDG 数据与配置目录，进程内确定性模型。Loader 从临时答案根合并合成 sidecar，求解器根据输入逐行取最大值对应的列标题，回传实际三字符并写工作簿。只在判题侧读配对答案。
+
+```sh
+# A
+npx vitest run --maxWorkers=1 tests/unit/testing/excel59196.runner.test.ts tests/unit/testing/excel59196.test.ts tests/unit/testing/answerSide.test.ts tests/scripts/checkCasebankAnswers.test.ts tests/unit/testing/testRunner.parallel.test.ts tests/unit/testing/evalCiReport.test.ts tests/scripts/evalConfigIsolation.test.ts --reporter=verbose
+```
+
+| 条件 | 预期与观察 |
+| --- | --- |
+| AC-1 | 10 道题面和示例 ID 保持通过，训练示例 1/1。每种模式三份输入各自隔离，sendMessage 看到同一指令、仅输入文件、目标三格为空。 |
+| AC-2 | H3:H5 三份分别得到 DAD、AAD、BBB。正确值与可重算公式各由 [1,1,0] 恢复至 [1,1,1]。替换输入重算 3/3，越界写入 0/3。 |
+| AC-3 | 固定 DAD 在值模式 [1,0,0]，在公式模式 [0,0,0]。回复含 D 却缺文件、错文件、原样另存、错工作表、常量公式均 0/3。 |
+| AC-4 | 入口 13、工作簿与题面 16、配对 16、并行 5、报告 5、配置隔离 2。逐次分数、聚合 c/n、最终得分、通过与失败数、每轮及聚合 case_end 状态一致。两组 solve 各 4 次 passed，固定复制值模式只有首次 passed，缺文件无成功事件。超轮、混合超轮、缺工具、运行错误各 0/3。非盲测同题号和无关题仍因文本不匹配失败 2/2。I1 读取、解析、公式不支持、引擎异常四种诊断均通过。 |
+
+## 反向变异
+
+在原分支代码上仅改测试，保留 max_turns=1，增加 critical response_contains 文本 D。命令 `npx vitest run tests/unit/testing/excel59196.runner.test.ts --reporter=verbose`。第三份正确回复没有 D。原逻辑还允许文本断言覆盖超轮次失败。原始节选如下。
+
+```text
+ FAIL  tests/unit/testing/excel59196.runner.test.ts > grades loaded 59196 at sendMessage (values, solve)
+ FAIL  tests/unit/testing/excel59196.runner.test.ts > grades loaded 59196 at sendMessage (formulas, solve)
+ FAIL  tests/unit/testing/excel59196.runner.test.ts > grades loaded 59196 at sendMessage (values, legacy-fields)
+AssertionError: expected [ 1, 1, +0 ] to deeply equal [ 1, 1, 1 ]
+ FAIL  tests/unit/testing/excel59196.runner.test.ts > grades loaded 59196 at sendMessage (values, over-limit)
+ FAIL  tests/unit/testing/excel59196.runner.test.ts > grades loaded 59196 at sendMessage (values, mixed-limit)
+AssertionError: expected [ 1, 1, +0 ] to deeply equal [ +0, +0, +0 ]
+      Tests  5 failed | 8 passed (13)
+```
+
+修复后命令 A 的原始节选如下。
+
+```text
+ ✓ tests/unit/testing/excel59196.runner.test.ts > grades loaded 59196 at sendMessage (values, missing) 2378ms
+ ✓ tests/unit/testing/excel59196.runner.test.ts > grades loaded 59196 at sendMessage (values, DAD) 1211ms
+ ✓ tests/unit/testing/excel59196.runner.test.ts > grades loaded 59196 at sendMessage (formulas, DAD) 622ms
+ ✓ tests/unit/testing/excel59196.runner.test.ts > grades loaded 59196 at sendMessage (formulas, constant) 739ms
+ ✓ tests/unit/testing/excel59196.runner.test.ts > grades loaded 59196 at sendMessage (values, solve) 372ms
+ ✓ tests/unit/testing/excel59196.runner.test.ts > grades loaded 59196 at sendMessage (formulas, solve) 645ms
+ ✓ tests/unit/testing/excel59196.runner.test.ts > grades loaded 59196 at sendMessage (values, tamper) 1305ms
+ ✓ tests/unit/testing/excel59196.runner.test.ts > grades loaded 59196 at sendMessage (values, over-limit) 354ms
+ ✓ tests/unit/testing/excel59196.runner.test.ts > grades loaded 59196 at sendMessage (values, mixed-limit) 601ms
+ ✓ tests/unit/testing/excel59196.runner.test.ts > grades loaded 59196 at sendMessage (values, missing-tool) 1153ms
+ ✓ tests/unit/testing/excel59196.runner.test.ts > grades loaded 59196 at sendMessage (values, agent-error) 980ms
+ ✓ tests/unit/testing/excel59196.runner.test.ts > grades loaded 59196 at sendMessage (values, legacy-fields) 1225ms
+ ✓ tests/unit/testing/excel59196.runner.test.ts > keeps the response assertion for the example and unrelated cases 180ms
+ Test Files  7 passed (7)
+      Tests  57 passed (57)
+```
+
+## Acceptance self-check
+
+Node v24.22.3。初次 npm ci 在 onnxruntime-node 报 `getaddrinfo EAI_AGAIN api.nuget.org`，按云端配置执行 `npm ci --ignore-scripts --replace-registry-host=always` 和 `npm run rebuild-native:system` 成功。定向回归 57 通过，0 失败，0 跳过。以下为独立运行的检查。
+
+```text
+0  npm run typecheck
+0  npx eslint src/host/testing/testRunner.ts tests/unit/testing/excel59196.runner.test.ts
+   ✖ 3 problems (0 errors, 3 warnings)
+0  node scripts/knip-ratchet.mjs
+0  node scripts/knip-ratchet.mjs --profile production
+0  node scripts/knip-production-ratchet.mjs
+0  node scripts/knip-dependency-gate.mjs
+0  node scripts/tsc-tests-ratchet.mjs
+[tsc-tests-ratchet] tests+scripts TypeScript errors current=0 baseline=0 delta=0
+1  npm run gates:fast
+✗ gates:fast FAILED: FAIL: private inputs missing. receipt=98b4cc58-9ff9-4eac-9359-c403b54acd5f
+```
+
+ESLint 三项为未改行的原有警告。Knip 普通导出 1833/1954，生产导出 3065/3194，严格生产不可达 36/38，无新增；依赖和档位错误各 0。Cloud 缺少 code-agent-private-archive/eval 配对答案与 eval-splits.json。快门 inputs 后的 provider、private、src-typecheck、shell、no-direct-app-exec、commit-checks、vitest、package-typechecks、tests-typecheck、shared-host-boundary、user-visible-leak 均未运行。全私档校验和完整 CI 留待下游，保留 #5427 草稿。无 UI 改动，Playwright 不适用。未调用付费模型或真实消息通道。
+
+## 任务书缺什么、我假设了什么
+
+题库没有单独标记固定样例文本。在题号与盲测 setup 同时匹配时，视静态 response_contains 和 final_answer 为旧样例答案。保留动态 text_from_json、负向约束及其他判据。仅修改请求副本，示例和其他题沿用原评分。模型可见内容未变，沿用本单提示词说明。`PROMPT_RECEIPTS=1 npx tsx scripts/check-prompt-gate-evidence.ts --receipt-path` 输出 `docs/eval/prompt-receipts/1b39240490e604e974000acfae5689b905a70f6fd434d6c1ab574dd78ac42284.json`。未执行提示词门或编辑回执。
