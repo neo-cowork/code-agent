@@ -810,7 +810,7 @@ export const MCPSettings: React.FC = () => {
                             />
                             {getStatusIcon(statusState)}
                             <div className="min-w-0">
-                              <div className="[overflow-wrap:anywhere] text-sm font-medium text-zinc-200">{server.label}</div>
+                              <div className="max-w-[30cqw] truncate text-sm font-medium text-zinc-200">{server.label}</div>
                             </div>
                           </div>
                         </td>
