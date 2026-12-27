@@ -9,13 +9,14 @@ import { atomicWriteMemoryText } from '../../memory/atomicMemoryFile';
 import {
   getRoleDir,
   getRoleMemoriesDir,
-  getRolesRootDir,
   isSafeRoleId,
 } from './roleAssetPaths';
 
 export function isSafeSkillHistoryRoleId(roleId: unknown): roleId is string {
+  // POSIX treats colons and trailing dots as literal parts of an expert's name.
   return typeof roleId === 'string' && isSafeRoleId(roleId)
-    && !/[:\p{Cc}]|[. ]$/u.test(roleId);
+    && !/\p{Cc}/u.test(roleId)
+    && (process.platform !== 'win32' || !/:|[. ]$/.test(roleId));
 }
 
 async function statIfPresent(filePath: string) {
@@ -40,7 +41,9 @@ export async function resolveSkillPaths(roleId: string, filename: string) {
   }
   const memoryDirectory = getRoleMemoriesDir(roleId);
   const historyDirectory = path.join(memoryDirectory, ROLE_ASSETS.SKILL_HISTORY_SUBDIR);
-  for (const directory of [getRolesRootDir(), getRoleDir(roleId), memoryDirectory, historyDirectory]) {
+  // The configured roles root can itself be relocated. No component selected
+  // by the caller below that root may redirect into a different role.
+  for (const directory of [getRoleDir(roleId), memoryDirectory, historyDirectory]) {
     const stat = await statIfPresent(directory);
     if (stat && !stat.isDirectory()) throw new Error('Invalid role skill history directory.');
   }

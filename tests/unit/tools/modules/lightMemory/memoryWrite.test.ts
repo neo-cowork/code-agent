@@ -52,8 +52,8 @@ vi.mock('../../../../../src/host/services/core/databaseService', async (importOr
 });
 
 import { roleSkillHistoryHandlers } from '../../../../../src/host/ipc/roleSkillHistory.ipc';
-import { loadScopedMemoryIndex } from '../../../../../src/host/services/roleAssets/roleAssetService';
-import { getRoleMemoriesDir } from '../../../../../src/host/services/roleAssets/roleAssetPaths';
+import { deleteScopedMemory, loadScopedMemoryIndex } from '../../../../../src/host/services/roleAssets/roleAssetService';
+import { getRoleDir, getRoleMemoriesDir, getRolesRootDir } from '../../../../../src/host/services/roleAssets/roleAssetPaths';
 
 import { memoryWriteModule } from '../../../../../src/host/tools/modules/lightMemory/memoryWrite';
 
@@ -171,6 +171,41 @@ describe('memoryWriteModule (native)', () => {
       expect(await roleSkillHistoryHandlers.readSkillDiff(undefined, target)).toMatchObject({
         data: { previous: expect.stringContaining('Original instructions'), current: expect.stringContaining('Updated instructions') },
       });
+    });
+
+    it.each(['PM: Weekly', 'Dr.'])('respects platform path rules for role %s', async (agentRole) => {
+      const payload = { roleId: agentRole, filename };
+      if (process.platform === 'win32') {
+        expect((await writeSkill('Unsafe alias', agentRole)).ok).toBe(false);
+        expect(await roleSkillHistoryHandlers.hasSkillHistory(undefined, payload))
+          .toMatchObject({ success: false, error: { code: 'INVALID_ARGS' } });
+        return;
+      }
+      expect((await writeSkill('First plan', agentRole)).ok).toBe(true);
+      expect((await writeSkill('Second plan', agentRole)).ok).toBe(true);
+      expect(await roleSkillHistoryHandlers.restoreSkillVersion(undefined, payload)).toMatchObject({ success: true });
+      expect(await fs.readFile(path.join(getRoleMemoriesDir(agentRole), filename), 'utf8')).toContain('First plan');
+      expect(await deleteScopedMemory({ scope: 'role', roleId: agentRole }, filename)).toBe(true);
+    });
+
+    it('supports a relocated roles root but rejects a linked role inside it', async () => {
+      const root = path.join(tmpDir, 'relocated');
+      await fs.mkdir(root);
+      await fs.symlink(root, getRolesRootDir(), 'junction');
+      expect((await writeSkill('First revision')).ok).toBe(true);
+      expect((await writeSkill('Second revision')).ok).toBe(true);
+      await fs.symlink(getRoleDir(roleId), getRoleDir('alias'), 'junction');
+      const alias = { roleId: 'alias', filename };
+      for (const action of Object.values(roleSkillHistoryHandlers)) {
+        await expect(action(undefined, alias)).rejects.toThrow('Invalid role skill history directory.');
+      }
+      expect((await writeSkill('Blocked', alias.roleId)).ok).toBe(false);
+      await expect(deleteScopedMemory({ scope: 'role', roleId: alias.roleId }, filename)).rejects.toThrow();
+      expect(await roleSkillHistoryHandlers.readSkillDiff(undefined, target)).toMatchObject({
+        data: { previous: expect.stringContaining('First revision'), current: expect.stringContaining('Second revision') },
+      });
+      expect(await roleSkillHistoryHandlers.restoreSkillVersion(undefined, target)).toMatchObject({ success: true });
+      expect(await deleteScopedMemory({ scope: 'role', roleId }, filename)).toBe(true);
     });
 
     it('rejects unsafe targets and a history directory linked to another role', async () => {
