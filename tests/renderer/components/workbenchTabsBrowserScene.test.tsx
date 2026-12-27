@@ -7,6 +7,7 @@ import { BrowserAgentWindow } from '../../../src/renderer/components/workbench/B
 import { WorkbenchTabs } from '../../../src/renderer/components/WorkbenchTabs';
 import * as userBrowserLink from '../../../src/renderer/services/userBrowserLink';
 import ipcService from '../../../src/renderer/services/ipcService';
+import { useAgentPointerStore } from '../../../src/renderer/stores/agentPointerStore';
 import { useAppStore } from '../../../src/renderer/stores/appStore';
 import { useComposerStore } from '../../../src/renderer/stores/composerStore';
 import { useManagedBrowserOwnerStore } from '../../../src/renderer/stores/managedBrowserOwnerStore';
@@ -132,6 +133,7 @@ afterEach(() => {
   vi.useRealTimers();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
+  useAgentPointerStore.getState().clearAll();
   useComposerStore.setState({ browserSessionMode: 'none' });
   useManagedBrowserOwnerStore.getState().resetManagedBrowserOwnerForTests();
   useSurfaceExecutionStore.getState().reset();
@@ -252,6 +254,31 @@ describe('workbench browser tab scene', () => {
     expect(screen.queryByTestId('browser-agent-window-foreign')).toBeNull();
     await settle();
     expect(addressInput().disabled).toBe(false);
+  });
+
+  it.each(['en', 'zh'] as const)("draws Neo's pointer only over the page it is working on in %s", async (language) => {
+    seedSnapshot('waiting_human', true);
+    useSurfaceExecutionStore.getState().setNativeSnapshot('live', {
+      version: 1, conversationId: 'live', updatedAt: 9, sessions: [liveSurface('live')],
+    });
+    openBrowserPanel(language, 'live', async () => liveRead);
+    act(() => useAgentPointerStore.getState().recordEvent({
+      id: 'pointer', surface: 'browser', tone: 'browser', phase: 'click', coordSpace: 'browserViewport',
+      targetLabel: 'Refresh report', point: { x: 40, y: 30, unit: 'percent' },
+    }));
+    const pointer = () => screen.queryByLabelText(/Refresh report/);
+    await settle();
+    expect(pointer()).not.toBeNull();
+    for (const id of ['ended', 'plain']) {
+      act(() => useSessionStore.setState({ currentSessionId: id }));
+      expect.soft(pointer()).toBeNull();
+      await settle();
+      expect.soft(screen.queryByTestId('browser-agent-window-foreign')).not.toBeNull();
+      expect.soft(pointer()).toBeNull();
+    }
+    act(() => useSessionStore.setState({ currentSessionId: 'live' }));
+    await settle();
+    expect(pointer()).not.toBeNull();
   });
 
   it.each([[true, 'keeps'], [false, 'does not invent']] as const)('a failed read %s: %s the lock', async (foreign) => {

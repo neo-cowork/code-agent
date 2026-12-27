@@ -146,7 +146,8 @@ export const BrowserAgentWindow: React.FC = () => {
   // 有机跨域跳转（如 baidu → wappass）后 managed URL 与 surface origin 不同源是正常的
   // （同一扇窗），必须回写完整 URL；surface origin 只在 managed 空时兜底。
   const { title: activeTitle, url: activeUrl } = page;
-  const pointerEvent = ambiguousWindow ? null : livePointer.event || livePointer.lastEvent;
+  // Pointer events do not name a conversation, so draw one only over a running page this conversation owns.
+  const pointerEvent = running && ownedByCurrentSession ? livePointer.event || livePointer.lastEvent : null;
   const modeLabel = browserSurfaceSessionId || browserSession.mode === 'managed'
     ? copy.modeManaged
     : browserSession.mode === 'desktop' ? copy.modeDesktop : copy.modeNone;
