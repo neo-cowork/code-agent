@@ -50,7 +50,7 @@ import { upsertVoiceWorkItem as upsert } from './voiceWorkItemState';
 import { appendVoiceTranscript, buildVoiceTranscriptBlock, type VoiceTranscriptEntry } from './voiceTranscriptHandoff';
 export type { VoiceTranscriptEntry } from './voiceTranscriptHandoff';
 import { cancelVoiceManagedTask, getVoiceTaskManager } from './voiceTaskManagerBridge';
-import { abortEarlyFirstStepsOnEndCall, createVoiceEarlyFirstStepLedger, dispatchEarlyFirstStepIntent, hasLiveNonEarlyWork, isEarlyFirstStepWorkItem, noteEarlyUtteranceSpeechStopped, noteEarlyUtteranceStarted, observeEarlyFirstStepAgentEvent, reconcileFinalDelegateWithEarlyStep, retractEarlyFirstStepIntent } from './voiceEarlyFirstStepCoordinator';
+import { abortEarlyFirstStepsOnEndCall, confirmedAppStopSpeech, createVoiceEarlyFirstStepLedger, dispatchEarlyFirstStepIntent, hasLiveNonEarlyWork, isEarlyFirstStepWorkItem, noteEarlyUtteranceSpeechStopped, noteEarlyUtteranceStarted, observeEarlyFirstStepAgentEvent, reconcileFinalDelegateWithEarlyStep, retractEarlyFirstStepIntent } from './voiceEarlyFirstStepCoordinator';
 
 const logger = createLogger('VoiceCoordinator');
 
@@ -753,7 +753,7 @@ export async function dispatchVoiceIntent(intent: VoiceIntent): Promise<string> 
         const receipt = state.earlyFirstStep.retractedUtterances.get(intent.utteranceId);
         if (receipt?.appStop && receipt.speech) return receipt.speech;
       }
-      return cancelTask(state, intent.target);
+      return cancelTask(state, intent.target, intent.utteranceId);
     }
     case 'end_call':
       return endCall(state);
@@ -1132,7 +1132,7 @@ function endCall(state: LedgerState): string {
  * 而终态事件是之后才到的——说"停了"的那一刻并没有确认它停了，这就是一句 fail-open 的
  * 谎报。现在返回值只说"正在停"（一件已经真发生的事），停没停稳由后续注入回报兑现。
  */
-async function cancelTask(state: LedgerState, target?: string): Promise<string> {
+async function cancelTask(state: LedgerState, target?: string, utteranceId?: string): Promise<string> {
   const resolution = resolveVoiceTaskReference([...state.items.values()], target);
   if (resolution.outcome === 'missing') {
     if (target) {
@@ -1142,7 +1142,8 @@ async function cancelTask(state: LedgerState, target?: string): Promise<string> 
       }
       return `我这边没有编号是「${target}」的活在进行，什么都没停。先调 task_status 看一下。`;
     }
-    return '现在没有在跑的活，不用停。';
+    const opened = utteranceId && confirmedAppStopSpeech(state, utteranceId);
+    return opened || '现在对用户说：「现在没有在跑的活，所以什么都没停。」不要说已经取消或停止了任务。';
   }
   if (resolution.outcome === 'ambiguous') {
     offerTaskChoice(state, '停止', resolution.candidates, async (item) => {
