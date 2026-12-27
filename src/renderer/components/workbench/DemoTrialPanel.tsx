@@ -216,9 +216,10 @@ export function WorkbookPicker({ conversationId, disabled, chosen }: {
   </div>;
 }
 
-/** The sentence a book has for a code; codes the book does not know say nothing. */
-function sentence(book: Record<string, string>, code: string): string {
-  return Object.hasOwn(book, code) ? book[code] : '';
+/** The sentence a book has for a code; codes the book does not know, or that name no sentence, say nothing. */
+function sentence(book: Record<string, unknown>, code: string): string {
+  const found = Object.hasOwn(book, code) ? book[code] : undefined;
+  return typeof found === 'string' ? found : '';
 }
 
 // The sentence that says what to do about the step that stopped a run on a copy, by verdict.
@@ -273,7 +274,7 @@ export function DemoResultTable({ draft, result, formal }: { draft: DemoDraft; r
   const c = demoCopy(language);
   const d = desktopCopy(language);
   // For Excel the sheet, the address and the sheet name are the step; what was found is said in words.
-  const said: Partial<Record<TrialStep['verdict'], string>> = { mismatch: d.mismatch, failed: d.error, window: d.window,
+  const said: Partial<Record<TrialStep['verdict'], string>> = { mismatch: d.mismatch, failed: d.failedStep, window: d.window,
     nameTaken: d.nameTaken, unidentified: d.unidentified, touched: d.touched, lost: d.lost, permission: d.noAutomation,
     stopped: d.stopped };
   return <table className="w-full table-fixed text-left">
@@ -285,12 +286,13 @@ export function DemoResultTable({ draft, result, formal }: { draft: DemoDraft; r
           const target = row.targets[0];
           const ok = verdict === 'ok';
           const desktop = !!draft.desktopSource;
-          const actual = ok ? (desktop ? d[row.kind === 'cell' ? 'cellOk' : row.kind === 'sheet' ? 'sheetOk' : 'copyOk'] :
-            formal && (verdict === 'unsafe' || verdict === 'intercepted') ? runCopy(language).halted :
-            row.kind === 'field' ? c.fieldOk : row.kind === 'click' ? c.clickOk :
-            row.kind === 'navigation' ? c.navOk : c.rows) :
-            desktop ? said[verdict] ?? d.error :
-            verdict === 'mismatch' ? (row.kind === 'field' ? c.fieldMismatch : c.rowMismatch) : sentence(c, verdict);
+          const actual = desktop
+            ? (ok ? d[row.kind === 'cell' ? 'cellOk' : row.kind === 'sheet' ? 'sheetOk' : 'copyOk'] :
+              said[verdict] ?? d.error)
+            : formal && (verdict === 'unsafe' || verdict === 'intercepted') ? runCopy(language).halted
+            : ok ? (row.kind === 'field' ? c.fieldOk : row.kind === 'click' ? c.clickOk :
+              row.kind === 'navigation' ? c.navOk : c.rows)
+            : verdict === 'mismatch' ? (row.kind === 'field' ? c.fieldMismatch : c.rowMismatch) : sentence(c, verdict);
           return <tr key={n} className="border-t border-zinc-700/30 align-top break-words">
             <td className="p-2">{n}. {row.cells.action.text}</td>
             <td className="p-2">{row.kind === 'download' ? c.checkRows : row.cells.after.text}</td>

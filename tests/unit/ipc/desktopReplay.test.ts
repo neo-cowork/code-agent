@@ -234,7 +234,7 @@ beforeEach(async () => {
 // Record, save as a draft and choose where the cell text comes from.
 async function saveDraft(edit?: (draft: DemoDraft) => void, steps = recorded) {
   await routes.desktopList({}, session);
-  const view = await routes.desktopStart({}, { ...session, windowId }) as DesktopState;
+  const view = await routes.desktopStart({}, { ...session, windowId }) as Exclude<DesktopState, { state: 'idle' }>;
   expect(view.state).toBe('recording');
   const key = { ...session, recordingId: view.recordingId };
   recording = { state: 'recording', reason: '', steps, recordingId: key.recordingId };
@@ -641,6 +641,19 @@ it('treats a reply that does not come back as lost: it stops there, asks once an
     expect(log.map(row => row.op)).toEqual(['open', 'close']);
     await expectQuiet(file, before);
   } finally { vi.useRealTimers(); }
+});
+
+it('stops at the step Excel could not do, asks nothing after it and still closes the copy', async () => {
+  const { draftId } = await saveDraft(fixed);
+  const { file, before } = await input();
+  hook = (operation, body) => operation === 'apply' && (body.step as { kind?: string }).kind === 'sheet' ?
+    { error: 'DEMO_FAILED' } : undefined;
+  expect(await trial(draftId, file)).toEqual({
+    passed: false, results: [ok(1), { step: 2, verdict: 'failed' }], intercepted: 0,
+  });
+  expect(log.map(row => row.op)).toEqual(['open', 'check', 'apply', 'check', 'apply', 'close']);
+  expect(held.size).toBe(0);
+  await expectQuiet(file, before);
 });
 
 it('does not pass a trial whose copy stayed open in Excel', async () => {

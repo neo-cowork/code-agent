@@ -31,7 +31,7 @@ vi.mock('../../../src/renderer/stores/sessionStore', () => ({
   useSessionStore: (selector: (state: typeof session) => unknown) => selector(session),
 }));
 vi.mock('../../../src/renderer/stores/agentRegistryStore', () => ({
-  useAgentRegistryStore: (selector: (state: typeof registry) => unknown) => selector({ entries: registry.entries }),
+  useAgentRegistryStore: (selector: (state: typeof registry) => unknown) => selector(registry),
 }));
 vi.mock('../../../src/renderer/stores/appStore', () => ({
   useAppStore: (selector: (state: typeof registry) => unknown) => selector(registry),
@@ -205,6 +205,23 @@ it.each([
   expect(screen.getByTestId('replay-reason').textContent).toBe(because);
   expect(text()).not.toContain('DEMO_');
   expect(text()).not.toMatch(/neo-[0-9a-f]|\/Users|excel-replay/);
+});
+
+it('says that Excel could not do a step, in words of the interface', async () => {
+  shell.reply.desktopReplayTrial = { passed: false, intercepted: 0, results: [ok(1), { step: 2, verdict: 'failed' }] };
+  await openTrial('zh');
+  fireEvent.click(screen.getByRole('button', { name: '开始试跑' }));
+  await screen.findByText('Excel 没能完成这一步，请检查副本窗口后重试。');
+  expect(text()).toContain('已停在第 2 步。');
+  expect(screen.queryByTestId('replay-reason')).toBeNull();
+  cleanup();
+  state.language = 'en';
+  render(<DemoTrialPanel draft={draft('en')} conversationId="c" draftId="d1" desktop onBack={() => {}} onClose={() => {}} />);
+  await screen.findByRole('option', { name: 'sales.xlsx' });
+  fireEvent.change(select(), { target: { value: 'sales.xlsx' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Start trial' }));
+  await screen.findByText('Excel could not do this step. Check the copy window and try again.');
+  expect(text()).toContain('Stopped at step 2.');
 });
 
 it('says what differs when the saved copy does not match', async () => {

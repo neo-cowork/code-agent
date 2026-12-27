@@ -32,7 +32,8 @@ const excel = 'com.microsoft.Excel';
 
 type Code = NonNullable<DemoTrial['error']>;
 type Verdict = TrialStep['verdict'];
-type Reason = Code | Verdict | 'DEMO_REFUSED' | 'DEMO_EXPIRED';
+// DEMO_REFUSED, DEMO_FAILED and DEMO_EXPIRED are the shell's own answers, codes for no condition of the workbook.
+type Reason = Code | Verdict | 'DEMO_REFUSED' | 'DEMO_FAILED' | 'DEMO_EXPIRED';
 type Operation = 'open' | 'check' | 'apply' | 'close';
 type Answer = { ok: true; dirty?: boolean } | { error: Reason };
 
@@ -41,6 +42,7 @@ const verdicts: Partial<Record<Reason, Verdict>> = {
   DEMO_WINDOW: 'window', DEMO_NAME_TAKEN: 'nameTaken', DEMO_UNIDENTIFIED: 'unidentified',
   DEMO_TOUCHED: 'touched', DEMO_PERMISSION: 'permission', DEMO_LOST: 'lost', DEMO_EXPIRED: 'lost',
   DEMO_UNAVAILABLE: 'lost', DEMO_BUSY: 'lost', DEMO_FILE: 'unidentified',
+  DEMO_FAILED: 'failed', DEMO_REFUSED: 'failed',
 };
 
 const refused = z.enum(['DEMO_PERMISSION', 'DEMO_BUSY', 'DEMO_FILE', 'DEMO_NAME_TAKEN', 'DEMO_WINDOW',
@@ -227,7 +229,7 @@ function table(worksheet: Record<string, unknown>, utils: Utils): Table {
 }
 
 // The text a user typed next to what Excel kept of it: "85" is the number 85.
-function same(actual: Literal | undefined, expected: Literal): boolean {
+function same(actual: Literal | undefined, expected: { kind: 'value'; v: unknown }): boolean {
   if (!actual || actual.kind === 'formula') return false;
   if (typeof actual.v === 'number') return actual.v === Number(expected.v);
   if (typeof actual.v === 'boolean') return String(actual.v) === String(expected.v).trim().toLowerCase();

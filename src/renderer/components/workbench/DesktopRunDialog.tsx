@@ -163,7 +163,7 @@ export function DesktopRunDialog({ conversationId, onClose }: { conversationId: 
       </>}
       {state && <strong role="status">{live ? (stopping ? c.stopping : c.running.replace('{n}', String(step))) :
         state.file ? c.file.replace('{name}', () => state.file ?? '') :
-        state.status === 'stopped' ? c.stopped : state.status === 'interrupted' ? c.interrupted : c.none}</strong>}
+        state.status === 'stopped' ? c.stopped : state.status === 'interrupted' ? c.runInterrupted : c.none}</strong>}
       {result?.readback && <ReplaySummary readback={result.readback} language={language} />}
       {state && !live && !state.file && result && <p>{replayReason(language, result, 'run')}</p>}
       {shown && !!result?.results.length && <DemoResultTable draft={shown} result={result} />}
