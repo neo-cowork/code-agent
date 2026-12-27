@@ -39,6 +39,16 @@ describe('SessionRepository runtime recovery state', () => {
     repo = new SessionRepository(db);
   });
 
+  it('persists image references on parent tool results and reloads them from the session repository', () => {
+    const images = [{ path: '/workspace/chart.png', mimeType: 'image/png', alt: 'Chart' }];
+    repo.addMessage('session-1', {
+      id: 'result', role: 'tool', content: '', timestamp: 10,
+      toolResults: [{ toolCallId: 'chart', success: true, output: 'Chart ready', metadata: { images } }],
+    });
+    const reloaded = new SessionRepository(db).getMessages('session-1');
+    expect(reloaded[0]?.toolResults?.[0]?.metadata?.images).toEqual(images);
+  });
+
   it('keeps meta messages in model history but excludes them from visible session counts', () => {
     const visibleUser: Message = {
       id: 'visible-user',

@@ -1,3 +1,4 @@
+import { isUserRequest } from '../../../model/userRequest';
 import { isBackgroundWakeRun } from '../backgroundWakeMessage';
 import { normalizeBackgroundTaskReportText } from '../../../services/commandCenter/backgroundTaskReportCleanup';
 import { createTurnStreamSnapshotCapture } from '../../../session/turnStreamSnapshotCapture';
@@ -90,7 +91,7 @@ export function createInferenceStream(ctx: ContextAssemblyCtx, modelMessages: Mo
       if (wake) noteStreamThinking(ctx.runtime.sessionId);
       else emitAssistantMessageDelta(ctx, 'reasoning', chunk.content);
     } else if (chunk.type === 'tool_call_start') {
-      const latestUserMessage = [...modelMessages].reverse().find((message) => message.role === 'user');
+      const latestUserMessage = modelMessages.findLast(isUserRequest);
       commandCenterPreannounce = emitCommandCenterToolStart({
         toolName: chunk.toolCall?.name,
         locale: getConfigService().getSettings().ui?.language ?? 'zh',
@@ -220,7 +221,7 @@ export function createInferenceStream(ctx: ContextAssemblyCtx, modelMessages: Mo
         return { type: 'text', content: hostReply, finishReason: 'stop', usage, actualModel, actualProvider, fallback, runtimeDiagnostics };
       }
       if (!holdContent && !ctx.runtime.control.isCancelled) { contentStreamFilter.finish(response.content); narrationHold.settle((response.toolCalls?.length ?? 0) > 0); }
-      return finishCommandCenterPreannounce(response, commandCenterPreannounce, extractUserRequestText([...modelMessages].reverse().find((message) => message.role === 'user')), ctx.runtime.turn, ctx.runtime.messages, ctx.runtime.persistMessage);
+      return finishCommandCenterPreannounce(response, commandCenterPreannounce, extractUserRequestText(modelMessages.findLast(isUserRequest)), ctx.runtime.turn, ctx.runtime.messages, ctx.runtime.persistMessage);
     },
   };
 }
