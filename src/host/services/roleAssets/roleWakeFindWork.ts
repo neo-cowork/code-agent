@@ -166,13 +166,19 @@ function roleKeys(proposal: RoleWakeProposal): string[] {
 // Older dismissals already store normalized duties|routine. Preserve word
 // boundaries for new drafts so English paraphrases can also be compared.
 const segmenter = new Intl.Segmenter('zh', { granularity: 'word' });
+
+// Keep a count attached to its entire schedule, including "once every Friday".
+// A standalone "once" or "week" can still be part of the work itself.
+const cadencePhrases = [
+  /(?:each|every|per|a)\s+(?:day|week|month|quarter|year)/,
+  /(?:each|every|on|per)\s+(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday)s?/,
+  /(?:on\s+a\s+)?(?:daily|weekly|monthly|quarterly|yearly|annually)(?:\s+basis)?/,
+].map(pattern => pattern.source).join('|');
+const englishCadence = new RegExp(String.raw`\b(?:(?:once|twice)\s+)?(?:${cadencePhrases})\b`, 'gu');
+
 function workTerms(text: string): Set<string> {
-  // Strip frequency phrases before segmentation so "every week" and "weekly"
-  // contribute equally, without treating "every" or "week" alone as stop words.
   const work = text.normalize('NFKC').toLowerCase()
-    .replace(/\b(?:(?:once|twice)\s+)?(?:each|every|per|a)\s+(?:day|week|month|quarter|year)\b/gu, ' ')
-    .replace(/\b(?:each|every|on)\s+(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday)s?\b/gu, ' ')
-    .replace(/\b(?:(?:on\s+a|once|twice)\s+)?(?:daily|weekly|monthly|quarterly|yearly|annually)(?:\s+basis)?\b/gu, ' ')
+    .replace(englishCadence, ' ')
     .replace(/每(?:个)?(?:周|星期|礼拜)[一二三四五六日天]?|每(?:天|日|月|年|季度)/gu, ' ');
   return new Set(Array.from(segmenter.segment(work))
     .filter(({ isWordLike, segment }) => isWordLike && segment.length > 1)

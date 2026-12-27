@@ -599,6 +599,18 @@ describe('roleWakeFindWork — ① wakeRole 行为', () => {
       unrelated: ['New hires', 'Recruiter', 'Track candidates', 'Review candidates every Friday'],
     },
     {
+      topic: 'once every Friday',
+      original: ['Invoice review', 'Invoice auditor', 'Track invoices', 'Review invoices every Friday'],
+      rewritten: ['Weekly billing check', 'Billing reviewer', 'Track invoices', 'Review invoices once every Friday'],
+      unrelated: ['New hires', 'Recruiter', 'Track candidates', 'Review candidates once every Friday'],
+    },
+    {
+      topic: 'counted weekday with an implicit subject',
+      original: ['Invoice review', 'Invoice auditor', 'Track invoices', 'Review twice on Mondays'],
+      rewritten: ['Weekly billing check', 'Billing reviewer', 'Track invoices', 'Check each Monday'],
+      unrelated: ['Refunds', 'Refund reviewer', 'Track invoices', 'Check refunds twice on Mondays'],
+    },
+    {
       topic: 'equivalent Chinese cadence',
       original: ['每周审单', '票据员', '跟踪发票', '每周核对发票'],
       rewritten: ['账务复核', '账务专员', '核对发票', '每个星期五检查发票'],
