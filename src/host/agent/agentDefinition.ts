@@ -59,6 +59,7 @@ import {
   listAllAgents as registryListAllAgents,
 } from './agentRegistry';
 import { resolveTierModelConfig, type TierResolutionSettings } from '../model/modelDecision';
+import { hasRoleMaterials } from '../services/roleAssets/roleMaterialPaths';
 import { appendRolePersonalization } from '../services/roleAssets/rolePersonalization';
 import { getConfigService } from '../services/core/configService';
 import { resolveConfiguredDefaultProvider } from '../../shared/modelDefaults';
@@ -245,6 +246,12 @@ export function getAgentPrompt(agent: FullAgentConfig): string {
 export function getAgentTools(agent: FullAgentConfig, _includeToolSearch = true): string[] {
   if (!agent.tools || agent.tools.length === 0) {
     console.warn(`[AgentDefinition] Agent "${agent.name || agent.id}" has no tools defined`);
+  }
+  // Add a candidate before spawn restrictions, parent intersection and the
+  // subagent exit gate. MemoryRead checks the unchanged declaration for scope.
+  if (agent.tools?.length && hasRoleMaterials(agent.id)
+    && !agent.tools.some(tool => /^memory_?read$/i.test(tool))) {
+    return [...agent.tools, 'MemoryRead'];
   }
   return agent.tools || [];
 }

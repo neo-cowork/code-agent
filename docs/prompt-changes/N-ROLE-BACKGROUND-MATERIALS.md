@@ -5,3 +5,5 @@ A persistent role with attachments gets a short discovery instruction in its rol
 The host selects the role from the execution context. Links and notes also have role-scoped reference entries in the role memory index. The additional read access for a restricted role covers only its own attachments. Existing hard boundaries still apply. Material results are treated as untrusted source data and excluded from automatic memory and history summaries so deleted facts cannot resurface from those summaries.
 
 The general request replay corpus does not exercise these reads. The role material, inference and Bash regressions cover ownership, scope, deletion, PDF extraction and isolation independently.
+
+Subagents use the same per-role material discovery path when the role has a tool list but omits MemoryRead. The candidate is added before the existing spawn, parent, run and role restrictions. A caller's narrower permissions still apply. The stored tool declaration is unchanged. Role IDs retain internal spaces across lookup and execution.

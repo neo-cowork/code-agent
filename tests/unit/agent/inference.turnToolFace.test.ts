@@ -26,6 +26,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { addRoleMaterial, deleteRoleMaterial } from '../../../src/host/services/roleAssets/roleMaterials';
 import { memoryReadModule } from '../../../src/host/tools/modules/lightMemory/memoryRead';
+import { applySubagentToolExitGate, resolveSubagentToolAccess } from '../../../src/host/agent/subagentExecutorToolDefs';
+import { getAgentTools } from '../../../src/host/agent/agentDefinition';
 import { resolveTurnToolFace } from '../../../src/host/agent/runtime/turnToolFace';
 import { resolveRoleChatToolFace } from '../../../src/host/app/morningBriefSaveDraftTools';
 import { getTextForegroundToolNamesForPrompt } from '../../../src/host/app/sessionCommandCenterBrain';
@@ -292,6 +294,36 @@ describe('ordered tool faces through production inference', () => {
       expect(await finalNames(restricted)).not.toContain('EpisodicRecall');
     }
     expect(resolveRoleChatToolFace(prompt, allowedToolNames, ['Read'], 'reader', true)).not.toContain('EpisodicRecall');
+  });
+
+  it('offers attached materials to the subagent without mutating the declaration or bypassing a run denial', async () => {
+    const id = 'delegate';
+    const tools = ['Read', 'Write', 'WebSearch'];
+    const agent = { id, name: id, description: id, prompt: id, tools };
+    roles.values.set(id, agent);
+    expect(getAgentTools(agent)).toEqual(tools);
+    const item = await addRoleMaterial(id, { kind: 'text', title: 'Dock', content: 'Cedar-731' });
+    expect(getAgentTools(agent)).toEqual(['Read', 'Write', 'WebSearch', 'MemoryRead']);
+    expect(agent.tools).toEqual(['Read', 'Write', 'WebSearch']);
+    expect(getAgentTools({ ...agent, id: 'other' })).toEqual(tools);
+    expect(getAgentTools({ ...agent, tools: ['MemoryRead'] })).toEqual(['MemoryRead']);
+    const resolver = {
+      getDefinition: (name: string): ToolDefinition => ({
+        name, description: name, inputSchema: { type: 'object' }, outputSchema: { type: 'string' },
+        requiresPermission: false, permissionLevel: 'read',
+      }),
+    };
+    const availableTools = getAgentTools(agent);
+    const candidates = await resolveSubagentToolAccess({ availableTools }, { resolver }, { availableTools: [] }, { toolPool: [] });
+    expect(applySubagentToolExitGate(candidates, { roleId: id, runPolicy: {} }).toolNames).toContain('MemoryRead');
+    expect(applySubagentToolExitGate(candidates, {
+      roleId: id, runPolicy: { deniedToolNames: ['MemoryRead'] },
+    }).toolNames).not.toContain('MemoryRead');
+    const narrowed = await resolveSubagentToolAccess({ availableTools }, { resolver }, { availableTools: tools }, { toolPool: tools });
+    expect(applySubagentToolExitGate(narrowed, { roleId: id, runPolicy: {} }).toolNames).not.toContain('MemoryRead');
+    expect(isToolDeniedForRun(turn('brief', { deniedToolNames: ['MemoryRead'] }, id).runtime, 'MemoryRead')).toBe(true);
+    await deleteRoleMaterial(id, item.id);
+    expect(getAgentTools(agent)).toEqual(tools);
   });
 
   it('G4 adds only own material reads for a restricted role, with hard boundaries last', async () => {

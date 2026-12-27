@@ -27,7 +27,7 @@ import path from 'node:path';
 import { resolveBashWorkingDirectory, resolveToolWriteTargets, type ResolveToolWriteTargetsInput } from '../tools/writeTargets';
 import { getHomeDir, getUserConfigDir } from '../config/configPaths';
 import { resolveCanonicalRunPath } from '../runtime/runContext';
-import { lenientCommandWords } from './commandParse';
+import { lenientCommandWords, parseShellCommand } from './commandParse';
 import { materialReferenceId } from '../services/roleAssets/roleMaterialPaths';
 import { ROLE_ASSETS } from '../../shared/constants/memory';
 import { CONFIG_DIR_NEW } from '../../shared/constants/configDir';
@@ -530,6 +530,15 @@ function isRoleMaterialPath(candidate: string, configDir: string): boolean {
   }));
 }
 
+// Recursive tools can reach a protected file from above the roles directory.
+// Detect directory walks separately so ordinary commands such as ls and
+// docker build retain their existing sandbox decisions even in the data dir.
+function walksDirectories(command: string, words: string[]): boolean {
+  if (words.some(word => word.includes('**') || word === '--recursive' || /^-[a-zA-Z]*[rR]/.test(word))) return true;
+  const walkers = new Set(['find', 'gfind', 'fd', 'fdfind', 'rg', 'ripgrep', 'ag', 'ack', 'tree', 'du', 'tar', 'rsync']);
+  return parseShellCommand(command).executions.some(({ program }) => walkers.has(path.basename(program)));
+}
+
 // Reject explicit shell targets before selecting foreground, background or PTY,
 // including paths in redirections and commands that may later degrade on wrap.
 // Sandbox masks remain the enforcement mechanism for dynamically computed paths.
@@ -538,8 +547,13 @@ export function targetsRoleMaterial(command: string, cwd: string, protectedPaths
   const config = getUserConfigDir();
   const roots = uniqueStrings([...protectedPaths, ...protectedPaths.map(materialRealPath)]);
   const words = lenientCommandWords(command);
-  const paths = new Set([cwd, ...words, ...words.flatMap(word => word.split(/[\s"'=;<>|()]+/))]);
+  const recursive = walksDirectories(command, words);
+  const paths = new Set([...words, ...words.flatMap(word => word.split(/[\s"'=;<>|()]+/))]);
   const roleRoots = [path.join(config, ROLE_ASSETS.ROLES_DIR), path.join(materialRealPath(config), ROLE_ASSETS.ROLES_DIR)];
+  const current = materialRealPath(cwd);
+  if (roots.some(root => isSameOrChild(current, root))) return true;
+  // A recursive search with no explicit path can start at the data directory.
+  if (recursive && isSameOrChild(current, materialRealPath(config)) && roots.some(root => isSameOrChild(root, current))) return true;
   for (const word of paths) {
     if (!word) continue;
     const expanded = word.replace(/^\$\{?CODE_AGENT_DATA_DIR\}?(?=\/|$)/, config)
@@ -548,12 +562,13 @@ export function targetsRoleMaterial(command: string, cwd: string, protectedPaths
     const actual = materialRealPath(candidate);
     if (roots.some(root => isSameOrChild(candidate, root) || isSameOrChild(actual, root))) return true;
     // Passing a role directory to a recursive utility also targets the store.
-    if (word !== cwd && roleRoots.some(root => isSameOrChild(actual, root))
+    if ((recursive || roleRoots.some(root => isSameOrChild(actual, root)))
       && roots.some(root => isSameOrChild(root, actual))) return true;
     if (globLiteralPrefix(expanded) === expanded) continue;
     // A glob can cross the root before its final component (roles/*/materials/*).
     for (let pattern = candidate; pattern !== path.dirname(pattern); pattern = path.dirname(pattern)) {
       if (roots.some(root => path.matchesGlob(root, pattern))) return true;
+      if (recursive && roleRoots.some(root => path.matchesGlob(root, pattern) || path.matchesGlob(path.dirname(root), pattern))) return true;
     }
   }
   return false;

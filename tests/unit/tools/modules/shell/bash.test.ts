@@ -1261,6 +1261,45 @@ describe('bashModule OS 沙箱 gating（bypassPermissions）', () => {
     process.env.OS_SANDBOX_ENABLED = 'true';
   });
 
+  it.each(['off', 'unavailable', 'wrap failure'])('protects recursive ancestor reads by another role with sandbox %s', async (state) => {
+    const dir = mkdtempSync(join(tmpdir(), 'recursive-materials-'));
+    const data = join(dir, 'data');
+    const work = join(dir, 'work');
+    mkdirSync(work);
+    writeFileSync(join(work, 'report.txt'), 'public-control');
+    vi.stubEnv('CODE_AGENT_DATA_DIR', data);
+    vi.stubEnv('OS_SANDBOX_ENABLED', state === 'off' ? 'false' : 'true');
+    vi.mocked(getSandboxManager().isAvailable).mockReturnValue(state !== 'unavailable');
+    if (state === 'wrap failure') wrapMock.mockImplementation(() => { throw new Error('sandbox unavailable'); });
+    const handler = await bashModule.createHandler();
+    const run = (command: string, workingDir = work) => handler.execute({ command },
+      makeCtx({ workingDir, subagent: { agentRole: 'reader-b' } }), allowAll);
+    try {
+      const note = await addRoleMaterial('owner-a', { kind: 'text', title: 'private-index', content: 'private-reference' });
+      const file = await addRoleMaterial('owner-a', {
+        kind: 'file', title: 'report.md', base64: Buffer.from('private-copy').toString('base64'),
+      });
+      symlinkSync(data, join(work, 'alias'));
+      for (const [command, cwd] of [
+        [`grep -r private- "${data}"`, work], ['find . -type f', data], ['rg private-', data],
+        ['ls -R alias', work], ['grep -r private- ..', work], ['find "$CODE_AGENT_DATA_DIR"', work],
+      ]) {
+        const result = await run(command, cwd);
+        expect(result, command).toMatchObject({ ok: false, code: 'PERMISSION_DENIED' });
+        expect(JSON.stringify(result)).not.toMatch(/private-(index|reference|copy)|material-[0-9a-f]/);
+      }
+      const control = await run('grep -r public-control report.txt');
+      expect(control).toMatchObject({ ok: true, output: expect.stringContaining('public-control') });
+      if (state === 'wrap failure') expect(wrapMock).toHaveBeenCalled();
+      await deleteRoleMaterial('owner-a', note.id);
+      await deleteRoleMaterial('owner-a', file.id);
+      expect(await run('find . -type f', data)).toMatchObject({ ok: true });
+    } finally {
+      vi.unstubAllEnvs();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it.each(['on', 'off', 'unavailable', 'wrap failure'])('G5 preserves unrelated Bash decisions with sandbox %s', async (state) => {
     const dir = mkdtempSync(join(tmpdir(), 'materials-bash-'));
     vi.stubEnv('CODE_AGENT_DATA_DIR', dir);

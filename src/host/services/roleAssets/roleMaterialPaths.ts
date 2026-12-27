@@ -18,9 +18,9 @@ export function isRoleMaterialRead(call: { name?: string; arguments?: Record<str
 }
 
 export function validMaterialRole(roleId: string): boolean {
-  return typeof roleId === 'string' && isSafeRoleId(roleId)
-    && /^[\p{L}\p{N}_-][\p{L}\p{N}_.-]{0,127}$/u.test(roleId)
-    && !/\.$|^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(roleId);
+  return typeof roleId === 'string' && isSafeRoleId(roleId) && roleId === roleId.trim()
+    && /^[\p{L}\p{N}_-][\p{L}\p{N}_. -]{0,127}$/u.test(roleId)
+    && !/\.$|^(?:con|prn|aux|nul|com[1-9]|lpt[1-9]) *(?:\.|$)/i.test(roleId);
 }
 
 // The synchronous tool resolver needs a presence check, never the material bodies.

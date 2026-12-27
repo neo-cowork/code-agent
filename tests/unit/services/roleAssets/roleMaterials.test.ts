@@ -125,8 +125,7 @@ it('G1 stores simultaneous references as real role memories and removes their fi
   expect(await buildRoleContextBlock(roleId)).not.toContain('scope="materials"');
 });
 
-it('G3 reads selectable PDF text through IPC and MemoryRead without injecting it', async () => {
-  const roleId = 'role-a';
+it.each(['role-a', 'Harbor Ops'])('G3 reads selectable PDF text through IPC and MemoryRead without injecting it for %s', async (roleId) => {
   const doc = new PDFDocument();
   const chunks: Buffer[] = [];
   const bytes = new Promise<Buffer>((resolve, reject) => {
@@ -147,6 +146,25 @@ it('G3 reads selectable PDF text through IPC and MemoryRead without injecting it
   expect(await listScopedMemories({ roleId, scope: 'role' })).toEqual([]);
   expect(await deleteRoleMaterial(roleId, data.id)).toBe(true);
   expect(await readAs(roleId, data.id)).toMatchObject({ ok: false });
+});
+
+it('keeps the exact internal spaces of a persistent role without accepting aliases', async () => {
+  const roleId = 'Harbor Ops';
+  const note = await addRoleMaterial(roleId, { kind: 'text', title: 'Brief', content: 'Pack 413 cartons.' });
+  const link = await addRoleMaterial(roleId, { kind: 'link', title: 'Dispatch', content: 'https://example.org/route' });
+  expect(await listRoleMaterials(roleId)).toHaveLength(2);
+  expect(await listRoleMaterials('HarborOps')).toEqual([]);
+  expect(await listRoleMaterials('Harbor  Ops')).toEqual([]);
+  expect(await readAs(roleId, note.id)).toMatchObject({ ok: true, output: expect.stringContaining('413') });
+  expect(await readAs(roleId, link.id)).toMatchObject({ ok: true, output: expect.stringContaining('example.org') });
+  expect(await readAs('HarborOps', note.id)).toMatchObject({ ok: false });
+  for (const invalid of [' Harbor Ops', 'Harbor Ops ', 'Harbor Ops.', 'CON .txt', 'con', 'NUL.md', 'a/../b', 'a\\b', 'a\tb']) {
+    await expect(listRoleMaterials(invalid)).rejects.toThrow('ROLE_MATERIAL_INVALID_ROLE');
+  }
+  expect(await deleteRoleMaterial(roleId, link.id)).toBe(true);
+  expect(await listRoleMaterials(roleId)).toEqual([note]);
+  expect(await deleteRoleMaterial(roleId, note.id)).toBe(true);
+  expect(await listRoleMaterials(roleId)).toEqual([]);
 });
 
 it('G6 prevents attached facts from being summarized back into history, including after replay', async () => {
