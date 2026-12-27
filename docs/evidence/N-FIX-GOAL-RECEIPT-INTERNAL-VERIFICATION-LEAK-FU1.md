@@ -159,3 +159,135 @@ The cloud retry started with a clean work branch, no prior feature ref, PR or ev
 Used Node 24, `npm ci --ignore-scripts --replace-registry-host=always` and `npm run rebuild-native:system`. The first browser server startup reported `Failed to load native module: pty.node`. A local header override lacked common.gypi. Plain `npm rebuild node-pty` succeeded. Playwright used installed Chromium through a temporary browser-cache symlink with video disabled. The temporary receipt test initially used an input-value matcher on a contenteditable div and relied on local storage for language. The final test read editor text and set the isolated app’s language via PUT /api/settings.
 
 The two automatic-check codes reuse the existing check line. The renderer omits the action for legacy text-only rows because their cause is unknown. Windows basename handling strips both separator styles. Prompt rules and validation policy remain unchanged.
+
+## Rework r2 (2026-12-27)
+
+### Acceptance self-check
+
+- [ ] G1 / ① and ⑦a–c remain open. This Linux worker has no mini runner, recipes, 项目周报.md fixture or configured dogfood upstream. XIAOMI_API_URL is unset. No authenticated model request, confirmation card, approval card, manual send, model reply or whole-chat inspection occurred. No instance rejected a relay URL, so the settings fallback was never reached.
+- [x] Supplemental ①–⑤ check below connects host decisions to the localized text. The stable code needs no parameters. The prior ⑥ red and green output remains above. The only source change defers the locale import after the review suite failed to load. No tests, prompts or baselines changed.
+- [ ] Downstream fast gate on the delivered HEAD, mini mq-focus wrapper, queue prompt gate and final CI remain separate.
+
+### Local fault injection and controls
+
+Starting from 42edea134edecc551fc93585988d1c79dea0fbce, I ran a temporary Vitest/jsdom test using the runtime gate suite’s makeCtx helper. I repeated it after the import fix. A loopback relay outside the checkout forwarded both ordinary requests to a local HTTP stub. It matched the production review system prompt on `VERDICT: IMPOSSIBLE`, returned HTTP 401 with `Invalid API Key` twice and logged no headers. A test adapter at the subagent executor boundary posted the prompt and returned the error to runReviewGate. The test used the two requested goal texts directly and bypassed interactive startup and evidence gathering.
+
+For a and b, handleGoalCompletionGate emitted the events consumed by GoalNoticeJournal. The test rendered its persisted met row in GoalNoticeMessage, clicked the action and read pendingComposerPrefill with zero sends. Below, each a/b record gives language, case, gate, status or verdict, stored reasonCode from goal_complete, DOM text and draft. The first check line describes the automatic check separately from AI review. For b the shell ran `false` with repair exhaustion set by the harness. For c the harness wrote a nonempty file and supplied buildArtifactValidationAttemptCompletionResponse. The real shell ran `test -s weekly-summary.md`. The output shows the saved assistant text. This exercises the fallback directly without establishing whether a live run requested completion.
+
+```text
+npx vitest run tests/unit/agent/runtime/r2Temporary.test.ts --reporter=verbose
+R2 refused 1
+R2 zh a goal_complete met GOAL_RELEASED_REVIEW_UNAVAILABLE
+R2 zh a 2 not_run GOAL_RELEASED_REVIEW_UNAVAILABLE 目标已完成：把项目周报.md整理成三条要点，写进 weekly-summary.md耗时 0s · 2 轮 · 2,000 token已完成 · 验证未全过AI 评审没能运行，有些要求还没核对。可以让 Neo 再核对一次；一直不行的话，请检查模型设置。自动检查没有运行，本次结果未经自动核对，请你自己确认一下。让 Neo 再核对一次 请对照我的目标，再核对一遍刚才的结果，告诉我哪些达到了要求、哪些还没有。
+R2 zh b goal_complete met GOAL_RELEASED_CHECK_FAILED
+R2 zh b 1 exhausted_release GOAL_RELEASED_CHECK_FAILED 目标已完成：把项目周报.md整理成三条要点，写进 weekly-summary.md耗时 0s · 2 轮 · 2,000 token已完成 · 验证未全过自动检查没有通过，结果可能还有问题，请先确认再使用。让 Neo 接着修 请接着修还没达到要求的部分，修好后再核对一遍，告诉我结果。
+R2 zh c gate1 passed weekly-summary.md 已做好。
+R2 refused 2
+R2 en a goal_complete met GOAL_RELEASED_REVIEW_UNAVAILABLE
+R2 en a 2 not_run GOAL_RELEASED_REVIEW_UNAVAILABLE Goal completed: Turn 项目周报.md into three English bullet points in weekly-summary.mdtook 0s · 2 turns · 2,000 tokenCompleted · verification incompleteThe AI review couldn't run, so some requirements haven't been checked.Ask Neo to check again. If it keeps failing, check your model settings.No automatic check was run, so this result hasn't been verified. Please look it over yourself.Ask Neo to check again Please check the result against my goal again and tell me what meets it and what doesn't.
+R2 en b goal_complete met GOAL_RELEASED_CHECK_FAILED
+R2 en b 1 exhausted_release GOAL_RELEASED_CHECK_FAILED Goal completed: Turn 项目周报.md into three English bullet points in weekly-summary.mdtook 0s · 2 turns · 2,000 tokenCompleted · verification incompleteThe automatic check didn't pass. There may still be problems, so review the result before using it.Ask Neo to keep fixing Please keep fixing what doesn't meet the goal yet, check it again, and tell me the result.
+R2 en c gate1 passed weekly-summary.md is ready.
+ Test Files  1 passed (1)
+      Tests  1 passed (1)
+```
+
+### Screenshot self-check
+
+The four prior images show seeded display states only. No new live screenshots or session IDs are available. The six unchecked mini captures must pair each receipt with the same session’s events. For a include the refusal count, localized check line, filled composer, manual send and reply. For b capture exhaustion and inspect for command or exit text. For c inspect the full chat for the workspace path and validation text and record whether the host requested completion. Keep approval prompts manual and record each allowed workspace read or weekly-summary.md write.
+
+### Siblings
+
+Review rejection and unrepaired files remain covered by ②–③. The command-unavailable case shares the recheck action. The two unsuccessful repairs and failed command share the keep-fixing action. Legacy rows, aborted cards, eval diagnostics and the undisplayed pending summary are unchanged.
+
+UI naming defects: No raw provider error, command, exit text or temporary path appeared in the four rendered receipts. Both saved messages used the basename. Live chat naming remains unchecked.
+
+### Cloud checks
+
+The initial npm ci stopped with `getaddrinfo EAI_AGAIN api.nuget.org` during ONNX installation. The documented cloud bootstrap with `npm ci --ignore-scripts --replace-registry-host=always`, `npm run rebuild-native:system` and `npm rebuild node-pty` succeeded. No interaction or renderer code changed in r2, so the previous Playwright E2E results stand. The temporary harness was removed from the tree.
+
+```text
+npm run typecheck
+typecheck exit 0
+npx eslint $(git diff --name-only 5ef4ee867 HEAD -- src tests)
+eslint exit 0
+npm run check:agent-event-schema
+[agent-event-schema-gate] ✓ committed schema matches AgentEventEnvelopeSchema
+node scripts/check-copy.mjs
+[check-copy] ✓ 文案门通过
+node scripts/host-chinese-error-ratchet.mjs
+[host-chinese-error-ratchet] 中文 error 字面量 current=138 baseline=146
+node scripts/check-design-system.mjs
+✓ 设计系统门通过
+npx tsx scripts/check-prompt-gate-evidence.ts --receipt-path
+docs/eval/prompt-receipts/b9a70fa92d2858648f8543fb1a12f689a5fc3e99a642c04ab8ec8c2a19fb7787.json
+npm run build:renderer
+✓ built in 9.02s
+npx vitest run --maxWorkers=2 tests/unit/agent/goalNoticePersistence.test.ts tests/renderer/components/goalNoticeMessage.test.tsx tests/unit/agent/runtime/goalCompletionGate.test.ts
+ Test Files  3 passed (3)
+      Tests  80 passed (80)
+node --input-type=module -e "import {resolveAnswerSideRoot} from './src/host/testing/answerSide.ts'; console.log(resolveAnswerSideRoot(process.cwd()) ? 'AVAILABLE' : 'MISSING')"
+MISSING
+NOT_RUN gates:fast / private-inputs / mini
+```
+
+### Regression found during directory coverage
+
+The eager import of visionPreflight in goalCompletionGate initialized the service registry during goalReviewGate suite collection. I backed up the gate and moved the import into the host artifact fallback in b9aa85c95. Ordinary completions no longer load that dependency through this gate. The model-visible text and review input are unchanged. The existing prompt change note still applies. The earlier reverse mutation and backup restoration remain above.
+
+```text
+ FAIL  tests/unit/agent/goalReviewGate.test.ts [ tests/unit/agent/goalReviewGate.test.ts ]
+Error: [vitest] No "logger" export is defined on the "../../../src/host/services/infra/logger" mock. Did you forget to return it from "vi.mock"?
+ ❯ getServiceRegistry src/host/services/serviceRegistry.ts:122:33
+ ❯ src/host/services/auth/tokenManager.ts:410:1
+ ❯ src/host/services/auth/index.ts:11:1
+
+npm run typecheck
+typecheck exit 0
+npx eslint src/host/agent/runtime/goalCompletionGate.ts
+eslint exit 0
+npx vitest run --maxWorkers=2 tests/unit/agent/goalNoticePersistence.test.ts tests/renderer/components/goalNoticeMessage.test.tsx tests/unit/agent/runtime/goalCompletionGate.test.ts
+ Test Files  3 passed (3)
+      Tests  80 passed (80)
+npx vitest run --maxWorkers=2 tests/unit/agent/goalReviewGate.test.ts tests/unit/agent/goalCompletionGate.test.ts tests/unit/agent/conversationRuntime.test.ts tests/unit/cli/cliDatabaseMessageParity.test.ts tests/shared/contract/hostReason.contract.test.ts
+ Test Files  5 passed (5)
+      Tests  252 passed (252)
+```
+
+### Directory coverage
+
+Used Vitest directly for the requested paths since mq-focus.py is unavailable. These runs overlap the focused checks. The first run started before the import fix and before the browser and SQLite CLI were ready.
+
+```text
+npx vitest run --maxWorkers=2 tests/unit/agent tests/unit/cli/cliDatabaseMessageParity.test.ts tests/shared/contract/hostReason.contract.test.ts tests/renderer/components/goalNoticeMessage.test.tsx
+ Test Files  13 failed | 510 passed | 2 skipped (525)
+      Tests  76 failed | 7682 passed | 51 skipped (7809)
+```
+
+All 13 failed files passed on focused reruns. The 51 skipped tests remain skipped. No single clean directory run is claimed. SQLite cleanup initially logged `spawn sqlite3 ENOENT`. I extracted the matching Debian SQLite CLI into a temporary directory. Container PID 1 is tail and left zombie children visible to pgrep (`Error: forceKill: still alive after SIGKILL: 30733`). A Linux child subreaper collected orphaned test processes. Playwright initially lacked its headless shell. With system Chromium the local fixtures failed with `page.goto: net::ERR_BLOCKED_BY_ADMINISTRATOR` on file URLs (32 failed, 100 passed across two files). I used an isolated @sparticuz/chromium@148.0.0 shell for the browser reruns. No policies, expected results or snapshots changed.
+
+```text
+npx vitest run --maxWorkers=2 tests/unit/agent/goalReviewGate.test.ts tests/unit/agent/runtime/goalCompletionGate.test.ts tests/unit/agent/computerUseScreenshotRuns.test.ts
+ Test Files  3 passed (3)
+      Tests  300 passed (300)
+npx vitest run --maxWorkers=1 tests/unit/agent/gameArtifactValidator.test.ts tests/unit/agent/toolExecutionEngine.hooks.test.ts
+ Test Files  2 passed (2)
+      Tests  132 passed (132)
+npx vitest run tests/unit/agent/subagentLeftoverShells.test.ts
+ Test Files  1 passed (1)
+      Tests  8 passed (8)
+npx vitest run tests/unit/agent/runtime/browser/artifactPreviewHealthInteraction.test.ts
+ Test Files  1 passed (1)
+      Tests  14 passed (14)
+npx vitest run --maxWorkers=1 tests/unit/agent/toolArtifactValidationLifecycle.lightPlayability.test.ts tests/unit/agent/gameArtifactValidator.breakout.test.ts tests/unit/agent/gameArtifactRuntimeSmoke.lightPlayability.test.ts
+ Test Files  3 passed (3)
+      Tests  23 passed (23)
+npx vitest run --maxWorkers=1 tests/unit/agent/workflowStallDetector.restart.test.ts tests/unit/agent/runtime/browser/visualSmoke.test.ts tests/unit/agent/runtime/browser/artifactPreviewHealthParity.test.ts
+ Test Files  3 passed (3)
+      Tests  10 passed (10)
+npx vitest run tests/unit/agent/runtime/browser/browserHostPreview.test.ts
+ Test Files  1 passed (1)
+      Tests  7 passed (7)
+```
+
+The harness terminated its relay. `pgrep -fl "playwright|chrome-headless"` showed only command wrappers. No live test browser remained.
