@@ -728,7 +728,7 @@ export const GeneralSettings: React.FC = () => {
                           </div>
                         </div>
                       </td>
-                      <td className="px-3 py-3 align-middle">
+                      <td className="px-3 py-3 align-middle whitespace-nowrap">
                         {row.selected ? (
                           <span className="inline-flex items-center gap-1 rounded border border-badge-info/30 bg-blue-500/10 px-2 py-1 text-badge-info">
                             <CheckCircle className="h-3 w-3" />
@@ -741,12 +741,12 @@ export const GeneralSettings: React.FC = () => {
                         )}
                       </td>
                       <td className="@max-[700px]:hidden px-3 py-3 align-middle text-zinc-300">{row.operationScope}</td>
-                      <td className="px-3 py-3 align-middle">
+                      <td className="px-3 py-3 align-middle whitespace-nowrap">
                         <span className={`inline-flex rounded border px-2 py-1 ${getRiskClass(row.riskLevel)}`}>
                           {row.riskLabel}
                         </span>
                       </td>
-                      <td className="px-3 py-3 align-middle">
+                      <td className="px-3 py-3 align-middle whitespace-nowrap">
                         <div className="flex justify-end">
                           <button
                             type="button"
@@ -838,7 +838,7 @@ export const GeneralSettings: React.FC = () => {
                           </div>
                         </div>
                       </td>
-                      <td className="px-3 py-3 align-top">
+                      <td className="px-3 py-3 align-top whitespace-nowrap">
                         <span className={`inline-flex rounded border px-2 py-1 ${
                           row.selected
                             ? 'border-zinc-500 bg-zinc-800 text-zinc-200'
@@ -849,7 +849,7 @@ export const GeneralSettings: React.FC = () => {
                         </span>
                       </td>
                       <td className="@max-[700px]:hidden px-3 py-3 align-top text-zinc-300">{row.exposureLabel}</td>
-                      <td className="px-3 py-3 align-top">
+                      <td className="px-3 py-3 align-top whitespace-nowrap">
                         <div className="flex justify-end">
                           <button
                             type="button"
