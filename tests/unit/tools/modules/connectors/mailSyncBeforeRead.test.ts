@@ -444,7 +444,10 @@ describe('accounts without IMAP sync activity', () => {
   const begin = 'Beginning to check for mail with progress 0x1';
   const end = 'Finished checking for mail';
 
-  it.each([[begin], [begin, end], [begin, 'Connected to server', 'Failed to connect to server', end]])(
+  it.each([
+    [begin], [begin, end], [begin, 'Connected to server', 'Failed to connect to server', end],
+    [begin, end, 'Connected to server', end],
+  ])(
     'an incomplete or failed POP check never vouches for a quiet inbox (%s)', async (...steps) => {
       syncReplies = ['POP|checked'];
       inboxReplies = [`POP|${localIso(clock - 72 * HOUR_MS)}`];
@@ -814,6 +817,34 @@ describe('list_messages with incomplete Mail logs', () => {
     const result = await runMail(list);
     expect(result.ok && result.meta?.mailSync).toEqual({
       ok: false, accounts: ['Work'], failures: [{ account: 'Wolf', reason: 'offline' }], reused: false,
+    });
+  });
+
+  it.each([
+    ['stream', 'saved', true],
+    ['broad', 'stream', true],
+    ['saved', 'stream', true],
+    ['saved', 'saved', true],
+    ['stream', 'saved', false],
+    ['broad', 'stream', false],
+  ] as const)('IMAP retry: failure in %s, fetch in %s, success later: %s', async (failureSource, fetchSource, later) => {
+    syncReplies = [work];
+    inboxReplies = [workInbox + '\n#account|Work'];
+    const fetch = logLine('Work', FETCHED, clock + 500);
+    const failure = JSON.stringify({
+      timestamp: logTime(clock + (later ? 100 : 900)), eventMessage: '[Work:0x12] Could not connect: retrying',
+    });
+    // A buffered stream can deliver an older failure after a later fetch.
+    const source = (name: string) => logReply(...[
+      ...(name === fetchSource ? [fetch] : []),
+      ...(name === failureSource ? [failure] : []),
+    ]);
+    logReplies = [source('saved')];
+    streamLog.mockResolvedValueOnce({ stdout: source('stream') });
+    availabilityReply = source('broad');
+    const result = await runMail({ ...list, account: 'Work' });
+    expect(result.ok && result.meta?.mailSync).toEqual({
+      ok: later, accounts: later ? ['Work'] : [], failures: later ? [] : [{ account: 'Work', reason: 'offline' }], reused: false,
     });
   });
 

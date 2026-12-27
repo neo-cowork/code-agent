@@ -110,6 +110,9 @@ it.each([
   ['silent', true],
   ['already local, identical inbox', true],
   ['live only with failed show', true],
+  ['live retry after connection failure', true],
+  ['later live failure', false],
+  ['simultaneous live failure', false],
   ['local move within 30 seconds', false],
   ['both dropped', false],
   ['live offline', false],
@@ -165,6 +168,11 @@ it.each([
       category: 'IMAPSyncActivity', timestamp, eventMessage: `[${owner} - ${folder}] <Sync> ${text}`,
     });
     const fetched = 'Sync UIDs operation finished';
+    if (scenario === 'live retry after connection failure' || scenario === 'later live failure' || scenario === 'simultaneous live failure') {
+      const offset = scenario === 'live retry after connection failure' ? 500 : scenario === 'later live failure' ? 1500 : 1000;
+      const failure = JSON.stringify({ timestamp: logTime(now.getTime() + offset), eventMessage: `[${owner}] Failed to connect to server` });
+      return { stdout: [failure, entry('Inbox', fetched)].join('\n') };
+    }
     if (scenario === 'other folders') return { stdout: ['Sent', 'Archive', 'Trash'].map(f => entry(f, fetched)).join('\n') };
     if (['unchanged', 'local move within 30 seconds', 'both dropped', 'old envelope', 'future date', 'count alone'].includes(scenario)) {
       return { stdout: entry('Inbox', 'Created mailbox sync task') };
@@ -208,7 +216,8 @@ it.each([
     expect(result?.digest.summary).toMatch(/^urgency: can_wait\n/);
     expect(state.log.warn).toHaveBeenCalledWith('Mail sync before read', expect.objectContaining({
       failures: [{ account, reason: scenario === 'unreadable' ? 'script_error'
-        : scenario === 'offline' || scenario === 'live offline' || scenario === 'account failure after quarantine' ? 'offline' : 'not_fetched' }],
+        : ['offline', 'live offline', 'account failure after quarantine', 'later live failure', 'simultaneous live failure'].includes(scenario)
+          ? 'offline' : 'not_fetched' }],
     }));
   }
 });

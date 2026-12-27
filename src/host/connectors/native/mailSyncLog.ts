@@ -42,28 +42,41 @@ async function showMailLog(sinceMs: number, predicate: string): Promise<string> 
   return String(stdout);
 }
 
-function* eventsSince(stdout: string, sinceMs: number): Generator<string> {
+function* eventsSince(stdout: string, sinceMs: number): Generator<{ at: number; message: string }> {
   for (const line of stdout.split('\n')) {
     if (!line.startsWith('{"')) continue;
     try {
       const event = JSON.parse(line) as { eventMessage?: unknown; timestamp?: unknown };
-      if (eventTime(event.timestamp) >= sinceMs) {
-        yield typeof event.eventMessage === 'string' ? event.eventMessage : '';
-      }
+      const at = eventTime(event.timestamp);
+      if (at >= sinceMs) yield { at, message: typeof event.eventMessage === 'string' ? event.eventMessage : '' };
     } catch {
       continue;
     }
   }
 }
 
+// Keep the two sources separate. A complete IMAP fetch can prove a reconnect, but a
+// POP/Exchange finish alone cannot. An explicit "went offline" still vetoes the refresh.
+interface AccountEvents {
+  offline?: boolean;
+  failedAt?: number;
+  fetchedAt?: number;
+  check?: 'started' | 'connected' | 'finished';
+}
+
+function recordFailure(events: AccountEvents, step: string, at: number): void {
+  if (step.includes(WENT_OFFLINE)) events.offline = true;
+  else events.failedAt = Math.max(events.failedAt ?? 0, at);
+}
+
 async function checkAvailability(
-  sinceMs: number, enabled: readonly string[], states: Map<string, InboxSyncLogState>, reportFailure: ReportFailure,
+  sinceMs: number, enabled: readonly string[], unresolved: Map<string, AccountEvents>, reportFailure: ReportFailure,
 ): Promise<LogAvailabilityIssue | undefined> {
   try {
     const stdout = await showMailLog(sinceMs, MAIL_PREDICATE);
     let sawEvent = false;
     let quarantined = false;
-    for (const message of eventsSince(stdout, sinceMs)) {
+    for (const { at, message } of eventsSince(stdout, sinceMs)) {
       sawEvent = true;
       if (message.includes('QUARANTINED DUE TO HIGH LOGGING VOLUME')) quarantined = true;
       // A dropped completion can coincide with an account-level failure outside the IMAP filter.
@@ -72,7 +85,8 @@ async function checkAvailability(
       if (!event || !isFailure(event[2])) continue;
       const label = message.match(INBOX_LABEL)?.[1] ?? event[1];
       const owner = uniqueOwner(label, enabled);
-      if (owner && states.get(owner) === 'none') states.set(owner, 'offline');
+      const events = owner && unresolved.get(owner);
+      if (events) recordFailure(events, event[2], at);
     }
     if (quarantined) return 'quarantined';
     return sawEvent ? undefined : 'no_mail_lines';
@@ -124,51 +138,50 @@ function isFailure(step: string): boolean {
   return /^(Could not connect:|Failed to connect to server|Error fetching|<< Error:)/.test(step) || step.includes(WENT_OFFLINE);
 }
 
-function recordCheck(
-  name: string, step: string, phases: Map<string, 'started' | 'connected'>,
-  states: Map<string, InboxSyncLogState>,
-): void {
-  if (states.get(name) === 'offline') return;
+function recordCheck(events: AccountEvents, step: string): void {
   if (step.startsWith('Beginning to check for mail with progress')) {
-    phases.set(name, 'started');
-    states.set(name, 'none');
-  } else if (phases.get(name) === 'started' && (step === 'Connected to server' || step.startsWith('Connected:'))) {
-    phases.set(name, 'connected');
+    events.check = 'started';
+  } else if (events.check === 'started' && (step === 'Connected to server' || step.startsWith('Connected:'))) {
+    events.check = 'connected';
   } else if (step === 'Finished checking for mail') {
-    if (phases.get(name) === 'connected') states.set(name, 'fetched');
-    phases.delete(name);
+    if (events.check === 'connected') events.check = 'finished';
+    else if (events.check === 'started') delete events.check;
   }
 }
 
 function parseFetches(
   stdout: string, targets: readonly string[], enabled: readonly string[], sinceMs: number, checkedOnly: readonly string[],
-): Map<string, InboxSyncLogState> {
-  const states = new Map<string, InboxSyncLogState>(targets.map((name) => [name, 'none']));
-  const phases = new Map<string, 'started' | 'connected'>();
-  for (const message of eventsSince(stdout, sinceMs)) {
+): Map<string, AccountEvents> {
+  const accounts = new Map<string, AccountEvents>(targets.map(name => [name, {}]));
+  for (const { at, message } of eventsSince(stdout, sinceMs)) {
     const inbox = message.match(INBOX_LABEL);
     const check = !inbox ? message.match(CHECK_LABEL) : null;
     const label = inbox?.[1] ?? check?.[1];
     if (!label) continue;
     const owner = uniqueOwner(label, enabled);
-    if (!owner || !states.has(owner)) continue;
+    const events = owner && accounts.get(owner);
+    if (!owner || !events) continue;
     const step = inbox ? message.slice(inbox[0].length) : check?.[2] ?? '';
     if (isFailure(step)) {
-      states.set(owner, 'offline');
-      continue;
+      recordFailure(events, step, at);
+    } else if (checkedOnly.includes(owner)) {
+      if (check) recordCheck(events, step);
+    } else if (inbox && step.includes(FETCHED)) {
+      events.fetchedAt = Math.max(events.fetchedAt ?? 0, at);
     }
-    if (checkedOnly.includes(owner)) {
-      if (check) recordCheck(owner, check[2], phases, states);
-      continue;
-    }
-    if (inbox && step.includes(FETCHED) && states.get(owner) === 'none') states.set(owner, 'fetched');
   }
-  return states;
+  return accounts;
+}
+
+// Compare event times across sources, never their arrival order. Ties cannot prove recovery.
+function confirms(events: AccountEvents, failedAt: number): boolean {
+  if (events.fetchedAt !== undefined) return events.fetchedAt > failedAt;
+  return !failedAt && events.check === 'finished';
 }
 
 const ALL_FILTER = `((${IMAP_FILTER}) OR (${CHECK_FILTER}))`;
 
-/** Compare complete checks separately. An explicit failure from either source overrides a fetch. */
+/** A live-only confirmation also requires the caller to validate the local account and inbox samples. */
 export async function readInboxSyncLog(
   targets: readonly string[],
   enabled: readonly string[],
@@ -185,17 +198,30 @@ export async function readInboxSyncLog(
     }),
     live,
   ]);
-  const states = parseFetches(saved ?? '', targets, enabled, sinceMs, checkedOnly);
+  const persisted = parseFetches(saved ?? '', targets, enabled, sinceMs, checkedOnly);
   const observed = parseFetches(streamed, targets, enabled, sinceMs, checkedOnly);
-  const availabilityIssue = saved !== undefined && targets.some(name => states.get(name) === 'none')
-    ? await checkAvailability(sinceMs, enabled, states, reportFailure) : undefined;
+  const unresolved = new Map([...persisted].filter(([, events]) =>
+    !events.offline && !confirms(events, events.failedAt ?? 0)));
+  const availabilityIssue = saved !== undefined && unresolved.size
+    ? await checkAvailability(sinceMs, enabled, unresolved, reportFailure) : undefined;
+  const states = new Map<string, InboxSyncLogState>();
   const liveFetches = new Set<string>();
-  for (const name of targets) {
-    if (observed.get(name) === 'offline') states.set(name, 'offline');
-    if (states.get(name) !== 'none') continue;
-    if (observed.get(name) === 'fetched') liveFetches.add(name);
-    if (saved === undefined) states.set(name, 'unreadable');
-    else if (availabilityIssue === 'quarantined' || availabilityIssue === 'no_mail_lines') states.set(name, 'unavailable');
+  for (const [name, stored] of persisted) {
+    const current: AccountEvents = observed.get(name) ?? {};
+    const failedAt = Math.max(stored.failedAt ?? 0, current.failedAt ?? 0);
+    const liveConfirmed = confirms(current, failedAt);
+    if (stored.offline || current.offline) {
+      states.set(name, 'offline');
+    } else if (confirms(stored, failedAt)) {
+      states.set(name, 'fetched');
+    } else if (failedAt && !liveConfirmed) {
+      states.set(name, 'offline');
+    } else {
+      if (liveConfirmed) liveFetches.add(name);
+      if (saved === undefined) states.set(name, 'unreadable');
+      else if (availabilityIssue === 'quarantined' || availabilityIssue === 'no_mail_lines') states.set(name, 'unavailable');
+      else states.set(name, 'none');
+    }
   }
   return { states, availabilityIssue, liveFetches };
 }

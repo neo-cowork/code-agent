@@ -15,3 +15,6 @@ The live stream now covers the sync command and the full settling period. A
 failed connection with a masked account label can veto a live fetch only when
 the label identifies one enabled account. Log read errors stay in host
 diagnostics. The model still gets the existing warning for unresolved inboxes.
+
+For IMAP and iCloud, a later INBOX fetch can confirm a successful retry after
+a connection error. A simultaneous or later failure still prevents confirmation.
