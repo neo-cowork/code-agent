@@ -14,3 +14,7 @@ When the user completes a sensitive step before another action is sent, the fail
 wake includes the existing hand-back sentence separately from Neo's actions.
 The persisted timeout result uses the human-readable stop notice. It contains
 the saved paths or the sent input labels without echoing the provider error.
+
+The failed wake distinguishes a recorded write from the background task's final
+delivery checks. A later read can establish specific observations but cannot
+retroactively finish those checks. The footer names the outstanding check.

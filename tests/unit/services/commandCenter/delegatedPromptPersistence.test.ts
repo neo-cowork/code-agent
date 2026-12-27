@@ -2,7 +2,7 @@ import { withTimeout } from '../../../../src/host/services/infra/timeoutControll
 import { spawnAgentModule } from '../../../../src/host/tools/modules/multiagent/spawnAgent';
 import { DECLINED_COMMAND_RECEIPT } from '../../../../src/shared/i18n/sessionTaskClosingCopy';
 import { resolveSessionTaskResultLocale } from '../../../../src/host/services/commandCenter/sessionTaskResultLocale';
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync } from 'node:fs';
+import { writeFileSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -600,6 +600,22 @@ describe('delegate_task persists only the drafted plan as the background run use
     }
   }, 20000);
 
+  it.each([1, 2])('labels the outstanding background delivery check after %i saved files', async count => {
+    const { withBackgroundCompletionWake } = await import('../../../../src/host/task/backgroundCompletionWakeScope');
+    const { reconcileFinalOutputs } = await import('../../../../src/host/agent/runtime/requestedOutputs');
+    const files = ['decisions.md', 'actions.md'];
+    for (const file of files.slice(0, count)) writeFileSync(path.join(root, file), 'notes');
+    const ctx = {
+      sessionId: 'chat-session', workingDirectory: root,
+      messages: [{ role: 'user', content: 'Save decisions.md and actions.md', timestamp: 1 }],
+      requestedOutputs: { inputs: ['meeting-notes.md'], outputs: files.map(file => ({ file, format: 'markdown' })) },
+    };
+    const reply = { role: 'assistant', content: 'The task stopped. Saved ' + files.slice(0, count).join(', ') } as Message;
+    await withBackgroundCompletionWake(ctx.sessionId, () => reconcileFinalOutputs(ctx as never, reply), true, 'notes');
+    for (const file of files) expect(reply.content).toContain(file + ' · final delivery not verified by the background task');
+    expect(reply.content).not.toContain(' · not verified');
+  });
+
   it('keeps a delivered Return on the real delegated run after first-byte timeout', async () => {
     const workspace = path.join(root, 'workspace');
     mkdirSync(workspace);
@@ -627,7 +643,10 @@ describe('delegate_task persists only the drafted plan as the background run use
         return { type: 'tool_use', toolCalls: [{ id: 'submit', name: 'mcp__cua-driver__press_key', arguments: { key: 'Return', pid: 4242 } }],
           finishReason: 'tool_calls', usage: { inputTokens: 10, outputTokens: 1 } } as never;
       }
-      return { type: 'text', content: 'Check the window first.', finishReason: 'stop' } as never;
+      const content = text.includes('按下 Return 键') && text.includes('这些操作已经发出、结果还没有确认')
+        ? 'Return was sent. The submission is unconfirmed. Check the window first.'
+        : 'Check the window first.';
+      return { type: 'text', content, finishReason: 'stop' } as never;
     });
     const scope = createWorkspaceScope('project-chat', [{ sourceId: 'src', path: workspace, role: 'primary', access: 'read_write' }]);
     const result = await executeDelegateTask({
@@ -644,6 +663,13 @@ describe('delegate_task persists only the drafted plan as the background run use
     expect(saved?.content).toContain('Return');
     expect(saved?.content).not.toContain('first-byte timeout');
     await vi.waitFor(() => expect(requests.some(text => text.includes('Return') && text.includes('这些操作已经发出'))).toBe(true));
+    await vi.waitFor(() => {
+      const reply = repo().getMessages('chat-session').findLast(row => row.role === 'assistant' && !row.isMeta);
+      expect(reply?.content).toContain('Return was sent');
+      expect(reply?.content).toContain('submission is unconfirmed');
+      expect(reply?.content).not.toMatch(/not submitted|not sent|did not submit|retry|continue|press again/i);
+      process.stdout.write(`Delivered reply: ${reply?.content}\n`);
+    });
   }, 20000);
 
   it('persists a question from the real delegate tool and restores it after its process is gone', async () => {

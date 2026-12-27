@@ -1,3 +1,4 @@
+import { isSessionTaskCommandFailedDetail } from '../../../shared/constants/sessionCommandCenter';
 import { RAW_FIRST_BYTE_TIMEOUT } from '../../../shared/i18n/backgroundTaskStop';
 import { BACKGROUND_TASK_BROWSER_TAKEOVER, BACKGROUND_TASK_DELETE_INCOMPLETE } from '../../../shared/constants';
 import { AgentFailureCode } from '../../../shared/contract/agentFailure';
@@ -10,9 +11,15 @@ const logger = createLogger('SessionCommandCenter');
 
 // Persist the user-facing receipt, keeping the diagnostic text on the live task for the wake.
 export function terminalReceiptProjection(task: SessionCommandTask): SessionCommandTask {
-  return task.status === 'failed' && task.executedActions?.length && task.stopped?.kind === 'error'
-    && !task.rawDetail && !task.verdict && !task.outcome && RAW_FIRST_BYTE_TIMEOUT.test(task.detail?.trim() ?? '')
-    ? { ...task, resultDisplayText: task.stopped.content } : task;
+  if (task.status !== 'failed' || !task.executedActions?.length || task.stopped?.kind !== 'error'
+    || task.rawDetail || task.verdict || task.outcome || task.leftoverPaths || task.reapedAtSystemPrompt
+    || task.browserFormInterrupted || task.sensitiveStepReport || isSessionTaskCommandFailedDetail(task.detail)) return task;
+  const detail = task.detail?.trim();
+  const notice = task.stopped.content;
+  // The idle notice already carries the cause. Keep other public causes alongside the receipt.
+  const resultDisplayText = !detail || RAW_FIRST_BYTE_TIMEOUT.test(detail) || notice.includes(detail)
+    ? notice : [task.resultDisplayText ?? detail, notice].join('\n');
+  return { ...task, resultDisplayText };
 }
 
 export function projectSessionCommandTask(task: SessionCommandTask, terminal: boolean, permissionRoleId?: string): void {

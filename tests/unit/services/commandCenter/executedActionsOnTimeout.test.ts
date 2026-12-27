@@ -17,7 +17,7 @@ const h = vi.hoisted(() => ({
   db: undefined as unknown as Database.Database,
   repository: undefined as unknown as SessionRepository,
   scenario: 'return_then_timeout' as 'return_then_timeout' | 'denied_press_key' | 'type_then_denied_return' | 'handed_back_then_timeout'
-    | 'no_action' | 'read_only' | 'write_502' | 'handback_return' | 'write_then_timeout' | 'write_return_then_timeout' | 'failed_writes_then_timeout',
+    | 'no_action' | 'read_only' | 'write_idle' | 'write_502' | 'handback_return' | 'write_then_timeout' | 'write_return_then_timeout' | 'failed_writes_then_timeout',
   locale: 'zh' as 'zh' | 'en',
 }));
 
@@ -61,7 +61,7 @@ vi.mock('../../../../src/host/agent/agentOrchestrator', () => ({
         await emit({ type: 'tool_call_end', data: { toolCallId: 'key', success: true, output: 'sent' } });
         throw new Error('first-byte timeout');
       }
-      if (h.scenario === 'write_502' || h.scenario === 'write_then_timeout' || h.scenario === 'write_return_then_timeout') {
+      if (h.scenario === 'write_idle' || h.scenario === 'write_502' || h.scenario === 'write_then_timeout' || h.scenario === 'write_return_then_timeout') {
         await emit({ type: 'tool_call_start', data: { id: 'w-1', name: 'Write', arguments: { file_path: WRITTEN_FILE, content: WRITTEN_CONTENT } } });
         await emit({ type: 'tool_call_end', data: { toolCallId: 'w-1', success: true, output: `Created file: ${WRITTEN_FILE}`, metadata: { outputPath: WRITTEN_FILE } } });
         await emit({ type: 'tool_call_start', data: { id: 'w-2', name: 'Edit', arguments: { file_path: 'notes/decisions.md', old_string: WRITTEN_CONTENT, new_string: 'x' } } });
@@ -76,6 +76,7 @@ vi.mock('../../../../src/host/agent/agentOrchestrator', () => ({
             },
           });
         }
+        if (h.scenario === 'write_idle') return new Promise<void>(resolve => { this.cancel = async () => resolve(); });
         if (h.scenario === 'write_502') throw Object.assign(new Error('HTTP 502 Bad Gateway'), { statusCode: 502 });
         throw new Error('Xiaomi API first-byte timeout (60000ms)');
       }
@@ -552,11 +553,31 @@ describe('FB-6022 executed actions survive first-byte timeout', () => {
     expect(woke[0].resultText).not.toContain(WRITTEN_CONTENT);
   });
 
+  function expectPersistedWrite(task: SessionCommandTask) {
+    const row = h.repository.getMessages(task.sessionId).find(message => message.id === `session-task-result-${task.id}`);
+    expect(row?.content).toContain('decisions.md');
+    expect(row?.metadata?.backgroundTaskResult?.summary).toContain('decisions.md');
+  }
+
+  it('persists the file in the idle result and card', async () => {
+    center.dispose();
+    h.scenario = 'write_idle';
+    center = new SessionCommandCenter(h.manager as TaskManager, {
+      wakeForegroundBrain: async (task) => { woke.push({ ...task }); },
+      slotLedgerOptions: { slotTimeoutMs: 100, cleanupIntervalMs: 50 },
+    });
+    spawnWriteTask('idle');
+    await vi.waitFor(() => expect(woke).toHaveLength(1), { timeout: 3000 });
+    expect(woke[0].detail).toContain('没有响应');
+    expectPersistedWrite(woke[0]);
+  });
+
   it('reports a saved file after HTTP 502', async () => {
     h.scenario = 'write_502';
     spawnWriteTask('bad-gateway');
     await vi.waitFor(() => expect(woke).toHaveLength(1));
     expect(woke[0].status).toBe('failed');
+    expectPersistedWrite(woke[0]);
     expect(woke[0].resultText).toContain('已保存文件 notes/decisions.md');
     expect((await wakePromptFor(woke[0]))[0]).toContain('已保存文件 notes/decisions.md');
   });

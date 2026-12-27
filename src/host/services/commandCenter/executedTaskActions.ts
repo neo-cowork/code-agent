@@ -359,7 +359,10 @@ function formatExecutedTaskActionsNote(
   locale: 'zh' | 'en',
 ): string {
   const labels = formatExecutedTaskActions(actions, locale);
-  const rule = selectSentActions(actions, locale) ? sentActionsReportRule(locale) : '';
+  const fileRule = !actions.some(item => item.action === 'write_file') ? '' : locale === 'zh'
+    ? '保存文件只证明写入。说明后台任务停下前未完成最终交付核验。若你又读过文件，只说具体看到了什么，不能笼统说文件已验证或任务已完成。'
+    : 'A save proves a write only. Say the background task stopped before final delivery checks. If you read files afterwards, state only what you observed. Do not label them verified or the task complete.';
+  const rule = (selectSentActions(actions, locale) ? sentActionsReportRule(locale) : '') + fileRule;
   if (locale === 'zh') {
     return `停下前已执行的操作：${labels.join('、')}。请勿将这些已执行的操作说成未执行，也不要建议用户盲目重复；但这些记录本身不证明业务提交已发送或已成功，未完成或未核实的步骤仍需如实说明。${rule}`;
   }

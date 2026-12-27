@@ -7,6 +7,7 @@ import os from 'node:os';
 import { basename, dirname, extname, isAbsolute, join, resolve, sep } from 'node:path';
 import { TURN_OUTCOME } from '../../../shared/constants/agent';
 import { isReadOnlyArtifactTool, SCRIPT_EXTENSIONS } from '../../../shared/contract/artifactRoleRegistry';
+import { BACKGROUND_DELIVERY_UNVERIFIED } from '../../../shared/i18n/backgroundTaskStop';
 import { SESSION_TASK_UNVERIFIED_REPORT_LEAD } from '../../../shared/i18n/sessionTaskClosingCopy';
 import { isBackgroundWakeMessage } from './backgroundWakeMessage';
 import { runTouchedPathValues } from './deliverableDiskCheck';
@@ -877,7 +878,9 @@ export async function stoppedFileSummary(
   const realRoot = safeRealpath(resolvedRoot);
   const lines = (await Promise.all(names.slice(0, TURN_OUTCOME.MAX_DELIVERABLE_CLAIMS).map(async name => {
     const file = resolve(ctx.workingDirectory, name);
-    const unverified = english ? 'not verified' : '未核实';
+    const unverified = backgroundWakeForSession(ctx.sessionId)?.failed
+      ? BACKGROUND_DELIVERY_UNVERIFIED[english ? 'en' : 'zh']
+      : english ? 'not verified' : '未核实';
     const normalizedFile = file.normalize('NFC');
     const realFile = realRoot ? resolve(realRoot, name).normalize('NFC') : undefined;
     const inWritten = written.has(normalizedFile) || (realFile !== undefined && written.has(realFile));

@@ -50,3 +50,8 @@ export function formatBackgroundTaskStop(input: {
   if (sentActions) return formatCheckBeforeContinue(conclusion, sentActions);
   return `${conclusion}你可以回复「继续」让它接着做，或者把任务缩小一些再试一次。`;
 }
+
+export const BACKGROUND_DELIVERY_UNVERIFIED = {
+  zh: '后台任务未核实最终交付结果',
+  en: 'final delivery not verified by the background task',
+} as const;
