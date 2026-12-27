@@ -1,8 +1,10 @@
 import { createRequire } from 'node:module';
 import fs from 'node:fs/promises';
+import { constants } from 'node:os';
 import { isDeepStrictEqual } from 'node:util';
 import ExcelJS from 'exceljs';
 import * as XLSX from 'xlsx';
+import { logger } from '../services/infra/logger';
 
 type IndexFunction = (range: unknown[][], row: number, column?: number) => unknown;
 const loadModule = createRequire(import.meta.url);
@@ -22,8 +24,15 @@ const COLUMNS = [4, 5, 6, 7];
 const TARGET = new Set(ROWS.map(row => `H${row}`));
 
 export type Group = 'example' | 'values' | 'formulas';
-export type Verdict = 'pass' | 'agent-error' | 'missing-artifact' | 'invalid-artifact'
+type GradingError = 'artifact-read-error' | 'artifact-parse-error' | 'unsupported-formula' | 'formula-engine-error';
+export type Verdict = GradingError | 'pass' | 'agent-error' | 'missing-artifact' | 'invalid-artifact'
   | 'wrong-sheet' | 'outside-target' | 'formula-required' | 'wrong-values' | 'wrong-recalculation';
+
+function gradingError(reason: GradingError, detail: string) {
+  // Raw exceptions can include private paths, cell contents or submitted formulas.
+  logger.warn('59196 grading failed', { reason, detail });
+  return reason;
+}
 
 export async function readWorkbook(file: string) {
   const workbook = new ExcelJS.Workbook();
@@ -71,7 +80,7 @@ function replaceInputs(workbook: ExcelJS.Workbook) {
   return winners.map(index => labels[index]);
 }
 
-async function recalculate(workbook: ExcelJS.Workbook) {
+async function recalculate(workbook: ExcelJS.Workbook, phase: 'initial' | 'recalculation') {
   const calculated = XLSX.read(await workbook.xlsx.writeBuffer(), { type: 'buffer', sheetStubs: true });
   const sheet = calculated.Sheets[SHEET];
   for (const address of TARGET) {
@@ -80,8 +89,9 @@ async function recalculate(workbook: ExcelJS.Workbook) {
   }
   try {
     calculate(calculated);
-  } catch {
-    return undefined;
+  } catch (error) {
+    const unsupported = error instanceof Error && /: Function .+ not found$/.test(error.message);
+    return gradingError(unsupported ? 'unsupported-formula' : 'formula-engine-error', phase);
   }
   return ROWS.map(row => sheet[`H${row}`]?.v);
 }
@@ -89,14 +99,17 @@ async function recalculate(workbook: ExcelJS.Workbook) {
 export async function grade(
   input: ExcelJS.Workbook, outputPath: string, answerPath: string, group: Group,
 ): Promise<Verdict> {
-  const artifact = await fs.lstat(outputPath).catch((error: NodeJS.ErrnoException) => {
-    if (error.code === 'ENOENT') return undefined;
-    throw error;
-  });
-  if (!artifact) return 'missing-artifact';
-  if (!artifact.isFile()) return 'invalid-artifact';
-  const output = await readWorkbook(outputPath).catch(() => undefined);
-  if (!output) return 'invalid-artifact';
+  let output: ExcelJS.Workbook;
+  try {
+    const artifact = await fs.lstat(outputPath);
+    if (!artifact.isFile()) return 'invalid-artifact';
+    output = await readWorkbook(outputPath);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException | null)?.code;
+    if (code === 'ENOENT') return 'missing-artifact';
+    if (code && Object.hasOwn(constants.errno, code)) return gradingError('artifact-read-error', code);
+    return gradingError('artifact-parse-error', 'invalid-xlsx');
+  }
   if (!output.getWorksheet(SHEET)) return 'wrong-sheet';
   if (!isDeepStrictEqual(outsideTarget(input), outsideTarget(output))) return 'outside-target';
   const hasFormulas = targetCells(output).some(cell => cell.formula);
@@ -106,11 +119,13 @@ export async function grade(
   if (expected.some(value => typeof value !== 'string' || !value)) {
     throw new Error('59196 answer workbook has an empty or invalid target cell');
   }
-  const actual = hasFormulas ? await recalculate(output) : values(output);
+  const actual = hasFormulas ? await recalculate(output, 'initial') : values(output);
+  if (typeof actual === 'string') return actual;
   if (!isDeepStrictEqual(actual, expected)) return 'wrong-values';
   if (group === 'formulas') {
     const changedExpected = replaceInputs(output);
-    const changedActual = await recalculate(output);
+    const changedActual = await recalculate(output, 'recalculation');
+    if (typeof changedActual === 'string') return changedActual;
     if (!isDeepStrictEqual(changedActual, changedExpected)) return 'wrong-recalculation';
   }
   return 'pass';

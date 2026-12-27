@@ -1,7 +1,9 @@
+import { createRequire } from 'node:module';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import ExcelJS from 'exceljs';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { logger } from '../../../src/host/services/infra/logger';
 import { loadTestSuite } from '../../../src/host/testing/testCaseLoader';
 import { runExcel59196 } from '../../helpers/excel59196';
 import type { AgentFactory } from '../../../src/host/testing/testRunnerAgentInterface';
@@ -142,5 +144,44 @@ describe('59196 isolated Excel benchmark', () => {
       return 'result.xlsx';
     }));
     expect(verdicts(results)).toEqual(Array(3).fill('wrong-recalculation'));
+  });
+});
+
+describe('59196 grader diagnostics', () => {
+  afterEach(() => { vi.restoreAllMocks(); });
+
+  it.each([
+    ['artifact-read-error', 'EACCES'],
+    ['artifact-parse-error', 'invalid-xlsx'],
+    ['unsupported-formula', 'initial'],
+    ['formula-engine-error', 'recalculation'],
+  ] as const)('warns and reports %s without exposing workbook data', async (reason, detail) => {
+    const warn = vi.spyOn(logger, 'warn').mockImplementation(() => {});
+    if (reason === 'formula-engine-error') {
+      const { xlsx_Fx } = createRequire(import.meta.url)('xlsx-calc');
+      const index = xlsx_Fx.INDEX;
+      vi.spyOn(xlsx_Fx, 'INDEX').mockImplementation((...args: unknown[]) => {
+        if (String(args[0]).includes('recalc-')) throw new Error('private-engine-detail');
+        return index(...args);
+      });
+    }
+    const results = await runExcel59196(root, 'formulas', localModel(async (book, _prompt, cwd) => {
+      const output = path.join(cwd, 'result.xlsx');
+      if (reason === 'artifact-parse-error') {
+        await fs.writeFile(output, 'private-invalid-file');
+        return;
+      }
+      useFormulas(book);
+      if (reason === 'unsupported-formula') {
+        book.getWorksheet('Sheet1')!.getCell('H3').value = { formula: 'PRIVATEFUNCTION(D3)' };
+      }
+      await book.xlsx.writeFile(output);
+      if (reason === 'artifact-read-error') {
+        vi.spyOn(Object.getPrototypeOf(book.xlsx), 'readFile')
+          .mockRejectedValueOnce(Object.assign(new Error(output), { code: 'EACCES' }));
+      }
+    }));
+    expect.soft(verdicts(results)).toEqual(Array(3).fill(reason));
+    expect(warn.mock.calls).toEqual(Array(3).fill(['59196 grading failed', { reason, detail }]));
   });
 });
