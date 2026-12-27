@@ -281,3 +281,142 @@ Restored rerun to green:
 - [x] Reverse mutations captured raw red lines (`17 failed` on pre-r2 receipt baseline; `3 failed` with duplicate retries on `origin/main`) and restored from backup copy without `git checkout` to full green.
 
 证据档位：static-contract + hermetic-protocol + fault-injection（云端 Linux 沙箱无 macOS `Reminders.app` 与实时 LLM API Key，真实桌面端 `Reminders.app` 验证与 PR CI 全量门待 macOS 宿主 / GitHub Actions 完成）。
+
+---
+
+## Rework r3 (2026-12-26)
+
+- Base commit for r3: `3f26496466b3ac2360c3d069ebdd422cb0636084` on `mq/fix-reminder-create-timeout-partial-dup` (updating PR #5437).
+- Prompt receipt path (`npx tsx scripts/check-prompt-gate-evidence.ts --receipt-path`): `docs/eval/prompt-receipts/b1af60352df5ed5f63be897b995755d16e6429e8a22562b3720a9bc82ec8bc0b.json` (unchanged; `PROMPT_VERSION` untouched).
+- Prompt change note updated: `docs/prompt-changes/N-FIX-REMINDER-CREATE-TIMEOUT-PARTIAL-DUP.md`.
+
+### Gap Closed in r3 (G1 — Acceptance ⑤ End-to-End Presentation Trace & Fix)
+
+#### Root-Cause Trace (from `backgroundTaskResult` to User-Facing Reply)
+1. **Why r2's G3 self-check missed the user-facing reply**:
+   - In r2's `delegateRemindersCreateFaultInjection.test.ts`, the mocked `getDatabase()` returned `undefined` for `getDb()`, causing `createForegroundWake` (`src/host/services/commandCenter/foregroundWake.ts:191-208`) to log `Foreground wake skipped: queued-input database unavailable` and defer indefinitely. The test only inspected the internal `metadata.backgroundTaskResult` system message (`INTERNAL_SYSTEM_METADATA_KEYS` in `src/shared/contract/systemEventRegistry.ts:87`).
+2. **Every surface where Scenarios C & D previously showed false failure or leaked internal guidance**:
+   - `backgroundRunOutcome.ts` (`resolveBackgroundRunTerminal`): saw `deliveryFailure === 'write_failed'`; when the delegated child echoed tool output, `data.error` echoed raw English model instructions (`Do not work around this by running osascript...`); when a realistic child emitted `<<TASK_OUTCOME>>{"status":"failed"}`, `data.error` collapsed to generic `"未能完成"` (`formatSessionTaskOutcomeNotDone`), dropping missing fields in C and late-write uncertainty in D.
+   - `sessionCommandTaskRestartRecovery.ts` (`buildSessionTaskResultMessage`): formatted `[任务结果] Submit Q1｜已失败｜...` with `metadata.backgroundTaskResult.status = 'failed'` even when the write was unconfirmed/uncertain or landed late in D.
+   - `terminalResultProjection.ts` (`projectTerminalResult`): emitted a user-visible `backgroundTaskStopped` system message (`USER_VISIBLE_SYSTEM_EVENT_REGISTRY.backgroundTaskStopped`) carrying that leaked/failed error text (and in English UI, `resolveStoppedTaskOutcome` fell through to `describeSubagentStopReason`, wrapping English copy in Chinese `"你可以回复「继续」让它重试"`).
+   - `foregroundWake.ts`: for `status === 'failed'`, `wakePrompt` told the foreground model `"后台任务 ... 已失败 ... 结局以「已失败」为准：汇报时也要说明这个任务没有完成"`, causing the user-facing reply to falsely report failure.
+   - `DelegationHeader` / `DelegationReceipt` (`delegationPresentation.ts`, `agentFailureCopy.ts`, `DelegationReceipt.tsx`): rendered `"{name} · 没有完成"` / `"{name} · didn't finish"` in danger red with an active **Retry** button that could create duplicate reminders.
+
+#### Shared Presentation Fix Implemented
+1. `src/shared/constants/agent.ts`: Added `BACKGROUND_TASK_WRITE_UNCONFIRMED = 'WRITE_UNCONFIRMED'`.
+2. `src/host/tools/modules/connectors/remindersCreate.ts`: Attached `createOutcome: outcome` to `meta` for non-confirmed failure outcomes (`partial` / `uncertain` / `unconfirmed`); confirmed failures and `awaiting_permission` leave `createOutcome` unset.
+3. `src/host/task/backgroundRunOutcome.ts`: Added `resolveUnconfirmedReminderCreate(messages)` so when the latest write/execute failure is a `reminders_create` call with `createOutcome: 'partial' | 'uncertain'` and a localized `userMessage` (and no `handback` / later successful write), `resolveBackgroundRunTerminal` emits `error: unconfirmedReminder.userMessage` and `unconfirmedWriteOutcome: 'partial' | 'uncertain'`, preventing raw internal English instructions or generic `"未能完成"` from reaching downstream surfaces.
+4. `src/host/services/commandCenter/sessionTaskOutcomeFields.ts`: Forwarded `unconfirmedWriteOutcome` via `readOutcomeFields` and added typed reader `readTaskUnconfirmedWriteOutcome`.
+5. `src/host/services/commandCenter/sessionTaskStopConclusion.ts`: Recognized localized unconfirmed reminder creation details (`zh`/`en`) so `resolveStoppedTaskOutcome` never rewrites English copy into Chinese retry advice.
+6. `src/host/services/commandCenter/sessionCommandTaskProjection.ts`: Marked ledger failures with `reason: BACKGROUND_TASK_WRITE_UNCONFIRMED` when `unconfirmedWriteOutcome` is present.
+7. `src/host/services/commandCenter/sessionCommandTaskRestartRecovery.ts` & `src/host/services/commandCenter/terminalResultProjection.ts`: Projected `backgroundTaskResult` with `status: 'unverified'` (`｜未核实｜` / `| not verified |`) and the clean localized `userMessage` (also preserved across deferred restart markers), and skipped emitting a redundant `backgroundTaskStopped` error note since foreground wake owns the user-facing reply.
+8. `src/host/services/commandCenter/foregroundWakeFixedReply.ts` & `src/host/services/commandCenter/foregroundWake.ts`: Extracted fixed-reply delivery into `foregroundWakeFixedReply.ts` (keeping `foregroundWake.ts` at 936 lines < 1000) and delivered the clean localized `role: 'assistant'` reply directly via `manager.deliverForegroundReply` (`id: session-write-unconfirmed-${task.id}`) for `unconfirmedWriteOutcome`, never starting a second wake LLM turn told `"已失败"`.
+9. `src/renderer/i18n/delegationReceipt.ts`, `src/renderer/utils/agentFailureCopy.ts`, `src/renderer/components/features/chat/MessageBubble/ToolCallDisplay/delegationPresentation.ts`, `src/renderer/components/features/chat/MessageBubble/ToolCallDisplay/DelegationReceipt.tsx`, `src/renderer/utils/backgroundReceiptProjection.ts`: Rendered `BACKGROUND_TASK_WRITE_UNCONFIRMED` delegation cards with localized unconfirmed headline (`{name} · 未确认` / `{name} · unconfirmed`), warning tone (`text-badge-warning`), hidden blind Retry button (`retryUnavailable: true`, keeping View details), and preserved the final visible `assistant_text` reply in `projectBackgroundReceipts`.
+10. **Preserved controls**: Confirmed failures (`read_failed`, `not_found`, `not_authorized`, non-AppleScript errors) and `awaiting_permission` flows keep `backgroundTaskResult.status === 'failed'` (`｜已失败｜`), `createFailed` receipt titles, `backgroundTaskStopped`, danger tone, and Retry actions untouched.
+
+### Final Presentation Traces (Separate from Deterministic Retry Harness)
+
+- **Environment constraint**: On Linux (`process.platform === 'linux'`), `registerMigratedTools` does not register Darwin-only `reminders_create`, and no live LLM API key or macOS `Reminders.app` is mounted in the cloud sandbox. Therefore, we drove the full production delegated pipeline through final presentation (`executeDelegateTask` -> `SessionCommandCenter` -> `TaskManager` -> `AgentOrchestrator` -> `ToolExecutor` -> `remindersCreateModule` -> `backgroundRunOutcome` -> `projectTerminalResult` -> `createForegroundWake` -> `deliverForegroundReply` -> `projectTurns` + `projectBackgroundReceipts` + `deriveDelegationPresentation`) in dedicated `tests/integration/delegate-reminders/delegateRemindersCreateFinalPresentation.test.ts` (kept strictly separate from the deterministic retry-prevention harness in `tests/integration/delegate-reminders/delegateRemindersCreateFaultInjection.test.ts`), plus real DOM assertions on `DelegationHeader` and `DelegationReceipt` in `tests/renderer/components/delegationReceipt.unconfirmedWrite.test.tsx`.
+
+- **Scenario C — `zh` (timed reminder with notes, timeout leaving title-only partial item; realistic structured child reply)**:
+  ```text
+  FINAL_PRESENTATION_C_ZH {"locale":"zh","createCount":1,"listCount":1,"foregroundModelCalls":0,"toolReceipt":{"artifactId":"artifact_1a1a986493817cb3","kind":"text","role":"receipt","sourceTool":"reminders_create","createdAt":"2026-12-27T00:20:15.624Z","sessionId":"presentation-c-zh","name":"创建提醒未确认：Submit Q1 budget report","mimeType":"text/markdown","contentLength":130,"preview":"创建提醒未确认：Submit Q1 budget report：创建结果未完全确认：提醒事项「Reminders」中已存在同名提醒「Submit Q1 budget report」（缺少备注、缺少提醒时间）。请先在提醒事项中查看并确认，不要重复创建或直接重试。"},"backgroundTaskResult":{"content":"[任务结果] Submit Q1｜未核实｜创建结果未完全确认：提醒事项「Reminders」中已存在同名提醒「Submit Q1 budget report」（缺少备注、缺少提醒时间）。请先在提醒事项中查看并确认，不要重复创建或直接重试。","status":"unverified"},"finalAssistantReply":"创建结果未完全确认：提醒事项「Reminders」中已存在同名提醒「Submit Q1 budget report」（缺少备注、缺少提醒时间）。请先在提醒事项中查看并确认，不要重复创建或直接重试。","projectedVisibleReply":"创建结果未完全确认：提醒事项「Reminders」中已存在同名提醒「Submit Q1 budget report」（缺少备注、缺少提醒时间）。请先在提醒事项中查看并确认，不要重复创建或直接重试。","delegationPresentation":{"state":"failed","unconfirmedWrite":true,"retryUnavailable":true,"failure":"创建结果未完全确认：提醒事项「Reminders」中已存在同名提醒「Submit Q1 budget report」（缺少备注、缺少提醒时间）。请先在提醒事项中查看并确认，不要重复创建或直接重试。"},"store":[{"id":"partial-1","list":"Reminders","title":"Submit Q1 budget report","completed":false,"notes":"","remindAtMs":null}]}
+  ```
+- **Scenario C — `en`**:
+  ```text
+  FINAL_PRESENTATION_C_EN {"locale":"en","createCount":1,"listCount":1,"foregroundModelCalls":0,"toolReceipt":{"artifactId":"artifact_547fc3f12d6c7aa7","kind":"text","role":"receipt","sourceTool":"reminders_create","createdAt":"2026-12-27T00:20:15.938Z","sessionId":"presentation-c-en","name":"Reminder creation unconfirmed: Submit Q1 budget report","mimeType":"text/markdown","contentLength":282,"preview":"Reminder creation unconfirmed: Submit Q1 budget report: Creation could not be fully confirmed: a reminder named \"Submit Q1 budget report\" already exists in \"Reminders\" (missing notes, missing reminder time). Check Reminders before making changes; do not retry or create a duplicate."},"backgroundTaskResult":{"content":"[Task result] Submit Q1 | not verified | Creation could not be fully confirmed: a reminder named \"Submit Q1 budget report\" already exists in \"Reminders\" (missing notes, missing reminder time). Check Reminders before making changes; do not retry or create a duplicate.","status":"unverified"},"finalAssistantReply":"Creation could not be fully confirmed: a reminder named \"Submit Q1 budget report\" already exists in \"Reminders\" (missing notes, missing reminder time). Check Reminders before making changes; do not retry or create a duplicate.","projectedVisibleReply":"Creation could not be fully confirmed: a reminder named \"Submit Q1 budget report\" already exists in \"Reminders\" (missing notes, missing reminder time). Check Reminders before making changes; do not retry or create a duplicate.","delegationPresentation":{"state":"failed","unconfirmedWrite":true,"retryUnavailable":true,"failure":"Creation could not be fully confirmed: a reminder named \"Submit Q1 budget report\" already exists in \"Reminders\" (missing notes, missing reminder time). Check Reminders before making changes; do not retry or create a duplicate."},"store":[{"id":"partial-1","list":"Reminders","title":"Submit Q1 budget report","completed":false,"notes":"","remindAtMs":null}]}
+  ```
+- **Scenario D — `zh` (timed reminder with notes, timeout with empty immediate lookup + simulated late commit)**:
+  ```text
+  FINAL_PRESENTATION_D_ZH {"locale":"zh","createCount":1,"listCount":1,"foregroundModelCalls":0,"toolReceipt":{"artifactId":"artifact_469fd7d46edfd7db","kind":"text","role":"receipt","sourceTool":"reminders_create","createdAt":"2026-12-27T00:20:16.176Z","sessionId":"presentation-d-zh","name":"创建提醒结果不确定：Submit Q1 budget report","mimeType":"text/markdown","contentLength":91,"preview":"创建提醒结果不确定：Submit Q1 budget report：创建结果尚不确定：当前列表暂未读到这条提醒，但写入可能稍后才生效。请先查看提醒事项，确认是否已保存，不要盲目重试。"},"backgroundTaskResult":{"content":"[任务结果] Submit Q1｜未核实｜创建结果尚不确定：当前列表暂未读到这条提醒，但写入可能稍后才生效。请先查看提醒事项，确认是否已保存，不要盲目重试。","status":"unverified"},"finalAssistantReply":"创建结果尚不确定：当前列表暂未读到这条提醒，但写入可能稍后才生效。请先查看提醒事项，确认是否已保存，不要盲目重试。","projectedVisibleReply":"创建结果尚不确定：当前列表暂未读到这条提醒，但写入可能稍后才生效。请先查看提醒事项，确认是否已保存，不要盲目重试。","delegationPresentation":{"state":"failed","unconfirmedWrite":true,"retryUnavailable":true,"failure":"创建结果尚不确定：当前列表暂未读到这条提醒，但写入可能稍后才生效。请先查看提醒事项，确认是否已保存，不要盲目重试。"},"storeBeforeLateCommit":[],"storeAfterLateCommit":[{"id":"late-1","list":"Reminders","title":"Submit Q1 budget report","completed":false,"notes":"attach finance workbook before review","remindAtMs":1798448400000}]}
+  ```
+- **Scenario D — `en`**:
+  ```text
+  FINAL_PRESENTATION_D_EN {"locale":"en","createCount":1,"listCount":1,"foregroundModelCalls":0,"toolReceipt":{"artifactId":"artifact_44114bc5121795c1","kind":"text","role":"receipt","sourceTool":"reminders_create","createdAt":"2026-12-27T00:20:16.422Z","sessionId":"presentation-d-en","name":"Reminder creation uncertain: Submit Q1 budget report","mimeType":"text/markdown","contentLength":221,"preview":"Reminder creation uncertain: Submit Q1 budget report: Creation outcome is uncertain: the reminder is not visible in the list yet, but the write may still finish late. Check Reminders before retrying; do not retry blindly."},"backgroundTaskResult":{"content":"[Task result] Submit Q1 | not verified | Creation outcome is uncertain: the reminder is not visible in the list yet, but the write may still finish late. Check Reminders before retrying; do not retry blindly.","status":"unverified"},"finalAssistantReply":"Creation outcome is uncertain: the reminder is not visible in the list yet, but the write may still finish late. Check Reminders before retrying; do not retry blindly.","projectedVisibleReply":"Creation outcome is uncertain: the reminder is not visible in the list yet, but the write may still finish late. Check Reminders before retrying; do not retry blindly.","delegationPresentation":{"state":"failed","unconfirmedWrite":true,"retryUnavailable":true,"failure":"Creation outcome is uncertain: the reminder is not visible in the list yet, but the write may still finish late. Check Reminders before retrying; do not retry blindly."},"storeBeforeLateCommit":[],"storeAfterLateCommit":[{"id":"late-1","list":"Reminders","title":"Submit Q1 budget report","completed":false,"notes":"attach finance workbook before review","remindAtMs":1798448400000}]}
+  ```
+- **Separate deterministic retry-prevention harness (`tests/integration/delegate-reminders/delegateRemindersCreateFaultInjection.test.ts`, 4/4 passed)**:
+  ```text
+  RAW_ASSERTIONS_C {"toolCalls":["reminders_create"],"createReminderCalls":1,"listReminderCalls":1,"receipt":{"name":"创建提醒未确认：Submit Q1 budget report","preview":"创建提醒未确认：Submit Q1 budget report：创建结果未完全确认：提醒事项「Reminders」中已存在同名提醒「Submit Q1 budget report」（缺少备注、缺少提醒时间）。请先在提醒事项中查看并确认，不要重复创建或直接重试。","role":"receipt"},"store":[{"id":"fault-partial-1","list":"Reminders","title":"Submit Q1 budget report","completed":false,"notes":"","remindAtMs":null}],"terminalText":"[任务结果] Submit Q1｜未核实｜创建结果未完全确认：提醒事项「Reminders」中已存在同名提醒「Submit Q1 budget report」（缺少备注、缺少提醒时间）。请先在提醒事项中查看并确认，不要重复创建或直接重试。"}
+  RAW_ASSERTIONS_D {"toolCalls":["reminders_create"],"createReminderCalls":1,"listReminderCalls":1,"receipt":{"name":"创建提醒结果不确定：Submit Q1 budget report","preview":"创建提醒结果不确定：Submit Q1 budget report：创建结果尚不确定：当前列表暂未读到这条提醒，但写入可能稍后才生效。请先查看提醒事项，确认是否已保存，不要盲目重试。","role":"receipt"},"storeBeforeLateCommit":[],"storeAfterLateCommit":[{"id":"fault-late-1","list":"Reminders","title":"Submit Q1 budget report","completed":false,"notes":"attach finance workbook before review","remindAtMs":1798448400000}],"terminalText":"[任务结果] Submit Q1｜未核实｜创建结果尚不确定：当前列表暂未读到这条提醒，但写入可能稍后才生效。请先查看提醒事项，确认是否已保存，不要盲目重试。"}
+  ```
+
+### Reverse Mutation at Final Presentation Boundaries (r3, restored via backup copy `mv`, no `git checkout`)
+
+1. **Host final presentation boundary (`src/host/task/backgroundRunOutcome.ts` reverted to pre-r3 `3f264964`)**:
+   ```bash
+   cp src/host/task/backgroundRunOutcome.ts /tmp/backgroundRunOutcome.r3.bak && \
+   git show 3f264964:src/host/task/backgroundRunOutcome.ts > src/host/task/backgroundRunOutcome.ts && \
+   npx vitest run --maxWorkers=1 tests/integration/delegate-reminders/delegateRemindersCreateFinalPresentation.test.ts
+   # restored via: mv /tmp/backgroundRunOutcome.r3.bak src/host/task/backgroundRunOutcome.ts
+   ```
+   Raw red output:
+   ```text
+   REV_HOST_EXIT=1
+    Failed Tests 5
+    Test Files  1 failed (1)
+         Tests  5 failed | 2 passed (7)
+   ```
+2. **Renderer delegation card presentation boundary (`src/renderer/components/features/chat/MessageBubble/ToolCallDisplay/delegationPresentation.ts` reverted to pre-r3 `3f264964`)**:
+   ```bash
+   cp src/renderer/components/features/chat/MessageBubble/ToolCallDisplay/delegationPresentation.ts /tmp/delegationPresentation.r3.bak && \
+   git show 3f264964:src/renderer/components/features/chat/MessageBubble/ToolCallDisplay/delegationPresentation.ts > src/renderer/components/features/chat/MessageBubble/ToolCallDisplay/delegationPresentation.ts && \
+   npx vitest run --maxWorkers=1 tests/renderer/components/delegationReceipt.unconfirmedWrite.test.tsx
+   # restored via: mv /tmp/delegationPresentation.r3.bak src/renderer/components/features/chat/MessageBubble/ToolCallDisplay/delegationPresentation.ts
+   ```
+   Raw red output:
+   ```text
+   REV_UI_EXIT=1
+    Failed Tests 4
+    AssertionError: expected undefined to be true // Object.is equality
+    AssertionError: expected undefined to be true // Object.is equality
+    Test Files  1 failed (1)
+         Tests  4 failed | 1 passed (5)
+   ```
+3. **Restored rerun to green**:
+   - Full 16-file vitest suite (`remindersCreate.test.ts`, `remindersCreate.realConnector.test.ts`, `reminders.test.ts`, `delegateRemindersCreateFaultInjection.test.ts`, `delegateRemindersCreateFinalPresentation.test.ts`, `delegationReceipt.unconfirmedWrite.test.tsx`, `delegationReceipt.test.tsx`, `toolDetailsConnectorFailure.test.tsx`, `backgroundRunOutcome.test.ts`, `foregroundWake.test.ts`, `reapedSystemPromptReply.test.ts`, `approvedDeleteSingleSentenceReply.test.ts`, `turnScaffoldTagRegistryGate.test.ts`, `appleScriptDateLocale.test.ts`, `nativeAutomationPending.test.ts`, `noPromptProbes.static.test.ts`):
+     - `Test Files  16 passed (16)`
+     - `Tests  489 passed (489)`
+
+### Local Checks Summary (r3)
+
+- `npm run typecheck`: exit 0 (`node node_modules/typescript7/bin/tsc --noEmit`, 0 errors)
+- `npx vitest run --maxWorkers=2` (16 affected unit, integration, and renderer files): `Test Files  16 passed (16)`, `Tests  489 passed (489)`
+- `npx playwright test --config tests/e2e/playwright.e2e.config.ts tests/e2e/swarm-chain.spec.ts tests/e2e/workbench-overview-preview-first.spec.ts` (after `node scripts/verify-browser-runtime.mjs` + `npm rebuild node-pty` for Linux x64): `6 passed (1.7m)`
+- `npx eslint <18 changed/new files>`: exit 0 (0 errors, 1 pre-existing warning on `__NEO_PROMPT_VERSION__` in `src/shared/constants/agent.ts:12`)
+- `node scripts/host-chinese-error-ratchet.mjs`: `[host-chinese-error-ratchet] 中文 error 字面量 current=146 baseline=146` -> pass
+- `node scripts/attention-budget-ratchet.mjs`: `[attention-budget-ratchet] 本地无守卫静态注入总量 current=86 baseline=86`, `实时语音条件路径 current=103 baseline=103` -> pass
+- `node scripts/check-copy.mjs`: `[check-copy] ✓ 文案门通过` (scanned 1762 files)
+- `node scripts/tsc-tests-ratchet.mjs`: `[tsc-tests-ratchet] tests+scripts TypeScript errors current=0 baseline=0 delta=0` -> pass
+- `node scripts/ci/shared-host-boundary.mjs`: `[shared-host-boundary] 扫描 2442 个目标源文件，违规 0 处` -> pass
+- `node scripts/ci/user-visible-leak.mjs`: `[user-visible-leak] PASS scanned 2442 files; 0 baseline hits` -> pass
+- `bash scripts/check-provider-symmetry.sh --quiet`: exit 0
+- `node scripts/shell-fail-loud-lint.mjs`: `扫描 48 个 .sh 文件，命中 0 处（基线上限 0）` -> pass
+- `node scripts/ci/check-no-direct-app-exec.mjs`: `扫描 486 个脚本，命中 19 处，其中白名单外 0 处` -> pass
+- `bash scripts/check-hardcoded-models.sh --file <10 changed src files>`: `✓ 检查通过，无违规`
+- `npm run gates:fast`: unavailable in cloud sandbox — failed at `inputs` gate (`FAIL: private inputs missing. receipt=51418c66-c222-47ef-96b8-511f44187021`, sibling `code-agent-private-archive/eval` not mounted and `NEO_EVAL_ANSWERS_DIR` unset). Full authoritative gates pending GitHub Actions CI.
+- File line counts (every edited/new file strictly < 1000 lines, zero test-only exports):
+  - `345 src/shared/constants/agent.ts`
+  - `380 src/host/tools/modules/connectors/remindersCreate.ts`
+  - `402 src/host/task/backgroundRunOutcome.ts`
+  - `69 src/host/services/commandCenter/sessionTaskOutcomeFields.ts`
+  - `158 src/host/services/commandCenter/sessionTaskStopConclusion.ts`
+  - `64 src/host/services/commandCenter/sessionCommandTaskProjection.ts`
+  - `600 src/host/services/commandCenter/sessionCommandTaskRestartRecovery.ts`
+  - `244 src/host/services/commandCenter/terminalResultProjection.ts`
+  - `936 src/host/services/commandCenter/foregroundWake.ts`
+  - `130 src/host/services/commandCenter/foregroundWakeFixedReply.ts`
+  - `64 src/renderer/i18n/delegationReceipt.ts`
+  - `117 src/renderer/utils/agentFailureCopy.ts`
+  - `400 src/renderer/components/features/chat/MessageBubble/ToolCallDisplay/delegationPresentation.ts`
+  - `261 src/renderer/components/features/chat/MessageBubble/ToolCallDisplay/DelegationReceipt.tsx`
+  - `185 src/renderer/utils/backgroundReceiptProjection.ts`
+  - `638 tests/integration/delegate-reminders/delegateRemindersCreateFaultInjection.test.ts`
+  - `712 tests/integration/delegate-reminders/delegateRemindersCreateFinalPresentation.test.ts`
+  - `215 tests/renderer/components/delegationReceipt.unconfirmedWrite.test.tsx`
+
+### r3 Acceptance Self-Check
+- [x] Traced Scenarios C and D from `backgroundTaskResult` all the way to the user-facing reply and delegation card UI, fixed every layer that emitted `已失败` / `没有完成` / blind Retry / internal English instructions, and proved confirmed failures and `awaiting_permission` are preserved.
+- [x] Captured raw final visible replies (`zh` and `en`), receipts, `backgroundTaskResult`, `delegationPresentation`, create/list counts (`1`/`1`), and final stores (C partial item; D empty -> 1 complete timed item after late commit) through the production delegated pipeline, strictly separate from the deterministic retry-prevention test.
+- [x] Added final-presentation regressions at both host (`delegateRemindersCreateFinalPresentation.test.ts`) and renderer (`delegationReceipt.unconfirmedWrite.test.tsx`) boundaries, ran reverse mutations restored from backup copies (`mv`), and verified green rerun + Playwright E2E + all non-private local gates.
+
+证据档位：static-contract + hermetic-protocol + fault-injection（云端 Linux 沙箱已跑通生产委派链路至最终呈现投影与 Playwright Web E2E，因无 macOS `Reminders.app` 与实时 LLM API Key，真实桌面端 `Reminders.app` 验证与 PR CI 全量门待 macOS 宿主 / GitHub Actions 完成）。

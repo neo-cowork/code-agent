@@ -568,9 +568,12 @@ describe('delegated reminders_create timeout fault injection', () => {
     expect(receipt?.preview).toContain('缺少备注');
     expect(receipt?.preview).toContain('不要重复创建或直接重试');
     expect(receipt?.preview).not.toContain('创建提醒失败');
+    expect(result.terminalText).toContain('｜未核实｜');
     expect(result.terminalText).toContain('创建结果未完全确认');
     expect(result.terminalText).toContain(TIMED_NOTES_TITLE);
+    expect(result.terminalText).not.toContain('已失败');
     expect(result.terminalText).not.toContain('Nothing was created');
+    expect(result.terminalText).not.toContain('Do not work around this');
     expect(result.run.store).toHaveLength(1);
     expect(result.run.store[0]).toMatchObject({
       list: 'Reminders',
@@ -618,8 +621,11 @@ describe('delegated reminders_create timeout fault injection', () => {
     expect(receipt?.preview).toContain('写入可能稍后才生效');
     expect(receipt?.preview).toContain('不要盲目重试');
     expect(receipt?.preview).not.toContain('创建提醒失败');
+    expect(result.terminalText).toContain('｜未核实｜');
     expect(result.terminalText).toContain('创建结果尚不确定');
+    expect(result.terminalText).not.toContain('已失败');
     expect(result.terminalText).not.toContain('Nothing was created');
+    expect(result.terminalText).not.toContain('Do not work around this');
     expect(storeBeforeLateCommit).toHaveLength(0);
     expect(result.run.store).toHaveLength(1);
     expect(result.run.store[0]).toMatchObject({
