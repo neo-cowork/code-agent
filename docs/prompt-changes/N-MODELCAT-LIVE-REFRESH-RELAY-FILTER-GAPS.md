@@ -4,4 +4,4 @@ Discovery now removes media-only IDs, including Google latest aliases, from live
 
 Rework r2 keeps vendor-scoped Zhipu, Grok and Anthropic aliases selectable when their model names omit the family keyword. The picker now preserves these discovery results. Runtime prompts and tool definitions are unchanged.
 
-Classification ignores only relay variant tags such as `:batch`, `:free` and `:tee`, so an ID is treated the same with or without them. Semantic suffixes such as `:embedding` or `:tts` and `vendor:` prefixes still count, so those non-chat models stay out of the chat lists.
+Discovery and capability inference now check the parts of a colon-delimited ID independently. An unfamiliar routing tag such as `:priority` cannot hide the media type of `qwen-image`. Vendor-prefixed models and semantic tags such as `:embedding` and `:tts` remain visible to the filters. A selected chat model keeps its full routing ID, including stacked tags, on both live and cached reads. This changes model availability without changing request assembly, prompt text or tool definitions.

@@ -478,17 +478,25 @@ export function mediaTypeForGenCapability(cap: ModelCapability): 'image' | 'vide
   return null;
 }
 
-// Relay variant tags that carry no capability meaning. Semantic tags such as `:embedding` or `:tts`
-// and `vendor:model` prefixes stay in the ID, so the non-chat patterns still see them.
-const MODEL_VARIANT_TAG = /:(?:batch|free|tee|beta|extended|online|nitro|floor|exacto|latest|\d+(?:\.\d+)?[bkm])$/;
-
-export function normalizeModelIdForClassification(modelId: string): string {
-  return modelId.trim().toLowerCase().replace(MODEL_VARIANT_TAG, '');
+// A colon can delimit a vendor, a model or a routing tag. Keep every segment
+// available to the classifiers without changing the ID used for routing.
+export function modelIdClassificationParts(modelId: string): string[] {
+  return modelId.trim().toLowerCase().split(':');
 }
 
 export function inferModelCapabilities(modelId: string): ModelCapability[] {
-  const id = normalizeModelIdForClassification(modelId);
+  const parts = modelIdClassificationParts(modelId);
+  if (parts.length === 1) return inferPartCapabilities(parts[0]);
 
+  // A tag like :code-route must not turn a generation model into a chat
+  // model. Otherwise prefer the first specific signal over a generic vendor.
+  const candidates = parts.map(inferPartCapabilities);
+  return candidates.find(isPureGenerationModel)
+    ?? candidates.find(caps => caps.some(cap => cap !== 'general'))
+    ?? candidates[0];
+}
+
+function inferPartCapabilities(id: string): ModelCapability[] {
   // 生成能力（输出）——先判，且与 vision（输入）互斥消歧。视频/音乐与图像同样边界锚定（对称）。
   const isImageGen = /(^|[/\s-])(image|t2i|text2image|draw|paint|imagen|wanx|gpt-image|cogview|flux)([\w.]*)?([\s./-]|$)/.test(id) && !/\b(4o|vl|omni|vision)\b/.test(id);
   const isVideoGen = /(^|[/\s-])(video|t2v|i2v|sora|veo|seedance|hailuo|happyhorse|kling|pika|runway)([\s./-]|$)|wan2(\.\d+)?-(t2v|i2v)/.test(id);

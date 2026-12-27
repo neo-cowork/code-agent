@@ -17,7 +17,7 @@ import {
   type ModelPricingEntry,
 } from '../../shared/constants';
 import type { ModelCapability, ModelInfo, ModelProviderProtocol } from '../../shared/contract';
-import { inferModelCapabilities, isPureGenerationModel, normalizeModelIdForClassification } from '../../shared/modelRuntime';
+import { inferModelCapabilities, isPureGenerationModel, modelIdClassificationParts } from '../../shared/modelRuntime';
 import { getUserConfigDir } from '../config/configPaths';
 import type {
   DiscoverModelsPayload,
@@ -218,19 +218,16 @@ function clonePricing(entry: ModelPricingEntry | undefined): ModelPricingEntry |
   };
 }
 
-function normalizeBareModelId(modelId: string): string {
-  return modelId.slice(modelId.lastIndexOf('/') + 1);
+function isNonChatModelPart(id: string): boolean {
+  const bareId = id.slice(id.lastIndexOf('/') + 1);
+  return KNOWN_NON_CHAT_MODEL_IDS.has(bareId)
+    || /-image(?:-|$)/.test(bareId)
+    || NON_CHAT_MODEL_ID_PATTERN.test(id)
+    || NON_CHAT_RELAY_MODEL_ID_PATTERN.test(id);
 }
 
 function isNonChatModel(modelId: string, capabilities?: ModelCapability[]): boolean {
-  const id = normalizeModelIdForClassification(modelId);
-  const bareId = normalizeBareModelId(id);
-  if (KNOWN_NON_CHAT_MODEL_IDS.has(bareId) || /-image(?:-|$)/.test(bareId)) {
-    return true;
-  }
-  if (NON_CHAT_MODEL_ID_PATTERN.test(id) || NON_CHAT_RELAY_MODEL_ID_PATTERN.test(id)) {
-    return true;
-  }
+  if (modelIdClassificationParts(modelId).some(isNonChatModelPart)) return true;
   if (capabilities && isPureGenerationModel(capabilities)) {
     return true;
   }

@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { handleDiscoverModels } from '../../../src/host/ipc/provider.ipc';
 import type { AppSettings, ModelProvider } from '../../../src/shared/contract';
 import { getProviderRuntimeModelsWithLiveCatalog, type LiveCatalogModelSnapshot } from '../../../src/shared/liveModelCatalogMerge';
-import { buildProviderInfoFromSettings, buildRuntimeModelOptions } from '../../../src/shared/modelRuntime';
+import { buildProviderInfoFromSettings, buildRuntimeModelOptions, inferModelCapabilities } from '../../../src/shared/modelRuntime';
 import { relayScaleFixture } from './relayScaleFixture';
 
 const { data, text, selectable, source, path: sourcePath } = relayScaleFixture();
@@ -121,8 +121,14 @@ describe('relay scale / ' + source, () => {
 
   it('classifies every ID identically with and without colon suffixes on live and cached reads', async () => {
     const bases = [...new Set(data.map(row => stripSuffix(row.id)))];
-    const suffixes = ['', ':batch', ':free', ':tee'];
+    const suffixes = ['', ':batch', ':free', ':tee', ':priority', ':free:region-west'];
     const variants = bases.flatMap(base => suffixes.map(suffix => base + suffix));
+    for (const base of bases) {
+      const capabilities = inferModelCapabilities(base);
+      for (const suffix of suffixes.slice(1)) {
+        expect(inferModelCapabilities(base + suffix), base + suffix).toEqual(capabilities);
+      }
+    }
     const { live, stale } = await liveThenStale(variants);
     for (const [label, models] of [['live', live], ['stale', stale]] as const) {
       const kept = new Set(models.map(m => m.id));
@@ -132,16 +138,34 @@ describe('relay scale / ' + source, () => {
     }
   });
 
+  it('preserves inferred capabilities across routing tags and vendor prefixes', () => {
+    for (const base of ['qwen-image', 'google/veo', 'music', qwenOmni, 'openai:gpt-4o']) {
+      for (const suffix of [':priority', ':free:region-west', ':fast-lane:batch']) {
+        const id = base + suffix;
+        expect(inferModelCapabilities(id), id).toEqual(inferModelCapabilities(base));
+      }
+    }
+    expect(inferModelCapabilities('vendor:qwen-image:priority')).toEqual(['imageGen']);
+    expect(inferModelCapabilities('openai:gpt-4o:priority')).toContain('vision');
+  });
+
   it('hides unqualified image IDs with and without variant tags on both surfaces', async () => {
-    const hidden = ['', ':batch', ':free', ':tee'].map(suffix => 'qwen-image' + suffix);
-    const chat = [qwenOmni, 'qwen3.8-omni-flash', 'qwen3.8-omni-flash:free', 'openai:gpt-5.5'];
+    const hidden = [
+      ...['', ':batch', ':free', ':tee', ':priority', ':priority:free'].map(suffix => 'qwen-image' + suffix),
+      'vendor:qwen-image:priority', 'vendor:tts-1:priority', 'qwen3:embedding:priority',
+      'vendor/model:whisper:priority', 'vendor:veo:priority', 'music:code-route',
+    ];
+    const chat = [
+      qwenOmni, 'qwen3.8-omni-flash', 'qwen3.8-omni-flash:free', 'openai:gpt-5.5',
+      'qwen3.8-omni-flash:priority', 'openai:gpt-5.5:priority', 'qwen3:8b:priority:free',
+    ];
     const { live, stale } = await liveThenStale([...hidden, ...chat]);
     const surfaces = [
       ...Object.values(checkSurfaces('custom-neutral', live, true, 'qwen-image live')),
       ...Object.values(checkSurfaces('custom-neutral', stale, false, 'qwen-image stale')),
     ];
     const results = [live.map(m => m.id), stale.map(m => m.id), ...surfaces];
-    report('qwen-image pair', { hidden, leaked: results.flat().filter(id => hidden.includes(id)) });
+    report('qwen-image pair', { hidden, chat, leaked: results.flat().filter(id => hidden.includes(id)) });
     expect(results.map(ids => [...ids].sort())).toEqual(Array(6).fill([...chat].sort()));
   });
 

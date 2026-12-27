@@ -366,26 +366,11 @@ describe('live model catalog cache via handleDiscoverModels', () => {
     vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
       Response.json({
         data: [
-          { id: 'mimo-v2-tts' },
-          { id: 'qwen-image' },
-          { id: 'qwen-image-max' },
-          { id: 'cogview-3-flash' },
-          { id: 'cogvideox-flash' },
-          { id: 'dall-e-3' },
-          { id: 'openai/dall-e-3' },
-          { id: 'black-forest-labs/FLUX.1-dev' },
-          { id: 'qwen3-asr-flash-realtime' },
-          { id: 'text-embedding-v4' },
-          { id: 'bge-m3' },
-          { id: 'BAAI/bge-m3' },
-          { id: 'whisper-1' },
-          { id: 'bge-reranker-v2' },
-          { id: 'speech-02' },
-          { id: 'gpt-4o-audio-preview' },
-          { id: 'mimo-v2.6-flash' },
-          { id: 'hy4' },
-          { id: 'hy4-vl-unknown' },
-        ],
+          'mimo-v2-tts', 'qwen-image', 'qwen-image-max', 'cogview-3-flash', 'cogvideox-flash',
+          'dall-e-3', 'openai/dall-e-3', 'black-forest-labs/FLUX.1-dev', 'qwen3-asr-flash-realtime',
+          'text-embedding-v4', 'bge-m3', 'BAAI/bge-m3', 'whisper-1', 'bge-reranker-v2', 'speech-02',
+          'gpt-4o-audio-preview', 'mimo-v2.6-flash', 'hy4', 'hy4-vl-unknown',
+        ].map(id => ({ id })),
       }),
     );
 
@@ -490,7 +475,7 @@ describe('live model catalog cache via handleDiscoverModels', () => {
     {
       provider: 'custom-gemini',
       excluded: ['lyria-4', 'gemini-nano-banana-3', 'gemini-omni-1.1-flash', 'gemini-omni-1.2-flash']
-        .flatMap(id => ['', ':batch', ':free', ':tee'].map(suffix => `~google/${id}${suffix}`)),
+        .flatMap(id => ['', ':batch', ':free', ':tee', ':priority'].map(suffix => `~google/${id}${suffix}`)),
       chat: ['~google/gemini-flash-latest'],
     },
     {
@@ -499,7 +484,7 @@ describe('live model catalog cache via handleDiscoverModels', () => {
         'google/lyria-4', 'google/lyria-3-pro-preview', 'google/gemini-nano-banana-3',
         'google/gemini-3.1-flash-lite-image', 'openai/gpt-5.4-image-2',
         'google/gemini-omni-1.1-flash', 'google/gemini-omni-1.2-flash', 'google/veo',
-      ].flatMap(id => ['', ':batch', ':free', ':tee'].map(suffix => id + suffix)),
+      ].flatMap(id => ['', ':batch', ':free', ':tee', ':priority'].map(suffix => id + suffix)),
       chat: [
         'google/gemini-3.1-flash-lite', 'openai/gpt-5.4:free', 'openrouter/auto',
         'openrouter/auto-code', 'openrouter/auto-beta', 'qwen/qwen3.8-omni-flash',
