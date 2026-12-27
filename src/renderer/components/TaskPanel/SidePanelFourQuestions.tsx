@@ -43,14 +43,27 @@ import {
   bucketSharePercent,
   clampUsagePercent,
   formatContextTokenNumber,
-  formatContextTokens,
   formatContextUsagePercent,
   isContextWindowKnown,
 } from '../../utils/contextUsageFormat';
+import { resolveBackgroundTerminalKey } from '../../utils/terminalWord';
 import { interpolate, interpolatePlural } from '../../i18n/interpolate';
 import { buildContextBuckets } from '../features/chat/contextBuckets';
 import { getJobDisplayName, isBuiltinMaintenanceJob } from '../features/cron/builtinJobDisplay';
 import { Badge, Button, IconButton } from '../primitives';
+
+function formatSidePanelTokenCount(
+  n: number,
+  language: 'zh' | 'en',
+  tenThousandTemplate: string,
+): string {
+  if (language !== 'zh') return formatContextTokenNumber(n);
+  if (n >= 10_000) {
+    const value = (n / 10_000).toFixed(1).replace(/\.0$/, '');
+    return interpolate(tenThousandTemplate, { n: value });
+  }
+  return n.toLocaleString('zh-CN');
+}
 
 function formatElapsedDuration(
   startedAt: number,
@@ -263,18 +276,18 @@ export const SidePanelFourQuestions: React.FC = () => {
                     percent: formatContextUsagePercent(displayPercent),
                     remaining: formatContextUsagePercent(displayRemaining),
                   })
-                  : interpolate(ch.windowUnknownSummary, {
-                    used: formatContextTokenNumber(contextHealth.currentTokens),
+                  : interpolate(sp.contextWindowUnknownSummary, {
+                    used: formatSidePanelTokenCount(contextHealth.currentTokens, language, sp.contextTenThousand),
                   })}
               </span>
-              <span className="shrink-0 text-[11px] text-zinc-400">
+              <span className="shrink-0 text-[11px] text-zinc-400" data-testid="sidepanel-context-capacity">
                 {windowKnown
-                  ? interpolate(ch.tokensFraction, {
-                    used: formatContextTokenNumber(contextHealth.currentTokens),
-                    max: formatContextTokenNumber(contextHealth.maxTokens),
+                  ? interpolate(sp.contextFraction, {
+                    used: formatSidePanelTokenCount(contextHealth.currentTokens, language, sp.contextTenThousand),
+                    max: formatSidePanelTokenCount(contextHealth.maxTokens, language, sp.contextTenThousand),
                   })
-                  : interpolate(ch.windowUnknownSubline, {
-                    max: formatContextTokenNumber(contextHealth.maxTokens),
+                  : interpolate(sp.contextWindowUnknownSubline, {
+                    max: formatSidePanelTokenCount(contextHealth.maxTokens, language, sp.contextTenThousand),
                   })}
               </span>
             </div>
@@ -290,15 +303,16 @@ export const SidePanelFourQuestions: React.FC = () => {
                 >
                   {buckets.map((bucket) => {
                     const share = bucketSharePercent(bucket.tokens, bucketTotal);
+                    const formattedBucketTokens = `${formatSidePanelTokenCount(bucket.tokens, language, sp.contextTenThousand)} ${sp.contextUnit}`;
                     return (
                       <div
                         key={bucket.key}
                         className="h-full"
                         data-bucket-key={bucket.key}
                         style={{ width: `${share}%`, background: bucket.color }}
-                        title={interpolate(ch.sourceBucketTitle, {
+                        title={interpolate(sp.contextSourceBucketTitle, {
                           name: bucket.name,
-                          tokens: formatContextTokens(bucket.tokens, ch.tokenUnit),
+                          tokens: formattedBucketTokens,
                           percent: share.toFixed(1),
                         })}
                       />
@@ -317,6 +331,7 @@ export const SidePanelFourQuestions: React.FC = () => {
               <div className="space-y-1 pt-0.5" data-testid="sidepanel-context-breakdown">
                 {buckets.map((bucket) => {
                   const share = bucketSharePercent(bucket.tokens, bucketTotal);
+                  const formattedBucketTokens = `${formatSidePanelTokenCount(bucket.tokens, language, sp.contextTenThousand)} ${sp.contextUnit}`;
                   return (
                     <div
                       key={bucket.key}
@@ -331,7 +346,7 @@ export const SidePanelFourQuestions: React.FC = () => {
                         <span className="truncate">{bucket.name}</span>
                       </span>
                       <span className="shrink-0 tabular-nums text-zinc-400">
-                        {formatContextTokens(bucket.tokens, ch.tokenUnit)} · {share.toFixed(1)}%
+                        {formattedBucketTokens} · {share.toFixed(1)}%
                       </span>
                     </div>
                   );
@@ -345,7 +360,9 @@ export const SidePanelFourQuestions: React.FC = () => {
                   {compactResult ? (
                     <span className="text-badge-success">
                       {compactResult.totalSavedTokens > 0
-                        ? interpolate(ch.freedTokens, { tokens: formatContextTokenNumber(compactResult.totalSavedTokens) })
+                        ? interpolate(sp.contextFreedTokens, {
+                          tokens: formatSidePanelTokenCount(compactResult.totalSavedTokens, language, sp.contextTenThousand),
+                        })
                         : interpolatePlural(ch.compactedCount, compactResult.compressionCount)}
                     </span>
                   ) : null}
@@ -457,29 +474,49 @@ export const SidePanelFourQuestions: React.FC = () => {
           <div className="space-y-2" data-testid="sidepanel-background-list">
             {backgroundSessions.map((session) => {
               const title = titleOfBackground(session);
-              const isRunning = session.status === 'running';
+              const terminalKey = resolveBackgroundTerminalKey(session);
+              const isRunning = terminalKey === null;
+              const isStopped = terminalKey === 'cancelled-by-user';
+              const isWaiting = terminalKey === 'waiting-user-action';
+              const isCompleted = terminalKey === 'completed';
+              const rowStatus = isRunning
+                ? 'running'
+                : isStopped
+                  ? 'stopped'
+                  : isWaiting
+                    ? 'waiting'
+                    : isCompleted
+                      ? 'completed'
+                      : 'failed';
               const statusIcon = isRunning ? (
                 <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-badge-info" />
-              ) : session.status === 'completed' ? (
-                <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-badge-success" />
-              ) : session.completionMessage === 'USER_CANCELLED' ? (
+              ) : isStopped ? (
                 <CircleStop className="h-3.5 w-3.5 shrink-0 text-zinc-400" />
+              ) : isWaiting ? (
+                <Clock3 className="h-3.5 w-3.5 shrink-0 text-badge-warning" />
+              ) : isCompleted ? (
+                <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-badge-success" />
               ) : (
                 <XCircle className="h-3.5 w-3.5 shrink-0 text-badge-danger" />
               );
+              const elapsedLabel = formatElapsedDuration(session.startedAt, now, durationLabels);
               const subline = isRunning
-                ? formatElapsedDuration(session.startedAt, now, durationLabels)
-                : session.status === 'completed'
-                  ? t.outcomeWords.completed.timeline.label
-                  : session.completionMessage === 'USER_CANCELLED'
-                    ? bp.stoppedLine
-                    : t.outcomeWords['failed-unknown'].timeline.label;
+                ? session.progress !== undefined
+                  ? `${elapsedLabel} · ${Math.round(Math.min(100, Math.max(0, session.progress)))}%`
+                  : elapsedLabel
+                : isStopped
+                  ? bp.stoppedLine
+                  : isWaiting
+                    ? t.outcomeWords['waiting-user-action'].timeline.label
+                    : isCompleted
+                      ? t.outcomeWords.completed.timeline.label
+                      : t.outcomeWords['failed-unknown'].timeline.label;
 
               return (
                 <div
                   key={`${session.sessionId}-${session.startedAt}`}
                   data-testid="sidepanel-bg-session-item"
-                  data-status={session.status}
+                  data-status={rowStatus}
                   className="flex min-w-0 items-center gap-2 rounded-lg bg-zinc-900/90 px-2.5 py-2"
                 >
                   <Button
@@ -495,7 +532,12 @@ export const SidePanelFourQuestions: React.FC = () => {
                       {statusIcon}
                       <div className="min-w-0 flex-1">
                         <div className="truncate text-xs font-medium text-zinc-200">{title}</div>
-                        <div className="truncate text-[11px] text-zinc-400">{subline}</div>
+                        <div
+                          className="truncate text-[11px] text-zinc-400"
+                          data-testid="sidepanel-bg-session-status"
+                        >
+                          {subline}
+                        </div>
                         {isRunning && session.progress !== undefined ? (
                           <div className="mt-1 h-1 w-full overflow-hidden rounded-full bg-zinc-800">
                             <div

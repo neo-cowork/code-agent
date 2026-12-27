@@ -285,4 +285,78 @@ describe('SidePanelFourQuestions', () => {
     expect(container.textContent).toContain('对话');
     expect(container.textContent).not.toContain('Chat');
   });
+
+  it('uses plain Chinese units in Context summary and breakdown while preserving English (G1)', () => {
+    // Idle 0 / 128k state in zh
+    useAppStore.setState({
+      language: 'zh',
+      contextHealth: {
+        currentTokens: 0,
+        maxTokens: 128_000,
+        usagePercent: 0,
+        warningLevel: 'normal',
+        messageCount: 0,
+        lastUpdated: 1_700_000_000_000,
+        breakdown: {
+          systemPrompt: 0,
+          toolDefinitions: 0,
+          messages: 0,
+          toolResults: 0,
+        },
+      },
+    });
+    render(<SidePanelFourQuestions />);
+    const idleCapacityZh = screen.getByTestId('sidepanel-context-capacity').textContent ?? '';
+    expect(idleCapacityZh).toContain('词元');
+    expect(idleCapacityZh).toContain('12.8万');
+    expect(idleCapacityZh).not.toMatch(/\bToken\b|\d+(?:\.\d+)?[kM]\b/i);
+
+    // Populated breakdown in zh
+    cleanup();
+    useAppStore.setState({
+      language: 'zh',
+      contextHealth: SAMPLE_CONTEXT_HEALTH,
+    });
+    render(<SidePanelFourQuestions />);
+    const activeContextZh = screen.getByTestId('sidepanel-section-context').textContent ?? '';
+    const breakdownZh = screen.getByTestId('sidepanel-context-breakdown').textContent ?? '';
+    expect(screen.getByTestId('sidepanel-context-capacity').textContent).toBe('8.4万 / 20万 词元');
+    expect(breakdownZh).toContain('词元');
+    expect(activeContextZh).not.toMatch(/\bToken\b|\d+(?:\.\d+)?[kM]\b/i);
+
+    // English preserves Token & k/M formatting
+    cleanup();
+    useAppStore.setState({
+      language: 'en',
+      contextHealth: SAMPLE_CONTEXT_HEALTH,
+    });
+    render(<SidePanelFourQuestions />);
+    expect(screen.getByTestId('sidepanel-context-capacity').textContent).toBe('84.0k / 200.0k Token');
+    expect(screen.getByTestId('sidepanel-context-breakdown').textContent).toContain('12.0k Token');
+  });
+
+  it('renders stopped state (not completed) when a background session settles as USER_CANCELLED', () => {
+    sessionMock.backgroundSessions = [
+      {
+        sessionId: 'bg-stopped-1',
+        title: '三页周报汇总',
+        status: 'completed',
+        completionMessage: 'USER_CANCELLED',
+        startedAt: 1_700_000_000_000,
+        backgroundedAt: 1_700_000_002_000,
+      },
+    ];
+    useAppStore.setState({ language: 'zh' });
+    render(<SidePanelFourQuestions />);
+    const row = screen.getByTestId('sidepanel-bg-session-item');
+    expect(row.getAttribute('data-status')).toBe('stopped');
+    expect(screen.getByTestId('sidepanel-bg-session-status').textContent).toBe('已停止');
+    expect(screen.queryByTestId('sidepanel-bg-session-stop')).toBeNull();
+    expect(screen.getByTestId('sidepanel-bg-session-clear')).toBeTruthy();
+
+    cleanup();
+    useAppStore.setState({ language: 'en' });
+    render(<SidePanelFourQuestions />);
+    expect(screen.getByTestId('sidepanel-bg-session-status').textContent).toBe('Stopped');
+  });
 });
