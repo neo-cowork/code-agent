@@ -82,7 +82,7 @@ export async function applyBrowserKeepClaimGate(input: BrowserKeepClaimGateInput
     logger.info(`[BrowserKeepClaimGate] skipped: ${reason}`, { sessionId: input.sessionId });
     return { action: 'none', content };
   };
-  const { current, earlierManaged, relayedDesktop } = collectRecordedCalls(input.messages);
+  const { current, earlierManaged, relayedDesktop, relayedRunId } = collectRecordedCalls(input.messages);
   const managed = current.filter(isManagedBrowser);
   const desktop = current.filter(isDesktop);
   if (managed.length === 0) {
@@ -90,13 +90,16 @@ export async function applyBrowserKeepClaimGate(input: BrowserKeepClaimGateInput
     if (desktop.length > 0) return skip('desktop_control_only');
     if (current.some(({ tool, engine }) => tool === 'browser_action' && engine === 'relay')) return skip('no_managed_browser_in_current_run');
     if (!(input.recentUserMessages ?? []).some((text) => KEEP_INTENT_RE.test(text))) return { action: 'none', content };
-    if (relayedDesktop.length > 0 && claimsNameOnlyDesktop(claims, relayedDesktop, earlierManaged)) {
-      return skip('named_relayed_desktop_window');
-    }
-    if (earlierManaged.length === 0 && !(await hasManagedBrowserSession(input.sessionId))) {
-      return skip('no_managed_browser_evidence');
-    }
-  } else if (desktop.length > 0 && claimsNameOnlyDesktop(claims, desktop, managed)) {
+    // A background run's own calls stay out of the foreground history; its surface sessions still name the windows.
+    const surfaces = await conversationSurfaces(input.sessionId);
+    const managedSurfaces = surfaces.filter(({ surface, provider }) => surface === 'browser' && provider !== RELAY_BROWSER_PROVIDER);
+    const relayedNames = [...relayedDesktop.flatMap(desktopNames), ...surfaces.flatMap(({ runId, activeTarget }) => (
+      relayedRunId && runId === relayedRunId && activeTarget && 'appName' in activeTarget ? [activeTarget.appName, activeTarget.title] : []
+    ))];
+    const managedNames = [...earlierManaged.flatMap(managedPageNames), ...managedSurfaces.map(({ activeTarget }) => activeTarget?.title)];
+    if (claimsNameOnlyDesktop(claims, relayedNames, managedNames)) return skip('named_relayed_desktop_window');
+    if (earlierManaged.length === 0 && managedSurfaces.length === 0) return skip('no_managed_browser_evidence');
+  } else if (desktop.length > 0 && claimsNameOnlyDesktop(claims, desktop.flatMap(desktopNames), managed.flatMap(managedPageNames))) {
     return skip('named_desktop_window');
   }
 
@@ -124,7 +127,7 @@ type RecordedMessage = {
   role: string;
   visibility?: string;
   content?: unknown;
-  metadata?: { relayedInput?: { source?: string }; automation?: { automationId?: string } } | null;
+  metadata?: { relayedInput?: { source?: string; taskId?: string }; automation?: { automationId?: string } } | null;
   toolCalls?: ReadonlyArray<{ id: string; name: string; arguments?: unknown; guiTakeoverDisclosure?: { app?: string } }>;
   toolResults?: ReadonlyArray<RecordedResult>;
 };
@@ -152,7 +155,10 @@ function collectRecordedCalls(messages: ReadonlyArray<RecordedMessage>) {
   const isWake = latest && (latest.metadata?.relayedInput?.source === 'background-wake' || isBackgroundWakeMessage(latest));
   // A wake is its own run; only borrow identity from the preceding run, not an older unrelated desktop visit.
   const relayedDesktop = isWake ? calls(prior.slice(prior.findLastIndex((message) => message.role === 'user') + 1)).filter(isDesktop) : [];
-  return { current: calls(active.slice(boundary + 1)), earlierManaged: calls(prior).filter(isManagedBrowser), relayedDesktop };
+  return {
+    current: calls(active.slice(boundary + 1)), earlierManaged: calls(prior).filter(isManagedBrowser),
+    relayedDesktop, relayedRunId: isWake ? latest.metadata?.relayedInput?.taskId : undefined,
+  };
 }
 
 type RecordedCall = {
@@ -172,11 +178,9 @@ function isDesktop({ tool, rawCua }: RecordedCall): boolean {
   return tool === 'computer_use' || rawCua;
 }
 
-async function hasManagedBrowserSession(conversationId: string): Promise<boolean> {
+async function conversationSurfaces(conversationId: string) {
   const { getSurfaceExecutionRuntime } = await import('../../services/surfaceExecution/SurfaceExecutionRuntime');
-  return getSurfaceExecutionRuntime().snapshotConversation(conversationId).sessions.some(({ session }) => (
-    session.surface === 'browser' && session.provider !== RELAY_BROWSER_PROVIDER
-  ));
+  return getSurfaceExecutionRuntime().snapshotConversation(conversationId).sessions.map(({ session }) => session);
 }
 
 function observedRoot(result: RecordedResult | undefined) {
@@ -434,13 +438,13 @@ function belongsToDesktop(subject: string): boolean {
     && (subject.replace(LANDMARK, '').includes(SUBJECT) || /^\s*(?:its|their|其|它的)/iu.test(subject));
 }
 
-function claimsNameOnlyDesktop(claims: string[], desktop: RecordedCall[], managed: RecordedCall[]): boolean {
-  const names = new Set(desktop.flatMap(desktopNames).filter((name) => typeof name === 'string').map((name) => name.trim()));
+function claimsNameOnlyDesktop(claims: string[], desktopWindows: unknown[], managedPages: unknown[]): boolean {
+  const names = new Set(desktopWindows.filter((name) => typeof name === 'string').map((name) => name.trim()));
   // Protect whole recorded names before clause splitting, including punctuation
   // inside titles. Only the matching copy is normalized, never the reply.
   const targets = [...names].map(targetPattern).filter((name) => name !== undefined).sort((a, b) => b.length - a.length);
   if (!targets.length) return false;
-  const managedTargets = managed.flatMap(managedPageNames).map(targetPattern).filter((name) => name !== undefined);
+  const managedTargets = managedPages.map(targetPattern).filter((name) => name !== undefined);
   // When desktop control worked on a browser, its name also fits the browser Neo opened itself.
   const nameFitsNeoBrowser = [...names].some((name) => new RegExp(`^(?:${BROWSER_APP})\\b`, 'iu').test(name));
   const neoOwned = new RegExp(String.raw`(?:\bNeo['’]s|\bNeo-owned)\s+(?:browser|page|tab|window|${BROWSER_APP})|Neo\s*(?:的|托管的?)\s*(?:浏览器|页面|窗口|标签页|${BROWSER_APP})`, 'i');

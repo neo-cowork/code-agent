@@ -8,7 +8,7 @@ vi.mock('../../../../src/host/services/surfaceExecution/keptBrowserRegistry', ()
   getKeptBrowserRegistry: () => ({ snapshot: () => ({ state: registry.state }) }),
 }));
 
-const sessions = vi.hoisted(() => ({ value: [] as Array<{ session: { surface: string; provider: string } }> }));
+const sessions = vi.hoisted(() => ({ value: [] as Array<{ session: { surface: string; provider: string; runId?: string; activeTarget?: { appName?: string; title?: string } } }> }));
 vi.mock('../../../../src/host/services/surfaceExecution/SurfaceExecutionRuntime', () => ({
   getSurfaceExecutionRuntime: () => ({ snapshotConversation: () => ({ sessions: sessions.value }) }),
 }));
@@ -355,6 +355,37 @@ describe('applyBrowserKeepClaimGate', () => {
     const browserResult = { role: 'tool', toolResults: [{ toolCallId: 'b1', success: true, output: 'Navigated to: https://example.com/\nTitle: Daily report' }] };
     const messages = [user, managedCall, browserResult, desktopCall, desktopResult];
     expect((await applyBrowserKeepClaimGate({ ...base, messages, assistantContent })).action).toBe('retry');
+  });
+
+  describe.each([0, 1])('relay of a background run whose tool calls stay out of the foreground history, retry count %i', (retriesDone) => {
+    const messages = [
+      user,
+      { role: 'assistant', toolCalls: [{ id: 'task', name: 'delegate_task', arguments: {} }] },
+      { role: 'tool', toolResults: [{ toolCallId: 'task', success: true, output: 'started' }] },
+      { ...user, metadata: { relayedInput: { source: 'background-wake', taskId: 'run-1' } } },
+    ];
+    const relay = (assistantContent: string) => applyBrowserKeepClaimGate({ ...base, messages, recentUserMessages: ['Do not close the window'], retriesDone, assistantContent });
+    const surfaces = (desktopRun: string) => [
+      { session: { surface: 'browser', provider: 'system-chrome-cdp', runId: 'run-1', activeTarget: { title: 'Daily report' } } },
+      { session: { surface: 'computer', provider: 'cua-driver', runId: desktopRun, activeTarget: { appName: 'Google Chrome for Testing', title: 'Notes' } } },
+    ];
+    const judged = retriesDone ? 'warn' : 'retry';
+
+    it.each([
+      ['The Notes window is still open.', 'none'],
+      ['Notes 窗口还开着。', 'none'],
+      ['The browser window and the Notes window are still open.', judged],
+      ['The Notes window and the Daily report page are still open.', judged],
+      ['The window is still open.', judged],
+    ])('takes window names from the surfaces of that run: %s → %s', async (assistantContent, expected) => {
+      sessions.value = surfaces('run-1');
+      expect((await relay(assistantContent)).action).toBe(expected);
+    });
+
+    it('does not borrow a window from another run', async () => {
+      sessions.value = surfaces('run-0');
+      expect((await relay('The Notes window is still open.')).action).toBe(judged);
+    });
   });
 
   it('still judges an ambiguous managed follow-up after a desktop result wake', async () => {
