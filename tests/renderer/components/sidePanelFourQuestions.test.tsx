@@ -67,6 +67,7 @@ vi.mock('../../../src/renderer/stores/sessionStore', () => ({
 }));
 
 import { SidePanelFourQuestions } from '../../../src/renderer/components/TaskPanel/SidePanelFourQuestions';
+import { TaskPanel } from '../../../src/renderer/components/TaskPanel';
 import { SessionTypeFilterBar } from '../../../src/renderer/components/features/sidebar/SessionTypeFilterBar';
 import { backgroundPanelEn, backgroundPanelZh } from '../../../src/renderer/i18n/backgroundPanel';
 import { useAppStore } from '../../../src/renderer/stores/appStore';
@@ -246,6 +247,16 @@ describe('SidePanelFourQuestions', () => {
     expect(screen.getByTestId('sidepanel-section-context').textContent).toContain('Context');
     expect(screen.getByTestId('sidepanel-section-connectors').textContent).toContain('Local Operations');
     expect(screen.getByTestId('sidepanel-section-background').textContent).toContain('Background tasks');
+  });
+
+  it('puts the four answers above whatever else the opened panel shows', () => {
+    render(<TaskPanel overviewContent={<p data-testid="rest-of-panel" />} />);
+
+    const rest = screen.getByTestId('rest-of-panel');
+    for (const section of ['environment', 'context', 'connectors', 'background']) {
+      const node = screen.getByTestId(`sidepanel-section-${section}`);
+      expect(node.compareDocumentPosition(rest) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    }
   });
 
   it('wires persistent Local Operations entry (FB-2342) even when no connectors are connected', () => {

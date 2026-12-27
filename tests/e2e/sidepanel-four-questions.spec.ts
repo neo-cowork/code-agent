@@ -82,6 +82,9 @@ interface LocalModelServerHandle {
   close: () => Promise<void>;
 }
 
+/** Words only the background task's own brief carries, so the scripted model can tell the two runs apart. */
+const DELEGATED_BRIEF_MARKER = '逐页读取材料并写成周报正文';
+
 function getMessageText(content: unknown): string {
   if (typeof content === 'string') return content;
   if (Array.isArray(content)) {
@@ -92,7 +95,7 @@ function getMessageText(content: unknown): string {
   return '';
 }
 
-async function startLocalOpenAIModelServer(pageFiles: string[]): Promise<LocalModelServerHandle> {
+async function startLocalOpenAIModelServer(pageFiles: string[], options: { delegate?: boolean } = {}): Promise<LocalModelServerHandle> {
   let readToolTurnReceived = false;
   let warmupSummaryCompleted = false;
   let backgroundTurnReceived = false;
@@ -163,8 +166,54 @@ async function startLocalOpenAIModelServer(pageFiles: string[]): Promise<LocalMo
         return;
       }
 
-      // Turn 2: background weekly-report synthesis — stream progress and hold until user clicks Stop
-      if (warmupSummaryCompleted || latestUser.includes('后台把这 3 个网页整理成周报')) {
+      const isDelegatedRun = options.delegate === true
+        && userMessages.some((m) => getMessageText(m.content).includes(DELEGATED_BRIEF_MARKER));
+      if (options.delegate && !isDelegatedRun) {
+        // Foreground: hand the report to a background task once, then close the turn.
+        const handOver = toolResults.length === 0;
+        res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8' });
+        res.write(`data: ${JSON.stringify({
+          id: 'chatcmpl-delegate',
+          object: 'chat.completion.chunk',
+          choices: [{
+            index: 0,
+            delta: {
+              role: 'assistant',
+              content: handOver ? '' : '周报已交给后台整理。',
+              ...(handOver ? {
+                tool_calls: [{
+                  index: 0,
+                  id: 'call_delegate_report',
+                  type: 'function',
+                  function: {
+                    name: 'delegate_task',
+                    arguments: JSON.stringify({
+                      title: '把三个网页整理成周报',
+                      short_name: '网页周报',
+                      lane_key: 'weekly-report',
+                      submission_key: 'weekly-report-1',
+                      prompt: `${DELEGATED_BRIEF_MARKER}。材料：${pageFiles.join('、')}`,
+                    }),
+                  },
+                }],
+              } : {}),
+            },
+            finish_reason: null,
+          }],
+        })}\n\n`);
+        res.write(`data: ${JSON.stringify({
+          id: 'chatcmpl-delegate',
+          object: 'chat.completion.chunk',
+          choices: [{ index: 0, delta: {}, finish_reason: handOver ? 'tool_calls' : 'stop' }],
+          usage: { prompt_tokens: 18_200, completion_tokens: 120, total_tokens: 18_320 },
+        })}\n\n`);
+        res.write('data: [DONE]\n\n');
+        res.end();
+        return;
+      }
+
+      // Background weekly-report synthesis: stream progress and hold until the user clicks Stop
+      if (isDelegatedRun || warmupSummaryCompleted || latestUser.includes('后台把这 3 个网页整理成周报')) {
         backgroundTurnReceived = true;
         resolveBackgroundTurn?.();
 
@@ -302,73 +351,6 @@ async function startLocalOpenAIModelServer(pageFiles: string[]): Promise<LocalMo
   };
 }
 
-async function addSectionAnnotations(page: Page, mode: 'running' | 'stopped'): Promise<void> {
-  await page.evaluate((annotationMode) => {
-    const existing = document.getElementById('e2e-sidepanel-annotations');
-    if (existing) existing.remove();
-
-    const overlay = document.createElement('div');
-    overlay.id = 'e2e-sidepanel-annotations';
-    overlay.style.cssText = 'position:fixed;inset:0;pointer-events:none;z-index:99999;';
-
-    const targets: Array<{ testId: string; label: string; color: string }> = [
-      { testId: 'sidepanel-section-environment', label: '① 环境：在哪干活（工作区 + 已绑定文件夹）', color: '#2563eb' },
-      { testId: 'sidepanel-section-context', label: '② 上下文：还剩多少空间（纯中文词元 + 彩色分项条）', color: '#059669' },
-      { testId: 'sidepanel-section-connectors', label: '③ 连接器：可用外部服务 + 常驻本机操作入口', color: '#d97706' },
-      {
-        testId: 'sidepanel-section-background',
-        label: annotationMode === 'running'
-          ? '④ 后台任务：运行中周报任务 + 定时下次运行 + 就地停止'
-          : '④ 后台任务：点击「停止」后已就地变为「已停止」',
-        color: '#dc2626',
-      },
-    ];
-
-    for (const item of targets) {
-      const el = document.querySelector(`[data-testid="${item.testId}"]`);
-      if (!el) continue;
-      const rect = el.getBoundingClientRect();
-
-      const box = document.createElement('div');
-      box.style.cssText = [
-        'position:fixed',
-        `left:${Math.max(4, rect.left - 3)}px`,
-        `top:${Math.max(4, rect.top - 3)}px`,
-        `width:${rect.width + 6}px`,
-        `height:${rect.height + 6}px`,
-        `border:2px solid ${item.color}`,
-        'border-radius:12px',
-        'box-sizing:border-box',
-      ].join(';');
-      overlay.appendChild(box);
-
-      const badge = document.createElement('div');
-      badge.textContent = item.label;
-      badge.style.cssText = [
-        'position:fixed',
-        `right:${Math.max(8, window.innerWidth - rect.left + 12)}px`,
-        `top:${Math.max(8, rect.top + 10)}px`,
-        'max-width:340px',
-        `background:${item.color}`,
-        'color:#ffffff',
-        'font:600 12px/1.4 system-ui,-apple-system,sans-serif',
-        'padding:5px 10px',
-        'border-radius:8px',
-        'box-shadow:0 2px 8px rgba(0,0,0,0.22)',
-      ].join(';');
-      overlay.appendChild(badge);
-    }
-
-    document.body.appendChild(overlay);
-  }, mode);
-}
-
-async function removeSectionAnnotations(page: Page): Promise<void> {
-  await page.evaluate(() => {
-    document.getElementById('e2e-sidepanel-annotations')?.remove();
-  });
-}
-
 test('side panel stays closed by default (#2837), renders 4 sections with plain Chinese units at 1200px & 390px, and pauses a scheduled job', async ({ page }) => {
   await mkdir(SCREENSHOT_DIR, { recursive: true });
   await page.setViewportSize({ width: 1200, height: 800 });
@@ -472,15 +454,99 @@ test('side panel stays closed by default (#2837), renders 4 sections with plain 
   });
 });
 
-test('live 3-page weekly-report background task + scheduled task: populated bound folder, Chinese context breakdown, annotated screenshots, and working in-place Stop', async ({
+/** Point the app at the scripted model, then open a session bound to a real folder. */
+async function openBoundSession(
+  page: Page,
+  request: APIRequestContext,
+  modelBaseUrl: string,
+  workspaceDir: string,
+  title: string,
+): Promise<{ token: string; sessionId: string }> {
+  const token = await acquireToken(request);
+  const headers = { Authorization: `Bearer ${token}` };
+  const currentSettingsResp = await request.get('/api/settings', { headers });
+  expect(currentSettingsResp.ok()).toBe(true);
+  const currentSettings = (await currentSettingsResp.json()) as {
+    ui?: Record<string, unknown>;
+    onboarding?: Record<string, unknown>;
+    models?: { providers?: Record<string, unknown> };
+  };
+  const updateSettingsResp = await request.put('/api/settings', {
+    headers,
+    data: {
+      ...currentSettings,
+      ui: { ...(currentSettings.ui ?? {}), language: 'zh' },
+      onboarding: { ...(currentSettings.onboarding ?? {}), completedAt: Date.now() },
+      models: {
+        ...(currentSettings.models ?? {}),
+        default: 'openai',
+        providers: {
+          ...(currentSettings.models?.providers ?? {}),
+          openai: { enabled: true, apiKey: 'e2e-local-stub-key', model: 'gpt-4o', baseUrl: modelBaseUrl },
+        },
+      },
+    },
+  });
+  expect(updateSettingsResp.ok(), `PUT /api/settings failed: ${await updateSettingsResp.text()}`).toBe(true);
+
+  const createSessionResp = await request.post('/api/sessions', { headers, data: { title, workingDirectory: workspaceDir } });
+  expect(createSessionResp.ok(), `POST /api/sessions failed: ${await createSessionResp.text()}`).toBe(true);
+  const sessionId = ((await createSessionResp.json()) as { data?: { id?: string } }).data?.id;
+  expect(sessionId).toBeTruthy();
+
+  await page.setViewportSize({ width: 1200, height: 800 });
+  await waitForAppReady(page);
+  const sessionItem = page.locator(`[data-session-id="${sessionId}"]`).first();
+  await expect(sessionItem).toBeVisible({ timeout: 15_000 });
+  await sessionItem.click();
+  await expect(sessionItem).toHaveAttribute('aria-current', 'true', { timeout: 10_000 });
+  return { token, sessionId: sessionId! };
+}
+
+test('work handed over in chat shows up in the side panel and stops in place', async ({ page, request }) => {
+  const workspaceDir = path.join(os.tmpdir(), 'neo-sidepanel-demo', 'handed-over');
+  await mkdir(workspaceDir, { recursive: true });
+  const pageFile = path.join(workspaceDir, 'page-1.html');
+  await writeFile(pageFile, '<html><body><h1>研发周报</h1></body></html>');
+  const modelServer = await startLocalOpenAIModelServer([pageFile], { delegate: true });
+  try {
+    const { sessionId } = await openBoundSession(page, request, modelServer.baseUrl, workspaceDir, '三个网页的周报');
+    await openOverviewPanel(page);
+    const composer = page.locator('[data-testid="chat-composer-textarea"]');
+    await composer.fill('后台把这 3 个网页整理成周报，好了告诉我');
+    await composer.press('Enter');
+    await modelServer.waitForBackgroundTurnStart();
+
+    const row = page.getByTestId('sidepanel-bg-task-item');
+    await expect(row).toHaveCount(1, { timeout: 15_000 });
+    await expect(row).toHaveAttribute('data-status', 'running');
+    await expect(row).toContainText('网页周报');
+    const status = row.getByTestId('sidepanel-bg-task-status');
+    await expect(status).toHaveText(/[1-9]\d*秒/, { timeout: 10_000 });
+    expect(await row.innerText()).not.toMatch(/delegate_task|session-work|running/i);
+    expect(await row.innerText()).not.toContain(sessionId);
+
+    // The words must never run under the Stop button.
+    const stop = row.getByTestId('sidepanel-bg-task-stop');
+    const [statusBox, stopBox] = [await status.boundingBox(), await stop.boundingBox()];
+    expect(statusBox!.x + statusBox!.width).toBeLessThanOrEqual(stopBox!.x);
+    await assertZeroHorizontalOverflow(page);
+
+    await stop.click();
+    await modelServer.waitForAbort();
+    await expect(row).toHaveAttribute('data-status', 'stopped', { timeout: 15_000 });
+    await expect(status).toHaveText('已停止');
+    await expect(stop).toHaveCount(0);
+  } finally {
+    await modelServer.close();
+    await rm(workspaceDir, { recursive: true, force: true }).catch(() => {});
+  }
+});
+
+test('live 3-page weekly-report background task + scheduled task: populated bound folder, Chinese context breakdown, and working in-place Stop', async ({
   page,
   request,
 }) => {
-  test.skip(
-    process.env.CODE_AGENT_E2E_LOCAL_AGENT_MODEL === '1',
-    'Requires live OpenAI-compatible HTTP endpoint via models.providers.openai.baseUrl',
-  );
-
   await mkdir(SCREENSHOT_DIR, { recursive: true });
   const workspaceDir = path.join(os.tmpdir(), 'neo-sidepanel-demo', 'weekly-reports');
   await mkdir(workspaceDir, { recursive: true });
@@ -500,61 +566,7 @@ test('live 3-page weekly-report background task + scheduled task: populated boun
   let createdJobId: string | undefined;
 
   try {
-    const token = await acquireToken(request);
-    const currentSettingsResp = await request.get('/api/settings', {
-      headers: { Authorization: `Bearer ${token}` },
-    });
-    expect(currentSettingsResp.ok()).toBe(true);
-    const currentSettings = (await currentSettingsResp.json()) as {
-      ui?: Record<string, unknown>;
-      onboarding?: Record<string, unknown>;
-      models?: { providers?: Record<string, unknown> };
-    };
-
-    const updateSettingsResp = await request.put('/api/settings', {
-      headers: { Authorization: `Bearer ${token}` },
-      data: {
-        ...currentSettings,
-        ui: { ...(currentSettings.ui ?? {}), language: 'zh' },
-        onboarding: { ...(currentSettings.onboarding ?? {}), completedAt: Date.now() },
-        models: {
-          ...(currentSettings.models ?? {}),
-          default: 'openai',
-          providers: {
-            ...(currentSettings.models?.providers ?? {}),
-            openai: {
-              enabled: true,
-              apiKey: 'e2e-local-stub-key',
-              model: 'gpt-4o',
-              baseUrl: modelServer.baseUrl,
-            },
-          },
-        },
-      },
-    });
-    expect(updateSettingsResp.ok(), `PUT /api/settings failed: ${await updateSettingsResp.text()}`).toBe(true);
-
-    // Create a session bound to the real workspace folder
-    const createSessionResp = await request.post('/api/sessions', {
-      headers: { Authorization: `Bearer ${token}` },
-      data: {
-        title: '后台整理三页网页周报',
-        workingDirectory: workspaceDir,
-      },
-    });
-    expect(createSessionResp.ok(), `POST /api/sessions failed: ${await createSessionResp.text()}`).toBe(true);
-    const sessionBody = (await createSessionResp.json()) as { data?: { id?: string } };
-    const sessionId = sessionBody.data?.id;
-    expect(sessionId).toBeTruthy();
-
-    await page.setViewportSize({ width: 1200, height: 800 });
-    await waitForAppReady(page);
-
-    // Select the bound session
-    const sessionItem = page.locator(`[data-session-id="${sessionId}"]`).first();
-    await expect(sessionItem).toBeVisible({ timeout: 15_000 });
-    await sessionItem.click();
-    await expect(sessionItem).toHaveAttribute('aria-current', 'true', { timeout: 10_000 });
+    const { token, sessionId } = await openBoundSession(page, request, modelServer.baseUrl, workspaceDir, '后台整理三页网页周报');
 
     // Create an enabled scheduled task alongside the live background report
     const createJobResult = await page.evaluate(async () => {
@@ -626,17 +638,14 @@ test('live 3-page weekly-report background task + scheduled task: populated boun
     // No English Token / transport / raw ID leaks anywhere in the side panel
     const livePanelText = await page.getByTestId('sidepanel-four-questions').innerText();
     expect(livePanelText).not.toMatch(/\b(Token|stdio|sse|cua-driver|mcp__)\b/i);
-    expect(livePanelText).not.toContain(sessionId!);
+    expect(livePanelText).not.toContain(sessionId);
     await assertZeroHorizontalOverflow(page);
 
     // Let the live elapsed timer tick so progress/elapsed activity is visibly advancing
     await expect(bgRow.getByTestId('sidepanel-bg-session-status')).not.toHaveText('0秒', { timeout: 5_000 });
 
-    // Capture original + annotated screenshots of the live running state
+    // Capture the live running state
     await page.screenshot({ path: path.join(SCREENSHOT_DIR, 'sidepanel-live-running-zh.png') });
-    await addSectionAnnotations(page, 'running');
-    await page.screenshot({ path: path.join(SCREENSHOT_DIR, 'sidepanel-live-running-annotated-zh.png') });
-    await removeSectionAnnotations(page);
 
     // Click inline Stop on the running background task and verify REAL cancellation + stopped state
     await bgRow.getByTestId('sidepanel-bg-session-stop').click();
@@ -645,12 +654,11 @@ test('live 3-page weekly-report background task + scheduled task: populated boun
     await expect(bgRow.getByTestId('sidepanel-bg-session-status')).toHaveText('已停止', { timeout: 10_000 });
     await expect(bgRow.getByTestId('sidepanel-bg-session-stop')).toHaveCount(0);
     await expect(bgRow.getByTestId('sidepanel-bg-session-clear')).toBeVisible();
+    // Stopping the report must leave the schedule alone.
+    await expect(scheduledRow.getByTestId('sidepanel-scheduled-job-next')).toContainText('下次运行');
 
-    // Capture original + annotated screenshots of the actual stopped state
+    // Capture the actual stopped state
     await page.screenshot({ path: path.join(SCREENSHOT_DIR, 'sidepanel-live-stopped-zh.png') });
-    await addSectionAnnotations(page, 'stopped');
-    await page.screenshot({ path: path.join(SCREENSHOT_DIR, 'sidepanel-live-stopped-annotated-zh.png') });
-    await removeSectionAnnotations(page);
 
     const summary = {
       envFolder: await envFolder.innerText(),

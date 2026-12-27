@@ -12,8 +12,8 @@ Non-programmer cowork users opening Neo's side panel need immediate answers to f
 |---|---|---|---|
 | 1 | Where is work happening? | **Environment** (machine + bound folder) | **环境 / Environment** — plain runtime label (e.g. "本机（桌面端）" / "This computer" or "网页工作区" / "Web workspace") + formatted bound folder path (via `formatPathForDisplay`, never raw personal home path) |
 | 2 | How much capacity remains? | **Context** (usage bar + itemized breakdown) | **上下文 / Context** — color-coded usage bar + remaining percentage + itemized non-zero category breakdown + inline Compact action when usage ≥ 70% |
-| 3 | Which external services are available? | **Connectors** (plain service names) | **连接器 / Connectors** — plain localized service names only (native connectors + connected MCP servers via `connectorDisplayName` / `mcpServerDisplayName`), zero internal slugs/transports/commands + persistent **本机操作 / Local Operations** entry (FB-2342) + Manage shortcut |
-| 4 | What is running in the background and how to stop it? | **Background tasks** (task name + progress/next-run + Stop) | **后台任务 / Background tasks** — live background sessions (title + elapsed time/progress + inline **Stop** / **Clear** + foreground jump) + enabled scheduled tasks (localized name + next-run / running state + inline **Stop/Pause**) |
+| 3 | Which external services are available? | **Connectors** (plain service names) | **连接器 / Connectors** — plain localized service names only (native connectors + connected MCP servers via `connectorDisplayName` / `mcpServerDisplayName`; Neo's own built-in in-process servers are not external services and are left out), zero internal slugs/transports/commands + persistent **本机操作 / Local Operations** entry (FB-2342) + Manage shortcut |
+| 4 | What is running in the background and how to stop it? | **Background tasks** (task name + progress/next-run + Stop) | **后台任务 / Background tasks** — work Neo handed to the background from this chat (task name + elapsed time · last step + inline **Stop**) + sessions moved to the background (title + elapsed time + inline **Stop** / **Clear** + foreground jump) + enabled scheduled tasks (localized name + next-run / running state + inline **Stop/Pause**) |
 
 ### Hard Invariants
 - **Default-closed secondary panel (#2837)**: `useAppStore`'s initial `workbenchCollapsed: true` (`src/renderer/stores/appStore.ts:216`) and per-session empty-tab collapse (`src/renderer/stores/workbenchActions.ts:111`) remain untouched. Users opt into opening the side panel.
@@ -40,6 +40,7 @@ Every existing right-panel, expert-panel, context-usage, connector, and backgrou
 | Browser overflow menu (`⋯`) Local Operations label (FB-2342) | `src/renderer/components/workbench/BrowserAgentWindowOverflowMenu.tsx:209-220`, `src/renderer/i18n/workbenchTabs.ts:119,338` | Menu item opening `openLocalOpsPanel('desktop')`, labeled "电脑操作与授权" / "Computer control & permissions" | **keep** | Already replaced vague "Advanced Settings" wording with explicit desktop-permissions naming (`openLocalOps`). Audited and verified in both zh and en. |
 | Left sidebar session type filter bar | `src/renderer/components/features/sidebar/SessionTypeFilterBar.tsx:14` | Filter pills (`all`, `chat`, `schedule`, `heartbeat`) | **rewrite** | Line 14 hardcoded bare English `'Chat'` even in Chinese mode. Localized via `t.sidebarFilters.chat` (`'对话'` / `'Chat'`) to satisfy zero-English-token invariant. |
 | Composer-top background session panel | `src/renderer/components/features/background/BackgroundSessionPanel.tsx:253`, `src/renderer/components/ChatView.tsx:1099` | Collapsible bar above chat composer showing running/finished background sessions with Stop/Clear | **keep** + **merge** | Keep as immediate in-chat notification strip when the right panel is closed, and mirror live background sessions + enabled scheduled tasks (`useCronStore`) into Q4 (**Background tasks**) in the side panel with inline Stop/Pause controls. |
+| Background work ledger (`delegate_task`) and expert rows | `src/renderer/stores/backgroundTaskStore.ts`, `src/renderer/hooks/useSessionAgentRows.ts`, `src/renderer/components/TaskPanel/SessionAgentsPanel.tsx` | Where "do this in the background" actually lands: the main agent calls `delegate_task`, and the task is recorded in the background ledger, not in `backgroundSessions`. Only the on-demand experts tab showed it | **merge** | The first version of this audit missed this surface, so the panel said nothing was running while a real report was being written. Q4 now lists these tasks from the same row model the experts tab uses, so names, status words and Stop behave the same in both places. |
 | Background wake-failure notices (FB-4145) | `src/renderer/i18n/backgroundPanel.ts:33-35,100-102`, `src/host/services/commandCenter/foregroundWake.ts:218-223` | System notices when background auto-report fails | **rewrite** | Previously pointed users to stale "后台任务面板" / "background task panel". Updated both zh/en i18n and host fallback to point clearly to "右侧边栏的「后台任务」" / "Background tasks in the side panel". |
 
 ---
@@ -67,7 +68,7 @@ Each of the four sections subscribes to its own independent data source so a slo
 | 1. Environment | `useAppStore(workingDirectory)` + `isTauriMode()` | Pure synchronous local state; never blocks even if all IPC calls hang. |
 | 2. Context | `useAppStore(contextHealth)` + `useContextHealthActions()` | If `contextHealth` is `null` or `maxTokens === 0`, renders calm waiting copy ("发送首条消息后显示用量" / "Usage appears after your first message"); never blocks Q1/Q3/Q4. |
 | 3. Connectors | `useConnectorStatuses()` + `useMcpServerStates()` | If connector/MCP IPC fails or returns empty, gracefully renders empty state while keeping the persistent **Local Operations** and **Manage** buttons interactive. |
-| 4. Background tasks | `useSessionStore(backgroundSessions)` + `useCronStore(jobs)` | Background sessions and scheduled tasks render independently; if cron IPC fails/lags, live background sessions and their inline Stop buttons still render and function immediately. |
+| 4. Background tasks | `useSessionAgentRows(sessionId)` (background ledger, current session) + `useSessionStore(backgroundSessions)` + `useCronStore(jobs)` | The three lists render independently; if cron IPC fails/lags, running background work and its inline Stop buttons still render and function immediately. If Stop itself fails, the row says so and offers the task's details. |
 
 ---
 
@@ -75,4 +76,16 @@ Each of the four sections subscribes to its own independent data source so a slo
 
 1. **Static & unit checks**: `npm run typecheck`, targeted `vitest` (new `sidePanelFourQuestions.test.tsx` + existing sidebar/background/workbench/wake tests), `eslint`, `check-design-system.mjs`, `renderer-cjk-literal-ratchet.mjs`, `attention-budget-ratchet.mjs`, `check-copy.mjs`.
 2. **Web-build screenshots**: 1200px and 390px viewports in both `zh` and `en`, asserting `document.documentElement.scrollWidth <= window.innerWidth`, default-closed state on initial load, and plain localized copy with zero internal IDs/raw commands.
-3. **Runtime / dogfood verification**: Live background task + scheduled task scenario showing live progress/next-run and working in-place Stop in the side panel, plus reverse-mutation negative control proving tests fail red when the 4-question layout or default-closed guard is reverted.
+3. **Runtime / dogfood verification**: one real model run with a background web-digest request and a scheduled task, showing live progress, next run and a working in-place Stop, plus reverse-mutation negative control proving tests fail red when the 4-question layout or default-closed guard is reverted.
+
+## 5. Real-run Screenshots
+
+Taken from one run against a real model on the web build (2026-12-27, build `ce48e65b1a`). The labels on the annotated copies were drawn on a separate page afterwards; the app itself was not altered. The run record is in `docs/evidence/N-NEO-SIDEPANEL-FOUR-QUESTIONS-DESIGN.md`, section "真实运行".
+
+| Moment | Original | Annotated |
+|---|---|---|
+| Report running, 1200px | [realrun-running-1200-zh.png](neo-sidepanel-four-questions-assets/realrun-running-1200-zh.png) | [realrun-running-1200-annotated-zh.png](neo-sidepanel-four-questions-assets/realrun-running-1200-annotated-zh.png) |
+| Report running, 390px | [realrun-running-390-zh.png](neo-sidepanel-four-questions-assets/realrun-running-390-zh.png) | [realrun-running-390-annotated-zh.png](neo-sidepanel-four-questions-assets/realrun-running-390-annotated-zh.png) |
+| After Stop, 1200px | [realrun-stopped-1200-zh.png](neo-sidepanel-four-questions-assets/realrun-stopped-1200-zh.png) | [realrun-stopped-1200-annotated-zh.png](neo-sidepanel-four-questions-assets/realrun-stopped-1200-annotated-zh.png) |
+
+The `sidepanel-*.png` files in the same folder come from `tests/e2e/sidepanel-four-questions.spec.ts`, which uses a scripted model. They show layout and integration only.
