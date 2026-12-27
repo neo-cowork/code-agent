@@ -159,10 +159,11 @@ test('侧栏能力中心可打开 Skills 与连接器', async ({ page }) => {
   await expect(hub.getByText('发现安装')).toBeVisible({ timeout: 10_000 });
   await expect(hub.getByText(/已安装 \(\d+\)/)).toBeVisible();
 
-  // 连接器页同样是两个子 tab，默认落「发现连接」；「服务器配置」在「已连接 (N)」下。
+  // 连接器已改为服务概览和发现分区，服务器配置收在运行状态详情里。
   await hub.getByTestId('capability-hub-tab-connectors').click();
-  await expect(hub.getByText('发现连接')).toBeVisible({ timeout: 10_000 });
-  await hub.getByText(/已连接 \(\d+\)/).click();
+  await expect(hub.getByRole('heading', { name: '发现更多连接', exact: true })).toBeVisible({ timeout: 10_000 });
+  await expect(hub.getByText(/^已连接 \d+\/\d+ 个连接器$/)).toBeVisible();
+  await hub.getByRole('heading', { name: '运行状态与本地桥接', exact: true }).click();
   await expect(hub.getByText('服务器配置')).toBeVisible({ timeout: 10_000 });
 });
 
