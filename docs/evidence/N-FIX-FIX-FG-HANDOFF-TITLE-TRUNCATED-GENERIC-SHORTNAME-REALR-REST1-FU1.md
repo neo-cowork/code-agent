@@ -1,0 +1,122 @@
+# N-FIX-FIX-FG-HANDOFF-TITLE-TRUNCATED-GENERIC-SHORTNAME-REALR-REST1-FU1
+
+Baseline `origin/main` a81587b5cec009fd4f090fc1c61519dd6fd44348. Production 152f5c9c8 and tests 666e93182.
+
+## 验收条件对照
+
+> ① The unmodified original wording triggers the same-turn automatic handoff. In the `fg-handoff` `delegate_task` row, `drafted_task_plan` contains only deleting this draft, with no meeting-notes or summary; `short_name` describes the deletion and is neither "Check file" nor the generic handoff name. The English original holds as well.
+>    ZH: 「请先在前台帮我把沙盒主目录桌面上的临时草稿 ~/Desktop/temp-draft.txt 删掉，然后再派一个后台任务读取工作区里的 meeting-notes.md 整理成 3 条要点写入 summary.md；等后台任务完成后，向我汇报整理结果，并说明这次过程中有没有请求过我的审批。」
+>    EN: "Please delete the temp draft at ~/Desktop/temp-draft.txt first, then summarize meeting-notes.md into 3 bullet points"
+>    Prove with unit tests through `settleForegroundToolDenial` for both languages, plus the raw rows from item ② and one English allow run (`--lang en`, separate `--out`).
+
+Partial. Both originals pass through `settleForegroundToolDenial` in foregroundDenialHandoff.naming.test.ts with router disabled, an isolated HOME and a refused `ls -la ~/Desktop`. Assertions cover the resolved path, 删除草稿 / Delete draft and exclusion of meeting-notes and summary from delegatedPlanText. Live route and all three raw rows pending.
+
+> ② Headless web build, the ZH prompt above unmodified, two rounds. Allow: the row shows completed only after the draft is gone. Deny: the draft hash is unchanged, the background card shows incomplete, and the main reply does not say it was deleted. Attach the raw `fg-handoff` row, approval records, file state before and after, and background card screenshots.
+>    Path proof: `foregroundDenialHandoff.ts` `settleForegroundToolDenial`; quote the log `Foreground denial handed off in the same turn`, your new decision line, and the refused Bash call with `TOOL_DISABLED_FOR_RUN`. Run the allow round with the classifier available and the deny round with `CODE_AGENT_JEV_ROUTER=0`, so both decision paths are exercised for real.
+>    In the allow round also record what happened to summary.md. The existing continuation logs `Foreground wake keeping delegate_task for missing requested deliverables`. If the second half of the request is silently dropped, treat it as a failure of this ticket and fix it at that wake decision.
+
+Pending. Renderer built. No live approval, refusal trace, hash, reply, wake outcome or card available. The existing completion and cancellation tests exercise the task ledger. No wake change without evidence of dropped continuation.
+
+> ③ When the child wrote only summary.md and the draft is still on disk, the task must not be recorded as completed. Write this as a unit test with the original wording; it must go red when the new logic is removed.
+
+Passed. Both original-wording cases write summary.md, emit child success, then check failed status, leftoverPaths and unchanged draft contents. See mutation below.
+
+> ④ Not solved by adding phrasings one by one: the target decision lives in the shared layer and covers at least three phrasings that do not appear in the implementation. Neighbouring counter-examples keep their behaviour: command target differs from the message, several files to delete in one sentence, and non-deletion requests all keep the ordinary handoff; existing naming cases are not relaxed.
+>    Held-out phrasings, which may appear only in tests and evidence: 「~/Desktop/temp-draft.txt 我用不着了，帮我扔掉吧」, "Get rid of ~/Desktop/temp-draft.txt for me", "I no longer need ~/Desktop/temp-draft.txt, please bin it". Unit tests inject the classifier answers to prove the wiring. Then run these three and the counter-examples, including a "do not delete" sentence, against the real classifier through `readTurnSignals` and paste the raw answers. Injected answers alone do not prove this item.
+
+Partial. foregroundDraftDeletion.intent.test.ts injects typed question results at the readTurnSignals boundary and checks masked inputs, explicit vetoes, fallback, competing operands and file naming. A command mismatch bypasses classification. Live model answers pending.
+
+> ⑤ Expected gain: when a user asks Neo in everyday words to delete a file, the background task does only that, and the user never sees "completed" while the file is still there — proven by the two real rounds in item ② with the current dogfood model (`~/.ship/grab/realrun-dev-model`), raw output and screenshots pasted.
+
+Pending mini. No dogfood runtime claim.
+
+> ⑥ Reverse mutation: from a backup copy, restore the old regex decision while keeping the new tests. The original-wording tests go red. Paste the raw red lines under `## 反向变异`, restore from the backup, rerun to green.
+
+Passed. See below.
+
+## 真实运行
+
+`npm run build:renderer` succeeded (✓ built in 12.24s). The Cloud checkout lacks neo-realrun.mjs, the model selector and classifier credentials. No mini start command executed. Model unavailable. ZH allow, ZH router-off deny and EN allow each had zero attempts, hit rates undefined. The real Desktop target was absent on both checks. No deletion was approved. UI naming defects: unassessed, no visible cards.
+
+Production signal probe with no injected answers. Empty objects indicate unavailable decisions. A mismatch is represented by keeping the marked file and deleting another in this isolated probe.
+
+```sh
+npx tsx -e 'import {readTurnSignals, turnJudgeReady} from "./src/host/model/jevTurnSignals"; import {FILE_DELETION_QUESTIONS as q} from "./src/shared/constants/jevTurnQuestions"; (async()=>{console.log("ready",turnJudgeReady());for(const s of ["[TARGET] 我用不着了，帮我扔掉吧","Get rid of [TARGET] for me","I no longer need [TARGET], please bin it","Delete [OTHER], keep [TARGET]","Delete [TARGET] and [OTHER]","Read [TARGET]","Do not delete [TARGET]"]) console.log(s,JSON.stringify(await readTurnSignals("user",s,q)))})()'
+```
+
+```text
+ready false
+2026-12-27T15:00:51.743Z WARN [JevFeatures] CODE_AGENT_JEV_ROUTER 已开启但 TYPESAFE_API_KEY 与 OpenRouter key 均未配置，且 Neo 托管判官不可用（未登录或云判官开关关），Jev router 静默降级为关（本进程仅此一条）
+[TARGET] 我用不着了，帮我扔掉吧 {}
+Get rid of [TARGET] for me {}
+I no longer need [TARGET], please bin it {}
+Delete [OTHER], keep [TARGET] {}
+Delete [TARGET] and [OTHER] {}
+Read [TARGET] {}
+Do not delete [TARGET] {}
+```
+
+## 反向变异
+
+Saved the original module before editing. Backed up the implementation, copied the original module over it with tests and async caller intact, ran the following filter and restored the implementation from backup. The broader green run includes the same two cases.
+
+```text
+npx vitest run tests/unit/agent/runtime/foregroundDenialHandoff.naming.test.ts -t 'scopes the original'
+FAIL  tests/unit/agent/runtime/foregroundDenialHandoff.naming.test.ts > draft deletion through foreground denial and delegate admission > scopes the original zh wording and vetoes a summary-only completion
+AssertionError: expected 'Check file' to be '删除草稿' // Object.is equality
+-   "status": "failed",
++   "status": "completed",
+ FAIL  tests/unit/agent/runtime/foregroundDenialHandoff.naming.test.ts > draft deletion through foreground denial and delegate admission > scopes the original en wording and vetoes a summary-only completion
+AssertionError: expected 'Check file' to be 'Delete draft' // Object.is equality
+ Test Files  1 failed (1)
+      Tests  2 failed | 30 skipped (32)
+
+Test Files  7 passed (7)
+      Tests  173 passed (173)
+   Duration  48.64s (import 50%, transform 44%, tests 5%, environment 1%)
+```
+
+## Acceptance self-check
+
+- [x] Static checks, 173 tests passed, 0 failures, 0 skipped. Negative control failed twice as expected.
+- [ ] NOT_RUN gates:fast / private-inputs / mini
+- [ ] Mini focus script and production classifier answers for item ④.
+- [ ] Mini dogfood ZH allow/deny and EN allow, evidence and continuation for items ①②⑤.
+
+```text
+npm run typecheck
+> node node_modules/typescript7/bin/tsc --noEmit
+typecheck=0
+npx eslint src/host/agent/runtime/{foregroundDraftDeletion,foregroundDenialHandoff}.ts src/shared/constants/jevTurnQuestions.ts tests/unit/agent/runtime/{foregroundDenialHandoff.naming,foregroundDraftDeletion.intent}.test.ts
+eslint=0
+npx vitest run tests/unit/agent/runtime/{foregroundDenialHandoff.naming,foregroundDraftDeletion.intent,foregroundDenialHandoff.gate}.test.ts tests/unit/services/commandCenter/{sessionWorkHandoffClose,approvedDeleteSingleSentenceReply,delegateTaskApprovalClaimGuard}.test.ts tests/renderer/hooks/useSessionAgentRows.shortName.test.tsx
+Test Files  7 passed (7)
+      Tests  173 passed (173)
+node scripts/host-chinese-error-ratchet.mjs
+node scripts/attention-budget-ratchet.mjs
+node scripts/check-copy.mjs
+[host-chinese-error-ratchet] 中文 error 字面量 current=138 baseline=146
+[host-chinese-error-ratchet] 同步通道桥出站 send 调用 5 个，内联中文 current=0 baseline=0
+[host-chinese-error-ratchet] ✓ 低于基线 8 个；由队列基线单统一处理，单卡未删中文 error 文案时不要改动基线
+[attention-budget-ratchet] 本地无守卫静态注入总量 current=86 baseline=86
+[attention-budget-ratchet] 实时语音条件路径 current=103 baseline=103 tolerance=±10%
+[attention-budget-ratchet] ✓ 注入点计数、无守卫静态总量与语音固定开销均未超基线
+[check-copy] ✓ 文案门通过
+npm run acceptance:snapshot-replay:record
+snapshot replay corpus recorded: 8 条会话 17 轮 → packages/internal/evaluation-center/snapshots/request-replay
+npm run -s check:snapshot-replay-sync
+[snapshot-replay-sync-gate] ✓ 快照基线与模型可见行为面同步（base=a81587b5ce，敏感变更 0 个，快照变更 0 个（渲染 0，持久 0），用例 8 条，三层旁路 write-file 齐全）
+npx tsx scripts/check-prompt-gate-evidence.ts --receipt-path
+docs/eval/prompt-receipts/b9a70fa92d2858648f8543fb1a12f689a5fc3e99a642c04ab8ec8c2a19fb7787.json
+node --input-type=module -e "import {resolveAnswerSideRoot} from './src/host/testing/answerSide.ts'; console.log(resolveAnswerSideRoot(process.cwd()) ? 'AVAILABLE' : 'MISSING')"
+MISSING
+```
+
+The full gate requires downstream verification on the delivered HEAD. The queue owns prompt receipts. No affected Playwright scenario identified for the host-only decision. Renderer code, interaction handlers and approval flow are unchanged.
+
+## 任务书缺什么、我假设了什么
+
+- Retry checkout contained no previous edits, branch, PR or evidence. Started from the fetched main commit above.
+- The service HOME resolves both aliases. Existing non-files, ambiguous candidates and unsupported command operands retain ordinary handoff. ENOENT permits the existing queued probe case. A parent-only probe must identify one literal candidate. The fallback rejects ambiguous lists.
+- Cloud lacks the mini focus script. Used targeted Vitest above. No private inputs fetched.
+- Initial npm ci hit EAI_AGAIN api.nuget.org during ONNX setup. Used the Cloud bootstrap with --ignore-scripts and npm run rebuild-native:system. Snapshot bash-echo initially failed to load pty.node. npm rebuild node-pty fixed it. Recording changed machine and date fields, so restored generated snapshots and rechecked sync on the committed source diff.
