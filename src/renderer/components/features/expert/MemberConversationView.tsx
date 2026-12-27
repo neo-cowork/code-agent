@@ -29,7 +29,7 @@ import { toolScreenshotDisplayName } from '../../../utils/toolScreenshotLabel';
 import { useI18n, type Language } from '../../../hooks/useI18n';
 import { agentNodeLabel, agentRoleLabel, backgroundTaskLabel } from '../../../utils/agentRoleLabel';
 import { teamProgress } from '../../../utils/teamProgress';
-import { agentOutputAfterFailure, backgroundTaskFailureCopy } from '../../../utils/agentFailureCopy';
+import { agentOutputAfterFailure, backgroundTaskFailureCopy, localizeTaskTimeout } from '../../../utils/agentFailureCopy';
 import { isStandaloneSpawnTrace } from '../../../utils/agentNodeLifecycle';
 import { humanizeToolStep } from '../../../utils/humanizeToolStep';
 import { localeForLanguage } from '../../../utils/i18nTime';
@@ -475,6 +475,7 @@ export const MemberConversationView: React.FC<{ sessionId: string | null }> = ({
     const dispatchedGoal = plainTask ? delegatedTaskGoal(sessionMessages, plainTask.toolCallId) : '';
     // summary 是 240 字单行（侧栏/账本用）；成员页优先读保留换行的完整结果，围栏代码块才能成立
     const taskResultMarkdown = plainTask?.metadata?.resultMarkdown;
+    const taskOutput = typeof taskResultMarkdown === 'string' && taskResultMarkdown ? taskResultMarkdown : plainTask?.summary;
     // 节点进度会缩短路径和文本。已完成的后台代理应使用账本中保留原始地址的产出。
     const completedTraceOutput = tracedMember?.status === 'completed' ? tracedMember.agent?.finalOutput : undefined;
     const nodeOutput = plainNode && (plainNode.status === 'failed' || plainNode.status === 'cancelled')
@@ -484,7 +485,7 @@ export const MemberConversationView: React.FC<{ sessionId: string | null }> = ({
       ? backgroundTaskFailureCopy(plainTask, t)
       : undefined;
     const finalOutput = directoryRefusal ?? nodeOutput
-      ?? (typeof taskResultMarkdown === 'string' && taskResultMarkdown ? taskResultMarkdown : plainTask?.summary)
+      ?? (plainTask?.status === 'failed' ? localizeTaskTimeout(taskOutput, t) : taskOutput)
       ?? '';
     const outputRefs = plainTask?.outputRefs ?? [];
     // 终态工具失败出路（N-MEDIA-GEN-MUSIC-FALLBACK-FU1）：只在任务收尾后亮，运行中不亮

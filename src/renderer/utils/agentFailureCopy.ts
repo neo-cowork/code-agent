@@ -10,6 +10,12 @@ import { agentFailureHostPhrases } from '../i18n/agentFailureHostPhrases';
 import { stripPairedEmphasis } from './stripPairedEmphasis';
 import { containsCjk } from '@shared/containsCjk';
 
+// Historical task details may carry only the raw provider error, without a failure code.
+export function localizeTaskTimeout(text: string | undefined, t: Translations): string | undefined {
+  if (t !== languages.zh || !text || !RAW_FIRST_BYTE_TIMEOUT.test(text.trim())) return text;
+  return t.toolStepHumanize.agentFailureReasons.timeout;
+}
+
 /** The translation table requires a copy entry for every AgentFailureCode. */
 export function agentFailureCopy(code: AgentFailureCode | undefined, t: Translations, hostReason?: string): string | null {
   const copy = {
@@ -18,13 +24,7 @@ export function agentFailureCopy(code: AgentFailureCode | undefined, t: Translat
   } satisfies Record<AgentFailureCode, string>;
   if (code) return copy[code] ?? null;
   // useI18n returns these builtin tables. Keep historical Chinese copy byte-for-byte.
-  if (t === languages.zh) {
-    // A raw English model timeout must not reach the Chinese UI; any other host sentence stays as written.
-    if (hostReason && !containsCjk(hostReason) && RAW_FIRST_BYTE_TIMEOUT.test(hostReason.trim())) {
-      return copy[inferAgentFailureCode({ error: hostReason })];
-    }
-    return hostReason || null;
-  }
+  if (t === languages.zh) return localizeTaskTimeout(hostReason, t) || null;
   const reason = hostReason?.trim() ?? '';
   if (reason && !containsCjk(reason)) return hostReason || null;
   const inferred = Object.hasOwn(agentFailureHostPhrases, reason)

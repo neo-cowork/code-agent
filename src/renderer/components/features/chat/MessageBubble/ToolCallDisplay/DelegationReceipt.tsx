@@ -158,7 +158,7 @@ export function DelegationReceipt({ presentation }: { presentation: DelegationPr
         </div>
       )}
       {failure && (
-        <div className="line-clamp-2 break-words text-badge-danger" data-testid="delegation-failure">
+        <div className={`break-words text-badge-danger ${presentation.sentActions ? '' : 'line-clamp-2'}`} data-testid="delegation-failure">
           {failure}
         </div>
       )}

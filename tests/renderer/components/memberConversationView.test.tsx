@@ -1081,6 +1081,25 @@ describe('成员对话页', () => {
       expect(screen.getByTestId('member-dispatched-task').textContent).toContain('Add the image Original to the card.');
       expect(screen.getByTestId('member-dispatched-task').textContent).not.toContain('uploads/abc');
     });
+    it.each([
+      { language: 'zh', report: 'Xiaomi API first-byte timeout (60000ms)', expected: zh.toolStepHumanize.agentFailureReasons.timeout },
+      { language: 'zh', report: undefined, expected: zh.toolStepHumanize.agentFailureReasons.timeout },
+      { language: 'zh', report: '已保存 decisions.md。', expected: '已保存 decisions.md。' },
+      { language: 'en', report: 'first-byte timeout', expected: 'first-byte timeout' },
+    ])('shows the stored delegated failure in member details ($language, $report)', async ({ language, report, expected }) => {
+      translations = language === 'en' ? en : zh;
+      invokeMock.mockResolvedValue([]);
+      const task: Task = {
+        id: 'session-work-notes', sessionId: 'session-1', source: 'session_command_center', title: 'Meeting notes',
+        status: 'failed', createdAt: 1, updatedAt: 2, events: [], outputRefs: [],
+        failure: { message: 'first-byte timeout', reason: 'session_command_task_failed' },
+        summary: 'first-byte timeout', metadata: { resultMarkdown: report },
+      };
+      useBackgroundTaskStore.setState({ tasks: [task] });
+      useMemberViewStore.setState({ viewingMemberId: task.id });
+      render(<MemberConversationView sessionId="session-1" />);
+      expect((await screen.findByTestId('member-final-output')).textContent).toContain(expected);
+    });
     it('renders a summary-only report as Markdown when resultMarkdown is absent', async () => {
       invokeMock.mockReset();
       invokeMock.mockResolvedValue([]);

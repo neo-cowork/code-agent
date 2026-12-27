@@ -187,6 +187,7 @@ vi.mock('../../../../src/host/agent/agentOrchestrator', () => ({
 }));
 
 import { TaskManager } from '../../../../src/host/task/TaskManager';
+import { getBackgroundTaskLedger } from '../../../../src/host/task/backgroundTaskLedger';
 import { SessionCommandCenter, type SessionCommandTask } from '../../../../src/host/services/commandCenter/sessionCommandCenter';
 import { createForegroundWake } from '../../../../src/host/services/commandCenter/foregroundWake';
 vi.mock('../../../../src/host/services/commandCenter/sessionTaskResultLocale', () => ({ resolveSessionTaskResultLocale: () => h.locale }));
@@ -604,6 +605,11 @@ describe('FB-6022 executed actions survive first-byte timeout', () => {
     expect(task.resultText).toContain('停下前已执行的操作：已保存文件 notes/decisions.md');
     expect(task.stopped?.content).toContain('停下前已保存：notes/decisions.md。');
     expect(task.stopped?.content).not.toContain('first-byte timeout');
+    const ledger = getBackgroundTaskLedger().getTask(task.id);
+    expect(ledger?.failure?.message).toBe(task.stopped?.content);
+    expect(ledger?.summary).toBe(task.stopped?.content);
+    expect(ledger?.metadata?.resultMarkdown).toBe(task.stopped?.content);
+    expect(ledger?.sentActions).toBeUndefined();
     const prompts = await wakePromptFor(task);
     expect(prompts).toHaveLength(1);
     expect(prompts[0]).toContain('本次任务在停止前已成功执行以下操作：已保存文件 notes/decisions.md');

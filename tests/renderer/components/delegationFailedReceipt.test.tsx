@@ -429,6 +429,7 @@ describe('FB-6209 Retry after a task that already clicked, pressed a key or type
     expect(failure).toBe(message);
     expect(failure).toContain('Return');
     expect(failure).toContain(locale === 'zh' ? '请先看一下目标窗口或页面' : 'check the target window or page first');
+    expect(view.getByTestId('delegation-failure').classList.contains('line-clamp-2')).toBe(false);
     expect(failure).not.toMatch(/可以重试|you can retry it/i);
     fireEvent.click(view.getByTestId('delegation-retry'));
     expect(view.getByTestId('delegation-retry-check-first')).toBeTruthy();
@@ -472,6 +473,7 @@ describe('FB-6211 raw model first-byte timeout in the Chinese UI', () => {
     const view = render(<ToolCallDisplay toolCall={failedDelegateTask({ message: raw, reason: 'session_command_task_failed' })} index={0} total={1} />);
     const failure = view.getByTestId('delegation-failure').textContent ?? '';
     expect(failure).toBe(languages.zh.toolStepHumanize.agentFailureReasons.timeout);
+    expect(view.getByTestId('delegation-failure').classList.contains('line-clamp-2')).toBe(true);
     expect(view.container.textContent).not.toContain('first-byte');
     // Member details read the same shared copy.
     expect(agentFailureReason(node({ failureReason: raw }), languages.zh)).toBe(languages.zh.toolStepHumanize.agentFailureReasons.timeout);

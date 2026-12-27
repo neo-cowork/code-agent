@@ -9,13 +9,18 @@ import { composeExpandedDetailText } from './sessionTaskOutcomeFields';
 
 const logger = createLogger('SessionCommandCenter');
 
-// Persist the user-facing receipt, keeping the diagnostic text on the live task for the wake.
-export function terminalReceiptProjection(task: SessionCommandTask): SessionCommandTask {
+function actionStopNotice(task: SessionCommandTask): string | undefined {
   if (task.status !== 'failed' || !task.executedActions?.length || task.stopped?.kind !== 'error'
     || task.rawDetail || task.verdict || task.outcome || task.leftoverPaths || task.reapedAtSystemPrompt
-    || task.browserFormInterrupted || task.sensitiveStepReport || isSessionTaskCommandFailedDetail(task.detail)) return task;
+    || task.browserFormInterrupted || task.sensitiveStepReport || isSessionTaskCommandFailedDetail(task.detail)) return;
+  return task.stopped.content;
+}
+
+// Persist the user-facing receipt, keeping the diagnostic text on the live task for the wake.
+export function terminalReceiptProjection(task: SessionCommandTask): SessionCommandTask {
+  const notice = actionStopNotice(task);
+  if (!notice) return task;
   const detail = task.detail?.trim();
-  const notice = task.stopped.content;
   // The idle notice already carries the cause. Keep other public causes alongside the receipt.
   const resultDisplayText = !detail || RAW_FIRST_BYTE_TIMEOUT.test(detail) || notice.includes(detail)
     ? notice : [task.resultDisplayText ?? detail, notice].join('\n');
@@ -27,6 +32,9 @@ export function projectSessionCommandTask(task: SessionCommandTask, terminal: bo
     let reason = 'session_command_task_failed';
     if (task.leftoverPaths) reason = BACKGROUND_TASK_DELETE_INCOMPLETE;
     else if (task.stopped?.kind === 'step_cap') reason = AgentFailureCode.StepCapReached;
+    // Restored cards and member details read the terminal ledger, not the chat result row.
+    const receipt = terminal && RAW_FIRST_BYTE_TIMEOUT.test(task.detail?.trim() ?? '') ? actionStopNotice(task) : undefined;
+    const detail = receipt ?? task.detail;
     getBackgroundTaskLedger().upsertTask({
       id: task.id,
       kind: 'session_command_task',
@@ -36,7 +44,7 @@ export function projectSessionCommandTask(task: SessionCommandTask, terminal: bo
       toolCallId: task.toolCallId,
       runId: task.id,
       title: task.title,
-      summary: task.summary,
+      summary: receipt ? Array.from(receipt).slice(0, 240).join('') : task.summary,
       status: task.browserTakeoverWaiting ? 'failed' : task.status === 'cancelling' ? 'running' : task.status,
       createdAt: task.createdAt,
       updatedAt: task.updatedAt,
@@ -46,8 +54,8 @@ export function projectSessionCommandTask(task: SessionCommandTask, terminal: bo
       ...(task.leftoverPaths ? { leftoverPaths: task.leftoverPaths, deletePrivacyFolder: task.deletePrivacyFolder } : {}),
       ...(task.sentActions ? { sentActions: true } : {}),
       ...(task.browserTakeoverWaiting ? { failure: { message: task.detail ?? '', reason: BACKGROUND_TASK_BROWSER_TAKEOVER } }
-        : task.status === 'failed' && task.detail
-        ? { failure: { message: task.detail, reason, ...(task.outcome ? { outcome: task.outcome } : {}), ...(task.verdict ? { verdict: task.verdict } : {}) } }
+        : task.status === 'failed' && detail
+        ? { failure: { message: detail, reason, ...(task.outcome ? { outcome: task.outcome } : {}), ...(task.verdict ? { verdict: task.verdict } : {}) } }
         : {}),
       metadata: {
         ...(task.options?.requestedOutputs && { requestedOutputs: task.options.requestedOutputs }),
@@ -61,8 +69,8 @@ export function projectSessionCommandTask(task: SessionCommandTask, terminal: bo
         parentRunId: task.parentRunId,
         childRunId: task.id,
         permissionRoleId,
-        ...(terminal && task.detail
-          ? { resultMarkdown: composeExpandedDetailText(task) }
+        ...(terminal && detail
+          ? { resultMarkdown: composeExpandedDetailText({ detail, rawDetail: task.rawDetail }) }
           : {}),
       },
     });

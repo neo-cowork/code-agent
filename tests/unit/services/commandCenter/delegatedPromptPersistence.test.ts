@@ -637,6 +637,7 @@ describe('delegate_task persists only the drafted plan as the background run use
 
   it.each([
     { ending: 'first-byte timeout', locale: 'zh', deferred: false },
+    { ending: 'first-byte timeout', locale: 'en', deferred: false },
     { ending: 'idle expiry', locale: 'zh', deferred: false },
     { ending: 'idle expiry', locale: 'en', deferred: false },
     { ending: 'idle expiry', locale: 'zh', deferred: true },
@@ -718,8 +719,17 @@ describe('delegate_task persists only the drafted plan as the background run use
     expect(saved?.content).toContain('Return');
     expect(saved?.content).not.toContain('first-byte timeout');
     await vi.waitFor(() => expect(requests.some(text => text.includes('Return') && text.includes(sent))).toBe(true));
+    const ledger = getBackgroundTaskLedger().getTask(task.id);
+    if (!idle) {
+      const receipt = saved?.metadata?.backgroundTaskResult?.summary;
+      expect(receipt).toContain(locale === 'zh' ? '按下 Return 键' : 'pressed Return');
+      expect(receipt).toContain(locale === 'zh' ? '请先看一下目标窗口或页面' : 'check the target window or page first');
+      expect(ledger?.failure?.message).toBe(receipt);
+      expect(ledger?.metadata?.resultMarkdown).toBe(receipt);
+      expect(ledger?.summary).toContain('Return');
+      expect(ledger?.sentActions).toBe(true);
+    }
     if (idle) {
-      const ledger = getBackgroundTaskLedger().getTask(task.id);
       const wake = repo().getMessages('chat-session').find(row => row.isMeta && row.role === 'user' && row.content.includes(sent));
       const fields = {
         result: saved?.content, summary: saved?.metadata?.backgroundTaskResult?.summary,
