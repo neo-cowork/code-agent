@@ -688,3 +688,45 @@ MQ_HEAVY_LOCAL=1 npx vitest run --maxWorkers=2 tests/unit/scripts/e2eCoreAttachm
       Tests  4 failed | 740 passed (744)
       Tests  744 passed (744)
 ```
+
+## Rework r7 (2026-12-27)
+
+`git fetch origin main mq/qa26-01-f10-sales` 取得主线 `7728e5d6edbc9bd3894876579c79c39b199613ab`。从原 PR #5446 的 `a8e90c991fdcfe02c0a0b503b27d998beb19c395` 续作。被测代码 `67d088147f530f1c76bf631b427b2dddad03f13c`，后续仅追加本证据。
+
+### 验收条件对照
+
+T 为 `TMPDIR=/dev/shm CI=true CODE_AGENT_KEYCHAIN_DISABLED=1 CODE_AGENT_SKIP_CLOUD_SESSION_LIST=1 OS_SANDBOX_ENABLED=false npx vitest run tests/unit/scripts/e2eCoreAttachmentFlow.test.ts`。下列子集有重叠。
+
+| 条款 | 命令与预期 | 本轮观察 | 证据档位 |
+| --- | --- | --- | --- |
+| AC-1 | T，F10 沿用原工作簿和问题 | 步骤 1 原题 1/1，fixtures.ts 无改动 | hermetic-protocol |
+| AC-2 | T，最终交付给出华东 405000、华北 310000、华南 234000，峰值华东 3 月 150000，且实读原件 | 原 744/744 含月度更正、结果绑定、审批拒绝、超时及终态失败。原 32 条双表命令与新增 16 条共 48/48。新增原件 7/7 通过，副本 9/9 拒绝 | hermetic-protocol、real-runtime（仅 Bash、unzip 和临时表）、fault-injection |
+| AC-3 | T，华北改 1、漏华南、串区、前对后错、仅 Glob、读其他表应拒绝 | 上述 6/6 拦截。新增副本即使退出码为 0 且 XML 一致也在步骤 4 抛错 | hermetic-protocol、fault-injection |
+| AC-4 | T，保留完整答复、万元、千分位及负例，合成快照进真实步骤 3、4 | 旧版 751 过 9 败，新版 760 过 0 败 0 跳过 | hermetic-protocol、fault-injection |
+
+先在临时工作区用 Bash `-ef` 独立比对 unzip 的参数与原件、副本。再运行无插桩固定命令，成功结果连同 stderr 原样进入快照。7 个基本误放覆盖输出到目录、缺失输入、追加到缺失目录、两种描述符复制、缺失和普通文件中间段。另 2 个覆盖屏蔽 stderr 和失败跳过 && 后续命令。成功切回、失败后绝对路径、退出子 shell、成功才读取的 && 均保留。判据不执行输入，不根据诊断文本判断。重定向或路径归一消去的目录段可能阻止切换时，保留失败分支原目录。独立命令处若两支目录不一致，相对路径证据不足。
+
+### 反向变异
+
+固定测试文件，依次用 T 跑基线、修复版、仅撤销实现、备份还原版。变异前 `cp scripts/e2e-core/attachmentFlow.ts /tmp/f10-fixed`，用基线备份覆盖实现，`git diff --exit-code HEAD -- scripts/e2e-core/attachmentFlow.ts` 返回 0。变异后 `cp /tmp/f10-fixed scripts/e2e-core/attachmentFlow.ts`，`cmp` 一致。两次红灯的 FAIL 行逐行相同。
+
+```text
+ FAIL  tests/unit/scripts/e2eCoreAttachmentFlow.test.ts > e2e-core F10 verdict on synthetic snapshots (final delivery + real read evidence) > persisted workbook results > workbook directory scope > cd elsewhere; cd .. > .; unzip -p q1-sales.xlsx xl/worksheets/sheet1.xml reads the copy
+AssertionError: promise resolved "undefined" instead of rejecting
+      Tests  9 failed | 751 passed (760)
+      Tests  760 passed (760)
+      Tests  9 failed | 751 passed (760)
+      Tests  760 passed (760)
+```
+
+### Acceptance self-check
+
+- [x] `npm run typecheck` 退出 0（static-contract）。T 恢复后 1 文件、760 通过。无 UI、交互或模型可见改动，未跑 Playwright 或 prompt gate。无真实消息或模型调用。
+- [ ] 规定的 resolveAnswerSideRoot 探针仅执行一次，输出 `MISSING`。NOT_RUN gates:fast / private-inputs / mini。待下游在交付 HEAD 补验。
+- [ ] `python3 -I ~/work/fleet-console/mini/bin/mq-focus.py tests/scripts tests/unit/scripts/e2eCoreAttachmentFlow.test.ts` 缺脚本（Errno 2），未运行 mini 套件。Swarm CI 待定。
+
+### 任务书缺什么、我假设了什么
+
+云端无 FAILED-CD-a8e90c991fdc 的 README 和 JSON。按说明重建 16 条固定命令，未比对 mini 原样本，原 22 组作用域和 13 组返回外部复核仍待 mini。未执行外来命令。首次 npm ci 因镜像 EADDRNOTAVAIL 中止，按仓库云端配置 `npm ci --ignore-scripts --replace-registry-host=always` 成功。
+
+初跑另有两条旧导出测试失败（11 败、749 过）。临时观测到 Linux 文件创建时间比调用起点早 0.2295 和 2.2288 毫秒。移除诊断，在这两条固定命令导出前各等 20 毫秒跨过时钟刻度。保留严格时间窗、旧文件拒绝和全部原断言。上述四次对照均含相同等待。
