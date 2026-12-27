@@ -363,3 +363,64 @@ AssertionError: expected 2 to be 1 // Object.is equality
 ## 任务书缺什么、我假设了什么
 
 沿用 r4 的场景和临时配置，浏览器实测未确认与离线失败，运行失败由真实详情组件在两种语言下验证。仅使用隔离 HOME、临时数据库、模拟通道与本地测试模型，真实发信和付费模型调用均为 0。首次 npm ci --replace-registry-host=always 因 ONNX 下载 api.nuget.org EAI_AGAIN 失败，按仓库云端配置用 npm ci --ignore-scripts --replace-registry-host=always、npm run rebuild-native:system、npm rebuild node-pty --foreground-scripts 恢复。
+
+## 返修 r6 · 主线执行器合入
+
+原验证提交 263ef83be2e756351c6ef0ddb98fb130ba1e70b6。git fetch origin main mq/qa26-07-cron-ack 后显式抓取功能分支跟踪引用，按原 PR 头切出同名分支。git merge --ff-only origin/mq/qa26-07-cron-ack 已最新。git merge --no-commit origin/main 后被测合并提交为 923031dcef916695308dfb8028d9e4ee7a6845ea，双亲依次为 bd43eec2c508cf907b8ab682850f6b914cbea718 和 92fe2a50ade5a200e40df2712e188bf09c30ba05。两次 git merge-base --is-ancestor 均通过。
+
+唯一冲突在 src/host/cron/cronService.ts 的导入和 executeAction。保留主线 cronActionExecutor、cronJobLoader 及测试。直接沿用即时投递回调，重启后仍有未确认占位，但运行被判中断且摘要丢失。此症状与重复写收件箱分别验证。服务层暂存回调，等主线执行器返回完整结果后先结算再调用投递。未改 agent.ts、PROMPT_VERSION、飞书连接器或门禁。
+
+```bash
+git diff --name-only 263ef83be 923031dce -- $(git diff --name-only origin/main 923031dce -- src tests)
+git diff --name-only 263ef83be 923031dce -- src/host/cron src/renderer/components/features/cron src/renderer/i18n/cronPushNotes.ts src/shared/contract/cron.ts src/shared/i18n/storedLabels.ts
+# R6
+npx vitest run tests/unit/cron/cronService.test.ts -t 'recovers a scheduled handoff via agent'
+# M6
+npx vitest run tests/unit/cron/ackMutation.temp.test.ts -t 'throws after delivery'
+npx vitest run tests/unit/cron/cronResultDelivery.test.ts -t 'throws after delivery'
+# U6
+npx vitest run tests/unit/cron/{cronService,cronResultDelivery,cronObserveMode,cronExecutionCostPersistence,cronPersistence,cronRunCostMeter,cronRunTerminalStatusPersistence,cronAgentSnapshot,cronAgentFlatFeeBudgetWarn,cronCloudRuntime,cronCloudGhostExecutions.realSqlite,cronServiceCroner11Schedule}.test.ts tests/renderer/components/{CronExecutionPushNote,cronFailurePlain}.test.tsx tests/unit/host/maxlinesExtractionDelegation.test.ts --maxWorkers=2
+# B6 同 r5 的隔离环境和临时配置，每次新建目录
+npm run verify:browser-runtime -- --channel chrome --require-system-chrome && npx playwright test --config tests/e2e/ack.temp.config.ts tests/e2e/cronDetailHeaderScroll.spec.ts -g 'completed cron run explains' --retries=0
+```
+
+第一条仅列 cronService.ts，第二条另列主线抽出的两个模块。AC-1、2、4 经服务层，详情和共享字段未变，仍重新运行浏览器。AC-3 的投递与收件夹具相同，也重跑变异。
+
+## 反向变异
+
+R6 先用主线即时回调，再用合并实现。M6 在临时测试副本的 beforeRetry 读取后调用 SQLite 的 UPDATE cron_executions SET push_note = NULL WHERE id = ?，仅绑定 receipt-run，随后走原 replay。删掉副本后跑原文件。以下跳过数来自 -t 过滤。
+
+```text
++   "result": undefined,
+-   "status": "completed",
++   "status": "interrupted",
+      Tests  1 failed | 51 skipped (52)
+      Tests  1 passed | 51 skipped (52)
+
+AssertionError: expected 2 to be 1 // Object.is equality
+- 1
++ 2
+    1127|       expect(receiptCount()).toBe(1);
+      Tests  1 failed | 70 skipped (71)
+      Tests  1 passed | 70 skipped (71)
+```
+
+## 验收条件对照
+
+| 条件 | 命令和档位 | r6 预期与实测一致 |
+| --- | --- | --- |
+| AC-1 | R6、U6、B6 · fault-injection | 独立 SQLite 收件落盘且 ACK 永久挂起，agent 与 shell 重启重放各 1 条，恢复后各 1 轮完成。B6 分进程 send / recover。账号离线和占位写失败各 0 条，观察 0 条。 |
+| AC-2 | U6、B6 · real-runtime | 只读查询 Web 库 cron_executions 的 id、status、push_note、error 和 result.digest.summary 共 2 行。97d5d000 开头的运行 completed、delivery-unconfirmed、无错误，55536d55 开头的运行 completed、NULL、结果推送失败：channel account "offline" is not configured。两行均有「QA-17 已验收，QA-23 待复核」。无目标、观察均无错误，前者无推送码，后者 observe-mode。显式静默 quiet-watch-round 和 notify-quiet-round 保留各自代码，外发 0 次。 |
+| AC-3 | M6、U6 · fault-injection | 无唯一约束的独立收件表按 delivery_key 执行 COUNT，清空占位后实际 2 条触发断言，恢复后 1 条，并发重放 1 条。 |
+| AC-4 | U6、B6 · hermetic-protocol、fault-injection、real-runtime | 收件后抛错、返回超时、写 pushed 失败三例各 1 → 1，仍未确认。发送前失败恢复账号或解除写入故障各 0 → 1，收到 ACK 后 pushed。详情未确认提示先查会话，离线失败显示中英文推送错误，运行失败操作 0 个。 |
+
+## Acceptance self-check
+
+- 依 .agents/environment.json 执行 npm ci --ignore-scripts --replace-registry-host=always、npm run rebuild-native:system 和 npm rebuild node-pty --foreground-scripts。U6 实测 Test Files 15 passed (15)，Tests 289 passed (289)，含主线调度和委托用例，0 失败、0 跳过。npm run typecheck、node scripts/check-copy.mjs、git diff --check 均通过。npx eslint src/host/cron/cronService.ts 为 0 错误，既有非空断言警告 2 条。
+- B6 首次与类型检查等并行，cronDetailHeaderScroll.spec.ts:309 的子进程报 spawnSync ETIMEDOUT。未改超时或断言，重建隔离 HOME、临时数据和输出目录后预检通过，系统 Chromium 无头 1 passed (1.9m)，0 失败、0 跳过。ss -ltnp 'sport = :21628' 无监听，WebServer 退出，Chromium 只余 4 个 Z 项。[恢复 1440×1080](N-QA26-07-CRON-ACK-r6-recovered.png)、[中文离线 1440×900](N-QA26-07-CRON-ACK-r6-presend-zh.png)、[英文离线 1440×900](N-QA26-07-CRON-ACK-r6-presend-en.png)。
+- PROMPT_RECEIPTS=1 npx tsx scripts/check-prompt-gate-evidence.ts --receipt-path 得 docs/eval/prompt-receipts/1d23c8d154efd78a072bc6df8dd23239d25b304f7932b531e2995419e07564a5.json。沿用大写工单说明路径。未运行提示词评测，未手改收据。
+- PROMPT_RECEIPTS=1 npm run gates:fast 原文为 `✗ gates:fast FAILED: FAIL: private inputs missing. receipt=9e6a2901-f76b-488f-8d55-82efc7bacd73`。inputs 缺 NEO_EVAL_ANSWERS_DIR 或 code-agent-private-archive/eval，后续步骤未执行。沿用 #5425 草稿，交具备私有输入的环境补验。未跑全仓 CI。
+
+## 任务书缺什么、我假设了什么
+
+沿用 r5 的同轮执行 ID、模拟接收器、本地 agent 输出和隔离 Web 模型。真实发信 0、付费模型 0。通道没有回执查询契约，未确认只提示查收，不能证明远端恰好投递一次。合并后仅追加说明、证据与截图。
