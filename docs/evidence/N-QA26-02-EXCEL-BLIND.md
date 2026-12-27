@@ -263,3 +263,57 @@ AssertionError: expected 3 to be 1 // Object.is equality
 ### 任务书缺什么、我假设了什么
 
 沿用既有判题引擎、两种模式和三份全通过规则。临时仓库仅复制已有配对工作簿，答案位于模型工作目录之外。临时答案侧继续使用 max_turns 为 1 的断言，真实私档仍需下游校验。
+
+## Rework r2 (2026-12-26)
+
+接受 PR #5427 审查 8111043011 的 I1。从指定分支头 `b71a528c8590ffa96d326d990f296e4e1ab0cb54` 续修，已包含 fetch 的 origin/main `7803b77c5dfdb136d1cb8bdccee2dba146daa2ef`。被测代码提交 `118a25b484f7512437908ed8d32255b543613811`。证据档位为 static-contract、hermetic-protocol、fault-injection。
+
+### 验收条件对照
+
+以下命令覆盖四项，使用临时 HOME、TMPDIR、XDG_DATA_HOME、CODE_AGENT_DATA_DIR、NODE_COMPILE_CACHE 和进程内本地模型。
+
+```sh
+npx vitest run --maxWorkers=1 tests/unit/testing/excel59196.test.ts tests/unit/testing/excel59196.runner.test.ts tests/unit/testing/answerSide.test.ts tests/scripts/checkCasebankAnswers.test.ts
+```
+
+| 条款 | 预期与实测 |
+| --- | --- |
+| AC-1 | loader 检查 10 题及 9 个训练 ID，示例 1/1 通过。8 个入口场景各复用同一指令轮换三份输入，24/24 次请求工作区只含目标区为空的输入。 |
+| AC-2 | 按原配对核对 Sheet1!H3:H5，结果 3/3 通过，公式初算与换输入重算 3/3 通过。改写 D3 全部 3/3 被拒。 |
+| AC-3 | 固定 DAD 只过第一份。缺文件、错文件名、原样另存、错表各 0/3 通过。普通错误仍报告原有原因。 |
+| AC-4 | TestRunner 入口 8 条、评分与题面 16 条、题库配对 16 条。常量公式 3/3 报 wrong-recalculation。新增四种故障各 3/3 返回独立原因，每次恰好一条脱敏 warn。 |
+
+### 反向变异
+
+先备份旧评分器并只添加测试，运行 `npx vitest run --maxWorkers=1 tests/unit/testing/excel59196.test.ts`。权限拒绝注入 ExcelJS 读取方法，损坏产物和未知函数走真实解析与计算，INDEX 故障仅在替换标题后触发。旧实现四组 warn 调用均为空。下列为原始输出摘录，最后两组计数分别为修复后单文件和最终四文件。
+
+```text
+AssertionError: expected [ 'invalid-artifact', …(2) ] to deeply equal [ 'artifact-read-error', …(2) ]
+AssertionError: expected [] to deeply equal [ …(3) ]
+AssertionError: expected [ 'invalid-artifact', …(2) ] to deeply equal [ 'artifact-parse-error', …(2) ]
+AssertionError: expected [] to deeply equal [ …(3) ]
+AssertionError: expected [ Array(3) ] to deeply equal [ 'unsupported-formula', …(2) ]
++   "wrong-values",
++   "wrong-values",
++   "wrong-values",
+AssertionError: expected [] to deeply equal [ …(3) ]
+AssertionError: expected [ 'wrong-recalculation', …(2) ] to deeply equal [ 'formula-engine-error', …(2) ]
+AssertionError: expected [] to deeply equal [ …(3) ]
+ Test Files  1 failed (1)
+      Tests  4 failed | 12 passed (16)
+ Test Files  1 passed (1)
+      Tests  16 passed (16)
+ Test Files  4 passed (4)
+      Tests  40 passed (40)
+```
+
+### Acceptance self-check
+
+- `npm run typecheck`、`git diff --check` 通过。`CI=true node scripts/tsc-tests-ratchet.mjs` 输出 `[tsc-tests-ratchet] tests+scripts TypeScript errors current=0 baseline=0 delta=0`。定向 40 通过、0 失败、0 跳过。
+- `npm run gates:fast` 退出 1，`✗ gates:fast FAILED: FAIL: private inputs missing. receipt=483f2931-356b-482b-9483-14bfe4ef062f`。Cloud 无 code-agent-private-archive/eval 的配对答案和 eval-splits.json。inputs 后 11 项未运行。保留原草稿，最终回执见 PR，完整 Swarm CI 与私档待下游。
+- `PROMPT_RECEIPTS=1 npx tsx scripts/check-prompt-gate-evidence.ts --receipt-path` 返回 `docs/eval/prompt-receipts/1b39240490e604e974000acfae5689b905a70f6fd434d6c1ab574dd78ac42284.json`。本轮无模型可见增量，沿用已有提示词说明。未运行提示词评测或编辑回执。无 UI 改动，Playwright 不适用。按 Cloud 规则未执行 mini 专用交付命令。
+- npm ci 的 ONNX 安装报 `getaddrinfo EAI_AGAIN api.nuget.org`。按云端环境配置改用 `npm ci --ignore-scripts --replace-registry-host=always` 和 `npm run rebuild-native:system` 成功。
+
+### 任务书缺什么、我假设了什么
+
+复核 src/host/testing 下 readWorkbook、xlsx-calc 与 gradeArtifact 调用。输入和答案读取异常原本向上抛出，本轮仅修评分器的产物读取和公式异常。保留缺文件判定，系统错误只记录 errno 名称。公式引擎没有统一的未知函数错误码，按锁定版本的报错格式识别，其余计算异常归入引擎故障并记录初算或重算阶段。四类故障均不通过，日志不含原始异常、路径或公式。
