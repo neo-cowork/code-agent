@@ -1,18 +1,26 @@
-// Evidence class: hermetic-protocol + fault-injection. Real notification service in dry run.
+// Evidence class: hermetic-protocol + fault-injection. Real notification service with isolated delivery.
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { MEETING_SESSION_LIMITS as limits } from '../../../../src/shared/constants';
 import { createMeetingIpc } from '../../../../src/host/ipc/desktopMeeting';
 import { notificationService } from '../../../../src/host/services/infra/notificationService';
+import { IPC_CHANNELS } from '../../../../src/shared/ipc';
+import * as windowBridge from '../../../../src/host/platform/windowBridge';
+import * as quitIntent from '../../../../src/host/services/daemon/quitIntent';
 import * as policy from '../../../../src/host/services/infra/notificationPolicy';
 
 const h = vi.hoisted(() => ({
   log: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() },
+  broadcast: vi.fn(),
   enabled: true,
   status: 3,
   posts: [] as string[],
-  events: [] as Array<{ id: string; title: string; startMs: number }>,
+  events: [] as Array<{ id: string; title: string; startMs: number; calendarName?: string }>,
 }));
 
+vi.mock('../../../../src/host/platform', () => ({
+  Notification: { isSupported: () => true },
+  broadcastToRenderer: h.broadcast,
+}));
 vi.mock('../../../../src/host/services/infra/logger', async (original) => ({
   ...await original<object>(), createLogger: () => h.log,
 }));
@@ -41,6 +49,7 @@ vi.mock('../../../../src/host/services/desktop/meetingSession', () => ({
 const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
 const title = 'Ultraviolet Finch Review';
 const id = 'private-event-78423';
+const calendarName = 'Vermilion Observatory Calendar';
 const poll = limits.CALENDAR_POLL_MS;
 const advance = (ms = poll) => vi.advanceTimersByTimeAsync(ms);
 const infoFor = (reason: string) => h.log.info.mock.calls.filter(([message]) => message === `[meeting-reminder] ${reason}`);
@@ -55,7 +64,7 @@ beforeEach(() => {
   h.enabled = true;
   h.status = 3;
   h.posts = [];
-  h.events = [{ id, title, startMs: Date.now() + poll + 12345 }];
+  h.events = [{ id, title, calendarName, startMs: Date.now() + poll + 12345 }];
   createMeetingIpc({ startMeetingCapture: vi.fn(), stopManualAudio: vi.fn() });
 });
 
@@ -67,6 +76,7 @@ afterEach(() => {
   Object.defineProperty(process, 'platform', platform);
   expect(output).not.toContain(title);
   expect(output).not.toContain(id);
+  expect(output).not.toContain(calendarName);
   for (const event of h.events) expect(output).not.toContain(String(event.startMs));
 });
 
@@ -112,6 +122,37 @@ it('①c records a single dry-run handoff with unchanged title under real policy
   await advance();
   expect(infoFor('notify_handed_off')).toHaveLength(1);
   expect(notificationService.getRecentNotifications()).toHaveLength(1);
+});
+
+it.each([
+  { interactive: true, intent: 'none', warning: null },
+  { interactive: false, intent: 'none', warning: 'no-window-not-background' },
+  { interactive: false, intent: 'background', warning: 'notify-only-incomplete-payload' },
+] as const)('①d protects dispatch logs with interactive=$interactive and intent=$intent', async ({ interactive, intent, warning }) => {
+  vi.stubEnv('CODE_AGENT_NOTIFICATION_DRY_RUN', '0');
+  vi.spyOn(windowBridge, 'hasInteractiveUi').mockReturnValue(interactive);
+  vi.spyOn(quitIntent, 'getDaemonQuitIntent').mockReturnValue(intent);
+  const native = vi.fn();
+  notificationService.setNativeNotificationSender(native);
+  try {
+    await advance();
+    expect(native).not.toHaveBeenCalled();
+    expect(h.broadcast).toHaveBeenCalledTimes(1);
+    expect(h.broadcast).toHaveBeenCalledWith(IPC_CHANNELS.NOTIFICATION_SHOW, expect.objectContaining({
+      title: '"Ultraviolet Finch Review" is starting soon',
+      body: 'Want to record it? Open Neo and click "Record this meeting" above the input box. Ask attendees for consent first.',
+      urgent: true,
+    }));
+    const trace = { notificationId: notificationService.getRecentNotifications()[0].id, intent: 'needs_input', type: 'plugin', via: 'immediate' };
+    expect(h.log.info).toHaveBeenCalledWith('Notification dispatched to renderer', expect.objectContaining(trace));
+    if (warning) {
+      expect(h.log.warn).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({ ...trace, reason: warning }));
+    } else {
+      expect(h.log.warn).not.toHaveBeenCalled();
+    }
+  } finally {
+    notificationService.setNativeNotificationSender(null);
+  }
 });
 
 it('reports not-delivered when system notifications are disabled', async () => {
