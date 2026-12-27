@@ -78,24 +78,29 @@ export function DemoDraftEditor({ conversationId, recordingId, draftId, desktop,
     setDirty(true);
   };
   const missing = draft ? demoReadiness(draft).missing : [];
-  const labels = missing.map(item => 'source' in item ? item.source :
-    'step' in item ? [c.step, item.step].join(' ') : c.success);
+  const d = desktopCopy(language);
+  const labels = missing.map(item => 'source' in item ? item.source : 'step' in item ? [c.step, item.step].join(' ') :
+    'copy' in item ? d.copyLast : 'formula' in item ? d.startsFormula.replace('{n}', String(item.formula)) : c.success);
+  // What is left to choose, said once: one item, or how many.
+  const pending = (count: number) => count === 1 ? c.one : c.left.replace('{n}', String(count));
   const blocked = busy || (!!savedId && dirty && !error);
   const isDesktop = desktop || !!draft?.desktopSource;
-  if (!isDesktop && trial && savedId && draft) return <DemoTrialPanel {...{ draft, conversationId, onClose }} draftId={savedId}
-    onBack={() => setTrial(false)} />;
+  if (trial && savedId && draft) return <DemoTrialPanel {...{ draft, conversationId, onClose }} draftId={savedId}
+    desktop={isDesktop} onBack={() => setTrial(false)} />;
   return <Modal isOpen portal size="full" title={isDesktop ? c.desktopTitle : c.title} closeOnBackdropClick={false}
     onClose={blocked ? undefined : onClose} showCloseButton={!blocked}
     footer={<div className="flex w-full items-center gap-3 text-xs">
       <div className="min-w-0 flex-1">
         {draft && <p data-testid="demo-readiness" role="status" className="font-medium break-words">
-          {isDesktop ? [desktopCopy(language).trial, ...labels].join(' · ') : !draft.siteOrigin ? c.missingSite : !draft.steps.length ? c.empty : !missing.length ? c.complete :
-            [(missing.length === 1 ? c.one : c.left.replace('{n}', String(missing.length))), ...labels].join(' · ')}
+          {isDesktop ? (!draft.steps.length ? c.empty :
+              [missing.length ? pending(missing.length) : d.ready, ...labels].join(' · ')) :
+            !draft.siteOrigin ? c.missingSite : !draft.steps.length ? c.empty : !missing.length ? c.complete :
+            [pending(missing.length), ...labels].join(' · ')}
         </p>}
         {error ? <p role="alert">{c.error}</p> :
           <p className="text-zinc-400">{busy ? c.saving : savedId ? (draftId ? c.savedEdit : c.saved) : c.clear}</p>}
       </div>
-      {!isDesktop && savedId && <Button size="sm" disabled={blocked || error || !!missing.length || !draft}
+      {savedId && <Button size="sm" disabled={blocked || error || !!missing.length || !draft}
         onClick={() => setTrial(true)}>{c.trySample}</Button>}
       {error ? <Button size="sm" onClick={() => {
         if (draft) void save();
