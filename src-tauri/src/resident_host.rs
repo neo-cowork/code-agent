@@ -462,19 +462,21 @@ pub fn terminate_child(child: &mut Child) -> (String, Option<String>) {
     wait_then_force_kill(child, "graceful-sigterm")
 }
 
-/// Windows 没有 POSIX 信号，TerminateProcess（Child::kill）不给子进程任何收尾机会。
-/// 但 webServer 本来就监听 stdin EOF 自杀（`webServer.ts` 的 `process.stdin.on('end')`，
-/// spawn 时的 `.stdin(Stdio::piped())` 就是为它准备的），所以这里关掉 stdin 写端
-/// 当作「请自行退出」，再走与 unix 同一套轮询 + 超时兜底。
-/// 不用 CREATE_NEW_PROCESS_GROUP + CTRL_BREAK_EVENT：那要 unsafe winapi + 改 spawn flags
-/// （已带 CREATE_NO_WINDOW，叠加还得另验），而 stdin EOF 这条通路是现成且已在用的。
+/// Consume the writer so EOF follows even a failed write.
+#[cfg_attr(all(unix, not(test)), allow(dead_code))]
+fn write_windows_stop(mut pipe: impl std::io::Write) -> std::io::Result<()> {
+    pipe.write_all(b"NEO_DAEMON_STOP\n")
+}
+
+/// Unlike shell loss, an intentional Windows stop sends a line before EOF.
 #[cfg(not(unix))]
 pub fn terminate_child(child: &mut Child) -> (String, Option<String>) {
-    // take() 取出 ChildStdin，出作用域即关闭管道写端 → 子进程 stdin 收到 EOF。
-    if child.stdin.take().is_none() {
+    let Some(pipe) = child.stdin.take() else {
         return force_kill(child, "forced-sigkill-no-stdin-pipe");
+    };
+    if let Err(err) = write_windows_stop(pipe) {
+        eprintln!("daemon stop write failed: {err}");
     }
-
     wait_then_force_kill(child, "graceful-stdin-eof")
 }
 
@@ -506,7 +508,7 @@ pub fn stop_child_by_stop_intent(
 }
 
 /// Windows 不在新通道范围内（FU1 scope cut）：terminate_child(not unix) 的 stdin
-/// EOF + 3s 已是既有行为，drain 也留在看门狗档，不因意图落地拉长等待。
+/// stop line + EOF + 3s 已是既有行为，drain 也留在看门狗档，不因意图落地拉长等待。
 #[cfg(not(unix))]
 pub fn stop_child_by_stop_intent(
     _child: &mut Child,
@@ -1228,15 +1230,25 @@ mod tests {
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
-// 进程收尾的真子进程编排测试（本地档，不是 CI 门：`.github/workflows/` 全仓 grep
-// `cargo test` 零命中）。unix-only：Windows 分支的 stdin-EOF 行为只有
-// static-contract 档证据（tests/unit/main/gracefulShutdown.static.test.ts）。
-// ─────────────────────────────────────────────────────────────────────────────
+// 进程收尾的真子进程测试。用 cat 读到 EOF 才退出，覆盖 Windows 写端协议。
 #[cfg(all(test, unix))]
 mod terminate_child_tests {
     use super::terminate_child;
     use std::process::{Command, Stdio};
     use std::{thread, time::Duration};
+
+    #[test]
+    fn windows_stop_line_reaches_child_before_eof() {
+        let mut child = Command::new("cat")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        super::write_windows_stop(child.stdin.take().unwrap()).unwrap();
+        let output = child.wait_with_output().unwrap();
+        assert!(output.status.success());
+        assert_eq!(output.stdout, b"NEO_DAEMON_STOP\n");
+    }
 
     /// 让 shell 有时间跑到 `trap` 那一行再发信号，否则会跟「装 trap」赛跑：
     /// SIGTERM 在 trap 生效前打到默认处理上，把 ignore 场景误判成 graceful。

@@ -1,13 +1,8 @@
 // ============================================================================
 // Shell Exit — ADR-083 壳退出后的驻留判据（平台分叉）
 // ============================================================================
-// stdin 管道断开的含义按平台分叉：
-//   - macOS/Linux：只有 Tauri 壳退出/崩溃才会关 stdin——「没人再杀我们」，
-//     去留交给空闲判据（shouldDaemonExit）：全空闲随壳退出，忙则留守。
-//   - Windows：Rust terminate_child（停止并退出 / 更新）用「关 stdin 写端」
-//     表示「请退出」，wait_then_force_kill 3s 后 TerminateProcess 兜底
-//     （src-tauri main.rs 的 not(unix) 分支）。这条 EOF 是停机指令——忙时
-//     驻留会把优雅窗耗在被硬杀上。默认 win32 仍立即优雅停机。
+// 裸 EOF 表示壳丢失，忙则留守，空闲退出。Windows 主动停止在 EOF 前发一行，
+// 仍按 3s 看门狗预算停机。macOS/Linux 保持 SIGTERM 路径。
 //   - 「后台继续」是壳不退出：壳活着就不断 stdin，daemon 看不到 EOF，谈不上
 //     留守判定。armBackgroundContinueDetach() 仍把「EOF = 停机指令」摘掉，
 //     但只经进程内 setDaemonQuitIntent('background') 进入——HTTP 面不再接受
@@ -45,26 +40,48 @@ export function backgroundContinueDetachArmed(): boolean {
   return detachArmed;
 }
 
-/** win32 且尚未 arm detach → stdin EOF 是停机指令。intent=stop 全平台都是停机
- * 指令（壳已明说「停止并退出」，留守只会把优雅窗耗在被硬杀上）。其余情况不是。 */
+// Match a whole ASCII line across arbitrary chunks. Keep only a cursor even
+// for unbounded malformed input. An unterminated prefix never requests stop.
+const STOP_LINE = 'NEO_DAEMON_STOP';
+export function createShellStopReader() {
+  let cursor = 0;
+  let seen = false;
+  return {
+    onData(chunk: Buffer | string) {
+      for (const byte of Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)) {
+        if (byte === 10) {
+          if (cursor >= STOP_LINE.length) seen = true;
+          cursor = 0;
+        } else if (cursor >= 0) {
+          const expected = cursor === STOP_LINE.length ? 13 : STOP_LINE.charCodeAt(cursor);
+          cursor = byte === expected ? cursor + 1 : -1;
+        }
+      }
+    },
+    sawStop: () => seen,
+  };
+}
+
+/** Explicit stop intent takes priority. A lost Windows pipe is a detach. */
 export function stdinEofIsQuitCommand(
   platform: NodeJS.Platform,
   detachArmedNow: boolean,
   intent: DaemonQuitIntent = 'none',
+  stopLineSeen?: boolean,
 ): boolean {
   if (intent === 'stop') return true;
-  return platform === 'win32' && !detachArmedNow;
+  // Pipe readers supply the actual command. An explicit detach decision
+  // alone is sufficient for callers that have already classified the EOF.
+  return platform === 'win32' && (stopLineSeen ?? !detachArmedNow);
 }
 
 /** stdin EOF 后 daemon 是否留守（false = 走优雅停机）。
- * `eofIsQuitCommand` 缺省按平台：win32 为 true（立即停机），其余为 false。
- * 后台继续把第三次参数传 false，win32 才改走空闲判据。
  * 留守判据 = daemonStayReasons 非空（老三信号任一在忙，或 background+armed）。
  * 拿不到空闲快照也按不留守处理，与「无快照随壳退出」的既有口径一致。 */
 export function shouldStayResidentAfterShellExit(
-  platform: NodeJS.Platform,
+  _platform: NodeJS.Platform,
   snapshot: DaemonIdleSnapshot | undefined,
-  eofIsQuitCommand = platform === 'win32',
+  eofIsQuitCommand = false,
   intent: DaemonQuitIntent = 'none',
 ): boolean {
   if (eofIsQuitCommand) return false;
@@ -82,14 +99,32 @@ export function createDaemonExitRechecker(input: {
   platform: NodeJS.Platform;
   getSnapshot: () => DaemonIdleSnapshot | undefined;
   shutdown: () => void | Promise<void>;
-  /** 缺省：win32 的 stdin EOF 是停机指令。后台继续把这个关掉。 */
+  /** The original pipe cannot be restored by a new Windows shell. */
+  rendererStreams?: Iterable<Pick<import('node:http').ServerResponse, 'destroyed' | 'once'>>;
   stdinEofIsQuitCommand?: () => boolean;
   /** 声明的退出意图（quit-intent stop 路由 / 进程内 setter 写入）；缺省 none = 既有行为。 */
   getQuitIntent?: () => DaemonQuitIntent;
 }): DaemonExitRechecker {
   let shellPipeAttached = true;
   let shutdownStarted = false;
-  const eofIsQuitCommand = input.stdinEofIsQuitCommand ?? (() => input.platform === 'win32');
+  const eofIsQuitCommand = input.stdinEofIsQuitCommand ?? (() => false);
+
+  // Cold attach cannot restore stdin. On Windows, wait for the new renderer
+  // stream to close before exiting idle. Exclude connections present at EOF.
+  const streams = input.platform === 'win32' ? input.rendererStreams : undefined;
+  const oldStreams = new WeakSet<object>();
+  const watched = new WeakSet<object>();
+  const hasReconnectedRenderer = (): boolean => {
+    for (const stream of streams ?? []) {
+      if (oldStreams.has(stream) || stream.destroyed) continue;
+      if (!watched.has(stream)) {
+        watched.add(stream);
+        stream.once('close', () => setImmediate(recheck));
+      }
+      return true;
+    }
+    return false;
+  };
 
   const recheck = (): boolean => {
     if (shellPipeAttached || shutdownStarted) return false;
@@ -100,7 +135,8 @@ export function createDaemonExitRechecker(input: {
     const shouldExit = intent === 'stop'
       || eofIsQuitCommand()
       || snapshot === undefined
-      || !staysForShellExit(snapshot, intent);
+      || (!staysForShellExit(snapshot, intent)
+        && !hasReconnectedRenderer());
     if (!shouldExit) return false;
     shutdownStarted = true;
     void input.shutdown();
@@ -109,6 +145,7 @@ export function createDaemonExitRechecker(input: {
 
   return {
     onShellPipeClosed: () => {
+      if (shellPipeAttached) for (const stream of streams ?? []) oldStreams.add(stream);
       shellPipeAttached = false;
       return recheck();
     },
