@@ -738,14 +738,14 @@ export const MCPSettings: React.FC = () => {
             ))}
           </div>
 
-          <div className="overflow-x-auto">
-            <table className="w-full min-w-[760px] text-left text-xs">
+          <div className="@container overflow-x-auto">
+            <table className="w-full break-words text-left text-xs">
               <thead className="border-b border-zinc-700/60 bg-zinc-900/80 text-[11px] uppercase tracking-[0.08em] text-zinc-500">
                 <tr>
                   <th className="px-3 py-2 font-medium">{mcpText.management.table.server}</th>
                   <th className="px-3 py-2 font-medium">{mcpText.management.table.status}</th>
-                  <th className="px-3 py-2 font-medium">{mcpText.management.table.protocol}</th>
-                  <th className="px-3 py-2 font-medium">{mcpText.management.table.toolsResources}</th>
+                  <th className="@max-[700px]:hidden px-3 py-2 font-medium">{mcpText.management.table.protocol}</th>
+                  <th className="@max-[700px]:hidden px-3 py-2 font-medium">{mcpText.management.table.toolsResources}</th>
                   <th className="px-3 py-2 font-medium">{mcpText.management.table.errorInfo}</th>
                   <th className="px-3 py-2 text-right font-medium">{mcpText.management.table.actions}</th>
                 </tr>
@@ -810,7 +810,7 @@ export const MCPSettings: React.FC = () => {
                             />
                             {getStatusIcon(statusState)}
                             <div className="min-w-0">
-                              <div className="truncate text-sm font-medium text-zinc-200">{server.label}</div>
+                              <div className="max-w-[30cqw] truncate text-sm font-medium text-zinc-200">{server.label}</div>
                             </div>
                           </div>
                         </td>
@@ -819,7 +819,7 @@ export const MCPSettings: React.FC = () => {
                             {serverStatus.label}
                           </span>
                         </td>
-                        <td className="px-3 py-3 align-middle">
+                        <td className="@max-[700px]:hidden px-3 py-3 align-middle">
                           {server.transport ? (
                             <span className="inline-flex rounded border border-zinc-700 bg-zinc-800 px-2 py-1 text-zinc-400">
                               {server.transport}
@@ -828,7 +828,7 @@ export const MCPSettings: React.FC = () => {
                             <span className="text-zinc-600">—</span>
                           )}
                         </td>
-                        <td className="px-3 py-3 align-middle text-zinc-300">
+                        <td className="@max-[700px]:hidden px-3 py-3 align-middle text-zinc-300">
                           {hasLoadedCounts ? (
                             <>
                               <span>{server.toolCount}{mcpText.management.countToolSuffix}</span>
@@ -879,7 +879,7 @@ export const MCPSettings: React.FC = () => {
                         <td className="px-3 py-3 align-middle">
                           {/* 行尾操作全列表统一：启用/禁用开关 + 详情入口；
                               重连/重新授权/退出授权收进详情弹层的 quick actions */}
-                          <div className="flex items-center justify-end gap-2">
+                          <div className="flex flex-wrap items-center justify-end gap-2">
                             {canManageMcp && !isMcpEnablePending(serverInstallStates[server.id]) && (
                               <Toggle
                                 checked={server.enabled}

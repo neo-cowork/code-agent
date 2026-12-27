@@ -21,10 +21,7 @@
 //     进程跑迟到的 shutdown 回调也删不掉接任者的锁。失败不挡退出：残留文件
 //     按陈旧锁被下次接管。
 //   - win32：身份源是 PowerShell CIM 探针（windowsIdentityProbeScript，镜像
-//     resident_host_windows.rs 同一字符串），但锁的启用开关
-//     WEB_DAEMON.WINDOWS_LOCK_ENABLED 保持 false——探针输出形状是文档口径，
-//     还没在真 Windows 机上验过（WIN-ATTACH-REALDEVICE 翻开关 + 真机检查）。
-//     开关关闭期间 acquire 直接成功且不写文件、release no-op，与裁剪前一致。
+//     resident_host_windows.rs 同一字符串），锁与壳附着同步默认开启。
 //     平台判据单一真源在 isDaemonLockSupported，别处不要再写平台字面量。
 //
 // 本模块只管锁，不问端口（端口冲突仍由 portCleanup / EADDRINUSE 路径处理），
@@ -65,10 +62,7 @@ interface PidFileFingerprint {
 
 /**
  * 锁的平台判据（单一真源，acquire/release/CLI 共用）：mac/linux 恒真；win32 看
- * WEB_DAEMON.WINDOWS_LOCK_ENABLED（默认 false：身份探针的输出形状还没在真
- * Windows 机上验过，WIN-ATTACH-REALDEVICE 翻开关）。开关关闭期间 win32 不取锁
- * 也不执行锁——每个活 pid 都当 unknown，取了锁会在硬杀 + pid 复用后变成永久
- * 让位死锁（app 再也起不来，`neo daemon status/stop` 也清不掉）。
+ * WEB_DAEMON.WINDOWS_LOCK_ENABLED，默认开启。
  */
 export function isDaemonLockSupported(): boolean {
   if (process.platform === 'darwin' || process.platform === 'linux') return true;
@@ -97,15 +91,21 @@ function windowsIdentityProbeScript(pid: number): string {
 }
 
 /** 探针输出形状：ISO-8601 时间戳（'o' 档固定 7 位小数；容忍 0-7 位变体）+ 空格
- * 分隔 + 非空命令行。空输出 / 只有时间戳（CommandLine 为 null）/ 形状不对 →
- * null（身份未知，fail-closed）。 */
-const WINDOWS_IDENTITY_PATTERN = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,7})?Z)\s+(\S.*)$/;
+ * 分隔 + 命令行。系统进程可能只有创建时间，此时只能排除旧 PID，不能认领。 */
+const WINDOWS_IDENTITY_PATTERN = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,7})?Z)(?:\s+(\S.*))?$/;
 
-/** 纯解析 win32 探针 stdout（镜像 resident_host_windows.rs parse_windows_identity）：
- * trim 后按上面的形状取 (startTime, command)；解析不出 → null。 */
 function parseWindowsIdentityOutput(raw: string): { startTime: string; command: string } | null {
   const parsed = WINDOWS_IDENTITY_PATTERN.exec(raw.trim());
-  return parsed ? { startTime: parsed[1], command: parsed[2] } : null;
+  return parsed ? { startTime: parsed[1], command: parsed[2] ?? '' } : null;
+}
+
+// With no command, require two full PowerShell round-trip stamps. Use Date
+// only to reject invalid calendar fields, retaining all seven digits for comparison.
+function isCimRoundTrip(value: string): boolean {
+  if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{7}Z$/.test(value)) return false;
+  const millis = value.slice(0, 23) + 'Z';
+  const date = new Date(millis);
+  return Number.isFinite(date.getTime()) && date.toISOString() === millis;
 }
 
 /** 读进程身份：darwin/linux 走 `ps lstart=,command=`，win32 走 PowerShell CIM
@@ -219,6 +219,10 @@ export function inspectDaemonPid(record: DaemonPidRecord): DaemonPidState {
   if (!record.startTime) return 'unknown';
   const identity = readProcessIdentity(record.pid);
   if (!identity) return 'unknown';
+  if (!identity.command) {
+    return isCimRoundTrip(record.startTime) && isCimRoundTrip(identity.startTime)
+      && identity.startTime !== record.startTime ? 'foreign' : 'unknown';
+  }
   // 僵尸（已退出、未被父进程收尸）：kill(pid,0) 仍成功，macOS ps 的 command 列打
   // <defunct>（Linux 部分版本打 [comm] <defunct>）。进程已死且 pid 收尸前不会被
   // 复用，按 dead 处理——否则「命令行不含 node」会把正在退出中的守护误判成
@@ -251,14 +255,16 @@ export function readDaemonPidRecord(dataDir: string): DaemonPidRecord | null {
  * 报出 pid 并退出。
  */
 export function acquireDaemonLock(dataDir: string, pid: number = process.pid): { acquired: true; pid: number } | { acquired: false; existingPid: number | null } {
-  if (!isDaemonLockSupported()) return { acquired: true, pid }; // win32：不取锁，见 isDaemonLockSupported
+  if (!isDaemonLockSupported()) return { acquired: true, pid };
   fs.mkdirSync(dataDir, { recursive: true });
   const pidPath = path.join(dataDir, DAEMON_PID_FILE);
   let lastSeenPid: number | null = null;
   for (let attempt = 0; attempt < ACQUIRE_ATTEMPTS; attempt += 1) {
     try {
       const fd = fs.openSync(pidPath, 'wx');
-      fs.writeSync(fd, JSON.stringify({ pid, startTime: readProcessIdentity(pid)?.startTime ?? null } satisfies DaemonPidRecord));
+      const identity = readProcessIdentity(pid);
+      const startTime = identity?.command ? identity.startTime : null;
+      fs.writeSync(fd, JSON.stringify({ pid, startTime } satisfies DaemonPidRecord));
       fs.closeSync(fd);
       return { acquired: true, pid };
     } catch (error) {
@@ -306,7 +312,7 @@ export function acquireDaemonLock(dataDir: string, pid: number = process.pid): {
 
 /** 释放锁（shutdown 用）：删 pid 文件。ENOENT / 其他失败都不挡退出。 */
 export function releaseDaemonLock(dataDir: string): void {
-  if (!isDaemonLockSupported()) return; // win32：没取过锁，无锁可放
+  if (!isDaemonLockSupported()) return;
   const pidPath = path.join(dataDir, DAEMON_PID_FILE);
   const record = readPidFile(pidPath);
   if (record.kind !== 'ok' || record.record.pid !== process.pid) return;

@@ -85,8 +85,9 @@ export interface VoiceInterruptCandidate {
   earlyOpenRetracted?: boolean;
   /** Retraction mode for this utterance: pure stop suppresses follow-on response; replace allows new target. */
   earlyOpenRetractionMode?: 'stop' | 'replace';
-  /** Last partial text evaluated by the early first-step judge. */
-  earlyOpenLastEvaluatedText?: string;
+  /** Exact trimmed captions actually sent to the judge, excluding speaker-only checks. */
+  earlyOpenJudgedTexts?: Set<string>;
+  earlyOpenAssistantSaying?: string;
   /** 停说前就到了的非空 partial（提前打开评估只吃得进这种输入）。 */
   earlyOpenPreStopInputSeen?: boolean;
   /** 停说之后才到的非空 partial—— transcription 滞后，提前窗口已经关了。 */
