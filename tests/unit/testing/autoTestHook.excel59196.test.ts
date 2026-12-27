@@ -167,7 +167,7 @@ it.each(['scripts/real-test-entry.ts', 'benchmarks/excel-benchmark/run_real_eval
   'uses the shared standalone runner in %s',
   async entry => {
     const code = await fs.readFile(entry, 'utf8');
-    expect(code).toContain('/testing/standaloneRunner');
+    expect(code).toMatch(/import\s*\{\s*createStandaloneTestRunner\s*\}\s*from ['"][^'"]+\/testing\/autoTestHook['"]/);
     expect(code).toMatch(/=\s*createStandaloneTestRunner\(\s*config,/);
     expect(code).not.toMatch(/new (?:testing\.)?(?:TestRunner|StandaloneAgentAdapter)\(/);
   },

@@ -5,15 +5,23 @@
 import path from 'path';
 import fs from 'fs/promises';
 import type { SessionContext } from '../protocol/events';
-import type { TestRunSummary } from './types';
-import { createDefaultConfig } from './testRunner';
-import { createStandaloneTestRunner } from './standaloneRunner';
+import type { ModelConfig } from '../../shared/contract/model';
+import type { TestRunSummary, TestRunnerConfig } from './types';
+import { TestRunner, createDefaultConfig } from './testRunner';
+import { StandaloneAgentAdapter } from './agentAdapter';
 import { generateConsoleReport, saveReport } from './reportGenerator';
 import { createLogger } from '../services/infra/logger';
 import { getTestDirs, resolvePathWithFallback } from '../config';
 import { DEFAULT_PROVIDER, DEFAULT_MODEL } from '../../shared/constants';
 
 const logger = createLogger('AutoTestHook');
+
+/** Preserve each entry's model selection and bind a fresh adapter to every worker or blind trial. */
+export function createStandaloneTestRunner(config: TestRunnerConfig, modelConfig: ModelConfig): TestRunner {
+  const createAgent = ({ workingDirectory }: { workingDirectory: string }) =>
+    new StandaloneAgentAdapter({ workingDirectory, modelConfig: { ...modelConfig } });
+  return new TestRunner(config, createAgent(config), createAgent);
+}
 
 /**
  * Check if auto-test mode is enabled

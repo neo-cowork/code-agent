@@ -27,7 +27,7 @@ Module.prototype.require = function(id: string) {
 import path from 'path';
 import fs from 'fs/promises';
 import * as testing from '../src/host/testing/index';
-import { createStandaloneTestRunner } from '../src/host/testing/standaloneRunner';
+import { createStandaloneTestRunner } from '../src/host/testing/autoTestHook';
 import { DEFAULT_PROVIDER, DEFAULT_MODEL } from '../src/shared/constants';
 
 // ============================================================================

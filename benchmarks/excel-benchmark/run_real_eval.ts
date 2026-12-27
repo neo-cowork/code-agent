@@ -7,7 +7,7 @@
 
 import path from 'node:path';
 import chalk from 'chalk';
-import { createStandaloneTestRunner } from '../../src/host/testing/standaloneRunner';
+import { createStandaloneTestRunner } from '../../src/host/testing/autoTestHook';
 import {
   createDefaultConfig,
   loadAllTestSuites,
