@@ -1,6 +1,7 @@
+import type { Page, Response } from 'playwright';
 import { hasCronRunResult, readCronDigestReason } from '../../src/shared/cronRunDigest';
 import { expectDb } from './db';
-import type { AttemptEnv, FlowDef, ServerInfo } from './types';
+import type { AttemptEnv, DbSnapshot, FlowDef, ServerInfo } from './types';
 import { sleep } from './ui';
 
 // 自动化页「新建」→ 简版创建表单：目标里写「每周一早上 9 点」，表单把频率（每周）/星期（周一）/时间（09:00）
@@ -8,7 +9,8 @@ import { sleep } from './ui';
 // 手动触发后的执行是真实 agent run：模型有时要往工作目录外写文件，权限请求会停车等审
 // （执行一直 running）。真用户的处理位是自动化页的「待过目」收件箱；脚本用同一入口背后的
 // /api/agent/permission-response 代点允许（与 neo-realrun --auto-approve 同一机制），让执行走到终态。
-// cleanup 会删掉本单建的同名任务：列表里同名行只剩本次尝试的这一条，「点这条任务」才不会点串。
+// 隔离服务可能被别的任务共用：本轮只认自己页面上 createJob 成功响应里的任务 id（scratch.createdJobId），
+// 列表行按 data-job-id 点、代点允许只放行本轮执行的会话、cleanup 只删这个 id；拿不到确证 id 就一律不写。
 const GOAL = '每周一早上 9 点帮我整理周报';
 const CREATE_TIMEOUT_MS = 60_000;
 const RUN_TIMEOUT_MS = 600_000;
@@ -42,40 +44,106 @@ async function cronDomain<T>(server: ServerInfo, action: string, payload: unknow
   return body.data as T;
 }
 
-/** 收尾：删掉本单建的同名任务（用户在详情里点「删除」走的同一通道）。 */
-async function cleanup(server: ServerInfo): Promise<void> {
-  try {
-    const jobs = await cronDomain<Array<{ id: string; name?: string }>>(server, 'listJobs', {});
-    for (const job of jobs.filter((j) => j.name === GOAL)) {
-      await cronDomain(server, 'deleteJob', { jobId: job.id }).catch(() => undefined);
-    }
-  } catch { /* 收尾尽力而为：列表里多一条同名任务不挡下一次尝试的断言（db 按创建时间过滤） */ }
+type Row = Record<string, unknown>;
+
+function scratchString(env: AttemptEnv, key: string): string | undefined {
+  const value = env.scratch[key];
+  return typeof value === 'string' && value ? value : undefined;
 }
 
-/** 无人值守执行里停车等审的权限请求：代用户点「允许」（只对本次执行关联的会话）。
+function requireCreatedJobId(env: AttemptEnv): string {
+  const jobId = scratchString(env, 'createdJobId');
+  if (!jobId) throw new Error('本轮没有确证由自己创建的任务 id（createJob 成功响应），不按同名猜');
+  return jobId;
+}
+
+/** 只收本页发出的 cron 域请求的响应体：别的任务用的是别的页面，归属可证明。 */
+function watchCronAction(page: Page, action: string, onBody: (body: unknown) => void): () => Promise<void> {
+  const pending: Array<Promise<void>> = [];
+  const listener = (res: Response) => {
+    if (res.request().method() !== 'POST') return;
+    if (new URL(res.url()).pathname !== `/api/domain/cron/${action}`) return;
+    pending.push(res.json().then(onBody, () => undefined));
+  };
+  page.on('response', listener);
+  return async () => {
+    page.off('response', listener);
+    await Promise.all(pending);
+  };
+}
+
+function successData(body: unknown): Row | undefined {
+  const b = body as { success?: unknown; data?: unknown } | null;
+  return b?.success === true && b.data && typeof b.data === 'object' ? b.data as Row : undefined;
+}
+
+/** 本轮执行：triggerJob 响应给了 id 就钉死它；否则只认触发前不存在的唯一一条，多于一条视为不确定。 */
+function currentExecution(env: AttemptEnv, data: DbSnapshot, jobId: string): Row | undefined {
+  const prior = env.scratch.priorExecutionIds;
+  if (!Array.isArray(prior)) return undefined;
+  const mine = data.cronExecutions.filter((e) => String(e.job_id) === jobId);
+  const pinned = scratchString(env, 'executionId');
+  if (pinned) return mine.find((e) => String(e.id) === pinned);
+  const fresh = mine.filter((e) => !prior.includes(String(e.id)));
+  if (fresh.length === 1) {
+    env.scratch.executionId = String(fresh[0].id);
+    return fresh[0];
+  }
+  if (fresh.length > 1 && !env.scratch.executionAmbiguous) {
+    env.scratch.executionAmbiguous = true;
+    env.note(`任务 ${jobId} 触发后新增 ${fresh.length} 条执行，无法确证本轮是哪条，不代点允许`);
+  }
+  return undefined;
+}
+
+/** 收尾：只删本轮 createJob 响应确证的任务 id（用户在详情里点「删除」走的同一通道）；没有就零写入，重复收尾不再删。 */
+async function cleanup(server: ServerInfo, env: AttemptEnv): Promise<void> {
+  const stopWatch = env.scratch.stopTriggerWatch;
+  if (typeof stopWatch === 'function') await (stopWatch as () => Promise<void>)();
+  const jobId = scratchString(env, 'createdJobId');
+  if (!jobId) {
+    env.note('收尾：本轮没有确证由自己创建的任务 id，不删除任何任务');
+    return;
+  }
+  if (env.scratch.deletedJobId === jobId) return;
+  try {
+    await cronDomain(server, 'deleteJob', { jobId });
+    env.scratch.deletedJobId = jobId;
+  } catch (e) {
+    // 收尾尽力而为：残留的这条任务不挡下一次尝试（列表行与 db 断言都按 id 取）
+    env.note(`收尾：删除本轮任务 ${jobId} 失败：${e instanceof Error ? e.message : String(e)}`);
+  }
+}
+
+/** 无人值守执行里停车等审的权限请求：代用户点「允许」，只放行本轮任务本轮执行的会话。
  *  pending_approvals 表不带 session 列，会话与请求 id 都在 payload_json 里。 */
 async function approveParkedPermissions(env: AttemptEnv): Promise<void> {
+  const jobId = scratchString(env, 'createdJobId');
+  if (!jobId) return;
   const { data } = await env.readDb();
-  const cronSessionIds = new Set(
-    data.cronExecutions
-      .filter((e) => e.status === 'running' || Number(e.started_at ?? 0) >= env.startedAtMs - 300_000)
-      .map((e) => String(e.session_id ?? '')),
-  );
+  const execution = currentExecution(env, data, jobId);
+  const sessionId = String(execution?.session_id ?? '');
+  if (!execution || !sessionId) return;
+  const approved = Array.isArray(env.scratch.approvedRequestIds) ? env.scratch.approvedRequestIds as string[] : [];
+  env.scratch.approvedRequestIds = approved;
   const pending = data.pendingApprovals.filter((a) => String(a.status ?? 'pending') === 'pending');
   for (const row of pending) {
     let payload: { sessionId?: string; tool?: string } = {};
     try { payload = JSON.parse(String(row.payload_json ?? '{}')) as typeof payload; } catch { continue; }
     // 请求 id 就是停车行自己的 id（perm-…，permission-response 端点收的就是它）
     const requestId = String(row.id ?? '');
-    const sessionId = String(payload.sessionId ?? '');
-    if (!requestId || !cronSessionIds.has(sessionId)) continue;
-    await fetch(`http://127.0.0.1:${env.server.port}/api/agent/permission-response`, {
+    if (!requestId || String(payload.sessionId ?? '') !== sessionId || approved.includes(requestId)) continue;
+    const res = await fetch(`http://127.0.0.1:${env.server.port}/api/agent/permission-response`, {
       method: 'POST',
       headers: { Authorization: `Bearer ${env.server.token}`, 'Content-Type': 'application/json' },
       body: JSON.stringify([requestId, 'allow', sessionId]),
       signal: AbortSignal.timeout(10_000),
     }).catch(() => undefined);
-    env.note(`定时执行停车等审，代点允许（请求 ${requestId.slice(0, 8)}… 会话 ${sessionId.slice(-8)}）`);
+    // 端点对可重试的投递失败也回 HTTP 200 + success:false：只有 success===true 才算放行过，否则下轮再试
+    const body = await res?.json().catch(() => null) as { success?: unknown } | null | undefined;
+    if (!res?.ok || body?.success !== true) continue;
+    approved.push(requestId);
+    env.note(`定时执行停车等审，代点允许（执行 ${String(execution.id)} 请求 ${requestId.slice(0, 8)}… 会话 ${sessionId.slice(-8)}）`);
   }
 }
 
@@ -102,14 +170,29 @@ export const f15: FlowDef = {
       text: '确认任务摘要。',
       run: async (env) => {
         const page = env.page;
-        await page.getByRole('button', { name: '创建自动化' }).click();
-        // 无角色任务先出「保存前确认」复述卡，确认后才真正创建（任务摘要确认）
-        const confirm = page.getByTestId('cron-pending-routine-confirm');
-        await confirm.waitFor({ state: 'visible', timeout: CREATE_TIMEOUT_MS });
-        await confirm.click();
-        await page.getByTestId('cron-simple-create').waitFor({ state: 'hidden', timeout: CREATE_TIMEOUT_MS });
-        // 任务行 = 列表滚动区里含任务名的按钮（复述卡也含任务名，所以先等它收起）
-        const row = page.getByTestId('cron-center-scroll').getByRole('button').filter({ hasText: GOAL }).first();
+        // 任务 id 只取本页 createJob 的成功响应；同名任务可能是别的任务或上一轮建的，不按名字认
+        const created: Row[] = [];
+        const stopCreateWatch = watchCronAction(page, 'createJob', (body) => {
+          const job = successData(body);
+          if (job && typeof job.id === 'string' && job.id && job.name === GOAL) created.push(job);
+        });
+        try {
+          await page.getByRole('button', { name: '创建自动化' }).click();
+          // 无角色任务先出「保存前确认」复述卡，确认后才真正创建（任务摘要确认）
+          const confirm = page.getByTestId('cron-pending-routine-confirm');
+          await confirm.waitFor({ state: 'visible', timeout: CREATE_TIMEOUT_MS });
+          await confirm.click();
+          await page.getByTestId('cron-simple-create').waitFor({ state: 'hidden', timeout: CREATE_TIMEOUT_MS });
+        } finally {
+          // 步骤中途失败也要记下已确证的 id，cleanup 才能删掉本轮真建出来的那条
+          await stopCreateWatch();
+          if (created.length === 1) env.scratch.createdJobId = String(created[0].id);
+          else if (created.length > 1) env.note(`本页收到 ${created.length} 个创建成功响应，无法确证本轮任务，不认领任何 id`);
+        }
+        const jobId = requireCreatedJobId(env);
+        // 任务行 = 列表滚动区里 data-job-id 等于本轮 id 的行按钮（复述卡也含任务名，所以先等它收起）
+        const row = page.getByTestId('cron-center-scroll')
+          .locator(`[data-testid="cron-job-row"][data-job-id=${JSON.stringify(jobId)}]`).getByRole('button').first();
         await row.waitFor({ state: 'visible', timeout: CREATE_TIMEOUT_MS });
         // 列表要给人话的执行时间（不是裸 cron 表达式），下次执行时间非空，且确实是「周一」
         const nextRun = row.getByTestId('cron-job-next-run');
@@ -130,6 +213,17 @@ export const f15: FlowDef = {
     {
       text: '手动「运行一次」。',
       run: async (env) => {
+        const jobId = requireCreatedJobId(env);
+        // 触发前已有的执行都不是本轮（同任务旧轮）；triggerJob 响应可能因停车等审迟迟不回，回了就钉死执行 id
+        const { data } = await env.readDb();
+        env.scratch.priorExecutionIds = data.cronExecutions
+          .filter((e) => String(e.job_id) === jobId).map((e) => String(e.id));
+        env.scratch.stopTriggerWatch = watchCronAction(env.page, 'triggerJob', (body) => {
+          const execution = successData(body);
+          if (execution && String(execution.jobId) === jobId && typeof execution.id === 'string' && execution.id) {
+            env.scratch.executionId ??= execution.id;
+          }
+        });
         await env.page.getByRole('button', { name: '手动触发' }).click();
         await sleep(1_000);
       },
@@ -138,25 +232,23 @@ export const f15: FlowDef = {
       text: '核对可观测量：cron_jobs 新增 enabled=1 的行；运行后 cron_executions 有该 job_id 的行，status 终态且 session_id 非空。',
       run: async (env) => {
         // 执行是真实 agent run：边等终态边把停车等审的权限请求代点允许（见文件头说明）
+        const jobId = requireCreatedJobId(env);
         const deadline = Date.now() + RUN_TIMEOUT_MS;
         for (;;) {
           await approveParkedPermissions(env);
           const { data } = await env.readDb();
-          const mine = data.cronJobs.filter((j) => String(j.name ?? '') === GOAL)
-            .sort((a, b) => Number(b.created_at ?? 0) - Number(a.created_at ?? 0));
-          const execs = mine.length ? data.cronExecutions.filter((e) => String(e.job_id) === String(mine[0].id)) : [];
+          const mine = data.cronJobs.some((j) => String(j.id) === jobId);
+          const execs = data.cronExecutions.filter((e) => String(e.job_id) === jobId);
           const terminal = execs.find(isTerminalRun);
-          if (mine.length && terminal) break;
+          if (mine && terminal) break;
           if (Date.now() > deadline) break;
           await sleep(5_000);
         }
         await expectDb(env, (d) => {
-          // 同名任务取最新一条（cleanup 已删上一轮的，这里再按创建时间兜底）
-          const mine = d.cronJobs.filter((j) => String(j.name ?? '') === GOAL)
-            .sort((a, b) => Number(b.created_at ?? 0) - Number(a.created_at ?? 0));
-          if (!mine.length) return `没有以目标句命名的 cron_jobs 新行：\n${d.cronJobs.map((j) => `${j.id}|${j.name}|enabled=${j.enabled}`).join('\n') || '（没有行）'}`;
-          const job = mine[0];
-          env.scratch.jobId = String(job.id);
+          // 只认本轮 createJob 响应确证的任务 id，同名旧任务不算
+          const job = d.cronJobs.find((j) => String(j.id) === jobId);
+          if (!job) return `本轮创建的任务 ${jobId} 不在 cron_jobs 里：\n${d.cronJobs.map((j) => `${j.id}|${j.name}|enabled=${j.enabled}`).join('\n') || '（没有行）'}`;
+          env.scratch.jobId = jobId;
           if (Number(job.enabled) !== 1) return `新任务 enabled=${String(job.enabled)}，应为 1`;
           const execs = d.cronExecutions.filter((e) => String(e.job_id) === String(job.id));
           if (!execs.length) return `任务 ${String(job.id)} 没有执行记录（cron_executions 没有行）`;
