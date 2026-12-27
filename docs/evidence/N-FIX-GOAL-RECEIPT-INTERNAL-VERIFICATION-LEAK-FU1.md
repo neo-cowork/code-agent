@@ -366,7 +366,7 @@ npx vitest run --maxWorkers=2 tests/unit/agent tests/unit/cli/cliDatabaseMessage
 
 ## Rework r4 (2026-12-27)
 
-Six live weekly-report sessions ran on mini on the installed slot 2 package, three per language. In both languages the reviewer got a real HTTP 401, the host emitted `GOAL_RELEASED_REVIEW_UNAVAILABLE`, and the receipt in the same session showed the localized sentence. The whole-chat scans found no leak, so no product code changed in this round. Build under test: `babe28ef49676500aa4b04ec56c8f698be326fa8`. The commits after it contain evidence only.
+Six live weekly-report sessions ran on mini on the installed slot 2 package, three per language. In both languages the reviewer got an injected HTTP 401 while the main model kept its real upstream, the host emitted `GOAL_RELEASED_REVIEW_UNAVAILABLE`, and the receipt in the same session showed the localized sentence. The whole-chat scans found no leak, so no product code changed in this round. Build under test: `babe28ef49676500aa4b04ec56c8f698be326fa8`. The commits after it contain evidence only.
 
 "Last verification" line: the earlier fix removed the `最后一次验证：` / `Last verification:` prefix together with the raw text behind it. The visible line is now the summary, the detail and the check line on the receipt. The code needs no parameters. `reason` in the event holds only `code` and `modelText`, and the renderer reads only `code`.
 
