@@ -20,6 +20,7 @@ import {
   X,
 } from 'lucide-react';
 import type { Translations } from '../../i18n';
+import { interpolate } from '../../i18n/interpolate';
 import { DesignImageEditOps } from './DesignImageEditOps';
 import { type AnnotTool } from './AnnotationLayer';
 import type { ExpandDirection } from './useDesignCanvasGeneration';
@@ -102,7 +103,7 @@ const PRESET_NAME_KEYS: Record<ResizeRatioPresetId, keyof Translations['design']
 // 菜单锚定触发按钮（2026-08-01 审美关返工#1）：每个下拉相对其触发按钮定位——左缘对齐、紧贴下方，
 // 不再五个菜单共用条中心（旧实现所有菜单都从同一 x 铺开，看不出从哪个按钮来）。
 const MENU_CLASS =
-  'pointer-events-auto absolute left-0 top-full z-20 mt-2 w-64 rounded-xl border border-white/[0.1] bg-zinc-900/95 p-2 shadow-xl backdrop-blur';
+  'pointer-events-auto absolute left-0 top-full z-20 mt-2 w-64 whitespace-normal rounded-xl border border-white/[0.1] bg-zinc-900/95 p-2 shadow-xl backdrop-blur';
 
 // w-64 = 256px，右缘内收测量用（见 menuShift effect）。
 const MENU_WIDTH_PX = 256;
@@ -237,9 +238,13 @@ export function DesignImageToolbar(props: DesignImageToolbarProps): React.ReactE
   const resizePresets = useMemo(
     () =>
       (Object.entries(RESIZE_RATIO_PRESETS) as Array<[ResizeRatioPresetId, number]>).map(
-        ([id, ratio]) => ({ id, ratio, plan: computeResizeExpandPlan(imageWidth, imageHeight, ratio) }),
+        ([id, ratio]) => ({
+          id,
+          ratio,
+          plan: computeResizeExpandPlan(imageWidth, imageHeight, ratio, t.designCanvas),
+        }),
       ),
-    [imageWidth, imageHeight],
+    [imageWidth, imageHeight, t.designCanvas],
   );
 
   // 成本预估 = 一次付费扩图（2026-08-01：四向 scale 一次调用，原两步对称扩展要付两次）。
@@ -337,7 +342,7 @@ export function DesignImageToolbar(props: DesignImageToolbarProps): React.ReactE
             className="inline-flex items-center gap-1 text-xs text-zinc-500 hover:text-zinc-300"
           >
             <X className="h-3 w-3" />
-            {t.design.clearAnnotations}（{annotationCount}）
+            {interpolate(t.designCanvas.clearAnnotationsCount, { count: annotationCount })}
           </button>
         )}
         {/* ds-allow:end */}
