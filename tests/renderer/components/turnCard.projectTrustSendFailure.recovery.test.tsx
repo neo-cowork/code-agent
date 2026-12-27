@@ -1,12 +1,13 @@
 // @vitest-environment jsdom
 import { ConfirmPromptHost } from '../../../src/renderer/components/ConfirmPromptHost';
 import React from 'react';
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, renderHook, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ProjectTrustConfirmCard } from '../../../src/renderer/components/features/chat/ProjectTrustConfirmCard';
 import { useAppStore } from '../../../src/renderer/stores/appStore';
 import { clearFailedSend, mergeFailedSendOutbox, recordFailedSend } from '../../../src/renderer/stores/failedSendOutbox';
 import { useSidebarSessionStates } from '../../../src/renderer/hooks/useSidebarSessionStates';
+import { useTaskStore } from '../../../src/renderer/stores/taskStore';
 import { useSessionStore } from '../../../src/renderer/stores/sessionStore';
 import { useMessageActionStore } from '../../../src/renderer/stores/messageActionStore';
 import { projectTurns } from '../../../src/renderer/hooks/useTurnProjection';
@@ -65,6 +66,36 @@ afterEach(() => {
 });
 
 describe('ProjectTrustConfirmCard rejection recovery', () => {
+  it.each(['running', 'queued', 'paused', 'cancelling'] as const)(
+    'keeps the resent task %s until it settles, then shows the other failure',
+    (status) => {
+      const id = 'session-a';
+      const previous = useTaskStore.getState().sessionStates;
+      for (const clientId of ['first', 'second']) {
+        recordFailedSend(id, { ...messages[0]!, id: clientId }, {
+          ...messages[1]!, id: clientId + '-failure',
+          metadata: { ...messages[1]!.metadata, retryClientMessageId: clientId },
+        });
+      }
+      const { result, unmount } = renderHook(useSidebarSessionStates);
+      try {
+        expect(result.current[id]?.status).toBe('error');
+        act(() => {
+          clearFailedSend(id, 'first');
+          useTaskStore.setState({ sessionStates: { [id]: { status } } });
+        });
+        expect(result.current[id]?.status).toBe(status);
+        act(() => useTaskStore.setState({ sessionStates: { [id]: { status: 'idle' } } }));
+        expect(result.current[id]?.status).toBe('error');
+        act(() => clearFailedSend(id, 'second'));
+        expect(result.current[id]?.status).toBe('idle');
+      } finally {
+        unmount();
+        useTaskStore.setState({ sessionStates: previous });
+      }
+    },
+  );
+
   it('restores the confirmation failure and sidebar error from the outbox', async () => {
     useSessionStore.setState({ currentSessionId: 'session-a' });
     recordFailedSend('session-a', messages[0]!, messages[1]!);

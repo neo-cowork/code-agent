@@ -11,6 +11,8 @@ export function useSidebarSessionStates() {
     if (typeof window === 'undefined') return states;
     const merged = { ...states };
     for (const session of sessions) {
+      const status = states[session.id]?.status;
+      if (status === 'running' || status === 'queued' || status === 'paused' || status === 'cancelling') continue;
       if (hasProjectTrustFailure(session.id)) merged[session.id] = { status: 'error' };
     }
     return merged;
