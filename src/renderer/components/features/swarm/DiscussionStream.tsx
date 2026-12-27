@@ -27,18 +27,27 @@ import {
 import type { SwarmStructuredMessageType } from '@shared/contract/swarm';
 import { useSwarmStore, type SwarmTimelineEvent } from '../../../stores/swarmStore';
 import { useI18n } from '../../../hooks/useI18n';
+import { defaultLanguage, type Language } from '../../../i18n';
+import { interpolatePlural } from '../../../i18n/interpolate';
+import { swarmTimelineCopy } from '../../../i18n/swarmTimeline';
+import { formatTimelineEntry } from '../../../utils/swarmTimeline';
 
 // 相对时间：刚刚 / X 秒前 / X 分钟前 / X 小时前 / X 天前（数据新鲜度，依赖 #213 版本戳）
-export const formatRelativeTime = (ts: number, now: number = Date.now()): string => {
+export const formatRelativeTime = (
+  ts: number,
+  now: number = Date.now(),
+  language: Language = defaultLanguage,
+): string => {
+  const rel = swarmTimelineCopy[language].relativeTime;
   const diff = Math.max(0, now - ts);
   const sec = Math.floor(diff / 1000);
-  if (sec < 10) return '刚刚';
-  if (sec < 60) return `${sec} 秒前`;
+  if (sec < 10) return rel.justNow;
+  if (sec < 60) return interpolatePlural(rel.secondsAgo, sec);
   const min = Math.floor(sec / 60);
-  if (min < 60) return `${min} 分钟前`;
+  if (min < 60) return interpolatePlural(rel.minutesAgo, min);
   const hr = Math.floor(min / 60);
-  if (hr < 24) return `${hr} 小时前`;
-  return `${Math.floor(hr / 24)} 天前`;
+  if (hr < 24) return interpolatePlural(rel.hoursAgo, hr);
+  return interpolatePlural(rel.daysAgo, Math.floor(hr / 24));
 };
 
 function isStructuredMessageType(type: string | undefined): type is SwarmStructuredMessageType {
@@ -82,7 +91,8 @@ const discussionToneText: Record<SwarmTimelineEvent['tone'], string> = {
 };
 
 const DiscussionEntry: React.FC<{ entry: SwarmTimelineEvent }> = ({ entry }) => {
-  const { t } = useI18n();
+  const { t, language = defaultLanguage } = useI18n();
+  const { title, summary } = formatTimelineEntry(entry, language);
   const structuredType = isStructuredMessageType(entry.messageType) ? entry.messageType : null;
   const structuredBadge = structuredType
     ? t.expert.memberBar.discussion.messageBadges[structuredType]
@@ -102,7 +112,7 @@ const DiscussionEntry: React.FC<{ entry: SwarmTimelineEvent }> = ({ entry }) => 
       <div className="flex items-center gap-1.5">
         <DiscussionIcon entry={entry} />
         <span className={`text-[11px] font-medium truncate flex-1 ${discussionToneText[entry.tone]}`}>
-          {entry.title}
+          {title}
         </span>
         {structuredType && structuredBadge && (
           <span
@@ -119,12 +129,12 @@ const DiscussionEntry: React.FC<{ entry: SwarmTimelineEvent }> = ({ entry }) => 
           </span>
         )}
         <span className="text-[10px] text-zinc-600 whitespace-nowrap">
-          {formatRelativeTime(entry.timestamp)}
+          {formatRelativeTime(entry.timestamp, undefined, language)}
         </span>
       </div>
-      {entry.summary && (
+      {summary && (
         <div className="mt-0.5 pl-[18px] text-[10px] text-zinc-400 line-clamp-2 whitespace-pre-wrap break-words">
-          {entry.summary}
+          {summary}
         </div>
       )}
     </div>
@@ -137,6 +147,8 @@ interface DiscussionStreamProps {
 }
 
 export function DiscussionStream({ previewCount = 3 }: DiscussionStreamProps) {
+  const { language = defaultLanguage } = useI18n();
+  const copy = swarmTimelineCopy[language] ?? swarmTimelineCopy[defaultLanguage];
   const eventLog = useSwarmStore((s) => s.eventLog ?? []);
   const [expanded, setExpanded] = useState(false);
 
@@ -152,10 +164,10 @@ export function DiscussionStream({ previewCount = 3 }: DiscussionStreamProps) {
         data-testid="discussion-stream-toggle"
         onClick={() => setExpanded((v) => !v)}
         className="w-full flex items-center gap-1.5 px-3 py-1.5 hover:bg-zinc-800/40 transition-colors"
-        title={expanded ? '折叠讨论流' : '展开完整讨论流'}
+        title={expanded ? copy.collapseDiscussion : copy.expandDiscussion}
       >
         <MessagesSquare size={12} className="text-badge-info" />
-        <span className="text-[11px] text-zinc-400">讨论流</span>
+        <span className="text-[11px] text-zinc-400">{copy.discussionTitle}</span>
         <span className="text-[10px] text-zinc-600">({eventLog.length})</span>
         <span className="ml-auto text-zinc-500">
           {expanded ? <ChevronDown size={12} /> : <ChevronUp size={12} />}

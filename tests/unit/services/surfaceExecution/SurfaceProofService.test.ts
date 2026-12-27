@@ -5,6 +5,7 @@ import {
   type SurfaceKind,
 } from '../../../../src/shared/contract/surfaceExecution';
 import { SurfaceProofService } from '../../../../src/host/services/surfaceExecution/SurfaceProofService';
+import { projectSurfaceExecutionMetadataForExport } from '../../../../src/shared/utils/surfaceExecutionExportProjection';
 
 const service = new SurfaceProofService({ now: () => 500 });
 
@@ -188,6 +189,38 @@ describe('SurfaceProofService', () => {
         evidence: [expect.objectContaining({ evidenceId: (card as { evidenceId: string }).evidenceId })],
       }),
     ]);
+  });
+
+  it('keeps failed action proof and export on the action when the lock release succeeds', () => {
+    const action = event({ surface: 'computer', status: 'failed' });
+    const release: SurfaceExecutionEventV1 = {
+      ...event({ surface: 'computer' }),
+      eventId: 'lock-release',
+      sequence: 3,
+      phase: 'cleanup',
+      operation: { action: 'computer_input_lock_release', risk: 'input' },
+      observation: { verdict: 'pass', findings: [] },
+    };
+    const result = service.finalizeToolResult({
+      toolName: 'computer_use', action: 'act', surface: 'computer', identity: identity('computer'),
+      result: {
+        success: false, output: 'Verification failed',
+        metadata: {
+          surfaceSessionId: 'surface-computer',
+          surfaceExecutionActionResultV1: { delivery: 'confirmed', verification: 'unsatisfied', overall: 'failed' },
+          surfaceExecutionEventsV1: [action, release],
+        },
+      },
+    });
+    const events = result.metadata?.surfaceExecutionEventsV1 as SurfaceExecutionEventV1[];
+    expect(events.map((item) => item.eventId)).toEqual(['event-terminal', 'lock-release']);
+    expect.soft(events[0].evidence).toHaveLength(1);
+    expect.soft(events[0].observation?.verdict).toBe('fail');
+    expect.soft(events[1].observation?.verdict).toBe('pass');
+    expect.soft(events[1].evidenceRefs).toEqual([]);
+    const projected = projectSurfaceExecutionMetadataForExport(result.metadata)?.sessions[0].events;
+    expect.soft(projected?.[0].actionResult?.overall).toBe('failed');
+    expect(projected?.[1].actionResult).toBeUndefined();
   });
 
   it('marks failed Computer verification for reverify and keeps a canary out of proof', () => {

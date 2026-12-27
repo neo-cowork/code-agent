@@ -7,6 +7,9 @@ import { OUTBOUND_APPROVAL_DEGRADE_FEEDBACK } from '../i18n/outboundApprovalDegr
  */
 export const PARKED_APPROVAL_PREVIEW_MAX_CHARS = 300;
 
+/** Request details that make up the argument preview, in display order. */
+export const PARKED_APPROVAL_PREVIEW_FIELDS = ['command', 'path', 'filePath', 'url', 'changes', 'replyText'] as const;
+
 /** 重启后被自动作废的停车审批，在自动化收件箱里保留这么久的灰色只读留痕（3 天）。 */
 export const PARKED_APPROVAL_VOIDED_RETENTION_MS = 3 * 24 * 60 * 60 * 1000;
 
