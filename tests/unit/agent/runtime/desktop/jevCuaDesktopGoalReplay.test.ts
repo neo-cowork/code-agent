@@ -271,6 +271,13 @@ const rrCases = [
 ];
 // Synthetic goals below reuse only the recorded window.
 const searchTask = '在文末追加一行，查找文件时在搜索框输入「活动安排.txt」。';
+const unusableLines = [
+  { name: 'nested typing words', task: '在文末追加「输入「好」」' },
+  { name: 'nested curly quotes', task: '在文末追加“不要改动，输入“好””' },
+  { name: 'unclosed quote', task: '在文末追加一行：「周三交报告' },
+  { name: 'unclosed straight quote', task: '在文末追加一行："周三交报告' },
+  { name: 'forbidden input like a typing note', task: '在文末追加一行，不要输入一次：标题' },
+];
 const separatedSearchInputs = [
   { name: 'comma query', task: '在文末追加一行。点击搜索框，输入「活动安排.txt」。' },
   { name: 'comma colon query', task: '在文末追加一行。点击搜索框，输入：活动安排.txt' },
@@ -358,7 +365,7 @@ it('RR273 recorded task2 yields its line from the typing step alone', async () =
 });
 
 it.each([
-  ...separatedSearchInputs.map(input => ({ ...input, source: false })),
+  ...[...separatedSearchInputs, ...unusableLines].map(input => ({ ...input, source: false })),
   { name: 'conflicting lines', task: '在文末追加「甲」，最后一行是『乙』', source: true },
   { name: 'two alternatives', task: '在文末追加“甲”或“乙”', source: true },
   { name: 'two alternatives after a colon', task: '在文末追加一行：“甲”或“乙”', source: true },
@@ -367,18 +374,13 @@ it.each([
   { name: 'search input before verb', task: '在文末追加一行，把「活动安排.txt」输入到搜索框。', source: false },
   { name: 'save panel input', task: '在文末追加一行。按 Command+S，在保存面板输入「活动安排」。', source: false },
   { name: 'forbidden input', task: '在文末追加一行，不要输入「标题」', source: false },
-  { name: 'forbidden input like a typing note', task: '在文末追加一行，不要输入一次：标题', source: false },
   { name: 'another place in the document', task: '在文末追加一行。在开头加「标题」。', source: false },
   { name: 'existing last line', task: '当前最后一行是「请自带一本可交换的书。」，请在文末追加一行。', source: false },
   { name: 'lines to preserve', task: '在文末追加一行，不要改动以下三行：社区图书交换活动', source: false },
   { name: 'shortcut step', task: '在「活动安排.txt」文档末尾追加一行，不要替换已有文字。\n1. 定位正文。\n2. 按下 Command+End', source: false },
   { name: 'nested quotes', task: '在文末追加「他说「好」」', source: false },
-  { name: 'nested typing words', task: '在文末追加「输入「好」」', source: false },
-  { name: 'nested curly quotes', task: '在文末追加“不要改动，输入“好””', source: false },
   { name: 'nested straight quotes', task: '在文末追加"输入"好""', source: false },
   { name: 'spaced nested straight quotes', task: '在文末追加"输入 "好" 吧"', source: false },
-  { name: 'unclosed quote', task: '在文末追加一行：「周三交报告', source: false },
-  { name: 'unclosed straight quote', task: '在文末追加一行："周三交报告', source: false },
   { name: 'quote across lines', task: '在文末追加一行：「周三\n交报告」', source: false },
   { name: 'a second line in a following instruction', task: '在文末追加一行：“甲”，只输入“乙”', source: true },
   { name: 'a second line after another colon', task: '在文末追加一行：“甲”，只输入：“乙”', source: true },
@@ -409,7 +411,7 @@ it.each([
   expectAppend(await runFixture('RR273', { task, mockJudge: true }), line);
 });
 
-it.each(separatedSearchInputs)('synthetic $name uses only the source line', async ({ task }) => {
+it.each([...separatedSearchInputs, ...unusableLines])('synthetic $name uses only the source line', async ({ task }) => {
   expectAppend(await runFixture('RR273', { task, source: true, mockJudge: true }), rrLine);
 });
 
@@ -441,6 +443,7 @@ it.each([
   '在文末定位。输入“另一处”',
   '把最后一行加粗',
   '清空最后一行并输入“周三交报告”',
+  '把最后一行删掉并写入“周三交报告”',
   '最后一步输入“另一处”',
 ])('uses ordinary editing for %s', async task => {
   const { driver, payload, quickType } = await runFixture('RR273', { task, fault: 'ambiguous', mockJudge: true });
