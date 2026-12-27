@@ -3,6 +3,7 @@ import { FOREGROUND_NETWORK_REPLIES as replies } from '../../../shared/i18n/fore
 import { detectMessageLanguage } from '../../../shared/sessionTitlePrompt';
 import { BACKGROUND_STILL_RUNNING_SENTENCE, BACKGROUND_STILL_RUNNING_SENTENCE_EN } from '../../services/commandCenter/delegationGuidance';
 import { foregroundPageRequest } from '../../tools/web/foregroundPage';
+import type { ForegroundReadFailure } from '../../tools/web/readForegroundPage';
 import { extractUserRequest } from '../turnScaffold';
 import { canHandOffToBackground } from './toolRunPolicy';
 import type { RuntimeContext } from './runtimeContext';
@@ -79,7 +80,11 @@ export function networkReply(ctx: RuntimeContext, calls: ToolCall[], results: To
     // Let normal receipt handling explain unanswered cards and terminal task details.
     return undefined;
   }
-  if (call.name === 'web_fetch' && !result.success && result.metadata?.foregroundSignInRequired === true) {
-    return replies[language].login;
-  }
+  if (call.name !== 'web_fetch' || result.success) return;
+  if (result.metadata?.foregroundSignInRequired === true) return replies[language].login;
+  // A model can misplace the brackets of the choice, which leaves nothing to click.
+  const failure = result.metadata?.foregroundReadFailure as ForegroundReadFailure | undefined;
+  if (!failure) return;
+  const { offer, ...reasons } = replies[language].unread;
+  return canHandOffToBackground(ctx) ? `${reasons[failure]}\n\n${offer}` : reasons[failure];
 }
