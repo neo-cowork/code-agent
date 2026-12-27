@@ -35,6 +35,7 @@ import {
   buildWorkbenchToolScope,
 } from '../../host/app/workbenchTurnContext';
 import { withMissingAttachmentTurnSystemContext } from '../../host/app/missingAttachmentTurnContext';
+import { refreshDeniedNativeConnectors } from '../../host/connectors/refreshDeniedNativeConnectors';
 import { resolveForegroundMcpToolScope } from '../../host/mcp/foregroundMcpServers';
 import { getSessionCommandCenterBrainContextForPrompt, getSessionCommandCenterTurnRulesForPrompt, getTextForegroundToolNamesForPrompt, resolveForegroundBrainTurnBudget } from '../../host/app/sessionCommandCenterBrain';
 import { resolveRoleChatToolFace } from '../../host/app/morningBriefSaveDraftTools';
@@ -1511,6 +1512,7 @@ export function createAgentRouter(deps: AgentRouterDeps): Router {
         && !body.context?.memoryTainted && !body.context?.mcpAppSource
         ? await judgeChatTurn(prompt, cachedHistory) : undefined;
       if (commandCenterBrain) {
+        await refreshDeniedNativeConnectors(prompt);
         Object.assign(config, await resolveForegroundMcpToolScope(config.toolScope));
         // 文字前台由 web TaskManager 承载，免除 CLI 专用的任务工具禁用表。
         config.taskManagerToolsEnabled = true;

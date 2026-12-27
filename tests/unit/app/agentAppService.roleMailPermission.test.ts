@@ -1,15 +1,18 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AgentRunOptions } from '../../../src/host/research/types';
 
+import type { Connector, ConnectorStatus } from '../../../src/host/connectors/base';
+import { logger } from '../../../src/host/services/infra/logger';
+
 const SESSION = 'envelope-role-mail-perm-session';
 const ROLE = 'calendar-only-envelope-role';
 
 const enabledNativeRef = vi.hoisted(() => ({ value: [] as string[] }));
 const mailConnectorRef = vi.hoisted(() => ({
-  value: undefined as undefined | {
-    getCachedStatus?: () => { connected: boolean; readiness?: 'unchecked' | 'ready' | 'failed' | 'unavailable'; errorCode?: 'not_authorized'; capabilities: string[] };
-    getStatus: () => Promise<{ connected: boolean; readiness?: 'unchecked' | 'ready' | 'failed' | 'unavailable'; errorCode?: 'not_authorized'; capabilities: string[] }>;
-  },
+  value: undefined as Pick<Connector, 'getCachedStatus' | 'getStatus'> | undefined,
+}));
+const remindersRef = vi.hoisted(() => ({
+  value: undefined as Pick<Connector, 'getCachedStatus' | 'getStatus'> | undefined,
 }));
 
 vi.mock('../../../src/host/services/roleAssets/rolePackInstallService', () => ({
@@ -37,7 +40,7 @@ vi.mock('../../../src/host/services/core/configService', () => ({
 }));
 vi.mock('../../../src/host/connectors/registry', () => ({
   getConnectorRegistry: () => ({
-    get: (id: string) => (id === 'mail' ? mailConnectorRef.value : undefined),
+    get: (id: string) => (id === 'mail' ? mailConnectorRef.value : id === 'reminders' ? remindersRef.value : undefined),
   }),
 }));
 
@@ -240,5 +243,82 @@ describe('AgentAppService envelope save-draft role mail permission context', () 
 
     const runOptions = startTask.mock.calls[0]?.[3] as AgentRunOptions | undefined;
     expect((runOptions?.turnSystemContext ?? []).join('\n')).not.toContain('<role_mail_permission>');
+  });
+});
+
+describe('foreground connector authorization refresh', () => {
+  const denied: ConnectorStatus = { connected: false, readiness: 'failed', errorCode: 'not_authorized', capabilities: [] };
+  const prompt = '请在提醒事项中创建提醒，明早九点核对名单';
+
+  function install(id = 'reminders', initial = denied) {
+    enabledNativeRef.value = [id];
+    let cached = initial;
+    const getStatus = vi.fn(async (): Promise<ConnectorStatus> => {
+      await Promise.resolve();
+      cached = { connected: false, readiness: 'unchecked', capabilities: [] };
+      return cached;
+    });
+    const ref = id === 'mail' ? mailConnectorRef : remindersRef;
+    ref.value = { getCachedStatus: () => cached, getStatus };
+    return getStatus;
+  }
+
+  async function run(entry: 'sendMessage' | 'interruptAndContinue', content = prompt) {
+    const { service, startTask, interruptAndContinue } = createCapturingService();
+    await service[entry]({ content, sessionId: SESSION } as never);
+    const task = entry === 'sendMessage' ? startTask : interruptAndContinue;
+    expect(task).toHaveBeenCalledOnce();
+    return (task.mock.calls[0][3] as AgentRunOptions).allowedToolNames;
+  }
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    enabledNativeRef.value = [];
+    remindersRef.value = mailConnectorRef.value = undefined;
+  });
+
+  it.each(['sendMessage', 'interruptAndContinue'] as const)('%s restores reminders_create after a grant', async entry => {
+    const probe = install();
+    expect(await run(entry)).toContain('reminders_create');
+    expect(probe).toHaveBeenCalledOnce();
+  });
+
+  it('restores mail_draft after a grant', async () => {
+    const probe = install('mail');
+    expect(await run('sendMessage', 'Draft an email about the trial')).toContain('mail_draft');
+    expect(probe).toHaveBeenCalledOnce();
+  });
+
+  it.each(['denied', 'throw', 'timeout'])('sends with read access only on %s', async outcome => {
+    const warn = vi.spyOn(logger, 'warn');
+    const probe = install();
+    if (outcome === 'denied') probe.mockResolvedValue(denied);
+    if (outcome === 'throw') probe.mockRejectedValue(new Error('bridge unavailable'));
+    if (outcome === 'timeout') probe.mockReturnValue(new Promise<ConnectorStatus>(() => {}));
+    const tools = await run('sendMessage');
+    expect(tools?.filter(name => name.startsWith('reminders'))).toEqual(['reminders']);
+    expect(probe).toHaveBeenCalledOnce();
+    if (outcome !== 'denied') {
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining('reminders'), outcome === 'throw' ? 'bridge unavailable' : 'timeout');
+    }
+  });
+
+  it.each([
+    ['ready', { connected: true, readiness: 'ready', capabilities: [] }],
+    ['unchecked', { connected: false, readiness: 'unchecked', capabilities: [] }],
+    ['waiting', { ...denied, detailCode: 'awaiting_permission' }],
+    ['other failure', { ...denied, errorCode: undefined }],
+  ] satisfies [string, ConnectorStatus][])('does not probe %s', async (_, status) => {
+    const probe = install('reminders', status);
+    await run('sendMessage');
+    expect(probe).not.toHaveBeenCalled();
+  });
+
+  it('skips unrelated turns and disabled connectors', async () => {
+    const probe = install();
+    await run('sendMessage', 'Summarize this document');
+    enabledNativeRef.value = [];
+    await run('sendMessage');
+    expect(probe).not.toHaveBeenCalled();
   });
 });

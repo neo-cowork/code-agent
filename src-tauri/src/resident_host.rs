@@ -11,9 +11,7 @@
 //! - pid 记录：JSON `{pid, startTime}`，旧版纯 pid 文本按 startTime=null；
 //! - 身份核对：`ps -p <pid> -o lstart=,command=` 现场读，lstart 与持锁记录相等
 //!   且命令行含 node（守护是 node 进程）才算「就是写文件的那个守护」；
-//! - 平台：锁在 mac/linux 生效（isDaemonLockSupported）；win32 的身份源与判定
-//!   已在 resident_host_windows 落地，开关保持关闭（WINDOWS_ATTACH_ENABLED
-//!   = false），开关关闭期间 Windows 恒 Spawn，行为与今日一致。
+//! - macOS/Linux 与 Windows 默认启用锁和附着，Windows 通过 CIM 核对身份。
 //!
 //! 红线（台账 10-14）：本判定必须跑在 `clear_stale_web_server_port` **之前**——
 //! 那条路径会对命令行对得上本次 webServer 脚本的占用者 `kill -9`，活守护对得上，
@@ -246,10 +244,7 @@ pub fn decide_startup(
 // I/O helpers（薄封装，判据都在上面的纯函数里）
 // ─────────────────────────────────────────────────────────────────────────────
 
-/// 锁的平台判据，镜像 daemonLock.ts isDaemonLockSupported：unix 恒真；win32 看
-/// resident_host_windows::WINDOWS_ATTACH_ENABLED（保持 false：Windows 身份源的
-/// 输出形状还没在真机上验过，WIN-ATTACH-REALDEVICE 翻开关）。开关关闭期间
-/// Windows 恒走 Spawn，行为与今日一致。
+/// 镜像 daemonLock.ts isDaemonLockSupported。
 pub fn is_attach_supported() -> bool {
     crate::resident_host_windows::attach_supported_on(
         cfg!(any(target_os = "macos", target_os = "linux")),
@@ -467,19 +462,21 @@ pub fn terminate_child(child: &mut Child) -> (String, Option<String>) {
     wait_then_force_kill(child, "graceful-sigterm")
 }
 
-/// Windows 没有 POSIX 信号，TerminateProcess（Child::kill）不给子进程任何收尾机会。
-/// 但 webServer 本来就监听 stdin EOF 自杀（`webServer.ts` 的 `process.stdin.on('end')`，
-/// spawn 时的 `.stdin(Stdio::piped())` 就是为它准备的），所以这里关掉 stdin 写端
-/// 当作「请自行退出」，再走与 unix 同一套轮询 + 超时兜底。
-/// 不用 CREATE_NEW_PROCESS_GROUP + CTRL_BREAK_EVENT：那要 unsafe winapi + 改 spawn flags
-/// （已带 CREATE_NO_WINDOW，叠加还得另验），而 stdin EOF 这条通路是现成且已在用的。
+/// Consume the writer so EOF follows even a failed write.
+#[cfg_attr(all(unix, not(test)), allow(dead_code))]
+fn write_windows_stop(mut pipe: impl std::io::Write) -> std::io::Result<()> {
+    pipe.write_all(b"NEO_DAEMON_STOP\n")
+}
+
+/// Unlike shell loss, an intentional Windows stop sends a line before EOF.
 #[cfg(not(unix))]
 pub fn terminate_child(child: &mut Child) -> (String, Option<String>) {
-    // take() 取出 ChildStdin，出作用域即关闭管道写端 → 子进程 stdin 收到 EOF。
-    if child.stdin.take().is_none() {
+    let Some(pipe) = child.stdin.take() else {
         return force_kill(child, "forced-sigkill-no-stdin-pipe");
+    };
+    if let Err(err) = write_windows_stop(pipe) {
+        eprintln!("daemon stop write failed: {err}");
     }
-
     wait_then_force_kill(child, "graceful-stdin-eof")
 }
 
@@ -511,7 +508,7 @@ pub fn stop_child_by_stop_intent(
 }
 
 /// Windows 不在新通道范围内（FU1 scope cut）：terminate_child(not unix) 的 stdin
-/// EOF + 3s 已是既有行为，drain 也留在看门狗档，不因意图落地拉长等待。
+/// stop line + EOF + 3s 已是既有行为，drain 也留在看门狗档，不因意图落地拉长等待。
 #[cfg(not(unix))]
 pub fn stop_child_by_stop_intent(
     _child: &mut Child,
@@ -597,12 +594,7 @@ fn wait_pid_self_exit(
 // 退出确认框按钮组（N-RESIDENT-HOST-SHELL-RUST-FU1）
 // ─────────────────────────────────────────────────────────────────────────────
 
-/// 退出确认框用哪套按钮。Windows 没有守护 pid 锁/附着（[`is_attach_supported`]
-/// = false），重启必然 Spawn 并先跑 `clear_stale_web_server_port`，把「后台继续」
-/// 特意留下的守护 taskkill /F 掉——按钮承诺了兑现不了的事，就不给（owner 10-17
-/// 选 B：先藏按钮；pid 锁 + attach 是单独的 WIN-ATTACH 单）。判据只看附着是否
-/// 成立，不写平台分支；WIN-ATTACH 落地后 `is_attach_supported()` 翻 true，
-/// 三键自动回来。
+/// 仅支持附着时提供后台继续，默认覆盖 macOS、Linux 和 Windows。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum QuitDialogButtonSet {
     /// 取消 / 停止并退出。槽位序见 [`QuitDialogButtonSet::ok_cancel_slots`]：
@@ -954,7 +946,7 @@ mod tests {
 
     #[test]
     fn quit_dialog_button_set_two_buttons_when_attach_unsupported() {
-        // Windows：附着不成立 → 只给 取消 / 停止并退出 两键
+        // 显式禁用附着 → 只给 取消 / 停止并退出 两键
         assert_eq!(
             quit_dialog_button_set(false, crate::quit_guard::QuitDialogLanguage::Zh),
             QuitDialogButtonSet::Two {
@@ -1238,15 +1230,25 @@ mod tests {
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
-// 进程收尾的真子进程编排测试（本地档，不是 CI 门：`.github/workflows/` 全仓 grep
-// `cargo test` 零命中）。unix-only：Windows 分支的 stdin-EOF 行为只有
-// static-contract 档证据（tests/unit/main/gracefulShutdown.static.test.ts）。
-// ─────────────────────────────────────────────────────────────────────────────
+// 进程收尾的真子进程测试。用 cat 读到 EOF 才退出，覆盖 Windows 写端协议。
 #[cfg(all(test, unix))]
 mod terminate_child_tests {
     use super::terminate_child;
     use std::process::{Command, Stdio};
     use std::{thread, time::Duration};
+
+    #[test]
+    fn windows_stop_line_reaches_child_before_eof() {
+        let mut child = Command::new("cat")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        super::write_windows_stop(child.stdin.take().unwrap()).unwrap();
+        let output = child.wait_with_output().unwrap();
+        assert!(output.status.success());
+        assert_eq!(output.stdout, b"NEO_DAEMON_STOP\n");
+    }
 
     /// 让 shell 有时间跑到 `trap` 那一行再发信号，否则会跟「装 trap」赛跑：
     /// SIGTERM 在 trap 生效前打到默认处理上，把 ignore 场景误判成 graceful。
