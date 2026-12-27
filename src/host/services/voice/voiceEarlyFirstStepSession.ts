@@ -129,7 +129,7 @@ export function handleVoiceEarlyFirstStepTranscript(input: {
   assistantSaying: string;
   speakerMismatch: boolean;
 }): EarlyFirstStepTranscriptOutcome {
-  const { isSessionLive, session, candidateId, candidate, text, stage, assistantSaying, speakerMismatch } = input;
+  const { isSessionLive, session, candidateId, candidate, text, stage, assistantSaying } = input;
   const trimmed = text.trim();
   if (stage === 'partial' && candidate.finalReceived) return { suppressResponse: false };
   if (trimmed) candidate.latestTranscriptText = trimmed;
@@ -138,8 +138,6 @@ export function handleVoiceEarlyFirstStepTranscript(input: {
     else candidate.earlyOpenPreStopInputSeen = true;
   }
   if (stage === 'final') candidate.finalReceived = true;
-
-  const latestCandidates = trimmed ? extractEarlyFirstStepCandidates(trimmed) : [];
 
   // 1) Explicit retraction or replacement cue.
   const retraction = trimmed ? detectEarlyFirstStepRetraction(trimmed) : null;
@@ -192,7 +190,7 @@ export function handleVoiceEarlyFirstStepTranscript(input: {
   //    ("Open Calendar" -> "Open Notes"), became ambiguous ("Open Calendar or Notes"),
   //    or was removed entirely ("What time is it?"), cancel any superseded pending work.
   if (candidate.earlyOpenDispatched && !candidate.earlyOpenRetracted && candidate.earlyOpenActionKey && trimmed) {
-    const retainsTarget = latestCandidates.some(
+    const retainsTarget = extractEarlyFirstStepCandidates(trimmed).some(
       ({ action }) => canonicalEarlyActionKey(action) === candidate.earlyOpenActionKey,
     );
     // A choice suspends speculation, but doesn't supersede either option.
@@ -227,20 +225,32 @@ export function handleVoiceEarlyFirstStepTranscript(input: {
     return { suppressResponse: false };
   }
 
-  // 3) Partial stage: consider triggering one bounded reversible early open.
-  // 终态/在途闸与决策闸拆开：前者不是「拒」的定案（反悔、已接受、判官在途自有去向），
-  // 后者才是。纯布尔重排无副作用，评估顺序与原合并写法一致。
-  if (
-    !trimmed
-    || candidate.speechStopped
-    || candidate.finalReceived
-    || candidate.earlyOpenRetracted
-    || candidate.earlyOpenDispatched
-    || candidate.earlyOpenJudging
-    || session.interruption.currentCandidateId !== candidateId
-  ) {
-    return { suppressResponse: false };
+  if (trimmed) {
+    candidate.earlyOpenAssistantSaying = assistantSaying;
+    tryEarlyOpen(isSessionLive, session, candidateId, candidate, input.speakerMismatch);
   }
+  return { suppressResponse: false };
+}
+
+function tryEarlyOpen(
+  isSessionLive: (session: ActiveSession) => boolean,
+  session: ActiveSession,
+  candidateId: string,
+  candidate: VoiceInterruptCandidate,
+  speakerMismatch = session.speaker.tracker?.verdictFor(candidateId) === 'mismatch',
+): void {
+  const trimmed = candidate.latestTranscriptText;
+  const windowOpen = () => isSessionLive(session)
+    && !session.ending
+    && session.interruption.currentCandidateId === candidateId
+    && !candidate.speechStopped
+    && !candidate.finalReceived
+    && !candidate.earlyOpenRetracted
+    && !candidate.earlyOpenDispatched;
+  if (!trimmed || candidate.earlyOpenJudging || !windowOpen()
+    || candidate.earlyOpenJudgedTexts?.has(trimmed)
+    || detectEarlyFirstStepRetraction(trimmed)) return;
+
   if (speakerMismatch || session.speaker.pendingActivation) {
     recordEarlyFirstStepRejection(candidate, {
       stage: 'speaker',
@@ -249,7 +259,7 @@ export function handleVoiceEarlyFirstStepTranscript(input: {
       targetConfidence: null,
       readyNoul: null,
     });
-    return { suppressResponse: false };
+    return;
   }
   if (!voiceEarlyFirstStepJudgeReady()) {
     recordEarlyFirstStepRejection(candidate, {
@@ -259,10 +269,11 @@ export function handleVoiceEarlyFirstStepTranscript(input: {
       targetConfidence: null,
       readyNoul: null,
     });
-    return { suppressResponse: false };
+    return;
   }
 
   // Require a single unambiguous candidate before calling the judge.
+  const latestCandidates = extractEarlyFirstStepCandidates(trimmed);
   if (latestCandidates.length !== 1) {
     recordEarlyFirstStepRejection(candidate, {
       stage: 'candidates',
@@ -271,19 +282,11 @@ export function handleVoiceEarlyFirstStepTranscript(input: {
       targetConfidence: null,
       readyNoul: null,
     });
-    return { suppressResponse: false };
-  }
-
-  // Avoid repeating the same Jev call on identical text unless speaker verification was
-  // previously unknown and more audio has since arrived for pre-stop partial verification.
-  const tracker = session.speaker.tracker;
-  const needsPartialSpeakerCheck = Boolean(tracker?.verdictFor(candidateId) === 'unknown');
-  if (candidate.earlyOpenLastEvaluatedText === trimmed && !needsPartialSpeakerCheck) {
-    return { suppressResponse: false };
+    return;
   }
 
   candidate.earlyOpenJudging = true;
-  candidate.earlyOpenLastEvaluatedText = trimmed;
+  const assistantSaying = candidate.earlyOpenAssistantSaying;
   const snapshotItemId = candidate.itemId;
   const snapshotCandidateKey = canonicalEarlyActionKey(latestCandidates[0].action);
 
@@ -300,15 +303,8 @@ export function handleVoiceEarlyFirstStepTranscript(input: {
         });
         return;
       }
-      if (
-        !isSessionLive(session)
-        || session.ending
-        || session.interruption.currentCandidateId !== candidateId
-        || candidate.speechStopped
-        || candidate.finalReceived
-        || candidate.earlyOpenRetracted
-        || candidate.earlyOpenDispatched
-      ) {
+      if (!windowOpen() || !isSpeakerReadySync(session, candidateId, false)
+        || detectEarlyFirstStepRetraction(candidate.latestTranscriptText ?? trimmed)) {
         // 判官还没开口窗口就关了（停说/换人/收尾）：明确覆盖成 decision_incomplete，
         // 否则回执会留着更早 partial 的旧定案（比如 no_candidate），答非所问。
         // 已接受/已反悔不是拒绝，不写。（12-17 预审 Nit）
@@ -323,6 +319,7 @@ export function handleVoiceEarlyFirstStepTranscript(input: {
       }
 
       const judgeDiagnostics: VoiceEarlyFirstStepJudgeDiagnostics = {};
+      (candidate.earlyOpenJudgedTexts ??= new Set()).add(trimmed);
       const verdict = await judgeVoiceEarlyFirstStepWithJev({
         text: trimmed,
         stage: 'partial',
@@ -341,20 +338,7 @@ export function handleVoiceEarlyFirstStepTranscript(input: {
       }
 
       // Re-check all stale / speaker / transcript guards after async judge completion.
-      if (
-        !isSessionLive(session)
-        || session.ending
-        || session.interruption.currentCandidateId !== candidateId
-        || candidate.speechStopped
-        || candidate.finalReceived
-        || candidate.earlyOpenRetracted
-        || candidate.earlyOpenDispatched
-        || !isSpeakerReadySync(
-          session,
-          candidateId,
-          session.speaker.tracker?.verdictFor(candidateId) === 'mismatch',
-        )
-      ) {
+      if (!windowOpen() || !isSpeakerReadySync(session, candidateId, false)) {
         logger.info('voice early first step verdict ignored as stale', {
           voiceSessionId: session.id,
           candidateId,
@@ -415,9 +399,11 @@ export function handleVoiceEarlyFirstStepTranscript(input: {
       });
     } finally {
       candidate.earlyOpenJudging = false;
+      // Coalesce in-flight updates. Only a changed caption can start another pass.
+      if (!candidate.earlyOpenDispatched && candidate.latestTranscriptText !== trimmed) {
+        tryEarlyOpen(isSessionLive, session, candidateId, candidate);
+      }
       maybeEmitEarlyFirstStepRejection(session, candidateId, candidate);
     }
   })();
-
-  return { suppressResponse: false };
 }
