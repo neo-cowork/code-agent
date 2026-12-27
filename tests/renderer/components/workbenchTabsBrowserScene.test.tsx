@@ -281,7 +281,10 @@ describe('workbench browser tab scene', () => {
     expect(pointer()).not.toBeNull();
   });
 
-  it.each([[true, 'keeps'], [false, 'does not invent']] as const)('a failed read %s: %s the lock', async (foreign) => {
+  it.each([
+    { foreign: true, outcome: 'keeps' },
+    { foreign: false, outcome: 'does not invent' },
+  ])('a failed read $outcome the lock', async ({ foreign }) => {
     if (foreign) noteBrowserOf('live');
     seedSnapshot('waiting_human', true);
     openBrowserPanel('en', 'ended', async () => { throw new Error('host unavailable'); });
