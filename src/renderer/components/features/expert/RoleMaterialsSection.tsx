@@ -35,6 +35,7 @@ export function RoleMaterialsSection({ roleId }: { roleId: string }) {
   const [kind, setKind] = useState<RoleMaterial['kind']>('link');
   const [title, setTitle] = useState('');
   const [content, setContent] = useState('');
+  const fileInput = React.useRef<HTMLInputElement>(null);
   const [file, setFile] = useState<File>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(false);
@@ -95,23 +96,43 @@ export function RoleMaterialsSection({ roleId }: { roleId: string }) {
 
   return (
     <SettingsSection title={copy.heading} description={copy.description}>
-      <Button size="sm" variant="secondary" disabled={busy} onClick={() => setOpen(!open)} aria-expanded={open}>
+      <Button size="sm" variant="secondary" disabled={busy} onClick={() => {
+        setOpen(!open);
+        setTitle('');
+        setContent('');
+        setFile(undefined);
+        setError(false);
+      }} aria-expanded={open}>
         {open ? copy.cancel : copy.add}
       </Button>
       {open && (
         <form className="mt-3 space-y-2" onSubmit={(event) => void add(event)}>
           <div className="flex gap-2" role="group" aria-label={copy.kind}>
             {kinds.map((option) => (
-              <Button key={option} type="button" size="sm" variant="secondary" aria-pressed={option === kind}
-                onClick={() => { setKind(option); setContent(''); setFile(undefined); }} disabled={busy}>
+              <Button key={option} type="button" size="sm" variant={option === kind ? 'primary' : 'secondary'} aria-pressed={option === kind}
+                onClick={() => {
+                  if (option === kind) return;
+                  setKind(option);
+                  setContent('');
+                  setFile(undefined);
+                  setError(false);
+                }} disabled={busy}>
                 {copy[option]}
               </Button>
             ))}
           </div>
           {kind === 'file' ? (
-            <Input type="file" aria-label={copy.file} required disabled={busy}
-              accept=".pdf,.txt,.md,.markdown,.csv,.json"
-              onChange={(event) => setFile(event.target.files?.[0])} />
+            <>
+              <Input ref={fileInput} type="file" aria-label={copy.file} className="hidden" disabled={busy}
+                accept=".pdf,.txt,.md,.markdown,.csv,.json"
+                onChange={(event) => { setFile(event.target.files?.[0]); setError(false); }} />
+              <div className="flex items-center gap-3">
+                <Button type="button" size="sm" variant="secondary" disabled={busy} onClick={() => fileInput.current?.click()}>
+                  {copy.choose}
+                </Button>
+                <span className="min-w-0 break-words text-sm" aria-live="polite">{file?.name ?? copy.formats}</span>
+              </div>
+            </>
           ) : (
             <>
               <Input aria-label={copy.title} placeholder={copy.title} required maxLength={255}
@@ -125,7 +146,7 @@ export function RoleMaterialsSection({ roleId }: { roleId: string }) {
               )}
             </>
           )}
-          <Button size="sm" type="submit" disabled={busy}>{copy.save}</Button>
+          <Button size="sm" type="submit" disabled={busy || (kind === 'file' && !file)}>{copy.save}</Button>
         </form>
       )}
       {error && <p className="mt-2 text-sm text-badge-danger" role="alert">{copy.error}</p>}
