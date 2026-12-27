@@ -342,3 +342,17 @@ A miss means the model called `delegate_task` itself. Across the four rounds of 
 The runs exposed four defects, fixed here with tests that failed first: the fixed deletion receipt ended the whole request, the follow-up turn lost `delegate_task` to the tool filter, a refused deletion dropped the rest of the message, and a path touching `?` or Chinese text was not found.
 
 Tests on the changed files: 4 files, 181 passed. Typecheck passed. Full Vitest and `gates:fast` were not run on this machine. `tests/unit/task/refusedRmDeleteSettlement.test.ts` has the same 5 failures on a clean origin/main checkout there.
+
+## Rework r4 (2026-12-27)
+
+The r3 pass claim for item 4 missed one counter-example: a request for `report.v2终稿.docx` with a refused `rm report.v2` was narrowed to the shorter file. The host now keeps the ordinary handoff, without asking the classifier, when the words after a path may belong to a longer name. The live classifier answered yes to such pairs, so it cannot make this decision.
+
+On the code before the fix 13 of the 59 intent tests fail. After it all 59 pass, and the four changed test files give 196 passed. The three real runs were repeated on `8c4b37c266`:
+
+| Run | Attempts | Result |
+|---|---|---|
+| ZH allow, classifier on | 1 miss, then a hit | Draft gone, card completed, summary.md written |
+| ZH deny, router off | 2 misses, then a hit | Draft hash unchanged, card says the file is still there, summary.md written |
+| EN allow, classifier on | hit on the first attempt | Draft gone, card done, three bullet points in the reply |
+
+Known limitation: a name with two or more extra words after a space, such as `my old file.txt` with `rm my`, is caught only when the longer file exists.
