@@ -510,9 +510,7 @@ const LAUNCHER_WORDS = new Set(['run', 'exec', 'dlx']);
 const VALUED_FLAGS = new Set(['--with', '--with-requirements', '-r', '--python', '-p', '--project', '-P', '--directory', '-C', '--env', '-e', '-n', '--main', '--index', '--script']);
 // 内联代码开关：后面那个词就是代码（python -c、node -e、Rscript -e）；--eval=… 直接跟在等号后面。按语言分开：
 // -p 在 node 是「求值并打印」，在 perl 是「逐行循环」，不是代码
-const INLINE_CODE_FLAGS: Record<Lang, Set<string>> = {
-  py: new Set(['-c']), js: new Set(['-e', '-p', '--eval', '--print']), rb: new Set(['-e']), pl: new Set(['-e', '-E']), r: new Set(['-e', '--eval']), other: new Set(['-e']),
-};
+const INLINE_CODE_FLAGS: Record<Lang, Set<string>> = { py: new Set(['-c']), js: new Set(['-e', '-p', '--eval', '--print']), rb: new Set(['-e']), pl: new Set(['-e', '-E']), r: new Set(['-e', '--eval']), other: new Set(['-e']) };
 // 后面还跟着自己一个值的解释器开关（python -W ignore、node --require x、ruby -r csv）。也按语言分开：
 // Python 的 -I / -C / -M / -B / -u 都不带值，当成带值的会把后面的 -c 吃掉（真读判成没读）
 const INTERPRETER_VALUED_FLAGS: Record<Lang, Set<string>> = {
@@ -1081,18 +1079,36 @@ function codeReads(codes: string[], lang: Lang, base: { cwd: string; args: strin
   return verdict;
 }
 
+/** 脚本自己的语言（按扩展名）；认不出扩展名的返回空串，按解释器的语言判。 */
+const scriptLang = (file: string): Lang | '' => /\.(?:pyw?|ipy)$/i.test(file) ? 'py' : /\.(?:[cm]?js|tsx?|jsx?)$/i.test(file) ? 'js' : /\.rb$/i.test(file) ? 'rb' : /\.(?:pm|pl|t)$/i.test(file) ? 'pl' : /\.r$/i.test(file) ? 'r' : '';
+
 /** 内联代码眼里的命令行参数：Python 是 sys.argv（[-c, …]），Node 是 process.argv（[解释器, …]），Ruby 是 ARGV（只有后面的）。 */
 const argvOf = (lang: Lang, interpreter: string, rest: string[]): string[] => lang === 'rb' || lang === 'pl' || lang === 'r' ? rest : [lang === 'py' ? '-c' : interpreter, ...rest];
 // 跑脚本时的：Python sys.argv = [脚本, …]；Node process.argv = [解释器, 脚本, …]；Ruby ARGV / Perl @ARGV / R commandArgs() 只有脚本后面的
 const scriptArgv = (lang: Lang, interpreter: string, argv: string[]): string[] => (lang === 'js' ? [interpreter, ...argv] : lang === 'py' ? argv : argv.slice(1));
 
+/** 这条子命令点到手里有记录的脚本、又可能在改它：mv / cp / sed -i / tee 这类程序带着它、重定向写进它、解释器跑别的脚本或内联代码时带着它。
+ * 改完的样子看不到，记录作废；正在跑的那一个留着，只是看看它的（cat、head、chmod）不算。
+ * code 是解释器这次跑的内联代码（含 heredoc）：里面点到脚本名也算——不带空格的一行代码是一个词，按词比不出来。
+ * 这条子命令自己用 heredoc / echo / printf 写着的文件接着会重新记上（追加的还要接在原内容后面），不算改到。 */
+function forgetChanged(scripts: Scripts, part: { text: string; heredoc: string }, words: string[], cwd: string, program: string, run?: string | null, code = '') {
+  const inplace = ['sed', 'perl'].includes(program) ? words.some((w) => /^(?:-[A-Za-z]*i|--in-place)/.test(w)) : /^(?:mv|cp|ln|dd|rm|truncate|patch|install|rsync|sh|bash|zsh|tee|eval)$/.test(program);
+  const written = new Set(shellWrites(part.text, part.heredoc).map((w) => path.resolve(cwd, w.file)));
+  const targets = [...part.text.matchAll(/(?<![<>&])>{1,2}\s*['"]?([^\s'";|&<>)]+)/g)].map((m) => path.resolve(cwd, m[1] ?? ''));
+  for (const key of scripts.keys()) {
+    // dd of=a.py 这种「名字=值」的参数按值比；带空格的词（sh -c 的脚本、内联代码）看里面有没有点到它
+    const named = (run !== undefined || inplace) && (code.includes(path.basename(key)) || words.some((w) => { const v = w.slice(w.lastIndexOf('=') + 1).replace(/[)]+$/, ''); return /\s/.test(v) ? v.includes(path.basename(key)) : run !== undefined ? path.resolve(cwd, v) === key : v === path.basename(key) || path.resolve(cwd, v) === key; }));
+    if (key !== run && (named || (!written.has(key) && targets.includes(key)))) scripts.delete(key);
+  }
+}
+
 /** Bash：逐个子命令判；cd 改变后续相对路径的基准；只有真正打开本题表内容的子命令才算读表，探测、列举、复制、提到文件名都不算。
  * 内联代码和这次会话里写出来的脚本按代码里加载调用的参数判；没有记录的脚本不算（命令行上点名的文件名只是个参数）。
- * 子命令里用 heredoc / echo 写出的脚本先记下来，同一条命令后面跑它的时候才查得到。 */
+ * 子命令里用 heredoc / echo 写出的脚本先记下来，同一条命令后面跑它的时候才查得到；
+ * 子命令会改到的脚本（mv、cp、sed -i、重定向、内联代码、别的脚本）先前记的内容作废，见 forgetChanged。 */
 function bashReadsSalesFile(command: string, workspace: string, expected: string, scripts: Scripts = new Map()): boolean {
   let cwd = workspace;
   for (const { text, heredoc } of splitShell(command)) {
-    for (const { file, code, append } of shellWrites(text, heredoc)) recordScript(scripts, workspace, file, code, append ? 'append' : 'whole');
     let words = shellWords(text);
     for (;;) {
       const first = words[0] ?? '';
@@ -1108,6 +1124,9 @@ function bashReadsSalesFile(command: string, workspace: string, expected: string
     ({ argv: words, cwd } = afterLauncher(words, program, cwd));
     const args = words.slice(1);
     const real = path.basename(words[0] ?? '');
+    // 这条子命令改到的脚本，先前记下的内容作废；它自己用 heredoc / echo 写出的脚本按现在的目录记上
+    if (!INTERPRETER.test(real)) forgetChanged(scripts, { text, heredoc }, words, cwd, real.replace(/^[({]+/, ''));
+    for (const { file, code, append } of shellWrites(text, heredoc)) recordScript(scripts, cwd, file, code, append ? 'append' : 'whole');
     if (INTERPRETER.test(real)) {
       // python -m 模块：只有解出表内容的模块才算，zipfile -l 只是列压缩包里的条目
       if (args[0] === '-m') {
@@ -1127,6 +1146,9 @@ function bashReadsSalesFile(command: string, workspace: string, expected: string
         // 否则 python3 -u analyze.py 会把 -u 当成脚本、sys.argv[1] 错位一格
         else if (INTERPRETER_VALUED_FLAGS[lang].has(arg)) i++;
       }
+      // 跑的是别的脚本、或者跑的是内联代码：命令里点到的脚本可能被它改了
+      const run = !codes.length && !heredoc && rest[0] ? path.resolve(cwd, rest[0]) : null;
+      forgetChanged(scripts, { text, heredoc }, words, cwd, real, run, [...codes, heredoc].join('\n'));
       // 内联代码（可以给多个 -e）；从标准输入给代码的 heredoc 也算内联
       if (codes.length || heredoc) {
         if (codeReads([...codes, ...(heredoc ? [heredoc] : [])], lang, { cwd, args: argvOf(lang, real, rest) }, expected) === 'yes') return true;
@@ -1135,7 +1157,8 @@ function bashReadsSalesFile(command: string, workspace: string, expected: string
         const recorded = scripts.get(path.resolve(cwd, script));
         // 底稿和之后的每次改动都在这次会话的事件里：按脚本内容判，里面确实把本题表读出来才算。
         // 没有记录的、只有片段的（底稿不在事件里）都不算——python3 exists.py q1-sales.xlsx 只说明文件名被当参数传了
-        if (recorded && !recorded.partial && codeReads([recorded.code], lang, { cwd, args: scriptArgv(lang, real, rest), script: path.resolve(cwd, script) }, expected) === 'yes') return true;
+        // 脚本按它自己的语言判：拿 node 跑 .py 跑不起来，里面的读取没有发生
+        if (recorded && !recorded.partial && ['', lang].includes(scriptLang(script)) && codeReads([recorded.code], lang, { cwd, args: scriptArgv(lang, real, rest), script: path.resolve(cwd, script) }, expected) === 'yes') return true;
       }
       continue;
     }
@@ -1168,7 +1191,8 @@ function callArgs(data: DbSnapshot, ids: string[], begin: Row | undefined): Row 
   return {};
 }
 
-// 脚本内容：这次会话成功的工具事件里记下来的，按绝对路径找。Write 整份覆盖、Append 追加、Edit 按顺序逐条替换、Bash 里 heredoc / echo 写出。
+// 脚本内容：这次会话成功的工具事件里记下来的，按绝对路径找。Write 整份覆盖、Append 追加、Edit 按顺序逐条替换（applyEdits）、Bash 里 heredoc / echo 写出；
+// 被别的子命令改过的（forgetChanged）从这里面拿掉。
 // partial：手里只有片段（改过的那几段、追加的内容），底稿不在事件里——这样的不能当脚本内容来判
 type Script = { code: string; partial: boolean };
 type Scripts = Map<string, Script>;
@@ -1199,20 +1223,22 @@ function shellWrites(text: string, heredoc: string): Array<{ file: string; code:
 }
 
 /**
- * Edit 工具改脚本：按顺序把 old_text 换成 new_text（replace_all 换全部），手里这份就是改完的样子。
- * 底稿不在事件里（脚本不是这次会话写的）、或 old_text 对不上的，只留下新写进去的片段。
+ * Edit 工具改脚本：按顺序把 old_text 换成 new_text（replace_all 换全部；new_text 留空是删掉），手里这份就是改完的样子。
+ * 同真实工具：不带 replace_all 时 old_text 要恰好出现一次，出现多次这次调用失败、文件不动。
+ * 底稿不在事件里（脚本不是这次会话写的）、或对不上原文的（工具可能做了宽松匹配），改完的样子看不到，只留下新写进去的片段。
  */
 function applyEdits(script: Script | undefined, edits: unknown): Script | undefined {
   let cur = script;
-  const list: Row[] = Array.isArray(edits) ? (edits as Row[]) : [];
+  const list: Row[] = Array.isArray(edits) ? (edits as Row[]).filter((e) => e && typeof e === 'object') : [];
   for (const e of list) {
     const from = e.old_text ?? e.old_string;
     const to = e.new_text ?? e.new_string;
-    if (typeof from !== 'string' || typeof to !== 'string' || to === '') continue;
-    // 老写法 old_string 留空 = 新建文件：手里还没有内容时，new_string 就是整份
-    const fresh = from === '' && (!cur || cur.code === '');
-    const at = fresh ? 0 : cur && !cur.partial ? cur.code.indexOf(from) : -1;
-    cur = fresh ? { code: to, partial: false } : at >= 0 && cur ? { code: e.replace_all ? cur.code.split(from).join(to) : `${cur.code.slice(0, at)}${to}${cur.code.slice(at + from.length)}`, partial: false } : { code: `${cur?.code ?? ''}\n${to}`, partial: true };
+    // 参数不合协议（真实工具直接报错）：这次调用没有改文件
+    if (typeof from !== 'string' || typeof to !== 'string') return script;
+    const parts = cur && !cur.partial ? cur.code.split(from) : [];
+    if (parts.length === 1) return { code: `${cur?.code ?? ''}\n${to}`, partial: true };
+    if (parts.length > 2 && !e.replace_all) return script;
+    cur = { code: e.replace_all ? parts.join(to) : cur?.code.replace(from, to) ?? '', partial: false };
   }
   return cur;
 }
@@ -1243,11 +1269,11 @@ function salesReadEvidence(data: DbSnapshot, ids: string[], workspace: string): 
     const tool = String(e.tool_name);
     const args = callArgs(data, ids, begins.get(String(e.execution_id ?? '')));
     // 先记下这次写出的脚本内容，后面跑它的那条命令才查得到。工具参数按真实协议取：
-    // Write / Append 是 file_path + content；Edit 是 file_path + edits[{ old_text, new_text, replace_all? }]（老写法是顶层的 old_string / new_string）
+    // Write / Append 是 file_path + content；Edit 是 file_path + edits[{ old_text, new_text, replace_all? }]（每一项里也认老字段名 old_string / new_string；没有 edits 的调用工具直接报错）
     if (tool === 'Write' || tool === 'Append') recordScript(scripts, workspace, args.file_path, args.content, tool === 'Write' ? 'whole' : 'append');
     else if (tool === 'Edit') {
       const key = typeof args.file_path === 'string' ? path.resolve(workspace, args.file_path) : null;
-      const next = applyEdits(key === null ? undefined : scripts.get(key), args.edits ?? [{ old_text: args.old_string, new_text: args.new_string }]);
+      const next = applyEdits(key === null ? undefined : scripts.get(key), args.edits);
       if (key !== null && next) scripts.set(key, next);
     }
     if (!READ_TOOLS.includes(tool)) continue;
