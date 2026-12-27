@@ -26,6 +26,9 @@ import { recordApprovedRmSettlementTargets } from '../../../../src/host/session/
 import { resetSessionTaskConcurrencyPoolForTest } from '../../../../src/host/services/commandCenter/sessionTaskSlotLedger';
 import { resetBackgroundTaskLedgerForTest } from '../../../../src/host/task/backgroundTaskLedger';
 import { createWorkspaceScope } from '../../../../src/host/runtime/workspaceScope';
+import type { RuntimeContext } from '../../../../src/host/agent/runtime/runtimeContext';
+import { filterToolsByRunPolicy } from '../../../../src/host/agent/runtime/toolRunPolicy';
+import { wrapWithTurnSystemContext } from '../../../../src/shared/utils/turnScaffold';
 
 const SESSION_ID = 'session-approved-delete-reply';
 
@@ -93,6 +96,25 @@ function createWake(manager: TestTaskManager, userText: string) {
     logger: { info: vi.fn(), warn: vi.fn() },
   };
   return createForegroundWake(deps);
+}
+
+/** The tools the model really receives in a wake turn: the captured options after the run loop wraps the prompt. */
+function wakeToolFace(manager: TestTaskManager, userText: string): string[] {
+  const [prompt, , options, metadata] = manager.sendMessage.mock.calls[0] as unknown as [string, undefined, {
+    turnSystemContext: string[]; allowedToolNames: string[]; deniedToolNames: string[]; foregroundToolFace: boolean;
+  }, Message['metadata']];
+  const tools = ['Read', 'Write', 'delegate_task', 'spawn_agent'].map((name) => ({
+    name, description: name, inputSchema: { type: 'object' as const, properties: {} },
+    requiresPermission: false, permissionLevel: 'read' as const,
+  }));
+  return filterToolsByRunPolicy(tools, {
+    ...options,
+    turn: { runUserPrompt: wrapWithTurnSystemContext(options.turnSystemContext, prompt) },
+    messages: [
+      { id: 'user-1', role: 'user', content: userText, timestamp: 1 },
+      { id: 'wake-1', role: 'user', content: prompt, timestamp: 2, isMeta: true, metadata },
+    ],
+  } as unknown as RuntimeContext).map((tool) => tool.name);
 }
 
 describe('SessionCommandCenter + createForegroundWake single-sentence delete receipt', () => {
@@ -484,6 +506,9 @@ describe('SessionCommandCenter + createForegroundWake single-sentence delete rec
       expect(options.allowedToolNames).toEqual(expect.arrayContaining(['delegate_task', 'Read']));
       expect(options.allowedToolNames).not.toContain('wake_noop');
       expect(options.deniedToolNames).not.toContain('delegate_task');
+      // The host's own 「不要再对用户说它仍在后台运行」 must not read as the user declining background work.
+      expect(wakeToolFace(manager, request)).toEqual(['Read', 'delegate_task']);
+      expect(wakeToolFace(manager, '别交给后台')).toEqual(['Read']);
       expect(options.turnSystemContext.join('\n')).toContain('其余要求');
       expect(options.turnSystemContext.join('\n')).not.toContain('也不要从这一轮开始新的工作');
       expect(signals).toHaveBeenCalledWith('user', request.replace('FILE', '[TARGET]'), { otherWork: expect.objectContaining({ type: 'noul' }) });

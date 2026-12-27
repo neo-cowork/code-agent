@@ -1,6 +1,6 @@
 // Same-turn handoff when the foreground face refuses an execution tool.
 // messageProcessor stays a caller: the denial block lives here so that file does not grow.
-import { inabilityGatePrompt } from './backgroundWakeMessage';
+import { inabilityGatePrompt, isBackgroundWakeRun } from './backgroundWakeMessage';
 import type { ToolCall } from '../../../shared/contract';
 import type { ModelResponse } from '../loopTypes';
 import { extractUserRequest } from '../../../shared/utils/turnScaffold';
@@ -99,6 +99,8 @@ function isDeniedCall(ctx: RuntimeContext, call: ToolCall, planModeActive: () =>
  */
 function isHandoffEligible(ctx: RuntimeContext, call: ToolCall, planModeActive: () => boolean): boolean {
   if (!canHandOffToBackground(ctx)) return false;
+  // A wake turn's prompt is the finished task's report, not a request to hand over.
+  if (isBackgroundWakeRun(ctx)) return false;
   if (isWriteBlockedDuringPlanExitFallback(ctx, planModeActive, call)) return false;
   if (isRoleBoundaryDenial(ctx, call.name)) return false;
   if (!isExecutionHandoffCall(ctx, call)) return false;
