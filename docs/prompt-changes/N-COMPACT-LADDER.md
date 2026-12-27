@@ -7,6 +7,8 @@ There are two ways in: the provider rejects a request as too long, or Neo's own 
 - **After a provider rejection** the target is the window the provider named, less the reply reserve and the prompt, and never above the summary threshold. If the provider rejects the shrunk request too, the next walk starts one level higher. After the last level the turn ends, so there are at most three retries, and usually one.
 - **From Neo's own estimate** the target is the summary threshold. The first level keeps the number of recent messages set in the settings (10 by default).
 
+The recount measures what the request will carry. Repeated Read results count as receipts, and older images over the provider's image budget do not count, because the request leaves both out. Counting them in full made Neo go one level further than needed, which cost an extra summary and dropped recent messages the model could have kept. The estimate and the request use the same function, `projectRequestEntries` in `transcriptProjection.ts`. Estimating changes nothing in the stored history and shows the user no notice.
+
 Each level first compacts the stored history with its own count, then recounts. Each level pays for at most one summary. After a summary that failed or saved too little, the rest of the walk is free and only shrinks the request.
 
 | Level | Recent messages kept | Longest tool result | Finished tool rounds collapsed from |
