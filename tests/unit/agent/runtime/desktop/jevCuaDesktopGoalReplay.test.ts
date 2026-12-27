@@ -280,6 +280,13 @@ const separatedSearchInputs = [
   { name: 'open shortcut colon', task: '在文末追加一行。按 Command+O，输入：「活动安排.txt」。' },
   { name: 'open shortcut without extension', task: '在文末追加一行。按 Command+O，输入：「活动安排」。' },
   { name: 'unknown field colon', task: '在文末追加一行。切到另一处，输入：「活动 安排.markdown」。' },
+  { name: 'unknown field without extension', task: '在文末追加一行。切到另一处，输入「活动安排」。' },
+  { name: 'file name with a full stop', task: '在文末追加一行。输入：活动安排.txt。' },
+  { name: 'typing note inside a search', task: '在文末追加一行，在搜索框原样输入：活动安排.txt' },
+  { name: 'shortcut typed to move the cursor', task: '在文末追加一行。先用键盘输入「Command+End」把光标移到文末。' },
+  { name: 'shortcut typed before a comma', task: '在文末追加一行。输入「Command+End」，把光标移到文末。' },
+  { name: 'file name purpose after the value', task: '在文末追加一行。保存时输入「活动安排」作为文件名。' },
+  { name: 'file name purpose after a colon value', task: '在文末追加一行。保存时输入：「活动安排」作为文件名。' },
 ];
 
 function expectAppend({ driver, payload, quickType }: Awaited<ReturnType<typeof runFixture>>, line: string) {
@@ -360,6 +367,8 @@ it.each([
   { name: 'search input before verb', task: '在文末追加一行，把「活动安排.txt」输入到搜索框。', source: false },
   { name: 'save panel input', task: '在文末追加一行。按 Command+S，在保存面板输入「活动安排」。', source: false },
   { name: 'forbidden input', task: '在文末追加一行，不要输入「标题」', source: false },
+  { name: 'forbidden input like a typing note', task: '在文末追加一行，不要输入一次：标题', source: false },
+  { name: 'another place in the document', task: '在文末追加一行。在开头加「标题」。', source: false },
   { name: 'existing last line', task: '当前最后一行是「请自带一本可交换的书。」，请在文末追加一行。', source: false },
   { name: 'lines to preserve', task: '在文末追加一行，不要改动以下三行：社区图书交换活动', source: false },
   { name: 'shortcut step', task: '在「活动安排.txt」文档末尾追加一行，不要替换已有文字。\n1. 定位正文。\n2. 按下 Command+End', source: false },
@@ -367,9 +376,12 @@ it.each([
   { name: 'nested typing words', task: '在文末追加「输入「好」」', source: false },
   { name: 'nested curly quotes', task: '在文末追加“不要改动，输入“好””', source: false },
   { name: 'nested straight quotes', task: '在文末追加"输入"好""', source: false },
+  { name: 'spaced nested straight quotes', task: '在文末追加"输入 "好" 吧"', source: false },
   { name: 'unclosed quote', task: '在文末追加一行：「周三交报告', source: false },
+  { name: 'unclosed straight quote', task: '在文末追加一行："周三交报告', source: false },
   { name: 'quote across lines', task: '在文末追加一行：「周三\n交报告」', source: false },
   { name: 'a second line in a following instruction', task: '在文末追加一行：“甲”，只输入“乙”', source: true },
+  { name: 'a second line after another colon', task: '在文末追加一行：“甲”，只输入：“乙”', source: true },
   { name: 'English apostrophe fragment', task: "Append the line 'Don't panic' at the end of the document.", source: false },
   { name: 'window title', task: '在窗口“活动安排.txt”的文末添加一行', source: false },
 ])('synthetic $name hands back before judging', async ({ task, source }) => {
@@ -389,6 +401,10 @@ it.each([
   ['在文末插入一行「周三交报告」', '周三交报告'],
   ['在文末追加一行「活动安排.txt」', '活动安排.txt'],
   ['在文末追加「他说『好』」', '他说『好』'],
+  ['在文末追加一行「Command+End」', 'Command+End'],
+  ['在文末追加一行：“甲”，只输入：“甲”', '甲'],
+  ['在文末追加一行。先用键盘输入「Command+End」把光标移到文末。输入这一行：周三交报告。', '周三交报告。'],
+  ['1. 点击正文末尾。\n2. 按一次回车。\n3. 输入「周三交报告」。\n4. 在文末追加后按 Command+S 保存。', '周三交报告'],
 ])('synthetic goal appends exactly for %s', async (task, line) => {
   expectAppend(await runFixture('RR273', { task, mockJudge: true }), line);
 });
@@ -424,6 +440,7 @@ it.each([
   '把现有的最后一行改写为“周三交报告”',
   '在文末定位。输入“另一处”',
   '把最后一行加粗',
+  '清空最后一行并输入“周三交报告”',
   '最后一步输入“另一处”',
 ])('uses ordinary editing for %s', async task => {
   const { driver, payload, quickType } = await runFixture('RR273', { task, fault: 'ambiguous', mockJudge: true });

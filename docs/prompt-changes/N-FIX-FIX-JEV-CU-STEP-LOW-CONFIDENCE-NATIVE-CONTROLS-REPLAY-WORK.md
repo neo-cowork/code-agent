@@ -12,4 +12,8 @@ A comma, sentence break or new step after selecting the search field keeps subse
 
 ## Typing notes and text that must not be appended
 
-The recorded task puts notes such as "exactly as written, once, without quotation marks" between the typing instruction and its colon. The line after that colon is now read as the requested text. Text that the task forbids typing, enters after an open, save or find shortcut or in a panel or input box, or describes as the existing last line no longer counts as the requested line. A bare typing step for a file name is ignored in both its direct and colon forms. A row whose Chinese or curly quotation marks do not pair up gives no line instead of a fragment. Common wordings such as 别忘了, 能不能 and 一字不差 no longer read as a refusal to append, so those goals use the guarded append instead of asking the quick model for text.
+The recorded task puts notes such as "exactly as written, once, without quotation marks" between the typing instruction and its colon. The line after that colon is now read as the requested text.
+
+Text counts as the line only when the instruction says so: an append verb, a typing verb with "this line" or with the end of the document, or a plain typing step directly after a step in the document. Any other typed text, such as a file name, a search query, a save panel entry or a shortcut name, is left out, and the handler uses the user's words or returns `append_literal_missing`. A row whose quotation marks do not pair up gives no line instead of a fragment. Two different lines still return control.
+
+Common wordings such as 别忘了, 能不能 and 一字不差 no longer read as a refusal to append, so those goals use the guarded append instead of asking the quick model for text. Deleting or clearing the existing last line is an ordinary edit.
