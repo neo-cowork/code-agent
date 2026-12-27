@@ -21,6 +21,7 @@ import {
   buildExtractionPrompt,
 } from '../../web/htmlUtils';
 import { fetchDocument } from '../../web/fetchDocument';
+import { untilStopped } from '../_helpers/untilStopped';
 import { executeHttpRequest } from './httpRequest';
 import { webFetchUnifiedSchema as schema } from './webFetchUnified.schema';
 import { detectAntiScrapingHint } from './antiScrapingDetector';
@@ -55,7 +56,8 @@ async function extractOrTruncate(
   maxChars: number,
   ctx: ToolContext,
 ): Promise<{ content: string; usedModel: boolean }> {
-  if (ctx.modelCallback && content.length > 0) {
+  // 用户已经停了就不再为这一页花一次模型调用
+  if (ctx.modelCallback && content.length > 0 && !ctx.abortSignal.aborted) {
     try {
       const extractionPrompt = buildExtractionPrompt(prompt, content, maxChars);
       const extracted = await ctx.modelCallback(extractionPrompt);
@@ -182,7 +184,8 @@ class WebFetchUnifiedHandler implements ToolHandler<Record<string, unknown>, str
 
     const result = action === 'request'
       ? await executeHttpRequest(args, ctx, canUseTool, onProgress)
-      : await executeFetchAction(args, ctx);
+      : await untilStopped(ctx.abortSignal, () => executeFetchAction(args, ctx));
+    if (!result.ok && result.code === 'ABORTED') return result;
     onProgress?.({ stage: 'completing', percent: 100 });
     ctx.logger.debug('WebFetch done', { action, ok: result.ok });
 

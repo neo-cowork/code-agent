@@ -36,6 +36,7 @@ vi.mock('../../../../../src/host/tools/modules/network/httpRequest', () => ({
 }));
 
 import { webFetchUnifiedSchema } from '../../../../../src/host/tools/modules/network/webFetchUnified.schema';
+import { webFetchModule } from '../../../../../src/host/tools/modules/network/webFetch';
 import { webFetchUnifiedModule } from '../../../../../src/host/tools/modules/network/webFetchUnified';
 
 function makeLogger(): Logger {
@@ -117,6 +118,68 @@ describe('webFetchUnifiedModule', () => {
       expect(result.error).toContain('prompt');
     }
     expect(canUseTool).not.toHaveBeenCalled();
+  });
+
+  it('returns at once when the user stops while the page is still being read or summarised', async () => {
+    const canUseTool = vi.fn(async () => ({ allow: true })) as CanUseToolFn;
+    const handler = await webFetchUnifiedModule.createHandler();
+    const never = () => new Promise<never>(() => undefined);
+
+    // The chat reads pages through the older entry; stopping a reply has to work there too.
+    const chatEntry = await webFetchModule.createHandler();
+    const chatStop = new AbortController();
+    fetchDocumentMock.mockImplementationOnce(never);
+    const chatReading = chatEntry.execute(
+      { url: 'https://example.com/chat', prompt: 'extract' },
+      { ...makeCtx(), abortSignal: chatStop.signal },
+      canUseTool,
+    );
+    await vi.waitFor(() => expect(fetchDocumentMock).toHaveBeenCalledWith('https://example.com/chat'));
+    chatStop.abort();
+    await expect(chatReading).resolves.toMatchObject({ ok: false, code: 'ABORTED' });
+
+    // Zhihu is a site we add retry advice for; a stop must not be dressed up as a blocked page.
+    for (const url of ['https://example.com/docs', 'https://zhuanlan.zhihu.com/p/1']) {
+      const controller = new AbortController();
+      fetchDocumentMock.mockImplementationOnce(never);
+      const reading = handler.execute({ url, prompt: 'extract' }, { ...makeCtx(), abortSignal: controller.signal }, canUseTool);
+      await vi.waitFor(() => expect(fetchDocumentMock).toHaveBeenCalledWith(url));
+      controller.abort();
+      await expect(reading).resolves.toEqual({ ok: false, error: 'aborted', code: 'ABORTED' });
+    }
+
+    const controller = new AbortController();
+    const modelCallback = vi.fn(never);
+    smartHtmlToTextMock.mockReturnValue('a long page');
+    fetchDocumentMock.mockResolvedValueOnce({ content: '<p>a long page</p>', contentType: 'text/html', finalUrl: 'https://example.com/', statusCode: 200 });
+    const summarising = handler.execute(
+      { url: 'https://example.com/', prompt: 'extract' },
+      { ...makeCtx(), abortSignal: controller.signal, modelCallback },
+      canUseTool,
+    );
+    await vi.waitFor(() => expect(modelCallback).toHaveBeenCalledTimes(1));
+    controller.abort();
+    await expect(summarising).resolves.toEqual({ ok: false, error: 'aborted', code: 'ABORTED' });
+  });
+
+  it('does not start a paid summary for a page that arrives after the stop', async () => {
+    const controller = new AbortController();
+    const modelCallback = vi.fn(async () => 'x'.repeat(80));
+    let deliver!: (doc: unknown) => void;
+    fetchDocumentMock.mockImplementationOnce(() => new Promise((resolve) => { deliver = resolve; }));
+    const handler = await webFetchUnifiedModule.createHandler();
+    const reading = handler.execute(
+      { url: 'https://example.com/', prompt: 'extract' },
+      { ...makeCtx(), abortSignal: controller.signal, modelCallback },
+      vi.fn(async () => ({ allow: true })) as CanUseToolFn,
+    );
+    await vi.waitFor(() => expect(fetchDocumentMock).toHaveBeenCalled());
+    controller.abort();
+    await reading;
+
+    deliver({ content: '<p>late</p>', contentType: 'text/html', finalUrl: 'https://example.com/', statusCode: 200 });
+    await vi.waitFor(() => expect(smartTruncateMock).toHaveBeenCalled());
+    expect(modelCallback).not.toHaveBeenCalled();
   });
 
   it('adds unified artifact metadata for successful fetches', async () => {
