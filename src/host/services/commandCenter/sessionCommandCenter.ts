@@ -47,7 +47,7 @@ import { SESSION_COMMAND_TASK_IDLE_TIMEOUT_MS, resolveSessionCommandTaskIdleTime
 import type { RuntimeInputMode } from '../../../shared/contract/conversationEnvelope';
 import { RUNTIME_INPUT_REDIRECT_LINE, RUNTIME_INPUT_SUPPLEMENT_LINE } from '../../../shared/constants/runtimeInput';
 import { commandMayAwaitSystemPrompt } from '../../task/macosAutomationPrompt';
-import { composeModelResultText, readOutcomeFields } from './sessionTaskOutcomeFields';
+import { composeModelResultText, readOutcomeFields, type SessionTaskEventData, CompletionChecks } from './sessionTaskOutcomeFields';
 import { clearAllBackgroundRunScreenshotDemotions, collectBackgroundTaskDeliverables, prepareSettledBackgroundTaskReport, projectSettledBackgroundOutputRefs, syncBackgroundTaskScreenshotPolicy } from './backgroundTaskReportCleanup';
 import { isBuiltInScreenshotAnalysisResult, screenshotTaskReport, trackScreenshotCall, type ScreenshotTaskState } from '../desktop/screenshotReport';
 import { appendBashStep, bashStepFromProgress, withSuccessfulToolCall, withToolCallOutcome } from '../../agent/bashStepOutcome';
@@ -184,6 +184,7 @@ function compactSummary(value: string | undefined, fallback: string): string {
 }
 
 export class SessionCommandCenter {
+  private readonly completions = new CompletionChecks();
   private readonly startedToolCallsByTask = new Map<string, Set<string>>();
   // Queued tasks have no registry handle. Keep cancellations visible through both message writes.
   private readonly unprojected = new Map<string, string>();
@@ -378,6 +379,7 @@ export class SessionCommandCenter {
   ): Promise<SessionTaskReferenceResult> {
     const resolution = this.resolve(sessionId, target);
     if (resolution.outcome !== 'resolved') return resolution;
+    if (this.completions.has(resolution.task.id)) return { outcome: 'missing' };
     // resolve() 经 list() 拿到的是快照拷贝；改 prompt / 计数必须落到台账里那份，否则排队任务
     // 开工时读到的还是老任务书（此前团长 steer_task 排队任务就是这样静默丢的）。
     const task = this.tasks(sessionId).get(resolution.task.id) ?? resolution.task;
@@ -446,6 +448,7 @@ export class SessionCommandCenter {
   async cancel(sessionId: string, target?: string): Promise<SessionTaskReferenceResult> {
     const resolution = this.resolve(sessionId, target);
     if (resolution.outcome !== 'resolved') return resolution;
+    if (this.completions.has(resolution.task.id)) return { outcome: 'missing' };
     const task = resolution.task;
     if (task.status === 'queued') {
       await this.settle(task, 'cancelled', '任务在开始前被取消。');
@@ -641,20 +644,11 @@ export class SessionCommandCenter {
   }
 
   private async handleTaskEvent(event: TaskManagerEvent): Promise<void> {
-    const data = event.data as {
-      taskId?: unknown;
-      error?: unknown;
-      conclusion?: unknown;
-      detail?: unknown;
-      artifacts?: unknown;
-      requestedWrite?: { outcome: 'written_this_run'; files: { path: string }[] };
-      cancellationReason?: unknown;
-      serviceKey?: unknown;
-    } | undefined;
+    const data = event.data as SessionTaskEventData | undefined;
     const id = typeof data?.taskId === 'string' ? data.taskId : undefined;
     if (!id) return;
     const task = this.tasksBySession.get(event.sessionId)?.get(id);
-    if (!task) return;
+    if (!task || this.completions.has(task.id)) return;
 
     if (event.type !== 'task_started') Object.assign(task, readOutcomeFields(data));
     if (event.type === 'task_started') {
@@ -681,14 +675,22 @@ export class SessionCommandCenter {
         logger.info('Deferring task settlement until its background command exits', { taskId: task.id });
         return;
       }
-      const stopped = resolveStoppedTaskOutcome({
-        status: 'completed',
+      const input = {
+        status: 'completed' as const,
         detail: conclusion,
         requestedFileDelivered: data?.requestedWrite?.outcome === 'written_this_run'
           && collectBackgroundTaskDeliverables(artifacts, task).some((file) => data.requestedWrite?.files.some(({ path }) => path === file.path)),
         lastUrl: this.lastUrlByTask.get(task.id),
         stepCap, sentActions: this.executedActions.sentActions(task.id, resolveSessionTaskResultLocale()),
-      });
+      };
+      let stopped = resolveStoppedTaskOutcome(input);
+      const resultCheck = this.completions.check(task, conclusion, stopped.status === 'completed'
+        && !input.requestedFileDelivered && !artifacts?.length && !stepCap);
+      if (resultCheck) {
+        const unfinished = await resultCheck;
+        if (this.tasksBySession.get(event.sessionId)?.get(id) !== task || TERMINAL.has(task.status)) return;
+        if (unfinished) stopped = resolveStoppedTaskOutcome({ ...input, reportedUnfinished: true });
+      }
       if (stopped.notice && stopped.kind) task.stopped = { content: stopped.notice, kind: stopped.kind };
       await this.settle(task, stopped.status, stopped.detail, stopped.status === 'completed' ? artifacts : undefined,
         stopped.status === 'completed' && stopped.kind !== 'step_cap');
@@ -919,7 +921,7 @@ export class SessionCommandCenter {
     checkDelete = status === 'completed',
     modelNote?: string,
   ): Promise<void> {
-    if (TERMINAL.has(task.status) || hasBackgroundQuestionAtShutdown(task.id)) return;
+    if (TERMINAL.has(task.status) || this.completions.has(task.id) || hasBackgroundQuestionAtShutdown(task.id)) return;
     if (status === 'completed' && task.screenshotReport && !task.screenshotReport.success) {
       status = 'failed';
       detail = task.screenshotReport.content;

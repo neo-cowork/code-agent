@@ -138,9 +138,9 @@ export class AgentRunController {
     // 不补广播的话打开着的页面永远等不到回复后的建议芯片。
     // subagent_run_end（N-SUBAGENT-APPROVAL-BUBBLE-UP-CARD-REPRO-FU1）：后台 lane 在前台收线后才结束，
     // renderer 靠它收线该 lane 的成员行与残卡；不补播就只能等刷新。
-    // cua_takeover：后台子代理操作电脑时，用户仍要能连按两次 Esc 停下它。
+    // Live desktop signals (takeover and teaching marks) can originate in that same background lane.
     return event === 'surface_execution' || event === 'permission_request' || event === 'suggestions_update'
-      || event === 'subagent_run_end' || event === 'cua_takeover';
+      || event === 'subagent_run_end' || event === 'cua_takeover' || event === 'screen_annotation';
   }
 
   private broadcastAgentEventEnvelope(
@@ -311,9 +311,9 @@ export class AgentRunController {
       if ((event.type === 'permission_request' || event.type === 'suggestions_update' || event.type === 'subagent_run_end'
         || event.type === 'cua_takeover') && this.runSettled) {
         this.emitSSE(event.type, event.data);
-      } else if (event.type === 'surface_execution' && this.runSettled) {
-        // 后台操作收尾也在收线之后：丢了它，侧栏就一直停在「运行中」。
-        // 它自带的 sessionId 是 surface 会话号，要像批处理器那样换成对话的。
+      } else if ((event.type === 'surface_execution' || event.type === 'screen_annotation') && this.runSettled) {
+        // Use the conversation ID and next stream cursor, as the live batcher would.
+        // The annotation is transient; don't persist or replay a stale mark.
         const { sessionId } = this.deps;
         this.emitSSE(event.type, attachSessionIdToAgentEventData(event.data, sessionId, nextWebAgentEventSeq(sessionId)));
       } else {

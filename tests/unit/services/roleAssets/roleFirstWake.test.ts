@@ -21,8 +21,8 @@ import {
 import { toRoleBoundaryRunAllowlist } from '../../../../src/host/services/roleAssets/rolePersonalization';
 import { isPlannedSessionWorkDirectory, planSessionWorkDirectory } from '../../../../src/host/config/sessionWorkDirectory';
 import { ROLE_ASSETS } from '../../../../src/shared/constants';
-import { capabilityHubZh } from '../../../../src/renderer/i18n/capabilityHub';
-import { sidebarZh } from '../../../../src/renderer/i18n/sidebar';
+import { capabilityHubEn, capabilityHubZh } from '../../../../src/renderer/i18n/capabilityHub';
+import { sidebarEn, sidebarZh } from '../../../../src/renderer/i18n/sidebar';
 
 /** none 变体指路文案必须逐字复用 UI 词条：侧栏「能力中心」+ hub 内「连接器」tab。 */
 const CONNECT_LOCATION = `${sidebarZh.sidebar.capabilityZone.capabilityHub} → ${capabilityHubZh.capabilityHub.tabConnectors}`;
@@ -290,6 +290,18 @@ describe('提示词变体', () => {
     expect(prompt).toContain('first_wake_suggestions');
     await vi.waitFor(async () => { await expect(readState('lonely-role')).resolves.toMatchObject({ state: 'completed' }); });
     expect(await readState('lonely-role')).toMatchObject({ sourcesMode: 'none', suggestions: [] });
+  });
+
+  it('uses the English connector location for an English no-source introduction', async () => {
+    mockSettings.value = { ui: { language: 'en' } };
+    harness.listCapabilities.mockResolvedValue({ items: [] });
+    await enqueueFirstWake('lonely-role-en', {
+      runner: async (input) => { harness.runnerCalls.push(input); return { finalOutput: suggestionsBlock([]) } },
+    });
+    await vi.waitFor(async () => { await expect(readState('lonely-role-en')).resolves.toMatchObject({ state: 'completed', suggestions: [] }); });
+    const prompt = harness.runnerCalls[0]!.prompt;
+    expect(prompt).toContain(`${sidebarEn.sidebar.capabilityZone.capabilityHub} → ${capabilityHubEn.capabilityHub.tabConnectors}`);
+    expect(prompt).not.toContain(CONNECT_LOCATION);
   });
 
   it('none 模式 host 硬闸：fake runner 给出 3 条建议也不采纳', async () => {

@@ -113,6 +113,16 @@ export const COMPACTION_ECONOMICS = {
   FAILURE_COOLDOWN_MS: 10 * 60 * 1000,
 } as const;
 
+/**
+ * 上下文溢出收缩阶梯：下标即 level，逐级收紧，末级之后才暂停本轮。
+ * 首级沿用常规压缩的保留条数、L1 单结果预算与 L4 最小跨度。
+ */
+export const CONTEXT_SHRINK_LEVELS = [
+  { preserveRecentCount: 10, maxTokensPerResult: 2000, minSpanSize: 3 },
+  { preserveRecentCount: 6, maxTokensPerResult: 800, minSpanSize: 2 },
+  { preserveRecentCount: 3, maxTokensPerResult: 400, minSpanSize: 2 },
+] as const;
+
 /** 子 Agent 上下文压缩配置 */
 export const SUBAGENT_COMPACTION = {
   /** 触发压缩的上下文窗口占用比例 */

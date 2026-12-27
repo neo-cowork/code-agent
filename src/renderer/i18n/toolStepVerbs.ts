@@ -105,6 +105,8 @@ interface ToolStepVerbBundle {
   appendFallback: string;
   listSeparator: string;
   eventReply: Record<ToolStepStatus, string>;
+  /** 回复没等到平台确认，可能已经发出：不能写成未成功 */
+  eventReplyUnconfirmed: string;
   skillDraft: Record<ToolStepStatus, string>;
   /**
    * sleep_until / wake_on / wake_on_event 的步骤句：at/in 带 {when}（本地时间 / 时长），
@@ -229,6 +231,7 @@ export const toolStepVerbsZh: ToolStepVerbBundle = {
     completed: '已处理回复',
     failed: '处理回复未成功',
   },
+  eventReplyUnconfirmed: '回复结果待确认',
   selfWake: {
     'pending-approval': { at: '请求设唤醒：{when} 左右回来继续', in: '请求设唤醒：{when}后回来继续', time: '请求设唤醒', job: '请求设唤醒：等自动化跑完回来继续', event: '请求设唤醒：等「{event}」跑完回来继续' },
     running: { at: '正在设唤醒：{when} 左右回来继续', in: '正在设唤醒：{when}后回来继续', time: '正在设唤醒', job: '正在设唤醒：等自动化跑完回来继续', event: '正在设唤醒：等「{event}」跑完回来继续' },
@@ -456,6 +459,7 @@ export const toolStepVerbsEn: ToolStepVerbBundle = {
     completed: 'Processed the reply',
     failed: 'Could not process the reply',
   },
+  eventReplyUnconfirmed: 'Reply not confirmed',
   selfWake: {
     'pending-approval': { at: 'Request to set a wake-up: back around {when}', in: 'Request to set a wake-up: back in {when}', time: 'Request to set a wake-up', job: 'Request to set a wake-up: back after an automation finishes', event: 'Request to set a wake-up: back after “{event}” finishes' },
     running: { at: 'Setting a wake-up: back around {when}', in: 'Setting a wake-up: back in {when}', time: 'Setting a wake-up', job: 'Setting a wake-up: back after an automation finishes', event: 'Setting a wake-up: back after “{event}” finishes' },

@@ -50,11 +50,14 @@ export type CronFailureKind = 'transient' | 'permanent' | 'capacity-wait' | 'log
 // ----------------------------------------------------------------------------
 
 /** 排队等容量/并发槽时被中断：不是任务本身的失败。ConcurrencyLimiter/ConcurrencyGate 抛的形状。 */
-const CAPACITY_WAIT_PATTERNS: RegExp[] = [
-  /cancelled while waiting/i,
-  /aborted while queued/i,
-  /aborted before admission/i,
-];
+const CAPACITY_WAIT_MESSAGES = new Set([
+  'cancelled while waiting',
+  'Request was cancelled while waiting',
+  ...['write agent', 'agent call'].flatMap((source) => [
+    source + ' aborted while queued',
+    source + ' aborted before admission',
+  ]),
+]);
 
 /**
  * permanent 判据（重试无用的确定性失败——重试只会烧钱/刷屏，直接 failed + 停用 + 告知）。
@@ -107,7 +110,7 @@ export function cronDisableReasonForFailure(error: unknown): 'budget' | 'permane
 export function classifyCronFailure(error: unknown | string): CronFailureKind {
   const message = typeof error === 'string' ? error : errorMessage(error);
   if (message.startsWith(`${CRON_LOGIN_WALL_STOP}|`)) return 'login-wall';
-  if (CAPACITY_WAIT_PATTERNS.some((pattern) => pattern.test(message))) return 'capacity-wait';
+  if (CAPACITY_WAIT_MESSAGES.has(message.trim())) return 'capacity-wait';
   if (SHELL_EXEC_FAILED_PATTERN.test(message)) return 'transient';
   if (PERMANENT_PATTERNS.some((pattern) => pattern.test(message))) return 'permanent';
   return 'transient';

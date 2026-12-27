@@ -106,10 +106,18 @@ const server = new Server(
 server.setRequestHandler('tools/list', async () => ({
   tools: ALL_TOOLS.map((name) => ({
     name,
-    description: `Fake cua-driver tool: ${name}`,
+    description: name === 'get_window_state' ? 'Inspect a native window by PID and window ID. Use som for elements and screenshot bounds.' : `Fake cua-driver tool: ${name}`,
     inputSchema: {
       type: 'object',
-      properties: {},
+      ...(name === 'get_window_state' ? {
+        properties: {
+          pid: { type: 'integer' },
+          window_id: { type: 'integer' },
+          capture_mode: { type: 'string', enum: ['ax', 'som', 'vision'] },
+          include_screenshot: { type: 'boolean' },
+        },
+        required: ['pid', 'window_id'],
+      } : { properties: {} }),
       additionalProperties: true,
     },
   })),
@@ -134,7 +142,7 @@ server.setRequestHandler('tools/call', async (request) => {
     recordCall(toolName, args);
     return {
       content: [{ type: 'text', text: 'Found one running app.' }],
-      structuredContent: { apps: [{ pid: 42, name: 'Fixture', running: true }] },
+      structuredContent: { apps: [{ pid: 42, name: readDynamicState()?.appName ?? 'Notes', running: true }] },
     };
   }
 
@@ -148,9 +156,10 @@ server.setRequestHandler('tools/call', async (request) => {
           pid: 42,
           window_id: 7,
           app_name: 'Notes',
-          title: dyn?.windowTitle ?? 'Weekly report',
+          title: dyn?.windowTitle ?? (observation === 0 ? 'Notes Sign In' : 'Weekly report'),
           is_on_screen: true,
           on_current_space: true,
+          z_index: 4,
           bounds: frame(dyn).bounds,
         },
       ],
@@ -209,11 +218,11 @@ server.setRequestHandler('tools/call', async (request) => {
       screenshot_width: screenshotWidth,
       screenshot_height: screenshotHeight,
       screenshot_scale: scale,
-      window_bounds: bounds,
-      elements,
+      ...(dyn?.noBounds || args.include_screenshot === false || args.capture_mode === 'ax' ? {} : { window_bounds: bounds }),
+      elements: dyn?.elements ?? elements,
     };
     const content = [{ type: 'text', text: JSON.stringify(structured) }];
-    if (!dyn?.snapshotImageMissing && args.include_screenshot !== false) {
+    if (!dyn?.snapshotImageMissing && args.include_screenshot !== false && args.capture_mode !== 'ax') {
       const png = await pixels(dyn).resize(screenshotWidth, screenshotHeight).png().toBuffer();
       content.push({ type: 'image', data: png.toString('base64'), mimeType: 'image/png' });
     }

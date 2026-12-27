@@ -69,6 +69,14 @@ export const toolErrorCodesZh = {
     summary: '有未提交的更改，不能创建 PR',
     detail: '先提交（commit）这些更改，再创建 PR。',
   },
+  EXCEL_APP_UNAVAILABLE: {
+    summary: 'Neo 无法连接到 Microsoft Excel。',
+    detail: '可以直接编辑工作簿文件，或让 Neo 看着屏幕操作。',
+  },
+  PYTHON_RUNTIME_INSTALLING: {
+    summary: 'Neo 正在准备组件，通常需要 1 到 3 分钟。',
+    detail: '这一步还没执行，请稍后重试。',
+  },
   NUMBERS_UNAVAILABLE: {
     summary: '无法使用 Numbers', detail: '请在装有 Numbers 的 Mac 上重试。',
     platform: '需要在 macOS 上才能自动操作 Numbers。', missing: '这台 Mac 尚未安装 Numbers，请先安装。',
@@ -214,6 +222,14 @@ export const toolErrorCodesEn: typeof toolErrorCodesZh = {
   PR_UNCOMMITTED_CHANGES: {
     summary: 'There are uncommitted changes; cannot create a PR',
     detail: 'Commit these changes first, then create the PR.',
+  },
+  EXCEL_APP_UNAVAILABLE: {
+    summary: 'Neo cannot connect to Microsoft Excel.',
+    detail: 'Edit the workbook file directly, or let Neo work on screen.',
+  },
+  PYTHON_RUNTIME_INSTALLING: {
+    summary: 'Neo is preparing a component. This usually takes 1–3 minutes.',
+    detail: 'This step has not run yet. Try again shortly.',
   },
   NUMBERS_UNAVAILABLE: {
     summary: 'Numbers is unavailable', detail: 'Try again on a Mac with Numbers installed.',

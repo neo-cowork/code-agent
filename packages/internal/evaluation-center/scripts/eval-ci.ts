@@ -650,18 +650,16 @@ async function runEvals(
     const runner = new TestRunner(
       config,
       agent,
-      useParallelWorkers
-        ? ({ workingDirectory }) => createAgent({
-            real: opts.real,
-            mockEvalPolicy: opts.mockEvalPolicy,
-            model: opts.model,
-            provider: opts.provider,
-            workingDir: workingDirectory,
-            repoDir: workingDir,
-            onEvaluationSignal: forwardSignal,
-            skills: opts.skills,
-          })
-        : undefined,
+      ({ workingDirectory }) => createAgent({
+        real: opts.real,
+        mockEvalPolicy: opts.mockEvalPolicy,
+        model: opts.model,
+        provider: opts.provider,
+        workingDir: workingDirectory,
+        repoDir: workingDir,
+        onEvaluationSignal: forwardSignal,
+        skills: opts.skills,
+      }),
       useParallelWorkers
         ? () => {
             const workerSandbox = createEvalSandbox(workingDir, opts.real, cleanWorkdir);
@@ -672,8 +670,10 @@ async function runEvals(
           }
         : undefined,
       opts.eventStream && opts.real
-        ? async () => {
-            const executionSandbox = cloneEvalSandbox(sandbox.dir);
+        ? async (workingDirectory) => {
+            const executionSandbox = workingDirectory
+              ? { dir: workingDirectory, cleanup: () => {} }
+              : cloneEvalSandbox(sandbox.dir);
             const baseDataDir = process.env.CODE_AGENT_DATA_DIR;
             if (!baseDataDir) {
               executionSandbox.cleanup();
@@ -982,8 +982,10 @@ async function runCompareCommand(
       baseline,
       candidate,
       makeAgent,
-      makeIsolatedExecution: (config) => async () => {
-        const armSandbox = cloneEvalSandbox(sandbox.dir);
+      makeIsolatedExecution: (config) => async (workingDirectory) => {
+        const armSandbox = workingDirectory
+          ? { dir: workingDirectory, cleanup: () => {} }
+          : cloneEvalSandbox(sandbox.dir);
         if (!opts.real) {
           const armAgent = makeAgent(config, armSandbox.dir);
           return {
