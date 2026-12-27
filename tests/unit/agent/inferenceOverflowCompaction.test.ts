@@ -220,6 +220,9 @@ function drive(messages = longChat()) {
 }
 
 const overflow = () => new ContextLengthExceededError(140_000, 128_000, 'mock');
+/** Levels applied to assembled requests, in order. Compacting the stored history resets the log. */
+const appliedLevels = (runtime: ReturnType<typeof drive>['runtime']) => runtime.contextHealth.compressionState
+  .getCommitsByLayer('overflow-recovery').map((commit) => commit.metadata?.level);
 const preserveCounts = () => vi.mocked(compactMessagesWithSummary).mock.calls.map(([options]) => options.preserveRecentCount);
 
 describe('stored history after a provider overflow', () => {
@@ -375,7 +378,7 @@ describe('the recent messages each level promises to keep', () => {
     expect(recovered.messages).toHaveLength(1 + count);
   });
 
-  it.each(LEVELS)('survive a checkpoint rebuild when the last three are large, with the count of level $level', async ({ count }) => {
+  it.each(LEVELS)('survive a checkpoint rebuild when the last three are large, with the count of level $level', async ({ level, count }) => {
     const history = longChat().slice(0, -3).concat(say('ask-14', 25), say('reply-14', 25), say('ask-15'));
     expect(history.slice(-3).reduce((sum, message) => sum + estimateTokens(message.content), 0)).toBeGreaterThan(20_000);
     const { assembly, runtime, provider, messages } = drive([...history]);
@@ -388,7 +391,7 @@ describe('the recent messages each level promises to keep', () => {
     provider.mockResolvedValue({ type: 'text', content: 'done' });
 
     // The call each rejected request makes before its retry.
-    await assembly.checkAndAutoCompress({ providerConfirmedOverflow: true, preserveRecentCount: count });
+    await assembly.checkAndAutoCompress({ providerConfirmedOverflow: true, shrink: { level, targetTokens: 100_000 } });
     await assembly.inference();
     expect(checkpointWrites.trigger).toHaveBeenCalledTimes(1);
     expect(messages[0].content).toContain('<checkpoint-rebuild>');
@@ -485,7 +488,7 @@ describe('a proactive ladder that cannot reach its target', () => {
     expect(vi.mocked(compactMessagesWithSummary).mock.calls).toHaveLength(paid);
   });
 
-  it('ends with the card data only after the provider rejects the request and the retry levels', async () => {
+  it('ends with the card data only after the provider rejects the request and its smallest form', async () => {
     const { runStep, provider, step, pausedSignals } = driveReport();
     provider.mockResolvedValueOnce({ type: 'text', content: 'done' }).mockRejectedValue(overflow());
     await runStep();
@@ -493,9 +496,10 @@ describe('a proactive ladder that cannot reach its target', () => {
 
     step('second');
     await expect(runStep()).rejects.toMatchObject({ code: 'CONTEXT_LENGTH_EXCEEDED', retainedRounds: 1 });
-    // One accepted request, then the original of the second step and its three retries.
-    expect(provider).toHaveBeenCalledTimes(1 + 4);
-    expect(provider.mock.calls.map(([request]) => notesIn(request))).toEqual([1, 1, 1, 1, 1]);
+    // One accepted request, then the original of the second step. No level can fit the report, so the
+    // levels are walked locally and only the last one is sent.
+    expect(provider).toHaveBeenCalledTimes(1 + 2);
+    expect(provider.mock.calls.map(([request]) => notesIn(request))).toEqual([1, 1, 1]);
     expect(pausedSignals()).toBe(1);
     expect(vi.mocked(compactMessagesWithSummary).mock.calls).toHaveLength(paid);
   });
@@ -514,16 +518,17 @@ describe('a proactive ladder that cannot reach its target', () => {
     // Twelve recent messages of about 10K tokens each stay over the threshold after a summary.
     const history = longChat().map((message, index) => index < 18 ? message
       : { ...message, content: `<${message.id}> ${FILLER.repeat(25)}` });
-    const { assembly, provider, requestSize } = drive(history);
+    const { assembly, runtime, provider, requestSize } = drive(history);
     assembly.compressionRecoveryForTest._consecutiveCompacts = 1;
-    provider.mockRejectedValueOnce(overflow()).mockRejectedValueOnce(overflow()).mockRejectedValueOnce(overflow())
-      .mockResolvedValue({ type: 'text', content: 'done' });
+    provider.mockRejectedValueOnce(overflow()).mockResolvedValue({ type: 'text', content: 'done' });
 
     await expect(assembly.inference()).resolves.toMatchObject({ content: 'done' });
+    // Level 0 is paid for and still over the target. Levels 1 and 2 only shrink the request.
     expect(preserveCounts()).toEqual([10]);
     expect(assembly.compressionRecoveryForTest._consecutiveCompacts).toBe(2);
-    expect(provider).toHaveBeenCalledTimes(4);
-    expect(requestSize(3)).toBeLessThan(requestSize(1));
+    expect(appliedLevels(runtime)).toEqual([1, 2]);
+    expect(provider).toHaveBeenCalledTimes(2);
+    expect(requestSize(1)).toBeLessThan(requestSize(0) / 2);
   });
 
   it('stops paying for summaries that keep falling short, on provider overflows too', async () => {
@@ -535,6 +540,113 @@ describe('a proactive ladder that cannot reach its target', () => {
     await expect(assembly.inference()).resolves.toMatchObject({ content: 'done' });
     expect(provider).toHaveBeenCalledTimes(3);
     expect(preserveCounts()).toEqual([]);
+  });
+});
+
+describe('postTokens recounted after each level against the target', () => {
+  beforeEach(() => {
+    vi.stubEnv('CODE_AGENT_MODEL_ENGINE', 'legacy');
+    vi.mocked(compactMessagesWithSummary).mockClear();
+    vi.mocked(compactModelSummarizeWithMetadata).mockReset().mockResolvedValue({
+      summary: HANDOFF,
+      metadata: { provider: 'zhipu', model: 'glm-5.3-flash', useMainModel: false },
+    } as never);
+  });
+  afterEach(() => vi.unstubAllEnvs());
+
+  const smallWindow = () => new ContextLengthExceededError(60_000, 32_000, 'mock');
+  /** The last `count` messages before the active request are large. 16 repeats are about 4.8K tokens, 24 about 7.2K. */
+  const withLargeTail = (count: number, repeat = 16) => longChat().map((message, index, all) =>
+    index >= all.length - 1 - count && index < all.length - 1
+      ? { ...message, content: `<${message.id}> ${FILLER.repeat(repeat)}` } : message);
+
+  it.each([
+    { name: 'stops at level 0 when that fits', large: 4, repeat: 16, counts: [10], level: 0 },
+    { name: 'goes on to level 1', large: 8, repeat: 16, counts: [10, 6], level: 1 },
+    { name: 'goes on to level 2', large: 14, repeat: 24, counts: [10, 6, 3], level: 2 },
+  ])('$name after one provider rejection', async ({ large, repeat, counts, level }) => {
+    const { assembly, runtime, provider, messages } = drive(withLargeTail(large, repeat));
+    provider.mockRejectedValueOnce(smallWindow()).mockResolvedValue({ type: 'text', content: 'done' });
+
+    await expect(assembly.inference()).resolves.toMatchObject({ content: 'done' });
+    expect(preserveCounts()).toEqual(counts);
+    expect(appliedLevels(runtime)).toEqual([level]);
+    // One rejected request and one retry. A level that is known not to fit is never sent.
+    expect(provider).toHaveBeenCalledTimes(2);
+    expect(messages).toHaveLength(1 + counts.at(-1)!);
+    const sent = (provider.mock.calls[1][0] as ModelMessage[]).filter((message) => message.role !== 'system');
+    expect(sent.reduce((sum, message) => sum + estimateTokens(String(message.content)), 0)).toBeLessThan(32_000);
+  });
+
+  it('ends the turn when the provider rejects the level that fits the estimate and there is none left', async () => {
+    const { assembly, runtime, provider } = drive(withLargeTail(14, 24));
+    provider.mockRejectedValue(smallWindow());
+
+    await expect(assembly.inference()).rejects.toMatchObject({ code: 'CONTEXT_LENGTH_EXCEEDED', retainedRounds: 2 });
+    expect(appliedLevels(runtime)).toEqual([2]);
+    expect(provider).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([
+    { name: 'pays once when the summary was invalid', result: { validation: { ok: false } }, counts: [10] },
+    { name: 'pays once when the summary saved too little', result: { netSavings: { netSavedTokens: 1, callCostTokens: 900 } }, counts: [10] },
+    { name: 'tries the next level when nothing was paid', result: { netSavings: { netSavedTokens: 1, callCostTokens: 0 } }, counts: [10, 6] },
+  ])('$name', async ({ result, counts }) => {
+    vi.mocked(compactMessagesWithSummary).mockResolvedValueOnce({ success: false, reason: 'rejected', ...result } as never);
+    const { assembly, runtime, provider } = drive(withLargeTail(8));
+    provider.mockRejectedValueOnce(smallWindow()).mockResolvedValue({ type: 'text', content: 'done' });
+
+    await expect(assembly.inference()).resolves.toMatchObject({ content: 'done' });
+    expect(preserveCounts()).toEqual(counts);
+    // The request steps up for free until it fits, whatever happened to the stored history.
+    expect(appliedLevels(runtime).at(-1)).toBeGreaterThan(0);
+    expect(provider).toHaveBeenCalledTimes(2);
+  });
+
+  describe('when the local estimate is over the threshold', () => {
+    const driveOverThreshold = (large: number) => {
+      const driven = drive(withLargeTail(large));
+      // The configured threshold is 26K tokens. No provider is involved in the check.
+      driven.runtime.autoCompressor.getConfig.mockReturnValue({
+        enabled: true, warningThreshold: 0.75, preserveRecentCount: 10, triggerTokens: 26_000,
+      });
+      driven.runtime.autoCompressor.shouldTriggerByTokens.mockImplementation((tokens: number) => tokens >= 26_000);
+      return driven;
+    };
+
+    it.each([
+      { name: 'stops after the first level when it meets the target', large: 4, counts: [10] },
+      { name: 'goes on to the next level in the same check when it does not', large: 8, counts: [10, 6] },
+    ])('$name', async ({ large, counts }) => {
+      const { assembly, runtime, provider, messages } = driveOverThreshold(large);
+      await assembly.checkAndAutoCompress();
+      expect(preserveCounts()).toEqual(counts);
+      expect(messages).toHaveLength(1 + counts.at(-1)!);
+      expect(provider).not.toHaveBeenCalled();
+
+      // What is left fits, so the request goes out without the ladder.
+      provider.mockResolvedValue({ type: 'text', content: 'done' });
+      await expect(assembly.inference()).resolves.toMatchObject({ content: 'done' });
+      expect(appliedLevels(runtime)).toEqual([]);
+      expect(assembly.compressionRecoveryForTest._autoCompactPaused).toBe(false);
+    });
+
+    it('never pays for more than two summaries in one check', async () => {
+      const { assembly, runtime, provider } = driveOverThreshold(14);
+      runtime.autoCompressor.getConfig.mockReturnValue({
+        enabled: true, warningThreshold: 0.75, preserveRecentCount: 10, triggerTokens: 9_000,
+      });
+      runtime.autoCompressor.shouldTriggerByTokens.mockReturnValue(true);
+      await assembly.checkAndAutoCompress();
+      expect(preserveCounts()).toEqual([10, 6]);
+      // Nothing pauses yet. The free levels of the next request come first.
+      expect(assembly.compressionRecoveryForTest._autoCompactPaused).toBe(false);
+
+      provider.mockResolvedValue({ type: 'text', content: 'done' });
+      await expect(assembly.inference()).resolves.toMatchObject({ content: 'done' });
+      expect(appliedLevels(runtime)).toEqual([0, 1, 2]);
+      expect(preserveCounts()).toEqual([10, 6]);
+    });
   });
 });
 

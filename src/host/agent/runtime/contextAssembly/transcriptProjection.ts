@@ -1,6 +1,8 @@
 import type { Message } from '../../../../shared/contract';
 import type { ContextInterventionSnapshot } from '../../../../shared/contract/contextView';
 import { compactModelSummarize } from '../../../context/compactModel';
+import { applyInterventionsToMessages } from '../../../context/contextInterventionHelpers';
+import { getContextInterventionState } from '../../../context/contextInterventionState';
 import type { ContextAssemblyCtx, ContextTranscriptEntry } from './shared';
 import { logger } from './shared';
 import { stripLongcatMarkup } from '../../../../shared/modelMarkupStrip';
@@ -110,6 +112,25 @@ export function buildContextTranscriptEntries(ctx: ContextAssemblyCtx, messages:
   }
 
   return entries;
+}
+
+/** The history as the model would see it before compression, with the user's pins and exclusions applied. */
+export function buildInterventionAdjustedEntries(ctx: ContextAssemblyCtx, messages: Message[]): {
+  entries: ContextTranscriptEntry[];
+  interventions: ContextInterventionSnapshot;
+} {
+  const transcript = ctx.buildContextTranscriptEntries(messages);
+  const interventions = ctx.mapInterventionsToTranscriptEntries(
+    getContextInterventionState().getEffectiveSnapshot(ctx.runtime.sessionId, ctx.runtime.agentId),
+    transcript,
+  );
+  const excludedIds = new Set(interventions.excluded);
+  const entries = applyInterventionsToMessages(
+    transcript.filter((entry) => !excludedIds.has(entry.id)),
+    interventions,
+    transcript,
+  );
+  return { entries, interventions };
 }
 
 export function mapInterventionsToTranscriptEntries(
