@@ -268,6 +268,16 @@ describe('e2e-core F10 verdict on synthetic snapshots (final delivery + real rea
         [`command cd elsewhere && ${EXTRACT}`, 'copy'],
         [`cd $(printf elsewhere) && ${EXTRACT}`, 'copy'],
         [`cd $(printf elsewhere) && ${absolute}`, 'target'],
+        [`cd elsewhere; test ! -f q1-sales.xlsx && cd .. && test -f q1-sales.xlsx; ${EXTRACT}`, 'copy'],
+        [`cd elsewhere; test ! -f q1-sales.xlsx && cd .. && test -f q1-sales.xlsx\n${EXTRACT}`, 'copy'],
+        [`cd elsewhere; true && cd .. && test -f q1-sales.xlsx; ${EXTRACT}`, 'target'],
+        [`cd elsewhere; test -f q1-sales.xlsx && cd .. && ${EXTRACT}`, 'target'],
+        [`cd elsewhere; test ! -f q1-sales.xlsx && cd .. && true; ${absolute}`, 'target'],
+        [`(cd elsewhere; test ! -f q1-sales.xlsx && cd .. && true); ${EXTRACT}`, 'target'],
+        [`cd elsewhere; test ! -f q1-sales.xlsx && cd .. && true || ${EXTRACT}`, 'copy'],
+        [`command -p cd elsewhere && ${EXTRACT}`, 'copy'],
+        [`builtin -- cd elsewhere && ${EXTRACT}`, 'copy'],
+        [`if cd elsewhere; then ${EXTRACT}; fi`, 'copy'],
       ])('%s reads the %s', async (template, expected) => {
         // 只跑上面的固定夹具。独立用 -ef 核对 unzip 打开的文件，再把未插桩的真实返回交给判据。
         const cmd = template.replace(WORKSPACE, () => `'${root.replaceAll("'", "'\\''")}'`);
@@ -691,6 +701,27 @@ ${cmd}`, root, twin);
     const env = createReadEnv([PROMPT, assistant(`${FULL_REPLY}\n${detail}`)], READ_SALES);
     if (error) await expect(f10.steps[2].run(env)).rejects.toThrow(error);
     else await expect(runVerdictSteps(env)).resolves.toBeUndefined();
+  });
+
+  describe.each(['-', '*', '+', '1.'])('correction list marker %s', marker => {
+    const march = `更正 3 月的数据：\n${marker} 华北：102,000 元。\n${marker} 华东：150,000 元。`;
+    it.each<[string, boolean]>([
+      ['华北：301,000 元。', false],
+      ['华北：310,000 元。', true],
+    ])('checks the second quarterly total %s', async (north, valid) => {
+      const totals = `更正一季度合计：\n${marker} 华东：405,000 元。\n${marker} ${north}`;
+      for (const prefix of ['', march + '\n']) {
+        const env = createReadEnv([PROMPT, assistant(`${FULL_REPLY}\n${prefix}${totals}`)], READ_SALES);
+        if (valid) await expect(runVerdictSteps(env)).resolves.toBeUndefined();
+        else await expect(f10.steps[2].run(env)).rejects.toThrow('华北合计前后不一致（又写成 301,000）');
+      }
+    });
+
+    it('keeps monthly amounts but starts a new inline correction', async () => {
+      const reply = `${FULL_REPLY}\n${march}\n${marker} 更正：华北是 301,000 元。`;
+      const env = createReadEnv([PROMPT, assistant(reply)], READ_SALES);
+      await expect(f10.steps[2].run(env)).rejects.toThrow('华北合计前后不一致（又写成 301,000）');
+    });
   });
 
   it('rejects a reply missing South China (漏区)', async () => {

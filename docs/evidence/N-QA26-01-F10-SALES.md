@@ -671,3 +671,20 @@ MQ_HEAVY_LOCAL=1 npx vitest run --maxWorkers=2 tests/unit/scripts/e2eCoreAttachm
 历史 `db-106.json` 的 3 条 F10 会话在步骤 3 和 4 均通过。覆盖范围为快照中可定位的路径、实际工具返回与明确的更正段落，无法从单次标准输出还原任意程序内部的数据流。没有改动模型可见文本。
 
 证据档位：hermetic-protocol + fault-injection + real-runtime（临时工作簿、真实 Bash 和 Excel 读取，历史会话为离线回放）。
+
+### 第 6 轮预审的两个补充对照
+
+`3884bea0f4` 的 722 项未覆盖两个情况。若文件测试失败，`cd elsewhere; test ! -f q1-sales.xlsx && cd .. && test -f q1-sales.xlsx; unzip -p q1-sales.xlsx xl/worksheets/sheet1.xml` 实际读取副本。另一个是正确答复后用星号列表更正一季度合计，第二项华北 301,000 被忽略。两项均在旧实现复现。
+
+当前目录只沿本分支传递。如果后续命令也可能从跳过切目录的分支进入，就合并目录判定，目录不一致时相对路径无法证明来自原表。去掉强调符号前统一保留行首列表标记，列表里新的更正词也可另起段落。
+
+沿用上述命令和原 722 项。新增 10 条受控命令，含分号、换行、条件跳过和已知切回原件。新增 12 条更正回归，含连字符、星号、加号和编号列表，以及有无前段月度明细的对照。华北 301,000 均拒绝，310,000 均接受。原先的 10 条目录及 12 条连续更正仍全部符合预期。历史会话 3/3 保持通过。
+
+依次在预审版、仅撤回目录补修、仅撤回列表补修和恢复两处后实测
+
+```text
+      Tests  10 failed | 734 passed (744)
+      Tests  6 failed | 738 passed (744)
+      Tests  4 failed | 740 passed (744)
+      Tests  744 passed (744)
+```

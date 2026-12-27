@@ -201,7 +201,9 @@ function tablePairs(lines: string[]): { pairs: Pair[]; rest: string[] } {
  * 「- 华东：150,000 元」）就是改口词点的那个月，这样的数是那个月的明细，不是合计。
  */
 function prose(reply: string): Array<{ text: string; corrected: boolean; month: number | null }> {
-  const { rest } = tablePairs(normalizeAmounts(reply).split('\n'));
+  // 在去掉强调符号之前保留行首的 Markdown 项目标记，序号也不参与金额判断。
+  const marked = reply.replace(/^[ \t]*(?:[*+-]|\d+[.)、])(?=[ \t])/gm, '-');
+  const { rest } = tablePairs(normalizeAmounts(marked).split('\n'));
   const out: Array<{ text: string; corrected: boolean; month: number | null }> = [];
   // 月份只属于当前更正。标题可跨空行等首项，已开始的列表只延续到相邻的下一项。
   let pending: { month: number | null; list: boolean } | undefined;
@@ -211,14 +213,14 @@ function prose(reply: string): Array<{ text: string; corrected: boolean; month: 
     const line = raw.replace(NEGATED, '').replace(EXPRESSION, (_m, result: string) => result);
     for (const text of line.split(/[。；;！!？?\n]/)) {
       if (!text.trim()) continue;
-      const cue = CORRECTION.test(text);
+      const item = /^\s*[-+•·]\s*/.exec(text);
+      const cue = CORRECTION.exec(text.slice(item?.[0].length ?? 0).trimStart());
       const rank = RANK.test(text);
-      const item = /^\s*[-+•·]\s*/.test(text);
       const hasAmount = amountsIn(text).length > 0;
-      if (rank || (pending?.list && !item) || (cue && !hasAmount)) pending = undefined;
+      if (rank || (pending?.list && !item) || (cue && (!hasAmount || cue.index === 0))) pending = undefined;
       const own = [...new Set(monthsIn(text).map((m) => m.month))];
       const month: number | null = own.length === 1 ? own[0] ?? null : own.length === 0 ? pending?.month ?? null : null;
-      out.push({ text, corrected: cue || !!pending, month });
+      out.push({ text, corrected: !!cue || !!pending, month });
       if (!rank && !hasAmount && (cue || (pending && /[，,；;、—–]$/.test(text.trim())))) pending = { month, list: false };
       else if (pending && item && hasAmount) pending.list = true;
       else pending = undefined;
@@ -1137,12 +1139,17 @@ function cdTarget(cwd: Cwd, words: string[]): Cwd {
   return shellPath(cwd, args[0]);
 }
 
+// 连接符只限定目录。&& 后的读取沿成功分支定位，但下一条独立命令也可能从
+// 跳过 cd 的分支进入。两条路径的目录不同时，只有绝对路径能证明来源。
+type DirectoryScope = { cwd: Cwd; listStart: Cwd; bypassed?: Cwd };
+const joinDirectories = (cwd: Cwd, other?: Cwd): Cwd => other === undefined || cwd === other ? cwd : null;
+
 function scopedCommands(shell: string, initial: Cwd) {
   if (shell.includes(ENTER) || shell.includes(LEAVE)) return [];
   const marked = shell.replace(SHELL_PART, part => part === '(' ? ` ${ENTER} ` : part === ')' ? ` ${LEAVE} ` : part);
   const { segments } = parseShellCommand(marked);
-  const frame = (cwd: Cwd) => ({ cwd, listStart: cwd });
-  const parents: ReturnType<typeof frame>[] = [];
+  const frame = (cwd: Cwd): DirectoryScope => ({ cwd, listStart: cwd });
+  const parents: DirectoryScope[] = [];
   let scope = frame(initial);
   return segments.map((segment, i) => {
     const words: string[] = [];
@@ -1161,23 +1168,32 @@ function scopedCommands(shell: string, initial: Cwd) {
     const before = previous?.terminator;
     const after = segment.terminator;
     const piped = before === '|' || before === '|&' || after === '|' || after === '|&';
-    const command = commandWords(words);
-    const builtin = command[0] === 'command' || command[0] === 'builtin' ? command.slice(1) : command;
-    if (!piped && ['cd', 'pushd', 'popd'].includes(builtin[0])) {
-      // 连接符只限定目录。相邻两次 && 之间的 cd 成功后，下一段才能在新目录读取。
-      // || 分支可能绕过 cd。只在独立的常量条件下认定它被跳过，否则目录不明。
+    // 只看显式的目录命令，不执行脚本文本，也不展开 source、函数或别名。
+    const conditional = ['if', 'elif', 'else', 'while', 'until'].includes(words[0]);
+    let builtin = commandWords(conditional ? words.slice(1) : words);
+    while (builtin[0] === 'command' || builtin[0] === 'builtin') {
+      builtin = builtin.slice(1);
+      if (builtin[0] === '-p') builtin = builtin.slice(1);
+      if (builtin[0] === '--') builtin = builtin.slice(1);
+    }
+    if (!piped && ['cd', 'pushd', 'popd', 'eval'].includes(builtin[0])) {
       const leading = segments[i - 2]?.terminator;
       const simple = previous && previous.words.length === 1 && !previous.redirects.length && !previous.reads.length
         && (!leading || [';', '\n', '&'].includes(leading)) ? previous.words[0] : undefined;
       const succeeds = simple === 'true' || simple === ':';
       const skipped = (before === '||' && succeeds) || (before === '&&' && simple === 'false');
       if (!skipped) {
+        if (before === '&&' && !succeeds) scope.bypassed = joinDirectories(cwd, scope.bypassed);
         const uncertain = (before === '||' && simple !== 'false') || after === '||'
-          || (before === '&&' && after !== '&&' && !succeeds) || words.includes('!');
+          || conditional || words.includes('!');
         scope.cwd = !uncertain && builtin[0] === 'cd' ? cdTarget(cwd, builtin) : null;
       }
     }
     for (const word of segment.words) if (word === LEAVE) scope = parents.pop() ?? frame(null);
+    if (after !== '&&' && after !== '|' && after !== '|&') {
+      scope.cwd = joinDirectories(scope.cwd, scope.bypassed);
+      scope.bypassed = undefined;
+    }
     if (after === '&') scope.cwd = scope.listStart;
     if (after === '&' || after === ';' || after === '\n') scope.listStart = scope.cwd;
     return { ...segment, words, cwd };
