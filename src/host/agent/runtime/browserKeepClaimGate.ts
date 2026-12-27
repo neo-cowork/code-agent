@@ -12,6 +12,7 @@ import { RELAY_BROWSER_PROVIDER } from '../../services/surfaceExecution/surfaceB
 import { normalizeBrowserComputerCatalogToolName } from '../../../shared/utils/browserComputerActionCatalog';
 import { createLogger } from '../../services/infra/logger';
 import { BROWSER_KEEP_CLAIM_GATE_WARNING } from '../../../shared/i18n/browserKeepClaimGateWarning';
+import { extractTaskOutcome } from '../../task/taskOutcomeMarkerStrip';
 import { isBackgroundWakeMessage } from './backgroundWakeMessage';
 
 const logger = createLogger('BrowserKeepClaimGate');
@@ -72,7 +73,9 @@ export type BrowserKeepClaimGateResult =
 // The registry pulls in the browser stack (pool/service singletons); load it lazily, only once a claim matched.
 export async function applyBrowserKeepClaimGate(input: BrowserKeepClaimGateInput): Promise<BrowserKeepClaimGateResult> {
   const content = input.assistantContent || '';
-  const claims = keptClaimSentences(content);
+  const { text, outcome } = extractTaskOutcome(content);
+  // A background reply opens with a machine-readable outcome. Its "done" reason is not shown next to a report.
+  const claims = keptClaimSentences(text && outcome?.status === 'done' ? text : content);
   if (claims.length === 0) return { action: 'none', content };
 
   const skip = (reason: string): BrowserKeepClaimGateResult => {

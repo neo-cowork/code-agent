@@ -15,6 +15,7 @@ vi.mock('../../../../src/host/services/surfaceExecution/SurfaceExecutionRuntime'
 
 import { applyBrowserKeepClaimGate } from '../../../../src/host/agent/runtime/browserKeepClaimGate';
 import { BROWSER_KEEP_CLAIM_GATE_WARNING } from '../../../../src/shared/i18n/browserKeepClaimGateWarning';
+import { TASK_OUTCOME_MARKER } from '../../../../src/host/task/taskOutcomeMarkerStrip';
 
 const managedCall = { role: 'assistant', toolCalls: [{ id: 'b1', name: 'Browser', arguments: { engine: 'managed', url: 'https://example.com' } }] };
 const base = { sessionId: 's1', messages: [managedCall], retriesDone: 0 };
@@ -293,6 +294,18 @@ describe('applyBrowserKeepClaimGate', () => {
       const actual = await applyBrowserKeepClaimGate({ ...base, messages: [user, managedCall, browserResult, call, result], retriesDone, assistantContent });
       expect(actual.action).toBe(expected === 'none' ? 'none' : retriesDone ? 'warn' : 'retry');
     });
+  });
+
+  it.each([
+    ['done', 'Total orders: 482. The Notes window is still open.', 'none'],
+    ['done', 'Total orders: 482. The browser window and the Notes window are still open.', 'retry'],
+    // The reason reaches the user when there is no report, or when the task did not finish.
+    ['done', '', 'retry'],
+    ['partial', 'Total orders: 482. The Notes window is still open.', 'retry'],
+  ])('judges the background outcome line only when the user reads it: %s, "%s" → %s', async (status, report, expected) => {
+    const assistantContent = `${TASK_OUTCOME_MARKER}${JSON.stringify({ status, reason: '两个窗口都还开着' })}\n${report}`;
+    const result = await applyBrowserKeepClaimGate({ ...base, messages: [user, managedCall, desktopCall, desktopResult], assistantContent });
+    expect(result).toMatchObject({ action: expected, content: assistantContent });
   });
 
   it.each([
