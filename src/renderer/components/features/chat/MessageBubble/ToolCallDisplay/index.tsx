@@ -16,6 +16,7 @@ import { ToolHeader } from './ToolHeader';
 import { ResultSummary } from './ResultSummary';
 import { McpAppFrame, readMcpAppLink } from './McpAppFrame';
 import { ToolDetails } from './ToolDetails';
+import { SubagentImagePreviews } from './SubagentImagePreviews';
 import { getStatusColor, type ToolStatus } from './styles';
 import {
   buildBrowserComputerActionPreview,
@@ -450,6 +451,8 @@ export function ToolCallDisplay({
       )}
 
       {delegationPresentation && !declined && <DelegationReceipt presentation={delegationPresentation} />}
+
+      <SubagentImagePreviews toolCall={toolCall} />
 
       {!delegationPresentation && actionPreview && (
         <BrowserComputerActionPreviewLine preview={actionPreview} />

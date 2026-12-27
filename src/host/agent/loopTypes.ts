@@ -279,6 +279,7 @@ export interface ModelToolCall {
  */
 export interface ModelMessage {
   role: string;
+  delegatedToolImages?: boolean;
   content: string | MessageContent[];
   /** assistant 消息的结构化工具调用 */
   toolCalls?: ModelToolCall[];
