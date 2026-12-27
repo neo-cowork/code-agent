@@ -2,7 +2,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { handleDiscoverModels } from '../../../src/host/ipc/provider.ipc';
+import { handleDiscoverModels, type DiscoverModelsPayload } from '../../../src/host/ipc/provider.ipc';
 import type { AppSettings, ModelProvider } from '../../../src/shared/contract';
 import { getProviderRuntimeModelsWithLiveCatalog, type LiveCatalogModelSnapshot } from '../../../src/shared/liveModelCatalogMerge';
 import { buildProviderInfoFromSettings, buildRuntimeModelOptions, inferModelCapabilities } from '../../../src/shared/modelRuntime';
@@ -69,20 +69,57 @@ describe('relay scale / ' + source, () => {
     apiKey: 'fixture', liveCatalog: true,
   };
 
-  async function liveThenStale(ids: string[]) {
+  async function liveThenStale(ids: string[], request: DiscoverModelsPayload = payload) {
     listing = ids.map(id => ({ id }));
-    const live = await handleDiscoverModels(payload);
+    const live = await handleDiscoverModels(request);
     expect(live.source).toBe('live');
     const file = join(dir, 'live-model-catalog.json');
     const disk = JSON.parse(readFileSync(file, 'utf8'));
-    const entry = disk.entries[payload.provider];
+    const entry = disk.entries[request.provider];
     entry.fetchedAt = 1;
     entry.models = ids.map(id => ({ id, label: id, capabilities: ['general'] }));
     writeFileSync(file, JSON.stringify(disk));
-    const stale = await handleDiscoverModels({ ...payload, snapshotOnly: true });
+    const stale = await handleDiscoverModels({ ...request, snapshotOnly: true });
     expect(stale).toMatchObject({ source: 'cache', stale: true });
     return { live: live.models, stale: stale.models };
   }
+
+  it.each([
+    ['custom-claude', undefined],
+    ['custom-relay', 'claude'],
+  ] as const)('rejects foreign latest aliases from old disk entries for %s', async (provider, protocol) => {
+    const expected = ['~anthropic/latest', 'bedrock/claude-latest'];
+    const ids = [...expected, '~other/claude-latest'];
+    const { live, stale } = await liveThenStale(ids, { ...payload, provider, protocol });
+    expect(live.map(m => m.id)).toEqual(expected);
+    expect(stale.map(m => m.id)).toEqual(expected);
+    checkSurfaces(provider, stale, false, 'stale aliases');
+    listing = [{ id: expected[0] }];
+    const union = await handleDiscoverModels({ ...payload, provider, protocol, forceRefresh: true });
+    expect(union.pendingRecheck).toBe(true);
+    expect(union.models.map(m => m.id)).toEqual(expected);
+    listing = ids.map(id => ({ id }));
+    const all = await handleDiscoverModels({ ...payload, provider, protocol, includeAllModels: true });
+    expect(all.models.map(m => m.id)).toEqual(ids);
+    const allCached = await handleDiscoverModels({ ...payload, provider, protocol, includeAllModels: true, snapshotOnly: true });
+    expect(allCached.models.map(m => m.id)).toEqual(ids);
+  });
+
+  it.each([
+    ['custom-claude', undefined, '~anthropic/latest', '~other/claude-latest'],
+    ['custom-relay', 'claude', '~anthropic/latest', '~other/claude-latest'],
+    ['custom-glm', undefined, '~z-ai/latest', '~other/glm-latest'],
+    ['custom-grok', undefined, '~x-ai/latest', '~other/grok-latest'],
+    ['custom-openai', undefined, '~openai/latest', '~other/gpt-latest'],
+    ['custom-gemini', undefined, '~google/latest', '~other/gemini-latest'],
+    ['custom-deepseek', undefined, '~deepseek/latest', '~other/deepseek-latest'],
+    ['custom-moonshot', undefined, '~moonshotai/latest', '~other/kimi-latest'],
+  ] as const)('scopes saved picker aliases for %s', (provider, protocol, own, foreign) => {
+    const models = { [own]: { enabled: true }, [foreign]: { enabled: true } };
+    const config = { enabled: true, apiKeyConfigured: true, protocol, model: own, models };
+    const settings = { models: { providers: { [provider]: config } } } as unknown as AppSettings;
+    expect(buildRuntimeModelOptions(settings, []).map(option => option.model)).toEqual([own]);
+  });
 
   it('matches output modalities and exceptions on live and expired disk reads', async () => {
     report('source', { source, path: sourcePath ?? null, models: data.length });
@@ -189,6 +226,7 @@ describe('relay scale / ' + source, () => {
 
   it('keeps bytedance-seed outside Volcengine and Doubao relays but selectable on neutral relays', async () => {
     const seed = data.map(row => row.id).filter(id => id.startsWith('bytedance-seed/'));
+    expect(seed).toHaveLength(3);
     const neutral = (await handleDiscoverModels(payload)).models.map(m => m.id);
     const byRelay: Record<string, string[]> = {};
     for (const relay of ['custom-volcengine', 'custom-doubao']) {

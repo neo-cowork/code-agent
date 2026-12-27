@@ -176,6 +176,18 @@ describe('provider model discovery parsing', () => {
     }
   });
 
+  it('keeps semantic chat capabilities alongside routing tags', () => {
+    const [gemini, qwen] = parseDiscoveredModelsResponse({
+      data: [
+        { id: 'google/gemini-2.5-flash:thinking:priority' },
+        { id: 'qwen/qwen3-coder:vision:128k:free' },
+      ],
+    });
+    expect(gemini.capabilities).toEqual(expect.arrayContaining(['general', 'fast', 'reasoning']));
+    expect(qwen.capabilities).toEqual(expect.arrayContaining(['general', 'code', 'vision', 'longContext']));
+    expect(qwen.supportsVision).toBe(true);
+  });
+
   it('returns the endpoint model list when requested and keeps normal family filtering by default', async () => {
     const fetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => Response.json({
       data: [{ id: 'gateway-chat' }, { id: 'mimo-v2.5-pro' }],

@@ -20,7 +20,7 @@ import type {
   ModelSearchCapabilityOverview,
   ModelThinkingCapabilityCatalog,
 } from '../../shared/contract';
-import { inferModelCapabilities, inferSupportsTool } from '../../shared/modelRuntime';
+import { inferModelCapabilities, inferSupportsTool, RELAY_MODEL_NAMESPACES } from '../../shared/modelRuntime';
 import { runDiagnostics } from './doctor.ipc';
 import { runDoctor } from '../diagnostics/doctorRunner';
 import {
@@ -277,32 +277,32 @@ const PROVIDER_MODEL_FAMILY_SPECS: readonly ProviderModelFamilySpec[] = [
   {
     family: 'claude',
     providerAliases: ['claude', 'anthropic'],
-    modelMatchers: [/^claude-/, /^~?anthropic\//, /^(?!~).*\/claude-/],
+    modelMatchers: [/^claude-/, RELAY_MODEL_NAMESPACES.claude, /^(?!~).*\/claude-/],
   },
   {
     family: 'openai',
     providerAliases: ['openai'],
-    modelMatchers: [/^~?openai\//, /^gpt-/, /^o[134]\b/, /^chatgpt-/],
+    modelMatchers: [RELAY_MODEL_NAMESPACES.openai, /^gpt-/, /^o[134]\b/, /^chatgpt-/],
   },
   {
     family: 'gemini',
     providerAliases: ['gemini', 'google'],
-    modelMatchers: [/^gemini-/, /^google\/gemini-/, /^~google\//],
+    modelMatchers: [/^gemini-/, /^google\/gemini-/, RELAY_MODEL_NAMESPACES.gemini],
   },
   {
     family: 'deepseek',
     providerAliases: ['deepseek'],
-    modelMatchers: [/^~?deepseek\//, /^deepseek-/],
+    modelMatchers: [RELAY_MODEL_NAMESPACES.deepseek, /^deepseek-/],
   },
   {
     family: 'moonshot',
     providerAliases: ['moonshot', 'kimi', 'moonshotai'],
-    modelMatchers: [/^~?(?:moonshotai|moonshot)\//, /^moonshot-/, /^kimi-/],
+    modelMatchers: [RELAY_MODEL_NAMESPACES.moonshot, /^moonshot-/, /^kimi-/],
   },
   {
     family: 'zhipu',
     providerAliases: ['zhipu', 'glm', 'zai'],
-    modelMatchers: [/^~?(?:z-ai|zai-org|zhipu)\//, /^glm-/, /^codegeex-/],
+    modelMatchers: [RELAY_MODEL_NAMESPACES.zhipu, /^glm-/, /^codegeex-/],
   },
   {
     family: 'qwen',
@@ -317,7 +317,7 @@ const PROVIDER_MODEL_FAMILY_SPECS: readonly ProviderModelFamilySpec[] = [
   {
     family: 'grok',
     providerAliases: ['grok', 'xai', 'x-ai'],
-    modelMatchers: [/^~?x-?ai\//, /^grok-/],
+    modelMatchers: [RELAY_MODEL_NAMESPACES.grok, /^grok-/],
   },
   {
     family: 'perplexity',
@@ -496,7 +496,12 @@ async function fetchDiscoveredModelsOnce(
 export async function handleDiscoverModels(payload: DiscoverModelsPayload): Promise<DiscoverModelsResult> {
   const apiKey = resolveConfiguredApiKey(payload.provider, payload.apiKey);
   if (payload.liveCatalog) {
-    return discoverLiveModelCatalog(payload, apiKey, () => fetchDiscoveredModelsOnce(payload, apiKey));
+    const result = await discoverLiveModelCatalog(payload, apiKey, () => fetchDiscoveredModelsOnce(payload, apiKey));
+    // Older snapshots can also feed the union returned during a short-list recheck.
+    if (payload.includeAllModels !== true && (result.source === 'cache' || result.pendingRecheck)) {
+      return { ...result, models: filterDiscoveredModelsForProvider(payload.provider, result.models, payload.protocol) };
+    }
+    return result;
   }
   return fetchDiscoveredModelsOnce(payload, apiKey);
 }

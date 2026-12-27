@@ -322,10 +322,21 @@ export function normalizeProviderIcon(value?: string): string | undefined {
   return result.valid ? result.normalized : undefined;
 }
 
-function looksLikeClaudeModelId(modelId?: string): boolean {
-  if (!modelId) return false;
-  const id = modelId.toLowerCase();
-  return id.startsWith('claude-') || id.startsWith('anthropic/') || id.includes('/claude-');
+// Shared with host discovery. A latest alias belongs to the namespace before
+// the slash, even when its model name contains another vendor's keyword.
+export const RELAY_MODEL_NAMESPACES = {
+  claude: /^~?anthropic\//,
+  openai: /^~?openai\//,
+  gemini: /^~google\//,
+  deepseek: /^~?deepseek\//,
+  moonshot: /^~?(?:moonshotai|moonshot)\//,
+  zhipu: /^~?(?:z-ai|zai-org|zhipu)\//,
+  grok: /^~?x-?ai\//,
+};
+
+function matchesLatestAlias(id: string, group: ModelProvider): boolean | undefined {
+  const namespaces: Partial<Record<ModelProvider, RegExp>> = RELAY_MODEL_NAMESPACES;
+  return id.startsWith('~') ? namespaces[group]?.test(id) : undefined;
 }
 
 const CUSTOM_PROVIDER_GROUP_PATTERNS: Array<{
@@ -357,7 +368,7 @@ function inferSingleModelProviderGroup(models: RuntimeProviderModel[]): ModelPro
 
   for (const model of models) {
     const group = inferProviderGroupFromText(model.id);
-    if (!group) return undefined;
+    if (!group || matchesLatestAlias(model.id.toLowerCase(), group) === false) return undefined;
     groups.add(group);
     if (groups.size > 1) return undefined;
   }
@@ -394,9 +405,11 @@ function resolveProviderGroup(args: {
 
 function modelBelongsToProviderGroup(modelId: string, providerGroup: ModelProvider): boolean {
   const id = modelId.toLowerCase();
+  const aliasMatch = matchesLatestAlias(id, providerGroup);
+  if (aliasMatch !== undefined) return aliasMatch;
   switch (providerGroup) {
     case 'claude':
-      return id.startsWith('~anthropic/') || looksLikeClaudeModelId(id);
+      return id.startsWith('claude-') || id.startsWith('anthropic/') || id.includes('/claude-');
     case 'openai':
       return /(^|[/\s-])gpt-[\w.-]+|(^|[/\s-])o[1345]([\s./-]|$)|openai/.test(id);
     case 'gemini':
@@ -488,12 +501,17 @@ export function inferModelCapabilities(modelId: string): ModelCapability[] {
   const parts = modelIdClassificationParts(modelId);
   if (parts.length === 1) return inferPartCapabilities(parts[0]);
 
-  // A tag like :code-route must not turn a generation model into a chat
-  // model. Otherwise prefer the first specific signal over a generic vendor.
+  // A tag like :code-route must not turn a generation model into a chat model.
   const candidates = parts.map(inferPartCapabilities);
-  return candidates.find(isPureGenerationModel)
-    ?? candidates.find(caps => caps.some(cap => cap !== 'general'))
-    ?? candidates[0];
+  const generation = candidates.find(isPureGenerationModel);
+  if (generation) return generation;
+
+  // Chat features such as :vision and :thinking are additive. Take the
+  // speed tier from the model, not a subsequent route such as :fast-lane.
+  const primary = candidates.find(caps => caps.some(cap => cap !== 'general'));
+  return uniqueCapabilities(candidates.flatMap(caps =>
+    caps === primary ? caps : caps.filter(cap => cap !== 'fast'),
+  ));
 }
 
 function inferPartCapabilities(id: string): ModelCapability[] {

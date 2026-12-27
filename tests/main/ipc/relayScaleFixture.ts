@@ -12,6 +12,7 @@ function syntheticCatalog(): RelayModel[] {
   const row = (id: string, ...outputs: string[]) => ({ id, architecture: { output_modalities: outputs } });
   const chat = [
     qwen, 'google/gemini-3.1-flash-lite', 'openai/gpt-5.4:free',
+    'bytedance-seed/seed-2-1-turbo', 'bytedance-seed/seed-2.0-lite', 'bytedance-seed/seed-2.0-mini',
     ...Array.from({ length: 25 }, (_, i) => 'z-ai/glm-test-' + i),
     ...['z-ai', 'openai', 'google', 'deepseek', 'moonshotai', 'x-ai', 'anthropic', 'other']
       .map(vendor => '~' + vendor + '/latest'),

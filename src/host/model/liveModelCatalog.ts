@@ -221,6 +221,7 @@ function clonePricing(entry: ModelPricingEntry | undefined): ModelPricingEntry |
 function isNonChatModelPart(id: string): boolean {
   const bareId = id.slice(id.lastIndexOf('/') + 1);
   return KNOWN_NON_CHAT_MODEL_IDS.has(bareId)
+    // Explicit image output takes precedence over vision or omni input hints.
     || /-image(?:-|$)/.test(bareId)
     || NON_CHAT_MODEL_ID_PATTERN.test(id)
     || NON_CHAT_RELAY_MODEL_ID_PATTERN.test(id);
