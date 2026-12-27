@@ -37,6 +37,7 @@ const TIME_UNIT = new RegExp(`^${UNIT}$`, 'u');
 const JOINERS = words('and or to then 并 并且 和 及 以及 与 或 然后');
 const ARTICLES = words('the a an our your their all any this these');
 const LINKING_WORDS = words('for of with on at by in from during before after about as into via who that which is are not still yet 的 了 在 对 把 将 为 从 向 给 等');
+const HAN_CHARACTER = /^\p{Script=Han}$/u;
 const isFunctionWord = (word: string): boolean => JOINERS.has(word) || ARTICLES.has(word) || LINKING_WORDS.has(word);
 
 /** Instructions and job labels that fit any specialty. */
@@ -59,6 +60,11 @@ interface Field {
   openers: Set<string>;
   /** Weak evidence: recognised in a match, never counted as a difference. */
   hints: Set<string>;
+  /**
+   * Neighbouring characters of a Chinese word the segmenter does not know: it
+   * splits 社媒 into 社 and 媒. Also weak evidence.
+   */
+  pairs: Set<string>;
 }
 
 function readField(raw: string): Field {
@@ -69,6 +75,7 @@ function readField(raw: string): Field {
   const objects = new Set<string>();
   const openers = new Set<string>();
   const hints = new Set<string>();
+  const pairs = new Set<string>();
   const text: string[] = [];
   for (const clause of source.split(/[^\p{L}\p{N}\p{M}\s-]+/u)) {
     const tokens = Array.from(segmenter.segment(clause)).filter((part) => part.isWordLike).map((part) => part.segment);
@@ -91,6 +98,7 @@ function readField(raw: string): Field {
       const next = tokens[index + 1];
       const leadsOn = next !== undefined && !isFunctionWord(next);
       const plural = word !== token;
+      if (leadsOn && HAN_CHARACTER.test(token) && HAN_CHARACTER.test(next) && clause.includes(token + next)) pairs.add(token + next);
       const verb = opening && GENERIC.test(word) && (!named || !plural || leadsOn);
       if (verb) {
         opening = word === '负责';
@@ -111,7 +119,7 @@ function readField(raw: string): Field {
     });
   }
   const vague = objects.size + openers.size + hints.size === 0;
-  return { text: text.join(' '), blank: vague && text.length < 2, vague, objects, openers, hints };
+  return { text: text.join(' '), blank: vague && text.length < 2, vague, objects, openers, hints, pairs };
 }
 
 interface RoleWork {
@@ -121,6 +129,7 @@ interface RoleWork {
   subjects: ReadonlySet<string>;
   /** Subjects plus every weaker word that may restate another job's subject. */
   mentions: ReadonlySet<string>;
+  pairs: ReadonlySet<string>;
   /** A subject the title and routine name together, beyond the duty. */
   ownTopic?: string;
   titleSubjects: ReadonlySet<string>;
@@ -152,16 +161,26 @@ export function readRoleWork({ title, draft }: NewRoleSuggestion): RoleWork {
     routine,
     subjects,
     mentions: new Set([...subjects, ...[duty, routine].flatMap((field) => [...field.openers, ...field.hints])]),
+    pairs: new Set([...duty.pairs, ...routine.pairs]),
     titleSubjects,
     ...(topic && !others.length && titleSubjects.has(topic) && !dutyWords.has(topic) ? { ownTopic: topic } : {}),
   };
 }
 
+/** Two shared words are not enough: "vendor invoice summary" and "vendor contract summary" are two jobs. */
 function restates(smaller: RoleWork, larger: RoleWork): boolean {
   const size = smaller.subjects.size;
   if (!size || size > larger.subjects.size) return false;
-  const shared = [...smaller.subjects].filter((word) => larger.mentions.has(word)).length;
-  return size < 3 ? shared === size : shared >= 3 && 2 * shared >= size;
+  const named = [...smaller.subjects].filter((word) => larger.mentions.has(word)).length;
+  if (named === size) return true;
+  const shared = named + sharedCompounds(smaller, larger);
+  return shared >= 3 && 2 * shared >= size;
+}
+
+/** Overlapping pairs belong to one word, and characters already compared as subjects do not count twice. */
+function sharedCompounds(work: RoleWork, other: RoleWork): number {
+  const shared = [...work.pairs].filter((pair) => other.pairs.has(pair) && ![...pair].some((character) => work.subjects.has(character)));
+  return shared.filter((pair) => !shared.some((earlier) => earlier !== pair && earlier[1] === pair[0])).length;
 }
 
 /** The title and routine both name a job the other proposal never mentions. */

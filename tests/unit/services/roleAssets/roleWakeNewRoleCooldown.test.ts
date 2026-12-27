@@ -96,6 +96,9 @@ describe('new-role suggestions after a dismissal', () => {
     ['progress on another object', ['Annual audit', 'Audit tracker', 'Track audit progress', 'Review audit progress weekly'], ['Hiring', 'Recruiter', 'Track hiring progress', 'Review hiring progress weekly']],
     ['another kind of vendor work', ['Vendor audits', 'Compliance lead', 'Track vendor audits', 'Review vendor audits weekly'], ['Vendor invoices', 'Payables lead', 'Track vendor invoices', 'Review vendor invoices weekly']],
     ['another kind of approval', ['Invoice approvals', 'Invoice approver', 'Invoice approvals', 'Check invoice approvals weekly'], ['Expense approvals', 'Expense approver', 'Expense approvals', 'Check expense approvals weekly']],
+    ['another job on the same Chinese channel', ['社媒运营', '社媒编辑', '策划社媒帖子并回复评论', '每周四起草下周的社媒帖子'], ['社媒投放', '投放专员', '核对社媒广告预算和消耗', '每周一汇总社媒广告花费']],
+    ['the same report about another document', ['Vendor invoices', 'Payables lead', 'Track vendor invoices', 'Draft an invoice summary weekly'], ['Vendor contracts', 'Contracts lead', 'Track vendor contracts', 'Draft a contract summary weekly']],
+    ['the same Chinese report about another document', ['供应商发票', '应付专员', '跟踪供应商发票', '每周起草发票摘要'], ['供应商合同', '合同专员', '跟踪供应商合同', '每周起草合同摘要']],
     ['another Chinese specialty', ['审核进度', '审核专员', '跟踪审核', '每周复核审核'], ['招聘', '招聘专员', '跟踪简历', '每周复核简历']],
   ])('allows %s in both directions', async (_case, first, second) => {
     await suggestAndDismiss(first);
@@ -127,6 +130,15 @@ describe('new-role suggestions after a dismissal', () => {
     [
       ['合同续签', '合同管理员', '关注合同到期日期，准备续签条款', '每月初列出六十天内到期的合同'],
       ['到期合同提醒', '法务助理', '跟踪合同到期情况和续签条款', '每月底检查即将到期的合同'],
+    ],
+    // The segmenter splits words it does not know into single characters: 社媒, 舆情, 竞品.
+    [
+      ['社媒运营', '社媒编辑', '策划社媒帖子并回复评论', '每周四起草下周的社媒帖子'],
+      ['帖子排期', '内容编辑', '撰写社媒帖子，跟进帖子评论', '每周准备一批社媒帖子'],
+    ],
+    [
+      ['舆情跟进', '舆情专员', '收集竞品舆情并标出负面报道', '每天早上汇总舆情简报'],
+      ['媒体监测', '公关助理', '整理负面报道和竞品动态', '每日更新舆情摘要'],
     ],
   ];
   it.each(jobs.map(([original, rewrite], index) => ({ job: original[0], original, rewrite, index })))(
