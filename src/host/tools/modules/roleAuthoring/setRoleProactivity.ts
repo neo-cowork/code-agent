@@ -17,6 +17,7 @@ import type {
   ToolResult,
 } from '../../../protocol/tools';
 import { ROLE_PROACTIVITY } from '../../../../shared/constants';
+import { retainedWakeCadence } from '../../../../shared/roleWakeCadence';
 import { localizeBuiltinRole } from '../../../../shared/localizeBuiltinRole';
 import { formatCronExpressionLabel } from '../../../../shared/cronHumanize';
 import { readPersistedExpertThread } from '../../../../shared/contract/expertThread';
@@ -50,6 +51,8 @@ interface ProactivityCopy {
   header: (roleName: string) => string;
   row: (label: string, value: string) => string;
   frequency: string;
+  mode: string;
+  retainedSchedule: string;
   never: string;
   want: string;
   quiet: string;
@@ -72,6 +75,8 @@ const COPY: Record<HostUiLocale, ProactivityCopy> = {
     header: (roleName) => `角色「${roleName}」主动性调整：`,
     row: (label, value) => `${label}：${value}`,
     frequency: '打扰频率',
+    mode: '打扰方式',
+    retainedSchedule: '定时唤醒不变',
     never: '永远别提',
     want: '想听什么',
     quiet: '免打扰时段',
@@ -92,6 +97,8 @@ const COPY: Record<HostUiLocale, ProactivityCopy> = {
     header: (roleName) => `Role "${roleName}" proactivity changes:`,
     row: (label, value) => `${label}: ${value}`,
     frequency: 'How often to interrupt',
+    mode: 'Interruption mode',
+    retainedSchedule: 'Scheduled wakes unchanged',
     never: 'Never mention',
     want: 'Topics to hear about',
     quiet: 'Quiet hours',
@@ -264,7 +271,11 @@ export async function executeSetRoleProactivity(
 
   // ---- 审批卡文案：逐字段「旧 -> 新」，大白话 ----
   const lines: string[] = [copy.header(roleName)];
-  if (nextLevel !== current.level || nextCadence !== current.cadence) {
+  const retained = retainedWakeCadence(current, { level: nextLevel, cadence: nextCadence });
+  if (retained) {
+    lines.push(copy.row(copy.mode, `${levelLabel(current.level, locale)} -> ${levelLabel(nextLevel, locale)}`));
+    lines.push(copy.row(copy.retainedSchedule, cadenceLabel(retained, locale)));
+  } else if (nextLevel !== current.level || nextCadence !== current.cadence) {
     lines.push(
       copy.row(copy.frequency, `${frequencyLabel(current.level, current.cadence, locale)} -> ${frequencyLabel(nextLevel, nextCadence, locale)}`),
     );

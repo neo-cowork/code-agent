@@ -14,7 +14,8 @@ export const setRoleProactivitySchema: ToolSchema = {
     'first ask ONE clarifying question with ask_user_question offering 每天一次 / 只在有重要进展时 / 完全不主动, ' +
     'then apply the choice the user picks. Never map an ambiguous complaint to silent. ' +
     'level "silent" is only for when the user CLEARLY asks to stop all proactive updates (e.g. "别再主动找我了"). ' +
-    'When the user wants "once a day" use once_a_day=true (sets level daily + 09:00 daily brief), not a raw level. ' +
+    'For a once-daily schedule, including a proposal to reduce repeated scheduled idle wakes, use once_a_day=true (daily at 09:00). ' +
+    'Switching between daily and realtime alone keeps the custom schedule. Never describe that as fewer scheduled wakes. ' +
     'Topics are appended/removed incrementally via add_/remove_ args — existing topics the user did not mention are kept.',
   outputSchema: { type: 'string' },
   inputSchema: {
@@ -31,7 +32,7 @@ export const setRoleProactivitySchema: ToolSchema = {
         enum: ['silent', 'daily', 'realtime'],
         description:
           'Proactivity level: silent = never wake up (ONLY when the user clearly says stop); ' +
-          'daily = daily brief; realtime = may also wake on progress. For "once a day" prefer once_a_day=true.',
+          'daily = daily brief; realtime = may also wake on progress. Both retain any custom wake schedule. For one wake per day use once_a_day=true.',
       },
       once_a_day: {
         type: 'boolean',

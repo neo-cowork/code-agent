@@ -4,6 +4,7 @@
 import type { Translations } from '../../hooks/useI18n';
 import type { Language } from '../../i18n';
 import { formatCronExpressionLabel } from '@shared/cronHumanize';
+import { retainedWakeCadence } from '@shared/roleWakeCadence';
 import { localizeBuiltinRole } from '@shared/localizeBuiltinRole';
 
 interface RoleSettingSnapshot {
@@ -86,7 +87,11 @@ export function describeRoleSettingChange(
   const row = (label: string, value: string): string => p.roleSettingLabelValue.replace('{label}', label).replace('{value}', () => value);
 
   const lines: string[] = [p.roleSettingHeader.replace('{role}', () => roleName)];
-  if (before.level !== after.level || before.cadence !== after.cadence) {
+  const retained = retainedWakeCadence(before, after);
+  if (retained) {
+    lines.push(row(p.roleSettingMode, `${levelLabel(before.level)} -> ${levelLabel(after.level)}`));
+    lines.push(row(p.roleSettingRetainedSchedule, cadenceLabel(retained)));
+  } else if (before.level !== after.level || before.cadence !== after.cadence) {
     lines.push(row(p.roleSettingFrequency, `${frequency(before)} -> ${frequency(after)}`));
   }
   const topicDiff = (label: string, from: string[], to: string[]): void => {

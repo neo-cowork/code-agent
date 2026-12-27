@@ -98,9 +98,31 @@ describe('RosterPage', () => {
     expect(seed).toContain(language === 'en' ? 'Reply in English throughout' : '请用中文回复');
     expect(seed).toContain(language === 'en' ? 'send me a card' : '请发一张确认卡');
     expect(seed).toContain(promptFragment);
+    expect(seed).not.toMatch(/schedule one wake per day|每天只定时唤醒一次/);
     expect(seed).not.toContain('set_role_proactivity');
     expect(seed).not.toMatch(/\b[a-z]+_[a-z_]+\b/);
     expect(invoke.mock.calls.some(([, rpcAction]) => rpcAction === 'setProactivity')).toBe(false);
+  });
+
+  it.each(['zh', 'en'] as const)('hands off frequent scheduled wakes for a once-daily proposal (%s)', async (language) => {
+    useAppStore.setState({ language });
+    useSessionStore.setState({ currentSessionId: 'existing' });
+    useRoleLabelsStore.getState().setRoles([role('researcher')]);
+    invoke.mockImplementation(async (_domain, action) => {
+      if (action === 'wakeLedgerGet') return {
+        idleWakes: { count: 4, topSource: 'schedule', currentLevel: 'realtime', currentCadence: '0 0 */3 * * *' },
+      };
+      if (action === 'resolveExpertHome') return { kind: 'home', sessionId: 'existing' };
+      return null;
+    });
+    render(<RosterPage onNewChat={vi.fn()} />);
+    const handoff = await screen.findByRole('button', { name: language === 'en' ? 'Hand this to it' : '交给它处理' });
+    await act(async () => { fireEvent.click(handoff); });
+    const seed = useAppStore.getState().pendingRoleChatSeed;
+    expect(seed).toContain(language === 'en' ? 'Every 3 hours' : '每 3 小时');
+    expect(seed).toContain(language === 'en' ? 'schedule one wake per day' : '每天只定时唤醒一次');
+    expect(seed).not.toMatch(/once_a_day|set_role_proactivity/);
+    expect(invoke.mock.calls.some(([, action]) => action === 'setProactivity')).toBe(false);
   });
 
   it('routes the lead to New task without calling goToExpertThread', async () => {

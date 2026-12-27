@@ -209,6 +209,59 @@ describe('set_role_proactivity（真实 configService，临时数据目录）', 
     });
   });
 
+  it.each(['zh', 'en'] as const)('distinguishes a level change from a daily schedule, preserving other settings (%s)', async (language) => {
+    const config = configMod.getConfigService();
+    await config.updateSettings({ ui: { ...config.getSettings().ui, language } });
+    const roleId = '研究员';
+    const custom = {
+      quietHours: { start: '22:15', end: '07:45' },
+      topicsInclude: ['research'],
+      topicsExclude: ['sports'],
+    };
+    const current = { ...custom, level: 'realtime' as const, cadence: '0 0 */3 * * *' };
+    await seedOverride(roleId, current);
+    const handler = await toolModule.setRoleProactivityModule.createHandler();
+    const retained = { ...current, level: 'daily' as const };
+    const daily = { ...retained, cadence: '0 0 9 * * *' };
+    const label = language === 'zh' ? '定时唤醒不变：每 3 小时' : 'Scheduled wakes unchanged: Every 3 hours';
+
+    cronJobs.existing = [{
+      id: 'wake', name: 'Research watch', description: 'Competitor updates',
+      action: { type: 'role-wake', roleId }, schedule: { type: 'cron', expression: current.cadence },
+    }];
+    const levelOnly = await handler.execute({ roleId, level: 'daily' }, makeCtx(), allow);
+    expect(allow).toHaveBeenCalledTimes(1);
+    const [, , reason, hint] = allow.mock.calls[0];
+    expect(reason).toContain(label);
+    expect(reason).not.toContain('09:00');
+    expect(hint).toMatchObject({
+      forceConfirm: true, details: { before: current, after: retained, preview: { summary: reason }, changes: reason },
+    });
+    expect(levelOnly.ok && levelOnly.output).toContain(label);
+    expect(await readStoredOverride(roleId)).toMatchObject(retained);
+    expect(cronJobs.updated).toHaveLength(0);
+    expect(cronJobs.created).toHaveLength(0);
+
+    // The level now already says "Daily brief". Scheduling once a day still needs a new approval.
+    const before = await readConfigJsonBytes();
+    const declined = await handler.execute({ roleId, once_a_day: true }, makeCtx(), deny);
+    expect(expectFail(declined).code).toBe('PERMISSION_DENIED');
+    expect(deny.mock.calls[0][3]).toMatchObject({ forceConfirm: true, details: { before: retained, after: daily } });
+    expect(deny.mock.calls[0][2]).toContain('09:00');
+    expect(deny.mock.calls[0][2]).not.toContain(label);
+    expect(await readConfigJsonBytes()).toEqual(before);
+    expect(cronJobs.updated).toHaveLength(0);
+
+    const approved = await handler.execute({ roleId, once_a_day: true }, makeCtx(), allow);
+    expect(allow).toHaveBeenCalledTimes(2);
+    expect(allow.mock.calls[1][3]).toMatchObject({ forceConfirm: true, details: { before: retained, after: daily } });
+    expect(approved.ok).toBe(true);
+    expect(await readStoredOverride(roleId)).toMatchObject(daily);
+    expect(cronJobs.updated).toEqual([{ id: 'wake', patch: { schedule: { type: 'cron', expression: daily.cadence } } }]);
+    expect(cronJobs.created).toHaveLength(0);
+    expect(cronJobs.removed).toHaveLength(0);
+  });
+
   it('① remove_exclude 只移除指定话题，其余保留', async () => {
     await seedOverride('研究员', {
       level: 'daily',
