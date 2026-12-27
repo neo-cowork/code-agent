@@ -57,6 +57,7 @@ import {
   SidePanelBackgroundTasks,
   useSidePanelBackgroundTaskRows,
 } from './SidePanelBackgroundTasks';
+import { SidePanelRowAction } from './SidePanelRowAction';
 import { useSidePanelScheduledJobs } from './useSidePanelScheduledJobs';
 
 function formatSidePanelTokenCount(
@@ -527,14 +528,14 @@ export const SidePanelFourQuestions: React.FC = () => {
                   key={`${session.sessionId}-${session.startedAt}`}
                   data-testid="sidepanel-bg-session-item"
                   data-status={rowStatus}
-                  className="flex min-w-0 items-center gap-2 rounded-lg bg-zinc-900/90 px-2.5 py-2"
+                  className="flex min-w-0 flex-wrap items-center gap-2 rounded-lg bg-zinc-900/90 px-2.5 py-2"
                 >
                   <Button
                     type="button"
                     variant="ghost"
                     size="sm"
                     className={SIDE_PANEL_ROW_OPEN_CLASS}
-                    aria-label={bp.foregroundAria.replace('{title}', title)}
+                    aria-label={bp.foregroundAria.replace('{title}', () => title)}
                     onClick={() => moveToForeground(session.sessionId)}
                     data-testid="sidepanel-bg-session-open"
                   >
@@ -560,22 +561,19 @@ export const SidePanelFourQuestions: React.FC = () => {
                     </div>
                   </Button>
                   {isRunning ? (
-                    <Button
-                      type="button"
+                    <SidePanelRowAction
                       variant="danger"
-                      size="sm"
-                      className="shrink-0 !px-2 !py-1 text-[11px]"
-                      leftIcon={<Square className="h-3 w-3 fill-current" />}
-                      aria-label={bp.stopAria.replace('{title}', title)}
-                      onClick={() => void stopBackgroundSession(session.sessionId, session.backgroundedAt)}
-                      data-testid="sidepanel-bg-session-stop"
-                    >
-                      {sp.stopButton}
-                    </Button>
+                      icon={<Square className="h-3 w-3 fill-current" />}
+                      label={sp.stopButton}
+                      ariaLabel={bp.stopAria.replace('{title}', () => title)}
+                      run={() => stopBackgroundSession(session.sessionId, session.backgroundedAt)}
+                      failedText={sp.stopFailed}
+                      testId="sidepanel-bg-session-stop"
+                    />
                   ) : (
                     <IconButton
                       icon={<Trash2 className="h-3.5 w-3.5" />}
-                      aria-label={bp.clearAria.replace('{title}', title)}
+                      aria-label={bp.clearAria.replace('{title}', () => title)}
                       variant="ghost"
                       size="sm"
                       onClick={() => void dismissBackgroundSession(session.sessionId)}
@@ -605,7 +603,7 @@ export const SidePanelFourQuestions: React.FC = () => {
                   key={job.id}
                   data-testid="sidepanel-scheduled-job-item"
                   data-status={jobStatus}
-                  className="flex min-w-0 items-center gap-2 rounded-lg bg-zinc-900/90 px-2.5 py-2"
+                  className="flex min-w-0 flex-wrap items-center gap-2 rounded-lg bg-zinc-900/90 px-2.5 py-2"
                 >
                   <Clock3 className={`h-3.5 w-3.5 shrink-0 ${isJobRunning ? 'text-badge-success' : 'text-zinc-400'}`} aria-hidden="true" />
                   <div className="min-w-0 flex-1">
@@ -614,17 +612,17 @@ export const SidePanelFourQuestions: React.FC = () => {
                       {subline}
                     </div>
                   </div>
-                  <Button
-                    type="button"
+                  <SidePanelRowAction
                     variant="secondary"
-                    size="sm"
-                    className="shrink-0 !px-2 !py-1 text-[11px]"
-                    aria-label={sp.pauseScheduleAria.replace('{title}', title)}
-                    onClick={() => void updateCronJob(job.id, { enabled: false })}
-                    data-testid="sidepanel-scheduled-job-stop"
-                  >
-                    {sp.pauseScheduleButton}
-                  </Button>
+                    label={sp.pauseScheduleButton}
+                    ariaLabel={sp.pauseScheduleAria.replace('{title}', () => title)}
+                    run={async () => {
+                      await updateCronJob(job.id, { enabled: false });
+                      return true;
+                    }}
+                    failedText={sp.pauseScheduleFailed}
+                    testId="sidepanel-scheduled-job-stop"
+                  />
                 </div>
               );
             })}

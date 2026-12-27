@@ -34,10 +34,10 @@ describe('stopBackgroundSession / dismissBackgroundSession 的通道契约', () 
     expect(invokeSpy).toHaveBeenCalledWith(IPC_CHANNELS.BACKGROUND_DISMISS_TERMINAL, 'session-1');
   });
 
-  it('失败吞为日志不抛（面板点击不炸）', async () => {
+  it('失败不抛（面板点击不炸），停止没送达时如实返回 false', async () => {
     invokeSpy.mockRejectedValueOnce(new Error('bridge down'));
 
-    await expect(useSessionStore.getState().stopBackgroundSession('session-1', 142)).resolves.toBeUndefined();
+    await expect(useSessionStore.getState().stopBackgroundSession('session-1', 142)).resolves.toBe(false);
     await expect(useSessionStore.getState().dismissBackgroundSession('session-1')).resolves.toBeUndefined();
   });
 });

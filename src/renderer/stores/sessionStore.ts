@@ -283,7 +283,8 @@ interface SessionActions {
   getRunningSessionCount: () => number;
   moveToBackground: (sessionId: string) => Promise<boolean>;
   moveToForeground: (sessionId: string) => Promise<void>;
-  stopBackgroundSession: (sessionId: string, backgroundStopAt: number) => Promise<void>;
+  /** 返回停止请求有没有送达；没送达时由入口告诉用户。 */
+  stopBackgroundSession: (sessionId: string, backgroundStopAt: number) => Promise<boolean>;
   dismissBackgroundSession: (sessionId: string) => Promise<void>;
   updateBackgroundTask: (event: BackgroundTaskUpdateEvent) => void;
   getBackgroundTaskCount: () => number;
@@ -954,8 +955,10 @@ export const useSessionStore = observeSessionDraftUsage(create<SessionStore>()((
       try {
         await ipcService.invoke(IPC_CHANNELS.AGENT_CANCEL, { sessionId, backgroundStopAt });
         logger.info('Background session stop requested', { sessionId });
+        return true;
       } catch (error) {
         logger.error('Failed to stop background session', error);
+        return false;
       }
     },
 

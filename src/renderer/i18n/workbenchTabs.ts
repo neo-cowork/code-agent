@@ -262,6 +262,8 @@ export const workbenchTabsZh = {
       scheduledNextRun: '下次运行：{time}',
       scheduledEnabled: '已启用',
       pauseScheduleAria: '暂停定时任务「{title}」',
+      pauseScheduleFailed: '没能暂停，任务可能仍会按时运行，请再试一次',
+      stopFailed: '没能停止，任务可能还在跑，请再试一次',
     },
   },
 };
@@ -514,6 +516,8 @@ export const workbenchTabsEn: typeof workbenchTabsZh = {
       scheduledNextRun: 'Next run: {time}',
       scheduledEnabled: 'Enabled',
       pauseScheduleAria: 'Pause scheduled task "{title}"',
+      pauseScheduleFailed: 'Could not pause. This task may still run on schedule. Please try again.',
+      stopFailed: 'Could not stop. This task may still be running. Please try again.',
     },
   },
 };

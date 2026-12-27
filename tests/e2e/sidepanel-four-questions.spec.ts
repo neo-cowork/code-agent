@@ -253,7 +253,7 @@ async function startLocalOpenAIModelServer(pageFiles: string[], options: { deleg
             resolveAbort?.();
           }
         };
-        req.on('close', onClose);
+        // `req` also closes once its body has been read, so only the response tells us the client left.
         res.on('close', onClose);
         return;
       }
@@ -534,6 +534,7 @@ test('work handed over in chat shows up in the side panel and stops in place', a
     expect(statusBox!.x + statusBox!.width).toBeLessThanOrEqual(stopBox!.x);
     await assertZeroHorizontalOverflow(page);
 
+    expect(modelServer.getStats().aborted).toBe(false);
     await stop.click();
     await modelServer.waitForAbort();
     await expect(row).toHaveAttribute('data-status', 'stopped', { timeout: 15_000 });
@@ -650,6 +651,7 @@ test('live 3-page weekly-report background task + scheduled task: populated boun
     await page.screenshot({ path: path.join(SCREENSHOT_DIR, 'sidepanel-live-running-zh.png') });
 
     // Click inline Stop on the running background task and verify REAL cancellation + stopped state
+    expect(modelServer.getStats().aborted).toBe(false);
     await bgRow.getByTestId('sidepanel-bg-session-stop').click();
     await modelServer.waitForAbort();
     await expect(bgRow).toHaveAttribute('data-status', 'stopped', { timeout: 15_000 });

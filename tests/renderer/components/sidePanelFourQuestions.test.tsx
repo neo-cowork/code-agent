@@ -4,22 +4,19 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import type { ContextHealthState } from '@shared/contract/contextHealth';
 import type { BackgroundSessionInfo } from '@shared/contract/sessionState';
-import type { CronJobDefinition } from '@shared/contract';
+import type { CronJobDefinition, CronJobExecution } from '@shared/contract';
 import { CRON_HISTORY_TIMEOUTS } from '@shared/constants';
 import { IPC_CHANNELS, IPC_DOMAINS, type ConnectorStatusSummary } from '@shared/ipc';
 import type { Task } from '@shared/contract/backgroundTask';
+import type { MCPServerStateSummary } from '../../../src/renderer/hooks/useMcpStatus';
 
 const connectorState = vi.hoisted(() => ({
   statuses: [] as ConnectorStatusSummary[],
 }));
 
 const mcpState = vi.hoisted(() => ({
-  servers: [] as Array<{
-    config: { name: string; type: 'stdio' | 'sse' | 'http' | 'in-process'; enabled: boolean; command?: string };
-    status: 'connected' | 'disconnected' | 'connecting' | 'error';
-    toolCount: number;
-    resourceCount: number;
-  }>,
+  /** The real shape, plus the launch command the panel must never print. */
+  servers: [] as Array<MCPServerStateSummary & { config: { command?: string } }>,
 }));
 
 const compactActions = vi.hoisted(() => ({
@@ -32,7 +29,7 @@ const cronMock = vi.hoisted(() => ({
   jobs: [] as CronJobDefinition[],
   allJobs: [] as CronJobDefinition[],
   isEditorOpen: false,
-  latestExecutions: {} as Record<string, { status?: string } | null>,
+  latestExecutions: {} as Record<string, CronJobExecution | null>,
   updateJob: vi.fn(async () => null),
   refresh: vi.fn(async () => undefined),
   syncRunningExecutions: vi.fn(async () => undefined),
@@ -43,7 +40,7 @@ const sessionMock = vi.hoisted(() => ({
   backgroundSessions: [] as BackgroundSessionInfo[],
   sessions: [] as Array<{ id: string; title: string }>,
   moveToForeground: vi.fn(),
-  stopBackgroundSession: vi.fn(async () => undefined),
+  stopBackgroundSession: vi.fn(async (_sessionId: string, _backgroundStopAt: number) => true),
   dismissBackgroundSession: vi.fn(async () => undefined),
 }));
 
@@ -120,6 +117,10 @@ const SAMPLE_CRON_JOB: CronJobDefinition = {
   updatedAt: 1_700_000_000_000,
 };
 
+function weeklyRun(status: CronJobExecution['status']): CronJobExecution {
+  return { id: 'exec-1', jobId: SAMPLE_CRON_JOB.id, status, scheduledAt: 1_700_000_000_000, startedAt: 1_700_000_000_000, retryAttempt: 0 };
+}
+
 /** What `delegate_task` leaves in the ledger when the user says "do this in the background". */
 function delegatedTask(overrides: Partial<Task> = {}): Task {
   return {
@@ -156,7 +157,7 @@ function resetFixtures() {
   sessionMock.backgroundSessions = [];
   sessionMock.sessions = [];
   sessionMock.moveToForeground.mockReset();
-  sessionMock.stopBackgroundSession.mockReset();
+  sessionMock.stopBackgroundSession.mockReset().mockResolvedValue(true);
   sessionMock.dismissBackgroundSession.mockReset();
   useBackgroundTaskStore.setState({ tasks: [], settledByTaskId: {}, readFailure: null });
   useMemberViewStore.setState({ viewingMemberId: null });
@@ -308,6 +309,27 @@ describe('SidePanelFourQuestions', () => {
 
     fireEvent.click(screen.getByTestId('sidepanel-scheduled-job-stop'));
     expect(cronMock.updateJob).toHaveBeenCalledWith('job-weekly-summary', { enabled: false });
+  });
+
+  it('says so when a pause or a stop did not go through, and lets the user try again', async () => {
+    sessionMock.backgroundSessions = [
+      { sessionId: 'bg-run-1', title: '整理季度复盘', status: 'running', startedAt: 1_700_000_000_000, backgroundedAt: 1_700_000_010_000 },
+    ];
+    cronMock.allJobs = [SAMPLE_CRON_JOB];
+    cronMock.updateJob.mockRejectedValueOnce(new Error('connection lost'));
+    sessionMock.stopBackgroundSession.mockResolvedValueOnce(false);
+    render(<SidePanelFourQuestions />);
+
+    fireEvent.click(screen.getByTestId('sidepanel-scheduled-job-stop'));
+    expect((await screen.findByTestId('sidepanel-scheduled-job-stop-failed')).textContent)
+      .toBe('没能暂停，任务可能仍会按时运行，请再试一次');
+    fireEvent.click(screen.getByTestId('sidepanel-bg-session-stop'));
+    expect((await screen.findByTestId('sidepanel-bg-session-stop-failed')).textContent)
+      .toBe('没能停止，任务可能还在跑，请再试一次');
+
+    fireEvent.click(screen.getByTestId('sidepanel-scheduled-job-stop'));
+    await waitFor(() => expect(screen.queryByTestId('sidepanel-scheduled-job-stop-failed')).toBeNull());
+    expect(cronMock.updateJob).toHaveBeenCalledTimes(2);
   });
 
   it('renders Compact button when context usage is >= 70% and invokes handleCompact', () => {
@@ -537,7 +559,7 @@ describe('SidePanelFourQuestions', () => {
     vi.useFakeTimers();
     try {
       cronMock.allJobs = [SAMPLE_CRON_JOB];
-      cronMock.latestExecutions = { [SAMPLE_CRON_JOB.id]: { status: 'running' } };
+      cronMock.latestExecutions = { [SAMPLE_CRON_JOB.id]: weeklyRun('running') };
       const { rerender } = render(<SidePanelFourQuestions />);
       expect(screen.getByTestId('sidepanel-scheduled-job-next').textContent).toBe('正在运行');
 
@@ -545,7 +567,7 @@ describe('SidePanelFourQuestions', () => {
       expect(cronMock.syncRunningExecutions).toHaveBeenCalledTimes(1);
 
       cronMock.refresh.mockClear();
-      cronMock.latestExecutions = { [SAMPLE_CRON_JOB.id]: { status: 'completed' } };
+      cronMock.latestExecutions = { [SAMPLE_CRON_JOB.id]: weeklyRun('completed') };
       rerender(<SidePanelFourQuestions key="settled" />);
       expect(screen.getByTestId('sidepanel-scheduled-job-next').textContent).toContain('下次运行');
       expect(cronMock.refresh).toHaveBeenCalledTimes(1);
