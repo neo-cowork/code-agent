@@ -8,9 +8,8 @@
 // this (connector action `sync_before_read`); the mail trigger poller and the workspace index read
 // the local copy without it.
 // The commands also answer "ok" when Mail cannot reach the server, and Mail's scripting has no last-sync
-// time. A readable IMAP or iCloud inbox counts as refreshed only when Mail's sync log shows a fetch for this account
-// since the commands went out. A quiet inbox can be current, and even recent mail can have been moved
-// elsewhere. Message age only selects the warning when there is no evidence of a fetch.
+// time. Confirm a fetch from Mail's log or a fresh envelope arriving in this account's INBOX across
+// the refresh. Neither an unchanged recent message nor activity in another mailbox confirms a fetch.
 // ============================================================================
 
 import { MAIL_APP_SYNC } from '../../../shared/constants';
@@ -73,8 +72,41 @@ function targetAccountLines(account: string | undefined): string[] {
 }
 
 // Only accounts that support synchronize produce IMAPSyncActivity. For the others Mail offers
-// check for new mail only. Require a completed check with a server connection for those accounts.
+// check for new mail only. Their log path requires a completed check with a server connection.
 const IMAP_ACCOUNT = 'account type of acc is imap or account type of acc is iCloud';
+
+// Take both samples inside the two existing Mail calls. Keep identifiers local to this refresh.
+// A failed sample must neither prevent the command nor invalidate a readable, log-confirmed inbox.
+function inboxSample(phase: 'before' | 'after'): string[] {
+  const box = phase === 'before' ? 'initialInbox' : 'inboxRef';
+  return [
+    'set newestText to ""',
+    'try',
+    `set ${box} to mailbox "INBOX" of acc`,
+    `set msgCount to count of messages of ${box}`,
+    'set newestIndex to 1',
+    'if msgCount > 0 then',
+    // Mail orders messages by arrival. Check both ends for reversed order.
+    `set newestDate to date received of message 1 of ${box}`,
+    `set lastDate to date received of message msgCount of ${box}`,
+    'if lastDate > newestDate then',
+    'set newestDate to lastDate',
+    'set newestIndex to msgCount',
+    'end if',
+    'set newestText to my isoDateText(newestDate)',
+    'end if',
+    'on error errorText number errorNumber',
+    'set newestText to "error " & (errorNumber as text)',
+    'end try',
+    'try',
+    'if newestText does not start with "error" then',
+    'set envelopeId to 0',
+    `if msgCount > 0 then set envelopeId to id of message newestIndex of ${box}`,
+    `set end of outputLines to (my sanitizeText(name of acc)) & "|${phase}|" & (my sanitizeText(id of acc)) & "|" & (msgCount as text) & "|" & (envelopeId as text) & "|" & newestText`,
+    'end if',
+    'end try',
+  ];
+}
 
 function syncScript(account: string | undefined): string[] {
   const lines = [...sharedAppleScriptHandlers(), 'tell application "Mail"', 'set outputLines to {}', ...targetAccountLines(account)];
@@ -82,6 +114,7 @@ function syncScript(account: string | undefined): string[] {
     'repeat with acc in targetAccounts',
     'set accName to my sanitizeText(name of acc)',
     'if enabled of acc then',
+    ...inboxSample('before'),
     'try',
     `if ${IMAP_ACCOUNT} then`,
     'synchronize with acc',
@@ -119,20 +152,7 @@ function inboxNewestScript(account: string | undefined): string[] {
     ...targetAccountLines(account),
     'repeat with acc in targetAccounts',
     'if enabled of acc then',
-    'set newestText to ""',
-    'try',
-    'set inboxRef to mailbox "INBOX" of acc',
-    'set msgCount to count of messages of inboxRef',
-    'if msgCount > 0 then',
-    // Mail keeps a mailbox's messages newest first; the far end is read too in case the order is reversed.
-    'set newestDate to date received of message 1 of inboxRef',
-    'set lastDate to date received of message msgCount of inboxRef',
-    'if lastDate > newestDate then set newestDate to lastDate',
-    'set newestText to my isoDateText(newestDate)',
-    'end if',
-    'on error errorText number errorNumber',
-    'set newestText to "error " & (errorNumber as text)',
-    'end try',
+    ...inboxSample('after'),
     'set end of outputLines to my sanitizeText(name of acc) & "|" & newestText',
     'end if',
     'end repeat',
@@ -157,7 +177,36 @@ type SyncLogDiagnostic = {
   cause: keyof typeof SYNC_LOG_DETAILS;
 };
 
+interface InboxSample {
+  accountId: string;
+  count: number;
+  messageId: number;
+  receivedAt: number;
+}
+
+function parseSample(fields: string[]): InboxSample | undefined {
+  const [, , accountId, countText, idText, date] = fields;
+  if (fields.length !== 6 || !accountId || !/^\d+$/.test(countText) || !/^\d+$/.test(idText)) return;
+  const count = Number(countText);
+  const messageId = Number(idText);
+  if (!Number.isSafeInteger(count) || !Number.isSafeInteger(messageId)) return;
+  if (count === 0 && messageId === 0 && !date) return { accountId, count, messageId, receivedAt: 0 };
+  const receivedAt = parseAppleScriptDate(date);
+  if (count && messageId && receivedAt !== null) return { accountId, count, messageId, receivedAt };
+}
+
+function inboxAdvanced(before: InboxSample | undefined, after: InboxSample | undefined, sinceMs: number): boolean {
+  // Bound the arrival to the same freshness window as a reused fetch. Moving old mail into the
+  // inbox, a count change alone, or seeing the same recent envelope twice is insufficient.
+  return !!before && !!after && before.accountId === after.accountId
+    && after.count > before.count && after.messageId !== before.messageId
+    && after.receivedAt > before.receivedAt && after.receivedAt >= sinceMs - MAIL_APP_SYNC.MIN_INTERVAL_MS
+    && after.receivedAt <= Date.now();
+}
+
 interface ScriptOutcome {
+  before?: Map<string, InboxSample | undefined>;
+  inboxArrivals?: string[];
   synced: string[];
   checkedOnly?: string[];
   failures: MailSyncResult['failures'];
@@ -173,8 +222,11 @@ function parseScriptOutput(account: string | undefined, output: string): ScriptO
   }
   const disabled: string[] = [];
   for (const line of output.split('\n').map((item) => item.trim()).filter(Boolean)) {
-    const [name, state, errorNumber, errorText] = line.split('|');
-    if (state === 'ok' || state === 'checked') {
+    const fields = line.split('|');
+    const [name, state, errorNumber, errorText] = fields;
+    if (state === 'before') {
+      (outcome.before ??= new Map()).set(name, parseSample(fields));
+    } else if (state === 'ok' || state === 'checked') {
       outcome.synced.push(name);
       if (state === 'checked') (outcome.checkedOnly ??= []).push(name);
     } else if (state === 'disabled') disabled.push(name);
@@ -215,7 +267,7 @@ function reusedResult(account: string | undefined, now: number): MailSyncResult 
 function logSync(
   account: string | undefined,
   result: MailSyncResult,
-  extra: { settleMs: number; durationMs: number; checkedOnly?: string[]; inboxNewestAt?: InboxNewest; detail?: string; syncLog?: SyncLogDiagnostic[] },
+  extra: { settleMs: number; durationMs: number; checkedOnly?: string[]; inboxNewestAt?: InboxNewest; detail?: string; syncLog?: SyncLogDiagnostic[]; inboxArrivals?: string[] },
 ): void {
   const fields = { account: account ?? null, ...result, ...extra };
   if (result.ok) logger.info('Mail sync before read', fields);
@@ -253,9 +305,12 @@ async function confirmFreshness(
   }
   const readings = new Map<string, InboxReading>();
   const enabled: string[] = [];
+  const after = new Map<string, InboxSample | undefined>();
   for (const line of output.split('\n').map((item) => item.trim()).filter(Boolean)) {
-    const [name, text = ''] = line.split('|');
+    const fields = line.split('|');
+    const [name, text = ''] = fields;
     if (name === ACCOUNT_LINE) enabled.push(text);
+    else if (text === 'after') after.set(name, parseSample(fields));
     else readings.set(name, readInboxLine(text));
   }
   const result: ScriptOutcome = { synced: [], failures: [...outcome.failures], errors: [...outcome.errors] };
@@ -280,6 +335,11 @@ async function confirmFreshness(
     } else if (state === 'offline') {
       result.failures.push({ account: name, reason: 'offline' });
       result.errors.push(`${name}: Mail's sync log shows the account offline`);
+    } else if (typeof reading === 'object' && reading.at === after.get(name)?.receivedAt
+      && enabled.filter(owner => owner === name).length === 1
+      && inboxAdvanced(outcome.before?.get(name), after.get(name), syncedAt)) {
+      result.synced.push(name);
+      (result.inboxArrivals ??= []).push(name);
     } else {
       if (typeof reading === 'object' && Date.now() - reading.at > MAIL_APP_SYNC.STALE_AFTER_MS) {
         result.failures.push({ account: name, reason: 'stale', inboxNewestAt: inboxNewestAt[name] ?? undefined });
@@ -332,6 +392,7 @@ async function runSync(account: string | undefined, startedAt: number, runScript
     ...(checkedOnly.length ? { checkedOnly } : {}),
     ...(inboxNewestAt ? { inboxNewestAt } : {}),
     ...(outcome.errors.length > 0 ? { detail: outcome.errors.join('; ').slice(0, 300) } : {}),
+    ...(outcome.inboxArrivals ? { inboxArrivals: outcome.inboxArrivals } : {}),
     ...(outcome.syncLog ? { syncLog: outcome.syncLog } : {}),
   });
   return result;

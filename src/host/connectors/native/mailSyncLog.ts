@@ -11,7 +11,8 @@
 // inbox of each account, from the moment the sync commands went out.
 // The log names an account as "<first two characters>..."<length chars> unless private data is shown;
 // a label that fits more than one enabled account is not attributed. Anything that cannot be read or
-// attributed is no evidence: the read stays unconfirmed (the caller says so and reuses nothing).
+// attributed is no log evidence. Even an active log can drop individual lines before quarantine.
+// The caller checks the inbox independently for unresolved accounts. Explicit offline evidence wins.
 // With no inbox result, check Mail's broader log: quarantine or silence means the log is unavailable.
 // A failed availability check leaves the read unconfirmed without assuming the log was unavailable.
 // ============================================================================
@@ -49,14 +50,26 @@ function* eventsSince(stdout: string, sinceMs: number): Generator<string> {
   }
 }
 
-async function checkAvailability(sinceMs: number): Promise<LogAvailabilityIssue | undefined> {
+async function checkAvailability(
+  sinceMs: number, unresolved: string[], states: Map<string, InboxSyncLogState>,
+): Promise<LogAvailabilityIssue | undefined> {
   try {
     const stdout = await showMailLog(sinceMs, MAIL_PREDICATE);
     let sawEvent = false;
+    let quarantined = false;
     for (const message of eventsSince(stdout, sinceMs)) {
-      if (message.includes('QUARANTINED DUE TO HIGH LOGGING VOLUME')) return 'quarantined';
       sawEvent = true;
+      if (message.includes('QUARANTINED DUE TO HIGH LOGGING VOLUME')) quarantined = true;
+      // A dropped completion can coincide with an account-level failure outside the IMAP filter.
+      // A broad log may veto an arrival but never confirm one from activity in another folder.
+      const event = message.match(CHECK_LABEL);
+      if (!event || !isFailure(event[2])) continue;
+      const label = message.match(INBOX_LABEL)?.[1] ?? event[1];
+      for (const name of unresolved) {
+        if (labelFits(label, name)) states.set(name, 'offline');
+      }
     }
+    if (quarantined) return 'quarantined';
     return sawEvent ? undefined : 'no_mail_lines';
   } catch {
     return 'availability_check_failed';
@@ -64,6 +77,7 @@ async function checkAvailability(sinceMs: number): Promise<LogAvailabilityIssue 
 }
 
 const INBOX_LABEL = /^\[(.+?) - Inbox\] /;
+const CHECK_LABEL = /^\[(.+?)(?::(?:0x[\da-f]+|<private>))?\] (.+)$/i;
 const REDACTED_LABEL = /^"(.*)\.\.\."<(\d+) chars\b/;
 const FETCHED = 'Sync UIDs operation finished';
 const WENT_OFFLINE = 'went offline';
@@ -94,12 +108,16 @@ const CHECK_EVENTS = [
 ];
 const CHECK_FILTER = CHECK_EVENTS.map(text => `composedMessage CONTAINS "${text}"`).join(' OR ');
 
+function isFailure(step: string): boolean {
+  return /^(Could not connect:|Failed to connect to server|Error fetching|<< Error:)/.test(step) || step.includes(WENT_OFFLINE);
+}
+
 function recordCheck(
   name: string, step: string, phases: Map<string, 'started' | 'connected'>,
   states: Map<string, InboxSyncLogState>,
 ): void {
   if (states.get(name) === 'offline') return;
-  if (/^(Could not connect:|Failed to connect to server|Error fetching|<< Error:)/.test(step) || step.includes(WENT_OFFLINE)) {
+  if (isFailure(step)) {
     states.set(name, 'offline');
   } else if (step.startsWith('Beginning to check for mail with progress')) {
     phases.set(name, 'started');
@@ -133,7 +151,7 @@ export async function readInboxSyncLog(
   const phases = new Map<string, 'started' | 'connected'>();
   for (const message of eventsSince(stdout, sinceMs)) {
     const inbox = message.match(INBOX_LABEL);
-    const check = !inbox && checkedOnly.length ? message.match(/^\[(.+?)(?::(?:0x[\da-f]+|<private>))?\] (.+)$/i) : null;
+    const check = !inbox && checkedOnly.length ? message.match(CHECK_LABEL) : null;
     const label = inbox?.[1] ?? check?.[1];
     if (!label) continue;
     const owners = enabled.filter((name) => labelFits(label, name));
@@ -143,13 +161,15 @@ export async function readInboxSyncLog(
       continue;
     }
     if (!inbox) continue;
-    if (message.includes(WENT_OFFLINE)) states.set(owners[0], 'offline');
+    if (isFailure(message.slice(inbox[0].length))) states.set(owners[0], 'offline');
     else if (message.includes(FETCHED) && states.get(owners[0]) === 'none') states.set(owners[0], 'fetched');
   }
   const unresolved = targets.filter(name => states.get(name) === 'none');
-  const availabilityIssue = unresolved.length ? await checkAvailability(sinceMs) : undefined;
+  const availabilityIssue = unresolved.length ? await checkAvailability(sinceMs, unresolved, states) : undefined;
   if (availabilityIssue === 'quarantined' || availabilityIssue === 'no_mail_lines') {
-    for (const name of unresolved) states.set(name, 'unavailable');
+    for (const name of unresolved) {
+      if (states.get(name) === 'none') states.set(name, 'unavailable');
+    }
   }
   return { states, availabilityIssue };
 }

@@ -234,6 +234,29 @@ describe('Mail sync log availability through list_messages', () => {
   });
 });
 
+it.each([['IMAP', 'ok'], ['POP', 'checked'], ['Exchange', 'checked']])(
+  'chat list_messages: %s inbox arrival confirms only its own account despite quarantine', async (account, state) => {
+    const received = localIso(clock + 1_000);
+    syncReplies = [`${account}|before|A|0|0|\n${account}|${state}\nWork|before|B|0|0|\nWork|ok`];
+    inboxReplies = [`${account}|after|A|1|642|${received}\n${account}|${received}\nWork|after|B|0|0|\nWork|\n#account|${account}\n#account|Work`];
+    logReplies = [logReply()];
+    availabilityReply = quarantineLine();
+    const all = await runMail({ action: 'list_messages', mailbox: 'INBOX' });
+    expect(all.ok && all.meta?.mailSync).toEqual({
+      ok: false, accounts: [account], failures: [{ account: 'Work', reason: 'not_fetched' }], reused: false,
+    });
+    const [sync, inbox] = scripts();
+    const sample = sync.script.indexOf('set initialInbox to mailbox "INBOX" of acc');
+    expect(sample).toBeGreaterThan(0);
+    expect(sample).toBeLessThan(sync.script.indexOf('synchronize with acc'));
+    expect(sync.script.join('\n')).toContain('"|before|" & (my sanitizeText(id of acc))');
+    expect(inbox.script.join('\n')).toContain('"|after|" & (my sanitizeText(id of acc))');
+    const named = await startMail({ action: 'list_messages', account, mailbox: 'INBOX' });
+    expect(named.ok && named.meta?.mailSync).toEqual({ ok: true, accounts: [account], failures: [], reused: true });
+    expect(named.ok && named.output).toMatch(/^邮件列表/);
+  },
+);
+
 describe('mail list_messages on Mac Mail: refresh first', () => {
   it('syncs the named account, waits SETTLE_MS, then lists; the output is unchanged when the sync is confirmed', async () => {
     const pending = startMail({ action: 'list_messages', account: '163', mailbox: 'INBOX', limit: 25 });

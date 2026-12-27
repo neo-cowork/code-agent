@@ -43,42 +43,7 @@ it.each([
     stdout: args.at(-1) === 'process == "Mail"' && eventMessage
       ? JSON.stringify({ eventMessage, timestamp: logTime(Date.now()) }) : '',
   }));
-  let messages: Message[] = [];
-  state.orchestrator = {
-    setExecutionTopology: vi.fn(),
-    getMessages: () => messages,
-    sendMessage: async () => {
-      const call: ToolCall = {
-        id: 'call-mail', name: mailSchema.name, arguments: { action: 'list_messages', account, mailbox: 'INBOX' },
-      };
-      const result = await getToolResolver().execute(mailSchema.name, call.arguments, {
-        workingDirectory: process.cwd(), currentToolCallId: call.id,
-        abortSignal: new AbortController().signal, requestPermission: async () => true,
-      } as never);
-      expect(result.success).toBe(true);
-      messages = [
-        { id: 'u1', role: 'user', content: 'morning triage', timestamp: 1 },
-        { id: 'a1', role: 'assistant', content: '', toolCalls: [call], timestamp: 2 },
-        { id: 't1', role: 'tool', content: result.output ?? '', timestamp: 3, toolResults: sanitizeToolResultsForHistoryWithCalls([{ toolCallId: call.id, ...result }], [call]) },
-        { id: 'final', role: 'assistant', content: MUST_TODAY_ANSWER, timestamp: 4 },
-      ];
-    },
-  };
-  const template = CRON_TEMPLATES.find(item => item.id === 'morning-triage');
-  if (!template) throw new Error('morning-triage template not found');
-  const service = getCronService();
-  const job = await service.createJob(buildCronJobInput(template.generate({}, 'zh')));
-  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
-  const settled = service.triggerJob(job.id);
-  try {
-    await vi.advanceTimersByTimeAsync(MAIL_APP_SYNC.SETTLE_MS);
-  } finally {
-    vi.useRealTimers();
-  }
-  const execution = await settled;
-  const result = loadRecentCronExecutions(5).find(item => item.id === execution?.id)?.result as
-    { digest: { summary: string } } | undefined;
-  expect(execution?.status).toBe('completed');
+  const result = await runTriage(account);
   expect(result).toMatchObject(stale
     ? { urgency: 'can_wait', mailSyncStale: true }
     : { urgency: 'can_wait', mailSyncUnconfirmed: true });
@@ -92,4 +57,126 @@ it.each([
       detail: `${account}: ${detail}`, syncLog: [{ account, state: logState, cause }],
     })],
   ]);
+});
+
+async function runTriage(account: string) {
+  let messages: Message[] = [];
+  state.orchestrator = {
+    setExecutionTopology: vi.fn(),
+    getMessages: () => messages,
+    sendMessage: async () => {
+      const call: ToolCall = {
+        id: 'call-mail', name: mailSchema.name, arguments: { action: 'list_messages', account, mailbox: 'INBOX' },
+      };
+      const result = await getToolResolver().execute(mailSchema.name, call.arguments, {
+        workingDirectory: process.cwd(), currentToolCallId: call.id,
+        abortSignal: new AbortController().signal, requestPermission: async () => true,
+      } as never);
+      expect(result.success).toBe(true);
+      expect(result.output).toContain('今天11:00前必须本人到场签合同');
+      messages = [
+        { id: 'u1', role: 'user', content: 'morning triage', timestamp: 1 },
+        { id: 'a1', role: 'assistant', content: '', toolCalls: [call], timestamp: 2 },
+        { id: 't1', role: 'tool', content: result.output ?? '', timestamp: 3, toolResults: sanitizeToolResultsForHistoryWithCalls([{ toolCallId: call.id, ...result }], [call]) },
+        { id: 'final', role: 'assistant', content: MUST_TODAY_ANSWER, timestamp: 4 },
+      ];
+    },
+  };
+  const template = CRON_TEMPLATES.find(item => item.id === 'morning-triage');
+  if (!template) throw new Error('morning-triage template not found');
+  const service = getCronService();
+  const job = await service.createJob(buildCronJobInput(template.generate({}, 'zh')));
+  if (!vi.isFakeTimers()) vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  const settled = service.triggerJob(job.id);
+  try {
+    await vi.advanceTimersByTimeAsync(MAIL_APP_SYNC.SETTLE_MS);
+  } finally {
+    vi.useRealTimers();
+  }
+  const execution = await settled;
+  const result = loadRecentCronExecutions(5).find(item => item.id === execution?.id)?.result as
+    { digest: { summary: string } } | undefined;
+  expect(execution?.status).toBe('completed');
+  return result;
+}
+
+const quarantine = 'QUARANTINED DUE TO HIGH LOGGING VOLUME';
+
+it.each([
+  ['quarantine', true],
+  ['silent', true],
+  ['contract already local and another arrival', true],
+  ['dropped', true],
+  ['offline', false],
+  ['account failure after quarantine', false],
+  ['unchanged', false],
+  ['unreadable', false],
+  ['other folders', false],
+  ['different account ID', false],
+  ['duplicate display name', false],
+  ['old envelope', false],
+  ['future date', false],
+  ['count alone', false],
+] as const)('CronService.triggerJob with missing inbox completion: %s', async (scenario, confirmed) => {
+  const account = `Work-${scenario}`;
+  const now = new Date(2026, 11, 5, 8, 30);
+  const local = (offset: number) => new Date(now.getTime() + offset - now.getTimezoneOffset() * 60_000).toISOString().slice(0, 19);
+  const received = local(scenario === 'old envelope' ? -3_600_000 : scenario === 'future date' ? 60_000 : 2_000);
+  const unchanged = scenario === 'other folders' || scenario === 'unchanged';
+  const alreadyLocal = scenario === 'contract already local and another arrival';
+  const before = alreadyLocal ? `1|642|${local(-10_000)}` : unchanged ? `2|642|${local(-10_000)}` : `1|641|${local(-7_200_000)}`;
+  const newest = unchanged ? local(-10_000) : received;
+  const id = scenario === 'different account ID' ? 'account-B' : 'account-A';
+  const after = `2|${alreadyLocal ? 643 : scenario === 'count alone' ? 641 : 642}|${newest}`;
+  state.runProcess.mockImplementation(async (_file: string, args: string[]) => {
+    if (args.includes('synchronize with acc')) {
+      return { stdout: `${account}|before|account-A|${before}\n${account}|ok` };
+    }
+    if (args.includes('set inboxRef to mailbox "INBOX" of acc')) {
+      const enabled = `#account|${account}`;
+      return { stdout: [
+        `${account}|after|${id}|${after}`,
+        `${account}|${scenario === 'unreadable' ? 'error -1728' : newest}`,
+        enabled, ...(scenario === 'duplicate display name' ? [enabled] : []),
+      ].join('\n') };
+    }
+    if (args.includes('set msgRefs to messages of targetMailbox')) {
+      const contract = LIST_OUTPUT.replace('2026-12-05T07:40:00', alreadyLocal ? local(-10_000) : newest);
+      return { stdout: alreadyLocal ? `643|FYI|info@example.com|${newest}|true\n${contract}` : contract };
+    }
+    throw new Error('unexpected Mail script');
+  });
+  state.runLog.mockImplementation(async (_file: string, args: string[]) => {
+    const event = (eventMessage: string) => JSON.stringify({ timestamp: logTime(Date.now()), eventMessage });
+    const broad = args.at(-1) === 'process == "Mail"';
+    if (scenario === 'offline') return { stdout: event(`[${account} - Inbox] Stopping because account went offline`) };
+    if (scenario === 'other folders') return { stdout: ['Sent', 'Archive', 'Trash'].map(
+      folder => event(`[${account} - ${folder}] Sync UIDs operation finished`),
+    ).join('\n') };
+    if (scenario === 'dropped') return { stdout: broad
+      ? (event('Mail activity') + '\n').repeat(20_000)
+      : event(`[${account} - Inbox] Created mailbox sync task`) };
+    if (!broad || scenario === 'silent') return { stdout: '' };
+    return { stdout: scenario === 'account failure after quarantine'
+      ? [event(quarantine), event(`[${account}] Failed to connect to server`)].join('\n') : event(quarantine) };
+  });
+
+  vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+  vi.setSystemTime(now);
+  const result = await runTriage(account);
+  expect(result).toMatchObject({ urgency: confirmed ? 'must_today' : 'can_wait' });
+  expect(state.notifyTaskComplete).toHaveBeenCalledTimes(confirmed ? 1 : 0);
+  if (confirmed) {
+    expect(result?.digest.summary).toContain('urgency: must_today\n今天必须处理：客户要求你今天 11:00 前本人到场签合同');
+    expect(state.notifyTaskComplete.mock.calls[0][1]).toEqual({ force: true, urgent: true });
+    expect(state.log.info).toHaveBeenCalledWith('Mail sync before read', expect.objectContaining({
+      accounts: [account], inboxArrivals: [account], reused: false,
+    }));
+  } else {
+    expect(result?.digest.summary).toMatch(/^urgency: can_wait\n/);
+    expect(state.log.warn).toHaveBeenCalledWith('Mail sync before read', expect.objectContaining({
+      failures: [{ account, reason: scenario === 'unreadable' ? 'script_error'
+        : scenario === 'offline' || scenario === 'account failure after quarantine' ? 'offline' : 'not_fetched' }],
+    }));
+  }
 });
