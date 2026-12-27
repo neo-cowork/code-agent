@@ -290,6 +290,7 @@ describe('deferred tool preload', () => {
     'Please change this role proactivity to daily',
     'From now on only message me once a day and never bring up weather',
     'One message a day is enough',
+    'Please send a new confirmation card to schedule one wake per day at 09:00 for the daily brief. Keep my other settings unchanged.',
     "Don't mention the weather again",
     'Stop bothering me so much',
     'Stop reaching out to me on your own',
@@ -384,6 +385,12 @@ describe('deferred tool preload', () => {
       true,
     ],
     [
+      '4 idle wakes in the last 7 days (primary source: schedule)',
+      "No changes were made — Suzhen's settings stay as they are.",
+      'Please send a new confirmation card to schedule one wake per day at 09:00 for the daily brief. Keep my other settings unchanged.',
+      true,
+    ],
+    [
       '帮我总结会议纪要',
       '好的，要按主题还是按行动项整理？',
       '按行动项整理吧。',
@@ -406,6 +413,7 @@ describe('deferred tool preload', () => {
       'Every morning I check the weather',
       'What is the weather like today?',
       'What is my wake up schedule for the flight tomorrow?',
+      'I noticed one wake per day in the baby monitor history.',
     ]) {
       expect(getDeferredToolsToPreloadForTurn(runtime({
         messages: [{ id: 'm1', role: 'user', content, timestamp: 1 }],
