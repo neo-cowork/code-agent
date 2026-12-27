@@ -1,5 +1,6 @@
 import type { Client } from '@modelcontextprotocol/client';
 import { MCP_TIMEOUTS } from '../../shared/constants';
+import { runningBundlePids } from './cuaRunningApps';
 import { parseCuaAppRecords } from '../permissions/cuaAppTarget';
 import { CUA_DRIVER_SERVER_NAME } from './types';
 
@@ -15,9 +16,10 @@ async function runningPids(client: Client, bundle: string, signal?: AbortSignal)
     });
     if (result.isError) return pids;
     const apps = parseCuaAppRecords({ structured: result.structuredContent, output: null }, 'apps');
+    const verified = await runningBundlePids(bundle, signal);
     for (const { bundle_id: bundleId, running, pid } of apps ?? []) {
       if (bundleId === bundle && (running === true || running === undefined)
-        && typeof pid === 'number' && Number.isSafeInteger(pid) && pid > 0) {
+        && typeof pid === 'number' && Number.isSafeInteger(pid) && pid > 0 && verified.has(pid)) {
         pids.add(pid);
       }
     }
@@ -36,9 +38,8 @@ export async function reconcileCuaLaunchAppPid(
   const data = raw && typeof raw === 'object' && !Array.isArray(raw)
     ? raw as Record<string, unknown> : undefined;
   const bundle = args.bundle_id ?? data?.bundle_id;
-  if (typeof bundle !== 'string' || !bundle.trim()) return receipt;
-
-  const live = await runningPids(client, bundle.trim(), signal);
+  const live = typeof bundle === 'string' && bundle.trim()
+    ? await runningPids(client, bundle.trim(), signal) : new Set<number>();
   const reported = data?.pid;
   // With multiple instances only a verified original PID disambiguates the target.
   const pid = typeof reported === 'number' && live.has(reported)
@@ -54,7 +55,10 @@ export async function reconcileCuaLaunchAppPid(
   // Window handles from a different process cannot be attributed to the replacement.
   if (pid !== reported && Array.isArray(data?.windows) && data.windows.length) {
     structuredContent.windows = [];
-    structuredContent.window_ready = false;
+    if ('window_ready' in structuredContent) structuredContent.window_ready = false;
+    if (data.launch_state && typeof data.launch_state === 'object') {
+      structuredContent.launch_state = { ...data.launch_state, window_ready: false };
+    }
   }
   const message = pid === undefined
     ? 'Launch PID unconfirmed. Call list_apps first to confirm the running app before targeting it.'
