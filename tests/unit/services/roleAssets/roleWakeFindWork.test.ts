@@ -675,6 +675,21 @@ describe('roleWakeFindWork — ① wakeRole 行为', () => {
       storeWakeProposalsFromWake({ roleId, finalOutput: PROPOSALS_FENCE([item]) });
 
     it.each([
+      {
+        variant: 'reviews as the object of a generic action',
+        original: proposal('App Store reviews', 'App feedback monitor', 'Monitor reviews', 'Check reviews every Friday'),
+        repeat: proposal('Weekly App Store reviews', 'Store review coordinator', 'Monitor reviews', 'Check reviews every Friday'),
+      },
+      {
+        variant: 'checks as the object after an action rewrite',
+        original: invoice('Review checks on Mondays', 'Track checks'),
+        repeat: billing('Monitor checks weekly', 'Follow up on checks'),
+      },
+      {
+        variant: 'unchanged duties containing a separator',
+        original: invoice('Review payments', 'Track invoices | monitor refunds'),
+        repeat: billing('Check tax records', 'Track invoices | monitor refunds'),
+      },
       { variant: 'on Friday mornings → Friday mornings', original: friday, repeat: bare },
       { variant: 'Friday mornings → on Friday mornings', original: bare, repeat: friday },
       ...['every Friday', 'Fridays', 'Fri morning', 'weekly', '', 'on Wednesdays',
@@ -752,6 +767,20 @@ describe('roleWakeFindWork — ① wakeRole 行为', () => {
         variant: 'shared calendar and generic verbs alone',
         original: invoice('Review every Friday morning at 10:30 AM'),
         other: billing('Review every Friday morning at 10:30 AM', 'Track candidates'),
+      },
+      {
+        variant: 'different objects that can both be verbs',
+        original: invoice('Check reviews every Friday', 'Monitor reviews'),
+        other: billing('Check audits every Friday', 'Monitor audits'),
+      },
+      {
+        variant: 'third person verbs without objects in a shared routine',
+        original: invoice('Reviews weekly'), other: billing('Reviews weekly', 'Track candidates'),
+      },
+      {
+        variant: 'third person verbs with unrelated objects',
+        original: invoice('Reviews invoices', 'Monitors invoices'),
+        other: billing('Reviews candidates', 'Monitors candidates'),
       },
       {
         variant: 'no work objects in either field',

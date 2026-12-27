@@ -114,12 +114,8 @@ function parseWakeProposals(input: {
   }
   for (const { title, roleKeys: keys } of input.dismissed) {
     keys?.forEach((key) => seenRoleKeys.add(key));
-    // Old records have only the compact duties|routine key. It can match
-    // exactly, but only the second, original pair preserves word boundaries.
-    const pair = keys?.filter((key) => key.includes('|'))[1];
-    if (!pair) continue;
-    const separator = pair.indexOf('|');
-    seenWork.push(roleWork(title, pair.slice(0, separator), pair.slice(separator + 1), true));
+    const work = dismissedWork(title, keys ?? []);
+    if (work) seenWork.push(work);
   }
   const proposals: RoleWakeProposal[] = [];
   for (const item of parsed as unknown[]) {
@@ -208,7 +204,14 @@ function workField(text: string) {
   const words = Array.from(segmenter.segment(work))
     .filter(({ isWordLike, segment }) => isWordLike && segment.length > 1 && !connectors.has(segment))
     .map(({ segment }) => segment);
-  const objects = new Set(words.filter((word) => !actions.test(word) && !roles.test(word)));
+  // "Reviews invoices" starts with a verb. After a predicate, an ambiguous
+  // plural can be the object instead ("monitor reviews", "track checks").
+  const predicate = words.findIndex((word) => actions.test(word));
+  const objects = new Set(words.filter((word, index) => {
+    if (roles.test(word)) return false;
+    if (!actions.test(word)) return true;
+    return predicate >= 0 && index > predicate && word.endsWith('s');
+  }));
   // Field equality retains the action. Generic instructions alone identify no job.
   return { text: objects.size ? words.join(' ') : '', objects };
 }
@@ -228,6 +231,20 @@ function roleWork(title: string, responsibilities: string, initialRoutine: strin
 }
 
 type RoleWork = ReturnType<typeof roleWork>;
+
+function dismissedWork(title: string, keys: readonly string[]): RoleWork | undefined {
+  // Existing records hold a compact pair and then the original text. Use the
+  // compact duty to distinguish the field boundary from pipes in the duty.
+  const [compact, original] = keys.filter((key) => key.includes('|'));
+  if (!original) return; // Compact-only entries still participate in exact matching.
+  const [duty] = compact.split('|');
+  for (let i = original.indexOf('|'); i >= 0; i = original.indexOf('|', i + 1)) {
+    const responsibilities = original.slice(0, i);
+    if (normalizeTopic(responsibilities) === duty) {
+      return roleWork(title, responsibilities, original.slice(i + 1), true);
+    }
+  }
+}
 
 function sameRoleWork(candidate: RoleWork, previous: RoleWork): boolean {
   // A dismissal applies to either unchanged field. Pending cards can share
