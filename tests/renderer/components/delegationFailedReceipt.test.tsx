@@ -418,6 +418,25 @@ function failedDelegateTask(failure: Task['failure'], extra: Partial<Task> = {})
 }
 
 describe('FB-6209 Retry after a task that already clicked, pressed a key or typed', () => {
+  it('keeps the receipt and retry guard with the named task when another session reused the call id', () => {
+    const call = failedDelegateTask({ message: '按下 Return 键，结果还没有确认。' }, { sentActions: true });
+    mocks.tasks.unshift({
+      ...mocks.tasks[0], id: 'other-task', sessionId: 'other-session', sentActions: undefined,
+      failure: { message: '已保存 decisions.md。' },
+    });
+    const view = render(<ToolCallDisplay toolCall={call} index={0} total={1} />);
+    expect(view.getByTestId('delegation-failure').textContent).toContain('Return');
+    expect(view.container.textContent).not.toContain('decisions.md');
+    fireEvent.click(view.getByTestId('delegation-retry'));
+    expect(view.getByTestId('delegation-retry-check-first')).toBeTruthy();
+    expect(mocks.sendPrompt).not.toHaveBeenCalled();
+
+    mocks.tasks.pop();
+    view.rerender(<ToolCallDisplay toolCall={call} index={0} total={1} />);
+    expect(view.queryByTestId('delegation-retry')).toBeNull();
+    expect(view.container.textContent).not.toContain('decisions.md');
+  });
+
   it.each(['zh', 'en'] as const)('shows the idle check before retrying a sent key in %s', (locale) => {
     mocks.language = locale;
     const message = formatSessionCommandTaskIdleFailure({

@@ -362,7 +362,8 @@ function derivePresentation(
     const declined = toolCall.result.success && declinedTaskName(toolCall.name, toolCall.result.metadata);
     if (declined) return { state: 'declined', title: declined, outputs: [], activityIds: [] };
     const taskId = delegatedBackgroundTaskId(toolCall);
-    const task = tasks.find((candidate) => candidate.toolCallId === toolCall.id || candidate.id === taskId);
+    // Model call IDs can repeat across sessions. Never borrow another task's actions or retry guard.
+    const task = tasks.find((candidate) => taskId ? candidate.id === taskId : candidate.toolCallId === toolCall.id);
     return task ? fromTask(task, t) : null;
   }
   if (toolCall.name === 'spawn_agent') {
