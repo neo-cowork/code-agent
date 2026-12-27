@@ -137,3 +137,124 @@ Restored both files from `/tmp/*.bak` and re-ran `npx vitest run --maxWorkers=2 
 4. **FB-2342 already partially landed on `origin/main`**: `SidebarCapabilityZone.tsx` already had the persistent left-sidebar Local Operations entry (`sidebar-capability-local-ops`), and `BrowserAgentWindowOverflowMenu.tsx` already used `电脑操作与授权` / `Computer control & permissions`. I audited both in the design doc and added a matching persistent **Local Operations / 本机操作** entry directly in Q3 (**Connectors**) of the right side panel.
 
 证据档位：static-contract + hermetic-protocol + fault-injection + real-runtime（web-build Playwright E2E + live CronService；LLM dogfood 待本机 `~/.ship/grab/realrun-dev-model` 补验）
+
+---
+
+## Rework r2 (2026-12-26)
+
+### Gaps Addressed
+
+#### G1 — Acceptance ② (Chinese Context unit & plain localized copy)
+- **Root cause in r1**: `SidePanelFourQuestions.tsx` reused `t.taskStatusPanels.contextHealth.tokensFraction` (`'{used} / {max} Token'`) and `formatContextTokenNumber` (`128.0k`), causing `sidepanel-1200-zh.png` and `sidepanel-390-zh.png` to display `"0 / 128.0k Token"`.
+- **Fix**:
+  - Added dedicated localized strings under `workbenchTabsZh.workbenchTabs.sidePanelFourQuestions` (`contextUnit: '词元'`, `contextTenThousand: '{n}万'`, `contextFraction: '{used} / {max} 词元'`, `contextWindowUnknownSummary`, `contextWindowUnknownSubline`, `contextFreedTokens`, `contextSourceBucketTitle`) and matching English entries in `workbenchTabsEn` preserving `'Token'` and `k`/`M` formatting (`src/renderer/i18n/workbenchTabs.ts`).
+  - Added `formatSidePanelTokenCount()` in `src/renderer/components/TaskPanel/SidePanelFourQuestions.tsx` (zero CJK literals in component; formats `>= 10_000` in `zh` as `{n}万` and `< 10_000` with `zh-CN` grouping, while delegating `en` to `formatContextTokenNumber`). Left `ContextHealthDetailPopover.tsx` and `taskStatusPanels.ts` untouched so existing popover contracts stay intact.
+- **Screenshot self-check (all 4 width/locale screenshots recaptured and visually inspected)**:
+  - `docs/design/neo-sidepanel-four-questions-assets/sidepanel-1200-zh.png` (1200×800, zh, `scrollWidth <= innerWidth`): Q1 `环境 / 网页工作区 / 暂未绑定文件夹`; Q2 `上下文 / 0% 已用 · 剩余 100% / 0 / 12.8万 词元` (zero `Token`, zero `k`/`M`); Q3 `连接器 / 暂未连接外部服务 / 本机操作`; Q4 `后台任务 / 每周三页周报汇总 / 下次运行：12/28 09:00 / 暂停`. Secondary panel verified closed by default before opening (`titlebar-expand-workbench` visible, `sidepanel-four-questions` count `0` both initially and after reload).
+  - `docs/design/neo-sidepanel-four-questions-assets/sidepanel-390-zh.png` (390×844, zh, `scrollWidth <= innerWidth`): Q2 displays `0% 已用 · 剩余 100%` and `0 / 12.8万 词元` with zero English units, zero clipping, zero horizontal overflow.
+  - `docs/design/neo-sidepanel-four-questions-assets/sidepanel-1200-en.png` (1200×800, en, `scrollWidth <= innerWidth`): English preserved (`0% used · 100% remaining`, `0 / 128.0k Token`, `Environment`, `Context`, `Connectors` + `Local Operations`, `Background tasks`).
+  - `docs/design/neo-sidepanel-four-questions-assets/sidepanel-390-en.png` (390×844, en, `scrollWidth <= innerWidth`): English formatting preserved cleanly at 390px with zero overflow.
+- **Result**: **PASS**
+
+#### G2 — Acceptance ③ (Live 3-page weekly-report background task + scheduled task + real in-place Stop)
+- **Additional real bug caught and fixed during r2**: `BackgroundRunSettlement` settles user-stopped background sessions with `status: 'completed'` and `completionMessage: 'USER_CANCELLED'`. Previously `SidePanelFourQuestions.tsx` checked `session.status === 'completed'` before `USER_CANCELLED`, which would misrender a stopped background task as green `已完成`. Replaced with `resolveBackgroundTerminalKey(session)` from `src/renderer/utils/terminalWord.ts` so stopped sessions render `CircleStop`, `data-status="stopped"`, and `已停止` / `Stopped` with Clear replacing Stop.
+- **What ran and passed in real runtime (`tests/e2e/sidepanel-four-questions.spec.ts` Test 2)**:
+  - Executed against the real built `dist/web/webServer.cjs` + Chromium (`1200×800`, zh) with a real bound workspace folder (`neo-sidepanel-demo/weekly-reports`) containing 3 HTML weekly-report pages (`page-1-engineering.html`, `page-2-product.html`, `page-3-design.html`), a real enabled scheduled task (`每周三页周报汇总`, `scheduleType: 'cron'`, `0 9 * * 1`, persisted cleanly in SQLite), and a local OpenAI-compatible HTTP SSE model server configured via `models.providers.openai.baseUrl` (`http://127.0.0.1:<port>/v1`).
+  - **Turn 1**: Executed 3 real `Read` tool calls against the 3 pages in the bound folder (`toolResultCount: 3`), populating real non-zero `contextHealth` (`22% 已用 · 剩余 78%`, `2.8万 / 12.8万 词元`, colored 4-segment bar, and itemized plain Chinese breakdown).
+  - **Turn 2**: Sent `"后台把这 3 个网页整理成周报，好了告诉我"`, moved the actively streaming session to background via real `POST /api/background/move-to-background`, confirmed the live running row (`后台整理三页网页周报`, `data-status="running"`, ticking elapsed duration `1秒`, red inline **停止** button) alongside the scheduled task (`每周三页周报汇总`, `下次运行：12/28 09:00`, **暂停** button).
+  - **In-place Stop**: Clicked `sidepanel-bg-session-stop` (**停止**) on `后台整理三页网页周报` -> verified real server-side stream abort (`aborted: true`), chat displayed `任务已停止`, and the side panel row transitioned in place to `data-status="stopped"`, `CircleStop` icon, `已停止` subline, Stop button removed, and Clear icon button shown.
+  - **Sanitized raw run summary (`[SIDEPANEL_LIVE_RUN_SUMMARY]`)**:
+    ```json
+    {"envFolder":"neo-sidepanel-demo/weekly-reports","contextSummary":"22% 已用 · 剩余 78%","contextCapacity":"2.8万 / 12.8万 词元","contextBreakdownLines":["Neo 基础设定","1.1万 词元 · 37.7%","可用工具说明","1.4万 词元 · 50.6%","文件读取","859 词元 · 3.0%","对话","2,464 词元 · 8.7%"],"scheduledNextRun":"下次运行：12/28 09:00","stoppedRowStatus":"stopped","stoppedRowSubline":"已停止","modelServerStats":{"readToolTurnReceived":true,"warmupSummaryCompleted":true,"backgroundTurnReceived":true,"toolResultCount":3,"aborted":true}}
+    ```
+- **Honest cloud-sandbox boundary**: External LLM dogfood credentials (`~/.ship/grab/realrun-dev-model`) are not provisioned in this cloud sandbox (`AGENTS.md §8`). While the real built `webServer.cjs`, `OpenAIProvider`, `Read` tool execution, `ContextAssembly`, `BackgroundTaskManager`, `CronService`, and Chromium UI ran end-to-end against the local OpenAI-compatible HTTP endpoint above, an external-provider run with `~/.ship/grab/realrun-dev-model` remains **PENDING ON PROVISIONED WORKER**.
+- **Result**: **PARTIAL** (real built webServer + Chromium live background run, abort, stopped state, and annotated screenshots proven via local OpenAI-compatible HTTP endpoint; external `~/.ship/grab/realrun-dev-model` credentials unavailable in cloud sandbox).
+
+#### G3 — Acceptance ④ / ⑤ (Expected gain — same-run originals + section-by-section annotated screenshots)
+- **Same-run originals & annotated screenshots** (all 4 visually inspected):
+  - Running (original): `docs/design/neo-sidepanel-four-questions-assets/sidepanel-live-running-zh.png`
+  - Running (annotated): `docs/design/neo-sidepanel-four-questions-assets/sidepanel-live-running-annotated-zh.png`
+  - After clicking Stop (original): `docs/design/neo-sidepanel-four-questions-assets/sidepanel-live-stopped-zh.png`
+  - After clicking Stop (annotated): `docs/design/neo-sidepanel-four-questions-assets/sidepanel-live-stopped-annotated-zh.png`
+- **What each annotated section proves at a glance**:
+  - **① 环境（在哪干活）**: Displays `网页工作区` and bound test folder `neo-sidepanel-demo/weekly-reports` (no personal home path leak, no unbound placeholder).
+  - **② 上下文（还剩多少空间）**: Displays `22% 已用 · 剩余 78%`, `2.8万 / 12.8万 词元`, colored 4-segment bar, and plain Chinese breakdown (`Neo 基础设定 1.1万 词元 · 37.7%`, `可用工具说明 1.4万 词元 · 50.6%`, `文件读取 859 词元 · 3.0%`, `对话 2,464 词元 · 8.7%`) with zero English units.
+  - **③ 连接器（可用外部服务）**: Displays accurate empty state (`暂未连接外部服务`), `管理` shortcut, and persistent full-width `本机操作` entry (FB-2342).
+  - **④ 后台任务（正在跑什么、怎么停）**: In the running screenshot, displays active background report `后台整理三页网页周报` (`1秒`, spinner, red inline **停止** button) plus scheduled task `每周三页周报汇总` (`下次运行：12/28 09:00`, **暂停** button); in the stopped screenshot, shows `后台整理三页网页周报` transitioned in place to `已停止` with Clear button while the scheduled task remains intact.
+- **Result**: **PARTIAL** (non-idle populated bound-folder + real-context + live-Stop proof completed on real web build + Chromium; external `~/.ship/grab/realrun-dev-model` dogfood confirmation remains pending provisioned worker).
+
+---
+
+### Reverse Mutation (r2, restored from `/tmp/*.bak` copies — never `git checkout`)
+
+#### Mutation A — G1 Chinese unit regression
+Mutated backed-up `src/renderer/i18n/workbenchTabs.ts` (`contextUnit: '词元' -> 'Token'`, `contextFraction: '{used} / {max} 词元' -> '{used} / {max} Token'`) and `src/renderer/components/TaskPanel/SidePanelFourQuestions.tsx` (`formatSidePanelTokenCount` forced to English `formatContextTokenNumber`).
+
+Raw failing output (`MUTATION_A_EXIT=1`):
+```text
+ FAIL  tests/renderer/components/sidePanelFourQuestions.test.tsx > SidePanelFourQuestions > uses plain Chinese units in Context summary and breakdown while preserving English (G1)
+AssertionError: expected '0 / 128.0k Token' to contain '词元'
+
+Expected: "词元"
+Received: "0 / 128.0k Token"
+
+ ❯ tests/renderer/components/sidePanelFourQuestions.test.tsx:310:28
+ Test Files  1 failed (1)
+      Tests  1 failed | 7 passed (8)
+```
+Restored from `/tmp/workbenchTabs.ts.bak` and `/tmp/SidePanelFourQuestions.tsx.bak`, reran `npx vitest run --maxWorkers=2 --no-color tests/renderer/components/sidePanelFourQuestions.test.tsx`:
+```text
+ ✓ tests/renderer/components/sidePanelFourQuestions.test.tsx (8 tests) 427ms
+ Test Files  1 passed (1)
+      Tests  8 passed (8)
+```
+
+#### Mutation B — Layout + default-closed (#2837) guard (retained & rerun on 8-test suite)
+Mutated backed-up `src/renderer/stores/appStore.ts` (`workbenchCollapsed: true -> false`) and `src/renderer/components/TaskPanel/SidePanelFourQuestions.tsx` (replaced body with `return null;`).
+
+Raw failing output (`MUTATION_B_EXIT=1`):
+```text
+ FAIL  tests/renderer/components/sidePanelFourQuestions.test.tsx > SidePanelFourQuestions > keeps the secondary panel closed by default (#2837)
+AssertionError: expected false to be true // Object.is equality
+ FAIL  tests/renderer/components/sidePanelFourQuestions.test.tsx > SidePanelFourQuestions > answers all four user questions with plain localized copy in zh and en
+ FAIL  tests/renderer/components/sidePanelFourQuestions.test.tsx > SidePanelFourQuestions > wires persistent Local Operations entry (FB-2342) even when no connectors are connected
+ FAIL  tests/renderer/components/sidePanelFourQuestions.test.tsx > SidePanelFourQuestions > wires inline Stop for running background sessions and inline Pause for scheduled tasks
+ FAIL  tests/renderer/components/sidePanelFourQuestions.test.tsx > SidePanelFourQuestions > renders Compact button when context usage is >= 70% and invokes handleCompact
+ FAIL  tests/renderer/components/sidePanelFourQuestions.test.tsx > SidePanelFourQuestions > uses plain Chinese units in Context summary and breakdown while preserving English (G1)
+ FAIL  tests/renderer/components/sidePanelFourQuestions.test.tsx > SidePanelFourQuestions > renders stopped state (not completed) when a background session settles as USER_CANCELLED
+ Test Files  1 failed (1)
+      Tests  7 failed | 1 passed (8)
+```
+Restored from `/tmp/appStore.ts.bak` and `/tmp/SidePanelFourQuestions.tsx.bak`, reran `npx vitest run --maxWorkers=2 --no-color tests/renderer/components/sidePanelFourQuestions.test.tsx`:
+```text
+ ✓ tests/renderer/components/sidePanelFourQuestions.test.tsx (8 tests) 384ms
+ Test Files  1 passed (1)
+      Tests  8 passed (8)
+```
+
+---
+
+### Required Local Checks (r2)
+
+- `npm run typecheck`: **PASS** (`node node_modules/typescript7/bin/tsc --noEmit`, exit 0)
+- `npx vitest run --maxWorkers=2` (10 files: `sidePanelFourQuestions.test.tsx`, `workbenchOverview.test.tsx`, `taskWorkspaceOverview.fourModules.test.tsx`, `sidebarLocalOpsEntry.test.tsx`, `SidebarCapabilityZone.test.tsx`, `backgroundSessionPanel.stopClear.test.tsx`, `contextHealthDetailPopover.tokenSource.test.tsx`, `contextUsageFormat.test.ts`, `foregroundWakeFailureNote.test.ts`, `parentGoneDisplayChain.test.tsx`): **PASS** (`Test Files 10 passed (10)`, `Tests 130 passed (130)`)
+- `npx eslint src/renderer/components/TaskPanel/SidePanelFourQuestions.tsx src/renderer/i18n/workbenchTabs.ts tests/renderer/components/sidePanelFourQuestions.test.tsx tests/e2e/sidepanel-four-questions.spec.ts`: **PASS** (0 errors, 0 warnings)
+- `node scripts/check-design-system.mjs`: **PASS** (`✓ 设计系统门通过`; `hardcoded-hex=0`, `bare-button=642 < 695`, `important-unjustified=21`)
+- `node scripts/renderer-cjk-literal-ratchet.mjs`: **PASS** (`✓ 等于基线，通过（未新增）`, `files=14/14 targets=84/84`)
+- `node scripts/attention-budget-ratchet.mjs`: **PASS** (`✓ 注入点计数、无守卫静态总量与语音固定开销均未超基线`)
+- `node scripts/check-copy.mjs`: **PASS** (`✓ 文案门通过`, `pressure-word=0`, `ellipsis=0`, `jargon=0/4`)
+- `npm run verify:browser-runtime`: **PASS** (Playwright 1.60.0 + bundled Chromium ready)
+- `npx playwright test --config tests/e2e/playwright.e2e.config.ts tests/e2e/sidepanel-four-questions.spec.ts`: **PASS** (`2 passed (1.6m)`)
+- `npm run test:e2e:workbench-overview`: **PASS** (`3 passed (1.8m)`)
+- `npm run gates:fast`: **UNAVAILABLE IN CLOUD SANDBOX** — exited at `inputs` (`FAIL: private inputs missing. receipt=adf89963-73a0-4b59-8611-39e3d255319a`).
+- Line counts: `SidePanelFourQuestions.tsx` (630), `workbenchTabs.ts` (519), `sidePanelFourQuestions.test.tsx` (362), `sidepanel-four-questions.spec.ts` (678) — all well under 1000 lines; zero new bare `<button>`; zero test-only exports; no model-visible prompt files modified.
+- `~/work/fleet-console/mini/bin/mq-focus.py`: unavailable in Linux cloud sandbox; authoritative full-repo & Swarm CI checks are **pending** on PR #5441 after push.
+
+### Acceptance self-check (r2)
+
+- [x] G1: Plain Chinese units (`词元`, `万`) in Context summary and populated breakdown (`0 / 12.8万 词元`, `2.8万 / 12.8万 词元`), English preserved (`0 / 128.0k Token`), zero horizontal overflow at 1200px & 390px, default-closed (#2837) verified, regression test + reverse mutation proven.
+- [x] G2 (real webServer + Chromium runtime via local OpenAI-compatible HTTP endpoint): Bound workspace folder + 3 real page `Read` tool calls + non-zero Chinese context breakdown + live background task alongside scheduled task + clicking inline Stop aborts model stream (`aborted: true`) and transitions row in place to `已停止` (`USER_CANCELLED` bug caught & fixed).
+- [ ] G2 / G3 external `~/.ship/grab/realrun-dev-model` run: unavailable in cloud sandbox (`AGENTS.md §8`); pending provisioned worker.
+- [x] G3 (same-run originals + section-by-section annotated screenshots): All 4 screenshots captured and visually inspected, showing Q1 bound folder, Q2 real remaining capacity & Chinese breakdown, Q3 empty connectors + persistent Local Operations, and Q4 live running task with Stop -> `已停止` + scheduled next run.
+
+证据档位：static-contract + hermetic-protocol + fault-injection + real-runtime（web-build Playwright E2E + live CronService + live BackgroundTaskManager + real Read tool execution + real Abort cancellation via local OpenAI-compatible HTTP server；外网 `~/.ship/grab/realrun-dev-model` 实模仍待配好凭证的工人机补验）
