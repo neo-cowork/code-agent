@@ -154,7 +154,9 @@ export const SidePanelFourQuestions: React.FC = () => {
 
   // Q1: Environment
   const machineLabel = isTauriMode() ? sp.machineDesktop : sp.machineWeb;
-  const displayFolder = workingDirectory ? formatPathForDisplay(workingDirectory) : null;
+  const workspaceLocationLabel = workingDirectory
+    ? formatPathForDisplay(workingDirectory)
+    : sp.noFolderBound;
 
   // Q2: Context
   const hasContextData = Boolean(contextHealth && contextHealth.maxTokens > 0);
@@ -247,10 +249,10 @@ export const SidePanelFourQuestions: React.FC = () => {
             <FolderOpen className="h-3.5 w-3.5 shrink-0 text-zinc-500" aria-hidden="true" />
             <span
               className="min-w-0 flex-1 truncate"
-              title={displayFolder ?? sp.noFolderBound}
+              title={workspaceLocationLabel}
               data-testid="sidepanel-env-folder"
             >
-              {displayFolder ?? sp.noFolderBound}
+              {workspaceLocationLabel}
             </span>
           </div>
         </div>
@@ -541,7 +543,7 @@ export const SidePanelFourQuestions: React.FC = () => {
                         {isRunning && session.progress !== undefined ? (
                           <div className="mt-1 h-1 w-full overflow-hidden rounded-full bg-zinc-800">
                             <div
-                              className="h-full bg-blue-500 transition-all duration-300"
+                              className="h-full bg-mark-info transition-all duration-300"
                               style={{ width: `${Math.min(100, Math.max(0, session.progress))}%` }}
                             />
                           </div>

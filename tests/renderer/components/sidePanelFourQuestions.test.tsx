@@ -77,7 +77,7 @@ const SAMPLE_CONTEXT_HEALTH: ContextHealthState = {
   maxTokens: 200_000,
   usagePercent: 42,
   warningLevel: 'normal',
-  messageCount: 12,
+  estimatedTurnsRemaining: 10,
   lastUpdated: 1_700_000_000_000,
   breakdown: {
     systemPrompt: 12_000,
@@ -88,7 +88,9 @@ const SAMPLE_CONTEXT_HEALTH: ContextHealthState = {
       rules: 4_000,
       skills: { writer: 6_000 },
       mcp: { github: 8_000 },
+      subagents: {},
       fileReads: 16_000,
+      summary: 0,
       conversation: 20_000,
     },
   },
@@ -98,13 +100,14 @@ const SAMPLE_CRON_JOB: CronJobDefinition = {
   id: 'job-weekly-summary',
   name: '每周项目周报汇总',
   enabled: true,
-  status: 'active',
+  scheduleType: 'cron',
   schedule: { type: 'cron', expression: '0 9 * * 1' },
-  action: { type: 'agent', prompt: 'Summarize weekly report' },
+  action: { type: 'agent', agentType: 'default', prompt: 'Summarize weekly report' },
+  runsOn: 'local',
   nextRunAt: Date.now() + 3_600_000,
   createdAt: 1_700_000_000_000,
   updatedAt: 1_700_000_000_000,
-} as CronJobDefinition;
+};
 
 function resetFixtures() {
   connectorState.statuses = [];
@@ -150,7 +153,7 @@ describe('SidePanelFourQuestions', () => {
       contextHealth: SAMPLE_CONTEXT_HEALTH,
     });
     connectorState.statuses = [
-      { id: 'mail', label: 'Mail', connected: true, capabilities: [] } as ConnectorStatusSummary,
+      { id: 'mail', label: 'Mail', connected: true, capabilities: [] },
     ];
     mcpState.servers = [
       {
@@ -295,7 +298,7 @@ describe('SidePanelFourQuestions', () => {
         maxTokens: 128_000,
         usagePercent: 0,
         warningLevel: 'normal',
-        messageCount: 0,
+        estimatedTurnsRemaining: 0,
         lastUpdated: 1_700_000_000_000,
         breakdown: {
           systemPrompt: 0,

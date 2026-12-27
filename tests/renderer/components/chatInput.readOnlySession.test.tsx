@@ -120,7 +120,7 @@ describe('会话类型筛选条去掉 subagent', () => {
     render(<SessionTypeFilterBar value="all" onChange={() => {}} />);
     const labels = screen.getAllByRole('button').map((button) => button.textContent ?? '');
     expect(labels.some((label) => label.toLowerCase().includes('subagent'))).toBe(false);
-    expect(labels).toEqual(['全部', 'Chat', '定时', '心跳']);
+    expect(labels).toEqual(['全部', '对话', '定时', '心跳']);
   });
 });
 
@@ -130,8 +130,8 @@ it.each(['zh', 'en'] as const)('cron type filter uses sidebar vocabulary in %s',
   try {
     render(<SessionTypeFilterBar value="all" onChange={() => {}} />);
     const labels = screen.getAllByRole('button').map((button) => button.textContent ?? '');
-    expect(labels).toEqual(language === 'zh' ? ['全部', 'Chat', '定时', '心跳'] : ['All', 'Chat', 'Schedule', 'Heartbeat']);
-    if (language === 'zh') expect(labels.join(' ')).not.toMatch(/Schedule|Heartbeat/);
+    expect(labels).toEqual(language === 'zh' ? ['全部', '对话', '定时', '心跳'] : ['All', 'Chat', 'Schedule', 'Heartbeat']);
+    if (language === 'zh') expect(labels.join(' ')).not.toMatch(/Chat|Schedule|Heartbeat/);
   } finally {
     cleanup();
     useAppStore.setState({ language: 'zh' });
