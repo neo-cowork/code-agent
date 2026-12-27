@@ -1,3 +1,5 @@
+import { formatCheckBeforeContinue, type SentActions } from './backgroundTaskStop';
+
 export type SessionTaskSlotLocale = 'zh' | 'en';
 
 function durationText(durationMs: number, locale: SessionTaskSlotLocale): string {
@@ -26,9 +28,9 @@ const messages = {
   },
 } as const;
 
-const idleFailure = {
-  zh: (duration: string) => `后台任务失败：命令已 ${duration}没有响应，可以重试`,
-  en: (duration: string) => `Background task failed: the command stopped responding for ${duration}. You can retry it.`,
+const idleCause = {
+  zh: (duration: string) => `后台任务失败：命令已 ${duration}没有响应`,
+  en: (duration: string) => `Background task failed: the command stopped responding for ${duration}.`,
 } as const;
 
 /** 未答审批等到上限的失败句：说清是「等你确认等太久」，不是任务本身没响应。 */
@@ -104,9 +106,12 @@ export function formatSessionCommandTaskIdleFailure(input: {
   idleMs: number;
   locale: SessionTaskSlotLocale;
   mayAwaitSystemPrompt?: boolean;
+  sentActions?: SentActions;
 }): string {
+  const cause = idleCause[input.locale](durationText(input.idleMs, input.locale));
+  if (input.sentActions && !input.mayAwaitSystemPrompt) return formatCheckBeforeContinue(cause, input.sentActions, false);
   return withSystemPromptHint(
-    idleFailure[input.locale](durationText(input.idleMs, input.locale)),
+    cause + (input.locale === 'zh' ? '，可以重试' : ' You can retry it.'),
     input.locale,
     input.mayAwaitSystemPrompt,
   );

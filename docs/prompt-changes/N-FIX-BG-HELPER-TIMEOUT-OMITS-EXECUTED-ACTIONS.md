@@ -20,3 +20,9 @@ delivery checks. A later read can establish specific observations but cannot
 retroactively finish those checks. The footer on the main chat's reply names
 the outstanding check. If the report itself fails, the host keeps its existing
 standalone warning for each unverified file.
+
+When a task becomes idle after sending input, the wake now carries the same
+elapsed time, sent actions and check-first advice as the task card. This removes
+the unconditional retry suggestion that could trigger a second submission.
+Approval waits, system permission prompts and idle tasks without sent input
+retain their previous wording.

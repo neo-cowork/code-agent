@@ -41,7 +41,7 @@ import { SessionTaskWaitHold } from './sessionTaskWaitHold';
 import { clearSessionCommandTaskMarker, markSessionCommandTaskRunning, settleSessionCommandTaskMarkerForDeferredProjection } from './sessionCommandTaskRestartRecovery';
 import { deferTerminalResultProjectionUntilAccessible, projectTerminalResult } from './terminalResultProjection';
 import { isSessionNotAccessibleError } from './sessionAccessRetry';
-import { getConfigService } from '../core/configService';
+import { formatLastPage } from '../../../shared/i18n/backgroundTaskStop';
 import { formatSessionCommandTaskIdleFailure, formatSessionTaskApprovalWaitFailure } from '../../../shared/i18n/sessionTaskSlot';
 import { SESSION_COMMAND_TASK_IDLE_TIMEOUT_MS, resolveSessionCommandTaskIdleTimeoutMs } from '../../../shared/constants/sessionCommandCenter';
 import type { RuntimeInputMode } from '../../../shared/contract/conversationEnvelope';
@@ -554,17 +554,7 @@ export class SessionCommandCenter {
   }
 
   private handleSlotRecovery(sessionId: string, recovery: SessionTaskSlotRecovery): void {
-    let locale = this.slotRecoveryLocale ?? 'zh';
-    if (!this.slotRecoveryLocale) {
-      try {
-        locale = getConfigService().getSettings().ui.language;
-      } catch (error) {
-        logger.warn('Failed to read UI locale for task slot recovery; using Chinese fallback', {
-          sessionId,
-          message: error instanceof Error ? error.message : String(error),
-        });
-      }
-    }
+    const locale = this.slotRecoveryLocale ?? resolveSessionTaskResultLocale();
     try {
       for (const { slot, occupiedMs } of recovery.expired) {
         const task = this.tasksBySession.get(sessionId)?.get(slot.workItemId);
@@ -577,9 +567,17 @@ export class SessionCommandCenter {
         // 权限、又可能误点「允许」，已否决。所以回收后只能如实告诉用户框可能还在，不假装关掉。
         const mayAwaitSystemPrompt = this.mayAwaitSystemPrompt(task.id);
         if (mayAwaitSystemPrompt) task.reapedAtSystemPrompt = true;
+        const sentActions = waitMs === undefined && !mayAwaitSystemPrompt
+          ? this.executedActions.sentActions(task.id, locale) : undefined;
         const detail = waitMs !== undefined
           ? formatSessionTaskApprovalWaitFailure({ waitMs, locale, mayAwaitSystemPrompt })
-          : formatSessionCommandTaskIdleFailure({ idleMs: occupiedMs, locale, mayAwaitSystemPrompt });
+          : formatSessionCommandTaskIdleFailure({ idleMs: occupiedMs, locale, mayAwaitSystemPrompt, sentActions });
+        // Keep the same check-first wording on the card, wake and stop note. A generic
+        // error rewrite would lose the elapsed time in English and repeat the actions.
+        if (sentActions) {
+          const page = this.lastUrlByTask.get(task.id);
+          task.stopped = { kind: 'error', content: page ? detail + formatLastPage(page, locale) : detail };
+        }
         void this.settle(task, 'failed', detail);
         this.cancelIdleRun(task.id);
       }

@@ -10,6 +10,7 @@ import type { AgentTreeNode, AgentTreeSnapshot } from '../../../src/shared/contr
 import type { Task } from '../../../src/shared/contract/backgroundTask';
 import type { ToolCall } from '../../../src/shared/contract';
 import { AgentFailureCode } from '../../../src/shared/contract/agentFailure';
+import { formatSessionCommandTaskIdleFailure } from '../../../src/shared/i18n/sessionTaskSlot';
 import { ToolCallDisplay } from '../../../src/renderer/components/features/chat/MessageBubble/ToolCallDisplay';
 import { DelegationReceipt } from '../../../src/renderer/components/features/chat/MessageBubble/ToolCallDisplay/DelegationReceipt';
 import type { DelegationPresentation } from '../../../src/renderer/components/features/chat/MessageBubble/ToolCallDisplay/delegationPresentation';
@@ -417,6 +418,23 @@ function failedDelegateTask(failure: Task['failure'], extra: Partial<Task> = {})
 }
 
 describe('FB-6209 Retry after a task that already clicked, pressed a key or typed', () => {
+  it.each(['zh', 'en'] as const)('shows the idle check before retrying a sent key in %s', (locale) => {
+    mocks.language = locale;
+    const message = formatSessionCommandTaskIdleFailure({
+      idleMs: 60_000, locale, sentActions: { labels: [locale === 'zh' ? '按下 Return 键' : 'pressed Return'], locale },
+    });
+    const call = failedDelegateTask({ message, reason: 'session_command_task_failed' }, { sentActions: true });
+    const view = render(<ToolCallDisplay toolCall={call} index={0} total={1} />);
+    const failure = view.getByTestId('delegation-failure').textContent;
+    expect(failure).toBe(message);
+    expect(failure).toContain('Return');
+    expect(failure).toContain(locale === 'zh' ? '请先看一下目标窗口或页面' : 'check the target window or page first');
+    expect(failure).not.toMatch(/可以重试|you can retry it/i);
+    fireEvent.click(view.getByTestId('delegation-retry'));
+    expect(view.getByTestId('delegation-retry-check-first')).toBeTruthy();
+    expect(mocks.sendPrompt).not.toHaveBeenCalled();
+  });
+
   it('with the host flag, the first click sends nothing and shows the check-first reminder; confirm sends exactly once', () => {
     const view = render(<ToolCallDisplay toolCall={failedDelegateTask({ message: '后台任务中途停止了。', reason: 'session_command_task_failed' }, { sentActions: true })} index={0} total={1} />);
     fireEvent.click(view.getByTestId('delegation-retry'));

@@ -7,7 +7,9 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AgentEvent, Message, Session } from '../../../../src/shared/contract';
-import type { ConfigService } from '../../../../src/host/services/core/configService';
+import { getConfigService, type ConfigService } from '../../../../src/host/services/core/configService';
+import { SESSION_COMMAND_TASK_IDLE_TIMEOUT_MS } from '../../../../src/shared/constants/sessionCommandCenter';
+import { SESSION_TASK_SLOT_CLEANUP_INTERVAL_MS } from '../../../../src/shared/constants/voice';
 import type { ToolContext, CanUseToolFn } from '../../../../src/host/protocol/tools';
 
 vi.unmock('better-sqlite3');
@@ -21,7 +23,7 @@ import { ModelRouter } from '../../../../src/host/model/modelRouter';
 import { resetTaskManager, getTaskManager } from '../../../../src/host/task/TaskManager';
 import { getSessionCommandCenter, resetSessionCommandCenterForTest } from '../../../../src/host/services/commandCenter/sessionCommandCenter';
 import { resetSessionTaskConcurrencyPoolForTest } from '../../../../src/host/services/commandCenter/sessionTaskSlotLedger';
-import { resetBackgroundTaskLedgerForTest } from '../../../../src/host/task/backgroundTaskLedger';
+import { getBackgroundTaskLedger, resetBackgroundTaskLedgerForTest } from '../../../../src/host/task/backgroundTaskLedger';
 import { executeDelegateTask } from '../../../../src/host/tools/modules/commandCenter/sessionCommandCenter';
 import { backfillMissingTelemetryUserPrompts } from '../../../../src/host/services/infra/sessionManagerTelemetryBackfill';
 import { buildTranscriptReplay } from '../../../../src/host/telemetry/replay/transcriptReplayBuilder';
@@ -633,7 +635,24 @@ describe('delegate_task persists only the drafted plan as the background run use
     expect(warning).toBe('- decisions.md · 未核实\n- actions.md · 未核实');
   });
 
-  it('keeps a delivered Return on the real delegated run after first-byte timeout', async () => {
+  it.each([
+    { ending: 'first-byte timeout', locale: 'zh', deferred: false },
+    { ending: 'idle expiry', locale: 'zh', deferred: false },
+    { ending: 'idle expiry', locale: 'en', deferred: false },
+    { ending: 'idle expiry', locale: 'zh', deferred: true },
+    { ending: 'idle expiry', locale: 'en', deferred: true },
+  ] as const)('keeps a delivered Return on the real delegated run after $ending ($locale, deferred=$deferred)', async ({ ending, locale, deferred }) => {
+    const idle = ending === 'idle expiry';
+    const settings = getConfigService().getSettings();
+    vi.spyOn(getConfigService(), 'getSettings').mockReturnValue({ ...settings, ui: { ...settings.ui, language: locale } });
+    const add = repo().addMessage.bind(repo());
+    let resultAttempts = 0;
+    vi.spyOn(repo(), 'addMessage').mockImplementation((sessionId, message, options) => {
+      if (message.id.startsWith('session-task-result-') && ++resultAttempts === 1 && deferred) {
+        throw new Error(`Session ${sessionId} not found`);
+      }
+      add(sessionId, message, options);
+    });
     const workspace = path.join(root, 'workspace');
     mkdirSync(workspace);
     repo().updateSession('chat-session', { workingDirectory: workspace });
@@ -651,35 +670,74 @@ describe('delegate_task persists only the drafted plan as the background run use
       metadata: { mcpStructuredContent: { effect: 'unverifiable', path: 'key_events_fg', verified: false }, executionStarted: true },
     });
     let issued = false;
+    let stopWaiting: ((error: Error) => void) | undefined;
+    const sent = locale === 'zh' ? '这些操作已经发出' : 'these actions were already sent';
     vi.mocked(ModelRouter.prototype.inference).mockImplementation(async (messages) => {
       const text = JSON.stringify(messages);
       requests.push(text);
-      if (text.includes(prompt) && !text.includes('停下前已执行的操作')) {
+      if (text.includes(prompt) && !text.includes(sent)) {
+        if (issued && idle) {
+          return new Promise<never>((_, reject) => { stopWaiting = reject; });
+        }
         if (issued) throw new Error('Xiaomi API first-byte timeout (60000ms)');
         issued = true;
         return { type: 'tool_use', toolCalls: [{ id: 'submit', name: 'mcp__cua-driver__press_key', arguments: { key: 'Return', pid: 4242 } }],
           finishReason: 'tool_calls', usage: { inputTokens: 10, outputTokens: 1 } } as never;
       }
-      const content = text.includes('按下 Return 键') && text.includes('这些操作已经发出、结果还没有确认')
+      const content = (text.includes('按下 Return 键') && text.includes('这些操作已经发出、结果还没有确认'))
+        || (text.includes('pressed Return') && text.includes('these actions were already sent and their results are unconfirmed'))
         ? 'Return was sent. The submission is unconfirmed. Check the window first.'
         : 'Check the window first.';
       return { type: 'text', content, finishReason: 'stop' } as never;
     });
     const scope = createWorkspaceScope('project-chat', [{ sourceId: 'src', path: workspace, role: 'primary', access: 'read_write' }]);
-    const result = await executeDelegateTask({
-      title: 'Test submission', short_name: 'Submit', lane_key: 'desktop', submission_key: 'submit-return', prompt,
-    }, {
-      sessionId: 'chat-session', workspace, workspaceScope: scope, sourceMessageId: 'user-1',
-      abortSignal: new AbortController().signal, logger: { debug() {}, info() {}, warn() {}, error() {} },
-    } as unknown as ToolContext, vi.fn<CanUseToolFn>().mockResolvedValue({ allow: true }));
-    expect(result.ok).toBe(true);
+    const cancel = vi.spyOn(getTaskManager(), 'cancelBackgroundTask');
+    if (idle) vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] });
+    try {
+      const result = await executeDelegateTask({
+        title: 'Test submission', short_name: 'Submit', lane_key: 'desktop', submission_key: 'submit-return', prompt,
+      }, {
+        sessionId: 'chat-session', workspace, workspaceScope: scope, sourceMessageId: 'user-1',
+        abortSignal: new AbortController().signal, logger: { debug() {}, info() {}, warn() {}, error() {} },
+      } as unknown as ToolContext, vi.fn<CanUseToolFn>().mockResolvedValue({ allow: true }));
+      expect(result.ok).toBe(true);
+      if (idle) {
+        await vi.waitFor(() => expect(stopWaiting).toBeDefined(), { timeout: 8000 });
+        vi.setSystemTime(Date.now() + SESSION_COMMAND_TASK_IDLE_TIMEOUT_MS);
+        await vi.advanceTimersByTimeAsync(SESSION_TASK_SLOT_CLEANUP_INTERVAL_MS);
+        expect(cancel).toHaveBeenCalledWith(getSessionCommandCenter().list('chat-session')[0].id, 'idle-reaped');
+      }
+    } finally {
+      if (idle) vi.useRealTimers();
+      stopWaiting?.(new Error('Background run cancelled'));
+    }
     const [task] = getSessionCommandCenter().list('chat-session');
     await vi.waitFor(() => expect(messageRowExists(`background-task-stopped-${task.id}`)).toBe(true), { timeout: 8000 });
     expect(driver.mock.calls.map(([name]) => name)).toEqual(['mcp__cua-driver__press_key']);
     const saved = repo().getMessages('chat-session').find(row => row.id === `session-task-result-${task.id}`);
     expect(saved?.content).toContain('Return');
     expect(saved?.content).not.toContain('first-byte timeout');
-    await vi.waitFor(() => expect(requests.some(text => text.includes('Return') && text.includes('这些操作已经发出'))).toBe(true));
+    await vi.waitFor(() => expect(requests.some(text => text.includes('Return') && text.includes(sent))).toBe(true));
+    if (idle) {
+      const ledger = getBackgroundTaskLedger().getTask(task.id);
+      const wake = repo().getMessages('chat-session').find(row => row.isMeta && row.role === 'user' && row.content.includes(sent));
+      const fields = {
+        result: saved?.content, summary: saved?.metadata?.backgroundTaskResult?.summary,
+        failure: ledger?.failure?.message, notice: getSessionCommandCenter().list('chat-session')[0].stopped?.content,
+        wake: wake?.content.split('\n')[0],
+      };
+      process.stdout.write(`Idle Return ${locale} deferred=${deferred}: ${JSON.stringify(fields)}\n`);
+      expect(resultAttempts).toBe(deferred ? 2 : 1);
+      expect(ledger?.sentActions).toBe(true);
+      for (const field of Object.values(fields)) {
+        expect(field).not.toMatch(/可以重试|you can retry it/i);
+        expect(field).toMatch(locale === 'zh' ? /\d+ 分钟没有响应/ : /stopped responding for \d+ minutes/);
+        expect(field).toContain(locale === 'zh' ? '按下 Return 键' : 'pressed Return');
+        expect(field).toContain(locale === 'zh' ? '结果还没有确认' : 'result is unconfirmed');
+        expect(field).toContain(locale === 'zh' ? '请先看一下目标窗口或页面' : 'check the target window or page first');
+      }
+      expect(wake?.content).not.toMatch(/可以重试|you can retry it/i);
+    }
     await vi.waitFor(() => {
       const reply = repo().getMessages('chat-session').findLast(row => row.role === 'assistant' && !row.isMeta);
       expect(reply?.content).toContain('Return was sent');
