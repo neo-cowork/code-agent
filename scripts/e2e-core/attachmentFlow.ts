@@ -745,7 +745,7 @@ function pathsOf(expr: string, scope: Scope): string[] | null {
     else if (depth === 0 && (ch === '/' || ch === '+') && /[\uE001)\]\w$]/.test(e.slice(0, i).trimEnd().slice(-1))) {
       const left = pathsOf(e.slice(0, i), inner);
       const right = pathsOf(e.slice(i + 1), inner);
-      return left && right ? union(left.flatMap((l) => right.map((r) => ch === '+' ? l + r : joinPath(l, r)))) : null;
+      return left && right ? union(left.map((l) => right.map((r) => ch === '+' ? l + r : joinPath(l, r)))) : null;
     }
   }
   const call = /^([A-Za-z_$][\w$]*(?:(?:::|\s*\.\s*)[A-Za-z_$][\w$]*)*)\s*\(/.exec(e);
@@ -826,7 +826,7 @@ function codeReads(codes: string[], lang: Lang, base: { cwd: string; args: strin
     if (fileArgs(name, args).some((e) => holders.get(e.trim()) === 'file')) return true;
     const values = fileArgs(name, args).map((e) => pathsOf(e, scope));
     if (values.length === 0 || values.some((v) => v === null)) { mark('maybe'); return false; }
-    return values.some((v) => v.some(isExpected));
+    return values.some((v) => (v ?? []).some(isExpected));
   };
   for (const code of codes) {
     const { text, literals } = maskStrings(code, lang);
