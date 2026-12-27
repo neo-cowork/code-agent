@@ -769,3 +769,87 @@ describe('other readers of the Mail connector', () => {
     }
   });
 });
+
+describe('list_messages with incomplete Mail logs', () => {
+  const work = 'Work|before|A|0|0|\nWork|ok';
+  const workInbox = 'Work|after|A|0|0|\nWork|';
+  const both = '#account|Work\n#account|Wolf';
+  const list = { action: 'list_messages', mailbox: 'INBOX' };
+
+  it.each(['outside target', 'already fetched'] as const)(
+    'does not veto a live fetch for a shared redacted failure label with a second enabled owner %s', async (other) => {
+      const named = other === 'outside target';
+      syncReplies = [named ? work : work + '\nWolf|ok'];
+      inboxReplies = [[workInbox, ...(named ? [] : ['Wolf|']), both].join('\n')];
+      streamLog.mockResolvedValueOnce({ stdout: logReply(logLine('Work', FETCHED)) });
+      logReplies = [named ? logReply() : logReply(logLine('Wolf', FETCHED))];
+      availabilityReply = logReply(quarantineLine(), JSON.stringify({
+        timestamp: logTime(clock), eventMessage: `[${redacted('Wolf')}:0xab] Failed to connect to server`,
+      }));
+      const result = await runMail(named ? { ...list, account: 'Work' } : list);
+      expect(result.ok && result.meta?.mailSync).toEqual({
+        ok: true, accounts: named ? ['Work'] : ['Work', 'Wolf'], failures: [], reused: false,
+      });
+    },
+  );
+
+  it('does not assign a broad failure or a fetch to either account sharing the same name', async () => {
+    syncReplies = [work + '\nWork|before|B|0|0|\nWork|ok'];
+    inboxReplies = [[workInbox, 'Work|after|B|0|0|\nWork|', '#account|Work', '#account|Work'].join('\n')];
+    streamLog.mockResolvedValueOnce({ stdout: logReply(logLine('Work', FETCHED)) });
+    logReplies = [logReply()];
+    availabilityReply = logReply(logLine('Work', OFFLINE));
+    const result = await runMail(list);
+    expect(result.ok && result.meta?.mailSync).toEqual({
+      ok: false, accounts: [], failures: Array(2).fill({ account: 'Work', reason: 'not_fetched' }), reused: false,
+    });
+  });
+
+  it('a uniquely attributed broad failure still vetoes only its own live fetch', async () => {
+    syncReplies = [work + '\nWolf|before|B|0|0|\nWolf|ok'];
+    inboxReplies = [[workInbox, 'Wolf|after|B|0|0|\nWolf|', both].join('\n')];
+    streamLog.mockResolvedValueOnce({ stdout: logReply(logLine('Work', FETCHED), logLine('Wolf', FETCHED)) });
+    logReplies = [logReply()];
+    availabilityReply = logReply(quarantineLine(), logLine('Wolf', OFFLINE));
+    const result = await runMail(list);
+    expect(result.ok && result.meta?.mailSync).toEqual({
+      ok: false, accounts: ['Work'], failures: [{ account: 'Wolf', reason: 'offline' }], reused: false,
+    });
+  });
+
+  it('a failed show stays unreadable for other accounts after live success and offline evidence', async () => {
+    syncReplies = [work + '\nWolf|ok\nHome|ok'];
+    inboxReplies = [[workInbox, 'Wolf|', 'Home|', both, '#account|Home'].join('\n')];
+    streamLog.mockResolvedValueOnce({ stdout: logReply(logLine('Work', FETCHED), logLine('Home', OFFLINE)) });
+    logReplies = [Object.assign(new Error('private description'), { code: 'EACCES', stderr: 'private log' })];
+    const result = await runMail(list);
+    expect(result.ok && result.meta?.mailSync).toEqual({
+      ok: false, accounts: ['Work'], failures: [{ account: 'Wolf', reason: 'not_fetched' }, { account: 'Home', reason: 'offline' }], reused: false,
+    });
+    expect(syncLogs('warn')[0][1]).toMatchObject({
+      syncLog: [{ account: 'Wolf', state: 'unreadable', cause: 'unreadable' }],
+    });
+    expect(log.warn).toHaveBeenCalledWith('Mail sync log query failed', { source: 'show', code: 'EACCES' });
+    expect(JSON.stringify(log.warn.mock.calls)).not.toContain('private');
+  });
+
+  it.each([
+    [{ killed: true, signal: 'SIGTERM' }, 'timeout'],
+    [{ code: 2 }, 2],
+    [{ signal: 'SIGKILL' }, 'SIGKILL'],
+    [{ code: 'EPERM' }, 'EPERM'],
+  ] as const)('records stream error %j without losing the saved fetch', async (details, code) => {
+    streamLog.mockRejectedValueOnce(Object.assign(new Error('private description'), details));
+    const result = await runMail({ ...list, account: '163' });
+    expect(result.ok && result.meta?.mailSync).toMatchObject({ ok: true, accounts: ['163'] });
+    expect(log.warn).toHaveBeenCalledWith('Mail sync log query failed', { source: 'stream', code });
+  });
+
+  it('records an availability failure separately from an empty saved search', async () => {
+    logReplies = [logReply()];
+    availabilityReply = Object.assign(new Error('private description'), { code: 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER' });
+    await runMail({ ...list, account: '163' });
+    expect(log.warn).toHaveBeenCalledWith('Mail sync log query failed', { source: 'availability', code: 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER' });
+    expect(syncLogs('warn')[0][1]).toMatchObject({ syncLog: [{ account: '163', state: 'none', cause: 'availability_check_failed' }] });
+  });
+});

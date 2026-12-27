@@ -25,14 +25,15 @@ import { MAIL_APP_SYNC } from '../../../shared/constants';
 const execFileAsync = promisify(execFile);
 
 /** What Mail's sync log says about one account's inbox since the sync commands went out. */
-type InboxSyncLogState = 'fetched' | 'offline' | 'none' | 'unavailable';
+type InboxSyncLogState = 'fetched' | 'offline' | 'none' | 'unavailable' | 'unreadable';
+type ReportFailure = (source: 'show' | 'availability' | 'stream', error: unknown) => void;
 type LogAvailabilityIssue = 'quarantined' | 'no_mail_lines' | 'availability_check_failed';
 const MAIL_PREDICATE = 'process == "Mail"';
 
-function queryMailLog(range: string[], predicate: string, signal?: AbortSignal) {
+function queryMailLog(range: string[], predicate: string, stream?: { signal: AbortSignal; timeout: number }) {
   return execFileAsync('log', [
     ...range, '--style', 'ndjson', '--predicate', predicate,
-  ], { timeout: MAIL_APP_SYNC.SYNC_LOG_TIMEOUT_MS, maxBuffer: 8 * 1024 * 1024, signal });
+  ], { timeout: MAIL_APP_SYNC.SYNC_LOG_TIMEOUT_MS, maxBuffer: 8 * 1024 * 1024, ...stream });
 }
 
 async function showMailLog(sinceMs: number, predicate: string): Promise<string> {
@@ -56,7 +57,7 @@ function* eventsSince(stdout: string, sinceMs: number): Generator<string> {
 }
 
 async function checkAvailability(
-  sinceMs: number, unresolved: string[], states: Map<string, InboxSyncLogState>,
+  sinceMs: number, enabled: readonly string[], states: Map<string, InboxSyncLogState>, reportFailure: ReportFailure,
 ): Promise<LogAvailabilityIssue | undefined> {
   try {
     const stdout = await showMailLog(sinceMs, MAIL_PREDICATE);
@@ -70,13 +71,13 @@ async function checkAvailability(
       const event = message.match(CHECK_LABEL);
       if (!event || !isFailure(event[2])) continue;
       const label = message.match(INBOX_LABEL)?.[1] ?? event[1];
-      for (const name of unresolved) {
-        if (labelFits(label, name)) states.set(name, 'offline');
-      }
+      const owner = uniqueOwner(label, enabled);
+      if (owner && states.get(owner) === 'none') states.set(owner, 'offline');
     }
     if (quarantined) return 'quarantined';
     return sawEvent ? undefined : 'no_mail_lines';
-  } catch {
+  } catch (error) {
+    reportFailure('availability', error);
     return 'availability_check_failed';
   }
 }
@@ -93,6 +94,12 @@ function labelFits(label: string, name: string): boolean {
   if (!redacted) return false;
   const length = Number(redacted[2]);
   return name.startsWith(redacted[1]) && (name.length === length || [...name].length === length);
+}
+
+// Resolve against every enabled account before restricting to the query or its unanswered subset.
+function uniqueOwner(label: string, enabled: readonly string[]): string | undefined {
+  const owners = enabled.filter(name => labelFits(label, name));
+  return owners.length === 1 ? owners[0] : undefined;
 }
 
 /** "2026-12-19 02:51:19.863200-0800" → epoch ms (to the millisecond). */
@@ -143,18 +150,18 @@ function parseFetches(
     const check = !inbox ? message.match(CHECK_LABEL) : null;
     const label = inbox?.[1] ?? check?.[1];
     if (!label) continue;
-    const owners = enabled.filter((name) => labelFits(label, name));
-    if (owners.length !== 1 || !states.has(owners[0])) continue;
+    const owner = uniqueOwner(label, enabled);
+    if (!owner || !states.has(owner)) continue;
     const step = inbox ? message.slice(inbox[0].length) : check?.[2] ?? '';
     if (isFailure(step)) {
-      states.set(owners[0], 'offline');
+      states.set(owner, 'offline');
       continue;
     }
-    if (checkedOnly.includes(owners[0])) {
-      if (check) recordCheck(owners[0], check[2], phases, states);
+    if (checkedOnly.includes(owner)) {
+      if (check) recordCheck(owner, check[2], phases, states);
       continue;
     }
-    if (inbox && step.includes(FETCHED) && states.get(owners[0]) === 'none') states.set(owners[0], 'fetched');
+    if (inbox && step.includes(FETCHED) && states.get(owner) === 'none') states.set(owner, 'fetched');
   }
   return states;
 }
@@ -167,41 +174,62 @@ export async function readInboxSyncLog(
   enabled: readonly string[],
   sinceMs: number,
   checkedOnly: readonly string[] = [],
-  live?: Promise<string>,
-): Promise<{ states: Map<string, InboxSyncLogState>; availabilityIssue?: LogAvailabilityIssue; liveFetches: Set<string> } | undefined> {
+  live: Promise<string>,
+  reportFailure: ReportFailure,
+): Promise<{ states: Map<string, InboxSyncLogState>; availabilityIssue?: LogAvailabilityIssue; liveFetches: Set<string> }> {
   const filter = checkedOnly.length ? ALL_FILTER : IMAP_FILTER;
   const [saved, streamed] = await Promise.all([
-    showMailLog(sinceMs, `${MAIL_PREDICATE} AND ${filter}`).catch(() => undefined), live,
+    showMailLog(sinceMs, `${MAIL_PREDICATE} AND ${filter}`).catch((error: unknown) => {
+      reportFailure('show', error);
+      return undefined;
+    }),
+    live,
   ]);
   const states = parseFetches(saved ?? '', targets, enabled, sinceMs, checkedOnly);
-  const observed = parseFetches(streamed ?? '', targets, enabled, sinceMs, checkedOnly);
-  const unresolved = targets.filter(name => states.get(name) === 'none');
-  const availabilityIssue = saved !== undefined && unresolved.length
-    ? await checkAvailability(sinceMs, unresolved, states) : undefined;
+  const observed = parseFetches(streamed, targets, enabled, sinceMs, checkedOnly);
+  const availabilityIssue = saved !== undefined && targets.some(name => states.get(name) === 'none')
+    ? await checkAvailability(sinceMs, enabled, states, reportFailure) : undefined;
   const liveFetches = new Set<string>();
   for (const name of targets) {
     if (observed.get(name) === 'offline') states.set(name, 'offline');
     if (states.get(name) !== 'none') continue;
     if (observed.get(name) === 'fetched') liveFetches.add(name);
-    if (availabilityIssue === 'quarantined' || availabilityIssue === 'no_mail_lines') states.set(name, 'unavailable');
+    if (saved === undefined) states.set(name, 'unreadable');
+    else if (availabilityIssue === 'quarantined' || availabilityIssue === 'no_mail_lines') states.set(name, 'unavailable');
   }
-  if (saved === undefined && !liveFetches.size && ![...states.values()].includes('offline')) return;
   return { states, availabilityIssue, liveFetches };
 }
 
 // Start before asking Mail to sync. Filter at the source rather than buffering all Mail activity.
-// --timeout is in seconds. execFile also enforces a wall-clock deadline and bounds memory.
-readInboxSyncLog.observe = async (signal: AbortSignal) => {
+// The CLI and execFile deadlines are backstops. Do not spend the settling window on the script.
+readInboxSyncLog.observe = async (reportFailure: ReportFailure) => {
+  const controller = new AbortController();
   const stream = queryMailLog(
-    ['stream', '--timeout', String(Math.ceil(MAIL_APP_SYNC.SETTLE_MS / 1000))],
-    `${MAIL_PREDICATE} AND ((${IMAP_FILTER} AND composedMessage CONTAINS "${FETCHED}") OR (${CHECK_FILTER}))`, signal,
+    ['stream', '--timeout', String(Math.ceil(MAIL_APP_SYNC.STREAM_TIMEOUT_MS / 1000))],
+    `${MAIL_PREDICATE} AND ((${IMAP_FILTER} AND composedMessage CONTAINS "${FETCHED}") OR (${CHECK_FILTER}))`,
+    { signal: controller.signal, timeout: MAIL_APP_SYNC.STREAM_TIMEOUT_MS + MAIL_APP_SYNC.SYNC_LOG_TIMEOUT_MS },
   );
-  const events = stream.then(({ stdout }) => String(stdout), () => '');
-  // Wait for log's filter header so a fast account cannot finish while the observer is spawning.
-  // Failure or a silent exit still releases the caller to run the normal saved-log check.
-  await new Promise<void>(resolve => {
-    stream.child?.stdout?.once('data', () => resolve());
-    void events.then(() => resolve());
+  const events = stream.then(({ stdout }) => String(stdout), (error: unknown) => {
+    // promisified execFile attaches output already received to AbortError. Parse only valid events.
+    const failure = error as { code?: string; killed?: boolean; stdout?: string };
+    const stopped = controller.signal.aborted && failure?.code === 'ABORT_ERR';
+    if (!stopped) reportFailure('stream', error);
+    return stopped || failure?.killed ? String(failure.stdout ?? '') : '';
   });
-  return { events };
+  // Wait for the filter header before issuing commands, but never block a read on a silent startup.
+  const stop = () => controller.abort();
+  await new Promise<void>(resolve => {
+    const timer = setTimeout(() => {
+      reportFailure('stream', { code: 'ETIMEDOUT' });
+      stop();
+      resolve();
+    }, MAIL_APP_SYNC.SYNC_LOG_TIMEOUT_MS);
+    const ready = () => {
+      clearTimeout(timer);
+      resolve();
+    };
+    stream.child?.stdout?.once('data', ready);
+    void events.then(ready);
+  });
+  return { events, stop };
 };

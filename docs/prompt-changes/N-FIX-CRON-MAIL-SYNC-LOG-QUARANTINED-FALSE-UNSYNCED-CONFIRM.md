@@ -10,3 +10,8 @@ On confirmation the model sees the ordinary list without a stale-copy warning.
 If neither source confirms a refresh the model still sees the warning and cron
 keeps its urgency cap. The prompt text, tool schema, notification policy and direct
 IMAP connector are unchanged.
+
+The live stream now covers the sync command and the full settling period. A
+failed connection with a masked account label can veto a live fetch only when
+the label identifies one enabled account. Log read errors stay in host
+diagnostics. The model still gets the existing warning for unresolved inboxes.

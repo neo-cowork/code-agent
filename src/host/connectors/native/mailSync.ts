@@ -262,6 +262,17 @@ function reusedResult(account: string | undefined, now: number): MailSyncResult 
     : undefined;
 }
 
+// Error messages and stderr can include command arguments or private log lines.
+function logQueryFailure(source: string, error: unknown): void {
+  const failure = error as { code?: unknown; killed?: boolean; signal?: unknown };
+  const code = failure?.code;
+  let safeCode: number | string = 'unknown';
+  if (failure?.killed || code === 'ETIMEDOUT') safeCode = 'timeout';
+  else if (typeof code === 'number' || (typeof code === 'string' && /^E[A-Z0-9_]+$/.test(code))) safeCode = code;
+  else if (typeof failure?.signal === 'string' && /^SIG[A-Z]+$/.test(failure.signal)) safeCode = failure.signal;
+  logger.warn('Mail sync log query failed', { source, code: safeCode });
+}
+
 function logSync(
   account: string | undefined,
   result: MailSyncResult,
@@ -327,10 +338,11 @@ async function confirmFreshness(
       readable.push(name);
     }
   }
-  const syncLog = readable.length > 0 ? await readInboxSyncLog(readable, enabled, syncedAt, outcome.checkedOnly, live) : undefined;
+  const syncLog = readable.length > 0
+    ? await readInboxSyncLog(readable, enabled, syncedAt, outcome.checkedOnly, live, logQueryFailure) : undefined;
   for (const name of readable) {
     const reading = readings.get(name);
-    const state = syncLog?.states.get(name);
+    const state = syncLog?.states.get(name) ?? 'unreadable';
     const initial = outcome.before?.get(name);
     const current = after.get(name);
     if (state === 'fetched') {
@@ -350,8 +362,8 @@ async function confirmFreshness(
       } else {
         result.failures.push({ account: name, reason: 'not_fetched' });
       }
-      const cause = syncLog?.availabilityIssue ?? (state === undefined ? 'unreadable' : 'none');
-      (result.syncLog ??= []).push({ account: name, state: state ?? 'unreadable', cause });
+      const cause = syncLog?.availabilityIssue ?? (state === 'unreadable' ? 'unreadable' : 'none');
+      (result.syncLog ??= []).push({ account: name, state, cause });
       result.errors.push(`${name}: ${SYNC_LOG_DETAILS[cause]}`);
     }
   }
@@ -368,25 +380,28 @@ function forgetSuperseded(failures: MailSyncResult['failures']): void {
 }
 
 async function runSync(account: string | undefined, startedAt: number, runScript: MailScriptRunner): Promise<MailSyncResult> {
-  const observer = new AbortController();
-  const { events: live } = await readInboxSyncLog.observe(observer.signal);
+  const observer = await readInboxSyncLog.observe(logQueryFailure);
   const syncedAt = Date.now();
   let outcome: ScriptOutcome;
+  let settleMs = 0;
   try {
     const output = await runScript(syncScript(account), { timeoutMs: MAIL_APP_SYNC.COMMAND_TIMEOUT_MS });
     outcome = parseScriptOutput(account, output);
+    if (outcome.synced.length > 0) {
+      settleMs = MAIL_APP_SYNC.SETTLE_MS;
+      await new Promise(resolve => setTimeout(resolve, settleMs));
+    }
   } catch (error) {
     outcome = scriptFailure(account, error);
+  } finally {
+    // Stop before reading the second sample or awaiting the live result. Never wait for the CLI deadline.
+    observer.stop();
   }
-  // Nothing was asked to sync after a total failure, so there is nothing to wait for or confirm.
   const checkedOnly = outcome.checkedOnly ?? [];
-  const settleMs = outcome.synced.length > 0 ? MAIL_APP_SYNC.SETTLE_MS : 0;
   let inboxNewestAt: InboxNewest | undefined;
-  if (settleMs > 0) {
-    await new Promise((resolve) => setTimeout(resolve, settleMs));
-    ({ outcome, inboxNewestAt } = await confirmFreshness(account, outcome, runScript, syncedAt, live));
+  if (outcome.synced.length > 0) {
+    ({ outcome, inboxNewestAt } = await confirmFreshness(account, outcome, runScript, syncedAt, observer.events));
   }
-  observer.abort();
   const confirmedAt = Date.now();
   forgetSuperseded(outcome.failures);
   for (const name of outcome.synced) lastAccountSync.set(name, confirmedAt);

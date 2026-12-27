@@ -106,7 +106,7 @@ for (const { connector, bundle, actions } of cases) {
         expect(mock.probe).toHaveBeenCalledWith(bundle, false);
         if (action === 'sync_before_read') {
           expect(mock.stream).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
-            timeout: MAIL_APP_SYNC.SYNC_LOG_TIMEOUT_MS, signal: expect.objectContaining({ aborted: true }),
+            timeout: MAIL_APP_SYNC.STREAM_TIMEOUT_MS + MAIL_APP_SYNC.SYNC_LOG_TIMEOUT_MS, signal: expect.objectContaining({ aborted: true }),
           }));
         } else {
           expect(mock.stream).not.toHaveBeenCalled();

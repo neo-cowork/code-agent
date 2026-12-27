@@ -5,12 +5,14 @@ vi.unmock('better-sqlite3');
 import Database from 'better-sqlite3';
 import type BetterSqlite3 from 'better-sqlite3';
 
+type StreamOptions = { timeout: number; signal: AbortSignal };
+
 const state = vi.hoisted(() => ({
   db: null as BetterSqlite3.Database | null,
   orchestrator: null as unknown,
   runProcess: vi.fn(),
   runLog: vi.fn(),
-  streamLog: vi.fn(async (_args: string[]) => ({ stdout: '' })),
+  streamLog: vi.fn(async (_args: string[], _options: StreamOptions) => ({ stdout: '' })),
   recordEvent: vi.fn(async () => undefined),
   notifyTaskComplete: vi.fn(),
   log: { info: vi.fn(), debug: vi.fn(), warn: vi.fn(), error: vi.fn() },
@@ -27,7 +29,7 @@ vi.mock('child_process', async (importOriginal) => {
         args: string[],
         options: unknown,
       ) => {
-        if (file === 'log' && args[0] === 'stream') return state.streamLog(args);
+        if (file === 'log' && args[0] === 'stream') return state.streamLog(args, options as StreamOptions);
         if (file === 'log') return state.runLog(file, args, options);
         if (file === 'osascript') return state.runProcess(file, args, options);
         return promisify(original.execFile)(file, args, options as import('child_process').ExecFileOptions);

@@ -1,3 +1,4 @@
+import { EventEmitter } from 'node:events';
 import { afterAll, beforeAll, expect, it, vi } from 'vitest';
 import { state, logTime, LIST_OUTPUT, MUST_TODAY_ANSWER } from './cronMailSyncFixtures';
 import type { Message, ToolCall } from '../../../src/shared/contract';
@@ -59,7 +60,7 @@ it.each([
   ]);
 });
 
-async function runTriage(account: string) {
+async function runTriage(account: string, script?: { started: Promise<void>; durationMs: number }) {
   let messages: Message[] = [];
   state.orchestrator = {
     setExecutionTopology: vi.fn(),
@@ -89,7 +90,9 @@ async function runTriage(account: string) {
   if (!vi.isFakeTimers()) vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
   const settled = service.triggerJob(job.id);
   try {
-    await vi.advanceTimersByTimeAsync(MAIL_APP_SYNC.SETTLE_MS);
+    // On a cold registry the first dynamic tool import may finish after an immediate clock advance.
+    if (script) await Promise.race([script.started, settled]);
+    await vi.advanceTimersByTimeAsync((script?.durationMs ?? 0) + MAIL_APP_SYNC.SETTLE_MS);
   } finally {
     vi.useRealTimers();
   }
@@ -208,4 +211,58 @@ it.each([
         : scenario === 'offline' || scenario === 'live offline' || scenario === 'account failure after quarantine' ? 'offline' : 'not_fetched' }],
     }));
   }
+});
+
+it.each([
+  ['normal stream deadline', 2_000, true],
+  ['stream still open after ten seconds', 6_000, false],
+] as const)('CronService.triggerJob: late INBOX fetch with %s', async (label, scriptMs, obeyTimeout) => {
+  vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+  const start = new Date(2026, 11, 5, 8, 30).getTime();
+  vi.setSystemTime(start);
+  const account = `Late-${label}`;
+  const sample = 'A|1|642|2026-12-05T07:40:00';
+  const end = start + scriptMs + MAIL_APP_SYNC.SETTLE_MS;
+  const started = Promise.withResolvers<void>();
+  let stoppedAt: number | undefined;
+  state.runProcess.mockImplementation(async (_file: string, args: string[]) => {
+    if (args.includes('synchronize with acc')) {
+      started.resolve();
+      await new Promise(resolve => setTimeout(resolve, scriptMs));
+      return { stdout: `${account}|before|${sample}\n${account}|ok` };
+    }
+    if (args.includes('set inboxRef to mailbox "INBOX" of acc')) {
+      return { stdout: `${account}|after|${sample}\n${account}|2026-12-05T07:40:00\n#account|${account}` };
+    }
+    if (args.includes('set msgRefs to messages of targetMailbox')) return { stdout: LIST_OUTPUT };
+    throw new Error('unexpected Mail script');
+  });
+  state.runLog.mockImplementation(async (_file: string, args: string[]) => ({
+    stdout: args.at(-1) === 'process == "Mail"' ? JSON.stringify({ timestamp: logTime(end), eventMessage: quarantine }) : '',
+  }));
+  state.streamLog.mockImplementation((args, { timeout, signal }) => {
+    const stdout = new EventEmitter();
+    queueMicrotask(() => stdout.emit('data', 'Filtering the log data'));
+    const stream = new Promise<{ stdout: string }>((resolve, reject) => {
+      const deadline = Number(args[args.indexOf('--timeout') + 1]) * 1_000;
+      let data = '';
+      setTimeout(() => {
+        data = JSON.stringify({ timestamp: logTime(Date.now()), eventMessage: `[${account} - Inbox] Sync UIDs operation finished` });
+      }, end - start - 100);
+      if (obeyTimeout) setTimeout(() => resolve({ stdout: data }), deadline);
+      setTimeout(() => reject(Object.assign(new Error('timeout'), { killed: true, stdout: data })), timeout);
+      signal.addEventListener('abort', () => {
+        stoppedAt = Date.now();
+        // promisified execFile returns the bytes read before cancellation on AbortError.
+        reject(Object.assign(new Error('stop'), { code: 'ABORT_ERR', stdout: data }));
+      });
+    });
+    return Object.assign(stream, { child: { stdout } });
+  });
+
+  const result = await runTriage(account, { started: started.promise, durationMs: scriptMs });
+  expect(result).toMatchObject({ urgency: 'must_today' });
+  expect(stoppedAt).toBe(end);
+  expect(state.notifyTaskComplete).toHaveBeenCalledTimes(1);
+  expect(state.log.warn).not.toHaveBeenCalledWith('Mail sync log query failed', expect.anything());
 });
