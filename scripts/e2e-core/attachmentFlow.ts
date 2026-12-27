@@ -1,3 +1,4 @@
+import { lstatSync } from 'node:fs';
 import path from 'node:path';
 import { parseShellCommand } from '../../src/host/security/commandParse';
 import { isTurnOpeningMessage, type Message } from '../../src/shared/contract/message';
@@ -1082,9 +1083,28 @@ function commandWords(words: string[]): string[] {
   }
 }
 
+// 复合调用只有整次的工具结果。把临时文件关联到这次导出前，另核它在调用期间新建并写入。
+// 只核隔离工作区内普通文件的元数据，不跟随链接，不从磁盘补销售数据。
+function freshExport(workspace: string, target: string, start: number, end: number): boolean {
+  if (!Number.isFinite(start) || !Number.isFinite(end) || start <= 0 || start > end) return false;
+  const relative = path.relative(workspace, target);
+  const parts = relative.split(path.sep);
+  if (!relative || parts[0] === '..' || path.isAbsolute(relative)) return false;
+  try {
+    let dir = workspace;
+    for (const part of parts.slice(0, -1)) {
+      dir = path.join(dir, part);
+      if (!lstatSync(dir).isDirectory()) return false;
+    }
+    const file = lstatSync(target);
+    return file.isFile() && file.size > 0
+      && [file.birthtimeMs, file.mtimeMs].every(ms => ms >= start && Math.floor(ms) <= end);
+  } catch { return false; }
+}
+
 // 仅取输入、输出路径。分词与重定向来自现有解析器，操作符、退出码都不参与读表判定。
 // heredoc 正文按一个参数交给解释器，不能把脚本中的文字当成外层命令。
-function bashInputs(command: string, cwd: string, expected: string, state: SessionFiles): { linked: boolean; source: string } {
+function bashInputs(command: string, cwd: string, expected: string, state: SessionFiles, start: number, end: number): { linked: boolean; source: string } {
   const bodies = new Map<string, string>();
   const shell = command.replace(/<<(-?)[ \t]*['"\\]?(\w+)['"]?[ \t]*\n([\s\S]*?)^\t*\2[ \t]*$/gm, (_match, strip: string, _tag: string, body: string) => {
     const key = `__stdin_${bodies.size}__`;
@@ -1161,6 +1181,11 @@ function bashInputs(command: string, cwd: string, expected: string, state: Sessi
     for (const target of targets) {
       extracts.delete(target);
       if (reads && target !== '/dev/null') {
+        if (segments.length > 1 && !freshExport(path.dirname(expected), target, start, end)) {
+          competingInput = true;
+          scripts.delete(target);
+          continue;
+        }
         extracts.add(target);
         exported.add(target);
       }
@@ -1226,7 +1251,7 @@ function completedCalls(data: DbSnapshot, id: string) {
     const args = direct && Object.keys(direct).length ? direct : fallback ?? {};
     const match = results.get(callId);
     const result = match && !(Number(match.timestamp) < Number(begin?.recorded_at)) ? match : null;
-    return { event, args, valid, result };
+    return { event, args, valid, result, start: Number(begin?.recorded_at) };
   });
 }
 
@@ -1292,7 +1317,7 @@ function salesReadEvidence(data: DbSnapshot, ids: string[], workspace: string): 
   const expected = path.resolve(workspace, SALES_FILE);
   for (const id of ids) {
     const state: SessionFiles = { scripts: new Map(), extracts: new Set() };
-    for (const { event, args, valid, result } of completedCalls(data, id)) {
+    for (const { event, args, valid, result, start } of completedCalls(data, id)) {
       if (!valid || event.status !== 'success') continue;
       const tool = String(event.tool_name);
       if (tool === 'Write' || tool === 'Append' || tool === 'Edit') {
@@ -1317,7 +1342,7 @@ function salesReadEvidence(data: DbSnapshot, ids: string[], workspace: string): 
       if (tool === 'Bash') {
         if (typeof args.command !== 'string' || args.run_in_background) continue;
         const cwd = path.resolve(workspace, String(args.working_directory ?? '').trim());
-        const input = bashInputs(args.command, cwd, expected, state);
+        const input = bashInputs(args.command, cwd, expected, state, start, Number(event.recorded_at));
         linked = input.linked;
         parameters += '\n' + input.source;
         output = output.replace(/^\[cwd: [^\n]*\]\n/, '').split('\n[stderr]:')[0];

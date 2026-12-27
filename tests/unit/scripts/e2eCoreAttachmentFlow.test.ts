@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process';
-import { copyFileSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import * as XLSX from 'xlsx';
@@ -99,12 +99,13 @@ let xml: string;
 let table: string;
 let excel: string;
 
-function capture(command: string) {
+function capture(command: string, cwd = temp) {
+  const start = new Date().getTime();
   const r = spawnSync('bash', ['--noprofile', '--norc', '-c', command], {
-    cwd: temp, encoding: 'utf8', env: { PATH: process.env.PATH, HOME: temp, TMPDIR: temp, LC_ALL: 'C' },
+    cwd, encoding: 'utf8', env: { PATH: process.env.PATH, HOME: temp, TMPDIR: temp, LC_ALL: 'C' },
   });
   if (r.error) throw r.error;
-  return { status: r.status, stdout: r.stdout, stderr: r.stderr,
+  return { start, end: new Date().getTime(), cwd, status: r.status, stdout: r.stdout, stderr: r.stderr,
     output: r.stdout + (r.stderr ? `\n[stderr]: ${r.stderr}` : '') };
 }
 
@@ -129,10 +130,17 @@ beforeAll(async () => {
 
 afterAll(() => { if (temp) rmSync(temp, { recursive: true, force: true }); });
 
-function resultRow(begin: ToolEventRow, output: string, overrides: Record<string, unknown> = {}): MessageRow {
-  const body = begin.tool_name === 'Bash' ? `[cwd: ${WORKSPACE}]\n${output}` : output;
+function resultRow(begin: ToolEventRow, output: string, overrides: Record<string, unknown> = {}, cwd = WORKSPACE): MessageRow {
+  const body = begin.tool_name === 'Bash' ? `[cwd: ${cwd}]\n${output}` : output;
   return { session_id: begin.session_id, role: 'tool', content: '', timestamp: Number(begin.recorded_at ?? 20) + 1,
     tool_results: JSON.stringify([{ toolCallId: begin.tool_call_id, success: true, output: body, ...overrides }]) };
+}
+
+// 复合命令的临时文件需要对照工具开始和完成的实际时间。测试轮询用的 Date.now 是快钟。
+function capturedResult(events: ToolEventRow[], run: ReturnType<typeof capture>): MessageRow {
+  events[0].recorded_at = run.start;
+  events[1].recorded_at = run.end;
+  return { ...resultRow(events[0], run.output, {}, run.cwd), timestamp: run.end };
 }
 
 // 旧路径用例也附上数据，读错文件即使返回完全相同的数值也必须拒绝。
@@ -296,7 +304,9 @@ describe('e2e-core F10 verdict on synthetic snapshots (final delivery + real rea
       const read = toolCall('read', 'Read', { file_path: 'observed.xml' });
       const printed = capture('cat observed.xml');
       expect(printed.stdout).toBe(xml);
-      await expect(runVerdictSteps(snapshot([...first, ...read], resultRow(first[0], on.output), resultRow(read[0], printed.stdout)))).resolves.toBeUndefined();
+      const env = snapshot([...first, ...read], capturedResult(first, on), resultRow(read[0], printed.stdout));
+      env.server.workspace = temp;
+      await expect(runVerdictSteps(env)).resolves.toBeUndefined();
     });
 
     it('does not combine a correct input with a different call returning a copy of the workbook', async () => {
@@ -343,6 +353,51 @@ describe('e2e-core F10 verdict on synthetic snapshots (final delivery + real rea
       const shown = capture('cat mixed.xml');
       expect([extracted.status, extracted.stdout, shown.stdout]).toEqual([0, '', xml]);
       await rejectRead(snapshot([...first, ...second], resultRow(first[0], extracted.output), resultRow(second[0], shown.output)));
+    });
+
+    it.each([
+      'test -s other.xml || ',
+      'true || ',
+      'false && ',
+      'ls q1-sales.xlsx || ',
+    ])('rejects a stale intermediate from a skipped export with prefix %s', async prefix => {
+      const cmd = `${prefix}${EXTRACT} > other.xml`;
+      const show = 'cat other.xml';
+      const combined = `${cmd}; ${show}`;
+      const single = event(combined);
+      const first = event(cmd);
+      const second = event(show, 'print');
+      const one = capture(combined);
+      const extracted = capture(cmd);
+      const shown = capture(show);
+      expect([one.status, one.stdout, shown.stdout]).toEqual([0, extracted.stdout + xml, xml]);
+      const together = snapshot(single, capturedResult(single, one));
+      together.server.workspace = temp;
+      await rejectRead(together);
+      if (extracted.status === 0) {
+        const separate = snapshot([...first, ...second], capturedResult(first, extracted), capturedResult(second, shown));
+        separate.server.workspace = temp;
+        await rejectRead(separate);
+      }
+      // 只有快照，无法核实复合命令是否写入时也不能借用旧文件。
+      const untimed = event(combined);
+      await rejectRead(snapshot(untimed, resultRow(untimed[0], one.output)));
+    });
+
+    it('distinguishes a fresh export from reuse of its old bytes with identical command and output', async () => {
+      const cmd = `test -s once.xml || ${EXTRACT} > once.xml; cat once.xml`;
+      const evidence = (run: ReturnType<typeof capture>) => {
+        const events = event(cmd);
+        const env = snapshot(events, capturedResult(events, run));
+        env.server.workspace = temp;
+        return env;
+      };
+      const first = capture(cmd);
+      expect([first.status, first.stdout]).toEqual([0, xml]);
+      await expect(runVerdictSteps(evidence(first))).resolves.toBeUndefined();
+      const again = capture(cmd);
+      expect([again.status, again.output]).toEqual([0, first.output]);
+      await rejectRead(evidence(again));
     });
 
     it('invalidates an export overwritten by conversion from a different workbook', async () => {
@@ -1558,11 +1613,32 @@ describe('e2e-core F10 verdict on synthetic snapshots (final delivery + real rea
   // 过去把只写文件的调用判为成功。现在同一命令要等下一次真的返回导出内容。
   const withOutput = (command: string) => {
     const file = /(?:&>|>)\s*(?:"([^"]+)"|(sheet\.xml))(?:; ls .*|$)/.exec(command);
-    const target = file?.[1] ?? file?.[2] ?? (command.endsWith(' report.csv') ? 'report.csv' : undefined);
+    if (file || />\s*[^;]+;\s*head\s/.test(command)) {
+      const cwd = mkdtempSync(join(temp, 'export-'));
+      mkdirSync(join(cwd, 'out dir'));
+      copyFileSync(join(temp, 'q1-sales.xlsx'), join(cwd, 'q1-sales.xlsx'));
+      const first = toolCall('export', 'Bash', { command });
+      const run = capture(command, cwd);
+      expect(run.status).toBe(0);
+      const rows = [capturedResult(first, run)];
+      const events = [...first];
+      if (file) {
+        const show = `cat "${file[1] ?? file[2]}"`;
+        const second = toolCall('show', 'Bash', { command: show });
+        const printed = capture(show, cwd);
+        expect(printed.stdout).toBe(xml);
+        rows.push(capturedResult(second, printed));
+        events.push(...second);
+      }
+      const env = createStepEnv([PROMPT, ...rows, assistant(FULL_REPLY)], events);
+      env.server.workspace = cwd;
+      return env;
+    }
+    const target = command.endsWith(' report.csv') ? 'report.csv' : undefined;
     if (!target) return bash(command, command.includes('read_excel') ? table : xml);
     const first = toolCall('export', 'Bash', { command });
     const second = toolCall('show', 'Bash', { command: `cat "${target}"` });
-    const content = target === 'report.csv' ? table.replaceAll(' ', ',') : xml;
+    const content = table.replaceAll(' ', ',');
     return createStepEnv([PROMPT, resultRow(first[0], ''), resultRow(second[0], content), assistant(FULL_REPLY)], [...first, ...second]);
   };
 
