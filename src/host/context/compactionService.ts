@@ -13,6 +13,7 @@ import { estimateTokens } from './tokenEstimator';
 import { withTelemetryRecoveryNoticeForModel } from '../../shared/telemetryRecovery';
 import { COMPACTION_ECONOMICS, COMPACTION_SUMMARY, resolveContextWindow } from '../../shared/constants';
 import { EmptySummaryError } from './emptySummaryError';
+import { keepToolPairsTogether } from './recentMessages';
 import * as compactModel from './compactModel';
 import type { CompactModelSummaryMetadata } from './compactModel';
 import { recordCompactionAuditSnapshot } from './compactionAuditRecorder';
@@ -66,6 +67,8 @@ export interface CompactionPlanOptions {
   messages: Message[];
   anchorMessageId?: string;
   preserveRecentCount?: number;
+  /** Messages from this index on stay in the history, even when that leaves nothing to compact. */
+  protectedFromIndex?: number;
   systemPrompt?: string;
   modelConfig?: Pick<ModelConfig, 'provider' | 'model'>;
   hookManager?: CompactionHookManagerLike;
@@ -287,35 +290,15 @@ function splitMessages(
   messages: Message[],
   anchorMessageId: string | undefined,
   preserveRecentCount: number,
+  protectedFromIndex?: number,
 ): { anchorMessageId?: string; compactedMessages: Message[]; preservedMessages: Message[] } {
   const explicitAnchorIndex = anchorMessageId
     ? messages.findIndex((message) => message.id === anchorMessageId)
     : -1;
   const hasExplicitAnchor = explicitAnchorIndex > 0;
-  const toolCallIndexes = new Map<string, number>();
-  const toolResultIndexes = new Map<string, number>();
-  messages.forEach((message, index) => {
-    message.toolCalls?.forEach((call) => toolCallIndexes.set(call.id, index));
-    message.toolResults?.forEach((result) => toolResultIndexes.set(result.toolCallId, index));
-  });
-  const toolCalls = Array.from(toolCallIndexes.entries());
-  // Walk calls from newest to oldest so every boundary reduction is visible to
-  // earlier call/result pairs in the same pass.
-  const keepToolPairsTogether = (start: number): number => {
-    let next = start;
-    for (let index = toolCalls.length - 1; index >= 0; index -= 1) {
-      const [toolCallId, callIndex] = toolCalls[index];
-      const resultIndex = toolResultIndexes.get(toolCallId);
-      if (resultIndex === undefined || (callIndex < next && next <= resultIndex)) {
-        next = Math.min(next, callIndex);
-      }
-    }
-    return next;
-  };
-
   let boundary: number;
   if (hasExplicitAnchor) {
-    boundary = keepToolPairsTogether(explicitAnchorIndex);
+    boundary = keepToolPairsTogether(messages, explicitAnchorIndex);
   } else {
     const preservedCount = Math.min(
       preserveRecentCount,
@@ -324,15 +307,19 @@ function splitMessages(
     const recentBoundary = Math.max(1, messages.length - preservedCount);
     const latestUserIndex = findLatestUserIndex(messages);
     boundary = keepToolPairsTogether(
+      messages,
       latestUserIndex >= 0 ? Math.min(recentBoundary, latestUserIndex) : recentBoundary,
     );
     // 一条指令连跑几十轮时，最后一条 user 就在开头，按它切永远切不出可压缩段
     // （12-12 重放：18 轮 no_safe_compaction_span，上下文涨到超时）。这时越过它按
     // 最近 N 条切，提交时由 compactionSurvivors 把这条指令原文放回摘要之后。
     if (boundary < 2 && latestUserIndex >= 0) {
-      const crossed = keepToolPairsTogether(recentBoundary);
+      const crossed = keepToolPairsTogether(messages, recentBoundary);
       if (crossed - latestUserIndex - 1 >= 2) boundary = crossed;
     }
+  }
+  if (protectedFromIndex !== undefined && boundary > protectedFromIndex) {
+    boundary = keepToolPairsTogether(messages, protectedFromIndex);
   }
 
   return {
@@ -538,7 +525,7 @@ export function createCompactionPlan(options: CompactionPlanOptions): Compaction
   if (options.messages.length < 3) return null;
 
   const preserveRecentCount = Math.max(0, options.preserveRecentCount ?? DEFAULT_PRESERVE_RECENT_COUNT);
-  const split = splitMessages(options.messages, options.anchorMessageId, preserveRecentCount);
+  const split = splitMessages(options.messages, options.anchorMessageId, preserveRecentCount, options.protectedFromIndex);
   if (split.compactedMessages.length < 2) return null;
 
   const compactedMessageIds = split.compactedMessages.map(messageId);
@@ -794,7 +781,7 @@ export async function compactMessagesWithSummary(
     );
     let reason = 'too_few_messages';
     if (options.messages.length >= 3) {
-      const split = splitMessages(options.messages, options.anchorMessageId, preserveRecentCount);
+      const split = splitMessages(options.messages, options.anchorMessageId, preserveRecentCount, options.protectedFromIndex);
       if (split.compactedMessages.length < 2) {
         reason = 'no_safe_compaction_span';
       }
