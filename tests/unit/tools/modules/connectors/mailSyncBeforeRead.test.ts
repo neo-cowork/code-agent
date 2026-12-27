@@ -457,6 +457,15 @@ describe('accounts without IMAP sync activity', () => {
       expect(syncCalls()[0].script).toContain('set end of outputLines to accName & "|checked"');
     });
 
+  it('a connection-specific POP failure still prevents confirmation', async () => {
+    syncReplies = ['POP|checked'];
+    inboxReplies = ['POP|'];
+    logReplies = [checkLog('POP', begin, 'Connected to server', 'Could not connect: retrying', end)
+      .replaceAll(`[${redacted('POP')}]`, `[${redacted('POP')}:0x12]`)];
+    const result = await runMail({ action: 'list_messages', account: 'POP', mailbox: 'INBOX' });
+    expect(result.ok && result.meta?.mailSync).toMatchObject({ ok: false, failures: [{ account: 'POP', reason: 'offline' }] });
+  });
+
   it('partial POP checks across saved and live logs cannot be stitched into a fetch', async () => {
     syncReplies = ['POP|before|A|0|0|\nPOP|checked'];
     inboxReplies = ['POP|after|A|0|0|\nPOP|\n#account|POP'];
@@ -788,6 +797,8 @@ describe('list_messages with incomplete Mail logs', () => {
       logReplies = [named ? logReply() : logReply(logLine('Wolf', FETCHED))];
       availabilityReply = logReply(quarantineLine(), JSON.stringify({
         timestamp: logTime(clock), eventMessage: `[${redacted('Wolf')}:0xab] Failed to connect to server`,
+      }), JSON.stringify({
+        timestamp: logTime(clock), eventMessage: `[${redacted('Wolf')}] Failed to connect to server`,
       }));
       const result = await runMail(named ? { ...list, account: 'Work' } : list);
       expect(result.ok && result.meta?.mailSync).toEqual({
@@ -832,7 +843,7 @@ describe('list_messages with incomplete Mail logs', () => {
     inboxReplies = [workInbox + '\n#account|Work'];
     const fetch = logLine('Work', FETCHED, clock + 500);
     const failure = JSON.stringify({
-      timestamp: logTime(clock + (later ? 100 : 900)), eventMessage: '[Work:0x12] Could not connect: retrying',
+      timestamp: logTime(clock + (later ? 100 : 900)), eventMessage: '[Work] Failed to connect to server',
     });
     // A buffered stream can deliver an older failure after a later fetch.
     const source = (name: string) => logReply(...[
@@ -845,6 +856,41 @@ describe('list_messages with incomplete Mail logs', () => {
     const result = await runMail({ ...list, account: 'Work' });
     expect(result.ok && result.meta?.mailSync).toEqual({
       ok: later, accounts: later ? ['Work'] : [], failures: later ? [] : [{ account: 'Work', reason: 'offline' }], reused: false,
+    });
+  });
+
+  it.each([
+    ['stream', 'saved', ' - Archive', OFFLINE],
+    ['broad', 'stream', ' - Trash', OFFLINE],
+    ['stream', 'stream', ' - Sent', OFFLINE],
+    ['stream', 'saved', ':0x12', 'Could not connect: retrying'],
+    ['broad', 'stream', ':0x12', 'Could not connect: retrying'],
+    ['stream', 'saved', ':<private>', 'Failed to connect to server'],
+    ['stream', 'saved', '', 'Could not connect: retrying'],
+  ])('unrelated %s failure does not override %s INBOX fetch (%s %s)', async (source, fetched, suffix, step) => {
+    syncReplies = [work];
+    inboxReplies = [workInbox + '\n#account|Work'];
+    const success = logLine(redacted('Work'), FETCHED, clock + 500);
+    const failure = JSON.stringify({
+      timestamp: logTime(clock + 900), eventMessage: `[${redacted('Work')}${suffix}] ${step}`,
+    });
+    streamLog.mockResolvedValueOnce({ stdout: logReply(...[
+      ...(fetched === 'stream' ? [success] : []), ...(source === 'stream' ? [failure] : []),
+    ]) });
+    logReplies = [fetched === 'saved' ? logReply(success) : logReply()];
+    availabilityReply = source === 'broad' ? logReply(quarantineLine(), failure) : quarantineLine();
+    const result = await runMail({ ...list, account: 'Work' });
+    expect(result.ok && result.meta?.mailSync).toEqual({ ok: true, accounts: ['Work'], failures: [], reused: false });
+  });
+
+  it('an explicitly offline redacted INBOX still vetoes the saved fetch', async () => {
+    syncReplies = [work];
+    inboxReplies = [workInbox + '\n#account|Work'];
+    streamLog.mockResolvedValueOnce({ stdout: logReply(logLine(redacted('Work'), OFFLINE, clock + 900)) });
+    logReplies = [logReply(logLine('Work', FETCHED, clock + 500))];
+    const result = await runMail({ ...list, account: 'Work' });
+    expect(result.ok && result.meta?.mailSync).toEqual({
+      ok: false, accounts: [], failures: [{ account: 'Work', reason: 'offline' }], reused: false,
     });
   });
 

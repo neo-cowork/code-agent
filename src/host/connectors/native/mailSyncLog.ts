@@ -70,7 +70,8 @@ function recordFailure(events: AccountEvents, step: string, at: number): void {
 }
 
 async function checkAvailability(
-  sinceMs: number, enabled: readonly string[], unresolved: Map<string, AccountEvents>, reportFailure: ReportFailure,
+  sinceMs: number, enabled: readonly string[], checkedOnly: readonly string[],
+  unresolved: Map<string, AccountEvents>, reportFailure: ReportFailure,
 ): Promise<LogAvailabilityIssue | undefined> {
   try {
     const stdout = await showMailLog(sinceMs, MAIL_PREDICATE);
@@ -81,12 +82,10 @@ async function checkAvailability(
       if (message.includes('QUARANTINED DUE TO HIGH LOGGING VOLUME')) quarantined = true;
       // A dropped completion can coincide with an account-level failure outside the IMAP filter.
       // A broad log may veto a live fetch but never confirm one from activity in another folder.
-      const event = message.match(CHECK_LABEL);
-      if (!event || !isFailure(event[2])) continue;
-      const label = message.match(INBOX_LABEL)?.[1] ?? event[1];
-      const owner = uniqueOwner(label, enabled);
-      const events = owner && unresolved.get(owner);
-      if (events) recordFailure(events, event[2], at);
+      const event = accountEvent(message, enabled, checkedOnly);
+      if (!event || !isFailure(event.step)) continue;
+      const events = unresolved.get(event.owner);
+      if (events) recordFailure(events, event.step, at);
     }
     if (quarantined) return 'quarantined';
     return sawEvent ? undefined : 'no_mail_lines';
@@ -97,8 +96,8 @@ async function checkAvailability(
 }
 
 const INBOX_LABEL = /^\[(.+?) - Inbox\] /;
-const CHECK_LABEL = /^\[(.+?)(?::(?:0x[\da-f]+|<private>))?\] (.+)$/i;
-const REDACTED_LABEL = /^"(.*)\.\.\."<(\d+) chars\b/;
+const CHECK_LABEL = /^\[(.+?)(?::(0x[\da-f]+|<private>))?\] (.+)$/i;
+const REDACTED_LABEL = /^"(.*)\.\.\."<(\d+) chars\b[^>]*>$/;
 const FETCHED = 'Sync UIDs operation finished';
 const WENT_OFFLINE = 'went offline';
 
@@ -138,6 +137,25 @@ function isFailure(step: string): boolean {
   return /^(Could not connect:|Failed to connect to server|Error fetching|<< Error:)/.test(step) || step.includes(WENT_OFFLINE);
 }
 
+// Both searches must resolve the entire label. A connection's own error (such as
+// [account:0x…] Could not connect) cannot invalidate an IMAP fetch on another connection.
+// POP and Exchange rely on those check events and still require their full lifecycle.
+function accountEvent(message: string, enabled: readonly string[], checkedOnly: readonly string[]) {
+  const inbox = message.match(INBOX_LABEL);
+  const check = !inbox ? message.match(CHECK_LABEL) : null;
+  const label = inbox?.[1] ?? check?.[1];
+  if (!label) return;
+  const owner = uniqueOwner(label, enabled);
+  if (!owner) return;
+  const step = inbox ? message.slice(inbox[0].length) : check?.[3] ?? '';
+  const checked = checkedOnly.includes(owner);
+  if (!inbox && !checked) {
+    const accountFailure = !check?.[2] && step.startsWith('Failed to connect to server');
+    if (!accountFailure && !step.includes(WENT_OFFLINE)) return;
+  }
+  return { owner, step, checked, inbox: Boolean(inbox) };
+}
+
 function recordCheck(events: AccountEvents, step: string): void {
   if (step.startsWith('Beginning to check for mail with progress')) {
     events.check = 'started';
@@ -154,19 +172,15 @@ function parseFetches(
 ): Map<string, AccountEvents> {
   const accounts = new Map<string, AccountEvents>(targets.map(name => [name, {}]));
   for (const { at, message } of eventsSince(stdout, sinceMs)) {
-    const inbox = message.match(INBOX_LABEL);
-    const check = !inbox ? message.match(CHECK_LABEL) : null;
-    const label = inbox?.[1] ?? check?.[1];
-    if (!label) continue;
-    const owner = uniqueOwner(label, enabled);
-    const events = owner && accounts.get(owner);
-    if (!owner || !events) continue;
-    const step = inbox ? message.slice(inbox[0].length) : check?.[2] ?? '';
-    if (isFailure(step)) {
-      recordFailure(events, step, at);
-    } else if (checkedOnly.includes(owner)) {
-      if (check) recordCheck(events, step);
-    } else if (inbox && step.includes(FETCHED)) {
+    const event = accountEvent(message, enabled, checkedOnly);
+    if (!event) continue;
+    const events = accounts.get(event.owner);
+    if (!events) continue;
+    if (isFailure(event.step)) {
+      recordFailure(events, event.step, at);
+    } else if (event.checked) {
+      if (!event.inbox) recordCheck(events, event.step);
+    } else if (event.inbox && event.step.includes(FETCHED)) {
       events.fetchedAt = Math.max(events.fetchedAt ?? 0, at);
     }
   }
@@ -203,7 +217,7 @@ export async function readInboxSyncLog(
   const unresolved = new Map([...persisted].filter(([, events]) =>
     !events.offline && !confirms(events, events.failedAt ?? 0)));
   const availabilityIssue = saved !== undefined && unresolved.size
-    ? await checkAvailability(sinceMs, enabled, unresolved, reportFailure) : undefined;
+    ? await checkAvailability(sinceMs, enabled, checkedOnly, unresolved, reportFailure) : undefined;
   const states = new Map<string, InboxSyncLogState>();
   const liveFetches = new Set<string>();
   for (const [name, stored] of persisted) {

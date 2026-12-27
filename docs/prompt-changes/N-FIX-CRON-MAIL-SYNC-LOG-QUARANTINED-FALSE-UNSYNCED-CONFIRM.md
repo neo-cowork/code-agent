@@ -17,4 +17,6 @@ the label identifies one enabled account. Log read errors stay in host
 diagnostics. The model still gets the existing warning for unresolved inboxes.
 
 For IMAP and iCloud, a later INBOX fetch can confirm a successful retry after
-a connection error. A simultaneous or later failure still prevents confirmation.
+an account-wide connection error. A simultaneous or later account failure
+still prevents confirmation. Errors scoped to another folder or an individual
+connection cannot veto the IMAP inbox fetch.
