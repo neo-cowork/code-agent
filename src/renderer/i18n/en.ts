@@ -879,7 +879,6 @@ export const en = {
     durationPrefix: 'took ',
     turnsSuffix: ' turns',
     degradedBadge: 'Completed · verification incomplete',
-    degradedReasonPrefix: 'Last verification: ',
   },
 
   // 回会话追赶提示（A6）：隔天/隔小时回来时的一句话产物变化摘要

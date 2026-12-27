@@ -885,7 +885,6 @@ export const zh = {
     durationPrefix: '耗时 ',
     turnsSuffix: ' 轮',
     degradedBadge: '已完成 · 验证未全过',
-    degradedReasonPrefix: '最后一次验证：',
   },
 
   // 回会话追赶提示（A6）：隔天/隔小时回来时的一句话产物变化摘要

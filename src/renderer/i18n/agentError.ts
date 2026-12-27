@@ -5,6 +5,11 @@ import { FOREIGN_SLOT_DENIAL_ZH } from '@shared/i18n/foreignSlotDenial';
 import { HostReasonCode } from '@shared/contract';
 
 const hostReasonZh = {
+  [HostReasonCode.GoalReleasedCheckUnavailable]: { summary: '自动检查没能运行。', detail: '让 Neo 再核对一次' },
+  [HostReasonCode.GoalReleasedCheckFailed]: { summary: '自动检查没有通过。', detail: '具体内容见 Neo 的回复，也可以让它接着修。' },
+  [HostReasonCode.GoalReleasedReviewUnavailable]: { summary: 'AI 评审没能运行，有些要求还没核对。', detail: '可以让 Neo 再核对一次；一直不行的话，请检查模型设置。' },
+  [HostReasonCode.GoalReleasedReviewFailed]: { summary: 'AI 评审认为还有要求没达到。', detail: '具体内容见 Neo 的回复，也可以让它接着修。' },
+  [HostReasonCode.GoalReleasedFileUnfixed]: { summary: '文件还有问题没修好，已保留目前最好的一版。', detail: '具体内容见 Neo 的回复，也可以让它接着修。' },
   [HostReasonCode.PermissionClassifierAllowed]: { summary: '安全检查已通过' },
   [HostReasonCode.PermissionClassifierConfirmationRequired]: { summary: '{toolName}需要你的确认' },
   [HostReasonCode.PermissionClassifierDenied]: { summary: '{toolName}未通过安全检查' },
@@ -60,6 +65,11 @@ const hostReasonZh = {
 } satisfies Record<HostReasonCode, { summary: string; detail?: string }>;
 
 const hostReasonEn: typeof hostReasonZh = {
+  [HostReasonCode.GoalReleasedCheckUnavailable]: { summary: "The automatic check couldn't run.", detail: 'Ask Neo to check again' },
+  [HostReasonCode.GoalReleasedCheckFailed]: { summary: "The automatic check didn't pass.", detail: "See Neo's reply for details, or ask it to keep fixing." },
+  [HostReasonCode.GoalReleasedReviewUnavailable]: { summary: "The AI review couldn't run, so some requirements haven't been checked.", detail: 'Ask Neo to check again. If it keeps failing, check your model settings.' },
+  [HostReasonCode.GoalReleasedReviewFailed]: { summary: "The AI review found requirements that aren't met yet.", detail: "See Neo's reply for details, or ask it to keep fixing." },
+  [HostReasonCode.GoalReleasedFileUnfixed]: { summary: 'The file still has problems. The best version so far was kept.', detail: "See Neo's reply for details, or ask it to keep fixing." },
   [HostReasonCode.PermissionClassifierAllowed]: { summary: 'Safety check passed' },
   [HostReasonCode.PermissionClassifierConfirmationRequired]: { summary: 'This step ({toolName}) needs your confirmation' },
   [HostReasonCode.PermissionClassifierDenied]: { summary: 'This step ({toolName}) did not pass the safety check' },
@@ -125,6 +135,10 @@ export const agentErrorZh = {
     backgroundContinuing: { one: '后台还有 {count} 个代理在继续，完成后会告诉你', other: '后台还有 {count} 个代理在继续，完成后会告诉你' },
     rateLimitedInline: '模型服务暂时限流，稍后重试',
     hostReasons: hostReasonZh,
+    goalFollowUp: {
+      check: { label: '让 Neo 再核对一次', prompt: '请对照我的目标，再核对一遍刚才的结果，告诉我哪些达到了要求、哪些还没有。' },
+      fix: { label: '让 Neo 接着修', prompt: '请接着修还没达到要求的部分，修好后再核对一遍，告诉我结果。' },
+    },
     // 连接器「可以做什么」里设为「阻止」的操作被拦（N-CONNECTOR-PRESET-BLOCK-EXPLAIN）：指回那个开关，不指「权限与安全」。
     connectorPresetBlocked: {
       // 选哪份共享词（连接器名、操作名、入口、档位）；与本表语言一致。
@@ -283,6 +297,10 @@ export const agentErrorEn: typeof agentErrorZh = {
     backgroundContinuing: { one: '{count} agent is still working in the background. I’ll let you know when it finishes.', other: '{count} agents are still working in the background. I’ll let you know when they finish.' },
     rateLimitedInline: 'The model service is temporarily rate-limited. Retry in a moment',
     hostReasons: hostReasonEn,
+    goalFollowUp: {
+      check: { label: 'Ask Neo to check again', prompt: "Please check the result against my goal again and tell me what meets it and what doesn't." },
+      fix: { label: 'Ask Neo to keep fixing', prompt: "Please keep fixing what doesn't meet the goal yet, check it again, and tell me the result." },
+    },
     connectorPresetBlocked: {
       locale: 'en',
       summary: '"{action}" is set to "{block}", so it did not run',

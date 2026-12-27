@@ -352,7 +352,7 @@ export interface GoalNoticeMetadata {
   kind: 'start' | 'met' | 'aborted';
   /** 目标原文（start / met）；中止卡不重复显示目标。 */
   goal: string;
-  /** 中止原因的稳定码（aborted）；不存模型原话。 */
+  /** 中止或降级放行的稳定码，不存原始原因。 */
   reasonCode?: HostReasonCode;
   /** 总轮次、已用 token、总耗时 ms。 */
   turns?: number;
@@ -360,7 +360,6 @@ export interface GoalNoticeMetadata {
   durationMs?: number;
   /** 到限放行：完成但验证未全过，显示安静降级标识。 */
   degraded?: boolean;
-  degradedReason?: string;
   /** 最近一次闸判定的校验结果，只存 `status`。 */
   verificationCard?: Pick<GoalGateVerificationCard, 'status'>;
 }
