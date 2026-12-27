@@ -20,46 +20,47 @@ async function driverSnapshot(client: Client, signal?: AbortSignal) {
   }
 }
 
-async function runningPids(
+async function verifiedLaunchPid(
   client: Client, bundle: string, reported: unknown, signal?: AbortSignal,
-): Promise<Set<number>> {
+): Promise<number | undefined> {
+  if (signal?.aborted) return;
   const apps = await driverSnapshot(client, signal);
-  if (signal?.aborted) return new Set();
+  if (signal?.aborted) return;
   try {
-    const live = await runningBundlePids(bundle, signal);
-    if (signal?.aborted) return new Set();
+    const { pids: live, complete } = await runningBundlePids(bundle, signal);
+    if (signal?.aborted) return;
+    const original = typeof reported === 'number' && live.has(reported) ? reported : undefined;
+    // An incomplete scan can prove membership, but cannot disprove it or establish uniqueness.
+    if (!complete) return original;
     if (typeof reported === 'number' && !live.has(reported)) forgetCuaAppIdentity(reported, bundle);
     for (const app of apps ?? []) {
       if (app.bundle_id === bundle && typeof app.pid === 'number' && !live.has(app.pid)) {
         forgetCuaAppIdentity(app.pid, bundle);
       }
     }
-    return live;
+    return original ?? (live.size === 1 ? [...live][0] : undefined);
   } catch {
-    return new Set();
+    return undefined;
   }
+}
+
+export function isMacCuaLaunch(server: string, tool: string): boolean {
+  return process.platform === 'darwin' && server === CUA_DRIVER_SERVER_NAME && tool === 'launch_app';
 }
 
 export async function reconcileCuaLaunchAppPid(
   server: string, tool: string, args: Record<string, unknown>,
   receipt: Receipt, client: Client, signal?: AbortSignal,
-): Promise<Receipt | null> {
-  if (server !== CUA_DRIVER_SERVER_NAME || tool !== 'launch_app' || receipt.isError) return receipt;
-  if (signal?.aborted) return null;
+): Promise<Receipt> {
+  if (!isMacCuaLaunch(server, tool) || receipt.isError) return receipt;
   const raw = receipt.structuredContent;
   const data = raw && typeof raw === 'object' && !Array.isArray(raw)
     ? raw as Record<string, unknown> : undefined;
-  const bundle = args.bundle_id ?? data?.bundle_id;
+  const requested = args.bundle_id ?? data?.bundle_id;
+  const bundle = typeof requested === 'string' ? requested.trim() : '';
   const reported = data?.pid;
-  const live = typeof bundle === 'string' && bundle.trim()
-    ? await runningPids(client, bundle.trim(), reported, signal) : new Set<number>();
-  if (signal?.aborted) return null;
-  // With multiple instances only a verified original PID disambiguates the target.
-  const pid = typeof reported === 'number' && live.has(reported)
-    ? reported : live.size === 1 ? [...live][0] : undefined;
-  if (pid !== undefined && pid !== reported && typeof bundle === 'string') {
-    noteCuaLaunchCorrection(pid, bundle.trim());
-  }
+  const pid = bundle ? await verifiedLaunchPid(client, bundle, reported, signal) : undefined;
+  if (pid !== undefined && pid !== reported) noteCuaLaunchCorrection(pid, bundle);
   const text = (receipt.content ?? []).filter(item => item.type === 'text').map(item => item.text).join('');
   const corrected = text.replace(/(\bpid["']?\s*[:=]?\s*["']?)\d+/gi,
     (match, prefix: string) => pid === undefined ? match : prefix + pid);

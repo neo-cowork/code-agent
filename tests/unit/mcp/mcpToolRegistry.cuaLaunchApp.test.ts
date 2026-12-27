@@ -8,8 +8,10 @@ import { modelVisibleToolOutput } from '../../../src/host/tools/toolResultMessag
 import { runningBundlePids } from '../../../src/host/mcp/cuaRunningApps';
 
 vi.mock('../../../src/host/mcp/cuaRunningApps', () => ({ runningBundlePids: vi.fn() }));
+const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
 beforeEach(() => {
-  vi.mocked(runningBundlePids).mockReset().mockResolvedValue(new Set([56970]));
+  Object.defineProperty(process, 'platform', { value: 'darwin' });
+  vi.mocked(runningBundlePids).mockReset().mockResolvedValue({ pids: new Set([56970]), complete: true });
 });
 
 const args = { bundle_id: 'com.apple.TextEdit' };
@@ -24,7 +26,48 @@ const receipt = {
   },
 };
 
-afterEach(resetCuaNarrationCacheForTest);
+afterEach(() => {
+  Object.defineProperty(process, 'platform', platform);
+  resetCuaNarrationCacheForTest();
+});
+
+it.each([false, true])('passes Windows through with PID and ready windows intact (retry=%s)', async retry => {
+  Object.defineProperty(process, 'platform', { value: 'win32' });
+  vi.mocked(runningBundlePids).mockResolvedValue({ pids: new Set(), complete: true });
+  const structuredContent = { pid: 417, windows: [{ window_id: 12 }], window_ready: true };
+  const client = { callTool: vi.fn().mockResolvedValue({
+    content: [{ type: 'text', text: 'Launched Editor (pid 417)' }], structuredContent,
+  }) };
+  const registry = new MCPToolRegistry();
+  const target = { bundle_id: 'test.Editor' };
+  const result = retry
+    ? await registry.retryToolCall('r', server, 'launch_app', target, client as never, Date.now())
+    : await registry.callExternalTool('c', server, 'launch_app', target, client as never);
+  expect(result?.output).toBe('Launched Editor (pid 417)');
+  expect(result?.metadata?.mcpStructuredContent).toBe(structuredContent);
+  expect(client.callTool).toHaveBeenCalledTimes(1);
+  expect(runningBundlePids).not.toHaveBeenCalled();
+});
+
+it('withholds the PID on watchdog timeout without reporting user cancellation', async () => {
+  vi.useFakeTimers();
+  try {
+    const client = { callTool: vi.fn().mockResolvedValueOnce(receipt)
+      .mockImplementationOnce((_, { signal }: { signal: AbortSignal }) => new Promise((_, reject) => {
+        signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+      })) };
+    const pending = new MCPToolRegistry().callExternalTool('c', server, 'launch_app', args, client as never, { timeoutMs: 10 });
+    await vi.advanceTimersByTimeAsync(10);
+    const result = await pending;
+    expect(result.success).toBe(true);
+    expect(result.output).toContain('Call list_apps first');
+    expect(result.metadata).not.toHaveProperty('cancelledByRun');
+    expect(result.metadata?.mcpStructuredContent).not.toHaveProperty('pid');
+    expect(client.callTool).toHaveBeenCalledTimes(2);
+  } finally {
+    vi.useRealTimers();
+  }
+});
 
 async function launch(apps: unknown[], retry = false) {
   const registry = new MCPToolRegistry();
@@ -58,15 +101,26 @@ it.each([false, true])('uses the unique live PID even if the driver lists only s
 });
 
 it.each([false, true])('does not let the driver hide an ambiguous second instance (retry=%s)', async retry => {
-  vi.mocked(runningBundlePids).mockResolvedValue(new Set([56970, 700]));
+  vi.mocked(runningBundlePids).mockResolvedValue({ pids: new Set([56970, 700]), complete: true });
   const { result } = await launch([live], retry);
   expect(modelVisibleToolOutput(result)).toContain('Call list_apps first');
   expect(result.metadata?.mcpStructuredContent).not.toHaveProperty('pid');
   expect(modelVisibleToolOutput(result)).not.toMatch(/417|56970|700/);
 });
 
+it('only preserves an independently confirmed original PID when the OS lookup is incomplete', async () => {
+  vi.mocked(runningBundlePids).mockResolvedValueOnce({ pids: new Set([56970]), complete: false });
+  const uncertain = await launch([live]);
+  expect(uncertain.result.output).toContain('Call list_apps first');
+  expect(uncertain.result.metadata?.mcpStructuredContent).not.toHaveProperty('pid');
+  vi.mocked(runningBundlePids).mockResolvedValueOnce({ pids: new Set([417]), complete: false });
+  const confirmed = await launch([stale]);
+  expect(confirmed.result.output).toBe(receipt.content[0].text);
+  expect(confirmed.result.metadata?.mcpStructuredContent).toBe(receipt.structuredContent);
+});
+
 it('withholds the PID when neither system nor driver has a running instance', async () => {
-  vi.mocked(runningBundlePids).mockResolvedValue(new Set());
+  vi.mocked(runningBundlePids).mockResolvedValue({ pids: new Set(), complete: true });
   const { result } = await launch([]);
   expect(modelVisibleToolOutput(result)).toBe(
     'Launch PID unconfirmed. Call list_apps first to confirm the running app before targeting it.',
@@ -81,7 +135,7 @@ it('invalidates a cached stale launch without forgetting other apps or verified 
   recordCuaResult('launch_app', args, receipt.content[0].text, receipt.structuredContent);
   recordCuaResult('launch_app', { bundle_id: reused.bundle_id }, 'Other', { pid: 701 });
   expect(context(417)).toBe(args.bundle_id);
-  vi.mocked(runningBundlePids).mockResolvedValueOnce(new Set([417, 56970]));
+  vi.mocked(runningBundlePids).mockResolvedValueOnce({ pids: new Set([417, 56970]), complete: true });
   await launch([live]);
   expect(context(417)).toBe(args.bundle_id);
   const { result } = await launch([stale, live]);
@@ -92,7 +146,7 @@ it('invalidates a cached stale launch without forgetting other apps or verified 
 });
 
 it.each([false, true])('preserves a verified receipt verbatim even with a second instance (retry=%s)', async retry => {
-  vi.mocked(runningBundlePids).mockResolvedValue(new Set([417, 56970]));
+  vi.mocked(runningBundlePids).mockResolvedValue({ pids: new Set([417, 56970]), complete: true });
   const { result } = await launch([live, stale], retry);
   expect(result.output).toBe(receipt.content[0].text);
   expect(result.metadata?.mcpStructuredContent).toBe(receipt.structuredContent);
@@ -102,7 +156,7 @@ it.each([
   { apps: [stale] }, { apps: [] }, { apps: [reused] }, { apps: [{ ...live, running: false }] },
   { apps: [live, { ...live, pid: 700 }] },
 ])('withholds an unconfirmed PID and directs list_apps first ($apps)', async ({ apps }) => {
-  vi.mocked(runningBundlePids).mockResolvedValue(new Set([56970, 700]));
+  vi.mocked(runningBundlePids).mockResolvedValue({ pids: new Set([56970, 700]), complete: true });
   const { result } = await launch(apps);
   expect(result.output).toContain('Call list_apps first');
   expect(JSON.stringify(result)).not.toContain('417');

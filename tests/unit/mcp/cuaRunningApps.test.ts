@@ -13,7 +13,7 @@ beforeEach(() => {
   Object.defineProperty(process, 'platform', { value: 'darwin' });
   run.mockReset();
   vi.spyOn(process, 'kill').mockImplementation(pid => {
-    if (pid === 417) throw new Error('ESRCH');
+    if (pid === 417) throw Object.assign(new Error('ESRCH'), { code: 'ESRCH' });
     return true;
   });
 });
@@ -27,7 +27,7 @@ it('queries the exact bundle and checks every instance without sending signals',
   run.mockResolvedValueOnce({ stdout: 'ASN:0x0-0x1: ASN:0x0-0x2:' })
     .mockResolvedValueOnce({ stdout: '"pid"=417\n' })
     .mockResolvedValueOnce({ stdout: '"pid"=56970\n' });
-  expect(await runningBundlePids(bundle)).toEqual(new Set([56970]));
+  expect(await runningBundlePids(bundle)).toEqual({ pids: new Set([56970]), complete: true });
   expect(run.mock.calls.map(([file, args]) => [file, args])).toEqual([
     ['/usr/bin/lsappinfo', ['find', '-bundleid', bundle]],
     ['/usr/bin/lsappinfo', ['info', '-only', 'pid', 'ASN:0x0-0x1:']],
@@ -41,11 +41,24 @@ it('ignores a vanished instance and invalid records', async () => {
     .mockRejectedValueOnce(new Error('gone'))
     .mockResolvedValueOnce({ stdout: '"pid"=0' })
     .mockResolvedValueOnce({ stdout: '"pid"=56970oops' });
-  expect(await runningBundlePids(bundle)).toEqual(new Set());
+  expect(await runningBundlePids(bundle)).toEqual({ pids: new Set(), complete: false });
   expect(process.kill).not.toHaveBeenCalled();
 });
 
 it('never treats a command argument as a bundle', async () => {
-  expect(await runningBundlePids('-launch')).toEqual(new Set());
+  expect(await runningBundlePids('-launch')).toEqual({ pids: new Set(), complete: false });
   expect(run).not.toHaveBeenCalled();
+});
+
+it('does not infer uniqueness from an incomplete instance query', async () => {
+  run.mockResolvedValueOnce({ stdout: 'ASN:0x0-0x1: ASN:0x0-0x2:' })
+    .mockResolvedValueOnce({ stdout: '"pid"=56970' })
+    .mockRejectedValueOnce(new Error('timeout'));
+  expect(await runningBundlePids(bundle)).toEqual({ pids: new Set([56970]), complete: false });
+});
+
+it('passes a bundle containing an underscore as a single argument', async () => {
+  run.mockResolvedValueOnce({ stdout: '' });
+  await runningBundlePids('test.Editor_App');
+  expect(run).toHaveBeenCalledWith('/usr/bin/lsappinfo', ['find', '-bundleid', 'test.Editor_App'], expect.anything());
 });

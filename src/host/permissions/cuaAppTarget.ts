@@ -264,7 +264,7 @@ async function appFromPid(pid: number, records: Array<Record<string, unknown>> |
     const candidate = entry ?? records.find(row => cleanText(row.bundle_id) === bundle && row.running !== false);
     if (!candidate) return null;
     try {
-      if (!(await runningBundlePids(bundle)).has(pid)) return null;
+      if (!(await runningBundlePids(bundle)).pids.has(pid)) return null;
     } catch {
       return null;
     }

@@ -27,7 +27,7 @@ import type {
   MCPPrompt,
   InProcessMCPServerInterface,
 } from './types';
-import { reconcileCuaLaunchAppPid } from './cuaLaunchAppPid';
+import { isMacCuaLaunch, reconcileCuaLaunchAppPid } from './cuaLaunchAppPid';
 import { formatCuaListWindowsText } from './cuaListWindowsText';
 import { recordCuaResult } from './cuaNarration';
 import { CUA_DRIVER_SERVER_NAME } from './types';
@@ -742,7 +742,7 @@ export class MCPToolRegistry {
         resetTimeoutOnProgress: true,
       });
       const result = await reconcileCuaLaunchAppPid(serverName, toolName, args, rawResult, client, requestOptions.signal);
-      if (!result) return buildCancelledToolResult(toolCallId, startTime);
+      if (abortSignal?.aborted && isMacCuaLaunch(serverName, toolName)) return buildCancelledToolResult(toolCallId, startTime);
       options.app?.onResult(result);
       logger.info(`MCP tool completed: ${serverName}/${toolName}`, { duration: Date.now() - startTime });
 
@@ -812,7 +812,7 @@ export class MCPToolRegistry {
         },
       );
       const retryResult = await reconcileCuaLaunchAppPid(serverName, toolName, args, rawResult, client, requestOptions.signal);
-      if (!retryResult) return buildCancelledToolResult(toolCallId, startTime);
+      if (abortSignal?.aborted && isMacCuaLaunch(serverName, toolName)) return buildCancelledToolResult(toolCallId, startTime);
       app?.onResult(retryResult);
       logger.info(`MCP tool retry succeeded: ${serverName}/${toolName}`);
 
@@ -826,7 +826,7 @@ export class MCPToolRegistry {
         output = formatCuaListWindowsText(output, retryResult.structuredContent);
       }
       // MCPClient returns the retry directly, bypassing its usual narration observer.
-      if (serverName === CUA_DRIVER_SERVER_NAME && toolName === 'launch_app' && !retryResult.isError) {
+      if (isMacCuaLaunch(serverName, toolName) && !retryResult.isError) {
         recordCuaResult(toolName, args, output, retryResult.structuredContent);
       }
       const structuredMetadata = withMcpAppResultMetadata(this.findTool(serverName, toolName), retryResult, buildCuaStructuredMetadata(serverName, toolName, retryResult));

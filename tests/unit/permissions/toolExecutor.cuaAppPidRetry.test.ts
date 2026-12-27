@@ -131,10 +131,17 @@ describe('ToolExecutor cua-driver pid-less refusal → list_apps → retry with 
     const session = { sessionId: 'first-key' };
     const pressKey = 'mcp__cua-driver__press_key';
 
-    afterEach(resetCuaNarrationCacheForTest);
+    const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
+    beforeEach(() => {
+      Object.defineProperty(process, 'platform', { value: 'darwin' });
+    });
+    afterEach(() => {
+      Object.defineProperty(process, 'platform', platform);
+      resetCuaNarrationCacheForTest();
+    });
 
     async function startTextEdit() {
-      const lookup = vi.spyOn(runningApps, 'runningBundlePids').mockResolvedValue(new Set([56970]));
+      const lookup = vi.spyOn(runningApps, 'runningBundlePids').mockResolvedValue({ pids: new Set([56970]), complete: true });
       const driver = { callTool: vi.fn(async ({ name }: { name: string }) => {
         if (name === 'launch_app') return {
           content: [{ type: 'text', text: 'Launched TextEdit (pid 417) in background' }],
@@ -183,7 +190,7 @@ describe('ToolExecutor cua-driver pid-less refusal → list_apps → retry with 
     it.each(['gone', 'offline', 'conflict', 'unknown', 'stale'])('blocks input on %s identity even with a grant', async scenario => {
       const { pid, lookup } = await startTextEdit();
       mintAppGrantSession(session.sessionId, { name: 'TextEdit', bundleId: bundle }, Date.now(), true);
-      if (scenario === 'gone') lookup.mockResolvedValueOnce(new Set([700]));
+      if (scenario === 'gone') lookup.mockResolvedValueOnce({ pids: new Set([700]), complete: true });
       if (scenario === 'offline') lookup.mockRejectedValueOnce(new Error('Launch Services offline'));
       if (scenario === 'conflict' || scenario === 'unknown') {
         const apps = scenario === 'conflict' ? [stale, { pid, name: 'Other', bundle_id: 'test.other' }] : [];
