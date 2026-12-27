@@ -29,6 +29,7 @@ import type {
 } from './types';
 import { reconcileCuaLaunchAppPid } from './cuaLaunchAppPid';
 import { formatCuaListWindowsText } from './cuaListWindowsText';
+import { recordCuaResult } from './cuaNarration';
 import { CUA_DRIVER_SERVER_NAME } from './types';
 import { normalizeMcpToolArgs } from './mcpArgsNormalize';
 import { isCuaStateV2Enabled } from './cuaStateConfig';
@@ -740,8 +741,8 @@ export class MCPToolRegistry {
         onprogress: () => requestOptions.refresh(),
         resetTimeoutOnProgress: true,
       });
-
       const result = await reconcileCuaLaunchAppPid(serverName, toolName, args, rawResult, client, requestOptions.signal);
+      if (!result) return buildCancelledToolResult(toolCallId, startTime);
       options.app?.onResult(result);
       logger.info(`MCP tool completed: ${serverName}/${toolName}`, { duration: Date.now() - startTime });
 
@@ -797,11 +798,7 @@ export class MCPToolRegistry {
     if (abortSignal?.aborted) {
       return buildCancelledToolResult(toolCallId, startTime);
     }
-    const requestOptions = createInteractionAwareRequestOptions(
-      serverName,
-      MCP_TIMEOUTS.TOOL_RETRY,
-      abortSignal,
-    );
+    const requestOptions = createInteractionAwareRequestOptions(serverName, MCP_TIMEOUTS.TOOL_RETRY, abortSignal);
 
     try {
       app?.beforeCall();
@@ -814,8 +811,8 @@ export class MCPToolRegistry {
           resetTimeoutOnProgress: true,
         },
       );
-
       const retryResult = await reconcileCuaLaunchAppPid(serverName, toolName, args, rawResult, client, requestOptions.signal);
+      if (!retryResult) return buildCancelledToolResult(toolCallId, startTime);
       app?.onResult(retryResult);
       logger.info(`MCP tool retry succeeded: ${serverName}/${toolName}`);
 
@@ -827,6 +824,10 @@ export class MCPToolRegistry {
       }
       if (serverName === CUA_DRIVER_SERVER_NAME && toolName === 'list_windows' && !retryResult.isError) {
         output = formatCuaListWindowsText(output, retryResult.structuredContent);
+      }
+      // MCPClient returns the retry directly, bypassing its usual narration observer.
+      if (serverName === CUA_DRIVER_SERVER_NAME && toolName === 'launch_app' && !retryResult.isError) {
+        recordCuaResult(toolName, args, output, retryResult.structuredContent);
       }
       const structuredMetadata = withMcpAppResultMetadata(this.findTool(serverName, toolName), retryResult, buildCuaStructuredMetadata(serverName, toolName, retryResult));
 

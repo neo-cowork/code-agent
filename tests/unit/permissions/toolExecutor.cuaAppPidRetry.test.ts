@@ -29,7 +29,10 @@ vi.mock('../../../src/host/services/infra/logger', () => ({
 vi.mock('../../../src/host/mcp/mcpClient', () => ({
   getMCPClient: () => ({
     callTool,
-    getToolDefinitions: () => [cuaDefinition('click', true), cuaDefinition('type_text', true), cuaDefinition('list_apps', false)],
+    getToolDefinitions: () => [
+      cuaDefinition('click', true), cuaDefinition('type_text', true), cuaDefinition('list_apps', false),
+      cuaDefinition('list_windows', false), cuaDefinition('press_key', true),
+    ],
     parseMCPToolName: registry.parseMCPToolName.bind(registry),
   }),
 }));
@@ -42,6 +45,9 @@ import { resetPermissionModeManager } from '../../../src/host/permissions/modes'
 import { getConfigService } from '../../../src/host/services/core/configService';
 
 import { MCPToolRegistry } from '../../../src/host/mcp/mcpToolRegistry';
+import { recordCuaResult, resetCuaNarrationCacheForTest } from '../../../src/host/mcp/cuaNarration';
+import * as runningApps from '../../../src/host/mcp/cuaRunningApps';
+import { modelVisibleToolOutput } from '../../../src/host/tools/toolResultMessageContent';
 
 const registry = new MCPToolRegistry();
 const logger = { info: () => {}, warn: () => {}, debug: () => {}, error: () => {} };
@@ -118,6 +124,80 @@ describe('ToolExecutor cua-driver pid-less refusal → list_apps → retry with 
   const listAppsLookups = () =>
     callTool.mock.calls.filter(([id, , name]) => name === 'list_apps' && id.startsWith('cua-app-target:'));
   const actionDispatches = () => callTool.mock.calls.filter(([, , name]) => name !== 'list_apps');
+
+  describe('first action after a corrected launch', () => {
+    const bundle = 'com.apple.TextEdit';
+    const stale = { pid: 417, name: 'TextEdit', bundle_id: bundle, running: true };
+    const session = { sessionId: 'first-key' };
+    const pressKey = 'mcp__cua-driver__press_key';
+
+    afterEach(resetCuaNarrationCacheForTest);
+
+    async function startTextEdit() {
+      const lookup = vi.spyOn(runningApps, 'runningBundlePids').mockResolvedValue(new Set([56970]));
+      const driver = { callTool: vi.fn(async ({ name }: { name: string }) => {
+        if (name === 'launch_app') return {
+          content: [{ type: 'text', text: 'Launched TextEdit (pid 417) in background' }],
+          structuredContent: { ...stale, windows: [], launch_state: { window_ready: false } },
+        };
+        if (name === 'list_apps') return { content: [], structuredContent: { apps: [stale] } };
+        return { content: [{ type: 'text', text: 'ok' }] };
+      }) };
+      const args = { bundle_id: bundle };
+      const result = await registry.callExternalTool('launch', 'cua-driver', 'launch_app', args, driver as never);
+      const output = modelVisibleToolOutput(result);
+      const pid = Number(/pid (\d+)/.exec(output)?.[1]);
+      expect(pid).toBe(56970);
+      recordCuaResult('launch_app', args, output, result.metadata?.mcpStructuredContent);
+      callTool.mockImplementation((id: string, server: string, tool: string, params: Record<string, unknown>) =>
+        registry.callExternalTool(id, server, tool, params, driver as never));
+      return { pid, driver, lookup };
+    }
+
+    it.each([true, false])('driver still lists only 417 through authorization (allow=%s)', async allow => {
+      const { pid, driver, lookup } = await startTextEdit();
+      // A name-only grant cannot substitute for approval of the verified bundle.
+      mintAppGrantSession(session.sessionId, { name: 'TextEdit' });
+      const requestPermission = vi.fn().mockResolvedValue(allow);
+      const executor = new ToolExecutor({ requestPermission, workingDirectory: '/tmp/workbench' });
+      const windows = await executor.execute('mcp__cua-driver__list_windows', { pid }, session);
+      expect(windows.success).toBe(true);
+      expect(requestPermission).not.toHaveBeenCalled();
+      const result = await executor.execute(pressKey, { pid, key: 'return' }, session);
+      expect(result.metadata?.code).not.toBe('CUA_APP_TARGET_UNRESOLVED');
+      expect(result.success).toBe(allow);
+      expect(listAppsLookups()).toHaveLength(1);
+      expect(lookup).toHaveBeenCalledTimes(2);
+      expect(lookup.mock.calls[1][0]).toBe(bundle);
+      expect(requestPermission).toHaveBeenCalledTimes(1);
+      expect(requestPermission.mock.calls[0][0].details.targetApp).toEqual({ name: 'TextEdit', bundleId: bundle });
+      expect(lookup.mock.invocationCallOrder[1]).toBeLessThan(requestPermission.mock.invocationCallOrder[0]);
+      const actions = actionDispatches().map(([, , name, params]) => [name, params.pid]);
+      expect(actions).toEqual(allow ? [['list_windows', 56970], ['press_key', 56970]] : [['list_windows', 56970]]);
+      expect(driver.callTool.mock.calls.map(([request]) => request.name)).toEqual([
+        'launch_app', 'list_apps', 'list_windows', 'list_apps', ...(allow ? ['press_key'] : []),
+      ]);
+      if (allow) expect(requestPermission.mock.invocationCallOrder[0]).toBeLessThan(driver.callTool.mock.invocationCallOrder[4]);
+    });
+
+    it.each(['gone', 'offline', 'conflict', 'unknown', 'stale'])('blocks input on %s identity even with a grant', async scenario => {
+      const { pid, lookup } = await startTextEdit();
+      mintAppGrantSession(session.sessionId, { name: 'TextEdit', bundleId: bundle }, Date.now(), true);
+      if (scenario === 'gone') lookup.mockResolvedValueOnce(new Set([700]));
+      if (scenario === 'offline') lookup.mockRejectedValueOnce(new Error('Launch Services offline'));
+      if (scenario === 'conflict' || scenario === 'unknown') {
+        const apps = scenario === 'conflict' ? [stale, { pid, name: 'Other', bundle_id: 'test.other' }] : [];
+        callTool.mockResolvedValueOnce({ success: true, output: '', metadata: { mcpStructuredContent: { apps } } });
+      }
+      const requestPermission = vi.fn().mockResolvedValue(true);
+      const executor = new ToolExecutor({ requestPermission, workingDirectory: '/tmp/workbench' });
+      const result = await executor.execute(pressKey, { pid: scenario === 'stale' ? stale.pid : pid, key: 'return' }, session);
+      expect(result.metadata?.code).toBe('CUA_APP_TARGET_UNRESOLVED');
+      expect(result.success).toBe(false);
+      expect(requestPermission).not.toHaveBeenCalled();
+      expect(actionDispatches()).toHaveLength(0);
+    });
+  });
 
   it.each([
     { tool: 'click', noPid: { x: 10, y: 20 }, withPid: { pid: 111, x: 10, y: 20 } },

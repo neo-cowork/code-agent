@@ -128,11 +128,56 @@ it('withholds the PID on Launch Services failure', async () => {
 });
 
 it('does not replay a successful launch when the process lookup fails', async () => {
+  vi.mocked(runningBundlePids).mockRejectedValueOnce(new Error('Launch Services offline'));
   const client = { callTool: vi.fn().mockResolvedValueOnce(receipt).mockRejectedValueOnce(new Error('offline')) };
   const result = await new MCPToolRegistry().callExternalTool('c', server, 'launch_app', args, client as never);
   expect(result.success).toBe(true);
   expect(result.output).toContain('list_apps');
+  expect(result.metadata?.mcpStructuredContent).not.toHaveProperty('pid');
+  expect(runningBundlePids).toHaveBeenCalledTimes(1);
   expect(client.callTool).toHaveBeenCalledTimes(2);
+});
+
+it.each([
+  { retry: false, failure: 'reject' }, { retry: true, failure: 'reject' },
+  { retry: false, failure: 'isError' }, { retry: true, failure: 'isError' },
+])('reconciles both channels and retires cached 417 on list_apps $failure (retry=$retry)', async ({ retry, failure }) => {
+  const identity = (pid: number) => narrateCuaToolCall('press_key', { pid }).targetContext?.iconHint;
+  recordCuaResult('launch_app', args, receipt.content[0].text, receipt.structuredContent);
+  recordCuaResult('launch_app', { bundle_id: reused.bundle_id }, 'Other', { pid: 701 });
+  expect(identity(417)).toBe(args.bundle_id);
+  const registry = new MCPToolRegistry();
+  const client = { callTool: vi.fn().mockResolvedValueOnce(receipt) };
+  if (failure === 'reject') client.callTool.mockRejectedValueOnce(new Error('offline'));
+  else client.callTool.mockResolvedValueOnce({ content: [], isError: true });
+  const result = retry
+    ? await registry.retryToolCall('r', server, 'launch_app', args, client as never, Date.now())
+    : await registry.callExternalTool('c', server, 'launch_app', args, client as never);
+  if (!result?.success) throw new Error('Expected launch success');
+  // MCPClient observes ordinary results but returns retry results directly.
+  if (!retry) recordCuaResult('launch_app', args, modelVisibleToolOutput(result), result.metadata?.mcpStructuredContent);
+  expect.soft(modelVisibleToolOutput(result)).toBe('Launched TextEdit (pid 56970) in background');
+  expect.soft(result.metadata?.mcpStructuredContent).toEqual({ ...receipt.structuredContent, pid: 56970 });
+  expect.soft(identity(417)).toBeUndefined();
+  expect.soft(identity(56970)).toBe(args.bundle_id);
+  expect(identity(701)).toBe(reused.bundle_id);
+  expect(client.callTool.mock.calls.map(([request]) => request.name)).toEqual(['launch_app', 'list_apps']);
+  expect(runningBundlePids).toHaveBeenCalledExactlyOnceWith(args.bundle_id, client.callTool.mock.calls[0][1].signal);
+});
+
+it.each([false, true])('stops on cancellation during list_apps without another lookup or launch (retry=%s)', async retry => {
+  const controller = new AbortController();
+  const registry = new MCPToolRegistry();
+  const client = { callTool: vi.fn().mockResolvedValueOnce(receipt).mockImplementationOnce(async () => {
+    controller.abort();
+    throw controller.signal.reason;
+  }) };
+  const result = retry
+    ? await registry.retryToolCall('r', server, 'launch_app', args, client as never, Date.now(), controller.signal)
+    : await registry.callExternalTool('c', server, 'launch_app', args, client as never, { abortSignal: controller.signal });
+  expect(result).toMatchObject({ success: false, metadata: { cancelledByRun: true } });
+  expect(runningBundlePids).not.toHaveBeenCalled();
+  expect(client.callTool.mock.calls.map(([request]) => request.name)).toEqual(['launch_app', 'list_apps']);
 });
 
 it('uses the first model-visible PID for windows, permission lookup and targeted input', async () => {
