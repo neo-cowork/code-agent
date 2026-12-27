@@ -507,6 +507,14 @@ describe('live model catalog cache via handleDiscoverModels', () => {
       ],
     },
     { provider: 'openai', excluded: openaiCalls, chat: ['gpt-5.5'] },
+    {
+      provider: 'custom-prefixed',
+      excluded: [
+        'openai:tts-1', 'azure:dall-e-3', 'vendor:text-embedding-3-small', 'openai:whisper-1',
+        'gpt-5.4-image:batch',
+      ],
+      chat: ['openai:gpt-5.5', 'qwen3:8b'],
+    },
     { provider: 'qwen', excluded: qwenCalls, chat: ['qwen3.8-omni-flash', 'qwen-vl-max'] },
     { provider: 'custom-relay', excluded: [...openaiCalls, ...qwenCalls], chat: ['hy4'] },
     {

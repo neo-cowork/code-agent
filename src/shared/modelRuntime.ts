@@ -410,7 +410,7 @@ function modelBelongsToProviderGroup(modelId: string, providerGroup: ModelProvid
     case 'deepseek':
       return /deepseek/.test(id);
     case 'zhipu':
-      return /^~?z-ai\//.test(id) || /glm|zhipu/.test(id);
+      return /^~?(?:z-ai|zai-org)\//.test(id) || /glm|zhipu/.test(id);
     case 'qwen':
       return /qwen|dashscope/.test(id);
     case 'minimax':
@@ -478,8 +478,13 @@ export function mediaTypeForGenCapability(cap: ModelCapability): 'image' | 'vide
   return null;
 }
 
+// Strip only a trailing variant tag (`:batch`, `:free`, `:tee`, Ollama `:8b`); `vendor:model-name` prefixes keep the model part.
 export function normalizeModelIdForClassification(modelId: string): string {
-  return modelId.split(':', 1)[0].trim().toLowerCase();
+  const id = modelId.trim().toLowerCase();
+  const colon = id.lastIndexOf(':');
+  if (colon <= 0) return id;
+  const base = id.slice(0, colon);
+  return /^[a-z0-9]+$/.test(id.slice(colon + 1)) && /[/\d]/.test(base) ? base : id;
 }
 
 export function inferModelCapabilities(modelId: string): ModelCapability[] {
