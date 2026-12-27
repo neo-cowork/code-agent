@@ -14,6 +14,11 @@ import * as fs from 'fs/promises';
 import * as path from 'path';
 import os from 'os';
 
+vi.mock('fs/promises', async (importOriginal) => {
+  const disk = await importOriginal<typeof import('fs/promises')>();
+  return { ...disk, rename: vi.fn(disk.rename), link: vi.fn(disk.link) };
+});
+
 const mockConfigDir = vi.hoisted(() => {
   return { dir: '' };
 });
@@ -560,6 +565,83 @@ describe('skillDraftQueue', () => {
       expect(await confirmSkillDraft(next.id)).toEqual({ success: false, error: 'SKILL_DRAFT_NAME_CONFLICT' });
       expect(await fs.readFile(first.skillPath!)).toEqual(installed);
       expect(evidenceMocks.registerDistilledSkillPromotion).toHaveBeenCalledTimes(1);
+    });
+
+    it.each(['active', 'retired', 'edited'])('backs up a pre-upgrade install only on explicit confirmation (%s)', async (state) => {
+      const initial = (await enqueueSkillDraft(makeDraftInput()))!;
+      const first = await confirmSkillDraft(initial.id);
+      expect(first.success).toBe(true);
+      const target = first.skillPath!;
+      await fs.writeFile(path.join(getSkillDraftsDir(), 'accepted.json'), JSON.stringify([
+        { patternKey: initial.patternKey, skillName: initial.name, acceptedAt: initial.createdAt },
+      ]));
+      if (state === 'retired') {
+        evidenceMocks.recordDistilledSkillVote.mockReturnValueOnce({
+          changed: true, action: 'retire',
+          record: { skillName: initial.name, status: 'retired', importanceCount: 0 },
+        });
+        await recordDistilledSkillFeedback({ skillName: initial.name, feedbackId: 'retire', rating: -1 });
+        expect(disableSkill).toHaveBeenCalledWith(initial.name);
+      }
+      if (state === 'edited') await fs.appendFile(target, '\nMy instructions.\r\n');
+      const before = await fs.readFile(target);
+      const next = (await enqueueSkillDraft(makeDraftInput({
+        patternKey: 'next', timestamp: initial.createdAt + 1, description: 'Revised workflow',
+      })))!;
+      const [listed] = await listSkillDrafts();
+      const conflict = { success: false, error: 'SKILL_DRAFT_NAME_CONFLICT' };
+      expect(await confirmSkillDraft(next.id)).toEqual(conflict);
+      expect(await fs.readFile(target)).toEqual(before);
+      expect(listed).toMatchObject({ nameConflict: true, backupRevision: expect.any(String) });
+      expect(await confirmSkillDraft(next.id, undefined, { backupAndReplace: 'stale' })).toEqual(conflict);
+      expect(await fs.readFile(target)).toEqual(before);
+      const result = await confirmSkillDraft(next.id, undefined, { backupAndReplace: listed.backupRevision! });
+      expect(result.success).toBe(true);
+      expect(await fs.readFile(result.backupPath!)).toEqual(before);
+      expect(await fs.readFile(target, 'utf8')).toContain('Revised workflow');
+      expect(await listSkillDrafts()).toEqual([]);
+    });
+
+    it('restores the user save at the rename boundary and refuses the update', async () => {
+      const initial = (await enqueueSkillDraft(makeDraftInput()))!;
+      const first = await confirmSkillDraft(initial.id);
+      expect(first.success).toBe(true);
+      const target = first.skillPath!;
+      const saved = Buffer.concat([await fs.readFile(target), Buffer.from('\nSaved after the last read.\r\n')]);
+      const next = (await enqueueSkillDraft(makeDraftInput({
+        patternKey: 'next', timestamp: initial.createdAt + 1, description: 'Revised workflow',
+      })))!;
+      const rename = vi.mocked(fs.rename).getMockImplementation()!;
+      vi.mocked(fs.rename).mockImplementationOnce(async (from, to) => {
+        await fs.writeFile(target, saved);
+        await rename(from, to);
+      });
+      const result = await confirmSkillDraft(next.id);
+      expect(await fs.readFile(target)).toEqual(saved);
+      expect(result).toEqual({ success: false, error: 'SKILL_DRAFT_NAME_CONFLICT' });
+      expect(await listSkillDrafts()).toMatchObject([{ id: next.id, nameConflict: true, status: 'pending' }]);
+    });
+
+    it.each([false, true])('preserves a second save at the claimed path (hard links unavailable: %s)', async (noLink) => {
+      const initial = (await enqueueSkillDraft(makeDraftInput()))!;
+      const first = await confirmSkillDraft(initial.id);
+      const target = first.skillPath!;
+      const before = await fs.readFile(target);
+      const next = (await enqueueSkillDraft(makeDraftInput({
+        patternKey: 'next', timestamp: initial.createdAt + 1, description: 'Revised workflow',
+      })))!;
+      const rename = vi.mocked(fs.rename).getMockImplementation()!;
+      vi.mocked(fs.rename).mockImplementationOnce(async (from, to) => {
+        await rename(from, to);
+        await fs.writeFile(target, 'Another save', { flag: 'wx' });
+      });
+      if (noLink) vi.mocked(fs.link).mockRejectedValueOnce(Object.assign(new Error(), { code: 'ENOTSUP' }));
+      expect(await confirmSkillDraft(next.id)).toEqual({ success: false, error: 'SKILL_DRAFT_NAME_CONFLICT' });
+      expect(await fs.readFile(target, 'utf8')).toBe('Another save');
+      const folder = path.dirname(target);
+      const backup = (await fs.readdir(folder)).find(file => file.startsWith('backup-'))!;
+      expect(await fs.readFile(path.join(folder, backup, 'original.md'))).toEqual(before);
+      expect(await listSkillDrafts()).toMatchObject([{ id: next.id, nameConflict: true }]);
     });
 
     it.each([false, true])('updates a same-origin distilled install (soft-retired: %s)', async (retire) => {

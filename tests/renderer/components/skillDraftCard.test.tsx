@@ -251,6 +251,19 @@ it('shows a pending name conflict on a live draft after checking the queue', asy
   expect(screen.getByRole('button', { name: '采纳' })).toBeTruthy();
 });
 
+it('requires an explicit backup action for a pre-upgrade install', async () => {
+  invoke.mockResolvedValue({ success: true, backupPath: 'backup/original.md' });
+  const onResolved = vi.fn();
+  const draft = { ...previewDraft, origin: 'telemetry-distilled' as const, nameConflict: true, backupRevision: 'revision' };
+  renderDom(<SkillDraftCard drafts={[draft]} onResolved={onResolved} onDismiss={() => {}} />);
+  expect(screen.getByRole('alert').textContent).toContain('原件会备份');
+  expect(screen.queryByRole('button', { name: '采纳' })).toBeNull();
+  expect(invoke).not.toHaveBeenCalled();
+  await act(async () => fireEvent.click(screen.getByRole('button', { name: '备份并更新' })));
+  expect(invoke).toHaveBeenCalledExactlyOnceWith('skill:draft:confirm', draft.id, undefined, { backupAndReplace: 'revision' });
+  expect(onResolved).toHaveBeenCalledWith(draft.id);
+});
+
 it('shows a confirmation conflict inline and keeps the draft on the card', async () => {
   invoke.mockResolvedValue({ success: false, error: 'SKILL_DRAFT_NAME_CONFLICT' });
   const onResolved = vi.fn();

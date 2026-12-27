@@ -21,7 +21,7 @@ import {
 } from '../../lightMemory/conversationReview';
 import { createLogger } from '../infra/logger';
 import { parseSkillMd, parseSkillMetadataOnly } from './skillParser';
-import { SKILL_DRAFT_NAME_CONFLICT, type SkillDraftConfirmResult } from '../../../shared/skillDraftConflict';
+import { SKILL_DRAFT_NAME_CONFLICT, type SkillDraftBackupConfirmation, type SkillDraftConfirmResult } from '../../../shared/skillDraftConflict';
 import { hasSkillApplicabilityBoundary } from './skillApplicability';
 import {
   getDistillPositiveEvidenceCount,
@@ -312,7 +312,12 @@ function isFileError(error: unknown, code: string): boolean {
   return (error as NodeJS.ErrnoException | undefined)?.code === code;
 }
 
-async function installedSkillState(targetDir: string, meta: SkillDraftMeta): Promise<'missing' | 'update' | 'conflict'> {
+interface InstalledRevision {
+  revision: string;
+  backupRequired: boolean;
+}
+
+async function installedSkillState(targetDir: string, meta: SkillDraftMeta): Promise<'missing' | 'conflict' | InstalledRevision> {
   const stat = await fs.lstat(path.join(targetDir, 'SKILL.md')).catch((error: unknown) => {
     if (isFileError(error, 'ENOENT')) return null;
     throw error;
@@ -328,15 +333,19 @@ async function installedSkillState(targetDir: string, meta: SkillDraftMeta): Pro
 
   const accepted = await loadAcceptedEntries();
   const last = Array.from(accepted.values()).findLast(entry => entry.skillName === meta.name);
-  if (!last?.installedSha256) return 'conflict';
+  if (!last || !Number.isFinite(last.acceptedAt)) return 'conflict';
   const bytes = await fs.readFile(path.join(targetDir, 'SKILL.md')).catch(() => null);
-  return bytes && sha256(bytes) === last.installedSha256 ? 'update' : 'conflict';
+  if (!bytes) return 'conflict';
+  const revision = sha256(bytes);
+  // Without an original digest the current bytes identify only the version to back up.
+  if (last.installedSha256 === undefined) return { revision, backupRequired: true };
+  return revision === last.installedSha256 ? { revision, backupRequired: false } : 'conflict';
 }
 
 /**
  * 列出待确认的草稿。
  */
-export async function listSkillDrafts(): Promise<Array<SkillDraftMeta & { nameConflict?: boolean }>> {
+export async function listSkillDrafts(): Promise<Array<SkillDraftMeta & { nameConflict?: boolean; backupRevision?: string }>> {
   const dir = getSkillDraftsDir();
   const drafts: SkillDraftMeta[] = [];
   let entries: string[];
@@ -361,6 +370,9 @@ export async function listSkillDrafts(): Promise<Array<SkillDraftMeta & { nameCo
   const skillsDir = getSkillsDir().user.new;
   return Promise.all(drafts.sort((a, b) => b.createdAt - a.createdAt).map(async (meta) => {
     const state = await installedSkillState(path.join(skillsDir, meta.name), meta).catch(() => undefined);
+    if (typeof state === 'object' && state.backupRequired) {
+      return { ...meta, nameConflict: true, backupRevision: state.revision };
+    }
     return state === 'conflict' ? { ...meta, nameConflict: true } : meta;
   }));
 }
@@ -581,12 +593,62 @@ export async function readSkillDraftBody(id: string): Promise<string | null> {
   }
 }
 
-/**
- * 用户确认草稿：把 SKILL.md 移入用户 skills 目录并刷新 discovery。
- */
+async function publishExclusive(source: string, target: string): Promise<void> {
+  try {
+    await fs.link(source, target);
+  } catch (error) {
+    if (!isFileError(error, 'ENOTSUP') && !isFileError(error, 'EPERM')) throw error;
+    if (!(await fs.lstat(source)).isFile()) throw error;
+    await fs.copyFile(source, target, fs.constants.COPYFILE_EXCL);
+  }
+}
+
+// Claim the actual file before checking it. Neither publish nor rollback may
+// overwrite a save that appeared at the original path during the operation.
+async function updateInstalledSkill(skillPath: string, content: string, expected: InstalledRevision): Promise<SkillDraftConfirmResult> {
+  const conflict = { success: false, error: SKILL_DRAFT_NAME_CONFLICT };
+  const dir = await fs.mkdtemp(path.join(path.dirname(skillPath), 'backup-'));
+  const original = path.join(dir, 'original.md');
+  const replacement = path.join(dir, 'replacement.tmp');
+  let held = false;
+  let published = false;
+  try {
+    await fs.writeFile(replacement, content, { flag: 'wx' });
+    await fs.rename(skillPath, original);
+    held = true;
+    if (!(await fs.lstat(original)).isFile() || sha256(await fs.readFile(original)) !== expected.revision) {
+      return conflict;
+    }
+    await publishExclusive(replacement, skillPath);
+    published = true;
+    return expected.backupRequired ? { success: true, skillPath, backupPath: original } : { success: true, skillPath };
+  } catch (error) {
+    if (isFileError(error, 'EEXIST') || isFileError(error, 'ENOENT')) return conflict;
+    throw error;
+  } finally {
+    if (held && !published) {
+      // A second save wins the path. Keep the displaced version in the backup
+      // directory in that case, and on any other failure to restore it.
+      try {
+        await publishExclusive(original, skillPath);
+        held = false;
+      } catch (error) {
+        if (!isFileError(error, 'EEXIST')) logger.error('Could not restore skill, backup retained', { error });
+      }
+    }
+    await fs.rm(replacement, { force: true });
+    if (!held || (published && !expected.backupRequired)) {
+      await fs.rm(original, { force: true });
+      await fs.rmdir(dir);
+    }
+  }
+}
+
+/** 用户确认草稿：把 SKILL.md 移入用户 skills 目录并刷新 discovery。 */
 export async function confirmSkillDraft(
   id: string,
   workingDirectory?: string,
+  backup?: SkillDraftBackupConfirmation,
 ): Promise<SkillDraftConfirmResult> {
   const draftDir = path.join(getSkillDraftsDir(), path.basename(id));
   const metaPath = path.join(draftDir, DRAFT_META_FILENAME);
@@ -634,6 +696,11 @@ export async function confirmSkillDraft(
     const conflict = { success: false, error: SKILL_DRAFT_NAME_CONFLICT };
     const installed = await installedSkillState(targetDir, meta);
     if (installed === 'conflict') return conflict;
+    if (typeof installed === 'object' && installed.backupRequired) {
+      if (backup?.backupAndReplace !== installed.revision) return conflict;
+    } else if (backup !== undefined) {
+      return conflict;
+    }
 
     // ADR-034 层③：没有机器元数据，也没有语义 [IF] 边界的草稿不得转正。
     // 在确认时检查，允许用户先在待确认目录补写边界再重试。
@@ -704,16 +771,10 @@ export async function confirmSkillDraft(
       await fs.mkdir(targetDir, { recursive: true });
     }
 
-    if (installed === 'update') {
-      const stagingDir = await fs.mkdtemp(path.join(targetDir, '.skill-update-'));
-      try {
-        const replacement = path.join(stagingDir, 'SKILL.md');
-        await fs.writeFile(replacement, skillContent, { flag: 'wx' });
-        if (await installedSkillState(targetDir, meta) !== 'update') return conflict;
-        await fs.rename(replacement, skillPath);
-      } finally {
-        await fs.rm(stagingDir, { recursive: true, force: true });
-      }
+    let result: SkillDraftConfirmResult = { success: true, skillPath };
+    if (typeof installed === 'object') {
+      result = await updateInstalledSkill(skillPath, skillContent, installed);
+      if (!result.success) return result;
     } else {
       try {
         await fs.writeFile(skillPath, skillContent, { flag: 'wx' });
@@ -727,7 +788,7 @@ export async function confirmSkillDraft(
     await recordAcceptedKey(meta, acceptedAt, skillContent);
 
     logger.info('Skill draft confirmed and installed', { id, name: meta.name, skillPath });
-    return { success: true, skillPath };
+    return result;
   } catch (error) {
     const message = error instanceof Error ? error.message : 'Unknown error';
     logger.error('Failed to confirm skill draft', { id, error: message });
