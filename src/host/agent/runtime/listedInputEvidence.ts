@@ -255,7 +255,7 @@ const ABOUT_REPORT_RE = /周报|报告|说明|文档|markdown|表格|小?节|章
 const PAGE_SPOT = String.raw`(?:页面|网页)的?最?(?:顶[部端]|底[部端]|末尾|结尾|尾部|开头|头部|首屏|中间|中央|四周|背景|[左右][上下]?[角边侧面方]?|[上下][方边])(?![的角边侧面方])`;
 const PAGE_SPOT_RE = new RegExp(String.raw`${PAGE_SPOT}[^，,。；;]*\p{L}`, 'u');
 /** 「页面里没写的」「页面上有的」「页面未提供」「页面标题作为小节标题」：拿页面当材料说。 */
-const PAGE_AS_MATERIAL_RE = /(?:页面|网页)(?:本身)?(?:[里中上内]面?)?(?:都|也|所|已|并)*(?:没有?|未|有|提[到及供]|写|给出|列|说|记|原话|原句)|(?:页面|网页)[^，,。；;]{0,6}(?:作为|当作|当成)|(?:页面|网页)(?:都|均|也)?(?:是|编码)(?![^，,。；;]{0,8}(?:式|色|风格|主题|版式|布局))|忠实|沿用|照[搬抄]|只取|找[到出]|写上|(?:不是|不需要[^，,。；;]{0,4}|而非)(?:页面|网页)|[每一]个(?:页面|网页)[^，,。；;]{0,4}[一二两三\d]\s*[段行句条]/u;
+const PAGE_AS_MATERIAL_RE = /(?:页面|网页)(?:本身)?(?:[里中上内]面?)?(?:都|也|所|已|并|另|实际|确实|本来|原本)*(?:没有?|未|有|提[到及供]|写|给出|列|说|记|原话|原句)|(?:页面|网页)[^，,。；;]{0,6}(?:作为|当作|当成)|(?:页面|网页)(?:都|均|也)?(?:是|编码)(?![^，,。；;]{0,8}(?:式|色|风格|主题|版式|布局))|忠实|沿用|照[搬抄]|只取|找[到出]|写上|(?:不是|不需要[^，,。；;]{0,4}|而非)(?:页面|网页)|[每一]个(?:页面|网页)[^，,。；;]{0,4}[一二两三\d]\s*[段行句条]/u;
 /** 另一份产出是纯文字时，光说「页面」指的也只能是手上那几页；看不出是在取材，就是对它们提要求。 */
 const asksOfBarePages = (clause: string) => /页面|网页/u.test(clause) && (PAGE_SPOT_RE.test(clause) || /重新(?![^，,。；;]{0,4}(?:读|打开|看|核|检查|确认))/u.test(clause) || !(isPlain(clause) || PAGE_AS_MATERIAL_RE.test(clause)
   || READ_OR_REPORTED_RE.test(clause.replace(/打开(?=要|得|速)/gu, ' ')) || ABOUT_REPORT_RE.test(clause) || PLAIN_DESCRIPTION_RE.test(clause.replace('本身', '')) || findPointing(clause, TAKES_FROM, '页面|网页')));
@@ -265,6 +265,16 @@ const NEW_PAGE_LAYOUT_RE = new RegExp(String.raw`^(\s*(?:[-*•]|\d+[.)、）])\
 
 /** unclear：提到了那几页，又看不出是取材还是要求；按要求处理。 */
 type ClauseUse = 'reads' | 'touches' | 'unclear' | 'elsewhere';
+
+/** 「页面里的数字」「三个页面各自的核心要点」：说的是页面里写的东西。 */
+const PAGE_CONTENT = String.raw`(?:[里中上内]面?|各自|分别|共同)*的[^，,。；;]{0,12}?(?:数字|数据|内容|信息|要点|结论|事实|原话|叫法|标题|正文|进展|情况|结果|计划)`;
+/** 那些东西用到报告里，或者那几页只当材料：「……的数字照抄」「……只用来取数」「……已经核对过」「……各占一节」。 */
+const USED_AS_MATERIAL = String.raw`(?:${PAGE_CONTENT}(?:都|均|也|全部|原样|直接|一律)*(?:照[抄搬录写]|作为|当作|用[作来于]|[放写][进入]|列[出入进]|归入|汇总|合并|摘录|引用|概[括述])|(?:都|均|只|仅)*(?:用(?:来|于|作)|已经?(?:核对|检查|确认|验证|读|看)|(?:各|分别|单独)(?:占|成|写)?一?\s*小?[节段章栏]))`;
+/** 「概述三个页面各自的核心要点」「跨三个页面的关键结论」。 */
+const TELLS_CONTENT = String.raw`(?:跨|概[括述]|介绍|说明|写清|列出|回报|讲|点出)[^，,。；;]{0,8}?`;
+/** 只是把页面里的内容用到报告里，没说要改页面。 */
+const usesContentOnly = (clause: string, pages: string) => !CHANGE_RE.test(withoutNames(clause))
+  && compile(`(?:${pages})${USED_AS_MATERIAL}|${TELLS_CONTENT}(?:${pages})${PAGE_CONTENT}[\\s）)」』”"]*$`, 'iu').test(clause);
 
 /** 半句话对手上那几页是只读，还是另有要求。「把 / 给 / 让 + 页面」看后面接什么，其余看有没有取材的话。 */
 function clauseUse(clause: string, names: RegExp, isListingLine = false): ClauseUse {
@@ -279,7 +289,8 @@ function clauseUse(clause: string, names: RegExp, isListingLine = false): Clause
   if (label || !/\p{L}/u.test(withoutNames(clause))) return label === 'source' ? 'reads' : 'elsewhere';
   const makesNamedOutput = PRODUCE_RE.test(clause) && (clause.match(FILE_NAME_RE) ?? []).some((name) => !names.test(name));
   const acted = findPointing(clause, HANDS_OVER, pages);
-  if (acted) return READ_PREDICATE_RE.test(clause.slice(acted.end)) || makesNamedOutput ? 'reads' : 'touches';
+  // 「汇总来源为上述三个页面」的「为」是「是」，不是「给」。
+  if (acted && !/(?:来源|出处)\s*$/u.test(clause.slice(0, acted.start))) return READ_PREDICATE_RE.test(clause.slice(acted.end)) || makesNamedOutput ? 'reads' : 'touches';
   let rest = '';
   let copied = 0;
   for (let hit = findPointing(clause, TAKES_FROM, pages); hit; hit = findPointing(clause, TAKES_FROM, pages, copied)) {
@@ -291,7 +302,7 @@ function clauseUse(clause: string, names: RegExp, isListingLine = false): Clause
   const demanded = compile(`(?:${pages})${DEMANDED}`, 'iu').exec(rest)?.pop();
   if (demanded !== undefined && /\p{L}/u.test(demanded) && !READ_OR_REPORTED_RE.test(demanded)) return 'touches';
   // 「两个来源页面都套用」里的「来源」是那几页的叫法，不是在说取材。
-  return READS_RE.test(withoutNames(rest.replace(compile(pages, 'giu'), (called) => called.replace(SOURCE_NOUN_RE, ' ')))) || makesNamedOutput || PLAIN_DESCRIPTION_RE.test(rest) ? 'elsewhere' : 'unclear';
+  return READS_RE.test(withoutNames(rest.replace(compile(pages, 'giu'), (called) => called.replace(SOURCE_NOUN_RE, ' ')))) || makesNamedOutput || PLAIN_DESCRIPTION_RE.test(rest) || usesContentOnly(rest, pages) ? 'elsewhere' : 'unclear';
 }
 
 /** 引号里多半是标题和占位文字，去掉不看；「请把这两个页面改成深色」这种转述的要求要留下。 */
@@ -319,8 +330,10 @@ function touchesListedFiles(sentence: string, line: { listing: boolean; introduc
     || (pointsAtThem && NEW_VERSION_RE.test(clause)));
 }
 
+/** 不带「页面」二字、说的是另一份现成的东西：「旧版」「原件」「上一版」「之前那两份」。 */
+const OTHER_COPY = String.raw`(?:(?:[旧老原初底]|[上前先][一两几]|(?:[旧老]|先前|之前|以前|早先|原先|原来|最初|当初)的?[那这]?[一两几]?)(?:版本?|稿子?|件|份(?!额))|[旧老]的(?=也|都|要|同|照|一|用|加|换|改)|\b(?:old|older|previous|earlier|original|former)\s+(?:versions?|cop(?:y|ies)|drafts?|ones?)\b|\boriginals\b)`;
 /** 点明是来源的那几页：「源页面」「原来的文件」「原来那两个」。光说「页面」要看另一份产出是什么，不在里面。 */
-const SOURCE_PAGES = String.raw`(?:(?:来?源|原(?:始|有|[来先]的?)?|输入|[现已]有|[旧老])的?\s*(?:页面|网页|文件|页(?![眉脚码面]))|(?:原[来先]|[旧老])的?[那这]?${MANY}|[那这]${MANY}(?=也|都|同样|一样|要|照)|\b(?:source|original|input|existing|old)\s+(?:pages?|files?)\b)`;
+const SOURCE_PAGES = String.raw`(?:(?:来?源|原(?:始|有|[来先]的?)?|输入|[现已]有|[旧老])的?\s*(?:页面|网页|文件|页(?![眉脚码面]))|(?:原[来先]|[旧老])的?[那这]?${MANY}|[那这]${MANY}(?=也|都|同样|一样|要|照)|${OTHER_COPY}|\b(?:source|original|input|existing|old)\s+(?:pages?|files?)\b)`;
 const SOURCE_PAGES_RE = new RegExp(SOURCE_PAGES, 'iu');
 /**
  * 一段话，原文不动。aside 是括号里、引号里的，before 是它前面紧挨着的话；
@@ -355,7 +368,7 @@ function spansOf(line: string): Span[] {
 }
 
 /** 接在那几页后面、说的是它们现在怎样：「都是小文件」「未提供」「里有……就写」「里明确提到的计划」。 */
-const AS_THEY_ARE = String.raw`(?:[里中上内]面?)?(?:都|均|也|所|已|只)*(?:没有?|未|缺|提[到及]|是(?![^，,。；;]{0,8}(?:式|色|风格|主题|版式|布局)))|[里中上内]面?(?:都|也|所|已|只|明确|实际)*(?:有|(?:提|写|标|列|给)[^，,。；;]*的)|\s+(?:stay|remain)\b`;
+const AS_THEY_ARE = String.raw`(?:[里中上内]面?)?(?:都|均|也|所|已|只)*(?:没有?|未|缺|提[到及]|是(?![^，,。；;]{0,8}(?:式|色|风格|主题|版式|布局)))|[里中上内]面?(?:都|也|所|已|只|另|明确|实际|确实|本来|原本)*(?:有|(?:提|写|标|列|给)[^，,。；;]*的)|\s+(?:stay|remain)\b`;
 
 /** 来源页面是照着写的底本：「照抄源文件」「忠于源文件」「只写源文件里……」「数字与源文件逐条对应」。 */
 const COPIED_FROM = String.raw`(?:忠[于实]于?|照[抄搬录]|[只仅]写|[与和跟同](?=[^，,。；;]{0,40}对应))\s*`;

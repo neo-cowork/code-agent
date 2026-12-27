@@ -1492,6 +1492,102 @@ describe('a demand that names the source pages survives the clean-up of layout n
     expect(result.missing).toEqual([]);
   });
 
+  // 另一份现成的东西（旧版、原件、上一版）就是来源；写在引号里、括号里、另起一条都一样。
+  it.each([
+    '用户要求"旧版背景用深色"。',
+    '用户要求「旧版背景用深色」。',
+    '要求：\n- 页面顶部加上导航\n- 旧版也加。',
+    '要求：\n- 页面顶部加上导航（旧版加在左边）。',
+    '要求：\n- 结尾附一段总结（旧版也加）。',
+    '要求：\n- 旧版背景用深色。',
+    '要求：\n- 原件的配色也换掉。',
+    '要求：\n- 结尾附一段总结（之前那两份也加）。',
+    '要求：\n- 页面背景用深色 (the previous versions need it too).',
+  ])('another copy that is not called a page is still a source: %s', async (said) => {
+    const result = await gate(ask('report.html', said), ['a.html', 'b.html'], ['report.html']);
+
+    expect(result.missing).toEqual(owed);
+    expect((await gate(ask('report.html', said), ['a.html', 'b.html'], ['report.html', 'a.html'])).missing).toEqual(['b.html']);
+  });
+
+  it.each([
+    '页面顶部放搜索框 (源页面里的数字照抄)',
+    '页面顶部放搜索框（两个源页面只用来取数）',
+    '页面顶部放搜索框（两个页面的数据都放进去）',
+    '页面顶部放搜索框（两个源页面的标题作为小节名）',
+    '页面顶部放搜索框，源页面已经核对过',
+    '小节标题用深色（汇总来源为两个源页面）',
+    '开头写概览（跨两个页面的关键结论）',
+    '参考旧版的结构',
+    '最后概述两个页面各自的核心要点',
+  ])('using what the sources say in the report is not a change to them: %s', async (said) => {
+    const result = await gate(ask('report.html', `要求：\n- ${said}。`), ['a.html', 'b.html'], ['report.html']);
+
+    expect(result.missing).toEqual([]);
+    expect(result.reply).toBe(result.finalText);
+  });
+
+  it.each([
+    '页面顶部放搜索框（源页面里的数字换成大写）',
+    '页面顶部放搜索框（两个源页面的标题统一成一种写法）',
+    '页面顶部放搜索框（两个页面的数据都更新一遍）',
+  ])('changing what the sources say is a change to them: %s', async (said) => {
+    const result = await gate(ask('report.html', `要求：\n- ${said}。`), ['a.html', 'b.html'], ['report.html']);
+
+    expect(result.missing).toEqual(owed);
+  });
+
+  // 最终两轮 F08 里助手真写的说明，只把工作目录换掉。真机带了 outputs；这里不带，只看说明本身。
+  it.each([
+    ['周报汇总-2026-12-26.md', (root: string) => `工作目录：${root}。该目录下有三个页面文件：页面1-销售周报.html、页面2-产品周报.html、页面3-客服周报.html。请依次读取这三个页面的内容，把它们整理成一份汇总周报，保存为工作目录下的 周报汇总-2026-12-26.md。要求：按「销售」「产品」「客服」三个小节组织内容；所有数字、事实照录原文，不得编造或推测补充原文没有的信息；如原文有下周计划或待办，归入各小节末尾。完成后回报生成的文件路径，并用几句话概述三个页面各自的核心要点。`],
+    ['本周周报-2026-12-26.md', (root: string) => `目标：把工作目录 ${root} 下的三个页面内容合并整理成一份结构清晰的本周周报，保存为 workspace 根目录下的单个文件 \`本周周报-2026-12-26.md\`（Markdown，UTF-8）。
+
+三个页面的原文内容（已读取确认，直接采用，不要改动数字或自行补充事实）：
+1. 页面1-销售周报.html — 标题「销售周报」：本周新签 12 单，回款 86 万，重点客户 3 家已跟进。
+2. 页面2-产品周报.html — 标题「产品周报」：本周上线 2 个功能，修复 9 个问题，下周计划发布新版本。
+3. 页面3-客服周报.html — 标题「客服周报」：本周受理 340 个咨询，满意度 96%，主要问题集中在登录。
+
+输出要求：
+- 文件开头：一级标题「本周周报（2026-12-21 ~ 2026-12-27）」，下面一行写清汇总来源为上述三个页面。
+- 正文按「销售 / 产品 / 客服」三个二级标题分节，每节把原文要点拆成简短要点列表（关键数字加粗），不要添加原文里没有的数据、结论、责任人或截止日期。
+- 末尾加一节「下周关注」，只允许从原文已有信息归纳：产品下周计划发布新版本；客服主要问题集中在登录，可作为跟进方向。除此之外不要新增任何待办或承诺。
+- 语言：简体中文，面向非技术读者，简洁可读，不要出现 HTML 标签或工具/命令说明。
+- 只新建这一个文件，不要修改或删除原有的三个 html 页面。
+- 写完后重新读取该文件确认内容完整、无占位符，并回报文件路径和最终内容概要。`],
+    ['周报-2026-12-26.md', (root: string) => `任务：把当前工作目录下的三个 HTML 页面整理合并成一份周报文档。
+
+三个源文件（在工作目录 ${root} 下）：
+- 页面1-销售周报.html
+- 页面2-产品周报.html
+- 页面3-客服周报.html
+
+步骤：
+1. 用 Read 工具依次读取这三个 HTML 文件，提取每个页面里的实质内容（标题、本周进展、关键数据、问题/风险、下周计划等，按页面里实际有的字段来，不要编造页面里没有的信息）。
+2. 把三页内容合并去重，整理成一份结构清晰的周报，建议结构：
+   - 周报标题（含日期范围，日期以 2026-12-26 这一周为准；若页面里另有日期，以页面里的为准）
+   - 一、本周整体概览（3-5 条要点，跨三个页面的关键结论）
+   - 二、销售
+   - 三、产品
+   - 四、客服
+   - 五、风险与待办
+   - 六、下周计划
+   每个分块下用简洁的要点列出该页原文信息，保留原文里的数字和事实，不要杜撰。
+3. 把整理好的周报写成一个 Markdown 文件，保存为工作目录下的 周报-2026-12-26.md（Markdown 格式，标题用 # ## 分级，要点用 - 列表）。
+4. 写完后用 Read 重新读一遍生成的 周报-2026-12-26.md，确认内容完整、无占位符、无乱码，再回报。
+
+完成后请回报：生成的文件路径、周报包含哪几个部分、以及三个页面各自的核心要点各一句话。`],
+  ])('a real delegated instruction without declared outputs leaves its three inputs alone: %s', async (report, instruction) => {
+    const inputs = ['页面1-销售周报.html', '页面2-产品周报.html', '页面3-客服周报.html'];
+    const request = instruction(workspace);
+
+    for (const text of [request, request.replace('、无占位符', '')]) {
+      const result = await gate(text, inputs, [report]);
+
+      expect(result.missing).toEqual([]);
+      expect(result.reply).toBe(result.finalText);
+    }
+  });
+
   it('an English list heading that says what the source pages are for is not a demand', async () => {
     const result = await gate(`Source pages for the weekly report:\n- a.html\n- b.html\n\n把三个部门的内容整理成一份周报，保存为 report.html。${closing}`, ['a.html', 'b.html'], ['report.html']);
 
