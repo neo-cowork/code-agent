@@ -21,10 +21,7 @@
 //     进程跑迟到的 shutdown 回调也删不掉接任者的锁。失败不挡退出：残留文件
 //     按陈旧锁被下次接管。
 //   - win32：身份源是 PowerShell CIM 探针（windowsIdentityProbeScript，镜像
-//     resident_host_windows.rs 同一字符串），但锁的启用开关
-//     WEB_DAEMON.WINDOWS_LOCK_ENABLED 保持 false——探针输出形状是文档口径，
-//     还没在真 Windows 机上验过（WIN-ATTACH-REALDEVICE 翻开关 + 真机检查）。
-//     开关关闭期间 acquire 直接成功且不写文件、release no-op，与裁剪前一致。
+//     resident_host_windows.rs 同一字符串），锁与壳附着同步默认开启。
 //     平台判据单一真源在 isDaemonLockSupported，别处不要再写平台字面量。
 //
 // 本模块只管锁，不问端口（端口冲突仍由 portCleanup / EADDRINUSE 路径处理），
@@ -65,10 +62,7 @@ interface PidFileFingerprint {
 
 /**
  * 锁的平台判据（单一真源，acquire/release/CLI 共用）：mac/linux 恒真；win32 看
- * WEB_DAEMON.WINDOWS_LOCK_ENABLED（默认 false：身份探针的输出形状还没在真
- * Windows 机上验过，WIN-ATTACH-REALDEVICE 翻开关）。开关关闭期间 win32 不取锁
- * 也不执行锁——每个活 pid 都当 unknown，取了锁会在硬杀 + pid 复用后变成永久
- * 让位死锁（app 再也起不来，`neo daemon status/stop` 也清不掉）。
+ * WEB_DAEMON.WINDOWS_LOCK_ENABLED，默认开启。
  */
 export function isDaemonLockSupported(): boolean {
   if (process.platform === 'darwin' || process.platform === 'linux') return true;
@@ -251,7 +245,7 @@ export function readDaemonPidRecord(dataDir: string): DaemonPidRecord | null {
  * 报出 pid 并退出。
  */
 export function acquireDaemonLock(dataDir: string, pid: number = process.pid): { acquired: true; pid: number } | { acquired: false; existingPid: number | null } {
-  if (!isDaemonLockSupported()) return { acquired: true, pid }; // win32：不取锁，见 isDaemonLockSupported
+  if (!isDaemonLockSupported()) return { acquired: true, pid };
   fs.mkdirSync(dataDir, { recursive: true });
   const pidPath = path.join(dataDir, DAEMON_PID_FILE);
   let lastSeenPid: number | null = null;
@@ -306,7 +300,7 @@ export function acquireDaemonLock(dataDir: string, pid: number = process.pid): {
 
 /** 释放锁（shutdown 用）：删 pid 文件。ENOENT / 其他失败都不挡退出。 */
 export function releaseDaemonLock(dataDir: string): void {
-  if (!isDaemonLockSupported()) return; // win32：没取过锁，无锁可放
+  if (!isDaemonLockSupported()) return;
   const pidPath = path.join(dataDir, DAEMON_PID_FILE);
   const record = readPidFile(pidPath);
   if (record.kind !== 'ok' || record.record.pid !== process.pid) return;

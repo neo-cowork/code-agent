@@ -11,9 +11,7 @@
 //! - pid 记录：JSON `{pid, startTime}`，旧版纯 pid 文本按 startTime=null；
 //! - 身份核对：`ps -p <pid> -o lstart=,command=` 现场读，lstart 与持锁记录相等
 //!   且命令行含 node（守护是 node 进程）才算「就是写文件的那个守护」；
-//! - 平台：锁在 mac/linux 生效（isDaemonLockSupported）；win32 的身份源与判定
-//!   已在 resident_host_windows 落地，开关保持关闭（WINDOWS_ATTACH_ENABLED
-//!   = false），开关关闭期间 Windows 恒 Spawn，行为与今日一致。
+//! - macOS/Linux 与 Windows 默认启用锁和附着，Windows 通过 CIM 核对身份。
 //!
 //! 红线（台账 10-14）：本判定必须跑在 `clear_stale_web_server_port` **之前**——
 //! 那条路径会对命令行对得上本次 webServer 脚本的占用者 `kill -9`，活守护对得上，
@@ -246,10 +244,7 @@ pub fn decide_startup(
 // I/O helpers（薄封装，判据都在上面的纯函数里）
 // ─────────────────────────────────────────────────────────────────────────────
 
-/// 锁的平台判据，镜像 daemonLock.ts isDaemonLockSupported：unix 恒真；win32 看
-/// resident_host_windows::WINDOWS_ATTACH_ENABLED（保持 false：Windows 身份源的
-/// 输出形状还没在真机上验过，WIN-ATTACH-REALDEVICE 翻开关）。开关关闭期间
-/// Windows 恒走 Spawn，行为与今日一致。
+/// 镜像 daemonLock.ts isDaemonLockSupported。
 pub fn is_attach_supported() -> bool {
     crate::resident_host_windows::attach_supported_on(
         cfg!(any(target_os = "macos", target_os = "linux")),
@@ -597,12 +592,7 @@ fn wait_pid_self_exit(
 // 退出确认框按钮组（N-RESIDENT-HOST-SHELL-RUST-FU1）
 // ─────────────────────────────────────────────────────────────────────────────
 
-/// 退出确认框用哪套按钮。Windows 没有守护 pid 锁/附着（[`is_attach_supported`]
-/// = false），重启必然 Spawn 并先跑 `clear_stale_web_server_port`，把「后台继续」
-/// 特意留下的守护 taskkill /F 掉——按钮承诺了兑现不了的事，就不给（owner 10-17
-/// 选 B：先藏按钮；pid 锁 + attach 是单独的 WIN-ATTACH 单）。判据只看附着是否
-/// 成立，不写平台分支；WIN-ATTACH 落地后 `is_attach_supported()` 翻 true，
-/// 三键自动回来。
+/// 仅支持附着时提供后台继续，默认覆盖 macOS、Linux 和 Windows。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum QuitDialogButtonSet {
     /// 取消 / 停止并退出。槽位序见 [`QuitDialogButtonSet::ok_cancel_slots`]：
@@ -954,7 +944,7 @@ mod tests {
 
     #[test]
     fn quit_dialog_button_set_two_buttons_when_attach_unsupported() {
-        // Windows：附着不成立 → 只给 取消 / 停止并退出 两键
+        // 显式禁用附着 → 只给 取消 / 停止并退出 两键
         assert_eq!(
             quit_dialog_button_set(false, crate::quit_guard::QuitDialogLanguage::Zh),
             QuitDialogButtonSet::Two {

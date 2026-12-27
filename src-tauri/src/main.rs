@@ -2629,8 +2629,8 @@ fn spawn_quit_guard_flow_with<R: tauri::Runtime>(
 }
 
 /// 原生退出确认框（非阻塞 show_with_result，回调在插件自己的线程上跑）。
-/// 按钮组两套（N-RESIDENT-HOST-SHELL-RUST-FU1）：附着成立（mac/linux）→
-/// 「取消 / 后台继续 / 停止并退出」；不成立（Windows）→「取消 / 停止并退出」，
+/// 按钮组两套（N-RESIDENT-HOST-SHELL-RUST-FU1）：支持附着（macOS/Linux/Windows）→
+/// 「取消 / 后台继续 / 停止并退出」；不支持附着→「取消 / 停止并退出」，
 /// 判据唯一来自 resident_host::quit_dialog_button_set_current()（无平台分支）。
 /// 槽位（N-RESIDENT-HOST-SHELL-RUST-FU3）：两组都把「取消」放 cancel 槽
 /// （三键组 YesNoCancelCustom 第三参 / 两键组 OkCancelCustom 第二参）——

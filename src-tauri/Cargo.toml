@@ -7,6 +7,7 @@ edition = "2021"
 
 [features]
 wk-probe = []
+# Accepted by the unsigned workflow. Windows attach is always enabled.
 windows-realrun-attach = []
 
 [build-dependencies]

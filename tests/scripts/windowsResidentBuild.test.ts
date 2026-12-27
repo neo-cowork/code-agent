@@ -15,7 +15,17 @@ const selector = steps.find(step => step.env?.SCENARIO === '${{ inputs.scenario 
 const unsigned = steps.find(step => step.run?.includes('cargo tauri build') && step.run.includes('realrun-unsigned'));
 const feature = 'windows-realrun-attach';
 
-it.each(['', 'build-only', 'resident-host-quit-cim-baseline', 'resident-host-attach-lifecycle', 'resident-host-nonascii-path', 'stop-and-quit-resume'])(
+it('Windows shell attach and daemon lock are both enabled by default', () => {
+  const shell = read('src-tauri/src/resident_host_windows.rs');
+  const host = read('src/shared/constants/webServer.ts');
+  expect({
+    shell: shell.includes('pub const WINDOWS_ATTACH_ENABLED: bool = cfg!(windows);'),
+    host: host.includes('WINDOWS_LOCK_ENABLED: true,'),
+  }).toEqual({ shell: true, host: true });
+  expect(read('esbuild.config.ts')).not.toContain('NEO_WINDOWS_REALRUN_ATTACH_BUILD');
+});
+
+it.each(['', 'build-only', 'ctrl-p-ctrl-f-session-search', 'resident-host-quit-cim-baseline', 'resident-host-attach-lifecycle', 'resident-host-nonascii-path', 'stop-and-quit-resume'])(
   'pairs packaged web and Rust compile inputs for "%s"', scenario => {
     const enabled = scenario === 'resident-host-attach-lifecycle' || scenario === 'resident-host-nonascii-path';
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'win-build-'));
@@ -40,7 +50,7 @@ it.each(['', 'build-only', 'resident-host-quit-cim-baseline', 'resident-host-att
       expect(args.includes(feature)).toBe(enabled);
       expect(read('src-tauri/Cargo.toml')).toContain(feature + ' = []');
       expect(read('src-tauri/src/resident_host_windows.rs')).toContain(
-        'WINDOWS_ATTACH_ENABLED: bool = cfg!(all(windows, feature = "' + feature + '"))');
+        'WINDOWS_ATTACH_ENABLED: bool = cfg!(windows);');
 
       // Run the actual bundler in isolation, with a small web entry exposing the production constant.
       for (const sub of ['src/web', 'scripts/ci']) fs.mkdirSync(path.join(dir, sub), { recursive: true });
@@ -67,7 +77,7 @@ it.each(['', 'build-only', 'resident-host-quit-cim-baseline', 'resident-host-att
       const result = execFileSync(process.execPath, ['-p', "require('./" + payload + "').WEB_DAEMON.WINDOWS_LOCK_ENABLED"], {
         cwd: dir, encoding: 'utf8', env: { ...env, NEO_WINDOWS_TEST_FEATURE: enabled ? '' : feature },
       });
-      expect(result.trim()).toBe(String(enabled));
+      expect(result.trim()).toBe('true');
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }
