@@ -358,6 +358,8 @@ async function attempt(job: Job, workbook: string, input: Buffer, steps: Desktop
     if (state.lock) await releaseCuaLock(state.lock);
   }
   if (!state.trial.passed) return state;
+  // A copy Excel still has open can still change: nothing of it is read or delivered.
+  if (!state.closed) return halt(steps.length, 0, 'DEMO_COPY_OPEN');
   // Read the saved bytes, then decide. Nothing is delivered before this passes.
   const saved = await readFile(state.copy).catch(() => undefined);
   const original = await readFile(workbook).catch(() => undefined);

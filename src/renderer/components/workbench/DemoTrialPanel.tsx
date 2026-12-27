@@ -229,7 +229,7 @@ const explained: Partial<Record<TrialStep['verdict'], keyof ReturnType<typeof de
 };
 
 /** Why the last step of a trial on a copy was not done, and what to do about it. */
-export function stepReason(language: string, trial: DemoTrial): string {
+function stepReason(language: string, trial: DemoTrial): string {
   const verdict = trial.results[trial.results.length - 1]?.verdict;
   const key = verdict && explained[verdict];
   return key ? desktopCopy(language)[key] : '';

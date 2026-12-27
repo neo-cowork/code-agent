@@ -661,13 +661,33 @@ it('does not pass a trial whose copy stayed open in Excel', async () => {
   const { file, before } = await input();
   hook = operation => operation === 'close' ? { error: 'DEMO_FAILED' } : undefined;
   // The steps ran, but a copy the user has to close by hand is not a passed trial.
-  expect(await trial(draftId, file)).toMatchObject({
-    passed: false, results: [ok(1), ok(2), ok(3)], intercepted: 0, error: 'DEMO_COPY_OPEN',
-  });
+  const open = await trial(draftId, file);
+  expect(open).toMatchObject({ passed: false, results: [ok(1), ok(2), ok(3)], intercepted: 0, error: 'DEMO_COPY_OPEN' });
+  // A file Excel still has open is not final: it is not read back either.
+  expect(open).not.toHaveProperty('readback');
   expect(held.size).toBe(1);
   held.clear();
   await expectQuiet(file, before, 1);              // the folder stays: Excel still shows the file
   expect(await confirmSkillDraft(draftId)).toEqual({ success: false, error: 'DEMO_TRIAL_REQUIRED' });
+});
+
+it('delivers nothing of a run whose copy stayed open in Excel', async () => {
+  await enabled();
+  const { file, before } = await input('march.xlsx');
+  hook = operation => operation === 'close' ? { error: 'DEMO_FAILED' } : undefined;
+  expect(await start(file, delivered)).toMatchObject({ status: 'running' });
+  const state = await finished();
+  expect(state).toMatchObject({ skill, status: 'failed', step: 3,
+    result: { passed: false, results: [ok(1), ok(2), ok(3)], error: 'DEMO_COPY_OPEN' } });
+  expect(state?.result).not.toHaveProperty('readback');
+  expect(state).not.toHaveProperty('file');
+  expect(await readdir(folder)).toEqual(['march.xlsx']);
+  const journal = JSON.parse(await readFile(join(root, 'skills', skill, 'runs.json'), 'utf8'));
+  expect(journal.at(-1)).toMatchObject({ skill, status: 'failed', result: { passed: false, error: 'DEMO_COPY_OPEN' } });
+  expect(journal.at(-1)).not.toHaveProperty('file');
+  expect(held.size).toBe(1);
+  held.clear();
+  await expectQuiet(file, before, 1);              // the folder stays: Excel still shows the copy
 });
 
 it('stops a run on request and records it as stopped', async () => {
