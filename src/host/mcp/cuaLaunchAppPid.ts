@@ -20,8 +20,22 @@ async function driverSnapshot(client: Client, signal?: AbortSignal) {
   }
 }
 
+// PID mentions are consistency checks, never a source of process identity.
+// A window row or a later targeting hint may be the only stale reference.
+function referencedPids(text: string, data?: Record<string, unknown>) {
+  const pids = new Set(Array.from(text.matchAll(/\bpid["']?\s*[:=]?\s*["']?(\d+)/gi), match => Number(match[1])));
+  for (const structured of [data, data?.launch_state]) {
+    const windows = parseCuaAppRecords({ structured, output: null }, 'windows');
+    for (const row of windows ?? []) {
+      if (typeof row.pid === 'number') pids.add(row.pid);
+      else if (typeof row.pid === 'string' && /^\d+$/.test(row.pid)) pids.add(Number(row.pid));
+    }
+  }
+  return pids;
+}
+
 async function verifiedLaunchPid(
-  client: Client, bundle: string, reported: unknown, textPids: Set<number>, signal?: AbortSignal,
+  client: Client, bundle: string, reported: unknown, references: Set<number>, signal?: AbortSignal,
 ): Promise<number | undefined> {
   if (signal?.aborted) return;
   const apps = await driverSnapshot(client, signal);
@@ -33,7 +47,7 @@ async function verifiedLaunchPid(
     // An incomplete scan can prove membership, but cannot disprove it or establish uniqueness.
     if (!complete) return original;
     if (typeof reported === 'number' && !live.has(reported)) forgetCuaAppIdentity(reported, bundle);
-    for (const pid of textPids) {
+    for (const pid of references) {
       if (!live.has(pid)) forgetCuaAppIdentity(pid, bundle);
     }
     for (const app of apps ?? []) {
@@ -71,10 +85,9 @@ export async function reconcileCuaLaunchAppPid(
   const bundle = typeof requested === 'string' ? requested.trim() : '';
   const reported = data?.pid;
   const text = (receipt.content ?? []).filter(item => item.type === 'text').map(item => item.text).join('');
-  // A later targeting hint can disagree with both the heading and structured PID.
-  const textPids = new Set(Array.from(text.matchAll(/\bpid["']?\s*[:=]?\s*["']?(\d+)/gi), match => Number(match[1])));
-  const pid = bundle ? await verifiedLaunchPid(client, bundle, reported, textPids, signal) : undefined;
-  if (pid !== undefined && pid === reported && [...textPids].every(value => value === pid)) return receipt;
+  const references = referencedPids(text, data);
+  const pid = bundle ? await verifiedLaunchPid(client, bundle, reported, references, signal) : undefined;
+  if (pid !== undefined && pid === reported && [...references].every(value => value === pid)) return receipt;
 
   // Window handles belong to the original process. Rebuild the summary so
   // inline handles and additional text blocks cannot survive a PID change.

@@ -132,21 +132,36 @@ describe('ToolExecutor cua-driver pid-less refusal → list_apps → retry with 
     const session = { sessionId: 'first-key' };
     const pressKey = 'mcp__cua-driver__press_key';
 
+    type ReceiptKind = 'stale' | 'text' | 'window';
     const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
+    let now = Date.now();
     beforeEach(() => {
       Object.defineProperty(process, 'platform', { value: 'darwin' });
+      // Each launch must work without using any earlier test's correction.
+      now += CUA_OBSERVATION_TTL_MS + 1;
+      vi.spyOn(Date, 'now').mockReturnValue(now);
     });
     afterEach(() => {
       Object.defineProperty(process, 'platform', platform);
       resetCuaNarrationCacheForTest();
     });
 
-    async function startTextEdit(reported = stale.pid) {
+    async function startTextEdit(kind: ReceiptKind = 'stale') {
       const lookup = vi.spyOn(runningApps, 'runningBundlePids').mockResolvedValue({ pids: new Set([56970]), complete: true });
       const driver = { callTool: vi.fn(async ({ name }: { name: string }) => {
+        if (name === 'launch_app' && kind === 'window') return {
+          content: [
+            { type: 'text', text: 'Launched TextEdit (pid 56970) in background' },
+            { type: 'text', text: '\nWindows:\n- Old draft (window_id=89123)' },
+          ],
+          structuredContent: {
+            ...stale, pid: 56970, windows: [{ pid: 417, window_id: 89123, title: 'Old draft' }],
+            window_ready: true, launch_state: { window_ready: true },
+          },
+        };
         if (name === 'launch_app') return {
           content: [{ type: 'text', text: 'Launched TextEdit (pid 417) in background' }],
-          structuredContent: { ...stale, pid: reported, windows: [], launch_state: { window_ready: false } },
+          structuredContent: { ...stale, pid: kind === 'text' ? 56970 : stale.pid, windows: [], launch_state: { window_ready: false } },
         };
         if (name === 'list_apps') return { content: [], structuredContent: { apps: [stale] } };
         return { content: [{ type: 'text', text: 'ok' }] };
@@ -162,8 +177,8 @@ describe('ToolExecutor cua-driver pid-less refusal → list_apps → retry with 
       return { pid, driver, lookup };
     }
 
-    async function checkFirstActions(allow: boolean, reported = stale.pid) {
-      const { pid, driver, lookup } = await startTextEdit(reported);
+    async function checkFirstActions(allow: boolean, kind: ReceiptKind = 'stale') {
+      const { pid, driver, lookup } = await startTextEdit(kind);
       // A name-only grant cannot substitute for approval of the verified bundle.
       mintAppGrantSession(session.sessionId, { name: 'TextEdit' });
       const requestPermission = vi.fn().mockResolvedValue(allow);
@@ -189,23 +204,24 @@ describe('ToolExecutor cua-driver pid-less refusal → list_apps → retry with 
     }
 
     it('rechecks the first key when only the text PID was stale', async () => {
-      // Expire any correction from a preceding test before reconciling this launch.
-      const fresh = Date.now() + CUA_OBSERVATION_TTL_MS + 1;
-      vi.spyOn(Date, 'now').mockReturnValue(fresh);
-      await checkFirstActions(true, 56970);
+      await checkFirstActions(true, 'text');
+    });
+
+    it.each([true, false])('checks the first key when only a window PID was stale (allow=%s)', async allow => {
+      await checkFirstActions(allow, 'window');
     });
 
     it.each([true, false])('driver still lists only 417 through authorization (allow=%s)', async allow => {
       await checkFirstActions(allow);
     });
 
-    it.each(['gone', 'offline', 'conflict', 'unknown', 'stale'])('blocks input on %s identity even with a grant', async scenario => {
-      const { pid, lookup } = await startTextEdit();
+    it.each(['gone', 'offline', 'conflict', 'unknown', 'stale', 'window-conflict'])('blocks input on %s identity even with a grant', async scenario => {
+      const { pid, lookup } = await startTextEdit(scenario === 'window-conflict' ? 'window' : 'stale');
       mintAppGrantSession(session.sessionId, { name: 'TextEdit', bundleId: bundle }, Date.now(), true);
       if (scenario === 'gone') lookup.mockResolvedValueOnce({ pids: new Set([700]), complete: true });
       if (scenario === 'offline') lookup.mockRejectedValueOnce(new Error('Launch Services offline'));
-      if (scenario === 'conflict' || scenario === 'unknown') {
-        const apps = scenario === 'conflict' ? [stale, { pid, name: 'Other', bundle_id: 'test.other' }] : [];
+      if (scenario === 'conflict' || scenario === 'window-conflict' || scenario === 'unknown') {
+        const apps = scenario === 'unknown' ? [] : [stale, { pid, name: 'Other', bundle_id: 'test.other' }];
         callTool.mockResolvedValueOnce({ success: true, output: '', metadata: { mcpStructuredContent: { apps } } });
       }
       const requestPermission = vi.fn().mockResolvedValue(true);

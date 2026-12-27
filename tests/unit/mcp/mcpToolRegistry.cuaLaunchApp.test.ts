@@ -124,12 +124,50 @@ it('keeps all launch text and ready windows unchanged for a verified PID', async
   expect(result.metadata?.mcpStructuredContent).toBe(withWindow.structuredContent);
 });
 
-it.each([false, true])('removes a later stale PID hint after a verified launch heading (retry=%s)', async retry => {
+it.each([
+  { retry: false, scenario: 'fresh' }, { retry: true, scenario: 'fresh' },
+  { retry: false, scenario: 'offline' }, { retry: true, scenario: 'offline' },
+  { retry: false, scenario: 'sibling' }, { retry: false, scenario: 'incomplete' },
+])('rejects a PID found only in stale window rows ($scenario, retry=$retry)', async ({ retry, scenario }) => {
+  const identity = (pid: number) => narrateCuaToolCall('press_key', { pid }).targetContext?.iconHint;
+  recordCuaResult('launch_app', args, receipt.content[0].text, receipt.structuredContent);
+  recordCuaResult('launch_app', reused, 'Other', { pid: 701 });
+  expect(identity(417)).toBe(args.bundle_id);
+  vi.mocked(runningBundlePids).mockResolvedValueOnce({
+    pids: new Set(scenario === 'sibling' ? [417, 56970] : [56970]), complete: scenario !== 'incomplete',
+  });
+  const heading = 'Launched TextEdit (pid 56970) in background';
+  const client = { callTool: vi.fn().mockResolvedValueOnce({
+    content: [{ type: 'text', text: heading }, withWindow.content[1]],
+    structuredContent: { ...withWindow.structuredContent, pid: 56970 },
+  }) };
+  if (scenario === 'offline') client.callTool.mockRejectedValueOnce(new Error('offline'));
+  else client.callTool.mockResolvedValueOnce({ content: [], structuredContent: { apps: [live] } });
+  const registry = new MCPToolRegistry();
+  const result = retry
+    ? await registry.retryToolCall('r', server, 'launch_app', args, client as never, Date.now())
+    : await registry.callExternalTool('c', server, 'launch_app', args, client as never);
+  if (!result?.success) throw new Error('Expected launch success');
+  if (!retry) recordCuaResult('launch_app', args, modelVisibleToolOutput(result), result.metadata?.mcpStructuredContent);
+  expect.soft(modelVisibleToolOutput(result)).toBe(heading);
+  expect.soft(result.metadata?.mcpStructuredContent).toEqual({ ...receipt.structuredContent, pid: 56970, window_ready: false });
+  expect.soft(identity(417)).toBe(scenario === 'sibling' || scenario === 'incomplete' ? args.bundle_id : undefined);
+  expect(identity(56970)).toBe(args.bundle_id);
+  expect(identity(701)).toBe(reused.bundle_id);
+});
+
+it.each([
+  { retry: false, windowPid: 417 }, { retry: true, windowPid: 417 },
+  { retry: false, windowPid: 56970 }, { retry: true, windowPid: 56970 },
+])('removes a later stale PID hint (retry=$retry, windowPid=$windowPid)', async ({ retry, windowPid }) => {
   const heading = 'Launched TextEdit (pid 56970) in background';
   const hint = '\nUse get_window_state(pid: 417, window_id: 89123)';
   const { result } = await launch([live], retry, {
     content: (retry ? [heading, hint] : [heading + hint]).map(text => ({ type: 'text', text })),
-    structuredContent: { ...withWindow.structuredContent, pid: 56970 },
+    structuredContent: {
+      ...withWindow.structuredContent, pid: 56970,
+      windows: [{ ...withWindow.structuredContent.windows[0], pid: windowPid }],
+    },
   });
   expect(modelVisibleToolOutput(result)).toBe(heading);
   expect(result.metadata?.mcpStructuredContent).toEqual({ ...receipt.structuredContent, pid: 56970, window_ready: false });
