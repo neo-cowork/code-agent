@@ -4,7 +4,7 @@ import { CUA_READONLY_TOOLS } from '../../mcp/cuaSessionLock';
 import { getModifiedFilePath, isFileMutationTool } from '../../agent/runtime/toolArtifactRepairPolicy';
 import { canonicalizeWorkspacePath } from '../../runtime/workspaceScope';
 import { isUnavailableModelService } from './sessionTaskStopConclusion';
-import { FILE_TASK_TIMED_OUT, RAW_FIRST_BYTE_TIMEOUT, TASK_SERVICE_UNAVAILABLE, appendSavedFiles, type SentActions } from '../../../shared/i18n/backgroundTaskStop';
+import { TASK_SERVICE_UNAVAILABLE, appendSavedFiles, modelTimeoutCopy, type SentActions } from '../../../shared/i18n/backgroundTaskStop';
 
 export interface ExecutedTaskAction {
   action: string;
@@ -444,8 +444,9 @@ export class ExecutedTaskActionsTracker {
     // The stop notice must not read as if nothing was done.
     const files = actions.flatMap((item) => item.action === 'write_file' && item.file ? [item.file] : []);
     if (files.length && task.stopped) {
-      if (!task.sentActions && RAW_FIRST_BYTE_TIMEOUT.test(detail?.trim() ?? '')) {
-        task.stopped.content = FILE_TASK_TIMED_OUT[locale];
+      const timeout = modelTimeoutCopy(detail);
+      if (!task.sentActions && timeout) {
+        task.stopped.content = timeout[locale];
       } else if (!task.sentActions && task.stopped.kind === 'error' && detail && isUnavailableModelService(detail)) {
         task.stopped.content = TASK_SERVICE_UNAVAILABLE[locale];
       }

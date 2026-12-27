@@ -1,5 +1,5 @@
 /** The raw provider error, never a localized host explanation. */
-export const RAW_FIRST_BYTE_TIMEOUT = /^(?:[\w.-]+(?: [\w.-]+)* API |Model )?first-byte timeout(?: \(\d+ms\))?$/i;
+const RAW_FIRST_BYTE_TIMEOUT = /^(?:[\w.-]+(?: [\w.-]+)* API |Model )?first-byte timeout(?: \(\d+ms\))?$/i;
 
 export const TASK_SERVICE_UNAVAILABLE = {
   zh: '模型服务暂时不可用，后台任务中途停止了。',
@@ -28,10 +28,23 @@ export function actionReceiptCause(message: string): string {
   return message;
 }
 
-export const FILE_TASK_TIMED_OUT = {
+const FILE_TASK_TIMED_OUT = {
   zh: '后台任务等待回复超时，中途停止了。',
   en: 'The background task stopped partway while waiting for a response.',
 } as const;
+
+const FILE_TASK_STREAM_STALLED = {
+  zh: '后台任务等待后续回复超时，中途停止了。',
+  en: 'The background task stopped partway while waiting for the rest of the response.',
+} as const;
+
+/** The SDK watchdog reports a bare deadline. The SSE provider adds its name and duration. */
+export function modelTimeoutCopy(detail?: string) {
+  const raw = detail?.trim() ?? '';
+  if (RAW_FIRST_BYTE_TIMEOUT.test(raw)) return FILE_TASK_TIMED_OUT;
+  if (/^(?:[\w.-]+ )?stream inactivity timeout(?: \(\d+ms\))?$/i.test(raw)) return FILE_TASK_STREAM_STALLED;
+  return undefined;
+}
 
 /** Clicks, key presses and typing that already went through before background work stopped, as plain labels. */
 export interface SentActions {

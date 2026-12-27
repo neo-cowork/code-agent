@@ -1,4 +1,4 @@
-import { actionReceiptCause, RAW_FIRST_BYTE_TIMEOUT } from '@shared/i18n/backgroundTaskStop';
+import { actionReceiptCause, modelTimeoutCopy } from '@shared/i18n/backgroundTaskStop';
 import { BACKGROUND_TASK_DELETE_INCOMPLETE, formatSessionTaskDeliveryFailure, pickSafeOutcomeReason } from '@shared/constants';
 import type { AgentTreeNode } from '@shared/contract/agentTree';
 import { getDeleteIncompleteText } from '@shared/i18n/deleteIncomplete';
@@ -12,7 +12,7 @@ import { containsCjk } from '@shared/containsCjk';
 
 // Historical task details may carry only the raw provider error, without a failure code.
 export function localizeTaskTimeout(text: string | undefined, t: Translations): string | undefined {
-  if (t !== languages.zh || !text || !RAW_FIRST_BYTE_TIMEOUT.test(text.trim())) return text;
+  if (t !== languages.zh || !text || !modelTimeoutCopy(text)) return text;
   return t.toolStepHumanize.agentFailureReasons.timeout;
 }
 
@@ -25,12 +25,17 @@ export function agentFailureCopy(code: AgentFailureCode | undefined, t: Translat
   if (code) return copy[code] ?? null;
   // useI18n returns these builtin tables. Keep historical Chinese copy byte-for-byte.
   if (t === languages.zh) return localizeTaskTimeout(hostReason, t) || null;
-  const reason = actionReceiptCause(hostReason?.trim() ?? '');
+  const message = hostReason?.trim() ?? '';
+  const reason = actionReceiptCause(message);
   if (reason && !containsCjk(reason)) return hostReason || null;
   const inferred = Object.hasOwn(agentFailureHostPhrases, reason)
     ? agentFailureHostPhrases[reason]
     : inferAgentFailureCode({ error: reason });
-  return copy[inferred];
+  // Older tasks may have a Chinese cause even when the saved-file list is already in English.
+  const translated = copy[inferred];
+  const files = message.slice(reason.length);
+  if (!files) return translated;
+  return translated + (/[.!?]$/.test(translated) ? '' : '.') + files;
 }
 
 const INTERNAL_AGENT_DETAIL = /^[ \t]*(?:Tool (?:results:|[\w-]+:)|(?:\w*Error|\w*Exception|HTTP)[: ]|Calling \S+\(|\[cwd:|Max iterations reached|Subagent failed|The sub-agent could not produce a result:|(?:Permission denied|Access denied|Operation not permitted)(?:[:.]|$)|(?:EACCES|EPERM|ENOENT|ECONNRESET|ETIMEDOUT)\b)/im;

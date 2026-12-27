@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AgentEvent } from '../../../../src/shared/contract';
 import type { ConfigService } from '../../../../src/host/services/core/configService';
 import { DEFAULT_MODEL, DEFAULT_PROVIDER } from '../../../../src/shared/constants';
+import { createStreamWatchdog } from '../../../../src/host/model/adapters/streamWatchdog';
 import { SessionRepository } from '../../../../src/host/services/core/repositories/SessionRepository';
 import { applyTestSessionSchema } from '../../../utils/applyTestSessionSchema';
 import { HostReasonCode } from '../../../../src/shared/contract/permission';
@@ -17,7 +18,7 @@ const h = vi.hoisted(() => ({
   db: undefined as unknown as Database.Database,
   repository: undefined as unknown as SessionRepository,
   scenario: 'return_then_timeout' as 'return_then_timeout' | 'denied_press_key' | 'type_then_denied_return' | 'handed_back_then_timeout'
-    | 'no_action' | 'read_only' | 'write_idle' | 'write_502' | 'return_502' | 'handback_return' | 'write_then_timeout' | 'write_return_then_timeout' | 'failed_writes_then_timeout',
+    | 'no_action' | 'read_only' | 'write_stream' | 'write_sse' | 'write_idle' | 'write_502' | 'return_502' | 'handback_return' | 'write_then_timeout' | 'write_return_then_timeout' | 'failed_writes_then_timeout',
   locale: 'zh' as 'zh' | 'en',
 }));
 
@@ -51,6 +52,20 @@ vi.mock('../../../../src/host/agent/agentOrchestrator', () => ({
         await emit({ type: 'tool_call_start', data: { id: 'read', name: 'Read', arguments: { file_path: WRITTEN_FILE } } });
         await emit({ type: 'tool_call_end', data: { toolCallId: 'read', success: true, output: WRITTEN_CONTENT } });
         throw new Error('first-byte timeout');
+      }
+      if (h.scenario === 'write_stream' || h.scenario === 'write_sse') {
+        await emit({ type: 'tool_call_start', data: { id: 'save', name: 'Write', arguments: { file_path: WRITTEN_FILE } } });
+        await emit({ type: 'tool_call_end', data: { toolCallId: 'save', success: true, output: 'saved',
+          metadata: { outputPath: WRITTEN_FILE, executionStarted: true } } });
+        if (h.scenario === 'write_sse') throw new Error('Xiaomi stream inactivity timeout (45000ms)');
+        const watchdog = createStreamWatchdog(DEFAULT_MODEL, 1, 0, { inactivityTimeoutMs: 5 });
+        try {
+          watchdog.observe({ type: 'text-delta', id: 'partial', text: 'Checking action items' });
+          await new Promise<void>(resolve => watchdog.signal.addEventListener('abort', () => resolve(), { once: true }));
+          throw watchdog.failure(new Error('aborted'), 0).effectiveErr;
+        } finally {
+          watchdog.stop();
+        }
       }
       if (h.scenario === 'return_502') {
         await emit({ type: 'tool_call_start', data: { id: 'key', name: 'Computer', arguments: { action: 'key', key: 'return' } } });
@@ -584,6 +599,29 @@ describe('FB-6022 executed actions survive first-byte timeout', () => {
     expect(woke[0].detail).toContain('没有响应');
     expect(getBackgroundTaskLedger().getTask(woke[0].id)?.failure?.message).toContain('没有响应');
     expectPersistedWrite(woke[0]);
+  });
+
+  it.each([
+    ['write_stream', 'stream inactivity timeout'],
+    ['write_sse', 'Xiaomi stream inactivity timeout (45000ms)'],
+  ] as const)('keeps the file on the English card after %s stalls mid-response', async (scenario, diagnostic) => {
+    h.scenario = scenario;
+    h.locale = 'en';
+    try {
+      spawnWriteTask(scenario);
+      await vi.waitFor(() => expect(woke).toHaveLength(1));
+      const task = woke[0];
+      expect(task.detail).toBe(diagnostic);
+      expect(task.sentActions).toBeUndefined();
+      const message = getBackgroundTaskLedger().getTask(task.id)?.failure?.message;
+      expect(message).toContain('Saved before stopping: notes/decisions.md.');
+      expect(message).not.toMatch(/stream inactivity timeout|[一-龥]/i);
+      expect(message).toContain('waiting for the rest of the response');
+      expect(task.stopped?.content).toBe(message);
+      expectPersistedWrite(task);
+    } finally {
+      h.locale = 'zh';
+    }
   });
 
   it('reports a saved file after HTTP 502', async () => {

@@ -1,5 +1,5 @@
 import { isSessionTaskCommandFailedDetail } from '../../../shared/constants/sessionCommandCenter';
-import { RAW_FIRST_BYTE_TIMEOUT } from '../../../shared/i18n/backgroundTaskStop';
+import { modelTimeoutCopy } from '../../../shared/i18n/backgroundTaskStop';
 import { BACKGROUND_TASK_BROWSER_TAKEOVER, BACKGROUND_TASK_DELETE_INCOMPLETE } from '../../../shared/constants';
 import { AgentFailureCode } from '../../../shared/contract/agentFailure';
 import { getBackgroundTaskLedger } from '../../task/backgroundTaskLedger';
@@ -17,7 +17,7 @@ function actionStopNotice(task: SessionCommandTask): string | undefined {
   const notice = task.stopped.content;
   const detail = task.detail?.trim();
   // The idle and localized provider notices already carry the cause. Keep other public causes.
-  return !detail || RAW_FIRST_BYTE_TIMEOUT.test(detail) || notice.includes(detail) || isUnavailableModelService(detail)
+  return !detail || modelTimeoutCopy(detail) || notice.includes(detail) || isUnavailableModelService(detail)
     ? notice : [task.resultDisplayText ?? detail, notice].join('\n');
 }
 

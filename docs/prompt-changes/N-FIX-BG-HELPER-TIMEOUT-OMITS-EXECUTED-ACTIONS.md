@@ -34,3 +34,8 @@ check-first reminder. The wake still receives the original diagnostic. For a
 file-only idle stop, the public receipt retains the existing elapsed time and
 adds the saved paths. These are changes to task history, with no new instruction
 or tool schema.
+
+If the stream stalls after the first output, the saved-file receipt now says
+the task stopped while waiting for the remaining response. The raw watchdog
+error stays in the diagnostic and wake input. Previously it could be copied
+into the public task history before the file list.

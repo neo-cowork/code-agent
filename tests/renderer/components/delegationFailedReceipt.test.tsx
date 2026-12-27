@@ -436,6 +436,17 @@ describe('FB-6209 Retry after a task that already clicked, pressed a key or type
     }
   });
 
+  it('keeps the saved file list when translating a stored mixed-language failure', () => {
+    mocks.language = 'en';
+    const message = 'stream inactivity timeout\n后台任务中途停止了：运行时间太长，被自动停止了。 Saved before stopping: decisions.md, 会议决议.md.';
+    const call = failedDelegateTask({ message, reason: 'session_command_task_failed' });
+    const view = render(<ToolCallDisplay toolCall={call} index={0} total={1} />);
+    const failure = view.getByTestId('delegation-failure').textContent;
+    expect(failure).toContain('Saved before stopping: decisions.md, 会议决议.md.');
+    expect(failure).toContain(languages.en.toolStepHumanize.agentFailureReasons.timeout);
+    expect(failure).not.toMatch(/stream inactivity timeout|后台任务/);
+  });
+
   it('still translates unrelated Chinese host errors in the English UI', () => {
     mocks.language = 'en';
     const call = failedDelegateTask({ message: '运行时间太长，被自动停止了', reason: 'session_command_task_failed' });
