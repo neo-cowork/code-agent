@@ -1,7 +1,7 @@
 import { createLogger } from '../../../services/infra/logger';
 import { broadcastToRenderer } from '../../../platform';
 import { IPC_CHANNELS } from '../../../../shared/ipc';
-import { pptSamplePlan, pptSampleReceipt, pptSampleRoute, type PptSampleJob } from '../../../services/commandCenter/pptSample';
+import { pptSamplePlan, pptSampleReceipt, pptSampleRequestedOutputs, pptSampleRoute, type PptSampleJob } from '../../../services/commandCenter/pptSample';
 import { buildDelegatedTaskPrompt, delegatedPlanText, isDelegatedTaskPrompt, keptBrowserWindowNote } from '../../../services/commandCenter/delegationGuidance';
 import { inheritBackgroundToolScope } from '../../../agent/subagentExecutionContext';
 import { stripTelemetryRecoveryNoticeOrResidue } from '../../../../shared/telemetryRecovery';
@@ -188,6 +188,7 @@ function delegateTaskReceipt(
     // 指引放回执的 modelGuidance、不放工具说明：只在这一轮进上下文，常驻工具表预算没有余量。
     meta: {
       ...sessionTaskMeta(receiptMetaOutcome(result.outcome), [result.task], includeTaskIds),
+      ...(result.task.options?.pptSample ? { pptSampleStage: result.task.options.pptSample.stage, pptSampleTaskId: result.task.id } : {}),
       modelGuidance: (result.task.options?.confirmBeforeRun
         ? '交接时只说明任务状态和需要批准才能执行。不要承诺弹卡或让用户等卡，只有该任务已有待批请求时才能提示查看审批卡。聊天确认不算批准。'
         : '交接说明只说已开始或已排队。审批卡出没出由后台那次调用决定：'
@@ -350,7 +351,7 @@ export async function executeDelegateTask(
     options: {
       mode: 'normal',
       ...(confirmBeforeRun ? { confirmBeforeRun: true } : {}),
-      requestedOutputs: bindRequestedOutputs(args),
+      requestedOutputs: pptSample ? pptSampleRequestedOutputs(pptSample) : bindRequestedOutputs(args),
       ...(pptSample ? { pptSample } : {}),
       displayContent: delegatedPlanText(prompt),
       browserShellDetourUserPrompt: originalRequest ?? '',

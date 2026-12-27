@@ -181,7 +181,15 @@ function fileActionSuffix(original: string, action: string, candidate: string): 
   return `(!${action}:${encodeURI(candidate).replace(/#/g, '%23').replace(/\?/g, '%3F').replace(/\(/g, '%28').replace(/\)/g, '%29')})`;
 }
 
-function normalizeProseSegment(segment: string, workingDirectory: string | undefined, allowFileLinks: boolean): string {
+/** The link to show for a host-authored action; undefined unwraps the link to plain text. */
+type KeepActionLink = (link: string) => string | undefined;
+
+function normalizeProseSegment(
+  segment: string,
+  workingDirectory: string | undefined,
+  allowFileLinks: boolean,
+  keepActionLink?: KeepActionLink,
+): string {
   if (!segment.includes('(!')) return shortenReportPaths(segment, workingDirectory);
 
   let out = '';
@@ -206,7 +214,8 @@ function normalizeProseSegment(segment: string, workingDirectory: string | undef
       if (closeBracket !== -1 && segment[closeBracket + 1] === '(') {
         const action = /^\(!(?:send|add|ticket)\)/.exec(segment.slice(closeBracket + 1));
         if (action) {
-          out += plainTextFromMarkdownLabel(segment.slice(index + 1, closeBracket));
+          const link = segment.slice(index, closeBracket + 1 + action[0].length);
+          out += keepActionLink?.(link) ?? plainTextFromMarkdownLabel(segment.slice(index + 1, closeBracket));
           index = closeBracket + 1 + action[0].length;
           continue;
         }
@@ -304,11 +313,12 @@ function transformOutsideFencedCode(
   text: string | undefined,
   workingDirectory: string | undefined,
   allowFileLinks: boolean,
+  keepActionLink?: KeepActionLink,
 ): string | undefined {
   if (!text) return text;
   return text
     .split(/(```[\s\S]*?(?:```|$)|~~~[\s\S]*?(?:~~~|$))/g)
-    .map((part, idx) => (idx % 2 === 1 ? part : normalizeProseSegment(part, workingDirectory, allowFileLinks)))
+    .map((part, idx) => (idx % 2 === 1 ? part : normalizeProseSegment(part, workingDirectory, allowFileLinks, keepActionLink)))
     .join('');
 }
 
@@ -319,8 +329,9 @@ function transformOutsideFencedCode(
 export function normalizeBackgroundTaskReportText(
   text: string | undefined,
   workingDirectory?: string,
+  keepActionLink?: KeepActionLink,
 ): string | undefined {
-  return transformOutsideFencedCode(text, workingDirectory, true);
+  return transformOutsideFencedCode(text, workingDirectory, true, keepActionLink);
 }
 
 const HAN_RE = /\p{Script=Han}/u;

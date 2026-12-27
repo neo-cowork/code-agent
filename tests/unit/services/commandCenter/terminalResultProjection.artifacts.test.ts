@@ -25,6 +25,7 @@ vi.mock('../../../../src/host/tools/shell/dynamicDescription', () => ({
 }));
 
 import { projectTerminalResult } from '../../../../src/host/services/commandCenter/terminalResultProjection';
+import { pptSampleRequestedOutputs, type PptSampleJob } from '../../../../src/host/services/commandCenter/pptSample';
 import { buildSessionTaskResultMessage } from '../../../../src/host/services/commandCenter/sessionCommandTaskRestartRecovery';
 import { composeModelResultText } from '../../../../src/host/services/commandCenter/sessionTaskOutcomeFields';
 import { formatSessionTaskCommandFailed, formatSessionTaskOutcomeNotDone } from '../../../../src/shared/constants/sessionCommandCenter';
@@ -89,6 +90,27 @@ void (async()=>{const p=new Pptx();p.addSlide().addText('Sales',{x:1,y:1,w:5,h:1
       path: join(dir, 'sales.pptx'),
       mimeType: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
     });
+  });
+
+  it('names the packaged PPT samples on a completed preview only, outside the model-facing text', async () => {
+    const directory = join(dir, 'slides-1');
+    const withJob = (pptSample: PptSampleJob) => ({
+      ...task(Date.now() - 1000), options: { pptSample, requestedOutputs: pptSampleRequestedOutputs(pptSample) },
+    }) as SessionCommandTask;
+    const preview = withJob({ stage: 'preview', directory });
+    await projectTerminalResult(preview, 'completed');
+    await projectTerminalResult({ ...preview, options: undefined }, 'completed');
+    await projectTerminalResult(preview, 'failed');
+    await projectTerminalResult(withJob({ stage: 'compose', directory, theme: 'minimal' }), 'completed');
+
+    const [completed, ordinary, failed, compose] = harness.added.map(({ message }) => message);
+    expect(completed.metadata?.backgroundTaskResult?.pptSamples).toEqual(
+      ['corporate', 'minimal', 'bold-editorial'].map((theme) => join(directory, 'theme-samples', `${theme}.png`)),
+    );
+    expect(completed.content).toBe(ordinary.content);
+    for (const message of [ordinary, failed, compose]) {
+      expect(message.metadata?.backgroundTaskResult).not.toHaveProperty('pptSamples');
+    }
   });
 
   it('writes no artifacts field when the run produced no file', async () => {

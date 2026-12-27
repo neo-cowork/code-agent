@@ -116,6 +116,11 @@ export async function persistTaskManagerEvent(
         deps.turnStateBySession.set(eventKey, turnState);
       }
 
+      // The reply the host closes a turn with after sealing its tool calls is saved as a row of its own:
+      // writing it into the sealed calls' row too would show it twice after a reload.
+      if (turnState.messageId && turnState.messageId !== message.id && !message.toolCalls?.length
+        && wasMessagePersistedByContextAssembly(message)) return;
+
       if (message.toolCalls && message.toolCalls.length > 0) {
         turnState.toolCalls.push(...message.toolCalls);
       }

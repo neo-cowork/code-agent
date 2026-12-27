@@ -19,10 +19,6 @@ import { readFile } from 'node:fs/promises';
 import os from 'node:os';
 import { extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { TURN_OUTCOME } from '../../../shared/constants/agent';
-import { EXTERNAL_WATCH } from '../../../shared/constants/feishu';
-import { CRON_AGENT_SNAPSHOT } from '../../../shared/constants/memory';
-import { CRON_SUMMARY_TAG_PATTERN } from '../../../shared/cronRunDigest';
-import { CRON_EVENT_DECISION_BLOCK_PATTERN } from '../../cron/cronEventDecisions';
 import { getHostUiLocale } from '../../config/hostUiLocale';
 import { INCOMPLETE_DELIVERY_HEADING } from '../../../shared/i18n/sessionTaskDeliveryFailure';
 import { makeEvidenceRef, type EvidenceRef } from '../../../shared/contract/evidence';
@@ -50,6 +46,8 @@ import {
   wrapUntrustedContentBoundary,
 } from '../../security/untrustedContentBoundary';
 import { createLogger } from '../../services/infra/logger';
+import { withCronResultBlocks } from './cronResultBlocks';
+import { filesLeftToPptPreview, withoutFilesBesideHostList, withoutPptPreviewFiles, withPptPreviewNote } from './pptPreviewTurn';
 import {
   isPlaceholderScannablePath,
   scanDeliverablesForPlaceholders,
@@ -714,6 +712,7 @@ export function collectDeliverableClaims(input: {
   // 命令输出/最终回复里报告、盘上核对过的本轮新文件：Bash/脚本写出的交付物走同一条账。
   const reported = collectProducedPathsThisRun({ messages: input.messages, workingDirectory: input.workingDirectory, finalText });
   const basenames = runTouchedBasenames(input.messages, input.workingDirectory, input.nudgeManager, reported);
+  const leftToPreview = filesLeftToPptPreview(input.messages);
   const push = (raw: string, source: DeliverableClaim['source']) => {
     const trimmed = raw.trim();
     if (!trimmed) return;
@@ -721,7 +720,7 @@ export function collectDeliverableClaims(input: {
     const resolved = !trimmed.includes('/') && !trimmed.includes('\\') && !trimmed.startsWith('~')
       ? basenames.get(normalizeNfc(trimmed)) ?? normalizeDeliverablePath(trimmed, input.workingDirectory)
       : normalizeDeliverablePath(trimmed, input.workingDirectory);
-    if (seen.has(resolved)) return;
+    if (seen.has(resolved) || (source !== 'written' && leftToPreview?.(resolved))) return;
     seen.add(resolved);
     claims.push({ claimed: trimmed, resolved, source });
   };
@@ -1103,13 +1102,20 @@ function appendMissingNamedRequestedOutputs(
     : check;
 }
 
+/** 见 checkRequestedNoneProduced；去掉打包 PPT 流程里不归本轮的文件：派出预览的那一轮不欠成稿和样张，打包步骤自己只欠宿主列出的文件。 */
+export function appendRequestedNoneProduced(
+  check: DeliverableDiskCheckResult, input: Parameters<typeof checkRequestedNoneProduced>[1],
+): DeliverableDiskCheckResult {
+  return withoutFilesBesideHostList(withoutPptPreviewFiles(checkRequestedNoneProduced(check, input), input.messages), input.requestedOutputs);
+}
+
 /**
  * 声明/声称都为空、本 run 没写出非脚本文件、也没有成功的非 Write/Edit/Bash 产物工具时，
  * 把“请求了但没产出”并入同一 missing 账。
  * 收尾闸和印章的现场核对共用这一处，避免闸被跳过时问题码丢失。
  * 命令输出/最终回复里报告、盘上核对过的本轮新文件也算「写过」（finalText 缺省时读 messages 里的最终回复）。
  */
-export function appendRequestedNoneProduced(
+function checkRequestedNoneProduced(
   check: DeliverableDiskCheckResult,
   input: {
     messages: readonly Message[];
@@ -1212,17 +1218,6 @@ export function appendRequestedNoneProduced(
   };
 }
 
-// Cron reads these blocks from the final message. Preserve each complete block
-// once, in source order, without carrying over the model's delivery claim.
-export const cronResultBlocks = new RegExp([
-  CRON_SUMMARY_TAG_PATTERN, EXTERNAL_WATCH.ALERT_TAG_PATTERN,
-  CRON_AGENT_SNAPSHOT.TAG_PATTERN, CRON_EVENT_DECISION_BLOCK_PATTERN,
-].map(pattern => pattern.source).join('|'), 'gi');
-
-export function withCronResultBlocks(note: string, original: string): string {
-  return [note, ...(original.match(cronResultBlocks) ?? [])].join('\n');
-}
-
 export type DeliverableDiskCheckGateResult =
   | { action: 'pass'; content: string; replaced?: true; missing: DeliverableMissing[]; check: DeliverableDiskCheckResult; exhaustedContentFindings?: DeliverableMissing[] }
   | { action: 'repair'; prompt: string; missing: DeliverableMissing[]; check: DeliverableDiskCheckResult };
@@ -1300,8 +1295,9 @@ export async function runDeliverableDiskCheckGate(input: {
   const settled = remaining.length === 0 || input.repairsUsed >= TURN_OUTCOME.MAX_DELIVERABLE_REPAIR_ROUNDS;
   if (settled) input.artifact?.setLastDeliverableCheck?.(check, Date.now(), remaining);
   if (remaining.length === 0) {
-    if (check.missing.length === 0) return { action: 'pass', content: input.finalText, missing: [], check };
-    return { action: 'pass', content: appendUndeliveredNote(input.finalText, exempt, input.workingDirectory), missing: check.missing, check };
+    const content = withPptPreviewNote(input.finalText, input.messages, input.workingDirectory, check.claims.map((claim) => claim.resolved));
+    if (check.missing.length === 0) return { action: 'pass', content, missing: [], check };
+    return { action: 'pass', content: appendUndeliveredNote(content, exempt, input.workingDirectory), missing: check.missing, check };
   }
   if (input.repairsUsed < TURN_OUTCOME.MAX_DELIVERABLE_REPAIR_ROUNDS) {
     return { action: 'repair', prompt: buildDeliverableRepairPrompt(remaining), missing: remaining, check };

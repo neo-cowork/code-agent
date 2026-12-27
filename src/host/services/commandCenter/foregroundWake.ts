@@ -3,7 +3,7 @@ import { stripCardToolCallMarkup } from '../../../shared/modelMarkupStrip';
 import { normalizeBackgroundTaskReportText } from './backgroundTaskReportCleanup';
 import { findMissingRequestedOutputsOnDisk, requestedOutputs } from '../../agent/runtime/requestedOutputs';
 import { hasUserDeclinedBackground } from '../../agent/runtime/toolRunPolicy';
-import { composedDeck, pptSampleReport } from './pptSample';
+import { composedDeck, pptSampleImages, pptSampleReport } from './pptSample';
 import { undeliveredByTask } from './undeliveredByTask';
 import type { AgentEvent, Message, TaskProgressData } from '../../../shared/contract';
 import type { SystemEventMessageMetadata } from '../../../shared/contract/systemEventRegistry';
@@ -17,6 +17,7 @@ import {
   formatBackgroundWakeDeferredNote,
   formatBackgroundWakeDeferredProgress,
   MAX_CONSECUTIVE_WAKES,
+  pptComposedReplyId,
   SESSION_COMMAND_CENTER_WAKE_MAX_ITERATIONS,
 } from '../../../shared/constants/sessionCommandCenter';
 import type { AgentOrchestrator } from '../../agent/agentOrchestrator';
@@ -802,7 +803,7 @@ export function createForegroundWake(
       const deck = status === 'completed' ? await composedDeck(task) : undefined;
       if (deck) {
         await manager.deliverForegroundReply(sessionId, {
-          id: `session-ppt-composed-${task.id}`,
+          id: pptComposedReplyId(task.id),
           role: 'assistant',
           content: formatPptComposedReply(resolveFixedReplyLocale(), deck),
           timestamp: Date.now(),
@@ -875,8 +876,8 @@ export function createForegroundWake(
         // 前台 brain 块教模型「用 Edit 或 Write 直接完成」「delegate_task 派活」，与这一轮的
         // 只读面互相矛盾；这一轮只留 foregroundWakeContract（或在缺件续派时切为
         // continuation contract），正向描述本轮能做什么（ADR-056）。正常前台轮不受影响。
-        ...(!allowContinuationDelegate && task.options?.requestedOutputs
-          ? { requestedOutputs: task.options.requestedOutputs }
+        ...(!allowContinuationDelegate && (task.options?.pptSample || task.options?.requestedOutputs)
+          ? { requestedOutputs: task.options?.pptSample ? { outputs: [], inputs: [], readOnly: true as const } : task.options.requestedOutputs }
           : {}),
         turnSystemContext: [allowContinuationDelegate ? buildContinuationWakeContract(missingRequestedOutputs) : foregroundWakeContract(mustReport ? WAKE_MUST_REPORT_RULE : WAKE_NOOP_RULE)],
         terminalErrorSink: (data: unknown) => {
@@ -929,13 +930,15 @@ export function createForegroundWake(
       });
       try {
         const helpers = status === 'completed' ? reportedCompletionHelpers(sessionId, task.id, task.shortName) : undefined;
+        const pptSamples = pptSampleImages(task);
+        const wakeMetadata = { ...relayedInputMetadata('background-wake', task), ...(pptSamples ? { pptSamples } : {}) };
         await withBackgroundCompletionWake(sessionId, () =>
-          orchestrator.sendMessage(wakePrompt(task, status, resolveFixedReplyLocale()) + requestedOutputs(originalUserRequest, {
+          orchestrator.sendMessage(wakePrompt(task, status, resolveFixedReplyLocale()) + (task.options?.pptSample ? '' : requestedOutputs(originalUserRequest, {
             workingDirectory: session.workingDirectory,
             messages: session.messages,
             contract: task.options?.requestedOutputs,
             contractScope: 'user_request',
-          }), undefined, options, relayedInputMetadata('background-wake', task)),
+          })), undefined, options, wakeMetadata),
         status === 'failed', task.id, helpers, undeliveredByTask(task, session, { request: originalUserRequest, turnStartedAt, producedPaths: taskProducedPaths, hasProducingAction: !isUnverifiedNoActionReport }));
       } catch (error) {
         thrownError = error instanceof Error ? error.message : String(error);

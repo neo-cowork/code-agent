@@ -54,7 +54,10 @@ vi.mock('../../../src/host/agent/runtime/contextAssembly', () => ({
   normalizePersistentSystemContextKey: (content: string) => content.trim().replace(/\s+/g, ' '),
 }));
 
+import { backgroundWakePromptHead } from '../../../src/host/agent/runtime/backgroundWakeMessage';
+import { userFacingMessage } from '../../../src/host/agent/runtime/narrationSuppression';
 import { TurnState } from '../../../src/host/agent/runtime/turnState';
+import { wrapWithTurnSystemContext } from '../../../src/shared/utils/turnScaffold';
 import { createInferenceStream } from '../../../src/host/agent/runtime/contextAssembly/inferenceStream';
 import { addAndPersistMessage, STREAM_BREAK_SEGMENT_MARKER } from '../../../src/host/agent/runtime/contextAssembly/systemContextStack';
 
@@ -69,8 +72,55 @@ function makeCtx(sessionId: string): any {
   };
 }
 
+const ui = vi.hoisted(() => ({ language: 'zh' }));
+vi.mock('../../../src/host/services/core/configService', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../../../src/host/services/core/configService')>(),
+  getConfigService: () => ({ getSettings: () => ({ ui: { language: ui.language } }) }),
+}));
+
+const pptThemes = ['corporate', 'minimal', 'bold-editorial'];
+const pptSamples = pptThemes.map((theme) => `/work/Q3 report/slides-1/theme-samples/${theme}.png`);
+const pptImages = pptThemes.map((theme, i) => `![${theme}](<${pptSamples[i]}>)`);
+/** What the host writes over the style card, and after the choice: the look of each packaged theme as it is rendered. */
+const pptLooks = {
+  zh: ['浅色底配蓝色强调', '白底配深色强调', '深色底配琥珀色强调'],
+  en: ['pale background with a blue accent', 'white background with a dark accent', 'dark background with an amber accent'],
+};
+const samplesText = (language: 'zh' | 'en') => [
+  language === 'en' ? 'The three style samples are ready. They all show the same slide.' : '三种风格的样张做好了，画的是同一页内容。',
+  ...pptThemes.map((theme, i) => `**${theme}**${language === 'en' ? ': ' : '：'}${pptLooks[language][i]}\n${pptImages[i]}`),
+].join('\n\n');
+const chosenText = (language: 'zh' | 'en', theme: string) => {
+  const look = pptLooks[language][pptThemes.indexOf(theme)];
+  return language === 'en'
+    ? `The deck will use the ${theme} style (${look}). Press the button below to start building it.\n\n[Build the full slide deck in the ${theme} style](!send)`
+    : `已选定 ${theme} 风格（${look}），点下面的按钮就开始合成整套 PPT。\n\n[用 ${theme} 合成整套 PPT](!send)`;
+};
+
+/** A packaged preview wake as foregroundWake starts it: the user's request, then the hidden Chinese prompt. */
+function makePptWake(request: string) {
+  const ctx = makeCtx('ppt-wake');
+  ctx.generateId = () => 'ppt-partial';
+  const prompt = `${backgroundWakePromptHead('Style samples', '完成')}${pptImages.join('\n\n')}`;
+  const onEvent = vi.fn();
+  Object.assign(ctx.runtime, { workingDirectory: '/trip', runId: 'ppt-wake', control: {}, turn: new TurnState(), onEvent });
+  // As in a live run: the model-facing prompt carries turn context around the wake text.
+  ctx.runtime.turn.beginRun(wrapWithTurnSystemContext(['<session_command_center>\n后台任务由宿主安排。\n</session_command_center>'], prompt));
+  ctx.runtime.messages.push(
+    { id: 'request', role: 'user', content: request, timestamp: 0 },
+    { id: 'wake', role: 'user', isMeta: true, content: prompt, timestamp: 1, metadata: { relayedInput: { source: 'background-wake', taskId: 'ppt-task' }, pptSamples } },
+  );
+  return { ctx, onEvent };
+}
+
+const styleQuestion = (labels: string[]) => ({
+  id: 'style', name: 'AskUserQuestion',
+  arguments: { questions: [{ header: 'Style', question: 'Which style?', options: labels.map((label) => ({ label })) }] },
+});
+
 describe('systemContextStack.addAndPersistMessage', () => {
   beforeEach(() => {
+    ui.language = 'zh';
     delete process.env.CODE_AGENT_CLI_MODE;
     sessionManagerState.addMessage.mockReset();
     sessionManagerState.addMessageToSession.mockReset();
@@ -190,6 +240,187 @@ describe('systemContextStack.addAndPersistMessage', () => {
     const ordinary: Message = { id: 'ordinary', role: 'assistant', timestamp: 125, content };
     await addAndPersistMessage(ctx, ordinary);
     expect(ordinary.content).toBe(content);
+  });
+
+  it('keeps only the chosen PPT sample compose link clickable in a packaged preview wake', async () => {
+    const ctx = makeCtx('ppt-wake-compose');
+    ctx.generateId = () => 'ppt-partial';
+    const onEvent = vi.fn();
+    const turn = new TurnState();
+    Object.assign(ctx.runtime, { workingDirectory: '/trip', runId: 'ppt-wake', control: {}, turn, onEvent });
+    ctx.runtime.messages.push(
+      {
+        role: 'user',
+        content: '后台任务 样张 已完成',
+        metadata: { relayedInput: { source: 'background-wake', taskId: 'ppt-task' }, pptSamples },
+      },
+      {
+        id: 'ask',
+        role: 'assistant',
+        timestamp: 1,
+        content: '',
+        toolCalls: [{
+          id: 'style',
+          name: 'AskUserQuestion',
+          arguments: { questions: [{ header: '风格', question: '选风格', options: [{ label: 'corporate' }, { label: 'minimal' }, { label: 'bold-editorial' }] }] },
+        }],
+      },
+      {
+        id: 'answer',
+        role: 'tool',
+        timestamp: 2,
+        content: '',
+        toolResults: [{ toolCallId: 'style', success: true, output: 'User responses:\n[风格]: minimal' }],
+      },
+    );
+
+    const content = '已选定 minimal 风格，/trip/out.md [用 minimal 合成整套 PPT](!send) [用 corporate 合成整套 PPT](!send) [Next](!send)';
+    const expected = '已选定 minimal 风格，out.md [用 minimal 合成整套 PPT](!send) 用 corporate 合成整套 PPT Next';
+    const stream = createInferenceStream(ctx, [], new AbortController());
+    await stream.streamCallback('已选定 minimal 风格，/trip/out.md [用 minimal 合成整套 PPT](!se');
+    await stream.streamCallback({ type: 'reconnecting', segment: 'b1', attempt: 1 });
+    await stream.streamCallback({ type: 'text', content: 'nd) [用 corporate 合成整套 PPT](!send) [Next](!send)' });
+    await stream.streamCallback({ type: 'reconnecting', segment: 'b2', attempt: 2 });
+    await stream.streamCallback({ type: 'stream_break' });
+    expect(onEvent).toHaveBeenCalledWith(expect.objectContaining({
+      type: 'message_delta', data: expect.objectContaining({ path: 'content', text: expected }),
+    }));
+    const reply: Message = {
+      id: 'ppt-choice-reply', role: 'assistant', timestamp: 3, thinking: content, content,
+      contentParts: [{ type: 'text', text: content }],
+    };
+    await addAndPersistMessage(ctx, reply);
+    expect(reply.content).toBe(chosenText('zh', 'minimal'));
+    expect(reply.contentParts).toEqual([{ type: 'text', text: chosenText('zh', 'minimal') }]);
+    expect(reply.thinking).toBe('已选定 minimal 风格，out.md 用 minimal 合成整套 PPT 用 corporate 合成整套 PPT Next');
+
+    // Without pptSamples, even the identical compose link text stays unwrapped.
+    const otherCtx = makeCtx('other-wake-compose');
+    otherCtx.generateId = () => 'other-partial';
+    const otherOnEvent = vi.fn();
+    Object.assign(otherCtx.runtime, { workingDirectory: '/trip', runId: 'other-wake', control: {}, turn: new TurnState(), onEvent: otherOnEvent });
+    otherCtx.runtime.messages.push({
+      role: 'user',
+      content: '后台任务 其他 已完成',
+      metadata: { relayedInput: { source: 'background-wake', taskId: 'other-task' } },
+    });
+    const otherStream = createInferenceStream(otherCtx, [], new AbortController());
+    await otherStream.streamCallback('[用 minimal 合成整套 PPT](!send)');
+    await otherStream.streamCallback({ type: 'reconnecting', segment: 'b1', attempt: 1 });
+    await otherStream.streamCallback({ type: 'stream_break' });
+    expect(otherOnEvent).toHaveBeenCalledWith(expect.objectContaining({
+      type: 'message_delta', data: expect.objectContaining({ path: 'content', text: '用 minimal 合成整套 PPT' }),
+    }));
+    const otherReply: Message = { id: 'other-reply', role: 'assistant', timestamp: 4, content: '[用 minimal 合成整套 PPT](!send)' };
+    await addAndPersistMessage(otherCtx, otherReply);
+    expect(otherReply.content).toBe('用 minimal 合成整套 PPT');
+  });
+
+  const words = 'The three style samples are ready, the same slide drawn in each style, so pick the one you like best.';
+  // The captions of a real English run: none of these colours is in the pictures.
+  const wrong = ['- **corporate** — deep blue with gold accents, formal and boardroom-ready', '- **minimal** — clean white with light gray and a teal accent, understated',
+    '- **bold-editorial** — black background with hot pink and lime, high-contrast magazine look'].join('\n');
+  const right = '- **corporate** — blue accent on a pale background\n- **minimal** — white with a dark accent\n- **bold-editorial** — dark with an amber accent';
+  const bare = pptImages.map((image) => image.replace('(<', '(').replace('>)', ')'));
+  it.each([
+    ['no text at all', 'en', ''],
+    ['text without images', 'en', words],
+    ['one image of three', 'en', `${words}\n\n${pptImages[1]}`],
+    ['images under relative paths', 'en', `${words}\n\n![a](slides-1/theme-samples/minimal.png)`],
+    ['bare paths that contain spaces', 'en', `${words}\n\n${bare.join('\n\n')}`],
+    ['all images and wrong colours', 'en', `${pptImages.join('\n\n')}\n\n${wrong}`],
+    ['no images and wrong colours', 'en', wrong],
+    ['all images and right colours', 'en', `${pptImages.join('\n\n')}\n\n${right}`],
+    ['English text hidden from a Chinese user', 'zh', words],
+  ] as const)('puts the three samples and what each looks like into the style question message when the reply has %s', async (_what, language, content) => {
+    ui.language = language;
+    const { ctx } = makePptWake(language === 'en' ? 'Make a deck, show me 3 styles first' : '先给我看 3 种风格的样张');
+    const call = styleQuestion(pptThemes);
+    const ask: Message = {
+      id: 'ask', role: 'assistant', timestamp: 2, content, toolCalls: [call],
+      contentParts: [...(content ? [{ type: 'text' as const, text: content }] : []), { type: 'tool_call', toolCallId: call.id }],
+    };
+    await addAndPersistMessage(ctx, ask);
+
+    const expected = samplesText(language);
+    expect(ask.content).toBe(expected);
+    expect(ask.contentParts).toEqual([{ type: 'text', text: expected }, { type: 'tool_call', toolCallId: 'style' }]);
+    expect(ask.metadata?.narrationSuppressed).toBeUndefined();
+    expect(userFacingMessage(ask).content).toBe(expected);
+    expect(sessionManagerState.addMessageToSession).toHaveBeenCalledWith('ppt-wake', expect.objectContaining({ id: 'ask', content: expected }));
+  });
+
+  it('shows the samples and their looks once per preview wake, and leaves any other wake alone', async () => {
+    ui.language = 'en';
+    const { ctx } = makePptWake('Make a deck, show me 3 styles first');
+    const chat = async (id: string, content: string, toolCalls: Message['toolCalls']) => {
+      const message: Message = { id, role: 'assistant', timestamp: 2, content, toolCalls };
+      await addAndPersistMessage(ctx, message);
+      return userFacingMessage(message).content;
+    };
+    // Images and invented colours beside a look into the folder stay out of the chat: the question brings the samples.
+    expect(await chat('look', `${pptImages.join('\n\n')}\n\n${wrong}`, [{ id: 'ls', name: 'ListDirectory', arguments: { path: '.' } }])).toBe('');
+    expect(await chat('ask', wrong, [styleQuestion(pptThemes)])).toBe(samplesText('en'));
+    expect(await chat('again', wrong, [{ ...styleQuestion(pptThemes), id: 'again' }])).toBe('');
+    expect(sessionManagerState.addMessageToSession).toHaveBeenLastCalledWith('ppt-wake', expect.objectContaining({ id: 'again', content: '' }));
+
+    const other = makeCtx('other-wake');
+    Object.assign(other.runtime, { workingDirectory: '/trip', turn: new TurnState() });
+    other.runtime.messages.push({ id: 'wake', role: 'user', isMeta: true, content: 'done', timestamp: 1, metadata: { relayedInput: { source: 'background-wake', taskId: 'other' } } });
+    const question: Message = { id: 'q', role: 'assistant', timestamp: 2, content: 'Pick a paper size.', toolCalls: [styleQuestion(['A4', 'Letter'])] };
+    await addAndPersistMessage(other, question);
+    expect(userFacingMessage(question).content).toBe('Pick a paper size.');
+  });
+
+  it.each([
+    ['en', '[Build the full slide deck in the bold-editorial style](!send)', '[Build the full slide deck in the bold-editorial style](!send)'],
+    ['en', '[Build the full slide deck in the Bold-Editorial style](!send)', '[Build the full slide deck in the bold-editorial style](!send)'],
+    ['en', '[用 bold-editorial 合成整套 PPT](!send)', '[Build the full slide deck in the bold-editorial style](!send)'],
+    ['en', '[Build the full slide deck in the minimal style](!send)', 'Build the full slide deck in the minimal style'],
+    ['en', '[Continue](!send)', 'Continue'],
+    ['en', 'Press the button below.', 'Press the button below.'],
+    ['zh', '[用 bold-editorial 合成整套 PPT](!send)', '[用 bold-editorial 合成整套 PPT](!send)'],
+    ['zh', '[Build the full slide deck in the bold-editorial style](!send)', '[用 bold-editorial 合成整套 PPT](!send)'],
+  ] as const)('shows the compose button in the %s UI for %s', async (language, link, expected) => {
+    ui.language = language;
+    const { ctx, onEvent } = makePptWake('Make a deck, show me 3 styles first');
+    ctx.runtime.messages.push(
+      { id: 'ask', role: 'assistant', timestamp: 2, content: pptImages.join('\n\n'), toolCalls: [styleQuestion(['Corporate', 'Minimal', 'Bold Editorial'])] },
+      { id: 'answer', role: 'tool', timestamp: 3, content: '', toolResults: [{ toolCallId: 'style', success: true, output: 'User responses:\n[Style]: Bold Editorial' }] },
+    );
+    const stream = createInferenceStream(ctx, [], new AbortController());
+    await stream.streamCallback({ type: 'text', content: `Chosen. ${link}` });
+    await stream.streamCallback({ type: 'reconnecting', segment: 'b1', attempt: 1 });
+    await stream.streamCallback({ type: 'stream_break' });
+    expect(onEvent).toHaveBeenCalledWith(expect.objectContaining({
+      type: 'message_delta', data: expect.objectContaining({ path: 'content', text: `Chosen. ${expected}` }),
+    }));
+    const said = `Bold it is, black with hot pink and lime. ${link}`;
+    const reply: Message = { id: 'reply', role: 'assistant', timestamp: 4, content: said, contentParts: [{ type: 'text', text: said }] };
+    await addAndPersistMessage(ctx, reply);
+    // Whatever the model wrote after the choice, the host confirms the style as it is rendered and offers its button.
+    const saved = chosenText(language, 'bold-editorial');
+    expect(reply.content).toBe(saved);
+    expect(reply.contentParts).toEqual([{ type: 'text', text: saved }]);
+  });
+
+  const themed = [{ label: 'corporate (推荐)', description: '' }, { label: 'minimal', description: '' }, { label: 'bold-editorial', description: '' }];
+  const unmarked = [{ label: 'corporate', description: '' }, ...themed.slice(1)];
+  it.each([
+    ['the option marked as recommended', themed, { label: 'Just build it (recommended style)', description: 'A minimal effort choice.' }, 'corporate'],
+    ['the theme its own text names', unmarked, { label: '直接做（用推荐风格）', description: 'Build on the recommended style, which is corporate.' }, 'corporate'],
+    ['no theme when nothing says which one', unmarked, { label: 'Just build it (recommended style)', description: 'Skip the choice.' }, undefined],
+    ['no theme for any other extra option', themed, { label: 'None of these', description: 'Show me other styles than corporate.' }, undefined],
+  ])('reads the fourth style option as %s', async (_what, options, extra, theme) => {
+    ui.language = 'en';
+    const { ctx } = makePptWake('Make a deck, show me 3 styles first');
+    ctx.runtime.messages.push(
+      { id: 'ask', role: 'assistant', timestamp: 2, content: pptImages.join('\n\n'), toolCalls: [{ id: 'style', name: 'AskUserQuestion', arguments: { questions: [{ header: 'Style', question: 'Which style?', options: [...options, extra] }] } }] },
+      { id: 'answer', role: 'tool', timestamp: 3, content: '', toolResults: [{ toolCallId: 'style', success: true, output: `User responses:\n[Style]: ${extra.label}` }] },
+    );
+    const reply: Message = { id: 'reply', role: 'assistant', timestamp: 4, content: 'Got it.' };
+    await addAndPersistMessage(ctx, reply);
+    expect(reply.content).toBe(theme ? chosenText('en', theme) : 'Got it.');
   });
 
   describe('one language per wake report: file-link labels', () => {

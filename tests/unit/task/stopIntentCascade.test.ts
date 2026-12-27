@@ -162,6 +162,24 @@ it('settles the parent without waiting for a blocked child and respects registry
   expect(events).not.toContain('task_completed');
 });
 
+it.each(['failed', 'cancelled'] as const)('settles a task the user delegated when its parent run %s', async status => {
+  const child = await spawn('samples');
+  await vi.waitFor(() => expect(registry.get(child.id)?.isAttached).toBe(true));
+  const envelope = {
+    sessionId, runId: 'parent', status, childRuns: [{ childRunId: child.id, relation: 'agent', status: 'running' }],
+  } as Parameters<typeof settleParentRunTerminal>[0];
+  await settleParentRunTerminal(envelope, registry);
+  if (status === 'cancelled') {
+    await vi.waitFor(() => expect(center.list(sessionId).find(task => task.id === child.id)?.status).toBe('cancelled'));
+    expect(events).toContain('task_cancelled');
+    return;
+  }
+  // The foreground's own failure says nothing about work the user sent to the background.
+  expect(manager.getBackgroundTaskState(child.id)?.status).toBe('running');
+  expect(registry.get(child.id)?.isAttached).toBe(true);
+  expect(events).not.toContain('task_cancelled');
+});
+
 it('retries an early stop after the delegated loop registers', async () => {
   let ready!: () => void;
   preparing = new Promise<void>(resolve => { ready = resolve; });

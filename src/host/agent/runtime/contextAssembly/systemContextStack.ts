@@ -1,4 +1,4 @@
-import { isBackgroundWakeRun } from '../backgroundWakeMessage';
+import { inabilityGatePrompt, isBackgroundWakeRun } from '../backgroundWakeMessage';
 // ContextAssembly - Persistent system context stack and context event ledger.
 import type { Message } from '../../../../shared/contract';
 import { callOpensUserQuestionCard } from '../../../../shared/constants/tools';
@@ -293,8 +293,10 @@ export async function addAndPersistMessage(ctx: ContextAssemblyCtx, message: Mes
     // The foreground model can regenerate paths and choices even after a clean handback.
     if (isBackgroundWakeRun(ctx.runtime)) {
       const { normalizeBackgroundTaskReportText, relabelChineseFileLinksInNonChineseReply } = await import('../../../services/commandCenter/backgroundTaskReportCleanup');
+      const { pptSampleComposeAction } = await import('../../../services/commandCenter/pptSample');
+      const keepActionLink = pptSampleComposeAction(ctx.runtime.messages);
       if (message.thinking) message.thinking = normalizeBackgroundTaskReportText(message.thinking, ctx.runtime.workingDirectory);
-      const normalized = normalizeBackgroundTaskReportText(message.content, ctx.runtime.workingDirectory);
+      const normalized = normalizeBackgroundTaskReportText(message.content, ctx.runtime.workingDirectory, keepActionLink);
       // One report, one language: a Chinese file-link label under an otherwise non-Chinese report becomes the file name.
       // Narration next to tool calls keeps the per-part cleanup below; only the final report is relabelled.
       const clean = message.toolCalls?.length ? normalized : relabelChineseFileLinksInNonChineseReply(normalized);
@@ -302,14 +304,15 @@ export async function addAndPersistMessage(ctx: ContextAssemblyCtx, message: Mes
         message.content = clean;
         message.contentParts = message.toolCalls?.length
           ? message.contentParts?.map(part => part.type === 'text'
-            ? { ...part, text: normalizeBackgroundTaskReportText(part.text, ctx.runtime.workingDirectory) ?? '' }
+            ? { ...part, text: normalizeBackgroundTaskReportText(part.text, ctx.runtime.workingDirectory, keepActionLink) ?? '' }
             : part)
           : [{ type: 'text', text: clean }];
         delete message.responsesOutput;
       }
     }
     try {
-      const leak = detectReplyEgressLeaks(message.content, ctx.runtime.turn?.runUserPrompt ?? '', {
+      // A wake prompt is host text in Chinese; what language this user speaks is in their own last request.
+      const leak = detectReplyEgressLeaks(message.content, inabilityGatePrompt(ctx.runtime), {
         hasToolCalls: (message.toolCalls?.length ?? 0) > 0,
       });
       const suppress = (message.toolCalls?.length ?? 0) > 0 && leak.categories.includes('english_reply_to_zh');
@@ -331,6 +334,11 @@ export async function addAndPersistMessage(ctx: ContextAssemblyCtx, message: Mes
         messageId: message.id,
         error: error instanceof Error ? error.message : String(error),
       });
+    }
+    if (isBackgroundWakeRun(ctx.runtime)) {
+      const { offerPptCompose, showPptSamples } = await import('../../../services/commandCenter/pptSample');
+      if (message.toolCalls?.length) showPptSamples(ctx.runtime.messages, message);
+      else offerPptCompose(ctx.runtime.messages, message);
     }
   }
 

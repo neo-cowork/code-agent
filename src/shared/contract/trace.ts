@@ -71,6 +71,8 @@ export interface TraceNode {
   stoppedPartialReason?: import('./message').StreamInterruptionReason;
   /** 同轮已有另一行说明这次停止（裸停止行 / 已取消的工具行），正文下方不再重复。 */
   stoppedPartialCovered?: boolean;
+  /** 展示 PPT 样张的前台回复：后面还有选风格的问答，折叠整轮时它仍要留在会话里。投影层推导，不落库。 */
+  visibleWhenFolded?: true;
 }
 
 /**

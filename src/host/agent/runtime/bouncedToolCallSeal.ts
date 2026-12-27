@@ -45,7 +45,8 @@ function denialMessage(name: string, locale: 'zh' | 'en', skipped: boolean): str
 }
 
 export async function sealBouncedToolCalls(
-  deps: { ctx: RuntimeContext; contextAssembly: ContextAssembly; readOnlyCheck?: boolean },
+  /** pptStyleChosen: the PPT report ends here, so these calls were not needed and none of them is a failed delivery. */
+  deps: { ctx: RuntimeContext; contextAssembly: ContextAssembly; readOnlyCheck?: boolean; pptStyleChosen?: boolean },
   response: ModelResponse,
   toolCalls: ToolCall[],
   kind: keyof typeof BOUNCE_REASONS,
@@ -53,8 +54,8 @@ export async function sealBouncedToolCalls(
   deniedCallIds?: Set<string>,
   /** denied 类：已在同一轮交给后台任务的调用 id（交接成功才传）；封口码用 HANDED_OFF_TO_BACKGROUND，不再读作「没执行」。 */
   handedOffCallIds?: Set<string>,
-  /** The background task row's toolCallId, so the UI can read the handed-off step's outcome from that task. */
-  handoffTaskToolCallId?: string,
+  /** toolCallId: the background task row's key, so the UI can read the handed-off step's outcome from that task. */
+  handoffTask?: { toolCallId: string; pptSampleStage?: unknown },
 ): Promise<'continue'> {
   const { ctx, contextAssembly } = deps;
   const userPrompt = inabilityGatePrompt(ctx);
@@ -88,7 +89,8 @@ export async function sealBouncedToolCalls(
         success: false,
         error: 'HANDED_OFF_TO_BACKGROUND',
         duration: 0,
-        metadata: { skipped: true, bounced: true, code: 'HANDED_OFF_TO_BACKGROUND', ...(handoffTaskToolCallId ? { handoffTaskToolCallId } : {}) },
+        metadata: { skipped: true, bounced: true, code: 'HANDED_OFF_TO_BACKGROUND', ...(handoffTask ? { handoffTaskToolCallId: handoffTask.toolCallId } : {}),
+          ...(handoffTask?.pptSampleStage ? { pptSampleStage: handoffTask.pptSampleStage } : {}) },
       };
     }
     const skipped = deniedCallIds !== undefined && !deniedCallIds.has(toolCall.id);
@@ -105,6 +107,7 @@ export async function sealBouncedToolCalls(
         bounced: true,
         ...(deniedCallIds ? { code: deniedCallIds.has(toolCall.id) ? 'TOOL_DISABLED_FOR_RUN' : 'TOOL_BATCH_SKIPPED' } : {}),
         ...(wakeBatch ? { backgroundWake: true } : {}),
+        ...(deps.pptStyleChosen ? { pptStyleChosen: true } : {}),
         ...(goalCompletionBounce && toolCall.name !== 'attempt_completion' ? { code: 'GOAL_COMPLETION_BATCH_SKIPPED' } : {}),
       },
     };
