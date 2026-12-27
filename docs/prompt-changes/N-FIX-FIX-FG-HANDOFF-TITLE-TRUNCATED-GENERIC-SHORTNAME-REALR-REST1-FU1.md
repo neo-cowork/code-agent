@@ -10,4 +10,4 @@ The real runs of 2026-12-27 showed a correct deletion whose fixed one-sentence r
 
 The wake turn's run prompt is wrapped in turn context, so the tool filter did not recognize it and read the host's own "do not tell the user it is still running in the background" as the user declining background work. `delegate_task` was removed from every continuation wake. The wake text is now recognized inside the wrapper. A wake turn never triggers the host's own same-turn handoff, because its prompt is a task report and not a request.
 
-A path that touches Chinese text or ends in a question mark is now read as that path, provided the refused command names the same file.
+A path that ends in a question mark is now read as that path, provided the refused command names the same file. Chinese text touching a path ends the name only when it is the request's own deletion verb, as in `把~/a.txt删掉`. Any other touching text, such as `~/a.txt副本`, may belong to the name, so the request keeps the ordinary handoff and the classifier is not asked. The same applies when the words after a path complete a longer file name.

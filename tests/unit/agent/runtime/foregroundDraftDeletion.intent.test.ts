@@ -1,4 +1,7 @@
 import { EventEmitter } from 'node:events';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { delegatedPlanText } from '../../../../src/host/services/commandCenter/delegationGuidance';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { ModelResponse } from '../../../../src/host/agent/loopTypes';
@@ -210,8 +213,69 @@ it.each([
   ['Delete ~/Desktop/notes.txt.bak', 'rm ~/Desktop/notes.txt'],
   ['删除 ~/Desktop/notes.txt-旧版', 'rm ~/Desktop/notes.txt'],
   ['删除 "~/Desktop/notes.txt副本"', 'rm ~/Desktop/notes.txt'],
+  ['Delete ~/Desktop/old file.txt', 'rm ~/Desktop/old'],
+  ['Delete ~/Desktop/old file.txt', 'ls ~/Desktop'],
+  ['Delete ~/Desktop/report.v2 final.docx.', 'rm ~/Desktop/report.v2'],
+  ['删除 ~/Desktop/会议 记录.txt', 'rm ~/Desktop/会议'],
 ])('does not shorten the file named in %s to the one in the command', async (prompt, command) => {
   signals.mockResolvedValue({ deleteMarked: true, deleteOther: false });
   expect((await handoff(prompt, command)).pendingDraftPath).toBeUndefined();
+  expect(signals).not.toHaveBeenCalled();
+});
+
+it.each([`Delete ${file} please`, `删除 ${file} 然后读notes.md`])('still finds the file in %s', async prompt => {
+  signals.mockResolvedValue({ deleteMarked: true, deleteOther: false });
+  expect((await handoff(prompt, `rm ${file}`)).pendingDraftPath).toBe(target);
+});
+
+// The user named the longer file. The refused command named a shorter one.
+const POSITIVE = { deleteMarked: true, deleteOther: false };
+it.each([
+  ['删除 ~/Desktop/report.v2终稿.docx', 'report.v2', 'report.v2终稿.docx'],
+  ['删除 ~/Desktop/notes.txt副本', 'notes.txt', 'notes.txt副本'],
+  ['帮我删掉~/Desktop/notes.txt备份', 'notes.txt', 'notes.txt备份'],
+  ['帮我清掉~/Desktop/notes.txt旧版', 'notes.txt', 'notes.txt旧版'],
+  ['删除 ~/Desktop/notes.txt删除记录', 'notes.txt', 'notes.txt删除记录'],
+  ['把~/Desktop/report.v2删减版.docx 删掉', 'report.v2', 'report.v2删减版.docx'],
+])('binds %s only when the command names the same file', async (prompt, shorter, exact) => {
+  for (const answers of [{}, POSITIVE]) {
+    signals.mockReset().mockResolvedValue(answers);
+    const task = await handoff(prompt, `rm ~/Desktop/${shorter}`);
+    expect(task.pendingDraftPath).toBeUndefined();
+    expect(delegatedPlanText(task.prompt)).toBe(prompt);
+    expect(signals).not.toHaveBeenCalled();
+    resetSessionCommandCenterForTest();
+  }
+  signals.mockResolvedValue(POSITIVE);
+  expect((await handoff(prompt, `rm ~/Desktop/${exact}`)).pendingDraftPath).toBe(`/tmp/intent-home/Desktop/${exact}`);
+});
+
+it.each([
+  ['把~/Desktop/notes.txt删掉', 'notes.txt', 'notes.txt删掉'],
+  ['Delete ~/Desktop/old meeting notes.', 'old', 'old meeting notes'],
+])('keeps the ordinary handoff for %s once the longer name is a file too', async (prompt, short, long) => {
+  const home = mkdtempSync(join(tmpdir(), 'intent-home-'));
+  vi.stubEnv('HOME', home);
+  mkdirSync(join(home, 'Desktop'));
+  writeFileSync(join(home, 'Desktop', short), 'a');
+  signals.mockResolvedValue(POSITIVE);
+  try {
+    expect((await handoff(prompt, `rm ~/Desktop/${short}`)).pendingDraftPath).toBe(join(home, 'Desktop', short));
+    resetSessionCommandCenterForTest();
+    signals.mockClear();
+    writeFileSync(join(home, 'Desktop', long), 'b');
+    expect((await handoff(prompt, `rm ~/Desktop/${short}`)).pendingDraftPath).toBeUndefined();
+    expect(signals).not.toHaveBeenCalled();
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+it('does not turn touching words into a file name when only the folder was probed', async () => {
+  signals.mockResolvedValue(POSITIVE);
+  const prompt = `把${file}扔了吧`;
+  const task = await handoff(prompt, 'ls ~/Desktop');
+  expect(task.pendingDraftPath).toBeUndefined();
+  expect(delegatedPlanText(task.prompt)).toBe(prompt);
   expect(signals).not.toHaveBeenCalled();
 });

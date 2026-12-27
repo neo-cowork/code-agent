@@ -1,4 +1,4 @@
-import { stat } from 'node:fs/promises';
+import { lstat, stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { basename, dirname, normalize } from 'node:path';
 import { DELETION_REMAINDER_QUESTIONS, FILE_DELETION_QUESTIONS } from '../../../shared/constants/jevTurnQuestions';
@@ -11,6 +11,7 @@ import { isBashToolName } from '../../tools/toolNames';
 
 const logger = createLogger('ForegroundDraftDeletion');
 const MARKER = '[TARGET]';
+const EXTENSION = /\.[a-z\d]{1,8}$/iu;
 // Match whole literals only. A suffix of a URL or relative path cannot nominate a file.
 const LITERAL = /(["'`])((?:~|\$HOME)?\/[^"'`\n]+?)\1|(?<![\w./~$:-])(?:~|\$HOME)?\/[^\s"'`，。；、！？,;:!()（）「」“”]+/gu;
 
@@ -27,14 +28,24 @@ function absolutePath(value: string): string | undefined {
 
 /**
  * What follows `path` when the mention names it, or undefined when it names something else.
- * Chinese prose can touch an unquoted path. The command then shows that the name ends at its extension.
+ * Chinese words touching a path can belong to the name, as in notes.txt副本, and the classifier cannot tell.
+ * They are prose only as the request's first deletion verb with no extension after it.
  */
-function proseAfter(raw: string, quoted: string | undefined, path: string): string | undefined {
+function proseAfter(raw: string, quoted: string | undefined, path: string, before: string): string | undefined {
   const named = absolutePath(literalPath(raw, quoted));
   if (named === path) return '';
-  if (quoted || !named?.startsWith(path) || !/\.[a-z\d]{1,8}$/iu.test(path)) return;
+  if (quoted || before.includes('删') || !named?.startsWith(path) || !EXTENSION.test(path)) return;
   const prose = named.slice(path.length);
-  return /^\p{sc=Han}/u.test(prose) ? prose : undefined;
+  return /^删[除掉了][^删./]*(?:\/|$)/u.test(prose) ? prose : undefined;
+}
+
+/** The words after an unquoted path can complete a longer name: the `file.txt` of `~/old file.txt`, or any name on disk. */
+async function namesLongerFile(path: string, tail: string): Promise<boolean> {
+  const words = /^[^\n/"'`，。；、！？,;:!()（）「」“”]*/u.exec(tail)![0].split(/(?=[ \t])/u).slice(0, 4);
+  const next = literalPath(words[0]);
+  if (/^[ \t]/u.test(next) && EXTENSION.test(next) && (!EXTENSION.test(path) || /^[\s\w.-]+$/u.test(next))) return true;
+  const longer = words.map((_, end) => path + literalPath(words.slice(0, end + 1).join(''))).filter(name => name !== path);
+  return (await Promise.all(longer.map(name => lstat(name).then(() => true, () => false)))).includes(true);
 }
 
 function operands(command: string): string[] | undefined {
@@ -79,8 +90,8 @@ function unbound(reason: string) {
 
 /** Paths stay on this machine. The classifier only sees which mention is the target. */
 function markTarget(request: string, target: string): string {
-  return request.replace(LITERAL, (raw, _quote: string | undefined, quoted: string | undefined) => {
-    const prose = proseAfter(raw, quoted, target);
+  return request.replace(LITERAL, (raw, _quote: string | undefined, quoted: string | undefined, index: number) => {
+    const prose = proseAfter(raw, quoted, target, request.slice(0, index));
     const ending = quoted ? '' : raw.slice(literalPath(raw).length);
     return (prose === undefined ? '[OTHER]' : MARKER + (prose && markTarget(prose, target))) + ending;
   }).replaceAll(homedir(), '[HOME]');
@@ -106,11 +117,15 @@ export async function foregroundDraftDeletion(request: string, calls: readonly T
   if (!paths) return unbound('conflicting target');
   if (!paths.length) return unbound('no shared path');
 
-  const mentions = Array.from(request.matchAll(LITERAL), ([raw, , quoted]) => ({
-    literal: literalPath(raw, quoted), operand: paths.find(path => proseAfter(raw, quoted, path) !== undefined),
-  }));
+  const mentions = Array.from(request.matchAll(LITERAL), ({ 0: raw, 2: quoted, index }) => {
+    const literal = literalPath(raw, quoted);
+    const prose = (path: string) => proseAfter(raw, quoted, path, request.slice(0, index));
+    const operand = paths.find(path => prose(path) !== undefined);
+    const end = index + literal.length - ((operand && prose(operand)) ?? '').length;
+    return { literal, path: operand ?? absolutePath(literal), tail: quoted ? '' : request.slice(end) };
+  });
   const candidates = new Set(mentions.filter(({ literal }) => !literal.endsWith('/'))
-    .map(({ literal, operand }) => operand ?? absolutePath(literal))
+    .map(({ path }) => path)
     .filter((path): path is string => !!path && paths.every(p => p === path || p === dirname(path))));
   if (!candidates.size) return unbound(mentions.length ? 'conflicting target' : 'no shared path');
   if (candidates.size !== 1) return unbound('conflicting target');
@@ -119,7 +134,12 @@ export async function foregroundDraftDeletion(request: string, calls: readonly T
     if (!(await stat(target)).isFile()) return unbound('conflicting target');
   } catch (error) {
     // A probe may precede file creation. Keep the existing absent-file handoff.
-    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') return unbound('conflicting target');
+    // A folder probe cannot confirm an absent name that runs on after its extension.
+    const unconfirmed = !paths.includes(target) && /\.[a-z\d]{1,8}\p{sc=Han}/iu.test(basename(target));
+    if (unconfirmed || (error as NodeJS.ErrnoException).code !== 'ENOENT') return unbound('conflicting target');
+  }
+  for (const { path, tail } of mentions) {
+    if (path === target && await namesLongerFile(target, tail)) return unbound('conflicting target');
   }
 
   const marked = markTarget(request, target);
