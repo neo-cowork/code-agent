@@ -102,9 +102,11 @@ function usage(version) {
   requireCheck(snapshot.ok && !snapshot.result.snapshot.truncation?.truncated, 'incomplete_window');
   const tree = snapshot.result.snapshot.treeText;
   const pid = tree.match(/^App=com\.linchen\.code-agent \(pid (\d+)\)/)?.[1];
-  const executable = run('/usr/bin/plutil', ['-extract','CFBundleExecutable','raw',join(app, 'Contents','Info.plist')]).toString().trim();
-  const command = pid && run('/bin/ps', ['-p',pid,'-o','comm=']).toString().trim();
-  requireCheck(command === join(app, 'Contents', 'MacOS', executable), 'wrong_process');
+  requireCheck(pid, 'missing_pid');
+  const identity = run('/usr/bin/osascript', ['-l', 'JavaScript', '-e',
+    `ObjC.import("AppKit"); const app = $.NSRunningApplication.runningApplicationWithProcessIdentifier(${pid}); app.bundleURL.path.js`,
+  ]).toString().trim();
+  requireCheck(identity === app, 'wrong_process');
   const sql = "begin read only; set local role neo_usage_reader; select day,calls,est_cost_usd from neo_acceptance.jev_daily order by day desc; rollback;";
   const data = run('psql', ['-X','-w','-qAt','-v','ON_ERROR_STOP=1','-d','service=neo_usage_reader','-c',sql]).toString().trim();
   const rows = data ? data.split('\n').map(line => line.split('|')) : [];
