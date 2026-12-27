@@ -49,10 +49,15 @@ function operands(command: string): string[] | undefined {
 function localRejection(marked: string, clause: string) {
   const count = (text: string) => text.match(/删除|删掉|\b(?:delete|remove)\b/giu)?.length ?? 0;
   if (count(marked) > 1) return 'several deletions';
-  if (!clause || !count(clause) || /不|别|勿|禁止|如果|是否|\b(?:no|not|never|if|without)\b|n['’]t/iu.test(clause)) {
+  // A parenthetical can separate a negation from its verb.
+  if (!count(clause) || /不|别|勿|禁止|如果|是否|\b(?:no|not|never|if|without)\b|n['’]t/iu.test(marked)) {
     return 'not a deletion';
   }
-  if (/\[TARGET\]\s*[,，]\s*\[OTHER\]/u.test(marked) || clause.includes('[OTHER]') || /\band\b|和|以及|、/iu.test(clause)) return 'several deletions';
+  // A comma or newline can join bare filenames on either side of the marker.
+  // Only separate a follow-up at a sentence boundary or explicit sequencing cue.
+  const action = marked.split(/[。；！？;!?]|\.(?=\s)|[,，\n]\s*(?=then\b|然后)/iu)
+    .find(part => part.includes(MARKER));
+  if (!action || /\[OTHER\]|[,，、\n]|\band\b|和|以及/iu.test(action.trim())) return 'several deletions';
 }
 
 function unbound(reason: string) {

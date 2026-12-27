@@ -130,6 +130,14 @@ it.each([
   [`Read ${file}, delete b.txt`, {}],
   [`Delete ${file} and ~/Desktop/b.txt`, {}],
   [`Delete ${file}, ~/Desktop/b.txt`, {}],
+  [`Delete ${file}, b.txt and c.txt`, {}],
+  [`Delete ${file}, "old notes.txt"`, { deleteMarked: true }],
+  [`删除 ${file}，备份.txt`, {}],
+  [`把备份.txt，${file} 删掉`, {}],
+  [`Remove ${file}\nbackup`, {}],
+  [`Never, under any circumstances, delete ${file}`, {}],
+  [`Do not, even if asked, remove ${file}`, { deleteOther: false }],
+  [`别，千万别，删除 ${file}`, {}],
 ] as const)('preserves ordinary handoff for %s with %j', async (prompt, answers) => {
   signals.mockResolvedValue(answers);
   const task = await handoff(prompt);
