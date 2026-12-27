@@ -48,6 +48,14 @@ export function isMacCuaLaunch(server: string, tool: string): boolean {
   return process.platform === 'darwin' && server === CUA_DRIVER_SERVER_NAME && tool === 'launch_app';
 }
 
+function withoutLaunchWindows(data: Record<string, unknown>) {
+  const copy = { ...data };
+  delete copy.window_id;
+  if ('windows' in copy) copy.windows = [];
+  if ('window_ready' in copy) copy.window_ready = false;
+  return copy;
+}
+
 export async function reconcileCuaLaunchAppPid(
   server: string, tool: string, args: Record<string, unknown>,
   receipt: Receipt, client: Client, signal?: AbortSignal,
@@ -60,25 +68,27 @@ export async function reconcileCuaLaunchAppPid(
   const bundle = typeof requested === 'string' ? requested.trim() : '';
   const reported = data?.pid;
   const pid = bundle ? await verifiedLaunchPid(client, bundle, reported, signal) : undefined;
-  if (pid !== undefined && pid !== reported) noteCuaLaunchCorrection(pid, bundle);
   const text = (receipt.content ?? []).filter(item => item.type === 'text').map(item => item.text).join('');
-  const corrected = text.replace(/(\bpid["']?\s*[:=]?\s*["']?)\d+/gi,
-    (match, prefix: string) => pid === undefined ? match : prefix + pid);
-  if (pid !== undefined && pid === reported && corrected === text) return receipt;
+  const textPid = /\bpid["']?\s*[:=]?\s*["']?(\d+)/i.exec(text)?.[1];
+  if (pid !== undefined && pid === reported && (!textPid || Number(textPid) === pid)) return receipt;
 
-  const structuredContent = { ...data };
-  if (pid === undefined) delete structuredContent.pid;
-  else structuredContent.pid = pid;
-  // Window handles from a different process cannot be attributed to the replacement.
-  if (pid !== reported && Array.isArray(data?.windows) && data.windows.length) {
-    structuredContent.windows = [];
-    if ('window_ready' in structuredContent) structuredContent.window_ready = false;
-    if (data.launch_state && typeof data.launch_state === 'object') {
-      structuredContent.launch_state = { ...data.launch_state, window_ready: false };
-    }
+  // Window handles belong to the original process. Rebuild the summary so
+  // inline handles and additional text blocks cannot survive a PID change.
+  const structuredContent = withoutLaunchWindows(data ?? {});
+  const state = data?.launch_state;
+  if (state && typeof state === 'object' && !Array.isArray(state)) {
+    structuredContent.launch_state = withoutLaunchWindows(state as Record<string, unknown>);
   }
-  const message = pid === undefined
-    ? 'Launch PID unconfirmed. Call list_apps first to confirm the running app before targeting it.'
-    : corrected !== text ? corrected : `Launched app (pid ${pid})`;
+  let message: string;
+  if (pid === undefined) {
+    delete structuredContent.pid;
+    message = 'Launch PID unconfirmed. Call list_apps first to confirm the running app before targeting it.';
+  } else {
+    if (pid !== reported) noteCuaLaunchCorrection(pid, bundle);
+    structuredContent.pid = pid;
+    const name = typeof data?.name === 'string' && data.name.trim() ? data.name.trim() : 'app';
+    const background = /\(pid \d+\) in background\b/.test(text);
+    message = `Launched ${name} (pid ${pid})${background ? ' in background' : ''}`;
+  }
   return { ...receipt, content: [{ type: 'text', text: message }], structuredContent };
 }

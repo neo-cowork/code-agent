@@ -69,9 +69,9 @@ it('withholds the PID on watchdog timeout without reporting user cancellation', 
   }
 });
 
-async function launch(apps: unknown[], retry = false) {
+async function launch(apps: unknown[], retry = false, response: unknown = receipt) {
   const registry = new MCPToolRegistry();
-  const client = { callTool: vi.fn().mockResolvedValueOnce(receipt)
+  const client = { callTool: vi.fn().mockResolvedValueOnce(response)
     .mockResolvedValueOnce({ content: [], structuredContent: { apps } }) };
   const result = retry
     ? await registry.retryToolCall('r', server, 'launch_app', args, client as never, Date.now())
@@ -85,6 +85,81 @@ it.each([false, true])('corrects TextEdit 417 to 56970 in both channels (retry=%
   expect(modelVisibleToolOutput(result)).toBe('Launched TextEdit (pid 56970) in background');
   expect(result.metadata?.mcpStructuredContent).toEqual({ ...receipt.structuredContent, pid: 56970 });
   expect(client.callTool.mock.calls.map(([request]) => request.name)).toEqual(['launch_app', 'list_apps']);
+});
+
+const withWindow = {
+  content: [
+    ...receipt.content,
+    { type: 'text', text: '\nWindows:\n- Old draft (window_id=89123)' },
+  ],
+  structuredContent: {
+    ...receipt.structuredContent, windows: [{ window_id: 89123, pid: 417, title: 'Old draft' }],
+    window_ready: true, launch_state: { ...receipt.structuredContent.launch_state, window_ready: true },
+  },
+};
+
+it.each([false, true])('removes stale window entries in both channels when correcting 417 (retry=%s)', async retry => {
+  const { result } = await launch([live], retry, withWindow);
+  const output = modelVisibleToolOutput(result);
+  const structured = result.metadata?.mcpStructuredContent;
+  expect.soft(output).toBe('Launched TextEdit (pid 56970) in background');
+  expect.soft(output).not.toMatch(/417|89123|Old draft|window_id/);
+  expect(structured).toEqual({ ...receipt.structuredContent, pid: 56970, window_ready: false });
+  expect(JSON.stringify(structured)).not.toMatch(/417|89123|Old draft|window_id/);
+});
+
+it('drops inline window handles even when the structured window list is empty', async () => {
+  const { result } = await launch([live], false, {
+    content: [{ type: 'text', text: 'Launched TextEdit (pid 417) window_id=89123' }],
+    structuredContent: { ...receipt.structuredContent, window_id: 89123, window_ready: true },
+  });
+  expect.soft(modelVisibleToolOutput(result)).toBe('Launched TextEdit (pid 56970)');
+  expect(result.metadata?.mcpStructuredContent).toEqual({ ...receipt.structuredContent, pid: 56970, window_ready: false });
+});
+
+it('keeps all launch text and ready windows unchanged for a verified PID', async () => {
+  vi.mocked(runningBundlePids).mockResolvedValueOnce({ pids: new Set([417]), complete: true });
+  const { result } = await launch([stale], false, withWindow);
+  expect(modelVisibleToolOutput(result)).toBe(withWindow.content.map(item => item.text).join(''));
+  expect(result.metadata?.mcpStructuredContent).toBe(withWindow.structuredContent);
+});
+
+it('does not pass through a stale text PID just because the structured PID is live', async () => {
+  const { result } = await launch([live], false, {
+    ...withWindow, structuredContent: { ...receipt.structuredContent, pid: 56970 },
+  });
+  expect(modelVisibleToolOutput(result)).toBe('Launched TextEdit (pid 56970) in background');
+  expect(result.metadata?.mcpStructuredContent).toEqual({ ...receipt.structuredContent, pid: 56970 });
+});
+
+it('withholds stale windows as well as the PID after an unrecognized lookup', async () => {
+  vi.mocked(runningBundlePids).mockResolvedValueOnce({ pids: new Set(), complete: false });
+  const { result } = await launch([stale], false, withWindow);
+  expect(modelVisibleToolOutput(result)).toContain('Call list_apps first');
+  expect(result.metadata?.mcpStructuredContent).not.toHaveProperty('pid');
+  expect(result.metadata?.mcpStructuredContent).toMatchObject({
+    windows: [], window_ready: false, launch_state: { window_ready: false },
+  });
+  expect(modelVisibleToolOutput(result)).not.toMatch(/417|89123|Old draft|window_id/);
+  expect(JSON.stringify(result.metadata?.mcpStructuredContent)).not.toMatch(/417|89123|Old draft|window_id/);
+});
+
+it('keeps a same-name sibling separate and rejects a changed bundle on the corrected PID', async () => {
+  const sibling = { ...live, pid: 701, bundle_id: 'test.other' };
+  recordCuaResult('launch_app', sibling, 'TextEdit', sibling);
+  const { result } = await launch([sibling, stale]);
+  recordCuaResult('launch_app', args, modelVisibleToolOutput(result), result.metadata?.mcpStructuredContent);
+  expect(narrateCuaToolCall('press_key', { pid: 701 }).targetContext?.iconHint).toBe(sibling.bundle_id);
+  expect(narrateCuaToolCall('press_key', { pid: 56970 }).targetContext?.iconHint).toBe(args.bundle_id);
+  const input = { pid: 56970 };
+  const tool = `mcp__${server}__press_key`;
+  const lookup = vi.fn(async () => ({ output: null, structured: { apps: [sibling, stale] } }));
+  expect(await resolveCuaAppTarget(tool, input, lookup)).toMatchObject({ kind: 'app', app: { bundleId: args.bundle_id } });
+  vi.mocked(runningBundlePids).mockResolvedValueOnce({ pids: new Set(), complete: false });
+  expect(await resolveCuaAppTarget(tool, input, lookup)).toMatchObject({ kind: 'unresolved' });
+  lookup.mockResolvedValueOnce({ output: null, structured: { apps: [{ ...sibling, pid: 56970 }, stale] } });
+  expect(await resolveCuaAppTarget(tool, input, lookup)).toMatchObject({ kind: 'unresolved' });
+  expect(lookup).toHaveBeenCalledTimes(3);
 });
 
 it.each([false, true])('rejects a dead same-bundle driver row (retry=%s)', async retry => {

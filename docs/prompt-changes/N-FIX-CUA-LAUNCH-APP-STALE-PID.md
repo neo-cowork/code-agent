@@ -11,7 +11,9 @@ A verified PID stays unchanged. A stale PID is replaced in text and structured
 content when a complete lookup finds a single running instance. If an
 instance could not be checked, only a verified original PID can be kept.
 If identity is uncertain, the model receives no PID and is told to call
-`list_apps` first. Window readiness remains separate from process identity.
+`list_apps` first. The host discards the original window titles, IDs and
+readiness in both channels when replacing or withholding a PID. For a
+verified original PID it preserves the complete text and windows.
 
 The first window query can use the corrected PID directly. If the driver
 still lists the old PID for that bundle, the host checks the corrected PID
