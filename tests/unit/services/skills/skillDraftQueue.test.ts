@@ -9,6 +9,7 @@ import { synthesizeDemo } from '../../../../src/host/services/surfaceExecution/d
 import { demoReadiness } from '../../../../src/shared/contract/demoDraft';
 import type { DemoStep, DemoAction, DemoState } from '../../../../src/shared/contract/demoObservation';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { writeFileSync } from 'fs';
 import * as fs from 'fs/promises';
 import * as path from 'path';
 import os from 'os';
@@ -508,6 +509,59 @@ describe('skillDraftQueue', () => {
       expect(evidenceMocks.registerDistilledSkillPromotion).not.toHaveBeenCalled();
     });
 
+    it.each(['before listing', 'during confirmation'])('protects a handwritten body with the original distilled header edited %s', async (when) => {
+      const initial = (await enqueueSkillDraft(makeDraftInput()))!;
+      const first = await confirmSkillDraft(initial.id);
+      expect(first.success).toBe(true);
+      const installed = await fs.readFile(first.skillPath!, 'utf8');
+      const header = installed.slice(0, installed.indexOf('\n---\n') + 5);
+      expect(header).toContain('source: telemetry-distilled');
+      const edited = Buffer.from(`${header}\nMy own replacement instructions.\r\n`);
+      if (when === 'before listing') await fs.writeFile(first.skillPath!, edited);
+      const next = (await enqueueSkillDraft(makeDraftInput({
+        patternKey: 'Grep → Read → Edit (refined)',
+        timestamp: initial.createdAt + 1,
+        description: 'Refined source change workflow',
+      })))!;
+      const [listed] = await listSkillDrafts();
+      if (when === 'during confirmation') {
+        expect(listed.nameConflict).toBeUndefined();
+        const register = evidenceMocks.registerDistilledSkillPromotion.getMockImplementation()!;
+        evidenceMocks.registerDistilledSkillPromotion.mockImplementationOnce((input) => {
+          writeFileSync(first.skillPath!, edited);
+          return register(input);
+        });
+      }
+
+      const result = await confirmSkillDraft(next.id);
+
+      expect(await fs.readFile(first.skillPath!)).toEqual(edited);
+      expect(result).toEqual({ success: false, error: 'SKILL_DRAFT_NAME_CONFLICT' });
+      expect(await listSkillDrafts()).toMatchObject([{ id: next.id, status: 'pending', nameConflict: true }]);
+      if (when === 'before listing') {
+        expect(listed.nameConflict).toBe(true);
+        expect(evidenceMocks.registerDistilledSkillPromotion).toHaveBeenCalledTimes(1);
+      }
+    });
+
+    it('keeps a marked install when its acceptance record cannot prove the installed bytes', async () => {
+      const initial = (await enqueueSkillDraft(makeDraftInput()))!;
+      const first = await confirmSkillDraft(initial.id);
+      expect(first.success).toBe(true);
+      const installed = await fs.readFile(first.skillPath!);
+      await fs.writeFile(path.join(getSkillDraftsDir(), 'accepted.json'), JSON.stringify([
+        { patternKey: initial.patternKey, skillName: initial.name, acceptedAt: initial.createdAt },
+      ]));
+      expect(await enqueueSkillDraft(makeDraftInput())).toBeNull();
+      const next = (await enqueueSkillDraft(makeDraftInput({
+        patternKey: 'refined', timestamp: initial.createdAt + 1,
+      })))!;
+      expect(await listSkillDrafts()).toMatchObject([{ id: next.id, nameConflict: true }]);
+      expect(await confirmSkillDraft(next.id)).toEqual({ success: false, error: 'SKILL_DRAFT_NAME_CONFLICT' });
+      expect(await fs.readFile(first.skillPath!)).toEqual(installed);
+      expect(evidenceMocks.registerDistilledSkillPromotion).toHaveBeenCalledTimes(1);
+    });
+
     it.each([false, true])('updates a same-origin distilled install (soft-retired: %s)', async (retire) => {
       const initial = (await enqueueSkillDraft(makeDraftInput()))!;
       const first = await confirmSkillDraft(initial.id);
@@ -530,7 +584,9 @@ describe('skillDraftQueue', () => {
         timestamp: initial.createdAt + 1,
         description: 'Refined source change workflow',
       })))!;
-      expect((await listSkillDrafts())[0]).toMatchObject({ id: next.id });
+      const [listed] = await listSkillDrafts();
+      expect(listed).toMatchObject({ id: next.id });
+      expect(listed.nameConflict).toBeUndefined();
       expect(await confirmSkillDraft(next.id)).toEqual(first);
       expect(await fs.readFile(first.skillPath!, 'utf-8')).toContain('Refined source change workflow');
       expect(await listSkillDrafts()).toEqual([]);

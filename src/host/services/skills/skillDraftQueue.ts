@@ -45,6 +45,7 @@ interface AcceptedLedgerEntry {
   patternKey: string;
   skillName?: string;
   acceptedAt?: number;
+  installedSha256?: string;
 }
 
 export interface SkillDraftMeta {
@@ -252,8 +253,7 @@ async function saveRejectedEntries(entries: RejectedLedgerEntry[]): Promise<void
 }
 
 // accepted ledger：草稿确认入库后记账，避免同一 pattern 跨会话反复蒸馏打扰用户。
-// 注：读-改-写无文件锁——失效的最坏后果只是"多弹一次确认卡"（非数据/安全损失），
-// 故不引入锁/原子写的复杂度；但文件损坏要告警，避免 fail-open 静默丢失全部记录。
+// 同名更新还需核对上次采纳的原文。账本丢失、损坏或没有摘要时保留现有文件。
 async function loadAcceptedEntries(): Promise<Map<string, AcceptedLedgerEntry>> {
   let raw: string;
   try {
@@ -290,10 +290,16 @@ async function loadAcceptedKeys(): Promise<Set<string>> {
   return new Set((await loadAcceptedEntries()).keys());
 }
 
-async function recordAcceptedKey(patternKey: string, skillName: string, acceptedAt: number): Promise<void> {
+async function recordAcceptedKey(meta: SkillDraftMeta, acceptedAt: number, content: string): Promise<void> {
+  const { patternKey, name: skillName } = meta;
   if (!patternKey) return;
   const accepted = await loadAcceptedEntries();
-  accepted.set(patternKey, { patternKey, skillName, acceptedAt });
+  // Preserve acceptance order even if a queued key already exists in the ledger.
+  accepted.delete(patternKey);
+  accepted.set(patternKey, {
+    patternKey, skillName, acceptedAt,
+    installedSha256: requiresSkillUsageEvidence(meta) ? sha256(content) : undefined,
+  });
   await fs.mkdir(getSkillDraftsDir(), { recursive: true });
   await fs.writeFile(getAcceptedLedgerPath(), JSON.stringify(Array.from(accepted.values()), null, 2), 'utf-8');
 }
@@ -314,15 +320,17 @@ async function installedSkillState(targetDir: string, meta: SkillDraftMeta): Pro
   if (!stat) return 'missing';
   if (!stat.isFile() || !requiresSkillUsageEvidence(meta)) return 'conflict';
 
-  // Soft retirement leaves SKILL.md in place. Its provenance survives lifecycle changes.
+  // Soft retirement leaves the file intact. A user edit can retain the entire header.
   const installed = await parseSkillMetadataOnly(targetDir, 'user').catch(() => null);
   const metadata = installed?.metadata;
-  return installed?.name === meta.name
-    && metadata?.source === (meta.origin ?? 'telemetry-distilled')
-    && metadata?.['distilled-at']
-    && metadata.session
-    ? 'update'
-    : 'conflict';
+  if (installed?.name !== meta.name || metadata?.source !== (meta.origin ?? 'telemetry-distilled')
+    || !metadata['distilled-at'] || !metadata.session) return 'conflict';
+
+  const accepted = await loadAcceptedEntries();
+  const last = Array.from(accepted.values()).findLast(entry => entry.skillName === meta.name);
+  if (!last?.installedSha256) return 'conflict';
+  const bytes = await fs.readFile(path.join(targetDir, 'SKILL.md')).catch(() => null);
+  return bytes && sha256(bytes) === last.installedSha256 ? 'update' : 'conflict';
 }
 
 /**
@@ -505,7 +513,7 @@ export async function pendingDemo(id: string, sessionId: string, edits?: DemoDra
   });
 }
 
-function hashSteps(raw: string) {
+function sha256(raw: string | Buffer) {
   return createHash('sha256').update(raw).digest('hex');
 }
 
@@ -517,7 +525,7 @@ export function trialPendingDemo(id: string, sessionId: string,
     const result: DemoTrial = demoReadiness(draft).trialReady
       ? await run(draft, dir)
       : { passed: false, results: [], intercepted: 0, error: 'DEMO_NOT_READY' };
-    const receipt = { ...result, revision: draft.revision, hash: hashSteps(raw), trialTime: Date.now() };
+    const receipt = { ...result, revision: draft.revision, hash: sha256(raw), trialTime: Date.now() };
     await fs.writeFile(file + '.tmp', JSON.stringify(receipt, null, 2));
     await fs.rename(file + '.tmp', file);
     return result;
@@ -611,7 +619,7 @@ export async function confirmSkillDraft(
         if (passed !== true || receipt.error || !Array.isArray(receipt.results) ||
             receipt.results.length !== draft.steps.length || receipt.results.some((r, index) =>
               r.step !== index + 1 || (r.verdict !== 'ok' && r.verdict !== 'intercepted')) ||
-            revision !== draft.revision || hash !== hashSteps(raw) ||
+            revision !== draft.revision || hash !== sha256(raw) ||
             !Number.isFinite(trialTime) || !demoReadiness(draft).trialReady ||
             skillContent !== demoMarkdown(meta, draft)) return required;
         promotion = { raw, version: { version: 1, revision, hash, trialTime } };
@@ -716,7 +724,7 @@ export async function confirmSkillDraft(
     }
     await fs.rm(draftDir, { recursive: true, force: true });
     // 记入 accepted ledger：同一 pattern 已采纳后不再跨会话重复蒸馏打扰
-    await recordAcceptedKey(meta.patternKey, meta.name, acceptedAt);
+    await recordAcceptedKey(meta, acceptedAt, skillContent);
 
     logger.info('Skill draft confirmed and installed', { id, name: meta.name, skillPath });
     return { success: true, skillPath };

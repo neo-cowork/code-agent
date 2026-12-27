@@ -267,7 +267,7 @@ export const SkillDraftCard: React.FC<SkillDraftCardProps> = ({
               </Button>
             </div>
             {(draft.nameConflict || conflictedIds.includes(draft.id)) && (
-              <p role="alert" className="mt-1 rounded bg-badge-warning px-2 py-1 text-xs text-badge-warning">{s.nameConflict}</p>
+              <p role="alert" className="mt-1 rounded bg-badge-warning p-2 text-xs text-badge-warning break-words">{s.nameConflict}</p>
             )}
             {expanded && (
               <div data-testid="skill-draft-preview" className="mt-2 max-h-48 overflow-auto rounded bg-black/10 p-2 text-xs text-badge-info break-words">
