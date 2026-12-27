@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import React from 'react';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, within, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { MemoryEntry, MemoryEntryCreateResult, MemoryEntryListResult } from '../../../src/shared/contract/memory';
 
@@ -68,6 +68,28 @@ describe('MemoryEntriesManager add memory entry', () => {
     });
   });
   afterEach(() => { cleanup(); invokeDomainMock.mockReset(); });
+
+  it('requires a project path and excludes unbound rows from active memory', async () => {
+    lang.current = 'zh';
+    store = [entry({ kind: 'project', scope: 'project', projectPath: null })];
+    render(<MemoryEntriesManager />);
+    const row = await screen.findByTestId('memory-entry-row');
+    const required = '需先绑定项目路径';
+    expect(row.textContent).toContain(required);
+    expect(screen.getByText('Neo 可以在对话中参考').previousElementSibling?.textContent).toBe('0');
+    fireEvent.click(row);
+    expect(await screen.findByRole('option', { name: required })).toBeTruthy();
+    fireEvent.click(screen.getByTestId('memory-entry-add-open'));
+    fireEvent.change(screen.getByTestId('memory-entry-add-content'), { target: { value: 'Weekly report' } });
+    fireEvent.change(screen.getByTestId('memory-entry-add-kind'), { target: { value: 'project' } });
+    const save = screen.getByTestId('memory-entry-add-save');
+    fireEvent.click(save);
+    expect(screen.getByTestId('memory-entry-add-notice').textContent).toBe(required);
+    expect(createCalls).toHaveLength(0);
+    fireEvent.change(within(screen.getByTestId('memory-entry-add-form')).getByLabelText('绑定项目路径'), { target: { value: '/workspace/A' } });
+    fireEvent.click(save);
+    await waitFor(() => expect(createCalls).toEqual([expect.objectContaining({ projectPath: '/workspace/A' })]));
+  });
 
   it.each([
     ['zh', '添加记忆', '想让 Neo 记住什么？', '手动添加', '这条记忆已经存在'],
