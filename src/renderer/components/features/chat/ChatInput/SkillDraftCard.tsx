@@ -10,6 +10,7 @@ import { FlaskConical, Check, X } from 'lucide-react';
 import { toolUserLabel } from '@shared/utils/toolUserLabel';
 import { SKILL_CHANNELS } from '@shared/ipc';
 import { DemoDraftEditor } from '../../../workbench/DemoDraftEditor';
+import { desktopCopy } from '../../../../i18n/desktopDemo';
 import { demoCopy } from '../../../../i18n/demoDraft';
 import { Button } from '../../../primitives/Button';
 import { useSessionStore } from '../../../../stores/sessionStore';
@@ -33,6 +34,10 @@ interface SkillDraftSummary {
   occurrences: number;
   /** 来源：缺省按经验蒸馏处理（兼容旧事件） */
   origin?: SkillDraftOrigin;
+}
+
+function isDesktopDraft(draft: SkillDraftSummary) {
+  return draft.origin === 'demonstration' && draft.name?.startsWith('desktop-steps-');
 }
 
 /** 来源徽标文案 + 配色（区分 telemetry 经验蒸馏 vs LLM 自沉淀） */
@@ -156,7 +161,10 @@ export const SkillDraftCard: React.FC<SkillDraftCardProps> = ({
         onResolved(draftId);
         toast.success(demonstration ? copy.enabled : s.savedToast);
       } else {
-        toast.error(result?.error === 'DEMO_TRIAL_REQUIRED' ? copy.trial : s.acceptFailedToast);
+        const desktop = drafts.some(draft => draft.id === draftId && isDesktopDraft(draft));
+        toast.error(result?.error === 'DEMO_TRIAL_REQUIRED'
+          ? desktop ? desktopCopy(language).trial : copy.trial
+          : s.acceptFailedToast);
       }
     } catch {
       toast.error(s.acceptFailedToast);
@@ -183,20 +191,23 @@ export const SkillDraftCard: React.FC<SkillDraftCardProps> = ({
   };
 
   if (drafts.length === 0) return null;
+  const review = drafts.some(isDesktopDraft)
+    ? desktopCopy(language).review : copy.review;
 
   return (
     <div data-testid="skill-draft-card" className="px-3 py-2 mb-2 bg-sky-500/10 border border-badge-info/20 rounded-lg animate-fadeIn">
       <div className="flex items-center gap-2 mb-1">
         <FlaskConical className="w-4 h-4 text-badge-info flex-shrink-0" />
         <span className="text-xs text-badge-info flex-1">
-          {drafts.every(draft => draft.origin === 'demonstration') ? copy.review : interpolatePlural(s.banner, drafts.length)}
+          {drafts.every(draft => draft.origin === 'demonstration') ? review : interpolatePlural(s.banner, drafts.length)}
         </span>
         <Button variant="ghost" size="sm" type="button" onClick={onDismiss} title={s.laterTitle} aria-label={s.laterTitle}>
           <X className="w-3.5 h-3.5" />
         </Button>
       </div>
 
-      {editing && sessionId && <DemoDraftEditor conversationId={sessionId} draftId={editing} onClose={() => setEditing(undefined)} />}
+      {editing && sessionId && <DemoDraftEditor conversationId={sessionId} draftId={editing}
+        desktop={drafts.some(d => d.id === editing && isDesktopDraft(d))} onClose={() => setEditing(undefined)} />}
       {drafts.map((draft) => {
         const demonstration = draft.origin === 'demonstration';
         const badge = originBadge(t, draft.origin);

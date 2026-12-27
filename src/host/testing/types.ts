@@ -819,6 +819,7 @@ export interface TestRunnerConfig {
   toolMode?: 'all' | 'deferred';
   /** Number of trials per test case (default 1). When >1, each case runs multiple times for stability measurement */
   trialsPerCase?: number;
+  excel59196Mode?: 'values' | 'formulas';
   /** GAP-017: harness 配置变体（对照实验维度，随 summary 落 DB） */
   harness?: HarnessVariantConfig;
   /** WP1-4: prompt 改动预测登记（随 summary 落盘/DB，deltaReporter 对账） */

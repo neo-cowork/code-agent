@@ -30,6 +30,8 @@ mod appshots_hotkey_gate;
 mod background_resident;
 #[cfg(all(target_os = "macos", feature = "wk-probe"))]
 mod wk_probe;
+#[cfg(target_os = "macos")]
+mod demo_window;
 mod env_assist_bridge;
 mod env_assist_calendar;
 mod exit_watchdog;
