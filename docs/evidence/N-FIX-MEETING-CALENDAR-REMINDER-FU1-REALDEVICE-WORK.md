@@ -103,3 +103,107 @@ npx vitest run tests/unit/host/ipc tests/unit/services/desktop tests/unit/platfo
 - `wc -l src/host/services/infra/notificationService.ts` was 990 before and 990 after. Only notifyMeetingStarting changed there. The existing lint warning at line 215 is outside that method. All scoped files remain below 1000 lines.
 - The initial install hit NuGet DNS failure. Used the documented cloud ignore-scripts install and native rebuild. The first targeted run counted unrelated info calls, so the test counts the specific reminder message while retaining all calls for privacy. The broader run initially encountered `spawnSync sqlite3 ENOENT` in 54 tests. Reran with Debian sqlite3 3.46.1 on the temporary PATH.
 - `npx tsx scripts/check-prompt-gate-evidence.ts --receipt-path` resolved `docs/eval/prompt-receipts/b9a70fa92d2858648f8543fb1a12f689a5fc3e99a642c04ab8ec8c2a19fb7787.json`. Queue owns receipt generation. No prompt version or receipt edits.
+
+## Rework r1 (2026-12-27)
+
+Hermetic Linux tests for G1 on PR #5451. Started at `f23bed2352fd7b1b41ef2f6e80790c90d68ec040`, which contains fetched origin/main `5ef4ee8676c938ef61f69d39fedad94edbfe62d7`. No merge was needed.
+
+### Acceptance self-check
+
+- [x] ①d. The initial dry run skipped the shared delivery logger. Three additional cases use createMeetingIpc, fake Darwin and bridge events, real policy and service, and CODE_AGENT_NOTIFICATION_DRY_RUN=0. They isolate the renderer, notification support, window state, quit intent and native sender. Each requires one NOTIFICATION_SHOW with unchanged synthetic title, English body and urgency, zero native calls and a dispatch log matching the recorded notification ID. Every logger argument is checked for title, event ID, calendar name and start time. The calendar reader drops the extra synthetic calendar name. Only the generated notification ID is used for correlation.
+- [x] ①a–c, ①e–f and ②. Retained dry-run and original tests. Both log deletions repeated independently below. The current policy permits needs_input, so only an injected denial triggers ①b.
+- [x] ③. The reason table above still applies. A handoff or renderer dispatch cannot establish banner visibility. Silence within 30 minutes is consistent with an unchanged empty state and cannot prove polling continued.
+
+### Siblings
+
+| Delivery path | Coverage |
+| --- | --- |
+| Interactive | Dispatch fires without warning. |
+| No window, quit intent none | no-window-not-background warning and renderer dispatch share the safe fields. |
+| No window, background | Meeting has no session target. notify-only-incomplete-payload warning and renderer dispatch share the safe fields. |
+| Native success, task completions, plugin and digest | Native success also uses these fields but requires a session target. Other notifications retain existing title logging by default. Task-completion trace tests require it. Meeting needs_input bypasses budget holding and digest folding. |
+
+The service carries omitTitleFromLogs separately from the renderer payload. Scope is shared host delivery and its IPC regression tests. No IPC implementation, timing, copy, gate, policy, UI or model input changes in r1. Service line count via wc -l was 990 before and 993 after. The existing ESLint warning shifted one line. No Playwright or device run applies.
+
+### 反向变异 — fresh controls
+
+Raw assertions before the production fix and the same selection afterward. The initial fixture needed an explicit platform stub because the global electron mock lacks Notification.
+
+```text
+npx vitest run tests/unit/host/ipc/desktopMeeting.notificationOutcome.test.ts -t ①d
+ FAIL  tests/unit/host/ipc/desktopMeeting.notificationOutcome.test.ts > ①d protects dispatch logs with interactive=true and intent=none
+AssertionError: expected '[["Sensitive detection complete",{"te…' not to contain 'Ultraviolet Finch Review'
+ FAIL  tests/unit/host/ipc/desktopMeeting.notificationOutcome.test.ts > ①d protects dispatch logs with interactive=false and intent=none
+AssertionError: expected '[["Sensitive detection complete",{"te…' not to contain 'Ultraviolet Finch Review'
+ FAIL  tests/unit/host/ipc/desktopMeeting.notificationOutcome.test.ts > ①d protects dispatch logs with interactive=false and intent=background
+AssertionError: expected '[["Sensitive detection complete",{"te…' not to contain 'Ultraviolet Finch Review'
+      Tests  3 failed | 5 skipped (8)
+After fix
+ Test Files  1 passed (1)
+      Tests  3 passed | 5 skipped (8)
+Delete only the events_empty log
+npx vitest run tests/unit/host/ipc/desktopMeeting.notificationOutcome.test.ts -t events_empty
+ FAIL  tests/unit/host/ipc/desktopMeeting.notificationOutcome.test.ts > ①a throttles events_empty independently for one window
+AssertionError: expected [] to have a length of 1 but got +0
+      Tests  1 failed | 7 skipped (8)
+Restore meetingCalendar.ts from backup and compare with cmp
+cmp events_empty=0
+ Test Files  1 passed (1)
+      Tests  1 passed | 7 skipped (8)
+Delete only the notify_blocked_by_policy log
+npx vitest run tests/unit/host/ipc/desktopMeeting.notificationOutcome.test.ts -t notify_blocked_by_policy
+ FAIL  tests/unit/host/ipc/desktopMeeting.notificationOutcome.test.ts > ①b throttles notify_blocked_by_policy across distinct events
+AssertionError: expected "vi.fn()" to be called 1 times, but got 0 times
+      Tests  1 failed | 7 skipped (8)
+Restore meetingCalendar.ts from backup and compare with cmp
+cmp notify_blocked_by_policy=0
+ Test Files  1 passed (1)
+      Tests  1 passed | 7 skipped (8)
+```
+
+### Local checks and pending verification
+
+Bootstrap recovered from api.nuget.org EAI_AGAIN using the repository cloud install with --ignore-scripts and rebuild-native:system. Debian sqlite3 3.46.1 was on the temporary PATH. The targeted and public directory runs overlap. Neither had failures or skips.
+
+```text
+npm run typecheck
+> node node_modules/typescript7/bin/tsc --noEmit
+typecheck=0
+npx eslint src/host/services/desktop/meetingCalendar.ts src/host/services/infra/notificationService.ts src/host/ipc/desktopMeeting.ts tests/unit/host/ipc/desktopMeeting.test.ts tests/unit/host/ipc/desktopMeeting.notificationOutcome.test.ts tests/unit/services/desktop/meetingCalendar.test.ts
+
+/workspace/code-agent/src/host/services/infra/notificationService.ts
+  216:77  warning  Forbidden non-null assertion  @typescript-eslint/no-non-null-assertion
+
+✖ 1 problem (0 errors, 1 warning)
+
+lint=0
+node scripts/host-chinese-error-ratchet.mjs
+[host-chinese-error-ratchet] 扫描 602 个 host 源文件
+[host-chinese-error-ratchet] 中文 error 字面量 current=138 baseline=146
+[host-chinese-error-ratchet] 同步通道桥出站 send 调用 5 个，内联中文 current=0 baseline=0
+[host-chinese-error-ratchet] ✓ 低于基线 8 个；由队列基线单统一处理，单卡未删中文 error 文案时不要改动基线
+chinese=0
+node scripts/attention-budget-ratchet.mjs
+[attention-budget-ratchet] 扫描 22 个命中文件、114 个 injectSystemMessage/injectAdvisoryTailMessage 调用
+[attention-budget-ratchet] 本地无守卫静态注入总量 current=86 baseline=86
+[attention-budget-ratchet] 实时语音条件路径 current=103 baseline=103 tolerance=±10%
+[attention-budget-ratchet] ✓ 注入点计数、无守卫静态总量与语音固定开销均未超基线
+budget=0
+npx vitest run tests/unit/host/ipc/desktopMeeting.test.ts tests/unit/host/ipc/desktopMeeting.notificationOutcome.test.ts tests/unit/services/desktop/meetingCalendar.test.ts tests/unit/services/infra/notificationDeliveryTrace.test.ts tests/unit/services/infra/notificationBackgroundDelivery.test.ts tests/unit/services/infra/notificationFocusedFailure.test.ts
+ Test Files  6 passed (6)
+      Tests  65 passed (65)
+target=0
+npx vitest run tests/unit/host/ipc tests/unit/services/desktop tests/unit/platform
+ Test Files  39 passed (39)
+      Tests  240 passed (240)
+broad=0
+npx tsx scripts/check-prompt-gate-evidence.ts --receipt-path
+docs/eval/prompt-receipts/b9a70fa92d2858648f8543fb1a12f689a5fc3e99a642c04ab8ec8c2a19fb7787.json
+resolveAnswerSideRoot probe (same command above)
+MISSING
+NOT_RUN gates:fast / private-inputs / mini
+```
+
+- [ ] Downstream private gate on delivered HEAD and mini-only mq-focus. Public directories ran directly in Vitest.
+- [ ] Final HEAD CI including typecheck and queue prompt gate remain separate.
+- [ ] Mac permission, banner and recording bar remain with N-FIX-MEETING-CALENDAR-REMINDER-FU1-REALDEVICE-NATIVE-REALRUN.
