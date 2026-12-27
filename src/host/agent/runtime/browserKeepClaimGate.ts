@@ -270,8 +270,8 @@ const countOnce = (text: string) => text
   .replace(/\b(window|page|tab|browser)s\b/gu, '$1')
   .replace(/(?<=[个该前此在])页(?!面)/gu, '页面')
   .replace(COMPOUND_QUALIFIER, '');
-// 窗口状态：… announces a topic; it is not a window. A colon inside a time or URL is not a label.
-const LABEL = /(?<=^|[,，—])[^,，—:：(（]*(?=[:：](?![\d/]))/gu;
+// "Label: comment" in one comma-delimited segment. A colon inside a time or URL is not a label.
+const LABELLED = /(?<=^|[,，—])([^,，—:：(（]*)[:：](?![\d/])([^,，—]*)/gu;
 const NEO_WINDOW = /\bmanaged\b|托管|\bNeo\b(?!\s+(?:is|was|are|were|remains?|stays?)\b)[^,，]{0,12}(?:\bopen|\blaunched\b|打开|启动)|\b(?:opened|launched|started)\s+by\s+Neo\b/iu;
 
 // Structures that relate a name to something other than the claimed window.
@@ -299,10 +299,7 @@ const LANDMARK = new RegExp(String.raw`\b(?:next to|beside|near|behind|alongside
  */
 function describesDesktopWindow(sentence: string): boolean {
   if (NEO_WINDOW.test(sentence)) return false;
-  const text = countOnce(sentence);
-  const unlabelled = text.replace(LABEL, (label) => (KEEP_CLAIM_RE.test(label) ? label : label.replace(WINDOW_REFERENCE, '')));
-  // 「窗口状态：X 仍然开着」 has no other window noun, so the label's own noun is the reference.
-  const body = unlabelled.search(WINDOW_REFERENCE) < 0 ? text : unlabelled;
+  const body = countOnce(sentence);
   const refs = [...body.matchAll(WINDOW_REFERENCE)];
   if (refs.length !== 1) return false;
   const [{ 0: ref, index }] = refs;
@@ -491,6 +488,16 @@ function resolveKeepClaims(sentence: string): { clauses: string[]; sharedSubject
   return { clauses, sharedSubjects };
 }
 
+/**
+ * "WINDOW STATE: the Notes window is …" only announces a topic, because the comment names a window itself.
+ * In "The browser window: still open" or 窗口状态：X 仍然开着 the label holds the claimed window and stays.
+ */
+function withoutTopics(sentence: string): string {
+  return sentence.replace(LABELLED, (segment: string, label: string, comment: string) => (
+    KEEP_CLAIM_RE.test(label) || /^\s*(?:it|they)\b|^\s*它/iu.test(comment) || countOnce(comment).search(WINDOW_REFERENCE) < 0 ? segment : comment
+  ));
+}
+
 function belongsToDesktop(subject: string): boolean {
   if (namesDesktopSubject(subject) || describesDesktopWindow(subject)) return true;
   // "Notes and Calendar windows", "the Notes window and its sidebar": no window noun of its own.
@@ -513,10 +520,10 @@ function claimsNameOnlyDesktop(claims: string[], desktopWindows: unknown[], mana
     if (neoOwned.test(sentence) || managedTargets.some((name) => new RegExp(name, 'iu').test(raw + '\n' + sentence))) return false;
     if ([SUBJECT, FOLDED, WORD].some((mark) => sentence.includes(mark))) return false;
     // Many app names are everyday words (Notes, Preview), so a loose mention must match the recorded case.
-    const text = sentence.replace(new RegExp(targets.join('|'), 'giu'), (name) => {
+    const text = withoutTopics(sentence.replace(new RegExp(targets.join('|'), 'giu'), (name) => {
       if (names.has(name)) return SUBJECT;
       return nameFitsNeoBrowser || /\s/u.test(name) ? FOLDED : WORD;
-    });
+    }));
     const { clauses, sharedSubjects } = resolveKeepClaims(text);
     // One decision ahead of both attributions below: every claimed window has to be a desktop window.
     if (!sharedSubjects.every(belongsToDesktop)) return false;

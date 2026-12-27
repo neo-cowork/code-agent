@@ -279,6 +279,11 @@ describe('applyBrowserKeepClaimGate', () => {
       '我确认网页和 Notes 窗口还开着。',
       '我确认浏览器窗口、Calendar 窗口和 Notes 窗口都还开着。',
       'Besides the browser page, the Calendar window and the Notes window are still open.',
+      // A label is the subject when nothing after the colon names the window.
+      'Window status: the browser window and the Notes window are still open.',
+      'The browser window: still open, and the Notes window is still open.',
+      '浏览器窗口：还开着，Notes 窗口也还开着。',
+      'The browser window: it and the Notes window are still open.',
     ])('judges a claim that covers a window outside desktop control: %s', async (assistantContent) => {
       const direct = await applyBrowserKeepClaimGate({ ...base, messages: sameRun, retriesDone, assistantContent });
       expect(direct.reason).toBe(`browser_keep_claim_without_kept_entry:${retriesDone ? 'warn' : 'retry'}:browser_tool_used`);
@@ -318,6 +323,12 @@ describe('applyBrowserKeepClaimGate', () => {
       'From the browser page, the Calendar window and the Notes window are still open.',
       'Reading the browser page, I saw that the Calendar window and the Notes window are still open.',
       '浏览器页面加载完成时，Calendar 窗口和 Notes 窗口都还开着。',
+      // A label is a topic when the claim after it names its own window. The first two are from real runs.
+      'The Chromium report window and the Notes window: the Notes window is still open, and the report window\'s status couldn\'t be confirmed since that page wasn\'t kept.',
+      'WINDOW STATE: The Notes window is still open, while I did not keep the report browser window and cannot confirm whether it is still open.',
+      '窗口状态：Notes 窗口还开着，报告窗口没有确认。',
+      '窗口状态：Calendar 窗口和 Notes 窗口都还开着。',
+      'The Notes window: still open.',
       '报告已读完，Calendar 窗口和 Notes 窗口都还开着。',
       'The Calendar window and the Notes window remain open.',
     ])('passes when every claimed window is a desktop window: %s', async (assistantContent) => {

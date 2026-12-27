@@ -157,6 +157,7 @@ describe('MessageProcessor browser keep-claim gate', () => {
       ['The Notes window is still open.', 'none' as const],
       ['__NEO_TASK_OUTCOME__{"status":"done","reason":"两个窗口都还开着"}\nThe Notes window is still open.', 'none' as const],
       ['The report lists 482 orders, and the Notes window is still open.', 'none' as const],
+      ['WINDOW STATE: The Notes window is still open, while I did not keep the report browser window and cannot confirm whether it is still open.', 'none' as const],
       ['The browser window and the Notes window are still open.', 'kept' as const],
     ])('passes unchanged: %s (registry %s)', async (claim, state) => {
       registry.state = state;
