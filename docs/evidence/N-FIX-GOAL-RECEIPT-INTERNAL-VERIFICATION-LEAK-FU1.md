@@ -291,3 +291,75 @@ npx vitest run tests/unit/agent/runtime/browser/browserHostPreview.test.ts
 ```
 
 The harness terminated its relay. `pgrep -fl "playwright|chrome-headless"` showed only command wrappers. No live test browser remained.
+
+## Rework r3 (2026-12-27)
+
+### Acceptance self-check
+
+Started at PR #5450 tip `2ee06f8a04c8edb6fbb4ffa67048c222af74d98a`. The fetched main was `5ef4ee8676c938ef61f69d39fedad94edbfe62d7`, already an ancestor. The collector identified a gap in live evidence. There was no new product failure to reproduce. This round appends evidence only. The earlier mutation output, prompt-change explanation and r2 integration results remain above or in the linked files.
+
+- [ ] G1 / ① / ⑦. This Linux worker has no configured dogfood upstream, mini runner, recipes or 项目周报.md fixture. No mini worker was connected. The check line needs no parameters. The local tests exercise translation and suppression of raw text, but cannot establish what appeared in a live session. No stub rerun or substitute fixture.
+- [x] ②–⑤. Rechecked persistence, the renderer and the completion gate, including the two filename-only replies. The bilingual action matrix above still applies.
+- [x] ⑥. Prior negative control and backup restoration retained. No source fix or new mutation in r3.
+
+### Screenshot self-check
+
+Zero of six required live sessions captured. The existing four images show seeded states only. No new approvals, manual sends, replies, refusal counts, screenshots or event excerpts were observed because no live instance started. For each pending cell, pair the redacted screenshot and event excerpt by session ID and confirm the visible UI language after starting from the confirmation card. Keep auto-approval off and record each workspace read or weekly-summary.md write approval.
+
+| Case | zh | en | Missing same-session evidence |
+| --- | --- | --- | --- |
+| a · reviewer-only 401 fault injection | pending | pending | Refusal count, gate 2 `not_run`, `GOAL_RELEASED_REVIEW_UNAVAILABLE`, localized check line, filled draft, manual send and reply |
+| b · real failed check | pending | pending | `exhausted_release`, `GOAL_RELEASED_CHECK_FAILED`, receipt without command or exit text |
+| c · real passing file | pending | pending | Passing gate and file, full chat inspection for validation text and paths, presence or absence of the host completion log |
+
+UI naming defects: Live inspection remains open in both languages. No inference from the seeded images or r2 stub about live provider output.
+
+### Siblings
+
+A temporary jsdom test rendered two “Weekly report” receipts with different session and message IDs. Only the idle session enabled its button. It prepared the repair draft. Unmounting and replaying the busy receipt, then clicking its disabled button, left the draft and running session unchanged. Zero sends. The test was removed after execution. These buttons own no files or processes to clean up. Review rejection and unrepaired files remain covered by the existing suites.
+
+### Cloud checks
+
+Used the documented cloud bootstrap and rebuilt native SQLite and node-pty. No UI or interaction code changed this round, so the earlier Playwright results stand. No new model-visible change. The queue owns prompt evaluation and the receipt.
+
+```text
+npm run typecheck
+typecheck exit 0
+npx eslint $(git diff --name-only work...HEAD -- src tests)
+eslint exit 0
+npm run check:agent-event-schema
+[agent-event-schema-gate] ✓ committed schema matches AgentEventEnvelopeSchema
+node scripts/check-copy.mjs
+[check-copy] ✓ 文案门通过
+node scripts/host-chinese-error-ratchet.mjs
+[host-chinese-error-ratchet] 中文 error 字面量 current=138 baseline=146
+node scripts/check-design-system.mjs
+✓ 设计系统门通过
+npx tsx scripts/check-prompt-gate-evidence.ts --receipt-path
+docs/eval/prompt-receipts/b9a70fa92d2858648f8543fb1a12f689a5fc3e99a642c04ab8ec8c2a19fb7787.json
+npm run build:renderer
+✓ built in 15.19s
+npx vitest run --maxWorkers=2 tests/unit/agent/goalNoticePersistence.test.ts tests/renderer/components/goalNoticeMessage.test.tsx tests/unit/agent/runtime/goalCompletionGate.test.ts
+ Test Files  3 passed (3)
+      Tests  80 passed (80)
+npx vitest run tests/renderer/components/g1replay.local.test.tsx
+ Test Files  1 passed (1)
+      Tests  1 passed (1)
+node --input-type=module -e "import {resolveAnswerSideRoot} from './src/host/testing/answerSide.ts'; console.log(resolveAnswerSideRoot(process.cwd()) ? 'AVAILABLE' : 'MISSING')"
+MISSING
+NOT_RUN gates:fast / private-inputs / mini
+```
+
+The mini mq-focus wrapper is unavailable. Ran its requested directory and additional paths directly with Vitest. The directory totals include the focused tests. Used a temporary SQLite CLI, a child subreaper and Chromium 148 headless shell for local browser fixtures as in r2.
+
+```text
+npx vitest run --maxWorkers=2 tests/unit/agent tests/unit/cli/cliDatabaseMessageParity.test.ts tests/shared/contract/hostReason.contract.test.ts tests/renderer/components/goalNoticeMessage.test.tsx
+ Test Files  523 passed | 2 skipped (525)
+      Tests  7858 passed | 51 skipped (7909)
+```
+
+`pgrep -fl "playwright|chrome-headless"` returned only command wrappers. No live test browser remained.
+
+- [ ] Mini mq-focus, G1 and all six live sessions.
+- [ ] Full fast gate downstream on delivered HEAD. The single private-input probe returned MISSING.
+- [ ] Final CI including typecheck and queue-managed prompt gate.
