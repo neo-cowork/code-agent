@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import React from 'react';
-import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { SURFACE_USER_BROWSER_AGENT_ID, type SurfaceConversationSnapshotV1 } from '../../../src/shared/contract/surfaceExecution';
 import { BrowserAgentWindow } from '../../../src/renderer/components/workbench/BrowserAgentWindow';
@@ -86,6 +86,47 @@ function expectBrowserTab(label: string, title: string, favicon?: string) {
   if (!favicon) expect.soft(tab.querySelector('svg.lucide-globe-2, svg.lucide-earth')).not.toBeNull();
 }
 
+type ManagedRead = { running: boolean; sessionId?: string; tabCount: number; activeTab: Partial<typeof liveTab> | null };
+const nothingRunning: ManagedRead = { running: false, tabCount: 0, activeTab: null };
+const liveRead: ManagedRead = { running: true, sessionId: 'live-browser', tabCount: 1, activeTab: liveTab };
+
+/** Real tab strip, browser view, stores and session hook. Only the host's answers are scripted. */
+function openBrowserPanel(language: 'en' | 'zh', conversationId: string, read: (conversationId: string | null) => Promise<ManagedRead>) {
+  vi.useFakeTimers();
+  vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} });
+  vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 960, 600));
+  const viewport = vi.spyOn(userBrowserLink, 'setUserBrowserViewport').mockResolvedValue(null);
+  vi.spyOn(ipcService, 'invokeDomain').mockImplementation(async <T,>(_domain: string, action: string, payload?: unknown) => (
+    action === 'getManagedBrowserSession'
+      ? await read((payload as { conversationId?: string } | undefined)?.conversationId ?? null)
+      : undefined
+  ) as T);
+  useAppStore.setState({
+    language, workbenchTabs: ['browser'], activeWorkbenchTab: 'browser', workbenchCollapsed: false,
+  });
+  useSessionStore.setState({ currentSessionId: conversationId });
+  render(<WorkbenchTabs><BrowserAgentWindow /></WorkbenchTabs>);
+  return viewport;
+}
+
+/** The app saw this browser start while the other conversation was on screen. */
+function noteBrowserOf(conversationId: string) {
+  useManagedBrowserOwnerStore.getState().noteManagedBrowserSession({
+    running: true, browserSessionId: 'live-browser', currentSessionId: conversationId,
+  });
+}
+
+const settle = (ms = 400) => act(() => vi.advanceTimersByTimeAsync(ms));
+const addressInput = () => screen.getByTestId<HTMLInputElement>('browser-agent-window-address-input');
+
+function liveSurface(conversationId: string, overrides: Record<string, unknown> = {}) {
+  const [surface] = seedSnapshot('running', true).sessions;
+  return {
+    ...surface, source: 'live' as const, writable: true, updatedAt: 9,
+    session: { ...surface.session, conversationId, sessionId: `${conversationId}-surface`, activeTarget: undefined, ...overrides },
+  };
+}
+
 afterEach(() => {
   cleanup();
   vi.useRealTimers();
@@ -114,6 +155,7 @@ describe('workbench browser tab scene', () => {
     });
     useComposerStore.setState({ browserSessionMode: 'managed' });
     useSessionStore.setState({ currentSessionId: 'ended' });
+    noteBrowserOf('live');
     const history = seedSnapshot('waiting_human', true);
     const expectLocked = () => {
       expect.soft(viewport).not.toHaveBeenCalled();
@@ -151,6 +193,109 @@ describe('workbench browser tab scene', () => {
     expect(viewport).toHaveBeenCalledWith(expect.objectContaining({ conversationId: 'live' }));
     expectBrowserTab(liveTab.title, liveTab.url, liveTab.faviconUrl);
     expect(screen.getByTestId<HTMLInputElement>('browser-agent-window-address-input').disabled).toBe(false);
+  });
+
+  it.each([
+    ['en', 'waiting_human', 'Log in to Vercel'], ['en', 'running', 'Vercel deployment'],
+    ['zh', 'waiting_human', 'Log in to Vercel'], ['zh', 'running', 'Vercel deployment'],
+  ] as const)('leaves saved history usable when no browser is running (%s, %s)', async (language, state, title) => {
+    seedSnapshot(state, true);
+    const viewport = openBrowserPanel(language, 'ended', async () => nothingRunning);
+    await settle();
+
+    expectBrowserTab(title, 'https://vercel.com');
+    expect(screen.queryByTestId('browser-agent-window-terminal-summary')).not.toBeNull();
+    expect(screen.queryByTestId('browser-agent-window-foreign')).toBeNull();
+    expect(addressInput().disabled).toBe(false);
+    // Nobody is operating a page that only exists on disk, so the takeover bar has nothing to resume.
+    expect(screen.queryByTestId('browser-human-takeover-bar')).toBeNull();
+    expect(viewport).not.toHaveBeenCalled();
+  });
+
+  it.each(['en', 'zh'] as const)('opens a typed address over saved history without asking to interrupt it in %s', async (language) => {
+    const history = seedSnapshot('waiting_human', true);
+    let read = nothingRunning;
+    openBrowserPanel(language, 'ended', async () => read);
+    await settle();
+    const news = { id: 'news-tab', title: 'Release notes', url: 'https://news.example.test/latest' };
+    const open = vi.spyOn(userBrowserLink, 'openHttpLinkInRailAsync').mockImplementation(async ({ href }) => {
+      read = { running: true, sessionId: 'mine-browser', tabCount: 1, activeTab: news };
+      const link = liveSurface('ended', {
+        sessionId: 'mine-link', runId: 'user', agentId: SURFACE_USER_BROWSER_AGENT_ID,
+        activeTarget: {
+          kind: 'browser', browserInstanceId: 'mine-instance', windowRef: 'w', tabRef: news.id, documentRevision: '1',
+          title: news.title, origin: 'https://news.example.test',
+        },
+      });
+      const snapshot = { ...history, updatedAt: 9, sessions: [...history.sessions, link] };
+      useSurfaceExecutionStore.getState().setNativeSnapshot('ended', snapshot);
+      return { conversationId: 'ended', runId: 'user', surfaceSessionId: 'mine-link', href, snapshot };
+    });
+    fireEvent.focus(addressInput());
+    fireEvent.change(addressInput(), { target: { value: news.url } });
+    fireEvent.keyDown(addressInput(), { key: 'Enter' });
+    await settle();
+
+    expect(open).toHaveBeenCalledWith(expect.objectContaining({ href: news.url, conversationId: 'ended' }));
+    expectBrowserTab(news.title, news.url);
+    expect(screen.queryByTestId('browser-agent-window-terminal-summary')).toBeNull();
+    expect(screen.queryByTestId('browser-agent-window-parallel')).toBeNull();
+    expect(addressInput().disabled).toBe(false);
+  });
+
+  it('holds input without blaming another conversation until the host first answers', async () => {
+    seedSnapshot('waiting_human', true);
+    openBrowserPanel('en', 'ended', () => new Promise(resolve => setTimeout(() => resolve(nothingRunning), 800)));
+    await settle();
+    expectBrowserTab('Log in to Vercel', 'https://vercel.com');
+    expect(addressInput().disabled).toBe(true);
+    expect(screen.queryByTestId('browser-agent-window-foreign')).toBeNull();
+    await settle();
+    expect(addressInput().disabled).toBe(false);
+  });
+
+  it.each([[true, 'keeps'], [false, 'does not invent']] as const)('a failed read %s: %s the lock', async (foreign) => {
+    if (foreign) noteBrowserOf('live');
+    seedSnapshot('waiting_human', true);
+    openBrowserPanel('en', 'ended', async () => { throw new Error('host unavailable'); });
+    await settle();
+    expectBrowserTab('Log in to Vercel', 'https://vercel.com');
+    expect(Boolean(screen.queryByTestId('browser-agent-window-foreign'))).toBe(foreign);
+    expect(addressInput().disabled).toBe(foreign);
+  });
+
+  it('ignores an answer about the conversation the user already left', async () => {
+    const store = useSurfaceExecutionStore.getState();
+    for (const id of ['live', 'other']) {
+      store.setNativeSnapshot(id, { version: 1, conversationId: id, updatedAt: 9, sessions: [liveSurface(id)] });
+    }
+    const otherTab = { id: 'other-tab', title: 'Other page', url: 'https://other.example.test/' };
+    openBrowserPanel('en', 'live', conversationId => new Promise(resolve => setTimeout(
+      () => resolve(conversationId === 'other' ? { ...liveRead, sessionId: 'other-browser', activeTab: otherTab } : liveRead),
+      conversationId === 'other' ? 1200 : 800,
+    )));
+    await settle();
+    act(() => useSessionStore.setState({ currentSessionId: 'other' }));
+    await settle(600);
+    expectBrowserTab('Browser', 'The browser Neo drives');
+    expect(addressInput().value).toBe('');
+    await settle(800);
+    expectBrowserTab(otherTab.title, otherTab.url);
+    act(() => useSessionStore.setState({ currentSessionId: 'live' }));
+    expectBrowserTab('Browser', 'The browser Neo drives');
+    await settle(1000);
+    expectBrowserTab(liveTab.title, liveTab.url, liveTab.faviconUrl);
+  });
+
+  it('shows no page of the other conversation when this one never opened a browser', async () => {
+    noteBrowserOf('live');
+    openBrowserPanel('en', 'plain', async () => liveRead);
+    await settle();
+    expectBrowserTab('Browser', 'The browser Neo drives');
+    expect(addressInput().value).toBe('');
+    expect(addressInput().disabled).toBe(true);
+    expect(screen.queryByTestId('browser-agent-window-foreign')).not.toBeNull();
+    expect(screen.getByTestId('browser-agent-window-empty').textContent).toContain('Neo has not started browsing');
   });
 
   it.each(['clearConversation', 'reset'] as const)('keeps restart history across view remounts until %s', async (clear) => {
