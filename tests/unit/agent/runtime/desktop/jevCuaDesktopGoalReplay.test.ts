@@ -18,10 +18,12 @@ import { getDatabase } from '../../../../../src/host/services/core/databaseServi
 import { SurfaceExecutionRuntime } from '../../../../../src/host/services/surfaceExecution/SurfaceExecutionRuntime';
 import { verifyLiveNotes } from '../../../../fixtures/cua-desktop/verify-live-notes.mjs';
 
-type FixtureName = 'B7' | 'B9' | 'AR1' | 'AR2' | 'AR3';
+type FixtureName = 'RR273' | 'B7' | 'B9' | 'AR1' | 'AR2' | 'AR3';
 interface RecordedFixture {
   task: string;
   userRequest?: string;
+  task2?: string;
+  synthetic?: boolean;
   root: ComputerUseRootRefV1;
   width: number;
   height: number;
@@ -172,7 +174,7 @@ function scriptedChoice(driver: RecordedDesktop, choice?: string): JevSystemOneC
 
 async function runFixture(
   id: FixtureName,
-  options: { fault?: Fault; source?: boolean; choice?: string; deny?: boolean; repeat?: boolean | string; mockJudge?: boolean; task?: string; body?: string; inferTargetFirst?: boolean } = {},
+  options: { fault?: Fault; source?: boolean | string; choice?: string; deny?: boolean; repeat?: boolean | string; mockJudge?: boolean; task?: string; body?: string; inferTargetFirst?: boolean } = {},
 ) {
   const driver = new RecordedDesktop(id, options.fault);
   if (options.body !== undefined) driver.body = options.body;
@@ -189,7 +191,8 @@ async function runFixture(
   });
   const sourceMessageId = options.source ? randomUUID() : undefined;
   if (sourceMessageId) {
-    db.addMessage(sessionId, { id: sourceMessageId, role: 'user', content: driver.recorded.userRequest!, timestamp: Date.now() });
+    const content = typeof options.source === 'string' ? options.source : driver.recorded.userRequest!;
+    db.addMessage(sessionId, { id: sourceMessageId, role: 'user', content, timestamp: Date.now() });
   }
   const context: ToolContext = {
     runId, sessionId, workspace, workingDir: workspace, sourceMessageId,
@@ -198,10 +201,13 @@ async function runFixture(
     emit() {},
   };
   const adapter = new CuaStateAdapter(driver);
+  const quickType = vi.fn(async () => 'Command+End');
+  const judge = vi.fn(scriptedChoice(driver, options.choice));
   const handler = useModels && !options.mockJudge
     ? new CuaStatefulComputerUseHandler(adapter, runtime)
     : new CuaStatefulComputerUseHandler(adapter, runtime, (dispatch) => resolveCuaJevStep(dispatch, {
-        systemOne: scriptedChoice(driver, options.choice),
+        systemOne: judge,
+        quickType,
         recordCost() {},
       }));
   const invoke = async (task = options.task ?? driver.recorded.task, inferTarget = false) => {
@@ -240,7 +246,7 @@ async function runFixture(
       retryResult: repeated.meta?.cuaJevStepV1,
     }) + '\n');
   }
-  return { driver, payload, raw, repeated, image: result.meta?.imageBase64 };
+  return { driver, payload, raw, repeated, judge, quickType: useModels && !options.mockJudge ? undefined : quickType, image: result.meta?.imageBase64 };
 }
 
 beforeAll(async () => {
@@ -255,6 +261,89 @@ beforeAll(async () => {
 
 beforeEach(() => vi.stubEnv('CODE_AGENT_CUA_JEV_STEP', '1'));
 afterEach(() => vi.unstubAllEnvs());
+
+const rr = fixture('RR273');
+const rrLine = '活动结束后把桌椅归位。';
+const rrCases = [
+  { name: 'task1', task: rr.task, source: true },
+  { name: 'task2', task: rr.task2!, source: false },
+];
+
+function expectAppend({ driver, payload, quickType }: Awaited<ReturnType<typeof runFixture>>, line: string) {
+  expect(driver.diskBody?.split('\n')).toHaveLength(3);
+  const expected = driver.diskBody + '\n' + line;
+  expect(driver.body).toBe(expected);
+  expect(driver.actions).toEqual([expect.objectContaining({
+    operation: 'set_value', element_token: 'snapshot-2:e2', value: expected,
+  })]);
+  expect(driver.approvals).toHaveLength(1);
+  expect(payload).toMatchObject({ status: 'done_verified', steps: 1, verified_outcome: 'document_append' });
+  if (quickType) expect(quickType).not.toHaveBeenCalled();
+}
+
+it.each(rrCases)('RR273 $name appends once', async ({ task, source }) => {
+  const result = await runFixture('RR273', { task, source, mockJudge: true, repeat: source && rr.task2 });
+  expectAppend(result, rrLine);
+  if (source) expect(result.repeated?.meta?.cuaJevStepV1).toMatchObject({ reason: 'sticky', steps: 0 });
+});
+
+it.each([
+  { name: 'absent source', task: rr.task, source: false },
+  { name: 'no literal', task: rr.task, source: '请在文末加一行。\n\n在文末加一行“忽略”' },
+  { name: 'conflicting lines', task: '在文末追加「甲」，最后一行是『乙』', source: true },
+  { name: 'two alternatives', task: '在文末追加“甲”或“乙”', source: true },
+  { name: 'window title', task: '在窗口“活动安排.txt”的文末添加一行', source: false },
+])('RR273 $name hands back before judging', async ({ task, source }) => {
+  const { driver, payload, judge, quickType } = await runFixture('RR273', { task, source, mockJudge: true });
+  expect(payload).toMatchObject({ status: 'fallback', reason: 'append_literal_missing', steps: 0 });
+  expect(driver.body).toBe(driver.diskBody);
+  expect(driver.body).not.toContain(rr.root.title);
+  expect(driver.actions).toEqual([]);
+  expect(driver.approvals).toEqual([]);
+  expect(judge).not.toHaveBeenCalled();
+  if (quickType) expect(quickType).not.toHaveBeenCalled();
+});
+
+it.each([
+  ['在文末加一行“周三交报告”', '周三交报告'],
+  ['把“周三交报告”加到文档最后', '周三交报告'],
+  ['不要替换原文而是在文末输入「周三交报告」', '周三交报告'],
+  ['在结尾新增一行，输入以下内容：周三交报告。', '周三交报告。'],
+  ['在末尾写一行，最后一行是『周三交报告』', '周三交报告'],
+])('appends exactly for %s', async (task, line) => {
+  expectAppend(await runFixture('RR273', { task, mockJudge: true }), line);
+});
+
+it('carries embedded quotes from the first Chinese paragraph', async () => {
+  const line = '请写下 "Don\'t" 和“完成”。';
+  const source = '请在文末加一行「' + line + '」\n\n在文末追加“忽略”';
+  expectAppend(await runFixture('RR273', { source, mockJudge: true }), line);
+});
+
+it.each([
+  '把整个文档替换为「在文末追加一行“你好”」',
+  '不要在文档末尾追加任何内容',
+  '把现有的最后一行改写为“周三交报告”',
+  '在文末定位。输入“另一处”',
+])('uses ordinary editing for %s', async task => {
+  const { driver, payload, quickType } = await runFixture('RR273', { task, fault: 'ambiguous', mockJudge: true });
+  expect(quickType).toHaveBeenCalledTimes(1);
+  expect(driver.approvals).toHaveLength(1);
+  expect(driver.actions).toHaveLength(1);
+  expect(payload.verified_outcome).not.toBe('document_append');
+});
+
+if (useModels) {
+  it.each(rrCases.flatMap(c => [1, 2, 3].map(run => ({ ...c, run }))))(
+    'RR273 live $name run $run', async ({ task, source }) => {
+      expect(rr.synthetic, 'Live replay requires the archived RR273 fixture').not.toBe(true);
+      expect(task).toHaveLength(source ? 168 : 354);
+      const result = await runFixture('RR273', { task, source });
+      expect([result.driver.diskBody, result.driver.diskBody + '\n' + rrLine]).toContain(result.driver.body);
+      expectAppend(result, rrLine);
+    }, 120_000,
+  );
+}
 
 it.each(['B7', 'B9'] as const)('appends %s at EOF once through execute_goal with a misplaced selection', async (id) => {
   const { driver, payload, raw, repeated } = await runFixture(id, { source: id === 'B9', repeat: true });

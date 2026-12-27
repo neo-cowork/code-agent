@@ -5,12 +5,13 @@ const REFERENTIAL_LINE = /\bappend the requested\b[^.\r\n]*\bline at the end of 
 const QUOTES = /"[^"\r\n]*"|“[^”\r\n]*”|'[^'\r\n]*'|‘[^’\r\n]*’|「[^」\r\n]*」|『[^』\r\n]*』/g;
 const END = /末尾|文末|结尾|最后(?!一行(?:的|中|里|内))/;
 const ADD = /追加|添加|新增|加(?!载)|(?<!改|重|覆)写|输入/;
-const NEGATED = /(?:不要|不许|不得|禁止|无需|不用|不能|别|勿|不再|不)(?!替换|覆盖|修改|改动|删除).*?(?:追加|添加|新增|加|写|输入)/;
+const NEGATED = /(?:不|禁止|无需|别|勿).*?(?:追加|添加|新增|加|写|输入)/;
+const PRESERVE = /(?:不(?:要|许|得|能|用)?|禁止|无需|别|勿)(?:再|去)?(?:替换|覆盖|修改|改动|删除|更改)/g;
 const LINE_PREFIX = /(?:追加|添加|新增|加|写入?|输入|键入)(?:上|了)?\s*(?:(?:以下|下面|这|另|下列)?一?新?的?(?:行|行文字|行文本|行内容|内容|文字|文本))?\s*$/;
 const LAST_LINE = /最后一行\s*(?:是|为|应为|应该是)\s*[：:]?\s*$/;
 
 function chineseAppend(masked: string): boolean {
-  return masked.split(/[，,。；;！？!?\r\n]/).some((clause) =>
+  return masked.replace(PRESERVE, '').split(/[，,。；;！？!?\r\n]/).some((clause) =>
     END.test(clause) && ADD.test(clause) && !NEGATED.test(clause)
     && !/(?:改写|重写|覆盖|修改|替换).*最后一行|最后一行.*(?:改成|改为|替换|改写|重写)/.test(clause));
 }
@@ -30,15 +31,18 @@ function candidates(task: string): Set<string> {
   for (const row of task.split(/\r?\n/)) {
     // Preserve offsets so punctuation inside a quotation never becomes an instruction.
     const masked = row.replace(QUOTES, span => '■'.repeat(span.length));
+    let previousEnd: number | undefined;
     for (const quote of row.matchAll(QUOTES)) {
       const before = masked.slice(0, quote.index);
       const after = masked.slice(quote.index + quote[0].length);
-      if (/^\s*(?:文件|窗口|文档|这个文件|这个窗口|这个文档)/.test(after)) continue;
-      if (/\b(?:append|add) (?:the |a |this )?(?:new )?line\s*$/i.test(before)
+      if (/^\s*(?:这个|的)?(?:文件|窗口|文档)/.test(after)) continue;
+      const coordinated = previousEnd !== undefined && /^\s*(?:和|或|、|以及)\s*$/.test(before.slice(previousEnd));
+      if (coordinated || /\b(?:append|add) (?:the |a |this )?(?:new )?line\s*$/i.test(before)
         || /\b(?:append|add)\s*$/i.test(before) && /^\s*(?:at|to) the end\b/i.test(after)
         || LINE_PREFIX.test(before) || LAST_LINE.test(before)
         || (/(?:把|将)\s*$/.test(before) && /^\s*(?:这行)?(?:追加|添加|加|写入|输入)(?:到|至)/.test(after))) {
         lines.add(quote[0].slice(1, -1));
+        previousEnd = quote.index + quote[0].length;
       }
     }
     for (const colon of masked.matchAll(/[：:]/g)) {

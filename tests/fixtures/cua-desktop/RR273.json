@@ -1,0 +1,13 @@
+{
+  "synthetic": true,
+  "task": "在 TextEdit 的「活动安排.txt」文档末尾追加一行，不要替换已有文字。\n1. 定位正文。\n2. 按下 Command+End",
+  "task2": "在 TextEdit 的「活动安排.txt」文档末尾添加一行，不要替换已有文字。\n1. 确认原文为「活动安排」「准备签到表。」「布置会场。」\n2. 按下 Command+End\n3. 按回车\n4. 输入这一行：活动结束后把桌椅归位。\n确认最后一行是「活动结束后把桌椅归位。」",
+  "userRequest": "In TextEdit, add the line \"活动结束后把桌椅归位。\" at the end of the document.",
+  "root": {"provider": "cua-driver", "pid": 36951, "windowId": 4454, "appName": "TextEdit", "title": "活动安排.txt", "bounds": {"x": 213, "y": 77, "width": 656, "height": 422}, "isOnScreen": true},
+  "width": 656,
+  "height": 422,
+  "elements": [
+    {"ref": "e1", "role": "AXWindow", "label": "活动安排.txt", "frame": {"x": 213, "y": 77, "width": 656, "height": 422}, "depth": 0},
+    {"ref": "e2", "role": "AXTextArea", "label": "活动安排\n准备签到表。\n布置会场。", "value": "活动安排\n准备签到表。\n布置会场。", "frame": {"x": 213, "y": 109, "width": 656, "height": 384}, "parentRef": "e1", "depth": 1}
+  ]
+}
