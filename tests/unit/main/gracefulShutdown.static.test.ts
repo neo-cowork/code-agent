@@ -42,6 +42,9 @@ describe('T1 更新流程优雅停机', () => {
     expect(notUnixBlock, 'not(unix) 分支的 terminate_child 锚点失效').not.toBeNull();
 
     expect(notUnixBlock![0]).toContain('child.stdin.take()');
+    expect(notUnixBlock![0]).toMatch(/child\.stdin\.take\(\)[\s\S]*write_windows_stop\(pipe\)[\s\S]*wait_then_force_kill\(child, "graceful-stdin-eof"\)/);
+    expect(residentHost).toContain('pipe.write_all(b"NEO_DAEMON_STOP\\n")');
+    expect(readSrc('host/services/daemon/shellExit.ts')).toContain("const STOP_LINE = 'NEO_DAEMON_STOP';");
     // 旧的无条件强杀理由必须已被替换，防止「加了新函数但没接上」的假修复
     expect(residentHost).not.toContain('forced-sigkill-no-signal-support');
   });
@@ -105,6 +108,7 @@ describe('T1 更新流程优雅停机', () => {
       webServer
     );
     expect(guardBlock, 'CODE_AGENT_TAURI_BOOT_TOKEN 守卫块锚点失效').not.toBeNull();
+    expect(guardBlock![0]).toContain("process.stdin.on('data', stopReader.onData)");
     expect(guardBlock![0]).toContain("process.stdin.on('end'");
   });
 
@@ -148,7 +152,7 @@ describe('T1 更新流程优雅停机', () => {
 });
 
 // ── ADR-083 返修 Important 1（2026-10-13 win32 scope cut）────────────────────
-// win32 的 stdin EOF 就是 Rust 的「请退出」指令：terminate_child 关掉 stdin 写端后
+// win32 的 stop 行 + stdin EOF 就是 Rust 的「请退出」指令：terminate_child 关掉 stdin 写端后
 // wait_then_force_kill 只等 3s 就 TerminateProcess。EOF 触发的 shutdown 里
 // onShellPipeClosed 已把 shellPipeAttached 置 false，若 drain 据此走无看门狗档
 // （60s 完整宽限、不套 withCap），必被 TerminateProcess 拦腰截断，
