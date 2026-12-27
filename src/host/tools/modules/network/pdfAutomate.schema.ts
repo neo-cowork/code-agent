@@ -4,7 +4,7 @@ import type { ToolSchema } from '../../../protocol/tools';
 
 export const pdfAutomateSchema: ToolSchema = {
   name: 'PdfAutomate',
-  description: `Unified PDF automation tool combining reading, generating, compressing, merging, splitting, table extraction, and conversion.
+  description: `Unified PDF automation tool combining reading, generating, compressing, merging, splitting, and table extraction.
 
 ## Actions:
 
@@ -46,21 +46,14 @@ Parameters:
 ### extract_tables — Extract tables from PDF
 Parameters:
 - input_path (required): PDF file path
-- pages: Array of page numbers (0-indexed, optional)
-
-### convert_to_docx — Convert PDF to Word document
-Parameters:
-- input_path (required): PDF file path
-- output_path: Output DOCX file path
-- start_page: Start page (0-indexed)
-- end_page: End page (exclusive)`,
+- pages: Array of page numbers (0-indexed, optional)`,
   outputSchema: { type: 'string' },
   inputSchema: {
     type: 'object',
     properties: {
       action: {
         type: 'string',
-        enum: ['generate', 'compress', 'read', 'merge', 'split', 'extract_tables', 'convert_to_docx'],
+        enum: ['generate', 'compress', 'read', 'merge', 'split', 'extract_tables'],
         description: 'The PDF action to perform',
       },
       // generate params
@@ -70,7 +63,7 @@ Parameters:
       page_size: { type: 'string', enum: ['A4', 'Letter', 'Legal'], description: '[generate] Page size' },
       author: { type: 'string', description: '[generate] Author name' },
       // compress params
-      input_path: { type: 'string', description: '[compress/split/extract_tables/convert_to_docx] Input PDF path' },
+      input_path: { type: 'string', description: '[compress/split/extract_tables] Input PDF path' },
       quality: { type: 'string', enum: ['screen', 'ebook', 'printer', 'prepress'], description: '[compress] Quality level' },
       // read params
       file_path: { type: 'string', description: '[read] PDF file path' },
@@ -84,9 +77,6 @@ Parameters:
       // shared
       output_path: { type: 'string', description: 'Output file path' },
       overwrite: { type: 'boolean', description: 'Required as true when an output target already exists and you intend to replace it' },
-      // convert_to_docx params
-      start_page: { type: 'number', description: '[convert_to_docx] Start page (0-indexed)' },
-      end_page: { type: 'number', description: '[convert_to_docx] End page (exclusive)' },
     },
     required: ['action'],
   },
@@ -98,7 +88,7 @@ Parameters:
       pathParameter: 'output_path',
       mutation: 'overwrite',
       whenParameter: 'action',
-      whenValues: ['generate', 'compress', 'merge', 'convert_to_docx'],
+      whenValues: ['generate', 'compress', 'merge'],
     },
     {
       kind: 'path',
