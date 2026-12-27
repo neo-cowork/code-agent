@@ -391,18 +391,26 @@ describe('neo daemon stop', () => {
   });
 });
 
-// ── win32 平台裁剪（返修 2026-10-13 Important 2）────────────────────────────
-// win32 无进程身份源，锁整个不生效；status/stop 得明说「本平台不支持」，而不是
-// 对着身份永远 unknown 的 pid 文件谎称 not running / 拒绝发信号。
-describe('win32：daemon lock 不支持时的客户端口径', () => {
-  it('status：说不支持，不谎称 not running；run 名册照常读（名册与锁无关）', async () => {
+describe('win32：状态可查，禁止发送 SIGTERM', () => {
+  it('status reads the lock by default', async () => {
+    const original = process.platform;
+    try {
+      Object.defineProperty(process, 'platform', { value: 'win32', configurable: true });
+      expect((await runDaemon(['status'])).stdout()).toContain('not running (no readable pid file');
+    } finally {
+      Object.defineProperty(process, 'platform', { value: original, configurable: true });
+    }
+  });
+
+  it('status：显式关闭锁时说不支持，不谎称 not running；run 名册照常读（名册与锁无关）', async () => {
     await seedRosterDb(false);
     const live = await spawnFakeDaemon();
     const originalPlatform = process.platform;
     Object.defineProperty(process, 'platform', { value: 'win32', configurable: true });
     try {
       writePidRecord(dataDir, live.pid, psLstart(live.pid));
-      const io = await runDaemon(['status']);
+      Object.assign(WEB_DAEMON, { WINDOWS_LOCK_ENABLED: false });
+      const io = await runDaemon(['status']).finally(() => { Object.assign(WEB_DAEMON, { WINDOWS_LOCK_ENABLED: true }); });
       expect(io.stdout()).toContain('not supported on this platform');
       expect(io.stdout()).not.toContain('not running');
       expect(io.stdout()).not.toContain('cannot prove');
@@ -419,7 +427,10 @@ describe('win32：daemon lock 不支持时的客户端口径', () => {
     Object.defineProperty(process, 'platform', { value: 'win32', configurable: true });
     try {
       writePidRecord(dataDir, live.pid, psLstart(live.pid));
+      const kill = vi.spyOn(process, 'kill');
       const io = await runDaemon(['stop']);
+      expect(kill).not.toHaveBeenCalled();
+      expect(io.stdout()).toContain('no signal sent');
       expect(io.stdout()).toContain('not supported on this platform');
       expect(io.stderr()).toBe('');
       expect(process.exitCode).toBeUndefined();
