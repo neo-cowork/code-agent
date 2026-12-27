@@ -1,3 +1,5 @@
+import type { HomePage } from './homePage';
+
 // The link is @, and quoted/mentioned text is #. Resolve the noun phrase
 // attached to the link before looking for navigation to a different page.
 // A page label can be any topic; only its attachment and the relation matter.
@@ -7,11 +9,15 @@ const ZH_LABEL = `[^@#，。！？；：,.!?;:\n]{1,32}?`;
 const EN_WORD = "(?!(?:and|or|then|of|from|on|at|to|with|after|before|that|which)\\b)[a-z\\d'-]+";
 const EN_LABEL = `(?:${EN_WORD} ){0,7}${EN_WORD}`;
 // Definite self-references have no child-page relation, despite the possessive
-// particle. A site's home page is the same page only if the supplied URL is root.
+// particle. Whether a site's home page is the same page depends on the URL.
 const PAGE_NAME_END = '(?=的|写|讲|说|介绍|有|[，。！？；,.!?;]|$)';
 const SELF_PAGE = new RegExp(`@ ?的?(?:整个|整张|当前的?|这(?:个|张|篇)|同一(?:个|张)|所给的?|该|本)?(?:网页|页面)${PAGE_NAME_END}`);
 const ZH_SITE = '(?:(?:这(?:个|家)|该|本)?(?:官网|官方网站|网站))';
-const SITE_HOME = new RegExp(`@ ?的?(?:${ZH_SITE}的?)?(?:首页|主页)${PAGE_NAME_END}`);
+const SITE_HOME = [
+  // Not 首页链接 / 首页按钮, which are parts of the supplied page.
+  new RegExp(`@ ?的?(?:${ZH_SITE}的?)?(?:首页|主页)(?!面| ?的?(?:链接|按钮|入口|图标|地址|网址))`),
+  /\b(?:the )?(?:[a-z]+ )?home ?page (?:of|for|on) @|@'s home ?page\b/,
+];
 const ATTACHED_LABELS = [
   SELF_PAGE,
   // @ 这个<label>的…, @ 是一个<label>，…, 看看<page label> @.
@@ -60,20 +66,30 @@ const EN_NAMED_ONLY = new RegExp([
 
 export type PageReferent = 'supplied-page' | 'other-pages' | 'unclear';
 
-export function resolvePageReferent(text: string, atSiteRoot: boolean): { kind: PageReferent; question: string } {
+const WHEN_HOME: Record<HomePage, PageReferent> = { yes: 'supplied-page', maybe: 'unclear', no: 'other-pages' };
+
+function pointsElsewhere(question: string): boolean {
+  const english = question.replace(EN_ASKS_SUPPLIED_PAGE, '@');
+  return ZH_OTHER.test(compactChinese(question)) || EN_OTHER.test(english)
+    || (EN_PAGE_SET.test(english) && !EN_NAMED_ONLY.test(english));
+}
+
+const compactChinese = (text: string) => text.replace(/\s*([\p{Script=Han}@#])\s*/gu, '$1');
+const asLink = (text: string, label: RegExpExecArray) =>
+  (text.slice(0, label.index) + '@' + text.slice(label.index + label[0].length)).trim();
+
+export function resolvePageReferent(text: string, home: HomePage): { kind: PageReferent; question: string } {
   if (EN_LINK_TARGET.test(text)) return { kind: 'other-pages', question: text };
-  const forms = atSiteRoot ? [SITE_HOME, ...ATTACHED_LABELS] : ATTACHED_LABELS;
-  const label = forms.map(form => form.exec(text)).find(match => match && !PLURAL_LINK_TARGET.test(match[0]));
-  const question = label ? (text.slice(0, label.index) + '@' + text.slice(label.index + label[0].length)).trim() : text;
-  const zh = question.replace(/\s*([\p{Script=Han}@#])\s*/gu, '$1');
-  const englishTarget = question.replace(EN_ASKS_SUPPLIED_PAGE, '@');
-  const otherEnglishPages = EN_OTHER.test(englishTarget)
-    || (EN_PAGE_SET.test(englishTarget) && !EN_NAMED_ONLY.test(englishTarget));
-  if (ZH_OTHER.test(zh) || otherEnglishPages) {
-    return { kind: 'other-pages', question };
+  const homeLabel = SITE_HOME.map(form => form.exec(text)).find(match => match);
+  if (homeLabel) {
+    const question = asLink(text, homeLabel);
+    return { kind: pointsElsewhere(question) ? 'other-pages' : WHEN_HOME[home], question };
   }
+  const label = ATTACHED_LABELS.map(form => form.exec(text)).find(match => match && !PLURAL_LINK_TARGET.test(match[0]));
+  const question = label ? asLink(text, label) : text;
+  if (pointsElsewhere(question)) return { kind: 'other-pages', question };
   // A bare page description after the link has neither a demonstrative nor a
   // relation such as 的. It might mean the link itself or a page reached from it.
-  if (!label && BARE_ZH_PAGE_LABEL.test(zh)) return { kind: 'unclear', question };
+  if (!label && BARE_ZH_PAGE_LABEL.test(compactChinese(question))) return { kind: 'unclear', question };
   return { kind: 'supplied-page', question };
 }

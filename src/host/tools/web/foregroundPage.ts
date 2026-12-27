@@ -1,5 +1,6 @@
 import { extractUserRequest } from '../../../shared/utils/turnScaffold';
 import { isPrivateOrLocalHost } from '../../security/ssrfGuard';
+import { homePageOf } from './homePage';
 import { pageRequestKind } from './pageReadRequest';
 
 // Adjacent Chinese prose can be part of the same token as a bare Latin host.
@@ -27,11 +28,10 @@ type ForegroundPageRequest =
 export function foregroundPageRequest(text: string): ForegroundPageRequest | undefined {
   const links = text.match(/https?:\/\/[^\s<>"'，。！？、；（）]+/giu);
   if (links?.length !== 1 || (text.match(/https?:\/\//gi)?.length ?? 0) !== 1) return;
-  // An English question mark after the link can be punctuation. Never
-  // remove a question mark inside an existing query or fragment.
+  // A question mark that ends the link is punctuation: an empty query names the
+  // same page. Never remove one inside an existing query or fragment.
   const link = links[0].replace(/[.,!;)]+$/, '');
-  const candidate = /^[^?#]+\?$/.test(link) && text.trimEnd().endsWith(link)
-    ? link.slice(0, -1) : link;
+  const candidate = /^[^?#]+\?$/.test(link) ? link.slice(0, -1) : link;
   // After a slash the text may be a path: split only a known question suffix,
   // never a path or query.
   const raw = withoutAttachedQuestion(candidate, text)
@@ -40,7 +40,7 @@ export function foregroundPageRequest(text: string): ForegroundPageRequest | und
   const url = new URL(raw);
   if (!url.hostname.includes('.') && !url.hostname.includes(':')) return;
   if (isPrivateOrLocalHost(url.hostname) || /\.(?:internal|local|lan)\.?$/i.test(url.hostname)) return;
-  const kind = pageRequestKind(text.replace(raw, ' @ '), url.pathname === '/');
+  const kind = pageRequestKind(text.replace(raw, ' @ '), homePageOf(url));
   if (!kind) return;
   return kind === 'other-pages' ? { kind } : { kind, url: url.href };
 }

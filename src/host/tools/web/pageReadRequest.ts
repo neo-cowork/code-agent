@@ -2,13 +2,16 @@
 //
 // Decide by the kind of request and leave the thing asked about open:
 //   1. mask words the user only mentions, so they are never instructions;
-//   2. distinguish labels for the link from requests about other pages;
-//   3. refuse actions and other non-static work using the original wording;
-//   4. require a question or reading request, not just a link or description.
+//   2. resolve what the user allows for the link (pageAccess.ts);
+//   3. distinguish labels for the link from requests about other pages;
+//   4. refuse actions and other non-static work using the original wording;
+//   5. require a question or reading request, not just a link or description.
 // Do not list what users may ask about. A missed refusal stays contained: the
 // host binds web_fetch to this one URL, and the turn rule hands anything
 // beyond the static text to delegate_task.
 import { needsMoreThanStaticText } from './beyondOnePageRead';
+import type { HomePage } from './homePage';
+import { resolvePageAccess } from './pageAccess';
 import { resolvePageReferent, type PageReferent } from './pageReadReferent';
 
 /** Longer text is pasted material rather than a question about a page. */
@@ -38,18 +41,12 @@ const RULED_OUT: RegExp[] = [
   new RegExp(`(?:不要|不用|无需|不必|不需要|请勿|(?<=^|[${END} 请你但也先就])别)[^@${END}.]*`, 'g'),
   new RegExp(`\\b(?:do not|don't|dont|never|without|no need to)\\b[^@${END}.]*`, 'g'),
 ];
-const PAGE_RULED_OUT = [
-  /(?:不要|不用|无需|不必|别|请勿|不)(?:再|去|帮我)?(?:打开|读取?|访问|抓取?|加载|进入?|看)(?=[ @它这该那网页链，。,.]|$)/,
-  /(?:不要|不用|无需|不必|别|请勿|不)(?:再|去|帮我)?(?:联网|上网)|离线(?:回答|分析|解释|处理)/,
-  /\b(?:do not|don't|dont|never|without)\s+(?:open|read|fetch|visit|load|access|brows|go(?:ing)? to)\w*\s+(?:@|it\b|(?:the|this|that) (?:page|link|url|site))/,
-  /\b(?:do not|don't|dont|never|without|no need to)\s+(?:(?:go(?:ing)?|look(?:ing)?|search(?:ing)?) online|(?:use|using|access|accessing|search|searching|browse|browsing) (?:the )?(?:internet|web))\b|\b(?:stay|keep it|answer|explain|analy[sz]e) offline\b/,
-];
 // A question about how the user can do work is not a request to do it for them.
 const ASKS_FOR_METHOD = /\bhow (?:to|(?:do|can|should|could|would) (?:i|we))\b|(?:我|我们)(?:要|该|应该|可以|能)?(?:怎么|如何|怎样)|^(?:怎么|如何|怎样)/;
 
 // ---- 2. Clauses, second steps and requests to act --------------------------
 
-const COURTESY = /(^|[，。,!?！？；;\n»›]\s*|\.\s+)(?:(?:hi|hello|hey|ok|okay|please|kindly|so|well|just|now|also|and|then|but|can you|could you|would you|will you|(?:i|we) (?:want|need|would like)(?: you)? to|i'd like(?: you)? to|let's|let me|help me(?: to)?|go ahead and|try to|quickly|use web_?fetch to)[\s,]+|(?:你好|您好|请问|想问|请教|一下|请(?![求假])|你|直接|先|去(?![年除掉])|并且?(?![购发列非不])|最后|赶紧|我?想要?(?![知了])|我要|我需要|用 ?web_?fetch)\s*)+/g;
+const COURTESY = /(^|[，。,!?！？；;\n»›]\s*|\.\s+)(?:(?:hi|hello|hey|ok|okay|please|kindly|so|well|just|only|now|also|and|then|but|can you|could you|would you|will you|(?:i|we) (?:want|need|would like)(?: you)? to|i'd like(?: you)? to|let's|let me|help me(?: to)?|go ahead and|try to|quickly|use web_?fetch to)[\s,]+|(?:你好|您好|请问|想问|请教|一下|请(?![求假])|你|直接|先|去(?![年除掉])|并且?(?![购发列非不])|最后|赶紧|我?想要?(?![知了])|我要|我需要|用 ?web_?fetch)\s*)+/g;
 /** 帮我 / 能不能 asks Neo to act, so the verb behind it is an instruction even in a question. */
 const ZH_ASKS_NEO = /(?:(?:请(?![求假问教])|麻烦|劳驾)?你?(?:帮我|替我|帮忙)|(?<=^|[，。,!?！？；;\n])(?:请(?![求假问教])|麻烦你?|你?(?:能不能|能否|可否|可不可以|可以|能(?![量源力]))))+/g;
 const ZH_AND = /(?<![合归兼一])并且?(?![购列非不行未]|发(?![给到送布邮]))/g;
@@ -117,12 +114,13 @@ function asksAboutPage(sentences: string[]): boolean {
 
 /**
  * Classify a reading request by its referent. Undefined means the message
- * does not ask for a static read, not that the page label was ambiguous.
+ * does not ask for a static read or forbids it, not that the page label was
+ * ambiguous.
  *
  * @param request the user's message with its only link replaced by "@"
- * @param atSiteRoot whether that URL has no path beyond `/`
+ * @param home whether that URL is itself a home page
  */
-export function pageRequestKind(request: string, atSiteRoot: boolean): PageReferent | undefined {
+export function pageRequestKind(request: string, home: HomePage): PageReferent | undefined {
   if (request.length > MAX_REQUEST_LENGTH) return;
   // A link inside pasted markup such as <attachment> is material, not a request.
   if (/<([a-z][\w-]*)\b[^>]*>[^]*@[^]*<\/\1/i.test(request)) return;
@@ -130,10 +128,13 @@ export function pageRequestKind(request: string, atSiteRoot: boolean): PageRefer
   const plain = MENTIONS.reduce((text, mention) => text.replace(mention, ' # '), bare)
     .replace(/’/g, "'").replace(/\btl;dr\b/g, 'tldr').replace(/[»›]/g, ' ')
     .replace(/\s*\n\s*/g, '\n').replace(/[^\S\n]+/g, ' ').trim();
-  if (PAGE_RULED_OUT.some(form => form.test(plain))) return;
-  const text = RULED_OUT.reduce((value, form) => value.replace(form, ' # '), plain)
+  const { access, rest } = resolvePageAccess(plain);
+  if (access === 'refused') return;
+  // A question mark written against the link ends the sentence for a ban ("what
+  // is @? stay offline"). Which other work is detected does not change with it.
+  const text = RULED_OUT.reduce((value, form) => value.replace(form, ' # '), rest.replace(/@ \?(?= \S)/, '@'))
     .replace(/ +/g, ' ').replace(COURTESY, '$1').trim();
-  const referent = resolvePageReferent(text, atSiteRoot);
+  const referent = resolvePageReferent(text, home);
   if (referent.kind === 'other-pages' && ASKS_FOR_METHOD.test(text)) return;
   const zh = markChinese(text);
   const steps = parts(zh, /[，。,!?！？；;\n]/).filter(clause => /^[»›]/.test(clause));
@@ -142,5 +143,5 @@ export function pageRequestKind(request: string, atSiteRoot: boolean): PageRefer
   const instructions = sentences.filter(sentence => !EN_QUESTION.test(sentence));
   if (needsMoreThanStaticText(text, zh, instructions)) return;
   if (!asksAboutPage(sentences) && !asksAboutPage(parts(referent.question, SENTENCE_END))) return;
-  return referent.kind;
+  return access === 'unclear' ? 'unclear' : referent.kind;
 }

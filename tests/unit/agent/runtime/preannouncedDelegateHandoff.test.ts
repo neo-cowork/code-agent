@@ -35,6 +35,7 @@ import type { CanUseToolFn, ToolContext } from '../../../../src/host/protocol/to
 import { projectTurns } from '../../../../src/renderer/hooks/useTurnProjection';
 import { languages } from '../../../../src/renderer/i18n';
 import { projectBackgroundReceipts } from '../../../../src/renderer/utils/backgroundReceiptProjection';
+import { ELSEWHERE_RULED_OUT, SUPPLIED_HOME_PAGES, UNCLEAR_PAGE_QUESTIONS } from '../../tools/foregroundPage.table';
 
 const logState = vi.hoisted(() => ({
   info: vi.fn(),
@@ -498,6 +499,8 @@ describe('preannounced delegate_task foreground hand-off (single reply)', () => 
     '总结 https://example.com 列出的前三个网页，做成 PPT',
     '打开 https://example.com，点按钮后告诉我出现了什么',
     'Ask me before you summarize the first three pages listed on https://example.com',
+    ...[...SUPPLIED_HOME_PAGES, ...UNCLEAR_PAGE_QUESTIONS].map(([question]) => question),
+    ...ELSEWHERE_RULED_OUT, 'Explain https://example.com offline.',
   ])('leaves the decision to the model for %s', async (prompt) => {
     const { runtime, inferenceMock } = buildRuntimeHarness({
       locale: 'zh', userPrompt: prompt, scriptedTurns: [{ response: { type: 'text', content: '好的。' } }],

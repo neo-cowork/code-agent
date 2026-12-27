@@ -82,11 +82,55 @@ export const DESCRIBED_PAGES = [
   `${u} 的标题是什么？不要点击按钮。`,
 ];
 
-export const PAGE_QUESTIONS: Array<[string, string]> = [
-  ...REPLAYED, ...HOSTS, ...[...UNSEEN, ...NAMED_PARTS, ...DESCRIBED_PAGES].map((question): [string, string] => [question, u]),
+/** A ban on looking elsewhere says nothing against the supplied link. */
+export const ELSEWHERE_RULED_OUT = [
+  `不用上网搜，直接读 ${u} 告诉我标题`, `Read ${u} and tell me the title. Don't search the web.`,
+  `别上网查别的，就看 ${u} 写了什么`, `不要联网搜索，只读 ${u} 的第一段`, `不用去网上搜，看看 ${u} 的标题是什么`,
+  `What is the title of ${u}? No need to search the web.`, `Without searching the web, tell me what ${u} says.`,
+  `Summarize ${u} only, do not browse the web for anything else.`,
+  // Written before the access decision.
+  `不必检索别的资料，念一下 ${u} 的开头几句`, `${u} 的联系方式是什么？别去网上找别的答案`,
+  `无需联网核对，把 ${u} 的第二段抄给我`, `请勿搜索其他网站，翻译 ${u} 的副标题`,
+  `No web search please, just quote the caption on ${u}.`, `You don't need to look anything up; who signed the letter on ${u}?`,
+  `Never google it, just read ${u} and list the opening hours.`, `Translate the slogan on ${u} without consulting other sites.`,
+  // The ban names something on the link, or everything but the link.
+  `Don't open any links on ${u}, just tell me the title`, `不要搜索 ${u} 以外的内容，告诉我标题`, `告诉我 ${u} 的标题，别的网站不用看`,
 ];
 
-export const UNCLEAR_PAGE_QUESTION = `${u} 详情页写了什么？`;
+/** The page may be about being offline. That is no instruction to Neo. */
+export const OFFLINE_TOPICS = [
+  `What does ${u} say about offline maps?`, `${u} 的离线模式怎么用？`,
+  `Does the app on ${u} work offline?`, `${u} 介绍的软件不联网能用吗？`,
+];
+
+/** The supplied address is itself a home page. */
+export const SUPPLIED_HOME_PAGES: Array<[string, string]> = [
+  [`${u}/index.html 的首页写了什么`, `${u}/index.html`], [`${u}/zh/ 的首页写了什么`, `${u}/zh/`],
+  [`${u}/en 的首页讲了什么？`, `${u}/en`], [`${u}/home 的首页写了什么`, `${u}/home`],
+  [`${u}/index.php 的主页写了什么`, `${u}/index.php`], [`${u}/zh-CN/index.html 的首页写了什么`, `${u}/zh-CN/index.html`],
+  [`${u}/?lang=zh 的首页写了什么`, `${u}/?lang=zh`], [`${u} 的首页写了什么`, u],
+  // Written before the home page fact.
+  [`${u}/default.aspx 的首页有哪些栏目？`, `${u}/default.aspx`], [`概括 ${u}/ja/index.htm 的主页`, `${u}/ja/index.htm`],
+  [`${u}/fr-CA 这个网站的首页讲了什么`, `${u}/fr-CA`], [`翻译 ${u}/HOME 的首页标语`, `${u}/HOME`],
+  [`What does the home page of ${u}/de/ announce?`, `${u}/de/`], [`Summarize the homepage of ${u}/index.htm`, `${u}/index.htm`],
+  [`Who is quoted on the home page of ${u}/pt-BR/index.html?`, `${u}/pt-BR/index.html`],
+  [`List the headings on the home page of ${u}/Default.aspx`, `${u}/Default.aspx`],
+];
+
+export const PAGE_QUESTIONS: Array<[string, string]> = [
+  ...REPLAYED, ...HOSTS, ...SUPPLIED_HOME_PAGES,
+  ...[...ELSEWHERE_RULED_OUT, ...OFFLINE_TOPICS].map((question): [string, string] => [question, u]),
+  ...[...UNSEEN, ...NAMED_PARTS, ...DESCRIBED_PAGES].map((question): [string, string] => [question, u]),
+];
+
+/** Neo may read the supplied page. The host must not start anything for these. */
+export const UNCLEAR_PAGE_QUESTIONS: Array<[string, string]> = [
+  [`${u} 详情页写了什么？`, u],
+  // No network, but read this link.
+  [`不用上网，直接读 ${u} 告诉我标题`, u], [`Read ${u} offline and tell me the title.`, u],
+  // A section root may or may not be what the user calls the home page.
+  [`${u}/docs/ 的首页写了什么`, `${u}/docs/`], [`Summarize the home page of ${u}/docs/`, `${u}/docs/`],
+];
 
 /** Work beyond one static read. These stay on the background route. */
 export const BACKGROUND_REQUESTS: string[] = [
@@ -111,4 +155,7 @@ export const BACKGROUND_REQUESTS: string[] = [
   `How do I summarize the pages linked from ${u}?`, `我该怎么总结 ${u} 链接到的详情页？`,
   `Summarize the pages ${u} links to`, `Summarize all the pages ${u} links to`, `What do the pages ${u} links to say?`,
   `Summarize the article ${u} links to`, `${u} 这个网站的注册页写了什么？`, `${u}/article 这个官网的首页讲了什么？`,
+  `Explain ${u} offline.`, `Offline, what is ${u}?`, `离线状态下解释 ${u} 是什么`, `What is ${u}? No internet access, please.`,
+  `What is ${u}? Please stay offline.`, `Explain ${u}. Don't open the link.`,
+  `Summarize the home page of ${u}/article`,
 ];
