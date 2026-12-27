@@ -21,10 +21,7 @@ import { withMemoryBackgroundGuidance } from '../../../memory/memoryContextGuida
 import { buildFailureJournalBlock } from '../../../lightMemory/failureJournal';
 import { loadRelevantSkills, buildSkillInjectionBlock } from '../../../lightMemory/skillLoader';
 import { getRepoMap } from '../../../context/repoMap';
-import {
-  DEFAULT_COMPRESSION_PIPELINE_ENABLED,
-  getCompressionPipelineOverride,
-} from '../../../context/compressionPipeline';
+import { DEFAULT_COMPRESSION_PIPELINE_ENABLED, getCompressionPipelineOverride } from '../../../context/compressionPipeline';
 import { buildSessionMetadataBlock } from '../../../lightMemory/sessionMetadata';
 import { appendPinnedLibraryPromptBlock, getSessionPinFingerprint } from './libraryPins';
 import { injectRuntimeModelIdentity } from './runtimeModelIdentity';
