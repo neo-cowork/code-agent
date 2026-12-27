@@ -77,6 +77,9 @@ describe('delivery errors in run history', () => {
       locale === 'zh' ? '送达未确认，请先查看收件会话。' : 'Delivery unconfirmed. Check the receiving conversation.',
     );
 
+    rerender(<CronExecutionDetail execution={execution({ status: 'failed', error })} />);
+    expect(screen.getByTestId('cron-failure-sentence').textContent).toBe(failed);
+
     rerender(<CronExecutionDetail execution={execution({ status: 'failed', error: 'exit 1\n' + error })} />);
     expect(screen.getByTestId('cron-failure-sentence').textContent).toBe(failed);
   });

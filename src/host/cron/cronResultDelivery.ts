@@ -1,4 +1,4 @@
-import { CRON_RESULT_PUSH_FAILURE_PREFIX } from '../../shared/constants/cronErrors';
+import { CRON_RESULT_PUSH_FAILURE_PREFIX } from '../../shared/i18n/storedLabels';
 import { createHash } from 'node:crypto';
 import type { JevSystemOneCall } from '../../shared/constants/jevQuestions';
 import { guardLongReport, isCronPushUnchanged } from './cronPushChangeGate';

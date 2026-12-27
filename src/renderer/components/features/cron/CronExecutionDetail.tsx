@@ -2,7 +2,8 @@ import { getDisplaySessionTitle } from '../../../utils/sessionPresentation';
 import React, { useEffect, useRef, useState } from 'react';
 import type { AwaitingApprovalRun } from '@shared/contract/sessionAutomation';
 import type { CronJobDefinition, CronJobExecution, CronPermissionDeniedReason } from '@shared/contract';
-import { CRON_CLOUD_RUN_CANCELLED_BY_OPERATOR, CRON_RESULT_PUSH_FAILURE_PREFIX } from '@shared/constants/cronErrors';
+import { CRON_CLOUD_RUN_CANCELLED_BY_OPERATOR } from '@shared/constants/cronErrors';
+import { CRON_RESULT_PUSH_FAILURE_PREFIX } from '@shared/i18n/storedLabels';
 import { findConnectorToolMetadata } from '@shared/contract/workbenchTools';
 import { CRON_MEMORY_SAVE_DECLINED, CRON_MEMORY_CHANGE_ACTION, CRON_MEMORY_SAVED } from '@shared/i18n/cronMemoryOutcome';
 import {
