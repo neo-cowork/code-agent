@@ -29,7 +29,7 @@ export function emitContextCompressionSignal(
   }]);
 }
 
-export function emitOverflowRecoverySignal(ctx: ContextAssemblyCtx, tokensBefore: number): void {
+export function emitOverflowRecoverySignal(ctx: ContextAssemblyCtx, tokensBefore: number | undefined): void {
   emitContextCompressionSignal(ctx, {
     kind: 'overflow-recovery',
     code: 'overflow-recovery-started',
