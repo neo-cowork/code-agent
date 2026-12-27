@@ -64,6 +64,7 @@ interface ProactivityCopy {
   syncDone: (registered: number, removed: number) => string;
   syncSkipped: string;
   syncLine: (status: string) => string;
+  wakeUpdated: (cadence: string) => string;
   confirmHint: string;
 }
 
@@ -88,6 +89,7 @@ const COPY: Record<HostUiLocale, ProactivityCopy> = {
     syncDone: (registered, removed) => `已同步（注册/更新 ${registered}、移除 ${removed}）`,
     syncSkipped: '本次未同步（下次启动兜底）',
     syncLine: (status) => `定时任务同步：${status}。`,
+    wakeUpdated: (cadence) => `该角色的定时唤醒任务已更新为${cadence}。请说明新的唤醒时间。`,
     confirmHint: '请用一句话向用户确认改动已生效。',
   },
   en: {
@@ -110,6 +112,7 @@ const COPY: Record<HostUiLocale, ProactivityCopy> = {
     syncDone: (registered, removed) => `synced (registered/updated ${registered}, removed ${removed})`,
     syncSkipped: 'not synced this time (will catch up on next start)',
     syncLine: (status) => `Scheduled task sync: ${status}. `,
+    wakeUpdated: (cadence) => `Scheduled wake updated to ${cadence}. Include the new wake time. `,
     confirmHint: 'Confirm to the user in one sentence that the change is in effect.',
   },
 };
@@ -372,12 +375,15 @@ export async function executeSetRoleProactivity(
       topicsInclude: nextTopicsInclude,
       topicsExclude: nextTopicsExclude,
     });
+    // Sync covers all roles. Its total alone cannot confirm this role's new schedule.
+    const dailyWakeUpdated = onceADay && synced?.registered.includes(roleId) && proactivity.cadence === nextCadence;
     onProgress?.({ stage: 'completing', percent: 100 });
     return {
       ok: true,
       output:
         copy.success(roleName, restatement) +
         copy.syncLine(synced ? copy.syncDone(synced.registered.length, synced.removed.length) : copy.syncSkipped) +
+        (dailyWakeUpdated ? copy.wakeUpdated(cadenceLabel(proactivity.cadence, locale)) : '') +
         copy.confirmHint,
       meta: { roleId, changed: true, proactivity, synced },
     };

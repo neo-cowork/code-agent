@@ -237,7 +237,9 @@ describe('set_role_proactivity（真实 configService，临时数据目录）', 
     expect(hint).toMatchObject({
       forceConfirm: true, details: { before: current, after: retained, preview: { summary: reason }, changes: reason },
     });
+    const wakeChanged = language === 'zh' ? '定时唤醒任务已更新为每天 09:00' : 'Scheduled wake updated to Daily at 09:00';
     expect(levelOnly.ok && levelOnly.output).toContain(label);
+    expect(levelOnly.ok && levelOnly.output).not.toContain(wakeChanged);
     expect(await readStoredOverride(roleId)).toMatchObject(retained);
     expect(cronJobs.updated).toHaveLength(0);
     expect(cronJobs.created).toHaveLength(0);
@@ -256,6 +258,7 @@ describe('set_role_proactivity（真实 configService，临时数据目录）', 
     expect(allow).toHaveBeenCalledTimes(2);
     expect(allow.mock.calls[1][3]).toMatchObject({ forceConfirm: true, details: { before: retained, after: daily } });
     expect(approved.ok).toBe(true);
+    expect(approved.ok && approved.output).toContain(wakeChanged);
     expect(await readStoredOverride(roleId)).toMatchObject(daily);
     expect(cronJobs.updated).toEqual([{ id: 'wake', patch: { schedule: { type: 'cron', expression: daily.cadence } } }]);
     expect(cronJobs.created).toHaveLength(0);
