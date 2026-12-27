@@ -90,14 +90,11 @@ import {
   REQUIRED_REPAIR_TRIM_CANDIDATES,
 } from './promptBudget';
 import { buildSpaceContextPrompt } from '../../../prompts/spaceContextPrompt';
-import { getConfigService } from '../../../services/core/configService';
 import { IPC_CHANNELS } from '../../../../shared/ipc';
 import type { AgentNoticeEvent } from '../../../../shared/ipc/handlers';
-import { applyHistoricalImageBudget } from './imageBudget';
-import { projectReadTranscriptEntries } from '../../../context/readResultProjection';
 import { getRuntimeAssemblyCache } from './runtimeAssemblyCache';
 import { projectContextRecovery } from './inferenceContextRecovery';
-import { buildInterventionAdjustedEntries } from './transcriptProjection';
+import { buildInterventionAdjustedEntries, projectRequestEntries } from './transcriptProjection';
 import { flattenTransparentImagesInModelMessages } from '../../../services/media/visionImageAlpha';
 import { applyAutoHandoffOriginalRecall, canUseOriginalRecallForRun, recallAnswerReminder } from './handoffOriginalRecall';
 
@@ -132,14 +129,6 @@ interface DynamicPromptParts {
 
 function getLastUserMessage(ctx: ContextAssemblyCtx): Message | undefined {
   return [...ctx.runtime.messages].reverse().find((message) => message.role === 'user');
-}
-
-function readImageBudgetLocale(): 'zh' | 'en' {
-  try {
-    return getConfigService().getSettings().ui.language === 'en' ? 'en' : 'zh';
-  } catch {
-    return 'zh';
-  }
 }
 
 async function broadcastImageBudgetNotice(event: AgentNoticeEvent): Promise<void> {
@@ -998,14 +987,7 @@ export async function buildModelMessages(ctx: ContextAssemblyCtx): Promise<Model
   contextApiView = applyArchiveHydration(contextApiView, ctx.runtime.contextHealth.compressionState, ctx.runtime.sessionId);
   // Project duplicate Read output only after compression. The transcript and
   // persisted tool results remain unchanged for UI, audit, and callers.
-  contextApiView = projectReadTranscriptEntries(contextApiView);
-
-  const currentUserMessageId = getLastUserMessage(ctx)?.id;
-  const imageBudgetResult = applyHistoricalImageBudget(contextApiView, {
-    modelConfig: ctx.runtime.modelConfig,
-    currentUserMessageId,
-    locale: readImageBudgetLocale(),
-  });
+  const imageBudgetResult = projectRequestEntries(ctx, contextApiView);
   contextApiView = imageBudgetResult.entries;
   if (imageBudgetResult.omittedImages > 0) {
     logger.info('[ContextAssembly] Historical images omitted by request budget', {
@@ -1017,7 +999,7 @@ export async function buildModelMessages(ctx: ContextAssemblyCtx): Promise<Model
       currentImagesExceedBudget: imageBudgetResult.currentImagesExceedBudget,
     });
     const cache = getRuntimeAssemblyCache(ctx);
-    const noticeKey = `${currentUserMessageId ?? ''}:${imageBudgetResult.family}:${imageBudgetResult.omittedImages}`;
+    const noticeKey = `${getLastUserMessage(ctx)?.id ?? ''}:${imageBudgetResult.family}:${imageBudgetResult.omittedImages}`;
     if (cache.imageBudgetNoticeKey !== noticeKey) {
       cache.imageBudgetNoticeKey = noticeKey;
       void broadcastImageBudgetNotice({

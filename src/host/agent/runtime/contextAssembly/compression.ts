@@ -49,7 +49,7 @@ import { getHostTurnProgress } from '../../../../shared/i18n/hostTurnProgress';
 import { getHostUiLocale } from '../../../config/hostUiLocale';
 import { getCheckpointWriterService } from '../../checkpointWriterService';
 import { keepToolPairsTogether, recentMessagesStart } from '../../../context/recentMessages';
-import { buildInterventionAdjustedEntries } from './transcriptProjection';
+import { buildInterventionAdjustedEntries, projectRequestEntries } from './transcriptProjection';
 
 let toolDefTokensCache: { signature: string; tokens: number } | null = null;
 
@@ -634,12 +634,16 @@ export async function checkAndAutoCompress(
   }
 }
 
-/** 落库历史在下一次请求里的样子，已折叠、已剪掉的部分按当前压缩状态套用。 */
+/**
+ * 落库历史在下一次请求里的样子：已折叠、已剪掉的部分按当前压缩状态套用，再走请求组装同一套投影，
+ * 否则重复 Read 和超预算的历史图片会被多算，白白多降一级。只用来估算，不写回落库历史。
+ */
 function readStoredHistory(ctx: ContextAssemblyCtx): ContextTranscriptEntry[] {
   const { entries, interventions } = buildInterventionAdjustedEntries(ctx, ctx.runtime.messages);
-  return new ProjectionEngine().projectMessages(
+  const projected = new ProjectionEngine().projectMessages(
     entries, ctx.runtime.contextHealth.compressionState, getProtectedMessageIds(interventions),
   ) as ContextTranscriptEntry[];
+  return projectRequestEntries(ctx, projected).entries;
 }
 
 /**

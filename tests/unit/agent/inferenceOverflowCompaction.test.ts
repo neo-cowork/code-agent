@@ -8,6 +8,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Message } from '../../../src/shared/contract';
+import { IPC_CHANNELS } from '../../../src/shared/ipc';
 import { ArtifactState } from '../../../src/host/agent/runtime/artifactState';
 import { ContextAssembly } from '../../../src/host/agent/runtime/contextAssembly';
 import { ContextHealthState } from '../../../src/host/agent/runtime/contextHealthState';
@@ -27,6 +28,7 @@ import { countContextTokens } from '../../../src/host/context/layers/contextShri
 import { estimateTokens } from '../../../src/host/context/tokenEstimator';
 import { CompressionPipeline } from '../../../src/host/context/compressionPipeline';
 import { CompressionState } from '../../../src/host/context/compressionState';
+import { onRendererPush } from '../../../src/host/platform/windowBridge';
 import { DEFAULT_SETTINGS } from '../../../src/host/services/core/configDefaults';
 import { ContextLengthExceededError } from '../../../src/host/model/types';
 import type { ModelMessage } from '../../../src/host/agent/loopTypes';
@@ -647,6 +649,140 @@ describe('postTokens recounted after each level against the target', () => {
       expect(appliedLevels(runtime)).toEqual([0, 1, 2]);
       expect(preserveCounts()).toEqual([10, 6]);
     });
+  });
+});
+
+describe('postTokens counts what the request really carries', () => {
+  beforeEach(() => {
+    vi.stubEnv('CODE_AGENT_MODEL_ENGINE', 'legacy');
+    vi.mocked(compactMessagesWithSummary).mockClear();
+    vi.mocked(compactModelSummarizeWithMetadata).mockReset().mockResolvedValue({
+      // A summary is rejected unless it names the files the history worked on.
+      summary: HANDOFF.replace('## Files And Changes\nNone.', '## Files And Changes\nRead /work/sales.csv.'),
+      metadata: { provider: 'zhipu', model: 'glm-5.3-flash', useMainModel: false },
+    } as never);
+  });
+  afterEach(() => vi.unstubAllEnvs());
+
+  const RECEIPT = '[Read already shown';
+  const OMITTED = '张较早的历史图片';
+  const SHEET = Array.from({ length: 180 }, (_, line) => `${line + 1}\tregion-${line},total,${line * 37}`).join('\n');
+
+  /** The agent reads one sheet of about 1.8K tokens four times while it answers. A changed sheet has a new digest. */
+  function rereadingSheet(digestOf: (round: number) => string): Message[] {
+    const history = longChat();
+    // Large enough that summarizing it at level 1 pays off.
+    history[29] = { ...history[29], content: `Reply 14: ${FILLER.repeat(4)}` };
+    for (let round = 0; round < 4; round += 1) {
+      const id = `read-${round}`;
+      const digest = digestOf(round);
+      history.push(
+        {
+          id: `call-${round}`, role: 'assistant', content: '', timestamp: 1_700_000_002_000 + round * 2,
+          toolCalls: [{ id, name: 'Read', arguments: { file_path: '/work/sales.csv', offset: 1, limit: 2000 } }],
+        },
+        {
+          id: `sheet-${round}`, role: 'tool', content: '', timestamp: 1_700_000_002_001 + round * 2,
+          toolResults: [{
+            toolCallId: id, success: true, output: `Read version digest: ${digest}\n${SHEET}`,
+            metadata: { digest, shownRange: { startLine: 1, endLine: 180, totalLines: 180 } },
+          }],
+        });
+    }
+    return history;
+  }
+
+  /** The last four rounds before the active request each carry 40 screenshots of 560 by 560. */
+  function screenshotChat(): Message[] {
+    const header = Buffer.alloc(24);
+    header.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+    header.writeUInt32BE(560, 16);
+    header.writeUInt32BE(560, 20);
+    const data = header.toString('base64');
+    return longChat().map((message) => message.role === 'user' && Number(message.id.split('-')[1]) >= 11 ? {
+      ...message,
+      attachments: Array.from({ length: 40 }, (_, index) => ({
+        id: `${message.id}-shot-${index}`, type: 'image' as const, category: 'image' as const,
+        name: `shot-${index}.png`, size: header.length, mimeType: 'image/png', data,
+      })),
+    } : message);
+  }
+
+  /** One rejection by a provider with the given window, then an answer. Also reports the level the retry was sent at. */
+  async function recover(history: Message[], windowTokens: number) {
+    const driven = drive(history);
+    // At most 90 images fit in one request of this provider family.
+    Object.assign(driven.runtime.modelConfig, { provider: 'claude', model: 'claude-sonnet' });
+    let sentAtLevel: number | undefined;
+    driven.provider
+      .mockRejectedValueOnce(new ContextLengthExceededError(windowTokens * 2, windowTokens, 'claude'))
+      .mockImplementation(async () => {
+        sentAtLevel = driven.assembly['inferenceRecovery'].contextOverflow?.level;
+        return { type: 'text', content: 'done' };
+      });
+    await expect(driven.assembly.inference()).resolves.toMatchObject({ content: 'done' });
+    expect(driven.provider).toHaveBeenCalledTimes(2);
+    return { ...driven, sentAtLevel, request: JSON.stringify(driven.provider.mock.calls[1][0]) };
+  }
+
+  it.each([
+    { name: 'repeated reads of one file', history: () => rereadingSheet(() => 'a1b2c3d4e5f60718'), windowTokens: 8_000, mark: RECEIPT },
+    { name: 'images over the provider image budget', history: screenshotChat, windowTokens: 55_000, mark: OMITTED },
+  ])('stays at level 0 when only the raw size of $name is over the target', async ({ history, windowTokens, mark }) => {
+    const original = history();
+    const { messages, runtime, request, sentAtLevel } = await recover(history(), windowTokens);
+
+    expect(preserveCounts()).toEqual([10]);
+    expect(messages).toHaveLength(1 + 10);
+    expect(messages.slice(-10)).toEqual(original.slice(-10));
+    expect(sentAtLevel).toBe(0);
+    expect(appliedLevels(runtime)).toEqual([0]);
+    expect(request).toContain(mark);
+  });
+
+  it.each([
+    { name: 'reads of a file that changed every time', history: () => rereadingSheet((round) => `a1b2c3d4e5f6071${round}`), windowTokens: 8_000, counts: [10, 6], kept: 9 },
+    { name: 'images within the budget', history: screenshotChat, windowTokens: 25_000, counts: [10, 6, 3], kept: 3 },
+  ])('still steps up when $name are over the target too', async ({ history, windowTokens, counts, kept }) => {
+    const { messages, runtime, sentAtLevel } = await recover(history(), windowTokens);
+
+    expect(preserveCounts()).toEqual(counts);
+    // The active request and every step after it stay in the stored history at any level.
+    expect(messages).toHaveLength(1 + kept);
+    expect(sentAtLevel).toBe(counts.length - 1);
+    expect(appliedLevels(runtime)).toEqual([counts.length - 1]);
+  });
+
+  it.each([
+    { name: 'reads', history: () => rereadingSheet(() => 'a1b2c3d4e5f60718'), targetTokens: 7_000, notices: 0 },
+    { name: 'images', history: screenshotChat, targetTokens: 50_000, notices: 1 },
+  ])('estimates $name without touching the stored messages or telling the user', async ({ history, targetTokens, notices }) => {
+    const original = history();
+    const { assembly, runtime, provider, messages } = drive(history());
+    Object.assign(runtime.modelConfig, { provider: 'claude', model: 'claude-sonnet' });
+    const pushed: unknown[] = [];
+    const unsubscribe = onRendererPush((channel, data) => {
+      if (channel === IPC_CHANNELS.AGENT_NOTICE) pushed.push(data);
+    });
+    try {
+      await assembly.checkAndAutoCompress({ providerConfirmedOverflow: true, shrink: { level: 0, targetTokens } });
+      // The notice is sent from a dynamic import, so give a wrong one time to arrive.
+      await import('../../../src/host/platform/windowBridge');
+      await new Promise((resolve) => { setImmediate(resolve); });
+      expect(preserveCounts()).toEqual([10]);
+      // The summary was written from the full history, and the ten kept messages are the originals.
+      expect(vi.mocked(compactMessagesWithSummary).mock.calls[0][0].messages.slice(-10)).toEqual(original.slice(-10));
+      expect(messages.slice(-10)).toEqual(original.slice(-10));
+      expect(JSON.stringify([messages, runtime.persistMessage.mock.calls])).not.toMatch(/\[Read already shown|张较早的历史图片/);
+      expect(pushed).toEqual([]);
+
+      // The real request still tells the user about images it leaves out.
+      provider.mockResolvedValue({ type: 'text', content: 'done' });
+      await assembly.inference();
+      await vi.waitFor(() => expect(pushed).toHaveLength(notices));
+    } finally {
+      unsubscribe();
+    }
   });
 });
 
