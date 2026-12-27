@@ -22,6 +22,15 @@ export const thinkingStepsZh = {
       addressNotAllowed: '这个地址不能作为网页打开',
       delegationRejected: '这次交接没有成功，没有交接出去，请稍后再试',
     },
+    unchangedTask: {
+      steer: '没有调整后台任务',
+      cancel: '没有取消后台任务',
+      reasons: {
+        not_created: '后台同时能做的任务已经满了，也没有加入排队',
+        missing: '没有找到对应的进行中任务',
+        ambiguous: '符合的任务不止一个，要先说明是哪一个',
+      },
+    },
     glob: {
       running: {
         extension: '正在查找 .{extension} 文件',
@@ -65,6 +74,15 @@ export const thinkingStepsEn = {
       networkError: 'Network request failed',
       addressNotAllowed: 'This address cannot be opened as a web page',
       delegationRejected: 'This hand-off did not go through, so nothing was handed over. Try again in a moment.',
+    },
+    unchangedTask: {
+      steer: 'No background task was adjusted',
+      cancel: 'No background task was cancelled',
+      reasons: {
+        not_created: 'Background work is already full, and this task was not queued',
+        missing: 'No matching task is in progress',
+        ambiguous: 'More than one task matches, so say which one',
+      },
     },
     glob: {
       running: {

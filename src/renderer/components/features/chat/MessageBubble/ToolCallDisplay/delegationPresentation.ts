@@ -324,13 +324,26 @@ export function deriveDelegationPresentation(
   return { ...presentation, retryTitle };
 }
 
-// A declined request has no task ID or ledger row. Never infer it from translated output.
+type UnchangedTaskOutcome = 'declined' | 'not_created' | 'missing' | 'ambiguous';
+const UNCHANGED_TASK_OUTCOMES: ReadonlySet<unknown> = new Set<UnchangedTaskOutcome>(['declined', 'not_created', 'missing', 'ambiguous']);
+
+/** A successful task command that started or changed no task. Never infer it from translated output. */
+export function unchangedTaskReceipt(
+  metadata: Record<string, unknown> | undefined,
+): { outcome: UnchangedTaskOutcome; name: string } | undefined {
+  const receipt = metadata?.sessionTask as { outcome?: unknown; shortName?: unknown } | undefined;
+  if (!UNCHANGED_TASK_OUTCOMES.has(receipt?.outcome)) return undefined;
+  return {
+    outcome: receipt?.outcome as UnchangedTaskOutcome,
+    name: typeof receipt?.shortName === 'string' ? receipt.shortName.trim() : '',
+  };
+}
+
+// A declined request has no task ID or ledger row.
 export function declinedTaskName(name: string, metadata: Record<string, unknown> | undefined): string | undefined {
   if (name !== 'delegate_task') return;
-  const receipt = metadata?.sessionTask as { outcome?: unknown; shortName?: unknown } | undefined;
-  if (receipt?.outcome === 'declined' && typeof receipt.shortName === 'string' && receipt.shortName.trim()) {
-    return displayPaths(receipt.shortName.trim());
-  }
+  const receipt = unchangedTaskReceipt(metadata);
+  if (receipt?.outcome === 'declined' && receipt.name) return displayPaths(receipt.name);
 }
 
 function derivePresentation(

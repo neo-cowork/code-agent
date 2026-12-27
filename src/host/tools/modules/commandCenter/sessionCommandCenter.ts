@@ -123,6 +123,11 @@ function describeReferenceFailure(result: SessionTaskReferenceResult, action: st
   return '';
 }
 
+/** Marks a successful answer after which no task was started or changed: the interface cannot tell from the translated output. */
+function unchangedTaskMeta(outcome: 'not_created' | 'missing' | 'ambiguous', shortName?: string): Record<string, unknown> {
+  return { sessionTask: { outcome, ...(shortName ? { shortName } : {}), tasks: [] } };
+}
+
 async function permit(
   schemaName: string,
   args: Record<string, unknown>,
@@ -534,7 +539,9 @@ export async function executeSteerTask(
   const instruction = stringArg(args, 'instruction');
   if (!instruction) return { ok: false, error: 'instruction is required', code: 'INVALID_ARGS' };
   const result = await getSessionCommandCenter().steer(session, stringArg(args, 'target') || undefined, instruction);
-  if (result.outcome !== 'resolved') return { ok: true, output: describeReferenceFailure(result, '转向', session) };
+  if (result.outcome !== 'resolved') {
+    return { ok: true, output: describeReferenceFailure(result, '转向', session), meta: unchangedTaskMeta(result.outcome) };
+  }
   return { ok: true, output: `已把新要求投递给「${result.task.shortName}」；它是否完成仍以后台结果回来为准。` };
 }
 
@@ -548,7 +555,9 @@ export async function executeCancelTask(
   const session = requireSession(ctx);
   if (typeof session !== 'string') return session;
   const result = await getSessionCommandCenter().cancel(session, stringArg(args, 'target') || undefined);
-  if (result.outcome !== 'resolved') return { ok: true, output: describeReferenceFailure(result, '取消', session) };
+  if (result.outcome !== 'resolved') {
+    return { ok: true, output: describeReferenceFailure(result, '取消', session), meta: unchangedTaskMeta(result.outcome) };
+  }
   const verb = result.task.status === 'cancelled' ? '已取消' : '正在取消';
   return { ok: true, output: `${verb}「${result.task.shortName}」；只有后台结果回来后才能说它已经停下。` };
 }
@@ -640,8 +649,14 @@ function moduleFor(
   return { schema, createHandler: () => new Handler(schema, executeFn) };
 }
 
-export const delegateTaskModule = moduleFor(delegateTaskSchema, (args, ctx, canUseTool, onProgress) =>
-  executeDelegateTask(args, ctx, canUseTool, onProgress, { includeTaskIds: true }));
+export const delegateTaskModule = moduleFor(delegateTaskSchema, async (args, ctx, canUseTool, onProgress) => {
+  const result = await executeDelegateTask(args, ctx, canUseTool, onProgress, { includeTaskIds: true });
+  // Every success that started, queued, reused or declined a task says so in sessionTask. The rest created
+  // nothing: the full-queue card got no usable answer, or the task to replace could not be stopped.
+  if (!result.ok || result.meta?.sessionTask) return result;
+  const shortName = normalizeSessionTaskShortName(stringArg(args, 'short_name'), stringArg(args, 'title'));
+  return { ...result, meta: { ...result.meta, ...unchangedTaskMeta('not_created', shortName) } };
+});
 export const steerTaskModule = moduleFor(steerTaskSchema, executeSteerTask);
 export const cancelTaskModule = moduleFor(cancelTaskSchema, executeCancelTask);
 export const taskStatusModule = moduleFor(taskStatusSchema, executeTaskStatus);

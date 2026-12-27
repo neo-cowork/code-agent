@@ -3,6 +3,7 @@ import type { TraceNode } from '@shared/contract/trace';
 import type { ToolCall } from '@shared/contract';
 import { findConnectorIdForToolName } from '@shared/contract/workbenchTools';
 import { humanizeInternalText } from '@shared/humanizeInternalText';
+import { cloudBudgetReason } from '@shared/i18n/cloudBudget';
 import type { Translations } from '../i18n';
 import { interpolatePlural } from '../i18n/interpolate';
 import { useAppStore } from '../stores/appStore';
@@ -24,6 +25,7 @@ import { getToolPreflightKind, toolPreflightCopy } from './toolPreflightPresenta
 import { readHelperOutcomes } from './helperOutcomeCopy';
 import { getHumanToolLabel } from './toolHumanLabel';
 import { computerStepLabelArgs } from './computerStepApp';
+import { unchangedTaskReceipt } from '../components/features/chat/MessageBubble/ToolCallDisplay/delegationPresentation';
 
 type ThinkingStepState =
   | 'running'
@@ -279,6 +281,39 @@ function prefixConnectorIfNeeded(name: string, step: string, t: Translations): s
   return step.startsWith(`${connector} · `) ? step : `${connector} · ${step}`;
 }
 
+/**
+ * The host also answers with success when it started or changed nothing: the user declined the
+ * task, no task matched, or the budget stopped it. Such a call did not do what its name says.
+ */
+function describeUnchangedCall(
+  toolCall: NonNullable<TraceNode['toolCall']>,
+  args: Record<string, unknown> | undefined,
+  t: Translations,
+  language: 'zh' | 'en',
+): Pick<ThinkingStepRow, 'state' | 'label'> | undefined {
+  const { name, success, result: output, metadata } = toolCall;
+  if (success !== true) return undefined;
+  if (name === 'delegate_session') {
+    const block = parseDelegateSessionReceipt({ success, output, metadata })?.budgetBlock;
+    if (!block) return undefined;
+    const action = humanizeToolStep(name, args, t, undefined, 'failed');
+    return { state: 'failed', label: `${action} · ${cloudBudgetReason(block, language)}` };
+  }
+  const receipt = unchangedTaskReceipt(metadata);
+  if (!receipt) return undefined;
+  const copy = t.thinkingSteps.unchangedTask;
+  const reason = receipt.outcome === 'declined'
+    ? t.chat.delegationReceipt.declinedDetail
+    : copy.reasons[receipt.outcome];
+  if (name === 'delegate_task') {
+    const title = receipt.name || (typeof args?.title === 'string' ? args.title.trim() : '');
+    const action = t.chat.delegationReceipt.headlines.declined.replace('{name}', () => title);
+    return { state: 'not-run', label: `${action} · ${reason}` };
+  }
+  const action = name === 'cancel_task' ? copy.cancel : name === 'steer_task' ? copy.steer : undefined;
+  return action ? { state: 'not-run', label: `${action} · ${reason}` } : undefined;
+}
+
 function formatThinkingStepRow(
   node: TraceNode,
   toolCall: ToolCall,
@@ -326,6 +361,9 @@ function formatThinkingStepRow(
     const line = globAction ? `${interruptedStatus.terminal} · ${globAction}` : interruptedStatus.line;
     return { id: tc.id, state: 'interrupted', label: humanizeInternalText(line, language).text };
   }
+
+  const unchanged = stepState === 'done' ? describeUnchangedCall(tc, safeArgs, t, language) : undefined;
+  if (unchanged) return { id: tc.id, ...unchanged };
 
   const effectiveStatus = stepState === 'waiting-approval'
     ? 'pending-approval'

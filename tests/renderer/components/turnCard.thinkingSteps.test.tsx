@@ -4,7 +4,9 @@ import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { AgentFailureCode } from '../../../src/shared/contract/agentFailure';
 import type { Message, ToolCall } from '../../../src/shared/contract';
+import type { CloudBudgetBlock } from '../../../src/shared/contract/cloudBudget';
 import type { TraceNode, TraceTurn } from '../../../src/shared/contract/trace';
+import { cloudBudgetReason } from '../../../src/shared/i18n/cloudBudget';
 
 vi.mock('../../../src/renderer/components/features/chat/TraceNodeRenderer', () => ({
   TraceNodeRenderer: ({ node }: { node: { type: string; content?: string } }) => (
@@ -820,6 +822,82 @@ describe('ThinkingDigestBanner — steps mode (Acceptance ①②③)', () => {
       cleanup();
     }
   });
+
+  // The host answers these calls with success, although it started or changed nothing.
+  // Receipt shapes: sessionCommandCenter.ts and delegateSession.ts.
+  const taskArgs = { title: '整理 /Users/someone/.code-agent/uploads/u1/合同.pdf 的要点', short_name: '整理合同', lane_key: 'l', submission_key: 's', prompt: 'p' };
+  const noChange = (name: string, args: Record<string, unknown>, sessionTask: Record<string, unknown>): StepCall => (
+    { name, arguments: args, result: { success: true, output: 'opaque receipt', metadata: { sessionTask: { ...sessionTask, tasks: [] } } } }
+  );
+  const accepted: StepCall = {
+    name: 'delegate_task',
+    arguments: taskArgs,
+    result: { success: true, output: 'opaque receipt', metadata: { sessionTask: { outcome: 'accepted', tasks: [{ taskId: 'task-1', shortName: '整理合同', status: 'running' }] } } },
+  };
+  const budgetBlock = { code: 'CLOUD_BUDGET_REACHED', limit: 5, resetAt: null };
+  const unchangedCases: Array<{ name: string; call: StepCall; state: string; zh: string; en: string }> = [
+    {
+      name: 'the user declined the background task',
+      call: noChange('delegate_task', taskArgs, { outcome: 'declined', shortName: '整理合同' }),
+      state: 'not-run',
+      zh: '未创建后台任务：整理合同 · 你选择了暂不创建，这项任务未加入排队。',
+      en: 'Background task not created: 整理合同 · You chose Not now. This task was not queued.',
+    },
+    {
+      name: 'a declined task named after a local file',
+      call: noChange('delegate_task', taskArgs, { outcome: 'declined', shortName: '/Users/someone/My Docs/合同.pdf' }),
+      state: 'not-run',
+      zh: '未创建后台任务：合同.pdf · 你选择了暂不创建，这项任务未加入排队。',
+      en: 'Background task not created: 合同.pdf · You chose Not now. This task was not queued.',
+    },
+    {
+      name: 'the full-queue card got no usable answer',
+      call: noChange('delegate_task', taskArgs, { outcome: 'not_created', shortName: '整理合同' }),
+      state: 'not-run',
+      zh: '未创建后台任务：整理合同 · 后台同时能做的任务已经满了，也没有加入排队',
+      en: 'Background task not created: 整理合同 · Background work is already full, and this task was not queued',
+    },
+    {
+      name: 'no task to cancel',
+      call: noChange('cancel_task', { target: '1' }, { outcome: 'missing' }),
+      state: 'not-run',
+      zh: '没有取消后台任务 · 没有找到对应的进行中任务',
+      en: 'No background task was cancelled · No matching task is in progress',
+    },
+    {
+      name: 'several tasks match the one to adjust',
+      call: noChange('steer_task', { target: '整理', instruction: 'x' }, { outcome: 'ambiguous' }),
+      state: 'not-run',
+      zh: '没有调整后台任务 · 符合的任务不止一个，要先说明是哪一个',
+      en: 'No background task was adjusted · More than one task matches, so say which one',
+    },
+    {
+      name: 'the cloud budget stopped a cross-conversation task',
+      call: {
+        name: 'delegate_session',
+        arguments: { action: 'delegate_existing' },
+        result: { success: true, output: JSON.stringify({ delegationId: 'd-1', target: '周报整理', status: 'aborted' }), metadata: { budgetBlock } },
+      },
+      state: 'failed',
+      zh: `把任务交给另一个对话未成功 · ${cloudBudgetReason(budgetBlock as CloudBudgetBlock, 'zh')}`,
+      en: `Could not send the task to another conversation · ${cloudBudgetReason(budgetBlock as CloudBudgetBlock, 'en')}`,
+    },
+  ];
+
+  it.each(unchangedCases.flatMap((entry) => languages.map((language) => ({ ...entry, language }))))(
+    '① r7: a successful receipt that changed nothing is not listed as done ($language): $name',
+    ({ call, language, state, ...expected }) => {
+      setupStore(language, 'standard');
+      // The dispatch that did start a task keeps its row.
+      const rows = openStepRows(projectStepTurn([call, accepted]));
+      expect(rows).toEqual([
+        { state, text: expected[language] },
+        { state: 'done', text: language === 'zh' ? '派出后台任务：整理 合同.pdf 的要点' : 'Started background task: 整理 合同.pdf 的要点' },
+      ]);
+      expect(screen.getByTestId('thinking-digest').querySelector('button')?.textContent)
+        .toBe(language === 'zh' ? '执行过程 · 2 步' : 'Steps · 2');
+    },
+  );
 
   it.each(languages)('② r6: a retry that fails keeps its own failure (%s)', (language) => {
     setupStore(language, 'standard');

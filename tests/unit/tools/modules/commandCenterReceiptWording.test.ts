@@ -173,8 +173,9 @@ describe('steer_task / cancel_task find a task by the short_name it was delegate
     const cancelled = await executeCancelTask({ target: '删除草稿2' }, toolContext(session), allow);
     const steered = await executeSteerTask({ target: '删除草稿2', instruction: '改成归档' }, toolContext(session), allow);
 
-    expect(cancelled).toMatchObject({ ok: true, output: expect.stringContaining('什么都没改') });
-    expect(steered).toMatchObject({ ok: true, output: expect.stringContaining('什么都没改') });
+    const unchanged = { ok: true, output: expect.stringContaining('什么都没改'), meta: { sessionTask: { outcome: 'missing', tasks: [] } } };
+    expect(cancelled).toMatchObject(unchanged);
+    expect(steered).toMatchObject(unchanged);
     expect(manager.cancelBackgroundTask).not.toHaveBeenCalled();
     expect(manager.interruptBackgroundTask).not.toHaveBeenCalled();
   });

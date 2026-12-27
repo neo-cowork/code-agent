@@ -500,6 +500,27 @@ describe('delegate_task overflow choice in host', () => {
     expect(getSessionCommandCenter().list(session)[2].status).toBe('completed');
   });
 
+  it.each([
+    ['nobody can see the card', { status: 'no-renderer' as const }],
+    ['the card times out', { status: 'timeout' as const, reason: '等待超时' }],
+    ['the card is dismissed', { status: 'declined' as const, response: { requestId: 'r', declined: true, answers: {} } }],
+    ['the task to replace cannot be stopped', { status: 'answered' as const, response: { requestId: 'r', answers: { 任务已满: '替换任务1' } } }],
+  ])('production handler marks a receipt that created no task when %s', async (_label, promptOutcome) => {
+    const session = `session-not-created-${_label}`;
+    const handler = await delegateTaskModule.createHandler();
+    await handler.execute(taskArgs(1), toolContext(session), allow);
+    await handler.execute(taskArgs(2), toolContext(session), allow);
+    if (promptOutcome.status === 'answered') fakeManager.cancelBackgroundTask.mockResolvedValueOnce(false);
+    promptMock.mockResolvedValueOnce(promptOutcome);
+
+    const result = await handler.execute(taskArgs(3), toolContext(session), allow);
+
+    assert(result.ok);
+    expect(result.output).toBe(ZH_UNANSWERED);
+    expect(result.meta).toEqual({ sessionTask: { outcome: 'not_created', shortName: '任务3', tasks: [] } });
+    expect(getSessionCommandCenter().list(session)).toHaveLength(2);
+  });
+
   it('production handler adds the exact task id to accepted and queued receipts', async () => {
     const session = 'session-production-receipts';
     const handler = await delegateTaskModule.createHandler();
@@ -542,6 +563,7 @@ describe('delegate_task overflow choice in host', () => {
 
     const ambiguous = await executeCancelTask({ target: '同名' }, toolContext(session), allow);
     expect(ambiguous.ok ? ambiguous.output : '').toContain('第1个「同名」、第2个「同名」');
+    expect(ambiguous.ok ? ambiguous.meta : undefined).toEqual({ sessionTask: { outcome: 'ambiguous', tasks: [] } });
     // 同名任务只有活跃序号能区分。转向和取消都应命中列表中的第三个任务。
     const third = getSessionCommandCenter().list(session)[2];
     const target = lines[2].split('.')[0];
