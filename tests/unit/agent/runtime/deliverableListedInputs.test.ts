@@ -1367,6 +1367,14 @@ describe('a demand that names the source pages survives the clean-up of layout n
     '把「两个页面」的背景换深色。',
     '给"源页面"也做一份导航。',
     'The user asked for "both pages should use a dark background".',
+    '要求：\n- 页面顶部加上导航（源文件也加导航）。',
+    '要求：\n- 页面顶部加上导航。源文件也加导航。',
+    '要求：\n- 页面背景用深色（原文件同样处理）。',
+    '要求：\n- 页面顶部加上导航（原来那两个也加）。',
+    '要求：\n- 页面顶部加上导航（旧文件照改）。',
+    '要求：\n- 页面顶部加上导航（两个页面缺的导航加好）。',
+    '要求：\n- 页面顶部加上导航 (the source files need it too).',
+    '用户要求"源文件背景用深色"。',
   ])('the listed pages stay owed: %s', async (said) => {
     for (const report of ['report.html', 'report.md']) {
       const result = await gate(ask(report, said), ['a.html', 'b.html'], [report]);
@@ -1397,6 +1405,9 @@ describe('a demand that names the source pages survives the clean-up of layout n
     '用户要求"报告背景用深色"。',
     '缺的字段写"源页面未提供"。',
     '标题为"两个页面的本周汇总"。',
+    '要求：\n- 页面顶部加上导航（源文件不要动）。',
+    '要求：\n- 末尾附一张对比表（原来那两个不要改）。',
+    '要求：\n- 页面顶部加上导航 (the source files stay as they are).',
   ])('layout of the new report alone leaves the sources as inputs: %s', async (said) => {
     const result = await gate(ask('report.html', said), ['a.html', 'b.html'], ['report.html']);
 
@@ -1439,6 +1450,13 @@ describe('a demand that names the source pages survives the clean-up of layout n
     '（绝对路径，直接读取，不要改动或删除它们）',
     '（请以此为准，不要编造额外数据；如需补充细节可再 Read 这些文件核对）',
     '，缺的字段写"该项源页面未提供"',
+    '（只写源文件能支撑的推断，并标明是建议）',
+    '，严格忠于源文件',
+    '，所有数字、百分比、客户数量只能照抄源文件',
+    '。源文件里没有的信息就留空或写成待补充',
+    '，不添加源文件没有的数字、结论或建议',
+    '，并把源文件中提到的下周计划或问题点单独归入最后一节',
+    '，确认数字与源文件逐条对应',
   ])('a real aside about reading the sources leaves them as inputs: %s', async (aside) => {
     for (const report of ['report.html', 'report.md']) {
       const result = await gate(ask(report, `要求：\n- 分两节写清楚${aside}。`), ['a.html', 'b.html'], [report]);
@@ -1449,6 +1467,12 @@ describe('a demand that names the source pages survives the clean-up of layout n
 
   it('a gloss in brackets right after the pages only says which pages they are', async () => {
     const result = await gate(`目录下有两个页面文件（销售、产品两个部门的周报页面）：\n- a.html\n- b.html\n\n把它们的内容整理合并成一份周报，保存为 report.html。${closing}`, ['a.html', 'b.html'], ['report.html']);
+
+    expect(result.missing).toEqual([]);
+  });
+
+  it('an English list heading that says what the source pages are for is not a demand', async () => {
+    const result = await gate(`Source pages for the weekly report:\n- a.html\n- b.html\n\n把三个部门的内容整理成一份周报，保存为 report.html。${closing}`, ['a.html', 'b.html'], ['report.html']);
 
     expect(result.missing).toEqual([]);
   });

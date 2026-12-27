@@ -319,8 +319,8 @@ function touchesListedFiles(sentence: string, line: { listing: boolean; introduc
     || (pointsAtThem && NEW_VERSION_RE.test(clause)));
 }
 
-/** 点明是来源的页面：「源页面」「原来的网页」「现有页面」。光说「页面」要看另一份产出是什么，不在里面。 */
-const SOURCE_PAGES = String.raw`(?:来?源|原(?:始|有|来的?)?|输入|[现已]有)的?\s*(?:页面|网页)`;
+/** 点明是来源的那几页：「源页面」「原来的文件」「原来那两个」。光说「页面」要看另一份产出是什么，不在里面。 */
+const SOURCE_PAGES = String.raw`(?:(?:来?源|原(?:始|有|[来先]的?)?|输入|[现已]有|[旧老])的?\s*(?:页面|网页|文件|页(?![眉脚码面]))|(?:原[来先]|[旧老])的?[那这]?${MANY}|[那这]${MANY}(?=也|都|同样|一样|要|照)|\b(?:source|original|input|existing|old)\s+(?:pages?|files?)\b)`;
 const SOURCE_PAGES_RE = new RegExp(SOURCE_PAGES, 'iu');
 /**
  * 一段话，原文不动。aside 是括号里、引号里的，before 是它前面紧挨着的话；
@@ -342,7 +342,8 @@ function spansOf(line: string): Span[] {
   for (let depth = 0; depth < 4 && outer.match(ASIDE_RE); depth += 1) {
     outer = outer.replace(ASIDE_RE, (aside, at: number) => {
       const text = aside.slice(1).replace(/[）)」』”"]$/u, '');
-      if (ONLY_NAMES_PAGES_RE.test(text)) return text;
+      // 「（源文件不要动）」去掉保护说明后也只剩页名，尾巴上留着空格；那不是在给外面的话补对象。
+      if (ONLY_NAMES_PAGES_RE.test(text) && !/^[（(].*\s[）)]?$/u.test(aside)) return text;
       split(text, 'aside', outer.slice(Math.max(0, at - LOOK_BACK_CHARS), at));
       return ' ';
     });
@@ -354,7 +355,14 @@ function spansOf(line: string): Span[] {
 }
 
 /** 接在那几页后面、说的是它们现在怎样：「都是小文件」「未提供」「里有……就写」「里明确提到的计划」。 */
-const AS_THEY_ARE = String.raw`(?:[里中上内]面?)?(?:都|均|也|所|已|只)*(?:没有?|未|缺|提[到及]|是(?![^，,。；;]{0,8}(?:式|色|风格|主题|版式|布局)))|[里中上内]面?(?:都|也|所|已|只|明确|实际)*(?:有|(?:提|写|标|列|给)[^，,。；;]*的)`;
+const AS_THEY_ARE = String.raw`(?:[里中上内]面?)?(?:都|均|也|所|已|只)*(?:没有?|未|缺|提[到及]|是(?![^，,。；;]{0,8}(?:式|色|风格|主题|版式|布局)))|[里中上内]面?(?:都|也|所|已|只|明确|实际)*(?:有|(?:提|写|标|列|给)[^，,。；;]*的)|\s+(?:stay|remain)\b`;
+
+/** 来源页面是照着写的底本：「照抄源文件」「忠于源文件」「只写源文件里……」「数字与源文件逐条对应」。 */
+const COPIED_FROM = String.raw`(?:忠[于实]于?|照[抄搬录]|[只仅]写|[与和跟同](?=[^，,。；;]{0,40}对应))\s*`;
+/** 「把源文件里提到的计划列成条目」：搬进报告的是里面写的东西，页面自己没人动。 */
+const MOVED_INTO_REPORT = String.raw`[里中上内]面?[^，,。；;]{0,40}的[^，,。；;]{0,40}(?:列[成出入进为]|归入|写[进入到]|放[进入到]|收[进入])`;
+/** 「待补充」是占位的字样，「不添加」是保护说明，都不是改动。 */
+const NOT_A_CHANGE_RE = new RegExp(String.raw`待(?:补[充全齐]|填写?)|不(?:再|会|另)?(?:${CHANGE_RE.source})`, 'giu');
 
 /**
  * 这段话点明了来源页面，又是在对它们提要求。要在清理之前看原文：清理把没点明的话算到新报告头上，已经点明的不归它管。
@@ -367,9 +375,15 @@ function demandsOnSources(span: Span, names: RegExp): boolean {
   const sources = compile(`${names.source}|${SOURCE_PAGES}`, 'iu');
   const pages = `(?:${sources.source}|${DEFINITE_PAGES})`;
   const mention = compile(pages, 'iu').exec(text);
-  if (!mention || isPlain(withoutNames(text)) || labelsMaterial(text)) return false;
+  // 只剩页名、尾巴上留着空格：原话是「原来那两个不要改」，保护说明已经去掉了。
+  if (!mention || isPlain(withoutNames(text)) || (/\s$/u.test(text) && ONLY_NAMES_PAGES_RE.test(text.replace(BULLET_RE, '').replace(/^[\s*`>]+/u, '')))) return false;
   const [ahead, behind] = [text.slice(0, mention.index), text.slice(mention.index + mention[0].length)];
-  const changes = CHANGE_RE.test(withoutNames(text));
+  // 「源文件」「源文件都在工作区里」「Source pages for the weekly report」只是名目；后面还有别的话就接着看。
+  const beyondLabel = labelText(behind).replace(EXISTING_RE, ' ').replace(/^\s*for\s+(?:the|this|our|your)\s+(?:\w+\s+){0,2}(?:report|digest|summary)\b/iu, ' ');
+  if (isPlain(beyondLabel) && labelsMaterial(text)) return false;
+  // 「缺的导航加好」是要人做完；「做好的页面」只是在形容。
+  const changes = CHANGE_RE.test(withoutNames(text).replace(NOT_A_CHANGE_RE, ' ')) || /[加补弄做改换修配排]好(?!的|了)/u.test(text);
+  if (!changes && compile(`${COPIED_FROM}${pages}|${pages}${MOVED_INTO_REPORT}`, 'iu').test(text)) return false;
   const use = clauseUse(text, sources);
   if (use !== 'unclear') return use === 'touches' || (use === 'elsewhere' && changes);
   // 「三个文件（销售、产品、客服三个部门的页面）」：紧跟着那几页、又以它们收尾，只是换个说法。
