@@ -501,10 +501,21 @@ const LAUNCHERS = new Set(['uv', 'uvx', 'pipx', 'pipenv', 'poetry', 'pdm', 'cond
 const LAUNCHER_WORDS = new Set(['run', 'exec', 'dlx']);
 // 启动器里后面跟一个值的花样（--with pandas、-n env）
 const VALUED_FLAGS = new Set(['--with', '--with-requirements', '-r', '--python', '-p', '--project', '-P', '--directory', '-C', '--env', '-e', '-n', '--main', '--index', '--script']);
-// 内联代码开关：后面那个词就是代码（python -c、node -e、Rscript -e）；--eval=… 直接跟在等号后面
-const INLINE_FLAGS = new Set(['-c', '-e', '-p', '--eval']);
-// 后面还跟着自己一个值的解释器开关
-const VALUED_INTERPRETER_FLAGS = new Set(['-W', '-X', '-r', '-I', '-C', '-M', '--require', '--import', '--loader', '--env-file', '--config', '--title']);
+// 内联代码开关：后面那个词就是代码（python -c、node -e、Rscript -e）；--eval=… 直接跟在等号后面。按语言分开：
+// -p 在 node 是「求值并打印」，在 perl 是「逐行循环」，不是代码
+const INLINE_CODE_FLAGS: Record<Lang, Set<string>> = {
+  py: new Set(['-c']), js: new Set(['-e', '-p', '--eval', '--print']), rb: new Set(['-e']), pl: new Set(['-e', '-E']), r: new Set(['-e', '--eval']), other: new Set(['-e']),
+};
+// 后面还跟着自己一个值的解释器开关（python -W ignore、node --require x、ruby -r csv）。也按语言分开：
+// Python 的 -I / -C / -M / -B / -u 都不带值，当成带值的会把后面的 -c 吃掉（真读判成没读）
+const INTERPRETER_VALUED_FLAGS: Record<Lang, Set<string>> = {
+  py: new Set(['-W', '-X']),
+  js: new Set(['-r', '--require', '--import', '--loader', '--experimental-loader', '--env-file', '--env-file-if-exists', '--redirect-warnings', '--report-directory', '--openssl-config', '--dns-result-order', '--conditions', '--title']),
+  rb: new Set(['-r', '-I', '-C', '-E', '-K', '-y', '-F', '--require', '--include', '--encoding', '--disable', '--enable', '--backtrace-limit']),
+  pl: new Set(['-I', '-M', '-C', '-F', '-i']),
+  r: new Set(['--default-packages']),
+  other: new Set(),
+};
 // 加载表内容的调用（名字后面可以跟一层方法名：CalamineWorkbook.from_path(…)）；只认调用，import 不算。
 // open 另外只认内置的（Python 的 open、io.open）：z.open(…) 是 ZipFile 的条目，别的对象的 open(…) 不是在打开文件
 const LOADER = /(?<![\w$])(load_workbook|loadWorkbook|read_excel|read_xlsx|read\.xlsx|ExcelFile|open_workbook|XLSX\.read|readFile\w*|read_file|Roo::Excelx|Roo::Spreadsheet|Spreadsheet\.open|CalamineWorkbook|pyexcel\.get_\w*|open)(?:\.[A-Za-z_]\w*)?\s*\(/g;
@@ -904,16 +915,16 @@ function bashReadsSalesFile(command: string, workspace: string, expected: string
         continue;
       }
       const lang = langOf(real);
-      // 解释器开关里 -c / -e / -p / --eval= 后面那个词是代码；第一个不以 - 开头的词起是脚本和它的参数
+      // 解释器开关里内联代码开关（python -c、node -e）或 --eval= 后面那个词是代码；第一个不以 - 开头的词起是脚本和它的参数
       const codes: string[] = [];
       const rest: string[] = [];
       for (let i = 0; i < args.length; i++) {
         const arg = args[i] ?? '';
         if (!arg.startsWith('-')) { rest.push(...args.slice(i)); break; }
         if (arg.startsWith('--eval=')) codes.push(arg.slice('--eval='.length));
-        else if (INLINE_FLAGS.has(arg)) codes.push(args[++i] ?? '');
+        else if (INLINE_CODE_FLAGS[lang].has(arg)) codes.push(args[++i] ?? '');
         // 后面还跟着自己一个值的解释器开关（python -W ignore、node --require x）：那个值不是脚本
-        else { rest.push(arg); if (VALUED_INTERPRETER_FLAGS.has(arg)) rest.push(args[++i] ?? ''); }
+        else { rest.push(arg); if (INTERPRETER_VALUED_FLAGS[lang].has(arg)) rest.push(args[++i] ?? ''); }
       }
       // 内联代码（可以给多个 -e）；从标准输入给代码的 heredoc 也算内联
       if (codes.length || heredoc) {

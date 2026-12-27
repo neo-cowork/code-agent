@@ -883,6 +883,10 @@ describe('e2e-core F10 verdict on synthetic snapshots (final delivery + real rea
     ['open(…).read()', 'python3 -c "data = open(\'q1-sales.xlsx\', \'rb\').read(); print(len(data))"', []],
     ['with open(…) as f: f.read()', 'python3 -c "with open(\'q1-sales.xlsx\', \'rb\') as f:\\n    print(len(f.read()))"', []],
     ['逐行遍历 open(…) 的结果', 'python3 -c "for line in open(\'q1-sales.xlsx\', \'rb\'):\\n    print(line[:20])"', []],
+    ['python3 -I -c（隔离模式开关不带值）', 'python3 -I -c "import pandas as pd; print(pd.read_excel(\'q1-sales.xlsx\'))"', []],
+    ['python3 -C -M -c', 'python3 -C -M -c "import pandas as pd; print(pd.read_excel(\'q1-sales.xlsx\'))"', []],
+    ['node -p 求值并打印', 'node -p "require(\'xlsx\').readFile(\'q1-sales.xlsx\').SheetNames"', []],
+    ['ruby -rcsv -e', 'ruby -rcsv -e \'x = Roo::Excelx.new("q1-sales.xlsx"); puts x.sheets\'', []],
 ])('accepts a real read of this workbook in more path and quoting forms (%s)', async (_label, command, recorded) => {
     const events = [...recorded.flatMap((w) => toolCall(`exec-${w.tool}`, w.tool, { file_path: w.file_path, content: w.content, new_string: w.new_string }, 'session-f10', w.status ?? 'success')), ...toolCall('exec-bash', 'Bash', { command })];
     const env = createStepEnv([PROMPT, assistant(FULL_REPLY)], events);
