@@ -144,7 +144,8 @@ function readProposal(value: unknown): RoleWakeProposal | undefined {
   const item = value as { title?: unknown; kind?: unknown; prompt?: unknown; draft?: unknown };
   const title = boundedText(item.title, TITLE_MAX_CHARS);
   if (!title) return;
-  if (item.kind === 'create_role') {
+  // Models sometimes leave out `kind`. A draft with no prompt can only be a new role.
+  if (item.kind === 'create_role' || (item.kind === undefined && item.prompt === undefined && item.draft !== undefined)) {
     if (!item.draft || typeof item.draft !== 'object') return;
     const draft = item.draft as Record<string, unknown>;
     const name = boundedText(draft.name, TITLE_MAX_CHARS);

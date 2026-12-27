@@ -532,6 +532,16 @@ describe('roleWakeFindWork — ① wakeRole 行为', () => {
     })).toBe(0);
   });
 
+  it('recognizes a complete role draft when the model leaves out its kind', async () => {
+    const { kind: _kind, ...untyped } = createRoleProposal;
+    const ordinary = { title: 'Outline', prompt: 'Draft an outline', draft: { name: 'Supplier' } };
+    const incomplete = { title: 'Supplier role', draft: { name: 'Supplier' } };
+    expect(await storeWakeProposalsFromWake({
+      roleId: RESEARCHER, finalOutput: PROPOSALS_FENCE([incomplete, untyped, ordinary]),
+    })).toBe(2);
+    expect(await listWakeProposals(RESEARCHER)).toMatchObject([createRoleProposal, { title: 'Outline', prompt: 'Draft an outline' }]);
+  });
+
   it('serializes dismissal with a scheduled update and counts only new cards that fit', async () => {
     const store = (...items: unknown[]) => storeWakeProposalsFromWake({
       roleId: RESEARCHER, finalOutput: PROPOSALS_FENCE(items),
