@@ -281,6 +281,44 @@ describe('win32 + WINDOWS_LOCK_ENABLED=true：acquire / release 走锁语义', (
     }
   });
 
+  it('redacted CIM command with a different creation time proves PID reuse', () => {
+    const dataDir = makeTempDir();
+    const restore = stubWin32();
+    const old = WIN_TS.replace('4567Z', '4566Z');
+    try {
+      writePidRecord(dataDir, process.pid, old);
+      stubProbe(WIN_TS + ' \r\n');
+      expect(inspectDaemonPid({ pid: process.pid, startTime: old })).toBe('foreign');
+      vi.mocked(execFileSync).mockReturnValueOnce(WIN_TS + ' \r\n').mockReturnValue(WIN_NODE_LINE);
+      expect(acquireDaemonLock(dataDir, 888)).toEqual({ acquired: true, pid: 888 });
+      expect(JSON.parse(fs.readFileSync(path.join(dataDir, 'daemon.pid'), 'utf8')))
+        .toEqual({ pid: 888, startTime: WIN_TS });
+    } finally {
+      restore();
+    }
+  });
+
+  it.each([
+    [WIN_TS, WIN_TS],
+    [null, WIN_TS],
+    ['invalid', WIN_TS],
+    [WIN_TS, '2026-02-30T08:15:42.1234567Z'],
+    [WIN_TS, '2026-10-23T08:15:42Z'],
+  ])('redacted CIM command cannot establish ownership or reuse with %s / %s', (startTime, observed) => {
+    const dataDir = makeTempDir();
+    const restore = stubWin32();
+    try {
+      const record = { pid: process.pid, startTime };
+      writePidRecord(dataDir, record.pid, startTime);
+      stubProbe(observed + ' \r\n');
+      expect(inspectDaemonPid(record)).toBe('unknown');
+      expect(acquireDaemonLock(dataDir, 888)).toEqual({ acquired: false, existingPid: record.pid });
+      expect(JSON.parse(fs.readFileSync(path.join(dataDir, 'daemon.pid'), 'utf8'))).toEqual(record);
+    } finally {
+      restore();
+    }
+  });
+
   it('CommandLine 为 null（身份未知）：让位不抢——陌生活进程绝不接管', () => {
     const dataDir = makeTempDir();
     const restore = stubWin32();

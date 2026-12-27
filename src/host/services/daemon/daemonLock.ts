@@ -91,15 +91,21 @@ function windowsIdentityProbeScript(pid: number): string {
 }
 
 /** 探针输出形状：ISO-8601 时间戳（'o' 档固定 7 位小数；容忍 0-7 位变体）+ 空格
- * 分隔 + 非空命令行。空输出 / 只有时间戳（CommandLine 为 null）/ 形状不对 →
- * null（身份未知，fail-closed）。 */
-const WINDOWS_IDENTITY_PATTERN = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,7})?Z)\s+(\S.*)$/;
+ * 分隔 + 命令行。系统进程可能只有创建时间，此时只能排除旧 PID，不能认领。 */
+const WINDOWS_IDENTITY_PATTERN = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,7})?Z)(?:\s+(\S.*))?$/;
 
-/** 纯解析 win32 探针 stdout（镜像 resident_host_windows.rs parse_windows_identity）：
- * trim 后按上面的形状取 (startTime, command)；解析不出 → null。 */
 function parseWindowsIdentityOutput(raw: string): { startTime: string; command: string } | null {
   const parsed = WINDOWS_IDENTITY_PATTERN.exec(raw.trim());
-  return parsed ? { startTime: parsed[1], command: parsed[2] } : null;
+  return parsed ? { startTime: parsed[1], command: parsed[2] ?? '' } : null;
+}
+
+// With no command, require two full PowerShell round-trip stamps. Use Date
+// only to reject invalid calendar fields, retaining all seven digits for comparison.
+function isCimRoundTrip(value: string): boolean {
+  if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{7}Z$/.test(value)) return false;
+  const millis = value.slice(0, 23) + 'Z';
+  const date = new Date(millis);
+  return Number.isFinite(date.getTime()) && date.toISOString() === millis;
 }
 
 /** 读进程身份：darwin/linux 走 `ps lstart=,command=`，win32 走 PowerShell CIM
@@ -213,6 +219,10 @@ export function inspectDaemonPid(record: DaemonPidRecord): DaemonPidState {
   if (!record.startTime) return 'unknown';
   const identity = readProcessIdentity(record.pid);
   if (!identity) return 'unknown';
+  if (!identity.command) {
+    return isCimRoundTrip(record.startTime) && isCimRoundTrip(identity.startTime)
+      && identity.startTime !== record.startTime ? 'foreign' : 'unknown';
+  }
   // 僵尸（已退出、未被父进程收尸）：kill(pid,0) 仍成功，macOS ps 的 command 列打
   // <defunct>（Linux 部分版本打 [comm] <defunct>）。进程已死且 pid 收尸前不会被
   // 复用，按 dead 处理——否则「命令行不含 node」会把正在退出中的守护误判成
@@ -252,7 +262,9 @@ export function acquireDaemonLock(dataDir: string, pid: number = process.pid): {
   for (let attempt = 0; attempt < ACQUIRE_ATTEMPTS; attempt += 1) {
     try {
       const fd = fs.openSync(pidPath, 'wx');
-      fs.writeSync(fd, JSON.stringify({ pid, startTime: readProcessIdentity(pid)?.startTime ?? null } satisfies DaemonPidRecord));
+      const identity = readProcessIdentity(pid);
+      const startTime = identity?.command ? identity.startTime : null;
+      fs.writeSync(fd, JSON.stringify({ pid, startTime } satisfies DaemonPidRecord));
       fs.closeSync(fd);
       return { acquired: true, pid };
     } catch (error) {
