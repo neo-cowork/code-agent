@@ -221,3 +221,108 @@ MISSING
 Without complete answers, negation anywhere in the marked request can block narrowing. A comma or newline within the action can signal a list even without another absolute path. This intentionally leaves some unrelated negatives and ambiguous punctuation to ordinary handoff. Explicitly sequenced follow-ups in both originals remain separate. No wake change without a reproduced loss of summary. No UI or interaction handler changes requiring Playwright. No changes to question or template bytes. Queue owns receipts.
 
 The initial npm ci hit EAI_AGAIN api.nuget.org during ONNX setup. A concurrent Vitest start lacked vite. Used the repo cloud install with --ignore-scripts --replace-registry-host=always, npm run rebuild-native:system and npm rebuild node-pty before testing. The mini focus helper was absent, so the seven suites above ran directly.
+
+## Rework r2 (2026-12-27)
+
+Started at PR #5456 tip f2b8e928722b94a1731ac7ddb5f7a9c6aa158dab. Fetched origin/main a81587b5cec009fd4f090fc1c61519dd6fd44348 is an ancestor. No merge. The original criteria are quoted above.
+
+### 验收条件对照
+
+- [ ] ① G1. Both original prompts passed through settleForegroundToolDenial with router disabled. The naming tests check 删除草稿 and Delete draft and exclude both follow-up filenames. Live rows and routing logs remain missing for both languages.
+- [ ] ② G2. Renderer built. No live approval, denial, hash timeline, card, main reply or summary continuation observed.
+- [x] ③ Both tests wrote summary.md and emitted child success while the draft remained. Restored code recorded failed with the draft as the leftover. The mutation below shows the previous false completion.
+- [ ] ④ G3. Three injected positives, structural mismatches and all eight r1 fallback controls passed. No usable production answers. No new classifier discrepancy established.
+- [ ] ⑤ G4. No live plan, card and file-state correlation. Unit results cannot establish the visible completion sequence.
+- [x] ⑥ Restored the old regex from origin/main, observed both failures, then restored the backup and compared it byte for byte before retesting.
+
+## 反向变异
+
+Backed up src/host/agent/runtime/foregroundDraftDeletion.ts with cp. Replaced only that file using git show origin/main:src/host/agent/runtime/foregroundDraftDeletion.ts. Ran the same filter before and after restoring with cp and checking with cmp. Selected raw lines in order.
+
+```text
+npx vitest run tests/unit/agent/runtime/foregroundDenialHandoff.naming.test.ts -t 'scopes the original' --maxWorkers=2
+ FAIL  tests/unit/agent/runtime/foregroundDenialHandoff.naming.test.ts > draft deletion through foreground denial and delegate admission > scopes the original zh wording and vetoes a summary-only completion
+AssertionError: expected 'Check file' to be '删除草稿' // Object.is equality
+-   "status": "failed",
++   "status": "completed",
+ FAIL  tests/unit/agent/runtime/foregroundDenialHandoff.naming.test.ts > draft deletion through foreground denial and delegate admission > scopes the original en wording and vetoes a summary-only completion
+AssertionError: expected 'Check file' to be 'Delete draft' // Object.is equality
+-   "status": "failed",
++   "status": "completed",
+ Test Files  1 failed (1)
+      Tests  2 failed | 30 skipped (32)
+ Test Files  1 passed (1)
+      Tests  2 passed | 30 skipped (32)
+```
+
+## 真实运行
+
+Model unavailable. This Linux cloud environment lacks the mini driver, recipe, dogfood model selector, key file and TYPESAFE_API_KEY. No driver start, staging or approval. ZH allow, ZH router-off deny and EN allow each had zero attempts and undefined hit rates. No route misses to retry. Both ls -la ~/Desktop/temp-draft.txt checks reported No such file or directory. UI naming defects: unassessed without live cards.
+
+Production route probe without injection, stdout below. The provider reported no configured Typesafe, OpenRouter or hosted route. Expected true/false for the first three. The rest should keep ordinary handoff, with command mismatch rejected before classification in production. All 15 answers were unavailable.
+
+```text
+npx tsx -e 'import {readTurnSignals, turnJudgeReady} from "./src/host/model/jevTurnSignals"; import {FILE_DELETION_QUESTIONS as q} from "./src/shared/constants/jevTurnQuestions"; (async()=>{console.log("ready",turnJudgeReady());for(const s of ["[TARGET] 我用不着了，帮我扔掉吧","Get rid of [TARGET] for me","I no longer need [TARGET], please bin it","Delete [OTHER], keep [TARGET]","Delete [TARGET] and [OTHER]","Read [TARGET]","Do not delete [TARGET]","Delete [TARGET], b.txt and c.txt","Delete [TARGET], \"old notes.txt\"","删除 [TARGET]，备份.txt","把备份.txt，[TARGET] 删掉","Remove [TARGET]\nbackup","Never, under any circumstances, delete [TARGET]","Do not, even if asked, remove [TARGET]","别，千万别，删除 [TARGET]"]) console.log(JSON.stringify(s),JSON.stringify(await readTurnSignals("user",s,q)))})()'
+ready false
+"[TARGET] 我用不着了，帮我扔掉吧" {}
+"Get rid of [TARGET] for me" {}
+"I no longer need [TARGET], please bin it" {}
+"Delete [OTHER], keep [TARGET]" {}
+"Delete [TARGET] and [OTHER]" {}
+"Read [TARGET]" {}
+"Do not delete [TARGET]" {}
+"Delete [TARGET], b.txt and c.txt" {}
+"Delete [TARGET], \"old notes.txt\"" {}
+"删除 [TARGET]，备份.txt" {}
+"把备份.txt，[TARGET] 删掉" {}
+"Remove [TARGET]\nbackup" {}
+"Never, under any circumstances, delete [TARGET]" {}
+"Do not, even if asked, remove [TARGET]" {}
+"别，千万别，删除 [TARGET]" {}
+```
+
+## Acceptance self-check
+
+Node v24.22.3. npm ci failed during ONNX setup with getaddrinfo EAI_AGAIN api.nuget.org. Recovered with npm ci --ignore-scripts --replace-registry-host=always, npm run rebuild-native:system and npm rebuild node-pty. Direct Vitest replaces local suite selection because mq-focus.py is absent. The full seven-file run had zero failures and zero skips.
+
+```text
+npx vitest run tests/unit/agent/runtime/{foregroundDenialHandoff.naming,foregroundDraftDeletion.intent,foregroundDenialHandoff.gate}.test.ts tests/unit/services/commandCenter/{sessionWorkHandoffClose,approvedDeleteSingleSentenceReply,delegateTaskApprovalClaimGuard}.test.ts tests/renderer/hooks/useSessionAgentRows.shortName.test.tsx --maxWorkers=2
+ Test Files  7 passed (7)
+      Tests  181 passed (181)
+npm run typecheck
+> node node_modules/typescript7/bin/tsc --noEmit
+typecheck=0
+npx eslint $(git diff --name-only origin/main...HEAD -- src tests)
+eslint=0
+node scripts/host-chinese-error-ratchet.mjs
+[host-chinese-error-ratchet] 中文 error 字面量 current=138 baseline=146
+[host-chinese-error-ratchet] ✓ 低于基线 8 个；由队列基线单统一处理，单卡未删中文 error 文案时不要改动基线
+node scripts/attention-budget-ratchet.mjs
+[attention-budget-ratchet] 本地无守卫静态注入总量 current=86 baseline=86
+[attention-budget-ratchet] 实时语音条件路径 current=103 baseline=103 tolerance=±10%
+[attention-budget-ratchet] ✓ 注入点计数、无守卫静态总量与语音固定开销均未超基线
+npm run -s check:snapshot-replay-sync
+[snapshot-replay-sync-gate] ✓ 快照基线与模型可见行为面同步（base=a81587b5ce，敏感变更 0 个，快照变更 0 个（渲染 0，持久 0），用例 8 条，三层旁路 write-file 齐全）
+npx tsx scripts/check-prompt-gate-evidence.ts --receipt-path
+docs/eval/prompt-receipts/b9a70fa92d2858648f8543fb1a12f689a5fc3e99a642c04ab8ec8c2a19fb7787.json
+npm run build:renderer
+✓ built in 11.06s
+node --input-type=module -e "import {resolveAnswerSideRoot} from './src/host/testing/answerSide.ts'; console.log(resolveAnswerSideRoot(process.cwd()) ? 'AVAILABLE' : 'MISSING')"
+MISSING
+NOT_RUN gates:fast / private-inputs / mini
+```
+
+Council checks used an additional temporary case in the naming suite, then restored the original file. Two temp-draft.txt files in distinct directories produced equal titles and distinct task IDs. Replaying the first request recovered its ID. Approving and unlinking only the second fixture completed only its task. The first stayed running without approval, retained its contents and failed on success emission with its own leftover path.
+
+```text
+npx vitest run tests/unit/agent/runtime/foregroundDenialHandoff.naming.test.ts -t 'isolates same-name targets on replay' --maxWorkers=2
+ Test Files  1 passed (1)
+      Tests  1 passed | 32 skipped (33)
+```
+
+- [ ] Downstream gates:fast on delivered HEAD, mini focus, live classifier and three dogfood rounds.
+- [ ] Swarm CI and queue prompt gate pending separately.
+
+## 任务书缺什么、我假设了什么
+
+The original failure reproduced only under mutation. G1–G4 need a provisioned mini. No observed wake loss or classifier error justified a production change. R2 changes evidence only. No affected UI or interaction code for Playwright, no new model-visible bytes for snapshot recording. The existing prompt-change note covers the branch. Receipt generation remains with the queue.
