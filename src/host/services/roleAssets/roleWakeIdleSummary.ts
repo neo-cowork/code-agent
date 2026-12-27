@@ -1,6 +1,9 @@
 import { readPersistedExpertThread } from '../../../shared/contract/expertThread';
 import type { RoleIdleWakeSummary, RoleWakeSource, RoleWakeTrigger } from '../../../shared/contract/roleAssets';
+import { createLogger } from '../infra/logger';
 import type { WakeLedgerStoredRow } from './roleWakeLedger';
+
+const logger = createLogger('RoleWakeIdleSummary');
 
 export async function resolveWakeSource(
   roleId: string,
@@ -15,8 +18,9 @@ export async function resolveWakeSource(
       const session = await getSessionManager().getSession(source.sourceSessionId, 1);
       const thread = readPersistedExpertThread(session?.metadata);
       if (thread && thread.roleId !== roleId) return { kind: 'role', roleId: thread.roleId };
-    } catch {
+    } catch (error) {
       // A missing or inaccessible source session still represents an event wake.
+      logger.warn('Wake source session unreadable, recorded as an event', { roleId, error: String(error) });
     }
   }
   return 'event';

@@ -79,7 +79,10 @@ export function RosterPage({ onNewChat }: { onNewChat: () => void }) {
     if (!roles) return;
     let cancelled = false;
     void Promise.all(roles.map(async ({ roleId }) => {
-      const funnel = await getRoleWakeFunnel(roleId).catch(() => undefined);
+      const funnel = await getRoleWakeFunnel(roleId).catch((error) => {
+        logger.warn('Failed to load idle wakes', { roleId, error: String(error) });
+        return undefined;
+      });
       return [roleId, funnel?.idleWakes] as const;
     })).then((summaries) => {
       if (cancelled) return;

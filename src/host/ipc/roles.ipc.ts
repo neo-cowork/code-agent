@@ -894,14 +894,8 @@ const rolesHandlers: RawDomainRouteHandlers<RolesDomainRequest, void> = {
     const { readRoleWakeFunnel } = await import('../services/roleAssets/roleWakeLedger');
     const funnel = await readRoleWakeFunnel(roleId);
     if (funnel.idleWakes) {
-      const proactivity = await resolveRoleProactivityConfig(roleId).catch(() => undefined);
-      if (proactivity) {
-        funnel.idleWakes = {
-          ...funnel.idleWakes,
-          currentLevel: proactivity.level,
-          ...(proactivity.cadence ? { currentCadence: proactivity.cadence } : {}),
-        };
-      }
+      const { readCurrentWakePlan } = await import('../services/roleAssets/roleWakeCurrentPlan');
+      funnel.idleWakes = { ...funnel.idleWakes, ...await readCurrentWakePlan(roleId) };
     }
     return { success: true, data: funnel };
   },

@@ -175,7 +175,10 @@ export interface RoleIdleWakeSummary {
   count: number;
   topSource?: RoleWakeSource;
   currentLevel?: RoleProactivityLevel;
+  /** The schedule in effect. Absent when the role has no scheduled wakes. */
   currentCadence?: string;
+  /** Set only when the complete schedule proves more than one wake every day. */
+  wakesRepeatDaily?: true;
 }
 
 export interface RoleWakeFunnel {

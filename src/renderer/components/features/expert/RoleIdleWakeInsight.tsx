@@ -1,7 +1,6 @@
 import React from 'react';
 import type { RoleIdleWakeSummary } from '@shared/contract/roleAssets';
 import { formatCronExpressionLabel } from '@shared/cronHumanize';
-import { estimateScheduleRuns } from '@shared/cronScheduleEstimate';
 import { useI18n } from '../../../hooks/useI18n';
 import { interpolate, interpolatePlural } from '../../../i18n/interpolate';
 import { useRoleName } from '../../../stores/roleLabelsStore';
@@ -33,12 +32,7 @@ export function RoleIdleWakeInsight({ roleId, summary }: { roleId: string; summa
       : interpolate(copy.currentSetting, { level: copy.levels[summary.currentLevel] })
     : undefined;
   const handoff = () => {
-    const estimate = source === 'schedule' && summary.currentCadence && summary.currentLevel && summary.currentLevel !== 'silent'
-      ? estimateScheduleRuns({ type: 'cron', expression: summary.currentCadence }, 'local', 'role-wake', [])
-      : undefined;
-    const review = estimate?.exact && estimate.runsPerDay > 1
-      ? interpolate(copy.scheduledReview, { count: estimate.runsPerDay })
-      : copy.prompt;
+    const review = source === 'schedule' && summary.wakesRepeatDaily ? copy.scheduledReview : copy.prompt;
     const header = currentSetting ? `${message}\n${currentSetting}` : message;
     void goToExpertThread(roleId, {
       title: roleName(roleId),

@@ -64,8 +64,12 @@ function wakeExecution(id: string, overrides: Partial<CronJobExecution> = {}): C
   };
 }
 
+// The daily cap and quiet hours decide how many scheduled times become wakes, so the message never counts them.
+const DAILY_RATE_CLAIM = /每天计划唤醒 \d+ 次|\d+ wakes per day/;
+
 afterEach(() => {
   cleanup();
+  vi.useRealTimers();
   vi.clearAllMocks();
   useAppStore.setState({ language: 'zh' });
 });
@@ -105,7 +109,7 @@ describe('RoleWakeLedger', () => {
     listJobs.mockResolvedValue([]);
     getRoleWakeFunnel.mockResolvedValueOnce({
       wakes: 3, reports: 0, suppressed: 0, fallbackSent: 0, duplicates: [],
-      idleWakes: { count: 3, topSource: 'schedule', currentLevel: 'realtime', currentCadence: '0 0 */3 * * *' },
+      idleWakes: { count: 3, topSource: 'schedule', currentLevel: 'realtime', currentCadence: '0 0 */3 * * *', wakesRepeatDaily: true },
     });
     render(<RoleWakeLedger roleId="role-a" />);
     expect(await screen.findByText(summary)).toBeTruthy();
@@ -121,7 +125,8 @@ describe('RoleWakeLedger', () => {
     expect(seed).toContain(language === 'en' ? 'send me a card' : '请发一张确认卡');
     expect(seed).toContain(settingLine);
     expect(seed).toContain(language === 'en' ? 'schedule one wake per day' : '每天只定时唤醒一次');
-    expect(seed).toContain(language === 'en' ? '8 wakes per day' : '每天计划唤醒 8 次');
+    expect(seed).toContain(language === 'en' ? 'more than once a day' : '每天会定时唤醒不止一次');
+    expect(seed).not.toMatch(DAILY_RATE_CLAIM);
     expect(seed).toContain(language === 'en' ? 'send me a card proposing to schedule' : '请发一张确认卡，提议改为');
     expect(seed).toContain(language === 'en' ? 'schedule stays the same' : '定时唤醒不变');
     expect(seed).not.toContain('0 0 */3 * * *');
@@ -132,17 +137,35 @@ describe('RoleWakeLedger', () => {
     }
   });
 
+  it.each(['zh', 'en'] as const)('states a limited-hours schedule without a daily rate before the first run (%s)', async (language) => {
+    vi.useFakeTimers({ toFake: ['Date'], now: new Date(2026, 11, 28, 0, 30) });
+    useAppStore.setState({ language });
+    listJobs.mockResolvedValue([]);
+    getRoleWakeFunnel.mockResolvedValueOnce({
+      wakes: 4, reports: 0, suppressed: 0, fallbackSent: 0, duplicates: [],
+      idleWakes: { count: 4, topSource: 'schedule', currentLevel: 'realtime', currentCadence: '0 */30 9-17 * * *', wakesRepeatDaily: true },
+    });
+    render(<RoleWakeLedger roleId="role-a" />);
+    fireEvent.click(await screen.findByRole('button', { name: language === 'en' ? 'Hand this to it' : '交给它处理' }));
+    const seed = vi.mocked(goToExpertThread).mock.calls[0]?.[1]?.seed ?? '';
+    expect(seed).toContain(language === 'en' ? 'Every 30 minutes, 09:00–17:59, every day' : '每天 09:00–17:59 每 30 分钟');
+    expect(seed).toContain(language === 'en' ? '4 idle wakes in the last 7 days' : '过去 7 天有 4 次空转唤醒');
+    expect(seed).not.toMatch(DAILY_RATE_CLAIM);
+    expect(seed).toContain(language === 'en' ? 'schedule one wake per day' : '每天只定时唤醒一次');
+    expect(seed).toContain(language === 'en' ? 'approve the confirmation card' : '确认卡上批准');
+  });
+
   it.each([
-    ['schedule', 'daily', '0 0 9 * * *'],
-    ['schedule', 'silent', '0 0 */3 * * *'],
-    ['schedule', 'realtime', '0 0 9,17 * * *'],
-    ['event', 'realtime', '0 0 */3 * * *'],
-  ] as const)('keeps a general review for %s / %s / %s', async (topSource, currentLevel, currentCadence) => {
+    ['schedule', 'daily', '0 0 9 * * *', undefined],
+    ['schedule', 'silent', undefined, undefined],
+    ['schedule', 'realtime', '0 */30 9-17 * * 1-5', undefined],
+    ['event', 'realtime', '0 0 */3 * * *', true],
+  ] as const)('keeps a general review for %s / %s / %s', async (topSource, currentLevel, currentCadence, wakesRepeatDaily) => {
     useAppStore.setState({ language: 'en' });
     listJobs.mockResolvedValue([]);
     getRoleWakeFunnel.mockResolvedValueOnce({
       wakes: 4, reports: 0, suppressed: 0, fallbackSent: 0, duplicates: [],
-      idleWakes: { count: 4, topSource, currentLevel, currentCadence },
+      idleWakes: { count: 4, topSource, currentLevel, currentCadence, wakesRepeatDaily },
     });
     render(<RoleWakeLedger roleId="role-a" />);
     fireEvent.click(await screen.findByRole('button', { name: 'Hand this to it' }));
@@ -150,7 +173,8 @@ describe('RoleWakeLedger', () => {
     expect(seed).toContain('4 idle wakes');
     expect(seed).toContain('approve the confirmation card');
     expect(seed).not.toContain('schedule one wake per day');
-    expect(seed).not.toContain('wakes per day');
+    expect(seed).not.toContain('more than once a day');
+    expect(seed).not.toMatch(DAILY_RATE_CLAIM);
   });
 
   it('hides the idle insight and its action when the count is zero', async () => {

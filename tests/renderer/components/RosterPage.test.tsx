@@ -38,6 +38,7 @@ async function mount(entries: RolePanelEntry[], onNewChat = vi.fn()) {
 
 afterEach(() => {
   cleanup();
+  vi.useRealTimers();
   vi.restoreAllMocks();
   invoke.mockReset();
   useRoleLabelsStore.setState(useRoleLabelsStore.getInitialState());
@@ -105,13 +106,19 @@ describe('RosterPage', () => {
     expect(invoke.mock.calls.some(([, rpcAction]) => rpcAction === 'setProactivity')).toBe(false);
   });
 
-  it.each(['zh', 'en'] as const)('hands off frequent scheduled wakes for a once-daily proposal (%s)', async (language) => {
+  it.each([
+    ['zh', '0 0 */3 * * *', '每 3 小时'],
+    ['en', '0 0 */3 * * *', 'Every 3 hours'],
+    ['zh', '0 */30 9-17 * * *', '每天 09:00–17:59 每 30 分钟'],
+    ['en', '0 */30 9-17 * * *', 'Every 30 minutes, 09:00–17:59, every day'],
+  ] as const)('hands off frequent scheduled wakes for a once-daily proposal (%s, %s)', async (language, currentCadence, schedule) => {
+    vi.useFakeTimers({ toFake: ['Date'], now: new Date(2026, 11, 28, 0, 30) });
     useAppStore.setState({ language });
     useSessionStore.setState({ currentSessionId: 'existing' });
     useRoleLabelsStore.getState().setRoles([role('researcher')]);
     invoke.mockImplementation(async (_domain, action) => {
       if (action === 'wakeLedgerGet') return {
-        idleWakes: { count: 4, topSource: 'schedule', currentLevel: 'realtime', currentCadence: '0 0 */3 * * *' },
+        idleWakes: { count: 4, topSource: 'schedule', currentLevel: 'realtime', currentCadence, wakesRepeatDaily: true },
       };
       if (action === 'resolveExpertHome') return { kind: 'home', sessionId: 'existing' };
       return null;
@@ -120,9 +127,11 @@ describe('RosterPage', () => {
     const handoff = await screen.findByRole('button', { name: language === 'en' ? 'Hand this to it' : '交给它处理' });
     await act(async () => { fireEvent.click(handoff); });
     const seed = useAppStore.getState().pendingRoleChatSeed;
-    expect(seed).toContain(language === 'en' ? 'Every 3 hours' : '每 3 小时');
+    expect(seed).toContain(schedule);
     expect(seed).toContain(language === 'en' ? 'schedule one wake per day' : '每天只定时唤醒一次');
-    expect(seed).toContain(language === 'en' ? '8 wakes per day' : '每天计划唤醒 8 次');
+    // The daily cap and quiet hours decide how many scheduled times become wakes, so the message never counts them.
+    expect(seed).not.toMatch(/每天计划唤醒 \d+ 次|\d+ wakes per day/);
+    expect(seed).toContain(language === 'en' ? 'more than once a day' : '每天会定时唤醒不止一次');
     expect(seed).toContain(language === 'en' ? 'send me a card proposing to schedule' : '请发一张确认卡，提议改为');
     expect(seed).not.toMatch(/once_a_day|set_role_proactivity/);
     expect(invoke.mock.calls.some(([, action]) => action === 'setProactivity')).toBe(false);

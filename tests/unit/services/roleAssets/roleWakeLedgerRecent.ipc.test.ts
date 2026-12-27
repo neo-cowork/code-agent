@@ -1,15 +1,29 @@
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { IPCRequest, IPCResponse } from '../../../../src/shared/ipc';
+import type { RoleProactivityConfig, RoleWakeFunnel } from '../../../../src/shared/contract/roleAssets';
 import { registerRolesHandlers } from '../../../../src/host/ipc/roles.ipc';
+import { getConfigService } from '../../../../src/host/services/core/configService';
 import { getRoleWakeLedgerPath } from '../../../../src/host/services/roleAssets/roleAssetPaths';
 import { recordWakeDecision } from '../../../../src/host/services/roleAssets/roleWakeLedger';
 
 const previousDataDir = process.env.CODE_AGENT_DATA_DIR;
 let dataDir = '';
 let handler: ((event: unknown, request: IPCRequest) => Promise<IPCResponse>) | undefined;
+
+// Keeps the real config service away from the machine keychain.
+vi.stubEnv('CODE_AGENT_WEB_MODE', 'true');
+afterAll(() => { vi.unstubAllEnvs(); });
+
+async function storeProactivity(roleId: string, config: RoleProactivityConfig): Promise<void> {
+  const service = getConfigService() as unknown as { configPath: string; initialize: () => Promise<void> };
+  service.configPath = path.join(dataDir, 'config.json');
+  await service.initialize();
+  await getConfigService().updateSettings({ roleAssets: { proactivity: { roles: { [roleId]: config } } } });
+  await mkdir(path.dirname(getRoleWakeLedgerPath(roleId)), { recursive: true });
+}
 
 beforeAll(() => {
   registerRolesHandlers({
@@ -25,6 +39,7 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
+  vi.useRealTimers();
   if (previousDataDir === undefined) delete process.env.CODE_AGENT_DATA_DIR;
   else process.env.CODE_AGENT_DATA_DIR = previousDataDir;
   await rm(dataDir, { recursive: true, force: true });
@@ -124,6 +139,43 @@ describe('roles IPC wakeLedgerRecent', () => {
     expect((await request('wakeLedgerGet')).data).toMatchObject({
       idleWakes: { count: 5, topSource: delegated },
     });
+  });
+
+  it.each([
+    // A limited window: sixteen equal gaps in a row, eighteen scheduled times in the whole day.
+    ['limited hours', { level: 'realtime', cadence: '0 */30 9-17 * * *' }, true],
+    ['every three hours', { level: 'realtime', cadence: '0 0 */3 * * *' }, true],
+    ['twice a day at uneven gaps', { level: 'realtime', cadence: '0 0 9,17 * * *' }, true],
+    ['five fields', { level: 'realtime', cadence: '*/30 9-17 * * *' }, true],
+    ['quiet hours still leave several', { level: 'realtime', cadence: '0 0 */3 * * *', quietHours: { start: '22:15', end: '07:45' } }, true],
+    ['quiet hours leave one', { level: 'realtime', cadence: '0 0 9,23 * * *', quietHours: { start: '22:15', end: '07:45' } }, undefined],
+    ['once a day', { level: 'daily', cadence: '0 0 9 * * *' }, undefined],
+    ['weekdays only', { level: 'realtime', cadence: '0 */30 9-17 * * 1-5' }, undefined],
+    ['one day a month', { level: 'realtime', cadence: '0 0 9,17 1 * *' }, undefined],
+    ['invalid expression', { level: 'realtime', cadence: '0 0 99 * * *' }, undefined],
+  ] as const)('establishes repeated daily wakes from the complete schedule at any time of day: %s', async (_label, config, repeated) => {
+    const roleId = 'planned';
+    await storeProactivity(roleId, config);
+    vi.useFakeTimers({ toFake: ['Date'] });
+    for (const [hour, minute] of [[0, 30], [13, 10], [23, 50]]) {
+      vi.setSystemTime(new Date(2026, 11, 28, hour, minute));
+      await recordWakeDecision(roleId, 'cadence', undefined, Date.now(), { decision: 'silence' });
+      const { data } = await handler!(null, { action: 'wakeLedgerGet', payload: { roleId } } as IPCRequest);
+      const { idleWakes } = data as RoleWakeFunnel;
+      expect(idleWakes).toMatchObject({ topSource: 'schedule', currentLevel: config.level, currentCadence: config.cadence });
+      expect(idleWakes?.wakesRepeatDaily).toBe(repeated);
+    }
+  });
+
+  it.each([
+    ['silent keeps its stored schedule out of the plan', { level: 'silent', cadence: '0 0 */3 * * *' }, { currentLevel: 'silent' }],
+    ['a level without its own schedule follows the daily brief', { level: 'realtime' }, { currentLevel: 'realtime', currentCadence: '0 0 9 * * *' }],
+  ] as const)('describes the schedule in effect: %s', async (_label, config, plan) => {
+    const roleId = 'effective';
+    await storeProactivity(roleId, config);
+    await recordWakeDecision(roleId, 'cadence', undefined, Date.now(), { decision: 'silence' });
+    const { data } = await handler!(null, { action: 'wakeLedgerGet', payload: { roleId } } as IPCRequest);
+    expect((data as RoleWakeFunnel).idleWakes).toEqual({ count: 1, topSource: 'schedule', ...plan });
   });
 
   it('returns no idle summary for a role with no decisions', async () => {
