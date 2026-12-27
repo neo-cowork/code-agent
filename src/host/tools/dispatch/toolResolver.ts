@@ -193,8 +193,8 @@ class ProtocolToolResolver implements ToolResolver {
       }
 
       const permissionTarget = nativeToolPermissionTarget(dispatchName);
-      // `mail` also reads a separately connected mailbox, which this refusal does not cover; its Mac Mail path fails on its own.
-      if (permissionTarget && dispatchName !== 'mail' && await isNativeRefusalInForce(ctx.runId, permissionTarget)) {
+      // Direct mailbox reads and sends are independent of the Mac Mail refusal.
+      if (permissionTarget && dispatchName !== 'mail' && dispatchName !== 'mail_send' && await isNativeRefusalInForce(ctx.runId, permissionTarget)) {
         return { success: false, error: 'This step was not run because the user declined system access.', metadata: { code: 'not_authorized' } };
       }
       const handler = await resolveProtocolTool(dispatchName, ctx.abortSignal);

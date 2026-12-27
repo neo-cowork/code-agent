@@ -5,7 +5,7 @@ import { cleanup, render, screen } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import type { Message, ToolResult } from '../../../src/shared/contract';
 
-const mock = vi.hoisted(() => ({ language: 'en' as 'en' | 'zh', notices: [] as Message[] }));
+const mock = vi.hoisted(() => ({ language: 'en' as 'en' | 'zh', notices: [] as Message[], remindersDataPending: false }));
 vi.mock('../../../src/renderer/hooks/useI18n', async () => {
   const { languages } = await import('../../../src/renderer/i18n');
   return { useI18n: () => ({ t: languages[mock.language], language: mock.language }) };
@@ -14,6 +14,10 @@ vi.mock('../../../src/host/permissions/envAssist/shellBridge/client', () => ({
   canRequestEnvGrant: async () => true,
   // -1744: macOS has not been answered yet.
   resolveShellBridgeClientFromEnv: () => ({ post: async () => ({ code: -1744 }) }),
+}));
+vi.mock('../../../src/host/connectors/native/passiveAutomation', async (original) => ({
+  ...await original<typeof import('../../../src/host/connectors/native/passiveAutomation')>(),
+  isDataAccessPending: () => mock.remindersDataPending,
 }));
 vi.mock('../../../src/host/permissions/envAssist/settingsPane', () => ({ canOpenEnvSettings: () => true }));
 vi.mock('../../../src/host/services/infra/sessionManager', () => ({
@@ -50,7 +54,7 @@ async function renderNotice(toolName: string, code: string, extra: { metadata?: 
   render(<Conversation />);
 }
 
-afterEach(() => { cleanup(); mock.notices.length = 0; });
+afterEach(() => { cleanup(); mock.notices.length = 0; mock.remindersDataPending = false; });
 
 it.each([
   ['en', 'mail', 'Waiting for you to allow Mail', 'Allow Mail'],
@@ -67,7 +71,7 @@ it.each([
   expect(await screen.findByRole('button', { name: button })).toBeDefined();
 });
 
-// Metadata as ToolExecutor returns it when the lookup before the approval card meets the unanswered dialog.
+// The read-only lookup before write approval can meet the second system question, which the card cannot answer.
 it.each([
   ['en', 'reminders_update', 'Waiting for you to allow Reminders'],
   ['en', 'reminders_delete', 'Waiting for you to allow Reminders'],
@@ -75,6 +79,7 @@ it.each([
   ['zh', 'reminders_delete', '等你允许访问提醒事项'],
 ] as const)('%s %s shows the waiting step without a permission card', async (language, toolName, copy) => {
   mock.language = language;
+  mock.remindersDataPending = true;
   await renderNotice(toolName, 'awaiting_permission', { metadata: { connector: 'reminders', executionStarted: false }, card: false });
   expect(screen.getAllByText(new RegExp(copy))).toHaveLength(1);
   expect(screen.queryByTestId('env-assist-card')).toBeNull();

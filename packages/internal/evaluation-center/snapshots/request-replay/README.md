@@ -59,6 +59,7 @@ keyless 确定性假模型（`CODE_AGENT_E2E_LOCAL_AGENT_MODEL=1`）真会话的
 
 ## 重录确认
 
+- N-ENV-ASSIST-S4-APPLE-EVENTS-MAIL-REMINDERS-RESUME（返修 r4）：模型可见变化只在「模型再次看到的历史」——环境协助卡片行（只供界面展示的空 assistant 行）不再进入续做 / 恢复 / 下一轮的历史投影（`src/host/context/inferenceHistory.ts`），会话读取工具也不再把它列为编号消息（`src/host/tools/modules/session/sessionManager.ts`）；系统提示、工具 schema、每轮末尾的提醒与其余请求组装不变。本机 `npm run acceptance:snapshot-replay:record` 重录 8 会话 17 轮并自验通过；与已提交快照比对，56 处差异全部是录制当天的日期与星期（`2026-12-24`→`2026-12-26`，在系统提示与联网搜索工具说明里），其余字节一致；现有语料不含卡片行。快照本体不更新，重录字节已丢弃，以本行作为同 PR 快照目录更新。
 - 2026-12-25 / PR #5378 评审返修：后台委托和嵌套工具调用用发起人原话决定 `spawn_agent` 的可选显示名，已定稿的参数进入子代理工具历史。未改系统提示或工具 schema。`npm run acceptance:snapshot-replay:record` 重录并自验 8 会话 17 轮；17 份 canonical request 与提交版本只差日期、明天、星期锚点。语料不走该后台或嵌套分支，保留提交的快照字节。
 
 - 2026-12-25 / PR #5360（`feat/alma-engineering-optimizations`）/ 敏感变更：`src/host/agent/runtime/contextAssembly/inference.ts`、`src/host/tools/dispatch/toolDefinitions.ts`（将 `ActiveToolSet` 伴随工具传递闭包与确定性字典序接入 `getLoadedDeferredToolDefinitions()`，并在 `inference.ts` 复用 `sortToolDefinitionsDeterministically`；同时在 `deferredCatalog` 与 `mcpDefinitions` 两侧保留 `origin/main` 对 `SCRIPT_RUNTIME.PROGRAMMATIC_PARENT` 的排除。后续返修在 `readDeferredToolInjectionSchemas` 增加 `getCommittedDeferredTools()` 严格差集与 `suppressCompanionExpansion` 门控，仅影响延迟工具注入预算判定，未改变已录语料的请求字节）。确定性假模型录制语料 8 会话 17 轮不触发需要伴随展开的延迟工具；本机 `npm run acceptance:snapshot-replay:record` 重录 8 会话 17 轮并自验通过，与已提交快照比对仅含跨日日期锚（`2026-12-23`→`2026-12-25`）、时区（`America/Los_Angeles`→`Asia/Singapore`）与 keyless 口径 `decide` 延迟工具项，语义差异为 0（全部 8 会话归一化后完全一致）。快照本体不更新，重录字节已丢弃，以本行作为同 PR 快照目录更新。
