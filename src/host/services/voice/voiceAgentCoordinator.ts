@@ -1143,7 +1143,7 @@ async function cancelTask(state: LedgerState, target?: string, utteranceId?: str
       return `我这边没有编号是「${target}」的活在进行，什么都没停。先调 task_status 看一下。`;
     }
     const opened = utteranceId && confirmedAppStopSpeech(state, utteranceId);
-    return opened || '现在对用户说：「现在没有在跑的活，所以什么都没停。」不要说已经取消或停止了任务。';
+    return opened || '现在对用户说：「现在没有在跑的活，不用停。我什么都没停。」不要说已经取消或停止了任务。';
   }
   if (resolution.outcome === 'ambiguous') {
     offerTaskChoice(state, '停止', resolution.candidates, async (item) => {
