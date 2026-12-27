@@ -34,7 +34,8 @@ pub fn request(path: &str, body: &[u8]) -> Option<Value> {
                 json!(matches!(language, crate::menu_i18n::Language::Zh)),
             );
         }
-        "read" | "stop" | "discard" | "resume" if args.len() == 1 && id("recordingId") => (),
+        "read" | "stop" | "expire" | "discard" | "resume"
+            if args.len() == 1 && id("recordingId") => {}
         _ => return None,
     }
     args.insert("op".into(), json!(op));
@@ -62,7 +63,7 @@ mod tests {
             Some(json!({"available":true}))
         );
         for verb in [
-            "start", "read", "resume", "stop", "discard", "result", "unknown",
+            "start", "read", "resume", "stop", "expire", "discard", "result", "unknown",
         ] {
             assert!(request(&format!("/v1/demo/{verb}"), b"{}").is_none());
         }
@@ -71,5 +72,16 @@ mod tests {
             br#"{"windowId":"file:///a.xlsx","limitMs":1}"#
         )
         .is_none());
+    }
+
+    #[test]
+    fn expiry_takes_only_the_recording_id() {
+        let path = "/v1/demo/expire";
+        let id = "00000000-0000-4000-8000-000000000001";
+        let args = json!({"recordingId": id});
+        let reply = request(path, args.to_string().as_bytes()).unwrap();
+        assert!(reply["ticket"].is_string());
+        let override_reason = json!({"recordingId": id, "reason": "done"});
+        assert!(request(path, override_reason.to_string().as_bytes()).is_none());
     }
 }

@@ -33,6 +33,8 @@ let expired = false;
 let root: string;
 let current: DesktopSnapshot;
 let reply: unknown;
+type EndCommand = { op: 'stop' | 'expire'; recordingId: string };
+let dispatchEnd: ((command: EndCommand) => DesktopSnapshot | { waiting: true }) | undefined;
 const requests: string[] = [];
 beforeAll(async () => {
   root = await mkdtemp(join(tmpdir(), 'excel-demo-'));
@@ -56,7 +58,13 @@ beforeAll(async () => {
         break;
       case '/v1/demo/read': reply = expired ? { error: 'DEMO_EXPIRED' } : current; break;
       case '/v1/demo/resume': reply = current = { ...current, state: 'recording', reason: '' }; break;
-      case '/v1/demo/stop': reply = current = { ...current, state: 'stopped', reason: 'done' }; break;
+      case '/v1/demo/stop':
+      case '/v1/demo/expire': {
+        const op = path === '/v1/demo/expire' ? 'expire' : 'stop';
+        if (dispatchEnd) reply = dispatchEnd({ ...args, op });
+        else reply = current = { ...current, state: 'stopped', reason: op === 'expire' ? 'time-limit' : 'done' };
+        break;
+      }
       case '/v1/demo/discard': reply = current = { ...current, state: 'stopped', steps: [], reason: 'discarded' }; break;
       case '/v1/demo/result': return Response.json(reply);
       default: throw new Error(path);
@@ -117,6 +125,8 @@ it('refuses contention, survives chat finalization, renews, times out and releas
     await vi.waitFor(async () => {
       expect(await routes.desktopState({}, session)).toMatchObject({ state: 'stopped', reason: 'time-limit' });
     });
+    expect(requests).toContain('/v1/demo/expire');
+    expect(current.reason).toBe('time-limit');
     expect((await tryAcquireCuaLock('other')).kind).toBe('acquired');
     await releaseCuaLock('other');
     await routes.desktopDiscard({}, key);
@@ -130,6 +140,28 @@ it('isolates sessions and discards all steps', async () => {
   expect(await routes.desktopDiscard({}, key)).toEqual({ state: 'idle' });
   expect(current.steps).toEqual([]);
   expect(await releaseCuaLock(session.conversationId)).toBe(false);
+});
+
+it('releases the desktop lock if the shell never returns the expiry result', async () => {
+  vi.useFakeTimers({ toFake: ['Date'] });
+  const key = await start();
+  try {
+    dispatchEnd = () => {
+      vi.setSystemTime(Date.now() + DEMO_OBSERVATION.commandMs);
+      return { waiting: true };
+    };
+    vi.setSystemTime(Date.now() + DEMO_OBSERVATION.limitMs);
+    await vi.waitFor(async () => {
+      expect(await routes.desktopState({}, session)).toEqual({ state: 'idle' });
+      await expect(readFile(join(root, 'desktop.lock'))).rejects.toMatchObject({ code: 'ENOENT' });
+    }, { timeout: 3000 });
+    expect(requests.slice(-3)).toEqual(['/v1/demo/expire', '/v1/demo/result', '/v1/demo/discard']);
+    await expect(routes.desktopSynthesize({}, key)).rejects.toThrow('DEMO_STOPPED_REQUIRED');
+  } finally {
+    dispatchEnd = undefined;
+    vi.useRealTimers();
+    await routes.desktopDiscard({}, key).catch(() => undefined);
+  }
 });
 
 it('forgets previously polled steps and releases the lock on shell expiry', async () => {
@@ -152,11 +184,44 @@ it('forgets previously polled steps and releases the lock on shell expiry', asyn
 if (process.platform === 'darwin') {
   const replay = (events: unknown[]) => JSON.parse(execFileSync(join(root, 'replay'), {
     input: JSON.stringify(events), encoding: 'utf8',
-  })) as DesktopSnapshot & { detached: boolean; unfinished: boolean };
+  })) as DesktopSnapshot & { detached: boolean; unfinished: boolean; displayReason: string; reply: DesktopSnapshot | null };
   beforeAll(() => {
     execFileSync('clang', ['-fobjc-arc', '-framework', 'Cocoa', '-framework', 'ApplicationServices',
       'tests/unit/ipc/desktopDemo/replay.m', '-o', join(root, 'replay')]);
   }, 30_000);
+
+  it.each([
+    ['host expires first', 'host', 'time-limit'],
+    ['shell expires first', 'shell', 'time-limit'],
+    ['Done in Neo just before the limit', 'card', 'done'],
+    ['Done on the strip before the expiry poll', 'strip', 'done'],
+  ] as const)('agrees with the native strip when %s', async (_, first, reason) => {
+    const now = Date.now();
+    vi.useFakeTimers({ toFake: ['Date'], now });
+    const key = await start();
+    let shell: ReturnType<typeof replay> | undefined;
+    try {
+      dispatchEnd = command => {
+        const strip = first === 'strip'
+          ? [{ op: 'stop', recordingId: key.recordingId, remainingMs: 1 }] : [];
+        shell = replay([...strip, { ...command, remainingMs: first === 'shell' ? 0 : 1 }]);
+        if (!shell.reply) throw new Error('Missing native reply');
+        return shell.reply;
+      };
+      const manual = first === 'card';
+      vi.setSystemTime(now + DEMO_OBSERVATION.limitMs - (manual ? 1 : 0));
+      if (manual) await routes.desktopFinish({}, key);
+      await vi.waitFor(async () => {
+        expect(await routes.desktopState({}, session)).toMatchObject({ state: 'stopped' });
+      }, { timeout: 3000 });
+      expect(shell).toMatchObject({ state: 'stopped', detached: true, reason, displayReason: reason });
+      expect(await routes.desktopState({}, session)).toMatchObject({ reason, remainingMs: 0 });
+    } finally {
+      dispatchEnd = undefined;
+      vi.useRealTimers();
+      await routes.desktopDiscard({}, key);
+    }
+  });
 
   it.each([['EB1', EB1], ['EB2', EB2]] as const)('%s goes through the native reducer, IPC and the real draft queue', async (_, events) => {
     const key = await start();

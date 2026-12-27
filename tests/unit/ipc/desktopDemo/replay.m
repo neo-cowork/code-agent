@@ -16,9 +16,10 @@ static double advance;
 
 @interface Replay : NeoExcelDemo
 @property BOOL detached, inactive;
+@property (copy) NSString *displayReason;
 @end
 @implementation Replay
-- (void)display {}
+- (void)display { self.displayReason = [self valueForKey:@"reason"]; }
 - (BOOL)frontmost { return !self.inactive; }
 - (void)detach { self.detached = YES; }
 @end
@@ -34,9 +35,17 @@ int main(void) {
                             @{@"AXRole":@"AXButton",@"AXIdentifier":@"汇总"}]} mutableCopy];
         NSMutableDictionary *app = [@{@"AXFocusedWindow":window, @"AXWindows":@[window]} mutableCopy];
         [demo setValuesForKeysWithDictionary:@{@"window":window, @"file":file, @"app":app, @"steps":[NSMutableArray array],
-            @"state":@"recording", @"lastRead":@(now()), @"silence":@15, @"deadline":@(now()+600), @"recording":@"fixture"}];
+            @"state":@"recording", @"lastRead":@(now()), @"silence":@15, @"deadline":@(now()+600),
+            @"recording":events.firstObject[@"recordingId"] ?: @"fixture"}];
         NSMutableDictionary *box = [NSMutableDictionary dictionary];
+        NSDictionary *reply = nil;
         for (NSDictionary *row in events) {
+            // A bridge request can arrive after the strip already ended the run.
+            if (row[@"op"]) {
+                if (row[@"remainingMs"]) [demo setValue:@(now()+[row[@"remainingMs"] doubleValue]/1000) forKey:@"deadline"];
+                reply = [demo run:row];
+                continue;
+            }
             if (demo.detached) break;
             if ([row[@"silence"] boolValue]) {
                 [demo setValue:@(now()-16) forKey:@"lastRead"];
@@ -76,6 +85,7 @@ int main(void) {
         }
         NSData *json = [NSJSONSerialization dataWithJSONObject:@{
             @"state":[demo valueForKey:@"state"], @"reason":[demo valueForKey:@"reason"] ?: @"",
+            @"displayReason":demo.displayReason ?: @"", @"reply":reply ?: NSNull.null,
             @"steps":[demo valueForKey:@"steps"] ?: @[], @"detached":@(demo.detached),
             @"unfinished":@([demo valueForKey:@"edit"] != nil)
         } options:0 error:nil];

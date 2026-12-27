@@ -82,18 +82,19 @@ async function finish(run: Run, reason: DesktopSnapshot['reason']) {
 async function update(run: Run, op: 'start' | 'read' | 'resume' | 'stop' | 'discard', windowId?: string) {
   const { recordingId } = run.view;
   clearTimeout(run.timer);
+  // The host clock starts before the shell's. Expiry must reach the strip
+  // as such, while an earlier Done on the strip must survive a late poll.
+  const action = Date.now() >= run.deadline && op !== 'discard' ? 'expire' : op;
   try {
-    const expired = Date.now() >= run.deadline;
-    if (expired && op !== 'discard') op = 'stop';
     if (Date.now() - run.renewed >= timing.hostSilenceMs) {
       if ((await tryAcquireCuaLock(run.lock)).kind !== 'acquired') throw new Error('DEMO_BUSY');
       run.renewed = Date.now();
     }
-    const next = snapshot.parse(await command(op, windowId ? { recordingId, windowId } : { recordingId }));
+    const next = snapshot.parse(await command(action, windowId ? { recordingId, windowId } : { recordingId }));
     if (next.recordingId !== recordingId) throw new Error('DEMO_UNAVAILABLE');
     run.view = { ...next, source: run.view.source, remainingMs: Math.max(0, run.deadline - Date.now()) };
     if (next.state === 'stopped') {
-      await finish(run, expired && next.reason === 'done' ? 'time-limit' : next.reason);
+      await finish(run, next.reason);
     } else {
       run.timer = setTimeout(() => {
         void serial(async () => {
@@ -105,7 +106,7 @@ async function update(run: Run, op: 'start' | 'read' | 'resume' | 'stop' | 'disc
   } catch (error) {
     const code = error instanceof Error && /^DEMO_(PERMISSION|BUSY|WINDOW|EXPIRED)$/.test(error.message)
       ? error.message : error instanceof z.ZodError ? 'DEMO_INVALID_SNAPSHOT' : 'DEMO_UNAVAILABLE';
-    logger.warn('desktop_demo:command_failed', { op, code });
+    logger.warn('desktop_demo:command_failed', { op: action, code });
     // A missing reply can also mean the shell cleared an expired recording.
     // Never expose cached steps after losing contact with the shell.
     if (code === 'DEMO_EXPIRED') {

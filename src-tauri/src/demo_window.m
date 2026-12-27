@@ -528,6 +528,7 @@ static NSThread *worker;
             _lastRead = now();
         }
         if ([op isEqual:@"resume"] && [_state isEqual:@"paused"]) [self beginObservation];
+        if ([op isEqual:@"expire"] && [self active]) [self end:@"time-limit"];
         if ([op isEqual:@"stop"] && [self active]) [self end:@"done"];
         if ([op isEqual:@"discard"] && ![_reason isEqual:@"discarded"]) {
             if ([self active]) [self end:@"discarded"];
