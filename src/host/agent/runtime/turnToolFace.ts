@@ -11,6 +11,7 @@
  *   additions (turnExtraToolNames), with the role boundary still subtracted last.
  */
 import { resolveToolAlias } from '../../services/toolSearch/deferredTools';
+import { hasRoleMaterials } from '../../services/roleAssets/roleMaterialPaths';
 import { resolveRoleToolBoundary, toRoleBoundaryRunAllowlist } from '../../services/roleAssets/rolePersonalization';
 import { isExternalSideEffectTool } from '../../tools/externalSideEffect';
 import { getProtocolToolSchemas } from '../../tools/protocolToolRegistration';
@@ -67,6 +68,12 @@ export function resolveTurnToolFace(input: TurnToolFaceInput): string[] | undefi
     for (const schema of getProtocolToolSchemas()) {
       if (schema.permissionLevel === 'read') add(schema.name);
     }
+  }
+  // Tool visibility only. MemoryRead enforces the attachment-only scope for
+  // declarations that omit it. A caller's narrower face still wins below.
+  if (input.roleId && (declared || input.foreground) && hasRoleMaterials(input.roleId)) {
+    declaredSet?.add(canonical('MemoryRead'));
+    add('MemoryRead');
   }
   const boundary = input.roleId
     ? resolveRoleToolBoundary(input.roleId, [...names.values()]) : null;

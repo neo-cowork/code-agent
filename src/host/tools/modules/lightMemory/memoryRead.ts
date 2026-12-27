@@ -27,6 +27,9 @@ import { recordMemoryReadUsage } from '../../../memory/memoryUsageWriteback';
 import { createFileArtifact } from '../../artifacts/artifactMeta';
 import { guardSensitiveText, guardSensitiveTextAsync } from '../../../security/sensitiveDataGuard';
 import { getRoleMemoriesDir, getProjectMemoriesDir } from '../../../services/roleAssets/roleAssetPaths';
+import { resolveAgent } from '../../../agent/agentRegistry';
+import { resolveToolAlias } from '../../../services/toolSearch/deferredTools';
+import { materialReferenceId } from '../../../services/roleAssets/roleMaterialPaths';
 import { listRoleMaterials, readRoleMaterial } from '../../../services/roleAssets/roleMaterials';
 import type { MemoryEntryStatus } from '../../../../shared/contract/memory';
 
@@ -108,8 +111,9 @@ class MemoryReadHandler implements ToolHandler<Record<string, unknown>, string> 
       return { ok: false, error: 'filename is required', code: 'INVALID_ARGS' };
     }
 
-    if (args.scope === 'materials') {
-      const roleId = ctx.subagent?.agentRole;
+    const roleId = ctx.subagent?.agentRole;
+    const referenceId = args.scope === 'role' ? materialReferenceId(filename) : undefined;
+    if (args.scope === 'materials' || referenceId) {
       if (!roleId) return { ok: false, error: 'Materials require a persistent role.', code: 'PERMISSION_DENIED' };
       const permit = await canUseTool(schema.name, args);
       if (!permit.allow) return { ok: false, error: 'Permission denied.', code: 'PERMISSION_DENIED' };
@@ -119,29 +123,36 @@ class MemoryReadHandler implements ToolHandler<Record<string, unknown>, string> 
           const materials = await listRoleMaterials(roleId);
           return {
             ok: true,
+            meta: { memoryTainted: true },
             output: JSON.stringify(materials.map((item) => ({
               ...item,
               title: guardSensitiveText(item.title, { surface: 'memory', mode: 'model-context' }),
             }))),
           };
         }
-        const content = await readRoleMaterial(roleId, filename, ctx.abortSignal);
+        const content = await readRoleMaterial(roleId, referenceId ?? filename, ctx.abortSignal, Boolean(referenceId));
         const output = await guardSensitiveTextAsync(content, {
           surface: 'memory', mode: 'model-context', maxLength: 50_000,
         });
-        return { ok: true, output };
+        return { ok: true, output, meta: { memoryTainted: true } };
       } catch {
         return { ok: false, error: 'Role material unavailable.', code: 'ROLE_MATERIAL_UNAVAILABLE' };
       }
     }
 
+    // Re-check the actual declaration, never model-supplied role/tool names.
+    // A material-only grant must not unlock default, global, project or ordinary role memories.
+    const declared = roleId ? resolveAgent(roleId)?.tools : undefined;
+    if (declared?.length && !declared.some(name => resolveToolAlias(name).toLowerCase() === schema.name.toLowerCase())) {
+      return { ok: false, error: 'This role can only read its attached materials.', code: 'PERMISSION_DENIED' };
+    }
     if (!filename.endsWith('.md')) {
       return { ok: false, error: 'Filename must end with .md', code: 'INVALID_ARGS' };
     }
 
     // Sanitize — no path traversal
     const sanitized = path.basename(filename);
-    if (sanitized !== filename) {
+    if (sanitized !== filename || /[\\/\0]/.test(filename)) {
       return { ok: false, error: 'Filename must not contain path separators.', code: 'INVALID_ARGS' };
     }
 
@@ -164,6 +175,11 @@ class MemoryReadHandler implements ToolHandler<Record<string, unknown>, string> 
     const filePath = path.join(resolved.dir, sanitized);
 
     try {
+      const actual = await fs.realpath(filePath);
+      const localFile = await fs.lstat(filePath);
+      if (materialReferenceId(path.basename(actual)) || localFile.isSymbolicLink() || localFile.nlink !== 1) {
+        return { ok: false, error: 'Memory alias unavailable.', code: 'PERMISSION_DENIED' };
+      }
       const [content, stat] = await Promise.all([
         fs.readFile(filePath, 'utf-8'),
         fs.stat(filePath),

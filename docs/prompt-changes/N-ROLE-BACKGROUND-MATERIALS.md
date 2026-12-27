@@ -1,5 +1,7 @@
 # N-ROLE-BACKGROUND-MATERIALS
 
-MemoryRead advertises a materials scope for persistent roles. Use filename `index` to discover metadata for the current role and pass a returned ID to read one item. The host selects the owner from the active role context. The tool schema tells the model to treat material contents as source data. Link and note bodies and uploaded files are loaded only on demand.
+A persistent role with attachments gets a short discovery instruction in its role context. For work that depends on background information, it can call `MemoryRead` with `scope="materials"` and `filename="index"`, then use the returned IDs to read relevant sources and cite their titles or URLs. Empty roles receive no extra context. Files and note bodies stay out of prompt assembly.
 
-The lookup instruction lives in the MemoryRead tool schema. The role context stays unchanged, including for empty roles. MemoryWrite has no materials scope.
+The host selects the role from the execution context. Links and notes also have role-scoped reference entries in the role memory index. The additional read access for a restricted role covers only its own attachments. Existing hard boundaries still apply. Material results are treated as untrusted source data and excluded from automatic memory and history summaries so deleted facts cannot resurface from those summaries.
+
+The general request replay corpus does not exercise these reads. The role material, inference and Bash regressions cover ownership, scope, deletion, PDF extraction and isolation independently.

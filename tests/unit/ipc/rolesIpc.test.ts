@@ -429,6 +429,24 @@ describe('roles.ipc (domain:roles)', () => {
     });
   });
 
+  it('keeps reference attachments under their own registered routes and out of ordinary edits', async () => {
+    const roleId = 'dispatcher';
+    const material = { kind: 'text', title: 'Transfer', content: 'Dock Cedar-731' };
+    const result = await invoke<{ id: string }>('addMaterial', { roleId, material });
+    expect(result.success).toBe(true);
+    const id = result.data!.id;
+    const filename = `material-${id}.md`;
+    expect((await invoke('listMaterials', { roleId })).data).toEqual([{ id, kind: 'text', title: 'Transfer' }]);
+    expect((await invoke('listMaterials', { roleId: 'other' })).data).toEqual([]);
+    expect((await invoke('deleteMaterial', { roleId: 'other', id })).data).toBe(false);
+    expect((await invoke('deleteMemory', { roleId, filename })).success).toBe(false);
+    expect((await invoke('updateMemory', { roleId, filename, name: 'n', description: 'd', content: 'x' })).success).toBe(false);
+    expect((await invoke('detail', { roleId })).data).toMatchObject({ memories: [] });
+    expect(await listScopedMemories({ scope: 'role', roleId })).toMatchObject([{ filename, type: 'reference', content: material.content }]);
+    expect((await invoke('deleteMaterial', { roleId, id })).data).toBe(true);
+    expect(await listScopedMemories({ scope: 'role', roleId })).toEqual([]);
+  });
+
   describe('deleteMemory', () => {
     it('deletes a role memory (E2E 验收 4 的后端路径)', async () => {
       await ensureRoleAssetDirs('研究员');

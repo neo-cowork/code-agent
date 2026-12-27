@@ -1,6 +1,7 @@
 import type { Message } from '../../shared/contract';
 import type { RuntimeContext } from '../agent/runtime/runtimeContext';
 import type { UntrustedContentPolicy } from '../protocol/tools';
+import { isRoleMaterialRead } from '../services/roleAssets/roleMaterialPaths';
 import { canonicalToolName } from '../tools/toolNames';
 import { getProtocolToolSchemas } from '../tools/protocolToolRegistration';
 import { recordMemoryInjectionTrace } from './memoryInjectionTrace';
@@ -29,7 +30,7 @@ export function hasUntrustedMemoryInput(messages: readonly Message[]): boolean {
     || Boolean(message.metadata?.voiceTranscript || message.metadata?.workbench?.voiceInput)
     || Boolean(message.attachments?.length)
     || message.toolResults?.some((result) => result.metadata?.memoryTainted === true)
-    || message.toolCalls?.some((call) => getUntrustedContentPolicy(call.name) !== undefined));
+    || message.toolCalls?.some((call) => isRoleMaterialRead(call) || getUntrustedContentPolicy(call.name) !== undefined));
 }
 
 /** One admission rule shared by run-time writers and stored consolidation candidates. */

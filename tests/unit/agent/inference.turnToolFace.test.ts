@@ -24,6 +24,10 @@ import { mailSendSchema } from '../../../src/host/tools/modules/connectors/mailS
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { addRoleMaterial, deleteRoleMaterial } from '../../../src/host/services/roleAssets/roleMaterials';
+import { memoryReadModule } from '../../../src/host/tools/modules/lightMemory/memoryRead';
+import type { ToolContext } from '../../../src/host/protocol/tools';
+import { resolveTurnToolFace } from '../../../src/host/agent/runtime/turnToolFace';
 import { resolveRoleChatToolFace } from '../../../src/host/app/morningBriefSaveDraftTools';
 import { getTextForegroundToolNamesForPrompt } from '../../../src/host/app/sessionCommandCenterBrain';
 import { resolveWakeRunToolScope } from '../../../src/host/services/roleAssets/roleProactivity';
@@ -289,6 +293,35 @@ describe('ordered tool faces through production inference', () => {
       expect(await finalNames(restricted)).not.toContain('EpisodicRecall');
     }
     expect(resolveRoleChatToolFace(prompt, allowedToolNames, ['Read'], 'reader', true)).not.toContain('EpisodicRecall');
+  });
+
+  it('G4 adds only own material reads for a restricted role, with hard boundaries last', async () => {
+    const id = 'dispatch';
+    const declared = ['Read', 'Write', 'WebSearch'];
+    roles.values.set(id, { id, tools: declared });
+    const face = { roleId: id, declaredToolNames: declared };
+    expect(resolveTurnToolFace(face)).toEqual(declared);
+    const note = await addRoleMaterial(id, { kind: 'text', title: 'Dock', content: 'Cedar-731' });
+    expect(resolveTurnToolFace(face)).toEqual([...declared, 'MemoryRead']);
+    expect(resolveTurnToolFace({ ...face, roleId: 'other' })).toEqual(declared);
+    expect(resolveTurnToolFace({ ...face, hardBoundary: name => name !== 'MemoryRead' })).toEqual(declared);
+    expect(resolveRoleChatToolFace('status', ['Read'], declared, id)).toEqual(['Read']);
+    const prompt = 'Where should the shipment go?';
+    const allowedToolNames = resolveRoleChatToolFace(prompt, getTextForegroundToolNamesForPrompt(prompt), declared, id, true);
+    const ctx = turn(prompt, { allowedToolNames }, id);
+    expect((await finalNames(ctx)).sort()).toEqual([...declared, 'MemoryRead'].sort());
+    const handler = await memoryReadModule.createHandler();
+    const read = (scope: string, filename: string) => handler.execute(
+      { scope, filename }, { abortSignal: new AbortController().signal, subagent: { agentRole: id } } as ToolContext,
+      async () => ({ allow: true }),
+    );
+    expect(await read('materials', note.id)).toMatchObject({ ok: true, output: expect.stringContaining('Cedar-731') });
+    for (const scope of ['global', 'project', 'role']) {
+      expect(await read(scope, 'private.md')).toMatchObject({ ok: false, code: 'PERMISSION_DENIED' });
+    }
+    await deleteRoleMaterial(id, note.id);
+    expect(resolveTurnToolFace(face)).toEqual(declared);
+    expect(await read('materials', note.id)).toMatchObject({ ok: false });
   });
 
   it('role chat keeps every declared schema, rather than intersecting the foreground face', async () => {

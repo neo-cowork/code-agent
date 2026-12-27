@@ -25,6 +25,7 @@ import * as path from 'path';
 import type { IpcMain } from '../platform';
 import type { RawDomainRouteHandlers } from '../../shared/ipc/domainRoutes';
 import { RolesSchemas, type RolesDomainRequest } from '../../shared/ipc/schemas/roles';
+import { materialReferenceId } from '../services/roleAssets/roleMaterialPaths';
 import { roleMaterialHandlers } from './roleMaterials.ipc';
 import { defineDomainRoutes, installDomainRoutes } from './domainRoutes/registry';
 import type {
@@ -346,7 +347,7 @@ async function handleList(): Promise<RolePanelEntry[]> {
     const definition = agent ? null : await loadRoleDefinition(getRoleDefinitionPath(roleId));
     const parsed = definition ? parseAgentMd(definition, `${roleId}.md`) : null;
     const localAgent = parsed?.id === roleId ? parsed : null;
-    const memories = await listScopedMemories({ scope: 'role', roleId });
+    const memories = await listScopedMemories({ scope: 'role', roleId }, { excludeMaterials: true });
     const history = await loadRoleHistory(roleId, 1);
     const source = agent || localAgent
       ? (builtinRoleIdSet.has(roleId) ? 'builtin' : agent?.source ?? 'user')
@@ -376,7 +377,7 @@ async function handleDetail(roleId: string): Promise<RolePanelDetail> {
   const definition = await loadRoleDefinition(definitionPath);
 
   const [memories, history, proactivity, candidatesByFilename] = await Promise.all([
-    listScopedMemories({ scope: 'role', roleId }),
+    listScopedMemories({ scope: 'role', roleId }, { excludeMaterials: true }),
     loadRoleHistory(roleId, 50),
     resolveRoleProactivityConfig(roleId),
     listRoleMemoryCandidates(roleId),
@@ -564,6 +565,7 @@ const rolesHandlers: RawDomainRouteHandlers<RolesDomainRequest, void> = {
     if (!roleId || !filename) {
       return { success: false, error: { code: 'INVALID_ARGS', message: 'roleId and filename are required' } };
     }
+    if (materialReferenceId(filename)) throw new Error('ROLE_MATERIAL_MANAGED_REFERENCE');
     const entryId = buildScopedMemoryEntryId({ scope: 'role', roleId }, filename);
     const existed = await withScopedMemoryLock(entryId, () => deleteScopedMemory({ scope: 'role', roleId }, filename));
     return { success: true, data: { existed } };
@@ -576,6 +578,7 @@ const rolesHandlers: RawDomainRouteHandlers<RolesDomainRequest, void> = {
         error: { code: 'INVALID_ARGS', message: 'roleId, filename, name, description, content are required' },
       };
     }
+    if (materialReferenceId(filename)) throw new Error('ROLE_MATERIAL_MANAGED_REFERENCE');
     const entryId = buildScopedMemoryEntryId({ scope: 'role', roleId }, filename);
     const filePath = await withScopedMemoryLock(entryId, async () => {
       const previousText = await readScopedMemory({ scope: 'role', roleId }, filename);
@@ -619,7 +622,7 @@ const rolesHandlers: RawDomainRouteHandlers<RolesDomainRequest, void> = {
       return { success: false, error: { code: 'INVALID_ARGS', message: 'roleId is required' } };
     }
     // 与 detail 页同一来源、同一顺序（listScopedMemories 的 readdir 顺序），导出逐条对得上屏
-    const memories = await listScopedMemories({ scope: 'role', roleId });
+    const memories = await listScopedMemories({ scope: 'role', roleId }, { excludeMaterials: true });
     if (memories.length === 0) {
       return { success: false, error: { code: 'NOTHING_TO_EXPORT', message: 'This role has no memories to export' } };
     }

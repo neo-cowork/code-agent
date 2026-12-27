@@ -21,12 +21,14 @@
 // ============================================================================
 
 import { FOREIGN_SLOT_DENIAL_ZH } from '../../shared/i18n/foreignSlotDenial';
-import { readdirSync, realpathSync } from 'node:fs';
+import { lstatSync, readdirSync, realpathSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { resolveBashWorkingDirectory, resolveToolWriteTargets, type ResolveToolWriteTargetsInput } from '../tools/writeTargets';
 import { getHomeDir, getUserConfigDir } from '../config/configPaths';
 import { resolveCanonicalRunPath } from '../runtime/runContext';
+import { lenientCommandWords } from './commandParse';
+import { materialReferenceId } from '../services/roleAssets/roleMaterialPaths';
 import { ROLE_ASSETS } from '../../shared/constants/memory';
 import { CONFIG_DIR_NEW } from '../../shared/constants/configDir';
 
@@ -473,40 +475,94 @@ function foreignSlotsUnderSearchRoot(
   return result;
 }
 
-/**
- * 递归搜索在遍历前要用的别人槽根。返回与 searchPath 重叠（在其下方或将其包住）的槽，
- * 当前槽和白名单槽不在内。ignore 是相对搜索根的字面路径，不逐文件 realpath。
- */
-/** Background material storage is accessed through MemoryRead, outside generic tools. */
-export function collectRoleMaterialRoots(configDir = getUserConfigDir()): string[] {
+// Only nonempty stores participate. Include reference files and their index
+// as files, so a sandbox never needs to hide a role's other ordinary memories.
+export function collectRoleMaterialProtection(configDir = getUserConfigDir()) {
   const roles = path.join(configDir, ROLE_ASSETS.ROLES_DIR);
+  const directories: string[] = [];
+  const files: string[] = [];
+  const entries = (dir: string) => {
+    try {
+      return readdirSync(dir, { withFileTypes: true });
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [];
+      throw error;
+    }
+  };
+  for (const role of entries(roles)) {
+    if (!role.isDirectory()) continue;
+    const dir = path.join(roles, role.name);
+    const store = path.join(dir, ROLE_ASSETS.MATERIALS_SUBDIR);
+    if (!lstatSync(store, { throwIfNoEntry: false })?.isDirectory() || !entries(store).length) continue;
+    directories.push(store);
+    const memories = path.join(dir, ROLE_ASSETS.MEMORIES_SUBDIR);
+    if (!lstatSync(memories, { throwIfNoEntry: false })?.isDirectory()) continue;
+    const refs = entries(memories).filter(entry => materialReferenceId(entry.name));
+    if (refs.length) files.push(path.join(dir, ROLE_ASSETS.INDEX_FILENAME), ...refs.map(entry => path.join(memories, entry.name)));
+  }
+  return { directories, files };
+}
+
+export function collectRoleMaterialRoots(configDir = getUserConfigDir()): string[] {
+  const { directories, files } = collectRoleMaterialProtection(configDir);
+  return [...directories, ...files];
+}
+
+function materialRealPath(candidate: string): string {
   try {
-    return readdirSync(roles, { withFileTypes: true })
-      .filter((role) => role.isDirectory())
-      .map((role) => path.join(roles, role.name, ROLE_ASSETS.MATERIALS_SUBDIR))
-      .filter((root) => {
-        try {
-          realpathSync(root);
-          return true;
-        } catch (error) {
-          if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
-          throw error;
-        }
-      });
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [];
-    throw error;
+    return realpathSync.native(candidate);
+  } catch {
+    return canonicalize(candidate);
   }
 }
 
 function isRoleMaterialPath(candidate: string, configDir: string): boolean {
-  return [lexicalPath(configDir), canonicalize(configDir)].some((root) => {
+  const roots = [lexicalPath(configDir), canonicalize(configDir)];
+  return [lexicalPath(candidate), materialRealPath(candidate)].some(value => roots.some(root => {
     const roles = path.join(root, ROLE_ASSETS.ROLES_DIR);
-    return isSameOrChild(candidate, roles)
-      && path.relative(roles, candidate).split(path.sep)[1] === ROLE_ASSETS.MATERIALS_SUBDIR;
-  });
+    if (!isSameOrChild(value, roles)) return false;
+    const [role, child, name] = path.relative(roles, value).split(path.sep);
+    if (!role || !child) return false;
+    if (child === ROLE_ASSETS.MATERIALS_SUBDIR) return true;
+    if (child === ROLE_ASSETS.MEMORIES_SUBDIR && name && materialReferenceId(name)) return true;
+    return child === ROLE_ASSETS.INDEX_FILENAME && collectRoleMaterialProtection(configDir).files
+      .some(file => file === value || materialRealPath(file) === value);
+  }));
 }
 
+// Reject explicit shell targets before selecting foreground, background or PTY,
+// including paths in redirections and commands that may later degrade on wrap.
+// Sandbox masks remain the enforcement mechanism for dynamically computed paths.
+export function targetsRoleMaterial(command: string, cwd: string, protectedPaths: string[]): boolean {
+  if (!protectedPaths.length) return false;
+  const config = getUserConfigDir();
+  const roots = uniqueStrings([...protectedPaths, ...protectedPaths.map(materialRealPath)]);
+  const words = lenientCommandWords(command);
+  const paths = new Set([cwd, ...words, ...words.flatMap(word => word.split(/[\s"'=;<>|()]+/))]);
+  const roleRoots = [path.join(config, ROLE_ASSETS.ROLES_DIR), path.join(materialRealPath(config), ROLE_ASSETS.ROLES_DIR)];
+  for (const word of paths) {
+    if (!word) continue;
+    const expanded = word.replace(/^\$\{?CODE_AGENT_DATA_DIR\}?(?=\/|$)/, config)
+      .replace(/^\$\{?CODE_AGENT_HOME\}?(?=\/|$)/, getHomeDir());
+    const candidate = resolveCandidate(expanded, cwd, getHomeDir());
+    const actual = materialRealPath(candidate);
+    if (roots.some(root => isSameOrChild(candidate, root) || isSameOrChild(actual, root))) return true;
+    // Passing a role directory to a recursive utility also targets the store.
+    if (word !== cwd && roleRoots.some(root => isSameOrChild(actual, root))
+      && roots.some(root => isSameOrChild(root, actual))) return true;
+    if (globLiteralPrefix(expanded) === expanded) continue;
+    // A glob can cross the root before its final component (roles/*/materials/*).
+    for (let pattern = candidate; pattern !== path.dirname(pattern); pattern = path.dirname(pattern)) {
+      if (roots.some(root => path.matchesGlob(root, pattern))) return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * 递归搜索在遍历前要用的别人槽根。返回与 searchPath 重叠（在其下方或将其包住）的槽，
+ * 当前槽和白名单槽不在内。ignore 是相对搜索根的字面路径，不逐文件 realpath。
+ */
 export function collectForeignSlotTraversalExcludes(
   searchPath: string,
   options: SlotDataDirGuardOptions = {},

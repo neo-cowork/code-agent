@@ -121,7 +121,7 @@ async function doWriteBack(input: WriteBackInput): Promise<WriteBackResult> {
   const judgment = await judgeWriteBack(input);
 
   // 2. write gate
-  const existingRole = await listScopedMemories({ scope: 'role', roleId: input.roleId });
+  const existingRole = await listScopedMemories({ scope: 'role', roleId: input.roleId }, { excludeMaterials: true });
   const existingFilenames = new Set(existingRole.map((m) => m.filename));
   const { accepted, rejected } = applyWriteGate(judgment?.candidates ?? [], existingFilenames);
 
@@ -231,7 +231,7 @@ ${transcript}`;
 }
 
 async function judgeWriteBack(input: WriteBackInput): Promise<WriteBackJudgment | null> {
-  const existingRole = await listScopedMemories({ scope: 'role', roleId: input.roleId });
+  const existingRole = await listScopedMemories({ scope: 'role', roleId: input.roleId }, { excludeMaterials: true });
   const existingIndex = existingRole.map((m) => `- [${m.filename}] ${m.description}`).join('\n');
   const controller = new AbortController();
 

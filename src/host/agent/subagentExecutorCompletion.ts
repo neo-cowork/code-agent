@@ -25,6 +25,7 @@ import { findTextToolCalls, textToolCallMatcher, type TextCall } from './subagen
 import { AntiPatternDetector } from './antiPattern/detector';
 import { AgentFailureCode } from '../../shared/contract/agentFailure';
 import { adoptOrphanTasks } from '../services/planning/taskStore';
+import { isRoleMaterialRead } from '../services/roleAssets/roleMaterialPaths';
 import { runRoleWriteBack, recordRoleParticipation } from '../services/roleAssets';
 import { SubagentDoomLoopStopError } from './subagentDoomLoopGuard';
 import {
@@ -185,7 +186,7 @@ export interface SubagentCompletionState {
   iterations: number;
   /** 步数上限与对话记录：步数用尽且无文字时据此拼收尾话术 */
   maxIterations?: number;
-  messages?: ReadonlyArray<{ role: string; content?: unknown; toolCalls?: ReadonlyArray<{ arguments?: Record<string, unknown> }> }>;
+  messages?: ReadonlyArray<{ role: string; content?: unknown; toolCalls?: ReadonlyArray<{ name?: string; arguments?: Record<string, unknown> }> }>;
   latestContextSnapshot: SubagentContextSnapshot;
 }
 
@@ -329,14 +330,17 @@ export function finalizeSubagentSuccess(
   // 实例正常结束 → quick model 判断值得记的知识 → write gate → 落盘 + 履历。
   // 非持久角色在 runRoleWriteBack 内部零成本跳过；失败只记日志，绝不影响实例返回。
   if (config.roleId && finalOutput) {
-    runRoleWriteBack({
-      roleId: config.roleId,
-      workspacePath: context.cwd,
-      taskPrompt: prompt,
-      finalOutput,
-      artifacts: instanceArtifacts,
-      sessionId,
-    }).catch(silence(logger, 'runRoleWriteBack', 'warn'));
+    // Private source facts must disappear with the attachment, not survive as a history summary.
+    if (!state.messages?.some(message => message.toolCalls?.some(isRoleMaterialRead))) {
+      runRoleWriteBack({
+        roleId: config.roleId,
+        workspacePath: context.cwd,
+        taskPrompt: prompt,
+        finalOutput,
+        artifacts: instanceArtifacts,
+        sessionId,
+      }).catch(silence(logger, 'runRoleWriteBack', 'warn'));
+    }
 
     // 角色参与记录：主 run 结束后据此触发 event 醒来（内部文档 §2.2）
     recordRoleParticipation(sessionId, config.roleId);

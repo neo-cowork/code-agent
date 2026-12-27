@@ -59,11 +59,19 @@ it('adds and deletes material from the role detail and resets the list when swit
   fireEvent.click(add);
   fireEvent.click(screen.getByRole('button', { name: 'Local file' }));
   const fileInput = screen.getByLabelText<HTMLInputElement>('Local file');
+  const saveFile = screen.getByRole('button', { name: 'Save' });
+  expect(saveFile).toHaveProperty('disabled', true);
+  const pick = vi.spyOn(fileInput, 'click');
+  fireEvent.click(screen.getByRole('button', { name: 'Choose file' }));
+  expect(pick).toHaveBeenCalledTimes(1);
+  pick.mockRestore();
   fireEvent.change(fileInput, {
     target: { files: [new File(['fixture'], 'fixture.md', { type: 'text/markdown' })] },
   });
-  // jsdom does not populate a native file input's validity from a synthetic FileList.
-  fireEvent.submit(fileInput.form!);
+  expect(saveFile).toHaveProperty('disabled', false);
+  expect(screen.getByText('fixture.md')).toBeTruthy();
+  fireEvent.click(saveFile);
+  await screen.findByRole('button', { name: 'Delete fixture.md' });
   await screen.findByText('fixture.md');
   expect(invokeDomain).toHaveBeenCalledWith('domain:roles', 'addMaterial', {
     roleId: 'role-a', material: { kind: 'file', title: 'fixture.md', base64: 'Zml4dHVyZQ==' },

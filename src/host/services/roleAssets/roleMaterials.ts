@@ -8,10 +8,12 @@ import { ROLE_MATERIAL_FILE_LIMIT, ROLE_MATERIAL_TEXT_LIMIT } from '../../../sha
 import type { RoleMaterial, RoleMaterialInput } from '../../../shared/contract/roleMaterials';
 import { extractSelectablePdfText } from '../../tools/modules/network/pdfTextExtract';
 import { createLogger } from '../infra/logger';
-import { getRoleDir, getRolesRootDir, isSafeRoleId } from './roleAssetPaths';
+import { getRoleDir, getRolesRootDir, getRoleHistoryPath, getRoleMemoriesDir, getRoleMemoryIndexPath } from './roleAssetPaths';
+import { materialIdPattern as idPattern, validMaterialRole } from './roleMaterialPaths';
+import { deleteScopedMemory, writeScopedMemory } from './roleAssetService';
+import { withScopedMemoryLock } from '../../memory/scopedManualGuard';
 
 const logger = createLogger('roleMaterials');
-const idPattern = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/;
 const titleSchema = z.string().trim().min(1).max(255).regex(/^[^\p{Cc}\p{Cf}]+$/u);
 const metadataSchema = z.object({
   kind: z.enum(['link', 'text', 'file']),
@@ -33,11 +35,7 @@ async function checkDirectory(directory: string, create: boolean): Promise<boole
 }
 
 async function materialDirectory(roleId: string, create = false): Promise<string | undefined> {
-  if (typeof roleId !== 'string' || !isSafeRoleId(roleId) ||
-      !/^[\p{L}\p{N}_-][\p{L}\p{N}_.-]{0,127}$/u.test(roleId) ||
-      /\.$|^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(roleId)) {
-    throw new Error('ROLE_MATERIAL_INVALID_ROLE');
-  }
+  if (!validMaterialRole(roleId)) throw new Error('ROLE_MATERIAL_INVALID_ROLE');
   const rolesRoot = getRolesRootDir();
   if (create) await fs.mkdir(path.dirname(rolesRoot), { recursive: true });
   const roleDir = getRoleDir(roleId);
@@ -101,21 +99,40 @@ export async function listRoleMaterials(roleId: string): Promise<RoleMaterial[]>
     .sort((left, right) => left.title.localeCompare(right.title));
 }
 
+function referenceName(id: string): string {
+  return `material-${id}.md`;
+}
+
+// Never follow a pre-existing alias into another role when the memory layer
+// creates its skeleton or updates the shared role index.
+async function checkMemoryPaths(roleId: string, create = false): Promise<void> {
+  const memories = getRoleMemoriesDir(roleId);
+  if (await checkDirectory(memories, create) && path.basename(await fs.realpath(memories)) !== path.basename(memories)) {
+    throw new Error('ROLE_MATERIAL_UNSAFE_DIRECTORY');
+  }
+  for (const file of [getRoleMemoryIndexPath(roleId), getRoleHistoryPath(roleId)]) {
+    const stat = await fs.lstat(file).catch((error: NodeJS.ErrnoException) => {
+      if (error.code !== 'ENOENT') throw error;
+    });
+    if (stat && (!stat.isFile() || stat.nlink !== 1)) throw new Error('ROLE_MATERIAL_INVALID_FILE');
+  }
+}
+
 export async function addRoleMaterial(roleId: string, input: RoleMaterialInput): Promise<RoleMaterial> {
   const metadata = metadataSchema.parse(input);
-  let bytes: Buffer;
-  let filename: string;
+  let file: { bytes: Buffer; filename: string } | undefined;
+  let reference: string | undefined;
   if (input.kind === 'file') {
     const extension = path.extname(metadata.title).toLowerCase();
     if (!fileExtensions.has(extension) || /[/\\]/.test(metadata.title) ||
         !input.base64 || input.base64.length > Math.ceil(ROLE_MATERIAL_FILE_LIMIT / 3) * 4) {
       throw new Error('ROLE_MATERIAL_INVALID_FILE');
     }
-    bytes = Buffer.from(input.base64, 'base64');
+    const bytes = Buffer.from(input.base64, 'base64');
     if (bytes.length > ROLE_MATERIAL_FILE_LIMIT || bytes.toString('base64') !== input.base64) {
       throw new Error('ROLE_MATERIAL_INVALID_FILE');
     }
-    filename = `file${extension}`;
+    file = { bytes, filename: `file${extension}` };
   } else {
     const content = z.string().trim().min(1).max(ROLE_MATERIAL_TEXT_LIMIT).parse(input.content);
     if (input.kind === 'link') {
@@ -124,56 +141,82 @@ export async function addRoleMaterial(roleId: string, input: RoleMaterialInput):
         throw new Error('ROLE_MATERIAL_INVALID_URL');
       }
     }
-    bytes = Buffer.from(content, 'utf8');
-    filename = 'reference.md';
+    reference = content;
   }
 
   const directory = await materialDirectory(roleId, true);
   if (!directory) throw new Error('ROLE_MATERIAL_NOT_FOUND');
   const id = randomUUID();
   const destination = itemPath(directory, id);
-  const staging = await fs.mkdtemp(path.join(directory, '.add-'));
-  try {
-    await fs.writeFile(path.join(staging, filename), bytes, { mode: 0o600 });
-    await fs.writeFile(path.join(staging, 'index.json'), JSON.stringify({
-      ...metadata,
-      ...(metadata.kind === 'file' ? {} : { type: 'reference', scope: 'role' }),
-    }), { mode: 0o600 });
-    await fs.rename(staging, destination);
-  } finally {
-    await fs.rm(staging, { recursive: true, force: true });
-  }
-  return { id, ...metadata };
+  // The per-role lock covers the read/modify/write of MEMORY.md across distinct IDs.
+  return withScopedMemoryLock(directory, async () => {
+    const staging = await fs.mkdtemp(path.join(directory, '.add-'));
+    const target = { scope: 'role', roleId } as const;
+    let writingReference = false;
+    try {
+      if (file) await fs.writeFile(path.join(staging, file.filename), file.bytes, { mode: 0o600 });
+      await fs.writeFile(path.join(staging, 'index.json'), JSON.stringify({
+        ...metadata,
+        ...(reference ? { type: 'reference', scope: 'role' } : {}),
+      }), { mode: 0o600 });
+      if (reference) {
+        await checkMemoryPaths(roleId, true);
+        writingReference = true;
+        await writeScopedMemory(target, {
+          filename: referenceName(id), name: metadata.title,
+          description: metadata.title, content: reference,
+        }, { type: 'reference' });
+      }
+      await fs.rename(staging, destination);
+      return { id, ...metadata };
+    } catch (error) {
+      if (writingReference && (error as NodeJS.ErrnoException).code !== 'EEXIST') {
+        await deleteScopedMemory(target, referenceName(id));
+      }
+      throw error;
+    } finally {
+      await fs.rm(staging, { recursive: true, force: true });
+    }
+  });
 }
 
 export async function deleteRoleMaterial(roleId: string, id: string): Promise<boolean> {
   if (typeof id !== 'string' || !idPattern.test(id)) throw new Error('ROLE_MATERIAL_INVALID_ID');
   const directory = await materialDirectory(roleId);
   if (!directory) return false;
-  const item = itemPath(directory, id);
-  if (!await checkDirectory(item, false)) return false;
-  const discarded = path.join(directory, `.delete-${randomUUID()}`);
-  try {
+  return withScopedMemoryLock(directory, async () => {
+    const item = itemPath(directory, id);
+    if (!await checkDirectory(item, false)) return false;
+    const material = await readMetadata(directory, id);
+    if (material.kind !== 'file') {
+      await checkMemoryPaths(roleId);
+      await deleteScopedMemory({ scope: 'role', roleId }, referenceName(id));
+    }
+    const discarded = path.join(directory, `.delete-${randomUUID()}`);
     await fs.rename(item, discarded);
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
-    throw error;
-  }
-  await fs.rm(discarded, { recursive: true, force: true });
-  return true;
+    await fs.rm(discarded, { recursive: true, force: true });
+    return true;
+  });
 }
 
-export async function readRoleMaterial(roleId: string, id: string, signal: AbortSignal): Promise<string> {
+export async function readRoleMaterial(roleId: string, id: string, signal: AbortSignal, referenceOnly = false): Promise<string> {
   if (typeof id !== 'string' || !idPattern.test(id)) throw new Error('ROLE_MATERIAL_INVALID_ID');
   const directory = await materialDirectory(roleId);
   if (!directory) throw new Error('ROLE_MATERIAL_NOT_FOUND');
   const material = await readMetadata(directory, id);
+  if (material.kind !== 'file') {
+    await checkMemoryPaths(roleId);
+    const bytes = await readRegularFile(path.join(getRoleMemoriesDir(roleId), referenceName(id)), ROLE_MATERIAL_FILE_LIMIT);
+    const memory = bytes.toString('utf8');
+    return referenceOnly ? memory : `${material.title}\n\n${memory.replace(/^---\n[\s\S]*?\n---\n+/, '')}`;
+  }
+  if (referenceOnly) throw new Error('ROLE_MATERIAL_NOT_FOUND');
   const extension = path.extname(material.title).toLowerCase();
-  if (material.kind === 'file' && !fileExtensions.has(extension)) throw new Error('ROLE_MATERIAL_INVALID_FILE');
-  const filename = path.join(itemPath(directory, id), material.kind === 'file' ? `file${extension}` : 'reference.md');
+  if (!fileExtensions.has(extension)) throw new Error('ROLE_MATERIAL_INVALID_FILE');
+  const filename = path.join(itemPath(directory, id), `file${extension}`);
   const bytes = await readRegularFile(filename, ROLE_MATERIAL_FILE_LIMIT);
   let content = bytes.toString('utf8');
-  if (material.kind === 'file' && extension === '.pdf') {
+  if (extension === '.pdf') {
     // Give the extractor a private snapshot of the checked bytes, never the indexed path.
     const staging = await fs.mkdtemp(path.join(directory, '.pdf-'));
     try {

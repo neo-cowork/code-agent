@@ -235,6 +235,7 @@ export function getDeferredToolsToPreloadForTurn(
   const denied = new Set((runtime.deniedToolNames ?? []).map((name) => resolveToolAlias(name).toLowerCase()));
   return (resolveTurnToolFace({
     baseToolNames: [...tools], prompt: runtime.turn.runUserPrompt || userText, foreground: effectiveForeground,
+    roleId: runtime.agentId,
     declaredToolNames: runtime.agentId ? resolveAgent(runtime.agentId)?.tools : undefined,
     turnExtraToolNames: runtime.agentId ? runtime.allowedToolNames : undefined,
     hardBoundary: (name) => !denied.has(resolveToolAlias(name).toLowerCase()),
