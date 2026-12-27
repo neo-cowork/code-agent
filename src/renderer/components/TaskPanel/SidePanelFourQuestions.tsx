@@ -51,6 +51,12 @@ import { interpolate, interpolatePlural } from '../../i18n/interpolate';
 import { buildContextBuckets } from '../features/chat/contextBuckets';
 import { getJobDisplayName, isBuiltinMaintenanceJob } from '../features/cron/builtinJobDisplay';
 import { Badge, Button, IconButton } from '../primitives';
+import {
+  isBackgroundTaskRowRunning,
+  SIDE_PANEL_ROW_OPEN_CLASS,
+  SidePanelBackgroundTasks,
+  useSidePanelBackgroundTaskRows,
+} from './SidePanelBackgroundTasks';
 
 function formatSidePanelTokenCount(
   n: number,
@@ -129,6 +135,8 @@ export const SidePanelFourQuestions: React.FC = () => {
   const connectorStatuses = useConnectorStatuses();
   const mcpServerStates = useMcpServerStates();
 
+  const currentSessionId = useSessionStore((s) => s.currentSessionId);
+  const backgroundTaskRows = useSidePanelBackgroundTaskRows(currentSessionId);
   const backgroundSessions = useSessionStore((s) => s.backgroundSessions);
   const liveSessions = useSessionStore((s) => s.sessions);
   const moveToForeground = useSessionStore((s) => s.moveToForeground);
@@ -144,7 +152,8 @@ export const SidePanelFourQuestions: React.FC = () => {
     void refreshCron();
   }, [refreshCron]);
 
-  const hasRunningBackground = backgroundSessions.some((item) => item.status === 'running');
+  const hasRunningBackground = backgroundSessions.some((item) => item.status === 'running')
+    || backgroundTaskRows.some(isBackgroundTaskRowRunning);
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
     if (!hasRunningBackground) return;
@@ -191,7 +200,8 @@ export const SidePanelFourQuestions: React.FC = () => {
     }
 
     for (const server of mcpServerStates) {
-      if (server.status !== 'connected') continue;
+      // Neo 自带的进程内助手不是用户接的外部服务，不列进「可用外部服务」
+      if (server.status !== 'connected' || server.config.type === 'in-process') continue;
       const name = mcpServerDisplayName(server.config.name, computerUseLabel).trim();
       if (!name) continue;
       const key = name.toLocaleLowerCase();
@@ -208,7 +218,9 @@ export const SidePanelFourQuestions: React.FC = () => {
     () => cronJobs.filter((job) => job.enabled && !isBuiltinMaintenanceJob(job)),
     [cronJobs],
   );
-  const hasAnyBackgroundItems = backgroundSessions.length > 0 || activeScheduledJobs.length > 0;
+  const hasAnyBackgroundItems = backgroundTaskRows.length > 0
+    || backgroundSessions.length > 0
+    || activeScheduledJobs.length > 0;
 
   const titleOfBackground = (session: BackgroundSessionInfo): string =>
     getDisplaySessionTitle(
@@ -474,6 +486,11 @@ export const SidePanelFourQuestions: React.FC = () => {
         />
         {hasAnyBackgroundItems ? (
           <div className="space-y-2" data-testid="sidepanel-background-list">
+            <SidePanelBackgroundTasks
+              rows={backgroundTaskRows}
+              sessionId={currentSessionId}
+              formatElapsed={(startedAt) => formatElapsedDuration(startedAt, now, durationLabels)}
+            />
             {backgroundSessions.map((session) => {
               const title = titleOfBackground(session);
               const terminalKey = resolveBackgroundTerminalKey(session);
@@ -525,7 +542,7 @@ export const SidePanelFourQuestions: React.FC = () => {
                     type="button"
                     variant="ghost"
                     size="sm"
-                    className="min-w-0 flex-1 !justify-start !px-0 !py-0 text-left"
+                    className={SIDE_PANEL_ROW_OPEN_CLASS}
                     aria-label={bp.foregroundAria.replace('{title}', title)}
                     onClick={() => moveToForeground(session.sessionId)}
                     data-testid="sidepanel-bg-session-open"

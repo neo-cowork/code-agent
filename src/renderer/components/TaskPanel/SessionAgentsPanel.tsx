@@ -28,8 +28,8 @@ import { useBackgroundTaskStore } from '../../stores/backgroundTaskStore';
 import { useVoiceLiveRuntime } from '../../hooks/useVoiceLiveRuntime';
 import { deriveAgentMergeState } from '../../utils/agentMergeState';
 import { useAgentRowStallLevels } from '../../hooks/useAgentRowStallLevels';
-import { stopSessionAgent, type StopSessionAgentTarget } from '../../utils/stopSessionAgent';
-import { isStandaloneSpawnTrace } from '../../utils/agentNodeLifecycle';
+import { stopSessionAgent } from '../../utils/stopSessionAgent';
+import { agentRowStatusLabel, agentRowStopTarget } from '../../utils/agentRowPresentation';
 import type { AgentRow, AgentRowWorktreeInfo } from '../../utils/agentRows';
 import { RoleInitialAvatar } from '../features/expert/RoleInitialAvatar';
 import { Button } from '../primitives/Button';
@@ -150,14 +150,6 @@ export const SessionAgentsPanel: React.FC<SessionAgentsPanelProps> = ({ onReview
     if (isViewingRemovedRow) setViewingMemberId(null);
   };
 
-  // A standalone background helper can also have a synthetic team row.
-  // Its live cancellation handle is the ordinary agent in the parent session.
-  const stopTarget = (row: AgentRow): StopSessionAgentTarget => (
-    row.node?.background && isStandaloneSpawnTrace(row.key, row.member?.record?.runId)
-      ? { kind: 'agent', key: row.key }
-      : row
-  );
-
   const viewedRunId = (durableDetail?.run.id ? parseSwarmTraceStorageId(durableDetail.run.id)?.runId : undefined) ?? activeRunId;
 
   // 行级停：三类通道在 stopSessionAgent 里（成员视图顶栏「停掉这位成员」共用）
@@ -166,7 +158,7 @@ export const SessionAgentsPanel: React.FC<SessionAgentsPanelProps> = ({ onReview
     setStoppingKey(row.key);
     setStopHintKey(null);
     try {
-      const result = await stopSessionAgent(stopTarget(row), sessionId, viewedRunId ?? undefined);
+      const result = await stopSessionAgent(agentRowStopTarget(row), sessionId, viewedRunId ?? undefined);
       if (result !== 'stopped') setStopHintKey(row.key);
       else if (division) toast.success(divisionCopy[language].stopped);
       if (row.kind === 'task') {
@@ -181,7 +173,7 @@ export const SessionAgentsPanel: React.FC<SessionAgentsPanelProps> = ({ onReview
     if (stoppingAll || stoppableRows.length === 0) return;
     setStoppingAll(true);
     try {
-      const targets = stoppableRows.map(stopTarget);
+      const targets = stoppableRows.map(agentRowStopTarget);
       const expertRows = targets.filter((target) => target.kind === 'expert');
       const swarmStop = sessionId && viewedRunId && expertRows.length > 0
         ? cancelSwarmRunOrFallback({ sessionId, runId: viewedRunId }, expertRows.map((row) => ({ id: row.key })))
@@ -203,21 +195,6 @@ export const SessionAgentsPanel: React.FC<SessionAgentsPanelProps> = ({ onReview
     } finally {
       setClearingFinished(false);
     }
-  };
-
-  const statusLabel = (row: AgentRow): string => {
-    const labels = text.panel.status;
-    if (row.hold === 'approval') return t.taskStatusPanels.runWorkbench.statusWaitingApproval;
-    if (row.task?.kind === 'cron' && row.task.metadata?.cronStatus === 'incomplete') return t.cronCenter.incompleteBadge;
-    const outcomeKey = row.outcomeKey;
-    const label = outcomeKey ? t.outcomeWords[outcomeKey].badge.label : labels[row.status];
-    if (row.status === 'failed') {
-      const reason = row.failureReason;
-      return reason
-        ? t.chat.delegationReceipt.failureDetail.replace('{status}', label).replace('{reason}', reason)
-        : label;
-    }
-    return label;
   };
 
   const mergeLabel = mergeState === 'merged'
@@ -296,7 +273,7 @@ export const SessionAgentsPanel: React.FC<SessionAgentsPanelProps> = ({ onReview
                       : 'text-zinc-500'
                 }`}
               >
-                {statusLabel(row)}
+                {agentRowStatusLabel(row, t)}
               </span>
               {toolSteps !== undefined && (
                 <span className="shrink-0 whitespace-nowrap text-[10px] text-zinc-500" data-testid="agents-panel-tool-steps">

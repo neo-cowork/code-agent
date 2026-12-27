@@ -1,11 +1,12 @@
 // @vitest-environment jsdom
 import React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import type { ContextHealthState } from '@shared/contract/contextHealth';
 import type { BackgroundSessionInfo } from '@shared/contract/sessionState';
 import type { CronJobDefinition } from '@shared/contract';
-import type { ConnectorStatusSummary } from '@shared/ipc';
+import { IPC_DOMAINS, type ConnectorStatusSummary } from '@shared/ipc';
+import type { Task } from '@shared/contract/backgroundTask';
 
 const connectorState = vi.hoisted(() => ({
   statuses: [] as ConnectorStatusSummary[],
@@ -13,7 +14,7 @@ const connectorState = vi.hoisted(() => ({
 
 const mcpState = vi.hoisted(() => ({
   servers: [] as Array<{
-    config: { name: string; type: 'stdio' | 'sse' | 'http'; enabled: boolean; command?: string };
+    config: { name: string; type: 'stdio' | 'sse' | 'http' | 'in-process'; enabled: boolean; command?: string };
     status: 'connected' | 'disconnected' | 'connecting' | 'error';
     toolCount: number;
     resourceCount: number;
@@ -33,6 +34,7 @@ const cronMock = vi.hoisted(() => ({
 }));
 
 const sessionMock = vi.hoisted(() => ({
+  currentSessionId: 'session-report' as string | null,
   backgroundSessions: [] as BackgroundSessionInfo[],
   sessions: [] as Array<{ id: string; title: string }>,
   moveToForeground: vi.fn(),
@@ -68,6 +70,9 @@ import { SidePanelFourQuestions } from '../../../src/renderer/components/TaskPan
 import { SessionTypeFilterBar } from '../../../src/renderer/components/features/sidebar/SessionTypeFilterBar';
 import { backgroundPanelEn, backgroundPanelZh } from '../../../src/renderer/i18n/backgroundPanel';
 import { useAppStore } from '../../../src/renderer/stores/appStore';
+import { useBackgroundTaskStore } from '../../../src/renderer/stores/backgroundTaskStore';
+import { useMemberViewStore } from '../../../src/renderer/stores/memberViewStore';
+import ipcService from '../../../src/renderer/services/ipcService';
 
 const INITIAL_WORKBENCH_COLLAPSED = useAppStore.getState().workbenchCollapsed;
 const INITIAL_WORKBENCH_TABS = useAppStore.getState().workbenchTabs;
@@ -109,6 +114,26 @@ const SAMPLE_CRON_JOB: CronJobDefinition = {
   updatedAt: 1_700_000_000_000,
 };
 
+/** What `delegate_task` leaves in the ledger when the user says "do this in the background". */
+function delegatedTask(overrides: Partial<Task> = {}): Task {
+  return {
+    id: 'run_delegated_report',
+    kind: 'agent',
+    sessionId: 'session-report',
+    source: 'session_command_center',
+    title: '整理三个网页为周报并保存',
+    status: 'running',
+    createdAt: Date.now() - 12_000,
+    startedAt: Date.now() - 12_000,
+    updatedAt: Date.now(),
+    metadata: { shortName: '网页周报' },
+    progress: { toolSteps: 2, lastToolStep: { tool: 'web_fetch', at: Date.now() } },
+    events: [],
+    outputRefs: [],
+    ...overrides,
+  };
+}
+
 function resetFixtures() {
   connectorState.statuses = [];
   mcpState.servers = [];
@@ -117,11 +142,14 @@ function resetFixtures() {
   cronMock.jobs = [];
   cronMock.updateJob.mockReset();
   cronMock.refresh.mockReset();
+  sessionMock.currentSessionId = 'session-report';
   sessionMock.backgroundSessions = [];
   sessionMock.sessions = [];
   sessionMock.moveToForeground.mockReset();
   sessionMock.stopBackgroundSession.mockReset();
   sessionMock.dismissBackgroundSession.mockReset();
+  useBackgroundTaskStore.setState({ tasks: [], settledByTaskId: {}, readFailure: null });
+  useMemberViewStore.setState({ viewingMemberId: null });
   useAppStore.setState({
     language: 'zh',
     workingDirectory: '/workspace/reports',
@@ -137,6 +165,7 @@ function resetFixtures() {
 beforeEach(resetFixtures);
 afterEach(() => {
   cleanup();
+  vi.restoreAllMocks();
   resetFixtures();
 });
 
@@ -361,5 +390,117 @@ describe('SidePanelFourQuestions', () => {
     useAppStore.setState({ language: 'en' });
     render(<SidePanelFourQuestions />);
     expect(screen.getByTestId('sidepanel-bg-session-status').textContent).toBe('Stopped');
+  });
+
+  it('lists work Neo handed to the background with live progress, and stops it in place while the schedule stays', async () => {
+    const invokeDomain = vi.spyOn(ipcService, 'invokeDomain').mockImplementation(async (domain, action) => (
+      domain === IPC_DOMAINS.TASK && action === 'cancelBackgroundTask' ? { cancelled: true } : null
+    ) as never);
+    vi.spyOn(ipcService, 'invoke').mockResolvedValue([] as never);
+    useBackgroundTaskStore.setState({
+      tasks: [
+        delegatedTask(),
+        delegatedTask({ id: 'run_other_session', sessionId: 'session-other', metadata: { shortName: '别处任务' } }),
+      ],
+    });
+    cronMock.jobs = [SAMPLE_CRON_JOB];
+
+    render(<SidePanelFourQuestions />);
+
+    const row = screen.getByTestId('sidepanel-bg-task-item');
+    expect(row.getAttribute('data-status')).toBe('running');
+    expect(row.textContent).toContain('网页周报');
+    const status = screen.getByTestId('sidepanel-bg-task-status').textContent ?? '';
+    expect(status).toMatch(/^12秒 · .*网页/);
+    expect(row.textContent).not.toMatch(/web_fetch|run_delegated|running|session_command_center/i);
+    expect(screen.getByTestId('sidepanel-section-background').textContent).not.toContain('别处任务');
+
+    fireEvent.click(screen.getByTestId('sidepanel-bg-task-stop'));
+    await waitFor(() => expect(invokeDomain).toHaveBeenCalledWith(
+      IPC_DOMAINS.TASK, 'cancelBackgroundTask', { taskId: 'run_delegated_report' },
+    ));
+    expect(cronMock.updateJob).not.toHaveBeenCalled();
+
+    act(() => useBackgroundTaskStore.setState({
+      tasks: [delegatedTask({ status: 'cancelled', completedAt: Date.now() })],
+    }));
+    expect(screen.getByTestId('sidepanel-bg-task-item').getAttribute('data-status')).toBe('stopped');
+    expect(screen.getByTestId('sidepanel-bg-task-status').textContent).toBe('已停止');
+    expect(screen.queryByTestId('sidepanel-bg-task-stop')).toBeNull();
+    expect(screen.getByTestId('sidepanel-scheduled-job-item').textContent).toContain('下次运行');
+    expect(screen.getByTestId('sidepanel-scheduled-job-stop')).toBeTruthy();
+  });
+
+  it('keeps counting from when the work was handed over, even as each new step moves the recorded start', () => {
+    vi.spyOn(ipcService, 'invokeDomain').mockResolvedValue(null as never);
+    vi.spyOn(ipcService, 'invoke').mockResolvedValue([] as never);
+    useBackgroundTaskStore.setState({
+      tasks: [delegatedTask({ createdAt: Date.now() - 125_000, startedAt: Date.now() })],
+    });
+    render(<SidePanelFourQuestions />);
+    expect(screen.getByTestId('sidepanel-bg-task-status').textContent).toMatch(/^2分钟 · /);
+  });
+
+  it('says so when a background task could not be stopped, and opens its details from the name', async () => {
+    vi.spyOn(ipcService, 'invokeDomain').mockImplementation(async (domain) => (
+      domain === IPC_DOMAINS.TASK ? { cancelled: false } : null
+    ) as never);
+    vi.spyOn(ipcService, 'invoke').mockResolvedValue([] as never);
+    useBackgroundTaskStore.setState({ tasks: [delegatedTask()] });
+
+    render(<SidePanelFourQuestions />);
+    fireEvent.click(screen.getByTestId('sidepanel-bg-task-stop'));
+    expect((await screen.findByTestId('sidepanel-bg-task-stop-hint')).textContent).toBe('这个任务已经结束或无法停止');
+    expect(screen.getByTestId('sidepanel-bg-task-item').getAttribute('data-status')).toBe('running');
+
+    fireEvent.click(screen.getByTestId('sidepanel-bg-task-open'));
+    expect(useMemberViewStore.getState().viewingMemberId).toBe('run_delegated_report');
+  });
+
+  it('shows queued, waiting and finished background tasks in plain words and clears only the finished ones', () => {
+    vi.spyOn(ipcService, 'invokeDomain').mockResolvedValue(null as never);
+    vi.spyOn(ipcService, 'invoke').mockResolvedValue([] as never);
+    const dismissEndedTasks = vi.fn(async () => undefined);
+    const original = useBackgroundTaskStore.getState().dismissEndedTasks;
+    useBackgroundTaskStore.setState({
+      dismissEndedTasks,
+      tasks: [
+        delegatedTask({ id: 'run_queued', status: 'queued', metadata: { shortName: '排队任务' } }),
+        delegatedTask({ id: 'run_waiting', status: 'waiting_input', metadata: { shortName: '等待任务' } }),
+        delegatedTask({ id: 'run_done', status: 'completed', metadata: { shortName: '完成任务' } }),
+      ],
+    });
+    try {
+      render(<SidePanelFourQuestions />);
+      const rows = screen.getAllByTestId('sidepanel-bg-task-item');
+      expect(rows.map((row) => row.getAttribute('data-status'))).toEqual(['queued', 'waiting', 'completed']);
+      expect(rows[0].textContent).toContain('排队中');
+      expect(rows[1].textContent).toContain('等你回应');
+      expect(rows[2].textContent).toContain('已完成');
+      // Queued work can still be called off; finished work has nothing left to stop.
+      expect(rows[0].querySelector('[data-testid="sidepanel-bg-task-stop"]')).toBeTruthy();
+      expect(rows[2].querySelector('[data-testid="sidepanel-bg-task-stop"]')).toBeNull();
+      fireEvent.click(screen.getByTestId('sidepanel-bg-task-clear-finished'));
+      expect(dismissEndedTasks).toHaveBeenCalledWith('session-report');
+    } finally {
+      useBackgroundTaskStore.setState({ dismissEndedTasks: original });
+    }
+  });
+
+  it('lists external services only, never the helpers Neo runs inside itself', () => {
+    mcpState.servers = [
+      { config: { name: 'memory-kv', type: 'in-process', enabled: true }, status: 'connected', toolCount: 4, resourceCount: 0 },
+      { config: { name: 'code-index', type: 'in-process', enabled: true }, status: 'connected', toolCount: 3, resourceCount: 0 },
+    ];
+    const { unmount } = render(<SidePanelFourQuestions />);
+    expect(screen.getByTestId('sidepanel-connectors-empty')).toBeTruthy();
+    unmount();
+
+    mcpState.servers = [
+      ...mcpState.servers,
+      { config: { name: 'firecrawl', type: 'stdio', enabled: true }, status: 'connected', toolCount: 5, resourceCount: 0 },
+    ];
+    render(<SidePanelFourQuestions />);
+    expect(screen.getAllByTestId('sidepanel-connector-chip').map((chip) => chip.textContent)).toEqual(['Firecrawl']);
   });
 });
