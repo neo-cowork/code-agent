@@ -266,7 +266,7 @@ export const SFTStage: React.FC<SFTStageProps> = ({ onComplete }) => {
           {s.summaryPoints.map((point) => (
             <li key={point.title} className="flex items-start gap-2">
               <span className="text-badge-accent">•</span>
-              <span><strong className="text-zinc-400">{point.title}</strong>：{point.text}</span>
+              <span><strong className="text-zinc-400">{point.title}</strong>{t.punctuation.colon}{point.text}</span>
             </li>
           ))}
         </ul>
