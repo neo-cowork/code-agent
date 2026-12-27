@@ -406,12 +406,19 @@ it('takes the text of each value marked ask from the run, and refuses a formula 
   expect(XLSX.readFile(join(folder, delivered)).Sheets['销售明细'].E2).toMatchObject({ t: 'n', v: 96 });
 }, 30_000);
 
-it('lists the xlsx files of the conversation folder by name for the workbook choice', async () => {
+it('lists the xlsx files of the conversation folder by name, and takes a listed name as the workbook', async () => {
   await writeFile(join(folder, 'march.xlsx'), xlsx(quarter));
   await writeFile(join(folder, '.hidden.xlsx'), xlsx(quarter));
   await writeFile(join(folder, 'notes.txt'), 'x');
   expect(await routes.desktopReplayWorkbooks({}, session)).toEqual(['march.xlsx']);
   expect(await routes.desktopReplayWorkbooks({}, { conversationId: 'another' })).toEqual(['march.xlsx']);
+  // The interface sends the name of a listed file, never a path.
+  const { draftId } = await saveDraft(fixed);
+  const before = sha(await readFile(join(folder, 'march.xlsx')));
+  expect(await trial(draftId, 'march.xlsx')).toMatchObject({ passed: true });
+  const refused = { passed: false, results: [], intercepted: 0, error: 'DEMO_FILE' };
+  for (const name of ['missing.xlsx', '.hidden.xlsx', 'notes.txt']) expect(await trial(draftId, name)).toEqual(refused);
+  await expectQuiet(join(folder, 'march.xlsx'), before);
 });
 
 it('accepts a regular .xlsx file and nothing else', async () => {

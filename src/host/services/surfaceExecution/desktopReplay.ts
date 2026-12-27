@@ -151,6 +151,14 @@ async function regular(workbook: unknown): Promise<string> {
 
 const reserved = '\\:*?"<>|';
 
+// The interface knows conversation files by name. A full path is a file the
+// user picked in a dialog; nothing else names a file outside the folder.
+async function resolve(session: string, workbook: unknown): Promise<string> {
+  const bare = typeof workbook === 'string' && workbook === basename(workbook) &&
+    !workbook.startsWith('.') && workbook.length <= 255;
+  return bare ? regular(join(await conversation(session), workbook)) : regular(workbook);
+}
+
 function outputName(name: unknown): string | undefined {
   return typeof name === 'string' && name.length <= 180 && name !== '' && name === basename(name) &&
     !name.startsWith('.') && !hasControl(name) && ![...reserved].some(c => name.includes(c)) &&
@@ -434,7 +442,7 @@ export const desktopReplay = {
     const job: Job = { session, stop: false, step: 0 };
     try {
       const steps = plan(draft, values);
-      const input = await regular(workbook);
+      const input = await resolve(session, workbook);
       const permission = await access(false);
       const denied = permitted(permission);
       if (denied) return refuse(denied);
@@ -464,7 +472,7 @@ export const desktopReplay = {
       if (!installed?.skill.draft) return error('DEMO_CHANGED');
       const { journal } = installed;
       const steps = plan(installed.skill.draft, input.values);
-      const workbook = await regular(input.workbook);
+      const workbook = await resolve(session, input.workbook);
       const name = outputName(input.outputName);
       if (!name) return error('DEMO_VALUES');
       // A name that is taken at the start is never tried.
