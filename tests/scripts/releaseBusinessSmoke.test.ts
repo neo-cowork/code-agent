@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { describe, expect, it, vi } from 'vitest';
 // @ts-expect-error JS command line tool
-import { compareCard, smoke, whisper } from '../../scripts/release-business-smoke.mjs';
+import { compareCard, smoke, whisper } from '../../scripts/acceptance/release-business-smoke.mjs';
 
 const today = '2026-12-27';
 const card = `97 text 管理员
@@ -26,6 +26,7 @@ describe('production usage readback', () => {
     }
     expect(() => compareCard(card.replace('12-26','12-13'), [['2026-12-13','7','0.037']], today)).toThrow();
     expect(() => compareCard(card, rows, rows[0][0])).toThrow();
+    expect(() => compareCard(card.replace('row ', 'row text '), rows, today)).toThrow('row_format');
     expect(() => compareCard(card, [], today)).toThrow();
     expect(() => compareCard(card + '重试', rows, today)).not.toThrow(); // other sections ignored
     expect(() => compareCard(card.replace('今天调用','重试'), rows, today)).toThrow();
@@ -59,7 +60,9 @@ describe('versioned distribution', () => {
     expect(inspect).toHaveBeenCalledTimes(1);
   });
   it('requires both signed artifacts, leaves the desktop checks pending and rejects prereleases', async () => {
-    expect((await smoke('1.2.3','assets', () => ({team:'one'}))).pending).toContain('jev-usage');
+    const result = await smoke('1.2.3','assets', () => ({team:'one'}));
+    expect(result.status).toBe('PASS');
+    expect(result.pending).toContain('jev-usage');
     expect((await smoke('1.2.3','assets', (_: string, team: string) => ({team}))).status).toBe('FAIL');
     await expect(smoke('1.2.3-beta','assets')).rejects.toThrow();
   });

@@ -76,6 +76,7 @@ export function compareCard(tree, rows, today) {
   requireCheck(!body.includes('重试'), 'unavailable');
   const empty = body.includes('近 14 天没有云端评估调用。');
   const rendered = [...body.matchAll(/\brow (\d{4}-\d\d-\d\d) ([\d,]+) \$(\d+\.\d{4}) \d[\d,]*\s*$/gm)];
+  requireCheck((body.match(/\brow /g) || []).length === rendered.length, 'row_format');
   requireCheck(rows.length <= 14 && rows.length === rendered.length && empty === !rows.length, 'row_count');
   if (empty) {
     requireCheck(!body.includes('今天调用') && !body.includes('每日用量'), 'stale_totals');
@@ -123,7 +124,7 @@ export async function smoke(version, scope, probe = whisper, readCard = usage) {
       report.checks['jev-usage'] = readCard(version);
       report.status = 'PASS';
     } catch (error) {
-      if (['unavailable','row_count','stale_totals','window','daily_mismatch','subtotal'].includes(error.message)) {
+      if (['unavailable','row_format','row_count','stale_totals','window','daily_mismatch','subtotal'].includes(error.message)) {
         report.status = 'FAIL';
         report.reason = error.message;
       } else report.reason = 'verified_window_or_restricted_report_missing';

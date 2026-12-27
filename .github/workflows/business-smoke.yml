@@ -4,6 +4,10 @@ on:
     workflows: [Build and Release]
     types: [completed]
 
+concurrency:
+  group: stable-business-smoke-${{ github.event.workflow_run.id }}
+  cancel-in-progress: false
+
 permissions:
   contents: read
 
@@ -24,7 +28,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@v5
         with:
-          node-version: 22
+          node-version: 24
       - name: Check the stable transcription downloads on both architectures
         env:
           TAG: ${{ github.event.workflow_run.head_branch }}
@@ -38,7 +42,7 @@ jobs:
           unset GH_TOKEN
           mkdir receipt
           printf '%s %s %s\n' "$TAG" "$RELEASE_HEAD" "$RELEASE_RUN" > receipt/source.txt
-          node scripts/release-business-smoke.mjs "${TAG#v}" assets | tee receipt/assets.json
+          node scripts/acceptance/release-business-smoke.mjs "${TAG#v}" assets | tee receipt/assets.json
       - name: Publish scoped evidence even when the probe fails
         if: always()
         uses: actions/upload-artifact@v4

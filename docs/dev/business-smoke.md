@@ -13,8 +13,8 @@ Build and Release 成功且为正式版本时，Stable business smoke 读取正�
 - 其他受限项目随发布清单逐项记录。例如首轮同步性能需要同一版本五次计时，未经批准不得额外付费。云端 webhook 在中继独立部署后核验，不能由桌面发版代替。
 
 ```sh
-node scripts/release-business-smoke.mjs "$VERSION" assets
-node scripts/release-business-smoke.mjs "$VERSION" usage
+node scripts/acceptance/release-business-smoke.mjs "$VERSION" assets
+node scripts/acceptance/release-business-smoke.mjs "$VERSION" usage
 ```
 
 退出码 0 只证明该次所选范围，1 表示失败，2 表示条件未就绪。使用已有授权，不在日志或回执里保留原始用户列表、连接信息或令牌。所有待验项需原单逐项确认，不能只凭 CI 绿灯签收。
