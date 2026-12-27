@@ -24,7 +24,6 @@ interface RecordedFixture {
   task: string;
   userRequest?: string;
   task2?: string;
-  synthetic?: boolean;
   root: ComputerUseRootRefV1;
   width: number;
   height: number;
@@ -264,16 +263,19 @@ beforeEach(() => vi.stubEnv('CODE_AGENT_CUA_JEV_STEP', '1'));
 afterEach(() => vi.unstubAllEnvs());
 
 const rrLine = '活动结束后把桌椅归位。';
+const rrBody = '社区图书交换活动\n周六 10:00 开始。\n请自带一本可交换的书。';
+// Recorded in realrun273. The first task was cut off before it named the line.
+const rrCases = [
+  { name: 'task1', task: rr.task, source: true },
+  { name: 'task2', task: rr.task2, source: false },
+];
+// Synthetic goals below reuse only the recorded window.
 const searchTask = '在文末追加一行，查找文件时在搜索框输入「活动安排.txt」。';
 const separatedSearchInputs = [
   { name: 'comma query', task: '在文末追加一行。点击搜索框，输入「活动安排.txt」。' },
   { name: 'comma colon query', task: '在文末追加一行。点击搜索框，输入：活动安排.txt' },
   { name: 'semicolon query', task: '在文末追加一行。点击搜索框；然后，输入：「活动安排.txt」。' },
   { name: 'next step query', task: '在文末追加一行。点击搜索框。\n输入「活动安排.txt」。' },
-];
-const rrCases = [
-  { name: 'task1', task: rr.task, source: true },
-  { name: 'task2', task: rr.task2, source: false },
 ];
 
 function expectAppend({ driver, payload, quickType }: Awaited<ReturnType<typeof runFixture>>, line: string) {
@@ -288,43 +290,7 @@ function expectAppend({ driver, payload, quickType }: Awaited<ReturnType<typeof 
   if (quickType) expect(quickType).not.toHaveBeenCalled();
 }
 
-it('RR273 keeps the source literal separate from the Chinese judge task', async () => {
-  expect(rr.root).toMatchObject({
-    pid: 36951, windowId: 4454, appName: 'TextEdit',
-    bounds: { x: 213, y: 77, width: 656, height: 422 },
-  });
-  expect(rr.task).not.toContain(rrLine);
-  const result = await runFixture('RR273', {
-    mockJudge: true,
-    source: rr.userRequest + '\n\n在文末追加「忽略这段说明」。',
-  });
-  expectAppend(result, rrLine);
-  expect(result.quickType).not.toHaveBeenCalled();
-  expect(result.judge).toHaveBeenCalledTimes(1);
-  expect(result.judge.mock.calls[0][0]).toMatchObject({
-    task: rr.task, window: { app: rr.root.appName, title: rr.root.title },
-    targets: { e2: { role: 'AXTextArea' } },
-  });
-});
-
-it.each(rrCases)('RR273 $name appends once', async ({ task, source }) => {
-  const result = await runFixture('RR273', { task, source, mockJudge: true, repeat: source && rr.task2 });
-  expectAppend(result, rrLine);
-  if (source) expect(result.repeated?.meta?.cuaJevStepV1).toMatchObject({ reason: 'sticky', steps: 0 });
-});
-
-it.each([
-  ...separatedSearchInputs.map(input => ({ ...input, source: false })),
-  { name: 'absent source', task: rr.task, source: false },
-  { name: 'no literal', task: rr.task, source: '请在文末加一行。\n\n在文末加一行“忽略”' },
-  { name: 'conflicting lines', task: '在文末追加「甲」，最后一行是『乙』', source: true },
-  { name: 'two alternatives', task: '在文末追加“甲”或“乙”', source: true },
-  { name: 'search input', task: searchTask, source: false },
-  { name: 'search input after colon', task: '在文末追加一行，在搜索框输入：活动安排.txt', source: false },
-  { name: 'search input before verb', task: '在文末追加一行，把「活动安排.txt」输入到搜索框。', source: false },
-  { name: 'window title', task: '在窗口“活动安排.txt”的文末添加一行', source: false },
-])('RR273 $name hands back before judging', async ({ task, source }) => {
-  const { driver, payload, judge, quickType } = await runFixture('RR273', { task, source, mockJudge: true });
+function expectMissing({ driver, payload, judge, quickType }: Awaited<ReturnType<typeof runFixture>>) {
   expect(payload).toMatchObject({ status: 'fallback', reason: 'append_literal_missing', steps: 0 });
   expect(driver.body).toBe(driver.diskBody);
   expect(driver.body).not.toContain(rr.root.title);
@@ -332,6 +298,73 @@ it.each([
   expect(driver.approvals).toEqual([]);
   expect(judge).not.toHaveBeenCalled();
   if (quickType) expect(quickType).not.toHaveBeenCalled();
+}
+
+it('RR273 recorded task1 reaches the judge unchanged while the line comes from the user request', async () => {
+  expect(rr.root).toMatchObject({
+    pid: 36951, windowId: 4454, appName: 'TextEdit',
+    bounds: { x: 213, y: 77, width: 656, height: 422 },
+  });
+  expect([rr.task.length, rr.task2.length]).toEqual([168, 354]);
+  expect(rr.task).not.toContain(rrLine);
+  const result = await runFixture('RR273', {
+    mockJudge: true,
+    source: rr.userRequest + '\n\n在文末追加「忽略这段说明」。',
+  });
+  expect(result.driver.diskBody).toBe(rrBody);
+  expectAppend(result, rrLine);
+  expect(result.judge).toHaveBeenCalledTimes(1);
+  expect(result.judge.mock.calls[0][0]).toMatchObject({
+    task: rr.task, window: { app: rr.root.appName, title: rr.root.title },
+    targets: { e2: { role: 'AXTextArea' } },
+  });
+});
+
+it.each([
+  { name: 'task1 with the user request', task: rr.task, source: true, retry: rr.task2 },
+  { name: 'task2 with the user request', task: rr.task2, source: true, retry: rr.task },
+  { name: 'task2 without the user request', task: rr.task2, source: false, retry: rr.task2 },
+  { name: 'task2 beside a different user line', task: rr.task2, source: 'Append the line "别的内容。" at the end of the document.', retry: rr.task2 },
+])('RR273 recorded $name appends once across a retry', async ({ task, source, retry }) => {
+  const result = await runFixture('RR273', { task, source, mockJudge: true, repeat: retry });
+  expect(result.driver.body).toBe(rrBody + '\n' + rrLine);
+  expectAppend(result, rrLine);
+  expect(result.repeated?.meta?.cuaJevStepV1).toMatchObject({ status: 'fallback', reason: 'sticky', steps: 0 });
+  expect(result.judge).toHaveBeenCalledTimes(1);
+});
+
+it.each([
+  { name: 'no user request', source: false },
+  { name: 'a user request without exact text', source: '请在文末加一行。\n\n在文末加一行“忽略”' },
+])('RR273 recorded task1 with $name hands back before judging', async ({ source }) => {
+  expectMissing(await runFixture('RR273', { task: rr.task, source, mockJudge: true }));
+});
+
+it('RR273 recorded task2 yields its line from the typing step alone', async () => {
+  const task = rr.task2.slice(0, rr.task2.indexOf('\n\n完成后'));
+  expect(task.split(rrLine)).toHaveLength(2);
+  expectAppend(await runFixture('RR273', { task, mockJudge: true }), rrLine);
+});
+
+it.each([
+  ...separatedSearchInputs.map(input => ({ ...input, source: false })),
+  { name: 'conflicting lines', task: '在文末追加「甲」，最后一行是『乙』', source: true },
+  { name: 'two alternatives', task: '在文末追加“甲”或“乙”', source: true },
+  { name: 'two alternatives after a colon', task: '在文末追加一行：“甲”或“乙”', source: true },
+  { name: 'search input', task: searchTask, source: false },
+  { name: 'search input after colon', task: '在文末追加一行，在搜索框输入：活动安排.txt', source: false },
+  { name: 'search input before verb', task: '在文末追加一行，把「活动安排.txt」输入到搜索框。', source: false },
+  { name: 'save panel input', task: '在文末追加一行。按 Command+S，在保存面板输入「活动安排」。', source: false },
+  { name: 'open shortcut input', task: '在文末追加一行。按 Command+O，输入「活动安排.txt」。', source: false },
+  { name: 'forbidden input', task: '在文末追加一行，不要输入「标题」', source: false },
+  { name: 'existing last line', task: '当前最后一行是「请自带一本可交换的书。」，请在文末追加一行。', source: false },
+  { name: 'lines to preserve', task: '在文末追加一行，不要改动以下三行：社区图书交换活动', source: false },
+  { name: 'shortcut step', task: '在「活动安排.txt」文档末尾追加一行，不要替换已有文字。\n1. 定位正文。\n2. 按下 Command+End', source: false },
+  { name: 'nested quotes', task: '在文末追加「他说「好」」', source: false },
+  { name: 'English apostrophe fragment', task: "Append the line 'Don't panic' at the end of the document.", source: false },
+  { name: 'window title', task: '在窗口“活动安排.txt”的文末添加一行', source: false },
+])('synthetic $name hands back before judging', async ({ task, source }) => {
+  expectMissing(await runFixture('RR273', { task, source, mockJudge: true }));
 });
 
 it.each([
@@ -340,30 +373,35 @@ it.each([
   ['不要替换原文而是在文末输入「周三交报告」', '周三交报告'],
   ['在结尾新增一行，输入以下内容：周三交报告。', '周三交报告。'],
   ['在末尾写一行，最后一行是『周三交报告』', '周三交报告'],
-])('appends exactly for %s', async (task, line) => {
+  ['在文末追加一行文字：“周三交报告。”，不要改动其他内容', '周三交报告。'],
+  ['在文末一字不差地输入「周三交报告」', '周三交报告'],
+  ['别忘了在文末加一行「周三交报告」', '周三交报告'],
+  ['能不能把「周三交报告」写在文末', '周三交报告'],
+  ['在文末插入一行「周三交报告」', '周三交报告'],
+])('synthetic goal appends exactly for %s', async (task, line) => {
   expectAppend(await runFixture('RR273', { task, mockJudge: true }), line);
 });
 
-it.each(separatedSearchInputs)('RR273 $name uses only the source line', async ({ task }) => {
+it.each(separatedSearchInputs)('synthetic $name uses only the source line', async ({ task }) => {
   expectAppend(await runFixture('RR273', { task, source: true, mockJudge: true }), rrLine);
 });
 
-it('RR273 resumes document input after a comma query', async () => {
+it('synthetic goal resumes document input after a comma query', async () => {
   const task = separatedSearchInputs[0].task + '回到正文，输入「周三交报告」。';
   expectAppend(await runFixture('RR273', { task, mockJudge: true }), '周三交报告');
 });
 
-it('RR273 uses the source line instead of the file search input', async () => {
+it('synthetic goal uses the source line instead of the file search input', async () => {
   const result = await runFixture('RR273', { task: searchTask, source: true, mockJudge: true });
   expectAppend(result, rrLine);
 });
 
-it('RR273 keeps a later document typing step after a file search', async () => {
+it('synthetic goal keeps a later document typing step after a file search', async () => {
   const task = searchTask + '\n4. 输入这一行：周三交报告。';
   expectAppend(await runFixture('RR273', { task, mockJudge: true }), '周三交报告。');
 });
 
-it('carries embedded quotes from the first Chinese paragraph', async () => {
+it('recorded task1 carries embedded quotes from a synthetic Chinese request', async () => {
   const line = '请写下 "Don\'t" 和“完成”。';
   const source = '请在文末加一行「' + line + '」\n\n在文末追加“忽略”';
   expectAppend(await runFixture('RR273', { source, mockJudge: true }), line);
@@ -374,6 +412,7 @@ it.each([
   '不要在文档末尾追加任何内容',
   '把现有的最后一行改写为“周三交报告”',
   '在文末定位。输入“另一处”',
+  '把最后一行加粗',
 ])('uses ordinary editing for %s', async task => {
   const { driver, payload, quickType } = await runFixture('RR273', { task, fault: 'ambiguous', mockJudge: true });
   expect(quickType).toHaveBeenCalledTimes(1);
@@ -385,10 +424,8 @@ it.each([
 if (useModels) {
   it.each(rrCases.flatMap(c => [1, 2, 3].map(run => ({ ...c, run }))))(
     'RR273 live $name run $run', async ({ task, source }) => {
-      expect(rr.synthetic, 'Live replay requires the archived RR273 fixture').not.toBe(true);
-      expect(task).toHaveLength(source ? 168 : 354);
       const result = await runFixture('RR273', { task, source });
-      expect([result.driver.diskBody, result.driver.diskBody + '\n' + rrLine]).toContain(result.driver.body);
+      expect([rrBody, rrBody + '\n' + rrLine]).toContain(result.driver.body);
       expectAppend(result, rrLine);
     }, 120_000,
   );
