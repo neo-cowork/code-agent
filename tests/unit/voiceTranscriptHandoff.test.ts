@@ -69,12 +69,13 @@ const { executeVoiceTool } = await import('../../src/host/services/voice/voiceTo
 
 const endCalls: number[] = [];
 
-function bind(): void {
+function bind(endCallDecision?: () => 'ready' | 'confirm' | 'continue'): void {
   beginVoiceDispatch({
     neoSessionId: 'session-1',
     voiceSessionId: 'voice-1',
     onWorkItem: () => {},
     onWorkFailed: () => {},
+    endCallDecision,
     onEndCall: () => endCalls.push(1),
     onWorkNarration: () => {},
   });
@@ -232,7 +233,17 @@ describe('收线与时间（2026-07-28 真机补的两只窄工具）', () => {
     bind();
   });
 
+  it('缺少用户决定或待确认时工具不能挂断', async () => {
+    await executeVoiceTool('end_call', '{}');
+    endVoiceDispatch();
+    bind(() => 'confirm');
+    expect(await executeVoiceTool('end_call', '{}')).toContain('确认');
+    expect(endCalls).toHaveLength(0);
+  });
+
   it('end_call 真的请求了挂断，不是只回一句话', async () => {
+    endVoiceDispatch();
+    bind(() => 'ready');
     const reply = await executeVoiceTool('end_call', '{}');
 
     // 真机那次它说「好，通话已挂断」，而日志 reason 是 client-end——嘴上说不算数，
