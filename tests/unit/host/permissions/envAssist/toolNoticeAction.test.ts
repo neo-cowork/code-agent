@@ -37,10 +37,10 @@ describe('env-assist card button kind follows the desktop shell bridge', () => {
     ['mail', 'mail', 'The emails were not read yet.'],
     ['mail_draft', 'mail', 'The draft was not created. Do not work around this by running osascript.'],
     ['reminders_create', 'reminders', 'Nothing was created. Do not work around this by running osascript.'],
-    ['reminders', null, 'Reminders were not read yet.'],
-    ['reminders_update', null, 'The reminder was not changed.'],
-    ['reminders_delete', null, 'The reminder was not deleted.'],
-    ['mail_send', null, 'The email was not sent.'],
+    ['reminders', 'reminders', 'Reminders were not read yet.'],
+    ['reminders_update', 'reminders', 'The reminder was not changed.'],
+    ['reminders_delete', 'reminders', 'The reminder was not deleted.'],
+    ['mail_send', 'mail', 'The email was not sent.'],
   ] as const)('⑤ %s keeps the result intact and only publishes the supported cards', async (toolName, target, error) => {
     bridge.present = true;
     const result = { success: false, error, metadata: { code: 'awaiting_permission' } };
