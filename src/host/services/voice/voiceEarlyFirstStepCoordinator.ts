@@ -5,6 +5,7 @@ import { getHostUiLocale } from '../../config/hostUiLocale';
 import { explicitVoiceWebOpen, readBrowserWorkbenchPolicy, voiceDomains } from './voiceWebDestination';
 import type { AgentEvent } from '../../../shared/contract';
 import { createLogger } from '../infra/logger';
+import { resolveCuaAppTarget } from '../../permissions/cuaAppTarget';
 import { getPermissionModeManager } from '../../permissions/modes';
 import { getToolResolver } from '../../tools/dispatch/toolResolver';
 import type { LedgerState, VoiceIntent } from './voiceDispatchTypes';
@@ -16,11 +17,14 @@ import { recordVoiceWorkEvent } from './voiceTelemetry';
 import {
   detectEarlyFirstStepRetraction,
   extractEarlyFirstStepCandidates,
+  parseEarlyFrontRequest,
   type EarlyFirstStepRetractionKind,
 } from './voiceEarlyFirstStepJev';
 import {
   assertAllowedBoundedEarlyToolCall,
   canonicalEarlyActionKey,
+  earlyLaunchTarget,
+  EARLY_FRONT_TOOL,
   resolveProductionEarlyFirstStepToolCall,
   validateEarlyFirstStepAction,
   type EarlyFirstStepAction,
@@ -53,6 +57,11 @@ interface EarlyFirstStepRecord {
   appLocale?: keyof typeof VOICE_APP_STOP;
   toolCallId?: string;
   launchConfirmed?: boolean;
+  launchTarget?: ReturnType<typeof earlyLaunchTarget>;
+  canFront?: () => boolean;
+  frontRequested?: boolean;
+  frontPending?: boolean;
+  focusOutcome?: FocusOutcome;
   executionStartedAt?: number;
   executionEndedAt?: number;
   retracted: boolean;
@@ -121,7 +130,7 @@ export function observeEarlyFirstStepAgentEvent(
   const utteranceId = state.earlyFirstStep.utteranceByWorkItem.get(taskId);
   if (!utteranceId) return;
   const record = state.earlyFirstStep.recordsByUtterance.get(utteranceId);
-  if (record?.workItemId !== taskId) return;
+  if (record?.workItemId !== taskId || record.frontPending) return;
   if (event.type === 'permission_request') {
     if (record.status === 'provisional' || record.status === 'running') {
       record.status = 'awaiting_approval';
@@ -201,15 +210,102 @@ function hasLiveResult(sessionId: string, record: EarlyFirstStepRecord): boolean
   }
 }
 
+type FocusOutcome = 'fronted' | 'failed' | 'denied' | 'cancelled' | 'no_pid';
+
+function matchingFrontRequest(record: EarlyFirstStepRecord, text: string) {
+  if (record.action.kind !== 'open_application') return;
+  const request = parseEarlyFrontRequest(text);
+  if (request && canonicalEarlyActionKey({ kind: 'open_application', targetApp: request.targetApp }) === record.actionKey) {
+    return request;
+  }
+}
+
+function focusFields(record: EarlyFirstStepRecord) {
+  if (record.toolName === 'computer_use') return { focus: 'foreground', focusReason: 'legacy_open_activates' };
+  return record.frontRequested
+    ? { focus: 'foreground', focusReason: 'explicit_request' }
+    : { focus: 'kept', focusReason: 'not_requested' };
+}
+
+function settleFocus(record: EarlyFirstStepRecord, outcome: FocusOutcome) {
+  if (record.focusOutcome || record.action.kind !== 'open_application') return;
+  record.focusOutcome = outcome;
+  logger.info('voice early first step focus settled', {
+    workItemId: record.workItemId, utteranceId: record.utteranceId, turnId: record.turnId,
+    ...focusFields(record), outcome,
+  });
+}
+
+// The bounded launch has released its run by now. Reuse the same work item,
+// retaining the original launch result even if the separate approval fails.
+async function frontAfterLaunch(state: LedgerState, record: EarlyFirstStepRecord) {
+  if (!record.frontRequested || record.frontPending || record.focusOutcome || record.status !== 'completed') return;
+  const allowed = () => state.emit !== null && !record.retracted && !record.focusOutcome
+    && state.earlyFirstStep.recordsByUtterance.get(record.utteranceId) === record
+    && record.canFront?.() === true;
+  if (!allowed()) return settleFocus(record, 'cancelled');
+  const target = record.launchTarget;
+  if (!target) return settleFocus(record, 'no_pid');
+  const params = { pid: target.pid, ...(target.windowId !== undefined ? { window_id: target.windowId } : {}) };
+  const hold = `run:${record.workItemId}:focus`;
+  record.frontPending = true;
+  const permissions = getPermissionModeManager();
+  try {
+    permissions.markLiveVoiceSession(state.neoSessionId, hold);
+    // A stale PID must not even prompt for an unrelated app. The executor
+    // still resolves the app itself and enforces its normal permission path.
+    const live = await resolveCuaAppTarget(EARLY_FRONT_TOOL, params, undefined, { sessionId: state.neoSessionId });
+    if (!allowed()) return settleFocus(record, 'cancelled');
+    if (live.kind !== 'app' || canonicalEarlyActionKey({ kind: 'open_application', targetApp: live.app.name }) !== record.actionKey
+      || !getToolResolver().getDefinition(EARLY_FRONT_TOOL)) return settleFocus(record, 'failed');
+    const tm = state.taskManagerRef;
+    if (!tm?.executeBoundedBackgroundTool) return settleFocus(record, 'failed');
+    const result = await tm.executeBoundedBackgroundTool({
+      taskId: record.workItemId, sessionId: state.neoSessionId, turnId: record.turnId,
+      title: record.title, toolName: EARLY_FRONT_TOOL, params,
+      validateToolCall: (name, args) => allowed()
+        ? assertAllowedBoundedEarlyToolCall(name, args, undefined, target)
+        : { ok: false, code: 'CANCELLED' },
+    });
+    if (!allowed() || result.metadata?.cancelled) return settleFocus(record, 'cancelled');
+    if (result.metadata?.executionStarted !== true) return settleFocus(record, 'denied');
+    settleFocus(record, result.success ? 'fronted' : 'failed');
+  } catch {
+    settleFocus(record, allowed() ? 'failed' : 'cancelled');
+  } finally {
+    record.frontPending = false;
+    permissions.clearLiveVoiceSession(state.neoSessionId, hold);
+    state.runToolResults.delete(record.workItemId);
+  }
+}
+
+export function updateEarlyFocus(state: LedgerState, intent: Extract<VoiceIntent, { kind: 'update_early_focus' }>): void {
+  const record = state.earlyFirstStep.recordsByUtterance.get(intent.utteranceId);
+  if (record?.action.kind !== 'open_application' || record.toolName === 'computer_use'
+    || record.retracted || record.focusOutcome) return;
+  const request = matchingFrontRequest(record, intent.transcript);
+  if (!record.canFront?.() || (record.frontRequested && !request)) {
+    void cancelPendingFocus(state, record);
+    return;
+  }
+  if (request) {
+    record.frontRequested = true;
+    void frontAfterLaunch(state, record);
+  }
+}
+
+async function cancelPendingFocus(state: LedgerState, record: EarlyFirstStepRecord) {
+  if (record.focusOutcome || record.action.kind !== 'open_application') return;
+  settleFocus(record, 'cancelled');
+  if (!record.frontPending) return;
+  abortBoundedBackgroundTool(record.workItemId);
+  const tm = state.taskManagerRef;
+  if (tm) await cancelVoiceManagedTask(tm, state.neoSessionId, record.workItemId).catch(() => false);
+}
+
 export async function dispatchEarlyFirstStepIntent(
   state: LedgerState,
-  intent: {
-    utteranceId: string;
-    turnId?: string;
-    action: EarlyFirstStepAction;
-    transcript: string;
-    speakerMismatch?: boolean;
-  },
+  intent: Extract<VoiceIntent, { kind: 'early_first_step' }>,
   deps: EarlyDispatchDeps,
 ): Promise<string> {
   if (state.emit === null) {
@@ -286,6 +382,7 @@ export async function dispatchEarlyFirstStepIntent(
     label: resolved.call.label,
     title: spokenName ?? resolved.call.label,
     appLocale,
+    canFront: intent.canFront,
     toolName: resolved.call.toolName,
     status: 'provisional',
     dispatchedAt,
@@ -295,6 +392,7 @@ export async function dispatchEarlyFirstStepIntent(
     suppressFinalDelegate: false,
   };
 
+  record.frontRequested = !!matchingFrontRequest(record, intent.transcript);
   state.earlyFirstStep.recordsByUtterance.set(intent.utteranceId, record);
   state.earlyFirstStep.utteranceByWorkItem.set(workItemId, intent.utteranceId);
   state.pendingStartedAtById.set(workItemId, dispatchedAt);
@@ -335,6 +433,7 @@ export async function dispatchEarlyFirstStepIntent(
     turnId,
     toolName: resolved.call.toolName,
     actionKind: resolved.call.action.kind,
+    ...(appLocale ? focusFields(record) : {}),
     dispatchedAt,
   });
 
@@ -369,6 +468,14 @@ export async function dispatchEarlyFirstStepIntent(
       record.launchConfirmed = true;
       record.status = 'completed';
       record.executionEndedAt ??= Date.now();
+      if (record.action.kind === 'open_application') {
+        if (cancelled) settleFocus(record, 'cancelled');
+        else if (record.toolName === 'computer_use') settleFocus(record, 'fronted');
+        else {
+          record.launchTarget = earlyLaunchTarget(record.action, result);
+          void frontAfterLaunch(state, record);
+        }
+      }
       deps.settle(state, workItemId, keepManagedPage && !hasLiveResult(state.neoSessionId, record) ? 'unverified' : 'done');
       return record.retracted ? 'EARLY_FIRST_STEP_RETRACTED' : 'EARLY_FIRST_STEP_COMPLETED';
     }
@@ -397,10 +504,15 @@ export async function dispatchEarlyFirstStepIntent(
     if (clock && !clock.hasCompletedAction) state.firstStepClocks.delete(workItemId);
     deps.settle(state, workItemId, record.retracted ? 'cancelled' : 'failed', appCopy?.failed ?? message);
     return record.retracted ? 'EARLY_FIRST_STEP_CANCELLED' : 'EARLY_FIRST_STEP_FAILED';
+  } finally {
+    if (record.status === 'denied' || record.status === 'failed' || record.status === 'cancelled') {
+      settleFocus(record, record.status);
+    }
   }
 }
 
 async function cancelPendingOpen(state: LedgerState, record: EarlyFirstStepRecord): Promise<void> {
+  void cancelPendingFocus(state, record);
   if (
     record.status === 'provisional'
     || record.status === 'awaiting_approval'
@@ -447,8 +559,8 @@ export async function retractEarlyFirstStepIntent(
   if (intent.mode === 'stop') {
     for (const candidateRecord of state.earlyFirstStep.recordsByUtterance.values()) {
       if (candidateRecord === direct) continue;
-      const isPending =
-        candidateRecord.status === 'provisional'
+      const isPending = candidateRecord.frontPending
+        || candidateRecord.status === 'provisional'
         || candidateRecord.status === 'awaiting_approval'
         || candidateRecord.status === 'running';
       const isRecentCompleted =
@@ -498,6 +610,7 @@ export async function retractEarlyFirstStepIntent(
 
 export async function abortEarlyFirstStepsOnEndCall(state: LedgerState): Promise<void> {
   for (const record of state.earlyFirstStep.recordsByUtterance.values()) {
+    if (record.frontRequested) void cancelPendingFocus(state, record);
     if (
       record.status === 'provisional'
       || record.status === 'awaiting_approval'
@@ -643,7 +756,24 @@ export function reconcileFinalDelegateWithEarlyStep(
     return { decision: 'proceed' };
   }
 
-  const pureSameOpen = isPureSameOpenPrompt(record, input.prompt);
+  const front = matchingFrontRequest(record, input.prompt);
+  const pureSameOpen = front
+    ? /^(?:please|now|for me|吧)?[，。！？,.!?\s]*$/i.test(front.rest)
+    : isPureSameOpenPrompt(record, input.prompt);
+  if (record.status === 'completed' && (front || record.frontRequested) && record.focusOutcome !== 'fronted') {
+    if (record.frontPending && !record.focusOutcome && pureSameOpen) {
+      return { decision: 'deduplicated_in_flight', speech: `${record.label} is already opening.` };
+    }
+    const detail = record.frontPending && !record.focusOutcome
+      ? 'Foreground activation is still in progress. Do not duplicate it.'
+      : record.focusOutcome === 'denied' || record.focusOutcome === 'cancelled'
+        ? 'The app is not in front. Foreground activation was denied or cancelled. Do not retry it.'
+        : 'The app is not in front.';
+    return {
+      decision: 'allow_with_context',
+      systemNote: `${record.label} is already open. Do not reopen it. ${detail} Continue with the remaining request.`,
+    };
+  }
   if (pureSameOpen) {
     if (record.status === 'awaiting_approval') {
       return {

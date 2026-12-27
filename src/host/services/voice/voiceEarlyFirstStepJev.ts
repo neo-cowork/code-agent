@@ -56,7 +56,7 @@ export type EarlyFirstStepRetractionKind = 'stop' | 'replace';
 
 const EXPLICIT_URL_PATTERN = /\b(?:https?|file|javascript|data|about|chrome|chrome-extension):\/\/[^\s<>'"\u3002\uff0c\uff01\uff1f\u3001\uff1b\uff1a\uff09\u3011\u300b]+|\b(?:javascript|data):[^\s<>'"\u3002\uff0c\uff01\uff1f\u3001\uff1b\uff1a]+/gi;
 const EN_OPEN_APP_PATTERN =
-  /\b(?:open|launch|start|bring up|switch to)\s+(?:the\s+)?([A-Za-z0-9][A-Za-z0-9 .+-]{0,40}?)(?=\s*(?:,|;|\.|!|\?|\band\b|\bin\s+(?:the\b|foreground\b)|\bon\s+top\b|\bto\b|\bfor\b|\bso\b|\bbecause\b|\bthen\b|\bor\b|\bplease\b|\bi\s|\bwe\s|\byou\s|\bactually\b|\bwait\b|\bnever\s*mind\b|$))/gi;
+  /\b(?:open|launch|start|bring up|switch to)\s+(?:the\s+)?([A-Za-z0-9][A-Za-z0-9 .+-]{0,40}?)(?=\s*(?:,|;|\.|!|\?|\band\b|\bin(?:\s+the\b|$)|\bon(?:\s+top\b|$)|\bto\b|\bfor\b|\bso\b|\bbecause\b|\bthen\b|\bor\b|\bplease\b|\bi\s|\bwe\s|\byou\s|\bactually\b|\bwait\b|\bnever\s*mind\b|$))/gi;
 
 const EN_ALT_APP_PATTERN =
   /\b(?:open|launch|start)\s+(?:the\s+)?[A-Za-z0-9][A-Za-z0-9 .+-]{0,30}?\s+\bor\b\s+(?:the\s+)?([A-Za-z0-9][A-Za-z0-9 .+-]{0,30}?)(?=\s*(?:,|;|\.|!|\?|\band\b|\bto\b|\bfor\b|$))/gi;

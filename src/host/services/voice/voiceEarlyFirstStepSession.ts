@@ -190,7 +190,8 @@ export function handleVoiceEarlyFirstStepTranscript(input: {
   //    ("Open Calendar" -> "Open Notes"), became ambiguous ("Open Calendar or Notes"),
   //    or was removed entirely ("What time is it?"), cancel any superseded pending work.
   if (candidate.earlyOpenDispatched && !candidate.earlyOpenRetracted && candidate.earlyOpenActionKey && trimmed) {
-    const retainsTarget = extractEarlyFirstStepCandidates(trimmed).some(
+    const targets = extractEarlyFirstStepCandidates(trimmed);
+    const retainsTarget = targets.some(
       ({ action }) => canonicalEarlyActionKey(action) === candidate.earlyOpenActionKey,
     );
     // A choice suspends speculation, but doesn't supersede either option.
@@ -208,6 +209,11 @@ export function handleVoiceEarlyFirstStepTranscript(input: {
         utteranceId: candidateId,
         ...(candidate.itemId ? { turnId: candidate.itemId } : {}),
         mode: 'replace',
+      });
+    } else if (candidate.earlyOpenActionKey.startsWith('open_application:')) {
+      void dispatchVoiceIntent({
+        kind: 'update_early_focus', utteranceId: candidateId,
+        transcript: targets.length === 1 ? trimmed : '',
       });
     }
   }
@@ -396,6 +402,8 @@ function tryEarlyOpen(
         action: verdict.action,
         transcript: latestText,
         speakerMismatch: false,
+        canFront: () => isSessionLive(session) && !session.ending && !candidate.earlyOpenRetracted
+          && session.interruption.currentCandidateId === candidateId && isSpeakerReadySync(session, candidateId, false),
       });
     } finally {
       candidate.earlyOpenJudging = false;

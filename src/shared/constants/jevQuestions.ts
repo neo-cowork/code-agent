@@ -900,7 +900,7 @@ export function buildVoiceEarlyFirstStepQuestions(
         'In a live voice call, the user is speaking (`utterance_text` may be a partial ASR transcript). Has the current speaker already clearly and unambiguously asked Neo to perform ONE reversible first step right now — specifically opening one named desktop application or navigating to one explicit web destination — without retracting, negating, hedging, or naming conflicting targets?',
       criteria: {
         open_app: foreground
-          ? 'The speaker explicitly and unambiguously asks to open, launch, or bring one specific named desktop application to the front. Switching to that app or putting it in the foreground (把某应用放到最前面、切到前台、切到某应用) counts as opening that named app. Exclude questions, hedges, negations, retractions, clicks and multiple targets.'
+          ? 'The speaker explicitly and unambiguously asks to open, launch, or bring one specific named desktop application to the front. Switching to that app or putting it in the foreground counts as opening that named app. Exclude questions, hedges, negations, retractions, clicks and multiple targets.'
           : 'The speaker explicitly and unambiguously asks to open or launch one specific named desktop application as a clear first step (not a question about it, not retracted or negated, not choosing between multiple targets).',
         navigate_url:
           'The speaker explicitly and unambiguously asks to open or go to one specific explicit web URL or domain as a clear first step (not a question about it, not retracted or negated, not choosing between multiple targets).',
