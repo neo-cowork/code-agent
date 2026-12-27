@@ -9,7 +9,7 @@
 import { withTurnCorrelation } from '../../session/assistantCorrelation';
 import type { SessionCommandTask } from './sessionCommandCenter';
 import { buildSensitiveStepTaskReply } from './taskResultHandback';
-import { buildSessionTaskResultMessage } from './sessionCommandTaskRestartRecovery';
+import { buildSessionTaskResultMessage, clearSessionCommandTaskMarker, settleSessionCommandTaskMarkerForDeferredProjection } from './sessionCommandTaskRestartRecovery';
 import { normalizeBackgroundTaskReportText } from './backgroundTaskReportCleanup';
 import { createSessionAccessRetry, isSessionNotAccessibleError, type SessionAccessRetryOutcome } from './sessionAccessRetry';
 import { recordBackgroundWakeFailureNoteWithOwnerRetry } from './backgroundWakeNoteRetry';
@@ -27,6 +27,29 @@ import { stripCardToolCallMarkup } from '../../../shared/modelMarkupStrip';
 const logger = createLogger('TerminalResultProjection');
 
 export type TerminalResultStatus = 'completed' | 'failed' | 'cancelled';
+
+export function handleTerminalProjectionFailure(
+  error: unknown,
+  task: SessionCommandTask,
+  status: TerminalResultStatus,
+  write: (task: SessionCommandTask, status: TerminalResultStatus) => Promise<void>,
+  finish: () => void,
+): void {
+  if (!isSessionNotAccessibleError(error)) {
+    finish();
+    clearSessionCommandTaskMarker(task.id);
+    return;
+  }
+  // Preserve the real outcome across a restart during the sign-in retry window.
+  settleSessionCommandTaskMarkerForDeferredProjection({ ...task, status });
+  deferTerminalResultProjectionUntilAccessible({
+    task, status, write,
+    onSettled: (outcome) => {
+      finish();
+      if (outcome !== 'exhausted') clearSessionCommandTaskMarker(task.id);
+    },
+  });
+}
 
 const resolveLocale = resolveSessionTaskResultLocale;
 
@@ -167,7 +190,7 @@ export async function projectTerminalResult(
  * （BACKGROUND_WAKE_OWNER_*）与登录态信号；耗尽后写一句人话（见 backgroundWakeNoteRetry），
  * 写不进就留有区别度的 warn。settle 不等这个重试。
  */
-export function deferTerminalResultProjectionUntilAccessible(input: {
+function deferTerminalResultProjectionUntilAccessible(input: {
   task: SessionCommandTask;
   status: TerminalResultStatus;
   /** settle 侧的写入口；缺省走本模块的产线实现，SessionCommandCenter 传入尊重 DI 的那个。 */
