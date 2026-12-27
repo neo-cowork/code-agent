@@ -1,8 +1,11 @@
-import { mkdir } from 'node:fs/promises';
+import http from 'node:http';
+import { mkdir, rm, writeFile } from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
-import { test, expect, type Page } from './fixtures/axeTest';
+import type { AddressInfo } from 'node:net';
+import { test, expect, type APIRequestContext, type Page } from './fixtures/axeTest';
 
-test.setTimeout(90_000);
+test.setTimeout(120_000);
 
 const SCREENSHOT_DIR = path.resolve(process.cwd(), 'docs/design/neo-sidepanel-four-questions-assets');
 
@@ -14,20 +17,28 @@ async function waitForAppReady(page: Page): Promise<void> {
   await page.goto('/');
   await expect(page.locator('.h-screen')).toBeVisible({ timeout: 15_000 });
   await ssePromise;
-  for (const name of ['信任并加载', '跳过，稍后在设置里配置']) {
-    const btn = page.getByRole('button', { name });
-    await btn.waitFor({ state: 'visible', timeout: 5_000 }).catch(() => {});
+  for (const name of ['关闭', '信任并加载', '跳过，稍后在设置里配置']) {
+    const btn = page.getByRole('button', { name }).first();
+    await btn.waitFor({ state: 'visible', timeout: 3_000 }).catch(() => {});
     if (await btn.isVisible().catch(() => false)) {
       await btn.click();
       await expect(btn).toBeHidden({ timeout: 10_000 });
     }
   }
   const backToApp = page.getByRole('button', { name: '返回应用' });
-  await backToApp.waitFor({ state: 'visible', timeout: 5_000 }).catch(() => {});
+  await backToApp.waitFor({ state: 'visible', timeout: 3_000 }).catch(() => {});
   if (await backToApp.isVisible().catch(() => false)) {
     await backToApp.click();
     await expect(backToApp).toBeHidden({ timeout: 10_000 });
   }
+}
+
+async function acquireToken(request: APIRequestContext): Promise<string> {
+  const index = await request.get('/');
+  expect(index.ok(), `GET / failed: ${index.status()}`).toBe(true);
+  const match = /window\.__CODE_AGENT_TOKEN__=("(?:[^"\\]|\\.)*")/.exec(await index.text());
+  expect(match, '__CODE_AGENT_TOKEN__ missing from index.html').toBeTruthy();
+  return JSON.parse(match![1]) as string;
 }
 
 async function openOverviewPanel(page: Page): Promise<void> {
@@ -57,35 +68,342 @@ async function assertZeroHorizontalOverflow(page: Page): Promise<void> {
   ).toBeLessThanOrEqual(metrics.innerWidth);
 }
 
-test('side panel stays closed by default (#2837), renders 4 sections at 1200px & 390px with zero overflow, and stops a live scheduled job in place', async ({ page }) => {
+interface LocalModelServerHandle {
+  baseUrl: string;
+  waitForBackgroundTurnStart: () => Promise<void>;
+  waitForAbort: () => Promise<void>;
+  getStats: () => {
+    readToolTurnReceived: boolean;
+    warmupSummaryCompleted: boolean;
+    backgroundTurnReceived: boolean;
+    toolResultCount: number;
+    aborted: boolean;
+  };
+  close: () => Promise<void>;
+}
+
+function getMessageText(content: unknown): string {
+  if (typeof content === 'string') return content;
+  if (Array.isArray(content)) {
+    return content
+      .map((item) => (typeof item === 'object' && item !== null && 'text' in item ? String((item as { text?: unknown }).text ?? '') : ''))
+      .join('\n');
+  }
+  return '';
+}
+
+async function startLocalOpenAIModelServer(pageFiles: string[]): Promise<LocalModelServerHandle> {
+  let readToolTurnReceived = false;
+  let warmupSummaryCompleted = false;
+  let backgroundTurnReceived = false;
+  let toolResultCount = 0;
+  let aborted = false;
+
+  let resolveBackgroundTurn: (() => void) | null = null;
+  const backgroundTurnPromise = new Promise<void>((resolve) => {
+    resolveBackgroundTurn = resolve;
+  });
+
+  let resolveAbort: (() => void) | null = null;
+  const abortPromise = new Promise<void>((resolve) => {
+    resolveAbort = resolve;
+  });
+
+  const activeTimers = new Set<ReturnType<typeof setInterval>>();
+  const activeResponses = new Set<http.ServerResponse>();
+
+  const server = http.createServer((req, res) => {
+    const chunks: Buffer[] = [];
+    req.on('data', (chunk: Buffer) => chunks.push(chunk));
+    req.on('end', () => {
+      const rawBody = Buffer.concat(chunks).toString('utf8');
+      let body: {
+        stream?: boolean;
+        tools?: unknown[];
+        messages?: Array<{ role?: string; content?: unknown }>;
+      } = {};
+      try {
+        body = JSON.parse(rawBody) as typeof body;
+      } catch {
+        body = {};
+      }
+
+      const messages = Array.isArray(body.messages) ? body.messages : [];
+      const hasTools = Array.isArray(body.tools) && body.tools.length > 0;
+      const toolResults = messages.filter((m) => m.role === 'tool');
+      const userMessages = messages.filter((m) => m.role === 'user');
+      const latestUser = userMessages.length > 0 ? getMessageText(userMessages[userMessages.length - 1].content) : '';
+
+      // Auxiliary requests (auto-title / summary / routing without tools) return immediately
+      if (!hasTools) {
+        if (body.stream) {
+          res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8' });
+          res.write(`data: ${JSON.stringify({
+            id: 'chatcmpl-aux',
+            object: 'chat.completion.chunk',
+            choices: [{ index: 0, delta: { role: 'assistant', content: '后台整理三页网页周报' }, finish_reason: null }],
+          })}\n\n`);
+          res.write(`data: ${JSON.stringify({
+            id: 'chatcmpl-aux',
+            object: 'chat.completion.chunk',
+            choices: [{ index: 0, delta: {}, finish_reason: 'stop' }],
+            usage: { prompt_tokens: 120, completion_tokens: 12, total_tokens: 132 },
+          })}\n\n`);
+          res.write('data: [DONE]\n\n');
+          res.end();
+        } else {
+          res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+          res.end(JSON.stringify({
+            id: 'chatcmpl-aux',
+            object: 'chat.completion',
+            choices: [{ index: 0, message: { role: 'assistant', content: '后台整理三页网页周报' }, finish_reason: 'stop' }],
+            usage: { prompt_tokens: 120, completion_tokens: 12, total_tokens: 132 },
+          }));
+        }
+        return;
+      }
+
+      // Turn 2: background weekly-report synthesis — stream progress and hold until user clicks Stop
+      if (warmupSummaryCompleted || latestUser.includes('后台把这 3 个网页整理成周报')) {
+        backgroundTurnReceived = true;
+        resolveBackgroundTurn?.();
+
+        res.writeHead(200, {
+          'Content-Type': 'text/event-stream; charset=utf-8',
+          'Cache-Control': 'no-cache',
+          Connection: 'keep-alive',
+        });
+        activeResponses.add(res);
+
+        res.write(`data: ${JSON.stringify({
+          id: 'chatcmpl-bg-stream',
+          object: 'chat.completion.chunk',
+          choices: [{
+            index: 0,
+            delta: {
+              role: 'assistant',
+              content: '正在后台整合 3 份网页周报内容，生成本周进展、风险项与下周计划…',
+            },
+            finish_reason: null,
+          }],
+        })}\n\n`);
+
+        const keepAlive = setInterval(() => {
+          if (!res.writableEnded) {
+            res.write(': keepalive\n\n');
+          }
+        }, 400);
+        activeTimers.add(keepAlive);
+
+        const onClose = () => {
+          clearInterval(keepAlive);
+          activeTimers.delete(keepAlive);
+          activeResponses.delete(res);
+          if (!res.writableEnded) {
+            aborted = true;
+            resolveAbort?.();
+          }
+        };
+        req.on('close', onClose);
+        res.on('close', onClose);
+        return;
+      }
+
+      // Turn 1 Step 1: call Read on all 3 local weekly-report pages to populate fileReads & real context breakdown
+      if (toolResults.length === 0) {
+        readToolTurnReceived = true;
+        const toolCalls = pageFiles.map((filePath, index) => ({
+          index,
+          id: `call_read_page_${index + 1}`,
+          type: 'function',
+          function: {
+            name: 'Read',
+            arguments: JSON.stringify({ file_path: filePath, offset: 1, limit: 120 }),
+          },
+        }));
+
+        res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8' });
+        res.write(`data: ${JSON.stringify({
+          id: 'chatcmpl-turn1-read',
+          object: 'chat.completion.chunk',
+          choices: [{
+            index: 0,
+            delta: {
+              role: 'assistant',
+              content: '正在读取工作区中的 3 份周报网页材料…',
+              tool_calls: toolCalls,
+            },
+            finish_reason: null,
+          }],
+        })}\n\n`);
+        res.write(`data: ${JSON.stringify({
+          id: 'chatcmpl-turn1-read',
+          object: 'chat.completion.chunk',
+          choices: [{ index: 0, delta: {}, finish_reason: 'tool_calls' }],
+          usage: { prompt_tokens: 18_200, completion_tokens: 180, total_tokens: 18_380 },
+        })}\n\n`);
+        res.write('data: [DONE]\n\n');
+        res.end();
+        return;
+      }
+
+      // Turn 1 Step 2: finish Turn 1 with real usage so ContextAssembly publishes live non-zero contextHealth
+      warmupSummaryCompleted = true;
+      toolResultCount = toolResults.length;
+      res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8' });
+      res.write(`data: ${JSON.stringify({
+        id: 'chatcmpl-turn1-done',
+        object: 'chat.completion.chunk',
+        choices: [{
+          index: 0,
+          delta: {
+            role: 'assistant',
+            content: '已读取 3 份网页周报（研发、产品、设计），要点已载入当前上下文。你可以继续让我后台生成完整周报。',
+          },
+          finish_reason: null,
+        }],
+      })}\n\n`);
+      res.write(`data: ${JSON.stringify({
+        id: 'chatcmpl-turn1-done',
+        object: 'chat.completion.chunk',
+        choices: [{ index: 0, delta: {}, finish_reason: 'stop' }],
+        usage: { prompt_tokens: 28_400, completion_tokens: 220, total_tokens: 28_620 },
+      })}\n\n`);
+      res.write('data: [DONE]\n\n');
+      res.end();
+    });
+  });
+
+  await new Promise<void>((resolve) => {
+    server.listen(0, '127.0.0.1', () => resolve());
+  });
+  const addr = server.address() as AddressInfo;
+
+  return {
+    baseUrl: `http://127.0.0.1:${addr.port}/v1`,
+    waitForBackgroundTurnStart: () => backgroundTurnPromise,
+    waitForAbort: () => abortPromise,
+    getStats: () => ({
+      readToolTurnReceived,
+      warmupSummaryCompleted,
+      backgroundTurnReceived,
+      toolResultCount,
+      aborted,
+    }),
+    close: async () => {
+      for (const timer of activeTimers) clearInterval(timer);
+      activeTimers.clear();
+      for (const response of activeResponses) {
+        if (!response.writableEnded) response.end();
+      }
+      activeResponses.clear();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    },
+  };
+}
+
+async function addSectionAnnotations(page: Page, mode: 'running' | 'stopped'): Promise<void> {
+  await page.evaluate((annotationMode) => {
+    const existing = document.getElementById('e2e-sidepanel-annotations');
+    if (existing) existing.remove();
+
+    const overlay = document.createElement('div');
+    overlay.id = 'e2e-sidepanel-annotations';
+    overlay.style.cssText = 'position:fixed;inset:0;pointer-events:none;z-index:99999;';
+
+    const targets: Array<{ testId: string; label: string; color: string }> = [
+      { testId: 'sidepanel-section-environment', label: '① 环境：在哪干活（工作区 + 已绑定文件夹）', color: '#2563eb' },
+      { testId: 'sidepanel-section-context', label: '② 上下文：还剩多少空间（纯中文词元 + 彩色分项条）', color: '#059669' },
+      { testId: 'sidepanel-section-connectors', label: '③ 连接器：可用外部服务 + 常驻本机操作入口', color: '#d97706' },
+      {
+        testId: 'sidepanel-section-background',
+        label: annotationMode === 'running'
+          ? '④ 后台任务：运行中周报任务 + 定时下次运行 + 就地停止'
+          : '④ 后台任务：点击「停止」后已就地变为「已停止」',
+        color: '#dc2626',
+      },
+    ];
+
+    for (const item of targets) {
+      const el = document.querySelector(`[data-testid="${item.testId}"]`);
+      if (!el) continue;
+      const rect = el.getBoundingClientRect();
+
+      const box = document.createElement('div');
+      box.style.cssText = [
+        'position:fixed',
+        `left:${Math.max(4, rect.left - 3)}px`,
+        `top:${Math.max(4, rect.top - 3)}px`,
+        `width:${rect.width + 6}px`,
+        `height:${rect.height + 6}px`,
+        `border:2px solid ${item.color}`,
+        'border-radius:12px',
+        'box-sizing:border-box',
+      ].join(';');
+      overlay.appendChild(box);
+
+      const badge = document.createElement('div');
+      badge.textContent = item.label;
+      badge.style.cssText = [
+        'position:fixed',
+        `right:${Math.max(8, window.innerWidth - rect.left + 12)}px`,
+        `top:${Math.max(8, rect.top + 10)}px`,
+        'max-width:340px',
+        `background:${item.color}`,
+        'color:#ffffff',
+        'font:600 12px/1.4 system-ui,-apple-system,sans-serif',
+        'padding:5px 10px',
+        'border-radius:8px',
+        'box-shadow:0 2px 8px rgba(0,0,0,0.22)',
+      ].join(';');
+      overlay.appendChild(badge);
+    }
+
+    document.body.appendChild(overlay);
+  }, mode);
+}
+
+async function removeSectionAnnotations(page: Page): Promise<void> {
+  await page.evaluate(() => {
+    document.getElementById('e2e-sidepanel-annotations')?.remove();
+  });
+}
+
+test('side panel stays closed by default (#2837), renders 4 sections with plain Chinese units at 1200px & 390px, and pauses a scheduled job', async ({ page }) => {
   await mkdir(SCREENSHOT_DIR, { recursive: true });
   await page.setViewportSize({ width: 1200, height: 800 });
   await waitForAppReady(page);
 
-  // Create a session so titlebar controls are active
   const newTask = page.getByTestId('sidebar-new-task');
   await expect(newTask).toBeVisible({ timeout: 15_000 });
   await newTask.click();
   await expect(page.locator('[data-chat-input]')).toBeVisible({ timeout: 10_000 });
 
-  // Secondary panel MUST be closed by default (#2837)
+  // Secondary panel MUST stay closed by default (#2837)
   await expect(page.getByTestId('titlebar-expand-workbench')).toBeVisible();
   await expect(page.getByTestId('sidepanel-four-questions')).toHaveCount(0);
 
-  // Create a real scheduled task through the renderer's domainAPI -> real host CronService
+  // Create a real scheduled task through the live host CronService
   const createResult = await page.evaluate(async () => {
     const api = (window as unknown as {
-      domainAPI?: { invoke: (domain: string, action: string, payload?: unknown) => Promise<{ success: boolean; error?: { message?: string } }> };
+      domainAPI?: { invoke: (domain: string, action: string, payload?: unknown) => Promise<{ success: boolean; data?: { id?: string }; error?: { message?: string } }> };
     }).domainAPI;
     if (!api) return { success: false, error: { message: 'domainAPI missing' } };
     return api.invoke('cron', 'createJob', {
       name: '每周三页周报汇总',
       enabled: true,
+      scheduleType: 'cron',
       schedule: { type: 'cron', expression: '0 9 * * 1' },
       action: { type: 'agent', agentType: 'default', prompt: 'Summarize the weekly 3-page report' },
     });
   });
   expect(createResult.success, `cron createJob failed: ${createResult.error?.message}`).toBe(true);
+
+  // Reload once so the session hydrates its initial 0 / 12.8万 词元 contextHealth deterministically
+  await waitForAppReady(page);
+  // Secondary panel MUST remain closed by default (#2837) after reload too
+  await expect(page.getByTestId('titlebar-expand-workbench')).toBeVisible();
+  await expect(page.getByTestId('sidepanel-four-questions')).toHaveCount(0);
 
   // Open side panel at 1200px (zh)
   await openOverviewPanel(page);
@@ -96,8 +414,16 @@ test('side panel stays closed by default (#2837), renders 4 sections at 1200px &
   await expect(page.getByTestId('sidepanel-section-background')).toBeVisible();
   await expect(page.getByTestId('sidepanel-scheduled-job-item').filter({ hasText: '每周三页周报汇总' })).toBeVisible({ timeout: 10_000 });
 
+  // G1: Context capacity in zh MUST show plain Chinese units (0 / 12.8万 词元, zero Token / k / M)
+  const capacityLocator = page.getByTestId('sidepanel-context-capacity');
+  await expect(capacityLocator).toBeVisible({ timeout: 10_000 });
+  const zhCapacity = await capacityLocator.innerText();
+  expect(zhCapacity).toContain('词元');
+  expect(zhCapacity).toContain('12.8万');
+  expect(zhCapacity).not.toMatch(/\bToken\b|\d+(?:\.\d+)?[kM]\b/i);
+
   const zhText = await page.getByTestId('sidepanel-four-questions').innerText();
-  expect(zhText).not.toMatch(/\b(stdio|sse|cua-driver|mcp__)\b/i);
+  expect(zhText).not.toMatch(/\b(Token|stdio|sse|cua-driver|mcp__)\b/i);
   await assertZeroHorizontalOverflow(page);
   await page.screenshot({ path: path.join(SCREENSHOT_DIR, 'sidepanel-1200-zh.png') });
 
@@ -107,14 +433,14 @@ test('side panel stays closed by default (#2837), renders 4 sections at 1200px &
   await assertZeroHorizontalOverflow(page);
   await page.screenshot({ path: path.join(SCREENSHOT_DIR, 'sidepanel-390-zh.png') });
 
-  // Test inline Stop/Pause on the live scheduled job in the side panel
+  // Pause the scheduled task inline
   await page.setViewportSize({ width: 1200, height: 800 });
   const jobRow = page.getByTestId('sidepanel-scheduled-job-item').filter({ hasText: '每周三页周报汇总' });
   await expect(jobRow).toBeVisible({ timeout: 10_000 });
   await jobRow.getByTestId('sidepanel-scheduled-job-stop').click();
   await expect(jobRow).toHaveCount(0, { timeout: 10_000 });
 
-  // Switch language to English via settings domain IPC and verify en at 1200px & 390px
+  // Switch to English and preserve English formatting at 1200px & 390px
   await page.evaluate(async () => {
     const api = (window as unknown as {
       domainAPI?: { invoke: (domain: string, action: string, payload?: unknown) => Promise<unknown> };
@@ -136,4 +462,217 @@ test('side panel stays closed by default (#2837), renders 4 sections at 1200px &
   await expect(page.getByTestId('sidepanel-four-questions')).toBeVisible();
   await assertZeroHorizontalOverflow(page);
   await page.screenshot({ path: path.join(SCREENSHOT_DIR, 'sidepanel-390-en.png') });
+
+  // Restore zh for subsequent tests
+  await page.evaluate(async () => {
+    const api = (window as unknown as {
+      domainAPI?: { invoke: (domain: string, action: string, payload?: unknown) => Promise<unknown> };
+    }).domainAPI;
+    await api?.invoke('settings', 'set', { ui: { language: 'zh' } });
+  });
+});
+
+test('live 3-page weekly-report background task + scheduled task: populated bound folder, Chinese context breakdown, annotated screenshots, and working in-place Stop', async ({
+  page,
+  request,
+}) => {
+  test.skip(
+    process.env.CODE_AGENT_E2E_LOCAL_AGENT_MODEL === '1',
+    'Requires live OpenAI-compatible HTTP endpoint via models.providers.openai.baseUrl',
+  );
+
+  await mkdir(SCREENSHOT_DIR, { recursive: true });
+  const workspaceDir = path.join(os.tmpdir(), 'neo-sidepanel-demo', 'weekly-reports');
+  await mkdir(workspaceDir, { recursive: true });
+
+  const pageFiles = [
+    path.join(workspaceDir, 'page-1-engineering.html'),
+    path.join(workspaceDir, 'page-2-product.html'),
+    path.join(workspaceDir, 'page-3-design.html'),
+  ];
+  await Promise.all([
+    writeFile(pageFiles[0], '<html><body><h1>研发周报（第 1 页）</h1><p>完成侧边栏四问题重组与上下文中文词元格式化，单测全部通过。</p></body></html>'),
+    writeFile(pageFiles[1], '<html><body><h1>产品周报（第 2 页）</h1><p>非程序员用户可用性回访：侧栏 4 区块首屏可读性显著提升。</p></body></html>'),
+    writeFile(pageFiles[2], '<html><body><h1>设计周报（第 3 页）</h1><p>完成 1200px 与 390px 窄屏无横向滚动验收与本机操作常驻入口规范。</p></body></html>'),
+  ]);
+
+  const modelServer = await startLocalOpenAIModelServer(pageFiles);
+  let createdJobId: string | undefined;
+
+  try {
+    const token = await acquireToken(request);
+    const currentSettingsResp = await request.get('/api/settings', {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    expect(currentSettingsResp.ok()).toBe(true);
+    const currentSettings = (await currentSettingsResp.json()) as {
+      ui?: Record<string, unknown>;
+      onboarding?: Record<string, unknown>;
+      models?: { providers?: Record<string, unknown> };
+    };
+
+    const updateSettingsResp = await request.put('/api/settings', {
+      headers: { Authorization: `Bearer ${token}` },
+      data: {
+        ...currentSettings,
+        ui: { ...(currentSettings.ui ?? {}), language: 'zh' },
+        onboarding: { ...(currentSettings.onboarding ?? {}), completedAt: Date.now() },
+        models: {
+          ...(currentSettings.models ?? {}),
+          default: 'openai',
+          providers: {
+            ...(currentSettings.models?.providers ?? {}),
+            openai: {
+              enabled: true,
+              apiKey: 'e2e-local-stub-key',
+              model: 'gpt-4o',
+              baseUrl: modelServer.baseUrl,
+            },
+          },
+        },
+      },
+    });
+    expect(updateSettingsResp.ok(), `PUT /api/settings failed: ${await updateSettingsResp.text()}`).toBe(true);
+
+    // Create a session bound to the real workspace folder
+    const createSessionResp = await request.post('/api/sessions', {
+      headers: { Authorization: `Bearer ${token}` },
+      data: {
+        title: '后台整理三页网页周报',
+        workingDirectory: workspaceDir,
+      },
+    });
+    expect(createSessionResp.ok(), `POST /api/sessions failed: ${await createSessionResp.text()}`).toBe(true);
+    const sessionBody = (await createSessionResp.json()) as { data?: { id?: string } };
+    const sessionId = sessionBody.data?.id;
+    expect(sessionId).toBeTruthy();
+
+    await page.setViewportSize({ width: 1200, height: 800 });
+    await waitForAppReady(page);
+
+    // Select the bound session
+    const sessionItem = page.locator(`[data-session-id="${sessionId}"]`).first();
+    await expect(sessionItem).toBeVisible({ timeout: 15_000 });
+    await sessionItem.click();
+    await expect(sessionItem).toHaveAttribute('aria-current', 'true', { timeout: 10_000 });
+
+    // Create an enabled scheduled task alongside the live background report
+    const createJobResult = await page.evaluate(async () => {
+      const api = (window as unknown as {
+        domainAPI?: { invoke: (domain: string, action: string, payload?: unknown) => Promise<{ success: boolean; data?: { id?: string }; error?: { message?: string } }> };
+      }).domainAPI;
+      if (!api) return { success: false, error: { message: 'domainAPI missing' } };
+      return api.invoke('cron', 'createJob', {
+        name: '每周三页周报汇总',
+        enabled: true,
+        scheduleType: 'cron',
+        schedule: { type: 'cron', expression: '0 9 * * 1' },
+        action: { type: 'agent', agentType: 'default', prompt: '每周一 9 点汇总三页周报' },
+      });
+    });
+    expect(createJobResult.success, `cron createJob failed: ${createJobResult.error?.message}`).toBe(true);
+    createdJobId = createJobResult.data?.id;
+
+    // Open the side panel
+    await openOverviewPanel(page);
+
+    const composer = page.locator('[data-testid="chat-composer-textarea"]');
+    await expect(composer).toBeVisible({ timeout: 10_000 });
+
+    // Turn 1: read all 3 weekly-report pages from the bound folder so Context populates real non-zero usage & breakdown
+    await composer.fill('先帮我读取文件夹里的 3 份网页周报材料，确认要点');
+    await composer.press('Enter');
+    await expect(page.getByText('已读取 3 份网页周报（研发、产品、设计）').first()).toBeVisible({ timeout: 30_000 });
+    await expect(page.locator('[data-testid="composer-stop-button"]')).toBeHidden({ timeout: 15_000 });
+
+    // Verify Q2 now shows real non-zero capacity & itemized plain Chinese breakdown
+    const contextSummary = page.getByTestId('sidepanel-context-summary');
+    await expect(contextSummary).not.toContainText('0% 已用', { timeout: 15_000 });
+    const contextCapacity = page.getByTestId('sidepanel-context-capacity');
+    await expect(contextCapacity).toContainText('词元');
+    expect(await contextCapacity.innerText()).not.toMatch(/\bToken\b|\d+(?:\.\d+)?[kM]\b/i);
+
+    const contextBreakdown = page.getByTestId('sidepanel-context-breakdown');
+    await expect(contextBreakdown).toBeVisible({ timeout: 15_000 });
+    const breakdownText = await contextBreakdown.innerText();
+    expect(breakdownText).toContain('词元');
+    expect(breakdownText).not.toMatch(/\bToken\b|\d+(?:\.\d+)?[kM]\b/i);
+
+    // Turn 2: launch the live background 3-page weekly-report synthesis task
+    await composer.fill('后台把这 3 个网页整理成周报，好了告诉我');
+    await composer.press('Enter');
+    await modelServer.waitForBackgroundTurnStart();
+
+    // Move the actively running session to background via real host API
+    const moveResp = await request.post('/api/background/move-to-background', {
+      headers: { Authorization: `Bearer ${token}` },
+      data: { sessionId },
+    });
+    expect(moveResp.ok(), `move-to-background failed: ${await moveResp.text()}`).toBe(true);
+
+    // Verify all 4 sections answer the user's 4 questions with live, non-idle data
+    const envFolder = page.getByTestId('sidepanel-env-folder');
+    await expect(envFolder).toContainText('neo-sidepanel-demo/weekly-reports', { timeout: 10_000 });
+
+    const bgRow = page.getByTestId('sidepanel-bg-session-item').filter({ hasText: '后台整理三页网页周报' });
+    await expect(bgRow).toBeVisible({ timeout: 15_000 });
+    await expect(bgRow).toHaveAttribute('data-status', 'running');
+    await expect(bgRow.getByTestId('sidepanel-bg-session-stop')).toBeVisible();
+
+    const scheduledRow = page.getByTestId('sidepanel-scheduled-job-item').filter({ hasText: '每周三页周报汇总' });
+    await expect(scheduledRow).toBeVisible({ timeout: 10_000 });
+    await expect(scheduledRow.getByTestId('sidepanel-scheduled-job-next')).toContainText('下次运行');
+
+    // No English Token / transport / raw ID leaks anywhere in the side panel
+    const livePanelText = await page.getByTestId('sidepanel-four-questions').innerText();
+    expect(livePanelText).not.toMatch(/\b(Token|stdio|sse|cua-driver|mcp__)\b/i);
+    expect(livePanelText).not.toContain(sessionId!);
+    await assertZeroHorizontalOverflow(page);
+
+    // Let the live elapsed timer tick so progress/elapsed activity is visibly advancing
+    await expect(bgRow.getByTestId('sidepanel-bg-session-status')).not.toHaveText('0秒', { timeout: 5_000 });
+
+    // Capture original + annotated screenshots of the live running state
+    await page.screenshot({ path: path.join(SCREENSHOT_DIR, 'sidepanel-live-running-zh.png') });
+    await addSectionAnnotations(page, 'running');
+    await page.screenshot({ path: path.join(SCREENSHOT_DIR, 'sidepanel-live-running-annotated-zh.png') });
+    await removeSectionAnnotations(page);
+
+    // Click inline Stop on the running background task and verify REAL cancellation + stopped state
+    await bgRow.getByTestId('sidepanel-bg-session-stop').click();
+    await modelServer.waitForAbort();
+    await expect(bgRow).toHaveAttribute('data-status', 'stopped', { timeout: 15_000 });
+    await expect(bgRow.getByTestId('sidepanel-bg-session-status')).toHaveText('已停止', { timeout: 10_000 });
+    await expect(bgRow.getByTestId('sidepanel-bg-session-stop')).toHaveCount(0);
+    await expect(bgRow.getByTestId('sidepanel-bg-session-clear')).toBeVisible();
+
+    // Capture original + annotated screenshots of the actual stopped state
+    await page.screenshot({ path: path.join(SCREENSHOT_DIR, 'sidepanel-live-stopped-zh.png') });
+    await addSectionAnnotations(page, 'stopped');
+    await page.screenshot({ path: path.join(SCREENSHOT_DIR, 'sidepanel-live-stopped-annotated-zh.png') });
+    await removeSectionAnnotations(page);
+
+    const summary = {
+      envFolder: await envFolder.innerText(),
+      contextSummary: await contextSummary.innerText(),
+      contextCapacity: await contextCapacity.innerText(),
+      contextBreakdownLines: breakdownText.split('\n').map((line) => line.trim()).filter(Boolean),
+      scheduledNextRun: await scheduledRow.getByTestId('sidepanel-scheduled-job-next').innerText(),
+      stoppedRowStatus: await bgRow.getAttribute('data-status'),
+      stoppedRowSubline: await bgRow.getByTestId('sidepanel-bg-session-status').innerText(),
+      modelServerStats: modelServer.getStats(),
+    };
+    console.log('[SIDEPANEL_LIVE_RUN_SUMMARY]', JSON.stringify(summary));
+  } finally {
+    if (createdJobId) {
+      await page.evaluate(async (jobId) => {
+        const api = (window as unknown as {
+          domainAPI?: { invoke: (domain: string, action: string, payload?: unknown) => Promise<unknown> };
+        }).domainAPI;
+        await api?.invoke('cron', 'deleteJob', { jobId });
+      }, createdJobId).catch(() => {});
+    }
+    await modelServer.close();
+    await rm(workspaceDir, { recursive: true, force: true }).catch(() => {});
+  }
 });
