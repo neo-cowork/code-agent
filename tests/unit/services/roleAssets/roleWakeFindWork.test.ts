@@ -504,6 +504,19 @@ describe('roleWakeFindWork — ① wakeRole 行为', () => {
     expect(await listWakeProposals(RESEARCHER)).toEqual([]);
   });
 
+  it('uses an English example and requests English role fields on English product-only wakes', async () => {
+    harness.mockSettings.value.ui = { language: 'en' };
+    await seedProductHistory(RESEARCHER);
+    primeWakeOutput(`${PROPOSALS_FENCE([createRoleProposal])}\n<decision>suggest</decision>`);
+    await wakeRole(RESEARCHER, 'cadence');
+
+    const prompt = String(harness.mockOrchestrator.sendMessage.mock.calls[0][0]);
+    expect(prompt).toContain('Write the title, name, responsibilities and initialRoutine in English');
+    expect(prompt).toContain('"kind":"create_role"');
+    expect(prompt).not.toContain('供应商跟进专员');
+    expect(await listWakeProposals(RESEARCHER)).toEqual([expect.objectContaining(createRoleProposal)]);
+  });
+
   it('rejects an incomplete create_role payload even when it includes an ordinary prompt', async () => {
     expect(await storeWakeProposalsFromWake({
       roleId: RESEARCHER,

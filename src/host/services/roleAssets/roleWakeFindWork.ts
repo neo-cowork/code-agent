@@ -10,6 +10,7 @@
 // ============================================================================
 import * as fs from 'fs/promises';
 import * as path from 'path';
+import { getHostUiLocale } from '../../config/hostUiLocale';
 import { createLogger } from '../infra/logger';
 import { ROLE_PROACTIVITY } from '../../../shared/constants';
 import { WAKE_CREATE_ROLE_PREFIX, type RoleProactivityConfig, type RoleWakeDecision, type RoleWakeProposal } from '../../../shared/contract/roleAssets';
@@ -65,14 +66,19 @@ function buildWakeExternalDeltaSection(input: WakeExternalDeltaInput): string {
   if (input.avoidTitles.length > 0) {
     lines.push(`- 不要重复提议：以下提议已经出现在用户面前（待处理或被搁置），包括同一角色的改名建议：${input.avoidTitles.map((t) => `「${t}」`).join('')}`);
   }
+  const english = getHostUiLocale() === 'en';
   lines.push(
     '',
     `有值得处理的工作时，最多给出 ${ROLE_PROACTIVITY.MAX_PROPOSALS} 条提议，放在回复末尾。没有合适提议就省略此块。示例：`,
     '```wake_proposals',
-    '[{"title":"一句话标题","prompt":"以第一人称写给自己的一条委托：从起草或拟定计划开始"},{"kind":"create_role","title":"设立供应商跟进专员","draft":{"name":"供应商跟进专员","responsibilities":"跟踪报价和交付承诺","initialRoutine":"每周检查待回复报价，起草跟进清单"}}]',
+    english
+      ? '[{"title":"Short title","prompt":"A request to draft or plan first"},{"kind":"create_role","title":"Create a supplier liaison","draft":{"name":"Supplier liaison","responsibilities":"Track quotes and delivery commitments","initialRoutine":"Review outstanding quotes weekly and draft a follow-up list"}}]'
+      : '[{"title":"一句话标题","prompt":"以第一人称写给自己的一条委托：从起草或拟定计划开始"},{"kind":"create_role","title":"设立供应商跟进专员","draft":{"name":"供应商跟进专员","responsibilities":"跟踪报价和交付承诺","initialRoutine":"每周检查待回复报价，起草跟进清单"}}]',
     '```',
     '提议规则：普通提议只做起草、拟计划或整理。发送或改写外部数据必须等用户确认。',
-    '只有看到反复出现、超出自己专长且值得长期交给专人的工作时，才给出 create_role 提议。name、responsibilities 和 initialRoutine 都用用户的语言填写。只提出建议，不创建角色或设置日程。',
+    english
+      ? 'Only suggest create_role for recurring work outside your specialty that needs a long-term owner. Write the title, name, responsibilities and initialRoutine in English. Do not create a role or schedule anything.'
+      : '只有看到反复出现、超出自己专长且值得长期交给专人的工作时，才给出 create_role 提议。name、responsibilities 和 initialRoutine 都用用户的语言填写。只提出建议，不创建角色或设置日程。',
   );
   return lines.join('\n');
 }
