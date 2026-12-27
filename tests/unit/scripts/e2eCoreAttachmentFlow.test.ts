@@ -1294,6 +1294,50 @@ describe('e2e-core F10 verdict on synthetic snapshots (final delivery + real rea
     await expect(runVerdictSteps(bash(command))).resolves.toBeUndefined();
   });
 
+  // 改变 shell 自己的规则、或者让命令压根没跑起来的写法：看不出一定执行到的都不采信
+  it.each([
+    `set -o pipefail; ! false | true || ${extract}`,
+    `set -o pipefail; false | true && ${extract} || true`,
+    `set -e; (${listing}; ${extract}) | cat; true`,
+    `set -e; (${listing}; ${extract}) & true`,
+    `set -n; ${extract}`,
+    `trap 'exit 0' EXIT; ${listing} && ${extract}`,
+    `eval 'exit 0'; ${extract}`,
+    `source ./setup.sh; ${extract}`,
+    `true() { false; }; true && ${extract}; true`,
+    `alias unzip=true; ${extract}`,
+    `time exit 0; ${extract}`,
+    `time { exit 0; }; ${extract}`,
+    `command exit 0; ${extract}`,
+    `command -v ${extract}`,
+    `true | xargs ${extract}`,
+    `((${extract})); true`,
+    `echo $'a\\'b; ${extract}; c'`,
+    `cat <<EOF\n${extract}`,
+    `cat <<EOF\ntext\n  EOF\n${extract}`,
+    `cat <<\\EOF\n${extract}\nEOF`,
+    `cat <<A <<B\ntext\nA\n${extract}\nB`,
+    `${extract} > missing/dir/sheet.xml; true`,
+    `${extract} < missing.txt; true`,
+    `cd sub; unzip -p ../q1-sales.xlsx xl/worksheets/sheet1.xml; true`,
+  ])('rejects an extraction the shell may not run as written: %s', async (command) => {
+    await expect(runVerdictSteps(bash(command))).rejects.toThrow('没有读取本题 q1-sales.xlsx');
+  });
+
+  it.each([
+    `set -euo pipefail\n${listing}\n${extract} | head -5`,
+    `set -o pipefail; ${listing} && ${extract} | head -5`,
+    `source .venv/bin/activate && ${extract}`,
+    `trap 'rm -f tmp.xml' EXIT; ${extract}`,
+    `time ${extract}`,
+    `${extract} > sheet.xml; head sheet.xml`,
+    `${extract} 2>/dev/null; true`,
+    `cd sub; unzip -p ../q1-sales.xlsx xl/worksheets/sheet1.xml`,
+    `cat <<-EOF\n\ttext\n\tEOF\n${extract}`,
+  ])('accepts an ordinary command that must have run: %s', async (command) => {
+    await expect(runVerdictSteps(bash(command))).resolves.toBeUndefined();
+  });
+
   const loads = "import pandas as pd\nprint(pd.read_excel('q1-sales.xlsx'))";
   it.each<[string, string, string | null, Record<string, unknown>]>([
     ['脚本可能被改写过', `${listing} && echo 'print(1)' > a.py; python3 a.py`, loads, {}],
