@@ -236,6 +236,47 @@ it('loads the body on Preview and hides it without resolving the draft', async (
   expect(onResolved).not.toHaveBeenCalled();
 });
 
+it('shows a pending name conflict on a live draft after checking the queue', async () => {
+  const draft = { ...previewDraft, origin: 'telemetry-distilled' as const };
+  invoke.mockResolvedValueOnce([]).mockResolvedValueOnce([{ ...draft, nameConflict: true }]);
+
+  renderDom(<SkillDraftNotifications />);
+  const [[, receive]] = on.mock.calls.slice(-1) as unknown as [[string, (event: unknown) => void]];
+  await act(async () => receive({
+    type: 'skill_draft_pending',
+    data: { sessionId: draft.sessionId, drafts: [draft] },
+  }));
+
+  expect((await screen.findByRole('alert')).textContent).toContain('已有同名技能');
+  expect(screen.getByRole('button', { name: '采纳' })).toBeTruthy();
+});
+
+it('requires an explicit backup action for a pre-upgrade install', async () => {
+  invoke.mockResolvedValue({ success: true, backupPath: 'backup/original.md' });
+  const onResolved = vi.fn();
+  const draft = { ...previewDraft, origin: 'telemetry-distilled' as const, nameConflict: true, backupRevision: 'revision' };
+  renderDom(<SkillDraftCard drafts={[draft]} onResolved={onResolved} onDismiss={() => {}} />);
+  expect(screen.getByRole('alert').textContent).toContain('原件会备份');
+  expect(screen.queryByRole('button', { name: '采纳' })).toBeNull();
+  expect(invoke).not.toHaveBeenCalled();
+  await act(async () => fireEvent.click(screen.getByRole('button', { name: '备份并更新' })));
+  expect(invoke).toHaveBeenCalledExactlyOnceWith('skill:draft:confirm', draft.id, undefined, { backupAndReplace: 'revision' });
+  expect(onResolved).toHaveBeenCalledWith(draft.id);
+});
+
+it('shows a confirmation conflict inline and keeps the draft on the card', async () => {
+  invoke.mockResolvedValue({ success: false, error: 'SKILL_DRAFT_NAME_CONFLICT' });
+  const onResolved = vi.fn();
+  const draft = { ...previewDraft, origin: 'telemetry-distilled' as const };
+  renderDom(<SkillDraftCard drafts={[draft]} onResolved={onResolved} onDismiss={() => {}} />);
+
+  fireEvent.click(screen.getByRole('button', { name: '采纳' }));
+
+  expect((await screen.findByRole('alert')).textContent).toContain('已有同名技能');
+  expect(onResolved).not.toHaveBeenCalled();
+  expect(screen.getByRole('button', { name: '采纳' })).toBeTruthy();
+});
+
 it('hydrates only the current session and ignores a late response for the previous session', async () => {
   const otherDraft = {
     ...previewDraft, id: 'other', sessionId: 'session-2', description: '核对发票流程',
