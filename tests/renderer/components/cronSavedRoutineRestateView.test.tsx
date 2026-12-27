@@ -60,6 +60,9 @@ vi.mock('../../../src/renderer/components/features/cron/useChannelCatalog', () =
 
 import { CronSimpleCreate } from '../../../src/renderer/components/features/cron/CronSimpleCreate';
 import { CronJobEditor } from '../../../src/renderer/components/features/cron/CronJobEditor';
+import { PendingRoutineRestate } from '../../../src/renderer/components/features/cron/PendingRoutineRestate';
+import { CRON_TEMPLATES } from '../../../src/renderer/components/features/cron/cronTemplates';
+import { buildCronJobInput } from '../../../src/renderer/components/features/cron/types';
 import { SavedRoutineRestate } from '../../../src/renderer/components/features/cron/SavedRoutineRestate';
 import { useAppStore } from '../../../src/renderer/stores/appStore';
 import { useCronStore } from '../../../src/renderer/stores/cronStore';
@@ -494,5 +497,27 @@ describe('SavedRoutineRestate · 归档项目行', () => {
     render(<SavedRoutineRestate job={savedRoleJob()} onDone={vi.fn()} />);
     await waitFor(() => expect(rowValue('what')).toBe('由 小星 执行：记录里的目标'));
     expect(rowCount()).toBe(3);
+  });
+});
+
+describe('morning-triage restate cards', () => {
+  it.each([
+    ['zh', '查看昨晚以来的未读邮件、即时消息和日历变动，按轻重缓急整理。'],
+    ['en', 'Review unread emails, chat messages, and calendar changes since last night, then group them by urgency.'],
+  ] as const)('shows plain-language intent before and after saving (%s)', (language, summary) => {
+    useAppStore.setState({ language });
+    const template = CRON_TEMPLATES.find(({ id }) => id === 'morning-triage')!;
+    const draft = template.generate({}, language);
+    const input = buildCronJobInput(draft);
+    expect(input.action).toMatchObject({ prompt: draft.agentPrompt });
+
+    const view = render(<PendingRoutineRestate input={input} confirming={false} onConfirm={vi.fn()} onBack={vi.fn()} />);
+    const pending = screen.getByTestId('cron-pending-routine-restate');
+    expect(pending.querySelector('[data-pending-routine-value="what"]')?.textContent).toBe(summary);
+    expect(pending.textContent).not.toMatch(/\bIM\b|<[^>]+>/);
+
+    view.rerender(<SavedRoutineRestate job={{ ...savedRoleJob(), ...input }} onDone={vi.fn()} />);
+    expect(rowValue('what')).toBe(summary);
+    expect(screen.getByTestId('cron-saved-routine-restate').textContent).not.toMatch(/\bIM\b|<[^>]+>/);
   });
 });
