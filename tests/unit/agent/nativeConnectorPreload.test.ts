@@ -119,6 +119,10 @@ describe.skipIf(!darwin)('native connector preload from enabledNative', () => {
     const prompt = '大后天我有什么安排？';
     expect(getDeferredToolsToPreloadForTurn(turn(prompt))).toEqual(['calendar']);
     expect(getTextForegroundToolNamesForPrompt(prompt)).toContain('calendar');
+    expect(getNativeConnectorToolNamesForIntent({
+      userText: prompt, signals: { newTopic: true, mail: true, calendar: true },
+    })).toEqual(['calendar']);
+    expect(getNativeConnectorToolNamesForIntent({ userText: prompt, signals: { calendar: false } })).toEqual([]);
     expect(getNativeConnectorToolNamesForIntent({ userText: '我后天有哪些安排？' })).toEqual(['calendar']);
     expect(getNativeConnectorToolNamesForIntent({ userText: prompt, allowedConnectorIds: ['mail'] })).toEqual([]);
     for (const userText of ['大后天项目有什么安排？', '帮我安排大后天的工作', '总结文档里大后天我有什么安排？']) {

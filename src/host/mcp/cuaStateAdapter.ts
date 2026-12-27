@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
+import { CUA_OBSERVATION_TTL_MS } from '../../shared/constants/cuaSensitiveStep';
 import type {
   ComputerUseActionResultV1,
   ComputerUseElementViewV1,
@@ -16,7 +17,6 @@ import {
 import { evaluateCuaExpectation } from './cuaStateExpectation';
 import { compareCuaPatches, cuaTargetPatch } from './cuaTargetPatch';
 
-const STATE_TTL_MS = 120_000;
 const MAX_STATES_PER_SESSION = 32;
 
 type JsonRecord = Record<string, unknown>;
@@ -525,7 +525,7 @@ export class CuaStateAdapter {
       root,
       hostRevision: revisionAfter,
       observedAtMs,
-      expiresAtMs: observedAtMs + STATE_TTL_MS,
+      expiresAtMs: observedAtMs + CUA_OBSERVATION_TTL_MS,
       ...(screenshotId ? { screenshotId } : {}),
       ...(finiteNumber(structured.screenshot_width) !== undefined
         ? { screenshotWidth: finiteNumber(structured.screenshot_width) }

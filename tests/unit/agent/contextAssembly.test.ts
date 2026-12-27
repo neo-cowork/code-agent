@@ -3181,19 +3181,21 @@ describe('ContextAssembly.checkAndAutoCompress()', () => {
     expect(ctx.messages[2].content).toBe(hugeToolOutput);
     // 可无损化解不算卡死 → 计数器清零
     expect(assembly.compressionRecoveryForTest._consecutiveCompacts).toBe(0);
+    expect(assembly.compressionRecoveryForTest.contextShrinkTarget).toBeUndefined();
   });
 
-  it('pauses after consecutive compactions that stay over threshold (Item2 卡死护栏)', async () => {
+  it('stops paid summaries at the cap and pauses only after every shrink level fell short (Item2 卡死护栏)', async () => {
     const sessionId = `session-compact-stuck-${Date.now()}`;
     vi.mocked(getContextHealthService).mockReturnValue({
       get: vi.fn().mockReturnValue({ usagePercent: 95, currentTokens: 120000, maxTokens: 128000 }),
       update: vi.fn(),
     } as never);
-    const ctx = {
+    const recordCompaction = vi.fn();
+    const ctx = buildRuntimeContext({
       sessionId,
       agentId: undefined,
       messages: Array.from({ length: 8 }, (_, i) =>
-        buildMessage(`stuck-${i}`, i === 5 ? 'user' : 'assistant', 'stuck transcript '.repeat(200))),
+        buildMessage(`stuck-${i}`, i === 5 ? 'user' : 'assistant', 'stuck transcript '.repeat(700))),
       hookMessageBuffer: { add: vi.fn(), flush: vi.fn().mockReturnValue(''), size: 0 },
       onEvent: vi.fn(),
       modelConfig: { model: 'test-model', provider: 'test', maxTokens: 1024 },
@@ -3206,34 +3208,42 @@ describe('ContextAssembly.checkAndAutoCompress()', () => {
       MAX_CONSECUTIVE_COMPACTS: 2,
       autoCompressor: {
         shouldTriggerByTokens: vi.fn().mockReturnValue(true), // 始终 over → stillOver 恒真
-        getConfig: vi.fn().mockReturnValue({ enabled: true, warningThreshold: 0.75, preserveRecentCount: 2 }),
+        getConfig: vi.fn().mockReturnValue({ enabled: true, warningThreshold: 0.75, preserveRecentCount: 2, triggerTokens: 1000 }),
         shouldWrapUp: vi.fn().mockReturnValue(false),
         getCompactionCount: vi.fn().mockReturnValue(1),
         getStats: vi.fn().mockReturnValue({ compressionCount: 1, totalSavedTokens: 123 }),
-        recordCompaction: vi.fn(),
+        recordCompaction,
       },
       systemPrompt: '',
       hookManager: undefined,
-    };
+    });
 
     const assembly = new ContextAssembly(ctx as never);
-    // 预置已连续 1 次：本轮再压一次仍 over → 达上限 2 → 暂停
+    // 预置已连续 1 次：本轮再压一次仍 over → 达上限 2
     assembly.compressionRecoveryForTest._consecutiveCompacts = 1;
     await assembly.checkAndAutoCompress();
 
-    // 本轮压缩成功
-    expect(ctx.autoCompressor.recordCompaction).toHaveBeenCalled();
-    // 连续计数达上限 → 暂停自动压缩
+    expect(recordCompaction).toHaveBeenCalledTimes(1);
     expect(assembly.compressionRecoveryForTest._consecutiveCompacts).toBe(2);
+    // 达上限后不再付费摘要，只排免费的收缩阶梯
+    assembly.compressionRecoveryForTest.contextShrinkTarget = undefined;
+    await assembly.checkAndAutoCompress();
+    expect(recordCompaction).toHaveBeenCalledTimes(1);
+    expect(assembly.compressionRecoveryForTest.contextShrinkTarget).toBe(999);
+    expect(assembly.compressionRecoveryForTest._autoCompactPaused).toBe(false);
+    expect(ctx.contextHealth.compressionState.getCommitsByLayer('overflow-recovery')).toHaveLength(0);
+
+    const request = await assembly.buildModelMessages();
+
+    expect(request.some((message) => message.role === 'user'
+      && message.content === 'stuck transcript '.repeat(700))).toBe(true);
+    expect(ctx.contextHealth.compressionState.getCommitsByLayer('overflow-recovery')
+      .map((commit) => commit.metadata?.level)).toEqual([0, 1, 2]);
+    // 阶梯耗尽才暂停。提示只注入一次，先报保留的轮数，并随这次请求一起发出
     expect(assembly.compressionRecoveryForTest._autoCompactPaused).toBe(true);
-    // 注入了窗口太小的收窄提示（直接 push 到 messages 或经 hook buffer）
-    const injectedInMessages = ctx.messages.some(
-      (m: Message) => typeof m.content === 'string' && m.content.includes('context-window-too-small'),
-    );
-    const injectedViaBuffer = ctx.hookMessageBuffer.add.mock.calls.some(
-      (call: unknown[]) => typeof call[0] === 'string' && (call[0] as string).includes('context-window-too-small'),
-    );
-    expect(injectedInMessages || injectedViaBuffer).toBe(true);
+    const note = /<context-window-too-small>\s*(已自动降级保留最近 1 轮|Neo automatically trimmed this conversation to the most recent 1 round)/;
+    expect(ctx.messages.filter((m: Message) => note.test(m.content))).toHaveLength(1);
+    expect(request.filter((message) => note.test(String(message.content)))).toHaveLength(1);
   });
 
   // ==========================================================================

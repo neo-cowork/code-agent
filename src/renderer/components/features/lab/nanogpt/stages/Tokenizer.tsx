@@ -3,7 +3,7 @@
 // 用通俗方式对比两种「认字方式」
 // ============================================================================
 
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { ChevronRight, ChevronLeft, BookOpen, Zap, Hash } from 'lucide-react';
 import { useI18n } from '../../../../../hooks/useI18n';
 
@@ -12,32 +12,10 @@ interface TokenizerProps {
   onBack: () => void;
 }
 
-// 示例文本 —— 分词演示输入，下方 charTokens/bpeTokens 的编号与此字面量一一对应，
-// 属于演示数据本身，不进 i18n（翻译会导致字符级/词组级切分示例失真）
-const sampleText = '今天天气真好！';
-
-// 模拟的分词结果 - 一个字一个字认（对应 sampleText，不进 i18n）
-const charTokens = [
-  { text: '今', id: 12 },
-  { text: '天', id: 35 },
-  { text: '天', id: 35 },
-  { text: '气', id: 48 },
-  { text: '真', id: 56 },
-  { text: '好', id: 23 },
-  { text: '！', id: 5 },
-];
-
-// 按词组认（对应 sampleText，不进 i18n）
-const bpeTokens = [
-  { text: '今天', id: 1520 },
-  { text: '天气', id: 2890 },
-  { text: '真好', id: 4521 },
-  { text: '！', id: 5 },
-];
-
 export const Tokenizer: React.FC<TokenizerProps> = ({ onComplete, onBack }) => {
   const { t } = useI18n();
   const tk = t.labNanogpt.tokenizer;
+  const { sampleText, charTokens, bpeTokens } = t.labSamples.nanogpt.tokenizer;
   const comparisonData = {
     char: {
       vocabSize: tk.charVocabSize,
@@ -56,6 +34,13 @@ export const Tokenizer: React.FC<TokenizerProps> = ({ onComplete, onBack }) => {
   };
   const [activeTab, setActiveTab] = useState<'char' | 'bpe'>('char');
   const [inputText, setInputText] = useState(sampleText);
+  const [isInputDirty, setIsInputDirty] = useState(false);
+
+  useEffect(() => {
+    if (!isInputDirty) {
+      setInputText(sampleText);
+    }
+  }, [isInputDirty, sampleText]);
 
   return (
     <div className="p-6 max-w-5xl mx-auto space-y-6">
@@ -82,7 +67,10 @@ export const Tokenizer: React.FC<TokenizerProps> = ({ onComplete, onBack }) => {
         <input
           type="text"
           value={inputText}
-          onChange={(e) => setInputText(e.target.value)}
+          onChange={(e) => {
+            setIsInputDirty(true);
+            setInputText(e.target.value);
+          }}
           className="w-full px-4 py-3 bg-zinc-800 border border-zinc-700 rounded-lg text-zinc-200 focus:outline-hidden focus:border-badge-info/50"
           placeholder={tk.inputPlaceholder}
         />
