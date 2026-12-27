@@ -63,8 +63,11 @@ const systemTemp = (await vi.importActual<typeof import('node:os')>('node:os')).
 const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
 let testTime = Date.UTC(2030, 0, 1);
 const enabled = ['photos'];
+let db: Database.Database;
 
 beforeEach(() => {
+  // better-sqlite3 selects its native binding on first open, before we simulate macOS for Photos.
+  db = new Database(':memory:');
   Object.defineProperty(process, 'platform', { value: 'darwin' });
   // Use a fake clock but settle the mocked process directly; all filesystem work is real.
   vi.useFakeTimers({ toFake: ['Date'] });
@@ -101,6 +104,7 @@ afterEach(() => {
   getConnectorRegistry().configure([]);
   Object.defineProperty(process, 'platform', platform);
   vi.useRealTimers();
+  db.close();
   rmSync(seam.tempRoot, { force: true, recursive: true });
 });
 
@@ -228,51 +232,46 @@ it('reports an immediate -1743 as refusal even when the passive check was undeci
   expect(seam.getDatabase).not.toHaveBeenCalled();
 });
 
-it('rechecks Photos after waiting and refusal, then saves only the three classified photos on retry', async () => {
+it('rechecks Photos after waiting and refusal, then saves three classified photos on retry', async () => {
   const album = 'Neo E2E 测试相册';
-  const db = new Database(':memory:');
-  try {
-    applySchema(db, createLogger('PhotoArchiveTest'));
-    seam.getDatabase.mockReturnValue(new MemoryRepository(db));
-    const rows = db.prepare('SELECT id, type, category, session_id, metadata FROM memories');
-    Object.assign(seam, { automation: -1744, killed: true, stderr: '' });
-    expect(await archive(album, true)).toMatchObject({ ok: false, code: 'awaiting_permission' });
-    expect(rows.all()).toEqual([]);
+  applySchema(db, createLogger('PhotoArchiveTest'));
+  seam.getDatabase.mockReturnValue(new MemoryRepository(db));
+  const rows = db.prepare('SELECT id, type, category, session_id, metadata FROM memories');
+  Object.assign(seam, { automation: -1744, killed: true, stderr: '' });
+  expect(await archive(album, true)).toMatchObject({ ok: false, code: 'awaiting_permission' });
+  expect(rows.all()).toEqual([]);
 
-    Object.assign(seam, { automation: -1743, killed: false, stderr: 'Not authorized to send Apple events to Photos. (-1743)' });
-    expect(await archive(album, true)).toMatchObject({ ok: false, code: 'not_authorized' });
-    expect(rows.all()).toEqual([]);
+  Object.assign(seam, { automation: -1743, killed: false, stderr: 'Not authorized to send Apple events to Photos. (-1743)' });
+  expect(await archive(album, true)).toMatchObject({ ok: false, code: 'not_authorized' });
+  expect(rows.all()).toEqual([]);
 
-    seam.automation = 0;
-    const names = ['flower.jpg', 'sailboat.jpg', 'mountains.jpg'];
-    // Use the connector's actual export directory and SQLite schema with simulated native processes.
-    seam.execFile.mockImplementationOnce((cmd, args: string[], _options, cb) => {
-      expect(cmd).toBe('osascript');
-      expect(args).toContain(`  set theAlbum to first album whose name is "${album}"`);
-      const dir = /POSIX file "([^"]+)"/.exec(args.join('\n'))![1];
-      for (const name of names) writeFileSync(join(dir, name), name);
-      // promisify on a plain mock resolves to the first callback value, unlike Node's custom execFile wrapper.
-      cb(null, { stdout: '3', stderr: '' });
-      return {};
-    }).mockImplementation((cmd: string, args: string[], _options, cb) => {
-      expect(cmd).toMatch(/vision-tagger$/);
-      expect(args).toEqual(['--photo', expect.any(String), '--mode', 'classify']);
-      cb(null, JSON.stringify({ ok: true, path: args[1], classifications: [{ identifier: 'outdoors', confidence: 0.9 }] }), '');
-      return {};
-    });
-    const result = await archive(album, true);
-    expect(seam.execFile.mock.calls.slice(0, 3).map(call => call[2].timeout)).toEqual([90_000, 15_000, 15_000]);
-    expect(result).toMatchObject({ ok: true, output: { processed: 3, failed: 0 }, meta: { memoryPersisted: 3 } });
-    const saved = rows.all() as Array<{ id: string; metadata: string }>;
-    expect(saved).toHaveLength(3);
-    expect(saved.map(row => basename(JSON.parse(row.metadata).photoPath)).sort()).toEqual([...names].sort());
-    for (const row of saved) {
-      expect(row).toMatchObject({ type: 'photo_archive', category: 'theme_tag', session_id: 'photos-failure' });
-      expect(JSON.parse(row.metadata)).toMatchObject({ album, mode: 'classify' });
-    }
-    expect(result).toMatchObject({ output: { memoryIds: expect.arrayContaining(saved.map(row => row.id)) } });
-    expect(readdirSync(seam.tempRoot)).toEqual([]);
-  } finally {
-    db.close();
+  seam.automation = 0;
+  const names = ['flower.jpg', 'sailboat.jpg', 'mountains.jpg'];
+  // Use the connector's actual export directory and SQLite schema with simulated native processes.
+  seam.execFile.mockImplementationOnce((cmd, args: string[], _options, cb) => {
+    expect(cmd).toBe('osascript');
+    expect(args).toContain(`  set theAlbum to first album whose name is "${album}"`);
+    const dir = /POSIX file "([^"]+)"/.exec(args.join('\n'))![1];
+    for (const name of names) writeFileSync(join(dir, name), name);
+    // promisify on a plain mock resolves to the first callback value, unlike Node's custom execFile wrapper.
+    cb(null, { stdout: '3', stderr: '' });
+    return {};
+  }).mockImplementation((cmd: string, args: string[], _options, cb) => {
+    expect(cmd).toMatch(/vision-tagger$/);
+    expect(args).toEqual(['--photo', expect.any(String), '--mode', 'classify']);
+    cb(null, JSON.stringify({ ok: true, path: args[1], classifications: [{ identifier: 'outdoors', confidence: 0.9 }] }), '');
+    return {};
+  });
+  const result = await archive(album, true);
+  expect(seam.execFile.mock.calls.slice(0, 3).map(call => call[2].timeout)).toEqual([90_000, 15_000, 15_000]);
+  expect(result).toMatchObject({ ok: true, output: { processed: 3, failed: 0 }, meta: { memoryPersisted: 3 } });
+  const saved = rows.all() as Array<{ id: string; metadata: string }>;
+  expect(saved).toHaveLength(3);
+  expect(saved.map(row => basename(JSON.parse(row.metadata).photoPath)).sort()).toEqual([...names].sort());
+  for (const row of saved) {
+    expect(row).toMatchObject({ type: 'photo_archive', category: 'theme_tag', session_id: 'photos-failure' });
+    expect(JSON.parse(row.metadata)).toMatchObject({ album, mode: 'classify' });
   }
+  expect(result).toMatchObject({ output: { memoryIds: expect.arrayContaining(saved.map(row => row.id)) } });
+  expect(readdirSync(seam.tempRoot)).toEqual([]);
 });
