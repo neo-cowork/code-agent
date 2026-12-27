@@ -73,6 +73,11 @@ function windowKey(pid: unknown, windowId: unknown): string | null {
   return `${pid}:${typeof windowId === 'number' ? windowId : 'app'}`;
 }
 
+// Retire only the old launch identity. A reused PID may already name another app.
+export function forgetCuaAppIdentity(pid: unknown, bundle: string): void {
+  if (typeof pid === 'number' && appByPid.get(pid)?.bundleId === bundle) appByPid.delete(pid);
+}
+
 function rememberApp(pid: unknown, name?: unknown, bundleId?: unknown): void {
   if (typeof pid !== 'number') return;
   const prev = appByPid.get(pid) ?? {};

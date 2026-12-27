@@ -51,6 +51,46 @@ it.each([false, true])('rejects a dead same-bundle driver row (retry=%s)', async
   expect(runningBundlePids).toHaveBeenCalledWith(args.bundle_id, expect.anything());
 });
 
+it.each([false, true])('uses the unique live PID even if the driver lists only stale 417 (retry=%s)', async retry => {
+  const { result } = await launch([stale], retry);
+  expect(modelVisibleToolOutput(result)).toBe('Launched TextEdit (pid 56970) in background');
+  expect(result.metadata?.mcpStructuredContent).toEqual({ ...receipt.structuredContent, pid: 56970 });
+});
+
+it.each([false, true])('does not let the driver hide an ambiguous second instance (retry=%s)', async retry => {
+  vi.mocked(runningBundlePids).mockResolvedValue(new Set([56970, 700]));
+  const { result } = await launch([live], retry);
+  expect(modelVisibleToolOutput(result)).toContain('Call list_apps first');
+  expect(result.metadata?.mcpStructuredContent).not.toHaveProperty('pid');
+  expect(modelVisibleToolOutput(result)).not.toMatch(/417|56970|700/);
+});
+
+it('withholds the PID when neither system nor driver has a running instance', async () => {
+  vi.mocked(runningBundlePids).mockResolvedValue(new Set());
+  const { result } = await launch([]);
+  expect(modelVisibleToolOutput(result)).toBe(
+    'Launch PID unconfirmed. Call list_apps first to confirm the running app before targeting it.',
+  );
+  const expected = { ...receipt.structuredContent };
+  expect(result.metadata?.mcpStructuredContent).toEqual({ ...expected, pid: undefined });
+  expect(result.metadata?.mcpStructuredContent).not.toHaveProperty('pid');
+});
+
+it('invalidates a cached stale launch without forgetting other apps or verified siblings', async () => {
+  const context = (pid: number) => narrateCuaToolCall('press_key', { pid }).targetContext?.iconHint;
+  recordCuaResult('launch_app', args, receipt.content[0].text, receipt.structuredContent);
+  recordCuaResult('launch_app', { bundle_id: reused.bundle_id }, 'Other', { pid: 701 });
+  expect(context(417)).toBe(args.bundle_id);
+  vi.mocked(runningBundlePids).mockResolvedValueOnce(new Set([417, 56970]));
+  await launch([live]);
+  expect(context(417)).toBe(args.bundle_id);
+  const { result } = await launch([stale, live]);
+  recordCuaResult('launch_app', args, modelVisibleToolOutput(result), result.metadata?.mcpStructuredContent);
+  expect(context(417)).toBeUndefined();
+  expect(context(56970)).toBe(args.bundle_id);
+  expect(context(701)).toBe(reused.bundle_id);
+});
+
 it.each([false, true])('preserves a verified receipt verbatim even with a second instance (retry=%s)', async retry => {
   vi.mocked(runningBundlePids).mockResolvedValue(new Set([417, 56970]));
   const { result } = await launch([live, stale], retry);
@@ -96,7 +136,7 @@ it('does not replay a successful launch when the process lookup fails', async ()
 });
 
 it('uses the first model-visible PID for windows, permission lookup and targeted input', async () => {
-  const { result, client } = await launch([stale, live]);
+  const { result, client } = await launch([stale]);
   const output = modelVisibleToolOutput(result);
   const pid = Number(/pid (\d+)/.exec(output)?.[1]);
   recordCuaResult('launch_app', args, output, result.metadata?.mcpStructuredContent);

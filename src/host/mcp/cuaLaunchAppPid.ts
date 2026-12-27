@@ -1,32 +1,34 @@
 import type { Client } from '@modelcontextprotocol/client';
 import { MCP_TIMEOUTS } from '../../shared/constants';
+import { forgetCuaAppIdentity } from './cuaNarration';
 import { runningBundlePids } from './cuaRunningApps';
 import { parseCuaAppRecords } from '../permissions/cuaAppTarget';
 import { CUA_DRIVER_SERVER_NAME } from './types';
 
 type Receipt = Awaited<ReturnType<Client['callTool']>>;
 
-// Read the same driver's macOS process snapshot as the permission resolver.
-// Never reuse a pre-launch snapshot or let a failed read replay the launch.
-async function runningPids(client: Client, bundle: string, signal?: AbortSignal): Promise<Set<number>> {
-  const pids = new Set<number>();
+// A driver snapshot may be stale in either direction. Use its rows only to
+// retire obsolete narration entries, never to narrow the OS instance set.
+async function runningPids(
+  client: Client, bundle: string, reported: unknown, signal?: AbortSignal,
+): Promise<Set<number>> {
   try {
     const result = await client.callTool({ name: 'list_apps', arguments: {} }, {
       timeout: MCP_TIMEOUTS.TOOL_RETRY, signal,
     });
-    if (result.isError) return pids;
+    if (result.isError) return new Set();
+    const live = await runningBundlePids(bundle, signal);
+    if (typeof reported === 'number' && !live.has(reported)) forgetCuaAppIdentity(reported, bundle);
     const apps = parseCuaAppRecords({ structured: result.structuredContent, output: null }, 'apps');
-    const verified = await runningBundlePids(bundle, signal);
-    for (const { bundle_id: bundleId, running, pid } of apps ?? []) {
-      if (bundleId === bundle && (running === true || running === undefined)
-        && typeof pid === 'number' && Number.isSafeInteger(pid) && pid > 0 && verified.has(pid)) {
-        pids.add(pid);
+    for (const app of apps ?? []) {
+      if (app.bundle_id === bundle && typeof app.pid === 'number' && !live.has(app.pid)) {
+        forgetCuaAppIdentity(app.pid, bundle);
       }
     }
+    return live;
   } catch {
     return new Set();
   }
-  return pids;
 }
 
 export async function reconcileCuaLaunchAppPid(
@@ -38,9 +40,9 @@ export async function reconcileCuaLaunchAppPid(
   const data = raw && typeof raw === 'object' && !Array.isArray(raw)
     ? raw as Record<string, unknown> : undefined;
   const bundle = args.bundle_id ?? data?.bundle_id;
-  const live = typeof bundle === 'string' && bundle.trim()
-    ? await runningPids(client, bundle.trim(), signal) : new Set<number>();
   const reported = data?.pid;
+  const live = typeof bundle === 'string' && bundle.trim()
+    ? await runningPids(client, bundle.trim(), reported, signal) : new Set<number>();
   // With multiple instances only a verified original PID disambiguates the target.
   const pid = typeof reported === 'number' && live.has(reported)
     ? reported : live.size === 1 ? [...live][0] : undefined;
