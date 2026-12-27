@@ -34,5 +34,5 @@ export function relayScaleFixture() {
   const data: RelayModel[] = Array.isArray(raw) ? raw : raw.data;
   const text = data.filter(model => model.architecture.output_modalities.join() === 'text').map(m => m.id);
   const selectable = [...new Set([...text, ...routers, qwen])];
-  return { data, text, selectable, source: path ? 'external' : 'synthetic' };
+  return { data, text, selectable, path, source: path ? 'external' : 'synthetic' };
 }

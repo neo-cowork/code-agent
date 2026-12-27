@@ -8,38 +8,54 @@ import { getProviderRuntimeModelsWithLiveCatalog, type LiveCatalogModelSnapshot 
 import { buildProviderInfoFromSettings, buildRuntimeModelOptions } from '../../../src/shared/modelRuntime';
 import { relayScaleFixture } from './relayScaleFixture';
 
-const { data, text, selectable, source } = relayScaleFixture();
+const { data, text, selectable, source, path: sourcePath } = relayScaleFixture();
 const vendors = {
   glm: 'z-ai', openai: 'openai', gemini: 'google', deepseek: 'deepseek',
   moonshot: 'moonshotai', grok: 'x-ai', claude: 'anthropic',
 };
+const routers = ['openrouter/auto', 'openrouter/auto-code', 'openrouter/auto-beta'];
+const qwenOmni = 'qwen/qwen3.8-omni-flash';
+const forbidden = (id: string) => /^~?google\/(?:lyria-|gemini-nano-banana-|gemini-omni-1\.[12]-flash(?::|$))/.test(id)
+  || /-image(?:[-:]|$)/.test(id);
+const stripSuffix = (id: string) => id.replace(/:[^/:]+$/, '');
+const vendorOf = (id: string) => id.split('/')[0].replace(/^~/, '');
+
+function report(label: string, value: unknown) {
+  console.log(`[relay-scale] ${label} ${JSON.stringify(value)}`);
+}
 
 function compare(label: string, actual: string[], expected: string[]) {
   const missing = expected.filter(id => !actual.includes(id));
   const unexpected = actual.filter(id => !expected.includes(id));
+  report(label, { count: actual.length, expected: expected.length, missing, unexpected });
   expect({ label, missing, unexpected, count: actual.length }).toEqual({
     label, missing: [], unexpected: [], count: expected.length,
   });
 }
 
-function checkSurfaces(provider: ModelProvider, models: LiveCatalogModelSnapshot[], confirmed: boolean) {
+function checkSurfaces(provider: ModelProvider, models: LiveCatalogModelSnapshot[], confirmed: boolean, tag: string) {
   const config = { enabled: true, apiKeyConfigured: true, model: models[0].id };
   const settings = { models: { providers: { [provider]: config } } } as unknown as AppSettings;
   const overlay = { models, confirmed };
   const expected = models.map(m => m.id);
   const info = buildProviderInfoFromSettings(provider, config);
   const rows = getProviderRuntimeModelsWithLiveCatalog(info, config, overlay);
-  compare(provider + ' Settings', rows.filter(m => m.enabled).map(m => m.id), expected);
+  const settingsIds = rows.filter(m => m.enabled).map(m => m.id);
+  compare(`${provider} ${tag} Settings`, settingsIds, expected);
   const options = buildRuntimeModelOptions(settings, [], { liveModelsByProvider: { [provider]: overlay } });
-  compare(provider + ' picker', options.map(m => m.model), expected);
+  const pickerIds = options.map(m => m.model);
+  compare(`${provider} ${tag} picker`, pickerIds, expected);
+  return { settingsIds, pickerIds };
 }
 
 describe('relay scale / ' + source, () => {
   let dir: string;
+  let listing: Array<{ id: string }> = data;
   beforeEach(() => {
+    listing = data;
     dir = mkdtempSync(join(tmpdir(), 'relay-scale-'));
     vi.stubEnv('CODE_AGENT_DATA_DIR', dir);
-    vi.spyOn(globalThis, 'fetch').mockImplementation(async () => Response.json({ data }));
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async () => Response.json({ data: listing }));
   });
 
   afterEach(() => {
@@ -53,38 +69,96 @@ describe('relay scale / ' + source, () => {
     apiKey: 'fixture', liveCatalog: true,
   };
 
-  it('matches output modalities and exceptions on live and expired disk reads', async () => {
-    expect(new Set(data.map(row => row.id)).size).toBe(490);
-    expect(text).toHaveLength(468);
+  async function liveThenStale(ids: string[]) {
+    listing = ids.map(id => ({ id }));
     const live = await handleDiscoverModels(payload);
     expect(live.source).toBe('live');
-    compare('live', live.models.map(m => m.id), selectable);
-
-    const path = join(dir, 'live-model-catalog.json');
-    const disk = JSON.parse(readFileSync(path, 'utf8'));
+    const file = join(dir, 'live-model-catalog.json');
+    const disk = JSON.parse(readFileSync(file, 'utf8'));
     const entry = disk.entries[payload.provider];
     entry.fetchedAt = 1;
-    entry.models = data.map(({ id }) => ({ id, label: id, capabilities: ['general'] }));
-    writeFileSync(path, JSON.stringify(disk));
+    entry.models = ids.map(id => ({ id, label: id, capabilities: ['general'] }));
+    writeFileSync(file, JSON.stringify(disk));
     const stale = await handleDiscoverModels({ ...payload, snapshotOnly: true });
     expect(stale).toMatchObject({ source: 'cache', stale: true });
-    compare('stale', stale.models.map(m => m.id), selectable);
-    checkSurfaces('custom-neutral', live.models, true);
-    checkSurfaces('custom-neutral', stale.models, false);
+    return { live: live.models, stale: stale.models };
+  }
+
+  it('matches output modalities and exceptions on live and expired disk reads', async () => {
+    report('source', { source, path: sourcePath ?? null, models: data.length });
+    expect(new Set(data.map(row => row.id)).size).toBe(490);
+    const textMissingSelectable = text.filter(id => !selectable.includes(id));
+    report('expected text-only', { count: text.length, notSelectable: textMissingSelectable });
+    expect(text).toHaveLength(468);
+    const { live, stale } = await liveThenStale(data.map(row => row.id));
+    const liveIds = live.map(m => m.id);
+    const staleIds = stale.map(m => m.id);
+    compare('live discovery', liveIds, selectable);
+    compare('stale cache', staleIds, selectable);
+    const liveSurfaces = checkSurfaces('custom-neutral', live, true, 'live');
+    const staleSurfaces = checkSurfaces('custom-neutral', stale, false, 'stale');
+    const surfaceDiff = {
+      picker: liveSurfaces.pickerIds.filter(id => !staleSurfaces.pickerIds.includes(id))
+        .concat(staleSurfaces.pickerIds.filter(id => !liveSurfaces.pickerIds.includes(id))),
+      settings: liveSurfaces.settingsIds.filter(id => !staleSurfaces.settingsIds.includes(id))
+        .concat(staleSurfaces.settingsIds.filter(id => !liveSurfaces.settingsIds.includes(id))),
+    };
+    report('live vs stale difference', surfaceDiff);
+    expect(surfaceDiff).toEqual({ picker: [], settings: [] });
+    const blocked = data.map(row => row.id).filter(forbidden);
+    const leaked = [...liveIds, ...staleIds, ...liveSurfaces.pickerIds, ...staleSurfaces.settingsIds].filter(forbidden);
+    report('named non-chat IDs in input', blocked);
+    report('named non-chat IDs leaked', leaked);
+    expect(leaked).toEqual([]);
+    const textMissing = text.filter(id => !liveIds.includes(id) || !staleIds.includes(id));
+    const keep = [...routers, qwenOmni].map(id => ({ id, live: liveIds.includes(id), stale: staleIds.includes(id) }));
+    report('text-only missing', textMissing);
+    report('routers and Qwen Omni', keep);
+    expect(textMissing).toEqual([]);
+    expect(keep.every(row => row.live && row.stale)).toBe(true);
     expect(globalThis.fetch).toHaveBeenCalledTimes(1);
   });
 
+  it('classifies every ID identically with and without colon suffixes on live and cached reads', async () => {
+    const bases = [...new Set(data.map(row => stripSuffix(row.id)))];
+    const suffixes = ['', ':batch', ':free', ':tee'];
+    const variants = bases.flatMap(base => suffixes.map(suffix => base + suffix));
+    const { live, stale } = await liveThenStale(variants);
+    for (const [label, models] of [['live', live], ['stale', stale]] as const) {
+      const kept = new Set(models.map(m => m.id));
+      const mismatched = bases.filter(base => new Set(suffixes.map(s => kept.has(base + s))).size !== 1);
+      report(`colon-suffix ${label}`, { bases: bases.length, variants: variants.length, kept: kept.size, mismatched });
+      expect(mismatched).toEqual([]);
+    }
+  });
+
   it.each(Object.entries(vendors))('scopes %s to its own namespace and latest aliases', async (family, vendor) => {
-    const expected = selectable.filter(id => id.split('/')[0].replace(/^~/, '') === vendor);
+    const expected = selectable.filter(id => vendorOf(id) === vendor);
     const aliases = (ids: string[]) => ids.filter(id => id.startsWith('~'));
     expect(aliases(expected).length).toBeGreaterThan(0);
     if (family === 'glm') expect(expected).toHaveLength(26);
     const result = await handleDiscoverModels({ ...payload, provider: 'custom-' + family });
     expect(result.source).toBe('live');
     const ids = result.models.map(m => m.id);
+    const foreign = ids.filter(id => vendorOf(id) !== vendor);
+    report(`${family} expected aliases`, aliases(expected));
+    report(`${family} foreign IDs`, foreign);
     compare(family + ' aliases', aliases(ids), aliases(expected));
-    if (family === 'glm') compare(family, ids, expected);
+    if (family === 'glm') compare(family + ' full family', ids, expected);
     else expect(ids.filter(id => !expected.includes(id))).toEqual([]);
-    checkSurfaces(`custom-${family}`, result.models, true);
+    expect(foreign).toEqual([]);
+    checkSurfaces(`custom-${family}`, result.models, true, 'live');
+  });
+
+  it('keeps bytedance-seed outside Volcengine and Doubao relays but selectable on neutral relays', async () => {
+    const seed = data.map(row => row.id).filter(id => id.startsWith('bytedance-seed/'));
+    const neutral = (await handleDiscoverModels(payload)).models.map(m => m.id);
+    const byRelay: Record<string, string[]> = {};
+    for (const relay of ['custom-volcengine', 'custom-doubao']) {
+      byRelay[relay] = (await handleDiscoverModels({ ...payload, provider: relay })).models.map(m => m.id);
+    }
+    report('bytedance-seed', { seed, neutral: seed.filter(id => neutral.includes(id)), byRelay });
+    expect(seed.every(id => neutral.includes(id))).toBe(true);
+    expect(Object.values(byRelay).flat().filter(id => id.startsWith('bytedance-seed/'))).toEqual([]);
   });
 });
