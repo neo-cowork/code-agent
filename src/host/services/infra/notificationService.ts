@@ -193,6 +193,7 @@ interface NotificationDeliveryPayload extends Pick<NotificationShowEvent, 'sessi
 }
 
 interface BudgetedNotification extends NotificationBudgetItem {
+  omitTitleFromLogs?: boolean;
   /** Only plain successes can drop the completion prefix. Older persisted items keep their full titles. */
   plainScheduledCompletion?: boolean;
   helperSuffix?: string;
@@ -409,7 +410,7 @@ class NotificationService implements Disposable {
       body: entry.body,
       sessionId: entry.sessionId,
       ...item.delivery,
-    }, { intent: item.intent, type: item.type, via }, nativeSessionId);
+    }, { intent: item.intent, type: item.type, via }, nativeSessionId, item.omitTitleFromLogs);
   }
 
   private logDropped(items: readonly BudgetedNotification[], reason: 'budget-cleared'): void {
@@ -508,6 +509,7 @@ class NotificationService implements Disposable {
     payload: NotificationDeliveryPayload,
     trace: { intent: NotificationIntent; type: RecordedNotification['type']; via: 'immediate' | 'window-end' | 'digest' },
     nativeSessionId = payload.sessionId,
+    omitTitleFromLogs = false,
   ): void {
     if (this.isDryRun()) return;
     const delivery = {
@@ -515,7 +517,7 @@ class NotificationService implements Disposable {
       title: sanitizeNotificationText(payload.title, 120, { omitIds: true }),
       body: notificationBody(payload.body, trace.type),
     };
-    const fields = { notificationId: delivery.id, sessionId: delivery.sessionId, title: delivery.title, ...trace };
+    const fields = { notificationId: delivery.id, sessionId: delivery.sessionId, ...(omitTitleFromLogs ? {} : { title: delivery.title }), ...trace };
     if (!hasInteractiveUi()) {
       if (getDaemonQuitIntent() !== 'background') {
         logger.warn('Notification has no interactive window', { ...fields, reason: 'no-window-not-background' });
@@ -841,6 +843,7 @@ class NotificationService implements Disposable {
     return this.enqueueBudgeted({
       intent: 'needs_input',
       type: 'plugin',
+      omitTitleFromLogs: true,
       sessionId: '',
       title: text.title,
       body: text.body,
