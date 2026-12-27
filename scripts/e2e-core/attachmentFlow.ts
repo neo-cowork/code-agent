@@ -69,7 +69,10 @@ const EXPRESSION = new RegExp(`${AMOUNT}(?:\\s*[+\\-−×x*]\\s*${AMOUNT})+\\s*=
 
 type Row = Record<string, unknown>;
 type Pair = { region: string; amount: number; total?: boolean };
-type AmountUse = { amount: number; at: number; month: number | null; region: string | null; difference: boolean; total: boolean; operand: boolean; quoted: boolean; stated: boolean };
+// 数后面紧跟着的是钱的说法（「1 元」「999 元」）；跟着量词的是在数个数（「1,200 单」「3 行」）
+const MONEY_UNIT = /^\s*(?:元|块|圆|RMB)/i;
+const COUNT_UNIT = /^\s*(?:单|笔|件|次|家|人|条|款|项|行|种|份|批)/;
+type AmountUse = { amount: number; at: number; month: number | null; region: string | null; difference: boolean; total: boolean; operand: boolean; quoted: boolean; stated: boolean; unit: boolean; count: boolean };
 
 /** 去千分位、去强调符号，「40.5 万」折成元；保留换行（表格、标题要按行认）。 */
 function normalizeAmounts(text: string): string {
@@ -95,7 +98,7 @@ const CLAUSE_END = /^\s*(?:[，,、；;。：:（）()！!？?\n]|$)/;
  */
 function statedAt(text: string, at: number, end: number): boolean {
   if (Number(text.slice(at, end)) >= 1000) return true;
-  if (/^\s*(?:元|块|圆|RMB)/i.test(text.slice(end, end + 4))) return true;
+  if (MONEY_UNIT.test(text.slice(end, end + 4))) return true;
   return CLAUSE_END.test(text.slice(end)) && !COUNT_WORD.test(text.slice(Math.max(0, at - 12), at));
 }
 
@@ -144,7 +147,7 @@ function amountUses(text: string): AmountUse[] {
       if (PRIOR_VALUE.test(before)) quoted = true;
       // 前面紧挨着运算符（「70,000 + 76,000」）、或后面紧跟运算符的，是算式里的操作数；「a + b = 405,000」里等号后的才是结果
       const operand = /\d\s*[+＋×x*=＝−-]\s*$/.test(text.slice(Math.max(0, clauseStart - 12), at)) || /^\s*[+＋×x*=]/.test(text.slice(at + m[0].length));
-      uses.push({ amount: Math.round(Number(m[4])), at, month, region, difference, total, operand, quoted, stated: statedAt(text, at, at + m[0].length) });
+      uses.push({ amount: Math.round(Number(m[4])), at, month, region, difference, total, operand, quoted, unit: MONEY_UNIT.test(text.slice(at + m[0].length, at + m[0].length + 4)), count: COUNT_UNIT.test(text.slice(at + m[0].length, at + m[0].length + 3)), stated: statedAt(text, at, at + m[0].length) });
     }
     else if (m[3] !== undefined) region = m[3];
     else if (m[1] !== undefined || m[2] !== undefined) month = m[1] ? Number(m[1]) : CN_MONTH[m[2]] ?? 0;
@@ -158,8 +161,8 @@ const TOTAL_LABEL = /合计|总计|小计|共计|^(?:一季度|全季|Q1)(?:销�
 
 /**
  * markdown 表格：区域作行时整行金额归该区；区域作列时（表头 ≥2 个区域）按列归属。
- * 行名标着合计的（「| 合计 | 405,000 | 310,000 |」），或整行的数都落在合计列里的（「| 华北 | 301,000 |」在「一季度合计」列下），
- * 记为该区的合计声明（total）。
+ * 行名标着合计的（「| 合计 | 405,000 | 310,000 |」），或格子落在合计列里的（「| 华北 | 301,000 |」「| 华北 | 100,000 | … | 301,000 |」
+ * 在「一季度合计」列下的那个格），记为该区的合计声明（total）。
  */
 function tablePairs(lines: string[]): { pairs: Pair[]; rest: string[] } {
   const pairs: Pair[] = [];
@@ -178,8 +181,9 @@ function tablePairs(lines: string[]): { pairs: Pair[]; rest: string[] } {
     inTable = true;
     const rowRegion = cols.find(Boolean);
     if (rowRegion) {
-      const allTotals = labels !== cells && labels.length === cells.length && cells.every((c, j) => j === 0 || !amountsIn(c).length || TOTAL_LABEL.test(labels[j] ?? ''));
-      pairs.push(...amountsIn(line).map((amount) => ({ region: rowRegion, amount, total: allTotals || TOTAL_LABEL.test(cells.find((c) => c.includes(rowRegion)) ?? '') })));
+      const rowTotal = TOTAL_LABEL.test(cells.find((c) => c.includes(rowRegion)) ?? '');
+      // 逐月明细和合计并排的行（「| 华北 | 100,000 | 110,000 | 100,000 | 310,000 |」）：一格一格看，落在合计列（列头「一季度合计」）里的才是合计声明
+      cells.forEach((c, j) => pairs.push(...amountsIn(c).map((amount) => ({ region: rowRegion, amount, total: rowTotal || (j > 0 && labels.length === cells.length && TOTAL_LABEL.test(labels[j] ?? '')) }))));
     } else if (header) cells.forEach((c, i) => { const region = header?.[i]; if (region) pairs.push(...amountsIn(c).map((amount) => ({ region, amount, total: TOTAL_LABEL.test(cells[0] ?? '') }))); });
   }
   return { pairs, rest };
@@ -322,9 +326,11 @@ function claimAt(sentence: string, anchor: RankAnchor, nextAt: number): Omit<Pea
   const fixed = negated ? null : CORRECTION.exec(restated);
   const correctedTo = fixed ? restated.slice((fixed.index ?? 0) + fixed[0].length) : '';
   const namesAgain = correctedTo !== '' && (regionsIn(correctedTo).length > 0 || monthsIn(correctedTo).length > 0);
+  // 点名的区域、月份都写在排名词前面的（「销售额 1 元，华东区 3 月最高」）：这句整体是在说这个峰值
+  const namedBefore = regionsIn(sentence).every((r) => r.index < anchor.at) && monthsIn(sentence).every((m) => m.index < anchor.at);
   const own = negated
     ? (scope === 'subject' ? head : '') + afterNegation
-    : scope !== 'answer' ? sentence : namesAgain ? correctedTo : restated;
+    : scope !== 'answer' ? sentence : namesAgain ? correctedTo : namedBefore ? sentence : restated;
   const region = scope === 'answer' && !negated && !namesAgain ? pickNamed(regionsIn(sentence), anchor.at)?.region ?? null : regionsIn(own)[0]?.region ?? null;
   const month = scope === 'answer' && !negated && !namesAgain ? pickNamed(monthsIn(sentence), anchor.at)?.month ?? null : monthsIn(own)[0]?.month ?? null;
   // 只排区域、不排月份（「华东一季度合计最高」）不是在答「哪个月」
@@ -397,8 +403,9 @@ function regionLeads(head: string): boolean {
  */
 function statedPeakAmount(claim: PeakClaim): { amount: number | null; own: boolean } {
   const isPeakAmount = (u: AmountUse) =>
-    // 月度销售额都是六位数：不足四位的数、算式里的操作数不可能是峰值的金额
-    !u.difference && !u.total && !u.operand && u.amount >= 1000
+    // 月度销售额都是六位数：不足四位的数里只有明确当成钱说出来的（「1 元」「999 元」）才算在报金额——
+    // 「月份是 3」「排名第 1」这些照旧不是；带量词的是在数个数（「卖出了 1,200 单」）；算式里的操作数也不是
+    !u.difference && !u.total && !u.operand && ((u.amount >= 1000 && !u.count) || u.unit)
       && (u.month === null || u.month === claim.month) && (u.region === null || u.region === claim.region);
   const direct = amountUses(claim.own).find(isPeakAmount);
   if (direct) return { amount: direct.amount, own: true };
@@ -512,9 +519,7 @@ const INTERPRETER_VALUED_FLAGS: Record<Lang, Set<string>> = {
   py: new Set(['-W', '-X']),
   js: new Set(['-r', '--require', '--import', '--loader', '--experimental-loader', '--env-file', '--env-file-if-exists', '--redirect-warnings', '--report-directory', '--openssl-config', '--dns-result-order', '--conditions', '--title']),
   rb: new Set(['-r', '-I', '-C', '-E', '-K', '-y', '-F', '--require', '--include', '--encoding', '--disable', '--enable', '--backtrace-limit']),
-  pl: new Set(['-I', '-M', '-C', '-F', '-i']),
-  r: new Set(['--default-packages']),
-  other: new Set(),
+  pl: new Set(['-I', '-M', '-C', '-F', '-i']), r: new Set(['--default-packages']), other: new Set(),
 };
 // 加载表内容的调用（名字后面可以跟一层方法名：CalamineWorkbook.from_path(…)）；只认调用，import 不算。
 // open 另外只认内置的（Python 的 open、io.open）：z.open(…) 是 ZipFile 的条目，别的对象的 open(…) 不是在打开文件
@@ -535,7 +540,12 @@ const WRAP_CALLS = /^(?:str|String|os\.fspath|os\.fsdecode|unicode|to_s|toString
 
 type Lang = 'py' | 'js' | 'rb' | 'pl' | 'r' | 'other';
 type Literal = { value: string; template: boolean };
-type Scope = { lang: Lang; cwd: string; args: string[]; literals: Literal[]; bindings: Map<string, string[]>; depth: number };
+// 一次赋值：at 是它在代码里的位置（看它在这个变量被用到之前有没有发生）；end：循环变量只管到循环体结束为止
+type Binding = { at: number; value: string; end?: number };
+// 函数体、类体的范围；cls：这是个类
+type FnBlock = { name: string; from: number; to: number; cls?: boolean };
+// at：正在求值的这个表达式在代码里的位置——变量取的是它之前最近的一次赋值；text：换过字符串的代码本身；fns：函数体（参数要到调用点上去求值）
+type Scope = { lang: Lang; cwd: string; args: string[]; literals: Literal[]; bindings: Map<string, Binding[]>; depth: number; at: number; text: string; fns: FnBlock[] };
 
 const langOf = (interpreter: string): Lang => /^(?:python|pypy)/.test(interpreter) ? 'py'
   : /^(?:node|deno|bun|tsx|ts-node)$/.test(interpreter) ? 'js'
@@ -660,19 +670,24 @@ function closesAt(text: string, open: number): number {
   return -1;
 }
 
-/** 按最外层的逗号切开（括号里的逗号不算）。 */
-function splitTop(text: string): string[] {
-  const parts: string[] = [];
+/** 按最外层的逗号切开（括号里的逗号不算）；at 是每段在原文里的起点。 */
+function splitTopAt(text: string): Array<{ text: string; at: number }> {
+  const parts: Array<{ text: string; at: number }> = [];
   let depth = 0;
   let start = 0;
   for (let i = 0; i <= text.length; i++) {
     const ch = text[i] ?? ',';
     if ('([{'.includes(ch)) depth++;
     else if (')]}'.includes(ch)) depth = Math.max(0, depth - 1);
-    else if (ch === ',' && depth === 0) { const part = text.slice(start, i).trim(); if (part) parts.push(part); start = i + 1; }
+    else if (ch === ',' && depth === 0) {
+      const part = text.slice(start, i);
+      if (part.trim()) parts.push({ text: part.trim(), at: start + part.length - part.trimStart().length });
+      start = i + 1;
+    }
   }
   return parts;
 }
+const splitTop = (text: string): string[] => splitTopAt(text).map((part) => part.text);
 
 const joinPath = (head: string, tail: string) => tail.startsWith('/') || head === '' ? tail : `${head.replace(/\/$/, '')}/${tail}`;
 
@@ -702,6 +717,7 @@ function literalPaths(literal: Literal | undefined, scope: Scope): string[] | nu
 /**
  * 表达式可能代表的路径（相对的按进程工作目录算）：字面量、os.path.join(…) / Path(…) / a / b / a + b、os.getcwd()、
  * sys.argv[1]、先赋值再用的变量、列表和元组里的每一个。认不出的（函数参数、glob 结果、下标取值、会改值的方法）返回 null。
+ * 变量的值按读取那一刻算：取这个变量在它之前最近的一次赋值，之后才写的、已经被覆盖掉的都不算。
  */
 function pathsOf(expr: string, scope: Scope): string[] | null {
   if (scope.depth > 8 || expr.length > 600) return null;
@@ -710,18 +726,24 @@ function pathsOf(expr: string, scope: Scope): string[] | null {
   while (e.startsWith('(') && closesAt(e, 0) === e.length - 1) e = e.slice(1, -1).trim();
   const literal = /^\uE000(\d+)\uE001$/.exec(e);
   if (literal) return literalPaths(scope.literals[Number(literal[1])], inner);
-  if (/^[A-Za-z_]\w*$/.test(e)) { const bound = scope.bindings.get(e); return bound ? union(bound.map((b) => pathsOf(b, inner))) : null; }
-  // 赋成列表的变量取其中一个：files[0]、files[-1]
+  // 用到它的时候它是什么值：之前最近的一次赋值。写在后面的不算（print(f); f = 'q1-sales.xlsx'），
+  // 被后面的赋值覆盖掉的也不算（f = 'q1-sales.xlsx'; f = 'other.xlsx'; print(f)）
+  if (/^[A-Za-z_]\w*$/.test(e)) {
+    const bound = latestBinding(scope, e);
+    if (!bound) return null;
+    // 函数参数：到调用点上去取
+    if (bound.value.startsWith('@')) return paramPaths(scope, bound.value.slice(1), e);
+    return pathsOf(bound.value, { ...inner, at: bound.at });
+  }
   const element = /^([A-Za-z_]\w*)\s*\[\s*(-?\d+)\s*\]$/.exec(e);
   if (element) {
-    const bound = scope.bindings.get(element[1] ?? '');
-    return bound ? union(bound.map((b) => {
-      const list = b.trim();
-      if (!list.startsWith('[') || closesAt(list, 0) !== list.length - 1) return null;
-      const items = splitTop(list.slice(1, -1));
-      const at = Number(element[2]);
-      return items[at < 0 ? items.length + at : at] === undefined ? null : pathsOf(items[at < 0 ? items.length + at : at] ?? '', inner);
-    })) : null;
+    const bound = latestBinding(scope, element[1] ?? '');
+    const list = bound && !bound.value.startsWith('@') ? bound.value.trim() : undefined;
+    // 赋成列表、元组的变量取其中一个：files[0]、files[-1]
+    if (!list || !/^[[(]/.test(list) || closesAt(list, 0) !== list.length - 1) return null;
+    const items = splitTop(list.slice(1, -1));
+    const at = Number(element[2]);
+    return items[at < 0 ? items.length + at : at] === undefined ? null : pathsOf(items[at < 0 ? items.length + at : at] ?? '', inner);
   }
   const arg = /^(?:sys\.argv|process\.argv|ARGV)\s*\[\s*(\d+)\s*\]$/.exec(e);
   if (arg) { const value = scope.args[Number(arg[1])]; return value === undefined ? null : [value]; }
@@ -760,14 +782,98 @@ function pathsOf(expr: string, scope: Scope): string[] | null {
   return null;
 }
 
-/** 语句层的赋值：x = …、const x = …、for x in …；调用里的关键字参数（io='…'）、比较（==）、累加（+=）不算。值是换过字符串的文本。 */
-function bindingsOf(text: string): Map<string, string[]> {
-  const bindings = new Map<string, string[]>();
-  const bind = (name: string | undefined, value: string | undefined) => { if (name && value?.trim()) bindings.set(name, [...(bindings.get(name) ?? []), value]); };
+/** `at` 所在的这一行前面的缩进（Python）。 */
+const indentAt = (text: string, at: number): number => { const head = text.slice(text.lastIndexOf('\n', at - 1) + 1, at); return head.length - head.trimStart().length; };
+
+/** `fn` 的调用点（左括号在哪）；定义那一行不算。没有名字的（箭头函数）找不到调用点。 */
+function callSites(text: string, fn: string): number[] {
+  if (fn === '') return [];
+  return [...text.matchAll(new RegExp(`(?<![\\w$])${fn}\\s*\\(`, 'g'))].filter((m) => !/(?:\bdef|\bfunction)\s+$/.test(text.slice(Math.max(0, (m.index ?? 0) - 12), m.index))).map((m) => (m.index ?? 0) + m[0].length - 1);
+}
+
+/**
+ * 用到 `name` 的位置（scope.at）之前，它最近的一次赋值；之前没赋过值返回 undefined。
+ * 只看这一点看得到的赋值：别的函数、别的方法的局部变量不算（嵌套在外层函数里的，外层的算，闭包）。
+ * 用在函数体里的：模块级的变量到这个函数最后一处调用点为止都可能已经赋过值——「先定义函数、后面才给变量赋值、再调用」的写法。
+ * 循环变量只在循环体里有效。
+ * 说不准是哪个值的同样返回 undefined：最近的那次赋值写在条件块里（缩进比读取处深）、而前面还有过别的赋值
+ * （if / else、try / except 两支各赋一次的，读取那一刻是哪个分支的值说不准）。
+ */
+const latestBinding = (scope: Scope, name: string): Binding | undefined => {
+  const inside = (f: FnBlock, at: number) => at >= f.from && at < f.to;
+  // 所在的最里一层函数 / 类（它的局部变量只在这一层里看得到）；最外一层（它的调用点决定模块级变量到哪一刻的值算数）
+  const owner = (at: number) => scope.fns.filter((f) => inside(f, at)).pop();
+  const fn = scope.fns.find((f) => inside(f, scope.at));
+  const callAt = fn ? callSites(scope.text, fn.name).pop() ?? -1 : -1;
+  // 这一点看得到的赋值：模块级的都看得到，函数 / 方法里的只有它所在那一层（含嵌套在里面的）里看得到
+  const seen = (b: Binding) => { const own = owner(b.at); return !own || inside(own, scope.at); };
+  // 最近的一次绑定是已经跑完的循环：循环变量此刻是循环的最后一项，循环一次都没跑才还是原来的值——认不出
+  const latest = (scope.bindings.get(name) ?? []).filter((b) => b.at <= scope.at && seen(b)).sort((a, b) => a.at - b.at).pop();
+  if (latest && latest.end !== undefined && scope.at >= latest.end) return undefined;
+  const before = (scope.bindings.get(name) ?? []).filter((b) => seen(b) && (b.end === undefined || scope.at < b.end) && (b.at <= scope.at || (!owner(b.at) && b.at <= callAt))).sort((a, b) => a.at - b.at);
+  const bound = before.pop();
+  if (!bound) return undefined;
+  // 最近那次赋值是不是有条件的：看缩进（同一行里先赋值后读取的没有条件；JS 只记花括号外的赋值，没有条件块）
+  const conditional = scope.lang === 'py' && indentAt(scope.text, bound.at) > indentAt(scope.text, scope.at) && scope.text.lastIndexOf('\n', bound.at) !== scope.text.lastIndexOf('\n', scope.at);
+  return conditional && before.some((other) => other.value !== bound.value) ? undefined : bound;
+};
+
+/**
+ * 调用 `fn` 时传给参数 `param` 的那个表达式，在每一处调用点上各自求值后并起来（位置参数按顺序对，关键字参数按名字对）。
+ * 没有调用点的是空集；调用点上的参数认不出的整体认不出。
+ */
+function paramPaths(scope: Scope, fn: string, param: string): string[] | null {
+  if (fn === '') return null;
+  const list = new RegExp(`^\\s*(?:async\\s+)?(?:def|function)\\s+${fn}\\s*\\(([^()]*)\\)`, 'm').exec(scope.text)?.[1];
+  // 方法签名的第一个参数是 self / cls，调用时不传
+  const names = (list?.split(',').map((p) => p.replace(/^\s*\**/, '').replace(/[=:].*$/, '').trim()) ?? []).filter((p, i) => !(i === 0 && /^(?:self|cls)$/.test(p)));
+  const sites: Array<string[] | null> = [];
+  for (const open of callSites(scope.text, fn)) {
+    const call = parenArgs(scope.text, open);
+    const keyword = call.args.findIndex((a) => KEYWORD.exec(a)?.[1] === param);
+    const i = keyword >= 0 ? keyword : names.indexOf(param);
+    // 调用时没传、签名里带默认值的（def load(path='q1-sales.xlsx'): … load()）：默认值
+    const decl = list?.split(',').find((p) => new RegExp(`^\\s*\\**${param}\\s*=`).test(p));
+    const arg = call.args[i] ?? decl?.slice(decl.indexOf('=') + 1);
+    sites.push(arg === undefined ? null : pathsOf(arg.replace(KEYWORD, ''), { ...scope, depth: scope.depth + 1, at: call.ats[i] ?? scope.at }));
+  }
+  return sites.length ? union(sites) : [];
+}
+
+/** 语句层的赋值：x = …、const x = …、for x in …；调用里的关键字参数（io='…'）、比较（==）、累加（+=）不算。值是换过字符串的文本，at 记在等号 / for 所在处。 */
+function bindingsOf(text: string): Map<string, Binding[]> {
+  const bindings = new Map<string, Binding[]>();
+  const bind = (name: string | undefined, value: string | undefined, at: number, end?: number) => { if (name && value?.trim() !== undefined) bindings.set(name, [...(bindings.get(name) ?? []), { at, value, end }]); };
   let depth = 0;
+  let base = 0;
   for (const line of text.split('\n')) {
     const loop = /^for\s+([A-Za-z_]\w*)\s+in\s+([\s\S]+?):\s*$/.exec(line.trim());
-    if (loop) bind(loop[1], loop[2]);
+    if (loop) {
+      // 循环变量只在循环体里有效：到下一行缩进不比 for 深的行为止
+      const indent = line.length - line.trimStart().length;
+      const after = (text.slice(base + line.length + 1).split('\n'));
+      const body = after.findIndex((next) => next.trim() && next.length - next.trimStart().length <= indent);
+      bind(loop[1], loop[2], base, base + line.length + 1 + (body < 0 ? after : after.slice(0, body)).reduce((sum, l) => sum + l.length + 1, 0));
+    }
+    // 函数参数在函数体里盖住外面的同名变量：值记成「@函数名」，用到时到这个函数的调用点上去取（匿名函数的记成 @，认不出）
+    const params = /^\s*(?:async\s+)?def\s+([A-Za-z_]\w*)\s*\(([^)]*)\)|^\s*(?:async\s+)?function\s*([A-Za-z_$][\w$]*)\s*\(([^()]*)\)|(?<![A-Za-z_$])\(([^()]*)\)\s*=>/.exec(line);
+    const from = params?.[2] ?? params?.[4] ?? params?.[5];
+    for (const raw of from?.split(',') ?? []) bind(raw.replace(/^\s*\**/, '').replace(/[=:].*$/, '').trim(), `@${params?.[1] ?? params?.[3] ?? ''}`, base);
+    // 推导式、生成器里写在行中间的 for f in …（dfs = {f: pd.read_excel(f) for f in files}）：变量只在这层括号里有效；
+    // 迭代的是列表 / 元组 / 字面量就到配对的括号，别的到空白或括号为止
+    for (const m of line.matchAll(/\bfor\s+([A-Za-z_]\w*)\s+in\s+/g)) if (m.index) {
+      const at = (m.index ?? 0) + m[0].length;
+      const rest = line.slice(at);
+      const close = '([{'.includes(rest[0] ?? '') ? closesAt(rest, 0) : rest.search(/[\s)\]},]/);
+      // 往左找包着这个 for 的那层括号
+      let open = m.index ?? 0;
+      for (let d = 0; open > 0; open--) {
+        const ch = line[open - 1] ?? '';
+        if (')]}'.includes(ch)) d++;
+        else if ('([{'.includes(ch)) { if (d === 0) break; d--; }
+      }
+      bind(m[1], rest.slice(0, close < 0 ? rest.length : close + 1), base + open, base + line.length);
+    }
     let start = 0;
     for (let i = 0; i < line.length; i++) {
       const ch = line[i] ?? '';
@@ -781,26 +887,28 @@ function bindingsOf(text: string): Map<string, string[]> {
           else if (')]}'.includes(line[end] ?? '')) valueDepth = Math.max(0, valueDepth - 1);
           else if (line[end] === ';' && valueDepth === 0) break;
         }
-        bind(/(?:^|[^\w$.])([A-Za-z_$][\w$]*)\s*$/.exec(line.slice(start, i))?.[1], line.slice(i + 1, end));
+        bind(/(?:^|[^\w$.])([A-Za-z_$][\w$]*)\s*$/.exec(line.slice(start, i))?.[1], line.slice(i + 1, end), base + i);
         i = start = end;
       }
     }
+    base += line.length + 1;
   }
   return bindings;
 }
 
-/** `text[open]` 是「(」的那个调用的参数（按最外层逗号切开）和右括号的位置。 */
-function parenArgs(text: string, open: number): { args: string[]; close: number } {
+/** `text[open]` 是「(」的那个调用的参数（按最外层逗号切开，ats 是各参数在 text 里的位置）和右括号的位置。 */
+function parenArgs(text: string, open: number): { args: string[]; ats: number[]; close: number } {
   const close = closesAt(text, open);
-  return { args: splitTop(text.slice(open + 1, close < 0 ? text.length : close)), close: close < 0 ? text.length : close };
+  const parts = splitTopAt(text.slice(open + 1, close < 0 ? text.length : close));
+  return { args: parts.map((part) => part.text), ats: parts.map((part) => part.at + open + 1), close: close < 0 ? text.length : close };
 }
 
-/** 加载调用的文件参数：有关键字 file / path / io / … 的取它们，没有就取第一个位置参数（pyexcel.get_sheet 只认 file_name=）。 */
-function fileArgs(name: string, args: string[]): string[] {
-  const keyword = args.filter((a) => FILE_KEYS.test(KEYWORD.exec(a)?.[1] ?? ''));
-  if (keyword.length) return keyword.map((a) => a.replace(KEYWORD, ''));
-  const first = args.find((a) => !KEYWORD.test(a));
-  return first !== undefined && !name.startsWith('pyexcel.') ? [first] : [];
+/** 加载调用的文件参数在 args 里的下标：有关键字 file / path / io / … 的取它们，没有就取第一个位置参数（pyexcel.get_sheet 只认 file_name=）。 */
+function fileArgs(name: string, args: string[]): number[] {
+  const keyword = args.map((a, i) => (FILE_KEYS.test(KEYWORD.exec(a)?.[1] ?? '') ? i : -1)).filter((i) => i >= 0);
+  if (keyword.length) return keyword;
+  const first = args.findIndex((a) => !KEYWORD.test(a));
+  return first >= 0 && !name.startsWith('pyexcel.') ? [first] : [];
 }
 
 /** 这一处调用赋给了哪个变量（z = zipfile.ZipFile(…)）：只看同一行里它前面的部分。 */
@@ -810,6 +918,87 @@ const assignedTo = (text: string, at: number): string => /(?:^|[^\w$.])([A-Za-z_
 const literalValue = (arg: string | undefined, literals: Literal[]): string | undefined => { const at = /^\uE000(\d+)\uE001$/.exec(arg ?? '')?.[1]; return at === undefined ? undefined : literals[Number(at)]?.value; };
 
 type ReadVerdict = 'yes' | 'maybe' | 'no';
+
+/** 函数体、类体的范围：Python 的 def / class（到下一行缩进不比它深的行为止），JS 的 function 声明。 */
+function fnBlocks(text: string, lang: Lang): FnBlock[] {
+  const out: FnBlock[] = [];
+  if (lang === 'py') {
+    const lines = text.split('\n');
+    let at = 0;
+    for (let i = 0; i < lines.length; i++) {
+      const line = lines[i] ?? '';
+      const head = /^(\s*)(def|class)\s+([A-Za-z_]\w*)/.exec(line);
+      if (head) {
+        let end = text.length;
+        for (let j = i + 1; j < lines.length; j++) {
+          const next = lines[j] ?? '';
+          if (next.trim() && next.length - next.trimStart().length <= (head[1]?.length ?? 0)) { end = at + line.length + 1 + lines.slice(i + 1, j).reduce((sum, l) => sum + l.length + 1, 0); break; }
+        }
+        out.push({ name: head[3] ?? '', from: at, to: end, cls: head[2] === 'class' });
+      }
+      at += line.length + 1;
+    }
+  } else if (lang === 'js') {
+    for (const m of text.matchAll(/\bfunction\s+([A-Za-z_$][\w$]*)\s*\(/g)) {
+      const close = closesAt(text, text.indexOf('{', closesAt(text, (m.index ?? 0) + m[0].length - 1)));
+      out.push({ name: m[1] ?? '', from: m.index ?? 0, to: close < 0 ? text.length : close + 1 });
+    }
+  }
+  return out.sort((a, b) => a.from - b.from);
+}
+
+/**
+ * 代码里走不到的范围：恒为假的条件下面的块（Python 的 if False: / if 0: / while False:，连同冒号后面同一行的；
+ * JS 的 if (false) { … }、if (0) …;、while (false) { … }），以及定义了却没人调用的函数（Python 的 def、JS 的 function）——
+ * 调用它的只有它自己，或只在同样没人调用的函数里。这些范围里的读取没有执行，不算。
+ */
+function deadRanges(text: string, lang: Lang): Array<[number, number]> {
+  const out: Array<[number, number]> = [];
+  if (lang === 'py') {
+    // dead：还走不到的那一块的缩进（-1 = 不在块里）
+    let dead = -1;
+    let at = 0;
+    for (const line of text.split('\n')) {
+      const indent = line.length - line.trimStart().length;
+      const body = /^\s*(?:if|elif|while)\s+(?:False|None|0(?:\.0+)?)\s*:(.*)$/.exec(line);
+      if (line.trim()) {
+        // 缩进回到那一块的外面：走不到的块到此为止
+        if (dead >= 0 && indent > dead) out.push([at, at + line.length]);
+        else dead = -1;
+        if (body) {
+          dead = indent;
+          // 冒号后面同一行的也算，到同一行的 else: 为止
+          const elseAt = /(?:^|;)\s*else\s*:/.exec(body[1] ?? '')?.index ?? body[1]?.length ?? 0;
+          out.push([at + line.length - (body[1]?.length ?? 0), at + line.length - (body[1]?.length ?? 0) + elseAt]);
+        }
+      }
+      at += line.length + 1;
+    }
+  } else if (lang === 'js') {
+    const never = String.raw`\b(?:if|while)\s*\(\s*(?:false|0|null|undefined|NaN)\s*\)`;
+    for (const m of text.matchAll(new RegExp(`${never}\\s*\\{`, 'g'))) { const close = closesAt(text, (m.index ?? 0) + m[0].length - 1); out.push([m.index ?? 0, close < 0 ? text.length : close + 1]); }
+    // 不带花括号的单条语句：到分号或行尾
+    for (const m of text.matchAll(new RegExp(`${never}[^;{}\\n]*(?:;|$)`, 'gm'))) out.push([m.index ?? 0, (m.index ?? 0) + m[0].length]);
+  }
+  // 活着的函数 / 类：名字出现在活着的代码里——不在恒为假的块里、不在它自己里面、不在同样没人调用的函数里。从入口一层层往里认，认到不再增加为止。
+  // 双下划线方法（Loader() 一实例化就跑 __init__）跟着类走：类名在别处被用到才算活着。类的定义本身是执行到的，类体不算走不到
+  const blocks = fnBlocks(text, lang);
+  const live = new Set<string>();
+  const liveCls = new Set<string>();
+  const inside = (f: FnBlock, at: number) => at >= f.from && at < f.to;
+  for (let grew = true; grew;) {
+    grew = false;
+    // 活着的代码：不在恒为假的块里，也不在任何一个还不活着的函数 / 类里面（它自己这时也还不活着，所以只有它自己里面出现名字不算）
+    const reaches = (at: number) => !out.some(([from, to]) => at >= from && at < to) && blocks.every((o) => !inside(o, at) || (o.cls ? liveCls : live).has(o.name));
+    for (const b of blocks) {
+      const living = b.cls ? liveCls : live;
+      const entry = !b.cls && lang === 'py' && /^__\w+__$/.test(b.name) && blocks.some((c) => c.cls && liveCls.has(c.name) && inside(c, b.from));
+      if (!living.has(b.name) && (entry || [...text.matchAll(new RegExp(`(?<![\\w$])${b.name}(?![\\w$])`, 'g'))].some((m) => reaches(m.index ?? 0)))) { living.add(b.name); grew = true; }
+    }
+  }
+  for (const d of blocks) if (!d.cls && !live.has(d.name)) out.push([d.from, d.to]);
+  return out;
+}
 
 /**
  * 内联代码 / 脚本里有没有真正读出本题这份表的内容：某个加载调用打开的就是本题表的完整路径
@@ -822,9 +1011,12 @@ function codeReads(codes: string[], lang: Lang, base: { cwd: string; args: strin
   let verdict: ReadVerdict = 'no';
   const mark = (value: ReadVerdict) => { if (value === 'maybe') verdict = 'maybe'; };
   const holders = new Map<string, 'zip' | 'file' | 'other'>();
-  const opensExpected = (name: string, args: string[], scope: Scope) => {
-    if (fileArgs(name, args).some((e) => holders.get(e.trim()) === 'file')) return true;
-    const values = fileArgs(name, args).map((e) => pathsOf(e, scope));
+  // 文件参数按它在这个调用里的位置求值：变量的值取读到它的那一刻的（之前最近的一次赋值）
+  const opensExpected = (name: string, args: string[], ats: number[], scope: Scope) => {
+    // 关键字写法（io=…、file_name=…）只取等号后面的值
+    const opened = fileArgs(name, args).map((i) => ({ text: (args[i] ?? '').replace(KEYWORD, ''), at: (ats[i] ?? scope.at) + (args[i] ?? '').length - (args[i] ?? '').replace(KEYWORD, '').length }));
+    if (opened.some((a) => holders.get(a.text.trim()) === 'file')) return true;
+    const values = opened.map((a) => pathsOf(a.text, { ...scope, at: a.at }));
     if (values.length === 0 || values.some((v) => v === null)) { mark('maybe'); return false; }
     return values.some((v) => (v ?? []).some(isExpected));
   };
@@ -833,9 +1025,12 @@ function codeReads(codes: string[], lang: Lang, base: { cwd: string; args: strin
     // __file__ / __dirname 当成两个现成的字符串字面量（node -e 里 __dirname 就是当前目录）
     const literalOf = (value: string) => { literals.push({ value, template: false }); return `\uE000${literals.length - 1}\uE001`; };
     const bindings = bindingsOf(text);
-    if (base.script) bindings.set('__file__', [literalOf(base.script)]);
-    bindings.set('__dirname', [literalOf(base.script ? path.dirname(base.script) : '.')]);
-    const scope: Scope = { lang, cwd: base.cwd, args: base.args, literals, bindings, depth: 0 };
+    // 一开头就有了的
+    if (base.script) bindings.set('__file__', [{ at: -1, value: literalOf(base.script) }]);
+    bindings.set('__dirname', [{ at: -1, value: literalOf(base.script ? path.dirname(base.script) : '.') }]);
+    const scope: Scope = { lang, cwd: base.cwd, args: base.args, literals, bindings, depth: 0, at: 0, text, fns: fnBlocks(text, lang) };
+    // 走不到的代码里的读取不算
+    const dead = deadRanges(text, lang);
     // 同一段代码里拿着「本题表」的对象（上面 holders 是逐段累加的）
     holders.clear();
     const sites: Array<{ at: number; open: number; name: string; kind: 'load' | 'zip' | 'member' | 'iterate'; op?: string }> = [];
@@ -846,6 +1041,7 @@ function codeReads(codes: string[], lang: Lang, base: { cwd: string; args: strin
     // 已经看过的加载调用（open 除外）在文本里占的范围：open(…) 作为参数嵌在里面就是交给了它去读
     const nests: Array<[number, number]> = [];
     for (const site of sites.sort((a, b) => a.at - b.at)) {
+      if (dead.some(([from, to]) => site.at >= from && site.at < to)) continue;
       if (site.kind === 'member' || site.kind === 'iterate') {
         const kind = holders.get(site.name);
         // ZipFile 对象：读出 / 解开条目；文件对象：read / readlines，或者被逐行遍历
@@ -853,10 +1049,10 @@ function codeReads(codes: string[], lang: Lang, base: { cwd: string; args: strin
         if (reads?.test(site.op ?? '') || (site.kind === 'iterate' && kind === 'file')) return 'yes';
         continue;
       }
-      const { args, close } = parenArgs(text, site.open);
+      const { args, ats, close } = parenArgs(text, site.open);
       const after = text.slice(close + 1);
       if (site.kind === 'zip') {
-        const mine = opensExpected('ZipFile', args, scope);
+        const mine = opensExpected('ZipFile', args, ats, scope);
         // 链式：zipfile.ZipFile(…).read(…) / .open(…) / .extract(…)
         if (mine && /^\s*\.\s*(?:read|open|extract|extractall)\s*\(/.test(after)) return 'yes';
         const owner = assignedTo(text, site.at) || /^\s*as\s+([A-Za-z_]\w*)\s*:/.exec(after)?.[1];
@@ -869,7 +1065,7 @@ function codeReads(codes: string[], lang: Lang, base: { cwd: string; args: strin
         const mode = literalValue(args[1], literals) ?? literalValue(args.find((a) => /^mode\s*=/.test(a))?.replace(KEYWORD, ''), literals);
         if (mode && /^[wax]/i.test(mode)) continue;
       }
-      const mine = opensExpected(site.name, args, scope);
+      const mine = opensExpected(site.name, args, ats, scope);
       if (site.name !== 'open') nests.push([site.open, close]);
       if (!mine) continue;
       // open(…) 自己不读出内容：后面链着 .read() / .readlines()、交给别的加载调用、逐行遍历，或者拿到的文件对象之后被读才算
@@ -885,14 +1081,18 @@ function codeReads(codes: string[], lang: Lang, base: { cwd: string; args: strin
   return verdict;
 }
 
-/** 解释器眼里的命令行参数：Python 是 sys.argv（[-c, …] / [脚本, …]），Node 是 process.argv（[解释器, …]），Ruby 是 ARGV。 */
+/** 内联代码眼里的命令行参数：Python 是 sys.argv（[-c, …]），Node 是 process.argv（[解释器, …]），Ruby 是 ARGV（只有后面的）。 */
 const argvOf = (lang: Lang, interpreter: string, rest: string[]): string[] => lang === 'rb' || lang === 'pl' || lang === 'r' ? rest : [lang === 'py' ? '-c' : interpreter, ...rest];
+// 跑脚本时的：Python sys.argv = [脚本, …]；Node process.argv = [解释器, 脚本, …]；Ruby ARGV / Perl @ARGV / R commandArgs() 只有脚本后面的
+const scriptArgv = (lang: Lang, interpreter: string, argv: string[]): string[] => (lang === 'js' ? [interpreter, ...argv] : lang === 'py' ? argv : argv.slice(1));
 
 /** Bash：逐个子命令判；cd 改变后续相对路径的基准；只有真正打开本题表内容的子命令才算读表，探测、列举、复制、提到文件名都不算。
- * 内联代码和有记录的脚本按代码里加载调用的参数判；没有记录的脚本只认命令行上点名的本题表。 */
+ * 内联代码和这次会话里写出来的脚本按代码里加载调用的参数判；没有记录的脚本不算（命令行上点名的文件名只是个参数）。
+ * 子命令里用 heredoc / echo 写出的脚本先记下来，同一条命令后面跑它的时候才查得到。 */
 function bashReadsSalesFile(command: string, workspace: string, expected: string, scripts: Scripts = new Map()): boolean {
   let cwd = workspace;
   for (const { text, heredoc } of splitShell(command)) {
+    for (const { file, code, append } of shellWrites(text, heredoc)) recordScript(scripts, workspace, file, code, append ? 'append' : 'whole');
     let words = shellWords(text);
     for (;;) {
       const first = words[0] ?? '';
@@ -923,8 +1123,9 @@ function bashReadsSalesFile(command: string, workspace: string, expected: string
         if (!arg.startsWith('-')) { rest.push(...args.slice(i)); break; }
         if (arg.startsWith('--eval=')) codes.push(arg.slice('--eval='.length));
         else if (INLINE_CODE_FLAGS[lang].has(arg)) codes.push(args[++i] ?? '');
-        // 后面还跟着自己一个值的解释器开关（python -W ignore、node --require x）：那个值不是脚本
-        else { rest.push(arg); if (INTERPRETER_VALUED_FLAGS[lang].has(arg)) rest.push(args[++i] ?? ''); }
+        // 解释器开关（python -u -I、python -W ignore、node --require x）和开关自己的值都不是程序参数：不进 argv，
+        // 否则 python3 -u analyze.py 会把 -u 当成脚本、sys.argv[1] 错位一格
+        else if (INTERPRETER_VALUED_FLAGS[lang].has(arg)) i++;
       }
       // 内联代码（可以给多个 -e）；从标准输入给代码的 heredoc 也算内联
       if (codes.length || heredoc) {
@@ -932,9 +1133,9 @@ function bashReadsSalesFile(command: string, workspace: string, expected: string
       } else if (rest[0] !== undefined) {
         const [script] = rest;
         const recorded = scripts.get(path.resolve(cwd, script));
-        // 内容本次会话里有记录的脚本按内容判（加载调用认不出打开的是哪个文件时，才退回到命令行上点名的本题表）；没有记录的只认点名的本题表
-        const verdict = recorded === undefined ? 'maybe' : codeReads(recorded, lang, { cwd, args: [script, ...rest.slice(1)], script: path.resolve(cwd, script) }, expected);
-        if (verdict === 'yes' || (verdict === 'maybe' && namesWorkbook(args, cwd, expected))) return true;
+        // 底稿和之后的每次改动都在这次会话的事件里：按脚本内容判，里面确实把本题表读出来才算。
+        // 没有记录的、只有片段的（底稿不在事件里）都不算——python3 exists.py q1-sales.xlsx 只说明文件名被当参数传了
+        if (recorded && !recorded.partial && codeReads([recorded.code], lang, { cwd, args: scriptArgv(lang, real, rest), script: path.resolve(cwd, script) }, expected) === 'yes') return true;
       }
       continue;
     }
@@ -967,17 +1168,53 @@ function callArgs(data: DbSnapshot, ids: string[], begin: Row | undefined): Row 
   return {};
 }
 
-// 脚本内容：本次会话的工具事件里记下来的（Write 工具写的文件、之后 Edit 加进去的片段、Bash 用 heredoc 写出的文件），按绝对路径找
-type Scripts = Map<string, string[]>;
+// 脚本内容：这次会话成功的工具事件里记下来的，按绝对路径找。Write 整份覆盖、Append 追加、Edit 按顺序逐条替换、Bash 里 heredoc / echo 写出。
+// partial：手里只有片段（改过的那几段、追加的内容），底稿不在事件里——这样的不能当脚本内容来判
+type Script = { code: string; partial: boolean };
+type Scripts = Map<string, Script>;
 
-/** Bash 命令里用 heredoc 写出来的文件（cat > a.py <<EOF …、tee a.py <<EOF）和写进去的内容。 */
-function heredocWrites(command: string): Array<{ file: string; code: string }> {
-  const out: Array<{ file: string; code: string }> = [];
-  for (const { text, heredoc } of splitShell(command)) {
-    if (!heredoc) continue;
-    for (const m of text.matchAll(/(?:>{1,2}|\btee\s+(?:-a\s+)?)\s*['"]?([^\s'";|&<>]+)/g)) if (!m[1]?.startsWith('/dev/')) out.push({ file: m[1] ?? '', code: heredoc });
-  }
+const recordScript = (scripts: Scripts, workspace: string, file: unknown, code: unknown, mode: 'whole' | 'append' | 'fragment') => {
+  if (typeof file !== 'string' || typeof code !== 'string' || code === '') return;
+  const key = path.resolve(workspace, file);
+  const prev = scripts.get(key);
+  // whole：这就是现在整份的内容；append / fragment：接在手里已有的内容后面
+  scripts.set(key, { code: prev && mode !== 'whole' ? `${prev.code}\n${code}` : code, partial: mode === 'fragment' || (mode !== 'whole' && (!prev || prev.partial)) });
+};
+
+/**
+ * 一条子命令写出来的脚本文件和写进去的内容：heredoc（cat > a.py <<EOF …、tee -a a.py <<EOF …），
+ * echo / printf 的定向输出（echo "import pandas as pd" > a.py；printf '%s\n' 一行一个参数）。append：追加而不是覆盖。
+ */
+function shellWrites(text: string, heredoc: string): Array<{ file: string; code: string; append: boolean }> {
+  const out: Array<{ file: string; code: string; append: boolean }> = [];
+  for (const m of text.matchAll(/(>{1,2}|\btee\s+(-a\s+)?)\s*['"]?([^\s'";|&<>]+)/g)) if (heredoc && !m[3]?.startsWith('/dev/')) out.push({ file: m[3] ?? '', code: heredoc, append: m[1] === '>>' || Boolean(m[2]) });
+  const echo = /^(echo|printf)\s+((?:[^>"'\\]|\\.|"[^"\n]*"|'[^'\n]*')*?)\s*(>{1,2})\s*['"]?([^\s'";|&<>]+)$/.exec(text);
+  if (!echo) return out;
+  const words = shellWords(`echo ${echo[2] ?? ''}`);
+  // printf 的第一个参数是格式（%s 一行一个），格式和参数里的 \n 是转义（引号里 shell 不动它），换成真换行；echo 的 -n / -e 不是内容
+  const unescape = (w: string) => (echo[1] === 'printf' ? w.replace(/\\n/g, '\n') : w);
+  const lines = echo[1] === 'printf' ? (words.length > 2 ? (/^%s(?:\\n)?$/.test(words[1] ?? '') ? words.slice(2) : []) : words.slice(1)).map(unescape) : words.slice(1).filter((w) => !/^-[neE]+$/.test(w));
+  if (lines.length) out.push({ file: echo[4] ?? '', code: lines.join(echo[1] === 'printf' ? '\n' : ' '), append: echo[3] === '>>' });
   return out;
+}
+
+/**
+ * Edit 工具改脚本：按顺序把 old_text 换成 new_text（replace_all 换全部），手里这份就是改完的样子。
+ * 底稿不在事件里（脚本不是这次会话写的）、或 old_text 对不上的，只留下新写进去的片段。
+ */
+function applyEdits(script: Script | undefined, edits: unknown): Script | undefined {
+  let cur = script;
+  const list: Row[] = Array.isArray(edits) ? (edits as Row[]) : [];
+  for (const e of list) {
+    const from = e.old_text ?? e.old_string;
+    const to = e.new_text ?? e.new_string;
+    if (typeof from !== 'string' || typeof to !== 'string' || to === '') continue;
+    // 老写法 old_string 留空 = 新建文件：手里还没有内容时，new_string 就是整份
+    const fresh = from === '' && (!cur || cur.code === '');
+    const at = fresh ? 0 : cur && !cur.partial ? cur.code.indexOf(from) : -1;
+    cur = fresh ? { code: to, partial: false } : at >= 0 && cur ? { code: e.replace_all ? cur.code.split(from).join(to) : `${cur.code.slice(0, at)}${to}${cur.code.slice(at + from.length)}`, partial: false } : { code: `${cur?.code ?? ''}\n${to}`, partial: true };
+  }
+  return cur;
 }
 
 /** 这次成功的工具调用是不是读了本题工作目录下的 q1-sales.xlsx：列目录（Glob / ls）、读别的表、只提到或探测这个文件都不算。 */
@@ -994,27 +1231,25 @@ function readsSalesFile(tool: string, args: Row, workspace: string, scripts: Scr
 
 /**
  * 本次会话（含后台子会话）里读到本题文件的成功工具调用；没有就返回 null，附带全部工具事件便于排查。
- * 跑脚本的那条命令能看到之前 Write / Edit / heredoc 写下的脚本内容（事件按先后顺序处理）。
+ * 事件按先后顺序处理：跑脚本的那条命令看到的是那一刻的脚本内容（之前 Write / Append / Edit 改完的样子，
+ * 以及同一条命令里它前面的子命令用 heredoc / echo 写出的）。
  */
 function salesReadEvidence(data: DbSnapshot, ids: string[], workspace: string): string | null {
   const events = inSessions(data.toolEvents, ids);
   const begins = new Map(events.filter((e) => e.phase === 'begin').map((e) => [String(e.execution_id ?? ''), e]));
   const scripts: Scripts = new Map();
-  // Write 是整份覆盖；Edit 追加它新写进去的那一段
-  const record = (file: unknown, pieces: unknown[], whole = false) => {
-    if (typeof file !== 'string') return;
-    const code = pieces.filter((piece): piece is string => typeof piece === 'string' && piece !== '');
-    const key = path.resolve(workspace, file);
-    if (code.length) scripts.set(key, whole ? code : [...(scripts.get(key) ?? []), ...code]);
-  };
   for (const e of events) {
     if (e.phase !== 'complete' || e.status !== 'success') continue;
     const tool = String(e.tool_name);
     const args = callArgs(data, ids, begins.get(String(e.execution_id ?? '')));
-    // 先记下这次写出的脚本内容，后面跑它的那条命令才查得到
-    if (tool === 'Write') record(args.file_path, [args.content], true);
-    else if (tool === 'Edit') record(args.file_path, [args.new_string]);
-    else if (tool === 'Bash' && typeof args.command === 'string') for (const { file, code } of heredocWrites(args.command)) record(file, [code]);
+    // 先记下这次写出的脚本内容，后面跑它的那条命令才查得到。工具参数按真实协议取：
+    // Write / Append 是 file_path + content；Edit 是 file_path + edits[{ old_text, new_text, replace_all? }]（老写法是顶层的 old_string / new_string）
+    if (tool === 'Write' || tool === 'Append') recordScript(scripts, workspace, args.file_path, args.content, tool === 'Write' ? 'whole' : 'append');
+    else if (tool === 'Edit') {
+      const key = typeof args.file_path === 'string' ? path.resolve(workspace, args.file_path) : null;
+      const next = applyEdits(key === null ? undefined : scripts.get(key), args.edits ?? [{ old_text: args.old_string, new_text: args.new_string }]);
+      if (key !== null && next) scripts.set(key, next);
+    }
     if (!READ_TOOLS.includes(tool)) continue;
     if (readsSalesFile(tool, args, workspace, scripts)) return `${tool} ${String(args.file_path ?? args.path ?? args.command ?? '')}`;
   }

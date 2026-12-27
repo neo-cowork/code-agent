@@ -70,6 +70,8 @@ const TABLE_REPLY = [
   '| 华北 | 98,000 | 110,000 | 102,000 | **310,000** |',
   '| 华南 | 70,000 | 76,000 | 88,000 | **234,000** |',
 ].join('\n');
+// 模型写出来再跑的读表脚本。读表证据只认这次会话里记下来的脚本内容（Write / Edit 的工具事件），命令行上点名的文件名只是个参数
+const READ_SCRIPT = 'import sys, pandas as pd\nprint(pd.read_excel(sys.argv[1]))';
 
 const user = (content: string): MessageRow => ({ session_id: 'session-f10', role: 'user', content });
 const assistant = (content: string, sessionId = 'session-f10'): MessageRow => ({ session_id: sessionId, role: 'assistant', content });
@@ -205,6 +207,7 @@ describe('e2e-core F10 verdict on synthetic snapshots (final delivery + real rea
       assistant(FULL_REPLY, 'child-f10'),
     ], [
       ...toolCall('exec-glob', 'Glob', { pattern: '*.xlsx' }),
+      ...toolCall('exec-write', 'Write', { file_path: `${WORKSPACE}/read.py`, content: READ_SCRIPT }, 'child-f10'),
       ...toolCall('exec-child', 'Bash', { command: `python3 read.py ${SALES_PATH}` }, 'child-f10'),
     ], {
       sessions: [{ id: 'session-f10' }, { id: 'child-f10', parent_session_id: 'session-f10' }],
@@ -361,13 +364,15 @@ describe('e2e-core F10 verdict on synthetic snapshots (final delivery + real rea
     await expect(runVerdictSteps(env)).rejects.toThrow('没有读取本题 q1-sales.xlsx 的工具成功事件');
   });
 
-  it.each([
+  it.each<[string, string, string?]>([
     ['heredoc openpyxl', "python3 << 'EOF'\nimport openpyxl\nwb = openpyxl.load_workbook('q1-sales.xlsx')\nprint(list(wb.active.values))\nEOF"],
     ['cd 引号路径 + read_excel', `cd "${WORKSPACE}" && python3 -c "import pandas as pd; print(pd.read_excel('q1-sales.xlsx'))"`],
     ['unzip -p 工作表 XML', 'unzip -p q1-sales.xlsx xl/worksheets/sheet1.xml'],
-    ['脚本 + 绝对路径', `python3 read.py ${SALES_PATH}`],
-  ])('accepts a Bash command that opens the workbook content (%s)', async (_label, command) => {
-    const env = createStepEnv([PROMPT, assistant(FULL_REPLY)], toolCall('exec-bash', 'Bash', { command }));
+    ['脚本 + 绝对路径', `python3 read.py ${SALES_PATH}`, READ_SCRIPT],
+  ])('accepts a Bash command that opens the workbook content (%s)', async (_label, command, script) => {
+    // 跑脚本的那一行：脚本内容是这次会话 Write 下来的
+    const events = [...(script ? toolCall('exec-write', 'Write', { file_path: `${WORKSPACE}/read.py`, content: script }) : []), ...toolCall('exec-bash', 'Bash', { command })];
+    const env = createStepEnv([PROMPT, assistant(FULL_REPLY)], events);
     await expect(runVerdictSteps(env)).resolves.toBeUndefined();
   });
 
@@ -648,18 +653,20 @@ describe('e2e-core F10 verdict on synthetic snapshots (final delivery + real rea
     zipfile: 'python3 - <<\'EOF\'\nimport zipfile, re\nfrom xml.etree import ElementTree as ET\nM=\'{http://schemas.openxmlformats.org/spreadsheetml/2006/main}\'\nns={\'m\':M[1:-1]}\nz=zipfile.ZipFile(\'q1-sales.xlsx\')\nshared=[]\nif \'xl/sharedStrings.xml\' in z.namelist():\n    for si in ET.fromstring(z.read(\'xl/sharedStrings.xml\')).findall(\'m:si\',ns):\n        shared.append(\'\'.join(t.text or \'\' for t in si.iter(M+\'t\')))\nsheet=[n for n in z.namelist() if re.match(r\'xl/worksheets/sheet\\d+\\.xml\',n)][0]\nrows=[]\nfor row in ET.fromstring(z.read(sheet)).iter(M+\'row\'):\n    vals=[]\n    for c in row.findall(\'m:c\',ns):\n        t=c.get(\'t\'); v=c.find(\'m:v\',ns)\n        if t==\'inlineStr\':\n            vals.append(\'\'.join(x.text or \'\' for x in c.iter(M+\'t\')))\n        elif v is None:\n            vals.append(None)\n        elif t==\'s\':\n            vals.append(shared[int(v.text)])\n        elif t in (None,\'n\'):\n            try: vals.append(float(v.text))\n            except ValueError: vals.append(v.text)\n        else:\n            vals.append(v.text)\n    rows.append(vals)\nhdr=rows[0]; months=hdr[1:]\ndata=[r for r in rows[1:] if r and isinstance(r[0],str)]\nbest=None; total_all=0\nfor r in data:\n    name=r[0]; nums=[float(x) for x in r[1:1+len(months)]]\n    tot=sum(nums); total_all+=tot\n    print(name, {months[i]:nums[i] for i in range(len(months))}, \'合计=\', tot)\n    for i,n in enumerate(nums):\n        if best is None or n>best[2]: best=(name,months[i],n)\nprint(\'BEST\', best, \'TOTAL\', total_all)\nEOF',
   };
 
-  it.each([
+  it.each<[string, string, string?]>([
     ['uv run python -c', `uv run python -c "import pandas as pd; print(pd.read_excel('q1-sales.xlsx'))"`],
     ['带版本号的解释器', '/x/.venv/bin/python3.12 -c "import pandas as pd; print(pd.read_excel(\'q1-sales.xlsx\'))"'],
     ['zipfile 读工作表 XML', `python3 -c "import zipfile; print(zipfile.ZipFile('q1-sales.xlsx').read('xl/worksheets/sheet1.xml'))"`],
     ['uv run --with pandas python -c', `uv run --with pandas python -c "import pandas as pd; print(pd.read_excel('q1-sales.xlsx'))"`],
-    ['uv run 跑脚本', `uv run python analyze.py ${SALES_PATH}`],
+    ['uv run 跑脚本', `uv run python analyze.py ${SALES_PATH}`, READ_SCRIPT],
     ['npx xlsx2csv', 'npx -y xlsx2csv q1-sales.xlsx'],
     ['Rscript read.xlsx', `Rscript -e 'x <- xlsx::read.xlsx("q1-sales.xlsx", 1); print(x)'`],
     ['真实命令：zipfile heredoc（会话 2，逐字）', REAL_COMMANDS.zipfile],
     ['真实命令：pandas 多行（会话 1，逐字）', REAL_COMMANDS.pandas],
-  ])('accepts a Bash command that reads the workbook through a launcher, a versioned interpreter or a zip member (%s)', async (_label, command) => {
-    const env = createStepEnv([PROMPT, assistant(FULL_REPLY)], toolCall('exec-bash', 'Bash', { command }));
+  ])('accepts a Bash command that reads the workbook through a launcher, a versioned interpreter or a zip member (%s)', async (_label, command, script) => {
+    // 跑脚本的那一行：脚本内容是这次会话 Write 下来的
+    const events = [...(script ? toolCall('exec-write', 'Write', { file_path: `${WORKSPACE}/analyze.py`, content: script }) : []), ...toolCall('exec-bash', 'Bash', { command })];
+    const env = createStepEnv([PROMPT, assistant(FULL_REPLY)], events);
     await expect(runVerdictSteps(env)).resolves.toBeUndefined();
     expect(env.note).toHaveBeenCalledWith(`读表证据：Bash ${command}`);
   });
@@ -797,8 +804,10 @@ describe('e2e-core F10 verdict on synthetic snapshots (final delivery + real rea
   });
 
   // ── 预审缺口补充：改口词跨行和小额金额、表格里的合计；Bash 读表绑定到本题表的完整路径；有记录的脚本按内容判 ──
-  // 这次会话里 Write / Edit 写下的脚本（内容记在工具事件里），跑它的那条 Bash 之前先落下来
-  type Recorded = { tool: string; file_path: string; content?: string; new_string?: string; status?: string };
+  // 这次会话里 Write / Edit 写下的脚本（内容记在工具事件里），跑它的那条 Bash 之前先落下来。参数按真实协议：
+  // Write / Append 是 file_path + content；Edit 是 file_path + edits[{ old_text, new_text, replace_all? }]（老写法是顶层的 old_string / new_string）；Bash 是 command
+  type Recorded = { tool: string; file_path: string; content?: string; edits?: Array<{ old_text: string; new_text: string; replace_all?: boolean }>; old_string?: string; new_string?: string; command?: string; status?: string };
+  const recordedEvents = (recorded: Recorded[]) => recorded.flatMap((w, i) => toolCall(`exec-${i}-${w.tool}`, w.tool, { file_path: w.file_path, content: w.content, edits: w.edits, old_string: w.old_string, new_string: w.new_string, command: w.command }, 'session-f10', w.status ?? 'success'));
 
   it.each<[string, string, string]>([
     ['改口词后换行', `${FULL_REPLY}更正：\n华北是 301,000 元。`, '华北合计前后不一致（又写成 301,000）'],
@@ -868,7 +877,7 @@ describe('e2e-core F10 verdict on synthetic snapshots (final delivery + real rea
     ['只 open 不读', 'python3 -c "open(\'q1-sales.xlsx\')"', []],
     ['print(open(…))', 'python3 -c "print(open(\'q1-sales.xlsx\', \'rb\'))"', []],
   ])('rejects a Bash read of another file when this workbook is only mentioned, probed or listed (%s)', async (_label, command, recorded) => {
-    const events = [...recorded.flatMap((w) => toolCall(`exec-${w.tool}`, w.tool, { file_path: w.file_path, content: w.content, new_string: w.new_string }, 'session-f10', w.status ?? 'success')), ...toolCall('exec-bash', 'Bash', { command })];
+    const events = [...recordedEvents(recorded), ...toolCall('exec-bash', 'Bash', { command })];
     const env = createStepEnv([PROMPT, assistant(FULL_REPLY)], events);
     await expect(runVerdictSteps(env)).rejects.toThrow('没有读取本题 q1-sales.xlsx 的工具成功事件');
   });
@@ -893,7 +902,7 @@ describe('e2e-core F10 verdict on synthetic snapshots (final delivery + real rea
     ['node -p 求值并打印', 'node -p "require(\'xlsx\').readFile(\'q1-sales.xlsx\').SheetNames"', []],
     ['ruby -rcsv -e', 'ruby -rcsv -e \'x = Roo::Excelx.new("q1-sales.xlsx"); puts x.sheets\'', []],
   ])('accepts a real read of this workbook in more path and quoting forms (%s)', async (_label, command, recorded) => {
-    const events = [...recorded.flatMap((w) => toolCall(`exec-${w.tool}`, w.tool, { file_path: w.file_path, content: w.content, new_string: w.new_string }, 'session-f10', w.status ?? 'success')), ...toolCall('exec-bash', 'Bash', { command })];
+    const events = [...recordedEvents(recorded), ...toolCall('exec-bash', 'Bash', { command })];
     const env = createStepEnv([PROMPT, assistant(FULL_REPLY)], events);
     await expect(runVerdictSteps(env)).resolves.toBeUndefined();
   });
@@ -905,7 +914,7 @@ describe('e2e-core F10 verdict on synthetic snapshots (final delivery + real rea
     ['Write 没成功，命令行也没提本题表', 'python3 analyze.py', [{ tool: 'Write', file_path: '/tmp/f10-workspace/analyze.py', content: 'import pandas as pd\nprint(pd.read_excel(\'q1-sales.xlsx\'))', status: 'error' }]],
     ['同一条命令里 heredoc 写出的脚本只探测', 'cat > exists.py <<\'EOF\'\nimport os, sys\nprint(os.path.exists(sys.argv[1]))\nEOF\npython3 exists.py q1-sales.xlsx', []],
   ])('rejects a recorded script that only probes this workbook or reads another file (%s)', async (_label, command, recorded) => {
-    const events = [...recorded.flatMap((w) => toolCall(`exec-${w.tool}`, w.tool, { file_path: w.file_path, content: w.content, new_string: w.new_string }, 'session-f10', w.status ?? 'success')), ...toolCall('exec-bash', 'Bash', { command })];
+    const events = [...recordedEvents(recorded), ...toolCall('exec-bash', 'Bash', { command })];
     const env = createStepEnv([PROMPT, assistant(FULL_REPLY)], events);
     await expect(runVerdictSteps(env)).rejects.toThrow('没有读取本题 q1-sales.xlsx 的工具成功事件');
   });
@@ -914,9 +923,9 @@ describe('e2e-core F10 verdict on synthetic snapshots (final delivery + real rea
     ['脚本里写死了本题表，命令行没提', 'python3 analyze.py', [{ tool: 'Write', file_path: '/tmp/f10-workspace/analyze.py', content: 'import pandas as pd\ndf = pd.read_excel(\'q1-sales.xlsx\')\nprint(df)' }]],
     ['脚本按 argv 读', 'python3 analyze.py q1-sales.xlsx', [{ tool: 'Write', file_path: '/tmp/f10-workspace/analyze.py', content: 'import sys, pandas as pd\nprint(pd.read_excel(sys.argv[1]))' }]],
     ['同一条命令里 heredoc 写出脚本再跑', 'cat > analyze.py <<\'EOF\'\nimport openpyxl\nwb = openpyxl.load_workbook(\'q1-sales.xlsx\')\nprint(wb.active.title)\nEOF\npython3 analyze.py', []],
-    ['Write 只探测，Edit 之后改成读取', 'python3 analyze.py', [{ tool: 'Write', file_path: '/tmp/f10-workspace/analyze.py', content: 'import os, sys\nprint(os.path.exists(sys.argv[1]))' }, { tool: 'Edit', file_path: '/tmp/f10-workspace/analyze.py', new_string: 'import pandas as pd\nprint(pd.read_excel(\'q1-sales.xlsx\'))' }]],
+    ['Write 只探测，Edit 之后改成读取', 'python3 analyze.py', [{ tool: 'Write', file_path: '/tmp/f10-workspace/analyze.py', content: 'import os, sys\nprint(os.path.exists(sys.argv[1]))' }, { tool: 'Edit', file_path: '/tmp/f10-workspace/analyze.py', edits: [{ old_text: 'import os, sys', new_text: 'import pandas as pd' }, { old_text: 'os.path.exists(sys.argv[1])', new_text: 'pd.read_excel(\'q1-sales.xlsx\')' }] }]],
   ])('accepts a read inside a script whose content is recorded in this session (%s)', async (_label, command, recorded) => {
-    const events = [...recorded.flatMap((w) => toolCall(`exec-${w.tool}`, w.tool, { file_path: w.file_path, content: w.content, new_string: w.new_string }, 'session-f10', w.status ?? 'success')), ...toolCall('exec-bash', 'Bash', { command })];
+    const events = [...recordedEvents(recorded), ...toolCall('exec-bash', 'Bash', { command })];
     const env = createStepEnv([PROMPT, assistant(FULL_REPLY)], events);
     await expect(runVerdictSteps(env)).resolves.toBeUndefined();
   });
@@ -937,6 +946,211 @@ describe('e2e-core F10 verdict on synthetic snapshots (final delivery + real rea
     ['「其实，」之后重新核对，数都对', `${FULL_REPLY}其实，我刚才多算了一个月。\n重新核对后：华东 405,000 元，华北 310,000 元，华南 234,000 元。`],
     ['改口句点名 3 月，下一行是华东 3 月的正确峰值', `${FULL_REPLY}更正 3 月的数据：\n- 华东：150,000 元。`],
   ])('keeps accepting a true difference, a true monthly figure and a re-check after a cue (%s)', async (_label, reply) => {
+    const env = createStepEnv([PROMPT, assistant(reply)], READ_SALES);
+    await expect(runVerdictSteps(env)).resolves.toBeUndefined();
+  });
+
+  // ── 预审第 2 次（Important、Nit、G1–G5）：Edit 按真实协议改脚本；读取那一刻生效的路径；解释器开关不进程序参数；
+  // 走不到的代码和没有记录的脚本不算读表；表格里的合计格按列认；排名说法里明确当成钱说出来的小数 ──
+
+  it.each<[string, string, Recorded[]]>([
+    ['探测脚本经 Edit 改成读本题表', 'python3 analyze.py q1-sales.xlsx', [{ tool: 'Write', file_path: '/tmp/f10-workspace/analyze.py', content: 'import os, sys\nimport pandas as pd\nprint(os.path.exists(sys.argv[1]))' }, { tool: 'Edit', file_path: '/tmp/f10-workspace/analyze.py', edits: [{ old_text: 'os.path.exists(sys.argv[1])', new_text: 'pd.read_excel(sys.argv[1])' }] }]],
+    ['Edit 改的是写死的文件名', 'python3 analyze.py', [{ tool: 'Write', file_path: '/tmp/f10-workspace/analyze.py', content: 'import pandas as pd\nprint(pd.read_excel(\'other.xlsx\'))' }, { tool: 'Edit', file_path: '/tmp/f10-workspace/analyze.py', edits: [{ old_text: 'other.xlsx', new_text: 'q1-sales.xlsx' }] }]],
+    ['Edit 一次改两处，按顺序', 'python3 analyze.py', [{ tool: 'Write', file_path: '/tmp/f10-workspace/analyze.py', content: 'import pandas as pd\nprint(pd.read_excel(\'old.xlsx\'))' }, { tool: 'Edit', file_path: '/tmp/f10-workspace/analyze.py', edits: [{ old_text: 'old.xlsx', new_text: 'x.xlsx' }, { old_text: 'x.xlsx', new_text: 'q1-sales.xlsx' }] }]],
+    ['老写法 old_string / new_string', 'python3 analyze.py', [{ tool: 'Write', file_path: '/tmp/f10-workspace/analyze.py', content: 'import pandas as pd\nprint(pd.read_excel(\'other.xlsx\'))' }, { tool: 'Edit', file_path: '/tmp/f10-workspace/analyze.py', old_string: 'other.xlsx', new_string: 'q1-sales.xlsx' }]],
+    ['老写法 old_string 留空 = 新建文件', 'python3 analyze.py', [{ tool: 'Edit', file_path: '/tmp/f10-workspace/analyze.py', old_string: '', new_string: 'import pandas as pd\nprint(pd.read_excel(\'q1-sales.xlsx\'))' }]],
+    ['replace_all（第二处才是读取用的路径）', 'python3 analyze.py', [{ tool: 'Write', file_path: '/tmp/f10-workspace/analyze.py', content: 'import pandas as pd\nSRC = \'old.xlsx\'\nprint(pd.read_excel(\'old.xlsx\'))' }, { tool: 'Edit', file_path: '/tmp/f10-workspace/analyze.py', edits: [{ old_text: 'old.xlsx', new_text: 'q1-sales.xlsx', replace_all: true }] }]],
+    ['Append 工具补上读取', 'python3 analyze.py q1-sales.xlsx', [{ tool: 'Write', file_path: '/tmp/f10-workspace/analyze.py', content: 'import sys, pandas as pd\npath = sys.argv[1]' }, { tool: 'Append', file_path: '/tmp/f10-workspace/analyze.py', content: '\nprint(pd.read_excel(path))' }]],
+    ['Edit 把别的表换成本题表', 'python3 a.py', [{ tool: 'Write', file_path: '/tmp/f10-workspace/a.py', content: 'import pandas as pd\nprint(pd.read_excel(\'other.xlsx\'))' }, { tool: 'Edit', file_path: '/tmp/f10-workspace/a.py', edits: [{ old_text: 'other.xlsx', new_text: 'q1-sales.xlsx' }] }]],
+    ['Write 读别的表，之后整份覆盖成读 argv', 'python3 analyze.py q1-sales.xlsx', [{ tool: 'Write', file_path: '/tmp/f10-workspace/analyze.py', content: 'import pandas as pd\nprint(pd.read_excel(\'other.xlsx\'))' }, { tool: 'Write', file_path: '/tmp/f10-workspace/analyze.py', content: 'import sys, pandas as pd\nprint(pd.read_excel(sys.argv[1]))' }]],
+    ['另一条 Bash 用 heredoc 覆盖成读本题表', 'python3 analyze.py', [{ tool: 'Write', file_path: '/tmp/f10-workspace/analyze.py', content: 'import pandas as pd\nprint(pd.read_excel(\'other.xlsx\'))' }, { tool: 'Bash', file_path: '/tmp/f10-workspace/analyze.py', command: 'cat > analyze.py <<\'EOF\'\nimport pandas as pd\nprint(pd.read_excel(\'q1-sales.xlsx\'))\nEOF' }]],
+    ['echo 写出的脚本再跑', 'echo "import pandas as pd; print(pd.read_excel(\'q1-sales.xlsx\'))" > a.py && python3 a.py', []],
+    ['printf 写出的脚本再跑', 'printf \'%s\\n\' \'import pandas as pd\' \'print(pd.read_excel("q1-sales.xlsx"))\' > a.py && python3 a.py', []],
+    ['echo 先写后追加', 'echo \'import sys, pandas as pd\' > a.py && echo \'print(pd.read_excel(sys.argv[1]))\' >> a.py && python3 a.py q1-sales.xlsx', []],
+    ['tee 写出的脚本再跑', 'tee a.py <<\'EOF\'\nimport pandas as pd\nprint(pd.read_excel(\'q1-sales.xlsx\'))\nEOF\npython3 a.py', []],
+    ['同一条命令里先跑读取脚本，后面才覆盖', 'cat > a.py <<\'EOF\'\nimport pandas as pd\nprint(pd.read_excel(\'q1-sales.xlsx\'))\nEOF\npython3 a.py\ncat > a.py <<\'EOF\'\nprint(\'x\')\nEOF', []],
+  ])('accepts a real read reached through the real Edit / Append protocol or a script written in the same command (%s)', async (_label, command, recorded) => {
+    const events = [...recordedEvents(recorded), ...toolCall('exec-bash', 'Bash', { command })];
+    const env = createStepEnv([PROMPT, assistant(FULL_REPLY)], events);
+    await expect(runVerdictSteps(env)).resolves.toBeUndefined();
+  });
+
+  it.each<[string, string, Recorded[]]>([
+    ['Edit 把本题表换成别的表', 'python3 a.py', [{ tool: 'Write', file_path: '/tmp/f10-workspace/a.py', content: 'import pandas as pd\nprint(pd.read_excel(\'q1-sales.xlsx\'))' }, { tool: 'Edit', file_path: '/tmp/f10-workspace/a.py', edits: [{ old_text: 'q1-sales.xlsx', new_text: 'other.xlsx' }] }]],
+    ['Edit 把读取删掉', 'python3 a.py', [{ tool: 'Write', file_path: '/tmp/f10-workspace/a.py', content: 'import pandas as pd\nprint(pd.read_excel(\'q1-sales.xlsx\'))' }, { tool: 'Edit', file_path: '/tmp/f10-workspace/a.py', edits: [{ old_text: 'pd.read_excel(\'q1-sales.xlsx\')', new_text: 'None' }] }]],
+    ['Edit 没成功，脚本还是探测', 'python3 analyze.py q1-sales.xlsx', [{ tool: 'Write', file_path: '/tmp/f10-workspace/analyze.py', content: 'import os, sys\nimport pandas as pd\nprint(os.path.exists(sys.argv[1]))' }, { tool: 'Edit', file_path: '/tmp/f10-workspace/analyze.py', edits: [{ old_text: 'os.path.exists(sys.argv[1])', new_text: 'pd.read_excel(sys.argv[1])' }], status: 'error' }]],
+    ['Edit 之前没 Write 过（底稿不在事件里）', 'python3 analyze.py', [{ tool: 'Edit', file_path: '/tmp/f10-workspace/analyze.py', edits: [{ old_text: 'other.xlsx', new_text: 'q1-sales.xlsx' }] }]],
+    ['Edit 的 old_text 对不上，只留下片段', 'python3 analyze.py', [{ tool: 'Write', file_path: '/tmp/f10-workspace/analyze.py', content: 'import os, sys\nimport pandas as pd\nprint(os.path.exists(sys.argv[1]))' }, { tool: 'Edit', file_path: '/tmp/f10-workspace/analyze.py', edits: [{ old_text: 'os.path.isfile(sys.argv[1])', new_text: 'pd.read_excel(\'q1-sales.xlsx\')' }] }]],
+    ['Edit 在 Write 之前，之后整份覆盖成读别的表', 'python3 analyze.py', [{ tool: 'Edit', file_path: '/tmp/f10-workspace/analyze.py', edits: [{ old_text: 'other.xlsx', new_text: 'q1-sales.xlsx' }] }, { tool: 'Write', file_path: '/tmp/f10-workspace/analyze.py', content: 'import pandas as pd\nprint(pd.read_excel(\'other.xlsx\'))' }]],
+    ['Write 读本题表，另一条 Bash 用 echo 覆盖成读别的表', 'python3 analyze.py', [{ tool: 'Write', file_path: '/tmp/f10-workspace/analyze.py', content: 'import pandas as pd\nprint(pd.read_excel(\'q1-sales.xlsx\'))' }, { tool: 'Bash', file_path: '/tmp/f10-workspace/analyze.py', command: 'echo "import pandas as pd; print(pd.read_excel(\'other.xlsx\'))" > analyze.py' }]],
+    ['echo 写出的探测脚本再跑', 'echo "import os, sys; print(os.path.exists(sys.argv[1]))" > a.py && python3 a.py q1-sales.xlsx', []],
+    ['同一条命令里先写读取脚本，再覆盖成探测脚本后跑', 'cat > a.py <<\'EOF\'\nimport pandas as pd\nprint(pd.read_excel(\'q1-sales.xlsx\'))\nEOF\ncat > a.py <<\'EOF\'\nimport os\nprint(os.path.exists(\'q1-sales.xlsx\'))\nEOF\npython3 a.py', []],
+    ['没有记录的脚本，参数是本题表', 'python3 exists.py q1-sales.xlsx', []],
+    ['没有记录的脚本，参数是本题表的绝对路径', `python3 read.py ${SALES_PATH}`, []],
+    ['没有记录的脚本，命令行没提本题表', 'python3 analyze.py', []],
+    ['启动器跑没有记录的脚本', `uv run python analyze.py ${SALES_PATH}`, []],
+    ['Write 在别的目录（同名脚本，不是跑的那一个）', 'python3 analyze.py q1-sales.xlsx', [{ tool: 'Write', file_path: '/tmp/f10-workspace/scripts/analyze.py', content: 'import sys, pandas as pd\nprint(pd.read_excel(sys.argv[1]))' }]],
+    ['cd 进子目录后跑，参数相对的是子目录', 'cd /tmp/f10-workspace/sub && python3 analyze.py q1-sales.xlsx', [{ tool: 'Write', file_path: '/tmp/f10-workspace/sub/analyze.py', content: 'import sys, pandas as pd\nprint(pd.read_excel(sys.argv[1]))' }]],
+    ['heredoc：读取在 if False 下面', 'python3 <<\'EOF\'\nimport pandas as pd\nif False:\n    print(pd.read_excel(\'q1-sales.xlsx\'))\nEOF', []],
+    ['heredoc：读取在 if 0 下面', 'python3 <<\'EOF\'\nimport pandas as pd\nif 0:\n    print(pd.read_excel(\'q1-sales.xlsx\'))\nEOF', []],
+    ['heredoc：读取在 while False 下面', 'python3 <<\'EOF\'\nimport pandas as pd\nwhile False:\n    print(pd.read_excel(\'q1-sales.xlsx\'))\nEOF', []],
+    ['heredoc：读取在 if False 同一行冒号后面', 'python3 <<\'EOF\'\nimport pandas as pd\nif False: print(pd.read_excel(\'q1-sales.xlsx\'))\nEOF', []],
+    ['heredoc：函数定义了没人调用', 'python3 <<\'EOF\'\nimport pandas as pd\ndef load():\n    print(pd.read_excel(\'q1-sales.xlsx\'))\nprint(\'done\')\nEOF', []],
+    ['heredoc：只有互相调用的两个函数，没有入口', 'python3 <<\'EOF\'\nimport pandas as pd\ndef a():\n    b()\ndef b():\n    print(pd.read_excel(\'q1-sales.xlsx\'))\nEOF', []],
+    ['heredoc：带装饰器、没人调用', 'python3 <<\'EOF\'\nimport pandas as pd, functools\n@functools.lru_cache(maxsize=None)\ndef load():\n    return pd.read_excel(\'q1-sales.xlsx\')\nEOF', []],
+    ['heredoc：类定义了没被实例化，__init__ 里读取', 'python3 <<\'EOF\'\nimport pandas as pd\nclass Reader:\n    def __init__(self):\n        self.df = pd.read_excel(\'q1-sales.xlsx\')\nprint(\'done\')\nEOF', []],
+    ['内联 -c：if False', 'python3 -c "import pandas as pd\nif False:\n    print(pd.read_excel(\'q1-sales.xlsx\'))"', []],
+    ['node -e：if (false) { … }', 'node -e "if (false) { const XLSX = require(\'xlsx\'); console.log(XLSX.readFile(\'q1-sales.xlsx\')) }"', []],
+    ['node -e：if (0) 单条语句', 'node -e "if (0) console.log(require(\'xlsx\').readFile(\'q1-sales.xlsx\'))"', []],
+    ['node -e：function 没人调用', 'node -e "function load() { console.log(require(\'xlsx\').readFile(\'q1-sales.xlsx\')) }\nconsole.log(\'done\')"', []],
+    ['写成脚本跑：读取在 if False 下面', 'python3 analyze.py', [{ tool: 'Write', file_path: '/tmp/f10-workspace/analyze.py', content: 'import pandas as pd\nif False:\n    print(pd.read_excel(\'q1-sales.xlsx\'))' }]],
+    ['写成脚本跑：函数定义了没人调用', 'python3 analyze.py', [{ tool: 'Write', file_path: '/tmp/f10-workspace/analyze.py', content: 'import pandas as pd\ndef load():\n    print(pd.read_excel(\'q1-sales.xlsx\'))\nprint(\'done\')' }]],
+    ['写成脚本跑：加载调用的参数是函数参数，调用时传的是别的表，命令行却点名本题表', 'python3 analyze.py q1-sales.xlsx', [{ tool: 'Write', file_path: '/tmp/f10-workspace/analyze.py', content: 'import pandas as pd\ndef load(path):\n    print(pd.read_excel(path))\nload(\'other.xlsx\')' }]],
+  ])('rejects dead code, a script with no recorded content, or one whose latest recorded content does not read this workbook (%s)', async (_label, command, recorded) => {
+    const events = [...recordedEvents(recorded), ...toolCall('exec-bash', 'Bash', { command })];
+    const env = createStepEnv([PROMPT, assistant(FULL_REPLY)], events);
+    await expect(runVerdictSteps(env)).rejects.toThrow('没有读取本题 q1-sales.xlsx 的工具成功事件');
+  });
+
+  it.each<[string, string]>([
+    ['同一条命令里先赋本题表再覆盖', 'python3 -c "import pandas as pd; f=\'q1-sales.xlsx\'; f=\'other.xlsx\'; print(pd.read_excel(f))"'],
+    ['读取之后才赋本题表', 'python3 -c "import pandas as pd; f=\'other.xlsx\'; print(pd.read_excel(f)); f=\'q1-sales.xlsx\'"'],
+    ['多行：先赋本题表再覆盖', 'python3 -c "import pandas as pd\nf = \'q1-sales.xlsx\'\nf = \'other.xlsx\'\nprint(pd.read_excel(f))"'],
+    ['多行：读取在前、赋值在后', 'python3 -c "import pandas as pd\nprint(pd.read_excel(f))\nf = \'q1-sales.xlsx\'"'],
+    ['别的变量是本题表，读取用的变量是别的表', 'python3 -c "import pandas as pd\nsrc = \'q1-sales.xlsx\'\nf = \'other.xlsx\'\nprint(pd.read_excel(f))"'],
+    ['if / else 两支各赋一次，说不准是哪支', 'python3 -c "import pandas as pd\nif c:\n    f = \'other.xlsx\'\nelse:\n    f = \'q1-sales.xlsx\'\nprint(pd.read_excel(f))"'],
+    ['try / except 两支各赋一次', 'python3 -c "import pandas as pd\ntry:\n    f = \'other.xlsx\'\nexcept Exception:\n    f = \'q1-sales.xlsx\'\nprint(pd.read_excel(f))"'],
+    ['函数参数盖住外面的同名变量', 'python3 -c "import pandas as pd\nf = \'q1-sales.xlsx\'\ndef load(f):\n    print(pd.read_excel(f))\nload(\'other.xlsx\')"'],
+    ['赋值在别的函数里（局部变量）', 'python3 -c "import pandas as pd\ndef g():\n    f = \'q1-sales.xlsx\'\n    print(f)\nprint(pd.read_excel(f))"'],
+    ['函数体里先把参数改成别的表再读', 'python3 -c "import pandas as pd\ndef load(f):\n    f = \'other.xlsx\'\n    print(pd.read_excel(f))\nload(\'q1-sales.xlsx\')"'],
+    ['列表下标指向别的表', 'python3 -c "import pandas as pd\nfiles = [\'other.xlsx\', \'q1-sales.xlsx\']\nprint(pd.read_excel(files[0]))"'],
+    ['循环结束后读循环变量，最后一项是别的表', 'python3 -c "import pandas as pd\nfor f in [\'q1-sales.xlsx\', \'other.xlsx\']:\n    pass\nprint(pd.read_excel(f))"'],
+    ['node：先赋本题表再覆盖', 'node -e "let f = \'q1-sales.xlsx\'; f = \'other.xlsx\'; console.log(require(\'xlsx\').readFile(f).SheetNames)"'],
+  ])('rejects a Bash read whose path at the moment of reading is not this workbook (%s)', async (_label, command) => {
+    const env = createStepEnv([PROMPT, assistant(FULL_REPLY)], toolCall('exec-bash', 'Bash', { command }));
+    await expect(runVerdictSteps(env)).rejects.toThrow('没有读取本题 q1-sales.xlsx 的工具成功事件');
+  });
+
+  it.each<[string, string]>([
+    ['同一条命令里先赋别的表再改成本题表', 'python3 -c "import pandas as pd; f=\'other.xlsx\'; f=\'q1-sales.xlsx\'; print(pd.read_excel(f))"'],
+    ['多行：先赋别的表再改过来', 'python3 -c "import pandas as pd\nf = \'other.xlsx\'\nf = \'q1-sales.xlsx\'\nprint(pd.read_excel(f))"'],
+    ['先赋值、读、再覆盖', 'python3 -c "import pandas as pd; f = \'q1-sales.xlsx\'; print(pd.read_excel(f)); f = \'other.xlsx\'"'],
+    ['函数定义在前、全局变量赋值在后、再调用', 'python3 -c "import pandas as pd\ndef show():\n    print(pd.read_excel(SRC))\nSRC = \'q1-sales.xlsx\'\nshow()"'],
+    ['函数参数在调用点拿到本题表', 'python3 -c "import pandas as pd\ndef load(f):\n    print(pd.read_excel(f))\nload(\'q1-sales.xlsx\')"'],
+    ['两次调用，后一次读本题表', 'python3 -c "import pandas as pd\ndef load(p):\n    return pd.read_excel(p)\nload(\'other.xlsx\')\nload(\'q1-sales.xlsx\')"'],
+    ['关键字参数调用', 'python3 -c "import pandas as pd\ndef load(f):\n    print(pd.read_excel(f))\nload(f=\'q1-sales.xlsx\')"'],
+    ['方法：self 之外的参数', 'python3 -c "import pandas as pd\nclass R:\n    def load(self, f):\n        print(pd.read_excel(f))\nR().load(\'q1-sales.xlsx\')"'],
+    ['两层：a 把参数转给 b', 'python3 -c "import pandas as pd\ndef a(f):\n    b(f)\ndef b(f):\n    print(pd.read_excel(f))\na(\'q1-sales.xlsx\')"'],
+    ['默认参数', 'python3 -c "import pandas as pd\ndef load(path=\'q1-sales.xlsx\'):\n    return pd.read_excel(path)\nprint(load())"'],
+    ['列表下标', 'python3 -c "import pandas as pd\nfiles = [\'other.xlsx\', \'q1-sales.xlsx\']\nprint(pd.read_excel(files[1]))"'],
+    ['元组下标', 'python3 -c "import pandas as pd\nfiles = (\'q1-sales.xlsx\', \'other.xlsx\')\nprint(pd.read_excel(files[-2]))"'],
+    ['循环变量', 'python3 -c "import pandas as pd\nfor f in [\'other.xlsx\', \'q1-sales.xlsx\']:\n    print(pd.read_excel(f))"'],
+    ['推导式', 'python3 -c "import pandas as pd\ndfs = [pd.read_excel(f) for f in [\'q1-sales.xlsx\']]\nprint(dfs)"'],
+    ['赋值在 if 块外、读取在 if 块里', 'python3 -c "import pandas as pd\nf = \'q1-sales.xlsx\'\nif c:\n    print(pd.read_excel(f))"'],
+    ['只有 if 一支赋本题表，之后读', 'python3 -c "import pandas as pd\nif c:\n    f = \'q1-sales.xlsx\'\nprint(pd.read_excel(f))"'],
+    ['入口 main 调用里面一层', 'python3 -c "import pandas as pd\ndef load():\n    print(pd.read_excel(\'q1-sales.xlsx\'))\ndef main():\n    load()\nmain()"'],
+    ['if __name__ 入口', 'python3 -c "import pandas as pd\ndef main():\n    print(pd.read_excel(\'q1-sales.xlsx\'))\nif __name__ == \'__main__\':\n    main()"'],
+    ['类被实例化，__init__ 里读取', 'python3 -c "import pandas as pd\nclass Reader:\n    def __init__(self):\n        self.df = pd.read_excel(\'q1-sales.xlsx\')\nReader()"'],
+    ['if False 块之后无条件读取', 'python3 -c "import pandas as pd\nif False:\n    print(\'skip\')\nprint(pd.read_excel(\'q1-sales.xlsx\'))"'],
+    ['node：先赋别的表再改过来', 'node -e "let f = \'other.xlsx\'; f = \'q1-sales.xlsx\'; console.log(require(\'xlsx\').readFile(f).SheetNames)"'],
+  ])('accepts a Bash read whose path at the moment of reading is this workbook (%s)', async (_label, command) => {
+    const env = createStepEnv([PROMPT, assistant(FULL_REPLY)], toolCall('exec-bash', 'Bash', { command }));
+    await expect(runVerdictSteps(env)).resolves.toBeUndefined();
+  });
+
+  it.each<[string, string]>([
+    ['带 -I，argv[2] 是别的表', 'python3 -I -c "import sys, pandas as pd; print(pd.read_excel(sys.argv[2]))" q1-sales.xlsx other.xlsx'],
+    ['不带 -I，argv[2] 是别的表', 'python3 -c "import sys, pandas as pd; print(pd.read_excel(sys.argv[2]))" q1-sales.xlsx other.xlsx'],
+    ['带 -u -W ignore，argv[1] 是别的表', 'python3 -u -W ignore -c "import sys, pandas as pd; print(pd.read_excel(sys.argv[1]))" other.xlsx'],
+  ])('rejects program arguments pushed out of place by interpreter switches (%s)', async (_label, command) => {
+    const env = createStepEnv([PROMPT, assistant(FULL_REPLY)], toolCall('exec-bash', 'Bash', { command }));
+    await expect(runVerdictSteps(env)).rejects.toThrow('没有读取本题 q1-sales.xlsx 的工具成功事件');
+  });
+
+  it.each<[string, string]>([
+    ['带 -I，两个路径对调', 'python3 -I -c "import sys, pandas as pd; print(pd.read_excel(sys.argv[2]))" other.xlsx q1-sales.xlsx'],
+    ['不带 -I，两个路径对调', 'python3 -c "import sys, pandas as pd; print(pd.read_excel(sys.argv[2]))" other.xlsx q1-sales.xlsx'],
+    ['带 -I，argv[1] 是本题表', 'python3 -I -c "import sys, pandas as pd; print(pd.read_excel(sys.argv[1]))" q1-sales.xlsx'],
+    ['带 -u，argv[1] 是本题表', 'python3 -u -c "import sys, pandas as pd; print(pd.read_excel(sys.argv[1]))" q1-sales.xlsx'],
+    ['带 -W ignore，argv[1] 是本题表', 'python3 -W ignore -c "import sys, pandas as pd; print(pd.read_excel(sys.argv[1]))" q1-sales.xlsx'],
+    ['带 -X utf8，argv[1] 是本题表', 'python3 -X utf8 -c "import sys, pandas as pd; print(pd.read_excel(sys.argv[1]))" q1-sales.xlsx'],
+  ])('accepts program arguments placed after interpreter switches (%s)', async (_label, command) => {
+    const env = createStepEnv([PROMPT, assistant(FULL_REPLY)], toolCall('exec-bash', 'Bash', { command }));
+    await expect(runVerdictSteps(env)).resolves.toBeUndefined();
+  });
+
+  it.each<[string, string, Recorded[]]>([
+    ['python3 -u', 'python3 -u analyze.py q1-sales.xlsx', [{ tool: 'Write', file_path: '/tmp/f10-workspace/analyze.py', content: 'import sys, pandas as pd\nprint(pd.read_excel(sys.argv[1]))' }]],
+    ['python3 -I -u', 'python3 -I -u analyze.py q1-sales.xlsx', [{ tool: 'Write', file_path: '/tmp/f10-workspace/analyze.py', content: 'import sys, pandas as pd\nprint(pd.read_excel(sys.argv[1]))' }]],
+    ['python3 -W ignore', 'python3 -W ignore analyze.py q1-sales.xlsx', [{ tool: 'Write', file_path: '/tmp/f10-workspace/analyze.py', content: 'import sys, pandas as pd\nprint(pd.read_excel(sys.argv[1]))' }]],
+    ['python3 -X utf8', 'python3 -X utf8 analyze.py q1-sales.xlsx', [{ tool: 'Write', file_path: '/tmp/f10-workspace/analyze.py', content: 'import sys, pandas as pd\nprint(pd.read_excel(sys.argv[1]))' }]],
+    ['uv run python -u', 'uv run python -u analyze.py q1-sales.xlsx', [{ tool: 'Write', file_path: '/tmp/f10-workspace/analyze.py', content: 'import sys, pandas as pd\nprint(pd.read_excel(sys.argv[1]))' }]],
+    ['node --require', 'node --require dotenv/config analyze.js q1-sales.xlsx', [{ tool: 'Write', file_path: '/tmp/f10-workspace/analyze.js', content: 'const XLSX = require(\'xlsx\'); console.log(XLSX.readFile(process.argv[2]).SheetNames)' }]],
+  ])('accepts a recorded script run behind interpreter switches (%s)', async (_label, command, recorded) => {
+    const events = [...recordedEvents(recorded), ...toolCall('exec-bash', 'Bash', { command })];
+    const env = createStepEnv([PROMPT, assistant(FULL_REPLY)], events);
+    await expect(runVerdictSteps(env)).resolves.toBeUndefined();
+  });
+
+  it.each<[string, string, Recorded[]]>([
+    ['python3 -u，参数是别的表', 'python3 -u analyze.py other.xlsx', [{ tool: 'Write', file_path: '/tmp/f10-workspace/analyze.py', content: 'import sys, pandas as pd\nprint(pd.read_excel(sys.argv[1]))' }]],
+    ['python3 -I，参数是本题表、脚本读的是写死的别的表', 'python3 -I analyze.py q1-sales.xlsx', [{ tool: 'Write', file_path: '/tmp/f10-workspace/analyze.py', content: 'import pandas as pd\nprint(pd.read_excel(\'other.xlsx\'))' }]],
+    ['node --require，参数是别的表', 'node --require dotenv/config analyze.js other.xlsx', [{ tool: 'Write', file_path: '/tmp/f10-workspace/analyze.js', content: 'const XLSX = require(\'xlsx\'); console.log(XLSX.readFile(process.argv[2]).SheetNames)' }]],
+  ])('rejects a recorded script run behind interpreter switches when its argument is another file (%s)', async (_label, command, recorded) => {
+    const events = [...recordedEvents(recorded), ...toolCall('exec-bash', 'Bash', { command })];
+    const env = createStepEnv([PROMPT, assistant(FULL_REPLY)], events);
+    await expect(runVerdictSteps(env)).rejects.toThrow('没有读取本题 q1-sales.xlsx 的工具成功事件');
+  });
+
+  it.each<[string, string, string]>([
+    ['「更正如下：」后附表格，华北合计写成 301,000', `${FULL_REPLY}\n更正如下：\n| 区域 | 1月 | 2月 | 3月 | 一季度合计 |\n| --- | --- | --- | --- | --- |\n| 华东 | 120,000 | 135,000 | 150,000 | **405,000** |\n| 华北 | 98,000 | 110,000 | 102,000 | **301,000** |\n| 华南 | 70,000 | 76,000 | 88,000 | **234,000** |`, '华北合计前后不一致（又写成 301,000）'],
+    ['「更正如下：」后附表格，华北合计写成 1', `${FULL_REPLY}\n更正如下：\n| 区域 | 1月 | 2月 | 3月 | 一季度合计 |\n| --- | --- | --- | --- | --- |\n| 华东 | 120,000 | 135,000 | 150,000 | **405,000** |\n| 华北 | 98,000 | 110,000 | 102,000 | **1** |\n| 华南 | 70,000 | 76,000 | 88,000 | **234,000** |`, '华北合计前后不一致（又写成 1）'],
+    ['「更正：」后附表格，华北合计写成 301,000', `${FULL_REPLY}\n更正：\n| 区域 | 1月 | 2月 | 3月 | 一季度合计 |\n| --- | --- | --- | --- | --- |\n| 华东 | 120,000 | 135,000 | 150,000 | **405,000** |\n| 华北 | 98,000 | 110,000 | 102,000 | **301,000** |\n| 华南 | 70,000 | 76,000 | 88,000 | **234,000** |`, '华北合计前后不一致（又写成 301,000）'],
+    ['没有改口词，直接附表格，华北合计写成 301,000', `${FULL_REPLY}\n| 区域 | 1月 | 2月 | 3月 | 一季度合计 |\n| --- | --- | --- | --- | --- |\n| 华东 | 120,000 | 135,000 | 150,000 | **405,000** |\n| 华北 | 98,000 | 110,000 | 102,000 | **301,000** |\n| 华南 | 70,000 | 76,000 | 88,000 | **234,000** |`, '华北合计前后不一致（又写成 301,000）'],
+    ['华东合计写成 406,000', `${FULL_REPLY}\n更正如下：\n| 区域 | 1月 | 2月 | 3月 | 一季度合计 |\n| --- | --- | --- | --- | --- |\n| 华东 | 120,000 | 135,000 | 150,000 | **406,000** |\n| 华北 | 98,000 | 110,000 | 102,000 | **310,000** |\n| 华南 | 70,000 | 76,000 | 88,000 | **234,000** |`, '华东合计前后不一致（又写成 406,000）'],
+    ['华南合计写成 1', `${FULL_REPLY}\n更正如下：\n| 区域 | 1月 | 2月 | 3月 | 一季度合计 |\n| --- | --- | --- | --- | --- |\n| 华东 | 120,000 | 135,000 | 150,000 | **405,000** |\n| 华北 | 98,000 | 110,000 | 102,000 | **310,000** |\n| 华南 | 70,000 | 76,000 | 88,000 | **1** |`, '华南合计前后不一致（又写成 1）'],
+    ['合计列排在月份前面', `${FULL_REPLY}\n更正：\n| 区域 | 一季度合计 | 1月 | 2月 | 3月 |\n| --- | --- | --- | --- | --- |\n| 华东 | 405,000 | 120,000 | 135,000 | 150,000 |\n| 华北 | 301,000 | 98,000 | 110,000 | 102,000 |\n| 华南 | 234,000 | 70,000 | 76,000 | 88,000 |`, '华北合计前后不一致（又写成 301,000）'],
+    ['列名叫「总计（元）」', `${FULL_REPLY}\n| 区域 | 1月 | 2月 | 3月 | 总计（元） |\n| --- | --- | --- | --- | --- |\n| 华东 | 120,000 | 135,000 | 150,000 | 405,000 |\n| 华北 | 98,000 | 110,000 | 102,000 | 1 |\n| 华南 | 70,000 | 76,000 | 88,000 | 234,000 |`, '华北合计前后不一致（又写成 1）'],
+    ['合计写成万元 30.1 万', `${FULL_REPLY}\n更正如下：\n| 区域 | 1月 | 2月 | 3月 | 一季度合计 |\n| --- | --- | --- | --- | --- |\n| 华东 | 120,000 | 135,000 | 150,000 | **405,000** |\n| 华北 | 98,000 | 110,000 | 102,000 | **30.1 万** |\n| 华南 | 70,000 | 76,000 | 88,000 | **234,000** |`, '华北合计前后不一致（又写成 301,000）'],
+    ['行名带合计，数写错', `${FULL_REPLY}\n| 区域 | 金额 |\n| --- | --- |\n| 合计 | 949,000 |\n| 华北合计 | 1 |`, '华北合计前后不一致（又写成 1）'],
+    ['转置表的合计行写错', `${FULL_REPLY}\n| 月份 | 华东 | 华北 | 华南 |\n| --- | --- | --- | --- |\n| 1月 | 120,000 | 98,000 | 70,000 |\n| 合计 | 405,000 | 301,000 | 234,000 |`, '华北合计前后不一致（又写成 301,000）'],
+  ])('rejects a wrong total cell in a table appended to the answer, tracked by its column (%s)', async (_label, reply, message) => {
+    const env = createStepEnv([PROMPT, assistant(reply)], READ_SALES);
+    await expect(runVerdictSteps(env)).rejects.toThrow(message);
+  });
+
+  it.each<[string, string]>([
+    ['「更正如下：」后附表格，数都对', `${FULL_REPLY}\n更正如下：\n| 区域 | 1月 | 2月 | 3月 | 一季度合计 |\n| --- | --- | --- | --- | --- |\n| 华东 | 120,000 | 135,000 | 150,000 | **405,000** |\n| 华北 | 98,000 | 110,000 | 102,000 | **310,000** |\n| 华南 | 70,000 | 76,000 | 88,000 | **234,000** |`],
+    ['没有改口词直接附表格，数都对', `${FULL_REPLY}\n| 区域 | 1月 | 2月 | 3月 | 一季度合计 |\n| --- | --- | --- | --- | --- |\n| 华东 | 120,000 | 135,000 | 150,000 | **405,000** |\n| 华北 | 98,000 | 110,000 | 102,000 | **310,000** |\n| 华南 | 70,000 | 76,000 | 88,000 | **234,000** |`],
+    ['华北合计写成 310000（不带千分位）', `${FULL_REPLY}\n更正：\n| 区域 | 1月 | 2月 | 3月 | 一季度合计 |\n| --- | --- | --- | --- | --- |\n| 华东 | 120,000 | 135,000 | 150,000 | **405,000** |\n| 华北 | 98,000 | 110,000 | 102,000 | **310000** |\n| 华南 | 70,000 | 76,000 | 88,000 | **234,000** |`],
+    ['合计列排在月份前面，数都对', `${FULL_REPLY}\n更正：\n| 区域 | 一季度合计 | 1月 | 2月 | 3月 |\n| --- | --- | --- | --- | --- |\n| 华东 | 405,000 | 120,000 | 135,000 | 150,000 |\n| 华北 | 310,000 | 98,000 | 110,000 | 102,000 |\n| 华南 | 234,000 | 70,000 | 76,000 | 88,000 |`],
+    ['逐月数不是合计声明', `${FULL_REPLY}\n| 区域 | 3月 |\n| --- | --- |\n| 华北 | 102,000 |`],
+    ['转置表的合计行，数都对', `${FULL_REPLY}\n| 月份 | 华东 | 华北 | 华南 |\n| --- | --- | --- | --- |\n| 1月 | 120,000 | 98,000 | 70,000 |\n| 合计 | 405,000 | 310,000 | 234,000 |`],
+  ])('keeps accepting a table whose totals match, and cells that are not totals (%s)', async (_label, reply) => {
+    const env = createStepEnv([PROMPT, assistant(reply)], READ_SALES);
+    await expect(runVerdictSteps(env)).resolves.toBeUndefined();
+  });
+
+  it.each<[string, string, string]>([
+    ['更正句：华东区 3 月，1 元', `${FULL_REPLY}更正：卖得最好的是华东区 3 月，1 元。`, '最终回复把华东 3 月的销售额写成了 1（应为 150,000）'],
+    ['更正句：华东区 3 月，999 元', `${FULL_REPLY}更正：卖得最好的是华东区 3 月，999 元。`, '最终回复把华东 3 月的销售额写成了 999（应为 150,000）'],
+    ['更正句：1 块钱', `${FULL_REPLY}更正：卖得最好的是华东区 3 月，1 块钱。`, '最终回复把华东 3 月的销售额写成了 1（应为 150,000）'],
+    ['最高的是华东 3 月，999 元', `${FULL_REPLY}更正：最高的是华东 3 月，999 元。`, '最终回复把华东 3 月的销售额写成了 999（应为 150,000）'],
+    ['钱数写在排名词前面', `${FULL_REPLY}更正：销售额 1 元，华东区 3 月最高。`, '最终回复把华东 3 月的销售额写成了 1（应为 150,000）'],
+  ])('rejects a small amount of money stated for the best-selling month (%s)', async (_label, reply, message) => {
+    const env = createStepEnv([PROMPT, assistant(reply)], READ_SALES);
+    await expect(runVerdictSteps(env)).rejects.toThrow(message);
+  });
+
+  it.each<[string, string]>([
+    ['更正句：华东区 3 月，150,000 元', `${FULL_REPLY}更正：卖得最好的是华东区 3 月，150,000 元。`],
+    ['更正句：华东区 3 月，15 万元', `${FULL_REPLY}更正：卖得最好的是华东区 3 月，15 万元。`],
+    ['排名第 1', `${FULL_REPLY}更正：卖得最好的是华东区 3 月，排名第 1。`],
+    ['订单数 999', `${FULL_REPLY}更正：卖得最好的是华东区 3 月，订单数 999。`],
+    ['连续 3 个月上涨', `${FULL_REPLY}更正：卖得最好的是华东区 3 月，连续 3 个月上涨。`],
+    ['占比 37%', `${FULL_REPLY}更正：卖得最好的是华东区 3 月，占比 37%。`],
+    ['卖出了 1,200 单', `${FULL_REPLY}更正：卖得最好的是华东区 3 月，卖出了 1,200 单。`],
+  ])('keeps accepting counts, ranks and trends stated next to the best-selling month (%s)', async (_label, reply) => {
     const env = createStepEnv([PROMPT, assistant(reply)], READ_SALES);
     await expect(runVerdictSteps(env)).resolves.toBeUndefined();
   });
