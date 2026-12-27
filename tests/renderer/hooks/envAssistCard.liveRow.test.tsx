@@ -7,13 +7,17 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vite
 import type { AgentEvent, Message, ToolResult } from '../../../src/shared/contract';
 import type { EnvAssistNotice } from '../../../src/shared/contract/envAssist';
 
-const host = vi.hoisted(() => ({ rows: [] as unknown[], dialogOpen: false }));
+const host = vi.hoisted(() => ({ rows: [] as unknown[], dialogOpen: false, remindersDataPending: false }));
 vi.mock('../../../src/host/permissions/envAssist/shellBridge/client', () => ({
   canRequestEnvGrant: async () => true,
   // EventKit "denied" is 2, an Apple events refusal is -1743. An open macOS dialog keeps the shell from answering at all.
   resolveShellBridgeClientFromEnv: () => ({
     post: () => (host.dialogOpen ? new Promise(() => undefined) : Promise.resolve({ status: 2, code: -1743 })),
   }),
+}));
+vi.mock('../../../src/host/connectors/native/passiveAutomation', async (original) => ({
+  ...await original<typeof import('../../../src/host/connectors/native/passiveAutomation')>(),
+  isDataAccessPending: () => host.remindersDataPending,
 }));
 vi.mock('../../../src/host/permissions/envAssist/settingsPane', () => ({ canOpenEnvSettings: () => true }));
 vi.mock('../../../src/host/services/infra/sessionManager', () => ({
@@ -217,6 +221,7 @@ describe('a permission card reaches the open chat as its own row', () => {
     });
     accumulator = new MessageDeltaAccumulator();
     host.dialogOpen = false;
+    host.remindersDataPending = false;
     clock = 1_798_081_000_000;
     const user: Message = { id: 'row-user', role: 'user', content: '看看明天的日程，再把会议纪要总结成三条。', timestamp: clock };
     host.rows = [user];
@@ -314,8 +319,9 @@ describe('a permission card reaches the open chat as its own row', () => {
     expect(runningAfterCard).toBe(true);
   });
 
-  it.each(['reminders', 'reminders_update', 'reminders_delete'])('adds no card for %s while macOS waits for an answer', async (tool) => {
+  it.each(['reminders', 'reminders_update', 'reminders_delete'])('adds no card for %s while the Reminders data dialog is waiting for an answer', async (tool) => {
     host.dialogOpen = true;
+    host.remindersDataPending = true;
     openToolTurn(tool, false);
     closeToolTurn(await refuse(tool, 'awaiting_permission'), false);
     finishRun();
@@ -332,6 +338,71 @@ describe('a permission card reaches the open chat as its own row', () => {
     expect(before).toEqual(['row-user', 'turn-1', `env-assist:${RUN_ID}|perm_calendars|calendar`, 'row-2']);
     await refuse('calendar');
     expect(liveMessages().map((message) => message.id)).toEqual(before);
+  });
+
+  it.each(['zh', 'en'] as const)('settles the parked mail_send row as not run in %s while the second confirmation is pending, without reload or raw English', async (lang) => {
+    useAppStore.setState({ language: lang });
+    const sendArgs = { to: ['user@example.com'], subject: '周报已交', body: '本周周报已经提交' };
+    startTurn('turn-1', '');
+    commit({
+      id: 'row-send-1', role: 'assistant', content: '', timestamp: nextTimestamp(),
+      toolCalls: [{ id: 'call-send-1', name: 'mail_send', arguments: sendArgs }],
+      metadata: { correlation: { turnId: 'turn-1' } },
+    });
+    emit({ type: 'tool_call_start', data: { id: 'call-send-1', name: 'mail_send', arguments: sendArgs, turnId: 'turn-1' } });
+    const cardNotice: EnvAssistNotice = {
+      id: `${RUN_ID}|perm_automation|mail`, sessionId: SESSION_ID, runId: RUN_ID,
+      class: 'perm_automation', target: { id: 'mail', labelKey: 'env.target.mail' },
+      phase: 'resolved', sentenceKey: 'env.sentence.mail', doneKey: 'env.done.mail',
+      resume: { mode: 'auto' }, parkedToolCallId: 'call-send-1', updatedAt: nextTimestamp(),
+    };
+    await publishEnvAssistNotice(cardNotice, emit);
+    // Live broadcast from nativeRecoveryHost.interrupt settles call-send-1 before the model re-issues call-send-2.
+    emit({
+      type: 'message',
+      data: {
+        id: 'row-send-1:interrupted-tool-result:call-send-1',
+        role: 'tool',
+        content: '',
+        timestamp: nextTimestamp(),
+        toolResults: [{
+          toolCallId: 'call-send-1',
+          success: false,
+          error: 'not run: system access was missing, so nothing was changed. Now that access is granted, call this tool again once with the same arguments.',
+          duration: 0,
+          metadata: { code: 'ENV_BLOCKED_NOT_RUN', executionStarted: false },
+        }],
+      },
+    });
+    startTurn('turn-2', '');
+    commit({
+      id: 'row-send-2', role: 'assistant', content: '', timestamp: nextTimestamp(),
+      toolCalls: [{ id: 'call-send-2', name: 'mail_send', arguments: sendArgs }],
+      metadata: { correlation: { turnId: 'turn-2' } },
+    });
+    emit({ type: 'tool_call_start', data: { id: 'call-send-2', name: 'mail_send', arguments: sendArgs, turnId: 'turn-2' } });
+    useAppStore.setState({
+      processingSessionIds: new Set([SESSION_ID]),
+      pendingPermissionRequest: {
+        requestId: 'perm-send-2', sessionId: SESSION_ID, tool: 'mail_send', type: 'file_write',
+        parentToolUseId: 'call-send-2', forceConfirm: true, details: sendArgs,
+      } as never,
+      pendingPermissionSessionId: SESSION_ID,
+    });
+
+    showChat(liveMessages());
+    const text = document.body.textContent ?? '';
+    expect(text).not.toContain('not run:');
+    expect(text).not.toContain('system access was missing');
+    if (lang === 'zh') {
+      expect(text).toContain('未执行');
+      expect(text).not.toContain('正在发送邮件');
+      expect(text).not.toContain('发送了邮件');
+    } else {
+      expect(text).toContain('Not run');
+      expect(text).not.toContain('Sending email');
+      expect(text).not.toContain('Sent email');
+    }
   });
 
   // The host stores these cards the same way, and none of them marks a parked tool call.

@@ -46,13 +46,18 @@ export function isDataAccessRefused(targetBundleId: string): boolean {
 }
 
 async function readDataAccess(bridge: RemindersDataBridge | null, targetBundleId: string): Promise<RemindersDataAccess> {
-  if (targetBundleId !== AUTOMATION_BUNDLE_IDS.reminders || provenTargets.has(targetBundleId)) return 'granted';
+  if (targetBundleId !== AUTOMATION_BUNDLE_IDS.reminders) return 'granted';
   const known = dataAccess.get(targetBundleId) ?? 'unavailable';
   if (known === 'unavailable') dataAccess.set(targetBundleId, 'checking');
   const startedAt = Date.now();
   let access = await remindersDataAccess(bridge);
-  // A script may have returned meanwhile.
-  if (provenTargets.has(targetBundleId)) return 'granted';
+  // A previous successful script can disambiguate stale or unavailable EventKit answers,
+  // but it cannot override a later explicit refusal or the Dev second-dialog fault.
+  if (access === 'refused') provenTargets.delete(targetBundleId);
+  else if (provenTargets.has(targetBundleId) && !isDataAccessWaitOverridden(targetBundleId)) {
+    dataAccess.delete(targetBundleId);
+    return 'granted';
+  }
   // An open dialog holds the check until it gives up. That is no answer, unlike an error that comes back at once.
   if (access === 'unavailable' && Date.now() - startedAt >= APPLE_EVENTS_PERMISSION_HELD_CHECK_MS) {
     access = known === 'granted' || known === 'refused' ? known : 'undecided';
