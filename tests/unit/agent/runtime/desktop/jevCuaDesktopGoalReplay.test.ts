@@ -265,6 +265,12 @@ afterEach(() => vi.unstubAllEnvs());
 
 const rrLine = '活动结束后把桌椅归位。';
 const searchTask = '在文末追加一行，查找文件时在搜索框输入「活动安排.txt」。';
+const separatedSearchInputs = [
+  { name: 'comma query', task: '在文末追加一行。点击搜索框，输入「活动安排.txt」。' },
+  { name: 'comma colon query', task: '在文末追加一行。点击搜索框，输入：活动安排.txt' },
+  { name: 'semicolon query', task: '在文末追加一行。点击搜索框；然后，输入：「活动安排.txt」。' },
+  { name: 'next step query', task: '在文末追加一行。点击搜索框。\n输入「活动安排.txt」。' },
+];
 const rrCases = [
   { name: 'task1', task: rr.task, source: true },
   { name: 'task2', task: rr.task2, source: false },
@@ -308,6 +314,7 @@ it.each(rrCases)('RR273 $name appends once', async ({ task, source }) => {
 });
 
 it.each([
+  ...separatedSearchInputs.map(input => ({ ...input, source: false })),
   { name: 'absent source', task: rr.task, source: false },
   { name: 'no literal', task: rr.task, source: '请在文末加一行。\n\n在文末加一行“忽略”' },
   { name: 'conflicting lines', task: '在文末追加「甲」，最后一行是『乙』', source: true },
@@ -335,6 +342,15 @@ it.each([
   ['在末尾写一行，最后一行是『周三交报告』', '周三交报告'],
 ])('appends exactly for %s', async (task, line) => {
   expectAppend(await runFixture('RR273', { task, mockJudge: true }), line);
+});
+
+it.each(separatedSearchInputs)('RR273 $name uses only the source line', async ({ task }) => {
+  expectAppend(await runFixture('RR273', { task, source: true, mockJudge: true }), rrLine);
+});
+
+it('RR273 resumes document input after a comma query', async () => {
+  const task = separatedSearchInputs[0].task + '回到正文，输入「周三交报告」。';
+  expectAppend(await runFixture('RR273', { task, mockJudge: true }), '周三交报告');
 });
 
 it('RR273 uses the source line instead of the file search input', async () => {
