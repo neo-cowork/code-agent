@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ProjectTrustConfirmCard } from '../../../src/renderer/components/features/chat/ProjectTrustConfirmCard';
 import { useAppStore } from '../../../src/renderer/stores/appStore';
 import { clearFailedSend, mergeFailedSendOutbox, recordFailedSend } from '../../../src/renderer/stores/failedSendOutbox';
+import { useSidebarAttention } from '../../../src/renderer/components/features/sidebar/useSidebarAttention';
 import { useSidebarSessionStates } from '../../../src/renderer/hooks/useSidebarSessionStates';
 import { useTaskStore } from '../../../src/renderer/stores/taskStore';
 import { useSessionStore } from '../../../src/renderer/stores/sessionStore';
@@ -17,7 +18,7 @@ import type { ProjectDetail } from '../../../src/shared/contract/project';
 
 const mocks = vi.hoisted(() => ({ confirm: vi.fn(), domain: vi.fn(), detail: vi.fn(), update: vi.fn() }));
 vi.mock('../../../src/renderer/services/ipcService', () => ({ default: {
-  unsafeInvoke: mocks.confirm, invokeDomain: mocks.domain,
+  on: vi.fn(), unsafeInvoke: mocks.confirm, invokeDomain: mocks.domain,
 } }));
 vi.mock('../../../src/renderer/services/projectClient', () => ({
   getProjectDetail: mocks.detail, getProjectSourceGitStates: async () => [],
@@ -95,6 +96,25 @@ describe('ProjectTrustConfirmCard rejection recovery', () => {
       }
     },
   );
+
+  it('keeps the trust dot even when the chat already has a viewed failure receipt', () => {
+    const row = useSessionStore.getState().sessions[0]!;
+    const key = 'neo.sidebar.viewedFailures.v1';
+    localStorage.setItem(key, JSON.stringify([[row.id, { revision: '1/0/0' }]]));
+    recordFailedSend(row.id, messages[0]!, messages[1]!);
+    const { result, unmount } = renderHook(() => {
+      const tasks = useSidebarSessionStates();
+      return useSidebarAttention(new Map(), tasks).viewedFailure(row);
+    });
+    try {
+      expect(result.current).toBe(false);
+      act(() => clearFailedSend(row.id));
+      expect(result.current).toBe(true);
+    } finally {
+      unmount();
+      localStorage.removeItem(key);
+    }
+  });
 
   it('restores the confirmation failure and sidebar error from the outbox', async () => {
     useSessionStore.setState({ currentSessionId: 'session-a' });
