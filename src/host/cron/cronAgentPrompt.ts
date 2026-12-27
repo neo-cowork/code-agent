@@ -77,6 +77,16 @@ export const CRON_NO_WORKING_FOLDER_NOTICE_EN =
   'No working folder is selected for this task, and the current run directory is not the user\'s folder: do not look for files in the home folder, the app data folder, or anywhere else, and do not say the folder is empty. '
   + 'If the task needs to read or write files, do not call tools to inspect the current directory or search for files. Reply in English: say that no working folder has been chosen for this task yet, and ask the user to edit the task, pick a folder, and run it again. In <cron_summary>, write that reason in English and add a separate line outcome: not_done, then stop. Tasks that need no files run as usual.';
 
+export const CRON_WORKING_FOLDER_NOTICE =
+  '用户为本任务选定了工作文件夹。需要本地素材时，先单独调用一次工具查看该文件夹，绝不要在同一条命令中访问全局记忆或其他位置。'
+  + '选定文件夹不代表批准任何操作，仍须按正常流程申请审批。若记忆确认无人回应或被拒绝，不要重试该操作，继续处理已获准且不依赖它的部分。'
+  + '列出未能读取的来源。若缺少必要来源或没有读到任何来源，仍须在 <cron_summary> 中另起一行写 outcome: not_done。';
+
+export const CRON_WORKING_FOLDER_NOTICE_EN =
+  'The user chose a working folder for this task. When you need local material, inspect that folder first in a separate tool call. Never include global memory or any other location in the same command. '
+  + 'Choosing a folder grants no approval for any action. Follow the usual approval process. If a memory confirmation goes unanswered or is declined, do not retry that action. Continue with independent steps that are already permitted. '
+  + 'Name any sources you could not read. If a required source is missing or you read no sources, still include outcome: not_done on its own line in <cron_summary>.';
+
 /**
  * 运行读了「邮件」App 但读信前的同步没成功（cronMailSyncGate）：宿主把这句放在摘要和推送正文最前面。
  * 按 resolveCronReplyLanguage 选语言；运行详情里的同一句在 renderer i18n/cronMailSync。

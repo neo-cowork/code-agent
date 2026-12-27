@@ -84,7 +84,8 @@ function connectorIntent(input: NativeConnectorIntentInput): string[] {
 /**
  * 意图 × 启用 × 就绪 → 连接器工具名（core 工具除外，它们本就常驻）。
  * 无意图命中时零副作用（不触 configService/registry），无关轮次的前缀缓存不受影响。
- * unchecked（重启后未探测）仍算可用。未启用、未注册，或 Reminders/Mail 授权被拒
+ * unchecked（重启后未探测）和 Reminders/Mail 的 awaiting_permission（等待授权）仍算可用，
+ * 由执行层在重试时核对授权。未启用、未注册，或 Reminders/Mail 授权被拒
  * （以及 Mail 上次探测超时）时，只放读工具，让调用方刷新状态或拿到对应连接器指引。
  */
 export function getNativeConnectorToolNamesForIntent(input: NativeConnectorIntentInput): string[] {
@@ -147,17 +148,18 @@ export function getNativeConnectorToolNamesForIntent(input: NativeConnectorInten
     }
     const status = connector.getCachedStatus?.();
     const readiness = status?.readiness;
+    const supportsPermissionRetry = connectorId === 'mail' || connectorId === 'reminders';
     if (
       readiness === 'failed' && (
-        ((connectorId === 'mail' || connectorId === 'reminders')
-          && (status?.errorCode === 'not_authorized' || status?.detailCode === 'awaiting_permission'))
+        (supportsPermissionRetry && status?.errorCode === 'not_authorized')
         || (connectorId === 'mail' && status?.detailCode === 'timeout')
       )
     ) {
       exposeReadToolOnly(connectorId);
       continue;
     }
-    if (readiness === 'failed' || readiness === 'unavailable') {
+    const awaitingPermission = supportsPermissionRetry && status?.detailCode === 'awaiting_permission';
+    if ((readiness === 'failed' && !awaitingPermission) || readiness === 'unavailable') {
       logger.warn(`[ContextAssembly] Enabled native connector not preloaded (reason: readiness-${readiness}): ${connectorId}`);
       continue;
     }
