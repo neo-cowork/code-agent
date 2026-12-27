@@ -125,7 +125,7 @@ export function DesktopRunDialog({ conversationId, onClose }: { conversationId: 
   // already going when the dialog opened may be another skill than the one selected.
   const shown = skills.find(skill => skill.id === state?.skill)?.draft ?? draft;
   const result = state?.result;
-  return <Modal isOpen portal size="lg" title={c.runEntry} closeOnBackdropClick={false}
+  return <Modal isOpen portal size="full" title={c.runEntry} closeOnBackdropClick={false}
     onClose={busy ? undefined : onClose} showCloseButton={!busy}
     footer={<div className="flex gap-3">
       {!state && <Button size="sm" disabled={busy || !draft || !workbook || !output.trim() || values.flat().some(v => !v.trim())}
@@ -144,7 +144,7 @@ export function DesktopRunDialog({ conversationId, onClose }: { conversationId: 
         {draft && <ol className="list-decimal space-y-2 pl-5">
           {draft.steps.map((row, i) => <li key={i}>{row.cells.action.text}
             {row.value?.source === 'fixed' && ' · ' + (row.value.candidate ?? '')}
-            {values[i]?.map((v, j) => <label className="block" key={j}>{row.value?.label}
+            {values[i]?.map((v, j) => <label className="block" key={j}>{c.valueLabel}
               <Input value={v} onChange={event => {
                 const next = structuredClone(values);
                 next[i][j] = event.target.value;

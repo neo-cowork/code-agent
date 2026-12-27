@@ -167,19 +167,33 @@ it('shows what Neo read back from a passed trial, in both languages, and offers 
 });
 
 it.each([
-  ['window', '不在副本窗口，这一步没有做', 'Not the copy’s window. This step was not done'],
-  ['nameTaken', '同名文件已存在，这一步没有做', 'A file with that name already exists. This step was not done'],
-  ['unidentified', '认不出当前文件，这一步没有做', 'Cannot tell which file is shown. This step was not done'],
-  ['touched', '副本被改动过，这一步没有做', 'The copy was changed. This step was not done'],
-  ['lost', 'Excel 没有回应，这一步没有做', 'Excel did not answer. This step was not done'],
-  ['permission', '没有控制 Excel 的权限，这一步没有做', 'Not allowed to control Excel. This step was not done'],
-] as const)('names the step that stopped and says it was not done (%s)', async (verdict, zh, en) => {
+  ['window', '不在副本窗口，这一步没有做', '副本窗口没有在 Excel 最前面，已停下。试的时候请不要切换窗口。',
+    'Not the copy’s window. This step was not done',
+    'The copy is not the front window in Excel. It stopped there. Leave the windows as they are while it runs.'],
+  ['nameTaken', '同名文件已存在，这一步没有做', 'Excel 里已经开着同名的文件。请先关掉它，再试一次。',
+    'A file with that name already exists. This step was not done',
+    'Excel already has a file with that name open. Close it and try again.'],
+  ['unidentified', '认不出当前文件，这一步没有做', 'Neo 认不出 Excel 当前显示的文件，已停下。请关掉其他工作簿窗口后重试。',
+    'Cannot tell which file is shown. This step was not done',
+    'Neo cannot tell which file Excel is showing. It stopped there. Close other workbook windows and try again.'],
+  ['touched', '副本被改动过，这一步没有做', '副本在两步之间被改动过，已停下。试的时候请不要改动 Neo 复制出的副本。',
+    'The copy was changed. This step was not done',
+    'The copy was changed between two steps. It stopped there. Leave the copy Neo made alone while it runs.'],
+  ['lost', 'Excel 没有回应，这一步没有做', 'Excel 没有及时回应，已停下。可以再试一次。',
+    'Excel did not answer. This step was not done', 'Excel did not answer in time. It stopped there. You can try again.'],
+  ['permission', '没有控制 Excel 的权限，这一步没有做', '控制 Excel 的权限中途失效，已停下。请到系统设置的「自动化」里检查后再试。',
+    'Not allowed to control Excel. This step was not done',
+    'The permission to control Excel stopped halfway. Check Automation in System Settings and try again.'],
+] as const)('names the step that stopped, says it was not done and what to do (%s)', async (verdict, zh, why, en, because) => {
   shell.reply.desktopReplayTrial = { passed: false, intercepted: 0, results: [ok(1), { step: 2, verdict }] };
   await openTrial('zh');
   fireEvent.click(screen.getByRole('button', { name: '开始试跑' }));
   await screen.findByText(zh);
   expect(text()).toContain('已停在第 2 步。');
+  expect(screen.getByTestId('replay-reason').textContent).toBe(why);
+  // The reason is said in words of the interface: no code, no path, no internal name.
   expect(text()).not.toContain('DEMO_');
+  expect(text()).not.toMatch(/neo-[0-9a-f]|\/Users|excel-replay/);
   cleanup();
   state.language = 'en';
   render(<DemoTrialPanel draft={draft('en')} conversationId="c" draftId="d1" desktop onBack={() => {}} onClose={() => {}} />);
@@ -188,6 +202,9 @@ it.each([
   fireEvent.click(screen.getByRole('button', { name: 'Start trial' }));
   await screen.findByText(en);
   expect(text()).toContain('Stopped at step 2.');
+  expect(screen.getByTestId('replay-reason').textContent).toBe(because);
+  expect(text()).not.toContain('DEMO_');
+  expect(text()).not.toMatch(/neo-[0-9a-f]|\/Users|excel-replay/);
 });
 
 it('says what differs when the saved copy does not match', async () => {
@@ -280,8 +297,10 @@ it('prefills the recorded name of the copy, or a dated name when the folder has 
 
 it('asks once for each value marked ask', async () => {
   await openRun('zh', [skill('zh', made => { made.steps[0].value!.source = 'ask'; })]);
-  const answer = screen.getByLabelText('在「销售明细」的 E2 填写');
+  // The step already says what is filled in; the field is named once, as the value of this run.
+  const answer = screen.getByLabelText('这次填写');
   expect((answer as HTMLInputElement).value).toBe('');
+  expect(screen.getAllByText('在「销售明细」的 E2 填写')).toHaveLength(1);
   fireEvent.change(answer, { target: { value: '96' } });
   expect(startButton('zh')).toBeTruthy();
   fireEvent.click(startButton('zh'));

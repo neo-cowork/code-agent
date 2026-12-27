@@ -93,6 +93,8 @@ export function DemoTrialPanel({ draft, conversationId, draftId, onBack, onClose
 
   const table = result?.results.find(row => row.pageRows !== undefined);
   const missing = values.flat().some(v => !v.trim());
+  // A step that was not done says why under the line that says where it stopped.
+  const reason = desktop && result && !result.error ? stepReason(language, result) : '';
   return <Modal isOpen portal size="full" title={c.trySample} closeOnBackdropClick={false}
     onClose={busy ? undefined : onClose} showCloseButton={!busy}
     footer={<div className="flex gap-3">
@@ -125,6 +127,7 @@ export function DemoTrialPanel({ draft, conversationId, draftId, onBack, onClose
         result?.error ? replayReason(language, result, desktop ? 'copy' : 'web') : result?.passed ?
           [desktop ? d.passed : c.passed, table && c.equal.replace('{n}', String(table.pageRows))].filter(Boolean).join(' · ') :
           result && c.stop.replace('{n}', String(result.results.length))}</strong>
+      {reason && <p data-testid="replay-reason">{reason}</p>}
       {desktop && result?.readback && <ReplaySummary readback={result.readback} language={language} />}
       {!!result?.results.length && <DemoResultTable draft={draft} result={result} />}
     </div>
@@ -206,7 +209,7 @@ export function WorkbookPicker({ conversationId, disabled, chosen }: {
     {picked && !listed && <p>{c.chosen} · {picked.name}</p>}
     {!names.length && <p className="text-zinc-400">{c.noWorkbooks}</p>}
     {isTauriMode() && <Button size="sm" variant="ghost" disabled={disabled} onClick={() => {
-      void pickNativeFile({ extensions: ['xlsx'] }).then(path => {
+      void pickNativeFile({ title: c.chooseFile, extensions: ['xlsx'] }).then(path => {
         if (path) choose(path, path.split(/[\\/]/).pop() || path);
       }, () => undefined);
     }}>{c.another}</Button>}
@@ -216,6 +219,19 @@ export function WorkbookPicker({ conversationId, disabled, chosen }: {
 /** The sentence a book has for a code; codes the book does not know say nothing. */
 function sentence(book: Record<string, string>, code: string): string {
   return Object.hasOwn(book, code) ? book[code] : '';
+}
+
+// The sentence that says what to do about the step that stopped a run on a copy, by verdict.
+const explained: Partial<Record<TrialStep['verdict'], keyof ReturnType<typeof desktopCopy>>> = {
+  window: 'DEMO_WINDOW', nameTaken: 'DEMO_NAME_TAKEN', unidentified: 'DEMO_UNIDENTIFIED',
+  touched: 'DEMO_TOUCHED', permission: 'permissionLost', lost: 'DEMO_LOST',
+};
+
+/** Why the last step of a trial on a copy was not done, and what to do about it. */
+export function stepReason(language: string, trial: DemoTrial): string {
+  const verdict = trial.results[trial.results.length - 1]?.verdict;
+  const key = verdict && explained[verdict];
+  return key ? desktopCopy(language)[key] : '';
 }
 
 /**
@@ -229,7 +245,9 @@ export function replayReason(language: string, trial: DemoTrial, scope: 'web' | 
   const code = trial.error;
   // A run that stopped because its result name was taken says so, not where it stopped.
   const taken = run && trial.results[trial.results.length - 1]?.verdict === 'nameTaken';
-  if (!code) return taken ? d.nameTakenOutput : c.stop.replace('{n}', String(trial.results.length));
+  if (!code) return taken ? d.nameTakenOutput :
+    [c.stop.replace('{n}', String(trial.results.length)), scope === 'web' ? '' : stepReason(language, trial)]
+      .filter(Boolean).join(' ');
   if (code === 'DEMO_NAME_TAKEN' && run) return d.nameTakenOutput;
   if (code === 'DEMO_CHANGED') return runCopy(language).changed;
   return (scope === 'web' ? '' : sentence(d, code)) || sentence(c, code) || d.error;
@@ -245,7 +263,7 @@ export function ReplaySummary({ readback, language }: { readback: DesktopReadbac
       .join(' · ')}</p>;
   }
   const total = readback.total === undefined ? '' : c.total.replace('{column}', readback.column ?? '').replace('{n}',
-    new Intl.NumberFormat(language === 'en' ? 'en-US' : 'zh-CN', { maximumFractionDigits: 2 }).format(readback.total));
+    new Intl.NumberFormat(language, { maximumFractionDigits: 2 }).format(readback.total));
   return <p data-testid="replay-summary">{[c.sameColumns, c.rows.replace('{n}', String(readback.rows)), total, c.original]
     .filter(Boolean).join(' · ')}</p>;
 }
