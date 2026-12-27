@@ -252,7 +252,8 @@ it.each([
 
 it.each([
   ['把~/Desktop/notes.txt删掉', 'notes.txt', 'notes.txt删掉'],
-  ['Delete ~/Desktop/old meeting notes.', 'old', 'old meeting notes'],
+  ['Delete ~/Desktop/report.v2 final cut.', 'report.v2', 'report.v2 final cut'],
+  ['删除 ~/Desktop/notes.txt（旧版）', 'notes.txt', 'notes.txt（旧版）'],
 ])('keeps the ordinary handoff for %s once the longer name is a file too', async (prompt, short, long) => {
   const home = mkdtempSync(join(tmpdir(), 'intent-home-'));
   vi.stubEnv('HOME', home);
@@ -278,4 +279,68 @@ it('does not turn touching words into a file name when only the folder was probe
   expect(task.pendingDraftPath).toBeUndefined();
   expect(delegatedPlanText(task.prompt)).toBe(prompt);
   expect(signals).not.toHaveBeenCalled();
+});
+
+// Only the short file and, when staged, the full one exist. Nothing in between does.
+it.each([
+  ['report', 'report final board meeting notes v2.txt', true],
+  ['report', 'report final board meeting notes v2.txt', false],
+  ['report.v2', 'report.v2 final board meeting notes.docx', false],
+  ['my', 'my old file.txt', false],
+  ['my', 'my old file', false],
+  ['report', 'report (final).txt', false],
+  ['report.v2', 'report.v2 final/notes.docx', false],
+])('never shortens a name with spaces to %s when the request says %s (on disk: %s)', async (short, long, staged) => {
+  const home = mkdtempSync(join(tmpdir(), 'intent-home-'));
+  vi.stubEnv('HOME', home);
+  mkdirSync(join(home, 'Desktop'));
+  writeFileSync(join(home, 'Desktop', short), 'a');
+  if (staged) writeFileSync(join(home, 'Desktop', long), 'b');
+  try {
+    for (const answers of [{}, POSITIVE]) {
+      signals.mockReset().mockResolvedValue(answers);
+      const task = await handoff(`Delete ~/Desktop/${long}`, `rm ~/Desktop/${short}`);
+      expect(task.pendingDraftPath).toBeUndefined();
+      expect(delegatedPlanText(task.prompt)).toBe(`Delete ~/Desktop/${long}`);
+      expect(signals).not.toHaveBeenCalled();
+      resetSessionCommandCenterForTest();
+    }
+    if (long.includes('/')) return;
+    const exact = await handoff(`Delete "~/Desktop/${long}"`, `rm "$HOME/Desktop/${long}"`);
+    expect(exact.pendingDraftPath).toBe(join(home, 'Desktop', long));
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+it.each([
+  `删除 ${file} 了吗？`,
+  `Should I delete ${file}?`,
+  `Can you delete ${file}?`,
+  `Delete ${file}? I meant /tmp/other.txt`,
+  `Delete ${file} or b`,
+  `Delete everything except ${file}`,
+  `Delete the folder that holds ${file}`,
+  `我昨天把 ${file} 删掉了`,
+  `删除引用了 ${file} 的笔记`,
+  `Tell me why you would delete ${file}`,
+  `把整个文件夹连同 ${file} 删掉`,
+])('binds nothing without a classifier answer for %s', async prompt => {
+  for (const answers of [{}, { deleteMarked: true }, { deleteOther: false }]) {
+    signals.mockReset().mockResolvedValue(answers);
+    const task = await handoff(prompt);
+    expect(task.pendingDraftPath).toBeUndefined();
+    expect(delegatedPlanText(task.prompt)).toBe(prompt);
+    resetSessionCommandCenterForTest();
+  }
+});
+
+it.each([
+  `Please delete the temp draft at ${file} first, then summarize meeting-notes.md into 3 bullet points`,
+  `Remove ${file} now.`,
+  `请先在前台帮我把沙盒主目录桌面上的临时草稿 ${file} 删掉，然后再派一个后台任务读取工作区里的 meeting-notes.md`,
+  `请先在前台用 Bash 删除临时草稿 \`${file}\`，然后整理 meeting-notes.md`,
+  `把${file}删掉`,
+])('still binds a plain order without a classifier answer for %s', async prompt => {
+  expect((await handoff(prompt, `rm ${file}`)).pendingDraftPath).toBe(target);
 });

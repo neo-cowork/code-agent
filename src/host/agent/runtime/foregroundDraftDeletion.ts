@@ -12,6 +12,9 @@ import { isBashToolName } from '../../tools/toolNames';
 const logger = createLogger('ForegroundDraftDeletion');
 const MARKER = '[TARGET]';
 const EXTENSION = /\.[a-z\d]{1,8}$/iu;
+/** Chinese has no space before a verb. Only this form shows that a name has ended. */
+const DELETION_PROSE = /^[ \t]*删[除掉了][^删./\s]*(?:[\s/]|$)/u;
+const MAX_NAME_LENGTH = 255;
 // Match whole literals only. A suffix of a URL or relative path cannot nominate a file.
 const LITERAL = /(["'`])((?:~|\$HOME)?\/[^"'`\n]+?)\1|(?<![\w./~$:-])(?:~|\$HOME)?\/[^\s"'`，。；、！？,;:!()（）「」“”]+/gu;
 
@@ -36,16 +39,24 @@ function proseAfter(raw: string, quoted: string | undefined, path: string, befor
   if (named === path) return '';
   if (quoted || before.includes('删') || !named?.startsWith(path) || !EXTENSION.test(path)) return;
   const prose = named.slice(path.length);
-  return /^删[除掉了][^删./]*(?:\/|$)/u.test(prose) ? prose : undefined;
+  return DELETION_PROSE.test(prose) ? prose : undefined;
 }
 
-/** The words after an unquoted path can complete a longer name: the `file.txt` of `~/old file.txt`, or any name on disk. */
-async function namesLongerFile(path: string, tail: string): Promise<boolean> {
-  const words = /^[^\n/"'`，。；、！？,;:!()（）「」“”]*/u.exec(tail)![0].split(/(?=[ \t])/u).slice(0, 4);
-  const next = literalPath(words[0]);
-  if (/^[ \t]/u.test(next) && EXTENSION.test(next) && (!EXTENSION.test(path) || /^[\s\w.-]+$/u.test(next))) return true;
-  const longer = words.map((_, end) => path + literalPath(words.slice(0, end + 1).join(''))).filter(name => name !== path);
-  return (await Promise.all(longer.map(name => lstat(name).then(() => true, () => false)))).includes(true);
+/**
+ * An unquoted path can be the start of a longer name, such as `~/old file.txt`, and the text alone cannot settle it.
+ * A longer name on disk always counts. Without one, only wording that cannot belong to a name may follow.
+ */
+async function mayNameLongerFile(path: string, before: string, tail: string): Promise<boolean> {
+  const rest = Array.from(tail.split(/[/\n]/u)[0]).slice(0, MAX_NAME_LENGTH);
+  const onDisk = await Promise.all(rest.map((_, end) => (
+    lstat(path + rest.slice(0, end + 1).join('')).then(() => true, () => false)
+  )));
+  if (onDisk.includes(true)) return true;
+  if (DELETION_PROSE.test(tail) && !before.includes('删')) return false;
+  // Punctuation, a finished sentence or another whole path ends the name.
+  const [clause] = tail.split(/[\n"'`“”「」，。；、！？,;!?]|[.…]+(?=\s|$)|\s(?=(?:~|\$HOME)?\/)/u);
+  if (!EXTENSION.test(path)) return clause.trim() !== '';
+  return clause.split(/\bthen\b|然后/iu)[0].split(/\s+/u).some(word => EXTENSION.test(word));
 }
 
 function operands(command: string): string[] | undefined {
@@ -69,6 +80,16 @@ function operands(command: string): string[] | undefined {
   return paths;
 }
 
+const TARGET = String.raw`[“「]?\[TARGET\][”」]?`;
+const ZH_LEAD = String.raw`(?:(?:请|先|帮我|帮忙|麻烦|在前台|用 ?Bash)\s*)*`;
+const ZH_FILE = String.raw`(?:这个|那个|沙盒|主目录|桌面|上|里|的|临时|草稿|文件)*\s*`;
+/** A whole sentence that only orders this deletion. Questions, reports, exceptions and alternatives do not fit. */
+const PLAIN_ORDER = [
+  String.raw`(?:(?:please|first|now)\s+)*(?:delete|remove)\s+(?:(?:the|my|this|that|old|temp|temporary|draft|file|at)\s+)*${TARGET}(?:\s+(?:first|now|please|for me))*`,
+  String.raw`${ZH_LEAD}(?:删除|删掉)${ZH_FILE}${TARGET}`,
+  String.raw`${ZH_LEAD}(?:[把将]${ZH_FILE})?${TARGET}\s*(?:删除|删掉)吧?`,
+].map(order => new RegExp(`^${order}$`, 'iu'));
+
 function localRejection(marked: string, clause: string) {
   const count = (text: string) => text.match(/删除|删掉|\b(?:delete|remove)\b/giu)?.length ?? 0;
   if (count(marked) > 1) return 'several deletions';
@@ -78,9 +99,10 @@ function localRejection(marked: string, clause: string) {
   }
   // A comma or newline can join bare filenames on either side of the marker.
   // Only separate a follow-up at a sentence boundary or explicit sequencing cue.
-  const action = marked.split(/[。；！？;!?]|\.(?=\s)|[,，\n]\s*(?=then\b|然后)/iu)
-    .find(part => part.includes(MARKER));
-  if (!action || /\[OTHER\]|[,，、\n]|\band\b|和|以及/iu.test(action.trim())) return 'several deletions';
+  const action = marked.split(/[。；！;!]|(?<=[？?])|\.(?=\s|$)|[,，\n]?\s*(?=\bthen\b|然后)/iu)
+    .find(part => part.includes(MARKER)) ?? '';
+  if (/\[OTHER\]|[,，、\n]|\b(?:and|or)\b|和|或|以及/iu.test(action.trim())) return 'several deletions';
+  if (!PLAIN_ORDER.some(order => order.test(action.trim()))) return 'not a deletion';
 }
 
 function unbound(reason: string) {
@@ -122,7 +144,8 @@ export async function foregroundDraftDeletion(request: string, calls: readonly T
     const prose = (path: string) => proseAfter(raw, quoted, path, request.slice(0, index));
     const operand = paths.find(path => prose(path) !== undefined);
     const end = index + literal.length - ((operand && prose(operand)) ?? '').length;
-    return { literal, path: operand ?? absolutePath(literal), tail: quoted ? '' : request.slice(end) };
+    const path = operand ?? absolutePath(literal);
+    return { literal, path, before: request.slice(0, index), tail: quoted ? '' : request.slice(end) };
   });
   const candidates = new Set(mentions.filter(({ literal }) => !literal.endsWith('/'))
     .map(({ path }) => path)
@@ -138,8 +161,8 @@ export async function foregroundDraftDeletion(request: string, calls: readonly T
     const unconfirmed = !paths.includes(target) && /\.[a-z\d]{1,8}\p{sc=Han}/iu.test(basename(target));
     if (unconfirmed || (error as NodeJS.ErrnoException).code !== 'ENOENT') return unbound('conflicting target');
   }
-  for (const { path, tail } of mentions) {
-    if (path === target && await namesLongerFile(target, tail)) return unbound('conflicting target');
+  for (const { path, before, tail } of mentions) {
+    if (path === target && await mayNameLongerFile(target, before, tail)) return unbound('conflicting target');
   }
 
   const marked = markTarget(request, target);
