@@ -6,8 +6,9 @@ import type { RunEnvelope } from '../../../shared/contract/durableRun';
 import type { AgentEvent, ModelConfig, ToolCall } from '../../../shared/contract';
 import { EnvBlockedError } from '../../permissions/envAssist/EnvBlockedError';
 import { resolveLoginExpiredTarget } from '../../permissions/envAssist/loginRecovery';
-import { hasFreshNativeRefusal } from '../../permissions/envAssist/nativeToolPermission';
+import { hasFreshNativeRefusal, isNativeAutomationFailure, isNativeAutomationTarget, nativeToolPermissionTarget } from '../../permissions/envAssist/nativeToolPermission';
 import { getConfiguredApplicationRunRegistry } from '../../app/applicationRunRegistry';
+import { isNativeRecoveryDescriptor } from '../../runtime/nativeRecoveryHost';
 import { isQuotaWaitParkableRun } from '../../runtime/quotaWaitParkability';
 import { callKey, recordParkedCallApproval } from '../../permissions/parkedCallApproval';
 import { createLogger } from '../../services/infra/logger';
@@ -31,6 +32,7 @@ export function settleEnvBlockedTool(error: unknown, input: {
   const firstBlocker = !notes.has(input.runId);
   if (firstBlocker) notes.set(input.runId, {
     class: error.class, target: error.target, toolCallId: error.toolCallId,
+    ...(error.permissionCode === 'awaiting_permission' ? { permissionCode: error.permissionCode } : {}),
     ...(error.class === 'perm_automation' && input.toolName === 'mail_draft' && error.approvedCallArgs !== undefined
       ? { approvedCallKey: callKey(input.toolName, error.approvedCallArgs) }
       : {}),
@@ -110,10 +112,8 @@ export function envBlockedCancelledClosures(runId: string | undefined, toolCalls
 }
 
 /**
- * A previously refused Calendar read or Mail draft write on a parkable run parks (EnvBlockedError) instead of
- * failing. Calendar replays the same call once the grant lands; mail_draft is never replayed in place (the
- * continuation records a "not run" result and the model re-issues it once). Non-parkable runs (sub-agents,
- * non-durable hosts) keep the ordinary failure and its card + model guidance.
+ * Calendar reads and Mail/Reminders Automation blocks park when the run is durable.
+ * Only definite permission failures qualify, never an ordinary timeout with an unknown outcome.
  * Helper-identity permissions park after notice classification in helperEnvBlock. Other native permissions keep the ordinary failure.
  */
 export function envBlockForToolFailure(input: {
@@ -121,12 +121,40 @@ export function envBlockForToolFailure(input: {
 }): EnvBlockedError | null {
   if (!input.toolCallId) return null;
   if (!isQuotaWaitParkableRun(getConfiguredApplicationRunRegistry(), input.runId)) return null;
-  if (input.code === 'not_authorized' && (input.toolName === 'calendar' || input.toolName === 'mail_draft')) {
-    const target = input.toolName === 'calendar' ? 'calendar' : 'mail';
-    if (hasFreshNativeRefusal(input.runId, target)) return null;
-    return new EnvBlockedError(target === 'calendar' ? 'perm_calendars' : 'perm_automation', target, input.toolCallId);
+  const automation = automationBlock(input);
+  if (automation) return automation;
+  if (input.toolName === 'calendar' && input.code === 'not_authorized' && !hasFreshNativeRefusal(input.runId, 'calendar')) {
+    return new EnvBlockedError('perm_calendars', 'calendar', input.toolCallId, input.code);
   }
   const login = resolveLoginExpiredTarget(input.toolName, input.code, input.metadata);
   if (login) return new EnvBlockedError('login_expired', login.target, input.toolCallId);
   return null;
+}
+
+function automationBlock(input: { toolName: string; code: unknown; runId?: string; toolCallId?: string }): EnvBlockedError | null {
+  const target = nativeToolPermissionTarget(input.toolName);
+  if (!input.toolCallId || !isNativeAutomationTarget(target) || !isNativeAutomationFailure(target, input.code)
+    || hasFreshNativeRefusal(input.runId, target)) return null;
+  return new EnvBlockedError('perm_automation', target, input.toolCallId, input.code);
+}
+
+export function canParkUnstartedNativeWrite(runId: string | undefined): boolean {
+  const registry = getConfiguredApplicationRunRegistry();
+  return !!runId && !!registry?.hasDurableOwner(runId) && !!registry.get(runId)
+    && !registry.getDurableEnvelope(runId)?.parentRunId;
+}
+
+/** The approval preview is read-only and runs before the normal write dispatch checkpoint. */
+export async function parkUnstartedNativeWrite(input: {
+  toolName: string; code: unknown; runId?: string; toolCallId?: string; sourceMessageId?: string; signal?: AbortSignal;
+}): Promise<void> {
+  const block = automationBlock(input);
+  const registry = getConfiguredApplicationRunRegistry();
+  const { runId, sourceMessageId, signal } = input;
+  if (!block || !registry || !runId || !sourceMessageId || signal?.aborted || !canParkUnstartedNativeWrite(runId)) return;
+  const prior = registry.getDurableCheckpointState(runId);
+  const goalState = isNativeRecoveryDescriptor(prior) ? prior.goalState : undefined;
+  await registry.checkpointNativeToolOperation({ runId, sourceMessageId, toolName: input.toolName,
+    logicalOperationId: block.toolCallId, sideEffect: true, status: 'prepared', isGoalRun: goalState !== undefined, goalState });
+  throw block;
 }
