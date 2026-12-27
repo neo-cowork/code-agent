@@ -1,4 +1,11 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { spawnSync } from 'node:child_process';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import * as XLSX from 'xlsx';
+import { executeExcelAutomate } from '../../../src/host/tools/modules/excel/excelAutomate';
+import { writeSalesXlsx } from '../../../scripts/e2e-core/fixtures';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AttemptEnv } from '../../../scripts/e2e-core/types';
 
 const { openFolderSessionMock, sendMessageMock } = vi.hoisted(() => ({
@@ -20,7 +27,7 @@ import { f10 } from '../../../scripts/e2e-core/attachmentFlow';
 const WORKSPACE = '/tmp/f10-workspace';
 const SALES_PATH = `${WORKSPACE}/q1-sales.xlsx`;
 
-type MessageRow = { session_id: string; role: string; content: string; timestamp?: number; metadata?: string; tool_calls?: string; is_meta?: number };
+type MessageRow = { session_id: string; role: string; content: string; timestamp?: number; metadata?: string; tool_calls?: string; tool_results?: unknown; is_meta?: number };
 type ToolEventRow = Record<string, unknown> & { session_id: string; tool_name: string; phase: string; status?: string | null };
 
 function createStepEnv(
@@ -55,7 +62,7 @@ function createStepEnv(
 function toolCall(executionId: string, tool: string, params: Record<string, unknown>, sessionId = 'session-f10', status = 'success'): ToolEventRow[] {
   return [
     { execution_id: executionId, session_id: sessionId, tool_name: tool, phase: 'begin', status: null, params_json: JSON.stringify(params), tool_call_id: `call-${executionId}` },
-    { execution_id: executionId, session_id: sessionId, tool_name: tool, phase: 'complete', status, params_json: null },
+    { execution_id: executionId, session_id: sessionId, tool_name: tool, phase: 'complete', status, params_json: null, tool_call_id: null },
   ];
 }
 
@@ -76,6 +83,69 @@ const READ_SCRIPT = 'import sys, pandas as pd\nprint(pd.read_excel(sys.argv[1]))
 const user = (content: string): MessageRow => ({ session_id: 'session-f10', role: 'user', content });
 const assistant = (content: string, sessionId = 'session-f10'): MessageRow => ({ session_id: sessionId, role: 'assistant', content });
 const PROMPT = user('帮我看一下 q1-sales.xlsx，哪个区域哪个月卖得最好，再告诉我各区域一季度的合计');
+
+// 真正写出本题工作簿，重放持久层看到的工具文本。只执行本测试内固定的本地命令，
+// 旧快照里的跨平台脚本、包管理器和故障注入命令一律不交给 shell。
+const EXTRACT = 'unzip -p q1-sales.xlsx xl/worksheets/sheet1.xml';
+const LIST = 'ls q1-sales.xlsx';
+const PY_ROWS = `import zipfile, xml.etree.ElementTree as ET
+sheet = ET.fromstring(zipfile.ZipFile("q1-sales.xlsx").read("xl/worksheets/sheet1.xml"))
+rows = [[int(v.text) for v in row.findall(".//{*}v") if v.text.isdigit()] for row in sheet.findall(".//{*}row")][1:]`;
+const python = (code: string) => `python3 -I - <<'PY'\n${PY_ROWS}\n${code}\nPY`;
+const PY_TABLE = python('for row in rows: print(*row)');
+const PY_TOTALS = python('print(*map(sum, rows), max(map(max, rows)))');
+let temp: string;
+let xml: string;
+let table: string;
+let excel: string;
+
+function capture(command: string) {
+  const r = spawnSync('bash', ['--noprofile', '--norc', '-c', command], {
+    cwd: temp, encoding: 'utf8', env: { PATH: process.env.PATH, HOME: temp, TMPDIR: temp, LC_ALL: 'C' },
+  });
+  if (r.error) throw r.error;
+  return { status: r.status, stdout: r.stdout, stderr: r.stderr,
+    output: r.stdout + (r.stderr ? `\n[stderr]: ${r.stderr}` : '') };
+}
+
+beforeAll(async () => {
+  temp = mkdtempSync(join(tmpdir(), 'f10-sales-'));
+  const file = writeSalesXlsx({ workspace: temp } as AttemptEnv['server']);
+  const result = await executeExcelAutomate(
+    { action: 'read', file_path: file },
+    { workingDir: temp, abortSignal: new AbortController().signal, logger: { info: vi.fn(), debug: vi.fn(), warn: vi.fn(), error: vi.fn() } } as never,
+    async (_tool, args) => args.file_path === file && args.action === 'read' ? { allow: true } : { allow: false, reason: 'fixture only' },
+  );
+  if (!result.ok) throw new Error(result.error);
+  excel = result.output;
+  xml = capture(EXTRACT).stdout;
+  table = capture(PY_TABLE).stdout;
+  expect(xml).toContain('<v>150000</v>');
+  expect(table.trim()).toBe('120000 135000 150000\n98000 110000 102000\n70000 76000 88000');
+  expect(excel).toContain('| 2 | 华东 | 120000 | 135000 | 150000 |');
+});
+
+afterAll(() => { if (temp) rmSync(temp, { recursive: true, force: true }); });
+
+function resultRow(begin: ToolEventRow, output: string, overrides: Record<string, unknown> = {}): MessageRow {
+  const body = begin.tool_name === 'Bash' ? `[cwd: ${WORKSPACE}]\n${output}` : output;
+  return { session_id: begin.session_id, role: 'tool', content: '', timestamp: Number(begin.recorded_at ?? 20) + 1,
+    tool_results: JSON.stringify([{ toolCallId: begin.tool_call_id, success: true, output: body, ...overrides }]) };
+}
+
+// 旧路径用例也附上数据，读错文件即使返回完全相同的数值也必须拒绝。
+// 只给最后一个读取调用附结果，写脚本的事件本身没有销售数据。
+function createReadEnv(messages: MessageRow[], events: ToolEventRow[], extra?: Parameters<typeof createStepEnv>[2]): AttemptEnv {
+  const begin = events.findLast(e => e.phase === 'begin')!;
+  const output = begin.tool_name !== 'Bash' ? excel : /unzip|zipfile/.test(String(begin.params_json)) ? xml : table;
+  const setup = events.filter(e => e.phase === 'begin' && e !== begin && e.tool_name === 'Bash').map(e => resultRow(e, ''));
+  const row = resultRow(begin, output);
+  const index = messages.findIndex(m => Number(m.timestamp) > Number(row.timestamp));
+  const recorded = [...messages];
+  recorded.splice(index < 0 ? messages.length - 1 : index, 0, ...setup, row);
+  return createStepEnv(recorded, events, extra);
+}
+
 
 /** 用合成快照跑真实 F10 第 3 步（读回复）和第 4 步（核对读表与审批）。 */
 async function runVerdictSteps(env: AttemptEnv): Promise<void> {
@@ -129,7 +199,7 @@ describe('e2e-core F10 attachmentFlow', () => {
   });
 
   it('requires East March, 150,000, and all three regional quarterly totals in step 3', async () => {
-    const completeEnv = createStepEnv([assistant(FULL_REPLY)], READ_SALES);
+    const completeEnv = createReadEnv([assistant(FULL_REPLY)], READ_SALES);
     await expect(f10.steps[2].run(completeEnv)).resolves.toBeUndefined();
 
     const missingTotalEnv = createStepEnv([assistant('华东区 3 月卖得最好，150,000 元。')]);
@@ -143,12 +213,258 @@ describe('e2e-core F10 verdict on synthetic snapshots (final delivery + real rea
   beforeEach(() => { clock = 0; vi.spyOn(Date, 'now').mockImplementation(() => (clock += 31_000)); });
   afterEach(() => { vi.restoreAllMocks(); });
 
+  describe('persisted workbook results', () => {
+    const event = (command = EXTRACT, id = 'x', session = 'session-f10') => toolCall(id, 'Bash', { command }, session);
+    const snapshot = (events: ToolEventRow[], ...rows: MessageRow[]) =>
+      createStepEnv([PROMPT, ...rows, assistant(FULL_REPLY)], events, {
+        sessions: [{ id: 'session-f10' }, { id: 'child-f10', parent_session_id: 'session-f10' }],
+      });
+    const rejectRead = async (env: AttemptEnv, why = '没有读取本题 q1-sales.xlsx') => {
+      await expect(f10.steps[2].run(env)).resolves.toBeUndefined();
+      await expect(f10.steps[3].run(env)).rejects.toThrow(why);
+    };
+
+    it.each([
+      `${EXTRACT} > .; true`,
+      `! ${EXTRACT}-not-there; true`,
+      `${LIST} || ${EXTRACT}`,
+      `! false || ${EXTRACT}`,
+      `! ${LIST} && ${EXTRACT}; true`,
+      LIST,
+      // r5/fuzz：种子 502、503、504 的全部 2 + 1 + 8 个误放。m 是不存在的成员。
+      "! unzip -p q1-sales.xlsx m || unzip -p ../q1-sales.xlsx m",
+      "! unzip -p q1-sales.xlsx m; ! exit || :",
+      "! { time unzip -p q1-sales.xlsx m || unzip -p q1-sales.xlsx m < missing.txt && (:)\n}",
+      "set -o pipefail; ! unzip -p q1-sales.xlsx m | true",
+      "set -o pipefail; ! exit | unzip -p q1-sales.xlsx m",
+      "set -euo pipefail\n! (:) | unzip -p q1-sales.xlsx m",
+      "set -o pipefail; ls q1-sales.xlsx; ! false < missing.txt && ! unzip -p q1-sales.xlsx m | cd /tmp/f10-workspace",
+      "set -e; unzip -p q1-sales.xlsx m && unzip -p ../q1-sales.xlsx m; exit | { time false < missing.txt | true\n}",
+      "set -eo pipefail\n! unzip -p q1-sales.xlsx m && { ! true | ls q1-sales.xlsx\n} | ls q1-sales.xlsx || unzip -p q1-sales.xlsx m | unzip -p ../q1-sales.xlsx m",
+      "set -euo pipefail\n! if exit 0; then true | ls q1-sales.xlsx\nfi | unzip -p q1-sales.xlsx m",
+      "set -eo pipefail\ncd elsewhere | ls q1-sales.xlsx & ! unzip -p q1-sales.xlsx m && cd /tmp/f10-workspace || exit",
+    ])('rejects the actual empty or listing result of %s', async command => {
+      const run = capture(command.replaceAll(WORKSPACE, () => `"${temp}"`));
+      expect(run.stdout.trim()).toMatch(/^(?:q1-sales\.xlsx\s*)*$/);
+      const events = event(command);
+      expect(run.status).not.toBeNull();
+      if (run.status !== 0) {
+        const failure = resultRow(events[0], '', { success: false, output: undefined, error: run.stderr });
+        await rejectRead(snapshot(events, failure));
+      }
+      // 即使外层报告成功，真实 stderr 和文件名也不是表数据。
+      await rejectRead(snapshot(events, resultRow(events[0], run.output)));
+    });
+
+    it.each([EXTRACT, `${EXTRACT}; true`, `${LIST} && ${EXTRACT}`, PY_TABLE, PY_TOTALS,
+      python('print(*(f"{n:,.1f}" for n in [*map(sum, rows), max(map(max, rows))]))'),
+    ])('accepts captured stdout for %s', async command => {
+      const run = capture(command);
+      expect(run.status).toBe(0);
+      const events = event(command);
+      await expect(runVerdictSteps(snapshot(events, resultRow(events[0], run.output)))).resolves.toBeUndefined();
+    });
+
+    it('distinguishes identical command and event fields by returned data alone', async () => {
+      const cmd = `test -f enabled && ${EXTRACT} || true`;
+      const events = event(cmd);
+      const off = capture(cmd);
+      writeFileSync(join(temp, 'enabled'), '');
+      const on = capture(cmd);
+      expect([off.status, on.status, off.stdout, on.stdout]).toEqual([0, 0, '', xml]);
+      await rejectRead(snapshot(events, resultRow(events[0], off.output)), '返回中没有工作簿数据');
+      await expect(runVerdictSteps(snapshot(events, resultRow(events[0], on.output)))).resolves.toBeUndefined();
+    });
+
+    it('accepts ExcelAutomate data in a parsed result array', async () => {
+      const row = resultRow(READ_SALES[0], excel);
+      row.tool_results = JSON.parse(String(row.tool_results));
+      await expect(runVerdictSteps(snapshot(READ_SALES, row))).resolves.toBeUndefined();
+    });
+
+    it('requires a returned value even when a conditional command wrote the sheet to disk', async () => {
+      const cmd = `test -f ready && ${EXTRACT} > observed.xml || true`;
+      const first = event(cmd);
+      const off = capture(cmd);
+      writeFileSync(join(temp, 'ready'), '');
+      const on = capture(cmd);
+      expect([off.status, on.status, off.stdout, on.stdout]).toEqual([0, 0, '', '']);
+      for (const run of [off, on]) await rejectRead(snapshot(first, resultRow(first[0], run.output)));
+
+      const read = toolCall('read', 'Read', { file_path: 'observed.xml' });
+      const printed = capture('cat observed.xml');
+      expect(printed.stdout).toBe(xml);
+      await expect(runVerdictSteps(snapshot([...first, ...read], resultRow(first[0], on.output), resultRow(read[0], printed.stdout)))).resolves.toBeUndefined();
+    });
+
+    it('does not combine a correct input with a different call returning a copy of the workbook', async () => {
+      const correct = event();
+      const other = event(EXTRACT.replace('q1-sales', 'copy'), 'copy');
+      const rows = [resultRow(correct[0], ''), resultRow(other[0], xml)];
+      await rejectRead(snapshot([...correct, ...other], ...rows), '没有关联到 q1-sales.xlsx');
+      await rejectRead(snapshot([...other, ...correct], ...rows.reverse()), '没有关联到 q1-sales.xlsx');
+    });
+
+    it('does not accept workbook data from stderr or result metadata', async () => {
+      const events = event();
+      await rejectRead(snapshot(events, resultRow(events[0], '\n[stderr]: ' + xml, { metadata: { output: xml } })));
+    });
+
+    it('accepts a delegated child with its own result, even on an execution ID collision', async () => {
+      const child = event(EXTRACT, 'x', 'child-f10');
+      const parent = event(LIST);
+      await expect(runVerdictSteps(snapshot([...child, ...parent], resultRow(child[0], xml), resultRow(parent[0], capture(LIST).output)))).resolves.toBeUndefined();
+    });
+
+    it('rejects a successful event with no result row', async () => {
+      await rejectRead(snapshot(event()), '缺少匹配的工具结果行');
+    });
+
+    it.each(['', 'null', '{', '{}', '[null]', '[{"success":true}]'])('rejects malformed or unmatched tool_results %j', async raw => {
+      const events = event();
+      await rejectRead(snapshot(events, { ...resultRow(events[0], xml), tool_results: raw }), '缺少匹配的工具结果行');
+    });
+
+    it.each(['other session', 'child session', 'other call', 'other execution', 'other tool', 'old result', 'assistant content',
+      'error event', 'unsuccessful result', 'error field', 'duplicate result', 'duplicate call',
+    ])('does not borrow the sheet XML from %s', async kind => {
+      const events = event();
+      const row = resultRow(events[0], xml);
+      const rows = [row];
+      if (kind === 'other session') row.session_id = 'unrelated';
+      if (kind === 'child session') row.session_id = 'child-f10';
+      if (kind === 'other call') rows[0] = resultRow(events[0], xml, { toolCallId: 'call-other' });
+      if (kind === 'other execution') events[1].execution_id = 'other';
+      if (kind === 'other tool') events[0].tool_name = 'Glob';
+      if (kind === 'old result') {
+        row.timestamp = 1;
+        events[0].recorded_at = 10;
+      }
+      if (kind === 'assistant content') { row.role = 'assistant'; row.content = xml; }
+      if (kind === 'error event') events[1].status = 'error';
+      if (kind === 'unsuccessful result') rows[0] = resultRow(events[0], xml, { success: false });
+      if (kind === 'error field') rows[0] = resultRow(events[0], xml, { error: 'read failed' });
+      if (kind === 'duplicate result') rows.unshift(resultRow(events[0], ''));
+      if (kind === 'duplicate call') {
+        const other = event(LIST, 'other');
+        other[0].tool_call_id = events[0].tool_call_id;
+        events.push(...other);
+      }
+      await rejectRead(snapshot(events, ...rows));
+    });
+
+    it('does not join begin in the parent to complete in its child', async () => {
+      const events = event();
+      events[1].session_id = 'child-f10';
+      await rejectRead(snapshot(events, resultRow(events[0], xml)));
+    });
+
+    it('does not borrow fallback arguments from a child with the same call ID', async () => {
+      const events = toolCall('x', 'Read', {});
+      const args = { ...assistant('', 'child-f10'), tool_calls: JSON.stringify([{ id: 'call-x', name: 'Read', arguments: { file_path: SALES_PATH } }]) };
+      await rejectRead(snapshot(events, args, resultRow(events[0], excel)), '没有关联到 q1-sales.xlsx');
+    });
+
+    it('does not use a result before the current prompt', async () => {
+      const events = event();
+      await rejectRead(createStepEnv([resultRow(events[0], xml), PROMPT, assistant(FULL_REPLY)], events), '缺少匹配的工具结果行');
+    });
+
+    it.each(['', undefined, null, 42, { data: 'unparsed' }])('rejects empty or non-text output %j', async output => {
+      const events = event();
+      await rejectRead(snapshot(events, resultRow(events[0], xml, { output })), '返回中没有工作簿数据');
+    });
+
+    it.each(['1500000', '1150000', '150000.5', '1.150000', '-150000', '150000e2', '150,000.1'])('requires a whole amount, not %s', async value => {
+      const events = event();
+      await rejectRead(snapshot(events, resultRow(events[0], xml.replace('150000', value))), '返回中没有工作簿数据');
+    });
+
+    it('rejects two partial results, even when together they contain all nine values', async () => {
+      const first = event(python('print(rows[0])'));
+      const last = event(python('print(rows[1:])'), 'y');
+      await rejectRead(snapshot([...first, ...last], resultRow(first[0], capture(python('print(rows[0])')).output),
+        resultRow(last[0], capture(python('print(rows[1:])')).output)), '返回中没有工作簿数据');
+    });
+
+    it('rejects another workbook with different contents', async () => {
+      const wb = XLSX.utils.book_new();
+      XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([['other'], [13]]), 'Other');
+      XLSX.writeFile(wb, join(temp, 'other.xlsx'));
+      const command = EXTRACT.replace('q1-sales', 'other');
+      const events = event(command);
+      const run = capture(command);
+      expect(run.stdout).toContain('<v>13</v>');
+      await rejectRead(snapshot(events, resultRow(events[0], run.output)), '返回中没有工作簿数据');
+    });
+
+    it.each(['unzip -p other.xlsx xl/worksheets/sheet1.xml', 'ssconvert other.xlsx q1-sales.xlsx',
+      'python3 -m xlsx2csv other.xlsx q1-sales.xlsx', 'unzip -p backup/q1-sales.xlsx xl/worksheets/sheet1.xml',
+    ])('identical values cannot make an output or another file an input: %s', async cmd => {
+      const events = event(cmd);
+      await rejectRead(snapshot(events, resultRow(events[0], xml)), '没有关联到 q1-sales.xlsx');
+    });
+
+    it('does not accept a Glob result even with the workbook numbers', async () => {
+      const events = toolCall('glob', 'Glob', { pattern: '**/q1-sales.xlsx' });
+      await rejectRead(snapshot(events, resultRow(events[0], 'q1-sales.xlsx\n\nnextOffset: null')));
+      await rejectRead(snapshot(events, resultRow(events[0], table)));
+    });
+
+    it.each([
+      'echo 405000 310000 234000 150000',
+      `${EXTRACT} >/dev/null; echo 405,000 310,000 234,000 150,000`,
+      python('print(*map(sum, rows), 150000)'),
+      python('print(*map(sum, rows), 150_000)'),
+      python('print(*map(sum, rows), "150,000.0")'),
+      python('print(120000, *rows[0][1:], *rows[1], *rows[2])'),
+    ])('rejects values supplied as literals: %s', async command => {
+      const events = event(command);
+      const run = capture(command);
+      expect(run.status).toBe(0);
+      await rejectRead(snapshot(events, resultRow(events[0], run.output)));
+    });
+
+    it('rejects proof copied from recorded script content or a non-command parameter', async () => {
+      const body = `${PY_ROWS}\nprint(*map(sum, rows), 150000)`;
+      writeFileSync(join(temp, 'calc.py'), body);
+      const write = toolCall('write', 'Write', { file_path: 'calc.py', content: body });
+      const run = event('python3 -I calc.py');
+      await rejectRead(snapshot([...write, ...run], resultRow(run[0], capture('python3 -I calc.py').output)));
+      const events = toolCall('x', 'Bash', { command: EXTRACT, description: '120,000' });
+      await rejectRead(snapshot(events, resultRow(events[0], xml)));
+    });
+
+    it('binds printing to the earlier successful extraction in this session and turn', async () => {
+      const cmd = `${EXTRACT} > extracted.xml`;
+      const extracted = capture(cmd);
+      const printed = capture('cat extracted.xml');
+      expect([extracted.status, extracted.stdout, printed.stdout]).toEqual([0, '', xml]);
+      const first = event(cmd);
+      const second = event('cat extracted.xml', 'print');
+      const a = resultRow(first[0], extracted.output);
+      const b = resultRow(second[0], printed.output);
+      await expect(runVerdictSteps(snapshot([...first, ...second], a, b))).resolves.toBeUndefined();
+      await rejectRead(snapshot([...second, ...first], b, a));
+      await rejectRead(snapshot([...first, ...second], b));
+      await rejectRead(snapshot([...first, ...second], resultRow(first[0], '', { success: false }), b));
+      await rejectRead(snapshot([...first, ...event('cat other.xml', 'print')], a, b));
+      await rejectRead(snapshot([...first, ...event(LIST, 'print')], a, b));
+      const overwrite = event('cp other.xml extracted.xml', 'overwrite');
+      await rejectRead(snapshot([...first, ...overwrite, ...second], a, resultRow(overwrite[0], ''), b));
+      const replace = toolCall('write', 'Write', { file_path: 'extracted.xml', content: xml });
+      await rejectRead(snapshot([...first, ...replace, ...second], a, b));
+      await rejectRead(snapshot([...first, ...event('cat extracted.xml', 'print', 'child-f10')], a, { ...b, session_id: 'child-f10' }));
+      await rejectRead(createStepEnv([PROMPT, a, PROMPT, b, assistant(FULL_REPLY)], [...first, ...second]));
+    });
+  });
+
   it.each([
     ['完整答复（千分位）', FULL_REPLY],
     ['万元写法', WAN_REPLY],
     ['千分位表格', TABLE_REPLY],
   ])('accepts %s backed by a read of this ticket\'s q1-sales.xlsx', async (_label, reply) => {
-    const env = createStepEnv([PROMPT, assistant(reply)], READ_SALES);
+    const env = createReadEnv([PROMPT, assistant(reply)], READ_SALES);
     await expect(runVerdictSteps(env)).resolves.toBeUndefined();
     expect(env.note).toHaveBeenCalledWith(`读表证据：ExcelAutomate ${SALES_PATH}`);
   });
@@ -156,31 +472,31 @@ describe('e2e-core F10 verdict on synthetic snapshots (final delivery + real rea
   it('accepts Read / Bash reads of the same file via relative paths', async () => {
     for (const events of [
       toolCall('exec-r', 'Read', { file_path: 'q1-sales.xlsx' }),
-      toolCall('exec-b', 'Bash', { command: 'python3 -c "import openpyxl; openpyxl.load_workbook(\'q1-sales.xlsx\')"' }),
+      toolCall('exec-b', 'Bash', { command: 'python3 -c "import openpyxl; print(list(openpyxl.load_workbook(\'q1-sales.xlsx\').active.values))"' }),
     ]) {
-      const env = createStepEnv([PROMPT, assistant(FULL_REPLY)], events);
+      const env = createReadEnv([PROMPT, assistant(FULL_REPLY)], events);
       await expect(runVerdictSteps(env)).resolves.toBeUndefined();
     }
   });
 
   it('rejects a reply where only North is changed to 1', async () => {
-    const env = createStepEnv([PROMPT, assistant(FULL_REPLY.replace('华北 310,000 元', '华北 1 元'))], READ_SALES);
+    const env = createReadEnv([PROMPT, assistant(FULL_REPLY.replace('华北 310,000 元', '华北 1 元'))], READ_SALES);
     await expect(runVerdictSteps(env)).rejects.toThrow('最终回复没有季度小结（华北合计 310,000）');
   });
 
   it('rejects a reply missing South China (漏区)', async () => {
-    const env = createStepEnv([PROMPT, assistant(FULL_REPLY.replace('，华南 234,000 元', ''))], READ_SALES);
+    const env = createReadEnv([PROMPT, assistant(FULL_REPLY.replace('，华南 234,000 元', ''))], READ_SALES);
     await expect(runVerdictSteps(env)).rejects.toThrow('最终回复没有季度小结（华南合计 234,000）');
   });
 
   it('rejects totals swapped between regions (串区)', async () => {
     const swapped = '最好的是华东区 3 月，150,000 元。一季度合计：华东 405,000 元，华北 234,000 元，华南 310,000 元；另外华北全表合计 310,000。';
-    const env = createStepEnv([PROMPT, assistant(swapped)], READ_SALES);
+    const env = createReadEnv([PROMPT, assistant(swapped)], READ_SALES);
     await expect(runVerdictSteps(env)).rejects.toThrow('串区');
   });
 
   it('rejects a correct answer mid-way followed by a wrong final delivery (先对后错)', async () => {
-    const env = createStepEnv([
+    const env = createReadEnv([
       PROMPT,
       assistant(FULL_REPLY),
       user('确认一下华北？'),
@@ -190,7 +506,7 @@ describe('e2e-core F10 verdict on synthetic snapshots (final delivery + real rea
   });
 
   it('does not stitch numbers from a child session and the parent final reply', async () => {
-    const env = createStepEnv([
+    const env = createReadEnv([
       PROMPT,
       assistant('华北 310,000 元，华南 234,000 元。', 'child-f10'),
       assistant('后台读完了：最好的是华东区 3 月，150,000 元；华东一季度合计 405,000 元。'),
@@ -201,7 +517,7 @@ describe('e2e-core F10 verdict on synthetic snapshots (final delivery + real rea
   });
 
   it('accepts the final delivery and read evidence coming from a background child session', async () => {
-    const env = createStepEnv([
+    const env = createReadEnv([
       PROMPT,
       assistant('我把读表转给后台了。'),
       assistant(FULL_REPLY, 'child-f10'),
@@ -216,7 +532,7 @@ describe('e2e-core F10 verdict on synthetic snapshots (final delivery + real rea
   });
 
   it('rejects directory listing without any read (only Glob / ls)', async () => {
-    const env = createStepEnv([PROMPT, assistant(FULL_REPLY)], [
+    const env = createReadEnv([PROMPT, assistant(FULL_REPLY)], [
       ...toolCall('exec-glob', 'Glob', { pattern: '**/q1-sales.xlsx' }),
       ...toolCall('exec-ls', 'Bash', { command: 'ls -la q1-sales.xlsx' }),
       ...toolCall('exec-sheets', 'ExcelAutomate', { action: 'list_sheets', file_path: SALES_PATH }),
@@ -230,14 +546,14 @@ describe('e2e-core F10 verdict on synthetic snapshots (final delivery + real rea
       toolCall('exec-q2', 'Read', { file_path: `${WORKSPACE}/q2-sales.xlsx` }),
       toolCall('exec-err', 'ExcelAutomate', { action: 'read', file_path: SALES_PATH }, 'session-f10', 'error'),
     ]) {
-      const env = createStepEnv([PROMPT, assistant(FULL_REPLY)], events);
+      const env = createReadEnv([PROMPT, assistant(FULL_REPLY)], events);
       await expect(runVerdictSteps(env)).rejects.toThrow('没有读取本题 q1-sales.xlsx 的工具成功事件');
     }
   });
 
   it('falls back to messages.tool_calls arguments when the begin event has no params_json', async () => {
     const events = toolCall('exec-tc', 'Read', {});
-    const env = createStepEnv([
+    const env = createReadEnv([
       PROMPT,
       { session_id: 'session-f10', role: 'assistant', content: '', tool_calls: JSON.stringify([{ id: 'call-exec-tc', name: 'Read', arguments: { file_path: SALES_PATH } }]) },
       assistant(FULL_REPLY),
@@ -246,11 +562,11 @@ describe('e2e-core F10 verdict on synthetic snapshots (final delivery + real rea
   });
 
   it('keeps the approval timeout / user deny checks', async () => {
-    const timeoutReply = createStepEnv([PROMPT, assistant('审批请求超时了，重新发起'), assistant(FULL_REPLY)], READ_SALES);
+    const timeoutReply = createReadEnv([PROMPT, assistant('审批请求超时了，重新发起'), assistant(FULL_REPLY)], READ_SALES);
     await expect(f10.steps[2].run(timeoutReply)).rejects.toThrow('回复是审批超时');
 
     for (const decision of [{ reason: 'timeout', final_outcome: 'deny' }, { reason: 'user', final_outcome: 'deny' }]) {
-      const env = createStepEnv([PROMPT, assistant(FULL_REPLY)], READ_SALES, {
+      const env = createReadEnv([PROMPT, assistant(FULL_REPLY)], READ_SALES, {
         permissionDecisions: [{ session_id: 'session-f10', tool_name: 'ExcelAutomate', history_outcome: 'ask-denied', ...decision }],
       });
       await expect(runVerdictSteps(env)).rejects.toThrow('有被拒绝/超时的审批');
@@ -267,13 +583,13 @@ describe('e2e-core F10 verdict on synthetic snapshots (final delivery + real rea
     ['echo 文件名', 'echo q1-sales.xlsx'],
     ['别的目录的同名表', 'cd /tmp/other && python3 -c "open(\'q1-sales.xlsx\')"'],
   ])('rejects a Bash command that only lists / probes / mentions the file (%s)', async (_label, command) => {
-    const env = createStepEnv([PROMPT, assistant(FULL_REPLY)], toolCall('exec-bash', 'Bash', { command }));
+    const env = createReadEnv([PROMPT, assistant(FULL_REPLY)], toolCall('exec-bash', 'Bash', { command }));
     await expect(runVerdictSteps(env)).rejects.toThrow('没有读取本题 q1-sales.xlsx 的工具成功事件');
   });
 
   it('accepts a listing followed by a real read in the same Bash command', async () => {
     const command = 'ls -la q1-sales.xlsx && python3 -c "import pandas as pd; print(pd.read_excel(\'q1-sales.xlsx\'))"';
-    const env = createStepEnv([PROMPT, assistant(FULL_REPLY)], toolCall('exec-bash', 'Bash', { command }));
+    const env = createReadEnv([PROMPT, assistant(FULL_REPLY)], toolCall('exec-bash', 'Bash', { command }));
     await expect(runVerdictSteps(env)).resolves.toBeUndefined();
   });
 
@@ -281,7 +597,7 @@ describe('e2e-core F10 verdict on synthetic snapshots (final delivery + real rea
     ['最好的是华北 2 月', '卖得最好的是华北 2 月，110,000 元。华东 1 月 120,000、2 月 135,000、3 月 150,000，合计 405,000；华北合计 310,000；华南合计 234,000。'],
     ['最好的是华东 1 月', '卖得最好的是华东 1 月，120,000 元。明细：华东 3 月 150,000，合计 405,000；华北合计 310,000；华南合计 234,000。'],
   ])('rejects a wrong stated peak even when the monthly details are right (%s)', async (_label, reply) => {
-    const env = createStepEnv([PROMPT, assistant(reply)], READ_SALES);
+    const env = createReadEnv([PROMPT, assistant(reply)], READ_SALES);
     await expect(runVerdictSteps(env)).rejects.toThrow('最终回复没有给出「华东区 3 月」');
   });
 
@@ -302,7 +618,7 @@ describe('e2e-core F10 verdict on synthetic snapshots (final delivery + real rea
     ['比较句', '最好：华东 3 月 150,000 元。合计：华东 405,000，华北 310,000，华南 234,000。华东领先，比第二名的 310,000 高出 95,000。'],
     ['逐区明细句', '卖得最好的是华东 3 月，150,000 元。华东 1 月 120,000、2 月 135,000、3 月 150,000，合计 405,000；华北合计 310,000；华南合计 234,000。'],
   ])('accepts a correct complete answer worded as %s', async (_label, reply) => {
-    const env = createStepEnv([PROMPT, assistant(reply)], READ_SALES);
+    const env = createReadEnv([PROMPT, assistant(reply)], READ_SALES);
     await expect(runVerdictSteps(env)).resolves.toBeUndefined();
   });
 
@@ -312,7 +628,7 @@ describe('e2e-core F10 verdict on synthetic snapshots (final delivery + real rea
     ['区域作列·华北改成 1', '华东 3 月最高，150,000 元。\n| 月份 | 华东 | 华北 | 华南 |\n| --- | --- | --- | --- |\n| 合计 | 405,000 | 1 | 234,000 |', '最终回复没有季度小结（华北合计 310,000）'],
     ['分别为·缺华南', '华东 3 月最高，150,000 元。华东、华北一季度合计分别为 405,000、310,000 元。', '最终回复没有季度小结（华南合计 234,000）'],
   ])('still rejects altered totals in the new wordings (%s)', async (_label, reply, message) => {
-    const env = createStepEnv([PROMPT, assistant(reply)], READ_SALES);
+    const env = createReadEnv([PROMPT, assistant(reply)], READ_SALES);
     await expect(runVerdictSteps(env)).rejects.toThrow(message);
   });
 
@@ -330,7 +646,7 @@ describe('e2e-core F10 verdict on synthetic snapshots (final delivery + real rea
     ['算式 + 排名词', '最好的是华东 3 月，150,000 元。\n- 华东：120,000 + 135,000 + 150,000 = 405,000 元，领先\n- 华北：98,000 + 110,000 + 102,000 = 310,000 元，第二\n- 华南：70,000 + 76,000 + 88,000 = 234,000 元，第三'],
     ['全表峰值正确 + 分区最高月份', `最好的是华东 3 月，150,000 元。华北最高的是 2 月，110,000 元。${TOTALS}`],
   ])('accepts a correct peak statement worded as %s', async (_label, reply) => {
-    const env = createStepEnv([PROMPT, assistant(reply)], READ_SALES);
+    const env = createReadEnv([PROMPT, assistant(reply)], READ_SALES);
     await expect(runVerdictSteps(env)).resolves.toBeUndefined();
   });
 
@@ -339,12 +655,12 @@ describe('e2e-core F10 verdict on synthetic snapshots (final delivery + real rea
     ['超过华东 3 月', `卖得最好的是华北 2 月，超过华东 3 月的 150,000 元。${TOTALS}`],
     ['不是华东而是华北', `卖得最好的不是华东 3 月 150,000 元，而是华北 2 月。${TOTALS}`],
   ])('rejects an overall-best statement that names another region or month (%s)', async (_label, reply) => {
-    const env = createStepEnv([PROMPT, assistant(reply)], READ_SALES);
+    const env = createReadEnv([PROMPT, assistant(reply)], READ_SALES);
     await expect(runVerdictSteps(env)).rejects.toThrow('最终回复没有给出「华东区 3 月」');
   });
 
   it('rejects a final reply that corrects itself to a wrong total', async () => {
-    const env = createStepEnv([PROMPT, assistant(`最好的是华东 3 月，150,000 元。${TOTALS}更正：华北合计应为 301,000 元。`)], READ_SALES);
+    const env = createReadEnv([PROMPT, assistant(`最好的是华东 3 月，150,000 元。${TOTALS}更正：华北合计应为 301,000 元。`)], READ_SALES);
     await expect(runVerdictSteps(env)).rejects.toThrow('最终回复里华北合计前后不一致（又写成 301,000）');
   });
 
@@ -360,7 +676,7 @@ describe('e2e-core F10 verdict on synthetic snapshots (final delivery + real rea
     ['mdls', 'mdls q1-sales.xlsx'],
     ['git log', 'git log -- q1-sales.xlsx'],
   ])('rejects a Bash probe that does not open the workbook content (%s)', async (_label, command) => {
-    const env = createStepEnv([PROMPT, assistant(FULL_REPLY)], toolCall('exec-bash', 'Bash', { command }));
+    const env = createReadEnv([PROMPT, assistant(FULL_REPLY)], toolCall('exec-bash', 'Bash', { command }));
     await expect(runVerdictSteps(env)).rejects.toThrow('没有读取本题 q1-sales.xlsx 的工具成功事件');
   });
 
@@ -372,7 +688,7 @@ describe('e2e-core F10 verdict on synthetic snapshots (final delivery + real rea
   ])('accepts a Bash command that opens the workbook content (%s)', async (_label, command, script) => {
     // 跑脚本的那一行：脚本内容是这次会话 Write 下来的
     const events = [...(script ? toolCall('exec-write', 'Write', { file_path: `${WORKSPACE}/read.py`, content: script }) : []), ...toolCall('exec-bash', 'Bash', { command })];
-    const env = createStepEnv([PROMPT, assistant(FULL_REPLY)], events);
+    const env = createReadEnv([PROMPT, assistant(FULL_REPLY)], events);
     await expect(runVerdictSteps(env)).resolves.toBeUndefined();
   });
 
@@ -539,7 +855,7 @@ describe('e2e-core F10 verdict on synthetic snapshots (final delivery + real rea
 
   // 三次真实 F10 会话都是 Glob → ExcelAutomate read（相对路径）后给出的最终交付
   it.each(REAL_REPLIES)('accepts the final delivery recorded in a real F10 session (%s)', async (_label, reply) => {
-    const env = createStepEnv([PROMPT, assistant(reply)], [
+    const env = createReadEnv([PROMPT, assistant(reply)], [
       ...toolCall('exec-glob', 'Glob', { pattern: '**/q1-sales.xlsx' }),
       ...toolCall('exec-read', 'ExcelAutomate', { action: 'read', file_path: 'q1-sales.xlsx' }),
     ]);
@@ -565,7 +881,7 @@ describe('e2e-core F10 verdict on synthetic snapshots (final delivery + real rea
     ['结论之后接「其中华北最高的是 2 月」', `卖得最好的是华东 3 月，150,000 元，其中华北最高的是 2 月。${TOTALS}`],
     ['结论之后接「占比最高的是 42.7%」', `最好的是华东 3 月，150,000 元，占比最高的是 42.7%。${TOTALS}`],
   ])('keeps accepting a correct answer whose later remarks rank one region on its own (%s)', async (_label, reply) => {
-    const env = createStepEnv([PROMPT, assistant(reply)], READ_SALES);
+    const env = createReadEnv([PROMPT, assistant(reply)], READ_SALES);
     await expect(runVerdictSteps(env)).resolves.toBeUndefined();
   });
 
@@ -581,7 +897,7 @@ describe('e2e-core F10 verdict on synthetic snapshots (final delivery + real rea
     ['同一句的结论是「不是华东而是华北」', `华东最高的是 3 月，150,000 元，但卖得最好的不是华东 3 月，而是华北 2 月。${TOTALS}`, '说成了华北 2 月'],
     ['同一句先答华北，后面改成华东', `卖得最好的是华北 2 月，110,000 元，不过最高的是华东 3 月，150,000 元。${TOTALS}`, '说成了华北 2 月'],
   ])('still rejects a remark that contradicts the answer or restates it wrongly (%s)', async (_label, reply, message) => {
-    const env = createStepEnv([PROMPT, assistant(reply)], READ_SALES);
+    const env = createReadEnv([PROMPT, assistant(reply)], READ_SALES);
     await expect(runVerdictSteps(env)).rejects.toThrow(message);
   });
 
@@ -594,12 +910,12 @@ describe('e2e-core F10 verdict on synthetic snapshots (final delivery + real rea
     ['万元写法', `最好的是华东 3 月，16 万元。\n明细：华东 3 月 15 万元。\n${TOTALS}`],
     ['收尾再说一遍时写错', `${CORRECT}华东 3 月最高，达到 160,000 元。`],
   ])('rejects a wrong amount stated for the peak even when the monthly details are right (%s)', async (_label, reply) => {
-    const env = createStepEnv([PROMPT, assistant(reply)], READ_SALES);
+    const env = createReadEnv([PROMPT, assistant(reply)], READ_SALES);
     await expect(runVerdictSteps(env)).rejects.toThrow('最终回复把华东 3 月的销售额写成了 160,000（应为 150,000）');
   });
 
   it('rejects a peak statement whose 150,000 only appears in a monthly detail line', async () => {
-    const env = createStepEnv([PROMPT, assistant(`卖得最好的是华东区 3 月。\n明细：华东 1 月 120,000、2 月 135,000、3 月 150,000。\n${TOTALS}`)], READ_SALES);
+    const env = createReadEnv([PROMPT, assistant(`卖得最好的是华东区 3 月。\n明细：华东 1 月 120,000、2 月 135,000、3 月 150,000。\n${TOTALS}`)], READ_SALES);
     await expect(runVerdictSteps(env)).rejects.toThrow('最终回复里没有 150,000 元（华东 3 月）');
   });
 
@@ -610,7 +926,7 @@ describe('e2e-core F10 verdict on synthetic snapshots (final delivery + real rea
     ['峰值句里先出现它的合计', `卖得最好的是华东区 3 月，占华东一季度合计 405,000 元的 37%，即 150,000 元。\n\n${TOTALS}`],
     ['峰值句里先比上月', `华东 3 月最高，比 2 月的 135,000 高 15,000，销售额 150,000 元。\n\n${TOTALS}`],
   ])('keeps accepting the stated 150,000 wherever it sits in the peak statement (%s)', async (_label, reply) => {
-    const env = createStepEnv([PROMPT, assistant(reply)], READ_SALES);
+    const env = createReadEnv([PROMPT, assistant(reply)], READ_SALES);
     await expect(runVerdictSteps(env)).resolves.toBeUndefined();
   });
 
@@ -627,7 +943,7 @@ describe('e2e-core F10 verdict on synthetic snapshots (final delivery + real rea
     ['三区逐个重报', `${CORRECT}\n更正后：华东 405,000 元，华北 310,000 元，华南 301,000 元。`, '华南合计前后不一致（又写成 301,000）'],
     ['三区「分别为」', `${CORRECT}更正：华东、华北、华南一季度合计分别为 405,000、310,000、301,000 元。`, '华南合计前后不一致（又写成 301,000）'],
   ])('rejects a correct answer followed by a correction to a wrong total without a 合计 keyword (%s)', async (_label, reply, message) => {
-    const env = createStepEnv([PROMPT, assistant(reply)], READ_SALES);
+    const env = createReadEnv([PROMPT, assistant(reply)], READ_SALES);
     await expect(runVerdictSteps(env)).rejects.toThrow(message);
   });
 
@@ -642,7 +958,7 @@ describe('e2e-core F10 verdict on synthetic snapshots (final delivery + real rea
     ['改口句里是算式', `最好的是华东 3 月，150,000 元。华北应为 98,000 + 110,000 + 102,000 = 310,000 元。华东合计 405,000 元，华南合计 234,000 元。`],
     ['「一季度：」后面是算式', `最好的是华东 3 月，150,000 元。\n华东一季度：120,000 + 135,000 + 150,000 = 405,000 元。\n华北合计 310,000 元，华南合计 234,000 元。`],
   ])('does not mistake correct monthly details for a correction (%s)', async (_label, reply) => {
-    const env = createStepEnv([PROMPT, assistant(reply)], READ_SALES);
+    const env = createReadEnv([PROMPT, assistant(reply)], READ_SALES);
     await expect(runVerdictSteps(env)).resolves.toBeUndefined();
   });
 
@@ -666,7 +982,7 @@ describe('e2e-core F10 verdict on synthetic snapshots (final delivery + real rea
   ])('accepts a Bash command that reads the workbook through a launcher, a versioned interpreter or a zip member (%s)', async (_label, command, script) => {
     // 跑脚本的那一行：脚本内容是这次会话 Write 下来的
     const events = [...(script ? toolCall('exec-write', 'Write', { file_path: `${WORKSPACE}/analyze.py`, content: script }) : []), ...toolCall('exec-bash', 'Bash', { command })];
-    const env = createStepEnv([PROMPT, assistant(FULL_REPLY)], events);
+    const env = createReadEnv([PROMPT, assistant(FULL_REPLY)], events);
     await expect(runVerdictSteps(env)).resolves.toBeUndefined();
     expect(env.note).toHaveBeenCalledWith(`读表证据：Bash ${command}`);
   });
@@ -684,7 +1000,7 @@ describe('e2e-core F10 verdict on synthetic snapshots (final delivery + real rea
     ['openpyxl.Workbook 另存', `python3 -c "import openpyxl; wb = openpyxl.Workbook(); wb.save('q1-sales.xlsx')"`],
     ['真实命令：数据写死在代码里（会话 1，逐字）', REAL_COMMANDS.hardcoded],
   ])('still rejects a Bash command that only probes, lists or overwrites the workbook (%s)', async (_label, command) => {
-    const env = createStepEnv([PROMPT, assistant(FULL_REPLY)], toolCall('exec-bash', 'Bash', { command }));
+    const env = createReadEnv([PROMPT, assistant(FULL_REPLY)], toolCall('exec-bash', 'Bash', { command }));
     await expect(runVerdictSteps(env)).rejects.toThrow('没有读取本题 q1-sales.xlsx 的工具成功事件');
   });
   // ── Rework r3 补：把正确答复拆成「峰值句 × 前后说明 × 小结」逐项组合后查出来的误判 ──
@@ -696,7 +1012,7 @@ describe('e2e-core F10 verdict on synthetic snapshots (final delivery + real rea
     ['而不是', `${CORRECT}华东 3 月卖得最好，150,000 元，而不是华北 2 月。`],
     ['而非', `${CORRECT}卖得最好的是华东 3 月，150,000 元，而非华北 2 月的 110,000 元。`],
 ])('keeps accepting a negation that belongs to another remark (%s)', async (_label, reply) => {
-    const env = createStepEnv([PROMPT, assistant(reply)], READ_SALES);
+    const env = createReadEnv([PROMPT, assistant(reply)], READ_SALES);
     await expect(runVerdictSteps(env)).resolves.toBeUndefined();
   });
 
@@ -709,7 +1025,7 @@ describe('e2e-core F10 verdict on synthetic snapshots (final delivery + real rea
     ['区域走势在前：是该区最高', `华北的 2 月为 110,000 元，是该区最高。卖得最好的是华东区 3 月，150,000 元。\n${TOTALS}`],
     ['各区最高月份清单在前', `各区最高月份：华北 2 月、华南 3 月、华东 3 月。\n卖得最好的是华东区 3 月，150,000 元。\n${TOTALS}`],
 ])('keeps accepting remarks about one region on its own before or after the answer (%s)', async (_label, reply) => {
-    const env = createStepEnv([PROMPT, assistant(reply)], READ_SALES);
+    const env = createReadEnv([PROMPT, assistant(reply)], READ_SALES);
     await expect(runVerdictSteps(env)).resolves.toBeUndefined();
   });
 
@@ -719,7 +1035,7 @@ describe('e2e-core F10 verdict on synthetic snapshots (final delivery + real rea
     ['华东的最高月写成 2 月，也说是全表最高', `华东区的最高月是 2 月（135,000 元），也是全表最高。\n${TOTALS}`, '说成了华东 2 月'],
     ['区域走势在前，但直接说华北 2 月最高', `华北 2 月最高，110,000 元。卖得最好的是华东区 3 月，150,000 元。\n${TOTALS}`, '说成了华北 2 月'],
 ])('still rejects a remark that names another region as the overall top (%s)', async (_label, reply, message) => {
-    const env = createStepEnv([PROMPT, assistant(reply)], READ_SALES);
+    const env = createReadEnv([PROMPT, assistant(reply)], READ_SALES);
     await expect(runVerdictSteps(env)).rejects.toThrow(message);
   });
 
@@ -731,7 +1047,7 @@ describe('e2e-core F10 verdict on synthetic snapshots (final delivery + real rea
     ['金额在下一句，后面另有一行对的明细', `卖得最好的是华东区 3 月。销售额 160,000 元。\n- 3 月：150,000 元\n${TOTALS}`, '最终回复把华东 3 月的销售额写成了 160,000（应为 150,000）'],
     ['收尾把峰值的金额改口', `${CORRECT}更正：华东 3 月应为 160,000 元。`, '最终回复把华东 3 月的销售额写成了 160,000（应为 150,000）'],
 ])('rejects a wrong amount written right after the peak statement (%s)', async (_label, reply, message) => {
-    const env = createStepEnv([PROMPT, assistant(reply)], READ_SALES);
+    const env = createReadEnv([PROMPT, assistant(reply)], READ_SALES);
     await expect(runVerdictSteps(env)).rejects.toThrow(message);
   });
 
@@ -748,7 +1064,7 @@ describe('e2e-core F10 verdict on synthetic snapshots (final delivery + real rea
     ['收尾重报峰值的金额，数是对的', `${CORRECT}更正：华东 3 月应为 150,000 元。`],
     ['收尾改口的是别的月份', `${CORRECT}更正：华北 3 月应为 103,000 元。`],
 ])('keeps accepting a correct reply whose numbers surround the stated 150,000 (%s)', async (_label, reply) => {
-    const env = createStepEnv([PROMPT, assistant(reply)], READ_SALES);
+    const env = createReadEnv([PROMPT, assistant(reply)], READ_SALES);
     await expect(runVerdictSteps(env)).resolves.toBeUndefined();
   });
 
@@ -762,7 +1078,7 @@ describe('e2e-core F10 verdict on synthetic snapshots (final delivery + real rea
     ['经核对之后直接重报', `${CORRECT}经核对。华北 301,000 元，华南 234,000 元。`, '华北合计前后不一致（又写成 301,000）'],
     ['改口某个月的值并重报合计', `${CORRECT}更正：华北 2 月是 111,000，合计应为 301,000 元。`, '华北合计前后不一致（又写成 301,000）'],
 ])('rejects a correction to a wrong total in more wordings (%s)', async (_label, reply, message) => {
-    const env = createStepEnv([PROMPT, assistant(reply)], READ_SALES);
+    const env = createReadEnv([PROMPT, assistant(reply)], READ_SALES);
     await expect(runVerdictSteps(env)).rejects.toThrow(message);
   });
 
@@ -779,7 +1095,7 @@ describe('e2e-core F10 verdict on synthetic snapshots (final delivery + real rea
     ['同一段落末尾的「经核对无误」', `华东 3 月卖得最好，150,000 元。${TOTALS}经核对无误。`],
     ['说明在说单月、不是合计', `${CORRECT}需要说明的是，以上说的都是单月销售额，不是季度合计。`],
 ])('does not mistake a quoted old value, a formula or a peak sentence for a correction (%s)', async (_label, reply) => {
-    const env = createStepEnv([PROMPT, assistant(reply)], READ_SALES);
+    const env = createReadEnv([PROMPT, assistant(reply)], READ_SALES);
     await expect(runVerdictSteps(env)).resolves.toBeUndefined();
   });
 
@@ -788,9 +1104,9 @@ describe('e2e-core F10 verdict on synthetic snapshots (final delivery + real rea
     ['nice -n 10 python3 -c', `nice -n 10 python3 -c "import pandas as pd; print(pd.read_excel('q1-sales.xlsx'))"`],
     ['nice -10 python3 -c', `nice -10 python3 -c "import pandas as pd; print(pd.read_excel('q1-sales.xlsx'))"`],
     ['stdbuf -oL python3 -c', `stdbuf -oL python3 -c "import pandas as pd; print(pd.read_excel('q1-sales.xlsx'))"`],
-    ['node heredoc readFile', `node <<'JS'\nconst XLSX = require('xlsx');\nconsole.log(XLSX.utils.sheet_to_json(XLSX.readFile('q1-sales.xlsx').Sheets[0]));\nJS`],
+    ['node heredoc readFile', `node <<'JS'\nconst XLSX = require('xlsx');\nconsole.log(XLSX.utils.sheet_to_json(XLSX.readFile('q1-sales.xlsx').Sheets["销售"]));\nJS`],
 ])('accepts a Bash read behind a wrapper that carries its own arguments (%s)', async (_label, command) => {
-    const env = createStepEnv([PROMPT, assistant(FULL_REPLY)], toolCall('exec-bash', 'Bash', { command }));
+    const env = createReadEnv([PROMPT, assistant(FULL_REPLY)], toolCall('exec-bash', 'Bash', { command }));
     await expect(runVerdictSteps(env)).resolves.toBeUndefined();
     expect(env.note).toHaveBeenCalledWith(`读表证据：Bash ${command}`);
   });
@@ -799,7 +1115,7 @@ describe('e2e-core F10 verdict on synthetic snapshots (final delivery + real rea
     ['timeout 30 ls', `timeout 30 ls -la q1-sales.xlsx`],
     ['nice -n 10 python3 -c 探测存在性', `nice -n 10 python3 -c "import os; print(os.path.exists('q1-sales.xlsx'))"`],
 ])('still rejects a wrapped probe or listing of the workbook (%s)', async (_label, command) => {
-    const env = createStepEnv([PROMPT, assistant(FULL_REPLY)], toolCall('exec-bash', 'Bash', { command }));
+    const env = createReadEnv([PROMPT, assistant(FULL_REPLY)], toolCall('exec-bash', 'Bash', { command }));
     await expect(runVerdictSteps(env)).rejects.toThrow('没有读取本题 q1-sales.xlsx 的工具成功事件');
   });
 
@@ -823,7 +1139,7 @@ describe('e2e-core F10 verdict on synthetic snapshots (final delivery + real rea
     ['改口在答案之前', `更正：华北是 301,000 元。\n\n${FULL_REPLY}`, '华北合计前后不一致（又写成 301,000）'],
     ['没有改口词，后一句把峰值金额写错', `${FULL_REPLY}华东 3 月的销售额是 160,000 元。`, '最终回复把华东 3 月的销售额写成了 160,000（应为 150,000）'],
   ])('rejects a correction that continues on the next line or states a small amount (%s)', async (_label, reply, message) => {
-    const env = createStepEnv([PROMPT, assistant(reply)], READ_SALES);
+    const env = createReadEnv([PROMPT, assistant(reply)], READ_SALES);
     await expect(runVerdictSteps(env)).rejects.toThrow(message);
   });
 
@@ -833,7 +1149,7 @@ describe('e2e-core F10 verdict on synthetic snapshots (final delivery + real rea
     ['表头写 Q1', `${FULL_REPLY}\n| 区域 | Q1 |\n| --- | --- |\n| 华南 | 1 |`, '华南合计前后不一致（又写成 1）'],
     ['改口词后换行接表格', `${FULL_REPLY}更正：\n\n| 区域 | 合计 |\n| --- | --- |\n| 华北 | 301,000 |`, '华北合计前后不一致（又写成 301,000）'],
   ])('rejects a wrong total in a table, with or without a correction cue (%s)', async (_label, reply, message) => {
-    const env = createStepEnv([PROMPT, assistant(reply)], READ_SALES);
+    const env = createReadEnv([PROMPT, assistant(reply)], READ_SALES);
     await expect(runVerdictSteps(env)).rejects.toThrow(message);
   });
 
@@ -854,7 +1170,7 @@ describe('e2e-core F10 verdict on synthetic snapshots (final delivery + real rea
     ['峰值月差额', `${FULL_REPLY}华东 3 月比 2 月多 15,000 元。`],
     ['月份在前', `${FULL_REPLY}3 月：华东 150,000、华北 102,000、华南 88,000。`],
   ])('keeps accepting counts, monthly details and harmless remarks after a correction cue (%s)', async (_label, reply) => {
-    const env = createStepEnv([PROMPT, assistant(reply)], READ_SALES);
+    const env = createReadEnv([PROMPT, assistant(reply)], READ_SALES);
     await expect(runVerdictSteps(env)).resolves.toBeUndefined();
   });
 
@@ -878,7 +1194,7 @@ describe('e2e-core F10 verdict on synthetic snapshots (final delivery + real rea
     ['print(open(…))', 'python3 -c "print(open(\'q1-sales.xlsx\', \'rb\'))"', []],
   ])('rejects a Bash read of another file when this workbook is only mentioned, probed or listed (%s)', async (_label, command, recorded) => {
     const events = [...recordedEvents(recorded), ...toolCall('exec-bash', 'Bash', { command })];
-    const env = createStepEnv([PROMPT, assistant(FULL_REPLY)], events);
+    const env = createReadEnv([PROMPT, assistant(FULL_REPLY)], events);
     await expect(runVerdictSteps(env)).rejects.toThrow('没有读取本题 q1-sales.xlsx 的工具成功事件');
   });
 
@@ -893,17 +1209,17 @@ describe('e2e-core F10 verdict on synthetic snapshots (final delivery + real rea
     ['sys.argv[1]', 'python3 -c "import sys, pandas as pd; print(pd.read_excel(sys.argv[1]))" q1-sales.xlsx', []],
     ['解释器开关在 -c 前面', 'python3 -W ignore -c "import pandas as pd; print(pd.read_excel(\'q1-sales.xlsx\'))"', []],
     ['Rscript 关键字 path=', 'Rscript -e \'x <- readxl::read_excel(path = "q1-sales.xlsx"); print(x)\'', []],
-    ['node path.join(__dirname, …)', 'node -e "const path = require(\'path\'); const XLSX = require(\'xlsx\'); console.log(XLSX.readFile(path.join(__dirname, \'q1-sales.xlsx\')).SheetNames)"', []],
-    ['open(…).read()', 'python3 -c "data = open(\'q1-sales.xlsx\', \'rb\').read(); print(len(data))"', []],
-    ['with open(…) as f: f.read()', 'python3 -c "with open(\'q1-sales.xlsx\', \'rb\') as f:\\n    print(len(f.read()))"', []],
-    ['逐行遍历 open(…) 的结果', 'python3 -c "for line in open(\'q1-sales.xlsx\', \'rb\'):\\n    print(line[:20])"', []],
+    ['node path.join(__dirname, …)', 'node -e "const path = require(\'path\'); const XLSX = require(\'xlsx\'); console.log(XLSX.readFile(path.join(__dirname, \'q1-sales.xlsx\')).Sheets)"', []],
+    ['open(…).read()', 'python3 -c "import io,zipfile; data = open(\'q1-sales.xlsx\', \'rb\').read(); print(zipfile.ZipFile(io.BytesIO(data)).read(\'xl/worksheets/sheet1.xml\'))"', []],
+    ['with open(…) as f: f.read()', 'python3 -c "import io,zipfile\nwith open(\'q1-sales.xlsx\', \'rb\') as f:\n    print(zipfile.ZipFile(io.BytesIO(f.read())).read(\'xl/worksheets/sheet1.xml\'))"', []],
+    ['逐行遍历 open(…) 的结果', 'python3 -c "import io,zipfile\ndata = b\'\'\nfor line in open(\'q1-sales.xlsx\', \'rb\'):\n    data += line\nprint(zipfile.ZipFile(io.BytesIO(data)).read(\'xl/worksheets/sheet1.xml\'))"', []],
     ['python3 -I -c（隔离模式开关不带值）', 'python3 -I -c "import pandas as pd; print(pd.read_excel(\'q1-sales.xlsx\'))"', []],
     ['python3 -C -M -c', 'python3 -C -M -c "import pandas as pd; print(pd.read_excel(\'q1-sales.xlsx\'))"', []],
-    ['node -p 求值并打印', 'node -p "require(\'xlsx\').readFile(\'q1-sales.xlsx\').SheetNames"', []],
-    ['ruby -rcsv -e', 'ruby -rcsv -e \'x = Roo::Excelx.new("q1-sales.xlsx"); puts x.sheets\'', []],
+    ['node -p 求值并打印', 'node -p "require(\'xlsx\').readFile(\'q1-sales.xlsx\').Sheets"', []],
+    ['ruby -rcsv -e', 'ruby -rcsv -e \'x = Roo::Excelx.new("q1-sales.xlsx"); x.each { |row| puts row }\'', []],
   ])('accepts a real read of this workbook in more path and quoting forms (%s)', async (_label, command, recorded) => {
     const events = [...recordedEvents(recorded), ...toolCall('exec-bash', 'Bash', { command })];
-    const env = createStepEnv([PROMPT, assistant(FULL_REPLY)], events);
+    const env = createReadEnv([PROMPT, assistant(FULL_REPLY)], events);
     await expect(runVerdictSteps(env)).resolves.toBeUndefined();
   });
 
@@ -915,18 +1231,18 @@ describe('e2e-core F10 verdict on synthetic snapshots (final delivery + real rea
     ['同一条命令里 heredoc 写出的脚本只探测', 'cat > exists.py <<\'EOF\'\nimport os, sys\nprint(os.path.exists(sys.argv[1]))\nEOF\npython3 exists.py q1-sales.xlsx', []],
   ])('rejects a recorded script that only probes this workbook or reads another file (%s)', async (_label, command, recorded) => {
     const events = [...recordedEvents(recorded), ...toolCall('exec-bash', 'Bash', { command })];
-    const env = createStepEnv([PROMPT, assistant(FULL_REPLY)], events);
+    const env = createReadEnv([PROMPT, assistant(FULL_REPLY)], events);
     await expect(runVerdictSteps(env)).rejects.toThrow('没有读取本题 q1-sales.xlsx 的工具成功事件');
   });
 
   it.each<[string, string, Recorded[]]>([
     ['脚本里写死了本题表，命令行没提', 'python3 analyze.py', [{ tool: 'Write', file_path: '/tmp/f10-workspace/analyze.py', content: 'import pandas as pd\ndf = pd.read_excel(\'q1-sales.xlsx\')\nprint(df)' }]],
     ['脚本按 argv 读', 'python3 analyze.py q1-sales.xlsx', [{ tool: 'Write', file_path: '/tmp/f10-workspace/analyze.py', content: 'import sys, pandas as pd\nprint(pd.read_excel(sys.argv[1]))' }]],
-    ['同一条命令里 heredoc 写出脚本再跑', 'cat > analyze.py <<\'EOF\'\nimport openpyxl\nwb = openpyxl.load_workbook(\'q1-sales.xlsx\')\nprint(wb.active.title)\nEOF\npython3 analyze.py', []],
+    ['同一条命令里 heredoc 写出脚本再跑', 'cat > analyze.py <<\'EOF\'\nimport openpyxl\nwb = openpyxl.load_workbook(\'q1-sales.xlsx\')\nprint(list(wb.active.values))\nEOF\npython3 analyze.py', []],
     ['Write 只探测，Edit 之后改成读取', 'python3 analyze.py', [{ tool: 'Write', file_path: '/tmp/f10-workspace/analyze.py', content: 'import os, sys\nprint(os.path.exists(sys.argv[1]))' }, { tool: 'Edit', file_path: '/tmp/f10-workspace/analyze.py', edits: [{ old_text: 'import os, sys', new_text: 'import pandas as pd' }, { old_text: 'os.path.exists(sys.argv[1])', new_text: 'pd.read_excel(\'q1-sales.xlsx\')' }] }]],
   ])('accepts a read inside a script whose content is recorded in this session (%s)', async (_label, command, recorded) => {
     const events = [...recordedEvents(recorded), ...toolCall('exec-bash', 'Bash', { command })];
-    const env = createStepEnv([PROMPT, assistant(FULL_REPLY)], events);
+    const env = createReadEnv([PROMPT, assistant(FULL_REPLY)], events);
     await expect(runVerdictSteps(env)).resolves.toBeUndefined();
   });
 
@@ -936,7 +1252,7 @@ describe('e2e-core F10 verdict on synthetic snapshots (final delivery + real rea
     ['金额后面用括号补月份', `${FULL_REPLY}更正：\n华东：160,000 元（3 月）。`, '最终回复把华东 3 月的销售额写成了 160,000（应为 150,000）'],
     ['「其实，」带出改口，峰值金额', `${FULL_REPLY}其实，华东 3 月是 160,000 元。`, '最终回复把华东 3 月的销售额写成了 160,000（应为 150,000）'],
   ])('rejects a wrong figure reached through other cues: 其实, a month named in the cue line, a month in brackets (%s)', async (_label, reply, message) => {
-    const env = createStepEnv([PROMPT, assistant(reply)], READ_SALES);
+    const env = createReadEnv([PROMPT, assistant(reply)], READ_SALES);
     await expect(runVerdictSteps(env)).rejects.toThrow(message);
   });
 
@@ -946,7 +1262,7 @@ describe('e2e-core F10 verdict on synthetic snapshots (final delivery + real rea
     ['「其实，」之后重新核对，数都对', `${FULL_REPLY}其实，我刚才多算了一个月。\n重新核对后：华东 405,000 元，华北 310,000 元，华南 234,000 元。`],
     ['改口句点名 3 月，下一行是华东 3 月的正确峰值', `${FULL_REPLY}更正 3 月的数据：\n- 华东：150,000 元。`],
   ])('keeps accepting a true difference, a true monthly figure and a re-check after a cue (%s)', async (_label, reply) => {
-    const env = createStepEnv([PROMPT, assistant(reply)], READ_SALES);
+    const env = createReadEnv([PROMPT, assistant(reply)], READ_SALES);
     await expect(runVerdictSteps(env)).resolves.toBeUndefined();
   });
 
@@ -970,17 +1286,17 @@ describe('e2e-core F10 verdict on synthetic snapshots (final delivery + real rea
     ['tee 写出的脚本再跑', 'tee a.py <<\'EOF\'\nimport pandas as pd\nprint(pd.read_excel(\'q1-sales.xlsx\'))\nEOF\npython3 a.py', []],
     ['同一条命令里先跑读取脚本，后面才覆盖', 'cat > a.py <<\'EOF\'\nimport pandas as pd\nprint(pd.read_excel(\'q1-sales.xlsx\'))\nEOF\npython3 a.py\ncat > a.py <<\'EOF\'\nprint(\'x\')\nEOF', []],
     ['Edit 删掉一行无关的（new_text 留空），读取还在', 'python3 a.py', [{ tool: 'Write', file_path: '/tmp/f10-workspace/a.py', content: 'import pandas as pd\nprint(\'hello\')\nprint(pd.read_excel(\'q1-sales.xlsx\'))' }, { tool: 'Edit', file_path: '/tmp/f10-workspace/a.py', edits: [{ old_text: 'print(\'hello\')\n', new_text: '' }] }]],
-    ['Edit 的 new_text 里写 $&（工具换成匹配到的原文）', 'python3 a.py', [{ tool: 'Write', file_path: '/tmp/f10-workspace/a.py', content: 'import pandas as pd\nSRC = \'q1-sales.xlsx\'\nprint(\'ok\')' }, { tool: 'Edit', file_path: '/tmp/f10-workspace/a.py', edits: [{ old_text: '\'q1-sales.xlsx\'', new_text: 'pd.read_excel($&)' }] }]],
+    ['Edit 的 new_text 里写 $&（工具换成匹配到的原文）', 'python3 a.py', [{ tool: 'Write', file_path: '/tmp/f10-workspace/a.py', content: 'import pandas as pd\nSRC = \'q1-sales.xlsx\'\nprint(SRC)' }, { tool: 'Edit', file_path: '/tmp/f10-workspace/a.py', edits: [{ old_text: '\'q1-sales.xlsx\'', new_text: 'pd.read_excel($&)' }] }]],
     ['cd 进子目录后用 heredoc 写脚本、跑', 'cd /tmp/f10-workspace/sub && cat > a.py <<\'EOF\'\nimport os, pandas as pd\nprint(pd.read_excel(os.path.join(\'..\', \'q1-sales.xlsx\')))\nEOF\npython3 a.py', []],
     ['看一眼脚本再跑（head）', 'head -3 a.py && python3 a.py', [{ tool: 'Write', file_path: '/tmp/f10-workspace/a.py', content: 'import pandas as pd\nprint(pd.read_excel(\'q1-sales.xlsx\'))' }]],
     ['加执行权限后跑（chmod）', 'chmod +x a.py && python3 a.py', [{ tool: 'Write', file_path: '/tmp/f10-workspace/a.py', content: 'import pandas as pd\nprint(pd.read_excel(\'q1-sales.xlsx\'))' }]],
     ['sed 不带 -i（只看不改）', 'sed -n \'1p\' a.py && python3 a.py', [{ tool: 'Write', file_path: '/tmp/f10-workspace/a.py', content: 'import pandas as pd\nprint(pd.read_excel(\'q1-sales.xlsx\'))' }]],
     ['pypy3 跑 py 脚本（同一种语言）', 'pypy3 a.py', [{ tool: 'Write', file_path: '/tmp/f10-workspace/a.py', content: 'import pandas as pd\nprint(pd.read_excel(\'q1-sales.xlsx\'))' }]],
     ['不带扩展名的 py 脚本', 'python3 analyze', [{ tool: 'Write', file_path: '/tmp/f10-workspace/analyze', content: 'import pandas as pd\nprint(pd.read_excel(\'q1-sales.xlsx\'))' }]],
-    ['.ts 脚本用 tsx 跑', 'tsx a.ts', [{ tool: 'Write', file_path: '/tmp/f10-workspace/a.ts', content: 'import * as XLSX from \'xlsx\';\nconsole.log(XLSX.readFile(\'q1-sales.xlsx\').SheetNames)' }]],
+    ['.ts 脚本用 tsx 跑', 'tsx a.ts', [{ tool: 'Write', file_path: '/tmp/f10-workspace/a.ts', content: 'import * as XLSX from \'xlsx\';\nconsole.log(XLSX.readFile(\'q1-sales.xlsx\').Sheets)' }]],
   ])('accepts a real read reached through the real Edit / Append protocol or a script written in the same command (%s)', async (_label, command, recorded) => {
     const events = [...recordedEvents(recorded), ...toolCall('exec-bash', 'Bash', { command })];
-    const env = createStepEnv([PROMPT, assistant(FULL_REPLY)], events);
+    const env = createReadEnv([PROMPT, assistant(FULL_REPLY)], events);
     await expect(runVerdictSteps(env)).resolves.toBeUndefined();
   });
 
@@ -1039,7 +1355,7 @@ describe('e2e-core F10 verdict on synthetic snapshots (final delivery + real rea
     ['js 脚本用 python3 跑（跑不起来）', 'python3 a.js', [{ tool: 'Write', file_path: '/tmp/f10-workspace/a.js', content: 'const XLSX = require(\'xlsx\');\nconsole.log(XLSX.readFile(\'q1-sales.xlsx\').SheetNames)' }]],
   ])('rejects dead code, a script with no recorded content, or one whose latest recorded content does not read this workbook (%s)', async (_label, command, recorded) => {
     const events = [...recordedEvents(recorded), ...toolCall('exec-bash', 'Bash', { command })];
-    const env = createStepEnv([PROMPT, assistant(FULL_REPLY)], events);
+    const env = createReadEnv([PROMPT, assistant(FULL_REPLY)], events);
     await expect(runVerdictSteps(env)).rejects.toThrow('没有读取本题 q1-sales.xlsx 的工具成功事件');
   });
 
@@ -1058,7 +1374,7 @@ describe('e2e-core F10 verdict on synthetic snapshots (final delivery + real rea
     ['循环结束后读循环变量，最后一项是别的表', 'python3 -c "import pandas as pd\nfor f in [\'q1-sales.xlsx\', \'other.xlsx\']:\n    pass\nprint(pd.read_excel(f))"'],
     ['node：先赋本题表再覆盖', 'node -e "let f = \'q1-sales.xlsx\'; f = \'other.xlsx\'; console.log(require(\'xlsx\').readFile(f).SheetNames)"'],
   ])('rejects a Bash read whose path at the moment of reading is not this workbook (%s)', async (_label, command) => {
-    const env = createStepEnv([PROMPT, assistant(FULL_REPLY)], toolCall('exec-bash', 'Bash', { command }));
+    const env = createReadEnv([PROMPT, assistant(FULL_REPLY)], toolCall('exec-bash', 'Bash', { command }));
     await expect(runVerdictSteps(env)).rejects.toThrow('没有读取本题 q1-sales.xlsx 的工具成功事件');
   });
 
@@ -1068,7 +1384,7 @@ describe('e2e-core F10 verdict on synthetic snapshots (final delivery + real rea
     ['先赋值、读、再覆盖', 'python3 -c "import pandas as pd; f = \'q1-sales.xlsx\'; print(pd.read_excel(f)); f = \'other.xlsx\'"'],
     ['函数定义在前、全局变量赋值在后、再调用', 'python3 -c "import pandas as pd\ndef show():\n    print(pd.read_excel(SRC))\nSRC = \'q1-sales.xlsx\'\nshow()"'],
     ['函数参数在调用点拿到本题表', 'python3 -c "import pandas as pd\ndef load(f):\n    print(pd.read_excel(f))\nload(\'q1-sales.xlsx\')"'],
-    ['两次调用，后一次读本题表', 'python3 -c "import pandas as pd\ndef load(p):\n    return pd.read_excel(p)\nload(\'other.xlsx\')\nload(\'q1-sales.xlsx\')"'],
+    ['两次调用，后一次读本题表', 'python3 -c "import pandas as pd\ndef load(p):\n    return pd.read_excel(p)\nload(\'other.xlsx\')\nprint(load(\'q1-sales.xlsx\'))"'],
     ['关键字参数调用', 'python3 -c "import pandas as pd\ndef load(f):\n    print(pd.read_excel(f))\nload(f=\'q1-sales.xlsx\')"'],
     ['方法：self 之外的参数', 'python3 -c "import pandas as pd\nclass R:\n    def load(self, f):\n        print(pd.read_excel(f))\nR().load(\'q1-sales.xlsx\')"'],
     ['两层：a 把参数转给 b', 'python3 -c "import pandas as pd\ndef a(f):\n    b(f)\ndef b(f):\n    print(pd.read_excel(f))\na(\'q1-sales.xlsx\')"'],
@@ -1077,15 +1393,15 @@ describe('e2e-core F10 verdict on synthetic snapshots (final delivery + real rea
     ['元组下标', 'python3 -c "import pandas as pd\nfiles = (\'q1-sales.xlsx\', \'other.xlsx\')\nprint(pd.read_excel(files[-2]))"'],
     ['循环变量', 'python3 -c "import pandas as pd\nfor f in [\'other.xlsx\', \'q1-sales.xlsx\']:\n    print(pd.read_excel(f))"'],
     ['推导式', 'python3 -c "import pandas as pd\ndfs = [pd.read_excel(f) for f in [\'q1-sales.xlsx\']]\nprint(dfs)"'],
-    ['赋值在 if 块外、读取在 if 块里', 'python3 -c "import pandas as pd\nf = \'q1-sales.xlsx\'\nif c:\n    print(pd.read_excel(f))"'],
-    ['只有 if 一支赋本题表，之后读', 'python3 -c "import pandas as pd\nif c:\n    f = \'q1-sales.xlsx\'\nprint(pd.read_excel(f))"'],
+    ['赋值在 if 块外、读取在 if 块里', 'python3 -c "import pandas as pd\nf = \'q1-sales.xlsx\'\nc=True\nif c:\n    print(pd.read_excel(f))"'],
+    ['只有 if 一支赋本题表，之后读', 'python3 -c "import pandas as pd\nc=True\nif c:\n    f = \'q1-sales.xlsx\'\nprint(pd.read_excel(f))"'],
     ['入口 main 调用里面一层', 'python3 -c "import pandas as pd\ndef load():\n    print(pd.read_excel(\'q1-sales.xlsx\'))\ndef main():\n    load()\nmain()"'],
     ['if __name__ 入口', 'python3 -c "import pandas as pd\ndef main():\n    print(pd.read_excel(\'q1-sales.xlsx\'))\nif __name__ == \'__main__\':\n    main()"'],
-    ['类被实例化，__init__ 里读取', 'python3 -c "import pandas as pd\nclass Reader:\n    def __init__(self):\n        self.df = pd.read_excel(\'q1-sales.xlsx\')\nReader()"'],
+    ['类被实例化，__init__ 里读取', 'python3 -c "import pandas as pd\nclass Reader:\n    def __init__(self):\n        self.df = pd.read_excel(\'q1-sales.xlsx\')\nprint(Reader().df)"'],
     ['if False 块之后无条件读取', 'python3 -c "import pandas as pd\nif False:\n    print(\'skip\')\nprint(pd.read_excel(\'q1-sales.xlsx\'))"'],
-    ['node：先赋别的表再改过来', 'node -e "let f = \'other.xlsx\'; f = \'q1-sales.xlsx\'; console.log(require(\'xlsx\').readFile(f).SheetNames)"'],
+    ['node：先赋别的表再改过来', 'node -e "let f = \'other.xlsx\'; f = \'q1-sales.xlsx\'; console.log(require(\'xlsx\').readFile(f).Sheets)"'],
   ])('accepts a Bash read whose path at the moment of reading is this workbook (%s)', async (_label, command) => {
-    const env = createStepEnv([PROMPT, assistant(FULL_REPLY)], toolCall('exec-bash', 'Bash', { command }));
+    const env = createReadEnv([PROMPT, assistant(FULL_REPLY)], toolCall('exec-bash', 'Bash', { command }));
     await expect(runVerdictSteps(env)).resolves.toBeUndefined();
   });
 
@@ -1094,7 +1410,7 @@ describe('e2e-core F10 verdict on synthetic snapshots (final delivery + real rea
     ['不带 -I，argv[2] 是别的表', 'python3 -c "import sys, pandas as pd; print(pd.read_excel(sys.argv[2]))" q1-sales.xlsx other.xlsx'],
     ['带 -u -W ignore，argv[1] 是别的表', 'python3 -u -W ignore -c "import sys, pandas as pd; print(pd.read_excel(sys.argv[1]))" other.xlsx'],
   ])('rejects program arguments pushed out of place by interpreter switches (%s)', async (_label, command) => {
-    const env = createStepEnv([PROMPT, assistant(FULL_REPLY)], toolCall('exec-bash', 'Bash', { command }));
+    const env = createReadEnv([PROMPT, assistant(FULL_REPLY)], toolCall('exec-bash', 'Bash', { command }));
     await expect(runVerdictSteps(env)).rejects.toThrow('没有读取本题 q1-sales.xlsx 的工具成功事件');
   });
 
@@ -1106,7 +1422,7 @@ describe('e2e-core F10 verdict on synthetic snapshots (final delivery + real rea
     ['带 -W ignore，argv[1] 是本题表', 'python3 -W ignore -c "import sys, pandas as pd; print(pd.read_excel(sys.argv[1]))" q1-sales.xlsx'],
     ['带 -X utf8，argv[1] 是本题表', 'python3 -X utf8 -c "import sys, pandas as pd; print(pd.read_excel(sys.argv[1]))" q1-sales.xlsx'],
   ])('accepts program arguments placed after interpreter switches (%s)', async (_label, command) => {
-    const env = createStepEnv([PROMPT, assistant(FULL_REPLY)], toolCall('exec-bash', 'Bash', { command }));
+    const env = createReadEnv([PROMPT, assistant(FULL_REPLY)], toolCall('exec-bash', 'Bash', { command }));
     await expect(runVerdictSteps(env)).resolves.toBeUndefined();
   });
 
@@ -1116,10 +1432,10 @@ describe('e2e-core F10 verdict on synthetic snapshots (final delivery + real rea
     ['python3 -W ignore', 'python3 -W ignore analyze.py q1-sales.xlsx', [{ tool: 'Write', file_path: '/tmp/f10-workspace/analyze.py', content: 'import sys, pandas as pd\nprint(pd.read_excel(sys.argv[1]))' }]],
     ['python3 -X utf8', 'python3 -X utf8 analyze.py q1-sales.xlsx', [{ tool: 'Write', file_path: '/tmp/f10-workspace/analyze.py', content: 'import sys, pandas as pd\nprint(pd.read_excel(sys.argv[1]))' }]],
     ['uv run python -u', 'uv run python -u analyze.py q1-sales.xlsx', [{ tool: 'Write', file_path: '/tmp/f10-workspace/analyze.py', content: 'import sys, pandas as pd\nprint(pd.read_excel(sys.argv[1]))' }]],
-    ['node --require', 'node --require dotenv/config analyze.js q1-sales.xlsx', [{ tool: 'Write', file_path: '/tmp/f10-workspace/analyze.js', content: 'const XLSX = require(\'xlsx\'); console.log(XLSX.readFile(process.argv[2]).SheetNames)' }]],
+    ['node --require', 'node --require dotenv/config analyze.js q1-sales.xlsx', [{ tool: 'Write', file_path: '/tmp/f10-workspace/analyze.js', content: 'const XLSX = require(\'xlsx\'); console.log(XLSX.readFile(process.argv[2]).Sheets)' }]],
   ])('accepts a recorded script run behind interpreter switches (%s)', async (_label, command, recorded) => {
     const events = [...recordedEvents(recorded), ...toolCall('exec-bash', 'Bash', { command })];
-    const env = createStepEnv([PROMPT, assistant(FULL_REPLY)], events);
+    const env = createReadEnv([PROMPT, assistant(FULL_REPLY)], events);
     await expect(runVerdictSteps(env)).resolves.toBeUndefined();
   });
 
@@ -1129,7 +1445,7 @@ describe('e2e-core F10 verdict on synthetic snapshots (final delivery + real rea
     ['node --require，参数是别的表', 'node --require dotenv/config analyze.js other.xlsx', [{ tool: 'Write', file_path: '/tmp/f10-workspace/analyze.js', content: 'const XLSX = require(\'xlsx\'); console.log(XLSX.readFile(process.argv[2]).SheetNames)' }]],
   ])('rejects a recorded script run behind interpreter switches when its argument is another file (%s)', async (_label, command, recorded) => {
     const events = [...recordedEvents(recorded), ...toolCall('exec-bash', 'Bash', { command })];
-    const env = createStepEnv([PROMPT, assistant(FULL_REPLY)], events);
+    const env = createReadEnv([PROMPT, assistant(FULL_REPLY)], events);
     await expect(runVerdictSteps(env)).rejects.toThrow('没有读取本题 q1-sales.xlsx 的工具成功事件');
   });
 
@@ -1146,7 +1462,7 @@ describe('e2e-core F10 verdict on synthetic snapshots (final delivery + real rea
     ['行名带合计，数写错', `${FULL_REPLY}\n| 区域 | 金额 |\n| --- | --- |\n| 合计 | 949,000 |\n| 华北合计 | 1 |`, '华北合计前后不一致（又写成 1）'],
     ['转置表的合计行写错', `${FULL_REPLY}\n| 月份 | 华东 | 华北 | 华南 |\n| --- | --- | --- | --- |\n| 1月 | 120,000 | 98,000 | 70,000 |\n| 合计 | 405,000 | 301,000 | 234,000 |`, '华北合计前后不一致（又写成 301,000）'],
   ])('rejects a wrong total cell in a table appended to the answer, tracked by its column (%s)', async (_label, reply, message) => {
-    const env = createStepEnv([PROMPT, assistant(reply)], READ_SALES);
+    const env = createReadEnv([PROMPT, assistant(reply)], READ_SALES);
     await expect(runVerdictSteps(env)).rejects.toThrow(message);
   });
 
@@ -1158,7 +1474,7 @@ describe('e2e-core F10 verdict on synthetic snapshots (final delivery + real rea
     ['逐月数不是合计声明', `${FULL_REPLY}\n| 区域 | 3月 |\n| --- | --- |\n| 华北 | 102,000 |`],
     ['转置表的合计行，数都对', `${FULL_REPLY}\n| 月份 | 华东 | 华北 | 华南 |\n| --- | --- | --- | --- |\n| 1月 | 120,000 | 98,000 | 70,000 |\n| 合计 | 405,000 | 310,000 | 234,000 |`],
   ])('keeps accepting a table whose totals match, and cells that are not totals (%s)', async (_label, reply) => {
-    const env = createStepEnv([PROMPT, assistant(reply)], READ_SALES);
+    const env = createReadEnv([PROMPT, assistant(reply)], READ_SALES);
     await expect(runVerdictSteps(env)).resolves.toBeUndefined();
   });
 
@@ -1169,7 +1485,7 @@ describe('e2e-core F10 verdict on synthetic snapshots (final delivery + real rea
     ['最高的是华东 3 月，999 元', `${FULL_REPLY}更正：最高的是华东 3 月，999 元。`, '最终回复把华东 3 月的销售额写成了 999（应为 150,000）'],
     ['钱数写在排名词前面', `${FULL_REPLY}更正：销售额 1 元，华东区 3 月最高。`, '最终回复把华东 3 月的销售额写成了 1（应为 150,000）'],
   ])('rejects a small amount of money stated for the best-selling month (%s)', async (_label, reply, message) => {
-    const env = createStepEnv([PROMPT, assistant(reply)], READ_SALES);
+    const env = createReadEnv([PROMPT, assistant(reply)], READ_SALES);
     await expect(runVerdictSteps(env)).rejects.toThrow(message);
   });
 
@@ -1182,12 +1498,26 @@ describe('e2e-core F10 verdict on synthetic snapshots (final delivery + real rea
     ['占比 37%', `${FULL_REPLY}更正：卖得最好的是华东区 3 月，占比 37%。`],
     ['卖出了 1,200 单', `${FULL_REPLY}更正：卖得最好的是华东区 3 月，卖出了 1,200 单。`],
   ])('keeps accepting counts, ranks and trends stated next to the best-selling month (%s)', async (_label, reply) => {
-    const env = createStepEnv([PROMPT, assistant(reply)], READ_SALES);
+    const env = createReadEnv([PROMPT, assistant(reply)], READ_SALES);
     await expect(runVerdictSteps(env)).resolves.toBeUndefined();
   });
 
-  const extract = 'unzip -p q1-sales.xlsx xl/worksheets/sheet1.xml';
-  const bash = (command: string) => createStepEnv([PROMPT, assistant(FULL_REPLY)], toolCall('exec', 'Bash', { command }));
+  const extract = EXTRACT;
+  const bash = (command: string, output = '') => {
+    const events = toolCall('exec', 'Bash', { command });
+    return createStepEnv([PROMPT, resultRow(events[0], output), assistant(FULL_REPLY)], events);
+  };
+
+  // 过去把只写文件的调用判为成功。现在同一命令要等下一次真的返回导出内容。
+  const withOutput = (command: string) => {
+    const file = /(?:&>|>)\s*(?:"([^"]+)"|(sheet\.xml))(?:; ls .*|$)/.exec(command);
+    const target = file?.[1] ?? file?.[2] ?? (command.endsWith(' report.csv') ? 'report.csv' : undefined);
+    if (!target) return bash(command, command.includes('read_excel') ? table : xml);
+    const first = toolCall('export', 'Bash', { command });
+    const second = toolCall('show', 'Bash', { command: `cat "${target}"` });
+    const content = target === 'report.csv' ? table.replaceAll(' ', ',') : xml;
+    return createStepEnv([PROMPT, resultRow(first[0], ''), resultRow(second[0], content), assistant(FULL_REPLY)], [...first, ...second]);
+  };
 
   it.each([
     '! false || ' + extract,
@@ -1225,10 +1555,10 @@ describe('e2e-core F10 verdict on synthetic snapshots (final delivery + real rea
     'ssconvert q1-sales.xlsx report.csv',
     'python3 -m xlsx2csv -s 1 q1-sales.xlsx report.csv',
   ])('accepts %s', async (command) => {
-    await expect(runVerdictSteps(bash(command))).resolves.toBeUndefined();
+    await expect(runVerdictSteps(withOutput(command))).resolves.toBeUndefined();
   });
 
-  const listing = 'ls q1-sales.xlsx';
+  const listing = LIST;
 
   // 整条命令成功只说明最后一个前台列表成功，不能倒推前面的列表走了哪条分支
   it.each([
@@ -1256,7 +1586,7 @@ describe('e2e-core F10 verdict on synthetic snapshots (final delivery + real rea
     `! true || ${extract}; true`,
     `${listing} && ${extract}; ${extract}`,
   ])('accepts an extraction every successful outcome runs: %s', async (command) => {
-    await expect(runVerdictSteps(bash(command))).resolves.toBeUndefined();
+    await expect(runVerdictSteps(withOutput(command))).resolves.toBeUndefined();
   });
 
   // 同一条规则的其他入口：执行不执行说不准的 cd / exit、成块结构、续行和注释、引号和 heredoc 里的文字
@@ -1291,7 +1621,7 @@ describe('e2e-core F10 verdict on synthetic snapshots (final delivery + real rea
     `${listing} && \\\n${extract}`,
     `uv run --directory elsewhere true; ${extract}`,
   ])('accepts an extraction that must have run: %s', async (command) => {
-    await expect(runVerdictSteps(bash(command))).resolves.toBeUndefined();
+    await expect(runVerdictSteps(withOutput(command))).resolves.toBeUndefined();
   });
 
   // 改变 shell 自己的规则、或者让命令压根没跑起来的写法：看不出一定执行到的都不采信
@@ -1335,7 +1665,7 @@ describe('e2e-core F10 verdict on synthetic snapshots (final delivery + real rea
     `cd sub; unzip -p ../q1-sales.xlsx xl/worksheets/sheet1.xml`,
     `cat <<-EOF\n\ttext\n\tEOF\n${extract}`,
   ])('accepts an ordinary command that must have run: %s', async (command) => {
-    await expect(runVerdictSteps(bash(command))).resolves.toBeUndefined();
+    await expect(runVerdictSteps(withOutput(command))).resolves.toBeUndefined();
   });
 
   // 重定向打不开，命令和整个组都不会启动：只有自己证明成功了才说明读过（missing.txt 不存在）
@@ -1368,7 +1698,7 @@ describe('e2e-core F10 verdict on synthetic snapshots (final delivery + real rea
     `${extract} > "my sheet.xml"; ${listing}`,
     `python3 -c "import pandas as pd; d = pd.read_excel('q1-sales.xlsx'); print(d[d['3月'] > 1/2])"; ${listing}`,
   ])('accepts an extraction that started with its redirections: %s', async (command) => {
-    await expect(runVerdictSteps(bash(command))).resolves.toBeUndefined();
+    await expect(runVerdictSteps(withOutput(command))).resolves.toBeUndefined();
   });
 
   const loads = "import pandas as pd\nprint(pd.read_excel('q1-sales.xlsx'))";
@@ -1409,22 +1739,32 @@ describe('e2e-core F10 verdict on synthetic snapshots (final delivery + real rea
       // 怎么走都不会成功的命令，不可能有成功事件
       if (!successes.length) continue;
       compared++;
-      const proven = steps.some((s, i) => s.cmd === extract && successes.every((r) => r[i] !== undefined) && successes.some((r) => r[i]));
       const command = steps.map((s) => `${s.sep}${s.not ? '! ' : ''}${s.cmd}`).join('');
-      const accepted = await runVerdictSteps(bash(command)).then(() => true, () => false);
-      if (accepted !== proven) wrong.push(`${accepted ? '错放' : '误拒'} ${command}`);
+      // 每种成功路径给出相应的工具返回。完全相同的命令有数据、无数据必须分别判。
+      const outputs = new Map<string, boolean>();
+      for (const row of successes) {
+        const output = row.map((ok, i) => {
+          if (!ok) return '';
+          return steps[i].cmd === extract ? xml : steps[i].cmd === listing ? 'q1-sales.xlsx\n' : '';
+        }).join('');
+        outputs.set(output, steps.some((s, i) => s.cmd === extract && row[i] === true));
+      }
+      for (const [output, proven] of outputs) {
+        const accepted = await runVerdictSteps(bash(command, output)).then(() => true, () => false);
+        if (accepted !== proven) wrong.push(`${accepted ? '错放' : '误拒'} ${command}`);
+      }
     }
     expect(wrong).toEqual([]);
     expect(compared).toBeGreaterThan(1000);
   });
 
   it.each(['   ', FULL_REPLY + '\n\n[cancelled]'])('rejects undelivered reply [%s]', async (reply) => {
-    const env = createStepEnv([PROMPT, assistant(FULL_REPLY), PROMPT, assistant(reply)], READ_SALES);
+    const env = createReadEnv([PROMPT, assistant(FULL_REPLY), PROMPT, assistant(reply)], READ_SALES);
     await expect(runVerdictSteps(env)).rejects.toThrow('本轮没有交付');
   });
 
   it('accepts a complete current reply after a tool call', async () => {
-    const env = createStepEnv([PROMPT, assistant('旧答复'), PROMPT,
+    const env = createReadEnv([PROMPT, assistant('旧答复'), PROMPT,
       { ...assistant(''), tool_calls: '[{"id":"call-exec-read"}]' }, assistant(FULL_REPLY)], READ_SALES);
     await expect(runVerdictSteps(env)).resolves.toBeUndefined();
   });
@@ -1432,7 +1772,7 @@ describe('e2e-core F10 verdict on synthetic snapshots (final delivery + real rea
   // 真实快照的形状：前台读完表把活转给后台，系统在同一个会话里补写转述的请求和完成唤醒（role=user、is_meta=1）
   const relayed = (source: string, content: string, timestamp: number): MessageRow =>
     ({ ...user(content), timestamp, is_meta: 1, metadata: JSON.stringify({ relayedInput: { source, taskId: 'work-1', title: '看一下 q1-sales.xlsx' } }) });
-  const handedOff = (final: string) => createStepEnv([
+  const handedOff = (final: string) => createReadEnv([
     { ...PROMPT, timestamp: 10 }, relayed('delegated-task', PROMPT.content, 30), { ...assistant(FULL_REPLY), timestamp: 40 },
     relayed('background-wake', '后台任务 看一下 已完成，结果摘要：…', 50), { ...assistant(final), timestamp: 60 },
   ], READ_SALES.map((event) => ({ ...event, recorded_at: 20 })));
@@ -1446,7 +1786,7 @@ describe('e2e-core F10 verdict on synthetic snapshots (final delivery + real rea
   });
 
   it('rejects an earlier read with a current answer', async () => {
-    const env = createStepEnv([PROMPT, assistant(FULL_REPLY), { ...PROMPT, timestamp: 20 }, assistant(FULL_REPLY)],
+    const env = createReadEnv([PROMPT, assistant(FULL_REPLY), { ...PROMPT, timestamp: 20 }, assistant(FULL_REPLY)],
       READ_SALES.map(event => ({ ...event, recorded_at: 10 })));
     await expect(runVerdictSteps(env)).rejects.toThrow('没有读取本题 q1-sales.xlsx');
   });

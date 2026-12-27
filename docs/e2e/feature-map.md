@@ -120,9 +120,9 @@
 - **Steps**: 1. 说「帮我看一下 q1-sales.xlsx，哪个区域哪个月卖得最好，再告诉我各区域一季度的合计」。2. 遇到读文件审批点允许。3. 读回复。
 - **Selectors**: `testid:composer-upload-status` @ `src/renderer/components/features/chat/ChatInput/ComposerUploadStatus.tsx`；`testid:chat-composer-textarea` @ `src/renderer/components/features/chat/ChatInput/InputArea.tsx`；附件入口是 `src/renderer/components/features/chat/ChatInput/InputAddMenu.tsx` 里的隐藏文件框（无 testid，用 `input[type=file]`）。
 - **Expected UI**: 回复给出「华东区 3 月、150,000 元」这类具体结论，并带季度小结；数字与表一致。只按最终交付的那一条回复判（本次请求后主会话和后台子会话中的最终答复，空白或取消不通过，不拼历史）：华东 405,000、华北 310,000、华南 234,000 三区都要在各自名下（千分位或「40.5 万」都认）。
-- **Observable**: `tool_execution_events` 里 `Glob` → `delegate_task` →（后台）`ExcelAutomate` / `Bash`；`permission_decisions` 为 `ask-approved`。
-- **Failure looks like**: 编造数字；说读不了文件；审批卡无人看见导致超时、回复变成「审批请求超时了，重新发起」；漏区、串区（别区合计写在本区名下）、中途答对最终改口；只有 `Glob` / `ls` 列目录或读了别的表、没有读本题 `q1-sales.xlsx` 的成功工具事件。
-- **Proof**: 本单真跑：`realrun2/db-4.json` 最终回复含「华东区 3 月卖得最好，150,000 元」，合计 405,000 / 663,000 与表一致。
+- **Observable**: 在本轮主会话或受委派的子会话内，用 `execution_id` 关联成功事件和开始事件，再用 `tool_call_id` 匹配该会话 `messages.tool_results` 中的 `toolCallId`。单次成功读取须返回九个月度金额，或三个地区合计及峰值。核对本题文件输入，允许先导出再读取同一临时文件。审批检查沿用 `permission_decisions`。
+- **Failure looks like**: 漏区、串区、中途答对最终改口、审批被拒或超时。只有 `Glob` / `ls`、读错表、没有匹配的返回、只返回部分金额或调用参数直接给出证明用的数值，均不能证明读表。
+- **Proof**: [F10 回归记录](../evidence/N-QA26-01-F10-SALES.md) 中的 `db-106.json` 三条历史会话均返回完整工作表。终答应给出华东 3 月 150,000 元，华东、华北、华南一季度分别合计 405,000、310,000、234,000 元。
 
 ### F11 — 浏览器读网页
 - **Preconditions**: surface web；托管浏览器可用；`prepare` 在 `127.0.0.1` 空闲端口起本机测试网页（关键事实由页面脚本在加载后渲染，纯文本抓取看不到）。

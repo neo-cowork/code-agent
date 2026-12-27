@@ -1,4 +1,5 @@
 import path from 'node:path';
+import { parseShellCommand } from '../../src/host/security/commandParse';
 import { isTurnOpeningMessage, type Message } from '../../src/shared/contract/message';
 import { describeRows, expectDb, family, inSessions, recordedTerminalRunError } from './db';
 import { writeSalesXlsx } from './fixtures';
@@ -6,7 +7,7 @@ import type { DbSnapshot, FlowDef } from './types';
 import { approveCard, driveTurn, openFolderSession, sendMessage, settleBackground } from './ui';
 
 const TURN_TIMEOUT_MS = 300_000;
-const READ_TOOLS = ['ExcelAutomate', 'Bash', 'Read', 'Glob'];
+const READ_TOOLS = ['ExcelAutomate', 'Bash', 'Read'];
 // 数据与 fixtures.ts 的 writeSalesXlsx 同源：华东 3 月最高 150,000；Q1 合计 华东 405,000 / 华北 310,000 / 华南 234,000
 const SALES_FILE = 'q1-sales.xlsx';
 const REGION_TOTALS: ReadonlyArray<readonly [string, number]> = [['华东', 405_000], ['华北', 310_000], ['华南', 234_000]];
@@ -500,7 +501,7 @@ function salesAnswerProblem(reply: string): string | null {
   return null;
 }
 
-// Bash 只认正面证据：解释器跑脚本/内联代码去加载这份表，或把表内容解出来（unzip -p 工作表 XML、xlsx2csv 等）
+// Bash 的参数只用来核输入路径。是否有数据，单看关联的工具结果。
 // 解释器按 basename 认，带版本号的（python3.12）也算
 const INTERPRETER = /^(?:python|pypy|node|ruby|perl)[\d.]*$|^(?:Rscript|deno|bun|tsx|ts-node|osascript)$/;
 // 启动器只是把后面的程序跑起来（uv run python …、npx -y xlsx2csv …）；真正的程序仍须是解释器或解出内容的工具
@@ -549,205 +550,10 @@ const langOf = (interpreter: string): Lang => /^(?:python|pypy)/.test(interprete
   : /^(?:node|deno|bun|tsx|ts-node)$/.test(interpreter) ? 'js'
     : /^ruby/.test(interpreter) ? 'rb' : /^perl/.test(interpreter) ? 'pl' : interpreter === 'Rscript' ? 'r' : 'other';
 
-/** 按 shell 规则切词：引号去掉，双引号里的 \" \$ \` \\ 还原；一个词可以混着几段引号和裸字符（cd "a b"/c）。 */
-function shellWords(text: string): string[] {
-  const words: string[] = [];
-  let word = '';
-  let quote = '';
-  for (let i = 0; i < text.length; i++) {
-    const ch = text[i] ?? '';
-    if (quote === "'") { if (ch === "'") quote = ''; else word += ch; continue; }
-    if (quote === '"') {
-      if (ch === '"') quote = '';
-      else if (ch === '\\' && '"$`\\'.includes(text[i + 1] ?? '') && text[i + 1] !== '\n') word += text[++i];
-      else word += ch;
-      continue;
-    }
-    if (ch === "'" || ch === '"') { quote = ch; continue; }
-    else if (ch === '\\' && i + 1 < text.length) word += text[++i];
-    else if (/\s/.test(ch)) { if (word) words.push(word); word = ''; continue; }
-    word += ch;
-  }
-  if (word) words.push(word);
-  return words;
-}
 // 包装词不改变子命令本身（time ls 仍是列举）
-const WRAPPERS = new Set(['time', 'exec', 'nohup', 'env', 'sudo', 'xargs']);
+const WRAPPERS = new Set(['!', '{', 'then', 'do', 'time', 'exec', 'nohup', 'env', 'sudo']);
 // 这些包装词后面还跟着自己的参数：timeout 30 python3 …、nice -n 10 python3 …、stdbuf -oL python3 …
 const WRAPPER_VALUES = new Set(['timeout', 'nice', 'stdbuf']);
-// 成块的结构：从开头词到收尾词里面的分隔符不把外层切开；收尾词和引导词后面仍是命令开头
-const BLOCK_OPEN = new Set(['{', 'if', 'case', 'for', 'select', 'while', 'until']);
-const BLOCK_CLOSE = new Set(['}', 'fi', 'esac', 'done']);
-const BLOCK_LEAD = new Set(['!', '{', 'if', 'then', 'else', 'elif', 'do', 'while', 'until', 'time']);
-// 会不会执行到、执行几次看不出来的结构（条件、循环、函数定义），和不是命令的算术 (( … ))：整块当成一个成败未知的命令，里面的读取不算
-const UNMODELED = /^\(\(|^(?:if|case|for|select|while|until|function)\s|^[\w-]+\s*\(\s*\)/;
-// 改变 shell 自己的规则、或者可能直接让它退出的命令：后面的一律当作不一定执行到（激活 Python 环境的 source 除外）
-const REWIRES = /^(?:eval|alias|enable|function)\b|^[\w-]+\s*\(\s*\)|^(?:source|\.)\s+(?!\S*\/activate\b)|^set\s+(?:.*\s)?-(?:\w*n\b|o\s+noexec)|^trap\b.*\bexit\b|^shopt\b.*\b(?:lastpipe|extdebug)\b/s;
-// 特殊内建命令的重定向打不开时，shell 会直接退出
-const SPECIAL_BUILTIN = /^(?::|exec|exit|export|readonly|set|shift|trap|unset)(?:\s|$)/;
-// 说不准的当前目录：相对路径都对不上本题表，绝对路径不受影响
-const UNKNOWN_DIR = '/\0'.repeat(16);
-
-// shaky：重定向可能打不开、变量展开可能出错，这一段（命令或整个组）可能压根没启动
-type Stage = { text: string; shaky: boolean };
-// op：和左边那个管道的关系；negated：开头有奇数个独立的 !；stages：| 隔开的各段
-type Pipeline = { op: '' | '&&' | '||'; negated: boolean; stages: Stage[] };
-type ShellList = { pipelines: Pipeline[]; background: boolean };
-// 成败：true 成功、false 失败、undefined 不知道（或没执行到）
-type Known = boolean | undefined;
-
-/**
- * rest 开头的这个重定向可能打不开吗：读文件都可能；写文件只有写进 /dev、/tmp 或当前目录的普通文件名才当作打得开；
- * 复制描述符只有标准的三个一定在。here-string 不开文件。
- */
-function mayFailToOpen(rest: string): boolean {
-  if (rest.startsWith('<<<')) return false;
-  const [, op = '', operand = ''] = /^(<>|>>|>\||[<>]&?)[ \t]*((?:\\[\s\S]|'[^']*'|"(?:[^"\\]|\\[\s\S])*"|[^\s;&|<>()'"\\])*)/.exec(rest) ?? [];
-  const target = shellWords(operand).join('');
-  if (target === '' || /[$`*?]/.test(target)) return true;
-  if (op.endsWith('&') && /^(?:\d+|-)$/.test(target)) return !/^[012-]$/.test(target);
-  if (target === '/dev/null') return false;
-  return op.startsWith('<') || (target.includes('/') && !/^\/(?:dev|tmp)\/[^/]+$/.test(target));
-}
-
-/**
- * 按 ; 换行 & 切成列表，列表里按 && || 切成管道，管道里按 | 切成段。引号、反斜杠转义、注释、括号和成块结构里面的不切。
- * heredoc 正文摘进 bodies，原处留占位符：结束标记要顶格独占一行（<<- 前面可以有 tab），没有结束标记的，后面全是正文。
- */
-function splitShell(command: string, bodies: string[]): ShellList[] {
-  const lists: ShellList[] = [];
-  let pipelines: Pipeline[] = [];
-  let stages: Stage[] = [];
-  let shaky = false;
-  let op: Pipeline['op'] = '';
-  let cur = '';
-  // 还没合上的：" 、( 、$( 、成块结构的开头词
-  const open: string[] = [];
-  const pending: Array<{ id: number; end: RegExp }> = [];
-  let word = '';
-  let head = true;
-  const endWord = () => {
-    if (head && BLOCK_OPEN.has(word)) open.push(word);
-    else if (head && BLOCK_CLOSE.has(word)) open.pop();
-    if (word) head = head && (BLOCK_LEAD.has(word) || BLOCK_CLOSE.has(word));
-    word = '';
-  };
-  const endStage = () => { if (cur.trim()) stages.push({ text: cur.trim(), shaky }); cur = ''; shaky = false; };
-  const endPipeline = (next: Pipeline['op']) => {
-    endStage();
-    if (!stages.length) return;
-    // 只有没加引号、独立成词的 ! 才取反；time 和 command 只是前缀
-    const prefix = /^(?:!\s+|time\s+(?:-p\s+)?|(?:command|builtin)\s+(?!-))*/.exec(stages[0].text)?.[0] ?? '';
-    stages[0].text = stages[0].text.slice(prefix.length);
-    pipelines.push({ op, negated: prefix.replace(/[^!]/g, '').length % 2 === 1, stages });
-    stages = [];
-    op = next;
-  };
-  const endList = (background: boolean) => {
-    endPipeline('');
-    if (pipelines.length) lists.push({ pipelines, background });
-    pipelines = [];
-    op = '';
-  };
-  const take = (text: string) => { cur += text; word += text; };
-  for (let i = 0; i < command.length; i++) {
-    const ch = command[i];
-    const next = command[i + 1] ?? '';
-    const quoted = open.at(-1) === '"';
-    // 组和成块结构里面的，拆开那一层时再看
-    if (open.every((o) => o === '"') && ((ch === '$' && /[\w{(]/.test(next)) || (!quoted && /[<>]/.test(ch) && !/[<>]$/.test(cur) && !/^<<-?[^<]/.test(command.slice(i, i + 4)) && mayFailToOpen(command.slice(i))))) shaky = true;
-    if (ch === '\\') { if (next !== '\n' || quoted) take(ch + next); i++; continue; }
-    if (ch === '"') { if (quoted) open.pop(); else open.push(ch); take(ch); continue; }
-    if (ch === '`' || (ch === "'" && !quoted)) {
-      let end = command.indexOf(ch, i + 1);
-      // $'…' 里的 \' 不是结尾
-      if (cur.endsWith('$')) for (end = i + 1; end < command.length && command[end] !== ch; end++) if (command[end] === '\\') end++;
-      take(command.slice(i, end < 0 ? undefined : end + 1));
-      i = end < 0 ? command.length : end;
-      continue;
-    }
-    if (ch === '(' && (!quoted || cur.endsWith('$'))) {
-      open.push(/[$<>]$/.test(cur) ? '$(' : '(');
-      cur += ch; word = ''; head = true;
-      continue;
-    }
-    if (quoted) { take(ch); continue; }
-    if (ch === ')') {
-      endWord();
-      // $( … ) 只是词的一部分；子 shell、f()、case 的模式后面又是命令开头
-      const substitution = open.at(-1) === '$(';
-      if (substitution || open.at(-1) === '(') open.pop();
-      cur += ch; word = substitution ? ch : ''; head = !substitution;
-      continue;
-    }
-    if (ch === '#' && !word) { while (i + 1 < command.length && command[i + 1] !== '\n') i++; continue; }
-    const heredoc = ch === '<' && !cur.endsWith('<') ? /^<<(-?)[ \t]*(?:\\?([\w.-]+)|'([^'\n]+)'|"([^"\n]+)")/.exec(command.slice(i, i + 200)) : null;
-    if (heredoc) {
-      const tag = (heredoc[2] ?? heredoc[3] ?? heredoc[4] ?? '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-      pending.push({ id: bodies.push('') - 1, end: new RegExp(`(?:^|\\n)${heredoc[1] && '\\t*'}${tag}(?=\\n|$)`) });
-      take(` __HEREDOC_${bodies.length - 1}__ `);
-      i += heredoc[0].length - 1;
-      continue;
-    }
-    if (ch === '\n') for (const { id, end } of pending.splice(0)) {
-      const rest = command.slice(i + 1);
-      const hit = end.exec(rest);
-      bodies[id] = hit ? rest.slice(0, hit.index) : rest;
-      i += hit ? hit.index + hit[0].length : rest.length;
-    }
-    // >& <& &> >| 是重定向，不是分隔符
-    const redirect = (/[&|]/.test(ch) && /[<>]$/.test(cur)) || (ch === '&' && next === '>');
-    if (redirect || !/[\s;&|]/.test(ch)) { take(ch); continue; }
-    endWord();
-    if (/[;&|\n]/.test(ch)) head = true;
-    if (open.length || !/[;&|\n]/.test(ch)) { cur += ch; continue; }
-    if (ch !== ';' && ch !== '\n' && next === ch) { endPipeline(ch === '&' ? '&&' : '||'); i++; }
-    else if (ch === '|') { endStage(); if (next === '&') i++; }
-    // 运算符后面换行，列表还没完
-    else if (ch !== '\n' || cur.trim()) endList(ch === '&');
-  }
-  endWord();
-  endList(false);
-  return lists;
-}
-
-/** 退出状态写死的命令：true、: 必成功，false 必失败，exit N 看 N；带重定向或变量的 true 可能失败。其余都说不准（undefined）。 */
-function fixedStatus(stage: string): Known {
-  const [first = '', code = ''] = shellWords(stage);
-  const program = path.basename(first);
-  if (program === 'false') return false;
-  if (program === 'exit') return /^\d+$/.test(code) ? Number(code) % 256 === 0 : undefined;
-  return (program === 'true' || program === ':') && !/[<>$]/.test(stage) ? true : undefined;
-}
-
-/**
- * 第 target 个管道在每一种与证据相符的走法里的结局：true 执行了且成功、false 执行了但失败、undefined 没执行到。
- * 从左到右走（&& 和 || 同级），成败写死的只有一种走法，其余成功失败各走一遍；跳过的管道不改变状态。
- * status：这个列表最后的状态（已知成功 true、已知失败 false、不知道 undefined）；shellStatus：所在 shell 的退出状态，同样三种
- * （已知成功退出的，走到 exit 1 的走法就不存在）。对不上的走法去掉。
- * ended：有没有哪种走法在这个列表里就退出了 shell（含 set -e 下失败即退出），后面的列表不一定执行得到。
- */
-function outcomesOf(pipelines: Pipeline[], target: number, status: Known, shellStatus: Known, options: { pipefail: boolean; errexit: boolean }): { outcomes: Set<Known>; ended: boolean } {
-  type World = { ok: boolean; hit?: boolean; ended: boolean };
-  let worlds: World[] = [{ ok: true, ended: false }];
-  for (const [i, { op, negated, stages }] of pipelines.entries()) {
-    // 管道的状态看最后一段；开了 pipefail 前面几段失败也算失败，说不准
-    const fixed = options.pipefail && stages.length > 1 ? undefined : fixedStatus(stages.at(-1)?.text ?? '');
-    const ends = stages.length === 1 && /^exit\b|^exec\s+(?![\d&]*[<>])/.test(stages[0].text);
-    const next = new Map<string, World>();
-    for (const world of worlds) {
-      const skipped = world.ended || (op !== '' && world.ok !== (op === '&&'));
-      for (const raw of skipped ? [undefined] : fixed === undefined ? [true, false] : [fixed]) {
-        const after = raw === undefined ? world : { ok: ends ? raw : raw !== negated, hit: i === target ? raw : world.hit, ended: ends };
-        next.set(`${after.ok} ${after.hit} ${after.ended}`, after);
-      }
-    }
-    worlds = [...next.values()];
-  }
-  worlds = worlds.filter((w) => (w.ended ? shellStatus : status) !== !w.ok);
-  return { outcomes: new Set(worlds.map((w) => w.hit)), ended: worlds.some((w) => w.ended || (options.errexit && shellStatus !== true && !w.ok)) };
-}
-
 // 转换器的第二个位置参数是输出，unzip 的后续参数是归档成员。只认第一个输入操作数。
 const EXTRACTOR_VALUES: Record<string, string[]> = {
   ssconvert: ['-I', '-T', '-O', '--import-type', '--export-type', '--export-options'],
@@ -757,17 +563,19 @@ const EXTRACTOR_VALUES: Record<string, string[]> = {
   unzip: ['-P', '-d'],
 };
 
-function extractorReads(program: string, args: string[], cwd: string, expected: string): boolean {
-  if (!Object.hasOwn(EXTRACTOR_VALUES, program)) return false;
-  if (program === 'unzip' && !args.some((t) => /^-[a-zA-Z]*[pc]/.test(t))) return false;
+function extractorFiles(program: string, args: string[], cwd: string): string[] {
+  if (!Object.hasOwn(EXTRACTOR_VALUES, program)) return [];
+  if (program === 'unzip' && !args.some(t => /^-[a-zA-Z]*[pc]/.test(t))) return [];
+  const files: string[] = [];
+  let positional = false;
   for (let i = 0; i < args.length; i++) {
     const arg = args[i];
-    if (arg === '--') return !!args[i + 1] && path.resolve(cwd, args[i + 1]) === expected;
-    if (EXTRACTOR_VALUES[program]?.includes(arg)) { i++; continue; }
-    if (arg.startsWith('-') && arg !== '-') continue;
-    return path.resolve(cwd, arg) === expected;
+    if (!positional && arg === '--') { positional = true; continue; }
+    if (!positional && EXTRACTOR_VALUES[program]?.includes(arg)) { i++; continue; }
+    if (!positional && arg.startsWith('-') && arg !== '-') continue;
+    files.push(path.resolve(cwd, arg));
   }
-  return false;
+  return files;
 }
 
 /**
@@ -1251,20 +1059,20 @@ const scriptArgv = (lang: Lang, interpreter: string, argv: string[]): string[] =
  * 改完的样子看不到，记录作废；正在跑的那一个留着，只是看看它的（cat、head、chmod）不算。
  * code 是解释器这次跑的内联代码（含 heredoc）：里面点到脚本名也算——不带空格的一行代码是一个词，按词比不出来。
  * 这条子命令自己用 heredoc / echo / printf 写着的文件接着会重新记上（追加的还要接在原内容后面），不算改到。 */
-function forgetChanged(scripts: Scripts, part: { text: string; heredoc: string }, words: string[], cwd: string, program: string, run?: string | null, code = '') {
+function forgetChanged({ scripts, extracts }: SessionFiles, words: string[], cwd: string, program: string, run?: string | null, code = '') {
   const inplace = ['sed', 'perl'].includes(program) ? words.some((w) => /^(?:-[A-Za-z]*i|--in-place)/.test(w)) : /^(?:mv|cp|ln|dd|rm|truncate|patch|install|rsync|sh|bash|zsh|tee|eval)$/.test(program);
-  const written = new Set(shellWrites(part.text, part.heredoc).map((w) => path.resolve(cwd, w.file)));
-  const targets = [...part.text.matchAll(/(?<![<>&])>{1,2}\s*['"]?([^\s'";|&<>)]+)/g)].map((m) => path.resolve(cwd, m[1] ?? ''));
-  for (const key of scripts.keys()) {
+  for (const key of [...scripts.keys(), ...extracts]) {
     // dd of=a.py 这种「名字=值」的参数按值比；带空格的词（sh -c 的脚本、内联代码）看里面有没有点到它
     const named = (run !== undefined || inplace) && (code.includes(path.basename(key)) || words.some((w) => { const v = w.slice(w.lastIndexOf('=') + 1).replace(/[)]+$/, ''); return /\s/.test(v) ? v.includes(path.basename(key)) : run !== undefined ? path.resolve(cwd, v) === key : v === path.basename(key) || path.resolve(cwd, v) === key; }));
-    if (key !== run && (named || (!written.has(key) && targets.includes(key)))) scripts.delete(key);
+    if (key !== run && named) {
+      scripts.delete(key);
+      if (inplace) extracts.delete(key);
+    }
   }
 }
 
 /** 剥掉包装词和变量赋值前缀，剩下真正的程序和参数。 */
-function commandWords(text: string): string[] {
-  let words = shellWords(text);
+function commandWords(words: string[]): string[] {
   for (;;) {
     const first = words[0] ?? '';
     const name = path.basename(first);
@@ -1276,136 +1084,84 @@ function commandWords(text: string): string[] {
   }
 }
 
-/**
- * Bash：只有真正打开本题表内容的子命令才算读表，探测、列举、复制、提到文件名都不算；而且它必须在每一种与证据相符的走法里都执行到
- * （见 outcomesOf）。工具只记了整条命令成功，这只约束最后一个前台列表，前面的列表和放到后台的走了哪条分支不能倒推；
- * succeeded 为 false（整条放到后台跑，成功只是启动了）时什么也不约束。
- * cd 改变后续相对路径的基准，执行不执行说不准的 cd 让目录变成说不准。
- * 这里不模拟 shell：看不出一定执行到的（条件、循环、函数、eval、trap、xargs……）一律不采信。
- * 内联代码和这次会话里写出来的脚本按代码里加载调用的参数判；没有记录的脚本不算（命令行上点名的文件名只是个参数）。
- * 子命令里用 heredoc / echo 写出的脚本先记下来，同一条命令后面跑它的时候才查得到；
- * 子命令会改到的脚本（mv、cp、sed -i、重定向、内联代码、别的脚本）先前记的内容作废，见 forgetChanged。
- */
-function bashReadsSalesFile(command: string, start: string, succeeded: boolean, expected: string, scripts: Scripts): boolean {
-  const bodies: string[] = [];
-  const options = { pipefail: /\bpipefail\b/.test(command), errexit: /\bset\s+(?:.*\s)?-(?:\w*e|o\s+errexit)/.test(command) };
-  let cwd = start;
-  // 换到现在这个目录的 cd 没有证明成功过：相对路径要等命令自己成功了才算数
-  let guessed = false;
-  let read = false;
-  // 返回这段里有没有可能退出 shell（退出了，后面的就执行不到）。reached：这段本身一定执行到；status / shellStatus 同 outcomesOf
-  const walk = (code: string, reached: boolean, status: Known, shellStatus: Known): boolean => {
-    let left = false;
-    const lists = splitShell(code, bodies);
-    for (const [n, { pipelines, background }] of lists.entries()) {
-      const before = [cwd, guessed] as const;
-      const known = !background && n === lists.length - 1 ? status : undefined;
-      let ended = false;
-      for (const [i, { stages }] of pipelines.entries()) {
-        const { outcomes, ended: exits } = outcomesOf(pipelines, i, known, background ? undefined : shellStatus, options);
-        ended = exits;
-        if (![...outcomes].some((o) => o !== undefined)) continue;
-        const certain = reached && !left && !outcomes.has(undefined);
-        for (const [k, { text: stage, shaky }] of stages.entries()) {
-          const alone = stages.length === 1;
-          // 管道的状态只由最后一段决定：前面几段自己成没成功都说不准
-          const last = k === stages.length - 1;
-          const proven = last && certain && !outcomes.has(false);
-          const started = certain && (proven || !shaky);
-          const failed = last && !outcomes.has(true) && (alone || !options.pipefail);
-          const heredoc = bodies[Number(/[\s\S]*__HEREDOC_(\d+)__/.exec(stage)?.[1] ?? -1)] ?? '';
-          const group = /^\((?!\()([\s\S]*)\)[^()]*$/.exec(stage) ?? /^\{\s([\s\S]*)\}[^{}]*$/.exec(stage);
-          if (group) {
-            const outside = [cwd, guessed] as const;
-            const shared = stage.startsWith('{') && alone && !background;
-            const result = proven ? true : failed ? false : undefined;
-            const leaves = walk(group[1], started, result, shared ? shellStatus : result);
-            if (shared) left ||= leaves;
-            else [cwd, guessed] = outside;
-            continue;
-          }
-          const text = stage.replace(/__HEREDOC_\d+__/g, '').trim();
-          if (UNMODELED.test(text)) {
-            // 里面的 cd、改脚本、exit 有没有发生说不准
-            if (/\b(?:cd|pushd|popd)\b/.test(text)) cwd = UNKNOWN_DIR;
-            for (const key of scripts.keys()) if (text.includes(path.basename(key))) scripts.delete(key);
-            if (REWIRES.test(text) || (shellStatus ? /\bexit\b(?!\s+[1-9]\d?\b)/ : /\bexit\b/).test(text)) left = true;
-            continue;
-          }
-          judge(text, heredoc, { started, proven, failed, alone, background });
-          if (REWIRES.test(text) || (shaky && SPECIAL_BUILTIN.test(text))) left = true;
-        }
-      }
-      // 后台列表在子 shell 里跑，它的 cd、exit 不影响后面
-      if (background) [cwd, guessed] = before;
-      else if (ended) left = true;
-    }
-    return left;
-  };
-  const judge = (text: string, heredoc: string, run: { started: boolean; proven: boolean; failed: boolean; alone: boolean; background: boolean }) => {
-    // xargs 没收到输入就不跑
-    const ran = run.started && !run.failed && !/\bxargs\b/.test(text.replace(/'[^']*'|"(?:[^"\\]|\\.)*"/g, ''));
-    const credit = (reads: boolean) => { if (reads && ran) read = true; };
-    const words = commandWords(text);
+// 仅取输入、输出路径。分词与重定向来自现有解析器，操作符、退出码都不参与读表判定。
+// heredoc 正文按一个参数交给解释器，不能把脚本中的文字当成外层命令。
+function bashInputs(command: string, cwd: string, expected: string, state: SessionFiles): { linked: boolean; source: string } {
+  const bodies = new Map<string, string>();
+  const shell = command.replace(/<<(-?)[ \t]*['"]?(\w+)['"]?[ \t]*\n([\s\S]*?)^\t*\2[ \t]*$/gm, (_match, strip: string, _tag: string, body: string) => {
+    const key = `__stdin_${bodies.size}__`;
+    bodies.set(key, strip ? body.replace(/^\t+/gm, '') : body);
+    return ` ${key}`;
+  });
+  const { segments } = parseShellCommand(shell);
+  let linked = false;
+  let source = '';
+  const { scripts, extracts } = state;
+  for (const segment of segments) {
+    const stdin = segment.words.find(w => bodies.has(w));
+    const heredoc = stdin ? bodies.get(stdin) ?? '' : '';
+    const words = commandWords(segment.words.filter(w => !bodies.has(w)));
     const program = path.basename(words[0] ?? '');
-    if (/^(?:cd|pushd|popd)$/.test(program)) {
-      // 管道里的 cd 在子 shell 里；确定失败的 cd 没换目录
-      if (!run.alone || run.failed) return;
-      const dir = words.slice(1).find((w) => !w.startsWith('-'));
-      const target = program === 'popd' || dir === undefined ? UNKNOWN_DIR : path.resolve(cwd, dir);
-      if (target === cwd) return;
-      guessed = !run.proven || (guessed && !path.isAbsolute(dir ?? ''));
-      cwd = run.started ? target : UNKNOWN_DIR;
-      return;
+    if (program === 'cd') {
+      // 相对输入以命令开头的工作目录为基准。局部子 shell 的 cd 不改变外层目录。
+      if (/^\s*cd\s/.test(shell) && words[1]) cwd = path.resolve(cwd, words[1]);
+      continue;
     }
     const { argv, cwd: dir } = afterLauncher(words, program, cwd);
-    const readDir = guessed && !run.proven ? UNKNOWN_DIR : dir;
-    const args = argv.slice(1);
     const real = path.basename(argv[0] ?? '');
-    // 这条子命令改到的脚本，先前记下的内容作废；它自己用 heredoc / echo 写出的脚本按现在的目录记上
-    if (!INTERPRETER.test(real)) forgetChanged(scripts, { text, heredoc }, argv, dir, real);
-    for (const { file, code, append } of shellWrites(text, heredoc)) {
-      const key = path.resolve(dir, file);
-      const known = append || scripts.has(key);
-      recordScript(scripts, dir, file, code, append ? 'append' : 'whole');
-      const written = scripts.get(key);
-      // 写没写说不准：原来有内容的，现在是哪一份也说不准；原来没有的，跑它成功了才说明写了
-      if (written && (!run.started || run.background)) scripts.set(key, { ...written, partial: written.partial || known, unsure: true });
+    const args = argv.slice(1);
+    const targets = segment.redirects.map(r => path.resolve(dir, r.path));
+    const interpreter = INTERPRETER.test(real);
+    const inputs = [expected, ...extracts];
+    let reads: boolean;
+    if (interpreter && args[0] !== '-m') {
+      const lang = langOf(real);
+      const codes: string[] = [];
+      const rest: string[] = [];
+      for (let i = 0; i < args.length; i++) {
+        const arg = args[i] ?? '';
+        if (!arg.startsWith('-')) { rest.push(...args.slice(i)); break; }
+        if (arg.startsWith('--eval=')) codes.push(arg.slice('--eval='.length));
+        else if (INLINE_CODE_FLAGS[lang].has(arg)) codes.push(args[++i] ?? '');
+        else if (INTERPRETER_VALUED_FLAGS[lang].has(arg)) i++;
+      }
+      if (heredoc) codes.push(heredoc);
+      const script = !codes.length && rest[0] ? path.resolve(dir, rest[0]) : undefined;
+      forgetChanged(state, argv, dir, real, script ?? null, codes.join('\n'));
+      if (script) {
+        const recorded = scripts.get(script);
+        if (recorded && !recorded.partial && ['', lang].includes(scriptLang(script))) {
+          codes.push(recorded.code);
+          source += `\n${recorded.code}`;
+        }
+      }
+      const params = script ? scriptArgv(lang, real, rest) : argvOf(lang, real, rest);
+      reads = inputs.some(file => codeReads(codes, lang, { cwd: dir, args: params, script }, file) === 'yes');
+    } else {
+      forgetChanged(state, argv, dir, real);
+      const converter = interpreter ? args[1] ?? '' : real;
+      const operands = interpreter ? args.slice(2) : args;
+      const files = extractorFiles(converter, operands, dir);
+      reads = !(interpreter && converter === 'unzip') && files[0] === expected;
+      if (reads && files[1] && ['ssconvert', 'xlsx2csv'].includes(converter)) targets.push(files[1]);
+      // cat/head 只能读先前从本题导出的内容，不能把随便一个同轮文件当成来源。
+      if (['cat', 'head', 'tail', 'less', 'more'].includes(real)) {
+        reads = args.some(a => extracts.has(path.resolve(dir, a))) || segment.reads.some(r => extracts.has(path.resolve(dir, r.path)));
+      }
     }
-    if (!INTERPRETER.test(real)) { credit(extractorReads(real, args, readDir, expected)); return; }
-    // python -m 模块：只有解出表内容的模块才算，zipfile -l 只是列压缩包里的条目
-    if (args[0] === '-m') { credit(args[1] !== 'unzip' && extractorReads(args[1] ?? '', args.slice(2), readDir, expected)); return; }
-    const lang = langOf(real);
-    // 解释器开关里内联代码开关（python -c、node -e）或 --eval= 后面那个词是代码；第一个不以 - 开头的词起是脚本和它的参数
-    const codes: string[] = [];
-    const rest: string[] = [];
-    for (let i = 0; i < args.length; i++) {
-      const arg = args[i] ?? '';
-      if (!arg.startsWith('-')) { rest.push(...args.slice(i)); break; }
-      if (arg.startsWith('--eval=')) codes.push(arg.slice('--eval='.length));
-      else if (INLINE_CODE_FLAGS[lang].has(arg)) codes.push(args[++i] ?? '');
-      // 解释器开关（python -u -I、python -W ignore、node --require x）和开关自己的值都不是程序参数：不进 argv，
-      // 否则 python3 -u analyze.py 会把 -u 当成脚本、sys.argv[1] 错位一格
-      else if (INTERPRETER_VALUED_FLAGS[lang].has(arg)) i++;
+    linked ||= reads;
+    const destination = args.at(-1);
+    if (real === 'tee' && destination) targets.push(path.resolve(dir, destination));
+    for (const target of targets) {
+      extracts.delete(target);
+      if (reads && target !== '/dev/null') extracts.add(target);
+      // 保留脚本的写入顺序，以便核实随后解释器调用的输入操作数。
+      const code = heredoc || (real === 'echo' ? args.join(' ') : real === 'printf' ? args.slice(1).join('\n') : '');
+      if (code) recordScript(scripts, dir, target, code, shell.includes('>>') && scripts.has(target) ? 'append' : 'whole');
+      else scripts.delete(target);
     }
-    // 跑的是别的脚本、或者跑的是内联代码：命令里点到的脚本可能被它改了
-    const script = !codes.length && !heredoc && rest[0] ? path.resolve(dir, rest[0]) : null;
-    forgetChanged(scripts, { text, heredoc }, argv, dir, real, script, [...codes, heredoc].join('\n'));
-    // 内联代码（可以给多个 -e）；从标准输入给代码的 heredoc 也算内联
-    if (codes.length || heredoc) {
-      credit(codeReads([...codes, ...(heredoc ? [heredoc] : [])], lang, { cwd: readDir, args: argvOf(lang, real, rest) }, expected) === 'yes');
-    } else if (script !== null) {
-      const recorded = scripts.get(script);
-      // 底稿和之后的每次改动都在这次会话的事件里：按脚本内容判，里面确实把本题表读出来才算。
-      // 没有记录的、只有片段的（底稿不在事件里）都不算——python3 exists.py q1-sales.xlsx 只说明文件名被当参数传了
-      // 脚本按它自己的语言判：拿 node 跑 .py 跑不起来，里面的读取没有发生
-      credit(!!recorded && !recorded.partial && (!recorded.unsure || run.proven) && ['', lang].includes(scriptLang(script))
-        && codeReads([recorded.code], lang, { cwd: readDir, args: scriptArgv(lang, real, rest), script }, expected) === 'yes');
-    }
-  };
-  const status = succeeded || undefined;
-  walk(command, true, status, status);
-  return read;
+  }
+  return { linked, source };
 }
 
 function parseArgs(raw: unknown): Row | null {
@@ -1417,26 +1173,54 @@ function parseArgs(raw: unknown): Row | null {
   } catch { return null; }
 }
 
-/** begin 事件的 params_json 为准；缺了再按 tool_call_id 回查 messages.tool_calls 的参数。 */
-function callArgs(data: DbSnapshot, ids: string[], begin: Row | undefined): Row {
-  const fromEvent = parseArgs(begin?.params_json);
-  if (fromEvent && Object.keys(fromEvent).length) return fromEvent;
-  const callId = String(begin?.tool_call_id ?? '');
-  if (!callId) return {};
-  for (const m of inSessions(data.messages, ids)) {
-    const calls = parseArgs(m.tool_calls);
-    if (!Array.isArray(calls)) continue;
-    const hit = (calls as Row[]).find((c) => String(c.id ?? '') === callId);
-    if (hit) return parseArgs(hit.arguments) ?? {};
+// begin 才有 tool_call_id 和参数，complete 通常只有 execution_id 和状态。
+// 同一个会话里 ID 有歧义就不采信，其他会话的同名 ID 不影响这里。
+function uniqueRows(rows: Row[], key: string): Map<string, Row | null> {
+  const index = new Map<string, Row | null>();
+  for (const row of rows) {
+    const value = row[key];
+    if (typeof value === 'string' && value) index.set(value, index.has(value) ? null : row);
   }
-  return {};
+  return index;
+}
+
+function records(raw: unknown): Row[] {
+  const parsed = parseArgs(raw);
+  return Array.isArray(parsed) ? parsed.filter(row => row && typeof row === 'object') : [];
+}
+
+function completedCalls(data: DbSnapshot, id: string) {
+  const events = inSessions(data.toolEvents, [id]);
+  const begins = events.filter(e => e.phase === 'begin');
+  const byExecution = uniqueRows(begins, 'execution_id');
+  const byCall = uniqueRows(begins, 'tool_call_id');
+  const messages = inSessions(data.messages, [id]);
+  const calls = uniqueRows(messages.filter(m => m.role === 'assistant').flatMap(m => records(m.tool_calls)), 'id');
+  const results = uniqueRows(messages.filter(m => m.role === 'tool').flatMap(m =>
+    records(m.tool_results).map(row => ({ ...row, timestamp: m.timestamp }))), 'toolCallId');
+  const completed = events.filter(e => e.phase === 'complete');
+  const byCompletion = uniqueRows(completed, 'execution_id');
+  return completed.map(event => {
+    const begin = byExecution.get(String(event.execution_id));
+    const callId = String(begin?.tool_call_id ?? '');
+    const valid = begin && byCompletion.get(String(event.execution_id)) === event
+      && begin.tool_name === event.tool_name && byCall.get(callId) === begin
+      && (event.tool_call_id == null || event.tool_call_id === callId)
+      && !(Number(event.recorded_at) < Number(begin.recorded_at));
+    const call = calls.get(callId);
+    const direct = parseArgs(begin?.params_json);
+    const fallback = call?.name === event.tool_name ? parseArgs(call?.arguments) : null;
+    const args = direct && Object.keys(direct).length ? direct : fallback ?? {};
+    const match = results.get(callId);
+    const result = match && !(Number(match.timestamp) < Number(begin?.recorded_at)) ? match : null;
+    return { event, args, valid, result };
+  });
 }
 
 // 脚本内容：这次会话成功的工具事件里记下来的，按绝对路径找。Write 整份覆盖、Append 追加、Edit 按顺序逐条替换（applyEdits）、Bash 里 heredoc / echo 写出；
 // 被别的子命令改过的（forgetChanged）从这里面拿掉。
 // partial：手里只有片段（改过的那几段、追加的内容），底稿不在事件里——这样的不能当脚本内容来判
-// unsure：写它的那条子命令不一定执行到，跑它成功了才说明写了
-type Script = { code: string; partial: boolean; unsure?: boolean };
+type Script = { code: string; partial: boolean };
 type Scripts = Map<string, Script>;
 
 const recordScript = (scripts: Scripts, workspace: string, file: unknown, code: unknown, mode: 'whole' | 'append' | 'fragment') => {
@@ -1444,25 +1228,8 @@ const recordScript = (scripts: Scripts, workspace: string, file: unknown, code: 
   const key = path.resolve(workspace, file);
   const prev = scripts.get(key);
   // whole：这就是现在整份的内容；append / fragment：接在手里已有的内容后面
-  scripts.set(key, { code: prev && mode !== 'whole' ? `${prev.code}\n${code}` : code, partial: mode === 'fragment' || (mode !== 'whole' && (!prev || prev.partial)), unsure: mode !== 'whole' && prev?.unsure });
+  scripts.set(key, { code: prev && mode !== 'whole' ? `${prev.code}\n${code}` : code, partial: mode === 'fragment' || (mode !== 'whole' && (!prev || prev.partial)) });
 };
-
-/**
- * 一条子命令写出来的脚本文件和写进去的内容：heredoc（cat > a.py <<EOF …、tee -a a.py <<EOF …），
- * echo / printf 的定向输出（echo "import pandas as pd" > a.py；printf '%s\n' 一行一个参数）。append：追加而不是覆盖。
- */
-function shellWrites(text: string, heredoc: string): Array<{ file: string; code: string; append: boolean }> {
-  const out: Array<{ file: string; code: string; append: boolean }> = [];
-  for (const m of text.matchAll(/(>{1,2}|\btee\s+(-a\s+)?)\s*['"]?([^\s'";|&<>]+)/g)) if (heredoc && !m[3]?.startsWith('/dev/')) out.push({ file: m[3] ?? '', code: heredoc, append: m[1] === '>>' || Boolean(m[2]) });
-  const echo = /^(echo|printf)\s+((?:[^>"'\\]|\\.|"[^"\n]*"|'[^'\n]*')*?)\s*(>{1,2})\s*['"]?([^\s'";|&<>]+)$/.exec(text);
-  if (!echo) return out;
-  const words = shellWords(`echo ${echo[2] ?? ''}`);
-  // printf 的第一个参数是格式（%s 一行一个），格式和参数里的 \n 是转义（引号里 shell 不动它），换成真换行；echo 的 -n / -e 不是内容
-  const unescape = (w: string) => (echo[1] === 'printf' ? w.replace(/\\n/g, '\n') : w);
-  const lines = echo[1] === 'printf' ? (words.length > 2 ? (/^%s(?:\\n)?$/.test(words[1] ?? '') ? words.slice(2) : []) : words.slice(1)).map(unescape) : words.slice(1).filter((w) => !/^-[neE]+$/.test(w));
-  if (lines.length) out.push({ file: echo[4] ?? '', code: lines.join(echo[1] === 'printf' ? '\n' : ' '), append: echo[3] === '>>' });
-  return out;
-}
 
 /**
  * Edit 工具改脚本：按顺序把 old_text 换成 new_text（replace_all 换全部；new_text 留空是删掉），手里这份就是改完的样子。
@@ -1485,58 +1252,83 @@ function applyEdits(script: Script | undefined, edits: unknown): Script | undefi
   return cur;
 }
 
-/** 这次成功的工具调用是不是读了本题工作目录下的 q1-sales.xlsx：列目录（Glob / ls）、读别的表、只提到或探测这个文件都不算。 */
-function readsSalesFile(tool: string, args: Row, workspace: string, scripts: Scripts): boolean {
-  const expected = path.join(workspace, SALES_FILE);
-  if (tool === 'Read' || tool === 'ExcelAutomate') {
-    if (tool === 'ExcelAutomate' && !EXCEL_READ_ACTIONS.includes(String(args.action ?? ''))) return false;
-    const target = args.file_path ?? args.path;
-    return typeof target === 'string' && path.resolve(workspace, target.trim()) === expected;
-  }
-  // working_directory 换了起始目录；run_in_background 的成功只说明启动了
-  if (tool === 'Bash') return typeof args.command === 'string' && bashReadsSalesFile(args.command, path.resolve(workspace, String(args.working_directory ?? '').trim()), !args.run_in_background, expected, scripts);
-  return false;
+const MONTHLY = [120_000, 135_000, PEAK.amount, 98_000, 110_000, 102_000, 70_000, 76_000, 88_000];
+const COMPUTED = [...REGION_TOTALS.map(([, amount]) => amount), PEAK.amount];
+
+// 只取完整金额，不能把 1150000、150000.5 或 150000e2 的一部分当作 150000。
+// 先吞完整的千分位，保留 CSV 里的逗号分隔。参数中的数字分隔符也不能用来夹带答案。
+function salesNumbers(text: string): Set<number> {
+  const tokens = text.match(/(?<![\w.+-])[+-]?(?:\d{1,3}(?:[,，]\d{3})+|\d+)(?:\.\d+)?(?:[eE][+-]?\d+)?(?![\w.])/g) ?? [];
+  return new Set(tokens.filter(n => !/[eE]|\.\d*[1-9]/.test(n)).map(n => Number(n.replace(/[,，]/g, ''))));
 }
 
-/**
- * 本次会话（含后台子会话）里读到本题文件的成功工具调用；没有就返回 null，附带全部工具事件便于排查。
- * 事件按先后顺序处理：跑脚本的那条命令看到的是那一刻的脚本内容（之前 Write / Append / Edit 改完的样子，
- * 以及同一条命令里它前面的子命令用 heredoc / echo 写出的）。
- */
-function salesReadEvidence(data: DbSnapshot, ids: string[], workspace: string): string | null {
-  const events = inSessions(data.toolEvents, ids);
-  const begins = new Map(events.filter((e) => e.phase === 'begin').map((e) => [String(e.execution_id ?? ''), e]));
-  const scripts: Scripts = new Map();
-  for (const e of events) {
-    if (e.phase !== 'complete' || e.status !== 'success') continue;
-    const tool = String(e.tool_name);
-    const args = callArgs(data, ids, begins.get(String(e.execution_id ?? '')));
-    // 先记下这次写出的脚本内容，后面跑它的那条命令才查得到。工具参数按真实协议取：
-    // Write / Append 是 file_path + content；Edit 是 file_path + edits[{ old_text, new_text, replace_all? }]（每一项里也认老字段名 old_string / new_string；没有 edits 的调用工具直接报错）
-    if (tool === 'Write' || tool === 'Append') recordScript(scripts, workspace, args.file_path, args.content, tool === 'Write' ? 'whole' : 'append');
-    else if (tool === 'Edit') {
-      const key = typeof args.file_path === 'string' ? path.resolve(workspace, args.file_path) : null;
-      const next = applyEdits(key === null ? undefined : scripts.get(key), args.edits);
-      if (key !== null && next) scripts.set(key, next);
+function workbookData(output: string, parameters: string): boolean {
+  const values = salesNumbers(output);
+  const supplied = salesNumbers(parameters.replace(/\\[nrt]/g, ' ').replace(/(?<=\d)_(?=\d)/g, ''));
+  return [MONTHLY, COMPUTED].some(group => group.every(n => values.has(n) && !supplied.has(n)));
+}
+
+type SessionFiles = { scripts: Scripts; extracts: Set<string> };
+type ReadEvidence = { read: string } | { problem: string };
+
+/** dump 的 complete 行通常没有 tool_call_id。先在同一会话按 execution_id 找 begin，
+ * 再按 begin.tool_call_id 找 role=tool 的结果。子会话独立取证，不拼接不同调用的数值或文件。 */
+function salesReadEvidence(data: DbSnapshot, ids: string[], workspace: string): ReadEvidence {
+  let hasResult = false;
+  let hasData = false;
+  const expected = path.resolve(workspace, SALES_FILE);
+  for (const id of ids) {
+    const state: SessionFiles = { scripts: new Map(), extracts: new Set() };
+    for (const { event, args, valid, result } of completedCalls(data, id)) {
+      if (!valid || event.status !== 'success') continue;
+      const tool = String(event.tool_name);
+      if (tool === 'Write' || tool === 'Append' || tool === 'Edit') {
+        if (result && (result.success !== true || result.error)) continue;
+        if (typeof args.file_path !== 'string') continue;
+        const key = path.resolve(workspace, args.file_path);
+        state.extracts.delete(key);
+        if (tool === 'Edit') {
+          const next = applyEdits(state.scripts.get(key), args.edits);
+          if (next) state.scripts.set(key, next);
+        } else recordScript(state.scripts, workspace, key, args.content, tool === 'Write' ? 'whole' : 'append');
+        continue;
+      }
+      if (!READ_TOOLS.includes(tool) || (tool === 'ExcelAutomate' && !EXCEL_READ_ACTIONS.includes(String(args.action)))) continue;
+      if (!result) continue;
+      hasResult = true;
+      if (result.success !== true || result.error || typeof result.output !== 'string') continue;
+      const file = args.file_path ?? args.path;
+      let linked = false;
+      let parameters = JSON.stringify(args);
+      let output = result.output;
+      if (tool === 'Bash') {
+        if (typeof args.command !== 'string' || args.run_in_background) continue;
+        const cwd = path.resolve(workspace, String(args.working_directory ?? '').trim());
+        const input = bashInputs(args.command, cwd, expected, state);
+        linked = input.linked;
+        parameters += '\n' + input.source;
+        output = output.replace(/^\[cwd: [^\n]*\]\n/, '').split('\n[stderr]:')[0];
+      } else if (typeof file === 'string') {
+        const target = path.resolve(workspace, file.trim());
+        linked = target === expected || state.extracts.has(target);
+      }
+      if (!workbookData(output, parameters)) continue;
+      hasData = true;
+      if (linked) return { read: `${tool} ${String(file ?? args.command)}` };
     }
-    if (!READ_TOOLS.includes(tool)) continue;
-    if (readsSalesFile(tool, args, workspace, scripts)) return `${tool} ${String(args.file_path ?? args.path ?? args.command ?? '')}`;
   }
-  return null;
+  return { problem: hasData ? `返回数据没有关联到 ${SALES_FILE} 的输入` : hasResult ? '成功返回中没有工作簿数据（或参数已有证明用的数值）' : '缺少匹配的工具结果行' };
 }
 
 function describeToolCalls(data: DbSnapshot, ids: string[]): string {
-  const events = inSessions(data.toolEvents, ids);
-  const begins = new Map(events.filter((e) => e.phase === 'begin').map((e) => [String(e.execution_id ?? ''), e]));
-  const rows = events.filter((e) => e.phase === 'complete').map((e) => {
-    const args = callArgs(data, ids, begins.get(String(e.execution_id ?? '')));
-    return { ...e, target: String(args.file_path ?? args.path ?? args.command ?? args.pattern ?? '') };
-  });
+  const rows = ids.flatMap(id => completedCalls(data, id).map(({ event, args }) => ({
+    ...event, target: String(args.file_path ?? args.path ?? args.command ?? args.pattern ?? ''),
+  })));
   return describeRows(rows, ['tool_name', 'status', 'target']);
 }
 
 // 只用用户自己发的前台请求划分轮次。转后台时系统会往同一个会话里补写 user 消息（转述原请求、「后台任务…已完成」的唤醒），
-// 那不是新的一轮，拿它们当起点会把前面真实的读表切掉。子会话的任务消息不截断本轮；保留工具消息供 callArgs 回查。
+// 那不是新的一轮，拿它们当起点会把前面真实的读表切掉。子会话的任务消息不截断本轮；保留工具消息供 completedCalls 回查。
 function salesTurn(data: DbSnapshot, roots: string[], ids: string[]): DbSnapshot {
   const messages = inSessions(data.messages, ids);
   const start = messages.findLastIndex(m => roots.includes(String(m.session_id)) && isTurnOpeningMessage({
@@ -1586,7 +1378,7 @@ export const f10: FlowDef = {
         const allReplies = inSessions(data.messages, ids).filter((m) => m.role === 'assistant').map((m) => String(m.content ?? '')).join('\n');
         if (/审批请求超时|超时了，重新发起/.test(allReplies)) throw new Error(`回复是审批超时：${allReplies.replace(/\s+/g, ' ').trim().slice(0, 100)}`);
         const turn = salesTurn(data, env.sessionIds, ids);
-        if (!salesReadEvidence(turn, ids, env.server.workspace) && !env.scratch.clicks) env.note('模型没有去读表，只回了反问/说明（模型分支）');
+        if (!env.scratch.clicks && 'problem' in salesReadEvidence(turn, ids, env.server.workspace)) env.note('模型没有去读表，只回了反问/说明（模型分支）');
         const final = turn.messages.findLast(m => m.role === 'assistant' && !parseArgs(m.tool_calls)?.length);
         const reply = String(final?.content ?? '').trim();
         if (!reply || reply.endsWith('[cancelled]')) throw new Error('本轮没有交付完整回复');
@@ -1595,14 +1387,14 @@ export const f10: FlowDef = {
       },
     },
     {
-      text: '核对可观测量：工具事件确实读了本题的 q1-sales.xlsx（列目录不算），审批记录都是 ask-approved（没有超时/拒绝）。',
+      text: '核对可观测量：工具返回的数据来自本题的 q1-sales.xlsx（列目录不算），审批记录都是 ask-approved（没有超时/拒绝）。',
       run: (env) => expectDb(env, (d) => {
         const ids = family(d, env.sessionIds);
         const events = inSessions(d.toolEvents, ids);
         const turn = salesTurn(d, env.sessionIds, ids);
         const read = salesReadEvidence(turn, ids, env.server.workspace);
-        if (!read) return `没有读取本题 ${SALES_FILE} 的工具成功事件：\n${describeToolCalls(turn, ids)}`;
-        env.note(`读表证据：${read}`);
+        if ('problem' in read) return `没有读取本题 ${SALES_FILE} 的工具成功事件：${read.problem}\n${describeToolCalls(turn, ids)}`;
+        env.note(`读表证据：${read.read}`);
         env.note(events.some((e) => e.tool_name === 'delegate_task') ? '模型转后台（delegate_task）读表' : '模型在前台直接读表');
         const decisions = inSessions(d.permissionDecisions, ids);
         // 审批超时、或点了拒绝才算审批流程出问题；命令分析失败被系统直接拦下是另一回事（模型换了做法），只记下

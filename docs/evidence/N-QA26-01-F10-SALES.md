@@ -553,3 +553,55 @@ AssertionError: promise rejected "Error: 没有读取本题 q1-sales.xlsx 的工
 - [x] 验收④ 回归齐全并展示旧版错放、新版拒绝: 见“## 验收④”
 
 证据档位：static-contract + hermetic-protocol + fault-injection。Swarm CI 对最终提交的结果由队列记录，本文写作时为 CI 待核。
+
+## Rework r5 (2026-12-27)
+
+冻结版 462ffe9d48d941b6c70cf84369689c658c6df606 仍会把空输出判成读到了表。旧规则从整条命令成功倒推某一步是否执行，既看不出重定向失败，也区分不了压缩包里根本没有指定的工作表。保留前文每轮计数，本节更正 12 月 26 日验收②的结论。开工抓取的 `origin/main` 为 5ef4ee8676c938ef61f69d39fedad94edbfe62d7，沿用原分支。被测实现与测试的 Git blob 分别为 `21a28f7487ad10b157d493ca86b936f58cf7eff5` 和 `715809fffdd20f738fade083753482bb0d3b9f4d`。
+
+### 实际落库与判据
+
+先读 r1 指定的 `neo-realrun dump` 文件 `db-106.json`，共 31 个会话、571 条消息、198 行工具事件。下列为实际列名。
+
+```text
+messages 571 ['id', 'session_id', 'role', 'content', 'timestamp', 'tool_calls', 'tool_results', 'responses_output', 'attachments', 'compaction', 'metadata', 'is_meta', 'visibility', 'hidden_by_rewind_id', 'hidden_at', 'thinking', 'effort_level', 'synced_at', 'content_parts', 'author_user_id']
+toolEvents 198 ['id', 'execution_id', 'session_id', 'tool_name', 'summary', 'params_json', 'phase', 'status', 'error', 'origin', 'tool_call_id', 'replay_safety', 'recorded_at']
+```
+
+`role=tool` 的 `tool_results` 是 JSON 数组字符串。成功项实见 `toolCallId, success, output, duration, metadata`，其中 `output` 是字符串。失败项实见 `toolCallId, success, error, duration, metadata`。同一会话中，`complete` 的 `tool_call_id` 和 `params_json` 均为空，先用 `execution_id` 回到 `begin`，再用 `begin.tool_call_id = result.toolCallId` 取值。例子中 `call_75eb4e107ba046e68b5ad88b` 关联 `c03fa5ec-b6c5-46df-a4d6-2fcfdd4bff1d`，输入为 `{"action":"read","file_path":"q1-sales.xlsx"}`，返回含三行九笔金额。快照已有该列，无需数据库旁路。
+
+在 `family()` 的每个会话内独立关联本轮事件和返回。只接受单次成功返回中的九笔月额，或三区合计及峰值，排除参数自带的证明数字。沿用文件输入操作数检查，导出转读还要匹配临时路径。删除 shell 分支、状态和取反推演。参照 [SpreadsheetBench 的失败条件](https://github.com/RUCKBReasoning/SpreadsheetBench/blob/main/evaluation/evaluation.py#L123-L163)，缺结果或数据不完整均拒绝。测试独立造表，无在线数据依赖。
+
+### 命令与观察
+
+`T` 是 `MQ_HEAVY_LOCAL=1 npx vitest run --maxWorkers=2 tests/unit/scripts/e2eCoreAttachmentFlow.test.ts`。`X` 是 `unzip -p q1-sales.xlsx xl/worksheets/sheet1.xml`，`L` 是 `ls q1-sales.xlsx`。实际工作簿由 `writeSalesXlsx` 写入独立临时目录，Bash 命令及 Python 标准库计算取实际输出，Excel 走 `executeExcelAutomate` 读动作。真实步骤 3 先检查完整答复，步骤 4 再检查证据。下表每组均符合预期。
+
+| 命令或输入 | 预期 | 观察 |
+| --- | --- | --- |
+| 冻结版 T 加 `-t 'persisted workbook results'` | 先复现误放 | 75 个新增用例中 60 红、15 绿，原 582 个未选入 |
+| `X > .; true`、`! X-not-there; true` | 拒绝 | 退出码均为 0、标准输出均 0 字节，冻结版均误放，新版均拒绝 |
+| 上轮 fuzz 种子 502、503、504 的缺失成员 `m` | 拒绝 | 2 + 1 + 8 条从原生成器复取，逐条执行。完整答复和合成成功事件下冻结版 11 条误放，新版 11 条拒绝 |
+| `L \|\| X`、`! false \|\| X`、`! L && X; true`、仅 L | 拒绝 | 标准输出分别 14、0、14、14 字节，均未取到工作表 |
+| `X`、`X; true`、`L && X` | 通过 | 标准输出 956、956、970 字节，均通过 |
+| 条件读取、相同参数与成功事件 | 只接受有数据的返回 | 开关关时拒绝，开时通过。若只重定向到文件，两次都拒绝，下一次读出该文件才通过 |
+| Excel 表格、Python 明细或仅合计和峰值、子会话 | 通过 | 原始表格、XML、整数、千分位与小数尾零均通过 |
+| 没有结果、空值、跨会话或跨调用、工具失败、参数带答案、两个不完整返回、其他文件、导出后被覆盖 | 拒绝 | 分别在步骤 4 拒绝，文件名作为转换输出也被拒绝 |
+| T，保持测试不变，只换回冻结版 / 抓取的主线实现 | 回归变红 | 64 失败、596 通过 / 396 失败、264 通过。失败数包含诊断不匹配，不等于误放数 |
+| 从备份恢复并 `cmp`，再次 T | 全绿 | 660 通过、0 失败、0 跳过，含原 582 个和新增 78 个 |
+| `python3 -I ~/work/fleet-console/mini/bin/mq-focus.py tests/scripts tests/unit/scripts/e2eCoreAttachmentFlow.test.ts` | 受影响用例通过 | 8 文件，733 通过、0 失败、6 个已有签名条件用例跳过，155 文件交 Swarm CI |
+| `npx eslint --no-config-lookup --config eslint.config.js scripts/e2e-core/attachmentFlow.ts tests/unit/scripts/e2eCoreAttachmentFlow.test.ts` | 无违规 | 退出 0 |
+| `db-106.json` 三会话原样回放步骤 3、4 | 三条均通过 | 三条均取到 ExcelAutomate 表数据，结果如下 |
+
+```text
+session_1797926007653_17abb3e7 step3=PASS step4=PASS 读表证据：ExcelAutomate q1-sales.xlsx
+session_1797926060245_dce36b2c step3=PASS step4=PASS 读表证据：ExcelAutomate q1-sales.xlsx
+session_1797926124598_a774522d step3=PASS step4=PASS 读表证据：ExcelAutomate q1-sales.xlsx
+db-106.json F10 passed=3 failed=0
+```
+
+### 验收②更正与范围
+
+- [x] 步骤 3 只查最终交付，华东 3 月 150000，华东、华北、华南分别 405000、310000、234000。步骤 4 独立查本轮同一调用的实际返回。完整答复配空结果也失败。
+- 当前证据能证明记录中有对应输入和成组数据，不能证明任意程序逐字节的数据来源。无法解析的动态路径、没有可追溯导出路径的中间文件、只写文件没有返回数据均不计。历史跨平台解释器命令保留为合成快照，未逐个安装运行。日志中的一条必败命令本机退出 9，另测了失败结果及外层报成功两种情形。
+- 规则只用于 F10 评判。未改答复解析、原题、审批、超时、终态检查或任何模型可见文本。无提示词版本或收据改动。之前本单已用本机 typecheck 次数，本轮由队列 CI 核对最终提交。CI 待核。
+
+证据档位：static-contract + hermetic-protocol + fault-injection + real-runtime（限本地工作簿、命令与 Excel 读取。历史会话为回放，不代表新模型真跑）。
