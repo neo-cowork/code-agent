@@ -451,8 +451,10 @@ export class SessionCommandCenter {
     if (this.completions.has(resolution.task.id)) return { outcome: 'missing' };
     const task = resolution.task;
     if (task.status === 'queued') {
-      await this.settle(task, 'cancelled', '任务在开始前被取消。');
-      return { outcome: 'resolved', task: { ...task } };
+      // resolve() returns a copy. Settle the stored row, or a slot that opens now still starts the task.
+      const stored = this.tasks(sessionId).get(task.id) ?? task;
+      await this.settle(stored, 'cancelled', '任务在开始前被取消。');
+      return { outcome: 'resolved', task: { ...stored } };
     }
     if (this.shellHold.isHeld(task.id)) {
       const live = this.tasksBySession.get(sessionId)?.get(task.id);

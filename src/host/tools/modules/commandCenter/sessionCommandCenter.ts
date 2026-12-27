@@ -128,6 +128,12 @@ function unchangedTaskMeta(outcome: 'not_created' | 'missing' | 'ambiguous', sho
   return { sessionTask: { outcome, ...(shortName ? { shortName } : {}), tasks: [] } };
 }
 
+/** Whether the task has stopped or was only asked to. `tasks` stays empty because it lists the tasks a call sent out. */
+function cancelledTaskMeta(task: SessionCommandTask): Record<string, unknown> {
+  const outcome = task.status === 'cancelled' ? 'cancelled' : 'cancelling';
+  return { sessionTask: { outcome, taskId: task.id, shortName: task.shortName, tasks: [] } };
+}
+
 async function permit(
   schemaName: string,
   args: Record<string, unknown>,
@@ -559,7 +565,11 @@ export async function executeCancelTask(
     return { ok: true, output: describeReferenceFailure(result, '取消', session), meta: unchangedTaskMeta(result.outcome) };
   }
   const verb = result.task.status === 'cancelled' ? '已取消' : '正在取消';
-  return { ok: true, output: `${verb}「${result.task.shortName}」；只有后台结果回来后才能说它已经停下。` };
+  return {
+    ok: true,
+    output: `${verb}「${result.task.shortName}」；只有后台结果回来后才能说它已经停下。`,
+    meta: cancelledTaskMeta(result.task),
+  };
 }
 
 export async function executeTaskStatus(

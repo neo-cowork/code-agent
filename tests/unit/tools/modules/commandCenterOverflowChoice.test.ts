@@ -521,6 +521,51 @@ describe('delegate_task overflow choice in host', () => {
     expect(getSessionCommandCenter().list(session)).toHaveLength(2);
   });
 
+  it('production cancel handler tells a task that is still stopping from one cancelled before it started', async () => {
+    const session = 'session-cancel-receipts';
+    const handler = await delegateTaskModule.createHandler();
+    const cancelHandler = await cancelTaskModule.createHandler();
+    await handler.execute(taskArgs(1), toolContext(session), allow);
+    await handler.execute(taskArgs(2), toolContext(session), allow);
+    promptMock.mockResolvedValueOnce({ status: 'answered', response: { requestId: 'queue', answers: { 任务已满: '排队' } } });
+    await handler.execute(taskArgs(3), toolContext(session), allow);
+    const [running, , queued] = getSessionCommandCenter().list(session);
+    expect([running.status, queued.status]).toEqual(['running', 'queued']);
+
+    // The run accepted the stop. The event that confirms it has not arrived.
+    fakeManager.cancelBackgroundTask.mockResolvedValueOnce(true);
+    const stopping = await cancelHandler.execute({ target: '任务1' }, toolContext(session), allow);
+    const cancelled = await cancelHandler.execute({ target: '任务3' }, toolContext(session), allow);
+
+    assert(stopping.ok && cancelled.ok);
+    expect(stopping.meta).toEqual({ sessionTask: { outcome: 'cancelling', taskId: running.id, shortName: '任务1', tasks: [] } });
+    expect(cancelled.meta).toEqual({ sessionTask: { outcome: 'cancelled', taskId: queued.id, shortName: '任务3', tasks: [] } });
+    const after = getSessionCommandCenter().list(session);
+    expect(after[0].status).not.toBe('cancelled');
+    expect(after[2].status).toBe('cancelled');
+  });
+
+  it('a queued task the user cancelled does not start when a running one stops at the same moment', async () => {
+    const session = 'session-cancel-queued-race';
+    const handler = await delegateTaskModule.createHandler();
+    const cancelHandler = await cancelTaskModule.createHandler();
+    await handler.execute(taskArgs(1), toolContext(session), allow);
+    await handler.execute(taskArgs(2), toolContext(session), allow);
+    promptMock.mockResolvedValueOnce({ status: 'answered', response: { requestId: 'queue', answers: { 任务已满: '排队' } } });
+    await handler.execute(taskArgs(3), toolContext(session), allow);
+    const queued = getSessionCommandCenter().list(session)[2];
+
+    // The stop of the first task is confirmed at once and frees its place.
+    await cancelHandler.execute({ target: '任务1' }, toolContext(session), allow);
+    const cancelled = await cancelHandler.execute({ target: '任务3' }, toolContext(session), allow);
+
+    assert(cancelled.ok);
+    expect(cancelled.meta).toMatchObject({ sessionTask: { outcome: 'cancelled', taskId: queued.id } });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(getSessionCommandCenter().list(session).map((task) => task.status)).toEqual(['cancelled', 'running', 'cancelled']);
+    expect(fakeManager.startBackgroundTask.mock.calls.map(([taskId]) => taskId)).not.toContain(queued.id);
+  });
+
   it('production handler adds the exact task id to accepted and queued receipts', async () => {
     const session = 'session-production-receipts';
     const handler = await delegateTaskModule.createHandler();

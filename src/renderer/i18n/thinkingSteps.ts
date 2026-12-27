@@ -31,6 +31,27 @@ export const thinkingStepsZh = {
         ambiguous: '符合的任务不止一个，要先说明是哪一个',
       },
     },
+    taskCommand: {
+      named: '{action}：{name}',
+      asked: {
+        delegate_task: '已要求派出后台任务',
+        steer_task: '已要求调整后台任务',
+        cancel_task: '已要求取消后台任务',
+      },
+      queued: '后台任务已加入排队',
+      reused: '没有重复派出后台任务',
+      reusedReasons: {
+        queued: '同一项任务已经在排队',
+        running: '同一项任务已经在进行',
+        completed: '同一项任务之前已经做完',
+      },
+      cancelled: '取消了后台任务',
+      cancelProgress: {
+        waiting: '还在等它停下',
+        completed: '停下之前它已经做完',
+        ended: '停下之前它已经结束',
+      },
+    },
     glob: {
       running: {
         extension: '正在查找 .{extension} 文件',
@@ -82,6 +103,27 @@ export const thinkingStepsEn = {
         not_created: 'Background work is already full, and this task was not queued',
         missing: 'No matching task is in progress',
         ambiguous: 'More than one task matches, so say which one',
+      },
+    },
+    taskCommand: {
+      named: '{action}: {name}',
+      asked: {
+        delegate_task: 'Asked to start a background task',
+        steer_task: 'Asked to adjust a background task',
+        cancel_task: 'Asked to cancel a background task',
+      },
+      queued: 'Queued a background task',
+      reused: 'Background task not started again',
+      reusedReasons: {
+        queued: 'The same task is already queued',
+        running: 'The same task is already in progress',
+        completed: 'The same task was already finished',
+      },
+      cancelled: 'Cancelled a background task',
+      cancelProgress: {
+        waiting: 'Waiting for it to stop',
+        completed: 'It finished before it could stop',
+        ended: 'It ended before it could stop',
       },
     },
     glob: {

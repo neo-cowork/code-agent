@@ -27,6 +27,7 @@ vi.mock('../../../src/renderer/components/features/chat/ToolStepGroup', () => ({
 }));
 
 import { useAppStore, type DisclosureLevel } from '../../../src/renderer/stores/appStore';
+import { useSessionStore } from '../../../src/renderer/stores/sessionStore';
 import { projectTurns } from '../../../src/renderer/hooks/useTurnProjection';
 import { TurnCard } from '../../../src/renderer/components/features/chat/TurnCard';
 
@@ -97,6 +98,9 @@ type StepCall = Pick<ToolCall, 'name' | 'arguments'> & {
 };
 
 /** Real turn projection, so a failure followed by a success carries `recovered`. */
+// Receipt of a task that was sent out, as delegate_task stores it.
+const DISPATCHED = { sessionTask: { outcome: 'accepted', tasks: [{ taskId: 'task-0', shortName: '后台任务', status: 'running' }] } };
+
 function projectStepTurn(calls: StepCall[]): TraceTurn {
   const toolCalls = calls.map(({ name, arguments: args, result }, index) => ({
     id: `c-${index}`,
@@ -144,6 +148,7 @@ function setupStore(language: 'zh' | 'en', disclosureLevel: DisclosureLevel = 's
 afterEach(() => {
   cleanup();
   setupStore('zh', 'standard');
+  useSessionStore.setState({ messages: [] });
   vi.useRealTimers();
 });
 
@@ -302,7 +307,7 @@ describe('ThinkingDigestBanner — steps mode (Acceptance ①②③)', () => {
           short_name: 'contract_lane',
           lane_key: 'lane_1',
           submission_key: 'sub_1',
-        }, { success: true, result: 'ok' }),
+        }, { success: true, result: 'ok', metadata: DISPATCHED }),
         makeToolNode('t-hidden', 'Read', { file_path: 'ghost.pdf' }, { _streaming: true }),
         makeToolNode('t-done', 'attempt_completion', { summary: 'done' }, { success: true, result: 'ok' }),
         { id: 'a-final', type: 'assistant_text', content: '合同共 3 页，已整理完成。', timestamp: BASE_TIME + 2_500 } as TraceNode,
@@ -538,12 +543,12 @@ describe('ThinkingDigestBanner — steps mode (Acceptance ①②③)', () => {
           makeToolNode('t-browser-run', 'browser_action', { action: 'navigate', url: `file://${uploadDir}/周报.html` }),
           makeToolNode('t-fetch-fail', 'WebFetch', { url: `file://${uploadDir}/周报.html` }, { success: false, result: '' }),
           makeToolNode('t-grep', 'Grep', { pattern: `${uploadDir}/合同.pdf` }, { success: true, result: 'ok' }),
-          makeToolNode('t-delegate', 'delegate_task', { description: `整理 ${uploadDir}/合同.pdf 的要点` }, { success: true, result: 'ok' }),
+          makeToolNode('t-delegate', 'delegate_task', { description: `整理 ${uploadDir}/合同.pdf 的要点` }, { success: true, result: 'ok', metadata: DISPATCHED }),
           makeToolNode('t-fetch-interrupted', 'WebFetch', { url: 'file:///Users/someone/.code-agent/uploads/u1/%E9%A1%B9%E7%9B%AE%20%E5%91%A8%E6%8A%A5.pdf' }, {
             success: false,
             result: 'No result was recorded because the process crashed',
           }),
-          makeToolNode('t-home', 'delegate_task', { description: '整理 ~/Downloads/资料 2026/项目 周报.pdf 的要点' }, { success: true, result: 'ok' }),
+          makeToolNode('t-home', 'delegate_task', { description: '整理 ~/Downloads/资料 2026/项目 周报.pdf 的要点' }, { success: true, result: 'ok', metadata: DISPATCHED }),
           makeToolNode('t-win', 'Grep', { pattern: 'C:\\Users\\someone\\My Docs\\报价单.xlsx' }, { success: true, result: 'ok' }),
           makeToolNode('t-reason', 'WebFetch', { url: 'https://example.com/a' }, {
             success: false,
@@ -610,7 +615,7 @@ describe('ThinkingDigestBanner — steps mode (Acceptance ①②③)', () => {
         [
           { id: 'r-r4', type: 'assistant_text', content: '', timestamp: BASE_TIME + 100, reasoning: LEAKY_REASONING } as TraceNode,
           ...cases.map(([description], index) => (
-            makeToolNode(`t-r4-${index}`, 'delegate_task', { description }, { success: true, result: 'ok' })
+            makeToolNode(`t-r4-${index}`, 'delegate_task', { description }, { success: true, result: 'ok', metadata: DISPATCHED })
           )),
         ],
         { status: 'completed' },
@@ -632,7 +637,7 @@ describe('ThinkingDigestBanner — steps mode (Acceptance ①②③)', () => {
         [
           { id: 'r-r2-web', type: 'assistant_text', content: '', timestamp: BASE_TIME + 100, reasoning: LEAKY_REASONING } as TraceNode,
           makeToolNode('t-web', 'WebFetch', { url: 'https://example.com/docs/a.pdf' }, { success: true, result: 'ok' }),
-          makeToolNode('t-and-or', 'delegate_task', { description: '核对合同 和/或 附件' }, { success: true, result: 'ok' }),
+          makeToolNode('t-and-or', 'delegate_task', { description: '核对合同 和/或 附件' }, { success: true, result: 'ok', metadata: DISPATCHED }),
         ],
         { status: 'completed' },
       );
@@ -896,6 +901,118 @@ describe('ThinkingDigestBanner — steps mode (Acceptance ①②③)', () => {
       ]);
       expect(screen.getByTestId('thinking-digest').querySelector('button')?.textContent)
         .toBe(language === 'zh' ? '执行过程 · 2 步' : 'Steps · 2');
+    },
+  );
+
+  const taskCall = (name: string, args: Record<string, unknown>, sessionTask?: Record<string, unknown>): StepCall => (
+    { name, arguments: args, result: { success: true, output: 'opaque receipt', ...(sessionTask ? { metadata: { sessionTask } } : {}) } }
+  );
+  const cancelling = taskCall('cancel_task', { target: '1' }, { outcome: 'cancelling', taskId: 'task-1', shortName: '整理合同', tasks: [] });
+  const listed = (status: string) => [{ taskId: 'task-1', shortName: '整理合同', status }];
+  const progressCases: Array<{ name: string; call: StepCall; later?: 'completed' | 'failed' | 'cancelled'; state: string; zh: string; en: string }> = [
+    {
+      name: 'a task put in the queue',
+      call: taskCall('delegate_task', taskArgs, { outcome: 'queued', tasks: listed('queued') }),
+      state: 'done',
+      zh: '后台任务已加入排队：整理 合同.pdf 的要点',
+      en: 'Queued a background task: 整理 合同.pdf 的要点',
+    },
+    {
+      name: 'a repeated request for a running task',
+      call: taskCall('delegate_task', taskArgs, { outcome: 'reused', tasks: listed('running') }),
+      state: 'not-run',
+      zh: '没有重复派出后台任务：整理 合同.pdf 的要点 · 同一项任务已经在进行',
+      en: 'Background task not started again: 整理 合同.pdf 的要点 · The same task is already in progress',
+    },
+    {
+      name: 'a repeated request for a queued task',
+      call: taskCall('delegate_task', taskArgs, { outcome: 'reused', tasks: listed('queued') }),
+      state: 'not-run',
+      zh: '没有重复派出后台任务：整理 合同.pdf 的要点 · 同一项任务已经在排队',
+      en: 'Background task not started again: 整理 合同.pdf 的要点 · The same task is already queued',
+    },
+    {
+      name: 'a repeated request for a finished task',
+      call: taskCall('delegate_task', taskArgs, { outcome: 'reused', tasks: listed('completed') }),
+      state: 'not-run',
+      zh: '没有重复派出后台任务：整理 合同.pdf 的要点 · 同一项任务之前已经做完',
+      en: 'Background task not started again: 整理 合同.pdf 的要点 · The same task was already finished',
+    },
+    {
+      name: 'a running task that was only asked to stop',
+      call: cancelling,
+      state: 'done',
+      zh: '已要求取消后台任务：整理合同 · 还在等它停下',
+      en: 'Asked to cancel a background task: 整理合同 · Waiting for it to stop',
+    },
+    {
+      name: 'a stop that the task result confirmed later',
+      call: cancelling,
+      later: 'cancelled',
+      state: 'done',
+      zh: '取消了后台任务：整理合同',
+      en: 'Cancelled a background task: 整理合同',
+    },
+    {
+      name: 'a task that finished before it could stop',
+      call: cancelling,
+      later: 'completed',
+      state: 'done',
+      zh: '已要求取消后台任务：整理合同 · 停下之前它已经做完',
+      en: 'Asked to cancel a background task: 整理合同 · It finished before it could stop',
+    },
+    {
+      name: 'a task that failed before it could stop',
+      call: cancelling,
+      later: 'failed',
+      state: 'done',
+      zh: '已要求取消后台任务：整理合同 · 停下之前它已经结束',
+      en: 'Asked to cancel a background task: 整理合同 · It ended before it could stop',
+    },
+    {
+      name: 'a queued task cancelled before it started',
+      call: taskCall('cancel_task', { target: '1' }, { outcome: 'cancelled', taskId: 'task-1', shortName: '整理合同', tasks: [] }),
+      state: 'done',
+      zh: '取消了后台任务：整理合同',
+      en: 'Cancelled a background task: 整理合同',
+    },
+    {
+      name: 'an old dispatch without a recorded result',
+      call: taskCall('delegate_task', taskArgs),
+      state: 'done',
+      zh: '已要求派出后台任务：整理 合同.pdf 的要点',
+      en: 'Asked to start a background task: 整理 合同.pdf 的要点',
+    },
+    {
+      name: 'an old cancellation without a recorded result',
+      call: taskCall('cancel_task', { target: '1' }),
+      state: 'done',
+      zh: '已要求取消后台任务',
+      en: 'Asked to cancel a background task',
+    },
+    {
+      name: 'new instructions for a task',
+      call: taskCall('steer_task', { target: '1', instruction: 'x' }),
+      state: 'done',
+      zh: '已要求调整后台任务',
+      en: 'Asked to adjust a background task',
+    },
+  ];
+
+  it.each(progressCases.flatMap((entry) => languages.map((language) => ({ ...entry, language }))))(
+    '① r7: a task command shows how far it got ($language): $name',
+    ({ call, later, language, state, ...expected }) => {
+      setupStore(language, 'standard');
+      const result = (taskId: string, status: 'completed' | 'failed' | 'cancelled'): Message => ({
+        id: `r-${taskId}`, role: 'system', content: '', timestamp: BASE_TIME + 9_000,
+        metadata: { backgroundTaskResult: { source: 'agent-result', taskId, shortName: '整理合同', status, summary: '' } },
+      });
+      // Another task with the same name ended as well. Its result must not be used.
+      useSessionStore.setState({ messages: [result('task-other', 'cancelled'), ...(later ? [result('task-1', later)] : [])] });
+      expect(openStepRows(projectStepTurn([call, accepted]))).toEqual([
+        { state, text: expected[language] },
+        { state: 'done', text: language === 'zh' ? '派出后台任务：整理 合同.pdf 的要点' : 'Started background task: 整理 合同.pdf 的要点' },
+      ]);
     },
   );
 

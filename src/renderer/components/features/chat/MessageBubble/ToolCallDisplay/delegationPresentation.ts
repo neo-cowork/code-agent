@@ -324,25 +324,32 @@ export function deriveDelegationPresentation(
   return { ...presentation, retryTitle };
 }
 
-type UnchangedTaskOutcome = 'declined' | 'not_created' | 'missing' | 'ambiguous';
-const UNCHANGED_TASK_OUTCOMES: ReadonlySet<unknown> = new Set<UnchangedTaskOutcome>(['declined', 'not_created', 'missing', 'ambiguous']);
+const TASK_COMMAND_OUTCOMES = [
+  'accepted', 'queued', 'reused', 'declined', 'not_created', 'missing', 'ambiguous', 'cancelling', 'cancelled',
+] as const;
+type TaskCommandOutcome = typeof TASK_COMMAND_OUTCOMES[number];
 
-/** A successful task command that started or changed no task. Never infer it from translated output. */
-export function unchangedTaskReceipt(
+/** What a successful task command did, as the host recorded it. Never infer it from translated output. */
+export function taskCommandReceipt(
   metadata: Record<string, unknown> | undefined,
-): { outcome: UnchangedTaskOutcome; name: string } | undefined {
-  const receipt = metadata?.sessionTask as { outcome?: unknown; shortName?: unknown } | undefined;
-  if (!UNCHANGED_TASK_OUTCOMES.has(receipt?.outcome)) return undefined;
+): { outcome: TaskCommandOutcome; name: string; taskId: string; taskStatus: string } | undefined {
+  const receipt = metadata?.sessionTask as { outcome?: unknown; shortName?: unknown; taskId?: unknown; tasks?: unknown } | undefined;
+  const outcome = TASK_COMMAND_OUTCOMES.find((known) => known === receipt?.outcome);
+  if (!outcome) return undefined;
+  const task = Array.isArray(receipt?.tasks) ? receipt.tasks[0] as { shortName?: unknown; status?: unknown } | undefined : undefined;
+  const text = (value: unknown) => (typeof value === 'string' ? value.trim() : '');
   return {
-    outcome: receipt?.outcome as UnchangedTaskOutcome,
-    name: typeof receipt?.shortName === 'string' ? receipt.shortName.trim() : '',
+    outcome,
+    name: text(receipt?.shortName) || text(task?.shortName),
+    taskId: text(receipt?.taskId),
+    taskStatus: text(task?.status),
   };
 }
 
 // A declined request has no task ID or ledger row.
 export function declinedTaskName(name: string, metadata: Record<string, unknown> | undefined): string | undefined {
   if (name !== 'delegate_task') return;
-  const receipt = unchangedTaskReceipt(metadata);
+  const receipt = taskCommandReceipt(metadata);
   if (receipt?.outcome === 'declined' && receipt.name) return displayPaths(receipt.name);
 }
 

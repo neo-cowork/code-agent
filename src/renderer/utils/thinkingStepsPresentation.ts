@@ -1,12 +1,14 @@
 import { useMemo } from 'react';
+import { useShallow } from 'zustand/react/shallow';
 import type { TraceNode } from '@shared/contract/trace';
-import type { ToolCall } from '@shared/contract';
+import type { Message, ToolCall } from '@shared/contract';
 import { findConnectorIdForToolName } from '@shared/contract/workbenchTools';
 import { humanizeInternalText } from '@shared/humanizeInternalText';
 import { cloudBudgetReason } from '@shared/i18n/cloudBudget';
 import type { Translations } from '../i18n';
 import { interpolatePlural } from '../i18n/interpolate';
 import { useAppStore } from '../stores/appStore';
+import { useSessionStore } from '../stores/sessionStore';
 import { useApprovalPresentation, useToolCallTerminalResolver } from '../hooks/useToolCallTerminalResolver';
 import { useEnvParkedStep } from '../hooks/useEnvParkedTarget';
 import { traceTerminalToolCall } from './toolCallTerminalState';
@@ -25,7 +27,7 @@ import { getToolPreflightKind, toolPreflightCopy } from './toolPreflightPresenta
 import { readHelperOutcomes } from './helperOutcomeCopy';
 import { getHumanToolLabel } from './toolHumanLabel';
 import { computerStepLabelArgs } from './computerStepApp';
-import { unchangedTaskReceipt } from '../components/features/chat/MessageBubble/ToolCallDisplay/delegationPresentation';
+import { taskCommandReceipt } from '../components/features/chat/MessageBubble/ToolCallDisplay/delegationPresentation';
 
 type ThinkingStepState =
   | 'running'
@@ -281,15 +283,19 @@ function prefixConnectorIfNeeded(name: string, step: string, t: Translations): s
   return step.startsWith(`${connector} · `) ? step : `${connector} · ${step}`;
 }
 
+type TaskResultStatus = NonNullable<NonNullable<Message['metadata']>['backgroundTaskResult']>['status'];
+
 /**
- * The host also answers with success when it started or changed nothing: the user declined the
- * task, no task matched, or the budget stopped it. Such a call did not do what its name says.
+ * Success only means the host answered. What a task command did (started, queued, reused, declined,
+ * no match, still stopping) is in its receipt. Without a receipt the row says what was asked, not that it happened.
+ * `taskResult` is the later result of a task that was still stopping when the call returned.
  */
-function describeUnchangedCall(
+function describeTaskCommand(
   toolCall: NonNullable<TraceNode['toolCall']>,
   args: Record<string, unknown> | undefined,
   t: Translations,
   language: 'zh' | 'en',
+  taskResult: TaskResultStatus | undefined,
 ): Pick<ThinkingStepRow, 'state' | 'label'> | undefined {
   const { name, success, result: output, metadata } = toolCall;
   if (success !== true) return undefined;
@@ -299,19 +305,44 @@ function describeUnchangedCall(
     const action = humanizeToolStep(name, args, t, undefined, 'failed');
     return { state: 'failed', label: `${action} · ${cloudBudgetReason(block, language)}` };
   }
-  const receipt = unchangedTaskReceipt(metadata);
-  if (!receipt) return undefined;
-  const copy = t.thinkingSteps.unchangedTask;
-  const reason = receipt.outcome === 'declined'
-    ? t.chat.delegationReceipt.declinedDetail
-    : copy.reasons[receipt.outcome];
-  if (name === 'delegate_task') {
-    const title = receipt.name || (typeof args?.title === 'string' ? args.title.trim() : '');
-    const action = t.chat.delegationReceipt.headlines.declined.replace('{name}', () => title);
-    return { state: 'not-run', label: `${action} · ${reason}` };
+  if (name !== 'delegate_task' && name !== 'steer_task' && name !== 'cancel_task') return undefined;
+
+  const copy = t.thinkingSteps.taskCommand;
+  const unchanged = t.thinkingSteps.unchangedTask;
+  const receipt = taskCommandReceipt(metadata);
+  const title = [args?.description, args?.title].find((value): value is string => typeof value === 'string' && value.trim() !== '')?.trim();
+  const row = (state: ThinkingStepState, action: string, object?: string, reason?: string) => {
+    const named = object ? copy.named.replace('{action}', () => action).replace('{name}', () => object) : action;
+    return { state, label: reason ? `${named} · ${reason}` : named };
+  };
+
+  if (!receipt) return row('done', copy.asked[name], title);
+  switch (receipt.outcome) {
+    case 'accepted':
+      return undefined;
+    case 'queued':
+      return row('done', copy.queued, title || receipt.name);
+    case 'reused':
+      return row('not-run', copy.reused, title || receipt.name,
+        copy.reusedReasons[receipt.taskStatus as keyof typeof copy.reusedReasons]);
+    case 'declined':
+    case 'not_created':
+      return {
+        state: 'not-run',
+        label: `${t.chat.delegationReceipt.headlines.declined.replace('{name}', () => receipt.name || title || '')} · ${
+          receipt.outcome === 'declined' ? t.chat.delegationReceipt.declinedDetail : unchanged.reasons.not_created}`,
+      };
+    case 'missing':
+    case 'ambiguous':
+      return row('not-run', name === 'steer_task' ? unchanged.steer : unchanged.cancel, undefined, unchanged.reasons[receipt.outcome]);
+    case 'cancelled':
+      return row('done', copy.cancelled, receipt.name);
+    case 'cancelling':
+      if (taskResult === 'cancelled') return row('done', copy.cancelled, receipt.name);
+      return row('done', copy.asked.cancel_task, receipt.name, !taskResult
+        ? copy.cancelProgress.waiting
+        : taskResult === 'completed' ? copy.cancelProgress.completed : copy.cancelProgress.ended);
   }
-  const action = name === 'cancel_task' ? copy.cancel : name === 'steer_task' ? copy.steer : undefined;
-  return action ? { state: 'not-run', label: `${action} · ${reason}` } : undefined;
 }
 
 function formatThinkingStepRow(
@@ -320,6 +351,7 @@ function formatThinkingStepRow(
   terminal: ReturnType<ReturnType<typeof useToolCallTerminalResolver>>,
   interruptionReason: ReturnType<typeof resolveRecoveryInterruptionReason>,
   envParkedStep: ReturnType<typeof useEnvParkedStep>,
+  taskResult: TaskResultStatus | undefined,
   t: Translations,
   language: 'zh' | 'en',
 ): ThinkingStepRow | null {
@@ -362,8 +394,8 @@ function formatThinkingStepRow(
     return { id: tc.id, state: 'interrupted', label: humanizeInternalText(line, language).text };
   }
 
-  const unchanged = stepState === 'done' ? describeUnchangedCall(tc, safeArgs, t, language) : undefined;
-  if (unchanged) return { id: tc.id, ...unchanged };
+  const taskCommand = stepState === 'done' ? describeTaskCommand(tc, safeArgs, t, language, taskResult) : undefined;
+  if (taskCommand) return { id: tc.id, ...taskCommand };
 
   const effectiveStatus = stepState === 'waiting-approval'
     ? 'pending-approval'
@@ -524,6 +556,14 @@ export function useTurnThinkingSteps(input: {
   )), [nodes]);
   const resolveTerminal = useToolCallTerminalResolver(enabled ? sessionId : undefined, terminalCalls);
   const envParkedStep = useEnvParkedStep(enabled ? sessionId : undefined);
+  const stoppingTaskIds = useMemo(() => terminalCalls.flatMap(({ node }) => {
+    const receipt = node.toolCall?.name === 'cancel_task' ? taskCommandReceipt(node.toolCall.metadata) : undefined;
+    return receipt?.outcome === 'cancelling' && receipt.taskId ? [receipt.taskId] : [];
+  }), [terminalCalls]);
+  // The result message is stored, so a reopened conversation shows the same ending.
+  const stoppingTaskResults = useSessionStore(useShallow((state) => stoppingTaskIds.map((taskId) => (
+    state.messages.find((message) => message.metadata?.backgroundTaskResult?.taskId === taskId)?.metadata?.backgroundTaskResult?.status
+  ))));
 
   return useMemo(() => {
     if (!enabled || terminalCalls.length === 0) return [];
@@ -541,9 +581,10 @@ export function useTurnThinkingSteps(input: {
         toolCall = traceTerminalToolCall(ownResult);
         terminal = resolveTerminal(toolCall, interruptionReason, agentId, sessionLive);
       }
-      const row = formatThinkingStepRow(node, toolCall, terminal, interruptionReason, envParkedStep, t, language);
+      const taskResult = stoppingTaskResults[stoppingTaskIds.indexOf(taskCommandReceipt(node.toolCall?.metadata)?.taskId ?? '')];
+      const row = formatThinkingStepRow(node, toolCall, terminal, interruptionReason, envParkedStep, taskResult, t, language);
       if (row) rows.push({ ...row, label: reduceLocalPathsInText(row.label) });
     }
     return rows;
-  }, [enabled, terminalCalls, sessionLive, resolveTerminal, envParkedStep, t, language]);
+  }, [enabled, terminalCalls, sessionLive, resolveTerminal, envParkedStep, stoppingTaskIds, stoppingTaskResults, t, language]);
 }
