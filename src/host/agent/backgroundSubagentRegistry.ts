@@ -446,6 +446,7 @@ export class BackgroundSubagentRegistry {
       cost: entry.result?.cost,
       userApprovals,
       completionFacts,
+      images: entry.result?.images,
       filesChanged: entry.result?.filesChanged,
       sessionId: entry.sessionId,
       runId: entry.runId,

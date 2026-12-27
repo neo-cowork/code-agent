@@ -246,3 +246,20 @@ describe('InputAddMenu 能力入口', () => {
     expect(document.activeElement).toBe(trigger);
   });
 });
+
+it('offers Excel only when the host reports the observer is available', async () => {
+  const { act } = await import('@testing-library/react');
+  const api = await import('../../../src/renderer/stores/desktopDemoStore');
+  const available = vi.spyOn(api, 'desktopRequest');
+  try {
+    render(<InputAddMenu onFileSelect={vi.fn()} onSelectCapability={selectCapability} />);
+    const trigger = screen.getByRole('button', { name: '更多输入选项' });
+    for (const enabled of [false, true]) {
+      available.mockResolvedValueOnce(enabled);
+      await act(async () => { fireEvent.click(trigger); });
+      expect(available).toHaveBeenCalledWith('desktopAvailable');
+      expect(Boolean(screen.queryByTestId('input-add-desktop-demo'))).toBe(enabled);
+      fireEvent.click(trigger);
+    }
+  } finally { available.mockRestore(); }
+});
