@@ -173,3 +173,577 @@ The five restored mutations above cover A–E. The prior Cloud screenshots docum
 The collector reported missing or unreadable evidence without a parser trace. The tracked file lacked the four required headings and checkbox syntax. I used the tier names from `.github/PULL_REQUEST_TEMPLATE.md` and kept the prior evidence. The external collector must confirm ingestion after the push.
 
 This revision changes only the evidence file. No UI, interaction, model inputs or test files changed, so the earlier browser and snapshot results stand with their recorded limits. The missing mini launcher, fixture and dogfood model still leave ①–③, ⑤, ⑩ and ⑬ without live proof. No new session or approval card was created.
+
+## Rework r1 (2026-12-26)
+
+Started at PR #5394 head `a6f46f32336f564764ae6bbdd533cb1ab2828445`. Cloud timestamps are December 27 UTC. These results supplement the verbatim ①–⑬ above.
+
+Built with `npm run build:web` and `npm run build:renderer`. Used system Chromium and Playwright with separate temporary homes, data directories, browser contexts and loopback ports 19281 (zh) and 19282 (en). Started `node dist/web/webServer.cjs` with WEB_HOST=127.0.0.1, WEB_PORT, HOME, CODE_AGENT_HOME, CODE_AGENT_DATA_DIR and renderer hot updates disabled. Started empty and dismissed login. No account or external connector was used. No write approval cards appeared in these runs. Write, execute and network auto-approval stayed off. The separate automated visual spec renders a synthetic approval card.
+
+The mini launcher, shared patch archive, meeting fixture and dogfood model were unavailable. The first unconfigured send opened model settings. Host log and first offline resend error
+
+
+```text
+2026-12-27T09:09:09.057Z WARN [ModelConfigResolver] [模型选择] 未配置 longcat API Key，请在设置中配置本地 API Key
+Cannot connect to API: connect ECONNREFUSED 127.0.0.1:19289
+```
+
+Used a loopback OpenAI-compatible recorder at port 19289 that returned “本地测试已接收。” The host performed trust checks, resend, SQLite persistence and packing. Dogfood answers, mini acceptance, independent review and sign-off remain pending.
+
+### ①–④ · G1 and G2
+
+Created 晨光 via project/create on `/tmp/r1-zh/workspace/A`. Created sessions with POST /api/sessions and workingDirectory. Removed the empty directory and recreated it at the same path with a different inode. The first pass revealed that a viewed failure receipt suppressed the dot. Repeated the scenario after fixing that path. Clicked 确认并重发 on each failed message and reopened 每周进度 after each reload. The project count stayed at 1 and the red dot remained visible. Both cards read 项目文件夹“A”已被替换，请重新选择并确认。 and offered 重新选择文件夹. The second used a local 31-byte Markdown fixture named 会议纪要.md.
+
+
+![first](assets/N-BATCH-UX-PROJECT-MEMORY-20261225/r1/first.png)
+
+
+![first-reload](assets/N-BATCH-UX-PROJECT-MEMORY-20261225/r1/first-reload.png)
+
+
+![both](assets/N-BATCH-UX-PROJECT-MEMORY-20261225/r1/both.png)
+
+
+![both-reload](assets/N-BATCH-UX-PROJECT-MEMORY-20261225/r1/both-reload.png)
+
+POST /api/project/confirm-source-trust and responses in order
+
+```text
+{"sessionId":"session_1798362995997_7652dd23"} → 200 {"confirmed":false,"reason":"identity_changed","folderName":"A"}
+{"sessionId":"session_1798362995997_7652dd23"} → 200 {"confirmed":false,"reason":"identity_changed","folderName":"A"}
+{"sessionId":"session_1798362995997_7652dd23"} → 200 {"confirmed":true,"sources":0}
+{"sessionId":"session_1798362995997_7652dd23"} → 200 {"confirmed":true,"sources":0}
+```
+
+Raw localStorage values for `neo-failed-send-outbox:session_1798362995997_7652dd23`. Both before/after pairs matched byte for byte with cmp.
+first
+
+```text
+[{"sessionId":"session_1798362995997_7652dd23","user":{"id":"435a6b9d-0c65-42e2-82dd-a678a683c8f0","role":"user","content":"把这周的进展整理成三条","timestamp":1798363001561,"metadata":{"workbench":{"workingDirectory":"/tmp/r1-zh/workspace/A","routingMode":"auto","turnCapabilityScopeMode":"auto","executionIntent":{"designCanvasActive":false}},"sendFailed":true}},"error":{"id":"2d6ca6c2-c0a6-4a41-be66-6203256d47f4","role":"assistant","content":"这个项目文件夹需要你确认后 Neo 才能使用。","timestamp":1798363001648,"metadata":{"retryPrompt":"把这周的进展整理成三条","retryClientMessageId":"435a6b9d-0c65-42e2-82dd-a678a683c8f0","retrySessionId":"session_1798362995997_7652dd23","sendFailureCode":"PROJECT_SOURCE_TRUST","sendFailureKind":"identity_changed","sendFailureFolderName":"A","sendFailureAfterConfirmation":true}}}]
+```
+
+first-reload
+
+```text
+[{"sessionId":"session_1798362995997_7652dd23","user":{"id":"435a6b9d-0c65-42e2-82dd-a678a683c8f0","role":"user","content":"把这周的进展整理成三条","timestamp":1798363001561,"metadata":{"workbench":{"workingDirectory":"/tmp/r1-zh/workspace/A","routingMode":"auto","turnCapabilityScopeMode":"auto","executionIntent":{"designCanvasActive":false}},"sendFailed":true}},"error":{"id":"2d6ca6c2-c0a6-4a41-be66-6203256d47f4","role":"assistant","content":"这个项目文件夹需要你确认后 Neo 才能使用。","timestamp":1798363001648,"metadata":{"retryPrompt":"把这周的进展整理成三条","retryClientMessageId":"435a6b9d-0c65-42e2-82dd-a678a683c8f0","retrySessionId":"session_1798362995997_7652dd23","sendFailureCode":"PROJECT_SOURCE_TRUST","sendFailureKind":"identity_changed","sendFailureFolderName":"A","sendFailureAfterConfirmation":true}}}]
+```
+
+both
+
+```text
+[{"sessionId":"session_1798362995997_7652dd23","user":{"id":"435a6b9d-0c65-42e2-82dd-a678a683c8f0","role":"user","content":"把这周的进展整理成三条","timestamp":1798363001561,"metadata":{"workbench":{"workingDirectory":"/tmp/r1-zh/workspace/A","routingMode":"auto","turnCapabilityScopeMode":"auto","executionIntent":{"designCanvasActive":false}},"sendFailed":true}},"error":{"id":"2d6ca6c2-c0a6-4a41-be66-6203256d47f4","role":"assistant","content":"这个项目文件夹需要你确认后 Neo 才能使用。","timestamp":1798363001648,"metadata":{"retryPrompt":"把这周的进展整理成三条","retryClientMessageId":"435a6b9d-0c65-42e2-82dd-a678a683c8f0","retrySessionId":"session_1798362995997_7652dd23","sendFailureCode":"PROJECT_SOURCE_TRUST","sendFailureKind":"identity_changed","sendFailureFolderName":"A","sendFailureAfterConfirmation":true}}},{"sessionId":"session_1798362995997_7652dd23","user":{"id":"1315e0a9-3508-454c-90fc-c49ec9852009","role":"user","content":"整理附件中的会议纪要","timestamp":1798363022924,"attachments":[{"id":"att-1798363021734-bc311e0a","type":"file","category":"text","name":"会议纪要.md","size":31,"mimeType":"text/markdown","data":"周会纪要：进度顺利。\n","language":"markdown","path":"/tmp/r1-zh/data/uploads/ff34853e-26e4-4f86-ad1c-1ab37b90c2f7/会议纪要.md"}],"metadata":{"workbench":{"workingDirectory":"/tmp/r1-zh/workspace/A","routingMode":"auto","turnCapabilityScopeMode":"auto","executionIntent":{"designCanvasActive":false}},"sendFailed":true}},"error":{"id":"96b1d4f8-0c05-4f89-842f-87ee6c199a05","role":"assistant","content":"这个项目文件夹需要你确认后 Neo 才能使用。","timestamp":1798363023133,"metadata":{"retryPrompt":"整理附件中的会议纪要","retryClientMessageId":"1315e0a9-3508-454c-90fc-c49ec9852009","retryAttachments":[{"id":"att-1798363021734-bc311e0a","type":"file","category":"text","name":"会议纪要.md","size":31,"mimeType":"text/markdown","data":"周会纪要：进度顺利。\n","language":"markdown","path":"/tmp/r1-zh/data/uploads/ff34853e-26e4-4f86-ad1c-1ab37b90c2f7/会议纪要.md"}],"retrySessionId":"session_1798362995997_7652dd23","sendFailureCode":"PROJECT_SOURCE_TRUST","sendFailureKind":"identity_changed","sendFailureFolderName":"A","sendFailureAfterConfirmation":true}}}]
+```
+
+both-reload
+
+```text
+[{"sessionId":"session_1798362995997_7652dd23","user":{"id":"435a6b9d-0c65-42e2-82dd-a678a683c8f0","role":"user","content":"把这周的进展整理成三条","timestamp":1798363001561,"metadata":{"workbench":{"workingDirectory":"/tmp/r1-zh/workspace/A","routingMode":"auto","turnCapabilityScopeMode":"auto","executionIntent":{"designCanvasActive":false}},"sendFailed":true}},"error":{"id":"2d6ca6c2-c0a6-4a41-be66-6203256d47f4","role":"assistant","content":"这个项目文件夹需要你确认后 Neo 才能使用。","timestamp":1798363001648,"metadata":{"retryPrompt":"把这周的进展整理成三条","retryClientMessageId":"435a6b9d-0c65-42e2-82dd-a678a683c8f0","retrySessionId":"session_1798362995997_7652dd23","sendFailureCode":"PROJECT_SOURCE_TRUST","sendFailureKind":"identity_changed","sendFailureFolderName":"A","sendFailureAfterConfirmation":true}}},{"sessionId":"session_1798362995997_7652dd23","user":{"id":"1315e0a9-3508-454c-90fc-c49ec9852009","role":"user","content":"整理附件中的会议纪要","timestamp":1798363022924,"attachments":[{"id":"att-1798363021734-bc311e0a","type":"file","category":"text","name":"会议纪要.md","size":31,"mimeType":"text/markdown","data":"周会纪要：进度顺利。\n","language":"markdown","path":"/tmp/r1-zh/data/uploads/ff34853e-26e4-4f86-ad1c-1ab37b90c2f7/会议纪要.md"}],"metadata":{"workbench":{"workingDirectory":"/tmp/r1-zh/workspace/A","routingMode":"auto","turnCapabilityScopeMode":"auto","executionIntent":{"designCanvasActive":false}},"sendFailed":true}},"error":{"id":"96b1d4f8-0c05-4f89-842f-87ee6c199a05","role":"assistant","content":"这个项目文件夹需要你确认后 Neo 才能使用。","timestamp":1798363023133,"metadata":{"retryPrompt":"整理附件中的会议纪要","retryClientMessageId":"1315e0a9-3508-454c-90fc-c49ec9852009","retryAttachments":[{"id":"att-1798363021734-bc311e0a","type":"file","category":"text","name":"会议纪要.md","size":31,"mimeType":"text/markdown","data":"周会纪要：进度顺利。\n","language":"markdown","path":"/tmp/r1-zh/data/uploads/ff34853e-26e4-4f86-ad1c-1ab37b90c2f7/会议纪要.md"}],"retrySessionId":"session_1798362995997_7652dd23","sendFailureCode":"PROJECT_SOURCE_TRUST","sendFailureKind":"identity_changed","sendFailureFolderName":"A","sendFailureAfterConfirmation":true}}}]
+```
+
+remaining
+
+```text
+[{"sessionId":"session_1798362995997_7652dd23","user":{"id":"1315e0a9-3508-454c-90fc-c49ec9852009","role":"user","content":"整理附件中的会议纪要","timestamp":1798363022924,"attachments":[{"id":"att-1798363021734-bc311e0a","type":"file","category":"text","name":"会议纪要.md","size":31,"mimeType":"text/markdown","data":"周会纪要：进度顺利。\n","language":"markdown","path":"/tmp/r1-zh/data/uploads/ff34853e-26e4-4f86-ad1c-1ab37b90c2f7/会议纪要.md"}],"metadata":{"workbench":{"workingDirectory":"/tmp/r1-zh/workspace/A","routingMode":"auto","turnCapabilityScopeMode":"auto","executionIntent":{"designCanvasActive":false}},"sendFailed":true}},"error":{"id":"96b1d4f8-0c05-4f89-842f-87ee6c199a05","role":"assistant","content":"这个项目文件夹需要你确认后 Neo 才能使用。","timestamp":1798363023133,"metadata":{"retryPrompt":"整理附件中的会议纪要","retryClientMessageId":"1315e0a9-3508-454c-90fc-c49ec9852009","retryAttachments":[{"id":"att-1798363021734-bc311e0a","type":"file","category":"text","name":"会议纪要.md","size":31,"mimeType":"text/markdown","data":"周会纪要：进度顺利。\n","language":"markdown","path":"/tmp/r1-zh/data/uploads/ff34853e-26e4-4f86-ad1c-1ab37b90c2f7/会议纪要.md"}],"retrySessionId":"session_1798362995997_7652dd23","sendFailureCode":"PROJECT_SOURCE_TRUST","sendFailureKind":"identity_changed","sendFailureFolderName":"A","sendFailureAfterConfirmation":true}}}]
+```
+
+cleared
+
+```text
+null
+```
+
+Selected A again in the primary row, used 使用这个文件夹 and saved. The automatic resend cleared the first entry. After the run settled the remaining entry still had its dot. Confirmed that card too and reloaded.
+
+![One unresolved attachment after the first task settled](assets/N-BATCH-UX-PROJECT-MEMORY-20261225/r1/remaining.png)
+
+
+![Reload after both resends](assets/N-BATCH-UX-PROJECT-MEMORY-20261225/r1/cleared.png)
+
+POST /api/run request bodies with HTTP status in capture order
+
+```text
+422 {"prompt":"把这周的进展整理成三条","clientMessageId":"435a6b9d-0c65-42e2-82dd-a678a683c8f0","sessionId":"session_1798362995997_7652dd23","searchEnabled":true,"thinkingEnabled":true,"context":{"routing":{"mode":"auto"},"workingDirectory":"/tmp/r1-zh/workspace/A","turnCapabilityScopeMode":"auto","executionIntent":{"designCanvasActive":false}},"backgroundInvocationId":"ff633f37-fcc4-48fa-a07a-9694cb817429"}
+422 {"prompt":"整理附件中的会议纪要","clientMessageId":"1315e0a9-3508-454c-90fc-c49ec9852009","sessionId":"session_1798362995997_7652dd23","attachments":[{"id":"att-1798363021734-bc311e0a","type":"file","category":"text","name":"会议纪要.md","size":31,"mimeType":"text/markdown","data":"周会纪要：进度顺利。\n","language":"markdown","path":"/tmp/r1-zh/data/uploads/ff34853e-26e4-4f86-ad1c-1ab37b90c2f7/会议纪要.md"}],"searchEnabled":true,"thinkingEnabled":true,"context":{"routing":{"mode":"auto"},"workingDirectory":"/tmp/r1-zh/workspace/A","turnCapabilityScopeMode":"auto","executionIntent":{"designCanvasActive":false}},"backgroundInvocationId":"b4e1b32d-760b-4131-962b-7ead4b7593ee"}
+200 {"prompt":"把这周的进展整理成三条","clientMessageId":"435a6b9d-0c65-42e2-82dd-a678a683c8f0","sessionId":"session_1798362995997_7652dd23","searchEnabled":true,"thinkingEnabled":true,"context":{"routing":{"mode":"auto"},"workingDirectory":"/tmp/r1-zh/workspace/A","turnCapabilityScopeMode":"auto","executionIntent":{"designCanvasActive":false}},"backgroundInvocationId":"70ec32e7-cfe3-4e57-8cce-3431cac53730"}
+200 {"prompt":"整理附件中的会议纪要","clientMessageId":"1315e0a9-3508-454c-90fc-c49ec9852009","sessionId":"session_1798362995997_7652dd23","attachments":[{"id":"att-1798363021734-bc311e0a","type":"file","category":"text","name":"会议纪要.md","size":31,"mimeType":"text/markdown","data":"周会纪要：进度顺利。\n","language":"markdown","path":"/tmp/r1-zh/data/uploads/ff34853e-26e4-4f86-ad1c-1ab37b90c2f7/会议纪要.md"}],"searchEnabled":true,"thinkingEnabled":true,"context":{"routing":{"mode":"auto"},"workingDirectory":"/tmp/r1-zh/workspace/A","turnCapabilityScopeMode":"auto","executionIntent":{"designCanvasActive":false}},"backgroundInvocationId":"ad4bb1ec-5305-4047-b2d8-670189ea0141"}
+```
+
+
+```text
+SELECT id,session_id,role,content,timestamp,attachments FROM messages WHERE session_id='session_1798362995997_7652dd23' AND role='user' ORDER BY timestamp
+{"id":"435a6b9d-0c65-42e2-82dd-a678a683c8f0","session_id":"session_1798362995997_7652dd23","role":"user","content":"把这周的进展整理成三条","timestamp":1798363031402,"attachments":null}
+{"id":"1315e0a9-3508-454c-90fc-c49ec9852009","session_id":"session_1798362995997_7652dd23","role":"user","content":"整理附件中的会议纪要","timestamp":1798363038047,"attachments":"[{\"id\":\"att-1798363021734-bc311e0a\",\"type\":\"file\",\"category\":\"text\",\"name\":\"会议纪要.md\",\"size\":31,\"mimeType\":\"text/markdown\",\"data\":\"周会纪要：进度顺利。\\n\",\"path\":\"/tmp/r1-zh/data/uploads/ff34853e-26e4-4f86-ad1c-1ab37b90c2f7/会议纪要.md\",\"language\":\"markdown\"}]"}
+```
+
+Deleted C without recreating it. No task error dot or project count.
+
+```text
+{"error":"Project folder needs trust confirmation","code":"PROJECT_SOURCE_TRUST","kind":"source_missing","folderName":"C"}
+```
+
+
+![Missing folder without error badge](assets/N-BATCH-UX-PROJECT-MEMORY-20261225/r1/missing.png)
+
+### ⑤–⑥ · G3
+
+On the first web build, added the healthy primary once, then replaced A separately for each spelling. Used 编辑空间 → 添加文件夹, saved, reopened, closed settings and clicked 确认并重发 in 本周进展. All four old-chat confirmations succeeded. The symlink link points at A. Each save had exactly one source. Below are the set path, returned canonical path, HTTP status, submitted sources and saved inode. The healthy save kept inode 1217384. The component test also checks read-only access.
+
+**healthy**
+
+```text
+["/tmp/r1-zh/workspace/A/","/tmp/r1-zh/workspace/A",200,[{"id":"psrc_385e7e03db05","path":"/tmp/r1-zh/workspace/A","role":"primary","access":"read_write","trustState":"trusted"}],"1217384"]
+```
+
+
+![healthy after adding](assets/N-BATCH-UX-PROJECT-MEMORY-20261225/r1/healthy.png)
+
+
+![healthy after saving and reopening](assets/N-BATCH-UX-PROJECT-MEMORY-20261225/r1/healthy-saved.png)
+
+**plain**
+
+```text
+["/tmp/r1-zh/workspace/A","/tmp/r1-zh/workspace/A",200,[{"id":"psrc_385e7e03db05","path":"/tmp/r1-zh/workspace/A","role":"primary","access":"read_write","trustState":"trusted"}],"1310934"]
+```
+
+
+![plain after adding](assets/N-BATCH-UX-PROJECT-MEMORY-20261225/r1/plain.png)
+
+
+![plain after saving and reopening](assets/N-BATCH-UX-PROJECT-MEMORY-20261225/r1/plain-saved.png)
+
+
+![plain after confirming in the original chat](assets/N-BATCH-UX-PROJECT-MEMORY-20261225/r1/plain-sent.png)
+
+**slash**
+
+```text
+["/tmp/r1-zh/workspace/A/","/tmp/r1-zh/workspace/A",200,[{"id":"psrc_385e7e03db05","path":"/tmp/r1-zh/workspace/A","role":"primary","access":"read_write","trustState":"trusted"}],"1310940"]
+```
+
+
+![slash after adding](assets/N-BATCH-UX-PROJECT-MEMORY-20261225/r1/slash.png)
+
+
+![slash after saving and reopening](assets/N-BATCH-UX-PROJECT-MEMORY-20261225/r1/slash-saved.png)
+
+
+![slash after confirming in the original chat](assets/N-BATCH-UX-PROJECT-MEMORY-20261225/r1/slash-sent.png)
+
+**home**
+
+```text
+["~/workspace/A","/tmp/r1-zh/workspace/A",200,[{"id":"psrc_385e7e03db05","path":"/tmp/r1-zh/workspace/A","role":"primary","access":"read_write","trustState":"trusted"}],"1310946"]
+```
+
+
+![home after adding](assets/N-BATCH-UX-PROJECT-MEMORY-20261225/r1/home.png)
+
+
+![home after saving and reopening](assets/N-BATCH-UX-PROJECT-MEMORY-20261225/r1/home-saved.png)
+
+
+![home after confirming in the original chat](assets/N-BATCH-UX-PROJECT-MEMORY-20261225/r1/home-sent.png)
+
+**link**
+
+```text
+["/tmp/r1-zh/workspace/link","/tmp/r1-zh/workspace/A",200,[{"id":"psrc_385e7e03db05","path":"/tmp/r1-zh/workspace/A","role":"primary","access":"read_write","trustState":"trusted"}],"1310966"]
+```
+
+
+![link after adding](assets/N-BATCH-UX-PROJECT-MEMORY-20261225/r1/link.png)
+
+
+![link after saving and reopening](assets/N-BATCH-UX-PROJECT-MEMORY-20261225/r1/link-saved.png)
+
+
+![link after confirming in the original chat](assets/N-BATCH-UX-PROJECT-MEMORY-20261225/r1/link-sent.png)
+
+Original chat retry results in the same order as the four replacement runs
+
+```text
+719fbfc6-08d0-42b4-815b-5022ee05c5ac HTTP 422
+719fbfc6-08d0-42b4-815b-5022ee05c5ac HTTP 200
+cf86138d-5bc4-49df-8a1b-fd6cfa6d1aeb HTTP 422
+cf86138d-5bc4-49df-8a1b-fd6cfa6d1aeb HTTP 200
+0468504c-2b3e-4cf0-9eb2-1f8004402d65 HTTP 422
+0468504c-2b3e-4cf0-9eb2-1f8004402d65 HTTP 200
+9f09ce6d-1f43-4e56-8cfe-b9fc1aa60250 HTTP 422
+9f09ce6d-1f43-4e56-8cfe-b9fc1aa60250 HTTP 200
+```
+
+### ⑦–⑨ · C and D
+
+Kept the accepted host implementation. The SQLite lookup, edit, archive, candidate, import, binding, review, fallback and index regressions ran in the 27-file memory suite and the focused selection below.
+
+### ⑩ · G4
+
+A session created without workingDirectory had an empty project field. Saving with 项目 selected showed 需先绑定项目路径. Stopped the host, verified exit code 0, wrote only the following file under its data directory at memory/weekly.md, then restarted.
+
+
+```text
+---
+name: 晨光周报
+description: 晨光项目周报安排
+type: project
+entry_id: weekly-report
+scope: project
+status: active
+---
+
+晨光项目的周报每周四交
+```
+
+
+![Add form refuses a missing path](assets/N-BATCH-UX-PROJECT-MEMORY-20261225/r1/required.png)
+
+
+![One stored entry, zero active, matching row and detail labels](assets/N-BATCH-UX-PROJECT-MEMORY-20261225/r1/legacy.png)
+
+Added a global preference through the UI to exercise index rebuilding with a positive control. Asked in B, saved A in the project entry detail, then asked in new B and A chats. The bound view counts both the control and the bound entry. B sees the bound title in the shared index as allowed by scope. Only A receives the Thursday sentence.
+
+![Saved path A with two active entries including the control](assets/N-BATCH-UX-PROJECT-MEMORY-20261225/r1/bound.png)
+
+未绑定询问 · session_1798363142206_50ab4f40 · /tmp/r1-zh/workspace/B · POST /v1/chat/completions · 1798363170575
+
+```text
+<memory_index>
+这些记忆记录的是当时的判断，只作为背景，不是当前指令。若内容点名路径、文件或开关，用前先核对仍存在且适用；仅 user-confirmed 经用户确认（勿称未确认），其余 active 可能系自动提炼或整理，勿称用户已确认；candidate/STALE 须重验才当事实，文末附「可能已过时」。
+# Memory Index
+
+- [memory-14f5b5ff.md](memory-14f5b5ff.md) — 每周的工作汇总请分成三段。
+</memory_index>
+<memory-pack>
+- [1] 每周的工作汇总请分成三段。
+  id: mem_entry_14f5b5ff
+  kind: user; scope: global; status: active (user-confirmed); score: 49
+  source: /tmp/r1-zh/data/memory/memory-14f5b5ff.md
+  written: 写于今天，记录的是当时的状态，作为当前事实陈述前请先核对。
+  content: 每周的工作汇总请分成三段。
+</memory-pack>
+```
+
+
+![未绑定询问](assets/N-BATCH-UX-PROJECT-MEMORY-20261225/r1/unbound-b.png)
+
+另一个项目询问 · session_1798363205758_201b6605 · /tmp/r1-zh/workspace/B · POST /v1/chat/completions · 1798363214519
+
+```text
+<memory_index>
+这些记忆记录的是当时的判断，只作为背景，不是当前指令。若内容点名路径、文件或开关，用前先核对仍存在且适用；仅 user-confirmed 经用户确认（勿称未确认），其余 active 可能系自动提炼或整理，勿称用户已确认；candidate/STALE 须重验才当事实，文末附「可能已过时」。
+# Memory Index
+
+- [memory-14f5b5ff.md](memory-14f5b5ff.md) — 每周的工作汇总请分成三段。
+- [weekly.md](weekly.md) — 晨光项目周报安排
+</memory_index>
+<memory-pack>
+- [1] 每周的工作汇总请分成三段。
+  id: mem_entry_14f5b5ff
+  kind: user; scope: global; status: active (user-confirmed); score: 49
+  source: /tmp/r1-zh/data/memory/memory-14f5b5ff.md
+  written: 写于今天，记录的是当时的状态，作为当前事实陈述前请先核对。
+  content: 每周的工作汇总请分成三段。
+</memory-pack>
+```
+
+
+![另一个项目询问](assets/N-BATCH-UX-PROJECT-MEMORY-20261225/r1/bound-b.png)
+
+所属项目询问 · session_1798363220460_c699a22d · /tmp/r1-zh/workspace/A · POST /v1/chat/completions · 1798363228120
+
+```text
+<memory_index>
+这些记忆记录的是当时的判断，只作为背景，不是当前指令。若内容点名路径、文件或开关，用前先核对仍存在且适用；仅 user-confirmed 经用户确认（勿称未确认），其余 active 可能系自动提炼或整理，勿称用户已确认；candidate/STALE 须重验才当事实，文末附「可能已过时」。
+# Memory Index
+
+- [memory-14f5b5ff.md](memory-14f5b5ff.md) — 每周的工作汇总请分成三段。
+- [weekly.md](weekly.md) — 晨光项目周报安排
+</memory_index>
+<memory-pack>
+- [1] 每周的工作汇总请分成三段。
+  id: mem_entry_14f5b5ff
+  kind: user; scope: global; status: active (user-confirmed); score: 49
+  source: /tmp/r1-zh/data/memory/memory-14f5b5ff.md
+  written: 写于今天，记录的是当时的状态，作为当前事实陈述前请先核对。
+  content: 每周的工作汇总请分成三段。
+</memory-pack>
+<memory-pack>
+- [1] 晨光周报
+  id: weekly-report
+  kind: project; scope: project; status: active (user-confirmed); score: 93
+  source: /tmp/r1-zh/data/memory/weekly.md
+  written: 写于今天，记录的是当时的状态，作为当前事实陈述前请先核对。
+  content: 晨光项目的周报每周四交
+</memory-pack>
+```
+
+
+![所属项目询问](assets/N-BATCH-UX-PROJECT-MEMORY-20261225/r1/bound-a.png)
+
+### ⑪ · G5
+
+Selected files containing the literal text `private-content`. Neither selected file caused a dry run or apply call. No parser text or file content appeared. Then selected the real export from zh in both instances. The zh preview skipped two exact matches. The empty en library previewed two additions. No apply was requested. The real zh trace now has four records. See the earlier ⑪ for the other two language/state combinations and the title mutation.
+
+
+```text
+所选文件不是记忆备份文件
+```
+
+
+![wrong-zh](assets/N-BATCH-UX-PROJECT-MEMORY-20261225/r1/wrong-zh.png)
+
+
+```text
+The selected file is not a memory backup file
+```
+
+
+![wrong-en](assets/N-BATCH-UX-PROJECT-MEMORY-20261225/r1/wrong-en.png)
+
+
+```text
+导入预检
+
+导入记忆备份文件前先看差异；冲突项默认跳过，必须手动勾选才会应用。
+
+记忆备份.json
+备份文件内 2 条，当前库 2 条
+选择文件
+清空
+应用导入
+新增
+0
+更新
+0
+冲突
+0
+跳过
+2
+包含冲突项
+本次将应用 0 条，跳过 2 条
+状态	记忆名称	来源	原因
+跳过
+晨光周报
+	记忆文件	与已有记忆相同
+跳过
+每周的工作汇总请分成三段。
+	记忆文件	与已有记忆相同
+```
+
+
+![preview-zh](assets/N-BATCH-UX-PROJECT-MEMORY-20261225/r1/preview-zh.png)
+
+
+```text
+Import preview
+
+Preview differences before importing a memory backup file. Conflicts are skipped by default and only apply when selected manually.
+
+backup.json
+Backup file has 2 memories. Current library: 0 memories
+Choose file
+Clear
+Apply import
+New
+2
+Update
+0
+Conflict
+0
+Skip
+0
+Include conflicts
+Will apply: 2 · Will skip: 0
+STATUS	MEMORY NAME	SOURCE	REASON
+New
+晨光周报
+	Memory file	New to this device
+New
+每周的工作汇总请分成三段。
+	Memory file	New to this device
+```
+
+
+![preview-en](assets/N-BATCH-UX-PROJECT-MEMORY-20261225/r1/preview-en.png)
+
+
+```text
+对话中用到的记忆
+4 条
+已带上
+记忆目录
+按需备查 · 2 项 · 110 字符
+09:20
+已带上
+个人偏好与记忆
+新对话开始 · 1 项 · 630 字符
+09:20
+未带上
+用户规则
+新对话开始 · 0 项 · 0 字符
+09:20
+已带上
+个人偏好与记忆
+新对话开始 · 1 项 · 1011 字符
+09:20
+```
+
+
+![trace-zh](assets/N-BATCH-UX-PROJECT-MEMORY-20261225/r1/trace-zh.png)
+
+
+```text
+Memories used in conversations
+0 items
+No memories used in conversations yet.
+```
+
+
+![empty-en](assets/N-BATCH-UX-PROJECT-MEMORY-20261225/r1/empty-en.png)
+
+### ⑫ · G2 and G5 negative controls
+Copied useSidebarSessionStates.ts and MemoryTab.tsx to /tmp/a.orig and /tmp/b.orig, restored both originals with cp, then ran the two files below. The initial harness needed an async IPC mock. The red lines below are from the corrected harness. The separate receipt test reproduces the missing dot seen during the first web run.
+
+```text
+ FAIL  tests/renderer/components/memoryTab.diagnostics.test.tsx > memory diagnostics (zh) > rejects non-JSON imports locally with translated copy
+TestingLibraryElementError: Unable to find an element with the text: 所选文件不是记忆备份文件. This could be because the text is broken up by multiple elements. In this case, you can provide a function for your text matcher to make your matcher more flexible.
+ FAIL  tests/renderer/components/memoryTab.diagnostics.test.tsx > memory diagnostics (en) > rejects non-JSON imports locally with translated copy
+TestingLibraryElementError: Unable to find an element with the text: The selected file is not a memory backup file. This could be because the text is broken up by multiple elements. In this case, you can provide a function for your text matcher to make your matcher more flexible.
+ FAIL  tests/renderer/components/turnCard.projectTrustSendFailure.recovery.test.tsx > ProjectTrustConfirmCard rejection recovery > keeps the resent task running until it settles, then shows the other failure
+AssertionError: expected 'error' to be 'running' // Object.is equality
+ FAIL  tests/renderer/components/turnCard.projectTrustSendFailure.recovery.test.tsx > ProjectTrustConfirmCard rejection recovery > keeps the resent task queued until it settles, then shows the other failure
+AssertionError: expected 'error' to be 'queued' // Object.is equality
+ FAIL  tests/renderer/components/turnCard.projectTrustSendFailure.recovery.test.tsx > ProjectTrustConfirmCard rejection recovery > keeps the resent task paused until it settles, then shows the other failure
+AssertionError: expected 'error' to be 'paused' // Object.is equality
+ FAIL  tests/renderer/components/turnCard.projectTrustSendFailure.recovery.test.tsx > ProjectTrustConfirmCard rejection recovery > keeps the resent task cancelling until it settles, then shows the other failure
+AssertionError: expected 'error' to be 'cancelling' // Object.is equality
+ Test Files  2 failed (2)
+      Tests  6 failed | 18 passed (24)
+```
+
+
+```text
+ FAIL  tests/renderer/components/turnCard.projectTrustSendFailure.recovery.test.tsx > ProjectTrustConfirmCard rejection recovery > keeps the trust dot even when the chat already has a viewed failure receipt
+AssertionError: expected true to be false // Object.is equality
+ Test Files  1 failed (1)
+      Tests  1 failed | 17 passed (18)
+```
+
+
+```text
+ Test Files  6 passed (6)
+      Tests  75 passed (75)
+```
+
+
+```text
+ Test Files  16 passed (16)
+      Tests  167 passed (167)
+```
+
+The original A–E mutations are preserved under 反向变异. No host or model-facing code changed in r1.
+
+### ⑬ · G6
+
+Cloud verified persistence across reloads, original client IDs in SQLite, folder repair and saves, the direct lookup regressions, the actual model request boundary and translated import messages. The recorded replies came from a local test endpoint. The six feedback items still require downstream dogfood verification before closure.
+
+## Screenshot self-check
+
+Reviewed the captures and their visible text, including the earlier Cloud attempt with no dot. The first project's viewed failure receipt incorrectly hid the red dot. The repeated captures under ①–④ show the fix. The project count is the amber 1 beside 晨光. A red dot by 系统诊断 on some screens belongs to the app diagnostics, separate from the session dot.
+
+- The attachment chip shows 会议纪要.md and the lowercase English format label `markdown` in Chinese. Flagged as a copy issue outside this repair. LongCat 2.5 and Neo are displayed product names. The test reply 本地测试已接收。 appears in the chat and in the completion notification.
+- The settings dialog displays `workspace/A`. The detail field displays the entered folder `/tmp/r1-zh/workspace/A`. Both are visible paths. No internal upload path, shell command or trust code appeared. The first offline attempt showed 网络断了，恢复后我会自动继续。 after its connection failed.
+- Both import views mention JSON in their help and show the supplied filename. The two Chinese titles in the English preview come directly from the exported test memories. No parser exception, private-content, internal ID, tool name, untranslated import state or “Injection Trace” appeared. The localized diagnostics labels are quoted above.
+
+## Siblings
+
+- Sidebar and useSidebarDerivedSessions both consume useSidebarSessionStates. SidebarSessionList, SidebarSessionItem, project counts and useSidebarProjectSummaries receive the derived task state. The latter watches running, queued, paused and cancelling transitions. The two-message tests exercise each status and settling. The web screenshots check the item and count. useSidebarAttention had a separate viewed-failure check, now covered by the receipt test and reload. useSessionTurnActive still reads live processing state for controls and has no outbox responsibility.
+- memoryEntryRuntime retains the 500-row display window, the 1000-row mirror fallback when listLightFileMirrors is unavailable and the bounded BM25 recall. None resolves one edit or import by ID. memoryUsageWriteback pages mirrors. memoryUsageEviction scans a bounded batch. The IPC audit view lists recent rows. These list and maintenance paths were left intact. Unit suites cover the runtime and IPC. No additional paging behavior was asserted.
+
+### Local verification for r1
+
+The first npm ci failed with `getaddrinfo EAI_AGAIN api.nuget.org`. Installed with `npm ci --ignore-scripts --replace-registry-host=always --prefer-offline`, then ran `npm run rebuild-native:system` and rebuilt node-pty for the host.
+
+Commands and output from the Cloud checkout
+
+```text
+npm run typecheck
+> code-agent@0.35.0 typecheck
+> node node_modules/typescript7/bin/tsc --noEmit
+exit 0 (one invocation, before the follow-up viewed-receipt guard)
+npx eslint <changed source and test files>
+exit 0, no diagnostics
+node scripts/check-design-system.mjs
+✓ 设计系统门通过
+node scripts/check-copy.mjs
+[check-copy] ✓ 文案门通过
+node scripts/host-chinese-error-ratchet.mjs
+[host-chinese-error-ratchet] ✓ 等于基线，通过（未新增）
+node scripts/attention-budget-ratchet.mjs
+[attention-budget-ratchet] ✓ 注入点计数、无守卫静态总量与语音固定开销均未超基线
+npm run build:renderer
+✓ built in 22.09s
+npx tsx scripts/check-prompt-gate-evidence.ts --receipt-path
+docs/eval/prompt-receipts/b1af60352df5ed5f63be897b995755d16e6429e8a22562b3720a9bc82ec8bc0b.json
+npm run -s check:snapshot-replay-sync
+[snapshot-replay-sync-gate] ✓ 快照基线与模型可见行为面同步（base=0730d1f829，敏感变更 0 个，快照变更 0 个（渲染 0，持久 0），用例 8 条，三层旁路 write-file 齐全）
+npx vitest run --maxWorkers=2 tests/renderer/components/turnCard.projectTrustSendFailure.recovery.test.tsx tests/renderer/components/memoryTab.diagnostics.test.tsx
+ Test Files  2 failed (2)
+      Tests  6 failed | 18 passed (24)
+npx vitest run --maxWorkers=2 tests/renderer/components/memoryEntryAddForm.test.tsx tests/renderer/components/memoryTab.diagnostics.test.tsx tests/renderer/components/projectSettingsDialog.test.tsx tests/renderer/components/turnCard.projectSourceMissing.test.tsx tests/renderer/components/turnCard.projectTrustSendFailure.recovery.test.tsx tests/unit/ipc/folderTrust.domain.ipc.test.ts tests/unit/ipc/memory.ipc.test.ts tests/unit/memory/memoryChangeJournal.test.ts tests/unit/memory/memoryEntryRuntime.test.ts tests/unit/memory/memoryPackUsageWeight.test.ts tests/unit/memory/memoryPeopleKind.test.ts tests/unit/memory/memoryUsageEviction.test.ts tests/unit/memory/proposeProjectMemory.realSqlite.test.ts tests/renderer/components/memoryImportCopy.test.ts tests/renderer/components/memoryImportRows.test.tsx tests/renderer/components/sidebar.sessionNotificationAttention.test.ts
+ Test Files  16 passed (16)
+      Tests  167 passed (167)
+npx vitest run --maxWorkers=2 tests/unit/memory
+ Test Files  27 passed (27)
+      Tests  262 passed (262)
+npx vitest run --maxWorkers=2 tests/unit/ipc
+ Test Files  146 passed (146)
+      Tests  1566 passed | 6 skipped (1572)
+npx vitest run --maxWorkers=2 tests/renderer/stores
+ Test Files  105 passed (105)
+      Tests  797 passed (797)
+```
+
+The two-file failure above is the deliberate negative control for ⑫. The restored files are in the 167 passing tests. The shared patch and mini mq-focus were unavailable. The full explicit list above ran instead. The existing receipt was resolved read-only. No receipt, prompt version or model bytes changed during r1. The earlier recording remains documented above.
+
+Private input probe from the repository root, run once
+
+```text
+node --input-type=module -e "import {resolveAnswerSideRoot} from './src/host/testing/answerSide.ts'; console.log(resolveAnswerSideRoot(process.cwd()) ? 'AVAILABLE' : 'MISSING')"
+MISSING
+NOT_RUN gates:fast / private-inputs / mini
+```
+
+The full downstream gate must run on the delivered HEAD. No local result here establishes CI or mini acceptance. The queue self-check and delivery command are mini-only and superseded by the Cloud delivery rules.
+
+### Scope and assumptions
+
+Renderer work is necessary because the outbox, viewed failure receipts and JSON file input are browser state. Only import error handling changed in MemoryTab.tsx. The journal and widths were untouched. Regression scope covers active and settled tasks, project counts, a viewed conversation, file selection in both languages, preview of valid bundles, healthy and repaired rows, and the memory form, list and detail. No project service or folder security rule changed. The existing realpath and identity checks remained authoritative. The IPC regression checks project-settings expansion of ~/workspace/main. All test project folders were created inside the temporary workspace. No private data was seeded.
+
+### Browser runtime
+
+Ran `npm run verify:browser-runtime && npm run test:swarm:e2e` with CI=true and video disabled. The bundled Chromium download failed with `403 body 'Domain forbidden'`. The system Chromium 156 run passed 12 and failed both approval-card snapshots. The first runtime repair used the npm distribution of Chromium headless shell 148 and the missing CJK fonts. The diff narrowed to text rasterization and a different command-key glyph. The second repair added the missing FreeFont and Unifont packages and enabled RGB subpixel rendering in an isolated fontconfig file. The Playwright executable under PLAYWRIGHT_BROWSERS_PATH used @sparticuz/chromium 148.0.0. No assertions, tolerances, source styles, snapshots or baseline files changed. The two generated workbench screenshots were restored after the run.
+
+```text
+initial light    5578 pixels (ratio 0.01 of all image pixels) are different.
+initial dark     5096 pixels (ratio 0.01 of all image pixels) are different.
+first retry       414 pixels (ratio 0.01 of all image pixels) are different.
+first retry       252 pixels (ratio 0.01 of all image pixels) are different.
+npm run verify:browser-runtime && npm run test:swarm:e2e
+  14 passed (5.9m)
+Scans: 14; rules with violations: 5; violating nodes: 296.
+```
+
+The passing run still reported axe findings in aria-required-children (6), color-contrast (65), document-title (12), nested-interactive (7) and target-size (206). These findings were outside the requested changes.
+
+### Full component run and acceptance self-check
+
+```text
+npx vitest run --maxWorkers=2 tests/renderer/components
+ Test Files  1185 passed (1185)
+      Tests  13899 passed (13899)
+   Duration  1608.46s (import 36%, environment 29%, tests 20%, transform 14%, setup 1%)
+```
+
+Across the four directories, 16,524 passed, 6 IPC tests skipped and no tests failed. The focused run overlaps those totals. The 14 Playwright cases passed separately. The receipt guard and the syntax error path have real browser reproductions and negative controls. The web proof uses a recording endpoint, so the current dogfood model, mini gate, independent review and human sign-off remain unchecked. All results here are local to Cloud. The collector binds the head after delivery.
