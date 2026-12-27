@@ -5,7 +5,8 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 import type { ContextHealthState } from '@shared/contract/contextHealth';
 import type { BackgroundSessionInfo } from '@shared/contract/sessionState';
 import type { CronJobDefinition } from '@shared/contract';
-import { IPC_DOMAINS, type ConnectorStatusSummary } from '@shared/ipc';
+import { CRON_HISTORY_TIMEOUTS } from '@shared/constants';
+import { IPC_CHANNELS, IPC_DOMAINS, type ConnectorStatusSummary } from '@shared/ipc';
 import type { Task } from '@shared/contract/backgroundTask';
 
 const connectorState = vi.hoisted(() => ({
@@ -27,10 +28,14 @@ const compactActions = vi.hoisted(() => ({
 }));
 
 const cronMock = vi.hoisted(() => ({
+  /** What the Automation page shows; its filter must never decide what the side panel lists. */
   jobs: [] as CronJobDefinition[],
+  allJobs: [] as CronJobDefinition[],
+  isEditorOpen: false,
   latestExecutions: {} as Record<string, { status?: string } | null>,
   updateJob: vi.fn(async () => null),
   refresh: vi.fn(async () => undefined),
+  syncRunningExecutions: vi.fn(async () => undefined),
 }));
 
 const sessionMock = vi.hoisted(() => ({
@@ -141,8 +146,12 @@ function resetFixtures() {
   compactActions.handleCompact.mockReset();
   compactActions.isCompacting = false;
   cronMock.jobs = [];
+  cronMock.allJobs = [];
+  cronMock.latestExecutions = {};
+  cronMock.isEditorOpen = false;
   cronMock.updateJob.mockReset();
   cronMock.refresh.mockReset();
+  cronMock.syncRunningExecutions.mockReset();
   sessionMock.currentSessionId = 'session-report';
   sessionMock.backgroundSessions = [];
   sessionMock.sessions = [];
@@ -209,7 +218,7 @@ describe('SidePanelFourQuestions', () => {
         progress: 60,
       },
     ];
-    cronMock.jobs = [SAMPLE_CRON_JOB];
+    cronMock.allJobs = [SAMPLE_CRON_JOB];
 
     const { container } = render(<SidePanelFourQuestions />);
 
@@ -287,7 +296,7 @@ describe('SidePanelFourQuestions', () => {
         backgroundedAt: 1_700_000_005_000,
       },
     ];
-    cronMock.jobs = [SAMPLE_CRON_JOB];
+    cronMock.allJobs = [SAMPLE_CRON_JOB];
 
     render(<SidePanelFourQuestions />);
 
@@ -414,7 +423,7 @@ describe('SidePanelFourQuestions', () => {
         delegatedTask({ id: 'run_other_session', sessionId: 'session-other', metadata: { shortName: '别处任务' } }),
       ],
     });
-    cronMock.jobs = [SAMPLE_CRON_JOB];
+    cronMock.allJobs = [SAMPLE_CRON_JOB];
 
     render(<SidePanelFourQuestions />);
 
@@ -495,6 +504,55 @@ describe('SidePanelFourQuestions', () => {
       expect(dismissEndedTasks).toHaveBeenCalledWith('session-report');
     } finally {
       useBackgroundTaskStore.setState({ dismissEndedTasks: original });
+    }
+  });
+
+  it('refreshes the schedule list when a run starts or ends, and never under an open schedule editor', () => {
+    const listeners = new Map<string, () => void>();
+    const stopListening = vi.fn();
+    vi.spyOn(ipcService, 'on').mockImplementation(((channel: string, listener: () => void) => {
+      listeners.set(channel, listener);
+      return stopListening;
+    }) as never);
+    cronMock.allJobs = [SAMPLE_CRON_JOB];
+
+    const { unmount } = render(<SidePanelFourQuestions />);
+    for (const channel of [IPC_CHANNELS.CRON_EXECUTION_STARTED, IPC_CHANNELS.CRON_EXECUTION_SETTLED]) {
+      cronMock.refresh.mockClear();
+      act(() => listeners.get(channel)?.());
+      expect(cronMock.refresh, channel).toHaveBeenCalledTimes(1);
+    }
+    unmount();
+    expect(stopListening).toHaveBeenCalled();
+
+    listeners.clear();
+    cronMock.refresh.mockClear();
+    cronMock.isEditorOpen = true;
+    render(<SidePanelFourQuestions />);
+    expect(listeners.has(IPC_CHANNELS.CRON_EXECUTION_STARTED)).toBe(false);
+    expect(cronMock.refresh).not.toHaveBeenCalled();
+  });
+
+  it('keeps checking a running schedule until it ends, then goes back to the next run', () => {
+    vi.useFakeTimers();
+    try {
+      cronMock.allJobs = [SAMPLE_CRON_JOB];
+      cronMock.latestExecutions = { [SAMPLE_CRON_JOB.id]: { status: 'running' } };
+      const { rerender } = render(<SidePanelFourQuestions />);
+      expect(screen.getByTestId('sidepanel-scheduled-job-next').textContent).toBe('正在运行');
+
+      act(() => { vi.advanceTimersByTime(CRON_HISTORY_TIMEOUTS.ACTIVE); });
+      expect(cronMock.syncRunningExecutions).toHaveBeenCalledTimes(1);
+
+      cronMock.refresh.mockClear();
+      cronMock.latestExecutions = { [SAMPLE_CRON_JOB.id]: { status: 'completed' } };
+      rerender(<SidePanelFourQuestions key="settled" />);
+      expect(screen.getByTestId('sidepanel-scheduled-job-next').textContent).toContain('下次运行');
+      expect(cronMock.refresh).toHaveBeenCalledTimes(1);
+      act(() => { vi.advanceTimersByTime(CRON_HISTORY_TIMEOUTS.ACTIVE * 3); });
+      expect(cronMock.syncRunningExecutions).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
     }
   });
 

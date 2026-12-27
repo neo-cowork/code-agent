@@ -49,7 +49,7 @@ import {
 import { resolveBackgroundTerminalKey } from '../../utils/terminalWord';
 import { interpolate, interpolatePlural } from '../../i18n/interpolate';
 import { buildContextBuckets } from '../features/chat/contextBuckets';
-import { getJobDisplayName, isBuiltinMaintenanceJob } from '../features/cron/builtinJobDisplay';
+import { getJobDisplayName } from '../features/cron/builtinJobDisplay';
 import { Badge, Button, IconButton } from '../primitives';
 import {
   isBackgroundTaskRowRunning,
@@ -57,6 +57,7 @@ import {
   SidePanelBackgroundTasks,
   useSidePanelBackgroundTaskRows,
 } from './SidePanelBackgroundTasks';
+import { useSidePanelScheduledJobs } from './useSidePanelScheduledJobs';
 
 function formatSidePanelTokenCount(
   n: number,
@@ -143,14 +144,8 @@ export const SidePanelFourQuestions: React.FC = () => {
   const stopBackgroundSession = useSessionStore((s) => s.stopBackgroundSession);
   const dismissBackgroundSession = useSessionStore((s) => s.dismissBackgroundSession);
 
-  const cronJobs = useCronStore((s) => s.jobs);
-  const latestExecutions = useCronStore((s) => s.latestExecutions);
+  const { scheduledJobs, latestExecutions } = useSidePanelScheduledJobs();
   const updateCronJob = useCronStore((s) => s.updateJob);
-  const refreshCron = useCronStore((s) => s.refresh);
-
-  useEffect(() => {
-    void refreshCron();
-  }, [refreshCron]);
 
   const hasRunningBackground = backgroundSessions.some((item) => item.status === 'running')
     || backgroundTaskRows.some(isBackgroundTaskRowRunning);
@@ -214,13 +209,9 @@ export const SidePanelFourQuestions: React.FC = () => {
   }, [connectorStatuses, mcpServerStates, language, t.receiptPresentation.humanToolLabels.tools.computerUse]);
 
   // Q4: Background & scheduled tasks
-  const activeScheduledJobs = useMemo(
-    () => cronJobs.filter((job) => job.enabled && !isBuiltinMaintenanceJob(job)),
-    [cronJobs],
-  );
   const hasAnyBackgroundItems = backgroundTaskRows.length > 0
     || backgroundSessions.length > 0
-    || activeScheduledJobs.length > 0;
+    || scheduledJobs.length > 0;
 
   const titleOfBackground = (session: BackgroundSessionInfo): string =>
     getDisplaySessionTitle(
@@ -595,9 +586,9 @@ export const SidePanelFourQuestions: React.FC = () => {
               );
             })}
 
-            {activeScheduledJobs.map((job) => {
+            {scheduledJobs.map((job) => {
               const title = getJobDisplayName(job, language);
-              const jobStatus = latestExecutions?.[job.id]?.status ?? 'idle';
+              const jobStatus = latestExecutions[job.id]?.status ?? 'idle';
               const isJobRunning = jobStatus === 'running';
               const timeZone = job.schedule.type === 'cron' ? job.schedule.timezone : undefined;
               const subline = isJobRunning

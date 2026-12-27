@@ -31,7 +31,7 @@ export const SidebarCapabilityZone: React.FC = () => {
       activeRow === key ? 'bg-zinc-700/60 text-zinc-100' : 'hover:bg-zinc-800/70'
     }`
   );
-  const jobs = useCronStore((state) => state.jobs);
+  const jobs = useCronStore((state) => state.allJobs);
   const stats = useCronStore((state) => state.stats);
   const refresh = useCronStore((state) => state.refresh);
 

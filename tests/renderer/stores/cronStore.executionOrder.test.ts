@@ -128,3 +128,21 @@ describe('selected job history sync', () => {
     expect(useCronStore.getState().latestExecutions['job-1']).toEqual(completed);
   });
 });
+
+describe('筛选只影响任务列表', () => {
+  it('只看已停用时，仍启用任务的最近一次执行照样备齐', async () => {
+    const job = (id: string, enabled: boolean) => ({ id, name: id, enabled }) as never;
+    vi.mocked(cronClient.listJobs).mockImplementation(async (filter) => (
+      filter?.enabled === false ? [job('off', false)] : [job('on', true), job('off', false)]
+    ));
+    vi.mocked(cronClient.getExecutions).mockImplementation(async (jobId) => [{ ...makeRow(1, 'running'), jobId }]);
+    useCronStore.setState({ filterMode: 'disabled' });
+
+    await useCronStore.getState().loadJobs();
+
+    const state = useCronStore.getState();
+    expect(state.jobs.map(({ id }) => id)).toEqual(['off']);
+    expect(state.allJobs.map(({ id }) => id)).toEqual(['on', 'off']);
+    expect(state.latestExecutions.on?.status).toBe('running');
+  });
+});

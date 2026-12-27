@@ -255,8 +255,10 @@ export const useCronStore = create<CronState>()((set, get) => ({
 
     if (filteredResult.status === 'fulfilled') {
       const jobs = filteredResult.value;
+      // 最近一次执行按完整任务表取：侧栏列的是全部启用任务，不受这里的筛选影响。
+      const catalog = allResult.status === 'fulfilled' ? allResult.value : jobs;
       const latestPairs = await Promise.all(
-        jobs.map(async (job) => [job.id, await loadLatestExecution(job.id)] as const)
+        catalog.map(async (job) => [job.id, await loadLatestExecution(job.id)] as const)
       );
       if (version !== catalogVersion) return;
       const latestExecutions = Object.fromEntries(latestPairs);
