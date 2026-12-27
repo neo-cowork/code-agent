@@ -4,9 +4,19 @@
 // ============================================================================
 
 import { spawn, spawnSync, type ChildProcess, type SpawnOptions } from 'child_process';
-import { SHELL_KILL, WINDOWS_SHELL_ENCODING_PRELUDE } from '../../../shared/constants/tools';
+import { WEB_SERVER_SHUTDOWN_TIMEOUTS } from '../../../shared/constants/timeouts';
+import type { DaemonQuitIntent } from '../../services/daemon/daemonIdle';
+import { BASH, SHELL_KILL, WINDOWS_SHELL_ENCODING_PRELUDE } from '../../../shared/constants/tools';
 
 export { WINDOWS_SHELL_ENCODING_PRELUDE };
+
+// A windowless PowerShell tree can ignore WM_CLOSE. Leave the other half
+// of the reaper's step for taskkill to finish before the server exits.
+export function foregroundKillGraceMs(platform: NodeJS.Platform, intent: DaemonQuitIntent): number {
+  return platform === 'win32' && intent === 'stop'
+    ? Math.min(BASH.KILL_GRACE_MS, WEB_SERVER_SHUTDOWN_TIMEOUTS.STEP_MS / 2)
+    : BASH.KILL_GRACE_MS;
+}
 
 let cachedWindowsShell: string | null = null;
 

@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
+import { documentationDrift } from './documentation-drift.mjs';
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 
@@ -220,6 +221,7 @@ for (const requiredPath of requiredPaths) {
 
 validateNavigationLinks(errors);
 validateArchitectureMap(errors);
+errors.push(...documentationDrift(repoRoot, files));
 
 const rootDirectories = new Set(files
   .filter((file) => file.includes('/'))

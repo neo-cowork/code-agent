@@ -7,6 +7,7 @@ import { isAttendedRun, publishParkedEnvAssistNotice, publishToolEnvAssistNotice
 import { buildConnectorToolFailureEvent } from './connectorScopeCard';
 import { emitBatchTerminatedToolResult, emitForceFinalSkippedToolResult } from './forceFinalSeal';
 import { mintDelegatedTurnOrigin, mintUserTurnOrigin } from '../messageOrigin';
+import { spawnNamingRequestForTurn } from '../spawnDisplayNamePolicy';
 import { attachDocumentOrigin, describeDocumentEvidenceProblems, documentClaimPreflight } from './documentEvidenceBoundary';
 // ============================================================================
 // ToolExecutionEngine — Tool execution with hooks, circuit breaker, content verification
@@ -786,6 +787,7 @@ export class ToolExecutionEngine {
           toolScope: this.ctx.toolScope,
           executionIntent: this.ctx.executionIntent,
           foregroundAutoMcpServerIds: this.ctx.foregroundAutoMcpServerIds, foregroundUserPrompt: this.ctx.foregroundToolFace && !this.ctx.delegationOrigin ? this.ctx.turn.runUserPrompt : undefined,
+          spawnNamingUserPrompt: spawnNamingRequestForTurn(this.ctx),
           neoTag: this.ctx.neoTag,
           suppressBackgroundSubagentIdleWake: Boolean(this.ctx.goalMode?.isPending()),
           abortSignal: toolAbortController.signal,

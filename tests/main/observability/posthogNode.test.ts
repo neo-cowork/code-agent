@@ -11,3 +11,24 @@ describe('PostHog Node privacy helpers', () => {
     expect(distinctId).not.toContain(rawUserId);
   });
 });
+
+import { vi } from 'vitest';
+import { initPostHogNode, trackNode } from '../../../src/host/observability/posthogNode';
+
+const capture = vi.hoisted(() => vi.fn());
+vi.mock('posthog-node', () => ({
+  PostHog: class { capture = capture; },
+}));
+
+it('overrides source IP, even if supplied by a caller', () => {
+  vi.stubEnv('POSTHOG_KEY', 'test');
+  try {
+    initPostHogNode();
+    trackNode('test', { count: 1, $ip: '192.0.2.1' });
+    expect(capture).toHaveBeenCalledWith(expect.objectContaining({
+      disableGeoip: true, properties: { count: 1, $ip: '0.0.0.0' },
+    }));
+  } finally {
+    vi.unstubAllEnvs();
+  }
+});

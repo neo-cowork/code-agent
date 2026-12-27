@@ -93,6 +93,24 @@ describe('parkPrimaryRunsOnStopIntentShutdown (FB-324)', () => {
     expect(await repository.listParkedForReclaim(Date.now(), 10)).toHaveLength(1);
   });
 
+  it('releases the waiting lease even when cancellation already unregistered the handle', async () => {
+    const { repository, registry } = openRegistry('already-parked');
+    const handle = await registry.startDurable({ sessionId: 'early-stop', workspace: '/tmp/ws-stop' });
+    const { runId } = handle.context;
+    await checkpointModelOperation(registry, runId);
+    await registry.parkDurable(runId, { reason: 'user_stop' }, handle);
+    registry.unregister(runId, handle);
+    expect(await repository.listParkedForReclaim(Date.now(), 10)).toHaveLength(0);
+    quitIntent.value = 'background';
+    await parkPrimaryRunsOnStopIntentShutdown(registry);
+    expect(registry.hasDurableOwner(runId)).toBe(true);
+    quitIntent.value = 'stop';
+    expect(await parkPrimaryRunsOnStopIntentShutdown(registry)).toMatchObject({ parked: 1, errors: 0 });
+    expect(registry.hasDurableOwner(runId)).toBe(false);
+    expect(await repository.listParkedForReclaim(Date.now(), 10)).toHaveLength(1);
+    expect(rawRunRow(repository, runId)?.envelope_json).toContain('"interruptCause":"user_stop"');
+  });
+
   it('stop intent terminally cancels a run without a native recovery descriptor', async () => {
     const { repository, registry } = openRegistry('terminal');
     // 无 checkpointNativeModelOperation —— 没有 native recovery descriptor

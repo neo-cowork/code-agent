@@ -11733,11 +11733,6 @@
     },
     {
       "file": "src/renderer/hooks/agent/useAgentIPC.ts",
-      "name": "getRuntimeInputSuccessMessage",
-      "kind": "export"
-    },
-    {
-      "file": "src/renderer/hooks/agent/useAgentIPC.ts",
       "name": "isRuntimeBusyStatus",
       "kind": "export"
     },
@@ -12284,11 +12279,6 @@
     {
       "file": "src/renderer/stores/taskStore.ts",
       "name": "getStatusColor",
-      "kind": "export"
-    },
-    {
-      "file": "src/renderer/stores/taskStore.ts",
-      "name": "getStatusLabel",
       "kind": "export"
     },
     {

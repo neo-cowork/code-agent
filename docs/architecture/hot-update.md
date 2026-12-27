@@ -2,6 +2,10 @@
 
 > 云端配置热更新架构
 
+## 先区分更新对象
+
+下文介绍配置刷新。前端资源选择看[桌面壳](./desktop-shell.md)。安装新版应用走 [tauriInstallUpdate](../../src/renderer/utils/tauriUpdater.ts)，下载完成后先停本地 Web 服务，再安装。Windows 安装器接手后旧进程退出。安装调用返回的平台可预热缓存并重启。安装抛错时会尝试重启以恢复本地服务。
+
 ## 概述
 
 Agent Neo 采用前后端分离的配置架构，支持多种配置的热更新：

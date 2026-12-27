@@ -260,6 +260,11 @@ export async function composedDeck(task: SessionCommandTask): Promise<{ file: st
   }
 }
 
+/** The deck a merge step still owes when its result goes to the model: composedDeck found none. A preview owes no file. */
+export function undeliveredDeck(job: PptSampleJob): string[] {
+  return job.stage === 'compose' ? [outputPath(job.directory)] : [];
+}
+
 export function pptSampleReport(task: SessionCommandTask): string {
   const job = task.options?.pptSample;
   if (!job || task.resultDisplayText !== undefined) return '';

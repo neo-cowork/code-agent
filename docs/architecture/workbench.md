@@ -4,7 +4,7 @@
 >
 > 产品背景、Phase 级实施顺序、逐文件 slice 拆分请看 `docs/plans/2026-04-16-chat-native-agent-workbench-plan.md` 以及 `docs/plans/2026-04-1{6,7}-*-implementation-spec.md`。
 > Accio 对标分析见 `docs/analysis/2026-04-16-accio-vs-code-agent-core-differences.md`。
-> 架构决策见 [ADR-011](../decisions/011-chat-native-workbench.md)。
+> 架构决策见 ADR-011（历史资料，仓内未收录）。
 > 2026-04-26 后的实现补充：Workbench B+ 信息架构、Live Preview V2-A/B、Browser/Computer productionization、Activity Providers、Semantic Tool UI、Hook Activity 与 Prompt Rewind 已写入本文。
 > 2026-08-05 后，会话指挥台按 ADR-054 成为文字与语音的统一前台；任务执行、审批、状态和控制共用同一组会话槽位。
 
@@ -214,7 +214,9 @@ Renderer 不再维护旧的“下一轮排队”状态。新输入直接进入�
 
 #### 3.0.1 后台任务槽位与单 spawn 投影
 
-`SessionCommandCenter` 用 `SessionTaskSlotLedger` 管理文字/语音共用的任务槽位：全局 4、单会话 2、同 lane 1；`submissionKey` 去重，容量不足时返回 `requires_choice` 或在调用方明确允许时排队。执行委托给 `TaskManager`，状态统一投影到 `BackgroundTaskLedger`，终态再写回 session transcript。
+`SessionCommandCenter` 用 `SessionTaskSlotLedger` 管理文字/语音共用的任务槽位：全局 [`global: 4`](../../src/shared/constants/voice.ts)、单会话 [`perSession: 2`](../../src/shared/constants/voice.ts)、同一通道 [`SESSION_TASK_LANE_LIMIT = 1`](../../src/shared/constants/voice.ts)；`submissionKey` 去重，容量不足时返回 `requires_choice` 或在调用方明确允许时排队。执行委托给 `TaskManager`，状态统一投影到 `BackgroundTaskLedger`，终态再写回 session transcript。
+
+[槽位账本](../../src/host/services/commandCenter/sessionTaskSlotLedger.ts) 在等不到终态事件时可以回收槽位，记录 `terminal_event_timeout`。回收只表示释放容量，不能据此宣称任务成功。审批等待期间还要先经过[等待判定](../../src/host/services/commandCenter/sessionTaskWaitHold.ts)。
 
 普通单 `spawn_agent` 转后台不创建新的执行身份。`singleSpawnVisibilityRegistry` 只把 synthetic run scope 映射回 legacy agentId，让 SessionMemberBar、Task Workspace Overview 和 run-level stop 复用现有 swarm UI；完成/失败/取消后立即清理映射。
 
@@ -300,7 +302,7 @@ User action: 恢复工作区文件
 
 Web 与 Desktop 都通过同一 `SessionHistoryAppService` 暴露上述三条动作；Web 成功后还会失效 message projection cache，避免返回旧 transcript。
 
-## 4. 与 TaskPanel / SwarmMonitor 的分工
+## 4. 与 TaskPanel / SessionAgentsPanel 的分工
 
 | 面板 | 承担什么 | 不承担什么 |
 |------|----------|-------------|
@@ -308,7 +310,7 @@ Web 与 Desktop 都通过同一 `SessionHistoryAppService` 暴露上述三条动
 | **Run Status Rail** | 后台任务、队列、活跃 session、swarm chip 和进度的轻量全局提示 | 不展示完整任务详情，不替代 TaskPanel |
 | **TaskPanel** | task-first 状态工作面：当前动作、检查项、产物、approval、outputs、context、MCP、memory、capability sheet、swarm orchestration | 不重新解释每个底层工具调用，不和聊天 trace 各算一套状态 |
 | **Workspace Preview** | artifact preview、design_ppt renderer、Prompt Apps、Gallery、生成物打开和检查入口 | 不充当任意文件浏览器，也不绕过 artifact issue / admin review queue，不复活旧 Delivery Review / Preview Feedback |
-| **SwarmMonitor** | agent run 详情、run aggregation、SwarmTraceHistory | 不反向作为 turn-level 解释源 |
+| **SessionAgentsPanel** | agent run 详情、run aggregation、SwarmTraceHistory | 不反向作为 turn-level 解释源 |
 | **Eval Center** | Replay、failure attribution、跨 session 复盘 | 不独立维护 trace identity，和主产品共享同一 `session:<sessionId>` |
 
 **禁止事项**：
@@ -446,11 +448,11 @@ prompt builder 要求 _meta
 | 面板 | 职责 | 关键文件 |
 |------|------|---------|
 | Context Health | 入口 = 底栏圆环（hover 只读气泡；点击展开长在输入框上方的明细弹层——`ContextHealthDetailPopover` 挂载 `ContextHealthPanel` 并在顶部给 bySource 紧凑分桶条）与 `context` 深链（同落明细）；面板一级展开按消息结构、二级展开按产品来源（rules/skills/mcp/subagents/fileReads/summary/conversation，summary 为压缩摘要派生桶），Skills/MCP/Subagents 可嵌套折叠；每项提供跳转（联动 SkillsPanel highlight）和 ✕ 卸载（MCP 走 `setServerEnabled` IPC，skill 走 unmount）。数据模型见 [agent-core.md](./agent-core.md) | `src/renderer/components/features/chat/ContextUsagePill.tsx`、`src/renderer/components/features/chat/ContextHealthDetailPopover.tsx`、`ContextHealthPanel.tsx` |
-| Knowledge Memory Audit | 展示数据库 memory + 轻记忆文件 + 种子候选；`memory.ipc.ts` 的 `MemoryAuditRequest` / `serializedAuditMemory` 负责序列化，`formatValueForDisplay` 把工具偏好、编码风格等 metadata 格式化供 UI 展示 | `src/renderer/components/features/knowledge/KnowledgeMemoryPanel.tsx`、`src/host/ipc/memory.ipc.ts` |
+| 记忆管理 | 在设置中查看、管理记忆条目 | `src/renderer/components/features/settings/tabs/MemoryEntriesManager.tsx`、`src/host/ipc/memory.ipc.ts` |
 | Activity Entry | 从 OpenChronicle / Tauri native desktop / audio / screenshot-analysis 多源采集活动快照，`ActivityNativeSnapshot` / `ActivityPanelModel` 描述展示模型，受 char limit 隔离和敏感数据守护约束 | `src/renderer/components/features/activity/ActivityPanel.tsx`、`src/host/services/activity/activityContextProvider.ts` |
 | Computer-use Diagnostics | `ComputerUseTarget` / `ComputerUseActionTraceSummary` / `ComputerUseFailureExplanation` 追踪渲染状态、权限、失败原因；main 侧 `computerSurface.ts` 提供权限上下文和操作追踪 | `src/renderer/utils/computerUseWorkbench.ts`、`src/host/services/desktop/computerSurface.ts` |
 | Time Capability | 把 MCP / DAG scheduler / service / interaction 等超时策略集中到 `timeouts.ts`，workbench 可查询当前 timeout 配置，避免魔法数字散布 | `src/shared/constants/timeouts.ts` |
-| Workspace Assets | `WorkspacePreviewPanel` 露出 Document / Spreadsheet / PPT / HTML 等工作区产物，`memoryActivityNavigation.ts` 的 `MemoryActivityFocus` 支持快速导航活动中提及的文件 | `src/renderer/components/WorkspacePreviewPanel.tsx`、`src/renderer/utils/memoryActivityNavigation.ts` |
+| 项目产物 | 查看项目关联的产物 | `src/renderer/components/features/projectSpace/ProjectArtifactsList.tsx` |
 
 边界：诊断面板是观测与控制面，不改变 agent 运行语义；卸载类操作（MCP server / skill）才会真正影响下一轮上下文构建。
 
@@ -460,10 +462,10 @@ prompt builder 要求 _meta
 
 | 面板 / 卡片 | 职责 | 关键文件 |
 |------|------|---------|
-| Browser Surface | 托管浏览器/relay 状态从工具输出上移到右侧工作面，展示 readiness、session 状态和浏览器连接面 | `src/renderer/components/features/browser/BrowserSurfacePanel.tsx`、`src/host/services/infra/browserRelayService.ts` |
+| Browser Surface | 托管浏览器/relay 状态从工具输出上移到右侧工作面，展示 readiness、session 状态和浏览器连接面 | `src/renderer/components/features/browser/BrowserSurfaceContent.tsx`、`src/host/services/infra/browserRelayService.ts` |
 | Agent Pointer Overlay | Browser/Computer surface 的虚拟鼠标反馈层，展示当前动作位置、阶段和最近轨迹记录 | `src/renderer/components/workbench/AgentPointerOverlay.tsx`、`src/renderer/stores/agentPointerStore.ts`、`src/shared/utils/agentPointer.ts` |
 | In-App Validation | HTML artifact 验证面板，iframe 中执行 interaction steps 并显示 pass/fail，配合 `validate_html_in_app` 工具形成可见验收轨迹 | `src/renderer/components/features/inAppValidation/InAppValidationWorkspace.tsx`、`src/renderer/hooks/useInAppValidationBridge.ts` |
-| HandoffCard | 长任务或外部 engine 接力时，把 handoff proposal 呈现在 TaskPanel 里，用户可判断是否继续、复盘或换 engine | `src/renderer/components/TaskPanel/HandoffCard.tsx`、`src/host/handoff/*` |
+| 后台移交 | 从输入框发起后台移交 | `src/renderer/components/features/chat/ChatInput/BackgroundHandoffButton.tsx` |
 | Agent Engine 状态卡 | TaskPanel 投影外部 engine 的 ledger status、输出引用和权限 profile，避免把 Codex/Claude 执行伪装成普通 Native turn | `src/renderer/hooks/useRunWorkbenchModel.ts`、`src/renderer/types/runWorkbench.ts` |
 
 边界：这些面板改变的是可见性和可操作性；外部 engine 的权限仍由 main guard 控制，In-App Validation 只验证本地/生成 HTML。
@@ -501,7 +503,7 @@ prompt builder 要求 _meta
 - `src/web/routes/adminReviewQueue.ts` — app-host admin review queue API
 - `src/host/services/core/repositories/SessionRepository.ts` — message visibility filter + `session_rewinds`
 - `src/host/services/checkpoint/fileCheckpointService.ts` — rewind anchor checkpoint lookup
-- `src/host/evaluation/telemetryQueryService.ts` — trace identity + replay fallback
+- `src/host/telemetry/replay/telemetryQueryService.ts` — trace identity + replay fallback
 - `src/host/services/infra/devServerManager.ts` — Live Preview V2-A dev server lifecycle
 - `src/host/tools/livePreview/tweakWriter.ts` / `tailwindCategories.ts` — V2-B Tailwind 原子改写
 - `src/host/services/infra/browserService.ts` / `browserProvider.ts` — managed browser provider/session/profile/artifact
@@ -523,8 +525,7 @@ prompt builder 要求 _meta
 - `src/renderer/utils/turnTimelineProjection.ts` — 4 类 timeline node 的构造规则
 - `src/renderer/utils/workbenchCapabilityRegistry.ts` / `workbenchQuickActions.ts` — capability registry + 最短路径动作
 - `src/renderer/utils/workbenchBlockedReasons.ts` / `artifactOwnership.ts` — 共享 builder（跨聊天/TaskPanel 复用）
-- `src/renderer/components/features/chat/InlineWorkbenchBar.tsx` — 输入框上方能力栏
-- `src/renderer/components/features/chat/SessionWorkspaceBar.tsx` — 当前 session 的 workspace / provenance 条
+- `src/renderer/components/features/chat/ChatInput/AbilityMenu.tsx` — 能力菜单
 - `src/renderer/components/features/swarm/LaunchRequestCard.tsx` — 聊天内联启动卡（TaskPanel 与 trace 共用）
 - `src/renderer/components/workbench/WorkbenchCapabilitySheetLite.tsx` — 统一 capability detail sheet
 - `src/renderer/components/features/chat/TraceNodeRenderer.tsx` — 新增 `turn_timeline` 节点渲染
@@ -545,7 +546,6 @@ prompt builder 要求 _meta
 - `tests/renderer/stores/composerStore.test.ts`
 - `tests/renderer/stores/turnExecutionStore.test.ts`
 - `tests/renderer/hooks/useTurnExecutionClarity.test.ts`
-- `tests/renderer/utils/turnTimelineProjection.test.ts`
 - `tests/unit/tools/livePreview/tweakWriter.test.ts`
 - `tests/unit/tools/livePreview/tailwindCategories.test.ts`
 - `tests/unit/services/infra/browserServiceProfileResolver.test.ts`
@@ -567,7 +567,7 @@ prompt builder 要求 _meta
 - `tests/unit/app/agentAppService.lifecycle.test.ts`
 - `tests/unit/services/SessionRepository.runtimeState.test.ts`
 - `tests/unit/repositories/sessionRepositoryFts.test.ts`
-- `tests/e2e/review-queue.e2e.spec.ts`
+- `tests/unit/shared/reviewQueue.test.ts`（队列契约）
 
 ## 6. Backlog（不在当前产品口径内）
 
@@ -593,7 +593,7 @@ prompt builder 要求 _meta
 
 macOS 主窗口启用 `acceptFirstMouse`（`src-tauri/tauri.conf.json`，重建路径见 `src-tauri/src/main.rs` 的 `.accept_first_mouse(true)`）。启动时还调用 `appshots::enable_first_mouse_click`，遍历主窗口内容视图及其子视图（包括 WebKit 内部视图），按 Objective-C 类替换 `acceptsFirstMouse:`，统一返回 YES。替换作用于命中类的实例，因此只改 Tauri 配置不能关闭这条首击直通路径（`src-tauri/src/appshots.rs`）。
 
-拖拽由 Tauri 2.11.2（`src-tauri/Cargo.lock:3920`）自带的 `src/window/scripts/drag.js` 决定：
+拖拽由 Tauri 2.11.2（`src-tauri/Cargo.lock:3920`）自带的 上游窗口拖动脚本（drag.js） 决定：
 
 - 裸属性或 `"true"`：事件目标就是该元素才拖（66 行）。`"deep"`：子树里的非可点元素也会拖（64 行）。`"false"`：本元素和祖先都不拖（62 行）。渲染层没有 `"false"`。
 - `A` / `BUTTON` / `INPUT` / `SELECT` / `TEXTAREA` / `LABEL` / `SUMMARY`，以及 `role` 为 button、link、menuitem、tab、checkbox、radio、switch、option 的元素，自己没写该属性时不拖，点击交给页面（12–39、57–58 行）。`WebkitAppRegion: 'no-drag'` 不参与判断（`TitleBar.tsx:33-34`）。
@@ -650,4 +650,4 @@ FB-2170 报告了真实误删：Neo 在后台时，点红色「永久删除」�
 - Phase 2 实施规格：`docs/plans/2026-04-17-phase2-execution-clarity-implementation-spec.md`
 - 下一阶段路线图：`docs/plans/2026-04-17-chat-native-workbench-next-phase-roadmap.md`
 - Accio 对标分析：`docs/analysis/2026-04-16-accio-vs-code-agent-core-differences.md`
-- 决策记录：[ADR-011](../decisions/011-chat-native-workbench.md)
+- 决策记录：ADR-011（历史资料，仓内未收录）
