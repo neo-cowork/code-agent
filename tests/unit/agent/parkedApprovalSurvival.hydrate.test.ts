@@ -407,7 +407,7 @@ describe('parked approval survival across restart (hydrate + startupMaintenance)
 
     createCrashedSession('cwd-session');
     seedAssistantToolCall('cwd-session', 'call-cwd', 'sleep 31');
-    seedParkedRow({ id: 'cwd-1', sessionId: 'cwd-session', toolCallId: 'call-cwd', requestedAt: fresh });
+    seedParkedRow({ id: 'cwd-1', sessionId: 'cwd-session', toolCallId: 'call-cwd', requestedAt: fresh, command: 'sleep 31' });
 
     // 重启序：先 maintenance（同一次判据决定占位）再 hydrate（决定行收口）——与 webServer 启动一致。
     runStartupMaintenance({
