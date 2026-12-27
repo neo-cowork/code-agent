@@ -22,7 +22,7 @@ import {
   isAppleScriptFailure,
 } from '../../../connectors/native/osascript';
 import { createFailedReceiptArtifact, createVirtualArtifact } from '../../artifacts/artifactMeta';
-import { appleScriptFailureForDisplay, connectorNotFoundCode } from './appleScriptWriteFailure';
+import { appleScriptFailureForDisplay, appleScriptWriteFailureCode, connectorNotFoundCode } from './appleScriptWriteFailure';
 import type { AppleScriptFailureCode } from '../../../connectors/native/appleScriptFailure';
 import { remindersCreateSchema as schema } from './remindersCreate.schema';
 import { formatConnectorTime } from './connectorTime';
@@ -256,12 +256,15 @@ async function executeRemindersCreate(
       detail: appleScriptFailureLogDetail(error),
     });
 
-    if (described.code === 'awaiting_permission') {
-      const waiting = describeAppleScriptFailure('Reminders', error, { timeoutContext: 'write' });
-      const failure = `${waiting.message} Nothing was created. ${NO_BASH_NO_RETRY_GUIDANCE}`;
-      return buildRemindersCreateFailureResult(failure, args, ctx, described.code);
+    const permissionCode = appleScriptWriteFailureCode(error).code;
+    if (permissionCode) {
+      const permissionFailure = describeAppleScriptFailure('Reminders', error, { timeoutContext: 'write' });
+      const failure = `${permissionFailure.message} Nothing was created. ${NO_BASH_NO_RETRY_GUIDANCE}`;
+      return buildRemindersCreateFailureResult(failure, args, ctx, permissionCode);
     }
 
+    // The broad description can match user text echoed in the script; that is not a proven refusal.
+    const failureCode = described.code === 'not_authorized' ? undefined : described.code;
     let items: CreatedReminder[];
     try {
       const listResult = await connector.execute('list_reminders', {
@@ -275,7 +278,7 @@ async function executeRemindersCreate(
         detail: appleScriptFailureLogDetail(listError),
       });
       const failure = `${described.message} Creation could not be confirmed because listing reminders failed; do not retry blindly, ask the user to check the Reminders list. ${NO_BASH_NO_RETRY_GUIDANCE}`;
-      return buildRemindersCreateFailureResult(failure, args, ctx, described.code, true);
+      return buildRemindersCreateFailureResult(failure, args, ctx, failureCode, true);
     }
 
     const matched = items.find((item) => matchesExpectedReminder(item, args));
@@ -285,11 +288,11 @@ async function executeRemindersCreate(
 
     if (items.length >= RECONCILE_LIMIT) {
       const failure = `${described.message} Creation could not be confirmed because the list returned ${RECONCILE_LIMIT} reminders (may be truncated); do not retry blindly, ask the user to check the Reminders list. ${NO_BASH_NO_RETRY_GUIDANCE}`;
-      return buildRemindersCreateFailureResult(failure, args, ctx, described.code, true);
+      return buildRemindersCreateFailureResult(failure, args, ctx, failureCode, true);
     }
 
     const failure = `${described.message} Nothing was created. ${NO_BASH_RETRY_ONCE_GUIDANCE}`;
-    return buildRemindersCreateFailureResult(failure, args, ctx, described.code);
+    return buildRemindersCreateFailureResult(failure, args, ctx, failureCode);
   }
 }
 

@@ -1,15 +1,19 @@
 import type { Message } from '../../shared/contract';
-import { isGoalNoticeMessage } from '../../shared/contract/message';
+import { isEnvAssistNoticeMessage, isGoalNoticeMessage } from '../../shared/contract/message';
 
 type HistoryRow = Pick<Message, 'id' | 'role' | 'compaction' | 'visibility' | 'isMeta' | 'metadata'>;
 type Compaction = NonNullable<Message['compaction']>;
 
 /**
  * A row the model may see again. Hidden rows and rewound rows are out, and so is a
- * row that only draws something on screen: a goal card stays in storage for the UI.
+ * row that only draws something on screen: a goal card and an environment card stay
+ * in storage for the UI. An environment card sent to a model is an empty assistant
+ * turn; right before the reminder that ends every request, the model can take that
+ * reminder for a new user message.
  */
 export function isInferenceHistoryMessage(message: HistoryRow): boolean {
-  return !message.isMeta && message.visibility !== 'rewound' && !isGoalNoticeMessage(message);
+  return !message.isMeta && message.visibility !== 'rewound'
+    && !isGoalNoticeMessage(message) && !isEnvAssistNoticeMessage(message);
 }
 
 /** An active marker that names the rows it compacted; one without the list covers nothing. */

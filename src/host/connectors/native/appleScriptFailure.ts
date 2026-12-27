@@ -23,6 +23,12 @@ export function isAppleEventsDenied(error: unknown): boolean {
   return APPLE_EVENTS_DENIED_PATTERN.test(message) || APPLE_EVENTS_DENIED_PATTERN.test(stderr);
 }
 
+/** An explicit data denial is not the Apple Events -1743 Automation denial. */
+export function isRemindersDataAccessDenied(error: unknown): boolean {
+  const stderr = (error as { stderr?: unknown } | null)?.stderr;
+  return typeof stderr === 'string' && /not authorized to access reminders\b/i.test(stderr);
+}
+
 export type AppleScriptFailureCode = 'not_authorized' | 'not_found' | 'timeout' | 'read_failed' | 'awaiting_permission';
 
 export class AwaitingAutomationPermission extends Error {
@@ -125,9 +131,13 @@ export function describeAppleScriptFailure(
     : `${message}\n${stderr}`);
   let code: AppleScriptFailureCode = 'read_failed';
   if (error instanceof AwaitingAutomationPermission) code = error.code;
-  else if (isAppleEventsDenied(text) || /not authorized/i.test(text)) code = 'not_authorized';
-  else if (APPLE_SCRIPT_NOT_FOUND_PATTERN.test(text)) code = 'not_found';
   else if (fields.killed === true || fields.signal === 'SIGTERM' || fields.code === 'ETIMEDOUT') code = 'timeout';
+  // The failed command line can echo model-supplied text, unlike the native diagnostic in stderr.
+  // Photos keeps the narrower text above, so an album name quoted in its diagnostic never decides the class.
+  else if (isAppleEventsDenied(app === NATIVE_APP_NAMES.photos.en ? text : (fields.stderr ?? text))
+    || /not authorized/i.test(app === NATIVE_APP_NAMES.photos.en ? text : (typeof fields.stderr === 'string' ? fields.stderr : text))) {
+    code = 'not_authorized';
+  } else if (APPLE_SCRIPT_NOT_FOUND_PATTERN.test(text)) code = 'not_found';
   let english: boolean;
   try {
     english = getConfigService().getSettings().ui?.language === 'en';
