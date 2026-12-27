@@ -272,7 +272,7 @@ const countOnce = (text: string) => text
   .replace(COMPOUND_QUALIFIER, '');
 // 窗口状态：… announces a topic; it is not a window. A colon inside a time or URL is not a label.
 const LABEL = /(?<=^|[,，—])[^,，—:：(（]*(?=[:：](?![\d/]))/gu;
-const NEO_WINDOW = /\bmanaged\b|托管|\bNeo\b[^,，]{0,12}(?:\bopen|\blaunched\b|打开|启动)/iu;
+const NEO_WINDOW = /\bmanaged\b|托管|\bNeo\b(?!\s+(?:is|was|are|were|remains?|stays?)\b)[^,，]{0,12}(?:\bopen|\blaunched\b|打开|启动)|\b(?:opened|launched|started)\s+by\s+Neo\b/iu;
 
 // Structures that relate a name to something other than the claimed window.
 const TEMPORAL = /\b(?:after|before|while|whilst|when(?:ever)?|once|until|till|since|during|upon|having|as soon as)\b/iu;
@@ -375,17 +375,29 @@ const SPEAKER = /(?:^|[^\p{L}])(?:I|we|you|he|she|they|it)(?!\p{L})/iu;
 // 我查过页面, 已读取报告: an actor or aspect marker without 的. In 我打开的页面 it only modifies the noun.
 const ACTION_ZH = /(?:[我你您他她]们?|过(?![程期去渡往])|了(?!解)|完(?![整全善])|已)[^的]*$/u;
 
+// Up to its comma, a phrase opened by one of these is an adverbial and cannot be a subject. "Besides X" and
+// "in addition to X" do add X.
+const ADVERBIAL = new RegExp(String.raw`^\s*(?:(?:right|just|even|shortly)\s+)?(?:${TEMPORAL.source}|\b(?:if|because|although|though|unless|despite|unlike|from|for|on|at|to|in(?!\s+addition)|as(?!\s+well)|now\s+that|(?!\p{L}*thing\b)\p{L}+ing)\b)`, 'iu');
+// "I confirmed A and B are open", 我确认…: what follows is the claim itself, not something acted on.
+const REPORTS = /\b(?:confirm|verif|ensur|made sure|see\b|saw\b|find\b|found\b|know\b|think\b|believe\b|expect|sure\b)|确认|核实|看到|发现|确保|知道|认为/iu;
+
+/** The reported subject: "I confirmed the report" → "the report". */
+function withoutReport(phrase: string): string {
+  const at = phrase.search(new RegExp(String.raw`\b(?:${DETERMINER.replace('that|', '')})\b`, 'iu'));
+  return at > 0 && REPORTS.test(phrase.slice(0, at)) ? phrase.slice(at) : phrase;
+}
+
 /** A conjunct with a predicate of its own is finished: its nouns are not subjects of the next predicate. */
 function isClause(phrase: string): boolean {
-  const text = countOnce(phrase);
+  const text = countOnce(withoutReport(phrase));
   const noun = [...text.matchAll(WINDOW_REFERENCE)][0];
   const beforeNoun = text.slice(0, noun?.index);
   const afterNoun = noun ? text.slice(noun.index + noun[0].length) : '';
-  if (ACTION_ZH.test(beforeNoun) || (noun && /\p{Script=Han}/u.test(noun[0]) && hasContent(afterNoun) && !/的/u.test(afterNoun))) return true;
+  if ((ACTION_ZH.test(beforeNoun) && !REPORTS.test(beforeNoun)) || (noun && /\p{Script=Han}/u.test(noun[0]) && hasContent(afterNoun) && !/的/u.test(afterNoun))) return true;
   // "I checked the page" acts on it; in "the page I opened" the determiner comes first. After a temporal
   // phrase it is the other way round: "After the check I read the page", but "After I checked, the page …".
   const [opening, ...rest] = beforeNoun.split(new RegExp(String.raw`\b(?:${DETERMINER})\b|\p{Co}`, 'iu'));
-  const acts = TEMPORAL.test(opening) ? rest.some((words) => SPEAKER.test(words)) : SPEAKER.test(opening);
+  const acts = (TEMPORAL.test(opening) ? rest : [opening]).some((words) => SPEAKER.test(words) && !REPORTS.test(words));
   return acts || (noun ? WINDOW_VERB.test(afterNoun) : NOUN_VERB.test(text) && !RELATIVE.test(text));
 }
 
@@ -460,13 +472,16 @@ function resolveKeepClaims(sentence: string): { clauses: string[]; sharedSubject
       // "both" opens the list. A list has one closing coordinator ("A, B, and C"); a second ", and" opens a clause.
       if (OPENS_LIST.test(parts[i + 1].text) || join === 'clause' || (join === 'comma+phrase' && !adjacent)) break;
       const { text } = parts[i];
+      // "I checked the report and the page, …", "When the page loaded, …": how the segment opens decides for all of it.
+      const opener = parts.slice(first, i + 1).findLast((part) => part.join !== 'phrase')?.text ?? parts[first].text;
+      if (join !== 'phrase' && ADVERBIAL.test(opener)) break;
       const required = plural && adjacent && (singularNoun || (join === 'phrase' && (chinese || !hasSubject))) && hasContent(text);
-      if (hasSubject && !required && isClause(text)) break;
+      if (hasSubject && !required && (isClause(text) || isClause(opener))) break;
       // English closes a list with one "and": before a second one, "the page loaded …" is a clause of its own.
       if (!chinese && !adjacent && join === 'phrase' && PAST_VERB.test(text)) break;
       const unbroken = sharedSubjects.length - before === nearest - 1 - i;
       // A noun phrase that names no window ("the report", 网页) counts inside an unbroken list only.
-      const listed = unbroken && hasContent(text) && (chinese ? join === 'phrase' : DEFINITE_PHRASE.test(text) && (join === 'phrase' || (join === 'comma' && !adjacent)));
+      const listed = unbroken && hasContent(text) && (chinese ? join === 'phrase' : DEFINITE_PHRASE.test(withoutReport(text)) && (join === 'phrase' || (join === 'comma' && !adjacent)));
       const possible = plural || (join === 'phrase' && !verb);
       if (required || lacksPredicate(text) || (possible && (listed || besidesWindow(text) !== undefined))) sharedSubjects.push(text);
     }

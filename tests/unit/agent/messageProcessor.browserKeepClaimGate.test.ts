@@ -170,6 +170,7 @@ describe('MessageProcessor browser keep-claim gate', () => {
   it.each([
     ['I checked the browser page and both the Calendar window and the Notes window are still open.', 'desktop'],
     ['I checked the browser page, and both the Calendar window and the Notes window are still open.', 'desktop'],
+    ['When the browser page finished loading, the Calendar window and the Notes window were still open.', 'desktop'],
     ['The report, the Calendar window, and the Notes window are still open.', 'mixed'],
   ])('two desktop windows next to a managed page: %s (%s)', async (claim, owner) => {
     const observed = (id: string, appName: string) => [

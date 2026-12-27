@@ -271,6 +271,14 @@ describe('applyBrowserKeepClaimGate', () => {
       'The report, the Calendar window, and the Notes window are still open.',
       'The browser window with report.html, and the Notes window stay open.',
       'After I checked the report the browser window and the Notes window are still open.',
+      // The claim is reported, or a phrase before the comma adds a window.
+      'I confirmed the browser window, the Calendar window and the Notes window are still open.',
+      'I can confirm the report and the Notes window remain open.',
+      'I confirmed that the report, the Calendar window, and the Notes window are still open.',
+      'You can see the report, the Calendar window, and the Notes window are still open.',
+      '我确认网页和 Notes 窗口还开着。',
+      '我确认浏览器窗口、Calendar 窗口和 Notes 窗口都还开着。',
+      'Besides the browser page, the Calendar window and the Notes window are still open.',
     ])('judges a claim that covers a window outside desktop control: %s', async (assistantContent) => {
       const direct = await applyBrowserKeepClaimGate({ ...base, messages: sameRun, retriesDone, assistantContent });
       expect(direct.reason).toBe(`browser_keep_claim_without_kept_entry:${retriesDone ? 'warn' : 'retry'}:browser_tool_used`);
@@ -302,6 +310,14 @@ describe('applyBrowserKeepClaimGate', () => {
       'The browser page loaded without errors and the Calendar window and the Notes window are still open.',
       'The report lists 482 orders and the Calendar window and the Notes window are still open.',
       '我查过浏览器页面，Calendar 窗口和 Notes 窗口都还开着。',
+      '我看了报告和浏览器页面，Calendar 窗口和 Notes 窗口都还开着。',
+      'I checked the report and the browser page, the Calendar window and the Notes window are still open.',
+      // So does an adverbial in front of the comma.
+      'When the browser page finished loading, the Calendar window and the Notes window were still open.',
+      'When the browser page and the report loaded, the Calendar window and the Notes window were still open.',
+      'From the browser page, the Calendar window and the Notes window are still open.',
+      'Reading the browser page, I saw that the Calendar window and the Notes window are still open.',
+      '浏览器页面加载完成时，Calendar 窗口和 Notes 窗口都还开着。',
       '报告已读完，Calendar 窗口和 Notes 窗口都还开着。',
       'The Calendar window and the Notes window remain open.',
     ])('passes when every claimed window is a desktop window: %s', async (assistantContent) => {
@@ -329,6 +345,8 @@ describe('applyBrowserKeepClaimGate', () => {
       ['The Google Chrome window Neo opened and the Friday checklist window are still open.', 'judged'],
       ['Neo’s Google Chrome window is still open.', 'judged'],
       ['The managed Google Chrome window is still open.', 'judged'],
+      ['The Google Chrome window opened by Neo was kept for you.', 'judged'],
+      ['The Google Chrome window read by Neo is still open.', 'none'],
       ['The Google Chrome window is still open.', 'none'],
       ['The Friday checklist window is still open.', 'none'],
     ])('explicit Neo ownership outweighs a shared browser name: %s → %s', async (assistantContent, expected) => {
