@@ -524,8 +524,14 @@ describe('delegated reminders_create timeout fault injection', () => {
     expect(result.calls[0]?.result?.error).toMatch(/check the Reminders list/i);
     expect(result.calls[0]?.result?.error).toMatch(/Do not work around this by running osascript/i);
     expect(result.calls[0]?.result?.receipt?.name).toBe(`创建提醒未确认：${UNIQUE_TITLE}`);
+    expect(result.calls[0]?.result?.receipt?.preview).toContain('创建结果未确认');
     expect(result.calls[0]?.result?.receipt?.preview).not.toContain('创建提醒失败');
-    expect(result.terminalText).toMatch(/check the Reminders list/i);
+    expect(result.terminalText).toContain('｜未核实｜');
+    expect(result.terminalText).toContain('创建结果未确认');
+    expect(result.terminalText).toContain('提醒事项');
+    expect(result.terminalText).not.toContain('已失败');
+    expect(result.terminalText).not.toContain('Nothing was created');
+    expect(result.terminalText).not.toContain('Do not work around this');
     expect(result.terminalText).not.toMatch(/recreate|create .* again/i);
     expect(transcript).not.toContain('osascript -e');
   });

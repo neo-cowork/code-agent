@@ -508,10 +508,45 @@ describe('remindersCreateModule (native)', () => {
         expect(result.error).toMatch(/check the Reminders list/i);
         expect(result.error).toMatch(/Do not work around this by running osascript/i);
         expect(result.error).not.toContain('Nothing was created.');
+        expect(result.meta?.createOutcome).toBe('unconfirmed');
+        expect(result.userMessage).toContain('创建结果未确认');
+        expect(result.userMessage).toContain('提醒事项');
         const artifact = result.meta?.artifact as { name?: string; preview?: string } | undefined;
         expect(artifact?.name).toBe('创建提醒未确认：Ship PR');
         expect(artifact?.preview).toContain('创建提醒未确认：Ship PR');
+        expect(artifact?.preview).toContain('创建结果未确认');
         expect(artifact?.preview).not.toContain('创建提醒失败');
+      }
+    });
+
+    it('returns English unconfirmed userMessage and createOutcome=unconfirmed when reconcile list fails after timeout', async () => {
+      const config = getConfigService();
+      const orig = config.getSettings.bind(config);
+      vi.spyOn(config, 'getSettings').mockImplementation(() => ({
+        ...orig(),
+        ui: { ...orig().ui, language: 'en' },
+      }));
+      const osascriptError = Object.assign(
+        new Error('Command failed: osascript -e \'tell application "Reminders" to make new reminder\''),
+        { killed: true, signal: 'SIGTERM' },
+      );
+      execMock
+        .mockRejectedValueOnce(osascriptError)
+        .mockRejectedValueOnce(osascriptError);
+
+      const result = await run({ ...validArgs, remind_at_ms: 1_800_000_000_000, notes: 'attach deck' });
+      expect(result.ok).toBe(false);
+      if (!result.ok) {
+        expect(result.meta?.createOutcome).toBe('unconfirmed');
+        expect(result.userMessage).toContain('Creation result is unconfirmed');
+        expect(result.userMessage).toContain('check Reminders first');
+        expect(result.userMessage).toContain('do not retry blindly');
+        expect(result.userMessage).not.toMatch(/\p{Script=Han}/u);
+        const artifact = result.meta?.artifact as { name?: string; preview?: string } | undefined;
+        expect(artifact?.name).toBe('Reminder creation unconfirmed: Ship PR');
+        expect(artifact?.preview).toContain('Creation result is unconfirmed');
+        expect(artifact?.preview).not.toContain('Could not create reminder');
+        expect(artifact?.preview).not.toMatch(/\p{Script=Han}/u);
       }
     });
   });

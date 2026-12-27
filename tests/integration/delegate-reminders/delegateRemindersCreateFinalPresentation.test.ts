@@ -103,7 +103,15 @@ type ReminderItem = {
   remindAtMs?: number | null;
 };
 
-type FaultMode = 'partial_title_only' | 'empty_then_late_commit' | 'confirmed_read_failed' | 'awaiting_permission';
+type FaultMode =
+  | 'list_fails_then_late_commit'
+  | 'list_truncated_then_late_commit'
+  | 'partial_title_only'
+  | 'empty_then_late_commit'
+  | 'confirmed_reconciled'
+  | 'confirmed_read_failed'
+  | 'awaiting_permission'
+  | 'not_authorized';
 type ChildReplyStyle = 'realistic_structured' | 'echo_tool_error';
 
 type ConnectorRun = {
@@ -142,6 +150,12 @@ function readFailedError(): Error & { stderr: string } {
   });
 }
 
+function notAuthorizedError(): Error & { stderr: string } {
+  return Object.assign(new Error('Command failed: osascript'), {
+    stderr: 'execution error: Not authorized to send Apple events to Reminders. (-1743)',
+  });
+}
+
 function tomorrowAtNine(): number {
   const date = new Date();
   date.setDate(date.getDate() + 1);
@@ -151,7 +165,16 @@ function tomorrowAtNine(): number {
 
 function fakeRemindersConnector(mode: FaultMode): ConnectorRun {
   const calls: ConnectorRun['calls'] = [];
-  const store: ReminderItem[] = [];
+  const store: ReminderItem[] = mode === 'list_truncated_then_late_commit'
+    ? Array.from({ length: 200 }, (_, idx) => ({
+        id: `existing-${idx + 1}`,
+        list: 'Reminders',
+        title: `Existing task ${idx + 1}`,
+        completed: false,
+        notes: '',
+        remindAtMs: null,
+      }))
+    : [];
   const pendingLateCommits: Array<() => void> = [];
   const connector: Connector = {
     id: 'reminders',
@@ -169,8 +192,22 @@ function fakeRemindersConnector(mode: FaultMode): ConnectorRun {
         if (mode === 'awaiting_permission') {
           throw new AwaitingAutomationPermission();
         }
+        if (mode === 'not_authorized') {
+          throw notAuthorizedError();
+        }
         if (mode === 'confirmed_read_failed') {
           throw readFailedError();
+        }
+        if (mode === 'confirmed_reconciled') {
+          store.push({
+            id: `reconciled-${store.length + 1}`,
+            list,
+            title,
+            completed: false,
+            ...(notes !== undefined ? { notes } : {}),
+            ...(remindAtMs !== undefined ? { remindAtMs } : {}),
+          });
+          throw timeoutError();
         }
         if (mode === 'partial_title_only') {
           store.push({
@@ -197,6 +234,12 @@ function fakeRemindersConnector(mode: FaultMode): ConnectorRun {
         throw timeoutError();
       }
       if (action === 'list_reminders') {
+        if (mode === 'list_fails_then_late_commit') {
+          throw timeoutError();
+        }
+        if (mode === 'not_authorized') {
+          throw notAuthorizedError();
+        }
         return { data: [...store] };
       }
       throw new Error(`unexpected connector action: ${action}`);
@@ -230,7 +273,9 @@ function toolContext(sessionId: string, parentTurnId: string): ToolContext {
   };
 }
 
-async function waitForSettledPresentation(sessionId: string, expectFixedAssistantReply: boolean): Promise<void> {
+type SettlementKind = 'fixed_reply' | 'stop_note' | 'completed';
+
+async function waitForSettledPresentation(sessionId: string, settlement: SettlementKind): Promise<void> {
   const deadline = Date.now() + 10_000;
   while (Date.now() < deadline) {
     const task = getSessionCommandCenter().list(sessionId)[0];
@@ -238,11 +283,16 @@ async function waitForSettledPresentation(sessionId: string, expectFixedAssistan
     const hasResult = session?.messages.some((m) => Boolean(m.metadata?.backgroundTaskResult));
     const hasFixedReply = session?.messages.some((m) => m.role === 'assistant' && m.id.startsWith('session-write-unconfirmed-'));
     const hasStopNote = session?.messages.some((m) => Boolean(m.metadata?.backgroundTaskStopped));
+    const ready = settlement === 'fixed_reply'
+      ? hasFixedReply
+      : settlement === 'stop_note'
+        ? hasStopNote
+        : task?.status === 'completed';
     if (
       task
       && ['completed', 'failed', 'cancelled'].includes(task.status)
       && hasResult
-      && (expectFixedAssistantReply ? hasFixedReply : hasStopNote)
+      && ready
     ) {
       return;
     }
@@ -259,7 +309,7 @@ async function runDelegatedThroughFinalPresentation(input: {
   mode: FaultMode;
   locale: 'zh' | 'en';
   replyStyle?: ChildReplyStyle;
-  expectFixedAssistantReply?: boolean;
+  settlement?: SettlementKind;
 }) {
   activeLocale = input.locale;
   activeReplyStyle = input.replyStyle ?? 'realistic_structured';
@@ -327,7 +377,7 @@ async function runDelegatedThroughFinalPresentation(input: {
     toolResults: [delegateToolCall.result!],
   });
 
-  await waitForSettledPresentation(input.sessionId, input.expectFixedAssistantReply ?? true);
+  await waitForSettledPresentation(input.sessionId, input.settlement ?? 'fixed_reply');
 
   const task = getSessionCommandCenter().list(input.sessionId)[0];
   const ledgerTask = getBackgroundTaskLedger().listTasks({ sessionId: input.sessionId }).find((item) => item.id === task?.id);
@@ -426,9 +476,10 @@ describe('delegated reminders_create final user-facing presentation', () => {
       const isWakeTurn = messages.some((m) => messageText(m).includes('后台任务') && messageText(m).includes('结果摘要'));
       if (isWakeTurn) {
         foregroundModelCalls += 1;
-        const text = activeLocale === 'zh'
-          ? '提醒事项操作失败，请稍后重试。'
-          : 'Could not create the reminder; please try again.';
+        const wakeMsg = messages.map(messageText).join('\n');
+        const text = wakeMsg.includes('已完成')
+          ? (activeLocale === 'zh' ? `已在提醒事项中创建「${TITLE}」。` : `Created the reminder "${TITLE}".`)
+          : (activeLocale === 'zh' ? '提醒事项操作失败，请稍后重试。' : 'Could not create the reminder; please try again.');
         onStream?.({ type: 'text', content: text });
         onStream?.({ type: 'complete', finishReason: 'stop' });
         return {
@@ -445,11 +496,16 @@ describe('delegated reminders_create final user-facing presentation', () => {
       const latestToolResult = toolResults.at(-1);
       if (latestToolResult) {
         const resultText = messageText(latestToolResult);
-        const content = activeReplyStyle === 'echo_tool_error'
-          ? resultText
-          : activeLocale === 'zh'
-            ? '<<TASK_OUTCOME>>{"status":"failed","reason":"提醒事项创建超时未确认"}\n已尝试创建提醒，但系统响应超时，请先在提醒事项中核对。'
-            : '<<TASK_OUTCOME>>{"status":"failed","reason":"Reminder creation timed out without confirmation"}\nAttempted to create the reminder, but Reminders timed out; check Reminders first.';
+        const succeeded = /^(?:已创建提醒|Reminder created|Reminder already exists)/u.test(resultText.trim());
+        const content = succeeded
+          ? (activeLocale === 'zh'
+            ? `<<TASK_OUTCOME>>{"status":"done","reason":"提醒已创建"}\n已在提醒事项中创建「${TITLE}」。`
+            : `<<TASK_OUTCOME>>{"status":"done","reason":"Reminder created"}\nCreated the reminder "${TITLE}".`)
+          : activeReplyStyle === 'echo_tool_error'
+            ? resultText
+            : activeLocale === 'zh'
+              ? '<<TASK_OUTCOME>>{"status":"failed","reason":"提醒事项创建超时未确认"}\n已尝试创建提醒，但系统响应超时，请先在提醒事项中核对。'
+              : '<<TASK_OUTCOME>>{"status":"failed","reason":"Reminder creation timed out without confirmation"}\nAttempted to create the reminder, but Reminders timed out; check Reminders first.';
         onStream?.({ type: 'text', content });
         onStream?.({ type: 'complete', finishReason: 'stop' });
         return {
@@ -678,12 +734,125 @@ describe('delegated reminders_create final user-facing presentation', () => {
     expect(out.finalVisibleReply).not.toContain('osascript');
   });
 
+  it.each([
+    ['B1', 'list_fails_then_late_commit', 'zh'],
+    ['B1', 'list_fails_then_late_commit', 'en'],
+    ['B2', 'list_truncated_then_late_commit', 'zh'],
+    ['B2', 'list_truncated_then_late_commit', 'en'],
+  ] as const)('Scenario %s (%s, %s): projects unconfirmed outcome without false failure, internal guidance, or duplicate creation after late write', async (scenario, mode, locale) => {
+    const out = await runDelegatedThroughFinalPresentation({
+      sessionId: `presentation-${scenario.toLowerCase()}-${locale}`,
+      mode,
+      locale,
+    });
+    const createCount = out.run.calls.filter((c) => c.action === 'create_reminder').length;
+    const listCount = out.run.calls.filter((c) => c.action === 'list_reminders').length;
+    const matchingBefore = out.run.store.filter((item) => item.title === TITLE);
+    const totalBefore = out.run.store.length;
+    out.run.flushLateCommit();
+    const matchingAfter = out.run.store.filter((item) => item.title === TITLE);
+    console.log(`FINAL_PRESENTATION_${scenario}_${locale.toUpperCase()} ${JSON.stringify({
+      scenario,
+      locale,
+      createCount,
+      listCount,
+      foregroundModelCalls: out.foregroundModelCalls,
+      toolCreateOutcome: out.toolEndEvent?.metadata?.createOutcome,
+      toolReceipt: out.toolReceipt,
+      backgroundTaskResult: {
+        content: out.bgResultMessage?.content,
+        status: out.bgResultMessage?.metadata?.backgroundTaskResult?.status,
+      },
+      finalAssistantReply: out.finalAssistantMessage?.content,
+      projectedVisibleReply: out.finalVisibleReply,
+      delegationPresentation: {
+        state: out.delegationPresentation?.state,
+        unconfirmedWrite: out.delegationPresentation?.unconfirmedWrite,
+        retryUnavailable: out.delegationPresentation?.retryUnavailable,
+        failure: out.delegationPresentation?.failure,
+      },
+      totalStoreBeforeLateCommit: totalBefore,
+      matchingBeforeLateCommit: matchingBefore,
+      totalStoreAfterLateCommit: out.run.store.length,
+      matchingAfterLateCommit: matchingAfter,
+    })}`);
+
+    expect(createCount).toBe(1);
+    expect(listCount).toBe(1);
+    expect(out.foregroundModelCalls).toBe(0);
+    expect(out.toolEndEvent?.metadata?.createOutcome).toBe('unconfirmed');
+    expect(out.stopNoteMessage).toBeUndefined();
+    expect(out.broadcastAssistantMessages.at(-1)?.content).toBe(out.finalAssistantMessage?.content);
+    expect(out.finalVisibleReply).toBe(out.finalAssistantMessage?.content);
+    expect(out.bgResultMessage?.metadata?.backgroundTaskResult?.status).toBe('unverified');
+    expect(out.ledgerTask?.failure?.reason).toBe(BACKGROUND_TASK_WRITE_UNCONFIRMED);
+    expect(out.delegationPresentation?.unconfirmedWrite).toBe(true);
+    expect(out.delegationPresentation?.retryUnavailable).toBe(true);
+
+    expect(matchingBefore).toHaveLength(0);
+    expect(matchingAfter).toHaveLength(1);
+    expect(matchingAfter[0]).toMatchObject({
+      list: 'Reminders',
+      title: TITLE,
+      notes: NOTES,
+      remindAtMs: expect.any(Number),
+    });
+
+    const surfaces = [
+      out.finalVisibleReply,
+      out.bgResultMessage?.content ?? '',
+      out.delegationPresentation?.failure ?? '',
+      out.toolReceipt?.name ?? '',
+      out.toolReceipt?.preview ?? '',
+    ];
+    for (const surface of surfaces) {
+      expect(surface).not.toContain('已失败');
+      expect(surface).not.toContain('没有完成');
+      expect(surface).not.toContain("didn't finish");
+      expect(surface).not.toContain('Nothing was created');
+      expect(surface).not.toContain('Do not work around this');
+      expect(surface).not.toContain('osascript');
+      expect(surface).not.toContain('reminders_create');
+      expect(surface).not.toContain('check the Reminders list');
+    }
+
+    if (locale === 'zh') {
+      expect(out.bgResultMessage?.content).toContain('｜未核实｜');
+      expect(out.finalVisibleReply).toContain('创建结果未确认');
+      expect(out.finalVisibleReply).toContain('提醒事项');
+      expect(out.finalVisibleReply).toContain('不要盲目重试');
+      expect(out.toolReceipt?.name).toBe(`创建提醒未确认：${TITLE}`);
+    } else {
+      expect(out.bgResultMessage?.content).toContain('| not verified |');
+      expect(out.finalVisibleReply).toContain('Creation result is unconfirmed');
+      expect(out.finalVisibleReply).toContain('check Reminders first');
+      expect(out.finalVisibleReply).toContain('do not retry blindly');
+      expect(out.finalVisibleReply).not.toMatch(/[\u4e00-\u9fff]/);
+      expect(out.toolReceipt?.name).toBe(`Reminder creation unconfirmed: ${TITLE}`);
+    }
+  });
+
+  it('preserves confirmed reconciled success after timeout as completed without unconfirmed write state', async () => {
+    const reconciled = await runDelegatedThroughFinalPresentation({
+      sessionId: 'presentation-confirmed-reconciled',
+      mode: 'confirmed_reconciled',
+      locale: 'zh',
+      settlement: 'completed',
+    });
+    expect(reconciled.bgResultMessage?.metadata?.backgroundTaskResult?.status).toBe('completed');
+    expect(reconciled.ledgerTask?.status).toBe('completed');
+    expect(reconciled.delegationPresentation?.state).toBe('completed');
+    expect(reconciled.delegationPresentation?.unconfirmedWrite).toBeUndefined();
+    expect(reconciled.toolReceipt?.name).toBe(`已创建提醒：${TITLE}`);
+    expect(reconciled.run.store).toHaveLength(1);
+  });
+
   it('preserves confirmed failures without applying unconfirmed write presentation', async () => {
     const confirmed = await runDelegatedThroughFinalPresentation({
       sessionId: 'presentation-confirmed-fail',
       mode: 'confirmed_read_failed',
       locale: 'zh',
-      expectFixedAssistantReply: false,
+      settlement: 'stop_note',
     });
     expect(confirmed.bgResultMessage?.metadata?.backgroundTaskResult?.status).toBe('failed');
     expect(confirmed.bgResultMessage?.content).toContain('｜已失败｜');
@@ -699,7 +868,7 @@ describe('delegated reminders_create final user-facing presentation', () => {
       sessionId: 'presentation-awaiting-permission',
       mode: 'awaiting_permission',
       locale: 'zh',
-      expectFixedAssistantReply: false,
+      settlement: 'stop_note',
     });
     expect(pending.run.calls.map((c) => c.action)).toEqual(['create_reminder']);
     expect(pending.toolEndEvent?.metadata?.createOutcome).toBeUndefined();
@@ -707,5 +876,21 @@ describe('delegated reminders_create final user-facing presentation', () => {
     expect(pending.finalAssistantMessage?.id ?? '').not.toMatch(/^session-write-unconfirmed-/);
     expect(pending.bgResultMessage?.metadata?.backgroundTaskResult?.status).toBe('failed');
     expect(pending.delegationPresentation?.unconfirmedWrite).toBeUndefined();
+  });
+
+  it('preserves permission-denied (not_authorized) flows without hijacking them into unconfirmed write presentation', async () => {
+    const denied = await runDelegatedThroughFinalPresentation({
+      sessionId: 'presentation-not-authorized',
+      mode: 'not_authorized',
+      locale: 'zh',
+      settlement: 'stop_note',
+    });
+    expect(denied.run.calls.map((c) => c.action)).toEqual(['create_reminder', 'list_reminders']);
+    expect(denied.stopNoteMessage).toBeDefined();
+    expect(denied.finalAssistantMessage?.id ?? '').not.toMatch(/^session-write-unconfirmed-/);
+    expect(denied.bgResultMessage?.metadata?.backgroundTaskResult?.status).toBe('failed');
+    expect(denied.bgResultMessage?.content).toContain('｜已失败｜');
+    expect(denied.delegationPresentation?.unconfirmedWrite).toBeUndefined();
+    expect(denied.delegationPresentation?.retryUnavailable).toBe(false);
   });
 });

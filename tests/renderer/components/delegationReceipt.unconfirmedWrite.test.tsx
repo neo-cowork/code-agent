@@ -8,7 +8,7 @@ import type { Task } from '../../../src/shared/contract/backgroundTask';
 import type { ToolCall } from '../../../src/shared/contract';
 import { getHostConnectorCopy } from '../../../src/shared/i18n/hostConnectorCopy';
 import { DelegationHeader, DelegationReceipt } from '../../../src/renderer/components/features/chat/MessageBubble/ToolCallDisplay/DelegationReceipt';
-import { deriveDelegationPresentation } from '../../../src/renderer/components/features/chat/MessageBubble/ToolCallDisplay/delegationPresentation';
+import { deriveDelegationPresentation, toDelegationDisplayToolCall } from '../../../src/renderer/components/features/chat/MessageBubble/ToolCallDisplay/delegationPresentation';
 import { zh, en } from '../../../src/renderer/i18n';
 
 const mocks = vi.hoisted(() => ({
@@ -190,14 +190,126 @@ describe('DelegationHeader & DelegationReceipt for unconfirmed reminder writes',
     }
   });
 
-  it('preserves failed headline, danger tone, and Retry button for confirmed failures', () => {
-    mocks.language = 'zh';
+  it.each([
+    ['B1', 'zh'],
+    ['B1', 'en'],
+    ['B2', 'zh'],
+    ['B2', 'en'],
+  ] as const)('renders Scenario %s unconfirmed reminder with unconfirmed headline, check-Reminders copy, warning tone, and no Retry button (%s)', (scenario, locale) => {
+    mocks.language = locale;
+    const t = locale === 'zh' ? zh : en;
+    const message = getHostConnectorCopy(locale).reminders.unconfirmed;
     const task = makeTask({
-      summary: 'Reminders 读取失败',
-      failure: { message: 'Reminders 读取失败', reason: 'session_command_task_failed' },
+      summary: message,
+      failure: { message, reason: BACKGROUND_TASK_WRITE_UNCONFIRMED },
     });
     mocks.tasks = [task];
-    const presentation = deriveDelegationPresentation(makeDelegateCall(), [task], [], zh);
+    const presentation = deriveDelegationPresentation(makeDelegateCall(), [task], [], t);
+    expect(presentation).not.toBeNull();
+    expect(presentation?.unconfirmedWrite).toBe(true);
+    expect(presentation?.retryUnavailable).toBe(true);
+
+    const view = render(
+      <div>
+        <DelegationHeader presentation={presentation!} />
+        <DelegationReceipt presentation={presentation!} />
+      </div>,
+    );
+
+    const headline = view.getByTestId('delegation-headline').textContent ?? '';
+    const detail = view.getByTestId('delegation-failure');
+    const detailText = detail.textContent ?? '';
+    const actions = Array.from(view.container.querySelectorAll('[data-testid="delegation-failed-actions"] button'))
+      .map((btn) => btn.textContent?.trim() ?? '');
+    console.log(`CARD_${scenario}_${locale.toUpperCase()} ${JSON.stringify({ headline, detail: detailText, actions })}`);
+
+    expect(detail.className).toContain('text-badge-warning');
+    expect(detail.className).not.toContain('text-badge-danger');
+    expect(view.queryByTestId('delegation-retry')).toBeNull();
+    expect(view.getByTestId('delegation-view-details')).toBeTruthy();
+
+    for (const text of [headline, detailText]) {
+      expect(text).not.toContain('没有完成');
+      expect(text).not.toContain("didn't finish");
+      expect(text).not.toContain('已失败');
+      expect(text).not.toContain('Nothing was created');
+      expect(text).not.toContain('Do not work around');
+      expect(text).not.toContain('osascript');
+      expect(text).not.toContain('reminders_create');
+    }
+
+    if (locale === 'zh') {
+      expect(headline).toContain('未确认');
+      expect(detailText).toContain('创建结果未确认');
+      expect(detailText).toContain('提醒事项');
+      expect(detailText).toContain('不要盲目重试');
+      expect(actions).toEqual([zh.delegationFailedActions.viewDetails]);
+    } else {
+      expect(headline).toContain('unconfirmed');
+      expect(detailText).toContain('Creation result is unconfirmed');
+      expect(detailText).toContain('check Reminders first');
+      expect(detailText).toContain('do not retry blindly');
+      expect(headline + detailText).not.toMatch(/[\u4e00-\u9fff]/);
+      expect(actions).toEqual([en.delegationFailedActions.viewDetails]);
+    }
+  });
+
+  it.each(['zh', 'en'] as const)('projects handed-off unconfirmed receipt status as Unconfirmed rather than Not completed (%s)', (locale) => {
+    mocks.language = locale;
+    const t = locale === 'zh' ? zh : en;
+    const message = getHostConnectorCopy(locale).reminders.unconfirmed;
+    const task = makeTask({
+      summary: message,
+      failure: { message, reason: BACKGROUND_TASK_WRITE_UNCONFIRMED },
+    });
+    const presentation = deriveDelegationPresentation(makeDelegateCall(), [task], [], t);
+    const displayCall = toDelegationDisplayToolCall({
+      id: 'spawn-rem-1',
+      name: 'spawn_agent',
+      arguments: { task: 'Create a reminder' },
+      result: {
+        toolCallId: 'spawn-rem-1',
+        success: true,
+        output: 'Agent [task-rem-1] spawned in background: working',
+      },
+    }, t, presentation);
+    expect(displayCall.result?.output).toBe(t.chat.delegationReceipt.unconfirmed);
+    expect(displayCall.result?.output).not.toBe(t.chat.delegationReceipt.failed);
+  });
+
+  it('falls back to English renderer unconfirmed copy if host message is CJK when UI switches to English', () => {
+    mocks.language = 'en';
+    const zhMessage = getHostConnectorCopy('zh').reminders.unconfirmed;
+    const task = makeTask({
+      summary: zhMessage,
+      failure: { message: zhMessage, reason: BACKGROUND_TASK_WRITE_UNCONFIRMED },
+    });
+    mocks.tasks = [task];
+    const presentation = deriveDelegationPresentation(makeDelegateCall(), [task], [], en);
+    const view = render(
+      <div>
+        <DelegationHeader presentation={presentation!} />
+        <DelegationReceipt presentation={presentation!} />
+      </div>,
+    );
+    const detail = view.getByTestId('delegation-failure').textContent ?? '';
+    expect(detail).toBe(en.chat.delegationReceipt.unconfirmedDetail);
+    expect(detail).toContain('unconfirmed');
+    expect(detail).toContain('Check Reminders first');
+    expect(detail).not.toMatch(/[\u4e00-\u9fff]/);
+    expect(view.queryByTestId('delegation-retry')).toBeNull();
+  });
+
+  it.each(['zh', 'en'] as const)('preserves failed headline, danger tone, and Retry button for confirmed failures (%s)', (locale) => {
+    mocks.language = locale;
+    const t = locale === 'zh' ? zh : en;
+    const failureText = locale === 'zh' ? 'Reminders 读取失败' : 'Reminders could not complete the request.';
+    const task = makeTask({
+      summary: failureText,
+      failure: { message: failureText, reason: 'session_command_task_failed' },
+    });
+    mocks.tasks = [task];
+    const presentation = deriveDelegationPresentation(makeDelegateCall(), [task], [], t);
     expect(presentation?.unconfirmedWrite).toBeUndefined();
     expect(presentation?.retryUnavailable).toBe(false);
 
@@ -208,7 +320,8 @@ describe('DelegationHeader & DelegationReceipt for unconfirmed reminder writes',
       </div>,
     );
 
-    expect(view.getByTestId('delegation-headline').textContent).toContain('没有完成');
+    const headline = view.getByTestId('delegation-headline').textContent ?? '';
+    expect(headline).toContain(locale === 'zh' ? '没有完成' : "didn't finish");
     expect(view.getByTestId('delegation-failure').className).toContain('text-badge-danger');
     expect(view.getByTestId('delegation-retry')).toBeTruthy();
   });

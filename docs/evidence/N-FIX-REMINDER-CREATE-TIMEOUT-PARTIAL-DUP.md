@@ -420,3 +420,178 @@ Restored rerun to green:
 - [x] Added final-presentation regressions at both host (`delegateRemindersCreateFinalPresentation.test.ts`) and renderer (`delegationReceipt.unconfirmedWrite.test.tsx`) boundaries, ran reverse mutations restored from backup copies (`mv`), and verified green rerun + Playwright E2E + all non-private local gates.
 
 证据档位：static-contract + hermetic-protocol + fault-injection（云端 Linux 沙箱已跑通生产委派链路至最终呈现投影与 Playwright Web E2E，因无 macOS `Reminders.app` 与实时 LLM API Key，真实桌面端 `Reminders.app` 验证与 PR CI 全量门待 macOS 宿主 / GitHub Actions 完成）。
+
+---
+
+## Rework r4 (2026-12-26)
+
+- Base commit for r4: `a83e7433a96b3ed537d13631a043fa67c2f334d4` on `mq/fix-reminder-create-timeout-partial-dup` (updating PR #5437).
+- Prompt receipt path (`npx tsx scripts/check-prompt-gate-evidence.ts --receipt-path`): `docs/eval/prompt-receipts/b1af60352df5ed5f63be897b995755d16e6429e8a22562b3720a9bc82ec8bc0b.json` (unchanged; `PROMPT_VERSION` untouched; queue gate handles `eval:prompt-gate` receipt generation).
+- Prompt change note updated: `docs/prompt-changes/N-FIX-REMINDER-CREATE-TIMEOUT-PARTIAL-DUP.md`.
+
+### Gap Closed in r4 (Acceptance ⑤ — B1 & B2 `unconfirmed` Timeout Outcomes)
+
+#### Complete Post-Timeout Outcome Trace Table (`remindersCreate.ts` → Delegated Final Presentation & Card)
+
+Every possible outcome `remindersCreate.ts` can return after `create_reminder` times out (plus preserved neighbor controls) traced end-to-end:
+
+| Outcome value (`remindersCreate.ts`) | `backgroundRunOutcome.ts` | `sessionTaskOutcomeFields.ts` | Receipt title (`meta.artifact.name`) | Final reply (`role: 'assistant'`) | Card headline (`DelegationHeader`) | Card actions (`DelegationReceipt`) |
+|---|---|---|---|---|---|---|
+| Reconciled match (`ok: true`, `reconciled = true`, no `createOutcome`) | `task_completed` (normal completion) | No `unconfirmedWriteOutcome` | `zh`: `已创建提醒：<title>` / `en`: `Reminder already exists: <title>` | Normal foreground completion reply confirming reminder exists | `{name} · 已完成` / `{name} · finished` | None (completed) |
+| `'unconfirmed'` — **B1** (`list_reminders` rejects after timeout) | `resolveUnconfirmedReminderCreate` via shared `parseUnconfirmedWriteOutcome` → `task_error` with `unconfirmedWriteOutcome: 'unconfirmed'` & clean localized `userMessage` | `parseUnconfirmedWriteOutcome` preserves `'unconfirmed'` → `BACKGROUND_TASK_WRITE_UNCONFIRMED` & `backgroundTaskResult.status = 'unverified'` | `zh`: `创建提醒未确认：<title>` / `en`: `Reminder creation unconfirmed: <title>` | `zh`: `创建结果未确认：未能核对提醒事项列表，请先在提醒事项中查看是否已保存，不要盲目重试。` / `en`: `Creation result is unconfirmed: check Reminders first to see whether the reminder was saved, and do not retry blindly.` | `{name} · 未确认` / `{name} · unconfirmed` | `查看详情` / `View details` only (**no Retry**) |
+| `'unconfirmed'` — **B2** (`list_reminders` returns `>= 200` items with no match) | Same shared `parseUnconfirmedWriteOutcome` path → `unconfirmedWriteOutcome: 'unconfirmed'` | Same shared `parseUnconfirmedWriteOutcome` path → `BACKGROUND_TASK_WRITE_UNCONFIRMED` & `status = 'unverified'` | `zh`: `创建提醒未确认：<title>` / `en`: `Reminder creation unconfirmed: <title>` | `zh`: `创建结果未确认：未能核对提醒事项列表，请先在提醒事项中查看是否已保存，不要盲目重试。` / `en`: `Creation result is unconfirmed: check Reminders first to see whether the reminder was saved, and do not retry blindly.` | `{name} · 未确认` / `{name} · unconfirmed` | `查看详情` / `View details` only (**no Retry**) |
+| `'partial'` — **C** (same-title item missing time/notes or mismatched) | Same shared `parseUnconfirmedWriteOutcome` path → `unconfirmedWriteOutcome: 'partial'` | Same shared `parseUnconfirmedWriteOutcome` path → `BACKGROUND_TASK_WRITE_UNCONFIRMED` & `status = 'unverified'` | `zh`: `创建提醒未确认：<title>` / `en`: `Reminder creation unconfirmed: <title>` | Localized `partialCreated(list, title, reasons)` naming list, title, and missing/differing fields without retry | `{name} · 未确认` / `{name} · unconfirmed` | `查看详情` / `View details` only (**no Retry**) |
+| `'uncertain'` — **D** (`timeout` + `< 200` items, no match/partial) | Same shared `parseUnconfirmedWriteOutcome` path → `unconfirmedWriteOutcome: 'uncertain'` | Same shared `parseUnconfirmedWriteOutcome` path → `BACKGROUND_TASK_WRITE_UNCONFIRMED` & `status = 'unverified'` | `zh`: `创建提醒结果不确定：<title>` / `en`: `Reminder creation uncertain: <title>` | Localized `uncertainCreated` noting write may finish late, check Reminders, no blind retry | `{name} · 未确认` / `{name} · unconfirmed` | `查看详情` / `View details` only (**no Retry**) |
+| *Neighbor*: `'failed'` (non-timeout `read_failed` / `not_found` / non-AppleScript error, no `createOutcome`) | Normal `task_error` (`unconfirmedWriteOutcome` unset) | `unconfirmedWriteOutcome` unset → `session_command_task_failed` & `status = 'failed'` | `zh`: `创建提醒失败：<title>` / `en`: `Could not create reminder: <title>` | Normal failed stop note / wake path | `{name} · 没有完成` / `{name} · didn't finish` | `重试` / `Retry` + `查看详情` / `View details` (preserved) |
+| *Neighbor*: `awaiting_permission` / `not_authorized` (permission-pending & permission-denied) | Explicitly excluded (`code === 'not_authorized' \|\| 'awaiting_permission' \|\| 'PERMISSION_DENIED'`) → normal failure / env-assist blocker path | `unconfirmedWriteOutcome` unset → `status = 'failed'` | `awaiting_permission`: `创建提醒失败：<title>` / `not_authorized`: env-assist blocker (`EnvBlockedError`) | Unchanged permission guidance / env-assist flow | `{name} · 没有完成` / `{name} · didn't finish` | Existing failure / env-assist actions (preserved) |
+
+Zero timeout outcomes are dropped: every branch of `executeRemindersCreate` after `described.code === 'timeout'` either reconciles to `ok: true` or emits one of `'unconfirmed' | 'partial' | 'uncertain'`, all parsed by the single shared predicate `parseUnconfirmedWriteOutcome`.
+
+#### Changes Made in r4
+1. **Single shared type & predicate**:
+   - `src/host/services/commandCenter/sessionTaskOutcomeFields.ts`: Expanded `UnconfirmedWriteOutcome` to `'unconfirmed' | 'partial' | 'uncertain'` and exported `parseUnconfirmedWriteOutcome`.
+   - `src/host/tools/modules/connectors/remindersCreate.ts`: Derived `CreateFailureOutcome = 'failed' | UnconfirmedWriteOutcome` from the shared type.
+   - `src/host/task/backgroundRunOutcome.ts`: Removed the duplicate local union and switched `resolveUnconfirmedReminderCreate` to `parseUnconfirmedWriteOutcome`, plus explicitly excluded permission codes (`not_authorized`, `awaiting_permission`, `PERMISSION_DENIED`) so permission-denied flows are never hijacked even when both `create_reminder` and `list_reminders` fail with `-1743`.
+   - `src/host/services/commandCenter/sessionTaskStopConclusion.ts` & `src/host/services/commandCenter/sessionCommandTaskRestartRecovery.ts`: Included `copy.unconfirmed` in `isUnconfirmedReminderCreateDetail` and preserved `BACKGROUND_TASK_WRITE_UNCONFIRMED` in restart-recovery ledger backfill.
+2. **Localized copy & renderer surfaces (`zh` and `en`)**:
+   - `src/shared/i18n/hostConnectorCopy.ts`: Updated `reminders.unconfirmed` (`zh`: `创建结果未确认：未能核对提醒事项列表，请先在提醒事项中查看是否已保存，不要盲目重试。`; `en`: `Creation result is unconfirmed: check Reminders first to see whether the reminder was saved, and do not retry blindly.`).
+   - `src/renderer/i18n/delegationReceipt.ts`: Added `unconfirmed` badge label (`未确认` / `Unconfirmed`) and `unconfirmedDetail` fallback copy (`zh` / `en`).
+   - `src/renderer/components/features/chat/MessageBubble/ToolCallDisplay/delegationPresentation.ts`, `DelegationReceipt.tsx`, `index.tsx`, and `src/renderer/components/features/expert/SessionMemberBar.tsx`:
+     - Handed-off unconfirmed receipts display `unconfirmed` rather than `failed` (`执行失败` / `Not completed`), suppress red `toolFailure` rows, and keep `receiptFailureCopy` on localized unconfirmed text (falling back to `delegationReceipt.unconfirmedDetail` instead of generic `"Task failed"` if UI switches to English while holding CJK text).
+     - Unconfirmed cards render an amber warning border (`border-badge-warning`) and `!` warning icon (`unconfirmed-warning-icon`) instead of a red error cross `✗`.
+     - `SessionMemberBar` renders `未确认` / `Unconfirmed` instead of `失败` / `Failed` for `BACKGROUND_TASK_WRITE_UNCONFIRMED` rows (caught during screenshot self-check below).
+3. **Regressions added**:
+   - `tests/integration/delegate-reminders/delegateRemindersCreateFinalPresentation.test.ts`: Added B1 (`list_fails_then_late_commit`) and B2 (`list_truncated_then_late_commit`) in `zh` and `en` with timed reminder + notes and simulated late write, plus `confirmed_reconciled` and `not_authorized` neighbor tests (kept separate from child-guidance assertions in `delegateRemindersCreateFaultInjection.test.ts`).
+   - `tests/renderer/components/delegationReceipt.unconfirmedWrite.test.tsx`: Added B1 and B2 card regressions (`zh`/`en`), handed-off badge test, cross-locale fallback test, and `en` confirmed-failure control.
+   - `tests/unit/tools/modules/connectors/remindersCreate.test.ts` & `tests/integration/delegate-reminders/delegateRemindersCreateFaultInjection.test.ts`: Asserted `createOutcome: 'unconfirmed'`, localized `userMessage` (`zh`/`en`), and clean `｜未核实｜` terminal projection on Scenario B while keeping child error-guidance assertions intact.
+   - `tests/e2e/reminder-unconfirmed-card.spec.ts`: Added controlled web fixture Playwright E2E spec verifying the unconfirmed card and member bar in `zh` and `en` and capturing screenshots.
+
+### Raw Traces for B1 and B2 (Stubbed Connector — Not Live macOS Reminders)
+
+> Note: All connector writes below use stubbed `fakeRemindersConnector` / `runAppleScript` boundaries in this Linux cloud sandbox, not live macOS `Reminders.app`.
+
+- **Host Final Presentation — Scenario B1 (`zh` & `en`, reconcile `list_reminders` fails, stubbed write lands late)**:
+  ```text
+  FINAL_PRESENTATION_B1_ZH {"scenario":"B1","locale":"zh","createCount":1,"listCount":1,"foregroundModelCalls":0,"toolCreateOutcome":"unconfirmed","toolReceipt":{"artifactId":"artifact_bc9a0f1b53759f34","kind":"text","role":"receipt","sourceTool":"reminders_create","createdAt":"2026-12-27T03:50:12.342Z","sessionId":"presentation-b1-zh","name":"创建提醒未确认：Submit Q1 budget report","mimeType":"text/markdown","contentLength":74,"preview":"创建提醒未确认：Submit Q1 budget report：创建结果未确认：未能核对提醒事项列表，请先在提醒事项中查看是否已保存，不要盲目重试。","metadata":{"connector":"reminders","list":"Reminders","title":"Submit Q1 budget report","action":"create_reminder","success":false,"failureReason":"Reminders 响应超时：结果无法确认，请先在 Reminders 中检查是否已完成，不要直接重试。 Creation could not be confirmed because listing reminders failed; do not retry blindly, ask the user to check the Reminders list. Do not work around this by running osascript or AppleScript through Bash or any script; do not retry reminders_create blindly and tell the user."}},"backgroundTaskResult":{"content":"[任务结果] Submit Q1｜未核实｜创建结果未确认：未能核对提醒事项列表，请先在提醒事项中查看是否已保存，不要盲目重试。","status":"unverified"},"finalAssistantReply":"创建结果未确认：未能核对提醒事项列表，请先在提醒事项中查看是否已保存，不要盲目重试。","projectedVisibleReply":"创建结果未确认：未能核对提醒事项列表，请先在提醒事项中查看是否已保存，不要盲目重试。","delegationPresentation":{"state":"failed","unconfirmedWrite":true,"retryUnavailable":true,"failure":"创建结果未确认：未能核对提醒事项列表，请先在提醒事项中查看是否已保存，不要盲目重试。"},"totalStoreBeforeLateCommit":0,"matchingBeforeLateCommit":[],"totalStoreAfterLateCommit":1,"matchingAfterLateCommit":[{"id":"late-1","list":"Reminders","title":"Submit Q1 budget report","completed":false,"notes":"attach finance workbook before review","remindAtMs":1798448400000}]}
+  FINAL_PRESENTATION_B1_EN {"scenario":"B1","locale":"en","createCount":1,"listCount":1,"foregroundModelCalls":0,"toolCreateOutcome":"unconfirmed","toolReceipt":{"artifactId":"artifact_63569775981d1867","kind":"text","role":"receipt","sourceTool":"reminders_create","createdAt":"2026-12-27T03:50:12.656Z","sessionId":"presentation-b1-en","name":"Reminder creation unconfirmed: Submit Q1 budget report","mimeType":"text/markdown","contentLength":174,"preview":"Reminder creation unconfirmed: Submit Q1 budget report: Creation result is unconfirmed: check Reminders first to see whether the reminder was saved, and do not retry blindly.","metadata":{"connector":"reminders","list":"Reminders","title":"Submit Q1 budget report","action":"create_reminder","success":false,"failureReason":"Reminders did not respond in time (timeout). The result could not be confirmed; check Reminders before retrying, and do not retry blindly. Creation could not be confirmed because listing reminders failed; do not retry blindly, ask the user to check the Reminders list. Do not work around this by running osascript or AppleScript through Bash or any script; do not retry reminders_create blindly and tell the user."}},"backgroundTaskResult":{"content":"[Task result] Submit Q1 | not verified | Creation result is unconfirmed: check Reminders first to see whether the reminder was saved, and do not retry blindly.","status":"unverified"},"finalAssistantReply":"Creation result is unconfirmed: check Reminders first to see whether the reminder was saved, and do not retry blindly.","projectedVisibleReply":"Creation result is unconfirmed: check Reminders first to see whether the reminder was saved, and do not retry blindly.","delegationPresentation":{"state":"failed","unconfirmedWrite":true,"retryUnavailable":true,"failure":"Creation result is unconfirmed: check Reminders first to see whether the reminder was saved, and do not retry blindly."},"totalStoreBeforeLateCommit":0,"matchingBeforeLateCommit":[],"totalStoreAfterLateCommit":1,"matchingAfterLateCommit":[{"id":"late-1","list":"Reminders","title":"Submit Q1 budget report","completed":false,"notes":"attach finance workbook before review","remindAtMs":1798448400000}]}
+  ```
+- **Host Final Presentation — Scenario B2 (`zh` & `en`, reconcile `list_reminders` hits 200-item limit with no match, stubbed write lands late)**:
+  ```text
+  FINAL_PRESENTATION_B2_ZH {"scenario":"B2","locale":"zh","createCount":1,"listCount":1,"foregroundModelCalls":0,"toolCreateOutcome":"unconfirmed","toolReceipt":{"artifactId":"artifact_bc9a0f1b53759f34","kind":"text","role":"receipt","sourceTool":"reminders_create","createdAt":"2026-12-27T03:50:12.938Z","sessionId":"presentation-b2-zh","name":"创建提醒未确认：Submit Q1 budget report","mimeType":"text/markdown","contentLength":74,"preview":"创建提醒未确认：Submit Q1 budget report：创建结果未确认：未能核对提醒事项列表，请先在提醒事项中查看是否已保存，不要盲目重试。","metadata":{"connector":"reminders","list":"Reminders","title":"Submit Q1 budget report","action":"create_reminder","success":false,"failureReason":"Reminders 响应超时：结果无法确认，请先在 Reminders 中检查是否已完成，不要直接重试。 Creation could not be confirmed because the list returned 200 reminders (may be truncated); do not retry blindly, ask the user to check the Reminders list. Do not work around this by running osascript or AppleScript through Bash or any script; do not retry reminders_create blindly and tell the user."}},"backgroundTaskResult":{"content":"[任务结果] Submit Q1｜未核实｜创建结果未确认：未能核对提醒事项列表，请先在提醒事项中查看是否已保存，不要盲目重试。","status":"unverified"},"finalAssistantReply":"创建结果未确认：未能核对提醒事项列表，请先在提醒事项中查看是否已保存，不要盲目重试。","projectedVisibleReply":"创建结果未确认：未能核对提醒事项列表，请先在提醒事项中查看是否已保存，不要盲目重试。","delegationPresentation":{"state":"failed","unconfirmedWrite":true,"retryUnavailable":true,"failure":"创建结果未确认：未能核对提醒事项列表，请先在提醒事项中查看是否已保存，不要盲目重试。"},"totalStoreBeforeLateCommit":200,"matchingBeforeLateCommit":[],"totalStoreAfterLateCommit":201,"matchingAfterLateCommit":[{"id":"late-1","list":"Reminders","title":"Submit Q1 budget report","completed":false,"notes":"attach finance workbook before review","remindAtMs":1798448400000}]}
+  FINAL_PRESENTATION_B2_EN {"scenario":"B2","locale":"en","createCount":1,"listCount":1,"foregroundModelCalls":0,"toolCreateOutcome":"unconfirmed","toolReceipt":{"artifactId":"artifact_63569775981d1867","kind":"text","role":"receipt","sourceTool":"reminders_create","createdAt":"2026-12-27T03:50:13.209Z","sessionId":"presentation-b2-en","name":"Reminder creation unconfirmed: Submit Q1 budget report","mimeType":"text/markdown","contentLength":174,"preview":"Reminder creation unconfirmed: Submit Q1 budget report: Creation result is unconfirmed: check Reminders first to see whether the reminder was saved, and do not retry blindly.","metadata":{"connector":"reminders","list":"Reminders","title":"Submit Q1 budget report","action":"create_reminder","success":false,"failureReason":"Reminders did not respond in time (timeout). The result could not be confirmed; check Reminders before retrying, and do not retry blindly. Creation could not be confirmed because the list returned 200 reminders (may be truncated); do not retry blindly, ask the user to check the Reminders list. Do not work around this by running osascript or AppleScript through Bash or any script; do not retry reminders_create blindly and tell the user."}},"backgroundTaskResult":{"content":"[Task result] Submit Q1 | not verified | Creation result is unconfirmed: check Reminders first to see whether the reminder was saved, and do not retry blindly.","status":"unverified"},"finalAssistantReply":"Creation result is unconfirmed: check Reminders first to see whether the reminder was saved, and do not retry blindly.","projectedVisibleReply":"Creation result is unconfirmed: check Reminders first to see whether the reminder was saved, and do not retry blindly.","delegationPresentation":{"state":"failed","unconfirmedWrite":true,"retryUnavailable":true,"failure":"Creation result is unconfirmed: check Reminders first to see whether the reminder was saved, and do not retry blindly."},"totalStoreBeforeLateCommit":200,"matchingBeforeLateCommit":[],"totalStoreAfterLateCommit":201,"matchingAfterLateCommit":[{"id":"late-1","list":"Reminders","title":"Submit Q1 budget report","completed":false,"notes":"attach finance workbook before review","remindAtMs":1798448400000}]}
+  ```
+- **Card DOM Assertions — Scenarios B1 & B2 (`tests/renderer/components/delegationReceipt.unconfirmedWrite.test.tsx`)**:
+  ```text
+  CARD_B1_ZH {"headline":"助手 · 未确认","detail":"创建结果未确认：未能核对提醒事项列表，请先在提醒事项中查看是否已保存，不要盲目重试。","actions":["查看详情"]}
+  CARD_B1_EN {"headline":"Create a reminder · unconfirmed","detail":"Creation result is unconfirmed: check Reminders first to see whether the reminder was saved, and do not retry blindly.","actions":["View details"]}
+  CARD_B2_ZH {"headline":"助手 · 未确认","detail":"创建结果未确认：未能核对提醒事项列表，请先在提醒事项中查看是否已保存，不要盲目重试。","actions":["查看详情"]}
+  CARD_B2_EN {"headline":"Create a reminder · unconfirmed","detail":"Creation result is unconfirmed: check Reminders first to see whether the reminder was saved, and do not retry blindly.","actions":["View details"]}
+  ```
+- **Separate Child-Guidance Harness (`tests/integration/delegate-reminders/delegateRemindersCreateFaultInjection.test.ts`)**:
+  ```text
+  RAW_ASSERTIONS_B {"createReminderCalls":1,"bashCalls":0,"receipt":{"name":"创建提醒未确认：Pick up the dry cleaning","preview":"创建提醒未确认：Pick up the dry cleaning：创建结果未确认：未能核对提醒事项列表，请先在提醒事项中查看是否已保存，不要盲目重试。","role":"receipt"},"terminalText":"[任务结果] dry cleaning｜未核实｜创建结果未确认：未能核对提醒事项列表，请先在提醒事项中查看是否已保存，不要盲目重试。"}
+  ```
+
+### Reverse Mutation (r4, restored from backup copies via `mv`, no `git checkout`)
+
+1. **Host regression reverse mutation** (`backgroundRunOutcome.ts`, `sessionTaskOutcomeFields.ts`, `hostConnectorCopy.ts` reverted to pre-r4 `a83e7433`, then restored via `mv /tmp/*.r4.bak`):
+   ```text
+   REV_HOST_R4_EXIT=1
+        × Scenario B1 (list_fails_then_late_commit, zh): projects unconfirmed outcome without false failure, internal guidance, or duplicate creation after late write 10012ms
+        × Scenario B1 (list_fails_then_late_commit, en): projects unconfirmed outcome without false failure, internal guidance, or duplicate creation after late write 10028ms
+        × Scenario B2 (list_truncated_then_late_commit, zh): projects unconfirmed outcome without false failure, internal guidance, or duplicate creation after late write 10033ms
+        × Scenario B2 (list_truncated_then_late_commit, en): projects unconfirmed outcome without false failure, internal guidance, or duplicate creation after late write 10010ms
+   ⎯⎯⎯⎯⎯⎯⎯ Failed Tests 4 ⎯⎯⎯⎯⎯⎯⎯
+    Test Files  1 failed (1)
+         Tests  4 failed | 9 passed (13)
+   ```
+2. **Card regression reverse mutation** (`hostConnectorCopy.ts`, `delegationReceipt.ts`, `delegationPresentation.ts`, `DelegationReceipt.tsx` reverted to pre-r4 `a83e7433`, then restored via `mv /tmp/*.card.r4.bak`):
+   ```text
+   REV_CARD_R4_EXIT=1
+   ⎯⎯⎯⎯⎯⎯⎯ Failed Tests 7 ⎯⎯⎯⎯⎯⎯⎯
+    FAIL  tests/renderer/components/delegationReceipt.unconfirmedWrite.test.tsx > ... > renders Scenario B1/B2 ... (zh)
+   AssertionError: expected '请先查看提醒事项，确认提醒是否已保存，再决定是否重试。' to contain '创建结果未确认'
+    FAIL  tests/renderer/components/delegationReceipt.unconfirmedWrite.test.tsx > ... > renders Scenario B1/B2 ... (en)
+   AssertionError: expected 'Check Reminders to see whether the reminder was saved before retrying.' to contain 'Creation result is unconfirmed'
+    FAIL  tests/renderer/components/delegationReceipt.unconfirmedWrite.test.tsx > ... > projects handed-off unconfirmed receipt status as Unconfirmed rather than Not completed (zh)
+   AssertionError: expected '执行失败' to be undefined // Object.is equality
+    FAIL  tests/renderer/components/delegationReceipt.unconfirmedWrite.test.tsx > ... > projects handed-off unconfirmed receipt status as Unconfirmed rather than Not completed (en)
+   AssertionError: expected 'Not completed' to be undefined // Object.is equality
+    FAIL  tests/renderer/components/delegationReceipt.unconfirmedWrite.test.tsx > ... > falls back to English renderer unconfirmed copy if host message is CJK when UI switches to English
+   AssertionError: expected 'The cause of the failure is not yet known...' to be undefined // Object.is equality
+    Test Files  1 failed (1)
+         Tests  7 failed | 6 passed (13)
+   ```
+3. **Restored rerun to green**:
+   ```text
+    Test Files  2 passed (2)
+         Tests  26 passed (26)
+   ```
+
+### Controlled Web Fixture Screenshot Self-Check (`tests/e2e/reminder-unconfirmed-card.spec.ts`)
+
+- Executed against the real built web server (`dist/web/webServer.cjs` + freshly built Vite renderer) in headless Chromium with synthetic fixture data (synthetic account `本地测试账号` / `Test account`, no personal paths, tokens, or real user data).
+- DOM telemetry logged before screenshots:
+  ```text
+  [reminder-unconfirmed-card] zh headline="创建提醒：提交 Q1 预算报告 · 未确认" detail="创建结果未确认：未能核对提醒事项列表，请先在提醒事项中查看是否已保存，不要盲目重试。" retryCount=0
+  [reminder-unconfirmed-card] en headline="Create reminder: Submit Q1 budget report · unconfirmed" detail="Creation result is unconfirmed: check Reminders first to see whether the reminder was saved, and do not retry blindly." retryCount=0
+  ```
+- **Visual inspection result**:
+  - Pass 1 screenshot review caught that the bottom `SessionMemberBar` chip still showed `1 个代理 · 失败 · Q1 预算报告 ›` / `1 agent · Failed · Submit Q1 ›` next to the unconfirmed card. Fixed `SessionMemberBar.tsx` to format `BACKGROUND_TASK_WRITE_UNCONFIRMED` rows with `t.chat.delegationReceipt.unconfirmed`.
+  - Pass 2 screenshots (`reminder-unconfirmed-card-zh.png` and `reminder-unconfirmed-card-en.png`, inspected visually) confirmed:
+    - Amber warning left border and amber `!` icon (no red `✗`).
+    - Headline: `创建提醒：提交 Q1 预算报告 · 未确认` (`zh`) and `Create reminder: Submit Q1 budget report · unconfirmed` (`en`).
+    - Warning detail asking user to check Reminders first without blind retry; zero failure wording, zero internal English instructions, zero Han characters in `en`.
+    - Action bar renders only `查看详情` / `View details` (no Retry button).
+    - Final visible assistant reply below the card matches cleanly.
+    - Bottom member bar shows `1 个代理 · 未确认 · Q1 预算报告 ›` (`zh`) and `1 agent · Unconfirmed · Submit Q1 ›` (`en`).
+
+### Local Verification Summary (r4 — Local Results Separate from Pending GitHub Actions CI)
+
+- `npm run typecheck`: exit 0 (`node node_modules/typescript7/bin/tsc --noEmit`, 0 errors)
+- Targeted Vitest suite (22 affected unit, integration, and renderer test files; note `~/work/fleet-console/mini/bin/mq-focus.py` is Mac mini-only and unavailable in this Linux cloud sandbox):
+  - `Test Files  22 passed (22)`
+  - `Tests  693 passed (693)` (`0 failed`, `0 skipped`)
+- Playwright Web E2E (`npm run verify:browser-runtime` + `npm rebuild node-pty` + `npx playwright test --config tests/e2e/playwright.e2e.config.ts tests/e2e/reminder-unconfirmed-card.spec.ts tests/e2e/swarm-chain.spec.ts tests/e2e/workbench-overview-preview-first.spec.ts`):
+  - `8 passed (2.6m)` (`0 failed`, `0 skipped`)
+- `npx eslint` on all 16 r4 modified/new files: exit 0 (0 errors, 0 warnings)
+- `node scripts/check-copy.mjs`: `[check-copy] ✓ 文案门通过` (scanned 1762 files)
+- `node scripts/host-chinese-error-ratchet.mjs`: `current=146 baseline=146` → pass
+- `node scripts/attention-budget-ratchet.mjs`: `current=86 baseline=86`, `current=103 baseline=103` → pass
+- `node scripts/tsc-tests-ratchet.mjs`: `current=0 baseline=0 delta=0` → pass
+- `node scripts/knip-ratchet.mjs`: exit 0 (0 new dead exports)
+- `node scripts/ci/shared-host-boundary.mjs`: 0 violations → pass
+- `node scripts/ci/user-visible-leak.mjs`: PASS, 0 baseline hits → pass
+- `bash scripts/check-provider-symmetry.sh --quiet`: exit 0
+- `node scripts/shell-fail-loud-lint.mjs`: 0 hits → pass
+- `node scripts/ci/check-no-direct-app-exec.mjs`: 0 outside whitelist → pass
+- `bash scripts/check-hardcoded-models.sh --file <11 changed src files>`: `✓ 检查通过，无违规`
+- `npm run gates:fast`: unavailable in cloud sandbox — failed at `inputs` gate (`FAIL: private inputs missing. receipt=479361f4-34b5-489d-a07b-b352f2355654`, `code-agent-private-archive/eval` not mounted). Full CI and macOS Darwin lane pending on GitHub Actions.
+- `git diff --check`: clean (0 whitespace/conflict issues)
+- File line counts (every changed/new file < 1000 lines, zero test-only exports):
+  - `69 src/host/services/commandCenter/sessionTaskOutcomeFields.ts`
+  - `381 src/host/tools/modules/connectors/remindersCreate.ts`
+  - `408 src/host/task/backgroundRunOutcome.ts`
+  - `158 src/host/services/commandCenter/sessionTaskStopConclusion.ts`
+  - `611 src/host/services/commandCenter/sessionCommandTaskRestartRecovery.ts`
+  - `398 src/shared/i18n/hostConnectorCopy.ts`
+  - `68 src/renderer/i18n/delegationReceipt.ts`
+  - `402 src/renderer/components/features/chat/MessageBubble/ToolCallDisplay/delegationPresentation.ts`
+  - `269 src/renderer/components/features/chat/MessageBubble/ToolCallDisplay/DelegationReceipt.tsx`
+  - `894 src/renderer/components/features/chat/MessageBubble/ToolCallDisplay/index.tsx`
+  - `426 src/renderer/components/features/expert/SessionMemberBar.tsx`
+  - `896 tests/integration/delegate-reminders/delegateRemindersCreateFinalPresentation.test.ts`
+  - `644 tests/integration/delegate-reminders/delegateRemindersCreateFaultInjection.test.ts`
+  - `328 tests/renderer/components/delegationReceipt.unconfirmedWrite.test.tsx`
+  - `909 tests/unit/tools/modules/connectors/remindersCreate.test.ts`
+  - `271 tests/e2e/reminder-unconfirmed-card.spec.ts`
+
+### r4 Acceptance Self-Check
+- [x] Complete post-timeout outcome table traces every timeout branch (`reconciled`, `unconfirmed` B1/B2, `partial` C, `uncertain` D) and neighbor controls through `backgroundRunOutcome.ts`, `sessionTaskOutcomeFields.ts`, receipt title, final reply, card headline, and card actions — no timeout outcome dropped.
+- [x] Single shared `UnconfirmedWriteOutcome` type and `parseUnconfirmedWriteOutcome` predicate used across `remindersCreate.ts`, `backgroundRunOutcome.ts`, and `sessionTaskOutcomeFields.ts` (no parallel path, no drifting lists).
+- [x] B1 and B2 final replies, receipts, cards, and member bar chips say the result is unconfirmed and ask the user to check Reminders first in `zh` and `en`, with renderer copy in `src/renderer/i18n/delegationReceipt.ts`, without failure wording, internal English instructions, or a Retry action; late stubbed write yields 1 create call and 1 matching reminder with time and notes.
+- [x] Neighbor cases preserved: confirmed failure (still failed with Retry), `awaiting_permission` and `not_authorized`, confirmed reconciled success, and Scenarios C & D.
+- [x] Reverse mutations captured raw red lines for host (`4 failed`) and card (`7 failed`) boundaries and verified green rerun (`26 passed`) after restoring from backup copies.
+- [x] Controlled web fixture Playwright E2E and screenshot self-check verified the rendered card and member bar in both `zh` and `en` with sensitive data absent/masked.
+
+证据档位：static-contract + hermetic-protocol + fault-injection + real-runtime（云端 Linux 沙箱已跑通生产委派链路至最终呈现投影及真实 Web 构建 Playwright E2E 卡片截图自检；因无 macOS `Reminders.app` 与实时 LLM API Key，真实桌面端 `Reminders.app` 写入验证与 PR CI 全量门待 macOS 宿主 / GitHub Actions 完成）。
