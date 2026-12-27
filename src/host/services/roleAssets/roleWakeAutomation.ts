@@ -1,3 +1,4 @@
+import { roleWakeWriteBackContext } from './roleWakeWriteBackContext';
 import { captureLoopOwnerStamp } from '../../loop/loopOwnership';
 import type { RoleWakeResult, RoleWakeSource, RoleWakeTrigger } from '../../../shared/contract/roleAssets';
 import { getSessionAutomationService } from '../sessionAutomation';
@@ -19,6 +20,7 @@ export interface WakeRecoveryData {
   checkpoint?: Awaited<ReturnType<typeof preflightCadence>>['checkpoint'];
   unreadable?: boolean;
   externalSources?: readonly string[];
+  firstWeekCheckin?: boolean;
 }
 
 const logger = createLogger('RoleProactivity');
@@ -63,7 +65,9 @@ export async function withRoleWakeAutomation(input: {
     }
   };
   try {
-    const result = await run();
+    const result = input.recovery?.firstWeekCheckin
+      ? await roleWakeWriteBackContext.run({ roleId: input.roleId, sessionId: input.sessionId, kind: 'firstWeekProposal' }, run)
+      : await run();
     if (result.status === 'interrupted' || result.status === 'cancelled') {
       const interrupted = result.status === 'interrupted';
       const finishedAt = Date.now();

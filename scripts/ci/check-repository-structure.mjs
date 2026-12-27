@@ -117,7 +117,9 @@ const limits = {
   // 23: build-dev-macos.yml — P0.4 免费 macos-15 免签名 Dev .app 预打包工作流
   //（每 2 小时 schedule + workflow_dispatch，ad-hoc 签名、无证书/公证/发布权限，
   // 不与 release.yml 混用，供 mini realrun-launch.sh 优先下载 Artifact）。
-  workflows: 23,
+  // 24: business-smoke.yml consumes the completed release with contents:read only.
+  // Keep post-publication failures separate from the signing and publishing run.
+  workflows: 24,
 };
 
 const navigationFiles = [

@@ -1,3 +1,6 @@
+import { readTurnSignals, turnJudgeReady } from '../../model/jevTurnSignals';
+import { RESULT_QUESTIONS } from '../../../shared/constants/jevTurnQuestions';
+import type { SessionCommandTask } from './sessionCommandCenter';
 // 后台任务终态事件里的结构化结局字段（助手自报的 outcome + 宿主判决 verdict + 只进展开详情的 rawDetail）。
 import type { TaskOutcome } from '../../../shared/contract/backgroundTask';
 import {
@@ -45,4 +48,33 @@ export function composeModelResultText(
 
 export function composeExpandedDetailText(task: { rawDetail?: string; detail?: string }) {
   return composeSessionCommandTaskDisplayText(withRawDetail(task, task.detail));
+}
+
+export interface SessionTaskEventData {
+  taskId?: unknown;
+  error?: unknown;
+  conclusion?: unknown;
+  detail?: unknown;
+  artifacts?: unknown;
+  requestedWrite?: { outcome: 'written_this_run'; files: { path: string }[] };
+  cancellationReason?: unknown;
+  serviceKey?: unknown;
+}
+
+/** A terminal event has arrived. Only its explanation is still pending.
+ * A subsequent cancel cannot take ownership of this result. */
+export class CompletionChecks {
+  private readonly pending = new Set<string>();
+
+  has(id: string): boolean { return this.pending.has(id); }
+
+  check(task: SessionCommandTask, detail: string | undefined, eligible: boolean): Promise<boolean> | undefined {
+    if (!eligible || !detail || task.status !== 'running' || task.verdict || task.outcome
+      || task.browserFormReceipt || task.screenshotReport || !turnJudgeReady()) return;
+    const revision = task.userInputCount;
+    this.pending.add(task.id);
+    return readTurnSignals('worker', detail, RESULT_QUESTIONS)
+      .then(({ unfinished }) => unfinished === true && task.userInputCount === revision && task.status === 'running')
+      .finally(() => this.pending.delete(task.id));
+  }
 }

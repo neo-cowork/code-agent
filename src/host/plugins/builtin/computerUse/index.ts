@@ -28,7 +28,7 @@ import { computerUseModule } from './computerUse';
 import { screenshotModule } from './screenshot';
 import { ocrSearchModule } from './ocrSearch';
 import { cuaStatefulComputerUseModuleFor } from './cuaStatefulComputerUse';
-import { screenAnnotationModule } from './screenAnnotation';
+import { nativeScreenAnnotationModule, screenAnnotationModule } from './screenAnnotation';
 import { CuaStateAdapter } from '../../../mcp/cuaStateAdapter';
 import { CuaMcpDriverPort } from '../../../mcp/cuaMcpDriverPort';
 import { isCuaStateV2Enabled } from '../../../mcp/cuaStateConfig';
@@ -73,6 +73,8 @@ export async function activate(api: PluginAPI): Promise<void> {
   } else if (!cuaEnabled) {
     api.registerToolModule(computerModule, { prefixWithPluginId: false });
     api.registerToolModule(computerUseModule, { prefixWithPluginId: false });
+  } else {
+    api.registerToolModule(nativeScreenAnnotationModule(), { prefixWithPluginId: false });
   }
   api.registerToolModule(screenshotModule, { prefixWithPluginId: false });
   api.registerToolModule(ocrSearchModule, { prefixWithPluginId: false });
@@ -81,7 +83,7 @@ export async function activate(api: PluginAPI): Promise<void> {
     cuaStateV2Enabled
       ? `builtin.computerUse activated (cua state v2: computer_use${cuaJevStepArmed ? ' + jev step execute_goal' : ''})`
       : cuaEnabled
-      ? `builtin.computerUse activated (cua mode: 仅 ${screenshotModule.schema.name} / ${ocrSearchModule.schema.name}，桌面控制让位 cua-driver)`
+      ? `builtin.computerUse activated (cua mode: native desktop tools and on-screen teaching)`
       : `builtin.computerUse activated (tools: ${computerModule.schema.name}, ${computerUseModule.schema.name}, ${screenshotModule.schema.name}, ${ocrSearchModule.schema.name})`,
   );
 }
