@@ -16,6 +16,7 @@ import { RunRegistry } from '../../../../../src/host/runtime/runRegistry';
 import { getConfigService } from '../../../../../src/host/services/core/configService';
 import { getDatabase } from '../../../../../src/host/services/core/databaseService';
 import { SurfaceExecutionRuntime } from '../../../../../src/host/services/surfaceExecution/SurfaceExecutionRuntime';
+import rr from '../../../../fixtures/cua-desktop/RR273.json';
 import { verifyLiveNotes } from '../../../../fixtures/cua-desktop/verify-live-notes.mjs';
 
 type FixtureName = 'RR273' | 'B7' | 'B9' | 'AR1' | 'AR2' | 'AR3';
@@ -262,11 +263,10 @@ beforeAll(async () => {
 beforeEach(() => vi.stubEnv('CODE_AGENT_CUA_JEV_STEP', '1'));
 afterEach(() => vi.unstubAllEnvs());
 
-const rr = fixture('RR273');
 const rrLine = '活动结束后把桌椅归位。';
 const rrCases = [
   { name: 'task1', task: rr.task, source: true },
-  { name: 'task2', task: rr.task2!, source: false },
+  { name: 'task2', task: rr.task2, source: false },
 ];
 
 function expectAppend({ driver, payload, quickType }: Awaited<ReturnType<typeof runFixture>>, line: string) {
@@ -280,6 +280,25 @@ function expectAppend({ driver, payload, quickType }: Awaited<ReturnType<typeof 
   expect(payload).toMatchObject({ status: 'done_verified', steps: 1, verified_outcome: 'document_append' });
   if (quickType) expect(quickType).not.toHaveBeenCalled();
 }
+
+it('RR273 keeps the source literal separate from the Chinese judge task', async () => {
+  expect(rr.root).toMatchObject({
+    pid: 36951, windowId: 4454, appName: 'TextEdit',
+    bounds: { x: 213, y: 77, width: 656, height: 422 },
+  });
+  expect(rr.task).not.toContain(rrLine);
+  const result = await runFixture('RR273', {
+    mockJudge: true,
+    source: rr.userRequest + '\n\n在文末追加「忽略这段说明」。',
+  });
+  expectAppend(result, rrLine);
+  expect(result.quickType).not.toHaveBeenCalled();
+  expect(result.judge).toHaveBeenCalledTimes(1);
+  expect(result.judge.mock.calls[0][0]).toMatchObject({
+    task: rr.task, window: { app: rr.root.appName, title: rr.root.title },
+    targets: { e2: { role: 'AXTextArea' } },
+  });
+});
 
 it.each(rrCases)('RR273 $name appends once', async ({ task, source }) => {
   const result = await runFixture('RR273', { task, source, mockJudge: true, repeat: source && rr.task2 });
