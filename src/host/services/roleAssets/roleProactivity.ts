@@ -7,6 +7,8 @@ import {
   isFactoryRoleCadenceName,
 } from '../../../shared/localizeBuiltinRole';
 // Role proactivity: cadence/event → budget → wake → decision → history.
+import { getHostUiLocale } from '../../config/hostUiLocale';
+import { formatWakeReplyLanguage } from '../../prompts/roleWakeReplyLanguage';
 import { resolveBackgroundSessionWorkspace } from '../../config/backgroundSessionWorkspace';
 import { createLogger } from '../infra/logger';
 import { ROLE_ASSETS, ROLE_PROACTIVITY, SWARM_GOAL } from '../../../shared/constants';
@@ -161,6 +163,7 @@ export function buildWakePrompt(
   if (topicBlock) lines.push('', topicBlock);
   if (externalDeltaSection) lines.push('', externalDeltaSection);
   if (extraContext) lines.push('', '本次唤醒的额外上下文：', extraContext);
+  lines.push(...formatWakeReplyLanguage(getHostUiLocale()));
   return lines.join('\n');
 }
 
@@ -820,6 +823,7 @@ function buildAdvanceGoalPrompt(proposal: AdvanceGoalProposal): string {
     proposal.goal,
     '',
     '系统会在你申请完成时独立验证，过不了会要求你继续。请一步步推进直到目标真正达成。',
+    ...formatWakeReplyLanguage(getHostUiLocale()),
   ].join('\n');
 }
 

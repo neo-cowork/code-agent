@@ -254,7 +254,7 @@ export function restoreWakeCheckpoint(roleId: string, workspacePath: string, che
   return {
     checkpoint,
     async commit(output, messages) {
-      if (!policy.DECISION_TAG_PATTERN.test(output) || /未读取|could not read|unable to read/i.test(output)) return;
+      if (!policy.DECISION_TAG_PATTERN.test(output) || /未读取|Not read:|could not read|unable to read/i.test(output)) return;
       const results = messages.flatMap(m => m.toolResults ?? []);
       if (results.some(result => !result.success)) return;
       const calls = messages.flatMap(m => m.toolCalls ?? []);
