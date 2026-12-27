@@ -2,6 +2,7 @@
 // Role Write-Back Tests — write gate / 判断解析 / 层路由 / 履历
 // ============================================================================
 
+import { roleWakeWriteBackContext } from '../../../../src/host/services/roleAssets/roleWakeWriteBackContext';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import * as fs from 'fs/promises';
 import * as path from 'path';
@@ -32,6 +33,7 @@ import {
   ensureRoleAssetDirs,
   listScopedMemories,
   loadRoleHistory,
+  loadRoleHistoryEntries,
   writeScopedMemory,
 } from '../../../../src/host/services/roleAssets/roleAssetService';
 
@@ -356,6 +358,34 @@ describe('runRoleWriteBack', () => {
     const taskPrompt = `主动巡检（${trigger} 触发）`;
     await runRoleWriteBack({ roleId: '研究员', taskPrompt, finalOutput: '已核对口径。' });
     expect((await loadRoleHistory('研究员'))[0]).toMatch(new RegExp(`\\| ${taskPrompt} \\| ${taskPrompt}$`));
+  });
+
+  it('marks only the matching source-free first wake without leaking metadata into the summary', async () => {
+    const roleId = '研究员';
+    await ensureRoleAssetDirs(roleId);
+    mockQuickTask.mockResolvedValue({ success: true, content: JSON.stringify({ memories: [], historySummary: 'Brief overview' }) });
+    const input = { roleId, taskPrompt: FIRST_WAKE_TASK_PROMPT, sessionId: 'intro', finalOutput: 'Connect a feed.' };
+    await roleWakeWriteBackContext.run({ roleId, sessionId: input.sessionId, kind: 'introduction' }, async () => {
+      await runRoleWriteBack(input);
+      await runRoleWriteBack({ ...input, sessionId: 'ordinary' });
+      await runRoleWriteBack({ ...input, taskPrompt: 'Write a brief.' });
+      await runRoleWriteBack({ ...input, artifacts: [{ label: 'Brief', ref: 'brief.md' }] });
+    });
+    await runRoleWriteBack(input);
+
+    expect((await loadRoleHistoryEntries(roleId)).map(row => row.firstWakeIntro)).toEqual([true, undefined, undefined, undefined, undefined]);
+    expect((await loadRoleHistory(roleId))[0]).toMatch(/Brief overview \| Brief overview$/);
+  });
+
+  it('does not add a second work summary for a proposal-only wake', async () => {
+    const roleId = '研究员';
+    await ensureRoleAssetDirs(roleId);
+    const input = { roleId, sessionId: 'cadence', taskPrompt: 'Propose starter work', finalOutput: 'Draft a brief?' };
+    await roleWakeWriteBackContext.run({ roleId, sessionId: input.sessionId, kind: 'firstWeekProposal' }, async () => {
+      expect(await runRoleWriteBack(input)).toMatchObject({ executed: false, historyAppended: false });
+    });
+    expect(await loadRoleHistory(roleId)).toEqual([]);
+    expect(await runRoleWriteBack(input)).toMatchObject({ executed: true, historyAppended: true });
   });
 
   it('首次醒来的内部指令绝不外显为履历摘要：quick model 失败回落固定短句', async () => {
