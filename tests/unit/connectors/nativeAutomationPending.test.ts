@@ -6,15 +6,22 @@ import type { ToolContext, ToolModule } from '../../../src/host/protocol/tools';
 import { APPLE_EVENTS_PERMISSION_PROMPT_TIMEOUT_MS, APPLE_EVENTS_PERMISSION_RETRY_WINDOW_MS, ENV_ASSIST_BRIDGE_TIMEOUT_MS, MAIL_WRITE_APPLESCRIPT_TIMEOUT_MS, MAIL_WRITE_TOTAL_BUDGET_MS } from '../../../src/shared/constants/envAssist';
 import { MAIL_APP_SYNC } from '../../../src/shared/constants/mailbox';
 
+type ProcessOptions = { timeout: number; signal?: AbortSignal };
+
 const mock = vi.hoisted(() => ({
   probe: vi.fn<(target: string, ask: false) => Promise<number>>(),
   remindersData: vi.fn<() => Promise<number>>(),
+  stream: vi.fn<(options: ProcessOptions) => Promise<{ stdout: string }>>(),
   launch: vi.fn<(cmd: string, args: string[], options: { timeout: number }) => Promise<{ stdout: string }>>(),
   get: vi.fn<(name: string) => Connector | undefined>(),
 }));
 vi.mock('child_process', async (original) => ({
   ...await original<typeof import('child_process')>(),
-  execFile: Object.assign(vi.fn(), { [Symbol.for('nodejs.util.promisify.custom')]: mock.launch }),
+  execFile: Object.assign(vi.fn(), {
+    // Only Apple Events can wait on the automation dialog. The live log observer runs independently.
+    [Symbol.for('nodejs.util.promisify.custom')]: (cmd: string, args: string[], options: ProcessOptions) =>
+      cmd === 'log' && args[0] === 'stream' ? mock.stream(options) : mock.launch(cmd, args, options),
+  }),
 }));
 vi.mock('../../../src/host/permissions/envAssist/shellBridge/client', () => ({
   resolveShellBridgeClientFromEnv: () => ({}),
@@ -66,6 +73,7 @@ beforeEach(() => {
   testTime += 600_000;
   vi.setSystemTime(testTime);
   vi.resetAllMocks();
+  mock.stream.mockResolvedValue({ stdout: '' });
   resetMailConnectorReadiness();
   resetRemindersConnectorReadiness();
   mock.get.mockImplementation((id) => cases.find((entry) => entry.connector.id === id)?.connector);
@@ -96,6 +104,13 @@ for (const { connector, bundle, actions } of cases) {
         if (action === 'sync_before_read') await expect(result).resolves.toMatchObject({ data: { ok: false } });
         else await expect(result).rejects.toBe(stop);
         expect(mock.probe).toHaveBeenCalledWith(bundle, false);
+        if (action === 'sync_before_read') {
+          expect(mock.stream).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+            timeout: MAIL_APP_SYNC.SYNC_LOG_TIMEOUT_MS, signal: expect.objectContaining({ aborted: true }),
+          }));
+        } else {
+          expect(mock.stream).not.toHaveBeenCalled();
+        }
         expect(mock.launch).toHaveBeenCalledExactlyOnceWith('osascript', expect.any(Array), {
           timeout: probe === -1744 || probe === -600 ? APPLE_EVENTS_PERMISSION_PROMPT_TIMEOUT_MS : ordinary,
           maxBuffer: expect.any(Number),
