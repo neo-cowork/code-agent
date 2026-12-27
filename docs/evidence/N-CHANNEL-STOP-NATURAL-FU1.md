@@ -321,3 +321,44 @@ docs/eval/prompt-receipts/b9a70fa92d2858648f8543fb1a12f689a5fc3e99a642c04ab8ec8c
 - [ ] Final HEAD CI typecheck and queue prompt gate pending separately.
 
 No renderer or interaction changes. Browser E2E does not apply.
+
+### 真实运行 · r3 redispatch from 5b0fd0f56
+
+- [ ] ③ **Unproven**. The local shell is in a Linux Cloud container. The capability manifest for `telegram-test-bot` was unavailable. Local preflight stopped here (home path redacted).
+
+```text
+$ uname -s
+Linux
+$ stat ~/.ship/capabilities/WORKER-CAPS.md
+stat: cannot statx '~/.ship/capabilities/WORKER-CAPS.md': No such file or directory
+```
+
+No SSH or mini lookup, credential access or Telegram requests. Neither zh nor the default-language query has a response time, ok field or returned descriptions. Phone display remains unverified.
+
+| Command | Product zh description | src/host/channels/telegram/telegramChannel.ts | Live zh comparison |
+| --- | --- | --- | --- |
+| stop | 停止正在运行的任务 | 193 | unavailable |
+| new | 开始新的对话 | 194 | unavailable |
+| status | 查看当前状态 | 195 | unavailable |
+
+### Cloud checks for the evidence update
+
+The menu test covers registration with a mock API. The mini run remains pending.
+
+```text
+$ npm run typecheck
+> node node_modules/typescript7/bin/tsc --noEmit
+exit 0
+$ npx vitest run --maxWorkers=2 tests/unit/channels/telegramCommandMenu.test.ts
+ Test Files  1 passed (1)
+      Tests  2 passed (2)
+   Start at  18:36:44
+   Duration  5.98s (transform 80%, import 19%, setup 1%)
+$ npx tsx scripts/check-prompt-gate-evidence.ts --receipt-path
+docs/eval/prompt-receipts/b9a70fa92d2858648f8543fb1a12f689a5fc3e99a642c04ab8ec8c2a19fb7787.json
+resolveAnswerSideRoot probe
+MISSING
+NOT_RUN gates:fast / private-inputs / mini
+```
+
+Downstream private-input verification on delivered HEAD, final CI and the queue prompt gate remain pending. Evidence only. No UI change or new mutation run.
