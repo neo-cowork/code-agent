@@ -60,20 +60,13 @@ interface XlwingsParams {
 interface XlwingsResult {
   success: boolean;
   error?: string;
+  code?: string;
   data?: unknown;
   message?: string;
   workbook?: string;
   sheet?: string;
   sheets?: string[];
   [key: string]: unknown;
-}
-
-async function checkEnvironment(): Promise<{ xlwings: boolean; excel: boolean }> {
-  const result = (await executePythonScript('xlwings_bridge.py', ['--check'])) as XlwingsResult;
-  return {
-    xlwings: (result.xlwings_available as boolean) || false,
-    excel: (result.excel_available as boolean) || false,
-  };
 }
 
 export async function executeXlwingsExecute(
@@ -116,24 +109,29 @@ export async function executeXlwingsExecute(
   }
 
   try {
+    const env = await executePythonScript('xlwings_bridge.py', ['--check']);
+    if (env.code) {
+      return { ok: false, code: env.code, error: env.error || 'Environment check failed' };
+    }
+    // A probe that did not finish (timeout, non-zero exit, spawn error, unparsable
+    // output) carries success:false and no availability flags. That is not evidence
+    // that Excel is unavailable: surface the real cause instead of relabeling it.
+    if (env.success === false) {
+      ctx.logger.warn('xlwings environment check failed', { error: env.error });
+      return {
+        ok: false,
+        error: env.error ? `Excel status check failed: ${env.error}` : 'Environment check failed',
+      };
+    }
+    if (!env.xlwings_available || !env.excel_available) {
+      return {
+        ok: false,
+        code: 'EXCEL_APP_UNAVAILABLE',
+        error: 'Neo cannot connect to Microsoft Excel. Edit the file directly with ExcelAutomate (action "edit"), '
+          + 'or operate on screen with the computer use tool.',
+      };
+    }
     if (operation === 'check') {
-      const env = await checkEnvironment();
-      if (!env.xlwings) {
-        return {
-          ok: false,
-          error: 'xlwings 未安装。请运行: pip install xlwings',
-          code: 'ENV_DEPENDENCY_MISSING',
-          meta: { dependency: 'xlwings', installHint: 'pip install xlwings' },
-        };
-      }
-      if (!env.excel) {
-        return {
-          ok: false,
-          error: 'Excel 不可用。请确保已安装 Microsoft Excel。',
-          code: 'ENV_DEPENDENCY_MISSING',
-          meta: { dependency: 'Microsoft Excel', installHint: 'install Microsoft Excel' },
-        };
-      }
       onProgress?.({ stage: 'completing', percent: 100 });
       return {
         ok: true,
@@ -142,16 +140,6 @@ export async function executeXlwingsExecute(
 - Excel: 可用
 
 可以开始操作 Excel 了。`,
-      };
-    }
-
-    const env = await checkEnvironment();
-    if (!env.xlwings || !env.excel) {
-      return {
-        ok: false,
-        error: env.xlwings
-          ? 'Excel 不可用。请确保已安装并运行 Microsoft Excel。'
-          : 'xlwings 未安装。请运行: pip install xlwings',
       };
     }
 
@@ -176,7 +164,7 @@ export async function executeXlwingsExecute(
         break;
       case 'run_macro':
         if (!macro_name) {
-          return { ok: false, error: '执行宏需要提供 macro_name 参数', code: 'INVALID_ARGS' };
+          return { ok: false, error: 'run_macro requires macro_name', code: 'INVALID_ARGS' };
         }
         pythonParams.macro_name = macro_name;
         if (macro_args) pythonParams.args = macro_args;
@@ -198,7 +186,7 @@ export async function executeXlwingsExecute(
 
     if (!result.success) {
       ctx.logger.warn('xlwings operation failed', { operation, error: result.error });
-      return { ok: false, error: result.error || '操作失败' };
+      return { ok: false, code: result.code, error: result.error || 'Excel operation failed' };
     }
 
     let output = '';
@@ -276,7 +264,7 @@ export async function executeXlwingsExecute(
   } catch (error: unknown) {
     const message = error instanceof Error ? error.message : String(error);
     ctx.logger.error('xlwings execute error', { error: message });
-    return { ok: false, error: `xlwings 操作失败: ${message}` };
+    return { ok: false, error: `Excel operation failed: ${message}` };
   }
 }
 

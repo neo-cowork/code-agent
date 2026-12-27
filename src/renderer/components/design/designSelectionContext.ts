@@ -1,4 +1,5 @@
 import { IMAGE_MULTI_REF } from '@shared/constants/visualModels';
+import { DESIGN_MODEL_SELECTION_HINT } from '../../i18n/designModelText';
 import {
   isImageNode,
   isReferenceNode,
@@ -73,13 +74,13 @@ export function buildDesignSelectionContext(
 export function selectionPromptHint(context: DesignSelectionContext | null | undefined): string | undefined {
   if (!context || context.nodes.length === 0) return undefined;
   const lines = [
-    `当前画布选中 ${context.nodes.length} 个对象：`,
+    DESIGN_MODEL_SELECTION_HINT.header(context.nodes.length),
     ...context.nodes.map((node, index) => {
       const title = node.label || node.prompt || node.id;
       return `${index + 1}. ${node.type} ${node.id} (${node.role}) ${title} ` +
         `bounds=${Math.round(node.bounds.x)},${Math.round(node.bounds.y)},${Math.round(node.bounds.width)}x${Math.round(node.bounds.height)}`;
     }),
-    '这次生成/修改应优先围绕上述选中对象，不要让模型只靠用户口头描述猜目标。',
+    DESIGN_MODEL_SELECTION_HINT.footer,
   ];
   return lines.join('\n');
 }

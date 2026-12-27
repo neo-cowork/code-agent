@@ -7,9 +7,10 @@ import { Stage, Layer, Rect as KonvaRect } from 'react-konva';
 import type Konva from 'konva';
 import { AlertCircle, Palette, GitCompare, MessageSquare, ImagePlus } from 'lucide-react';
 import { useI18n } from '../../hooks/useI18n';
+import { interpolate } from '../../i18n/interpolate';
 import { CloseButton } from '../primitives';
 import { useDesignStore } from './designStore';
-import { useDesignCanvasStore } from './designCanvasStore';
+import { formatCanvasError, useDesignCanvasStore } from './designCanvasStore';
 import { useDesignCanvasGeneration, type ExpandDirection } from './useDesignCanvasGeneration';
 import { useDesignCanvasImport } from './useDesignCanvasImport';
 import { useDesignCanvasExports } from './useDesignCanvasExports';
@@ -110,7 +111,9 @@ export const DesignCanvas: React.FC<{
   const deleteNodes = useDesignCanvasStore((s) => s.deleteNodes);
   const generating = useDesignCanvasStore((s) => s.generating);
   const error = useDesignCanvasStore((s) => s.error);
+  const errorDetail = useDesignCanvasStore((s) => s.errorDetail);
   const setError = useDesignCanvasStore((s) => s.setError);
+  const displayError = errorDetail ? formatCanvasError(errorDetail, t.designCanvas) : error;
   // —— 图解层（连线 / freeform 形状）——
   const connectors = useDesignCanvasStore((s) => s.connectors);
   const shapes = useDesignCanvasStore((s) => s.shapes);
@@ -675,7 +678,7 @@ export const DesignCanvas: React.FC<{
     // 成本按 mask 通道实际用的编辑模型算（万相 imageedit），不再按用户选的标注模型。
     const est = formatCny(estimateImageCostCny(DESIGN_IMAGE_MODELS.edit));
     if (!await requestConfirm({ title: t.confirmPrompts.paidGeneration, confirmText: t.confirmPrompts.continue, variant: 'warning',
-      message: `${t.design.annotCostConfirm}（${est}）`,
+      message: interpolate(t.designCanvas.annotCostConfirmWithEst, { est }),
     })) return;
     await editByAnnotation({
       baseNode: selectedImageNode,
@@ -886,15 +889,15 @@ export const DesignCanvas: React.FC<{
       {/* 复述条与错误条互斥，且共用同一道 showErrorBar 闸（详见 DesignNarrationBar）。 */}
       {showErrorBar && <DesignNarrationBar shiftedDown={Boolean(autonomyEnvelope && !autonomy.pendingRequest)} />}
 
-      {showErrorBar && error && (
+      {showErrorBar && displayError && (
         <div
           data-testid="design-canvas-error-bar"
           className="pointer-events-auto absolute left-1/2 top-4 z-50 flex w-[min(640px,92%)] -translate-x-1/2 items-start gap-2 rounded-xl border border-red-500/30 bg-zinc-900/95 p-3 text-sm text-zinc-200 shadow-xl backdrop-blur"
         >
           <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-badge-danger" />
-          <span className="min-w-0 flex-1 leading-relaxed">{error}</span>
+          <span className="min-w-0 flex-1 leading-relaxed">{displayError}</span>
           <CloseButton
-            aria-label="关闭错误提示"
+            aria-label={t.designCanvas.closeErrorLabel}
             onClick={() => setError(null)}
             size="sm"
             className="rounded-md p-0.5 text-zinc-400 transition-colors hover:bg-white/[0.06] hover:text-zinc-100"
