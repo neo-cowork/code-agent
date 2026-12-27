@@ -1190,6 +1190,15 @@ describe('e2e-core F10 verdict on synthetic snapshots (final delivery + real rea
   const bash = (command: string) => createStepEnv([PROMPT, assistant(FULL_REPLY)], toolCall('exec', 'Bash', { command }));
 
   it.each([
+    '! false || ' + extract,
+    '! true && ' + extract + ' || true',
+    'true || ' + extract,
+    '! ! true || ' + extract,
+    '! true | false || ' + extract,
+    'false && true && ' + extract + ' || true',
+    "'!' " + extract + ' || true',
+    '! ls q1-sales.xlsx || ' + extract,
+    'ls q1-sales.xlsx && ' + extract + ' || true',
     'ls q1-sales.xlsx || ' + extract,
     'false && ' + extract + ' || true',
     'true || echo ignored | ' + extract,
@@ -1202,6 +1211,14 @@ describe('e2e-core F10 verdict on synthetic snapshots (final delivery + real rea
 
   it.each([
     extract,
+    '! true || ' + extract,
+    '! false && ' + extract + ' || true',
+    'true && ' + extract + ' || true',
+    "echo '!' && " + extract,
+    '! ! false || ' + extract,
+    '! false | true || ' + extract,
+    'true || false && ' + extract,
+    '! ls missing.xlsx && ' + extract,
     'ls q1-sales.xlsx && ' + extract,
     'false || ' + extract,
     'true || cd elsewhere; ' + extract,

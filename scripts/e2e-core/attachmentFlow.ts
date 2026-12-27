@@ -571,7 +571,7 @@ function shellWords(text: string): string[] {
   return words;
 }
 // 包装词不改变子命令本身（time ls 仍是列举）
-const WRAPPERS = new Set(['(', '{', '!', 'time', 'command', 'exec', 'nohup', 'env', 'sudo', 'if', 'then', 'else', 'elif', 'do', 'while', 'until', 'xargs']);
+const WRAPPERS = new Set(['(', '{', 'time', 'command', 'exec', 'nohup', 'env', 'sudo', 'if', 'then', 'else', 'elif', 'do', 'while', 'until', 'xargs']);
 // 这些包装词后面还跟着自己的参数：timeout 30 python3 …、nice -n 10 python3 …、stdbuf -oL python3 …
 const WRAPPER_VALUES = new Set(['timeout', 'nice', 'stdbuf']);
 
@@ -1130,11 +1130,33 @@ function forgetChanged(scripts: Scripts, part: { text: string; heredoc: string }
  * 子命令会改到的脚本（mv、cp、sed -i、重定向、内联代码、别的脚本）先前记的内容作废，见 forgetChanged。 */
 function bashReadsSalesFile(command: string, workspace: string, expected: string, scripts: Scripts = new Map()): boolean {
   let cwd = workspace;
+  const parts = splitShell(command);
+  // 只有末尾连续的 && 能从整条命令成功反推左侧成功，后续 || 可以掩盖失败。
+  let lastOr = -1;
+  let status: 'success' | 'failure' | 'unknown' = 'unknown';
   let skipped = false;
-  let failed = false;
-  for (const { text, heredoc, before } of splitShell(command)) {
-    // 工具只记录整条命令的成功。没有左侧失败证据时不采信 || 的备用管道，也不应用它的 cd 或脚本写入。
-    if (before !== '|') skipped = before === '||' ? !failed : before === '&&' && failed;
+  let negated = false;
+  for (const [index, part] of parts.entries()) {
+    const { heredoc, before } = part;
+    let { text } = part;
+    if (before !== '&&' && before !== '||' && before !== '|') {
+      for (let i = index + 1; i < parts.length; i++) {
+        const op = parts[i].before;
+        if (op === '||') lastOr = i;
+        else if (op !== '&&' && op !== '|') break;
+      }
+    }
+    if (before !== '|') {
+      // && 和 || 同级。跳过整个管道时保留上一次的状态，未知的备用路径不作读表证据。
+      skipped = before === '||' ? status !== 'failure'
+        : before === '&&' && (status === 'failure' || (status === 'unknown' && index < lastOr));
+      negated = false;
+      // 在去引号前识别管道开头的独立 !，只对最后一个程序的退出状态取反。
+      while (/^!\s/.test(text)) {
+        negated = !negated;
+        text = text.slice(1).trimStart();
+      }
+    }
     if (skipped) continue;
     let words = shellWords(text);
     for (;;) {
@@ -1147,7 +1169,10 @@ function bashReadsSalesFile(command: string, workspace: string, expected: string
       else break;
     }
     const program = path.basename(words[0] ?? '');
-    failed = program === 'false';
+    if (parts[index + 1]?.before !== '|') {
+      const known = program === 'true' || program === 'false';
+      status = !known ? 'unknown' : (program === 'true') !== negated ? 'success' : 'failure';
+    }
     if (program === 'cd') { cwd = path.resolve(cwd, words[1] ?? workspace); continue; }
     ({ argv: words, cwd } = afterLauncher(words, program, cwd));
     const args = words.slice(1);
