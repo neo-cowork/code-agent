@@ -1,3 +1,5 @@
+import { readTurnSignals } from '../../model/jevTurnSignals';
+import { CLOSING_QUESTIONS } from '../../../shared/constants/jevTurnQuestions';
 // ============================================================================
 // VoiceSessionService —— Phase 0 最小实现
 //
@@ -464,6 +466,15 @@ async function connectAndBind(
     const closing = detectHangupIntent(text);
     confirmClosing = accepted && !closing && needsHangupConfirmation(text);
     if (accepted && closing) return requestEndCall();
+    if (accepted && !confirmClosing && !endCallRequested.value) {
+      const revision = userTurnRevision;
+      // Only enable a one-shot clarification. Never arm a timer or call teardown.
+      void readTurnSignals('caller', text, CLOSING_QUESTIONS).then(({ farewell }) => {
+        if (farewell && revision === userTurnRevision && active?.id === id && !endCallRequested.value) {
+          confirmClosing = true;
+        }
+      });
+    }
     pendingHangupNearMiss ||= accepted && detectHangupIntentNearMiss(text);
     if (!closing && shouldDisarmHangup(text)) disarmEndCall();
     else endCallRequested.awaitingUserTurn = false;
