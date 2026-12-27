@@ -1,10 +1,6 @@
 {
   "schemaVersion": 1,
   "files": {
-    "src/renderer/components/design/DesignCanvas.tsx": 1,
-    "src/renderer/components/features/lab/nanogpt/stages/DataPreparation.tsx": 1,
-    "src/renderer/components/LivePreview/LivePreviewFrame.tsx": 5,
-    "src/renderer/components/LivePreview/TweakPanel.tsx": 4,
     "src/shared/contract/agentFailure.ts": 1,
     "src/shared/contract/agentWake.ts": 4,
     "src/shared/contract/appshot.ts": 5,

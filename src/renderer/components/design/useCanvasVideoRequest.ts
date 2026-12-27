@@ -14,6 +14,7 @@ import { useDesignCanvasStore } from './designCanvasStore';
 import { isDesignCanvasActiveForSession } from './designCanvasSessionGate';
 import { useSessionStore } from '../../stores/sessionStore';
 import { generateVideoToCanvas } from './designProposedVideoGen';
+import { AGENT_CANVAS_REPLIES_MODEL } from '../../i18n/designModelText';
 
 export function useCanvasVideoRequest(): void {
   useEffect(() => {
@@ -29,7 +30,11 @@ export function useCanvasVideoRequest(): void {
         const currentSessionId = useSessionStore.getState().currentSessionId;
         const requestMatchesCurrentSession = !request.sessionId || request.sessionId === currentSessionId;
         if (!requestMatchesCurrentSession || !isDesignCanvasActiveForSession(currentSessionId)) {
-          respond({ requestId: request.requestId, status: 'rejected', error: '当前不在设计画布会话，已隔离拒绝' });
+          respond({
+            requestId: request.requestId,
+            status: 'rejected',
+            error: AGENT_CANVAS_REPLIES_MODEL.videoNotDesignSession,
+          });
           return;
         }
 
@@ -40,7 +45,11 @@ export function useCanvasVideoRequest(): void {
             .getState()
             .nodes.find((n) => n.id === request.baseNodeId && !n.discarded);
           if (!baseNode) {
-            respond({ requestId: request.requestId, status: 'failed', error: '找不到底图节点（baseNodeId）' });
+            respond({
+              requestId: request.requestId,
+              status: 'failed',
+              error: AGENT_CANVAS_REPLIES_MODEL.videoBaseNodeNotFound,
+            });
             return;
           }
         }
