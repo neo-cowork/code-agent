@@ -6,12 +6,16 @@
 import React, { useState } from 'react';
 import type { RoleWakeProposal } from '@shared/contract/roleAssets';
 import { useI18n } from '../../../hooks/useI18n';
+import { toast } from '../../../hooks/useToast';
 import { DomainInvokeError } from '../../../services/ipcService';
-import { acceptWakeProposal, dismissWakeProposal } from '../../../services/rolesClient';
+import { acceptWakeProposal, dismissWakeProposal, listWakeProposals } from '../../../services/rolesClient';
 import { Button } from '../../primitives/Button';
-import { startCreateRoleChat } from '../../../utils/startCreateRoleChat';
+import { prepareCreateRoleChat } from '../../../utils/startCreateRoleChat';
 import { useWakeProposals } from './useWakeProposals';
 import { prepareExpertThread } from '../../../utils/inviteExpert';
+import { createLogger } from '../../../utils/logger';
+
+const logger = createLogger('RoleWakeProposalsCard');
 
 interface RoleWakeProposalsCardProps {
   roleId: string;
@@ -33,21 +37,39 @@ export const RoleWakeProposalList: React.FC<RoleWakeProposalsCardProps & {
   const [busy, setBusy] = useState(false);
   if (!proposals.length) return null;
 
+  // Accepting removes the stored proposal for good, so a role draft is only taken
+  // once there is a session to put it in. Until then the card stays available.
+  const acceptRoleDraft = async (title: string): Promise<void> => {
+    if (!(await listWakeProposals(roleId)).some((pending) => pending.title === title)) {
+      remove(title);
+      return;
+    }
+    const chat = await prepareCreateRoleChat();
+    if (!chat) return;
+    let prompt: string | undefined;
+    try {
+      prompt = (await acceptWakeProposal(roleId, title))?.prompt;
+    } finally {
+      if (!prompt) await chat.discard();
+    }
+    remove(title);
+    if (prompt) chat.open(prompt);
+  };
+
   const handleAccept = async (proposal: RoleWakeProposal): Promise<void> => {
     if (busy) return;
     setBusy(true);
     try {
-      const open = proposal.kind === 'create_role' ? undefined : await prepareExpertThread(roleId);
-      if (proposal.kind !== 'create_role' && !open) return;
-      const accepted = await acceptWakeProposal(roleId, proposal.title);
-      if (!accepted) {
-        // 已不在 pending（别处点过）：同步本地状态即可
-        remove(proposal.title);
+      if (proposal.kind === 'create_role') {
+        await acceptRoleDraft(proposal.title);
         return;
       }
+      const open = await prepareExpertThread(roleId);
+      if (!open) return;
+      const accepted = await acceptWakeProposal(roleId, proposal.title);
       remove(proposal.title);
-      if (proposal.kind === 'create_role') await startCreateRoleChat(accepted.prompt);
-      else await open?.({ seed: accepted.prompt });
+      // null：已不在 pending（别处点过），同步本地状态即可
+      if (accepted) await open({ seed: accepted.prompt });
     } catch (error) {
       // 宿主对已不在 pending 返回 NOT_FOUND。invokeDomain 抛 DomainInvokeError，不是 null。
       // 这是预期缺席：卡片消失，不开新一轮。其它错误继续抛出。
@@ -55,7 +77,9 @@ export const RoleWakeProposalList: React.FC<RoleWakeProposalsCardProps & {
         remove(proposal.title);
         return;
       }
-      throw error;
+      if (proposal.kind !== 'create_role') throw error;
+      logger.warn('Could not open the role draft', { roleId, error });
+      toast.error(copy.openFailed);
     } finally {
       setBusy(false);
     }

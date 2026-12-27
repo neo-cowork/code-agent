@@ -14,14 +14,36 @@ import { useAppStore } from '../stores/appStore';
 import { useSessionStore } from '../stores/sessionStore';
 import { languages } from '../i18n';
 
-export async function startCreateRoleChat(prefill = ''): Promise<void> {
+interface CreateRoleChat {
+  /** Show the confirmation-only composer, optionally with a draft to edit. */
+  open: (prefill?: string) => void;
+  /** Leave the unused session and go back to where the user was. */
+  discard: () => Promise<void>;
+}
+
+/** Undefined means no session was created. The session store has already told the user why. */
+export async function prepareCreateRoleChat(): Promise<CreateRoleChat | undefined> {
   const app = useAppStore.getState();
   // 从设置页触发时先关闭设置弹层，回到聊天
   app.setShowSettings(false);
 
+  const previousSessionId = useSessionStore.getState().currentSessionId;
   // 标题按当前界面语言写入；展示层（getDisplaySessionTitle）再按语言换回，存量行同样生效
   const session = await useSessionStore.getState().createSession(languages[app.language].settings.roles.newRole);
   if (!session) return;
 
-  window.dispatchEvent(new CustomEvent('app:openSeedComposer', { detail: { kind: 'role', initialText: prefill } }));
+  return {
+    open: (prefill = '') => {
+      window.dispatchEvent(new CustomEvent('app:openSeedComposer', { detail: { kind: 'role', initialText: prefill } }));
+    },
+    discard: async () => {
+      const store = useSessionStore.getState();
+      if (previousSessionId && store.currentSessionId === session.id) await store.switchSession(previousSessionId);
+      await store.deleteSession(session.id);
+    },
+  };
+}
+
+export async function startCreateRoleChat(): Promise<void> {
+  (await prepareCreateRoleChat())?.open();
 }

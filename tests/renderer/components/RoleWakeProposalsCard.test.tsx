@@ -16,7 +16,6 @@ const skipFirstWake = vi.fn();
 const goToExpertThread = vi.fn<(roleId: string, options?: { seed?: string }) => Promise<void>>();
 const prepareExpertThread = vi.fn<(roleId: string) => Promise<((options?: { seed?: string }) => Promise<void>) | undefined>>();
 // 2026-11-05 返修：提议卡现在先问 first wake（failed 时不渲染），mock 需覆盖 getFirstWake
-const startCreateRoleChat = vi.fn<(prefill: string) => Promise<void>>();
 const getFirstWake = vi.fn<(roleId: string) => Promise<unknown>>();
 
 vi.mock('../../../src/renderer/services/rolesClient', () => ({
@@ -31,11 +30,11 @@ vi.mock('../../../src/renderer/utils/inviteExpert', () => ({
   goToExpertThread: (...args: unknown[]) => goToExpertThread(...(args as [string, { seed?: string }?])),
 }));
 
-vi.mock('../../../src/renderer/utils/startCreateRoleChat', () => ({
-  startCreateRoleChat: (prefill: string) => startCreateRoleChat(prefill),
-}));
-
 import { RoleWakeProposalsCard } from '../../../src/renderer/components/features/chat/RoleWakeProposalsCard';
+import { useToastStore } from '../../../src/renderer/hooks/useToast';
+import { languages } from '../../../src/renderer/i18n';
+import { useAppStore } from '../../../src/renderer/stores/appStore';
+import { useSessionStore } from '../../../src/renderer/stores/sessionStore';
 
 const PROPOSALS: RoleWakeProposal[] = [
   { title: '改期 14:00 的会', prompt: '拟一封把 14:00 会议改期的邮件草稿', createdAt: '2026-10-26T01:00:00.000Z' },
@@ -52,9 +51,28 @@ const ROLE_PROPOSAL: RoleWakeProposal = {
   },
 };
 
+const ROLE_PROMPT = `${WAKE_CREATE_ROLE_PREFIX}${JSON.stringify(ROLE_PROPOSAL.draft)}`;
+
+// The real create-role handoff runs against a fake session list, so these cover
+// what the user ends up with: which chat is open and what the composer received.
+const createSession = vi.fn<(title?: string) => Promise<{ id: string } | null>>();
+const switchSession = vi.fn<(sessionId: string) => Promise<void>>();
+const deleteSession = vi.fn<(sessionId: string) => Promise<void>>();
+const composerSeeds: unknown[] = [];
+const recordSeed = (event: Event) => { composerSeeds.push((event as CustomEvent).detail); };
+
 describe('RoleWakeProposalsCard', () => {
   beforeEach(() => {
-    startCreateRoleChat.mockReset().mockResolvedValue(undefined);
+    composerSeeds.length = 0;
+    window.addEventListener('app:openSeedComposer', recordSeed);
+    useToastStore.setState({ toasts: [] });
+    createSession.mockReset().mockImplementation(async () => {
+      useSessionStore.setState({ currentSessionId: 'new-role-chat' });
+      return { id: 'new-role-chat' };
+    });
+    switchSession.mockReset().mockImplementation(async (id) => { useSessionStore.setState({ currentSessionId: id }); });
+    deleteSession.mockReset().mockResolvedValue(undefined);
+    useSessionStore.setState({ currentSessionId: 'expert-chat', createSession, switchSession, deleteSession } as never);
     listWakeProposals.mockReset();
     acceptWakeProposal.mockReset();
     dismissWakeProposal.mockReset();
@@ -63,7 +81,11 @@ describe('RoleWakeProposalsCard', () => {
     goToExpertThread.mockReset().mockResolvedValue(undefined);
     prepareExpertThread.mockReset().mockImplementation(async roleId => goToExpertThread.bind(null, roleId));
   });
-  afterEach(() => cleanup());
+  afterEach(() => {
+    cleanup();
+    window.removeEventListener('app:openSeedComposer', recordSeed);
+    useAppStore.setState({ language: 'zh' });
+  });
 
   it('两条提议各渲染成卡（标题按钮 + 先不按钮）', async () => {
     listWakeProposals.mockResolvedValue(PROPOSALS);
@@ -106,20 +128,85 @@ describe('RoleWakeProposalsCard', () => {
   });
 
   it('shows the role draft and hands the accepted slash prefill to role authoring', async () => {
-    const prompt = `${WAKE_CREATE_ROLE_PREFIX}${JSON.stringify(ROLE_PROPOSAL.draft)}`;
     listWakeProposals.mockResolvedValue([ROLE_PROPOSAL]);
-    acceptWakeProposal.mockResolvedValue({ prompt });
+    acceptWakeProposal.mockResolvedValue({ prompt: ROLE_PROMPT });
     render(<RoleWakeProposalsCard roleId="role-1" />);
 
     expect(await screen.findByText('创建新角色 · Supplier Follow-up Specialist')).toBeTruthy();
     expect(screen.getByText('职责 Track quotes and delivery promises')).toBeTruthy();
     expect(screen.getByText('初始例行工作 Review outstanding quotes weekly')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: '接受' }));
-    await waitFor(() => expect(startCreateRoleChat).toHaveBeenCalledWith(prompt));
-    expect(acceptWakeProposal).toHaveBeenCalledWith('role-1', ROLE_PROPOSAL.title);
+    await waitFor(() => expect(composerSeeds).toEqual([{ kind: 'role', initialText: ROLE_PROMPT }]));
+    expect(acceptWakeProposal).toHaveBeenCalledExactlyOnceWith('role-1', ROLE_PROPOSAL.title);
+    expect(createSession).toHaveBeenCalledExactlyOnceWith('新建角色');
+    expect(createSession.mock.invocationCallOrder[0]).toBeLessThan(acceptWakeProposal.mock.invocationCallOrder[0]);
+    expect(deleteSession).not.toHaveBeenCalled();
     expect(prepareExpertThread).not.toHaveBeenCalled();
     expect(goToExpertThread).not.toHaveBeenCalled();
     await waitFor(() => expect(screen.queryByTestId('role-wake-proposals-card')).toBeNull());
+  });
+
+  it.each(['zh', 'en'] as const)('%s keeps the role draft when no session opens and prefills it once on retry', async (language) => {
+    useAppStore.setState({ language });
+    const accept = languages[language].roleWakeProposals.accept;
+    listWakeProposals.mockResolvedValue([ROLE_PROPOSAL]);
+    acceptWakeProposal.mockResolvedValue({ prompt: ROLE_PROMPT });
+    createSession.mockResolvedValueOnce(null);
+    render(<RoleWakeProposalsCard roleId="role-1" />);
+
+    fireEvent.click(await screen.findByRole('button', { name: accept }));
+    await waitFor(() => expect(createSession).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect((screen.getByRole('button', { name: accept }) as HTMLButtonElement).disabled).toBe(false));
+    expect(screen.getByText(new RegExp(ROLE_PROPOSAL.draft.initialRoutine))).toBeTruthy();
+    expect(acceptWakeProposal).not.toHaveBeenCalled();
+    expect(composerSeeds).toEqual([]);
+
+    fireEvent.click(screen.getByRole('button', { name: accept }));
+    await waitFor(() => expect(screen.queryByTestId('role-wake-proposals-card')).toBeNull());
+    expect(acceptWakeProposal).toHaveBeenCalledTimes(1);
+    expect(composerSeeds).toEqual([{ kind: 'role', initialText: ROLE_PROMPT }]);
+    expect(useSessionStore.getState().currentSessionId).toBe('new-role-chat');
+  });
+
+  it('removes a role draft handled elsewhere without opening a session', async () => {
+    listWakeProposals.mockResolvedValueOnce([ROLE_PROPOSAL]).mockResolvedValue([]);
+    render(<RoleWakeProposalsCard roleId="role-1" />);
+    fireEvent.click(await screen.findByRole('button', { name: '接受' }));
+    await waitFor(() => expect(screen.queryByTestId('role-wake-proposals-card')).toBeNull());
+    expect(createSession).not.toHaveBeenCalled();
+    expect(acceptWakeProposal).not.toHaveBeenCalled();
+    expect(composerSeeds).toEqual([]);
+  });
+
+  it('returns to the expert chat when another window takes the draft while the session opens', async () => {
+    listWakeProposals.mockResolvedValue([ROLE_PROPOSAL]);
+    acceptWakeProposal.mockRejectedValue(new DomainInvokeError('NOT_FOUND', 'proposal not found'));
+    render(<RoleWakeProposalsCard roleId="role-1" />);
+    fireEvent.click(await screen.findByRole('button', { name: '接受' }));
+    await waitFor(() => expect(screen.queryByTestId('role-wake-proposals-card')).toBeNull());
+    expect(deleteSession).toHaveBeenCalledExactlyOnceWith('new-role-chat');
+    expect(useSessionStore.getState().currentSessionId).toBe('expert-chat');
+    expect(composerSeeds).toEqual([]);
+    expect(useToastStore.getState().toasts).toEqual([]);
+  });
+
+  it('keeps the draft and explains when the host cannot hand it over, then accepts a retry', async () => {
+    listWakeProposals.mockResolvedValue([ROLE_PROPOSAL]);
+    acceptWakeProposal.mockRejectedValueOnce(new DomainInvokeError('INTERNAL_ERROR', 'write failed'))
+      .mockResolvedValue({ prompt: ROLE_PROMPT });
+    render(<RoleWakeProposalsCard roleId="role-1" />);
+    fireEvent.click(await screen.findByRole('button', { name: '接受' }));
+    await waitFor(() => expect(useToastStore.getState().toasts).toMatchObject([
+      { type: 'error', message: languages.zh.roleWakeProposals.openFailed },
+    ]));
+    expect(deleteSession).toHaveBeenCalledExactlyOnceWith('new-role-chat');
+    expect(useSessionStore.getState().currentSessionId).toBe('expert-chat');
+    expect(composerSeeds).toEqual([]);
+
+    await waitFor(() => expect((screen.getByRole('button', { name: '接受' }) as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(screen.getByRole('button', { name: '接受' }));
+    await waitFor(() => expect(composerSeeds).toEqual([{ kind: 'role', initialText: ROLE_PROMPT }]));
+    expect(deleteSession).toHaveBeenCalledTimes(1);
   });
 
   it('dismisses a role draft without entering the create-role workflow', async () => {
@@ -131,7 +218,8 @@ describe('RoleWakeProposalsCard', () => {
     await waitFor(() => expect(screen.queryByTestId('role-wake-proposals-card')).toBeNull());
     expect(dismissWakeProposal).toHaveBeenCalledWith('role-1', ROLE_PROPOSAL.title);
     expect(acceptWakeProposal).not.toHaveBeenCalled();
-    expect(startCreateRoleChat).not.toHaveBeenCalled();
+    expect(createSession).not.toHaveBeenCalled();
+    expect(composerSeeds).toEqual([]);
   });
 
   it('accept 返回 null（已不在 pending）：本地移除，不走路由', async () => {

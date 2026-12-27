@@ -9,6 +9,7 @@ export const roleWakeProposalsZh = {
     responsibilities: '职责',
     initialRoutine: '初始例行工作',
     accept: '接受',
+    openFailed: '无法打开角色草案，请重试',
   },
 };
 export const roleWakeProposalsEn: typeof roleWakeProposalsZh = {
@@ -21,5 +22,6 @@ export const roleWakeProposalsEn: typeof roleWakeProposalsZh = {
     responsibilities: 'Responsibilities',
     initialRoutine: 'Initial routine',
     accept: 'Accept',
+    openFailed: 'Could not open the role draft. Try again.',
   },
 };
