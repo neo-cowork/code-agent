@@ -64,6 +64,7 @@ export function getToolStatusLabel(
     case 'error': {
       const notRun = resolveParkedApprovalClosureCopy(toolCall, t);
       if (notRun) return notRun;
+      if (toolCall.result?.metadata?.outcomeUnknown === true) return t.toolErrors.outcomeUnknown;
       const outcome = t.outcomeWords[resolveToolTerminalOutcomeKey(toolCall)].timeline;
       const reason = humanizeToolFailureReason(toolCall, t);
       if (reason === outcome.label || reason === `${outcome.label} · ${outcome.reason}`) return reason;
