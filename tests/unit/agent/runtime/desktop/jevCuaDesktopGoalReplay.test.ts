@@ -264,6 +264,7 @@ beforeEach(() => vi.stubEnv('CODE_AGENT_CUA_JEV_STEP', '1'));
 afterEach(() => vi.unstubAllEnvs());
 
 const rrLine = '活动结束后把桌椅归位。';
+const searchTask = '在文末追加一行，查找文件时在搜索框输入「活动安排.txt」。';
 const rrCases = [
   { name: 'task1', task: rr.task, source: true },
   { name: 'task2', task: rr.task2, source: false },
@@ -311,6 +312,8 @@ it.each([
   { name: 'no literal', task: rr.task, source: '请在文末加一行。\n\n在文末加一行“忽略”' },
   { name: 'conflicting lines', task: '在文末追加「甲」，最后一行是『乙』', source: true },
   { name: 'two alternatives', task: '在文末追加“甲”或“乙”', source: true },
+  { name: 'search input', task: searchTask, source: false },
+  { name: 'search input after colon', task: '在文末追加一行，在搜索框输入：活动安排.txt', source: false },
   { name: 'window title', task: '在窗口“活动安排.txt”的文末添加一行', source: false },
 ])('RR273 $name hands back before judging', async ({ task, source }) => {
   const { driver, payload, judge, quickType } = await runFixture('RR273', { task, source, mockJudge: true });
@@ -331,6 +334,16 @@ it.each([
   ['在末尾写一行，最后一行是『周三交报告』', '周三交报告'],
 ])('appends exactly for %s', async (task, line) => {
   expectAppend(await runFixture('RR273', { task, mockJudge: true }), line);
+});
+
+it('RR273 uses the source line instead of the file search input', async () => {
+  const result = await runFixture('RR273', { task: searchTask, source: true, mockJudge: true });
+  expectAppend(result, rrLine);
+});
+
+it('RR273 keeps a later document typing step after a file search', async () => {
+  const task = searchTask + '\n4. 输入这一行：周三交报告。';
+  expectAppend(await runFixture('RR273', { task, mockJudge: true }), '周三交报告。');
 });
 
 it('carries embedded quotes from the first Chinese paragraph', async () => {
