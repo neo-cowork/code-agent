@@ -302,3 +302,64 @@ AssertionError: expected 2 to be 1 // Object.is equality
 ### 任务书缺什么、我假设了什么（r4）
 
 未访问本机归档，按反馈文案和尺寸使用仓内定向 Playwright 场景。使用 B3 的隔离 HOME、临时数据、模拟通道、本地模型，未发真实消息。npm ci 下载 npmmirror 返回 403，停止后按仓内云端配置执行 npm ci --ignore-scripts --replace-registry-host=always、npm run rebuild-native:system 和 npm rebuild node-pty --foreground-scripts。安装期间的预检提示缺 Playwright，安装完成后预检通过。
+
+## 返修 r5 · 持久化错误标识
+
+拉取 origin/main 为 4d9c79d8136f21c1643c61b20244d5cf44f41605。核对 #5425 远端和分支起点均为 5d41b675c82616f9d299bfa7dff153598a605f9b。被测提交 263ef83be2e756351c6ef0ddb98fb130ba1e70b6。
+
+主线原本写入「结果推送失败：」。按 src/shared/i18n/storedLabels.ts 的持久化标识约定保留相同字节，宿主写入、重试成功清理和详情识别共用标识。文案仍由 cronPushNotes 的 zh/en 提供。完成且无 pushNote 才匹配离线失败，未确认优先，新增反例把同样的错误原文给 failed 运行。未迁移历史记录，未修改门、基线、豁免或连接器。
+
+### 命令（r5）
+
+```bash
+# C5
+node scripts/ci/renderer-cjk-expanded-ratchet.mjs
+node scripts/renderer-cjk-literal-ratchet.mjs
+node scripts/ci/host-user-copy-cjk-ratchet.mjs
+node scripts/host-chinese-error-ratchet.mjs
+node scripts/check-copy.mjs
+npm run gate:internal-text-leak
+npm run typecheck
+npx eslint $(git diff --name-only 5d41b675c 263ef83be -- src tests)
+# U5
+npx vitest run tests/unit/cron/{cronService,cronResultDelivery,cronObserveMode,cronExecutionCostPersistence,cronPersistence,cronRunCostMeter,cronRunTerminalStatusPersistence,cronAgentSnapshot,cronAgentFlatFeeBudgetWarn,cronCloudRuntime,cronCloudGhostExecutions.realSqlite}.test.ts tests/renderer/components/{CronExecutionPushNote,cronFailurePlain}.test.tsx --maxWorkers=2
+# M5 临时副本只在 restartSender() 后对该运行执行 UPDATE cron_executions SET push_note = NULL WHERE id = ?
+npx vitest run tests/unit/cron/ackMutation.temp.test.ts -t 'throws after delivery'
+npx vitest run tests/unit/cron/cronResultDelivery.test.ts -t 'throws after delivery'
+# B5 沿用 r2 的临时配置、隔离变量和端口，CHROME_PATH=/usr/bin/chromium
+npm run verify:browser-runtime -- --channel chrome --require-system-chrome && npx playwright test --config tests/e2e/ack.temp.config.ts tests/e2e/cronDetailHeaderScroll.spec.ts -g 'completed cron run explains' --retries=0
+PROMPT_RECEIPTS=1 npx tsx scripts/check-prompt-gate-evidence.ts --receipt-path
+PROMPT_RECEIPTS=1 npm run gates:fast
+```
+
+## 验收条件对照
+
+| 条件 | 命令与档位 | r5 预期和实测一致 |
+| --- | --- | --- |
+| AC-1 | U5、B5 · fault-injection | 模拟收件写入后 ACK 挂起，send 和 recover 分进程。agent、shell 重启后同轮各 1 条。离线发送前失败 0 条，观察模式 0 条。 |
+| AC-2 | U5、B5 · real-runtime | 按运行键查独立 SQLite 收件箱，原键 1 条。只读核对 Web 库两行均 completed，8b2db24d 开头的运行是 delivery-unconfirmed，1b54c56b 开头的运行 push_note 为 NULL，error 原文为「结果推送失败：channel account "offline" is not configured」。两行均保留「QA-17 已验收，QA-23 待复核」。未配置目标、观察模式均无错误。 |
+| AC-3 | M5、U5 · fault-injection | 临时测试副本丢失占位后通过真实方法重放，按键 COUNT 得 2，原断言拒绝。未变异时 1。 |
+| AC-4 | C5、U5、B5 · hermetic-protocol、fault-injection、real-runtime | 收件后抛错、超时和写 ACK 失败各 1 条，重启仍未确认。发送前失败恢复账号后 1 条且 pushed。中英文组件用同一错误原文核对 completed、未确认、failed 三种展示，failed 分别显示「运行失败」和 “The run failed.”。 |
+
+## 反向变异
+
+C5 原分支与修复后同一命令。M5 仅定向红绿对照用 -t，U5 未过滤。未改产品数据。
+
+```text
+[renderer-cjk-expanded-ratchet] ✗ src/shared/constants/cronErrors.ts:26:48 [CRON_RESULT_PUSH_FAILURE_PREFIX] '结果推送失败：' current=1 > baseline=0 请移入 src/renderer/i18n/
+[renderer-cjk-expanded-ratchet] ✓ 290 条与基线一致
+AssertionError: expected 2 to be 1 // Object.is equality
+      Tests  1 failed | 70 skipped (71)
+      Tests  1 passed | 70 skipped (71)
+```
+
+## Acceptance self-check
+
+- U5 13 文件 272 通过，B5 系统 Chromium 预检通过，定向无头用例 1 passed (2.6m)，两组均 0 失败、0 跳过。21628 无监听，WebServer 和 Chromium 均退出，进程表仍有 Z 项。
+- [中文离线](N-QA26-07-CRON-ACK-r5-presend-zh.png)和[英文离线](N-QA26-07-CRON-ACK-r5-presend-en.png)为 1440×900，完成徽标、推送失败说明和摘要同屏，失败操作 0 个。[丢回执重启](N-QA26-07-CRON-ACK-r5-recovered.png)为 1440×1080，可见未确认提示与摘要。上方账号提示来自隔离环境。
+- C5 全部退出 0，renderer literal 84/84、host user copy 1279/1279，内部文案泄漏新增 0。只解析 docs/eval/prompt-receipts/ec893aa81c83098af9860f97eaa99663edb56015c09716cc61fea3e77c7dd279.json，未运行提示词评测或编辑回执。
+- 快门原文 `✗ gates:fast FAILED: FAIL: private inputs missing. receipt=92007bee-28da-4879-8ccc-a6d592a51869`。缺少 NEO_EVAL_ANSWERS_DIR 或兄弟仓 code-agent-private-archive/eval，inputs 后各项未执行，保留原草稿待下游补验。未跑全仓 CI。
+
+## 任务书缺什么、我假设了什么
+
+沿用 r4 的场景和临时配置，浏览器实测未确认与离线失败，运行失败由真实详情组件在两种语言下验证。仅使用隔离 HOME、临时数据库、模拟通道与本地测试模型，真实发信和付费模型调用均为 0。首次 npm ci --replace-registry-host=always 因 ONNX 下载 api.nuget.org EAI_AGAIN 失败，按仓库云端配置用 npm ci --ignore-scripts --replace-registry-host=always、npm run rebuild-native:system、npm rebuild node-pty --foreground-scripts 恢复。
