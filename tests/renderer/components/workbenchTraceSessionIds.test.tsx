@@ -67,6 +67,7 @@ function buildManagedBrowserState(): MockBrowserSession {
     busyActionKind: null,
     actionError: null,
     ownedByCurrentSession: true,
+    ownershipPending: false,
     browserSurfaceSessionId: null,
     browserSurfaceTitle: null,
     browserSurfaceOrigin: null,

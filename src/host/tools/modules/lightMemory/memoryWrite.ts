@@ -43,6 +43,8 @@ import {
   type ScopedMemoryTarget,
 } from '../../../services/roleAssets/roleAssetService';
 
+import { isRoleSkillMemoryFilename } from '../../../../shared/contract/roleSkillHistory';
+import { isSafeSkillHistoryRoleId } from '../../../services/roleAssets/roleSkillHistory';
 import { resolveJournalContext } from '../../../memory/memoryJournalActor';
 import { writeScopedMemoryWithGuard } from '../../../memory/scopedManualGuard';
 
@@ -224,6 +226,10 @@ async function executeScopedWrite(
     };
   }
 
+  if (target.scope === 'role' && isRoleSkillMemoryFilename(filename) && !isSafeSkillHistoryRoleId(target.roleId)) {
+    return { ok: false, error: 'Invalid role skill history target.', code: 'INVALID_ARGS' };
+  }
+  // Only committed writes rotate history, after the guard has ruled out diversion.
   const result = await writeScopedMemoryWithGuard({
     target,
     entry: { filename, name, description, content },

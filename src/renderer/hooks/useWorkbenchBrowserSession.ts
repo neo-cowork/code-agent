@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { BrowserSessionMode } from '@shared/contract/conversationEnvelope';
 import type {
   ManagedBrowserAccountStateSummary,
@@ -52,6 +52,12 @@ const EMPTY_MANAGED_BROWSER_SESSION: ManagedBrowserSessionState = {
   tabCount: 0,
   activeTab: null,
 };
+
+/** One host answer, and which conversation's browser it was asked about (null = whichever one is running). */
+interface ManagedBrowserRead {
+  scope: string | null;
+  session: ManagedBrowserSessionState;
+}
 
 interface ManagedBrowserSessionPreviewMetadata {
   sessionId?: string | null;
@@ -133,6 +139,8 @@ export interface BrowserWorkbenchState {
    * 没在跑时视为归属本会话（没有别人的现场可串）。
    */
   ownedByCurrentSession: boolean;
+  /** The host has not answered yet, so "nobody else is using the browser" is still an assumption. */
+  ownershipPending: boolean;
   /** 本会话当前活跃的 browser surface 会话 id；没有为 null（R1 帧流的开流对象） */
   browserSurfaceSessionId: string | null;
   /**
@@ -383,6 +391,7 @@ export function useWorkbenchBrowserSession(includeParked = false): BrowserWorkbe
   const noteManagedBrowserSession = useManagedBrowserOwnerStore((state) => state.noteManagedBrowserSession);
   const noteBrowserSurfaceSession = useManagedBrowserOwnerStore((state) => state.noteBrowserSurfaceSession);
   const managedOwnerSessionId = useManagedBrowserOwnerStore((state) => state.ownerSessionId);
+  const recordedBrowserRunning = useManagedBrowserOwnerStore((state) => state.browserSessionKey !== null);
   const browserSurfaceSession = useSurfaceExecutionStore(
     (state) => selectActiveBrowserSurfaceSessionV1(state.sessionsByScope, currentSessionId, {
       selectedScope: state.selectedBrowserScope, managedOnly: true,
@@ -394,7 +403,15 @@ export function useWorkbenchBrowserSession(includeParked = false): BrowserWorkbe
   const browserSurfaceBrowserTarget = browserSurfaceTarget?.kind === 'browser'
     ? browserSurfaceTarget
     : null;
-  const [managedSession, setManagedSession] = useState<ManagedBrowserSessionState>(EMPTY_MANAGED_BROWSER_SESSION);
+  const [managedRead, setManagedRead] = useState<ManagedBrowserRead | null>(null);
+  const managedReadSettled = managedRead?.scope === managedConversationId;
+  // A read about one conversation must not describe another. The unscoped read may keep the last
+  // answer while it refreshes, because the owner record says whose window that is.
+  const managedSession = managedRead && (managedReadSettled || managedConversationId === null)
+    ? managedRead.session
+    : EMPTY_MANAGED_BROWSER_SESSION;
+  const managedScopeRef = useRef(managedConversationId);
+  managedScopeRef.current = managedConversationId;
   const [computerSurface, setComputerSurface] = useState<ComputerSurfaceState | null>(null);
   const [capabilities, setCapabilities] = useState<NativeDesktopCapabilities | null>(null);
   const [permissionSnapshot, setPermissionSnapshot] = useState<NativePermissionSnapshot | null>(null);
@@ -407,8 +424,14 @@ export function useWorkbenchBrowserSession(includeParked = false): BrowserWorkbe
   // refresh 不再触达 OS 权限 API —— CGPreflightScreenCaptureAccess 和
   // AXIsProcessTrusted 是同步阻塞 FFI，会记入 macOS 访问日志并可能卡死主线程。
   // 权限探测改为 probePermissions()，只在用户显式点击"授权"类按钮时才调。
+  const readManagedSession = useCallback(async () => {
+    const session = await loadManagedBrowserSession(managedConversationId);
+    // The user may have switched conversations while the host was answering.
+    if (managedScopeRef.current === managedConversationId) setManagedRead({ scope: managedConversationId, session });
+  }, [managedConversationId]);
+
   const refresh = useCallback(async () => {
-    setManagedSession(await loadManagedBrowserSession(managedConversationId));
+    await readManagedSession();
 
     if (!isNativeDesktopAvailable()) {
       setCapabilities(null);
@@ -437,7 +460,7 @@ export function useWorkbenchBrowserSession(includeParked = false): BrowserWorkbe
         : null,
     );
     setComputerSurface(computerSurfaceResult.status === 'fulfilled' ? computerSurfaceResult.value : null);
-  }, [managedConversationId]);
+  }, [readManagedSession]);
 
   // Lazy 权限探测 —— 仅在修复动作（open_screen_capture_settings /
   // open_accessibility_settings）前调，或在用户显式请求时调。
@@ -455,10 +478,8 @@ export function useWorkbenchBrowserSession(includeParked = false): BrowserWorkbe
 
   // Mount / conversation change：只 probe 托管浏览器状态（无 OS 权限调用）
   useEffect(() => {
-    void (async () => {
-      setManagedSession(await loadManagedBrowserSession(managedConversationId));
-    })();
-  }, [managedConversationId]);
+    void readManagedSession();
+  }, [readManagedSession]);
 
   // 用户显式进入 browser workbench 后做一次 refresh（仍不触达 OS 权限 API）
   useEffect(() => {
@@ -473,7 +494,7 @@ export function useWorkbenchBrowserSession(includeParked = false): BrowserWorkbe
       (event: ManagedBrowserSessionChangedEvent) => {
         const nextSession = getManagedSessionFromChangeEvent(event);
         if (nextSession && !managedConversationId) {
-          setManagedSession(nextSession);
+          setManagedRead({ scope: null, session: nextSession });
           return;
         }
         void refresh();
@@ -489,7 +510,7 @@ export function useWorkbenchBrowserSession(includeParked = false): BrowserWorkbe
   useEffect(() => {
     // Several readers share the owner record, and one mounts on every conversation switch. Its
     // initial or failed read says nothing about the window, so it must not reset who started it.
-    if (managedSession === EMPTY_MANAGED_BROWSER_SESSION) return;
+    if (!managedReadSettled || managedSession === EMPTY_MANAGED_BROWSER_SESSION) return;
     noteManagedBrowserSession({
       running: managedSession.running,
       browserSessionId: managedSession.sessionId ?? null,
@@ -497,6 +518,7 @@ export function useWorkbenchBrowserSession(includeParked = false): BrowserWorkbe
     });
   }, [
     currentSessionId,
+    managedReadSettled,
     managedSession,
     noteManagedBrowserSession,
   ]);
@@ -504,7 +526,7 @@ export function useWorkbenchBrowserSession(includeParked = false): BrowserWorkbe
   // Deduplicate the start signal here. The dispatcher checks the user's turn before consuming focus.
   useEffect(() => {
     if (noteBrowserSurfaceSession(browserSurfaceSessionId) && currentSessionId
-      && browserSurfaceSession?.scope.agentId !== SURFACE_USER_BROWSER_AGENT_ID && browserSurfaceSession?.source !== 'persisted') {
+      && browserSurfaceSession?.scope.agentId !== SURFACE_USER_BROWSER_AGENT_ID) {
       openSurfaceForArtifact({
         artifact: { kind: 'managed-browser' },
         artifactSessionId: currentSessionId,
@@ -822,6 +844,10 @@ export function useWorkbenchBrowserSession(includeParked = false): BrowserWorkbe
     ? (actionErrorState.kind === 'raw' ? actionErrorState.message : sessionCopy.actionFailed)
     : null;
 
+  // Until the host answers, or when it cannot, the shared record is the last thing known about the window.
+  const managedReadAnswered = managedReadSettled && managedSession !== EMPTY_MANAGED_BROWSER_SESSION;
+  const browserRunning = managedReadAnswered ? managedSession.running : recordedBrowserRunning;
+
   return {
     mode,
     computerSurface,
@@ -838,8 +864,9 @@ export function useWorkbenchBrowserSession(includeParked = false): BrowserWorkbe
     // 有 surface 会话就是本会话的（选择器已按 conversationId 收窄），这是 host 侧真归属；
     // 没有时才退回 renderer 记账的猜测值。
     ownedByCurrentSession: Boolean(browserSurfaceSessionId)
-      || !managedSession.running
+      || !browserRunning
       || managedOwnerSessionId === currentSessionId,
+    ownershipPending: !browserSurfaceSessionId && !managedReadSettled,
     browserSurfaceSessionId,
     browserSurfaceTitle: browserSurfaceBrowserTarget?.title || null,
     browserSurfaceOrigin: browserSurfaceBrowserTarget?.origin || null,

@@ -5,7 +5,11 @@ import type {
   SurfaceExecutionEventV1,
   SurfaceSessionProjectionV1,
 } from '@shared/contract/surfaceExecution';
-import { useSurfaceExecutionStore } from '@renderer/stores/surfaceExecutionStore';
+import {
+  selectActiveBrowserSurfaceSessionV1,
+  selectEndedBrowserSurfaceSessionV1,
+  useSurfaceExecutionStore,
+} from '@renderer/stores/surfaceExecutionStore';
 import { surfaceExecutionScopeKeyV1 } from '@renderer/utils/surfaceExecutionProjection';
 import type {
   SurfaceExecutionCompatibilityEnvelopeV1,
@@ -162,6 +166,26 @@ describe('surfaceExecutionStore', () => {
       writable: false,
       events: [expect.objectContaining({ userSummary: 'newer fallback' })],
     });
+  });
+
+  it.each(['waiting_human', 'running'] as const)('treats a restored %s browser as history, not as a live one', (state) => {
+    const restored = nativeSession(scope('conversation-a', 'run-old', 'agent-a', 'restored'), 'restored');
+    const later = nativeSession(scope('conversation-a', 'run-new', 'agent-a', 'later'), 'later');
+    const put = (sessions: SurfaceSessionProjectionV1[], updatedAt: number) => useSurfaceExecutionStore.getState()
+      .setNativeSnapshot('conversation-a', { version: 1, conversationId: 'conversation-a', sessions, updatedAt });
+    const active = () => selectActiveBrowserSurfaceSessionV1(
+      useSurfaceExecutionStore.getState().sessionsByScope, 'conversation-a')?.session.sessionId;
+    const ended = (conversationId = 'conversation-a') => selectEndedBrowserSurfaceSessionV1(
+      useSurfaceExecutionStore.getState().sessionsByScope, conversationId)?.session.sessionId;
+    const history = { ...restored, source: 'persisted' as const, writable: false, session: { ...restored.session, state } };
+
+    put([history], 20);
+    expect([active(), ended(), ended('conversation-b')]).toEqual([undefined, 'restored', undefined]);
+    put([history, { ...later, updatedAt: 30 }], 30);
+    expect([active(), ended()]).toEqual(['later', 'restored']);
+    // Once the later page is finished too, it is the one the user last saw.
+    put([history, { ...later, updatedAt: 40, session: { ...later.session, state: 'completed' } }], 40);
+    expect([active(), ended()]).toEqual([undefined, 'later']);
   });
 
   it('rejects a native snapshot that belongs to a different conversation', () => {

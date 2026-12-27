@@ -526,6 +526,34 @@ describe('renderer-cjk-expanded-ratchet', () => {
     expect(runCli([], env).status).toBe(0);
   });
 
+  it('reports removed occurrences by status and preserves the surviving exemption', () => {
+    const file = 'src/renderer/components/Pair.ts';
+    const sample = join(repoRoot, file);
+    writeFileSync(join(contractRoot, 'ok.ts'), 'export const a = 0;');
+    writeFileSync(sample, 'const pair = ["待办", "待办", "例外", "例外"];');
+    const entries = initialize().map((entry): Entry => entry.literal === '"例外"'
+      ? { ...entry, status: 'exempt', reason: 'Reviewed exception' }
+      : entry);
+    writeBaseline(entries);
+    git('init', '-q');
+    commitAll('base');
+    const env = { RENDERER_CJK_RATCHET_BASE_REF: 'HEAD' };
+
+    writeFileSync(sample, 'const pair = ["例外"];');
+    const stale = runCli([], env);
+    expect(stale.status).toBe(1);
+    expect(stale.stderr).toMatch(/status=todo current=0 < baseline=2/);
+    expect(stale.stderr).toMatch(/status=exempt current=1 < baseline=2/);
+
+    const updated = runCli(['--update-baseline'], env);
+    expect(updated.status, updated.stderr).toBe(0);
+    expect(updated.stdout).toContain('Removed baseline occurrences: todo=2, exempt=1');
+    expect(JSON.parse(readFileSync(baselinePath, 'utf8')).entries).toEqual([
+      { file, symbol: 'pair', literal: '"例外"', status: 'exempt', reason: 'Reviewed exception' },
+    ]);
+    expect(runCli([], env).status).toBe(0);
+  });
+
   it('passes on the live repository baseline', () => {
     // HEAD 作比较基点：浅克隆的 CI job 里没有 origin/main，但 HEAD 一定在
     const live = spawnSync(process.execPath, [scriptPath], {
