@@ -435,6 +435,30 @@ it('accepts a regular .xlsx file and nothing else', async () => {
   expect(log).toEqual([]);
 });
 
+it('takes a name as a file of the conversation folder only, and a path only when it is a full one', async () => {
+  const { draftId } = await saveDraft(fixed);
+  const { file, before } = await input();
+  const refused = { passed: false, results: [], intercepted: 0, error: 'DEMO_FILE' };
+  // A workbook of the same name is where Neo happens to run.
+  const outside = join(root, 'sales.xlsx');
+  await writeFile(outside, xlsx(quarter));
+  const kept = sha(await readFile(outside));
+  const cwd = process.cwd();
+  process.chdir(root);
+  try {
+    expect(await trial(draftId, './sales.xlsx')).toEqual(refused);
+    // A conversation without a folder has no file of that name.
+    config.folder = '';
+    expect(await trial(draftId, 'sales.xlsx')).toEqual(refused);
+  } finally { process.chdir(cwd); config.folder = folder; }
+  expect(log).toEqual([]);
+  expect(sha(await readFile(outside))).toBe(kept);
+  // The name still means the file of the conversation folder.
+  expect(await trial(draftId, 'sales.xlsx')).toMatchObject({ passed: true });
+  await rm(outside, { force: true });
+  await expectQuiet(file, before);
+});
+
 const input = async (name = 'sales.xlsx') => {
   const file = join(folder, name);
   await writeFile(file, xlsx(quarter));
@@ -679,12 +703,13 @@ it('delivers nothing of a run whose copy stayed open in Excel', async () => {
   const state = await finished();
   expect(state).toMatchObject({ skill, status: 'failed', step: 3,
     result: { passed: false, results: [ok(1), ok(2), ok(3)], error: 'DEMO_COPY_OPEN' } });
-  expect(state?.result).not.toHaveProperty('readback');
+  // Nothing of it is delivered. That is said first, before anything about reading the file.
   expect(state).not.toHaveProperty('file');
   expect(await readdir(folder)).toEqual(['march.xlsx']);
   const journal = JSON.parse(await readFile(join(root, 'skills', skill, 'runs.json'), 'utf8'));
   expect(journal.at(-1)).toMatchObject({ skill, status: 'failed', result: { passed: false, error: 'DEMO_COPY_OPEN' } });
   expect(journal.at(-1)).not.toHaveProperty('file');
+  expect(state?.result).not.toHaveProperty('readback');
   expect(held.size).toBe(1);
   held.clear();
   await expectQuiet(file, before, 1);              // the folder stays: Excel still shows the copy

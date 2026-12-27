@@ -4,7 +4,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { constants } from 'node:fs';
 import { copyFile, lstat, mkdtemp, readFile, readdir, rm, stat } from 'fs/promises';
-import { basename, join } from 'node:path';
+import { basename, isAbsolute, join } from 'node:path';
 import { z } from 'zod';
 import {
   APPLE_EVENTS_PERMISSION_HELD_CHECK_MS,
@@ -145,7 +145,8 @@ const editsOf = (steps: DesktopReplayStep[]) => Object.fromEntries(steps.flatMap
   step.kind === 'cell' ? [[step.sheet + '!' + step.address, step.value]] : []));
 
 async function regular(workbook: unknown): Promise<string> {
-  if (typeof workbook !== 'string' || !workbook || workbook.length > 4096 || hasControl(workbook) ||
+  // Only a full path names a file: a relative one would depend on where Neo happens to run.
+  if (typeof workbook !== 'string' || !isAbsolute(workbook) || workbook.length > 4096 || hasControl(workbook) ||
       workbook.includes('\\') || !/\.xlsx$/i.test(workbook)) throw new Error('DEMO_FILE');
   if (!(await lstat(workbook).catch(() => undefined))?.isFile()) throw new Error('DEMO_FILE');
   return workbook;
@@ -158,7 +159,11 @@ const reserved = '\\:*?"<>|';
 async function resolve(session: string, workbook: unknown): Promise<string> {
   const bare = typeof workbook === 'string' && workbook === basename(workbook) &&
     !workbook.startsWith('.') && workbook.length <= 255;
-  return bare ? regular(join(await conversation(session), workbook)) : regular(workbook);
+  if (!bare) return regular(workbook);
+  const folder = await conversation(session);
+  // A name on its own is a file of the conversation folder, never of wherever Neo runs.
+  if (!folder) throw new Error('DEMO_FILE');
+  return regular(join(folder, workbook));
 }
 
 function outputName(name: unknown): string | undefined {
