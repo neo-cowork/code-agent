@@ -117,6 +117,7 @@ describe('RoleWakeLedger', () => {
     const seed = vi.mocked(goToExpertThread).mock.calls[0]?.[1]?.seed ?? '';
     expect(seed).toContain(summary);
     expect(seed).toContain(language === 'en' ? 'Reply in English throughout' : '请用中文回复');
+    expect(seed).toContain(language === 'en' ? 'plain text' : '纯文本');
     expect(seed).toContain(language === 'en' ? 'send me a card' : '请发一张确认卡');
     expect(seed).toContain(settingLine);
     expect(seed).toContain(language === 'en' ? 'schedule one wake per day' : '每天只定时唤醒一次');
