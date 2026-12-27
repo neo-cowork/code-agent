@@ -187,6 +187,7 @@ function buildRemindersCreateFailureResult(
       connector: 'reminders',
       list: args.list,
       title: args.title,
+      ...(outcome !== 'failed' ? { createOutcome: outcome } : {}),
       failureReason: failure,
       artifact: createFailedReceiptArtifact({
         sourceTool: schema.name,

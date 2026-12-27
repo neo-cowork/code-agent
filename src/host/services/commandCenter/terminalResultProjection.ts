@@ -10,6 +10,7 @@ import { withTurnCorrelation } from '../../session/assistantCorrelation';
 import type { SessionCommandTask } from './sessionCommandCenter';
 import { buildSensitiveStepTaskReply } from './taskResultHandback';
 import { buildSessionTaskResultMessage } from './sessionCommandTaskRestartRecovery';
+import { readTaskUnconfirmedWriteOutcome } from './sessionTaskOutcomeFields';
 import { normalizeBackgroundTaskReportText } from './backgroundTaskReportCleanup';
 import { createSessionAccessRetry, isSessionNotAccessibleError, type SessionAccessRetryOutcome } from './sessionAccessRetry';
 import { recordBackgroundWakeFailureNoteWithOwnerRetry } from './backgroundWakeNoteRetry';
@@ -94,9 +95,10 @@ export async function projectTerminalResult(
   const workingDirectory = task.workspaceScope?.primaryRoot;
   const resultDisplayText = task.resultDisplayText ?? (task.rawDetail ? task.detail ?? '' : undefined);
   const resultText = (task.rawDetail || task.sensitiveStepReport ? task.resultText : task.resultDisplayText) ?? task.resultText ?? task.summary;
+  const unconfirmedWriteOutcome = readTaskUnconfirmedWriteOutcome(task);
   const resultMessage = buildSessionTaskResultMessage(
     { id: task.id, shortName: task.shortName, createdAt: task.createdAt, desktopVerification: task.desktopVerification,
-      browserTakeoverWaiting: task.browserTakeoverWaiting, resultDisplayText, workingDirectory },
+      unconfirmedWriteOutcome, browserTakeoverWaiting: task.browserTakeoverWaiting, resultDisplayText, workingDirectory },
     status, resultText, `session-task-result-${task.id}`, resolveLocale(), task.deliverableArtifacts, task.outcome,
   );
   await getSessionManager().addMessageToSession(task.sessionId, resultMessage);
@@ -104,6 +106,7 @@ export async function projectTerminalResult(
     const { getTaskManager } = await import('../../task/TaskManager');
     getTaskManager().broadcastPersistedMessage(task.sessionId, resultMessage);
   }
+  if (unconfirmedWriteOutcome) return;
   if (task.screenshotReport) {
     const { getTaskManager } = await import('../../task/TaskManager');
     await getTaskManager().deliverForegroundReply(task.sessionId, {

@@ -1,9 +1,6 @@
-import { desktopVerification } from '../../../shared/i18n/desktopVerification';
-import { stripCardToolCallMarkup } from '../../../shared/modelMarkupStrip';
-import { normalizeBackgroundTaskReportText } from './backgroundTaskReportCleanup';
 import { findMissingRequestedOutputsOnDisk, requestedOutputs } from '../../agent/runtime/requestedOutputs';
 import { hasUserDeclinedBackground } from '../../agent/runtime/toolRunPolicy';
-import { composedDeck, pptSampleReport } from './pptSample';
+import { pptSampleReport } from './pptSample';
 import { undeliveredByTask } from './undeliveredByTask';
 import type { AgentEvent, Message, TaskProgressData } from '../../../shared/contract';
 import type { SystemEventMessageMetadata } from '../../../shared/contract/systemEventRegistry';
@@ -39,18 +36,14 @@ import { createLogger } from '../infra/logger';
 import { BROWSER_TAKEOVER_TASK_COPY } from '../../../shared/i18n/browserTakeoverTask';
 import { isBrowserTakeoverParkCurrent } from './browserTakeoverTaskHandoff';
 import type { SessionCommandTask } from './sessionCommandCenter';
+import { tryDeliverFixedForegroundWakeReply } from './foregroundWakeFixedReply';
 
 import { backgroundWakePromptHead, backgroundWakeReplyLanguageRule, isBackgroundWakeMessage } from '../../agent/runtime/backgroundWakeMessage';
 import { relayedInputMetadata } from './relayedInput';
-import { BROWSER_CAPACITY_WAIT_REPLY } from '../../../shared/constants/circuitBreaker';
-import { getReapedSystemPromptReply } from '../../../shared/i18n/sessionTaskSlot';
 import { SESSION_TASK_UNVERIFIED_REPORT_LEAD } from '../../../shared/i18n/sessionTaskClosingCopy';
-import { formatDeleteCompleteReply } from '../../../shared/i18n/deleteIncomplete';
-import { formatPptComposedReply } from '../../../shared/i18n/pptComposedReply';
 import { detectMessageLanguage } from '../../../shared/sessionTitlePrompt';
 import { withTurnCorrelation } from '../../session/assistantCorrelation';
 import { extractUserRequest } from '../../../shared/utils/turnScaffold';
-import { browserFormReply } from '../../../shared/i18n/sessionTaskDeliveryFailure';
 import { resolveSessionTaskResultLocale } from './sessionTaskResultLocale';
 import { WAKE_NOOP_TOOL_NAME } from '../../../shared/constants/agent';
 import { ASK_USER_QUESTION_TOOL_NAMES } from '../../../shared/constants/tools';
@@ -736,79 +729,14 @@ export function createForegroundWake(
         return detectMessageLanguage(extractUserRequest(userRequest?.content ?? task.prompt))
           ?? resolveSessionTaskResultLocale();
       };
-      if (task.desktopVerification === 'unverified') {
-        const warning = desktopVerification[resolveSessionTaskResultLocale()].explanation;
-        const report = normalizeBackgroundTaskReportText(stripCardToolCallMarkup(task.resultDisplayText ?? task.detail ?? ''), task.workspaceScope?.primaryRoot);
-        await manager.deliverForegroundReply(sessionId, {
-          id: `session-desktop-check-${task.id}`,
-          role: 'assistant',
-          content: report?.startsWith(warning) ? report : [warning, status === 'failed' && report].filter(Boolean).join('\n\n'),
-          timestamp: Date.now(),
-          metadata: { desktopVerification: task.desktopVerification,
-            ...(task.parentTurnId ? withTurnCorrelation(undefined, task.parentTurnId) : {}) },
-        });
-        turnRan = true;
-        noticeReason = 'wake_fixed_reply';
-        return;
-      }
-      if (status === 'failed' && task.browserFormInterrupted && task.browserFormReceipt && !task.leftoverPaths) {
-        const content = browserFormReply[resolveFixedReplyLocale()][task.browserFormReceipt];
-        await manager.deliverForegroundReply(sessionId, {
-          id: `session-form-receipt-${task.id}`,
-          role: 'assistant',
-          content,
-          timestamp: Date.now(),
-          ...(task.parentTurnId ? { metadata: withTurnCorrelation(undefined, task.parentTurnId) } : {}),
-        });
-        turnRan = true;
-        noticeReason = 'wake_fixed_reply';
-        return;
-      }
-      if (status === 'failed' && (task.verdict === 'browser_capacity' || task.reapedAtSystemPrompt)) {
-        const locale = resolveFixedReplyLocale();
-        const capacity = task.verdict === 'browser_capacity';
-        await manager.deliverForegroundReply(sessionId, {
-          id: capacity ? `session-browser-capacity-${task.id}` : `session-reaped-system-prompt-${task.id}`,
-          role: 'assistant',
-          content: capacity ? BROWSER_CAPACITY_WAIT_REPLY[locale] : getReapedSystemPromptReply(locale),
-          timestamp: Date.now(),
-          ...(task.parentTurnId ? { metadata: withTurnCorrelation(undefined, task.parentTurnId) } : {}),
-        });
-        turnRan = true;
-        noticeReason = 'wake_fixed_reply';
-        return;
-      }
-      if (
-        status === 'completed'
-        && task.deletedTargetBasenames?.length
-        && !task.deliverableArtifacts?.length
-        && !task.userInputCount
-      ) {
-        const locale = resolveFixedReplyLocale();
-        const content = formatDeleteCompleteReply(locale, task.deletedTargetBasenames);
-        task.resultDisplayText = content;
-        await manager.deliverForegroundReply(sessionId, {
-          id: `session-delete-complete-${task.id}`,
-          role: 'assistant',
-          content,
-          timestamp: Date.now(),
-          ...(task.parentTurnId ? { metadata: withTurnCorrelation(undefined, task.parentTurnId) } : {}),
-        });
-        turnRan = true;
-        noticeReason = 'wake_fixed_reply';
-        return;
-      }
-      // The foreground still holds its drafted file name and page list: the host states what the delivered deck holds.
-      const deck = status === 'completed' ? await composedDeck(task) : undefined;
-      if (deck) {
-        await manager.deliverForegroundReply(sessionId, {
-          id: `session-ppt-composed-${task.id}`,
-          role: 'assistant',
-          content: formatPptComposedReply(resolveFixedReplyLocale(), deck),
-          timestamp: Date.now(),
-          ...(task.parentTurnId ? { metadata: withTurnCorrelation(undefined, task.parentTurnId) } : {}),
-        });
-        dependencies.logger.info('Foreground wake delivered the composed PPT', { sessionId, taskId: task.id, slides: deck.titles.length });
+      if (await tryDeliverFixedForegroundWakeReply({
+        manager,
+        sessionId,
+        task,
+        status,
+        resolveReplyLocale: resolveFixedReplyLocale,
+        logger: dependencies.logger,
+      })) {
         turnRan = true;
         noticeReason = 'wake_fixed_reply';
         return;

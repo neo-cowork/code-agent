@@ -130,10 +130,54 @@ export function leavesOnlyHandedBackSteps(
   return Boolean(handback?.canSettleAsCompleted && outcome?.status === 'partial' && outcome.reason && handback.isSensitive(outcome.reason));
 }
 
+type UnconfirmedWriteOutcome = 'partial' | 'uncertain';
+
+function resolveUnconfirmedReminderCreate(
+  messages: readonly Message[],
+): { outcome: UnconfirmedWriteOutcome; userMessage: string } | undefined {
+  const callsById = new Map<string, string>();
+  const resolver = getToolResolver();
+  let lastFailedWrite: { toolName: string; result: NonNullable<Message['toolResults']>[number] } | undefined;
+  for (const message of messages) {
+    for (const call of message.toolCalls ?? []) callsById.set(call.id, call.name);
+    for (const result of message.toolResults ?? []) {
+      const toolName = callsById.get(result.toolCallId);
+      if (!toolName) continue;
+      const permissionLevel = resolver.getDefinition(toolName)?.permissionLevel;
+      const isReminderCreate = toolName === 'reminders_create'
+        || (result.metadata?.connector === 'reminders' && result.metadata?.action === 'create_reminder');
+      if (!isReminderCreate && permissionLevel !== 'write' && permissionLevel !== 'execute') continue;
+      if (result.success) {
+        if (isReminderCreate) lastFailedWrite = undefined;
+        continue;
+      }
+      lastFailedWrite = { toolName, result };
+    }
+  }
+  const candidate = lastFailedWrite?.result;
+  if (!candidate || candidate.success) return undefined;
+  if (candidate.metadata?.connector !== 'reminders' || candidate.metadata?.action !== 'create_reminder') {
+    return undefined;
+  }
+  const createOutcome = candidate.metadata?.createOutcome;
+  if (createOutcome !== 'partial' && createOutcome !== 'uncertain') return undefined;
+  const userMessage = typeof candidate.userMessage === 'string' ? candidate.userMessage.trim() : '';
+  return userMessage ? { outcome: createOutcome, userMessage } : undefined;
+}
+
 type BackgroundRunTerminal = (
   | { type: 'task_cancelled'; data: { detail: string; conclusion?: string } }
   | { type: 'task_waiting_for_user'; data: { detail: string; serviceKey: string } }
-  | { type: 'task_error'; data: { error: string; rawDetail?: string; outcome?: TaskOutcome; verdict?: SessionTaskDeliveryFailure } }
+  | {
+    type: 'task_error';
+    data: {
+      error: string;
+      rawDetail?: string;
+      outcome?: TaskOutcome;
+      verdict?: SessionTaskDeliveryFailure;
+      unconfirmedWriteOutcome?: UnconfirmedWriteOutcome;
+    };
+  }
   | { type: 'task_completed'; data: { conclusion?: string; outcome?: TaskOutcome } }
 ) & { data: { sensitiveStepReport?: string; desktopVerification?: 'unverified' } };
 
@@ -292,6 +336,19 @@ export function resolveBackgroundRunTerminal(input: {
       ? `${SESSION_TASK_UNVERIFIED_REPORT_LEAD[locale]}\n\n${account}` : account;
     return { type: 'task_completed', data: { ...reportField, ...desktopField,
       conclusion: conclusion || undefined, ...(outcome ? { outcome } : {}) } };
+  }
+  if (!handback && deliveryFailure === 'write_failed') {
+    const unconfirmedReminder = resolveUnconfirmedReminderCreate(messages);
+    if (unconfirmedReminder) {
+      return {
+        type: 'task_error',
+        data: {
+          ...desktopField,
+          error: unconfirmedReminder.userMessage,
+          unconfirmedWriteOutcome: unconfirmedReminder.outcome,
+        },
+      };
+    }
   }
   const verdict = sessionTaskDeliveryFailureCode(deliveryFailure);
   const verdictSentence = verdict === 'mail_send_blocked' ? describeMailSendBlocked(messages, locale)

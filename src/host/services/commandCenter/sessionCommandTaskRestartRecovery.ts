@@ -30,6 +30,7 @@ import { sessionCommandMarkerDir, sessionCommandMarkerPath } from './sessionComm
 import { BROWSER_TAKEOVER_TASK_COPY } from '../../../shared/i18n/browserTakeoverTask';
 import { desktopVerification } from '../../../shared/i18n/desktopVerification';
 import { cancelOrphanedBrowserTakeoverTasks } from './browserTakeoverTaskHandoff';
+import { readTaskUnconfirmedWriteOutcome, type UnconfirmedWriteOutcome } from './sessionTaskOutcomeFields';
 import { matchRawExecutionDetails } from '../../../shared/replyEgressLeakDetect';
 
 const logger = createLogger('SessionCommandRestartRecovery');
@@ -58,6 +59,7 @@ interface RunningMarker {
     /** Public row text when resultText carries model-only details. */
     resultDisplayText?: string;
     desktopVerification?: 'unverified';
+    unconfirmedWriteOutcome?: UnconfirmedWriteOutcome;
     sensitiveStepReport?: string;
     hasRawDetail?: true;
     summary?: string;
@@ -163,6 +165,7 @@ export function settleSessionCommandTaskMarkerForDeferredProjection(task: {
         resultText: task.resultText,
         resultDisplayText: task.resultDisplayText,
         desktopVerification: task.desktopVerification,
+        ...(readTaskUnconfirmedWriteOutcome(task) ? { unconfirmedWriteOutcome: readTaskUnconfirmedWriteOutcome(task) } : {}),
         ...(task.sensitiveStepReport ? { sensitiveStepReport: task.sensitiveStepReport } : {}),
         ...(task.rawDetail ? { hasRawDetail: true } : {}),
         summary: task.summary,
@@ -181,7 +184,16 @@ export function settleSessionCommandTaskMarkerForDeferredProjection(task: {
 
 /** 正常终态与重启中断共用的「[任务结果]」系统消息形状（正文用人话状态词，metadata 保持机器可读）。 */
 export function buildSessionTaskResultMessage(
-  task: { id: string; shortName: string; createdAt?: number; desktopVerification?: 'unverified'; browserTakeoverWaiting?: true; resultDisplayText?: string; workingDirectory?: string },
+  task: {
+    id: string;
+    shortName: string;
+    createdAt?: number;
+    desktopVerification?: 'unverified';
+    unconfirmedWriteOutcome?: UnconfirmedWriteOutcome;
+    browserTakeoverWaiting?: true;
+    resultDisplayText?: string;
+    workingDirectory?: string;
+  },
   status: ResultStatus,
   resultText: string | undefined,
   id: string = `session-task-result-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
@@ -203,12 +215,13 @@ export function buildSessionTaskResultMessage(
   const notice = desktopVerification[locale].explanation;
   const summary = status === 'failed' && task.desktopVerification && !outcomeText.startsWith(notice)
     ? `${notice}\n\n${outcomeText}` : outcomeText;
+  const resultStatus: ResultStatus | 'unverified' = task.unconfirmedWriteOutcome ? 'unverified' : status;
   return {
     id,
     role: 'system',
     content: formatSessionTaskResultLine[locale](
       task.shortName,
-      task.browserTakeoverWaiting ? BROWSER_TAKEOVER_TASK_COPY[locale].label : formatSessionTaskResultStatusWord(status, locale),
+      task.browserTakeoverWaiting ? BROWSER_TAKEOVER_TASK_COPY[locale].label : formatSessionTaskResultStatusWord(resultStatus, locale),
       cleanResultText,
     ),
     timestamp: Date.now(),
@@ -218,7 +231,7 @@ export function buildSessionTaskResultMessage(
         ...(status !== 'cancelled' && task.desktopVerification ? { desktopVerification: task.desktopVerification } : {}),
         taskId: task.id,
         shortName: task.shortName,
-        status,
+        status: resultStatus,
         summary,
         ...(outcome ? { outcome } : {}),
         ...(artifacts.length ? { artifacts } : {}),
@@ -347,7 +360,15 @@ async function writeDeferredTerminalResultMessage(
   await getSessionManager().addMessageToSession(
     marker.sessionId,
     buildSessionTaskResultMessage(
-      { id: marker.taskId, shortName: marker.shortName, desktopVerification: terminal.desktopVerification, browserTakeoverWaiting: terminal.browserTakeoverWaiting, resultDisplayText, workingDirectory },
+      {
+        id: marker.taskId,
+        shortName: marker.shortName,
+        desktopVerification: terminal.desktopVerification,
+        unconfirmedWriteOutcome: terminal.unconfirmedWriteOutcome,
+        browserTakeoverWaiting: terminal.browserTakeoverWaiting,
+        resultDisplayText,
+        workingDirectory,
+      },
       terminal.status,
       resultText,
       `session-task-result-${marker.taskId}`,
