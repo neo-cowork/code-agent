@@ -212,3 +212,114 @@ ESLint ignored JSON and Markdown. The initial mirror was unreachable. Bootstrap 
 ## 任务书缺什么、我假设了什么
 
 The rework asks for path coverage. The prior synthetic fixture remains explicitly marked. The new case uses its first paragraph and adds a decoy only in the temporary database. No original wording was inferred. The scripted Command+End response is fault injection.
+
+## Rework r1 (2026-12-27)
+
+Resumed PR #5459 at 33d471c6839ee90fc54cee5aac2c85a3aa9a8a53. Fetched origin/main ac3ab151be92286f1ec5303160019c35b028828b. No merge. The desktop step loop owns append parsing, so this change crosses the lane boundary to fix the shared parser. Regression scope covers Chinese document input, source lookup, ambiguity, ordinary edits, sticky replay and existing desktop tests.
+
+## 验收条件对照
+
+The verbatim acceptance items above still apply.
+
+- [ ] G1, 1a–c and 2 on original inputs. The private realrun273 archive was absent. RR273 remains synthetic. No reconstruction of the 168/354-character tasks, source request or AX body. Route this dependency to the archive-equipped worker before acceptance.
+- [x] G2, 1c–e. The exact search instruction from the rework runs via runFixture → CuaStatefulComputerUseHandler.execute (execute_goal). Missing source requires append_literal_missing, zero steps, no judge, approval, action or quickType and unchanged body. With source, the scripted replay requires the three fixture lines plus 活动结束后把桌椅归位。 in one e2 set_value, one approval, done_verified/document_append and zero quickType calls. Additional cases cover a colon, a filename before the verb and a later numbered typing step.
+- [ ] 3. Live judge and Xiaomi configuration absent. Native TextEdit remains with the separate follow-up.
+
+## 真实运行
+
+No live calls, decisions or JSON rows. SystemOne 0/6 attempted. Xiaomi replacement pending. No change to the judge task. Run on the configured worker after replacing the synthetic fixture with the authorized recording.
+
+```sh
+CUA_DESKTOP_REAL_MODELS=1 npx vitest run --maxWorkers=1 tests/unit/agent/runtime/desktop/jevCuaDesktopGoalReplay.test.ts -t 'RR273 live|keeps the production Xiaomi quick-type route'
+```
+
+## 反向变异
+
+Ran npx vitest run --maxWorkers=1 tests/unit/agent/runtime/desktop/jevCuaDesktopGoalReplay.test.ts for each variant. Backed up jevCuaAppend.ts, substituted the parser from 33d471c68 for G2, then the English-only file from 19ef6fbe67. Restored with cp and verified with cmp.
+
+G2, prior parser
+
+```text
+ FAIL  tests/unit/agent/runtime/desktop/jevCuaDesktopGoalReplay.test.ts > RR273 search input hands back before judging
+ FAIL  tests/unit/agent/runtime/desktop/jevCuaDesktopGoalReplay.test.ts > RR273 search input after colon hands back before judging
+ FAIL  tests/unit/agent/runtime/desktop/jevCuaDesktopGoalReplay.test.ts > RR273 search input before verb hands back before judging
+ FAIL  tests/unit/agent/runtime/desktop/jevCuaDesktopGoalReplay.test.ts > RR273 uses the source line instead of the file search input
+ FAIL  tests/unit/agent/runtime/desktop/jevCuaDesktopGoalReplay.test.ts > RR273 keeps a later document typing step after a file search
+ Test Files  1 failed (1)
+      Tests  5 failed | 41 passed (46)
+AssertionError: expected '活动安排\n准备签到表。\n布置会场。\n活动安排.txt' to be '活动安排\n准备签到表。\n布置会场。\n活动结束后把桌椅归位。' // Object.is equality
+
+- Expected
++ Received
+
+  活动安排
+  准备签到表。
+  布置会场。
+- 活动结束后把桌椅归位。
++ 活动安排.txt
+```
+
+English-only control on synthetic data only. G1 archive mutation remains pending. This substitution also reverts English literal parsing and fails B9.
+
+```text
+ FAIL  tests/unit/agent/runtime/desktop/jevCuaDesktopGoalReplay.test.ts > RR273 keeps the source literal separate from the Chinese judge task
+ FAIL  tests/unit/agent/runtime/desktop/jevCuaDesktopGoalReplay.test.ts > RR273 task1 appends once
+ FAIL  tests/unit/agent/runtime/desktop/jevCuaDesktopGoalReplay.test.ts > RR273 task2 appends once
+ FAIL  tests/unit/agent/runtime/desktop/jevCuaDesktopGoalReplay.test.ts > RR273 absent source hands back before judging
+ FAIL  tests/unit/agent/runtime/desktop/jevCuaDesktopGoalReplay.test.ts > RR273 no literal hands back before judging
+ FAIL  tests/unit/agent/runtime/desktop/jevCuaDesktopGoalReplay.test.ts > RR273 conflicting lines hands back before judging
+ FAIL  tests/unit/agent/runtime/desktop/jevCuaDesktopGoalReplay.test.ts > RR273 two alternatives hands back before judging
+ FAIL  tests/unit/agent/runtime/desktop/jevCuaDesktopGoalReplay.test.ts > RR273 search input hands back before judging
+ FAIL  tests/unit/agent/runtime/desktop/jevCuaDesktopGoalReplay.test.ts > RR273 search input after colon hands back before judging
+ FAIL  tests/unit/agent/runtime/desktop/jevCuaDesktopGoalReplay.test.ts > RR273 search input before verb hands back before judging
+ FAIL  tests/unit/agent/runtime/desktop/jevCuaDesktopGoalReplay.test.ts > RR273 window title hands back before judging
+ FAIL  tests/unit/agent/runtime/desktop/jevCuaDesktopGoalReplay.test.ts > appends exactly for 在文末加一行“周三交报告”
+ FAIL  tests/unit/agent/runtime/desktop/jevCuaDesktopGoalReplay.test.ts > appends exactly for 把“周三交报告”加到文档最后
+ FAIL  tests/unit/agent/runtime/desktop/jevCuaDesktopGoalReplay.test.ts > appends exactly for 不要替换原文而是在文末输入「周三交报告」
+ FAIL  tests/unit/agent/runtime/desktop/jevCuaDesktopGoalReplay.test.ts > appends exactly for 在末尾写一行，最后一行是『周三交报告』
+ FAIL  tests/unit/agent/runtime/desktop/jevCuaDesktopGoalReplay.test.ts > appends exactly for 在结尾新增一行，输入以下内容：周三交报告。
+ FAIL  tests/unit/agent/runtime/desktop/jevCuaDesktopGoalReplay.test.ts > RR273 uses the source line instead of the file search input
+ FAIL  tests/unit/agent/runtime/desktop/jevCuaDesktopGoalReplay.test.ts > RR273 keeps a later document typing step after a file search
+ FAIL  tests/unit/agent/runtime/desktop/jevCuaDesktopGoalReplay.test.ts > carries embedded quotes from the first Chinese paragraph
+ FAIL  tests/unit/agent/runtime/desktop/jevCuaDesktopGoalReplay.test.ts > appends B9 at EOF once through execute_goal with a misplaced selection
+ Test Files  1 failed (1)
+      Tests  20 failed | 26 passed (46)
+```
+
+Restored from backup
+
+```text
+ Test Files  1 passed (1)
+      Tests  46 passed (46)
+```
+
+## Acceptance self-check
+
+Local results for 1a–g on available fixtures include sticky retry, conflicts, replacements, B7, B9 and CRLF. Existing assertions unchanged. Both lint warnings are ignored Markdown files.
+
+~~~text
+npm run typecheck
+typecheck=0
+npx vitest run --maxWorkers=1 tests/unit/agent/runtime/desktop
+ Test Files  6 passed (6)
+      Tests  128 passed (128)
+npx eslint src/host/agent/runtime/desktop/jevCuaAppend.ts tests/unit/agent/runtime/desktop/jevCuaDesktopGoalReplay.test.ts docs/evidence/N-FIX-FIX-JEV-CU-STEP-LOW-CONFIDENCE-NATIVE-CONTROLS-REPLAY-WORK.md docs/prompt-changes/N-FIX-FIX-JEV-CU-STEP-LOW-CONFIDENCE-NATIVE-CONTROLS-REPLAY-WORK.md
+✖ 2 problems (0 errors, 2 warnings)
+node scripts/host-chinese-error-ratchet.mjs
+[host-chinese-error-ratchet] ✓ 低于基线 8 个；由队列基线单统一处理，单卡未删中文 error 文案时不要改动基线
+node scripts/attention-budget-ratchet.mjs
+[attention-budget-ratchet] ✓ 注入点计数、无守卫静态总量与语音固定开销均未超基线
+npx tsx scripts/check-prompt-gate-evidence.ts --receipt-path
+docs/eval/prompt-receipts/b9a70fa92d2858648f8543fb1a12f689a5fc3e99a642c04ab8ec8c2a19fb7787.json
+resolveAnswerSideRoot probe: MISSING
+NOT_RUN gates:fast / private-inputs / mini
+~~~
+
+git diff --stat 33d471c68 covers only the parser, replay tests, prompt note and evidence. Tool schema and description unchanged. No browser interaction or renderer changes, so no affected Playwright tests. Initial npm ci hit getaddrinfo EAI_AGAIN api.nuget.org in onnxruntime-node. The cloud bootstrap with --ignore-scripts --replace-registry-host=always and npm run rebuild-native:system passed.
+
+- [ ] Mini full gate on delivered HEAD and python3 -I ~/work/fleet-console/mini/bin/mq-focus.py tests/unit/agent/runtime/desktop tests/unit/agent/runtime/desktop/jevCuaDesktopGoalReplay.test.ts (runner absent).
+- [ ] CI including typecheck pending separately. Queue owns prompt receipt generation.
+
+## 任务书缺什么、我假设了什么
+
+Search and naming terms in the same unquoted clause identify unrelated input. This is a linguistic heuristic. A later typing step is evaluated independently. Evidence tiers are hermetic-protocol and fault-injection. Missing archive and credentials block original-input and live acceptance. No native verification claimed.
