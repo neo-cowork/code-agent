@@ -1,4 +1,9 @@
-import { BACKGROUND_TASK_DELETE_INCOMPLETE, formatSessionTaskDeliveryFailure, pickSafeOutcomeReason } from '@shared/constants';
+import {
+  BACKGROUND_TASK_DELETE_INCOMPLETE,
+  BACKGROUND_TASK_WRITE_UNCONFIRMED,
+  formatSessionTaskDeliveryFailure,
+  pickSafeOutcomeReason,
+} from '@shared/constants';
 import type { AgentTreeNode } from '@shared/contract/agentTree';
 import { getDeleteIncompleteText } from '@shared/i18n/deleteIncomplete';
 import type { Task } from '@shared/contract/backgroundTask';
@@ -62,6 +67,9 @@ export function notDoneOutcome(task: Pick<Task, 'failure'>): 'failed' | 'partial
 export function backgroundTaskFailureCopy(task: Task, t: Translations): string | null {
   if (task.failure?.reason === BACKGROUND_TASK_DELETE_INCOMPLETE) {
     return getDeleteIncompleteText(t === languages.en ? 'en' : 'zh', task.deletePrivacyFolder).reason;
+  }
+  if (task.failure?.reason === BACKGROUND_TASK_WRITE_UNCONFIRMED) {
+    return task.failure.message || null;
   }
   if (task.failure?.reason === 'session_command_task_interrupted_by_restart') return t.backgroundPanel.interrupted;
   // 宿主已有更具体的判决（等不到批准 / 工具连续出错）时，折叠句由它决定，排在助手自报的通用句前面：

@@ -41,7 +41,9 @@ export function DelegationHeader({ presentation }: { presentation: DelegationPre
       ? t.chat.delegationReceipt.headlines.waitingApproval
       : presentation.outcomeKey
         ? t.outcomeWords[presentation.outcomeKey].assistant.label
-        : t.chat.delegationReceipt.headlines[presentation.state];
+        : presentation.unconfirmedWrite
+          ? t.chat.delegationReceipt.headlines.unconfirmed
+          : t.chat.delegationReceipt.headlines[presentation.state];
   const [prefix, suffix = ''] = template.replace('{n}', String(cloudQueuePosition)).split('{name}');
   const shownTitle = headlineDisplayTitle(presentation.title, suffix);
   const headline = `${prefix}${shownTitle}${suffix}`;
@@ -158,7 +160,10 @@ export function DelegationReceipt({ presentation }: { presentation: DelegationPr
         </div>
       )}
       {failure && (
-        <div className="line-clamp-2 break-words text-badge-danger" data-testid="delegation-failure">
+        <div
+          className={`line-clamp-2 break-words ${presentation.unconfirmedWrite ? 'text-badge-warning' : 'text-badge-danger'}`}
+          data-testid="delegation-failure"
+        >
           {failure}
         </div>
       )}
