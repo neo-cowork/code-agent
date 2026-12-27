@@ -452,7 +452,9 @@ export function resolveTierModelConfig(
  * 3. 永不向上：本函数所有切换只会切到免费档，不会切到更贵的模型
  */
 export function resolveModelDecision(input: ModelDecisionInput): ModelDecisionResult {
-  const { requestedConfig, messages, context, subagentRole, taskStrategy } = input;
+  const { requestedConfig, context, subagentRole, taskStrategy } = input;
+  // Exclude synthetic tool envelopes from both capability detection and strategy intent.
+  const messages = input.messages.filter(message => !message.delegatedToolImages);
   const billingMode: BillingMode = input.billingMode ?? 'payg';
   const capabilityNeeds = detectCapabilityNeeds(messages);
   const toolPolicy = resolveToolPolicy(capabilityNeeds);

@@ -102,8 +102,12 @@ export class DurableRunReadService {
     return this.read('native_control', sessionId, legacy);
   }
 
-  async hasActiveSessionRoot(sessionId: string): Promise<boolean | undefined> {
+  /** excludeParked: a root that is paused, or stopped until the user continues, does not count. */
+  async hasActiveSessionRoot(sessionId: string, options?: { excludeParked?: boolean }): Promise<boolean | undefined> {
     const root = await this.reader?.getLatestActiveRootBySession?.(sessionId);
+    if (root && options?.excludeParked) {
+      return root.status !== 'paused' && !isParkedNativeWaitingRun(mapDurableRunView('session_replay', root));
+    }
     return root === undefined ? undefined : root !== null;
   }
 

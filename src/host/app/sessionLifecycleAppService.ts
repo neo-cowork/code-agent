@@ -1,17 +1,24 @@
 import { isTerminalTaskStatus } from '../../shared/contract/backgroundTask';
 import { getBackgroundTaskLedger } from '../task/backgroundTaskLedger';
 import { releaseLspOwnerBestEffort } from '../services/infra/lspSessionOwnerRelease';
-import type { DurableRunReadService } from './durableRunReadService';
+import { projectDurableRunToSessionPayload, type DurableRunReadService } from './durableRunReadService';
+import { listActionablePendingInputSessionIds } from './sessionActionablePendingInput';
 import type { Session } from '../../shared/contract';
 import type { CreateSessionConfig } from '../../shared/contract/appService';
 import {
   EXPERT_THREAD_METADATA_KEY,
+  isWorkingTaskStatus,
+  type ExpertRosterActivity,
+  type ExpertRosterActivityRequest,
+  type ExpertRosterChat,
   type PersistedExpertThread,
 } from '../../shared/contract/expertThread';
 import { normalizeAgentEngineSession } from '../../shared/contract/agentEngine';
 import type { TaskManager } from '../task';
 import type { ConfigService } from '../services';
 import { getSessionManager, type SessionWithMessages } from '../services';
+import { listCurrentOwnerRosterCandidates, readLatestVisibleUserMessages } from '../services/infra/sessionExpertHomes';
+import { describeCurrentTask } from '../services/roleAssets/visibleWorkText';
 import { loadStreamSnapshotForSession } from './streamSnapshotLoader';
 import { rehydrateModelOverrideFromSession } from '../session/modelOverridePersistence';
 import { resolveSessionDefaultModelConfig } from '../services/core/sessionDefaults';
@@ -28,7 +35,7 @@ const logger = createLogger('SessionLifecycleAppService');
 type SessionLifecycleDependencies = {
   getTaskManager: () => TaskManager;
   hasActiveRun?: (sessionId: string) => boolean;
-  durableRunReadService?: Pick<DurableRunReadService, 'hasActiveSessionRoot'>;
+  durableRunReadService?: Pick<DurableRunReadService, 'hasActiveSessionRoot'> & Partial<Pick<DurableRunReadService, 'readSessionReplay'>>;
   getConfigService: () => ConfigService | null;
   getCurrentSessionId: () => string | null;
   setCurrentSessionId: (id: string) => void;
@@ -67,6 +74,74 @@ export class SessionLifecycleAppService {
       side.busy ||= !!await this.deps.durableRunReadService?.hasActiveSessionRoot(side.sessionId);
     }
     return links;
+  }
+
+  async expertRosterActivity(request: ExpertRosterActivityRequest = {}): Promise<ExpertRosterActivity> {
+    const tasks = this.deps.getTaskManager();
+    const candidates = listCurrentOwnerRosterCandidates();
+    if (candidates.length === 0) return {};
+
+    const pendingInputSessionIds = listActionablePendingInputSessionIds();
+    const activeBgBySession = new Set<string>();
+    const waitingBgBySession = new Set<string>();
+    for (const task of getBackgroundTaskLedger().listTasks()) {
+      if (!task.sessionId) continue;
+      if (!isTerminalTaskStatus(task.status)) activeBgBySession.add(task.sessionId);
+      if (task.status === 'waiting_input') waitingBgBySession.add(task.sessionId);
+    }
+
+    const drafts = new Set(request.draftSessionIds);
+    // Role ids are user-chosen; a Map keeps ids such as "constructor" from hitting Object.prototype.
+    const byRole = new Map<string, ExpertRosterChat[]>();
+    const active: ExpertRosterChat[] = [];
+    for (const candidate of candidates) {
+      const { sessionId, roleId, kind, title, workspace, workspaceKey, bound, updatedAt, status, origin } = candidate;
+      const { status: taskStatus } = tasks.getSessionState(sessionId);
+      let working = isWorkingTaskStatus(taskStatus);
+      let parked = false;
+      let waiting = pendingInputSessionIds.has(sessionId) || waitingBgBySession.has(sessionId);
+
+      if (this.deps.durableRunReadService?.readSessionReplay) {
+        const run = await this.deps.durableRunReadService.readSessionReplay(sessionId, () => ({
+          status: status === 'running' || status === 'paused' ? status : 'idle',
+          updatedAt,
+        }));
+        const projected = projectDurableRunToSessionPayload(run, origin);
+        waiting ||= projected.durableWaitingInput === true;
+        working ||= projected.status === 'running';
+        parked = (run.status === 'waiting' || run.status === 'paused') && projected.status !== 'running';
+      }
+      working ||= !!await this.deps.durableRunReadService?.hasActiveSessionRoot(sessionId, { excludeParked: true });
+      // The registry can keep the slot of a run that is parked until the user continues it.
+      working ||= !parked && (tasks.hasActivePrimaryRun(sessionId) || !!this.deps.hasActiveRun?.(sessionId));
+      const busy = (working && taskStatus !== 'paused') || activeBgBySession.has(sessionId);
+
+      if (!busy && !waiting && (kind === 'wake' || (kind === 'other' && !drafts.has(sessionId)))) continue;
+
+      const chat: ExpertRosterChat = {
+        sessionId,
+        title,
+        workspace,
+        updatedAt,
+        kind,
+        busy,
+        waiting,
+        ...(kind === 'home' && workspaceKey !== undefined ? { workspaceKey } : {}),
+        ...(bound ? { bound: true } : {}),
+      };
+      if (busy || waiting) active.push(chat);
+      const chats = byRole.get(roleId);
+      if (chats) chats.push(chat);
+      else byRole.set(roleId, [chat]);
+    }
+
+    const requests = readLatestVisibleUserMessages(active.map((chat) => chat.sessionId));
+    for (const chat of active) {
+      const currentTask = describeCurrentTask(requests.get(chat.sessionId) ?? '');
+      if (currentTask) chat.currentTask = currentTask;
+    }
+
+    return Object.fromEntries(byRole);
   }
 
   async createSession(config?: CreateSessionConfig, permissionModeSource?: 'settings-default'): Promise<Session> {

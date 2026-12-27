@@ -441,6 +441,11 @@ describe('roles.ipc (domain:roles)', () => {
     expect((await invoke('deleteMaterial', { roleId: 'other', id })).data).toBe(false);
     expect((await invoke('deleteMemory', { roleId, filename })).success).toBe(false);
     expect((await invoke('updateMemory', { roleId, filename, name: 'n', description: 'd', content: 'x' })).success).toBe(false);
+    for (const action of ['hasSkillHistory', 'readSkillDiff', 'restoreSkillVersion']) {
+      expect(await invoke(action, { roleId, filename })).toMatchObject({
+        success: false, error: { code: 'INVALID_ARGS' },
+      });
+    }
     expect((await invoke('detail', { roleId })).data).toMatchObject({ memories: [] });
     expect(await listScopedMemories({ scope: 'role', roleId })).toMatchObject([{ filename, type: 'reference', content: material.content }]);
     expect((await invoke('deleteMaterial', { roleId, id })).data).toBe(true);

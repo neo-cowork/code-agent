@@ -23,6 +23,7 @@ import { createHash } from 'crypto';
 import * as fs from 'fs/promises';
 import * as path from 'path';
 import type { IpcMain } from '../platform';
+import { roleSkillHistoryHandlers } from './roleSkillHistory.ipc';
 import type { RawDomainRouteHandlers } from '../../shared/ipc/domainRoutes';
 import { RolesSchemas, type RolesDomainRequest } from '../../shared/ipc/schemas/roles';
 import { materialReferenceId } from '../services/roleAssets/roleMaterialPaths';
@@ -66,6 +67,7 @@ import {
   restoreTrashedRole,
   isSyntheticWakeTask,
 } from '../services/roleAssets';
+import { cleanVisibleWorkText } from '../services/roleAssets/visibleWorkText';
 import { ROLE_PROACTIVITY } from '../../shared/constants';
 import { writeRoleProactivityConfig } from '../services/roleAssets/roleProactivityWrite';
 import type { RoleMemoryFile } from '../services/roleAssets/roleAssetService';
@@ -103,24 +105,13 @@ import { getTaskManager } from '../task/TaskManager';
 const logger = createLogger('RolesIPC');
 
 const ROLE_HISTORY_PREFIX = /^-\s*/;
-const ROLE_HISTORY_WORKDIR = /\[工作目录\s*:\s*[^\]]*\]/g;
-const ROLE_HISTORY_ABSOLUTE_PATH = /(?:\/(?:Users|private|tmp|var|home|opt|etc|Applications|Volumes)\/|~\/|[A-Za-z]:\\)[^\s，。；、！？)\]}>"'`]+/g;
-
-function cleanLastWorkText(text: string): string {
-  return text
-    .replaceAll('（无产物落盘）', ' ')
-    .replace(ROLE_HISTORY_WORKDIR, ' ')
-    .replace(ROLE_HISTORY_ABSOLUTE_PATH, ' ')
-    .replace(/\s+/g, ' ')
-    .trim();
-}
 
 export function sanitizeLastWork(line: string): string {
   const normalizedLine = line.replace(ROLE_HISTORY_PREFIX, '');
   const segments = normalizedLine.split(' | ');
   if (segments.length < 3) {
     if (isSyntheticWakeTask(normalizedLine)) return '';
-    return cleanLastWorkText(normalizedLine);
+    return cleanVisibleWorkText(normalizedLine);
   }
 
   const [date, label, ...summarySegments] = segments;
@@ -130,11 +121,11 @@ export function sanitizeLastWork(line: string): string {
   if (isSyntheticWakeTask(summarySegment)) return '';
   // Do not expose model rationale, evidence or internal decision tags here.
   if (isSyntheticWakeTask(label)) {
-    return `${cleanLastWorkText(date)} ${ROLE_PROACTIVITY.WAKE_SESSION_TITLE_PREFIX}`;
+    return `${cleanVisibleWorkText(date)} ${ROLE_PROACTIVITY.WAKE_SESSION_TITLE_PREFIX}`;
   }
-  const summary = cleanLastWorkText(summarySegment);
-  const visibleWork = summary || cleanLastWorkText(label);
-  return [cleanLastWorkText(date), visibleWork].filter(Boolean).join(' ');
+  const summary = cleanVisibleWorkText(summarySegment);
+  const visibleWork = summary || cleanVisibleWorkText(label);
+  return [cleanVisibleWorkText(date), visibleWork].filter(Boolean).join(' ');
 }
 
 // ----------------------------------------------------------------------------
@@ -544,6 +535,7 @@ async function handleSetProactivity(
  * `Roles IPC error` 日志。请求体为 null / 非对象时，原实现在 try 外解构抛错（IPC reject），现返回 UNKNOWN_ACTION。
  */
 const rolesHandlers: RawDomainRouteHandlers<RolesDomainRequest, void> = {
+  ...roleSkillHistoryHandlers,
   ...roleMaterialHandlers,
   list: async (_ctx, _payload) => {
     return { success: true, data: await handleList() };
