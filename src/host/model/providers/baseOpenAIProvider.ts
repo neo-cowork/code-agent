@@ -6,6 +6,7 @@ import https from 'https';
 import http from 'http';
 import type { ModelConfig, ToolDefinition, ModelInfo } from '../../../shared/contract';
 import type { InferenceOptions, ModelMessage, ModelResponse, StreamCallback, Provider } from '../types';
+import { providerDiagnosticLabels } from '../../../shared/i18n/modelErrors';
 import { convertToolsToOpenAI, convertToOpenAIMessages } from './shared';
 import { openAISSEStream } from './sseStream';
 import { electronFetch, parseOpenAIResponse, safeJsonStringify } from './shared';
@@ -180,7 +181,7 @@ export abstract class BaseOpenAIProvider implements Provider {
 
           if (!response.ok) {
             const error = await response.text();
-            const urlHint = response.status === 404 ? `\n请求 URL: ${requestUrl} — 请检查 Base URL 是否完整（OpenAI 兼容通常以 /v1 结尾）` : '';
+            const urlHint = response.status === 404 ? `${providerDiagnosticLabels.urlHint} ${requestUrl} — 请检查 Base URL 是否完整（OpenAI 兼容通常以 /v1 结尾）` : '';
             // status 只写在 message 里等于没有：下游要按 401/403 判「鉴权失败」，
             // 就得能从错误对象上读到它（批 X5 ③）。
             throw Object.assign(new Error(`${this.name} API error: ${response.status} - ${error}${urlHint}`), {
