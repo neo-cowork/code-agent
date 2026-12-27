@@ -60,7 +60,7 @@ export interface ParkedApprovalResumePorts extends LedgerToolExecutionPorts {
 }
 
 export type ParkedApprovalResumeOutcome =
-  /** 台账确实读到了，且这行不是可恢复的待批行：调用方可以收口。读不到台账一律回 retry，不走这里。 */
+  /** 没有可恢复的待批行：调用方可以收口。台账开着却读失败回 retry，不走这里。 */
   | { handled: false }
   | { handled: true; status: 'executed'; resultRef: string }
   /** 批准的动作没执行（工具未派发即失败，台账已落失败结果）：别让调用方当「已执行」回报。 */
@@ -70,7 +70,7 @@ export type ParkedApprovalResumeOutcome =
   | { handled: true; status: 'lost_race' | 'retry' }
   | { handled: true; status: 'closed'; reason: 'expired_after_restart_24h' | 'args_unavailable' | 'run_ended_after_restart' | 'unattended_budget_used_up' };
 
-/** 台账暂时读不到（库没就绪 / 被锁）：什么都没裁决，行留着 pending，请用户再点一次。 */
+/** 台账这一次读失败（例如被锁）：什么都没裁决，行留着 pending，请用户再点一次。 */
 const LEDGER_UNAVAILABLE = { handled: true, status: 'retry' } as const;
 
 function defaultPorts(nowFn: () => number): ParkedApprovalResumePorts | null {
@@ -169,7 +169,7 @@ export async function resumeSurvivingParkedApproval(input: {
 }): Promise<ParkedApprovalResumeOutcome> {
   const now = input.now ?? Date.now();
   const ports = input.ports ?? defaultPorts(() => now);
-  if (!ports) return LEDGER_UNAVAILABLE;
+  if (!ports) return { handled: false };
   let row: PendingApprovalRecord | null;
   try {
     row = ports.repo.getById(input.requestId);
