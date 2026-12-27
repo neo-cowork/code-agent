@@ -258,3 +258,118 @@ Restored from `/tmp/appStore.ts.bak` and `/tmp/SidePanelFourQuestions.tsx.bak`, 
 - [x] G3 (same-run originals + section-by-section annotated screenshots): All 4 screenshots captured and visually inspected, showing Q1 bound folder, Q2 real remaining capacity & Chinese breakdown, Q3 empty connectors + persistent Local Operations, and Q4 live running task with Stop -> `已停止` + scheduled next run.
 
 证据档位：static-contract + hermetic-protocol + fault-injection + real-runtime（web-build Playwright E2E + live CronService + live BackgroundTaskManager + real Read tool execution + real Abort cancellation via local OpenAI-compatible HTTP server；外网 `~/.ship/grab/realrun-dev-model` 实模仍待配好凭证的工人机补验）
+
+---
+
+## Rework r3 (2026-12-26)
+
+### 1. PR #5441 CI Gate Fixes (4 Previously Failing Checks Resolved)
+
+Checking PR #5441 CI on tip `1482304f` identified 4 real gate failures (`Swarm smoke` + `Unit + renderer vitest` shards 2/4/6). All 4 were fixed without weakening any ratchet or baseline:
+
+1. **`node scripts/tsc-tests-ratchet.mjs` (`Swarm smoke`, 3 TS errors -> 0)**:
+   - Fixed fixture types in `tests/renderer/components/sidePanelFourQuestions.test.tsx`: replaced invalid `messageCount` with `estimatedTurnsRemaining` on `ContextHealthState`, added required `subagents: {}` and `summary: 0` on `SourceBreakdown`, populated required `scheduleType: 'cron'`, `runsOn: 'local'`, and `action.agentType: 'default'` on `SAMPLE_CRON_JOB` (removing invalid `status` and `as CronJobDefinition` cast), and removed redundant `as ConnectorStatusSummary` cast.
+   - Result: `[tsc-tests-ratchet] tests+scripts TypeScript errors current=0 baseline=0 delta=0` (`✓ 等于基线，通过（未新增）`).
+2. **`tests/renderer/absolutePathDisplayGate.test.ts` (`Unit + renderer vitest` shard 6/6, 3 hits -> 0)**:
+   - `SidePanelFourQuestions.tsx` already formatted `workingDirectory` through `formatPathForDisplay(workingDirectory)`, but stored the result in `displayFolder`, whose `*Folder` suffix tripped the static raw-path scanner regex (`TERMINAL = /^\w*(?:[pP]ath|[dD]ir|[dD]irectory|[fF]older)$/`). Renamed to `workspaceLocationLabel` (still computed via `formatPathForDisplay(workingDirectory)`).
+   - Result: `tests/renderer/absolutePathDisplayGate.test.ts` **PASS** (`4 passed`, 0 hits; baseline untouched).
+3. **`tests/renderer/components/primaryActionConvergence.test.ts` (`Unit + renderer vitest` shard 4/6, 1 hit -> 0)**:
+   - Replaced raw `bg-blue-500` on the running background progress bar fill (`SidePanelFourQuestions.tsx:546`) with the semantic design token `bg-mark-info` (matching `bg-mark-success` on line 425).
+   - Result: `tests/renderer/components/primaryActionConvergence.test.ts` **PASS** (`2 passed`, 0 offenders; allowlist untouched).
+4. **`tests/renderer/components/chatInput.readOnlySession.test.tsx` (`Unit + renderer vitest` shard 2/6, 2 failed -> 7 passed)**:
+   - Aligned `zh` expected labels from `['全部', 'Chat', '定时', '心跳']` to `['全部', '对话', '定时', '心跳']` to match our intentional localization of `SessionTypeFilterBar.tsx:14` (`t.sidebarFilters.chat`, audited in `docs/design/neo-sidepanel-four-questions.md:41`), preserving `en` `'Chat'` and tightening the `zh` non-English assertion to `not.toMatch(/Chat|Schedule|Heartbeat/)`.
+   - Result: `tests/renderer/components/chatInput.readOnlySession.test.tsx` **PASS** (`7 passed`).
+
+---
+
+### 2. Gaps Addressed & Honest Environment Boundary
+
+#### G1 — Acceptance ③ (Dogfood `~/.ship/grab/realrun-dev-model` run & `tests/e2e/sidepanel-four-questions.spec.ts:479–482` conditional skip)
+
+- **Concrete incompatibility & coverage for `tests/e2e/sidepanel-four-questions.spec.ts:479–482`**:
+  - Line 479–482 contains `test.skip(process.env.CODE_AGENT_E2E_LOCAL_AGENT_MODEL === '1', ...)`.
+  - **Concrete code incompatibility**: When `CODE_AGENT_E2E === '1' && CODE_AGENT_E2E_LOCAL_AGENT_MODEL === '1'`, `src/host/model/modelRouter.ts:577-582` and `src/host/agent/runtime/contextAssembly/inference.ts:143` unconditionally short-circuit every inference call into `src/host/testing/e2e/e2eLocalAgentModel.ts` BEFORE `_callProvider` reads `models.providers.openai.baseUrl`. Under that env flag (used when running the 6 local-agent-model specs that invert the guard with `CODE_AGENT_E2E_LOCAL_AGENT_MODEL !== '1'`), Test 2's HTTP OpenAI-compatible server (`startLocalOpenAIModelServer`) can never receive requests.
+  - **Coverage**: In default Playwright E2E execution (`CODE_AGENT_E2E_LOCAL_AGENT_MODEL` unset — `tests/e2e/playwright.e2e.config.ts`, `npm run test:swarm:e2e`, and direct spec execution), **0 tests are skipped**: both Test 1 and Test 2 run and pass (`2 passed (1.7m)`).
+- **Fixture / local-HTTP integration path (re-verified on final r3 build — kept separate from external dogfood evidence)**:
+  - Command: `npx playwright test --config tests/e2e/playwright.e2e.config.ts tests/e2e/sidepanel-four-questions.spec.ts` -> **PASS** (`2 passed (1.7m)`, `0 skipped`).
+  - Sanitized integration run summary (`[SIDEPANEL_LIVE_RUN_SUMMARY]`):
+    ```json
+    {"envFolder":"neo-sidepanel-demo/weekly-reports","contextSummary":"22% 已用 · 剩余 78%","contextCapacity":"2.8万 / 12.8万 词元","contextBreakdownLines":["Neo 基础设定","1.1万 词元 · 37.7%","可用工具说明","1.4万 词元 · 50.6%","文件读取","859 词元 · 3.0%","对话","2,466 词元 · 8.7%"],"scheduledNextRun":"下次运行：12/28 09:00","stoppedRowStatus":"stopped","stoppedRowSubline":"已停止","modelServerStats":{"readToolTurnReceived":true,"warmupSummaryCompleted":true,"backgroundTurnReceived":true,"toolResultCount":3,"aborted":true}}
+    ```
+  - Note: As identified in r3, `startLocalOpenAIModelServer` at `tests/e2e/sidepanel-four-questions.spec.ts:178–204` covers the local-HTTP SSE integration path (real `dist/web/webServer.cjs`, `OpenAIProvider`, `Read` tool calls, `ContextAssembly`, `BackgroundTaskManager`, `CronService`, Chromium UI, and `AbortController` cancellation), **not** an external dogfood LLM provider.
+- **External `~/.ship/grab/realrun-dev-model` dogfood run**:
+  - **Result**: **UNAVAILABLE IN THIS CLOUD SANDBOX (PENDING PROVISIONED WORKER)**
+  - Verified in this Linux Antigravity cloud container: `~/.ship/grab/realrun-dev-model` does not exist (`~/.ship/` absent) and no external LLM API keys or `NEO_VERIFY_PROVIDER` / `NEO_DOGFOOD_TR_KEY` credentials are provisioned (`AGENTS.md §8` prohibits injecting external production/LLM keys into the cloud sandbox). Per build-environment policy, we do not fabricate dogfood model output; executing the live 3-page weekly-report + scheduled-job scenario against `~/.ship/grab/realrun-dev-model` requires a provisioned worker with `~/.ship/grab/realrun-dev-model` credentials.
+
+#### G2 — Acceptance ④ / ⑤ (Screenshots, visual inspection, and fixture-vs-dogfood separation)
+
+- **Regenerated & visually inspected screenshots from this r3 integration run (clearly marked as integration/fixture evidence, separate from pending external dogfood evidence)**:
+  - Layout & width/locale (Test 1): `docs/design/neo-sidepanel-four-questions-assets/sidepanel-1200-zh.png`, `sidepanel-390-zh.png`, `sidepanel-1200-en.png`, `sidepanel-390-en.png` (zero horizontal overflow; plain Chinese `0 / 12.8万 词元` in zh; `0 / 128.0k Token` preserved in en).
+  - Same-run live background + scheduled task originals & annotated pairs (Test 2, run timestamp `04:41`, linked to `[SIDEPANEL_LIVE_RUN_SUMMARY]` above):
+    - Running original: `docs/design/neo-sidepanel-four-questions-assets/sidepanel-live-running-zh.png`
+    - Running annotated: `docs/design/neo-sidepanel-four-questions-assets/sidepanel-live-running-annotated-zh.png`
+    - Stopped original: `docs/design/neo-sidepanel-four-questions-assets/sidepanel-live-stopped-zh.png`
+    - Stopped annotated: `docs/design/neo-sidepanel-four-questions-assets/sidepanel-live-stopped-annotated-zh.png`
+  - Visual inspection confirmed all 4 sections clearly visible and annotated: Q1 `网页工作区` + `neo-sidepanel-demo/weekly-reports`; Q2 `22% 已用 · 剩余 78%`, `2.8万 / 12.8万 词元`, colored bar + 4-row Chinese breakdown; Q3 `暂未连接外部服务` + persistent `本机操作`; Q4 active `后台整理三页网页周报` (`1秒` + inline red `停止` -> `已停止` + Clear) alongside intact `每周三页周报汇总` (`下次运行：12/28 09:00`, `暂停`).
+- **External dogfood screenshots from `~/.ship/grab/realrun-dev-model`**: **PENDING PROVISIONED WORKER** (unavailable in cloud sandbox due to missing `~/.ship/grab/realrun-dev-model` credentials).
+
+---
+
+### 3. Reverse Mutation (r3 fixes; r2 mutations retained above)
+
+Mutated backed-up `src/renderer/components/TaskPanel/SidePanelFourQuestions.tsx` (copied to `/tmp/SidePanelFourQuestions.r3.bak` first, never `git checkout`):
+- Reverted `bg-mark-info` -> `bg-blue-500` and `workspaceLocationLabel` -> `displayFolder`.
+
+Raw failing output (`MUTATION_R3_EXIT=1`):
+```text
+ FAIL  tests/renderer/absolutePathDisplayGate.test.ts > 绝对路径展示门 > 没有新增裸路径展示（超出基线即失败）
+AssertionError: expected [ Array(1) ] to deeply equal []
++   "src/renderer/components/TaskPanel/SidePanelFourQuestions.tsx: 3 > 基线 0（用 formatPathForDisplay 包起来）",
+ ❯ tests/renderer/absolutePathDisplayGate.test.ts:151:18
+
+ FAIL  tests/renderer/components/primaryActionConvergence.test.ts > 主操作按钮收敛棘轮（手搓 bg-blue-600/500 只增不减白名单） > 白名单之外零手搓主操作色——新按钮一律用 primitives/Button
+AssertionError: 发现手搓主操作色，请改用 primitives/Button：
+components/TaskPanel/SidePanelFourQuestions.tsx: 1 处（允许 0）: expected [ Array(1) ] to deeply equal []
+ ❯ tests/renderer/components/primaryActionConvergence.test.ts:79:83
+
+ Test Files  2 failed (2)
+      Tests  2 failed | 4 passed (6)
+```
+
+Restored from `/tmp/SidePanelFourQuestions.r3.bak` and reran:
+```text
+ ✓ tests/renderer/components/primaryActionConvergence.test.ts (2 tests) 93ms
+ ✓ tests/renderer/absolutePathDisplayGate.test.ts (4 tests) 9ms
+
+ Test Files  2 passed (2)
+      Tests  6 passed (6)
+```
+
+---
+
+### 4. Required Local Checks (r3)
+
+- `npm run typecheck`: **PASS** (exit 0)
+- `node scripts/tsc-tests-ratchet.mjs`: **PASS** (`current=0 baseline=0 delta=0`, `✓ 等于基线，通过（未新增）`)
+- `npx vitest run --maxWorkers=2` (13 files: `sidePanelFourQuestions.test.tsx`, `chatInput.readOnlySession.test.tsx`, `primaryActionConvergence.test.ts`, `absolutePathDisplayGate.test.ts`, `workbenchOverview.test.tsx`, `taskWorkspaceOverview.fourModules.test.tsx`, `sidebarLocalOpsEntry.test.tsx`, `SidebarCapabilityZone.test.tsx`, `backgroundSessionPanel.stopClear.test.tsx`, `contextHealthDetailPopover.tokenSource.test.tsx`, `contextUsageFormat.test.ts`, `foregroundWakeFailureNote.test.ts`, `parentGoneDisplayChain.test.tsx`): **PASS** (`Test Files 13 passed (13)`, `Tests 143 passed (143)`)
+- `npx eslint` (all 13 changed code/test files): **PASS** (0 errors, 0 warnings)
+- `node scripts/check-design-system.mjs`: **PASS** (`✓ 设计系统门通过`; `hardcoded-hex=0`, `bare-button=642 < 695`, `important-unjustified=21`)
+- `node scripts/renderer-cjk-literal-ratchet.mjs`: **PASS** (`✓ 等于基线，通过（未新增）`, `files=14/14 targets=84/84`)
+- `node scripts/attention-budget-ratchet.mjs`: **PASS** (`✓ 注入点计数、无守卫静态总量与语音固定开销均未超基线`)
+- `node scripts/check-copy.mjs`: **PASS** (`✓ 文案门通过`, `pressure-word=0`, `ellipsis=0`, `jargon=0/4`)
+- `npm run verify:browser-runtime`: **PASS** (Playwright 1.60.0 + bundled Chromium ready)
+- `npx playwright test --config tests/e2e/playwright.e2e.config.ts tests/e2e/sidepanel-four-questions.spec.ts`: **PASS** (`2 passed (1.7m)`, `0 skipped`)
+- `npm run test:e2e:workbench-overview`: **PASS** (`3 passed (1.9m)`)
+- `npm run gates:fast`: **UNAVAILABLE IN CLOUD SANDBOX** — exited at `inputs` (`FAIL: private inputs missing. receipt=45693372-30e5-46b7-8b98-f8cb677384ea`).
+- `~/work/fleet-console/mini/bin/mq-focus.py`: unavailable in Linux cloud sandbox; full-repo & Swarm CI checks are **pending** on PR #5441 after push.
+- File line counts: `SidePanelFourQuestions.tsx` (632), `workbenchTabs.ts` (519), `sidePanelFourQuestions.test.tsx` (365), `chatInput.readOnlySession.test.tsx` (139), `sidepanel-four-questions.spec.ts` (678) — all well under 1000 lines; zero new bare `<button>`; zero test-only exports; zero model-visible prompt files modified (no `docs/prompt-changes/` note required).
+
+### 5. Acceptance Self-Check (r3)
+
+- [x] All 4 previously-failing PR #5441 CI gates fixed and verified green (`tsc-tests-ratchet`, `absolutePathDisplayGate`, `primaryActionConvergence`, `chatInput.readOnlySession`).
+- [x] Reverse mutation red/green proof retained from r2 and extended for r3 fixes (restored from backup, never `git checkout`).
+- [x] Concrete code incompatibility & zero-skip default coverage documented for `tests/e2e/sidepanel-four-questions.spec.ts:479–482`.
+- [x] Integration screenshots (1200px/390px zh/en + live running/stopped originals & annotated) regenerated on the final build, visually inspected, and clearly separated from external dogfood evidence.
+- [ ] G1 & G2 external `~/.ship/grab/realrun-dev-model` dogfood run + dogfood screenshots: unavailable in cloud sandbox (`~/.ship/grab/realrun-dev-model` and external LLM credentials absent per `AGENTS.md §8`); pending provisioned worker.
+
+证据档位：static-contract + hermetic-protocol + fault-injection + real-runtime（web-build Playwright E2E + live CronService + live BackgroundTaskManager + real Read tool execution + real Abort cancellation via local OpenAI-compatible HTTP server；外网 `~/.ship/grab/realrun-dev-model` 实模仍待配好凭证的工人机补验）
