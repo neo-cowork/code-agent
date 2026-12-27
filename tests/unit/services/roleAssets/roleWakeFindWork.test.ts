@@ -538,6 +538,36 @@ describe('roleWakeFindWork — ① wakeRole 行为', () => {
       unrelated: ['Interview reviews', 'Recruiter', 'Review candidates', 'Check candidates weekly'],
     },
     {
+      topic: 'equivalent weekly cadence',
+      original: ['Invoice review', 'Invoice auditor', 'Track invoices', 'Review invoices weekly'],
+      rewritten: ['Weekly billing check', 'Billing reviewer', 'Track invoices', 'Review invoices every week'],
+      unrelated: ['New hires', 'Recruiter', 'Track candidates', 'Review candidates every week'],
+    },
+    {
+      topic: 'weekly on a specific weekday',
+      original: ['Invoice review', 'Invoice auditor', 'Track invoices', 'Review invoices on Fridays'],
+      rewritten: ['Weekly billing check', 'Billing reviewer', 'Review invoices', 'Check invoices every Friday'],
+      unrelated: ['New hires', 'Recruiter', 'Track candidates', 'Review candidates every Friday'],
+    },
+    {
+      topic: 'equivalent Chinese cadence',
+      original: ['每周审单', '票据员', '跟踪发票', '每周核对发票'],
+      rewritten: ['账务复核', '账务专员', '核对发票', '每个星期五检查发票'],
+      unrelated: ['面试复盘', '招聘专员', '跟踪候选人', '每周检查候选人'],
+    },
+    {
+      topic: 'equivalent daily cadence',
+      original: ['Payment review', 'Accounts clerk', 'Track payments', 'Review payments daily'],
+      rewritten: ['Daily matching', 'Bookkeeper', 'Check payments', 'Check payments once per day'],
+      unrelated: ['Job candidates', 'Recruiter', 'Review candidates', 'Check candidates each day'],
+    },
+    {
+      topic: 'monthly cadence with a changed title',
+      original: ['Renewal review', 'Account owner', 'Track renewals', 'Review renewals monthly'],
+      rewritten: ['Retention', 'Account reviewer', 'Review renewals', 'Check renewals each month'],
+      unrelated: ['Hiring', 'Recruiter', 'Review candidates', 'Check candidates monthly'],
+    },
+    {
       topic: 'two-term',
       original: ['Review invoices', 'Invoice owner', 'Track invoices', 'Review refunds weekly'],
       rewritten: ['Billing follow-up', 'Billing liaison', 'Review invoices', 'Check refunds weekly'],

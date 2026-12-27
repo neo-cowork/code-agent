@@ -47,7 +47,13 @@ function formatWakeDraft(payload: string, copy: Translations['roleWakeProposals'
   }
 }
 
-export const SeedComposerCard: React.FC<SeedComposerCardProps> = ({
+// A second composer can open in the same slot. Reset the editable text and its
+// confirmation requirement together, while keeping edits on unrelated renders.
+export const SeedComposerCard: React.FC<SeedComposerCardProps> = (props) => (
+  <SeedComposerForm key={`${props.kind}:${props.initialText ?? ''}`} {...props} />
+);
+
+const SeedComposerForm: React.FC<SeedComposerCardProps> = ({
   kind,
   title,
   placeholder,

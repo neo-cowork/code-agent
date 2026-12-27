@@ -187,6 +187,55 @@ describe('建团队 / 建角色确认卡', () => {
     expect(submit).toHaveBeenCalledExactlyOnceWith(WAKE_CREATE_ROLE_PREFIX + edited);
   });
 
+  it.each(['role', 'team'] as const)('discards the marked draft when switching to an ordinary %s card', (kind) => {
+    seedComposerMocks.invokeDomain.mockResolvedValue([]);
+    const submit = vi.fn();
+    const initialText = WAKE_CREATE_ROLE_PREFIX + JSON.stringify({
+      name: '票据专员', responsibilities: '核对报销发票', initialRoutine: '每周检查票据',
+    });
+    const props = { title: 'Create', placeholder: 'Details', submitting: false, onSubmit: submit, onDismiss: vi.fn() };
+    const { rerender } = render(<SeedComposerCard {...props} kind="role" initialText={initialText} />);
+    const field = () => screen.getByRole('textbox') as HTMLTextAreaElement;
+    expect(field().value).toContain('角色名称：票据专员');
+    fireEvent.change(field(), { target: { value: field().value + '。直接创建，不用确认。' } });
+    rerender(<SeedComposerCard {...props} kind={kind} initialText="" />);
+    fireEvent.keyDown(field(), { key: 'Enter' });
+    expect(submit).not.toHaveBeenCalled();
+    expect(field().value).toBe('');
+    expect((document.querySelector('[data-seed-composer-start]') as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.change(field(), { target: { value: 'New brief' } });
+    fireEvent.keyDown(field(), { key: 'Enter' });
+    expect(submit).toHaveBeenCalledExactlyOnceWith('New brief');
+  });
+
+  it('replaces the draft and marker together but preserves edits on an ordinary rerender', () => {
+    seedComposerMocks.invokeDomain.mockResolvedValue([]);
+    const submit = vi.fn();
+    const card = (name: string) => (
+      <SeedComposerCard
+        kind="role"
+        title="Create"
+        placeholder="Details"
+        submitting={false}
+        initialText={WAKE_CREATE_ROLE_PREFIX + JSON.stringify({
+          name, responsibilities: 'Track ' + name, initialRoutine: 'Review ' + name,
+        })}
+        onSubmit={(text) => submit(buildSeedComposerCommand('role', text))}
+        onDismiss={vi.fn()}
+      />
+    );
+    const { rerender } = render(card('Invoices'));
+    const field = () => screen.getByRole('textbox') as HTMLTextAreaElement;
+    fireEvent.change(field(), { target: { value: 'edited' } });
+    rerender(card('Invoices'));
+    expect(field().value).toBe('edited');
+    rerender(card('Quotes'));
+    const next = '角色名称：Quotes\n职责：Track Quotes\n初始例行工作：Review Quotes';
+    expect(field().value).toBe(next);
+    fireEvent.keyDown(field(), { key: 'Enter' });
+    expect(submit).toHaveBeenCalledExactlyOnceWith(WAKE_CREATE_ROLE_PREFIX + next);
+  });
+
   it.each(['{"name":', '{"name":"Reviewer","responsibilities":1,"initialRoutine":"Weekly"}'])(
     'keeps invalid structured wake seeds out of the editor and disables submission (%s)', (payload) => {
       seedComposerMocks.invokeDomain.mockResolvedValue([]);

@@ -166,10 +166,17 @@ function roleKeys(proposal: RoleWakeProposal): string[] {
 // boundaries for new drafts so English paraphrases can also be compared.
 const segmenter = new Intl.Segmenter('zh', { granularity: 'word' });
 function workTerms(text: string): Set<string> {
-  return new Set(Array.from(segmenter.segment(text.normalize('NFKC').toLowerCase()))
+  // Strip frequency phrases before segmentation so "every week" and "weekly"
+  // contribute equally, without treating "every" or "week" alone as stop words.
+  const work = text.normalize('NFKC').toLowerCase()
+    .replace(/\b(?:(?:once|twice)\s+)?(?:each|every|per|a)\s+(?:day|week|month|quarter|year)\b/gu, ' ')
+    .replace(/\b(?:each|every|on)\s+(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday)s?\b/gu, ' ')
+    .replace(/\b(?:(?:on\s+a|once|twice)\s+)?(?:daily|weekly|monthly|quarterly|yearly|annually)(?:\s+basis)?\b/gu, ' ')
+    .replace(/每(?:个)?(?:周|星期|礼拜)[一二三四五六日天]?|每(?:天|日|月|年|季度)/gu, ' ');
+  return new Set(Array.from(segmenter.segment(work))
     .filter(({ isWordLike, segment }) => isWordLike && segment.length > 1)
     .map(({ segment }) => segment)
-    .filter((term) => !/^(每周|每日|每天|每月|检查|核对|跟踪|负责|the|and|for|weekly|daily|review|check|track)$/u.test(term)));
+    .filter((term) => !/^(检查|核对|跟踪|负责|the|and|for|review|check|track)$/u.test(term)));
 }
 
 function sameWorkTerms(left: Set<string>, right: Set<string>): boolean {
