@@ -251,7 +251,8 @@ r2 到 r4 退回的是同一件事的不同写法：判据给每一步只记一�
 3. 整条成功只约束最后一个前台列表。前面的列表和放到后台的列表不去掉任何走法。
 4. 至少剩一种走法，且每种走法都执行到，才采信。
 5. `if`、`for`、`while`、`case`、函数体里的读取一律不采信。
-6. 会改变 shell 自己规则、或让命令压根没跑起来的写法不模拟，看不出一定执行到就不采信：`set -o pipefail` 下的多段管道、`set -e` 下可能提前退出的子 shell、`set -n`、`eval`、`alias`、函数定义、带 `exit` 的 `trap`、`source`（激活 Python 环境除外）、`xargs`、`command -v`、`(( … ))`、可能打不开的重定向。
+6. 会改变 shell 自己规则、或让命令压根没跑起来的写法不模拟，看不出一定执行到就不采信：`set -o pipefail` 下的多段管道、`set -e` 下可能提前退出的子 shell、`set -n`、`eval`、`alias`、函数定义、带 `exit` 的 `trap`、`source`（激活 Python 环境除外）、`xargs`、`command -v`、`(( … ))`。
+7. 重定向打不开或变量展开出错时，命令和整个组都不会启动。简单命令、子 shell、花括号组用同一个判断：自己证明成功了才算启动过。读文件都可能失败；写文件只有 `/dev`、`/tmp` 或当前目录的普通文件名才当作打得开。
 
 同一原因的其他入口一起处理：执行不执行说不准的 `cd`、`exit`、脚本改写，括号和花括号分组，反斜杠续行，注释，没有结束标记或结束标记没顶格的 heredoc，`run_in_background`（成功只是启动了），`working_directory`（起始目录）。
 
@@ -278,31 +279,36 @@ session_1797926124598_a774522d r4=read/right r5=read/right
 
 首次预审指出 `set -o pipefail; ! false | true || X` 仍被放过。原因是模型没算进“shell 选项会改变分支走法”。没有只补这一条，而是把同一类情况一次列全，先写 23 个反例和 9 个正常写法。补之前 23 个反例全部漏过，正常写法全部通过；补之后全部符合预期。随机对照也加进了 `set -e`、`pipefail`、相对目录和 `time`，又查出 `(( … ))` 一处，一并修复并补为第 24 个反例。
 
+第二次预审指出 `X < "missing.txt"; L` 和 `(X) < missing.txt; L` 仍被放过。原因是上一版用正则在文本里找重定向，引号里的路径被去掉，组外的重定向在拆组时丢了。改为切分时按 shell 语法逐段记录，删掉那条正则。先写 13 个反例和 9 个正常写法，12 例变红后再修。随机对照加入“重定向打不开”后，在上一版实现上能自己查出同类错放，在当前实现上为 0。
+
 ### 命令、预期与实测
 
-T = `npx vitest run --maxWorkers=2 tests/unit/scripts/e2eCoreAttachmentFlow.test.ts`
+T = `npx vitest run --maxWorkers=2 tests/unit/scripts/e2eCoreAttachmentFlow.test.ts`，最终共 582 例。
 
 | 命令 | 预期 | 实测 |
 | --- | --- | --- |
 | 修复前 T，只加退回说明点名的 18 例 | 错放的变红 | 4 失败、491 通过，共 495 |
-| 修复后 T | 全绿 | 560 通过、0 失败。原 477 例全部保留，断言未改 |
-| 只换回 r4 实现 T | 新用例变红 | 42 失败、518 通过 |
-| 换成 origin/main 实现 T | 旧版错放 | 313 失败、247 通过 |
-| 单点变异：成功约束所有列表 T | 变红 | 10 失败、550 通过 |
-| 单点变异：任一走法执行到就算 | 变红 | 28 失败 |
+| 修复后 T | 全绿 | 582 通过、0 失败。原 477 例全部保留，断言未改 |
+| 换回 r4 实现 | 新用例变红 | 52 失败 |
+| 换成 origin/main 实现 | 旧版错放 | 326 失败 |
+| 换成第二次预审时的实现 | 重定向用例变红 | 12 失败 |
+| 单点变异：成功约束所有列表 | 变红 | 19 失败 |
+| 单点变异：任一走法执行到就算 | 变红 | 35 失败 |
 | 单点变异：不理会 pipefail | 变红 | 2 失败 |
 | 单点变异：不理会改规则的命令 | 变红 | 5 失败 |
+| 单点变异：不理会重定向 | 变红 | 13 失败 |
 | 单点变异：轮次起点按最后一条 user 消息 | 变红 | 1 失败 |
-| 随机对照 `/bin/sh`，单层写法 800 条、6894 种成败组合 | 与真实 shell 一致 | 错放 0、误拒 0。r4 在 1000 条同类命令上错放 6、误拒 80 |
-| 随机对照 `/bin/sh`，含分组、`if`、`cd`、`exit`、`set` 选项，4200 条、62404 种组合 | 错放 0 | 错放 0。偏严 255，主要是 `if` 与 pipefail |
-| `python3 -I ~/work/fleet-console/mini/bin/mq-focus.py tests/scripts tests/unit/scripts/e2eCoreAttachmentFlow.test.ts` | 通过 | 本机 8 个文件 633 通过、6 例按平台条件不运行，155 个文件交给 Swarm CI |
+| 随机对照 `/bin/sh`，单层写法 700 条、6222 种成败组合 | 与真实 shell 一致 | 错放 0、误拒 0。r4 在 1000 条同类命令上错放 6、误拒 80 |
+| 随机对照 `/bin/sh`，含分组、`if`、`cd`、`exit`、`set` 选项、重定向，2100 条、35276 种组合 | 错放 0 | 错放 0。偏严 128，主要是 `if` |
+| `python3 -I ~/work/fleet-console/mini/bin/mq-focus.py tests/scripts tests/unit/scripts/e2eCoreAttachmentFlow.test.ts` | 通过 | 本机 8 个文件 655 通过、6 例按平台条件不运行，155 个文件交给 Swarm CI |
 | `npm run typecheck` | 0 错误 | 退出 0 |
-| `npx eslint --no-config-lookup --config eslint.config.js` 两个改动文件 | 0 错误 | 退出 0 |
 | `git diff --check` | 无输出 | 无输出 |
 
-四个单点变异在同一次运行里完成（每个变异一份临时副本，跑完删除），正式实现同场 560 全绿，原始输出 `28-mutants.txt`。
+旧实现和各单点变异在同一次运行里完成：每个放一份临时副本，跑完删除，正式文件用 cmp 确认未变，正式实现同场 582 全绿。原始输出 `33-mutants-final.txt`。
 
-随机对照里另有 29 条属于“读表执行过但必然失败”，例如 `! X` 换行 `exit`。按规则它执行到了，所以采信，单列说明。随机对照的脚手架假设 `/tmp` 下没有同名表，且不覆盖 `eval`、`trap`、`alias`、heredoc，这些由正式用例覆盖。
+随机对照里另有 11 条属于“读表执行过但必然失败”，例如 `! X` 换行 `exit`。按规则它执行到了，所以采信，单列说明。随机对照不覆盖 `eval`、`trap`、`alias`、heredoc，这些由正式用例覆盖。
+
+改动落在 `scripts/e2e-core`、它的单测和两份文档，都属于 F10 判据本身：测试是任务书要求的回归，`docs/e2e/feature-map.md` 是 F10 的验收说明，本轮未改。
 
 ## 验收①
 
@@ -331,7 +337,7 @@ T = `npx vitest run --maxWorkers=2 tests/unit/scripts/e2eCoreAttachmentFlow.test
 
 ```text
  Test Files  1 passed (1)
-      Tests  560 passed (560)
+      Tests  582 passed (582)
 ```
 
 ## 验收③
@@ -375,7 +381,7 @@ AssertionError: promise resolved "undefined" instead of rejecting
 
 ## 反向变异
 
-每次都从备份文件用 cp 恢复，cmp 确认一致，没有用 git checkout。
+正式文件没有用 git checkout 恢复过：早先几次从备份用 cp 恢复并 cmp 确认，最后一次用临时副本跑，不动正式文件。
 
 修复前，只加退回说明点名的用例：
 
@@ -446,6 +452,18 @@ B
  FAIL  tests/unit/scripts/e2eCoreAttachmentFlow.test.ts > e2e-core F10 verdict on synthetic snapshots (final delivery + real read evidence) > rejects an extraction the shell may not run as written: unzip -p q1-sales.xlsx xl/worksheets/sheet1.xml < missing.txt; true
  FAIL  tests/unit/scripts/e2eCoreAttachmentFlow.test.ts > e2e-core F10 verdict on synthetic snapshots (final delivery + real read evidence) > rejects an extraction the shell may not run as written: cd sub; unzip -p ../q1-sales.xlsx xl/worksheets/sheet1.xml; true
 AssertionError: promise resolved "undefined" instead of rejecting
+ FAIL  tests/unit/scripts/e2eCoreAttachmentFlow.test.ts > e2e-core F10 verdict on synthetic snapshots (final delivery + real read evidence) > rejects an extraction whose redirection may have failed: unzip -p q1-sales.xlsx xl/worksheets/sheet1.xml < "missing.txt"; ls q1-sales.xlsx
+ FAIL  tests/unit/scripts/e2eCoreAttachmentFlow.test.ts > e2e-core F10 verdict on synthetic snapshots (final delivery + real read evidence) > rejects an extraction whose redirection may have failed: { unzip -p q1-sales.xlsx xl/worksheets/sheet1.xml; } < missing.txt; ls q1-sales.xlsx
+ FAIL  tests/unit/scripts/e2eCoreAttachmentFlow.test.ts > e2e-core F10 verdict on synthetic snapshots (final delivery + real read evidence) > rejects an extraction whose redirection may have failed: unzip -p q1-sales.xlsx xl/worksheets/sheet1.xml < "missing dir/a b.txt"; ls q1-sales.xlsx
+ FAIL  tests/unit/scripts/e2eCoreAttachmentFlow.test.ts > e2e-core F10 verdict on synthetic snapshots (final delivery + real read evidence) > rejects an extraction whose redirection may have failed: unzip -p q1-sales.xlsx xl/worksheets/sheet1.xml < missing.txt | cat; ls q1-sales.xlsx
+ FAIL  tests/unit/scripts/e2eCoreAttachmentFlow.test.ts > e2e-core F10 verdict on synthetic snapshots (final delivery + real read evidence) > rejects an extraction whose redirection may have failed: unzip -p q1-sales.xlsx xl/worksheets/sheet1.xml <&9; ls q1-sales.xlsx
+ FAIL  tests/unit/scripts/e2eCoreAttachmentFlow.test.ts > e2e-core F10 verdict on synthetic snapshots (final delivery + real read evidence) > rejects an extraction whose redirection may have failed: unzip -p q1-sales.xlsx xl/worksheets/sheet1.xml ${NAME:?}; ls q1-sales.xlsx
+ FAIL  tests/unit/scripts/e2eCoreAttachmentFlow.test.ts > e2e-core F10 verdict on synthetic snapshots (final delivery + real read evidence) > rejects an extraction whose redirection may have failed: (: < missing.txt; unzip -p q1-sales.xlsx xl/worksheets/sheet1.xml) | cat
+AssertionError: promise resolved "undefined" instead of rejecting
+ FAIL  tests/unit/scripts/e2eCoreAttachmentFlow.test.ts > e2e-core F10 verdict on synthetic snapshots (final delivery + real read evidence) > accepts an extraction that started with its redirections: (unzip -p q1-sales.xlsx xl/worksheets/sheet1.xml) < input.txt
+ FAIL  tests/unit/scripts/e2eCoreAttachmentFlow.test.ts > e2e-core F10 verdict on synthetic snapshots (final delivery + real read evidence) > accepts an extraction that started with its redirections: ls q1-sales.xlsx; (unzip -p q1-sales.xlsx xl/worksheets/sheet1.xml) > "out dir/a b.xml"
+ FAIL  tests/unit/scripts/e2eCoreAttachmentFlow.test.ts > e2e-core F10 verdict on synthetic snapshots (final delivery + real read evidence) > accepts an extraction that started with its redirections: (unzip -p q1-sales.xlsx xl/worksheets/sheet1.xml) 2>/dev/null; ls q1-sales.xlsx
+AssertionError: promise rejected "Error: 没有读取本题 q1-sales.xlsx 的工具成功事件：
  FAIL  tests/unit/scripts/e2eCoreAttachmentFlow.test.ts > e2e-core F10 verdict on synthetic snapshots (final delivery + real read evidence) > rejects when the script, directory or outcome is not established (脚本可能没写成，跑它失败也看不出来)
  FAIL  tests/unit/scripts/e2eCoreAttachmentFlow.test.ts > e2e-core F10 verdict on synthetic snapshots (final delivery + real read evidence) > rejects when the script, directory or outcome is not established (起始目录不是本题的工作目录)
  FAIL  tests/unit/scripts/e2eCoreAttachmentFlow.test.ts > e2e-core F10 verdict on synthetic snapshots (final delivery + real read evidence) > rejects when the script, directory or outcome is not established (放到后台跑，成功只是启动了)
@@ -454,33 +472,52 @@ AssertionError: promise resolved "undefined" instead of rejecting
 AssertionError: expected [ …(119) ] to deeply equal []
  FAIL  tests/unit/scripts/e2eCoreAttachmentFlow.test.ts > e2e-core F10 verdict on synthetic snapshots (final delivery + real read evidence) > keeps the read made before the work was handed to the background
 AssertionError: promise rejected "Error: 没有读取本题 q1-sales.xlsx 的工具成功事件：
- Test Files  1 failed (1)
-      Tests  42 failed | 518 passed (560)
+```
+
+只去掉重定向的处理：
+
+```text
+ FAIL  tests/unit/scripts/e2eCoreAttachmentFlow.test.ts > e2e-core F10 verdict on synthetic snapshots (final delivery + real read evidence) > rejects an extraction the shell may not run as written: unzip -p q1-sales.xlsx xl/worksheets/sheet1.xml > missing/dir/sheet.xml; true
+AssertionError: promise resolved "undefined" instead of rejecting
+ FAIL  tests/unit/scripts/e2eCoreAttachmentFlow.test.ts > e2e-core F10 verdict on synthetic snapshots (final delivery + real read evidence) > rejects an extraction the shell may not run as written: unzip -p q1-sales.xlsx xl/worksheets/sheet1.xml < missing.txt; true
+AssertionError: promise resolved "undefined" instead of rejecting
+ FAIL  tests/unit/scripts/e2eCoreAttachmentFlow.test.ts > e2e-core F10 verdict on synthetic snapshots (final delivery + real read evidence) > rejects an extraction whose redirection may have failed: unzip -p q1-sales.xlsx xl/worksheets/sheet1.xml < "missing.txt"; ls q1-sales.xlsx
+ FAIL  tests/unit/scripts/e2eCoreAttachmentFlow.test.ts > e2e-core F10 verdict on synthetic snapshots (final delivery + real read evidence) > rejects an extraction whose redirection may have failed: (unzip -p q1-sales.xlsx xl/worksheets/sheet1.xml) < missing.txt; ls q1-sales.xlsx
+ FAIL  tests/unit/scripts/e2eCoreAttachmentFlow.test.ts > e2e-core F10 verdict on synthetic snapshots (final delivery + real read evidence) > rejects an extraction whose redirection may have failed: { unzip -p q1-sales.xlsx xl/worksheets/sheet1.xml; } < missing.txt; ls q1-sales.xlsx
+ FAIL  tests/unit/scripts/e2eCoreAttachmentFlow.test.ts > e2e-core F10 verdict on synthetic snapshots (final delivery + real read evidence) > rejects an extraction whose redirection may have failed: unzip -p q1-sales.xlsx xl/worksheets/sheet1.xml < "missing dir/a b.txt"; ls q1-sales.xlsx
+ FAIL  tests/unit/scripts/e2eCoreAttachmentFlow.test.ts > e2e-core F10 verdict on synthetic snapshots (final delivery + real read evidence) > rejects an extraction whose redirection may have failed: (unzip -p q1-sales.xlsx xl/worksheets/sheet1.xml) < "missing dir/a b.txt"; ls q1-sales.xlsx
+ FAIL  tests/unit/scripts/e2eCoreAttachmentFlow.test.ts > e2e-core F10 verdict on synthetic snapshots (final delivery + real read evidence) > rejects an extraction whose redirection may have failed: (unzip -p q1-sales.xlsx xl/worksheets/sheet1.xml) > "missing dir/out.xml"; ls q1-sales.xlsx
+ FAIL  tests/unit/scripts/e2eCoreAttachmentFlow.test.ts > e2e-core F10 verdict on synthetic snapshots (final delivery + real read evidence) > rejects an extraction whose redirection may have failed: ! (unzip -p q1-sales.xlsx xl/worksheets/sheet1.xml; ls q1-sales.xlsx) < missing.txt
+ FAIL  tests/unit/scripts/e2eCoreAttachmentFlow.test.ts > e2e-core F10 verdict on synthetic snapshots (final delivery + real read evidence) > rejects an extraction whose redirection may have failed: ( (unzip -p q1-sales.xlsx xl/worksheets/sheet1.xml) < missing.txt ); ls q1-sales.xlsx
+ FAIL  tests/unit/scripts/e2eCoreAttachmentFlow.test.ts > e2e-core F10 verdict on synthetic snapshots (final delivery + real read evidence) > rejects an extraction whose redirection may have failed: unzip -p q1-sales.xlsx xl/worksheets/sheet1.xml < missing.txt | cat; ls q1-sales.xlsx
+ FAIL  tests/unit/scripts/e2eCoreAttachmentFlow.test.ts > e2e-core F10 verdict on synthetic snapshots (final delivery + real read evidence) > rejects an extraction whose redirection may have failed: unzip -p q1-sales.xlsx xl/worksheets/sheet1.xml <&9; ls q1-sales.xlsx
+ FAIL  tests/unit/scripts/e2eCoreAttachmentFlow.test.ts > e2e-core F10 verdict on synthetic snapshots (final delivery + real read evidence) > rejects an extraction whose redirection may have failed: unzip -p q1-sales.xlsx xl/worksheets/sheet1.xml ${NAME:?}; ls q1-sales.xlsx
+AssertionError: promise resolved "undefined" instead of rejecting
 ```
 
 只去掉 pipefail 处理：
 
 ```text
- FAIL  tests/unit/scripts/zzMutantPipefail.test.ts > e2e-core F10 verdict on synthetic snapshots (final delivery + real read evidence) > rejects an extraction the shell may not run as written: set -o pipefail; ! false | true || unzip -p q1-sales.xlsx xl/worksheets/sheet1.xml
- FAIL  tests/unit/scripts/zzMutantPipefail.test.ts > e2e-core F10 verdict on synthetic snapshots (final delivery + real read evidence) > rejects an extraction the shell may not run as written: set -o pipefail; false | true && unzip -p q1-sales.xlsx xl/worksheets/sheet1.xml || true
+ FAIL  tests/unit/scripts/e2eCoreAttachmentFlow.test.ts > e2e-core F10 verdict on synthetic snapshots (final delivery + real read evidence) > rejects an extraction the shell may not run as written: set -o pipefail; ! false | true || unzip -p q1-sales.xlsx xl/worksheets/sheet1.xml
+ FAIL  tests/unit/scripts/e2eCoreAttachmentFlow.test.ts > e2e-core F10 verdict on synthetic snapshots (final delivery + real read evidence) > rejects an extraction the shell may not run as written: set -o pipefail; false | true && unzip -p q1-sales.xlsx xl/worksheets/sheet1.xml || true
 AssertionError: promise resolved "undefined" instead of rejecting
 ```
 
 只去掉改规则命令的处理：
 
 ```text
- FAIL  tests/unit/scripts/zzMutantRewires.test.ts > e2e-core F10 verdict on synthetic snapshots (final delivery + real read evidence) > rejects an extraction the shell may not run as written: set -n; unzip -p q1-sales.xlsx xl/worksheets/sheet1.xml
- FAIL  tests/unit/scripts/zzMutantRewires.test.ts > e2e-core F10 verdict on synthetic snapshots (final delivery + real read evidence) > rejects an extraction the shell may not run as written: trap 'exit 0' EXIT; ls q1-sales.xlsx && unzip -p q1-sales.xlsx xl/worksheets/sheet1.xml
- FAIL  tests/unit/scripts/zzMutantRewires.test.ts > e2e-core F10 verdict on synthetic snapshots (final delivery + real read evidence) > rejects an extraction the shell may not run as written: eval 'exit 0'; unzip -p q1-sales.xlsx xl/worksheets/sheet1.xml
- FAIL  tests/unit/scripts/zzMutantRewires.test.ts > e2e-core F10 verdict on synthetic snapshots (final delivery + real read evidence) > rejects an extraction the shell may not run as written: source ./setup.sh; unzip -p q1-sales.xlsx xl/worksheets/sheet1.xml
- FAIL  tests/unit/scripts/zzMutantRewires.test.ts > e2e-core F10 verdict on synthetic snapshots (final delivery + real read evidence) > rejects an extraction the shell may not run as written: alias unzip=true; unzip -p q1-sales.xlsx xl/worksheets/sheet1.xml
+ FAIL  tests/unit/scripts/e2eCoreAttachmentFlow.test.ts > e2e-core F10 verdict on synthetic snapshots (final delivery + real read evidence) > rejects an extraction the shell may not run as written: set -n; unzip -p q1-sales.xlsx xl/worksheets/sheet1.xml
+ FAIL  tests/unit/scripts/e2eCoreAttachmentFlow.test.ts > e2e-core F10 verdict on synthetic snapshots (final delivery + real read evidence) > rejects an extraction the shell may not run as written: trap 'exit 0' EXIT; ls q1-sales.xlsx && unzip -p q1-sales.xlsx xl/worksheets/sheet1.xml
+ FAIL  tests/unit/scripts/e2eCoreAttachmentFlow.test.ts > e2e-core F10 verdict on synthetic snapshots (final delivery + real read evidence) > rejects an extraction the shell may not run as written: eval 'exit 0'; unzip -p q1-sales.xlsx xl/worksheets/sheet1.xml
+ FAIL  tests/unit/scripts/e2eCoreAttachmentFlow.test.ts > e2e-core F10 verdict on synthetic snapshots (final delivery + real read evidence) > rejects an extraction the shell may not run as written: source ./setup.sh; unzip -p q1-sales.xlsx xl/worksheets/sheet1.xml
+ FAIL  tests/unit/scripts/e2eCoreAttachmentFlow.test.ts > e2e-core F10 verdict on synthetic snapshots (final delivery + real read evidence) > rejects an extraction the shell may not run as written: alias unzip=true; unzip -p q1-sales.xlsx xl/worksheets/sheet1.xml
 AssertionError: promise resolved "undefined" instead of rejecting
 ```
 
 只撤销轮次起点修复：
 
 ```text
- FAIL  tests/unit/scripts/zzMutantTurn.test.ts > e2e-core F10 verdict on synthetic snapshots (final delivery + real read evidence) > keeps the read made before the work was handed to the background
+ FAIL  tests/unit/scripts/e2eCoreAttachmentFlow.test.ts > e2e-core F10 verdict on synthetic snapshots (final delivery + real read evidence) > keeps the read made before the work was handed to the background
 AssertionError: promise rejected "Error: 没有读取本题 q1-sales.xlsx 的工具成功事件：
 ```
 
@@ -488,7 +525,7 @@ AssertionError: promise rejected "Error: 没有读取本题 q1-sales.xlsx 的工
 
 ```text
  Test Files  1 passed (1)
-      Tests  560 passed (560)
+      Tests  582 passed (582)
 ```
 
 ## Siblings
@@ -504,13 +541,14 @@ AssertionError: promise rejected "Error: 没有读取本题 q1-sales.xlsx 的工
 ## 任务书缺什么、我假设了什么
 
 - 退回说明没提 `cd`、`exit`、分组、续行、注释、后台启动、起始目录和 shell 选项。按“每一种相符的走法都执行到”的总原则一并处理，没有逐字符串特判。
+- “写到当前目录的普通文件名”按能打开处理，因为工作目录本来就要可写。文件只读或同名目录的情况没有另外证明。
 - 退回说明要求只改控制流判据。真实快照暴露的轮次起点误拒属于验收②的取证范围，且 r1 明确要求这两条会话保持通过，所以一并修复，未动答复解析。
 - 任务书不允许付费模型，所以没有新跑一次真实 F10。改用历史真跑数据库重放判据，不当作新的真机结果。
 
 ## Acceptance self-check
 
 - [x] 验收① 沿用 F10 原题原数据: 见“## 验收①”，用例 asks for both the best region/month and the regional Q1 total in step 1
-- [x] 验收② 按最终交付取数并核实读的是本题文件: 见“## 验收②”和“## 反向变异”，560/560，真实 shell 对照错放 0，3 条历史真实会话通过
+- [x] 验收② 按最终交付取数并核实读的是本题文件: 见“## 验收②”和“## 反向变异”，582/582，真实 shell 对照错放 0，3 条历史真实会话通过
 - [x] 验收③ 漏区、串区、先对后错、只有 Glob 均不通过: 见“## 验收③”
 - [x] 验收④ 回归齐全并展示旧版错放、新版拒绝: 见“## 验收④”
 

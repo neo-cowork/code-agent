@@ -583,16 +583,32 @@ const BLOCK_LEAD = new Set(['!', '{', 'if', 'then', 'else', 'elif', 'do', 'while
 const UNMODELED = /^\(\(|^(?:if|case|for|select|while|until|function)\s|^[\w-]+\s*\(\s*\)/;
 // 改变 shell 自己的规则、或者可能直接让它退出的命令：后面的一律当作不一定执行到（激活 Python 环境的 source 除外）
 const REWIRES = /^(?:eval|alias|enable|function)\b|^[\w-]+\s*\(\s*\)|^(?:source|\.)\s+(?!\S*\/activate\b)|^set\s+(?:.*\s)?-(?:\w*n\b|o\s+noexec)|^trap\b.*\bexit\b|^shopt\b.*\b(?:lastpipe|extdebug)\b/s;
-// 可能打不开、让命令压根跑不起来的重定向：读文件，或写到别的目录里（/dev、/tmp 下的除外）
-const RISKY_REDIRECT = /<\s*[^\s<&]|>\s*['"]?(?!\/(?:dev|tmp)\/[^/\s'"]+['"]?(?:\s|$))[^\s&|'"]*\//;
+// 特殊内建命令的重定向打不开时，shell 会直接退出
+const SPECIAL_BUILTIN = /^(?::|exec|exit|export|readonly|set|shift|trap|unset)(?:\s|$)/;
 // 说不准的当前目录：相对路径都对不上本题表，绝对路径不受影响
 const UNKNOWN_DIR = '/\0'.repeat(16);
 
+// shaky：重定向可能打不开、变量展开可能出错，这一段（命令或整个组）可能压根没启动
+type Stage = { text: string; shaky: boolean };
 // op：和左边那个管道的关系；negated：开头有奇数个独立的 !；stages：| 隔开的各段
-type Pipeline = { op: '' | '&&' | '||'; negated: boolean; stages: string[] };
+type Pipeline = { op: '' | '&&' | '||'; negated: boolean; stages: Stage[] };
 type ShellList = { pipelines: Pipeline[]; background: boolean };
 // 成败：true 成功、false 失败、undefined 不知道（或没执行到）
 type Known = boolean | undefined;
+
+/**
+ * rest 开头的这个重定向可能打不开吗：读文件都可能；写文件只有写进 /dev、/tmp 或当前目录的普通文件名才当作打得开；
+ * 复制描述符只有标准的三个一定在。here-string 不开文件。
+ */
+function mayFailToOpen(rest: string): boolean {
+  if (rest.startsWith('<<<')) return false;
+  const [, op = '', operand = ''] = /^(<>|>>|>\||[<>]&?)[ \t]*((?:\\[\s\S]|'[^']*'|"(?:[^"\\]|\\[\s\S])*"|[^\s;&|<>()'"\\])*)/.exec(rest) ?? [];
+  const target = shellWords(operand).join('');
+  if (target === '' || /[$`*?]/.test(target)) return true;
+  if (op.endsWith('&') && /^(?:\d+|-)$/.test(target)) return !/^[012-]$/.test(target);
+  if (target === '/dev/null') return false;
+  return op.startsWith('<') || (target.includes('/') && !/^\/(?:dev|tmp)\/[^/]+$/.test(target));
+}
 
 /**
  * 按 ; 换行 & 切成列表，列表里按 && || 切成管道，管道里按 | 切成段。引号、反斜杠转义、注释、括号和成块结构里面的不切。
@@ -601,7 +617,8 @@ type Known = boolean | undefined;
 function splitShell(command: string, bodies: string[]): ShellList[] {
   const lists: ShellList[] = [];
   let pipelines: Pipeline[] = [];
-  let stages: string[] = [];
+  let stages: Stage[] = [];
+  let shaky = false;
   let op: Pipeline['op'] = '';
   let cur = '';
   // 还没合上的：" 、( 、$( 、成块结构的开头词
@@ -615,13 +632,13 @@ function splitShell(command: string, bodies: string[]): ShellList[] {
     if (word) head = head && (BLOCK_LEAD.has(word) || BLOCK_CLOSE.has(word));
     word = '';
   };
-  const endStage = () => { if (cur.trim()) stages.push(cur.trim()); cur = ''; };
+  const endStage = () => { if (cur.trim()) stages.push({ text: cur.trim(), shaky }); cur = ''; shaky = false; };
   const endPipeline = (next: Pipeline['op']) => {
     endStage();
     if (!stages.length) return;
     // 只有没加引号、独立成词的 ! 才取反；time 和 command 只是前缀
-    const prefix = /^(?:!\s+|time\s+(?:-p\s+)?|(?:command|builtin)\s+(?!-))*/.exec(stages[0])?.[0] ?? '';
-    stages[0] = stages[0].slice(prefix.length);
+    const prefix = /^(?:!\s+|time\s+(?:-p\s+)?|(?:command|builtin)\s+(?!-))*/.exec(stages[0].text)?.[0] ?? '';
+    stages[0].text = stages[0].text.slice(prefix.length);
     pipelines.push({ op, negated: prefix.replace(/[^!]/g, '').length % 2 === 1, stages });
     stages = [];
     op = next;
@@ -637,6 +654,8 @@ function splitShell(command: string, bodies: string[]): ShellList[] {
     const ch = command[i];
     const next = command[i + 1] ?? '';
     const quoted = open.at(-1) === '"';
+    // 组和成块结构里面的，拆开那一层时再看
+    if (open.every((o) => o === '"') && ((ch === '$' && /[\w{(]/.test(next)) || (!quoted && /[<>]/.test(ch) && !/[<>]$/.test(cur) && !/^<<-?[^<]/.test(command.slice(i, i + 4)) && mayFailToOpen(command.slice(i))))) shaky = true;
     if (ch === '\\') { if (next !== '\n' || quoted) take(ch + next); i++; continue; }
     if (ch === '"') { if (quoted) open.pop(); else open.push(ch); take(ch); continue; }
     if (ch === '`' || (ch === "'" && !quoted)) {
@@ -713,8 +732,8 @@ function outcomesOf(pipelines: Pipeline[], target: number, status: Known, shellS
   let worlds: World[] = [{ ok: true, ended: false }];
   for (const [i, { op, negated, stages }] of pipelines.entries()) {
     // 管道的状态看最后一段；开了 pipefail 前面几段失败也算失败，说不准
-    const fixed = options.pipefail && stages.length > 1 ? undefined : fixedStatus(stages.at(-1) ?? '');
-    const ends = stages.length === 1 && /^exit\b|^exec\s+(?![\d&]*[<>])/.test(stages[0]);
+    const fixed = options.pipefail && stages.length > 1 ? undefined : fixedStatus(stages.at(-1)?.text ?? '');
+    const ends = stages.length === 1 && /^exit\b|^exec\s+(?![\d&]*[<>])/.test(stages[0].text);
     const next = new Map<string, World>();
     for (const world of worlds) {
       const skipped = world.ended || (op !== '' && world.ok !== (op === '&&'));
@@ -1287,11 +1306,12 @@ function bashReadsSalesFile(command: string, start: string, succeeded: boolean, 
         ended = exits;
         if (![...outcomes].some((o) => o !== undefined)) continue;
         const certain = reached && !left && !outcomes.has(undefined);
-        for (const [k, stage] of stages.entries()) {
+        for (const [k, { text: stage, shaky }] of stages.entries()) {
           const alone = stages.length === 1;
           // 管道的状态只由最后一段决定：前面几段自己成没成功都说不准
           const last = k === stages.length - 1;
           const proven = last && certain && !outcomes.has(false);
+          const started = certain && (proven || !shaky);
           const failed = last && !outcomes.has(true) && (alone || !options.pipefail);
           const heredoc = bodies[Number(/[\s\S]*__HEREDOC_(\d+)__/.exec(stage)?.[1] ?? -1)] ?? '';
           const group = /^\((?!\()([\s\S]*)\)[^()]*$/.exec(stage) ?? /^\{\s([\s\S]*)\}[^{}]*$/.exec(stage);
@@ -1299,7 +1319,7 @@ function bashReadsSalesFile(command: string, start: string, succeeded: boolean, 
             const outside = [cwd, guessed] as const;
             const shared = stage.startsWith('{') && alone && !background;
             const result = proven ? true : failed ? false : undefined;
-            const leaves = walk(group[1], certain, result, shared ? shellStatus : result);
+            const leaves = walk(group[1], started, result, shared ? shellStatus : result);
             if (shared) left ||= leaves;
             else [cwd, guessed] = outside;
             continue;
@@ -1312,8 +1332,8 @@ function bashReadsSalesFile(command: string, start: string, succeeded: boolean, 
             if (REWIRES.test(text) || (shellStatus ? /\bexit\b(?!\s+[1-9]\d?\b)/ : /\bexit\b/).test(text)) left = true;
             continue;
           }
-          judge(text, heredoc, { certain, proven, failed, alone, background });
-          if (REWIRES.test(text)) left = true;
+          judge(text, heredoc, { started, proven, failed, alone, background });
+          if (REWIRES.test(text) || (shaky && SPECIAL_BUILTIN.test(text))) left = true;
         }
       }
       // 后台列表在子 shell 里跑，它的 cd、exit 不影响后面
@@ -1322,10 +1342,9 @@ function bashReadsSalesFile(command: string, start: string, succeeded: boolean, 
     }
     return left;
   };
-  const judge = (text: string, heredoc: string, run: { certain: boolean; proven: boolean; failed: boolean; alone: boolean; background: boolean }) => {
-    // xargs 没收到输入就不跑；重定向打不开也跑不起来，成功了才说明跑了
-    const bare = text.replace(/(>\s*)?(?:'[^']*'|"(?:[^"\\]|\\.)*")/g, (all, to: string | undefined) => (to ? all : ''));
-    const ran = run.certain && !run.failed && !/\bxargs\b/.test(bare) && (run.proven || !RISKY_REDIRECT.test(bare));
+  const judge = (text: string, heredoc: string, run: { started: boolean; proven: boolean; failed: boolean; alone: boolean; background: boolean }) => {
+    // xargs 没收到输入就不跑
+    const ran = run.started && !run.failed && !/\bxargs\b/.test(text.replace(/'[^']*'|"(?:[^"\\]|\\.)*"/g, ''));
     const credit = (reads: boolean) => { if (reads && ran) read = true; };
     const words = commandWords(text);
     const program = path.basename(words[0] ?? '');
@@ -1336,7 +1355,7 @@ function bashReadsSalesFile(command: string, start: string, succeeded: boolean, 
       const target = program === 'popd' || dir === undefined ? UNKNOWN_DIR : path.resolve(cwd, dir);
       if (target === cwd) return;
       guessed = !run.proven || (guessed && !path.isAbsolute(dir ?? ''));
-      cwd = run.certain ? target : UNKNOWN_DIR;
+      cwd = run.started ? target : UNKNOWN_DIR;
       return;
     }
     const { argv, cwd: dir } = afterLauncher(words, program, cwd);
@@ -1351,7 +1370,7 @@ function bashReadsSalesFile(command: string, start: string, succeeded: boolean, 
       recordScript(scripts, dir, file, code, append ? 'append' : 'whole');
       const written = scripts.get(key);
       // 写没写说不准：原来有内容的，现在是哪一份也说不准；原来没有的，跑它成功了才说明写了
-      if (written && (!run.certain || run.background)) scripts.set(key, { ...written, partial: written.partial || known, unsure: true });
+      if (written && (!run.started || run.background)) scripts.set(key, { ...written, partial: written.partial || known, unsure: true });
     }
     if (!INTERPRETER.test(real)) { credit(extractorReads(real, args, readDir, expected)); return; }
     // python -m 模块：只有解出表内容的模块才算，zipfile -l 只是列压缩包里的条目

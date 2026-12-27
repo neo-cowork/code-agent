@@ -1338,6 +1338,39 @@ describe('e2e-core F10 verdict on synthetic snapshots (final delivery + real rea
     await expect(runVerdictSteps(bash(command))).resolves.toBeUndefined();
   });
 
+  // 重定向打不开，命令和整个组都不会启动：只有自己证明成功了才说明读过（missing.txt 不存在）
+  it.each([
+    `${extract} < "missing.txt"; ${listing}`,
+    `(${extract}) < missing.txt; ${listing}`,
+    `{ ${extract}; } < missing.txt; ${listing}`,
+    `${extract} < "missing dir/a b.txt"; ${listing}`,
+    `(${extract}) < "missing dir/a b.txt"; ${listing}`,
+    `(${extract}) > "missing dir/out.xml"; ${listing}`,
+    `! (${extract}; ${listing}) < missing.txt`,
+    `((${extract}) < missing.txt); ${listing}`,
+    `( (${extract}) < missing.txt ); ${listing}`,
+    `${extract} < missing.txt | cat; ${listing}`,
+    `${extract} <&9; ${listing}`,
+    `${extract} \${NAME:?}; ${listing}`,
+    `(: < missing.txt; ${extract}) | cat`,
+  ])('rejects an extraction whose redirection may have failed: %s', async (command) => {
+    await expect(runVerdictSteps(bash(command))).rejects.toThrow('没有读取本题 q1-sales.xlsx');
+  });
+
+  it.each([
+    `${extract} < input.txt`,
+    `${extract} < "input dir/a b.txt"`,
+    `(${extract}) < input.txt`,
+    `{ ${extract}; } < input.txt`,
+    `${listing}; (${extract}) > "out dir/a b.xml"`,
+    `(${extract}) 2>/dev/null; ${listing}`,
+    `${extract} < /dev/null 2>&1; ${listing}`,
+    `${extract} > "my sheet.xml"; ${listing}`,
+    `python3 -c "import pandas as pd; d = pd.read_excel('q1-sales.xlsx'); print(d[d['3月'] > 1/2])"; ${listing}`,
+  ])('accepts an extraction that started with its redirections: %s', async (command) => {
+    await expect(runVerdictSteps(bash(command))).resolves.toBeUndefined();
+  });
+
   const loads = "import pandas as pd\nprint(pd.read_excel('q1-sales.xlsx'))";
   it.each<[string, string, string | null, Record<string, unknown>]>([
     ['脚本可能被改写过', `${listing} && echo 'print(1)' > a.py; python3 a.py`, loads, {}],
