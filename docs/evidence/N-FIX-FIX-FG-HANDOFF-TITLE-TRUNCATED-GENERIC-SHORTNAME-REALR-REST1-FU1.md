@@ -326,3 +326,19 @@ npx vitest run tests/unit/agent/runtime/foregroundDenialHandoff.naming.test.ts -
 ## 任务书缺什么、我假设了什么
 
 The original failure reproduced only under mutation. G1–G4 need a provisioned mini. No observed wake loss or classifier error justified a production change. R2 changes evidence only. No affected UI or interaction code for Playwright, no new model-visible bytes for snapshot recording. The existing prompt-change note covers the branch. Receipt generation remains with the queue.
+
+## Rework r3 (2026-12-27, on the mini, real runtime)
+
+Supersedes the live-runtime items left open above. Commit `14836030b2`, model `xiaomi/neohorse-1.5-flash-preview`, isolated home, manual approval, one new session per attempt.
+
+| Run | Attempts, r6 | Result |
+|---|---|---|
+| ZH allow, classifier on | 2 misses, then a hit | Task card completed 11 s after the draft was gone. summary.md written by a follow-up task. |
+| ZH deny, router off | hit on the first attempt | Draft hash unchanged, card and reply say the deletion did not happen. summary.md still written. |
+| EN allow | 2 misses, then a hit | Draft gone, card done, three bullet points in the reply. |
+
+A miss means the model called `delegate_task` itself. Across the four rounds of this rework the hit rate was 4 of 10, 4 of 5 and 4 of 12.
+
+The runs exposed four defects, fixed here with tests that failed first: the fixed deletion receipt ended the whole request, the follow-up turn lost `delegate_task` to the tool filter, a refused deletion dropped the rest of the message, and a path touching `?` or Chinese text was not found.
+
+Tests on the changed files: 4 files, 181 passed. Typecheck passed. Full Vitest and `gates:fast` were not run on this machine. `tests/unit/task/refusedRmDeleteSettlement.test.ts` has the same 5 failures on a clean origin/main checkout there.
