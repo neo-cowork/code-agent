@@ -16,7 +16,9 @@ function requireCheck(ok, code) {
 }
 
 async function download(url, limit) {
-  const response = await fetch(url, { redirect: 'error', signal: AbortSignal.timeout(60000) });
+  const runId = process.env.NEO_DEPLOY_SMOKE_RUN;
+  const headers = runId && /^\d+$/.test(runId) ? { 'User-Agent': 'NeoDeploySmoke/' + runId } : {};
+  const response = await fetch(url, { headers, redirect: 'error', signal: AbortSignal.timeout(60000) });
   requireCheck(response.ok, 'HTTP');
   const chunks = [];
   let size = 0;
@@ -147,6 +149,11 @@ export async function smoke(version, scope, probe = whisper, readCard = usage) {
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  if (process.env.GITHUB_ACTIONS === 'true') {
+    requireCheck(process.env.GITHUB_EVENT_NAME === 'workflow_run' && process.argv[3] === 'assets'
+      && /^\d+$/.test(process.env.GITHUB_RUN_ID || '')
+      && process.env.NEO_DEPLOY_SMOKE_RUN === process.env.GITHUB_RUN_ID, 'not_release_smoke');
+  }
   const result = await smoke(process.argv[2], process.argv[3]);
   console.log(JSON.stringify(result, null, 2));
   process.exitCode = result.status === 'PASS' ? 0 : result.status === 'BLOCKED' ? 2 : 1;

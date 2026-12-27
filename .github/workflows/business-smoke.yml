@@ -31,6 +31,7 @@ jobs:
           node-version: 24
       - name: Check the stable transcription downloads on both architectures
         env:
+          NEO_DEPLOY_SMOKE_RUN: ${{ github.run_id }}
           TAG: ${{ github.event.workflow_run.head_branch }}
           RELEASE_HEAD: ${{ github.event.workflow_run.head_sha }}
           RELEASE_RUN: ${{ github.event.workflow_run.id }}
@@ -42,7 +43,7 @@ jobs:
           unset GH_TOKEN
           mkdir receipt
           printf '%s %s %s\n' "$TAG" "$RELEASE_HEAD" "$RELEASE_RUN" > receipt/source.txt
-          node scripts/acceptance/release-business-smoke.mjs "${TAG#v}" assets | tee receipt/assets.json
+          node scripts/deploy/release-business-smoke.mjs "${TAG#v}" assets | tee receipt/assets.json
       - name: Publish scoped evidence even when the probe fails
         if: always()
         uses: actions/upload-artifact@v4

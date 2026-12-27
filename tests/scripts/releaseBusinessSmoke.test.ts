@@ -1,7 +1,10 @@
+import { spawnSync } from 'node:child_process';
+import { readFileSync } from 'node:fs';
+import { load } from 'js-yaml';
 import { createHash } from 'node:crypto';
 import { describe, expect, it, vi } from 'vitest';
 // @ts-expect-error JS command line tool
-import { compareCard, smoke, whisper } from '../../scripts/acceptance/release-business-smoke.mjs';
+import { compareCard, smoke, whisper } from '../../scripts/deploy/release-business-smoke.mjs';
 
 const today = '2026-12-27';
 const card = `97 text 管理员
@@ -42,6 +45,34 @@ describe('production usage readback', () => {
     const result = await smoke('1.2.3', 'usage', undefined, () => { throw Error('private details'); });
     expect(result.status).toBe('BLOCKED');
     expect(JSON.stringify(result)).not.toContain('private details');
+  });
+});
+
+describe('post-publication boundary', () => {
+  it('only runs the read-only download job for successful stable releases', () => {
+    const wf = load(readFileSync('.github/workflows/business-smoke.yml', 'utf8')) as {
+      on: unknown; permissions: unknown;
+      jobs: { runtime: { if: string; steps: { run?: string; env?: Record<string, string> }[] } };
+    };
+    expect(wf.on).toEqual({ workflow_run: { workflows: ['Build and Release'], types: ['completed'] } });
+    expect(wf.permissions).toEqual({ contents: 'read' });
+    const job = wf.jobs.runtime;
+    for (const guard of ["conclusion == 'success'", "event == 'push'", 'head_repository.full_name == github.repository',
+      "startsWith(github.event.workflow_run.head_branch, 'v')", "!contains(github.event.workflow_run.head_branch, '-')"]) {
+      expect(job.if).toContain(guard);
+    }
+    const step = job.steps.find(s => s.run?.includes('node scripts/deploy/release-business-smoke.mjs'));
+    expect(step?.run).toContain(' assets |');
+    expect(step?.env?.NEO_DEPLOY_SMOKE_RUN).toBe('${{ github.run_id }}');
+  });
+  it('rejects ordinary CI jobs before opening the network or the desktop', () => {
+    for (const scope of ['assets', 'usage']) {
+      const p = spawnSync(process.execPath, ['scripts/deploy/release-business-smoke.mjs', '1.2.3', scope], {
+        env: { GITHUB_ACTIONS: 'true', GITHUB_EVENT_NAME: 'pull_request' }, encoding: 'utf8', timeout: 5000,
+      });
+      expect(p.status).toBe(1);
+      expect(p.stderr).toContain('not_release_smoke');
+    }
   });
 });
 
