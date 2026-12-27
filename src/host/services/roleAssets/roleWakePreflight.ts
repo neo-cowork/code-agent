@@ -8,7 +8,7 @@ import { mailEventKey } from '../../cron/mailEventKey';
 import { isAppleEventsDenied } from '../../connectors/native/appleScriptFailure';
 import { createLogger } from '../infra/logger';
 import { getProjectKey, getRoleDir } from './roleAssetPaths';
-import { parseRoleHistoryLine, loadRoleHistory } from './roleAssetService';
+import { formatRoleHistoryLine, parseRoleHistoryLine, loadRoleHistoryEntries } from './roleAssetService';
 import { lastWakeDateFromHistory, resolveWakeExternalDelta, type ResolvedWakeExternalDelta } from './roleWakeFindWork';
 import { inspectWakeSources } from './roleFirstWake';
 
@@ -228,13 +228,20 @@ export async function preflightCadence(
   roleId: string, workspacePath: string | undefined, config: RoleProactivityConfig, declaredWakeTools?: string[],
 ): Promise<Preflight & { externalDelta?: ResolvedWakeExternalDelta; empty: boolean }> {
   let incomplete = false;
-  const history = await loadRoleHistory(roleId, Number.MAX_SAFE_INTEGER, () => { incomplete = true; });
-  const productEntries = history.filter(line => !line.includes(policy.WAKE_SESSION_TITLE_PREFIX));
+  const entries = await loadRoleHistoryEntries(roleId, Number.MAX_SAFE_INTEGER, () => { incomplete = true; });
+  const history = entries.map(formatRoleHistoryLine);
+  const work = entries.filter((_, index) => !history[index]?.includes(policy.WAKE_SESSION_TITLE_PREFIX));
+  const productEntries = work.map(formatRoleHistoryLine);
   const sources = await inspectWakeSources(declaredWakeTools);
   const sourceNames = sources?.names ?? [];
   // The cost gate comes first: nothing to inspect means silence, whatever the input check could not verify.
   if (!productEntries.length && !sourceNames.length) return { empty: true };
   const result = await checkInputs({ incomplete, roleId, workspacePath, config, productEntries, sources, declaredWakeTools });
+  // Preserve connector loss and unreadable input handling before applying the empty-history route.
+  if (sources && !sourceNames.length && !result.skipReason && !result.unreadable && !incomplete
+    && work.every(entry => entry.firstWakeIntro && entry.artifactRef === '-')) {
+    return { empty: true };
+  }
   const externalDelta = result.skipReason ? undefined : await resolveWakeExternalDelta({
     sourceNames, roleId, config, hasProducts: productEntries.length > 0, lastWakeDate: lastWakeDateFromHistory(history),
   });
