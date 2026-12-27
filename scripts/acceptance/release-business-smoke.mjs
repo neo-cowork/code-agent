@@ -76,7 +76,8 @@ export function compareCard(tree, rows, today) {
   requireCheck(!body.includes('重试'), 'unavailable');
   const empty = body.includes('近 14 天没有云端评估调用。');
   const rendered = [...body.matchAll(/\brow (\d{4}-\d\d-\d\d) ([\d,]+) \$(\d+\.\d{4}) \d[\d,]*\s*$/gm)];
-  requireCheck((body.match(/\brow /g) || []).length === rendered.length, 'row_format');
+  // AX can expose the table header as a row too. Only date-bearing rows are data.
+  requireCheck((body.match(/\brow [^\n]*\d{4}-\d{2}-\d{2}/g) || []).length === rendered.length, 'row_format');
   requireCheck(rows.length <= 14 && rows.length === rendered.length && empty === !rows.length, 'row_count');
   if (empty) {
     requireCheck(!body.includes('今天调用') && !body.includes('每日用量'), 'stale_totals');

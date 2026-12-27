@@ -20,6 +20,13 @@ describe('production usage readback', () => {
     compareCard(card.replace('12-26', '12-14'), [['2026-12-14','7','0.037']], today);
     compareCard('97 text 管理员\n203 heading 云端评估用量\n204 text 近 14 天没有云端评估调用。', [], today);
   });
+  it('ignores table headers without overlooking a malformed daily row', () => {
+    const headed = card.replace('220 row', '212 row 日期 调用次数 预估费用 活跃用户\n220 row');
+    compareCard(headed, rows, today);
+    compareCard(headed.replace('212 row 日期 调用次数 预估费用 活跃用户','212 row'), rows, today);
+    expect(() => compareCard(headed.replace('220 row', '220 row 2026-12-25 invalid\n221 row'), rows, today))
+      .toThrow('row_format');
+  });
   it('fails mismatched amounts, stale dates, missing data and errors', () => {
     for (const wrong of ['0.0360','0.0371']) {
       expect(() => compareCard(card.replace('0.0370', wrong), rows, today)).toThrow();
