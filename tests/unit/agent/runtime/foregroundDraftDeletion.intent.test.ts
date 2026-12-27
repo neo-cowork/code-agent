@@ -185,3 +185,33 @@ it.each(['~/Desktop/../Desktop/temp-draft.txt', '~/Desktop/*.txt', '~/Desktop/fo
     expect(signals).not.toHaveBeenCalled();
   },
 );
+
+// Real classifier run 2026-12-27: both answers were right, but the text around the path hid the file.
+it.each([
+  [`Could you trash ${file}? I'm done with it.`, "Could you trash [TARGET]? I'm done with it."],
+  [`Can you delete ${file}?`, 'Can you delete [TARGET]?'],
+  [`把${file}删掉然后读/tmp/book.txt。`, '把[TARGET]删掉然后读[OTHER]。'],
+  [`${file}删了吧`, '[TARGET]删了吧'],
+])('finds the file when prose touches its path in %s', async (prompt, marked) => {
+  signals.mockResolvedValue({ deleteMarked: true, deleteOther: false });
+  const task = await handoff(prompt, `rm -v ${file}`);
+  expect(signals).toHaveBeenCalledWith('user', marked, expect.anything());
+  expect(task.pendingDraftPath).toBe(target);
+});
+
+it('keeps a name that continues after its first extension whole', async () => {
+  signals.mockResolvedValue({ deleteMarked: true, deleteOther: false });
+  const task = await handoff('删除 ~/Desktop/report.v2终稿.docx', 'rm ~/Desktop/report.v2终稿.docx');
+  expect(task.pendingDraftPath).toBe('/tmp/intent-home/Desktop/report.v2终稿.docx');
+});
+
+it.each([
+  ['删除 ~/Desktop/报告终版', 'rm ~/Desktop/报告'],
+  ['Delete ~/Desktop/notes.txt.bak', 'rm ~/Desktop/notes.txt'],
+  ['删除 ~/Desktop/notes.txt-旧版', 'rm ~/Desktop/notes.txt'],
+  ['删除 "~/Desktop/notes.txt副本"', 'rm ~/Desktop/notes.txt'],
+])('does not shorten the file named in %s to the one in the command', async (prompt, command) => {
+  signals.mockResolvedValue({ deleteMarked: true, deleteOther: false });
+  expect((await handoff(prompt, command)).pendingDraftPath).toBeUndefined();
+  expect(signals).not.toHaveBeenCalled();
+});

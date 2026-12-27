@@ -37,6 +37,10 @@ export const FILE_DELETION_QUESTIONS = {
   deleteOther: question("Does the user ask to delete any file besides [TARGET]? Exclude files only being read, written, summarized or kept."),
 };
 
+export const DELETION_REMAINDER_QUESTIONS = {
+  otherWork: question('Does the message contain a second, separate request that would still be open after [TARGET] is deleted? Exclude confirming or reporting that deletion, thanks and reasons for deleting.'),
+};
+
 export const RESULT_QUESTIONS = {
   unfinished: question('Does this worker report that the requested task as a whole is still unfinished, failed or blocked now? Exclude resolved errors, examples, historical issues, optional next steps and discussing failure statistics.'),
 };

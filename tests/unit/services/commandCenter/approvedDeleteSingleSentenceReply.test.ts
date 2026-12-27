@@ -11,6 +11,12 @@ vi.mock('../../../../src/host/tools/dispatch/toolResolver', () => ({
   getToolResolver: () => resolverState,
 }));
 
+const signals = vi.hoisted(() => vi.fn());
+vi.mock('../../../../src/host/model/jevTurnSignals', async importOriginal => ({
+  ...(await importOriginal<typeof import('../../../../src/host/model/jevTurnSignals')>()),
+  readTurnSignals: signals,
+}));
+
 import { SessionCommandCenter } from '../../../../src/host/services/commandCenter/sessionCommandCenter';
 import {
   createForegroundWake,
@@ -98,6 +104,7 @@ describe('SessionCommandCenter + createForegroundWake single-sentence delete rec
   beforeEach(() => {
     previousDataDir = process.env.CODE_AGENT_DATA_DIR;
     previousDryRun = process.env.CODE_AGENT_NOTIFICATION_DRY_RUN;
+    signals.mockReset().mockResolvedValue({});
     dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'neo-delete-receipt-data-'));
     tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'neo-delete-receipt-files-'));
     process.env.CODE_AGENT_DATA_DIR = dataDir;
@@ -194,6 +201,8 @@ describe('SessionCommandCenter + createForegroundWake single-sentence delete rec
     artifacts?: Array<{ path: string; label: string; kind: 'file' }>;
     userInputCount?: number;
     toolCalls?: Array<{ id: string; name: string; arguments: Record<string, unknown>; observedCwd?: string }>;
+    /** The host cut this task's plan down to the first file of a longer request. */
+    hostScoped?: boolean;
   }) {
     const manager = new TestTaskManager();
     const center = new SessionCommandCenter(manager as unknown as TaskManager, {
@@ -210,6 +219,7 @@ describe('SessionCommandCenter + createForegroundWake single-sentence delete rec
       prompt: input.userText,
       workspaceScope: SCOPE,
       parentTurnId: 'turn-delete',
+      ...(input.hostScoped ? { pendingDraftPath: path.join(tempDir, input.fileNames[0]!) } : {}),
     });
     if (spawned.outcome === 'requires_choice') throw new Error('unexpected admission result');
     if (input.userInputCount) {
@@ -451,6 +461,58 @@ describe('SessionCommandCenter + createForegroundWake single-sentence delete rec
       }
     } finally {
       fs.rmSync(otherDir, { recursive: true, force: true });
+    }
+  });
+
+  // Real runs 2026-12-27: the host handed off only the deletion, then the fixed receipt ended the request.
+  it.each([
+    ['zh', '请先在前台帮我把临时草稿 FILE 删掉，然后再派一个后台任务读取工作区里的 meeting-notes.md 整理成 3 条要点写入 summary.md', { otherWork: true }],
+    ['en', 'Please delete the temp draft at FILE first, then summarize meeting-notes.md into 3 bullet points', { otherWork: true }],
+    ['unanswered', 'Please delete the temp draft at FILE first, then summarize meeting-notes.md into 3 bullet points', {}],
+  ] as const)('continues the rest of the request after a host-scoped deletion (%s)', async (_label, request, answers) => {
+    signals.mockResolvedValue(answers);
+    const target = path.join(tempDir, 'temp-draft.txt');
+    const { manager, center } = await runTrackedDelete({
+      userText: request.replace('FILE', target), fileNames: ['temp-draft.txt'], hostScoped: true,
+    });
+    try {
+      expect(manager.deliverForegroundReply).not.toHaveBeenCalled();
+      expect(manager.sendMessage).toHaveBeenCalledTimes(1);
+      const [, , options] = manager.sendMessage.mock.calls[0] as unknown as [string, undefined, {
+        turnSystemContext: string[]; allowedToolNames: string[]; deniedToolNames: string[];
+      }];
+      expect(options.allowedToolNames).toEqual(expect.arrayContaining(['delegate_task', 'Read']));
+      expect(options.allowedToolNames).not.toContain('wake_noop');
+      expect(options.deniedToolNames).not.toContain('delegate_task');
+      expect(options.turnSystemContext.join('\n')).toContain('其余要求');
+      expect(options.turnSystemContext.join('\n')).not.toContain('也不要从这一轮开始新的工作');
+      expect(signals).toHaveBeenCalledWith('user', request.replace('FILE', '[TARGET]'), { otherWork: expect.objectContaining({ type: 'noul' }) });
+      expect(center.list(SESSION_ID)[0]?.status).toBe('completed');
+    } finally {
+      center.dispose();
+    }
+  });
+
+  it('keeps the one-sentence receipt when a host-scoped request asked only for the deletion', async () => {
+    signals.mockResolvedValue({ otherWork: false });
+    const { manager, center } = await runTrackedDelete({
+      userText: `帮我把 ${path.join(tempDir, 'temp-draft.txt')} 删掉`, fileNames: ['temp-draft.txt'], hostScoped: true,
+    });
+    try {
+      expect(manager.sendMessage).not.toHaveBeenCalled();
+      expect(manager.deliverForegroundReply).toHaveBeenCalledWith(SESSION_ID, expect.objectContaining({ content: '已删除 temp-draft.txt。' }));
+    } finally {
+      center.dispose();
+    }
+  });
+
+  it('never asks about the rest of a request whose task the host did not narrow', async () => {
+    const { manager, center } = await runTrackedDelete({ userText: '帮我在后台删掉 iota.tmp', fileNames: ['iota.tmp'] });
+    try {
+      expect(signals).not.toHaveBeenCalled();
+      expect(manager.deliverForegroundReply).toHaveBeenCalledTimes(1);
+    } finally {
+      center.dispose();
     }
   });
 

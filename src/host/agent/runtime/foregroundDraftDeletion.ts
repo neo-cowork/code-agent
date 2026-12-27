@@ -1,7 +1,7 @@
 import { stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { basename, dirname, normalize } from 'node:path';
-import { FILE_DELETION_QUESTIONS } from '../../../shared/constants/jevTurnQuestions';
+import { DELETION_REMAINDER_QUESTIONS, FILE_DELETION_QUESTIONS } from '../../../shared/constants/jevTurnQuestions';
 import type { ToolCall } from '../../../shared/contract';
 import { readTurnSignals } from '../../model/jevTurnSignals';
 import { parseShellCommand } from '../../security/commandParse';
@@ -15,7 +15,7 @@ const MARKER = '[TARGET]';
 const LITERAL = /(["'`])((?:~|\$HOME)?\/[^"'`\n]+?)\1|(?<![\w./~$:-])(?:~|\$HOME)?\/[^\s"'`，。；、！？,;:!()（）「」“”]+/gu;
 
 function literalPath(raw: string, quoted?: string): string {
-  return quoted ?? raw.replace(/\.$/u, '');
+  return quoted ?? raw.replace(/[.?…]+$/u, '');
 }
 
 function absolutePath(value: string): string | undefined {
@@ -23,6 +23,18 @@ function absolutePath(value: string): string | undefined {
   if (!expanded.startsWith('/') || /[*?{}[\]$"'`\\]/u.test(expanded)) return;
   if (expanded.split('/').some(part => part === '.' || part === '..')) return;
   return normalize(expanded).replace(/\/$/u, '');
+}
+
+/**
+ * What follows `path` when the mention names it, or undefined when it names something else.
+ * Chinese prose can touch an unquoted path. The command then shows that the name ends at its extension.
+ */
+function proseAfter(raw: string, quoted: string | undefined, path: string): string | undefined {
+  const named = absolutePath(literalPath(raw, quoted));
+  if (named === path) return '';
+  if (quoted || !named?.startsWith(path) || !/\.[a-z\d]{1,8}$/iu.test(path)) return;
+  const prose = named.slice(path.length);
+  return /^\p{sc=Han}/u.test(prose) ? prose : undefined;
 }
 
 function operands(command: string): string[] | undefined {
@@ -65,6 +77,27 @@ function unbound(reason: string) {
   return undefined;
 }
 
+/** Paths stay on this machine. The classifier only sees which mention is the target. */
+function markTarget(request: string, target: string): string {
+  return request.replace(LITERAL, (raw, _quote: string | undefined, quoted: string | undefined) => {
+    const prose = proseAfter(raw, quoted, target);
+    const ending = quoted ? '' : raw.slice(literalPath(raw).length);
+    return (prose === undefined ? '[OTHER]' : MARKER + (prose && markTarget(prose, target))) + ending;
+  }).replaceAll(homedir(), '[HOME]');
+}
+
+/**
+ * Narrowing a plan to one deletion leaves the rest of the message with the host.
+ * Only an explicit no proves nothing is left. An unanswered question costs one report turn, not a dropped request.
+ */
+export async function asksBeyondDeletion(request: string, target: string): Promise<boolean> {
+  const { otherWork } = await readTurnSignals('user', markTarget(request, target), DELETION_REMAINDER_QUESTIONS);
+  logger.info('Rest of the request after a scoped deletion', {
+    reason: otherWork === undefined ? 'unanswered' : otherWork ? 'remains' : 'none',
+  });
+  return otherWork !== false;
+}
+
 export async function foregroundDraftDeletion(request: string, calls: readonly ToolCall[]) {
   const call = calls[0];
   if (calls.length !== 1 || !isBashToolName(call.name) || typeof call.arguments.command !== 'string'
@@ -73,10 +106,13 @@ export async function foregroundDraftDeletion(request: string, calls: readonly T
   if (!paths) return unbound('conflicting target');
   if (!paths.length) return unbound('no shared path');
 
-  const literals = Array.from(request.matchAll(LITERAL), match => literalPath(match[0], match[2]));
-  const candidates = new Set(literals.filter(raw => !raw.endsWith('/')).map(absolutePath)
+  const mentions = Array.from(request.matchAll(LITERAL), ([raw, , quoted]) => ({
+    literal: literalPath(raw, quoted), operand: paths.find(path => proseAfter(raw, quoted, path) !== undefined),
+  }));
+  const candidates = new Set(mentions.filter(({ literal }) => !literal.endsWith('/'))
+    .map(({ literal, operand }) => operand ?? absolutePath(literal))
     .filter((path): path is string => !!path && paths.every(p => p === path || p === dirname(path))));
-  if (!candidates.size) return unbound(literals.length ? 'conflicting target' : 'no shared path');
+  if (!candidates.size) return unbound(mentions.length ? 'conflicting target' : 'no shared path');
   if (candidates.size !== 1) return unbound('conflicting target');
   const [target] = candidates;
   try {
@@ -86,11 +122,7 @@ export async function foregroundDraftDeletion(request: string, calls: readonly T
     if ((error as NodeJS.ErrnoException).code !== 'ENOENT') return unbound('conflicting target');
   }
 
-  const marked = request.replace(LITERAL, (raw, _quote: string | undefined, quoted: string | undefined) => {
-    const path = literalPath(raw, quoted);
-    const marker = absolutePath(path) === target ? MARKER : '[OTHER]';
-    return !quoted && raw.endsWith('.') ? marker + '.' : marker;
-  }).replaceAll(homedir(), '[HOME]');
+  const marked = markTarget(request, target);
   const clause = marked.split(/[，。；！？,;.!?\n]/u).find(part => part.includes(MARKER)) ?? '';
   const { deleteMarked, deleteOther } = await readTurnSignals('user', marked, FILE_DELETION_QUESTIONS);
   if (deleteOther) return unbound('several deletions');
