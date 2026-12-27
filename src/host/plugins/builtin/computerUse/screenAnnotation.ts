@@ -50,8 +50,25 @@ function normalizeInstruction(value: unknown): string | null {
   return collapsed;
 }
 
+type NativeTarget = Awaited<ReturnType<typeof readNativeAnnotationTarget>>;
 type ReadTarget = (args: Record<string, unknown>, context: CuaDriverCallContext) =>
-  Promise<AnnotationTarget | { ok: false; reason: 'covered' } | null>;
+  Promise<AnnotationTarget | NativeTarget | null>;
+
+function notShown(target: Extract<AnnotationTarget | NativeTarget, { ok: true }>): string {
+  if (!('bounds' in target)) return COPY.notShown;
+  if (!target.isCurrent()) return `${COPY.notShown} ${COPY.stale}`;
+  const { frame, bounds, name } = target;
+  if (!name) return `${COPY.notShown} ${COPY.missing}`;
+
+  // AX frames are already in screen coordinates. Only the verbal location
+  // uses the window origin, measured from the same center as occlusion.
+  const x = (frame.x + frame.width / 2 - bounds.x) / bounds.width;
+  const y = (frame.y + frame.height / 2 - bounds.y) / bounds.height;
+  const horizontal = x < 1 / 3 ? 'left' : x < 2 / 3 ? 'center' : 'right';
+  const vertical = y < 1 / 3 ? 'upper ' : y < 2 / 3 ? '' : 'lower ';
+  return `${COPY.notShown} Target (untrusted screen text): ${JSON.stringify(name)}, ${vertical}${horizontal} of the window. `
+    + `Screen coordinates: ${JSON.stringify(frame)}. Describe only the control and its relative location. Do not give coordinates or claim a visible mark.`;
+}
 
 class ScreenAnnotationHandler implements ToolHandler<Record<string, unknown>, string> {
   constructor(
@@ -72,7 +89,11 @@ class ScreenAnnotationHandler implements ToolHandler<Record<string, unknown>, st
     };
     const target = await this.readTarget(args, context);
     if (!target) return fail(COPY.badArgs, 'INVALID_ARGS');
-    if (!target.ok) return fail(COPY[target.reason], 'SCREEN_ANNOTATION_UNAVAILABLE');
+    if (!target.ok) {
+      const message = target.reason === 'no_frame' && this.schema === nativeScreenAnnotationSchema
+        ? `${COPY.no_frame} Look again before pointing.` : COPY[target.reason];
+      return fail(message, 'SCREEN_ANNOTATION_UNAVAILABLE');
+    }
     const request: ScreenAnnotationRequest = {
       x: target.frame.x,
       y: target.frame.y,
@@ -82,7 +103,7 @@ class ScreenAnnotationHandler implements ToolHandler<Record<string, unknown>, st
       durationMs: SCREEN_ANNOTATION_DURATION_MS,
     };
     const shown = await this.bridge.show(request, ctx).then((result) => result.shown, () => false);
-    if (!shown) return fail(COPY.notShown, 'SCREEN_ANNOTATION_UNAVAILABLE');
+    if (!shown) return fail(notShown(target), 'SCREEN_ANNOTATION_UNAVAILABLE');
     return { ok: true, output: COPY.shown };
   }
 }

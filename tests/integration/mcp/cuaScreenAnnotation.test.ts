@@ -84,14 +84,15 @@ describe('native point_on_screen through ToolExecutor and stdio', () => {
       .toMatchObject({ success: true });
   }
 
-  function point(elementIndex = 2, owner = options) {
+  function point(elementIndex = 2, owner = options, shown = true, beforeAck?: () => void) {
     return executor.execute('point_on_screen', { ...windowArgs, element_index: elementIndex, instruction: 'Click Sign in.' }, {
       ...owner,
       emitEvent(type, data) {
         if (type !== 'screen_annotation') return;
         annotations.push(data);
         if (process.env.CUA_ANNOTATION_TEST_TRACE === '1') console.info(JSON.stringify({ type, data }));
-        settleScreenAnnotation((data as Extract<AgentEvent, { type: 'screen_annotation' }>['data']).id, true);
+        beforeAck?.();
+        settleScreenAnnotation((data as Extract<AgentEvent, { type: 'screen_annotation' }>['data']).id, shown);
       },
     });
   }
@@ -109,6 +110,53 @@ describe('native point_on_screen through ToolExecutor and stdio', () => {
       phase: 'show', id: expect.any(String), ...signIn, caption: 'Click Sign in.', durationMs: 5000,
     }]);
     expect(calls()).toEqual(['list_apps', 'get_window_state', 'list_windows', 'list_apps']);
+  });
+
+  it('reports the observed Sign in button in screen coordinates when the mark is not shown', async () => {
+    await install();
+    await look();
+    const result = await point(2, options, false);
+    expect(annotations).toEqual([expect.objectContaining(signIn)]);
+    expect(result).toMatchObject({ success: false, metadata: { code: 'SCREEN_ANNOTATION_UNAVAILABLE' } });
+    expect(result.error).toContain('The mark was not shown.');
+    expect(result.error).toContain('"Sign in"');
+    expect(result.error).toContain('upper left of the window');
+    expect(result.error).toContain(`Screen coordinates: ${JSON.stringify(signIn)}`);
+    // The window origin must not be added to the frame a second time.
+    expect(result.error?.match(/-?\d+(?:\.\d+)?/g)?.map(Number)).toEqual([10, 40, 80, 24]);
+    expect(calls()).toEqual(['list_apps', 'get_window_state', 'list_windows', 'list_apps']);
+  });
+
+  it('uses the current element role and location, never the caption or a field value', async () => {
+    await install();
+    state({ elements: [{ element_index: 2, role: 'AXTextField', value: 'private field',
+      frame: { x: 170, y: 100, w: 30, h: 20 } }] });
+    await look();
+    const result = await point(2, options, false);
+    expect(result.error).toContain('AXTextField');
+    expect(result.error).toContain('lower right of the window');
+    expect(result.error).not.toMatch(/Sign in|private field/);
+  });
+
+  it('requests another look without giving a position for an unresolvable target', async () => {
+    await install();
+    state({ elements: [{ element_index: 2, label: 'Sign in', role: 'AXButton' }] });
+    await look();
+    const result = await point(2, options, false);
+    expect(result).toMatchObject({ success: false, error: expect.stringMatching(/look again/i) });
+    expect(result.error).not.toMatch(/\d|Sign in|left|right|coordinates/i);
+    expect(annotations).toEqual([]);
+  });
+
+  it('withholds the position if the observation expires while waiting for the overlay', async () => {
+    await install();
+    await look();
+    const result = await point(2, options, false, () => {
+      vi.spyOn(Date, 'now').mockReturnValue(Date.now() + CUA_OBSERVATION_TTL_MS + 1);
+    });
+    expect(annotations).toEqual([expect.objectContaining(signIn)]);
+    expect(result).toMatchObject({ success: false, error: expect.stringMatching(/not shown.*look at the window again/i) });
+    expect(result.error).not.toMatch(/\d|Sign in|left|right|coordinates/i);
   });
 
   it.each([
@@ -249,6 +297,8 @@ describe('native point_on_screen through ToolExecutor and stdio', () => {
       expect(block).toMatch(bounds);
       expect(block).toMatch(language);
       expect(block).toContain('English request = English');
+      expect(block).toContain('control name and relative location');
+      expect(block).toContain('never coordinates or offsets');
     }
   });
 

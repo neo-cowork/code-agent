@@ -17,13 +17,14 @@ type Rect = Extract<AnnotationTarget, { ok: true }>['frame'];
 type Target = { pid?: number; windowId?: number };
 type Owner = Pick<CuaDriverCallContext, 'sessionId' | 'runId' | 'agentId'>;
 type Identity = { source: 'apps' | 'windows'; name: string };
+type ObservedControl = { frame: Rect; name?: string };
 type Look = {
   generation: string;
   snapshotId: string;
   expiresAt: number;
   bounds?: Rect;
   identity?: Identity;
-  frames: Map<number, Rect | undefined>;
+  controls: Map<number, ObservedControl | undefined>;
 };
 type Session = {
   looks: Map<string, { target: Target; look?: Look }>;
@@ -56,6 +57,15 @@ function rect(value: unknown, element = false): Rect | undefined {
   if (finite(x) && finite(y) && finite(width) && finite(height) && width > 0 && height > 0) {
     return { x, y, width, height };
   }
+}
+
+function observedControl(ax: RecordValue): ObservedControl | undefined {
+  const frame = rect(ax.frame, true);
+  if (!frame) return;
+  // Keep a short identifier from this exact look. Never use editable values.
+  const role = typeof ax.role === 'string' && /^AX\w{1,64}$/.test(ax.role) ? ax.role : undefined;
+  const label = typeof ax.label === 'string' && ax.label.length <= 128 ? ax.label.trim() : '';
+  return { frame, name: label && role !== 'AXSecureTextField' ? label : role };
 }
 
 function remember<K, V>(map: Map<K, V>, key: K, value: V, limit: number): void {
@@ -135,18 +145,18 @@ export async function trackCuaNativeAnnotation<T extends ToolResult | null>(
     const raw = record(result?.metadata?.mcpStructuredContent);
     if (result?.success && !context?.abortSignal?.aborted && generation === getGeneration()
       && typeof raw?.snapshot_id === 'string' && raw.snapshot_id.trim()) {
-      const frames = new Map<number, Rect | undefined>();
+      const controls: Look['controls'] = new Map();
       if (Array.isArray(raw.elements)) {
         for (const element of raw.elements.slice(0, MAX_ELEMENTS_PER_LOOK)) {
           const ax = record(element);
           if (typeof ax?.element_index === 'number' && Number.isSafeInteger(ax.element_index)) {
-            frames.set(ax.element_index, frames.has(ax.element_index) ? undefined : rect(ax.frame, true));
+            controls.set(ax.element_index, controls.has(ax.element_index) ? undefined : observedControl(ax));
           }
         }
       }
       entry.look = {
         generation, snapshotId: raw.snapshot_id, expiresAt: Date.now() + CUA_OBSERVATION_TTL_MS,
-        bounds: rect(raw.window_bounds), identity, frames,
+        bounds: rect(raw.window_bounds), identity, controls,
       };
     }
     return result;
@@ -178,7 +188,11 @@ function contains(bounds: Rect, x: number, y: number): boolean {
 
 export async function readNativeAnnotationTarget(
   context: CuaDriverCallContext, pid: number, windowId: number, elementIndex: number,
-): Promise<AnnotationTarget | { ok: false; reason: 'covered' }> {
+): Promise<
+  | ({ ok: true; bounds: Rect; isCurrent: () => boolean } & ObservedControl)
+  | Extract<AnnotationTarget, { ok: false }>
+  | { ok: false; reason: 'covered' }
+> {
   const session = sessions.get(context.sessionId);
   const key = lookKey(context, { pid, windowId });
   const look = session?.looks.get(key)?.look;
@@ -186,9 +200,10 @@ export async function readNativeAnnotationTarget(
   if (!look?.bounds || !look.identity || !session) return stale;
   const { getMCPClient } = await import('./mcpClient');
   const client = getMCPClient();
-  const isCurrent = () => !context.abortSignal?.aborted && sessions.get(context.sessionId) === session
-    && session.looks.get(key)?.look === look && Date.now() <= look.expiresAt
+  const isLive = () => !context.abortSignal?.aborted && sessions.get(context.sessionId) === session
+    && Date.now() <= look.expiresAt
     && client.getServerConnectionGeneration(CUA_DRIVER_SERVER_NAME) === look.generation;
+  const isCurrent = () => isLive() && session.looks.get(key)?.look === look;
   if (!isCurrent()) return stale;
   const wrongWindow = () => {
     // Do not let this look become usable again if the window later reappears.
@@ -219,9 +234,10 @@ export async function readNativeAnnotationTarget(
       : (await list('list_apps', {}))?.find((app) => app.pid === pid)?.name;
     if (!isCurrent()) return stale;
     if (typeof name !== 'string' || name.trim() !== look.identity.name) return wrongWindow();
-    if (!look.frames.has(elementIndex)) return { ok: false, reason: 'missing' };
-    const frame = look.frames.get(elementIndex);
-    if (!frame) return { ok: false, reason: 'no_frame' };
+    if (!look.controls.has(elementIndex)) return { ok: false, reason: 'missing' };
+    const control = look.controls.get(elementIndex);
+    if (!control) return { ok: false, reason: 'no_frame' };
+    const { frame } = control;
     const centerX = frame.x + frame.width / 2;
     const centerY = frame.y + frame.height / 2;
     if (!contains(bounds, centerX, centerY)) return { ok: false, reason: 'no_frame' };
@@ -232,8 +248,11 @@ export async function readNativeAnnotationTarget(
       return visible(other) && finite(other.z_index) && other.z_index > z
         && !!otherBounds && contains(otherBounds, centerX, centerY);
     })) return { ok: false, reason: 'covered' };
-    session.looks.delete(key);
-    return { ok: true, frame };
+    // Consume the look before drawing. A new look or action while the bridge
+    // waits for its acknowledgement also invalidates any verbal directions.
+    const consumed = { target: { pid, windowId } };
+    session.looks.set(key, consumed);
+    return { ok: true, ...control, bounds, isCurrent: () => isLive() && session.looks.get(key) === consumed };
   } catch {
     return stale;
   }
