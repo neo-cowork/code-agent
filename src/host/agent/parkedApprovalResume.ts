@@ -31,11 +31,9 @@ import {
 } from '../runtime/ledgerToolExecution';
 import {
   classifyParkedToolApprovalForSurvival,
-  hashLedgerFormArgs,
   isSurvivalShapedPayload,
   parseParkedApprovalPayload,
 } from './parkedApprovalSurvival';
-import { sanitizeToolCallsForHistory } from './messageHandling/converter';
 import { NL_RULE_K2_TEXT } from '../../shared/nlRuleRestate';
 import { closeSessionParkedRun, sessionHasPendingToolApproval } from './parkedApprovalRunClosure';
 import { restoreParkedFileRead } from './parkedApprovalFileRead';
@@ -60,6 +58,7 @@ export interface ParkedApprovalResumePorts extends LedgerToolExecutionPorts {
 }
 
 export type ParkedApprovalResumeOutcome =
+  /** 没有可恢复的待批行：调用方可以收口。台账开着却读失败回 retry，不走这里。 */
   | { handled: false }
   | { handled: true; status: 'executed'; resultRef: string }
   /** 批准的动作没执行（工具未派发即失败，台账已落失败结果）：别让调用方当「已执行」回报。 */
@@ -68,6 +67,9 @@ export type ParkedApprovalResumeOutcome =
   | { handled: true; status: 'already_present'; resultRef: string }
   | { handled: true; status: 'lost_race' | 'retry' }
   | { handled: true; status: 'closed'; reason: 'expired_after_restart_24h' | 'args_unavailable' | 'run_ended_after_restart' | 'unattended_budget_used_up' };
+
+/** 台账这一次读失败（例如被锁）：什么都没裁决，行留着 pending，请用户再点一次。 */
+const LEDGER_UNAVAILABLE = { handled: true, status: 'retry' } as const;
 
 function defaultPorts(nowFn: () => number): ParkedApprovalResumePorts | null {
   let repo: PendingApprovalRepository;
@@ -171,7 +173,7 @@ export async function resumeSurvivingParkedApproval(input: {
     row = ports.repo.getById(input.requestId);
   } catch {
     logger.warn('Approval lookup failed', { requestId: input.requestId });
-    return { handled: false };
+    return LEDGER_UNAVAILABLE;
   }
   const payload = row?.kind === 'tool_approval' && parseParkedApprovalPayload(row.payloadJson);
   const sessionId = payload && (payload.sessionId ?? payload.argsRef?.sessionId);
@@ -189,7 +191,7 @@ export async function resumeSurvivingParkedApproval(input: {
   const outcome = await resumeWithPorts(input, now, ports);
   // 行已收口（执行过 / 已有结果 / 拒绝 / 作废）且该会话没有别的待批行：run 不会再被推进，
   // 把 waiting 的 root run 收成 cancelled，别让会话永远投影成 running。不续跑（A′）。
-  if (outcome.handled && outcome.status !== 'lost_race') {
+  if (outcome.handled && outcome.status !== 'lost_race' && outcome.status !== 'retry') {
     await closeRunAfterOutcome(ports, input.requestId, now);
   }
   return outcome;
@@ -303,7 +305,8 @@ async function resumeWithPorts(
   try {
     row = repo.getById(input.requestId);
   } catch {
-    return { handled: false };
+    logger.warn('Approval lookup failed', { requestId: input.requestId });
+    return LEDGER_UNAVAILABLE;
   }
   if (row?.kind !== 'tool_approval' || row.status !== 'pending') {
     return { handled: false };
@@ -317,12 +320,21 @@ async function resumeWithPorts(
   const verdict = classifyParkedToolApprovalForSurvival({ payload, now, messages });
   if (!verdict.survive) {
     // 重启 hydrate 本应已收口；迟到到达这里就按同一理由补收（pending-only，幂等）。
-    repo.resolve({
+    const changes = repo.resolve({
       id: input.requestId,
       status: 'rejected',
       feedback: `Auto-rejected after restart: ${verdict.reason}`,
       resolvedAt: now,
     });
+    if (changes === 0) return { handled: true, status: 'lost_race' };
+    if (verdict.detail === 'args_changed') {
+      await rejectLedgerToolApproval(ports, {
+        messages,
+        toolCallId: payload.argsRef.toolCallId,
+        sessionId,
+        reason: 'approval rejected: ledger args changed after restart (args_unavailable)',
+      });
+    }
     logger.warn('Surviving parked approval turned out non-survivable on click', {
       requestId: input.requestId,
       reason: verdict.reason,
@@ -369,9 +381,6 @@ async function resumeWithPorts(
     return deny('rejected by user after restart', permissionDenialError(payload.tool, 'user').modelText);
   }
 
-  // 指纹复算（执行前置）：台账 args 重算 canonical 哈希，与停车时落盘的指纹比对——
-  // 点的是 A、台账变出了 B（截断/漂移）就绝不执行（args_unavailable）。
-  // 会话的 run 已停靠（guard_halt）、无在飞写入者，这一读就是点击时刻的权威快照。
   const persisted = messages.find((message) => (
     message.role === 'assistant'
     && message.toolCalls?.some((call) => call.id === toolCallId)
@@ -380,19 +389,6 @@ async function resumeWithPorts(
   if (!persisted || !ledgerCall) {
     return deny('Auto-rejected after restart: args_unavailable', 'approval rejected: ledger args unavailable after restart');
   }
-  const recomputedFingerprint = hashLedgerFormArgs(
-    sanitizeLedgerArgsForFingerprint(ledgerCall.name, ledgerCall.arguments),
-  );
-  if (recomputedFingerprint !== verdict.argsFingerprint) {
-    logger.warn('Surviving parked approval fingerprint mismatch', { requestId: input.requestId, toolCallId });
-    return deny(
-      'Auto-rejected after restart: args_unavailable',
-      'approval rejected: ledger args changed after restart (args_unavailable)',
-      'closed',
-      'args_unavailable',
-    );
-  }
-
   // 台账已有结果（崩溃前其实执行过 / 别的路径补过）：收口为 approved 并注明未重放。
   const existingEvidence = toolResultEvidence(messages, toolCallId);
   if (existingEvidence) {
@@ -494,12 +490,4 @@ async function resumeWithPorts(
     toolCallId,
   });
   return { handled: true, status: 'executed', resultRef: outcome.resultRef };
-}
-
-function sanitizeLedgerArgsForFingerprint(
-  toolName: string,
-  args: Record<string, unknown>,
-): Record<string, unknown> {
-  // 与 computeLedgerArgsSurvival 同一账本形（sanitize 幂等：台账 args 本就是 sanitize 过的）。
-  return sanitizeToolCallsForHistory([{ id: 'resume-fingerprint-probe', name: toolName, arguments: args }])?.[0]?.arguments ?? args;
 }

@@ -214,7 +214,7 @@ class AgentLoop {
 | Tool required fields | 工具执行前检查 schema required 字段，缺字段时直接返回可被模型理解的 parse/required-field 反馈，让模型按 schema 重调，而不是进入 handler 后报模糊错误 | `src/host/tools/toolExecutor.ts` |
 | Tool result recovery | auto-loaded retry 和已恢复失败不参与“工具报错”判定；真实失败有复制错误和从此重试 action，复用 session fork 路径 | `src/renderer/utils/toolExecutionPresentation.ts` |
 | Bash result trust | Bash 长输出展示层保留头尾和最终进度帧；Bash metadata 里非 0 `exitCode` 会让 UI 标出“判定可能不可靠”，即使工具 result 被标成 success | `ToolCallDisplay/bashOutputPreview.ts`、`statusLabels.ts` |
-| Compaction stuck guard | auto-compaction 成功插入 summary block 后重新估算 raw tokens；若连续多次仍超过绝对 token 或 warning ratio 阈值，则暂停 `_autoCompactPaused`，并注入 `<context-window-too-small>` 提示模型收窄范围 | `src/host/agent/runtime/contextAssembly/compression.ts` |
+| Compaction stuck guard | auto-compaction 成功插入 summary block 后重新估算 raw tokens；若连续多次仍超过绝对 token 或 warning ratio 阈值，则不再付费摘要，只走免费的三级收缩（`CONTEXT_SHRINK_LEVELS`）。三级都压不到目标以下才暂停 `_autoCompactPaused`（持续到本次运行结束），注入一次 `<context-window-too-small>`，先说明已保留最近几轮再给建议，请求照常发出；provider 拒绝且重试级数用完才结束本轮 | `src/host/agent/runtime/contextAssembly/compression.ts`、`inferenceContextRecovery.ts` |
 | AutoCompressor runtime state | `AutoContextCompressor` 只保留压力配置、token threshold、compaction 统计和 wrap-up；测试覆盖这组仍被生产消费的状态接口 | `tests/unit/context/autoCompressor.test.ts` |
 
 边界：

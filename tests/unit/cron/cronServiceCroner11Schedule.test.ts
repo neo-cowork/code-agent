@@ -11,6 +11,18 @@
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import { f15 } from '../../../scripts/e2e-core/cronFlow';
+import type { AttemptEnv } from '../../../scripts/e2e-core/types';
+
+const sendMessage = vi.hoisted(() => vi.fn());
+vi.mock('../../../src/host/channels/channelManager', () => ({
+  getChannelManager: () => ({
+    on: vi.fn(), removeListener: vi.fn(),
+    getAllAccounts: () => [{ id: 'local', type: 'feishu', name: 'test' }],
+    sendMessage,
+  }),
+}));
+
 const dbState = vi.hoisted(() => ({
   cronRows: [] as unknown[],
   lastRunAtByJob: {} as Record<string, number | null>,
@@ -27,7 +39,7 @@ const automationState = vi.hoisted(() => ({
 
 const CRON_EXECUTION_COLUMNS = [
   'id', 'job_id', 'session_id', 'status', 'scheduled_at', 'started_at',
-  'completed_at', 'duration', 'result', 'error', 'retry_attempt', 'exit_code',
+  'completed_at', 'duration', 'result', 'error', 'retry_attempt', 'exit_code', 'trigger_json', 'cost_usd', 'flat_fee', 'push_note',
 ] as const;
 
 vi.mock('../../../src/host/services/core/databaseService', () => ({
@@ -229,5 +241,74 @@ describe('CronService 调度（croner 11）', () => {
     }).format(new Date(next));
     expect(newYorkClock).toBe('09:00');
     await service.shutdown();
+  });
+});
+
+describe('F15 自动调度与模拟投递', () => {
+  it.each(['off', 'accepted', 'rejected'])('%s', async (mode) => {
+    vi.useFakeTimers();
+    // 固定随机源，产品错峰窗口内取 0ms，保留真实 croner 回调。
+    const random = vi.spyOn(Math, 'random').mockReturnValue(0);
+    const due = Date.parse('2027-01-04T09:00:00+08:00');
+    vi.setSystemTime(due - 60_000);
+    const service = new CronService();
+    const prompt = '每周一早上 9 点帮我整理周报';
+    const resultChannel = mode === 'off' ? undefined : 'feishu:oc_test';
+    const report = '本周周报：完成搜索优化，下周计划发布。';
+    sendMessage.mockReset().mockResolvedValue({ success: mode === 'accepted' });
+    // 只替换模型动作，继续用产品的推送、落库、计时和执行 ID。
+    const runtime = service as unknown as {
+      executeAction: ExecuteAction;
+      deliverCronResult: (job: CronJobDefinition, text: string, id?: string) => Promise<void>;
+    };
+    const execute = vi.fn<ExecuteAction>(async (job, _action, _timeout, id) => {
+      await runtime.deliverCronResult(job, report, id);
+      return { sessionId: 'local-session', digest: { summary: report, artifacts: [] } };
+    });
+    runtime.executeAction = execute;
+    try {
+      const job = await service.createJob({
+        name: prompt, enabled: true, resultChannel, scheduleType: 'cron',
+        schedule: { type: 'cron', expression: '0 9 * * 1', timezone: 'Asia/Shanghai' },
+        action: { type: 'agent', agentType: 'default', prompt },
+      });
+      expect(service.getJob(job.id)?.nextRunAt).toBe(due);
+      await vi.advanceTimersByTimeAsync(59_999);
+      expect(execute).not.toHaveBeenCalled();
+      expect(dbState.executionRows).toHaveLength(0);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(execute).toHaveBeenCalledTimes(1);
+      const id = execute.mock.calls[0][3];
+      expect(id).toBeTruthy();
+      await vi.waitFor(() => expect(dbState.executionRows[0]?.status).toBe('completed'));
+      expect(dbState.executionRows).toMatchObject([{
+        id, job_id: job.id, status: 'completed', scheduled_at: due, started_at: due, session_id: 'local-session',
+      }]);
+      const note = vi.fn();
+      const env = {
+        scratch: { createdJobId: job.id, executionId: id, priorExecutionIds: [] },
+        server: { workspace: '' }, note,
+        readDb: async () => ({ data: {
+          cronJobs: [{ id: job.id, enabled: 1, result_channel: resultChannel }],
+          cronExecutions: dbState.executionRows, pendingApprovals: [],
+        } }),
+      } as unknown as AttemptEnv;
+      await f15.steps[3].run(env);
+      await f15.steps[4].run(env);
+      if (mode === 'rejected') {
+        await expect(f15.steps[5].run(env)).rejects.toThrow('没有成功推送回执');
+      } else {
+        await f15.steps[5].run(env);
+        expect(note).toHaveBeenCalledWith(expect.stringContaining(mode === 'off' ? '推送不适用' : '推送成功'));
+      }
+      await vi.advanceTimersByTimeAsync(due + 510 * 60_000 - Date.now()); // 同周一 17:30
+      expect(execute).toHaveBeenCalledTimes(1);
+      expect(dbState.executionRows).toHaveLength(1);
+      expect(sendMessage).toHaveBeenCalledTimes(resultChannel ? 1 : 0);
+      if (resultChannel) expect(sendMessage).toHaveBeenCalledWith('local', 'oc_test', report);
+    } finally {
+      random.mockRestore();
+      await service.shutdown();
+    }
   });
 });

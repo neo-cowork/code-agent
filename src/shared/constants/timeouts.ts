@@ -200,6 +200,10 @@ export const INTERACTION_TIMEOUTS = {
   WAKE_OWNER_WAIT: 35_000,
   WAKE_OWNER_POLL: 250,
   WAKE_APPROVAL_RECHECK: 30_000,
+  /** Feishu card.action.trigger callback must reply within 3s; cap synchronous wait below that. */
+  FEISHU_CARD_CALLBACK_ACK_MS: 2_000,
+  /** Feishu refuses to edit a message older than 14 days; stop retrying its card after that. */
+  FEISHU_CARD_PATCH_WINDOW_MS: 1_209_600_000,
   /** cron/heartbeat 及断线续跑的停车审批无人应答降级期限（30 分钟）；channel/voice 仍走 24h 兜底。 */
   UNATTENDED_PARKED_APPROVAL_DEGRADE: 1_800_000,
   /** Pending mail drafts remain available for seven days from creation. */
@@ -583,7 +587,7 @@ export function getBrowserWaitForUserLimitMs(): number {
 // 再决定是否重试），否则模型把超时当失败直接重试会重复发送/重复创建（mail_send、
 // github_pr、calendar_create_event 等）。只读工具重试安全，不在此列。
 const TOOL_EXECUTION_OUTCOME_UNKNOWN_NAMES = [
-  'mail_send', 'github_pr', 'jira',
+  'mail_send', 'github_pr', 'jira', 'reply_to_event',
   'calendar_create_event', 'calendar_update_event', 'calendar_delete_event',
   'reminders_create', 'reminders_update', 'reminders_delete', 'tmeetmeetingcreate',
   'write_file', 'append_file', 'edit_file',
@@ -938,7 +942,7 @@ export const LIVE_MODEL_CATALOG_TIMEOUTS = {
 } as const;
 
 export const DEMO_TRIAL = { responseMs: 3000, pollMs: 80 } as const;
-export const DEMO_OBSERVATION = { limitMs: 10 * 60_000, refreshMs: 400 } as const;
+export { default as DEMO_OBSERVATION } from './demoTiming.json';
 
 export const BROWSER_HOST_TIMEOUTS = {
   job: 120_000,

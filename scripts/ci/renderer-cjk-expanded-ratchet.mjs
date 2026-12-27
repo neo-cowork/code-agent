@@ -409,17 +409,23 @@ function runCli() {
         errors.push(`${hit.location} [${hit.symbol}] ${hit.literal.replace(/\r?\n/g, '\\n')} current=${hit.count} > baseline=${allowed} 请移入 src/renderer/i18n/`);
       }
     }
-    if (!updateBaseline) {
-      for (const [key, entry] of entries) {
-        const current = findings.get(key)?.count ?? 0;
-        if (current < entry.count) errors.push(`基线过期：${key} current=${current} < baseline=${entry.count} 请用 --update-baseline`);
+    const removed = { todo: 0, exempt: 0 };
+    for (const [key, entry] of entries) {
+      const current = findings.get(key)?.count ?? 0;
+      if (current >= entry.count) continue;
+      removed[entry.status] += entry.count - current;
+      if (!updateBaseline) {
+        errors.push(`基线过期：${key} status=${entry.status} current=${current} < baseline=${entry.count} 请用 --update-baseline`);
       }
     }
     if (errors.length) {
       if (updateBaseline) errors.unshift('--update-baseline 拒绝上调基线或新增命中文件');
       throw new Error(errors.join('\n'));
     }
-    if (updateBaseline) writeBaseline(baselinePath, findings, entries);
+    if (updateBaseline) {
+      writeBaseline(baselinePath, findings, entries);
+      console.log(`Removed baseline occurrences: todo=${removed.todo}, exempt=${removed.exempt}`);
+    }
     console.log(`[renderer-cjk-expanded-ratchet] ✓ ${findings.size} 条与基线一致`);
   } catch (error) {
     console.error(`[renderer-cjk-expanded-ratchet] ✗ ${error instanceof Error ? error.message : String(error)}`);

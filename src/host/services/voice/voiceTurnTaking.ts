@@ -35,7 +35,7 @@ function normalized(text: string): string {
   return text.trim().replace(/\s+/g, '').replace(/[，,。.!！？?]+$/g, '');
 }
 
-function isAcknowledgement(text: string): boolean {
+export function isAcknowledgement(text: string): boolean {
   return ACKNOWLEDGEMENT.test(text.replace(/[，,。.!！]/g, ''));
 }
 
