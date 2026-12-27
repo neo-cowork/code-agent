@@ -251,7 +251,8 @@ if (process.platform === 'darwin') {
     expect(read.draft.steps).toHaveLength(3);
     expect(read.draft.steps[0].cells.after).toEqual({ text: 'Check total', origin: 'edited' });
     expect(read.draft.steps[0].value?.source).toBe('fixed');
-    expect(read.readiness).toEqual({ missing: [], trialReady: false });
+    // Ready for a trial: the texts are chosen and the copy is saved last. Enabling still needs the trial.
+    expect(read.readiness).toEqual({ missing: [], trialReady: true });
     expect(await confirmSkillDraft(draftId)).toEqual({ success: false, error: 'DEMO_TRIAL_REQUIRED' });
     expect(await readFile(join(getSkillDraftsDir(), draftId, 'steps.json'), 'utf8')).not.toContain('file://');
   });

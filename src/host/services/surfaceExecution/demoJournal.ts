@@ -85,6 +85,17 @@ export class DemoJournal {
 }
 
 export async function installedDemos(origin: string, workspace: string, only?: string) {
+  return installed(id => id.startsWith('browser-steps-'), draft => draft.siteOrigin === origin, workspace, only);
+}
+
+/** Enabled Excel skills belong to no site: the draft names the app instead. */
+export async function installedDesktopDemos(workspace: string, only?: string) {
+  return installed(id => id.startsWith('desktop-steps-'), draft => !draft.siteOrigin && !!draft.desktopSource,
+    workspace, only);
+}
+
+async function installed(named: (id: string) => boolean, bound: (draft: DemoDraft) => boolean,
+  workspace: string, only?: string) {
   const root = getSkillsDir().user.new;
   const entries = await readdir(root, { withFileTypes: true }).catch((error: NodeJS.ErrnoException) => {
     if (error.code !== 'ENOENT') throw error;
@@ -95,14 +106,14 @@ export async function installedDemos(origin: string, workspace: string, only?: s
   await repository.initialize();
   for (const item of entries) {
     const id = item.name;
-    if (!item.isDirectory() || !id.startsWith('browser-steps-') || (only && id !== only)) continue;
+    if (!item.isDirectory() || !named(id) || (only && id !== only)) continue;
     if (!(getProjectSkillPreferenceStore(workspace).getOverride(id) ?? repository.isSkillEnabled(id))) continue;
     const dir = join(root, id);
     const path = join(dir, 'runs.json');
     try {
       const raw = await readFile(join(dir, 'steps.json'));
       const draft = JSON.parse(raw.toString()) as DemoDraft;
-      if (draft.siteOrigin !== origin) continue;
+      if (!bound(draft)) continue;
       const skill: DemoSkill = { id, version: 0, summary: '' };
       const history = JSON.parse(await readFile(path, 'utf8').catch((error: NodeJS.ErrnoException) => {
         if (error.code !== 'ENOENT') throw error;

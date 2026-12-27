@@ -1,4 +1,4 @@
-import type { DesktopSource, DesktopStep } from './desktopDemo';
+import { isFormulaText, type DesktopReadback, type DesktopSource, type DesktopStep } from './desktopDemo';
 import type { DemoControl, DemoStep } from './demoObservation';
 
 export const demoColumns = ['action', 'before', 'after', 'mismatch'] as const;
@@ -30,7 +30,7 @@ export type DemoDraft = {
 };
 
 export function demoReadiness(draft: DemoDraft) {
-  const missing: Array<{ source: string } | { step: number } | { success: true }> = [];
+  const missing: Missing[] = [];
   const { downloadEvent } = draft;
   draft.steps.forEach(({ value, cells }, index) => {
     if (value?.required) {
@@ -52,13 +52,25 @@ export function demoReadiness(draft: DemoDraft) {
     !draft.steps.some(row => row.kind === 'download' && row.events.includes(downloadEvent)))) {
     missing.push({ success: true });
   }
-  return { trialReady: !draft.desktopSource && missing.length === 0, missing };
+  // An Excel trial works on a copy and ends by saving it. It writes text only.
+  if (draft.desktopSource && draft.steps.length) {
+    if (draft.steps.at(-1)?.kind !== 'copy') missing.push({ copy: true });
+    draft.steps.forEach(({ kind, value }, index) => {
+      if (kind === 'cell' && value?.source === 'fixed' && isFormulaText(value.candidate ?? '')) {
+        missing.push({ formula: index + 1 });
+      }
+    });
+  }
+  return { trialReady: missing.length === 0, missing };
 }
+
+type Missing = { source: string } | { step: number } | { success: true } | { copy: true } | { formula: number };
 
 export type TrialStep = {
   step: number;
   verdict: 'ok' | 'intercepted' | 'ambiguous' | 'notFound' | 'noResponse' | 'mismatch' |
-    'noTable' | 'badFile' | 'noDownload' | 'wrongPage' | 'failed' | 'unsafe';
+    'noTable' | 'badFile' | 'noDownload' | 'wrongPage' | 'failed' | 'unsafe' |
+    'window' | 'nameTaken' | 'unidentified' | 'touched' | 'lost' | 'permission' | 'stopped';
   count?: number;
   pageRows?: number;
   fileRows?: number;
@@ -67,6 +79,11 @@ export type DemoTrial = {
   passed: boolean;
   results: TrialStep[];
   intercepted: number;
+  /** Set when the steps ran on a copy of an Excel workbook. */
+  readback?: DesktopReadback;
+  /** A stop before the first step. Later stops name their step in the results. */
   error?: 'DEMO_NOT_READY' | 'DEMO_RECORDING' | 'DEMO_NO_TAB' | 'DEMO_WRONG_SITE' |
-    'DEMO_UNSAFE' | 'DEMO_BUSY' | 'DEMO_VALUES' | 'DEMO_UNAVAILABLE';
+    'DEMO_UNSAFE' | 'DEMO_BUSY' | 'DEMO_VALUES' | 'DEMO_UNAVAILABLE' |
+    'DEMO_FILE' | 'DEMO_PERMISSION' | 'DEMO_NAME_TAKEN' | 'DEMO_WINDOW' | 'DEMO_UNIDENTIFIED' |
+    'DEMO_LOST' | 'DEMO_COPY_OPEN';
 };
