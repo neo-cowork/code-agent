@@ -83,6 +83,7 @@ export class BackgroundTaskLedger {
       failure: cloneFailure(input.failure ?? existing?.failure),
       leftoverPaths: input.leftoverPaths ?? existing?.leftoverPaths,
       deletePrivacyFolder: input.deletePrivacyFolder ?? existing?.deletePrivacyFolder,
+      ...((input.sentActions ?? existing?.sentActions) ? { sentActions: true } : {}),
       metadata: cloneMetadata(input.metadata ?? existing?.metadata),
       events: existing?.events.map(cloneTaskEvent) ?? [],
       outputRefs: existing?.outputRefs.map(cloneOutputRef) ?? [],

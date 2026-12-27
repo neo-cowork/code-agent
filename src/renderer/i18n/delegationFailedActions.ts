@@ -13,6 +13,9 @@ export const delegationFailedActionsZh = {
     retryDraft: '请重新做一下刚才失败的任务：{task}',
     cancelledRetryDraft: '请重新做一下我刚才取消的任务：{task}',
     retryBusy: '请等当前任务完成后再重试',
+    retryCheckFirst: '这个任务停下前已经点过、按过键或输入过内容。重试前请先看一下目标窗口或页面，确认刚才的操作有没有生效。',
+    retryConfirm: '已查看，重试',
+    retryCancel: '先不重试',
   },
 };
 
@@ -27,5 +30,8 @@ export const delegationFailedActionsEn = {
     retryDraft: 'Please redo the task that just failed: {task}',
     cancelledRetryDraft: 'Please redo the task I just cancelled: {task}',
     retryBusy: 'Wait for the current task to finish',
+    retryCheckFirst: 'This task already clicked, pressed keys or typed before it stopped. Before retrying, check the target window or page to see whether those actions took effect.',
+    retryConfirm: 'Checked, retry',
+    retryCancel: 'Not now',
   },
 };

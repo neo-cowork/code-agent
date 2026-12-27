@@ -783,7 +783,7 @@ export class SessionCommandCenter {
     }
     if (event.type === 'tool_call_end') {
       const result = event.data as ToolResult;
-      this.executedActions.recordEnd(taskId, result.toolCallId, wasActionExecuted(result));
+      this.executedActions.recordEnd(taskId, result.toolCallId, wasActionExecuted(result), result.metadata?.outputPath);
       const tool = this.toolNamesByCallId.get(`${taskId}:${result.toolCallId}`);
       if (tool === 'screenshot' && !task.nonScreenshotToolSeen && (task.screenshotCallCount ?? 0) <= 1
         && isBuiltInScreenshotAnalysisResult(result)) {

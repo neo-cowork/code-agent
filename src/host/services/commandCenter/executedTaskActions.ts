@@ -1,9 +1,14 @@
+import path from 'path';
 import { CUA_READONLY_TOOLS } from '../../mcp/cuaSessionLock';
+import { getModifiedFilePath, isFileMutationTool } from '../../agent/runtime/toolArtifactRepairPolicy';
+import { canonicalizeWorkspacePath } from '../../runtime/workspaceScope';
 import type { SentActions } from '../../../shared/i18n/backgroundTaskStop';
 
 export interface ExecutedTaskAction {
   action: string;
   key?: string;
+  /** Written file: the raw path while recording, a display path (relative to the task folder or the bare name) once formatted. */
+  file?: string;
   /** A batch that only looked, moved or scrolled. */
   nothingSent?: true;
 }
@@ -173,6 +178,11 @@ export function describeMutatingDesktopAction(
   toolName: string,
   args?: Record<string, unknown>,
 ): ExecutedTaskAction | undefined {
+  // A written file is not a click, key press or typing, so it never sets sentActions.
+  if (isFileMutationTool(toolName)) {
+    const file = getModifiedFilePath({ arguments: args ?? {} });
+    return file ? { action: 'write_file', file } : { action: 'write_file' };
+  }
   const cuaMatch = CUA_PREFIX_RE.exec(toolName);
   if (cuaMatch) {
     const bare = cuaMatch[1];
@@ -227,7 +237,35 @@ export function describeMutatingDesktopAction(
   return undefined;
 }
 
+/** The task folder is stored canonical (e.g. /private/tmp on macOS), a tool may report the path it was given. */
+function canonicalFile(file: string): string | undefined {
+  try {
+    return canonicalizeWorkspacePath(file);
+  } catch {
+    return undefined;
+  }
+}
+
+/** Relative to the task folder when inside it, otherwise only the file name: never an absolute home path. */
+function displayWrittenFile(file: string | undefined, root: string | undefined): string | undefined {
+  const raw = file?.trim();
+  if (!raw) return undefined;
+  if (path.isAbsolute(raw)) {
+    for (const candidate of [raw, canonicalFile(raw)]) {
+      const relative = root && candidate ? path.relative(root, candidate) : '';
+      if (relative && !relative.startsWith('..') && !path.isAbsolute(relative)) return relative.split(path.sep).join('/');
+    }
+    return path.basename(raw);
+  }
+  const segments = raw.replace(/\\/g, '/').replace(/^(?:\.\/)+/, '').split('/');
+  return segments.includes('..') || segments[0].startsWith('~') ? path.basename(raw) : segments.join('/');
+}
+
 function formatOne(item: ExecutedTaskAction, locale: 'zh' | 'en'): string {
+  if (item.action === 'write_file') {
+    if (locale === 'zh') return item.file ? `已保存文件 ${item.file}` : '已保存文件';
+    return item.file ? `saved file ${item.file}` : 'saved a file';
+  }
   if (locale === 'zh') {
     switch (item.action) {
       case 'smart_click':
@@ -335,12 +373,17 @@ export class ExecutedTaskActionsTracker {
     if (action) this.pending.set(`${taskId}:${callId}`, action);
   }
 
-  recordEnd(taskId: string, callId: string, executed: boolean): void {
+  recordEnd(taskId: string, callId: string, executed: boolean, outputPath?: unknown): void {
     const key = `${taskId}:${callId}`;
-    const action = this.pending.get(key);
+    const pending = this.pending.get(key);
     this.pending.delete(key);
-    if (!executed || !action) return;
+    if (!executed || !pending) return;
+    // The tool's own resolved path wins over the path the model asked for.
+    const action = pending.action === 'write_file' && typeof outputPath === 'string' && outputPath.trim()
+      ? { ...pending, file: outputPath }
+      : pending;
     const list = this.executed.get(taskId) ?? [];
+    if (action.action === 'write_file' && list.some((item) => item.action === 'write_file' && item.file === action.file)) return;
     list.push(action);
     this.executed.set(taskId, list);
   }
@@ -360,16 +403,32 @@ export class ExecutedTaskActionsTracker {
   }
 
   applyOnSettle(
-    task: { id: string; executedActions?: string[]; sentActions?: true },
+    task: {
+      id: string; executedActions?: string[]; sentActions?: true;
+      workspaceScope?: { primaryRoot?: string }; leftoverPaths?: string[]; stopped?: { content: string };
+    },
     status: 'completed' | 'failed' | 'cancelled',
     detail: string | undefined,
     modelNote: string | undefined,
     locale: 'zh' | 'en',
   ): string | undefined {
-    const actions = this.take(task.id);
+    const root = task.workspaceScope?.primaryRoot;
+    // An unfinished delete or a leftover pending draft keeps its own report.
+    const actions = this.take(task.id)
+      ?.filter((item) => item.action !== 'write_file' || !task.leftoverPaths)
+      .map((item) => item.action === 'write_file' ? { ...item, file: displayWrittenFile(item.file, root) } : item);
     if ((status !== 'failed' && status !== 'cancelled') || !actions?.length) return modelNote;
     task.executedActions = formatExecutedTaskActions(actions, locale);
     if (selectSentActions(actions, locale)) task.sentActions = true;
+    // The stop notice must not read as if nothing was done.
+    const files = actions.flatMap((item) => item.action === 'write_file' && item.file ? [item.file] : []);
+    if (files.length && task.stopped) {
+      const shown = files.slice(0, EXECUTED_TASK_ACTIONS_LIMIT);
+      const extra = files.length - shown.length;
+      task.stopped.content += locale === 'zh'
+        ? `停下前已保存：${shown.join('、')}${extra > 0 ? `，另有 ${extra} 个文件` : ''}。`
+        : ` Saved before stopping: ${shown.join(', ')}${extra > 0 ? `, and ${extra} more files` : ''}.`;
+    }
     return [modelNote ?? detail, formatExecutedTaskActionsNote(actions, locale)].filter(Boolean).join('\n');
   }
 }

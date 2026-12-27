@@ -213,8 +213,40 @@ function DelegationRetryActions({ presentation }: { presentation: DelegationPres
   const incomplete = presentation.state === 'failed' && presentation.outcomeKey === 'delete-incomplete';
   const retryDisabled = retry.disabled || !task;
   const showRetryButton = !incomplete && !presentation.retryUnavailable && (!cancelled || (!retryDisabled && !supersededCancelled));
+  // Clicks, key presses or typing already went out: the first click asks the user to check the target first.
+  const [confirming, setConfirming] = React.useState(false);
+  const sendRetry = () => { setConfirming(false); void retry.send(draft.replace('{task}', task)); };
 
   if (!memberId && !incomplete && !showRetryButton) return null;
+
+  if (confirming && showRetryButton) {
+    return (
+      <div className="mt-1.5 space-y-1.5" data-testid="delegation-retry-check-first">
+        <div className="break-words text-badge-warning">{text.retryCheckFirst}</div>
+        <div className="flex flex-wrap items-center gap-2">
+          <Button
+            variant="secondary"
+            size="sm"
+            data-testid="delegation-retry-confirm"
+            className="!h-7 !rounded-md border border-badge-accent !bg-badge-accent !px-2.5 !py-0.5 text-xs leading-5 !text-badge-accent hover:brightness-110"
+            disabled={retryDisabled}
+            onClick={sendRetry}
+          >
+            {text.retryConfirm}
+          </Button>
+          <Button
+            variant="secondary"
+            size="sm"
+            data-testid="delegation-retry-cancel"
+            className="!h-7 !rounded-md border border-border-default !bg-transparent !px-2.5 !py-0.5 text-xs leading-5 !text-zinc-300 hover:!border-border-hover hover:!bg-surface-hover hover:!text-zinc-100"
+            onClick={() => setConfirming(false)}
+          >
+            {text.retryCancel}
+          </Button>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="mt-1.5 flex flex-wrap items-center gap-2" data-testid="delegation-failed-actions">
@@ -235,7 +267,7 @@ function DelegationRetryActions({ presentation }: { presentation: DelegationPres
           className="!h-7 !rounded-md border border-badge-accent !bg-badge-accent !px-2.5 !py-0.5 text-xs leading-5 !text-badge-accent hover:brightness-110 disabled:!border-border-muted disabled:!bg-btn-secondary-disabled disabled:!text-btn-secondary-disabled"
           disabled={retryDisabled}
           title={retry.showBusyHint || !task ? text.retryBusy : undefined}
-          onClick={() => { void retry.send(draft.replace('{task}', task)); }}
+          onClick={() => { if (presentation.sentActions) setConfirming(true); else sendRetry(); }}
         >
           {text.retry}
         </Button>

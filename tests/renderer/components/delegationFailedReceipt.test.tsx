@@ -14,6 +14,8 @@ import { ToolCallDisplay } from '../../../src/renderer/components/features/chat/
 import { DelegationReceipt } from '../../../src/renderer/components/features/chat/MessageBubble/ToolCallDisplay/DelegationReceipt';
 import type { DelegationPresentation } from '../../../src/renderer/components/features/chat/MessageBubble/ToolCallDisplay/delegationPresentation';
 import { useMemberViewStore } from '../../../src/renderer/stores/memberViewStore';
+import { agentFailureCopy, agentFailureReason } from '../../../src/renderer/utils/agentFailureCopy';
+import { languages } from '../../../src/renderer/i18n';
 
 interface StoredMessage {
   id: string;
@@ -399,5 +401,73 @@ describe('delegation retry id and persisted sent state', () => {
     );
     const view = render(<DelegationReceipt presentation={failedCard('task-quote', 1_000)} />);
     expect((view.getByTestId('delegation-retry') as HTMLButtonElement).disabled).toBe(false);
+  });
+});
+
+function failedDelegateTask(failure: Task['failure'], extra: Partial<Task> = {}): ToolCall {
+  mocks.tasks = [{
+    id: 'task-sent', sessionId: 'session-1', toolCallId: 'delegate-sent', source: 'session_command_center',
+    title: '登录并提交表单', status: 'failed', createdAt: 1, updatedAt: 2, completedAt: 2, events: [], outputRefs: [],
+    failure, ...extra,
+  } as Task];
+  return {
+    id: 'delegate-sent', name: 'delegate_task', arguments: { task: '登录并提交表单' },
+    result: { toolCallId: 'delegate-sent', success: true, output: '', metadata: { sessionTask: { tasks: [{ taskId: 'task-sent' }] } } },
+  };
+}
+
+describe('FB-6209 Retry after a task that already clicked, pressed a key or typed', () => {
+  it('with the host flag, the first click sends nothing and shows the check-first reminder; confirm sends exactly once', () => {
+    const view = render(<ToolCallDisplay toolCall={failedDelegateTask({ message: '后台任务中途停止了。', reason: 'session_command_task_failed' }, { sentActions: true })} index={0} total={1} />);
+    fireEvent.click(view.getByTestId('delegation-retry'));
+    expect(mocks.sendPrompt).not.toHaveBeenCalled();
+    expect(view.getByTestId('delegation-retry-check-first').textContent)
+      .toContain('重试前请先看一下目标窗口或页面，确认刚才的操作有没有生效。');
+    fireEvent.click(view.getByTestId('delegation-retry-confirm'));
+    expect(mocks.sendPrompt).toHaveBeenCalledTimes(1);
+    expect((mocks.sendPrompt.mock.calls[0] as unknown as [string])[0]).toBe('请重新做一下刚才失败的任务：登录并提交表单');
+    expect(view.queryByTestId('delegation-retry-check-first')).toBeNull();
+  });
+
+  it('with the host flag, cancel sends nothing and brings back the Retry button (English UI)', () => {
+    mocks.language = 'en';
+    const view = render(<DelegationReceipt presentation={{ ...failedCard('task-cancel'), sentActions: true }} />);
+    fireEvent.click(view.getByTestId('delegation-retry'));
+    expect(view.getByTestId('delegation-retry-check-first').textContent)
+      .toContain('Before retrying, check the target window or page');
+    fireEvent.click(view.getByTestId('delegation-retry-cancel'));
+    expect(mocks.sendPrompt).not.toHaveBeenCalled();
+    expect(view.queryByTestId('delegation-retry-check-first')).toBeNull();
+    expect(view.getByTestId('delegation-retry')).toBeTruthy();
+  });
+
+  it('without the flag, one click sends as before', () => {
+    const view = render(<ToolCallDisplay toolCall={failedDelegateTask({ message: '后台任务中途停止了。', reason: 'session_command_task_failed' })} index={0} total={1} />);
+    fireEvent.click(view.getByTestId('delegation-retry'));
+    expect(mocks.sendPrompt).toHaveBeenCalledTimes(1);
+    expect(view.queryByTestId('delegation-retry-check-first')).toBeNull();
+  });
+});
+
+describe('FB-6211 raw model first-byte timeout in the Chinese UI', () => {
+  it.each(['first-byte timeout', 'Xiaomi API first-byte timeout (60000ms)'])('the failed card shows the plain Chinese timeout reason for %s', (raw) => {
+    const view = render(<ToolCallDisplay toolCall={failedDelegateTask({ message: raw, reason: 'session_command_task_failed' })} index={0} total={1} />);
+    const failure = view.getByTestId('delegation-failure').textContent ?? '';
+    expect(failure).toBe(languages.zh.toolStepHumanize.agentFailureReasons.timeout);
+    expect(view.container.textContent).not.toContain('first-byte');
+    // Member details read the same shared copy.
+    expect(agentFailureReason(node({ failureReason: raw }), languages.zh)).toBe(languages.zh.toolStepHumanize.agentFailureReasons.timeout);
+  });
+
+  it('keeps a Chinese host sentence byte-for-byte and does not label an unrelated English reason a timeout', () => {
+    const sentence = '后台任务中途停止了：运行时间太长，被自动停止了。';
+    expect(agentFailureCopy(undefined, languages.zh, sentence)).toBe(sentence);
+    expect(agentFailureCopy(undefined, languages.zh, 'Connection reset by peer')).toBe('Connection reset by peer');
+    const view = render(<ToolCallDisplay toolCall={failedDelegateTask({ message: sentence, reason: 'session_command_task_failed' })} index={0} total={1} />);
+    expect(view.getByTestId('delegation-failure').textContent).toBe(sentence);
+  });
+
+  it('keeps the English UI behaviour for the raw text', () => {
+    expect(agentFailureCopy(undefined, languages.en, 'first-byte timeout')).toBe('first-byte timeout');
   });
 });

@@ -191,6 +191,8 @@ export interface Task {
   failure?: TaskFailure;
   leftoverPaths?: string[];
   deletePrivacyFolder?: DeletePrivacyFolder;
+  /** The run clicked, pressed a key or typed before it stopped: Retry asks the user to check the target first. */
+  sentActions?: boolean;
   metadata?: TaskMetadata;
   events: TaskEvent[];
   outputRefs: TaskOutputRef[];
@@ -218,6 +220,8 @@ export interface UpsertTaskInput {
   failure?: TaskFailure;
   leftoverPaths?: string[];
   deletePrivacyFolder?: DeletePrivacyFolder;
+  /** The run clicked, pressed a key or typed before it stopped: Retry asks the user to check the target first. */
+  sentActions?: boolean;
   metadata?: TaskMetadata;
 }
 

@@ -1,0 +1,11 @@
+# N-FIX-BG-HELPER-TIMEOUT-OMITS-EXECUTED-ACTIONS — model-visible changes
+
+No system prompt, tool schema or PROMPT_VERSION surface changed.
+
+The only model-visible change is data inside an existing note. When a delegated background task ends failed or
+cancelled, `ExecutedTaskActionsTracker` (`src/host/services/commandCenter/executedTaskActions.ts`) already appended
+"停下前已执行的操作：…" / "Actions already executed before stopping: …" to the task result and the failed wake prompt
+listed `task.executedActions`. Those lists now also contain files the task really wrote with Write / Edit / Append,
+as `已保存文件 <path>` / `saved file <path>`, where the path is relative to the task folder or only the file name.
+Failed, denied and `executionStarted: false` calls are not listed; a written file does not trigger the
+"check the target window first" rule, which stays limited to clicks, key presses and typing.

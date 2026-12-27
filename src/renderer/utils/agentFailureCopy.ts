@@ -9,6 +9,9 @@ import { agentFailureHostPhrases } from '../i18n/agentFailureHostPhrases';
 import { stripPairedEmphasis } from './stripPairedEmphasis';
 import { containsCjk } from '@shared/containsCjk';
 
+/** Raw model stream errors: "first-byte timeout" and "<provider> API first-byte timeout (60000ms)". */
+const RAW_FIRST_BYTE_TIMEOUT = /\bfirst-byte timeout\b/i;
+
 /** The translation table requires a copy entry for every AgentFailureCode. */
 export function agentFailureCopy(code: AgentFailureCode | undefined, t: Translations, hostReason?: string): string | null {
   const copy = {
@@ -17,7 +20,13 @@ export function agentFailureCopy(code: AgentFailureCode | undefined, t: Translat
   } satisfies Record<AgentFailureCode, string>;
   if (code) return copy[code] ?? null;
   // useI18n returns these builtin tables. Keep historical Chinese copy byte-for-byte.
-  if (t === languages.zh) return hostReason || null;
+  if (t === languages.zh) {
+    // A raw English model timeout must not reach the Chinese UI; any other host sentence stays as written.
+    if (hostReason && !containsCjk(hostReason) && RAW_FIRST_BYTE_TIMEOUT.test(hostReason)) {
+      return copy[inferAgentFailureCode({ error: hostReason })];
+    }
+    return hostReason || null;
+  }
   const reason = hostReason?.trim() ?? '';
   if (reason && !containsCjk(reason)) return hostReason || null;
   const inferred = Object.hasOwn(agentFailureHostPhrases, reason)

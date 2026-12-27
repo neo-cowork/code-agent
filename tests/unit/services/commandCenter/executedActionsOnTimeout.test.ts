@@ -16,7 +16,8 @@ const h = vi.hoisted(() => ({
   manager: undefined as unknown,
   db: undefined as unknown as Database.Database,
   repository: undefined as unknown as SessionRepository,
-  scenario: 'return_then_timeout' as 'return_then_timeout' | 'denied_press_key' | 'type_then_denied_return' | 'handed_back_then_timeout',
+  scenario: 'return_then_timeout' as 'return_then_timeout' | 'denied_press_key' | 'type_then_denied_return' | 'handed_back_then_timeout'
+    | 'write_then_timeout' | 'write_return_then_timeout' | 'failed_writes_then_timeout',
   locale: 'zh' as 'zh' | 'en',
 }));
 
@@ -44,6 +45,37 @@ vi.mock('../../../../src/host/agent/agentOrchestrator', () => ({
     async cancel() {}
     getMessages() { return []; }
     async sendMessage() {
+      const emit = (event: AgentEvent) => this.options.onEvent(event);
+      if (h.scenario === 'write_then_timeout' || h.scenario === 'write_return_then_timeout') {
+        await emit({ type: 'tool_call_start', data: { id: 'w-1', name: 'Write', arguments: { file_path: WRITTEN_FILE, content: WRITTEN_CONTENT } } });
+        await emit({ type: 'tool_call_end', data: { toolCallId: 'w-1', success: true, output: `Created file: ${WRITTEN_FILE}`, metadata: { outputPath: WRITTEN_FILE } } });
+        await emit({ type: 'tool_call_start', data: { id: 'w-2', name: 'Edit', arguments: { file_path: 'notes/decisions.md', old_string: WRITTEN_CONTENT, new_string: 'x' } } });
+        await emit({ type: 'tool_call_end', data: { toolCallId: 'w-2', success: true, output: 'edited', metadata: { outputPath: WRITTEN_FILE } } });
+        if (h.scenario === 'write_return_then_timeout') {
+          await emit({ type: 'tool_call_start', data: { id: 'k-ret', name: 'mcp__cua-driver__press_key', arguments: { key: 'return', pid: 4242 } } });
+          await emit({
+            type: 'tool_call_end',
+            data: {
+              toolCallId: 'k-ret', success: true, output: 'Pressed return on pid 4242 (delivery_mode:foreground).',
+              metadata: { mcpStructuredContent: { effect: 'unverifiable', path: 'key_events_fg', verified: false }, executionStarted: true },
+            },
+          });
+        }
+        throw new Error('Xiaomi API first-byte timeout (60000ms)');
+      }
+      if (h.scenario === 'failed_writes_then_timeout') {
+        await emit({ type: 'tool_call_start', data: { id: 'w-denied', name: 'Write', arguments: { file_path: WRITTEN_FILE, content: WRITTEN_CONTENT } } });
+        await emit({
+          type: 'tool_call_end',
+          data: {
+            toolCallId: 'w-denied', success: false, output: 'denied',
+            metadata: { hostReason: { code: HostReasonCode.PermissionDeniedByUser }, denialSource: 'user', executionStarted: false, outputPath: WRITTEN_FILE },
+          },
+        });
+        await emit({ type: 'tool_call_start', data: { id: 'w-failed', name: 'Edit', arguments: { file_path: WRITTEN_FILE, old_string: 'a', new_string: 'b' } } });
+        await emit({ type: 'tool_call_end', data: { toolCallId: 'w-failed', success: false, error: 'old_string not found', metadata: { outputPath: WRITTEN_FILE } } });
+        throw new Error('first-byte timeout');
+      }
       if (h.scenario === 'return_then_timeout') {
         await this.options.onEvent({
           type: 'tool_call_start',
@@ -139,6 +171,44 @@ import { createForegroundWake } from '../../../../src/host/services/commandCente
 vi.mock('../../../../src/host/services/commandCenter/sessionTaskResultLocale', () => ({ resolveSessionTaskResultLocale: () => h.locale }));
 
 interface WakeOptions { allowedToolNames: string[]; turnSystemContext: string[] }
+
+const WRITTEN_FILE = '/tmp/cua-project/notes/decisions.md';
+const WRITTEN_CONTENT = 'DO-NOT-LEAK-FILE-CONTENT';
+
+/** Runs the real foreground wake for a settled task and returns the prompt that wakes the main chat. */
+async function wakePromptFor(task: SessionCommandTask): Promise<string[]> {
+  const prompts: string[] = [];
+  const wake = createForegroundWake({
+    getTaskManager: () => ({
+      getSessionState: () => ({ status: 'idle' }),
+      getWaitingQueue: () => [],
+      hasActivePrimaryRun: () => false,
+      getOrCreateCurrentOrchestrator: () => ({
+        isProcessing: () => false,
+        getMessages: () => [],
+        sendMessage: async (prompt: string) => { prompts.push(prompt); },
+      }),
+      setSessionContext: () => undefined,
+      deliverForegroundReply: async () => undefined,
+      setWorkingDirectory: () => undefined,
+      on: () => undefined,
+      onRunIdle: () => undefined,
+      emitAgentEventForSession: () => undefined,
+      observeAgentEvents: () => () => undefined,
+    }) as never,
+    loadSession: async () => ({ id: 'session-cua-timeout', messages: [] }) as never,
+    hasQueuedUserInput: () => false,
+    isVoiceSession: () => false,
+    recordWakeFailureNote: async () => undefined,
+    recordWakeDeferredNote: async () => undefined,
+    setTimeout: (cb) => setTimeout(cb, 0),
+    clearTimeout: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
+    isOwnerSignedIn: () => true,
+    logger: { info: () => undefined, warn: () => undefined },
+  });
+  await wake(task, 'failed');
+  return prompts;
+}
 
 describe('ExecutedTaskActionsTracker', () => {
   it('captures mutating desktop and browser actions without leaking secrets or bare printable keys', () => {
@@ -430,5 +500,83 @@ describe('FB-6022 executed actions survive first-byte timeout', () => {
     expect(prompts).toHaveLength(1);
     expect(prompts[0]).toContain('不证明业务提交已发送或已成功');
     expect(prompts[0]).not.toContain('未按回车或未提交');
+  });
+
+  function spawnWriteTask(key: string): void {
+    center.spawn({
+      sessionId: 'session-cua-timeout', title: '整理会议纪要', shortName: '整理会议纪要', laneKey: 'files',
+      submissionKey: key, prompt: '把会议纪要里的决定保存到 decisions.md',
+      workspaceScope: createWorkspaceScope('project-cua', [{ sourceId: 'root', path: '/tmp/cua-project', role: 'primary', access: 'read_write' }]),
+    });
+  }
+
+  it('names a file written before a first-byte timeout as already saved, without its absolute path or contents, and does not count it as a sent action', async () => {
+    h.scenario = 'write_then_timeout';
+    h.locale = 'zh';
+    spawnWriteTask('fb-6022-write');
+    await vi.waitFor(() => expect(woke).toHaveLength(1));
+    const task = woke[0];
+    expect(task.status).toBe('failed');
+    expect(task.executedActions).toEqual(['已保存文件 notes/decisions.md']);
+    expect(task.sentActions).toBeUndefined();
+    expect(task.resultText).toContain('停下前已执行的操作：已保存文件 notes/decisions.md');
+    expect(task.stopped?.content).toContain('停下前已保存：notes/decisions.md。');
+    expect(task.stopped?.content).not.toContain('first-byte timeout');
+    const prompts = await wakePromptFor(task);
+    expect(prompts).toHaveLength(1);
+    expect(prompts[0]).toContain('本次任务在停止前已成功执行以下操作：已保存文件 notes/decisions.md');
+    expect(prompts[0]).toContain('不要将这些已执行的操作说成未执行');
+    expect(prompts[0]).not.toContain('这些操作已经发出、结果还没有确认');
+    for (const text of [task.resultText, task.stopped?.content, task.summary, prompts[0]]) {
+      expect(text ?? '').not.toContain('/tmp/cua-project');
+      expect(text ?? '').not.toContain(WRITTEN_CONTENT);
+    }
+  });
+
+  it('reports both the written file and the Return key press, and keeps the check-first instruction', async () => {
+    h.scenario = 'write_return_then_timeout';
+    h.locale = 'zh';
+    spawnWriteTask('fb-6022-write-return');
+    await vi.waitFor(() => expect(woke).toHaveLength(1));
+    const task = woke[0];
+    expect(task.executedActions).toEqual(['已保存文件 notes/decisions.md', '按下 Return 键']);
+    expect(task.sentActions).toBe(true);
+    expect(task.resultText).toContain('已保存文件 notes/decisions.md、按下 Return 键');
+    expect(task.resultText).toContain('请用户先查看目标窗口或页面');
+    expect(task.stopped?.content).toContain('请先看一下目标窗口或页面');
+    expect(task.stopped?.content).toContain('停下前已保存：notes/decisions.md。');
+    const prompts = await wakePromptFor(task);
+    expect(prompts[0]).toContain('已保存文件 notes/decisions.md、按下 Return 键');
+    expect(prompts[0]).toContain('这些操作已经发出、结果还没有确认');
+    expect(prompts[0]).not.toContain(WRITTEN_CONTENT);
+    expect(prompts[0]).not.toContain('pid 4242');
+  });
+
+  it('does not report a denied or failed write', async () => {
+    h.scenario = 'failed_writes_then_timeout';
+    h.locale = 'zh';
+    spawnWriteTask('fb-6022-failed-writes');
+    await vi.waitFor(() => expect(woke).toHaveLength(1));
+    const task = woke[0];
+    expect(task.executedActions).toBeUndefined();
+    expect(task.sentActions).toBeUndefined();
+    expect(task.resultText).not.toContain('已保存文件');
+    expect(task.stopped?.content).not.toContain('停下前已保存');
+  });
+
+  it('words the written-file receipt in English for the English UI', async () => {
+    h.scenario = 'write_then_timeout';
+    h.locale = 'en';
+    try {
+      spawnWriteTask('fb-6022-write-en');
+      await vi.waitFor(() => expect(woke).toHaveLength(1));
+      const task = woke[0];
+      expect(task.executedActions).toEqual(['saved file notes/decisions.md']);
+      expect(task.resultText).toContain('Actions already executed before stopping: saved file notes/decisions.md.');
+      expect(task.stopped?.content).toContain('Saved before stopping: notes/decisions.md.');
+      expect(task.stopped?.content).not.toContain('first-byte timeout');
+    } finally {
+      h.locale = 'zh';
+    }
   });
 });

@@ -29,6 +29,7 @@ export function projectSessionCommandTask(task: SessionCommandTask, terminal: bo
       completedAt: terminal ? task.updatedAt : undefined,
       progress: task.progress,
       ...(task.leftoverPaths ? { leftoverPaths: task.leftoverPaths, deletePrivacyFolder: task.deletePrivacyFolder } : {}),
+      ...(task.sentActions ? { sentActions: true } : {}),
       ...(task.browserTakeoverWaiting ? { failure: { message: task.detail ?? '', reason: BACKGROUND_TASK_BROWSER_TAKEOVER } }
         : task.status === 'failed' && task.detail
         ? { failure: { message: task.detail, reason, ...(task.outcome ? { outcome: task.outcome } : {}), ...(task.verdict ? { verdict: task.verdict } : {}) } }

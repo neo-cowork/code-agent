@@ -55,6 +55,8 @@ export interface DelegationPresentation {
   /** 失败回执「重试」草稿里的任务标题（来自派发时的任务描述，不是角色名）。 */
   retryTitle?: string;
   retryUnavailable?: boolean;
+  /** The task clicked, pressed a key or typed before it stopped (host flag, not inferred from text). */
+  sentActions?: boolean;
   /** 终态时间戳，用于区分重试前后的回执。 */
   endedAt?: number;
 }
@@ -248,6 +250,7 @@ function fromTask(task: Task, t: Translations): DelegationPresentation {
     failure: state === 'failed' ? backgroundTaskFailureCopy(task, t) ?? undefined : undefined,
     memberId: task.id,
     retryUnavailable: task.failure?.verdict === 'directory_no_project',
+    ...(task.sentActions ? { sentActions: true } : {}),
     endedAt: state === 'failed' || state === 'cancelled' ? task.completedAt ?? task.updatedAt : undefined,
     toolFailure: !takeover && !incomplete && isLastToolFailureVisible(task.status) ? task.progress?.lastToolFailure : undefined,
   };
