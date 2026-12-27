@@ -21,7 +21,7 @@ async function driverSnapshot(client: Client, signal?: AbortSignal) {
 }
 
 async function verifiedLaunchPid(
-  client: Client, bundle: string, reported: unknown, signal?: AbortSignal,
+  client: Client, bundle: string, reported: unknown, textPids: Set<number>, signal?: AbortSignal,
 ): Promise<number | undefined> {
   if (signal?.aborted) return;
   const apps = await driverSnapshot(client, signal);
@@ -33,6 +33,9 @@ async function verifiedLaunchPid(
     // An incomplete scan can prove membership, but cannot disprove it or establish uniqueness.
     if (!complete) return original;
     if (typeof reported === 'number' && !live.has(reported)) forgetCuaAppIdentity(reported, bundle);
+    for (const pid of textPids) {
+      if (!live.has(pid)) forgetCuaAppIdentity(pid, bundle);
+    }
     for (const app of apps ?? []) {
       if (app.bundle_id === bundle && typeof app.pid === 'number' && !live.has(app.pid)) {
         forgetCuaAppIdentity(app.pid, bundle);
@@ -67,10 +70,11 @@ export async function reconcileCuaLaunchAppPid(
   const requested = args.bundle_id ?? data?.bundle_id;
   const bundle = typeof requested === 'string' ? requested.trim() : '';
   const reported = data?.pid;
-  const pid = bundle ? await verifiedLaunchPid(client, bundle, reported, signal) : undefined;
   const text = (receipt.content ?? []).filter(item => item.type === 'text').map(item => item.text).join('');
-  const textPid = /\bpid["']?\s*[:=]?\s*["']?(\d+)/i.exec(text)?.[1];
-  if (pid !== undefined && pid === reported && (!textPid || Number(textPid) === pid)) return receipt;
+  // A later targeting hint can disagree with both the heading and structured PID.
+  const textPids = new Set(Array.from(text.matchAll(/\bpid["']?\s*[:=]?\s*["']?(\d+)/gi), match => Number(match[1])));
+  const pid = bundle ? await verifiedLaunchPid(client, bundle, reported, textPids, signal) : undefined;
+  if (pid !== undefined && pid === reported && [...textPids].every(value => value === pid)) return receipt;
 
   // Window handles belong to the original process. Rebuild the summary so
   // inline handles and additional text blocks cannot survive a PID change.
@@ -84,7 +88,7 @@ export async function reconcileCuaLaunchAppPid(
     delete structuredContent.pid;
     message = 'Launch PID unconfirmed. Call list_apps first to confirm the running app before targeting it.';
   } else {
-    if (pid !== reported) noteCuaLaunchCorrection(pid, bundle);
+    noteCuaLaunchCorrection(pid, bundle);
     structuredContent.pid = pid;
     const name = typeof data?.name === 'string' && data.name.trim() ? data.name.trim() : 'app';
     const background = /\(pid \d+\) in background\b/.test(text);

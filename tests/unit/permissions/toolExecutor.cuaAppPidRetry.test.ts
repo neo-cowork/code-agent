@@ -47,6 +47,7 @@ import { getConfigService } from '../../../src/host/services/core/configService'
 import { MCPToolRegistry } from '../../../src/host/mcp/mcpToolRegistry';
 import { recordCuaResult, resetCuaNarrationCacheForTest } from '../../../src/host/mcp/cuaNarration';
 import * as runningApps from '../../../src/host/mcp/cuaRunningApps';
+import { CUA_OBSERVATION_TTL_MS } from '../../../src/shared/constants/cuaSensitiveStep';
 import { modelVisibleToolOutput } from '../../../src/host/tools/toolResultMessageContent';
 
 const registry = new MCPToolRegistry();
@@ -140,12 +141,12 @@ describe('ToolExecutor cua-driver pid-less refusal → list_apps → retry with 
       resetCuaNarrationCacheForTest();
     });
 
-    async function startTextEdit() {
+    async function startTextEdit(reported = stale.pid) {
       const lookup = vi.spyOn(runningApps, 'runningBundlePids').mockResolvedValue({ pids: new Set([56970]), complete: true });
       const driver = { callTool: vi.fn(async ({ name }: { name: string }) => {
         if (name === 'launch_app') return {
           content: [{ type: 'text', text: 'Launched TextEdit (pid 417) in background' }],
-          structuredContent: { ...stale, windows: [], launch_state: { window_ready: false } },
+          structuredContent: { ...stale, pid: reported, windows: [], launch_state: { window_ready: false } },
         };
         if (name === 'list_apps') return { content: [], structuredContent: { apps: [stale] } };
         return { content: [{ type: 'text', text: 'ok' }] };
@@ -161,8 +162,8 @@ describe('ToolExecutor cua-driver pid-less refusal → list_apps → retry with 
       return { pid, driver, lookup };
     }
 
-    it.each([true, false])('driver still lists only 417 through authorization (allow=%s)', async allow => {
-      const { pid, driver, lookup } = await startTextEdit();
+    async function checkFirstActions(allow: boolean, reported = stale.pid) {
+      const { pid, driver, lookup } = await startTextEdit(reported);
       // A name-only grant cannot substitute for approval of the verified bundle.
       mintAppGrantSession(session.sessionId, { name: 'TextEdit' });
       const requestPermission = vi.fn().mockResolvedValue(allow);
@@ -185,6 +186,17 @@ describe('ToolExecutor cua-driver pid-less refusal → list_apps → retry with 
         'launch_app', 'list_apps', 'list_windows', 'list_apps', ...(allow ? ['press_key'] : []),
       ]);
       if (allow) expect(requestPermission.mock.invocationCallOrder[0]).toBeLessThan(driver.callTool.mock.invocationCallOrder[4]);
+    }
+
+    it('rechecks the first key when only the text PID was stale', async () => {
+      // Expire any correction from a preceding test before reconciling this launch.
+      const fresh = Date.now() + CUA_OBSERVATION_TTL_MS + 1;
+      vi.spyOn(Date, 'now').mockReturnValue(fresh);
+      await checkFirstActions(true, 56970);
+    });
+
+    it.each([true, false])('driver still lists only 417 through authorization (allow=%s)', async allow => {
+      await checkFirstActions(allow);
     });
 
     it.each(['gone', 'offline', 'conflict', 'unknown', 'stale'])('blocks input on %s identity even with a grant', async scenario => {

@@ -13,7 +13,9 @@ instance could not be checked, only a verified original PID can be kept.
 If identity is uncertain, the model receives no PID and is told to call
 `list_apps` first. The host discards the original window titles, IDs and
 readiness in both channels when replacing or withholding a PID. For a
-verified original PID it preserves the complete text and windows.
+verified original PID it preserves the complete text and windows when all
+PID references agree. A stale PID in a later targeting hint also triggers
+the corrected summary and a fresh identity check before input.
 
 The first window query can use the corrected PID directly. If the driver
 still lists the old PID for that bundle, the host checks the corrected PID
