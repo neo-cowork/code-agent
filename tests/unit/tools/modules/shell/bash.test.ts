@@ -117,6 +117,8 @@ import { addRoleMaterial, deleteRoleMaterial } from '../../../../../src/host/ser
 import { getPermissionModeManager } from '../../../../../src/host/permissions/modes';
 import { markShortTierSession } from '../../../../../src/host/tools/shell/foregroundTier';
 import { getSandboxManager } from '../../../../../src/host/sandbox';
+import { buildSensitivePathMountArgs } from '../../../../../src/host/sandbox/bubblewrap';
+import { createRoleMaterialFixture } from '../../../../integration/sandbox/roleMaterialFixture';
 import { resolveCanonicalRunPath } from '../../../../../src/host/runtime/runContext';
 import { BASH } from '../../../../../src/shared/constants';
 import { resolveToolResultBudget } from '../../../../../src/host/context/layers/toolResultBudget';
@@ -1956,6 +1958,34 @@ describe('bashModule sandbox escalation', () => {
           join(dir, 'roles', 'a', 'memories', `material-${id}.md`), join(dir, 'roles', 'a', 'MEMORY.md'),
         ]));
       }
+    } finally {
+      vi.unstubAllEnvs();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it.each(['damaged references', 'roles is a file'])('keeps ordinary commands sandboxed: %s', async (state) => {
+    const dir = mkdtempSync(join(tmpdir(), 'material-damaged-'));
+    vi.stubEnv('CODE_AGENT_DATA_DIR', dir);
+    wrapMock.mockReturnValue({ command: 'printf ok', cleanup: cleanupMock });
+    try {
+      const fixture = state === 'damaged references' ? createRoleMaterialFixture(dir) : undefined;
+      if (!fixture) writeFileSync(join(dir, 'roles'), '');
+      const handler = await bashModule.createHandler();
+      const result = await handler.execute({ command: 'printf ok' }, makeCtx({ workingDir: dir }), allowAll);
+      expect(result.ok).toBe(true);
+      expect(result.meta?.sandboxed).toBe(true);
+      const { deniedReadFiles, deniedReadRoots } = wrapMock.mock.calls[0]?.[1] as { deniedReadFiles: string[]; deniedReadRoots: string[] };
+      expect(new Set(deniedReadFiles)).toEqual(new Set(fixture ? [fixture.note, fixture.index] : []));
+      if (fixture) expect(deniedReadRoots).toContain(fixture.folder);
+      // Linux refuses the entire command when an entry has the wrong kind.
+      expect(() => buildSensitivePathMountArgs({
+        sensitivePaths: [
+          ...deniedReadFiles.map(path => ({ kind: 'file' as const, path })),
+          ...deniedReadRoots.map(path => ({ kind: 'directory' as const, path })),
+        ],
+        preparePlaceholder: () => '/placeholder',
+      })).not.toThrow();
     } finally {
       vi.unstubAllEnvs();
       rmSync(dir, { recursive: true, force: true });

@@ -11,6 +11,8 @@ import * as os from 'os';
 import * as fs from 'fs';
 import * as path from 'path';
 import { wrapCommandForSandbox, getBubblewrap } from '@host/sandbox';
+import { collectRoleMaterialProtection } from '@host/security/slotDataDirGuard';
+import { createRoleMaterialFixture } from './roleMaterialFixture';
 
 function run(
   command: string,
@@ -115,6 +117,23 @@ suite('bubblewrap wrapCommand 真实隔离', () => {
       else process.env.HOME = originalHome;
       fs.rmSync(fakeHome, { recursive: true, force: true });
       fs.rmSync(workspaceEnvPath, { force: true });
+    }
+  });
+
+  it('遮住角色资料，类型异常的同名条目不影响命令执行', async () => {
+    const config = path.join(projectDir, 'role-data');
+    const { secrets } = createRoleMaterialFixture(config);
+    try {
+      const { directories, files } = collectRoleMaterialProtection(config);
+      const { command, cleanup } = wrapCommandForSandbox(
+        `cat ${secrets.map(file => JSON.stringify(file)).join(' ')}; echo done`,
+        { workingDirectory: projectDir, allowNetwork: false, deniedReadFiles: files, deniedReadRoots: directories },
+      );
+      const result = await run(command, projectDir);
+      cleanup();
+      expect(result.stdout, result.stderr).toBe('done\n');
+    } finally {
+      fs.rmSync(config, { recursive: true, force: true });
     }
   });
 

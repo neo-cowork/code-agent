@@ -13,6 +13,8 @@ import * as os from 'os';
 import * as fs from 'fs';
 import * as path from 'path';
 import { wrapCommandForSandbox, getSandboxManager } from '@host/sandbox';
+import { collectRoleMaterialProtection } from '@host/security/slotDataDirGuard';
+import { createRoleMaterialFixture } from './roleMaterialFixture';
 
 function run(
   command: string,
@@ -218,6 +220,28 @@ suite('seatbelt wrapCommand 真实隔离', () => {
       expect(result.stdout).not.toContain('hidden');
     } finally {
       fs.rmSync(sourceRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('角色资料读不到，同一命令的单文件写授权仍生效', async () => {
+    const root = fs.mkdtempSync(path.join(os.homedir(), '.sbx-role-data-'));
+    const { secrets } = createRoleMaterialFixture(root);
+    const granted = path.join(root, 'granted.txt');
+    try {
+      const { directories, files } = collectRoleMaterialProtection(root);
+      const { command, cleanup } = wrapCommandForSandbox(
+        `cat ${secrets.map(file => JSON.stringify(file)).join(' ')}; echo done | tee ${JSON.stringify(granted)}`,
+        {
+          workingDirectory: projectDir, allowNetwork: false, readWriteFiles: [granted],
+          deniedReadFiles: files, deniedReadRoots: directories,
+        },
+      );
+      const result = await run(command, projectDir);
+      cleanup();
+      expect(result.stdout, result.stderr).toBe('done\n');
+      expect(fs.readFileSync(granted, 'utf8')).toBe('done\n');
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
     }
   });
 

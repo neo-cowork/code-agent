@@ -21,7 +21,7 @@
 // ============================================================================
 
 import { FOREIGN_SLOT_DENIAL_ZH } from '../../shared/i18n/foreignSlotDenial';
-import { lstatSync, readdirSync, realpathSync } from 'node:fs';
+import { lstatSync, readdirSync, realpathSync, statSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { resolveBashWorkingDirectory, resolveToolWriteTargets, type ResolveToolWriteTargetsInput } from '../tools/writeTargets';
@@ -486,8 +486,22 @@ export function collectRoleMaterialProtection(configDir = getUserConfigDir()) {
     try {
       return readdirSync(dir, { withFileTypes: true });
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [];
+      if (['ENOENT', 'ENOTDIR'].includes((error as NodeJS.ErrnoException).code ?? '')) return [];
       throw error;
+    }
+  };
+  // Sandboxes need the real kind: Linux refuses every command when a listed
+  // file is not one, and macOS does not cover the children of a listed file.
+  // Skip missing names and links that lead nowhere or to an unrelated folder.
+  const protect = (item: string) => {
+    if (lstatSync(item, { throwIfNoEntry: false })?.isDirectory()) {
+      directories.push(item);
+      return;
+    }
+    try {
+      if (statSync(item, { throwIfNoEntry: false })?.isFile()) files.push(item);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ELOOP') throw error;
     }
   };
   const trash = path.join(configDir, ROLE_ASSETS.TRASH_DIR_NAME);
@@ -500,7 +514,7 @@ export function collectRoleMaterialProtection(configDir = getUserConfigDir()) {
     const memories = path.join(dir, ROLE_ASSETS.MEMORIES_SUBDIR);
     if (!lstatSync(memories, { throwIfNoEntry: false })?.isDirectory()) continue;
     const refs = entries(memories).filter(entry => materialReferenceId(entry.name));
-    if (refs.length) files.push(path.join(dir, ROLE_ASSETS.INDEX_FILENAME), ...refs.map(entry => path.join(memories, entry.name)));
+    if (refs.length) [path.join(dir, ROLE_ASSETS.INDEX_FILENAME), ...refs.map(entry => path.join(memories, entry.name))].forEach(protect);
   }
   return { directories, files };
 }
