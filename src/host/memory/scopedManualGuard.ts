@@ -405,7 +405,6 @@ interface GuardedScopedWriteInput {
   target: ScopedMemoryTarget;
   entry: RoleMemoryEntry;
   journal: MemoryChangeJournalContext;
-  writeFile?: Parameters<typeof writeScopedMemory>[2];
   onJournalError?: (entryId: string, error: unknown) => void;
 }
 
@@ -525,7 +524,7 @@ export async function writeScopedMemoryWithGuard(input: GuardedScopedWriteInput)
       name: safeName,
       description: safeDescription,
       content: safeContent,
-    }, input.writeFile);
+    });
     const afterRaw = await fs.readFile(writtenPath, 'utf-8');
     tryAppendJournal(entryId, currentRaw, afterRaw, input.journal, input.onJournalError);
     return {

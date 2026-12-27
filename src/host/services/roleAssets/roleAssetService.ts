@@ -22,6 +22,8 @@ import { createLogger } from '../infra/logger';
 import { guardSensitiveText } from '../../security/sensitiveDataGuard';
 import { admitStrictUntrustedText } from '../../security/inputSanitizer';
 import { ROLE_ASSETS, ROLE_PROACTIVITY } from '../../../shared/constants';
+import { isRoleSkillMemoryFilename } from '../../../shared/contract/roleSkillHistory';
+import { resolveSkillPaths, writeRoleSkillWithHistory } from './roleSkillHistory';
 import { plainEvidenceText } from '../../../shared/plainEvidenceText';
 import {
   getRoleDir,
@@ -214,13 +216,11 @@ export interface ScopedMemoryTarget {
 }
 
 /** 写入一条记忆（带 frontmatter）+ 更新该层索引 */
-export async function writeScopedMemory(
-  target: ScopedMemoryTarget,
-  entry: RoleMemoryEntry,
-  writeFile: (filePath: string, content: string) => Promise<void> = (filePath, content) =>
-    fs.writeFile(filePath, content, 'utf-8'),
-): Promise<string> {
+export async function writeScopedMemory(target: ScopedMemoryTarget, entry: RoleMemoryEntry): Promise<string> {
   const filename = sanitizeMemoryFilename(entry.filename);
+  const skill = target.scope === 'role' && target.roleId && isRoleSkillMemoryFilename(filename)
+    ? await resolveSkillPaths(target.roleId, filename)
+    : null;
   if (target.scope === 'role' && target.roleId) {
     await ensureRoleAssetDirs(target.roleId);
   } else if (target.scope === 'project' && target.workspacePath) {
@@ -243,7 +243,8 @@ ${safeContent}
 `;
 
   const filePath = path.join(dirs.memoriesDir, filename);
-  await writeFile(filePath, fileContent);
+  if (skill) await writeRoleSkillWithHistory(skill, fileContent);
+  else await fs.writeFile(filePath, fileContent, 'utf-8');
   await updateScopedIndex(dirs.indexPath, filename, safeDescription);
   logger.info('Scoped memory written', { scope: target.scope, roleId: target.roleId, filename });
   return filePath;
@@ -287,6 +288,10 @@ export async function archiveScopedMemory(target: ScopedMemoryTarget, filename: 
 export async function deleteScopedMemory(target: ScopedMemoryTarget, filename: string): Promise<boolean> {
   const sanitized = sanitizeMemoryFilename(filename);
   const dirs = resolveScopeDirs(target.scope, target.roleId, target.workspacePath);
+  if (target.scope === 'role' && target.roleId && isRoleSkillMemoryFilename(sanitized)) {
+    const skill = await resolveSkillPaths(target.roleId, sanitized);
+    await fs.rm(skill.previous, { force: true });
+  }
   let existed = true;
   try {
     await fs.unlink(path.join(dirs.memoriesDir, sanitized));

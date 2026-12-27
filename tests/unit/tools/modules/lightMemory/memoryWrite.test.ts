@@ -15,6 +15,7 @@ import type {
 } from '../../../../../src/host/protocol/tools';
 
 const mockConfigDir = vi.hoisted(() => ({ dir: '' }));
+const journal = vi.hoisted(() => new Map<string, { id: number; actor: string }>());
 const directiveConfirmationMock = vi.hoisted(() => vi.fn());
 
 vi.mock('../../../../../src/host/config/configPaths', () => ({
@@ -42,8 +43,10 @@ vi.mock('../../../../../src/host/services/core/databaseService', async (importOr
   return {
     ...actual,
     getDatabase: () => ({
-      listMemoryJournal: () => [],
-      appendFileMemoryJournal: vi.fn(),
+      listMemoryJournal: ({ entryId }: { entryId: string }) => journal.has(entryId) ? [journal.get(entryId)] : [],
+      appendFileMemoryJournal: ({ entryId, journal: change }: { entryId: string; journal: { actor: string } }) => {
+        journal.set(entryId, { id: (journal.get(entryId)?.id ?? 0) + 1, actor: change.actor });
+      },
     }),
   };
 });
@@ -91,6 +94,7 @@ describe('memoryWriteModule (native)', () => {
   beforeEach(async () => {
     tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'lm-write-native-'));
     mockConfigDir.dir = tmpDir;
+    journal.clear();
     memDir = path.join(tmpDir, 'memory');
     directiveConfirmationMock.mockResolvedValue({
       requestId: 'directive-confirm-1',
@@ -155,6 +159,18 @@ describe('memoryWriteModule (native)', () => {
       expect(await index()).toContain('Monday forecast. Keywords: plan, spend');
       expect(await roleSkillHistoryHandlers.restoreSkillVersion(undefined, target)).toMatchObject({ success: true });
       expect(await index()).toBe(original);
+    });
+
+    it('keeps the last meaningful snapshot across date-only rewrites', async () => {
+      expect((await writeSkill('Original instructions')).ok).toBe(true);
+      expect((await writeSkill('Updated instructions')).ok).toBe(true);
+      const active = path.join(getRoleMemoriesDir(roleId), filename);
+      const current = await fs.readFile(active, 'utf8');
+      await fs.writeFile(active, current.replace(/^created: .+$/m, 'created: 2000-01-01'));
+      expect((await writeSkill('Updated instructions')).ok).toBe(true);
+      expect(await roleSkillHistoryHandlers.readSkillDiff(undefined, target)).toMatchObject({
+        data: { previous: expect.stringContaining('Original instructions'), current: expect.stringContaining('Updated instructions') },
+      });
     });
 
     it('rejects unsafe targets and a history directory linked to another role', async () => {

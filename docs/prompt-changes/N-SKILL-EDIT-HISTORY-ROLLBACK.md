@@ -14,3 +14,10 @@ and its Keywords suffix in the selected skill's MEMORY.md entry. The
 overwritten triggers disappear. Other entries retain their positions.
 This affects the next context built from the index, without rewriting
 an already running session. The comparison hides the recall suffix.
+
+The shared role writer rotates the same snapshot for manual edits,
+automatic write-back and approved candidates. A proposal diverted by the
+manual edit guard does not change either revision. Restore records a
+manual change, so a later conflicting tool or automatic write becomes a
+candidate under the existing guard. The restored trigger remains active
+until the user accepts a replacement. The tool schema is unchanged.

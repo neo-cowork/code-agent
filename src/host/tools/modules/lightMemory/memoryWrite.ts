@@ -44,7 +44,7 @@ import {
 } from '../../../services/roleAssets/roleAssetService';
 
 import { isRoleSkillMemoryFilename } from '../../../../shared/contract/roleSkillHistory';
-import { writeRoleSkillWithHistory } from '../../../services/roleAssets/roleSkillHistory';
+import { isSafeSkillHistoryRoleId } from '../../../services/roleAssets/roleSkillHistory';
 import { resolveJournalContext } from '../../../memory/memoryJournalActor';
 import { writeScopedMemoryWithGuard } from '../../../memory/scopedManualGuard';
 
@@ -226,12 +226,12 @@ async function executeScopedWrite(
     };
   }
 
-  const roleId = target.scope === 'role' ? target.roleId : undefined;
+  if (target.scope === 'role' && isRoleSkillMemoryFilename(filename) && !isSafeSkillHistoryRoleId(target.roleId)) {
+    return { ok: false, error: 'Invalid role skill history target.', code: 'INVALID_ARGS' };
+  }
+  // Only committed writes rotate history, after the guard has ruled out diversion.
   const result = await writeScopedMemoryWithGuard({
     target,
-    writeFile: roleId && isRoleSkillMemoryFilename(filename)
-      ? (_filePath, text) => writeRoleSkillWithHistory(roleId, filename, text)
-      : undefined,
     entry: { filename, name, description, content },
     journal: resolveJournalContext(ctx.sessionId, 'unknown'),
     onJournalError: (entryId, error) => {

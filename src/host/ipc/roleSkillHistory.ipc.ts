@@ -4,8 +4,8 @@ import { buildScopedMemoryEntryId, withScopedMemoryLock } from '../memory/scoped
 import {
   isSafeSkillHistoryRoleId,
   readRoleSkillDiff,
-  restoreRoleSkill,
 } from '../services/roleAssets/roleSkillHistory';
+import { restoreRoleSkill } from '../services/roleAssets/roleSkillRestore';
 import type { RawDomainRouteHandlers } from '../../shared/ipc/domainRoutes';
 
 type HistoryAction = 'hasSkillHistory' | 'readSkillDiff' | 'restoreSkillVersion';
@@ -19,7 +19,7 @@ function historyHandler(action: HistoryAction): RawDomainRouteHandlers<RolesDoma
     const entryId = buildScopedMemoryEntryId({ scope: 'role', roleId }, filename);
     return withScopedMemoryLock(entryId, async () => {
       if (action === 'restoreSkillVersion') {
-        const restored = await restoreRoleSkill(roleId, filename);
+        const restored = await restoreRoleSkill(roleId, filename, entryId);
         if (restored) return { success: true, data: { restored: true } };
         return { success: false, error: { code: 'NOT_FOUND', message: 'No previous skill version.' } };
       }
