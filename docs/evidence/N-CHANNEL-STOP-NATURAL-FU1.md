@@ -271,3 +271,53 @@ docs/eval/prompt-receipts/b9a70fa92d2858648f8543fb1a12f689a5fc3e99a642c04ab8ec8c
 - [ ] Final HEAD CI typecheck and queue prompt gate remain pending separately.
 
 No UI or interaction code changed, so browser E2E did not apply.
+
+## Rework r3 (2026-12-27)
+
+Started at PR #5455 tip `94d48245c84406c10235e396f98582e9d172862d`. G1 / ③ remains open. This round changes only evidence. The previous timing runs, mutation and restored green output, limits and prompt-change note stand.
+
+### 真实运行
+
+**Hermetic menu test, Cloud** (mocked Telegram API)
+
+```text
+npx vitest run --maxWorkers=2 tests/unit/channels/telegramCommandMenu.test.ts
+ Test Files  1 passed (1)
+      Tests  2 passed (2)
+   Duration  6.12s (transform 79%, import 21%)
+```
+
+**Read-only live check, mini** — blocked before HTTP. No connected mini worker or dispatch workflow was available. SSH failed at hostname resolution both on the initial route check and when routing the menu and focus commands after the Cloud test.
+
+```text
+ssh: Could not resolve hostname mini: Temporary failure in name resolution
+```
+
+- [ ] getMyCommands(language_code=zh) unproven. The test asserted stop → 停止正在运行的任务, new → 开始新的对话 and status → 查看当前状态. No live values were available for comparison.
+- [ ] getMyCommands(default language, parameter omitted) unproven. No response.
+
+No credentials accessed, Bot API calls made, settings changed or messages sent. Phone display remains unverified. The blocker matches r2 at DNS resolution. There is no new cancellation symptom or load change to compare in this evidence-only round.
+
+### Local checks and pending verification
+
+The default install hit `getaddrinfo EAI_AGAIN api.nuget.org`. The Cloud install with scripts disabled and explicit native rebuild succeeded.
+
+```text
+[rebuild-native-system] better-sqlite3 Node-API smoke passed on v24.22.3
+npm run typecheck
+> node node_modules/typescript7/bin/tsc --noEmit
+exit 0
+npx eslint tests/integration/channels/channelNaturalStop.test.ts tests/unit/channels/channelSlashCommands.test.ts tests/unit/channels/telegramCommandMenu.test.ts
+eslint=0
+resolveAnswerSideRoot probe
+MISSING
+NOT_RUN gates:fast / private-inputs / mini
+npx tsx scripts/check-prompt-gate-evidence.ts --receipt-path
+docs/eval/prompt-receipts/b9a70fa92d2858648f8543fb1a12f689a5fc3e99a642c04ab8ec8c2a19fb7787.json
+```
+
+- [ ] Mini menu test and `python3 -I ~/work/fleet-console/mini/bin/mq-focus.py tests/unit/channels tests/integration/channels tests/integration/channels/channelNaturalStop.test.ts` did not start due to the SSH error above.
+- [ ] Downstream gates:fast with private inputs on delivered HEAD.
+- [ ] Final HEAD CI typecheck and queue prompt gate pending separately.
+
+No renderer or interaction changes. Browser E2E does not apply.
