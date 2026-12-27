@@ -1,4 +1,5 @@
 // Validation constant sets + pure normalize/parse helpers extracted from useConversationStreamEffects.
+import { readSubagentResultImages } from '@shared/contract/subagentResultImage';
 import type { TurnQualitySummary } from '@shared/contract/turnQuality';
 import type {
   BillingMode,
@@ -840,8 +841,10 @@ function normalizeAssistantMetadata(value: unknown): AssistantMessagePayload['me
   const text = getStringField(preview, 'text');
   const run = turnId ? { turnId, ...(traceId ? { traceId } : {}) } : undefined;
   const turnQuality = isTurnQualitySummary(value.turnQuality) ? value.turnQuality : undefined;
-  if (!run && !text && !turnQuality) return undefined;
+  const subagentImages = readSubagentResultImages(value.subagentImages);
+  if (!run && !text && !turnQuality && !subagentImages.length) return undefined;
   return {
+    ...(subagentImages.length ? { subagentImages } : {}),
     ...(turnQuality ? { turnQuality } : {}),
     ...(run ? { correlation: run } : {}),
     ...(text ? { backgroundTaskPreannounce: {
