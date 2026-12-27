@@ -7,7 +7,7 @@ const ROLE_PROACTIVITY_INTENT_RE =
   /每天.{0,8}(?:一次|一回)|一天(?:只)?.{0,6}(?:一次|一回)|别(?:再)?.{0,6}(?:报|提|说).{0,6}(?:天气|气象)|少烦我|少打扰我|别(?:再)?主动(?:提醒|打扰|介入)|停止主动(?:提醒|打扰|介入)|主动性|\bproactiv(?:ity|e)\b|\bonce (?:a|per) day\b|\bone (?:message|update|brief) (?:a|per) day\b|\b(?:never|don'?t|do not|stop)\b.{0,20}\b(?:bring(?:ing)? up|mention(?:ing)?|talk(?:ing)? about|report(?:ing)?)\b.{0,12}\bweather\b|\b(?:stop|quit) (?:bothering|bugging|pestering) me\b|\bbother me less\b|\b(?:don'?t|do not|stop)\b.{0,12}\b(?:proactively (?:remind|interrupt|reach out)|reach(?:ing)? out (?:to me )?on (?:your|its) own)\b/i;
 
 const IDLE_WAKE_CADENCE_RE =
-  /空转唤醒|唤醒频率|主动唤醒|\bidle wakes?\b|\bwake(?:\s+up)?\s+(?:frequency|cadence|schedule)\b/i;
+  /空转唤醒|唤醒频率|主动唤醒|\bidle wakes?\b|\bproactive\s+wake\s+(?:frequency|cadence|schedule)\b|\bwake\s+cadence\b/i;
 
 const CADENCE_FOLLOWUP_ASSISTANT_RE =
   /唤醒|频率|节奏|主动|简报|静默|cadence|frequency|daily|silent|wake/i;

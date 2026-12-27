@@ -312,22 +312,37 @@ export async function executeSetRoleProactivity(
     },
   );
   if (!permit.allow) {
-    const denialSource = permit.denialSource ?? 'user';
-    const hostReason = permissionDenialError(schema.name, denialSource);
-    const error = denialSource === 'user'
-      ? `User declined the confirmation card for role "${roleId}". The confirmation card is now closed and no proactivity or cadence changes were written; the role's current settings remain unchanged. Confirm clearly to the user that no changes were made and do not say a confirmation card is still open or waiting for approval.`
-      : `permission denied: ${permit.reason}`;
+    if (permit.denialSource === 'user') {
+      const hostReason = permissionDenialError(schema.name, 'user');
+      return {
+        ok: false,
+        error: `User declined the confirmation card for role "${roleId}". The confirmation card is now closed and no proactivity or cadence changes were written; the role's current settings remain unchanged. Confirm clearly to the user using plain user-facing names (never internal level codes such as silent, daily, or realtime) that no changes were made, and do not say a confirmation card is still open or waiting for approval.`,
+        code: 'PERMISSION_DENIED',
+        meta: {
+          roleId,
+          changed: false,
+          denialSource: 'user',
+          executionStarted: false,
+          hostReason,
+        },
+      };
+    }
+    const hostReason = permit.denialSource ? permissionDenialError(schema.name, permit.denialSource) : undefined;
     return {
       ok: false,
-      error,
+      error: `permission denied: ${permit.reason}`,
       code: 'PERMISSION_DENIED',
-      meta: {
-        roleId,
-        changed: false,
-        denialSource,
-        executionStarted: false,
-        hostReason,
-      },
+      ...(hostReason
+        ? {
+            meta: {
+              roleId,
+              changed: false,
+              denialSource: permit.denialSource,
+              executionStarted: false,
+              hostReason,
+            },
+          }
+        : {}),
     };
   }
   if (ctx.abortSignal.aborted) {

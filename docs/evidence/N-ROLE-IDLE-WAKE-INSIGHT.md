@@ -14,7 +14,7 @@ The IPC test covers the rolling seven-day cutoff and source counts. Component te
 
 > ③ Reverse checks: a role cannot bypass confirmation cards to auto-change cadence; when idle wakes equal 0, no misleading idle-wake prompt is displayed.
 
-Both component suites assert zero suppression. The roster test asserts the action opens a role conversation without invoking `setProactivity`. The existing tool suite exercises forced confirmation and denial with byte-identical settings and no cron sync, plus rejection in unattended sessions.
+Both component suites assert zero suppression. The roster test asserts the action opens a role conversation without invoking `setProactivity`. The tool suite exercises forced confirmation, user denial with byte-identical settings and no cron sync, approval-system errors without `denialSource` preserving failure semantics, and rejection in unattended sessions. `taskDeliveryVerdict.ts` and `runTerminalConclusion.test.ts` verify an answered user decline in an attended conversation settles cleanly as completed without a spurious background failure banner while preserving real write errors and unattended denials.
 
 > ④ Automated tests cover ①–③ (ledger unit tests + `RoleWakeLedger` / `RosterPage` component tests; Playwright check with pre-installed Chromium if web build runs). Reverse mutation: omit `wakeSource` recording or break the zero-idle guard on a backed-up copy, run vitest to paste raw red lines, restore from backup, and rerun to green.
 

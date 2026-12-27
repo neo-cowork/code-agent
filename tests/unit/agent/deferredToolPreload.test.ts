@@ -400,7 +400,11 @@ describe('deferred tool preload', () => {
   });
 
   it('does not preload set_role_proactivity for unrelated English weather or daily talk', () => {
-    for (const content of ['Every morning I check the weather', 'What is the weather like today?']) {
+    for (const content of [
+      'Every morning I check the weather',
+      'What is the weather like today?',
+      'What is my wake up schedule for the flight tomorrow?',
+    ]) {
       expect(getDeferredToolsToPreloadForTurn(runtime({
         messages: [{ id: 'm1', role: 'user', content, timestamp: 1 }],
       }))).not.toContain('set_role_proactivity');

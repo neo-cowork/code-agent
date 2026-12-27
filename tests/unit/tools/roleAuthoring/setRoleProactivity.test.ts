@@ -63,7 +63,7 @@ let roleProactivityMod: RoleProactivityMod;
 let modesMod: ModesMod;
 
 const allow = vi.fn(async (_toolName: string, _input: Record<string, unknown>, _reason?: string, _hint?: unknown) => ({ allow: true } as const));
-const deny = vi.fn(async (_toolName: string, _input: Record<string, unknown>, _reason?: string, _hint?: unknown) => ({ allow: false, reason: 'user denied' } as const));
+const deny = vi.fn(async (_toolName: string, _input: Record<string, unknown>, _reason?: string, _hint?: unknown) => ({ allow: false, reason: 'user denied', denialSource: 'user' as const } as const));
 
 function makeCtx(overrides: Record<string, unknown> = {}) {
   return {
@@ -258,6 +258,28 @@ describe('set_role_proactivity（真实 configService，临时数据目录）', 
     const after = await readConfigJsonBytes();
     expect(after.equals(before)).toBe(true); // 字节级一致 = 什么都没写
     expect(cronJobs.created).toHaveLength(0); // cron 同步也没跑
+  });
+
+  it('① 审批链路抛错（无 denialSource）：不得伪装成用户拒绝，保留原始错误并让终态报写失败', async () => {
+    await seedOverride('研究员', {
+      level: 'realtime',
+      cadence: '0 0 */3 * * *',
+    });
+    const before = await readConfigJsonBytes();
+    const systemErrorDeny: CanUseToolFn = vi.fn(async () => ({ allow: false, reason: 'permission check threw' }));
+    const handler = await toolModule.setRoleProactivityModule.createHandler();
+    const result = await handler.execute(
+      { roleId: '研究员', once_a_day: true },
+      makeCtx(),
+      systemErrorDeny,
+    );
+
+    const denied = expectFail(result);
+    expect(denied.code).toBe('PERMISSION_DENIED');
+    expect(denied.error).toBe('permission denied: permission check threw');
+    expect(denied.meta?.denialSource).toBeUndefined();
+    expect(denied.meta?.hostReason).toBeUndefined();
+    expect((await readConfigJsonBytes()).equals(before)).toBe(true);
   });
 
   it('② 未知 roleId：报名单，不弹审批卡', async () => {

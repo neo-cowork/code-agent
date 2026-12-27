@@ -174,6 +174,8 @@ export type RoleWakeSource = 'schedule' | 'event' | { kind: 'role'; roleId: stri
 export interface RoleIdleWakeSummary {
   count: number;
   topSource?: RoleWakeSource;
+  currentLevel?: RoleProactivityLevel;
+  currentCadence?: string;
 }
 
 export interface RoleWakeFunnel {

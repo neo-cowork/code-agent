@@ -89,21 +89,23 @@ describe('RoleWakeLedger', () => {
     {
       language: 'zh' as const,
       summary: '过去 7 天有 3 次空转唤醒（主要来源：定时唤醒）',
+      settingLine: '当前设置：实时介入（每 3 小时）',
       action: '交给它处理',
       promptFragment: '确认卡上批准',
     },
     {
       language: 'en' as const,
       summary: '3 idle wakes in the last 7 days (primary source: schedule)',
+      settingLine: 'Current setting: Real-time (Every 3 hours)',
       action: 'Hand this to it',
       promptFragment: 'approve the confirmation card',
     },
-  ])('hands the weekly idle-wake review to the role in plain user language ($language)', async ({ language, summary, action, promptFragment }) => {
+  ])('hands the weekly idle-wake review to the role in plain user language ($language)', async ({ language, summary, settingLine, action, promptFragment }) => {
     useAppStore.setState({ language });
     listJobs.mockResolvedValue([]);
     getRoleWakeFunnel.mockResolvedValueOnce({
       wakes: 3, reports: 0, suppressed: 0, fallbackSent: 0, duplicates: [],
-      idleWakes: { count: 3, topSource: 'schedule' },
+      idleWakes: { count: 3, topSource: 'schedule', currentLevel: 'realtime', currentCadence: '0 0 */3 * * *' },
     });
     render(<RoleWakeLedger roleId="role-a" />);
     expect(await screen.findByText(summary)).toBeTruthy();
@@ -114,8 +116,13 @@ describe('RoleWakeLedger', () => {
     });
     const seed = vi.mocked(goToExpertThread).mock.calls[0]?.[1]?.seed ?? '';
     expect(seed).toContain(summary);
+    expect(seed).toContain(settingLine);
+    expect(seed).not.toContain('0 0 */3 * * *');
     expect(seed).not.toContain('set_role_proactivity');
     expect(seed).not.toMatch(/\b[a-z]+_[a-z_]+\b/);
+    if (language === 'zh') {
+      expect(seed).not.toMatch(/\b(?:silent|daily|realtime)\b/i);
+    }
   });
 
   it('hides the idle insight and its action when the count is zero', async () => {

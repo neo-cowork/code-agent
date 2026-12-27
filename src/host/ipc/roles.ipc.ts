@@ -900,7 +900,18 @@ const rolesHandlers: RawDomainRouteHandlers<RolesDomainRequest, void> = {
       return { success: false, error: { code: 'INVALID_ARGS', message: 'a safe roleId is required' } };
     }
     const { readRoleWakeFunnel } = await import('../services/roleAssets/roleWakeLedger');
-    return { success: true, data: await readRoleWakeFunnel(roleId) };
+    const funnel = await readRoleWakeFunnel(roleId);
+    if (funnel.idleWakes) {
+      const proactivity = await resolveRoleProactivityConfig(roleId).catch(() => undefined);
+      if (proactivity) {
+        funnel.idleWakes = {
+          ...funnel.idleWakes,
+          currentLevel: proactivity.level,
+          ...(proactivity.cadence ? { currentCadence: proactivity.cadence } : {}),
+        };
+      }
+    }
+    return { success: true, data: funnel };
   },
   wakeLedgerRecent: async (_ctx, payload) => {
     const { roleId, limit } = (payload ?? {}) as RoleIdPayload & { limit?: unknown };
