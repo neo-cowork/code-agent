@@ -8,7 +8,7 @@ const FILE_NAME_RE = /[^\s，,。；;：:！？（）()「」『』“”"'`、�
 const UNBROKEN_RUN_RE = /[^\s，,。；;：:、！？]{300}/u;
 const SENTENCE_SPLIT_RE = /[。！？；!?;\n]+|\.\s/u;
 /** 一句里换了一件事说：逗号，或「并」「然后」「……后」。 */
-const CLAUSE_SPLIT_RE = /[，,]|(?<!合)(?=并(?!列|排))|(?=同时|然后|顺便|\bthen\b)|(?<=[^最然以之今]后)(?![台续面端来期果])|(?=\band\s+(?:save|write|create|store|put|make|give|list|describe|record|explain|document|summar\w*|merge)\b)/iu;
+const CLAUSE_SPLIT_RE = /[，,]|(?<![合一])(?=并(?!列|排))|(?=同时|然后|顺便|\bthen\b)|(?<=[^最然以之今]后)(?![台续面端来期果])|(?=\band\s+(?:save|write|create|store|put|make|give|list|describe|record|explain|document|summar\w*|merge)\b)/iu;
 // 「不要覆盖原页面」「不得新增数字」是保护说明，不是改动要求。同一句里转折出来的要求不归它管。
 const NEGATOR = String.raw`(?:不要|不得|请勿|切勿|勿|无需|不用|不必|禁止|不能|不可|不许|不做|不进行|绝不|\bdon'?t\b|\bdo\s+not\b|\bnever\b|\bwithout\b)`;
 const PROTECTED = String.raw`(?:(?!但|而|不过|却|请|然后|并|\b(?:but|instead|then|please|just|only)\b|${NEGATOR})[^，,。；;！？!?\n（）()：:])*`;
@@ -393,6 +393,39 @@ function demandsOnSources(span: Span, names: RegExp): boolean {
   return changes || !compile(String.raw`${pages}(?:${AS_THEY_ARE})|(?:这些|它们)都?是`, 'iu').test(text);
 }
 
+/** 「旧版也加」「a 和 b 同样处理」「两份都加」：除了刚说的，还要给另一样东西做。 */
+const ALSO_RE = new RegExp(String.raw`^(.*?)(?:也|同样|照样|一并|同步|(?<=${COUNT}\s*)都|(?<=俩|两者|两边|二者)都|\b(?:too|also|as\s+well|likewise)\b)(.*)$`, 'iu');
+/** 新报告自己身上的东西：位置、版式、小节、里面的内容，或者在哪儿看它。 */
+const ON_NEW_REPORT_RE = new RegExp(String.raw`${LOOK}|新|报告|周报|成品|[顶底](?:部|端)|[左右上下](?:部|侧|边|角|方|面)|中间|开头|末尾|结尾|首屏|电脑|平板|小屏|大屏|打印|小?节|段落|行距|表格|表头|图[片表标]|栏|板块|卡片|字|正文|链接|内容|日期|单位|语言|语气|文案|风格|主题|整体|篇幅|每|各|概览|总览|目录|部门|\b(?:report|section|table|chart|mobile|header|footer|title)s?\b`, 'iu');
+
+/** 一条要求：一行，加上它下面缩进更深的行和引用行。 */
+function itemsOf(text: string): string[] {
+  const items: string[] = [];
+  let indent = 0;
+  for (const line of text.split('\n')) {
+    const own = line.length - line.trimStart().length;
+    if (items.length > 0 && line.trim() && (own > indent || /^\s*>/u.test(line))) items[items.length - 1] += `\n${line}`;
+    else {
+      items.push(line);
+      indent = own;
+    }
+  }
+  return items;
+}
+
+/**
+ * 版式说明算在新报告头上，前提是那一条只在说新报告。同一条里还要给别的东西也做一份，又认不出那是新报告上的，
+ * 就可能是来源页面的另一种叫法（「旧版」「原件」），叫法列不完，按说不准处理。
+ */
+function layoutReachesElsewhere(item: string): boolean {
+  const spans = item.split('\n').flatMap(spansOf);
+  if (!spans.some((span) => span.kind === 'layout' || PAGE_SPOT_FIRST_RE.test(span.text))) return false;
+  return spans.some((span) => {
+    const [, who = '', what = ''] = (span.kind === 'layout' || PAGE_SPOT_FIRST_RE.test(span.text) ? undefined : ALSO_RE.exec(span.text)) ?? [];
+    return /[\p{L}\d]/u.test(who) && !ON_NEW_REPORT_RE.test(who) && !READ_OR_REPORTED_RE.test(what);
+  });
+}
+
 /** 条目点了页名，冒号后面或缩进的下一行说要把它做成什么。「1. 读取 a.html，写成周报」是步骤，不算。 */
 function itemsAskForPages(lines: readonly string[], names: RegExp): boolean {
   const head = new RegExp(String.raw`^([^：:，,。；;]{0,20}?)(?:${names.source})(?:\s*（[^）]{0,40}）)?\s*(?:[：:]|[—–-]+|$)`, 'iu');
@@ -570,7 +603,7 @@ export function findReadOnlyListedInputs(input: {
   const said = unquoteNames(withoutProtections(input.request)).replace(/—{2,}/gu, ' —— ').replace(/(?<=\S)[^\S\n]{2,}/gu, ' ');
   // 先在原文上看有没有点明来源页面的要求，再清理版式说明和引号；反过来做，要求会先被清掉。
   const existingNames = new RegExp(existing.map((name) => escapeRegExp(basename(name))).join('|'), 'iu');
-  if (said.split('\n').some((line) => spansOf(line).some((span) => demandsOnSources(span, existingNames)))) return none;
+  if (itemsOf(said).some(layoutReachesElsewhere) || said.split('\n').some((line) => spansOf(line).some((span) => demandsOnSources(span, existingNames)))) return none;
   const lines = said.replace(QUOTED_RE, (quoted) => (quoted.match(FILE_NAME_RE) || asksToChangePages(quoted) ? quoted : ONLY_NAMES_PAGES_RE.test(quoted.slice(1, -1)) ? quoted.slice(1, -1) : ' '))
     .split('\n').map((line) => line.replace(/^(\s{0,8})\s*/u, '$1').replace(/(?<=\S)\s{2,}/gu, ' '));
   const filled = lines.filter((line) => line.trim());

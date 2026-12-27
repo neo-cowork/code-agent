@@ -1471,6 +1471,27 @@ describe('a demand that names the source pages survives the clean-up of layout n
     expect(result.missing).toEqual([]);
   });
 
+  // 来源页面的叫法列不完：同一行还要给别的东西也做一份，又认不出那是新报告上的，就仍欠交。
+  it.each(['旧版也加', '原件也加', '来源那边也放一个', 'a 和 b 也加', '两份都加', '另外两个也加上', '那几个旧的也要', '上一版同样处理', '底稿一并更新', 'the drafts need it too'])('a layout note that also reaches something it does not place on the new report keeps the pages owed: %s', async (also) => {
+    for (const said of [`页面顶部加上导航（${also}）`, `页面顶部加上导航，${also}`, `页面顶部加上导航，**${also}**`, `${also}；页面顶部加上导航`, `页面顶部加上导航\n  ${also}`, `页面顶部加上导航\n  - ${also}`]) {
+      const result = await gate(ask('report.html', `要求：\n- ${said}。`), ['a.html', 'b.html'], ['report.html']);
+
+      expect(result.missing).toEqual(owed);
+    }
+  });
+
+  it.each(['底部也加', '手机上也要能看', '标题也用深色', '每个小节也加一条', '表格也跟着调', '部门数据也列出来'])('a layout note that also covers another part of the new report does not: %s', async (also) => {
+    const result = await gate(ask('report.html', `要求：\n- 页面顶部加上导航（${also}）。`), ['a.html', 'b.html'], ['report.html']);
+
+    expect(result.missing).toEqual([]);
+  });
+
+  it.each(['\n做完也告诉我一声。', '\n- 语气也要正式。', '\n- 销售也写两句。'])('a separate line after the layout note is a request of its own: %j', async (after) => {
+    const result = await gate(ask('report.html', `要求：\n- 页面顶部加上导航。${after}`), ['a.html', 'b.html'], ['report.html']);
+
+    expect(result.missing).toEqual([]);
+  });
+
   it('an English list heading that says what the source pages are for is not a demand', async () => {
     const result = await gate(`Source pages for the weekly report:\n- a.html\n- b.html\n\n把三个部门的内容整理成一份周报，保存为 report.html。${closing}`, ['a.html', 'b.html'], ['report.html']);
 
