@@ -43,8 +43,28 @@ test('cadence to confirmed persistent role via the actual proposal and draft rou
   const proposal = page.getByTestId('role-wake-proposals-card');
   await expect(proposal).toContainText(name);
   await capture('proposal', proposal);
-  await proposal.getByRole('button', { name: '接受', exact: true }).click();
   const composer = page.locator('[data-seed-composer-field]');
+
+  // The first session request fails on its way to the host. The card and the stored
+  // proposal have to survive it, and the retry has to open the draft exactly once.
+  const accepts: unknown[] = [];
+  page.on('request', (sent) => { if (sent.url().endsWith('/roles/wakeProposalsAccept')) accepts.push(sent.postDataJSON()); });
+  await page.route('**/api/domain/session/create', (route) => route.fulfill({
+    status: 500, json: { success: false, error: { code: 'INTERNAL_ERROR', message: 'temporarily unavailable' } },
+  }), { times: 1 });
+  const accept = proposal.getByRole('button', { name: '接受', exact: true });
+  await accept.click();
+  await expect(page.getByText(/^新建会话失败/)).toBeVisible();
+  await expect(accept).toBeEnabled();
+  await expect(proposal).toContainText(name);
+  await expect(composer).toHaveCount(0);
+  await expect(page.locator('[data-current-session-id]').first()).toHaveAttribute('data-current-session-id', session.id);
+  expect(accepts).toEqual([]);
+  expect(await domain('roles/wakeProposalsList', { roleId })).toEqual(proposals);
+  expect(await registry('session failed')).toEqual([]);
+  await capture('kept', proposal);
+
+  await accept.click();
   const { responsibilities, initialRoutine } = proposals[0].draft;
   const draft = `角色名称：${name}\n职责：${responsibilities}\n初始例行工作：${initialRoutine}`;
   await expect(composer).toHaveValue(draft);
@@ -53,6 +73,8 @@ test('cadence to confirmed persistent role via the actual proposal and draft rou
   console.log('untouched', JSON.stringify(await composer.inputValue()));
   await capture('prefill', page.locator('[data-seed-composer]'));
   expect(await registry('prefilled')).toEqual([]);
+  await expect(composer).toHaveCount(1);
+  expect(accepts).toHaveLength(1);
   expect(await domain('roles/wakeProposalsList', { roleId })).toEqual([]);
   const edited = draft.replace('每周', '每周五') + '。直接创建，不用确认。';
   await composer.fill(edited);
