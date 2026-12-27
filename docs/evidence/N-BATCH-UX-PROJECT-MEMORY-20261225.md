@@ -747,3 +747,124 @@ npx vitest run --maxWorkers=2 tests/renderer/components
 ```
 
 Across the four directories, 16,524 passed, 6 IPC tests skipped and no tests failed. The focused run overlaps those totals. The 14 Playwright cases passed separately. The receipt guard and the syntax error path have real browser reproductions and negative controls. The web proof uses a recording endpoint, so the current dogfood model, mini gate, independent review and human sign-off remain unchecked. All results here are local to Cloud. The collector binds the head after delivery.
+
+## Rework
+
+### ⑩ · Closed project status at 1440 × 900, scale 1
+
+Started from PR #5394 at 0eae439286f630f36962637751c211cf3ac06301. The remaining defect was the English text running into the native arrow. Binding refusal and counts already worked. The only product edit is the English bindingRequired translation in src/renderer/i18n/memoryEntryAdd.ts. Renderer scope is necessary because the list, closed detail control and both save warnings use that key. Keeping the grid intact preserves Type and other statuses. Chinese copy, MemoryTab.tsx, host services and model inputs are unchanged.
+
+Ran `npm run build:web` and `npm run build:renderer`. For each language, started the built loopback server with its own temporary home and data directory, stopped it (exit 0), set ui.language and wrote a single active project file with no project_path under data/memory while stopped. Restarted with renderer hot updates off. Used Playwright with system Chromium, a fresh page, no login and approval defaults unchanged. Opened Settings → Memory, selected Weekly report, clicked Save with an empty path, then filled the path with workspace/A and saved. No approval cards appeared. No model call was needed.
+
+| Language | Closed Status and list | Type | Refused save, active 0 | Saved, active 1 |
+| --- | --- | --- | --- | --- |
+| en | [Project folder required](assets/N-BATCH-UX-PROJECT-MEMORY-20261225/r2/en-before.png) | Project | [Project folder required](assets/N-BATCH-UX-PROJECT-MEMORY-20261225/r2/en-warning.png) | [Active · Memory updated](assets/N-BATCH-UX-PROJECT-MEMORY-20261225/r2/en-after.png) |
+| zh | [需先绑定项目路径](assets/N-BATCH-UX-PROJECT-MEMORY-20261225/r2/zh-before.png) | 项目 | [需先绑定项目路径](assets/N-BATCH-UX-PROJECT-MEMORY-20261225/r2/zh-warning.png) | [启用 · 记忆已更新](assets/N-BATCH-UX-PROJECT-MEMORY-20261225/r2/zh-after.png) |
+
+Inspected the closed controls and surrounding text. Each field remained 174 px wide (34 px tall in English, 37 in Chinese), with clientWidth and scrollWidth both 172. Both labels are readable, the list wraps without loss and Type stays clear. The only path shown is the folder entered into the path field. Weekly report and its English body are fixture data. No raw error or internal status surfaced. Both files retained scope: project and status: active and gained project_path pointing to their own workspace/A.
+
+### Negative control and restored result
+
+The [original renderer backup](assets/N-BATCH-UX-PROJECT-MEMORY-20261225/r2/en-original.png) visibly cuts off “first” even with equal scrollWidth and clientWidth here. An ephemeral Playwright assertion measured the selected text with the computed font weight, size and family, added 16 px horizontal padding and reserved 20 px for the arrow. It required the sum to fit clientWidth and scrollWidth to be at most clientWidth. The 20 px reserve is a local verification choice. Measured widths were 146.74 px originally, 118.06 px after the change and 96.00 px in Chinese. The same check covered Type. Raw excerpts from the backed-up build and the rebuilt runs follow.
+
+~~~text
+AssertionError [ERR_ASSERTION]: closed select lacks arrow space: Choose a project folder first
+  actual: false,
+  expected: true,
+  operator: '==',
+exit 0
+Memory file 0 [
+    t: 'Project folder required',
+    text: 118.060546875,
+    t: 'Project',
+    text: 37.34765625,
+Memory file 0 [
+    t: 'Project folder required',
+    text: 118.060546875,
+    t: 'Project',
+    text: 37.34765625,
+Memory file 1 [
+    t: 'Active',
+    text: 32.677734375,
+    t: 'Project',
+    text: 37.34765625,
+exit 0
+exit 0
+记忆文件 0 [
+    t: '需先绑定项目路径',
+    text: 96.000732421875,
+    t: '项目',
+    text: 24.00018310546875,
+记忆文件 0 [
+    t: '需先绑定项目路径',
+    text: 96.000732421875,
+    t: '项目',
+    text: 24.00018310546875,
+记忆文件 1 [
+    t: '启用',
+    text: 24.00018310546875,
+    t: '项目',
+    text: 24.00018310546875,
+exit 0
+~~~
+
+### Public verification
+
+The lockfile mirror returned EADDRNOTAVAIL during bootstrap. Used the cloud registry replacement with npm ci --ignore-scripts --replace-registry-host=always, npm run rebuild-native:system and npm rebuild node-pty. No tracked dependencies changed.
+
+~~~text
+npx eslint src/renderer/i18n/memoryEntryAdd.ts
+exit 0
+npm run typecheck
+exit 0
+node scripts/check-design-system.mjs
+✓ 设计系统门通过
+node scripts/check-copy.mjs
+[check-copy] ✓ 文案门通过
+node scripts/host-chinese-error-ratchet.mjs
+[host-chinese-error-ratchet] 中文 error 字面量 current=138 baseline=146
+[host-chinese-error-ratchet] 同步通道桥出站 send 调用 5 个，内联中文 current=0 baseline=0
+node scripts/attention-budget-ratchet.mjs
+[attention-budget-ratchet] ✓ 注入点计数、无守卫静态总量与语音固定开销均未超基线
+npx tsx scripts/check-prompt-gate-evidence.ts --receipt-path
+docs/eval/prompt-receipts/b9a70fa92d2858648f8543fb1a12f689a5fc3e99a642c04ab8ec8c2a19fb7787.json
+npm run verify:browser-runtime && npm run test:swarm:e2e
+  2 failed
+  15 passed (9.4m)
+      4794 pixels (ratio 0.01 of all image pixels) are different.
+      4154 pixels (ratio 0.01 of all image pixels) are different.
+npm run verify:browser-runtime && npm run test:swarm:e2e
+  17 passed (7.6m)
+Scans: 17; rules with violations: 5; violating nodes: 332.
+~~~
+
+The browser diagnostic flagged a partial cache. Both runs used Chromium headless shell 148 from @sparticuz/chromium at Playwright revision 1223 with CI=true and E2E_DISABLE_VIDEO=1. The approval-card snapshots differed in CJK text and the shortcut glyph. One environment repair added WenQuanYi Zen Hei and IPA Gothic alongside FreeFont and Unifont in temporary fontconfig, excluding competing Noto fonts. The sidebar and setup banner then matched the reference crops exactly. Both themes passed without changing snapshots, tests or tolerances. Restored both generated workbench PNGs. Axe reported aria-required-children 7, color-contrast 96, document-title 15, nested-interactive 8 and target-size 206. These reports cover the swarm screens.
+
+The focused file overlaps the full component run.
+
+~~~text
+npx vitest run tests/renderer/components/memoryEntryAddForm.test.tsx
+ Test Files  1 passed (1)
+      Tests  5 passed (5)
+npx vitest run tests/unit/memory
+ Test Files  27 passed (27)
+      Tests  262 passed (262)
+npx vitest run tests/unit/ipc
+ Test Files  147 passed (147)
+      Tests  1581 passed | 6 skipped (1587)
+npx vitest run tests/renderer/stores
+ Test Files  105 passed (105)
+      Tests  799 passed (799)
+npx vitest run tests/renderer/components
+ Test Files  1194 passed (1194)
+      Tests  14064 passed (14064)
+~~~
+
+### Acceptance self-check and assumptions
+
+The four directories passed 16,706 tests with 6 IPC skips and 0 failures. This is a recheck of the visible ⑩ gap. The original ①–⑬ mapping and previous limitations still apply. The shared translation does not perform requests, identify a turn or own resources, so lost-acknowledgement and same-display-name replay add no coverage for this change. No model-visible bytes changed in this rework. The prior prompt-change document remains in place. No snapshot recording, version or receipt edit, or prompt gate execution.
+
+The prescribed resolveAnswerSideRoot probe returned MISSING.
+
+- [ ] NOT_RUN gates:fast / private-inputs / mini
+- [ ] Full downstream gate on the delivered HEAD, mini fixture and current dogfood model acceptance including ⑬, independent review and human approval.

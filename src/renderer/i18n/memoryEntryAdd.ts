@@ -41,7 +41,7 @@ export const MEMORY_ENTRY_ADD_COPY: Record<'zh' | 'en', MemoryEntryAddCopy> = {
     placeholder: 'For example: I prefer replies in Chinese',
     typeLabel: 'Memory type',
     projectPath: 'Project folder path',
-    bindingRequired: 'Choose a project folder first',
+    bindingRequired: 'Project folder required',
     kinds: { user: 'About me', feedback: 'How I like things done', project: 'Project', people: 'People & organizations', reference: 'Reference' },
     save: 'Save',
     saving: 'Saving…',
