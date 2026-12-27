@@ -213,9 +213,10 @@ function makeStepPngAndNative(
       isPrint: false,
     });
   }
+  const capturedAt = stepId.startsWith('attach-') ? '2026-12-10T11:30:50Z' : '2026-12-10T09:15:55Z';
   const nativeWindow = {
     label: stepId,
-    capturedAt: '2026-12-10T10:00:00.000Z',
+    capturedAt,
     printDialogDetected: false,
     checkedWindowCount: observedWindows.length,
     observedWindows,
@@ -229,7 +230,7 @@ function makeStepPngAndNative(
       screenshotSha256: sha256,
       screenshotDimensions: { width: 1280, height: 800 },
       nativeWindow,
-      observedAt: '2026-12-10T10:00:00.000Z',
+      observedAt: capturedAt,
     },
     nativeWindow,
   };
@@ -254,11 +255,12 @@ function writeStoppedRequest(
   dialogHandle: number,
 ) {
   const sessionId = 'win-realrun-meeting-notes-01';
+  const minute = action === 'baseline-stop' ? '2026-12-10T09:17:' : '2026-12-10T11:33:';
   const activeRun = { runId, sessionId, status: 'running' };
-  const started = { requestId, startedAt: '2026-12-10T10:00:01Z', matchedControlledPrompt: true, promptPreview: prompt };
+  const started = { requestId, startedAt: minute + '01Z', matchedControlledPrompt: true, promptPreview: prompt };
   const terminalOutcome = 'client-aborted';
-  const actionAt = '2026-12-10T10:00:02Z';
-  const terminal = { ...started, endedAt: '2026-12-10T10:00:03Z', outcome: terminalOutcome };
+  const actionAt = minute + '02Z';
+  const terminal = { ...started, endedAt: minute + '03Z', outcome: terminalOutcome };
   fs.writeFileSync(path.join(bundleDir, 'diagnostics', `task-request-${action}-before.json`),
     JSON.stringify({ holdSubstring: prompt, activeRequests: [started], completedRequests: [] }));
   fs.writeFileSync(path.join(bundleDir, 'diagnostics', `task-request-${action}-run-before.json`),
@@ -266,7 +268,7 @@ function writeStoppedRequest(
   fs.writeFileSync(path.join(bundleDir, 'diagnostics', `task-request-${action}.json`),
     JSON.stringify({ activeRequests: [], completedRequests: [terminal] }));
   return {
-    observedAt: '2026-12-10T10:00:04Z',
+    observedAt: minute + '04Z',
     stoppedRequest: { action, actionAt, dialogHandle, runId, activeRun, requestId, terminalOutcome },
   };
 }
@@ -275,12 +277,15 @@ function writeHeldRequest(dir: string, stages: string[], terminal: string, runId
   const write = (key: string, data: unknown) =>
     fs.writeFileSync(path.join(dir, 'diagnostics', `task-request-${key}.json`), JSON.stringify(data));
   const run = { runId, sessionId: 'win-realrun-meeting-notes-01' };
-  const req = { requestId, matchedControlledPrompt: true, startedAt: '2026-12-10T10:00:01Z', promptPreview: prompt };
+  const baseline = terminal === 'baseline-enter';
+  const startedAt = baseline ? '2026-12-10T09:16:01Z' : '2026-12-10T11:30:40Z';
+  const endedAt = baseline ? '2026-12-10T09:16:32Z' : '2026-12-10T11:32:32Z';
+  const req = { requestId, matchedControlledPrompt: true, startedAt, promptPreview: prompt };
   for (const stage of stages) {
     write(stage + '-before', { holdSubstring: prompt, activeRequests: [req], completedRequests: [] });
     write(stage + '-run-before', { runs: [{ ...run, status: 'running' }] });
   }
-  write(terminal, { activeRequests: [], completedRequests: [{ ...req, outcome: 'completed', endedAt: '2026-12-10T10:00:03Z' }] });
+  write(terminal, { activeRequests: [], completedRequests: [{ ...req, outcome: 'completed', endedAt }] });
   write(terminal + '-run', { runs: [{ ...run, status: 'completed' }] });
 }
 
@@ -316,6 +321,8 @@ export function writeBaselineFixtureEvidenceBundle(bundleDir: string): {
   const s4 = makeStepPngAndNative(bundleDir, 'baseline-default-enter-isolated-attempt', 'post-default-enter-isolated-attempt', 'screenshots/04-baseline-after-enter-attempt.png', 33, shellPid1, 7100);
   const s5 = makeStepPngAndNative(bundleDir, 'baseline-explicit-stop-and-clean-reopen', 'clean-reopen-after-explicit-stop-and-exit', 'screenshots/05-baseline-clean-reopen.png', 37, reopenedShellPid, 7303);
 
+  s4.nativeWindow.capturedAt = '2026-12-10T09:16:03Z';
+  s5.nativeWindow.capturedAt = '2026-12-10T09:17:25Z';
   const cancelAfter = {
     ...s1.nativeWindow, label: `${s1.baseStep.id}-after`,
     observedWindows: s1.nativeWindow.observedWindows.slice(0, 1), checkedWindowCount: 1,
@@ -343,17 +350,17 @@ export function writeBaselineFixtureEvidenceBundle(bundleDir: string): {
     },
     {
       ...s4.baseStep,
-      observedAt: '2026-12-10T10:00:04Z',
+      observedAt: '2026-12-10T09:16:35Z',
       reopen: { relaunch: {
         mode: 'single-instance', shellPid: shellPid1, launchPid: 5202, exitCode: 0,
         beforeWindow: { handle: 7100, exists: true, visible: true, minimized: true },
         afterWindow: { handle: 7100, exists: true, visible: true, minimized: false },
       } },
-      enterAttempt: { gesture: 'default-enter', dialogHandle: 7104, foregroundBeforeKey: 7104, activeRunId: 'run-baseline-enter-02', resolvedAction: 'continue-in-background', actionAt: '2026-12-10T10:00:02Z', appExited: false, hostExited: false, dialogClosed: true, taskStillActive: true },
+      enterAttempt: { gesture: 'default-enter', dialogHandle: 7104, foregroundBeforeKey: 7104, activeRunId: 'run-baseline-enter-02', resolvedAction: 'continue-in-background', actionAt: '2026-12-10T09:16:02Z', appExited: false, hostExited: false, dialogClosed: true, taskStillActive: true },
     },
     {
       ...s5.baseStep,
-      ...stopRequest,
+      ...stopRequest, observedAt: '2026-12-10T09:17:26Z',
       reopen: { lockRemovedBeforeReopen: true, dataDir, reopenedAppPid: reopenedShellPid, reopenedHostPid, activeSessionId: 'win-realrun-meeting-notes-01', daemonLockObserved: true, noStaleDaemonCleanup: true },
     },
   ];
@@ -381,8 +388,8 @@ export function writeBaselineFixtureEvidenceBundle(bundleDir: string): {
     `${JSON.stringify({ capturedAt: '2026-12-10T09:18:00.000Z', printDialogDetected: false, snapshots: [
       s1.nativeWindow, cancelAfter, beforeDialog(s2.nativeWindow, dialog, 7102, shellPid1), s2.nativeWindow,
       beforeDialog(s3.nativeWindow, dialog, 7103, shellPid1), s3.nativeWindow,
-      beforeDialog(s4.nativeWindow, dialog, 7104, shellPid1), s4.nativeWindow,
-      beforeDialog(s5.nativeWindow, dialog, 7201, stopShellPid), s5.nativeWindow,
+      { ...beforeDialog(s4.nativeWindow, dialog, 7104, shellPid1), capturedAt: '2026-12-10T09:16:01Z' }, s4.nativeWindow,
+      { ...beforeDialog(s5.nativeWindow, dialog, 7201, stopShellPid), capturedAt: '2026-12-10T09:17:01Z' }, s5.nativeWindow,
     ] }, null, 2)}\n`,
     'utf8',
   );
@@ -488,6 +495,12 @@ export function writeAttachFixtureEvidenceBundle(
   const s5 = makeStepPngAndNative(bundleDir, 'attach-post-cleanup-desktop', 'desktop-after-attached-stop-and-cleanup', 'screenshots/06-attach-post-cleanup-desktop.png', 57, 1200, 19000);
 
   const stopPrompt = '请整理会后跟进事项（TASK-ATTACH-02）';
+  s2.nativeWindow.capturedAt = s2.baseStep.observedAt = '2026-12-10T11:31:05Z';
+  cold.nativeWindow.capturedAt = '2026-12-10T11:32:11Z';
+  s3.nativeWindow.capturedAt = '2026-12-10T11:32:33Z';
+  s3.baseStep.observedAt = '2026-12-10T11:32:34Z';
+  s4.nativeWindow.capturedAt = '2026-12-10T11:33:01Z';
+  s5.nativeWindow.capturedAt = s5.baseStep.observedAt = '2026-12-10T11:33:05Z';
   const attachedStopRequest = writeStoppedRequest(bundleDir, 'attached-stop', 'run-attach-stop-202', 'req-2', stopPrompt, 18301);
   const cim = { targetPid: continuingDaemonPid, probeScript: probeScriptFor(continuingDaemonPid), exitCode: 0, rawStdout: cimRaw, rawStderr: '', nonAsciiPath: nonAsciiMarker, parsedTimestamp: continuingDaemonStart, parsedCommand: cimCmd };
 
@@ -527,7 +540,7 @@ export function writeAttachFixtureEvidenceBundle(
   if (coldStart) {
     snapshots.splice(2, 0, cold.nativeWindow);
     steps.splice(2, 0, {
-      ...cold.baseStep, observedAt: '2026-12-10T10:00:02Z',
+      ...cold.baseStep, observedAt: '2026-12-10T11:32:12Z',
       dom: { activeSessionId: 'win-realrun-meeting-notes-01', taskStillRunning: true },
       reopen: { oldShellPid: shellPid1, shellPid: attachedShellPid, daemonPid: continuingDaemonPid,
         startTime: continuingDaemonStart, activeRunId: 'run-attach-continue-101', requestId: 'req-1' },

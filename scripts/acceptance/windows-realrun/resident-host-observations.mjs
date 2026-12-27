@@ -89,7 +89,7 @@ function captures(dir) {
   return name => fs.readFileSync(path.join(dir, 'diagnostics', name), 'utf8');
 }
 
-export function validateHeldRun(dir, step, task, stages, terminal, errors) {
+export function validateHeldRun(dir, step, task, stages, terminal, errors, completion = step) {
   const read = captures(dir);
   const json = suffix => JSON.parse(read(`task-request-${suffix}.json`));
   try {
@@ -110,12 +110,22 @@ export function validateHeldRun(dir, step, task, stages, terminal, errors) {
     const status = json(terminal);
     const finished = status.completedRequests.filter(sameRequest);
     const rows = json(terminal + '-run').runs.filter(sameRun);
-    const actionAt = Date.parse(step.enterAttempt?.actionAt ?? step.observedAt);
+    const actionAt = Date.parse(completion === step ? step.enterAttempt?.actionAt : step.observedAt);
+    const end = Date.parse(finished[0]?.endedAt);
+    const observed = Date.parse(completion.observedAt);
+    if (!(Date.parse(held[0].startedAt) <= actionAt && actionAt <= end && end <= observed)) {
+      throw new Error('request must end between action and completion observation');
+    }
+    if (completion !== step) {
+      const rendered = Date.parse(completion.nativeWindow?.capturedAt);
+      if (!(Date.parse(step.nativeWindow?.capturedAt) <= actionAt && end <= rendered && rendered <= observed)) {
+        throw new Error('result window must be captured after request completion');
+      }
+    }
     if (held.some(req => !isDeepStrictEqual(held[0], req))
       || rows.length !== 1 || rows[0].status !== 'completed' || status.activeRequests.some(sameRequest)
       || finished.length !== 1 || finished[0].outcome !== 'completed' || finished[0].matchedControlledPrompt !== true
-      || finished[0].startedAt !== held[0].startedAt || finished[0].promptPreview !== held[0].promptPreview
-      || !(Date.parse(held[0].startedAt) <= actionAt && actionAt <= Date.parse(finished[0].endedAt))) {
+      || finished[0].startedAt !== held[0].startedAt || finished[0].promptPreview !== held[0].promptPreview) {
       throw new Error('held request changed or did not complete');
     }
   } catch (err) {
@@ -158,7 +168,7 @@ export function validateColdStart(result, steps, common, dir, lock, parseRows, e
   const { tasks, attachedCleanup: cleanup, cimBeforeReopen: probe } = result.attach;
   const task = tasks?.continuingTask;
   const fail = msg => errors.push(`step[${id}]: ${msg}`);
-  if (!cold || !state || !lock || !task || !cleanup || !probe || !Array.isArray(result.shellInvocations)) {
+  if (!cold || !complete || !state || !lock || !task || !cleanup || !probe || !Array.isArray(result.shellInvocations)) {
     fail('missing cold-start evidence');
     return;
   }
@@ -203,5 +213,5 @@ export function validateColdStart(result, steps, common, dir, lock, parseRows, e
       fail(`missing or invalid process observations at ${stage}`);
     }
   }
-  validateHeldRun(dir, cold, { ...task, runId: state.activeRunId }, ['pre-loss', 'shell-lost', 'cold-start'], 'cold-start', errors);
+  validateHeldRun(dir, cold, { ...task, runId: state.activeRunId }, ['pre-loss', 'shell-lost', 'cold-start'], 'cold-start', errors, complete);
 }

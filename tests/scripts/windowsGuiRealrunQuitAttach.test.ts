@@ -432,6 +432,27 @@ describe('windows-realrun baseline quit/CIM and attach lifecycle contracts', () 
 
   type RejectMutator = (dir: string, res: MutableFixtureBundle) => string[];
   const rejectionCases: Array<[string, 'baseline' | 'attach', RejectMutator, string]> = [
+    ['timeline: baseline Enter request ends after observation', 'baseline', (dir, res) => {
+      const file = path.join(dir, 'diagnostics/task-request-baseline-enter.json');
+      const status = JSON.parse(fs.readFileSync(file, 'utf8'));
+      const entered = res.steps.find(step => step.enterAttempt)!;
+      status.completedRequests[0].endedAt = new Date(Date.parse(String(entered.observedAt)) + 1).toISOString();
+      fs.writeFileSync(file, JSON.stringify(status));
+      return [];
+    }, 'request must end between action and completion observation'],
+    ['timeline: completion before cold attach', 'attach', (_, res) => {
+      const cold = res.steps.find(step => step.id === 'attach-cold-start-same-daemon-and-task')!;
+      const completion = res.steps.find(step => step.id === 'attach-same-run-completed')!;
+      completion.observedAt = new Date(Date.parse(String(cold.observedAt)) - 1).toISOString();
+      return [];
+    }, 'request must end between action and completion observation'],
+    ['timeline: completion before request end', 'attach', (dir, res) => {
+      const file = path.join(dir, 'diagnostics/task-request-cold-start.json');
+      const end = JSON.parse(fs.readFileSync(file, 'utf8')).completedRequests[0].endedAt;
+      const completion = res.steps.find(step => step.id === 'attach-same-run-completed')!;
+      completion.observedAt = new Date(Date.parse(end) - 1).toISOString();
+      return [];
+    }, 'request must end between action and completion observation'],
     ['baseline Enter stops instead of keeping work', 'baseline', (_, res) => {
       res.steps[3].enterAttempt!.appExited = true;
       return [];
