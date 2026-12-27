@@ -27,6 +27,7 @@ import type {
   MCPPrompt,
   InProcessMCPServerInterface,
 } from './types';
+import { reconcileCuaLaunchAppPid } from './cuaLaunchAppPid';
 import { formatCuaListWindowsText } from './cuaListWindowsText';
 import { CUA_DRIVER_SERVER_NAME } from './types';
 import { normalizeMcpToolArgs } from './mcpArgsNormalize';
@@ -726,7 +727,7 @@ export class MCPToolRegistry {
 
     try {
       options.app?.beforeCall();
-      const result = await client.callTool({
+      const rawResult = await client.callTool({
         name: toolName,
         arguments: args,
         _meta: activeMcpRequestMeta(),
@@ -740,6 +741,7 @@ export class MCPToolRegistry {
         resetTimeoutOnProgress: true,
       });
 
+      const result = await reconcileCuaLaunchAppPid(serverName, toolName, args, rawResult, client, requestOptions.signal);
       options.app?.onResult(result);
       logger.info(`MCP tool completed: ${serverName}/${toolName}`, { duration: Date.now() - startTime });
 
@@ -803,7 +805,7 @@ export class MCPToolRegistry {
 
     try {
       app?.beforeCall();
-      const retryResult = await client.callTool(
+      const rawResult = await client.callTool(
         { name: toolName, arguments: args, _meta: activeMcpRequestMeta() },
         {
           timeout: requestOptions.timeout,
@@ -813,6 +815,7 @@ export class MCPToolRegistry {
         },
       );
 
+      const retryResult = await reconcileCuaLaunchAppPid(serverName, toolName, args, rawResult, client, requestOptions.signal);
       app?.onResult(retryResult);
       logger.info(`MCP tool retry succeeded: ${serverName}/${toolName}`);
 
