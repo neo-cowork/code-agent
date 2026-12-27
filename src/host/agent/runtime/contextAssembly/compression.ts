@@ -634,7 +634,7 @@ export async function checkAndAutoCompress(
   }
 }
 
-/** 落库历史在下一次请求里的样子，已折叠、已截断的部分按当前压缩状态还原。 */
+/** 落库历史在下一次请求里的样子，已折叠、已剪掉的部分按当前压缩状态套用。 */
 function readStoredHistory(ctx: ContextAssemblyCtx): ContextTranscriptEntry[] {
   const { entries, interventions } = buildInterventionAdjustedEntries(ctx, ctx.runtime.messages);
   return new ProjectionEngine().projectMessages(
