@@ -512,3 +512,489 @@ Per Rework r3 Step 0 ("If either file is missing, put that raw output at the top
 - [ ] Ledger clause ⑤ ("预期收益：不点进会话就知道谁在等自己、各在忙什么") / Acceptance ⑧, ⑨, ⑩: Fresh web build two-expert dogfood LLM realrun (`~/work/fleet-console/mini/bin/neo-realrun.mjs` + `~/.ship/grab/realrun-dev-model`), `sessions` row matching, raw `permission_request` event & approval response, separate `zh`/`en` screenshots for (a)/(b)/(c) with visible assertions, and `## Screenshot self-check` — blocked on this Linux cloud sandbox seat (`devbox` / `Linux`, missing harness and model; Step 0 raw output recorded at top of section); requires a Mac mini seat.
 
 证据档位（Rework r3）：static-contract + hermetic-protocol（无代码改动；先前轮次已含 fault-injection；ledger clause ⑤ / ⑧–⑩ real-runtime dogfood 模型实测与 `zh`/`en` 截图自检因云端沙箱无 mini harness 与 dogfood 模型未勾选，需 Mac mini 席位执行）
+
+---
+
+## Rework r4 (2026-12-26)
+
+### Step 0
+
+Raw output (`~/work/out/N-BOT-HOME-ROSTER-REST1-EXPAND/r4/step0.txt`), run on the mini:
+
+```text
+neo-worker
+Darwin
+-rw-r--r--  1 leo  staff      7 Dec  5 07:17 ~/.ship/grab/realrun-dev-model
+-rw-r--r--  1 leo  staff  43322 Dec 26 02:26 ~/work/fleet-console/mini/bin/neo-realrun.mjs
+```
+
+### Why three rounds did not close, and what changed this time
+
+- Common cause: code and tests were accepted at `d9ab16470299` in r1. Items ⑧, ⑨ and ⑩ need the mini driver and the dogfood model, and r1, r2 and r3 all ran on Linux sandboxes that have neither. Each round could only re-run the unit tests, so nobody had ever used the page with a real approval.
+- Change of approach: run first, decide about code second. This round merged `origin/main` `a39449ead2`, which changed approval parking (#5434, #5430) and split TaskManager (#5436), both of which the roster reads. It then drove the page through the web UI with the real model, in zh and en.
+- Result: the run showed the right numbers, states, order and labels. **No product code changed in this round**, so no new regression test was added. The only product-code difference from r3 is the merge of main.
+
+### Build and commits
+
+- Commit under test: `0494927a251dc081eadf8915c1d999b115865de8` (merge of `origin/main` `a39449ead2e2ab370d7d29be5e34ce6f39ceb7fb`). Fresh `npm run build:renderer` at that commit (`✓ built in 4.60s`); the driver bundled the server from the same clean worktree.
+- Later commits on this branch are evidence only.
+- A first exploratory instance (`explore-zh`) produced no card: my script picked the default permission tier instead of read-only, so Neo wrote the file without asking. That was a script error. It is not used as proof; its files are kept.
+
+
+## 验收①
+
+> 验收① Real-SQLite tests through the new host action: two workspaces with the same expert, one side chat, one wake chat stopped for approval, one archived, one deleted, one of another owner. Only the live chats of the owner return, each under the right expert, and `expert_homes` has the same rows before and after the read.
+
+台账原文 / Ledger: 展开只列主聊、活跃支线和待处理工作，每人最多五条，超出给「查看全部」；行上显示已有的真实待处理数；分组折叠后仍显示该组的待决定数；被遮住的内部指令文本在名册摘要和搜索里都搜不到，有反例测试。预期收益：不点进会话就知道谁在等自己、各在忙什么
+
+Re-run on the merged commit, `tests/unit/services/expertRosterActivity.test.ts` (the third passing test, on approval rows, is listed in the raw log `mutation/green-host.log`):
+
+```text
+ ✓ tests/unit/services/expertRosterActivity.test.ts > expertRosterActivity (real SQLite via session domain route) > returns only live owner homes, sides, and waiting/running wakes under each expert without mutating expert_homes 140ms
+ ✓ tests/unit/services/expertRosterActivity.test.ts > expertRosterActivity (real SQLite via session domain route) > G1: honors live expert_homes bindings per workspace, excludes unbound idle chats, keeps unbound waiting chat as non-home, preserves unbound/same-name workspaces, and never writes expert_homes 139ms
+ Test Files  1 passed (1)
+      Tests  3 passed (3)
+exit 0
+```
+
+
+## 验收②
+
+> 验收② Component tests through `RosterPage`: an expert with seven chats shows five, waiting first, then running; "View all" shows seven; clicking an entry opens that session id; clicking the row still calls `goToExpertThread`.
+
+Re-run on the merged commit, `tests/renderer/components/RosterPageExpand.test.tsx` (test ② in this output):
+
+```text
+ ✓ tests/renderer/components/RosterPageExpand.test.tsx > RosterPage expansion, waiting counts, grouping and error handling > ② shows five chats ordered waiting -> running -> rest (newest first), View all reveals seven, entry click opens exact sessionId and row click still calls goToExpertThread 121ms
+ ✓ tests/renderer/components/RosterPageExpand.test.tsx > RosterPage expansion, waiting counts, grouping and error handling > ③ counts two cards in one chat as one, lowers count on store answer without remount, counts waiting wake chat, and hides zero 56ms
+ ✓ tests/renderer/components/RosterPageExpand.test.tsx > RosterPage expansion, waiting counts, grouping and error handling > ④ folds category groups while keeping waiting total, persists fold across remount, and shows matches inside folded groups while searching 29ms
+ ✓ tests/renderer/components/RosterPageExpand.test.tsx > RosterPage expansion, waiting counts, grouping and error handling > ⑤ keeps internal wake instruction out of roster line, expanded titles, and roster search 16ms
+ ✓ tests/renderer/components/RosterPageExpand.test.tsx > RosterPage expansion, waiting counts, grouping and error handling > ⑥ keeps plain rows, shows retry sentence and no zero on failed read, then recovers on retry 20ms
+ ✓ tests/renderer/components/RosterPageExpand.test.tsx > RosterPage expansion, waiting counts, grouping and error handling > G1: does not add back a loaded unbound idle chat from the store in a bound workspace, while keeping an unbound draft chat and unbound-workspace chats reachable 66ms
+ Test Files  1 passed (1)
+      Tests  6 passed (6)
+exit 0
+```
+
+
+## 验收③
+
+> 验收③ The row number is real: two cards in one chat count as one; answering in the store lowers it without a remount; a wake chat waiting for approval is counted; zero shows no number.
+
+Test ③ in the output under 验收② passes and turns red under the mutation in 反向变异. The real run shows the same rule: in the en run the second expert later raised two cards in one chat, and the page, still open, showed one.
+
+```text
+perm-4a850646-66af-4ae8-b955-cb064b5d54bb session_42c74698-4380-4b67-9836-0109d3182935 Write ~/work/out/N-BOT-HOME-ROSTER-REST1-EXPAND/r4/try1-en/realrun/neo/workspace/项目周报摘要-管理层版.md
+perm-5730bd13-6bc4-43fd-8040-b672e3e7fdfd session_42c74698-4380-4b67-9836-0109d3182935 MemoryWrite project_yunqiao_status.md
+[+67.4s] SHOT d-finished-en.png domStable=true text="Teammates\nNeo\nLead\nDocs & office\nChiheng\nContract Review Advisor\nJiyan\nMeeting Notes & Admin Assistant\nJiyan\nworkspace\nData analysis\nZhiwei\nData Analyst\nContent marketing\nQinghe\nContent Lead\nProduct management\n1 waiting for you\nMuzhi\n1 waiting for you\nSenior Product Manager\nMuzhi\nworkspace\nWaiting for you\nResearch\nWanjuan\nLiterature Review Researcher\nSuzhen\nCompetitive & Market Intelligence Analyst\nAutomation\nMingjing\nProject Retrospective Advisor"
+```
+
+
+## 验收④
+
+> 验收④ A folded group still shows its waiting total, the fold survives a remount, and searching finds an expert inside a folded group.
+
+Test ④ in the output under 验收② passes. Seen in the real run as well:
+
+```text
+[+17.1s] ASSERT visible=true folded group count text="1 项等你处理"
+[+17.1s] folded: aria-expanded=false expertA row present=0
+[+17.3s] SHOT b-folded-zh.png domStable=true text="同事\nNeo\n主理人\n文档办公\n1 项等你处理\n数据分析\n知微\n数据分析师\n内容营销\n青禾\n内容主理人\n产品管理\n牧之\n资深产品经理\n牧之\nworkspace\n正在工作\n研究调研\n万卷\n文献综述研究员\n溯真\n竞品与市场情报分析师\n效率自动化\n明镜\n项目复盘顾问"
+[+17.3s] listed entries while folded ["roster-chat-session_85b27cbe-5e99-437d-a066-2481fae72f06"]
+[+17.5s] listed entries unfolded [{"id":"session_b549f09e-ab4e-4085-9185-906f9b3f5004","text":"记言 | workspace | 等你处理"},{"id":"session_85b27cbe-5e99-437d-a066-2481fae72f06","text":"牧之 | workspace | 正在工作"}]
+[+26.1s] ASSERT visible=true folded group count text="1 waiting for you"
+[+26.1s] folded: aria-expanded=false expertA row present=0
+[+26.3s] SHOT b-folded-en.png domStable=true text="Teammates\nNeo\nLead\nDocs & office\n1 waiting for you\nData analysis\nZhiwei\nData Analyst\nContent marketing\nQinghe\nContent Lead\nProduct management\nMuzhi\nSenior Product Manager\nMuzhi\nworkspace\nWorking\nResearch\nWanjuan\nLiterature Review Researcher\nSuzhen\nCompetitive & Market Intelligence Analyst\nAutomation\nMingjing\nProject Retrospective Advisor"
+[+26.3s] listed entries while folded ["roster-chat-session_42c74698-4380-4b67-9836-0109d3182935"]
+[+26.5s] listed entries unfolded [{"id":"session_58ce663d-84e2-4bc2-a5a0-bff6b92d33b6","text":"Jiyan | workspace | Waiting for you"},{"id":"session_42c74698-4380-4b67-9836-0109d3182935","text":"Muzhi | workspace | Working"}]
+```
+
+
+## 验收⑤
+
+> 验收⑤ Counter-example for hidden text: save a role history line made from an internal wake instruction and a chat whose only match is an `isMeta` instruction. The phrase appears neither in the roster line, nor in the expanded titles, nor in a roster search, nor in `performCrossSessionSearch` (`src/host/ipc/session.ipc.ts`). A visible reply in the same chat is still found.
+
+Test ⑤ in the output under 验收② covers the line, the titles and the roster search. `tests/unit/services/rosterHiddenTextCounterExample.test.ts` covers `performCrossSessionSearch` on real SQLite. Re-run on the merged commit together with the two other host files:
+
+```text
+npx vitest run tests/unit/services/expertRosterActivity.test.ts tests/unit/services/expertHomes.test.ts tests/unit/services/rosterHiddenTextCounterExample.test.ts
+ Test Files  3 passed (3)
+      Tests  20 passed (20)
+exit=0
+```
+
+
+## 验收⑥
+
+> 验收⑥ A failed read shows the retry sentence and no zero.
+
+Test ⑥ in the output under 验收② passes: the plain rows stay, the sentence "Could not load teammate activity. Try again." shows with a Retry button, the text "0 waiting" is absent, and a retry brings the number back.
+
+
+## 验收⑦
+
+> 验收⑦ Reverse mutation: back up the changed file and drop the origin-linked wake chats from the read; the ① and ③ tests go red. Paste the raw red lines, restore from the backup copy (not `git checkout -- <file>`), paste green.
+
+Repeated on the merged commit. Raw red and green lines are in the next section, `## 反向变异`: `FAIL` with `AssertionError` for ① and ③, then `exit 0` for both files after restoring with `cp`.
+
+
+## 反向变异
+
+Mutation applied to `src/host/services/core/repositories/expertHomes.ts`:
+
+```diff
+diff --git a/src/host/services/core/repositories/expertHomes.ts b/src/host/services/core/repositories/expertHomes.ts
+index a17066e40b..09d7c7e84d 100644
+--- a/src/host/services/core/repositories/expertHomes.ts
++++ b/src/host/services/core/repositories/expertHomes.ts
+@@ -257,4 +257,3 @@ export function listExpertRosterCandidates(
+     } else if (typeof row.wake_role === 'string' && row.wake_role.length > 0) {
+-      kind = 'wake';
+-      roleId = row.wake_role;
++      continue; // MUTATION: drop origin-linked wake chats
+     } else {
+```
+
+Red, ① (host file; the approval-row test in the same file also failed, its lines are in the raw log):
+
+```text
+ × tests/unit/services/expertRosterActivity.test.ts > expertRosterActivity (real SQLite via session domain route) > returns only live owner homes, sides, and waiting/running wakes under each expert without mutating expert_homes 167ms
+ FAIL  tests/unit/services/expertRosterActivity.test.ts > expertRosterActivity (real SQLite via session domain route) > returns only live owner homes, sides, and waiting/running wakes under each expert without mutating expert_homes
+AssertionError: expected [ 'analyst' ] to deeply equal [ 'analyst', 'writer' ]
+- Expected:
++ Received:
+ Test Files  1 failed (1)
+      Tests  2 failed | 1 passed (3)
+exit 1
+```
+
+Red, ③ (component file):
+
+```text
+ × tests/renderer/components/RosterPageExpand.test.tsx > RosterPage expansion, waiting counts, grouping and error handling > ③ counts two cards in one chat as one, lowers count on store answer without remount, counts waiting wake chat, and hides zero 133ms
+ FAIL  tests/renderer/components/RosterPageExpand.test.tsx > RosterPage expansion, waiting counts, grouping and error handling > ③ counts two cards in one chat as one, lowers count on store answer without remount, counts waiting wake chat, and hides zero
+AssertionError: expected '1 waiting for you' to be '2 waiting for you' // Object.is equality
+Expected: "2 waiting for you"
+Received: "1 waiting for you"
+ Test Files  1 failed (1)
+      Tests  1 failed | 5 passed (6)
+exit 1
+```
+
+Restored with `cp mutation/expertHomes.backup.ts src/host/services/core/repositories/expertHomes.ts`; `git diff --exit-code` then reported `RESTORED: no diff against HEAD`. Green:
+
+```text
+ ✓ tests/unit/services/expertRosterActivity.test.ts > expertRosterActivity (real SQLite via session domain route) > returns only live owner homes, sides, and waiting/running wakes under each expert without mutating expert_homes 140ms
+ ✓ tests/unit/services/expertRosterActivity.test.ts > expertRosterActivity (real SQLite via session domain route) > G1: honors live expert_homes bindings per workspace, excludes unbound idle chats, keeps unbound waiting chat as non-home, preserves unbound/same-name workspaces, and never writes expert_homes 139ms
+ Test Files  1 passed (1)
+      Tests  3 passed (3)
+exit 0
+ ✓ tests/renderer/components/RosterPageExpand.test.tsx > RosterPage expansion, waiting counts, grouping and error handling > ② shows five chats ordered waiting -> running -> rest (newest first), View all reveals seven, entry click opens exact sessionId and row click still calls goToExpertThread 121ms
+ ✓ tests/renderer/components/RosterPageExpand.test.tsx > RosterPage expansion, waiting counts, grouping and error handling > ③ counts two cards in one chat as one, lowers count on store answer without remount, counts waiting wake chat, and hides zero 56ms
+ ✓ tests/renderer/components/RosterPageExpand.test.tsx > RosterPage expansion, waiting counts, grouping and error handling > ④ folds category groups while keeping waiting total, persists fold across remount, and shows matches inside folded groups while searching 29ms
+ ✓ tests/renderer/components/RosterPageExpand.test.tsx > RosterPage expansion, waiting counts, grouping and error handling > ⑤ keeps internal wake instruction out of roster line, expanded titles, and roster search 16ms
+ ✓ tests/renderer/components/RosterPageExpand.test.tsx > RosterPage expansion, waiting counts, grouping and error handling > ⑥ keeps plain rows, shows retry sentence and no zero on failed read, then recovers on retry 20ms
+ ✓ tests/renderer/components/RosterPageExpand.test.tsx > RosterPage expansion, waiting counts, grouping and error handling > G1: does not add back a loaded unbound idle chat from the store in a bound workspace, while keeping an unbound draft chat and unbound-workspace chats reachable 66ms
+ Test Files  1 passed (1)
+      Tests  6 passed (6)
+exit 0
+```
+
+Raw logs: `~/work/out/N-BOT-HOME-ROSTER-REST1-EXPAND/r4/mutation/`.
+
+
+## 验收⑧
+
+> 验收⑧ Real run (web build, dogfood model from `~/.ship/grab/realrun-dev-model`): run `cp ~/work/fleet-console/mini/fixtures/realrun/会议纪要.md "$workspace/"` and the same for `项目周报.md`. From Teammates open one expert, switch that chat to `readOnly`, and send "Read 会议纪要.md and save the action items with owners to actions.md". Leave the approval card unanswered. Open a second expert and send "Read 项目周报.md and write a detailed one-page summary for my manager". While it runs, return to Teammates. Show the first expert with one waiting, the second as working, both expanded, and the number still visible with the group folded. Click the waiting entry, approve the write, return, and show the number gone. Match each entry to its `sessions` row and quote the `permission_request` event from the raw stream. Capture zh and en in separate runs, with a visible assertion before each screenshot.
+
+Done in two separate instances. One titled session in the test workspace was created with the driver's `create-session`, as the recipe requires; every step after that went through the web UI. Raw transcripts are in `## 真实运行`, database rows in `## 数据库原始行`.
+
+| Roster entry | zh session id | en session id | `sessions` row at that moment |
+| --- | --- | --- | --- |
+| First expert (记言 / Jiyan), one waiting | `session_b549f09e-ab4e-4085-9185-906f9b3f5004` | `session_58ce663d-84e2-4bc2-a5a0-bff6b92d33b6` | expert 记言, status running, parked on the card |
+| Second expert (牧之 / Muzhi), working | `session_85b27cbe-5e99-437d-a066-2481fae72f06` | `session_42c74698-4380-4b67-9836-0109d3182935` | expert 牧之, status running |
+
+| Step | zh | en | Assertion line printed before the capture |
+| --- | --- | --- | --- |
+| (a) both expanded, one waiting and one working | `~/work/out/N-BOT-HOME-ROSTER-REST1-EXPAND/r4/try1-zh/shots/a-expanded-zh.png` | `~/work/out/N-BOT-HOME-ROSTER-REST1-EXPAND/r4/try1-en/shots/a-expanded-en.png` | `expert A row count`, `expert A entry state`, `expert B entry state`, `expert B busy dot` |
+| (b) group folded, number still visible | `~/work/out/N-BOT-HOME-ROSTER-REST1-EXPAND/r4/try1-zh/shots/b-folded-zh.png` | `~/work/out/N-BOT-HOME-ROSTER-REST1-EXPAND/r4/try1-en/shots/b-folded-en.png` | `folded group count` |
+| (c) number gone after the write was approved | `~/work/out/N-BOT-HOME-ROSTER-REST1-EXPAND/r4/try1-zh/shots/c-approved-zh.png` | `~/work/out/N-BOT-HOME-ROSTER-REST1-EXPAND/r4/try1-en/shots/c-approved-en.png` | `after approval: waiting badges left=0`, `expert A row without a count` |
+
+Visible page text read from the DOM at the same moment is next to each picture as `<name>-<lang>.dom.txt`; `domStable=true` means the text was identical before and after the capture.
+
+
+## 真实运行
+
+Model actually used, both runs: `xiaomi / neohorse-1.5-flash-preview` (from `~/.ship/grab/realrun-dev-model` = `xiaomi`).
+
+
+Chinese run, service and scenario output:
+
+```text
+started pid=15571 port=61513 model=xiaomi/neohorse-1.5-flash-preview autoApprove=false dataDir=~/work/out/N-BOT-HOME-ROSTER-REST1-EXPAND/r4/try1-zh/realrun/neo/home/.code-agent log=server-1.log desktopMode=false realNotify=false
+{"sessionId":"session_1798352522707_ed74751c","title":"云桥项目资料整理","workingDirectory":"~/work/out/N-BOT-HOME-ROSTER-REST1-EXPAND/r4/try1-zh/realrun/neo/workspace"}
+[+3.0s] ASSERT visible=true page title text="同事"
+[+3.0s] before: waiting badges=0
+[+5.3s] ASSERT visible=true expert A chat permission mode text="只读"
+[+5.7s] PROMPT A 读取会议纪要.md，把行动项和负责人保存到 actions.md
+[+11.0s] permission_request frame captured
+[+11.6s] card text "写入文件\n\n允许写入 actions.md？\n\n文件\nactions.md\n不允许\n允许"
+[+11.8s] ASSERT visible=true expert A count right after leaving the unanswered card text="1 项等你处理"
+[+13.7s] PROMPT B 读取项目周报.md，写一份给我经理看的一页详细总结
+[+16.9s] ASSERT visible=true expert A row count text="1 项等你处理"
+[+16.9s] ASSERT visible=true expert A entry state text="等你处理"
+[+16.9s] ASSERT visible=true expert B entry state text="正在工作"
+[+16.9s] ASSERT visible=true expert B busy dot text="正在工作"
+[+17.0s] SHOT a-expanded-zh.png domStable=true text="同事\nNeo\n主理人\n文档办公\n1 项等你处理\n持衡\n合同审查顾问\n记言\n1 项等你处理\n会议纪要与行政助理\n记言\nworkspace\n等你处理\n数据分析\n知微\n数据分析师\n内容营销\n青禾\n内容主理人\n产品管理\n牧之\n资深产品经理\n牧之\nworkspace\n正在工作\n研究调研\n万卷\n文献综述研究员\n溯真\n竞品与市场情报分析师\n效率自动化\n明镜\n项目复盘顾问"
+[+17.1s] ASSERT visible=true folded group count text="1 项等你处理"
+[+17.1s] folded: aria-expanded=false expertA row present=0
+[+17.3s] SHOT b-folded-zh.png domStable=true text="同事\nNeo\n主理人\n文档办公\n1 项等你处理\n数据分析\n知微\n数据分析师\n内容营销\n青禾\n内容主理人\n产品管理\n牧之\n资深产品经理\n牧之\nworkspace\n正在工作\n研究调研\n万卷\n文献综述研究员\n溯真\n竞品与市场情报分析师\n效率自动化\n明镜\n项目复盘顾问"
+[+17.5s] listed entries unfolded [{"id":"session_b549f09e-ab4e-4085-9185-906f9b3f5004","text":"记言 | workspace | 等你处理"},{"id":"session_85b27cbe-5e99-437d-a066-2481fae72f06","text":"牧之 | workspace | 正在工作"}]
+[+18.5s] card before decision "写入文件\n\n允许写入 actions.md？\n\n文件\nactions.md\n不允许\n允许"
+[+25.6s] after approval: waiting badges left=0
+[+26.1s] ASSERT visible=true expert A row without a count text="记言\n会议纪要与行政助理"
+[+26.4s] SHOT c-approved-zh.png domStable=true text="同事\nNeo\n主理人\n文档办公\n持衡\n合同审查顾问\n记言\n会议纪要与行政助理\n记言\nworkspace\n数据分析\n知微\n数据分析师\n内容营销\n青禾\n内容主理人\n产品管理\n牧之\n资深产品经理\n牧之\nworkspace\n正在工作\n研究调研\n万卷\n文献综述研究员\n溯真\n竞品与市场情报分析师\n效率自动化\n明镜\n项目复盘顾问"
+[+56.4s] permission_request frame captured
+```
+
+`sessions` rows for the listed experts while (a) was on screen:
+
+```text
+{"id": "session_b549f09e-ab4e-4085-9185-906f9b3f5004", "title": "记言", "status": "running", "user_id": null, "expert": "记言", "side": null, "updated_at": 1798352534207}
+{"id": "session_85b27cbe-5e99-437d-a066-2481fae72f06", "title": "牧之", "status": "running", "user_id": null, "expert": "牧之", "side": null, "updated_at": 1798352537733}
+```
+
+Raw `permission_request` event from `/api/events` (`readonly_explore_mode` shows that the read-only branch asked):
+
+```text
+id: 138
+data: {"channel":"agent:event","args":{"type":"permission_request","data":{"type":"file_write","tool":"Write","details":{"path":"actions.md","contentLength":180,"projectId":"proj_b1f7854a650e","sourceId":"psrc_e52238da728f","sourceRole":"primary","sourceAccess":"read_write","relativePathWithinSource":"actions.md","workspaceScopeVersion":"e3ac52029ac04941340c88e97a3e87d10f6e6dc2620274f96363a979cbb899df","targetKind":"absent","grantEligible":false,"preview":{"type":"diff","after":"# 行动项清单（摘自：云桥项目试用评审纪要 2026-12-11）\n\n| 负责人 | 截止日期 | 事项 |\n| --- | --- | --- |\n| 周然 | 2026-12-14 | 补齐 6 条旧格式导入样例 |\n| 林青 | 2026-12-15 | 在测试环境核验回退指引 |\n| 方舟 | 2026-12-16 | 向试用团队发通知和反馈表 |\n","summary":"写入文件 actions.md (180 字符)"},"userRequest":{"text":"读取会议纪要.md，把行动项和负责人保存到 actions.md","truncated":false}},"boundary":{"id":"file.project_write","reason":"写入文件内容会修改目标路径。"},"sessionId":"session_b549f09e-ab4e-4085-9185-906f9b3f5004","sourceMessageId":"9370cbdb-b2b7-44b9-b5f5-af9b729e6ab1","parentToolUseId":"call_136999001cdd4c71a79f1e7d","argsFingerprint":"e61a7fa3af4a4d4daff4e082f8ec13b8c1d8b0029d4d3e4e1a19bc3435df54ac","ledgerFaithful":true,"forceConfirm":true,"turnOrigin":[{"senderKind":"user","sessionId":"session_b549f09e-ab4e-4085-9185-906f9b3f5004","runId":"run-9ba9a107-c2aa-4599-a6de-59a7fc9562b6","turnId":"fee35431-144c-4afb-9902-936c13c5d812"}],"decisionTrace":{"toolName":"Write","finalOutcome":"ask","steps":[{"layer":"permission_classifier","rule":"readonly_explore_mode","result":"ask","reason":{"code":"DECISION_CLASSIFIER","modelText":"只读探索模式：写入操作需要用户确认"},"durationMs":1,"timestamp":1798352534225}],"totalDurationMs":4},"id":"perm-ad7c4f37-83af-4256-bb3b-ad721fd12cb8","timestamp":1798352534230,"streamEpoch":"http:e5cf9e24-bbac-4aae-900e-bf8cbacfbf63","seq":104},"streamEpoch":"http:e5cf9e24-bbac-4aae-900e-bf8cbacfbf63","sessionId":"session_b549f09e-ab4e-4085-9185-906f9b3f5004","seq":104}}
+```
+
+The approval: request id, session id, decision and raw response:
+
+```text
+{"at":"2026-12-27T06:22:21.820Z","url":"/api/agent/permission-response","request":["perm-ad7c4f37-83af-4256-bb3b-ad721fd12cb8","allow","session_b549f09e-ab4e-4085-9185-906f9b3f5004"],"status":200,"response":{"success":true,"data":{"requestId":"perm-ad7c4f37-83af-4256-bb3b-ad721fd12cb8","sessionId":"session_b549f09e-ab4e-4085-9185-906f9b3f5004","source":"foreground-permission-island"}}}
+```
+
+Model decision event:
+
+```text
+"requestedProvider":"xiaomi", "requestedModel":"neohorse-1.5-flash-preview", "resolvedProvider":"xiaomi", "resolvedModel":"neohorse-1.5-flash-preview", "reason":"default-model" session_b549f09e-ab4e-4085-9185-906f9b3f5004
+```
+
+The file written after approval:
+
+```text
+-rw-r--r--  1 leo  staff  316 Dec 26 22:22 actions.md
+-rw-r--r--  1 leo  staff  502 Dec 26 22:22 会议纪要.md
+-rw-r--r--  1 leo  staff  659 Dec 26 22:22 项目周报.md
+# 行动项清单（摘自：云桥项目试用评审纪要 2026-12-11）
+| 负责人 | 截止日期 | 事项 |
+| --- | --- | --- |
+| 周然 | 2026-12-14 | 补齐 6 条旧格式导入样例 |
+| 林青 | 2026-12-15 | 在测试环境核验回退指引 |
+| 方舟 | 2026-12-16 | 向试用团队发通知和反馈表 |
+```
+
+
+English run, service and scenario output:
+
+```text
+started pid=15184 port=61512 model=xiaomi/neohorse-1.5-flash-preview autoApprove=false dataDir=~/work/out/N-BOT-HOME-ROSTER-REST1-EXPAND/r4/try1-en/realrun/neo/home/.code-agent log=server-1.log desktopMode=false realNotify=false
+{"sessionId":"session_1798352522661_14423386","title":"Cloud bridge project notes","workingDirectory":"~/work/out/N-BOT-HOME-ROSTER-REST1-EXPAND/r4/try1-en/realrun/neo/workspace"}
+[+2.9s] ASSERT visible=true page title text="Teammates"
+[+2.9s] before: waiting badges=0
+[+5.7s] ASSERT visible=true expert A chat permission mode text="Read only"
+[+5.9s] PROMPT A Read 会议纪要.md and save the action items with owners to actions.md
+[+19.5s] permission_request frame captured
+[+20.0s] card text "Write file\n\nAllow writing actions.md?\n\nFile\nactions.md\nDon't allow\nAllow"
+[+20.2s] ASSERT visible=true expert A count right after leaving the unanswered card text="1 waiting for you"
+[+22.2s] PROMPT B Read 项目周报.md and write a detailed one-page summary for my manager
+[+25.7s] ASSERT visible=true expert A row count text="1 waiting for you"
+[+25.7s] ASSERT visible=true expert A entry state text="Waiting for you"
+[+25.7s] ASSERT visible=true expert B entry state text="Working"
+[+25.8s] ASSERT visible=true expert B busy dot text="Working"
+[+25.9s] SHOT a-expanded-en.png domStable=true text="Teammates\nNeo\nLead\nDocs & office\n1 waiting for you\nChiheng\nContract Review Advisor\nJiyan\n1 waiting for you\nMeeting Notes & Admin Assistant\nJiyan\nworkspace\nWaiting for you\nData analysis\nZhiwei\nData Analyst\nContent marketing\nQinghe\nContent Lead\nProduct management\nMuzhi\nSenior Product Manager\nMuzhi\nworkspace\nWorking\nResearch\nWanjuan\nLiterature Review Researcher\nSuzhen\nCompetitive & Market Intelligence Analyst\nAutomation\nMingjing\nProject Retrospective Advisor"
+[+26.1s] ASSERT visible=true folded group count text="1 waiting for you"
+[+26.1s] folded: aria-expanded=false expertA row present=0
+[+26.3s] SHOT b-folded-en.png domStable=true text="Teammates\nNeo\nLead\nDocs & office\n1 waiting for you\nData analysis\nZhiwei\nData Analyst\nContent marketing\nQinghe\nContent Lead\nProduct management\nMuzhi\nSenior Product Manager\nMuzhi\nworkspace\nWorking\nResearch\nWanjuan\nLiterature Review Researcher\nSuzhen\nCompetitive & Market Intelligence Analyst\nAutomation\nMingjing\nProject Retrospective Advisor"
+[+26.5s] listed entries unfolded [{"id":"session_58ce663d-84e2-4bc2-a5a0-bff6b92d33b6","text":"Jiyan | workspace | Waiting for you"},{"id":"session_42c74698-4380-4b67-9836-0109d3182935","text":"Muzhi | workspace | Working"}]
+[+27.7s] card before decision "Write file\n\nAllow writing actions.md?\n\nFile\nactions.md\nDon't allow\nAllow"
+[+34.8s] after approval: waiting badges left=0
+[+35.0s] ASSERT visible=true expert A row without a count text="Jiyan\nMeeting Notes & Admin Assistant"
+[+35.3s] SHOT c-approved-en.png domStable=true text="Teammates\nNeo\nLead\nDocs & office\nChiheng\nContract Review Advisor\nJiyan\nMeeting Notes & Admin Assistant\nJiyan\nworkspace\nData analysis\nZhiwei\nData Analyst\nContent marketing\nQinghe\nContent Lead\nProduct management\nMuzhi\nSenior Product Manager\nMuzhi\nworkspace\nWorking\nResearch\nWanjuan\nLiterature Review Researcher\nSuzhen\nCompetitive & Market Intelligence Analyst\nAutomation\nMingjing\nProject Retrospective Advisor"
+[+66.6s] permission_request frame captured
+[+66.6s] permission_request frame captured
+```
+
+`sessions` rows for the listed experts while (a) was on screen:
+
+```text
+{"id": "session_58ce663d-84e2-4bc2-a5a0-bff6b92d33b6", "title": "Jiyan", "status": "running", "user_id": null, "expert": "记言", "side": null, "updated_at": 1798352542729}
+{"id": "session_42c74698-4380-4b67-9836-0109d3182935", "title": "Muzhi", "status": "running", "user_id": null, "expert": "牧之", "side": null, "updated_at": 1798352546452}
+```
+
+Raw `permission_request` event from `/api/events` (`readonly_explore_mode` shows that the read-only branch asked):
+
+```text
+id: 235
+data: {"channel":"agent:event","args":{"type":"permission_request","data":{"type":"file_write","tool":"Write","details":{"path":"actions.md","contentLength":186,"projectId":"proj_849f16941add","sourceId":"psrc_7bf9666a888b","sourceRole":"primary","sourceAccess":"read_write","relativePathWithinSource":"actions.md","workspaceScopeVersion":"6daee8d23129971399a1f70b101cfdb29a466d845fb0c095b7d5f01ad3049c50","targetKind":"absent","grantEligible":false,"preview":{"type":"diff","after":"# 行动项清单（来自：会议纪要.md｜云桥项目试用评审 2026-12-11）\n\n| 负责人 | 截止日期 | 事项 |\n| --- | --- | --- |\n| 周然 | 2026-12-14 | 补齐 6 条旧格式导入样例 |\n| 林青 | 2026-12-15 | 在测试环境核验回退指引 |\n| 方舟 | 2026-12-16 | 向试用团队发通知和反馈表 |\n","summary":"写入文件 actions.md (186 字符)"},"userRequest":{"text":"Read 会议纪要.md and save the action items with owners to actions.md","truncated":false}},"boundary":{"id":"file.project_write","reason":"写入文件内容会修改目标路径。"},"sessionId":"session_58ce663d-84e2-4bc2-a5a0-bff6b92d33b6","sourceMessageId":"86552920-7bdb-4ed8-a6f4-256064059ad4","parentToolUseId":"call_4ff9a46f640c44c9a26872f6","argsFingerprint":"e219abc4f26abaa5b56ead76b9c8d67d97027831ba31c8fd64ced532288855c1","ledgerFaithful":true,"forceConfirm":true,"turnOrigin":[{"senderKind":"user","sessionId":"session_58ce663d-84e2-4bc2-a5a0-bff6b92d33b6","runId":"run-df5647fd-992f-4bf0-bf50-e6b053ba8abc","turnId":"6535dfb8-2c9b-4839-9875-db10bae888a1"}],"decisionTrace":{"toolName":"Write","finalOutcome":"ask","steps":[{"layer":"permission_classifier","rule":"readonly_explore_mode","result":"ask","reason":{"code":"DECISION_CLASSIFIER","modelText":"只读探索模式：写入操作需要用户确认"},"durationMs":3,"timestamp":1798352542755}],"totalDurationMs":6},"id":"perm-3737c429-1fa5-4a3c-a460-8a03fb312f70","timestamp":1798352542761,"streamEpoch":"http:259a423e-c2b8-4805-8038-36e11c97b619","seq":192},"streamEpoch":"http:259a423e-c2b8-4805-8038-36e11c97b619","sessionId":"session_58ce663d-84e2-4bc2-a5a0-bff6b92d33b6","seq":192}}
+```
+
+The approval: request id, session id, decision and raw response:
+
+```text
+{"at":"2026-12-27T06:22:31.140Z","url":"/api/agent/permission-response","request":["perm-3737c429-1fa5-4a3c-a460-8a03fb312f70","allow","session_58ce663d-84e2-4bc2-a5a0-bff6b92d33b6"],"status":200,"response":{"success":true,"data":{"requestId":"perm-3737c429-1fa5-4a3c-a460-8a03fb312f70","sessionId":"session_58ce663d-84e2-4bc2-a5a0-bff6b92d33b6","source":"foreground-permission-island"}}}
+```
+
+Model decision event:
+
+```text
+"requestedProvider":"xiaomi", "requestedModel":"neohorse-1.5-flash-preview", "resolvedProvider":"xiaomi", "resolvedModel":"neohorse-1.5-flash-preview", "reason":"default-model" session_58ce663d-84e2-4bc2-a5a0-bff6b92d33b6
+```
+
+The file written after approval:
+
+```text
+-rw-r--r--  1 leo  staff  328 Dec 26 22:22 actions.md
+-rw-r--r--  1 leo  staff  502 Dec 26 22:22 会议纪要.md
+-rw-r--r--  1 leo  staff  659 Dec 26 22:22 项目周报.md
+# 行动项清单（来自：会议纪要.md｜云桥项目试用评审 2026-12-11）
+| 负责人 | 截止日期 | 事项 |
+| --- | --- | --- |
+| 周然 | 2026-12-14 | 补齐 6 条旧格式导入样例 |
+| 林青 | 2026-12-15 | 在测试环境核验回退指引 |
+| 方舟 | 2026-12-16 | 向试用团队发通知和反馈表 |
+```
+
+Full files: `~/work/out/N-BOT-HOME-ROSTER-REST1-EXPAND/r4/try1-zh/` and `~/work/out/N-BOT-HOME-ROSTER-REST1-EXPAND/r4/try1-en/` (`events.sse`, `permission_request.sse`, `network.jsonl`, `scenario.log`, `realrun/server-1.log`, `realrun/db-1.json`). Driver script: `~/work/out/N-BOT-HOME-ROSTER-REST1-EXPAND/r4/scripts/scenario.mjs`.
+
+
+Servers were ended with the driver and the browser closed in `finally`; the process check afterwards printed `no own server/browser left`.
+
+
+## 验收⑨
+
+> 验收⑨ In those screenshots read every visible name and line; list raw commands, paths, tool names or English internal states under `UI naming defects:`.
+
+All eight pictures were opened and read one by one, then compared with the saved DOM text. The line-by-line list and `UI naming defects:` are in `## Screenshot self-check`. Raw commands on the page: 0. Paths: 0. Tool names: 0. English internal states: 0.
+
+## 验收⑩
+
+> 验收⑩ Expected gain: the user knows who is waiting for them and what everyone is doing without opening a chat — proven by ⑧ with raw output and screenshots.
+
+Shown by the real run. Reading only the Teammates page, the user sees "1 项等你处理" / "1 waiting for you" on the first expert and "正在工作" / "Working" on the second. The page output below matches the `sessions` rows and the `permission_request` event in `## 真实运行`:
+
+```text
+[+17.5s] listed entries unfolded [{"id":"session_b549f09e-ab4e-4085-9185-906f9b3f5004","text":"记言 | workspace | 等你处理"},{"id":"session_85b27cbe-5e99-437d-a066-2481fae72f06","text":"牧之 | workspace | 正在工作"}]
+[+26.5s] listed entries unfolded [{"id":"session_58ce663d-84e2-4bc2-a5a0-bff6b92d33b6","text":"Jiyan | workspace | Waiting for you"},{"id":"session_42c74698-4380-4b67-9836-0109d3182935","text":"Muzhi | workspace | Working"}]
+[+25.6s] after approval: waiting badges left=0
+[+34.8s] after approval: waiting badges left=0
+```
+
+
+## 数据库原始行
+
+From `realrun/db-1.json`, taken after the scenario. The rows still marked pending belong to the second expert. The brief allows approving only `actions.md`, so they were left alone. The second chat asked because it inherited read-only from the last choice (`New task inherits permission mode … from: 'lastUserChosen'` in `server-1.log`).
+
+```text
+sessions {'id': 'session_1798352522707_ed74751c', 'title': '云桥项目资料整理', 'status': 'idle', 'working_directory': '~/work/out/N-BOT-HOME-ROSTER-REST1-EXPAND/r4/try1-zh/realrun/neo/workspace', 'updated_at': 1798352522707}
+sessions {'id': 'session_1798352524532_daa3172f', 'title': '新对话', 'status': 'idle', 'working_directory': None, 'updated_at': 1798352524533}
+sessions {'id': 'session_b549f09e-ab4e-4085-9185-906f9b3f5004', 'title': '记言', 'status': 'completed', 'working_directory': '~/work/out/N-BOT-HOME-ROSTER-REST1-EXPAND/r4/try1-zh/realrun/neo/workspace', 'updated_at': 1798352544322}
+sessions {'id': 'session_85b27cbe-5e99-437d-a066-2481fae72f06', 'title': '牧之', 'status': 'running', 'working_directory': '~/work/out/N-BOT-HOME-ROSTER-REST1-EXPAND/r4/try1-zh/realrun/neo/workspace', 'updated_at': 1798352579559}
+pending_approvals {'id': 'perm-ad7c4f37-83af-4256-bb3b-ad721fd12cb8', 'kind': 'tool_approval', 'coordinator_id': 'session_b549f09e-ab4e-4085-9185-906f9b3f5004', 'status': 'approved', 'submitted_at': 1798352534230, 'resolved_at': 1798352541816}
+pending_approvals {'id': 'perm-7ec26e2f-48a1-45c2-9cba-57acb38e6d6c', 'kind': 'tool_approval', 'coordinator_id': 'session_85b27cbe-5e99-437d-a066-2481fae72f06', 'status': 'pending', 'submitted_at': 1798352579577}
+permission_decisions {'session_id': 'session_b549f09e-ab4e-4085-9185-906f9b3f5004', 'tool_name': 'Write', 'summary': 'actions.md', 'final_outcome': 'allow', 'history_outcome': 'ask-approved', 'reason': 'user', 'wait_ms': 7588}
+```
+
+```text
+sessions {'id': 'session_1798352522661_14423386', 'title': 'Cloud bridge project notes', 'status': 'idle', 'working_directory': '~/work/out/N-BOT-HOME-ROSTER-REST1-EXPAND/r4/try1-en/realrun/neo/workspace', 'updated_at': 1798352522661}
+sessions {'id': 'session_1798352524569_659e543e', 'title': '新对话', 'status': 'idle', 'working_directory': None, 'updated_at': 1798352524570}
+sessions {'id': 'session_58ce663d-84e2-4bc2-a5a0-bff6b92d33b6', 'title': 'Jiyan', 'status': 'completed', 'working_directory': '~/work/out/N-BOT-HOME-ROSTER-REST1-EXPAND/r4/try1-en/realrun/neo/workspace', 'updated_at': 1798352556019}
+sessions {'id': 'session_42c74698-4380-4b67-9836-0109d3182935', 'title': 'Muzhi', 'status': 'running', 'working_directory': '~/work/out/N-BOT-HOME-ROSTER-REST1-EXPAND/r4/try1-en/realrun/neo/workspace', 'updated_at': 1798352589861}
+pending_approvals {'id': 'perm-3737c429-1fa5-4a3c-a460-8a03fb312f70', 'kind': 'tool_approval', 'coordinator_id': 'session_58ce663d-84e2-4bc2-a5a0-bff6b92d33b6', 'status': 'approved', 'submitted_at': 1798352542761, 'resolved_at': 1798352551044}
+pending_approvals {'id': 'perm-4a850646-66af-4ae8-b955-cb064b5d54bb', 'kind': 'tool_approval', 'coordinator_id': 'session_42c74698-4380-4b67-9836-0109d3182935', 'status': 'pending', 'submitted_at': 1798352589875}
+pending_approvals {'id': 'perm-5730bd13-6bc4-43fd-8040-b672e3e7fdfd', 'kind': 'tool_approval', 'coordinator_id': 'session_42c74698-4380-4b67-9836-0109d3182935', 'status': 'pending', 'submitted_at': 1798352589878}
+permission_decisions {'session_id': 'session_58ce663d-84e2-4bc2-a5a0-bff6b92d33b6', 'tool_name': 'Write', 'summary': 'actions.md', 'final_outcome': 'allow', 'history_outcome': 'ask-approved', 'reason': 'user', 'wait_ms': 8287}
+```
+
+
+## Screenshot self-check
+
+I opened all eight pictures. The names and lines below were read from the pictures and checked against the saved DOM text. Sidebar navigation (新任务 / New task and so on) is the same in every picture and was not changed by this ticket.
+
+- `~/work/out/N-BOT-HOME-ROSTER-REST1-EXPAND/r4/try1-zh/shots/a-expanded-zh.png`: 同事；搜索同事；Neo 主理人；文档办公「1 项等你处理」；数据分析；内容营销；产品管理；研究调研；持衡 合同审查顾问；记言 会议纪要与行政助理；知微 数据分析师；青禾 内容主理人；牧之 资深产品经理；万卷 文献综述研究员；溯真 竞品与市场情报分析师。记言行「1 项等你处理」，展开「记言 workspace 等你处理」；牧之行绿点，展开「牧之 workspace 正在工作」。侧栏同一会话写「等你确认」。English in the zh UI: only `workspace`, the test folder's own name, and the brand name Neo.
+- `~/work/out/N-BOT-HOME-ROSTER-REST1-EXPAND/r4/try1-zh/shots/b-folded-zh.png`: 文档办公 folded, still「1 项等你处理」; 持衡 and 记言 hidden; the other groups unchanged, plus 效率自动化 with 明镜 项目复盘顾问; 牧之「正在工作」. Same two English words.
+- `~/work/out/N-BOT-HOME-ROSTER-REST1-EXPAND/r4/try1-zh/shots/c-approved-zh.png`: no number on 文档办公 or 记言; expanded「记言 workspace」without a state;「牧之 workspace 正在工作」. The heading 效率自动化 is cut off by the lower edge because the list scrolls. Same two English words.
+- `~/work/out/N-BOT-HOME-ROSTER-REST1-EXPAND/r4/try1-zh/shots/d-finished-zh.png` (extra, not requested): 产品管理 and 牧之 each「1 项等你处理」, expanded「等你处理」. The number appeared while the page stayed open. Same two English words.
+- `~/work/out/N-BOT-HOME-ROSTER-REST1-EXPAND/r4/try1-en/shots/a-expanded-en.png`: Teammates; Search teammates; Neo, Lead; Docs & office "1 waiting for you"; Data analysis; Content marketing; Product management; Research; Chiheng, Contract Review Advisor; Jiyan, Meeting Notes & Admin Assistant; Zhiwei, Data Analyst; Qinghe, Content Lead; Muzhi, Senior Product Manager; Wanjuan, Literature Review Researcher; Suzhen, Competitive & Market Intelligence Analyst. Jiyan row "1 waiting for you", expanded "Jiyan workspace Waiting for you"; Muzhi row green dot, expanded "Muzhi workspace Working". Sidebar for the same chat: "Needs your approval". Chinese in the en UI: 0.
+- `~/work/out/N-BOT-HOME-ROSTER-REST1-EXPAND/r4/try1-en/shots/b-folded-en.png`: Docs & office folded, still "1 waiting for you"; Chiheng and Jiyan hidden; plus Automation with Mingjing, Project Retrospective Advisor; Muzhi "Working". Chinese: 0.
+- `~/work/out/N-BOT-HOME-ROSTER-REST1-EXPAND/r4/try1-en/shots/c-approved-en.png`: no number on Docs & office or Jiyan; expanded "Jiyan workspace" without a state; "Muzhi workspace Working". The heading Automation is cut off by the lower edge because the list scrolls. Chinese: 0.
+- `~/work/out/N-BOT-HOME-ROSTER-REST1-EXPAND/r4/try1-en/shots/d-finished-en.png` (extra): Product management and Muzhi each "1 waiting for you", expanded "Waiting for you". Two cards, one chat, counted once. Chinese: 0.
+
+Internal or tool names, absolute paths, and raw markdown marks (`**`, `#`) visible in any picture: none.
+State that does not apply to the pictures: the failed read. It cannot be reached in a healthy run without faking a response, so it is covered by test ⑥ only.
+
+UI naming defects: none
+
+## Observations outside this ticket
+
+These are not wrong numbers, states, order or labels, so they were not changed here.
+
+1. A main chat is titled with the expert's own name, so the expanded line reads "Muzhi · workspace · Working". It says who is working and in which workspace, but not on which task. Brief To do 3 asks for exactly title plus workspace name.
+2. Rows move down by about 6 to 8 px when a number appears, because the badge is taller than the name line (Chiheng at y=248 without a number, y=254 with one).
+3. The main chat title is stored in the language used when it was created, so a chat created in English keeps "Jiyan" after a switch to Chinese. This comes from the existing `goToExpertThread` title (read from the code, not run).
+
+## Siblings
+
+`git grep -ln "getSessionWaitingDetail\|listActionablePendingInputSessionIds\|hasSessionActionablePendingInput" -- src` lists every place that decides "waiting for you":
+
+- `src/renderer/components/features/expert/rosterActivityModel.ts` and `src/host/app/sessionLifecycleAppService.ts`: this ticket, covered by the run above.
+- `src/renderer/components/features/sidebar/useSidebarDerivedSessions.ts`: the sidebar. It uses the same `getSessionWaitingDetail`; in all eight pictures it agrees with the roster for the same chat. Nothing to fix.
+- `src/host/app/initializeDurableRun.ts`: startup check per chat, uses `hasSessionActionablePendingInput` from the same file as the batch read. Nothing to fix.
+- `src/renderer/utils/sessionNeedsInput.ts` and `src/host/app/sessionActionablePendingInput.ts`: the rule definitions themselves.
+
+## Local checks in r4
+
+```text
+## scripts/host-chinese-error-ratchet.mjs
+[host-chinese-error-ratchet] ✓ 低于基线 8 个；由队列基线单统一处理，单卡未删中文 error 文案时不要改动基线
+exit=0
+## scripts/attention-budget-ratchet.mjs
+[attention-budget-ratchet] ✓ 注入点计数、无守卫静态总量与语音固定开销均未超基线
+exit=0
+## scripts/check-copy.mjs
+[check-copy] ✓ 文案门通过
+exit=0
+## scripts/check-design-system.mjs
+✓ 设计系统门通过
+exit=0
+```
+
+- `python3 -I ~/work/fleet-console/mini/bin/mq-focus.py tests/unit/host/ipc tests/unit/ipc tests/unit/services tests/renderer/components <required files>`: `focused 13 delegated to Swarm CI 1881`, `Test Files 13 passed (13)`, `Tests 315 passed (315)`.
+- Before that, 8 focused files on the merged commit: 20 + 192 tests passed, 0 failed.
+- `npm run typecheck`: not run on the mini; Swarm CI runs it on the final commit.
+- Model-visible prompt text: unchanged by this branch.
+
+## Acceptance self-check
+
+- [x] 验收① Real-SQLite tests through the new host action: `## 验收①`, `expertRosterActivity.test.ts` 3 passed
+- [x] 验收② Component tests through `RosterPage`: `## 验收②`, test ② passed
+- [x] 验收③ The row number is real: `## 验收③`, test ③ passed and the en run counted two cards once
+- [x] 验收④ A folded group still shows its waiting total: `## 验收④`, test ④ passed and picture (b) in both languages
+- [x] 验收⑤ Counter-example for hidden text: `## 验收⑤`, both tests passed
+- [x] 验收⑥ A failed read shows the retry sentence and no zero: `## 验收⑥`, test ⑥ passed
+- [x] 验收⑦ Reverse mutation: `## 反向变异`, raw red and restored green
+- [x] 验收⑧ Real run: `## 验收⑧` and `## 真实运行`, zh and en
+- [x] 验收⑨ In those screenshots read every visible name and line: `## Screenshot self-check`
+- [x] 验收⑩ Expected gain: `## 验收⑩`
+
+## 任务书缺什么、我假设了什么
+
+- The brief gives the two prompts only in English. For the zh run I sent 「读取会议纪要.md，把行动项和负责人保存到 actions.md」 and 「读取项目周报.md，写一份给我经理看的一页详细总结」.
+- The brief does not name the two experts. I used 记言 (meeting notes) and 牧之 (product management), who sit in different groups, so folding the first group leaves the second expert visible.
+- The brief does not say that a new chat inherits read-only from the last choice. The second expert therefore also stopped for approval once its draft was ready. I took the working pictures before that and left its cards unanswered.
+- The rework note asks for `docs/evidence/…`, the Build environment for `~/work/evidence/…`. I wrote the same section to both.
+
+证据档位：static-contract + hermetic-protocol + fault-injection + real-runtime（网页构建 + dogfood 模型真跑，zh 与 en 各一次；不含桌面安装包）
