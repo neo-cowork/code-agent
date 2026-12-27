@@ -10,7 +10,7 @@ const SENTENCE_SPLIT_RE = /[。！？；!?;\n]+|\.\s/u;
 /** 一句里换了一件事说：逗号，或「并」「然后」「……后」。 */
 const CLAUSE_SPLIT_RE = /[，,]|(?<![合一])(?=并(?!列|排))|(?=同时|然后|顺便|\bthen\b)|(?<=[^最然以之今]后)(?![台续面端来期果])|(?=\band\s+(?:save|write|create|store|put|make|give|list|describe|record|explain|document|summar\w*|merge)\b)/iu;
 // 「不要覆盖原页面」「不得新增数字」是保护说明，不是改动要求。同一句里转折出来的要求不归它管。
-const NEGATOR = String.raw`(?:不要|不得|请勿|切勿|勿|无需|不用|不必|禁止|不能|不可|不许|不做|不进行|绝不|\bdon'?t\b|\bdo\s+not\b|\bnever\b|\bwithout\b)`;
+const NEGATOR = String.raw`(?:不要|不得|请勿|切勿|勿|无需|没有?必要|不用|用不着|不必|禁止|不允许|不准|不能|不可|不许|不做|不进行|绝不(?:能|可以?|会|得|许|允许)?|(?<![分类区特级性识告差辨鉴派]|(?<![\d一二两三四五六七八九十几])个)别(?![的人处名致具])|\bdon'?t\b|\b(?:do|must|should|may|can)\s*not\b|\bnever\b|\bwithout\b)`;
 const PROTECTED = String.raw`(?:(?!但|而|不过|却|请|然后|并|\b(?:but|instead|then|please|just|only)\b|${NEGATOR})[^，,。；;！？!?\n（）()：:])*`;
 /** 冒号后面是另一句话：「请勿直接交付：先把页面改成深色」。「禁止：……」「不要做以下事：……」后面列的才是不许做的。 */
 const NEGATED_RE = new RegExp(String.raw`${NEGATOR}(\s*[：:]?${PROTECTED}(?:(?<=(?:以下|下列|下面|如下|这些|\bfollowing)[^，,。；;：:\n]{0,8})[：:]${PROTECTED})?)`, 'giu');
@@ -26,7 +26,7 @@ const COUNT = String.raw`[一二两三四五六七八九十几\d]+\s*[个份]`;
 const MANY = String.raw`(?:(?!一\s*[个份])${COUNT}|俩)`;
 const PAGE_NOUN = '(?:页面|网页|文件|html)';
 /** 明指手上那几页的说法；单说「页面」多半指要做的成品。 */
-const DEFINITE_PAGES = String.raw`(?:它们|逐页|各页|每页|[两二三四五六七八九十几\d]+\s*页(?=都|各|分别|全)|(?:这些|那些|上述|以上|以下|下列|上面|下面|每个|每一个|各个|全部|所有|[这那]?${MANY})[^，,。；;必与从自]{0,8}?${PAGE_NOUN}|[这那]一?个${PAGE_NOUN}|(?:两边|两者|二者)(?=都|也|各|分别|全|要)|\bboth\s+(?:\w+\s+){0,2}(?:pages?|files)\b|\b(?:them|both|these|(?:the|each|every|all)\s+(?:\w+\s+){0,2}(?:pages?|files))\b)`;
+const DEFINITE_PAGES = String.raw`(?:它们|逐页|各页|每页|[两二三四五六七八九十几\d]+\s*页(?=都|各|分别|全)|(?:这些|那些|上述|以上|以下|下列|上面|下面|每个|每一个|各个|全部|所有|[这那]?${MANY})[^，,。；;必与从自]{0,8}?${PAGE_NOUN}|[这那]一?个${PAGE_NOUN}|(?:两边|两者|二者)(?=都|也|各|分别|全|要|同|跟着|顺手|一起|照|得)|\bboth\s+(?:\w+\s+){0,2}(?:pages?|files)\b|\b(?:them|both|these|(?:the|each|every|all)\s+(?:\w+\s+){0,2}(?:pages?|files))\b)`;
 const DEFINITE_PAGES_RE = new RegExp(DEFINITE_PAGES, 'iu');
 /** 另一份产出不是网页时，「给页面配上……」「页面都……」说的只能是手上那几页。 */
 const BARE_PAGES = String.raw`(?:页面|网页)(?<=(?:把|将|给|让|对|为|替|帮|使)\s*(?:页面|网页))|(?:页面|网页)(?=都|也|全|各|分别|要|需)`;
@@ -35,7 +35,7 @@ const PAGE_LABEL_RE = /[\u4e00-\u9fff]{1,6}页(?!面|脚|眉|码)/gu;
 /** 「生成两个文件」数的是新成品，不是手上的页面。 */
 const NEW_COUNT_RE = new RegExp(String.raw`(?<!重新)(?:生成|制作|创建|新建|输出|导出|交付|另存|写)(?:了|出|为|成|哪)*\s*(?:(?:以下|下列|下面)的?\s*(?:${COUNT})?|(?<=[只仅](?:生成|制作|创建|新建|输出|导出|交付|另存|写)\s*)这?${COUNT}|${COUNT})[^，,。；;]{0,8}?${PAGE_NOUN}`, 'giu');
 /** 指着那几页说话时，只有读取、取材和保护算只读。 */
-const READS_RE = /读|对比|比较|分析|出处|来源|提取|整理|汇总|合并|总结|归纳|整合|提炼|梳理|根据|基于|参考|(?:内容|內容|数据|信息|事实|原文|路径)(?!\s*(?:都|也|要|太|全|得|再))|为准|保留|保持(?=原|不|现)|原样|不动|分别是|分别为|有\s*[一二两三四五六七八九十\d]+\s*个|\b(?:read|summar\w*|merg\w*|combin\w*|from|source|keep|unchanged)\b/iu;
+const READS_RE = /读|对比|比较|分析|出处|来源|提取|整理|汇总|合并|总结|归纳|整合|提炼|梳理|根据|基于|参考|(?:内容|內容|数据|信息|事实|原文|路径)(?!\s*(?:都|也|要|太|全|得|再))|为准|保留|保持(?=原|不|现)|维持(?=原|不|现)|原样|不动|分别是|分别为|有\s*[一二两三四五六七八九十\d]+\s*个|\b(?:read|summar\w*|merg\w*|combin\w*|from|source|keep|unchanged)\b/iu;
 /** 请求在归纳材料；「汇总改了什么」归纳的是改动，不算。 */
 const CONDENSE_RE = /(?:整理|汇总|合并|总结|归纳|整合|提炼|梳理)(?![^，,。；;]{0,6}(?:改|变更|变化|调整))|\b(?:summar\w*|merg\w*|combin\w*|consolidat\w*|compil\w*)\b(?![^.;]{0,20}\bchang)/iu;
 /** 归纳的是内容，不是「整理一份说明」这种另写一份东西。 */
@@ -204,12 +204,6 @@ function findPointing(text: string, cue: string, pages: string, from = 0): { sta
 
 const escapeRegExp = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
-/** 去掉保护说明；双重否定去掉的只是否定词，后面的要求留下。「不要遗漏或改动数字」里两样都不许做，不算要求。 */
-const withoutProtections = (text: string) => text.replace(NEGATED_RE, (_all, rest: string) => {
-  const [leftOut] = LEFT_OUT_RE.test(rest) ? rest.split(/或|、|\bor\b/iu) : [''];
-  return DEMAND_AFTER_NEGATION_RE.test(rest) || CHANGE_RE.test(leftOut) || CHANGING_RE.test(leftOut) ? rest : ' ';
-});
-
 const withoutNames = (text: string) => text.replace(FILE_NAME_RE, ' ').replace(/\s{2,}/gu, ' ');
 
 const QUOTED_NAME = String.raw`(?:\*\*|(?:\*\*)?[「『“《"'\x60])[ \t]*(${FILE_NAME_RE.source})[ \t]*(?:\*\*|[」』”》"'\x60](?:\*\*)?)`;
@@ -331,15 +325,46 @@ function touchesListedFiles(sentence: string, line: { listing: boolean; introduc
 }
 
 /** 不带「页面」二字、说的是另一份现成的东西：「旧版」「原件」「上一版」「之前那两份」。 */
-const OTHER_COPY = String.raw`(?:(?:[旧老原初底]|[上前先][一两几]|(?:[旧老]|先前|之前|以前|早先|原先|原来|最初|当初)的?[那这]?[一两几]?)(?:版本?|稿子?|件|份(?!额))|[旧老]的(?=也|都|要|同|照|一|用|加|换|改)|\b(?:old|older|previous|earlier|original|former)\s+(?:versions?|cop(?:y|ies)|drafts?|ones?)\b|\boriginals\b)`;
+const OTHER_COPY = String.raw`(?:(?:[旧老原初底]|[上前先][一两几]|(?:[旧老]|先前|之前|以前|早先|原先|原来|最初|当初)的?[那这]?[一二两三四五六七八九十几\d]{0,3})(?:版本?|稿子?|件|份(?!额))|[旧老]的(?=也|都|要|同|照|一|用|加|换|改)|\b(?:old|older|previous|earlier|original|former)\s+(?:versions?|cop(?:y|ies)|drafts?|ones?)\b|\boriginals\b)`;
 /** 点明是来源的那几页：「源页面」「原来的文件」「原来那两个」。光说「页面」要看另一份产出是什么，不在里面。 */
-const SOURCE_PAGES = String.raw`(?:(?:来?源|原(?:始|有|[来先]的?)?|输入|[现已]有|[旧老])的?\s*(?:页面|网页|文件|页(?![眉脚码面]))|(?:原[来先]|[旧老])的?[那这]?${MANY}|[那这]${MANY}(?=也|都|同样|一样|要|照)|(?:那(?:${MANY}|几?份)|这[两二三几\d]+份)(?!报告|周报|文档|汇总)|${OTHER_COPY}|\b(?:source|original|input|existing|old)\s+(?:pages?|files?)\b)`;
+const SOURCE_PAGES = String.raw`(?:(?:来?源|原(?:始|有|[来先]的?)?|输入|[现已]有|[旧老])的?\s*[那这]?(?:${COUNT})?(?:页面|网页|文件|页(?![眉脚码面]))|(?:原[来先]|[旧老])的?[那这]?${MANY}|[那这]${MANY}(?=也|都|同样|一样|要|照)|(?:那(?:${MANY}|几?份)|这[两二三四五六七八九十几\d]+份)(?:周报)?(?!报告|周报|文档|汇总)|${OTHER_COPY}|\b(?:source|original|input|existing|old)\s+(?:pages?|files?)\b)`;
 const SOURCE_PAGES_RE = new RegExp(SOURCE_PAGES, 'iu');
 /**
- * 一段话，原文不动。aside 是括号里、引号里的，before 是它前面紧挨着的话；
+ * 一段话，原文不动。aside 是括号里、引号里的，before 是它前面紧挨着的话，或者破折号隔开之前的整句；
  * layout 是后面会当成新报告版式清掉的；其余是 rest。
  */
 interface Span { text: string; kind: 'aside' | 'layout' | 'rest'; before: string }
+
+/** 不许的是动它们，不是「不要太大」这种分寸，也不是「不要动别的地方」。 */
+const LEAVES_ALONE_RE = new RegExp(String.raw`^(?!.*(?:其他|其它|其余|别的|以外|之外|\bother\b))\s*(?:以|再|去|对|被|be|随意|随便|直接|擅自|一起|轻易|又|任何|有|做|跟着)*\s*(?:[动碰改管加换修删写增减]|处理|变|替换|编辑|覆盖|${CHANGE_RE.source}|\b(?:touch|alter|chang|modif|edit|overwrit|updat)\w*)`, 'iu');
+/** 「不要只改一处」是还要多改，「不能不加」是要加。 */
+const MORE_THAN_RE = /^\s*(?:只|仅|光)是?/u;
+/** 去掉保护说明以后留在原处的记号。 */
+const PROTECTION = '\uE000';
+/** 「两个源页面不要漏」「别漏了源页面」：留下这个记号，后面跟着页名时一头一尾各一个。 */
+const NOT_LEFT_OUT = '\uE001';
+const LEFT_OUT_PAGES_RE = new RegExp(String.raw`^\s*(?:遗漏|漏|落下|(?:skip|miss|omit)\b)[掉了下过]*\s*((?:${SOURCE_PAGES}|${DEFINITE_PAGES})(?:文件)?)\s*$`, 'iu');
+/** 主语前面出现这些，就不只是在说「那几页别动」：取材、交代动作。「客户给的」「先前做好的」是在形容那几页。 */
+const ACTS = String.raw`(?:(?!按(?:理|道理|说))${TAKES_NAME_FROM}|${DIGEST}|把|将|让|替|帮|到|往|向|(?:[加改换做弄用套配放写画设贴插填补给]|同步|照|同样|处理|调整|更新|统一|生成|保存|输出|${CHANGE_RE.source})(?!好?[的过完]))`;
+/**
+ * 一个分句只在说那几页别动：「同时那三份也不要动」「反正 a.html、b.html 都别改」「源文件就不改了」。
+ * 主语前面是什么话不要紧，只要没有动作；一串文件名整个算主语，原样留着。主语和「不要」之间多出认不得的话就不算，那里可能夹着要求。
+ */
+const PROTECTED_CLAUSE_RE = new RegExp(String.raw`(?<=^|[，,、。；;！？!?\n（）()：:「『“"—–]|\d\.|(?=同时|另外|而且|并且|但|不过))((?:(?!${ACTS})[^，,、。；;！？!?\n（）()：:${PROTECTION}]){0,24}?)`
+  + String.raw`([^，,、。；;！？!?\n（）()：:${PROTECTION}]{1,200}?\.${FILE_EXT}(?![A-Za-z0-9])|(?:${SOURCE_PAGES}|${DEFINITE_PAGES}|[这那]${COUNT})(?:[旧老原]的|文件|页面|网页|周报|报告)?)`
+  + String.raw`(?:[\s*」』”"\x60也都均就仍还全可先请绝]|一个?[字处点]儿?|本身|自己|千万|一律|绝对|完全|全部|统统|仍然|依然|暂时)*(?:${PROTECTION}|不(?:需要?|再)?(?:再|去|跟着)*(?:[改动碰管换加]|处理)动?了?(?=\s*(?:$|[，,。；;！!\n（）()」』”"])))`, 'giu');
+/**
+ * 去掉保护说明，连同它的主语：只去后半句，「那三份也不要动」会剩下「那三份也」，读起来像还要给它们做点什么。点了文件名的留下文件名。
+ * 双重否定去掉的只是否定词，后面的要求留下。「不要遗漏或改动数字」里两样都不许做，不算要求。
+ */
+const withoutProtections = (text: string) => text.replace(/[\uE000\uE001]/gu, ' ').replace(NEGATED_RE, (_all, rest: string) => {
+  const [leftOut] = LEFT_OUT_RE.test(rest) ? rest.split(/或|、|\bor\b/iu) : [''];
+  if (DEMAND_AFTER_NEGATION_RE.test(rest)) return rest.replace(/^\s*不/u, '');
+  if (CHANGE_RE.test(leftOut) || CHANGING_RE.test(leftOut)) return rest;
+  if (MORE_THAN_RE.test(rest) && CHANGE_RE.test(rest)) return rest.replace(MORE_THAN_RE, '');
+  if (LEFT_OUT_RE.test(rest)) return NOT_LEFT_OUT + (LEFT_OUT_PAGES_RE.exec(rest)?.[1].concat(NOT_LEFT_OUT) ?? '');
+  return LEAVES_ALONE_RE.test(rest) ? PROTECTION : ' ';
+}).replace(PROTECTED_CLAUSE_RE, (_all, lead: string, subject: string) => `${lead.replace(/[^\s*>•-]/gu, '')}${subject.match(FILE_NAME_RE) ? subject : ''} `).replaceAll(PROTECTION, ' ');
 
 /** 最里面一层的括号和引号；没写右括号的到行尾为止。 */
 const ASIDE_RE = /（[^（）()「」『』“”"\n]*(?:）|$)|\([^（）()「」『』“”"\n]*(?:\)|$)|「[^（）()「」『』“”"\n]*」|『[^（）()「」『』“”"\n]*』|“[^（）()「」『』“”"\n]*”|"[^（）()「」『』“”"\n]*"/gu;
@@ -349,14 +374,15 @@ const ONLY_NAMES_PAGES_RE = new RegExp(String.raw`^\s*(?:${SOURCE_PAGES}|${DEFIN
 function spansOf(line: string): Span[] {
   const spans: Span[] = [];
   const split = (text: string, kind: Span['kind'], before = '') => {
-    for (const part of text.split(SENTENCE_SPLIT_RE).flatMap(splitClauses).flatMap((clause) => clause.split(/[：:]|[—–]+/u))) if (/\p{L}/u.test(part)) spans.push({ text: part, kind, before });
+    for (const clause of text.split(SENTENCE_SPLIT_RE).flatMap(splitClauses).flatMap((said) => said.split(/[：:]/u))) {
+      for (const [at, part] of clause.split(/[—–]+/u).entries()) if (/\p{L}/u.test(part)) spans.push({ text: part, kind, before: before || (at > 0 ? clause : '') });
+    }
   };
   let outer = line;
   for (let depth = 0; depth < 4 && outer.match(ASIDE_RE); depth += 1) {
     outer = outer.replace(ASIDE_RE, (aside, at: number) => {
       const text = aside.slice(1).replace(/[）)」』”"]$/u, '');
-      // 「（源文件不要动）」去掉保护说明后也只剩页名，尾巴上留着空格；那不是在给外面的话补对象。
-      if (ONLY_NAMES_PAGES_RE.test(text) && !/^[（(].*\s[）)]?$/u.test(aside)) return text;
+      if (ONLY_NAMES_PAGES_RE.test(text)) return text;
       split(text, 'aside', outer.slice(Math.max(0, at - LOOK_BACK_CHARS), at));
       return ' ';
     });
@@ -382,14 +408,15 @@ const NOT_A_CHANGE_RE = new RegExp(String.raw`待(?:补[充全齐]|填写?)|不(
  * 看不出是取材、也不是在说页面现状的，按要求处理。
  */
 function demandsOnSources(span: Span, names: RegExp): boolean {
-  const text = withoutNewFiles(span.text);
-  // 其余的话后面还会整句看一遍，这里只补那一遍不认得的「源页面」。
-  if (span.kind === 'rest' && (names.test(text) || DEFINITE_PAGES_RE.test(text) || !SOURCE_PAGES_RE.test(text))) return false;
+  const isPages = (said: string) => names.test(said) || DEFINITE_PAGES_RE.test(said);
+  const seenLater = span.kind === 'rest' && isPages(span.text);
+  // 其余的话后面还会整句看一遍，这里补上那一遍看不到的：它不认得的「源页面」，和「结尾附一段总结——这两个页面照着改」这种跟着结尾一起被清掉的要求。
+  const text = seenLater ? withoutNewFiles(span.text).replace(REPORT_LAYOUT_RE, '$1') : withoutNewFiles(span.text);
+  if (seenLater ? !isPages(text) : span.kind === 'rest' && !SOURCE_PAGES_RE.test(text)) return false;
   const sources = compile(`${names.source}|${SOURCE_PAGES}`, 'iu');
   const pages = `(?:${sources.source}|${DEFINITE_PAGES})`;
   const mention = compile(pages, 'iu').exec(text);
-  // 只剩页名、尾巴上留着空格：原话是「原来那两个不要改」，保护说明已经去掉了。
-  if (!mention || isPlain(withoutNames(text)) || (/\s$/u.test(text) && ONLY_NAMES_PAGES_RE.test(text.replace(BULLET_RE, '').replace(/^[\s*`>]+/u, '').replace(/[也都]\s+$/u, '')))) return false;
+  if (!mention || isPlain(withoutNames(text))) return false;
   const [ahead, behind] = [text.slice(0, mention.index), text.slice(mention.index + mention[0].length)];
   // 「源文件」「源文件都在工作区里」「Source pages for the weekly report」只是名目；后面还有别的话就接着看。
   const beyondLabel = labelText(behind).replace(EXISTING_RE, ' ').replace(/^\s*for\s+(?:the|this|our|your)\s+(?:\w+\s+){0,2}(?:report|digest|summary)\b/iu, ' ');
@@ -398,6 +425,7 @@ function demandsOnSources(span: Span, names: RegExp): boolean {
   const changes = CHANGE_RE.test(withoutNames(text).replace(NOT_A_CHANGE_RE, ' ')) || /[加补弄做改换修配排]好(?!的|了)/u.test(text);
   if (!changes && compile(`${COPIED_FROM}${pages}|${pages}${MOVED_INTO_REPORT}`, 'iu').test(text)) return false;
   const use = clauseUse(text, sources);
+  if (seenLater) return (use === 'touches' || use === 'unclear') && (changes || span.before !== '');
   if (use !== 'unclear') return use === 'touches' || (use === 'elsewhere' && changes);
   // 「三个文件（销售、产品、客服三个部门的页面）」：紧跟着那几页、又以它们收尾，只是换个说法。
   if (!changes && span.kind === 'aside' && isPlain(behind) && compile(String.raw`${pages}(?:文件)?\s*$`, 'iu').test(span.before)) return false;
@@ -428,21 +456,42 @@ function itemsOf(text: string): string[] {
 
 /** 「也加」「同样处理」：没说加什么、怎么处理，只能接着上一条说。「也写两句」自己说全了，不算。 */
 const ELLIPTIC_RE = /^(?:都|要|得|需要?|请|一样|同样)*(?:加|放|改|换|做|用|套用?|有|来|弄|调|照做|处理|更新|写)?(?:上|好|掉|一下|一[个份遍]|进去)*[\s*`）)」”"]*$/u;
+/** 「前面传的都换掉」「上传的那些文件更新一遍」：要改的是一样现成的东西，没说是新报告里的什么。「产品的修复/发布」是名词，不算。 */
+const CHANGES_THINGS_RE = new RegExp(String.raw`^[\s*>•-]*(?:同时|另外|而且|并且?|还有|把|将|给|请|再)*\s*([^，,。；;：:]{1,20}?的)(?:那[些边]|那?${COUNT}|文件|东西|稿子)*\s*(?:(?:[也都全再要请得]|全部|统统|一律|统一|一起|分别|重新|需要)+\s*(?:${CHANGE_RE.source})|(?:换|改|重[做写]|(?:${CHANGE_RE.source}))(?:[成为掉上]|一[下遍个份改])|重[做写])`, 'iu');
+/** 「没有的都补上」「超标的换成红色」：说的是报告里的某几项数据。 */
+const SOME_FIGURES_RE = /没|缺|不足|重复|空|未|无|超|增|涨|降|下滑|异常|重要|关键|逾期|达标|最[多少高低大小重要]|[多少高低大小差]的$/u;
 /** 「a 和 b」「交上来的那些」「甲乙两份」「上次给你的」：指的是现成的东西。 */
 const SEVERAL_THINGS_RE = /(?:[那这][些边]|[个份件的])\s*$|^[\s*`>-]*[a-z](?:\s*(?:[和与、,及]|and)\s*[a-z])*\s*$/iu;
+
+const saysWhere = (span: Span) => PAGE_SPOT_FIRST_RE.test(span.text);
+const isLayout = (span: Span) => span.kind === 'layout' || saysWhere(span);
+const PAGES_NOT_LEFT_OUT_RE = new RegExp(String.raw`(?:${SOURCE_PAGES}|${DEFINITE_PAGES})(?:文件)?[\s也都均全就]*(?:千万|一定)?\s*${NOT_LEFT_OUT}|${NOT_LEFT_OUT}[^${NOT_LEFT_OUT}\n]+${NOT_LEFT_OUT}`, 'iu');
+/** 要把它们读全，整句去掉，主语也不留：「三个页面的内容都不要遗漏」。「那三份也别漏」「不能落下，也要加」说的是还要给它们做，主语留着。 */
+const NOT_LEFT_OUT_CLAUSE_RE = new RegExp(String.raw`(?:(?:${SOURCE_PAGES}|${DEFINITE_PAGES})(?:文件)?(?:[里中]?的[^，,。；;：:\n${NOT_LEFT_OUT}]{0,8}?)?[\s都均全就]*(?:千万|一定)?\s*(?=${NOT_LEFT_OUT}(?!\s*[，,]\s*(?:也|还|同样|一起))))?${NOT_LEFT_OUT}(?:[^${NOT_LEFT_OUT}\n]+${NOT_LEFT_OUT})?`, 'giu');
+/** 「页面顶部加上导航（两个源页面不要漏）」是它们也要加；单说「三个页面都不要遗漏」是要读全，不算。 */
+const layoutLeavesNoneOut = (item: string) => PAGES_NOT_LEFT_OUT_RE.test(item) && item.split('\n').flatMap(spansOf).some(isLayout);
 
 /**
  * 版式说明算在新报告头上，前提是它只在说新报告。同一条里、紧接着的一条里还要给别的东西也做一份，又认不出那是新报告上的，
  * 就可能是来源页面的另一种叫法，叫法列不完，按说不准处理。
  */
 function layoutReachesElsewhere(item: string, previous = ''): boolean {
-  const saysWhere = (span: Span) => PAGE_SPOT_FIRST_RE.test(span.text);
-  const isLayout = (span: Span) => span.kind === 'layout' || saysWhere(span);
   const spans = item.split('\n').flatMap(spansOf);
   const sameItem = spans.some(isLayout);
+  const changesThings = spans.some((span) => {
+    const who = saysWhere(span) ? undefined : CHANGES_THINGS_RE.exec(span.text)?.[1];
+    // 「部门交的」「目录里的」不是报告里的部门小节、目录。
+    return who !== undefined && !ON_NEW_REPORT_RE.test(who.replace(/部门|目录/gu, ' ')) && !SOME_FIGURES_RE.test(who);
+  });
+  if (changesThings) return true;
   const nextItem = !sameItem && previous.split('\n').flatMap(spansOf).some(isLayout);
-  return spans.some((span) => {
-    const [, who = '', what = ''] = (saysWhere(span) ? undefined : ALSO_RE.exec(span.text)) ?? [];
+  return spans.some((span, at) => {
+    const also = saysWhere(span) ? null : ALSO_RE.exec(span.text);
+    if (!also) return false;
+    const [, subject, what] = also;
+    // 「输入的文件不能落下，也要加」：没说给谁加，前半句又只有那几页的名字，就是给它们。
+    const before = spans[at - 1]?.text.replace(BULLET_RE, '') ?? '';
+    const who = !subject && (ONLY_NAMES_PAGES_RE.test(before) || /^\s*(?:两边|两者|二者|俩)\s*$/u.test(before)) ? before : subject;
     // 「那两份也不要动」去掉保护说明后只剩「那两份也」加一个空格。
     if (/^\s+$/u.test(what) || !/[\p{L}\d]/u.test(who) || ON_NEW_REPORT_RE.test(who) || READ_OR_REPORTED_RE.test(what)) return false;
     const several = SEVERAL_THINGS_RE.test(who);
@@ -626,7 +675,9 @@ export function findReadOnlyListedInputs(input: {
   const none = new Set<string>();
   const existing = input.missing.filter(input.isUntouchedExistingFile);
   if (existing.length === 0 || input.produced.length === 0 || UNBROKEN_RUN_RE.test(input.request)) return none;
-  const said = unquoteNames(withoutProtections(input.request)).replace(/—{2,}/gu, ' —— ').replace(/(?<=\S)[^\S\n]{2,}/gu, ' ');
+  const marked = unquoteNames(withoutProtections(input.request));
+  if (itemsOf(marked).some(layoutLeavesNoneOut)) return none;
+  const said = marked.replace(NOT_LEFT_OUT_CLAUSE_RE, ' ').replace(/—{2,}/gu, ' —— ').replace(/(?<=\S)[^\S\n]{2,}/gu, ' ');
   // 先在原文上看有没有点明来源页面的要求，再清理版式说明和引号；反过来做，要求会先被清掉。
   const existingNames = new RegExp(existing.map((name) => escapeRegExp(basename(name))).join('|'), 'iu');
   if (itemsOf(said).some((item, index, items) => layoutReachesElsewhere(item, items[index - 1])) || said.split('\n').some((line) => spansOf(line).some((span) => demandsOnSources(span, existingNames)))) return none;

@@ -1607,6 +1607,77 @@ describe('a demand that names the source pages survives the clean-up of layout n
     expect(result.missing).toEqual([]);
   });
 
+  // 「那三份也不要动」去掉后半句会剩下「那三份也」，读起来像还要给它们做点什么；主语要跟着保护说明一起去掉。
+  const threePages = (rule: string) => `源文件：\n- a.html\n- b.html\n- c.html\n\n把这三个页面的内容汇总成一份周报，保存为 report.html。\n要求：\n- ${rule}。\n完成后确认文件已保存。`;
+  const [three, threeOwed] = [['a.html', 'b.html', 'c.html'], ['a.html', 'b.html', 'c.html']];
+
+  it.each([
+    '同时那三份也不要动', '那三份也不要动', '同时那几份也不用动', '但那三份不要改', '与此同时源文件也别动', '反正原来那三个都不能改',
+    '要注意的是之前那三份一律不要修改', '客户给的那三份请勿覆盖', '那两个旧的本身不要做任何改动', '至于底稿就不改了', '只是这三个页面不需要跟着改', '同事给的那三个别碰', '老版本没必要改', 'also the source pages must not be changed',
+  ])('leaving the sources alone is not a demand on them, however the clause opens: %s', async (keep) => {
+    for (const rule of [`页面顶部放横幅，${keep}`, `页面顶部放横幅（${keep}）`, `页面顶部放横幅；${keep}`, `页面顶部放横幅——${keep}`, `页面顶部放横幅。\n- ${keep}`, `页面顶部放横幅，用户补充说「${keep}」`]) {
+      const result = await gate(threePages(rule), three, ['report.html']);
+
+      expect(result.missing).toEqual([]);
+      expect(result.reply).toBe(result.finalText);
+    }
+  });
+
+  it.each([
+    '同时那三份也加', '与此同时源文件也照做', '反正原来那三个都要改', '要注意的是之前那三份一起更新', '客户给的那三份同样处理', '至于底稿就改成一样',
+    '那三份不要只改一处', '那三份也不能不加', '那三份也别忘了加', '那三份加导航不要改别的', '那三份导航以外的地方不要动', '导航同步到那三份不要改字号',
+  ])('the same clause asking for something keeps the sources owed: %s', async (edit) => {
+    for (const rule of [`页面顶部放横幅，${edit}`, `页面顶部放横幅（${edit}）`, `页面顶部放横幅——${edit}`, `页面顶部放横幅。\n- ${edit}`]) {
+      const result = await gate(threePages(rule), three, ['report.html']);
+
+      expect(result.missing).toEqual(threeOwed);
+    }
+  });
+
+  // 主语是「……的」、后面接着改动，又认不出是新报告里的什么：说的是现成的东西，叫法列不完，按说不准处理。
+  it.each(['前面传的都换掉', '同时前面传的都换掉', '上传的那些全换掉', '群里发的改一下配色', '刚给你的那些文件更新一遍', '先前写好的统一换成这个样式', '把前面传的都换掉'])('changing something handed over earlier keeps the sources owed: %s', async (edit) => {
+    for (const rule of [`页面中间放大图（${edit}）`, `页面中间放大图，${edit}`, `页面中间放大图——${edit}`, `页面中间放大图\n  - ${edit}`, `页面中间放大图。\n- ${edit}`]) {
+      const result = await gate(threePages(rule), three, ['report.html']);
+
+      expect(result.missing).toEqual(threeOwed);
+    }
+  });
+
+  it.each(['超标的换成红色', '没有的都写上「未提供」', '下降的换成绿色', '最重要的加上底色', '标题都换成深色'])('changing some of the figures in the new report does not: %s', async (rule) => {
+    const result = await gate(threePages(`页面中间放表格（${rule}）`), three, ['report.html']);
+
+    expect(result.missing).toEqual([]);
+  });
+
+  it.each(['这三个页面照着改', '它们都来一份'])('a demand set off by a dash after a closing note is not part of that note: %s', async (edit) => {
+    const result = await gate(threePages(`最后写一句总结——${edit}`), three, ['report.html']);
+
+    expect(result.missing).toEqual(threeOwed);
+  });
+
+  // 「不要漏」跟在版式说明后面是它们也要做；单独说是要把它们读全。
+  it.each(['（两个源页面不要漏）', '，那三份也别漏掉', '（别漏了源页面）', '（不要遗漏这三个页面）'])('a layout note that must not leave the sources out keeps them owed: %s', async (also) => {
+    const result = await gate(threePages(`页面顶部加上导航${also}`), three, ['report.html']);
+
+    expect(result.missing).toEqual(threeOwed);
+  });
+
+  it.each(['三个页面都不要遗漏', '不要遗漏这三个页面', '三个页面的内容都不要漏', '页面顶部加上导航（数字不要漏）', '页面顶部加上导航。\n- 三个页面都不要遗漏'])('reading all of the sources is not a change to them: %s', async (rule) => {
+    const result = await gate(threePages(rule), three, ['report.html']);
+
+    expect(result.missing).toEqual([]);
+  });
+
+  it.each(['a.html和', 'a.html、', '同时那三份也不要动，', '前面传的都换'])('long runs of %j before a protection note are judged quickly', (unit) => {
+    for (const size of [100, 250, 4_000]) {
+      const request = `源文件：\n- a.html\n- b.html\n把内容汇总，保存为 report.html。\n- 页面顶部放横幅，${unit.repeat(Math.ceil(size / unit.length))}都不要动${closing}`;
+      const startedAt = performance.now();
+      findReadOnlyListedInputs({ request, requestFiles: ['a.html', 'b.html'], missing: ['a.html', 'b.html'], produced: ['report.html'], isUntouchedExistingFile: () => true });
+
+      expect(performance.now() - startedAt).toBeLessThan(2_000);
+    }
+  }, 60_000);
+
   it.each(['（两个源页面都要加上', '「两个页面', '（', '「（', '页面顶部（源页面'])('long runs of %j are judged quickly', (unit) => {
     for (const size of [280, 1_000, 4_000]) {
       const request = `源文件：\n- a.html\n- b.html\n把内容汇总，保存为 report.html。\n- 页面顶部${unit.repeat(Math.ceil(size / unit.length))}${closing}`;
