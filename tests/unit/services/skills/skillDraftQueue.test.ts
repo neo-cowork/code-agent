@@ -3,14 +3,21 @@
 // 测试 skill 草稿队列：入队去重、列表、确认入库、拒绝 ledger
 // ============================================================================
 
+import { recordDistilledSkillFeedback } from '../../../../src/host/services/skills/skillEvidenceLifecycle';
 import { demoRoutes } from '../../../../src/host/ipc/workspaceDemo.ipc';
 import { synthesizeDemo } from '../../../../src/host/services/surfaceExecution/demoDraft';
 import { demoReadiness } from '../../../../src/shared/contract/demoDraft';
 import type { DemoStep, DemoAction, DemoState } from '../../../../src/shared/contract/demoObservation';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { writeFileSync } from 'fs';
 import * as fs from 'fs/promises';
 import * as path from 'path';
 import os from 'os';
+
+vi.mock('fs/promises', async (importOriginal) => {
+  const disk = await importOriginal<typeof import('fs/promises')>();
+  return { ...disk, rename: vi.fn(disk.rename), link: vi.fn(disk.link) };
+});
 
 const mockConfigDir = vi.hoisted(() => {
   return { dir: '' };
@@ -36,6 +43,7 @@ vi.mock('../../../../src/host/services/infra/logger', () => ({
 }));
 
 const evidenceMocks = vi.hoisted(() => ({
+  recordDistilledSkillVote: vi.fn(),
   getDistillPositiveEvidenceCount: vi.fn((): number | null => 3),
   getSkillPromotionEvidenceThreshold: vi.fn(() => 3),
   registerDistilledSkillPromotion: vi.fn((input: { skillName: string; patternKey: string; promotedAt: number }) => ({
@@ -48,6 +56,15 @@ const evidenceMocks = vi.hoisted(() => ({
 }));
 
 vi.mock('../../../../src/host/services/skills/distillSignalStore', () => evidenceMocks);
+
+const disableSkill = vi.hoisted(() => vi.fn());
+vi.mock('../../../../src/host/services/skills/skillRepositoryService', () => ({
+  getSkillRepositoryService: () => ({ initialize: async () => {}, disableSkill }),
+}));
+vi.mock('../../../../src/host/services/skills/skillDiscoveryService', () => ({
+  getSkillDiscoveryService: () => ({ registerSkillsToToolSearch: async () => {} }),
+}));
+
 
 import {
   enqueueSkillDraft,
@@ -480,6 +497,182 @@ describe('skillDraftQueue', () => {
       expect(await listSkillDrafts()).toHaveLength(1);
       expect(evidenceMocks.registerDistilledSkillPromotion).not.toHaveBeenCalled();
       await expect(fs.access(path.join(tmpDir, 'skills'))).rejects.toThrow();
+    });
+
+    it('preserves a handwritten skill and leaves a colliding distilled draft pending', async () => {
+      const meta = (await enqueueSkillDraft(makeDraftInput()))!;
+      const target = path.join(tmpDir, 'skills', meta.name, 'SKILL.md');
+      const original = `---\nname: ${meta.name}\ndescription: Handwritten workflow\n---\n\nMy own instructions.\n`;
+      await fs.mkdir(path.dirname(target), { recursive: true });
+      await fs.writeFile(target, original);
+
+      const result = await confirmSkillDraft(meta.id);
+
+      expect(await fs.readFile(target, 'utf-8')).toBe(original);
+      expect(result).toEqual({ success: false, error: 'SKILL_DRAFT_NAME_CONFLICT' });
+      expect(await listSkillDrafts()).toContainEqual(expect.objectContaining({ id: meta.id, nameConflict: true }));
+      expect(evidenceMocks.registerDistilledSkillPromotion).not.toHaveBeenCalled();
+    });
+
+    it.each(['before listing', 'during confirmation'])('protects a handwritten body with the original distilled header edited %s', async (when) => {
+      const initial = (await enqueueSkillDraft(makeDraftInput()))!;
+      const first = await confirmSkillDraft(initial.id);
+      expect(first.success).toBe(true);
+      const installed = await fs.readFile(first.skillPath!, 'utf8');
+      const header = installed.slice(0, installed.indexOf('\n---\n') + 5);
+      expect(header).toContain('source: telemetry-distilled');
+      const edited = Buffer.from(`${header}\nMy own replacement instructions.\r\n`);
+      if (when === 'before listing') await fs.writeFile(first.skillPath!, edited);
+      const next = (await enqueueSkillDraft(makeDraftInput({
+        patternKey: 'Grep → Read → Edit (refined)',
+        timestamp: initial.createdAt + 1,
+        description: 'Refined source change workflow',
+      })))!;
+      const [listed] = await listSkillDrafts();
+      if (when === 'during confirmation') {
+        expect(listed.nameConflict).toBeUndefined();
+        const register = evidenceMocks.registerDistilledSkillPromotion.getMockImplementation()!;
+        evidenceMocks.registerDistilledSkillPromotion.mockImplementationOnce((input) => {
+          writeFileSync(first.skillPath!, edited);
+          return register(input);
+        });
+      }
+
+      const result = await confirmSkillDraft(next.id);
+
+      expect(await fs.readFile(first.skillPath!)).toEqual(edited);
+      expect(result).toEqual({ success: false, error: 'SKILL_DRAFT_NAME_CONFLICT' });
+      expect(await listSkillDrafts()).toMatchObject([{ id: next.id, status: 'pending', nameConflict: true }]);
+      if (when === 'before listing') {
+        expect(listed.nameConflict).toBe(true);
+        expect(evidenceMocks.registerDistilledSkillPromotion).toHaveBeenCalledTimes(1);
+      }
+    });
+
+    it('keeps a marked install when its acceptance record cannot prove the installed bytes', async () => {
+      const initial = (await enqueueSkillDraft(makeDraftInput()))!;
+      const first = await confirmSkillDraft(initial.id);
+      expect(first.success).toBe(true);
+      const installed = await fs.readFile(first.skillPath!);
+      await fs.writeFile(path.join(getSkillDraftsDir(), 'accepted.json'), JSON.stringify([
+        { patternKey: initial.patternKey, skillName: initial.name, acceptedAt: initial.createdAt },
+      ]));
+      expect(await enqueueSkillDraft(makeDraftInput())).toBeNull();
+      const next = (await enqueueSkillDraft(makeDraftInput({
+        patternKey: 'refined', timestamp: initial.createdAt + 1,
+      })))!;
+      expect(await listSkillDrafts()).toMatchObject([{ id: next.id, nameConflict: true }]);
+      expect(await confirmSkillDraft(next.id)).toEqual({ success: false, error: 'SKILL_DRAFT_NAME_CONFLICT' });
+      expect(await fs.readFile(first.skillPath!)).toEqual(installed);
+      expect(evidenceMocks.registerDistilledSkillPromotion).toHaveBeenCalledTimes(1);
+    });
+
+    it.each(['active', 'retired', 'edited'])('backs up a pre-upgrade install only on explicit confirmation (%s)', async (state) => {
+      const initial = (await enqueueSkillDraft(makeDraftInput()))!;
+      const first = await confirmSkillDraft(initial.id);
+      expect(first.success).toBe(true);
+      const target = first.skillPath!;
+      await fs.writeFile(path.join(getSkillDraftsDir(), 'accepted.json'), JSON.stringify([
+        { patternKey: initial.patternKey, skillName: initial.name, acceptedAt: initial.createdAt },
+      ]));
+      if (state === 'retired') {
+        evidenceMocks.recordDistilledSkillVote.mockReturnValueOnce({
+          changed: true, action: 'retire',
+          record: { skillName: initial.name, status: 'retired', importanceCount: 0 },
+        });
+        await recordDistilledSkillFeedback({ skillName: initial.name, feedbackId: 'retire', rating: -1 });
+        expect(disableSkill).toHaveBeenCalledWith(initial.name);
+      }
+      if (state === 'edited') await fs.appendFile(target, '\nMy instructions.\r\n');
+      const before = await fs.readFile(target);
+      const next = (await enqueueSkillDraft(makeDraftInput({
+        patternKey: 'next', timestamp: initial.createdAt + 1, description: 'Revised workflow',
+      })))!;
+      const [listed] = await listSkillDrafts();
+      const conflict = { success: false, error: 'SKILL_DRAFT_NAME_CONFLICT' };
+      expect(await confirmSkillDraft(next.id)).toEqual(conflict);
+      expect(await fs.readFile(target)).toEqual(before);
+      expect(listed).toMatchObject({ nameConflict: true, backupRevision: expect.any(String) });
+      expect(await confirmSkillDraft(next.id, undefined, { backupAndReplace: 'stale' })).toEqual(conflict);
+      expect(await fs.readFile(target)).toEqual(before);
+      const result = await confirmSkillDraft(next.id, undefined, { backupAndReplace: listed.backupRevision! });
+      expect(result.success).toBe(true);
+      expect(await fs.readFile(result.backupPath!)).toEqual(before);
+      expect(await fs.readFile(target, 'utf8')).toContain('Revised workflow');
+      expect(await listSkillDrafts()).toEqual([]);
+    });
+
+    it('restores the user save at the rename boundary and refuses the update', async () => {
+      const initial = (await enqueueSkillDraft(makeDraftInput()))!;
+      const first = await confirmSkillDraft(initial.id);
+      expect(first.success).toBe(true);
+      const target = first.skillPath!;
+      const saved = Buffer.concat([await fs.readFile(target), Buffer.from('\nSaved after the last read.\r\n')]);
+      const next = (await enqueueSkillDraft(makeDraftInput({
+        patternKey: 'next', timestamp: initial.createdAt + 1, description: 'Revised workflow',
+      })))!;
+      const rename = vi.mocked(fs.rename).getMockImplementation()!;
+      vi.mocked(fs.rename).mockImplementationOnce(async (from, to) => {
+        await fs.writeFile(target, saved);
+        await rename(from, to);
+      });
+      const result = await confirmSkillDraft(next.id);
+      expect(await fs.readFile(target)).toEqual(saved);
+      expect(result).toEqual({ success: false, error: 'SKILL_DRAFT_NAME_CONFLICT' });
+      expect(await listSkillDrafts()).toMatchObject([{ id: next.id, nameConflict: true, status: 'pending' }]);
+    });
+
+    it.each([false, true])('preserves a second save at the claimed path (hard links unavailable: %s)', async (noLink) => {
+      const initial = (await enqueueSkillDraft(makeDraftInput()))!;
+      const first = await confirmSkillDraft(initial.id);
+      const target = first.skillPath!;
+      const before = await fs.readFile(target);
+      const next = (await enqueueSkillDraft(makeDraftInput({
+        patternKey: 'next', timestamp: initial.createdAt + 1, description: 'Revised workflow',
+      })))!;
+      const rename = vi.mocked(fs.rename).getMockImplementation()!;
+      vi.mocked(fs.rename).mockImplementationOnce(async (from, to) => {
+        await rename(from, to);
+        await fs.writeFile(target, 'Another save', { flag: 'wx' });
+      });
+      if (noLink) vi.mocked(fs.link).mockRejectedValueOnce(Object.assign(new Error(), { code: 'ENOTSUP' }));
+      expect(await confirmSkillDraft(next.id)).toEqual({ success: false, error: 'SKILL_DRAFT_NAME_CONFLICT' });
+      expect(await fs.readFile(target, 'utf8')).toBe('Another save');
+      const folder = path.dirname(target);
+      const backup = (await fs.readdir(folder)).find(file => file.startsWith('backup-'))!;
+      expect(await fs.readFile(path.join(folder, backup, 'original.md'))).toEqual(before);
+      expect(await listSkillDrafts()).toMatchObject([{ id: next.id, nameConflict: true }]);
+    });
+
+    it.each([false, true])('updates a same-origin distilled install (soft-retired: %s)', async (retire) => {
+      const initial = (await enqueueSkillDraft(makeDraftInput()))!;
+      const first = await confirmSkillDraft(initial.id);
+      expect(first.success).toBe(true);
+      const installed = await fs.readFile(first.skillPath!, 'utf-8');
+
+      if (retire) {
+        evidenceMocks.recordDistilledSkillVote.mockReturnValueOnce({
+          changed: true,
+          action: 'retire',
+          record: { skillName: initial.name, status: 'retired', importanceCount: 0 },
+        });
+        await recordDistilledSkillFeedback({ skillName: initial.name, feedbackId: 'retire', rating: -1 });
+        expect(disableSkill).toHaveBeenCalledWith(initial.name);
+        expect(await fs.readFile(first.skillPath!, 'utf-8')).toBe(installed);
+      }
+
+      const next = (await enqueueSkillDraft(makeDraftInput({
+        patternKey: 'Grep → Read → Edit (refined)',
+        timestamp: initial.createdAt + 1,
+        description: 'Refined source change workflow',
+      })))!;
+      const [listed] = await listSkillDrafts();
+      expect(listed).toMatchObject({ id: next.id });
+      expect(listed.nameConflict).toBeUndefined();
+      expect(await confirmSkillDraft(next.id)).toEqual(first);
+      expect(await fs.readFile(first.skillPath!, 'utf-8')).toContain('Refined source change workflow');
+      expect(await listSkillDrafts()).toEqual([]);
+      expect(evidenceMocks.registerDistilledSkillPromotion).toHaveBeenCalledTimes(2);
     });
 
     it('should move SKILL.md into user skills dir and remove draft', async () => {

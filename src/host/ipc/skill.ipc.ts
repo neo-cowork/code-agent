@@ -15,7 +15,8 @@ import type { SkillRepository } from '../../shared/contract/skillRepository';
 import { SKILL_FOLDER_TRUST_ERROR_MARKER } from '../../shared/i18n/skillFolderTrustMarker';
 import { createLogger } from '../services/infra/logger';
 import { getConfigService } from '../services/core/configService';
-import { getComboRecorder } from '../services/skills/comboRecorder';
+import { registerComboSkillHandlers } from './skillCombo.ipc';
+import type { SkillDraftBackupConfirmation } from '../../shared/skillDraftConflict';
 import { listSkillDrafts, readSkillDraftBody, confirmSkillDraft, rejectSkillDraft } from '../services/skills/skillDraftQueue';
 import { getRemoteSkillRegistryService } from '../skills/marketplace/remoteSkillRegistryService';
 import { installFromRegistryEntry } from '../skills/marketplace/installService';
@@ -936,81 +937,7 @@ export function registerSkillHandlers(ipcMain: IpcMain): void {
     }
   );
 
-  // ------------------------------------------------------------------------
-  // Combo Skills Recording
-  // ------------------------------------------------------------------------
-
-  ipcMain.handle(SKILL_CHANNELS.COMBO_START, (_, sessionId: string) => {
-    try {
-      const recorder = getComboRecorder();
-      recorder.startRecording(sessionId);
-      return { success: true };
-    } catch (error) {
-      logger.error('Failed to start combo recording', { sessionId, error });
-      throw error;
-    }
-  });
-
-  ipcMain.handle(SKILL_CHANNELS.COMBO_STOP, (_, sessionId: string) => {
-    try {
-      const recorder = getComboRecorder();
-      recorder.stopRecording(sessionId);
-      return { success: true };
-    } catch (error) {
-      logger.error('Failed to stop combo recording', { sessionId, error });
-      throw error;
-    }
-  });
-
-  ipcMain.handle(SKILL_CHANNELS.COMBO_MARK_TURN, (_, sessionId: string, userMessage: string) => {
-    try {
-      const recorder = getComboRecorder();
-      recorder.markTurn(sessionId, userMessage);
-      return { success: true };
-    } catch (error) {
-      logger.error('Failed to mark combo turn', { sessionId, error });
-      throw error;
-    }
-  });
-
-  ipcMain.handle(SKILL_CHANNELS.COMBO_CHECK_SUGGESTION, (_, sessionId: string) => {
-    try {
-      const recorder = getComboRecorder();
-      return recorder.checkSuggestion(sessionId);
-    } catch (error) {
-      logger.error('Failed to check combo suggestion', { sessionId, error });
-      throw error;
-    }
-  });
-
-  ipcMain.handle(
-    SKILL_CHANNELS.COMBO_SAVE,
-    async (_, sessionId: string, name: string, description: string, workingDirectory?: string) => {
-      try {
-        const recorder = getComboRecorder();
-        return await recorder.saveAsSkill(sessionId, name, description, workingDirectory);
-      } catch (error) {
-        logger.error('Failed to save combo skill', { sessionId, name, error });
-        throw error;
-      }
-    }
-  );
-
-  ipcMain.handle(SKILL_CHANNELS.COMBO_GET_RECORDING, (_, sessionId: string) => {
-    try {
-      const recorder = getComboRecorder();
-      const recording = recorder.getRecording(sessionId);
-      if (!recording) return null;
-      // Serialize Set for IPC
-      return {
-        ...recording,
-        toolNames: Array.from(recording.toolNames),
-      };
-    } catch (error) {
-      logger.error('Failed to get combo recording', { sessionId, error });
-      throw error;
-    }
-  });
+  registerComboSkillHandlers(ipcMain);
 
   // ------------------------------------------------------------------------
   // Skill 草稿确认队列（GAP-005 半自动蒸馏，严禁自动入库）
@@ -1029,9 +956,11 @@ export function registerSkillHandlers(ipcMain: IpcMain): void {
 
   ipcMain.handle(
     SKILL_CHANNELS.DRAFT_CONFIRM,
-    async (_, draftId: string, workingDirectory?: string) => {
+    async (_, draftId: string, workingDirectory?: string, backup?: SkillDraftBackupConfirmation) => {
       try {
-        const result = await confirmSkillDraft(draftId, workingDirectory);
+        const result = backup === undefined
+          ? await confirmSkillDraft(draftId, workingDirectory)
+          : await confirmSkillDraft(draftId, workingDirectory, backup);
         if (result.success) {
           // 入库后重扫 skill discovery，让新 skill 立即可用
           const discoveryService = getSkillDiscoveryService();
