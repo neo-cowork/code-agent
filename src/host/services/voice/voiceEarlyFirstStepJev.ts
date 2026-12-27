@@ -56,13 +56,13 @@ export type EarlyFirstStepRetractionKind = 'stop' | 'replace';
 
 const EXPLICIT_URL_PATTERN = /\b(?:https?|file|javascript|data|about|chrome|chrome-extension):\/\/[^\s<>'"\u3002\uff0c\uff01\uff1f\u3001\uff1b\uff1a\uff09\u3011\u300b]+|\b(?:javascript|data):[^\s<>'"\u3002\uff0c\uff01\uff1f\u3001\uff1b\uff1a]+/gi;
 const EN_OPEN_APP_PATTERN =
-  /\b(?:open|launch|start|bring up|switch to)\s+(?:the\s+)?([A-Za-z0-9][A-Za-z0-9 .+-]{0,40}?)(?=\s*(?:,|;|\.|!|\?|\band\b|\bto\b|\bfor\b|\bso\b|\bbecause\b|\bthen\b|\bor\b|\bplease\b|\bi\s|\bwe\s|\byou\s|\bactually\b|\bwait\b|\bnever\s*mind\b|$))/gi;
+  /\b(?:open|launch|start|bring up|switch to)\s+(?:the\s+)?([A-Za-z0-9][A-Za-z0-9 .+-]{0,40}?)(?=\s*(?:,|;|\.|!|\?|\band\b|\bin\s+(?:the\b|foreground\b)|\bon\s+top\b|\bto\b|\bfor\b|\bso\b|\bbecause\b|\bthen\b|\bor\b|\bplease\b|\bi\s|\bwe\s|\byou\s|\bactually\b|\bwait\b|\bnever\s*mind\b|$))/gi;
 
 const EN_ALT_APP_PATTERN =
   /\b(?:open|launch|start)\s+(?:the\s+)?[A-Za-z0-9][A-Za-z0-9 .+-]{0,30}?\s+\bor\b\s+(?:the\s+)?([A-Za-z0-9][A-Za-z0-9 .+-]{0,30}?)(?=\s*(?:,|;|\.|!|\?|\band\b|\bto\b|\bfor\b|$))/gi;
 
 const ZH_OPEN_APP_PATTERN =
-  /(?:\u6253\u5f00|\u542f\u52a8|\u5f00\u542f|\u5207\u5230|\u5207\u6362\u5230)\s*(?:\u4e00\u4e0b|\u4e00\u4e2a|\u4e2a)?\s*([A-Za-z0-9\u4e00-\u9fff][A-Za-z0-9\u4e00-\u9fff .+-]{0,24}?)(?=(?:[\uff0c\u3002\uff01\uff1f\u3001\uff1b\uff1a,.!?]|\u5427|\u554a|\u5462|\u7136\u540e|\u518d|\u6211|\u5e2e\u6211|\u770b\u4e00\u4e0b|\u67e5\u4e00\u4e0b|\u770b\u770b|\u5199|\u7b97\u4e00\u4e0b|\u8ba1\u7b97\u4e00\u4e0b|\u91cc|\u4e2d|\u4e0a|\u628a|\u6216\u8005|\u8fd8\u662f|$))/g;
+  /(?:\u6253\u5f00|\u542f\u52a8|\u5f00\u542f|\u5207\u5230|\u5207\u6362\u5230)\s*(?:\u4e00\u4e0b|\u4e00\u4e2a|\u4e2a)?\s*([A-Za-z0-9\u4e00-\u9fff][A-Za-z0-9\u4e00-\u9fff .+-]{0,24}?)(?=(?:[\uff0c\u3002\uff01\uff1f\u3001\uff1b\uff1a,.!?]|\u5427|\u554a|\u5462|\u7136\u540e|并|放到|切到|移到|\u518d|\u6211|\u5e2e\u6211|\u770b\u4e00\u4e0b|\u67e5\u4e00\u4e0b|\u770b\u770b|\u5199|\u7b97\u4e00\u4e0b|\u8ba1\u7b97\u4e00\u4e0b|\u91cc|\u4e2d|\u4e0a|\u628a|\u6216\u8005|\u8fd8\u662f|$))/g;
 
 const ZH_ALT_APP_PATTERN =
   /(?:\u6253\u5f00|\u542f\u52a8|\u5f00\u542f)\s*[A-Za-z0-9\u4e00-\u9fff][A-Za-z0-9\u4e00-\u9fff .+-]{0,16}?(?:\u6216\u8005|\u8fd8\u662f)\s*([A-Za-z0-9\u4e00-\u9fff][A-Za-z0-9\u4e00-\u9fff .+-]{0,20}?)(?=(?:[\uff0c\u3002\uff01\uff1f\u3001\uff1b\uff1a,.!?]|\u5427|\u554a|\u5462|$))/g;
@@ -123,6 +123,29 @@ export function detectEarlyFirstStepRetraction(text: string): EarlyFirstStepRetr
   return null;
 }
 
+// Match an imperative, not a mention of "front" elsewhere in the turn. Keep
+// the remainder so reconciliation never discards an additional instruction.
+const FRONT_COMMANDS = [
+  /^(?:把|将)\s*([\p{L}\d .+-]{1,40}?)\s*(?:(?:放|移|切换?|调|带|提)(?:到|至)|置于)(?:最?前面|前台|最前端|顶层)/u,
+  /^(?:打开|启动|开启)\s*(?:一下)?\s*([\p{L}\d .+-]{1,40}?)\s*[，,]?\s*(?:并且?|然后|再)?(?:把它|将它)?(?:(?:放|移|切换?|调|带|提)(?:到|至)(?:最?前面|前台|最前端|顶层)|置顶)/u,
+  /^切换?到\s*([\p{L}\d .+-]{1,40}?)(?=[，,。.!！?？]|然后|吧|$)/u,
+  /^(?:bring|put|move|switch)\s+(?:the\s+)?([a-z0-9][a-z0-9 .+-]{0,40}?)\s+(?:(?:to|in|into)\s+(?:the\s+)?(?:front|foreground)|on top)\b/i,
+  /^(?:open|launch|start)\s+(?:the\s+)?([a-z0-9][a-z0-9 .+-]{0,40}?)(?:,\s*|\s+)(?:(?:and\s+)?(?:bring|put|move|switch)\s+it\s+)?(?:(?:to|in|into)\s+(?:the\s+)?(?:front|foreground)|on top)\b/i,
+];
+
+export function parseEarlyFrontRequest(text: string): { targetApp: string; rest: string } | undefined {
+  const command = text.trim().replace(/^(?:(?:请|麻烦你?|帮我|给我)\s*|(?:please|can you|could you)\s+)+/i, '');
+  if (/\b(?:don['’]?t|do not|never|not|maybe|or|instead)\b|别|不要|不用|不必|不想|或者|还是/i.test(command)) return;
+  for (const pattern of FRONT_COMMANDS) {
+    const match = pattern.exec(command);
+    if (!match) continue;
+    const targetApp = match[1].trim();
+    if (!targetApp || VAGUE_CANDIDATE_TOKENS.has(targetApp.toLowerCase())
+      || /\b(?:and|to|then|it)\b|^它$|^最?前面$|^前台$|并|然后|以及|打开|切到/i.test(targetApp)) return;
+    return { targetApp, rest: command.slice(match[0].length).trim() };
+  }
+}
+
 export function extractEarlyFirstStepCandidates(text: string): EarlyFirstStepCandidate[] {
   const trimmed = text.trim();
   if (!trimmed) return [];
@@ -161,14 +184,22 @@ export function extractEarlyFirstStepCandidates(text: string): EarlyFirstStepCan
 
   const pushApp = (rawName: string) => {
     const cleaned = rawName.trim().replace(/^["'`]+|["'`]+$/g, '').trim();
-    if (!cleaned || cleaned.length > 50) return;
+    if (!cleaned || cleaned.length > 50 || /^(?:最?前面|前台|最前端|顶层)$/.test(cleaned)) return;
     if (looksLikeUrl(cleaned)) return;
     if (VAGUE_CANDIDATE_TOKENS.has(cleaned.toLowerCase())) return;
     pushCandidate({ kind: 'open_application', targetApp: cleaned }, cleaned);
   };
 
+  const front = parseEarlyFrontRequest(trimmed);
+  const commandEnd = front ? trimmed.length - front.rest.length : 0;
+  if (front && !webSpans.some(span => span.start < commandEnd)) pushApp(front.targetApp);
+
   for (const pattern of [EN_OPEN_APP_PATTERN, EN_ALT_APP_PATTERN, ZH_OPEN_APP_PATTERN, ZH_ALT_APP_PATTERN]) {
     for (const match of trimmed.matchAll(pattern)) {
+      if (match.index < commandEnd) continue;
+      // A partial "把…切到最" names a destination, never an app called 最.
+      if (pattern === ZH_OPEN_APP_PATTERN && /^切换?到/.test(match[0])
+        && /[把将][^，,。]*$/.test(trimmed.slice(0, match.index))) continue;
       const end = match.index + match[0].length;
       const start = end - match[1].length;
       if (!webSpans.some(span => start < span.end && end > span.start)) pushApp(match[1]);
@@ -238,6 +269,8 @@ export async function judgeVoiceEarlyFirstStepWithJev(
   if (candidates.length === 0) return null;
 
   const guard = (value: string) => guardSensitiveText(value, { surface: 'telemetry', mode: 'model-context' });
+  const foreground = candidates.length === 1 && candidates[0].action.kind === 'open_application'
+    && !!parseEarlyFrontRequest(input.text);
   const candidateState: Record<string, { kind: string; label: string }> = {};
   const candidateCriteria: Record<string, string> = {};
   const candidateByKey = new Map<string, EarlyFirstStepCandidate>();
@@ -246,7 +279,7 @@ export async function judgeVoiceEarlyFirstStepWithJev(
     candidateState[candidate.key] = { kind: candidate.action.kind, label: safeLabel };
     candidateCriteria[candidate.key] =
       candidate.action.kind === 'open_application'
-        ? `Open desktop application "${safeLabel}".`
+        ? foreground ? `Bring desktop application "${safeLabel}" to the front.` : `Open desktop application "${safeLabel}".`
         : `Navigate to web destination "${safeLabel}".`;
     candidateByKey.set(candidate.key, candidate);
   }
@@ -259,7 +292,7 @@ export async function judgeVoiceEarlyFirstStepWithJev(
   const saying = input.assistantSaying?.trim().slice(-ASSISTANT_TAIL_CHARS);
   if (saying) state.assistant_currently_saying = guard(saying);
 
-  const questions = buildVoiceEarlyFirstStepQuestions(candidateCriteria);
+  const questions = buildVoiceEarlyFirstStepQuestions(candidateCriteria, foreground);
   const systemOne = call ?? defaultProductionJevCall;
 
   try {
