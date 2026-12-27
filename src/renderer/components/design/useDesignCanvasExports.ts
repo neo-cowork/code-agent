@@ -15,6 +15,7 @@ export function useDesignCanvasExports(): {
   const runDir = useDesignCanvasStore((s) => s.runDir);
   const nodes = useDesignCanvasStore((s) => s.nodes);
   const setError = useDesignCanvasStore((s) => s.setError);
+  const setErrorDetail = useDesignCanvasStore((s) => s.setErrorDetail);
   // 画布全幅 PPTX 导出进行中（防重复点击 + 按钮态）。
   const [exportingPptx, setExportingPptx] = useState(false);
   // 淘汰(软删除)的节点落盘保留但不参与导出。
@@ -30,7 +31,7 @@ export function useDesignCanvasExports(): {
             ? await readWorkspaceImageAsDataUrl(`${runDir.replace(/\/+$/, '')}/${node.src}`)
             : null;
         if (!url) {
-          setError('图片导出失败，请确认原图仍在工作区后重试。');
+          setErrorDetail({ code: 'exportImageMissing' });
           return;
         }
         const a = document.createElement('a');
@@ -38,10 +39,10 @@ export function useDesignCanvasExports(): {
         a.download = node.src.split('/').pop() || 'design.png';
         a.click();
       } catch {
-        setError('图片导出失败，请稍后重试。');
+        setErrorDetail({ code: 'exportImageFailed' });
       }
     },
-    [runDir, setError],
+    [runDir, setError, setErrorDetail],
   );
 
   // 选中图节点 → 单页 PDF（主进程 pdfkit 图嵌）→ 落「下载」。
@@ -57,18 +58,22 @@ export function useDesignCanvasExports(): {
             ? await readWorkspaceImageAsDataUrl(`${runDir.replace(/\/+$/, '')}/${node.src}`)
             : null;
         if (!dataUrl) {
-          setError('PDF 导出失败，请确认原图仍在工作区后重试。');
+          setErrorDetail({ code: 'exportPdfMissing' });
           return;
         }
         const result = await exportImagePdf({ dataUrl }, imagePdfExportName(Date.now()));
         if (!result.filePath) {
-          setError(result.error ? `PDF 导出失败：${result.error}` : 'PDF 导出失败，请稍后重试。');
+          setErrorDetail(
+            result.error
+              ? { code: 'exportPdfFailedWithReason', reason: result.error }
+              : { code: 'exportPdfFailed' },
+          );
         }
       } catch {
-        setError('PDF 导出失败，请稍后重试。');
+        setErrorDetail({ code: 'exportPdfFailed' });
       }
     },
-    [runDir, setError],
+    [runDir, setError, setErrorDetail],
   );
 
   // 画布全部活动图节点 → 全幅 PPTX（每张 1 张全幅 slide）→ 落「下载」。
@@ -89,19 +94,23 @@ export function useDesignCanvasExports(): {
         if (dataUrl) images.push({ dataUrl });
       }
       if (images.length === 0) {
-        setError('PPTX 导出失败，请确认画布中的原图仍在工作区后重试。');
+        setErrorDetail({ code: 'exportPptxMissing' });
         return;
       }
       const result = await exportCanvasPptx(images, canvasPptxExportName(Date.now()));
       if (!result.filePath) {
-        setError(result.error ? `PPTX 导出失败：${result.error}` : 'PPTX 导出失败，请稍后重试。');
+        setErrorDetail(
+          result.error
+            ? { code: 'exportPptxFailedWithReason', reason: result.error }
+            : { code: 'exportPptxFailed' },
+        );
       }
     } catch {
-      setError('PPTX 导出失败，请稍后重试。');
+      setErrorDetail({ code: 'exportPptxFailed' });
     } finally {
       setExportingPptx(false);
     }
-  }, [visibleNodes, exportingPptx, runDir, setError]);
+  }, [visibleNodes, exportingPptx, runDir, setError, setErrorDetail]);
 
   return { exportingPptx, exportImage, exportImagePdf: exportImagePdfFn, exportCanvasPptx: exportCanvasPptxFn };
 }
