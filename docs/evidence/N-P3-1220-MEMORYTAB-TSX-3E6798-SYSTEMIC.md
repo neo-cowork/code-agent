@@ -140,3 +140,77 @@ The first two swarm runs each reported 13 passed and 2 failed in the light and d
 The 700px threshold fits the measured 588–614px settings boxes and leaves room for every column in the wide view. Workspace has no optional column. The cheaper class change was tested against the actual overflow and header constraints. A hint still requires sideways scrolling. Cards would replace seven table layouts outside the class-only scope. The nearby valid control was the journal with Markdown-looking content. Its exact note passed even during mutation. Wide views check against accidentally hiding columns everywhere.
 
 Later screenshot observations led to keeping short status and action labels together in General and status and quantity text in Data. MCP keeps name truncation within 30% of the container. Links and images in memory display their text or alt text following the collaboration pane precedent, avoiding navigation or remote fetches. No new exports, bare buttons or baseline changes. Channels, MemoryEntriesManager and the host are unchanged.
+
+## Merge queue rework · 2026-12-27
+
+PR #5444 started at `6ff19a77e1d8bf21e0ac78447ff3bdcacb791ddf`. Merged `origin/main` (`de583138c`) cleanly in `71215434e`. The five settings files and MemoryTab test were identical to the prior PR tip. The ①–⑥ evidence, mutation and 15 images above remain from that run. This pass addresses the queue failure only.
+
+### Reproduction and repair
+
+The job log download for run 52086511865 returned HTTP 403. The supplied teamWake frame points at a spawn call. That file passed separately. Searching for the expected lock result led to the two lock-related suites. On the merged tree the following six-file run reproduced the supplied assertion locally.
+
+```text
+$ npx vitest run tests/integration/swarm-chain/teamWake.test.ts
+ Test Files  1 passed (1)
+      Tests  33 passed (33)
+$ npx vitest run tests/unit/{mcp/cuaSessionLock,ipc/desktopDemo}.test.ts tests/renderer/components/{memoryTab.noRawFilename,mcpSettings.blockedReasonLocale,memoryImportRows,generalSettings.plainCopy}.test.tsx
+ FAIL  tests/unit/ipc/desktopDemo.test.ts > forgets previously polled steps and releases the lock on shell expiry
+AssertionError: expected 'blocked' to be 'acquired' // Object.is equality
+
+Expected: "acquired"
+Received: "blocked"
+
+ ❯ tests/unit/ipc/desktopDemo.test.ts:176:53
+ Test Files  1 failed | 5 passed (6)
+      Tests  1 failed | 64 passed (65)
+```
+
+The desktop demo suite arrived with #5442. In `desktopDemo.ts`, `finish` clears the active session before awaiting `releaseCuaLock`. A read can report idle while the lock still exists. In `247bb9c44` the expiry test now requires both idle and ENOENT for desktop.lock within the original 2000 ms, matching the neighboring expiry case. It still checks rejected synthesis and immediate acquisition by another owner. No host or renderer behavior changed.
+
+```text
+Same six-file command after repair
+ Test Files  6 passed (6)
+      Tests  65 passed (65)
+exit=0
+$ npx eslint $(git diff --name-only origin/main -- src tests)
+exit=0
+$ node scripts/host-chinese-error-ratchet.mjs
+[host-chinese-error-ratchet] ✓ 低于基线 8 个；由队列基线单统一处理，单卡未删中文 error 文案时不要改动基线
+$ node scripts/attention-budget-ratchet.mjs
+[attention-budget-ratchet] ✓ 注入点计数、无守卫静态总量与语音固定开销均未超基线
+$ node scripts/check-copy.mjs
+[check-copy] ✓ 文案门通过
+$ node scripts/check-design-system.mjs
+↓ [bare-button] 收口了：645 < 基线 695，跑 --update 降棘轮
+✓ 设计系统门通过
+$ npx tsx scripts/check-prompt-gate-evidence.ts --receipt-path
+docs/eval/prompt-receipts/b9a70fa92d2858648f8543fb1a12f689a5fc3e99a642c04ab8ec8c2a19fb7787.json
+```
+
+The ② grep again returned no output, exit 1. The prompt change note remains accurate. No prompt evaluation or receipt edit.
+
+- [ ] Single private input probe returned `MISSING`. NOT_RUN gates:fast / private-inputs / mini. Downstream must verify the delivered HEAD.
+- [ ] Mini-only realrun recipe remains pending. Prior Cloud screenshots are linked above.
+
+### Merged-tree checks
+
+```text
+$ npm run typecheck
+> node node_modules/typescript7/bin/tsc --noEmit
+No diagnostics
+$ npx vitest run tests/renderer/components
+ Test Files  8 failed | 1185 passed (1193)
+      Tests  1 failed | 13988 passed | 21 skipped (14010)
+Error: browserType.launch: Executable doesn't exist at ~/.cache/ms-playwright/chromium_headless_shell-1223/chrome-headless-shell-linux64/chrome-headless-shell
+$ npx vitest run $(rg -l 'chromium\.launch|runtime\.chromium|loadPlaywrightChromium' tests/renderer/components)
+ Test Files  8 passed (8)
+      Tests  28 passed (28)
+exit=0
+$ npm run verify:browser-runtime && npm run test:swarm:e2e
+  17 passed (7.6m)
+exit=0
+```
+
+Typecheck ran once on the merge before the test-only repair. All eight component file failures had the same missing Chromium executable. The rerun above covers exactly those files with a temporary Playwright browser path, including the ordered-list test that also passed 5/5 separately. The directory result is split across runs.
+
+Used Chromium 148.0.7778.0 from @sparticuz/chromium as in the earlier acceptance run, isolated Linux fonts and video disabled. The diagnostic flagged a partial browser cache and missing ffmpeg. The first E2E pass had 15 passed and 2 failed (approval-card screenshots differed by 14 and 39 pixels). A browser text sample confirmed grayscale smoothing versus the baseline's RGB smoothing. Selecting RGB in temporary fontconfig resolved both on the full rerun. No snapshot, threshold or dependency changes. The axe reporter listed 328 nodes in five rule types across 17 scans. Accessibility issues remain outside this rework.
