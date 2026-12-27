@@ -4,6 +4,8 @@
 // before Automation access is granted, and the copy is identified again before
 // every action. There is no operation for any other Excel command.
 #import <Cocoa/Cocoa.h>
+#import <sys/stat.h>
+#import <unistd.h>
 #import <ApplicationServices/ApplicationServices.h>
 
 // Shell waits in seconds. Each stays under its host budget in DESKTOP_REPLAY
@@ -28,9 +30,7 @@ static const NSUInteger cellTextMax = 1024;
 #endif
 
 // The only script. Its arguments arrive as a list and are only ever read.
-// `open` tries the POSIX path first. HFS is the form Excel's dictionary names,
-// so it is tried only after an outright refusal: never after a timeout or a
-// permission error, and never when the copy is already open.
+// Open exactly once. Accept the full name returned in POSIX or HFS form.
 static NSString *const replaySource = @"on perform(input)\n\
 set op to item 1 of input as text\n\
 set bookName to item 2 of input as text\n\
@@ -44,26 +44,18 @@ set hfsPath to \"\"\n\
 try\n\
 set hfsPath to (POSIX file bookPath) as text\n\
 end try\n\
-set expected to {bookPath, hfsPath}\n\
+set expected to {bookPath}\n\
+if hfsPath is not \"\" then set end of expected to hfsPath\n\
 tell application id \"com.microsoft.Excel\"\n\
 if op is \"taken\" then\n\
 if exists workbook bookName then return \"yes\"\n\
 return \"no\"\n\
 end if\n\
 if op is \"open\" then\n\
-if not (exists workbook bookName) then\n\
-try\n\
+if exists workbook bookName then error \"taken\" number 1002\n\
 with timeout of openWait seconds\n\
 open workbook workbook file name bookPath update links do not update links add to mru false\n\
 end timeout\n\
-on error number n\n\
-if n is -1712 or n is -1743 or n is -128 then error number n\n\
-if exists workbook bookName then error number n\n\
-with timeout of openWait seconds\n\
-open workbook workbook file name hfsPath update links do not update links add to mru false\n\
-end timeout\n\
-end try\n\
-end if\n\
 end if\n\
 if op is \"close\" then\n\
 if not (exists workbook bookName) then return \"gone\"\n\
@@ -73,7 +65,7 @@ set actual to \"\"\n\
 try\n\
 set actual to (full name of target) as text\n\
 end try\n\
-if expected does not contain actual then error \"copy\" number 1001\n\
+if actual is \"\" or expected does not contain actual then error \"copy\" number 1001\n\
 if op is \"open\" then return \"done\"\n\
 with timeout of stepWait seconds\n\
 if op is \"state\" then\n\
@@ -117,7 +109,7 @@ static NSString *replayPath(NSString *path) {
 }
 
 static BOOL replayIsAddress(NSString *s) {
-    if ([s rangeOfString:@"^[A-Z]{1,3}[1-9][0-9]{0,6}$" options:NSRegularExpressionSearch].length != s.length) return NO;
+    if (!s.length || [s rangeOfString:@"^[A-Z]{1,3}[1-9][0-9]{0,6}$" options:NSRegularExpressionSearch].length != s.length) return NO;
     NSUInteger i = 0, column = 0;
     while ([s characterAtIndex:i] >= 'A') column = column * 26 + [s characterAtIndex:i++] - 'A' + 1;
     return column <= 16384 && [s substringFromIndex:i].integerValue <= 1048576;
@@ -162,13 +154,19 @@ static BOOL replayIsUuid(id value) {
         [NSCharacterSet characterSetWithCharactersInString:value]];
 }
 
-// A regular .xlsx file at an absolute path without parent references. Rust
-// additionally keeps it inside Neo's data directory.
-static BOOL replayIsCopy(NSString *path) {
-    if (![path isKindOfClass:NSString.class] || path.length < 7 || path.length > 1024) return NO;
-    if (![path hasPrefix:@"/"] || [path containsString:@".."] || [path containsString:@"\0"]) return NO;
-    if (![path.pathExtension.lowercaseString isEqual:@"xlsx"]) return NO;
-    return [[NSFileManager.defaultManager attributesOfItemAtPath:path error:nil][@"NSFileType"] isEqual:NSFileTypeRegular];
+// Rust checks the data root. Reject aliases and non-private folders here
+// on the worker, including substitutions between check and apply.
+static BOOL replayIsCopy(NSString *path, NSString *run) {
+    if (![path isKindOfClass:NSString.class] || !path.isAbsolutePath || path.length > 1024) return NO;
+    if (![path.lastPathComponent isEqual:[NSString stringWithFormat:@"neo-%@.xlsx", run]]) return NO;
+    NSString *dir = path.stringByDeletingLastPathComponent;
+    if ([dir.lastPathComponent rangeOfString:@"^excel-replay-[a-zA-Z0-9]{6}$"
+        options:NSRegularExpressionSearch].location == NSNotFound) return NO;
+    struct stat folder, file;
+    return lstat(dir.fileSystemRepresentation, &folder) == 0 && S_ISDIR(folder.st_mode)
+        && folder.st_uid == geteuid() && !(folder.st_mode & 0077)
+        && lstat(path.fileSystemRepresentation, &file) == 0 && S_ISREG(file.st_mode)
+        && file.st_uid == geteuid() && file.st_nlink == 1;
 }
 
 static NSAppleScript *replayScript;
@@ -197,13 +195,16 @@ static NSDictionary *neoDemoExcel(NSArray<NSString *> *input) {
     [event setParamDescriptor:[NSAppleEventDescriptor descriptorWithString:@"perform"] forKeyword:'snam'];
     NSAppleEventDescriptor *arguments = [NSAppleEventDescriptor listDescriptor];
     for (NSString *value in input) [arguments insertDescriptor:[NSAppleEventDescriptor descriptorWithString:value] atIndex:0];
-    [event setParamDescriptor:arguments forKeyword:keyDirectObject];
+    NSAppleEventDescriptor *parameters = [NSAppleEventDescriptor listDescriptor];
+    [parameters insertDescriptor:arguments atIndex:1];
+    [event setParamDescriptor:parameters forKeyword:keyDirectObject];
     failure = nil;
     NSAppleEventDescriptor *reply = [replayScript executeAppleEvent:event error:&failure];
     if (!reply) {
         // The number is all the host needs. The message can name a file or a sheet.
         NSInteger number = [failure[@"NSAppleScriptErrorNumber"] integerValue];
         NSLog(@"excel-replay no_reply op=%@ number=%ld", input.firstObject, (long)number);
+        if (number == 1002) return @{@"error": @"DEMO_NAME_TAKEN"};
         if (number == 1001) return @{@"error": @"DEMO_UNIDENTIFIED"};
         if (number == -1743) return @{@"error": @"DEMO_PERMISSION"};
         if (number == -1712) return @{@"error": @"DEMO_LOST"};
@@ -226,7 +227,9 @@ static NSDictionary *neoDemoExcel(NSArray<NSString *> *input) {
 @end
 
 @implementation NeoExcelReplay {
-    NSDictionary *_binding;   // runId, path, name
+    NSDictionary *_binding;
+    id _window;
+    BOOL _closing;
     double _lastUsed;
 }
 
@@ -291,6 +294,7 @@ static NSDictionary *neoDemoExcel(NSArray<NSString *> *input) {
 // nil once the copy is Excel's focused window with Excel in front, and Excel's
 // workbook of that name is the file at the bound path. Otherwise the reason.
 - (NSString *)identify:(BOOL *)dirty {
+    if (!replayIsCopy(_binding[@"path"], _binding[@"runId"])) return @"DEMO_UNIDENTIFIED";
     NSRunningApplication *excel = [self excel];
     if (!excel || excel.terminated || ![self frontmost:excel]) return @"DEMO_WINDOW";
     replayReadFailed = NO;
@@ -308,7 +312,8 @@ static NSDictionary *neoDemoExcel(NSArray<NSString *> *input) {
     BOOL listed = NO;
     for (id window in replayAttr(app, @"AXWindows")) if ([window isEqual:focused]) listed = YES;
     if (replayReadFailed) return @"DEMO_UNAVAILABLE";
-    if (!listed) return @"DEMO_WINDOW";
+    if (!listed || (_window && ![_window isEqual:focused])) return @"DEMO_WINDOW";
+    _window = focused;
     NSDictionary *reply = [self send:@"state" sheet:@"" address:@"" text:@""];
     if (reply[@"error"]) return reply[@"error"];
     if (dirty) *dirty = [reply[@"dirty"] boolValue];
@@ -329,20 +334,30 @@ static NSDictionary *neoDemoExcel(NSArray<NSString *> *input) {
 - (NSDictionary *)open:(NSString *)key path:(NSString *)path {
     if (_binding) return @{@"error": @"DEMO_BUSY"};
     if (!AXIsProcessTrusted()) return @{@"error": @"DEMO_PERMISSION"};
-    if (!replayIsCopy(path)) return @{@"error": @"DEMO_FILE"};
+    if (!replayIsCopy(path, key)) return @{@"error": @"DEMO_FILE"};
     if (![self excel] && ![self launch]) return @{@"error": @"DEMO_WINDOW"};
     if ([self automation] != 0) return @{@"error": @"DEMO_PERMISSION"};
     NSString *name = path.lastPathComponent;
     NSDictionary *reply = [self send:@"taken" path:path sheet:@"" address:@"" text:@""];
     if (reply[@"error"]) return reply;
     if (reply[@"taken"]) return @{@"error": @"DEMO_NAME_TAKEN"};
-    reply = [self send:@"open" path:path sheet:@"" address:@"" text:@""];
-    if (reply[@"error"]) return reply;
+    // Bind before sending. Even a timed-out open can leave Excel holding
+    // the file. Until settle succeeds, only cleanup may use this binding.
     _binding = @{@"runId": key, @"path": path, @"name": name};
     _lastUsed = replayNow();
-    NSString *problem = [self settle];
-    if (!problem) return @{@"ok": @YES};
-    [self close];
+    _closing = YES;
+    reply = [self send:@"open" path:path sheet:@"" address:@"" text:@""];
+    if ([reply[@"error"] isEqual:@"DEMO_NAME_TAKEN"]) {
+        _binding = nil;
+        return reply;
+    }
+    if ([reply[@"error"] isEqual:@"DEMO_LOST"]) return reply;
+    NSString *problem = reply[@"error"] ?: [self settle];
+    if (!problem) {
+        _closing = NO;
+        return @{@"ok": @YES};
+    }
+    if ([self close][@"error"]) return @{@"error": @"DEMO_COPY_OPEN"};
     return @{@"error": problem};
 }
 
@@ -384,16 +399,28 @@ static NSDictionary *neoDemoExcel(NSArray<NSString *> *input) {
 // already closed is not an error: nothing stays open either way.
 - (NSDictionary *)close {
     if (!_binding) return @{@"ok": @YES};
+    _closing = YES;
+    _lastUsed = replayNow();
     NSDictionary *reply = [self send:@"close" sheet:@"" address:@"" text:@""];
     double deadline = replayNow() + settleLimit;
     while (!reply[@"error"] && [self showsCopy] && replayNow() < deadline) NEO_DEMO_SLEEP(0.1);
     if (!reply[@"error"] && [self showsCopy]) reply = @{@"error": @"DEMO_FAILED"};
-    _binding = nil;
+    if (!reply[@"error"]) {
+        _binding = nil;
+        _window = nil;
+    }
     return reply;
 }
 
 - (void)tick {
     if (!_binding || replayNow() - _lastUsed < idleLimit) return;
+    if (_closing) {
+        // Never resend an uncertain close. Allow a new run once the user
+        // has closed the copy or quit Excel.
+        if (![self showsCopy]) { _binding = nil; _window = nil; }
+        _lastUsed = replayNow();
+        return;
+    }
     NSLog(@"excel-replay host_silent closing copy");
     [self close];
 }
@@ -406,6 +433,7 @@ static NSDictionary *neoDemoExcel(NSArray<NSString *> *input) {
     if ([op isEqual:@"open"]) return [self open:key path:args[@"path"]];
     if (!_binding || ![_binding[@"runId"] isEqual:key]) return @{@"error": @"DEMO_EXPIRED"};
     _lastUsed = replayNow();
+    if (_closing && ![op isEqual:@"close"]) return @{@"error": @"DEMO_COPY_OPEN"};
     if ([op isEqual:@"check"]) {
         BOOL dirty = NO;
         NSString *problem = [self identify:&dirty];

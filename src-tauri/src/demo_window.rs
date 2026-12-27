@@ -10,7 +10,10 @@ extern "C" {
 
 fn uuid(value: Option<&Value>) -> bool {
     matches!(value, Some(Value::String(s))
-        if s.len() == 36 && s.bytes().all(|b| b == b'-' || b.is_ascii_hexdigit()))
+        if s.len() == 36 && s.bytes().enumerate().all(|(i, b)| match i {
+            8 | 13 | 18 | 23 => b == b'-',
+            _ => b.is_ascii_hexdigit(),
+        }))
 }
 
 /// A name Excel accepts for a worksheet.
@@ -71,25 +74,21 @@ fn step(value: &Value) -> bool {
     }
 }
 
-/// A regular .xlsx path inside Neo's data directory: the copy the host made,
-/// never the user's own file. Parent references never resolve to one.
-fn copy(value: &str, data_dir: Option<&Path>) -> bool {
+/// Only the direct child of the host's mkdtemp directory for this run.
+/// The native worker checks ownership, file type and link count before opening.
+fn copy(value: &str, run: &str, data_dir: Option<&Path>) -> bool {
     let path = Path::new(value);
-    data_dir.is_some_and(|dir| {
-        path.strip_prefix(dir).is_ok_and(|inside| {
-            inside
-                .components()
-                .all(|part| matches!(part, Component::Normal(_)))
-        })
-    }) && value.len() <= 1024
+    let Some(dir) = data_dir else { return false };
+    let Some(folder) = path.parent() else { return false };
+    let suffix = folder.file_name().and_then(|s| s.to_str())
+        .and_then(|s| s.strip_prefix("excel-replay-"));
+    value.len() <= 1024
         && !value.chars().any(char::is_control)
         && path.is_absolute()
-        && path
-            .components()
-            .all(|part| matches!(part, Component::RootDir | Component::Normal(_)))
-        && path
-            .extension()
-            .is_some_and(|extension| extension.eq_ignore_ascii_case("xlsx"))
+        && folder.parent() == Some(dir)
+        && suffix.is_some_and(|s| s.len() == 6 && s.bytes().all(|b| b.is_ascii_alphanumeric()))
+        && path.components().all(|part| matches!(part, Component::RootDir | Component::Normal(_)))
+        && path.file_name().is_some_and(|name| name == std::ffi::OsStr::new(&format!("neo-{run}.xlsx")))
 }
 
 /// Every argument is admitted here or nowhere. The Objective-C side only ever
@@ -123,7 +122,7 @@ fn parse(route: &str, body: &[u8], data_dir: Option<&Path>) -> Option<Map<String
         "open"
             if args.len() == 2
                 && id("runId")
-                && args.get("path").and_then(Value::as_str).is_some_and(|path| copy(path, data_dir)) => {}
+                && args.get("path").and_then(Value::as_str).is_some_and(|path| copy(path, args["runId"].as_str().unwrap_or_default(), data_dir)) => {}
         "check" | "close" if args.len() == 1 && id("runId") => {}
         "apply" if args.len() == 2 && id("runId") && args.get("step").is_some_and(step) => {}
         _ => return None,
@@ -178,7 +177,7 @@ mod tests {
 
     const RUN: &str = "00000000-0000-4000-8000-000000000002";
     const DIR: &str = "/neo/data";
-    const COPY: &str = "/neo/data/excel-replay-7/neo-1.xlsx";
+    const COPY: &str = "/neo/data/excel-replay-Ab123c/neo-00000000-0000-4000-8000-000000000002.xlsx";
 
     fn body(value: Value) -> Vec<u8> {
         value.to_string().into_bytes()
@@ -194,8 +193,11 @@ mod tests {
             )
         };
         assert!(open(COPY).is_some());
-        assert!(open("/neo/data/excel-replay-7/neo-1.XLSX").is_some());
-        assert!(open("/neo/data/neo-1.xlsx").is_some());
+        assert!(open("/neo/data/neo-1.xlsx").is_none());
+        assert!(open(&COPY.replace("Ab123c/", "Ab123c/sub/")).is_none());
+        assert!(open(&COPY.replace("excel-replay-Ab123c", "reports")).is_none());
+        assert!(open(&COPY.replace("002.xlsx", "001.xlsx")).is_none());
+        assert!(open(&COPY.replace(".xlsx", ".xlsm")).is_none());
         for path in [
             "excel-replay-7/neo-1.xlsx",      // relative
             "/neo/data/../neo-1.xlsx",        // parent reference

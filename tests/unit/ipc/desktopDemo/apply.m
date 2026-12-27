@@ -93,6 +93,13 @@ int main(void) {
         NSMutableArray *replies = [NSMutableArray array];
         NSNumber *compiled = nil;
         for (NSDictionary *row in events) {
+            if (row[@"arguments"]) {
+                // Exercise the actual subroutine envelope against a local handler with no application target.
+                replayScript = [[NSAppleScript alloc] initWithSource:
+                    @"on perform(input)\nif (count input) is 8 and item 6 of input is \"85\" then return \"done\"\nend perform"];
+                [replies addObject:neoDemoExcel(@[@"cell", @"book", @"path", @"sheet", @"E2", @"85", @"60", @"8"])];
+                continue;
+            }
             if (row[@"compile"]) {
                 // Terminology only: nothing is sent and Excel does not start.
                 if ([NSWorkspace.sharedWorkspace URLForApplicationWithBundleIdentifier:@"com.microsoft.Excel"]) {

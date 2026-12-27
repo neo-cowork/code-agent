@@ -1,9 +1,10 @@
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { writeFileSync } from 'node:fs';
+import { mkdir, writeFile, mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { afterAll, beforeAll, expect, it, vi } from 'vitest';
+import { dirname, join } from 'node:path';
+import { beforeEach, describe, afterAll, beforeAll, expect, it, vi } from 'vitest';
 import { desktopDemoRoutes as routes } from '../../../src/host/ipc/workspaceDesktopDemo.ipc';
 import { demoRoutes } from '../../../src/host/ipc/workspaceDemo.ipc';
 import { confirmSkillDraft, getSkillDraftsDir } from '../../../src/host/services/skills/skillDraftQueue';
@@ -340,3 +341,108 @@ if (process.platform === 'darwin') {
     expect(replay([initial, { ...move, node: { ...move.node, AXValue: 'A1' } }, unsafe, layout, move]).steps).toEqual([]);
   });
 }
+
+if (process.platform === 'darwin') describe('native Excel replay', () => {
+  type Native = { replies: ({ ok: boolean } | { error: string })[]; sent: string[][]; ops: string;
+    bound: number; launched: boolean; token: number; compiled: boolean | null };
+  const copy = () => join(root, 'native', 'excel-replay-Ab123c', 'neo-00000000-0000-4000-8000-000000000001.xlsx');
+  const native = (events: unknown[]) => JSON.parse(execFileSync(join(root, 'apply'), {
+    input: JSON.stringify(events), encoding: 'utf8', stdio: ['pipe', 'pipe', 'ignore'],
+  })) as Native;
+  const cell = { kind: 'cell', sheet: '销售明细', address: 'E2', value: '85' };
+  const refused = { error: 'DEMO_REFUSED' };
+  const apply = (step: unknown) => ({ op: 'apply', step });
+  beforeAll(() => {
+    execFileSync('clang', ['-fobjc-arc', '-fblocks', '-framework', 'Cocoa', '-framework', 'ApplicationServices',
+      'tests/unit/ipc/desktopDemo/apply.m', '-o', join(root, 'apply')]);
+  }, 30_000);
+  beforeEach(async () => {
+    await mkdir(dirname(copy()), { recursive: true, mode: 0o700 });
+    await writeFile(copy(), 'fixture');
+  });
+  it('packs one argument and retains uncertain bindings until close succeeds', () => {
+    expect(native([{ arguments: true }]).replies).toEqual([{ ok: true }]);
+    const run = native([{ path: copy() }, { op: 'open', front: false, close: 'DEMO_FAILED' }, { op: 'close' }]);
+    expect(run.bound).toBe(1);
+    expect(run.replies[0]).toMatchObject({ error: 'DEMO_COPY_OPEN' });
+  });
+  it('rejects unrelated or mismatched copies before contacting Excel', () => {
+    const file = join(root, 'report.xlsx');
+    writeFileSync(file, 'fixture');
+    expect(native([{ path: file }, { op: 'open' }]).sent).toEqual([]);
+    expect(native([{ path: copy() }, { op: 'open', runId: randomUUID() }]).sent).toEqual([]);
+  });
+  it('has a script only for the three admitted actions: the rest is refused without being sent', () => {
+    const outside = ['share', 'mail', 'print', 'macro', 'script', 'menu'].map(kind => apply({ kind }));
+    const formula = ['=1+1', '+85', '@sum', '-x'].map(value => apply({ ...cell, value }));
+    const run = native([{ path: copy() }, { op: 'open' }, ...outside, ...formula,
+      apply({ kind: 'cell', sheet: '销售明细', address: 'E2', value: '85', extra: true }),
+      apply({ kind: 'sheet', sheet: '汇总', macro: 'run' }), apply({ kind: 'copy', as: 'other.xlsx' }),
+      apply({ kind: 'cell', sheet: '销售明细', address: 'E0', value: '85' }),
+      apply({ kind: 'cell', sheet: '销售明细', address: 'XFE1', value: '85' }),
+      apply({ kind: 'cell', sheet: '销售/明细', address: 'E2', value: '85' }),
+      apply(cell), apply({ kind: 'sheet', sheet: '汇总' }), apply({ kind: 'copy' }), { op: 'close' }]);
+    expect(run.token).toBe(1);
+    expect(run.replies).toEqual([{ ok: true }, ...Array.from({ length: outside.length + formula.length + 6 }, () => refused),
+      { ok: true }, { ok: true }, { ok: true }, { ok: true }]);
+    expect(run.ops).toBe('taken,open,state,state,cell,save,state,sheet,save,state,save,close');
+    expect(run.sent.filter(call => call[0] === 'cell').map(call => call.slice(3, 6))).toEqual([['销售明细', 'E2', '85']]);
+    expect(run.bound).toBe(0);
+  });
+  it('compiles that one script against the Excel installed here, without starting it', () => {
+    const { compiled } = native([{ compile: true }]);
+    // null where Excel is not installed, as on a build machine.
+    expect(compiled === null || compiled).toBe(true);
+    process.stdout.write('NATIVE compiled=' + JSON.stringify(compiled) + '\n');
+  });
+  const window = { error: 'DEMO_WINDOW' };
+  it.each([
+    ['another workbook is in front', { focus: 'other' }, window],
+    ['a file of another kind is in front', { focus: 'xls' }, { error: 'DEMO_UNIDENTIFIED' }],
+    ['no window is in front', { focus: 'none' }, window],
+    ['the copy is not among the windows', { windows: 'other' }, window],
+    ['another app is in front', { front: false }, window],
+    ['Excel quit', { running: false }, window],
+    // The copy is where it should be, but it was changed: said, not acted on.
+    ['the copy was changed in Excel', { state: 'dirty' }, { ok: true, dirty: true }],
+  ])('sends no step while $0', (_, event, checked) => {
+    const run = native([{ path: copy() }, { op: 'open' }, event, { op: 'check' }, apply(cell), { op: 'close' }]);
+    expect(run.replies).toEqual([{ ok: true }, checked, 'dirty' in checked ? { error: 'DEMO_TOUCHED' } : checked,
+      { ok: true }]);
+    // Identity is read before anything is sent to the workbook: a failed check reaches no state call.
+    expect(run.ops).toBe('dirty' in checked ? 'taken,open,state,state,state,close' : 'taken,open,state,close');
+  });
+  it.each([
+    ['Excel already has a workbook of that name', { op: 'open', taken: 'yes' }, 'DEMO_NAME_TAKEN', 'taken'],
+    ['Automation access is not granted', { automation: -1743 }, 'DEMO_PERMISSION', ''],
+    ['the interface is not readable', { trusted: false }, 'DEMO_PERMISSION', ''],
+    ['the file is not an xlsx copy', { path: '/etc/hosts' }, 'DEMO_FILE', ''],
+  ])('opens nothing while $0', (_, event, error, ops) => {
+    const events: unknown[] = 'path' in event ? [event, { op: 'open' }] : [{ path: copy() }, event];
+    if (!('op' in event) && !('path' in event)) events.push({ op: 'open' });
+    const run = native(events);
+    expect(run.replies).toEqual([{ error }]);
+    expect(run.ops).toBe(ops);
+    expect(run.bound).toBe(0);
+  });
+  it('keeps a binding if the reply to open is lost', () => {
+    const run = native([{ path: copy() }, { op: 'open', open: 'DEMO_LOST' }]);
+    expect(run.replies).toEqual([{ error: 'DEMO_LOST' }]);
+    expect(run.ops).toBe('taken,open');
+    expect(run.bound).toBe(1);
+  });
+  it('closes the copy by itself when the host stops asking', () => {
+    // No request for 420 seconds. A request in between starts counting again.
+    const run = native([{ path: copy() }, { op: 'open' }, { wait: 419 }, { tick: true }, { op: 'check' },
+      { wait: 419 }, { tick: true }, { op: 'check' }, { wait: 421 }, { tick: true }, { op: 'check' }]);
+    expect(run.replies).toEqual([{ ok: true }, { ok: true, dirty: false }, { ok: true, dirty: false },
+      { error: 'DEMO_EXPIRED' }]);
+    expect(run.bound).toBe(0);
+    expect(run.ops).toBe('taken,open,state,state,state,close');
+  });
+  it('starts Excel without a document when it was not running', () => {
+    const run = native([{ path: copy() }, { running: false }, { op: 'open' }, { op: 'close' }]);
+    expect(run.replies).toEqual([{ ok: true }, { ok: true }]);
+    expect(run.launched).toBe(true);
+  });
+});
