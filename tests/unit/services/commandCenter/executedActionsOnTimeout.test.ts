@@ -10,7 +10,7 @@ import { applyTestSessionSchema } from '../../../utils/applyTestSessionSchema';
 import { HostReasonCode } from '../../../../src/shared/contract/permission';
 import { createWorkspaceScope } from '../../../../src/host/runtime/workspaceScope';
 import type { SessionManager } from '../../../../src/host/services/infra/sessionManager';
-import { ExecutedTaskActionsTracker } from '../../../../src/host/services/commandCenter/executedTaskActions';
+import { ExecutedTaskActionsTracker, wasActionExecuted } from '../../../../src/host/services/commandCenter/executedTaskActions';
 import { sensitiveStepHandbackResolution } from '../../../../src/host/permissions/cuaSensitiveStep';
 
 const h = vi.hoisted(() => ({
@@ -18,8 +18,10 @@ const h = vi.hoisted(() => ({
   db: undefined as unknown as Database.Database,
   repository: undefined as unknown as SessionRepository,
   scenario: 'return_then_timeout' as 'return_then_timeout' | 'denied_press_key' | 'type_then_denied_return' | 'handed_back_then_timeout'
-    | 'no_action' | 'read_only' | 'write_stream' | 'write_sse' | 'write_idle' | 'write_502' | 'return_502' | 'handback_return' | 'write_then_timeout' | 'write_return_then_timeout' | 'failed_writes_then_timeout',
+    | 'no_action' | 'read_only' | 'write_stream' | 'write_sse' | 'write_idle' | 'write_502' | 'return_502' | 'handback_return' | 'write_then_timeout' | 'write_return_then_timeout' | 'failed_writes_then_timeout'
+    | 'batch_sent' | 'batch_later_step_failed' | 'batch_return_failed' | 'batch_looked_only' | 'batch_unobserved' | 'write_then_batch',
   locale: 'zh' as 'zh' | 'en',
+  ending: 'timeout' as 'timeout' | 'idle' | 'refused',
 }));
 
 const storage: Pick<SessionManager, 'addMessageToSession' | 'updateMessage'> = {
@@ -99,6 +101,18 @@ vi.mock('../../../../src/host/agent/agentOrchestrator', () => ({
         }
         if (h.scenario === 'write_idle') return new Promise<void>(resolve => { this.cancel = async () => resolve(); });
         if (h.scenario === 'write_502') throw Object.assign(new Error('HTTP 502 Bad Gateway'), { statusCode: 502 });
+        throw new Error('Xiaomi API first-byte timeout (60000ms)');
+      }
+      if (h.scenario in BATCHES) {
+        const batch = BATCHES[h.scenario as keyof typeof BATCHES];
+        if (h.scenario === 'write_then_batch') {
+          await emit({ type: 'tool_call_start', data: { id: 'w-1', name: 'Write', arguments: { file_path: WRITTEN_FILE, content: WRITTEN_CONTENT } } });
+          await emit({ type: 'tool_call_end', data: { toolCallId: 'w-1', success: true, output: 'saved', metadata: { outputPath: WRITTEN_FILE, executionStarted: true } } });
+        }
+        await emit({ type: 'tool_call_start', data: { id: 'batch', name: 'Computer', arguments: { action: 'computer_batch', actions: batch.actions } } });
+        await emit({ type: 'tool_call_end', data: { toolCallId: 'batch', ...batch.result } });
+        if (h.ending === 'idle') return new Promise<void>(resolve => { this.cancel = async () => resolve(); });
+        if (h.ending === 'refused') throw new Error('Workspace is locked');
         throw new Error('Xiaomi API first-byte timeout (60000ms)');
       }
       if (h.scenario === 'failed_writes_then_timeout') {
@@ -217,6 +231,32 @@ interface WakeOptions { allowedToolNames: string[]; turnSystemContext: string[] 
 
 const WRITTEN_FILE = '/tmp/cua-project/notes/decisions.md';
 const WRITTEN_CONTENT = 'DO-NOT-LEAK-FILE-CONTENT';
+
+const CLICK = { action: 'click', x: 10, y: 20 };
+const RETURN = { action: 'key', key: 'return' };
+const TYPED = { action: 'type', text: 'DO-NOT-LEAK-PASSWORD' };
+/** What the batch executor returns: one entry per attempted step, nothing for the steps after a failure. */
+const attempted = (actions: Array<{ action: string }>, failedAt?: number) => actions
+  .slice(0, failedAt === undefined ? undefined : failedAt + 1)
+  .map(({ action }, index) => index === failedAt
+    ? { index, action, success: false, error: 'DO-NOT-LEAK-STEP-ERROR' }
+    : { index, action, success: true });
+const batchResult = (actions: Array<{ action: string }>, failedAt?: number) => ({
+  success: failedAt === undefined,
+  ...(failedAt === undefined ? { output: 'computer_batch completed' } : { error: `batch failed at index ${failedAt}` }),
+  metadata: { executionStarted: true, results: attempted(actions, failedAt) },
+});
+const BATCHES = {
+  batch_sent: { actions: [CLICK, TYPED, RETURN], result: batchResult([CLICK, TYPED, RETURN]) },
+  batch_later_step_failed: { actions: [RETURN, CLICK, TYPED], result: batchResult([RETURN, CLICK, TYPED], 1) },
+  batch_return_failed: { actions: [RETURN, CLICK], result: batchResult([RETURN, CLICK], 0) },
+  batch_looked_only: { actions: [{ action: 'move', x: 1, y: 2 }, { action: 'scroll', direction: 'down' }],
+    result: batchResult([{ action: 'move' }, { action: 'scroll' }]) },
+  batch_unobserved: { actions: [CLICK, RETURN], result: { ...batchResult([CLICK, RETURN]), success: false,
+    error: 'Action was delivered, but required post-action observation failed',
+    metadata: { ...batchResult([CLICK, RETURN]).metadata, actionDelivered: true } } },
+  write_then_batch: { actions: [CLICK, RETURN], result: batchResult([CLICK, RETURN]) },
+};
 
 /** Runs the real foreground wake for a settled task and returns the prompt that wakes the main chat. */
 async function wakePromptFor(task: SessionCommandTask): Promise<string[]> {
@@ -351,10 +391,43 @@ describe('ExecutedTaskActionsTracker', () => {
     });
     expect(batch('batch-scroll', 'scroll', 'move').sent).toBeUndefined();
     expect(batch('batch-empty').sent).toBeUndefined();
-    expect(batch('batch-click', 'move', 'click').sent?.labels).toEqual(['desktop action batch']);
+    expect(batch('batch-click', 'move', 'click').sent?.labels).toEqual(['click']);
     const clicked = settle('click', 'computer_use', { action: 'smart_click', text: 'Pay now' });
     expect(clicked.sent).toEqual({ labels: ['click'], locale: 'en' });
     expect(clicked.note).toContain('check the target window or page first');
+  });
+
+  it.each(['Computer', 'computer_use'])('labels the delivered steps of a %s batch in order', (tool) => {
+    const labels = (actions: unknown, success: boolean, metadata?: Record<string, unknown>) => {
+      const tracker = new ExecutedTaskActionsTracker();
+      tracker.recordStart('batch', 'c', tool, { action: 'computer_batch', actions });
+      tracker.recordEnd('batch', 'c', wasActionExecuted({ success, metadata }), metadata);
+      const task: { id: string; executedActions?: string[] } = { id: 'batch' };
+      const sent = tracker.sentActions('batch', 'en')?.labels;
+      const note = tracker.applyOnSettle(task, 'failed', 'timeout', undefined, 'en');
+      expect(`${note} ${sent}`).not.toMatch(/DO-NOT-LEAK|batch|\bp\b/);
+      return { all: task.executedActions, sent };
+    };
+    const steps = [CLICK, { action: 'move', x: 1, y: 2 }, TYPED, { action: 'scroll' }, { action: 'key', key: 'p' }, { action: 'key', key: 's', modifiers: ['cmd'] }, RETURN];
+    const inOrder = ['click', 'typed text', 'scroll', 'key press', 'pressed Cmd+S', 'pressed Return'];
+    expect(labels(steps, true).all).toEqual(inOrder);
+    expect(labels(steps, true, { results: attempted(steps) })).toEqual({ all: inOrder, sent: inOrder.filter((label) => label !== 'scroll') });
+    // The step that failed and the ones after it were not carried out.
+    expect(labels(steps, false, { executionStarted: true, results: attempted(steps, 4) }).all).toEqual(['click', 'typed text', 'scroll']);
+    expect(labels([RETURN, CLICK], false, { executionStarted: true, results: attempted([RETURN, CLICK], 0) }).all).toBeUndefined();
+    expect(labels([RETURN], false, { executionStarted: false }).all).toBeUndefined();
+    expect(labels([RETURN], false, { executionStarted: true, results: attempted([RETURN]), skipped: true }).all).toBeUndefined();
+    // The indexed result says what ran when it differs from the arguments seen at the start.
+    expect(labels('[]', true, { results: attempted([CLICK, RETURN]) }).all).toEqual(['click', 'key press']);
+    expect(labels([TYPED], true, { results: attempted([CLICK]) }).all).toEqual(['click']);
+  });
+
+  it('keeps a delivered key press when only the look afterwards failed', () => {
+    const tracker = new ExecutedTaskActionsTracker();
+    tracker.recordStart('look', 'c', 'computer_use', RETURN);
+    const metadata = { executionStarted: true, actionDelivered: true };
+    tracker.recordEnd('look', 'c', wasActionExecuted({ success: false, metadata }), metadata);
+    expect(tracker.sentActions('look', 'en')?.labels).toEqual(['pressed Return']);
   });
 });
 
@@ -707,6 +780,95 @@ describe('FB-6022 executed actions survive first-byte timeout', () => {
     expect(prompts[0]).toContain('这些操作已经发出、结果还没有确认');
     expect(prompts[0]).not.toContain(WRITTEN_CONTENT);
     expect(prompts[0]).not.toContain('pid 4242');
+  });
+
+  it.each([
+    ['batch_sent', '点击、输入文本、按下 Return 键'],
+    ['batch_later_step_failed', '按下 Return 键'],
+    ['batch_unobserved', '点击、按下 Return 键'],
+  ] as const)('names every input a desktop batch delivered before the timeout: %s', async (scenario, labels) => {
+    h.scenario = scenario;
+    spawnWriteTask(scenario);
+    await vi.waitFor(() => expect(woke).toHaveLength(1));
+    const task = woke[0];
+    const stored = getBackgroundTaskLedger().getTask(task.id);
+    const row = h.repository.getMessages(task.sessionId).find(message => message.id === `session-task-result-${task.id}`);
+    const prompt = (await wakePromptFor(task))[0];
+    expect(task.executedActions).toEqual(labels.split('、'));
+    expect(stored?.sentActions).toBe(true);
+    expect(stored?.failure?.message).toContain(`停下前已经执行了：${labels}，结果还没有确认。请先看一下目标窗口或页面`);
+    expect(row?.metadata?.backgroundTaskResult?.summary).toBe(stored?.failure?.message);
+    expect(prompt).toContain(`已成功执行以下操作：${labels}。`);
+    expect(prompt).toContain('这些操作已经发出、结果还没有确认');
+    expect(prompt).toContain('不证明业务提交已发送或已成功');
+    for (const text of [JSON.stringify(task), JSON.stringify(stored), JSON.stringify(row), prompt]) {
+      expect(text).not.toMatch(/批量桌面操作|computer_batch|DO-NOT-LEAK/);
+    }
+  });
+
+  it('does not say Return was sent when that step of the batch failed', async () => {
+    h.scenario = 'batch_return_failed';
+    spawnWriteTask('batch-return-failed');
+    await vi.waitFor(() => expect(woke).toHaveLength(1));
+    expect(woke[0].executedActions).toBeUndefined();
+    expect(woke[0].sentActions).toBeUndefined();
+    expect(getBackgroundTaskLedger().getTask(woke[0].id)?.failure?.message).not.toMatch(/Return|已经执行/);
+    expect((await wakePromptFor(woke[0]))[0]).not.toContain('Return');
+  });
+
+  it('asks for no check after a batch that only moved and scrolled', async () => {
+    h.scenario = 'batch_looked_only';
+    spawnWriteTask('batch-looked-only');
+    await vi.waitFor(() => expect(woke).toHaveLength(1));
+    expect(woke[0].executedActions).toEqual(['滚动']);
+    expect(woke[0].sentActions).toBeUndefined();
+    expect(getBackgroundTaskLedger().getTask(woke[0].id)?.failure?.message).not.toContain('请先看一下目标窗口');
+    expect((await wakePromptFor(woke[0]))[0]).not.toContain('这些操作已经发出');
+  });
+
+  it.each([
+    ['timeout', 'The background task stopped partway while waiting for a response.'],
+    ['idle', 'stopped responding'],
+    ['refused', 'Workspace is locked'],
+  ] as const)('keeps the English card in English when a batch only moved and scrolled before: %s', async (ending, cause) => {
+    center.dispose();
+    center = new SessionCommandCenter(h.manager as TaskManager, {
+      wakeForegroundBrain: async (task) => { woke.push({ ...task }); },
+      ...(ending === 'idle' ? { slotLedgerOptions: { slotTimeoutMs: 100, cleanupIntervalMs: 50 } } : {}),
+    });
+    h.scenario = 'batch_looked_only';
+    h.locale = 'en';
+    h.ending = ending;
+    try {
+      spawnWriteTask(`batch-looked-only-${ending}`);
+      await vi.waitFor(() => expect(woke).toHaveLength(1), { timeout: 3000 });
+      const message = getBackgroundTaskLedger().getTask(woke[0].id)?.failure?.message;
+      expect(message).toContain(cause);
+      expect(message).not.toMatch(/[一-龥]|first-byte/);
+    } finally {
+      h.locale = 'zh';
+      h.ending = 'timeout';
+    }
+  });
+
+  it.each([
+    ['zh', ['已保存文件 notes/decisions.md', '点击', '按下 Return 键'], '点击、按下 Return 键，结果还没有确认', '停下前已保存：notes/decisions.md。'],
+    ['en', ['saved file notes/decisions.md', 'click', 'pressed Return'], 'click, pressed Return. The result is unconfirmed', 'Saved before stopping: notes/decisions.md.'],
+  ] as const)('reports a saved file together with the inputs of a later batch (%s)', async (locale, actions, sent, saved) => {
+    h.scenario = 'write_then_batch';
+    h.locale = locale;
+    try {
+      spawnWriteTask(`write-then-batch-${locale}`);
+      await vi.waitFor(() => expect(woke).toHaveLength(1));
+      expect(woke[0].executedActions).toEqual(actions);
+      const stored = getBackgroundTaskLedger().getTask(woke[0].id);
+      expect(stored?.sentActions).toBe(true);
+      expect(stored?.failure?.message).toContain(sent);
+      expect(stored?.failure?.message).toContain(saved);
+      expect((await wakePromptFor(woke[0]))[0]).toContain(actions.join('、'));
+    } finally {
+      h.locale = 'zh';
+    }
   });
 
   it('does not report a denied or failed write', async () => {

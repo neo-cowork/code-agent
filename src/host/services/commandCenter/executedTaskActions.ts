@@ -11,8 +11,8 @@ export interface ExecutedTaskAction {
   key?: string;
   /** Written file: the raw path while recording, a display path (relative to the task folder or the bare name) once formatted. */
   file?: string;
-  /** A batch that only looked, moved or scrolled. */
-  nothingSent?: true;
+  /** A desktop batch: a safe label per requested step, by index. Steps that only look or move have none. */
+  steps?: Array<ExecutedTaskAction | undefined>;
 }
 
 const EXECUTED_TASK_ACTIONS_LIMIT = 12;
@@ -64,7 +64,6 @@ const SENT_ACTIONS = new Set([
   'key',
   'hotkey',
   'hold_key',
-  'computer_batch',
 ]);
 
 const SAFE_NAMED_KEYS: Record<string, string> = {
@@ -172,9 +171,39 @@ function safeHotkeyLabel(rawKeys: unknown): string | undefined {
 }
 
 /** Observe mode and steps handed back to the user report success although the tool never ran. */
+function neverRan(metadata: Record<string, unknown> | undefined): boolean {
+  return metadata?.executionStarted === false || Boolean(metadata?.skipped)
+    || Boolean(metadata?.denialSource) || Boolean(metadata?.cancellationReason);
+}
+
+/** A failed look after a delivered click or key press does not undo it. */
 export function wasActionExecuted(result: { success: boolean; metadata?: Record<string, unknown> }): boolean {
-  return result.success && result.metadata?.executionStarted !== false && !result.metadata?.skipped
-    && !result.metadata?.denialSource && !result.metadata?.cancellationReason;
+  return (result.success || result.metadata?.actionDelivered === true) && !neverRan(result.metadata);
+}
+
+/** A batch stops at its first failed step, so its indexed results say which steps before that were delivered. */
+function deliveredBatchSteps(
+  steps: NonNullable<ExecutedTaskAction['steps']>,
+  executed: boolean,
+  metadata: Record<string, unknown> | undefined,
+): ExecutedTaskAction[] {
+  if (!executed && neverRan(metadata)) return [];
+  const results = metadata?.results;
+  if (!Array.isArray(results)) return executed ? flattenBatches([{ action: 'computer_batch', steps }]) : [];
+  return (results as Array<{ index?: unknown; action?: unknown; success?: unknown } | null>).flatMap((result) => {
+    if (result?.success !== true) return [];
+    const ran = describeMutatingDesktopAction('computer_use', { action: result.action });
+    const asked = steps[Number(result.index)];
+    const step = asked?.action === ran?.action ? asked : ran;
+    return step ? [step] : [];
+  });
+}
+
+/** Lists the steps of a batch in place of the batch. */
+function flattenBatches(actions: readonly ExecutedTaskAction[]): ExecutedTaskAction[] {
+  return actions.flatMap((item) => item.steps
+    ? flattenBatches(item.steps.filter((step): step is ExecutedTaskAction => step !== undefined))
+    : [item]);
 }
 
 export function describeMutatingDesktopAction(
@@ -220,9 +249,8 @@ export function describeMutatingDesktopAction(
       return key ? { action: 'hotkey', key } : { action: 'hotkey' };
     }
     if (kind === 'computer_batch') {
-      const steps = Array.isArray(args?.actions) ? args.actions as Array<{ action?: unknown } | null> : [];
-      const sent = steps.some((step) => typeof step?.action === 'string' && SENT_ACTIONS.has(step.action));
-      return sent ? { action: kind } : { action: kind, nothingSent: true };
+      const steps = Array.isArray(args?.actions) ? args.actions as Array<Record<string, unknown> | undefined> : [];
+      return { action: kind, steps: steps.map((step) => describeMutatingDesktopAction(toolName, step ?? undefined)) };
     }
     return { action: kind };
   }
@@ -293,7 +321,6 @@ function formatOne(item: ExecutedTaskAction, locale: 'zh' | 'en'): string {
       case 'mouse_up': return '鼠标操作';
       case 'open_application': return '打开应用';
       case 'write_clipboard': return '写入剪贴板';
-      case 'computer_batch': return '批量桌面操作';
       default: return `桌面操作（${item.action}）`;
     }
   }
@@ -320,7 +347,6 @@ function formatOne(item: ExecutedTaskAction, locale: 'zh' | 'en'): string {
     case 'mouse_up': return 'mouse action';
     case 'open_application': return 'opened application';
     case 'write_clipboard': return 'wrote clipboard';
-    case 'computer_batch': return 'desktop action batch';
     default: return `desktop action (${item.action})`;
   }
 }
@@ -342,8 +368,8 @@ export function selectSentActions(
   actions: readonly ExecutedTaskAction[] | undefined,
   locale: 'zh' | 'en',
 ): SentActions | undefined {
-  const distinct = new Map((actions ?? [])
-    .filter((item) => SENT_ACTIONS.has(item.action) && !item.nothingSent)
+  const distinct = new Map(flattenBatches(actions ?? [])
+    .filter((item) => SENT_ACTIONS.has(item.action))
     .map((item) => [formatOne(item, locale), item]));
   return distinct.size ? { labels: formatExecutedTaskActions([...distinct.values()], locale), locale } : undefined;
 }
@@ -385,6 +411,11 @@ export class ExecutedTaskActionsTracker {
     const pending = this.pending.get(key);
     this.pending.delete(key);
     if (!pending) return;
+    if (pending.steps) {
+      const delivered = deliveredBatchSteps(pending.steps, executed, metadata);
+      if (delivered.length) this.executed.set(taskId, [...(this.executed.get(taskId) ?? []), ...delivered]);
+      return;
+    }
     if (!executed) {
       if (metadata?.code === 'SENSITIVE_STEP_HANDBACK' && metadata.executionStarted === false
         && metadata.outcome === 'done_by_user' && typeof metadata.sensitiveStepKind === 'string') {
@@ -403,8 +434,8 @@ export class ExecutedTaskActionsTracker {
     this.executed.set(taskId, list);
   }
 
-  hasWrittenFile(taskId: string): boolean {
-    return this.executed.get(taskId)?.some(item => item.action === 'write_file') ?? false;
+  hasActions(taskId: string): boolean {
+    return this.executed.has(taskId);
   }
 
   sentActions(taskId: string, locale: 'zh' | 'en'): SentActions | undefined {
@@ -443,13 +474,16 @@ export class ExecutedTaskActionsTracker {
     if (selectSentActions(actions, locale)) task.sentActions = true;
     // The stop notice must not read as if nothing was done.
     const files = actions.flatMap((item) => item.action === 'write_file' && item.file ? [item.file] : []);
-    if (files.length && task.stopped) {
+    // The generic stop reason exists in Chinese only.
+    if (task.stopped && !task.sentActions && (files.length || locale === 'en')) {
       const timeout = modelTimeoutCopy(detail);
-      if (!task.sentActions && timeout) {
+      if (timeout) {
         task.stopped.content = timeout[locale];
-      } else if (!task.sentActions && task.stopped.kind === 'error' && detail && isUnavailableModelService(detail)) {
+      } else if (task.stopped.kind === 'error' && detail && isUnavailableModelService(detail)) {
         task.stopped.content = TASK_SERVICE_UNAVAILABLE[locale];
       }
+    }
+    if (files.length && task.stopped) {
       const shown = files.slice(0, EXECUTED_TASK_ACTIONS_LIMIT);
       task.stopped.content = appendSavedFiles(task.stopped.content, shown, files.length - shown.length, locale);
     }

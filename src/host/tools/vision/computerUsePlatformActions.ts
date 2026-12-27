@@ -231,7 +231,18 @@ export async function executeMacOSAction(rawAction: ComputerAction): Promise<Too
         if (sub.action === 'computer_batch') {
           return { success: false, error: `Nested computer_batch at index ${index} is not allowed`, metadata: { results } };
         }
-        const result = await executeMacOSAction(sub);
+        let result: ToolExecutionResult;
+        try {
+          result = await executeMacOSAction(sub);
+        } catch (error) {
+          // A rejected osascript call throws. The steps before it were delivered, so their results have to survive.
+          results.push({ index, action: sub.action, success: false });
+          return {
+            success: false,
+            error: `batch failed at index ${index} (${sub.action}): ${formatExecutionError(error)}`,
+            metadata: { results },
+          };
+        }
         results.push({ index, action: sub.action, success: result.success, error: result.error });
         if (!result.success) {
           return {

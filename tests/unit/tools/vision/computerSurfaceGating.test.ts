@@ -247,6 +247,7 @@ vi.mock('../../../../src/host/services/cloud/featureFlagService', () => ({
 }));
 
 import { computerUseTool } from '../../../../src/host/tools/vision/computerUse';
+import { ExecutedTaskActionsTracker, wasActionExecuted } from '../../../../src/host/services/commandCenter/executedTaskActions';
 
 const originalPlatform = process.platform;
 
@@ -756,6 +757,36 @@ describe('computer surface gating', () => {
       postActionConsequence: 'external_side_effect',
       postBatchObserve: expect.objectContaining({ appName: 'Safari' }),
     });
+  });
+
+  it.each([
+    { name: 'every step went through', steps: ['click', 'key'], sent: ['click', 'pressed Return'] },
+    { name: 'osascript rejects a later step', steps: ['key', 'click', 'type'], throwAt: 2, sent: ['pressed Return'] },
+    { name: 'a later step is refused', steps: ['key', 'open_application', 'click'], sent: ['pressed Return'] },
+    { name: 'osascript rejects Return', steps: ['key', 'click'], throwAt: 1, sent: undefined },
+    { name: 'the look afterwards fails', steps: ['click', 'key'], observeFails: true, sent: ['click', 'pressed Return'] },
+  ])('tells the task receipt which batch steps were delivered when $name', async ({ steps, throwAt, observeFails, sent }) => {
+    setProcessPlatform('darwin');
+    surfaceMocks.state.allow = true;
+    if (observeFails) surfaceMocks.surface.observe.mockRejectedValueOnce(new Error('observe unavailable'));
+    for (let call = 1; throwAt && call <= throwAt; call++) {
+      childProcessMocks.execFile.mockImplementationOnce((_command, _args, callback) => {
+        queueMicrotask(() => callback(call === throwAt ? new Error('System Events got an error') : null, '', ''));
+        return {} as never;
+      });
+    }
+    const args = {
+      action: 'computer_batch',
+      actions: steps.map((action) => ({ action, x: 10, y: 20, key: 'return', text: 'PRIVATE-TEXT' })),
+    };
+    const result = await computerUseTool.execute(args, makeContext());
+
+    expect(result.success).toBe(!throwAt && !observeFails && !steps.includes('open_application'));
+    const tracker = new ExecutedTaskActionsTracker();
+    tracker.recordStart('task', 'call', 'computer_use', args);
+    const metadata = { ...result.metadata, executionStarted: true };
+    tracker.recordEnd('task', 'call', wasActionExecuted({ ...result, metadata }), metadata);
+    expect(tracker.sentActions('task', 'en')?.labels).toEqual(sent);
   });
 
   it('routes approved background AX actions through the computer surface executor', async () => {

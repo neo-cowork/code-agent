@@ -1,5 +1,5 @@
 import { isSessionTaskCommandFailedDetail } from '../../../shared/constants/sessionCommandCenter';
-import { modelTimeoutCopy } from '../../../shared/i18n/backgroundTaskStop';
+import { actionReceiptCause, modelTimeoutCopy } from '../../../shared/i18n/backgroundTaskStop';
 import { BACKGROUND_TASK_BROWSER_TAKEOVER, BACKGROUND_TASK_DELETE_INCOMPLETE } from '../../../shared/constants';
 import { AgentFailureCode } from '../../../shared/contract/agentFailure';
 import { getBackgroundTaskLedger } from '../../task/backgroundTaskLedger';
@@ -17,8 +17,9 @@ function actionStopNotice(task: SessionCommandTask): string | undefined {
   const notice = task.stopped.content;
   const detail = task.detail?.trim();
   // The idle and localized provider notices already carry the cause. Keep other public causes.
-  return !detail || modelTimeoutCopy(detail) || notice.includes(detail) || isUnavailableModelService(detail)
-    ? notice : [task.resultDisplayText ?? detail, notice].join('\n');
+  if (!detail || modelTimeoutCopy(detail) || notice.includes(detail) || isUnavailableModelService(detail)) return notice;
+  const sentOrSaved = task.sentActions || actionReceiptCause(notice) !== notice;
+  return sentOrSaved ? [task.resultDisplayText ?? detail, notice].join('\n') : undefined;
 }
 
 // Keep diagnostic text on the live task for the wake. Both persisted surfaces use the same public receipt.

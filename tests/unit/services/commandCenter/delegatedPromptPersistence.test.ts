@@ -757,6 +757,87 @@ describe('delegate_task persists only the drafted plan as the background run use
     });
   }, 20000);
 
+  it.each([
+    { name: 'click, typing and Return all delivered', locale: 'zh', steps: ['click', 'type', 'key'], failedAt: undefined, sent: '点击、输入文本、按下 Return 键' },
+    { name: 'Return delivered, the next click failed', locale: 'en', steps: ['key', 'click', 'type'], failedAt: 1, sent: 'pressed Return' },
+    { name: 'Return failed', locale: 'zh', steps: ['key', 'click'], failedAt: 0, sent: undefined, receiptWithoutInput: 'Xiaomi API first-byte timeout (60000ms)' },
+    { name: 'only moved and scrolled', locale: 'en', steps: ['move', 'scroll'], failedAt: undefined, sent: undefined, receiptWithoutInput: 'The background task stopped partway while waiting for a response.' },
+  ])('reports what one desktop batch of the real delegated run delivered before a first-byte timeout: $name', async ({ locale, steps, failedAt, sent, receiptWithoutInput }) => {
+    const settings = getConfigService().getSettings();
+    vi.spyOn(getConfigService(), 'getSettings').mockReturnValue({ ...settings, ui: { ...settings.ui, language: locale as 'zh' | 'en' } });
+    const workspace = path.join(root, 'workspace');
+    mkdirSync(workspace);
+    repo().updateSession('chat-session', { workingDirectory: workspace });
+    const prompt = 'Fill in and send the test form.';
+    const registry = new ToolRegistry();
+    registry.register({
+      name: 'Computer', description: 'Control the test desktop',
+      inputSchema: { type: 'object', properties: { action: { type: 'string' }, actions: { type: 'array', items: { type: 'object' } } } },
+      outputSchema: { type: 'string' }, category: 'vision', permissionLevel: 'execute',
+      readOnly: false, allowInPlanMode: false,
+    }, async () => { throw new Error('No native desktop in this fixture'); });
+    setProtocolToolRegistryPort(registry);
+    const results = steps.slice(0, failedAt === undefined ? undefined : failedAt + 1)
+      .map((action, index) => ({ index, action, success: index !== failedAt, ...(index === failedAt ? { error: 'x and y coordinates required' } : {}) }));
+    const desktop = vi.spyOn(ToolExecutor.prototype, 'execute').mockResolvedValue({
+      success: failedAt === undefined,
+      ...(failedAt === undefined ? { output: `computer_batch completed: ${steps.length} action(s)` } : { error: `batch failed at index ${failedAt}` }),
+      metadata: { results, executionStarted: true },
+    });
+    const wakeHead = '后台任务 Form 已失败，结果摘要：';
+    let issued = false;
+    vi.mocked(ModelRouter.prototype.inference).mockImplementation(async (messages) => {
+      const text = JSON.stringify(messages);
+      requests.push(text);
+      if (text.includes(wakeHead)) {
+        // The reply can only name what the wake prompt handed over.
+        const listed = /已成功执行以下操作：([^。]+)。/.exec(text)?.[1];
+        const unconfirmed = /结果还没有确认|results are unconfirmed/.test(text);
+        return { type: 'text', finishReason: 'stop', content: listed
+          ? `The task stopped. Already done: ${listed}.${unconfirmed ? ' The submission is unconfirmed. Check the window first.' : ''}`
+          : 'The task stopped. No finished step was recorded.' } as never;
+      }
+      if (!text.includes(prompt)) return { type: 'text', content: 'Started.', finishReason: 'stop' } as never;
+      if (issued) throw new Error('Xiaomi API first-byte timeout (60000ms)');
+      issued = true;
+      return { type: 'tool_use', finishReason: 'tool_calls', usage: { inputTokens: 10, outputTokens: 1 }, toolCalls: [{ id: 'form', name: 'Computer', arguments: {
+        action: 'computer_batch',
+        actions: steps.map((action) => ({ action, ...(action === 'key' ? { key: 'return' } : action === 'type' ? { text: 'PRIVATE-TEXT' } : { x: 10, y: 20 }) })),
+      } }] } as never;
+    });
+    const scope = createWorkspaceScope('project-chat', [{ sourceId: 'src', path: workspace, role: 'primary', access: 'read_write' }]);
+    const accepted = await executeDelegateTask({
+      title: 'Test form', short_name: 'Form', lane_key: 'desktop', submission_key: 'form-batch', prompt,
+    }, {
+      sessionId: 'chat-session', workspace, workspaceScope: scope, sourceMessageId: 'user-1',
+      abortSignal: new AbortController().signal, logger: { debug() {}, info() {}, warn() {}, error() {} },
+    } as unknown as ToolContext, vi.fn<CanUseToolFn>().mockResolvedValue({ allow: true }));
+    expect(accepted.ok).toBe(true);
+    const [task] = getSessionCommandCenter().list('chat-session');
+    const lastReply = () => repo().getMessages('chat-session').findLast(row => row.role === 'assistant' && !row.isMeta)?.content;
+    await vi.waitFor(() => expect(lastReply()).toMatch(/^The task stopped/), { timeout: 8000 });
+    expect(desktop.mock.calls.map(([name]) => name)).toEqual(['Computer']);
+    const receipt = repo().getMessages('chat-session').find(row => row.id === `session-task-result-${task.id}`)?.metadata?.backgroundTaskResult?.summary;
+    const wake = repo().getMessages('chat-session').find(row => row.isMeta && row.role === 'user' && row.content.includes(wakeHead))?.content;
+    const ledger = getBackgroundTaskLedger().getTask(task.id);
+    process.stdout.write(`Batch receipt: ${JSON.stringify({ receipt, wake, reply: lastReply() })}\n`);
+    expect(ledger?.failure?.message).toBe(receipt);
+    expect(ledger?.sentActions).toBe(sent ? true : undefined);
+    if (sent) {
+      expect(receipt).toContain(sent);
+      expect(receipt).toMatch(locale === 'zh' ? /结果还没有确认。请先看一下目标窗口或页面/ : /The result is unconfirmed\. Please check the target window or page first/);
+      expect(wake).toContain(`已成功执行以下操作：${sent}。`);
+      expect(lastReply()).toBe(`The task stopped. Already done: ${sent}. The submission is unconfirmed. Check the window first.`);
+      expect(receipt).not.toContain('first-byte timeout');
+    } else {
+      expect(receipt).toBe(receiptWithoutInput);
+      for (const text of [receipt, wake, lastReply()]) expect(text).not.toMatch(/Return|unconfirmed|结果还没有确认/);
+    }
+    for (const text of [receipt, wake, lastReply()]) {
+      expect(text).not.toMatch(/computer_batch|批量桌面操作|desktop action batch|PRIVATE-TEXT/);
+    }
+  }, 20000);
+
   it('persists a question from the real delegate tool and restores it after its process is gone', async () => {
     vi.stubEnv('CODE_AGENT_DATA_DIR', path.join(root, 'data'));
     const workspace = path.join(root, 'workspace');

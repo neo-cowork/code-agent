@@ -39,3 +39,16 @@ If the stream stalls after the first output, the saved-file receipt now says
 the task stopped while waiting for the remaining response. The raw watchdog
 error stays in the diagnostic and wake input. Previously it could be copied
 into the public task history before the file list.
+
+A desktop batch is now listed step by step. Previously a batch that clicked and
+pressed Return appeared in the result and the failed wake as one generic
+"desktop action batch", and a batch whose later step failed was not listed at
+all, so the main chat could not say that the submit key had been sent. The list
+now names each delivered step in order (`点击、按下 Return 键` / `click, pressed
+Return`). It leaves out failed and unattempted steps, plain pointer moves, and
+typed values. The check-first rule is unchanged and still depends on a click,
+key press or typing.
+
+When a batch step is rejected by the system, the tool error now reads
+`batch failed at index N (<step>): <reason>` instead of `Action failed: <reason>`,
+the same form other failed steps already used. No tool schema changed.

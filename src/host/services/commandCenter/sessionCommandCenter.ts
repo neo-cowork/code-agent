@@ -575,7 +575,7 @@ export class SessionCommandCenter {
           : formatSessionCommandTaskIdleFailure({ idleMs: occupiedMs, locale, mayAwaitSystemPrompt, sentActions });
         // Keep the same check-first wording on the card, wake and stop note. A generic
         // error rewrite would lose the elapsed time in English and repeat the actions.
-        if (sentActions || (idle && this.executedActions.hasWrittenFile(task.id))) {
+        if (idle && this.executedActions.hasActions(task.id)) {
           const page = this.lastUrlByTask.get(task.id);
           task.stopped = { kind: 'error', content: page ? detail + formatLastPage(page, locale) : detail };
         }
@@ -782,7 +782,7 @@ export class SessionCommandCenter {
     }
     if (event.type === 'tool_call_end') {
       const result = event.data as ToolResult;
-      this.executedActions.recordEnd(taskId, result.toolCallId, wasActionExecuted(result), result.success ? result.metadata : undefined);
+      this.executedActions.recordEnd(taskId, result.toolCallId, wasActionExecuted(result), result.metadata);
       const tool = this.toolNamesByCallId.get(`${taskId}:${result.toolCallId}`);
       if (tool === 'screenshot' && !task.nonScreenshotToolSeen && (task.screenshotCallCount ?? 0) <= 1
         && isBuiltInScreenshotAnalysisResult(result)) {
