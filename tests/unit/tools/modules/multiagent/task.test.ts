@@ -386,9 +386,11 @@ it.each([
 
 describe('Task happy / failure', () => {
   it('happy: SubagentExecutor success → 输出复刻 legacy', async () => {
+    const images = [{ path: '/workspace/chart.png', mimeType: 'image/png' }];
     executorExecuteMock.mockResolvedValue({
       success: true,
       output: 'all done',
+      images,
       iterations: 5,
       toolsUsed: ['read', 'edit'],
       cost: 0.0123,
@@ -418,6 +420,7 @@ describe('Task happy / failure', () => {
         action: 'task',
         agentId: 'coder',
         status: 'completed',
+        images,
         targets: ['coder'],
         counts: { iterations: 5, tools: 2 },
         declaredOutputs: ['markdown 报告'],

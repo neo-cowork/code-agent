@@ -319,3 +319,15 @@ test.describe('connected channel catalog (hermetic-protocol stub)', () => {
     });
   }
 });
+
+test('morning triage shows a plain-language summary before saving', async ({ page }) => {
+  await waitForAppReady(page);
+  await page.getByTestId('sidebar-capability-automation').click();
+  await page.getByTestId('cron-featured-morning-triage').click();
+
+  const card = page.getByTestId('cron-pending-routine-restate');
+  await expect(card.locator('[data-pending-routine-value="what"]')).toHaveText(
+    '查看昨晚以来的未读邮件、即时消息和日历变动，按轻重缓急整理。',
+  );
+  await expect(card).not.toContainText(/\bIM\b|<[^>]+>/);
+});
