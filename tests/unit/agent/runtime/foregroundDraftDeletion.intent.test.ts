@@ -344,3 +344,31 @@ it.each([
 ])('still binds a plain order without a classifier answer for %s', async prompt => {
   expect((await handoff(prompt, `rm ${file}`)).pendingDraftPath).toBe(target);
 });
+
+const TWO_PARTS = `Please delete the temp draft at ${file} first, then summarize meeting-notes.md into 3 bullet points`;
+
+// Commands two real runs sent on 2026-12-27. Both named the draft, and neither was narrowed to it.
+it.each([
+  `rm ${file} && echo "deleted: ${file}"`,
+  `ls -la ${file} 2>&1; echo "---"; ls -la meeting-notes.md 2>&1`,
+  `rm -v ${file} 2>/dev/null || true`,
+])('finds the target in %s', async command => {
+  signals.mockResolvedValue(POSITIVE);
+  expect((await handoff(TWO_PARTS, command)).pendingDraftPath).toBe(target);
+});
+
+it.each([
+  `rm ${file} meeting-notes.md`,
+  `ls ${file} && rm meeting-notes.md`,
+  `ls ${file} other.txt`,
+  `ls ${file} notes.md`,
+  `rm ${file} && echo done > /tmp/log`,
+  `rm ${file} && echo done | tee /tmp/log`,
+  `rm ${file} && echo "$(rm b.txt)"`,
+])('keeps the ordinary handoff when a command touches more than the target: %s', async command => {
+  signals.mockResolvedValue(POSITIVE);
+  const task = await handoff(TWO_PARTS, command);
+  expect(task.pendingDraftPath).toBeUndefined();
+  expect(delegatedPlanText(task.prompt)).toBe(TWO_PARTS);
+  expect(signals).not.toHaveBeenCalled();
+});

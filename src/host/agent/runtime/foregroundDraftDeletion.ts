@@ -59,12 +59,25 @@ async function mayNameLongerFile(path: string, before: string, tail: string): Pr
   return clause.split(/\bthen\b|然后/iu)[0].split(/\s+/u).some(word => EXTENSION.test(word));
 }
 
-function operands(command: string): string[] | undefined {
+const PRINTS_TEXT = /^(?:echo|printf|true)$/u;
+const ONLY_LOOKS = /^(?:ls|stat|file|test|wc|cat)$/u;
+
+/** A bare file name the request mentions on its own, not as part of a path or a longer name. */
+function isNamedAlone(request: string, name: string): boolean {
+  if (name.includes('/') || !EXTENSION.test(name)) return false;
+  const start = request.indexOf(name);
+  return start >= 0 && !/[\w./~-]$/u.test(request.slice(0, start))
+    && !/^(?:[\w/-]|\.\w)/u.test(request.slice(start + name.length));
+}
+
+/** Every file the command touches. A look at another file the request names does not add a target. */
+function operands(command: string, request: string): string[] | undefined {
   const parsed = parseShellCommand(command);
   if (parsed.parsingFailed || parsed.trailingOperator || parsed.uncertain.length) return;
   const paths: string[] = [];
   for (const { words, reads, redirects } of parsed.segments) {
-    if (reads.length || redirects.length) return;
+    if (reads.length || redirects.some(({ path }) => path !== '/dev/null')) return;
+    if (PRINTS_TEXT.test(words[0])) continue;
     let options = true;
     for (const word of words.slice(1)) {
       if (options && word === '--') {
@@ -73,8 +86,8 @@ function operands(command: string): string[] | undefined {
       }
       if (options && /^--?[\w-]+$/u.test(word)) continue;
       const path = absolutePath(word);
-      if (!path) return;
-      paths.push(path);
+      if (path) paths.push(path);
+      else if (!ONLY_LOOKS.test(words[0]) || !isNamedAlone(request, word)) return;
     }
   }
   return paths;
@@ -135,7 +148,7 @@ export async function foregroundDraftDeletion(request: string, calls: readonly T
   const call = calls[0];
   if (calls.length !== 1 || !isBashToolName(call.name) || typeof call.arguments.command !== 'string'
     || request.includes(MARKER)) return unbound('no shared path');
-  const paths = operands(call.arguments.command);
+  const paths = operands(call.arguments.command, request);
   if (!paths) return unbound('conflicting target');
   if (!paths.length) return unbound('no shared path');
 
