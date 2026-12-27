@@ -235,7 +235,7 @@ export async function executeMacOSAction(rawAction: ComputerAction): Promise<Too
         try {
           result = await executeMacOSAction(sub);
         } catch (error) {
-          // A rejected osascript call throws. The steps before it were delivered, so their results have to survive.
+          // A rejected system call throws. The steps before it were delivered, so their results have to survive.
           results.push({ index, action: sub.action, success: false });
           return {
             success: false,
