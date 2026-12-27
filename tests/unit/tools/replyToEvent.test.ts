@@ -262,6 +262,29 @@ describe('reply_to_event (N-TRIGGER-OBSERVE-ACTION-CONTRACT-DESIGN)', () => {
     }
   });
 
+  it.each(['returned', 'thrown'] as const)('reports a %s send timeout as uncertain', async (kind) => {
+    const unbind = bindEventReplySession('reply-timeout', 'acc-1', [
+      { eventId: 'om_trigger', chatId: 'oc_group', chatName: 'Test group' },
+    ]);
+    if (kind === 'returned') {
+      channelManagerState.sendMessage.mockResolvedValueOnce({ success: false, error: 'request timed out' });
+    } else {
+      channelManagerState.sendMessage.mockRejectedValueOnce(Object.assign(new Error('no response'), { code: 'ETIMEDOUT' }));
+    }
+    try {
+      const handler = await replyToEventModule.createHandler();
+      const result = await handler.execute({ text: 'reply once' }, toolContext('reply-timeout'), vi.fn());
+      expect(result).toMatchObject({
+        ok: false,
+        code: 'CHANNEL_SEND_OUTCOME_UNKNOWN',
+        error: expect.stringMatching(/Delivery outcome uncertain for Test group.*Do not blindly resend/),
+      });
+      expect(channelManagerState.sendMessage).toHaveBeenCalledOnce();
+    } finally {
+      unbind();
+    }
+  });
+
   it('multi-chat batch without event_id is rejected; unbound sessions cannot use the tool at all', async () => {
     const leaveBind = bindEventReplySession('reply-multi', 'acc-1', [
       { eventId: 'om_1', chatId: 'oc_a' },

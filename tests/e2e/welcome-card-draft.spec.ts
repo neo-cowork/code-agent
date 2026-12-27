@@ -73,3 +73,52 @@ for (const card of CARDS) {
     console.log(`[empty:${card.key}] filled composer, no send (sessions ${before}->${await sessionCount(page)})`);
   });
 }
+
+// N-TEACH-DEMO-SKILL-FU1-DESKTOP-OBSERVE 返修：Excel 选窗卡 + 草稿卡在 1440x900 下把首页挤到
+// 约 300px，下排示例被裁掉且滚不到。Excel 卡要有桌面壳才出现，这里用窗口高度造出同样矮的首页。
+/** 每段文字逐个检查四角：先不滚动，再允许用户能做到的滚动。返回首页高度与读不到的文字。 */
+async function unreadable(page: Page) {
+  return page.evaluate((patterns) => {
+    const titles = patterns.map((pattern) => new RegExp(pattern, 'i'));
+    const home = document.querySelector('[data-testid="chat-welcome-title"]')?.closest('.overflow-hidden');
+    if (!home) throw new Error('home pane not found');
+    const texts = [...home.querySelectorAll('button')]
+      .filter((card) => titles.some((title) => title.test(card.textContent ?? '')))
+      .flatMap((card) => [...card.querySelectorAll('div')].filter((node) => !node.children.length && node.textContent?.trim()));
+    const shown = (node: Element) => {
+      const range = document.createRange();
+      range.selectNodeContents(node);
+      const box = range.getBoundingClientRect();
+      return [[box.left + 2, box.top + 2], [box.right - 2, box.top + 2], [box.left + 2, box.bottom - 2], [box.right - 2, box.bottom - 2]]
+        .every(([x, y]) => node.contains(document.elementFromPoint(x, y)));
+    };
+    const still = texts.filter((node) => !shown(node)).map((node) => node.textContent);
+    // scrollIntoView 连 overflow:hidden 都能滚，用户不能；只认真正可滚的容器。
+    const scrollable = [...home.querySelectorAll('*')].some((node) =>
+      ['auto', 'scroll'].includes(getComputedStyle(node).overflowY) && node.scrollHeight > node.clientHeight);
+    const scrolled = scrollable
+      ? texts.filter((node) => { node.scrollIntoView({ block: 'center' }); return !shown(node); }).map((node) => node.textContent)
+      : still;
+    return { height: home.clientHeight, count: texts.length, still, scrolled };
+  }, CARDS.map((card) => card.title.source));
+}
+
+test('首页被挤矮时，四张示例卡仍能读全', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await openFreshWelcome(page);
+  const around = 900 - (await unreadable(page)).height;
+  const squeeze = async (height: number) => {
+    await page.setViewportSize({ width: 1440, height: height + around });
+    await expect.poll(async () => (await unreadable(page)).height).toBe(height);
+    return unreadable(page);
+  };
+
+  // 295 / 260：英文界面下选窗卡、选窗卡加重试提示，各叠一张草稿卡时首页剩下的高度。
+  for (const height of [420, 295, 260]) {
+    expect.soft(await squeeze(height), `${height}px`).toEqual({ height, count: 8, still: [], scrolled: [] });
+  }
+  // 再矮就放不下了：必须能滚到每一段文字。
+  const tiny = await squeeze(120);
+  expect(tiny.still.length).toBeGreaterThan(0);
+  expect(tiny).toMatchObject({ count: 8, scrolled: [] });
+});

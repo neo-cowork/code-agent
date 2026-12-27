@@ -9,6 +9,7 @@
 // - 行为保真：legacy 状态图标、result.output 1200 字符截断、stats 行 1:1
 // ============================================================================
 
+import type { SubagentResultImage } from '../../../../shared/contract/subagentResultImage';
 import type {
   ToolHandler,
   ToolModule,
@@ -97,6 +98,7 @@ export async function executeWaitAgent(
   // Format output
   const lines: string[] = [];
   let allDone = true;
+  const images = new Map<string, SubagentResultImage>();
 
   for (const id of idsTyped) {
     const agent = results.get(id);
@@ -125,6 +127,9 @@ export async function executeWaitAgent(
       allDone = false;
       lines.push(`   Still in progress after ${timeoutMs}ms timeout`);
     } else if (agent.result) {
+      if (scope?.sessionId === ctx.sessionId && agent.status === 'completed') {
+        for (const image of agent.result.images ?? []) images.set(image.path, image);
+      }
       const output = agent.result.output.slice(0, 1200);
       lines.push(`   Result: ${output}${agent.result.output.length > 1200 ? '...' : ''}`);
       // N-SUBAGENT-ZEROTOOLS 返修 Important 2：后台收集路径把缺失清单带回父模型。
@@ -171,6 +176,7 @@ export async function executeWaitAgent(
     output: `Wait results (${allDone ? 'all done' : 'timeout — some still running'}):\n\n${lines.join('\n')}`,
   }, ctx, schema.name, {
     action: 'wait',
+    ...(images.size ? { images: [...images.values()] } : {}),
     status: allDone ? 'completed' : 'timeout',
     targets: idsTyped,
     counts: {
