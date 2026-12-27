@@ -122,3 +122,93 @@ ESLint ignored the Markdown and JSON fixtures because they lack matching configu
 The defect lives in the desktop step loop and its handler outside the lane's usual directories. Regression scope includes Chinese append recognition, exact source text, ambiguous input, sticky replay, ordinary edits, B7/B9, CRLF, existing Calculator coverage and desktop step tests. The adapter, approvals, thresholds and exact TextEdit app guard are unchanged.
 
 The supplied archive extraction command points to a missing private directory. The brief supplies the root IDs, bounds and new line only. Synthetic task wording, title, body and simplified AX nodes exercise the described failure without asserting provenance. The parser handles explicit single-line instructions and recognized quote pairs. It cannot establish coverage of the missing original strings. Source text travels separately to avoid requoting, so the judge also sees the unexpanded task on English source lookups.
+
+## Rework for receipt e6b093ed-4b74-4a82-8325-1e7819fed34b
+
+Started at ba93e902ad315003fb0d4dc4a98c75aa424a8ccc on PR #5459. Fetched origin/main at 9ba499db578e9a77c836c0378b01c03b3200cef3. PR was mergeable. No merge needed.
+
+## 验收条件对照
+
+1a–g. The new hermetic test imports tests/fixtures/cua-desktop/RR273.json and runs its first task through CuaStatefulComputerUseHandler.execute with execute_goal. A second paragraph supplies a competing instruction. The test verifies the original task, window and e2 target seen by the scripted judge, one approval, one exact set_value, document_append and zero quickType calls. The existing scripted cases passed. Original recording coverage remains pending.
+2. Each listed file independently turned the new test red. Restored files matched temporary copies byte for byte.
+3. Pending. The live commands above still require the archived fixture and credentials. Both credential files were absent. Zero live runs, no decision or JSON to report. No native run.
+
+## 反向变异
+
+Each control began from the restored tree. The first disabled Chinese intent for the whole replay file. The other three used the same command with the name filter below. Each file was copied back from temporary storage before the next control.
+
+```sh
+npx vitest run --maxWorkers=1 tests/unit/agent/runtime/desktop/jevCuaDesktopGoalReplay.test.ts
+npx vitest run --maxWorkers=1 tests/unit/agent/runtime/desktop/jevCuaDesktopGoalReplay.test.ts -t 'RR273 keeps the source literal'
+```
+
+src/host/agent/runtime/desktop/jevCuaAppend.ts removed the Chinese intent alternative
+
+```text
+ FAIL  tests/unit/agent/runtime/desktop/jevCuaDesktopGoalReplay.test.ts > RR273 keeps the source literal separate from the Chinese judge task
+AssertionError: expected 'Command+Endd+Endd+Endd+Endd+Endd+Endd…' to be '活动安排\n准备签到表。\n布置会场。\n活动结束后把桌椅归位。' // Object.is equality
+ FAIL  tests/unit/agent/runtime/desktop/jevCuaDesktopGoalReplay.test.ts > RR273 task1 appends once
+ FAIL  tests/unit/agent/runtime/desktop/jevCuaDesktopGoalReplay.test.ts > RR273 task2 appends once
+ FAIL  tests/unit/agent/runtime/desktop/jevCuaDesktopGoalReplay.test.ts > RR273 absent source hands back before judging
+ FAIL  tests/unit/agent/runtime/desktop/jevCuaDesktopGoalReplay.test.ts > RR273 no literal hands back before judging
+      Tests  14 failed | 27 passed (41)
+```
+
+src/host/plugins/builtin/computerUse/cuaStatefulComputerUse.ts omitted sourceAppendLine from driver.run
+
+```text
+ FAIL  tests/unit/agent/runtime/desktop/jevCuaDesktopGoalReplay.test.ts > RR273 keeps the source literal separate from the Chinese judge task
+AssertionError: expected '活动安排\n准备签到表。\n布置会场。' to be '活动安排\n准备签到表。\n布置会场。\n活动结束后把桌椅归位。' // Object.is equality
+      Tests  1 failed | 40 skipped (41)
+```
+
+src/host/agent/runtime/desktop/jevCuaStep.ts ignored input.sourceAppendLine
+
+```text
+ FAIL  tests/unit/agent/runtime/desktop/jevCuaDesktopGoalReplay.test.ts > RR273 keeps the source literal separate from the Chinese judge task
+AssertionError: expected '活动安排\n准备签到表。\n布置会场。' to be '活动安排\n准备签到表。\n布置会场。\n活动结束后把桌椅归位。' // Object.is equality
+      Tests  1 failed | 40 skipped (41)
+```
+
+tests/fixtures/cua-desktop/RR273.json changed only the stored user line to 错误行。
+
+```text
+ FAIL  tests/unit/agent/runtime/desktop/jevCuaDesktopGoalReplay.test.ts > RR273 keeps the source literal separate from the Chinese judge task
+AssertionError: expected '活动安排\n准备签到表。\n布置会场。\n错误行。' to be '活动安排\n准备签到表。\n布置会场。\n活动结束后把桌椅归位。' // Object.is equality
+      Tests  1 failed | 40 skipped (41)
+```
+
+Restored runs and local checks
+
+```text
+npx vitest run --maxWorkers=1 tests/unit/agent/runtime/desktop/jevCuaDesktopGoalReplay.test.ts
+ Test Files  1 passed (1)
+      Tests  41 passed (41)
+npx vitest run tests/unit/agent/runtime/desktop
+ Test Files  6 passed (6)
+      Tests  123 passed (123)
+npm run typecheck
+typecheck=0
+npx eslint src/host/agent/runtime/desktop/jevCuaAppend.ts src/host/agent/runtime/desktop/jevCuaStep.ts src/host/plugins/builtin/computerUse/cuaStatefulComputerUse.ts tests/unit/agent/runtime/desktop/jevCuaDesktopGoalReplay.test.ts tests/fixtures/cua-desktop/RR273.json tests/fixtures/cua-desktop/README.md
+✖ 2 problems (0 errors, 2 warnings)
+node scripts/host-chinese-error-ratchet.mjs
+[host-chinese-error-ratchet] ✓ 低于基线 8 个；由队列基线单统一处理，单卡未删中文 error 文案时不要改动基线
+node scripts/attention-budget-ratchet.mjs
+[attention-budget-ratchet] ✓ 注入点计数、无守卫静态总量与语音固定开销均未超基线
+npx tsx scripts/check-prompt-gate-evidence.ts --receipt-path
+docs/eval/prompt-receipts/b9a70fa92d2858648f8543fb1a12f689a5fc3e99a642c04ab8ec8c2a19fb7787.json
+checks=0
+```
+
+## Acceptance self-check
+
+ESLint ignored JSON and Markdown. The initial mirror was unreachable. Bootstrap completed using the repository registry override and native rebuild. The host ratchet was rerun after TypeScript finished installing. git diff --stat ba93e902a shows only replay tests and this evidence file. No schema, prompt, runtime or UI change in rework. No affected browser E2E. Queue receipt and CI remain pending.
+
+- Probe resolveAnswerSideRoot returned MISSING.
+- NOT_RUN gates:fast / private-inputs / mini
+- [ ] Full gate and mq-focus on mini at delivered HEAD
+- [ ] Original RR273 replay, six live judge runs and live Xiaomi replacement
+
+## 任务书缺什么、我假设了什么
+
+The rework asks for path coverage. The prior synthetic fixture remains explicitly marked. The new case uses its first paragraph and adds a decoy only in the temporary database. No original wording was inferred. The scripted Command+End response is fault injection.
