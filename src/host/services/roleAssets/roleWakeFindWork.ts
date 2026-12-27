@@ -196,8 +196,12 @@ function matchesDismissedWork(
     const previousDuties = workTerms(key.slice(0, separator));
     if (![...duties].some((term) => previousDuties.has(term))) return false;
     const previousRoutine = workTerms(key.slice(separator + 1));
-    // Short drafts can have just one topic. Require both fields to agree independently.
-    if (sameWorkTerms(duties, previousDuties) && sameWorkTerms(routine, previousRoutine)) return true;
+    // "Review every Friday" inherits its subject from the duty. Require matching
+    // nonempty duties first, and keep any explicit routine subject distinct.
+    if (sameWorkTerms(duties, previousDuties) && sameWorkTerms(
+      routine.size ? routine : duties,
+      previousRoutine.size ? previousRoutine : previousDuties,
+    )) return true;
     const previous = new Set([...previousDuties, ...previousRoutine]);
     const common = [...terms].filter((term) => previous.has(term)).length;
     return common >= 3 && 2 * common >= Math.min(terms.size, previous.size);

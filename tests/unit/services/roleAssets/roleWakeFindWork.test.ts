@@ -544,6 +544,24 @@ describe('roleWakeFindWork — ① wakeRole 行为', () => {
       unrelated: ['New hires', 'Recruiter', 'Track candidates', 'Review candidates every week'],
     },
     {
+      topic: 'schedule-only invoice',
+      original: ['Invoice review', 'Invoice auditor', 'Track invoices', 'Review every Friday'],
+      rewritten: ['Weekly billing check', 'Billing reviewer', 'Track invoices', 'Check every Friday'],
+      unrelated: ['Interview review', 'Recruiter', 'Track candidates', 'Check every Friday'],
+    },
+    {
+      topic: 'schedule-only with the same topic restated',
+      original: ['Invoice review', 'Invoice auditor', 'Track invoices', 'Review invoices weekly'],
+      rewritten: ['Weekly billing check', 'Billing reviewer', 'Review invoices', 'Check every week'],
+      unrelated: ['Refund checks', 'Refund reviewer', 'Review invoices', 'Check refunds every week'],
+    },
+    {
+      topic: 'schedule-only with overlapping but distinct duties',
+      original: ['Payables', 'Invoice auditor', 'Track supplier invoices', 'Check every Friday'],
+      rewritten: ['Billing', 'Billing reviewer', 'Review supplier invoices', 'Review on Fridays'],
+      unrelated: ['Deliveries', 'Dispatcher', 'Track supplier shipments', 'Review on Fridays'],
+    },
+    {
       topic: 'weekly on a specific weekday',
       original: ['Invoice review', 'Invoice auditor', 'Track invoices', 'Review invoices on Fridays'],
       rewritten: ['Weekly billing check', 'Billing reviewer', 'Review invoices', 'Check invoices every Friday'],
@@ -597,6 +615,17 @@ describe('roleWakeFindWork — ① wakeRole 行为', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('does not infer a common topic from generic verbs and a shared schedule alone', async () => {
+    const store = (title: string, name: string, responsibilities: string, initialRoutine: string) =>
+      storeWakeProposalsFromWake({
+        roleId: RESEARCHER,
+        finalOutput: PROPOSALS_FENCE([{ kind: 'create_role', title, draft: { name, responsibilities, initialRoutine } }]),
+      });
+    expect(await store('Invoices', 'Invoice auditor', 'Review', 'Check every Friday')).toBe(1);
+    expect(await dismissWakeProposal(RESEARCHER, 'Invoices')).toEqual({ success: true });
+    expect(await store('Candidates', 'Recruiter', 'Check', 'Review every Friday')).toBe(1);
   });
 
   it('suppresses equivalent create_role drafts for seven full days', async () => {
