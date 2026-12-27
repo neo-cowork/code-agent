@@ -112,3 +112,11 @@ snapshot replay passed: 8 条会话 17 轮逐字节一致，无 degraded 轮
 - Planned actions on a file-bound card come from the user's request. The fixed refresh steps previously showed up there as "Save note".
 
 预审后补一处：6 段 cron（首段是秒，如 `0 0 8 * * *`）原先会把“每天”存成“每周”、把“每小时”存成“每天”，预览头的频率在任务载荷缺调度时会跟着错。现在先去掉秒位再判断。新增 6 条频率用例，修前 2 failed / 10 passed，修后连同相关确认卡用例 263 passed。
+
+## CI shard 3/6 failure on 841bc7c28c
+
+`tests/unit/host/lsp/manager.stallWatchdog.test.ts` ("a pending initialize request logs no stall…") was the only red test in run 52074950461. It is an existing intermittent failure on main, not caused by this branch, and is not fixed here.
+
+- Repeated alone on macOS: clean `origin/main` 1d19909e82 failed 3 of 10 runs, this branch failed 6 of 10. None of the files changed here is in the test's import graph.
+- Cause: `registerOwnedLanguageServer` in `src/host/lsp/processOwnership.ts` (added in #4999) runs `ps` synchronously and starts a watchdog process right after each language server spawn. On a busy machine that blocks the event loop past the test's 100 ms limit. With those calls disabled in a throwaway copy of main, 10 of 10 runs passed.
+- The CI retry cannot recover: the first attempt leaves its LSP request open, so the retry sees two open requests where it expects one.
