@@ -2,6 +2,7 @@
 // 纯展示（react-konva），不改 store；坐标取自当前节点（stale 目标自动跳过不画）。
 import React from 'react';
 import { Group, Line, Rect, Ellipse, Text as KonvaText } from 'react-konva';
+import { useI18n } from '../../hooks/useI18n';
 import type { CanvasNode } from './designCanvasTypes';
 import type { CanvasProposalOp } from '../../../shared/contract/canvasProposal';
 
@@ -22,6 +23,7 @@ export const CanvasProposalGhostLayer: React.FC<{
   /** 陈旧 moveNode 的目标节点 id 集——目标框/引导线换警示色 + 更弱描边，与普通预览区分。 */
   staleNodeIds?: ReadonlySet<string>;
 }> = ({ ops, nodes, staleNodeIds }) => {
+  const { t } = useI18n();
   const byId = new Map(nodes.map((n) => [n.id, n]));
   return (
     <Group listening={false} opacity={0.9}>
@@ -60,7 +62,7 @@ export const CanvasProposalGhostLayer: React.FC<{
             const s = op.shape;
             if (s.kind === 'rect' || s.kind === 'sticky') return <Rect key={i} x={s.x} y={s.y} width={s.width} height={s.height} stroke={GHOST} strokeWidth={2} dash={[8, 6]} fill={GHOST_FILL} />;
             if (s.kind === 'ellipse') return <Ellipse key={i} x={s.x + s.width / 2} y={s.y + s.height / 2} radiusX={Math.abs(s.width) / 2} radiusY={Math.abs(s.height) / 2} stroke={GHOST} strokeWidth={2} dash={[8, 6]} fill={GHOST_FILL} />;
-            if (s.kind === 'text') return <KonvaText key={i} x={s.x} y={s.y} text={s.text || '文字'} fontSize={16} fill={GHOST} opacity={0.85} />;
+            if (s.kind === 'text') return <KonvaText key={i} x={s.x} y={s.y} text={s.text || t.designCanvas.ghostTextPlaceholder} fontSize={16} fill={GHOST} opacity={0.85} />;
             if (s.kind === 'line') return <Line key={i} points={s.points} stroke={GHOST} strokeWidth={2.5} dash={[10, 6]} />;
             return null;
           }
