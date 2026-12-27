@@ -450,7 +450,9 @@ Per Rework Step 0 (*"Read `~/.ship/capabilities/WORKER-CAPS.md` (entries `headle
 
 # Rework r5（2026-12-27，换思路重做）
 
-席位 `claude`，主机 `neo-worker`。真跑所用构建 `ce48e65b1a`，其后的提交只改测试、设计文档和证据，`git diff ce48e65b1a HEAD -- src` 为空。
+席位 `claude`，主机 `neo-worker`。真跑所用构建 `ce48e65b1a`。
+
+> 更正（r6）：这里原来写着 `git diff ce48e65b1a HEAD -- src` 为空，写下时成立，之后 `src` 又改了四处，已不成立。本节是当时的记录，最终版本的真跑、截图和自查以下面的 r6 为准。
 
 ## 反复没过的共同原因
 
@@ -483,13 +485,13 @@ resolvedProvider=xiaomi resolvedModel=neohorse-1.5-flash-preview source=run-1
 run-1: HTTP 200 bytes=34761 (4.18 s)
 ```
 
-## 验收①
+## 验收①（r5）
 
 > ①方案档：以 Claude 桌面端侧栏为参照（Environment 机器+文件夹 / Context 彩色用量条+分项明细 / Connectors 只列名字 / Background tasks 任务名+下次运行倒计时+停止键），逐块盘点 Neo 现有右侧面板、专家面板、上下文用量气泡、连接器入口，每块标「保留/合并/删除/改写」并附当前代码位置；方案说明为什么对非程序员协作者更清楚
 
 `docs/design/neo-sidepanel-four-questions.md`。第 2 节逐块盘点，每行有代码位置、结论（keep / merge / remove / rewrite）和对非程序员的理由。这轮补上第一版漏掉的一块：后台账本与专家行（结论 merge），并更新第四块的数据来源、连接器口径和真跑截图索引。
 
-## 验收②
+## 验收②（r5）
 
 > ②web 构建上新侧栏截图（1200 与 390 两种宽度，无横向滚动）：全部中文人话，无内部 ID、英文状态词、传输方式/命令行原文；副面板仍默认不自动打开（沿用 #2837 口径）
 
@@ -504,19 +506,19 @@ run-1: HTTP 200 bytes=34761 (4.18 s)
 
 Context7、Firecrawl、DeepWiki 是服务的品牌名，保留原文。英文界面同样跑了一次，宽度 1200/1200 与 390/390。
 
-## 验收③
+## 验收③（r5）
 
 > ③用真实用户任务真跑一轮（如「后台把这 3 个网页整理成周报，好了告诉我」+ 一个定时任务），侧栏截图逐块标注它回答了四个问题中的哪一个；运行中的后台任务能看到下次运行/进度并能就地停止
 
 同一次运行里：在对话里建定时任务，再派后台周报，侧栏出现「周报整理」并逐秒更新进度，点就地「停止」后任务真的被取消，定时任务照旧。原始记录见「真实运行」和「停止确认」，标注截图见「Screenshot self-check」。
 
-## 验收④
+## 验收④（r5）
 
 > Reverse mutation: revert the four-question layout/default-closed guard in a backed-up copy, run targeted vitest to paste raw red lines, restore from backup, and rerun to green.
 
 见「反向变异（r5）」。这轮发现把四问从面板里摘掉时原有单测不会红，补了一条「puts the four answers above whatever else the opened panel shows」，补后同一改动变红。
 
-## 验收⑤
+## 验收⑤（r5）
 
 > 预期收益：非程序员用户打开侧栏几秒内能说出任务在哪个文件夹、上下文还剩多少、接了哪些连接器、后台在跑什么以及怎么停——由 ③ 的 dogfood 模型真跑截图证明
 
@@ -531,7 +533,7 @@ Context7、Firecrawl、DeepWiki 是服务的品牌名，保留原文。英文界
 
 证明方式是任务书指定的真跑截图，没有另找真人计时。
 
-## 真实运行
+## 真实运行（r5）
 
 模型：provider=xiaomi，model=neohorse-1.5-flash-preview。会话 `session_1798363202823_7df9802c`，后台任务 `session-work-1798363220871-da61pm`。运行方式：`neo-realrun.mjs start` 起本分支的 web 构建，无头 Chromium 打开页面，像用户一样在输入框里打字。
 
@@ -560,7 +562,7 @@ https://blog.google/products/
 
 第 7 秒的「运行命令未成功」是模型先用命令抓网页失败，随后改用浏览器继续，属于真实进度。
 
-## 停止确认
+## 停止确认（r5）
 
 服务端日志（`~/work/out/N-NEO-SIDEPANEL-FOUR-QUESTIONS-DESIGN/zh/realrun/server-1.log`）：点的是「停止」，后台循环因取消退出，也没有再触发完成汇报。
 
@@ -660,7 +662,7 @@ AssertionError: expected '0秒 · 打开了一个网页' to match /^2分钟 · /
       Tests  14 passed (14)
 ```
 
-## Screenshot self-check
+## Screenshot self-check（r5）
 
 以下截图都来自上面那次真跑（会话 `session_1798363202823_7df9802c`），每张都打开看过。标注是事后在另一张空白页上拼的，应用页面没有注入任何文字。
 
@@ -670,14 +672,14 @@ AssertionError: expected '0秒 · 打开了一个网页' to match /^2分钟 · /
 | `~/work/out/N-NEO-SIDEPANEL-FOUR-QUESTIONS-DESIGN/zh/shots/running-390.png`、`~/work/out/N-NEO-SIDEPANEL-FOUR-QUESTIONS-DESIGN/zh/shots/running-390-annotated.png` | 09:20:48Z | 窄屏四块完整，文字不压按钮 |
 | `~/work/out/N-NEO-SIDEPANEL-FOUR-QUESTIONS-DESIGN/zh/shots/stopped-1200.png`、`~/work/out/N-NEO-SIDEPANEL-FOUR-QUESTIONS-DESIGN/zh/shots/stopped-1200-annotated.png` | 09:20:51Z | 周报「已停止」，停止键消失，定时任务仍是 12/28 09:00 |
 
-英文界面同样三组在 `~/work/out/N-NEO-SIDEPANEL-FOUR-QUESTIONS-DESIGN/en/shots/`，六张标注图都看过：没有内部 ID、个人路径、命令行原文或横向滚动。中文六张已随提交放在 `docs/design/neo-sidepanel-four-questions-assets/realrun-*.png`。
+英文界面同样三组在 `~/work/out/N-NEO-SIDEPANEL-FOUR-QUESTIONS-DESIGN/en/shots/`，六张标注图都看过：没有内部 ID、个人路径、命令行原文或横向滚动。仓库里的 `realrun-*.png` 已换成 r6 那次的图。
 
 UI naming defects:
 - 停止后，侧栏第四块写「已停止」，对话里和面板下方的任务概览写「已取消」。同一件事两种说法，建议另立单统一。
 - 面板下方的任务概览会把同一个后台任务再列一遍，那里没有停止键。
 - 英文界面下方模块标题显示全大写的 SESSION / BACKGROUND。
 
-## Siblings
+## Siblings（r5）
 
 按三个同因各查了一遍：
 
@@ -731,7 +733,7 @@ grep -rnE "task\.startedAt|helper\.startedAt" src/renderer src/host/services/com
 
 证据档位：static-contract + hermetic-protocol + fault-injection + real-runtime
 
-## Acceptance self-check
+## r5 自查（已由 r6 取代）
 
 - [x] 验收① 方案档：`docs/design/neo-sidepanel-four-questions.md` 第 2 节逐块盘点，含这轮补上的后台账本
 - [x] 验收② web 构建截图：`~/work/out/N-NEO-SIDEPANEL-FOUR-QUESTIONS-DESIGN/zh/shots/running-1200.png` 与 `~/work/out/N-NEO-SIDEPANEL-FOUR-QUESTIONS-DESIGN/zh/shots/running-390.png`，宽度与面板全文见「验收②」
@@ -739,9 +741,355 @@ grep -rnE "task\.startedAt|helper\.startedAt" src/renderer src/host/services/com
 - [x] 验收④ 反向变异：「反向变异（r5）」，三次变异分别 5 红、1 红、1 红，还原后 14 绿
 - [x] 验收⑤ 预期收益：同一次真跑的截图，逐问对照表见「验收⑤」
 
-## 任务书缺什么、我假设了什么
+## 任务书缺什么、我假设了什么（r5）
 
 - 任务书按「只差真跑证据」写，没提到真实派活根本不进侧栏。我按第 3 条当产品缺陷修了，范围只在侧栏这一块。
 - 没说侧栏该不该列出别的会话的后台任务。我只列当前会话的，跨会话的仍由会话列表和对话框上方的后台条承担。
 - 没说派出任务的停止用哪种说法。我沿用专家页签的「已停止」，对话里的「已取消」留给后续单统一。
+- 没给三个网页的地址。我用了 WHO、NASA、Google 产品博客三个公开页面。
+
+---
+
+## Rework r6 (2026-12-27)
+
+席位 `claude`，主机 `neo-worker`。被测版本 `7364298831`，真跑、截图、反向变异和 e2e 都在这一版上做；其后只提交文档、证据和截图。模型 provider=xiaomi，model=neohorse-1.5-flash-preview。
+
+本节取代 r5 的真跑、截图和自查。r5 那次真跑是真的，但跑完之后 `src` 又改了四处（见「r5 之后又修了什么」），其中一处正好是截图里的定时任务行，所以整套重跑。r5 开头「`src` 没有变化」的说法已经改正。
+
+| 退回项 | 结果 | 位置 |
+|---|---|---|
+| 0 预检 | 通过 | r5「预检」 |
+| 1 真跑 a–d | 通过，在最终版本上重跑 | 「真实运行」「停止确认」 |
+| 2 同一次运行的截图 | 通过，全部重拍 | 「Screenshot self-check」 |
+| 3 真跑暴露的缺陷 | r5 修 4 处，r6 再修 4 处，各有先红后绿的测试 | r5「真跑暴露的缺陷」、「r5 之后又修了什么」 |
+| 4 条件跳过 | 已删除 | r5「条件跳过」 |
+| 5 证据分节 | 真跑与脚本化证据分开 | 「仅集成：脚本化模型的 e2e（r6）」 |
+
+反复没过的共同原因见 r5 同名小节：前几轮从没用真实模型派过活，所以没人发现派出的任务根本不进侧栏。
+
+## 验收①
+
+> ①方案档：以 Claude 桌面端侧栏为参照（Environment 机器+文件夹 / Context 彩色用量条+分项明细 / Connectors 只列名字 / Background tasks 任务名+下次运行倒计时+停止键），逐块盘点 Neo 现有右侧面板、专家面板、上下文用量气泡、连接器入口，每块标「保留/合并/删除/改写」并附当前代码位置；方案说明为什么对非程序员协作者更清楚
+
+`docs/design/neo-sidepanel-four-questions.md`。第 2 节逐块盘点，每行有代码位置、结论（keep / merge / remove / rewrite）和对非程序员的理由。r6 更新了第四块的定时任务来源、失败提示和真跑截图对应的版本号。
+
+「下次运行」显示的是具体时刻（如 12/28 09:00），没有做成倒计时：用户要的是知道哪天几点跑，时刻比「还有 6 小时 21 分」好记，也不用一直跳动。
+
+## 验收②
+
+> ②web 构建上新侧栏截图（1200 与 390 两种宽度，无横向滚动）：全部中文人话，无内部 ID、英文状态词、传输方式/命令行原文；副面板仍默认不自动打开（沿用 #2837 口径）
+
+真跑时量到的宽度和面板全文：
+
+```text
+2026-12-27T10:38:15.755Z side panel closed by default (#2837) {"fourQuestionsOnPage":0}
+2026-12-27T10:38:52.346Z shot running-1200 {"scrollWidth":1200,"innerWidth":1200,"statusTextClearOfStop":true,"noHorizontalScroll":true}
+2026-12-27T10:38:52.347Z panel text while running 环境 | 在哪干活 | 网页工作区 | neo-weekly-demo/周报资料 | 上下文 | 还剩多少空间 | 1.8% 已用 · 剩余 98% | 1.9万 / 104.9万 词元 | Neo 基础设定 | 7,575 词元 · 39.3% | 可用工具说明 | 1万 词元 · 53.9% | 对话 | 1,307 词元 · 6.8% | 连接器 | 管理 | 可用外部服务 | Context7 | Firecrawl | DeepWiki | 本机操作 | 后台任务 | 定时任务 | 正在跑什么、怎么停 | 周报整理 | 18秒 · 操作了浏览器 | 停止 | 每周一整理网页周报 | 下次运行：12/28 09:00 | 暂停
+2026-12-27T10:38:53.254Z shot running-390 {"scrollWidth":390,"innerWidth":390,"statusTextClearOfStop":true,"noHorizontalScroll":true}
+2026-12-27T10:38:56.205Z shot stopped-1200 {"scrollWidth":1200,"innerWidth":1200,"statusTextClearOfStop":"no stop button","noHorizontalScroll":true}
+```
+
+Context7、Firecrawl、DeepWiki 是服务的品牌名，保留原文。英文界面同一版本也跑了一次：
+
+```text
+2026-12-27T10:39:02.044Z shot running-1200 {"scrollWidth":1200,"innerWidth":1200,"statusTextClearOfStop":true,"noHorizontalScroll":true}
+2026-12-27T10:39:02.930Z shot running-390 {"scrollWidth":390,"innerWidth":390,"statusTextClearOfStop":true,"noHorizontalScroll":true}
+2026-12-27T10:39:05.913Z shot stopped-1200 {"scrollWidth":1200,"innerWidth":1200,"statusTextClearOfStop":"no stop button","noHorizontalScroll":true}
+```
+
+## 验收③
+
+> ③用真实用户任务真跑一轮（如「后台把这 3 个网页整理成周报，好了告诉我」+ 一个定时任务），侧栏截图逐块标注它回答了四个问题中的哪一个；运行中的后台任务能看到下次运行/进度并能就地停止
+
+同一次运行里先在对话中建定时任务，再派后台周报。侧栏出现「周报整理」并逐秒更新进度，下面一行是定时任务的下次运行。点就地「停止」后周报真的被取消，定时任务仍启用，下次运行不变。原始记录见「真实运行」和「停止确认」，标注图见「Screenshot self-check」。
+
+## 验收④
+
+> Reverse mutation: revert the four-question layout/default-closed guard in a backed-up copy, run targeted vitest to paste raw red lines, restore from backup, and rerun to green.
+
+见「反向变异（r6）」，在最终版本上重做：5 红、1 红、1 红，从备份还原后 17 绿。
+
+## 验收⑤
+
+> 预期收益：非程序员用户打开侧栏几秒内能说出任务在哪个文件夹、上下文还剩多少、接了哪些连接器、后台在跑什么以及怎么停——由 ③ 的 dogfood 模型真跑截图证明
+
+`~/work/out/N-NEO-SIDEPANEL-FOUR-QUESTIONS-DESIGN/final4-zh/shots/running-1200-annotated.png` 一屏能直接读到全部答案，逐项对过未标注的原图：
+
+| 问题 | 屏幕上的答案 |
+|---|---|
+| 在哪个文件夹干活 | neo-weekly-demo/周报资料 |
+| 上下文还剩多少 | 1.8% 已用 · 剩余 98% |
+| 接了哪些连接器 | Context7、Firecrawl、DeepWiki，另有「本机操作」入口 |
+| 后台在跑什么、怎么停 | 周报整理，18秒 · 操作了浏览器，右边就是红色「停止」；每周一整理网页周报，下次运行 12/28 09:00 |
+
+证明方式是任务书指定的真跑截图，没有另找真人计时。
+
+## 真实运行
+
+会话 `session_1798367892377_8946b47f`，后台任务 `session-work-1798367913388-4exbpm`。运行方式：`neo-realrun.mjs start` 起本分支 `7364298831` 的 web 构建，无头 Chromium 打开页面，像用户一样在输入框里打字。进度每秒记一行，下面只留每种状态第一次出现的那行，全文在 `~/work/out/N-NEO-SIDEPANEL-FOUR-QUESTIONS-DESIGN/final4-zh/scenario.log`。
+
+```text
+2026-12-27T10:38:15.755Z side panel closed by default (#2837) {"fourQuestionsOnPage":0}
+2026-12-27T10:38:15.788Z sent 帮我建一个定时任务，名字叫「每周一整理网页周报」：每周一早上 9 点，把 WHO 新闻、NASA 新闻和 Google 产品博客的新内容整理成一份周报。
+2026-12-27T10:38:24.962Z schedule card confirmed
+2026-12-27T10:38:27.412Z sent 后台把这 3 个网页整理成周报，好了告诉我：
+https://www.who.int/zh/news
+https://www.nasa.gov/news/recently-published/
+https://blog.google/products/
+每个网页挑最近一周的 8 条要点，写清日期、标题和一句话说明，最后给出本周总览，存成 周报.md。
+2026-12-27T10:38:34.049Z row appeared 周报整理 | 0秒 | 停止
+2026-12-27T10:38:34.065Z ledger running [{"id":"session-work-1798367913388-4exbpm","source":"session_command_center","title":"抓取 WHO、NASA、Google 博客三站并生成周报.md","status":"running","startedAt":1798367913390}]
+2026-12-27T10:38:34.070Z cron running [{"id":"42d3a08a-87b0-4485-ae06-60d82254e297","name":"每周一整理网页周报","enabled":true,"schedule":{"type":"cron","expression":"0 9 * * 1","timezone":"America/Los_Angeles"},"nextRunAt":"2026-12-28T17:00:00.000Z"}]
+2026-12-27T10:38:34.101Z row {"status":"running","text":"周报整理 | 0秒 | 停止"}
+2026-12-27T10:38:43.144Z row {"status":"running","text":"周报整理 | 9秒 · 运行命令未成功 · 抓取 Google 产品博客页 | 停止"}
+2026-12-27T10:38:45.150Z row {"status":"running","text":"周报整理 | 11秒 · 查找了可用工具 | 停止"}
+2026-12-27T10:38:52.189Z row {"status":"running","text":"周报整理 | 18秒 · 操作了浏览器 | 停止"}
+2026-12-27T10:38:54.113Z row before stop {"status":"running","text":"周报整理 | 20秒 · 操作了浏览器 | 停止"}
+2026-12-27T10:38:54.302Z clicked inline Stop
+2026-12-27T10:38:54.479Z row while stopping {"status":"running","text":"周报整理 | 20秒 · 操作了浏览器 | 正在停止…"}
+2026-12-27T10:38:56.096Z row after stop {"status":"stopped","text":"周报整理 | 已停止","stopButtons":0}
+2026-12-27T10:38:56.097Z schedule row after stop 每周一整理网页周报 | 下次运行：12/28 09:00 | 暂停
+2026-12-27T10:38:56.208Z ledger stopped [{"id":"session-work-1798367913388-4exbpm","source":"session_command_center","title":"抓取 WHO、NASA、Google 博客三站并生成周报.md","status":"cancelled","startedAt":1798367931610,"completedAt":1798367934531,"toolSteps":6,"lastTool":"Browser"}]
+2026-12-27T10:38:56.210Z cron after stop [{"id":"42d3a08a-87b0-4485-ae06-60d82254e297","name":"每周一整理网页周报","enabled":true,"schedule":{"type":"cron","expression":"0 9 * * 1","timezone":"America/Los_Angeles"},"nextRunAt":"2026-12-28T17:00:00.000Z"}]
+```
+
+第 9 秒的「运行命令未成功」是模型先用命令抓网页失败，随后自己改用浏览器继续，属于真实进度。
+
+## 停止确认
+
+服务端日志（`~/work/out/N-NEO-SIDEPANEL-FOUR-QUESTIONS-DESIGN/final4-zh/realrun/server-1.log`）：点「停止」后 144 毫秒后台循环因取消退出，也没有再触发完成汇报。
+
+```text
+9971:2026-12-27T10:38:54.301Z INFO [AgentOrchestrator] Cancel requested { reason: undefined }
+10074:2026-12-27T10:38:54.445Z INFO [AgentLoop] [AgentLoop] Loop exited due to cancellation
+10148:2026-12-27T10:38:54.536Z INFO [ForegroundWake] Foreground wake skipped: task cancelled {
+```
+
+英文界面的一次（会话 `session_1798367913401_06557503`，任务 `session-work-1798367933603-8fqrke`），停的时候正在抓网页，19 毫秒退出：
+
+```text
+2026-12-27T10:39:03.856Z row before stop {"status":"running","text":"Web Digest | 9s · Opened a web page | Stop"}
+2026-12-27T10:39:04.014Z clicked inline Stop
+2026-12-27T10:39:04.261Z row while stopping {"status":"stopped","text":"Web Digest | Stopped"}
+2026-12-27T10:39:05.770Z row after stop {"status":"stopped","text":"Web Digest | Stopped","stopButtons":0}
+2026-12-27T10:39:05.771Z schedule row after stop Monday web digest | Next run: 12/28 09:00 | Pause
+2026-12-27T10:39:05.917Z ledger stopped [{"id":"session-work-1798367933603-8fqrke","source":"session_command_center","title":"Build weekly web digest report from WHO, NASA and Google blog","status":"cancelled","startedAt":1798367940943,"completedAt":1798367944104,"toolSteps":6,"lastTool":"WebFetch"}]
+12217:2026-12-27T10:39:04.013Z INFO [AgentOrchestrator] Cancel requested { reason: undefined }
+12245:2026-12-27T10:39:04.032Z INFO [AgentLoop] [AgentLoop] Loop exited due to cancellation
+12303:2026-12-27T10:39:04.108Z INFO [ForegroundWake] Foreground wake skipped: task cancelled {
+```
+
+## r5 之后又修了什么
+
+| 缺陷 | 怎么发现的 | 修法 | 提交 |
+|---|---|---|---|
+| 在自动化中心选了「已停用」筛选，侧栏里还启用着的定时任务会消失 | 预审 | 改读完整任务表，最近一次执行也按完整任务表取 | `56e89f9695` |
+| 定时任务开跑或跑完后，侧栏的「下次运行」不更新 | 预审 | 收到开始/结束通知就刷新，运行期间定时核对 | `56e89f9695` |
+| 暂停或停止没送达时界面毫无反应 | 预审 | 行内提示没成功、任务可能还会跑，按钮可再按 | `a11cca2b63` |
+| 抓网页途中点「停止」，要等网页抓完才停 | 真跑 | 两个抓网页入口收到停止立刻返回，之后到的页面也不再花模型调用做摘要 | `7364298831` |
+
+抓网页那条的真跑对比，修之前（`a11cca2b63`）一次 17.9 秒，一次等了 60 秒仍停在「正在停止…」：
+
+```text
+9237:2026-12-27T10:23:15.717Z INFO [AgentOrchestrator] Cancel requested { reason: undefined }
+9412:2026-12-27T10:23:33.630Z INFO [AgentLoop] [AgentLoop] Loop exited due to cancellation
+2026-12-27T10:24:36.153Z clicked inline Stop
+2026-12-27T10:24:36.380Z row while stopping {"status":"running","text":"Web Digest | 9s · Opened a web page | Stopping…"}
+2026-12-27T10:25:36.382Z FAILED TimeoutError: page.waitForFunction: Timeout 60000ms exceeded.
+```
+
+各条测试在未修代码上的原始红行：
+
+```text
+ FAIL  tests/renderer/stores/cronStore.executionOrder.test.ts > 筛选只影响任务列表 > 只看已停用时，仍启用任务的最近一次执行照样备齐
+AssertionError: expected undefined to be 'running' // Object.is equality
+ FAIL  tests/renderer/components/sidePanelFourQuestions.test.tsx > SidePanelFourQuestions > answers all four user questions with plain localized copy in zh and en
+AssertionError: expected '后台任务定时任务正在跑什么、怎么停三页周报汇总15秒 · 60%停止' to contain '每周项目周报汇总'
+ FAIL  tests/renderer/components/sidePanelFourQuestions.test.tsx > SidePanelFourQuestions > wires inline Stop for running background sessions and inline Pause for scheduled tasks
+TestingLibraryElementError: Unable to find an element by: [data-testid="sidepanel-scheduled-job-stop"]
+ FAIL  tests/renderer/components/sidePanelFourQuestions.test.tsx > SidePanelFourQuestions > lists work Neo handed to the background with live progress, and stops it in place while the schedule stays
+TestingLibraryElementError: Unable to find an element by: [data-testid="sidepanel-scheduled-job-item"]
+ FAIL  tests/renderer/components/sidePanelFourQuestions.test.tsx > SidePanelFourQuestions > refreshes the schedule list when a run starts or ends, and never under an open schedule editor
+AssertionError: cron:executionStarted: expected "vi.fn()" to be called 1 times, but got 0 times
+ FAIL  tests/renderer/components/sidePanelFourQuestions.test.tsx > SidePanelFourQuestions > keeps checking a running schedule until it ends, then goes back to the next run
+TestingLibraryElementError: Unable to find an element by: [data-testid="sidepanel-scheduled-job-next"]
+ Test Files  2 failed (2)
+      Tests  6 failed | 17 passed (23)
+```
+```text
+ FAIL  tests/renderer/components/sidePanelFourQuestions.test.tsx > SidePanelFourQuestions > says so when a pause or a stop did not go through, and lets the user try again
+TestingLibraryElementError: Unable to find an element by: [data-testid="sidepanel-scheduled-job-stop-failed"]
+ Test Files  1 failed (1)
+      Tests  1 failed | 16 passed (17)
+```
+```text
+ FAIL  tests/unit/tools/modules/network/webFetchUnified.test.ts > webFetchUnifiedModule > returns at once when the user stops while the page is still being read or summarised
+TestTimeoutError: Test timed out in 30000ms.
+ FAIL  tests/unit/tools/modules/network/webFetchUnified.test.ts > webFetchUnifiedModule > does not start a paid summary for a page that arrives after the stop
+TestTimeoutError: Test timed out in 30000ms.
+ Test Files  1 failed (1)
+      Tests  2 failed | 7 passed (9)
+```
+
+修好后：定时任务相关 `4 passed (4)` / `40 passed (40)`，侧栏 `17 passed (17)`，抓网页 `3 passed (3)` / `26 passed (26)`。
+
+定时任务真的到点跑一次（`~/work/out/N-NEO-SIDEPANEL-FOUR-QUESTIONS-DESIGN/schedule-live/scenario.log`，构建 `56e89f9695`，每分钟一次的测试任务）。行内从下次运行变成正在运行，再变回新的下次运行；自动化中心筛选「已停用」时它仍在：
+
+```text
+2026-12-27T10:03:27.510Z create 200
+2026-12-27T10:03:28.927Z row 每分钟记一句进展 | 下次运行：02:04 | 暂停
+2026-12-27T10:04:05.232Z row 每分钟记一句进展 | 下次运行：02:05 | 暂停
+2026-12-27T10:04:05.491Z row 每分钟记一句进展 | 正在运行 | 暂停
+2026-12-27T10:04:12.875Z row 每分钟记一句进展 | 下次运行：02:05 | 暂停
+2026-12-27T10:04:15.180Z automation page filtered to 已停用
+2026-12-27T10:04:16.480Z row with filter still on 每分钟记一句进展 | 下次运行：02:05 | 暂停
+2026-12-27T10:04:16.738Z jobs [{"enabled":true,"nextRunAt":1798365900000}]
+```
+
+暂停请求被断开时（在最终版本上，中英文各一次，浏览器拦下这一个请求来模拟断线），行内有提示，再按一次就成功：
+
+```text
+2026-12-27T10:38:59.082Z row after a dropped pause, width 1200 {"text":"每周一整理网页周报 | 下次运行：12/28 09:00 | 暂停 | 没能暂停，任务可能仍会按时运行，请再试一次","scrollWidth":1200,"innerWidth":1200}
+2026-12-27T10:39:00.115Z row after a dropped pause, width 390 {"text":"每周一整理网页周报 | 下次运行：12/28 09:00 | 暂停 | 没能暂停，任务可能仍会按时运行，请再试一次","scrollWidth":390,"innerWidth":390}
+2026-12-27T10:39:00.426Z pause retried: row gone
+2026-12-27T10:39:08.781Z row after a dropped pause, width 1200 {"text":"Monday web digest | Next run: 12/28 09:00 | Pause | Could not pause. This task may still run on schedule. Please try again.","scrollWidth":1200,"innerWidth":1200}
+2026-12-27T10:39:09.860Z row after a dropped pause, width 390 {"text":"Monday web digest | Next run: 12/28 09:00 | Pause | Could not pause. This task may still run on schedule. Please try again.","scrollWidth":390,"innerWidth":390}
+2026-12-27T10:39:10.272Z pause retried: row gone
+```
+
+## 反向变异（r6）
+
+在 `7364298831` 上做。先把四个源文件备份到 `/tmp/n4q-bak/final/`，每次改完从备份复制回来，最后 `git diff -- src` 为空。
+
+变异一：`appStore.ts` 的 `workbenchCollapsed: true` 改成 `false`，并从第四块摘掉后台任务行。
+
+```text
+ FAIL  tests/renderer/components/sidePanelFourQuestions.test.tsx > SidePanelFourQuestions > keeps the secondary panel closed by default (#2837)
+AssertionError: expected false to be true // Object.is equality
+ FAIL  tests/renderer/components/sidePanelFourQuestions.test.tsx > SidePanelFourQuestions > lists work Neo handed to the background with live progress, and stops it in place while the schedule stays
+TestingLibraryElementError: Unable to find an element by: [data-testid="sidepanel-bg-task-item"]
+ FAIL  tests/renderer/components/sidePanelFourQuestions.test.tsx > SidePanelFourQuestions > keeps counting from when the work was handed over, even as each new step moves the recorded start
+TestingLibraryElementError: Unable to find an element by: [data-testid="sidepanel-bg-task-status"]
+ FAIL  tests/renderer/components/sidePanelFourQuestions.test.tsx > SidePanelFourQuestions > says so when a background task could not be stopped, and opens its details from the name
+TestingLibraryElementError: Unable to find an element by: [data-testid="sidepanel-bg-task-stop"]
+ FAIL  tests/renderer/components/sidePanelFourQuestions.test.tsx > SidePanelFourQuestions > shows queued, waiting and finished background tasks in plain words and clears only the finished ones
+TestingLibraryElementError: Unable to find an element by: [data-testid="sidepanel-bg-task-item"]
+ Test Files  1 failed (1)
+      Tests  5 failed | 12 passed (17)
+```
+
+变异二：从 `TaskPanel/index.tsx` 摘掉 `<SidePanelFourQuestions />`（撤掉四问布局）。
+
+```text
+ FAIL  tests/renderer/components/sidePanelFourQuestions.test.tsx > SidePanelFourQuestions > puts the four answers above whatever else the opened panel shows
+TestingLibraryElementError: Unable to find an element by: [data-testid="sidepanel-section-environment"]
+ Test Files  1 failed (1)
+      Tests  1 failed | 16 passed (17)
+```
+
+变异三：`SidePanelBackgroundTasks.tsx` 的计时起点从 `createdAt` 改回 `startedAt`。
+
+```text
+ FAIL  tests/renderer/components/sidePanelFourQuestions.test.tsx > SidePanelFourQuestions > keeps counting from when the work was handed over, even as each new step moves the recorded start
+AssertionError: expected '0秒 · 打开了一个网页' to match /^2分钟 · /
+ Test Files  1 failed (1)
+      Tests  1 failed | 16 passed (17)
+```
+
+还原后：
+
+```text
+ Test Files  1 passed (1)
+      Tests  17 passed (17)
+```
+
+## Screenshot self-check
+
+以下截图都来自上面那次真跑（会话 `session_1798367892377_8946b47f`，版本 `7364298831`），每张标注图和它对应的画面都打开看过。标注是事后在另一张空白页上拼的，应用页面没有注入任何文字。
+
+| 截图 | 时刻 | 看到的内容 |
+|---|---|---|
+| `~/work/out/N-NEO-SIDEPANEL-FOUR-QUESTIONS-DESIGN/final4-zh/shots/running-1200.png`、`~/work/out/N-NEO-SIDEPANEL-FOUR-QUESTIONS-DESIGN/final4-zh/shots/running-1200-annotated.png` | 10:38:52Z | 四块齐全，每块标注对应的问题，周报在跑并带停止键，定时任务显示下次运行 |
+| `~/work/out/N-NEO-SIDEPANEL-FOUR-QUESTIONS-DESIGN/final4-zh/shots/running-390.png`、`~/work/out/N-NEO-SIDEPANEL-FOUR-QUESTIONS-DESIGN/final4-zh/shots/running-390-annotated.png` | 10:38:53Z | 窄屏四块完整，文字不压按钮 |
+| `~/work/out/N-NEO-SIDEPANEL-FOUR-QUESTIONS-DESIGN/final4-zh/shots/stopped-1200.png`、`~/work/out/N-NEO-SIDEPANEL-FOUR-QUESTIONS-DESIGN/final4-zh/shots/stopped-1200-annotated.png` | 10:38:56Z | 周报「已停止」，停止键消失，定时任务仍是 12/28 09:00 |
+| `~/work/out/N-NEO-SIDEPANEL-FOUR-QUESTIONS-DESIGN/final4-zh/shots/pause-failed-390.png` | 10:39:00Z | 暂停没送达，行内提示完整可见 |
+
+英文界面同样的三组在 `~/work/out/N-NEO-SIDEPANEL-FOUR-QUESTIONS-DESIGN/final4-en/shots/`，三张标注图和 `pause-failed-1200.png` 都看过：没有内部 ID、个人路径、命令行原文或横向滚动。中文六张已随提交放在 `docs/design/neo-sidepanel-four-questions-assets/realrun-*.png`，与上表是同一批文件。
+
+UI naming defects:
+- 停止后，侧栏第四块写「已停止」，对话里和面板下方的任务概览写「已取消」。同一件事两种说法，建议另立单统一。
+- 面板下方的任务概览会把同一个后台任务再列一遍，那里没有停止键。
+- 英文界面下方模块标题显示全大写的 TODO / BACKGROUND。
+
+## Siblings
+
+r5「Siblings」查过的三类同因不变，r6 新修的四处各查了一遍：
+
+- 读到被筛选过的任务表：除侧栏外，左栏「自动化」的悬停说明（`SidebarCapabilityZone.tsx`）同样读错，已一起改。自动化中心自己本来就该跟着筛选走，不动。
+- 抓网页不理会停止：对话里的入口（`webFetchUnified.ts`）和旧入口（`webFetch.ts`）都改了。同目录的 HTTP 请求（`httpRequest.ts:201,220`）本来就把停止信号传进请求，不用改。
+- 停止失败没提示：侧栏里的三种行都有提示了。对话框上方的后台条（`BackgroundSessionPanel`）停止失败时仍只记日志，它不在这张单的范围，记为后续单。
+
+## 为什么动到侧栏以外的文件
+
+| 文件 | 原因 | 回归范围 |
+|---|---|---|
+| `src/renderer/stores/cronStore.ts` | 侧栏列全部启用任务，但「最近一次执行」原来只给筛选后的任务取，会缺状态 | 引用它的 84 个测试文件，`1269 passed (1269)` |
+| `src/renderer/stores/sessionStore.ts` | 停止有没有送达原来只写日志，界面拿不到结果，改成返回是否成功 | 91 个文件，`1375 passed`，1 条失败是旧断言要求返回空值，按新约定改成「失败时返回 false」，再跑 `2 passed (2)` / `20 passed (20)` |
+| `src/host/tools/modules/network/webFetch*.ts`、`_helpers/untilStopped.ts` | 验收要求能就地停止，真跑证明抓网页时停不下来，根在这里 | 60 个文件，`1666 passed (1666)` |
+| `src/host/services/commandCenter/foregroundWake.ts` | 通知文案原来指向不存在的「后台任务面板」（前几轮改的） | `foregroundWakeFailureNote.test.ts`、`parentGoneDisplayChain.test.tsx` 同步改文案断言 |
+| `src/renderer/utils/agentRowPresentation.ts` | 专家页签与侧栏共用一份状态词和停止动作 | r5 两组共 28 个文件 |
+| `tests/scripts/a11yAxeRatchet.test.ts` | 新增一份 e2e，清单数从 47 变 48 | 该测试本身 |
+
+## 仅集成：脚本化模型的 e2e（r6）
+
+这一节用的是用例自带的脚本化模型，只证明接线和布局，不作为验收③、⑤的依据。在 `7364298831` 上跑：
+
+```text
+  ✓  1 tests/e2e/sidepanel-four-questions.spec.ts:354:1 › side panel stays closed by default (#2837), renders 4 sections with plain Chinese units at 1200px & 390px, and pauses a scheduled job (37.3s)
+  ✓  2 tests/e2e/sidepanel-four-questions.spec.ts:508:1 › work handed over in chat shows up in the side panel and stops in place (18.3s)
+  ✓  3 tests/e2e/sidepanel-four-questions.spec.ts:549:1 › live 3-page weekly-report background task + scheduled task: populated bound folder, Chinese context breakdown, and working in-place Stop (18.0s)
+  3 passed (1.5m)
+```
+
+用例里「停止后请求被中断」的判断也收紧了：只认响应流被掐断，并先确认点停止之前没有中断过。
+
+## 作废的几次真跑
+
+都留在 `~/work/out/N-NEO-SIDEPANEL-FOUR-QUESTIONS-DESIGN/` 下，没有删：
+
+- `r5-en-attempt1`、`r5-en`：停止太慢，暴露了抓网页那条缺陷，见上文。
+- `final2-zh`：模型花了 40 多秒还没把活派出去，超过我脚本的等待上限。把等待放宽到 120 秒后重跑，产品没有改。
+- `final2-en`、`final3-zh`、`final3-en`：都跑通了，但截图那一刻的步骤是「等待确认」或「运行命令未成功」，不适合说明进度，于是让脚本等到打开网页或操作浏览器时再拍。
+- `zh`、`en`（r5 用的）、`r5-zh`、`final-zh`、`iter*`：较早版本上的，由 `final4-*` 取代。
+
+## 本机检查（r6）
+
+| 检查 | 结果 |
+|---|---|
+| `npm run typecheck` 全量 | r5 跑过一次，exit 0；按每单一次的规定没有再跑，最终版本由 CI 跑 |
+| r6 改动文件单独做类型检查 | 这些文件 0 错误；缩小范围后，没碰过的文件会报缺 `findLast` 一类的错 |
+| `sidePanelFourQuestions.test.tsx` | `17 passed (17)` |
+| 受影响单测 | 见「为什么动到侧栏以外的文件」 |
+| eslint（改动文件） | exit 0 |
+| check-copy、check-design-system、renderer-cjk-literal-ratchet | 通过 |
+| `git diff --check` | 干净 |
+
+全量单测、分片、`gates:fast` 按施工环境留给队列和 CI，本机没有跑。
+
+证据档位：static-contract + hermetic-protocol + fault-injection + real-runtime
+
+## Acceptance self-check
+
+- [x] 验收① 方案档：`docs/design/neo-sidepanel-four-questions.md` 第 2 节逐块盘点，含后台账本，第 5 节对应版本 `7364298831`
+- [x] 验收② web 构建截图：`~/work/out/N-NEO-SIDEPANEL-FOUR-QUESTIONS-DESIGN/final4-zh/shots/running-1200.png` 与 `~/work/out/N-NEO-SIDEPANEL-FOUR-QUESTIONS-DESIGN/final4-zh/shots/running-390.png`，默认关闭、宽度与面板全文见 r6「验收②」
+- [x] 验收③ 真实任务真跑一轮：r6「真实运行」「停止确认」，标注图 `~/work/out/N-NEO-SIDEPANEL-FOUR-QUESTIONS-DESIGN/final4-zh/shots/running-1200-annotated.png` 与 `~/work/out/N-NEO-SIDEPANEL-FOUR-QUESTIONS-DESIGN/final4-zh/shots/stopped-1200-annotated.png`
+- [x] 验收④ 反向变异：「反向变异（r6）」，三次变异分别 5 红、1 红、1 红，还原后 17 绿
+- [x] 验收⑤ 预期收益：同一次真跑的截图，逐问对照表见 r6「验收⑤」
+
+## 任务书缺什么、我假设了什么
+
+- 任务书按「只差真跑证据」写，没提到真实派活根本不进侧栏，也没提到抓网页时停不下来。我按第 3 条当产品缺陷修了，第二条因此动到了 host 的抓网页工具。
+- 没说侧栏该不该列出别的会话的后台任务。我只列当前会话的，跨会话的仍由会话列表和对话框上方的后台条承担。
+- 没说派出任务的停止用哪种说法。我沿用专家页签的「已停止」，对话里的「已取消」留给后续单统一。
+- 验收①提到「下次运行倒计时」，我显示具体时刻，理由见 r6「验收①」。
 - 没给三个网页的地址。我用了 WHO、NASA、Google 产品博客三个公开页面。
