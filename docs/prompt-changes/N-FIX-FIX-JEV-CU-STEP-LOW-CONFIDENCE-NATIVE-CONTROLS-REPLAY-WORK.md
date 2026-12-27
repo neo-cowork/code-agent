@@ -7,3 +7,5 @@ When a line comes from the source message, the handler passes it to the driver s
 ## File search during a Chinese append
 
 A search field instruction can supply a filename while leaving the requested line unspecified. Ignoring that input lets the handler recover the user's line or return `append_literal_missing` without invoking either model. Later instructions to type the document line still supply candidates. This changes which tasks reach the judge, with no change to the judge prompt or tool schema.
+
+A comma, sentence break or new step after selecting the search field keeps subsequent quoted and colon-delimited input associated with that field. The handler can then use the source line or stop before judging. An instruction that returns to the document or explicitly types the requested line resumes document parsing.

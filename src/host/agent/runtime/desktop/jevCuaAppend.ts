@@ -24,11 +24,19 @@ export function isAppendIntent(task: string): boolean {
 const SEARCH_CONTEXT = /搜索|查找|检索|文件名|窗口名|文档名/;
 const CLAUSE_BREAK = /[，,。；;！？!?]/;
 
-function introducesDocumentLine(before: string): boolean {
-  if (!LINE_PREFIX.test(before)) return false;
-  // A search instruction supplies a query. A later typing step can still supply the line.
-  const clause = before.split(CLAUSE_BREAK).at(-1) ?? '';
-  return !SEARCH_CONTEXT.test(clause);
+const DOCUMENT_CONTEXT = /正文|文末|文档末尾|文本区|(?:回到|切回|点击)文档|追加|添加|新增|(?:输入|键入|写入)这一行/;
+
+// Punctuation alone does not move focus from a search field to the document.
+function targetsSearch(text: string, searching: boolean): boolean {
+  for (const clause of text.split(CLAUSE_BREAK)) {
+    if (SEARCH_CONTEXT.test(clause)) searching = true;
+    else if (DOCUMENT_CONTEXT.test(clause)) searching = false;
+  }
+  return searching;
+}
+
+function introducesDocumentLine(before: string, searching: boolean): boolean {
+  return LINE_PREFIX.test(before) && !targetsSearch(before, searching);
 }
 
 function candidates(task: string): Set<string> {
@@ -38,6 +46,7 @@ function candidates(task: string): Set<string> {
     const quoted = inline.match(QUOTES)?.[0];
     lines.add(quoted === inline ? inline.slice(1, -1) : inline);
   }
+  let searching = false;
   for (const row of task.split(/\r?\n/)) {
     // Preserve offsets so punctuation inside a quotation never becomes an instruction.
     const masked = row.replace(QUOTES, span => '■'.repeat(span.length));
@@ -49,7 +58,7 @@ function candidates(task: string): Set<string> {
       const coordinated = previousEnd !== undefined && /^\s*(?:和|或|、|以及)\s*$/.test(before.slice(previousEnd));
       if (coordinated || /\b(?:append|add) (?:the |a |this )?(?:new )?line\s*$/i.test(before)
         || /\b(?:append|add)\s*$/i.test(before) && /^\s*(?:at|to) the end\b/i.test(after)
-        || introducesDocumentLine(before) || LAST_LINE.test(before)
+        || introducesDocumentLine(before, searching) || LAST_LINE.test(before)
         || (/(?:把|将)\s*$/.test(before) && /^\s*(?:这行)?(?:追加|添加|加|写入|输入)(?:到|至)/.test(after)
           && !SEARCH_CONTEXT.test(after.split(CLAUSE_BREAK, 1)[0]))) {
         lines.add(quote[0].slice(1, -1));
@@ -57,7 +66,7 @@ function candidates(task: string): Set<string> {
       }
     }
     for (const colon of masked.matchAll(/[：:]/g)) {
-      if (!introducesDocumentLine(masked.slice(0, colon.index))) continue;
+      if (!introducesDocumentLine(masked.slice(0, colon.index), searching)) continue;
       const rest = row.slice(colon.index + 1).trimStart();
       const quoted = rest.match(QUOTES)?.[0];
       if (quoted && rest.startsWith(quoted) && /^[。.!！]?$/.test(rest.slice(quoted.length))) {
@@ -67,6 +76,7 @@ function candidates(task: string): Set<string> {
       }
       break;
     }
+    searching = targetsSearch(masked, searching);
   }
   return lines;
 }
