@@ -127,7 +127,6 @@ vi.mock('../../../../src/host/hooks', () => ({
   }),
 }));
 
-import { readWakeLedgerRows } from '../../../../src/host/services/roleAssets/roleWakeLedger';
 import {
   wakeRole,
   recordRoleParticipation,
