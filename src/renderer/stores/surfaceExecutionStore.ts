@@ -194,6 +194,21 @@ function sessionsMatching(
 
 const TERMINAL_SURFACE_SESSION_STATES = new Set(['completed', 'failed']);
 
+/**
+ * Nobody drives this surface any more. A persisted record outlives the process that wrote it, so it is
+ * history whatever state it stopped in: "running" or "waiting for sign-in" only says where it was cut off.
+ */
+export function isEndedSurfaceSessionV1({ source, session }: RendererSurfaceSessionProjectionV1): boolean {
+  return source === 'persisted' || TERMINAL_SURFACE_SESSION_STATES.has(session.state);
+}
+
+function newestSurfaceFirst(left: RendererSurfaceSessionProjectionV1, right: RendererSurfaceSessionProjectionV1): number {
+  return right.updatedAt - left.updatedAt
+    || right.session.heartbeatAt - left.session.heartbeatAt
+    || right.session.startedAt - left.session.startedAt
+    || surfaceExecutionScopeKeyV1(right.scope).localeCompare(surfaceExecutionScopeKeyV1(left.scope));
+}
+
 function sessionOwnsScope(session: RendererSurfaceSessionProjectionV1): boolean {
   return session.session.conversationId === session.scope.conversationId
     && session.session.runId === session.scope.runId
@@ -219,12 +234,7 @@ export function selectSurfaceExecutionRunSessionV1(
       && sessionOwnsScope(candidate)
       && !(selector.excludeUserOpened && isUserOpenedSurfaceV1(candidate))
     ))
-    .sort((left, right) => (
-      right.updatedAt - left.updatedAt
-      || right.session.heartbeatAt - left.session.heartbeatAt
-      || right.session.startedAt - left.session.startedAt
-      || surfaceExecutionScopeKeyV1(right.scope).localeCompare(surfaceExecutionScopeKeyV1(left.scope))
-    ));
+    .sort(newestSurfaceFirst);
   const active = sessions.find((candidate) => (
     !TERMINAL_SURFACE_SESSION_STATES.has(candidate.session.state)
   ));
@@ -236,7 +246,7 @@ export function selectSurfaceExecutionRunSessionV1(
  *
  * 与 selectSurfaceExecutionRunSessionV1 的区别是它按 surface 类型收窄——会话里同时
  * 跑 computer surface 时，前者会把 computer 会话选出来，拿去开浏览器帧流就选错了对象。
- * 终态（completed/failed）一律不返回：浏览器现场不该给已经收工的会话继续开流。
+ * 终态（completed/failed）和重启后从盘上恢复的记录一律不返回：浏览器现场不该给已经收工的会话继续开流。
  */
 export function selectActiveBrowserSurfaceSessionV1(
   sessionsByScope: Record<string, RendererSurfaceSessionProjectionV1>,
@@ -252,17 +262,31 @@ export function selectActiveBrowserSurfaceSessionV1(
       && candidate.session.surface === 'browser'
       && !(options.managedOnly && candidate.session.provider.includes('relay'))
       && !(options.excludeUserOpened && isUserOpenedSurfaceV1(candidate))
-      && !TERMINAL_SURFACE_SESSION_STATES.has(candidate.session.state)
+      && !isEndedSurfaceSessionV1(candidate)
     ))
     .sort((left, right) => (
       Number(surfaceExecutionScopeKeyV1(right.scope) === options.selectedScope)
       - Number(surfaceExecutionScopeKeyV1(left.scope) === options.selectedScope)
       || (options.managedOnly ? Number(isUserOpenedSurfaceV1(left)) - Number(isUserOpenedSurfaceV1(right)) : 0)
-      || right.updatedAt - left.updatedAt
-      || right.session.heartbeatAt - left.session.heartbeatAt
-      || right.session.startedAt - left.session.startedAt
-      || surfaceExecutionScopeKeyV1(right.scope).localeCompare(surfaceExecutionScopeKeyV1(left.scope))
+      || newestSurfaceFirst(left, right)
     ))[0] ?? null;
+}
+
+/** The other half of selectActiveBrowserSurfaceSessionV1: the newest browser page this conversation left behind. */
+export function selectEndedBrowserSurfaceSessionV1(
+  sessionsByScope: Record<string, RendererSurfaceSessionProjectionV1>,
+  conversationId: string | null,
+  accepts: (candidate: RendererSurfaceSessionProjectionV1) => boolean = () => true,
+): RendererSurfaceSessionProjectionV1 | null {
+  return Object.values(sessionsByScope)
+    .filter((candidate) => (
+      candidate.scope.conversationId === conversationId
+      && sessionOwnsScope(candidate)
+      && candidate.session.surface === 'browser'
+      && isEndedSurfaceSessionV1(candidate)
+      && accepts(candidate)
+    ))
+    .sort(newestSurfaceFirst)[0] ?? null;
 }
 
 export const useSurfaceExecutionStore = create<SurfaceExecutionStoreState>()((set, get) => ({
@@ -314,8 +338,8 @@ export const useSurfaceExecutionStore = create<SurfaceExecutionStoreState>()((se
       };
       const openedKeptResultsByConversation = { ...state.openedKeptResultsByConversation };
       const opened = openedKeptResultsByConversation[conversationId];
-      const liveBrowsers = projection.sessions.filter(({ session }) => (
-        session.surface === 'browser' && !TERMINAL_SURFACE_SESSION_STATES.has(session.state)
+      const liveBrowsers = projection.sessions.filter((candidate) => (
+        candidate.session.surface === 'browser' && !isEndedSurfaceSessionV1(candidate)
       ));
       // A new agent browser owns the next result; a finished user link no longer covers a live page.
       if (opened && (liveBrowsers.some((session) => !isUserOpenedSurfaceV1(session))

@@ -1,61 +1,79 @@
 import { useEffect, useRef } from 'react';
-import type { BrowserWorkbenchState } from '../../hooks/useWorkbenchBrowserSession';
+import { useWorkbenchBrowserSession } from '../../hooks/useWorkbenchBrowserSession';
 import { getPersistedSurfaceTerminalFrame } from '../../services/surfaceExecutionClient';
-import { selectSurfaceExecutionRunSessionV1, useSurfaceExecutionStore } from '../../stores/surfaceExecutionStore';
+import { useSessionStore } from '../../stores/sessionStore';
+import {
+  selectActiveBrowserSurfaceSessionV1,
+  selectEndedBrowserSurfaceSessionV1,
+  useSurfaceExecutionStore,
+} from '../../stores/surfaceExecutionStore';
 import { isUserOpenedSurfaceV1, surfaceExecutionScopeKeyV1, type RendererSurfaceSessionProjectionV1 } from '../../utils/surfaceExecutionProjection';
+
+function browserPageOf(surface: RendererSurfaceSessionProjectionV1 | null) {
+  const target = surface?.session.activeTarget;
+  return target?.kind === 'browser' ? target : null;
+}
 
 /** Select display history only; this does not restore, resume, or control a browser. */
 function selectBrowserEndedSession(
   sessions: Record<string, RendererSurfaceSessionProjectionV1>,
   conversationId: string | null,
-  activeSessionId: string | null,
   managedUrl: string | undefined,
-  previous: RendererSurfaceSessionProjectionV1 | null,
+  remembered: RendererSurfaceSessionProjectionV1 | null,
 ): RendererSurfaceSessionProjectionV1 | null {
-  const display = selectSurfaceExecutionRunSessionV1(sessions, { conversationId });
-  if (display?.session.surface !== 'browser') return null;
-  if (!activeSessionId && (display.session.state === 'completed' || display.session.state === 'failed')) return display;
-  if (managedUrl && managedUrl !== 'about:blank') return null;
-  // An active user link can retain its page before the managed tab reports a URL.
-  // Only an explicit blank page should displace that target with restart history.
-  const target = display.session.activeTarget;
-  if (!managedUrl && activeSessionId === display.session.sessionId && isUserOpenedSurfaceV1(display)
-    && target?.kind === 'browser' && target.origin) return null;
-  const persisted = display.source === 'persisted' && !display.writable;
-  // A persisted running state describes the pre-crash process. Opening its panel
-  // can create a targetless user-browser placeholder whose snapshot replaces history.
-  if (!persisted && !isUserOpenedSurfaceV1(display)) return null;
-  if (!persisted && target?.kind === 'browser' && target.origin) return null;
-  const agent = selectSurfaceExecutionRunSessionV1(sessions, { conversationId, excludeUserOpened: true });
-  if (agent?.source === 'live' && agent.writable
-    && agent.session.state !== 'completed' && agent.session.state !== 'failed') return null;
-  const archived = Object.fromEntries(Object.entries(sessions).filter(([, candidate]) => (
-    candidate.session.surface === 'browser' && candidate.source === 'persisted' && !candidate.writable
-    && candidate.session.activeTarget?.kind === 'browser' && candidate.session.activeTarget.origin
-  )));
-  // Retain only the already displayed read-only history, scoped to this conversation.
-  if (previous?.scope.conversationId === conversationId && previous.source === 'persisted' && !previous.writable) {
-    archived[previous.session.sessionId] ??= previous;
-  }
-  return selectSurfaceExecutionRunSessionV1(archived, { conversationId }) ?? (persisted ? display : null);
+  const active = selectActiveBrowserSurfaceSessionV1(sessions, conversationId);
+  if (!active) return selectEndedBrowserSurfaceSessionV1(sessions, conversationId);
+  // A window the user opened may still be blank. Until it has a page, it must not displace the page
+  // restored after a restart, even when the window's own snapshot has already dropped that record.
+  const blank = isUserOpenedSurfaceV1(active) && !browserPageOf(active)?.origin
+    && (!managedUrl || managedUrl === 'about:blank')
+    && !selectActiveBrowserSurfaceSessionV1(sessions, conversationId, { excludeUserOpened: true });
+  if (!blank) return null;
+  return selectEndedBrowserSurfaceSessionV1(sessions, conversationId, (candidate) => (
+    candidate.source === 'persisted' && Boolean(browserPageOf(candidate)?.origin)
+  )) ?? (remembered?.source === 'persisted' ? remembered : null);
 }
 
-export function useBrowserEndedSession(conversationId: string | null, browser: BrowserWorkbenchState) {
-  const scene = useSurfaceExecutionStore((state) => selectBrowserEndedSession(
+/**
+ * What the browser panel shows for the current conversation, decided once. The tab strip and the
+ * browser view both read this, so the label, the address and the input lock cannot disagree.
+ */
+export function useBrowserScene() {
+  const browser = useWorkbenchBrowserSession();
+  const conversationId = useSessionStore((state) => state.currentSessionId);
+  const mine = browser.ownedByCurrentSession && !browser.managedTabIsOther ? browser : null;
+  const tab = mine?.managedSession.activeTab;
+  const ended = useSurfaceExecutionStore((state) => selectBrowserEndedSession(
     state.sessionsByScope,
     conversationId,
-    browser.browserSurfaceSessionId,
-    browser.ownedByCurrentSession && !browser.managedTabIsOther
-      ? browser.managedSession.activeTab?.url
-      : undefined,
+    tab?.url,
     conversationId ? state.endedBrowserByConversation[conversationId] ?? null : null,
   ));
   // The tab strip stays mounted when the browser view closes. Remember the
   // displayed scene once for both consumers, outside the render phase.
   useEffect(() => {
-    if (scene) useSurfaceExecutionStore.getState().rememberEndedBrowser(scene);
-  }, [scene]);
-  return scene;
+    if (ended) useSurfaceExecutionStore.getState().rememberEndedBrowser(ended);
+  }, [ended]);
+  const endedPage = browserPageOf(ended);
+  return {
+    browser,
+    ended,
+    // Ended targets carry no favicon, so the tab falls back to the globe.
+    page: ended ? {
+      title: endedPage?.title?.trim() || null,
+      url: endedPage?.origin?.trim() || null,
+      faviconUrl: null,
+    } : {
+      title: tab?.title || browser.browserSurfaceTitle || mine?.preview?.title || null,
+      url: tab?.url || browser.browserSurfaceOrigin || mine?.preview?.url || null,
+      faviconUrl: tab?.faviconUrl || null,
+    },
+    // History alone proves nothing about who is using the browser now. Hold input until the host
+    // answers, but only claim that another conversation has it when one does.
+    lock: !browser.ownedByCurrentSession ? 'foreign' as const
+      : ended && browser.ownershipPending ? 'pending' as const
+        : null,
+  };
 }
 
 export function useBrowserEndedFrame(terminalSurfaceSession: RendererSurfaceSessionProjectionV1 | null) {

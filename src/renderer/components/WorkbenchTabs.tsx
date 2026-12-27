@@ -41,8 +41,7 @@ import { useSessionStore } from '../stores/sessionStore';
 import { useI18n } from '../hooks/useI18n';
 import { unsavedCloseDialogCopy } from '../i18n/workbenchSurfaceCopy';
 import { useKeybindingsSettings } from '../hooks/useKeybindingsSettings';
-import { useWorkbenchBrowserSession } from '../hooks/useWorkbenchBrowserSession';
-import { useBrowserEndedSession } from './workbench/browserEndedSession';
+import { useBrowserScene } from './workbench/browserEndedSession';
 import { claimDesignCanvasForSession } from './design/designCanvasLaunch';
 import { ConfirmDialog } from './composites/ConfirmDialog';
 import { RailTabShell } from './composites/RailTabShell';
@@ -257,25 +256,8 @@ export const WorkbenchTabs: React.FC<{ children?: React.ReactNode; focusable?: b
   const artifactFollowEntries = useArtifactFollowStore((s) => s.entries);
   const clearArtifactFollowAttention = useArtifactFollowStore((s) => s.clearAttention);
   // 二期 N2：浏览器页签动态显示当前页标题（无页面回落「浏览器」）。
-  const browserSession = useWorkbenchBrowserSession();
-  const terminalSurfaceSession = useBrowserEndedSession(currentSessionId, browserSession);
-  const terminalTarget = terminalSurfaceSession?.session.activeTarget;
-  const terminalBrowserTarget = terminalTarget?.kind === 'browser' ? terminalTarget : null;
-  const shownManaged = !terminalSurfaceSession
-    && browserSession.ownedByCurrentSession && !browserSession.managedTabIsOther
-    ? browserSession
-    : null;
-  const shownTab = shownManaged?.managedSession.activeTab;
-  const browserTabLabel = terminalSurfaceSession
-    ? terminalBrowserTarget?.title?.trim() || t.workbenchTabs.browserLabel
-    : shownTab?.title || browserSession.browserSurfaceTitle
-      || shownManaged?.preview?.title || t.workbenchTabs.browserLabel;
-  const browserTabTitle = terminalSurfaceSession
-    ? terminalBrowserTarget?.origin?.trim() || t.workbenchTabs.browserTitle
-    : shownTab?.url || browserSession.browserSurfaceOrigin
-      || shownManaged?.preview?.url || t.workbenchTabs.browserTitle;
-  // Ended browser targets do not carry a favicon. RailTabShell supplies the globe.
-  const browserFaviconUrl = shownTab?.faviconUrl || null;
+  // 页签与浏览器画面读同一个现场，不可用时回落中性名称；图标失败由 RailTabShell 回落 Globe。
+  const { page: browserPage } = useBrowserScene();
   // 「＋」弹出层只列还没打开的视图；切换/关闭都在 tab 条上直接完成。
   const [menuOpen, setMenuOpen] = useState(false);
   const [pendingClose, setPendingClose] = useState<TabMeta | null>(null);
@@ -344,11 +326,11 @@ export const WorkbenchTabs: React.FC<{ children?: React.ReactNode; focusable?: b
     if (id === 'browser') {
       return {
         id,
-        label: browserTabLabel,
-        title: browserTabTitle,
+        label: browserPage.title || t.workbenchTabs.browserLabel,
+        title: browserPage.url || t.workbenchTabs.browserTitle,
         icon: Globe2,
         iconClassName: 'text-badge-success/80',
-        iconSrc: browserFaviconUrl,
+        iconSrc: browserPage.faviconUrl,
         isDirty: false,
       };
     }

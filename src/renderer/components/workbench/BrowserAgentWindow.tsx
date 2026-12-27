@@ -1,5 +1,5 @@
 import { DemoRecordingBar } from './DemoRecordingBar';
-import { useBrowserEndedFrame, useBrowserEndedSession } from './browserEndedSession';
+import { useBrowserEndedFrame, useBrowserScene } from './browserEndedSession';
 import { BrowserPageOverflowHint } from './BrowserPageOverflowHint';
 import { resolveBrowserEmptyText } from './browserAgentWindowEmptyText';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
@@ -17,10 +17,10 @@ import { useBackgroundTaskStore } from '../../stores/backgroundTaskStore';
 import { useI18n } from '../../hooks/useI18n';
 import { useLiveAgentPointer } from '../../hooks/useLiveAgentPointer';
 import { useSurfaceLiveFrames } from '../../hooks/useSurfaceLiveFrames';
-import { useWorkbenchBrowserSession } from '../../hooks/useWorkbenchBrowserSession';
 import { useSessionStore } from '../../stores/sessionStore';
 import { useAppshotsStore } from '../../stores/appshotsStore';
 import {
+  isEndedSurfaceSessionV1,
   selectActiveBrowserSurfaceSessionV1,
   useSurfaceExecutionStore,
 } from '../../stores/surfaceExecutionStore';
@@ -89,7 +89,7 @@ export const BrowserAgentWindow: React.FC = () => {
   const { t, language } = useI18n();
   const copy = t.workbenchTabs.agentWindow;
   const surfaceCopy = getSurfaceExecutionTranslations(language);
-  const browserSession = useWorkbenchBrowserSession();
+  const { browser: browserSession, ended: terminalSurfaceSession, page, lock } = useBrowserScene();
   const livePointer = useLiveAgentPointer('browser');
   const openLocalOpsPanel = useAppStore((state) => state.openLocalOpsPanel);
   const workingDirectory = useAppStore((state) => state.workingDirectory);
@@ -107,11 +107,7 @@ export const BrowserAgentWindow: React.FC = () => {
 
   const openAdvancedPanel = useCallback(() => openLocalOpsPanel('desktop'), [openLocalOpsPanel]);
 
-  const {
-    managedSession, preview, ownedByCurrentSession: sessionOwned,
-    browserSurfaceSessionId, browserSurfaceTitle, browserSurfaceOrigin,
-  } = browserSession;
-  const terminalSurfaceSession = useBrowserEndedSession(currentSessionId, browserSession);
+  const { managedSession, browserSurfaceSessionId } = browserSession;
   const endedTask = useBackgroundTaskStore(store => store.tasks.find(item => item.id === terminalSurfaceSession?.session.runId));
   const endedState = terminalSurfaceSession?.session.state;
   const endedOutcome = endedState === 'completed' && endedTask ? endedBrowserLabel(endedTask, surfaceCopy)
@@ -128,32 +124,28 @@ export const BrowserAgentWindow: React.FC = () => {
     state.sessionsByScope, currentSessionId, { selectedScope: state.selectedBrowserScope, managedOnly: true },
   ));
   const selectedTarget = selectedSurface?.session.activeTarget;
-  const matchesTab = !browserSession.managedTabIsOther;
   // User input still routes by conversation. When two physical windows are active
   // this route cannot safely address either, even if the stream identifies one.
   const ambiguousWindow = useSurfaceExecutionStore(state => {
     if (selectedTarget?.kind !== 'browser') return false;
-    return Object.values(state.sessionsByScope).some(({ scope, session }) =>
-      scope.conversationId === currentSessionId && session.surface === 'browser'
-      && !session.provider.includes('relay') && session.state !== 'completed' && session.state !== 'failed'
-      && session.activeTarget?.kind === 'browser' && session.activeTarget.browserInstanceId !== selectedTarget.browserInstanceId);
+    return Object.values(state.sessionsByScope).some((candidate) => {
+      const { scope, session } = candidate;
+      return scope.conversationId === currentSessionId && session.surface === 'browser'
+      && !session.provider.includes('relay') && !isEndedSurfaceSessionV1(candidate)
+      && session.activeTarget?.kind === 'browser' && session.activeTarget.browserInstanceId !== selectedTarget.browserInstanceId;
+    });
   });
-  const ownedByCurrentSession = sessionOwned && !ambiguousWindow;
+  const ownedByCurrentSession = !lock && !ambiguousWindow;
   // Both block input, for different reasons: only the first is about another conversation.
-  const restriction = !sessionOwned
+  const restriction = lock === 'foreign'
     ? { kind: 'foreign' as const, title: copy.foreignSessionTitle, hint: copy.foreignSessionHint }
     : ambiguousWindow
       ? { kind: 'parallel' as const, title: copy.parallelWindowTitle, hint: copy.parallelWindowHint }
       : null;
-  const managedUrl = matchesTab ? managedSession.activeTab?.url || preview?.url || null : null;
-  const managedTitle = matchesTab ? managedSession.activeTab?.title || preview?.title || null : null;
-  const running = !terminalSurfaceSession && (Boolean(browserSurfaceSessionId) || managedSession.running);
-  const activeTitle = terminalSurfaceSession ? terminalBrowserTarget?.title ?? null
-    : managedTitle || (browserSurfaceSessionId ? browserSurfaceTitle : null);
-  // 有机跨域跳转（如 baidu → wappass）后 managedUrl 与 surface origin 不同源是正常的
+  const running = !terminalSurfaceSession && lock !== 'foreign' && (Boolean(browserSurfaceSessionId) || managedSession.running);
+  // 有机跨域跳转（如 baidu → wappass）后 managed URL 与 surface origin 不同源是正常的
   // （同一扇窗），必须回写完整 URL；surface origin 只在 managed 空时兜底。
-  const activeUrl = terminalSurfaceSession ? terminalBrowserTarget?.origin ?? null
-    : managedUrl || (browserSurfaceSessionId ? browserSurfaceOrigin : null);
+  const { title: activeTitle, url: activeUrl } = page;
   const pointerEvent = ambiguousWindow ? null : livePointer.event || livePointer.lastEvent;
   const modeLabel = browserSurfaceSessionId || browserSession.mode === 'managed'
     ? copy.modeManaged
