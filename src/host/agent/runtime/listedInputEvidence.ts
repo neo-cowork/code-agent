@@ -333,7 +333,7 @@ function touchesListedFiles(sentence: string, line: { listing: boolean; introduc
 /** 不带「页面」二字、说的是另一份现成的东西：「旧版」「原件」「上一版」「之前那两份」。 */
 const OTHER_COPY = String.raw`(?:(?:[旧老原初底]|[上前先][一两几]|(?:[旧老]|先前|之前|以前|早先|原先|原来|最初|当初)的?[那这]?[一两几]?)(?:版本?|稿子?|件|份(?!额))|[旧老]的(?=也|都|要|同|照|一|用|加|换|改)|\b(?:old|older|previous|earlier|original|former)\s+(?:versions?|cop(?:y|ies)|drafts?|ones?)\b|\boriginals\b)`;
 /** 点明是来源的那几页：「源页面」「原来的文件」「原来那两个」。光说「页面」要看另一份产出是什么，不在里面。 */
-const SOURCE_PAGES = String.raw`(?:(?:来?源|原(?:始|有|[来先]的?)?|输入|[现已]有|[旧老])的?\s*(?:页面|网页|文件|页(?![眉脚码面]))|(?:原[来先]|[旧老])的?[那这]?${MANY}|[那这]${MANY}(?=也|都|同样|一样|要|照)|${OTHER_COPY}|\b(?:source|original|input|existing|old)\s+(?:pages?|files?)\b)`;
+const SOURCE_PAGES = String.raw`(?:(?:来?源|原(?:始|有|[来先]的?)?|输入|[现已]有|[旧老])的?\s*(?:页面|网页|文件|页(?![眉脚码面]))|(?:原[来先]|[旧老])的?[那这]?${MANY}|[那这]${MANY}(?=也|都|同样|一样|要|照)|(?:那(?:${MANY}|几?份)|这[两二三几\d]+份)(?!报告|周报|文档|汇总)|${OTHER_COPY}|\b(?:source|original|input|existing|old)\s+(?:pages?|files?)\b)`;
 const SOURCE_PAGES_RE = new RegExp(SOURCE_PAGES, 'iu');
 /**
  * 一段话，原文不动。aside 是括号里、引号里的，before 是它前面紧挨着的话；
@@ -389,7 +389,7 @@ function demandsOnSources(span: Span, names: RegExp): boolean {
   const pages = `(?:${sources.source}|${DEFINITE_PAGES})`;
   const mention = compile(pages, 'iu').exec(text);
   // 只剩页名、尾巴上留着空格：原话是「原来那两个不要改」，保护说明已经去掉了。
-  if (!mention || isPlain(withoutNames(text)) || (/\s$/u.test(text) && ONLY_NAMES_PAGES_RE.test(text.replace(BULLET_RE, '').replace(/^[\s*`>]+/u, '')))) return false;
+  if (!mention || isPlain(withoutNames(text)) || (/\s$/u.test(text) && ONLY_NAMES_PAGES_RE.test(text.replace(BULLET_RE, '').replace(/^[\s*`>]+/u, '').replace(/[也都]\s+$/u, '')))) return false;
   const [ahead, behind] = [text.slice(0, mention.index), text.slice(mention.index + mention[0].length)];
   // 「源文件」「源文件都在工作区里」「Source pages for the weekly report」只是名目；后面还有别的话就接着看。
   const beyondLabel = labelText(behind).replace(EXISTING_RE, ' ').replace(/^\s*for\s+(?:the|this|our|your)\s+(?:\w+\s+){0,2}(?:report|digest|summary)\b/iu, ' ');
@@ -407,9 +407,9 @@ function demandsOnSources(span: Span, names: RegExp): boolean {
 }
 
 /** 「旧版也加」「a 和 b 同样处理」「两份都加」：除了刚说的，还要给另一样东西做。 */
-const ALSO_RE = new RegExp(String.raw`^(.*?)(?:也|同样|照样|一并|同步|(?<=${COUNT}\s*)都|(?<=俩|两者|两边|二者)都|\b(?:too|also|as\s+well|likewise)\b)(.*)$`, 'iu');
+const ALSO_RE = new RegExp(String.raw`^\s*(?:同时|另外|而且|并且?|还有)?\s*(.*?)(?:也|同样|照样|一并|同步|(?<=${MANY}\s*)都|(?<=俩|两者|两边|二者)都|\b(?:too|also|as\s+well|likewise)\b)(.*)$`, 'iu');
 /** 新报告自己身上的东西：位置、版式、小节、里面的内容，或者在哪儿看它。 */
-const ON_NEW_REPORT_RE = new RegExp(String.raw`${LOOK}|新|报告|周报|成品|[顶底](?:部|端)|[左右上下](?:部|侧|边|角|方|面)|中间|开头|末尾|结尾|首屏|电脑|平板|小屏|大屏|打印|小?节|段落|行距|表格|表头|图[片表标]|栏|板块|卡片|字|正文|链接|内容|日期|单位|语言|语气|文案|风格|主题|整体|篇幅|每|各|概览|总览|目录|部门|\b(?:report|section|table|chart|mobile|header|footer|title)s?\b`, 'iu');
+const ON_NEW_REPORT_RE = new RegExp(String.raw`${LOOK}|新|报告|周报|成品|[顶底](?:部|端)|[左右上下](?:部|侧|边|角|方|面)|中间|开头|末尾|结尾|首屏|电脑|平板|小屏|大屏|打印|小?节|小结|结论|部分|段落|行距|表格|表头|图[片表标例]|栏|板块|卡片|字|正文|链接|内容|日期|单位|语言|语气|文案|风格|主题|整体|篇幅|每|各|概览|总览|目录|部门|\b(?:report|section|table|chart|mobile|header|footer|title)s?\b`, 'iu');
 
 /** 一条要求：一行，加上它下面缩进更深的行和引用行。 */
 function itemsOf(text: string): string[] {
@@ -426,16 +426,29 @@ function itemsOf(text: string): string[] {
   return items;
 }
 
+/** 「也加」「同样处理」：没说加什么、怎么处理，只能接着上一条说。「也写两句」自己说全了，不算。 */
+const ELLIPTIC_RE = /^(?:都|要|得|需要?|请|一样|同样)*(?:加|放|改|换|做|用|套用?|有|来|弄|调|照做|处理|更新|写)?(?:上|好|掉|一下|一[个份遍]|进去)*[\s*`）)」”"]*$/u;
+/** 「a 和 b」「交上来的那些」「甲乙两份」「上次给你的」：指的是现成的东西。 */
+const SEVERAL_THINGS_RE = /(?:[那这][些边]|[个份件的])\s*$|^[\s*`>-]*[a-z](?:\s*(?:[和与、,及]|and)\s*[a-z])*\s*$/iu;
+
 /**
- * 版式说明算在新报告头上，前提是那一条只在说新报告。同一条里还要给别的东西也做一份，又认不出那是新报告上的，
- * 就可能是来源页面的另一种叫法（「旧版」「原件」），叫法列不完，按说不准处理。
+ * 版式说明算在新报告头上，前提是它只在说新报告。同一条里、紧接着的一条里还要给别的东西也做一份，又认不出那是新报告上的，
+ * 就可能是来源页面的另一种叫法，叫法列不完，按说不准处理。
  */
-function layoutReachesElsewhere(item: string): boolean {
+function layoutReachesElsewhere(item: string, previous = ''): boolean {
+  const saysWhere = (span: Span) => PAGE_SPOT_FIRST_RE.test(span.text);
+  const isLayout = (span: Span) => span.kind === 'layout' || saysWhere(span);
   const spans = item.split('\n').flatMap(spansOf);
-  if (!spans.some((span) => span.kind === 'layout' || PAGE_SPOT_FIRST_RE.test(span.text))) return false;
+  const sameItem = spans.some(isLayout);
+  const nextItem = !sameItem && previous.split('\n').flatMap(spansOf).some(isLayout);
   return spans.some((span) => {
-    const [, who = '', what = ''] = (span.kind === 'layout' || PAGE_SPOT_FIRST_RE.test(span.text) ? undefined : ALSO_RE.exec(span.text)) ?? [];
-    return /[\p{L}\d]/u.test(who) && !ON_NEW_REPORT_RE.test(who) && !READ_OR_REPORTED_RE.test(what);
+    const [, who = '', what = ''] = (saysWhere(span) ? undefined : ALSO_RE.exec(span.text)) ?? [];
+    // 「那两份也不要动」去掉保护说明后只剩「那两份也」加一个空格。
+    if (/^\s+$/u.test(what) || !/[\p{L}\d]/u.test(who) || ON_NEW_REPORT_RE.test(who) || READ_OR_REPORTED_RE.test(what)) return false;
+    const several = SEVERAL_THINGS_RE.test(who);
+    // 「单价也标出来」「时间也写清楚」是报告里要写的内容。
+    if (!several && /^(?:都|要|得)*[标写列注]/u.test(what)) return false;
+    return sameItem || ((nextItem || several) && ELLIPTIC_RE.test(what));
   });
 }
 
@@ -616,7 +629,7 @@ export function findReadOnlyListedInputs(input: {
   const said = unquoteNames(withoutProtections(input.request)).replace(/—{2,}/gu, ' —— ').replace(/(?<=\S)[^\S\n]{2,}/gu, ' ');
   // 先在原文上看有没有点明来源页面的要求，再清理版式说明和引号；反过来做，要求会先被清掉。
   const existingNames = new RegExp(existing.map((name) => escapeRegExp(basename(name))).join('|'), 'iu');
-  if (itemsOf(said).some(layoutReachesElsewhere) || said.split('\n').some((line) => spansOf(line).some((span) => demandsOnSources(span, existingNames)))) return none;
+  if (itemsOf(said).some((item, index, items) => layoutReachesElsewhere(item, items[index - 1])) || said.split('\n').some((line) => spansOf(line).some((span) => demandsOnSources(span, existingNames)))) return none;
   const lines = said.replace(QUOTED_RE, (quoted) => (quoted.match(FILE_NAME_RE) || asksToChangePages(quoted) ? quoted : ONLY_NAMES_PAGES_RE.test(quoted.slice(1, -1)) ? quoted.slice(1, -1) : ' '))
     .split('\n').map((line) => line.replace(/^(\s{0,8})\s*/u, '$1').replace(/(?<=\S)\s{2,}/gu, ' '));
   const filled = lines.filter((line) => line.trim());

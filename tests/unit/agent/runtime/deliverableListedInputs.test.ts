@@ -1503,6 +1503,12 @@ describe('a demand that names the source pages survives the clean-up of layout n
     '要求：\n- 原件的配色也换掉。',
     '要求：\n- 结尾附一段总结（之前那两份也加）。',
     '要求：\n- 页面背景用深色 (the previous versions need it too).',
+    '要求：\n- 页面顶部加上导航\n- a 和 b 也加。',
+    '要求：\n- 页面顶部加上导航\n- 甲乙两份也加。',
+    '要求：\n- 页面顶部加上导航——x 和 y 也弄。',
+    '要求：\n- 结尾附一段总结（上次给你的也同样处理）。',
+    '要求：\n- 结尾附一段总结（交上来的那些也加）。',
+    '用户要求"交上来的那两份用深色"。',
   ])('another copy that is not called a page is still a source: %s', async (said) => {
     const result = await gate(ask('report.html', said), ['a.html', 'b.html'], ['report.html']);
 
@@ -1520,6 +1526,13 @@ describe('a demand that names the source pages survives the clean-up of layout n
     '开头写概览（跨两个页面的关键结论）',
     '参考旧版的结构',
     '最后概述两个页面各自的核心要点',
+    '销售部分写三条（客服也一样）',
+    '页面顶部加上导航，小结部分也放一个',
+    '页面顶部加上导航（单价也标出来）',
+    '这份周报用深色',
+    '页面顶部加上导航（a 和 b 也不要动）',
+    '页面顶部加上导航，那两份也不要改',
+    '忠于原文数据：12 单、86 万，一个都不能错',
   ])('using what the sources say in the report is not a change to them: %s', async (said) => {
     const result = await gate(ask('report.html', `要求：\n- ${said}。`), ['a.html', 'b.html'], ['report.html']);
 
