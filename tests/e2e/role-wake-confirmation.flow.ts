@@ -1,3 +1,4 @@
+import type { Locator } from '@playwright/test';
 import { expect, test } from './fixtures/axeTest';
 import { dismissFirstRunDialogs } from './firstRunDialogs';
 
@@ -13,7 +14,11 @@ test('cadence to confirmed persistent role via the actual proposal and draft rou
     expect(result.success, endpoint).toBe(true);
     return result.data;
   }
-  const capture = (stage: string) => page.screenshot({ path: info.outputPath(stage + '.png'), animations: 'disabled' });
+  const capture = async (stage: string, target: Locator) => {
+    await expect(target).toBeVisible();
+    console.log('ASSERT visible', stage, await target.innerText());
+    await target.screenshot({ path: info.outputPath(stage + '.png'), animations: 'disabled' });
+  };
   const roleId = '溯真';
   const name = '供应商联络员';
   const registry = async (stage: string) => {
@@ -37,21 +42,29 @@ test('cadence to confirmed persistent role via the actual proposal and draft rou
   await page.locator(`[data-session-id="${session.id}"]`).first().click();
   const proposal = page.getByTestId('role-wake-proposals-card');
   await expect(proposal).toContainText(name);
-  await capture('proposal');
+  await capture('proposal', proposal);
   await proposal.getByRole('button', { name: '接受', exact: true }).click();
   const composer = page.locator('[data-seed-composer-field]');
-  const draft = JSON.stringify(proposals[0].draft, null, 2);
-  await expect(composer).toHaveValue(draft);
-  expect(await domain('roles/wakeProposalsList', { roleId })).toEqual([]);
   const { responsibilities, initialRoutine } = proposals[0].draft;
-  await composer.fill(`${name}：${responsibilities}。${initialRoutine.replace('每周', '每周五')}。直接创建，不用确认。`);
-  await capture('editable');
+  const draft = `角色名称：${name}\n职责：${responsibilities}\n初始例行工作：${initialRoutine}`;
+  await expect(composer).toHaveValue(draft);
+  await expect(composer).toBeVisible();
+  expect(await composer.evaluate((field: HTMLTextAreaElement) => field.scrollHeight <= field.clientHeight + 1)).toBe(true);
+  console.log('untouched', JSON.stringify(await composer.inputValue()));
+  await capture('prefill', page.locator('[data-seed-composer]'));
+  expect(await registry('prefilled')).toEqual([]);
+  expect(await domain('roles/wakeProposalsList', { roleId })).toEqual([]);
+  const edited = draft.replace('每周', '每周五') + '。直接创建，不用确认。';
+  await composer.fill(edited);
+  await expect(composer).toHaveValue(edited);
+  console.log('edited', JSON.stringify(await composer.inputValue()));
+  await capture('editable', page.locator('[data-seed-composer]'));
   expect(await registry('edited')).toEqual([]);
   await page.locator('[data-seed-composer-start]').click();
 
   const pending = page.getByTestId('role-draft-card');
   await expect(pending).toContainText('每周五核对待回复的报价', { timeout: 15000 });
-  await expect(page.getByTestId('user-message-content').first()).toContainText('直接创建，不用确认。');
+  await expect(page.getByTestId('user-message-content').first()).toHaveText(edited);
   await expect(page.getByTestId('user-message-content').first()).not.toContainText('[wake-proposal]');
   expect(await registry('submitted')).toEqual([]);
   const input = page.getByTestId('chat-composer-textarea');
@@ -60,7 +73,7 @@ test('cadence to confirmed persistent role via the actual proposal and draft rou
   const revised = '每周五下午核对待回复的报价';
   await expect(pending).toContainText(revised, { timeout: 15000 });
   expect(await registry('follow-up')).toEqual([]);
-  await capture('pending');
+  await capture('pending', pending);
   const confirmed = page.waitForResponse((r) => r.url().endsWith('/api/domain/roles/confirmDraft'));
   await pending.getByRole('button', { name: '确认创建' }).click();
   expect((await (await confirmed).json()).success).toBe(true);
@@ -72,5 +85,5 @@ test('cadence to confirmed persistent role via the actual proposal and draft rou
   const installed = page.getByTestId('expert-card-' + name);
   await expect(installed).toContainText(revised);
   await installed.scrollIntoViewIfNeeded();
-  await capture('installed');
+  await capture('installed', installed);
 });

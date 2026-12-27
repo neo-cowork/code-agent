@@ -1,5 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { Loader2, Target, X } from 'lucide-react';
+import { Textarea } from '../../../primitives/Textarea';
+import type { Translations } from '../../../../i18n';
 import { useI18n } from '../../../../hooks/useI18n';
 import { WAKE_CREATE_ROLE_PREFIX } from '@shared/contract/roleAssets';
 import { IPC_DOMAINS } from '@shared/ipc';
@@ -27,6 +29,24 @@ export function getBareSeedComposerKind(raw: string): SeedComposerKind | null {
   return match ? match[1] as SeedComposerKind : null;
 }
 
+function formatWakeDraft(payload: string, copy: Translations['roleWakeProposals']): string {
+  if (!payload.trimStart().startsWith('{')) return payload;
+  try {
+    const { name, responsibilities, initialRoutine } = JSON.parse(payload) as Record<string, unknown>;
+    if (typeof name !== 'string' || !name.trim()
+      || typeof responsibilities !== 'string' || !responsibilities.trim()
+      || typeof initialRoutine !== 'string' || !initialRoutine.trim()) return '';
+    return [
+      copy.roleName + copy.separator + name,
+      copy.responsibilities + copy.separator + responsibilities,
+      copy.initialRoutine + copy.separator + initialRoutine,
+    ].join('\n');
+  } catch {
+    // A broken structured seed must not leak its wire format into the editor.
+    return '';
+  }
+}
+
 export const SeedComposerCard: React.FC<SeedComposerCardProps> = ({
   kind,
   title,
@@ -38,7 +58,9 @@ export const SeedComposerCard: React.FC<SeedComposerCardProps> = ({
 }) => {
   const { t } = useI18n();
   const wakeProposal = kind === 'role' && initialText.startsWith(WAKE_CREATE_ROLE_PREFIX);
-  const [text, setText] = useState(() => wakeProposal ? initialText.slice(WAKE_CREATE_ROLE_PREFIX.length) : initialText);
+  const [text, setText] = useState(() => wakeProposal
+    ? formatWakeDraft(initialText.slice(WAKE_CREATE_ROLE_PREFIX.length), t.roleWakeProposals)
+    : initialText);
   const [expertCount, setExpertCount] = useState<number | null>(null);
   const canStart = text.trim().length > 0 && !submitting;
 
@@ -74,8 +96,9 @@ export const SeedComposerCard: React.FC<SeedComposerCardProps> = ({
         </button>
       </div>
       <div className="mt-2.5 space-y-2">
-        <textarea
+        <Textarea
           data-seed-composer-field
+          aria-label={title}
           value={text}
           onChange={(event) => setText(event.target.value)}
           onKeyDown={(event) => {
@@ -85,7 +108,8 @@ export const SeedComposerCard: React.FC<SeedComposerCardProps> = ({
             }
           }}
           placeholder={placeholder}
-          rows={2}
+          autoResize={wakeProposal}
+          rows={wakeProposal ? 3 : 2}
           autoFocus
           className="w-full resize-none rounded border border-badge-info/30 bg-zinc-800 px-2 py-1 text-xs text-zinc-200 outline-hidden focus:border-badge-info/50"
         />

@@ -167,7 +167,9 @@ test('accepting a wake proposal opens a new role session with an editable draft'
   await card.getByRole('button', { name: '接受', exact: true }).click();
 
   const composer = page.locator('[data-seed-composer-field]');
-  await expect(composer).toHaveValue(draft);
+  await expect(composer).toHaveValue(
+    '角色名称：Vendor Liaison\n职责：Track vendor quotes\n初始例行工作：Review outstanding quotes each Friday',
+  );
   await expect(page.locator('[data-current-session-id]').first()).not.toHaveAttribute('data-current-session-id', expertSession);
   await expect(card).toHaveCount(0);
 });

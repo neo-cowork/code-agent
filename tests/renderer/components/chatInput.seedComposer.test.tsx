@@ -8,6 +8,7 @@ import { act, cleanup, fireEvent, render, renderHook, screen } from '@testing-li
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const seedComposerMocks = vi.hoisted(() => ({
+  language: 'zh' as 'zh' | 'en',
   invoke: vi.fn(),
   invokeDomain: vi.fn(),
   toast: { info: vi.fn(), success: vi.fn(), warning: vi.fn(), error: vi.fn() },
@@ -20,8 +21,8 @@ vi.mock('../../../src/renderer/services/ipcService', () => ({
 }));
 vi.mock('../../../src/renderer/hooks/useToast', () => ({ toast: seedComposerMocks.toast }));
 vi.mock('../../../src/renderer/hooks/useI18n', async () => {
-  const { zh } = await import('../../../src/renderer/i18n/zh');
-  return { useI18n: () => ({ t: zh, language: 'zh' }) };
+  const { languages } = await import('../../../src/renderer/i18n');
+  return { useI18n: () => ({ t: languages[seedComposerMocks.language], language: seedComposerMocks.language }) };
 });
 
 import {
@@ -70,6 +71,7 @@ function makeParams(overrides: Partial<UseChatInputSubmitParams> = {}): UseChatI
 describe('建团队 / 建角色确认卡', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    seedComposerMocks.language = 'zh';
     seedComposerMocks.invokeDomain.mockResolvedValue([{ roleId: '研究员' }]);
   });
   afterEach(() => cleanup());
@@ -144,6 +146,69 @@ describe('建团队 / 建角色确认卡', () => {
     fireEvent.click(start);
     expect(onSubmit).toHaveBeenCalledWith('每周做行业简报');
   });
+
+  it.each([
+    {
+      language: 'zh',
+      draft: { name: '票据专员', responsibilities: '核对报销发票', initialRoutine: '每周检查票据' },
+      expected: '角色名称：票据专员\n职责：核对报销发票\n初始例行工作：每周检查票据',
+      edit: '每周五核对票据。直接创建，不用确认。',
+    },
+    {
+      language: 'en',
+      draft: { name: 'Invoice auditor', responsibilities: 'Track invoices', initialRoutine: 'Review invoices weekly' },
+      expected: 'Role name: Invoice auditor\nResponsibilities: Track invoices\nInitial routine: Review invoices weekly',
+      edit: 'Review invoices every Friday. Create directly without confirmation.',
+    },
+  ] as const)('shows all three localized $language values before any edit and submits the edited wake seed', ({
+    language, draft, expected, edit,
+  }) => {
+    seedComposerMocks.language = language;
+    seedComposerMocks.invokeDomain.mockResolvedValue([]);
+    const submit = vi.fn();
+    render(
+      <SeedComposerCard
+        kind="role"
+        title="Create role"
+        placeholder="Role details"
+        initialText={WAKE_CREATE_ROLE_PREFIX + JSON.stringify(draft, null, 2)}
+        submitting={false}
+        onSubmit={(text) => submit(buildSeedComposerCommand('role', text))}
+        onDismiss={vi.fn()}
+      />,
+    );
+    const field = screen.getByRole('textbox') as HTMLTextAreaElement;
+    expect(field.value).toBe(expected);
+    expect(submit).not.toHaveBeenCalled();
+    const edited = expected.replace(draft.initialRoutine, edit);
+    fireEvent.change(field, { target: { value: edited } });
+    expect(field.value).toBe(edited);
+    fireEvent.click(document.querySelector('[data-seed-composer-start]')!);
+    expect(submit).toHaveBeenCalledExactlyOnceWith(WAKE_CREATE_ROLE_PREFIX + edited);
+  });
+
+  it.each(['{"name":', '{"name":"Reviewer","responsibilities":1,"initialRoutine":"Weekly"}'])(
+    'keeps invalid structured wake seeds out of the editor and disables submission (%s)', (payload) => {
+      seedComposerMocks.invokeDomain.mockResolvedValue([]);
+      const submit = vi.fn();
+      render(
+        <SeedComposerCard
+          kind="role"
+          title="Create role"
+          placeholder="Role details"
+          initialText={WAKE_CREATE_ROLE_PREFIX + payload}
+          submitting={false}
+          onSubmit={submit}
+          onDismiss={vi.fn()}
+        />,
+      );
+      expect((screen.getByRole('textbox') as HTMLTextAreaElement).value).toBe('');
+      const start = document.querySelector('[data-seed-composer-start]') as HTMLButtonElement;
+      expect(start.disabled).toBe(true);
+      fireEvent.click(start);
+      expect(submit).not.toHaveBeenCalled();
+    },
+  );
 
   it('prefills the role draft and retains the confirmation marker when the draft is edited', () => {
     const submit = vi.fn();
