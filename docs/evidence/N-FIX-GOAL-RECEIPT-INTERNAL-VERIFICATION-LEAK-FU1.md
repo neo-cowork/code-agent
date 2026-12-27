@@ -363,3 +363,309 @@ npx vitest run --maxWorkers=2 tests/unit/agent tests/unit/cli/cliDatabaseMessage
 - [ ] Mini mq-focus, G1 and all six live sessions.
 - [ ] Full fast gate downstream on delivered HEAD. The single private-input probe returned MISSING.
 - [ ] Final CI including typecheck and queue-managed prompt gate.
+
+## Rework r4 (2026-12-27)
+
+Six live weekly-report sessions ran on mini on the installed slot 2 package, three per language. In both languages the reviewer got a real HTTP 401, the host emitted `GOAL_RELEASED_REVIEW_UNAVAILABLE`, and the receipt in the same session showed the localized sentence. The whole-chat scans found no leak, so no product code changed in this round. Build under test: `babe28ef49676500aa4b04ec56c8f698be326fa8`. The commits after it contain evidence only.
+
+"Last verification" line: the earlier fix removed the `最后一次验证：` / `Last verification:` prefix together with the raw text behind it. The visible line is now the summary, the detail and the check line on the receipt. The code needs no parameters. `reason` in the event holds only `code` and `modelText`, and the renderer reads only `code`.
+
+| # | UI | Scenario | Session | Host event | Visible line on the receipt | Draft from the button (0 runs sent by the click) | Manual send and reply |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 1 | zh | A · reviewer 401 (fault injection) | `session_1798390101295_3c973415` | gate 2 `not_run`, `goal_complete` `GOAL_RELEASED_REVIEW_UNAVAILABLE`, 1 refusal | AI 评审没能运行，有些要求还没核对。可以让 Neo 再核对一次；一直不行的话，请检查模型设置。自动检查没有运行，本次结果未经自动核对，请你自己确认一下。 | 请对照我的目标，再核对一遍刚才的结果，告诉我哪些达到了要求、哪些还没有。 | Sent. Neo listed what meets the goal and what does not. |
+| 2 | en | A · reviewer 401 (fault injection) | `session_1798390237655_492ddee5` | gate 2 `not_run`, `goal_complete` `GOAL_RELEASED_REVIEW_UNAVAILABLE`, 1 refusal | The AI review couldn't run, so some requirements haven't been checked. Ask Neo to check again. If it keeps failing, check your model settings. No automatic check was run, so this result hasn't been verified. Please look it over yourself. | Please check the result against my goal again and tell me what meets it and what doesn't. | Sent. Neo answered with "Meets the goal" and "Doesn't fully meet / debatable". |
+| 3 | zh | B · failed check (real) | `session_1798389953698_afbd8192` | gate 1 `exhausted_release`, `goal_complete` `GOAL_RELEASED_CHECK_FAILED` | 自动检查没有通过，结果可能还有问题，请先确认再使用。 | 请接着修还没达到要求的部分，修好后再核对一遍，告诉我结果。 | Sent. Neo used a background task, then reported the re-check. |
+| 4 | en | B · failed check (real) | `session_1798390159854_2407ec2c` | gate 1 `exhausted_release`, `goal_complete` `GOAL_RELEASED_CHECK_FAILED` | The automatic check didn't pass. There may still be problems, so review the result before using it. | Please keep fixing what doesn't meet the goal yet, check it again, and tell me the result. | Sent. Neo used a background task, then reported "Re-checked and confirmed." |
+| 5 | zh | C · passing file (real) | `session_1798389872943_511f8179` | gate 1 `passed`, `goal_complete` with no code | 自动检查已通过。 Neo's message: weekly-summary.md 已做好。 | No failure, so no button | Not applicable |
+| 6 | en | C · passing file (real) | `session_1798390161353_924ff864` | gate 1 `passed`, `goal_complete` with no code | The automatic check passed. Neo's message: weekly-summary.md is ready. | No failure, so no button | Not applicable |
+
+All six rows ran on commit `babe28ef49`, slot 2. None of the six was left out. Two further zh attempts are kept in the output directory and are not counted above:
+
+- zh B, first attempt (`session_1798389871446_5dd6ca65`): route miss. The evidence gate bounced the model twice, so the prescribed 12 turns ran out and the goal ended as `GOAL_ABORT_TURN_LIMIT`. I repeated the same prompt twice in parallel. Both sessions reached `exhausted_release` (row 3 and `session_1798389955284_6af9b160`).
+- zh A, first attempt (`session_1798390020519_cd058b0d`): my relay passed the client's `transfer-encoding` header to `fetch`, which rejected 27 requests with 502. That run also showed the right code and copy, but the main model was disturbed, so it does not count. I fixed the relay and repeated the session. Row 1 has 15 forwarded requests, 1 refusal and 0 relay errors. The en relay also carried the end of row 4's background follow-up, so its forwarded count of 25 covers both. It has 1 refusal and 0 relay errors.
+
+### Preflight
+
+| Probe | Capability | Result |
+| --- | --- | --- |
+| Slot 2 before the build | dev-slots, dev-slot-commit | Package `1ee942b`, not this branch, slot not running. Rebuilt with `bash scripts/run-dev-slot.sh 2 --background`. |
+| Slot 2 after the build | dev-slot-commit | Package `babe28e`, branch `mq/fix-goal-receipt-internal-verification-leak-fu1`, `dirty: false`. The running process reported the full `babe28ef49…` commit on `/api/health/detail`, and the served and packaged renderer were both `assets/index-BhxFT-Cd.js`. |
+| Dogfood upstream | headless-web-build | HTTP 200 from `neohorse-1.5-flash-preview` in 627 ms |
+| Fixture and runner | headless-web-build | `项目周报.md` 659 bytes. `neo-realrun.mjs` passes the syntax check. |
+| neo-drive, computer-use | neo-drive, computer-use | Listed as passing. Not used: every step is reachable through the package's own web UI. |
+
+How the runs were driven: one `--isolated-home` per language, launched by `run-dev-slot.sh 2 --open-only --background`, so slot 2's own data stayed out of the runs. The homes held the same config defaults that `neo-realrun.mjs start` writes. Headless Chromium used the UI served by the installed package on port 8182. This proves the package's host and renderer. It makes no claim about the native window.
+
+## 验收①
+
+台账反馈：“关单前应单独核对「最后一次验证」这一行：宿主改发稳定代码和参数，由渲染层按界面语言翻译，原始报错不展示给用户；如果原单不收这项，需要另开续单。”
+
+Host event and visible receipt from the same session. The raw text stays in the event for logs and evaluation. It is absent from the stored row and from the screen.
+
+```text
+zh session_1798390101295_3c973415
+goal_complete {"status":"met","turns":7,"tokensUsed":17713,"degraded":true,"reason":{"code":"GOAL_RELEASED_REVIEW_UNAVAILABLE","modelText":"评审基础设施不可用：Invalid API Key"},"degradedReason":"评审基础设施不可用：Invalid API Key","sessionId":"session_1798390101295_3c973415","seq":359}
+stored row: {"kind": "met", "goal": "把项目周报.md整理成三条要点，写进 weekly-summary.md", "turns": 7, "tokensUsed": 17713, "durationMs": 12352, "degraded": true, "reasonCode": "GOAL_RELEASED_REVIEW_UNAVAILABLE", "verificationCard": {"status": "not_run"}}
+[+20.2s] zh/a2 leak scan chat {"chars":640,"hits":[]}
+[+20.7s] zh/a2 receipt {"badge":1,"hasBtn":1,"text":"目标已完成：把项目周报.md整理成三条要点，写进 weekly-summary.md\n耗时 12s · 7 轮 · 17,713 token\n已完成 · 验证未全过\nAI 评审没能运行，有些要求还没核对。\n可以让 Neo 再核对一次；一直不行的话，请检查模型设置。\n自动检查没有运行，本次结果未经自动核对，请你自己确认一下。\n让 Neo 再核对一次"}
+[+29.4s] zh/a2 leak scan chat-after-send {"chars":1068,"hits":[]}
+en session_1798390237655_492ddee5
+goal_complete {"status":"met","turns":7,"tokensUsed":27379,"degraded":true,"reason":{"code":"GOAL_RELEASED_REVIEW_UNAVAILABLE","modelText":"评审基础设施不可用：Invalid API Key"},"degradedReason":"评审基础设施不可用：Invalid API Key","sessionId":"session_1798390237655_492ddee5","seq":394}
+stored row: {"kind": "met", "goal": "Turn 项目周报.md into three English bullet points in weekly-summary.md", "turns": 7, "tokensUsed": 27379, "durationMs": 15955, "degraded": true, "reasonCode": "GOAL_RELEASED_REVIEW_UNAVAILABLE", "verificationCard": {"status": "not_run"}}
+[+24.2s] en/a leak scan chat {"chars":1943,"hits":[]}
+[+24.9s] en/a receipt {"badge":1,"hasBtn":1,"text":"Goal completed: Turn 项目周报.md into three English bullet points in weekly-summary.md\ntook 16s · 7 turns · 27,379 token\nCompleted · verification incomplete\nThe AI review couldn't run, so some requirements haven't been checked.\nAsk Neo to check again. If it keeps failing, check your model settings.\nNo automatic check was run, so this result hasn't been verified. Please look it over yourself.\nAsk Neo to check again"}
+[+49.0s] en/a leak scan chat-after-send {"chars":8726,"hits":[]}
+```
+
+Screenshots: `~/work/out/N-FIX-GOAL-RECEIPT-INTERNAL-VERIFICATION-LEAK-FU1/r4/zh/run/zh-a2-1-receipt.png`, `~/work/out/N-FIX-GOAL-RECEIPT-INTERNAL-VERIFICATION-LEAK-FU1/r4/en/run/en-a-1-receipt.png`
+
+## 验收②
+
+No code or test changed in r4. The three files named in the rework note ran on `babe28ef49`:
+
+```text
+npx vitest run --maxWorkers=2 tests/unit/agent/goalNoticePersistence.test.ts tests/renderer/components/goalNoticeMessage.test.tsx tests/unit/agent/runtime/goalCompletionGate.test.ts
+ Test Files  3 passed (3)
+      Tests  80 passed (80)
+npm run typecheck
+typecheck exit 0
+```
+
+80 passed, 0 failed, 0 skipped. The live rows above agree: each degraded receipt stores `reasonCode` and none stores a command, provider error or path.
+
+## 验收③
+
+Covered by `goalNoticeMessage.test.tsx` in the run above. Live check in both languages: after a page reload the stored receipts kept their sentence and button, one click filled only that session's message box, and no run was sent.
+
+```text
+en  second: buttons 1 composer ""
+en  first after click: "Please check the result against my goal again and tell me what meets it and what doesn't."
+en  second after click in first: ""   run posts 0   rows before 28/22, after 28/22
+zh  second: buttons 1 composer ""
+zh  first after click: "请接着修还没达到要求的部分，修好后再核对一遍，告诉我结果。"
+zh  second after click in first: ""   run posts 0   rows before 39/35, after 39/35
+```
+
+## 验收④
+
+The host-made completion happened live in both C sessions. The log keeps the path and the chat shows only the file name.
+
+```text
+{"timestamp": "2026-12-27T16:44:42.993Z", "sessionId": "session_1798389872943_511f8179", "message": "[AgentLoop] Artifact validation passed; requesting goal completion without another model call", "data": [{"targetFile": "~/work/out/N-FIX-GOAL-RECEIPT-INTERNAL-VERIFICATION-LEAK-FU1/r4/zh/home/work/c/weekly-summary.md"}]}
+[+16.0s] zh/c leak scan chat {"chars":303,"hits":[]}
+[+16.8s] zh/c done {"lastReply":"weekly-summary.md 已做好。"}
+{"timestamp": "2026-12-27T16:49:40.027Z", "sessionId": "session_1798390161353_924ff864", "message": "[AgentLoop] Artifact validation passed; requesting goal completion without another model call", "data": [{"targetFile": "~/work/out/N-FIX-GOAL-RECEIPT-INTERNAL-VERIFICATION-LEAK-FU1/r4/en/home/work/c/weekly-summary.md"}]}
+[+24.9s] en/c leak scan chat {"chars":461,"hits":[]}
+[+25.6s] en/c done {"lastReply":"weekly-summary.md is ready."}
+```
+
+Screenshots: `~/work/out/N-FIX-GOAL-RECEIPT-INTERNAL-VERIFICATION-LEAK-FU1/r4/zh/run/zh-c-1-receipt.png`, `~/work/out/N-FIX-GOAL-RECEIPT-INTERNAL-VERIFICATION-LEAK-FU1/r4/en/run/en-c-1-receipt.png`. The zh and en gate tests and the unchanged model-written summary are in the 80 passing tests.
+
+## 验收⑤
+
+Repeated from the r1 test output. The review-unavailable and check-failed rows were also seen live in r4 with the same text.
+
+| UI | Event code | Receipt text | Button | Composer |
+| --- | --- | --- | --- | --- |
+| zh | GOAL_RELEASED_CHECK_UNAVAILABLE | 自动检查没有运行，本次结果未经自动核对，请你自己确认一下。 | 让 Neo 再核对一次 | 请对照我的目标，再核对一遍刚才的结果，告诉我哪些达到了要求、哪些还没有。 |
+| zh | GOAL_RELEASED_CHECK_FAILED | 自动检查没有通过，结果可能还有问题，请先确认再使用。 | 让 Neo 接着修 | 请接着修还没达到要求的部分，修好后再核对一遍，告诉我结果。 |
+| zh | GOAL_RELEASED_REVIEW_UNAVAILABLE | AI 评审没能运行，有些要求还没核对。 可以让 Neo 再核对一次；一直不行的话，请检查模型设置。 自动检查已通过。 | 让 Neo 再核对一次 | 请对照我的目标，再核对一遍刚才的结果，告诉我哪些达到了要求、哪些还没有。 |
+| zh | GOAL_RELEASED_REVIEW_FAILED | AI 评审认为还有要求没达到。 具体内容见 Neo 的回复，也可以让它接着修。 自动检查已通过。 | 让 Neo 接着修 | 请接着修还没达到要求的部分，修好后再核对一遍，告诉我结果。 |
+| zh | GOAL_RELEASED_FILE_UNFIXED | 文件还有问题没修好，已保留目前最好的一版。 具体内容见 Neo 的回复，也可以让它接着修。 自动检查已通过。 | 让 Neo 接着修 | 请接着修还没达到要求的部分，修好后再核对一遍，告诉我结果。 |
+| en | GOAL_RELEASED_CHECK_UNAVAILABLE | No automatic check was run, so this result hasn't been verified. Please look it over yourself. | Ask Neo to check again | Please check the result against my goal again and tell me what meets it and what doesn't. |
+| en | GOAL_RELEASED_CHECK_FAILED | The automatic check didn't pass. There may still be problems, so review the result before using it. | Ask Neo to keep fixing | Please keep fixing what doesn't meet the goal yet, check it again, and tell me the result. |
+| en | GOAL_RELEASED_REVIEW_UNAVAILABLE | The AI review couldn't run, so some requirements haven't been checked. Ask Neo to check again. If it keeps failing, check your model settings. The automatic check passed. | Ask Neo to check again | Please check the result against my goal again and tell me what meets it and what doesn't. |
+| en | GOAL_RELEASED_REVIEW_FAILED | The AI review found requirements that aren't met yet. See Neo's reply for details, or ask it to keep fixing. The automatic check passed. | Ask Neo to keep fixing | Please keep fixing what doesn't meet the goal yet, check it again, and tell me the result. |
+| en | GOAL_RELEASED_FILE_UNFIXED | The file still has problems. The best version so far was kept. See Neo's reply for details, or ask it to keep fixing. The automatic check passed. | Ask Neo to keep fixing | Please keep fixing what doesn't meet the goal yet, check it again, and tell me the result. |
+
+## 验收⑥
+
+Repeated from r1, where the raw reason and the raw summary were put back. The source files are unchanged since r2, and the full red and green output is in the 反向变异 section above.
+
+```text
+ FAIL  tests/renderer/components/goalNoticeMessage.test.tsx > GoalNoticeMessage > zh completion receipts > offers an editable follow-up for GOAL_RELEASED_CHECK_UNAVAILABLE
+AssertionError: expected '{"id":"goal-end:u-goal","role":"syste…' not to match /Invalid API Key|Users|report.md/
+ FAIL  tests/renderer/components/goalNoticeMessage.test.tsx > GoalNoticeMessage > en completion receipts > translates the reviewer reason after a successful check
+AssertionError: expected 'Goal completed: Weekly reporttook 0s …' not to match /Missing dates|Command exited/
+ FAIL  tests/unit/agent/goalNoticePersistence.test.ts > goal 开始卡与回执落库（真实 AgentLoop.run + 临时 SQLite，关库重开） > 降级放行：五种原因只存稳定码
+AssertionError: expected { kind: 'met', …(8) } to not have property "degradedReason"
+ FAIL  tests/unit/agent/runtime/goalCompletionGate.test.ts > handleGoalCompletionGate — IMPOSSIBLE 主动止损 (roadmap 1.4) > keeps the synthetic summary private for 请整理这份报告
+AssertionError: expected 'Artifact validation passed for /Users…' to be 'report.md 已做好。' // Object.is equality
+ FAIL  tests/unit/agent/runtime/goalCompletionGate.test.ts > handleGoalCompletionGate — IMPOSSIBLE 主动止损 (roadmap 1.4) > keeps the synthetic summary private for Please prepare the report
+AssertionError: expected 'Artifact validation passed for /Users…' to be 'report.md is ready.' // Object.is equality
+ Test Files  4 failed | 3 passed (7)
+      Tests  29 failed | 203 passed (232)
+restored:
+ Test Files  7 passed (7)
+      Tests  232 passed (232)
+```
+
+## 验收⑦
+
+a is a fault-injection run. b and c are real runs. All of them used the current dogfood model `xiaomi/neohorse-1.5-flash-preview`. Transcripts in the next two sections, table at the top of r4.
+
+- a. Started from the confirmation card with `启动目标` / `Start goal`. One refused request per session. Button, draft, manual send and reply seen in both languages.
+- b. Neither `false` nor `exit` is on the receipt.
+- c. No "Artifact validation" and no workspace path anywhere in the chat. The host-made completion occurred in both languages.
+
+## 故障注入运行（场景 A）
+
+```text
+$ relay, fault injection for A only (body contains VERDICT: IMPOSSIBLE -> 401 Invalid API Key, everything else forwarded upstream)
+zh {"forwarded":15,"refused":1}
+{"ts":"2026-12-27T16:48:35.797Z","decision":"refused","status":401,"path":"/v1/chat/completions","model":"neohorse-1.5-flash-preview","goal":"zh","systemStart":"你是一个严格的代码评审子代理。任务：裁决一个\"无","refused":1}
+en {"forwarded":25,"refused":1}
+{"ts":"2026-12-27T16:50:55.630Z","decision":"refused","status":401,"path":"/v1/chat/completions","model":"neohorse-1.5-flash-preview","goal":"en","systemStart":"你是一个严格的代码评审子代理。任务：裁决一个\"无","refused":1}
+$ provider base URL set through /api/settings before A
+zh {"put":200,"success":true,"before":"https://tokenrhythm.studio/v1","after":"http://127.0.0.1:18941/v1","lang":"zh","default":"xiaomi","enabledRelatedProviders":["deepseek","claude","local","zhipu","moonshot","longcat","xiaomi"]}
+en {"put":200,"success":true,"before":"https://tokenrhythm.studio/v1","after":"http://127.0.0.1:18941/v1","lang":"en","default":"xiaomi","enabledRelatedProviders":["deepseek","claude","local","zhipu","moonshot","longcat","xiaomi"]}
+
+$ A zh session_1798390101295_3c973415
+goal_gate {"gate":2,"pass":false,"reason":"评审基础设施不可用：Invalid API Key","verificationStatus":"not_run","sessionId":"session_1798390101295_3c973415","seq":357}
+goal_gate {"gate":2,"pass":false,"verificationStatus":"not_run","attempt":0,"reason":"评审基础设施不可用：Invalid API Key","sessionId":"session_1798390101295_3c973415","seq":358}
+goal_complete {"status":"met","turns":7,"tokensUsed":17713,"degraded":true,"reason":{"code":"GOAL_RELEASED_REVIEW_UNAVAILABLE","modelText":"评审基础设施不可用：Invalid API Key"},"degradedReason":"评审基础设施不可用：Invalid API Key","sessionId":"session_1798390101295_3c973415","seq":359}
+[+20.2s] zh/a2 leak scan chat {"chars":640,"hits":[]}
+[+20.7s] zh/a2 receipt {"badge":1,"hasBtn":1,"text":"目标已完成：把项目周报.md整理成三条要点，写进 weekly-summary.md\n耗时 12s · 7 轮 · 17,713 token\n已完成 · 验证未全过\nAI 评审没能运行，有些要求还没核对。\n可以让 Neo 再核对一次；一直不行的话，请检查模型设置。\n自动检查没有运行，本次结果未经自动核对，请你自己确认一下。\n让 Neo 再核对一次"}
+[+21.6s] zh/a2 prefill {"button":"让 Neo 再核对一次","text":"请对照我的目标，再核对一遍刚才的结果，告诉我哪些达到了要求、哪些还没有。","runPostsAfterClick":0}
+[+28.4s] zh/a2 sent {"runPosts":2}
+[+29.4s] zh/a2 leak scan chat-after-send {"chars":1068,"hits":[]}
+[+29.6s] zh/a2 done {"lastReply":"逐条对照原文核对完毕，结论如下。\n\n**已达到的要求**\n1. 文件位置与格式：`weekly-summary.md` 已生成，内容为恰好三条要点，符合\"整理成三条要点\"的要求。\n2. 第一条（测试进度）：24 条验证 18 条通过、剩 6 条（4 条空字段、2 条旧版附件），与原文逐项一致。\n3. 第二条（文档进展）"}
+
+$ A en session_1798390237655_492ddee5
+goal_gate {"gate":2,"pass":false,"reason":"评审基础设施不可用：Invalid API Key","verificationStatus":"not_run","sessionId":"session_1798390237655_492ddee5","seq":392}
+goal_gate {"gate":2,"pass":false,"verificationStatus":"not_run","attempt":0,"reason":"评审基础设施不可用：Invalid API Key","sessionId":"session_1798390237655_492ddee5","seq":393}
+goal_complete {"status":"met","turns":7,"tokensUsed":27379,"degraded":true,"reason":{"code":"GOAL_RELEASED_REVIEW_UNAVAILABLE","modelText":"评审基础设施不可用：Invalid API Key"},"degradedReason":"评审基础设施不可用：Invalid API Key","sessionId":"session_1798390237655_492ddee5","seq":394}
+[+24.2s] en/a leak scan chat {"chars":1943,"hits":[]}
+[+24.9s] en/a receipt {"badge":1,"hasBtn":1,"text":"Goal completed: Turn 项目周报.md into three English bullet points in weekly-summary.md\ntook 16s · 7 turns · 27,379 token\nCompleted · verification incomplete\nThe AI review couldn't run, so some requirements haven't been checked.\nAsk Neo to check again. If it keeps failing, check your model settings.\nNo automatic check was run, so this result hasn't been verified. Please look it over yourself.\nAsk Neo to check again"}
+[+25.9s] en/a prefill {"button":"Ask Neo to check again","text":"Please check the result against my goal again and tell me what meets it and what doesn't.","runPostsAfterClick":0}
+[+47.7s] en/a sent {"runPosts":2}
+[+49.0s] en/a leak scan chat-after-send {"chars":8726,"hits":[]}
+[+49.3s] en/a done {"lastReply":"Checked `weekly-summary.md` against your goal (\"three English bullet points in weekly-summary.md, from 项目周报.md\"):\n\n**Meets the goal**\n- Exactly three bullet poi"}
+```
+
+## 真实运行
+
+Scenarios B and C, direct to the real upstream model.
+
+```text
+$ B zh session_1798389953698_afbd8192
+goal_gate {"gate":1,"pass":false,"exitCode":1,"timedOut":false,"verificationStatus":"failed","failureType":"unverifiable","evidenceRefs":"1 refs","verificationCard":{"status":"failed"},"sessionId":"session_1798389953698_afbd8192","seq":150}
+goal_gate {"gate":1,"pass":false,"exitCode":1,"timedOut":false,"verificationStatus":"failed","failureType":"unverifiable","evidenceRefs":"1 refs","verificationCard":{"status":"failed"},"sessionId":"session_1798389953698_afbd8192","seq":487}
+goal_gate {"gate":1,"pass":false,"verdict":"exhausted_release","attempt":2,"reason":"验证命令 2 次修复机会用尽仍未通过：验证命令 `false` exit 1：unverifiable: false exited 1.","sessionId":"session_1798389953698_afbd8192","seq":488}
+goal_complete {"status":"met","turns":7,"tokensUsed":31404,"degraded":true,"reason":{"code":"GOAL_RELEASED_CHECK_FAILED","modelText":"验证命令 2 次修复机会用尽仍未通过：验证命令 `false` exit 1：unverifiable: false exited 1."},"degradedReason":"验证命令 2 次修复机会用尽仍未通过：验证命令 `false` exit 1：unverifiable: false exited 1.","sessionId":"session_1798389953698_afbd8192","seq":489}
+[+26.0s] zh/b2 leak scan chat {"chars":646,"hits":[]}
+[+26.5s] zh/b2 receipt {"badge":1,"hasBtn":1,"text":"目标已完成：把项目周报.md整理成三条要点，写进 weekly-summary.md\n耗时 17s · 7 轮 · 31,404 token\n已完成 · 验证未全过\n自动检查没有通过，结果可能还有问题，请先确认再使用。\n让 Neo 接着修"}
+[+27.4s] zh/b2 prefill {"button":"让 Neo 接着修","text":"请接着修还没达到要求的部分，修好后再核对一遍，告诉我结果。","runPostsAfterClick":0}
+[+42.2s] zh/b2 sent {"runPosts":2}
+[+43.4s] zh/b2 leak scan chat-after-send {"chars":2513,"hits":[]}
+
+$ B en session_1798390159854_2407ec2c
+goal_gate {"gate":1,"pass":false,"exitCode":1,"timedOut":false,"verificationStatus":"failed","failureType":"unverifiable","evidenceRefs":"1 refs","verificationCard":{"status":"failed"},"sessionId":"session_1798390159854_2407ec2c","seq":85}
+goal_gate {"gate":1,"pass":false,"exitCode":1,"timedOut":false,"verificationStatus":"failed","failureType":"unverifiable","evidenceRefs":"1 refs","verificationCard":{"status":"failed"},"sessionId":"session_1798390159854_2407ec2c","seq":499}
+goal_gate {"gate":1,"pass":false,"verdict":"exhausted_release","attempt":2,"reason":"验证命令 2 次修复机会用尽仍未通过：验证命令 `false` exit 1：unverifiable: false exited 1.","sessionId":"session_1798390159854_2407ec2c","seq":500}
+goal_complete {"status":"met","turns":8,"tokensUsed":29544,"degraded":true,"reason":{"code":"GOAL_RELEASED_CHECK_FAILED","modelText":"验证命令 2 次修复机会用尽仍未通过：验证命令 `false` exit 1：unverifiable: false exited 1."},"degradedReason":"验证命令 2 次修复机会用尽仍未通过：验证命令 `false` exit 1：unverifiable: false exited 1.","sessionId":"session_1798390159854_2407ec2c","seq":501}
+[+36.2s] en/b leak scan chat {"chars":2316,"hits":[]}
+[+36.7s] en/b receipt {"badge":1,"hasBtn":1,"text":"Goal completed: Turn 项目周报.md into three English bullet points in weekly-summary.md\ntook 20s · 8 turns · 29,544 token\nCompleted · verification incomplete\nThe automatic check didn't pass. There may still be problems, so review the result before using it.\nAsk Neo to keep fixing"}
+[+37.5s] en/b prefill {"button":"Ask Neo to keep fixing","text":"Please keep fixing what doesn't meet the goal yet, check it again, and tell me the result.","runPostsAfterClick":0}
+[+75.0s] en/b sent {"runPosts":2}
+[+76.0s] en/b leak scan chat-after-send {"chars":7585,"hits":[]}
+
+$ C zh session_1798389872943_511f8179
+goal_gate {"gate":1,"pass":true,"exitCode":0,"timedOut":false,"verificationStatus":"passed","evidenceRefs":"1 refs","verificationCard":{"status":"passed"},"sessionId":"session_1798389872943_511f8179","seq":176}
+goal_complete {"status":"met","turns":4,"tokensUsed":7502,"sessionId":"session_1798389872943_511f8179","seq":178}
+[+16.0s] zh/c leak scan chat {"chars":303,"hits":[]}
+[+16.5s] zh/c receipt {"badge":0,"hasBtn":0,"text":"把项目周报.md整理成三条要点，写进 weekly-summary.md\n用时 7 秒\n执行过程 · 3 步\n查找了 项目周报.md\n9ms\n读取了 项目周报.md\n8ms\n目标已完成：把项目周报.md整理成三条要点，写进 weekly-summary.md\n耗时 7s · 4 轮 · 7,502 token\n自动检查已通过。\n\nweekly-summary.md 已做好。\n\nweekly-summary.md\n草稿\n发布这一版\n已编辑 1 个文件\n+4\n撤销\nweekly-summary.md新建\n+4"}
+[+16.8s] zh/c done {"lastReply":"weekly-summary.md 已做好。"}
+
+$ C en session_1798390161353_924ff864
+goal_gate {"gate":1,"pass":true,"exitCode":0,"timedOut":false,"verificationStatus":"passed","evidenceRefs":"1 refs","verificationCard":{"status":"passed"},"sessionId":"session_1798390161353_924ff864","seq":89}
+goal_complete {"status":"met","turns":3,"tokensUsed":16204,"sessionId":"session_1798390161353_924ff864","seq":91}
+[+24.9s] en/c leak scan chat {"chars":461,"hits":[]}
+[+25.4s] en/c receipt {"badge":0,"hasBtn":0,"text":"Turn 项目周报.md into three English bullet points in weekly-summary.md\nWorked for 11s\nSteps · 2\nRead 项目周报.md\n6ms\nGoal completed: Turn 项目周报.md into three English bullet points in weekly-summary.md\ntook 11s · 3 turns · 16,204 token\nThe automatic check passed.\n\nweekly-summary.md is ready.\n\nweekly-summary.md\nDraft\nPublish this version\nEdited 1 file\n+6\nUndo\nweekly-summary.mdnew\n+6"}
+[+25.6s] en/c done {"lastReply":"weekly-summary.md is ready."}
+```
+
+Raw files: `~/work/out/N-FIX-GOAL-RECEIPT-INTERNAL-VERIFICATION-LEAK-FU1/r4/zh/run/` and `~/work/out/N-FIX-GOAL-RECEIPT-INTERNAL-VERIFICATION-LEAK-FU1/r4/en/run/` (event streams, database snapshots, chat text, relay logs).
+
+### Approvals
+
+No approval card appeared in any session, so none was approved by hand and auto-approval stayed off. The classifier decided 18 actions in zh and 5 in en, all allowed. One write row per language:
+
+```text
+{"session_id": "session_1798390101295_3c973415", "tool_name": "Write", "summary": "weekly-summary.md", "final_outcome": "allow", "history_outcome": "auto-approve", "reason": "写入项目目录内"}
+{"session_id": "session_1798390237655_492ddee5", "tool_name": "Write", "summary": "weekly-summary.md", "final_outcome": "allow", "history_outcome": "auto-approve", "reason": "写入项目目录内"}
+```
+
+### Leak scan scope
+
+Each scan scrolled the whole chat and read the page text, before the follow-up and after it. It looked for `Artifact validation`, home-directory paths, `Invalid API Key`, `401`, `ENOENT`, exit codes, the raw Chinese reasons and the old prefix. The final database snapshots were scanned the same way for assistant rows and receipts. No hits. In the en chats the only Chinese left is the file name `项目周报.md` and, in one model reply, three words quoted from the report (周然, 林青, 灰度开放).
+
+Neo's own closing reply still explains the failure in plain words, as the design expects. In A it says the review service rejected the key, without the raw error. In B (en) it names `false`, the check command the user typed.
+
+### Council checks
+
+- Same display name: applicable. The two zh B sessions have the same goal text, and the en A and B sessions do too. A click changed only the clicked session (see 验收③).
+- Replay of a prior turn: applicable. Reloaded receipts did nothing until clicked and sent nothing. These buttons own no files or processes, so there is nothing to clean up.
+- Previous failure compared with a new symptom: r3 lacked live sessions. r4 found no new product symptom. The two extra zh attempts came from the turn budget and from my relay.
+
+### Cleanup
+
+I stopped slot 2, both relays and the browsers. Ports 8182, 18941 and 18942 are closed and no test browser is left. The API key is no longer in the output directory: the isolated configs were redacted after the runs, and a search for the key found no file. Slot 2 keeps this branch's package installed.
+
+## Siblings
+
+`git grep -n degradedReason -- src` on `babe28ef49`:
+
+- Five `goal_complete` producers (check could not run, check failed, review could not run, review failed, file not fixed): covered by `createHostReason` at each producer and by `goalNoticeJournal.ts`, which stores only the code.
+- `goalModeController.ts`: internal state and snapshot for logs, evaluation and resume. Never shown. Left as is.
+- `cuaStateAdapter.ts`, `SurfaceExecutionRuntime.ts`, `desktop.ts`: a different `degradedReason` for desktop control. Not covered, separate feature.
+- Host-made completion summary: covered by the gate and `goalFileReady.ts`. The twin sentence in `toolArtifactValidationLifecycle.ts` only fills `pendingSummary`, which is not displayed.
+
+UI naming defects:
+- After the reviewer is refused, the row above the message box keeps saying `1 个代理 · 工作中 · 助手` / `1 agent · Working · Assistant`, although the goal and the follow-up are finished (`zh-a2-3-reply.png`, `en-a-3-reply.png`). In B the same row ends as `完成` / `Done`. This is a stale status, not leaked text, and is outside this ticket.
+- The en instance names its unused default session `新对话` in the database. It is not visible in the sidebar.
+
+## Screenshot self-check
+
+All taken from the live package, with no page edits. "Clean" means: no text in the wrong language, no internal or tool names, no absolute paths, no raw markdown marks. The file name `项目周报.md` appears in en because it is the user's file.
+
+- `~/work/out/N-FIX-GOAL-RECEIPT-INTERNAL-VERIFICATION-LEAK-FU1/r4/zh/run/zh-a2-0-confirm-card.png`: zh A confirmation card with 启动目标. Clean.
+- `~/work/out/N-FIX-GOAL-RECEIPT-INTERNAL-VERIFICATION-LEAK-FU1/r4/zh/run/zh-a2-1-receipt.png`: zh A receipt with badge, two review lines, check line and button. Clean.
+- `~/work/out/N-FIX-GOAL-RECEIPT-INTERNAL-VERIFICATION-LEAK-FU1/r4/zh/run/zh-a2-2-prefill.png`: zh A draft in the message box, not sent. Clean.
+- `~/work/out/N-FIX-GOAL-RECEIPT-INTERNAL-VERIFICATION-LEAK-FU1/r4/zh/run/zh-a2-3-reply.png`: zh A message sent and Neo's item-by-item reply. Clean, stale agent status noted above.
+- `~/work/out/N-FIX-GOAL-RECEIPT-INTERNAL-VERIFICATION-LEAK-FU1/r4/en/run/en-a-0-confirm-card.png`: en A confirmation card with Start goal. Clean.
+- `~/work/out/N-FIX-GOAL-RECEIPT-INTERNAL-VERIFICATION-LEAK-FU1/r4/en/run/en-a-1-receipt.png`: en A receipt. Clean.
+- `~/work/out/N-FIX-GOAL-RECEIPT-INTERNAL-VERIFICATION-LEAK-FU1/r4/en/run/en-a-2-prefill.png`: en A draft in the message box, not sent. Clean.
+- `~/work/out/N-FIX-GOAL-RECEIPT-INTERNAL-VERIFICATION-LEAK-FU1/r4/en/run/en-a-3-reply.png`: en A reply. Clean. Three Chinese words are quotes from the user's report.
+- `~/work/out/N-FIX-GOAL-RECEIPT-INTERNAL-VERIFICATION-LEAK-FU1/r4/zh/run/zh-b2-1-receipt.png`: zh B receipt, failed check and 让 Neo 接着修. Clean.
+- `~/work/out/N-FIX-GOAL-RECEIPT-INTERNAL-VERIFICATION-LEAK-FU1/r4/zh/run/zh-b2-2-prefill.png`: zh B draft. Clean.
+- `~/work/out/N-FIX-GOAL-RECEIPT-INTERNAL-VERIFICATION-LEAK-FU1/r4/zh/run/zh-b2-4-final.png`: zh B result after the background task. Clean.
+- `~/work/out/N-FIX-GOAL-RECEIPT-INTERNAL-VERIFICATION-LEAK-FU1/r4/en/run/en-b-1-receipt.png`: en B receipt, title partly under the top fade. The next image shows it in full. Clean on the receipt. Neo's reply names the user's own command `false`.
+- `~/work/out/N-FIX-GOAL-RECEIPT-INTERNAL-VERIFICATION-LEAK-FU1/r4/en/run/en-b-2-prefill.png`: en B full receipt and draft. Same note.
+- `~/work/out/N-FIX-GOAL-RECEIPT-INTERNAL-VERIFICATION-LEAK-FU1/r4/en/run/en-b-4-final.png`: en B result after the background task. Clean.
+- `~/work/out/N-FIX-GOAL-RECEIPT-INTERNAL-VERIFICATION-LEAK-FU1/r4/zh/run/zh-b2-3-reply.png`, `~/work/out/N-FIX-GOAL-RECEIPT-INTERNAL-VERIFICATION-LEAK-FU1/r4/en/run/en-b-3-reply.png`: B follow-up while the background task runs. Clean.
+- `~/work/out/N-FIX-GOAL-RECEIPT-INTERNAL-VERIFICATION-LEAK-FU1/r4/zh/run/zh-b3-1-receipt.png`, `~/work/out/N-FIX-GOAL-RECEIPT-INTERNAL-VERIFICATION-LEAK-FU1/r4/zh/run/zh-b3-2-prefill.png`, `~/work/out/N-FIX-GOAL-RECEIPT-INTERNAL-VERIFICATION-LEAK-FU1/r4/zh/run/zh-b3-3-reply.png`: the second zh B repeat, same receipt and draft. Clean.
+- `~/work/out/N-FIX-GOAL-RECEIPT-INTERNAL-VERIFICATION-LEAK-FU1/r4/zh/run/zh-a-0-confirm-card.png`, `~/work/out/N-FIX-GOAL-RECEIPT-INTERNAL-VERIFICATION-LEAK-FU1/r4/zh/run/zh-a-1-receipt.png`, `~/work/out/N-FIX-GOAL-RECEIPT-INTERNAL-VERIFICATION-LEAK-FU1/r4/zh/run/zh-a-2-prefill.png`, `~/work/out/N-FIX-GOAL-RECEIPT-INTERNAL-VERIFICATION-LEAK-FU1/r4/zh/run/zh-a-3-reply.png`: the uncounted first zh A attempt. The receipt is clean. Neo's reply names two shell commands it ran.
+- `~/work/out/N-FIX-GOAL-RECEIPT-INTERNAL-VERIFICATION-LEAK-FU1/r4/zh/run/zh-replay-first.png`, `~/work/out/N-FIX-GOAL-RECEIPT-INTERNAL-VERIFICATION-LEAK-FU1/r4/en/run/en-replay-first.png`: stored receipt and draft after a reload. Clean.
+- `~/work/out/N-FIX-GOAL-RECEIPT-INTERNAL-VERIFICATION-LEAK-FU1/r4/zh/run/zh-c-1-receipt.png`: zh C passing receipt and `weekly-summary.md 已做好。` Clean.
+- `~/work/out/N-FIX-GOAL-RECEIPT-INTERNAL-VERIFICATION-LEAK-FU1/r4/en/run/en-c-1-receipt.png`: en C passing receipt and `weekly-summary.md is ready.` Dark theme on first paint. Clean.
+
+Review failed, file not fixed and check could not run have no live screenshot, because they depend on the model's work or a broken shell. ② and ③ cover them.
+
+## Acceptance self-check
+
+- [x] 验收① Ledger feedback: 验收① above, same-session event, stored row and receipt in zh and en
+- [x] 验收② Host tests: 验收② above, 80 passed, plus stored rows from the live runs
+- [x] 验收③ Component tests: 验收③ above, plus the reload replay in zh and en
+- [x] 验收④ FB-6094: 验收④ above, host-made completion seen live in zh and en
+- [x] 验收⑤ Every failure state has a way out: 验收⑤ table
+- [x] 验收⑥ Reverse mutation: 反向变异 section and 验收⑥
+- [x] 验收⑦ Expected gain: 验收⑦, 故障注入运行 and 真实运行, six live sessions
+
+## 任务书缺什么、我假设了什么
+
+- The r4 note asks for the slot package, while the original brief describes source instances from `neo-realrun.mjs start`. I used the slot 2 package with one isolated home per language and the runner's own config defaults.
+- `open` cannot pass `XIAOMI_API_URL` to the package, and Neo reads the address from its settings. I set the provider base URL through `/api/settings`, the fallback named in the brief. No relay address was refused.
+- Goals with `--verify` or `--max-turns` skip the confirmation card by design, so only A starts from the card.
+- The brief does not say what to do when 12 turns are not enough to reach `exhausted_release`. I kept the miss on record and repeated the same prompt.
+- `mq-focus.py` was not run, because the note asks for it only when tests change and none did.
