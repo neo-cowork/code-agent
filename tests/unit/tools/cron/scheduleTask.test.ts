@@ -89,6 +89,17 @@ describe('registered schedule_task module', () => {
       expect(getScheduleDraftRequest(sessionId)).toMatchObject({ ...ref, targetArtifactPath: target });
     });
 
+    it('keeps the conversation path when the workspace is opened through a link', async () => {
+      const link = path.join(fixture, 'linked');
+      await symlink(workspace, link);
+      state.workingDirectory = link;
+      const run = start('Update reports/tracker.md every morning at 08:00', {}, 'reports/tracker.md');
+      show(await run.emitted);
+      expect(await run.result).toMatchObject({ ok: true });
+      expect(getScheduleDraftRequest(sessionId)).toMatchObject({ targetArtifactPath: path.join(link, 'reports/tracker.md') });
+      expect(await start('Update the tracker every morning', {}, 'escape.md').result).toMatchObject({ ok: false, code: 'INVALID_ARGS' });
+    });
+
     it.each(['../outside.md', 'escape.md', 'reports', 'missing.md', ' '])('rejects an invalid target %s', async (target) => {
       const run = start('Update the tracker every morning at 08:00', {}, target);
       expect(await run.result).toMatchObject({ ok: false, code: 'INVALID_ARGS' });

@@ -125,6 +125,31 @@ describe('standing artifact refresh confirmation', () => {
     expect(findStandingRefreshJob([{ ...createdJob, ...saved }], target)?.job.id).toBe(createdJob.id);
   });
 
+  it('hides the home folder name, offers no run location and saves the exact path', async () => {
+    const target = '/Users/example/reports/tracker.md';
+    const draft = buildPendingScheduleDraft(generatedDraft, '每天更新 tracker.md', 'session-1', undefined, undefined, target);
+    const { result } = renderHook(() => useScheduleSubmitHarness());
+    act(() => { result.current.storePendingScheduleDraft({ ...draft!, requestId: 'request-1' }); });
+    const { container } = render(<ScheduleConfirmCard draft={result.current.pendingScheduleDraft!}
+      confirming={false} onConfirm={result.current.confirmScheduleCreation} onDismiss={vi.fn()} onDraftChange={vi.fn()} />);
+    expect(container.querySelector('[data-schedule-row="targetArtifact"]')?.textContent).toContain('~/reports/tracker.md');
+    expect(container.textContent).not.toContain('/Users/example');
+    expect(container.querySelector('[data-schedule-confirm-body] select')).toBeNull();
+    // 内部刷新步骤里的 "Write the updated result" 不是用户说的「保存笔记」。
+    expect(container.querySelector('[data-schedule-action]')).toBeNull();
+    await act(async () => { fireEvent.click(container.querySelector('[data-schedule-confirm-submit]')!); });
+    expect(mocks.createJob.mock.calls[0][0].metadata).not.toHaveProperty('plannedActionIds');
+    expect(getArtifactRefreshMetadata(mocks.createJob.mock.calls[0][0].metadata)?.path).toBe(target);
+  });
+
+  it('still lists the connector work the user asked for on a bound file', () => {
+    const draft = buildPendingScheduleDraft(generatedDraft, '每天早上读取我的日历并更新 tracker.md', 'session-1',
+      undefined, undefined, '/workspace/reports/tracker.md');
+    const { container } = render(<ScheduleConfirmCard draft={draft!} confirming={false} onConfirm={vi.fn()} onDismiss={vi.fn()} />);
+    expect([...container.querySelectorAll('[data-schedule-action]')].map((item) => item.getAttribute('data-schedule-action')))
+      .toEqual(['calendar.read']);
+  });
+
   it.each(['zh', 'en'] as const)('confirms an ordinary reminder without artifact metadata in %s', async (language) => {
     mocks.language = language;
     const description = language === 'zh' ? '每天提醒我喝水' : 'Remind me to drink water every day';

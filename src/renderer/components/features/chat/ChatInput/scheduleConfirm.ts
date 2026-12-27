@@ -13,6 +13,7 @@ import { mailboxDisplayName } from '../../../../utils/mailboxDisplayName';
 import { languages } from '../../../../i18n';
 import { formatScheduleRunCount } from '../../../../i18n/cronScheduleEstimate';
 import { formatRunCostUsd, redactCronDisplayText } from '../../cron/types';
+import { toDisplayPath } from '../../../../utils/displayPath';
 
 interface ScheduleConfirmLabels {
   what: string;
@@ -386,7 +387,7 @@ export function buildScheduleConfirmRows(
   ];
   const artifactPath = getArtifactRefreshMetadata(draft.input.metadata)?.path;
   if (artifactPath && labels.targetArtifact) {
-    rows.splice(1, 0, { key: 'targetArtifact', label: labels.targetArtifact, value: artifactPath });
+    rows.splice(1, 0, { key: 'targetArtifact', label: labels.targetArtifact, value: toDisplayPath(artifactPath) });
   }
   if (estimate) {
     const copy = languages[lang].cronScheduleEstimate;

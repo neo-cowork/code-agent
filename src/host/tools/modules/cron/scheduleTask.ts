@@ -42,7 +42,8 @@ export const scheduleTaskModule: ToolModule<Record<string, unknown>, string> = {
           if (!isPathWithinRoot(target, root) || !(await stat(target)).isFile()) {
             throw new Error('Artifact must be a workspace file');
           }
-          targetArtifactPath = target;
+          // The preview looks jobs up by the conversation's own path, which may reach the workspace through a link.
+          targetArtifactPath = path.join(workingDirectory, path.relative(root, target));
         } catch {
           return { ok: false, code: 'INVALID_ARGS', error: 'targetArtifactPath must point to an existing file inside the conversation workspace.' };
         }

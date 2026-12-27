@@ -189,6 +189,7 @@ for (const language of ['zh', 'en'] as const) {
       ? '每天早上 08:00 更新 reports/tracker.md'
       : 'Update reports/tracker.md every morning at 08:00';
     const schedule = { type: 'cron', expression: '0 8 * * *' };
+    await page.setViewportSize({ width: 1200, height: 800 });
     await useLanguage(page, language);
     await waitForAppReady(page);
     await page.getByRole('button', { name: copy.newTask, exact: true }).click();
@@ -211,6 +212,14 @@ for (const language of ['zh', 'en'] as const) {
     const row = card.locator('[data-schedule-row="targetArtifact"]');
     await expect(row).toContainText(caption);
     await expect(row).toContainText(targetArtifactPath);
+    await expect(card.locator('[data-schedule-row="estimate"]')).toBeVisible();
+    // 桌面默认窗口里，多出的「更新文件」一行不能把后面的内容挤到要滚动才看得见。
+    const scrollablePx = await card.locator('[data-schedule-confirm-body]')
+      .evaluate((body) => body.scrollHeight - body.clientHeight);
+    console.log(`ASSERT ${language} target file 1200×800: scrollablePx=${scrollablePx}`);
+    expect(scrollablePx).toBe(0);
+    fs.mkdirSync(SHOT_DIR, { recursive: true });
+    await page.screenshot({ path: path.join(SHOT_DIR, `schedule-confirm-target-file-${language}-800.png`) });
     const created = page.waitForRequest('**/api/domain/cron/createJob');
     await card.locator('[data-schedule-confirm-submit]').click();
     expect((await created).postDataJSON().payload).toMatchObject({

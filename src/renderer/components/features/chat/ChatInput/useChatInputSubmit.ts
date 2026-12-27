@@ -346,8 +346,8 @@ export function useChatInputSubmit(params: UseChatInputSubmitParams) {
             },
           }
         : actionBase;
-      const plannedActionIds = scheduleActionPlan(action);
       const artifactRefresh = request && getArtifactRefreshMetadata(input.metadata);
+      const plannedActionIds = scheduleActionPlan(action, artifactRefresh?.instruction);
       const inputForCreate = {
         ...input,
         action,
