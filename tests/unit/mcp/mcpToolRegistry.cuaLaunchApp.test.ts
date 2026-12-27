@@ -80,7 +80,7 @@ it('withholds a name-only PID without bundle identity', async () => {
   expect(JSON.stringify(result)).not.toContain('417');
 });
 
-it('withholds the PID on AppKit failure', async () => {
+it('withholds the PID on Launch Services failure', async () => {
   vi.mocked(runningBundlePids).mockRejectedValue(new Error('lookup failed'));
   const { result } = await launch([stale, live]);
   expect(result.output).toContain('Call list_apps first');

@@ -2,26 +2,29 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { MCP_TIMEOUTS } from '../../shared/constants';
 
-// Ask AppKit directly, without activating the target or scripting System Events.
-const lookup = `
-ObjC.import('AppKit')
-function run(argv) {
-  const apps = $.NSRunningApplication.runningApplicationsWithBundleIdentifier(argv[0])
-  const pids = []
-  for (let i = 0; i < apps.count; i++) {
-    const app = apps.objectAtIndex(i)
-    if (!app.isTerminated && ObjC.unwrap(app.bundleIdentifier) === argv[0]) {
-      pids.push(app.processIdentifier)
+const run = promisify(execFile);
+
+// Launch Services can list multiple instances. Resolve each application serial
+// number separately so an instance that just exited cannot mask a live one.
+export async function runningBundlePids(bundle: string, signal?: AbortSignal): Promise<Set<number>> {
+  const pids = new Set<number>();
+  if (process.platform !== 'darwin' || !/^[a-zA-Z0-9][a-zA-Z0-9.-]*$/.test(bundle)) return pids;
+  const options = { timeout: MCP_TIMEOUTS.TOOL_RETRY, signal };
+  const command = '/usr/bin/lsappinfo';
+  const { stdout } = await run(command, ['find', '-bundleid', bundle], options);
+  const instances = new Set(stdout.match(/ASN:0x[\da-f]+-0x[\da-f]+:/gi));
+  for (const instance of instances) {
+    signal?.throwIfAborted();
+    try {
+      const info = await run(command, ['info', '-only', 'pid', instance], options);
+      const pid = Number(/^"pid"=(\d+)$/m.exec(info.stdout)?.[1]);
+      if (!Number.isSafeInteger(pid) || pid <= 1) continue;
+      // Signal zero checks existence without delivering a signal.
+      process.kill(pid, 0);
+      pids.add(pid);
+    } catch {
+      signal?.throwIfAborted();
     }
   }
-  return JSON.stringify(pids)
-}`;
-
-export async function runningBundlePids(bundle: string, signal?: AbortSignal): Promise<Set<number>> {
-  if (process.platform !== 'darwin') return new Set();
-  const { stdout } = await promisify(execFile)('/usr/bin/osascript',
-    ['-l', 'JavaScript', '-e', lookup, '--', bundle],
-    { timeout: MCP_TIMEOUTS.TOOL_RETRY, signal });
-  const pids: unknown = JSON.parse(stdout);
-  return new Set(Array.isArray(pids) ? pids.filter(pid => Number.isSafeInteger(pid) && pid > 0) : []);
+  return pids;
 }
