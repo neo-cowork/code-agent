@@ -253,20 +253,19 @@ export class SurfaceOperationCoordinator {
     if (!entry) return;
     queue.running = true;
     entry.parentSignal?.removeEventListener('abort', entry.onAbort as () => void);
-    let handle;
     try {
-      handle = this.interrupts.registerOperation({
+      const handle = this.interrupts.registerOperation({
         subject: entry.subject,
         operationId: entry.operationId,
         ...(entry.parentSignal ? { parentSignal: entry.parentSignal } : {}),
         ...(entry.releaseInput ? { releaseInput: entry.releaseInput } : {}),
       });
-      const result = await entry.run(handle.signal);
+      // A completed operation must no longer own the input lock, even on abort.
+      const result = await entry.run(handle.signal).finally(() => handle.finish());
       entry.resolve(result);
     } catch (error) {
       entry.reject(error);
     } finally {
-      await handle?.finish();
       queue.running = false;
       void this.drain(sessionId);
     }

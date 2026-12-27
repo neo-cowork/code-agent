@@ -14,16 +14,23 @@ import {
 beforeEach(() => vi.clearAllMocks());
 
 describe('late user decision feedback', () => {
-  it('超时请求的迟到应答只提示一次可见反馈', async () => {
-    markDecisionRequestExpired('expired-1', 'MCP 输入请求');
-    expect(notifyIfLateDecisionResponse('expired-1')).toBe(true);
-    expect(notifyIfLateDecisionResponse('expired-1')).toBe(false);
+  it.each([
+    'mcp_elicitation',
+    'mcp_oauth_consent',
+    'confirm_action',
+    'workflow_launch_approval',
+    'user_question',
+  ] as const)('超时请求的迟到应答只提示一次可见反馈 (%s)', async (kind) => {
+    const requestId = `expired-${kind}`;
+    markDecisionRequestExpired(requestId, kind);
+    expect(notifyIfLateDecisionResponse(requestId)).toBe(true);
+    expect(notifyIfLateDecisionResponse(requestId)).toBe(false);
 
     await vi.waitFor(() => expect(broadcastMock).toHaveBeenCalledWith(
       IPC_CHANNELS.AGENT_NOTICE,
       expect.objectContaining({
         reasonCode: 'interaction_response_expired',
-        params: { kind: 'MCP 输入请求' },
+        params: { kind },
       }),
     ));
   });

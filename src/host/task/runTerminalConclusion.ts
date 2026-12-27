@@ -291,25 +291,39 @@ function hasIntentionalNoAssistantOutput(messages: readonly Message[]): boolean 
   ));
 }
 
+interface RunTerminalOptions {
+  finalText?: string;
+  artifactCount?: number;
+  requireOutput?: boolean;
+  includeOutcome?: boolean;
+  ignoreDelegatedTaskTurns?: boolean;
+  /** Host fact: the user is at this session. Leave it out for scheduled, background and unattended runs. */
+  attended?: boolean;
+}
+
 /**
  * 对一轮 run 的消息做终态判决。输入可以是整段会话 transcript：函数先回退到最近一条
  * 非 meta 用户消息，只看这一轮，避免历史轮失败污染新一轮成功。
  */
-export function resolveRunTerminalConclusion(
-  messages: readonly Message[],
-  options: {
-    finalText?: string;
-    artifactCount?: number;
-    requireOutput?: boolean;
-    includeOutcome?: boolean;
-    ignoreDelegatedTaskTurns?: boolean;
-    /** Host fact: the user is at this session. Leave it out for scheduled, background and unattended runs. */
-    attended?: boolean;
-  } = {},
-): RunTerminalConclusion {
+export function resolveRunTerminalConclusion(messages: readonly Message[], options: RunTerminalOptions = {}): RunTerminalConclusion {
   const runMessages = messagesForCurrentRun(messages, options.ignoreDelegatedTaskTurns === true);
   if (runMessages.length === 0) return { status: 'completed' };
 
+  const preferVisibleAssistant = options.ignoreDelegatedTaskTurns === true && runMessages[0]?.isMeta !== true;
+  const finalAssistant = (preferVisibleAssistant
+    ? runMessages.findLast((message) => message.role === 'assistant' && !message.isMeta)
+    : undefined)
+    ?? runMessages.findLast((message) => message.role === 'assistant');
+  // Something else going wrong does not confirm the last desktop change, so every verdict carries the field.
+  return { ...judgeRun(messages, runMessages, finalAssistant, options), ...desktopConclusion(runMessages, finalAssistant) };
+}
+
+function judgeRun(
+  messages: readonly Message[],
+  runMessages: readonly Message[],
+  finalAssistant: Message | undefined,
+  options: RunTerminalOptions,
+): RunTerminalConclusion {
   const wakeFailure = failedWakeResult(messages, runMessages);
   if (wakeFailure) return wakeFailure;
 
@@ -319,11 +333,6 @@ export function resolveRunTerminalConclusion(
     return { status: 'error', code: 'delivery_failure', detail: deliveryFailure };
   }
 
-  const preferVisibleAssistant = options.ignoreDelegatedTaskTurns === true && runMessages[0]?.isMeta !== true;
-  const finalAssistant = (preferVisibleAssistant
-    ? [...runMessages].reverse().find((message) => message.role === 'assistant' && !message.isMeta)
-    : undefined)
-    ?? [...runMessages].reverse().find((message) => message.role === 'assistant');
   const finalText = options.finalText ?? finalAssistant?.content;
   const outcome = options.includeOutcome === false
     ? undefined
@@ -357,7 +366,7 @@ export function resolveRunTerminalConclusion(
     return { status: 'error', code: 'no_output' };
   }
 
-  return { status: 'completed', ...desktopConclusion(runMessages, finalAssistant) };
+  return { status: 'completed' };
 }
 
 /**
@@ -378,6 +387,7 @@ export async function resolveStoredRunTerminalConclusion(sessionId: string, runI
       status: conclusion.status,
       ...(conclusion.code ? { code: conclusion.code } : {}),
       ...(conclusion.detail ? { detail: conclusion.detail } : {}),
+      ...(conclusion.desktopVerification ? { desktopVerification: conclusion.desktopVerification } : {}),
       ...(source ? { source } : {}),
     });
     return conclusion;

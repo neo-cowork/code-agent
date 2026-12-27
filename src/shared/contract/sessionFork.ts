@@ -73,11 +73,19 @@ export interface CreateSessionForkRequest {
   workspaceMode: SessionForkWorkspaceMode;
 }
 
+// These are wire values, also checked by portableWorkspaceEvidence when importing a bundle.
+const _storedWorkspaceLabels = {
+  zh: {
+    shared_current: '历史对话 + 当前文件',
+    isolated_at_anchor: '历史对话 + 锚点文件',
+  },
+} as const;
+
 export interface CreateSessionForkResult {
   childSession: Session;
   lineage: SessionForkLineageSummary;
   messageMappings: SessionForkMessageMapping[];
   copiedMessageCount: number;
   sourcePrefixDigest: string;
-  workspaceLabel: '历史对话 + 当前文件' | '历史对话 + 锚点文件';
+  workspaceLabel: (typeof _storedWorkspaceLabels.zh)[SessionForkWorkspaceMode];
 }

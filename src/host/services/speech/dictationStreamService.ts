@@ -5,6 +5,7 @@
 
 import { randomUUID } from 'node:crypto';
 import type { WebSocket as WsSocket } from 'ws';
+import type { SpeechMissingCredential } from '../../../shared/contract/speech';
 import { getDashscopeApiKey } from '../media/imageGenerationService';
 import { createLogger } from '../infra/logger';
 import {
@@ -17,7 +18,7 @@ const activeStreams = new Set<string>();
 
 type DictationServerEvent =
   | { type: 'partial' | 'final'; text: string; sentenceId: number }
-  | { type: 'error'; code: string; message: string };
+  | { type: 'error'; code: string; message: string; missingCredential?: SpeechMissingCredential };
 
 function send(client: WsSocket, event: DictationServerEvent): void {
   if (client.readyState === client.OPEN) client.send(JSON.stringify(event));
@@ -57,7 +58,8 @@ export async function attachDictationClient(client: WsSocket): Promise<void> {
     send(client, {
       type: 'error',
       code: 'SPEECH_NO_CHANNEL',
-      message: '未配置 DashScope API Key',
+      missingCredential: 'dashscope',
+      message: 'DashScope API key is not configured',
     });
     release();
     client.close();

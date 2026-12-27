@@ -361,7 +361,14 @@ export function isRemindersReadAuthorizationFailure(
   return toolName === 'reminders' && metadata?.code === 'not_authorized' && metadata.accessProbeDenied === true;
 }
 
-type ConnectorFailureCodeKey = 'not_authorized' | 'not_found';
+function resolvePhotoArchiveFailureCopy(toolName: string | undefined, code: unknown, t: Translations): string | undefined {
+  const copy = t.toolStepHumanize.photoArchiveFailure;
+  return toolName === 'photo_archive' && typeof code === 'string' && Object.hasOwn(copy, code)
+    ? copy[code as keyof typeof copy]
+    : undefined;
+}
+
+type ConnectorFailureCodeKey = 'not_authorized' | 'not_found' | 'awaiting_permission';
 type ConnectorFailureDomain = 'mail' | 'calendar' | 'reminders' | 'default';
 
 function resolveConnectorFailureDomain(
@@ -385,7 +392,7 @@ function resolveConnectorFailureCodeCopy(
   const domain = resolveConnectorFailureDomain(toolName, metadata);
   const rawCode = sanitizeCodeParamValue(metadata?.code);
   let codeKey: ConnectorFailureCodeKey | null = null;
-  if (rawCode === 'not_authorized' || rawCode === 'not_found') {
+  if (rawCode === 'not_authorized' || rawCode === 'not_found' || rawCode === 'awaiting_permission') {
     codeKey = rawCode;
   } else if (
     domain === 'reminders'
@@ -453,6 +460,8 @@ export function humanizeToolError(
   /** 直播结果按调用 id 对上已决存证。刷新后只剩落库的结果。 */
   toolCallId?: string,
 ): HumanizedToolError | null {
+  const photoArchiveCopy = resolvePhotoArchiveFailureCopy(toolName, metadata?.code, t);
+  if (photoArchiveCopy) return { summary: photoArchiveCopy };
   if (isRemindersReadAuthorizationFailure(toolName, metadata)) {
     return { summary: t.toolErrors.remindersReadDenied };
   }
@@ -697,6 +706,12 @@ export function localizeToolUserMessage(message: string, t: Translations): strin
 }
 
 export function humanizeToolFailureReason(toolCall: Pick<ToolCall, 'name' | 'result'>, t: Translations): string {
+  const photoArchiveCopy = resolvePhotoArchiveFailureCopy(toolCall.name, toolCall.result?.metadata?.code, t);
+  if (photoArchiveCopy) return photoArchiveCopy;
+  if (toolCall.result?.metadata?.code === 'awaiting_permission') {
+    const pending = resolveConnectorFailureCodeCopy(toolCall.name, toolCall.result.metadata, undefined, t);
+    if (pending) return pending.folded;
+  }
   if (toolCall.result?.userMessage === FOREIGN_SLOT_DENIAL_ZH) {
     const { summary, detail } = t.agentError.hostReasons[HostReasonCode.ForeignDataDir];
     return `${summary} · ${detail}`;
@@ -859,7 +874,8 @@ export function buildToolErrorActions(
   if (!failed) {
     return { show: false, errorText: '', canRetry: false };
   }
-  const errorText = result.userMessage ?? resolveModelFacingErrorCopy(result, t) ?? (result.error
+  const errorText = resolvePhotoArchiveFailureCopy(toolCall.name, result.metadata?.code, t)
+    ?? result.userMessage ?? resolveModelFacingErrorCopy(result, t) ?? (result.error
     || (typeof result.output === 'string' ? result.output : ''));
   const supersededBeforeExecution = result.metadata?.executionStarted === false
     && isSupersededToolCall(result.metadata, result.toolCallId || toolCall.id);

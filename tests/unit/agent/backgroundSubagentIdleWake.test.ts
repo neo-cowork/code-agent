@@ -5,6 +5,7 @@ import '../../../src/host/services/commandCenter/backgroundWakeNoteRetry';
 import { buildStepCapConclusion } from '../../../src/host/agent/subagentStepCapConclusion';
 import { scheduleBackgroundSubagentIdleWake } from '../../../src/host/agent/backgroundSubagentIdleWake';
 import { getBackgroundSubagentRegistry } from '../../../src/host/agent/backgroundSubagentRegistry';
+import { SubagentCompletionFacts } from '../../../src/host/agent/subagentCompletionFacts';
 import { getApplicationRunRegistry, resetApplicationRunRegistryForTests } from '../../../src/host/app/applicationRunRegistry';
 import { TaskManager } from '../../../src/host/task/TaskManager';
 import { RunSessionConflictError } from '../../../src/host/runtime/runRegistry';
@@ -36,6 +37,8 @@ vi.mock('../../../src/host/task/taskManagerEventPersistence', () => ({
 }));
 
 const recordStopNote = vi.hoisted(() => vi.fn());
+const locale = vi.hoisted(() => ({ current: 'zh' }));
+vi.mock('../../../src/host/services/commandCenter/sessionTaskResultLocale', () => ({ resolveSessionTaskResultLocale: () => locale.current }));
 vi.mock('../../../src/host/services/commandCenter/backgroundTaskStopNote', () => ({
   recordBackgroundTaskStopNote: recordStopNote,
 }));
@@ -424,6 +427,56 @@ describe('background subagent idle wake', () => {
     expect(recordStopNote.mock.calls[0]?.[2]).toContain('或者把任务缩小一些再试一次');
     expect(taskManagerMocks.startTask).not.toHaveBeenCalled();
     expect(registry.drainCompletionNotifications({ sessionId })).toEqual([]);
+  });
+
+  // A timeout is closed by the host stop note. A run without a conclusion goes to the parent as the report text.
+  it.each([
+    { ending: 'first-byte timeout', result: { success: false, output: '', error: 'first-byte timeout', toolsUsed: [], iterations: 2 } },
+    { ending: 'no conclusion', result: { success: true, output: '', toolsUsed: [], iterations: 2 } },
+  ])('tells the user to check the window before continuing when a child sent a key press ($ending)', async ({ ending, result }) => {
+    const registry = getBackgroundSubagentRegistry();
+    const closingText = async (agentId: string, key?: string): Promise<string> => {
+      recordStopNote.mockClear();
+      const sessionId = `session-${agentId}`;
+      const completionFacts = new SubagentCompletionFacts(process.cwd());
+      if (key) completionFacts.recordAction('mcp__cua-driver__press_key', { key });
+      registry.adopt(Promise.resolve(result), { agentId, sessionId, completionKind: 'user_visible', completionFacts });
+      await registry.await(agentId);
+      const [record] = registry.drainCompletionNotifications({ sessionId });
+      if (ending === 'no conclusion') {
+        expect(recordStopNote).not.toHaveBeenCalled();
+        return record.summary;
+      }
+      expect(record).toBeUndefined();
+      return recordStopNote.mock.lastCall?.[2];
+    };
+    const sent = await closingText('child-sent-enter', 'return');
+    expect(sent.match(/请先看一下目标窗口或页面/g)).toHaveLength(1);
+    expect(sent).toContain('按下 Return 键，结果还没有确认');
+    expect(sent.indexOf('回复「继续」')).toBeGreaterThan(sent.indexOf('请先看一下目标窗口或页面'));
+    expect(sent).not.toMatch(/让它重试|让它接着做/);
+    const untouched = await closingText('child-sent-nothing');
+    expect(untouched).toMatch(/你可以回复「继续」让它(?:重试，已经看过的内容不会丢|接着做，或者把任务缩小一些再试一次)。$/);
+    expect(untouched).not.toContain('目标窗口');
+  });
+
+  it('keeps the English check-first sentence in the stop note of a child without a conclusion', async () => {
+    locale.current = 'en';
+    try {
+      recordStopNote.mockClear();
+      const completionFacts = new SubagentCompletionFacts(process.cwd());
+      completionFacts.recordAction('mcp__cua-driver__press_key', { key: 'return' });
+      const registry = getBackgroundSubagentRegistry();
+      registry.adopt(Promise.resolve({ success: true, output: '', toolsUsed: [], iterations: 2 }), {
+        agentId: 'child-en', sessionId: 'session-child-en', completionKind: 'internal', completionFacts,
+      });
+      await registry.await('child-en');
+      registry.drainCompletionNotifications({ sessionId: 'session-child-en' });
+      const note: string = recordStopNote.mock.lastCall?.[2];
+      expect(note).toContain('pressed Return');
+      expect(note.indexOf('reply "continue"')).toBeGreaterThan(note.indexOf('check the target window or page first'));
+      expect(note).not.toMatch(/\p{Script=Han}/u);
+    } finally { locale.current = 'zh'; }
   });
 
   it('passes a failed child’s partial answer to the idle report without a second note', async () => {

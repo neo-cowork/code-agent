@@ -122,6 +122,20 @@ describe('reply evidence from gate 0 through the real reviewer prompt builder', 
     expect(h.addAndPersistMessage).not.toHaveBeenCalled();
   });
 
+  it('tells the reviewer which commands only looked around, also after a restart', async () => {
+    const h = replyHarness(phrase);
+    const look = [{ name: 'Bash', arguments: { command: 'pwd && ls -la' } }];
+    h.controller.recordToolAttempts(look);
+    h.controller.recordToolAttempts(look);
+    executorState.execute.mockResolvedValue({ success: true, output: `The answer contains “${phrase}”.\nVERDICT: PASS` });
+    expect(await h.run()).toBe('break');
+    const prompt = executorState.execute.mock.calls[0][0];
+    expect(prompt).toContain('【宿主执行记录】\n本目标期间申请运行过的命令只有这些只读的查看命令：["pwd && ls -la"]；没有写入或保存过文件');
+    expect(prompt).not.toContain('没有运行过命令');
+    const recovered = GoalModeController.fromRecoverySnapshot(JSON.parse(JSON.stringify(h.controller.snapshot(0))));
+    expect(recovered.getLookupCommands()).toEqual(['pwd && ls -la']);
+  });
+
   it.each(['pre-goal reply', 'completion summary'])('rejects a required phrase found only in the %s', async (source) => {
     const h = replyHarness('Still drafting');
     executorState.execute.mockImplementation(async (prompt: string) => ({
@@ -183,6 +197,9 @@ describe('reply evidence from gate 0 through the real reviewer prompt builder', 
     ['在当前对话里解释输入/输出是什么意思', '程序收到的和给出的数据。'],
     ['请只在当前对话回复「是/否」', '是/否'],
     ['请只在当前对话回复「U.S.A.」', 'U.S.A.'],
+    ['在对话里解释 package.json 是什么', '记录项目名称、依赖和脚本的配置文件。'],
+    ['Explain in chat what a .gitignore file is for', 'It lists files Git should skip.'],
+    ['写一句提醒大家把文件放到网盘的话，直接回复我', '记得把文件放到网盘。'],
   ])('reaches gate 2 on the first request whatever the contract language: %s', async (goal, reply) => {
     for (const language of [zh, en]) {
       const h = replyHarness(reply, goal, buildGoalContractReview({ goal }, language));
@@ -237,6 +254,8 @@ describe('reply evidence from gate 0 through the real reviewer prompt builder', 
     ['在当前对话回复「不要停」，最后回复「好」', ['不要停', '好']],
     ['Don’t forget to reply “done” in this chat', ['done']],
     ['在当前对话里写一句祝福，不要只回复「好」', []],
+    ['在当前对话里写一句祝福，不要在对话里直接回复「不通过」', []],
+    ['Write a wish in this chat. Do not under any circumstances simply reply "no"', []],
     ['请在当前对话回复「A」或者回复「B」', []],
     ['在对话里看一下这句话，如果通顺就回复「通顺」，否则回复「不通顺」', []],
     ['Reply “ok” in this chat if you understand, otherwise reply “no”', []],

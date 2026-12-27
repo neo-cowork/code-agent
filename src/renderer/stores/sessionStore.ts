@@ -1,3 +1,5 @@
+import { languages } from '../i18n';
+import { NEW_CONVERSATION_PLACEHOLDER } from '@shared/i18n/storedLabels';
 import { invokeAgentEngine, invokeSession } from './sessionCommands';
 import { create } from 'zustand';
 import { useSessionLoadRecoveryStore, sessionLoadErrorCode } from './sessionLoadRecovery';
@@ -5,7 +7,6 @@ import type { Session, Message, SessionTask, TodoItem, StreamRecoverySnapshot, U
 import type { AgentEngineSessionMetadata } from '@shared/contract/agentEngine';
 import { normalizeAgentEngineSession } from '@shared/contract/agentEngine';
 import type { DesignBrief } from '@shared/contract/designBrief';
-import { isGoalNoticeMessage } from '@shared/contract/goalNotice';
 import { deriveSessionWorkbenchSnapshot } from '@shared/contract/sessionWorkspace';
 import type { ContextHealthState } from '@shared/contract/contextHealth';
 import { shouldReplaceContextHealth } from './sessionContextHealth';
@@ -66,7 +67,7 @@ function isVisibleHistoryMessage(message: Message): boolean {
 }
 
 function isRenderableMetaMessage(message: Message): boolean {
-  return Boolean(message.isMeta && (message.metadata?.automation || message.metadata?.memberInput || message.metadata?.mailboxWait || isGoalNoticeMessage(message)));
+  return Boolean(message.isMeta && (message.metadata?.automation || message.metadata?.memberInput || message.metadata?.mailboxWait));
 }
 
 async function refreshContextHealthForSession(sessionId: string, switchVersion: number): Promise<void> {
@@ -89,13 +90,10 @@ export interface SessionWithMeta extends Session {
   turnCount: number;
 }
 
-function normalizeSession(session: Session & {
-  messageCount?: number;
-  turnCount?: number;
-}): SessionWithMeta {
+function normalizeSession(session: Session & { messageCount?: number; turnCount?: number }): SessionWithMeta {
   return {
     ...session,
-    title: session.title || '未命名会话',
+    title: session.title || languages[useAppStore.getState().language].sidebar.unnamedSessionTitle,
     type: session.type || 'chat',
     engine: normalizeAgentEngineSession(session.engine),
     memoryMode: session.memoryMode || 'auto',
@@ -1151,7 +1149,7 @@ async function openBootSession(allowOfflineRestore = true, restoredId?: string |
     sessions,
     isBlank: isBlankNewSession,
     switchSession: (id) => switchBootSession(id, restoredId),
-    createSession: () => store.createSession('新对话', { workingDirectory: null, preserveSecondaryPages: true }),
+    createSession: () => store.createSession(NEW_CONVERSATION_PLACEHOLDER, { workingDirectory: null, preserveSecondaryPages: true }),
   });
 }
 

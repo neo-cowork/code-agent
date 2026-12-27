@@ -39,7 +39,7 @@ import { toast } from '../../../../hooks/useToast';
 import { useI18n } from '../../../../hooks/useI18n';
 import { zh } from '../../../../i18n/zh';
 import { useDoctorStore } from '../../../../stores/doctorStore';
-import { OS_SANDBOX_DOCTOR_ITEM_NAME } from '@shared/constants/sandbox';
+import { OS_SANDBOX_DISABLED_DOCTOR_CODE, OS_SANDBOX_DOCTOR_ITEM_NAME } from '@shared/constants/sandbox';
 import { validateUserPermissionRule } from '@shared/permissionRuleSyntax';
 import { JevKeyConfig } from './JevKeyConfig';
 import { NotificationPermissionRow } from './NotificationPermissionRow';
@@ -309,7 +309,7 @@ export const GeneralSettings: React.FC = () => {
   const sandboxWarning = sandboxDoctor?.status === 'warn' || sandboxDoctor?.status === 'fail';
   const sandbox = generalText.sandbox;
   const sandboxCopy = !sandboxWarning ? sandbox.available
-    : sandboxDoctor.status === 'warn' && sandboxDoctor.message.includes('disabled')
+    : sandboxDoctor.status === 'warn' && sandboxDoctor.code === OS_SANDBOX_DISABLED_DOCTOR_CODE
       ? sandbox.disabled : sandbox.unavailable;
   const budgetText = t.settings.general.budget;
   const isAdmin = useAuthStore((state) => state.user?.isAdmin === true);

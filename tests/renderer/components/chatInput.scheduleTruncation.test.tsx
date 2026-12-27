@@ -60,7 +60,11 @@ import {
 } from '../../../src/renderer/components/features/chat/ChatInput/useChatInputSubmit';
 import { useScheduleDraft } from '../../../src/renderer/components/features/chat/ChatInput/useScheduleDraft';
 import { useComposerDraftPersistence } from '../../../src/renderer/components/features/chat/ChatInput/useComposerDraftPersistence';
-import { COMPOSER_DRAFT_DEBOUNCE_MS } from '../../../src/renderer/components/features/chat/ChatInput/composerDraftStore';
+import {
+  COMPOSER_DRAFT_DEBOUNCE_MS,
+  composerDraftStorageKey,
+  readComposerDraftEntries,
+} from '../../../src/renderer/components/features/chat/ChatInput/composerDraftStore';
 
 const command = '/schedule 每周一上午9点，把上周的未读邮件汇总成一份周报';
 // router.chat 的真实截断形状：半截 JSON + finishReason "length"。
@@ -130,7 +134,7 @@ function useComposerWithDraftStore() {
     onComposerDraftOptimisticClear: draft.noteOptimisticClear,
     onComposerDraftSendSettled: draft.noteSendSettled,
   });
-  return { value, notice: draft.notice, pendingScheduleDraft: schedule.pendingScheduleDraft, handleSubmit: submit.handleSubmit };
+  return { value, setValue, notice: draft.notice, pendingScheduleDraft: schedule.pendingScheduleDraft, handleSubmit: submit.handleSubmit };
 }
 
 const waitPastDraftDebounce = () => new Promise((resolve) => setTimeout(resolve, COMPOSER_DRAFT_DEBOUNCE_MS + 100));
@@ -275,5 +279,41 @@ describe('/schedule 解析回复撞 max_tokens', () => {
     });
     expect(switched.result.current.value).toBe('');
     expect(h.toast.error).toHaveBeenCalledTimes(2);
+  });
+
+  it('I1：/schedule 解析期间再发一条普通消息成功，不会把仍在解析的 /schedule 亮成未发送草稿，解析完成后两段都清空', async () => {
+    localStorage.clear();
+    const key = composerDraftStorageKey('session-1', false)!;
+    let releaseSchedule!: () => void;
+    h.chat.mockImplementationOnce(() => new Promise((resolve) => {
+      releaseSchedule = () => resolve(complete);
+    }));
+
+    const view = renderHook(() => useComposerWithDraftStore());
+    let pendingSchedule!: Promise<unknown>;
+    act(() => {
+      pendingSchedule = view.result.current.handleSubmit({ preventDefault: vi.fn() } as never) as Promise<unknown>;
+    });
+    await vi.waitFor(() => expect(h.chat).toHaveBeenCalledTimes(1));
+
+    // 解析期间再发一条普通消息并立即成功
+    act(() => view.result.current.setValue('hello'));
+    await act(async () => {
+      await view.result.current.handleSubmit({ preventDefault: vi.fn() } as never);
+    });
+
+    // hello 已发掉，但 /schedule 仍在解析中：不得把 /schedule 当成未发送草稿亮出来
+    expect(view.result.current.notice).toBeNull();
+    expect(readComposerDraftEntries(key).map((e) => e.text)).toEqual([command]);
+
+    // /schedule 解析完成出确认卡：存稿应彻底清空，不残留在 localStorage
+    await act(async () => {
+      releaseSchedule();
+      await pendingSchedule;
+    });
+    expect(view.result.current.pendingScheduleDraft?.input).toMatchObject({ name: '每周邮件周报' });
+    expect(view.result.current.notice).toBeNull();
+    expect(localStorage.getItem(key)).toBeNull();
+    localStorage.clear();
   });
 });

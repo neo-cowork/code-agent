@@ -5,14 +5,13 @@
 import React, { useState, useEffect } from 'react';
 import { Download, RefreshCw, CheckCircle, AlertCircle, Loader2 } from 'lucide-react';
 import { useI18n } from '../../../../hooks/useI18n';
-import { interpolate, interpolatePlural } from '../../../../i18n/interpolate';
+import { interpolatePlural } from '../../../../i18n/interpolate';
 import { Button } from '../../../primitives';
 import { ConfirmDialog } from '../../../composites/ConfirmDialog';
 import { SettingsPage } from '../SettingsLayout';
 import { IPC_CHANNELS, IPC_DOMAINS } from '@shared/ipc';
 import type {
   DesktopShellDiagnostics,
-  NativePermissionSnapshot,
   PrepareRuntimeAssetsResult,
   RendererBundleStatus,
   RuntimeAssetsStatus,
@@ -43,7 +42,7 @@ import {
   isNativeDesktopAvailable,
 } from '../../../../services/nativeDesktop';
 import { zh } from '../../../../i18n/zh';
-import { RuntimeAssetRow, buildRuntimeCapabilityRows, getRuntimeAssetDisplayName } from './RuntimeAssetRow';
+import { RuntimeAssetRow, buildRuntimeCapabilityRows } from './RuntimeAssetRow';
 import { DesktopShellDiagnosticRows } from './DesktopShellDiagnosticRows';
 
 export {
@@ -222,10 +221,8 @@ export function getRendererBundleSummaryText(
 
 export { getRendererBundleDiagnosticRows } from './UpdateSettings.helpers';
 import {
-  getDesktopShellResourceDiagnosticRows,
+  getDesktopShellDiagnosticRows,
   getRendererBundleDiagnosticRows,
-  shortContentHash,
-  type DesktopShellDiagnosticRow,
 } from './UpdateSettings.helpers';
 import { getPythonEnvAssetRowDisplay } from './pythonEnvAssetRow';
 export function getDesktopShellSummaryText(
@@ -255,161 +252,6 @@ export function getDesktopShellSummaryText(
     return text.warning;
   }
   return text.ok;
-}
-
-function getNativePermissionSummaryText(snapshot: NativePermissionSnapshot | null | undefined): string | null {
-  if (!snapshot) return null;
-  const parts = [
-    `${snapshot.summary.granted} granted`,
-    snapshot.summary.denied ? `${snapshot.summary.denied} denied` : null,
-    snapshot.summary.needsRestart ? `${snapshot.summary.needsRestart} needs_restart` : null,
-    snapshot.summary.wrongBundleId ? `${snapshot.summary.wrongBundleId} wrong_bundle_id` : null,
-    snapshot.summary.unknown ? `${snapshot.summary.unknown} unknown` : null,
-    snapshot.summary.unsupported ? `${snapshot.summary.unsupported} unsupported` : null,
-  ].filter(Boolean);
-  return parts.join(' · ');
-}
-
-export function getDesktopShellDiagnosticRows(
-  diagnostics: DesktopShellDiagnostics | null,
-  text: UpdateSettingsText = DEFAULT_UPDATE_SETTINGS_TEXT,
-): DesktopShellDiagnosticRow[] {
-  if (!diagnostics) return [];
-  const labels = text.desktopShell.diagnosticLabels;
-  const missingResources = diagnostics.resources.filter((resource) => resource.status !== 'present');
-  const rows: Array<{ label: string; value: string }> = [
-    { label: labels.bootStage, value: diagnostics.boot.stage },
-    {
-      label: 'webServer',
-      value: [
-        diagnostics.webServer.health,
-        `pid ${diagnostics.webServer.pid ?? diagnostics.boot.webServerPid ?? 'unknown'}`,
-        `port ${diagnostics.app.webPort}`,
-      ].join(' · '),
-    },
-    {
-      label: 'boot token',
-      value: diagnostics.boot.healthMatchedBootToken === true
-        ? 'matched'
-        : diagnostics.boot.healthMatchedBootToken === false
-          ? 'mismatch'
-          : 'unknown',
-    },
-  ];
-  if (diagnostics.channelIsolation) {
-    rows.push({
-      label: labels.channelIsolation,
-      value: [
-        diagnostics.channelIsolation.channel,
-        diagnostics.channelIsolation.status,
-        `port ${diagnostics.channelIsolation.webPort}/${diagnostics.channelIsolation.expectedWebPort}`,
-        diagnostics.channelIsolation.bundleId ?? 'bundle unknown',
-      ].join(' · '),
-    });
-    for (const check of diagnostics.channelIsolation.checks) {
-      rows.push({
-        label: `channel:${check.label}`,
-        value: `${check.status} · ${check.detail}`,
-      });
-    }
-  }
-  if (diagnostics.renderer) {
-    rows.push({
-      label: 'renderer',
-      value: `${diagnostics.renderer.source} · ${diagnostics.renderer.reason}`,
-    });
-    if (diagnostics.renderer.activeBundle) {
-      rows.push({
-        label: 'active bundle',
-        value: `v${diagnostics.renderer.activeBundle.version} · ${shortContentHash(diagnostics.renderer.activeBundle.contentHash)}`,
-      });
-    }
-  }
-  rows.push({
-    label: labels.resourceCheck,
-    value: missingResources.length
-      ? `${interpolate(labels.resourceMissingCount, { count: missingResources.length })} · ${missingResources.map((resource) => resource.id).join(', ')}`
-      : interpolate(labels.resourcePresentCount, { count: diagnostics.resources.length }),
-  });
-  rows.push(...getDesktopShellResourceDiagnosticRows(diagnostics.resources, labels));
-  if (diagnostics.runtimeAssets) {
-    rows.push({
-      label: labels.runtimeAssets,
-      value: [
-        interpolate(labels.runtimeInstalledCount, { count: diagnostics.runtimeAssets.summary.installed }),
-        interpolate(labels.runtimeBundledCount, { count: diagnostics.runtimeAssets.summary.bundledFallback }),
-        interpolate(labels.runtimeMissingCount, { count: diagnostics.runtimeAssets.summary.missing }),
-      ].join(' · '),
-    });
-    rows.push({
-      label: labels.runtimeLedger,
-      value: [
-        `${diagnostics.runtimeAssets.assets.length} registered`,
-        `${diagnostics.runtimeAssets.assets.filter((asset) => asset.registry?.hash).length} hashed`,
-        `${diagnostics.runtimeAssets.assets.filter((asset) => asset.registry?.minShellVersion).length} min-shell`,
-      ].join(' · '),
-    });
-    for (const asset of diagnostics.runtimeAssets.assets) {
-      const registry = asset.registry;
-      if (!registry) continue;
-      rows.push({
-        label: `asset:${getRuntimeAssetDisplayName(asset, text.runtimeAssets.displayNames)}`,
-        value: [
-          registry.state,
-          registry.source,
-          registry.platform,
-          registry.version ? `v${registry.version}` : null,
-          registry.minShellVersion ? `min ${registry.minShellVersion}` : null,
-          registry.hash ? `${registry.hashKind ?? 'hash'}:${shortContentHash(registry.hash)}` : null,
-        ].filter(Boolean).join(' · '),
-      });
-    }
-  }
-  const permissionSummary = getNativePermissionSummaryText(diagnostics.nativePermissions);
-  if (permissionSummary) {
-    rows.push({ label: labels.systemPermissions, value: permissionSummary });
-    for (const permission of diagnostics.nativePermissions?.permissions ?? []) {
-      rows.push({
-        label: permission.label,
-        value: [
-          permission.status,
-          permission.required ? 'required' : 'optional',
-          permission.action,
-          permission.bundleId ? `bundle ${permission.bundleId}` : null,
-        ].filter(Boolean).join(' · '),
-      });
-    }
-  }
-  if (diagnostics.boot.diagnosticFile) {
-    rows.push({ label: labels.diagnosticFile, value: diagnostics.boot.diagnosticFile });
-  }
-  if (diagnostics.issues.length > 0) {
-    rows.push({
-      label: labels.knownIssues,
-      value: diagnostics.issues.map((issue) => `${issue.severity}:${issue.code}`).join(' · '),
-    });
-  }
-  if (diagnostics.boot.previousFailure) {
-    rows.push({
-      label: labels.previousFailure,
-      value: [
-        diagnostics.boot.previousFailure.stage,
-        diagnostics.boot.previousFailure.code,
-        diagnostics.boot.previousFailure.generatedAt,
-      ].filter(Boolean).join(' · '),
-    });
-  }
-  if (diagnostics.repairActions?.length) {
-    rows.push({
-      label: labels.repairActions,
-      value: diagnostics.repairActions.map((action) => (
-        action.kind === 'clear-webserver-port'
-          ? text.desktopShell.repairActionLabels.clearWebserverPort
-          : action.label
-      )).join(' · '),
-    });
-  }
-  return rows;
 }
 
 function getRendererBundleTone(status: RendererBundleStatus): string {

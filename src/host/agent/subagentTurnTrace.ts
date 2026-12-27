@@ -18,7 +18,9 @@ import {
   type SubagentRunEndStatus,
 } from './subagentLifecycleEvents';
 import { SUBAGENT_FILES_CHANGED_MAX } from '../../shared/constants';
+import { wasActionExecuted } from '../services/commandCenter/executedTaskActions';
 import { noteStreamProgress } from './stallObserver';
+import type { SubagentCompletionFacts } from './subagentCompletionFacts';
 import type { SubagentEventPort } from './subagentExecutorTypes';
 import { extractWorkbenchReferenceFromToolCall } from '../../shared/contract/workbenchTools';
 
@@ -107,7 +109,7 @@ export function createSubagentTurnObservability(input: {
   identity: SubagentEventIdentity;
   events: SubagentEventPort;
   workingDirectory: string;
-  changedPaths?: Set<string>;
+  completionFacts?: SubagentCompletionFacts;
   warn: (message: string, error: unknown) => void;
   /** Override the trace ledger directory (defaults to userData/traces); used by tests. */
   traceDir?: string;
@@ -127,7 +129,7 @@ export function createSubagentTurnObservability(input: {
   };
   let mutationPaths = createSubagentMutationPathSlot();
   // 整个 run 的去重累计（跨 turn 不重置），用于完成账本 filesChanged。
-  const runChangedPaths = input.changedPaths ?? new Set<string>();
+  const runChangedPaths = input.completionFacts?.changed ?? new Set<string>();
   return {
     identity: eventScope.identity,
     getFilesChanged: (): string[] => [...runChangedPaths].slice(0, SUBAGENT_FILES_CHANGED_MAX),
@@ -158,7 +160,7 @@ export function createSubagentTurnObservability(input: {
     },
     async recordToolResult(
       toolCall: { id: string; name: string; arguments: Record<string, unknown> },
-      result: { success: boolean; userMessage?: string; error?: string; output?: string; fromCache?: boolean },
+      result: { success: boolean; userMessage?: string; error?: string; output?: string; fromCache?: boolean; metadata?: Record<string, unknown> },
       durationMs: number,
       workspaceMutationSnapshot?: WorkspaceMutationSnapshot,
     ): Promise<void> {
@@ -172,6 +174,7 @@ export function createSubagentTurnObservability(input: {
         ...(result.userMessage !== undefined ? { userMessage: result.userMessage } : {}),
         fromCache: result.fromCache ?? false,
       });
+      if (wasActionExecuted(result)) input.completionFacts?.recordAction(toolCall.name, toolCall.arguments);
       await recordSubagentMutationPaths({
         toolCall,
         success: result.success,

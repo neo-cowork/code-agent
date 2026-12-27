@@ -3,11 +3,12 @@
 // ============================================================================
 
 import { getCLIDatabase, type StoredSession, type CLIDatabaseService } from './database';
-import type {
-  Session,
-  Message,
-  ModelConfig,
-  TodoItem,
+import {
+  parseGoalNoticeMessageId,
+  type Session,
+  type Message,
+  type ModelConfig,
+  type TodoItem,
 } from '../shared/contract';
 import { stampAssistantMessageCorrelation } from '../host/session/assistantCorrelation';
 import { trackPendingSessionTitle } from '../host/session/pendingSessionTitle';
@@ -412,6 +413,8 @@ export class CLISessionManager {
           inserted = true;
         } catch (error) {
           if (this.isDuplicateMessageError(error)) {
+            // Fixed goal-card ids are append-only; do not update the conflicting row or cache.
+            if (message.metadata?.goalNotice || parseGoalNoticeMessageId(message.id)) throw error;
             if (typeof db.updateMessageForSession === 'function') {
               db.updateMessageForSession(sessionId, message.id, message);
             } else {

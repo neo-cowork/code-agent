@@ -281,7 +281,7 @@ describe('getWorkbenchCapabilityBlockedState (mcp)', () => {
 
     expect(blocked).toMatchObject({
       code: 'mcp_disconnected',
-      detail: 'github 已停用，本轮不会调用。',
+      detail: 'GitHub 已停用，本轮不会调用。',
       hint: '在连接器页重新启用后再试。',
       severity: 'warning',
     });
@@ -292,7 +292,7 @@ describe('getWorkbenchCapabilityBlockedState (mcp)', () => {
 
     expect(blocked).toMatchObject({
       code: 'mcp_disconnected',
-      detail: 'github 已停用，本轮不会调用。',
+      detail: 'GitHub 已停用，本轮不会调用。',
       hint: '在连接器页重新启用后再试。',
       severity: 'warning',
     });
@@ -303,7 +303,7 @@ describe('getWorkbenchCapabilityBlockedState (mcp)', () => {
 
     expect(blocked).toMatchObject({
       code: 'mcp_disconnected',
-      detail: 'github 需要时自动连接，目前还没连上。',
+      detail: 'GitHub 需要时自动连接，目前还没连上。',
       hint: '去连接器页检查服务状态后再试。',
       severity: 'warning',
     });
@@ -314,7 +314,7 @@ describe('getWorkbenchCapabilityBlockedState (mcp)', () => {
 
     expect(blocked).toMatchObject({
       code: 'mcp_error',
-      detail: 'github 当前出错，本轮不会调用。',
+      detail: 'GitHub 当前出错，本轮不会调用。',
       severity: 'error',
     });
   });

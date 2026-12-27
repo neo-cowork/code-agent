@@ -7,6 +7,7 @@ import { CheckSquare, Square, Minimize2, Maximize2, Loader2 } from 'lucide-react
 import type { TaskPlan, TaskStep } from '@shared/contract';
 import { todoEvidenceLabel, todoEvidenceOf, type TodoEvidence } from '../../../utils/todoEvidence';
 import { useI18n } from '../../../hooks/useI18n';
+import { interpolatePlural } from '../../../i18n/interpolate';
 
 interface PinnedTodoBarProps {
   plan: TaskPlan | null;
@@ -14,6 +15,7 @@ interface PinnedTodoBarProps {
 }
 
 export const PinnedTodoBar: React.FC<PinnedTodoBarProps> = ({ plan, sessionId }) => {
+  const { t } = useI18n();
   const [collapsed, setCollapsed] = useState(true);
 
   useEffect(() => {
@@ -40,7 +42,7 @@ export const PinnedTodoBar: React.FC<PinnedTodoBarProps> = ({ plan, sessionId })
             onClick={() => setCollapsed(!collapsed)}
             className="w-full flex items-center gap-2 px-3 py-1.5 hover:bg-surface-hover transition-colors text-left"
             aria-expanded={!collapsed}
-            title={collapsed ? '展开任务列表' : '折叠任务列表'}
+            title={collapsed ? t.chatTrace.todo.expand : t.chatTrace.todo.collapse}
           >
             <CheckSquare className="w-3.5 h-3.5 text-zinc-400 flex-shrink-0" />
             <span className="text-xs text-zinc-500 flex-shrink-0">
@@ -50,7 +52,9 @@ export const PinnedTodoBar: React.FC<PinnedTodoBarProps> = ({ plan, sessionId })
               {activeStep?.status === 'in_progress' ? activeStep.activeForm || activeStep.content : activeStep?.content}
             </span>
             <span className="text-[11px] text-zinc-600 flex-shrink-0">
-              {remainingCount === 0 ? '完成' : `剩余 ${remainingCount}`}
+              {remainingCount === 0
+                ? t.chatTrace.todo.done
+                : interpolatePlural(t.chatTrace.todo.remaining, remainingCount)}
             </span>
             {collapsed ? (
               <Maximize2 className="w-3.5 h-3.5 text-zinc-500 flex-shrink-0" />
@@ -88,7 +92,7 @@ function readCorrection(sessionId: string | null, stepId: string, content: strin
 }
 
 const TodoStepItem: React.FC<{ step: TaskStep; index: number; sessionId: string | null }> = ({ step, index, sessionId }) => {
-  const { language } = useI18n();
+  const { t, language } = useI18n();
   const isCompleted = step.status === 'completed';
   const isInProgress = step.status === 'in_progress';
   const isSkipped = step.status === 'skipped';
@@ -154,7 +158,7 @@ const TodoStepItem: React.FC<{ step: TaskStep; index: number; sessionId: string 
           <button /* ds-allow:button: 这行字本身就是编辑入口，不是带样式的主按钮 */
             type="button"
             className="text-left"
-            title="只改你看到的这行，不会改 agent 的计划"
+            title={t.chatTrace.todo.editHint}
             onClick={() => setDraft(text)}
           >
             {text}

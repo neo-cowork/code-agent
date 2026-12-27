@@ -641,7 +641,8 @@ function buildToolStep(
     const fallback = status === 'completed' ? t.toolStepHumanize.bashFallback : t.toolStepHumanize.statusForms[status].bashFallback;
     const description = usableBashDescription(name, args, t);
     if (!description) return fallback;
-    return status === 'completed' || status === 'running' ? description : `${fallback} · ${description}`;
+    // 描述本身不带时态：只有完成态单独显示；结果没到时必须由状态词说明命令还在跑，否则看不出跑没跑完。
+    return status === 'completed' ? description : `${fallback} · ${description}`;
   }
 
   const schemaDescription = '';

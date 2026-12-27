@@ -122,13 +122,17 @@ describe('CronJobDetail', () => {
       expect(screen.getByText(hint)).toBeTruthy();
       expect(screen.queryByRole('button', { name: /Open System Settings|打开系统设置/ })).toBeNull();
       const button = screen.getByRole<HTMLButtonElement>('button', { name: allow });
+      const probeCalls = () => invoke.mock.calls.filter(([domain, action]) => domain === IPC_DOMAINS.CONNECTOR && action === 'probe');
       expect(invoke).not.toHaveBeenCalledWith(IPC_DOMAINS.CONNECTOR, 'probe', expect.anything());
+      expect(probeCalls()).toHaveLength(0);
       fireEvent.click(button);
       expect(invoke).toHaveBeenCalledWith(IPC_DOMAINS.CONNECTOR, 'probe', { connectorId: 'mail' });
+      expect(probeCalls()).toHaveLength(1);
       expect(button.disabled).toBe(true);
       await act(async () => { finish([]); });
       expect(listJobs).toHaveBeenCalledWith({ enabled: true });
       expect(button.disabled).toBe(false);
+      expect(probeCalls()).toHaveLength(1);
     } finally {
       invoke.mockRestore();
       act(() => useAppStore.setState({ language: initialLanguage }));

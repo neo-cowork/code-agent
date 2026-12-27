@@ -285,7 +285,7 @@ describe('WorkbenchTabs compatibility behavior', () => {
     expect(screen.getByRole('dialog')).toBeTruthy();
     expect(useAppStore.getState().workbenchTabs).toHaveLength(1);
 
-    fireEvent.click(screen.getByRole('button', { name: /不保存/ }));
+    fireEvent.click(screen.getByRole('button', { name: /Close without saving/ }));
     expect(useAppStore.getState().workbenchTabs).toEqual([]);
   });
 

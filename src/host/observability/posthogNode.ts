@@ -55,7 +55,9 @@ export function trackNode(
     client.capture({
       distinctId: distinctId ?? currentDistinctId ?? 'anonymous',
       event,
-      properties,
+      // $geoip_disable alone still leaves the source IP on the event.
+      disableGeoip: true,
+      properties: { ...properties, $ip: '0.0.0.0' },
     });
   } catch (err) {
     logger.warn('PostHog track failed', err);

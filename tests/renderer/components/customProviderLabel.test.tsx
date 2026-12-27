@@ -394,9 +394,9 @@ describe('custom provider labels in chat diagnostics', () => {
     const titles = Array.from(container.querySelectorAll<HTMLElement>('[title]'), (element) => element.title).join('\n');
     expect(container.textContent).not.toMatch(/custom-provider/i);
     expect(titles).not.toMatch(/custom-provider/i);
-    expect(getByTestId('route-trace-diagnostics').textContent).toContain(`来源 ${label}`);
+    expect(getByTestId('route-trace-diagnostics').textContent).toContain(`${language === 'en' ? 'Source' : '来源'} ${label}`);
     expect(titles).toContain(`${label}/requested-model -> ${label}/${model}`);
-    expect(getByTestId('route-trace-diagnostics').textContent).toContain(`${label} · 最近窗口`);
+    expect(getByTestId('route-trace-diagnostics').textContent).toContain(`${label} · ${language === 'en' ? 'Recent window:' : '最近窗口'}`);
   });
 });
 
@@ -518,7 +518,7 @@ describe('custom provider names in the fallback toast, error card, quality strip
     expect(summary.agentScorecard?.model).toBe(`${provider}/${model}`);
     const { container } = render(<TurnQualityStrip summary={summary} />);
     fireEvent.click(container.querySelector('[aria-expanded]')!);
-    expect(container.textContent).toContain(`主任务策略 · ${label}/${model}`);
+    expect(container.textContent).toContain(`${language === 'en' ? 'Main strategy' : '主任务策略'} · ${label}/${model}`);
     expect(container.textContent).toContain(`${label}/${model}memory`);
     expect(container.textContent).not.toMatch(/custom-/i);
   });

@@ -846,12 +846,12 @@ describe('createAgentRouter', () => {
       return await response.text();
     }
 
-    async function runStoredTurn(variant: 'failed' | 'completed' | 'cancelled' | 'runtime', contextLimit = false) {
+    async function runStoredTurn(variant: 'failed' | 'completed' | 'cancelled' | 'runtime', contextLimit = false, transcript?: Message[]) {
       await closeServer();
       const { getSessionManager } = await import('../../../src/host/services');
       const { resolveRunTerminalConclusion } = await import('../../../src/host/task/runTerminalConclusion');
       const success = variant === 'completed';
-      const messages: Message[] = [
+      const messages: Message[] = transcript ?? [
         { id: 'u', timestamp: 1, role: 'user', content: '保存摘要' },
         { id: 'a', timestamp: 2, role: 'assistant', content: '', toolCalls: [
           { id: 'w', name: 'Write', arguments: { file_path: 'summary.md', content: '摘要' } },
@@ -861,7 +861,7 @@ describe('createAgentRouter', () => {
         ] },
         { id: 'end', timestamp: 4, role: 'assistant', content: success ? '已保存' : '未保存' },
       ];
-      expect(resolveRunTerminalConclusion(messages)).toMatchObject(success
+      if (!transcript) expect(resolveRunTerminalConclusion(messages)).toMatchObject(success
         ? { status: 'completed' }
         : { status: 'error', code: 'delivery_failure', detail: 'write_failed' });
       const stored = vi.spyOn(getSessionManager(), 'getMessages').mockResolvedValue(messages);
@@ -894,6 +894,22 @@ describe('createAgentRouter', () => {
       expect(raw.indexOf('event: task_complete')).toBeGreaterThan(-1);
       expect(raw.lastIndexOf('event: task_progress')).toBeGreaterThan(raw.indexOf('event: task_complete'));
       expect(raw.lastIndexOf('event: task_progress')).toBeLessThan(raw.indexOf('event: agent_complete'));
+    });
+
+    it('tells the page when a turn that reports not done also left its last desktop change unconfirmed', async () => {
+      const turn = (output: string): Message[] => [
+        { id: 'u', timestamp: 1, role: 'user', content: 'Center the title' },
+        { id: 'a', timestamp: 2, role: 'assistant', content: '', toolCalls: [
+          { id: 'w', name: `mcp__cua-driver__${output === 'Clicked' ? 'click' : 'get_window_state'}`, arguments: { pid: 101, window_id: 47 } },
+        ] },
+        { id: 't', timestamp: 3, role: 'tool', content: '', toolResults: [{ toolCallId: 'w', success: true, output }] },
+        { id: 'end', timestamp: 4, role: 'assistant', content: 'I stopped here.', metadata: { taskOutcome: { status: 'failed' } } },
+      ];
+      const [unconfirmed] = failedProgress(await runStoredTurn('failed', false, turn('Clicked')));
+      expect(unconfirmed).toMatchObject({ turnId: 'last', phase: 'failed', step: expect.stringMatching(/\S/), desktopVerification: 'unverified' });
+      const [onlyRead] = failedProgress(await runStoredTurn('failed', false, turn('AXTextArea Title')));
+      expect(onlyRead).toMatchObject({ phase: 'failed', step: unconfirmed.step });
+      expect(onlyRead).not.toHaveProperty('desktopVerification');
     });
 
     it('completed verdict keeps successful progress', async () => {

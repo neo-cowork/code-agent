@@ -554,7 +554,7 @@ describe('inferenceViaAiSdk —— 流式映射', () => {
       category: 'provider_health',
       name: provider,
       status: 'pass',
-      details: expect.stringContaining(`backendPid=${process.pid}`),
+      rawDetails: expect.stringContaining(`backendPid=${process.pid}`),
     }));
   });
 });

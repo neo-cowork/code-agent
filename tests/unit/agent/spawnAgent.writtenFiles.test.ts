@@ -19,7 +19,7 @@ afterAll(async () => {
   await rm(root, { recursive: true, force: true });
 });
 
-async function startScriptedModel(file: string, write: boolean, ending: string) {
+async function startScriptedModel(file: string, write: boolean, ending: string, firstAction?: { name: string; arguments: string }) {
   let sequence = 0;
   const server = createServer((req, res) => {
     let body = '';
@@ -32,18 +32,21 @@ async function startScriptedModel(file: string, write: boolean, ending: string) 
         return;
       }
       const action = first
-        ? { name: 'Write', arguments: JSON.stringify({ file_path: file, content: 'written' }) }
+        ? firstAction ?? { name: 'Write', arguments: JSON.stringify({ file_path: file, content: 'written' }) }
         : ending === 'doom loop'
           ? { name: 'Read', arguments: JSON.stringify({ file_path: file }) }
           : { name: 'Bash', arguments: JSON.stringify({ command: 'cp helper-note.md ../copy.md', description: 'Copy the note outside' }) };
       const message = !first && ending === 'text-tool-call failure'
         ? { role: 'assistant', content: 'Calling Grep({"path":"x","pattern":"."})' }
+        : !first && ending === 'empty reply' ? { role: 'assistant', content: '' }
+        : !first && ending === 'markup-only reply' ? { role: 'assistant', content: '<!--neo-look app="Shop"-->' }
+        : !first && ending === 'normal reply' ? { role: 'assistant', content: 'The order page now shows the receipt.' }
         : { role: 'assistant', content: null,
           tool_calls: [{ id: String(++sequence), type: 'function', function: action }] };
       res.setHeader('content-type', 'application/json');
       res.end(JSON.stringify({
         id: 'scripted', object: 'chat.completion', created: 1, model: 'glm-5.3',
-        choices: [{ index: 0, message, finish_reason: message.content ? 'stop' : 'tool_calls' }],
+        choices: [{ index: 0, message, finish_reason: message.content === null ? 'tool_calls' : 'stop' }],
         usage: { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 },
       }));
     });
@@ -129,6 +132,52 @@ it.each([
       expect(payload).not.toHaveProperty('files_written');
     }
   } finally { model.close(); }
+}, 60_000);
+
+it.each(['empty reply', 'markup-only reply', 'normal reply'])('background helper clicked, then ended: %s', async ending => {
+  const { spawnAgentModule } = await import('../../../src/host/tools/modules/multiagent/spawnAgent');
+  const { getBackgroundSubagentRegistry } = await import('../../../src/host/agent/backgroundSubagentRegistry');
+  const { getToolResolver } = await import('../../../src/host/tools/dispatch/toolResolver');
+  const { createLogger } = await import('../../../src/host/services/infra/logger');
+  const workingDir = await mkdtemp(path.join(root, 'workspace-'));
+  const sessionId = path.basename(workingDir);
+  const model = await startScriptedModel('', true, ending, {
+    name: 'computer_use', arguments: JSON.stringify({ action: 'smart_click', text: 'Pay now' }),
+  });
+  const resolver = getToolResolver();
+  // Only the desktop driver is replaced: no real window may be clicked from a unit test.
+  const define = resolver.getDefinition.bind(resolver);
+  const lookup = vi.spyOn(resolver, 'getDefinition').mockImplementation(name => name === 'computer_use' ? {
+    name, description: 'Click in a window', inputSchema: { type: 'object', properties: {}, required: [] },
+    outputSchema: { type: 'string' },
+    requiresPermission: true, permissionLevel: 'execute',
+  } : define(name));
+  const run = vi.spyOn(resolver, 'execute').mockResolvedValue({ success: true, output: 'clicked' });
+  try {
+    const handler = await spawnAgentModule.createHandler();
+    const started = await handler.execute({
+      customPrompt: 'You submit orders.', customTools: ['computer_use'], isolation: 'none', task: 'Submit the order', run_in_background: true,
+    }, {
+      sessionId, workingDir, workspace: workingDir, abortSignal: new AbortController().signal,
+      logger: createLogger('written-files'), emit: () => {}, resolver,
+      modelConfig: { provider: 'zhipu', model: 'glm-5.3', apiKey: 'scripted-test-key', baseUrl: model.baseUrl, temperature: 0 },
+    } as unknown as ToolContext, async () => ({ allow: true }));
+    expect(started.ok).toBe(true);
+    const registry = getBackgroundSubagentRegistry();
+    const [handle] = registry.listBySession(sessionId);
+    await registry.await(handle.agentId);
+    expect(run).toHaveBeenCalledTimes(1);
+    const [record] = registry.drainCompletionNotifications({ sessionId });
+    const payload = JSON.parse(record.content.split('<subagent_notification>')[1].split('<completion_ack_instruction>')[0]);
+    if (ending === 'normal reply') {
+      expect(payload.status).toBe('completed');
+      expect(payload).not.toHaveProperty('executed_actions');
+      return;
+    }
+    expect(payload.status).toBe('failed');
+    expect(payload.executed_actions).toEqual(['点击']);
+    expect(payload.executed_actions_note).toContain('请用户先查看目标窗口或页面');
+  } finally { lookup.mockRestore(); run.mockRestore(); model.close(); }
 }, 60_000);
 
 it('filters deleted paths, deduplicates aliases and counts surviving files before truncation', async () => {

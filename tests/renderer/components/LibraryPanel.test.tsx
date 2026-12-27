@@ -367,6 +367,31 @@ describe('LibraryPanel', () => {
     });
   });
 
+  it.each([
+    { tags: ['定稿'], editCopy: 'Final' },
+    { tags: ['定稿', 'Final'], editCopy: '定稿, Final' },
+    { tags: ['Final'], editCopy: 'Final' },
+  ])('finds the Final tag in English and round-trips $tags', async ({ tags, editCopy }) => {
+    const { language } = useAppStore.getState();
+    useAppStore.setState({ language: 'en' });
+    try {
+      const item = makeItem({ tags });
+      listLibraryItems.mockResolvedValue([item]);
+      updateLibraryItem.mockResolvedValue({ ...item, title: 'Revised brief' });
+      render(<LibraryPanel />);
+      await screen.findByTestId('library-edit-lib_1');
+      fireEvent.change(screen.getByTestId('library-search'), { target: { value: 'Final' } });
+      fireEvent.click(screen.getByTestId('library-edit-lib_1'));
+      expect(screen.getByTestId('library-edit-tags')).toHaveProperty('value', editCopy);
+      fireEvent.change(screen.getByTestId('library-edit-title'), { target: { value: 'Revised brief' } });
+      fireEvent.click(screen.getByTestId('library-edit-save'));
+      await waitFor(() => expect(updateLibraryItem).toHaveBeenCalledWith(item.id, expect.objectContaining({ tags })));
+    } finally {
+      cleanup();
+      useAppStore.setState({ language });
+    }
+  });
+
   it('编辑标题和标签后保存，列表原地显示返回的新条目', async () => {
     const { fireEvent } = await import('@testing-library/react');
     const original = makeItem();

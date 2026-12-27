@@ -8,6 +8,7 @@ import {
 } from '../../utils/workbenchPresentation';
 import { useI18n } from '../../hooks/useI18n';
 import { interpolate } from '../../i18n/interpolate';
+import { workbenchReferenceCopy } from '../../i18n/workbenchSurfaceCopy';
 
 function joinClasses(...classes: Array<string | false | null | undefined>) {
   return classes.filter(Boolean).join(' ');
@@ -218,28 +219,22 @@ function getWorkbenchReferenceInlineDetail(
   locale: 'zh' | 'en',
 ): string | null {
   if (!reference.invoked) return null;
-  const invokedLabel = locale === 'zh' ? '本轮调用' : 'used this turn';
+  const copy = workbenchReferenceCopy[locale];
 
   if (reference.kind === 'mcp') {
     const status = getWorkbenchStatusPresentation(reference.status, { locale }).label;
-    return locale === 'zh'
-      ? `${invokedLabel} · 当前状态：${status} · ${reference.transport}`
-      : `${invokedLabel} · currently ${status} · ${reference.transport}`;
+    return copy.mcpDetail(status, reference.transport);
   }
 
   if (reference.kind === 'connector') {
-    return locale === 'zh'
-      ? `${invokedLabel} · 当前状态：${reference.connected ? '已连接' : '未连接'}`
-      : `${invokedLabel} · currently ${reference.connected ? 'connected' : 'disconnected'}`;
+    return copy.connectorDetail(reference.connected);
   }
 
   if (reference.kind === 'skill' && !reference.mounted) {
-    return locale === 'zh'
-      ? `${invokedLabel} · 当前状态：未挂载`
-      : `${invokedLabel} · currently not mounted`;
+    return copy.skillUnmountedDetail;
   }
 
-  return invokedLabel;
+  return copy.invokedLabel;
 }
 
 export function WorkbenchReferenceRow({

@@ -7,7 +7,7 @@ const DELIVERABLE_NAME_RE = new RegExp(
   `(?<![\\p{L}\\p{N}_./\\\\-])${DELIVERABLE_NAME_CORE}(?![\\p{L}\\p{N}_/\\\\-]|\\.[A-Za-z0-9_])`,
   'giu',
 );
-const EXACT_DELIVERABLE_NAME_RE = new RegExp(`^${DELIVERABLE_NAME_CORE}$`, 'iu');
+export const EXACT_DELIVERABLE_NAME_RE = new RegExp(`^${DELIVERABLE_NAME_CORE}$`, 'iu');
 const STRIP_NON_RELATIVE_PATH_TOKEN_BOUNDARY = String.raw`[^\s"'` + '`' + String.raw`<>()[\]{}，。；：！？、：「」『』【】《》（）“”‘’]`;
 const STRIP_URL_RE = new RegExp(`[a-zA-Z][a-zA-Z0-9+.-]*:\\/\\/${STRIP_NON_RELATIVE_PATH_TOKEN_BOUNDARY}+`, 'g');
 const STRIP_PROTOCOL_RELATIVE_RE = new RegExp(`(?<![\\p{L}\\p{N}_-])\\/\\/${STRIP_NON_RELATIVE_PATH_TOKEN_BOUNDARY}+`, 'gu');
@@ -16,6 +16,7 @@ const STRIP_WINDOWS_DRIVE_RE = new RegExp(`[A-Za-z]:[\\\\/]${STRIP_NON_RELATIVE_
 const STRIP_HOME_PATH_RE = new RegExp(`(?<![\\p{L}\\p{N}_.-])~[\\\\/]${STRIP_NON_RELATIVE_PATH_TOKEN_BOUNDARY}+`, 'gu');
 const STRIP_ABS_POSIX_PATH_RE = new RegExp(`(?<![\\p{L}\\p{N}_./\\\\-])\\/${STRIP_NON_RELATIVE_PATH_TOKEN_BOUNDARY}+`, 'gu');
 const STRIP_TRAVERSAL_PATH_RE = new RegExp(`(?:[\\p{L}\\p{N}_.-]+[\\\\/])*\\.\\.(?:[\\\\/]${STRIP_NON_RELATIVE_PATH_TOKEN_BOUNDARY}*)*`, 'gu');
+export const PATH_TOKEN_RE = new RegExp(`${STRIP_NON_RELATIVE_PATH_TOKEN_BOUNDARY}+`, 'g');
 
 export function extractRawExternalPathTokens(request: string): string[] {
   const cleaned = request
@@ -29,8 +30,8 @@ export function extractRawExternalPathTokens(request: string): string[] {
   ];
 }
 
-const QUOTED_SPAN_RE = /`([^`\n]+)`|"([^"\n]+)"|(?<![A-Za-z])'([^'\n]+)'(?![A-Za-z])|「([^」\n]+)」|『([^』\n]+)』|“([^”\n]+)”|‘([^’\n]+)’/g;
-const NON_RELATIVE_PATH_RES: readonly { re: RegExp; isLocalPath: boolean }[] = [
+export const QUOTED_SPAN_RE = /`([^`\n]+)`|"([^"\n]+)"|(?<![A-Za-z])'([^'\n]+)'(?![A-Za-z])|「([^」\n]+)」|『([^』\n]+)』|“([^”\n]+)”|‘([^’\n]+)’/g;
+export const NON_RELATIVE_PATH_RES: readonly { re: RegExp; isLocalPath: boolean }[] = [
   { re: STRIP_URL_RE, isLocalPath: false },
   { re: STRIP_PROTOCOL_RELATIVE_RE, isLocalPath: false },
   { re: STRIP_HOST_PORT_RE, isLocalPath: false },
@@ -218,7 +219,7 @@ interface MaskedRequestState {
  * 第一步：保护引号/反引号内文件名、隔离非相对路径、在引号外分离紧贴 ASCII 路径的动作/连接词边界，
  * 并将所有识别出的相对文件名统一替换为 __REQFILE_k__ 占位符，杜绝文件名内部汉字被否定/动作正则误扫。
  */
-function maskAndNormalizeRequest(request: string): MaskedRequestState {
+export function maskAndNormalizeRequest(request: string): MaskedRequestState {
   const fileTokens: string[] = [];
   const extTokens: Array<{ raw: string; isLocalPath: boolean }> = [];
   const pushFile = (normalized: string): string => {

@@ -2,6 +2,7 @@
 //! `imp::handle_connection`, so it shares the same token / Host / body checks that already ran in `handle_connection`).
 //!
 //! - `/v1/passive/calendar`      → `{ "status": 0..4 }`, never prompts.
+//! - `/v1/passive/reminders`     → `{ "status": 0..4 }` for reminders data, never prompts.
 //! - `/v1/grant/calendar`        → `{ "requested": true }`, fires the system dialog and returns at once.
 //! - `/v1/read/calendar-events`  → `{ "events": [...] }` (meeting reminder: starts in a ≤1h window).
 //! - `/v1/read/calendars`        → `{ "calendars": [{ id, title, writable }] }` (chat calendar tool).
@@ -179,6 +180,14 @@ pub(super) fn route(path: &str, body: &[u8], handlers: &dyn BridgeHandlers) -> O
                 calendar_status(handlers)
                     .map(|(status, raw, answer)| serde_json::json!({ "status": status, "raw": raw, "answer": answer }))
             }),
+        "/v1/passive/reminders" => parse_empty_or_empty_object(body)
+            .map_err(|_| bad_body())
+            .and_then(|()| {
+                handlers
+                    .passive_reminders()
+                    .map(|status| serde_json::json!({ "status": status }))
+                    .map_err(native_err)
+            }),
         "/v1/grant/calendar" => parse_empty_or_empty_object(body)
             .map_err(|_| bad_body())
             .and_then(|()| {
@@ -255,6 +264,7 @@ mod tests {
     #[derive(Default)]
     struct FakeCalendar {
         status: AtomicI64,
+        reminders_status: AtomicI64,
         status_reads: AtomicUsize,
         grants: AtomicUsize,
         reads: AtomicUsize,
@@ -334,6 +344,9 @@ mod tests {
             self.status_reads.fetch_add(1, Ordering::SeqCst);
             Ok(self.status.load(Ordering::SeqCst))
         }
+        fn passive_reminders(&self) -> Result<i64, String> {
+            Ok(self.reminders_status.load(Ordering::SeqCst))
+        }
         fn grant_calendar(&self) -> Result<(), String> {
             self.grants.fetch_add(1, Ordering::SeqCst);
             Ok(())
@@ -366,6 +379,23 @@ mod tests {
         fake.status.store(status, Ordering::SeqCst);
         let server = start_bridge_server(make_bridge_token().expect("token"), fake.clone()).expect("start bridge");
         (fake, server)
+    }
+
+    #[test]
+    fn passive_reminders_returns_its_own_status_and_never_grants() {
+        // Full calendar access says nothing about reminders.
+        let (fake, server) = start(FULL_ACCESS);
+        for status in 0..=4 {
+            fake.reminders_status.store(status, Ordering::SeqCst);
+            let (code, raw) = post(server.port, &server.token, "/v1/passive/reminders", "{}");
+            assert_eq!(code, 200, "{raw}");
+            assert!(raw.ends_with(&format!(r#"{{"status":{status}}}"#)), "{raw}");
+        }
+        assert_eq!(post(server.port, &server.token, "/v1/passive/reminders", r#"{"x":1}"#).0, 400);
+        assert_eq!(post(server.port, &"0".repeat(64), "/v1/passive/reminders", "{}").0, 401);
+        assert_eq!(fake.grants.load(Ordering::SeqCst), 0);
+        assert_eq!(fake.status_reads.load(Ordering::SeqCst), 0);
+        assert_eq!(fake.reads.load(Ordering::SeqCst), 0);
     }
 
     #[test]

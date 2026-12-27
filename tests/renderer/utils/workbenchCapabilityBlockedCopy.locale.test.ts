@@ -24,17 +24,17 @@ type McpCase = { name: string; status: MCPServerStateSummary['status']; enabled:
 
 const MCP_CASES: McpCase[] = [
   { name: 'disabled', status: 'lazy', enabled: false, code: 'mcp_disconnected', severity: 'warning',
-    zhDetail: 'github 已停用，本轮不会调用。', zhHint: '在连接器页重新启用后再试。' },
+    zhDetail: 'GitHub 已停用，本轮不会调用。', zhHint: '在连接器页重新启用后再试。' },
   { name: 'disabled while disconnected', status: 'disconnected', enabled: false, code: 'mcp_disconnected', severity: 'warning',
-    zhDetail: 'github 已停用，本轮不会调用。', zhHint: '在连接器页重新启用后再试。' },
+    zhDetail: 'GitHub 已停用，本轮不会调用。', zhHint: '在连接器页重新启用后再试。' },
   { name: 'on demand', status: 'lazy', enabled: true, code: 'mcp_disconnected', severity: 'warning',
-    zhDetail: 'github 需要时自动连接，目前还没连上。', zhHint: '去连接器页检查服务状态后再试。' },
+    zhDetail: 'GitHub 需要时自动连接，目前还没连上。', zhHint: '去连接器页检查服务状态后再试。' },
   { name: 'disconnected', status: 'disconnected', enabled: true, code: 'mcp_disconnected', severity: 'warning',
-    zhDetail: 'github 当前状态为 未连接，本轮不会调用。', zhHint: '去连接器页检查服务状态后再试。' },
+    zhDetail: 'GitHub 当前状态为 未连接，本轮不会调用。', zhHint: '去连接器页检查服务状态后再试。' },
   { name: 'connecting', status: 'connecting', enabled: true, code: 'mcp_disconnected', severity: 'warning',
-    zhDetail: 'github 当前状态为 连接中，本轮不会调用。', zhHint: '去连接器页检查服务状态后再试。' },
+    zhDetail: 'GitHub 当前状态为 连接中，本轮不会调用。', zhHint: '去连接器页检查服务状态后再试。' },
   { name: 'error', status: 'error', enabled: true, code: 'mcp_error', severity: 'error',
-    zhDetail: 'github 当前出错，本轮不会调用。', zhHint: '去连接器页查看报错，修复后再试。' },
+    zhDetail: 'GitHub 当前出错，本轮不会调用。', zhHint: '去连接器页查看报错，修复后再试。' },
 ];
 
 type ConnectorCase = { name: string; status: Partial<ConnectorStatusSummary>; code: string; severity: string; zhDetail: string; zhHint: string };
@@ -81,7 +81,7 @@ describe('MCP blocked state follows the UI language', () => {
     const item = buildMcpItem(testCase);
     const blocked = item.blockedReason;
     expect(blocked).toMatchObject({ code: testCase.code, severity: testCase.severity });
-    expect(blocked?.detail).toContain('github');
+    expect(blocked?.detail).toContain('GitHub');
     expect(blocked?.detail).not.toMatch(CJK);
     expect(blocked?.hint).not.toMatch(CJK);
     expect(blocked?.hint.length).toBeGreaterThan(0);

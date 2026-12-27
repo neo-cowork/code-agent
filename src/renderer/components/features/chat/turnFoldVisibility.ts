@@ -10,13 +10,17 @@ import type { DisplayNode } from '../../../utils/toolStepGrouping';
 import { isFileChangeCardOwnedNode } from '../../../utils/turnDiffSummary';
 import { getTurnFinalTextNode, getTurnSegments, getTurnUserNode } from '../../../utils/turnRailItems';
 
-/** Keep the first question and last segment answer in their dedicated slots. */
+/** Keep the first question, last segment answer, and goal receipts visible when folded. */
 export function getFoldAnchors(turn: TraceTurn, voice: boolean, externalStatus: boolean) {
   const segments = voice || externalStatus ? [] : getTurnSegments(turn, voice);
   const middleIds = new Set<string>();
   for (const [index, segment] of segments.entries()) {
     if (index > 0) middleIds.add(segment.user.id);
     if (index < segments.length - 1 && segment.answer) middleIds.add(segment.answer.id);
+  }
+  for (const node of turn.nodes) {
+    const kind = node.subtype === 'goal_notice' ? node.metadata?.goalNotice?.kind : undefined;
+    if (kind === 'met' || kind === 'aborted') middleIds.add(node.id);
   }
   const last = segments.at(-1);
   return {

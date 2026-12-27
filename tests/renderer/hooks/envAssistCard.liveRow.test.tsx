@@ -7,11 +7,13 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vite
 import type { AgentEvent, Message, ToolResult } from '../../../src/shared/contract';
 import type { EnvAssistNotice } from '../../../src/shared/contract/envAssist';
 
-const host = vi.hoisted(() => ({ rows: [] as unknown[] }));
+const host = vi.hoisted(() => ({ rows: [] as unknown[], dialogOpen: false }));
 vi.mock('../../../src/host/permissions/envAssist/shellBridge/client', () => ({
   canRequestEnvGrant: async () => true,
-  // EventKit "denied" is 2, an Apple events refusal is -1743.
-  resolveShellBridgeClientFromEnv: () => ({ post: async () => ({ status: 2, code: -1743 }) }),
+  // EventKit "denied" is 2, an Apple events refusal is -1743. An open macOS dialog keeps the shell from answering at all.
+  resolveShellBridgeClientFromEnv: () => ({
+    post: () => (host.dialogOpen ? new Promise(() => undefined) : Promise.resolve({ status: 2, code: -1743 })),
+  }),
 }));
 vi.mock('../../../src/host/permissions/envAssist/settingsPane', () => ({ canOpenEnvSettings: () => true }));
 vi.mock('../../../src/host/services/infra/sessionManager', () => ({
@@ -140,11 +142,11 @@ function startTurn(turnId: string, text: string): void {
 }
 
 /** The model turn that issues the tool call, up to the point where the tool has failed. */
-function openToolTurn(tool: string): void {
+function openToolTurn(tool: string, withRead = true): void {
   startTurn('turn-1', PRELUDE);
   const toolCalls = [
     { id: 'call-target', name: tool, arguments: { action: 'list' } },
-    { id: 'call-read', name: 'Read', arguments: { file_path: '会议纪要.md' } },
+    ...(withRead ? [{ id: 'call-read', name: 'Read', arguments: { file_path: '会议纪要.md' } }] : []),
   ];
   commit({
     id: 'row-1', role: 'assistant', content: PRELUDE, reasoning: '想一想 turn-1', timestamp: nextTimestamp(), toolCalls,
@@ -153,8 +155,8 @@ function openToolTurn(tool: string): void {
   for (const call of toolCalls) emit({ type: 'tool_call_start', data: { ...call, turnId: 'turn-1' } });
 }
 
-function closeToolTurn(refused: ToolResult): void {
-  const results: ToolResult[] = [refused, { toolCallId: 'call-read', success: true, output: '范围、回退、分工', duration: 14 }];
+function closeToolTurn(refused: ToolResult, withRead = true): void {
+  const results: ToolResult[] = [refused, ...(withRead ? [{ toolCallId: 'call-read', success: true, output: '范围、回退、分工', duration: 14 }] : [])];
   for (const result of results) emit({ type: 'tool_call_end', data: result });
   rows().push({ id: 'row-tools', role: 'tool', content: '', timestamp: nextTimestamp(), toolResults: results });
   emit({ type: 'turn_end', data: { turnId: 'turn-1' } });
@@ -170,10 +172,10 @@ function finishRun(): void {
   emit({ type: 'agent_complete', data: null });
 }
 
-async function refuse(tool: string): Promise<ToolResult> {
+async function refuse(tool: string, code = 'not_authorized'): Promise<ToolResult> {
   clock += 1_000;
   vi.spyOn(Date, 'now').mockReturnValue(clock);
-  const result: ToolResult = { toolCallId: 'call-target', success: false, error: 'not authorized', metadata: { code: 'not_authorized' } };
+  const result: ToolResult = { toolCallId: 'call-target', success: false, error: code, metadata: { code } };
   await publishEnvAssistToolNotice({ toolName: tool, result, sessionId: SESSION_ID, runId: RUN_ID, onEvent: emit });
   vi.mocked(Date.now).mockRestore();
   return result;
@@ -214,6 +216,7 @@ describe('a permission card reaches the open chat as its own row', () => {
       return { success: true, data: action === 'getAvailability' ? { available: true } : { status: 'checked' } };
     });
     accumulator = new MessageDeltaAccumulator();
+    host.dialogOpen = false;
     clock = 1_798_081_000_000;
     const user: Message = { id: 'row-user', role: 'user', content: '看看明天的日程，再把会议纪要总结成三条。', timestamp: clock };
     host.rows = [user];
@@ -272,6 +275,54 @@ describe('a permission card reaches the open chat as its own row', () => {
       expect(timeline(liveMessages())).toEqual(expected);
     },
   );
+
+  // Nobody has answered the first macOS dialog: the waiting step stays, and the card joins it while the user watches.
+  it.each((['mail', 'reminders'] as const).flatMap((target) => (['zh', 'en'] as const).map((lang) => ({
+    target, tool: target === 'mail' ? 'mail' : 'reminders_create', lang,
+  }))))('shows the waiting $tool step, one card under it and the reply below the card without a reload ($lang)', async ({ target, tool, lang }) => {
+    useAppStore.setState({ language: lang });
+    host.dialogOpen = true;
+    openToolTurn(tool, false);
+    const waiting = await refuse(tool, 'awaiting_permission');
+    const notice = waiting.metadata?.envAssist as EnvAssistNotice;
+    expect(notice).toMatchObject({ sentenceKey: `env.sentence.${target}`, action: { kind: 'request_grant' } });
+    expect(notice.parkedToolCallId).toBeUndefined();
+    const runningAfterCard = isRunning();
+    closeToolTurn(waiting, false);
+    finishRun();
+
+    const expected = [
+      'user:看看明天的日程，再把会议纪要总结成三条。|', `assistant_text:${PRELUDE}|想一想 turn-1`, `tool:${tool}`,
+      `card:env.sentence.${target}||`, `assistant_text:${REPLY}|想一想 turn-2`,
+    ];
+    const copy = languages[lang];
+    const waitingCopy = { mail: { zh: '等你允许访问邮件', en: 'Waiting for you to allow Mail' }, reminders: { zh: '等你允许访问提醒事项', en: 'Waiting for you to allow Reminders' } }[target][lang];
+    for (const messages of [liveMessages(), rows()]) {
+      expect(timeline(messages)).toEqual(expected);
+      showChat(messages);
+      await waitFor(() => expect(screen.getByRole('button', { name: copy.env.allow[target] })).toBeTruthy());
+      const steps = screen.getAllByText(new RegExp(waitingCopy));
+      const cards = screen.getAllByTestId('env-assist-card');
+      expect([steps.length, cards.length]).toEqual([1, 1]);
+      expect(cards[0].textContent).toBe(`${copy.env.sentence[target]}${copy.env.allow[target]}`);
+      const reply = screen.getByText(REPLY);
+      expect(steps[0].compareDocumentPosition(cards[0]) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      expect(cards[0].compareDocumentPosition(reply) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      expect(cards[0].contains(reply)).toBe(false);
+      cleanup();
+    }
+    expect(runningAfterCard).toBe(true);
+  });
+
+  it.each(['reminders', 'reminders_update', 'reminders_delete'])('adds no card for %s while macOS waits for an answer', async (tool) => {
+    host.dialogOpen = true;
+    openToolTurn(tool, false);
+    closeToolTurn(await refuse(tool, 'awaiting_permission'), false);
+    finishRun();
+    showChat(liveMessages());
+    expect(screen.getAllByText(/等你允许访问提醒事项/)).toHaveLength(1);
+    expect(screen.queryByTestId('env-assist-card')).toBeNull();
+  });
 
   it('asking again in the same chat keeps the one card where it was', async () => {
     openToolTurn('calendar');

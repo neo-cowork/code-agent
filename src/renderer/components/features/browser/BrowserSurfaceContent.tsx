@@ -18,6 +18,14 @@ import type {
 import { useComposerStore } from '../../../stores/composerStore';
 import { useSessionStore } from '../../../stores/sessionStore';
 import { useI18n } from '../../../hooks/useI18n';
+import type { Language } from '../../../i18n';
+import {
+  browserSurfaceCopy,
+  renderBrowserSurfaceError,
+  renderBrowserSurfaceNotice,
+  type BrowserSurfaceErrorCode,
+  type BrowserSurfaceNoticeCode,
+} from '../../../i18n/browserWorkbenchCopy';
 import { formatPathForDisplay } from '../../../utils/formatPathForDisplay';
 import { useWorkbenchBrowserSession } from '../../../hooks/useWorkbenchBrowserSession';
 import { useLiveAgentPointer } from '../../../hooks/useLiveAgentPointer';
@@ -53,26 +61,36 @@ interface AccountClearResult {
   session: ManagedBrowserSessionState;
 }
 
+class BrowserSurfaceLocalError extends Error {
+  constructor(readonly errorCode: Exclude<BrowserSurfaceErrorCode['code'], 'host_message'>) {
+    super(errorCode);
+  }
+}
+
 function summarizeProfilePath(profileDir: string): string {
   if (!profileDir) return '—';
   const parts = profileDir.split(/[/\\]/).filter(Boolean);
   return parts.slice(-3).join('/') || profileDir;
 }
 
-function getBridgeLabel(bridge: ManagedBrowserExternalBridgeState | null | undefined): string {
-  if (!bridge) return '未知';
+function getBridgeLabel(
+  bridge: ManagedBrowserExternalBridgeState | null | undefined,
+  language: Language,
+): string {
+  const labels = browserSurfaceCopy[language].bridgeStatus;
+  if (!bridge) return labels.unknown;
   switch (bridge.status) {
     case 'connected':
-      return '已连接';
+      return labels.connected;
     case 'listening':
-      return '等待扩展';
+      return labels.listening;
     case 'stopped':
-      return '未启动';
+      return labels.stopped;
     case 'error':
-      return '异常';
+      return labels.error;
     case 'unsupported':
     default:
-      return '不可用';
+      return labels.unavailable;
   }
 }
 
@@ -85,13 +103,14 @@ function getStatusClass(ready: boolean): string {
 export const BrowserSurfaceContent: React.FC = () => {
   const setBrowserSessionMode = useComposerStore((state) => state.setBrowserSessionMode);
   const currentSessionId = useSessionStore((state) => state.currentSessionId);
-  const { t } = useI18n();
+  const { t, language } = useI18n();
+  const copy = browserSurfaceCopy[language];
   const cookieCopy = t.workbenchTabs.agentWindow;
   const browserSession = useWorkbenchBrowserSession(true);
   const [url, setUrl] = useState('https://www.google.com/');
   const [busyAction, setBusyAction] = useState<BusyAction | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
+  const [error, setError] = useState<BrowserSurfaceErrorCode | null>(null);
+  const [notice, setNotice] = useState<BrowserSurfaceNoticeCode | null>(null);
   const [profiles, setProfiles] = useState<BrowserProfileDescriptor[]>([]);
   const [profilesLoaded, setProfilesLoaded] = useState(false);
   const [selectedProfileKey, setSelectedProfileKey] = useState<string | null>(null);
@@ -114,7 +133,13 @@ export const BrowserSurfaceContent: React.FC = () => {
       await fn();
       await browserSession.refresh();
     } catch (err) {
-      setError(err instanceof Error ? err.message : '操作失败');
+      if (err instanceof BrowserSurfaceLocalError) {
+        setError({ code: err.errorCode });
+      } else if (err instanceof Error && err.message) {
+        setError({ code: 'host_message', message: err.message });
+      } else {
+        setError({ code: 'action_failed' });
+      }
     } finally {
       setBusyAction(null);
     }
@@ -132,7 +157,7 @@ export const BrowserSurfaceContent: React.FC = () => {
         ...(currentSessionId ? { conversationId: currentSessionId } : {}),
       },
     );
-    setNotice('已在本次隔离的托管浏览器打开。关闭后会清理临时 profile。');
+    setNotice({ code: 'opened_isolated' });
   }), [currentSessionId, run, setBrowserSessionMode, url]);
 
   const handleLaunch = useCallback(() => run('launch', async () => {
@@ -146,7 +171,7 @@ export const BrowserSurfaceContent: React.FC = () => {
         ...(currentSessionId ? { conversationId: currentSessionId } : {}),
       },
     );
-    setNotice('托管浏览器已启动。');
+    setNotice({ code: 'launched' });
   }), [currentSessionId, run, setBrowserSessionMode]);
 
   const handleRefreshAccount = useCallback(() => run('refresh', async () => {
@@ -154,7 +179,7 @@ export const BrowserSurfaceContent: React.FC = () => {
       IPC_DOMAINS.DESKTOP,
       'refreshManagedBrowserAccountState',
     );
-    setNotice('账号状态摘要已刷新。');
+    setNotice({ code: 'account_refreshed' });
   }), [run]);
 
   const handleCloseBrowser = useCallback(() => run('close', async () => {
@@ -163,7 +188,7 @@ export const BrowserSurfaceContent: React.FC = () => {
       'closeManagedBrowserSession',
       currentSessionId ? { conversationId: currentSessionId } : undefined,
     );
-    setNotice('托管浏览器已关闭，隔离 profile 已进入清理。');
+    setNotice({ code: 'closed' });
   }), [currentSessionId, run]);
 
   const handleStartRelay = useCallback(() => run('startRelay', async () => {
@@ -171,7 +196,7 @@ export const BrowserSurfaceContent: React.FC = () => {
       IPC_DOMAINS.DESKTOP,
       'startBrowserRelay',
     );
-    setNotice('本机 Chrome Relay 已启动。');
+    setNotice({ code: 'relay_started' });
   }), [run]);
 
   const handleStopRelay = useCallback(() => run('stopRelay', async () => {
@@ -179,7 +204,7 @@ export const BrowserSurfaceContent: React.FC = () => {
       IPC_DOMAINS.DESKTOP,
       'stopBrowserRelay',
     );
-    setNotice('本机 Chrome Relay 已停止。');
+    setNotice({ code: 'relay_stopped' });
   }), [run]);
 
   const handleOpenExtension = useCallback(() => run('openExtension', async () => {
@@ -187,7 +212,7 @@ export const BrowserSurfaceContent: React.FC = () => {
       IPC_DOMAINS.DESKTOP,
       'openBrowserRelayExtensionDirectory',
     );
-    setNotice('已打开扩展目录。Chrome 里用「加载已解压的扩展程序」选择这个目录。');
+    setNotice({ code: 'extension_opened' });
   }), [run]);
 
   const handleOpenFullDiskAccess = useCallback(() => {
@@ -195,7 +220,11 @@ export const BrowserSurfaceContent: React.FC = () => {
       IPC_DOMAINS.DESKTOP,
       'openFullDiskAccessSettings',
     ).catch((err) => {
-      setError(err instanceof Error ? err.message : '操作失败');
+      setError(
+        err instanceof Error && err.message
+          ? { code: 'host_message', message: err.message }
+          : { code: 'action_failed' },
+      );
     });
   }, []);
 
@@ -204,26 +233,30 @@ export const BrowserSurfaceContent: React.FC = () => {
       IPC_DOMAINS.DESKTOP,
       'listBrowserProfiles',
     );
-    setProfiles(Array.isArray(list) ? list : []);
+    const resolved = Array.isArray(list) ? list : [];
+    setProfiles(resolved);
     setProfilesLoaded(true);
-    const firstAvailable = (Array.isArray(list) ? list : []).find((item) => item.available);
+    const firstAvailable = resolved.find((item) => item.available);
     if (firstAvailable) {
       setSelectedProfileKey(`${firstAvailable.source}::${firstAvailable.profileId}`);
     }
     setSelectedDomains([]);
-    setNotice(`已扫描 ${Array.isArray(list) ? list.length : 0} 个浏览器 profile（macOS Chromium 系）。`);
+    setNotice({ code: 'profiles_scanned', count: resolved.length });
   }), [run]);
 
   const importProfileWithDomains = useCallback((domainAllowlist: string[]) => run('importProfile', async () => {
     const selected = profiles.find((item) => `${item.source}::${item.profileId}` === selectedProfileKey);
     if (!selected) {
-      throw new Error('请先选择一个可导入的浏览器 profile。');
+      throw new BrowserSurfaceLocalError('select_profile_required');
     }
     if (!selected.available) {
-      throw new Error(selected.unavailableMessage || '该 profile 当前不可用。');
+      if (selected.unavailableMessage) {
+        throw new Error(selected.unavailableMessage);
+      }
+      throw new BrowserSurfaceLocalError('profile_unavailable');
     }
     if (domainAllowlist.length === 0) {
-      throw new Error(cookieCopy.importCookiesDomainRequired);
+      throw new BrowserSurfaceLocalError('domain_required');
     }
     setBrowserSessionMode('managed');
     const response = await ipcService.invokeDomain<ProfileImportIpcResult>(
@@ -239,25 +272,27 @@ export const BrowserSurfaceContent: React.FC = () => {
     const result = response?.result;
     setLastImport(result || null);
     if (!result?.ok) {
-      throw new Error(
-        result?.failureMessage
-        || 'Cookie 导入失败。可改用 Chrome Relay 附着已登录标签。',
-      );
+      if (result?.failureMessage) {
+        throw new Error(result.failureMessage);
+      }
+      throw new BrowserSurfaceLocalError('cookie_import_failed');
     }
-    setNotice(
-      `已从 ${selected.appName} / ${selected.profileName} 导入 ${result.importedCookieCount} 条 Cookie`
-      + (result.domainCount ? `（${result.domainCount} 个 domain）` : '')
-      + '。托管浏览器已 reload。',
-    );
-  }), [cookieCopy.importCookiesDomainRequired, profiles, run, selectedProfileKey, setBrowserSessionMode]);
+    setNotice({
+      code: 'cookies_imported',
+      appName: selected.appName,
+      profileName: selected.profileName,
+      importedCookieCount: result.importedCookieCount,
+      domainCount: result.domainCount,
+    });
+  }), [profiles, run, selectedProfileKey, setBrowserSessionMode]);
 
   const handleImportProfile = useCallback(() => {
     if (selectedDomains.length === 0) {
-      setError(cookieCopy.importCookiesDomainRequired);
+      setError({ code: 'domain_required' });
       return;
     }
     void importProfileWithDomains(selectedDomains);
-  }, [cookieCopy.importCookiesDomainRequired, importProfileWithDomains, selectedDomains]);
+  }, [importProfileWithDomains, selectedDomains]);
 
   const handleImportAllProfile = useCallback(async () => {
     const selected = profiles.find((item) => `${item.source}::${item.profileId}` === selectedProfileKey);
@@ -278,7 +313,7 @@ export const BrowserSurfaceContent: React.FC = () => {
       'clearManagedBrowserCookies',
     );
     setLastImport(null);
-    setNotice('已清除托管浏览器 Cookie。');
+    setNotice({ code: 'cookies_cleared' });
   }), [run]);
 
   useEffect(() => {
@@ -336,6 +371,11 @@ export const BrowserSurfaceContent: React.FC = () => {
     }),
   }), [browserReady, browserSession.managedSession.activeTab?.title, browserSession.managedSession.activeTab?.url, browserSession.managedSession.lastTrace?.id, lastTracePointer, livePointer.event, livePointer.lastEvent]);
 
+  const noticeText = notice ? renderBrowserSurfaceNotice(notice, language) : null;
+  const errorText = error
+    ? renderBrowserSurfaceError(error, language, cookieCopy.importCookiesDomainRequired)
+    : null;
+
   return (
     <div className="flex min-h-0 flex-1 flex-col" data-testid="browser-surface-content">
         <div className="flex-1 overflow-y-auto p-5">
@@ -343,8 +383,8 @@ export const BrowserSurfaceContent: React.FC = () => {
             <section className="rounded-lg border border-white/[0.08] bg-white/[0.02] p-3">
               <div className="mb-3 flex items-center justify-between gap-2">
                 <div>
-                  <div className="text-sm font-medium text-zinc-200">托管浏览器</div>
-                  <div className="text-[11px] text-zinc-500">System Chrome CDP + run-scoped isolated profile</div>
+                  <div className="text-sm font-medium text-zinc-200">{copy.managedTitle}</div>
+                  <div className="text-[11px] text-zinc-500">{copy.managedSubtitle}</div>
                 </div>
                 <span className={`text-xs ${getStatusClass(browserReady)}`}>
                   {browserReady ? 'Running' : 'Stopped'}
@@ -372,19 +412,19 @@ export const BrowserSurfaceContent: React.FC = () => {
                   className="inline-flex items-center gap-1.5 rounded-md border border-badge-info/30 bg-sky-500/15 px-3 py-2 text-sm text-badge-info transition-colors hover:bg-sky-500/20 disabled:cursor-not-allowed disabled:opacity-60"
                 >
                   {isBusy('open') ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <ExternalLink className="h-3.5 w-3.5" />}
-                  打开
+                  {copy.openButton}
                 </button>
               </div>
 
               <div className="mt-3 flex flex-wrap gap-1.5">
                 <BrowserActionButton busy={isBusy('launch')} disabled={Boolean(busyAction)} onClick={handleLaunch}>
-                  启动 Visible
+                  {copy.launchVisibleButton}
                 </BrowserActionButton>
                 <BrowserActionButton busy={isBusy('refresh')} disabled={Boolean(busyAction) || !browserReady} onClick={handleRefreshAccount}>
-                  刷新账号摘要
+                  {copy.refreshAccountButton}
                 </BrowserActionButton>
                 <BrowserActionButton busy={isBusy('close')} disabled={Boolean(busyAction) || !browserReady} onClick={handleCloseBrowser}>
-                  关闭浏览器
+                  {copy.closeBrowserButton}
                 </BrowserActionButton>
               </div>
 
@@ -397,7 +437,7 @@ export const BrowserSurfaceContent: React.FC = () => {
                     </span>
                   </div>
                 )) : (
-                  <div className="text-[11px] text-zinc-500">还没有浏览器 session。</div>
+                  <div className="text-[11px] text-zinc-500">{copy.noSession}</div>
                 )}
               </div>
             </section>
@@ -409,16 +449,16 @@ export const BrowserSurfaceContent: React.FC = () => {
                     <PlugZap className="h-3.5 w-3.5 text-badge-accent" />
                     Chrome Relay
                   </div>
-                  <div className="text-[11px] text-zinc-500">接真实 Chrome 标签页和现有登录态</div>
+                  <div className="text-[11px] text-zinc-500">{copy.relaySubtitle}</div>
                 </div>
-                <span className={`text-xs ${getStatusClass(bridgeReady)}`}>{getBridgeLabel(bridge)}</span>
+                <span className={`text-xs ${getStatusClass(bridgeReady)}`}>{getBridgeLabel(bridge, language)}</span>
               </div>
 
               <div className="space-y-1.5 text-[11px]">
-                <InfoRow label="Port" value={bridge?.port ? String(bridge.port) : '未启动'} />
-                <InfoRow label="Token" value={bridge?.tokenHint || '未生成'} />
-                <InfoRow label="Extension" value={bridge?.extensionPath ? '已打包' : '未找到'} title={bridge?.extensionPath ? formatPathForDisplay(bridge.extensionPath) : undefined} />
-                <InfoRow label="Leased" value={String(bridge?.attachedTabCount || 0)} />
+                <InfoRow label={copy.portLabel} value={bridge?.port ? String(bridge.port) : copy.notStarted} />
+                <InfoRow label={copy.tokenLabel} value={bridge?.tokenHint || copy.notGenerated} />
+                <InfoRow label={copy.extensionLabel} value={bridge?.extensionPath ? copy.bundled : copy.notFound} title={bridge?.extensionPath ? formatPathForDisplay(bridge.extensionPath) : undefined} />
+                <InfoRow label={copy.leasedLabel} value={String(bridge?.attachedTabCount || 0)} />
               </div>
 
               {bridge?.reason && (
@@ -429,18 +469,18 @@ export const BrowserSurfaceContent: React.FC = () => {
 
               <div className="mt-3 flex flex-wrap gap-1.5">
                 <BrowserActionButton busy={isBusy('startRelay')} disabled={Boolean(busyAction)} onClick={handleStartRelay}>
-                  启动 Relay
+                  {copy.startRelayButton}
                 </BrowserActionButton>
                 <BrowserActionButton busy={isBusy('openExtension')} disabled={Boolean(busyAction) || !bridge?.extensionPath} onClick={handleOpenExtension}>
-                  打开扩展目录
+                  {copy.openExtensionButton}
                 </BrowserActionButton>
                 <BrowserActionButton busy={isBusy('stopRelay')} disabled={Boolean(busyAction) || bridge?.status === 'stopped'} onClick={handleStopRelay}>
-                  停止
+                  {copy.stopButton}
                 </BrowserActionButton>
               </div>
 
               <div className="mt-3 rounded-md border border-white/[0.06] bg-black/10 px-2 py-2 text-[11px] leading-relaxed text-zinc-500">
-                向导：1) 启动 Relay → 2) Chrome 加载扩展 → 3) Agent 请求 Relay lease → 4) 只在扩展 popup 中选择当前 tab，并确认 domain、action 和有效期。Neo 不会列出你的其他标签或拿到原生 tab id。
+                {copy.relayWizard}
               </div>
             </section>
 
@@ -449,22 +489,22 @@ export const BrowserSurfaceContent: React.FC = () => {
                 <div>
                   <div className="flex items-center gap-2 text-sm font-medium text-zinc-200">
                     <KeyRound className="h-3.5 w-3.5 text-badge-warning" />
-                    复用浏览器登录
+                    {copy.reuseLoginTitle}
                   </div>
                   <div className="text-[11px] text-zinc-500">
-                    从本机 Chrome / Edge / Brave / Arc… 导入 Cookie 到托管浏览器（需钥匙串授权，不保存登录凭据）
+                    {copy.reuseLoginSubtitle}
                   </div>
                 </div>
                 <div className="flex flex-wrap gap-1.5">
                   <BrowserActionButton busy={isBusy('listProfiles')} disabled={Boolean(busyAction)} onClick={handleListProfiles}>
-                    刷新 profile 列表
+                    {copy.refreshProfilesButton}
                   </BrowserActionButton>
                   <BrowserActionButton
                     busy={isBusy('importProfile')}
                     disabled={Boolean(busyAction) || !selectedProfileKey || selectedDomains.length === 0}
                     onClick={handleImportProfile}
                   >
-                    导入选中 profile
+                    {copy.importSelectedButton}
                   </BrowserActionButton>
                   <BrowserActionButton
                     busy={isBusy('importProfile')}
@@ -478,7 +518,7 @@ export const BrowserSurfaceContent: React.FC = () => {
                     disabled={Boolean(busyAction)}
                     onClick={handleClearCookies}
                   >
-                    清除托管 Cookie
+                    {copy.clearCookiesButton}
                   </BrowserActionButton>
                 </div>
               </div>
@@ -502,10 +542,10 @@ export const BrowserSurfaceContent: React.FC = () => {
               )}
 
               {!profilesLoaded ? (
-                <div className="text-[11px] text-zinc-500">正在扫描本机浏览器 profile…</div>
+                <div className="text-[11px] text-zinc-500">{copy.scanningProfiles}</div>
               ) : availableProfiles.length === 0 && permissionDeniedAppNames.length === 0 ? (
                 <div className="text-[11px] text-zinc-500">
-                  未发现可用 Chromium profile。请确认已安装并运行过对应浏览器，或改用 Chrome Relay。
+                  {copy.noProfilesFound}
                 </div>
               ) : availableProfiles.length === 0 ? null : (
                 <div className="max-h-48 space-y-1 overflow-y-auto pr-1">
@@ -583,9 +623,10 @@ export const BrowserSurfaceContent: React.FC = () => {
 
               {lastImport && (
                 <div className="mt-2 rounded-md border border-white/[0.06] bg-black/10 px-2 py-1.5 text-[11px] text-zinc-400">
-                  上次导入：
+                  {copy.lastImportLabel}
+                  {t.punctuation.colon}
                   {lastImport.ok
-                    ? `${lastImport.importedCookieCount} cookies / ${lastImport.domainCount} domains`
+                    ? copy.lastImportSummary(lastImport.importedCookieCount, lastImport.domainCount)
                     : (lastImport.failureMessage || lastImport.failureCode || 'failed')}
                   {lastImport.ok && lastImport.domains.length > 0 && (
                     <span className="mt-1 flex flex-wrap gap-1">
@@ -615,7 +656,7 @@ export const BrowserSurfaceContent: React.FC = () => {
           <section className="mt-3 rounded-lg border border-white/[0.08] bg-white/[0.02] p-3">
             <div className="mb-2 flex items-center gap-2 text-sm font-medium text-zinc-200">
               <ShieldCheck className="h-4 w-4 text-badge-success" />
-              登录态摘要
+              {copy.loginSummaryTitle}
             </div>
             {accountState ? (
               <div className="grid gap-2 md:grid-cols-[220px_minmax(0,1fr)]">
@@ -635,23 +676,23 @@ export const BrowserSurfaceContent: React.FC = () => {
                       ))}
                     </div>
                   ) : (
-                    <span className="text-zinc-500">暂无 cookie domain。登录网站后刷新账号摘要。</span>
+                    <span className="text-zinc-500">{copy.noCookieDomains}</span>
                   )}
                 </div>
               </div>
             ) : (
-              <div className="text-[11px] text-zinc-500">尚未刷新账号状态摘要。这里不会显示登录凭据。</div>
+              <div className="text-[11px] text-zinc-500">{copy.accountNotRefreshed}</div>
             )}
           </section>
 
-          {notice && (
+          {noticeText && (
             <div className="mt-3 rounded-md border border-badge-success/20 bg-emerald-500/10 px-3 py-2 text-xs text-badge-success">
-              {notice}
+              {noticeText}
             </div>
           )}
-          {error && (
+          {errorText && (
             <div className="mt-3 rounded-md border border-red-500/20 bg-red-500/10 px-3 py-2 text-xs text-badge-danger">
-              {error}
+              {errorText}
             </div>
           )}
         </div>

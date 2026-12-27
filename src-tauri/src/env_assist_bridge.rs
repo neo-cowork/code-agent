@@ -44,6 +44,9 @@ mod imp {
         fn passive_calendar(&self) -> Result<i64, String> {
             crate::env_assist_calendar::authorization_status()
         }
+        fn passive_reminders(&self) -> Result<i64, String> {
+            crate::env_assist_calendar::reminders_authorization_status()
+        }
         fn grant_calendar(&self) -> Result<(), String> {
             crate::env_assist_calendar::request_full_access()
         }
@@ -573,7 +576,7 @@ mod imp {
                     handlers.hide_guide(pane);
                     serde_json::json!({ "hidden": true })
                 }),
-            "/v1/passive/calendar" | "/v1/grant/calendar" | "/v1/read/calendar-events" | "/v1/read/calendars"
+            "/v1/passive/calendar" | "/v1/passive/reminders" | "/v1/grant/calendar" | "/v1/read/calendar-events" | "/v1/read/calendars"
             | "/v1/read/calendar-items" | "/v1/read/calendar-event" | "/v1/write/calendar-event" => {
                 super::calendar::route(path, &body, handlers)
             }

@@ -228,24 +228,7 @@ export interface UnresolvedTaskLineInput {
 
 function unresolvedTaskWaitLabel(status: SessionTaskStatus, locale: 'zh' | 'en'): string {
   if (locale === 'en') return hostRecoveryNotice.en.waitLabel[status];
-  switch (status) {
-    case 'needs_decision':
-      return '等你拍板';
-    case 'user_action':
-      return '等你操作';
-    case 'blocked':
-      return '卡住';
-    case 'in_progress':
-      return '进行中';
-    case 'pending':
-      return '待开始';
-    case 'completed':
-      return '已完成';
-    case 'failed':
-      return sessionTaskStatusLabel('failed');
-    case 'cancelled':
-      return '已取消';
-  }
+  return status === 'failed' ? sessionTaskStatusLabel('failed') : hostRecoveryNotice.zh.waitLabel[status];
 }
 
 export function formatUnresolvedTaskList(

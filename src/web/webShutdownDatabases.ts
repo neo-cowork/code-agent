@@ -16,18 +16,18 @@
 // code-agent.db-shm，剩了就是有连接没关。
 // ============================================================================
 
-/** 关闭所有主库连接。best-effort：单个失败不阻断其余，也不阻断退出。 */
+/** 让主库的写连接最后关闭。单个服务失败不阻断其余，也不阻断退出。 */
 export async function closeAllDatabaseConnections(): Promise<void> {
-  try {
-    const { getDatabase } = await import('../host/services/core/databaseService');
-    getDatabase().close();
-  } catch (error) {
-    console.warn('[shutdown] databaseService close failed:', error);
-  }
   try {
     const { closeFolderTrustService } = await import('../host/security/folderTrustService');
     closeFolderTrustService();
   } catch (error) {
     console.warn('[shutdown] folderTrustService close failed:', error);
+  }
+  try {
+    const { getDatabase } = await import('../host/services/core/databaseService');
+    getDatabase().close();
+  } catch (error) {
+    console.warn('[shutdown] databaseService close failed:', error);
   }
 }

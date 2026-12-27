@@ -13,7 +13,7 @@
 import type { AgentErrorMetadata } from '../contract';
 import { RESPONSES_FEATURE_REJECTION, RUN_ERROR_CODE_MAX_ITERATIONS } from '../constants';
 import { TEAM_BRIEF_UNSAVED, TEAM_NOTICE_ARCHIVED, TEAM_NOTICE_UNSAVED } from '../constants/teamCheck';
-import { hasInsufficientBalanceSignal } from './providerError';
+import { hasInsufficientBalanceSignal, providerStatusLine } from './providerError';
 
 /** 只有 statusText、没有任何字段/原因的 400（可带 AI SDK 的 `AI_APICallError:` 前缀）。 */
 const EMPTY_BAD_REQUEST_RE = /^(?:ai_apicallerror:\s*)?(?:bad request|invalid request)\.?$/;
@@ -130,7 +130,8 @@ export function classifyAgentError(
 
   if (isGenericRunFailure(payload)) {
     const normalized = message.trim().toLowerCase();
-    const hasStatus = (status: number) => new RegExp(`\\b${status}\\b`).test(message);
+    const reportedStatus = explicitStatus ?? providerStatusLine(message);
+    const hasStatus = (status: number) => reportedStatus === status;
     const hasAuthSignal = normalized.includes('invalid api key')
       || normalized.includes('incorrect api key')
       || normalized.includes('unauthorized');

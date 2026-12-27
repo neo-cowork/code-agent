@@ -93,7 +93,8 @@ import type { RuntimeContext } from '../../../src/host/agent/runtime/runtimeCont
 import { desktopVerification } from '../../../src/shared/i18n/desktopVerification';
 import { linesReadBefore } from '../../../src/host/task/desktopVerification';
 import { reviewDesktopReceipt } from '../../../src/host/agent/runtime/desktopClose';
-import { resolveRunTerminalConclusion } from '../../../src/host/task/runTerminalConclusion';
+import { resolveRunTerminalConclusion, resolveStoredRunTerminalConclusion } from '../../../src/host/task/runTerminalConclusion';
+import { failedTaskProgress } from '../../../src/web/routes/failedTaskProgress';
 import { resolveBackgroundRunTerminal } from '../../../src/host/task/backgroundRunOutcome';
 import { parseCronRunDigest } from '../../../src/shared/cronRunDigest';
 import { splitCronRunMessage } from '../../../src/shared/cronRunMessage';
@@ -211,7 +212,7 @@ describe('desktop receipt', () => {
         { toolCallId: 'before', success: true, output: 'AXTextArea Weekly progress' }, { toolCallId: 'write', success: true, output: 'Clicked' },
       ] },
     ];
-    const ctx = { messages, control: { forceFinalResponseReason: 'budget' }, turn: { claimDesktopLook: () => false } } as unknown as RuntimeContext;
+    const ctx = { messages, auxiliaryRun: true, control: { forceFinalResponseReason: 'budget' }, turn: { claimDesktopLook: () => false } } as unknown as RuntimeContext;
     const settle = (raw: string, content = raw, modelText?: string, wrapped?: string | null, metadata?: Message['metadata']) => {
       const message = { role: 'assistant', content, metadata } as Message;
       prepareDesktopClose(ctx, raw).settle(message, modelText, wrapped);
@@ -245,6 +246,17 @@ describe('desktop receipt', () => {
       const hostOutcome = { status: 'partial', reason: 'report.docx still has placeholder text' } as const;
       const hostReply = outcome('partial', hostOutcome.reason) + '\nreport.docx is not finished.';
       expect(settle(outcome('done') + '\n' + claim, hostReply, claim, null, { taskOutcome: hostOutcome })).toBe(hostReply + '\n\nWARNING');
+    });
+    it.each(['failed', 'partial'] as const)('moves a %s status out of a chat reply, which is shown as is', status => {
+      const raw = outcome(status, 'The title is centered, but the footer was not changed') + '\n' + claim;
+      const message = { role: 'assistant', content: raw } as Message;
+      prepareDesktopClose({ ...ctx, auxiliaryRun: undefined } as RuntimeContext, raw).settle(message);
+      const { explanation } = desktopVerification.zh;
+      expect(message).toMatchObject({ content: explanation, contentParts: [{ type: 'text', text: explanation }],
+        metadata: { desktopVerification: 'unverified', taskOutcome: { status } } });
+      expect(message.metadata?.taskOutcome).toEqual({ status });
+      expect(resolveRunTerminalConclusion([...messages, message] as Message[]))
+        .toEqual({ status: 'error', code: 'outcome_not_done', detail: status, desktopVerification: 'unverified' });
     });
     it.each([['en', claim], ['zh', zhClaim], ['no claim', 'The disk is full.']])('keeps what a scheduled run signals, not its wording (%s)', (_name, text) => {
       const folder = mkdtempSync(path.join(tmpdir(), 'cron-reply-'));
@@ -303,7 +315,7 @@ describe('desktop receipt', () => {
         { toolCallId: 'write', success: true, output: 'Clicked' },
       ] },
     ] as Message[];
-    const ctx = { messages, control: { forceFinalResponseReason: 'budget' }, turn: { claimDesktopLook: () => false } } as unknown as RuntimeContext;
+    const ctx = { messages, auxiliaryRun: true, control: { forceFinalResponseReason: 'budget' }, turn: { claimDesktopLook: () => false } } as unknown as RuntimeContext;
     const password = locale === 'zh' ? '密码由你输入，' : 'You entered the password. ';
     const close = (outcome: Record<string, unknown>) => {
       const content = '__NEO_TASK_OUTCOME__' + JSON.stringify(outcome) + '\n' + claim;
@@ -616,7 +628,7 @@ describe('Computer Use 的 screenshot / ocr_search：主链与后台任务整轮
     'structured static follow-up', 'background structured static follow-up', 'structured static partial', 'unknown with read',
     'two-line en', 'background two-line en', 'two-line zh', 'background two-line zh',
     'claim-first en', 'background claim-first en', 'claim-first zh', 'background claim-first zh',
-    'background partial zh', 'background partial en', 'background failed zh', 'background failed en', 'two-line unread en', 'background two-line unread zh',
+    'background partial zh', 'background partial en', 'background failed zh', 'background failed en', 'partial zh', 'partial en', 'failed zh', 'failed en', 'two-line unread en', 'background two-line unread zh',
     'claim-first old text en', 'background claim-first old text en', 'claim-first old text zh', 'background claim-first old text zh',
     'short follow-up', 'background short follow-up', 'two-line surrounded en', 'background two-line surrounded zh',
     'report wrong receipt', 'background report wrong receipt', 'report follow-up', 'background report follow-up',
@@ -693,8 +705,8 @@ describe('Computer Use 的 screenshot / ocr_search：主链与后台任务整轮
     const advice = language === 'en' ? 'Please review the document.' : '请查看文档。';
     // Another part of the task did not work. The click itself was still never confirmed, whatever the reason says about it.
     const reason = language === 'en' ? 'The title is centered, but the footer was not changed' : '标题已居中，但页脚没有改成';
-    const unfinished = scenario.startsWith('background partial') ? { status: 'partial', reason }
-      : scenario.startsWith('background failed') ? { status: 'failed', reason } : undefined;
+    const unfinishedStatus = /^(?:background )?(partial|failed) (?:zh|en)$/.exec(scenario)?.[1];
+    const unfinished = unfinishedStatus ? { status: unfinishedStatus, reason } : undefined;
     steps.push(unfinished ? '__NEO_TASK_OUTCOME__' + JSON.stringify(unfinished) + '\n' + unsupported + '\n' + advice
       : claimFirst ? unsupported + '\n' + advice
       : scenario.includes('surrounded') ? unsupported + '\n' + report + '\n' + unsupported + '\n' + advice
@@ -816,6 +828,24 @@ describe('Computer Use 的 screenshot / ocr_search：主链与后台任务整轮
     if (scenario === 'cancel') {
       expect(reply?.content).toBe('[cancelled]');
       expect(terminal).toEqual({ status: 'completed' });
+      return;
+    }
+    if (unfinished && !bg) {
+      // Neo did this one itself. The verdict stays not done, and the terminal result still says the click was not confirmed.
+      const warning = language === 'en' ? 'Neo could not confirm the result in the original window.' : 'Neo 未能在原窗口中确认操作结果。';
+      const runs = [mainRun!.getMessages(), messages].map(transcript => ({
+        terminal: resolveRunTerminalConclusion(transcript),
+        reply: transcript.filter(m => m.role === 'assistant' && !m.toolCalls?.length).at(-1)?.content,
+      }));
+      const terminal = await resolveStoredRunTerminalConclusion(SESSION_ID);
+      const notice = failedTaskProgress(terminal, 'turn').data;
+      console.info('Foreground', JSON.stringify({ scenario, live: runs[0], reloaded: runs[1], notice }));
+      const verdict = { status: 'error', code: 'outcome_not_done', detail: unfinished.status, desktopVerification: 'unverified' };
+      expect(runs).toEqual([{ terminal: verdict, reply: warning }, { terminal: verdict, reply: warning }]);
+      expect(terminal).toEqual(verdict);
+      expect(notice).toMatchObject({ phase: 'failed', step: formatSessionTaskOutcomeNotDone(language, 'failed'), desktopVerification: 'unverified' });
+      expect(live.at(-1)).toMatchObject({ content: warning, metadata: { desktopVerification: 'unverified' } });
+      expect(JSON.stringify([notice, live, messages])).not.toMatch(/标题已居中|页脚|请查看文档|The title is centered|footer|Please review|neo-look|__NEO/);
       return;
     }
     if (unfinished) {

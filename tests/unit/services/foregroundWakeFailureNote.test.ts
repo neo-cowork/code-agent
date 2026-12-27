@@ -16,6 +16,7 @@ const h = vi.hoisted(() => ({
   added: [] as Array<{ sessionId: string; message: Message }>,
   emitted: [] as Array<{ sessionId: string; event: AgentEvent }>,
   busy: false,
+  language: 'zh',
   accessible: true,
   history: [{ id: 'u1', role: 'user', content: 'hi', timestamp: 1 }] as Message[],
 }));
@@ -57,6 +58,9 @@ vi.mock('../../../src/host/services/core/databaseService', () => ({
 vi.mock('../../../src/host/services/core/repositories/QueuedInputRepository', () => ({
   QueuedInputRepository: class { listBySession() { return []; } },
 }));
+vi.mock('../../../src/host/services/core/configService', () => ({
+  getConfigService: () => ({ getSettings: () => ({ ui: { language: h.language } }) }),
+}));
 vi.mock('../../../src/host/permissions/modes', () => ({
   getPermissionModeManager: () => ({ isLiveVoiceSession: () => false }),
 }));
@@ -81,6 +85,7 @@ describe('foreground wake failure note (default dependencies)', () => {
     h.added.length = 0;
     h.emitted.length = 0;
     h.busy = false;
+    h.language = 'zh';
     h.accessible = true;
     orchestrator.sendMessage.mockImplementation(async () => {
       throw new Error('Durable Run run-x has no live owner lease');
@@ -120,6 +125,23 @@ describe('foreground wake failure note (default dependencies)', () => {
     expect(message.content).toBe('后台任务「t」已完成，结果见上方的任务结果；当前步骤结束后，我会继续汇报。');
     expect(message.metadata?.backgroundWakeDeferred).toEqual({ taskId: 'task-n', outcome: 'completed', title: 't' });
     expect(h.emitted.at(-1)).toEqual({ sessionId: 'session-n', event: { type: 'message', data: message } });
+  });
+
+  it('persists and broadcasts the deferred note in English when ui.language is en', async () => {
+    vi.useFakeTimers();
+    h.busy = true;
+    h.language = 'en';
+    await createForegroundWake()(task, 'completed');
+
+    expect(h.emitted[0]).toMatchObject({
+      event: { type: 'task_progress', data: { step: 'Background task completed, ready to report' } },
+    });
+    await vi.advanceTimersByTimeAsync(BACKGROUND_WAKE_DEFER_NOTICE_MS);
+    expect(h.added).toHaveLength(1);
+    expect(h.added[0].message.content).toBe(
+      'The background task "t" completed. See its result above. I\'ll report back after the current step finishes.',
+    );
+    expect(h.emitted.at(-1)).toEqual({ sessionId: 'session-n', event: { type: 'message', data: h.added[0].message } });
   });
 
   it('persists and broadcasts one registered note when a resolving wake reports RUN_FAILED', async () => {

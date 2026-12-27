@@ -1,3 +1,4 @@
+import { externalWriteReason, nativeConnectorNames } from '../i18n/connectorExternalWrite';
 import type { ToolCall } from './tool';
 import { CLI_CONNECTOR_DESCRIPTORS } from '../constants/cliConnectorDescriptors';
 import type { CliConnectorToolAction } from './cliConnectorDescriptor';
@@ -68,20 +69,10 @@ export function findConnectorToolMetadata(toolName: string): ConnectorToolMetada
 
   const connectorId = findConnectorIdForToolName(toolName);
   if (!connectorId) return undefined;
-  const nativeNames: Record<string, string> = {
-    mail: '邮件',
-    calendar: '日历',
-    reminders: '提醒事项',
-  };
-  const nativeNamesEn: Record<string, string> = {
-    mail: 'Mail',
-    calendar: 'Calendar',
-    reminders: 'Reminders',
-  };
   return {
     connectorId,
-    connectorName: nativeNames[connectorId] ?? connectorId,
-    connectorNameEn: nativeNamesEn[connectorId] ?? connectorId,
+    connectorName: nativeConnectorNames.zh[connectorId] ?? connectorId,
+    connectorNameEn: nativeConnectorNames.en[connectorId] ?? connectorId,
     action: NATIVE_CONNECTOR_WRITE_ACTIONS[toolName],
   };
 }
@@ -89,9 +80,8 @@ export function findConnectorToolMetadata(toolName: string): ConnectorToolMetada
 export function connectorExternalWriteReason(toolName: string, language: 'zh' | 'en' = 'zh'): string | undefined {
   const metadata = findConnectorToolMetadata(toolName);
   if (!metadata?.action) return undefined;
-  return language === 'en'
-    ? `Writing to an external system (${metadata.connectorNameEn}: ${metadata.action.en}) requires your confirmation`
-    : `要在外部系统里写入（${metadata.connectorName}：${metadata.action.zh}），需要你确认`;
+  const name = language === 'en' ? metadata.connectorNameEn : metadata.connectorName;
+  return externalWriteReason[language](name, metadata.action[language]);
 }
 
 export function isMcpToolName(toolName: string): boolean {

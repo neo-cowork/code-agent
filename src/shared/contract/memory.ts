@@ -563,46 +563,6 @@ export interface MemoryExport {
 }
 
 /**
- * 分类信息（用于 UI 展示）
- */
-export interface MemoryCategoryInfo {
-  key: MemoryCategory;
-  icon: string;
-  label: string;
-  description: string;
-}
-
-/**
- * 记忆分类配置
- */
-export const MEMORY_CATEGORIES: MemoryCategoryInfo[] = [
-  {
-    key: 'about_me',
-    icon: '👤',
-    label: '关于我',
-    description: '身份、角色、沟通风格',
-  },
-  {
-    key: 'preference',
-    icon: '⭐',
-    label: '我的偏好',
-    description: '格式、风格、工具偏好',
-  },
-  {
-    key: 'frequent_info',
-    icon: '📋',
-    label: '常用信息',
-    description: '邮箱、模板、常用数据',
-  },
-  {
-    key: 'learned',
-    icon: '💡',
-    label: '学到的经验',
-    description: 'AI 观察到的模式和习惯',
-  },
-];
-
-/**
  * 记忆学习事件（用于通知 UI）
  */
 export interface MemoryLearnedEvent {

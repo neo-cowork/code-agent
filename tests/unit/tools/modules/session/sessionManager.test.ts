@@ -417,6 +417,36 @@ describe('SessionManager dispatch', () => {
     expect(allowAll).not.toHaveBeenCalled();
   });
 
+  it('read leaves goal cards out: they only draw something on screen and are not conversation content', async () => {
+    const session = makeSession({ id: 'goal-session', title: 'Goal' });
+    const messages: Message[] = [
+      {
+        id: 'goal-start:m1', role: 'system', content: '', timestamp: 0,
+        metadata: { goalNotice: { kind: 'start', goal: '把项目周报整理成三条要点' } },
+      },
+      { id: 'm1', role: 'user', content: '把项目周报整理成三条要点', timestamp: 1 },
+      { id: 'm2', role: 'assistant', content: '三条要点已写进 weekly-summary.md。', timestamp: 2 },
+      {
+        id: 'goal-end:m1', role: 'system', content: '', timestamp: 3,
+        metadata: { goalNotice: { kind: 'met', goal: '把项目周报整理成三条要点', turns: 2, tokensUsed: 10, durationMs: 5 } },
+      },
+    ];
+    mocks.sessionManager.getSession.mockResolvedValue(session);
+    mocks.sessionManager.getMessages.mockResolvedValue(messages);
+    const handler = await sessionManagerModule.createHandler();
+
+    const result = await handler.execute({ action: 'read', sessionId: session.id }, makeCtx(), allowAll);
+
+    expect(result.ok).toBe(true);
+    if (result.ok) {
+      expect(result.output).toContain('Total messages: 2.');
+      expect(result.output).toContain('[1] user');
+      expect(result.output).toContain('[2] assistant');
+      expect(result.output).not.toMatch(/goal-(?:start|end)|goalNotice|\bsystem\b/);
+      expect(result.meta).toMatchObject({ action: 'read', totalMessages: 2, selection: { positions: [1, 2] } });
+    }
+  });
+
   it('read filters message content by keyword while preserving original positions', async () => {
     const session = makeSession({ id: 'history-session' });
     mocks.sessionManager.getSession.mockResolvedValue(session);

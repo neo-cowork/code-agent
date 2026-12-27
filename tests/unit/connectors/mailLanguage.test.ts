@@ -15,6 +15,9 @@ vi.mock('child_process', async importOriginal => ({
 }));
 vi.mock('../../../src/host/connectors/native/passiveAutomation', () => ({
   readPassiveAutomationStatus: async () => 'granted',
+  readAutomationAnswer: async () => 'granted',
+  isAnswerPending: () => false,
+  noteScriptReturned: () => {},
   resetPassiveAutomationBridge: () => {},
 }));
 

@@ -1,8 +1,23 @@
 import { CLI_CONNECTOR_DESCRIPTORS } from '@shared/constants/cliConnectorDescriptors';
+import { defaultLanguage, languages, type Language } from '../i18n';
 
-/** 连接卡 / 续跑消息里的连接器名：原生状态的 label → CLI 描述符 displayName → id。 */
-export function connectorDisplayName(connectorId: string, nativeStatuses: Array<{ id: string; label: string }> = []): string {
-  return nativeStatuses.find((item) => item.id === connectorId)?.label
-    || CLI_CONNECTOR_DESCRIPTORS.find((item) => item.id === connectorId)?.displayName
-    || connectorId;
+/**
+ * 连接卡 / 续跑消息 / 专家连接器列表里的连接器界面名（随当前语言）：
+ * CLI 描述符（displayName / displayNameEn）→ 目录双语名 → 宿主 label → connectorId。
+ */
+export function connectorDisplayName(
+  connectorId: string,
+  language: Language,
+  nativeStatuses: Array<{ id: string; label?: string }> = [],
+): string {
+  const lang = language ?? defaultLanguage;
+  const cli = CLI_CONNECTOR_DESCRIPTORS.find((item) => item.id === connectorId);
+  if (cli) {
+    return lang === 'en' ? cli.displayNameEn || cli.displayName : cli.displayName;
+  }
+  const labels = languages[lang].receiptPresentation.humanToolLabels;
+  const catalogName = labels.catalogConnectors[connectorId]
+    ?? (labels.connectors as Record<string, string>)[connectorId];
+  if (catalogName) return catalogName;
+  return nativeStatuses.find((item) => item.id === connectorId)?.label || connectorId;
 }

@@ -78,7 +78,8 @@ export async function publishEnvAssistToolNotice(input: {
     }
     : classifyEnvBlocker({ ...input, runId: input.runId, cuaPermissions, allowGrantedCuaFallback: input.allowGrantedCuaFallback });
   if (!notice) return null;
-  const parkedToolCallId = input.parkedToolCallId ?? await input.prepareParkedToolCallId?.(notice);
+  const awaitingAutomation = notice.class === 'perm_automation' && input.result.metadata?.code === 'awaiting_permission';
+  const parkedToolCallId = awaitingAutomation ? undefined : input.parkedToolCallId ?? await input.prepareParkedToolCallId?.(notice);
   if (parkedToolCallId) notice.parkedToolCallId = parkedToolCallId;
   // Diagnostics remain in the connector's host log. Neither events nor model input get the raw error.
   const pane = nativePermissionPane(notice);
@@ -86,9 +87,11 @@ export async function publishEnvAssistToolNotice(input: {
   let attendedRefusal: string | undefined;
   if (pane && (target === 'calendar' || target === 'mail' || target === 'reminders')) {
     const settingsAvailable = canOpenEnvSettings();
-    const grantAvailable = await canRequestEnvGrant();
+    const grantAvailable = await canRequestEnvGrant(awaitingAutomation);
     const bridge = grantAvailable ? nativeToolPassiveBridge() : null;
-    const access = target === 'calendar' ? await calendarAccess(bridge) : (await readNativeAutomation(bridge, target)).status;
+    // The connector has just read "undecided", and the open dialog would only keep another read waiting.
+    const access = awaitingAutomation ? 'undecided'
+      : target === 'calendar' ? await calendarAccess(bridge) : (await readNativeAutomation(bridge, target)).status;
     const fresh = hasFreshNativeRefusal(input.runId, target);
     const denied = access === 'denied' || (fresh && (access === 'not_running' || access === 'unavailable'));
     if (denied) notice.sentenceKey = nativeDeniedSentence(notice) ?? notice.sentenceKey;
@@ -103,6 +106,14 @@ export async function publishEnvAssistToolNotice(input: {
     }
   } else if (notice.action?.payload && 'pane' in notice.action.payload && !canOpenEnvSettings()) {
     notice.phase = 'unsupported'; delete notice.action;
+  }
+  if (awaitingAutomation) {
+    // The tool already explains what was not done and how to answer the dialog. Keep that safe
+    // text and the structured code for the reply, stored receipt, and timeline row.
+    input.result.metadata = { ...input.result.metadata, envAssist: notice };
+    if (input.modelResult) input.modelResult.metadata = { ...input.modelResult.metadata, envAssist: notice };
+    await publishEnvAssistNotice(notice, input.onEvent);
+    return notice;
   }
   input.result.error = runtime ? runtimeModelGuidance(notice) : notice.class === 'login_expired'
     ? [

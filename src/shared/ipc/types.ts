@@ -251,6 +251,7 @@ export type NativeConnectorDetailCode =
   | 'unchecked'
   | 'ready'
   | 'automation_not_authorized'
+  | 'awaiting_permission'
   | 'not_found'
   | 'timeout'
   | 'read_failed'

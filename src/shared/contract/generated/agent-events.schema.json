@@ -4830,6 +4830,10 @@
         "toolTotal": {
           "type": "number"
         },
+        "desktopVerification": {
+          "type": "string",
+          "const": "unverified"
+        },
         "parentToolUseId": {
           "type": "string"
         }

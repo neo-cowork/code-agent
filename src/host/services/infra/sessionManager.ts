@@ -16,7 +16,7 @@ import { getAuthService } from '../auth/authService';
 import { getSupabase, isSupabaseInitialized } from './supabaseService';
 import { IPC_CHANNELS } from '../../../shared/ipc';
 import { SESSION_LIST_PAGE_SIZE } from '@shared/constants';
-import type { Session, Message, ModelConfig, TodoItem, NeoUIExportSnapshotV1 } from '../../../shared/contract';
+import { parseGoalNoticeMessageId, type Session, type Message, type ModelConfig, type TodoItem, type NeoUIExportSnapshotV1 } from '../../../shared/contract';
 import { toGenerativeUIExportSnapshot } from '../generativeUI/generativeUIExport';
 import { getGenerativeUIRepository } from '../generativeUI/generativeUIRepositoryAccess';
 import { normalizeAgentEngineSession } from '../../../shared/contract/agentEngine';
@@ -38,6 +38,7 @@ import { clearScheduleDraftRequest } from '../../cron/scheduleDraftRequests';
 import { clearSessionRuntimeCaches } from '../../session/sessionCacheLifecycle';
 import { trackPendingSessionTitle } from '../../session/pendingSessionTitle';
 import { removeToolScreenshotDir } from '../../tools/utils/toolScreenshotDir';
+import { removeSessionToolResultSpills } from '../../utils/toolResultSpill';
 import { withoutTaskOutcomeMarker } from '../../task/taskOutcomeMarkerStrip';
 
 import { Disposable, getServiceRegistry } from '../serviceRegistry';
@@ -820,12 +821,10 @@ export class SessionManager implements Disposable {
     }
     clearScheduleDraftRequest(sessionId);
     // Companion retains its own durable cleanup job after committing the tombstone.
-    if (!commit) await removeToolScreenshotDir(sessionId);
+    if (!commit) await Promise.all([removeToolScreenshotDir(sessionId), removeSessionToolResultSpills(sessionId)]);
 
     this.sessionCache.delete(sessionId);
-    if (this.currentSessionId === sessionId) {
-      this.currentSessionId = null;
-    }
+    if (this.currentSessionId === sessionId) this.currentSessionId = null;
 
     releaseLspOwnerBestEffort(sessionId, 'session-deleted');
 
@@ -841,8 +840,8 @@ export class SessionManager implements Disposable {
     clearScheduleDraftRequest(sessionId);
     await (await import('../surfaceExecution/ManagedBrowserProviderAdapter')).getManagedBrowserProviderAdapter().clearConversationResumeState(sessionId);
     await this.deleteTerminalFrames(sessionId);
-    // 工具截图目录随会话回收（内部自吞失败，只 warn 不阻断）
-    await removeToolScreenshotDir(sessionId);
+    // 工具截图与工具结果归档目录随会话回收（内部自吞失败，不阻断）
+    await Promise.all([removeToolScreenshotDir(sessionId), removeSessionToolResultSpills(sessionId)]);
   }
 
   /**
@@ -968,10 +967,10 @@ export class SessionManager implements Disposable {
       db.addMessage(sessionId, stored);
       inserted = true;
     } catch (error) {
-      if (!this.isDuplicateMessageError(error)) {
+      // Fixed goal-card ids are append-only, not retries of arbitrary user-supplied message ids.
+      if (!this.isDuplicateMessageError(error) || stored.metadata?.goalNotice || parseGoalNoticeMessageId(stored.id)) {
         throw error;
       }
-
       logger.debug('Message already exists; treating addMessageToSession as idempotent', { sessionId, messageId: stored.id });
       db.updateMessage(stored.id, stored, sessionId);
     }

@@ -9,6 +9,7 @@ import { Plus, Image as ImageIcon, MonitorUp, Bot, ChevronRight, Plug, Sparkles,
 import type { AppSettings } from '@shared/contract';
 import { findRecommendedMcpServer } from '@shared/constants/mcpCatalog';
 import { translateCatalogText } from '../../../../utils/catalogText';
+import { getMcpServiceName } from '../../../../utils/getRegisteredServiceName';
 import { IPC_DOMAINS } from '@shared/ipc';
 import { useAppStore } from '../../../../stores/appStore';
 import { useAgentRegistryStore } from '../../../../stores/agentRegistryStore';
@@ -313,8 +314,15 @@ export const InputAddMenu: React.FC<Props> = ({
     (activeExpert?.connectors || []).filter((connector) => connector.level === 'optional').map((connector) => connector.id),
   );
   const capabilityItems = (items: WorkbenchCapabilityRegistryItem[]): InputAddSubmenuItem[] => items.map((item) => {
+    const catalogEntry = item.kind === 'mcp' && item.label === item.id
+      ? findRecommendedMcpServer(item.id)
+      : undefined;
     const catalogName = item.kind === 'mcp' && item.label === item.id
-      ? findRecommendedMcpServer(item.id)?.name
+      ? getMcpServiceName(
+          item.id,
+          catalogEntry ? [{ ...catalogEntry, name: translateCatalogText(catalogEntry.name, language) ?? catalogEntry.name }] : [],
+          t.settings.mcp.grid,
+        )
       : undefined;
     const unavailable = item.kind === 'mcp' && item.enabled === false;
     const recovery = item.kind === 'connector' && !item.connected ? getConnectorDeniedRecovery(item, t) : undefined;

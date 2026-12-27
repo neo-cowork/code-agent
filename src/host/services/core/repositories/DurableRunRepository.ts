@@ -195,6 +195,14 @@ export class DurableRunRepository implements DurableRunStores {
       WHERE id = ? AND status = 'error' AND updated_at > ?`).get(sessionId, updatedAt));
   }
 
+  hasActiveRootBySession(sessionId: string): boolean {
+    return Boolean(this.db.prepare(`SELECT 1 FROM durable_runs
+      WHERE session_id = ?
+        AND parent_run_id IS NULL
+        AND status IN ('created','running','waiting','paused','recovering')
+      LIMIT 1`).get(sessionId));
+  }
+
   async getLatestActiveRootBySession(sessionId: string): Promise<RunEnvelope | null> {
     const row = this.db.prepare(`SELECT envelope_json FROM durable_runs
       WHERE session_id = ?

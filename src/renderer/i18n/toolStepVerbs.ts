@@ -2,6 +2,7 @@ import type { AgentFailureCode } from '@shared/contract/agentFailure';
 import type { ToolStepLabelKey, ToolStepStatus } from '@shared/contract';
 import { PARKED_APPROVAL_CLOSURE_SENTENCES } from '@shared/parkedApprovalClosure';
 import { SANDBOX_APPROVED_RM_STILL_DENIED_FAILURE_CODE } from '@shared/constants';
+import { PHOTO_ARCHIVE_FAILURE_COPY } from '@shared/i18n/photoArchive';
 
 type DeclaredVerbForms = Record<ToolStepLabelKey, string>;
 
@@ -156,9 +157,10 @@ interface ToolStepVerbBundle {
   };
   /** 登记表外仍未翻译的全大写码（^[A-Z][A-Z0-9_]*$）的兜底句；数字退出码 / HTTP nnn 不走这里 */
   rawFailureCodeFallback: string;
-  /** 连接器失败码（metadata.code: not_authorized / not_found）→ 折叠行单句 + 展开卡摘要/下一步 */
+  photoArchiveFailure: typeof PHOTO_ARCHIVE_FAILURE_COPY.en;
+  /** 连接器失败码（metadata.code）→ 折叠行单句 + 展开卡摘要/下一步 */
   connectorFailureCodes: Record<
-    'not_authorized' | 'not_found',
+    'not_authorized' | 'not_found' | 'awaiting_permission',
     Record<'mail' | 'calendar' | 'reminders' | 'default', { summary: string; detail: string; folded: string }>
   >;
   /** delegate_session 被拒的小写码（metadata.code）→ 一句人话；不含码名，说明没有交接出去 */
@@ -203,7 +205,15 @@ interface ToolStepVerbBundle {
   };
 }
 
+function permissionWaitCopy(summary: string, detail: string) {
+  return { summary, detail, folded: `${summary} · ${detail}` };
+}
+
+const permissionWaitZh = '请在 macOS 弹出的窗口中允许访问，然后再问一次。';
+const permissionWaitEn = 'Answer the macOS dialog, then ask again.';
+
 export const toolStepVerbsZh: ToolStepVerbBundle = {
+  photoArchiveFailure: PHOTO_ARCHIVE_FAILURE_COPY.zh,
   skillDraft: {
     'pending-approval': '请求起草技能',
     'running': '正在起草技能',
@@ -337,6 +347,12 @@ export const toolStepVerbsZh: ToolStepVerbBundle = {
   },
   rawFailureCodeFallback: '这一步没有成功，展开可查看详情',
   connectorFailureCodes: {
+    awaiting_permission: {
+      mail: permissionWaitCopy('等你允许访问邮件', permissionWaitZh),
+      reminders: permissionWaitCopy('等你允许访问提醒事项', permissionWaitZh),
+      calendar: permissionWaitCopy('等你允许访问该应用', permissionWaitZh),
+      default: permissionWaitCopy('等你允许访问该应用', permissionWaitZh),
+    },
     not_authorized: {
       mail: {
         summary: '邮件未获授权',
@@ -424,6 +440,7 @@ export const toolStepVerbsZh: ToolStepVerbBundle = {
 };
 
 export const toolStepVerbsEn: ToolStepVerbBundle = {
+  photoArchiveFailure: PHOTO_ARCHIVE_FAILURE_COPY.en,
   skillDraft: {
     'pending-approval': 'Request to draft a skill',
     'running': 'Drafting a skill',
@@ -515,6 +532,12 @@ export const toolStepVerbsEn: ToolStepVerbBundle = {
   },
   rawFailureCodeFallback: 'This step did not succeed; expand for details',
   connectorFailureCodes: {
+    awaiting_permission: {
+      mail: permissionWaitCopy('Waiting for you to allow Mail', permissionWaitEn),
+      reminders: permissionWaitCopy('Waiting for you to allow Reminders', permissionWaitEn),
+      calendar: permissionWaitCopy('Waiting for you to allow access', permissionWaitEn),
+      default: permissionWaitCopy('Waiting for you to allow access', permissionWaitEn),
+    },
     not_authorized: {
       mail: {
         summary: 'Mail is not authorized',

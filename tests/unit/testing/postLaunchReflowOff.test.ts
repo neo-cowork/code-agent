@@ -230,6 +230,14 @@ describe('回流开关三态本身', () => {
       postLaunchReflow: { turnId: 'live-turn', sources: ['judge'] },
     })).rejects.toThrow(POST_LAUNCH_REFLOW_DISABLED_MESSAGE);
     expect(env.saveCase).not.toHaveBeenCalled();
+
+    env.getSettings.mockReturnValue({ ui: { language: 'en' }, privacy: { postLaunchReflow: 'off' } });
+    await expect(handlers.get(EVALUATION_CHANNELS.SAVE_CASE)!(null, {
+      ...SAVE_PAYLOAD,
+      sourceSessionId: 'live-session',
+      postLaunchReflow: { turnId: 'live-turn', sources: ['judge'] },
+    })).rejects.toThrow('Bad-case reflow is off.');
+    expect(env.saveCase).not.toHaveBeenCalled();
   });
 });
 

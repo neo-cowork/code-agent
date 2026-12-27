@@ -66,7 +66,7 @@ describe('WorkflowInlineMonitor roster', () => {
     expect(view.queryByText('98 done')).toBeNull();
     expect(view.queryByText('97 error')).toBeNull();
 
-    const record = buildWorkflowTaskRecord(snapshot);
+    const record = buildWorkflowTaskRecord(snapshot, 'zh');
     expect(record?.steps[1]?.title).toBe(
       `${totals.running} 执行中 · ${totals.done} 已完成 · ${totals.error} 执行失败`,
     );

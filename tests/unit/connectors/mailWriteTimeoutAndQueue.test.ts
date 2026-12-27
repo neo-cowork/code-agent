@@ -148,7 +148,7 @@ describe('mailConnector write timeout budgets and AppleScript serialization', ()
       mocks.pendingCalls[1].resolve('');
       await Promise.all([head, write, tail]);
       expect(mocks.timeouts).toHaveLength(2);
-      expect(mocks.probedTargets).toEqual([]);
+      expect(mocks.probedTargets).toEqual(['com.apple.mail', 'com.apple.mail']);
     });
 
     it.each([[0, 45_000], [-1744, 80_000]])('caps the launch after 30 seconds for probe %i', async (probe, timeout) => {
@@ -197,7 +197,7 @@ describe('mailConnector write timeout budgets and AppleScript serialization', ()
 
     await new Promise((resolve) => setImmediate(resolve));
     expect(mocks.pendingCalls).toHaveLength(1);
-    expect(mocks.probedTargets).toEqual([]);
+    expect(mocks.probedTargets).toEqual(['com.apple.mail']);
 
     mocks.pendingCalls[0].resolve('101|Hello|sender@example.test|2026-12-05T10:00:00|true\n');
     const listResult = await listPromise;
@@ -248,7 +248,7 @@ describe('mailConnector write timeout budgets and AppleScript serialization', ()
     expect(mocks.warnLogs[0]).toMatchObject({
       context: 'AppleScriptDate',
       meta: {
-        permissionTarget: undefined,
+        permissionTarget: 'com.apple.mail',
         timeoutMs: 15_000,
         elapsedMs: expect.any(Number),
         killed: true,

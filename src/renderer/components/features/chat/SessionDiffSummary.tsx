@@ -9,6 +9,7 @@ import * as Diff from 'diff';
 import { ChevronDown, ChevronRight, GitCommit } from 'lucide-react';
 import type { Message } from '@shared/contract/message';
 import { aggregateEditArgsText } from '@shared/utils/editToolArgs';
+import { useI18n } from '../../../hooks/useI18n';
 
 const FILE_WRITE_TOOLS = ['Edit', 'Write', 'edit_file', 'write_file'];
 
@@ -25,6 +26,7 @@ interface SessionDiffSummaryProps {
 }
 
 export const SessionDiffSummary: React.FC<SessionDiffSummaryProps> = ({ messages }) => {
+  const { t } = useI18n();
   const [expanded, setExpanded] = useState(false);
 
   const fileChanges = useMemo<FileChange[]>(() => {
@@ -117,7 +119,7 @@ export const SessionDiffSummary: React.FC<SessionDiffSummaryProps> = ({ messages
             onClick={() => setExpanded(!expanded)}
             className="w-full flex items-center gap-2 px-3 py-2 hover:bg-surface-hover transition-colors text-left"
             aria-expanded={expanded}
-            title={expanded ? '折叠文件列表' : '查看本会话所有改动'}
+            title={expanded ? t.chatTrace.sessionDiff.collapseTitle : t.chatTrace.sessionDiff.expandTitle}
           >
             <GitCommit className="w-3.5 h-3.5 text-zinc-400 flex-shrink-0" />
             <span className="text-sm text-zinc-300 font-medium flex-shrink-0">

@@ -5,9 +5,13 @@
 import React, { useState, useCallback } from 'react';
 import { Modal, Button } from '../../primitives';
 import { useCaptureStore } from '../../../stores/captureStore';
+import { useI18n } from '../../../hooks/useI18n';
+import { captureCopy } from '../../../i18n/captureCopy';
 
 export const CaptureAddDialog: React.FC = () => {
   const { isAddDialogOpen, setAddDialogOpen, captureItem } = useCaptureStore();
+  const { t, language } = useI18n();
+  const copy = captureCopy[language].addDialog;
   const [title, setTitle] = useState('');
   const [content, setContent] = useState('');
   const [tags, setTags] = useState('');
@@ -43,12 +47,12 @@ export const CaptureAddDialog: React.FC = () => {
     <Modal
       isOpen={isAddDialogOpen}
       onClose={() => setAddDialogOpen(false)}
-      title="添加知识条目"
+      title={copy.title}
       size="lg"
       footer={
         <>
           <Button variant="ghost" onClick={() => setAddDialogOpen(false)}>
-            取消
+            {t.common.cancel}
           </Button>
           <Button
             variant="primary"
@@ -56,48 +60,48 @@ export const CaptureAddDialog: React.FC = () => {
             loading={isSubmitting}
             disabled={!title.trim() || !content.trim()}
           >
-            添加
+            {copy.submitButton}
           </Button>
         </>
       }
     >
       <div className="space-y-3">
           <div>
-            <label className="block text-xs text-zinc-400 mb-1">标题 *</label>
+            <label className="block text-xs text-zinc-400 mb-1">{copy.fieldTitle}</label>
             <input
               type="text"
               value={title}
               onChange={(e) => setTitle(e.target.value)}
-              placeholder="输入标题"
+              placeholder={copy.titlePlaceholder}
               className="w-full px-3 py-1.5 text-sm bg-zinc-800 border border-zinc-700 rounded-md text-zinc-200 placeholder-zinc-500 focus:outline-hidden focus:border-badge-info"
               autoFocus
             />
           </div>
 
           <div>
-            <label className="block text-xs text-zinc-400 mb-1">内容 *</label>
+            <label className="block text-xs text-zinc-400 mb-1">{copy.fieldContent}</label>
             <textarea
               value={content}
               onChange={(e) => setContent(e.target.value)}
-              placeholder="输入内容…"
+              placeholder={copy.contentPlaceholder}
               rows={6}
               className="w-full px-3 py-1.5 text-sm bg-zinc-800 border border-zinc-700 rounded-md text-zinc-200 placeholder-zinc-500 focus:outline-hidden focus:border-badge-info resize-none"
             />
           </div>
 
           <div>
-            <label className="block text-xs text-zinc-400 mb-1">标签（逗号分隔）</label>
+            <label className="block text-xs text-zinc-400 mb-1">{copy.fieldTags}</label>
             <input
               type="text"
               value={tags}
               onChange={(e) => setTags(e.target.value)}
-              placeholder="标签1, 标签2, …"
+              placeholder={copy.tagsPlaceholder}
               className="w-full px-3 py-1.5 text-sm bg-zinc-800 border border-zinc-700 rounded-md text-zinc-200 placeholder-zinc-500 focus:outline-hidden focus:border-badge-info"
             />
           </div>
 
           <div>
-            <label className="block text-xs text-zinc-400 mb-1">URL（可选）</label>
+            <label className="block text-xs text-zinc-400 mb-1">{copy.fieldUrl}</label>
             <input
               type="text"
               value={url}

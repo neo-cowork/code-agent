@@ -65,7 +65,7 @@ interface SurvivorArtifactSummary {
 
 interface SurvivorArchivedToolResultSummary {
   artifactId: string;
-  filePath: string;
+  filePath?: string;
   toolName: string;
   sessionId: string;
   sha256: string;
@@ -669,7 +669,7 @@ function enforceManifestBudget(manifest: ContextSurvivorManifest, options: Survi
 function normalizeArchiveRef(ref: ToolResultArchiveRef): SurvivorArchivedToolResultSummary {
   return {
     artifactId: ref.artifactId,
-    filePath: ref.filePath,
+    ...(!ref.strict ? { filePath: ref.filePath } : {}),
     toolName: ref.toolName,
     sessionId: ref.sessionId,
     sha256: ref.sha256,
@@ -968,7 +968,7 @@ export function renderSurvivorManifestForPrompt(manifest: ContextSurvivorManifes
         .filter(Boolean)
         .join(' ');
       lines.push(`- ${archive.artifactId} (${meta})`);
-      lines.push(`  path: ${archive.filePath}`);
+      if (archive.filePath) lines.push(`  path: ${archive.filePath}`);
       lines.push(`  recover: read_tool_result_archive artifact_id=${archive.artifactId}`);
     }
   }

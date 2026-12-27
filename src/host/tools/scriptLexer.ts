@@ -31,7 +31,7 @@ const STRING: Record<ScriptLanguage, RegExp> = {
   javascript: /(?<quote>["'`])/y,
   swift: /(?<prefix>#{0,3})(?<quote>"""|")/y,
   python: /(?<!\w)(?<prefix>[rbuf]{0,2})(?<quote>"""|'''|"|')/iy,
-  ruby: new RegExp(`(?<quote>["'\`])|(?<![\\w)\\]"'] ?)%(?<kind>[qQwWx]?)(?<bracket>[({[<|!])|${HERE_DOCUMENT}`, 'y'),
+  ruby: new RegExp(`(?<quote>["'\`])|(?:(?<![\\w)\\]"'] ?)|(?=%[qQwWx][({[<|!]))%(?<kind>[qQwWx]?)(?<bracket>[({[<|!])|${HERE_DOCUMENT}`, 'y'),
   perl: new RegExp(`(?<quote>["'\`])|(?<![\\w$@%&>-])(?<kind>q[qxw]?) ?(?<bracket>[({[<|!/'])|${HERE_DOCUMENT}`, 'y'),
 };
 const SLASH_PATTERN = /(?<=(?:^|[(,=:[!&|?{};~\n]|\breturn|\bif|\bwhen) ?)\/(?![*/ ])(?:\\.|\[(?:\\.|[^\]\\\n]){0,1000}\]|[^/\\\n[]){1,1000}\/[a-z]*/y;
@@ -41,7 +41,7 @@ const PATTERN: Partial<Record<ScriptLanguage, RegExp>> = {
   perl: /(?<![\w$@%&>-])(?:s|tr|y)\/(?:\\.|[^/\\\n])*\/(?:\\.|[^/\\\n])*\/\w*|(?:(?<![\w$@%&>-])(?:m|qr)|(?<=[~(,] ?))\/(?:\\.|[^/\\\n])+\/\w*/y,
 };
 const INTERPOLATION: Partial<Record<ScriptLanguage, RegExp>> = {
-  javascript: /\$\{/y, ruby: /#\{/y, python: /\{/y, swift: /\\\(/y, perl: /\$(?:\{(?<braced>\w+)\}|(?<bare>[A-Za-z_]\w*))/y,
+  javascript: /\$\{/y, ruby: /#\{/y, python: /\{/y, swift: /\\\(/y, perl: /\$(?:\{(?<braced>\w+)\}|(?<bare>[A-Za-z_]\w*(?:(?:->)?(?:\{\w+\}|\[-?\d+\])){0,5}))/y,
 };
 const TOKEN = /[\w$]+|[ \t\r]+|[\s\S]/y;
 const PLAIN_TEXT = /[^\\"'`{}$#()[\]<>|!/]+/y;
