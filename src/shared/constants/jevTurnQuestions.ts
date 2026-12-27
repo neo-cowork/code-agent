@@ -32,6 +32,11 @@ export const CLOSING_QUESTIONS = {
   farewell: question('Is the current speaker asking to end this live call now, even indirectly? Exclude retractions, examples, quoting, questions about hangups and ending another task.'),
 };
 
+export const FILE_DELETION_QUESTIONS = {
+  deleteMarked: question("Does the user ask to delete the file marked [TARGET] now? Exclude prohibitions, hypothetical examples, inspections and requests for instructions."),
+  deleteOther: question("Does the user ask to delete any file besides [TARGET]? Exclude files only being read, written, summarized or kept."),
+};
+
 export const RESULT_QUESTIONS = {
   unfinished: question('Does this worker report that the requested task as a whole is still unfinished, failed or blocked now? Exclude resolved errors, examples, historical issues, optional next steps and discussing failure statistics.'),
 };

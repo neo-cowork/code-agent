@@ -342,7 +342,7 @@ async function handOffInThisTurn(ctx: RuntimeContext, handedOffCalls: readonly T
       ? (await import('../../services/surfaceExecution/keptBrowserRegistry')).getKeptBrowserRegistry().getParkedAlive(ctx.sessionId)
       : null;
     let earlierRequest = '';
-    const deletion = foregroundDraftDeletion(userText, handedOffCalls);
+    const deletion = await foregroundDraftDeletion(userText, handedOffCalls);
     let plan = deletion?.plan ?? userText;
     if (parked && isShortResumeReply(userText)) {
       const earlier = ctx.messages.findLast((message) => (

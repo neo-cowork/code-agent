@@ -1,28 +1,112 @@
-import { basename } from 'node:path';
+import { stat } from 'node:fs/promises';
+import { homedir } from 'node:os';
+import { basename, dirname, normalize } from 'node:path';
+import { FILE_DELETION_QUESTIONS } from '../../../shared/constants/jevTurnQuestions';
 import type { ToolCall } from '../../../shared/contract';
+import { readTurnSignals } from '../../model/jevTurnSignals';
+import { parseShellCommand } from '../../security/commandParse';
 import { resolveSessionTaskResultLocale } from '../../services/commandCenter/sessionTaskResultLocale';
+import { createLogger } from '../../services/infra/logger';
 import { isBashToolName } from '../../tools/toolNames';
 
-// Only a leading, unconditional instruction with one literal absolute file.
-// Never take the objective from a tool description or from a later clause.
-const DRAFT_REQUEST = /^(?:(?:请)?(?:先)?(?:在前台)?(?:用\s*Bash\s*)?删除(?:临时)?草稿|(?:please\s+)?delete (?:the )?(?:(?:temp|temporary) )?draft(?: at)?)\s*([`"']?)(\/(?:[\p{L}\p{N}_.+-]+\/)*[\p{L}\p{N}_.+-]+)\1\s*(?:[。.]?$|[，,。]\s*(?:然后|再|then\b))/iu;
-const DRAFT_CALL = /^(?:(?:\/usr)?\/bin\/)?(?:rm(?:\s+-[fv]+)*|ls(?:\s+-[a-zA-Z]+)*|stat|file|test\s+-[ef])\s+(?:--\s+)?(["']?)([^"'\s]+)\1$/u;
+const logger = createLogger('ForegroundDraftDeletion');
+const MARKER = '[TARGET]';
+// Match whole literals only. A suffix of a URL or relative path cannot nominate a file.
+const LITERAL = /(["'`])((?:~|\$HOME)?\/[^"'`\n]+?)\1|(?<![\w./~$:-])(?:~|\$HOME)?\/[^\s"'`，。；、！？,;:!()（）「」“”]+/gu;
 
-export function foregroundDraftDeletion(request: string, calls: readonly ToolCall[]) {
-  if (calls.length !== 1 || !isBashToolName(calls[0].name)) return;
-  const target = DRAFT_REQUEST.exec(request)?.[2];
-  const command = calls[0].arguments.command;
-  if (!target || typeof command !== 'string' || DRAFT_CALL.exec(command.trim())?.[2] !== target) return;
-  if (target.split('/').some(part => part === '.' || part === '..') || /删除.*删除|\bdelete\b.*\bdelete\b/isu.test(request)) return;
+function literalPath(raw: string, quoted?: string): string {
+  return quoted ?? raw.replace(/\.$/u, '');
+}
+
+function absolutePath(value: string): string | undefined {
+  const expanded = value.replace(/^(?:~|\$HOME|\$\{HOME\})(?=\/)/u, () => homedir());
+  if (!expanded.startsWith('/') || /[*?{}[\]$"'`\\]/u.test(expanded)) return;
+  if (expanded.split('/').some(part => part === '.' || part === '..')) return;
+  return normalize(expanded).replace(/\/$/u, '');
+}
+
+function operands(command: string): string[] | undefined {
+  const parsed = parseShellCommand(command);
+  if (parsed.parsingFailed || parsed.trailingOperator || parsed.uncertain.length) return;
+  const paths: string[] = [];
+  for (const { words, reads, redirects } of parsed.segments) {
+    if (reads.length || redirects.length) return;
+    let options = true;
+    for (const word of words.slice(1)) {
+      if (options && word === '--') {
+        options = false;
+        continue;
+      }
+      if (options && /^--?[\w-]+$/u.test(word)) continue;
+      const path = absolutePath(word);
+      if (!path) return;
+      paths.push(path);
+    }
+  }
+  return paths;
+}
+
+function localRejection(marked: string, clause: string) {
+  const count = (text: string) => text.match(/删除|删掉|\b(?:delete|remove)\b/giu)?.length ?? 0;
+  if (count(marked) > 1) return 'several deletions';
+  if (!clause || !count(clause) || /不|别|勿|禁止|如果|是否|\b(?:no|not|never|if|without)\b|n['’]t/iu.test(clause)) {
+    return 'not a deletion';
+  }
+  if (/\[TARGET\]\s*[,，]\s*\[OTHER\]/u.test(marked) || clause.includes('[OTHER]') || /\band\b|和|以及|、/iu.test(clause)) return 'several deletions';
+}
+
+function unbound(reason: string) {
+  logger.info('Foreground deletion not bound', { reason });
+  return undefined;
+}
+
+export async function foregroundDraftDeletion(request: string, calls: readonly ToolCall[]) {
+  const call = calls[0];
+  if (calls.length !== 1 || !isBashToolName(call.name) || typeof call.arguments.command !== 'string'
+    || request.includes(MARKER)) return unbound('no shared path');
+  const paths = operands(call.arguments.command);
+  if (!paths) return unbound('conflicting target');
+  if (!paths.length) return unbound('no shared path');
+
+  const literals = Array.from(request.matchAll(LITERAL), match => literalPath(match[0], match[2]));
+  const candidates = new Set(literals.filter(raw => !raw.endsWith('/')).map(absolutePath)
+    .filter((path): path is string => !!path && paths.every(p => p === path || p === dirname(path))));
+  if (!candidates.size) return unbound(literals.length ? 'conflicting target' : 'no shared path');
+  if (candidates.size !== 1) return unbound('conflicting target');
+  const [target] = candidates;
+  try {
+    if (!(await stat(target)).isFile()) return unbound('conflicting target');
+  } catch (error) {
+    // A probe may precede file creation. Keep the existing absent-file handoff.
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') return unbound('conflicting target');
+  }
+
+  const marked = request.replace(LITERAL, (raw, _quote: string | undefined, quoted: string | undefined) => {
+    const path = literalPath(raw, quoted);
+    const marker = absolutePath(path) === target ? MARKER : '[OTHER]';
+    return !quoted && raw.endsWith('.') ? marker + '.' : marker;
+  }).replaceAll(homedir(), '[HOME]');
+  const clause = marked.split(/[，。；！？,;.!?\n]/u).find(part => part.includes(MARKER)) ?? '';
+  const { deleteMarked, deleteOther } = await readTurnSignals('user', marked, FILE_DELETION_QUESTIONS);
+  if (deleteOther) return unbound('several deletions');
+  if (deleteMarked === false) return unbound('not a deletion');
+  const classified = deleteMarked === true && deleteOther === false;
+  if (!classified) {
+    const reason = localRejection(marked, clause);
+    if (reason) return unbound(reason);
+  }
+  logger.info('Foreground deletion bound', { reason: classified ? 'classifier' : 'fallback' });
+
+  const draft = /草稿|\bdraft\b/iu.test(clause);
   const english = resolveSessionTaskResultLocale() === 'en';
-  const title = english ? 'Delete draft' : '删除草稿';
+  const title = english ? (draft ? 'Delete draft' : 'Delete file') : (draft ? '删除草稿' : '删除文件');
   const named = english ? `Delete ${basename(target)}` : `删除 ${basename(target)}`;
   return {
     target,
     title: Array.from(named).length <= 24 ? named : title,
     shortName: title,
     plan: english
-      ? `Delete only the draft at "${target}". Stop if refused or unsuccessful. Verify that the file is gone.`
-      : `只删除临时草稿「${target}」。如被拒绝或删除失败就停止。核实文件已删除。`,
+      ? `Delete only the ${draft ? 'draft' : 'file'} at "${target}". Stop if refused or unsuccessful. Verify that the file is gone.`
+      : `只删除${draft ? '临时草稿' : '文件'}「${target}」。如被拒绝或删除失败就停止。核实文件已删除。`,
   };
 }
