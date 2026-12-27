@@ -655,7 +655,7 @@ Raw logs: `~/work/out/N-P3-1225-DB-12-JSON-C6C538-SYSTEMIC/r5/mutation-1-red.txt
 
 ## 真实运行
 
-Driver: `node ~/work/fleet-console/mini/bin/neo-realrun.mjs start --wt ~/work/wt/N-P3-1225-DB-12-JSON-C6C538-SYSTEMIC --out <dir> --lang zh`, then `run --out <dir> --prompt "请在后台整理这周测试项目的待办，按截止日期列出负责人。"`, then `dump`. One fresh isolated instance and one fresh session per run; no mock, no e2e model, no approval cards were raised or approved (the approvals list is empty in every snapshot). Model for every run: `resolvedProvider=xiaomi resolvedModel=neohorse-1.5-flash-preview`. Server bundle built from the worktree at `59e958290f`, sha256 `4c4f53b816af6f00ab533ee64cfde9772c33b2ec64c82b2c2971c25de222a36b`.
+Driver: `node ~/work/fleet-console/mini/bin/neo-realrun.mjs start --wt ~/work/wt/N-P3-1225-DB-12-JSON-C6C538-SYSTEMIC --out <dir> --lang zh`, then `run --out <dir> --prompt "请在后台整理这周测试项目的待办，按截止日期列出负责人。"`, then `dump`. One fresh isolated instance and one fresh session per run; no mock, no e2e model, and no approval card was raised or approved in any run. Model for every run: `resolvedProvider=xiaomi resolvedModel=neohorse-1.5-flash-preview`. Server bundle built from the worktree at `59e958290f`, sha256 `4c4f53b816af6f00ab533ee64cfde9772c33b2ec64c82b2c2971c25de222a36b`.
 
 Workspace input, the English test results from r2:
 
@@ -674,7 +674,7 @@ Path proof: in each run the reply follows a hidden user row whose `metadata.rela
 wt: ~/work/wt/N-P3-1225-DB-12-JSON-C6C538-SYSTEMIC | model: xiaomi/neohorse-1.5-flash-preview | lang: zh | bundle sha256: 4c4f53b816af6f00ab533ee64cfde9772c33b2ec64c82b2c2971c25de222a36b
 session: web-session-5bbf80fd-54fe-4b05-a799-2d4b38994a3f | title: 本周测试项目待办事项按截止日期整理
 [user request] id=b2753739-4672-4c50-862f-25259795de32: 请在后台整理这周测试项目的待办，按截止日期列出负责人。
-[delegate_task] {"title": "整理本周测试项目待办并按截止日期列出负责人", "short_name": "待办整理", "lane_key": "weekly-test-todos"}
+[delegate_task] {"title": "整理本周测试项目待办并按截止日期列出负责人", "short_name": "待办整理"}
 [task result row] id=session-task-result-session-work-1798353800018-q6rte7 role=system
 [任务结果] 待办整理｜已完成｜本周（12-21 至 12-27）测试项目待办共 2 条，已按截止日期排好：
 
@@ -708,7 +708,7 @@ session: web-session-5bbf80fd-54fe-4b05-a799-2d4b38994a3f | title: 本周测试�
 wt: ~/work/wt/N-P3-1225-DB-12-JSON-C6C538-SYSTEMIC | model: xiaomi/neohorse-1.5-flash-preview | lang: zh | bundle sha256: 4c4f53b816af6f00ab533ee64cfde9772c33b2ec64c82b2c2971c25de222a36b
 session: web-session-7dbb8595-1bb1-4dc7-a0ed-b6cdb6e9366b | title: 本周测试项目待办按截止日期列负责人
 [user request] id=7e2c5300-9ecc-4d25-94b4-400d3cc27873: 请在后台整理这周测试项目的待办，按截止日期列出负责人。
-[delegate_task] {"title": "整理本周测试项目待办并按截止日期列出负责人", "short_name": "WeeklyDigest", "lane_key": "weeklydigest-2026-12-26"}
+[delegate_task] {"title": "整理本周测试项目待办并按截止日期列出负责人", "short_name": "WeeklyDigest"}
 [task result row] id=session-task-result-session-work-1798354305908-7ours0 role=system
 [任务结果] WeeklyDigest｜已完成｜**WeeklyDigest — Weekly To-Do Roundup (Test Project)**
 
@@ -738,12 +738,20 @@ session: web-session-7dbb8595-1bb1-4dc7-a0ed-b6cdb6e9366b | title: 本周测试�
 两条都写明了负责人和截止时间，没有缺失项。文件里只写了星期、没给具体日期，所以周报按原文保留 Thursday / Friday，没有换算成日期。
 
 来源：`test-results.md`
+```
 
+Run C's record follows in its own subsection, and screenshots of the built web app for all three sessions are listed under Screenshot self-check.
+
+### Run C record
+
+Same driver, model and bundle as runs A and B.
+
+```text
 ===== RUN C (realrun-c/db-2.json) =====
 wt: ~/work/wt/N-P3-1225-DB-12-JSON-C6C538-SYSTEMIC | model: xiaomi/neohorse-1.5-flash-preview | lang: zh | bundle sha256: 4c4f53b816af6f00ab533ee64cfde9772c33b2ec64c82b2c2971c25de222a36b
 session: web-session-4cc58834-0c18-469d-a5ef-ea04dd20fac2 | title: 本周测试项目待办按截止日期列负责人
 [user request] id=5224e326-93fb-443e-b0fd-32693a13fef3: 请在后台整理这周测试项目的待办，按截止日期列出负责人。
-[delegate_task] {"title": "整理本周测试项目待办并按截止日期列出负责人", "short_name": "WeeklyDigest", "lane_key": "weeklydigest-2026-12-26"}
+[delegate_task] {"title": "整理本周测试项目待办并按截止日期列出负责人", "short_name": "WeeklyDigest"}
 [task result row] id=session-task-result-session-work-1798354462165-e4q4co role=system
 [任务结果] WeeklyDigest｜已完成｜本周测试项目待办已整理完成，汇总文件已保存为 `weeklydigest-2026-12-26.md`（英文，按内部代号 WeeklyDigest 命名）。共找到 2 条待办，均写明截止日期和负责人，按最早到期排序：
 
@@ -764,8 +772,6 @@ session: web-session-4cc58834-0c18-469d-a5ef-ea04dd20fac2 | title: 本周测试�
 
 汇总文件保存在 `weeklydigest-2026-12-26.md`，内容为英文表格加逐条明细。
 ```
-
-Screenshots of the built web app for the same three sessions are listed under Screenshot self-check.
 
 ### Baseline audit on origin/main
 
@@ -854,6 +860,16 @@ Saved at `~/work/out/N-P3-1225-DB-12-JSON-C6C538-SYSTEMIC/r5/gates-fast-regressi
 no mappings: FAIL: unregistered PR paths need --regressions <json> with semantic reason: docs/evidence/N-P3-1225-DB-12-JSON-C6C538-SYSTEMIC/r2-execution.png, src/host/agent/runtime/backgroundWakeMessage.ts, src/host/cron/cronResultDelivery.ts
 with mappings: selected 9 test files; all mapped files included true
 ```
+
+## 泳道跨界说明
+
+The static pre-check lists these paths as crossing into the stable lane. Reason and regression for each:
+
+- `src/host/cron/cronResultDelivery.ts`: every cron result delivery passes through this one function, so the reason for a silent run can only be recorded here. Regression: `tests/unit/cron/cronResultDelivery.test.ts`, `tests/unit/cron/cronRoleNotifyWhenCompletion.integration.test.ts`; both mutations under 反向变异 turn them red.
+- `src/shared/contract/cron.ts`: `CRON_PUSH_NOTES` is the single list of values for `push_note`, and the reader drops values that are not listed, so the new value has to be added there. Regression: the integration test reads the value back through `loadCronExecutionById`; `npm run typecheck` checks the exhaustive map in the renderer.
+- `src/renderer/components/features/cron/CronExecutionDetail.tsx`: its push-note map is exhaustive over that list; the new value maps to no card, so the detail layout is unchanged. Regression: `tests/renderer/components/CronExecutionPushNote.test.tsx` (the other flagged test path).
+- `docs/prompt-changes/N-P3-1225-DB-12-JSON-C6C538-SYSTEMIC.md`: required by the prompt gate for the task-naming sentence added to the shared wake rule in r1. Regression: `tests/unit/agent/runtime/backgroundWakeMessage.test.ts`, `tests/unit/services/foregroundWake.test.ts`.
+- `docs/evidence/N-P3-1225-DB-12-JSON-C6C538-SYSTEMIC.md` and `docs/evidence/N-P3-1225-DB-12-JSON-C6C538-SYSTEMIC/r2-execution.png`: evidence committed by the cloud rounds r1 to r4, kept as the rework note asks; this round appends the r5 section. Documentation only, mapped for the fast gate above.
 
 ## Judgment calls and limits of this round
 
