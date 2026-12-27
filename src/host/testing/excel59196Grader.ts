@@ -1,18 +1,11 @@
-import { createRequire } from 'node:module';
 import fs from 'node:fs/promises';
 import { constants } from 'node:os';
 import { isDeepStrictEqual } from 'node:util';
 import ExcelJS from 'exceljs';
 import * as XLSX from 'xlsx';
+import calculate from 'xlsx-calc';
 import { logger } from '../services/infra/logger';
 
-type IndexFunction = (range: unknown[][], row: number, column?: number) => unknown;
-const loadModule = createRequire(import.meta.url);
-const calculate = loadModule('xlsx-calc') as {
-  (workbook: XLSX.WorkBook): void;
-  xlsx_Fx: { INDEX: IndexFunction };
-  set_fx(name: string, evaluate: IndexFunction): void;
-};
 // Excel treats the second argument as the position for a one-row range.
 const index = calculate.xlsx_Fx.INDEX;
 calculate.set_fx('INDEX', (range, row, column) => (
@@ -42,6 +35,13 @@ export async function readWorkbook(file: string) {
 
 function targetCells(workbook: ExcelJS.Workbook) {
   return ROWS.map(row => workbook.getWorksheet(SHEET)!.getCell(row, 8));
+}
+
+export async function stageBlindInput(source: string, destination: string) {
+  const book = await readWorkbook(source);
+  if (!book.getWorksheet(SHEET)) throw new Error('59196 input missing Sheet1');
+  for (const cell of targetCells(book)) cell.value = null;
+  await book.xlsx.writeFile(destination);
 }
 
 function values(workbook: ExcelJS.Workbook) {

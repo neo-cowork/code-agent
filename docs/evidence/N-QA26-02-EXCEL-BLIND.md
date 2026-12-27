@@ -317,3 +317,86 @@ AssertionError: expected [] to deeply equal [ …(3) ]
 ### 任务书缺什么、我假设了什么
 
 复核 src/host/testing 下 readWorkbook、xlsx-calc 与 gradeArtifact 调用。输入和答案读取异常原本向上抛出，本轮仅修评分器的产物读取和公式异常。保留缺文件判定，系统错误只记录 errno 名称。公式引擎没有统一的未知函数错误码，按锁定版本的报错格式识别，其余计算异常归入引擎故障并记录初算或重算阶段。四类故障均不通过，日志不含原始异常、路径或公式。
+
+## Rework 2026-12-27 · PR #5427 Swarm smoke
+
+起点 `ccb7fc6f38f111e5b1ffb2ff519fd1502142c2a4`。fetch 后 origin/main 与 merge-base 均为 `7803b77c5dfdb136d1cb8bdccee2dba146daa2ef`。本节绿线来自随文提交的代码。最终 HEAD 的 13 条退出码、定向测试与快门回执由 [PR #5427](https://github.com/neo-cowork/code-agent/pull/5427) 正文绑定，采集器记录交付 SHA。
+
+### 反向变异
+
+原分支头作为负对照。gh run view 下载日志返回 Forbidden，改用 GitHub Actions job logs API 读取 [160951288331](https://github.com/neo-cowork/code-agent/actions/runs/52053927222/job/160951288331)。失败步骤为 Knip production dead-export ratchet。
+
+```text
+2026-12-27T04:08:26.2766541Z [knip-ratchet] ✗ 发现 1 个新增 dead export/type，不能由存量清理抵消：
+2026-12-27T04:08:26.2767019Z   src/host/testing/excel59196.ts: stageBlindInput (export)
+2026-12-27T04:08:26.2845744Z ##[error]Process completed with exit code 1.
+```
+
+本地修复前 11/13 通过。另有同一作业后续的依赖检查失败，仅在本地复现。各命令左列为原提交退出码。
+
+```text
+0  npm run typecheck
+0  node scripts/tsc-tests-ratchet.mjs
+0  node scripts/host-chinese-error-ratchet.mjs
+0  node scripts/ci/host-user-copy-cjk-ratchet.mjs
+0  npm run check:snapshot-replay-sync
+0  npm run check:context-overhead
+0  node scripts/ci/host-esm-cjs-lint.mjs
+0  node scripts/knip-ratchet.mjs
+1  node scripts/knip-ratchet.mjs --profile production
+0  node scripts/knip-production-ratchet.mjs
+1  node scripts/knip-dependency-gate.mjs
+0  NODE_OPTIONS=--max-old-space-size=6144 node scripts/eslint-ratchet.mjs
+0  node scripts/architecture-debt-report.mjs --gate --skip-eslint
+```
+
+`node scripts/knip-ratchet.mjs --profile production` 从 1 到 0。原来只有测试助手跨模块导入 stageBlindInput。现在工作簿模块复用 readWorkbook 和 targetCells 清空目标区，生产 runBlindVariant 和测试助手都调用该函数。仍在创建模型前保存快照，由 TestRunner 在 case_end 前判题。
+
+```text
+[knip-ratchet] ✗ 发现 1 个新增 dead export/type，不能由存量清理抵消：
+  src/host/testing/excel59196.ts: stageBlindInput (export)
+
+[knip-ratchet] production dead-export 扫描完成：1025 个命中文件；当前 3065 个符号，基线 3194 个符号
+[knip-ratchet] 生产不可达文件：当前 36 个，基线 38 个
+[knip-ratchet] ✓ 未新增；有 133 个存量符号已清理，可运行 --update-baseline 从基线移除：
+```
+
+`node scripts/knip-dependency-gate.mjs` 从 1 到 0。xlsx-calc 0.9.2 已在清单与锁文件中，loadModule 别名使使用点不可见。改为静态导入，将原类型移到本地声明，仍随评分器按需加载。未改门禁、基线、依赖版本或测试断言。
+
+```text
+[knip-dependency-gate] 依赖维度发现 1 处：
+  - devDependencies: xlsx-calc (package.json)
+[knip-dependency-gate] ✗ 依赖维度必须为 0，实际 1。
+
+[knip-dependency-gate] ✓ 依赖维度 0 处，档位 0 处错档（声明 163 包，运行时非 bundle 9 包，消费解析 163/163 包·12421 文件，knip 豁免 2 项均在册）
+```
+
+### 验收条件对照
+
+隔离 HOME、XDG 和临时目录，使用本地确定性模型。证据档位为 static-contract、hermetic-protocol、fault-injection。
+
+```sh
+npx vitest run --maxWorkers=1 tests/unit/testing/excel59196.runner.test.ts tests/unit/testing/excel59196.test.ts tests/unit/testing/answerSide.test.ts tests/scripts/checkCasebankAnswers.test.ts tests/unit/testing/testRunner.parallel.test.ts tests/unit/testing/evalCiReport.test.ts tests/scripts/evalConfigIsolation.test.ts --reporter=verbose
+```
+
+```text
+ Test Files  7 passed (7)
+      Tests  52 passed (52)
+```
+
+| 条件 | 上述命令的预期与实测一致 |
+| --- | --- |
+| AC-1 | 10 题提示和示例 ID 回归通过。示例组独立运行，盲测同模式三次请求题面相同，工作区仅输入，目标格为空。 |
+| AC-2 | 三份 H3:H5 按原配对判题，正确值和换输入后重算的公式各 3/3，越界写入 0/3。 |
+| AC-3 | 缺产物、错文件名、未改输入、错表各 0/3。固定 DAD 仅第一份通过，公式模式复制 DAD 和常量公式各 0/3。 |
+| AC-4 | 入口 8、题面与评分 16、配对 16、并行 5、报告 5、配置隔离 2。原 48 项加 r2 的 4 项，0 失败、0 跳过。artifact-read-error、artifact-parse-error、unsupported-formula、formula-engine-error 各 3/3 拒绝并核对脱敏警告。 |
+
+### Acceptance self-check
+
+- Node v24.22.3。npm ci 在 ONNX 安装遇到 `getaddrinfo EAI_AGAIN api.nuget.org`，按云端配置执行 `npm ci --ignore-scripts --replace-registry-host=always` 与 `npm run rebuild-native:system` 成功。修复后 npm run typecheck 退出 0。
+- `npm run gates:fast` 退出 1，`✗ gates:fast FAILED: FAIL: private inputs missing. receipt=9d3afc42-d750-4115-aa95-f2e6b998a1e9`。缺 code-agent-private-archive/eval 私档配对和 eval-splits.json，无法全量验私档。快门 inputs 后未运行 provider、private、src-typecheck、shell、no-direct-app-exec、commit-checks、vitest、package-typechecks、tests-typecheck、shared-host-boundary、user-visible-leak。独立运行的检查另计。
+- `mq-gate.sh --check N-QA26-02-EXCEL-BLIND` 返回 127，`mq-gate.sh: command not found`，无摘要。无 UI 改动，Playwright 不适用。未跑全量 Swarm、付费模型或真实消息通道。
+
+### 任务书缺什么、我假设了什么
+
+按施工环境规则续用原草稿。此次没有模型可见变化，沿用原提示词说明。`PROMPT_RECEIPTS=1 npx tsx scripts/check-prompt-gate-evidence.ts --receipt-path` 返回 `docs/eval/prompt-receipts/1b39240490e604e974000acfae5689b905a70f6fd434d6c1ab574dd78ac42284.json`。未运行提示词门或编辑回执。

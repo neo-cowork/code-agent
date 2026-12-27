@@ -18,16 +18,6 @@ export function blindPrompt(prompt: string, mode: BlindMode) {
   return prompt.trimEnd() + '\n' + instruction + ' 将完成的工作簿另存为 result.xlsx。';
 }
 
-export async function stageBlindInput(repo: string, variant: number, cwd: string) {
-  const { default: ExcelJS } = await import('exceljs');
-  const book = new ExcelJS.Workbook();
-  await book.xlsx.readFile(path.join(repo, 'benchmarks/excel-benchmark/selected_10/59196', variant + '_59196_input.xlsx'));
-  const sheet = book.getWorksheet('Sheet1');
-  if (!sheet) throw new Error('59196 input missing Sheet1');
-  for (const row of [3, 4, 5]) sheet.getCell(row, 8).value = null;
-  await book.xlsx.writeFile(path.join(cwd, 'test-59196.xlsx'));
-}
-
 export async function runBlindVariant(
   testCaseDir: string, variant: number, mode: BlindMode,
   factory: AgentFactory | undefined, isolated: IsolatedTestExecutionFactory | undefined,
@@ -37,10 +27,12 @@ export async function runBlindVariant(
   if (!repo) throw new Error('59196 requires a repository');
   const workingDirectory = await fs.mkdtemp(path.join(os.tmpdir(), 'excel-59196-'));
   try {
-    await stageBlindInput(repo, variant, workingDirectory);
-    const { readWorkbook, grade } = await import('./excel59196Grader');
-    const snapshot = await readWorkbook(path.join(workingDirectory, 'test-59196.xlsx'));
-    const answer = path.join(repo, 'benchmarks/excel-benchmark/selected_10/59196', variant + '_59196_answer.xlsx');
+    const { stageBlindInput, readWorkbook, grade } = await import('./excel59196Grader');
+    const pair = path.join(repo, 'benchmarks/excel-benchmark/selected_10/59196', variant + '_59196');
+    const input = path.join(workingDirectory, 'test-59196.xlsx');
+    await stageBlindInput(`${pair}_input.xlsx`, input);
+    const snapshot = await readWorkbook(input);
+    const answer = `${pair}_answer.xlsx`;
     const gradeArtifact = () => grade(snapshot, path.join(workingDirectory, 'result.xlsx'), answer, mode);
     if (isolated) {
       const context = await isolated(workingDirectory);

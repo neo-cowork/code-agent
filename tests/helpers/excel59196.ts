@@ -1,8 +1,8 @@
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { grade, readWorkbook, type Group, type Verdict } from '../../src/host/testing/excel59196Grader';
-import { blindPrompt, stageBlindInput } from '../../src/host/testing/excel59196';
+import { grade, readWorkbook, stageBlindInput, type Group, type Verdict } from '../../src/host/testing/excel59196Grader';
+import { blindPrompt } from '../../src/host/testing/excel59196';
 import { loadTestSuite } from '../../src/host/testing/testCaseLoader';
 import type { AgentFactory } from '../../src/host/testing/testRunnerAgentInterface';
 
@@ -36,7 +36,7 @@ export async function runExcel59196(repoRoot: string, group: Group, createAgent:
       const pair = path.join(fixtures, 'selected_10/59196', `${variant}_59196`);
       const inputPath = path.join(work, INPUT);
       if (group === 'example') await (await readWorkbook(`${pair}_input.xlsx`)).xlsx.writeFile(inputPath);
-      else await stageBlindInput(repoRoot, variant, work);
+      else await stageBlindInput(`${pair}_input.xlsx`, inputPath);
       const stagedInput = await readWorkbook(inputPath);
       const agent = await createAgent({ workingDirectory: work });
       await agent.reset();
