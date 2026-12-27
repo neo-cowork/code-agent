@@ -1,13 +1,15 @@
 import { useMemo } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import type { TraceNode } from '@shared/contract/trace';
-import type { Message, ToolCall } from '@shared/contract';
+import type { ToolCall } from '@shared/contract';
+import { isTerminalTaskStatus } from '@shared/contract/backgroundTask';
 import { findConnectorIdForToolName } from '@shared/contract/workbenchTools';
 import { humanizeInternalText } from '@shared/humanizeInternalText';
 import { cloudBudgetReason } from '@shared/i18n/cloudBudget';
 import type { Translations } from '../i18n';
 import { interpolatePlural } from '../i18n/interpolate';
 import { useAppStore } from '../stores/appStore';
+import { useBackgroundTaskStore } from '../stores/backgroundTaskStore';
 import { useSessionStore } from '../stores/sessionStore';
 import { useApprovalPresentation, useToolCallTerminalResolver } from '../hooks/useToolCallTerminalResolver';
 import { useEnvParkedStep } from '../hooks/useEnvParkedTarget';
@@ -283,19 +285,17 @@ function prefixConnectorIfNeeded(name: string, step: string, t: Translations): s
   return step.startsWith(`${connector} · `) ? step : `${connector} · ${step}`;
 }
 
-type TaskResultStatus = NonNullable<NonNullable<Message['metadata']>['backgroundTaskResult']>['status'];
-
 /**
  * Success only means the host answered. What a task command did (started, queued, reused, declined,
  * no match, still stopping) is in its receipt. Without a receipt the row says what was asked, not that it happened.
- * `taskResult` is the later result of a task that was still stopping when the call returned.
+ * `taskResult` is how a task ended that was still stopping when the call returned.
  */
 function describeTaskCommand(
   toolCall: NonNullable<TraceNode['toolCall']>,
   args: Record<string, unknown> | undefined,
   t: Translations,
   language: 'zh' | 'en',
-  taskResult: TaskResultStatus | undefined,
+  taskResult: string | undefined,
 ): Pick<ThinkingStepRow, 'state' | 'label'> | undefined {
   const { name, success, result: output, metadata } = toolCall;
   if (success !== true) return undefined;
@@ -351,7 +351,7 @@ function formatThinkingStepRow(
   terminal: ReturnType<ReturnType<typeof useToolCallTerminalResolver>>,
   interruptionReason: ReturnType<typeof resolveRecoveryInterruptionReason>,
   envParkedStep: ReturnType<typeof useEnvParkedStep>,
-  taskResult: TaskResultStatus | undefined,
+  taskResult: string | undefined,
   t: Translations,
   language: 'zh' | 'en',
 ): ThinkingStepRow | null {
@@ -560,9 +560,14 @@ export function useTurnThinkingSteps(input: {
     const receipt = node.toolCall?.name === 'cancel_task' ? taskCommandReceipt(node.toolCall.metadata) : undefined;
     return receipt?.outcome === 'cancelling' && receipt.taskId ? [receipt.taskId] : [];
   }), [terminalCalls]);
-  // The result message is stored, so a reopened conversation shows the same ending.
-  const stoppingTaskResults = useSessionStore(useShallow((state) => stoppingTaskIds.map((taskId) => (
+  // The stored result gives a reopened conversation the same ending. It is not sent to an open page,
+  // which learns from the background task events that the task has stopped.
+  const storedResults = useSessionStore(useShallow((state) => stoppingTaskIds.map((taskId) => (
     state.messages.find((message) => message.metadata?.backgroundTaskResult?.taskId === taskId)?.metadata?.backgroundTaskResult?.status
+  ))));
+  const liveResults = useBackgroundTaskStore(useShallow((state) => stoppingTaskIds.map((taskId) => (
+    state.settledByTaskId[taskId]?.status
+      ?? state.tasks.find((task) => task.id === taskId && isTerminalTaskStatus(task.status))?.status
   ))));
 
   return useMemo(() => {
@@ -581,10 +586,11 @@ export function useTurnThinkingSteps(input: {
         toolCall = traceTerminalToolCall(ownResult);
         terminal = resolveTerminal(toolCall, interruptionReason, agentId, sessionLive);
       }
-      const taskResult = stoppingTaskResults[stoppingTaskIds.indexOf(taskCommandReceipt(node.toolCall?.metadata)?.taskId ?? '')];
+      const stopping = stoppingTaskIds.indexOf(taskCommandReceipt(node.toolCall?.metadata)?.taskId ?? '');
+      const taskResult = storedResults[stopping] ?? liveResults[stopping];
       const row = formatThinkingStepRow(node, toolCall, terminal, interruptionReason, envParkedStep, taskResult, t, language);
       if (row) rows.push({ ...row, label: reduceLocalPathsInText(row.label) });
     }
     return rows;
-  }, [enabled, terminalCalls, sessionLive, resolveTerminal, envParkedStep, stoppingTaskIds, stoppingTaskResults, t, language]);
+  }, [enabled, terminalCalls, sessionLive, resolveTerminal, envParkedStep, stoppingTaskIds, storedResults, liveResults, t, language]);
 }

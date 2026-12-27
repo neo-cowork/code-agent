@@ -27,6 +27,8 @@ vi.mock('../../../src/renderer/components/features/chat/ToolStepGroup', () => ({
 }));
 
 import { useAppStore, type DisclosureLevel } from '../../../src/renderer/stores/appStore';
+import { useBackgroundTaskStore } from '../../../src/renderer/stores/backgroundTaskStore';
+import { terminalFactFromAgentEvent } from '../../../src/renderer/stores/backgroundTaskTerminalPatch';
 import { useSessionStore } from '../../../src/renderer/stores/sessionStore';
 import { projectTurns } from '../../../src/renderer/hooks/useTurnProjection';
 import { TurnCard } from '../../../src/renderer/components/features/chat/TurnCard';
@@ -149,6 +151,7 @@ afterEach(() => {
   cleanup();
   setupStore('zh', 'standard');
   useSessionStore.setState({ messages: [] });
+  useBackgroundTaskStore.setState({ tasks: [], settledByTaskId: {} });
   vi.useRealTimers();
 });
 
@@ -1013,6 +1016,41 @@ describe('ThinkingDigestBanner — steps mode (Acceptance ①②③)', () => {
         { state, text: expected[language] },
         { state: 'done', text: language === 'zh' ? '派出后台任务：整理 合同.pdf 的要点' : 'Started background task: 整理 合同.pdf 的要点' },
       ]);
+    },
+  );
+
+  // The stored result is not sent to an open page. These two events are.
+  const stopNote = (taskId: string) => ({
+    type: 'message',
+    data: { id: `stop-${taskId}`, role: 'system', content: '', timestamp: BASE_TIME + 9_000, metadata: { backgroundTaskStopped: { taskId, kind: 'cancelled' } } },
+  });
+  const ledgerChange = (taskId: string, status: string) => ({
+    type: 'background_task_ledger_changed', data: { taskId, status, updatedAt: BASE_TIME + 9_000 },
+  });
+  const liveEndings = [
+    { name: 'the stop is confirmed', event: stopNote('task-1'), other: stopNote('task-other'), zh: '取消了后台任务：整理合同', en: 'Cancelled a background task: 整理合同' },
+    {
+      name: 'the task finished first', event: ledgerChange('task-1', 'completed'), other: ledgerChange('task-1', 'running'),
+      zh: '已要求取消后台任务：整理合同 · 停下之前它已经做完', en: 'Asked to cancel a background task: 整理合同 · It finished before it could stop',
+    },
+  ];
+
+  it.each(liveEndings.flatMap((entry) => languages.map((language) => ({ ...entry, language }))))(
+    '① r7: an open list follows a task that is stopping without a reload ($language): $name',
+    ({ event, other, language, ...expected }) => {
+      setupStore(language, 'standard');
+      const deliver = (agentEvent: { type: string; data: unknown }) => act(() => {
+        const fact = terminalFactFromAgentEvent(agentEvent);
+        if (fact) useBackgroundTaskStore.getState().noteTaskSettled(fact);
+      });
+      const text = () => screen.getAllByTestId('thinking-step-row').map((row) => row.textContent);
+      const waiting = language === 'zh' ? '已要求取消后台任务：整理合同 · 还在等它停下' : 'Asked to cancel a background task: 整理合同 · Waiting for it to stop';
+      openStepRows(projectStepTurn([cancelling]));
+      expect(text()).toEqual([waiting]);
+      deliver(other);
+      expect(text()).toEqual([waiting]);
+      deliver(event);
+      expect(text()).toEqual([expected[language]]);
     },
   );
 
