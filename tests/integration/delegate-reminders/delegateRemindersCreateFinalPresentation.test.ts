@@ -354,6 +354,7 @@ async function runDelegatedThroughFinalPresentation(input: {
     submission_key: `presentation-${input.sessionId}`,
     prompt: userPrompt,
   }, { ...toolContext(input.sessionId, parentTurnId), currentToolCallId: delegateCallId }, allowTool);
+  expect(delegateResult.ok, 'reminder delegation must start before checking its reply').toBe(true);
 
   const delegateMeta = delegateResult.ok ? delegateResult.meta : undefined;
   const delegateToolCall: ToolCall = {
@@ -439,6 +440,8 @@ describe('delegated reminders_create final user-facing presentation', () => {
     resetProtocolRegistry();
     resetBackgroundTaskLedgerForTest();
     workspaceRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'neo-reminder-presentation-'));
+    // Keep user hooks out of the run and HOME outside the delegated workspace.
+    vi.stubEnv('HOME', fs.mkdtempSync(path.join(os.tmpdir(), 'neo-reminder-home-')));
     sessionState.sessions.clear();
     sessionState.manager.addMessageToSession.mockClear();
     sessionState.manager.getSession.mockClear();

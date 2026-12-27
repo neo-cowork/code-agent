@@ -8,7 +8,7 @@ import { getHostConnectorCopy } from '../../src/shared/i18n/hostConnectorCopy';
 
 // Controlled web fixture verifying the unconfirmed reminder delegation card (B1/B2)
 // in the real built web UI (zh & en): unconfirmed headline, check-Reminders copy,
-// warning styling, View details button, no Retry button, and final assistant reply.
+// warning styling, View details only, final assistant reply and collapsed member bar.
 
 type RendererAgentEvent = AgentEvent & { sessionId?: string };
 
@@ -53,19 +53,6 @@ async function switchUiLanguage(
   expect(updated.ok(), `PUT /api/settings failed: ${updated.status()} ${await updated.text()}`).toBe(true);
 }
 
-async function clearSessions(request: APIRequestContext, token: string): Promise<void> {
-  const list = await request.get('/api/sessions', { headers: { Authorization: `Bearer ${token}` } });
-  expect(list.ok(), `GET /api/sessions failed: ${list.status()}`).toBe(true);
-  const body = (await list.json()) as { data?: Array<{ id?: string }> };
-  for (const session of body.data ?? []) {
-    if (typeof session.id !== 'string') continue;
-    const removed = await request.delete(`/api/sessions/${session.id}`, {
-      headers: { Authorization: `Bearer ${token}` },
-    });
-    expect(removed.ok(), `DELETE /api/sessions/${session.id} failed: ${removed.status()}`).toBe(true);
-  }
-}
-
 async function dismissOnboarding(page: Page, dialogTitle: string, skipLabel: string): Promise<void> {
   const onboarding = page.getByRole('dialog', { name: dialogTitle });
   await onboarding.waitFor({ state: 'visible', timeout: 8_000 }).catch(() => {});
@@ -74,15 +61,15 @@ async function dismissOnboarding(page: Page, dialogTitle: string, skipLabel: str
   }
 }
 
-async function createCleanSession(page: Page): Promise<string> {
-  const newTask = page.getByTestId('sidebar-new-task');
-  await expect(newTask).toBeVisible({ timeout: 15_000 });
-  await newTask.click();
-  const activeSession = page.locator('[data-current-session-id]').first();
+async function getBlankSessionId(page: Page): Promise<string> {
+  // A fresh browser context opens a blank draft. Clicking New task again
+  // can switch sessions after the events have already gone to the first one.
+  const activeSession = page.locator('[data-current-session-id]');
   await expect(activeSession).toBeVisible({ timeout: 15_000 });
+  await expect(activeSession.getByTestId('chat-welcome-title')).toBeVisible();
+  await expect(activeSession.locator('[data-chat-input]')).toBeVisible({ timeout: 10_000 });
   const sessionId = await activeSession.getAttribute('data-current-session-id');
   expect(sessionId, 'active session id missing').toBeTruthy();
-  await expect(page.locator('[data-chat-input]')).toBeVisible({ timeout: 10_000 });
   return sessionId!;
 }
 
@@ -98,6 +85,8 @@ const FIXTURE = {
     forbiddenHeadlinePart: '没有完成',
     expectedDetailPart: '创建结果未确认',
     expectedViewDetails: '查看详情',
+    expectedMemberStatus: '1 个代理 · 未确认',
+    newTask: '新任务',
   },
   en: {
     onboardingTitle: 'Set up Neo',
@@ -110,6 +99,8 @@ const FIXTURE = {
     forbiddenHeadlinePart: "didn't finish",
     expectedDetailPart: 'Creation result is unconfirmed',
     expectedViewDetails: 'View details',
+    expectedMemberStatus: '1 agent · Unconfirmed',
+    newTask: 'New task',
   },
 } as const;
 
@@ -118,7 +109,6 @@ for (const language of ['zh', 'en'] as const) {
   test(`unconfirmed reminder delegation card renders without failure wording or retry action (${language})`, async ({ page, request }, testInfo) => {
     const token = await acquireToken(request);
     await switchUiLanguage(request, token, language);
-    await clearSessions(request, token);
 
     const unconfirmedMessage = getHostConnectorCopy(language).reminders.unconfirmed;
     const taskId = `session-work-unconfirmed-fixture-${language}`;
@@ -160,7 +150,9 @@ for (const language of ['zh', 'en'] as const) {
       });
     });
 
+    const eventsReady = page.waitForResponse((res) => new URL(res.url()).pathname === '/api/events');
     await page.goto('/');
+    await eventsReady;
     await expect(page.locator('.h-screen')).toBeVisible({ timeout: 15_000 });
     await dismissOnboarding(page, copy.onboardingTitle, copy.skipButton);
     const backToApp = page.getByRole('button', { name: '返回应用' });
@@ -170,7 +162,10 @@ for (const language of ['zh', 'en'] as const) {
       await expect(backToApp).toBeHidden({ timeout: 10_000 });
     }
 
-    const sessionId = await createCleanSession(page);
+    const newTask = page.getByTestId('sidebar-new-task');
+    await expect(newTask).toBeVisible({ timeout: 15_000 });
+    await expect(newTask).toHaveText(copy.newTask);
+    const sessionId = await getBlankSessionId(page);
     activeSessionId = sessionId;
 
     const now = Date.now();
@@ -224,7 +219,22 @@ for (const language of ['zh', 'en'] as const) {
         data: { taskId, sessionId, status: 'failed', updatedAt: now - 1_000 },
       },
       { type: 'message', sessionId, data: finalReplyMessage },
+      { type: 'agent_complete', sessionId, data: null },
     ]);
+
+    // The card repeats this text. Check the independent final reply and
+    // member summary in the finished turn before opening its folded steps.
+    const reply = page.locator('[data-trace-node-type="assistant_text"]').last()
+      .getByText(unconfirmedMessage, { exact: true });
+    await expect(reply).toBeVisible({ timeout: 15_000 });
+    await expect(page.getByTestId('composer-stop-button')).toHaveCount(0);
+    const memberBar = page.getByTestId('session-member-bar-collapsed');
+    await expect(memberBar).toContainText(`${copy.expectedMemberStatus} · ${copy.shortName}`);
+    await expect(memberBar).not.toContainText(language === 'zh' ? '失败' : 'Failed');
+    await expect(page.getByTestId('turn-failure-retry-button')).toHaveCount(0);
+    const expand = page.getByTitle(language === 'zh' ? '展开本轮' : 'Expand this turn', { exact: true });
+    await expect(expand).toHaveAttribute('aria-expanded', 'false');
+    await expand.click();
 
     const headline = page.getByTestId('delegation-headline');
     await expect(headline).toBeVisible({ timeout: 15_000 });
@@ -240,12 +250,12 @@ for (const language of ['zh', 'en'] as const) {
     await expect(page.getByTestId('delegation-retry')).toHaveCount(0);
     await expect(page.getByTestId('delegation-view-details')).toHaveText(copy.expectedViewDetails);
 
-    const memberBar = page.getByTestId('session-member-bar');
-    if (await memberBar.isVisible().catch(() => false)) {
-      await expect(memberBar).not.toContainText(language === 'zh' ? '失败' : 'Failed');
-    }
-
-    console.log(`[reminder-unconfirmed-card] ${language} headline=${JSON.stringify(await headline.textContent())} detail=${JSON.stringify(await detail.textContent())} retryCount=${await page.getByTestId('delegation-retry').count()}`);
+    const prompt = page.getByTestId('user-message-content');
+    await expect(prompt).toHaveText(copy.userPrompt);
+    await expect(headline).toHaveText(`${copy.taskTitle} · ${copy.expectedHeadlinePart}`);
+    await expect(detail).toHaveText(unconfirmedMessage);
+    const actions = page.getByTestId('delegation-failed-actions').getByRole('button');
+    await expect(actions).toHaveText([copy.expectedViewDetails]);
 
     await page.evaluate(async () => {
       await document.fonts.ready;
@@ -254,9 +264,32 @@ for (const language of ['zh', 'en'] as const) {
       });
     });
 
+    for (const surface of [prompt, headline, detail, actions, reply, memberBar]) {
+      await expect(surface).toBeVisible();
+      await expect(surface).toBeInViewport({ ratio: 1 });
+    }
+    console.log(`[reminder-unconfirmed-card] ${language} ${JSON.stringify({
+      prompt: await prompt.innerText(),
+      headline: await headline.innerText(),
+      detail: await detail.innerText(),
+      actions: await actions.allInnerTexts(),
+      retryCount: await page.getByTestId('delegation-retry').count(),
+      reply: await reply.innerText(),
+      memberBar: await memberBar.innerText(),
+    })}`);
+
     const shotName = `reminder-unconfirmed-card-${language}.png`;
     const outPath = testInfo.outputPath(shotName);
-    await page.screenshot({ path: outPath, animations: 'disabled', fullPage: true });
+    await page.screenshot({
+      path: outPath,
+      animations: 'disabled',
+      mask: [
+        page.getByTestId('sidebar-session-scroll'),
+        page.getByRole('button', { name: language === 'zh' ? '用户菜单' : 'Account menu', exact: true }),
+      ],
+      maskColor: '#34363b',
+    });
+    await testInfo.attach(shotName, { path: outPath, contentType: 'image/png' });
     const extraDir = process.env.REMINDER_CARD_SHOT_DIR;
     if (extraDir) {
       fs.mkdirSync(extraDir, { recursive: true });

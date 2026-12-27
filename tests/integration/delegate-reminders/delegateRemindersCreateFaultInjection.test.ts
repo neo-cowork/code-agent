@@ -310,6 +310,7 @@ async function runScenario(
     submission_key: `reminder-fault-${sessionId}`,
     prompt: options.prompt ?? PROMPT,
   }, toolContext(sessionId), allowTool);
+  expect(delegateResult.ok, 'reminder delegation must start before injecting the timeout').toBe(true);
   await waitForTerminal(sessionId);
 
   const terminalMessage = [...session.messages].reverse().find((message) => {
@@ -362,6 +363,8 @@ describe('delegated reminders_create timeout fault injection', () => {
     Object.defineProperty(process, 'platform', { value: 'darwin', configurable: true });
     resetProtocolRegistry();
     workspaceRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'neo-reminder-fault-'));
+    // Keep user hooks out of the run and HOME outside the delegated workspace.
+    vi.stubEnv('HOME', fs.mkdtempSync(path.join(os.tmpdir(), 'neo-reminder-home-')));
     activeLifecycleEvents = [];
     activeCallSpec = { title: UNIQUE_TITLE };
     sessionState.sessions.clear();
