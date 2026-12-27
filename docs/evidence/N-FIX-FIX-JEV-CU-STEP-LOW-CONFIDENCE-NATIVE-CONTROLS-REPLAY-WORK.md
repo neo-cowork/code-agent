@@ -323,3 +323,96 @@ git diff --stat 33d471c68 covers only the parser, replay tests, prompt note and 
 ## 任务书缺什么、我假设了什么
 
 Search and naming terms in the same unquoted clause identify unrelated input. This is a linguistic heuristic. A later typing step is evaluated independently. Evidence tiers are hermetic-protocol and fault-injection. Missing archive and credentials block original-input and live acceptance. No native verification claimed.
+
+## Rework r2 (2026-12-27)
+
+Started at PR #5459 tip 4727fe66f192880ffeba7ce0b99233c926c44c48. Fetched origin/main ac3ab151be92286f1ec5303160019c35b028828b. No merge. The desktop step loop owns literal extraction, which explains the paths outside the lane. This round changes the parser, production-entry replay tests and documentation only.
+
+## 验收条件对照
+
+The original verbatim criteria above still apply.
+
+- [x] G2, 1c–e. The same execute_goal calls reproduce the filename write on the PR tip. Quoted and colon forms after 点击搜索框， now require append_literal_missing with zero steps, approvals, writes, judge and quickType calls and an unchanged body when source is absent. With source they require the exact line 活动结束后把桌椅归位。 after three unchanged lines, one approved e2 set_value, done_verified/document_append and no quick typing.
+- [x] Sibling coverage includes semicolon plus quoted colon, next-row query, explicit return to 正文 and numbered 输入这一行. The original same-clause search still passes. Conflicts, replacements, B7, B9 and CRLF retain their assertions (1d–g).
+- [ ] G1 and 1a–c on the original recording. The specified realrun273 database dump and AX capture were unavailable. RR273.json still declares synthetic data. The 168/354-character prompts, source and original three lines require the archive-equipped worker. The synthetic sticky retry is a second call in one window, not an independent incident.
+- [ ] 2 on recorded inputs remains blocked by G1. The English-only control below uses the available synthetic fixture.
+- [ ] 3 requires the original inputs and configured live models.
+
+## 真实运行
+
+SystemOne 0/6 attempted. Xiaomi replacement pending. Neither the judge key file nor Xiaomi configuration was present. No raw JSON, decision or model response available. The original shortcut explanation remains an inference. No judge prompt simplification or fallback routing. Packaged TextEdit remains assigned to the native follow-up.
+
+~~~sh
+CUA_DESKTOP_REAL_MODELS=1 npx vitest run --maxWorkers=1 tests/unit/agent/runtime/desktop/jevCuaDesktopGoalReplay.test.ts -t 'RR273 live|keeps the production Xiaomi quick-type route'
+~~~
+
+## 反向变异
+
+Backed up jevCuaAppend.ts with cp. Ran the same new tests with the parser from 4727fe66f, then with chineseAppend returning false in the candidate, then restored the candidate with cp and verified it with cmp. Each run used the scripted judge through CuaStatefulComputerUseHandler.execute.
+
+~~~text
+npx vitest run --maxWorkers=1 tests/unit/agent/runtime/desktop/jevCuaDesktopGoalReplay.test.ts
+G2 prior parser
+ FAIL  tests/unit/agent/runtime/desktop/jevCuaDesktopGoalReplay.test.ts > RR273 comma query hands back before judging
+ FAIL  tests/unit/agent/runtime/desktop/jevCuaDesktopGoalReplay.test.ts > RR273 comma colon query hands back before judging
+ FAIL  tests/unit/agent/runtime/desktop/jevCuaDesktopGoalReplay.test.ts > RR273 semicolon query hands back before judging
+ FAIL  tests/unit/agent/runtime/desktop/jevCuaDesktopGoalReplay.test.ts > RR273 next step query hands back before judging
+AssertionError: expected { status: 'done_verified', …(7) } to match object { status: 'fallback', …(2) }
+ FAIL  tests/unit/agent/runtime/desktop/jevCuaDesktopGoalReplay.test.ts > RR273 comma query uses only the source line
+ FAIL  tests/unit/agent/runtime/desktop/jevCuaDesktopGoalReplay.test.ts > RR273 comma colon query uses only the source line
+ FAIL  tests/unit/agent/runtime/desktop/jevCuaDesktopGoalReplay.test.ts > RR273 semicolon query uses only the source line
+ FAIL  tests/unit/agent/runtime/desktop/jevCuaDesktopGoalReplay.test.ts > RR273 next step query uses only the source line
+AssertionError: expected '活动安排\n准备签到表。\n布置会场。\n活动安排.txt' to be '活动安排\n准备签到表。\n布置会场。\n活动结束后把桌椅归位。' // Object.is equality
+ FAIL  tests/unit/agent/runtime/desktop/jevCuaDesktopGoalReplay.test.ts > RR273 resumes document input after a comma query
+AssertionError: expected '活动安排\n准备签到表。\n布置会场。' to be '活动安排\n准备签到表。\n布置会场。\n周三交报告' // Object.is equality
+ Test Files  1 failed (1)
+      Tests  9 failed | 46 passed (55)
+English-only intent, synthetic 1a and 1c excerpts
+ FAIL  tests/unit/agent/runtime/desktop/jevCuaDesktopGoalReplay.test.ts > RR273 task1 appends once
+ FAIL  tests/unit/agent/runtime/desktop/jevCuaDesktopGoalReplay.test.ts > RR273 task2 appends once
+ FAIL  tests/unit/agent/runtime/desktop/jevCuaDesktopGoalReplay.test.ts > RR273 absent source hands back before judging
+ FAIL  tests/unit/agent/runtime/desktop/jevCuaDesktopGoalReplay.test.ts > RR273 no literal hands back before judging
+ Test Files  1 failed (1)
+      Tests  28 failed | 27 passed (55)
+Restored
+ Test Files  1 passed (1)
+      Tests  55 passed (55)
+~~~
+
+## Acceptance self-check
+
+Cloud bootstrap used npm ci --ignore-scripts --replace-registry-host=always --no-audit and npm run rebuild-native:system after the original npm ci stalled and the mirror returned HTTP 403. Native SQLite smoke passed. Both ESLint warnings concern ignored Markdown files.
+
+~~~text
+npm run typecheck
+typecheck=0
+npx vitest run --maxWorkers=1 tests/unit/agent/runtime/desktop
+ Test Files  6 passed (6)
+      Tests  137 passed (137)
+npx eslint src/host/agent/runtime/desktop/jevCuaAppend.ts tests/unit/agent/runtime/desktop/jevCuaDesktopGoalReplay.test.ts docs/evidence/N-FIX-FIX-JEV-CU-STEP-LOW-CONFIDENCE-NATIVE-CONTROLS-REPLAY-WORK.md docs/prompt-changes/N-FIX-FIX-JEV-CU-STEP-LOW-CONFIDENCE-NATIVE-CONTROLS-REPLAY-WORK.md
+✖ 2 problems (0 errors, 2 warnings)
+eslint=0
+node scripts/host-chinese-error-ratchet.mjs
+[host-chinese-error-ratchet] ✓ 低于基线 8 个；由队列基线单统一处理，单卡未删中文 error 文案时不要改动基线
+node scripts/attention-budget-ratchet.mjs
+[attention-budget-ratchet] ✓ 注入点计数、无守卫静态总量与语音固定开销均未超基线
+npx tsx scripts/check-prompt-gate-evidence.ts --receipt-path
+docs/eval/prompt-receipts/b9a70fa92d2858648f8543fb1a12f689a5fc3e99a642c04ab8ec8c2a19fb7787.json
+resolveAnswerSideRoot probe: MISSING
+NOT_RUN gates:fast / private-inputs / mini
+python3 -I ~/work/fleet-console/mini/bin/mq-focus.py tests/unit/agent/runtime/desktop tests/unit/agent/runtime/desktop/jevCuaDesktopGoalReplay.test.ts
+[Errno 2] No such file or directory
+ ...P-LOW-CONFIDENCE-NATIVE-CONTROLS-REPLAY-WORK.md | 79 ++++++++++++++++++++++
+ ...P-LOW-CONFIDENCE-NATIVE-CONTROLS-REPLAY-WORK.md |  2 +
+ src/host/agent/runtime/desktop/jevCuaAppend.ts     | 24 +++++--
+ .../desktop/jevCuaDesktopGoalReplay.test.ts        | 16 +++++
+~~~
+
+Tool schema, description and judge text unchanged. No affected browser interaction or UI, so Playwright is inapplicable. Queue owns receipt generation.
+
+- [ ] Downstream full gate on delivered HEAD and mini focus runner pending.
+- [ ] CI including typecheck pending separately.
+
+## 任务书缺什么、我假设了什么
+
+The smallest difference between the previously passing search example and the reported failure is the clause boundary before 输入. The previous parser lost the target there. The new heuristic retains it across punctuation and rows until an explicit document or line instruction. It infers focus from unquoted instructions, without observing native focus. Evidence tiers are hermetic-protocol and fault-injection. The original recording and live configuration remain dependencies.
