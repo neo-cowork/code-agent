@@ -427,6 +427,7 @@ describe('set_role_proactivity English UI (ui.language: en)', () => {
     expect(reason).toContain('Role "Suzhen" proactivity changes');
     expect(reason).not.toContain(roleId);
     if (decision === 'decline') {
+      expect(reply).toContain('one short plain-text sentence');
       expect(expectFail(result).meta?.denialSource).toBe('user');
       expect(await readConfigJsonBytes()).toEqual(before);
       expect(cronJobs.created).toHaveLength(0);

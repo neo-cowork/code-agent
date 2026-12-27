@@ -9,3 +9,5 @@ When the user explicitly declines the `set_role_proactivity` confirmation card (
 The confirmation summary and the tool's declined, approved and unchanged replies now use the same localized role name as the confirmation card. For example, the English result names Suzhen in both the introduction and the repeated schedule change. The stored role ID still identifies the expert thread, approval target, settings and scheduled job. Each new change still requires its own confirmation.
 
 In a web run the English tool result used Suzhen, but the assistant switched to Chinese before requesting approval and continued in Chinese after the decision. The shared handoff now asks for replies in the selected language throughout the exchange. It asks the role to send a card showing the two schedules if it recommends a change. The handoff includes no approval or permission grant.
+
+After a decline, the assistant sometimes repeated its full proposal with visible Markdown delimiters. The tool now asks for a single plain-text sentence using the name on the card and confirming that the settings remain unchanged.

@@ -319,7 +319,7 @@ export async function executeSetRoleProactivity(
       const hostReason = permissionDenialError(schema.name, 'user');
       return {
         ok: false,
-        error: `User declined the confirmation card for role "${roleName}". The confirmation card is now closed and no proactivity or cadence changes were written; the role's current settings remain unchanged. Confirm clearly to the user using plain user-facing names (never internal level codes such as silent, daily, or realtime) that no changes were made, and do not say a confirmation card is still open or waiting for approval.`,
+        error: `User declined the confirmation card for role "${roleName}". The confirmation card is now closed and no proactivity or cadence changes were written. The current settings remain unchanged. Reply in one short plain-text sentence confirming that no changes were made. Use the name on the card and plain user-facing labels. Do not include Markdown, internal codes, a new proposal or a request for approval.`,
         code: 'PERMISSION_DENIED',
         meta: {
           roleId,
