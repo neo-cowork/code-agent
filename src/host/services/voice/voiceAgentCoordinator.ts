@@ -50,7 +50,7 @@ import { upsertVoiceWorkItem as upsert } from './voiceWorkItemState';
 import { appendVoiceTranscript, buildVoiceTranscriptBlock, type VoiceTranscriptEntry } from './voiceTranscriptHandoff';
 export type { VoiceTranscriptEntry } from './voiceTranscriptHandoff';
 import { cancelVoiceManagedTask, getVoiceTaskManager } from './voiceTaskManagerBridge';
-import { abortEarlyFirstStepsOnEndCall, confirmedAppStopSpeech, createVoiceEarlyFirstStepLedger, dispatchEarlyFirstStepIntent, hasLiveNonEarlyWork, isEarlyFirstStepWorkItem, noteEarlyUtteranceSpeechStopped, noteEarlyUtteranceStarted, observeEarlyFirstStepAgentEvent, reconcileFinalDelegateWithEarlyStep, retractEarlyFirstStepIntent } from './voiceEarlyFirstStepCoordinator';
+import { abortEarlyFirstStepsOnEndCall, confirmedAppStopSpeech, createVoiceEarlyFirstStepLedger, dispatchEarlyFirstStepIntent, hasLiveNonEarlyWork, isEarlyFirstStepWorkItem, noteEarlyUtteranceSpeechStopped, noteEarlyUtteranceStarted, observeEarlyFirstStepAgentEvent, reconcileFinalDelegateWithEarlyStep, retractEarlyFirstStepIntent, updateEarlyFocus } from './voiceEarlyFirstStepCoordinator';
 
 const logger = createLogger('VoiceCoordinator');
 
@@ -742,6 +742,9 @@ export async function dispatchVoiceIntent(intent: VoiceIntent): Promise<string> 
       return delegateTask(state, intent.title, intent.prompt, intent.shortName, intent.laneKey, intent.submissionKey, intent.replaceCurrent, intent.origin, intent.utteranceId);
     case 'early_first_step':
       return dispatchEarlyFirstStepIntent(state, intent, { newWorkItemId, runHoldId, ensureListener, upsert, settle });
+    case 'update_early_focus':
+      updateEarlyFocus(state, intent);
+      return 'EARLY_FOCUS_UPDATED';
     case 'retract_early_first_step':
       return retractEarlyFirstStepIntent(state, intent);
     case 'steer_task':

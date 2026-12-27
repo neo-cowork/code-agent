@@ -43,8 +43,8 @@ function verifyUi(obs, config, result, seed, common) {
       common.shellEvents.some(e => e.source === 'tauri-shell' && e.event === 'desktop-shell-process-started' &&
         e.pid === pid && e.webServerPid === server)), 'owned shell/host launch mismatch');
   requireProof(d.pid === r.shellPid && d.clicked === r.button &&
-    [['Stop and Quit', 'Cancel'], ['停止并退出', '取消']].some(([button, cancel]) =>
-      d.clicked === button && d.buttons.length === 2 && d.buttons.includes(button) && d.buttons.includes(cancel)) &&
+    [['Keep Running in Background', 'Stop and Quit', 'Cancel'], ['后台继续', '停止并退出', '取消']].some(labels =>
+      d.clicked === labels[1] && d.buttons.length === 3 && labels.every((label, i) => d.buttons[i] === label)) &&
     stop.some(w => w.className === '#32770' && w.processId === d.pid && w.handle === d.handle && w.name === d.title),
   'wrong native Stop and Quit owner or button');
   requireProof(obs.screens.length === config.steps.length && config.steps.every((step, i) =>
