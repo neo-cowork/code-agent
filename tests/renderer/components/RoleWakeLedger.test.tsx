@@ -121,6 +121,7 @@ describe('RoleWakeLedger', () => {
     expect(seed).toContain(language === 'en' ? 'send me a card' : '请发一张确认卡');
     expect(seed).toContain(settingLine);
     expect(seed).toContain(language === 'en' ? 'schedule one wake per day' : '每天只定时唤醒一次');
+    expect(seed).toContain(language === 'en' ? '8 wakes per day' : '每天计划唤醒 8 次');
     expect(seed).toContain(language === 'en' ? 'send me a card proposing to schedule' : '请发一张确认卡，提议改为');
     expect(seed).toContain(language === 'en' ? 'schedule stays the same' : '定时唤醒不变');
     expect(seed).not.toContain('0 0 */3 * * *');
@@ -129,6 +130,27 @@ describe('RoleWakeLedger', () => {
     if (language === 'zh') {
       expect(seed).not.toMatch(/\b(?:silent|daily|realtime)\b/i);
     }
+  });
+
+  it.each([
+    ['schedule', 'daily', '0 0 9 * * *'],
+    ['schedule', 'silent', '0 0 */3 * * *'],
+    ['schedule', 'realtime', '0 0 9,17 * * *'],
+    ['event', 'realtime', '0 0 */3 * * *'],
+  ] as const)('keeps a general review for %s / %s / %s', async (topSource, currentLevel, currentCadence) => {
+    useAppStore.setState({ language: 'en' });
+    listJobs.mockResolvedValue([]);
+    getRoleWakeFunnel.mockResolvedValueOnce({
+      wakes: 4, reports: 0, suppressed: 0, fallbackSent: 0, duplicates: [],
+      idleWakes: { count: 4, topSource, currentLevel, currentCadence },
+    });
+    render(<RoleWakeLedger roleId="role-a" />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Hand this to it' }));
+    const seed = vi.mocked(goToExpertThread).mock.calls[0]?.[1]?.seed ?? '';
+    expect(seed).toContain('4 idle wakes');
+    expect(seed).toContain('approve the confirmation card');
+    expect(seed).not.toContain('schedule one wake per day');
+    expect(seed).not.toContain('wakes per day');
   });
 
   it('hides the idle insight and its action when the count is zero', async () => {

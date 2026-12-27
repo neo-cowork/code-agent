@@ -1,6 +1,7 @@
 import React from 'react';
 import type { RoleIdleWakeSummary } from '@shared/contract/roleAssets';
 import { formatCronExpressionLabel } from '@shared/cronHumanize';
+import { estimateScheduleRuns } from '@shared/cronScheduleEstimate';
 import { useI18n } from '../../../hooks/useI18n';
 import { interpolate, interpolatePlural } from '../../../i18n/interpolate';
 import { useRoleName } from '../../../stores/roleLabelsStore';
@@ -31,17 +32,23 @@ export function RoleIdleWakeInsight({ roleId, summary }: { roleId: string; summa
         })
       : interpolate(copy.currentSetting, { level: copy.levels[summary.currentLevel] })
     : undefined;
-  const review = source === 'schedule' && summary.currentCadence && summary.currentLevel !== 'silent'
-    ? copy.scheduledReview
-    : copy.prompt;
-  const header = currentSetting ? `${message}\n${currentSetting}` : message;
+  const handoff = () => {
+    const estimate = source === 'schedule' && summary.currentCadence && summary.currentLevel && summary.currentLevel !== 'silent'
+      ? estimateScheduleRuns({ type: 'cron', expression: summary.currentCadence }, 'local', 'role-wake', [])
+      : undefined;
+    const review = estimate?.exact && estimate.runsPerDay > 1
+      ? interpolate(copy.scheduledReview, { count: estimate.runsPerDay })
+      : copy.prompt;
+    const header = currentSetting ? `${message}\n${currentSetting}` : message;
+    void goToExpertThread(roleId, {
+      title: roleName(roleId),
+      seed: `${header}\n\n${review}\n${copy.approval}`,
+    });
+  };
   return (
     <div className="flex flex-wrap items-center gap-x-2 px-3 text-xs text-zinc-400" data-testid="role-idle-wake-insight">
       <p>{message}</p>
-      <Button type="button" variant="ghost" size="sm" onClick={() => void goToExpertThread(roleId, {
-        title: roleName(roleId),
-        seed: `${header}\n\n${review}\n${copy.approval}`,
-      })}>
+      <Button type="button" variant="ghost" size="sm" onClick={handoff}>
         {copy.action}
       </Button>
     </div>

@@ -23,6 +23,7 @@ import {
   preloadDeferredToolsForTurn,
 } from '../../../src/host/agent/runtime/contextAssembly/deferredToolPreload';
 import { needsArtifactTaskBrief } from '../../../src/host/prompts/builder';
+import { interpolate } from '../../../src/renderer/i18n/interpolate';
 import { expertEn, expertZh } from '../../../src/renderer/i18n/expert';
 import { getToolSearchService, resetToolSearchService } from '../../../src/host/services/toolSearch';
 import { getProtocolRegistry, resetProtocolRegistry } from '../../../src/host/tools/protocolRegistry';
@@ -360,9 +361,9 @@ describe('deferred tool preload', () => {
 
   it.each([
     ['zh', `过去 7 天有 4 次空转唤醒（主要来源：定时唤醒）\n\n${expertZh.expert.roleDetail.idleWake.prompt}\n${expertZh.expert.roleDetail.idleWake.approval}`],
-    ['zh', `过去 7 天有 4 次空转唤醒（主要来源：定时唤醒）\n\n${expertZh.expert.roleDetail.idleWake.scheduledReview}\n${expertZh.expert.roleDetail.idleWake.approval}`],
+    ['zh', `过去 7 天有 4 次空转唤醒（主要来源：定时唤醒）\n\n${interpolate(expertZh.expert.roleDetail.idleWake.scheduledReview, { count: 8 })}\n${expertZh.expert.roleDetail.idleWake.approval}`],
     ['en', `4 idle wakes in the last 7 days (primary source: schedule)\n\n${expertEn.expert.roleDetail.idleWake.prompt}\n${expertEn.expert.roleDetail.idleWake.approval}`],
-    ['en', `4 idle wakes in the last 7 days (primary source: schedule)\n\n${expertEn.expert.roleDetail.idleWake.scheduledReview}\n${expertEn.expert.roleDetail.idleWake.approval}`],
+    ['en', `4 idle wakes in the last 7 days (primary source: schedule)\n\n${interpolate(expertEn.expert.roleDetail.idleWake.scheduledReview, { count: 8 })}\n${expertEn.expert.roleDetail.idleWake.approval}`],
   ] as const)('preloads set_role_proactivity for plain-language idle-wake cadence handoff (%s)', (_lang, content) => {
     expect(content).not.toContain('set_role_proactivity');
     expect(getDeferredToolsToPreloadForTurn(runtime({
