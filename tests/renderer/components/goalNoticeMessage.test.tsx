@@ -1,9 +1,10 @@
 // @vitest-environment jsdom
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { GoalNoticeMessage } from '../../../src/renderer/components/features/chat/MessageBubble/GoalNoticeMessage';
+import { useComposerStore } from '../../../src/renderer/stores/composerStore';
 import { useAppStore } from '../../../src/renderer/stores/appStore';
 import { useMessageActionStore } from '../../../src/renderer/stores/messageActionStore';
 import { useSessionStore } from '../../../src/renderer/stores/sessionStore';
@@ -32,7 +33,7 @@ describe('GoalNoticeMessage', () => {
   };
 
   /** The receipt row the host stores for this gate card and outcome, written by the production journal. */
-  async function storedReceipt(card?: GoalGateVerificationCard, degradedReason?: string): Promise<Message> {
+  async function storedReceipt(card?: GoalGateVerificationCard, degradedReason?: string, code?: HostReasonCode): Promise<Message> {
     const goal = 'Weekly report';
     const written: Message[] = [];
     const journal = new GoalNoticeJournal({
@@ -50,7 +51,7 @@ describe('GoalNoticeMessage', () => {
     }
     journal.observe({
       type: 'goal_complete',
-      data: { status: 'met', turns: 2, tokensUsed: 1234, ...(degradedReason ? { degraded: true, degradedReason } : {}) },
+      data: { status: 'met', turns: 2, tokensUsed: 1234, ...(degradedReason ? { degraded: true, degradedReason, reason: code ? { code, modelText: degradedReason } : undefined } : {}) },
     });
     await journal.settle();
     return written.find(({ metadata }) => metadata?.goalNotice?.kind === 'met')!;
@@ -111,22 +112,66 @@ describe('GoalNoticeMessage', () => {
       expect(card.textContent).not.toMatch(/spawn|missing-tool|ENOENT/);
     });
 
-    it('keeps the reviewer reason after a successful check', async () => {
+    it('translates the reviewer reason after a successful check', async () => {
       const row = await storedReceipt({
         ...unchecked, status: 'passed', requiredStatus: 'passed',
         counts: { passed: 1, failed: 0, notRun: 0, total: 1 }, summary: 'Command exited 0.',
-      }, 'Missing dates');
+      }, 'Missing dates', HostReasonCode.GoalReleasedReviewFailed);
       const card = receipt(row.metadata!.goalNotice!, copy.checkPassed);
-      expect(card.textContent).toContain(copy.degradedReasonPrefix + 'Missing dates');
-      expect(card.textContent).not.toContain('Command exited');
+      expect(card.textContent).toContain(languages[language].agentError.hostReasons[HostReasonCode.GoalReleasedReviewFailed].summary);
+      expect(card.textContent).not.toMatch(/Missing dates|Command exited/);
     });
 
     it.each([undefined, 'unknown', 'not_run'])('handles status %s without commands', (status) => {
-      const card = receipt({
-        kind: 'met', goal: 'Weekly report', degraded: true, degradedReason: 'Missing dates',
+      const legacy = {
+        kind: 'met' as const, goal: 'Weekly report', degraded: true, degradedReason: '评审失败 /Users/someone/work/report.md',
         verificationCard: { status } as GoalNoticeMetadata['verificationCard'],
-      }, copy.checkNotRun);
-      expect(card.textContent).toContain('Missing dates');
+      };
+      const card = receipt(legacy, copy.checkNotRun);
+      expect(card.textContent).toContain(copy.degradedBadge);
+      expect(card.textContent).not.toMatch(/评审失败|Users|report.md/);
+      expect(card.querySelector('button')).toBeNull();
+    });
+
+    afterEach(() => {
+      useMessageActionStore.getState().unregister();
+      useComposerStore.getState().setPendingComposerPrefill(null);
+      useSessionStore.setState({ runningSessionIds: new Set() });
+    });
+
+    it.each([
+      [HostReasonCode.GoalReleasedCheckUnavailable, 'not_run', 'check'],
+      [HostReasonCode.GoalReleasedCheckFailed, 'failed', 'fix'],
+      [HostReasonCode.GoalReleasedReviewUnavailable, 'passed', 'check'],
+      [HostReasonCode.GoalReleasedReviewFailed, 'passed', 'fix'],
+      [HostReasonCode.GoalReleasedFileUnfixed, 'passed', 'fix'],
+    ] as const)('offers an editable follow-up for %s', async (code, status, action) => {
+      const row = await storedReceipt({ ...unchecked, status }, 'Invalid API Key /Users/someone/work/report.md', code);
+      expect(JSON.stringify(row)).not.toMatch(/Invalid API Key|Users|report.md/);
+      const send = vi.fn();
+      useMessageActionStore.getState().register(send, () => [row]);
+      useAppStore.setState({ language });
+      useSessionStore.setState({ runningSessionIds: new Set(['goal']) });
+      const { container } = render(<GoalNoticeMessage notice={row.metadata!.goalNotice!} sessionId="goal" />);
+      const { hostReasons, goalFollowUp } = languages[language].agentError;
+      const { label, prompt } = goalFollowUp[action];
+      const line = status === 'failed' ? copy.checkFailed : status === 'passed' ? copy.checkPassed : copy.checkNotRun;
+      const reason = hostReasons[code];
+      const explanation = status === 'passed' ? reason.summary + reason.detail : '';
+      expect(container.textContent).toContain(copy.degradedBadge + explanation + line + label);
+      const button = screen.getByRole('button') as HTMLButtonElement;
+      expect(button.disabled).toBe(true);
+      fireEvent.click(button);
+      expect(useComposerStore.getState().pendingComposerPrefill).toBeNull();
+      act(() => useSessionStore.setState({ runningSessionIds: new Set() }));
+      fireEvent.click(button);
+      expect(useComposerStore.getState().pendingComposerPrefill?.text).toBe(prompt);
+      expect(send).not.toHaveBeenCalled();
+      const other = language === 'zh' ? 'en' : 'zh';
+      act(() => useAppStore.setState({ language: other }));
+      expect(button.textContent).toBe(languages[other].agentError.goalFollowUp[action].label);
+      expect(container.textContent).not.toContain(line);
+      if (status === 'passed') expect(container.textContent).toContain(languages[other].agentError.hostReasons[code].summary);
     });
 
     it('translates a stored abort reason and suggestion in the current language', () => {

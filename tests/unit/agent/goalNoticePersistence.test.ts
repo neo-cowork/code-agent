@@ -597,7 +597,7 @@ describe('goal 开始卡与回执落库（真实 AgentLoop.run + 临时 SQLite�
     expect(cardNodes(reloaded).cards.map((card) => card.kind)).toEqual(['start', 'aborted']);
   });
 
-  it('降级放行：校验命令没过或没跑起来时，带着命令与进程输出的那条原因不落库；评审给的原因照存', async () => {
+  it('降级放行：五种原因只存稳定码', async () => {
     const persisted: Message[] = [];
     const openJournal = async () => {
       const journal = new GoalNoticeJournal({
@@ -610,8 +610,8 @@ describe('goal 开始卡与回执落库（真实 AgentLoop.run + 临时 SQLite�
       return journal;
     };
     const receiptOf = () => persisted.filter((message) => message.id.startsWith('goal-end')).at(-1)?.metadata?.goalNotice;
-    const complete = (journal: GoalNoticeJournal, reason: string) => journal.observe({
-      type: 'goal_complete', data: { status: 'met', turns: 3, tokensUsed: 12, degraded: true, degradedReason: reason },
+    const complete = (journal: GoalNoticeJournal, code: HostReasonCode, reason: string) => journal.observe({
+      type: 'goal_complete', data: { status: 'met', turns: 3, tokensUsed: 12, degraded: true, degradedReason: reason, reason: { code, modelText: reason } },
     });
 
     const failed = await openJournal();
@@ -625,9 +625,9 @@ describe('goal 开始卡与回执落库（真实 AgentLoop.run + 临时 SQLite�
         },
       },
     });
-    complete(failed, '验证命令 2 次修复机会用尽仍未通过：test: npm test exited 1.');
+    complete(failed, HostReasonCode.GoalReleasedCheckFailed, '验证命令 2 次修复机会用尽仍未通过：test: npm test exited 1.');
     expect(receiptOf()).toMatchObject({ kind: 'met', degraded: true, verificationCard: { status: 'failed' } });
-    expect(receiptOf()?.degradedReason).toBeUndefined();
+    expect(receiptOf()).not.toHaveProperty('degradedReason');
 
     const notStarted = await openJournal();
     notStarted.observe({
@@ -642,9 +642,9 @@ describe('goal 开始卡与回执落库（真实 AgentLoop.run + 临时 SQLite�
         },
       },
     });
-    complete(notStarted, '验证基础设施不可用：spawn missing-tool ENOENT');
+    complete(notStarted, HostReasonCode.GoalReleasedCheckUnavailable, '验证基础设施不可用：spawn missing-tool ENOENT');
     expect(receiptOf()).toMatchObject({ kind: 'met', degraded: true, verificationCard: { status: 'not_run' } });
-    expect(receiptOf()?.degradedReason).toBeUndefined();
+    expect(receiptOf()).not.toHaveProperty('degradedReason');
 
     const reviewed = await openJournal();
     reviewed.observe({
@@ -657,9 +657,15 @@ describe('goal 开始卡与回执落库（真实 AgentLoop.run + 临时 SQLite�
         },
       },
     });
-    complete(reviewed, '评审意见：缺日期');
-    expect(receiptOf()).toMatchObject({ kind: 'met', degraded: true, degradedReason: '评审意见：缺日期', verificationCard: { status: 'passed' } });
-    expect(JSON.stringify(persisted)).not.toMatch(/npm test|exited|missing-tool|ENOENT|evidence_|Command exited/);
+    complete(reviewed, HostReasonCode.GoalReleasedReviewFailed, '评审意见：缺日期');
+    expect(receiptOf()).toMatchObject({ kind: 'met', degraded: true, reasonCode: HostReasonCode.GoalReleasedReviewFailed, verificationCard: { status: 'passed' } });
+    complete(await openJournal(), HostReasonCode.GoalReleasedReviewUnavailable, 'Invalid API Key');
+    complete(await openJournal(), HostReasonCode.GoalReleasedFileUnfixed, '/Users/someone/work/report.md');
+    expect(persisted.filter(row => row.id.startsWith('goal-end')).map(row => row.metadata?.goalNotice?.reasonCode)).toEqual([
+      HostReasonCode.GoalReleasedCheckFailed, HostReasonCode.GoalReleasedCheckUnavailable,
+      HostReasonCode.GoalReleasedReviewFailed, HostReasonCode.GoalReleasedReviewUnavailable, HostReasonCode.GoalReleasedFileUnfixed,
+    ]);
+    expect(JSON.stringify(persisted)).not.toMatch(/degradedReason|Invalid API Key|report.md|缺日期|npm test|exited|missing-tool|ENOENT|evidence_|Command exited/);
   });
 
   it('子代理的闸判定与终态不算这一轮的：回执只认主线的校验状态，子代理的终态不写回执', async () => {

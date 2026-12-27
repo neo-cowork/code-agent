@@ -1,3 +1,4 @@
+import { buildArtifactValidationAttemptCompletionResponse } from '../../../../src/host/agent/runtime/contextAssembly/inferenceArtifactRepair';
 import { ArtifactState } from '../../../../src/host/agent/runtime/artifactState';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
@@ -65,6 +66,35 @@ describe('handleGoalCompletionGate — IMPOSSIBLE 主动止损 (roadmap 1.4)', (
   beforeEach(() => {
     mockRunVerifyGate.mockReset();
     mockRunReviewGate.mockReset();
+  });
+
+  it.each([
+    ['请整理这份报告', 'report.md 已做好。'],
+    ['Please prepare the report', 'report.md is ready.'],
+  ])('keeps the synthetic summary private for %s', async (runUserPrompt, expected) => {
+    const { ctx, contextAssembly } = makeCtx();
+    Object.assign(ctx, { turn: { runUserPrompt }, messages: [] });
+    const save = vi.fn();
+    Object.assign(contextAssembly, { addAndPersistMessage: save });
+    mockRunReviewGate.mockResolvedValue({ pass: true, parsed: true });
+    const response = buildArtifactValidationAttemptCompletionResponse('/Users/someone/work/report.md');
+    const calls = response.toolCalls!;
+    await handleGoalCompletionGate(ctx, contextAssembly, calls, 2, response);
+    expect(mockRunReviewGate.mock.calls[0][2].candidateAnswer).toBe(calls[0].arguments.summary);
+    expect(save.mock.calls[0][0].content).toBe(expected);
+    expect(ctx.onEvent).toHaveBeenCalledWith(expect.objectContaining({
+      type: 'message', data: expect.objectContaining({ content: expected }),
+    }));
+  });
+
+  it('preserves a model summary even with similar wording', async () => {
+    const { ctx, contextAssembly } = makeCtx();
+    const save = vi.fn();
+    Object.assign(contextAssembly, { addAndPersistMessage: save });
+    mockRunReviewGate.mockResolvedValue({ pass: true, parsed: true });
+    const summary = 'Artifact validation passed for the report.';
+    await handleGoalCompletionGate(ctx, contextAssembly, [{ ...completionCall, arguments: { summary } }], 2, {});
+    expect(save.mock.calls[0][0].content).toBe(summary);
   });
 
   it('评审判定 IMPOSSIBLE → markAborted 止损 + 强制无工具收尾解释（codex audit R1 修订）', async () => {
@@ -256,6 +286,7 @@ describe('handleGoalCompletionGate — 闸2 评审基础设施故障（unverifia
         data: expect.objectContaining({
           status: 'met',
           degraded: true,
+          reason: expect.objectContaining({ code: HostReasonCode.GoalReleasedReviewUnavailable }),
           degradedReason: expect.stringContaining('Invalid API Key'),
           turns: 5,
           tokensUsed: 2000,
@@ -391,6 +422,7 @@ describe('handleGoalCompletionGate — 闸1 验证基础设施故障（infraFail
         data: expect.objectContaining({
           status: 'met',
           degraded: true,
+          reason: expect.objectContaining({ code: HostReasonCode.GoalReleasedCheckUnavailable }),
           degradedReason: expect.stringContaining('ENOENT'),
           turns: 5,
           tokensUsed: 2000,

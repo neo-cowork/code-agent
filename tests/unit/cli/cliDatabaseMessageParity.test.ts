@@ -4,6 +4,7 @@ import os from 'os';
 import path from 'path';
 vi.unmock('better-sqlite3');
 import Database from 'better-sqlite3';
+import { HostReasonCode } from '../../../src/shared/contract';
 import type { AgentEvent, GoalGateVerificationCard, Message, Session } from '../../../src/shared/contract';
 import { isGoalNoticeMessage } from '../../../src/shared/contract/message';
 import { GoalNoticeJournal } from '../../../src/host/agent/runtime/goalNoticeJournal';
@@ -146,11 +147,11 @@ describe('CLIDatabaseService/core DatabaseService message parity', () => {
   });
 
   it.each([
-    { status: 'not_run', commandRan: false, keepReason: true },
-    { status: 'not_run', commandRan: true, keepReason: false },
-    { status: 'failed', commandRan: true, keepReason: false },
-    { status: 'passed', commandRan: true, keepReason: true },
-  ] as const)('reloads one $status goal receipt from SQLite (command: $commandRan)', async ({ status, commandRan, keepReason }) => {
+    { status: 'not_run', commandRan: false, code: HostReasonCode.GoalReleasedReviewUnavailable },
+    { status: 'not_run', commandRan: true, code: HostReasonCode.GoalReleasedCheckUnavailable },
+    { status: 'failed', commandRan: true, code: HostReasonCode.GoalReleasedCheckFailed },
+    { status: 'passed', commandRan: true, code: HostReasonCode.GoalReleasedReviewFailed },
+  ] as const)('reloads one $status goal receipt from SQLite (command: $commandRan)', async ({ status, commandRan, code }) => {
     const opening = '/goal Summarize the weekly report';
     const emitted: AgentEvent[] = [];
     const journal = new GoalNoticeJournal({
@@ -174,7 +175,7 @@ describe('CLIDatabaseService/core DatabaseService message parity', () => {
     journal.observe({ type: 'goal_gate', data: { gate: 1, pass: false } });
     const complete = {
       type: 'goal_complete',
-      data: { status: 'met', turns: 2, tokensUsed: 12, degraded: true, degradedReason: 'Needs a date' },
+      data: { status: 'met', turns: 2, tokensUsed: 12, degraded: true, degradedReason: 'Needs a date', reason: { code, modelText: 'Needs a date' } },
     } as const;
     journal.observe(complete);
     journal.observe(complete);
@@ -194,8 +195,8 @@ describe('CLIDatabaseService/core DatabaseService message parity', () => {
       expect(row.metadata?.goalNotice).toMatchObject({
         kind: 'met', goal: 'Summarize the weekly report', degraded: true, verificationCard: { status },
       });
-      expect(row.metadata?.goalNotice?.degradedReason).toBe(keepReason ? 'Needs a date' : undefined);
-      expect(JSON.stringify(row.metadata)).not.toMatch(/evidence_|Internal check output|test -s report.md/);
+      expect(row.metadata?.goalNotice?.reasonCode).toBe(code);
+      expect(JSON.stringify(row.metadata)).not.toMatch(/degradedReason|Needs a date|evidence_|Internal check output|test -s report.md/);
       const live = emitted.filter((event) => event.type === 'message');
       expect(live).toEqual([{
         type: 'message',
