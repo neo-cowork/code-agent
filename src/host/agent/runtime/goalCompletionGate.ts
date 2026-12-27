@@ -8,7 +8,6 @@
 
 import { win32 } from 'node:path';
 import { goalFileReady } from '../../../shared/i18n/goalFileReady';
-import { resolveVisionNoticeLocale } from './contextAssembly/visionPreflight';
 import { createHostReason, HostReasonCode, type Message, type ToolCall } from '../../../shared/contract';
 import type { GoalGateVerdict } from '../../../shared/contract/agent';
 import { isToolResultEcho } from '../../../shared/toolResultEcho';
@@ -614,13 +613,19 @@ export async function handleGoalCompletionGate(
       type: 'message_delta',
       data: { role: 'assistant', path: 'content', op: 'replace', text: '', turnId, messageId: turnId, deltaSeq: ctx.turn.nextMessageDeltaSeq() },
     });
-    const target = response.runtimeDiagnostics?.artifactValidationAttemptCompletion?.targetFile;
-    const fallback = () => target
-      ? goalFileReady(win32.basename(target), resolveVisionNoticeLocale(ctx.turn?.runUserPrompt ?? '', ctx.messages))
-      : summary.trim();
-    const finalContent = evidenceVerdict.visibleReply
+    let finalContent = evidenceVerdict.visibleReply
       ? (repeatsReply ? '' : visibleTurnText)
-      : rawTurnText || (lastMessage?.role !== 'assistant' ? fallback() : '');
+      : rawTurnText;
+    if (!evidenceVerdict.visibleReply && !finalContent && lastMessage?.role !== 'assistant') {
+      const target = response.runtimeDiagnostics?.artifactValidationAttemptCompletion?.targetFile;
+      if (target) {
+        const { resolveVisionNoticeLocale } = await import('./contextAssembly/visionPreflight');
+        const locale = resolveVisionNoticeLocale(ctx.turn?.runUserPrompt ?? '', ctx.messages);
+        finalContent = goalFileReady(win32.basename(target), locale);
+      } else {
+        finalContent = summary.trim();
+      }
+    }
     if (finalContent) {
       const finalAssistantMessage: Message = {
         id: typeof contextAssembly.generateId === 'function' ? contextAssembly.generateId() : `goal-final-${Date.now()}`,
