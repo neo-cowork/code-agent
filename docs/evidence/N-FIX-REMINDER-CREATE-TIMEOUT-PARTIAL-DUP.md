@@ -595,3 +595,220 @@ Zero timeout outcomes are dropped: every branch of `executeRemindersCreate` afte
 - [x] Controlled web fixture Playwright E2E and screenshot self-check verified the rendered card and member bar in both `zh` and `en` with sensitive data absent/masked.
 
 证据档位：static-contract + hermetic-protocol + fault-injection + real-runtime（云端 Linux 沙箱已跑通生产委派链路至最终呈现投影及真实 Web 构建 Playwright E2E 卡片截图自检；因无 macOS `Reminders.app` 与实时 LLM API Key，真实桌面端 `Reminders.app` 写入验证与 PR CI 全量门待 macOS 宿主 / GitHub Actions 完成）。
+
+## Rework r5 (2026-12-26)
+
+2026-12-27 在原分支复核 PR #5437。接手 fce30091b9d5113072a2b749a37f9101fc638bc3，开工 fetch 的 origin/main 为 5ef4ee8676c938ef61f69d39fedad94edbfe62d7。主线也改动了任务终态判断和卡片，git merge origin/main 无冲突，得到 b00b3a51b20c9d92baadf5eccb393157429bb4cd。以下接续原证据，保留 r2–r4 全部红绿记录与 B1/B2 原始输出。
+
+## 返修共同原因及复核方式
+
+按轮比对 ~/.ship/collect/state/N-FIX-REMINDER-CREATE-TIMEOUT-PARTIAL-DUP/rework-r1.md 至 rework-r4.md 和 ~/work/queue/rework/ 下同单四份 collector 副本，差异只有施工环境优先级提示。r1 只看工具正文，遗漏回执标题和预览。r2 把后台消息当成用户收到的最后一条回复。r3 只沿 C、D 追踪，遗漏查不到完整列表的两种原因。r4 已有共同投影，但 Web 用例查错成员栏选择器，还允许找不到时跳过，且没独立检查最后一条回复。云端只交了文件名，原图在本单输出目录与仓内均不存在。
+共同问题是每轮都用中间结果推断下游已经正确。此次从可复核的交付物反查，先按用户同屏能看到的内容建立独立断言，再以同语言和同一句最终回复对照 B1/B2 的宿主轨迹，最后从 Git 重新读取两张图片并与浏览器原件逐字节比较。mini/loops/mq-collect-loop.sh 的 sync_cloud_evidence 仅复制 docs/evidence/<单号>.md，且保留本机已有证据，故本机证据与仓内 Markdown 均需能定位原图。
+
+## 验收①
+src/host/connectors/native/reminders.ts 的 createReminder（约 383-396 行）目前先 make new reminder（只带标题），再分步设置备注和提醒时间。改为在创建时一次带齐这些属性；如果 AppleScript 做不到，就要能识别并处理半成品。单测覆盖脚本在创建后被中断的情形，不再留下缺时间或缺备注、且无人告知的条目
+
+真实 remindersCreateModule → ConnectorRegistry → remindersConnector，替换 runAppleScript。src/host/connectors/native/reminders.ts:383-416 的 make new reminder with properties 同句带 name、body、remind me date，读回缺值才修补。tests/unit/tools/modules/connectors/remindersCreate.realConnector.test.ts 对完整脚本和只留标题的中断分别断言。
+
+## 验收②
+src/host/tools/modules/connectors/remindersCreate.ts 超时后的核对（matchesExpectedReminder 与 265-292 行）：列表里有同标题但缺时间或缺备注的条目时，不得回复「Nothing was created」，也不得引导重试。应按「结果未确认或只建了一部分」回报，让用户看到已有条目，中英文都覆盖
+
+src/host/tools/modules/connectors/remindersCreate.ts:211-264,334-345 先找完整未完成项，再查同名缺失字段。C 的中英文提示包含列表、已有条目、缺项与避免重复创建的指引。见下方 FINAL_PRESENTATION_C_ZH / EN 和原 r2 回执反例。
+
+## 验收③
+超时后立即核对没查到条目时，条目仍可能稍后才落库，所以不能断言「没有创建」并让模型再建一次。按结果不确定回报；用测试桩模拟迟到落库，最终列表里同一提醒只有一条
+
+src/host/tools/modules/connectors/remindersCreate.ts:349-359 的普通超时未命中返回 uncertain。D 在第一次读取后才 flushLateCommit，核对写入前空、写入后仅一个带时间与备注的同名条目。见下方 FINAL_PRESENTATION_D_ZH / EN。
+
+## 验收④
+用带时间的创建请求走真实工具模块，分别模拟超时后的三种列表状态：完整条目、只有标题的半成品、空列表。断言回复文案和脚本启动次数，撤掉修复后用例变红
+
+真实工具套件 remindersCreate.realConnector.test.ts 的三类超时均校验文案、2 次脚本执行和最终 1 条。另用 delegateRemindersCreateFaultInjection.test.ts 验证只在旧误导文案下才重发的模型桩。原始 12 条失败与 79 条恢复见首轮「反向变异」，r2 保留双写反例，r3、r4 记录投影的独立变异。
+
+## 验收⑤
+Expected gain: 提醒事项超时时，用户不会被错误告知没建成，也不会得到没有时间的残条或重复提醒
+
+本轮复核 r4 自查第 3、6 项。中英 Web 图均在已结束的会话中展开步骤后拍摄，同一屏含请求、未确认标题、提示、唯一操作、独立最终回复和成员栏。B1 核对失败，B2 首次返回 200 项且无匹配，二者走相同的 unconfirmed 展示。两种语言各用一张共同状态原图，分别同两组宿主记录对照。
+
+- Web 与宿主使用合并提交 b00b3a51b20c9d92baadf5eccb393157429bb4cd 的产品源码，src 树 af0a7da4b38e49a59b5117a364266fbb5167fd4f。测试提交 1665245dc1d6ab1989779b3bcb63a3d53bd82d03，截图用例 Git blob 7eff37751bcb974e913f05970f916b5ef26d6235。
+- ZH 原图 `~/work/out/N-FIX-REMINDER-CREATE-TIMEOUT-PARTIAL-DUP/shots/reminder-unconfirmed-card-zh.png`，仓库路径 `docs/evidence/N-FIX-REMINDER-CREATE-TIMEOUT-PARTIAL-DUP/reminder-unconfirmed-card-zh.png`。
+- EN 原图 `~/work/out/N-FIX-REMINDER-CREATE-TIMEOUT-PARTIAL-DUP/shots/reminder-unconfirmed-card-en.png`，仓库路径 `docs/evidence/N-FIX-REMINDER-CREATE-TIMEOUT-PARTIAL-DUP/reminder-unconfirmed-card-en.png`。
+- 复核提交中的中文原件可执行 `git show 1665245dc1d6ab1989779b3bcb63a3d53bd82d03:docs/evidence/N-FIX-REMINDER-CREATE-TIMEOUT-PARTIAL-DUP/reminder-unconfirmed-card-zh.png > reminder-unconfirmed-card-zh.png`，英文用 en 文件。两图以普通 Git blob 保存，离开原测试机仍可从同版提交提取，校验值见下。
+
+![中文预算提醒的未确认卡片、最终回复和成员栏](N-FIX-REMINDER-CREATE-TIMEOUT-PARTIAL-DUP/reminder-unconfirmed-card-zh.png)
+
+![Unconfirmed budget reminder, final reply and member bar](N-FIX-REMINDER-CREATE-TIMEOUT-PARTIAL-DUP/reminder-unconfirmed-card-en.png)
+
+## 真实运行
+
+Playwright 使用 tests/e2e/playwright.e2e.config.ts 重新构建 Web 和 renderer，禁用热更新。通过 REMINDER_CARD_SHOT_DIR 保存截图。zh 和 en 分别使用隔离的 E2E HOME、数据目录和 Chromium 上下文，端口 8347 和 8348，通知 dry run。按 /api/settings 设定界面语言，读“新任务”和“New task”。等待事件流与空白会话，原夹具通过 /api/dev/emit-agent-events 发送消息，模拟后台任务列表。agent_complete 结束回合，先核对折叠状态的成员栏、最终回复及回合重试按钮数量，再点击“展开本轮”或“Expand this turn”。取景前六个区域都必须完整可见。下列为实际 DOM 读取及 Playwright 输出，每组 JSON 对应同语种原图。
+
+`npx playwright test --config tests/e2e/playwright.e2e.config.ts tests/e2e/reminder-unconfirmed-card.spec.ts --workers=1 --retries=0` 分别过滤 zh、en，日志 `~/work/out/N-FIX-REMINDER-CREATE-TIMEOUT-PARTIAL-DUP/r5/green-zh/web.log` 和 `~/work/out/N-FIX-REMINDER-CREATE-TIMEOUT-PARTIAL-DUP/r5/green-en/web.log`。
+
+```text
+[reminder-unconfirmed-card] zh {"prompt":"明天上午9点提醒我提交 Q1 预算报告，备注：评审前附上财务工作簿","headline":"创建提醒：提交 Q1 预算报告 · 未确认","detail":"创建结果未确认：未能核对提醒事项列表，请先在提醒事项中查看是否已保存，不要盲目重试。","actions":["查看详情"],"retryCount":0,"reply":"创建结果未确认：未能核对提醒事项列表，请先在提醒事项中查看是否已保存，不要盲目重试。","memberBar":"1 个代理 · 未确认 · Q1 预算报告\n›"}
+  ✓  1 tests/e2e/reminder-unconfirmed-card.spec.ts:109:3 › unconfirmed reminder delegation card renders without failure wording or retry action (zh) (8.4s)
+  1 passed (18.0s)
+```
+
+```text
+[reminder-unconfirmed-card] en {"prompt":"Remind me tomorrow at 9am to submit the Q1 budget report with note \"attach finance workbook before review\"","headline":"Create reminder: Submit Q1 budget report · unconfirmed","detail":"Creation result is unconfirmed: check Reminders first to see whether the reminder was saved, and do not retry blindly.","actions":["View details"],"retryCount":0,"reply":"Creation result is unconfirmed: check Reminders first to see whether the reminder was saved, and do not retry blindly.","memberBar":"1 agent · Unconfirmed · Submit Q1\n›"}
+  ✓  1 tests/e2e/reminder-unconfirmed-card.spec.ts:109:3 › unconfirmed reminder delegation card renders without failure wording or retry action (en) (8.0s)
+  1 passed (17.5s)
+```
+
+## Screenshot self-check
+
+- ZH `~/work/out/N-FIX-REMINDER-CREATE-TIMEOUT-PARTIAL-DUP/shots/reminder-unconfirmed-card-zh.png`「明天上午9点提醒我提交 Q1 预算报告，备注：评审前附上财务工作簿」。卡片“创建提醒：提交 Q1 预算报告 · 未确认”，橙色叹号和核对说明。卡片只有“查看详情”。下方独立回复请先在提醒事项中查看是否已保存，提示不要盲目重试。输入框上方为“1 个代理 · 未确认 · Q1 预算报告 ›”。Neo 是品牌，Q1 来自输入。其余为中文，未见内部指令、工具名、绝对路径或 Markdown 标记。
+- EN `~/work/out/N-FIX-REMINDER-CREATE-TIMEOUT-PARTIAL-DUP/shots/reminder-unconfirmed-card-en.png` “Remind me tomorrow at 9am to submit the Q1 budget report with note "attach finance workbook before review"”。标题“Create reminder: Submit Q1 budget report · unconfirmed”，只有“View details”。独立回复和卡片同为“Creation result is unconfirmed”，要求先检查 Reminders。成员栏为“1 agent · Unconfirmed · Submit Q1 ›”。未见中文、内部指令、工具名、绝对路径或 Markdown 标记。
+- 已逐张打开检查。左侧会话列表与账号在拍摄时由 Playwright mask 遮挡，未改 DOM 或重绘成图。两张图都有隔离服务的未接入模型提示。受控夹具复现的是检查结果未确认的终态，成功、确定失败和权限状态由回归用例单列。
+
+## 生产委派路径与受控写入
+
+delegateRemindersCreateFinalPresentation.test.ts 进入 executeDelegateTask、真实工具和前台投影。模型、连接器和存储用测试桩。下列原始记录含供模型参考的内部 failureReason，用户可见的是回执 name / preview、finalAssistantReply 和卡片。B1、B2、C、D 各写一次、查一次。B1 和 D 迟到写入后总数 1，B2 原有 200 条无关项，最终 201 条中同名 1 条。C 故意留下标题，向用户说明缺少时间和备注。受控 Web 夹具与宿主是两项独立实验，共用同一中英文请求和未确认文案。没有调用实时模型，也没有向 macOS 提醒事项写入。
+
+原始输出 `~/work/out/N-FIX-REMINDER-CREATE-TIMEOUT-PARTIAL-DUP/r5/presentation.log`
+
+```text
+CARD_B1_ZH {"headline":"助手 · 未确认","detail":"创建结果未确认：未能核对提醒事项列表，请先在提醒事项中查看是否已保存，不要盲目重试。","actions":["查看详情"]}
+CARD_B1_EN {"headline":"Create a reminder · unconfirmed","detail":"Creation result is unconfirmed: check Reminders first to see whether the reminder was saved, and do not retry blindly.","actions":["View details"]}
+CARD_B2_ZH {"headline":"助手 · 未确认","detail":"创建结果未确认：未能核对提醒事项列表，请先在提醒事项中查看是否已保存，不要盲目重试。","actions":["查看详情"]}
+CARD_B2_EN {"headline":"Create a reminder · unconfirmed","detail":"Creation result is unconfirmed: check Reminders first to see whether the reminder was saved, and do not retry blindly.","actions":["View details"]}
+FINAL_PRESENTATION_C_ZH {"locale":"zh","createCount":1,"listCount":1,"foregroundModelCalls":0,"toolReceipt":{"artifactId":"artifact_1a1a986493817cb3","kind":"text","role":"receipt","sourceTool":"reminders_create","createdAt":"2026-12-27T12:31:39.980Z","sessionId":"presentation-c-zh","name":"创建提醒未确认：Submit Q1 budget report","mimeType":"text/markdown","contentLength":130,"preview":"创建提醒未确认：Submit Q1 budget report：创建结果未完全确认：提醒事项「Reminders」中已存在同名提醒「Submit Q1 budget report」（缺少备注、缺少提醒时间）。请先在提醒事项中查看并确认，不要重复创建或直接重试。","metadata":{"connector":"reminders","list":"Reminders","title":"Submit Q1 budget report","action":"create_reminder","success":false,"failureReason":"Reminders 响应超时：结果无法确认，请先在 Reminders 中检查是否已完成，不要直接重试。 创建结果未完全确认：提醒事项「Reminders」中已存在同名提醒「Submit Q1 budget report」（缺少备注、缺少提醒时间）。请先在提醒事项中查看并确认，不要重复创建或直接重试。 Do not work around this by running osascript or AppleScript through Bash or any script; do not retry reminders_create blindly and tell the user."}},"backgroundTaskResult":{"content":"[任务结果] Submit Q1｜未核实｜创建结果未完全确认：提醒事项「Reminders」中已存在同名提醒「Submit Q1 budget report」（缺少备注、缺少提醒时间）。请先在提醒事项中查看并确认，不要重复创建或直接重试。","status":"unverified"},"finalAssistantReply":"创建结果未完全确认：提醒事项「Reminders」中已存在同名提醒「Submit Q1 budget report」（缺少备注、缺少提醒时间）。请先在提醒事项中查看并确认，不要重复创建或直接重试。","projectedVisibleReply":"创建结果未完全确认：提醒事项「Reminders」中已存在同名提醒「Submit Q1 budget report」（缺少备注、缺少提醒时间）。请先在提醒事项中查看并确认，不要重复创建或直接重试。","delegationPresentation":{"state":"failed","unconfirmedWrite":true,"retryUnavailable":true,"failure":"创建结果未完全确认：提醒事项「Reminders」中已存在同名提醒「Submit Q1 budget report」（缺少备注、缺少提醒时间）。请先在提醒事项中查看并确认，不要重复创建或直接重试。"},"store":[{"id":"partial-1","list":"Reminders","title":"Submit Q1 budget report","completed":false,"notes":"","remindAtMs":null}]}
+FINAL_PRESENTATION_C_EN {"locale":"en","createCount":1,"listCount":1,"foregroundModelCalls":0,"toolReceipt":{"artifactId":"artifact_547fc3f12d6c7aa7","kind":"text","role":"receipt","sourceTool":"reminders_create","createdAt":"2026-12-27T12:31:40.214Z","sessionId":"presentation-c-en","name":"Reminder creation unconfirmed: Submit Q1 budget report","mimeType":"text/markdown","contentLength":282,"preview":"Reminder creation unconfirmed: Submit Q1 budget report: Creation could not be fully confirmed: a reminder named \"Submit Q1 budget report\" already exists in \"Reminders\" (missing notes, missing reminder time). Check Reminders before making changes; do not retry or create a duplicate.","metadata":{"connector":"reminders","list":"Reminders","title":"Submit Q1 budget report","action":"create_reminder","success":false,"failureReason":"Reminders did not respond in time (timeout). The result could not be confirmed; check Reminders before retrying, and do not retry blindly. Creation could not be fully confirmed: a reminder named \"Submit Q1 budget report\" already exists in \"Reminders\" (missing notes, missing reminder time). Check Reminders before making changes; do not retry or create a duplicate. Do not work around this by running osascript or AppleScript through Bash or any script; do not retry reminders_create blindly and tell the user."}},"backgroundTaskResult":{"content":"[Task result] Submit Q1 | not verified | Creation could not be fully confirmed: a reminder named \"Submit Q1 budget report\" already exists in \"Reminders\" (missing notes, missing reminder time). Check Reminders before making changes; do not retry or create a duplicate.","status":"unverified"},"finalAssistantReply":"Creation could not be fully confirmed: a reminder named \"Submit Q1 budget report\" already exists in \"Reminders\" (missing notes, missing reminder time). Check Reminders before making changes; do not retry or create a duplicate.","projectedVisibleReply":"Creation could not be fully confirmed: a reminder named \"Submit Q1 budget report\" already exists in \"Reminders\" (missing notes, missing reminder time). Check Reminders before making changes; do not retry or create a duplicate.","delegationPresentation":{"state":"failed","unconfirmedWrite":true,"retryUnavailable":true,"failure":"Creation could not be fully confirmed: a reminder named \"Submit Q1 budget report\" already exists in \"Reminders\" (missing notes, missing reminder time). Check Reminders before making changes; do not retry or create a duplicate."},"store":[{"id":"partial-1","list":"Reminders","title":"Submit Q1 budget report","completed":false,"notes":"","remindAtMs":null}]}
+FINAL_PRESENTATION_D_ZH {"locale":"zh","createCount":1,"listCount":1,"foregroundModelCalls":0,"toolReceipt":{"artifactId":"artifact_469fd7d46edfd7db","kind":"text","role":"receipt","sourceTool":"reminders_create","createdAt":"2026-12-27T12:31:40.391Z","sessionId":"presentation-d-zh","name":"创建提醒结果不确定：Submit Q1 budget report","mimeType":"text/markdown","contentLength":91,"preview":"创建提醒结果不确定：Submit Q1 budget report：创建结果尚不确定：当前列表暂未读到这条提醒，但写入可能稍后才生效。请先查看提醒事项，确认是否已保存，不要盲目重试。","metadata":{"connector":"reminders","list":"Reminders","title":"Submit Q1 budget report","action":"create_reminder","success":false,"failureReason":"Reminders 响应超时：结果无法确认，请先在 Reminders 中检查是否已完成，不要直接重试。 创建结果尚不确定：当前列表暂未读到这条提醒，但写入可能稍后才生效。请先查看提醒事项，确认是否已保存，不要盲目重试。 Do not work around this by running osascript or AppleScript through Bash or any script; do not retry reminders_create blindly and tell the user."}},"backgroundTaskResult":{"content":"[任务结果] Submit Q1｜未核实｜创建结果尚不确定：当前列表暂未读到这条提醒，但写入可能稍后才生效。请先查看提醒事项，确认是否已保存，不要盲目重试。","status":"unverified"},"finalAssistantReply":"创建结果尚不确定：当前列表暂未读到这条提醒，但写入可能稍后才生效。请先查看提醒事项，确认是否已保存，不要盲目重试。","projectedVisibleReply":"创建结果尚不确定：当前列表暂未读到这条提醒，但写入可能稍后才生效。请先查看提醒事项，确认是否已保存，不要盲目重试。","delegationPresentation":{"state":"failed","unconfirmedWrite":true,"retryUnavailable":true,"failure":"创建结果尚不确定：当前列表暂未读到这条提醒，但写入可能稍后才生效。请先查看提醒事项，确认是否已保存，不要盲目重试。"},"storeBeforeLateCommit":[],"storeAfterLateCommit":[{"id":"late-1","list":"Reminders","title":"Submit Q1 budget report","completed":false,"notes":"attach finance workbook before review","remindAtMs":1798477200000}]}
+FINAL_PRESENTATION_D_EN {"locale":"en","createCount":1,"listCount":1,"foregroundModelCalls":0,"toolReceipt":{"artifactId":"artifact_44114bc5121795c1","kind":"text","role":"receipt","sourceTool":"reminders_create","createdAt":"2026-12-27T12:31:40.566Z","sessionId":"presentation-d-en","name":"Reminder creation uncertain: Submit Q1 budget report","mimeType":"text/markdown","contentLength":221,"preview":"Reminder creation uncertain: Submit Q1 budget report: Creation outcome is uncertain: the reminder is not visible in the list yet, but the write may still finish late. Check Reminders before retrying; do not retry blindly.","metadata":{"connector":"reminders","list":"Reminders","title":"Submit Q1 budget report","action":"create_reminder","success":false,"failureReason":"Reminders did not respond in time (timeout). The result could not be confirmed; check Reminders before retrying, and do not retry blindly. Creation outcome is uncertain: the reminder is not visible in the list yet, but the write may still finish late. Check Reminders before retrying; do not retry blindly. Do not work around this by running osascript or AppleScript through Bash or any script; do not retry reminders_create blindly and tell the user."}},"backgroundTaskResult":{"content":"[Task result] Submit Q1 | not verified | Creation outcome is uncertain: the reminder is not visible in the list yet, but the write may still finish late. Check Reminders before retrying; do not retry blindly.","status":"unverified"},"finalAssistantReply":"Creation outcome is uncertain: the reminder is not visible in the list yet, but the write may still finish late. Check Reminders before retrying; do not retry blindly.","projectedVisibleReply":"Creation outcome is uncertain: the reminder is not visible in the list yet, but the write may still finish late. Check Reminders before retrying; do not retry blindly.","delegationPresentation":{"state":"failed","unconfirmedWrite":true,"retryUnavailable":true,"failure":"Creation outcome is uncertain: the reminder is not visible in the list yet, but the write may still finish late. Check Reminders before retrying; do not retry blindly."},"storeBeforeLateCommit":[],"storeAfterLateCommit":[{"id":"late-1","list":"Reminders","title":"Submit Q1 budget report","completed":false,"notes":"attach finance workbook before review","remindAtMs":1798477200000}]}
+FINAL_PRESENTATION_B1_ZH {"scenario":"B1","locale":"zh","createCount":1,"listCount":1,"foregroundModelCalls":0,"toolCreateOutcome":"unconfirmed","toolReceipt":{"artifactId":"artifact_bc9a0f1b53759f34","kind":"text","role":"receipt","sourceTool":"reminders_create","createdAt":"2026-12-27T12:31:40.901Z","sessionId":"presentation-b1-zh","name":"创建提醒未确认：Submit Q1 budget report","mimeType":"text/markdown","contentLength":74,"preview":"创建提醒未确认：Submit Q1 budget report：创建结果未确认：未能核对提醒事项列表，请先在提醒事项中查看是否已保存，不要盲目重试。","metadata":{"connector":"reminders","list":"Reminders","title":"Submit Q1 budget report","action":"create_reminder","success":false,"failureReason":"Reminders 响应超时：结果无法确认，请先在 Reminders 中检查是否已完成，不要直接重试。 Creation could not be confirmed because listing reminders failed; do not retry blindly, ask the user to check the Reminders list. Do not work around this by running osascript or AppleScript through Bash or any script; do not retry reminders_create blindly and tell the user."}},"backgroundTaskResult":{"content":"[任务结果] Submit Q1｜未核实｜创建结果未确认：未能核对提醒事项列表，请先在提醒事项中查看是否已保存，不要盲目重试。","status":"unverified"},"finalAssistantReply":"创建结果未确认：未能核对提醒事项列表，请先在提醒事项中查看是否已保存，不要盲目重试。","projectedVisibleReply":"创建结果未确认：未能核对提醒事项列表，请先在提醒事项中查看是否已保存，不要盲目重试。","delegationPresentation":{"state":"failed","unconfirmedWrite":true,"retryUnavailable":true,"failure":"创建结果未确认：未能核对提醒事项列表，请先在提醒事项中查看是否已保存，不要盲目重试。"},"totalStoreBeforeLateCommit":0,"matchingBeforeLateCommit":[],"totalStoreAfterLateCommit":1,"matchingAfterLateCommit":[{"id":"late-1","list":"Reminders","title":"Submit Q1 budget report","completed":false,"notes":"attach finance workbook before review","remindAtMs":1798477200000}]}
+FINAL_PRESENTATION_B1_EN {"scenario":"B1","locale":"en","createCount":1,"listCount":1,"foregroundModelCalls":0,"toolCreateOutcome":"unconfirmed","toolReceipt":{"artifactId":"artifact_63569775981d1867","kind":"text","role":"receipt","sourceTool":"reminders_create","createdAt":"2026-12-27T12:31:41.069Z","sessionId":"presentation-b1-en","name":"Reminder creation unconfirmed: Submit Q1 budget report","mimeType":"text/markdown","contentLength":174,"preview":"Reminder creation unconfirmed: Submit Q1 budget report: Creation result is unconfirmed: check Reminders first to see whether the reminder was saved, and do not retry blindly.","metadata":{"connector":"reminders","list":"Reminders","title":"Submit Q1 budget report","action":"create_reminder","success":false,"failureReason":"Reminders did not respond in time (timeout). The result could not be confirmed; check Reminders before retrying, and do not retry blindly. Creation could not be confirmed because listing reminders failed; do not retry blindly, ask the user to check the Reminders list. Do not work around this by running osascript or AppleScript through Bash or any script; do not retry reminders_create blindly and tell the user."}},"backgroundTaskResult":{"content":"[Task result] Submit Q1 | not verified | Creation result is unconfirmed: check Reminders first to see whether the reminder was saved, and do not retry blindly.","status":"unverified"},"finalAssistantReply":"Creation result is unconfirmed: check Reminders first to see whether the reminder was saved, and do not retry blindly.","projectedVisibleReply":"Creation result is unconfirmed: check Reminders first to see whether the reminder was saved, and do not retry blindly.","delegationPresentation":{"state":"failed","unconfirmedWrite":true,"retryUnavailable":true,"failure":"Creation result is unconfirmed: check Reminders first to see whether the reminder was saved, and do not retry blindly."},"totalStoreBeforeLateCommit":0,"matchingBeforeLateCommit":[],"totalStoreAfterLateCommit":1,"matchingAfterLateCommit":[{"id":"late-1","list":"Reminders","title":"Submit Q1 budget report","completed":false,"notes":"attach finance workbook before review","remindAtMs":1798477200000}]}
+FINAL_PRESENTATION_B2_ZH {"scenario":"B2","locale":"zh","createCount":1,"listCount":1,"foregroundModelCalls":0,"toolCreateOutcome":"unconfirmed","toolReceipt":{"artifactId":"artifact_bc9a0f1b53759f34","kind":"text","role":"receipt","sourceTool":"reminders_create","createdAt":"2026-12-27T12:31:41.235Z","sessionId":"presentation-b2-zh","name":"创建提醒未确认：Submit Q1 budget report","mimeType":"text/markdown","contentLength":74,"preview":"创建提醒未确认：Submit Q1 budget report：创建结果未确认：未能核对提醒事项列表，请先在提醒事项中查看是否已保存，不要盲目重试。","metadata":{"connector":"reminders","list":"Reminders","title":"Submit Q1 budget report","action":"create_reminder","success":false,"failureReason":"Reminders 响应超时：结果无法确认，请先在 Reminders 中检查是否已完成，不要直接重试。 Creation could not be confirmed because the list returned 200 reminders (may be truncated); do not retry blindly, ask the user to check the Reminders list. Do not work around this by running osascript or AppleScript through Bash or any script; do not retry reminders_create blindly and tell the user."}},"backgroundTaskResult":{"content":"[任务结果] Submit Q1｜未核实｜创建结果未确认：未能核对提醒事项列表，请先在提醒事项中查看是否已保存，不要盲目重试。","status":"unverified"},"finalAssistantReply":"创建结果未确认：未能核对提醒事项列表，请先在提醒事项中查看是否已保存，不要盲目重试。","projectedVisibleReply":"创建结果未确认：未能核对提醒事项列表，请先在提醒事项中查看是否已保存，不要盲目重试。","delegationPresentation":{"state":"failed","unconfirmedWrite":true,"retryUnavailable":true,"failure":"创建结果未确认：未能核对提醒事项列表，请先在提醒事项中查看是否已保存，不要盲目重试。"},"totalStoreBeforeLateCommit":200,"matchingBeforeLateCommit":[],"totalStoreAfterLateCommit":201,"matchingAfterLateCommit":[{"id":"late-1","list":"Reminders","title":"Submit Q1 budget report","completed":false,"notes":"attach finance workbook before review","remindAtMs":1798477200000}]}
+FINAL_PRESENTATION_B2_EN {"scenario":"B2","locale":"en","createCount":1,"listCount":1,"foregroundModelCalls":0,"toolCreateOutcome":"unconfirmed","toolReceipt":{"artifactId":"artifact_63569775981d1867","kind":"text","role":"receipt","sourceTool":"reminders_create","createdAt":"2026-12-27T12:31:41.411Z","sessionId":"presentation-b2-en","name":"Reminder creation unconfirmed: Submit Q1 budget report","mimeType":"text/markdown","contentLength":174,"preview":"Reminder creation unconfirmed: Submit Q1 budget report: Creation result is unconfirmed: check Reminders first to see whether the reminder was saved, and do not retry blindly.","metadata":{"connector":"reminders","list":"Reminders","title":"Submit Q1 budget report","action":"create_reminder","success":false,"failureReason":"Reminders did not respond in time (timeout). The result could not be confirmed; check Reminders before retrying, and do not retry blindly. Creation could not be confirmed because the list returned 200 reminders (may be truncated); do not retry blindly, ask the user to check the Reminders list. Do not work around this by running osascript or AppleScript through Bash or any script; do not retry reminders_create blindly and tell the user."}},"backgroundTaskResult":{"content":"[Task result] Submit Q1 | not verified | Creation result is unconfirmed: check Reminders first to see whether the reminder was saved, and do not retry blindly.","status":"unverified"},"finalAssistantReply":"Creation result is unconfirmed: check Reminders first to see whether the reminder was saved, and do not retry blindly.","projectedVisibleReply":"Creation result is unconfirmed: check Reminders first to see whether the reminder was saved, and do not retry blindly.","delegationPresentation":{"state":"failed","unconfirmedWrite":true,"retryUnavailable":true,"failure":"Creation result is unconfirmed: check Reminders first to see whether the reminder was saved, and do not retry blindly."},"totalStoreBeforeLateCommit":200,"matchingBeforeLateCommit":[],"totalStoreAfterLateCommit":201,"matchingAfterLateCommit":[{"id":"late-1","list":"Reminders","title":"Submit Q1 budget report","completed":false,"notes":"attach finance workbook before review","remindAtMs":1798477200000}]}
+```
+
+## 反向变异
+
+备份 remindersCreate.ts，只撤掉 partial 和 uncertain 两个返回分支。运行真实连接器和委派故障注入套件，旧文案令 C、D 各调用创建两次。用备份恢复并通过 cmp 和 git diff 核实。另备份 SessionMemberBar.tsx 与 Web 夹具，关闭成员栏未确认映射，并让英文最后一条错误复述交接语。中文断言捕获“失败”，英文断言独立捕获回复错误。两项变异都从备份恢复。随后补上回合结束事件及点击展开步骤，复验同屏状态。
+
+原件 `~/work/out/N-FIX-REMINDER-CREATE-TIMEOUT-PARTIAL-DUP/r5/red-tool.log`、`~/work/out/N-FIX-REMINDER-CREATE-TIMEOUT-PARTIAL-DUP/r5/mutate/web.log` 与该运行两份 error-context.md。
+
+```text
+AssertionError: expected [ …(2) ] to have a length of 1 but got 2
+AssertionError: expected [ …(2) ] to have a length of 1 but got 2
+AssertionError: expected 'Reminders 响应超时：结果无法确认，请先在 Reminders 中…' not to contain 'Nothing was created'
+AssertionError: expected 'Reminders did not respond in time (ti…' not to contain 'Nothing was created'
+AssertionError: expected 'Reminders 响应超时：结果无法确认，请先在 Reminders 中…' not to contain 'Nothing was created'
+AssertionError: expected 'Reminders did not respond in time (ti…' not to contain 'Nothing was created'
+ Test Files  2 failed (2)
+      Tests  6 failed | 4 passed (10)
+```
+
+```text
+Error: expect(locator).toContainText(expected) failed
+
+Locator: getByTestId('session-member-bar-collapsed')
+Expected substring: "1 个代理 · 未确认 · Q1 预算报告"
+Received string:    "1 个代理 · 失败 · Q1 预算报告›"
+Timeout: 5000ms
+```
+
+```text
+Error: expect(locator).toBeVisible() failed
+
+Locator: locator('[data-trace-node-type="assistant_text"]').last().getByText('Creation result is unconfirmed: check Reminders first to see whether the reminder was saved, and do not retry blindly.', { exact: true })
+Expected: visible
+Timeout: 5000ms
+Error: element(s) not found
+```
+
+```text
+  2 failed
+ Test Files  9 passed (9)
+      Tests  371 passed (371)
+  1 passed (18.0s)
+  1 passed (17.5s)
+```
+
+## 原图和宿主记录交叉核对
+
+从测试提交读取 Git 原图和测试脚本，与浏览器保存到 results 和 shots 的文件逐字节比对。核对宿主与浏览器的未确认详情、独立最终回复和操作列表。B1/B2 的模拟写入在首轮核对后才落库，检查同名数量、09:00 时间及备注。宿主标题使用英文测试数据，中文 Web 夹具展示本地化标题，比较的字段为详情、最终回复与操作。脚本 `~/work/out/N-FIX-REMINDER-CREATE-TIMEOUT-PARTIAL-DUP/r5/verify.py`，原件 `~/work/out/N-FIX-REMINDER-CREATE-TIMEOUT-PARTIAL-DUP/r5/verified.log`。
+
+```text
+reminder-unconfirmed-card-zh.png 83702 bytes 1440x900 SHA256=ddb69e1547f7617ed71c1cbdb505b9df20dc1e30bccd80b3f4d1db89f328f4c2 playwright=out=git source=b00b3a51b20c fixture=7eff37751bcb
+B1_ZH create=1 list=1 matches=1 host=card=web-reply actions=details retry=0
+B2_ZH create=1 list=1 matches=1 host=card=web-reply actions=details retry=0
+C_ZH create=1 list=1 matches=1 partial disclosed
+D_ZH create=1 list=1 matches=1 late write timed with notes
+reminder-unconfirmed-card-en.png 73785 bytes 1440x900 SHA256=0b621895392aba35307945e89125c738fe0ecdb8d550d60e5a4c645ab59a6802 playwright=out=git source=b00b3a51b20c fixture=7eff37751bcb
+B1_EN create=1 list=1 matches=1 host=card=web-reply actions=details retry=0
+B2_EN create=1 list=1 matches=1 host=card=web-reply actions=details retry=0
+C_EN create=1 list=1 matches=1 partial disclosed
+D_EN create=1 list=1 matches=1 late write timed with notes
+```
+
+## 本轮定向检查
+
+- 以 `~/work/out/N-FIX-REMINDER-CREATE-TIMEOUT-PARTIAL-DUP/r5/focus.zsh` 调用 mq-focus.py，目录为 tests/unit/tools/modules/connectors 和 tests/integration/delegate-reminders，指定下列 9 个文件，含任务书要求的 3 个必跑文件。Vitest 每次最多 2 个 worker，371 通过、0 失败、0 跳过。23 个其他文件交 Swarm CI。原件 `~/work/out/N-FIX-REMINDER-CREATE-TIMEOUT-PARTIAL-DUP/r5/focus.log`。
+
+```text
+focused 9 delegated to Swarm CI 23
+tests/integration/delegate-reminders/delegateRemindersCreateFaultInjection.test.ts tests/integration/delegate-reminders/delegateRemindersCreateFinalPresentation.test.ts tests/renderer/components/delegationReceipt.unconfirmedWrite.test.tsx tests/renderer/components/sessionMemberBar.test.tsx tests/unit/connectors/appleScriptDateLocale.test.ts tests/unit/connectors/nativeAutomationPending.test.ts tests/unit/tools/modules/connectors/reminders.test.ts tests/unit/tools/modules/connectors/remindersCreate.realConnector.test.ts tests/unit/tools/modules/connectors/remindersCreate.test.ts
+ Test Files  9 passed (9)
+      Tests  371 passed (371)
+```
+
+- `npx vitest run --maxWorkers=2 tests/integration/delegate-reminders/delegateRemindersCreateFinalPresentation.test.ts tests/renderer/components/delegationReceipt.unconfirmedWrite.test.tsx --reporter=verbose`，另取两份指定文件的完整记录。26 通过、0 失败、0 跳过，已包含在上述 371 条。中英文 Web 各通过 1 条、0 失败、0 跳过。
+
+```text
+ Test Files  2 passed (2)
+      Tests  26 passed (26)
+```
+
+- `npx eslint --no-config-lookup --config eslint.config.js` 对基线以来的 25 个 TS/TSX 文件退出 0。唯一警告是基线已有的版本占位符命名，未改占位符。原件 `~/work/out/N-FIX-REMINDER-CREATE-TIMEOUT-PARTIAL-DUP/r5/eslint.log`。
+
+```text
+  12:15  warning  Variable name `__NEO_PROMPT_VERSION__` trimmed as `_NEO_PROMPT_VERSION__` must match one of the following formats: camelCase, UPPER_CASE, PascalCase  @typescript-eslint/naming-convention
+✖ 1 problem (0 errors, 1 warning)
+```
+
+- `node scripts/host-chinese-error-ratchet.mjs && node scripts/attention-budget-ratchet.mjs && node scripts/check-copy.mjs` 退出 0。原件 `~/work/out/N-FIX-REMINDER-CREATE-TIMEOUT-PARTIAL-DUP/r5/ratchets.log`。
+
+```text
+[host-chinese-error-ratchet] 中文 error 字面量 current=138 baseline=146
+[host-chinese-error-ratchet] ✓ 低于基线 8 个；由队列基线单统一处理，单卡未删中文 error 文案时不要改动基线
+[attention-budget-ratchet] 本地无守卫静态注入总量 current=86 baseline=86
+[attention-budget-ratchet] 实时语音条件路径 current=103 baseline=103 tolerance=±10%
+[attention-budget-ratchet] ✓ 注入点计数、无守卫静态总量与语音固定开销均未超基线
+[check-copy] ✓ 文案门通过
+```
+
+- 本轮只改验证和证据，产品源码与合并提交一致。模型可见行为已解释在 docs/prompt-changes/N-FIX-REMINDER-CREATE-TIMEOUT-PARTIAL-DUP.md。仅执行 `npx tsx scripts/check-prompt-gate-evidence.ts --receipt-path`，原件 `~/work/out/N-FIX-REMINDER-CREATE-TIMEOUT-PARTIAL-DUP/r5/receipt-path.log`。队列按需生成回执。
+
+```text
+docs/eval/prompt-receipts/b9a70fa92d2858648f8543fb1a12f689a5fc3e99a642c04ab8ec8c2a19fb7787.json
+```
+
+- `npm run typecheck` 前轮记录为 exit 0。按本单本机最多一次的限制不重跑，最终提交的类型检查和全仓套件由 CI 执行，CI 待核。各变更文件少于 1000 行，未新增测试专用导出。
+- 两次 Web 运行中 axe 各报告 3 个 color-contrast 节点和 1 个 document-title 节点。保留报告，未调整页面样式及门禁。
+- 回归中观察到一次测试结束时临时目录非空。将 HOME 指向委派工作区会触发家目录保护。现为每个用例单独分配临时 HOME，与工作区分开，tests/globalSetup.ts 统一回收。保留原保护，并在等待终态之前断言委派成功。
+
+证据档位：static-contract + hermetic-protocol + fault-injection + real-runtime（构建后的 Web 界面，受控事件和提醒写入）
+
+## Siblings
+
+- 用 git grep -nE 'make new reminder|create_reminder|matchesExpectedReminder|Nothing was created|RECONCILE_LIMIT' 搜索 src。唯一的原生创建语句在 native/reminders.ts。remindersCreate.ts 是写入与核对的共同入口，显式列表多一次列表名解析，默认列表的普通超时只启动创建和核对两次脚本。
+- 完整匹配、同名缺时间、缺备注、两者都缺、时间或备注不符、无匹配、查询异常、200 项截断由真实工具和宿主测试区分。剩余 Nothing was created 分别属于权限等待和非超时回退，不在本次普通超时路径。更新、删除、日历、邮件使用不同的操作和回执，不改。
+- 用 git grep -nE 'parseUnconfirmedWriteOutcome|BACKGROUND_TASK_WRITE_UNCONFIRMED|unconfirmedWriteOutcome' 检查宿主写入结果、sessionTaskOutcomeFields 读取、任务账本、恢复、前台回复、卡片和成员栏。沿用 r4 共用投影，B1、B2、C、D 均须 unverified，确认成功、确认失败、权限等待和拒绝保留原路径。
+- git grep -n 'session-member-bar' 和 'delegation-retry' 覆盖卡片与成员栏相关测试。原提醒截图用例独有不存在的选择器，改用与 member-input、recovery-matrix、visual-shotbase 相同的 session-member-bar-collapsed，强制核对成员名和状态，并检查回合与卡片两处重试按钮。
+- git grep -n 'createCleanSession' 命中 approval-command-card、approval-compact-action-summary、delete-consequence-names、httpreq-connector-card、streaming-ux、task-panel-session-tasks 和 visual-shotbase 等独立夹具。它们不复用本单函数，不改变其会话流程。新测试仅用新浏览器上下文启动时的空白草稿，等待事件流，避免二次切换会话，也不再删除其他测试会话。
+- 委派回归两处使用不同临时 HOME 与工作区，避免加载机器上的用户钩子，保留 workspaceAuthority 拒绝将家目录委派为工作区的约束。权限等待原实现未改。
+
+## 任务书缺什么、我假设了什么
+
+- 未指定同步图片的机制。采用仓库已有的 docs/evidence/单号/ 目录，Markdown 相对链接加仓库路径，并在 mini 证据保留完整波浪号路径。静态图随 Git 提交，不改收活脚本。
+- 未指定同屏截图的回合状态。选择完成回合后先验证默认折叠态，再通过实际按钮展开步骤取景，避免运行中截图与最终回复混淆。B1 和 B2 输出同一未确认状态，按要求每种语言交一张，宿主分四组逐项核对。
+
+## Acceptance self-check
+- [x] 验收① createReminder 一次创建带齐属性: 验收①、真实连接器脚本和中断用例，见本轮定向测试。
+- [x] 验收② 同标题但缺时间或缺备注: 验收②、FINAL_PRESENTATION_C_ZH 和 FINAL_PRESENTATION_C_EN，回执与最终回复均披露已有项。
+- [x] 验收③ 立即核对为空后迟到落库: 验收③、FINAL_PRESENTATION_D_ZH 和 FINAL_PRESENTATION_D_EN，写入一次，迟到后仅一条。
+- [x] 验收④ 真实工具三种状态和脚本次数: 验收④、本轮反向变异及恢复后的 mq-focus 结果。
+- [x] 验收⑤ Expected gain: 验收⑤、真实运行、Screenshot self-check、B1/B2/C/D 原始宿主记录及两张同屏 PNG 的逐字节核对。
