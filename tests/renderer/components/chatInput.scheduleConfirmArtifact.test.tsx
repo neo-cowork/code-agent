@@ -7,7 +7,7 @@ const mocks = vi.hoisted(() => ({
   createJob: vi.fn(),
   getRecentExecutions: vi.fn().mockResolvedValue([]),
   language: 'zh' as 'zh' | 'en',
-  toast: { info: vi.fn(), success: vi.fn(), warning: vi.fn(), error: vi.fn() },
+  toast: { show: vi.fn(), info: vi.fn(), success: vi.fn(), warning: vi.fn(), error: vi.fn() },
 }));
 
 vi.mock('../../../src/renderer/services/cronClient', async (importOriginal) => ({
@@ -148,6 +148,20 @@ describe('standing artifact refresh confirmation', () => {
     const { container } = render(<ScheduleConfirmCard draft={draft!} confirming={false} onConfirm={vi.fn()} onDismiss={vi.fn()} />);
     expect([...container.querySelectorAll('[data-schedule-action]')].map((item) => item.getAttribute('data-schedule-action')))
       .toEqual(['calendar.read']);
+  });
+
+  it.each([
+    ['0 0 8 * * *', 'daily'],
+    ['0 0 8 * * 1', 'weekly'],
+    ['0 0 * * * *', 'hourly'],
+    ['0 8 * * *', 'daily'],
+    ['0 8 * * 1', 'weekly'],
+    ['0 * * * *', 'hourly'],
+  ] as const)('stores the real frequency of cron %s as %s', (expression, cadence) => {
+    const draft = buildPendingScheduleDraft({
+      ...generatedDraft, schedule: { type: 'cron', expression }, scheduleType: 'cron',
+    }, '定期更新 tracker.md', 'session-1', undefined, undefined, '/workspace/reports/tracker.md');
+    expect(getArtifactRefreshMetadata(draft!.input.metadata)?.cadence).toBe(cadence);
   });
 
   it.each(['zh', 'en'] as const)('confirms an ordinary reminder without artifact metadata in %s', async (language) => {

@@ -273,12 +273,15 @@ function buildSourceChatRow(
 
 export function getScheduleArtifactCadence(schedule: CreateCronJobInput['schedule']): StandingRefreshCadence | undefined {
   if (schedule.type === 'cron') {
-    const [, hour, dayOfMonth, month, dayOfWeek] = schedule.expression.trim().split(/\s+/);
+    const fields = schedule.expression.trim().split(/\s+/);
+    if (fields.length === 6) fields.shift(); // 6 段写法首段是秒，和 cronHumanize 同口径
+    if (fields.length !== 5) return undefined;
+    const [, hour, dayOfMonth, month, dayOfWeek] = fields;
     if (dayOfMonth !== '*' || month !== '*' || (dayOfWeek !== '*' && dayOfWeek !== '1-5')) return 'weekly';
     return /^\d+$/.test(hour) ? 'daily' : 'hourly';
   }
   if (schedule.type !== 'every') return undefined;
-  const unitsPerDay = { seconds: 24 * 60 * 60, minutes: 24 * 60, hours: 24, days: 1, weeks: 1 / 7 };
+  const unitsPerDay = { seconds: 24 * 60 * 60, minutes: 24 * 60, hours: 24, days: 1 };
   const days = schedule.interval / unitsPerDay[schedule.unit];
   if (days < 1) return 'hourly';
   return days >= 7 ? 'weekly' : 'daily';

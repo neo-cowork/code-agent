@@ -110,3 +110,5 @@ snapshot replay passed: 8 条会话 17 轮逐字节一致，无 degraded 轮
 - The displayed path folds the home folder to `~`. The saved metadata keeps the full path.
 - A workspace opened through a link keeps the conversation's own path, so the preview finds the job. Links that lead outside are still rejected.
 - Planned actions on a file-bound card come from the user's request. The fixed refresh steps previously showed up there as "Save note".
+
+预审后补一处：6 段 cron（首段是秒，如 `0 0 8 * * *`）原先会把“每天”存成“每周”、把“每小时”存成“每天”，预览头的频率在任务载荷缺调度时会跟着错。现在先去掉秒位再判断。新增 6 条频率用例，修前 2 failed / 10 passed，修后连同相关确认卡用例 263 passed。
