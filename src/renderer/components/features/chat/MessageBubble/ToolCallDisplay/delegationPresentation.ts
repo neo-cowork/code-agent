@@ -147,7 +147,7 @@ export function toDelegationDisplayToolCall(
   storedToolCall: ToolCall,
   t: Translations,
   /** 子代理节点/任务的实时状态：交接回执落库后不会改写，终态时用它收口，避免「已完成」旁还写着「工作中」。 */
-  presentation?: Pick<DelegationPresentation, 'state' | 'outcomeKey'> | null,
+  presentation?: Pick<DelegationPresentation, 'state' | 'outcomeKey' | 'unconfirmedWrite'> | null,
 ): ToolCall {
   if (!RESULT_TOOLS.has(storedToolCall.name)
     && storedToolCall.result?.metadata?.artifactRole !== 'multiagent-result') return storedToolCall;
@@ -167,8 +167,10 @@ export function toDelegationDisplayToolCall(
           ? ''
           : presentation.outcomeKey
             ? t.outcomeWords[presentation.outcomeKey].badge.label
-            : presentation.state === 'declined' || presentation.state === 'queued' || presentation.state === 'awaitingStart'
-              ? '' : t.chat.delegationReceipt[presentation.state];
+            : presentation.unconfirmedWrite
+              ? t.chat.delegationReceipt.unconfirmed
+              : presentation.state === 'declined' || presentation.state === 'queued' || presentation.state === 'awaitingStart'
+                ? '' : t.chat.delegationReceipt[presentation.state];
       } else {
         output = toolCall.name === 'wait_agent' ? waitReport(output, t) : reportBody(output);
       }
@@ -257,7 +259,7 @@ function fromTask(task: Task, t: Translations): DelegationPresentation {
     retryUnavailable: task.failure?.verdict === 'directory_no_project' || unconfirmedWrite,
     ...(unconfirmedWrite ? { unconfirmedWrite: true } : {}),
     endedAt: state === 'failed' || state === 'cancelled' ? task.completedAt ?? task.updatedAt : undefined,
-    toolFailure: !takeover && !incomplete && isLastToolFailureVisible(task.status) ? task.progress?.lastToolFailure : undefined,
+    toolFailure: !takeover && !incomplete && !unconfirmedWrite && isLastToolFailureVisible(task.status) ? task.progress?.lastToolFailure : undefined,
   };
 }
 

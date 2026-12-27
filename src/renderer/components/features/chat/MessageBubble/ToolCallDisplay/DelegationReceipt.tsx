@@ -1,8 +1,9 @@
 import { CloudBudgetNotice } from '../../CloudBudgetNotice';
 import React from 'react';
 import { RotateCcw } from 'lucide-react';
+import { containsCjk } from '@shared/containsCjk';
 import { classifyAgentError } from '@shared/utils/agentErrorClassification';
-import type { Translations } from '../../../../../i18n';
+import { languages, type Translations } from '../../../../../i18n';
 import { useI18n } from '../../../../../hooks/useI18n';
 import { useAppStore } from '../../../../../stores/appStore';
 import { useBackgroundTaskStore } from '../../../../../stores/backgroundTaskStore';
@@ -64,7 +65,14 @@ function useTargetSessionAvailable(targetSessionId: string | undefined): boolean
   return Boolean(targetSessionId) && (listed || hasOlder || !settled);
 }
 
-function receiptFailureCopy({ state, failureCode, failure }: DelegationPresentation, t: Translations) {
+function receiptFailureCopy({ state, failureCode, failure, unconfirmedWrite }: DelegationPresentation, t: Translations) {
+  if (unconfirmedWrite) {
+    const trimmed = failure?.trim();
+    if (!trimmed || (t === languages.en && containsCjk(trimmed))) {
+      return t.chat.delegationReceipt.unconfirmedDetail;
+    }
+    return trimmed;
+  }
   if (state !== 'failed') return failure;
   if (!failureCode && failure && classifyAgentError({ message: failure })?.category === 'rate_limited') {
     return t.agentError.shortReasons.rate_limited;

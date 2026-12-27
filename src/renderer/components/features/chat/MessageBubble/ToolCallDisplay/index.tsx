@@ -79,7 +79,7 @@ function WaitingIndicator({ label }: { label?: string }) {
 
 // quietError: 探索性失败（agent 试错，非用户需介入的错误）——用中性、非加粗样式，
 // 与成功行视觉权重接近，别让每一次试错都喊得像出了大事。
-function StatusIndicator({ status, quietError, envWaiting }: { status: ToolStatus; quietError?: boolean; envWaiting?: boolean }) {
+function StatusIndicator({ status, quietError, envWaiting, unconfirmedWarning }: { status: ToolStatus; quietError?: boolean; envWaiting?: boolean; unconfirmedWarning?: boolean }) {
   const [frame, setFrame] = useState(0);
   const intervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
@@ -115,6 +115,16 @@ function StatusIndicator({ status, quietError, envWaiting }: { status: ToolStatu
         </span>
       );
     case 'error':
+      if (unconfirmedWarning) {
+        return (
+          <span
+            className="w-4 flex-shrink-0 text-center font-bold text-badge-warning"
+            data-testid="unconfirmed-warning-icon"
+          >
+            !
+          </span>
+        );
+      }
       return (
         <span
           className={`w-4 flex-shrink-0 text-center ${quietError ? 'text-[var(--cc-muted)]' : `font-bold ${statusColor.dot}`}`}
@@ -340,7 +350,11 @@ export function ToolCallDisplay({
       data-search-reveal-tool-id={searchRevealed ? toolCall.id : undefined}
       className={`group text-sm ${
         status === 'error'
-          ? `border-l-2 pl-2 ${quietError ? 'border-[var(--cc-muted)]/40' : 'border-[var(--cc-error)]'}`
+          ? `border-l-2 pl-2 ${
+              delegationPresentation?.unconfirmedWrite
+                ? 'border-badge-warning'
+                : quietError ? 'border-[var(--cc-muted)]/40' : 'border-[var(--cc-error)]'
+            }`
           : ''
       }${searchRevealed ? ' rounded-md bg-amber-500/10 ring-1 ring-amber-500/30' : ''}`}
       data-testid={status === 'interrupted' ? 'interrupt-timeline-step' : undefined}
@@ -382,7 +396,7 @@ export function ToolCallDisplay({
           ? <span aria-hidden="true" className="w-4 shrink-0 text-center text-zinc-500">–</span>
           : waitingForStart
             ? <WaitingIndicator label={t.chat.delegationReceipt.waitingForStart} />
-            : <StatusIndicator status={status} quietError={quietError} envWaiting={Boolean(envWaiting)} />}
+            : <StatusIndicator status={status} quietError={quietError} envWaiting={Boolean(envWaiting)} unconfirmedWarning={Boolean(delegationPresentation?.unconfirmedWrite)} />}
         {delegationPresentation
           ? <DelegationHeader presentation={delegationPresentation} />
           : <ToolHeader
