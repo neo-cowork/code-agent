@@ -22,7 +22,8 @@ const length = (match: RegExpExecArray | null) => match?.[0].length ?? 0;
 
 // ---- Objects ---------------------------------------------------------------
 
-const ZH_ONLINE = /^(?:联网|上网|连网|(?:使?用|访问|连接?|通过) ?(?:互联网|网络|外网)|网上)/;
+// 网络用语, 上网课: only a network that ends the phrase or carries a verb is meant.
+const ZH_ONLINE = /^(?:联网|上网(?![课吧址])|连网|(?:使?用|访问|连接?|通过) ?(?:互联网|网络|外网)(?=$|[^\u4e00-\u9fa5]|[搜查检找去来就也还能可吗直解回告说看读访]|的(?:情况|前提|条件|方式|话))|网上)/;
 const ZH_SEARCH = /^(?:搜|查|检索|找|核[对实验]|比对|谷歌|百度|google|参考)[索询找证一下]*/;
 const ZH_OPEN = /^(?:打开|读取?|访问|抓取?|加载|进入?|看(?!看))(?:一下)? ?/;
 const ZH_THIS = '(?:这|该|此|那|本|上面|给)的?[个条张篇]?';
@@ -105,14 +106,18 @@ const EN_EMBEDDED = /\b(?:how|whether|if|when|where|why|which|who|that|can|could
 const EN_ABOUT_LINK = /^(?:(?:explain|tell me|describe|summari[sz]e|say) )?(?:what|who) (?:is @|@ is|(?:does|do) @(?: \w+)?|@ \w+)$/;
 const EN_AFTER_ADVERB = /^(?:$|[^\w ]| (?:and|then|please|only|if|what|who|why|how|the|this|@))/;
 
+/** "the hotels on @ without wifi" may describe the hotels rather than how Neo works. */
+const EN_DESCRIBES_ITEM = /\b(?:on|in|at|from) @(?: with)?$/;
+
 /** Whom does "offline" / "without internet access" modify? Undefined when it could be either. */
-function englishAddressesNeo(before: string, after: string): boolean | undefined {
+function englishAddressesNeo(before: string, after: string, isNoun = false): boolean | undefined {
   if (!EN_AFTER_ADVERB.test(after)) return false;
   const governor = before.replace(EN_COURTESY, '').replace(/\s*\b(?:please|and|just|only|while(?: (?:you are|you're|staying|remaining|being))?)$/, '').trim();
   if (!governor) return true;
   if (EN_ABOUT_LINK.test(governor)) return undefined;
   if (EN_NOT_INSTRUCTION.test(governor)) return false;
-  return !EN_EMBEDDED.test(governor.replace(/^\S+/, ''));
+  if (EN_EMBEDDED.test(governor.replace(/^\S+/, ''))) return false;
+  return isNoun && EN_DESCRIBES_ITEM.test(governor) ? undefined : true;
 }
 
 // ---- Decision --------------------------------------------------------------
@@ -173,7 +178,7 @@ export function resolvePageAccess(text: string): { access: PageAccess; rest: str
     if (object === 'network') {
       const adverbial = EN_ADVERBIAL.test(match[0]);
       const toNeo = words === ZH ? chineseAddressesNeo(before, clauseAfter(text, end), ZH_IMPERATIVE.test(match[0]))
-        : adverbial ? englishAddressesNeo(before, clauseAfter(text, end)) : !EN_OTHER_SUBJECT.test(before);
+        : adverbial ? englishAddressesNeo(before, clauseAfter(text, end), !/^\w+ing\b/.test(text.slice(from))) : !EN_OTHER_SUBJECT.test(before);
       if (toNeo === false) continue;
       if (toNeo === undefined) object = 'either';
     }

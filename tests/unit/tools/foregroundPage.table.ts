@@ -101,6 +101,7 @@ export const ELSEWHERE_RULED_OUT = [
 export const OFFLINE_TOPICS = [
   `What does ${u} say about offline maps?`, `${u} 的离线模式怎么用？`,
   `Does the app on ${u} work offline?`, `${u} 介绍的软件不联网能用吗？`,
+  `总结 ${u}，不要用网络用语`, `What does ${u} say about homes without internet?`,
 ];
 
 /** The supplied address is itself a home page. */
