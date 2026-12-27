@@ -532,7 +532,7 @@ R4 replaces those checks with one decision:
 - `useBrowserScene` returns the page on screen and the input lock. The tab strip and the browser view both read it. Input is held without a claim about another conversation while the answer is pending, locked with the notice while another conversation has a running browser, and open when nothing is running.
 - Neo's pointer is drawn only over a running page that this conversation owns. The host run showed the other conversation's pointer over ended pages, which the merge base does too.
 
-`browserAgentWindowToolbar.test.tsx` changed only its fixture. A page the user opened in this process is a live record, and the fixture had marked it as restored. No assertion changed.
+`browserAgentWindowToolbar.test.tsx` changed only its fixture. A page the user opened in this process is a live record, and the fixture had marked it as restored. Four test files that build the hook's return value gained `ownershipPending: false`. No assertion changed.
 
 ### Checks
 
@@ -540,10 +540,13 @@ R4 replaces those checks with one decision:
 | --- | --- |
 | Previous five source files with the new tests | 14 failed, 14 passed |
 | Fixed files restored from the backup copy | 28 passed |
-| Real host and production renderer, nine steps in zh and en | 18 of 18 |
+| Real host and production renderer, nine steps in zh and en, text summary for finished pages | 18 of 18 |
+| Same host with a retained last picture for the finished page, four steps in zh and en | 8 of 8 |
 | Eight fresh conversations per language at 0 ms and 800 ms, opened and reopened, sampled every 20 ms | 64 of 64 opens without the other page, an unlocked address bar or a viewport request |
 
 Saved sign-in page with no browser running: [zh](N-BROWSER-INLINE-ACTIVITY-CARD-FU1-TAB-SCENE-BIND/r4/zh-saved-login.png) · [en](N-BROWSER-INLINE-ACTIVITY-CARD-FU1-TAB-SCENE-BIND/r4/en-saved-login.png)
+
+Finished page with its last picture while another conversation is live: [zh](N-BROWSER-INLINE-ACTIVITY-CARD-FU1-TAB-SCENE-BIND/r4/zh-finished-picture.png) · [en](N-BROWSER-INLINE-ACTIVITY-CARD-FU1-TAB-SCENE-BIND/r4/en-finished-picture.png)
 
 ### Known limits
 
