@@ -21,6 +21,16 @@ export function isAppendIntent(task: string): boolean {
   return APPEND_INTENT.test(masked) || chineseAppend(masked);
 }
 
+const SEARCH_CONTEXT = /搜索|查找|检索|文件名|窗口名|文档名/;
+const CLAUSE_BREAK = /[，,。；;！？!?]/;
+
+function introducesDocumentLine(before: string): boolean {
+  if (!LINE_PREFIX.test(before)) return false;
+  // A search instruction supplies a query. A later typing step can still supply the line.
+  const clause = before.split(CLAUSE_BREAK).at(-1) ?? '';
+  return !SEARCH_CONTEXT.test(clause);
+}
+
 function candidates(task: string): Set<string> {
   const lines = new Set<string>();
   const inline = INLINE_LINE.exec(task)?.[1];
@@ -39,14 +49,15 @@ function candidates(task: string): Set<string> {
       const coordinated = previousEnd !== undefined && /^\s*(?:和|或|、|以及)\s*$/.test(before.slice(previousEnd));
       if (coordinated || /\b(?:append|add) (?:the |a |this )?(?:new )?line\s*$/i.test(before)
         || /\b(?:append|add)\s*$/i.test(before) && /^\s*(?:at|to) the end\b/i.test(after)
-        || LINE_PREFIX.test(before) || LAST_LINE.test(before)
-        || (/(?:把|将)\s*$/.test(before) && /^\s*(?:这行)?(?:追加|添加|加|写入|输入)(?:到|至)/.test(after))) {
+        || introducesDocumentLine(before) || LAST_LINE.test(before)
+        || (/(?:把|将)\s*$/.test(before) && /^\s*(?:这行)?(?:追加|添加|加|写入|输入)(?:到|至)/.test(after)
+          && !SEARCH_CONTEXT.test(after.split(CLAUSE_BREAK, 1)[0]))) {
         lines.add(quote[0].slice(1, -1));
         previousEnd = quote.index + quote[0].length;
       }
     }
     for (const colon of masked.matchAll(/[：:]/g)) {
-      if (!LINE_PREFIX.test(masked.slice(0, colon.index))) continue;
+      if (!introducesDocumentLine(masked.slice(0, colon.index))) continue;
       const rest = row.slice(colon.index + 1).trimStart();
       const quoted = rest.match(QUOTES)?.[0];
       if (quoted && rest.startsWith(quoted) && /^[。.!！]?$/.test(rest.slice(quoted.length))) {

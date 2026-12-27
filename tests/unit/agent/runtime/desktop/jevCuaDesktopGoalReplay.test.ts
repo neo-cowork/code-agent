@@ -314,6 +314,7 @@ it.each([
   { name: 'two alternatives', task: '在文末追加“甲”或“乙”', source: true },
   { name: 'search input', task: searchTask, source: false },
   { name: 'search input after colon', task: '在文末追加一行，在搜索框输入：活动安排.txt', source: false },
+  { name: 'search input before verb', task: '在文末追加一行，把「活动安排.txt」输入到搜索框。', source: false },
   { name: 'window title', task: '在窗口“活动安排.txt”的文末添加一行', source: false },
 ])('RR273 $name hands back before judging', async ({ task, source }) => {
   const { driver, payload, judge, quickType } = await runFixture('RR273', { task, source, mockJudge: true });
