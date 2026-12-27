@@ -9,6 +9,9 @@
 import { MEETING_SESSION_LIMITS } from '../../../shared/constants';
 import type { MeetingUpcoming } from '../../../shared/contract/audioCapture';
 import { createLogger } from '../infra/logger';
+import type { notificationService } from '../infra/notificationService';
+
+type NotifyOutcome = ReturnType<typeof notificationService.notifyMeetingStarting> | void;
 
 const logger = createLogger('MeetingCalendarReminder');
 
@@ -22,7 +25,7 @@ export interface CalendarReminderDeps {
   granted: () => Promise<boolean | string>;
   upcoming: (fromMs: number, toMs: number) => Promise<MeetingUpcoming[]>;
   isMeetingActive: () => boolean;
-  notify: (event: MeetingUpcoming) => void | Promise<void>;
+  notify: (event: MeetingUpcoming) => NotifyOutcome | Promise<NotifyOutcome>;
   now?: () => number;
 }
 
@@ -31,19 +34,19 @@ export class MeetingCalendarReminder {
   private reminded = new Set<string>();
   private current: MeetingUpcoming | null = null;
   private timer: ReturnType<typeof setInterval> | null = null;
-  private lastWarnAt = new Map<string, number>();
+  private lastLogAt = new Map<string, number>();
   private readonly now: () => number;
 
   constructor(private readonly deps: CalendarReminderDeps) {
     this.now = deps.now ?? Date.now;
   }
 
-  private warnThrottled(reason: string, detail?: Record<string, unknown>): void {
+  private logThrottled(level: 'info' | 'warn', reason: string, detail?: Record<string, unknown>): void {
     const now = this.now();
-    const prev = this.lastWarnAt.get(reason);
+    const prev = this.lastLogAt.get(reason);
     if (prev !== undefined && now - prev < MEETING_SESSION_LIMITS.CALENDAR_WARN_THROTTLE_MS) return;
-    this.lastWarnAt.set(reason, now);
-    logger.warn(`[meeting-reminder] ${reason}`, detail ? { reason, ...detail } : { reason });
+    this.lastLogAt.set(reason, now);
+    logger[level](`[meeting-reminder] ${reason}`, detail ? { reason, ...detail } : { reason });
   }
 
   start(): void {
@@ -62,7 +65,7 @@ export class MeetingCalendarReminder {
         return null;
       }
     } catch (error) {
-      this.warnThrottled('enabled_failed', { error: errMsg(error) });
+      this.logThrottled('warn', 'enabled_failed', { error: errMsg(error) });
       return null;
     }
     return this.now() - cur.startAtMs < MEETING_SESSION_LIMITS.CALENDAR_LEAD_MS ? cur : null;
@@ -78,7 +81,7 @@ export class MeetingCalendarReminder {
     try {
       isEnabled = Boolean(await this.deps.enabled());
     } catch (error) {
-      this.warnThrottled('enabled_failed', { error: errMsg(error) });
+      this.logThrottled('warn', 'enabled_failed', { error: errMsg(error) });
       return;
     }
     if (!isEnabled) return;
@@ -87,11 +90,11 @@ export class MeetingCalendarReminder {
     try {
       access = await this.deps.granted();
     } catch (error) {
-      this.warnThrottled('granted_failed', { error: errMsg(error) });
+      this.logThrottled('warn', 'granted_failed', { error: errMsg(error) });
       return;
     }
     if (access !== true && access !== 'granted') {
-      this.warnThrottled('not_granted', typeof access === 'string' ? { status: access } : undefined);
+      this.logThrottled('warn', 'not_granted', typeof access === 'string' ? { status: access } : undefined);
       return;
     }
 
@@ -100,23 +103,25 @@ export class MeetingCalendarReminder {
       const now = this.now();
       events = await this.deps.upcoming(now, now + MEETING_SESSION_LIMITS.CALENDAR_LEAD_MS);
     } catch (error) {
-      this.warnThrottled('upcoming_failed', { error: errMsg(error) });
+      this.logThrottled('warn', 'upcoming_failed', { error: errMsg(error) });
       return;
     }
+
+    if (events.length === 0) this.logThrottled('info', 'events_empty');
 
     for (const e of events) {
       if (this.reminded.has(e.id)) continue;
       this.reminded.add(e.id);
       this.current = e;
       try {
-        const res = this.deps.notify(e);
-        if (res && typeof (res as Promise<unknown>).catch === 'function') {
-          void (res as Promise<unknown>).catch((error: unknown) => {
-            this.warnThrottled('notify_failed', { error: errMsg(error) });
-          });
+        const outcome = await this.deps.notify(e);
+        if (outcome === 'intent-blocked-by-policy') {
+          this.logThrottled('warn', 'notify_blocked_by_policy');
+        } else {
+          logger.info('[meeting-reminder] notify_handed_off', { reason: 'notify_handed_off', outcome });
         }
       } catch (error) {
-        this.warnThrottled('notify_failed', { error: errMsg(error) });
+        this.logThrottled('warn', 'notify_failed', { error: errMsg(error) });
       }
       break; // 同时有几场只提醒最早那场（原生层已按开始时间排好）
     }
