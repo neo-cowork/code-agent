@@ -535,12 +535,51 @@ function isRoleMaterialPath(candidate: string, configDir: string): boolean {
   }));
 }
 
+// A search expression is data, even when it contains a slash or a quoted
+// space. Only separate it for known argument forms. Pattern files, unknown
+// options, expansion and nested commands keep the full conservative scan.
+function searchOperands(words: string[]) {
+  const name = path.basename(words[0] ?? '');
+  const rg = name === 'rg' || name === 'ripgrep';
+  if (!rg && !/^[efg]?grep$/.test(name)) return;
+  const patterns = new Set<number>();
+  let i = 1;
+  for (; i < words.length && words[i].startsWith('-'); i++) {
+    const arg = words[i];
+    if (arg === '--') { i++; break; }
+    if (arg === '-e' || arg === '--regexp') {
+      patterns.add(++i);
+    } else if (rg && (arg === '-g' || arg === '--glob' || arg === '--iglob')) {
+      i++;
+    } else if (!(rg ? /^-[inHlswFxuv]+$/ : /^-[irRnHhlswFxvE]+$/).test(arg)
+        && arg !== '--recursive' && arg !== '--hidden') {
+      return;
+    }
+  }
+  if (!patterns.size) patterns.add(i++);
+  // Options after a positional argument can change its meaning (e.g. -e).
+  if (words.slice(i).some(arg => arg.startsWith('-'))) return;
+  return {
+    implicit: i >= words.length,
+    // Keep the program, paths, option arguments and anything the shell may expand.
+    candidates: words.filter((word, index) => !patterns.has(index) || /[$`*?[{~]/.test(word)),
+  };
+}
+
 // Recursive tools can reach a protected file from above the roles directory.
 // Detect directory walks separately so ordinary commands such as ls and
 // docker build retain their existing sandbox decisions even in the data dir.
-function directoryWalk(command: string, words: string[]): { recursive: boolean; implicit: boolean } {
-  let recursive = words.some(word => word.includes('**'));
+function directoryWalk(command: string) {
   const parsed = parseShellCommand(command);
+  const searches = parsed.segments.map(segment => searchOperands(segment.words));
+  const words = parsed.parsingFailed || !searches.some(Boolean)
+    ? lenientCommandWords(command)
+    : parsed.segments.flatMap((segment, index) => [
+      ...(searches[index]?.candidates ?? segment.words),
+      ...segment.reads.map(read => read.path),
+      ...segment.redirects.map(redirect => redirect.path),
+    ]);
+  let recursive = words.some(word => word.includes('**'));
   for (const { program, args } of parsed.executions) {
     const name = path.basename(program);
     const search = /^(?:[efg]?grep|rg|ripgrep|ag|ack|fd|fdfind)$/.test(name);
@@ -553,12 +592,14 @@ function directoryWalk(command: string, words: string[]): { recursive: boolean; 
     recursive = true;
     // Omitted roots (including find -name ... and rg PATTERN) use the
     // resolved working directory. A separate explicit search is still legal.
+    const searchArgs = search ? searchOperands([program, ...args]) : undefined;
     const operands = args.filter(arg => !arg.startsWith('-'));
-    if (find ? !args.length || args[0].startsWith('-') : operands.length <= (search ? 1 : 0)) {
-      return { recursive: true, implicit: true };
+    const implicit = find ? !args.length || args[0].startsWith('-') : operands.length <= (search ? 1 : 0);
+    if (searchArgs?.implicit ?? implicit) {
+      return { words, recursive: true, implicit: true };
     }
   }
-  return { recursive, implicit: false };
+  return { words, recursive, implicit: false };
 }
 
 // Reject explicit shell targets before selecting foreground, background or PTY,
@@ -568,8 +609,7 @@ export function targetsRoleMaterial(command: string, cwd: string, protectedPaths
   if (!protectedPaths.length) return false;
   const config = getUserConfigDir();
   const roots = uniqueStrings([...protectedPaths, ...protectedPaths.map(materialRealPath)]);
-  const words = lenientCommandWords(command);
-  const { recursive, implicit } = directoryWalk(command, words);
+  const { words, recursive, implicit } = directoryWalk(command);
   const paths = new Set([...words, ...words.flatMap(word => word.split(/[\s"'=;<>|()]+/))]);
   const roleRoots = [path.join(config, ROLE_ASSETS.ROLES_DIR), path.join(materialRealPath(config), ROLE_ASSETS.ROLES_DIR)];
   const current = materialRealPath(cwd);
