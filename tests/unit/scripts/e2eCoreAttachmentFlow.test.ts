@@ -20,7 +20,7 @@ import { f10 } from '../../../scripts/e2e-core/attachmentFlow';
 const WORKSPACE = '/tmp/f10-workspace';
 const SALES_PATH = `${WORKSPACE}/q1-sales.xlsx`;
 
-type MessageRow = { session_id: string; role: string; content: string; metadata?: string; tool_calls?: string };
+type MessageRow = { session_id: string; role: string; content: string; timestamp?: number; metadata?: string; tool_calls?: string };
 type ToolEventRow = Record<string, unknown> & { session_id: string; tool_name: string; phase: string; status?: string | null };
 
 function createStepEnv(
@@ -1184,5 +1184,47 @@ describe('e2e-core F10 verdict on synthetic snapshots (final delivery + real rea
   ])('keeps accepting counts, ranks and trends stated next to the best-selling month (%s)', async (_label, reply) => {
     const env = createStepEnv([PROMPT, assistant(reply)], READ_SALES);
     await expect(runVerdictSteps(env)).resolves.toBeUndefined();
+  });
+
+  const extract = 'unzip -p q1-sales.xlsx xl/worksheets/sheet1.xml';
+  const bash = (command: string) => createStepEnv([PROMPT, assistant(FULL_REPLY)], toolCall('exec', 'Bash', { command }));
+
+  it.each([
+    'ls q1-sales.xlsx || ' + extract,
+    'false && ' + extract + ' || true',
+    'true || echo ignored | ' + extract,
+    'ssconvert other.xlsx q1-sales.xlsx',
+    'python3 -m xlsx2csv other.xlsx q1-sales.xlsx',
+    'unzip -p other.xlsx q1-sales.xlsx',
+  ])('rejects %s', async (command) => {
+    await expect(runVerdictSteps(bash(command))).rejects.toThrow('没有读取本题 q1-sales.xlsx');
+  });
+
+  it.each([
+    extract,
+    'ls q1-sales.xlsx && ' + extract,
+    'false || ' + extract,
+    'true || cd elsewhere; ' + extract,
+    'ssconvert q1-sales.xlsx report.csv',
+    'python3 -m xlsx2csv -s 1 q1-sales.xlsx report.csv',
+  ])('accepts %s', async (command) => {
+    await expect(runVerdictSteps(bash(command))).resolves.toBeUndefined();
+  });
+
+  it.each(['   ', FULL_REPLY + '\n\n[cancelled]'])('rejects undelivered reply [%s]', async (reply) => {
+    const env = createStepEnv([PROMPT, assistant(FULL_REPLY), PROMPT, assistant(reply)], READ_SALES);
+    await expect(runVerdictSteps(env)).rejects.toThrow('本轮没有交付');
+  });
+
+  it('accepts a complete current reply after a tool call', async () => {
+    const env = createStepEnv([PROMPT, assistant('旧答复'), PROMPT,
+      { ...assistant(''), tool_calls: '[{"id":"call-exec-read"}]' }, assistant(FULL_REPLY)], READ_SALES);
+    await expect(runVerdictSteps(env)).resolves.toBeUndefined();
+  });
+
+  it('rejects an earlier read with a current answer', async () => {
+    const env = createStepEnv([PROMPT, assistant(FULL_REPLY), { ...PROMPT, timestamp: 20 }, assistant(FULL_REPLY)],
+      READ_SALES.map(event => ({ ...event, recorded_at: 10 })));
+    await expect(runVerdictSteps(env)).rejects.toThrow('没有读取本题 q1-sales.xlsx');
   });
 });

@@ -1,5 +1,5 @@
 import path from 'node:path';
-import { describeRows, expectDb, family, inSessions, lastAssistantText, recordedTerminalRunError } from './db';
+import { describeRows, expectDb, family, inSessions, recordedTerminalRunError } from './db';
 import { writeSalesXlsx } from './fixtures';
 import type { DbSnapshot, FlowDef } from './types';
 import { approveCard, driveTurn, openFolderSession, sendMessage, settleBackground } from './ui';
@@ -502,7 +502,6 @@ function salesAnswerProblem(reply: string): string | null {
 // Bash 只认正面证据：解释器跑脚本/内联代码去加载这份表，或把表内容解出来（unzip -p 工作表 XML、xlsx2csv 等）
 // 解释器按 basename 认，带版本号的（python3.12）也算
 const INTERPRETER = /^(?:python|pypy|node|ruby|perl)[\d.]*$|^(?:Rscript|deno|bun|tsx|ts-node|osascript)$/;
-const EXTRACTORS = new Set(['xlsx2csv', 'in2csv', 'ssconvert', 'csvlook']);
 // 启动器只是把后面的程序跑起来（uv run python …、npx -y xlsx2csv …）；真正的程序仍须是解释器或解出内容的工具
 const LAUNCHERS = new Set(['uv', 'uvx', 'pipx', 'pipenv', 'poetry', 'pdm', 'conda', 'hatch', 'rye', 'pyenv', 'npx', 'bunx', 'pnpm', 'yarn']);
 const LAUNCHER_WORDS = new Set(['run', 'exec', 'dlx']);
@@ -577,37 +576,60 @@ const WRAPPERS = new Set(['(', '{', '!', 'time', 'command', 'exec', 'nohup', 'en
 const WRAPPER_VALUES = new Set(['timeout', 'nice', 'stdbuf']);
 
 /** 按 shell 语义（引号内不拆）把命令切成子命令：&& || ; | 换行；heredoc 正文先摘出来挂回它所属的子命令。 */
-function splitShell(command: string): Array<{ text: string; heredoc: string }> {
+function splitShell(command: string): Array<{ text: string; heredoc: string; before: string }> {
   const bodies: string[] = [];
   const flat = command.replace(/<<-?\s*(['"]?)(\w+)\1([^\n]*)\n([\s\S]*?)\n\s*\2\s*(?=\n|$)/g, (_m, _q: string, _tag: string, tail: string, body: string) => {
     bodies.push(body);
     return `__HEREDOC_${bodies.length - 1}__${tail}`;
   });
-  const parts: string[] = [];
+  const parts: Array<{ text: string; heredoc: string; before: string }> = [];
+  let before = '';
   let cur = '';
   let quote = '';
+  const flush = () => {
+    const text = cur.trim();
+    if (!text) return;
+    const hit = /__HEREDOC_(\d+)__/.exec(text);
+    parts.push({ before, text: text.replace(/__HEREDOC_\d+__/, ''), heredoc: hit ? bodies[Number(hit[1])] : '' });
+    cur = '';
+  };
   for (let i = 0; i < flat.length; i++) {
     const ch = flat[i];
     if (quote) { if (ch === quote) quote = ''; cur += ch; continue; }
     if (ch === '"' || ch === "'" || ch === '`') { quote = ch; cur += ch; continue; }
     if (ch === ';' || ch === '\n' || ch === '|' || (ch === '&' && flat[i + 1] === '&')) {
-      parts.push(cur);
-      cur = '';
-      if ((ch === '|' && flat[i + 1] === '|') || ch === '&') i++;
+      if (!cur.trim() && ch === '\n') continue;
+      flush();
+      before = ch;
+      if ((ch === '|' && flat[i + 1] === '|') || ch === '&') { before += ch; i++; }
       continue;
     }
     cur += ch;
   }
-  parts.push(cur);
-  return parts.map((p) => p.trim()).filter(Boolean).map((text) => {
-    const hit = /__HEREDOC_(\d+)__/.exec(text);
-    return { text: text.replace(/__HEREDOC_\d+__/, ''), heredoc: hit ? bodies[Number(hit[1])] : '' };
-  });
+  flush();
+  return parts;
 }
 
-/** 这些词里有一个（去掉 --选项= 的前缀后）就是本题表的完整路径；`old-q1-sales.xlsx`、`q1-sales.xlsx.bak` 这种只是名字里带着它的不算。 */
-function namesWorkbook(words: string[], cwd: string, expected: string): boolean {
-  return words.some((word) => path.resolve(cwd, word.slice(word.lastIndexOf('=') + 1)) === expected);
+// 转换器的第二个位置参数是输出，unzip 的后续参数是归档成员。只认第一个输入操作数。
+const EXTRACTOR_VALUES: Record<string, string[]> = {
+  ssconvert: ['-I', '-T', '-O', '--import-type', '--export-type', '--export-options'],
+  xlsx2csv: ['-s', '--sheet', '-n', '--sheetname', '-d', '--delimiter', '-c', '--outputencoding', '-f', '--dateformat'],
+  in2csv: ['-f', '--format', '--sheet', '-e', '--encoding'],
+  csvlook: ['-d', '--delimiter', '-e', '--encoding'],
+  unzip: ['-P', '-d'],
+};
+
+function extractorReads(program: string, args: string[], cwd: string, expected: string): boolean {
+  if (!Object.hasOwn(EXTRACTOR_VALUES, program)) return false;
+  if (program === 'unzip' && !args.some((t) => /^-[a-zA-Z]*[pc]/.test(t))) return false;
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i];
+    if (arg === '--') return !!args[i + 1] && path.resolve(cwd, args[i + 1]) === expected;
+    if (EXTRACTOR_VALUES[program]?.includes(arg)) { i++; continue; }
+    if (arg.startsWith('-') && arg !== '-') continue;
+    return path.resolve(cwd, arg) === expected;
+  }
+  return false;
 }
 
 /**
@@ -1108,7 +1130,12 @@ function forgetChanged(scripts: Scripts, part: { text: string; heredoc: string }
  * 子命令会改到的脚本（mv、cp、sed -i、重定向、内联代码、别的脚本）先前记的内容作废，见 forgetChanged。 */
 function bashReadsSalesFile(command: string, workspace: string, expected: string, scripts: Scripts = new Map()): boolean {
   let cwd = workspace;
-  for (const { text, heredoc } of splitShell(command)) {
+  let skipped = false;
+  let failed = false;
+  for (const { text, heredoc, before } of splitShell(command)) {
+    // 工具只记录整条命令的成功。没有左侧失败证据时不采信 || 的备用管道，也不应用它的 cd 或脚本写入。
+    if (before !== '|') skipped = before === '||' ? !failed : before === '&&' && failed;
+    if (skipped) continue;
     let words = shellWords(text);
     for (;;) {
       const first = words[0] ?? '';
@@ -1120,6 +1147,7 @@ function bashReadsSalesFile(command: string, workspace: string, expected: string
       else break;
     }
     const program = path.basename(words[0] ?? '');
+    failed = program === 'false';
     if (program === 'cd') { cwd = path.resolve(cwd, words[1] ?? workspace); continue; }
     ({ argv: words, cwd } = afterLauncher(words, program, cwd));
     const args = words.slice(1);
@@ -1130,7 +1158,7 @@ function bashReadsSalesFile(command: string, workspace: string, expected: string
     if (INTERPRETER.test(real)) {
       // python -m 模块：只有解出表内容的模块才算，zipfile -l 只是列压缩包里的条目
       if (args[0] === '-m') {
-        if (EXTRACTORS.has(args[1] ?? '') && namesWorkbook(args.slice(2), cwd, expected)) return true;
+        if (args[1] !== 'unzip' && extractorReads(args[1] ?? '', args.slice(2), cwd, expected)) return true;
         continue;
       }
       const lang = langOf(real);
@@ -1162,8 +1190,7 @@ function bashReadsSalesFile(command: string, workspace: string, expected: string
       }
       continue;
     }
-    if (real === 'unzip' && args.some((t) => /^-[a-zA-Z]*[pc]/.test(t)) && namesWorkbook(args, cwd, expected)) return true;
-    if (EXTRACTORS.has(real) && namesWorkbook(args, cwd, expected)) return true;
+    if (extractorReads(real, args, cwd, expected)) return true;
   }
   return false;
 }
@@ -1292,6 +1319,18 @@ function describeToolCalls(data: DbSnapshot, ids: string[]): string {
   return describeRows(rows, ['tool_name', 'status', 'target']);
 }
 
+// 只用前台请求划分轮次。子会话的任务消息不截断本轮；保留工具消息供 callArgs 回查。
+function salesTurn(data: DbSnapshot, roots: string[], ids: string[]): DbSnapshot {
+  const messages = inSessions(data.messages, ids);
+  const start = messages.findLastIndex(m => m.role === 'user' && roots.includes(String(m.session_id)));
+  const since = Number(messages[start]?.timestamp);
+  return {
+    ...data,
+    messages: messages.slice(start + 1),
+    toolEvents: Number.isFinite(since) ? data.toolEvents.filter(e => Number(e.recorded_at) >= since) : data.toolEvents,
+  };
+}
+
 export const f10: FlowDef = {
   id: 'F10',
   title: '附件分析（xlsx / PDF / 图片）',
@@ -1327,8 +1366,12 @@ export const f10: FlowDef = {
         if (terminal) throw new Error(`回复前回合已以终态错误结束：${terminal}`);
         const allReplies = inSessions(data.messages, ids).filter((m) => m.role === 'assistant').map((m) => String(m.content ?? '')).join('\n');
         if (/审批请求超时|超时了，重新发起/.test(allReplies)) throw new Error(`回复是审批超时：${allReplies.replace(/\s+/g, ' ').trim().slice(0, 100)}`);
-        if (!salesReadEvidence(data, ids, env.server.workspace) && !env.scratch.clicks) env.note('模型没有去读表，只回了反问/说明（模型分支）');
-        const problem = salesAnswerProblem(lastAssistantText(data, ids));
+        const turn = salesTurn(data, env.sessionIds, ids);
+        if (!salesReadEvidence(turn, ids, env.server.workspace) && !env.scratch.clicks) env.note('模型没有去读表，只回了反问/说明（模型分支）');
+        const final = turn.messages.findLast(m => m.role === 'assistant' && !parseArgs(m.tool_calls)?.length);
+        const reply = String(final?.content ?? '').trim();
+        if (!reply || reply.endsWith('[cancelled]')) throw new Error('本轮没有交付完整回复');
+        const problem = salesAnswerProblem(reply);
         if (problem) throw new Error(problem);
       },
     },
@@ -1337,8 +1380,9 @@ export const f10: FlowDef = {
       run: (env) => expectDb(env, (d) => {
         const ids = family(d, env.sessionIds);
         const events = inSessions(d.toolEvents, ids);
-        const read = salesReadEvidence(d, ids, env.server.workspace);
-        if (!read) return `没有读取本题 ${SALES_FILE} 的工具成功事件：\n${describeToolCalls(d, ids)}`;
+        const turn = salesTurn(d, env.sessionIds, ids);
+        const read = salesReadEvidence(turn, ids, env.server.workspace);
+        if (!read) return `没有读取本题 ${SALES_FILE} 的工具成功事件：\n${describeToolCalls(turn, ids)}`;
         env.note(`读表证据：${read}`);
         env.note(events.some((e) => e.tool_name === 'delegate_task') ? '模型转后台（delegate_task）读表' : '模型在前台直接读表');
         const decisions = inSessions(d.permissionDecisions, ids);
