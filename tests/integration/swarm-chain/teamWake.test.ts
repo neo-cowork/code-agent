@@ -843,6 +843,15 @@ it('skips the observer in a parked roster and never calls a model after Stop', a
 
 /** The roster of the failed real run: one member works at once, two wait for the lead in different ways. */
 async function roster(key: string) {
+  const { stalled, ...team } = launchRoster(key, 'make-appendix');
+  await stalled();
+  expect(team.modelCalls()).toEqual({ 'check-data': 1, 'review-data': 1, 'watch-only': 0, 'make-appendix': 0, 'make-final': 0 });
+  expect(team.reserved()).toBe(0);
+  return team;
+}
+
+/** Launches the roster and keeps the model call of one member open until the test resolves `busy`. */
+function launchRoster(key: string, hold: string) {
   const { spawn, scope, id, read, send } = fixture(key);
   vi.stubEnv('CODE_AGENT_MODEL_ENGINE', 'legacy');
   const tasks = ['check-data', 'review-data', 'watch-only', 'make-appendix', 'make-final'];
@@ -852,7 +861,7 @@ async function roster(key: string) {
   vi.spyOn(ModelRouter.prototype, 'inference').mockImplementation(async messages => {
     const request = JSON.stringify(messages);
     requests.push(request);
-    if (request.includes('make-appendix')) await busy.promise;
+    if (request.includes(hold)) await busy.promise;
     return { type: 'text', content: result().output };
   });
   const run = spawn([
@@ -862,14 +871,18 @@ async function roster(key: string) {
     { role: 'reviewer', name: '附表整理', task: tasks[3], waitFor: 'assignment' },
     { role: 'explore', name: '终稿整理', task: tasks[4], waitFor: 'handoff' },
   ]);
-  await vi.waitFor(async () => expect((await read()).stallBlockers).toHaveLength(2), { timeout: 10_000 });
+  const stalled = () => vi.waitFor(async () => expect((await read()).stallBlockers).toHaveLength(2), { timeout: 10_000 });
   const modelCalls = () => Object.fromEntries(tasks.map(task => [task, requests.filter(r => r.includes(task)).length]));
   const member = async (memberId: string) => (await read()).members?.find(m => m.memberId === memberId);
   const reserved = () => getSpawnGuard().getReservedCount(scope);
-  expect(modelCalls()).toEqual({ 'check-data': 1, 'review-data': 1, 'watch-only': 0, 'make-appendix': 0, 'make-final': 0 });
-  expect(reserved()).toBe(0);
-  return { scope, read, send, run, busy, requests, modelCalls, member, reserved, appendix, final };
+  /** What each request to one member really said, message by message. */
+  const told = (task: string) => requests.filter(r => r.includes(task))
+    .map(r => (JSON.parse(r) as { content: unknown }[]).map(m => typeof m.content === 'string' ? m.content : JSON.stringify(m.content)));
+  return { scope, read, send, run, busy, requests, stalled, told, modelCalls, member, reserved, appendix, final };
 }
+
+const HOST_ASSIGNMENT = '[Team assignment from the host]: ';
+const assignments = (request: string[]) => request.filter(m => m.includes(HOST_ASSIGNMENT));
 
 it('starts only the member the redirect names and leaves the final copy waiting', async () => {
   const { scope, read, run, busy, modelCalls, member, reserved, appendix, final } = await roster('named');
@@ -894,6 +907,79 @@ it('starts only the member the redirect names and leaves the final copy waiting'
   await handlers.get('swarm:cancel-run')?.({}, scope);
   await run;
   expect(modelCalls()).toMatchObject({ 'make-final': 0 });
+});
+
+it.each(['make-appendix', 'make-final'])('tells the named member that the wait of %s is over and what the new scope is', async task => {
+  const { scope, run, busy, told, member, appendix, final } = await roster('told-' + task);
+  busy.resolve();
+  const named = task === 'make-appendix' ? appendix : final;
+  await redirect([named]);
+  await vi.waitFor(async () => expect((await member(named))?.status).toBe('completed'), { timeout: 10_000 });
+  const [request, ...more] = told(task);
+  expect(more).toEqual([]);
+  expect(assignments(request)).toHaveLength(1);
+  const [assignment] = assignments(request);
+  // The user keeps the first word. The host only adds that this is the turn the member was waiting for.
+  expect(assignment.startsWith('[User message]: 只交附表\n\n' + HOST_ASSIGNMENT)).toBe(true);
+  expect(assignment).toMatch(/This is the assignment or handoff you were told to wait for.*start now.*new scope/s);
+  expect(assignments([...told('check-data'), ...told('review-data')].flat())).toEqual([]);
+  await handlers.get('swarm:cancel-run')?.({}, scope);
+  await run;
+});
+
+it('never tells a working member that a revision naming someone else is its assignment', async () => {
+  const { run, scope, busy, told, member, modelCalls, appendix } = launchRoster('told-revision', 'check-data');
+  await vi.waitFor(() => expect(modelCalls()).toMatchObject({ 'check-data': 1 }), { timeout: 10_000 });
+  await redirect([appendix]);
+  await vi.waitFor(async () => expect((await member(appendix))?.status).toBe('completed'), { timeout: 10_000 });
+  busy.resolve();
+  await vi.waitFor(() => expect(modelCalls()).toMatchObject({ 'check-data': 2 }), { timeout: 10_000 });
+  expect(told('check-data')[1]).toContain('[User message]: 只交附表');
+  expect(assignments(told('check-data').flat())).toEqual([]);
+  expect(assignments(told('make-appendix').flat())).toHaveLength(1);
+  await handlers.get('swarm:cancel-run')?.({}, scope);
+  await run;
+});
+
+it('marks only the revision that named the member when it also received an earlier one', async () => {
+  const { run, busy, told, member, appendix, final } = await roster('told-later');
+  busy.resolve();
+  await redirect([appendix]);
+  await vi.waitFor(async () => expect((await member(appendix))?.status).toBe('completed'), { timeout: 10_000 });
+  await redirect([final], 'revision-2', '协助整理附表');
+  await run;
+  const [request, ...more] = told('make-final');
+  expect(more).toEqual([]);
+  expect(request).toContain('[User message]: 只交附表');
+  expect(assignments(request)).toEqual([expect.stringMatching(/^\[User message\]: 协助整理附表\n\n/)]);
+});
+
+it('tells a named member once when the host stops between the assignment and the wake', async () => {
+  const { scope, run, busy, told, read, modelCalls, appendix } = await roster('told-crash');
+  busy.resolve();
+  const before = modelCalls();
+  const commit = kernel.checkpoint.bind(kernel);
+  // The assignment is committed, then the process is gone before anyone is woken.
+  vi.spyOn(kernel, 'checkpoint').mockImplementation(async input => {
+    const saved = await commit(input);
+    if ((input.state as { revisions?: string[] } | undefined)?.revisions?.length) db.close();
+    return saved;
+  });
+  await redirect([appendix]);
+  await run.catch(() => undefined);
+  teams.clear();
+  expect(modelCalls()).toEqual(before);
+  notificationService.clearRecentNotifications();
+  const { dispatcher, recover } = restart(scope);
+  const plans = await recover();
+  expect((await dispatcher.dispatch(plans))[0]).toMatchObject({ status: 'recovered' });
+  await dispatcher.dispatch(plans);
+  // The final copy was not named, so the resumed team ends in review instead of starting it.
+  await vi.waitFor(async () => expect((await read()).members?.find(m => m.memberId === appendix)?.status).toBe('completed'), { timeout: 10_000 });
+  await vi.waitFor(async () => expect((await repository.get(scope.runId))?.status).toBe('waiting'), { timeout: 10_000 });
+  expect(modelCalls()).toEqual({ ...before, 'make-appendix': 1 });
+  expect(assignments(told('make-appendix')[0])).toEqual([expect.stringMatching(/^\[User message\]: 只交附表\n\n/)]);
+  await dispatcher.shutdown();
 });
 
 it('assigns only the waiting member when a redirect also picks a finished one', async () => {

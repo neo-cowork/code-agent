@@ -49,6 +49,14 @@ export interface AgentMessage {
   origin?: AgentMessageOrigin;
 }
 
+/**
+ * The host sets the flag when the user names this member. Message text never counts, and neither does a
+ * flag on a message that is not from the user.
+ */
+export function isTeamAssignment(message: AgentMessage): boolean {
+  return message.teamAssigned === true && message.origin?.senderKind === 'user';
+}
+
 /** Create a text message (backward compatible shorthand) */
 export function createTextMessage(from: string, text: string, origin?: AgentMessageOrigin): AgentMessage {
   return { type: 'text', from, payload: text, timestamp: Date.now(), ...(origin ? { origin } : {}) };

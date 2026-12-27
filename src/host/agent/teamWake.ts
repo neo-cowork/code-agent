@@ -1,6 +1,6 @@
 import type { AgentTask } from './parallelAgentCoordinatorTypes';
 import type { AgentTeamCheckpointNode, AgentTeamMailboxMessage } from './agentTeamDurableTypes';
-import type { AgentMessage } from './messageOrigin';
+import { isTeamAssignment, type AgentMessage } from './messageOrigin';
 
 export function needsTeamInput(task: AgentTask): boolean {
   return task.waitFor === 'input' || task.waitFor === 'assignment'
@@ -42,7 +42,7 @@ export class TeamWakeScheduler {
   delivered(id: string, message: AgentMessage): void {
     if (message.origin?.senderKind !== 'user') return;
     // Everyone present receives a revision. Only the members it names start working.
-    if (!message.teamAssigned && (message.teamRevision || this.held.get(id) !== 'input')) return;
+    if (!isTeamAssignment(message) && (message.teamRevision || this.held.get(id) !== 'input')) return;
     if (this.held.delete(id)) this.signal();
   }
 
