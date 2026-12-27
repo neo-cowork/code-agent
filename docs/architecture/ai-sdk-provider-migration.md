@@ -4,6 +4,12 @@
 > 本文 §1-§6 是迁移前的设计稿（保留问题陈述与方案脉络）；**历史迁移结果见 §7 与 [架构流水 M1](../releases/architecture-changelog.md#m1-provider-层迁移到-vercel-ai-sdk双引擎)，现行边界见 [HLD 模型适配层](../ARCHITECTURE.md#11-模型适配层)**。
 > 对标 alma(yetone) / OpenCode / CodePilot。
 
+## 现行请求如何处理
+
+- [协议选择](../../src/host/model/adapters/aiSdkProtocol.ts) 先看本次请求配置，再看服务商设置，最后取默认值。这个适配器只把 `claude` 送给 Messages，其余显式协议走 OpenAI 兼容入口。Anthropic 基址末尾缺版本段时补 `/v1`。
+- [额度等待](../../src/host/model/providers/quotaWaitSuspend.ts) 只对允许挂起的调用生效。等待严格超过 60 秒且不超过 24 小时才具备挂起资格，其他调用沿用原有重试或降级策略。
+- [产物请求策略](../../src/host/model/modelRouterPolicy.ts) 区分网络波动和额度、鉴权、模型、产物空响应等失败。后四种可离开所选服务商，是否切换还取决于可用候选。排障先查实际模型调用记录，见[排障地图](./debugging-map.md)。
+
 ## 1. 为什么（问题陈述）
 
 Agent Neo 目前**自己拥有整个 provider 矩阵**：`ModelRouter` + `providers/wrappers/openaiWrapper.ts` 手写解析每个 provider 的响应，流式（`sseStream`）和非流式（`parseOpenAIResponse`）是**两套独立解析**。后果：

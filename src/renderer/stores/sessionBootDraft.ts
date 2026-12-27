@@ -4,7 +4,7 @@ import {
   COMPOSER_DRAFT_ADOPTED_EVENT,
   composerDraftStorageKey,
   readComposerDraft,
-  readComposerDraftEntry,
+  readComposerDraftEntries,
   removeComposerDraft,
   writeComposerDraftIfAbsent,
 } from '../components/features/chat/ChatInput/composerDraftStore';
@@ -72,12 +72,20 @@ function findUntouchedBlankSession<T extends { id: string }>(
   }) ?? null;
 }
 
-/** Move the sessionless home draft onto a freshly created session so the card shows there. */
+/** Move all sessionless home drafts onto a freshly created session so the bar shows them there. */
 function adoptHomeDraft(sessionId: string): void {
   const homeKey = composerDraftStorageKey(null, false);
-  const entry = readComposerDraftEntry(homeKey);
-  if (entry === null) return;
-  if (writeComposerDraftIfAbsent(composerDraftStorageKey(sessionId, false), entry.text, entry.attachments, entry.dropped)) {
+  const entries = readComposerDraftEntries(homeKey);
+  if (entries.length === 0) return;
+  const [head, ...older] = entries;
+  if (writeComposerDraftIfAbsent(
+    composerDraftStorageKey(sessionId, false),
+    head.text,
+    head.attachments,
+    head.dropped,
+    older,
+    homeKey,
+  )) {
     removeComposerDraft(homeKey);
     // The composer may already be mounted on this session and has read its (then empty) draft.
     if (typeof window !== 'undefined') window.dispatchEvent(new Event(COMPOSER_DRAFT_ADOPTED_EVENT));

@@ -977,6 +977,7 @@ export class SessionRepository {
     this.db.prepare(`UPDATE sessions SET synced_at = ? WHERE id IN (${placeholders})`).run(now, ...sessionIds);
   }
 
+  /** 目标卡片行不上传：云端消息没有 metadata，传上去只剩一条认不出来的空 system 行。 */
   getUnsyncedMessages(limit: number = 1000): Array<Message & { sessionId: string }> {
     const stmt = this.db.prepare(`
       SELECT m.*
@@ -985,6 +986,7 @@ export class SessionRepository {
       WHERE m.synced_at IS NULL
         AND s.is_deleted = 0
         AND COALESCE(m.is_meta, 0) = 0
+        AND json_extract(CASE WHEN json_valid(m.metadata) THEN m.metadata END, '$.goalNotice') IS NULL
         AND ${loopInternalMessageWhere('m')}
       ORDER BY m.timestamp ASC
       LIMIT ?

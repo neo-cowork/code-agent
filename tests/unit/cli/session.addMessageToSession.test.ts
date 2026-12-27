@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { CLISessionManager, type SessionWithMessages } from '../../../src/cli/session';
-import type { Message } from '../../../src/shared/contract';
+import { goalNoticeMessageId, type Message } from '../../../src/shared/contract';
 
 describe('CLISessionManager.addMessageToSession', () => {
   it('keeps cached messageCount aligned when database persistence is unavailable', async () => {
@@ -60,6 +60,22 @@ describe('CLISessionManager.addMessageToSession', () => {
     await manager.addMessageToSession('session-duplicate', message);
 
     expect(updateMessage).toHaveBeenCalledWith('message-duplicate', message);
+  });
+
+  it('does not retry a colliding goal-card insert as an update', async () => {
+    const manager = new CLISessionManager();
+    const conflict = new Error('UNIQUE constraint failed: messages.id');
+    const db = {
+      isInitialized: true,
+      addMessage: vi.fn(() => { throw conflict; }),
+      updateMessageForSession: vi.fn(),
+    };
+    Object.assign(manager, { _dbChecked: true, _db: db });
+    await expect(manager.addMessageToSession('session-duplicate', {
+      id: goalNoticeMessageId('end', 'opening'), role: 'system', content: '', timestamp: 123,
+      metadata: { goalNotice: { kind: 'met', goal: 'Update the report' } },
+    })).rejects.toBe(conflict);
+    expect(db.updateMessageForSession).not.toHaveBeenCalled();
   });
 
   it('DB 句柄存在但未初始化时自愈初始化后持久化（打包态 webServer 派发轮 assistant 蒸发 P0 复现）', async () => {

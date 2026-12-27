@@ -9,6 +9,81 @@ import type { WorkflowTemplate, WorkflowStage, BuiltInWorkflowId } from './workf
 // Built-in Workflow Templates
 // ============================================================================
 
+// The workflow runner uses these names as dependency keys and sends the prompts verbatim.
+const imageWorkflowTemplates = {
+  zh: {
+    'image-annotation': {
+      name: '图片标注流程',
+      description: '视觉理解 -> 视觉处理：先识别图片内容和位置，再进行标注',
+      tags: ['vision', 'annotation', 'multimodal'],
+      stages: [
+        {
+          name: '视觉理解',
+          role: 'explore',
+          prompt: `分析图片内容，识别所有需要标注的元素。
+
+输出格式要求：
+1. 列出所有识别到的元素
+2. 为每个元素提供位置信息（如：左上角、中央、右下角，或百分比坐标）
+3. 描述元素的大致尺寸（相对于图片的占比）
+
+注意：位置信息要尽可能精确，以便后续标注处理。`,
+        },
+        {
+          name: '视觉处理',
+          role: 'coder',
+          prompt: `根据视觉理解阶段的分析结果，在图片上绘制标注。
+
+使用 image_annotate 工具进行标注绘制：
+- 根据识别到的位置信息计算坐标
+- 选择合适的标注类型（矩形框、圆圈、箭头等）
+- 添加必要的标签文字
+
+确保所有识别到的元素都被正确标注。`,
+          dependsOn: ['视觉理解'],
+        },
+      ],
+    },
+
+    'image-ocr-annotate': {
+      name: 'OCR 文字标注流程',
+      description: '专门用于识别图片中的文字并用矩形框标注',
+      tags: ['vision', 'ocr', 'annotation', 'multimodal'],
+      stages: [
+        {
+          name: 'OCR 识别',
+          role: 'explore',
+          prompt: `识别图片中的所有文字区域。
+
+输出格式要求：
+1. 列出每个文字区域的内容
+2. 提供每个文字区域的位置（x%, y% 相对于图片左上角）
+3. 提供每个文字区域的大小（宽度%、高度%）
+4. 按从上到下、从左到右的阅读顺序排列
+
+示例输出格式：
+- 文字1: "标题文字", 位置: (10%, 5%), 尺寸: (80%, 8%)
+- 文字2: "正文内容", 位置: (10%, 20%), 尺寸: (60%, 5%)`,
+        },
+        {
+          name: '矩形标注',
+          role: 'coder',
+          prompt: `根据 OCR 识别结果，用矩形框标注所有文字区域。
+
+使用 image_annotate 工具：
+- 将百分比坐标转换为像素坐标（假设图片尺寸，或使用相对坐标）
+- 为每个文字区域绘制矩形框
+- 矩形框颜色使用红色(#FF0000)
+- 可选：添加标签显示文字内容
+
+确保标注清晰可见，不遮挡原文字。`,
+          dependsOn: ['OCR 识别'],
+        },
+      ],
+    },
+  },
+} satisfies { zh: Record<string, WorkflowTemplate> };
+
 /**
  * 内置工作流模板常量
  * 可通过 workflow_orchestrate 工具的 workflow 参数直接引用
@@ -101,75 +176,7 @@ export const BUILT_IN_WORKFLOWS: Record<BuiltInWorkflowId, WorkflowTemplate> = {
     ],
   },
 
-  'image-annotation': {
-    name: '图片标注流程',
-    description: '视觉理解 -> 视觉处理：先识别图片内容和位置，再进行标注',
-    tags: ['vision', 'annotation', 'multimodal'],
-    stages: [
-      {
-        name: '视觉理解',
-        role: 'explore',
-        prompt: `分析图片内容，识别所有需要标注的元素。
-
-输出格式要求：
-1. 列出所有识别到的元素
-2. 为每个元素提供位置信息（如：左上角、中央、右下角，或百分比坐标）
-3. 描述元素的大致尺寸（相对于图片的占比）
-
-注意：位置信息要尽可能精确，以便后续标注处理。`,
-      },
-      {
-        name: '视觉处理',
-        role: 'coder',
-        prompt: `根据视觉理解阶段的分析结果，在图片上绘制标注。
-
-使用 image_annotate 工具进行标注绘制：
-- 根据识别到的位置信息计算坐标
-- 选择合适的标注类型（矩形框、圆圈、箭头等）
-- 添加必要的标签文字
-
-确保所有识别到的元素都被正确标注。`,
-        dependsOn: ['视觉理解'],
-      },
-    ],
-  },
-
-  'image-ocr-annotate': {
-    name: 'OCR 文字标注流程',
-    description: '专门用于识别图片中的文字并用矩形框标注',
-    tags: ['vision', 'ocr', 'annotation', 'multimodal'],
-    stages: [
-      {
-        name: 'OCR 识别',
-        role: 'explore',
-        prompt: `识别图片中的所有文字区域。
-
-输出格式要求：
-1. 列出每个文字区域的内容
-2. 提供每个文字区域的位置（x%, y% 相对于图片左上角）
-3. 提供每个文字区域的大小（宽度%、高度%）
-4. 按从上到下、从左到右的阅读顺序排列
-
-示例输出格式：
-- 文字1: "标题文字", 位置: (10%, 5%), 尺寸: (80%, 8%)
-- 文字2: "正文内容", 位置: (10%, 20%), 尺寸: (60%, 5%)`,
-      },
-      {
-        name: '矩形标注',
-        role: 'coder',
-        prompt: `根据 OCR 识别结果，用矩形框标注所有文字区域。
-
-使用 image_annotate 工具：
-- 将百分比坐标转换为像素坐标（假设图片尺寸，或使用相对坐标）
-- 为每个文字区域绘制矩形框
-- 矩形框颜色使用红色(#FF0000)
-- 可选：添加标签显示文字内容
-
-确保标注清晰可见，不遮挡原文字。`,
-        dependsOn: ['OCR 识别'],
-      },
-    ],
-  },
+  ...imageWorkflowTemplates.zh,
 };
 
 // ============================================================================

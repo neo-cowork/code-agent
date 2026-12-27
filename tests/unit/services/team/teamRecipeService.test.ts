@@ -13,6 +13,10 @@ const roleAssetsMock = vi.hoisted(() => ({
 const agentRegistryMock = vi.hoisted(() => ({
   listAllAgents: vi.fn(),
 }));
+const getSettings = vi.hoisted(() => vi.fn());
+vi.mock('../../../../src/host/services/core/configService', () => ({
+  getConfigService: () => ({ getSettings }),
+}));
 
 vi.mock('../../../../src/host/services/core/databaseService', () => ({
   getDatabase: () => ({ getDb: () => rawDb }),
@@ -51,6 +55,7 @@ describe('TeamRecipeService', () => {
     applySchema(db, logger() as never);
     rawDb = db;
     service = new TeamRecipeService();
+    getSettings.mockReturnValue({ ui: { language: 'zh' } });
     roleAssetsMock.listPersistentRoles.mockResolvedValue([]);
     roleAssetsMock.getBuiltinRoleVisual.mockReturnValue(undefined);
     agentRegistryMock.listAllAgents.mockReturnValue([{ id: '牧之' }, { id: '溯真' }]);
@@ -70,6 +75,12 @@ describe('TeamRecipeService', () => {
     ]), 'member 键重复：溯真'],
   ])('坏配方不落库：%s', async (_name, input, reason) => {
     await expect(service.create(input, 100)).rejects.toThrow(reason);
+    expect(service.list()).toEqual([]);
+  });
+
+  it('rejects an invalid save with English UI copy and does not write the recipe', async () => {
+    getSettings.mockReturnValue({ ui: { language: 'en' } });
+    await expect(service.create(recipe([]), 100)).rejects.toThrow('Add at least one team member.');
     expect(service.list()).toEqual([]);
   });
 

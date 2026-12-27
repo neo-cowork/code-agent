@@ -3,6 +3,7 @@
 //! Three plain `pub fn`s consumed only by the token-protected loopback bridge, never
 //! exposed as Tauri webview commands:
 //! - `authorization_status` — passive, `+[EKEventStore authorizationStatusForEntityType:]`, never prompts;
+//! - `reminders_authorization_status` — the same passive read for reminders (macOS asks about them separately);
 //! - `request_full_access` — the only prompting call, fired after a click token; returns
 //!   immediately (the host confirms the answer by polling the passive status);
 //! - `list_events` — read-only, events starting in `[from_ms, to_ms)`; the bridge re-checks
@@ -67,15 +68,25 @@ mod imp {
 
     /// EKEntityTypeEvent
     const ENTITY_EVENT: isize = 0;
+    /// EKEntityTypeReminder
+    const ENTITY_REMINDER: isize = 1;
 
     fn store_class() -> Result<&'static AnyClass, String> {
         AnyClass::get(c"EKEventStore").ok_or_else(|| "EKEventStore class not found".to_string())
     }
 
-    pub(super) fn authorization_status() -> Result<i64, String> {
+    fn status_for(entity: isize) -> Result<i64, String> {
         let cls = store_class()?;
-        let status: isize = unsafe { msg_send![cls, authorizationStatusForEntityType: ENTITY_EVENT] };
+        let status: isize = unsafe { msg_send![cls, authorizationStatusForEntityType: entity] };
         Ok(status as i64)
+    }
+
+    pub(super) fn authorization_status() -> Result<i64, String> {
+        status_for(ENTITY_EVENT)
+    }
+
+    pub(super) fn reminders_authorization_status() -> Result<i64, String> {
+        status_for(ENTITY_REMINDER)
     }
 
     pub(super) fn request_full_access() -> Result<(), String> {
@@ -155,6 +166,11 @@ pub fn authorization_status() -> Result<i64, String> {
 }
 
 #[cfg(target_os = "macos")]
+pub fn reminders_authorization_status() -> Result<i64, String> {
+    imp::reminders_authorization_status()
+}
+
+#[cfg(target_os = "macos")]
 pub fn request_full_access() -> Result<(), String> {
     imp::request_full_access()
 }
@@ -166,6 +182,11 @@ pub fn list_events(from_ms: i64, to_ms: i64) -> Result<Vec<CalendarEvent>, Strin
 
 #[cfg(not(target_os = "macos"))]
 pub fn authorization_status() -> Result<i64, String> {
+    Err("env_assist_calendar is only supported on macOS".to_string())
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn reminders_authorization_status() -> Result<i64, String> {
     Err("env_assist_calendar is only supported on macOS".to_string())
 }
 
@@ -225,8 +246,10 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[test]
     fn passive_status_reads_without_prompting() {
-        let status = authorization_status().expect("authorizationStatusForEntityType should succeed");
-        assert!((0..=4).contains(&status), "unexpected EKAuthorizationStatus {status}");
+        for read in [authorization_status, reminders_authorization_status] {
+            let status = read().expect("authorizationStatusForEntityType should succeed");
+            assert!((0..=4).contains(&status), "unexpected EKAuthorizationStatus {status}");
+        }
     }
 
     /// Exercises every EventKit selector the read path sends (objc2 checks encodings in debug builds).

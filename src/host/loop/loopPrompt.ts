@@ -5,9 +5,15 @@
 import { LOOP_DONE_MARKER, LOOP_WAIT_MARKER } from '../../shared/contract/loop';
 
 const MS_PER_SECOND = 1_000;
+const LOOP_DIRECTIVES_SUFFIX_RE = /\n\n【循环模式 · 第 \d+ 轮】[\s\S]*$/;
 
 function escapeRegExp(s: string): string {
   return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+/** 剥离 buildTurnPrompt 追加给模型的循环指令，只保留用户的原始请求（供 DAG 节点等界面展示用）。 */
+export function stripLoopTurnDirectives(content: string): string {
+  return content.replace(LOOP_DIRECTIVES_SUFFIX_RE, '');
 }
 
 /** 给每一轮构造发给 agent 的 prompt：主体 + 循环上下文指令。 */

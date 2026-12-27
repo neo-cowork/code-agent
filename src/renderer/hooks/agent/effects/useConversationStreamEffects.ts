@@ -36,7 +36,6 @@ import {
   isNewTurnRearmAgentEvent,
   shouldLightSessionFromAgentEvent,
 } from '../../../stores/foreignTurnLiveStateGuard';
-import { buildGoalNoticeMessage } from '../../../components/features/chat/goalNotice';
 import { useDoomLoopHandbackStore } from '../../../components/features/chat/DoomLoopHandbackBar';
 import { buildModelFallbackNoticeMessage } from '../../../components/features/chat/fallbackNotice';
 import {
@@ -711,7 +710,8 @@ export const useConversationStreamEffects = ({
           flushStreamingMessages();
           return;
 
-        // /goal 自治模式：进度 / 闸判定 / 终态（per-session 更新 appStore；终态在当前会话补一条生命周期消息）
+        // /goal 自治模式：进度 / 闸判定 / 终态（per-session 更新 appStore）。开始卡与回执是宿主落库的
+        // system 行：回执随 message 事件到来，目标在别的会话里结束时切回去也看得到。
         // 注：本文件的 event 是 loose 类型（data?: unknown），按 contract 的 AgentEvent 形状断言。
         case 'goal_iteration': {
           logHandledEvent();
@@ -767,9 +767,6 @@ export const useConversationStreamEffects = ({
             const appStore = useAppStore.getState();
             const presentation = projectGoalCompletePresentation(d, languages[appStore.language]);
             appStore.finishGoalRun(eventSessionId, d.status, presentation.stateReason, d.degraded);
-            if (isCurrentSessionEvent && presentation.notice) {
-              addMessage(buildGoalNoticeMessage(presentation.notice));
-            }
           }
           break;
         }

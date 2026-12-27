@@ -1,0 +1,31 @@
+export const voiceInputFailuresZh = {
+  disabled: '语音输入已关闭',
+  unsupported: '您的浏览器不支持语音输入',
+  microphoneDenied: '请允许麦克风权限',
+  microphoneUnavailable: '无法访问麦克风',
+  recordingFailed: '录音出错',
+  recordingTooShort: '录音时间太短，请说话后再松手',
+  transcriptionFailed: '转写失败',
+  transcriptionUnavailable: '转写服务不可用',
+  streamRecognitionFailed: '实时语音识别失败',
+  streamConnectionFailed: '实时语音连接失败',
+  streamDisconnected: '实时语音连接意外断开',
+  streamConnectFailed: '无法建立实时语音连接',
+  streamNotReady: '实时语音连接尚未就绪',
+};
+
+export const voiceInputFailuresEn: typeof voiceInputFailuresZh = {
+  disabled: 'Voice input is turned off',
+  unsupported: 'Your browser does not support voice input',
+  microphoneDenied: 'Allow microphone access',
+  microphoneUnavailable: 'Could not access the microphone',
+  recordingFailed: 'Recording failed',
+  recordingTooShort: 'The recording was too short. Speak before releasing the button.',
+  transcriptionFailed: 'Transcription failed',
+  transcriptionUnavailable: 'The transcription service is unavailable',
+  streamRecognitionFailed: 'Live speech recognition failed',
+  streamConnectionFailed: 'Could not connect to live speech recognition',
+  streamDisconnected: 'Live speech recognition disconnected unexpectedly',
+  streamConnectFailed: 'Could not start a live speech connection',
+  streamNotReady: 'The live speech connection is not ready yet',
+};

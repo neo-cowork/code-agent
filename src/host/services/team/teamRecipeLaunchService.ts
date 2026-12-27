@@ -1,3 +1,4 @@
+import { FINAL_DELIVERABLE_LIBRARY_TAG } from '@shared/i18n/storedLabels';
 import { compileDivision, divisionHiddenRoles } from './taskDivision';
 import { divisionCopy } from '@shared/i18n/taskDivision';
 import { teamCheckGap, teamUndeliveredTitle } from '@shared/i18n/teamCheck';
@@ -124,7 +125,7 @@ export function archiveTeamResult(
       projectId: meta.projectId,
       title: partialFailure ? `${meta.title}（部分成员缺席）` : meta.title,
       text: `${output}${absentNotice}`,
-      tags: ['定稿'],
+      tags: [FINAL_DELIVERABLE_LIBRARY_TAG],
       sourceSessionId: meta.sourceSessionId,
     });
   } catch (error) {
@@ -863,7 +864,7 @@ async function launchTeamRecipeViaLead(input: ValidatedTeamRecipeLaunch): Promis
       projectId: input.session.projectId ?? null,
       title: `${input.recipe.name}·${input.topic}`.slice(0, 120),
       text: finalOutput,
-      tags: ['定稿'],
+      tags: [FINAL_DELIVERABLE_LIBRARY_TAG],
       sourceSessionId: input.sessionId,
     });
   } catch (error) {
@@ -912,7 +913,7 @@ export async function launchTeamRecipe(request: TeamRecipeLaunchInput | { sessio
   // 收窄会让"存的时候合法、跑的时候被拒"，且本片的边界是只改查表顺序。
   // 更严的持久化角色口径只用于自建/编辑期（teamRecipeService 的 create/update）。
   const knownRoleIds = new Set(listAllAgents().map((agent) => agent.id));
-  const errors = validateTeamRecipe(recipe, knownRoleIds);
+  const errors = validateTeamRecipe(recipe, knownRoleIds, getHostUiLocale());
   if (errors.length > 0) return { ok: false, error: errors.map((error) => error.reason).join('; ') };
 
   const session = await getSessionManager().getSession(args.sessionId);

@@ -384,6 +384,7 @@ export const InlineCode = memo(function InlineCode({
   onOpenFile?: (filePath: string, lineNumber?: number) => void;
   onPreviewHtml?: (filePath: string) => void;
 }) {
+  const { t } = useI18n();
   const text = String(children);
   const isFile = isFilePath(text);
   const isHtml = isHtmlFile(text);
@@ -411,7 +412,7 @@ export const InlineCode = memo(function InlineCode({
           onOpenFile(filePath, lineNumber);
         }
       }}
-      title={isHtml ? '点击预览' : lineNumber ? `点击预览（第 ${lineNumber} 行）` : '点击预览'}
+      title={isHtml ? t.messageActions.preview : lineNumber ? t.messageActions.previewLine.replace('{lineNumber}', () => String(lineNumber)) : t.messageActions.preview}
     >
       {children}
       <ExternalLink className="w-3 h-3 self-center opacity-0 group-hover:opacity-60 transition-opacity" />
@@ -559,6 +560,7 @@ export function stripRawHtmlOutsideCode(text: string): string {
 
 // IACT Copy button with copied state feedback
 export const IACTCopyButton: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+  const { t } = useI18n();
   const [copied, setCopied] = useState(false);
   const text = typeof children === 'string' ? children
     : Array.isArray(children) ? children.map(c => typeof c === 'string' ? c : '').join('')
@@ -572,7 +574,7 @@ export const IACTCopyButton: React.FC<{ children: React.ReactNode }> = ({ childr
         setTimeout(() => setCopied(false), 1500);
       }}
       className="inline-flex items-center gap-1 px-1.5 py-0.5 mx-0.5 rounded-md bg-zinc-500/10 text-zinc-400 hover:bg-zinc-500/20 hover:text-zinc-300 border border-zinc-500/20 hover:border-zinc-500/40 transition-all cursor-pointer text-sm font-medium"
-      title="复制到剪贴板"
+      title={t.messageActions.copyClipboard}
     >
       {children}
       {copied ? <Check className="w-3 h-3 text-badge-success" /> : <ClipboardCopy className="w-3 h-3 opacity-60" />}
@@ -582,6 +584,7 @@ export const IACTCopyButton: React.FC<{ children: React.ReactNode }> = ({ childr
 
 // IACT: [label](neo://...) — 应用内导航卡片（开/切会话、新建会话、跳设置 Tab）
 export const IACTNavCard: React.FC<{ href: string; children: React.ReactNode }> = ({ children, href }) => {
+  const { t } = useI18n();
   const rest = href.slice('neo://'.length);
   const [head, ...tail] = rest.split('/');
   const arg = tail.join('/');
@@ -593,16 +596,16 @@ export const IACTNavCard: React.FC<{ href: string; children: React.ReactNode }> 
   if (head === 'thread') {
     if (arg === '' || arg === 'new') {
       Icon = MessageSquarePlus;
-      title = '新建会话';
+      title = t.messageActions.newConversation;
       onClick = () => { void useSessionStore.getState().createSession(); };
     } else {
       Icon = MessageSquare;
-      title = '打开会话';
+      title = t.messageActions.openConversation;
       onClick = () => { void useSessionStore.getState().switchSession(arg); };
     }
   } else if (head === 'settings' && (SETTINGS_TAB_IDS as readonly string[]).includes(arg) && !isAdminSettingsTab(arg as SettingsTab)) {
     Icon = Settings;
-    title = '打开设置';
+    title = t.messageActions.openSettings;
     onClick = () => { useAppStore.getState().openSettingsTab(arg as SettingsTab); };
   }
 

@@ -1,12 +1,12 @@
 // Failure classification and display text only; native execution stays in the connector executor.
 import type { NativeConnectorDetailCode } from '../../../shared/ipc';
+import { PHOTO_ARCHIVE_FAILURE_COPY } from '../../../shared/i18n/photoArchive';
 import { getConfigService } from '../../services/core/configService';
 import { NATIVE_APP_NAMES } from './appNames';
 
 // TCC 拒绝 Apple Events 自动化时执行进程以 errno -1743 退出（典型文案
 // "Not authorized to send Apple events to Mail."）。匹配错误码或措辞把这类失败
-// 归为「授权被拒」而不是一般读取失败（screenshotFailureCause / photos.ts 各有
-// 私有同款判断，这里是可复用的一份）。
+// 归为「授权被拒」而不是一般读取失败。
 const APPLE_EVENTS_DENIED_PATTERN = /-1743|not authorized to send apple events/i;
 
 /**
@@ -23,7 +23,15 @@ export function isAppleEventsDenied(error: unknown): boolean {
   return APPLE_EVENTS_DENIED_PATTERN.test(message) || APPLE_EVENTS_DENIED_PATTERN.test(stderr);
 }
 
-export type AppleScriptFailureCode = 'not_authorized' | 'not_found' | 'timeout' | 'read_failed';
+export type AppleScriptFailureCode = 'not_authorized' | 'not_found' | 'timeout' | 'read_failed' | 'awaiting_permission';
+
+export class AwaitingAutomationPermission extends Error {
+  readonly code = 'awaiting_permission';
+
+  constructor() {
+    super('awaiting_permission');
+  }
+}
 
 const APPLE_SCRIPT_NOT_FOUND_PATTERN = /-1728|can['’]t get/i;
 
@@ -47,6 +55,14 @@ function describeAppleScriptFailureText(
   app: string,
   timeoutContext?: 'calendar_list_events' | 'list_reminders' | 'write',
 ): string {
+  if (app === NATIVE_APP_NAMES.photos.en) {
+    return PHOTO_ARCHIVE_FAILURE_COPY[english ? 'en' : 'zh'][code === 'read_failed' ? 'ARCHIVE_FAILED' : code];
+  }
+  if (code === 'awaiting_permission') {
+    return english
+      ? `Waiting for you to allow ${label}. ${timeoutContext === 'write' ? '' : 'The data was not read yet. '}Answer the macOS dialog, then ask again.`
+      : `正在等待你允许访问${label}。${timeoutContext === 'write' ? '' : '尚未读取数据。'}请回答 macOS 的授权提示，然后再问一次。`;
+  }
   if (english) {
     switch (code) {
       case 'not_authorized':
@@ -98,12 +114,18 @@ export function describeAppleScriptFailure(
   const fields = (typeof error === 'object' && error !== null ? error : {}) as {
     killed?: unknown; signal?: unknown; code?: unknown; stderr?: unknown;
   };
-  const text = [
-    error instanceof Error ? error.message : typeof error === 'string' ? error : '',
-    typeof fields.stderr === 'string' ? fields.stderr : '',
-  ].join('\n');
+  const app = typeof connectorLabel === 'string' ? connectorLabel : connectorLabel.en;
+  const message = error instanceof Error ? error.message : typeof error === 'string' ? error : '';
+  const stderr = typeof fields.stderr === 'string' ? fields.stderr : '';
+  // Photos includes the album name in both the command and the diagnostic. When stderr ends
+  // with an AppleScript error number, classify from the number rather than the quoted name.
+  const photosStatus = app === NATIVE_APP_NAMES.photos.en ? /\((-\d+)\)\s*$/.exec(stderr)?.[1] : undefined;
+  const text = photosStatus ?? (app === NATIVE_APP_NAMES.photos.en && message.startsWith('Command failed:')
+    ? stderr
+    : `${message}\n${stderr}`);
   let code: AppleScriptFailureCode = 'read_failed';
-  if (isAppleEventsDenied(text) || /not authorized/i.test(text)) code = 'not_authorized';
+  if (error instanceof AwaitingAutomationPermission) code = error.code;
+  else if (isAppleEventsDenied(text) || /not authorized/i.test(text)) code = 'not_authorized';
   else if (APPLE_SCRIPT_NOT_FOUND_PATTERN.test(text)) code = 'not_found';
   else if (fields.killed === true || fields.signal === 'SIGTERM' || fields.code === 'ETIMEDOUT') code = 'timeout';
   let english: boolean;
@@ -112,7 +134,6 @@ export function describeAppleScriptFailure(
   } catch {
     english = false;
   }
-  const app = typeof connectorLabel === 'string' ? connectorLabel : connectorLabel.en;
   return {
     message: describeAppleScriptFailureText(
       english,
@@ -132,7 +153,8 @@ export function describeAppleScriptFailure(
 export function isAppleScriptFailure(error: unknown): boolean {
   if (typeof error !== 'object' || error === null) return false;
   const e = error as { message?: unknown; stderr?: unknown; killed?: unknown; signal?: unknown; code?: unknown };
-  return (typeof e.message === 'string' && e.message.startsWith('Command failed:'))
+  return error instanceof AwaitingAutomationPermission
+    || (typeof e.message === 'string' && e.message.startsWith('Command failed:'))
     || typeof e.stderr === 'string'
     || e.killed === true
     || (typeof e.signal === 'string' && e.signal !== '')

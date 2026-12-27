@@ -101,13 +101,23 @@ function escapeXmlAttr(value: string): string {
     .replace(/>/g, '&gt;');
 }
 
+// XML context and attachment names are sent with the captured image to the model.
+const appshotPromptCopy = {
+  zh: {
+    voice: (header: string) =>
+      `用户正在和你实时通话，他说「看下我屏幕上这个」，这是那一刻他的**整屏**截图`
+      + `${header ? `（前台是 ${header}）` : ''}。他嘴里的「这个」「屏幕上这个」指的就是画面里的东西。`,
+    hotkey: (header: string) => `用户刚刚用快捷键主动截取了「${header}」这个窗口的屏幕，作为本条消息的上下文（通常是用户当前关注的焦点）。`,
+    attachmentName: (app: string) => `${app} 截图.png`,
+  },
+};
+
 /** 「这张图是什么」那一句。两条来路各说各的事实，不共用一句含糊的话。 */
 function describeAppshotOrigin(origin: AppshotOrigin, header: string): string {
   if (origin === 'voice') {
-    return `用户正在和你实时通话，他说「看下我屏幕上这个」，这是那一刻他的**整屏**截图`
-      + `${header ? `（前台是 ${header}）` : ''}。他嘴里的「这个」「屏幕上这个」指的就是画面里的东西。`;
+    return appshotPromptCopy.zh.voice(header);
   }
-  return `用户刚刚用快捷键主动截取了「${header}」这个窗口的屏幕，作为本条消息的上下文（通常是用户当前关注的焦点）。`;
+  return appshotPromptCopy.zh.hotkey(header);
 }
 
 /**
@@ -170,7 +180,7 @@ export function buildAppshotAttachment(capture: AppshotCapture): MessageAttachme
     id: `appshot-${capture.requestId}`,
     type: 'image',
     category: 'image',
-    name: `${capture.appName || 'Appshot'} 截图.png`,
+    name: appshotPromptCopy.zh.attachmentName(capture.appName || 'Appshot'),
     size: approxBytes,
     mimeType: 'image/png',
     data: capture.screenshotDataUrl,

@@ -6,6 +6,7 @@
 
 import { createLogger } from '../services/infra/logger';
 import type { Message } from '../../shared/contract';
+import { isGoalNoticeMessage } from '../../shared/contract/message';
 import { stripTelemetryRecoveryNoticeOrResidue } from '../../shared/telemetryRecovery';
 import {
   readExistingCheckpointStore,
@@ -95,7 +96,9 @@ export class SessionRecoveryService {
         if (age > MAX_AGE_MS) continue;
 
         // 找到了！加载消息来判断完成状态
-        const messages = db.getMessages(session.id);
+        // /goal 卡片行只供界面展示，不算会话内容：回执排在最后时，刚跑完目标的会话
+        // 不能被当成「没做完」而给下一个会话塞恢复摘要。
+        const messages = db.getMessages(session.id).filter((message) => !isGoalNoticeMessage(message));
         if (messages.length === 0) continue;
 
         // 提取用户请求（第一条 user 消息）。由运行记录还原落库的消息整段以恢复提示开头：

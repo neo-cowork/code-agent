@@ -10,6 +10,15 @@ import { irreversibleButtonWordsZh, loginIdentifierWordsZh } from '../i18n/cuaBu
 /** 词表命中后交回卡的 kind；表序即多词同时命中时的优先序。 */
 export type CuaSensitiveButtonKind = 'payment' | 'verification_code' | 'password';
 
+// Button classification consumes these word lists verbatim.
+const sensitiveButtonCopy = {
+  zh: {
+    payment: ['支付', '付款', '结算', '提交订单'],
+    verification_code: ['验证码'],
+    password: ['密码'],
+  },
+} as const;
+
 /**
  * 词 → kind 的唯一映射表。cjk 词按子串匹配；latin 词按单词边界匹配（大小写不敏感），
  * 所以 repay / payload 不命中。接受的误拦：PayPal 式的 "Pay with …" 等含独立 pay 词的按钮。
@@ -19,9 +28,9 @@ export const CUA_SENSITIVE_BUTTON_WORDS: ReadonlyArray<{
   cjk: readonly string[];
   latin: readonly string[];
 }> = [
-  { kind: 'payment', cjk: ['支付', '付款', '结算', '提交订单'], latin: ['pay', 'checkout'] },
-  { kind: 'verification_code', cjk: ['验证码'], latin: ['verification', '2FA', 'OTP'] },
-  { kind: 'password', cjk: ['密码'], latin: ['password'] },
+  { kind: 'payment', cjk: sensitiveButtonCopy.zh.payment, latin: ['pay', 'checkout'] },
+  { kind: 'verification_code', cjk: sensitiveButtonCopy.zh.verification_code, latin: ['verification', '2FA', 'OTP'] },
+  { kind: 'password', cjk: sensitiveButtonCopy.zh.password, latin: ['password'] },
   { kind: 'irreversible', cjk: irreversibleButtonWordsZh, latin: ['send', 'delete', 'submit'] },
 ];
 
@@ -37,6 +46,8 @@ export const CUA_IRREVERSIBLE_GRACE_MS = 3000;
 
 /** How long a teaching mark stays up before it clears itself. */
 export const SCREEN_ANNOTATION_DURATION_MS = 5000;
+/** Both desktop observation paths expire the evidence used to place a mark. */
+export const CUA_OBSERVATION_TTL_MS = 120_000;
 /** How long the host waits for the desktop shell to confirm the mark was drawn. */
 export const SCREEN_ANNOTATION_ACK_MS = 3000;
 /** One short instruction, counted in Unicode scalars. */

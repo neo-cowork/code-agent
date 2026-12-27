@@ -11,10 +11,15 @@ import { useI18n } from '../../../../hooks/useI18n';
 import { UnsentDraftNotice } from './UnsentDraftNotice';
 import type { OfflinePendingSendStatus } from './useOfflinePendingSend';
 
-interface DraftNoticeView {
+interface DraftNoticeRow {
   preview: string;
   attachmentNames: string[];
   droppedNames: string[];
+}
+
+interface DraftNoticeView extends DraftNoticeRow {
+  items?: DraftNoticeRow[];
+  selectRow?: (index: number) => void;
 }
 
 function OfflinePendingSendStrip({
@@ -92,13 +97,25 @@ export function ComposerDraftNotices({
     );
   }
   if (!draftNotice || suppressGenericDraftNotice) return null;
+  const rows = draftNotice.items?.length ? draftNotice.items.slice(0, 2) : [draftNotice];
   return (
-    <UnsentDraftNotice
-      preview={draftNotice.preview}
-      attachmentNames={draftNotice.attachmentNames}
-      droppedNames={draftNotice.droppedNames}
-      onPutBack={onPutBackDraft}
-      onDiscard={onDiscardDraft}
-    />
+    <>
+      {rows.map((row, index) => (
+        <UnsentDraftNotice
+          key={`${index}:${row.preview}:${row.attachmentNames.join(',')}:${row.droppedNames.join(',')}`}
+          preview={row.preview}
+          attachmentNames={row.attachmentNames}
+          droppedNames={row.droppedNames}
+          onPutBack={() => {
+            draftNotice.selectRow?.(index);
+            onPutBackDraft();
+          }}
+          onDiscard={() => {
+            draftNotice.selectRow?.(index);
+            onDiscardDraft();
+          }}
+        />
+      ))}
+    </>
   );
 }

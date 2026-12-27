@@ -143,3 +143,48 @@ describe('resolveStoppedTaskOutcome unfinished-opener conclusion', () => {
     expect(outcome.notice).toBeTruthy();
   });
 });
+
+it.each([
+  { status: 'completed', detail: '', stepCap: { max: 8 } },
+  { status: 'completed', detail: '' },
+  { status: 'completed', detail: '半句话 [连接中断]' },
+  { status: 'failed', detail: 'first-byte timeout' },
+] as const)('asks for a check before continuing whenever a click or key press was already sent (%o)', (input) => {
+  for (const locale of ['zh', 'en'] as const) {
+    const [label, check, next] = locale === 'zh'
+      ? ['按下 Return 键', '请先看一下目标窗口或页面', '回复「继续」']
+      : ['pressed Return', 'check the target window or page first', 'reply "continue"'];
+    const { notice = '' } = resolveStoppedTaskOutcome({ ...input, lastUrl: PAGE, sentActions: { labels: [label], locale } });
+    expect(notice).toContain(label);
+    expect(notice).toContain(PAGE);
+    expect(notice.indexOf(check)).toBeGreaterThan(-1);
+    expect(notice.indexOf(next)).toBeGreaterThan(notice.indexOf(check));
+    expect(notice).not.toMatch(/让它重试|让它接着做/);
+    if (locale === 'en') {
+      expect(notice).not.toMatch(/\p{Script=Han}/u);
+      expect(notice).toContain('stepCap' in input ? 'used all 8 of its steps' : input.status === 'failed' ? 'it ran too long' : 'without a final result');
+    }
+  }
+});
+
+it.each([
+  ['任务失败率已降到 0%，报告已交付。', 'completed'],
+  ['抓取失败的页面已经全部重试成功。', 'completed'],
+  ['上次成功了，但这次提交失败了。', 'failed'],
+  ['任务失败，文件没有生成。', 'failed'],
+  ['任务失败：上次登录已过期', 'failed'],
+  ['无法打开之前的链接', 'failed'],
+  ['无法获取上次保存的报表', 'failed'],
+  ['任务失败是因为上次登录已过期', 'failed'],
+  ['任务失败的原因是网站要求登录', 'failed'],
+  ['任务失败，上次登录已过期', 'failed'],
+  ['任务未完成，已修复 2 个问题，还剩 3 个', 'failed'],
+  ['任务失败，登录问题已解决，但提交按钮点不了', 'failed'],
+  ['抓取失败因为网站要求登录', 'failed'],
+  ['任务失败原因：网站要求登录', 'failed'],
+  ['任务失败原因已修复，结果已交付', 'completed'],
+  ['抓取失败（HTTP 403）', 'failed'],
+  ['第一次提交失败了，重试后已恢复', 'completed'],
+])('scopes a terminal claim to the current result: %s', (detail, expected) => {
+  expect(resolveStoppedTaskOutcome({ status: 'completed', detail, requestedFileDelivered: detail.includes('交付') }).status).toBe(expected);
+});

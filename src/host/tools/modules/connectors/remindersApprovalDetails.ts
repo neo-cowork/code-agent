@@ -2,7 +2,16 @@
 // 必须在工具执行前那唯一一次审批里补上。更新只补模型未传的字段，并记在
 // calendarApprovalSnapshotFields 上，确认修改时不会把查出来的旧值写回去。
 // 删除始终以查到的标题和时间为准。找不到（或删除时任何查询失败）则抛出，调用方不弹卡。
+// macOS 授权框还没人回答时两者都原样抛出，由 remindersAwaitingPermissionResult 收尾。
+import { getHostConnectorCopy } from '../../../../shared/i18n/hostConnectorCopy';
+import { getHostUiLocale } from '../../../config/hostUiLocale';
 import { getConnectorRegistry } from '../../../connectors';
+import { AwaitingAutomationPermission } from '../../../connectors/native/appleScriptFailure';
+import { createLogger } from '../../../services/infra/logger';
+import type { ToolExecutionResult } from '../../types';
+import { appleScriptFailureForDisplay, describeAppleScriptWriteFailure } from './appleScriptWriteFailure';
+
+const logger = createLogger('RemindersApprovalDetails');
 
 const NOT_FOUND = /-1728|can['’]t get|\bnot found\b/i;
 const NOT_FOUND_MESSAGE = 'No reminder matches that list and reminder_id. Call reminders list_reminders again and use the id it returns.';
@@ -33,6 +42,23 @@ export function remindersUpdateNoChangeError(args: Record<string, unknown>): str
     + 'remind_at_ms (Unix milliseconds) or clear_remind_at=true. Unrecognised fields are ignored.';
 }
 
+/**
+ * The lookup used up the one permission wait of this call: stop before any approval card, with the same
+ * failure the tool itself reports. A card here would lead to a second wait once the user approves it.
+ */
+export function remindersAwaitingPermissionResult(toolName: string, error: unknown): ToolExecutionResult | null {
+  if (!(error instanceof AwaitingAutomationPermission)) return null;
+  const locale = getHostUiLocale();
+  return {
+    success: false,
+    error: describeAppleScriptWriteFailure('Reminders', 'Reminders lookup failed', error, logger, toolName),
+    ...(locale === 'en'
+      ? { userMessage: appleScriptFailureForDisplay(error, 'Reminders', getHostConnectorCopy(locale).appleScriptFailure, error.code) }
+      : {}),
+    metadata: { code: error.code, connector: 'reminders' },
+  };
+}
+
 export async function remindersApprovalDetails(
   toolName: string,
   params: Record<string, unknown>,
@@ -60,6 +86,7 @@ export async function remindersApprovalDetails(
     }
     return details;
   } catch (error) {
+    if (error instanceof AwaitingAutomationPermission) throw error;
     if (error instanceof Error && (error.message === NOT_FOUND_MESSAGE || error.message === DELETE_LOOKUP_FAILED)) throw error;
     const notFound = reminderLookupNotFound(error);
     if (notFound || toolName === 'reminders_delete') {

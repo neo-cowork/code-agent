@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it, vi } from 'vitest';
-import { accessibilityProbe, automationProbe, inputMonitoringProbe, screenRecordingProbe } from '../../../../../src/host/permissions/envAssist/probes/passiveProbes';
+import { accessibilityProbe, automationProbe, inputMonitoringProbe, remindersDataAccess, screenRecordingProbe } from '../../../../../src/host/permissions/envAssist/probes/passiveProbes';
+import { createShellPassiveBridge } from '../../../../../src/host/permissions/envAssist/probes/shellPassiveBridge';
 import type { PassiveBridge, PromptingBridge } from '../../../../../src/host/permissions/envAssist/probes/types';
 import * as grants from '../../../../../src/host/permissions/envAssist/grants/requestGrant';
 import { registerEnvAssistHandlers } from '../../../../../src/host/ipc/envAssist.ipc';
@@ -52,6 +53,16 @@ const factories = {
 };
 
 describe('diagnosis never prompts', () => {
+  // EKAuthorizationStatus values, plus answers a different shell version could give.
+  it.each([
+    [{ status: 0 }, 'undecided'], [{ status: 1 }, 'refused'], [{ status: 2 }, 'refused'], [{ status: 3 }, 'granted'], [{ status: 4 }, 'refused'],
+    [{ status: 9 }, 'unavailable'], [{}, 'unavailable'], [undefined, 'unavailable'],
+  ])('reminders data %j → %s, over the passive route only', async (answer, expected) => {
+    const post = vi.fn(async () => answer);
+    await expect(remindersDataAccess(createShellPassiveBridge({ post } as never))).resolves.toBe(expected);
+    expect(post.mock.calls).toEqual([['/v1/passive/reminders']]);
+  });
+
   for (const [name, factory] of Object.entries(factories)) {
     if (name === 'input_monitoring') {
       it.each(iohidFixtures)('input_monitoring × iohid($iohid) → prompting calls = 0', async ({ iohid, status }) => {

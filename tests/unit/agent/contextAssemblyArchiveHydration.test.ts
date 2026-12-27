@@ -103,6 +103,25 @@ describe('applyArchiveHydration', () => {
     expect(hydrated[1].content).toContain(archive!.archiveRef.artifactId);
   });
 
+  it('hydrates an archive written by a tool context without a session', () => {
+    const archive = spillToolResultArchive({
+      content: 'SESSIONLESS RAW OUTPUT',
+      toolName: 'Bash',
+      sessionId: 'protocol-unknown',
+      toolCallId: 'call-sessionless',
+    });
+    expect(archive).not.toBeNull();
+
+    const hydrated = applyArchiveHydration(
+      [makeEntry('user-1', 'user', `复查 ${archive!.archiveRef.artifactId} 的完整输出`)],
+      new CompressionState(),
+      'protocol-unknown',
+    );
+
+    expect(hydrated).toHaveLength(2);
+    expect(hydrated[1].content).toContain('SESSIONLESS RAW OUTPUT');
+  });
+
   it('hydrates only the latest archive for generic raw-evidence requests', () => {
     const older = spillToolResultArchive({
       content: 'OLDER OUTPUT',

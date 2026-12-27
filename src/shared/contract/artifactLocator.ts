@@ -125,6 +125,38 @@ export function slideIndexFromPartName(slidePartName: string): number | null {
   return Number(matched[1]) - 1;
 }
 
+// Diagnostics used when the validator rejects malformed input.
+const artifactLocatorDiagnostic = {
+  zh: {
+    missingPath: 'artifact.filePath 缺失',
+    pathIsUrl: (filePath: string) => `artifact.filePath 是 URL，不可编辑：${filePath}`,
+    relativePath: (filePath: string) => `artifact.filePath 不是绝对路径：${filePath}`,
+    nonlocalPath: (filePath: string) => `artifact.filePath 不是本地路径：${filePath}`,
+    targetNotObject: 'target 不是对象',
+    wrongTargetKind: (kind: string, expectedKind: string) => `target.kind=${kind} 与产物 kind 不匹配（应为 ${expectedKind}）`,
+    missingSheetName: 'sheet-range 缺少 sheetName',
+    badRange: (a1: string) => `sheet-range 的 a1 非法：${a1}`,
+    badDisplayIndex: 'ppt-slide 的 displayIndex 非法',
+    missingRelationship: 'ppt-slide 缺少 relationshipId',
+    badSlidePart: (slidePartName: string) => `ppt-slide 的 slidePartName 非法：${slidePartName}`,
+    missingSlideFingerprint: 'ppt-slide 缺少 textFingerprint',
+    badDocumentPart: (partName: string) => `docx-paragraph 的 partName 非法：${partName}`,
+    badParagraphIndex: 'docx-paragraph 的 paragraphIndex 非法',
+    missingParagraphFingerprint: 'docx-paragraph 缺少 textFingerprint',
+    badAdjacentFingerprint: (key: string) => `docx-paragraph 的 ${key} 非法`,
+    notObject: 'locator 不是对象',
+    badVersion: (version: string) => `locator.version 不是 1：${version}`,
+    artifactNotObject: 'locator.artifact 不是对象',
+    badArtifactKind: (kind: string) => `artifact.kind 非法：${kind}`,
+    missingRevision: 'artifact.revision 缺失',
+    badAlgorithm: (algorithm: string) => `revision.algorithm 非法：${algorithm}`,
+    badRevisionValue: 'revision.value 不是 64 位 sha256 十六进制',
+    missingDisplay: 'locator.display 缺失',
+    missingDisplayLabel: 'display.label 缺失',
+    badExcerpt: 'display.excerpt 非法',
+  },
+};
+
 /**
  * 公共不变量 1：filePath 必须解析为本地源文件。
  *
@@ -135,45 +167,45 @@ export function slideIndexFromPartName(slidePartName: string): number | null {
  *   scheme，前两道都放行。这一条是写测试时用变异验证撞出来的真洞，不是凑数。
  */
 function validateLocalFilePath(filePath: unknown): string | null {
-  if (!nonEmptyString(filePath)) return 'artifact.filePath 缺失';
-  if (URL_SCHEME.test(filePath)) return `artifact.filePath 是 URL，不可编辑：${filePath}`;
-  if (!filePath.startsWith('/')) return `artifact.filePath 不是绝对路径：${filePath}`;
-  if (filePath.startsWith('//')) return `artifact.filePath 不是本地路径：${filePath}`;
+  if (!nonEmptyString(filePath)) return artifactLocatorDiagnostic.zh.missingPath;
+  if (URL_SCHEME.test(filePath)) return artifactLocatorDiagnostic.zh.pathIsUrl(filePath);
+  if (!filePath.startsWith('/')) return artifactLocatorDiagnostic.zh.relativePath(filePath);
+  if (filePath.startsWith('//')) return artifactLocatorDiagnostic.zh.nonlocalPath(filePath);
   return null;
 }
 
 function validateTarget(target: unknown, expectedKind: ArtifactLocatorTarget['kind']): string | null {
-  if (!isRecord(target)) return 'target 不是对象';
+  if (!isRecord(target)) return artifactLocatorDiagnostic.zh.targetNotObject;
   if (target.kind !== expectedKind) {
-    return `target.kind=${String(target.kind)} 与产物 kind 不匹配（应为 ${expectedKind}）`;
+    return artifactLocatorDiagnostic.zh.wrongTargetKind(String(target.kind), expectedKind);
   }
 
   switch (expectedKind) {
     case 'sheet-range': {
-      if (!nonEmptyString(target.sheetName)) return 'sheet-range 缺少 sheetName';
+      if (!nonEmptyString(target.sheetName)) return artifactLocatorDiagnostic.zh.missingSheetName;
       if (!nonEmptyString(target.a1) || !A1_REF.test(target.a1)) {
-        return `sheet-range 的 a1 非法：${String(target.a1)}`;
+        return artifactLocatorDiagnostic.zh.badRange(String(target.a1));
       }
       return null;
     }
     case 'ppt-slide': {
-      if (!isIndex(target.displayIndex)) return 'ppt-slide 的 displayIndex 非法';
-      if (!nonEmptyString(target.relationshipId)) return 'ppt-slide 缺少 relationshipId';
+      if (!isIndex(target.displayIndex)) return artifactLocatorDiagnostic.zh.badDisplayIndex;
+      if (!nonEmptyString(target.relationshipId)) return artifactLocatorDiagnostic.zh.missingRelationship;
       if (!nonEmptyString(target.slidePartName) || slideIndexFromPartName(target.slidePartName) === null) {
-        return `ppt-slide 的 slidePartName 非法：${String(target.slidePartName)}`;
+        return artifactLocatorDiagnostic.zh.badSlidePart(String(target.slidePartName));
       }
-      if (typeof target.textFingerprint !== 'string') return 'ppt-slide 缺少 textFingerprint';
+      if (typeof target.textFingerprint !== 'string') return artifactLocatorDiagnostic.zh.missingSlideFingerprint;
       return null;
     }
     case 'docx-paragraph': {
       if (target.partName !== DOCX_PART_NAME) {
-        return `docx-paragraph 的 partName 非法：${String(target.partName)}`;
+        return artifactLocatorDiagnostic.zh.badDocumentPart(String(target.partName));
       }
-      if (!isIndex(target.paragraphIndex)) return 'docx-paragraph 的 paragraphIndex 非法';
-      if (typeof target.textFingerprint !== 'string') return 'docx-paragraph 缺少 textFingerprint';
+      if (!isIndex(target.paragraphIndex)) return artifactLocatorDiagnostic.zh.badParagraphIndex;
+      if (typeof target.textFingerprint !== 'string') return artifactLocatorDiagnostic.zh.missingParagraphFingerprint;
       for (const key of ['previousTextFingerprint', 'nextTextFingerprint'] as const) {
         if (target[key] !== undefined && typeof target[key] !== 'string') {
-          return `docx-paragraph 的 ${key} 非法`;
+          return artifactLocatorDiagnostic.zh.badAdjacentFingerprint(key);
         }
       }
       return null;
@@ -189,15 +221,15 @@ function validateTarget(target: unknown, expectedKind: ArtifactLocatorTarget['ki
  * 也不拿一个半信半疑的坐标去改人家的文档。
  */
 export function validateArtifactLocatorV1(input: unknown): ArtifactLocatorValidation {
-  if (!isRecord(input)) return fail('locator 不是对象');
-  if (input.version !== 1) return fail(`locator.version 不是 1：${String(input.version)}`);
+  if (!isRecord(input)) return fail(artifactLocatorDiagnostic.zh.notObject);
+  if (input.version !== 1) return fail(artifactLocatorDiagnostic.zh.badVersion(String(input.version)));
 
   const artifact = input.artifact;
-  if (!isRecord(artifact)) return fail('locator.artifact 不是对象');
+  if (!isRecord(artifact)) return fail(artifactLocatorDiagnostic.zh.artifactNotObject);
 
   const kind = artifact.kind;
   if (typeof kind !== 'string' || !(kind in TARGET_KIND_BY_ARTIFACT)) {
-    return fail(`artifact.kind 非法：${String(kind)}`);
+    return fail(artifactLocatorDiagnostic.zh.badArtifactKind(String(kind)));
   }
   const artifactKind = kind as ArtifactKind;
 
@@ -205,20 +237,20 @@ export function validateArtifactLocatorV1(input: unknown): ArtifactLocatorValida
   if (pathError) return fail(pathError);
 
   const revision = artifact.revision;
-  if (!isRecord(revision)) return fail('artifact.revision 缺失');
-  if (revision.algorithm !== 'sha256') return fail(`revision.algorithm 非法：${String(revision.algorithm)}`);
+  if (!isRecord(revision)) return fail(artifactLocatorDiagnostic.zh.missingRevision);
+  if (revision.algorithm !== 'sha256') return fail(artifactLocatorDiagnostic.zh.badAlgorithm(String(revision.algorithm)));
   if (typeof revision.value !== 'string' || !SHA256_HEX.test(revision.value)) {
-    return fail('revision.value 不是 64 位 sha256 十六进制');
+    return fail(artifactLocatorDiagnostic.zh.badRevisionValue);
   }
 
   const targetError = validateTarget(input.target, TARGET_KIND_BY_ARTIFACT[artifactKind]);
   if (targetError) return fail(targetError);
 
   const display = input.display;
-  if (!isRecord(display)) return fail('locator.display 缺失');
-  if (!nonEmptyString(display.label)) return fail('display.label 缺失');
+  if (!isRecord(display)) return fail(artifactLocatorDiagnostic.zh.missingDisplay);
+  if (!nonEmptyString(display.label)) return fail(artifactLocatorDiagnostic.zh.missingDisplayLabel);
   if (display.excerpt !== undefined && typeof display.excerpt !== 'string') {
-    return fail('display.excerpt 非法');
+    return fail(artifactLocatorDiagnostic.zh.badExcerpt);
   }
 
   return { ok: true, locator: input as unknown as ArtifactLocatorV1 };

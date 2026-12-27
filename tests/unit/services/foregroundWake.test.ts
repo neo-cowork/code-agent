@@ -12,6 +12,7 @@ import * as brain from '../../../src/host/app/sessionCommandCenterBrain';
 import { ToolExecutor } from '../../../src/host/tools/toolExecutor';
 import { getProtocolRegistry } from '../../../src/host/tools/protocolRegistry';
 import { logger } from '../../../src/host/services/infra/logger';
+import { getConfigService } from '../../../src/host/services/core/configService';
 import { narrowToolNamesByRunPolicy } from '../../../src/host/tools/runToolPolicy';
 
 // N-FIX-BG-WAKE-TURN-KEEPS-EDIT-WRITE：隐藏唤醒轮（无用户消息）不得携带的写入/生成/派发面
@@ -1301,5 +1302,329 @@ describe('foreground task-result wake', () => {
     } finally {
       fs.rmSync(tempDir, { recursive: true, force: true });
     }
+  });
+
+  describe('explicit reply-language instruction on wake prompts', () => {
+    const EN_RULE_CORE = 'Reply only in English, once; do not add a translation';
+    const ZH_RULE_CORE = '只用中文回复一次，不要附带其他语言翻译';
+
+    it('appends the English reply-language sentence on the resultDisplayText branch for an English request', async () => {
+      const deps = dependencies({
+        loadSession: vi.fn(async () => ({
+          ...session,
+          messages: [{ id: 'user-en-display', role: 'user' as const, content: 'Please summarize trip-notes.md for me.', timestamp: 1 }],
+        })),
+      });
+      // Non-delete task with resultDisplayText set so it reaches sendMessage instead of the fixed delete receipt.
+      await createForegroundWake(deps)({
+        ...task('task-en-display'),
+        createdAt: 2,
+        resultDisplayText: 'Summary written to trip-summary.md.',
+      }, 'completed');
+
+      expect(sendMessage).toHaveBeenCalledTimes(1);
+      const [prompt] = sendMessage.mock.calls[0] as [string];
+      expect(prompt.startsWith('后台任务 报告 已完成，结果摘要：')).toBe(true);
+      expect(prompt).toContain(EN_RULE_CORE);
+      expect(prompt).toContain('Settings');
+      expect(prompt).not.toContain(ZH_RULE_CORE);
+    });
+
+    it('appends the English reply-language sentence on the general branch for an English request', async () => {
+      const deps = dependencies({
+        loadSession: vi.fn(async () => ({
+          ...session,
+          messages: [{ id: 'user-en-general', role: 'user' as const, content: 'Use delegate_task to read trip-notes.md in the background and summarize it.', timestamp: 1 }],
+        })),
+      });
+      await createForegroundWake(deps)({ ...task('task-en-general'), createdAt: 2 }, 'completed');
+
+      expect(sendMessage).toHaveBeenCalledTimes(1);
+      const [prompt] = sendMessage.mock.calls[0] as [string];
+      expect(prompt.startsWith('后台任务 报告 已完成，结果摘要：')).toBe(true);
+      expect(prompt).toContain(EN_RULE_CORE);
+      expect(prompt).toContain('Settings');
+      expect(prompt).not.toContain(ZH_RULE_CORE);
+    });
+
+    it('appends only the Chinese reply-language sentence for a Chinese request', async () => {
+      const deps = dependencies({
+        loadSession: vi.fn(async () => ({
+          ...session,
+          messages: [{ id: 'user-zh', role: 'user' as const, content: '帮我在后台整理一下 trip-notes.md 的要点。', timestamp: 1 }],
+        })),
+      });
+      await createForegroundWake(deps)({ ...task('task-zh'), createdAt: 2 }, 'completed');
+
+      expect(sendMessage).toHaveBeenCalledTimes(1);
+      const [prompt] = sendMessage.mock.calls[0] as [string];
+      expect(prompt.startsWith('后台任务 报告 已完成，结果摘要：')).toBe(true);
+      expect(prompt).toContain(ZH_RULE_CORE);
+      expect(prompt).toContain('设置');
+      expect(prompt).not.toContain(EN_RULE_CORE);
+    });
+
+    it('ignores a later hidden Chinese wake message (isMeta) when choosing the reply language', async () => {
+      const deps = dependencies({
+        loadSession: vi.fn(async () => ({
+          ...session,
+          messages: [
+            { id: 'user-en-real', role: 'user' as const, content: 'Delete draft-2.txt, I do not need it any more.', timestamp: 1 },
+            { id: 'wake-zh-meta', role: 'user' as const, isMeta: true, content: '后台任务 报告 已完成，结果摘要：已完成整理。', timestamp: 2 },
+          ],
+        })),
+      });
+      await createForegroundWake(deps)({ ...task('task-after-meta-wake'), createdAt: 5 }, 'completed');
+
+      expect(sendMessage).toHaveBeenCalledTimes(1);
+      const [prompt] = sendMessage.mock.calls[0] as [string];
+      expect(prompt).toContain(EN_RULE_CORE);
+      expect(prompt).not.toContain(ZH_RULE_CORE);
+    });
+
+    it('ignores a wake-shaped Chinese message that lost its hidden flag when choosing the reply language', async () => {
+      const deps = dependencies({
+        loadSession: vi.fn(async () => ({
+          ...session,
+          messages: [
+            { id: 'user-en-real', role: 'user' as const, content: 'Delete draft-2.txt, I do not need it any more.', timestamp: 1 },
+            { id: 'wake-zh-unflagged', role: 'user' as const, content: '后台任务 报告 已完成，结果摘要：已完成整理。', timestamp: 2 },
+          ],
+        })),
+      });
+      await createForegroundWake(deps)({ ...task('task-after-unflagged-wake'), createdAt: 5 }, 'completed');
+
+      expect(sendMessage).toHaveBeenCalledTimes(1);
+      const [prompt] = sendMessage.mock.calls[0] as [string];
+      expect(prompt).toContain(EN_RULE_CORE);
+      expect(prompt).not.toContain(ZH_RULE_CORE);
+    });
+
+    it('falls back to the UI locale when the user request has no detectable language', async () => {
+      const configService = getConfigService();
+      const baseSettings = configService.getSettings();
+      const spy = vi.spyOn(configService, 'getSettings');
+      try {
+        for (const uiLanguage of ['en', 'zh'] as const) {
+          sendMessage.mockClear();
+          spy.mockReturnValue({
+            ...baseSettings,
+            ui: { ...baseSettings.ui, language: uiLanguage },
+          });
+          const deps = dependencies({
+            loadSession: vi.fn(async () => ({
+              ...session,
+              messages: [{ id: `user-neutral-${uiLanguage}`, role: 'user' as const, content: '12345 👍', timestamp: 1 }],
+            })),
+          });
+          await createForegroundWake(deps)({ ...task(`task-ui-${uiLanguage}`), createdAt: 2 }, 'completed');
+
+          expect(sendMessage).toHaveBeenCalledTimes(1);
+          const [prompt] = sendMessage.mock.calls[0] as [string];
+          if (uiLanguage === 'en') {
+            expect(prompt).toContain(EN_RULE_CORE);
+            expect(prompt).not.toContain(ZH_RULE_CORE);
+          } else {
+            expect(prompt).toContain(ZH_RULE_CORE);
+            expect(prompt).not.toContain(EN_RULE_CORE);
+          }
+        }
+      } finally {
+        spy.mockRestore();
+      }
+    });
+
+    // PR#5352 I1：设置里的常驻回复语言偏好不是无条件优先。用户本次明确指定的回复语言排在它前面，
+    // 与 user-stated-preferences 的「follow them in every chat unless the current message asks otherwise」同口径。
+    const EN_EXPLICIT = "if the user's own message that started this task (not this background-task notice) explicitly asks for a specific reply language, or the user earlier gave a standing reply-language instruction in this conversation that still applies, use that language";
+    const EN_EXPIRED = 'a one-time request made for an earlier reply does not count';
+    const EN_SAVED = 'otherwise, if the user saved a reply-language preference in Settings, use that preference';
+    const ZH_EXPLICIT = '用户发起这项任务的那条消息（不是这条后台任务通知）里明确指定了回复语言，或者用户在本次对话里提过仍然有效的长期回复语言要求的，用那种语言';
+    const ZH_EXPIRED = '只针对之前某一次回复的要求不算';
+    const ZH_SAVED = '否则用户在设置里保存了回复语言偏好的，用该偏好';
+    // 上一版把例外写成「整个对话里最近一次指定的语言」，已经过期的单次要求会压过设置偏好。
+    const CONVERSATION_WIDE = ['use the language they asked for most recently', '用最近一次指定的语言'];
+
+    it.each([
+      {
+        name: 'English request that says "Reply in English"',
+        request: 'Reply in English. Use delegate_task to read trip-notes.md in the background and summarize it.',
+        core: EN_RULE_CORE, otherCore: ZH_RULE_CORE, explicit: EN_EXPLICIT, expired: EN_EXPIRED, saved: EN_SAVED,
+      },
+      {
+        name: 'Chinese request that says 请用英文回复 (host names English from the directive)',
+        request: '请用英文回复。帮我在后台整理一下 trip-notes.md 的要点。',
+        core: EN_RULE_CORE, otherCore: ZH_RULE_CORE, explicit: EN_EXPLICIT, expired: EN_EXPIRED, saved: EN_SAVED,
+      },
+      {
+        name: 'Chinese request whose language ask the host detector does not recognise',
+        request: '帮我在后台整理一下 trip-notes.md 的要点，汇报的时候写成英语。',
+        core: ZH_RULE_CORE, otherCore: EN_RULE_CORE, explicit: ZH_EXPLICIT, expired: ZH_EXPIRED, saved: ZH_SAVED,
+      },
+    ])('ranks an explicit reply-language request above the saved Settings preference on both branches: $name', async ({ request, core, otherCore, explicit, expired, saved }) => {
+      for (const [index, resultDisplayText] of [undefined, 'Summary written to trip-summary.md.'].entries()) {
+        sendMessage.mockClear();
+        const deps = dependencies({
+          loadSession: vi.fn(async () => ({
+            ...session,
+            messages: [{ id: `user-explicit-${index}`, role: 'user' as const, content: request, timestamp: 1 }],
+          })),
+        });
+        await createForegroundWake(deps)({
+          ...task(`task-explicit-language-${index}`),
+          createdAt: 2,
+          ...(resultDisplayText === undefined ? {} : { resultDisplayText }),
+        }, 'completed');
+
+        expect(sendMessage).toHaveBeenCalledTimes(1);
+        const [prompt] = sendMessage.mock.calls[0] as [string];
+        expect(prompt).toContain(core);
+        expect(prompt).not.toContain(otherCore);
+        expect(prompt).toContain(explicit);
+        expect(prompt).toContain(saved);
+        // 先后即优先级：本次明确指定在前，设置偏好只在「否则」之后生效。
+        expect(prompt.indexOf(core)).toBeLessThan(prompt.indexOf(explicit));
+        expect(prompt.indexOf(explicit)).toBeLessThan(prompt.indexOf(saved));
+        expect(prompt.indexOf(explicit)).toBeLessThan(prompt.indexOf(expired));
+        expect(prompt.indexOf(expired)).toBeLessThan(prompt.indexOf(saved));
+        // 旧句式把设置偏好写成无条件优先。
+        expect(prompt).not.toContain('that preference takes priority');
+        expect(prompt).not.toContain('以该偏好为准');
+        for (const wording of CONVERSATION_WIDE) expect(prompt).not.toContain(wording);
+      }
+    });
+
+    // r4 裁定：请求里没有指定回复语言时，设置里保存的回复语言偏好排在按这句话识别出的语言之前。
+    // 两个分支的通知都先点名识别出的语言，再以设置偏好这条例外收尾；这条例外不能被拿掉。
+    // 上面三条不指定语言的用例只查了「Settings」「设置」两个词，通用分支的长指令里本来就有「设置」。
+    it.each([
+      {
+        name: 'English request',
+        request: 'Use delegate_task to read trip-notes.md in the background and write a three-bullet summary to trip-summary.md.',
+        core: EN_RULE_CORE, otherCore: ZH_RULE_CORE, saved: EN_SAVED, tail: `${EN_SAVED}.`,
+      },
+      {
+        name: 'Chinese request',
+        request: '帮我在后台整理一下 trip-notes.md 的要点。',
+        core: ZH_RULE_CORE, otherCore: EN_RULE_CORE, saved: ZH_SAVED, tail: `${ZH_SAVED}。`,
+      },
+    ])('keeps the saved Settings preference above the detected request language when the request names no reply language: $name', async ({ request, core, otherCore, saved, tail }) => {
+      for (const [index, resultDisplayText] of [undefined, 'Summary written to trip-summary.md.'].entries()) {
+        sendMessage.mockClear();
+        const deps = dependencies({
+          loadSession: vi.fn(async () => ({
+            ...session,
+            messages: [{ id: `user-no-named-language-${index}`, role: 'user' as const, content: request, timestamp: 1 }],
+          })),
+        });
+        await createForegroundWake(deps)({
+          ...task(`task-no-named-language-${index}`),
+          createdAt: 2,
+          ...(resultDisplayText === undefined ? {} : { resultDisplayText }),
+        }, 'completed');
+
+        expect(sendMessage).toHaveBeenCalledTimes(1);
+        const [prompt] = sendMessage.mock.calls[0] as [string];
+        expect(prompt).toContain(core);
+        expect(prompt).not.toContain(otherCore);
+        expect(prompt.indexOf(core)).toBeLessThan(prompt.indexOf(saved));
+        expect(prompt.endsWith(tail)).toBe(true);
+      }
+    });
+
+    // 跨任务：上一项任务里只要求过一次的语言不带到下一项任务。宿主点名的语言取自发起本任务的那条消息，
+    // 句子里的例外也只认这条消息和仍有效的长期要求，过期的单次要求排在设置偏好之后。
+    it.each([
+      {
+        name: 'earlier task asked for English once, this task is a plain Chinese request',
+        earlier: 'Reply in English just this once. Use delegate_task to read trip-notes.md in the background and summarize it.',
+        current: '帮我在后台把 trip-notes.md 的要点再整理一份。',
+        core: ZH_RULE_CORE, otherCore: EN_RULE_CORE, explicit: ZH_EXPLICIT, expired: ZH_EXPIRED, saved: ZH_SAVED,
+      },
+      {
+        name: 'earlier task asked for Chinese once, this task is a plain English request',
+        earlier: '这一次请用中文回复。帮我在后台整理一下 trip-notes.md 的要点。',
+        current: 'Use delegate_task to read trip-notes.md in the background and summarize it again.',
+        core: EN_RULE_CORE, otherCore: ZH_RULE_CORE, explicit: EN_EXPLICIT, expired: EN_EXPIRED, saved: EN_SAVED,
+      },
+    ])('does not carry a one-time reply-language request from an earlier task into this task: $name', async ({ earlier, current, core, otherCore, explicit, expired, saved }) => {
+      const deps = dependencies({
+        loadSession: vi.fn(async () => ({
+          ...session,
+          messages: [
+            { id: 'user-earlier-task', role: 'user' as const, content: earlier, timestamp: 1 },
+            { id: 'wake-earlier-task', role: 'user' as const, isMeta: true, content: '后台任务 报告 已完成，结果摘要：已完成整理。', timestamp: 2 },
+            { id: 'assistant-earlier-report', role: 'assistant' as const, content: 'Done.', timestamp: 3 },
+            { id: 'user-current-task', role: 'user' as const, content: current, timestamp: 4 },
+          ],
+        })),
+      });
+      await createForegroundWake(deps)({ ...task('task-after-one-time-request'), createdAt: 5 }, 'completed');
+
+      expect(sendMessage).toHaveBeenCalledTimes(1);
+      const [prompt] = sendMessage.mock.calls[0] as [string];
+      expect(prompt).toContain(core);
+      expect(prompt).not.toContain(otherCore);
+      expect(prompt).toContain(explicit);
+      expect(prompt).toContain(expired);
+      expect(prompt).toContain(saved);
+      for (const wording of CONVERSATION_WIDE) expect(prompt).not.toContain(wording);
+    });
+
+    // 真跑里出过：存了中文偏好、本次要求英文，汇报正文是英文，末尾链接却写成「打开 trip-summary.md」。
+    // 链接和按钮上的文字要和回复语言一起被直接点名（紧跟在点名的语言后面），两条例外也要写明连链接文字一起换语言。
+    // 只在句末笼统写「整条回复同一种语言」的那一版真跑 10 次仍有 1 次不通过，不能退回去。
+    const EN_LABELS = 'Any link or button label in the reply must be in English as well.';
+    const ZH_LABELS = '回复里如果有链接或按钮，上面的文字也必须是中文。';
+    const EN_LABELS_FOLLOW_EXCEPTIONS = 'each one switches the whole reply, labels included, to that language';
+    const ZH_LABELS_FOLLOW_EXCEPTIONS = '命中任何一种都是整条回复连同链接文字一起改用那种语言';
+
+    it.each([
+      {
+        name: 'English request that says "Reply in English"',
+        request: 'Reply in English. Use delegate_task to read trip-notes.md in the background and write a summary to trip-summary.md.',
+        lead: `${EN_RULE_CORE}. ${EN_LABELS}`, tail: `${EN_SAVED}.`, labels: EN_LABELS, otherLabels: ZH_LABELS, follow: EN_LABELS_FOLLOW_EXCEPTIONS, explicit: EN_EXPLICIT, saved: EN_SAVED,
+      },
+      {
+        name: 'plain Chinese request',
+        request: '帮我在后台把 trip-notes.md 的要点整理到 trip-summary.md。',
+        lead: `${ZH_RULE_CORE}。${ZH_LABELS}`, tail: `${ZH_SAVED}。`, labels: ZH_LABELS, otherLabels: EN_LABELS, follow: ZH_LABELS_FOLLOW_EXCEPTIONS, explicit: ZH_EXPLICIT, saved: ZH_SAVED,
+      },
+    ])('names the reply language for link and button labels on both branches: $name', async ({ request, lead, tail, labels, otherLabels, follow, explicit, saved }) => {
+      for (const [index, resultDisplayText] of [undefined, 'Summary written to trip-summary.md.'].entries()) {
+        sendMessage.mockClear();
+        const deps = dependencies({
+          loadSession: vi.fn(async () => ({
+            ...session,
+            messages: [{ id: `user-labels-${index}`, role: 'user' as const, content: request, timestamp: 1 }],
+          })),
+        });
+        await createForegroundWake(deps)({
+          ...task(`task-link-labels-${index}`),
+          createdAt: 2,
+          ...(resultDisplayText === undefined ? {} : { resultDisplayText }),
+        }, 'completed');
+
+        expect(sendMessage).toHaveBeenCalledTimes(1);
+        const [prompt] = sendMessage.mock.calls[0] as [string];
+        expect(prompt).toContain(labels);
+        expect(prompt).not.toContain(otherLabels);
+        // 链接文字的语言紧跟在点名的语言后面、排在例外之前；例外写明连链接文字一起换。
+        expect(prompt).toContain(lead);
+        expect(prompt.indexOf(labels)).toBeLessThan(prompt.indexOf(follow));
+        expect(prompt.indexOf(follow)).toBeGreaterThan(-1);
+        expect(prompt.indexOf(follow)).toBeLessThan(prompt.indexOf(explicit));
+        expect(prompt.indexOf(explicit)).toBeLessThan(prompt.indexOf(saved));
+        // 语言句仍在通知末尾，任务名开头不变。
+        expect(prompt.startsWith('后台任务 报告 已完成，结果摘要：')).toBe(true);
+        expect(prompt.endsWith(tail)).toBe(true);
+        // 上一版把这句放在句末、不点名语言。
+        expect(prompt).not.toContain('Whichever language applies');
+        expect(prompt).not.toContain('不论最后用哪种语言');
+        // 带例子的那一版会让模型在大多数汇报里主动加链接（真跑 25 次里 18 次），语言句不举链接文字的例子。
+        expect(prompt).not.toContain('Open notes.md');
+        expect(prompt).not.toContain('打开 notes.md');
+      }
+    });
   });
 });

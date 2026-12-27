@@ -45,6 +45,7 @@ function execFileStub(
 
   if (options.timeout !== undefined && delayMs >= options.timeout) {
     setTimeout(() => {
+      plan.onSettle?.();
       cb(
         Object.assign(new Error(`Command failed: osascript ${args.join(' ')}`), {
           killed: true,
@@ -210,7 +211,8 @@ describe('mail get_status after Automation grant through real protocol dispatch'
   it.each(paths)('%s keeps non-granted timeout as retry guidance (never reconnect) and promotes timeout -> granted passively', async (path) => {
     vi.useFakeTimers();
     seam.automationCode = -1744;
-    seam.script = { delayMs: APPLE_EVENTS_PERMISSION_PROMPT_TIMEOUT_MS + 5_000 };
+    // No affirmative evidence of a still-unanswered dialog after the kill: keep the ordinary timeout path.
+    seam.script = { delayMs: APPLE_EVENTS_PERMISSION_PROMPT_TIMEOUT_MS + 5_000, onSettle: () => { seam.automationCode = -600; } };
 
     const probeErr = mailConnector.execute('probe_access', {}).then(
       () => null,
@@ -246,6 +248,19 @@ describe('mail get_status after Automation grant through real protocol dispatch'
     expect(promoted.output).toContain('Mail is connected.');
     expect(String(promoted.metadata?.modelGuidance ?? '')).not.toMatch(/重新连接|Reconnect|Capability Hub|能力中心/);
     expect(seam.observedExec).toEqual([]);
+  });
+
+  it.each(paths)('%s forwards awaiting_permission on a real Mail tool dispatch', async (path) => {
+    vi.useFakeTimers();
+    vi.setSystemTime(Date.UTC(2026, 0, path === 'resolver' ? 1 : 2));
+    seam.automationCode = -1744;
+    seam.script = { delayMs: APPLE_EVENTS_PERMISSION_PROMPT_TIMEOUT_MS + 5_000 };
+    const read = dispatchMail(path, { action: 'list_messages', limit: 3 });
+    await vi.advanceTimersByTimeAsync(APPLE_EVENTS_PERMISSION_PROMPT_TIMEOUT_MS);
+    const result = await read;
+    expect(result).toMatchObject({ success: false, metadata: { code: 'awaiting_permission' } });
+    expect(result.error).not.toMatch(/timeout|did not respond|超时|Capability Hub|重新连接/i);
+    expect(seam.observedExec).toEqual([{ cmd: 'osascript', timeout: APPLE_EVENTS_PERMISSION_PROMPT_TIMEOUT_MS }]);
   });
 
   it.each(paths)('%s does not promote an already-granted Mail hang timeout to ready on passive granted refresh', async (path) => {

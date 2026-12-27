@@ -56,6 +56,7 @@ const seam = vi.hoisted(() => ({
 
     if (timeout !== undefined && delayMs >= timeout) {
       setTimeout(() => {
+        plan.onSettle?.();
         cb(
           Object.assign(new Error(`Command failed: osascript ${args.join(' ')}`), {
             killed: true,
@@ -217,6 +218,27 @@ afterEach(() => {
 });
 
 describe('NativeConnectorsSection truthful authorization status via production connector route', () => {
+  it.each(['probe', 'repair_permissions'] as const)('Calendar %s renders the action result without refreshing statuses', async (action) => {
+    await import('../../../src/host/ipc/envAssist.ipc');
+    seam.enabledNative = ['calendar'];
+    seam.calendar = { status: 2, raw: 2, answer: false };
+    wireProductionConnectorRoute();
+    render(React.createElement(NativeConnectorsSection, { presentation: 'grid' }));
+
+    const card = within(await screen.findByTestId('native-connector-card-calendar'));
+    const copy = zh.settings.nativeConnectors;
+    const button = card.getByRole<HTMLButtonElement>('button', { name: copy.actions[action].label });
+    seam.ipcCalls = [];
+    seam.calendar = { status: 99, raw: 99, answer: null };
+    fireEvent.click(button);
+
+    await card.findByText(copy.grid.detailCode.calendar_desktop_only);
+    expect(button.disabled).toBe(false);
+    expect(seam.ipcCalls.map(({ action: calledAction }) => calledAction)).toEqual([
+      action === 'probe' ? 'probe' : 'repairPermission',
+    ]);
+  });
+
   it('① matches Calendar explicit denial badge, reason and Open System Settings button with Mail and Reminders denial while keeping unasked Calendar unchecked', async () => {
     seam.calendar = { status: 2, raw: 2, answer: false };
     seam.automation[AUTOMATION_BUNDLE_IDS.mail] = -1743;
@@ -528,7 +550,7 @@ describe('NativeConnectorsSection truthful authorization status via production c
     expect(seam.observedExec).toEqual([{ cmd: 'osascript', app: 'Mail', timeout: APPLE_EVENTS_PERMISSION_PROMPT_TIMEOUT_MS }]);
   });
 
-  it('③ classifies the first Reminders Don\'t Allow after the 15s ordinary deadline as not_authorized under the dialog budget, contrasting with a true no-answer timeout', async () => {
+  it('③ classifies the first Reminders Don\'t Allow after the 15s ordinary deadline as not_authorized under the dialog budget, contrasting with an unconfirmed timeout', async () => {
     vi.useFakeTimers();
     seam.locale = 'zh';
     seam.enabledNative = ['reminders'];
@@ -572,12 +594,15 @@ describe('NativeConnectorsSection truthful authorization status via production c
     );
     expect(within(deniedCard).getByRole('button', { name: '打开系统设置' })).toBeTruthy();
 
-    // True no-answer timeout control: undecided and unanswered past the full 90s dialog budget.
+    // Ordinary timeout control: after the kill the target is not running, so there is no proof of an unanswered dialog.
     cleanup();
     resetRemindersConnectorReadiness();
     seam.observedExec = [];
     seam.automation[AUTOMATION_BUNDLE_IDS.reminders] = -1744;
-    seam.scripts.Reminders = { delayMs: APPLE_EVENTS_PERMISSION_PROMPT_TIMEOUT_MS + 5_000 };
+    seam.scripts.Reminders = {
+      delayMs: APPLE_EVENTS_PERMISSION_PROMPT_TIMEOUT_MS + 5_000,
+      onSettle: () => { seam.automation[AUTOMATION_BUNDLE_IDS.reminders] = -600; },
+    };
 
     const timeoutResPromise = callRoute('probe', { connectorId: 'reminders' });
     await act(async () => {
