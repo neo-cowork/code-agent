@@ -195,7 +195,7 @@ function tablePairs(lines: string[]): { pairs: Pair[]; rest: string[] } {
 /**
  * 表格行以外的每一句，和它是不是在改口（重报前面说过的数）。改口词和被改的数可以不在同一句：
  * 「更正：」换行写「华北是 301,000 元」、「更正一下。华北是…」——改口词单独成句、后面还没有数字时，
- * 管到紧跟的那句话（可以跨行，中间只隔着同样带改口词的话或没说完的半句）；中间转到「谁最好」的说法上就作废
+ * 管到紧跟的那句话或同一组列表项（可以跨行，中间只隔着没说完的半句）；中间转到「谁最好」的说法上就作废
  * （「经核对无误。卖得最好的是华东 3 月，150,000 元」里后面的数字跟着峰值说，不是重报合计）。
  * month：这句说的数是哪个月的——自己点了月份就是那个月；自己没点、接着点了月份的改口词说的（「更正 3 月的数据：」下一行
  * 「- 华东：150,000 元」）就是改口词点的那个月，这样的数是那个月的明细，不是合计。
@@ -203,22 +203,25 @@ function tablePairs(lines: string[]): { pairs: Pair[]; rest: string[] } {
 function prose(reply: string): Array<{ text: string; corrected: boolean; month: number | null }> {
   const { rest } = tablePairs(normalizeAmounts(reply).split('\n'));
   const out: Array<{ text: string; corrected: boolean; month: number | null }> = [];
-  let pending = false;
-  let carried: number | null = null;
+  // 月份只属于当前更正。标题可跨空行等首项，已开始的列表只延续到相邻的下一项。
+  let pending: { month: number | null; list: boolean } | undefined;
   for (const raw of rest) {
+    if (!raw.trim() && pending?.list) pending = undefined;
     // 「不是 A，而是 B」里被否定掉的 A 不算数；算式「120,000 + 135,000 + 150,000 = 405,000」只留等号后的结果
     const line = raw.replace(NEGATED, '').replace(EXPRESSION, (_m, result: string) => result);
     for (const text of line.split(/[。；;！!？?\n]/)) {
       if (!text.trim()) continue;
       const cue = CORRECTION.test(text);
       const rank = RANK.test(text);
+      const item = /^\s*[-+•·]\s*/.test(text);
+      const hasAmount = amountsIn(text).length > 0;
+      if (rank || (pending?.list && !item) || (cue && !hasAmount)) pending = undefined;
       const own = [...new Set(monthsIn(text).map((m) => m.month))];
-      out.push({ text, corrected: cue || (pending && !rank), month: own.length === 1 ? own[0] ?? null : own.length === 0 && pending ? carried : null });
-      if (rank || amountsIn(text).length > 0) pending = false;
-      else {
-        if (own.length === 1 && (cue || carried === null)) carried = own[0] ?? null;
-        pending = cue || (pending && /[，,；;、—–]$/.test(text.trim()));
-      }
+      const month: number | null = own.length === 1 ? own[0] ?? null : own.length === 0 ? pending?.month ?? null : null;
+      out.push({ text, corrected: cue || !!pending, month });
+      if (!rank && !hasAmount && (cue || (pending && /[，,；;、—–]$/.test(text.trim())))) pending = { month, list: false };
+      else if (pending && item && hasAmount) pending.list = true;
+      else pending = undefined;
     }
   }
   return out;
@@ -545,7 +548,7 @@ type Binding = { at: number; value: string; end?: number };
 // 函数体、类体的范围；cls：这是个类
 type FnBlock = { name: string; from: number; to: number; cls?: boolean };
 // at：正在求值的这个表达式在代码里的位置——变量取的是它之前最近的一次赋值；text：换过字符串的代码本身；fns：函数体（参数要到调用点上去求值）
-type Scope = { lang: Lang; cwd: string; args: string[]; literals: Literal[]; bindings: Map<string, Binding[]>; depth: number; at: number; text: string; fns: FnBlock[] };
+type Scope = { lang: Lang; cwd: Cwd; args: string[]; literals: Literal[]; bindings: Map<string, Binding[]>; depth: number; at: number; text: string; fns: FnBlock[] };
 
 const langOf = (interpreter: string): Lang => /^(?:python|pypy)/.test(interpreter) ? 'py'
   : /^(?:node|deno|bun|tsx|ts-node)$/.test(interpreter) ? 'js'
@@ -564,17 +567,26 @@ const EXTRACTOR_VALUES: Record<string, string[]> = {
   unzip: ['-P', '-d'],
 };
 
-function extractorFiles(program: string, args: string[], cwd: string): string[] {
+// null 表示此次工具没有给出可定位的目录。绝对路径不依赖它，不能用进程自身的 cwd 补齐相对路径。
+type Cwd = string | null;
+
+function shellPath(cwd: Cwd, file: string): string | null {
+  if (/^~|[$`*?{}]/.test(file)) return null;
+  if (path.isAbsolute(file)) return path.normalize(file);
+  return cwd === null ? null : path.resolve(cwd, file);
+}
+
+function extractorFiles(program: string, args: string[], cwd: Cwd): Array<string | null> {
   if (!Object.hasOwn(EXTRACTOR_VALUES, program)) return [];
   if (program === 'unzip' && !args.some(t => /^-[a-zA-Z]*[pc]/.test(t))) return [];
-  const files: string[] = [];
+  const files: Array<string | null> = [];
   let positional = false;
   for (let i = 0; i < args.length; i++) {
     const arg = args[i];
     if (!positional && arg === '--') { positional = true; continue; }
     if (!positional && EXTRACTOR_VALUES[program]?.includes(arg)) { i++; continue; }
     if (!positional && arg.startsWith('-') && arg !== '-') continue;
-    files.push(path.resolve(cwd, arg));
+    files.push(shellPath(cwd, arg));
   }
   return files;
 }
@@ -583,7 +595,7 @@ function extractorFiles(program: string, args: string[], cwd: string): string[] 
  * 启动器前缀剥掉后，从真正的程序开始的部分（uv run --with pandas python -c … → python -c …）。
  * `uv run --directory <dir>` 会先切到那个目录，后面的相对路径以它为基准。
  */
-function afterLauncher(argv: string[], launcher: string, cwd: string): { argv: string[]; cwd: string } {
+function afterLauncher(argv: string[], launcher: string, cwd: Cwd): { argv: string[]; cwd: Cwd } {
   if (!LAUNCHERS.has(launcher)) return { argv, cwd };
   const rest = argv.slice(1);
   while (rest.length && (LAUNCHER_WORDS.has(rest[0]) || rest[0].startsWith('-'))) {
@@ -592,7 +604,7 @@ function afterLauncher(argv: string[], launcher: string, cwd: string): { argv: s
     const name = equals > 0 ? flag.slice(0, equals) : flag;
     if (!VALUED_FLAGS.has(name)) continue;
     const value = equals > 0 ? flag.slice(equals + 1) : rest.shift();
-    if (value && (name === '--directory' || name === '-C')) cwd = path.resolve(cwd, value);
+    if (value && (name === '--directory' || name === '-C')) cwd = shellPath(cwd, value);
   }
   return { argv: rest, cwd };
 }
@@ -741,7 +753,7 @@ function pathsOf(expr: string, scope: Scope): string[] | null {
   if (call && closesAt(e, call[0].length - 1) === e.length - 1) {
     const name = call[1]?.replace(/\s+/g, '') ?? '';
     const parts = splitTop(e.slice(call[0].length, -1)).map((a) => pathsOf(a, inner));
-    if (CWD_CALLS.test(name)) return [scope.cwd];
+    if (CWD_CALLS.test(name)) return scope.cwd === null ? null : [scope.cwd];
     if (JOIN_CALLS.test(name)) return parts.length > 0 && parts.every((p): p is string[] => p !== null)
       ? parts.reduce((all, more) => all.flatMap((a) => more.map((b) => joinPath(a, b))), ['']) : null;
     return WRAP_CALLS.test(name) && parts.length === 1 ? parts[0] ?? null : null;
@@ -970,7 +982,7 @@ function deadRanges(text: string, lang: Lang): Array<[number, number]> {
  * （提到文件名、探测存在性、读到别的表都不算，一个调用只认它自己的参数）；ZipFile 还要读出 / 解开里面的条目才算。
  * 检查所有加载点。另一处明确读了别的文件时，仅凭合并后的输出无法判断数值来自哪里。
  */
-function codeReads(codes: string[], lang: Lang, base: { cwd: string; args: string[]; script?: string }, inputs: string[]): boolean {
+function codeReads(codes: string[], lang: Lang, base: { cwd: Cwd; args: string[]; script?: string }, inputs: string[]): boolean {
   let linked = false;
   let competingInput = false;
   const holders = new Map<string, 'zip' | 'file' | 'other'>();
@@ -981,7 +993,10 @@ function codeReads(codes: string[], lang: Lang, base: { cwd: string; args: strin
     if (opened.some((a) => holders.get(a.text.trim()) === 'file')) return true;
     const values = opened.map((a) => pathsOf(a.text, { ...scope, at: a.at }));
     if (!values.length || values.some(v => v === null)) return false;
-    const matches = values.some(paths => paths?.some(file => inputs.includes(path.resolve(base.cwd, file))));
+    const matches = values.some(paths => paths?.some(file => {
+      const resolved = shellPath(base.cwd, file);
+      return resolved !== null && inputs.includes(resolved);
+    }));
     if (!matches) competingInput = true;
     return matches;
   };
@@ -1058,11 +1073,16 @@ const scriptArgv = (lang: Lang, interpreter: string, argv: string[]): string[] =
  * 改完的样子看不到，记录作废；正在跑的那一个留着，只是看看它的（cat、head、chmod）不算。
  * code 是解释器这次跑的内联代码（含 heredoc）：里面点到脚本名也算——不带空格的一行代码是一个词，按词比不出来。
  * 这条子命令自己用 heredoc / echo / printf 写着的文件接着会重新记上（追加的还要接在原内容后面），不算改到。 */
-function forgetChanged({ scripts, extracts }: SessionFiles, words: string[], cwd: string, program: string, run?: string | null, code = '') {
+function forgetChanged({ scripts, extracts }: SessionFiles, words: string[], cwd: Cwd, program: string, run?: string | null, code = '') {
   const inplace = ['sed', 'perl'].includes(program) ? words.some((w) => /^(?:-[A-Za-z]*i|--in-place)/.test(w)) : /^(?:mv|cp|ln|dd|rm|truncate|patch|install|rsync|sh|bash|zsh|tee|eval)$/.test(program);
   for (const key of [...scripts.keys(), ...extracts]) {
     // dd of=a.py 这种「名字=值」的参数按值比；带空格的词（sh -c 的脚本、内联代码）看里面有没有点到它
-    const named = (run !== undefined || inplace) && (code.includes(path.basename(key)) || words.some((w) => { const v = w.slice(w.lastIndexOf('=') + 1).replace(/[)]+$/, ''); return /\s/.test(v) ? v.includes(path.basename(key)) : run !== undefined ? path.resolve(cwd, v) === key : v === path.basename(key) || path.resolve(cwd, v) === key; }));
+    const name = path.basename(key);
+    const named = (run !== undefined || inplace) && (code.includes(name) || words.some(w => {
+      const value = w.slice(w.lastIndexOf('=') + 1).replace(/[)]+$/, '');
+      if (/\s/.test(value) || cwd === null) return value.includes(name);
+      return (run === undefined && value === name) || path.resolve(cwd, value) === key;
+    }));
     if (key !== run && named) {
       scripts.delete(key);
       if (inplace) extracts.delete(key);
@@ -1102,16 +1122,78 @@ function freshExport(workspace: string, target: string, start: number, end: numb
   } catch { return false; }
 }
 
-// 仅取输入、输出路径。分词与重定向来自现有解析器，操作符、退出码都不参与读表判定。
+// parseShellCommand 扁平化括号。先标出引号、转义、注释和 heredoc 正文以外的分组，
+// 再用原解析器分词。每个子 shell 继承入口目录，退出时扔掉自己的目录，文件写入仍然共享。
+const ENTER = '\uE002';
+const LEAVE = '\uE003';
+const SHELL_PART = /\\[\s\S]|\$'(?:[^'\\]|\\[\s\S])*'|'[^']*'|"(?:[^"\\]|\\[\s\S])*"|(?<![^\s;&|()])#[^\n]*|[()]/g;
+
+function cdTarget(cwd: Cwd, words: string[]): Cwd {
+  const args = words.slice(1);
+  while (/^-[LP]+$/.test(args[0] ?? '')) args.shift();
+  if (args[0] === '--') args.shift();
+  // 无参 cd 依赖 HOME，cd - 依赖 OLDPWD，两者都不能从本机环境补。
+  if (args.length !== 1 || !args[0] || args[0].startsWith('-')) return null;
+  return shellPath(cwd, args[0]);
+}
+
+function scopedCommands(shell: string, initial: Cwd) {
+  if (shell.includes(ENTER) || shell.includes(LEAVE)) return [];
+  const marked = shell.replace(SHELL_PART, part => part === '(' ? ` ${ENTER} ` : part === ')' ? ` ${LEAVE} ` : part);
+  const { segments } = parseShellCommand(marked);
+  const frame = (cwd: Cwd) => ({ cwd, listStart: cwd });
+  const parents: ReturnType<typeof frame>[] = [];
+  let scope = frame(initial);
+  return segments.map((segment, i) => {
+    const words: string[] = [];
+    let previous: (typeof segments)[number] | undefined = segments[i - 1];
+    for (const word of segment.words) {
+      if (word === ENTER) {
+        // 命令替换（如 cd $(...)）没有可用的字面路径，不能在右括号处恢复成已知目录。
+        if (commandWords(words).length) scope.cwd = null;
+        parents.push(scope);
+        scope = frame(scope.cwd);
+        previous = undefined;
+      } else if (word !== LEAVE) words.push(word);
+    }
+
+    const cwd = scope.cwd;
+    const before = previous?.terminator;
+    const after = segment.terminator;
+    const piped = before === '|' || before === '|&' || after === '|' || after === '|&';
+    const command = commandWords(words);
+    const builtin = command[0] === 'command' || command[0] === 'builtin' ? command.slice(1) : command;
+    if (!piped && ['cd', 'pushd', 'popd'].includes(builtin[0])) {
+      // 连接符只限定目录。相邻两次 && 之间的 cd 成功后，下一段才能在新目录读取。
+      // || 分支可能绕过 cd。只在独立的常量条件下认定它被跳过，否则目录不明。
+      const leading = segments[i - 2]?.terminator;
+      const simple = previous && previous.words.length === 1 && !previous.redirects.length && !previous.reads.length
+        && (!leading || [';', '\n', '&'].includes(leading)) ? previous.words[0] : undefined;
+      const succeeds = simple === 'true' || simple === ':';
+      const skipped = (before === '||' && succeeds) || (before === '&&' && simple === 'false');
+      if (!skipped) {
+        const uncertain = (before === '||' && simple !== 'false') || after === '||'
+          || (before === '&&' && after !== '&&' && !succeeds) || words.includes('!');
+        scope.cwd = !uncertain && builtin[0] === 'cd' ? cdTarget(cwd, builtin) : null;
+      }
+    }
+    for (const word of segment.words) if (word === LEAVE) scope = parents.pop() ?? frame(null);
+    if (after === '&') scope.cwd = scope.listStart;
+    if (after === '&' || after === ';' || after === '\n') scope.listStart = scope.cwd;
+    return { ...segment, words, cwd };
+  });
+}
+
+// 仅取输入、输出路径。数据仍须来自同一工具调用的成功返回。
 // heredoc 正文按一个参数交给解释器，不能把脚本中的文字当成外层命令。
-function bashInputs(command: string, cwd: string, expected: string, state: SessionFiles, start: number, end: number): { linked: boolean; source: string } {
+function bashInputs(command: string, cwd: Cwd, expected: string, state: SessionFiles, start: number, end: number): { linked: boolean; source: string } {
   const bodies = new Map<string, string>();
   const shell = command.replace(/<<(-?)[ \t]*['"\\]?(\w+)['"]?[ \t]*\n([\s\S]*?)^\t*\2[ \t]*$/gm, (_match, strip: string, _tag: string, body: string) => {
     const key = `__stdin_${bodies.size}__`;
     bodies.set(key, strip ? body.replace(/^\t+/gm, '') : body);
     return ` ${key}`;
   });
-  const { segments } = parseShellCommand(shell);
+  const segments = scopedCommands(shell, cwd);
   let linked = false;
   // 一个 Bash 结果只有一份 stdout。多个读取操作数必须都能追溯到本题，
   // 不能把副本返回的数据归给同一次调用里另一个可能的输入。
@@ -1124,15 +1206,11 @@ function bashInputs(command: string, cwd: string, expected: string, state: Sessi
     const heredoc = stdin ? bodies.get(stdin) ?? '' : '';
     const words = commandWords(segment.words.filter(w => !bodies.has(w)));
     const program = path.basename(words[0] ?? '');
-    if (program === 'cd') {
-      // 相对输入以命令开头的工作目录为基准。局部子 shell 的 cd 不改变外层目录。
-      if (/^\s*cd\s/.test(shell) && words[1]) cwd = path.resolve(cwd, words[1]);
-      continue;
-    }
-    const { argv, cwd: dir } = afterLauncher(words, program, cwd);
+    if (program === 'cd') continue;
+    const { argv, cwd: dir } = afterLauncher(words, program, segment.cwd);
     const real = path.basename(argv[0] ?? '');
     const args = argv.slice(1);
-    const targets = segment.redirects.map(r => path.resolve(dir, r.path));
+    const targets = segment.redirects.map(r => shellPath(segment.cwd, r.path));
     const interpreter = INTERPRETER.test(real);
     const inputs = [expected, ...extracts];
     let reads: boolean;
@@ -1148,7 +1226,7 @@ function bashInputs(command: string, cwd: string, expected: string, state: Sessi
         else if (INTERPRETER_VALUED_FLAGS[lang].has(arg)) i++;
       }
       if (heredoc) codes.push(heredoc);
-      const script = !codes.length && rest[0] ? path.resolve(dir, rest[0]) : undefined;
+      const script = !codes.length && rest[0] ? shellPath(dir, rest[0]) ?? undefined : undefined;
       forgetChanged(state, argv, dir, real, script ?? null, codes.join('\n'));
       if (script) {
         const recorded = scripts.get(script);
@@ -1166,19 +1244,26 @@ function bashInputs(command: string, cwd: string, expected: string, state: Sessi
       const operands = interpreter ? args.slice(2) : args;
       const files = extractorFiles(converter, operands, dir);
       reads = !(interpreter && converter === 'unzip') && files[0] === expected;
-      if (files[0] && !reads) competingInput = true;
-      if (files[1] && ['ssconvert', 'xlsx2csv'].includes(converter)) targets.push(files[1]);
+      if (files.length && !reads) competingInput = true;
+      if (files.length > 1 && ['ssconvert', 'xlsx2csv'].includes(converter)) targets.push(files[1]);
       // cat/head 只能读先前从本题导出的内容，不能把随便一个同轮文件当成来源。
       if (['cat', 'head', 'tail', 'less', 'more'].includes(real)) {
-        const paths = [...args.filter(a => !a.startsWith('-')), ...segment.reads.map(r => r.path)].map(a => path.resolve(dir, a));
-        reads = paths.some(file => extracts.has(file));
-        if (paths.some(file => !extracts.has(file) && !scripts.has(file))) competingInput = true;
+        const paths = args.filter(a => !a.startsWith('-')).map(a => shellPath(dir, a));
+        paths.push(...segment.reads.map(r => shellPath(segment.cwd, r.path)));
+        reads = paths.some(file => file !== null && extracts.has(file));
+        if (paths.some(file => file === null || (!extracts.has(file) && !scripts.has(file)))) competingInput = true;
       }
     }
     linked ||= reads;
     const destination = args.at(-1);
-    if (real === 'tee' && destination) targets.push(path.resolve(dir, destination));
+    if (real === 'tee' && destination) targets.push(shellPath(dir, destination));
     for (const target of targets) {
+      if (target === null) {
+        // 不知道写到了哪里，旧的脚本或导出文件可能已被覆盖。
+        scripts.clear();
+        extracts.clear();
+        continue;
+      }
       extracts.delete(target);
       if (reads && target !== '/dev/null') {
         if (segments.length > 1 && !freshExport(path.dirname(expected), target, start, end)) {
@@ -1191,7 +1276,7 @@ function bashInputs(command: string, cwd: string, expected: string, state: Sessi
       }
       // 保留脚本的写入顺序，以便核实随后解释器调用的输入操作数。
       const code = heredoc || (real === 'echo' ? args.join(' ') : real === 'printf' ? args.slice(1).join('\n') : '');
-      if (code) recordScript(scripts, dir, target, code, shell.includes('>>') && scripts.has(target) ? 'append' : 'whole');
+      if (code) recordScript(scripts, path.dirname(expected), target, code, shell.includes('>>') && scripts.has(target) ? 'append' : 'whole');
       else scripts.delete(target);
     }
   }
@@ -1341,11 +1426,14 @@ function salesReadEvidence(data: DbSnapshot, ids: string[], workspace: string): 
       let output = result.output;
       if (tool === 'Bash') {
         if (typeof args.command !== 'string' || args.run_in_background) continue;
-        const cwd = path.resolve(workspace, String(args.working_directory ?? '').trim());
+        // Bash 记录的是启动目录。与请求不符时不能用默认工作区解释相对路径。
+        const requested = path.resolve(workspace, String(args.working_directory ?? '').trim());
+        const header = /^\[cwd: ([^\n]*)\]\n/.exec(output);
+        const cwd = !header || path.normalize(header[1]) === requested ? requested : null;
         const input = bashInputs(args.command, cwd, expected, state, start, Number(event.recorded_at));
         linked = input.linked;
         parameters += '\n' + input.source;
-        output = output.replace(/^\[cwd: [^\n]*\]\n/, '').split('\n[stderr]:')[0];
+        output = output.slice(header?.[0].length ?? 0).split('\n[stderr]:')[0];
       } else if (typeof file === 'string') {
         const target = path.resolve(workspace, file.trim());
         linked = target === expected || state.extracts.has(target);

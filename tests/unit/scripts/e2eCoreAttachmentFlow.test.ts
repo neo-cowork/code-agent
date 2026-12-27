@@ -99,10 +99,10 @@ let xml: string;
 let table: string;
 let excel: string;
 
-function capture(command: string, cwd = temp) {
+function capture(command: string, cwd = temp, home = temp) {
   const start = new Date().getTime();
   const r = spawnSync('bash', ['--noprofile', '--norc', '-c', command], {
-    cwd, encoding: 'utf8', env: { PATH: process.env.PATH, HOME: temp, TMPDIR: temp, LC_ALL: 'C' },
+    cwd, encoding: 'utf8', env: { PATH: process.env.PATH, HOME: home, TMPDIR: temp, LC_ALL: 'C' },
   });
   if (r.error) throw r.error;
   return { start, end: new Date().getTime(), cwd, status: r.status, stdout: r.stdout, stderr: r.stderr,
@@ -233,6 +233,84 @@ describe('e2e-core F10 verdict on synthetic snapshots (final delivery + real rea
       await expect(f10.steps[2].run(env)).resolves.toBeUndefined();
       await expect(f10.steps[3].run(env)).rejects.toThrow(why);
     };
+
+    describe('workbook directory scope', () => {
+      const absolute = EXTRACT.replace('q1-sales.xlsx', SALES_PATH);
+      let root: string;
+      let twin: string;
+      beforeAll(() => {
+        root = mkdtempSync(join(temp, 'scope-'));
+        twin = join(root, 'elsewhere');
+        mkdirSync(twin);
+        for (const dir of [root, twin]) copyFileSync(join(temp, 'q1-sales.xlsx'), join(dir, 'q1-sales.xlsx'));
+      });
+
+      it.each([
+        [EXTRACT, 'target'],
+        [`cd . && ${EXTRACT}`, 'target'],
+        [`true && ${EXTRACT}`, 'target'],
+        [`(cd elsewhere) && ${EXTRACT}`, 'target'],
+        [`cd elsewhere && ${EXTRACT}`, 'copy'],
+        [`true && cd elsewhere && ${EXTRACT}`, 'copy'],
+        [`(cd elsewhere && ${EXTRACT})`, 'copy'],
+        [`cd && ${EXTRACT}`, 'copy'],
+        [`cd elsewhere && cd .. && ${EXTRACT}`, 'target'],
+        [`cd elsewhere && ${absolute}`, 'target'],
+        [`cd && ${absolute}`, 'target'],
+        [`cd elsewhere && (cd ..) && ${EXTRACT}`, 'copy'],
+        [`(cd elsewhere && (cd .. && ${EXTRACT}))`, 'target'],
+        [`true && cd -- "elsewhere" && ${EXTRACT}`, 'copy'],
+        [`cd elsewhere; false && cd ..; ${EXTRACT}`, 'copy'],
+        [`cd elsewhere | true; ${EXTRACT}`, 'target'],
+        [`true && cd elsewhere && ${EXTRACT.replace('q1-sales', '../q1-sales')}`, 'target'],
+        [`true | (cd elsewhere && ${EXTRACT})`, 'copy'],
+        [`true || false && cd elsewhere && ${EXTRACT}`, 'copy'],
+        [`command cd elsewhere && ${EXTRACT}`, 'copy'],
+        [`cd $(printf elsewhere) && ${EXTRACT}`, 'copy'],
+        [`cd $(printf elsewhere) && ${absolute}`, 'target'],
+      ])('%s reads the %s', async (template, expected) => {
+        // 只跑上面的固定夹具。独立用 -ef 核对 unzip 打开的文件，再把未插桩的真实返回交给判据。
+        const cmd = template.replace(WORKSPACE, () => `'${root.replaceAll("'", "'\\''")}'`);
+        const observed = capture(`origin=$PWD
+unzip() {
+  if [[ "$2" -ef "$origin/q1-sales.xlsx" ]]; then echo target >&2
+  elif [[ "$2" -ef "$HOME/q1-sales.xlsx" ]]; then echo copy >&2
+  fi
+  command unzip "$@"
+}
+${cmd}`, root, twin);
+        const run = capture(cmd, root, twin);
+        expect([observed.status, observed.stderr.trim(), observed.stdout]).toEqual([0, expected, xml]);
+        expect([run.status, run.output]).toEqual([0, xml]);
+        const events = event(cmd);
+        const env = snapshot(events, capturedResult(events, run));
+        env.server.workspace = root;
+        if (expected === 'target') await expect(runVerdictSteps(env)).resolves.toBeUndefined();
+        else await rejectRead(env, '没有关联到 q1-sales.xlsx');
+      });
+
+      // 动态目录和解释器只重放快照。不能借用测试进程的 HOME 或把未知目录的上级当成工作区。
+      it.each<[string, boolean]>([
+        [`cd "$folder" && cd .. && ${EXTRACT}`, false],
+        [`cd "$folder" && cd "${WORKSPACE}" && ${EXTRACT}`, true],
+        [`cd && ${PY_TABLE}`, false],
+        [`cd && ${PY_TABLE.replace('q1-sales.xlsx', SALES_PATH)}`, true],
+        [`(cd elsewhere && ${PY_TABLE}\n)`, false],
+        [`echo '(cd elsewhere)' && ${EXTRACT}`, true],
+      ])('resolves scoped input for %s (accept %s)', async (cmd, valid) => {
+        const events = event(cmd);
+        const env = snapshot(events, resultRow(events[0], cmd.includes('python3') ? table : xml));
+        if (valid) await expect(runVerdictSteps(env)).resolves.toBeUndefined();
+        else await rejectRead(env, '没有关联到 q1-sales.xlsx');
+      });
+
+      it('checks the starting directory reported by Bash for relative paths', async () => {
+        const events = event();
+        const env = snapshot(events, resultRow(events[0], xml, {}, twin));
+        env.server.workspace = root;
+        await rejectRead(env, '没有关联到 q1-sales.xlsx');
+      });
+    });
 
     it.each([
       `${EXTRACT} > .; true`,
@@ -584,6 +662,35 @@ describe('e2e-core F10 verdict on synthetic snapshots (final delivery + real rea
   it('rejects a reply where only North is changed to 1', async () => {
     const env = createReadEnv([PROMPT, assistant(FULL_REPLY.replace('华北 310,000 元', '华北 1 元'))], READ_SALES);
     await expect(runVerdictSteps(env)).rejects.toThrow('最终回复没有季度小结（华北合计 310,000）');
+  });
+
+  describe.each([
+    ['single newline', '更正 3 月的数据：\n- 华北 3 月 102,000 元。\n'],
+    ['no prior month', ''],
+    ['blank line', '更正 3 月的数据：\n- 华北 3 月 102,000 元。\n\n'],
+  ])('correction scope with %s', (_label, previous) => {
+    it.each<[string, boolean]>([
+      ['华北：301,000 元', false],
+      ['华北合计是 301,000 元', false],
+      ['华东：405,000 元', true],
+      ['华北：310,000 元', true],
+    ])('checks %s as a new total (accept %s)', async (last, valid) => {
+      const reply = `${FULL_REPLY}\n${previous}更正：\n- ${last}。`;
+      const env = createReadEnv([PROMPT, assistant(reply)], READ_SALES);
+      if (valid) await expect(runVerdictSteps(env)).resolves.toBeUndefined();
+      else await expect(f10.steps[2].run(env)).rejects.toThrow('华北合计前后不一致（又写成 301,000）');
+    });
+  });
+
+  it.each([
+    ['更正 3 月的数据：\n- 华北：102,000 元。\n- 华东：150,000 元。', ''],
+    ['更正 3 月的数据：\n- 华北：102,000 元。\n- 华东：160,000 元。', '华东 3 月的销售额写成了 160,000'],
+    ['更正 3 月的数据：\n- 华北：102,000 元。\n- 华东合计：405,000 元。', ''],
+    ['更正 3 月的数据：\n- 华北：102,000 元。\n修正：\n- 华东：405,000 元。\n- 华北：301,000 元。', '华北合计前后不一致'],
+  ])('keeps one correction scope for adjacent items in %s', async (detail, error) => {
+    const env = createReadEnv([PROMPT, assistant(`${FULL_REPLY}\n${detail}`)], READ_SALES);
+    if (error) await expect(f10.steps[2].run(env)).rejects.toThrow(error);
+    else await expect(runVerdictSteps(env)).resolves.toBeUndefined();
   });
 
   it('rejects a reply missing South China (漏区)', async () => {
