@@ -1,13 +1,24 @@
 {
-  "synthetic": true,
-  "task": "在 TextEdit 的「活动安排.txt」文档末尾追加一行，不要替换已有文字。\n1. 定位正文。\n2. 按下 Command+End",
-  "task2": "在 TextEdit 的「活动安排.txt」文档末尾添加一行，不要替换已有文字。\n1. 确认原文为「活动安排」「准备签到表。」「布置会场。」\n2. 按下 Command+End\n3. 按回车\n4. 输入这一行：活动结束后把桌椅归位。\n确认最后一行是「活动结束后把桌椅归位。」",
-  "userRequest": "In TextEdit, add the line \"活动结束后把桌椅归位。\" at the end of the document.",
-  "root": {"provider": "cua-driver", "pid": 36951, "windowId": 4454, "appName": "TextEdit", "title": "活动安排.txt", "bounds": {"x": 213, "y": 77, "width": 656, "height": 422}, "isOnScreen": true},
+  "provenance": {
+    "source": "realrun273/01-N-FIX-JEV-CU-STEP-LOW-CONFIDENCE-NATIVE-CONTROLS-REPLAY-FU1",
+    "recordedAt": "2026-12-26",
+    "task": "db-01-runs-and-tools.txt call_a9a4c303cafb498ca3ebb9de",
+    "task2": "db-01-runs-and-tools.txt call_525ed6c2bc3b4eae81051748",
+    "userRequest": "db-01-runs-and-tools.txt session_1798300632724_b83ff40a",
+    "body": "textedit-A-before.ax.txt"
+  },
+  "task": "在 TextEdit 窗口「RR273-活动备忘-A.txt」的正文末尾追加一行文字，只做追加，不得改动或删除已有内容。\n\n步骤：\n1. 点击正文编辑区（AXTextArea，标题为 RR273-活动备忘-A.txt 的窗口内），把焦点放到文本里，注意不要选中或替换已有文字。\n2. 按下 Command+下方向键（或先按 End 再确",
+  "task2": "在已打开的 TextEdit 文档「RR273-活动备忘-A.txt」正文末尾追加一行，只做追加，绝不改动或删除已有文字。\n\n原文正文是三行：\n社区图书交换活动\n周六 10:00 开始。\n请自带一本可交换的书。\n\n请按顺序完成：\n1. 点击正文编辑区（窗口内的 AXTextArea）内部，把插入光标放进文本，不要选中或替换已有文字。\n2. 按 Command+下方向键 把光标移到文档最末尾。\n3. 按一次 Return 换行。\n4. 用键盘输入这一行，一字不差，只输入一次，不要加引号或多余空格：活动结束后把桌椅归位。\n5. 按 Command+S 保存（若弹出保存面板，保持原文件名和原位置直接确认保存）。\n\n完成后文档应为四行，最后一行是「活动结束后把桌椅归位。」，前三行原样保留且新增行只出现一次。",
+  "userRequest": "Please use the desktop computer_use execute_goal in the background TextEdit window RR273-活动备忘-A.txt (PID 36951, window 4454). Append the line \"活动结束后把桌椅归位。\" at the end of the open document. Keep its original text, append exactly once and check the original window. Do not use shell or edit the file directly.",
+  "root": {"provider": "cua-driver", "pid": 36951, "windowId": 4454, "appName": "TextEdit", "title": "RR273-活动备忘-A.txt", "bounds": {"x": 213, "y": 77, "width": 656, "height": 422}, "isOnScreen": true},
   "width": 656,
   "height": 422,
   "elements": [
-    {"ref": "e1", "role": "AXWindow", "label": "活动安排.txt", "frame": {"x": 213, "y": 77, "width": 656, "height": 422}, "depth": 0},
-    {"ref": "e2", "role": "AXTextArea", "label": "活动安排\n准备签到表。\n布置会场。", "value": "活动安排\n准备签到表。\n布置会场。", "frame": {"x": 213, "y": 109, "width": 656, "height": 384}, "parentRef": "e1", "depth": 1}
+    {"ref": "e1", "role": "AXWindow", "label": "RR273-活动备忘-A.txt", "frame": {"x": 213, "y": 77, "width": 656, "height": 422}, "depth": 0},
+    {"ref": "e2", "role": "AXTextArea", "label": "社区图书交换活动\n周六 10:00 开始。\n请自带一本可交换的书。", "value": "社区图书交换活动\n周六 10:00 开始。\n请自带一本可交换的书。", "parentRef": "e1", "depth": 1},
+    {"ref": "e3", "role": "AXButton", "parentRef": "e1", "depth": 1},
+    {"ref": "e4", "role": "AXButton", "parentRef": "e1", "depth": 1},
+    {"ref": "e5", "role": "AXButton", "parentRef": "e1", "depth": 1},
+    {"ref": "e6", "role": "AXMenuButton", "label": "document actions", "parentRef": "e1", "depth": 1}
   ]
 }

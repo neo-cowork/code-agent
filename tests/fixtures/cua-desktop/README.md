@@ -22,4 +22,4 @@ display and the AR2/AR3 display transitions are modeled from the recorded
 progression in the DEVAPP rework report. AR2 and AR3 expose the modeled readout
 through AX. A replay-generated state reference identifies each observation.
 
-RR273 is a synthetic regression based on the realrun273 brief. Only the root IDs, bounds, app and appended line are supplied facts. The archive is required for exact tasks, user message, title, body and AX tree before live replay.
+RR273 replays the realrun273 TextEdit A incident. Both tasks, the user request, the window root and the three-line body are copied unchanged from the archived records named under `provenance`. The first task was already cut off when it reached `execute_goal`. Child control frames were not recorded, so they are absent.
