@@ -1,3 +1,4 @@
+import { registerEarlyPartialReplayCases } from './voiceEarlyPartialReplayCases';
 import { registerAppStopCases } from './voiceAppStopCases';
 import { registerVoiceWebOpenCases } from './voiceWebOpenCases';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
@@ -522,6 +523,7 @@ describe('Voice early first-step open (production path)', () => {
     return { ws, onEvent: harness.lastOnEvent!, onToolCall: harness.lastOnToolCall! };
   }
 
+  registerEarlyPartialReplayCases(harness, startCall, name => mintAppGrantSession(SESSION_ID, { name }, EPOCH));
   registerAppStopCases(harness, startCall, name => mintAppGrantSession(SESSION_ID, { name }, EPOCH));
   registerVoiceWebOpenCases(harness, startCall);
   it('opens a named app before speech end, buffers timing until matching speech stop, and emits negative latency once', async () => {
