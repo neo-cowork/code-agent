@@ -36,8 +36,8 @@ const TIME_UNIT = new RegExp(`^${UNIT}$`, 'u');
 
 const JOINERS = words('and or to then 并 并且 和 及 以及 与 或 然后');
 const ARTICLES = words('the a an our your their all any this these');
-const PREPOSITIONS = words('for of with on at by in from during before after about as into via who that which is are not still yet 的 了 在 对 把 将 为 从 向 给 等');
-const isFunctionWord = (word: string): boolean => JOINERS.has(word) || ARTICLES.has(word) || PREPOSITIONS.has(word);
+const LINKING_WORDS = words('for of with on at by in from during before after about as into via who that which is are not still yet 的 了 在 对 把 将 为 从 向 给 等');
+const isFunctionWord = (word: string): boolean => JOINERS.has(word) || ARTICLES.has(word) || LINKING_WORDS.has(word);
 
 /** Instructions and job labels that fit any specialty. */
 const GENERIC = /^(?:(?:track|review|check|monitor|followup|audit|inspect|screen)(?:ed|ing)?|handl(?:e|ed|ing)|manag(?:e|ed|ing)|verif(?:y|ied|ying)|overs(?:ee|aw|een|eeing)|role|owner|assistant|specialist|manager|coordinator|reviewer|analyst|agent|auditor|检查|核对|跟踪|追踪|核查|审核|复核|跟进|监控|负责|处理|管理|专员|角色|助手|助理|负责人|人员)$/u;
@@ -103,7 +103,7 @@ function readField(raw: string): Field {
         : word.length === 1 || /^\d+$/u.test(word) || (TIME_UNIT.test(token) && !afterVerb);
       if (weak) hints.add(word);
       else if (opening && !named && !GENERIC.test(word)
-        && (leadsOn || (next !== undefined && (ARTICLES.has(next) || (!plural && PREPOSITIONS.has(next)))))) openers.add(word);
+        && (leadsOn || (next !== undefined && (ARTICLES.has(next) || (!plural && LINKING_WORDS.has(next)))))) openers.add(word);
       else objects.add(word);
       named = true;
       opening = afterVerb = false;

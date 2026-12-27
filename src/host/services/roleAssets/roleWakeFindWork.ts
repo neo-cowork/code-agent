@@ -122,7 +122,11 @@ function parseWakeProposals(input: {
     if (topicExcludeHits(`${proposal.title}\n${details}`, input.config?.topicsExclude)) continue;
     if (proposal.kind === 'create_role') {
       const role = knownRole(proposal, false);
-      if (knownRoles.some((known) => isKnownRole(role, known))) continue;
+      const known = knownRoles.find((entry) => isKnownRole(role, entry));
+      if (known) {
+        logger.info('New-role suggestion skipped', { title: proposal.title, reason: known.dismissed ? 'dismissed' : 'pending' });
+        continue;
+      }
       knownRoles.push(role);
     }
     seen.add(proposal.title);
