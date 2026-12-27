@@ -6,7 +6,7 @@
 // ============================================================================
 
 import { createHash } from 'node:crypto';
-import { demoReadiness, type DemoDraft, type DemoTrial } from '../../../shared/contract/demoDraft';
+import { demoReadiness, passedDesktopTrial, type DemoDraft, type DemoTrial } from '../../../shared/contract/demoDraft';
 import { demoBody, editDemo } from '../surfaceExecution/demoDraft';
 import * as fs from 'fs/promises';
 import * as path from 'path';
@@ -686,11 +686,11 @@ export async function confirmSkillDraft(
         if (passed !== true || receipt.error || !Array.isArray(receipt.results) ||
             receipt.results.length !== draft.steps.length || receipt.results.some((r, index) =>
               r.step !== index + 1 || (r.verdict !== 'ok' && !(r.verdict === 'intercepted' && !desktop))) ||
-            (desktop && receipt.readback?.passed !== true) ||
+            (desktop && !passedDesktopTrial(draft, hash, receipt)) ||
             revision !== draft.revision || hash !== sha256(raw) ||
             !Number.isFinite(trialTime) || !demoReadiness(draft).trialReady ||
             skillContent !== demoMarkdown(meta, draft)) return required;
-        promotion = { raw, version: { version: 1, revision, hash, trialTime } };
+        promotion = { raw, version: { version: 1, revision, hash, trialTime, ...(desktop ? { trial: receipt } : {}) } };
       } catch {
         return required;
       }

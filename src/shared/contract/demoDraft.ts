@@ -56,7 +56,7 @@ export function demoReadiness(draft: DemoDraft) {
   if (draft.desktopSource && draft.steps.length) {
     if (draft.steps.at(-1)?.kind !== 'copy') missing.push({ copy: true });
     draft.steps.forEach(({ kind, value }, index) => {
-      if (kind === 'cell' && value?.source === 'fixed' && isFormulaText(value.candidate ?? '')) {
+      if (kind === 'cell' && value?.source === 'fixed' && isFormulaText(value.candidate?.trimStart() ?? '')) {
         missing.push({ formula: index + 1 });
       }
     });
@@ -85,5 +85,18 @@ export type DemoTrial = {
   error?: 'DEMO_NOT_READY' | 'DEMO_RECORDING' | 'DEMO_NO_TAB' | 'DEMO_WRONG_SITE' |
     'DEMO_UNSAFE' | 'DEMO_BUSY' | 'DEMO_VALUES' | 'DEMO_UNAVAILABLE' |
     'DEMO_FILE' | 'DEMO_PERMISSION' | 'DEMO_NAME_TAKEN' | 'DEMO_WINDOW' | 'DEMO_UNIDENTIFIED' |
-    'DEMO_LOST' | 'DEMO_COPY_OPEN' | 'DEMO_TOUCHED' | 'DEMO_CHANGED';
+    'DEMO_ISOLATION' | 'DEMO_OUTPUT_EXISTS' | 'DEMO_LOST' | 'DEMO_COPY_OPEN' | 'DEMO_TOUCHED' | 'DEMO_CHANGED';
 };
+
+type DesktopReceipt = DemoTrial & { hash: string; revision: number; trialTime: number };
+
+/** The same evidence is required at promotion and on every manual launch. */
+export function passedDesktopTrial(draft: DemoDraft, hash: string, trial?: DesktopReceipt) {
+  const check = trial?.readback;
+  return trial?.passed === true && !trial.error && trial.intercepted === 0 &&
+    trial.hash === hash && trial.revision === draft.revision && Number.isFinite(trial.trialTime) &&
+    Array.isArray(trial.results) && trial.results.length === draft.steps.length &&
+    trial.results.every((r, i) => r.step === i + 1 && r.verdict === 'ok') &&
+    check?.passed === true && check.problems.length === 0 && !!check.column?.trim() &&
+    check.headers.includes(check.column) && Number.isFinite(check.total) && check.rows > 0;
+}

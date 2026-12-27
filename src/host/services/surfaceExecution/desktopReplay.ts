@@ -2,8 +2,7 @@
 // touch a copy Neo made: the original is hashed before and after, the copy is
 // identified again before every step, and nothing is ever sent twice.
 import { createHash, randomUUID } from 'node:crypto';
-import { constants } from 'node:fs';
-import { copyFile, lstat, mkdtemp, readFile, readdir, rm, stat } from 'fs/promises';
+import { lstat, mkdtemp, readFile, readdir, rm, writeFile } from 'fs/promises';
 import { basename, isAbsolute, join } from 'node:path';
 import { z } from 'zod';
 import {
@@ -19,7 +18,7 @@ import {
 import { demoReadiness, type DemoDraft, type DemoTrial, type TrialStep } from '../../../shared/contract/demoDraft';
 import type { DemoRunState, DemoSkill } from '../../../shared/contract/demoRun';
 import { getUserConfigDir } from '../../config/configPaths';
-import { releaseCuaLock, tryAcquireCuaLock } from '../../mcp/cuaSessionLock';
+import { CUA_LOCK_TTL_MS, releaseCuaLock, tryAcquireCuaLock } from '../../mcp/cuaSessionLock';
 import {
   resolveShellBridgeClientFromEnv, type ShellBridgeClient,
 } from '../../permissions/envAssist/shellBridge/client';
@@ -46,7 +45,7 @@ const verdicts: Partial<Record<Reason, Verdict>> = {
 };
 
 const refused = z.enum(['DEMO_PERMISSION', 'DEMO_BUSY', 'DEMO_FILE', 'DEMO_NAME_TAKEN', 'DEMO_WINDOW',
-  'DEMO_UNIDENTIFIED', 'DEMO_TOUCHED', 'DEMO_REFUSED', 'DEMO_FAILED', 'DEMO_LOST', 'DEMO_EXPIRED']);
+  'DEMO_COPY_OPEN', 'DEMO_UNIDENTIFIED', 'DEMO_TOUCHED', 'DEMO_REFUSED', 'DEMO_FAILED', 'DEMO_LOST', 'DEMO_EXPIRED']);
 const answer = z.object({ ok: z.literal(true), dirty: z.boolean().optional() });
 
 // Control characters never belong in a sheet name, a file name or cell text.
@@ -58,7 +57,7 @@ const address = z.string().regex(/^[A-Z]{1,3}[1-9][0-9]{0,6}$/).refine(value => 
   const column = [...value.replace(/[0-9]/g, '')].reduce((sum, c) => sum * 26 + c.charCodeAt(0) - 64, 0);
   return column <= 16384 && Number(value.replace(/[A-Z]/g, '')) <= 1_048_576;
 });
-const literal = z.string().min(1).max(DESKTOP_CELL_TEXT_MAX).refine(text => !isFormulaText(text) && !hasControl(text));
+const literal = z.string().min(1).max(DESKTOP_CELL_TEXT_MAX).refine(text => !!text.trim() && !isFormulaText(text.trimStart()) && !hasControl(text));
 const planned = z.array(z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('cell'), sheet, address, value: literal }),
   z.object({ kind: z.literal('sheet'), sheet }),
@@ -70,6 +69,11 @@ function client() {
   if (bridge === undefined) bridge = resolveShellBridgeClientFromEnv();
   if (!bridge) throw new Error('DEMO_UNAVAILABLE');
   return bridge;
+}
+
+function warn(stage: string, error: unknown) {
+  const value = (error as NodeJS.ErrnoException | undefined)?.code;
+  logger.warn('desktop_replay:failure', { stage, code: value && /^E[A-Z_]+$/.test(value) ? value : 'unknown' });
 }
 
 function code(error: unknown): Code {
@@ -110,7 +114,10 @@ async function hash(path: string): Promise<string> {
     try {
       return sha256(await readFile(path));
     } catch (error) {
-      if (attempt === 25) throw new Error('DEMO_FILE', { cause: error });
+      if (attempt === 25) {
+        warn('hash', error);
+        throw new Error('DEMO_FILE', { cause: error });
+      }
       await new Promise(resolve => setTimeout(resolve, DEMO_OBSERVATION.refreshMs));
     }
   }
@@ -134,6 +141,7 @@ function plan(draft: DemoDraft, values: unknown): DesktopReplayStep[] {
     const text = Array.isArray(inputs[i]) ? inputs[i][0] : '';
     if (row.kind === 'copy') return { kind: 'copy' };
     if (row.kind === 'sheet') return { kind: 'sheet', sheet: name };
+    if (row.kind !== 'cell') throw new Error('DEMO_NOT_READY');
     return { kind: 'cell', sheet: name, address: target && 'address' in target ? target.address : '', value: text };
   }));
   if (parsed.success) return parsed.data;
@@ -141,14 +149,27 @@ function plan(draft: DemoDraft, values: unknown): DesktopReplayStep[] {
   throw new Error(demoReadiness(draft).missing.length ? 'DEMO_NOT_READY' : 'DEMO_VALUES');
 }
 
-const editsOf = (steps: DesktopReplayStep[]) => Object.fromEntries(steps.flatMap(step =>
-  step.kind === 'cell' ? [[step.sheet + '!' + step.address, step.value]] : []));
+// A renamed macro workbook or an arbitrary file must never reach Excel.
+async function readInput(path: string) {
+  try {
+    const bytes = await readFile(path);
+    const { default: JSZip } = await import('jszip');
+    const zip = await JSZip.loadAsync(bytes);
+    const types = await zip.file('[Content_Types].xml')?.async('string');
+    if (!types?.includes('spreadsheetml.sheet.main+xml') || /<Override\b[^>]*(?:macroEnabled|vbaProject|macrosheet)/i.test(types) ||
+        Object.keys(zip.files).some(name => /vbaProject|macrosheets|workbook\.bin$/i.test(name))) throw new Error('DEMO_FILE');
+    return bytes;
+  } catch (error) {
+    warn('input', error);
+    throw new Error('DEMO_FILE', { cause: error });
+  }
+}
 
 async function regular(workbook: unknown): Promise<string> {
   // Only a full path names a file: a relative one would depend on where Neo happens to run.
   if (typeof workbook !== 'string' || !isAbsolute(workbook) || workbook.length > 4096 || hasControl(workbook) ||
       workbook.includes('\\') || !/\.xlsx$/i.test(workbook)) throw new Error('DEMO_FILE');
-  if (!(await lstat(workbook).catch(() => undefined))?.isFile()) throw new Error('DEMO_FILE');
+  if (!(await lstat(workbook).catch(error => { warn('file', error); return undefined; }))?.isFile()) throw new Error('DEMO_FILE');
   return workbook;
 }
 
@@ -200,100 +221,96 @@ async function access(request: boolean): Promise<DesktopAccess> {
   return result;
 }
 
-type Literal = { kind: 'value'; v: unknown } | { kind: 'formula'; text: string };
-type Table = { header: string[]; rows: unknown[][]; cells: Map<string, Literal> };
+type Cell = import('xlsx').CellObject;
 type Utils = typeof import('xlsx').utils;
+type Table = { header: string[]; rows: Map<number, Map<number, unknown>>; cells: Map<string, Cell> };
 
-// Cells as they are stored. A row that only carries formatting is not a row.
-function table(worksheet: Record<string, unknown>, utils: Utils): Table {
-  const range = utils.decode_range(String(worksheet['!ref'] ?? 'A1'));
-  const cells = new Map<string, Literal>();
-  const grid: unknown[][] = [];
-  for (let r = range.s.r; r <= range.e.r; r++) {
-    const row: unknown[] = [];
-    let filled = false;
-    for (let c = range.s.c; c <= range.e.c; c++) {
-      const cellAddress = utils.encode_cell({ r, c });
-      const cell = worksheet[cellAddress] as { v?: unknown; f?: unknown } | undefined;
-      row.push(cell?.v);
-      // A formula is compared by its text, also when the file carries no result for it.
-      if (cell?.f !== undefined) {
-        filled = true;
-        const formula = typeof cell.f === 'string' ? cell.f : JSON.stringify(cell.f);
-        cells.set(cellAddress, { kind: 'formula', text: formula.replace(/^=/, '').replace(/\s+/g, '') });
-      } else if (cell?.v !== undefined && cell.v !== '') {
-        filled = true;
-        cells.set(cellAddress, { kind: 'value', v: cell.v });
-      }
-    }
-    if (filled) grid.push(row);
+// Work from populated addresses, never an untrusted rectangular !ref range.
+function table(sheet: import('xlsx').WorkSheet, utils: Utils): Table {
+  const rows: Table['rows'] = new Map();
+  const cells = new Map<string, Cell>();
+  let first = Infinity;
+  for (const key of Object.keys(sheet)) {
+    const cell = sheet[key] as Cell;
+    if (!/^[A-Z]{1,3}[1-9]\d{0,6}$/.test(key) || (cell.v === undefined && cell.f === undefined)) continue;
+    const { r, c } = utils.decode_cell(key);
+    const row = rows.get(r) ?? new Map<number, unknown>();
+    row.set(c, cell.t === 'e' ? null : cell.v);
+    rows.set(r, row);
+    cells.set(key, cell);
+    first = Math.min(first, r);
   }
-  const header = (grid[0] ?? []).map(value => value === undefined ? '' : String(value));
-  while (header[header.length - 1] === '') header.pop();
-  return { header, rows: grid.slice(1), cells };
+  const header: string[] = [];
+  for (const [column, value] of rows.get(first) ?? []) header[column] = String(value ?? '');
+  rows.delete(first);
+  return { header, rows, cells };
 }
 
-// The text a user typed next to what Excel kept of it: "85" is the number 85.
-function same(actual: Literal | undefined, expected: { kind: 'value'; v: unknown }): boolean {
-  if (!actual || actual.kind === 'formula') return false;
-  if (typeof actual.v === 'number') return actual.v === Number(expected.v);
-  if (typeof actual.v === 'boolean') return String(actual.v) === String(expected.v).trim().toLowerCase();
-  return String(actual.v) === String(expected.v).trim();
+// Resolve the column against the expected data first. Never substitute a
+// different column when the saved workbook lost a number.
+function amounts({ header, rows }: Table) {
+  const totals = new Map<number, number>();
+  for (const row of rows.values()) {
+    for (const [col, value] of row) {
+      if (!header[col]?.trim() || value === undefined || value === '') continue;
+      totals.set(col, (totals.get(col) ?? 0) + (typeof value === 'number' ? value : NaN));
+    }
+  }
+  const numeric = [...totals.keys()].filter(col => Number.isFinite(totals.get(col))).sort((a, b) => a - b);
+  const named = numeric.find(col => /金额|销售额|amount|revenue|total/i.test(header[col]));
+  const index = named ?? numeric.at(-1);
+  if (index === undefined) return;
+  return { index, named: named !== undefined, column: header[index], total: totals.get(index) };
 }
 
-// The amount column is named by its header. Without such a name it is the last numeric column.
-function amounts({ header, rows }: Table): { column: string; total: number } | undefined {
-  const numeric: number[] = [];
-  header.forEach((_, c) => {
-    const values = rows.map(row => row[c]).filter(v => v !== undefined && v !== '');
-    if (values.length > 0 && values.every(v => typeof v === 'number')) numeric.push(c);
-  });
-  if (!numeric.length) return undefined;
-  const column = numeric.find(c => /金额|销售额|amount|revenue|total/i.test(header[c])) ?? numeric[numeric.length - 1];
-  return { column: header[column], total: rows.reduce((sum, row) => sum + (Number(row[column]) || 0), 0) };
-}
-
-// Read the saved copy and compare it with the input plus the requested edits.
-async function readback(input: Buffer, saved: Buffer, edits: Record<string, string>): Promise<DesktopReadback> {
+async function readback(input: Buffer, saved: Buffer, steps: DesktopReplayStep[]): Promise<DesktopReadback> {
   const result: DesktopReadback = { passed: false, sheet: '', headers: [], rows: 0, problems: [] };
-  // A missing row is one finding, however many cells it carried.
   const note = (problem: DesktopReadbackProblem) => {
     if (!result.problems.includes(problem)) result.problems.push(problem);
   };
   try {
     const { read, utils } = await import('xlsx');
-    const before = read(input, { type: 'buffer' });
-    const after = read(saved, { type: 'buffer' });
-    if (!before.SheetNames.length || JSON.stringify(before.SheetNames) !== JSON.stringify(after.SheetNames)) note('sheets');
-    let reported = false;
-    for (const name of before.SheetNames) {
-      const was = table(before.Sheets[name] as Record<string, unknown>, utils);
-      const now = table(after.Sheets[name] ?? {}, utils);
-      const amount = amounts(now);
-      // The summary describes the first sheet that has an amount column.
-      if (amount && !reported) {
-        reported = true;
-        Object.assign(result, { sheet: name, headers: now.header, rows: now.rows.length }, amount);
-      }
-      if (JSON.stringify(was.header) !== JSON.stringify(now.header)) note('headers');
-      if (was.rows.length !== now.rows.length) note('rows');
-      // What the saved file has to show: every cell of the input, with the requested text in place.
-      const expected = new Map(was.cells);
-      for (const [cell, text] of Object.entries(edits)) {
-        if (cell.startsWith(name + '!')) expected.set(cell.slice(name.length + 1), { kind: 'value', v: text });
-      }
-      for (const [cell, wanted] of expected) {
-        const actual = now.cells.get(cell);
-        // A formula is compared by its text, a value by what Excel keeps of the text.
-        const differs = wanted.kind === 'formula' ? actual?.kind !== 'formula' || actual.text !== wanted.text :
-          !same(actual, wanted);
-        if (differs) note(wanted.kind === 'formula' ? 'formula' : 'cell');
-      }
-      for (const cell of now.cells.keys()) {
-        if (!expected.has(cell)) note('cell');
+    const before = read(input, { type: 'buffer', sheetStubs: true });
+    const after = read(saved, { type: 'buffer', sheetStubs: true });
+    if (JSON.stringify(before.SheetNames) !== JSON.stringify(after.SheetNames)) note('sheets');
+    // Only requested edits may change a type. All other literal values,
+    // including whitespace, and all formula text are compared exactly.
+    for (const step of steps) {
+      if (step.kind === 'copy') continue;
+      if (!before.SheetNames.includes(step.sheet)) { note('sheets'); continue; }
+      if (step.kind === 'cell') {
+        const text = step.value;
+        before.Sheets[step.sheet][step.address] = /^-?\d+(?:\.\d+)?$/.test(text)
+          ? { t: 'n', v: Number(text) } : { t: 's', v: text };
       }
     }
-  } catch {
+    let named = false;
+    for (const name of before.SheetNames) {
+      const expected = table(before.Sheets[name], utils);
+      const now = table(after.Sheets[name] ?? {}, utils);
+      if (JSON.stringify(expected.header) !== JSON.stringify(now.header)) note('headers');
+      if (expected.rows.size !== now.rows.size) note('rows');
+      for (const [address, cell] of expected.cells) {
+        const actual = now.cells.get(address);
+        if (cell.f !== undefined) {
+          if (actual?.f !== cell.f) note('formula');
+        } else if (!actual || actual.f !== undefined || actual.t !== cell.t || actual.v !== cell.v) note('cell');
+      }
+      for (const address of now.cells.keys()) if (!expected.cells.has(address)) note('cell');
+      const wanted = amounts(expected);
+      if (!wanted) continue;
+      const actual = amounts(now);
+      if (wanted.index !== actual?.index || wanted.column !== actual.column || wanted.total !== actual.total) {
+        note('amount');
+      } else if (!result.sheet || (!named && wanted.named)) {
+        named = wanted.named;
+        Object.assign(result, { sheet: name, headers: now.header, rows: now.rows.size,
+          column: actual.column, total: actual.total });
+      }
+    }
+    if (!result.sheet) note('amount');
+  } catch (error) {
+    warn('readback', error);
     note('file');
   }
   result.passed = result.problems.length === 0;
@@ -320,19 +337,37 @@ async function attempt(job: Job, workbook: string, input: Buffer, steps: Desktop
     state.trial = stopped(done, step, reason);
     return state;
   };
+  let renewal: ReturnType<typeof setInterval> | undefined;
+  let renewing: Promise<void> | undefined;
+  let lostLock = false;
+  let unchanged: boolean;
   try {
-    // Isolation is a copy in a folder only Neo writes to, under a name no other workbook has.
     state.lock = 'excel-replay:' + randomUUID();
     if ((await tryAcquireCuaLock(state.lock)).kind !== 'acquired') return halt(0, 0, 'DEMO_BUSY');
-    state.folder = await mkdtemp(join(getUserConfigDir(), 'excel-replay-'));
-    state.copy = join(state.folder, 'neo-' + state.runId + '.xlsx');
-    await copyFile(workbook, state.copy, constants.COPYFILE_EXCL);
-    state.expected = sha256(await readFile(state.copy));
-    if (state.expected !== sha256(input) || basename(state.copy) === basename(workbook)) return halt(0, 0, 'DEMO_UNSAFE');
+    renewal = setInterval(() => {
+      if (renewing || lostLock) return;
+      renewing = tryAcquireCuaLock(state.lock).then(result => { lostLock = result.kind !== 'acquired'; },
+        error => { lostLock = true; warn('renew', error); }).finally(() => { renewing = undefined; });
+    }, CUA_LOCK_TTL_MS / 3);
+    try {
+      state.folder = await mkdtemp(join(getUserConfigDir(), 'excel-replay-'));
+      state.copy = join(state.folder, 'neo-' + state.runId + '.xlsx');
+      if (basename(state.copy) === basename(workbook)) return halt(0, 0, 'DEMO_ISOLATION');
+      await writeFile(state.copy, input, { flag: 'wx', mode: 0o600 });
+      state.expected = sha256(await readFile(state.copy));
+      if (state.expected !== sha256(input)) return halt(0, 0, 'DEMO_ISOLATION');
+    } catch (error) {
+      warn('isolate', error);
+      return halt(0, 0, 'DEMO_ISOLATION');
+    }
+    if (job.stop || lostLock) return halt(0, 1, job.stop ? 'stopped' : 'lost');
     const opened = await ask('open', { runId: state.runId, path: state.copy }, DESKTOP_REPLAY.openMs);
     // A refusal opened nothing. A lost reply may have: only then is there something to close.
     state.sent = !('error' in opened) || opened.error === 'DEMO_LOST' || opened.error === 'DEMO_UNAVAILABLE';
-    if ('error' in opened) return halt(0, 0, opened.error);
+    if ('error' in opened) {
+      if (opened.error === 'DEMO_COPY_OPEN') state.closed = false;
+      return halt(0, 0, opened.error === 'DEMO_FILE' ? 'DEMO_ISOLATION' : opened.error);
+    }
     for (const [index, step] of steps.entries()) {
       const n = index + 1;
       if (job.stop) return halt(n - 1, n, 'stopped');
@@ -344,11 +379,13 @@ async function attempt(job: Job, workbook: string, input: Buffer, steps: Desktop
       if (check.dirty) return halt(n - 1, n, 'touched');
       if (bytes === undefined) return halt(n - 1, n, 'unidentified');
       if (bytes !== state.expected) return halt(n - 1, n, 'touched');
+      if (job.stop || lostLock) return halt(n - 1, n, job.stop ? 'stopped' : 'lost');
       const applied = await ask('apply', { runId: state.runId, step }, DESKTOP_REPLAY.stepMs);
       if ('error' in applied) return halt(n - 1, n, applied.error);
       state.expected = await hash(state.copy);
       state.trial.results.push({ step: n, verdict: 'ok' });
     }
+    if (job.stop || lostLock) return halt(steps.length - 1, steps.length, job.stop ? 'stopped' : 'lost');
     state.trial.passed = true;
   } catch (error) {
     const done = state.sent ? state.trial.results.length : 0;
@@ -357,21 +394,27 @@ async function attempt(job: Job, workbook: string, input: Buffer, steps: Desktop
     // Always close the copy, whether it passed, stopped or lost its reply.
     if (state.sent) {
       const closing = await ask('close', { runId: state.runId }, DESKTOP_REPLAY.closeMs);
-      state.closed = !('error' in closing) || closing.error === 'DEMO_EXPIRED';
+      state.closed = !('error' in closing);
       if ('error' in closing && !state.closed) logger.warn('desktop_replay:copy_left_open', { code: closing.error });
     }
+    clearInterval(renewal);
+    await renewing;
     if (state.lock) await releaseCuaLock(state.lock);
+    // This runs on every exit, including refusals and lost replies.
+    unchanged = await readFile(workbook).then(bytes => sha256(bytes) === sha256(input),
+      error => { warn('original', error); return false; });
+    if (!unchanged) logger.warn('desktop_replay:original_changed');
   }
   if (!state.trial.passed) return state;
   // A copy Excel still has open can still change: nothing of it is read or delivered.
   if (!state.closed) return halt(steps.length, 0, 'DEMO_COPY_OPEN');
   // Read the saved bytes, then decide. Nothing is delivered before this passes.
-  const saved = await readFile(state.copy).catch(() => undefined);
-  const original = await readFile(workbook).catch(() => undefined);
-  state.trial.readback = saved ? await readback(input, saved, editsOf(steps)) :
+  const saved = await readFile(state.copy).catch(error => { warn('saved', error); return undefined; });
+  if (saved && sha256(saved) !== state.expected) return halt(steps.length - 1, steps.length, 'touched');
+  state.trial.readback = saved ? await readback(input, saved, steps) :
     { passed: false, sheet: '', headers: [], rows: 0, problems: ['file'] };
   // The original has to be as it was: the result is only good for the workbook that went in.
-  if (!original || sha256(original) !== sha256(input)) {
+  if (!unchanged) {
     state.trial.readback.problems.push('original');
     state.trial.readback.passed = false;
   }
@@ -380,9 +423,12 @@ async function attempt(job: Job, workbook: string, input: Buffer, steps: Desktop
     state.trial.passed = false;
     // The check belongs to the last step, the one that saved the copy.
     state.trial.results[state.trial.results.length - 1] = { step: last.step, verdict: 'mismatch' };
-  } else if (deliver) {
+  } else if (job.stop || lostLock) {
+    return halt(steps.length - 1, steps.length, job.stop ? 'stopped' : 'lost');
+  } else if (deliver && saved) {
     try {
-      await copyFile(state.copy, deliver.path, constants.COPYFILE_EXCL);
+      // Deliver exactly the bytes checked above, even if the path was replaced.
+      await writeFile(deliver.path, saved, { flag: 'wx', mode: 0o600 });
       state.file = deliver.name;
     } catch (error) {
       state.trial.passed = false;
@@ -395,7 +441,7 @@ async function attempt(job: Job, workbook: string, input: Buffer, steps: Desktop
 
 // A copy Neo could not close stays open in Excel: the user has to close it, so nothing passes.
 const settled = (run: Attempt): DemoTrial => run.closed ? run.trial :
-  { ...run.trial, passed: false, error: run.trial.error ?? 'DEMO_COPY_OPEN' };
+  { ...run.trial, passed: false, error: 'DEMO_COPY_OPEN' };
 
 function permitted(permission: DesktopAccess): Code | undefined {
   if (!permission.accessibility || permission.automation === 'denied' || permission.automation === 'undecided') {
@@ -428,7 +474,10 @@ export const desktopReplay = {
   // xlsx files already in the conversation folder. Names only: no path crosses to the renderer.
   async workbooks(session: string): Promise<string[]> {
     const folder = await conversation(session);
-    const entries = folder ? await readdir(folder, { withFileTypes: true }).catch(() => []) : [];
+    const entries = folder ? await readdir(folder, { withFileTypes: true }).catch(error => {
+      warn('list', error);
+      return [];
+    }) : [];
     return entries.filter(entry => entry.isFile() && /\.xlsx$/i.test(entry.name) && !/^[.~]/.test(entry.name))
       .map(entry => entry.name).sort((a, b) => a.localeCompare(b));
   },
@@ -437,7 +486,7 @@ export const desktopReplay = {
     const folder = await conversation(session);
     if (!folder) return [];
     const state = latest.get(session);
-    return (await installedDesktopDemos(folder).catch(() => [])).map(({ skill }) => {
+    return (await installedDesktopDemos(folder).catch(error => { warn('skills', error); return []; })).map(({ skill }) => {
       if (state?.skill === skill.id && state.started >= (skill.last?.started ?? 0)) skill.last = state;
       return skill;
     });
@@ -445,7 +494,7 @@ export const desktopReplay = {
 
   async trial(session: string, draft: DemoDraft, values: unknown, workbook: unknown): Promise<DemoTrial> {
     const refuse = (error: Code): DemoTrial => ({ passed: false, results: [], intercepted: 0, error });
-    if (!draft.desktopSource) return refuse('DEMO_NOT_READY');
+    if (!draft.desktopSource || !demoReadiness(draft).trialReady) return refuse('DEMO_NOT_READY');
     if (active || starting) return refuse('DEMO_BUSY');
     starting = true;
     const job: Job = { session, stop: false, step: 0 };
@@ -456,7 +505,7 @@ export const desktopReplay = {
       const denied = permitted(permission);
       if (denied) return refuse(denied);
       active = job;
-      const run = await attempt(job, input, await readFile(input), steps, undefined, step => { job.step = step; });
+      const run = await attempt(job, input, await readInput(input), steps, undefined, step => { job.step = step; });
       if (run.closed && run.folder) await rm(run.folder, { recursive: true, force: true });
       return settled(run);
     } catch (error) {
@@ -485,7 +534,10 @@ export const desktopReplay = {
       const name = outputName(input.outputName);
       if (!name) return error('DEMO_VALUES');
       // A name that is taken at the start is never tried.
-      if (await stat(join(folder, name)).then(() => true, () => false)) return error('DEMO_NAME_TAKEN');
+      if (await lstat(join(folder, name)).then(() => true, (failure: NodeJS.ErrnoException) => {
+        if (failure.code === 'ENOENT') return false;
+        throw failure;
+      })) return error('DEMO_OUTPUT_EXISTS');
       const permission = await access(false);
       const denied = permitted(permission);
       if (denied) return error(denied);
@@ -511,7 +563,7 @@ export const desktopReplay = {
   async run(job: Job, journal: DemoJournal, workbook: string, steps: DesktopReplayStep[], deliver: Delivery): Promise<void> {
     const { entry } = journal;
     try {
-      const run = await attempt(job, workbook, await readFile(workbook), steps, deliver,
+      const run = await attempt(job, workbook, await readInput(workbook), steps, deliver,
         step => { entry.step = job.step = step; });
       entry.result = settled(run);
       if (run.file) entry.file = run.file;
@@ -519,7 +571,7 @@ export const desktopReplay = {
       if (run.closed && run.folder) await rm(run.folder, { recursive: true, force: true });
     } catch (failure) {
       logger.warn('desktop_replay:run_failed', { code: code(failure) });
-      entry.result ??= { passed: false, results: [], intercepted: 0, error: 'DEMO_UNAVAILABLE' };
+      entry.result ??= { passed: false, results: [], intercepted: 0, error: code(failure) };
       if (entry.status === 'running') entry.status = 'failed';
     } finally {
       // The record is written before the result is published: a state that says

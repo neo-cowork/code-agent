@@ -37,12 +37,12 @@ export type DesktopAccess = {
   automation: 'granted' | 'undecided' | 'denied' | 'not_running' | 'unavailable';
 };
 
-export type DesktopReadbackProblem = 'file' | 'sheets' | 'headers' | 'rows' | 'cell' | 'formula' | 'original';
+export type DesktopReadbackProblem = 'file' | 'sheets' | 'headers' | 'rows' | 'cell' | 'formula' | 'amount' | 'original';
 
 /** What Neo read from the saved copy, compared with the input and the requested edits. */
 export type DesktopReadback = {
   passed: boolean;
-  /** The first sheet with a numeric column. */
+  /** A sheet with a named amount, otherwise the first with a numeric column. */
   sheet: string;
   headers: string[];
   rows: number;

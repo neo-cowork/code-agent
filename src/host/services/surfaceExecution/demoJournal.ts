@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { open, readFile, readdir, rename, unlink } from 'node:fs/promises';
 import { join } from 'node:path';
-import { demoReadiness, type DemoDraft } from '../../../shared/contract/demoDraft';
+import { demoReadiness, passedDesktopTrial, type DemoDraft } from '../../../shared/contract/demoDraft';
 import type { DemoRunState, DemoSkill } from '../../../shared/contract/demoRun';
 import { getSkillsDir } from '../../config/configPaths';
 import { getProjectSkillPreferenceStore } from '../skills/projectSkillPreferenceService';
@@ -123,11 +123,12 @@ async function installed(named: (id: string) => boolean, bound: (draft: DemoDraf
       if (history.length) skill.last = snapshot(history[history.length - 1]);
       found.push({ skill, journal: new DemoJournal(path, history, id) });
       const version = JSON.parse(await readFile(join(dir, 'version.json'), 'utf8')) as {
-        version: number; revision: number; hash: string;
+        version: number; revision: number; hash: string; trial?: Parameters<typeof passedDesktopTrial>[2];
       };
       if (Number.isSafeInteger(version.version)) skill.version = version.version;
       const md = await readFile(join(dir, 'SKILL.md'), 'utf8');
       if (version.version !== 1 || version.hash !== digest(raw) || version.revision !== draft.revision ||
+          (draft.desktopSource && !passedDesktopTrial(draft, version.hash, version.trial)) ||
           !demoReadiness(draft).trialReady || !md.includes(demoBody(draft)) ||
           !/^user-invocable: false$/m.test(md) || !/^disable-model-invocation: true$/m.test(md)) continue;
       skill.summary = draft.steps.map(row => row.cells.action.text.slice(0, 32)).join(' → ').slice(0, 180);

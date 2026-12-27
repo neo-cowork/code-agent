@@ -8,7 +8,7 @@ import { synthesizeDemo } from '../../../src/host/services/surfaceExecution/demo
 import type { DemoDraft, DemoTrial } from '../../../src/shared/contract/demoDraft';
 import type { DesktopAccess, DesktopReadback } from '../../../src/shared/contract/desktopDemo';
 import type { DemoRunState, DemoSkill } from '../../../src/shared/contract/demoRun';
-import { SKILL_CHANNELS } from '../../../src/shared/ipc';
+import { IPC_DOMAINS, SKILL_CHANNELS } from '../../../src/shared/ipc';
 import { demoReadiness } from '../../../src/shared/contract/demoDraft';
 
 const state = vi.hoisted(() => ({ language: 'zh' as 'zh' | 'en' }));
@@ -20,22 +20,29 @@ vi.mock('../../../src/renderer/hooks/useI18n', async () => {
 const shell = vi.hoisted(() => ({
   reply: {} as Record<string, unknown>,
   calls: [] as { action: string; payload: Record<string, unknown> }[],
-  confirm: vi.fn(),
+  confirm: vi.fn(), reveal: vi.fn(),
 }));
 // The + menu reads these stores. Only what it asks for is answered.
-const session = vi.hoisted(() => ({ currentSessionId: undefined as string | undefined }));
+const session = vi.hoisted(() => ({
+  currentSessionId: undefined as string | undefined, sessions: [{ id: 'c', workingDirectory: '/reports' }],
+  messages: [], updateSessionMemoryMode: vi.fn(), createSession: vi.fn(),
+}));
 const registry = vi.hoisted(() => ({
+  setActiveAgentId: vi.fn(), openCapabilityHub: vi.fn(), openSettingsTab: vi.fn(),
   entries: [] as unknown[], activeAgentId: null as string | null, skills: [] as unknown[],
 }));
-vi.mock('../../../src/renderer/stores/sessionStore', () => ({
-  useSessionStore: (selector: (state: typeof session) => unknown) => selector(session),
-}));
-vi.mock('../../../src/renderer/stores/agentRegistryStore', () => ({
-  useAgentRegistryStore: (selector: (state: typeof registry) => unknown) => selector(registry),
-}));
-vi.mock('../../../src/renderer/stores/appStore', () => ({
-  useAppStore: (selector: (state: typeof registry) => unknown) => selector(registry),
-}));
+vi.mock('../../../src/renderer/stores/sessionStore', async () => {
+  const { create } = await import('zustand');
+  return { useSessionStore: create(() => session) };
+});
+vi.mock('../../../src/renderer/stores/agentRegistryStore', async () => {
+  const { create } = await import('zustand');
+  return { useAgentRegistryStore: create(() => registry) };
+});
+vi.mock('../../../src/renderer/stores/appStore', async () => {
+  const { create } = await import('zustand');
+  return { useAppStore: create(() => registry) };
+});
 vi.mock('../../../src/renderer/hooks/useWorkbenchCapabilityRegistry', () => ({
   useWorkbenchCapabilityRegistry: () => ({ skills: registry.skills, connectors: [], mcpServers: [], items: [] }),
 }));
@@ -48,7 +55,7 @@ vi.mock('../../../src/renderer/services/typedInvoke', () => ({
   },
 }));
 vi.mock('../../../src/renderer/services/ipcService', () => ({
-  default: { on: vi.fn(() => () => {}), invoke: shell.confirm },
+  default: { on: vi.fn(() => () => {}), invoke: shell.confirm, invokeDomain: shell.reveal },
 }));
 vi.mock('../../../src/renderer/services/tauriPluginFacade', () => ({ pickNativeFile: async () => null }));
 vi.mock('../../../src/renderer/utils/platform', () => ({ isTauriMode: () => false }));
@@ -122,6 +129,8 @@ it.each([['zh', '试跑只在 Neo 复制出的副本上进行，你的原文件�
 
 it.each([
   ['DEMO_NOT_READY', '请补齐草稿后再试。', 'Complete the draft first.'],
+  ['DEMO_ISOLATION', 'Neo 无法创建或核实安全的工作簿副本。请检查磁盘空间和写入权限后重试。',
+    'Neo could not create or verify a safe copy of this workbook. Check disk space and write access, then try again.'],
   ['DEMO_FILE', '请选择一份已保存的 .xlsx 工作簿。', 'Choose a saved .xlsx workbook.'],
   ['DEMO_PERMISSION', 'Neo 还没有控制 Excel 的权限，已在打开副本前停下。', 'Neo is not allowed to control Excel yet. Nothing was opened.'],
   ['DEMO_NAME_TAKEN', 'Excel 里已经开着同名的文件。请先关掉它，再试一次。', 'Excel already has a file with that name open. Close it and try again.'],
@@ -341,10 +350,26 @@ it('follows a run step by step, stops on request and reports the file it made', 
   expect(shell.calls.find(call => call.action === 'desktopReplayStop')?.payload).toEqual({ conversationId: 'c' });
   shell.reply.desktopReplayState = run('completed', { step: 3, file: '季度销售-副本.xlsx', result: passed() });
   await screen.findByText('已生成 季度销售-副本.xlsx');
+  fireEvent.click(screen.getByRole('button', { name: '在文件夹中显示' }));
+  expect(shell.reveal).toHaveBeenCalledWith(IPC_DOMAINS.WORKSPACE, 'showItemInFolder', { filePath: '/reports/季度销售-副本.xlsx' });
   expect(screen.getByTestId('replay-summary').textContent).toBe('列名一致 · 12 行 · 销售额（元）合计 400,000 · 原文件未改动');
   expect(screen.getAllByRole('button', { name: '关闭' }).length).toBeGreaterThan(0);
 });
 
+it.each(['zh', 'en'] as const)('distinguishes isolation, open and destination failures in %s', async language => {
+  for (const [error, zh, en] of [
+    ['DEMO_ISOLATION', '无法创建或核实安全的工作簿副本', 'could not create or verify a safe copy'],
+    ['DEMO_NAME_TAKEN', 'Excel 里已经开着同名的文件', 'Excel already has a file with that name open'],
+    ['DEMO_OUTPUT_EXISTS', '对话文件夹里已经有这个名字的文件', 'The conversation folder already has a file'],
+  ]) {
+    shell.reply.desktopReplayRun = error === 'DEMO_OUTPUT_EXISTS' ? { error } :
+      run('failed', { result: { passed: false, results: [], error } });
+    await openRun(language);
+    fireEvent.click(startButton(language));
+    await waitFor(() => expect(text()).toContain(language === 'zh' ? zh : en));
+    cleanup();
+  }
+});
 it('says why a run did not deliver, in both languages', async () => {
   shell.reply.desktopReplayRun = run('running');
   await openRun('zh');

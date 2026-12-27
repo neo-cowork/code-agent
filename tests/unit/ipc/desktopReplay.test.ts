@@ -20,7 +20,10 @@ import { DESKTOP_REPLAY } from '../../../src/shared/constants/timeouts';
 
 const config = vi.hoisted(() => ({ folder: '' }));
 vi.mock('../../../src/host/services/infra/sessionManager', () => ({
-  getSessionManager: () => ({ getSession: async () => ({ workingDirectory: config.folder }) }),
+  getSessionManager: () => ({ getSession: async (id: string) => ({
+    id, userId: null, title: 'Sales', workingDirectory: config.folder, type: 'chat',
+    createdAt: 1, updatedAt: 1, messages: [], todos: [], messageCount: 0, memoryMode: 'auto',
+  }) }),
 }));
 
 // Exercise the real authenticated client. Only the transport is substituted.
@@ -88,6 +91,7 @@ const applied = () => log.filter(row => row.op === 'apply').map(row => (row.body
 function xlsx(rows: unknown[][], name = '销售明细') {
   const book = XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(book, XLSX.utils.aoa_to_sheet([headers, ...rows]), name);
+  XLSX.utils.book_append_sheet(book, XLSX.utils.aoa_to_sheet([['Summary']]), '汇总');
   return XLSX.write(book, { type: 'buffer', bookType: 'xlsx' }) as Buffer;
 }
 
@@ -101,6 +105,7 @@ function formulas() {
   });
   sheet['!ref'] = 'A1:G13';
   XLSX.utils.book_append_sheet(book, sheet, '销售明细');
+  XLSX.utils.book_append_sheet(book, XLSX.utils.aoa_to_sheet([['Summary']]), '汇总');
   return XLSX.write(book, { type: 'buffer', bookType: 'xlsx' }) as Buffer;
 }
 
@@ -127,6 +132,7 @@ function excel(operation: string, body: Body): Reply {
   const step = body.step as DesktopReplayStep;
   if (!step || !['cell', 'sheet', 'copy'].includes(step.kind)) return { error: 'DEMO_REFUSED' };
   const book = XLSX.readFile(file);
+  if (step.kind !== 'copy' && !book.Sheets[step.sheet]) return { error: 'DEMO_FAILED' };
   if (step.kind === 'cell') {
     book.Sheets[step.sheet][step.address] = /^-?\d+(\.\d+)?$/.test(step.value) ?
       { t: 'n', v: Number(step.value) } : { t: 's', v: step.value };
@@ -164,7 +170,7 @@ beforeAll(async () => {
   folder = config.folder = join(root, 'conversation');
   await mkdir(folder);
   await mkdir(join(root, 'saved'));
-  vi.stubEnv('CODE_AGENT_CU_LOCK_PATH', join(root, 'desktop.lock'));
+  vi.stubEnv('CODE_AGENT_CU_LOCK_PATH', join(root, 'saved', 'desktop.lock'));
   vi.stubEnv('CODE_AGENT_DATA_DIR', root);
   vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
     const path = new URL(url).pathname;
@@ -281,7 +287,7 @@ async function enabled() {
 }
 
 const copies = async () => (await readdir(root)).filter(name => name.startsWith('excel-replay-'));
-const lockFile = () => join(root, 'desktop.lock');
+const lockFile = () => join(root, 'saved', 'desktop.lock');
 
 // After any stop: Excel holds no copy, the lock file is gone, Neo's folder is
 // gone unless the copy stayed open, and the original is as it was.
@@ -321,7 +327,7 @@ it('works on a copy under another name, reads the saved file back, and only then
   expect(new Set(log.map(row => row.body.runId)).size).toBe(1);
   const saved = XLSX.readFile(saves.at(-1)!.file);
   const sheet = saved.Sheets['销售明细'];
-  expect(saved.SheetNames).toEqual(['销售明细']);
+  expect(saved.SheetNames).toEqual(['销售明细', '汇总']);
   const table = XLSX.utils.sheet_to_json<unknown[]>(sheet, { header: 1 });
   expect(table).toHaveLength(13);
   expect(table[0]).toEqual(headers);
@@ -425,9 +431,11 @@ it('accepts a regular .xlsx file and nothing else', async () => {
   const good = join(folder, 'sales.xlsx');
   await writeFile(good, xlsx(quarter));
   await symlink(good, join(folder, 'link.xlsx'));
+  const macro = XLSX.readFile(good);
+  await writeFile(join(folder, 'renamed.xlsx'), XLSX.write(macro, { type: 'buffer', bookType: 'xlsm' }));
   await writeFile(join(folder, 'old.xls'), xlsx(quarter));
   const refused = { passed: false, results: [], intercepted: 0, error: 'DEMO_FILE' };
-  for (const bad of [join(folder, 'link.xlsx'), join(folder, 'old.xls'), join(folder, 'missing.xlsx'),
+  for (const bad of [join(folder, 'link.xlsx'), join(folder, 'renamed.xlsx'), join(folder, 'old.xls'), join(folder, 'missing.xlsx'),
     folder, '', undefined, 42]) {
     expect(await trial(draftId, bad as string)).toEqual(refused);
   }
@@ -485,13 +493,22 @@ it('does not open the copy while Excel already has a workbook of that name', asy
   expect(await trial(draftId, file)).toEqual({ passed: false, results: [], intercepted: 0, error: 'DEMO_NAME_TAKEN' });
   expect(log.map(row => row.op)).toEqual(['open']);
   await expectQuiet(file, before);
+  const conflict = hook;
+  hook = undefined;
+  await enabled();
+  hook = conflict;
+  expect(await start(file, delivered)).toMatchObject({ status: 'running' });
+  expect(await finished()).toMatchObject({ status: 'failed', result: { error: 'DEMO_NAME_TAKEN' } });
+  expect(log.map(row => row.op)).toEqual(['open']);
+  expect(existsSync(join(folder, delivered))).toBe(false);
+  await expectQuiet(file, before);
 });
 
 it('never starts a run under a name the conversation folder already has', async () => {
   await enabled();
   const { file, before } = await input('march.xlsx');
   await writeFile(join(folder, delivered), 'the user\'s own file');
-  expect(await start(file, delivered)).toEqual({ error: 'DEMO_NAME_TAKEN' });
+  expect(await start(file, delivered)).toEqual({ error: 'DEMO_OUTPUT_EXISTS' });
   expect(log).toEqual([]);
   expect(await readFile(join(folder, delivered), 'utf8')).toBe('the user\'s own file');
   await expectQuiet(file, before);
@@ -573,10 +590,15 @@ it.each([
 it('sends nothing to Excel when Neo cannot make a copy of its own', async () => {
   const { draftId } = await saveDraft(fixed);
   const { file, before } = await input();
+  await enabled();
   await chmod(root, 0o500);
   try {
-    expect(await trial(draftId, file)).toEqual({ passed: false, results: [], intercepted: 0, error: 'DEMO_UNAVAILABLE' });
+    expect(await trial(draftId, file)).toEqual({ passed: false, results: [], intercepted: 0, error: 'DEMO_ISOLATION' });
+    expect(await start(file, delivered)).toMatchObject({ status: 'running' });
+    expect(await finished()).toMatchObject({ status: 'failed', result: { error: 'DEMO_ISOLATION' } });
+    expect(existsSync(join(folder, delivered))).toBe(false);
   } finally { await chmod(root, 0o700); }
+  await expectQuiet(file, before);
   // Nor while someone else holds the desktop.
   expect((await tryAcquireCuaLock('someone-else')).kind).toBe('acquired');
   expect(await trial(draftId, file)).toEqual({ passed: false, results: [], intercepted: 0, error: 'DEMO_BUSY' });
@@ -657,6 +679,8 @@ it('treats a reply that does not come back as lost: it stops there, asks once an
     log.length = 0;
     hook = operation => {
       if (operation !== 'open') return undefined;
+      // Excel did open the copy but the host never got that reply.
+      excel('open', requests('open')[0].body);
       expire = DESKTOP_REPLAY.openMs;
       return 'hang';
     };
@@ -677,6 +701,14 @@ it('stops at the step Excel could not do, asks nothing after it and still closes
   expect(log.map(row => row.op)).toEqual(['open', 'check', 'apply', 'check', 'apply', 'close']);
   expect(held.size).toBe(0);
   await expectQuiet(file, before);
+});
+it('retains the copy after a failed open and uncertain close', async () => {
+  const { draftId } = await saveDraft(fixed);
+  const { file, before } = await input();
+  hook = operation => operation === 'open' ? { error: 'DEMO_COPY_OPEN' } : undefined;
+  expect(await trial(draftId, file)).toMatchObject({ passed: false, error: 'DEMO_COPY_OPEN' });
+  expect(log.map(row => row.op)).toEqual(['open']);
+  await expectQuiet(file, before, 1);
 });
 
 it('does not pass a trial whose copy stayed open in Excel', async () => {
@@ -735,6 +767,7 @@ it('stops a run on request and records it as stopped', async () => {
 
 const spoil: [string, (book: WorkBook) => void, string, boolean][] = [
   ['a cell no step asked for was changed', book => { book.Sheets['销售明细'].C3.v = '别处'; }, 'cell', false],
+  ['amount became text', book => { book.Sheets['销售明细'].F2 = { t: 's', v: '32000' }; }, 'amount', false],
   ['a column was renamed', book => { book.Sheets['销售明细'].A1.v = '单号'; }, 'headers', false],
   ['a row went missing', book => {
     for (const column of 'ABCDEF') delete book.Sheets['销售明细'][column + '13'];
@@ -767,6 +800,56 @@ it.each(spoil)('delivers nothing when the saved copy shows that %s', async (_, c
   expect(state).not.toHaveProperty('file');
   expect(await readdir(folder)).toEqual(['march.xlsx']);
   await expectQuiet(file, before);
+});
+it('does not give a receipt for an edited amount saved as text and checks the numeric edit independently', async () => {
+  const { draftId } = await saveDraft(untouched, [
+    { kind: 'cell', sheet: '销售明细', address: 'F2', value: '56000' }, ...recorded.slice(1),
+  ]);
+  const { file, before } = await input();
+  after = (op, body) => {
+    if (op === 'apply' && (body.step as DesktopReplayStep).kind === 'copy') {
+      const path = held.get(String(body.runId))!;
+      const book = XLSX.readFile(path);
+      book.Sheets['销售明细'].F2 = { t: 's', v: '56000' };
+      XLSX.writeFile(book, path);
+    }
+    return undefined;
+  };
+  expect(await trial(draftId, file, [['56000']])).toMatchObject({ passed: false,
+    readback: { problems: expect.arrayContaining(['amount']) } });
+  expect(await confirmSkillDraft(draftId)).toEqual({ success: false, error: 'DEMO_TRIAL_REQUIRED' });
+  await expectQuiet(file, before);
+  after = undefined;
+  const result = await trial(draftId, file, [['56000']]);
+  const saved = XLSX.readFile(saves.at(-1)!.file).Sheets['销售明细'];
+  expect(saved.F2).toMatchObject({ t: 'n', v: 56000 });
+  expect(total(saved, 12)).toBe(424000);
+  expect(result.readback).toEqual(summary('销售明细', 12, total(saved, 12)));
+  await expectQuiet(file, before);
+});
+
+it('refuses a text-only table without a total for trial and run', async () => {
+  await enabled();
+  const { draftId } = await saveDraft(fixed);
+  const { file } = await input();
+  const bytes = xlsx(quarter.map(row => row.map(String)));
+  await writeFile(file, bytes);
+  const failure = { passed: false, readback: { problems: expect.arrayContaining(['amount']) } };
+  expect(await trial(draftId, file)).toMatchObject(failure);
+  expect(await confirmSkillDraft(draftId)).toMatchObject({ success: false });
+  expect(await start(file, delivered)).toMatchObject({ status: 'running' });
+  expect(await finished()).toMatchObject({ status: 'failed', result: failure });
+  expect(existsSync(join(folder, delivered))).toBe(false);
+  await expectQuiet(file, sha(bytes));
+});
+it('preserves literal spaces and uses the last numeric column without a named amount', async () => {
+  const { draftId } = await saveDraft(fixed);
+  const { file } = await input();
+  const book = XLSX.readFile(file);
+  book.Sheets['销售明细'].A2.v = '  Order  ';
+  book.Sheets['销售明细'].F1.v = 'Points';
+  XLSX.writeFile(book, file);
+  expect(await trial(draftId, file)).toMatchObject({ passed: true, readback: { column: 'Points', total: 400000 } });
 });
 
 it('compares formulas by their text, so a workbook with formulas passes untouched', async () => {
@@ -822,6 +905,15 @@ it('delivers nothing when the original itself changed while the copy was made', 
   expect(state).not.toHaveProperty('file');
   expect(await readdir(folder)).toEqual(['march.xlsx']);
   expect(sha(await readFile(file))).not.toBe(before);
+});
+it('requires the matching trial record even after installation', async () => {
+  const { input } = await enabled();
+  const path = join(root, 'skills', skill, 'version.json');
+  const version = JSON.parse(await readFile(path, 'utf8'));
+  delete version.trial;
+  await writeFile(path, JSON.stringify(version));
+  expect(await start(input, delivered)).toEqual({ error: 'DEMO_CHANGED' });
+  expect(log).toEqual([]);
 });
 
 it('refuses to enable or run a draft that has not been tried', async () => {

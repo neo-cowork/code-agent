@@ -2,6 +2,9 @@ import React, { useEffect, useState } from 'react';
 import type { DemoDraft, DemoTrial } from '@shared/contract/demoDraft';
 import type { DemoRunState, DemoSkill } from '@shared/contract/demoRun';
 import { DEMO_OBSERVATION } from '@shared/constants/timeouts';
+import { IPC_DOMAINS } from '@shared/ipc';
+import ipcService from '../../services/ipcService';
+import { useSessionStore } from '../../stores/sessionStore';
 import { useI18n } from '../../hooks/useI18n';
 import { toast } from '../../hooks/useToast';
 import { demoCopy } from '../../i18n/demoDraft';
@@ -90,6 +93,18 @@ export function DesktopRunDialog({ conversationId, onClose }: { conversationId: 
     setValues(asks(skills[index].draft));
   }
 
+  async function reveal() {
+    const folder = useSessionStore.getState().sessions.find(s => s.id === conversationId)?.workingDirectory;
+    if (!folder || !state?.file || /[/\\]/.test(state.file)) return toast.error(c.revealFailed);
+    try {
+      await ipcService.invokeDomain(IPC_DOMAINS.WORKSPACE, 'showItemInFolder', {
+        filePath: folder.replace(/\/$/, '') + '/' + state.file,
+      });
+    } catch {
+      toast.error(c.revealFailed);
+    }
+  }
+
   async function start() {
     if (!draft || !workbook) return;
     setStarting(true);
@@ -98,7 +113,8 @@ export function DesktopRunDialog({ conversationId, onClose }: { conversationId: 
         skill: skills[selected].id, values, workbook: workbook.file, outputName: output,
       });
       if (!reply || 'error' in reply) {
-        setRefused('error' in reply ? replayReason(language,
+        if (reply?.error === 'DEMO_PERMISSION') void access.load();
+        setRefused(reply && 'error' in reply ? replayReason(language,
           { passed: false, results: [], intercepted: 0, error: reply.error as DemoTrial['error'] }, 'run') : c.failedStart);
         return;
       }
@@ -131,6 +147,7 @@ export function DesktopRunDialog({ conversationId, onClose }: { conversationId: 
       {!state && <Button size="sm" disabled={busy || !draft || !workbook || !output.trim() || values.flat().some(v => !v.trim())}
         onClick={() => void start()}>{runCopy(language).start}</Button>}
       {live && <Button size="sm" disabled={stopping} onClick={() => void stop()}>{runCopy(language).stop}</Button>}
+      {state?.file && !live && <Button size="sm" variant="ghost" onClick={() => void reveal()}>{c.reveal}</Button>}
       {state && !live && <Button size="sm" onClick={onClose}>{demoCopy(language).close}</Button>}
     </div>}>
     <div className="space-y-4 text-sm" data-testid="desktop-run">

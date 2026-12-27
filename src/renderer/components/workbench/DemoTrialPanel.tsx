@@ -43,7 +43,7 @@ export function DemoTrialPanel({ draft, conversationId, draftId, onBack, onClose
     if (!running) return;
     const timer = setInterval(async () => {
       if (desktop) {
-        setStep(await desktopRequest<number>('desktopReplayProgress', conversationId).catch(() => 1));
+        setStep(await desktopRequest<number>('desktopReplayProgress', conversationId).catch(() => 1) || 1);
         return;
       }
       const reply = await typedInvokeDomain(WorkspaceSchemas.REQUEST,
@@ -58,9 +58,12 @@ export function DemoTrialPanel({ draft, conversationId, draftId, onBack, onClose
     setResult(undefined);
     setStep(1);
     try {
-      if (desktop) setResult(await desktopRequest<DemoTrial>('desktopReplayTrial', conversationId,
-        { draftId, values, workbook: workbook?.file }));
-      else {
+      if (desktop) {
+        const trial = await desktopRequest<DemoTrial>('desktopReplayTrial', conversationId,
+          { draftId, values, workbook: workbook?.file });
+        setResult(trial);
+        if (trial.error === 'DEMO_PERMISSION') void access.load();
+      } else {
         const reply = await typedInvokeDomain(WorkspaceSchemas.REQUEST,
           { action: 'demoTrial', payload: { conversationId, draftId, values } }) as { data?: DemoTrial };
         if (!reply?.data) throw new Error();
@@ -167,6 +170,7 @@ export function ReplayAccess({ conversationId, access, onChange }: {
     }
   }
   if (!access) return null;
+  if (access.automation === 'unavailable') return <p data-testid="replay-access">{c.DEMO_UNAVAILABLE}</p>;
   // Accessibility first: without it Neo cannot even see which window is in front.
   if (!access.accessibility) return <div className="space-y-2" data-testid="replay-access">
     <p>{c.permission}</p>
@@ -178,7 +182,6 @@ export function ReplayAccess({ conversationId, access, onChange }: {
     <Button size="sm" disabled={asking} onClick={() => void grant('desktopReplayAccess', { request: true })}>
       {c.allowAutomation}</Button>
   </div>;
-  if (access.automation === 'unavailable') return <p data-testid="replay-access">{c.error}</p>;
   return null;
 }
 
@@ -249,7 +252,7 @@ export function replayReason(language: string, trial: DemoTrial, scope: 'web' | 
   if (!code) return taken ? d.nameTakenOutput :
     [c.stop.replace('{n}', String(trial.results.length)), scope === 'web' ? '' : stepReason(language, trial)]
       .filter(Boolean).join(' ');
-  if (code === 'DEMO_NAME_TAKEN' && run) return d.nameTakenOutput;
+  if (code === 'DEMO_OUTPUT_EXISTS' && run) return d.nameTakenOutput;
   if (code === 'DEMO_CHANGED') return runCopy(language).changed;
   return (scope === 'web' ? '' : sentence(d, code)) || sentence(c, code) || d.error;
 }
@@ -258,7 +261,7 @@ export function replayReason(language: string, trial: DemoTrial, scope: 'web' | 
 export function ReplaySummary({ readback, language }: { readback: DesktopReadback; language: string }) {
   const c = desktopCopy(language);
   const findings: Record<DesktopReadbackProblem, string> = { file: c.fileProblem, sheets: c.sheets, headers: c.headers,
-    rows: c.rowCount, cell: c.cell, formula: c.formula, original: c.originalChanged };
+    rows: c.rowCount, amount: c.amountProblem, cell: c.cell, formula: c.formula, original: c.originalChanged };
   if (!readback.passed) {
     return <p data-testid="replay-summary">{[c.mismatch, ...new Set(readback.problems.map(problem => findings[problem]))]
       .join(' · ')}</p>;
