@@ -37,6 +37,7 @@ import { PendingApprovalRepository } from '../../../../src/host/services/core/re
 import { bashModule } from '../../../../src/host/tools/modules/shell/bash';
 import { writeModule } from '../../../../src/host/tools/modules/file/write';
 import { askUserQuestionModule } from '../../../../src/host/tools/modules/planning/askUserQuestion';
+import { ToolExecutor } from '../../../../src/host/tools/toolExecutor';
 import { ToolRegistry } from '../../../../src/host/tools/registry';
 import { setProtocolToolRegistryPort } from '../../../../src/host/tools/protocolToolRegistration';
 import { AppWindow, ipcHost, setBrowserWindowInteractionProbe } from '../../../../src/host/platform';
@@ -597,6 +598,52 @@ describe('delegate_task persists only the drafted plan as the background run use
       resetPermissionModeManager();
       setBrowserWindowInteractionProbe(null);
     }
+  }, 20000);
+
+  it('keeps a delivered Return on the real delegated run after first-byte timeout', async () => {
+    const workspace = path.join(root, 'workspace');
+    mkdirSync(workspace);
+    repo().updateSession('chat-session', { workingDirectory: workspace });
+    const prompt = 'Press Return in the test window.';
+    const registry = new ToolRegistry();
+    registry.register({
+      name: 'mcp__cua-driver__press_key', description: 'Press a key in the test window',
+      inputSchema: { type: 'object', properties: { key: { type: 'string' }, pid: { type: 'number' } } },
+      outputSchema: { type: 'string' }, category: 'mcp', permissionLevel: 'execute',
+      readOnly: false, allowInPlanMode: false,
+    }, async () => { throw new Error('No native driver in this fixture'); });
+    setProtocolToolRegistryPort(registry);
+    const driver = vi.spyOn(ToolExecutor.prototype, 'execute').mockResolvedValue({
+      success: true, output: 'Pressed return on pid 4242 (delivery_mode:foreground).',
+      metadata: { mcpStructuredContent: { effect: 'unverifiable', path: 'key_events_fg', verified: false }, executionStarted: true },
+    });
+    let issued = false;
+    vi.mocked(ModelRouter.prototype.inference).mockImplementation(async (messages) => {
+      const text = JSON.stringify(messages);
+      requests.push(text);
+      if (text.includes(prompt) && !text.includes('停下前已执行的操作')) {
+        if (issued) throw new Error('Xiaomi API first-byte timeout (60000ms)');
+        issued = true;
+        return { type: 'tool_use', toolCalls: [{ id: 'submit', name: 'mcp__cua-driver__press_key', arguments: { key: 'Return', pid: 4242 } }],
+          finishReason: 'tool_calls', usage: { inputTokens: 10, outputTokens: 1 } } as never;
+      }
+      return { type: 'text', content: 'Check the window first.', finishReason: 'stop' } as never;
+    });
+    const scope = createWorkspaceScope('project-chat', [{ sourceId: 'src', path: workspace, role: 'primary', access: 'read_write' }]);
+    const result = await executeDelegateTask({
+      title: 'Test submission', short_name: 'Submit', lane_key: 'desktop', submission_key: 'submit-return', prompt,
+    }, {
+      sessionId: 'chat-session', workspace, workspaceScope: scope, sourceMessageId: 'user-1',
+      abortSignal: new AbortController().signal, logger: { debug() {}, info() {}, warn() {}, error() {} },
+    } as unknown as ToolContext, vi.fn<CanUseToolFn>().mockResolvedValue({ allow: true }));
+    expect(result.ok).toBe(true);
+    const [task] = getSessionCommandCenter().list('chat-session');
+    await vi.waitFor(() => expect(messageRowExists(`background-task-stopped-${task.id}`)).toBe(true), { timeout: 8000 });
+    expect(driver.mock.calls.map(([name]) => name)).toEqual(['mcp__cua-driver__press_key']);
+    const saved = repo().getMessages('chat-session').find(row => row.id === `session-task-result-${task.id}`);
+    expect(saved?.content).toContain('Return');
+    expect(saved?.content).not.toContain('first-byte timeout');
+    await vi.waitFor(() => expect(requests.some(text => text.includes('Return') && text.includes('这些操作已经发出'))).toBe(true));
   }, 20000);
 
   it('persists a question from the real delegate tool and restores it after its process is gone', async () => {

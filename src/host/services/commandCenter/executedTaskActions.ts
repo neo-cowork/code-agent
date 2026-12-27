@@ -1,8 +1,9 @@
 import path from 'path';
+import { formatCuaSensitiveStepReport } from '../../../shared/constants/cuaSensitiveStep';
 import { CUA_READONLY_TOOLS } from '../../mcp/cuaSessionLock';
 import { getModifiedFilePath, isFileMutationTool } from '../../agent/runtime/toolArtifactRepairPolicy';
 import { canonicalizeWorkspacePath } from '../../runtime/workspaceScope';
-import type { SentActions } from '../../../shared/i18n/backgroundTaskStop';
+import { FILE_TASK_TIMED_OUT, RAW_FIRST_BYTE_TIMEOUT, type SentActions } from '../../../shared/i18n/backgroundTaskStop';
 
 export interface ExecutedTaskAction {
   action: string;
@@ -171,7 +172,8 @@ function safeHotkeyLabel(rawKeys: unknown): string | undefined {
 
 /** Observe mode and steps handed back to the user report success although the tool never ran. */
 export function wasActionExecuted(result: { success: boolean; metadata?: Record<string, unknown> }): boolean {
-  return result.success && result.metadata?.executionStarted !== false;
+  return result.success && result.metadata?.executionStarted !== false && !result.metadata?.skipped
+    && !result.metadata?.denialSource && !result.metadata?.cancellationReason;
 }
 
 export function describeMutatingDesktopAction(
@@ -365,6 +367,7 @@ function formatExecutedTaskActionsNote(
 }
 
 export class ExecutedTaskActionsTracker {
+  private readonly completedByUser = new Map<string, string>();
   private readonly pending = new Map<string, ExecutedTaskAction>();
   private readonly executed = new Map<string, ExecutedTaskAction[]>();
 
@@ -373,11 +376,19 @@ export class ExecutedTaskActionsTracker {
     if (action) this.pending.set(`${taskId}:${callId}`, action);
   }
 
-  recordEnd(taskId: string, callId: string, executed: boolean, outputPath?: unknown): void {
+  recordEnd(taskId: string, callId: string, executed: boolean, metadata?: Record<string, unknown>): void {
     const key = `${taskId}:${callId}`;
     const pending = this.pending.get(key);
     this.pending.delete(key);
-    if (!executed || !pending) return;
+    if (!pending) return;
+    if (!executed) {
+      if (metadata?.code === 'SENSITIVE_STEP_HANDBACK' && metadata.executionStarted === false
+        && metadata.outcome === 'done_by_user' && typeof metadata.sensitiveStepKind === 'string') {
+        this.completedByUser.set(taskId, metadata.sensitiveStepKind);
+      }
+      return;
+    }
+    const outputPath = metadata?.outputPath;
     // The tool's own resolved path wins over the path the model asked for.
     const action = pending.action === 'write_file' && typeof outputPath === 'string' && outputPath.trim()
       ? { ...pending, file: outputPath }
@@ -404,7 +415,7 @@ export class ExecutedTaskActionsTracker {
 
   applyOnSettle(
     task: {
-      id: string; executedActions?: string[]; sentActions?: true;
+      id: string; executedActions?: string[]; sentActions?: true; sensitiveStepReport?: string;
       workspaceScope?: { primaryRoot?: string }; leftoverPaths?: string[]; stopped?: { content: string };
     },
     status: 'completed' | 'failed' | 'cancelled',
@@ -413,6 +424,8 @@ export class ExecutedTaskActionsTracker {
     locale: 'zh' | 'en',
   ): string | undefined {
     const root = task.workspaceScope?.primaryRoot;
+    const manualStep = this.completedByUser.get(task.id);
+    this.completedByUser.delete(task.id);
     // An unfinished delete or a leftover pending draft keeps its own report.
     const actions = this.take(task.id)
       ?.filter((item) => item.action !== 'write_file' || !task.leftoverPaths)
@@ -423,12 +436,18 @@ export class ExecutedTaskActionsTracker {
     // The stop notice must not read as if nothing was done.
     const files = actions.flatMap((item) => item.action === 'write_file' && item.file ? [item.file] : []);
     if (files.length && task.stopped) {
+      if (!task.sentActions && RAW_FIRST_BYTE_TIMEOUT.test(detail?.trim() ?? '')) {
+        task.stopped.content = FILE_TASK_TIMED_OUT[locale];
+      }
       const shown = files.slice(0, EXECUTED_TASK_ACTIONS_LIMIT);
       const extra = files.length - shown.length;
       task.stopped.content += locale === 'zh'
         ? `停下前已保存：${shown.join('、')}${extra > 0 ? `，另有 ${extra} 个文件` : ''}。`
         : ` Saved before stopping: ${shown.join(', ')}${extra > 0 ? `, and ${extra} more files` : ''}.`;
     }
-    return [modelNote ?? detail, formatExecutedTaskActionsNote(actions, locale)].filter(Boolean).join('\n');
+    const manual = manualStep && !task.sensitiveStepReport
+      ? formatCuaSensitiveStepReport(locale, manualStep, 'done_by_user') : undefined;
+    if (manual && task.stopped) task.stopped.content = manual + ' ' + task.stopped.content;
+    return [modelNote ?? detail, manual, formatExecutedTaskActionsNote(actions, locale)].filter(Boolean).join('\n');
   }
 }

@@ -1,3 +1,4 @@
+import { RAW_FIRST_BYTE_TIMEOUT } from '../../../shared/i18n/backgroundTaskStop';
 import { BACKGROUND_TASK_BROWSER_TAKEOVER, BACKGROUND_TASK_DELETE_INCOMPLETE } from '../../../shared/constants';
 import { AgentFailureCode } from '../../../shared/contract/agentFailure';
 import { getBackgroundTaskLedger } from '../../task/backgroundTaskLedger';
@@ -6,6 +7,13 @@ import type { SessionCommandTask } from './sessionCommandCenter';
 import { composeExpandedDetailText } from './sessionTaskOutcomeFields';
 
 const logger = createLogger('SessionCommandCenter');
+
+// Persist the user-facing receipt, keeping the diagnostic text on the live task for the wake.
+export function terminalReceiptProjection(task: SessionCommandTask): SessionCommandTask {
+  return task.status === 'failed' && task.executedActions?.length && task.stopped?.kind === 'error'
+    && !task.rawDetail && !task.verdict && !task.outcome && RAW_FIRST_BYTE_TIMEOUT.test(task.detail?.trim() ?? '')
+    ? { ...task, resultDisplayText: task.stopped.content } : task;
+}
 
 export function projectSessionCommandTask(task: SessionCommandTask, terminal: boolean, permissionRoleId?: string): void {
   try {

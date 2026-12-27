@@ -1,3 +1,11 @@
+/** The raw provider error, never a localized host explanation. */
+export const RAW_FIRST_BYTE_TIMEOUT = /^(?:[\w.-]+(?: [\w.-]+)* API )?first-byte timeout(?: \(\d+ms\))?$/i;
+
+export const FILE_TASK_TIMED_OUT = {
+  zh: '后台任务等待回复超时，中途停止了。',
+  en: 'The background task stopped partway while waiting for a response.',
+} as const;
+
 /** Clicks, key presses and typing that already went through before background work stopped, as plain labels. */
 export interface SentActions {
   labels: readonly string[];

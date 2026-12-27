@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 vi.unmock('better-sqlite3');
 
 import Database from 'better-sqlite3';
+import type { AgentEvent } from '../../../../src/shared/contract';
 import type { TaskManager } from '../../../../src/host/task/TaskManager';
 import {
   SessionTaskConcurrencyPool,
@@ -31,7 +32,7 @@ const PROJECT_SCOPE = createWorkspaceScope('slot-recovery-session', [{
 class FakeTaskManager extends EventEmitter {
   startBackgroundTask = vi.fn().mockResolvedValue(undefined);
   cancelBackgroundTask = vi.fn().mockResolvedValue(true);
-  observeAgentEvents = vi.fn(() => () => undefined);
+  observeAgentEvents = vi.fn((_observer: (session: string, event: AgentEvent, id?: string) => void) => () => undefined);
 }
 
 function ledgerInput(index: number) {
@@ -232,6 +233,32 @@ describe('session task slot crash recovery', () => {
       failure: { reason: 'session_command_task_failed' },
     });
     center.dispose();
+  });
+
+  it('keeps a successful edit in the idle reaper receipt without marking input as sent', async () => {
+    const manager = new FakeTaskManager();
+    const wakeForegroundBrain = vi.fn().mockResolvedValue(undefined);
+    const center = new SessionCommandCenter(manager as unknown as TaskManager, {
+      projectTerminalResult: vi.fn().mockResolvedValue(undefined), wakeForegroundBrain,
+      slotLedgerOptions: { slotTimeoutMs: 120_000, cleanupIntervalMs: 120_000 },
+    });
+    try {
+      const first = await center.spawn(commandInput(1));
+      if (first.outcome === 'requires_choice') throw new Error('unexpected admission result');
+      const [observe] = manager.observeAgentEvents.mock.calls[0];
+      observe('session-a', { type: 'tool_call_start', data: {
+        id: 'edit', name: 'Edit', arguments: { file_path: '/tmp/slot-recovery-project/decisions.md' },
+      } }, first.task.id);
+      observe('session-a', { type: 'tool_call_end', data: { toolCallId: 'edit', success: true, output: 'edited' } }, first.task.id);
+      await vi.advanceTimersByTimeAsync(120_000);
+      expect(manager.cancelBackgroundTask).toHaveBeenCalledWith(first.task.id, 'idle-reaped');
+      const [task] = wakeForegroundBrain.mock.calls[0];
+      expect(task.resultText).toContain('decisions.md');
+      expect(task.stopped.content).toContain('decisions.md');
+      expect(task.sentActions).toBeUndefined();
+    } finally {
+      center.dispose();
+    }
   });
 
   it('settles a silent running task with the idle failure text and wakes the foreground once', async () => {

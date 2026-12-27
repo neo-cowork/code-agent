@@ -1,7 +1,7 @@
 import Database from 'better-sqlite3';
 vi.unmock('better-sqlite3');
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { AgentEvent, Message } from '../../../../src/shared/contract';
+import type { AgentEvent } from '../../../../src/shared/contract';
 import type { ConfigService } from '../../../../src/host/services/core/configService';
 import { DEFAULT_MODEL, DEFAULT_PROVIDER } from '../../../../src/shared/constants';
 import { SessionRepository } from '../../../../src/host/services/core/repositories/SessionRepository';
@@ -17,7 +17,7 @@ const h = vi.hoisted(() => ({
   db: undefined as unknown as Database.Database,
   repository: undefined as unknown as SessionRepository,
   scenario: 'return_then_timeout' as 'return_then_timeout' | 'denied_press_key' | 'type_then_denied_return' | 'handed_back_then_timeout'
-    | 'write_then_timeout' | 'write_return_then_timeout' | 'failed_writes_then_timeout',
+    | 'no_action' | 'read_only' | 'write_502' | 'handback_return' | 'write_then_timeout' | 'write_return_then_timeout' | 'failed_writes_then_timeout',
   locale: 'zh' as 'zh' | 'en',
 }));
 
@@ -46,7 +46,22 @@ vi.mock('../../../../src/host/agent/agentOrchestrator', () => ({
     getMessages() { return []; }
     async sendMessage() {
       const emit = (event: AgentEvent) => this.options.onEvent(event);
-      if (h.scenario === 'write_then_timeout' || h.scenario === 'write_return_then_timeout') {
+      if (h.scenario === 'no_action') throw new Error('first-byte timeout');
+      if (h.scenario === 'read_only') {
+        await emit({ type: 'tool_call_start', data: { id: 'read', name: 'Read', arguments: { file_path: WRITTEN_FILE } } });
+        await emit({ type: 'tool_call_end', data: { toolCallId: 'read', success: true, output: WRITTEN_CONTENT } });
+        throw new Error('first-byte timeout');
+      }
+      if (h.scenario === 'handback_return') {
+        const handback = sensitiveStepHandbackResolution({ kind: 'password' }, 'done_by_user');
+        await emit({ type: 'tool_call_start', data: { id: 'pw', name: 'mcp__cua-driver__type_text', arguments: { text: 'PRIVATE-TEXT' } } });
+        await emit({ type: 'tool_call_end', data: { toolCallId: 'pw', success: true, output: handback.result,
+          metadata: { ...handback.metadata, executionStarted: false } } });
+        await emit({ type: 'tool_call_start', data: { id: 'key', name: 'Computer', arguments: { action: 'key', key: 'return' } } });
+        await emit({ type: 'tool_call_end', data: { toolCallId: 'key', success: true, output: 'sent' } });
+        throw new Error('first-byte timeout');
+      }
+      if (h.scenario === 'write_502' || h.scenario === 'write_then_timeout' || h.scenario === 'write_return_then_timeout') {
         await emit({ type: 'tool_call_start', data: { id: 'w-1', name: 'Write', arguments: { file_path: WRITTEN_FILE, content: WRITTEN_CONTENT } } });
         await emit({ type: 'tool_call_end', data: { toolCallId: 'w-1', success: true, output: `Created file: ${WRITTEN_FILE}`, metadata: { outputPath: WRITTEN_FILE } } });
         await emit({ type: 'tool_call_start', data: { id: 'w-2', name: 'Edit', arguments: { file_path: 'notes/decisions.md', old_string: WRITTEN_CONTENT, new_string: 'x' } } });
@@ -61,6 +76,7 @@ vi.mock('../../../../src/host/agent/agentOrchestrator', () => ({
             },
           });
         }
+        if (h.scenario === 'write_502') throw Object.assign(new Error('HTTP 502 Bad Gateway'), { statusCode: 502 });
         throw new Error('Xiaomi API first-byte timeout (60000ms)');
       }
       if (h.scenario === 'failed_writes_then_timeout') {
@@ -72,6 +88,10 @@ vi.mock('../../../../src/host/agent/agentOrchestrator', () => ({
             metadata: { hostReason: { code: HostReasonCode.PermissionDeniedByUser }, denialSource: 'user', executionStarted: false, outputPath: WRITTEN_FILE },
           },
         });
+        for (const metadata of [{ executionStarted: false }, { skipped: true }]) {
+          await emit({ type: 'tool_call_start', data: { id: 'w-skip', name: 'Write', arguments: { file_path: WRITTEN_FILE } } });
+          await emit({ type: 'tool_call_end', data: { toolCallId: 'w-skip', success: true, output: '', metadata } });
+        }
         await emit({ type: 'tool_call_start', data: { id: 'w-failed', name: 'Edit', arguments: { file_path: WRITTEN_FILE, old_string: 'a', new_string: 'b' } } });
         await emit({ type: 'tool_call_end', data: { toolCallId: 'w-failed', success: false, error: 'old_string not found', metadata: { outputPath: WRITTEN_FILE } } });
         throw new Error('first-byte timeout');
@@ -262,6 +282,20 @@ describe('ExecutedTaskActionsTracker', () => {
     });
     expect(tracker.sentActions('typed', 'en')?.labels)
       .toEqual(['key press', 'hotkey', 'pressed Cmd+Shift+V', 'pressed Shift+Tab']);
+  });
+
+  it('limits saved files on cancellation and hides paths outside the project', () => {
+    const tracker = new ExecutedTaskActionsTracker();
+    const task = { id: 'cancel', workspaceScope: { primaryRoot: '/tmp/project' }, stopped: { content: 'Stopped.' } };
+    for (let i = 0; i < 14; i++) {
+      tracker.recordStart(task.id, String(i), 'Append', { file_path: `/tmp/outside/report-${i}.md` });
+      tracker.recordEnd(task.id, String(i), true);
+    }
+    const note = tracker.applyOnSettle(task, 'cancelled', 'Stopped.', undefined, 'en');
+    expect(note).toContain('saved file report-0.md');
+    expect(note).toContain('2 more steps');
+    expect(task.stopped.content).toContain('2 more files');
+    expect(note + task.stopped.content).not.toMatch(/outside|report-13/);
   });
 
   it('caps formatted actions and formats bilingual notes', () => {
@@ -510,6 +544,33 @@ describe('FB-6022 executed actions survive first-byte timeout', () => {
     });
   }
 
+  it.each(['no_action', 'read_only'] as const)('adds no receipt for %s', async (scenario) => {
+    h.scenario = scenario;
+    spawnWriteTask(scenario);
+    await vi.waitFor(() => expect(woke).toHaveLength(1));
+    expect(woke[0].executedActions).toBeUndefined();
+    expect(woke[0].resultText).not.toContain(WRITTEN_CONTENT);
+  });
+
+  it('reports a saved file after HTTP 502', async () => {
+    h.scenario = 'write_502';
+    spawnWriteTask('bad-gateway');
+    await vi.waitFor(() => expect(woke).toHaveLength(1));
+    expect(woke[0].status).toBe('failed');
+    expect(woke[0].resultText).toContain('已保存文件 notes/decisions.md');
+    expect((await wakePromptFor(woke[0]))[0]).toContain('已保存文件 notes/decisions.md');
+  });
+
+  it('distinguishes the user password step from Return sent by Neo', async () => {
+    h.scenario = 'handback_return';
+    spawnWriteTask('password');
+    await vi.waitFor(() => expect(woke).toHaveLength(1));
+    expect(woke[0].executedActions).toEqual(['按下 Return 键']);
+    expect(woke[0].resultText).toContain('你亲手完成了密码步骤');
+    expect(woke[0].resultText).toContain('这些操作已经发出');
+    expect(JSON.stringify(woke)).not.toContain('PRIVATE-TEXT');
+  });
+
   it('names a file written before a first-byte timeout as already saved, without its absolute path or contents, and does not count it as a sent action', async () => {
     h.scenario = 'write_then_timeout';
     h.locale = 'zh';
@@ -573,6 +634,7 @@ describe('FB-6022 executed actions survive first-byte timeout', () => {
       const task = woke[0];
       expect(task.executedActions).toEqual(['saved file notes/decisions.md']);
       expect(task.resultText).toContain('Actions already executed before stopping: saved file notes/decisions.md.');
+      expect(task.stopped?.content).not.toMatch(/[一-龥]/);
       expect(task.stopped?.content).toContain('Saved before stopping: notes/decisions.md.');
       expect(task.stopped?.content).not.toContain('first-byte timeout');
     } finally {

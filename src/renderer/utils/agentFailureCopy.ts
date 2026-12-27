@@ -1,3 +1,4 @@
+import { RAW_FIRST_BYTE_TIMEOUT } from '@shared/i18n/backgroundTaskStop';
 import { BACKGROUND_TASK_DELETE_INCOMPLETE, formatSessionTaskDeliveryFailure, pickSafeOutcomeReason } from '@shared/constants';
 import type { AgentTreeNode } from '@shared/contract/agentTree';
 import { getDeleteIncompleteText } from '@shared/i18n/deleteIncomplete';
@@ -9,9 +10,6 @@ import { agentFailureHostPhrases } from '../i18n/agentFailureHostPhrases';
 import { stripPairedEmphasis } from './stripPairedEmphasis';
 import { containsCjk } from '@shared/containsCjk';
 
-/** Raw model stream errors: "first-byte timeout" and "<provider> API first-byte timeout (60000ms)". */
-const RAW_FIRST_BYTE_TIMEOUT = /\bfirst-byte timeout\b/i;
-
 /** The translation table requires a copy entry for every AgentFailureCode. */
 export function agentFailureCopy(code: AgentFailureCode | undefined, t: Translations, hostReason?: string): string | null {
   const copy = {
@@ -22,7 +20,7 @@ export function agentFailureCopy(code: AgentFailureCode | undefined, t: Translat
   // useI18n returns these builtin tables. Keep historical Chinese copy byte-for-byte.
   if (t === languages.zh) {
     // A raw English model timeout must not reach the Chinese UI; any other host sentence stays as written.
-    if (hostReason && !containsCjk(hostReason) && RAW_FIRST_BYTE_TIMEOUT.test(hostReason)) {
+    if (hostReason && !containsCjk(hostReason) && RAW_FIRST_BYTE_TIMEOUT.test(hostReason.trim())) {
       return copy[inferAgentFailureCode({ error: hostReason })];
     }
     return hostReason || null;

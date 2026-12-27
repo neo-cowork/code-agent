@@ -9,3 +9,8 @@ listed `task.executedActions`. Those lists now also contain files the task reall
 as `已保存文件 <path>` / `saved file <path>`, where the path is relative to the task folder or only the file name.
 Failed, denied and `executionStarted: false` calls are not listed; a written file does not trigger the
 "check the target window first" rule, which stays limited to clicks, key presses and typing.
+
+When the user completes a sensitive step before another action is sent, the failed
+wake includes the existing hand-back sentence separately from Neo's actions.
+The persisted timeout result uses the human-readable stop notice. It contains
+the saved paths or the sent input labels without echoing the provider error.
