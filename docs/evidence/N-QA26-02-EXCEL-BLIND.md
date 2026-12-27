@@ -209,3 +209,57 @@ AssertionError: expected [ [ 'D', null, null ] ] to deeply equal [ [ null, null,
 ### 任务书缺什么、我假设了什么
 
 默认结果模式，Excel 专项入口用 `--formulas` 选择公式模式。单次 59196 盲测包含三份输入，沿用执行器的全通过聚合。普通执行需要能按工作目录创建适配器的工厂，缺工厂时拒绝在共享目录执行。真实私档缺失时仍沿用 not_run 规则。临时答案侧只供入口测试使用，不能证明真实私档断言通过。
+
+## Rework r2 · TestRunner 产物判题
+
+从 #5427 分支顶端 `525eb6b0e13a04edc036199879441bc3b0a9a66c` 续修。fetch 时 origin/main 为 `92fe2a50ade5a200e40df2712e188bf09c30ba05`，快门要求包含基线（scripts/gates-fast.mjs），因此合入这七个主线提交，合并提交为 `4891026816c3c92f31d74c423dbf3b9554b925b3`。被测代码提交 `3fc2727a6b273ac871d77a448e68f7f9242cbb64`。证据档位为 static-contract、hermetic-protocol、fault-injection。
+
+### 验收条件对照
+
+下列命令覆盖 AC-1 至 AC-4。Vitest 使用临时 HOME、TMPDIR、XDG_DATA_HOME、NODE_COMPILE_CACHE 和进程内确定性模型。
+
+```sh
+npx vitest run --maxWorkers=1 tests/unit/testing/excel59196.runner.test.ts tests/unit/testing/excel59196.test.ts tests/unit/testing/answerSide.test.ts tests/scripts/checkCasebankAnswers.test.ts tests/unit/testing/testRunner.parallel.test.ts tests/unit/testing/evalCiReport.test.ts tests/scripts/evalConfigIsolation.test.ts
+```
+
+| 条件 | 预期和实测 |
+| --- | --- |
+| AC-1 | 10 题仍经 loader 检查，示例组 1/1。8 个入口场景各轮换 3 份不同输入，每组指令去重后为 1 条。24 次 sendMessage 时目录里均只有目标区为空的输入，结束后全部回收。 |
+| AC-2 | 每份从对应答案簿读取 Sheet1!H3:H5。独立求值、换列标题与最大值位置后仍能重算的公式各 3/3。常量公式初值正确，重算后 0/3。同时改写输入与输出的 A1 也只有 0/3，判题基于调用工厂前的快照。 |
+| AC-3 | 入口缺文件 0/3，固定 DAD 在结果模式仅首份通过，公式模式 0/3。原辅助回归的错文件、未改输入、错工作表、越界写入各 0/3。 |
+| AC-4 | 实际 runAll 两条工厂路径均在 case_end 前判题。逐次核对事件状态、分数与聚合计数。正确工作簿超出 max_turns 仍为 0/3，保留轮次失败原因。原配对测试 16/16。 |
+
+### 反向变异
+
+在返修基线上先加七个入口场景，保留 `max_turns: 1`。执行 `npx vitest run --maxWorkers=1 tests/unit/testing/excel59196.runner.test.ts`。旧入口把以下五个负例均算作 3/3，两种正常解法也为 3/3。接入共享判题后同批七文件 47 项全绿，再补一项超轮次保护。
+
+```text
+ FAIL  tests/unit/testing/excel59196.runner.test.ts > grades loaded 59196 at sendMessage (values, missing)
+ FAIL  tests/unit/testing/excel59196.runner.test.ts > grades loaded 59196 at sendMessage (formulas, DAD)
+ FAIL  tests/unit/testing/excel59196.runner.test.ts > grades loaded 59196 at sendMessage (formulas, constant)
+ FAIL  tests/unit/testing/excel59196.runner.test.ts > grades loaded 59196 at sendMessage (values, tamper)
+AssertionError: expected 3 to be +0 // Object.is equality
+ FAIL  tests/unit/testing/excel59196.runner.test.ts > grades loaded 59196 at sendMessage (values, DAD)
+AssertionError: expected 3 to be 1 // Object.is equality
+ Test Files  1 failed (1)
+      Tests  5 failed | 2 passed (7)
+ Test Files  7 passed (7)
+      Tests  47 passed (47)
+```
+
+### Acceptance self-check
+
+- 代码提交上 `npm run typecheck` 退出 0，`CI=true node scripts/tsc-tests-ratchet.mjs` 报告 `current=0 baseline=0 delta=0`。上述七文件命令实际输出如下，失败与跳过均为 0。
+
+```text
+ Test Files  7 passed (7)
+      Tests  48 passed (48)
+```
+
+- `npm run gates:fast` 在 inputs 退出 1，`✗ gates:fast FAILED: FAIL: private inputs missing. receipt=cc3982ba-68d8-4fb9-baca-fc15c7968b0b`。Cloud 缺 code-agent-private-archive/eval 下的配对答案和 eval-splits.json，后续 11 项未执行。最终提交的重跑结果与回执由 PR 记录。
+- 合入主线后 `PROMPT_RECEIPTS=1 npx tsx scripts/check-prompt-gate-evidence.ts --receipt-path` 得到 `docs/eval/prompt-receipts/f697492dfba98e8fa8add89445cb4d3b471a57226390f847efa0015da433ffa5.json`。本轮未改模型可见请求。未运行提示词评测或写回执，留给队列。
+- 首次 npm ci 遇到 ONNX 安装脚本无法解析 api.nuget.org。按仓库云端配置执行 `npm ci --ignore-scripts --replace-registry-host=always` 和 `npm run rebuild-native:system` 成功。PR 无 UI 或交互改动，Playwright 不适用。未跑全量 CI、真实模型或外部消息。
+
+### 任务书缺什么、我假设了什么
+
+沿用既有判题引擎、两种模式和三份全通过规则。临时仓库仅复制已有配对工作簿，答案位于模型工作目录之外。临时答案侧继续使用 max_turns 为 1 的断言，真实私档仍需下游校验。
