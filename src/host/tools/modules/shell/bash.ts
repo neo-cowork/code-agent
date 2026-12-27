@@ -3,7 +3,7 @@
 // keeping permission, sandbox, background, PTY, diagnostics, and artifact paths.
 // ============================================================================
 
-import { collectRoleMaterialRoots } from '../../../security/slotDataDirGuard';
+import { collectRoleMaterialProtection, targetsRoleMaterial } from '../../../security/slotDataDirGuard';
 import path from 'node:path';
 import type { ModelConfig } from '../../../../shared/contract/model';
 import type {
@@ -305,18 +305,16 @@ class BashHandler implements ToolHandler<Record<string, unknown>, string> {
       : undefined;
     // N-PERM-POLICYVERSION E6：run 有效档（外部放宽冻结；无快照时与 getModeForSession 一致）
     const permissionMode = resolveEffectiveSessionMode(ctx.sessionId) as OsSandboxPermissionMode;
-    const roleMaterialRoots = collectRoleMaterialRoots();
     let sandboxDecision = resolveOsSandboxDecision({
       command: normalizedCommand,
       permissionMode,
       unattended,
       writeFence,
       evalRealRoot: process.env.CODE_AGENT_EVAL_REAL_ROOT !== undefined,
-      privateRoleMaterials: roleMaterialRoots.length > 0,
       multiRoot: (ctx.workspaceScope?.roots.length ?? 0) > 1,
       sandboxAvailable: getSandboxManager().isAvailable(),
     });
-    if (ctx.requiresOsSandbox === true || roleMaterialRoots.length > 0) {
+    if (ctx.requiresOsSandbox === true) {
       if (!sandboxDecision.sandboxed) {
         return { ok: false, error: 'This command was allowed only inside the OS sandbox, which is unavailable', code: 'SANDBOX_UNAVAILABLE' };
       }
@@ -363,6 +361,10 @@ class BashHandler implements ToolHandler<Record<string, unknown>, string> {
     } catch (err) {
       const detail = err instanceof Error ? err.message : String(err);
       return { ok: false, error: `working directory is not a usable path: ${detail}`, code: 'INVALID_ARGS' };
+    }
+    const materials = collectRoleMaterialProtection();
+    if (targetsRoleMaterial(normalizedCommand, workingDirectory, [...materials.directories, ...materials.files])) {
+      return { ok: false, code: 'PERMISSION_DENIED', error: 'Use MemoryRead for attached role materials.' };
     }
     let canonicalWorkspace: string | undefined;
     if (ctx.workspace) {
@@ -464,9 +466,10 @@ class BashHandler implements ToolHandler<Record<string, unknown>, string> {
           // 一次性文件扩权与当前轮显式保存目标只放开精确文件；目录子树扩权（DIR-FORBIDDEN）追加该树但凭据/笼子/钩子/rc 名仍只读
           readWriteFiles: extraFiles.length ? extraFiles : undefined,
           forbiddenWriteUnder: extraRoots.length ? extraRoots : undefined,
+          deniedReadFiles: materials.files,
           deniedReadRoots: [
             ...(ctx.deniedReadRoots ?? []),
-            ...roleMaterialRoots,
+            ...materials.directories,
             ...(process.env.CODE_AGENT_EVAL_REAL_ROOT ? [process.env.CODE_AGENT_EVAL_REAL_ROOT] : []),
           ],
           allowNetwork,
@@ -890,7 +893,7 @@ Use Process tool with action="kill", task_id="${result.taskId}" to terminate if 
           background: false,
           unattended,
           writeFence,
-          evalRealRoot: process.env.CODE_AGENT_EVAL_REAL_ROOT !== undefined || roleMaterialRoots.length > 0,
+          evalRealRoot: process.env.CODE_AGENT_EVAL_REAL_ROOT !== undefined,
           permissionMode,
           abortSignal: ctx.abortSignal,
           deniedPath,

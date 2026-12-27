@@ -113,6 +113,7 @@ export interface SandboxWrapOptions {
   forbiddenWriteUnder?: string[];
   /** Host roots that must not be readable from this command. */
   deniedReadRoots?: string[];
+  deniedReadFiles?: string[];
   /** 是否放行网络（bypass 档默认 true） */
   allowNetwork?: boolean;
   /** 没有逐次问过用户的命令用更严的沙盒（见 SeatbeltConfig.confined）。bwrap 没有对应档，非 macOS 不走这条路。 */
@@ -361,6 +362,7 @@ export class SandboxManager {
     const readWriteFiles = (opts.readWriteFiles ?? []).map((file) => path.resolve(file));
     const sensitivePaths = [
       ...getSensitiveSandboxPaths(),
+      ...(opts.deniedReadFiles ?? []).map((file) => ({ kind: 'file' as const, path: file })),
       ...(opts.deniedReadRoots ?? []).map((root) => ({ kind: 'directory' as const, path: root })),
     ];
     // DIR-FORBIDDEN：目录子树一次性扩权的禁写名清单（现存路径），平台层在写放行之后回盖只读

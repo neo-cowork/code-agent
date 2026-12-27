@@ -112,6 +112,8 @@ import {
   rewriteImplicitBackgroundCommand,
   looksLikeCodeImageGeneration,
 } from '../../../../../src/host/tools/modules/shell/bash';
+import { collectRoleMaterialRoots } from '../../../../../src/host/security/slotDataDirGuard';
+import { addRoleMaterial, deleteRoleMaterial } from '../../../../../src/host/services/roleAssets/roleMaterials';
 import { getPermissionModeManager } from '../../../../../src/host/permissions/modes';
 import { markShortTierSession } from '../../../../../src/host/tools/shell/foregroundTier';
 import { getSandboxManager } from '../../../../../src/host/sandbox';
@@ -1259,6 +1261,43 @@ describe('bashModule OS 沙箱 gating（bypassPermissions）', () => {
     process.env.OS_SANDBOX_ENABLED = 'true';
   });
 
+  it.each(['on', 'off', 'unavailable', 'wrap failure'])('G5 preserves unrelated Bash decisions with sandbox %s', async (state) => {
+    const dir = mkdtempSync(join(tmpdir(), 'materials-bash-'));
+    vi.stubEnv('CODE_AGENT_DATA_DIR', dir);
+    vi.stubEnv('OS_SANDBOX_ENABLED', state === 'off' ? 'false' : 'true');
+    vi.mocked(getSandboxManager().isAvailable).mockReturnValue(state !== 'unavailable');
+    startBackgroundTaskMock.mockReturnValue({ success: true, taskId: 'probe' });
+    if (state === 'wrap failure') wrapMock.mockImplementation(() => { throw new Error('sandbox unavailable'); });
+    const handler = await bashModule.createHandler();
+    const run = async (command: string) => handler.execute({ command, run_in_background: true }, makeCtx({ workingDir: dir }), allowAll);
+    const probe = async () => Promise.all(['open report.pdf', 'docker build .', 'ls'].map(async command => {
+      const result = await run(command);
+      expect(result.ok, command).toBe(true);
+      return result.meta?.sandbox;
+    }));
+    try {
+      const baseline = await probe();
+      expect(baseline[2]).toMatchObject({ code: state === 'on' ? 'OS_SANDBOX_APPLIED'
+        : state === 'off' ? 'OS_SANDBOX_DEGRADED_DISABLED' : 'OS_SANDBOX_DEGRADED_UNAVAILABLE' });
+      const file = await addRoleMaterial('a', { kind: 'file', title: 'note.md', base64: 'YQ==' });
+      wrapMock.mockClear();
+      expect(await probe()).toEqual(baseline);
+      const materials = join(dir, 'roles', 'a', 'materials');
+      if (state === 'on') expect(wrapMock.mock.calls.at(-1)?.[1].deniedReadRoots).toContain(materials);
+      const stored = join(materials, file.id, 'file.md');
+      symlinkSync(stored, join(dir, 'alias'));
+      for (const command of [`open "${stored}"`, 'cat alias', 'cat roles/*/materials/*/file.md']) {
+        expect(await run(command)).toMatchObject({ ok: false });
+      }
+      await deleteRoleMaterial('a', file.id);
+      expect(collectRoleMaterialRoots()).toEqual([]);
+      expect(await probe()).toEqual(baseline);
+    } finally {
+      vi.unstubAllEnvs();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it('default 档：包装命令并执行包装结果', async () => {
     const canUse = vi.fn(async () => ({ allow: true as const }));
     const handler = await bashModule.createHandler();
@@ -1770,6 +1809,32 @@ describe('bashModule sandbox escalation', () => {
     newFileGrantSpy?.mockRestore();
     modeMgr.setMode('default', true);
     process.env.OS_SANDBOX_ENABLED = 'true';
+  });
+
+  it('G5 keeps the existing write escalation and masks reference data on retry', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'material-escalation-'));
+    vi.stubEnv('CODE_AGENT_DATA_DIR', dir);
+    try {
+      const { id } = await addRoleMaterial('a', { kind: 'text', title: 'Dock', content: 'Cedar-731' });
+      const target = join(resolveCanonicalRunPath(tmpdir()), `unrelated-${process.pid}.txt`);
+      wrapMock.mockReturnValueOnce({
+        command: `printf '%s\n' "EPERM: operation not permitted, open '${target}'" >&2; exit 1`, cleanup: cleanupMock,
+      }).mockReturnValueOnce({ command: 'printf retried', cleanup: cleanupMock });
+      const canUse = vi.fn(allowAll);
+      const handler = await bashModule.createHandler();
+      const result = await handler.execute({ command: `printf x > ${target}` }, makeCtx({ workingDir: dir }), canUse);
+      expect(result.meta?.sandboxEscalation).toEqual({ path: target, decision: 'approved' });
+      expect(canUse.mock.calls[1]?.[3]).toMatchObject({ forceConfirm: true });
+      expect(wrapMock.mock.calls).toHaveLength(2);
+      for (const [, options] of wrapMock.mock.calls) {
+        expect(options.deniedReadFiles).toEqual(expect.arrayContaining([
+          join(dir, 'roles', 'a', 'memories', `material-${id}.md`), join(dir, 'roles', 'a', 'MEMORY.md'),
+        ]));
+      }
+    } finally {
+      vi.unstubAllEnvs();
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it('asks once, grants only the denied file, and retries once after approval', async () => {
