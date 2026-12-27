@@ -130,14 +130,14 @@ export const MemoryRow: React.FC<MemoryRowProps> = ({ roleId, memory, onChanged 
                 type="button"
                 disabled={busy}
                 onClick={handleDelete}
-                className="rounded bg-red-900/50 px-2 py-1 text-xs text-badge-danger hover:bg-red-900/80 disabled:opacity-50"
+                className="rounded bg-red-900/50 px-2 py-1 whitespace-nowrap text-xs text-badge-danger hover:bg-red-900/80 disabled:opacity-50"
               >
                 {commonText.delete}
               </button>
               <button /* ds-allow:button: 删除取消按钮，自定义小尺寸无背景文本按钮，primitive 变体会强加 padding/bg */
                 type="button"
                 onClick={() => setConfirmingDelete(false)}
-                className="rounded px-2 py-1 text-xs text-zinc-400 hover:bg-zinc-700/60"
+                className="rounded px-2 py-1 whitespace-nowrap text-xs text-zinc-400 hover:bg-zinc-700/60"
               >
                 {commonText.cancel}
               </button>
@@ -158,7 +158,7 @@ export const MemoryRow: React.FC<MemoryRowProps> = ({ roleId, memory, onChanged 
               type="button"
               disabled={busy}
               onClick={handleSaveEdit}
-              className="flex items-center gap-1 rounded bg-zinc-700 px-2.5 py-1 text-xs text-zinc-200 hover:bg-zinc-600 disabled:opacity-50"
+              className="flex items-center gap-1 rounded bg-zinc-700 px-2.5 py-1 whitespace-nowrap text-xs text-zinc-200 hover:bg-zinc-600 disabled:opacity-50"
             >
               <Check className="h-3 w-3" /> {commonText.save}
             </button>
@@ -168,7 +168,7 @@ export const MemoryRow: React.FC<MemoryRowProps> = ({ roleId, memory, onChanged 
                 setEditing(false);
                 setEditContent(memory.content);
               }}
-              className="flex items-center gap-1 rounded px-2.5 py-1 text-xs text-zinc-400 hover:bg-zinc-700/60"
+              className="flex items-center gap-1 rounded px-2.5 py-1 whitespace-nowrap text-xs text-zinc-400 hover:bg-zinc-700/60"
             >
               <X className="h-3 w-3" /> {commonText.cancel}
             </button>
