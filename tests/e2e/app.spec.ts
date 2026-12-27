@@ -3,6 +3,11 @@
 // Web Server 模式下运行（无需 Tauri/Electron）
 // ============================================================================
 
+import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { dismissFirstRunDialogs } from './firstRunDialogs';
+import { LEARNING_PIPELINE } from '../../src/shared/constants/memory';
 import { test, expect } from './fixtures/axeTest';
 
 // 每个测试的超时
@@ -113,6 +118,7 @@ test('可以从侧边栏切换会话', async ({ page, request }) => {
 // ----------------------------------------------------------------------------
 test('账号入口可打开登录或设置面板', async ({ page }) => {
   await page.goto('/');
+  await dismissFirstRunDialogs(page);
 
   const loginBtn = page.getByRole('button', { name: '登录' });
   const userMenuBtn = page.getByRole('button', { name: '用户菜单' });
@@ -120,7 +126,7 @@ test('账号入口可打开登录或设置面板', async ({ page }) => {
 
   if (await userMenuBtn.isVisible().catch(() => false)) {
     await userMenuBtn.click();
-    const settingsBtn = page.getByRole('button', { name: '设置', exact: true });
+    const settingsBtn = page.getByRole('menuitem', { name: '设置', exact: true });
     await expect(settingsBtn).toBeVisible({ timeout: 5_000 });
     await settingsBtn.click();
     await expect(page.getByRole('dialog', { name: '设置' })).toBeVisible({ timeout: 5_000 });
@@ -141,6 +147,7 @@ test('账号入口可打开登录或设置面板', async ({ page }) => {
 // WorkbenchTabs 现在只剩 概览/文件/浏览器/终端/画布）。断言随之改测现在的入口。
 test('侧栏能力中心可打开 Skills 与连接器', async ({ page }) => {
   await page.goto('/');
+  await dismissFirstRunDialogs(page);
   await expect(page.locator('.h-screen')).toBeVisible({ timeout: 15_000 });
 
   await page.getByTestId('sidebar-capability-hub').click();
@@ -221,4 +228,63 @@ test('页面无严重 JS 错误', async ({ page }) => {
 
   // 不应有严重的 JS 错误
   expect(errors).toEqual([]);
+});
+
+test('keeps a colliding distilled draft visible and preserves the installed skill', async ({ page, request }) => {
+  await page.goto('/');
+  const auth = await page.evaluate(() => (window as unknown as { __CODE_AGENT_TOKEN__: string }).__CODE_AGENT_TOKEN__);
+  const session = await request.post('/api/sessions', {
+    headers: { Authorization: `Bearer ${auth}` },
+    data: { title: 'Skill draft collision' },
+  });
+  expect(session.ok(), await session.text()).toBe(true);
+  const sessionId: string = (await session.json()).data.id;
+  const dataDir = process.env.CODE_AGENT_E2E_DATA_DIR
+    || path.join(os.tmpdir(), `code-agent-e2e-data-${process.env.E2E_WEB_PORT}`);
+  const name = `handwritten-workflow-${Date.now()}`;
+  const id = `${name}-draft`;
+  const draftDir = path.join(dataDir, LEARNING_PIPELINE.DRAFTS_DIR_NAME, id);
+  const draftPath = path.join(draftDir, 'SKILL.md');
+  const metaPath = path.join(draftDir, 'draft.json');
+  const installedDir = path.join(dataDir, 'skills', name);
+  const installedPath = path.join(installedDir, 'SKILL.md');
+  const original = `---\nname: ${name}\ndescription: Handwritten instructions\n---\n\nKeep my instructions.\n`;
+  try {
+    await mkdir(installedDir, { recursive: true });
+    await mkdir(draftDir, { recursive: true });
+    await writeFile(installedPath, original);
+    await writeFile(draftPath, `---\nname: ${name}\ndescription: Draft instructions\n---\n\n[IF checking invoices]\n\nDraft instructions.\n`);
+    await writeFile(metaPath, JSON.stringify({
+      id, name, description: 'Draft instructions', patternKey: id,
+      origin: 'telemetry-distilled', toolSequence: ['Read'], occurrences: 3,
+      status: 'pending', createdAt: Date.now(), sessionId,
+    }));
+
+    await page.reload();
+    await dismissFirstRunDialogs(page);
+    await page.locator(`[data-session-id="${sessionId}"]`).first().click();
+    const card = page.getByTestId('skill-draft-card');
+    await expect(card.getByRole('alert')).toContainText('已有同名技能');
+    const readFiles = () => Promise.all([installedPath, draftPath, metaPath].map(file => readFile(file)));
+    const before = await readFiles();
+    expect(before[0].toString()).toBe(original);
+    expect(before[1].toString()).toContain('Draft instructions.');
+    expect(JSON.parse(before[2].toString())).toMatchObject({ id, name, status: 'pending' });
+    const confirm = card.getByRole('button', { name: '采纳' });
+    const confirmation = page.waitForResponse(response => response.url().endsWith('/api/skill/draft/confirm')
+      && response.request().method() === 'POST'
+      && response.request().postData()?.includes(id) === true);
+    await confirm.click();
+    const response = await confirmation;
+    expect(await response.text()).toContain('SKILL_DRAFT_NAME_CONFLICT');
+    expect(await response.json()).toEqual({ success: false, error: 'SKILL_DRAFT_NAME_CONFLICT' });
+    await expect(card.getByRole('alert')).toContainText('已有同名技能');
+    await expect(confirm).toBeEnabled();
+    expect(await readFiles()).toEqual(before);
+    expect(await readFile(installedPath, 'utf8')).toBe(original);
+    expect(await readFile(metaPath, 'utf8')).toContain('"status":"pending"');
+  } finally {
+    await rm(draftDir, { recursive: true, force: true });
+    await rm(installedDir, { recursive: true, force: true });
+  }
 });
