@@ -511,25 +511,46 @@ describe('roleWakeFindWork — ① wakeRole 行为', () => {
     })).toBe(0);
   });
 
-  it('cools down rewritten supplier work for exactly seven days without blocking another specialty', async () => {
+  it.each([
+    {
+      topic: 'supplier',
+      original: ['设立供应商跟进专员', '供应商跟进专员', '跟踪供应商报价和交付承诺', '每周检查待回复报价，起草跟进清单'],
+      rewritten: ['安排采购对接', '采购联络员', '追踪供应商报价及交货承诺', '每周核对还未回复的报价'],
+      unrelated: ['安排招聘', '招聘专员', '跟踪候选人面试进度', '每周检查待回复简历，起草面试清单'],
+    },
+    {
+      topic: 'short invoice',
+      original: ['Invoice review', 'Invoice auditor', 'Track invoices', 'Review invoices weekly'],
+      rewritten: ['Weekly billing check', 'Billing reviewer', 'Review invoices', 'Check invoices weekly'],
+      unrelated: ['Interview reviews', 'Recruiter', 'Review candidates', 'Check candidates weekly'],
+    },
+    {
+      topic: 'two-term',
+      original: ['Review invoices', 'Invoice owner', 'Track invoices', 'Review refunds weekly'],
+      rewritten: ['Billing follow-up', 'Billing liaison', 'Review invoices', 'Check refunds weekly'],
+      unrelated: ['Tax filings', 'Tax preparer', 'Review invoices', 'Check deductions weekly'],
+    },
+  ] as const)('cools down rewritten $topic work for exactly seven days without blocking another specialty', async ({
+    original, rewritten, unrelated,
+  }) => {
     vi.useFakeTimers({ toFake: ['Date'] });
     try {
       const start = Date.now();
-      const store = (title: string, name: string, responsibilities: string, initialRoutine: string) =>
+      const store = ([title, name, responsibilities, initialRoutine]: readonly [string, string, string, string]) =>
         storeWakeProposalsFromWake({
           roleId: RESEARCHER,
           finalOutput: PROPOSALS_FENCE([{ kind: 'create_role', title, draft: { name, responsibilities, initialRoutine } }]),
         });
-      const repeat = () => store('安排采购对接', '采购联络员', '追踪供应商报价及交货承诺', '每周核对还未回复的报价');
-      expect(await store('设立供应商跟进专员', '供应商跟进专员', '跟踪供应商报价和交付承诺', '每周检查待回复报价，起草跟进清单')).toBe(1);
-      expect(await dismissWakeProposal(RESEARCHER, '设立供应商跟进专员')).toEqual({ success: true });
+      expect(await store(original)).toBe(1);
+      expect(await dismissWakeProposal(RESEARCHER, original[0])).toEqual({ success: true });
       const expiry = start + 7 * 24 * 60 * 60 * 1000;
       vi.setSystemTime(expiry - 1);
-      expect(await repeat()).toBe(0);
-      expect(await store('安排招聘', '招聘专员', '跟踪候选人面试进度', '每周检查待回复简历，起草面试清单')).toBe(1);
-      expect((await listWakeProposals(RESEARCHER)).map((item) => item.title)).toEqual(['安排招聘']);
+      expect(await store(rewritten)).toBe(0);
+      expect(await store(unrelated)).toBe(1);
+      expect((await listWakeProposals(RESEARCHER)).map((item) => item.title)).toEqual([unrelated[0]]);
       vi.setSystemTime(expiry);
-      expect(await repeat()).toBe(1);
+      expect(await store(rewritten)).toBe(1);
+      expect((await listWakeProposals(RESEARCHER)).map((item) => item.title)).toEqual([unrelated[0], rewritten[0]]);
     } finally {
       vi.useRealTimers();
     }

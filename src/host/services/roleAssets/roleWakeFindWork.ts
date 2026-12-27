@@ -166,17 +166,26 @@ function workTerms(text: string): Set<string> {
     .filter((term) => !/^(每周|每日|每天|每月|检查|核对|跟踪|负责|the|and|for|weekly|daily|review|check|track)$/u.test(term)));
 }
 
+function sameWorkTerms(left: Set<string>, right: Set<string>): boolean {
+  return left.size > 0 && left.size === right.size && [...left].every((term) => right.has(term));
+}
+
 function matchesDismissedWork(
   draft: Extract<RoleWakeProposal, { kind: 'create_role' }>['draft'],
   keys: readonly string[],
 ): boolean {
   const duties = workTerms(draft.responsibilities);
-  const terms = new Set([...duties, ...workTerms(draft.initialRoutine)]);
+  const routine = workTerms(draft.initialRoutine);
+  const terms = new Set([...duties, ...routine]);
   return keys.some((key) => {
-    if (!key.includes('|')) return false;
-    const previousDuties = workTerms(key.split('|')[0]);
+    const separator = key.indexOf('|');
+    if (separator < 0) return false;
+    const previousDuties = workTerms(key.slice(0, separator));
     if (![...duties].some((term) => previousDuties.has(term))) return false;
-    const previous = workTerms(key);
+    const previousRoutine = workTerms(key.slice(separator + 1));
+    // Short drafts can have just one topic. Require both fields to agree independently.
+    if (sameWorkTerms(duties, previousDuties) && sameWorkTerms(routine, previousRoutine)) return true;
+    const previous = new Set([...previousDuties, ...previousRoutine]);
     const common = [...terms].filter((term) => previous.has(term)).length;
     return common >= 3 && 2 * common >= Math.min(terms.size, previous.size);
   });

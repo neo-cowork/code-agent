@@ -212,7 +212,7 @@ export interface RoleFirstWakeSuggestion {
 /** Marks a create-role seed that must use the confirmation card. */
 export const WAKE_CREATE_ROLE_PREFIX = '/create-role [wake-proposal] ';
 
-export type RoleWakeProposalAction =
+type RoleWakeProposalAction =
   | { kind?: undefined; prompt: string }
   | { kind: 'create_role'; draft: { name: string; responsibilities: string; initialRoutine: string } };
 
