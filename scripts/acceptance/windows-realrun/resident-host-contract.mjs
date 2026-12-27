@@ -1,6 +1,6 @@
 import { validateUnicodeInstall } from './nonascii-path-contract.mjs';
 import { validateStopResume } from './stop-resume-contract.mjs';
-import { matchesDismissal, validateStoppedRequest, matchesReopenLaunch } from './resident-host-observations.mjs';
+import { matchesDismissal, validateStoppedRequest, matchesReopenLaunch, validateColdStart, validateBaselineReopen, validateHeldRun } from './resident-host-observations.mjs';
 import { Buffer } from 'node:buffer';
 import { isDeepStrictEqual } from 'node:util';
 import fs from 'node:fs';
@@ -14,10 +14,6 @@ const QUIT_DIALOG_TITLES = new Set([
   '确定要退出 Agent Neo 吗？',
   'Quit Agent Neo?',
 ]);
-const TWO_BUTTON_SETS = [
-  ['停止并退出', '取消'],
-  ['Stop and Quit', 'Cancel'],
-];
 const THREE_BUTTON_SETS = [
   ['后台继续', '停止并退出', '取消'],
   ['Keep Running in Background', 'Stop and Quit', 'Cancel'],
@@ -437,8 +433,8 @@ function validateBaselinePhase(
   if (!isPositiveInteger(baseline.ownedHostPid)) {
     errors.push('baseline.ownedHostPid must be a positive integer');
   }
-  if (baseline.daemonLockObserved !== false || baseline.noStaleDaemonCleanup !== true) {
-    errors.push('baseline must prove daemonLockObserved === false and noStaleDaemonCleanup === true');
+  if (baseline.daemonLockObserved !== true || baseline.noStaleDaemonCleanup !== true) {
+    errors.push('baseline must prove daemonLockObserved === true and noStaleDaemonCleanup === true');
   }
   if (common.shellEvents.some((ev) => ev.event === 'desktop-shell-attached-daemon')) {
     errors.push('baseline shell events must not record desktop-shell-attached-daemon');
@@ -490,12 +486,13 @@ function validateBaselinePhase(
     || enterTask.runId === continuity?.runId
     || enterTask.activeAtQuitDecision !== true
     || !isPositiveInteger(enterTask.quitGuardActiveRuns)
-    || enterTask.defaultEnterAction !== 'stop-and-quit'
-    || enterTask.appExitedOnEnter !== true
-    || enterTask.hostExitedOnEnter !== true
-    || enterTask.terminalOutcome !== 'client-aborted'
+    || enterTask.defaultEnterAction !== 'continue-in-background'
+    || enterTask.appExitedOnEnter !== false
+    || enterTask.hostExitedOnEnter !== false
+    || enterTask.activeAfterEnter !== true
+    || enterTask.terminalOutcome !== 'completed'
   ) {
-    errors.push('baseline.tasks.enterAttemptTask must record an isolated active run stopped by the default Enter action');
+    errors.push('baseline.tasks.enterAttemptTask must record an isolated active run kept active by default Enter then completed');
   }
 
   if (
@@ -520,7 +517,7 @@ function validateBaselinePhase(
     errors.push('diagnostics/tasklist-after-stop.txt must confirm explicitStopAppPid and explicitStopHostPid exited');
   }
 
-  const s1 = stepMap.get('baseline-two-button-dialog-cancel');
+  const s1 = stepMap.get('baseline-three-button-dialog-cancel');
   if (s1) {
     const dlg = s1.dialog;
     const hasOwnedDialogWin = Array.isArray(s1.nativeWindow?.observedWindows)
@@ -535,14 +532,14 @@ function validateBaselinePhase(
       || dlg.className !== '#32770'
       || dlg.processId !== s1.foreground?.appProcessId
       || !QUIT_DIALOG_TITLES.has(dlg.title)
-      || !matchesButtonSet(dlg.buttons, TWO_BUTTON_SETS)
+      || !matchesButtonSet(dlg.buttons, THREE_BUTTON_SETS)
       || dlg.action !== 'cancel-button'
       || !hasOwnedDialogWin
       || s1.dialogDismiss?.dialogHandle !== s1.foreground?.appWindowHandle
       || !matchesDismissal(s1.dialogDismiss, continuity, 'cancel-button', s1.nativeWindow,
         common.snapshots.find((obs) => obs?.label === `${s1.id}-after`))
     ) {
-      errors.push('step[baseline-two-button-dialog-cancel]: must photograph and observe the native two-button #32770 quit dialog and invoke Cancel');
+      errors.push('step[baseline-three-button-dialog-cancel]: must photograph and observe the native three-button #32770 quit dialog and invoke Cancel');
     }
   }
 
@@ -567,20 +564,23 @@ function validateBaselinePhase(
   if (s4) {
     const ent = s4.enterAttempt;
     const before = common.snapshots.find((obs) => obs?.label === `${s4.id}-before`);
-    validateStoppedRequest(s4, enterTask, 'baseline-enter', before, evidenceDir, errors);
+    validateHeldRun(evidenceDir, s4, enterTask, ['baseline-enter', 'baseline-after-enter'], 'baseline-enter', errors);
 
     if (
       !ent
       || ent.gesture !== 'default-enter'
       || !isPositiveInteger(ent.dialogHandle)
       || ent.foregroundBeforeKey !== ent.dialogHandle
-      || ent.dialogHandle !== s4.stoppedRequest?.dialogHandle
+      || !matchesDismissal(ent, enterTask, 'default-enter', before, s4.nativeWindow)
+      || !(Date.parse(before.capturedAt) <= Date.parse(ent.actionAt) && Date.parse(ent.actionAt) <= Date.parse(s4.observedAt))
+      || s4.reopen?.relaunch?.mode !== 'single-instance'
+      || !matchesReopenLaunch(result.shellInvocations, s1, s4)
       || ent.activeRunId !== enterTask?.runId
-      || ent.resolvedAction !== 'stop-and-quit'
-      || ent.appExited !== true
-      || ent.hostExited !== true
+      || ent.resolvedAction !== 'continue-in-background'
+      || ent.appExited !== false
+      || ent.hostExited !== false
     ) {
-      errors.push('step[baseline-default-enter-isolated-attempt]: isolated Enter attempt must verify dialog foreground and record stop-and-quit exit');
+      errors.push('step[baseline-default-enter-isolated-attempt]: isolated Enter attempt must verify dialog foreground and record background wake');
     }
   }
 
@@ -589,6 +589,7 @@ function validateBaselinePhase(
     const before = common.snapshots.find((obs) => obs?.label === `${s5.id}-before`);
     validateStoppedRequest(s5, stopTask, 'baseline-stop', before, evidenceDir, errors, stopTask?.explicitStopAppPid);
     const reopen = s5.reopen;
+    validateBaselineReopen(evidenceDir, baseline, s1, reopen, common, errors);
     const hasAppInTasklist = common.mainTasklistRows.some((row) => row.pid === reopen?.reopenedAppPid);
     const hasHostInTasklist = common.mainTasklistRows.some(
       (row) => row.pid === reopen?.reopenedHostPid && row.imageName.toLowerCase() === 'node.exe',
@@ -601,7 +602,7 @@ function validateBaselinePhase(
       || reopen.reopenedAppPid === stopTask?.explicitStopAppPid
       || reopen.reopenedHostPid === stopTask?.explicitStopHostPid
       || reopen.activeSessionId !== 'win-realrun-meeting-notes-01'
-      || reopen.daemonLockObserved !== false
+      || reopen.daemonLockObserved !== true
       || reopen.noStaleDaemonCleanup !== true
       || !hasAppInTasklist
       || !hasHostInTasklist
@@ -789,6 +790,7 @@ function validateAttachPhase(
     errors.push('attach.tasks.attachedStopTask must record an active task stopped via Stop and Exit from the attached shell');
   }
 
+  validateColdStart(result, stepMap, common, evidenceDir, lockBefore, parseTasklistCsvRows, errors);
   const cleanup = attach.attachedCleanup;
   if (
     !cleanup
