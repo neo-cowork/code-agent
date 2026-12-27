@@ -1,3 +1,4 @@
+import { useMarkdownCore } from '../../chat/MessageBubble/markdownCoreLoader';
 import { isJournalFile } from '../../../../utils/memoryJournal';
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import {
@@ -370,6 +371,16 @@ export const ExternalImportLinkSection: React.FC = () => {
     </SettingsSection>
   );
 };
+
+function MemoryMarkdown({ content }: { content: string }) {
+  const MarkdownCore = useMarkdownCore(content);
+  return MarkdownCore ? (
+    <MarkdownCore content={content} components={{
+      a: ({ children }) => <span>{children}</span>,
+      img: ({ alt }) => <span>{alt}</span>,
+    }} />
+  ) : <pre className="whitespace-pre-wrap">{content}</pre>;
+}
 
 export const MemoryTab: React.FC = () => {
   const { t, language } = useI18n();
@@ -960,12 +971,14 @@ export const MemoryTab: React.FC = () => {
           description={`${selectedFile.name} · ${formatMemoryUpdatedAt(selectedFile.updatedAt, new Date(), memoryText.relativeDate, localeForLanguage(language))}`}
         >
           <div className="grid gap-4 rounded-lg border border-zinc-700/70 bg-zinc-900/60 p-4 lg:grid-cols-[minmax(0,1fr)_260px]">
-            <pre
+            <div
               data-testid="memory-file-detail"
-              className="max-h-[360px] overflow-auto whitespace-pre-wrap rounded-lg border border-zinc-800 bg-zinc-950/50 p-3 text-xs leading-relaxed text-zinc-300"
+              className="max-h-[360px] overflow-auto break-words space-y-2 [&_:is(h1,h2,h3,h4,h5,h6)]:font-semibold [&_ul]:list-disc [&_ol]:list-decimal [&_li]:ms-5 rounded-lg border border-zinc-800 bg-zinc-950/50 p-3 text-xs leading-relaxed text-zinc-300"
             >
-              {isJournalFile(selectedFile.filename) ? memoryText.journal.detail : selectedFile.content || memoryText.files.emptyContent}
-            </pre>
+              {isJournalFile(selectedFile.filename) ? memoryText.journal.detail : (
+                <MemoryMarkdown content={selectedFile.content || memoryText.files.emptyContent} />
+              )}
+            </div>
             <div className="rounded-lg border border-zinc-800 bg-zinc-950/40 p-3">
               <div className="flex items-center gap-2 text-sm font-medium text-zinc-200">
                 <Brain className="h-4 w-4 text-badge-accent" />
