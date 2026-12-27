@@ -13,6 +13,7 @@ import { useCronStore } from '../../../stores/cronStore';
 import { useI18n } from '../../../hooks/useI18n';
 import {
   formatActionSummary,
+  redactCronDisplayText,
   formatScheduleSummary,
   getLatestExecutionStatus,
 } from './types';
@@ -146,8 +147,9 @@ export const CronJobDetail: React.FC<CronJobDetailProps> = ({
   const displayTags = getVisibleJobTags(job);
   const isBuiltin = isBuiltinMaintenanceJob(job);
   const actionSummary = formatActionSummary(job, language);
-  const hasTriageReadOnlyCopy = job.action.type === 'agent' && (
-    actionSummary.includes(MORNING_TRIAGE_READ_ONLY_ZH) || actionSummary.includes(MORNING_TRIAGE_READ_ONLY_EN)
+  const brief = job.action.type === 'agent' ? redactCronDisplayText(job.action.prompt) : '';
+  const hasTriageReadOnlyCopy = (
+    brief.includes(MORNING_TRIAGE_READ_ONLY_ZH) || brief.includes(MORNING_TRIAGE_READ_ONLY_EN)
   );
   const cronTimeZone = job.schedule.type === 'cron' ? job.schedule.timezone : undefined;
   const scheduleSummary = job.schedule.type === 'cron'
@@ -319,7 +321,7 @@ export const CronJobDetail: React.FC<CronJobDetailProps> = ({
               // The limit appears near the end of the brief; a single truncated line never shows it.
               <details className="min-w-0 basis-full text-sm" data-testid="cron-detail-action">
                 <summary className="cursor-pointer text-xs text-zinc-500">{cc.cardAction}</summary>
-                <p className="mt-1 whitespace-pre-wrap break-words text-zinc-200">{actionSummary}</p>
+                <p className="mt-1 whitespace-pre-wrap break-words text-zinc-200">{brief}</p>
               </details>
             ) : <SummaryItem label={cc.cardAction} value={actionSummary} testId="cron-detail-action" />}
             <CronResultChannelSummary value={job.resultChannel} />

@@ -1,12 +1,21 @@
 // Calendar denial reaches the card through listStatuses, and the card's button opens Privacy > Calendars.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { IPC_DOMAINS, type IPCRequest, type IPCResponse } from '../../../src/shared/ipc';
+import {
+  ENV_ASSIST_BRIDGE_PROBE_TIMEOUT_MS,
+  ENV_ASSIST_BRIDGE_TIMEOUT_MS,
+  ENV_ASSIST_CALENDAR_POLL_MS,
+} from '../../../src/shared/constants/envAssist';
 
 const env = vi.hoisted(() => ({
   body: { status: 0, raw: 0, answer: null as boolean | null },
   list: [] as unknown[],
   canOpen: true,
   opened: [] as string[],
+  posts: [] as string[],
+  silent: false,
+  grantRequested: true,
+  delayMs: 0,
 }));
 
 vi.mock('../../../src/host/connectors', () => ({
@@ -19,6 +28,10 @@ vi.mock('../../../src/host/connectors', () => ({
   }),
 }));
 vi.mock('../../../src/host/platform', () => ({ broadcastToRenderer: vi.fn() }));
+vi.mock('../../../src/host/services/core/databaseService', async (original) => ({
+  ...await original<typeof import('../../../src/host/services/core/databaseService')>(),
+  getDatabase: () => ({ getDb: () => null }),
+}));
 vi.mock('../../../src/host/permissions/envAssist/settingsPane', () => ({
   canOpenEnvSettings: () => env.canOpen,
   openEnvSettings: async (pane: string) => { env.opened.push(pane); return true; },
@@ -26,18 +39,29 @@ vi.mock('../../../src/host/permissions/envAssist/settingsPane', () => ({
 vi.mock('../../../src/host/permissions/envAssist/shellBridge/client', async (orig) => ({
   ...(await orig<typeof import('../../../src/host/permissions/envAssist/shellBridge/client')>()),
   resolveShellBridgeClientFromEnv: () => ({
-    post: async (path: string) => {
+    post: async (path: string, _body?: unknown, timeoutMs = ENV_ASSIST_BRIDGE_TIMEOUT_MS) => {
+      env.posts.push(path);
+      if (path === '/v1/grant/calendar') return { requested: env.grantRequested };
+      if (path === '/v1/read/calendars') return { calendars: [] };
       if (path !== '/v1/passive/calendar') throw new Error(`unexpected ${path}`);
+      if (env.silent || env.delayMs >= timeoutMs) {
+        return new Promise((_, reject) => setTimeout(() => reject(new Error('env_assist_bridge:bridge_unreachable')), timeoutMs));
+      }
+      if (env.delayMs) await new Promise<void>((resolve) => setTimeout(resolve, env.delayMs));
       return env.body;
     },
   }),
 }));
-vi.mock('../../../src/host/services/infra/logger', () => ({
+vi.mock('../../../src/host/services/infra/logger', async (original) => ({
+  ...await original<typeof import('../../../src/host/services/infra/logger')>(),
   createLogger: () => ({ debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() }),
 }));
 
 import { calendarConnector, resetCalendarConnectorReadiness } from '../../../src/host/connectors/native/calendar';
 import { registerConnectorHandlers, stopConnectorStatusWatcher } from '../../../src/host/ipc/connector.ipc';
+import { broadcastToRenderer } from '../../../src/host/platform';
+// Load the lazy grant module before measuring fake time; module loading is wall-clock work.
+import '../../../src/host/ipc/envAssist.ipc';
 
 type HandlerFn = (event: unknown, request: IPCRequest) => Promise<IPCResponse>;
 
@@ -62,6 +86,11 @@ beforeEach(() => {
   env.body = { status: 0, raw: 0, answer: null };
   env.canOpen = true;
   env.opened = [];
+  env.posts = [];
+  env.silent = false;
+  env.grantRequested = true;
+  env.delayMs = 0;
+  vi.mocked(broadcastToRenderer).mockClear();
   env.list = [];
   resetCalendarConnectorReadiness();
 });
@@ -153,6 +182,75 @@ describe('calendar status states carry a code and no prose', () => {
     const row = ((await call('listStatuses')).data as Array<Record<string, unknown>>)[0];
     expect(row).toMatchObject({ readiness: 'unavailable', detailCode: 'platform_unsupported' });
     expect(JSON.stringify(row)).not.toMatch(CJK);
+  });
+});
+
+describe('Calendar connector page actions', () => {
+  const payload = { connectorId: 'calendar' };
+  const passive = '/v1/passive/calendar';
+  const grant = '/v1/grant/calendar';
+
+  it.each(['probe', 'repairPermission'])('%s settles within 5 seconds when the shell never answers', async (action) => {
+    const call = await registerQuietly();
+    env.silent = true;
+    let response: IPCResponse | undefined;
+    const clicked = call(action, payload).then((result) => { response = result; });
+
+    await vi.advanceTimersByTimeAsync(5_000); // Ticket's end-to-end acceptance budget, not a production timeout.
+    expect(response, `${action} must settle within the 5-second budget`).toMatchObject({
+      success: true,
+      data: [{ id: 'calendar', detailCode: 'calendar_desktop_only' }],
+    });
+    expect(env.posts).toEqual([passive]);
+    expect(env.opened).toEqual([]);
+    expect(broadcastToRenderer).toHaveBeenLastCalledWith(expect.any(String), { type: 'status_changed', data: response?.data });
+    await clicked;
+  });
+
+  it('repair asks once when undecided and stays pending for the dialog answer', async () => {
+    const call = await registerQuietly();
+    let resolved = false;
+    const clicked = call('repairPermission', payload).then((result) => { resolved = true; return result; });
+
+    await vi.advanceTimersByTimeAsync(ENV_ASSIST_CALENDAR_POLL_MS * 2);
+    expect(env.posts.filter((path) => path === grant)).toEqual([grant]);
+    expect(resolved).toBe(false);
+    env.body = { status: 3, raw: 3, answer: true };
+    await vi.advanceTimersByTimeAsync(ENV_ASSIST_CALENDAR_POLL_MS);
+    expect(await clicked).toMatchObject({ success: true, data: [{ id: 'calendar', detailCode: 'ready' }] });
+    expect(env.posts.filter((path) => path === grant)).toEqual([grant]);
+    expect(env.opened).toEqual([]);
+  });
+
+  it('repair still reports undecided when the reachable shell cannot raise the dialog', async () => {
+    const call = await registerQuietly();
+    env.grantRequested = false;
+    expect(await call('repairPermission', payload)).toMatchObject({
+      success: true, data: [{ id: 'calendar', detailCode: 'calendar_undecided' }],
+    });
+    expect(env.posts).toEqual([passive, grant, passive]);
+    expect(env.opened).toEqual([]);
+  });
+
+  it('repair opens Privacy → Calendars when access was already denied', async () => {
+    const call = await registerQuietly();
+    env.body = { status: 2, raw: 2, answer: null };
+    expect(await call('repairPermission', payload)).toMatchObject({
+      success: true, data: [{ id: 'calendar', detailCode: 'calendar_denied', settingsPane: 'calendars' }],
+    });
+    expect(env.opened).toEqual(['calendars']);
+    expect(env.posts).toEqual([passive]);
+  });
+
+  it.each(['probe', 'repairPermission'])('%s uses the real status just before the passive deadline', async (action) => {
+    const call = await registerQuietly();
+    env.body = { status: 3, raw: 3, answer: true };
+    env.delayMs = ENV_ASSIST_BRIDGE_PROBE_TIMEOUT_MS - 1;
+    const clicked = call(action, payload);
+    await vi.advanceTimersByTimeAsync(env.delayMs);
+    expect(await clicked).toMatchObject({ success: true, data: [{ id: 'calendar', detailCode: 'ready' }] });
+    expect(env.posts).toEqual([passive, '/v1/read/calendars']);
+    expect(env.opened).toEqual([]);
   });
 });
 

@@ -102,8 +102,12 @@ export class DurableRunReadService {
     return this.read('native_control', sessionId, legacy);
   }
 
-  async hasActiveSessionRoot(sessionId: string): Promise<boolean | undefined> {
+  /** excludeParked: a root that is paused, or stopped until the user continues, does not count. */
+  async hasActiveSessionRoot(sessionId: string, options?: { excludeParked?: boolean }): Promise<boolean | undefined> {
     const root = await this.reader?.getLatestActiveRootBySession?.(sessionId);
+    if (root && options?.excludeParked) {
+      return root.status !== 'paused' && !isParkedNativeWaitingRun(mapDurableRunView('session_replay', root));
+    }
     return root === undefined ? undefined : root !== null;
   }
 
@@ -197,11 +201,16 @@ export function projectDurableRunToSessionPayload(view: DurableRunView, origin?:
   const durableResume = wakeIdentity(origin) && view.hasActionablePendingInput ? undefined : projectDurableResumeState(view);
   const durableWaitingInput = view.hasActionablePendingInput === true
     || (hasDurableWaitingApprovalRun(view) && durableResume?.mode !== 'continue');
-  const parkedChild = isParkedNativeWaitingRun(view) && Boolean(view.parentRunId);
+  // The first session.load may beat startup recovery. If it says running,
+  // the later list refresh cannot clear the live turn that hides Continue.
+  // Never advertise a stopped run as active while ownership is pending.
+  const stoppedBeforeClaim = view.interruptCause === 'user_stop'
+    && view.continuable === false && !durableWaitingInput;
+  const parked = isParkedNativeWaitingRun(view) && (Boolean(view.parentRunId) || stoppedBeforeClaim);
   return {
     status: view.status === 'cancelled' && view.abandonedParked
       ? 'cancelled'
-      : parkedChild
+      : parked
         ? 'interrupted'
         : mapDurableRunToSessionStatus(view.status, durableResume),
     ...(durableWaitingInput ? { durableWaitingInput: true as const } : {}),

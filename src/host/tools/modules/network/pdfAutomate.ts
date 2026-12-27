@@ -1,11 +1,11 @@
 // ============================================================================
 // PdfAutomate (P1 Wave 4 D2b — network/document_generation: native dispatcher)
 //
-// 7-action 统一 PDF dispatcher：
+// 6-action 统一 PDF dispatcher：
 //   - generate   → 直调 executePdfGenerate (native)
 //   - compress   → 直调 executePdfCompress (native)
 //   - read       → 直调 executeReadPdf (native, 已就位)
-//   - merge / split / extract_tables / convert_to_docx
+//   - merge / split / extract_tables
 //                → 仍走 executePythonScript('pdf_tools.py', ...) 桥接 Python 工具链
 //
 // 行为保真：legacy 输出文案、emoji（✅ 📄 📑 📦 📊）+ metadata 形状 1:1 复刻。
@@ -34,8 +34,7 @@ type PdfAction =
   | 'read'
   | 'merge'
   | 'split'
-  | 'extract_tables'
-  | 'convert_to_docx';
+  | 'extract_tables';
 
 const VALID_ACTIONS: PdfAction[] = [
   'generate',
@@ -44,7 +43,6 @@ const VALID_ACTIONS: PdfAction[] = [
   'merge',
   'split',
   'extract_tables',
-  'convert_to_docx',
 ];
 
 interface PdfAutomateParams {
@@ -69,9 +67,6 @@ interface PdfAutomateParams {
   pages?: number[];
   // shared
   output_path?: string;
-  // convert_to_docx
-  start_page?: number;
-  end_page?: number;
 }
 
 function resolveAbs(p: string, ctx: ToolContext): string {
@@ -217,7 +212,7 @@ export async function executePdfAutomate(
       ]);
 
       if (!result.success) {
-        return { ok: false, error: result.error || 'PDF 合并失败' };
+        return { ok: false, code: result.code, error: result.error || 'PDF 合并失败' };
       }
 
       onProgress?.({ stage: 'completing', percent: 100 });
@@ -279,7 +274,7 @@ export async function executePdfAutomate(
       ]);
 
       if (!result.success) {
-        return { ok: false, error: result.error || 'PDF 拆分失败' };
+        return { ok: false, code: result.code, error: result.error || 'PDF 拆分失败' };
       }
 
       const outputs = result.outputs as Array<{
@@ -341,7 +336,7 @@ export async function executePdfAutomate(
       ]);
 
       if (!result.success) {
-        return { ok: false, error: result.error || 'PDF 表格提取失败' };
+        return { ok: false, code: result.code, error: result.error || 'PDF 表格提取失败' };
       }
 
       const tables = result.tables as Array<{
@@ -390,66 +385,6 @@ export async function executePdfAutomate(
           inputPath: resolvedInput,
           resultCount: result.total_tables as number,
           contentLength: output.length,
-          truncated: false,
-        },
-      };
-    }
-
-    case 'convert_to_docx': {
-      const inputPath = params.input_path;
-      if (!inputPath) {
-        return {
-          ok: false,
-          error: 'action "convert_to_docx" requires input_path parameter',
-          code: 'INVALID_ARGS',
-        };
-      }
-
-      const resolvedInput = resolveAbs(inputPath, ctx);
-      const outputPath = params.output_path
-        ? resolveAbs(params.output_path, ctx)
-        : undefined;
-
-      const result = await executePythonScript('pdf_tools.py', [
-        '--operation',
-        'convert_to_docx',
-        '--params',
-        JSON.stringify({
-          input_path: resolvedInput,
-          output_path: outputPath,
-          start_page: params.start_page,
-          end_page: params.end_page,
-        }),
-      ]);
-
-      if (!result.success) {
-        return { ok: false, error: result.error || 'PDF 转 DOCX 失败' };
-      }
-
-      onProgress?.({ stage: 'completing', percent: 100 });
-      return {
-        ok: true,
-        output: `✅ PDF 已转换为 DOCX！\n\n📄 输入: ${path.basename(resolvedInput)}\n📄 输出: ${result.output_path}\n📦 大小: ${((result.file_size as number) / 1024).toFixed(1)} KB`,
-        meta: {
-          ...(result as Record<string, unknown>),
-          artifact: await createFileArtifact(result.output_path as string, schema.name, ctx, {
-            kind: 'document',
-            mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
-            metadata: {
-              action,
-              inputPath: resolvedInput,
-              outputPath: result.output_path,
-              fileSize: result.file_size,
-              startPage: params.start_page,
-              endPage: params.end_page,
-            },
-          }),
-          action,
-          pdfAutomateAction: action,
-          inputPath: resolvedInput,
-          outputPath: result.output_path as string,
-          resultCount: 1,
-          contentLength: result.file_size as number | undefined,
           truncated: false,
         },
       };

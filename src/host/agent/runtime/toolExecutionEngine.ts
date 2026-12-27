@@ -1,3 +1,4 @@
+import { readSubagentResultImages } from '../../../shared/contract/subagentResultImage';
 import { fileReadTracker } from '../../tools/fileReadTracker';
 import { canonicalToolName } from '../../tools/toolNames';
 import { toolModelCallback } from './toolModelCallback';
@@ -7,6 +8,7 @@ import { isAttendedRun, publishParkedEnvAssistNotice, publishToolEnvAssistNotice
 import { buildConnectorToolFailureEvent } from './connectorScopeCard';
 import { emitBatchTerminatedToolResult, emitForceFinalSkippedToolResult } from './forceFinalSeal';
 import { mintDelegatedTurnOrigin, mintUserTurnOrigin } from '../messageOrigin';
+import { spawnNamingRequestForTurn } from '../spawnDisplayNamePolicy';
 import { attachDocumentOrigin, describeDocumentEvidenceProblems, documentClaimPreflight } from './documentEvidenceBoundary';
 // ============================================================================
 // ToolExecutionEngine — Tool execution with hooks, circuit breaker, content verification
@@ -786,6 +788,7 @@ export class ToolExecutionEngine {
           toolScope: this.ctx.toolScope,
           executionIntent: this.ctx.executionIntent,
           foregroundAutoMcpServerIds: this.ctx.foregroundAutoMcpServerIds, foregroundUserPrompt: this.ctx.foregroundToolFace && !this.ctx.delegationOrigin ? this.ctx.turn.runUserPrompt : undefined,
+          spawnNamingUserPrompt: spawnNamingRequestForTurn(this.ctx),
           neoTag: this.ctx.neoTag,
           suppressBackgroundSubagentIdleWake: Boolean(this.ctx.goalMode?.isPending()),
           abortSignal: toolAbortController.signal,
@@ -1144,11 +1147,16 @@ export class ToolExecutionEngine {
     });
     const reminder = formatSystemReminderForCompletions(records);
     if (!reminder) return result;
+    const images = readSubagentResultImages([
+      ...readSubagentResultImages(result.metadata?.images),
+      ...records.flatMap(record => record.images ?? []),
+    ]);
     return {
       ...result,
       output: result.output ? `${result.output}\n\n${reminder}` : reminder,
       metadata: {
         ...result.metadata,
+        ...(images.length ? { images } : {}),
         backgroundCompletionReminderCount: records.length,
       },
     };

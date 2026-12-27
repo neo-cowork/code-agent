@@ -16,8 +16,9 @@
 
 import { createHash } from 'crypto';
 import { glob as globLib, type GlobOptions } from 'glob';
+import { Minimatch } from 'minimatch';
 import * as fs from 'fs/promises';
-import { readdir as readdirCb } from 'fs';
+import { readdir as readdirCb, realpathSync } from 'fs';
 import type { Dirent } from 'fs';
 import * as path from 'path';
 import type {
@@ -34,12 +35,12 @@ import { buildSpillNotice, spillToolResultArchive, type ToolResultArchiveRef } f
 import { guardUnattendedInputPath, resolveInputPath } from '../../utils/resolveInputPath';
 import { appDataRootDiscoveryFilter, refuseAppDataDiscovery } from '../../utils/refuseAppDataDiscovery';
 import { applyPartialToOutput } from '../shell/partialResults';
-import { buildExpiredChatUploadResult, isChatUploadPath, isPathMissing } from '../../file/pathUtils';
+import { buildExpiredChatUploadResult, filePermissionCode, isChatUploadPath, isPathMissing } from '../../file/pathUtils';
 import { isDefaultWorkDirectory, isPlannedSessionWorkDirectory } from '../../../config/sessionWorkDirectory';
 import { globSchema as schema } from './glob.schema';
 import { ListingAudit } from './listingAudit';
 import { PageCursors, pageBinding } from './pageCursors';
-import { SourceNotOpened, withStableSource } from './scanText';
+import { withStableSource } from './scanText';
 import {
   collectForeignSlotTraversalExcludes,
   isListedPathInsideForeignSlot,
@@ -70,9 +71,6 @@ function parseSort(value: unknown): GlobSort {
   return value === 'name' || value === 'mtime' || value === 'size' ? value : 'path';
 }
 
-const RULES_UNSETTLED = new Set(['RUN_WORKSPACE_BOUNDARY', 'SCAN_SOURCE_CHANGED']);
-const RULES_REFUSED = new Set(['EACCES', 'EPERM']);
-
 async function readGitignorePatterns(searchPath: string, ctx: ToolContext): Promise<string[]> {
   try {
     const file = path.join(searchPath, '.gitignore');
@@ -95,30 +93,29 @@ async function readGitignorePatterns(searchPath: string, ctx: ToolContext): Prom
     }
     return patterns;
   } catch (error) {
-    // Missing rules mean no rules. Rules that moved, were never opened or were
-    // refused do not: a program stops rather than list what they would hide.
-    if (ctx.program && error instanceof Error && (error instanceof SourceNotOpened || RULES_UNSETTLED.has(error.message)
-      || RULES_REFUSED.has((error as NodeJS.ErrnoException).code ?? ''))) throw error;
+    // Missing rules mean no rules. Failed reads must not list what the rules would hide.
+    if (ctx.program && (error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
     return [];
   }
 }
 
-async function statSortValue(searchPath: string, relativePath: string, sort: GlobSort): Promise<number> {
+async function statSortValue(searchPath: string, relativePath: string, sort: GlobSort, program: boolean): Promise<number> {
   if (sort !== 'mtime' && sort !== 'size') return 0;
   try {
-    const stats = await fs.stat(path.join(searchPath, relativePath));
+    const stats = await fs.stat(path.resolve(searchPath, relativePath));
     return sort === 'mtime' ? stats.mtimeMs : stats.size;
-  } catch {
+  } catch (error) {
+    if (program && filePermissionCode(error)) throw error;
     return 0;
   }
 }
 
-async function sortMatches(matches: string[], searchPath: string, sort: GlobSort): Promise<string[]> {
+async function sortMatches(matches: string[], searchPath: string, sort: GlobSort, program = false): Promise<string[]> {
   if (sort === 'mtime' || sort === 'size') {
     const withStats = await Promise.all(
       matches.map(async match => ({
         match,
-        value: await statSortValue(searchPath, match, sort),
+        value: await statSortValue(searchPath, match, sort, program),
       })),
     );
     return withStats
@@ -222,7 +219,7 @@ async function pageListing(
     const files = await audit.settle(matches, pattern, ignore);
     if (withheld) audit.note('RESTRICTED');
     ctx.abortSignal.throwIfAborted();
-    const paths = await sortMatches(matches.filter(match => files.has(path.resolve(searchPath, match))), searchPath, sort);
+    const paths = await sortMatches(matches.filter(match => files.has(path.resolve(searchPath, match))), searchPath, sort, true);
     const { gaps } = audit;
     const targets = paths.map(match => files.get(path.resolve(searchPath, match)) ?? match);
     // Names alone would miss a link that now leads to another file.
@@ -245,12 +242,174 @@ async function pageListing(
       ...(end < paths.length ? { next: cursors.issue(binding, { offset: end, snapshot }) } : {}),
     }) };
   } catch (err) {
-    const code = ctx.abortSignal.aborted ? 'ABORTED'
-      : err instanceof Error && /^(SCAN|LISTING)_[A-Z_]+$/.test(err.message) ? err.message
-        : (err as NodeJS.ErrnoException).code ?? 'FS_ERROR';
-    if (code !== 'ABORTED') ctx.logger.warn('Glob page incomplete', { code });
-    return { ok: false, code, error: code };
+    return pageListingFailure(err, ctx);
   }
+}
+
+function pageListingFailure(err: unknown, ctx: ToolContext): ToolResult<string> {
+  const code = ctx.abortSignal.aborted ? 'ABORTED'
+    : err instanceof Error && /^(SCAN|LISTING)_[A-Z_]+$/.test(err.message) ? err.message
+      : (err as NodeJS.ErrnoException).code ?? 'FS_ERROR';
+  if (code !== 'ABORTED') ctx.logger.warn('Glob page incomplete', { code });
+  return { ok: false, code, error: code };
+}
+
+interface GlobPatternAnalysis {
+  hasAbsoluteBranch: boolean;
+  directAbsoluteTarget: string | null;
+  targetBases: string[];
+}
+
+function extractBranchPrefix(row: unknown[]): { isAbsolute: boolean; prefix: string } {
+  if (row.length === 0) return { isAbsolute: false, prefix: '' };
+  if (row[0] === '') {
+    const parts: string[] = [];
+    for (let i = 1; i < row.length; i += 1) {
+      const seg = row[i];
+      if (typeof seg !== 'string') break;
+      parts.push(seg);
+    }
+    return { isAbsolute: true, prefix: `/${parts.join('/')}` };
+  }
+  const parts: string[] = [];
+  for (const seg of row) {
+    if (typeof seg !== 'string') break;
+    parts.push(seg);
+  }
+  const joined = parts.join('/');
+  return { isAbsolute: Boolean(joined) && path.isAbsolute(joined), prefix: joined };
+}
+
+function analyzeGlobPattern(pattern: string, searchPath: string): GlobPatternAnalysis {
+  const mm = new Minimatch(pattern);
+  const branches: Array<{ isAbsolute: boolean; targetBase: string }> = [];
+  const targetBases: string[] = [];
+  const seenBases = new Set<string>();
+  let hasAbsoluteBranch = false;
+
+  for (const row of mm.set) {
+    const { isAbsolute, prefix } = extractBranchPrefix(row as unknown[]);
+    if (isAbsolute) hasAbsoluteBranch = true;
+    const targetBase = isAbsolute
+      ? path.resolve(prefix)
+      : (prefix ? path.resolve(searchPath, prefix) : searchPath);
+    branches.push({ isAbsolute, targetBase });
+    if (!seenBases.has(targetBase)) {
+      seenBases.add(targetBase);
+      targetBases.push(targetBase);
+    }
+  }
+
+  const hasParentSegment = /(?:^|[\\/])\.\.(?:[\\/]|$)/.test(pattern);
+  const directAbsoluteTarget =
+    branches.length === 1 && branches[0].isAbsolute && !hasParentSegment
+      ? branches[0].targetBase
+      : null;
+
+  return { hasAbsoluteBranch, directAbsoluteTarget, targetBases };
+}
+
+function uniqueGuardTargets(searchPath: string, targetBases: string[]): string[] {
+  const result: string[] = [searchPath];
+  const seen = new Set<string>([searchPath]);
+  for (const base of targetBases) {
+    if (!seen.has(base)) {
+      seen.add(base);
+      result.push(base);
+    }
+  }
+  return result;
+}
+
+function collectPatternSlotExcludes(
+  guardTargets: string[],
+  hasAbsoluteBranch: boolean,
+): { roots: string[]; ignoreGlobs: string[] } {
+  const roots: string[] = [];
+  const ignoreGlobs: string[] = [];
+  const seenRoots = new Set<string>();
+  const seenGlobs = new Set<string>();
+
+  for (const target of guardTargets) {
+    const excludes = collectForeignSlotTraversalExcludes(target);
+    for (const root of excludes.roots) {
+      if (!seenRoots.has(root)) {
+        seenRoots.add(root);
+        roots.push(root);
+      }
+    }
+    for (const globPattern of excludes.ignoreGlobs) {
+      if (!seenGlobs.has(globPattern)) {
+        seenGlobs.add(globPattern);
+        ignoreGlobs.push(globPattern);
+      }
+    }
+  }
+
+  if (hasAbsoluteBranch) {
+    for (const root of roots) {
+      const posixRoot = root.split(path.sep).join('/');
+      for (const absGlob of [posixRoot, `${posixRoot}/**`]) {
+        if (!seenGlobs.has(absGlob)) {
+          seenGlobs.add(absGlob);
+          ignoreGlobs.push(absGlob);
+        }
+      }
+    }
+  }
+
+  return { roots, ignoreGlobs };
+}
+
+function resolveAppDataRootFilter(
+  guardTargets: string[],
+): ((candidatePath: string) => boolean) | null {
+  for (const target of guardTargets) {
+    const filter = appDataRootDiscoveryFilter(target, { includeSelf: true });
+    if (filter) return filter;
+  }
+  return null;
+}
+
+function canonicalIfExists(targetPath: string): string | null {
+  try {
+    return realpathSync.native(targetPath);
+  } catch {
+    return null;
+  }
+}
+
+/** Cache directory identity, not just symlinks seen while enumerating entries.
+ * Glob can resolve a literal directory after a wildcard without reading its parent.
+ * The app-data predicate is used once per result-bearing directory and on leaf links only.
+ */
+function filterDiscoveryMatches(
+  searchPath: string, matches: string[], leafLinks: Set<string>, knownSlotRoots: string[],
+): string[] {
+  if (matches.length === 0) return matches;
+  const isAppDataRootEntry = appDataRootDiscoveryFilter();
+  const { roots: homeSlotRoots } = collectForeignSlotTraversalExcludes(path.parse(searchPath).root);
+  const roots = [...new Set([...knownSlotRoots, ...homeSlotRoots])];
+  const blockedDirs = new Map<string, boolean>();
+  return matches.filter(match => {
+    const resolved = path.resolve(searchPath, match);
+    const dir = path.dirname(resolved);
+    let blocked = blockedDirs.get(dir);
+    if (blocked === undefined) {
+      const canonical = canonicalIfExists(dir);
+      blocked = !canonical
+        || isListedPathInsideForeignSlot(dir, roots)
+        || isListedPathInsideForeignSlot(canonical, roots)
+        || isAppDataRootEntry?.(canonical) === true;
+      blockedDirs.set(dir, blocked);
+    }
+    if (blocked) return false;
+    if (!leafLinks.has(resolved)) return true;
+    const canonical = canonicalIfExists(resolved);
+    return canonical !== null
+      && !isListedPathInsideForeignSlot(canonical, roots)
+      && !isAppDataRootEntry?.(canonical);
+  });
 }
 
 class GlobHandler implements ToolHandler<Record<string, unknown>, string> {
@@ -295,6 +454,15 @@ class GlobHandler implements ToolHandler<Record<string, unknown>, string> {
     const searchPath = resolveInputPath(inputPath, ctx.workingDir);
     const refused = refuseAppDataDiscovery(searchPath, ctx.logger);
     if (refused) return refused;
+    const patternAnalysis = analyzeGlobPattern(pattern, searchPath);
+    if (patternAnalysis.directAbsoluteTarget) {
+      const refusedTarget = refuseAppDataDiscovery(
+        patternAnalysis.directAbsoluteTarget,
+        ctx.logger,
+        { literalOnly: true },
+      );
+      if (refusedTarget) return refusedTarget;
+    }
     // Ignore rules shape the listing, so a link must not bring them in from elsewhere.
     if (ctx.program && !(ctx.program.allows(searchPath)
         && (!respectGitignore || ctx.program.allows(path.join(searchPath, '.gitignore'))))) {
@@ -304,34 +472,50 @@ class GlobHandler implements ToolHandler<Record<string, unknown>, string> {
       try {
         await fs.access(searchPath);
       } catch (err) {
+        if (ctx.program && filePermissionCode(err)) return pageListingFailure(err, ctx);
         if ((err as NodeJS.ErrnoException).code === 'ENOENT') return buildExpiredChatUploadResult(searchPath);
       }
     }
     const listing = { args, pattern, searchPath, offset, limit, sort, respectGitignore };
-    const slotExcludes = collectForeignSlotTraversalExcludes(searchPath);
-    const appDataRootFilter = appDataRootDiscoveryFilter(searchPath);
+    const guardTargets = uniqueGuardTargets(searchPath, patternAnalysis.targetBases);
+    const slotExcludes = collectPatternSlotExcludes(guardTargets, patternAnalysis.hasAbsoluteBranch);
+    const baseAppDataRootFilter = ctx.program ? resolveAppDataRootFilter(guardTargets) : null;
 
     onProgress?.({ stage: 'starting', detail: `glob ${pattern}` });
 
     // 搜索路径不存在时在进 glob 前拦下（glob 库会吞掉缺失 cwd 的 readdir 错误、静默
     // 返回空，两条路都没有诚实的「路径不存在」信号）：计划中的会话产出目录（任务_/Task_
     // 形状，懒创建、尚未落盘）与尚未落盘的默认工作根本身（懒创建，新数据目录上首轮
-    // 之前不存在）都按空目录处理，返回与零匹配相同的形状，不建目录、不跑引擎；其余
-    // 缺失路径报 ENOENT，让界面说「找不到」，而不是落成「被占用/没权限」的 FS_ERROR。
-    if (await isPathMissing(searchPath)) {
+    // 之前不存在）在相对 pattern 下按空目录处理，返回与零匹配相同的形状，不建目录、
+    // 不跑引擎；含绝对路径分支的 pattern（含花括号中的绝对分支）继续按绝对目标搜索、
+    // 同样绝不建目录。程序调用（ctx.program）保持既有行为。其余缺失路径报 ENOENT，
+    // 让界面说「找不到」，而不是落成「被占用/没权限」的 FS_ERROR。
+    let searchPathMissing = false;
+    let missing: boolean;
+    try {
+      missing = await isPathMissing(searchPath, ctx.program !== undefined);
+    } catch (err) {
+      return pageListingFailure(err, ctx);
+    }
+    if (missing) {
       const isWorkRoot = isDefaultWorkDirectory(searchPath);
       if (isWorkRoot || isPlannedSessionWorkDirectory(searchPath)) {
-        onProgress?.({ stage: 'completing', percent: 100 });
-        ctx.logger.info(`Glob done (planned empty ${isWorkRoot ? 'default work root' : 'session work directory'})`, { pattern, searchPath });
-        if (ctx.program) return pageListing(listing, ctx, ctx.program, async () => ({ matches: [], ignore: [], withheld: false }));
-        return buildNoMatchesResult(pattern, searchPath, offset, limit, [], ctx);
+        if (ctx.program || !patternAnalysis.hasAbsoluteBranch) {
+          onProgress?.({ stage: 'completing', percent: 100 });
+          ctx.logger.info(`Glob done (planned empty ${isWorkRoot ? 'default work root' : 'session work directory'})`, { pattern, searchPath });
+          if (ctx.program) return pageListing(listing, ctx, ctx.program, async () => ({ matches: [], ignore: [], withheld: false }));
+          return buildNoMatchesResult(pattern, searchPath, offset, limit, [], ctx);
+        }
+        searchPathMissing = true;
+      } else {
+        return { ok: false, error: `Path not found: ${searchPath}`, code: 'ENOENT' };
       }
-      return { ok: false, error: `Path not found: ${searchPath}`, code: 'ENOENT' };
     }
 
+    const leafLinks = new Set<string>();
     const list = async (traversalFs: GlobOptions['fs']) => {
       const ignore = [
-        ...(respectGitignore
+        ...(respectGitignore && !searchPathMissing
           ? [...DEFAULT_IGNORE, ...await readGitignorePatterns(searchPath, ctx)]
           : DEFAULT_IGNORE),
         ...slotExcludes.ignoreGlobs,
@@ -343,13 +527,11 @@ class GlobHandler implements ToolHandler<Record<string, unknown>, string> {
         fs: traversalFs,
         ...(ctx.program ? { signal: ctx.abortSignal } : {}),
       });
-      const matches = found.filter((match) => {
+      const matches = ctx.program ? found.filter((match) => {
         const resolvedMatch = path.resolve(searchPath, match);
-        return (
-          !isListedPathInsideForeignSlot(resolvedMatch, slotExcludes.roots)
-          && !appDataRootFilter?.(resolvedMatch)
-        );
-      });
+        return !isListedPathInsideForeignSlot(resolvedMatch, slotExcludes.roots)
+          && !baseAppDataRootFilter?.(resolvedMatch);
+      }) : filterDiscoveryMatches(searchPath, found, leafLinks, slotExcludes.roots);
       return { matches, ignore, withheld: slotExcludes.roots.length > 0 || matches.length < found.length };
     };
     if (ctx.program) {
@@ -361,19 +543,30 @@ class GlobHandler implements ToolHandler<Record<string, unknown>, string> {
     try {
       // N-SEARCH-PARTIAL-RESULTS：glob（内部 path-scurry）会吞掉 readdir 错误并静默
       // 跳过不可读目录。注入一个 fs shim：失败瞬间记下路径+错误码后原样重抛，
-      // walk 行为不变，但我们拿到了「结果不完整」的诚实标记。只覆盖回调式
-      // readdir（异步 walk 实际走的入口），其余 fs 调用走 path-scurry 默认实现。
+      // walk 行为不变，但我们拿到了「结果不完整」的诚实标记。
+      // Track leaf links without an extra stat per match. Exact matches can use
+      // lstat without a readdir, so record symlinks from both entry points.
       const unreadablePaths: string[] = [];
       const seenUnreadable = new Set<string>();
       const { matches } = await list({
+        promises: {
+          lstat: async (target) => {
+            const stat = await fs.lstat(target);
+            if (stat.isSymbolicLink()) leafLinks.add(path.resolve(target));
+            return stat;
+          },
+        },
         readdir: (
           dirPath: string,
           options: { withFileTypes: true },
           cb: (er: NodeJS.ErrnoException | null, entries?: Dirent[]) => void,
         ) => {
           readdirCb(dirPath, options, (er, entries) => {
-            const code = er?.code;
-            if ((code === 'EACCES' || code === 'EPERM') && !seenUnreadable.has(dirPath)) {
+            for (const entry of entries ?? []) {
+              if (entry.isSymbolicLink()) leafLinks.add(path.resolve(dirPath, entry.name));
+            }
+            const code = filePermissionCode(er);
+            if (code && !seenUnreadable.has(dirPath)) {
               seenUnreadable.add(dirPath);
               unreadablePaths.push(`${dirPath}: ${code}`);
             }

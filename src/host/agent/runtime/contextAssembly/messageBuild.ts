@@ -8,6 +8,7 @@ import { resolveTriggerTokens } from '../../../context/triggerTokens';
 import { withTelemetryRecoveryNoticeForModel } from '../../../../shared/telemetryRecovery';
 import { withMailboxRepliesForModel } from '../../../services/mailboxWaitReply/replyContent';
 import type { ModelMessage } from '../../../agent/loopTypes';
+import { appendSubagentResultVision } from './subagentResultVision';
 import { projectToolCallForModel, formatToolCallForHistory, buildMultimodalContent } from '../../../agent/messageHandling/converter';
 import {
   injectWorkingDirectoryContext,
@@ -20,10 +21,7 @@ import { withMemoryBackgroundGuidance } from '../../../memory/memoryContextGuida
 import { buildFailureJournalBlock } from '../../../lightMemory/failureJournal';
 import { loadRelevantSkills, buildSkillInjectionBlock } from '../../../lightMemory/skillLoader';
 import { getRepoMap } from '../../../context/repoMap';
-import {
-  DEFAULT_COMPRESSION_PIPELINE_ENABLED,
-  getCompressionPipelineOverride,
-} from '../../../context/compressionPipeline';
+import { DEFAULT_COMPRESSION_PIPELINE_ENABLED, getCompressionPipelineOverride } from '../../../context/compressionPipeline';
 import { buildSessionMetadataBlock } from '../../../lightMemory/sessionMetadata';
 import { appendPinnedLibraryPromptBlock, getSessionPinFingerprint } from './libraryPins';
 import { injectRuntimeModelIdentity } from './runtimeModelIdentity';
@@ -72,9 +70,8 @@ import { logCollector } from '../../../mcp/logCollector.js';
 import { countTraceEntries, recordMemoryInjectionTrace } from '../../../memory/memoryInjectionTrace';
 import { recordTurnMemoryBlock } from '../turnQuality';
 import { createHash } from 'crypto';
-import type { ContextAssemblyCtx, ContextTranscriptEntry, ModelMessagesWithSources } from './shared';
+import { logger, type ContextAssemblyCtx, type ContextTranscriptEntry, type ModelMessagesWithSources } from './shared';
 import { isMainSessionCheckpointAgent } from '../../../context/checkpoint/runtimeBoundary';
-import { logger } from './shared';
 import { appendDateChangeNote } from './dateChangeNote';
 import { persistRuntimeState } from '../runtimeStatePersistence';
 import { appendNativeGenerativeUIPromptBlocks } from './nativeGenerativeUIPrompt';
@@ -101,6 +98,7 @@ import type { AgentNoticeEvent } from '../../../../shared/ipc/handlers';
 import { applyHistoricalImageBudget } from './imageBudget';
 import { projectReadTranscriptEntries } from '../../../context/readResultProjection';
 import { getRuntimeAssemblyCache } from './runtimeAssemblyCache';
+import { projectContextRecovery } from './inferenceContextRecovery';
 import { flattenTransparentImagesInModelMessages } from '../../../services/media/visionImageAlpha';
 import { applyAutoHandoffOriginalRecall, canUseOriginalRecallForRun, recallAnswerReminder } from './handoffOriginalRecall';
 
@@ -892,20 +890,21 @@ export async function buildModelMessages(ctx: ContextAssemblyCtx): Promise<Model
     ctx.runtime.autoCompressor.getConfig().triggerTokens,
     resolveModelMaxOutputTokens(ctx.runtime.modelConfig.model, ctx.runtime.modelConfig.provider),
   );
+  const compressionCache = getRuntimeAssemblyCache(ctx);
+  let projectionCacheKey: string | undefined;
   try {
-    const cache = getRuntimeAssemblyCache(ctx);
-    const compressionCacheKey = buildCompressionCacheKey(
+    projectionCacheKey = buildCompressionCacheKey(
       ctx,
       interventionAdjustedEntries,
       transcriptInterventions,
       contextWindowSize,
       autocompactTriggerTokens,
     );
-    const cachedCompression = cache.compression;
+    const cachedCompression = compressionCache.compression;
     const now = Date.now();
 
     if (
-      cachedCompression?.key === compressionCacheKey &&
+      cachedCompression?.key === projectionCacheKey &&
       now - cachedCompression.createdAt < COMPRESSION_CACHE_TTL_MS
     ) {
       ctx.runtime.contextHealth.replaceCompressionState(CompressionState.deserialize(cachedCompression.state));
@@ -959,8 +958,8 @@ export async function buildModelMessages(ctx: ContextAssemblyCtx): Promise<Model
       ctx.runtime.contextHealth.replaceCompressionState(nextCompressionState);
       persistRuntimeState(ctx.runtime, { compressionState: true, persistentSystemContext: false });
       contextApiView = pipelineResult.apiView as ContextTranscriptEntry[];
-      cache.compression = {
-        key: compressionCacheKey,
+      compressionCache.compression = {
+        key: projectionCacheKey,
         createdAt: now,
         apiView: cloneTranscriptEntries(contextApiView),
         state: nextCompressionState.serialize(),
@@ -1039,6 +1038,10 @@ export async function buildModelMessages(ctx: ContextAssemblyCtx): Promise<Model
       });
     }
   }
+
+  contextApiView = await projectContextRecovery(ctx, contextApiView, transcriptInterventions, {
+    contextWindowSize, autocompactTriggerTokens, combinedPromptTokens, projectionCacheKey,
+  });
 
   if (isMainSessionCheckpointAgent(ctx.runtime)) {
     try {
@@ -1144,6 +1147,8 @@ export async function buildModelMessages(ctx: ContextAssemblyCtx): Promise<Model
       modelMessageSourceIds.push(entry.originMessageId);
     }
   }
+
+  await appendSubagentResultVision(ctx, contextApiView, modelMessages, modelMessageSourceIds, imageBudgetResult);
 
   // 动态尾巴：位于全部历史之后的 transient system 消息（每请求重建，不参与
   // provider prompt cache 前缀；Anthropic 路径不在其上打 cache_control 断点）

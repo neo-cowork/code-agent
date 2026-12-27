@@ -21,12 +21,13 @@ const DOCUMENT_START = new RegExp(
 let nextRevision = 0;
 let nextCaptureId = 0;
 
-export function createPreviewFrameDocument(html: string, captureSource?: string) {
+export function createPreviewFrameDocument(html: string, captureSource?: string, userStateScript?: string) {
   const revision = ++nextRevision;
   const driver = `(${runPreviewFrameDriver.toString()})(${createHtmlLocalitySelection.toString()},` +
     `${revision},${MAX_CAPTURE_PIXELS},${ARTIFACT_PREVIEW_CAPTURE_TIMEOUTS.IMAGE},${MAX_PNG_LENGTH});`;
   const bootstrap = captureSource ? `<script>${captureSource}</script>` : '';
-  const srcDoc = html.replace(DOCUMENT_START, (start) => `${start}${bootstrap}<script>${driver}</script>`);
+  const stateBootstrap = userStateScript ? `<script>${userStateScript}</script>` : '';
+  const srcDoc = html.replace(DOCUMENT_START, (start) => `${start}${stateBootstrap}${bootstrap}<script>${driver}</script>`);
   return { revision, srcDoc };
 }
 

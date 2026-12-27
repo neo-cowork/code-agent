@@ -141,6 +141,13 @@ describe('httpTransport keeps the skill caution confirmation envelope intact', (
     expect(await api.invoke(SKILL_CHANNELS.DRAFT_CONFIRM, 'sample')).toEqual(refusal);
   });
 
+  it('passes a name collision discovered on confirmation back to the draft card', async () => {
+    const conflict = { success: false, error: 'SKILL_DRAFT_NAME_CONFLICT' };
+    globalThis.fetch = vi.fn(async () => jsonResponse(conflict)) as unknown as typeof fetch;
+    const api = createHttpCodeAgentAPI(new URL(LOCAL_ZIP_URL).origin);
+    expect(await api.invoke(SKILL_CHANNELS.DRAFT_CONFIRM, 'sample')).toEqual(conflict);
+  });
+
   it('a confirmation-required answer (200 + success:false + code) survives the transport', async () => {
     const wireJson = await realConfirmationRequiredJson();
     expect(wireJson).toMatchObject({ success: false, code: 'SKILL_CAUTION_CONFIRMATION_REQUIRED' });

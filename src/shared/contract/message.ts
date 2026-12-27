@@ -322,6 +322,8 @@ export interface AgentErrorMetadata {
   /** context_length 专用：实际/上限 tokens，供卡片模板填空 */
   requestedTokens?: number;
   maxTokens?: number;
+  /** context_length 专用：自动降级后仍完整保留的最近轮数；没走过降级时缺省。 */
+  retainedRounds?: number;
   /** usage_limit 专用：供应商写的窗口词（如「5 小时」）与重置时间（ISO UTC）。 */
   usageWindowText?: string;
   resetAt?: string;
@@ -393,6 +395,7 @@ export function parseGoalNoticeMessageId(id: string): { kind: 'start' | 'end'; o
 }
 
 export interface MessageMetadata {
+  subagentImages?: import('./subagentResultImage').SubagentResultImage[];
   desktopVerification?: 'unverified';
   desktopEvidence?: { writeId: string; readId: string; status: 'confirmed' };
   mailboxWait?: { kind: 'waiting' | 'stopped' | 'expired'; id: string } | { kind: 'reply'; id: string; sender: string; text: string };
@@ -651,6 +654,8 @@ export interface MessageMetadata {
     outcome?: { status: 'done' | 'partial' | 'failed'; reason?: string };
     /** 该后台 run 的工具结果账本中已确认产生的文件产物。 */
     artifacts?: NormalizedToolArtifactMeta[];
+    /** 任务派出的时间，用来认它属于用户的哪一条要求；旧记录缺失。 */
+    taskCreatedAt?: number;
   };
   voiceDispatch?: {
     title: string;

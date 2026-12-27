@@ -98,7 +98,7 @@ describe('checkProviderConnectivity (production connection test + local HTTP)', 
       status: 'warn',
       message: 'API error (500): {}',
       suggestion: 'Check your API endpoint and API key settings',
-      details: 'API_ERROR',
+      rawDetails: 'API_ERROR',
       fix: { code: 'open-provider-settings' },
     });
   });
