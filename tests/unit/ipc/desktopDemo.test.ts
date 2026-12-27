@@ -171,7 +171,11 @@ it('forgets previously polled steps and releases the lock on shell expiry', asyn
     { timeout: 3000 });
   expired = true;
   try {
-    await vi.waitFor(async () => expect(await routes.desktopState({}, session)).toEqual({ state: 'idle' }), { timeout: 2000 });
+    await vi.waitFor(async () => {
+      expect(await routes.desktopState({}, session)).toEqual({ state: 'idle' });
+      // finish clears the session before the asynchronous lock removal completes.
+      await expect(readFile(join(root, 'desktop.lock'))).rejects.toMatchObject({ code: 'ENOENT' });
+    }, { timeout: 2000 });
     await expect(routes.desktopSynthesize({}, key)).rejects.toThrow('DEMO_STOPPED_REQUIRED');
     expect((await tryAcquireCuaLock('other')).kind).toBe('acquired');
   } finally {
