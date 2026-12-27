@@ -3,17 +3,14 @@ import * as fs from 'node:fs/promises';
 import { constants } from 'node:fs';
 import * as path from 'node:path';
 import { z } from 'zod';
-import { ROLE_ASSETS } from '../../../shared/constants';
+import { NETWORK_TOOL_TIMEOUTS, ROLE_ASSETS } from '../../../shared/constants';
 import { ROLE_MATERIAL_FILE_LIMIT, ROLE_MATERIAL_TEXT_LIMIT } from '../../../shared/contract/roleMaterials';
 import type { RoleMaterial, RoleMaterialInput } from '../../../shared/contract/roleMaterials';
-import { extractSelectablePdfText } from '../../tools/modules/network/pdfTextExtract';
-import { createLogger } from '../infra/logger';
 import { getRoleDir, getRolesRootDir, getRoleHistoryPath, getRoleMemoriesDir, getRoleMemoryIndexPath } from './roleAssetPaths';
 import { materialIdPattern as idPattern, validMaterialRole } from './roleMaterialPaths';
 import { deleteScopedMemory, writeScopedMemory } from './roleAssetService';
 import { withScopedMemoryLock } from '../../memory/scopedManualGuard';
 
-const logger = createLogger('roleMaterials');
 const titleSchema = z.string().trim().min(1).max(255).regex(/^[^\p{Cc}\p{Cf}]+$/u);
 const metadataSchema = z.object({
   kind: z.enum(['link', 'text', 'file']),
@@ -199,6 +196,45 @@ export async function deleteRoleMaterial(roleId: string, id: string): Promise<bo
   });
 }
 
+// Decode only the bytes from the checked descriptor. Never give a PDF parser
+// a URL or a role path, and stop reading pages once the tool output is full.
+async function materialPdfText(bytes: Buffer, signal: AbortSignal): Promise<string> {
+  const active = AbortSignal.any([signal, AbortSignal.timeout(NETWORK_TOOL_TIMEOUTS.PDF_TEXT_EXTRACT)]);
+  active.throwIfAborted();
+  const { getDocument } = await import('unpdf/pdfjs');
+  active.throwIfAborted();
+  const task = getDocument({
+    data: new Uint8Array(bytes), useWorkerFetch: false, disableFontFace: true,
+    useWasm: false, verbosity: 0,
+  });
+  let cleanup: Promise<void> | undefined;
+  const stop = () => { cleanup ??= task.destroy().catch(() => undefined); };
+  active.addEventListener('abort', stop, { once: true });
+  try {
+    const pdf = await task.promise;
+    let text = '';
+    for (let pageNumber = 1; pageNumber <= pdf.numPages && text.length < ROLE_MATERIAL_TEXT_LIMIT; pageNumber++) {
+      active.throwIfAborted();
+      const page = await pdf.getPage(pageNumber);
+      const { items } = await page.getTextContent();
+      for (const item of items) {
+        if (!('str' in item)) continue;
+        text += item.str + (item.hasEOL ? '\n' : '');
+        if (text.length >= ROLE_MATERIAL_TEXT_LIMIT) break;
+      }
+      page.cleanup();
+      text += '\n';
+    }
+    active.throwIfAborted();
+    if (!text.trim()) throw new Error('ROLE_MATERIAL_PDF_NO_TEXT');
+    return text.trim();
+  } finally {
+    active.removeEventListener('abort', stop);
+    stop();
+    await cleanup;
+  }
+}
+
 export async function readRoleMaterial(roleId: string, id: string, signal: AbortSignal, referenceOnly = false): Promise<string> {
   if (typeof id !== 'string' || !idPattern.test(id)) throw new Error('ROLE_MATERIAL_INVALID_ID');
   const directory = await materialDirectory(roleId);
@@ -215,17 +251,6 @@ export async function readRoleMaterial(roleId: string, id: string, signal: Abort
   if (!fileExtensions.has(extension)) throw new Error('ROLE_MATERIAL_INVALID_FILE');
   const filename = path.join(itemPath(directory, id), `file${extension}`);
   const bytes = await readRegularFile(filename, ROLE_MATERIAL_FILE_LIMIT);
-  let content = bytes.toString('utf8');
-  if (extension === '.pdf') {
-    // Give the extractor a private snapshot of the checked bytes, never the indexed path.
-    const staging = await fs.mkdtemp(path.join(directory, '.pdf-'));
-    try {
-      const snapshot = path.join(staging, 'material.pdf');
-      await fs.writeFile(snapshot, bytes, { mode: 0o600 });
-      content = await extractSelectablePdfText(snapshot, signal, logger, false);
-    } finally {
-      await fs.rm(staging, { recursive: true, force: true });
-    }
-  }
+  const content = extension === '.pdf' ? await materialPdfText(bytes, signal) : bytes.toString('utf8');
   return `${material.title}\n\n${content.slice(0, ROLE_MATERIAL_TEXT_LIMIT)}`;
 }
