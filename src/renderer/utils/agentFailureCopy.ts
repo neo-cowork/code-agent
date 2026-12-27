@@ -1,4 +1,4 @@
-import { RAW_FIRST_BYTE_TIMEOUT } from '@shared/i18n/backgroundTaskStop';
+import { actionReceiptCause, RAW_FIRST_BYTE_TIMEOUT } from '@shared/i18n/backgroundTaskStop';
 import { BACKGROUND_TASK_DELETE_INCOMPLETE, formatSessionTaskDeliveryFailure, pickSafeOutcomeReason } from '@shared/constants';
 import type { AgentTreeNode } from '@shared/contract/agentTree';
 import { getDeleteIncompleteText } from '@shared/i18n/deleteIncomplete';
@@ -25,7 +25,7 @@ export function agentFailureCopy(code: AgentFailureCode | undefined, t: Translat
   if (code) return copy[code] ?? null;
   // useI18n returns these builtin tables. Keep historical Chinese copy byte-for-byte.
   if (t === languages.zh) return localizeTaskTimeout(hostReason, t) || null;
-  const reason = hostReason?.trim() ?? '';
+  const reason = actionReceiptCause(hostReason?.trim() ?? '');
   if (reason && !containsCjk(reason)) return hostReason || null;
   const inferred = Object.hasOwn(agentFailureHostPhrases, reason)
     ? agentFailureHostPhrases[reason]

@@ -3,7 +3,8 @@ import { formatCuaSensitiveStepReport } from '../../../shared/constants/cuaSensi
 import { CUA_READONLY_TOOLS } from '../../mcp/cuaSessionLock';
 import { getModifiedFilePath, isFileMutationTool } from '../../agent/runtime/toolArtifactRepairPolicy';
 import { canonicalizeWorkspacePath } from '../../runtime/workspaceScope';
-import { FILE_TASK_TIMED_OUT, RAW_FIRST_BYTE_TIMEOUT, type SentActions } from '../../../shared/i18n/backgroundTaskStop';
+import { isUnavailableModelService } from './sessionTaskStopConclusion';
+import { FILE_TASK_TIMED_OUT, RAW_FIRST_BYTE_TIMEOUT, TASK_SERVICE_UNAVAILABLE, appendSavedFiles, type SentActions } from '../../../shared/i18n/backgroundTaskStop';
 
 export interface ExecutedTaskAction {
   action: string;
@@ -402,6 +403,10 @@ export class ExecutedTaskActionsTracker {
     this.executed.set(taskId, list);
   }
 
+  hasWrittenFile(taskId: string): boolean {
+    return this.executed.get(taskId)?.some(item => item.action === 'write_file') ?? false;
+  }
+
   sentActions(taskId: string, locale: 'zh' | 'en'): SentActions | undefined {
     return selectSentActions(this.executed.get(taskId), locale);
   }
@@ -419,7 +424,7 @@ export class ExecutedTaskActionsTracker {
   applyOnSettle(
     task: {
       id: string; executedActions?: string[]; sentActions?: true; sensitiveStepReport?: string;
-      workspaceScope?: { primaryRoot?: string }; leftoverPaths?: string[]; stopped?: { content: string };
+      workspaceScope?: { primaryRoot?: string }; leftoverPaths?: string[]; stopped?: { content: string; kind?: string };
     },
     status: 'completed' | 'failed' | 'cancelled',
     detail: string | undefined,
@@ -441,12 +446,11 @@ export class ExecutedTaskActionsTracker {
     if (files.length && task.stopped) {
       if (!task.sentActions && RAW_FIRST_BYTE_TIMEOUT.test(detail?.trim() ?? '')) {
         task.stopped.content = FILE_TASK_TIMED_OUT[locale];
+      } else if (!task.sentActions && task.stopped.kind === 'error' && detail && isUnavailableModelService(detail)) {
+        task.stopped.content = TASK_SERVICE_UNAVAILABLE[locale];
       }
       const shown = files.slice(0, EXECUTED_TASK_ACTIONS_LIMIT);
-      const extra = files.length - shown.length;
-      task.stopped.content += locale === 'zh'
-        ? `停下前已保存：${shown.join('、')}${extra > 0 ? `，另有 ${extra} 个文件` : ''}。`
-        : ` Saved before stopping: ${shown.join(', ')}${extra > 0 ? `, and ${extra} more files` : ''}.`;
+      task.stopped.content = appendSavedFiles(task.stopped.content, shown, files.length - shown.length, locale);
     }
     const manual = manualStep && !task.sensitiveStepReport
       ? formatCuaSensitiveStepReport(locale, manualStep, 'done_by_user') : undefined;

@@ -567,14 +567,15 @@ export class SessionCommandCenter {
         // 权限、又可能误点「允许」，已否决。所以回收后只能如实告诉用户框可能还在，不假装关掉。
         const mayAwaitSystemPrompt = this.mayAwaitSystemPrompt(task.id);
         if (mayAwaitSystemPrompt) task.reapedAtSystemPrompt = true;
-        const sentActions = waitMs === undefined && !mayAwaitSystemPrompt
+        const idle = waitMs === undefined && !mayAwaitSystemPrompt;
+        const sentActions = idle
           ? this.executedActions.sentActions(task.id, locale) : undefined;
         const detail = waitMs !== undefined
           ? formatSessionTaskApprovalWaitFailure({ waitMs, locale, mayAwaitSystemPrompt })
           : formatSessionCommandTaskIdleFailure({ idleMs: occupiedMs, locale, mayAwaitSystemPrompt, sentActions });
         // Keep the same check-first wording on the card, wake and stop note. A generic
         // error rewrite would lose the elapsed time in English and repeat the actions.
-        if (sentActions) {
+        if (sentActions || (idle && this.executedActions.hasWrittenFile(task.id))) {
           const page = this.lastUrlByTask.get(task.id);
           task.stopped = { kind: 'error', content: page ? detail + formatLastPage(page, locale) : detail };
         }

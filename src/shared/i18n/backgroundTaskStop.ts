@@ -1,5 +1,32 @@
 /** The raw provider error, never a localized host explanation. */
-export const RAW_FIRST_BYTE_TIMEOUT = /^(?:[\w.-]+(?: [\w.-]+)* API )?first-byte timeout(?: \(\d+ms\))?$/i;
+export const RAW_FIRST_BYTE_TIMEOUT = /^(?:[\w.-]+(?: [\w.-]+)* API |Model )?first-byte timeout(?: \(\d+ms\))?$/i;
+
+export const TASK_SERVICE_UNAVAILABLE = {
+  zh: '模型服务暂时不可用，后台任务中途停止了。',
+  en: 'The background task stopped partway because the model service was temporarily unavailable.',
+} as const;
+
+const SAVED_BEFORE_STOPPING = {
+  zh: '停下前已保存：',
+  en: ' Saved before stopping: ',
+} as const;
+
+export function appendSavedFiles(notice: string, files: string[], extra: number, locale: 'zh' | 'en'): string {
+  const separator = locale === 'zh' && !/[。！？.!?]$/.test(notice) ? '。' : '';
+  const names = locale === 'zh'
+    ? `${files.join('、')}${extra > 0 ? `，另有 ${extra} 个文件` : ''}。`
+    : `${files.join(', ')}${extra > 0 ? `, and ${extra} more files` : ''}.`;
+  return notice + separator + SAVED_BEFORE_STOPPING[locale] + names;
+}
+
+/** File names in the final list are user data, not part of the host failure to classify. */
+export function actionReceiptCause(message: string): string {
+  for (const lead of Object.values(SAVED_BEFORE_STOPPING)) {
+    const index = message.indexOf(lead);
+    if (index > 0) return message.slice(0, index);
+  }
+  return message;
+}
 
 export const FILE_TASK_TIMED_OUT = {
   zh: '后台任务等待回复超时，中途停止了。',

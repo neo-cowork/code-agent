@@ -418,6 +418,31 @@ function failedDelegateTask(failure: Task['failure'], extra: Partial<Task> = {})
 }
 
 describe('FB-6209 Retry after a task that already clicked, pressed a key or typed', () => {
+  it.each([false, true])('keeps a Chinese file name in an English receipt with sent input %s', (sent) => {
+    mocks.language = 'en';
+    const action = sent
+      ? ' It had already sent these actions: pressed Return. The result is unconfirmed. Please check the target window or page first, so nothing is done twice.'
+      : '';
+    const message = `The background task stopped partway while waiting for a response.${action} Saved before stopping: 会议决议.md.`;
+    const call = failedDelegateTask({ message, reason: 'session_command_task_failed' }, { sentActions: sent || undefined });
+    const view = render(<ToolCallDisplay toolCall={call} index={0} total={1} />);
+    const failure = view.getByTestId('delegation-failure');
+    expect(failure.textContent).toBe(message);
+    expect(failure.classList.contains('line-clamp-2')).toBe(false);
+    if (sent) {
+      fireEvent.click(view.getByTestId('delegation-retry'));
+      expect(view.getByTestId('delegation-retry-check-first')).toBeTruthy();
+      expect(mocks.sendPrompt).not.toHaveBeenCalled();
+    }
+  });
+
+  it('still translates unrelated Chinese host errors in the English UI', () => {
+    mocks.language = 'en';
+    const call = failedDelegateTask({ message: '运行时间太长，被自动停止了', reason: 'session_command_task_failed' });
+    const view = render(<ToolCallDisplay toolCall={call} index={0} total={1} />);
+    expect(view.getByTestId('delegation-failure').textContent).not.toMatch(/[一-龥]/);
+  });
+
   it('keeps the receipt and retry guard with the named task when another session reused the call id', () => {
     const call = failedDelegateTask({ message: '按下 Return 键，结果还没有确认。' }, { sentActions: true });
     mocks.tasks.unshift({

@@ -5,6 +5,7 @@ import { AgentFailureCode } from '../../../shared/contract/agentFailure';
 import { getBackgroundTaskLedger } from '../../task/backgroundTaskLedger';
 import { createLogger } from '../infra/logger';
 import type { SessionCommandTask } from './sessionCommandCenter';
+import { isUnavailableModelService } from './sessionTaskStopConclusion';
 import { composeExpandedDetailText } from './sessionTaskOutcomeFields';
 
 const logger = createLogger('SessionCommandCenter');
@@ -12,19 +13,18 @@ const logger = createLogger('SessionCommandCenter');
 function actionStopNotice(task: SessionCommandTask): string | undefined {
   if (task.status !== 'failed' || !task.executedActions?.length || task.stopped?.kind !== 'error'
     || task.rawDetail || task.verdict || task.outcome || task.leftoverPaths || task.reapedAtSystemPrompt
-    || task.browserFormInterrupted || task.sensitiveStepReport || isSessionTaskCommandFailedDetail(task.detail)) return;
-  return task.stopped.content;
+    || task.browserTakeoverWaiting || task.browserFormInterrupted || task.sensitiveStepReport || isSessionTaskCommandFailedDetail(task.detail)) return;
+  const notice = task.stopped.content;
+  const detail = task.detail?.trim();
+  // The idle and localized provider notices already carry the cause. Keep other public causes.
+  return !detail || RAW_FIRST_BYTE_TIMEOUT.test(detail) || notice.includes(detail) || isUnavailableModelService(detail)
+    ? notice : [task.resultDisplayText ?? detail, notice].join('\n');
 }
 
-// Persist the user-facing receipt, keeping the diagnostic text on the live task for the wake.
+// Keep diagnostic text on the live task for the wake. Both persisted surfaces use the same public receipt.
 export function terminalReceiptProjection(task: SessionCommandTask): SessionCommandTask {
-  const notice = actionStopNotice(task);
-  if (!notice) return task;
-  const detail = task.detail?.trim();
-  // The idle notice already carries the cause. Keep other public causes alongside the receipt.
-  const resultDisplayText = !detail || RAW_FIRST_BYTE_TIMEOUT.test(detail) || notice.includes(detail)
-    ? notice : [task.resultDisplayText ?? detail, notice].join('\n');
-  return { ...task, resultDisplayText };
+  const resultDisplayText = actionStopNotice(task);
+  return resultDisplayText ? { ...task, resultDisplayText } : task;
 }
 
 export function projectSessionCommandTask(task: SessionCommandTask, terminal: boolean, permissionRoleId?: string): void {
@@ -33,7 +33,7 @@ export function projectSessionCommandTask(task: SessionCommandTask, terminal: bo
     if (task.leftoverPaths) reason = BACKGROUND_TASK_DELETE_INCOMPLETE;
     else if (task.stopped?.kind === 'step_cap') reason = AgentFailureCode.StepCapReached;
     // Restored cards and member details read the terminal ledger, not the chat result row.
-    const receipt = terminal && RAW_FIRST_BYTE_TIMEOUT.test(task.detail?.trim() ?? '') ? actionStopNotice(task) : undefined;
+    const receipt = terminal ? actionStopNotice(task) : undefined;
     const detail = receipt ?? task.detail;
     getBackgroundTaskLedger().upsertTask({
       id: task.id,

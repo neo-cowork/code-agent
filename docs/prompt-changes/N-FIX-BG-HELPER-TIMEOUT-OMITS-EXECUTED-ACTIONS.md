@@ -26,3 +26,11 @@ elapsed time, sent actions and check-first advice as the task card. This removes
 the unconditional retry suggestion that could trigger a second submission.
 Approval waits, system permission prompts and idle tasks without sent input
 retain their previous wording.
+
+The terminal ledger and persisted result now share the public action receipt
+for failed delegated tasks. When the model service is unavailable, the result
+explains the interruption in the UI language and retains saved paths and any
+check-first reminder. The wake still receives the original diagnostic. For a
+file-only idle stop, the public receipt retains the existing elapsed time and
+adds the saved paths. These are changes to task history, with no new instruction
+or tool schema.

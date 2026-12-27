@@ -17,7 +17,7 @@ const h = vi.hoisted(() => ({
   db: undefined as unknown as Database.Database,
   repository: undefined as unknown as SessionRepository,
   scenario: 'return_then_timeout' as 'return_then_timeout' | 'denied_press_key' | 'type_then_denied_return' | 'handed_back_then_timeout'
-    | 'no_action' | 'read_only' | 'write_idle' | 'write_502' | 'handback_return' | 'write_then_timeout' | 'write_return_then_timeout' | 'failed_writes_then_timeout',
+    | 'no_action' | 'read_only' | 'write_idle' | 'write_502' | 'return_502' | 'handback_return' | 'write_then_timeout' | 'write_return_then_timeout' | 'failed_writes_then_timeout',
   locale: 'zh' as 'zh' | 'en',
 }));
 
@@ -51,6 +51,12 @@ vi.mock('../../../../src/host/agent/agentOrchestrator', () => ({
         await emit({ type: 'tool_call_start', data: { id: 'read', name: 'Read', arguments: { file_path: WRITTEN_FILE } } });
         await emit({ type: 'tool_call_end', data: { toolCallId: 'read', success: true, output: WRITTEN_CONTENT } });
         throw new Error('first-byte timeout');
+      }
+      if (h.scenario === 'return_502') {
+        await emit({ type: 'tool_call_start', data: { id: 'key', name: 'Computer', arguments: { action: 'key', key: 'return' } } });
+        await emit({ type: 'tool_call_end', data: { toolCallId: 'key', success: true, output: 'sent',
+          metadata: { executionStarted: true, mcpStructuredContent: { effect: 'unverifiable', verified: false } } } });
+        throw Object.assign(new Error('HTTP 502 Bad Gateway'), { statusCode: 502 });
       }
       if (h.scenario === 'handback_return') {
         const handback = sensitiveStepHandbackResolution({ kind: 'password' }, 'done_by_user');
@@ -388,6 +394,7 @@ describe('FB-6022 executed actions survive first-byte timeout', () => {
     expect(task.resultText).not.toContain('DO-NOT-LEAK-PASSWORD');
     expect(task.resultText).not.toContain('secret-token');
     expect(task.resultDisplayText).toBe('Model first-byte timeout');
+    expect(getBackgroundTaskLedger().getTask(task.id)?.failure?.message).toBe(task.stopped?.content);
     // What the user reads: check the window first, and only then an offer to continue.
     const note = task.stopped?.content ?? '';
     expect(note).toContain('停下前已经执行了：点击、输入文本、按下 Return 键，结果还没有确认。');
@@ -558,6 +565,11 @@ describe('FB-6022 executed actions survive first-byte timeout', () => {
     const row = h.repository.getMessages(task.sessionId).find(message => message.id === `session-task-result-${task.id}`);
     expect(row?.content).toContain('decisions.md');
     expect(row?.metadata?.backgroundTaskResult?.summary).toContain('decisions.md');
+    const stored = getBackgroundTaskLedger().getTask(task.id);
+    expect(stored?.failure?.message).toContain('notes/decisions.md');
+    expect(stored?.failure?.message).toBe(row?.metadata?.backgroundTaskResult?.summary);
+    expect(stored?.metadata?.resultMarkdown).toBe(stored?.failure?.message);
+    expect(stored?.sentActions).toBeUndefined();
   }
 
   it('persists the file in the idle result and card', async () => {
@@ -570,6 +582,7 @@ describe('FB-6022 executed actions survive first-byte timeout', () => {
     spawnWriteTask('idle');
     await vi.waitFor(() => expect(woke).toHaveLength(1), { timeout: 3000 });
     expect(woke[0].detail).toContain('没有响应');
+    expect(getBackgroundTaskLedger().getTask(woke[0].id)?.failure?.message).toContain('没有响应');
     expectPersistedWrite(woke[0]);
   });
 
@@ -579,8 +592,26 @@ describe('FB-6022 executed actions survive first-byte timeout', () => {
     await vi.waitFor(() => expect(woke).toHaveLength(1));
     expect(woke[0].status).toBe('failed');
     expectPersistedWrite(woke[0]);
+    expect(woke[0].detail).toBe('HTTP 502 Bad Gateway');
+    expect(getBackgroundTaskLedger().getTask(woke[0].id)?.failure?.message).toContain('模型服务暂时不可用');
     expect(woke[0].resultText).toContain('已保存文件 notes/decisions.md');
     expect((await wakePromptFor(woke[0]))[0]).toContain('已保存文件 notes/decisions.md');
+  });
+
+  it('keeps Return, the cause and the check in the terminal ledger after HTTP 502', async () => {
+    h.scenario = 'return_502';
+    spawnWriteTask('return-bad-gateway');
+    await vi.waitFor(() => expect(woke).toHaveLength(1));
+    const task = woke[0];
+    expect(task.detail).toBe('HTTP 502 Bad Gateway');
+    const stored = getBackgroundTaskLedger().getTask(task.id);
+    expect(stored?.sentActions).toBe(true);
+    expect(stored?.failure?.message).toContain('按下 Return 键');
+    expect(stored?.failure?.message).toContain('模型服务暂时不可用');
+    expect(stored?.failure?.message).toContain('结果还没有确认');
+    expect(stored?.failure?.message).toContain('请先看一下目标窗口或页面');
+    expect(stored?.metadata?.resultMarkdown).toBe(stored?.failure?.message);
+    expect(stored?.failure?.message).not.toContain('Bad Gateway');
   });
 
   it('distinguishes the user password step from Return sent by Neo', async () => {

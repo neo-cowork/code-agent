@@ -12,7 +12,8 @@
 import { AgentFailureCode, inferAgentFailureCode } from '../../../shared/contract/agentFailure';
 import type { MessageMetadata } from '../../../shared/contract';
 import { stripCardToolCallMarkup } from '../../../shared/modelMarkupStrip';
-import { formatBackgroundTaskStop, formatLastPage, type SentActions } from '../../../shared/i18n/backgroundTaskStop';
+import { classifyModelErrorMessage } from '../../../shared/modelErrorDiagnostics';
+import { TASK_SERVICE_UNAVAILABLE, formatBackgroundTaskStop, formatCheckBeforeContinue, formatLastPage, type SentActions } from '../../../shared/i18n/backgroundTaskStop';
 import { describeSubagentStopReason } from '../../agent/subagentFailureReason';
 import { formatSessionTaskCancelledClosing, formatSessionTaskDeliveryFailure, isSessionTaskCommandFailedDetail } from '../../../shared/constants/sessionCommandCenter';
 import { SESSION_TASK_UNVERIFIED_REPORT_LEAD } from '../../../shared/i18n/sessionTaskClosingCopy';
@@ -103,6 +104,10 @@ function opensWithUnfinished(conclusion: string): boolean {
   }, false);
 }
 
+export function isUnavailableModelService(detail: string): boolean {
+  return classifyModelErrorMessage(detail)?.code === 'upstream_unavailable';
+}
+
 /** 无需改写（已完成且有正常结论 / 已是白话失败说明）时原样返回。 */
 export function resolveStoppedTaskOutcome(input: {
   status: StoppedTaskStatus;
@@ -165,7 +170,9 @@ export function resolveStoppedTaskOutcome(input: {
   ));
   if (input.hostWritten || isTerminalDeliveryFailure || isSessionTaskCommandFailedDetail(detail)) return { status: 'failed', detail, notice: detail, kind: 'error' };
   const code = inferAgentFailureCode({ error: detail, defaultCode: AgentFailureCode.Unknown });
-  const reason = describeSubagentStopReason(detail || '执行失败', code, sentActions);
+  const reason = sentActions && isUnavailableModelService(detail)
+    ? formatCheckBeforeContinue(TASK_SERVICE_UNAVAILABLE[sentActions.locale], sentActions, false)
+    : describeSubagentStopReason(detail || '执行失败', code, sentActions);
   const failedDetail = input.lastUrl ? `${reason}${formatLastPage(input.lastUrl, sentActions?.locale)}` : reason;
   return { status: 'failed', detail: failedDetail, notice: failedDetail, kind: 'error' };
 }

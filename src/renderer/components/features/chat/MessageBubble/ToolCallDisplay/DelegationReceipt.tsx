@@ -1,6 +1,7 @@
 import { CloudBudgetNotice } from '../../CloudBudgetNotice';
 import React from 'react';
 import { RotateCcw } from 'lucide-react';
+import { actionReceiptCause } from '@shared/i18n/backgroundTaskStop';
 import { classifyAgentError } from '@shared/utils/agentErrorClassification';
 import type { Translations } from '../../../../../i18n';
 import { useI18n } from '../../../../../hooks/useI18n';
@@ -62,8 +63,10 @@ function useTargetSessionAvailable(targetSessionId: string | undefined): boolean
   return Boolean(targetSessionId) && (listed || hasOlder || !settled);
 }
 
-function receiptFailureCopy({ state, failureCode, failure }: DelegationPresentation, t: Translations) {
+function receiptFailureCopy({ state, failureCode, failure, sentActions }: DelegationPresentation, t: Translations) {
   if (state !== 'failed') return failure;
+  // Do not let a rate-limit-like file name or error replace a receipt and its safety check.
+  if (!failureCode && failure && (sentActions || actionReceiptCause(failure) !== failure)) return failure;
   if (!failureCode && failure && classifyAgentError({ message: failure })?.category === 'rate_limited') {
     return t.agentError.shortReasons.rate_limited;
   }
@@ -158,7 +161,7 @@ export function DelegationReceipt({ presentation }: { presentation: DelegationPr
         </div>
       )}
       {failure && (
-        <div className={`break-words text-badge-danger ${presentation.sentActions ? '' : 'line-clamp-2'}`} data-testid="delegation-failure">
+        <div className={`break-words text-badge-danger ${presentation.sentActions || actionReceiptCause(failure) !== failure ? '' : 'line-clamp-2'}`} data-testid="delegation-failure">
           {failure}
         </div>
       )}
