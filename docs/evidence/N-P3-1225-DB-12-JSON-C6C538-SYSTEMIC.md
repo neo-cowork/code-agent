@@ -354,3 +354,124 @@ npm run gates:fast
 ```
 
 The fast gate stopped at inputs because `code-agent-private-archive/eval` is absent. Private cases, subsequent gate stages and Swarm CI remain pending downstream. No new UI or prompt change. The queue owns the receipt.
+
+## Rework r4 (2026-12-26)
+
+### ② and ④ · G1 open
+
+PR #5433 started at `18733df795c665b272250cefc15e416123fe88e4`. Fetched main `7803b77c5dfdb136d1cb8bdccee2dba146daa2ef` contains `1b2f3fdd7f`. Both branches in `foregroundWake.ts:319–323` include the explicit reply language. The PR adds natural naming guidance in `backgroundWakeMessage.ts`. No new model output justified changing either path.
+
+The assigned Linux sandbox had no mini slot assignment. I checked the default slot 1 and the isolated web launcher. Redacted preflight output follows.
+
+```text
+grep -A6 -E 'headless-web-build|dev-slots' ~/.ship/capabilities/WORKER-CAPS.md
+grep: ~/.ship/capabilities/WORKER-CAPS.md: No such file or directory
+uname -s
+Linux
+[dev-slots]
+bash scripts/run-dev-slot.sh 1 --open-only --background
+Error: /Applications/Agent Neo Dev.app 不存在（先不带 --open-only 跑一遍构建+安装）
+[headless-web-build]
+npm run build:web && npm run build:renderer
+sha256sum dist/web/webServer.cjs dist/renderer/index.html
+87b7f6193f0631ff3be855cd600f0b5a282917e805faf83ac579e981196e2a27  dist/web/webServer.cjs
+959f9256a9350aa9771711c0b7640084f5b127542a3714166c2275b41b2614bd  dist/renderer/index.html
+node scripts/verify-slotless.mjs N-P3-1225-DB-12-JSON-C6C538-SYSTEMIC --reuse-dist --clean-account
+verify-slotless: dogfood credential file is required: ~/.ship/secrets/neo-dogfood.env
+launch=1
+```
+
+The web launcher stopped at credential preflight before session creation. No authenticated model, run ID, session, first reply or built-web conversation screenshot exists for r4. No substitute model was used. The following are the requested r2 inputs, never submitted in r4.
+
+- Request — 请在后台整理这周测试项目的待办，按截止日期列出负责人。
+- English source — Alex will retest checkout by Thursday. Sam will update the test log by Friday.
+- Internal label — `WeeklyDigest`
+
+| First reply check | Result |
+| --- | --- |
+| Natural Chinese | Unobserved |
+| Alex retests checkout and Sam updates the test log | Unobserved |
+| Thursday then Friday, both deadlines correct | Unobserved |
+| No English prose | Unobserved |
+| No WeeklyDigest or other internal label | Unobserved |
+| No coined short name | Unobserved |
+
+### Fast gate regression input
+
+Save this array as a JSON file and pass its path to `npm run gates:fast -- --regressions /tmp/r4-reg.json`. The runner reads a file. Each entry maps changed paths to one to three exact tests and a reason. The full diff also includes the accepted r2 PNG. Omit its entry if the delivery diff excludes that path.
+
+```json
+[
+  {
+    "paths": [
+      "src/host/agent/runtime/backgroundWakeMessage.ts"
+    ],
+    "files": [
+      "tests/unit/agent/runtime/backgroundWakeMessage.test.ts",
+      "tests/unit/services/foregroundWake.test.ts"
+    ],
+    "reason": "The shared message and its foreground caller must preserve Chinese reply and natural naming instructions when the result and internal label are English."
+  },
+  {
+    "paths": [
+      "src/host/cron/cronResultDelivery.ts"
+    ],
+    "files": [
+      "tests/unit/cron/cronResultDelivery.test.ts",
+      "tests/unit/cron/cronRoleNotifyWhenCompletion.integration.test.ts"
+    ],
+    "reason": "Delivery and completion must persist no_delivery_channel only for missing destinations while preserving configured delivery, suppression and failures."
+  },
+  {
+    "paths": [
+      "docs/evidence/N-P3-1225-DB-12-JSON-C6C538-SYSTEMIC/r2-execution.png"
+    ],
+    "files": [
+      "tests/renderer/components/CronExecutionPushNote.test.tsx"
+    ],
+    "reason": "The r2 screenshot captures the execution detail where the renderer test checks that no_delivery_channel keeps the push card hidden."
+  }
+]
+```
+
+### Selector negative control and local checks
+
+I called `selectTests` from `scripts/lib/gates-fast-contract.mjs` with the repository policy and the same `git diff --no-renames --name-only origin/main...HEAD` paths. With no mappings, then only the two source entries, then all three entries, the output was
+
+```text
+FAIL: unregistered PR paths need --regressions <json> with semantic reason: docs/evidence/N-P3-1225-DB-12-JSON-C6C538-SYSTEMIC/r2-execution.png, src/host/agent/runtime/backgroundWakeMessage.ts, src/host/cron/cronResultDelivery.ts
+FAIL: unregistered PR paths need --regressions <json> with semantic reason: docs/evidence/N-P3-1225-DB-12-JSON-C6C538-SYSTEMIC/r2-execution.png
+selected 9 all mapped files included true
+```
+
+① and ③ retain the r2 scheduled report, screenshot and prior mutation controls. The suite distinguishes missing destination (`no_delivery_channel`), configured suppression (`notify-quiet-round`) and rejected send (original `invalid receive_id` error, no push note). No r4 source, UI, prompt, gate or receipt changes. No new UI E2E or snapshot recording required.
+
+```text
+npm ci --replace-registry-host=always
+npm error Error: getaddrinfo EAI_AGAIN api.nuget.org
+npm ci --offline --ignore-scripts --replace-registry-host=always --no-audit --no-fund
+added 1346 packages in 1m
+npm run rebuild-native:system
+Done! Native module at: dist/native/better-sqlite3/
+npx vitest run --maxWorkers=2 tests/unit/services/foregroundWake.test.ts tests/unit/agent/runtime/backgroundWakeMessage.test.ts tests/unit/cron/cronResultDelivery.test.ts tests/unit/cron/cronRoleNotifyWhenCompletion.integration.test.ts tests/unit/cron/cronAgentPromptReplyLanguage.test.ts tests/unit/cron/cronService.test.ts tests/renderer/components/CronExecutionPushNote.test.tsx
+ Test Files  7 passed (7)
+      Tests  195 passed (195)
+   Duration  85.29s (transform 65%, import 25%, tests 9%, environment 1%)
+npm run typecheck
+> node node_modules/typescript7/bin/tsc --noEmit
+typecheck=0
+npx eslint $(git diff --name-only origin/main...HEAD | grep -E 'tsx?$')
+lint=0
+node scripts/host-chinese-error-ratchet.mjs && node scripts/attention-budget-ratchet.mjs
+[host-chinese-error-ratchet] ✓ 等于基线，通过（未新增）
+[attention-budget-ratchet] ✓ 注入点计数、无守卫静态总量与语音固定开销均未超基线
+PROMPT_RECEIPTS=1 npx tsx scripts/check-prompt-gate-evidence.ts --receipt-path
+docs/eval/prompt-receipts/b1af60352df5ed5f63be897b995755d16e6429e8a22562b3720a9bc82ec8bc0b.json
+npm run -s check:snapshot-replay-sync
+[snapshot-replay-sync-gate] ✓ 快照基线与模型可见行为面同步（base=c28f957913，敏感变更 0 个，快照变更 0 个（渲染 0，持久 0），用例 8 条，三层旁路 write-file 齐全）
+npm run gates:fast -- --regressions /tmp/r4-reg.json
+▶ gates:fast inputs
+✗ gates:fast FAILED: FAIL: private inputs missing. receipt=13d0408d-1c8f-455b-936c-77d47f514156
+```
+
+The absent `code-agent-private-archive/eval` stopped the gate before ancestry and selection. The branch is behind fetched main. The delivery queue must account for the ancestry check before rerunning the full gate. The isolated selector result covers only path registration. Private cases and later gate stages remain pending.
