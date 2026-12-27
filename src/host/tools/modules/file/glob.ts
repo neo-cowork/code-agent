@@ -35,12 +35,12 @@ import { buildSpillNotice, spillToolResultArchive, type ToolResultArchiveRef } f
 import { guardUnattendedInputPath, resolveInputPath } from '../../utils/resolveInputPath';
 import { appDataRootDiscoveryFilter, refuseAppDataDiscovery } from '../../utils/refuseAppDataDiscovery';
 import { applyPartialToOutput } from '../shell/partialResults';
-import { buildExpiredChatUploadResult, isChatUploadPath, isPathMissing } from '../../file/pathUtils';
+import { buildExpiredChatUploadResult, filePermissionCode, isChatUploadPath, isPathMissing } from '../../file/pathUtils';
 import { isDefaultWorkDirectory, isPlannedSessionWorkDirectory } from '../../../config/sessionWorkDirectory';
 import { globSchema as schema } from './glob.schema';
 import { ListingAudit } from './listingAudit';
 import { PageCursors, pageBinding } from './pageCursors';
-import { SourceNotOpened, withStableSource } from './scanText';
+import { withStableSource } from './scanText';
 import {
   collectForeignSlotTraversalExcludes,
   isListedPathInsideForeignSlot,
@@ -71,9 +71,6 @@ function parseSort(value: unknown): GlobSort {
   return value === 'name' || value === 'mtime' || value === 'size' ? value : 'path';
 }
 
-const RULES_UNSETTLED = new Set(['RUN_WORKSPACE_BOUNDARY', 'SCAN_SOURCE_CHANGED']);
-const RULES_REFUSED = new Set(['EACCES', 'EPERM']);
-
 async function readGitignorePatterns(searchPath: string, ctx: ToolContext): Promise<string[]> {
   try {
     const file = path.join(searchPath, '.gitignore');
@@ -96,30 +93,29 @@ async function readGitignorePatterns(searchPath: string, ctx: ToolContext): Prom
     }
     return patterns;
   } catch (error) {
-    // Missing rules mean no rules. Rules that moved, were never opened or were
-    // refused do not: a program stops rather than list what they would hide.
-    if (ctx.program && error instanceof Error && (error instanceof SourceNotOpened || RULES_UNSETTLED.has(error.message)
-      || RULES_REFUSED.has((error as NodeJS.ErrnoException).code ?? ''))) throw error;
+    // Missing rules mean no rules. Failed reads must not list what the rules would hide.
+    if (ctx.program && (error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
     return [];
   }
 }
 
-async function statSortValue(searchPath: string, relativePath: string, sort: GlobSort): Promise<number> {
+async function statSortValue(searchPath: string, relativePath: string, sort: GlobSort, program: boolean): Promise<number> {
   if (sort !== 'mtime' && sort !== 'size') return 0;
   try {
     const stats = await fs.stat(path.resolve(searchPath, relativePath));
     return sort === 'mtime' ? stats.mtimeMs : stats.size;
-  } catch {
+  } catch (error) {
+    if (program && filePermissionCode(error)) throw error;
     return 0;
   }
 }
 
-async function sortMatches(matches: string[], searchPath: string, sort: GlobSort): Promise<string[]> {
+async function sortMatches(matches: string[], searchPath: string, sort: GlobSort, program = false): Promise<string[]> {
   if (sort === 'mtime' || sort === 'size') {
     const withStats = await Promise.all(
       matches.map(async match => ({
         match,
-        value: await statSortValue(searchPath, match, sort),
+        value: await statSortValue(searchPath, match, sort, program),
       })),
     );
     return withStats
@@ -223,7 +219,7 @@ async function pageListing(
     const files = await audit.settle(matches, pattern, ignore);
     if (withheld) audit.note('RESTRICTED');
     ctx.abortSignal.throwIfAborted();
-    const paths = await sortMatches(matches.filter(match => files.has(path.resolve(searchPath, match))), searchPath, sort);
+    const paths = await sortMatches(matches.filter(match => files.has(path.resolve(searchPath, match))), searchPath, sort, true);
     const { gaps } = audit;
     const targets = paths.map(match => files.get(path.resolve(searchPath, match)) ?? match);
     // Names alone would miss a link that now leads to another file.
@@ -246,12 +242,16 @@ async function pageListing(
       ...(end < paths.length ? { next: cursors.issue(binding, { offset: end, snapshot }) } : {}),
     }) };
   } catch (err) {
-    const code = ctx.abortSignal.aborted ? 'ABORTED'
-      : err instanceof Error && /^(SCAN|LISTING)_[A-Z_]+$/.test(err.message) ? err.message
-        : (err as NodeJS.ErrnoException).code ?? 'FS_ERROR';
-    if (code !== 'ABORTED') ctx.logger.warn('Glob page incomplete', { code });
-    return { ok: false, code, error: code };
+    return pageListingFailure(err, ctx);
   }
+}
+
+function pageListingFailure(err: unknown, ctx: ToolContext): ToolResult<string> {
+  const code = ctx.abortSignal.aborted ? 'ABORTED'
+    : err instanceof Error && /^(SCAN|LISTING)_[A-Z_]+$/.test(err.message) ? err.message
+      : (err as NodeJS.ErrnoException).code ?? 'FS_ERROR';
+  if (code !== 'ABORTED') ctx.logger.warn('Glob page incomplete', { code });
+  return { ok: false, code, error: code };
 }
 
 interface GlobPatternAnalysis {
@@ -472,6 +472,7 @@ class GlobHandler implements ToolHandler<Record<string, unknown>, string> {
       try {
         await fs.access(searchPath);
       } catch (err) {
+        if (ctx.program && filePermissionCode(err)) return pageListingFailure(err, ctx);
         if ((err as NodeJS.ErrnoException).code === 'ENOENT') return buildExpiredChatUploadResult(searchPath);
       }
     }
@@ -490,7 +491,13 @@ class GlobHandler implements ToolHandler<Record<string, unknown>, string> {
     // 同样绝不建目录。程序调用（ctx.program）保持既有行为。其余缺失路径报 ENOENT，
     // 让界面说「找不到」，而不是落成「被占用/没权限」的 FS_ERROR。
     let searchPathMissing = false;
-    if (await isPathMissing(searchPath)) {
+    let missing: boolean;
+    try {
+      missing = await isPathMissing(searchPath, ctx.program !== undefined);
+    } catch (err) {
+      return pageListingFailure(err, ctx);
+    }
+    if (missing) {
       const isWorkRoot = isDefaultWorkDirectory(searchPath);
       if (isWorkRoot || isPlannedSessionWorkDirectory(searchPath)) {
         if (ctx.program || !patternAnalysis.hasAbsoluteBranch) {
@@ -558,8 +565,8 @@ class GlobHandler implements ToolHandler<Record<string, unknown>, string> {
             for (const entry of entries ?? []) {
               if (entry.isSymbolicLink()) leafLinks.add(path.resolve(dirPath, entry.name));
             }
-            const code = er?.code;
-            if ((code === 'EACCES' || code === 'EPERM') && !seenUnreadable.has(dirPath)) {
+            const code = filePermissionCode(er);
+            if (code && !seenUnreadable.has(dirPath)) {
               seenUnreadable.add(dirPath);
               unreadablePaths.push(`${dirPath}: ${code}`);
             }

@@ -23,6 +23,11 @@
 // 其它所有节点都是生产代码。
 // ============================================================================
 
+import { mkdir, rm, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { dismissFirstRunDialogs } from './firstRunDialogs';
+import type { Message } from '../../src/shared/contract';
+import { TOOL_SCREENSHOTS } from '../../src/shared/constants/storage';
 import { test, expect, type APIRequestContext, type Page } from './fixtures/axeTest';
 import type { SwarmEvent } from '../../src/shared/contract/swarm';
 
@@ -265,3 +270,78 @@ test('pending launch request 会以内联卡片出现在聊天区', async ({ pag
   await expect(chatLog).toContainText('批准');
   await expect(chatLog).toContainText('取消');
 });
+
+for (const count of [1, 3]) {
+  test(`delegated image pixels are visible in the parent timeline after reloading (${count} images)`, async ({ page, request }) => {
+    await page.goto('/');
+    await expect(page.locator('.h-screen')).toBeVisible({ timeout: 15_000 });
+    await dismissFirstRunDialogs(page);
+    const { token, dataDir } = await page.evaluate(() => {
+      const app = window as unknown as { __CODE_AGENT_TOKEN__: string; __CODE_AGENT_DATA_DIR__: string };
+      return { token: app.__CODE_AGENT_TOKEN__, dataDir: app.__CODE_AGENT_DATA_DIR__ };
+    });
+    expect(dataDir).toBeTruthy();
+    const headers = { Authorization: `Bearer ${token}` };
+    const created = await request.post('/api/sessions', { data: { title: 'Delegated chart preview' }, headers });
+    expect(created.ok(), `Create session HTTP ${created.status()}`).toBe(true);
+    const sessionId = (await created.json()).data.id as string;
+
+    const dir = join(dataDir, TOOL_SCREENSHOTS.DIR_NAME, sessionId);
+    const images = Array.from({ length: count }, (_, index) => ({
+      path: join(dir, `delegated-chart-${index}.png`),
+      mimeType: 'image/png',
+      alt: `Chart from the delegated task ${index + 1}`,
+    }));
+    await mkdir(dir, { recursive: true });
+    const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGPQKT0LAAI/AW+RQuZeAAAAAElFTkSuQmCC', 'base64');
+    try {
+      for (const image of images) await writeFile(image.path, png);
+      const toolCallId = `${sessionId}-chart`;
+      const now = Date.now();
+      const messages: Message[] = [
+        { id: `${toolCallId}-user`, role: 'user', content: 'Delegate a chart.', timestamp: now },
+        {
+          id: `${toolCallId}-call`, role: 'assistant', content: '', timestamp: now + 1,
+          toolCalls: [{ id: toolCallId, name: 'Task', arguments: { prompt: 'Draw a chart.', subagent_type: 'coder' } }],
+        },
+        {
+          id: `${toolCallId}-result`, role: 'tool', content: '', timestamp: now + 2,
+          toolResults: [{
+            toolCallId, success: true, output: 'Chart ready',
+            metadata: { images },
+          }],
+        },
+        { id: `${toolCallId}-final`, role: 'assistant', content: 'The chart is ready.', timestamp: now + 9_000 },
+      ];
+      const seeded = await request.post('/api/dev/seed-messages', { headers, data: { sessionId, messages } });
+      expect(seeded.ok(), `Seed conversation HTTP ${seeded.status()}`).toBe(true);
+
+      await page.reload();
+      await dismissFirstRunDialogs(page);
+      await page.locator(`[data-session-id="${sessionId}"]`).first().click();
+      const checkPreviews = async () => {
+        await expect(page.locator('figure img')).toHaveCount(count, { timeout: 15_000 });
+        for (const { alt } of images) {
+          const preview = page.getByRole('img', { name: alt, exact: true });
+          await expect(preview).toBeVisible({ timeout: 15_000 });
+          await expect.poll(() => preview.evaluate((image: HTMLImageElement) => image.naturalWidth)).toBe(1);
+        }
+      };
+      const turn = page.getByRole('button', { name: /用时/ });
+      const group = page.locator('button').filter({ has: page.getByTestId('tool-group-head-label') });
+      await expect(turn).toHaveAttribute('aria-expanded', 'false');
+      await checkPreviews();
+      await turn.click();
+      await expect(group).toHaveAttribute('aria-expanded', 'false');
+      await checkPreviews();
+      await group.click();
+      await expect(group).toHaveAttribute('aria-expanded', 'true');
+      await checkPreviews();
+
+      await page.reload();
+      await checkPreviews();
+    } finally {
+      for (const image of images) await rm(image.path, { force: true });
+    }
+  });
+}

@@ -18,6 +18,7 @@
 // 定义，无 snake_case/PascalCase 漂移（对照 Bug B / Bug C）。
 // ============================================================================
 
+import { isUserRequest } from '../userRequest';
 import { MODEL_API_KEY_MISSING_CODE } from '../errorClassifier';
 import { createStreamWatchdog } from './streamWatchdog';
 import { generateText, streamText, jsonSchema, tool as aiTool } from 'ai';
@@ -908,7 +909,7 @@ async function streamViaAiSdk(params: {
       // Cron reads only the final segment. Continuing or trimming a repeated prefix
       // across a snapshot boundary would strand the opening tag in the partial.
       const regenerateSnapshot = /<cron_snapshot/i.test(b2KeptText)
-        && textOf(messages.findLast(message => message.role === 'user')?.content).includes('<cron_snapshot>...</cron_snapshot>');
+        && textOf(messages.findLast(isUserRequest)?.content).includes('<cron_snapshot>...</cron_snapshot>');
       attemptPrompt = withB2ContinuationHint(attemptPrompt, b2KeptText, regenerateSnapshot);
       if (!regenerateSnapshot) b2Dedup = createB2DedupGate(b2KeptText, ({ reason, commonChars, keptChars }) => {
         const log = reason === 'restated-trimmed' ? logger.info : logger.warn;

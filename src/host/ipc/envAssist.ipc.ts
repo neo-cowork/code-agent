@@ -621,3 +621,10 @@ export const envResumeProbeFactory: EnvResumeProbeFactory = (block, scope) => {
   logger.warn('Env resume probe unavailable', { reason: 'unsupported_target', class: block.class, target });
   return async () => 'unavailable';
 };
+
+// Only reached from the explicit Allow button. Passive discovery never opens a guide.
+export async function showExcelDemoAccessibilityGuide(): Promise<boolean> {
+  const client = resolveShellBridgeClientFromEnv();
+  if (!client) return false;
+  return createShellPermissionGuide(client).show('accessibility', 'neo');
+}

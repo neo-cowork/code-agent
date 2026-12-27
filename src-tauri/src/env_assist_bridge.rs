@@ -493,6 +493,8 @@ mod imp {
 
         let outcome: Result<serde_json::Value, (u16, &'static str, serde_json::Value)> = match path
         {
+            route if route.starts_with("/v1/demo/") => crate::demo_window::request(route, &body)
+                .ok_or_else(bad_body),
             "/v1/passive/accessibility" => parse_empty_or_empty_object(&body)
                 .map_err(|_| bad_body())
                 .and_then(|()| {

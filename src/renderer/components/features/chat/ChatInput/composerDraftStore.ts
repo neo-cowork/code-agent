@@ -9,6 +9,7 @@ const COMPOSER_DRAFT_PREVIEW_LIMIT = 40;
 export const COMPOSER_DRAFT_SEND_TIMEOUT_MS = 15_000;
 const COMPOSER_DRAFT_KEY_PREFIX = 'neo.composerDraft.v1:';
 const COMPOSER_DRAFT_HOME_KEY = `${COMPOSER_DRAFT_KEY_PREFIX}home`;
+const COMPOSER_DRAFT_SPACE_KEY_PREFIX = `${COMPOSER_DRAFT_KEY_PREFIX}space:`;
 
 /** Fired after a draft is written from outside the composer (boot adopting the home draft). */
 export const COMPOSER_DRAFT_ADOPTED_EVENT = 'neo:composer-draft-adopted';
@@ -195,7 +196,7 @@ export function composerDraftStorageKey(
   scopeProjectId: string | null = null,
 ): string | null {
   // 项目页 composer（sessionless + 项目 id）按项目存草稿；其他 sessionless 场景仍不落盘
-  if (sessionless) return scopeProjectId ? `${COMPOSER_DRAFT_KEY_PREFIX}space:${scopeProjectId}` : null;
+  if (sessionless) return scopeProjectId ? `${COMPOSER_DRAFT_SPACE_KEY_PREFIX}${scopeProjectId}` : null;
   if (sessionId === null) return COMPOSER_DRAFT_HOME_KEY;
   return `${COMPOSER_DRAFT_KEY_PREFIX}${sessionId}`;
 }
@@ -316,6 +317,22 @@ export function readComposerDraftEntry(
   storage?: Pick<ComposerDraftStorage, 'getItem'>,
 ): ComposerDraftEntry | null {
   return readComposerDraftEntries(key, storage)[0] ?? null;
+}
+
+/** Session ids that hold an unsent draft on this device. The home box and project pages are not sessions. */
+export function listComposerDraftSessionIds(): string[] {
+  if (typeof localStorage === 'undefined') return [];
+  try {
+    return Array.from({ length: localStorage.length }, (_, index) => localStorage.key(index))
+      .filter((key): key is string => !!key?.startsWith(COMPOSER_DRAFT_KEY_PREFIX)
+        && key !== COMPOSER_DRAFT_HOME_KEY
+        && !key.startsWith(COMPOSER_DRAFT_SPACE_KEY_PREFIX)
+        && readComposerDraftEntry(key) !== null)
+      .map((key) => key.slice(COMPOSER_DRAFT_KEY_PREFIX.length))
+      .sort();
+  } catch {
+    return [];
+  }
 }
 
 export function readComposerDraft(

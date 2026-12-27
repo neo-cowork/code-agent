@@ -437,6 +437,7 @@ Stats:
         {
           action: 'task',
           status: 'completed',
+          ...(result.images?.length ? { images: result.images } : {}),
           agentId: subagentType,
           targets: [subagentType],
           counts: {

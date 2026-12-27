@@ -82,6 +82,7 @@ function ConnectorRequiredCard({ entry, name }: { entry: ConnectorRequiredEntry;
 
 /** 当前会话里所有未处理的连接卡（每个未就绪连接器一张）。 */
 export function ConnectorRequiredCards(): React.ReactElement | null {
+  const { language } = useI18n();
   const sessionId = useSessionStore((state) => state.currentSessionId);
   const entries = useConnectorRequiredStore((state) => state.entries);
   const statuses = useConnectorStatuses();
@@ -90,7 +91,7 @@ export function ConnectorRequiredCards(): React.ReactElement | null {
   return (
     <>
       {visible.map((entry) => (
-        <ConnectorRequiredCard key={entry.connectorId} entry={entry} name={connectorDisplayName(entry.connectorId, statuses)} />
+        <ConnectorRequiredCard key={entry.connectorId} entry={entry} name={connectorDisplayName(entry.connectorId, language, statuses)} />
       ))}
     </>
   );

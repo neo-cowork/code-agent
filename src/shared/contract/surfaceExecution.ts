@@ -787,6 +787,11 @@ export function isSurfaceOutputPayloadV1(value: unknown): value is SurfaceOutput
     && output.dataUrl === undefined;
 }
 
+// Input lock events describe resource ownership, not the outcome of the computer action.
+export function isComputerInputLockEvent(event: SurfaceExecutionEventV1): boolean {
+  return event.surface === 'computer' && event.operation?.action.startsWith('computer_input_lock_') === true;
+}
+
 export function isSurfaceExecutionEventV1(value: unknown): value is SurfaceExecutionEventV1 {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
   const event = value as Partial<SurfaceExecutionEventV1>;
