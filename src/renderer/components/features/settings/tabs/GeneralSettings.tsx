@@ -695,13 +695,13 @@ export const GeneralSettings: React.FC = () => {
             ))}
           </div>
 
-          <div className="overflow-x-auto">
-            <table className="w-full min-w-[820px] text-left text-xs">
+          <div className="@container overflow-x-auto">
+            <table className="w-full break-words text-left text-xs">
               <thead className="border-b border-zinc-700/60 bg-zinc-900/80 text-[11px] uppercase tracking-[0.08em] text-zinc-500">
                 <tr>
                   <th className="px-3 py-2 font-medium">{generalText.controlPlane.mainAgentMode}</th>
                   <th className="px-3 py-2 font-medium">{generalText.controlPlane.status}</th>
-                  <th className="px-3 py-2 font-medium">{generalText.controlPlane.permissionBehavior}</th>
+                  <th className="@max-[700px]:hidden px-3 py-2 font-medium">{generalText.controlPlane.permissionBehavior}</th>
                   <th className="px-3 py-2 font-medium">{generalText.controlPlane.risk}</th>
                   <th className="px-3 py-2 text-right font-medium">{generalText.controlPlane.action}</th>
                 </tr>
@@ -740,7 +740,7 @@ export const GeneralSettings: React.FC = () => {
                           </span>
                         )}
                       </td>
-                      <td className="px-3 py-3 align-middle text-zinc-300">{row.operationScope}</td>
+                      <td className="@max-[700px]:hidden px-3 py-3 align-middle text-zinc-300">{row.operationScope}</td>
                       <td className="px-3 py-3 align-middle">
                         <span className={`inline-flex rounded border px-2 py-1 ${getRiskClass(row.riskLevel)}`}>
                           {row.riskLabel}
@@ -793,13 +793,13 @@ export const GeneralSettings: React.FC = () => {
           </div>
         )}
         <div className="rounded-lg border border-zinc-700/70 bg-zinc-900/60">
-          <div className="overflow-x-auto">
-            <table className="w-full min-w-[760px] text-left text-xs">
+          <div className="@container overflow-x-auto">
+            <table className="w-full break-words text-left text-xs">
               <thead className="border-b border-zinc-700/60 bg-zinc-900/80 text-[11px] uppercase tracking-[0.08em] text-zinc-500">
                 <tr>
                   <th className="px-3 py-2 font-medium">{generalText.inheritanceSection.strategy}</th>
                   <th className="px-3 py-2 font-medium">{generalText.inheritanceSection.status}</th>
-                  <th className="px-3 py-2 font-medium">{generalText.inheritanceSection.exposure}</th>
+                  <th className="@max-[700px]:hidden px-3 py-2 font-medium">{generalText.inheritanceSection.exposure}</th>
                   <th className="px-3 py-2 text-right font-medium">{generalText.inheritanceSection.action}</th>
                 </tr>
               </thead>
@@ -848,7 +848,7 @@ export const GeneralSettings: React.FC = () => {
                           {row.selected ? generalText.currentPolicyAction : row.statusLabel}
                         </span>
                       </td>
-                      <td className="px-3 py-3 align-top text-zinc-300">{row.exposureLabel}</td>
+                      <td className="@max-[700px]:hidden px-3 py-3 align-top text-zinc-300">{row.exposureLabel}</td>
                       <td className="px-3 py-3 align-top">
                         <div className="flex justify-end">
                           <button

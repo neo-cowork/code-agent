@@ -570,14 +570,14 @@ export const DataSettings: React.FC = () => {
             ))}
           </div>
 
-          <div className="overflow-x-auto">
-            <table className="w-full min-w-[860px] text-left text-xs">
+          <div className="@container overflow-x-auto">
+            <table className="w-full break-words text-left text-xs">
               <thead className="border-b border-zinc-700/60 bg-zinc-900/80 text-[11px] uppercase tracking-[0.08em] text-zinc-500">
                 <tr>
                   <th className="px-3 py-2 font-medium">{dataText.controlPlane.columns.dataObject}</th>
                   <th className="px-3 py-2 font-medium">{dataText.controlPlane.columns.quantity}</th>
                   <th className="px-3 py-2 font-medium">{dataText.controlPlane.columns.status}</th>
-                  <th className="px-3 py-2 font-medium">{dataText.controlPlane.columns.cleanupPolicy}</th>
+                  <th className="@max-[700px]:hidden px-3 py-2 font-medium">{dataText.controlPlane.columns.cleanupPolicy}</th>
                   <th className="px-3 py-2 text-right font-medium">{dataText.controlPlane.columns.action}</th>
                 </tr>
               </thead>
@@ -609,7 +609,7 @@ export const DataSettings: React.FC = () => {
                           {row.statusLabel}
                         </span>
                       </td>
-                      <td className="px-3 py-3 align-middle text-zinc-400">{row.cleanupLabel}</td>
+                      <td className="@max-[700px]:hidden px-3 py-3 align-middle text-zinc-400">{row.cleanupLabel}</td>
                       <td className="px-3 py-3 align-middle">
                         <div className="flex justify-end">
                           {row.action === 'clear-cache' ? (

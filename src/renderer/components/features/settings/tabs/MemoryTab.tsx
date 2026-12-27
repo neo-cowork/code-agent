@@ -753,13 +753,13 @@ export const MemoryTab: React.FC = () => {
                 </div>
               </div>
 
-              <div className="overflow-x-auto rounded border border-zinc-800">
-                <table className="w-full min-w-[760px] text-left text-xs">
+              <div className="@container overflow-x-auto rounded border border-zinc-800">
+                <table className="w-full break-words text-left text-xs">
                   <thead className="border-b border-zinc-800 bg-zinc-950/60 text-[11px] uppercase tracking-[0.08em] text-zinc-500">
                     <tr>
                       <th className="px-3 py-2 font-medium">{memoryText.import.table.status}</th>
                       <th className="px-3 py-2 font-medium">{memoryText.import.table.title}</th>
-                      <th className="px-3 py-2 font-medium">{memoryText.import.table.source}</th>
+                      <th className="@max-[700px]:hidden px-3 py-2 font-medium">{memoryText.import.table.source}</th>
                       <th className="px-3 py-2 font-medium">{memoryText.import.table.reason}</th>
                     </tr>
                   </thead>
@@ -785,7 +785,7 @@ export const MemoryTab: React.FC = () => {
                               {title || memoryText.import.untitled}
                             </div>
                           </td>
-                          <td className="px-3 py-2 align-top text-zinc-400">
+                          <td className="@max-[700px]:hidden px-3 py-2 align-top text-zinc-400">
                             {getMemorySourceOfTruthLabel(item.sourceOfTruth, memoryText.sourceLabels)}
                           </td>
                           <td className="px-3 py-2 align-top text-zinc-400">
@@ -878,14 +878,14 @@ export const MemoryTab: React.FC = () => {
             </div>
           </div>
 
-          <div className="overflow-x-auto">
-            <table className="w-full min-w-[880px] text-left text-xs">
+          <div className="@container overflow-x-auto">
+            <table className="w-full break-words text-left text-xs">
               <thead className="border-b border-zinc-700/60 bg-zinc-900/80 text-[11px] uppercase tracking-[0.08em] text-zinc-500">
                 <tr>
                   <th className="px-3 py-2 font-medium">{memoryText.files.table.file}</th>
                   <th className="px-3 py-2 font-medium">{memoryText.files.table.type}</th>
-                  <th className="px-3 py-2 font-medium">{memoryText.files.table.updatedAt}</th>
-                  <th className="px-3 py-2 font-medium">{memoryText.files.table.content}</th>
+                  <th className="@max-[700px]:hidden px-3 py-2 font-medium">{memoryText.files.table.updatedAt}</th>
+                  <th className="@max-[700px]:hidden px-3 py-2 font-medium">{memoryText.files.table.content}</th>
                   <th className="px-3 py-2 text-right font-medium">{memoryText.files.table.actions}</th>
                 </tr>
               </thead>
@@ -903,9 +903,9 @@ export const MemoryTab: React.FC = () => {
                         <div className="min-w-0">
                           <div className="flex items-center gap-2">
                             <FileText className="h-4 w-4 shrink-0 text-zinc-500" />
-                            <span className="truncate text-sm font-medium text-zinc-200">{row.name}</span>
+                            <span className="[overflow-wrap:anywhere] text-sm font-medium text-zinc-200">{row.name}</span>
                           </div>
-                          <div className="mt-1 max-w-[420px] truncate text-zinc-500">
+                          <div className="mt-1 max-w-[420px] [overflow-wrap:anywhere] text-zinc-500">
                             {row.description || memoryText.files.noDescription}
                           </div>
                         </div>
@@ -916,10 +916,10 @@ export const MemoryTab: React.FC = () => {
                           {row.typeLabel}
                         </span>
                       </td>
-                      <td className="px-3 py-3 align-top text-zinc-400">
+                      <td className="@max-[700px]:hidden px-3 py-3 align-top text-zinc-400">
                         {row.updatedAtLabel}
                       </td>
-                      <td className="px-3 py-3 align-top text-zinc-400">
+                      <td className="@max-[700px]:hidden px-3 py-3 align-top text-zinc-400">
                         {row.contentLength.toLocaleString()}{memoryText.files.charSuffix}
                       </td>
                       <td className="px-3 py-3 align-top">
