@@ -7,7 +7,9 @@ import { AUTOMATION_BUNDLE_IDS } from '../../../../../src/shared/constants/envAs
 import { ENV_RESUME_POLL_INTERVAL_MS, ENV_RESUME_TIMEOUT_MS } from '../../../../../src/shared/constants/envResume';
 import type { Message, ToolDefinition } from '../../../../../src/shared/contract';
 import type { EnvAssistActResult, EnvAssistNotice } from '../../../../../src/shared/contract/envAssist';
+import { isEnvAssistNoticeMessage } from '../../../../../src/shared/contract/message';
 import { IPC_DOMAINS } from '../../../../../src/shared/ipc/domains';
+import { projectResumeHistory } from '../../../../../src/host/context/inferenceHistory';
 import { envResumeProbeFactory, registerEnvAssistHandlers } from '../../../../../src/host/ipc/envAssist.ipc';
 import { cuaHelperProbe } from '../../../../../src/host/permissions/envAssist/probes/cuaHelperProbe';
 import { accessibilityProbe, automationProbe, calendarAccess, screenRecordingProbe } from '../../../../../src/host/permissions/envAssist/probes/passiveProbes';
@@ -22,6 +24,11 @@ vi.unmock('better-sqlite3');
 const host = vi.hoisted(() => ({
   db: {} as Record<string, unknown>,
   notices: new Map<string, Message>(),
+  /** Set by a test that wants a card stored with the session's own rows as well, as the session manager stores it. */
+  cardStore: null as null | {
+    addMessage(sessionId: string, message: Message): unknown;
+    updateMessage(id: string, message: Message, sessionId: string): unknown;
+  },
   info: vi.fn(),
   warn: vi.fn(),
   shellPost: vi.fn(),
@@ -32,12 +39,16 @@ const host = vi.hoisted(() => ({
 vi.mock('../../../../../src/host/services/core/databaseService', () => ({ getDatabase: () => host.db }));
 vi.mock('../../../../../src/host/services/infra/sessionManager', () => ({
   getSessionManager: () => ({
-    getMessages: async (sessionId: string) => [
-      ...(host.db.getMessages as (id: string) => Message[])(sessionId),
-      ...host.notices.values(),
-    ],
-    addMessageToSession: async (_sessionId: string, message: Message) => {
+    getMessages: async (sessionId: string) => {
+      const rows = (host.db.getMessages as (id: string) => Message[])(sessionId);
+      return [...rows, ...[...host.notices.values()].filter((card) => !rows.some((row) => row.id === card.id))];
+    },
+    addMessageToSession: async (sessionId: string, message: Message) => {
+      const stored = host.notices.has(message.id);
       host.notices.set(message.id, structuredClone(message));
+      if (!host.cardStore) return;
+      if (stored) host.cardStore.updateMessage(message.id, message, sessionId);
+      else host.cardStore.addMessage(sessionId, message);
     },
   }),
 }));
@@ -93,6 +104,7 @@ afterEach(async () => {
   vi.restoreAllMocks();
   vi.resetAllMocks();
   host.notices.clear();
+  host.cardStore = null;
   host.helperTool = undefined;
   host.db = {};
   if (workspace) rmSync(workspace, { recursive: true, force: true });
@@ -104,6 +116,11 @@ function print(label: string, value: unknown): void {
 
 function logCalls(message: string) {
   return host.info.mock.calls.filter(([entry]) => entry === message);
+}
+
+/** A stored row id, where the card prefix is all there is: an id has no role to check. */
+function isEnvAssistCardId(id: string): boolean {
+  return id.startsWith('env-assist:');
 }
 
 function nativeStubs(scenario: Scenario, onGrant: () => void) {
@@ -189,6 +206,8 @@ it.each(cases)('$pane: diagnosis stays passive, one click grants and resumes the
     scenario.route === 'helper' ? { toolName: scenario.toolName } : undefined,
   );
   host.db = databasePorts.current;
+  // The card is stored with the rows of the run, as the session manager stores it; the continuation reads all of them back.
+  host.cardStore = databasePorts.current as unknown as NonNullable<typeof host.cardStore>;
   f.wireFactory(envResumeProbeFactory);
 
   const { emitted } = await f.park();
@@ -295,6 +314,18 @@ it.each(cases)('$pane: diagnosis stays passive, one click grants and resumes the
   await vi.waitFor(() => expect(resume).toHaveBeenCalledTimes(1));
   await f.resumeIdle();
   expect(resume.mock.calls[0].slice(0, 2)).toEqual([sessionId, runId]);
+  // Storage holds the card next to the rows of the run. What the resumed model sees again holds every other stored
+  // row, in order, without the card, and ends with the receipt of the replayed call. (2026-12-26 Dev-slot run, item ②:
+  // the card row is an empty assistant turn; with it in front of the reminder that ends a request, the model answered
+  // that reminder as if it were a new request.)
+  const [, , storedRows, , , sourceId] = resume.mock.calls[0];
+  const storedIds = storedRows.map((row) => row.id);
+  const cardId = `env-assist:${notice.id}`;
+  expect(storedIds.filter(isEnvAssistCardId)).toEqual([cardId]);
+  const modelRows = projectResumeHistory(storedRows, String(sourceId), runId).inferenceMessages;
+  expect(modelRows.map((row) => row.id)).toEqual(storedIds.filter((id) => id !== cardId));
+  expect(modelRows.some(isEnvAssistNoticeMessage)).toBe(false);
+  expect(modelRows.at(-1)).toMatchObject({ role: 'tool', toolResults: [{ toolCallId: notice.parkedToolCallId }] });
   const continuingIndex = host.info.mock.calls.indexOf(continuing[0]);
   expect(host.info.mock.invocationCallOrder[continuingIndex]).toBeLessThan(resume.mock.invocationCallOrder[0]);
   const finished = await f.repository.get(runId);

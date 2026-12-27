@@ -379,6 +379,15 @@ export function isGoalNoticeMessage(message: Pick<Message, 'metadata'>): boolean
 }
 
 /**
+ * This row is an environment card (a connector permission, a sign-in that expired, a missing runtime): like a goal
+ * card it only draws something on screen. It stays in storage for the interface and is neither model history nor
+ * conversation content. Its id starts with `env-assist:` and its text is always empty.
+ */
+export function isEnvAssistNoticeMessage(message: Pick<Message, 'id' | 'role'>): boolean {
+  return message.role === 'assistant' && message.id.startsWith('env-assist:');
+}
+
+/**
  * 用户开启新一轮的那句话。执行中补充的话属于正在跑的那一轮，不另起一轮；
  * 目标卡认的「开启话」就是它，投影、手动压缩、恢复续跑同一个口径。
  */
