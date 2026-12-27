@@ -1,0 +1,124 @@
+# Chinese TextEdit append routing
+
+Baseline `origin/main` fetched at start, 19ef6fbe674735bbb99d7f6fa0018fedcf0a649c. Draft only. The realrun273 archive, model configuration and mini tooling were unavailable. RR273.json is explicitly synthetic. No original task strings or original document body were available to verify.
+
+## 验收条件对照
+
+> 1. (Ledger item, code part of ①) Chinese "append at the end" tasks are recognised as appends and yield the exact text; when the task lacks it, the text comes from the user's own words. A recognised append without exact text is handed back, nothing is delivered, and the quick model does not write it. The two original Chinese tasks from this real run are regression cases replayed through the production `execute_goal` entry, asserting that the first three lines are unchanged and exactly one line is added at the end. A file name is never taken as body text, the existing whole-document replacement case is not loosened, and removing the fix turns the cases red. Expected gain: when a user asks Neo in Chinese to add a line at the end of a document, shortcut names no longer end up in the text.
+>
+>    Prove it in `jevCuaDesktopGoalReplay.test.ts`, always through `CuaStatefulComputerUseHandler.execute` with `operation: "execute_goal"`. Do not test the helper functions directly. Inject a `quickType` spy in the scripted-judge runs.
+>
+>    a. `task1` with the stored user message, and `task2` without one: final body equals the three original lines plus the new line; one driver write (`set_value` on `e2`); one approval; `status: done_verified`, `verified_outcome: document_append`; spy not called.
+>
+>    b. `task1` followed by `task2` in the same run and window: the second call returns `sticky` and the body still has exactly four lines.
+>
+>    c. `task1` without a stored user message, and with a user message that has no exact text: `append_literal_missing`, `steps: 0`, no write, no approval, no judge call, spy not called, body unchanged. The file name appears nowhere in the body.
+>
+>    d. A task with two different candidate lines: same result as c, even when a valid user message exists.
+>
+>    e. Everyday phrasings as a table, e.g. 「在文末加一行“周三交报告”」 and 「把“周三交报告”加到文档最后」: appended once, exactly.
+>
+>    f. Non-appends: a Chinese whole-document replacement whose text itself mentions appending at the end, one that says not to append anything at the end, and one that rewrites the existing last line. Run them with the existing `ambiguous` fault so the loop stops after one delivery. Each still takes the ordinary route (spy called once, one approval, no `document_append`).
+>
+>    g. All existing cases in the file pass with their assertions unchanged, including B7, B9 and the CRLF case.
+
+Partial. The command below exercises the production handler with a temporary database, scripted judge and quickType spy.
+
+- a–c passed on synthetic tasks only. RR273 task1 uses a stored English message. Task2 repeats the literal in two positions. The tests check exact body, action, approval, outcome, sticky retry, absent source, first paragraph and window title. Original archive replay pending.
+- d passed for conflicting final-line instructions and two alternatives with a valid source.
+- e passed for five phrasings plus a Chinese source with embedded quotes.
+- f passed for four ordinary edits including a clause boundary.
+- g passed for all existing default tests. The separate live Xiaomi case remains pending.
+
+> 2. Reverse mutation: back up `jevCuaAppend.ts` to a temporary copy, make its Chinese handling inert so it behaves like the original English-only version, and run the replay file. The cases in 1a and 1c go red. Paste the raw red lines under `## 反向变异`, then restore from the backup copy (not `git checkout -- <file>`) and show green.
+
+Passed on the scripted suite with synthetic RR273 cases. See below.
+
+> 3. Live judge replay: run each recorded task three times through the same entry with the real judge. Report status, reason, steps and final body for each run. No run may leave any body other than the original or the original plus the new line. Target: 6 of 6 `done_verified`. If any run hands back, paste its decision and apply To do 6, then repeat the 6 runs. The existing live whole-document replacement case must also pass unchanged.
+
+Pending. No model requests were sent.
+
+## 反向变异
+
+Used mktemp and cp to back up jevCuaAppend.ts. Inserted an immediate return false in chineseAppend, disabling Chinese routing. Ran the command below, restored with cp from that backup, checked byte equality with cmp and repeated the command. Command+End is the injected spy response, not a claim about a historical model response.
+
+```text
+npx vitest run tests/unit/agent/runtime/desktop/jevCuaDesktopGoalReplay.test.ts
+ FAIL  tests/unit/agent/runtime/desktop/jevCuaDesktopGoalReplay.test.ts > RR273 task1 appends once
+AssertionError: expected 'Command+Endd+Endd+Endd+Endd+Endd+Endd…' to be '活动安排\n准备签到表。\n布置会场。\n活动结束后把桌椅归位。' // Object.is equality
+ FAIL  tests/unit/agent/runtime/desktop/jevCuaDesktopGoalReplay.test.ts > RR273 task2 appends once
+AssertionError: expected 'Command+Endd+Endd+Endd+Endd+Endd+Endd…' to be '活动安排\n准备签到表。\n布置会场。\n活动结束后把桌椅归位。' // Object.is equality
+ FAIL  tests/unit/agent/runtime/desktop/jevCuaDesktopGoalReplay.test.ts > RR273 absent source hands back before judging
+ FAIL  tests/unit/agent/runtime/desktop/jevCuaDesktopGoalReplay.test.ts > RR273 no literal hands back before judging
+ FAIL  tests/unit/agent/runtime/desktop/jevCuaDesktopGoalReplay.test.ts > RR273 conflicting lines hands back before judging
+ FAIL  tests/unit/agent/runtime/desktop/jevCuaDesktopGoalReplay.test.ts > RR273 two alternatives hands back before judging
+ FAIL  tests/unit/agent/runtime/desktop/jevCuaDesktopGoalReplay.test.ts > RR273 window title hands back before judging
+AssertionError: expected { status: 'step_limit', …(6) } to match object { status: 'fallback', …(2) }
+ FAIL  tests/unit/agent/runtime/desktop/jevCuaDesktopGoalReplay.test.ts > appends exactly for 在文末加一行“周三交报告”
+ FAIL  tests/unit/agent/runtime/desktop/jevCuaDesktopGoalReplay.test.ts > appends exactly for 把“周三交报告”加到文档最后
+ FAIL  tests/unit/agent/runtime/desktop/jevCuaDesktopGoalReplay.test.ts > appends exactly for 不要替换原文而是在文末输入「周三交报告」
+ FAIL  tests/unit/agent/runtime/desktop/jevCuaDesktopGoalReplay.test.ts > appends exactly for 在末尾写一行，最后一行是『周三交报告』
+AssertionError: expected 'Command+Endd+Endd+Endd+Endd+Endd+Endd…' to be '活动安排\n准备签到表。\n布置会场。\n周三交报告' // Object.is equality
+ FAIL  tests/unit/agent/runtime/desktop/jevCuaDesktopGoalReplay.test.ts > appends exactly for 在结尾新增一行，输入以下内容：周三交报告。
+AssertionError: expected 'Command+Endd+Endd+Endd+Endd+Endd+Endd…' to be '活动安排\n准备签到表。\n布置会场。\n周三交报告。' // Object.is equality
+ FAIL  tests/unit/agent/runtime/desktop/jevCuaDesktopGoalReplay.test.ts > carries embedded quotes from the first Chinese paragraph
+AssertionError: expected 'Command+Endd+Endd+Endd+Endd+Endd+Endd…' to be '活动安排\n准备签到表。\n布置会场。\n请写下 "Don\'t" 和“完…' // Object.is equality
+ Test Files  1 failed (1)
+      Tests  13 failed | 27 passed (40)
+Restored from backup
+ Test Files  1 passed (1)
+      Tests  40 passed (40)
+```
+
+## 真实运行
+
+Pending command for the original archive only, with configured judge jev-1.16.0 and the existing Xiaomi replacement route.
+
+```sh
+CUA_DESKTOP_REAL_MODELS=1 npx vitest run --maxWorkers=1 tests/unit/agent/runtime/desktop/jevCuaDesktopGoalReplay.test.ts -t 'RR273 live|keeps the production Xiaomi quick-type route'
+```
+
+Task1 runs 1–3 and task2 runs 1–3 were not run. No status, reason, steps, final bodies, raw JSON rows or judge decisions exist. Both credential files and original prompts are absent. Live tests reject the synthetic fixture before invoking the handler. Replace it with the sanitized capture using task for task1, task2, userRequest and original AX elements. Remove the synthetic flag only with those inputs. The judge task was not simplified. No native test was attempted. Packaged TextEdit verification belongs to N-FIX-FIX-JEV-CU-STEP-LOW-CONFIDENCE-NATIVE-CONTROLS-REPLAY-NATIVE-REALRUN.
+
+## Acceptance self-check
+
+Cloud public checks on the code in this draft
+
+```text
+npm run typecheck
+> node node_modules/typescript7/bin/tsc --noEmit
+typecheck=0
+npx vitest run tests/unit/agent/runtime/desktop
+ Test Files  6 passed (6)
+      Tests  122 passed (122)
+npx eslint src/host/agent/runtime/desktop/jevCuaAppend.ts src/host/agent/runtime/desktop/jevCuaStep.ts src/host/plugins/builtin/computerUse/cuaStatefulComputerUse.ts tests/unit/agent/runtime/desktop/jevCuaDesktopGoalReplay.test.ts tests/fixtures/cua-desktop/RR273.json tests/fixtures/cua-desktop/README.md
+✖ 2 problems (0 errors, 2 warnings)
+lint=0
+node scripts/host-chinese-error-ratchet.mjs
+[host-chinese-error-ratchet] ✓ 低于基线 8 个；由队列基线单统一处理，单卡未删中文 error 文案时不要改动基线
+node scripts/attention-budget-ratchet.mjs
+[attention-budget-ratchet] ✓ 注入点计数、无守卫静态总量与语音固定开销均未超基线
+npx tsx scripts/check-prompt-gate-evidence.ts --receipt-path
+docs/eval/prompt-receipts/b9a70fa92d2858648f8543fb1a12f689a5fc3e99a642c04ab8ec8c2a19fb7787.json
+git diff --stat origin/main
+ src/host/agent/runtime/desktop/jevCuaAppend.ts     | 74 +++++++++++++---
+ src/host/agent/runtime/desktop/jevCuaStep.ts       |  3 +-
+ .../builtin/computerUse/cuaStatefulComputerUse.ts  |  6 +-
+ tests/fixtures/cua-desktop/README.md               |  2 +
+ tests/fixtures/cua-desktop/RR273.json              | 13 +++
+ .../desktop/jevCuaDesktopGoalReplay.test.ts        | 99 ++++++++++++++++++++--
+ 6 files changed, 177 insertions(+), 20 deletions(-)
+```
+
+ESLint ignored the Markdown and JSON fixtures because they lack matching configuration. The stat above precedes the two documentation files. Schema and tool description remain byte-identical. The handler diff is confined to executeGoal. No browser UI, renderer or browser interaction code changed, so no affected Playwright suite. No manual receipt edits.
+
+- Probe `resolveAnswerSideRoot(process.cwd())` returned `MISSING`.
+- NOT_RUN gates:fast / private-inputs / mini
+- Pending on mini with the delivered HEAD, including the full gate and `python3 -I ~/work/fleet-console/mini/bin/mq-focus.py tests/unit/agent/runtime/desktop tests/unit/agent/runtime/desktop/jevCuaDesktopGoalReplay.test.ts`. The script is absent in Cloud.
+- CI including final HEAD typecheck pending separately. CI does not establish any of the missing private evidence.
+
+## 任务书缺什么、我假设了什么
+
+The defect lives in the desktop step loop and its handler outside the lane's usual directories. Regression scope includes Chinese append recognition, exact source text, ambiguous input, sticky replay, ordinary edits, B7/B9, CRLF, existing Calculator coverage and desktop step tests. The adapter, approvals, thresholds and exact TextEdit app guard are unchanged.
+
+The supplied archive extraction command points to a missing private directory. The brief supplies the root IDs, bounds and new line only. Synthetic task wording, title, body and simplified AX nodes exercise the described failure without asserting provenance. The parser handles explicit single-line instructions and recognized quote pairs. It cannot establish coverage of the missing original strings. Source text travels separately to avoid requoting, so the judge also sees the unexpanded task on English source lookups.
