@@ -132,6 +132,19 @@ describe('relay scale / ' + source, () => {
     }
   });
 
+  it('hides unqualified image IDs with and without variant tags on both surfaces', async () => {
+    const hidden = ['', ':batch', ':free', ':tee'].map(suffix => 'qwen-image' + suffix);
+    const chat = [qwenOmni, 'qwen3.8-omni-flash', 'qwen3.8-omni-flash:free', 'openai:gpt-5.5'];
+    const { live, stale } = await liveThenStale([...hidden, ...chat]);
+    const surfaces = [
+      ...Object.values(checkSurfaces('custom-neutral', live, true, 'qwen-image live')),
+      ...Object.values(checkSurfaces('custom-neutral', stale, false, 'qwen-image stale')),
+    ];
+    const results = [live.map(m => m.id), stale.map(m => m.id), ...surfaces];
+    report('qwen-image pair', { hidden, leaked: results.flat().filter(id => hidden.includes(id)) });
+    expect(results.map(ids => [...ids].sort())).toEqual(Array(6).fill([...chat].sort()));
+  });
+
   it.each(Object.entries(vendors))('scopes %s to its own namespace and latest aliases', async (family, vendor) => {
     const expected = selectable.filter(id => vendorOf(id) === vendor);
     const aliases = (ids: string[]) => ids.filter(id => id.startsWith('~'));

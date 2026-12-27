@@ -478,13 +478,12 @@ export function mediaTypeForGenCapability(cap: ModelCapability): 'image' | 'vide
   return null;
 }
 
-// Strip only a trailing variant tag (`:batch`, `:free`, `:tee`, Ollama `:8b`); `vendor:model-name` prefixes keep the model part.
+// Relay variant tags that carry no capability meaning. Semantic tags such as `:embedding` or `:tts`
+// and `vendor:model` prefixes stay in the ID, so the non-chat patterns still see them.
+const MODEL_VARIANT_TAG = /:(?:batch|free|tee|beta|extended|online|nitro|floor|exacto|latest|\d+(?:\.\d+)?[bkm])$/;
+
 export function normalizeModelIdForClassification(modelId: string): string {
-  const id = modelId.trim().toLowerCase();
-  const colon = id.lastIndexOf(':');
-  if (colon <= 0) return id;
-  const base = id.slice(0, colon);
-  return /^[a-z0-9]+$/.test(id.slice(colon + 1)) && /[/\d]/.test(base) ? base : id;
+  return modelId.trim().toLowerCase().replace(MODEL_VARIANT_TAG, '');
 }
 
 export function inferModelCapabilities(modelId: string): ModelCapability[] {

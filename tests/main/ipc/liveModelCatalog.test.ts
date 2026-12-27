@@ -511,7 +511,7 @@ describe('live model catalog cache via handleDiscoverModels', () => {
       provider: 'custom-prefixed',
       excluded: [
         'openai:tts-1', 'azure:dall-e-3', 'vendor:text-embedding-3-small', 'openai:whisper-1',
-        'gpt-5.4-image:batch',
+        'gpt-5.4-image:batch', 'qwen3:embedding', 'llama3:tts', 'vendor/model:whisper', 'vendor1:rerank',
       ],
       chat: ['openai:gpt-5.5', 'qwen3:8b'],
     },
