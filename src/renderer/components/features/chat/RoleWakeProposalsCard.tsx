@@ -4,11 +4,13 @@
 // prompt 在该专家会话开一轮对话（发送/写日历仍走审批）；「先不」= 搁置期内不再出现。
 // ============================================================================
 import React, { useEffect, useState } from 'react';
-import type { RoleWakeProposal } from '@shared/contract/roleAssets';
+import type { RoleFirstWakeSnapshot, RoleWakeProposal } from '@shared/contract/roleAssets';
+import { IPC_CHANNELS } from '@shared/ipc';
 import { useI18n } from '../../../hooks/useI18n';
-import { DomainInvokeError } from '../../../services/ipcService';
+import ipcService, { DomainInvokeError } from '../../../services/ipcService';
 import { acceptWakeProposal, dismissWakeProposal, getFirstWake, listWakeProposals } from '../../../services/rolesClient';
 import { useAppStore } from '../../../stores/appStore';
+import { RoleFirstWakeStateContext } from './roleFirstWakeStateContext';
 import { prepareExpertThread } from '../../../utils/inviteExpert';
 
 interface RoleWakeProposalsCardProps {
@@ -18,30 +20,43 @@ interface RoleWakeProposalsCardProps {
 }
 
 export const RoleWakeProposalsCard: React.FC<RoleWakeProposalsCardProps> = ({ roleId, framed = false }) => {
+  const wakeState = React.useContext(RoleFirstWakeStateContext);
   const { t } = useI18n();
   const copy = t.roleWakeProposals;
   const firstWakeCardRoleId = useAppStore((state) => state.firstWakeCardRoleId);
-  const [proposals, setProposals] = useState<RoleWakeProposal[] | null>(null);
+  const [snapshot, setSnapshot] = useState<{
+    roleId: string;
+    wake: RoleFirstWakeSnapshot | null;
+    proposals: RoleWakeProposal[];
+  } | null>(null);
   const [busy, setBusy] = useState(false);
+  const [revision, setRevision] = useState(0);
+
+  // The scheduled wake can finish while the user is still in the expert thread.
+  useEffect(() => ipcService.on(IPC_CHANNELS.CRON_EXECUTION_SETTLED, () => {
+    setRevision(value => value + 1);
+  }), []);
 
   useEffect(() => {
     let cancelled = false;
-    // 首次醒来卡片可见时不出现（2026-11-05 owner 返修 A）：只允许无首次醒来卡时渲染
-    // （firstWake 为 null 或已 skipped），避免两套建议和「先不用 / 先不」同时竞争。
     void Promise.all([listWakeProposals(roleId), getFirstWake(roleId)])
-      .then(([next, wake]) => {
-        if (cancelled) return;
-        const firstWakeVisible = wake !== null && wake !== undefined && wake.state !== 'skipped';
-        setProposals(firstWakeVisible ? [] : next);
+      .then(([proposals, wake]) => {
+        if (!cancelled) setSnapshot({ roleId, wake, proposals });
       })
-      .catch(() => { if (!cancelled) setProposals([]); });
+      .catch(() => { if (!cancelled) setSnapshot(null); });
     return () => { cancelled = true; };
-  }, [roleId, firstWakeCardRoleId]);
+  }, [roleId, firstWakeCardRoleId, wakeState, revision]);
 
-  if (firstWakeCardRoleId === roleId || proposals === null || proposals.length === 0) return null;
+  if (snapshot?.roleId !== roleId || !snapshot.proposals.length) return null;
+  const { wake, proposals } = snapshot;
+  // Only the completed no-source introduction has no competing first-wake suggestions.
+  const introOnly = wake?.state === 'completed' && wake.sourcesMode === 'none';
+  if (!introOnly && (firstWakeCardRoleId === roleId || (wake && wake.state !== 'skipped'))) return null;
 
   const remove = (title: string): void => {
-    setProposals((prev) => (prev ?? []).filter((p) => p.title !== title));
+    setSnapshot(prev => prev?.roleId === roleId
+      ? { ...prev, proposals: prev.proposals.filter(p => p.title !== title) }
+      : prev);
   };
 
   const handleAccept = async (proposal: RoleWakeProposal): Promise<void> => {

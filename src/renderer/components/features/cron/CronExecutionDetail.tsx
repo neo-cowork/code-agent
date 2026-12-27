@@ -3,6 +3,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import type { AwaitingApprovalRun } from '@shared/contract/sessionAutomation';
 import type { CronJobDefinition, CronJobExecution, CronPermissionDeniedReason } from '@shared/contract';
 import { CRON_CLOUD_RUN_CANCELLED_BY_OPERATOR } from '@shared/constants/cronErrors';
+import { CRON_RESULT_PUSH_FAILURE_PREFIX } from '@shared/i18n/storedLabels';
 import { findConnectorToolMetadata } from '@shared/contract/workbenchTools';
 import { CRON_MEMORY_SAVE_DECLINED, CRON_MEMORY_CHANGE_ACTION, CRON_MEMORY_SAVED } from '@shared/i18n/cronMemoryOutcome';
 import {
@@ -190,6 +191,7 @@ export const CronExecutionDetail: React.FC<CronExecutionDetailProps> = ({
   const wakeDecision = wakeDecisionOf(execution);
   const pushNoteText = execution.pushNote && {
     pushed: cc.pushNotePushed,
+    'delivery-unconfirmed': cc.pushNoteDeliveryUnconfirmed,
     duplicate: cc.pushNoteDuplicate,
     unchanged: cc.pushNoteUnchanged,
     'empty-body': cc.pushNoteEmptyBody,
@@ -212,10 +214,15 @@ export const CronExecutionDetail: React.FC<CronExecutionDetailProps> = ({
             ? cc.runBudgetStopped.replace('{spent}', budgetMatch[2]).replace('{cap}', budgetMatch[1])
             : budgetMatch?.[1] ? cc.runBudgetExceeded.replace('{amount}', budgetMatch[1])
               : timeLimitSeconds ? cc.runTimeExceeded.replace('{seconds}', timeLimitSeconds) : undefined);
-  const classified = execution.status === 'incomplete' || preservedError || !execution.error ? undefined : classifyCronFailure(execution.error);
+  const unconfirmedPush = execution.status === 'completed' && execution.pushNote === 'delivery-unconfirmed';
+  const pushFailed = execution.status === 'completed' && !execution.pushNote
+    && execution.error?.startsWith(CRON_RESULT_PUSH_FAILURE_PREFIX);
+  const classified = execution.status === 'incomplete' || unconfirmedPush || pushFailed || preservedError || !execution.error
+    ? undefined
+    : classifyCronFailure(execution.error);
   const failureSentence = classified
     ? cronFailureSentence(classified.kind, classified, cc, language)
-    : undefined;
+    : pushFailed ? cc.pushFailed : undefined;
   const action = classified ? failureAction(classified.kind) : null;
   const handleRerun = async () => {
     if (isRerunning) return;

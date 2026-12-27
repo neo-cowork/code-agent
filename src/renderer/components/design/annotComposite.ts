@@ -1,6 +1,8 @@
 // 合成导出：把显示空间标注坐标换算到原图分辨率，并烘焙成 PNG dataURL。
 import type { AnnotShape } from './AnnotationLayer';
 import { ANNOT_COLOR } from './AnnotationLayer';
+import { languages } from '../../i18n';
+import { useAppStore } from '../../stores/appStore';
 
 export interface ComposeInput {
   naturalW: number; // 原图像素宽
@@ -85,7 +87,7 @@ export async function exportAnnotatedPng(
   canvas.width = naturalW;
   canvas.height = naturalH;
   const ctx = canvas.getContext('2d');
-  if (!ctx) throw new Error('exportAnnotatedPng: canvas 2d context 不可用');
+  if (!ctx) throw new Error(languages[useAppStore.getState().language].designCanvas.errCanvas2dUnavailable);
 
   // 绘制底图
   ctx.drawImage(img, 0, 0, naturalW, naturalH);

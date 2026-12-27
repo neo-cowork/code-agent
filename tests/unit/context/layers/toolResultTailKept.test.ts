@@ -264,3 +264,9 @@ describe('tool result tail kept', () => {
     },
   );
 });
+
+it('reserves error budget only for nonzero failure counts', () => {
+  const head = (summary: string) => truncateMiddleErrorAware('x'.repeat(3200) + summary, 200).split('\n')[0].length;
+  expect(head('12 passed, 0 failed')).toBe(head('all good'));
+  expect(head('12 passed, 1 failed')).toBeGreaterThan(head('all good'));
+});

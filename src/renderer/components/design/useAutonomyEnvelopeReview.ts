@@ -10,6 +10,7 @@ import { useDesignCanvasStore } from './designCanvasStore';
 import { isAutonomyRunTerminal } from './autonomyProposalRouting';
 import { useAppStore } from '../../stores/appStore';
 import { useSessionStore } from '../../stores/sessionStore';
+import { AGENT_CANVAS_REPLIES_MODEL } from '../../i18n/designModelText';
 
 export interface AutonomyEnvelopeReview {
   pendingRequest: AutonomyEnvelopeRequest | null;
@@ -46,7 +47,7 @@ export function useAutonomyEnvelopeReview(): AutonomyEnvelopeReview {
           void ipcService.invoke(IPC_CHANNELS.CANVAS_AUTONOMY_RESPONSE, {
             requestId: request.requestId,
             verdict: 'decline',
-            feedback: '画布当前不属于该会话，自主信封请求被隔离拒绝',
+            feedback: AGENT_CANVAS_REPLIES_MODEL.autonomySessionMismatch,
           });
           return;
         }

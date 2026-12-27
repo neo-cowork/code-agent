@@ -42,6 +42,20 @@ describe('delegate_task original requested method', () => {
     expect(task.prompt).not.toContain('查询另一件事');
     expect(task.prompt).not.toContain('后台任务摘要');
     expect(task.workspaceScope).toEqual(scope);
+    expect(task.options?.spawnNamingUserPrompt).toBe(original);
+  });
+
+  it('does not mistake a forwarded plan for naming intent, and keeps an inherited request through another delegation', async () => {
+    const original = 'Please ask the assistant named 费用核算 to review the travel budget.';
+    messages.getMessages.mockResolvedValue([{ id: 'original-request', role: 'user', content: '这是转发的计划。',
+      metadata: { delegationSource: { sessionId: 'origin-session', title: 'Trip review' } } }]);
+    const result = await executeDelegateTask(args, ctx, async () => ({ allow: true }));
+    expect(result.ok).toBe(true);
+    expect(getSessionCommandCenter().list(ctx.sessionId)[0]?.options?.spawnNamingUserPrompt).toBeUndefined();
+    const nested = await executeDelegateTask({ ...args, lane_key: 'nested', submission_key: 'nested' },
+      { ...ctx, spawnNamingUserPrompt: original }, async () => ({ allow: true }));
+    expect(nested.ok).toBe(true);
+    expect(getSessionCommandCenter().list(ctx.sessionId).find((task) => task.laneKey === 'nested')?.options?.spawnNamingUserPrompt).toBe(original);
   });
 
   it('two tasks split from one request each keep to their own objective; the request is context only', async () => {

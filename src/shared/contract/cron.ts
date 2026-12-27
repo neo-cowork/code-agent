@@ -620,12 +620,12 @@ export interface CronJobExecution {
   flatFee?: true;
   /** Trigger descriptor: why this run happened (event runs only). */
   trigger?: CronExecutionTrigger;
-  /** Result-push outcome when nothing failed: pushed, or why nothing was sent. Not a failure. */
+  /** Result-push outcome: acknowledged, unconfirmed, intentionally skipped, or no destination configured. */
   pushNote?: CronPushNote;
 }
 
 export const CRON_PUSH_NOTES = [
-  'pushed', 'duplicate', 'unchanged', 'empty-body', 'empty-result', 'observe-mode', 'quiet-watch-round', 'notify-quiet-round', 'no_delivery_channel',
+  'pushed', 'delivery-unconfirmed', 'duplicate', 'unchanged', 'empty-body', 'empty-result', 'observe-mode', 'quiet-watch-round', 'notify-quiet-round', 'no_delivery_channel',
 ] as const;
 export type CronPushNote = (typeof CRON_PUSH_NOTES)[number];
 
