@@ -567,7 +567,7 @@ export const MemoryTab: React.FC = () => {
         text: interpolate(memoryText.import.dryRunSuccess, { added: result.data.added, updated: result.data.updated, conflicted: result.data.conflicted }),
       });
     } catch (error) {
-      setImportError(error instanceof Error ? error.message : String(error));
+      setImportError(error instanceof SyntaxError ? memoryText.import.invalidBundle : error instanceof Error ? error.message : String(error));
     } finally {
       setImportBusy(null);
     }

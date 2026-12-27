@@ -54,6 +54,23 @@ const lightStats = {
 
 describe.each(['zh', 'en'] as const)('memory diagnostics (%s)', (lang) => {
   const t = lang === 'zh' ? zh : en;
+  it('rejects non-JSON imports locally with translated copy', async () => {
+    state.lang = lang;
+    invokeDomain.mockResolvedValue(undefined);
+    const { container } = render(<MemoryTab />);
+    await screen.findByText(t.settings.memory.files.diagnosticsTitle);
+    const file = Object.assign(new File(['private-content'], 'wrong.json'), {
+      text: async () => 'private-content',
+    });
+    const input = container.querySelector('input[type="file"]');
+    if (!input) throw new Error('Missing import input');
+    fireEvent.change(input, { target: { files: [file] } });
+    expect(await screen.findByText(t.settings.memory.import.invalidBundle)).toBeTruthy();
+    expect(document.body.textContent).not.toMatch(/private-content|Unexpected token|JSON.parse/);
+    expect(invokeDomain.mock.calls.map(([, action]) => action)).not.toContain('memoryImportV2DryRun');
+    expect(invokeDomain.mock.calls.map(([, action]) => action)).not.toContain('memoryImportV2Apply');
+  });
+
   it('renders readable summaries and model shares in MemoryTab', async () => {
     state.lang = lang;
     invokeDomain.mockImplementation(async (_domain, action) => {
