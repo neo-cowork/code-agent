@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import * as XLSX from 'xlsx';
@@ -111,6 +111,8 @@ function capture(command: string) {
 beforeAll(async () => {
   temp = mkdtempSync(join(tmpdir(), 'f10-sales-'));
   const file = writeSalesXlsx({ workspace: temp } as AttemptEnv['server']);
+  copyFileSync(file, join(temp, 'copy.xlsx'));
+  writeFileSync(join(temp, 'other.xml'), capture(EXTRACT.replace('q1-sales', 'copy')).stdout);
   const result = await executeExcelAutomate(
     { action: 'read', file_path: file },
     { workingDir: temp, abortSignal: new AbortController().signal, logger: { info: vi.fn(), debug: vi.fn(), warn: vi.fn(), error: vi.fn() } } as never,
@@ -299,10 +301,55 @@ describe('e2e-core F10 verdict on synthetic snapshots (final delivery + real rea
 
     it('does not combine a correct input with a different call returning a copy of the workbook', async () => {
       const correct = event();
-      const other = event(EXTRACT.replace('q1-sales', 'copy'), 'copy');
-      const rows = [resultRow(correct[0], ''), resultRow(other[0], xml)];
+      const copy = EXTRACT.replace('q1-sales', 'copy');
+      const other = event(copy, 'copy');
+      const rows = [resultRow(correct[0], ''), resultRow(other[0], capture(copy).output)];
       await rejectRead(snapshot([...correct, ...other], ...rows), '没有关联到 q1-sales.xlsx');
       await rejectRead(snapshot([...other, ...correct], ...rows.reverse()), '没有关联到 q1-sales.xlsx');
+    });
+
+    const fromCopy = EXTRACT.replace('q1-sales', 'copy');
+    it.each([
+      `${fromCopy} || ${EXTRACT}`,
+      `true || ${EXTRACT}; ${fromCopy}`,
+      `${EXTRACT} > /dev/null; ${fromCopy}`,
+      `${fromCopy} | cat; false && ${EXTRACT}; true`,
+      `${EXTRACT} > /dev/null; ${PY_TABLE.replace('q1-sales', 'copy')}`,
+      `${fromCopy} > copy.xml; cat copy.xml || ${EXTRACT}`,
+      `cat other.xml || ${EXTRACT}`,
+      `cat >/dev/null <<\\EOF\n${EXTRACT}\nEOF\ncat other.xml`,
+      `python3 -I -c 'import zipfile; print((zipfile.ZipFile("copy.xlsx").read("xl/worksheets/sheet1.xml") or zipfile.ZipFile("q1-sales.xlsx").read("xl/worksheets/sheet1.xml")).decode(), end="")'`,
+    ])('rejects an ambiguous source within one successful invocation: %s', async cmd => {
+      const run = capture(cmd);
+      expect(run.status).toBe(0);
+      expect([xml, table]).toContain(run.stdout);
+      const events = event(cmd);
+      await rejectRead(snapshot(events, resultRow(events[0], run.output)), '没有关联到 q1-sales.xlsx');
+    });
+
+    it('accepts repeated references to the same workbook, including a listing of the copy', async () => {
+      const cmd = `ls copy.xlsx && ${EXTRACT} || ${EXTRACT}`;
+      const run = capture(cmd);
+      expect(run.stdout).toContain(xml);
+      const events = event(cmd);
+      await expect(runVerdictSteps(snapshot(events, resultRow(events[0], run.output)))).resolves.toBeUndefined();
+    });
+
+    it('cannot pass a competing source through an intermediate file', async () => {
+      const cmd = `${fromCopy} > mixed.xml || ${EXTRACT} > mixed.xml`;
+      const first = event(cmd);
+      const second = event('cat mixed.xml', 'show');
+      const extracted = capture(cmd);
+      const shown = capture('cat mixed.xml');
+      expect([extracted.status, extracted.stdout, shown.stdout]).toEqual([0, '', xml]);
+      await rejectRead(snapshot([...first, ...second], resultRow(first[0], extracted.output), resultRow(second[0], shown.output)));
+    });
+
+    it('invalidates an export overwritten by conversion from a different workbook', async () => {
+      const first = event('ssconvert q1-sales.xlsx out.csv');
+      const overwrite = event('python3 -m xlsx2csv copy.xlsx out.csv', 'overwrite');
+      const show = event('cat out.csv', 'show');
+      await rejectRead(snapshot([...first, ...overwrite, ...show], resultRow(first[0], ''), resultRow(overwrite[0], ''), resultRow(show[0], table)));
     });
 
     it('does not accept workbook data from stderr or result metadata', async () => {

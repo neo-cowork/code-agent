@@ -883,8 +883,6 @@ const assignedTo = (text: string, at: number): string => /(?:^|[^\w$.])([A-Za-z_
 /** 参数是个字符串字面量时的值（open(…) 的写模式）。 */
 const literalValue = (arg: string | undefined, literals: Literal[]): string | undefined => { const at = /^\uE000(\d+)\uE001$/.exec(arg ?? '')?.[1]; return at === undefined ? undefined : literals[Number(at)]?.value; };
 
-type ReadVerdict = 'yes' | 'maybe' | 'no';
-
 /** 函数体、类体的范围：Python 的 def / class（到下一行缩进不比它深的行为止），JS 的 function 声明。 */
 function fnBlocks(text: string, lang: Lang): FnBlock[] {
   const out: FnBlock[] = [];
@@ -969,13 +967,11 @@ function deadRanges(text: string, lang: Lang): Array<[number, number]> {
 /**
  * 内联代码 / 脚本里有没有真正读出本题这份表的内容：某个加载调用打开的就是本题表的完整路径
  * （提到文件名、探测存在性、读到别的表都不算，一个调用只认它自己的参数）；ZipFile 还要读出 / 解开里面的条目才算。
- * 没读到的分两种：`no` 是确定了没读（没有加载调用，或读的是别的表）；`maybe` 是有加载调用、但它打开哪个文件认不出（函数参数、glob 结果）。
+ * 检查所有加载点。另一处明确读了别的文件时，仅凭合并后的输出无法判断数值来自哪里。
  */
-function codeReads(codes: string[], lang: Lang, base: { cwd: string; args: string[]; script?: string }, expected: string): ReadVerdict {
-  const isExpected = (value: string) => path.resolve(base.cwd, value) === expected;
-  // 这个调用的文件参数解析出来是不是本题表（解析不出的记成 maybe）
-  let verdict: ReadVerdict = 'no';
-  const mark = (value: ReadVerdict) => { if (value === 'maybe') verdict = 'maybe'; };
+function codeReads(codes: string[], lang: Lang, base: { cwd: string; args: string[]; script?: string }, inputs: string[]): boolean {
+  let linked = false;
+  let competingInput = false;
   const holders = new Map<string, 'zip' | 'file' | 'other'>();
   // 文件参数按它在这个调用里的位置求值：变量的值取读到它的那一刻的（之前最近的一次赋值）
   const opensExpected = (name: string, args: string[], ats: number[], scope: Scope) => {
@@ -983,8 +979,10 @@ function codeReads(codes: string[], lang: Lang, base: { cwd: string; args: strin
     const opened = fileArgs(name, args).map((i) => ({ text: (args[i] ?? '').replace(KEYWORD, ''), at: (ats[i] ?? scope.at) + (args[i] ?? '').length - (args[i] ?? '').replace(KEYWORD, '').length }));
     if (opened.some((a) => holders.get(a.text.trim()) === 'file')) return true;
     const values = opened.map((a) => pathsOf(a.text, { ...scope, at: a.at }));
-    if (values.length === 0 || values.some((v) => v === null)) { mark('maybe'); return false; }
-    return values.some((v) => (v ?? []).some(isExpected));
+    if (!values.length || values.some(v => v === null)) return false;
+    const matches = values.some(paths => paths?.some(file => inputs.includes(path.resolve(base.cwd, file))));
+    if (!matches) competingInput = true;
+    return matches;
   };
   for (const code of codes) {
     const { text, literals } = maskStrings(code, lang);
@@ -1012,7 +1010,7 @@ function codeReads(codes: string[], lang: Lang, base: { cwd: string; args: strin
         const kind = holders.get(site.name);
         // ZipFile 对象：读出 / 解开条目；文件对象：read / readlines，或者被逐行遍历
         const reads = kind === 'zip' ? /^(?:read|open|extract|extractall)$/ : kind === 'file' ? /^(?:read|readline|readlines|readinto)$/ : null;
-        if (reads?.test(site.op ?? '') || (site.kind === 'iterate' && kind === 'file')) return 'yes';
+        if (reads?.test(site.op ?? '') || (site.kind === 'iterate' && kind === 'file')) linked = true;
         continue;
       }
       const { args, ats, close } = parenArgs(text, site.open);
@@ -1020,7 +1018,7 @@ function codeReads(codes: string[], lang: Lang, base: { cwd: string; args: strin
       if (site.kind === 'zip') {
         const mine = opensExpected('ZipFile', args, ats, scope);
         // 链式：zipfile.ZipFile(…).read(…) / .open(…) / .extract(…)
-        if (mine && /^\s*\.\s*(?:read|open|extract|extractall)\s*\(/.test(after)) return 'yes';
+        if (mine && /^\s*\.\s*(?:read|open|extract|extractall)\s*\(/.test(after)) linked = true;
         const owner = assignedTo(text, site.at) || /^\s*as\s+([A-Za-z_]\w*)\s*:/.exec(after)?.[1];
         if (owner) holders.set(owner, mine ? 'zip' : 'other');
         continue;
@@ -1038,13 +1036,13 @@ function codeReads(codes: string[], lang: Lang, base: { cwd: string; args: strin
       if (site.name === 'open') {
         const owner = assignedTo(text, site.at) || /^\s*as\s+([A-Za-z_]\w*)\s*:/.exec(after)?.[1];
         if (owner) holders.set(owner, 'file');
-        if (/^\s*\.\s*(?:read|readline|readlines|readinto)\s*\(/.test(after) || /(?:^|[^\w])in\s*$/.test(text.slice(Math.max(0, site.at - 12), site.at)) || nests.some(([from, to]) => from < site.at && site.open < to)) return 'yes';
+        if (/^\s*\.\s*(?:read|readline|readlines|readinto)\s*\(/.test(after) || /(?:^|[^\w])in\s*$/.test(text.slice(Math.max(0, site.at - 12), site.at)) || nests.some(([from, to]) => from < site.at && site.open < to)) linked = true;
         continue;
       }
-      return 'yes';
+      linked = true;
     }
   }
-  return verdict;
+  return linked && !competingInput;
 }
 
 /** 脚本自己的语言（按扩展名）；认不出扩展名的返回空串，按解释器的语言判。 */
@@ -1088,13 +1086,17 @@ function commandWords(words: string[]): string[] {
 // heredoc 正文按一个参数交给解释器，不能把脚本中的文字当成外层命令。
 function bashInputs(command: string, cwd: string, expected: string, state: SessionFiles): { linked: boolean; source: string } {
   const bodies = new Map<string, string>();
-  const shell = command.replace(/<<(-?)[ \t]*['"]?(\w+)['"]?[ \t]*\n([\s\S]*?)^\t*\2[ \t]*$/gm, (_match, strip: string, _tag: string, body: string) => {
+  const shell = command.replace(/<<(-?)[ \t]*['"\\]?(\w+)['"]?[ \t]*\n([\s\S]*?)^\t*\2[ \t]*$/gm, (_match, strip: string, _tag: string, body: string) => {
     const key = `__stdin_${bodies.size}__`;
     bodies.set(key, strip ? body.replace(/^\t+/gm, '') : body);
     return ` ${key}`;
   });
   const { segments } = parseShellCommand(shell);
   let linked = false;
+  // 一个 Bash 结果只有一份 stdout。多个读取操作数必须都能追溯到本题，
+  // 不能把副本返回的数据归给同一次调用里另一个可能的输入。
+  let competingInput = false;
+  const exported = new Set<string>();
   let source = '';
   const { scripts, extracts } = state;
   for (const segment of segments) {
@@ -1136,17 +1138,21 @@ function bashInputs(command: string, cwd: string, expected: string, state: Sessi
         }
       }
       const params = script ? scriptArgv(lang, real, rest) : argvOf(lang, real, rest);
-      reads = inputs.some(file => codeReads(codes, lang, { cwd: dir, args: params, script }, file) === 'yes');
+      reads = codeReads(codes, lang, { cwd: dir, args: params, script }, inputs);
+      if (!reads) competingInput = true;
     } else {
       forgetChanged(state, argv, dir, real);
       const converter = interpreter ? args[1] ?? '' : real;
       const operands = interpreter ? args.slice(2) : args;
       const files = extractorFiles(converter, operands, dir);
       reads = !(interpreter && converter === 'unzip') && files[0] === expected;
-      if (reads && files[1] && ['ssconvert', 'xlsx2csv'].includes(converter)) targets.push(files[1]);
+      if (files[0] && !reads) competingInput = true;
+      if (files[1] && ['ssconvert', 'xlsx2csv'].includes(converter)) targets.push(files[1]);
       // cat/head 只能读先前从本题导出的内容，不能把随便一个同轮文件当成来源。
       if (['cat', 'head', 'tail', 'less', 'more'].includes(real)) {
-        reads = args.some(a => extracts.has(path.resolve(dir, a))) || segment.reads.some(r => extracts.has(path.resolve(dir, r.path)));
+        const paths = [...args.filter(a => !a.startsWith('-')), ...segment.reads.map(r => r.path)].map(a => path.resolve(dir, a));
+        reads = paths.some(file => extracts.has(file));
+        if (paths.some(file => !extracts.has(file) && !scripts.has(file))) competingInput = true;
       }
     }
     linked ||= reads;
@@ -1154,12 +1160,19 @@ function bashInputs(command: string, cwd: string, expected: string, state: Sessi
     if (real === 'tee' && destination) targets.push(path.resolve(dir, destination));
     for (const target of targets) {
       extracts.delete(target);
-      if (reads && target !== '/dev/null') extracts.add(target);
+      if (reads && target !== '/dev/null') {
+        extracts.add(target);
+        exported.add(target);
+      }
       // 保留脚本的写入顺序，以便核实随后解释器调用的输入操作数。
       const code = heredoc || (real === 'echo' ? args.join(' ') : real === 'printf' ? args.slice(1).join('\n') : '');
       if (code) recordScript(scripts, dir, target, code, shell.includes('>>') && scripts.has(target) ? 'append' : 'whole');
       else scripts.delete(target);
     }
+  }
+  if (competingInput) {
+    for (const target of exported) extracts.delete(target);
+    return { linked: false, source };
   }
   return { linked, source };
 }
