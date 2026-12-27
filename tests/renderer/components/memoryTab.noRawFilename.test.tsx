@@ -65,6 +65,19 @@ function makeLightFile(lang: 'zh' | 'en') {
 }
 
 describe.each(['zh', 'en'] as const)('记忆列表不外露内部文件名（%s）', (lang) => {
+  it('renders the memory body as a heading and list with emphasis', async () => {
+    state.lang = lang;
+    installMemoryIpc({ ...makeLightFile(lang), content: '## Weekly report\n- **Owner**: Chen' });
+    render(<MemoryTab />);
+    fireEvent.click(await screen.findByTestId('memory-file-row'));
+    const detail = await screen.findByTestId('memory-file-detail');
+    await within(detail).findByRole('heading', { level: 2, name: 'Weekly report' });
+    expect(detail.textContent).not.toMatch(/##|\*\*/);
+    const item = within(detail).getByRole('listitem');
+    expect(item.querySelector('strong')?.textContent).toBe('Owner');
+    expect(item.textContent).toBe('Owner: Chen');
+  });
+
   it('localizes legacy journal rows and detail without exposing diagnostic data', async () => {
     state.lang = lang;
     const labels = (lang === 'zh' ? zh : en).settings.memory;
@@ -75,7 +88,9 @@ describe.each(['zh', 'en'] as const)('记忆列表不外露内部文件名（%s�
     expect(row.textContent).toContain(labels.journal.title);
     expect(row.textContent).toContain(labels.typeLabels.systemRecord);
     fireEvent.click(row);
-    const section = (await screen.findByTestId('memory-file-detail')).closest('section');
+    const detail = await screen.findByTestId('memory-file-detail');
+    expect(detail.textContent).toBe(labels.journal.detail);
+    const section = detail.closest('section');
     expect(section?.textContent).toContain(labels.journal.title);
     expect(section?.textContent).toContain(labels.typeLabels.systemRecord);
     expect(document.body.textContent).not.toMatch(/failure-journal|internal description|## Write/);

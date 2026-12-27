@@ -149,6 +149,11 @@ function stopSpeech(record?: EarlyFirstStepRecord): string {
   return copy.stopped;
 }
 
+export function confirmedAppStopSpeech(state: LedgerState, utteranceId: string): string | undefined {
+  const record = state.earlyFirstStep.recordsByUtterance.get(utteranceId);
+  if (record?.action.kind === 'open_application' && record.launchConfirmed) return stopSpeech(record);
+}
+
 function speakStoppedOnce(state: LedgerState, record: EarlyFirstStepRecord, summary: string): void {
   if (!state.narrate) return;
   const speaker = resolveNarrationSpeaker(state.activeAgentId);

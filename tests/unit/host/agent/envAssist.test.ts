@@ -259,18 +259,23 @@ describe('environment notices through the production tool_call_end path', () => 
     // 同 run 重试（模型再点一次工具）：仍只发一张卡、一个持久化 id。
     const second = await engine.executeToolsWithHooks([{ id: `${tool}-2`, name: tool, arguments: args }]);
     const notices = events(ctx).filter((e) => e.type === 'env_assist_notice');
-    if (blocker === null) {
-      expect(notices).toHaveLength(0);
-      expect(serviceMocks.messages).toHaveLength(0);
-      expect(first[0].error).toContain('Capability Hub > Connectors, action: Check');
-      expect(second[0].error).toBe(first[0].error);
-      return;
-    }
+    expect(first[0].error).toContain('permission card has already been shown');
+    expect(second[0].error).toBe(first[0].error);
     expect(notices).toHaveLength(1);
     expect(new Set(notices.map((e) => e.data.id)).size).toBe(1);
     expect(notices[0].data).toMatchObject({ class: blocker, target: { id: target } });
     expect(notices[0].data.id).toBe(`env-assist-run|${blocker}|${target}`);
     expect(serviceMocks.messages).toHaveLength(1);
+  });
+
+  it('keeps Reminders data refusal guidance out of the Automation notice path', async () => {
+    const guidance = 'Allow access in System Settings > Privacy & Security > Reminders, then try again.';
+    const { ctx, engine } = makeEngine(vi.fn(async () => ({ success: false, error: guidance, metadata: { code: 'reminders_data_refused' } })));
+    const [result] = await engine.executeToolsWithHooks([{ id: 'data-denied', name: 'reminders', arguments: { action: 'list_reminders' } }]);
+    expect(result.error).toBe(guidance);
+    expect(result.metadata?.envAssist).toBeUndefined();
+    expect(events(ctx).filter((event) => event.type === 'env_assist_notice')).toHaveLength(0);
+    expect(serviceMocks.messages).toHaveLength(0);
   });
 
   it.each([
