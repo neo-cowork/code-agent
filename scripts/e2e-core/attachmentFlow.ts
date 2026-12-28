@@ -1137,7 +1137,7 @@ const SIGNATURE = CONTROL + 'signature';
 const END_CONTROL = new Map([
   ['if', 'fi'], ['case', 'esac'], ['while', 'done'], ['until', 'done'], ['for', 'done'], ['select', 'done'],
 ]);
-const SHELL_PART = /\\[\s\S]|\$'(?:[^'\\]|\\[\s\S])*'|'[^']*'|"(?:[^"\\]|\\[\s\S])*"|(?<![^\s;&|()])#[^\n]*|(?<![^\s;&|()])\d+[<>]&|[<>]&|(?<![^\s;&|()])[{}](?=[\s;&|()<>]|$)|\([ \t]*\)|(?<![^\s;&|()])(?:if|then|elif|else|fi|case|esac|while|until|for|select|do|done|function)(?=[\s;&|()<>]|$)|[()]/g;
+const SHELL_PART = /;;&|;;|;&|\\[\s\S]|\$'(?:[^'\\]|\\[\s\S])*'|'[^']*'|"(?:[^"\\]|\\[\s\S])*"|(?<![^\s;&|()])#[^\n]*|(?<![^\s;&|()])\d+[<>]&|[<>]&|(?<![^\s;&|()])[{}](?=[\s;&|()<>]|$)|\([ \t]*\)|(?<![^\s;&|()])(?:if|then|elif|else|fi|case|esac|while|until|for|select|do|done|function)(?=[\s;&|()<>]|$)|[()]/g;
 
 function cdTarget(cwd: Cwd, words: string[]): { target: Cwd; mayFail: boolean } {
   const args = words.slice(1);
@@ -1163,6 +1163,8 @@ function joinDirectories(a: Route, b: Route): Route {
 function scopedCommands(shell: string, initial: Cwd) {
   if ([ENTER, LEAVE, OPEN, CLOSE, FD_REDIRECT, CONTROL].some(marker => shell.includes(marker))) return [];
   const marked = shell.replace(SHELL_PART, part => {
+    // 分词会丢弃重复的分隔符。保留分支边界，避免把下一条模式当成命令或子 shell。
+    if (part.startsWith(';')) return `; ${CONTROL}${part === ';;' ? 'next' : 'fallthrough'} ;`;
     if (/^\d*[<>]&$/.test(part)) return ` ${FD_REDIRECT} ${part}`;
     if (part.startsWith('(') && part.length > 1) return ` ${SIGNATURE} `;
     if (/^[a-z]/.test(part)) return CONTROL + part;
@@ -1173,7 +1175,15 @@ function scopedCommands(shell: string, initial: Cwd) {
   const { segments } = parseShellCommand(marked);
   type Segment = (typeof segments)[number];
   const result: (Segment & { cwd: Cwd })[] = [];
+  type CaseState = {
+    subject: string;
+    phase: 'in' | 'label' | 'body';
+    patterns: string[];
+    matched: boolean;
+    fallthrough: boolean;
+  };
   const frame = (entry: Route, end = '', definition = false) => ({
+    branch: undefined as CaseState | undefined,
     entry, end, definition, possible: entry, isolated: end === LEAVE, first: result.length,
     listStart: entry, before: null as Segment['terminator'],
     success: entry, failure: undefined as Route,
@@ -1194,6 +1204,44 @@ function scopedCommands(shell: string, initial: Cwd) {
     // 只解释命令位置未加引号的保留字。控制体可跨多个 segment，也可紧接另一层组。
     while (words.length) {
       const keyword = words[0].startsWith(CONTROL) ? words[0].slice(1) : '';
+      const branch = scope.branch;
+      if (branch && (keyword === 'next' || keyword === 'fallthrough')) {
+        if (branch.phase !== 'body') return [];
+        branch.phase = 'label';
+        branch.fallthrough = keyword === 'fallthrough';
+        if (branch.fallthrough) branch.matched = false;
+        words.shift();
+        continue;
+      }
+      if (branch?.phase === 'in') {
+        if (words.shift() !== 'in') return [];
+        branch.phase = 'label';
+        continue;
+      }
+      if (branch?.phase === 'label' && keyword !== 'esac') {
+        // 只有模式开头的 ( 是可选语法。| 和 ) 都会分段，) 后的词属于命令。
+        if (words[0] === ENTER && !branch.patterns.length) words.shift();
+        if (words[0] !== LEAVE) {
+          if (words.length !== 1) return [];
+          branch.patterns.push(words.shift()!);
+          continue;
+        }
+        if (!branch.patterns.length) return [];
+        words.shift();
+        branch.phase = 'body';
+        // 仅用确定的字面值排除未命中的分支。展开、通配符和穿透均保留可能路径。
+        const literal = (value: string) => /^[a-zA-Z0-9_.-]+$/.test(value);
+        const exact = literal(branch.subject) && branch.patterns.includes(branch.subject);
+        const possible = !literal(branch.subject) || branch.patterns.some(pattern =>
+          !literal(pattern) || pattern.toLowerCase() === branch.subject.toLowerCase());
+        const entry = branch.fallthrough ? scope.possible : !branch.matched && possible ? scope.entry : undefined;
+        branch.matched ||= exact;
+        branch.patterns.length = 0;
+        scope.listStart = scope.success = entry;
+        scope.failure = undefined;
+        scope.before = null;
+        continue;
+      }
       // for / select 的列表和算术头可跨行或含分号，直到 do 才开始命令体。
       if (loopHeader && keyword !== 'do') {
         words.length = 0;
@@ -1216,11 +1264,15 @@ function scopedCommands(shell: string, initial: Cwd) {
         defining = false;
         words.shift();
         loopHeader = keyword === 'for' || keyword === 'select';
-        // case 模式后的 ) 在分词时已另起一段。
-        if (loopHeader || keyword === 'case') words.length = 0;
+        if (loopHeader) words.length = 0;
+        if (keyword === 'case') {
+          const subject = words.shift();
+          if (subject === undefined) return [];
+          scope.branch = { subject, phase: 'in', patterns: [], matched: false, fallthrough: false };
+        }
         continue;
       }
-      if (['then', 'elif', 'else', 'do'].includes(keyword) || (scope.end === 'esac' && words[0] === LEAVE)) {
+      if (['then', 'elif', 'else', 'do'].includes(keyword)) {
         // 新分支不能继承上一分支独有的目录或短路状态。
         scope.listStart = scope.success = scope.possible;
         scope.failure = undefined;

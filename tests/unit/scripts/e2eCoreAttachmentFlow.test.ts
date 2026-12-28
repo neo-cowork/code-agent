@@ -390,6 +390,37 @@ ${cmd}`, root, twin);
         [`cd elsewhere && { cd ..; } && ${EXTRACT}`, true],
       ])('control oracle %s (accept %s)', checkScope);
 
+      for (const label of ['(x)', '(a|x)', 'x)', 'a|x)', '(*)', '*)', '("x")', '"x")']) {
+        const block = (body: string) => `case x in\n  ${label} ${body} ;;\nesac`;
+        it.each<[string, boolean]>([
+          [`${block('cd elsewhere')}\n${EXTRACT}`, false],
+          [`${block('cd elsewhere')}\n${absolute}`, true],
+          [`${block(':')}\n${EXTRACT}`, true],
+          [`(${block('cd elsewhere')})\n${EXTRACT}`, true],
+        ])('case oracle %s (accept %s)', checkScope);
+      }
+
+      it.each<[string, boolean]>([
+        ['case x in (y) cd elsewhere;; esac', true],
+        ['case x in (y) :;; (x)cd elsewhere;;esac', false],
+        ['case x in x) :;; (*) cd elsewhere;; esac', true],
+        ['case x in y) :;; (*) cd elsewhere;; esac', false],
+        ['case x in (x) case y in (a|y) cd elsewhere;; esac;; esac', false],
+        ['case x in (x) case y in (z) cd elsewhere;; esac;; esac', true],
+        ['case x in a) case y in (y) :;; esac;; (x) builtin cd elsewhere;; esac', false],
+        ['case x in (x) (cd elsewhere);; esac', true],
+        ['case x in (x) { cd elsewhere; } >/dev/null;; esac', false],
+        ['case x in (x) (cd elsewhere) >/dev/null;; esac', true],
+        ['case x in\n# (x) cd elsewhere;;\n(")") :;; (x) :;; esac', true],
+        ['case x in ("*") :;; (x) command cd elsewhere;; esac', false],
+        ['case x in (x) printf "%s" ";; (y) cd elsewhere" >/dev/null;; esac', true],
+        ["case x in (x) cat >/dev/null <<'END'\n;; (y) cd elsewhere\nEND\n;; esac", true],
+        ['case x in (x)\n# ) ;; esac\ncd elsewhere\n;; esac', false],
+        ['case "$key" in (a|b) cd elsewhere;; esac', false],
+        ['case x in (x) cd .;; esac', true],
+        ['case x in (x) cd elsewhere;; esac > /dev/null', false],
+      ])('case branches %s (accept %s)', (block, valid) => checkScope(`${block}\n${EXTRACT}`, valid));
+
       it.each<[string, boolean]>([
         [`cd elsewhere; if false; then :; if true; then :; cd ..; fi; fi; ${EXTRACT}`, false],
         [`cd elsewhere; if true; then :; elif true; then :; cd ..; fi; ${EXTRACT}`, false],
