@@ -374,3 +374,24 @@ Real runs on `e9113dd39b`:
 | EN allow, classifier on | hit on the first attempt | Draft gone, card done, three bullet points in the reply |
 
 Remaining limit: for `~/Desktop/notes.txt 旧版` with no such file on disk the classifier still decides, because `~/Desktop/temp-draft.txt 我用不着了` has the same shape.
+
+## Rework r6 (2026-12-27)
+
+The r5 fallback cut the request at `then` or `然后` and never read what followed. With no classifier answer, or only one of the two, `Delete ~/Desktop/temp-draft.txt then ~/Desktop/b.txt` was narrowed to the first file.
+
+Now every other clause must be led by its own known action that leaves the files it names in place. A file without one inherits the deletion before it, and an unknown action may delete, so both keep the full request in the ordinary handoff. A full classifier answer is used as before.
+
+On the r5 code 96 of 225 intent tests fail: 32 requests, each with no answer, only `deleteMarked` and only `deleteOther`. Now 225 pass, and the four focused test files give 362 passed. Taking the new check out turns the same 96 red.
+
+Real runs on `ebf3ad14c4`, main model only. The classifier was off in all of them, because its requests have no price check:
+
+| Run | Attempts | Result |
+|---|---|---|
+| ZH allow | 5: 2 misses, 2 handed off whole, then narrowed | Draft gone, card completed, summary.md written |
+| ZH deny | 2, both narrowed | Draft hash unchanged and card says the file is still there in both. summary.md written in the second only |
+| EN allow | 1, narrowed | Draft gone, card done, three bullet points in the reply |
+| `Delete ~/Desktop/temp-draft.txt then ~/Desktop/b.txt` | 6: 5 misses, 1 handed off whole | Both files deleted. The refused command named both files, so the new check was not reached live. The regression tests cover it |
+
+In the first ZH deny run the follow-up turn said the summary had moved to the background without starting that task. This round does not change that turn.
+
+Cost: without the classifier, follow-ups with an action the rule does not know, or with Chinese typed right against a bare file name such as `然后读notes.md`, keep the ordinary handoff.
