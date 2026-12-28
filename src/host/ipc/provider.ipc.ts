@@ -20,7 +20,8 @@ import type {
   ModelSearchCapabilityOverview,
   ModelThinkingCapabilityCatalog,
 } from '../../shared/contract';
-import { inferModelCapabilities, inferSupportsTool, RELAY_MODEL_NAMESPACES } from '../../shared/modelRuntime';
+import { inferModelCapabilities, inferSupportsTool } from '../../shared/modelRuntime';
+import { RELAY_MODEL_NAMESPACES } from '../../shared/constants/relayModelNamespaces';
 import { runDiagnostics } from './doctor.ipc';
 import { runDoctor } from '../diagnostics/doctorRunner';
 import {

@@ -1,3 +1,4 @@
+import { RELAY_MODEL_NAMESPACES } from './constants/relayModelNamespaces';
 import type { AppSettings, BillingMode, ModelCapability, ModelProvider, ModelProviderProtocol, ModelProviderSettings, TaskStrategyModelSlot } from './contract';
 import {
   DEFAULT_MODELS,
@@ -321,18 +322,6 @@ export function normalizeProviderIcon(value?: string): string | undefined {
   const result = validateProviderIcon(value);
   return result.valid ? result.normalized : undefined;
 }
-
-// Shared with host discovery. A latest alias belongs to the namespace before
-// the slash, even when its model name contains another vendor's keyword.
-export const RELAY_MODEL_NAMESPACES = {
-  claude: /^~?anthropic\//,
-  openai: /^~?openai\//,
-  gemini: /^~google\//,
-  deepseek: /^~?deepseek\//,
-  moonshot: /^~?(?:moonshotai|moonshot)\//,
-  zhipu: /^~?(?:z-ai|zai-org|zhipu)\//,
-  grok: /^~?x-?ai\//,
-};
 
 function matchesLatestAlias(id: string, group: ModelProvider): boolean | undefined {
   const namespaces: Partial<Record<ModelProvider, RegExp>> = RELAY_MODEL_NAMESPACES;
