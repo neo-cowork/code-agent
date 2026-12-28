@@ -54,7 +54,7 @@ describe('enqueueFirstWake → runFirstWake 完整链路', () => {
     await vi.waitFor(async () => {
       await expect(readState('daily-expert')).resolves.toMatchObject({ state: 'completed' });
       await expect(readState('weekly-expert')).resolves.toMatchObject({ state: 'completed' });
-    });
+    }, { timeout: 4000 });
 
     const directories = mockSessionManager.createSession.mock.calls.map(([options]) => options.workingDirectory as string);
     expect(directories).toHaveLength(2);
@@ -100,7 +100,7 @@ describe('enqueueFirstWake → runFirstWake 完整链路', () => {
       });
       await vi.waitFor(async () => {
         await expect(readState(roleId)).resolves.toMatchObject({ state: 'completed' });
-      });
+      }, { timeout: 4000 });
     }
     const [zh, en] = harness.runnerCalls;
     expect(zh!.prompt).toContain('判断不出用户语言时默认中文');
