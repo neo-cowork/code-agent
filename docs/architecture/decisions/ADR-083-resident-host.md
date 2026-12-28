@@ -168,3 +168,11 @@ sequenceDiagram
 2. **非 macOS**：host 在检查可执行文件路径之前即返回，不弹原生横幅，仅 warn `notify-only-platform-unsupported`（`src/host/services/infra/notificationService.ts`）。
 3. **壳重新接上不复位退出意图**：`src/host/services/daemon/quitIntent.ts` 没有壳重新接上时的复位事件；沿用 2026-10-24 第 2 项的已知局限，重开壳后同一条 `needs_input` 仍可能在应用内 toast 与原生横幅各弹一次——接受，漏报贵过重复提醒。
 4. **壳二进制不在 .app bundle 内**：`exe_is_in_app_bundle` 以可执行文件路径包含 `.app/Contents/MacOS/` 为判据；不满足时（例如直接运行开发二进制），`decide_backend` 不选 UNC，`dispatch_notify_only` 向 stderr 输出 `notify-only-backend-unavailable` 并以 3 退出，不投递横幅（`src-tauri/src/native_notification.rs`）。host 随后 warn `notify-only-exit-failed`，附 `code`（此处为 3）及 `signal`；壳子进程的 stdio 为 `ignore`，排查时以 host 的退出失败记录为线索（`src/host/services/infra/notificationService.ts`）。
+
+## 2026-12-27 追加 · Windows 默认附着
+
+Windows 正式构建与验收构建同时开启外壳附着和宿主 `daemon.pid` 锁。启动仍须核对 PID、CIM 创建时间、命令行和服务健康状态。`windows-realrun-attach` 与 `NEO_WINDOWS_TEST_FEATURE` 保留给原工作流，传入不改变行为。`neo daemon status` 可查状态，Windows 的 `neo daemon stop` 仍拒绝发信号。
+
+「后台继续」最小化窗口。原壳意外消失时，裸 EOF 按空闲判据处理，有任务就继续，未重连且空闲时退出。新窗口重连后，宿主等新事件流断开再判断空闲。Windows 主动停止自有子进程时，壳先写入 `NEO_DAEMON_STOP\n` 再关闭 stdin，写失败仍关闭并保留 3 秒强停兜底。已提交的 stop 意图优先，附着壳可用它要求守护停止。
+
+锚点 11 中「壳死子进程死」的前提已失效。`src-tauri/src/main.rs` 使用 Job 枚举进程，明确未设置 `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`。Windows 验收须单独核对原壳已退出、同一守护与请求存活、新壳附着并显示同一运行结果。

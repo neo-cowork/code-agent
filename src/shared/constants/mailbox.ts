@@ -1,6 +1,8 @@
 // Direct mailbox (IMAP in, SMTP out). Business code imports these instead of
 // writing hosts, ports, timeouts, or the attachment cap inline.
 
+import { APPLE_EVENTS_PERMISSION_PROMPT_TIMEOUT_MS } from './envAssist';
+
 export const MAILBOX_CONNECTOR_ID = 'mailbox';
 export const MAILBOX_INTEGRATION_ID = 'mailbox';
 export const MAILBOX_AUTH_CODE_FIELD = 'authCode';
@@ -94,27 +96,33 @@ export const MAILBOX_DIGEST = {
   SUMMARY_TAG: 'mailbox_digest_summary',
 } as const;
 
+const MAIL_SETTLE_MS = 5_000;
+const MAIL_LOG_TIMEOUT_MS = 10_000;
+const MAIL_COMMAND_TIMEOUT_MS = 15_000;
+
 /**
  * Mac Mail refresh before the mail tool lists messages. Mail's `synchronize` and
  * `check for new mail` return at once and give no "finished" signal, so the read waits.
  */
 export const MAIL_APP_SYNC = {
   /** Wait after a sync command before reading the local copy. */
-  SETTLE_MS: 5_000,
+  SETTLE_MS: MAIL_SETTLE_MS,
   /** An account synced this recently is not synced again (one run lists several folders). */
   MIN_INTERVAL_MS: 120_000,
   /** Longest the sync script may run before it is stopped and counted as a timeout. */
-  COMMAND_TIMEOUT_MS: 15_000,
+  COMMAND_TIMEOUT_MS: MAIL_COMMAND_TIMEOUT_MS,
   /**
    * Only when a fetch is unconfirmed, use the newest message age to choose the notice. The stale
    * notice copy says "over a day" (CRON_MAIL_SYNC_STALE_NOTICE, renderer cronMailSync.staleNotice).
    */
   STALE_AFTER_MS: 24 * 60 * 60 * 1_000,
   /**
-   * Longest the read of Mail's own sync log (`log show`, about 3 s) may take; past it there is no
-   * evidence that Mail compared the inbox with the server, and the refresh is not confirmed.
+   * Maximum time to start the filtered stream or read the saved log with `log show`.
+   * A failed read still permits independent evidence from the other source.
    */
-  SYNC_LOG_TIMEOUT_MS: 10_000,
+  SYNC_LOG_TIMEOUT_MS: MAIL_LOG_TIMEOUT_MS,
+  /** Safety limit only. Normally the observer is stopped as soon as the post-command wait ends. */
+  STREAM_TIMEOUT_MS: MAIL_LOG_TIMEOUT_MS + Math.max(MAIL_COMMAND_TIMEOUT_MS, APPLE_EVENTS_PERMISSION_PROMPT_TIMEOUT_MS) + MAIL_SETTLE_MS,
 } as const;
 
 /** Sent with the IMAP ID command. NetEase 163 rejects SELECT INBOX without it. */

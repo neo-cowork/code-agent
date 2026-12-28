@@ -10,9 +10,9 @@ import { applyContextCollapse } from './contextCollapse';
 import { applyToolResultBudget, truncateHeadTail, type ToolResultBudgetConfig } from './toolResultBudget';
 
 export interface ContextShrinkOptions {
-  /** Level chosen by the retry counter after a provider rejection. Absent: step up until the target is met. */
-  confirmedLevel?: number;
   targetTokens: number;
+  /** The provider rejected the request, so the local estimate is too low. The last level then sheds more than it asks. */
+  providerRejected?: boolean;
   provider?: string;
   model?: string;
   protectedMessageIds?: ReadonlySet<string>;
@@ -22,7 +22,6 @@ export interface ContextShrinkOptions {
 
 export interface ContextShrinkView<T> {
   apiView: T[];
-  totalTokens: number;
   /** Most recent user rounds still complete in the view, counting the active one. */
   retainedRounds: number;
 }
@@ -275,10 +274,11 @@ export async function shrinkContext<T extends ProjectableMessage>(
         : compactTurn(turn.messages, isAnchor, options));
   }
 
-  let totalTokens = countContextTokens(apiView, options);
   if (level === CONTEXT_SHRINK_LEVELS.length - 1) {
-    const target = options.confirmedLevel === undefined ? options.targetTokens
-      : Math.min(options.targetTokens, Math.floor(totalTokens * DROP_TARGET_RATIO));
+    let totalTokens = countContextTokens(apiView, options);
+    const target = options.providerRejected
+      ? Math.min(options.targetTokens, Math.floor(totalTokens * DROP_TARGET_RATIO))
+      : options.targetTokens;
     // Drop oldest first, splitting a long active request into its assistant steps.
     const turns = groupTurns(apiView, keptIds, true);
     for (const turn of turns) {
@@ -291,5 +291,5 @@ export async function shrinkContext<T extends ProjectableMessage>(
     apiView = turns.flatMap((turn) => turn.messages);
   }
 
-  return { apiView, totalTokens, retainedRounds: countRetainedRounds(messages, apiView) };
+  return { apiView, retainedRounds: countRetainedRounds(messages, apiView) };
 }
