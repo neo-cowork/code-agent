@@ -342,16 +342,19 @@ export const MemberConversationView: React.FC<{ sessionId: string | null }> = ({
       label: bashStepLabel(step, t, { working: memberWorking }),
     }));
     const runs = outcomeRuns(snapshot?.toolSteps);
-    const toolRow = (tool: string, key: string, outcome: ToolStepOutcome | undefined) => {
-      const [status, renderContext] = stepRender(tool, outcome, memberWorking, member?.status === 'failed' || member?.status === 'cancelled');
-      return { key, label: humanizeToolStep(tool, undefined, t, undefined, status, undefined, renderContext) };
-    };
+    const endedWithoutCompletion = member?.status === 'failed' || member?.status === 'cancelled';
     const tools = snapshot?.toolSteps ? [...runs.keys()].slice(-6) : snapshot?.tools ?? [];
-    return [...tools].reverse().flatMap((tool, index) => (
-      isBashToolName(tool) && bashRows.length > 0
-        ? bashRows
-        : (runs.get(tool) ?? [undefined]).map((outcome, run) => toolRow(tool, `${tool}-${index}-${run}`, outcome))
-    ));
+    return [...tools].reverse().flatMap((tool, index) => {
+      if (isBashToolName(tool) && bashRows.length > 0) return bashRows;
+      const history = runs.get(tool);
+      // 旧快照只有去重工具名，只有置顶项代表当前动作。逐次调用则在任意位置都可能还没收到结果。
+      const working = memberWorking && (history !== undefined || index === 0);
+      return (history ?? [undefined]).map((outcome, run) => {
+        const [status, renderContext] = stepRender(tool, outcome, working, endedWithoutCompletion);
+        const label = humanizeToolStep(tool, undefined, t, undefined, status, undefined, renderContext);
+        return { key: `${tool}-${index}-${run}`, label };
+      });
+    });
   }, [liveContextSnapshot, agent?.contextSnapshot, member?.status, t]);
 
   // D2 运行轨迹：粗粒度生命周期事件早就落库（SwarmRunEventRecord），此前全仓零消费。

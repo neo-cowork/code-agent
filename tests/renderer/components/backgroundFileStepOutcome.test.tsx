@@ -108,6 +108,33 @@ describe.each([
     expect((await screen.findByTestId('member-recent-action')).textContent).toBe(`${expected} a file`);
   });
 
+  it('only the current action in a tools-only snapshot can be in progress', async () => {
+    const previous = tool === 'Write' ? 'Edit' : 'Write';
+    useMemberViewStore.setState({ viewingMemberId: 'researcher' });
+    swarmState.agents = [{
+      id: 'researcher', name: 'Researcher', role: 'researcher', status: 'running',
+      contextSnapshot: { tools: [previous, tool], lastUpdated: 1 },
+    } as SwarmAgentState];
+    render(<MemberConversationView sessionId="session-1" />);
+    expect((await screen.findByTestId('member-current-action')).textContent).toBe(`${running} a file`);
+    expect(screen.getAllByTestId('member-recent-action').map(row => row.textContent)).toEqual([
+      `${running} a file`, previous === 'Edit' ? 'Edited a file' : 'Wrote a file',
+    ]);
+  });
+
+  it('an unresolved call stays in progress even below a later read', async () => {
+    useMemberViewStore.setState({ viewingMemberId: 'researcher' });
+    swarmState.agents = [{
+      id: 'researcher', name: 'Researcher', role: 'researcher', status: 'running',
+      contextSnapshot: { tools: [tool, 'Read'], lastUpdated: 1, toolSteps: [
+        { tool, callId: 'file' }, { tool: 'Read', callId: 'read', status: 'completed' },
+      ] },
+    } as SwarmAgentState];
+    render(<MemberConversationView sessionId="session-1" />);
+    expect((await screen.findAllByTestId('member-recent-action')).map(row => row.textContent))
+      .toEqual(['Read a file', `${running} a file`]);
+  });
+
   it('keeps a new unresolved call separate from an earlier success', async () => {
     lang.t = zh;
     useMemberViewStore.setState({ viewingMemberId: 'researcher' });
