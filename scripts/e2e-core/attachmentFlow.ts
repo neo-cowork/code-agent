@@ -41,12 +41,14 @@ const OWN_REMARK = /回落|随后|然后|接着|之后|过后|此后|走高|冲�
 // 句首的项目符号、引号和「其中，」「分区域看，」「从三个月的走势看，」这类引语不是主语；引语后面直接是区域 = 这句在说这个区域自己
 const LEAD_SYMBOLS = /^[\s\-–—•·>"'“”‘’「」『』]+/;
 const LEAD_NOISE = /^(?:(?:\d+[.、)]|其中|另外|此外|而|但|不过|同时|也就是说|换句话说|总的来说|整体(?:上|来看)?|总体(?:上|来看)?|具体(?:来说|而言|到)|值得注意(?:的是)?|需要注意(?:的是)?|可以看到|可见|事实上|实际上|尤其是|特别是|(?:分区域|分区|分地区|逐区|逐个区域|各区内部|各个区域内部|就各区域|就每个区域|就单个区域|从各区|从各区域)(?:来看|看|来说|而言|内部)?|[^，,。；;华东华北华南\d]{0,14}(?:来看|看来|来说|而言|来讲|而论|上看|看))[，,：:\s]*)+/;
-// 排名词前面是增幅、占比这类别的维度（「华东 2 月涨幅最高」）：排的不是销售额
-const OTHER_DIMENSION = new RegExp(`(?:增幅|涨幅|增速|增长率|增长|占比|份额|比重|贡献|订单|客户|利润|成本|毛利)[^，,。；;！!？?\\n]{0,8}$`);
+// 排名词前面是增幅、占比、差距这类别的维度（「华东 2 月涨幅最高」「两区差距最大的是 3 月」）：排的不是销售额
+const OTHER_DIMENSION = new RegExp(`(?:增幅|涨幅|增速|增长率|增长|占比|份额|比重|贡献|订单|客户|利润|成本|毛利|(?:差距|差额|差值|差异)(?![^，,]*[：:]))[^，,。；;！!？?\\n]{0,8}$`);
 // 比较句里的数字是别人的（「比第二名的 310,000 高出 95,000」）；「占比」不是比较，排名词（领先/第二）也不算
 const COMPARISON = /(?<!占)比|高出|多出|超出|超过|相差|差距|低于|少于/;
 // 差额、增幅这类数字不是本体金额（「比第二名高出 15,000」「回落 8,000」）
-const DIFFERENCE = /(?<!占)比|高出|多出|超出|超过|相差|差距|差额|低于|少于|领先|落后|增幅|涨幅|增长|上涨|回落|下降|减少|净增|净减|多了|少了|差了|环比|同比|增加|上升|提升|多卖|少卖/;
+const DIFFERENCE = /(?<!占)比|高出|多出|超出|超过|相差|差距|差额|低于|少于|领先|落后|增幅|涨幅|增长|上涨|回落|下降|减少|净增|净减|多了|少了|差了|环比|同比|增加|上升|提升|多卖|少卖|(?<![最至不])[多少差]\s*$/;
+// 「占当月 340,000 元的 44%」：数是占比的底数
+const SHARE_BASE = /^\s*元?\s*的\s*\d+(?:\.\d+)?\s*%/;
 // 差额词后面跟着「至 / 到 / 达」的，数的是变化后的结果（「较 2 月增加 15,000 至 150,000」），不是差额
 const RESULT_WORD = /(?:至|到|达)\s*$/;
 // 分句分隔：金额归它所在分句里前面最近的月份 / 区域
@@ -101,12 +103,52 @@ const MONEY_UNIT = /^\s*(?:元|块|圆|RMB)/i;
 const COUNT_UNIT = /^\s*(?:单|笔|件|次|家|人|条|款|项|行|种|份|批)/;
 type AmountUse = { amount: number; at: number; month: number | null; region: string | null; difference: boolean; total: boolean; operand: boolean; quoted: boolean; stated: boolean; unit: boolean; count: boolean };
 
-/** 去千分位、去强调符号，「40.5 万」折成元；保留换行（表格、标题要按行认）。 */
+/** 去千分位、去强调符号，「40.5 万」折成元，并列着报的数各归各的区域；保留换行（表格、标题要按行认）。 */
 function normalizeAmounts(text: string): string {
-  return text
+  return withOwners(text
     .replace(/(\d)[,，](?=\d{3}(?!\d))/g, '$1')
     .replace(/[¥￥*#]/g, '')
-    .replace(/(\d+(?:\.\d+)?)\s*万/g, (_m, n: string) => String(Math.round(Number(n) * 10_000)));
+    .replace(/(\d+(?:\.\d+)?)\s*万/g, (_m, n: string) => String(Math.round(Number(n) * 10_000))));
+}
+
+const ONE_MONTH = '(?:\\d{1,2}|[一二三])\\s*月份?';
+// 并列或单个的区域、并列的月份、并列的金额、句末，按出现次序
+const SHARED_PARTS = new RegExp(`(${REGION}区?(?:${LIST_SEP}${REGION}区?)*)|(${ONE_MONTH}(?:${LIST_SEP}${ONE_MONTH})+)|((?<![\\d.])${AMOUNT}(?:\\s*元)?(?:${LIST_SEP}${AMOUNT}(?:\\s*元)?)*)|[。！!？?|\\n]`, 'g');
+// 「3 月华东和华南分别为 …」：月份写在并列的区域前面
+const SHARED_MONTH = new RegExp(`(?:^|[，,；;：:。！!？?|\\n])\\s*(?:其中|而|但)?\\s*(${ONE_MONTH})[，,]?\\s*$`);
+
+/** 「华东和华南走势相同，3 月分别为 150,000 元、88,000 元」：并列的区域后面按次序各报一个数、各点一个月份的，写成「华东 3 月 150,000 元、华南 3 月 88,000 元」，后面各处取数就不用再猜哪个是谁的。 */
+function withOwners(text: string): string {
+  let owners: Array<{ region: string; month: number | null }> = [];
+  let since = 0;
+  return text.replace(SHARED_PARTS, (part: string, regions: string | undefined, monthList: string | undefined, amounts: string | undefined, at: number) => {
+    const gap = text.slice(since, at);
+    since = at + part.length;
+    if (!monthList && !amounts) {
+      const month = monthsIn(SHARED_MONTH.exec(text.slice(0, at))?.[1] ?? '')[0]?.month ?? null;
+      owners = (regions?.match(REGION_ANY) ?? []).map((region) => ({ region, month }));
+      return part;
+    }
+    if (owners.length < 2) return part;
+    if (monthList) {
+      const listed = monthsIn(monthList);
+      if (listed.length !== owners.length || !/分别|依次|各/.test(gap)) return part;
+      owners = owners.map(({ region }, i) => ({ region, month: listed[i].month }));
+      let i = 0;
+      return part.replace(new RegExp(ONE_MONTH, 'g'), (month) => `${owners[i++].region} ${month}`);
+    }
+    if (amountsIn(part).length !== owners.length) return part;
+    const months = [...new Set(monthsIn(gap).map((m) => m.month))];
+    const summed = PERIOD_TOTAL.test(gap) || (months.length === 0 && TOTAL_WORD.test(gap));
+    const labels = owners.map(({ region, month }) => {
+      if (summed) return `${region}合计`;
+      const own = months.length ? months[0] : month;
+      return own === null || months.length > 1 ? null : `${region} ${own} 月`;
+    });
+    if (labels.includes(null)) return part;
+    let i = 0;
+    return part.replace(new RegExp(`(?<![\\d.])${AMOUNT}`, 'g'), (amount) => `${labels[i++]} ${amount}`);
+  });
 }
 
 /** 抹掉引述旧值、被否掉的值的分句（「应为 310,000 元（之前写成了 301,000）」「301,000 元是错的，以 310,000 元为准」）：换成等长的占位字符，别的字符位置不变。 */
@@ -174,7 +216,8 @@ function amountUses(text: string): AmountUse[] {
       if (PRIOR_VALUE.test(before)) quoted = true;
       // 前面紧挨着运算符（「70,000 + 76,000」）、或后面紧跟运算符的，是算式里的操作数；「a + b = 405,000」里等号后的才是结果
       const operand = /\d\s*[+＋×x*=＝−-]\s*$/.test(text.slice(Math.max(0, clauseStart - 12), at)) || /^\s*[+＋×x*=]/.test(text.slice(at + m[0].length));
-      uses.push({ amount: Math.round(Number(m[4])), at, month, region, difference, total, operand, quoted, unit: MONEY_UNIT.test(text.slice(at + m[0].length, at + m[0].length + 4)), count: COUNT_UNIT.test(text.slice(at + m[0].length, at + m[0].length + 3)), stated: statedAt(text, at, at + m[0].length) });
+      const shareBase = /占[^，,。；;]*$/.test(before) && SHARE_BASE.test(text.slice(at + m[0].length));
+      uses.push({ amount: Math.round(Number(m[4])), at, month, region, difference: difference || shareBase, total, operand, quoted, unit: MONEY_UNIT.test(text.slice(at + m[0].length, at + m[0].length + 4)), count: COUNT_UNIT.test(text.slice(at + m[0].length, at + m[0].length + 3)), stated: statedAt(text, at, at + m[0].length) });
     }
     else if (m[3] !== undefined) region = m[3];
     else if (m[1] !== undefined || m[2] !== undefined) month = m[1] ? Number(m[1]) : CN_MONTH[m[2]] ?? 0;
@@ -284,7 +327,9 @@ function regionPairs(reply: string): Pair[] {
       rs.forEach((region, i) => pairs.push({ region, amount: as[i], total: (restates && carried === null && restatedAt(base + offs[i])) || /合计|总计|一季度/.test(gap) }));
       return '。';
     });
-    text = text.replace(amountRegionRe, (_m, amount: string, region: string) => {
+    text = text.replace(amountRegionRe, (whole: string, amount: string, region: string, at: number, all: string) => {
+      // 「华东累计 405,000 元（华北 2 月最高）」：数已经写在一个区域名下，括号里是另起的一句，不是给这个数标区域
+      if (new RegExp(`${REGION}[^，,。；;（()）]*$`).test(all.slice(0, at)) && !/^区?\s*[）)]/.test(all.slice(at + whole.length))) return whole;
       pairs.push({ region, amount: Math.round(Number(amount)) });
       return '。';
     });
@@ -360,15 +405,20 @@ function clausesAbout(sentence: string, region: string | null): Clause[] {
   return clausesOf(sentence).filter((c) => region === null || !c.subject.length || c.subject.includes(region));
 }
 
-/** 一句里说到 `region` 的月份（index 是在句中的位置）：分句的主语是别的区域的不算，紧跟在别的区域后面的（「超过华北 2 月」）也不算。 */
+/** 一句里说到 `region` 的月份（index 是在句中的位置）：分句的主语是别的区域的不算，紧跟在别的区域后面的（「超过华北 2 月」）、累计的起止月（「1 月至 3 月」）也不算。 */
 function monthsAbout(sentence: string, region: string | null): Array<{ month: number; index: number }> {
-  return clausesAbout(sentence, region).flatMap((c) => {
+  return clausesAbout(sentence, region).filter((c) => RANK.test(c.text) || !PERIOD_TOTAL.test(c.text)).flatMap((c) => {
     const regions = regionsIn(c.text);
-    return monthsIn(c.text).filter((m) => {
-      const nearest = regions.findLast((r) => r.index < m.index)?.region;
-      return region === null || !nearest || nearest === region || c.subject.includes(nearest);
-    }).map((m) => ({ month: m.month, index: c.at + m.index }));
+    const months = monthsIn(c.text).map((m) => ({ ...m, nearest: regions.findLast((r) => r.index < m.index)?.region }));
+    // 并列主语各点各的月份（「华北和华东最高的分别是华北 2 月和华东 3 月」），只取自己的那个
+    const each = c.subject.length > 1 && months.some((m) => m.nearest === region);
+    return months.filter(({ nearest }) => region === null || nearest === region || (!each && (!nearest || c.subject.includes(nearest)))).map((m) => ({ month: m.month, index: c.at + m.index }));
   });
+}
+
+/** 小标题下的清单行：每行只取第一句（「- 华南：3 月。华东 3 月达到峰值」后半句不是清单），自带排名词的行另算一处说法。 */
+function listItems(lines: string[]): string {
+  return lines.map((line) => line.split(/[。！!？?]/)[0] ?? '').filter((item) => !RANK.test(item)).join('\n');
 }
 
 /** 逐区各报一个的清单（「华北 2 月、华南 3 月、华东 2 月」）里，给华东报的那个月；没报、或列了不止一个月（逐月明细）的返回 null。 */
@@ -398,11 +448,12 @@ function rankAnchors(sentence: string): RankAnchor[] {
 
 /**
  * 「三个区走势不同，华北 2 月最高后回落」：前面的分句在讲走势、报数，排名词所在的分句以别的区域开头，说的是那个区域自己；
- * 前面是结论、改口（「所以，华北 2 月最高」「更正：…」）的，仍按全表说法核。
+ * 句首就是「2 月华北达到峰值，随后回落」这样自己讲走势的，也是。前面是结论、改口（「所以，华北 2 月最高」「更正：…」）的，
+ * 和「2 月华北卖得最好」这种选出一个的说法，仍按全表说法核。
  */
-function isTrend(before: string, here: Clause): boolean {
-  return CLAUSE_SUBJECT.test(clauseLead(here.text)) && !here.subject.includes(PEAK.region) && !CORRECTION.test(before) && !CONCLUSION.test(before)
-    && (OWN_REMARK.test(before) || amountsIn(before).length > 0);
+function isTrend(before: string, here: Clause, word: string, own: Clause[]): boolean {
+  if (!CLAUSE_SUBJECT.test(clauseLead(here.text)) || here.subject.includes(PEAK.region) || CORRECTION.test(before) || CONCLUSION.test(before)) return false;
+  return OWN_REMARK.test(before) || amountsIn(before).length > 0 || (before === '' && /峰值|最高/.test(word) && !/[全整]/.test(here.text) && own.some((c) => OWN_REMARK.test(c.text)));
 }
 
 /** 「华南逐月上涨，卖得最好的是华北 2 月」：排名词所在的分句没有自己的主语、在后面点名区域，是全表说法，说的是被点名的区域。 */
@@ -450,7 +501,7 @@ function claimAt(sentence: string, anchor: RankAnchor, nextAt: number): Omit<Pea
   const regionOwn = ownBest?.[0].endsWith(anchor.word) || perRegionList;
   const scope: PeakClaim['scope'] = regionOwn ? 'own'
     : negated || anchor.concluded || isVerdict(here.text) ? 'answer'
-      : anchor.separate || regionLeads(head) || isTrend(sentence.slice(0, here.at), here) ? 'subject' : 'answer';
+      : anchor.separate || regionLeads(head) || isTrend(sentence.slice(0, here.at), here, anchor.word, clausesAbout(sentence, here.subject[0] ?? null)) ? 'subject' : 'answer';
   if (scope !== 'answer' && !negated) {
     const bound = perRegionList ? listed(sentence, restated) : boundTo(clauses, here, regionsIn(ownBest?.[0] ?? '')[0]?.region);
     // 只排区域、不排月份（「华东一季度合计最高」）不是在答「哪个月」
@@ -487,8 +538,11 @@ type Bound = Pick<PeakClaim, 'region' | 'month' | 'own' | 'near'>;
 function boundTo(clauses: Clause[], here: Clause, adjacent: string | undefined): Bound {
   // 紧挨着排名词的区域优先；它和别的区域一起写在这个分句开头的（「华东、华北最高的都是 2 月」）才按并列算
   const regions = adjacent && !(here.named && here.subject.includes(adjacent)) ? [adjacent] : here.subject;
-  const next = clauses[clauses.indexOf(here) + 1];
-  const near = here.text + (next && AMOUNT_FIRST.test(next.text) ? next.text : '');
+  const at = clauses.indexOf(here);
+  const next = clauses[at + 1];
+  // 紧跟着直接报数的分句（「华东最高，150,000 元」）报的就是它；报的是累计的不算
+  const amountNext = next && AMOUNT_FIRST.test(next.text) && !isSum(next, clauses[at + 2]) ? next : undefined;
+  const near = here.text + (amountNext?.text ?? '');
   const bounds = regions.map((region): Bound => {
     const own = clauses.filter((c) => c === here || c.subject.includes(region)).map((c) => c.text).join('');
     const elsewhere = monthsAbout(own, region).map((m) => m.month);
@@ -547,7 +601,8 @@ function peakClaims(reply: string): PeakClaim[] {
         // 引语（「从三个月的走势看，」）不算这句的内容
         const isRemark = (text: string) => OWN_REMARK.test(text.replace(LEAD_SYMBOLS, '').replace(LEAD_NOISE, ''));
         // 小标题下逐区列的，给华东报的月份不对的，取华东那一项
-        const misreported = listUnderHeading ? contradicting([{ ...claim, region: PEAK.region, month: listedPeakMonth(follow.join('\n')) }]) : undefined;
+        const listedMonth = listUnderHeading ? listedPeakMonth(listItems(follow)) : null;
+        const misreported = contradicting([{ ...claim, region: PEAK.region, month: listedMonth }]);
         claims.push({
           ...claim,
           next: (tail.split(/(?<=[。；;！!？?])/)[0] ?? '').trim(),
@@ -557,7 +612,8 @@ function peakClaims(reply: string): PeakClaim[] {
           remark: isRemark(claim.own) || (!(region === PEAK.region && month === PEAK.month) && isRemark(sentence)),
           scope: listUnderHeading ? 'own' : claim.scope,
           region: misreported?.region ?? region,
-          month: misreported?.month ?? month,
+          // 小标题下给华东逐月列数字的，不是在点名哪个月
+          month: misreported?.month ?? (listUnderHeading && region === PEAK.region ? listedMonth : month),
           after,
         });
       }
@@ -609,10 +665,15 @@ function statedPeakAmount(claim: PeakClaim): { amount: number | null; own: boole
   return { amount: null, own: false };
 }
 
-/** 抹掉累计、几个区域合起来的数所在的分句（「1 月至 3 月累计 405,000 元」「3 月三区总销售额 340,000 元」），它们不是某个区域某个月的金额；换成等长的占位字符，位置不变。 */
+/** 累计、几个区域合起来的数所在的分句（「1 月至 3 月累计 405,000 元」「3 月三区总销售额 340,000 元」「405,000 元（1 月至 3 月累计）」），不是某个区域某个月的金额。 */
+function isSum({ text }: Clause, next: Clause | undefined): boolean {
+  if (/[（(]\s*$/.test(text) && PERIOD_TOTAL.test(next?.text ?? '')) return true;
+  return !RANK.test(text) && (PERIOD_TOTAL.test(text) || (ALL_REGIONS.test(text) && !regionsIn(text).length));
+}
+
+/** 抹掉合起来的数所在的分句；换成等长的占位字符，位置不变。 */
 function withoutSums(sentence: string): string {
-  const isSum = ({ text }: Clause) => !RANK.test(text) && (PERIOD_TOTAL.test(text) || (ALL_REGIONS.test(text) && !regionsIn(text).length));
-  return clausesOf(sentence).map((c) => isSum(c) ? `${'x'.repeat(c.text.length - 1)}${c.text.slice(-1)}` : c.text).join('');
+  return clausesOf(sentence).map((c, i, all) => isSum(c, all[i + 1]) ? `${'x'.repeat(c.text.length - 1)}${c.text.slice(-1)}` : c.text).join('');
 }
 
 /**
@@ -625,16 +686,17 @@ function clauseAmounts(sentence: string): AmountUse[] {
   return clausesOf(sentence).flatMap((clause, i, all) => {
     if (RANK.test(clause.text) || PERIOD_TOTAL.test(clause.text) || OTHER_MEASURE.test(clause.text)) return [];
     const uses = amountUses(clause.text);
-    // 「总、共、多、差」这类词说明数是合起来的或是差额，不能算到前面那个区域头上
-    const heir = clause.subject.length === 1 && !ALL_REGIONS.test(clause.text) && !/[总共多少差]/.test(clause.text) ? clause.subject[0] : null;
+    // 分句里自己写了区域的（「3 月仅华北达到 102,000 元」）归它；「总、多、差」这类词说明数是合起来的或是差额，不能算到前面那个区域头上
+    const inside = regionsIn(clause.text).filter((r) => !OBJECT_MARK.test(clause.text.slice(0, r.index)));
+    const inherits = inside.length === 0 && clause.subject.length === 1 && !ALL_REGIONS.test(clause.text) && !/[总多少差]/.test(clause.text);
+    const heir = inside.length === 1 ? inside[0].region : inherits ? clause.subject[0] : null;
     const about = clause.named || i === 0 || regionsIn(all[i - 1].text).some((r) => !clause.subject.includes(r.region)) ? '' : all[i - 1].text;
     const months = [...new Set(monthsIn(about).map((m) => m.month))];
     const carried = uses.length === 1 && months.length === 1 && AMOUNT_FIRST.test(clause.text) ? months[0] : null;
     // 「3 月冲到 160,000 元」：到 / 至 / 达后面是结果，这个分句只点了一个月的，就是那个月的数
-    const here = new Set(monthsIn(clause.text).map((m) => m.month));
-    const reached = (u: AmountUse) => here.size === 1 && RESULT_WORD.test(clause.text.slice(0, u.at)) ? [...here][0] : null;
-    const only = regionsIn(clause.text).length === 1 ? clause.subject[0] : heir;
-    return uses.map((u) => ({ ...u, region: u.region ?? (reached(u) === null ? heir : only), month: u.month ?? carried ?? reached(u) }));
+    const here = [...new Set(monthsIn(clause.text).map((m) => m.month))];
+    const reached = (u: AmountUse) => here.length === 1 && RESULT_WORD.test(clause.text.slice(0, u.at)) ? here[0] : null;
+    return uses.map((u) => ({ ...u, region: u.region ?? heir, month: u.month ?? carried ?? reached(u) }));
   });
 }
 
