@@ -3,8 +3,10 @@ import { WorkspaceSchemas } from '@shared/ipc/schemas/workspace';
 import { typedInvokeDomain } from '../services/typedInvoke';
 
 type Command = 'desktopAvailable' | 'desktopAllow' | 'desktopList' | 'desktopStart' |
-  'desktopState' | 'desktopFinish' | 'desktopDiscard';
-export async function desktopRequest<T>(action: Command, conversationId?: string, extra?: Record<string, string>) {
+  'desktopState' | 'desktopFinish' | 'desktopDiscard' |
+  'desktopReplayAccess' | 'desktopReplayWorkbooks' | 'desktopReplaySkills' | 'desktopReplayTrial' |
+  'desktopReplayProgress' | 'desktopReplayRun' | 'desktopReplayState' | 'desktopReplayStop';
+export async function desktopRequest<T>(action: Command, conversationId?: string, extra?: Record<string, unknown>) {
   const result = await typedInvokeDomain(WorkspaceSchemas.REQUEST, { action, payload: { conversationId, ...extra } }) as {
     success: boolean; data: T; error?: { message?: string } | string;
   };

@@ -176,7 +176,7 @@ export const SkillDraftCard: React.FC<SkillDraftCardProps> = ({
       } else {
         const desktop = drafts.some(draft => draft.id === draftId && isDesktopDraft(draft));
         toast.error(result?.error === 'DEMO_TRIAL_REQUIRED'
-          ? desktop ? desktopCopy(language).trial : copy.trial
+          ? desktop ? desktopCopy(language).tryFirst : copy.trial
           : s.acceptFailedToast);
       }
     } catch {

@@ -1,5 +1,6 @@
-// Linked into Neo. All AX objects, file URLs and unfinished edits stay on
-// one run loop. Only immutable summaries cross to the bridge or AppKit.
+// Linked into Neo. Recording AX objects, file URLs and unfinished edits stay on
+// one run loop, replay on its own. Only immutable summaries cross to the bridge
+// or AppKit.
 #import <Cocoa/Cocoa.h>
 #import <ApplicationServices/ApplicationServices.h>
 
@@ -116,6 +117,17 @@ static void observed(AXObserverRef observer, AXUIElementRef element, CFStringRef
 
 static NSMutableDictionary *replies;
 static NSThread *worker;
+
+// Ticket answers are shared by recording and replay: a result is kept until
+// the host collects it, or for 10 s when the host stops asking.
+static void answer(NSDictionary *args, NSDictionary *result) {
+    NSString *ticket = args[@"ticket"];
+    if (!ticket) return;
+    @synchronized(replies) { if (replies[ticket]) replies[ticket] = result; }
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 10*NSEC_PER_SEC), dispatch_get_global_queue(0, 0), ^{
+        @synchronized(replies) { [replies removeObjectForKey:ticket]; }
+    });
+}
 
 @implementation NeoExcelDemo {
     NSMutableDictionary *_windows;
@@ -538,27 +550,41 @@ static NSThread *worker;
     return @{@"state":_state, @"reason":_reason ?: @"", @"steps":[_steps copy], @"recordingId":key};
 }
 
-- (void)command:(NSDictionary *)args {
-    NSString *ticket = args[@"ticket"];
-    NSDictionary *result = [self run:args];
-    if (!ticket) return;
-    @synchronized(replies) { if (replies[ticket]) replies[ticket] = result; }
-    // Don't retain an uncollected result if the host dies between requests.
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 10*NSEC_PER_SEC), dispatch_get_global_queue(0, 0), ^{
-        @synchronized(replies) { [replies removeObjectForKey:ticket]; }
-    });
+- (void)command:(NSDictionary *)args { answer(args, [self run:args]); }
+@end
+
+#import "demo_replay.m"
+
+@interface NeoExcelReplay (Queue)
+- (void)work;
+- (void)command:(NSDictionary *)args;
+@end
+@implementation NeoExcelReplay (Queue)
+- (void)command:(NSDictionary *)args { answer(args, [self run:args]); }
+- (void)work {
+    @autoreleasepool {
+        [NSTimer scheduledTimerWithTimeInterval:0.5 repeats:YES block:^(NSTimer *timer){ (void)timer; [self tick]; }];
+        while (true) @autoreleasepool {
+            [NSRunLoop.currentRunLoop runMode:NSDefaultRunLoopMode beforeDate:NSDate.distantFuture];
+        }
+    }
 }
 @end
 
 char *neo_demo_request(const char *input) {
     @autoreleasepool {
         static NeoExcelDemo *demo;
+        static NeoExcelReplay *replay;
+        static NSThread *replayWorker;
         static dispatch_once_t once;
         dispatch_once(&once, ^{
             replies = [NSMutableDictionary dictionary];
             demo = [NeoExcelDemo new];
             worker = [[NSThread alloc] initWithTarget:demo selector:@selector(work) object:nil];
             [worker start];
+            replay = [NeoExcelReplay new];
+            replayWorker = [[NSThread alloc] initWithTarget:replay selector:@selector(work) object:nil];
+            [replayWorker start];
         });
         NSData *data = [NSData dataWithBytes:input length:strlen(input)];
         NSMutableDictionary *args = [NSJSONSerialization JSONObjectWithData:data options:NSJSONReadingMutableContainers error:nil];
@@ -576,7 +602,9 @@ char *neo_demo_request(const char *input) {
                 replies[ticket] = @{@"waiting":@YES};
             }
             args[@"ticket"] = ticket;
-            [demo performSelector:@selector(command:) onThread:worker withObject:args waitUntilDone:NO];
+            BOOL replayed = neoDemoIsReplay(args[@"op"]);
+            [(replayed ? replay : demo) performSelector:@selector(command:)
+                onThread:(replayed ? replayWorker : worker) withObject:args waitUntilDone:NO];
             reply = @{@"ticket":ticket};
         }
         NSData *json = [NSJSONSerialization dataWithJSONObject:reply options:0 error:nil];
