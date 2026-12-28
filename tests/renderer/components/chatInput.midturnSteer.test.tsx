@@ -30,6 +30,7 @@ import {
 } from '../../../src/renderer/components/features/chat/ChatInput/useChatInputSubmit';
 import { submitSteerEnvelope } from '../../../src/renderer/components/features/chat/chatViewSteer';
 import { useSessionStore } from '../../../src/renderer/stores/sessionStore';
+import { useAppStore } from '../../../src/renderer/stores/appStore';
 import { useNeoWorkCardStore } from '../../../src/renderer/stores/neoWorkCardStore';
 import { toast } from '../../../src/renderer/hooks/useToast';
 import { useMessageActionStore } from '../../../src/renderer/stores/messageActionStore';
@@ -1171,5 +1172,277 @@ describe('失败用户气泡呈现', () => {
     expect(html).not.toContain('data-testid="user-message-send-failed"');
     expect(html).not.toContain('编辑重发');
     expect(html).toContain('border-border-muted');
+  });
+});
+
+describe('同 id 入队与一次性专家选择收口 (I4)', () => {
+  const SESSION_1 = 'session-i4-1';
+  const SESSION_2 = 'session-i4-2';
+  const ownerOpts1 = { metadata: { expertThread: { roleId: 'owner-1', setAt: 10 } } };
+  const ownerOpts2 = { metadata: { expertThread: { roleId: 'owner-2', setAt: 20 } } };
+
+  beforeEach(() => {
+    useSessionStore.setState({ currentSessionId: SESSION_1, messages: [] } as never);
+    useAppStore.getState().syncActiveAgentForSession(SESSION_1, ownerOpts1);
+    useAppStore.getState().setActiveAgentId('expert-b');
+  });
+
+  afterEach(() => {
+    useAppStore.getState().clearActiveAgentForSession(SESSION_1);
+    useAppStore.getState().clearActiveAgentForSession(SESSION_2);
+    useAppStore.getState().syncActiveAgentForSession(null);
+  });
+
+  function renderQueueSubmit(value: string, pendingId?: string) {
+    const pendingRef = pendingId ? { current: pendingId as string | null } : undefined;
+    return renderHook(() => useChatInputSubmit(makeParams({
+      value,
+      currentSessionId: SESSION_1,
+      isProcessing: true,
+      pendingResendClientMessageIdRef: pendingRef,
+      buildEnvelope: (content, attachments): ConversationEnvelope => ({
+        content,
+        attachments,
+        context: { preferredAgentId: useAppStore.getState().activeAgentId ?? undefined },
+      }),
+      setActiveAgentId: useAppStore.getState().setActiveAgentId,
+    })));
+  }
+
+  it('same-id keep: 存量记录为 A，用户选 B 重发相同文本时保留 B', async () => {
+    domainInvoke.mockImplementation(async (_domain: string, action: string) => {
+      if (action === 'enqueue') {
+        return {
+          success: true,
+          data: {
+            id: 'same-id-keep',
+            sessionId: SESSION_1,
+            status: 'queued',
+            envelope: { content: '同一段文案', context: { preferredAgentId: 'expert-a' } },
+            retryCount: 0,
+            createdAt: 1,
+            updatedAt: 1,
+          },
+        };
+      }
+      return { success: true, data: {} };
+    });
+
+    const { result } = renderQueueSubmit('同一段文案', 'same-id-keep');
+    await act(async () => { await result.current.handleSubmit(); });
+
+    expect(useAppStore.getState().activeAgentId).toBe('expert-b');
+  });
+
+  it('same-id update: 存量记录为 A，用户选 B 改文本重发，update 返回 A 时保留 B', async () => {
+    domainInvoke.mockImplementation(async (_domain: string, action: string) => {
+      if (action === 'enqueue') {
+        return {
+          success: true,
+          data: {
+            id: 'same-id-update',
+            sessionId: SESSION_1,
+            status: 'queued',
+            envelope: { content: '旧文案', context: { preferredAgentId: 'expert-a' } },
+            retryCount: 0,
+            createdAt: 1,
+            updatedAt: 1,
+          },
+        };
+      }
+      if (action === 'update') {
+        return {
+          success: true,
+          data: {
+            updated: true,
+            input: {
+              id: 'same-id-update',
+              sessionId: SESSION_1,
+              status: 'queued',
+              envelope: { content: '改后的新文案', context: { preferredAgentId: 'expert-a' } },
+              retryCount: 0,
+              createdAt: 1,
+              updatedAt: 2,
+            },
+          },
+        };
+      }
+      return { success: true, data: {} };
+    });
+
+    const { result } = renderQueueSubmit('改后的新文案', 'same-id-update');
+    await act(async () => { await result.current.handleSubmit(); });
+
+    expect(domainInvoke).toHaveBeenCalledWith(IPC_DOMAINS.QUEUED_INPUT, 'update', expect.objectContaining({ id: 'same-id-update' }));
+    expect(useAppStore.getState().activeAgentId).toBe('expert-b');
+  });
+
+  it('reconcileAfterMutation: update 竞争失败后 list 返回 A 记录时保留 B', async () => {
+    domainInvoke.mockImplementation(async (_domain: string, action: string) => {
+      if (action === 'enqueue') {
+        return {
+          success: true,
+          data: {
+            id: 'same-id-race',
+            sessionId: SESSION_1,
+            status: 'queued',
+            envelope: { content: '旧文案', context: { preferredAgentId: 'expert-a' } },
+            retryCount: 0,
+            createdAt: 1,
+            updatedAt: 1,
+          },
+        };
+      }
+      if (action === 'update') {
+        return { success: true, data: { updated: false } };
+      }
+      if (action === 'list') {
+        return {
+          success: true,
+          data: [{
+            id: 'same-id-race',
+            sessionId: SESSION_1,
+            status: 'queued',
+            envelope: { content: '改后的新文案', context: { preferredAgentId: 'expert-a' } },
+            retryCount: 0,
+            createdAt: 1,
+            updatedAt: 2,
+          }],
+        };
+      }
+      return { success: true, data: {} };
+    });
+
+    const { result } = renderQueueSubmit('改后的新文案', 'same-id-race');
+    await act(async () => { await result.current.handleSubmit(); });
+
+    expect(domainInvoke).toHaveBeenCalledWith(IPC_DOMAINS.QUEUED_INPUT, 'list', { sessionId: SESSION_1 });
+    expect(useAppStore.getState().activeAgentId).toBe('expert-b');
+  });
+
+  it('neighbour: 首次入队携带 B 时清空 B 回到 owner', async () => {
+    const { result } = renderQueueSubmit('首次排队问题');
+    await act(async () => { await result.current.handleSubmit(); });
+
+    expect(useAppStore.getState().activeAgentId).toBe('owner-1');
+  });
+
+  it('neighbour: requeue 返回记录携带 B 时清空 B 回到 owner', async () => {
+    domainInvoke.mockImplementation(async (_domain: string, action: string, payload: { envelope?: ConversationEnvelope }) => {
+      if (action === 'enqueue') {
+        return {
+          success: true,
+          data: {
+            id: 'same-id-requeue',
+            sessionId: SESSION_1,
+            status: 'failed',
+            envelope: { content: '失败文案', context: { preferredAgentId: 'expert-a' } },
+            retryCount: 1,
+            createdAt: 1,
+            updatedAt: 1,
+          },
+        };
+      }
+      if (action === 'requeue') {
+        return {
+          success: true,
+          data: {
+            id: 'same-id-requeue',
+            sessionId: SESSION_1,
+            status: 'queued',
+            envelope: payload.envelope,
+            retryCount: 0,
+            createdAt: 1,
+            updatedAt: 2,
+          },
+        };
+      }
+      return { success: true, data: {} };
+    });
+
+    const { result } = renderQueueSubmit('失败文案', 'same-id-requeue');
+    await act(async () => { await result.current.handleSubmit(); });
+
+    expect(domainInvoke).toHaveBeenCalledWith(IPC_DOMAINS.QUEUED_INPUT, 'requeue', expect.objectContaining({ id: 'same-id-requeue' }));
+    expect(useAppStore.getState().activeAgentId).toBe('owner-1');
+  });
+
+  it('neighbour: fork 新建记录携带 B 时清空 B 回到 owner', async () => {
+    let enqueueCalls = 0;
+    domainInvoke.mockImplementation(async (_domain: string, action: string, payload: { id?: string; envelope?: ConversationEnvelope }) => {
+      if (action === 'enqueue') {
+        enqueueCalls += 1;
+        if (enqueueCalls === 1) {
+          return {
+            success: true,
+            data: {
+              id: 'same-id-sending',
+              sessionId: SESSION_1,
+              status: 'sending',
+              envelope: { content: '旧发送中内容', context: { preferredAgentId: 'expert-a' } },
+              retryCount: 0,
+              createdAt: 1,
+              updatedAt: 1,
+            },
+          };
+        }
+        return {
+          success: true,
+          data: {
+            id: payload.id,
+            sessionId: SESSION_1,
+            status: 'queued',
+            envelope: payload.envelope,
+            retryCount: 0,
+            createdAt: 2,
+            updatedAt: 2,
+          },
+        };
+      }
+      return { success: true, data: {} };
+    });
+
+    const { result } = renderQueueSubmit('全新分叉文案', 'same-id-sending');
+    await act(async () => { await result.current.handleSubmit(); });
+
+    expect(enqueueCalls).toBe(2);
+    expect(useAppStore.getState().activeAgentId).toBe('owner-1');
+  });
+
+  it('session switch: 会话 1 的入队回执晚到时，不影响用户切走后的会话 2 选择', async () => {
+    let resolveEnqueue!: (value: unknown) => void;
+    domainInvoke.mockImplementationOnce(() => new Promise((resolve) => { resolveEnqueue = resolve; }));
+
+    const { result } = renderQueueSubmit('会话1排队消息');
+    let submitPromise!: ReturnType<typeof result.current.handleSubmit>;
+    await act(async () => {
+      submitPromise = result.current.handleSubmit();
+    });
+
+    // 回执未返回前切到会话 2 并选定会话 2 的专家 B
+    useSessionStore.setState({ currentSessionId: SESSION_2, messages: [] } as never);
+    useAppStore.getState().syncActiveAgentForSession(SESSION_2, ownerOpts2);
+    useAppStore.getState().setActiveAgentId('expert-b');
+
+    await act(async () => {
+      resolveEnqueue({
+        success: true,
+        data: {
+          id: 'delayed-q1',
+          sessionId: SESSION_1,
+          status: 'queued',
+          envelope: { content: '会话1排队消息', context: { preferredAgentId: 'expert-b' } },
+          retryCount: 0,
+          createdAt: 1,
+          updatedAt: 1,
+        },
+      });
+      await submitPromise;
+    });
+
+    // 会话 2 保持 expert-b，切回会话 1 时会话 1 已回到 owner-1
+    expect(useAppStore.getState().activeAgentId).toBe('expert-b');
+    useAppStore.getState().syncActiveAgentForSession(SESSION_1, ownerOpts1);
+    expect(useAppStore.getState().activeAgentId).toBe('owner-1');
   });
 });

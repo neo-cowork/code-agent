@@ -38,7 +38,7 @@ export function LiveToolOutput({ toolCall }: { toolCall: ToolCall }) {
         <span>{t.toolDisplay.liveOutput}</span>
         <div className="flex-1 h-px bg-gray-700/50" />
       </div>
-      <pre className="text-xs text-zinc-400 bg-gray-900/50 rounded-lg p-3 overflow-x-auto scrollbar-hidden border border-gray-800/50 whitespace-pre-wrap break-words">
+      <pre className="text-xs text-text-primary bg-surface rounded-lg p-3 overflow-x-auto scrollbar-hidden border border-border-subtle whitespace-pre-wrap break-words">
         {omittedCount > 0 && `${t.toolOutputCopy.omittedLines.replace('{count}', String(omittedCount))}\n`}
         {displayLines.join('\n')}
       </pre>

@@ -36,11 +36,7 @@ import {
 import { IPC_DOMAINS } from '@shared/ipc/domains';
 import { invokeDomain } from '../services/ipcService';
 import { canOpenSettingsTab, resolveSettingsDeepLink } from '../utils/settingsTabs';
-import {
-  dropLegacyActiveAgentKey,
-  readActiveAgentSessionMap,
-  writeActiveAgentSessionMap,
-} from './activeAgentSessionMap';
+import { createActiveAgentActions } from './activeAgentActions';
 import { noteSurfaceIntentNavigation } from '../services/surfaceIntentRuntime';
 import { isAbsoluteLocalPath } from '../utils/localFilePath';
 import {
@@ -139,6 +135,7 @@ export const useAppStore = create<AppState>()((set, get) => ({
   selectedSwarmAgentId: null,
   activeAgentId: null,
   activeAgentSessionKey: null,
+  activeAgentOwnerId: null,
   showCapturePanel: false, // Capture panel hidden by default
   showDesktopPanel: false,
   showLocalOpsPanel: false,
@@ -329,59 +326,7 @@ export const useAppStore = create<AppState>()((set, get) => ({
   setTaskPanelTab: (tab) => set({ taskPanelTab: tab }),
   setShowAgentTeamPanel: (show) => set({ showAgentTeamPanel: show }),
   setSelectedSwarmAgentId: (agentId) => set({ selectedSwarmAgentId: agentId }),
-  setActiveAgentId: (agentId) => {
-    set({ activeAgentId: agentId });
-    const sessionKey = get().activeAgentSessionKey;
-    if (!sessionKey) return; // draft：仅内存，会话创建时经 inheritCurrent 落盘
-    const map = readActiveAgentSessionMap();
-    if (agentId) map[sessionKey] = agentId;
-    else delete map[sessionKey];
-    writeActiveAgentSessionMap(map);
-  },
-  bindAgentForSession: (sessionId, agentId) => {
-    const map = readActiveAgentSessionMap();
-    map[sessionId] = agentId;
-    writeActiveAgentSessionMap(map);
-    set({ activeAgentId: agentId });
-  },
-  syncActiveAgentForSession: (sessionId, opts) => {
-    dropLegacyActiveAgentKey();
-    if (!sessionId) {
-      set({ activeAgentSessionKey: null, activeAgentId: null });
-      return;
-    }
-    const map = readActiveAgentSessionMap(sessionId, opts?.metadata);
-    if (opts?.inheritCurrent) {
-      const draftSelection = get().activeAgentId;
-      if (draftSelection && !map[sessionId]) {
-        map[sessionId] = draftSelection;
-        writeActiveAgentSessionMap(map);
-      }
-    }
-    set({ activeAgentSessionKey: sessionId, activeAgentId: map[sessionId] ?? null });
-  },
-  clearActiveAgentForSession: (sessionId, opts) => {
-    const map = readActiveAgentSessionMap();
-    if (sessionId in map) {
-      if (opts?.onlyIfAgentId && map[sessionId] !== opts.onlyIfAgentId) return;
-      delete map[sessionId];
-      writeActiveAgentSessionMap(map);
-    }
-    if (get().activeAgentSessionKey === sessionId) {
-      set({ activeAgentId: null });
-    }
-  },
-  setActiveAgentForSession: (sessionKey, agentId) => {
-    if (sessionKey) {
-      const map = readActiveAgentSessionMap();
-      if (agentId) map[sessionKey] = agentId;
-      else delete map[sessionKey];
-      writeActiveAgentSessionMap(map);
-    }
-    if (get().activeAgentSessionKey === sessionKey) {
-      set({ activeAgentId: agentId });
-    }
-  },
+  ...createActiveAgentActions(set, get),
   setShowCapturePanel: (show) => set({ showCapturePanel: show }),
   setShowDesktopPanel: (show) => set({ ...(show ? SECONDARY_PAGES_CLOSED : {}), showDesktopPanel: show }),
   setShowLocalOpsPanel: (show) => set({ ...(show ? SECONDARY_PAGES_CLOSED : {}), showLocalOpsPanel: show }),

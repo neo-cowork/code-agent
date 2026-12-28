@@ -2061,6 +2061,7 @@ describe('createAgentRouter', () => {
         queuedInputId: 'drained-user',
         code: 'RUN_SETTLED',
         message: '这条先排上了，手头这轮做完就做',
+        acceptedPreferredAgentId: null,
       },
     });
 
@@ -4576,6 +4577,7 @@ describe('createAgentRouter', () => {
         queuedInputId: 'late-web-message-id',
         code: 'RUN_SETTLED',
         message: '这条先排上了，手头这轮做完就做',
+        acceptedPreferredAgentId: null,
       },
     });
     expect(mockQueuedInputEnqueue).toHaveBeenCalledWith({

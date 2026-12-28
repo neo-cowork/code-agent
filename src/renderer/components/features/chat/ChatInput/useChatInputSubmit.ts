@@ -33,6 +33,7 @@ import { loopClient } from '../../../../services/loopClient';
 import { flushPendingSessionPins } from '../../../../services/sessionPinQueue';
 import ipcService, { invoke, DomainInvokeError } from '../../../../services/ipcService';
 import { enqueueQueuedInput } from '../../../../services/queuedInputClient';
+import { consumeDeliveredNextExpert, queuedRecordDelivery } from '../nextExpertDelivery';
 import { useComposerStore } from '../../../../stores/composerStore';
 import { shouldPreviewDivision, submitComposerTeam } from './submitComposerTeam';
 import { buildGoalNoticeMessage } from '../goalNotice';
@@ -660,7 +661,7 @@ export function useChatInputSubmit(params: UseChatInputSubmitParams) {
       inputAreaRef.current?.focus();
       return;
     }
-    const { activeAgentId: previousActiveAgentId, activeAgentSessionKey: previousActiveAgentSessionKey } = useAppStore.getState();
+    const { activeAgentId: previousActiveAgentId, activeAgentSessionKey: previousActiveAgentSessionKey, activeAgentOwnerId } = useAppStore.getState();
     let mutatedActiveAgent = false;
     if (agentCommand.kind === 'clear') {
       setActiveAgentId(null);
@@ -746,7 +747,7 @@ export function useChatInputSubmit(params: UseChatInputSubmitParams) {
           setAttachments(draftSnapshot.attachments);
           setPendingPromptCommand(draftSnapshot.pendingPromptCommand);
           setPendingAgentSelection(draftSnapshot.pendingAgentSelection);
-          if (mutatedActiveAgent) {
+          if (mutatedActiveAgent && !activeAgentOwnerId) {
             useAppStore.getState().setActiveAgentForSession(previousActiveAgentSessionKey, previousActiveAgentId);
           }
           if (typeof setSessionReferences === 'function') setSessionReferences(draftSnapshot.sessionReferences);
@@ -835,13 +836,15 @@ export function useChatInputSubmit(params: UseChatInputSubmitParams) {
               content: next.envelope.content,
               attachments: next.envelope.attachments,
             });
+            consumeDeliveredNextExpert(currentSessionId, queuedEnvelope, queuedRecordDelivery(next));
             onQueuedInputChanged?.();
             return true;
           };
           const forkNewId = async (): Promise<boolean> => {
             try {
               const freshId = generateMessageId();
-              await enqueueQueuedInput(freshId, currentSessionId, queuedEnvelope);
+              const forked = await enqueueQueuedInput(freshId, currentSessionId, queuedEnvelope);
+              consumeDeliveredNextExpert(currentSessionId, queuedEnvelope, queuedRecordDelivery(forked));
               onQueuedInputChanged?.();
               return true;
             } catch {

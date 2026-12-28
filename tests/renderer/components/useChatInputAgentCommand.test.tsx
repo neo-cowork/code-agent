@@ -21,6 +21,7 @@ vi.mock('../../../src/renderer/hooks/useI18n', async () => {
   return { useI18n: () => ({ t: zh }) };
 });
 
+import { useAppStore } from '../../../src/renderer/stores/appStore';
 import { useChatInputAgentCommand } from '../../../src/renderer/components/features/chat/ChatInput/useChatInputAgentCommand';
 
 const agents: AgentListEntry[] = [
@@ -242,14 +243,14 @@ describe('useChatInputAgentCommand · @专家名', () => {
     profession: '行政助理',
   };
 
-  function setupExpert(value: string) {
+  function setupExpert(value: string, select?: (id: string | null) => void) {
     const state = {
       value,
       setValue: vi.fn((next: string | ((previous: string) => string)) => {
         state.value = typeof next === 'function' ? next(state.value) : next;
       }),
       setPendingAgentSelection: vi.fn(),
-      setActiveAgentId: vi.fn(),
+      setActiveAgentId: vi.fn(select),
     };
     const hook = renderHook(() => useChatInputAgentCommand({
       value: state.value,
@@ -296,6 +297,24 @@ describe('useChatInputAgentCommand · @专家名', () => {
       viaMenu.hook.result.current.handleAgentCommandOptionSelect(0);
     });
     expect(viaMenu.state.setActiveAgentId.mock.calls[0]?.[0]).toBe(state.setActiveAgentId.mock.calls[0]?.[0]);
+  });
+
+  it.each(['@周报', '/agent 周报'])('preserves the guest selected with %s when the chat reloads', (value) => {
+    const store = useAppStore.getState();
+    const sessionId = 'expert-home';
+    const options = { metadata: { expertThread: { roleId: 'owner', setAt: 42 } } };
+    store.syncActiveAgentForSession(sessionId, options);
+    try {
+      const { hook } = setupExpert(value, store.setActiveAgentId);
+      act(() => {
+        hook.result.current.handleAutocompleteKeyDown(keyEvent({ key: 'Enter', keyCode: 13 }));
+      });
+      store.syncActiveAgentForSession(sessionId, options);
+      expect(useAppStore.getState().activeAgentId).toBe(weekly.id);
+    } finally {
+      store.clearActiveAgentForSession(sessionId);
+      store.syncActiveAgentForSession(null);
+    }
   });
 
   it('什么都不匹配时面板不开（交给引用搜索）', () => {

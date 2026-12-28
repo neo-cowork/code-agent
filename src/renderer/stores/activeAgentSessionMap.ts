@@ -7,6 +7,7 @@
 import { readPersistedExpertIdentity } from '@shared/contract/expertThread';
 
 const LEGACY_ACTIVE_AGENT_STORAGE_KEY = 'app:activeAgentId';
+const NEXT_EXPERT_MAP_KEY = 'app:nextExpertBySession';
 const ACTIVE_AGENT_SESSION_MAP_KEY = 'app:activeAgentIdBySession';
 
 function parseActiveAgentSessionMap(raw: string | null): Record<string, string> {
@@ -57,5 +58,21 @@ export function dropLegacyActiveAgentKey(): void {
     localStorage.removeItem(LEGACY_ACTIVE_AGENT_STORAGE_KEY);
   } catch {
     // ignore
+  }
+}
+
+export function readNextExpertMap(): Record<string, string> {
+  try {
+    return parseActiveAgentSessionMap(localStorage.getItem(NEXT_EXPERT_MAP_KEY));
+  } catch {
+    return {};
+  }
+}
+
+export function writeNextExpertMap(map: Record<string, string>): void {
+  try {
+    localStorage.setItem(NEXT_EXPERT_MAP_KEY, JSON.stringify(map));
+  } catch {
+    // Storage can be unavailable in private browsing.
   }
 }

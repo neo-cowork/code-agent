@@ -91,7 +91,7 @@ const JSON_HIGHLIGHT_STYLE: React.CSSProperties = {
 };
 
 function JsonHighlight({ code, error }: { code: string; error?: boolean }) {
-  const borderClass = error ? 'border-red-500/20' : 'border-gray-800/50';
+  const borderClass = error ? 'border-red-500/20' : 'border-border-subtle';
   return (
     <Suspense
       fallback={
@@ -250,7 +250,7 @@ export function ToolDetails({ toolCall, compact, mediaContext }: Props) {
               {(() => {
                 if (isEditFile && editFileArgs) {
                   return (
-                    <pre className="text-xs text-zinc-400 bg-gray-900/50 rounded-lg p-3 overflow-x-auto scrollbar-hidden border border-gray-800/50 whitespace-pre-wrap">
+                    <pre className="text-xs text-text-primary bg-surface rounded-lg p-3 overflow-x-auto scrollbar-hidden border border-border-subtle whitespace-pre-wrap">
                       {`${copy.fileLabel}: ${editFileArgs.filePath}\n${copy.changesLabel}: ${editFileArgs.oldString.length} → ${editFileArgs.newString.length} ${copy.characters}`}
                     </pre>
                   );
@@ -259,7 +259,7 @@ export function ToolDetails({ toolCall, compact, mediaContext }: Props) {
                 return formatted.language === 'json' ? (
                   <JsonHighlight code={formatted.text} />
                 ) : (
-                  <pre className="text-xs text-zinc-400 bg-gray-900/50 rounded-lg p-3 overflow-x-auto scrollbar-hidden border border-gray-800/50 whitespace-pre-wrap">
+                  <pre className="text-xs text-text-primary bg-surface rounded-lg p-3 overflow-x-auto scrollbar-hidden border border-border-subtle whitespace-pre-wrap">
                     {formatted.text}
                   </pre>
                 );
@@ -417,10 +417,10 @@ export function ToolDetails({ toolCall, compact, mediaContext }: Props) {
                   }
                   lineCap={isShellTool(name) ? SHELL_RESULT_BODY_LINE_CAP : RESULT_BODY_LINE_CAP}
                   copy={copy}
-                  className={`text-xs bg-gray-900/50 rounded-lg p-3 overflow-x-auto scrollbar-hidden border transition-colors duration-200 whitespace-pre-wrap break-words ${
+                  className={`text-xs bg-surface rounded-lg p-3 overflow-x-auto scrollbar-hidden border transition-colors duration-200 whitespace-pre-wrap break-words ${
                     result.success
-                      ? 'text-zinc-400 border-gray-800/50'
-                      : 'text-badge-danger border-red-500/20'
+                      ? 'text-text-primary border-border-subtle'
+                      : 'text-badge-danger border-badge-danger'
                   }`}
                 />
               )}

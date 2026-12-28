@@ -234,6 +234,13 @@ export type SteerOrQueueOutcome =
       /** 机器判断仍看 code；message 只给缺少 i18n 的旧客户端兜底。 */
       code: 'RUN_SETTLED' | 'TURN_CHANGED' | 'STEER_UNSUPPORTED';
       message: string;
+      /**
+       * 宿主实际入队/保留记录承载的 preferredAgentId：
+       * - string：已确认由该专家接管
+       * - null：已确认该记录不指定专家
+       * - undefined（缺省）：未确认，renderer 保留当前一次性选择
+       */
+      acceptedPreferredAgentId?: string | null;
     };
 
 /**

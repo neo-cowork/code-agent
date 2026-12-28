@@ -100,6 +100,7 @@ function syncAgentForScope(key: ComposerScopeKey, slot: ComposerSlotSnapshot): v
   // 非会话：不要误写到上一个会话的 map
   useAppStore.setState({
     activeAgentSessionKey: null,
+    activeAgentOwnerId: null,
     activeAgentId: slot.pendingActiveAgentId,
   });
 }

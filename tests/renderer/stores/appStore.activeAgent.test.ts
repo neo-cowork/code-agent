@@ -10,6 +10,7 @@
 
 import { describe, it, expect, beforeEach } from 'vitest';
 import { useAppStore } from '../../../src/renderer/stores/appStore';
+import { useComposerStore, DRAFT_SCOPE_KEY, spaceScopeKey } from '../../../src/renderer/stores/composerStore';
 
 const LEGACY_KEY = 'app:activeAgentId';
 const SESSION_MAP_KEY = 'app:activeAgentIdBySession';
@@ -17,7 +18,8 @@ const SESSION_MAP_KEY = 'app:activeAgentIdBySession';
 describe('appStore activeAgentId per-session', () => {
   beforeEach(() => {
     localStorage.clear();
-    useAppStore.setState({ activeAgentId: null, activeAgentSessionKey: null });
+    useComposerStore.setState({ activeScopeKey: DRAFT_SCOPE_KEY, slots: {} });
+    useAppStore.setState({ activeAgentId: null, activeAgentSessionKey: null, activeAgentOwnerId: null });
   });
 
   it('setActiveAgentId 写入当前会话作用域，切换会话后不残留', () => {
@@ -50,6 +52,70 @@ describe('appStore activeAgentId per-session', () => {
 
     expect(useAppStore.getState().activeAgentId).toBe('牧之');
     expect(JSON.parse(localStorage.getItem(SESSION_MAP_KEY) || '{}')['session-a']).toBe('牧之');
+  });
+
+  it('keeps an explicit guest across sync and chat switches until the matching send is accepted', () => {
+    const store = useAppStore.getState();
+    const options = { metadata: { expertThread: { roleId: 'owner', setAt: 42 } } };
+    store.syncActiveAgentForSession('session-a', options);
+    store.setActiveAgentId('guest');
+    store.syncActiveAgentForSession('session-a', options);
+    expect(useAppStore.getState().activeAgentId).toBe('guest');
+    expect(JSON.parse(localStorage.getItem(SESSION_MAP_KEY) || '{}')['session-a']).toBe('owner');
+
+    store.syncActiveAgentForSession('session-b');
+    store.syncActiveAgentForSession('session-a', options);
+    expect(useAppStore.getState().activeAgentId).toBe('guest');
+
+    store.consumeNextExpert('session-a', 'owner');
+    expect(useAppStore.getState().activeAgentId).toBe('guest');
+    store.consumeNextExpert('session-a', 'guest');
+    expect(useAppStore.getState().activeAgentId).toBe('owner');
+    store.syncActiveAgentForSession('session-a', options);
+    expect(useAppStore.getState().activeAgentId).toBe('owner');
+  });
+
+  it('retains the owner and guest when the composer hydrates after session sync', () => {
+    const app = useAppStore.getState();
+    const options = { metadata: { expertThread: { roleId: 'owner', setAt: 42 } } };
+    app.syncActiveAgentForSession('session-a', options);
+    app.setActiveAgentId('guest');
+    app.syncActiveAgentForSession('session-b');
+    app.syncActiveAgentForSession('session-a', options);
+    useComposerStore.getState().hydrateFromSession('session-a', null);
+    expect(useAppStore.getState()).toMatchObject({ activeAgentOwnerId: 'owner', activeAgentId: 'guest' });
+    app.consumeNextExpert('session-a', 'guest');
+    expect(useAppStore.getState().activeAgentId).toBe('owner');
+  });
+
+  it.each([DRAFT_SCOPE_KEY, spaceScopeKey('project')])('drops the chat owner on entering %s', (scope) => {
+    const app = useAppStore.getState();
+    const composer = useComposerStore.getState();
+    composer.hydrateFromSession('session-a', null);
+    app.syncActiveAgentForSession('session-a', { metadata: { expertThread: { roleId: 'owner', setAt: 42 } } });
+    composer.activateScope(scope);
+    app.setActiveAgentId('draft-expert');
+    expect(useAppStore.getState()).toMatchObject({
+      activeAgentSessionKey: null, activeAgentOwnerId: null, activeAgentId: 'draft-expert',
+    });
+  });
+
+  it('clears only the matching background guest on routing degradation', () => {
+    const app = useAppStore.getState();
+    const options = { metadata: { expertThread: { roleId: 'owner', setAt: 42 } } };
+    app.syncActiveAgentForSession('session-a', options);
+    app.setActiveAgentId('guest');
+    app.syncActiveAgentForSession('session-b');
+    app.setActiveAgentId('other');
+    app.clearActiveAgentForSession('session-a', { onlyIfAgentId: 'previous' });
+    app.syncActiveAgentForSession('session-a', options);
+    expect(useAppStore.getState().activeAgentId).toBe('guest');
+    app.syncActiveAgentForSession('session-b');
+    app.clearActiveAgentForSession('session-a', { onlyIfAgentId: 'guest' });
+    expect(useAppStore.getState().activeAgentId).toBe('other');
+    expect(JSON.parse(localStorage.getItem(SESSION_MAP_KEY) || '{}')['session-a']).toBe('owner');
+    app.syncActiveAgentForSession('session-a', options);
+    expect(useAppStore.getState().activeAgentId).toBe('owner');
   });
 
   it('宿主没有 expertThread 时兼容读取 localStorage', () => {

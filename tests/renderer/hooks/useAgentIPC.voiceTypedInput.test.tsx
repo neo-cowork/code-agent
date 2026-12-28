@@ -67,7 +67,9 @@ describe('useAgentIPC busy typed input during a voice call', () => {
     typedInvokeDomainMock.mockResolvedValueOnce({ success: true, data: { outcome: 'injected' } });
     const hook = renderSendHook();
 
-    await act(async () => hook.result.current.sendMessage(envelope));
+    await act(async () => {
+      expect(await hook.result.current.sendMessage(envelope)).toEqual({ outcome: 'steered' });
+    });
 
     expect(typedInvokeDomainMock).toHaveBeenCalledWith(VoiceSchemas.INJECT_USER_TEXT, {
       action: 'injectUserText',

@@ -1548,6 +1548,7 @@ describe('AgentOrchestrator', () => {
         queuedInputId: 'late-steer-id',
         code: 'RUN_SETTLED',
         message: '这条先排上了，手头这轮做完就做',
+        acceptedPreferredAgentId: null,
       });
       expect(queuedInputMocks.enqueue).toHaveBeenCalledWith({
         id: 'late-steer-id',

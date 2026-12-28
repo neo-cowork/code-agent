@@ -15,6 +15,7 @@ import { useConversationStreamEffects } from '../../../src/renderer/hooks/agent/
 import { useSessionLifecycleEffects } from '../../../src/renderer/hooks/agent/effects/useSessionLifecycleEffects';
 import { initializeSessionStore, useSessionStore } from '../../../src/renderer/stores/sessionStore';
 import { useAppStore } from '../../../src/renderer/stores/appStore';
+import { useRightPanelTabsStore } from '../../../src/renderer/stores/rightPanelTabsStore';
 import { useTaskStore } from '../../../src/renderer/stores/taskStore';
 import { useTerminalRunGuardStore } from '../../../src/renderer/stores/terminalRunGuardStore';
 
@@ -241,6 +242,36 @@ describe('terminal-sticky run state（终局后不得重淋运行态）', () => 
       await useSessionStore.getState().switchSession(SESSION_ID, { force: true });
     });
     expectIdle();
+  });
+
+  it.each([false, true])('keeps Logs selected on force reload (collapsed: %s)', async (collapsed) => {
+    useRightPanelTabsStore.getState().setLogsPinned(false);
+    useAppStore.setState({
+      workbenchSessionKey: SESSION_ID,
+      workbenchTabs: ['logs'],
+      activeWorkbenchTab: 'logs',
+      workbenchCollapsed: collapsed,
+      workbenchCollapsedByUser: collapsed,
+    });
+    try {
+      await act(async () => {
+        await useSessionStore.getState().switchSession(SESSION_ID, { force: true });
+      });
+      expect(useAppStore.getState()).toMatchObject({
+        workbenchTabs: ['logs'],
+        activeWorkbenchTab: 'logs',
+        workbenchCollapsed: collapsed,
+        workbenchCollapsedByUser: collapsed,
+      });
+    } finally {
+      useAppStore.setState({
+        workbenchTabs: [],
+        activeWorkbenchTab: null,
+        workbenchCollapsed: true,
+        workbenchCollapsedByUser: false,
+        workbenchSessionKey: null,
+      });
+    }
   });
 
   it('无终局的 load 重附着照常点亮（刷新接回真跑钉子）', async () => {
