@@ -90,6 +90,27 @@ export const READ_FILE_RECEIPT = {
     files.length > READ_NAMES_SHOWN ? ` and ${files.length - READ_NAMES_SHOWN} more` : ''}.`,
 } as const;
 
+type OtherStepKind = 'write' | 'edit' | 'read' | 'action';
+
+/** Other steps of the same task that failed or were declined: files by name, actions by their user-facing names. */
+export const OTHER_STEP_RECEIPT = {
+  zh: (outcome: 'failed' | 'declined', kind: OtherStepKind, names: readonly string[]) => {
+    const quoted = names.map((name) => `「${name}」`).join('、');
+    if (outcome === 'declined') return `你还拒绝了${kind === 'read' ? '读取' : ''}${quoted}。`;
+    return `${quoted}${{ write: '保存', edit: '修改', read: '读取', action: '' }[kind]}失败。`;
+  },
+  en: (outcome: 'failed' | 'declined', kind: OtherStepKind, names: readonly string[]) => {
+    const quoted = names.map((name) => `“${name}”`).join(', ');
+    if (outcome === 'declined') return `You also declined ${kind === 'read' ? 'the request to read ' : ''}${quoted}.`;
+    return `${quoted} ${{ write: 'could not be saved', edit: 'could not be edited', read: 'could not be read', action: 'did not work' }[kind]}.`;
+  },
+} as const;
+
+/** The order in which the host line lists them. */
+export const OTHER_STEP_ORDER = [
+  ['failed', 'write'], ['failed', 'edit'], ['failed', 'read'], ['failed', 'action'], ['declined', 'read'], ['declined', 'action'],
+] as const;
+
 // The whole line has to be the host's: a helper can open its own wrap-up with the same words.
 const DECLINED_FILE_LINES = (['zh', 'en'] as const).map((locale) => {
   const pattern = (sentence: string) => sentence.split('\n').map((part) => part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('.+?');
@@ -98,7 +119,8 @@ const DECLINED_FILE_LINES = (['zh', 'en'] as const).map((locale) => {
   // Without the closing quote: a count can follow the names.
   const read = pattern(READ_FILE_RECEIPT[locale](['\n']).replace(/[」”]/u, ''));
   const skipped = `${pattern(SKIPPED_FILE_RECEIPT[locale](['\n']))}|${pattern(SKIPPED_FILE_RECEIPT[locale](['\n', '\n']))}`;
-  return new RegExp(`^(?:${write}(?: ?${edit})?|${edit})(?: ?(?:${skipped}))?(?: ?${read})?$`, 'u');
+  const others = OTHER_STEP_ORDER.map(([outcome, kind]) => `(?: ?${pattern(OTHER_STEP_RECEIPT[locale](outcome, kind, ['\n']))})?`).join('');
+  return new RegExp(`^(?:${write}(?: ?${edit})?|${edit})(?: ?(?:${skipped}))?${others}(?: ?${read})?$`, 'u');
 });
 
 /** True for the host's own line about a declined file step, false for a helper's wrap-up. */

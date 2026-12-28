@@ -282,13 +282,14 @@ describe('background run marker parsing (via the terminal resolver)', () => {
 });
 
 describe('a declined file step is named from its own receipt', () => {
-  type Step = [id: string, tool: string, file: string, outcome: 'ok' | 'declined' | 'failed' | 'skipped' | 'deferred'];
+  type Step = [id: string, tool: string, file: string, outcome: 'ok' | 'declined' | 'failed' | 'skipped' | 'deferred' | 'timeout'];
   const results = {
     ok: { success: true },
     declined: { success: false, metadata: {
       hostReason: { code: HostReasonCode.PermissionDeniedByUser }, executionStarted: false, denialSource: 'user',
     } },
     failed: { success: false, error: 'disk full', metadata: { executionStarted: true } },
+    timeout: { success: false, metadata: { hostReason: { code: HostReasonCode.PermissionDeniedTimeout }, executionStarted: false } },
     // The host skips what the helper tries next in the same turn. It counts as part of that decline.
     skipped: { success: false, metadata: {
       hostReason: { code: HostReasonCode.PermissionSkippedAfterUserDenial },
@@ -423,6 +424,121 @@ describe('a declined file step is named from its own receipt', () => {
     // Saving a.md does not put right a failed write to another file.
     expect(settle([['f1', 'Write', '/ws/c.md', 'failed'], ...SAVED_THEN_DECLINED], `${M}{"status":"partial","reason":"the disk is full"}`).data)
       .toMatchObject({ outcome: { reason: 'the disk is full' } });
+  });
+
+  describe('with an unrelated failure in the same task', () => {
+    const DISK: Step = ['f1', 'Write', '/ws/c.md', 'failed'];
+    const READ: Step = ['r1', 'Read', '/ws/report.md', 'ok'];
+    const SAVED: Step = ['w1', 'Write', '/ws/a.md', 'ok'];
+    const DECLINED: Step = ['w2', 'Write', '/outside/b.md', 'declined'];
+    const FALSE_READ = { en: 'Reading was declined.', zh: '读取被拒绝。' };
+    const partial = (reason: string, body = reason) => `${M}${JSON.stringify({ status: 'partial', reason })}\n${body}`;
+    const RECEIPT = {
+      en: 'You declined the request to write “b.md”. That step did not run, so it wrote nothing.',
+      zh: '你拒绝了写入文件「b.md」。这一步没有执行，因此没有写入。',
+    };
+
+    it.each([
+      ['en', [DISK], ' “c.md” could not be saved.'], ['zh', [DISK], '「c.md」保存失败。'],
+      ['en', [], ''], ['zh', [], ''],
+    ] as Array<['en' | 'zh', Step[], string]>)('%s cancelled, failed first %j: a finished read is never called declined', (locale, first, failure) => {
+      const read = { en: ' Files read: “report.md”.', zh: '已读取「report.md」。' }[locale];
+      expect(settle([...first, READ, DECLINED], partial(FALSE_READ[locale]), locale)).toEqual({ type: 'task_cancelled', data: {
+        detail: { en: 'You declined this step, so the task was stopped.', zh: '你拒绝了这一步，任务已停止。' }[locale],
+        conclusion: `${RECEIPT[locale]}${failure}${read}`,
+      } });
+    });
+
+    it.each([
+      ['en', [DISK], ' “c.md” could not be saved.', 'You declined the request to write “b.md”; “c.md” could not be saved'],
+      ['zh', [DISK], '「c.md」保存失败。', '你拒绝了写入文件「b.md」，「c.md」保存失败'],
+      ['en', [], '', 'You declined the request to write “b.md”'], ['zh', [], '', '你拒绝了写入文件「b.md」'],
+    ] as Array<['en' | 'zh', Step[], string, string]>)('%s partly done, failed first %j: the error, reason and detail hold receipts only', (locale, first, failure, reason) => {
+      const lead = {
+        en: 'This background task is only partly done: some steps did not work. Add what is missing and I can pick it up again. Saved “a.md”. ',
+        zh: '这个后台任务只做完了一部分，还有几步没做成。补上缺少的内容后，可以让我接着做。已保存「a.md」。',
+      }[locale];
+      expect(settle([...first, SAVED, DECLINED], partial(FALSE_READ[locale]), locale)).toEqual({ type: 'task_error', data: {
+        error: `${lead}${RECEIPT[locale]}${failure}`, outcome: { status: 'partial', reason },
+      } });
+    });
+
+    it.each([
+      'Reading report.md was declined.', 'I was not allowed to read the report.', 'report.md is missing.', 'The report was unavailable.',
+      'Both files were saved.', 'Everything went well.', 'There were no problems.', 'Nothing went wrong.', '没问题。', '没有出现错误。',
+      'I could not load it.', 'The website did not respond.', '网站没有响应。', 'b.md was saved.', 'I saved a.md and b.md.', 'a.md was not saved.',
+      'c.md was declined.', 'You declined a.md.', 'I saved a.md and d.md.', 'Here is what I found:',
+      '读取 report.md 被拒绝。', '没有权限打开报告。', '两份都已保存。', 'b.md 已经写好。', 'a.md 没有写成。',
+    ])('drops a sentence the receipts do not back, in any field: %s', (claim) => {
+      for (const locale of ['en', 'zh'] as const) {
+        for (const list of [[DISK, READ, DECLINED], [DISK, READ, SAVED, DECLINED]]) {
+          for (const text of [partial(claim), `${M}${JSON.stringify({ status: 'failed', reason: claim, otherWork: claim })}`]) {
+            expect(JSON.stringify(settle(list, text, locale))).not.toContain(claim.replace(/[.。:]$/, ''));
+          }
+        }
+      }
+    });
+
+    it.each([
+      ['en', 'c.md could not be written because the disk is full.', ''], ['zh', 'c.md 没有写成，磁盘满了。', ''],
+      ['en', 'The disk is full.', ' “c.md” could not be saved.'], ['zh', '磁盘满了。', '「c.md」保存失败。'],
+    ] as const)('%s: keeps the cause of the failure and drops the false sentence around it (%s)', (locale, cause, failure) => {
+      const gap = locale === 'en' ? ' ' : '';
+      expect(settle([DISK, DECLINED], partial(cause, `${FALSE_READ[locale]}${gap}${cause}`), locale).data)
+        .toHaveProperty('conclusion', `${RECEIPT[locale]}${failure}\n${cause}`);
+      expect(settle([DISK, SAVED, DECLINED], partial(cause, `${FALSE_READ[locale]}${gap}${cause}`), locale).data).toMatchObject({
+        error: expect.stringContaining(cause.replace(/[.。]$/, '')), outcome: { reason: cause }, rawDetail: `${cause}\n\n${cause}`,
+      });
+    });
+
+    it.each([
+      ['en', 'The site timed out.', 'This background task is only partly done: The site timed out.'],
+      ['zh', '网站没有响应。', '这个后台任务只做完了一部分：网站没有响应。'],
+    ] as const)('%s: keeps the cause of a web step that failed', (locale, cause, lead) => {
+      const result = settle([['n1', 'WebFetch', '', 'failed'], SAVED, DECLINED], partial(cause), locale);
+      expect(result.data).toMatchObject({ error: expect.stringContaining(lead), outcome: { reason: cause }, rawDetail: `${cause}\n\n${cause}` });
+      expect(result.data).toHaveProperty('error', expect.stringMatching(new RegExp(`${RECEIPT[locale].replace(/[.]/g, '\\.')}$`)));
+    });
+
+    it.each([
+      ['en', ' You also declined the request to read “x.md”.'], ['zh', '你还拒绝了读取「x.md」。'],
+    ] as const)('%s: a read that was declined is named from its receipt, even after another file was read', (locale, denied) => {
+      const list: Step[] = [['r0', 'Read', '/outside/x.md', 'declined'], READ, DECLINED];
+      const read = { en: ' Files read: “report.md”.', zh: '已读取「report.md」。' }[locale];
+      expect(settle(list, partial(FALSE_READ[locale]), locale).data).toHaveProperty('conclusion', `${RECEIPT[locale]}${denied}${read}`);
+    });
+
+    it.each([
+      ['en', ' “Web fetch” did not work. You also declined “Run command”.'], ['zh', '「网页抓取」失败。你还拒绝了「运行命令」。'],
+    ] as const)('%s: names other failed and declined steps by their user-facing names', (locale, steps) => {
+      const list: Step[] = [['n1', 'WebFetch', '', 'failed'], ['c1', 'Bash', 'touch x', 'declined'], SAVED, DECLINED];
+      for (const text of [partial(FALSE_READ[locale]), 'Done.']) {
+        expect(JSON.stringify(settle(list, text, locale))).toContain(`${RECEIPT[locale]}${steps}`);
+      }
+    });
+
+    it.each([
+      ['en', ' “c.md” could not be saved.', 'Saved “a.md”. '], ['zh', '「c.md」保存失败。', '已保存「a.md」。'],
+    ] as const)('%s: a host verdict keeps its own sentence and the details hold the receipts', (locale, failure, saved) => {
+      const list: Step[] = [SAVED, DECLINED, ['t1', 'Write', '/ws/c.md', 'timeout']];
+      const expected = { type: 'task_error', data: { verdict: 'approval_timeout', rawDetail: `${saved}${RECEIPT[locale]}${failure}` } };
+      const texts = [partial(FALSE_READ[locale]), FALSE_READ[locale]];
+      for (const text of texts) {
+        const result = settle(list, text, locale);
+        expect(result).toMatchObject(expected);
+        expect(JSON.stringify(result)).not.toContain(FALSE_READ[locale].slice(0, -1));
+      }
+    });
+
+    it('does not count an attempt on the declined file itself, or one put right later, as another failure', () => {
+      const probe: Step[] = [['r0', 'Read', '/outside/b.md', 'failed'], ['w0', 'Write', '/outside/b.md', 'failed'], DECLINED];
+      expect(settle(probe, partial('The disk is full.')).data).toHaveProperty('conclusion', RECEIPT.en);
+      expect(settle([DISK, ['f2', 'Write', '/ws/c.md', 'ok'], DECLINED], partial('The disk is full.')).data).toMatchObject({
+        error: expect.stringMatching(/^(?!.*disk is full).*Saved “c\.md”\. You declined[^.]*“b\.md”\. That step did not run, so it wrote nothing\.$/),
+      });
+      expect(settle([SAVED, ['e1', 'Edit', '/ws/a.md', 'failed'], DECLINED], '').data).toHaveProperty('conclusion',
+        `Saved “a.md”.\n\n${RECEIPT.en} “a.md” could not be edited.`);
+    });
   });
 
   it.each([
