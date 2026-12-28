@@ -1,7 +1,9 @@
 # Declined file writes in background task results
 
-The result text of a background task can now carry one host sentence about a file step the user declined, for example: You declined the request to write “b.md”. That step did not run, so it wrote nothing.
+When the user declines a file step in a background task, the result text now states what the tool receipts show instead of the helper's own account. For example: Saved “a.md”. You declined the request to write “b.md”. That step did not run, so it wrote nothing.
 
-The main conversation sees it in two cases. A partly done or failed task that saved an earlier file gets the sentence after its failure text. A completed task whose helper reported no open step gets the saved and declined files in place of the helper's account, which could claim that everything was saved. If the task also delivered something that is not a file, such as a calendar event, the helper's account follows the sentence.
+The main conversation sees it in two cases. A completed task gets the saved files, other finished actions such as a calendar event, and the declined file. A partly done or failed task gets the same facts after its failure sentence. The helper's account is still passed on when some other step failed as well, because only the helper can explain that failure.
+
+Before this, the helper's account could claim that everything was saved, or that a read was declined.
 
 No system prompt, tool schema or approval rule changes.

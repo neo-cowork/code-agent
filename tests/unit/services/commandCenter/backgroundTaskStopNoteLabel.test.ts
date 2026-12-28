@@ -221,6 +221,10 @@ describe('closing line of a background task whose file write was declined', () =
     ['zh', '你拒绝了写入文件「__init__.py」。这一步没有执行，因此没有写入。', '- **周报**已读完，摘要在 `草稿` 里。\n第二行。',
       '「Report」：你拒绝了写入文件「__init__.py」。这一步没有执行，因此没有写入。周报已读完，摘要在 草稿 里。'],
     ['zh', '你拒绝了修改文件「a.md」。这一步没有执行，因此没有修改。', '', '「Report」：你拒绝了修改文件「a.md」。这一步没有执行，因此没有修改。'],
+    ['zh', '你拒绝了写入文件「a.md」。这一步没有执行，因此没有写入。已读取「__init__.py」、「b」、「c」等 5 个文件。', '**网页**没有打开。',
+      '「Report」：你拒绝了写入文件「a.md」。这一步没有执行，因此没有写入。已读取「__init__.py」、「b」、「c」等 5 个文件。网页没有打开。'],
+    ['en', 'You declined the request to edit “a.md”. That step did not run, so it changed nothing. Files read: “__init__.py”.', '',
+      '"Report": You declined the request to edit “a.md”. That step did not run, so it changed nothing. Files read: “__init__.py”.'],
   ] as const)('%s: shows the declined file first, then the first line of the wrap-up', async (locale, receipt, wrapUp, expected) => {
     expect(await close(locale, { conclusion: `${receipt}\n${wrapUp}` })).toBe(expected);
   });
@@ -233,23 +237,36 @@ describe('closing line of a background task whose file write was declined', () =
     expect(await close(locale, { conclusion })).toBe(expected);
   });
 
+  const call = (id: string, name: string, file: string): Message => ({
+    id: `call-${id}`, role: 'assistant', content: '', timestamp: 1, toolCalls: [{ id, name, arguments: { file_path: file } }],
+  });
+  // The real tool registry resolves which argument names the file.
+  const settle = (first: [tool: string, file: string], finalText: string, artifactCount: number, locale: 'zh' | 'en') => resolveBackgroundRunTerminal({
+    messages: [call('s1', ...first), call('w2', 'Write', '/outside/b.md'), { id: 'results', role: 'tool', content: '', timestamp: 2, toolResults: [
+      { toolCallId: 's1', success: true },
+      { toolCallId: 'w2', success: false, metadata: {
+        hostReason: { code: HostReasonCode.PermissionDeniedByUser }, executionStarted: false, denialSource: 'user',
+      } },
+    ] }],
+    finalText, artifactCount, workingDirectory: '/ws', locale,
+  });
+
+  it.each([
+    ['en', 'failed', 'Reading was declined.', '"Report": You declined the request to write “b.md”. That step did not run, so it wrote nothing. Files read: “周报.md”.'],
+    ['en', 'partial', 'Reading was declined.', '"Report": You declined the request to write “b.md”. That step did not run, so it wrote nothing. Files read: “周报.md”.'],
+    ['zh', 'failed', '读取被拒绝。', '「Report」：你拒绝了写入文件「b.md」。这一步没有执行，因此没有写入。已读取「周报.md」。'],
+    ['zh', 'partial', '读取被拒绝。', '「Report」：你拒绝了写入文件「b.md」。这一步没有执行，因此没有写入。已读取「周报.md」。'],
+  ] as const)('%s %s: a declined write is never shown as a declined read', async (locale, status, wrapUp, expected) => {
+    const terminal = settle(['Read', '/ws/周报.md'], `__NEO_TASK_OUTCOME__{"status":"${status}"}\n${wrapUp}`, 0, locale);
+    if (terminal.type !== 'task_cancelled') throw new Error(`unexpected ${terminal.type}`);
+    expect(await close(locale, terminal.data)).toBe(expected);
+  });
+
   it.each([
     ['en', 'Both files were saved.', 'Saved “a.md”. You declined the request to write “b.md”. That step did not run, so it wrote nothing.'],
     ['zh', '两份都已保存。', '已保存「a.md」。 你拒绝了写入文件「b.md」。这一步没有执行，因此没有写入。'],
   ] as const)('%s: the result row of a completed task names the declined file, not the false claim', async (locale, claim, expected) => {
-    const call = (id: string, file: string): Message => ({
-      id: `call-${id}`, role: 'assistant', content: '', timestamp: 1, toolCalls: [{ id, name: 'Write', arguments: { file_path: file } }],
-    });
-    // The real tool registry resolves which argument names the file.
-    const terminal = resolveBackgroundRunTerminal({
-      messages: [call('w1', '/outside/a.md'), call('w2', '/outside/b.md'), { id: 'results', role: 'tool', content: '', timestamp: 2, toolResults: [
-        { toolCallId: 'w1', success: true },
-        { toolCallId: 'w2', success: false, metadata: {
-          hostReason: { code: HostReasonCode.PermissionDeniedByUser }, executionStarted: false, denialSource: 'user',
-        } },
-      ] }],
-      finalText: claim, artifactCount: 1, workingDirectory: '/ws', locale,
-    });
+    const terminal = settle(['Write', '/outside/a.md'], claim, 1, locale);
     if (terminal.type !== 'task_completed') throw new Error(`unexpected ${terminal.type}`);
     harness.locale = locale;
     await projectTerminalResult(makeTask({ detail: terminal.data.conclusion, resultText: terminal.data.conclusion }), 'completed');

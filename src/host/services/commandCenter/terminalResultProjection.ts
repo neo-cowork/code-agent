@@ -106,7 +106,7 @@ function formatDeclinedClosingLine(raw: string | undefined): string | undefined 
   return undefined;
 }
 
-/** The host's line about a declined file comes first and keeps the file name as is; the helper's wrap-up says what it did finish. */
+/** The host's line about a declined file comes first and keeps the file names as they are. A wrap-up follows only when the receipts left something open. */
 function declinedClosing(conclusion: string | undefined): string | undefined {
   const [first = '', ...rest] = conclusion?.split(/\r?\n/) ?? [];
   if (!isDeclinedFileReceipt(first)) return formatDeclinedClosingLine(conclusion);

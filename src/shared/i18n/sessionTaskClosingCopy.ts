@@ -54,21 +54,44 @@ export const DECLINED_COMMAND_RECEIPT = {
   en: 'You declined this command. It did not run, so no file was created by this step.',
 } as const;
 
-/** Names the file step the user declined. One line, and only about that step: other steps may have run. */
-export const DECLINED_FILE_RECEIPT = {
+/** Short enough for the reason on a task card. */
+export const DECLINED_FILE_REASON = {
   zh: (kind: 'write' | 'edit', files: readonly string[]) => (
-    `你拒绝了${kind === 'edit' ? '修改' : '写入'}文件${files.map((file) => `「${file}」`).join('、')}。这一步没有执行，因此没有${kind === 'edit' ? '修改' : '写入'}。`
+    `你拒绝了${kind === 'edit' ? '修改' : '写入'}文件${files.map((file) => `「${file}」`).join('、')}`
   ),
   en: (kind: 'write' | 'edit', files: readonly string[]) => (
-    `You declined the request to ${kind} ${files.map((file) => `“${file}”`).join(', ')}. That step did not run, so it ${kind === 'edit' ? 'changed' : 'wrote'} nothing.`
+    `You declined the request to ${kind} ${files.map((file) => `“${file}”`).join(', ')}`
   ),
 } as const;
 
-// The whole line has to be the host's sentence: a helper can open its own wrap-up with the same words.
-const DECLINED_FILE_LINES = Object.values(DECLINED_FILE_RECEIPT).map((sentence) => {
-  const [write, edit] = (['write', 'edit'] as const).map((kind) => sentence(kind, ['\n']).split('\n')
-    .map((part) => part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('.+?'));
-  return new RegExp(`^(?:${write}(?: ?${edit})?|${edit})$`, 'u');
+/** Names the file step the user declined. One line, and only about that step: other steps may have run. */
+export const DECLINED_FILE_RECEIPT = {
+  zh: (kind: 'write' | 'edit', files: readonly string[]) => (
+    `${DECLINED_FILE_REASON.zh(kind, files)}。这一步没有执行，因此没有${kind === 'edit' ? '修改' : '写入'}。`
+  ),
+  en: (kind: 'write' | 'edit', files: readonly string[]) => (
+    `${DECLINED_FILE_REASON.en(kind, files)}. That step did not run, so it ${kind === 'edit' ? 'changed' : 'wrote'} nothing.`
+  ),
+} as const;
+
+const READ_NAMES_SHOWN = 3;
+
+/** Files the same task did read, so that a declined write never looks like a declined read. */
+export const READ_FILE_RECEIPT = {
+  zh: (files: readonly string[]) => `已读取${files.slice(0, READ_NAMES_SHOWN).map((file) => `「${file}」`).join('、')}${
+    files.length > READ_NAMES_SHOWN ? `等 ${files.length} 个文件` : ''}。`,
+  en: (files: readonly string[]) => `Files read: ${files.slice(0, READ_NAMES_SHOWN).map((file) => `“${file}”`).join(', ')}${
+    files.length > READ_NAMES_SHOWN ? ` and ${files.length - READ_NAMES_SHOWN} more` : ''}.`,
+} as const;
+
+// The whole line has to be the host's: a helper can open its own wrap-up with the same words.
+const DECLINED_FILE_LINES = (['zh', 'en'] as const).map((locale) => {
+  const pattern = (sentence: string) => sentence.split('\n').map((part) => part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('.+?');
+  const write = pattern(DECLINED_FILE_RECEIPT[locale]('write', ['\n']));
+  const edit = pattern(DECLINED_FILE_RECEIPT[locale]('edit', ['\n']));
+  // Without the closing quote: a count can follow the names.
+  const read = pattern(READ_FILE_RECEIPT[locale](['\n']).replace(/[」”]/u, ''));
+  return new RegExp(`^(?:${write}(?: ?${edit})?|${edit})(?: ?${read})?$`, 'u');
 });
 
 /** True for the host's own line about a declined file step, false for a helper's wrap-up. */
@@ -76,10 +99,16 @@ export function isDeclinedFileReceipt(line: string): boolean {
   return DECLINED_FILE_LINES.some((pattern) => pattern.test(line));
 }
 
-/** Files that were saved in the same task, stated by the host when the helper's own account cannot be used. */
+/** Files that were saved in the same task. */
 export const SAVED_FILE_RECEIPT = {
   zh: (files: readonly string[]) => `已保存${files.map((file) => `「${file}」`).join('、')}。`,
   en: (files: readonly string[]) => `Saved ${files.map((file) => `“${file}”`).join(', ')}.`,
+} as const;
+
+/** Finished actions that leave no file, such as a calendar event, by their user-facing names. */
+export const OTHER_ACTION_RECEIPT = {
+  zh: (actions: readonly string[]) => `另外已完成${actions.map((action) => `「${action}」`).join('、')}。`,
+  en: (actions: readonly string[]) => `Also finished ${actions.map((action) => `“${action}”`).join(', ')}.`,
 } as const;
 
 export const SCREENSHOT_DELIVERY = {

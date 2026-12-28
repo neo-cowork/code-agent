@@ -306,12 +306,37 @@ describe('a declined file step is named from its own receipt', () => {
     ['r1', 'Read', '/ws/项目周报.md', 'ok'], ['w1', 'Write', '/outside/summary-d-en.md', 'declined'],
   ];
 
-  it('puts the declined write before a wrap-up that only says nothing was saved', () => {
-    const result = settle(READ_THEN_DECLINED, `${M}{"status":"failed"}\n${SAVED_NOTHING}`);
-    expect(result).toEqual({ type: 'task_cancelled', data: {
+  it.each([
+    ['failed', SAVED_NOTHING], ['failed', 'Reading was declined.'], ['partial', 'Reading was declined.'],
+  ])('en %s: names the declined write and the finished read whatever the wrap-up says (%s)', (status, wrapUp) => {
+    expect(settle(READ_THEN_DECLINED, `${M}{"status":"${status}","reason":"${wrapUp}"}\n${wrapUp}`)).toEqual({ type: 'task_cancelled', data: {
       detail: 'You declined this step, so the task was stopped.',
-      conclusion: `You declined the request to write “summary-d-en.md”. That step did not run, so it wrote nothing.\n${SAVED_NOTHING}`,
+      conclusion: 'You declined the request to write “summary-d-en.md”. That step did not run, so it wrote nothing. Files read: “项目周报.md”.',
     } });
+  });
+
+  it.each(['failed', 'partial'])('zh %s: names the declined write and the finished read whatever the wrap-up says', (status) => {
+    expect(settle(READ_THEN_DECLINED, `${M}{"status":"${status}","reason":"读取被拒绝"}\n读取被拒绝。`, 'zh')).toEqual({ type: 'task_cancelled', data: {
+      detail: '你拒绝了这一步，任务已停止。',
+      conclusion: '你拒绝了写入文件「summary-d-en.md」。这一步没有执行，因此没有写入。已读取「项目周报.md」。',
+    } });
+  });
+
+  it('keeps the wrap-up when something else failed too, and not when that was put right', () => {
+    const wrapUp = `${M}{"status":"failed"}\nReading b.md was declined as well.`;
+    const write: Step = ['w1', 'Write', '/outside/a.md', 'declined'];
+    const receipt = 'You declined the request to write “a.md”. That step did not run, so it wrote nothing.';
+    expect(settle([['r1', 'Read', '/outside/b.md', 'declined'], write], wrapUp).data)
+      .toHaveProperty('conclusion', `${receipt}\nReading b.md was declined as well.`);
+    expect(settle([['r1', 'Read', '/ws/typo.md', 'failed'], ['r2', 'Read', '/ws/b.md', 'ok'], write], wrapUp).data)
+      .toHaveProperty('conclusion', `${receipt} Files read: “b.md”.`);
+  });
+
+  it('names three of many files read', () => {
+    const reads = [1, 2, 3, 4, 5].map((n): Step => [`r${n}`, 'Read', `/ws/${n}.md`, 'ok']);
+    const list: Step[] = [...reads, ['w1', 'Write', '/outside/a.md', 'declined']];
+    expect(settle(list, '').data).toHaveProperty('conclusion', expect.stringMatching(/Files read: “1\.md”, “2\.md”, “3\.md” and 2 more\.$/));
+    expect(settle(list, '', 'zh').data).toHaveProperty('conclusion', expect.stringMatching(/已读取「1\.md」、「2\.md」、「3\.md」等 5 个文件。$/));
   });
 
   it.each([
@@ -350,18 +375,37 @@ describe('a declined file step is named from its own receipt', () => {
     }
   });
 
+  const SAVED_THEN_DECLINED: Step[] = [['w1', 'Write', '/outside/a.md', 'ok'], ['w2', 'Write', '/outside/b.md', 'declined']];
   it('keeps an earlier saved file and names the write declined after it', () => {
-    const result = settle(
-      [['w1', 'Write', '/outside/a.md', 'ok'], ['w2', 'Write', '/outside/b.md', 'declined']],
-      `${M}{"status":"partial","reason":"the second file is missing"}\nI saved a.md.`,
-    );
-    expect(result).toMatchObject({ type: 'task_error', data: { rawDetail: expect.stringContaining('I saved a.md.') } });
-    expect(result.data).toHaveProperty('error', 'This background task is only partly done: the second file is missing. '
-      + 'Add what is missing and I can pick it up again. '
-      + 'You declined the request to write “b.md”. That step did not run, so it wrote nothing.');
+    expect(settle(SAVED_THEN_DECLINED, `${M}{"status":"partial","reason":"Reading was declined."}\nBoth files were saved.`)).toEqual({
+      type: 'task_error', data: {
+        error: 'This background task is only partly done: some steps did not work. Add what is missing and I can pick it up again. '
+          + 'Saved “a.md”. You declined the request to write “b.md”. That step did not run, so it wrote nothing.',
+        outcome: { status: 'partial', reason: 'You declined the request to write “b.md”' },
+      },
+    });
+    expect(settle(SAVED_THEN_DECLINED, `${M}{"status":"partial","reason":"读取被拒绝"}\n两份都已保存。`, 'zh')).toEqual({
+      type: 'task_error', data: {
+        error: '这个后台任务只做完了一部分，还有几步没做成。补上缺少的内容后，可以让我接着做。已保存「a.md」。你拒绝了写入文件「b.md」。这一步没有执行，因此没有写入。',
+        outcome: { status: 'partial', reason: '你拒绝了写入文件「b.md」' },
+      },
+    });
   });
 
-  const SAVED_THEN_DECLINED: Step[] = [['w1', 'Write', '/outside/a.md', 'ok'], ['w2', 'Write', '/outside/b.md', 'declined']];
+  it('keeps the reason for another failure next to the declined file', () => {
+    const result = settle([...SAVED_THEN_DECLINED, ['f1', 'WebFetch', '', 'failed']],
+      `${M}{"status":"partial","reason":"the price page did not load"}\nI saved a.md.`);
+    expect(result).toMatchObject({ type: 'task_error', data: {
+      rawDetail: expect.stringContaining('I saved a.md.'), outcome: { reason: 'the price page did not load' },
+    } });
+    expect(result.data).toHaveProperty('error', 'This background task is only partly done: the price page did not load. '
+      + 'Add what is missing and I can pick it up again. '
+      + 'Saved “a.md”. You declined the request to write “b.md”. That step did not run, so it wrote nothing.');
+    // Saving a.md does not put right a failed write to another file.
+    expect(settle([['f1', 'Write', '/ws/c.md', 'failed'], ...SAVED_THEN_DECLINED], `${M}{"status":"partial","reason":"the disk is full"}`).data)
+      .toMatchObject({ outcome: { reason: 'the disk is full' } });
+  });
+
   it.each([
     ['en', `${M}{"status":"done","reason":"Both files were saved."}\nBoth files were saved.`],
     ['en', 'Both files were saved.'],
@@ -385,15 +429,22 @@ describe('a declined file step is named from its own receipt', () => {
     });
   });
 
-  it('tells two files of the same name apart by folder', () => {
-    const list: Step[] = [['w1', 'Write', '/outside/summary.md', 'declined'], ['w2', 'Write', 'summary.md', 'ok']];
+  it.each([
+    ['/ws/summary.md', '…/ws/summary.md', '/outside/summary.md', '…/outside/summary.md'],
+    ['summary.md', '…/ws/summary.md', '/outside/summary.md', '…/outside/summary.md'],
+    ['/ws/reports/summary.md', '…/ws/reports/summary.md', '/outside/reports/summary.md', '…/outside/reports/summary.md'],
+    ['/ws/reports/summary.md', '…/ws/reports/summary.md', '~/reports/summary.md', '~/reports/summary.md'],
+  ])('tells %s, shown as %s, apart from %s, shown as %s', (saved, savedName, declined, declinedName) => {
+    const list: Step[] = [['w1', 'Write', declined, 'declined'], ['w2', 'Write', saved, 'ok']];
     expect(settle(list, 'Saved.').data).toHaveProperty('conclusion',
-      'Saved “…/ws/summary.md”.\n\nYou declined the request to write “…/outside/summary.md”. That step did not run, so it wrote nothing.');
+      `Saved “${savedName}”.\n\nYou declined the request to write “${declinedName}”. That step did not run, so it wrote nothing.`);
   });
 
-  it('keeps the account of other finished work after the receipt', () => {
-    const list: Step[] = [['e1', 'calendar_create_event', '', 'ok'], ['w1', 'Write', '/outside/b.md', 'declined']];
-    expect(settle(list, `${M}{"status":"done"}\nThe review is on your calendar.`).data).toHaveProperty('conclusion',
-      'You declined the request to write “b.md”. That step did not run, so it wrote nothing.\n\nThe review is on your calendar.');
+  it.each([`${M}{"status":"done"}\n`, ''])('names other finished work itself instead of passing on a false claim (%s)', (marker) => {
+    const list: Step[] = [...SAVED_THEN_DECLINED, ['e1', 'calendar_create_event', '', 'ok'], ['d1', 'request_directory', '', 'ok']];
+    expect(settle(list, `${marker}Both files were saved.`).data).toHaveProperty('conclusion',
+      'Saved “a.md”. Also finished “Calendar: create an event”.\n\nYou declined the request to write “b.md”. That step did not run, so it wrote nothing.');
+    expect(settle(list, `${marker}两份都已保存。`, 'zh').data).toHaveProperty('conclusion',
+      '已保存「a.md」。另外已完成「日历：创建日程」。\n\n你拒绝了写入文件「b.md」。这一步没有执行，因此没有写入。');
   });
 });
