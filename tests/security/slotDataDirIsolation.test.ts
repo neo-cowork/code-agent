@@ -257,6 +257,27 @@ describe('槽数据目录读隔离', () => {
     expect(result.error ?? '').not.toContain(FOREIGN_SLOT_DENIAL_ZH);
   });
 
+  it('经软链走到 home 再递归 Grep 同样不含生产槽内容，普通文件照常搜到', async () => {
+    symlinkSync(path.dirname(fakeHome), path.join(projectDir, 'homes'), 'junction');
+    const home = path.join(projectDir, 'homes', path.basename(fakeHome));
+    writeFileSync(path.join(fakeHome, 'plain.md'), `ordinary ${PROD_SENTINEL}`);
+    writeFileSync(path.join(prodSlot, 'memory', 'a-2664-b.md'), `slot copy ${PROD_SENTINEL}`);
+    try {
+      for (const engine of [undefined, null]) {
+        __setRgBinaryPathForTest(engine);
+        const result = await buildExecutor().execute(
+          'Grep',
+          { pattern: PROD_SENTINEL, path: home },
+          { sessionId: `slot-isolation-grep-home-link-${engine === null ? 'system' : 'rg'}` },
+        );
+        expect(result.output).toContain(`ordinary ${PROD_SENTINEL}`);
+        expect(discoveryLeakText(result)).not.toMatch(/slot copy|notes\.md|config\.json|a-2664-b/);
+      }
+    } finally {
+      __setRgBinaryPathForTest(undefined);
+    }
+  });
+
   it('从 home 走系统 grep -r 结果不含生产槽内容或路径', async () => {
     __setRgBinaryPathForTest(null);
     try {
