@@ -424,7 +424,7 @@ Three findings on the r7 code:
 - With two complete but wrong classifier answers, `删掉 ~/Desktop/temp-draft.txt，然后 会议.txt` was narrowed to the first file. A file with no action of its own shares the deletion before it, so the sentence itself now vetoes the narrowing. When the other file has its own action, a complete answer is used as before.
 - `看一下 b.txt` and `take a look at b.txt` now count as reading, so they no longer stop the narrowing.
 
-On the r7 code 16 of 322 intent tests fail and the digits test never returns. Now 322 pass, and the four focused test files give 459 passed.
+On the r7 code 17 of 322 intent tests fail and the digits test never returns. Now 322 pass, and the four focused test files give 459 passed.
 
 Real runs on `a08e483055`, main model only, classifier off:
 
