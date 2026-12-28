@@ -317,3 +317,138 @@ Run wake-checks on 98e321016 used all nine PR TypeScript files for ESLint. The o
 - **UI naming defects:** No live observations.
 - Private input probe at 785e73f18 returned `MISSING` once. NOT_RUN gates:fast / private-inputs / mini
 - Downstream fast gate, collector registration, queue prompt receipt and final CI remain pending on the delivered commit. No renderer or interaction change requires swarm E2E. The mini-only directory runner is unavailable. Prior broader results above apply only to that earlier run.
+
+## Rework r1 (2026-12-27)
+
+Cloud run `r1-9557ea442` on 2026-12-28 UTC used PR #5464 tip `9557ea4427eea56b654cd0bb3d2e128f0dd35dc6`, Node v24.22.3 and the branch merge base `e720f6fbe89ab89d2969c25f5b727122c6b8a82b`. Original clauses remain verbatim at lines 7–26. Only this evidence changes in r1. Host prompts determine reply language, so regression coverage includes Settings precedence, connected suggestions, parser and history contracts, goal dispatch and unread checkpoints. No renderer or interaction changes trigger the conditional swarm suite.
+
+### Unrun — G1 and G2
+
+**③ 01ad3e2d68ffc421**. Renderer built. Model unidentified. No configured mini or model access in this cloud environment. Workspace search for REALRUN-RECIPE.md, WEB-SHOT-RECIPE.md and mq-focus.py returned no paths. Availability checks against scripts/lib/slotlessProvider.mjs:8,24–31 and scripts/verify-slotless.mjs:23–25 gave the following results without reading credentials.
+
+~~~text
+.ship/grab/realrun-dev-model false
+.ship/secrets/neo-dogfood.env false
+override false
+source config available false
+~~~
+
+| Planned run and input | Expected evidence | Observed |
+|---|---|---|
+| EN cadence, realtime 牧之, yoga studio requirements.md saved, Run now | Cadence trigger, stored English suffix, English final reply and matching dry-run title/body | Unrun before setup |
+| EN event, same expert, write stories, screens and risks then cross-check requirements | Long-task trigger and session ID, event suffix, English final reply and matching dry-run title/body | Unrun before setup |
+| ZH cadence, Chinese yoga studio request, Run now | Cadence trigger, unchanged prompt, Chinese final reply and matching dry-run title/body | Unrun before setup |
+
+No sessions, approval requests, retries, advance goals, server log lines, notification records or original screenshots exist for these runs. Connected first wake is unit-only by design because it requires a connected source.
+
+UI naming defects: No live UI observations.
+
+**④ bb6faa9a1979e5df**. During r1, 0/3 planned runs executed. No paired before/after observations. English Han scan `/\p{Script=Han}/u` unrun on all six required fields (two replies, two titles and two bodies). Chinese visual control unrun. FB-3048 and FB-3398 remain open for runtime language verification. This evidence does not support parent reassessment.
+
+### Failed and recovered
+
+Initial npm ci --replace-registry-host=always stopped in onnxruntime-node (wake-ci.log:17).
+
+~~~text
+npm error Error: getaddrinfo EAI_AGAIN api.nuget.org
+~~~
+
+Recovered with the cloud bootstrap in .agents/environment.json:2 using npm ci --ignore-scripts --replace-registry-host=always, npm run rebuild-native:system and npm rebuild node-pty.
+
+### Passed — ① d21f618ba18a4067 and ② 3e731a47fa50a005
+
+The assertion matrix at lines 166–179 applies unchanged. Each selected raw result below matched its expected outcome there. The original red controls and restored results at lines 181–279 remain applicable. No new mutation or repair in r1. Source and test trees match 7d16f8b91.
+
+`r1-target` ran `npx vitest run --maxWorkers=2 tests/unit/services/roleAssets/{roleProactivity,roleFirstWake,roleWakeFindWork,roleWakePreflight}.test.ts tests/unit/ipc/rolesIpc.test.ts tests/unit/prompts/replyLanguageGate.test.ts --reporter=verbose`. Original log line numbers follow.
+
+~~~text
+12  ✓ tests/unit/services/roleAssets/roleProactivity.test.ts > roleProactivity > 配置与决策解析 > cadence wake language follows the UI after all context 5ms
+13  ✓ tests/unit/services/roleAssets/roleFirstWake.test.ts > enqueueFirstWake → runFirstWake 完整链路 > connected first wake reads the current locale for each new expert 131ms
+14  ✓ tests/unit/services/roleAssets/roleProactivity.test.ts > roleProactivity > 配置与决策解析 > event wake language follows the UI after all context 6ms
+15  ✓ tests/unit/services/roleAssets/roleProactivity.test.ts > roleProactivity > 配置与决策解析 > parses English wake text with the original tags 8ms
+16  ✓ tests/unit/services/roleAssets/roleProactivity.test.ts > roleProactivity > 配置与决策解析 > 解析四选一决策标记 5ms
+17  ✓ tests/unit/services/roleAssets/roleProactivity.test.ts > roleProactivity > 配置与决策解析 > 解析不出决策时保守兜底为汇报 3ms
+18  ✓ tests/unit/services/roleAssets/roleProactivity.test.ts > roleProactivity > 配置与决策解析 > 解析 rationale/evidence；缺失或格式坏时只记 missing，不编理由 32ms
+22  ✓ tests/unit/services/roleAssets/roleFirstWake.test.ts > enqueueFirstWake → runFirstWake 完整链路 > connected first wake uses English for text and suggestions unless Settings override it 73ms
+23  ✓ tests/unit/services/roleAssets/roleFirstWake.test.ts > enqueueFirstWake → runFirstWake 完整链路 > connected 源在场：prompt 点名已连接源并要求建议块；状态机走完并落建议 65ms
+72  ✓ tests/unit/services/roleAssets/roleProactivity.test.ts > roleProactivity > wakeRole 醒来循环 > event wake keeps the English rule on both sends when advancing a goal 71ms
+73  ✓ tests/unit/services/roleAssets/roleProactivity.test.ts > roleProactivity > wakeRole 醒来循环 > advance + <goal> 提案 → 升级为 goal run，回填 advanceGoalStatus（单测版 E2E AC4） zh 48ms
+76  ✓ tests/unit/services/roleAssets/roleProactivity.test.ts > roleProactivity > wakeRole 醒来循环 > advance + <goal> 提案 → 升级为 goal run，回填 advanceGoalStatus（单测版 E2E AC4） en 66ms
+124  ✓ tests/unit/services/roleAssets/roleWakeFindWork.test.ts > mixed unread markers override silence only when every source is unreadable 4ms
+146  ✓ tests/unit/services/roleAssets/roleWakeFindWork.test.ts > roleWakeFindWork — ① wakeRole 行为 > reports all unread sources despite silence with English markers in either case 21ms
+155  ✓ tests/unit/services/roleAssets/roleWakeFindWork.test.ts > roleWakeFindWork — ① wakeRole 行为 > 强制失败：声明 calendar+mail 的角色两源都「未读取」+ 模型选沉默 → 仍纠正为 report 37ms
+207  ✓ tests/unit/ipc/rolesIpc.test.ts > sanitizeLastWork > hides real buildWakePrompt instructions and keeps write-back history free of the scaffold 16ms
+230  ✓ tests/unit/services/roleAssets/roleWakePreflight.test.ts > retries a pending checkpoint after a mixed-case unread report 32ms
+231  ✓ tests/unit/services/roleAssets/roleWakePreflight.test.ts > checkpoint commit for Not read: Mail 3ms
+232  ✓ tests/unit/services/roleAssets/roleWakePreflight.test.ts > checkpoint commit for NOT READ: Calendar 2ms
+233  ✓ tests/unit/services/roleAssets/roleWakePreflight.test.ts > checkpoint commit for 未读取：Mail 13ms
+234  ✓ tests/unit/services/roleAssets/roleWakePreflight.test.ts > checkpoint commit for Checked the schedule. 3ms
+236  Test Files  6 passed (6)
+237       Tests  212 passed (212)
+~~~
+
+### Acceptance self-check
+
+`r1-build` ran npm run build:renderer. `r1-check` ran typecheck, ESLint on all nine PR TypeScript files, both ratchets, snapshot sync and receipt path resolution. No drift. Receipt generation stays with the queue.
+
+~~~text
+366 ✓ built in 27.78s
+~~~
+
+~~~text
+1 npm run typecheck
+4 > node node_modules/typescript7/bin/tsc --noEmit
+6 exit=0
+7 npx eslint src/host/prompts/roleWakeReplyLanguage.ts src/host/services/roleAssets/roleFirstWake.ts src/host/services/roleAssets/roleProactivity.ts src/host/services/roleAssets/roleWakeFindWork.ts src/host/services/roleAssets/roleWakePreflight.ts tests/unit/services/roleAssets/roleFirstWake.test.ts tests/unit/services/roleAssets/roleProactivity.test.ts tests/unit/services/roleAssets/roleWakeFindWork.test.ts tests/unit/services/roleAssets/roleWakePreflight.test.ts
+8 exit=0
+9 node scripts/host-chinese-error-ratchet.mjs
+13 [host-chinese-error-ratchet] ✓ 低于基线 8 个；由队列基线单统一处理，单卡未删中文 error 文案时不要改动基线
+14 exit=0
+15 node scripts/attention-budget-ratchet.mjs
+19 [attention-budget-ratchet] ✓ 注入点计数、无守卫静态总量与语音固定开销均未超基线
+20 exit=0
+21 npm run -s check:snapshot-replay-sync
+22 [snapshot-replay-sync-gate] ✓ 快照基线与模型可见行为面同步（base=e720f6fbe8，敏感变更 1 个，快照变更 1 个（渲染 0，持久 0），用例 8 条，三层旁路 write-file 齐全）
+23 exit=0
+24 npx tsx scripts/check-prompt-gate-evidence.ts --receipt-path
+25 docs/eval/prompt-receipts/04d0cab52c941091169c130ce848740b44d1059c4877ea345228b7d8caf19136.json
+26 exit=0
+~~~
+
+### Directory failure and isolated retry
+
+The mini runner was unavailable. Direct Vitest covered the requested directories including all named files. `r1-dirs` ran `npx vitest run --maxWorkers=2 tests/unit/services/roleAssets tests/unit/prompts tests/unit/ipc`. One unrelated shell ledger assertion failed as in lines 116–130.
+
+~~~text
+141  FAIL  tests/unit/ipc/taskIpc.backgroundShell.test.ts > task.ipc — real background Bash row stop > real bashModule background exit 3 reaches the ledger as failed
+142 AssertionError: expected { …(24) } to match object { status: 'failed', …(1) }
+154 -       "size": 0,
+155 +       "size": undefined,
+162  ❯ tests/unit/ipc/taskIpc.backgroundShell.test.ts:134:17
+173  Test Files  1 failed | 218 passed (219)
+174       Tests  1 failed | 2721 passed | 6 skipped (2728)
+~~~
+
+`r1-single` ran `npx vitest run tests/unit/ipc/taskIpc.backgroundShell.test.ts` unchanged.
+
+~~~text
+8  Test Files  1 passed (1)
+9       Tests  3 passed (3)
+~~~
+
+`r1-repeat` repeated the same three directories with --maxWorkers=3. Counts overlap the targeted run.
+
+~~~text
+137  Test Files  219 passed (219)
+138       Tests  2722 passed | 6 skipped (2728)
+~~~
+
+### Pending downstream
+
+The prescribed resolveAnswerSideRoot probe ran once at the tested tip and printed `MISSING`.
+
+~~~text
+NOT_RUN gates:fast / private-inputs / mini
+~~~
+
+Downstream fast gate on the delivered HEAD, prompt receipt, collector binding and final CI remain pending. CI only establishes the checks actually run by its jobs. G1 and G2 still require the configured mini.
