@@ -60,6 +60,9 @@ vi.mock('../../../../src/host/task/TaskManager', () => ({
 import { recordBackgroundTaskStopNote } from '../../../../src/host/services/commandCenter/backgroundTaskStopNote';
 import { projectTerminalResult } from '../../../../src/host/services/commandCenter/terminalResultProjection';
 import type { SessionCommandTask } from '../../../../src/host/services/commandCenter/sessionCommandCenter';
+import { resolveBackgroundRunTerminal } from '../../../../src/host/task/backgroundRunOutcome';
+import type { Message } from '../../../../src/shared/contract';
+import { HostReasonCode } from '../../../../src/shared/contract/permission';
 import { createWorkspaceScope } from '../../../../src/host/runtime/workspaceScope';
 
 function makeTask(overrides: Partial<SessionCommandTask> = {}): SessionCommandTask {
@@ -220,6 +223,39 @@ describe('closing line of a background task whose file write was declined', () =
     ['zh', '你拒绝了修改文件「a.md」。这一步没有执行，因此没有修改。', '', '「Report」：你拒绝了修改文件「a.md」。这一步没有执行，因此没有修改。'],
   ] as const)('%s: shows the declined file first, then the first line of the wrap-up', async (locale, receipt, wrapUp, expected) => {
     expect(await close(locale, { conclusion: `${receipt}\n${wrapUp}` })).toBe(expected);
+  });
+
+  it.each([
+    ['en', 'You declined the request to write files. <think>internal</think>**Reading** worked.\nSecond line.',
+      '"Report": You declined the request to write files. Reading worked.'],
+    ['zh', '你拒绝了写入文件，<tool_call>{"name":"Write"}</tool_call>**周报**已读完。\n第二行。', '「Report」：你拒绝了写入文件，周报已读完。'],
+  ] as const)('%s: a wrap-up that only opens like the host receipt is still cleaned and cut to one line', async (locale, conclusion, expected) => {
+    expect(await close(locale, { conclusion })).toBe(expected);
+  });
+
+  it.each([
+    ['en', 'Both files were saved.', 'Saved “a.md”. You declined the request to write “b.md”. That step did not run, so it wrote nothing.'],
+    ['zh', '两份都已保存。', '已保存「a.md」。 你拒绝了写入文件「b.md」。这一步没有执行，因此没有写入。'],
+  ] as const)('%s: the result row of a completed task names the declined file, not the false claim', async (locale, claim, expected) => {
+    const call = (id: string, file: string): Message => ({
+      id: `call-${id}`, role: 'assistant', content: '', timestamp: 1, toolCalls: [{ id, name: 'Write', arguments: { file_path: file } }],
+    });
+    // The real tool registry resolves which argument names the file.
+    const terminal = resolveBackgroundRunTerminal({
+      messages: [call('w1', '/outside/a.md'), call('w2', '/outside/b.md'), { id: 'results', role: 'tool', content: '', timestamp: 2, toolResults: [
+        { toolCallId: 'w1', success: true },
+        { toolCallId: 'w2', success: false, metadata: {
+          hostReason: { code: HostReasonCode.PermissionDeniedByUser }, executionStarted: false, denialSource: 'user',
+        } },
+      ] }],
+      finalText: claim, artifactCount: 1, workingDirectory: '/ws', locale,
+    });
+    if (terminal.type !== 'task_completed') throw new Error(`unexpected ${terminal.type}`);
+    harness.locale = locale;
+    await projectTerminalResult(makeTask({ detail: terminal.data.conclusion, resultText: terminal.data.conclusion }), 'completed');
+    const content = harness.messages.find((row) => row.id === 'session-task-result-task-1')?.content.replace(/\s+/g, ' ');
+    expect(content).toContain(expected);
+    expect(content).not.toContain(claim);
   });
 
   it('keeps a wrap-up without a host receipt, and a manual stop, as they were', async () => {

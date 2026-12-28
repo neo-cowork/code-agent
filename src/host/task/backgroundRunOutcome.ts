@@ -5,9 +5,11 @@
 // 没有标记 = 不下结论，沿用原判决；绝不因为「没写标记」默认成完成，也不从措辞里猜。
 // ============================================================================
 
+import { homedir } from 'node:os';
+import { basename, dirname, resolve } from 'node:path';
 import type { Message, ToolCall, ToolResult } from '../../shared/contract';
 import { HostReasonCode } from '../../shared/contract/permission';
-import { DECLINED_COMMAND_RECEIPT, DECLINED_FILE_RECEIPT, SESSION_TASK_UNVERIFIED_REPORT_LEAD } from '../../shared/i18n/sessionTaskClosingCopy';
+import { DECLINED_COMMAND_RECEIPT, DECLINED_FILE_RECEIPT, SAVED_FILE_RECEIPT, SESSION_TASK_UNVERIFIED_REPORT_LEAD } from '../../shared/i18n/sessionTaskClosingCopy';
 import type { TaskOutcome } from '../../shared/contract/backgroundTask';
 import { stripCardToolCallMarkup } from '../../shared/modelMarkupStrip';
 import { matchRawExecutionDetails } from '../../shared/replyEgressLeakDetect';
@@ -19,6 +21,7 @@ import {
   type SessionTaskDeliveryFailure,
   type SessionTaskResultStatusWordLocale,
 } from '../../shared/constants/sessionCommandCenter';
+import { isPlanningBookkeepingToolName } from '../../shared/utils/planningToolNames';
 import { withAutomationPromptTimeoutHint } from '../../shared/i18n/sessionTaskSlot';
 import { BROWSER_TAKEOVER_TASK_COPY } from '../../shared/i18n/browserTakeoverTask';
 import { resolveBrowserTakeoverTaskHandoff } from '../services/commandCenter/browserTakeoverTaskHandoff';
@@ -208,28 +211,49 @@ function changedFile(call: ToolCall): { path: string; kind: 'write' | 'edit' } |
 }
 
 /**
- * One line naming every file step the user declined, matched by call id. The helper's wrap-up may only say
- * that nothing was saved. A file written after all is left out.
+ * What the user declined and what was saved, matched by call id. The helper's wrap-up may only say that nothing
+ * was saved, or claim that everything was. A file saved after all is not declined, however its path was written.
  */
-function declinedFileReceipt(messages: readonly Message[], locale: SessionTaskResultStatusWordLocale): string | undefined {
+function fileStepReceipts(
+  messages: readonly Message[],
+  workingDirectory: string | undefined,
+  locale: SessionTaskResultStatusWordLocale,
+): { declined?: string; saved?: string; otherDelivery: boolean } {
   const calls = new Map<string, ToolCall>();
   const declined = new Map<string, 'write' | 'edit'>();
+  const saved = new Set<string>();
+  let otherDelivery = false;
   for (const message of messages) {
     for (const call of message.toolCalls ?? []) calls.set(call.id, call);
     for (const result of message.toolResults ?? []) {
       const call = calls.get(result.toolCallId);
       const file = call && changedFile(call);
-      if (!file) continue;
-      if (result.success) declined.delete(file.path);
-      else if (declinedBeforeExecution(result)) declined.set(file.path, file.kind);
+      if (!file) {
+        // An event, a reminder or a draft: only the helper's account can tell the user about it. Folder access delivers nothing.
+        otherDelivery ||= Boolean(call && result.success && call.name !== 'request_directory' && !isPlanningBookkeepingToolName(call.name)
+          && getToolResolver().getDefinition(call.name)?.permissionLevel === 'write');
+        continue;
+      }
+      const target = resolve(workingDirectory ?? '', file.path.replace(/^~(?=\/|$)/, homedir()));
+      if (result.success) {
+        saved.add(target);
+        declined.delete(target);
+      } else if (declinedBeforeExecution(result)) declined.set(target, file.kind);
     }
   }
+  const targets = [...new Set([...saved, ...declined.keys()])];
+  // Two files of the same name are told apart by their folder. No full path reaches the user.
+  const name = (target: string) => (targets.some((other) => other !== target && basename(other) === basename(target))
+    ? `…/${basename(dirname(target))}/${basename(target)}` : basename(target)).replace(/\s+/g, ' ');
   const lines = (['write', 'edit'] as const).flatMap((kind) => {
-    const names = [...declined].filter(([, declinedKind]) => declinedKind === kind)
-      .map(([path]) => (path.split(/[\\/]/).filter(Boolean).pop() ?? path).replace(/\s+/g, ' '));
-    return names.length ? [DECLINED_FILE_RECEIPT[locale](kind, [...new Set(names)])] : [];
+    const files = [...declined].filter(([, declinedKind]) => declinedKind === kind).map(([target]) => name(target));
+    return files.length ? [DECLINED_FILE_RECEIPT[locale](kind, files)] : [];
   });
-  return lines.length ? lines.join(locale === 'zh' ? '' : ' ') : undefined;
+  return {
+    ...(lines.length ? { declined: lines.join(locale === 'zh' ? '' : ' ') } : {}),
+    ...(saved.size ? { saved: SAVED_FILE_RECEIPT[locale]([...saved].map(name)) } : {}),
+    otherDelivery,
+  };
 }
 
 function allCommandsDeclinedBeforeExecution(messages: readonly Message[]): boolean {
@@ -314,7 +338,8 @@ export function resolveBackgroundRunTerminal(input: {
   if (!handback && deliveryFailure === 'mail_send_blocked') {
     return { type: 'task_error', data: { ...desktopField, error: describeMailSendBlocked(messages, locale), verdict: deliveryFailure } };
   }
-  const fileReceipt = declinedFileReceipt(messages, locale);
+  const fileSteps = fileStepReceipts(messages, input.workingDirectory, locale);
+  const fileReceipt = fileSteps.declined;
   if (deliveryFailure === 'user_denied') {
     // The host's receipt comes first, on its own line: the wrap-up alone may never say that the user declined.
     const withFileReceipt = (note?: string) => [fileReceipt, note].filter(Boolean).join('\n');
@@ -337,6 +362,13 @@ export function resolveBackgroundRunTerminal(input: {
   }
   const reportedNotDone = outcome && outcome.status !== 'done' ? outcome.status : undefined;
   if (!deliveryFailure && !reportedNotDone && sharedConclusion.status !== 'error') {
+    if (fileReceipt) {
+      // Something was delivered, so the task still completes with it. The helper reported no open step although the
+      // user declined one, so what the receipts show replaces its account, or leads it when other work needs telling.
+      return { type: 'task_completed', data: { ...reportField, ...desktopField,
+        conclusion: [handback?.receipt, fileSteps.saved, fileReceipt, fileSteps.otherDelivery ? text || markerNote : undefined].filter(Boolean).join('\n\n'),
+        ...(outcome ? { outcome: { status: outcome.status } } : {}) } };
+    }
     // 真机见过命令没跑、整段输出是编的还自称 done（写在正文里、写在标记里都有）。收尾前已退回重做过一次；
     // 按材料写报告这类任务本来就不用动手，所以内容照给、标明没核实。
     const account = text || markerNote || outcome?.reason;

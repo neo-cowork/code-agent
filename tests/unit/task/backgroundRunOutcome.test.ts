@@ -4,16 +4,17 @@ import { HostReasonCode } from '../../../src/shared/contract/permission';
 
 // The real schemas say which argument names the file, so a renamed argument fails here too.
 vi.mock('../../../src/host/tools/dispatch/toolResolver', async () => {
-  const [{ writeSchema }, { multiEditSchema }, { appendSchema }, { libraryAddSchema }, { readSchema }] = await Promise.all([
+  const [{ writeSchema }, { multiEditSchema }, { appendSchema }, { libraryAddSchema }, { readSchema }, { calendarCreateEventSchema }] = await Promise.all([
     import('../../../src/host/tools/modules/file/write.schema'),
     import('../../../src/host/tools/modules/file/multiEdit.schema'),
     import('../../../src/host/tools/modules/file/append.schema'),
     import('../../../src/host/tools/modules/file/libraryAdd.schema'),
     import('../../../src/host/tools/modules/file/read.schema'),
+    import('../../../src/host/tools/modules/connectors/calendarCreateEvent.schema'),
   ]);
   const definitions: Record<string, unknown> = {
     bash: { permissionLevel: 'execute' }, write: writeSchema, edit: multiEditSchema, append: appendSchema,
-    library_add: libraryAddSchema, read: readSchema,
+    library_add: libraryAddSchema, read: readSchema, calendar_create_event: calendarCreateEventSchema,
   };
   return { getToolResolver: () => ({ getDefinition: (name: string) => definitions[name.toLowerCase()] }) };
 });
@@ -295,8 +296,8 @@ describe('a declined file step is named from its own receipt', () => {
     }] },
     { id: `result-${index}`, role: 'tool' as const, content: '', timestamp: index, toolResults: [{ toolCallId: id, ...results[outcome] }] },
   ]);
-  const settle = (list: Step[], finalText: string, locale: 'zh' | 'en' = 'en') => resolveBackgroundRunTerminal({
-    messages: steps(list), finalText, artifactCount: 0, workingDirectory: undefined, locale,
+  const settle = (list: Step[], finalText: string, locale: 'zh' | 'en' = 'en', artifactCount = 0) => resolveBackgroundRunTerminal({
+    messages: steps(list), finalText, artifactCount, workingDirectory: '/ws', locale,
   });
 
   // The wrap-up is the exact sentence from the real run where the user could not tell that the write was declined.
@@ -342,6 +343,7 @@ describe('a declined file step is named from its own receipt', () => {
     ['a declined library import', [['l1', 'library_add', '/outside/a.md', 'declined']]],
     ['a declined command', [['c1', 'Bash', 'touch /outside/a.md', 'declined']]],
     ['a write approved on the second card', [['w1', 'Write', '/outside/a.md', 'declined'], ['w2', 'Write', '/outside/a.md', 'ok']]],
+    ['a retry that spells the same path differently', [['w1', 'Write', '/ws/notes/a.md', 'declined'], ['w2', 'Write', './notes/a.md', 'ok']]],
   ] as Array<[string, Step[]]>)('never says a file write was declined after %s', (_label, list) => {
     for (const status of ['done', 'partial', 'failed']) {
       expect(JSON.stringify(settle(list, `${M}{"status":"${status}"}\nWrap-up.`))).not.toContain('declined the request to');
@@ -357,5 +359,41 @@ describe('a declined file step is named from its own receipt', () => {
     expect(result.data).toHaveProperty('error', 'This background task is only partly done: the second file is missing. '
       + 'Add what is missing and I can pick it up again. '
       + 'You declined the request to write “b.md”. That step did not run, so it wrote nothing.');
+  });
+
+  const SAVED_THEN_DECLINED: Step[] = [['w1', 'Write', '/outside/a.md', 'ok'], ['w2', 'Write', '/outside/b.md', 'declined']];
+  it.each([
+    ['en', `${M}{"status":"done","reason":"Both files were saved."}\nBoth files were saved.`],
+    ['en', 'Both files were saved.'],
+    ['zh', `${M}{"status":"done","reason":"两份都已保存。"}\n两份都已保存。`],
+    ['zh', '两份都已保存。'],
+  ] as const)('%s: a claim that everything was saved gives way to the receipts (%s)', (locale, finalText) => {
+    for (const artifactCount of [0, 1]) {
+      const result = settle(SAVED_THEN_DECLINED, finalText, locale, artifactCount);
+      expect(result.type).toBe('task_completed');
+      expect(result.data).toHaveProperty('conclusion', locale === 'en'
+        ? 'Saved “a.md”.\n\nYou declined the request to write “b.md”. That step did not run, so it wrote nothing.'
+        : '已保存「a.md」。\n\n你拒绝了写入文件「b.md」。这一步没有执行，因此没有写入。');
+      expect(JSON.stringify(result)).not.toMatch(/Both files|两份都/);
+    }
+  });
+
+  it('leaves a genuine success and its account alone', () => {
+    const list: Step[] = [['w1', 'Write', '/outside/a.md', 'ok'], ['w2', 'Write', '/outside/b.md', 'ok']];
+    expect(settle(list, `${M}{"status":"done"}\nBoth files were saved.`)).toEqual({
+      type: 'task_completed', data: { conclusion: 'Both files were saved.', outcome: { status: 'done' } },
+    });
+  });
+
+  it('tells two files of the same name apart by folder', () => {
+    const list: Step[] = [['w1', 'Write', '/outside/summary.md', 'declined'], ['w2', 'Write', 'summary.md', 'ok']];
+    expect(settle(list, 'Saved.').data).toHaveProperty('conclusion',
+      'Saved “…/ws/summary.md”.\n\nYou declined the request to write “…/outside/summary.md”. That step did not run, so it wrote nothing.');
+  });
+
+  it('keeps the account of other finished work after the receipt', () => {
+    const list: Step[] = [['e1', 'calendar_create_event', '', 'ok'], ['w1', 'Write', '/outside/b.md', 'declined']];
+    expect(settle(list, `${M}{"status":"done"}\nThe review is on your calendar.`).data).toHaveProperty('conclusion',
+      'You declined the request to write “b.md”. That step did not run, so it wrote nothing.\n\nThe review is on your calendar.');
   });
 });

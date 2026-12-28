@@ -106,11 +106,12 @@ function formatDeclinedClosingLine(raw: string | undefined): string | undefined 
   return undefined;
 }
 
-/** The host's line about a declined file stays verbatim and first; the helper's wrap-up keeps what it did finish. */
-function declinedClosing(conclusion: string | undefined, locale: ReturnType<typeof resolveLocale>): string | undefined {
-  const [first = '', ...rest] = conclusion?.split('\n') ?? [];
+/** The host's line about a declined file comes first and keeps the file name as is; the helper's wrap-up says what it did finish. */
+function declinedClosing(conclusion: string | undefined): string | undefined {
+  const [first = '', ...rest] = conclusion?.split(/\r?\n/) ?? [];
   if (!isDeclinedFileReceipt(first)) return formatDeclinedClosingLine(conclusion);
-  return [first, formatDeclinedClosingLine(rest.join('\n'))].filter(Boolean).join(locale === 'zh' ? '' : ' ');
+  return [stripCardToolCallMarkup(first), formatDeclinedClosingLine(rest.join('\n'))].filter(Boolean)
+    .join(first.endsWith('。') ? '' : ' ');
 }
 
 /**
@@ -182,7 +183,7 @@ export async function projectTerminalResult(
     const locale = resolveLocale();
     const declined = isSessionTaskUserDeniedDetail(task.detail);
     const closing = declined
-      ? (declinedClosing(task.conclusion, locale) ?? formatSessionTaskUserDenied(locale))
+      ? (declinedClosing(task.conclusion) ?? formatSessionTaskUserDenied(locale))
       : formatSessionTaskCancelledClosing(locale);
     await recordBackgroundTaskStopNote(
       task.sessionId,
