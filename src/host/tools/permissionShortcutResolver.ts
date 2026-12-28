@@ -53,8 +53,8 @@ const force = [
 ] as const;
 
 const blockers = {
-  nlPreapproved: preapproval,
-  preApproved: [...preapproval, 'scheduleWriteGrantRequired'],
+  nlPreapproved: [...preapproval, 'parkedWriteReissue'],
+  preApproved: [...preapproval, 'scheduleWriteGrantRequired', 'parkedWriteReissue'],
   topologyAsk: ['topologyOnly'],
   topologyProbe: [...probe, 'unattendedSession'],
   command,
@@ -81,19 +81,19 @@ const blockers = {
   // Approval requires both an applicable trigger and a failed/absent shortcut.
   approvalTrigger: ['requiresPermission', 'fullAccessReason', 'scheduleWriteGrantRequired',
     'readArgumentForcesClassification', 'cuaAppGrantForcesClassification', 'peerOriginForcesConfirmation',
-    'launderRetryForcesAsk', 'guardFabricAskRule', 'guardProtectedRead', 'nlForcesAsk'],
+    'launderRetryForcesAsk', 'guardFabricAskRule', 'guardProtectedRead', 'nlForcesAsk', 'parkedWriteReissue'],
   approvalEntry: ['scheduleWriteGrantRequired', 'commandAnalysisFailedReason', 'forcePermissionHandler',
     'writeWithoutWorkspaceAuthority', 'guardFabricForcesApproval', 'actionForcesConfirmation',
     'policyForcesConfirmation', 'unresolvedWriteTargetForcesAsk', 'boundaryViolation',
     'readOnlyForcesConfirmation', 'shellDesktopAutomation', 'consequenceForcesClassification',
     'argumentForcesClassification', 'peerOriginForcesConfirmation', 'launderRetryForcesAsk',
-    'nlForcesAsk', 'noShortcut'],
+    'nlForcesAsk', 'parkedWriteReissue', 'noShortcut'],
   classifier: ['scheduleWriteGrantRequired', 'forcePermissionHandler', 'actionForcesConfirmation',
-    'guardFabricForcesApproval', 'computerApp', 'nlForcesAsk'],
-  parked: exceptBoundary,
-  preAsk: [...exceptBoundary, 'boundaryAskForcesConfirmation'],
-  forceConfirm: [...force, 'boundaryAskForcesConfirmation'],
-  boundaryOnly: [...force, 'peerOriginForcesConfirmation'],
+    'guardFabricForcesApproval', 'computerApp', 'nlForcesAsk', 'parkedWriteReissue'],
+  parked: [...exceptBoundary, 'parkedWriteReissue'],
+  preAsk: [...exceptBoundary, 'boundaryAskForcesConfirmation', 'parkedWriteReissue'],
+  forceConfirm: [...force, 'boundaryAskForcesConfirmation', 'parkedWriteReissue'],
+  boundaryOnly: [...force, 'peerOriginForcesConfirmation', 'parkedWriteReissue'],
 } as const;
 
 type Shortcut = keyof typeof blockers;
@@ -102,7 +102,8 @@ type Derived = 'topologyOnly' | 'guardFabricAskRule' | 'guardProtectedRead';
 
 // Require late inputs only at sites where they exist (e.g. after classification).
 type Inputs<K extends Shortcut> = PermissionEscalations
-  & Record<Exclude<(typeof blockers)[K][number], Derived>, boolean>
+  & Record<Exclude<(typeof blockers)[K][number], Derived | 'parkedWriteReissue'>, boolean>
+  & { parkedWriteReissue?: boolean }
   & { protectedConnectorRead: boolean };
 
 export function resolvePermissionShortcut<K extends Shortcut>(shortcut: K, inputs: Inputs<K>) {

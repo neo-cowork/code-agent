@@ -1,3 +1,4 @@
+import { registerEarlyForegroundCases } from './voiceEarlyForegroundCases';
 import { registerEarlyPartialReplayCases } from './voiceEarlyPartialReplayCases';
 import { registerAppStopCases } from './voiceAppStopCases';
 import { registerVoiceWebOpenCases } from './voiceWebOpenCases';
@@ -28,6 +29,8 @@ const harness = vi.hoisted(() => ({
   permissionBehavior: 'deny' as 'allow' | 'deny' | 'pending',
   pendingPermissionResolvers: [] as Array<(result: PermissionAskResult) => void>,
   launch: null as null | ((name: string) => ToolExecutionResult),
+  frontFails: false,
+  listApps: vi.fn(),
   toolExecutionDelayMs: 80,
   cuaLaunchRegistered: true,
   legacyComputerRegistered: true,
@@ -65,11 +68,25 @@ function makeToolDefinitions(): Record<string, FakeToolEntry> {
     }
     const endedAt = Date.now();
     harness.toolCalls.push({ toolName, params: { ...params }, startedAt, endedAt });
-    if (harness.launch && toolName === 'mcp__cua-driver__launch_app') return harness.launch(String(params.name));
+    if (toolName === 'mcp__cua-driver__launch_app') {
+      return harness.launch?.(String(params.name)) ?? {
+        success: true, output: 'Launched',
+        metadata: { mcpStructuredContent: { pid: 417, windows: [{ window_id: 12 }], window_ready: true } },
+      };
+    }
+    if (toolName === 'mcp__cua-driver__bring_to_front' && harness.frontFails) return { success: false, error: 'failed' };
     return { success: true, output: `Executed ${toolName}` };
   };
   const defs: Record<string, FakeToolEntry> = {};
   if (harness.cuaLaunchRegistered) {
+    defs['mcp__cua-driver__bring_to_front'] = {
+      name: 'mcp__cua-driver__bring_to_front', description: 'Activate a window',
+      requiresPermission: true, permissionLevel: 'write', outputSchema: { type: 'string' },
+      inputSchema: {
+        type: 'object', properties: { pid: { type: 'integer' }, window_id: { type: 'integer' } }, required: ['pid'],
+      },
+      execute: execute('mcp__cua-driver__bring_to_front'),
+    };
     defs['mcp__cua-driver__launch_app'] = {
       name: 'mcp__cua-driver__launch_app',
       description: 'Launch an application via cua-driver',
@@ -143,6 +160,8 @@ vi.mock('../../src/host/tools/dispatch/toolResolver', () => ({
     },
   }),
 }));
+
+vi.mock('../../src/host/mcp/mcpClient', () => ({ getMCPClient: () => ({ callTool: harness.listApps }) }));
 
 vi.mock('../../src/host/model/providers/typesafeProvider', () => ({
   resolveJevRoute: () => (harness.jevRouteAvailable
@@ -471,6 +490,11 @@ describe('Voice early first-step open (production path)', () => {
     harness.jevResponder = null;
     harness.jevRouteAvailable = true;
     harness.permissionBehavior = 'deny';
+    harness.launch = null;
+    harness.frontFails = false;
+    harness.listApps.mockReset().mockImplementation(async (_id, _server, tool) => ({
+      success: tool === 'list_apps', metadata: { mcpStructuredContent: { apps: [{ pid: 417, name: 'Calculator', bundle_id: 'com.apple.calculator' }] } },
+    }));
     harness.toolExecutionDelayMs = 80;
     harness.cuaLaunchRegistered = true;
     harness.legacyComputerRegistered = true;
@@ -523,6 +547,7 @@ describe('Voice early first-step open (production path)', () => {
     return { ws, onEvent: harness.lastOnEvent!, onToolCall: harness.lastOnToolCall! };
   }
 
+  registerEarlyForegroundCases(harness, startCall, () => mintAppGrantSession(SESSION_ID, { name: 'Calculator' }, EPOCH), endActiveVoiceSession);
   registerEarlyPartialReplayCases(harness, startCall, name => mintAppGrantSession(SESSION_ID, { name }, EPOCH));
   registerAppStopCases(harness, startCall, name => mintAppGrantSession(SESSION_ID, { name }, EPOCH));
   registerVoiceWebOpenCases(harness, startCall);
@@ -1005,7 +1030,7 @@ describe('Voice early first-step open (production path)', () => {
 
     onEvent({ type: 'speech.started', candidateId: 'utt-cu-1' });
     vi.advanceTimersByTime(250);
-    onEvent({ type: 'user.transcript', text: 'Open Calculator', done: false, candidateId: 'utt-cu-1', itemId: 'turn-cu-1' });
+    onEvent({ type: 'user.transcript', text: 'Open Calculator in the foreground', done: false, candidateId: 'utt-cu-1', itemId: 'turn-cu-1' });
     await vi.advanceTimersByTimeAsync(80);
     await flushMicrotasks();
 

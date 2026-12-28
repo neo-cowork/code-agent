@@ -61,8 +61,6 @@ import { getDeferredToolsSummary } from '../../../tools/dispatch/toolDefinitions
 import { getCheckpointWriterService } from '../../checkpointWriterService';
 import { estimateModelMessageTokens, estimateTokens } from '../../../context/tokenOptimizer';
 import { CompressionState } from '../../../context/compressionState';
-import { getContextInterventionState } from '../../../context/contextInterventionState';
-import { applyInterventionsToMessages } from '../../../context/contextInterventionHelpers';
 import { getContextEventLedger } from '../../../context/contextEventLedger';
 import { getSystemPromptCache } from '../../../telemetry/systemPromptCache';
 import { applyProviderVariant } from '../../../prompts/providerVariants';
@@ -92,13 +90,11 @@ import {
   REQUIRED_REPAIR_TRIM_CANDIDATES,
 } from './promptBudget';
 import { buildSpaceContextPrompt } from '../../../prompts/spaceContextPrompt';
-import { getConfigService } from '../../../services/core/configService';
 import { IPC_CHANNELS } from '../../../../shared/ipc';
 import type { AgentNoticeEvent } from '../../../../shared/ipc/handlers';
-import { applyHistoricalImageBudget } from './imageBudget';
-import { projectReadTranscriptEntries } from '../../../context/readResultProjection';
 import { getRuntimeAssemblyCache } from './runtimeAssemblyCache';
 import { projectContextRecovery } from './inferenceContextRecovery';
+import { buildInterventionAdjustedEntries, projectRequestEntries } from './transcriptProjection';
 import { flattenTransparentImagesInModelMessages } from '../../../services/media/visionImageAlpha';
 import { applyAutoHandoffOriginalRecall, canUseOriginalRecallForRun, recallAnswerReminder } from './handoffOriginalRecall';
 
@@ -133,14 +129,6 @@ interface DynamicPromptParts {
 
 function getLastUserMessage(ctx: ContextAssemblyCtx): Message | undefined {
   return [...ctx.runtime.messages].reverse().find((message) => message.role === 'user');
-}
-
-function readImageBudgetLocale(): 'zh' | 'en' {
-  try {
-    return getConfigService().getSettings().ui.language === 'en' ? 'en' : 'zh';
-  } catch {
-    return 'zh';
-  }
 }
 
 async function broadcastImageBudgetNotice(event: AgentNoticeEvent): Promise<void> {
@@ -855,8 +843,6 @@ export async function buildModelMessages(ctx: ContextAssemblyCtx): Promise<Model
   });
   modelMessageSourceIds.push('__system_prompt__');
 
-  const interventionState = getContextInterventionState();
-  const effectiveInterventions = interventionState.getEffectiveSnapshot(ctx.runtime.sessionId, ctx.runtime.agentId);
   // 当前 run 的模型面 user 内容只投影进最终请求，历史/落库仍保留展示面原话。
   // 不能直接改 ctx.messages：telemetry backfill、renderer、checkpoint 都依赖原话语义。
   const modelFacingUserMessage = ctx.runtime.turn.modelFacingUserMessage;
@@ -868,17 +854,8 @@ export async function buildModelMessages(ctx: ContextAssemblyCtx): Promise<Model
           ? { ...message, content: modelFacingUserMessage.content }
           : message)
     : history);
-  const transcriptEntries = ctx.buildContextTranscriptEntries(transcriptMessages);
-  const transcriptInterventions = ctx.mapInterventionsToTranscriptEntries(
-    effectiveInterventions,
-    transcriptEntries,
-  );
-  const excludedTranscriptIds = new Set(transcriptInterventions.excluded);
-  const interventionAdjustedEntries = applyInterventionsToMessages(
-    transcriptEntries.filter((entry) => !excludedTranscriptIds.has(entry.id)),
-    transcriptInterventions,
-    transcriptEntries,
-  );
+  const { entries: interventionAdjustedEntries, interventions: transcriptInterventions } =
+    buildInterventionAdjustedEntries(ctx, transcriptMessages);
 
   // Keep the unprojected transcript through compression. A duplicate Read
   // receipt may refer to an earlier result, so projection must run only after
@@ -1010,14 +987,7 @@ export async function buildModelMessages(ctx: ContextAssemblyCtx): Promise<Model
   contextApiView = applyArchiveHydration(contextApiView, ctx.runtime.contextHealth.compressionState, ctx.runtime.sessionId);
   // Project duplicate Read output only after compression. The transcript and
   // persisted tool results remain unchanged for UI, audit, and callers.
-  contextApiView = projectReadTranscriptEntries(contextApiView);
-
-  const currentUserMessageId = getLastUserMessage(ctx)?.id;
-  const imageBudgetResult = applyHistoricalImageBudget(contextApiView, {
-    modelConfig: ctx.runtime.modelConfig,
-    currentUserMessageId,
-    locale: readImageBudgetLocale(),
-  });
+  const imageBudgetResult = projectRequestEntries(ctx, contextApiView);
   contextApiView = imageBudgetResult.entries;
   if (imageBudgetResult.omittedImages > 0) {
     logger.info('[ContextAssembly] Historical images omitted by request budget', {
@@ -1029,7 +999,7 @@ export async function buildModelMessages(ctx: ContextAssemblyCtx): Promise<Model
       currentImagesExceedBudget: imageBudgetResult.currentImagesExceedBudget,
     });
     const cache = getRuntimeAssemblyCache(ctx);
-    const noticeKey = `${currentUserMessageId ?? ''}:${imageBudgetResult.family}:${imageBudgetResult.omittedImages}`;
+    const noticeKey = `${getLastUserMessage(ctx)?.id ?? ''}:${imageBudgetResult.family}:${imageBudgetResult.omittedImages}`;
     if (cache.imageBudgetNoticeKey !== noticeKey) {
       cache.imageBudgetNoticeKey = noticeKey;
       void broadcastImageBudgetNotice({
