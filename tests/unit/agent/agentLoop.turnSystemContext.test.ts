@@ -1,9 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { RuntimeContext } from '../../../src/host/agent/runtime/runtimeContext';
+import { carriesRoleText } from '../../../src/host/security/roleTextScope';
 
 const runtimeProbe = vi.hoisted(() => ({
   projectionDuringRun: undefined as RuntimeContext['turn']['modelFacingUserMessage'],
   inputDuringRun: undefined as string | undefined,
+  roleTextDuringRun: undefined as boolean | undefined,
   assistantReply: undefined as string | undefined,
   error: undefined as Error | undefined,
   interrupted: false,
@@ -23,6 +25,7 @@ vi.mock('../../../src/host/agent/runtime/conversationRuntime', () => ({
     async run(userMessage: string): Promise<void> {
       runtimeProbe.projectionDuringRun = this.ctx.turn.modelFacingUserMessage;
       runtimeProbe.inputDuringRun = userMessage;
+      runtimeProbe.roleTextDuringRun = carriesRoleText();
       if (runtimeProbe.error) throw runtimeProbe.error;
       if (runtimeProbe.assistantReply) {
         this.ctx.messages.push({
@@ -177,6 +180,16 @@ describe('AgentLoop turnSystemContext model-facing projection', () => {
 
     expect(roleMocks.buildRoleContextBlock).not.toHaveBeenCalled();
     expect(runtimeProbe.inputDuringRun).toBe(input);
+  });
+
+  it('runs a persistent role’s turn, and only that, as text shared records must not copy', async () => {
+    const run = (agentId: string) => createLoop([{ id: 'user-1', role: 'user', content: '继续', timestamp: 1 }], agentId).run('继续');
+    await run('explore');
+    expect(runtimeProbe.roleTextDuringRun).toBe(false);
+    roleMocks.persistentRoleId = '牧之';
+    await run('牧之');
+    expect(runtimeProbe.roleTextDuringRun).toBe(true);
+    expect(carriesRoleText()).toBe(false);
   });
 
   it('projects injected role assets for a CLI turn without a separate displayPrompt', async () => {
