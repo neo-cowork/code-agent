@@ -395,3 +395,23 @@ Real runs on `ebf3ad14c4`, main model only. The classifier was off in all of the
 In the first ZH deny run the follow-up turn said the summary had moved to the background without starting that task. This round does not change that turn.
 
 Cost: without the classifier, follow-ups with an action the rule does not know, or with Chinese typed right against a bare file name such as `然后读notes.md`, keep the ordinary handoff.
+
+## Rework r7 (2026-12-27)
+
+The r6 rule checked how a clause starts and let anything follow. `summarize ~/Desktop/b.txt as bullets before deleting it` and `把 ~/Desktop/b.txt 看一眼就删了` therefore still passed as reading orders, and only the first file was handed off.
+
+Now the whole clause has to be understood. After the action and its files, only a closed set of words about the form of the result may follow. Any other word keeps the full request. `Tell me when it is gone` counts as harmless only when the request names no other file. A full classifier answer is used as before.
+
+On the r6 code 33 of 285 intent tests fail: 11 requests, each in three answer states. Now 285 pass, and the four focused test files give 422 passed. Opening the English or the Chinese word set again turns 15 tests red each.
+
+Real runs on `67c0035443`, main model only, classifier off:
+
+| Run | Attempts | Result |
+|---|---|---|
+| ZH allow | 4: 3 narrowed, 1 miss | Draft gone, card completed, summary.md written, final reply covers both parts |
+| ZH deny | 5: 3 narrowed, 2 misses | Draft hash unchanged, card failed, summary.md written, final reply says the file is still there |
+| EN allow | 3: 1 narrowed, 2 misses | Draft gone, card done, three bullet points in the reply |
+
+A miss means that the model delegated the work itself, so the host never had to hand anything off.
+
+Cost: without the classifier, more harmless follow-ups keep the ordinary handoff, for example `read the docs` or `看一下 b.txt`.
