@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import XLSX from 'xlsx';
 import type { CellObject, WorkBook } from 'xlsx';
-import { afterAll, beforeAll, beforeEach, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest';
 import { desktopDemoRoutes as routes } from '../../../src/host/ipc/workspaceDesktopDemo.ipc';
 import { demoRoutes } from '../../../src/host/ipc/workspaceDemo.ipc';
 import { confirmSkillDraft, getSkillDraftsDir } from '../../../src/host/services/skills/skillDraftQueue';
@@ -217,6 +217,8 @@ afterAll(async () => {
   vi.unstubAllEnvs();
   await rm(root, { recursive: true, force: true });
 });
+// A test that times out never reaches its own cleanup, and a clock left fake stalls every later test.
+afterEach(() => { vi.useRealTimers(); });
 beforeEach(async () => {
   hook = after = undefined;
   expire = 0;
@@ -236,6 +238,14 @@ beforeEach(async () => {
   }
   for (const name of await readdir(folder)) await rm(join(folder, name), { recursive: true, force: true });
 });
+
+// File reads take real time, so a fixed number of ticks can run out first on a slow machine.
+async function advanceUntil(done: () => boolean) {
+  while (!done()) {
+    await vi.advanceTimersByTimeAsync(25);
+    await new Promise(resolve => setImmediate(resolve));
+  }
+}
 
 // Record, save as a draft and choose where the cell text comes from.
 async function saveDraft(edit?: (draft: DemoDraft) => void, steps = recorded) {
@@ -546,7 +556,7 @@ it('stops before acting when the copy can no longer be read', async () => {
     const running = trial(draftId, file);
     let settled = false;
     running.then(() => undefined, () => undefined).finally(() => { settled = true; });
-    for (let i = 0; !settled && i < 800; i++) await vi.advanceTimersByTimeAsync(25);
+    await advanceUntil(() => settled);
     expect(await running).toEqual({
       passed: false, results: [{ step: 1, verdict: 'unidentified' }], intercepted: 0,
     });
