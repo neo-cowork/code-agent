@@ -903,6 +903,8 @@ AssertionError: promise resolved "undefined" instead of rejecting
 - 冻结集 `tests/fixtures/f10-real-replies.json` 是夜跑留下的 38 份真实最终答复和三种读表返回，已去掉会话号和绝对路径。它们来自同一个模型，全部是正确答案，不能说明真实错误答复也已覆盖。
 - 旧用例全部保留。旧版通过、现在无法判定的，预期改成明确的「无法判定」。
 
-已知限制，不再加规则：「把上面的华东换成华北」「上面三个合计都少算了 1 万元」这类不带可核对数字的改口，以及「华东 3 月其实是 135,000 元」这类金额在原表里有、但安错了位置的附带句，仍会放行。以后只在夜跑出现新的真实写法时扩充。
+- 附带文字和代码块里的金额，归给它前面写出的区域和月份，和原表那一行一列对不上就是无法判定。
+
+已知限制，不再加规则：「把上面的华东换成华北」「上面三个合计都少算了 1 万元」这类不带可核对数字的改口仍会放行。以后只在夜跑出现新的真实写法时扩充。
 
 复验：`npx vitest run --maxWorkers=2 tests/unit/scripts/e2eCoreAttachmentFlow.test.ts`。证据档位：static-contract + hermetic-protocol + fault-injection。
