@@ -283,7 +283,7 @@ describe('background run marker parsing (via the terminal resolver)', () => {
 });
 
 describe('a declined file step is named from its own receipt', () => {
-  type Step = [id: string, tool: string, file: string, outcome: 'ok' | 'declined' | 'failed' | 'skipped' | 'deferred' | 'timeout' | 'slowSite' | 'noAccess'];
+  type Step = [id: string, tool: string, file: string, outcome: 'ok' | 'declined' | 'failed' | 'skipped' | 'deferred' | 'timeout' | 'slowSite' | 'noAccess' | 'handedBack' | 'recorded' | 'cached'];
   const results = {
     ok: { success: true },
     declined: { success: false, metadata: {
@@ -297,6 +297,12 @@ describe('a declined file step is named from its own receipt', () => {
     skipped: { success: false, metadata: {
       hostReason: { code: HostReasonCode.PermissionSkippedAfterUserDenial },
     } },
+    // As the host returns them: reported as successful, but the step itself never ran.
+    handedBack: { success: true, output: 'SENSITIVE_STEP_PAYMENT — I did NOT perform this step. The user chose to skip "Pay" (payment).',
+      metadata: { code: 'SENSITIVE_STEP_HANDBACK', outcome: 'skipped', executionStarted: false, sensitiveStepKind: 'payment' } },
+    recorded: { success: true, metadata: { code: 'OBSERVE_MODE_RECORDED', observeMode: true, executionStarted: false } },
+    // A read served from the cache did not run again either, but it did deliver.
+    cached: { success: true, metadata: { executionStarted: false } },
     // A later call of the same batch that the host never started.
     deferred: { success: false, metadata: { skipped: true, blocked: true, deferred: true, code: 'BATCH_TERMINATED' } },
   } as const;
@@ -524,16 +530,42 @@ describe('a declined file step is named from its own receipt', () => {
     it.each([
       ['en', 'Saved “a.md”. '], ['zh', '已保存「a.md」。'],
     ] as const)('%s: next to a step handed back to the user, other work is named from its receipts too', (locale, saved) => {
-      const handBack = steps([['p1', 'computer_use', '', 'ok']]);
-      handBack[1].toolResults = [{ toolCallId: 'p1', success: false, output: 'SENSITIVE_STEP_PAYMENT — I did NOT perform this step. The user chose to skip "Pay" (payment).',
-        metadata: { code: 'SENSITIVE_STEP_HANDBACK', outcome: 'skipped', executionStarted: false, sensitiveStepKind: 'payment' } }];
       const claim = { en: 'With your approval, I saved b.md.', zh: '经你批准，我已保存 b.md。' }[locale];
       const shown = JSON.stringify(resolveBackgroundRunTerminal({
-        messages: [...steps([DISK, SAVED, DECLINED]), ...handBack], finalText: partial(claim), artifactCount: 1, workingDirectory: '/ws', locale,
+        messages: steps([DISK, ['p0', 'mcp__cua-driver__click', '', 'failed'], SAVED, DECLINED, ['p1', 'mcp__cua-driver__click', '', 'handedBack']]),
+        finalText: partial(claim), artifactCount: 1, workingDirectory: '/ws', locale,
       }));
       expect(shown).toContain(`${saved}${RECEIPT[locale]}`);
       expect(shown).toContain({ en: '“c.md” could not be saved.', zh: '「c.md」保存失败。' }[locale]);
+      expect(shown).toContain('sensitiveStepReport');
+      // Handing a later click back to the user does not put the failed one right.
+      expect(shown).toMatch({ en: /“c\.md” could not be saved\. “[^”]+” did not work\./, zh: /「c\.md」保存失败。「[^」]+」失败。/ }[locale]);
       expect(shown).not.toContain(claim.slice(0, -1));
+    });
+
+    it.each([
+      ['en', '“Calendar: create an event” did not work.', 'Also finished'], ['zh', '「日历：创建日程」失败。', '另外已完成'],
+    ] as const)('%s: an action that was only recorded is not finished and puts nothing right', (locale, failure, finished) => {
+      const recorded: Step = ['e2', 'calendar_create_event', '', 'recorded'];
+      expect(JSON.stringify(settle([recorded, SAVED, DECLINED], partial(''), locale))).not.toContain(finished);
+      const shown = JSON.stringify(settle([['e1', 'calendar_create_event', '', 'failed'], recorded, SAVED, DECLINED], partial(''), locale));
+      expect(shown).toContain(failure);
+      expect(shown).not.toContain(finished);
+      expect(JSON.stringify(settle([['r1', 'Read', '/ws/report.md', 'cached'], DECLINED], partial(''), locale)))
+        .toContain({ en: 'Files read: “report.md”.', zh: '已读取「report.md」。' }[locale]);
+    });
+
+    it.each([
+      ['en', 'You also declined the request to read “x.md”.', 'You also declined “Run command”.'],
+      ['zh', '你还拒绝了读取「x.md」。', '你还拒绝了「运行命令」。'],
+    ] as const)('%s: a decline stays named until that same step went through after all', (locale, deniedRead, deniedCommand) => {
+      const read: Step = ['r0', 'Read', '/outside/x.md', 'declined'];
+      const command: Step = ['c0', 'Bash', 'touch x', 'declined'];
+      const shown = (list: Step[]) => JSON.stringify(settle([...list, DECLINED], partial(''), locale));
+      for (const tool of ['Write', 'Append', 'Edit']) expect(shown([read, ['w0', tool, '/outside/x.md', 'ok']])).toContain(deniedRead);
+      expect(shown([read, ['r2', 'Read', '/outside/x.md', 'ok']])).not.toContain(deniedRead);
+      expect(shown([command, ['c2', 'Bash', 'ls', 'ok']])).toContain(deniedCommand);
+      expect(shown([command, ['c2', 'Bash', 'touch x', 'ok']])).not.toContain(deniedCommand);
     });
 
     it('joins a declined write, a declined edit and a failure into one reason', () => {

@@ -232,7 +232,7 @@ function fileNames(targets: readonly string[]): (target: string) => string {
 }
 
 /** A step that failed or was declined, other than the declined file step itself. */
-interface OtherStep { tool: string; outcome: 'failed' | 'declined'; kind: (typeof OTHER_STEP_ORDER)[number][1]; target?: string; error: string }
+interface OtherStep { tool: string; outcome: 'failed' | 'declined'; kind: (typeof OTHER_STEP_ORDER)[number][1]; target?: string; request: string; error: string }
 
 // The only statements of the helper that are passed on: word for word, and next to a receipt that proves them. F is a file
 // name. Nothing else it says about files, approvals or causes is interpreted, because the receipts name every step themselves.
@@ -241,11 +241,14 @@ const PROVABLE: Partial<Record<string, RegExp>> = {
   'failed write': /^(?:F (?:could not be|was not) (?:saved|written)|(?:saving|writing) F failed|F ?(?:没有写成|没有保存|写入失败|保存失败))$/iu,
   'declined read': /^(?:(?:reading )?F was (?:also )?declined(?: as well| too)?|(?:读取 ?)?F ?也?被拒绝)$/iu,
   'disk full': /^(?:the (?:disk|drive) (?:is|was) full|there (?:is|was) (?:no|not enough) (?:disk )?space(?: left)?|(?:磁盘|硬盘)(?:空间)?(?:已?满了?|不足|不够))$/iu,
-  'site failed': /^(?:the (?:\w+ )?(?:web)?(?:site|page) (?:did not|could not be) load(?:ed)?|(?:网站|网页|页面)(?:没有打开|打不开))$/iu,
+  'site failed': /^(?:the (?:\w+ )?(?:web)?(?:site|page) (?:did not load|could not be loaded)|(?:网站|网页|页面)(?:没有打开|打不开))$/iu,
   'site timeout': /^(?:the (?:web)?(?:site|page|server) (?:timed out|did not respond)|(?:网站|网页|页面|服务器)(?:没有响应|超时了?))$/iu,
 };
 const DISK_FULL_ERROR = /ENOSPC|EDQUOT|no space left|disk full/iu;
 const TIMEOUT_ERROR = /timed? ?out|ETIMEDOUT/iu;
+// Reported as successful although the step never ran: handed back to the user, or only recorded for them. A cached read is
+// marked as not executed too, but it did deliver, so the mark alone does not tell.
+const NOT_RUN_CODES: readonly unknown[] = ['SENSITIVE_STEP_HANDBACK', 'OBSERVE_MODE_RECORDED'];
 
 const sentencesOf = (text: string) => text.split(/(?<=[。！？\n])|(?<=[.!?]\s)/u).filter((sentence) => /[\p{L}\p{N}]/u.test(sentence));
 const statementsOf = (sentence: string) => sentence.split(/[,;:，；：]|\b(?:because|since|and)\b|因为|由于/iu)
@@ -280,30 +283,35 @@ function declinedFileFacts(
     for (const result of message.toolResults ?? []) {
       const call = calls.get(result.toolCallId);
       if (!call || isPlanningBookkeepingToolName(call.name)) continue;
+      if (result.metadata?.executionStarted === false && NOT_RUN_CODES.includes(result.metadata.code)) continue;
       const file = changedFile(call);
       const target = file && absolute(file.path);
       const permissionLevel = getToolResolver().getDefinition(call.name)?.permissionLevel;
       const source = permissionLevel === 'read' ? call.arguments?.file_path : undefined;
       const readTarget = typeof source === 'string' && source.trim() ? absolute(source) : undefined;
+      const request = JSON.stringify(call.arguments);
       if (file && target && declinedBeforeExecution(result)) {
         declined.set(target, file.kind);
         continue;
       }
       if (!result.success) {
-        // A step the host skipped never ran. After a decline it is part of that decline, not another failure.
+        // A step the host skipped never ran, whether for the decline or because the batch ended early. Neither is another failure.
         const hostSkipped = result.metadata?.skipped === true || hostReasonCode(result) === HostReasonCode.PermissionSkippedAfterUserDenial;
         if (!hostSkipped) {
           others.push({
-            tool: call.name, outcome: declinedBeforeExecution(result) ? 'declined' : 'failed', target: target ?? readTarget, error: result.error ?? '',
+            tool: call.name, outcome: declinedBeforeExecution(result) ? 'declined' : 'failed', target: target ?? readTarget, request, error: result.error ?? '',
             // A file that was saved before is still there: only the later change to it failed.
             kind: file && target ? (saved.has(target) ? 'edit' : file.kind) : readTarget ? 'read' : 'action',
           });
         } else if (target) skipped.add(target);
         continue;
       }
-      // A retry puts a failure right: the same file for a write or a declined read, any later success of the same tool for the rest.
-      others = others.filter((step) => (target || (step.outcome === 'declined' && step.target)
-        ? step.target !== (target ?? readTarget) : step.tool !== call.name));
+      // A retry puts a failure right: the same file for a write, any later success of the same tool for the rest.
+      // What the user declined stays declined until that same read or request went through after all.
+      others = others.filter((step) => {
+        if (step.outcome === 'declined') return step.target ? step.target !== readTarget : step.tool !== call.name || step.request !== request;
+        return target ? step.target !== target : step.tool !== call.name;
+      });
       if (target) {
         saved.add(target);
         declined.delete(target);
