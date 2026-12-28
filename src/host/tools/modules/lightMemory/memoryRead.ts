@@ -33,6 +33,7 @@ import { markMaterialRead } from '../../../services/roleAssets/roleMaterialPriva
 import { materialReferenceId } from '../../../services/roleAssets/roleMaterialPaths';
 import { listRoleMaterials, readRoleMaterial } from '../../../services/roleAssets/roleMaterials';
 import type { MemoryEntryStatus } from '../../../../shared/contract/memory';
+import type { RoleMaterial } from '../../../../shared/contract/roleMaterials';
 
 // Schema lives in memoryRead.schema.ts (P0-7 single source of truth)
 import { memoryReadSchema } from './memoryRead.schema';
@@ -97,6 +98,27 @@ function resolveScopedMemoryDir(scope: string | undefined, ctx: ToolContext): { 
   return { error: `Unknown scope: "${scope}". Use "global", "role" or "project".` };
 }
 
+/** The request named no current item of this role. Any other failure belongs to a listed item. */
+const UNKNOWN_MATERIAL_CODES = new Set(['ROLE_MATERIAL_INVALID_ID', 'ROLE_MATERIAL_NOT_FOUND']);
+
+/** The active role's own index as the model may see it: IDs, kinds and guarded titles, never contents. */
+async function currentMaterialIndex(roleId: string): Promise<RoleMaterial[]> {
+  const materials = await listRoleMaterials(roleId);
+  if (materials.length) markMaterialRead();
+  return materials.map((item) => ({
+    ...item,
+    title: guardSensitiveText(item.title, { surface: 'memory', mode: 'model-context' }),
+  }));
+}
+
+/** Models mix up long IDs. The read stays denied; the current index lets the same task pick the exact entry. */
+function unknownMaterialError(materials: RoleMaterial[]): string {
+  return 'Role material unavailable: no current item has this ID, and nothing was read. '
+    + `Current items: ${JSON.stringify(materials)}\n`
+    + 'If the needed item is listed, call MemoryRead again now with scope="materials" and its exact ID, copied character by character. '
+    + 'If it is not listed, treat it as removed.';
+}
+
 class MemoryReadHandler implements ToolHandler<Record<string, unknown>, string> {
   readonly schema = schema;
 
@@ -121,16 +143,7 @@ class MemoryReadHandler implements ToolHandler<Record<string, unknown>, string> 
       if (ctx.abortSignal.aborted) return { ok: false, error: 'aborted', code: 'ABORTED' };
       try {
         if (filename === 'index') {
-          const materials = await listRoleMaterials(roleId);
-          if (materials.length) markMaterialRead();
-          return {
-            ok: true,
-            meta: { memoryTainted: true },
-            output: JSON.stringify(materials.map((item) => ({
-              ...item,
-              title: guardSensitiveText(item.title, { surface: 'memory', mode: 'model-context' }),
-            }))),
-          };
+          return { ok: true, meta: { memoryTainted: true }, output: JSON.stringify(await currentMaterialIndex(roleId)) };
         }
         const content = await readRoleMaterial(roleId, referenceId ?? filename, ctx.abortSignal, Boolean(referenceId));
         markMaterialRead();
@@ -141,7 +154,14 @@ class MemoryReadHandler implements ToolHandler<Record<string, unknown>, string> 
       } catch (error) {
         const code = error instanceof Error && /^ROLE_MATERIAL_[A-Z_]+$/.test(error.message) ? error.message : undefined;
         ctx.logger.warn('Material read rejected', { code, aborted: ctx.abortSignal.aborted });
-        return { ok: false, error: 'Role material unavailable.', code: 'ROLE_MATERIAL_UNAVAILABLE' };
+        const denied = { ok: false, error: 'Role material unavailable.', code: 'ROLE_MATERIAL_UNAVAILABLE' } as const;
+        if (ctx.abortSignal.aborted || !code || !UNKNOWN_MATERIAL_CODES.has(code)) return denied;
+        const materials = await currentMaterialIndex(roleId).catch((indexError: unknown) => {
+          ctx.logger.warn('Material index unavailable after a rejected read', { error: indexError });
+          return [];
+        });
+        if (!materials.length) return denied;
+        return { ...denied, error: unknownMaterialError(materials), meta: { memoryTainted: true } };
       }
     }
 

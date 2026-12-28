@@ -15,7 +15,7 @@ import { isBashToolName } from '../../tools/toolNames';
 import { createToolExecutionLedger } from '../../tools/toolExecutionLedger';
 import { isForegroundExcelNonReadParams } from '../../tools/runPolicyBounceText';
 import type { CanUseToolFn, ToolContext } from '../../protocol/tools';
-import { sealBouncedToolCalls } from './bouncedToolCallSeal';
+import { SKIPPED_MATERIAL_READ_GUIDANCE, isSkippedMaterialRead, sealBouncedToolCalls } from './bouncedToolCallSeal';
 import type { ContextAssembly } from './contextAssembly';
 import { foregroundDraftDeletion } from './foregroundDraftDeletion';
 import { isReadOnlyShellCheck } from './foregroundReadOnlyCheck';
@@ -469,6 +469,7 @@ export async function settleForegroundToolDenial(input: ForegroundDenialInput): 
         blockedByPlanOrRole ? deniedToolRetryGuidance(nonHandoffCtx) : deniedToolRetryGuidance(ctx),
         ...(shellDenial ? [shellDenial.guidance] : []),
       ]),
+      ...(toolCalls.some((call) => isSkippedMaterialRead(ctx, call, deniedIds)) ? [SKIPPED_MATERIAL_READ_GUIDANCE] : []),
       '</tool-run-policy>',
     ].join('\n'),
     'tool-policy-guard',

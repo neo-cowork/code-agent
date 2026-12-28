@@ -136,6 +136,10 @@ export const toolErrorCodesZh = {
     summary: '覆盖前的核对没有通过，这次没有写入',
     detail: 'Neo 会先重新读取这个文件再决定怎么改，你不需要做任何事。',
   },
+  ROLE_MATERIAL_UNAVAILABLE: {
+    summary: '没有读到这份背景资料',
+    detail: '它可能已被删除，或文件里没有可读取的文字。可以在这位专家的「背景资料」里核对。',
+  },
   READ_REQUIRED_AFTER_SEARCH: {
     summary: '这个文件还没有完整读过，暂时不能修改',
     detail: 'Neo 会先打开读完整再修改，你不需要做任何事。',
@@ -293,6 +297,10 @@ export const toolErrorCodesEn: typeof toolErrorCodesZh = {
   READ_DIGEST_MISMATCH: {
     summary: 'The check before overwriting did not pass, so nothing was written',
     detail: 'Neo will read the file again first; there is nothing you need to do.',
+  },
+  ROLE_MATERIAL_UNAVAILABLE: {
+    summary: 'This background material could not be read',
+    detail: 'It may have been deleted, or the file may contain no readable text. You can check it under Background materials for this expert.',
   },
   READ_REQUIRED_AFTER_SEARCH: {
     summary: 'This file has not been fully read yet, so it can\'t be changed',

@@ -15,6 +15,7 @@ const NEW_CODES = [
   'STALE_FILE',
   'READ_DIGEST_MISMATCH',
   'READ_REQUIRED_AFTER_SEARCH',
+  'ROLE_MATERIAL_UNAVAILABLE',
 ] as const;
 
 const RAW = 'Cannot read .pdf file as text — binary content will be garbled. Use read_pdf tool instead.\nPath: /tmp/contract.pdf';

@@ -17,6 +17,7 @@ import {
   foregroundDeletionDenialFinalMessage,
   formatForegroundShellDenialFinalMessage,
 } from '../../../shared/i18n/foregroundShellDenial';
+import { isRoleMaterialRead } from '../../services/roleAssets/roleMaterialPaths';
 import { serializeToolResultsForModel } from '../../tools/toolResultMessageContent';
 import type { Message, ToolCall, ToolResult } from '../../../shared/contract';
 import type { ModelResponse } from '../loopTypes';
@@ -42,6 +43,18 @@ function denialMessage(name: string, locale: 'zh' | 'en', skipped: boolean): str
   if (isBashToolName(name)) return formatForegroundShellDenialFinalMessage(locale);
   if (!skipped && CONNECTOR_DELETIONS.has(name)) return foregroundDeletionDenialFinalMessage[locale];
   return foregroundActionDenialFinalMessage[locale];
+}
+
+/**
+ * A role's background-material read that was skipped only because of a denied sibling. The answer
+ * depends on it, so the model must send it again instead of answering without it.
+ */
+export const SKIPPED_MATERIAL_READ_GUIDANCE = 'This background material read has not run yet. Before replying, send this MemoryRead call again '
+  + 'by itself with the same arguments, without the other calls from that batch, then answer from what it returns. '
+  + 'This comes before any instruction to answer directly.';
+
+export function isSkippedMaterialRead(ctx: RuntimeContext, call: ToolCall, deniedCallIds: ReadonlySet<string>): boolean {
+  return Boolean(ctx.agentId) && !deniedCallIds.has(call.id) && isRoleMaterialRead(call);
 }
 
 export async function sealBouncedToolCalls(
@@ -94,10 +107,11 @@ export async function sealBouncedToolCalls(
     const skipped = deniedCallIds !== undefined && !deniedCallIds.has(toolCall.id);
     const locale = kind === 'denied' || skipped ? getHostUiLocale() : undefined;
     const userMessage = locale && denialMessage(toolCall.name, locale, skipped);
+    const resend = deniedCallIds !== undefined && isSkippedMaterialRead(ctx, toolCall, deniedCallIds);
     return {
       toolCallId: toolCall.id,
       success: false,
-      error: skipped && deps.readOnlyCheck ? 'TOOL_BATCH_SKIPPED' : reason,
+      error: resend ? SKIPPED_MATERIAL_READ_GUIDANCE : skipped && deps.readOnlyCheck ? 'TOOL_BATCH_SKIPPED' : reason,
       ...(userMessage ? { userMessage } : {}),
       duration: 0,
       metadata: {
