@@ -248,6 +248,9 @@ const CLAIM_WORDS = {
   online: /\b(?:web|site|website|page|server|network|internet|connection)\b|网|页面|服务器/iu,
 };
 
+// A line of the checklist the run appends to the last message (stoppedFileSummary): a file and its state, no explanation.
+const CHECKLIST_LINE = /^- (?:.+ · [^·]+|\[[^\]]+\]\(!open:.+\))$/u;
+
 const sentencesOf = (line: string) => line.split(/(?<=[。！？])|(?<=[.!?]\s)/u).filter((sentence) => /[\p{L}\p{N}]/u.test(sentence));
 
 /**
@@ -372,7 +375,7 @@ function declinedFileFacts(
     ...(onlyRead.length ? { read: READ_FILE_RECEIPT[locale](onlyRead.map(name)) } : {}),
     ...(done ? { done } : {}),
     otherFailure: others.length > 0,
-    account: (text, causesOnly) => (text ?? '').split('\n').map((line) => sentencesOf(line).filter((sentence) => (
+    account: (text, causesOnly) => (text ?? '').split('\n').filter((line) => !CHECKLIST_LINE.test(line)).map((line) => sentencesOf(line).filter((sentence) => (
       agreesWithReceipts(sentence, claims) ?? (!causesOnly || (CLAIM_WORDS.failed.test(sentence)
         // A website cannot be why a file was not saved.
         && (!CLAIM_WORDS.online.test(sentence) || others.some((step) => !step.target))))

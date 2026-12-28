@@ -491,6 +491,15 @@ describe('a declined file step is named from its own receipt', () => {
       });
     });
 
+    // The run appends its own checklist of requested files to the last message. A real run showed that line as the explanation.
+    it.each([
+      ['en', 'not verified', ' “c.md” could not be saved. Files read: “report.md”.'], ['zh', '未核实', '「c.md」保存失败。已读取「report.md」。'],
+    ] as const)('%s: a checklist line is no explanation, so the failed file is still named (%s)', (locale, label, rest) => {
+      const checklist = `${FALSE_READ[locale]}\n\n- c.md · ${label}\n- /outside/b.md · ${label}\n- [a.md](!open:a.md)`;
+      expect(settle([DISK, READ, DECLINED], partial(FALSE_READ[locale], checklist), locale).data).toHaveProperty('conclusion', `${RECEIPT[locale]}${rest}`);
+      expect(settle([DISK, SAVED, DECLINED], partial(FALSE_READ[locale], checklist), locale).data).not.toHaveProperty('rawDetail');
+    });
+
     it.each([
       ['en', 'The site timed out.', 'This background task is only partly done: The site timed out.'],
       ['zh', '网站没有响应。', '这个后台任务只做完了一部分：网站没有响应。'],
