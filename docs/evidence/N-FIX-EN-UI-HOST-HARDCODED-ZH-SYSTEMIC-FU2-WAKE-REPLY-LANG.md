@@ -129,3 +129,191 @@ AssertionError: expected { …(24) } to match object { status: 'failed', …(1) 
  Test Files  219 passed (219)
       Tests  2718 passed | 6 skipped (2724)
 ~~~
+
+## Rework 1470dab1-4247-403a-9c13-34063ab6e86a
+
+Run IDs below are local log names. The original acceptance text and self-check above still apply. Started at PR #5464 tip `785e73f1866501dd0b8abb08a321ea906a61a6c3`. Fetched `origin/main` at `a573c30ff455bd26a4b318acd94c94079f88c374`. Its four listed host files match the initial Chinese fixture baseline `e720f6fbe`. No merge needed. Tested Node v24.22.3 and Vitest 5.1.2 on `7d16f8b91239d9f593fb17a836c97a3c8c089272` unless indicated. The delivery commit adds only evidence. No production changes in this rework.
+
+### Failed before repair
+
+At `98e321016`, wake-before ran the six files below alongside typecheck, lint and native setup. Four completion checks observed pending and one expected a suggestion but got an empty list. In wake-isolated only the first two-expert completion check still failed. Increased vi.waitFor polling time from 1 to 4 seconds for that test and the new two-expert test. All state and output assertions remain unchanged.
+
+
+**wake-before**
+
+~~~text
+247  FAIL  tests/unit/services/roleAssets/roleFirstWake.test.ts > enqueueFirstWake → runFirstWake 完整链路 > gives two experts separate lazy folders even while the chat folder exists
+248 AssertionError: expected { state: 'pending', …(3) } to match object { state: 'completed' }
+269  FAIL  tests/unit/services/roleAssets/roleFirstWake.test.ts > enqueueFirstWake → runFirstWake 完整链路 > passes through a folder selected by the user
+270 AssertionError: expected { state: 'pending', …(3) } to match object { state: 'completed' }
+291  FAIL  tests/unit/services/roleAssets/roleFirstWake.test.ts > enqueueFirstWake → runFirstWake 完整链路 > connected first wake reads the current locale for each new expert
+292 AssertionError: expected { state: 'pending', …(3) } to match object { state: 'completed' }
+313  FAIL  tests/unit/services/roleAssets/roleFirstWake.test.ts > enqueueFirstWake → runFirstWake 完整链路 > connected first wake uses English for text and suggestions unless Settings override it
+314 AssertionError: expected { state: 'pending', …(3) } to match object { state: 'completed' }
+335  FAIL  tests/unit/services/roleAssets/roleFirstWake.test.ts > enqueueFirstWake → runFirstWake 完整链路 > connected 源在场：prompt 点名已连接源并要求建议块；状态机走完并落建议
+336 AssertionError: expected [] to deeply equal [ { title: '总结本周日历', …(1) } ]
+361       Tests  5 failed | 207 passed (212)
+~~~
+
+**wake-isolated**
+
+~~~text
+10  FAIL  tests/unit/services/roleAssets/roleFirstWake.test.ts > enqueueFirstWake → runFirstWake 完整链路 > gives two experts separate lazy folders even while the chat folder exists
+11 AssertionError: expected { state: 'pending', …(3) } to match object { state: 'completed' }
+34       Tests  1 failed | 45 passed (46)
+~~~
+
+### Passed ① d21f618ba18a4067 and ② 3e731a47fa50a005 at the host boundary
+
+Run wake-green used `npx vitest run tests/unit/services/roleAssets/{roleFirstWake,roleProactivity,roleWakeFindWork,roleWakePreflight}.test.ts tests/unit/ipc/rolesIpc.test.ts tests/unit/prompts/replyLanguageGate.test.ts --maxWorkers=1 --reporter=verbose`. The tables use paths relative to `tests/unit/services/roleAssets/` and `src/host/services/roleAssets/`. Each row passed with the observed result equal to the expected result. Log excerpts below include original line numbers for each run.
+
+| Source | Test and assertion | Input and expected result |
+|---|---|---|
+| roleProactivity.ts:166,826 | roleProactivity.test.ts:639–657 | EN event with 候补规则已更新。 and advance goal Review the waitlist sends the English suffix after context and again at the end of the second message |
+| roleFirstWake.ts:287,793–795 | roleFirstWake.test.ts:90–108 | Two connected experts created in sequence with zh then en. Chinese default first, English body and suggestion rule without Chinese default second |
+| roleWakeFindWork.ts:246 | roleWakeFindWork.test.ts:187–197 | Chinese unread Mail alone keeps silence. Adding English unread Calendar (work) forces report |
+| roleWakePreflight.ts:257 | roleWakePreflight.test.ts:12–27 | Mixed-case nOt ReAd: Mail leaves the pending file and seen mail:1 intact. Successful retry adds mail:2 and clears pending |
+| roleProactivity.ts:166,826 | roleProactivity.test.ts:328–376,660–687 | Original zh bytes, EN suffix with Settings exception, internal pattern, tagged decisions and rationale including malformed inputs, goal command preserved |
+| roleFirstWake.ts:287 | roleFirstWake.test.ts:111–186 | Exact zh connected prompt, EN Settings override and three English JSON suggestions |
+| Both unread guards | roleWakeFindWork.test.ts:384–397 and roleWakePreflight.test.ts:29–47 | English and Chinese unread reports prevent silence and checkpoint advancement. Normal English commits |
+| History filter | tests/unit/ipc/rolesIpc.test.ts:979 | Internal instructions hidden and write-back clean |
+
+## 反向变异
+
+For each run, copied the source to a temporary backup, changed only the listed expression, ran `npx vitest run <matching test file> -t <case filter>`, then copied the backup back in a finally block. Each command exited 1. Filtered cases count as skipped only in these negative controls. `git diff --exit-code -- src` passed before wake-green.
+
+Removed roleProactivity.ts:166 shared cadence and event append.
+
+**wake-red1**
+
+~~~text
+14  FAIL  tests/unit/services/roleAssets/roleProactivity.test.ts > roleProactivity > 配置与决策解析 > cadence wake language follows the UI after all context
+15 AssertionError: expected '你被定时唤醒。这不是用户发来的消息，用户现在不在。\n\n你的任务：\n1…' to be '你被定时唤醒。这不是用户发来的消息，用户现在不在。\n\n你的任务：\n1…' // Object.is equality
+32  ❯ tests/unit/services/roleAssets/roleProactivity.test.ts:334:22
+42  FAIL  tests/unit/services/roleAssets/roleProactivity.test.ts > roleProactivity > 配置与决策解析 > event wake language follows the UI after all context
+43 AssertionError: expected '你被任务结束事件唤醒。这不是用户发来的消息，用户现在不在。\n\n你的任务…' to be '你被任务结束事件唤醒。这不是用户发来的消息，用户现在不在。\n\n你的任务…' // Object.is equality
+60  ❯ tests/unit/services/roleAssets/roleProactivity.test.ts:334:22
+70  FAIL  tests/unit/services/roleAssets/roleProactivity.test.ts > roleProactivity > wakeRole 醒来循环 > event wake keeps the English rule on both sends when advancing a goal
+71 AssertionError: expected '你被任务结束事件唤醒。这不是用户发来的消息，用户现在不在。\n\n你的任务…' to contain '候补规则已更新。\n\nWrite everything the user…'
+111  ❯ tests/unit/services/roleAssets/roleProactivity.test.ts:655:26
+123       Tests  3 failed | 71 skipped (74)
+~~~
+
+Removed roleProactivity.ts:826 goal append.
+
+**wake-red2**
+
+~~~text
+11  FAIL  tests/unit/services/roleAssets/roleProactivity.test.ts > roleProactivity > wakeRole 醒来循环 > event wake keeps the English rule on both sends when advancing a goal
+12 AssertionError: expected false to be true // Object.is equality
+20  ❯ tests/unit/services/roleAssets/roleProactivity.test.ts:657:50
+32       Tests  1 failed | 73 skipped (74)
+~~~
+
+Removed roleFirstWake.ts:287 English body and suggestion instruction.
+
+**wake-red3**
+
+~~~text
+10  FAIL  tests/unit/services/roleAssets/roleFirstWake.test.ts > enqueueFirstWake → runFirstWake 完整链路 > connected first wake reads the current locale for each new expert
+11 AssertionError: expected '你刚被用户创建为一位持久化专家，此刻是创建后的第一次巡览。这不是用户发来的…' to contain 'Write the message body, suggestion ti…'
+40  ❯ tests/unit/services/roleAssets/roleFirstWake.test.ts:107:24
+52       Tests  1 failed | 45 skipped (46)
+~~~
+
+Removed roleWakeFindWork.ts:246 English marker alternative.
+
+**wake-red4**
+
+~~~text
+9  FAIL  tests/unit/services/roleAssets/roleWakeFindWork.test.ts > mixed unread markers override silence only when every source is unreadable
+10 AssertionError: expected 'silence' to be 'report' // Object.is equality
+15  ❯ tests/unit/services/roleAssets/roleWakeFindWork.test.ts:197:7
+27       Tests  1 failed | 29 skipped (30)
+~~~
+
+Removed roleWakePreflight.ts:257 English marker alternative.
+
+**wake-red5**
+
+~~~text
+28  FAIL  tests/unit/services/roleAssets/roleWakePreflight.test.ts > retries a pending checkpoint after a mixed-case unread report
+29 AssertionError: expected { at: 2, hash: 'new', …(1) } to deeply equal { pending: 'retry', …(1) }
+35 -   "pending": "retry",
+37 +   "hash": "new",
+44  ❯ tests/unit/services/roleAssets/roleWakePreflight.test.ts:21:54
+56       Tests  1 failed | 4 skipped (5)
+~~~
+
+### Restored results
+
+**wake-green**
+
+~~~text
+10  ✓ tests/unit/services/roleAssets/roleProactivity.test.ts > roleProactivity > 配置与决策解析 > cadence wake language follows the UI after all context 11ms
+11  ✓ tests/unit/services/roleAssets/roleProactivity.test.ts > roleProactivity > 配置与决策解析 > event wake language follows the UI after all context 7ms
+12  ✓ tests/unit/services/roleAssets/roleProactivity.test.ts > roleProactivity > 配置与决策解析 > parses English wake text with the original tags 19ms
+13  ✓ tests/unit/services/roleAssets/roleProactivity.test.ts > roleProactivity > 配置与决策解析 > 解析四选一决策标记 13ms
+14  ✓ tests/unit/services/roleAssets/roleProactivity.test.ts > roleProactivity > 配置与决策解析 > 解析不出决策时保守兜底为汇报 10ms
+15  ✓ tests/unit/services/roleAssets/roleProactivity.test.ts > roleProactivity > 配置与决策解析 > 解析 rationale/evidence；缺失或格式坏时只记 missing，不编理由 25ms
+33  ✓ tests/unit/services/roleAssets/roleProactivity.test.ts > roleProactivity > wakeRole 醒来循环 > event wake keeps the English rule on both sends when advancing a goal 18ms
+34  ✓ tests/unit/services/roleAssets/roleProactivity.test.ts > roleProactivity > wakeRole 醒来循环 > advance + <goal> 提案 → 升级为 goal run，回填 advanceGoalStatus（单测版 E2E AC4） zh 17ms
+35  ✓ tests/unit/services/roleAssets/roleProactivity.test.ts > roleProactivity > wakeRole 醒来循环 > advance + <goal> 提案 → 升级为 goal run，回填 advanceGoalStatus（单测版 E2E AC4） en 23ms
+78  ✓ tests/unit/services/roleAssets/roleFirstWake.test.ts > enqueueFirstWake → runFirstWake 完整链路 > gives two experts separate lazy folders even while the chat folder exists 456ms
+79  ✓ tests/unit/services/roleAssets/roleFirstWake.test.ts > enqueueFirstWake → runFirstWake 完整链路 > passes through a folder selected by the user 65ms
+80  ✓ tests/unit/services/roleAssets/roleFirstWake.test.ts > enqueueFirstWake → runFirstWake 完整链路 > connected first wake reads the current locale for each new expert 113ms
+81  ✓ tests/unit/services/roleAssets/roleFirstWake.test.ts > enqueueFirstWake → runFirstWake 完整链路 > connected first wake uses English for text and suggestions unless Settings override it 64ms
+82  ✓ tests/unit/services/roleAssets/roleFirstWake.test.ts > enqueueFirstWake → runFirstWake 完整链路 > connected 源在场：prompt 点名已连接源并要求建议块；状态机走完并落建议 62ms
+124  ✓ tests/unit/services/roleAssets/roleWakeFindWork.test.ts > mixed unread markers override silence only when every source is unreadable 6ms
+138  ✓ tests/unit/services/roleAssets/roleWakeFindWork.test.ts > roleWakeFindWork — ① wakeRole 行为 > reports all unread sources despite silence with English markers in either case 30ms
+139  ✓ tests/unit/services/roleAssets/roleWakeFindWork.test.ts > roleWakeFindWork — ① wakeRole 行为 > 强制失败：声明 calendar+mail 的角色两源都「未读取」+ 模型选沉默 → 仍纠正为 report 24ms
+173  ✓ tests/unit/services/roleAssets/roleWakePreflight.test.ts > retries a pending checkpoint after a mixed-case unread report 17ms
+174  ✓ tests/unit/services/roleAssets/roleWakePreflight.test.ts > checkpoint commit for Not read: Mail 2ms
+175  ✓ tests/unit/services/roleAssets/roleWakePreflight.test.ts > checkpoint commit for NOT READ: Calendar 4ms
+176  ✓ tests/unit/services/roleAssets/roleWakePreflight.test.ts > checkpoint commit for 未读取：Mail 8ms
+177  ✓ tests/unit/services/roleAssets/roleWakePreflight.test.ts > checkpoint commit for Checked the schedule. 5ms
+228  ✓ tests/unit/ipc/rolesIpc.test.ts > sanitizeLastWork > hides real buildWakePrompt instructions and keeps write-back history free of the scaffold 14ms
+236  Test Files  6 passed (6)
+237       Tests  212 passed (212)
+~~~
+
+### Public checks
+Final runs wake-finaltype (npm run typecheck, line 3) and wake-finallint (npx eslint tests/unit/services/roleAssets/roleFirstWake.test.ts, no diagnostics) both passed.
+
+~~~text
+lint=0
+type=0
+> node node_modules/typescript7/bin/tsc --noEmit
+~~~
+
+Run wake-checks on 98e321016 used all nine PR TypeScript files for ESLint. The only subsequent TS change adjusted two polling windows in roleFirstWake.test.ts. The final typecheck and lint of that file ran on 7d16f8b91. The original npm ci stalled on a blocked mirror (HTTP 403). Repository bootstrap with --ignore-scripts --replace-registry-host=always, rebuild-native:system and npm rebuild node-pty succeeded.
+
+**wake-checks**
+
+~~~text
+1 npx eslint $(git diff --name-only origin/main...HEAD -- "*.ts")
+2 exit=0
+3 node scripts/host-chinese-error-ratchet.mjs
+7 [host-chinese-error-ratchet] ✓ 低于基线 8 个；由队列基线单统一处理，单卡未删中文 error 文案时不要改动基线
+8 exit=0
+9 node scripts/attention-budget-ratchet.mjs
+13 [attention-budget-ratchet] ✓ 注入点计数、无守卫静态总量与语音固定开销均未超基线
+14 exit=0
+15 node scripts/check-copy.mjs
+22 [check-copy] ✓ 文案门通过
+23 exit=0
+24 npm run -s check:snapshot-replay-sync
+25 [snapshot-replay-sync-gate] ✓ 快照基线与模型可见行为面同步（base=e720f6fbe8，敏感变更 1 个，快照变更 1 个（渲染 0，持久 0），用例 8 条，三层旁路 write-file 齐全）
+26 exit=0
+27 npx tsx scripts/check-prompt-gate-evidence.ts --receipt-path
+28 docs/eval/prompt-receipts/04d0cab52c941091169c130ce848740b44d1059c4877ea345228b7d8caf19136.json
+29 exit=0
+~~~
+
+### Unrun and pending
+
+- **③ 01ad3e2d68ffc421** — 0/3 real runs. No configured dogfood setup or mini recipes in this cloud run. EN cadence, EN event and ZH cadence need session, dry-run notification and screenshot evidence. No original images, model replies, approval receipts, Han scans or visual claims. Connected first wake remains unit-only by design.
+- **④ bb6faa9a1979e5df** — No comparable observation window or denominator for before/after language rates. FB-3048 and FB-3398 and parent reassessment remain open.
+- **UI naming defects:** No live observations.
+- Private input probe at 785e73f18 returned `MISSING` once. NOT_RUN gates:fast / private-inputs / mini
+- Downstream fast gate, collector registration, queue prompt receipt and final CI remain pending on the delivered commit. No renderer or interaction change requires swarm E2E. The mini-only directory runner is unavailable. Prior broader results above apply only to that earlier run.
