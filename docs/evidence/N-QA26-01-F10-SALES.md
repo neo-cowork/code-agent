@@ -774,3 +774,63 @@ AssertionError: promise resolved "undefined" instead of rejecting
 ## 任务书缺什么、我假设了什么
 
 按题给物理判定重放新增命令，不再执行它们。相邻对照覆盖换行、嵌套重定向、短路、回退、绝对路径、流水线、子 shell、引号和 heredoc。只静态追踪目录，路径合流有分歧时不能据相对路径确认原件。未改共享安全解析器、产品或模型，未发送消息。初次 npm ci 遇镜像 HTTP 403 后停止，按仓库云端配置 `npm ci --ignore-scripts --replace-registry-host=always` 安装 1347 个包。
+
+# 第九轮返修 AC-2 · 控制体可能未执行
+
+原 PR #5446 的 `mq/qa26-01-f10-sales` 基线为 `ddbbb4a8ec24631497cb660599456e19fa96910a`。本轮 `git fetch origin mq/qa26-01-f10-sales main` 取得的 origin/main 为 `bb8b562c9c1d8b1d18090ac2a32526515cdc82c9`。沿原分支施工，被测代码提交 `4eaebf8654621be7b3f90388d8cd4bdab1ce6691`，其后仅追加本档。采集器绑定交付 HEAD。
+
+下表 T 均指以下完整文件命令，未过滤。原测试用临时工作簿和固定本地命令采集真实 XML。新增 47 条只构造同一次成功调用的事件、cwd、返回 XML 和完整答复，用真实 F10 步骤 3、4 判定。没有执行题给命令或新增生成命令。
+
+```sh
+export CI=true CODE_AGENT_KEYCHAIN_DISABLED=1 CODE_AGENT_SKIP_CLOUD_SESSION_LIST=1 OS_SANDBOX_ENABLED=false HOME=$(mktemp -d) XDG_DATA_HOME=$(mktemp -d) npm_config_offline=true
+npx vitest run tests/unit/scripts/e2eCoreAttachmentFlow.test.ts
+```
+
+## 验收条件对照
+
+| 条件 | 命令与预期 | 实测结果 | 证据档位 |
+| --- | --- | --- | --- |
+| AC-1 | T，原三地一季度表和原问题 | 步骤 1 原题 1/1，fixtures.ts 未变 | hermetic-protocol |
+| AC-2 | T，最终合计华东 405000、华北 310000、华南 234000，峰值华东 3 月 150000，确认原文件 | control oracle 由 26/32 到 32/32。原件 16/16 接受，副本从 10/16 到 16/16 拒绝。两种重定向 `>|`、`<>` 前后均拒绝。nested control 从 6/15 到 15/15，旧物理双表 48/48 | hermetic-protocol，real-runtime 仅旧固定夹具 |
+| AC-3 | T，误报华北为 1、漏华南、串区、先对后错、仅 Glob、读其他表均应拒绝 | 原 6 类均拦截。新增副本 25/25 在步骤 4 拒绝，包含非首条 cd、嵌套、空循环和未调用定义 | fault-injection，hermetic-protocol |
+| AC-4 | T，保留完整答复、万元、千分位、失败控制和实际返回关联 | 旧 792/792，新增 47/47，合计 839 过、0 败、0 跳过。未修改此前断言、审批、超时、终态或最终交付处理 | hermetic-protocol，fault-injection |
+
+## 反向变异
+
+仅加测试先跑 T，指定表 6 次误放，附加表 7 次误放、2 次误拒。首版修复剩 1 次误拒，函数签名标记含括号被再次分词，改为独立标记后全绿。再备份实现，将控制出口的合流目录替换为最后命令的状态，T 出现 15 次误放（指定表 8，附加表 7）。恢复并用 cmp 核对退出 0，再跑 T。
+
+```sh
+cp scripts/e2e-core/attachmentFlow.ts /tmp/f10-r9-good
+sed -i 's/outcome = { success: group.possible, failure: group.possible };/outcome = { success: group.success, failure: group.failure };/' scripts/e2e-core/attachmentFlow.ts
+npx vitest run tests/unit/scripts/e2eCoreAttachmentFlow.test.ts
+cp /tmp/f10-r9-good scripts/e2e-core/attachmentFlow.ts
+cmp /tmp/f10-r9-good scripts/e2e-core/attachmentFlow.ts
+npx vitest run tests/unit/scripts/e2eCoreAttachmentFlow.test.ts
+```
+
+按基线、首版、修复、变异、恢复顺序摘录原始输出。
+
+```text
+ FAIL  tests/unit/scripts/e2eCoreAttachmentFlow.test.ts > e2e-core F10 verdict on synthetic snapshots (final delivery + real read evidence) > persisted workbook results > workbook directory scope > control oracle cd elsewhere; if false; then cd ..; fi; unzip -p q1-sales.xlsx xl/worksheets/sheet1.xml (accept false)
+AssertionError: promise resolved "undefined" instead of rejecting
+      Tests  15 failed | 824 passed (839)
+      Tests  1 failed | 838 passed (839)
+      Tests  839 passed (839)
+AssertionError: promise resolved "undefined" instead of rejecting
+      Tests  15 failed | 824 passed (839)
+ Test Files  1 passed (1)
+      Tests  839 passed (839)
+```
+
+## Acceptance self-check
+
+- [x] `npm run typecheck` 退出 0，T 恢复后全绿，`git diff --check` 通过。
+- [x] `npx tsx scripts/check-prompt-gate-evidence.ts --receipt-path` 返回已跟踪的 `docs/eval/prompt-receipts/158a98be637a0b5c55c80e35672955e93e1b11ed4cc7fb9e0a86ae71342e5bef.json`。无模型可见变化，未改版本或回执，未运行队列专属门。无 UI 或交互改动，未跑 Playwright。
+- [ ] 仓库根只执行一次 `node --input-type=module -e "import {resolveAnswerSideRoot} from './src/host/testing/answerSide.ts'; console.log(resolveAnswerSideRoot(process.cwd()) ? 'AVAILABLE' : 'MISSING')"`，输出 `MISSING`。NOT_RUN gates:fast / private-inputs / mini。须下游在交付 HEAD 补验。
+- [ ] mini 独立验收和本次 CI 待验，之前的回执不覆盖本轮。
+
+## 任务书缺什么、我假设了什么
+
+按题给的独立物理身份作为新增 32 条预期。只分析影响目录证明的路径，保留可能跳过控制体的入口，分歧时不能确认相对路径。未模拟条件值、循环次数或执行函数，遇已定义函数调用保守视目录未知。未改共享安全解析器、模型、策略或产品，未调用外部模型或发送消息。
+
+首次 `npm ci --replace-registry-host=always` 因 onnxruntime-node 安装脚本报 `getaddrinfo EAI_AGAIN api.nuget.org` 回滚，并行初次收集报 `Cannot find package 'uuid'`，未计为基线。按云端配置用 `npm ci --ignore-scripts --replace-registry-host=always --offline` 从缓存安装 1347 包后完整收集。
