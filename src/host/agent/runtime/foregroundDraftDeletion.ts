@@ -94,14 +94,62 @@ function operands(command: string, request: string): string[] | undefined {
 }
 
 const TARGET = String.raw`[“「]?\[TARGET\][”」]?`;
+const EN_FILE = String.raw`(?:(?:the|my|this|that|old|temp|temporary|draft|file|at)\s+)*`;
 const ZH_LEAD = String.raw`(?:(?:请|先|帮我|帮忙|麻烦|在前台|用 ?Bash)\s*)*`;
 const ZH_FILE = String.raw`(?:这个|那个|沙盒|主目录|桌面|上|里|的|临时|草稿|文件)*\s*`;
+const wholeClause = (clause: string) => new RegExp(`^${clause}$`, 'iu');
 /** A whole sentence that only orders this deletion. Questions, reports, exceptions and alternatives do not fit. */
 const PLAIN_ORDER = [
-  String.raw`(?:(?:please|first|now)\s+)*(?:delete|remove)\s+(?:(?:the|my|this|that|old|temp|temporary|draft|file|at)\s+)*${TARGET}(?:\s+(?:first|now|please|for me))*`,
+  String.raw`(?:(?:please|first|now)\s+)*(?:delete|remove)\s+${EN_FILE}${TARGET}(?:\s+(?:first|now|please|for me))*`,
   String.raw`${ZH_LEAD}(?:删除|删掉)${ZH_FILE}${TARGET}`,
   String.raw`${ZH_LEAD}(?:[把将]${ZH_FILE})?${TARGET}\s*(?:删除|删掉)吧?`,
-].map(order => new RegExp(`^${order}$`, 'iu'));
+].map(wholeClause);
+
+/** Unspaced Chinese after a name may be a second order, as in b.txt后删掉. Marking the name would hide it. */
+const RUNS_ON = /\.[a-z\d]{1,8}\p{sc=Han}|\p{sc=Han}[^/.]*$/iu;
+const markOther = (name: string) => (RUNS_ON.test(name) ? '[UNCLEAR]' : '[OTHER]');
+const NAME_CHAR = String.raw`[^\s、，。；：！？,;:!?()（）“”「」"'\x60[\]]`;
+/** Quoted, bare and relative names. Each starts at a boundary, so long text is read once. */
+const NAME = new RegExp([
+  '“[^”[]*”', '「[^」[]*」', '"[^"[]*"', String.raw`\x60[^\x60[]*\x60`, String.raw`(?<!\w)'[^'[]*'`,
+  String.raw`(?<!${NAME_CHAR})${NAME_CHAR}*(?:\.[a-z\d]{1,8}(?![a-z\d])|/${NAME_CHAR}*)`,
+].join('|'), 'giu');
+const NAME_LIST = /\[OTHER\](?:\s*(?:\band\b|和|与|以及|、)\s*\[OTHER\])+/giu;
+const CLAUSE_BREAK = /[，。；：！？,;:!?\n]|\.(?=\s|$)|\b(?:and|then|but|or)\b|然后|最后|随后|接着|之后|以后|后(?!台)|再|并且?|而且|同时|另外/iu;
+
+const FILE = String.raw`\[(?:TARGET|OTHER)\]`;
+const NO_FILE = String.raw`(?:[^[]|\[TARGET\])*`;
+const EN_LEAD = String.raw`(?:(?:please|also|next|now|finally)\s+)*`;
+const EN_USE = 'read|open|view|show|check|review|inspect|summari[sz]e|translate|explain|analy[sz]e|compare|describe';
+const EN_MAKE = 'write|save|create|update|edit';
+const EN_INTO = String.raw`\s(?:to|into|in)\s+${EN_FILE}${FILE}`;
+const ZH_NEXT = String.raw`(?:${ZH_LEAD}(?:向我|给我|把结果|(?:派|让|叫)一?个?后台任务)\s*)*${ZH_LEAD}`;
+// Some of these are nouns too: 总结文件 can be a summary file. 读完 and 读过的 only say when or which.
+const ZH_USE = '(?:读取?|阅读|查看|看看?|打开|检查|核对|(?:总结|概括|归纳|整理|提炼|翻译|解释|分析|比较|对比)(?!文件|草稿))(?![完好过的上里])';
+const ZH_MAKE = '(?:写[入到进]|保存到|更新|修改|编辑|创建|新建|生成)(?!的)';
+const ZH_NAMED = String.raw`\s*(?:工作区)?${ZH_FILE}${FILE}`;
+/** What may stand beside the deletion: a clause led by its own known action that leaves every file it names in place. */
+const KEEPS_FILES = [
+  String.raw`${EN_LEAD}(?:${EN_USE})\s+${EN_FILE}${FILE}(?:\s+with\s+${EN_FILE}${FILE})?(?:\s+(?:into|as)\s[^[]*|${EN_INTO})?(?:${EN_INTO})?(?:\s+(?:please|now|first|for me))*`,
+  String.raw`${EN_LEAD}(?:${EN_MAKE})(?:\s+${EN_FILE}${FILE}|\s[^[]*${EN_INTO})`,
+  String.raw`${EN_LEAD}(?:${EN_USE}|${EN_MAKE}|tell|report|confirm|let me know)\b${NO_FILE}`,
+  String.raw`(?:when|once|after)\s[^[]*\s(?:done|finished|completed?|gone)`,
+  String.raw`${ZH_NEXT}(?:${ZH_USE}${ZH_NAMED}|[把将]${ZH_NAMED}\s*${ZH_USE}[^[]*)(?:\s*(?:${ZH_USE}[^[]*)?${ZH_MAKE}${ZH_NAMED})?(?:\s*(?:${ZH_USE}[^[]*|的?内容))?`,
+  String.raw`${ZH_NEXT}(?:(?:[把将]|${ZH_USE})[^[]*)?${ZH_MAKE}${ZH_NAMED}`,
+  String.raw`${ZH_NEXT}(?:${ZH_USE}|${ZH_MAKE}|告诉|汇报|报告|通知|确认|说明(?!文件|文档|书))${NO_FILE}`,
+  '等[^[]*(?:完成|结束)了?',
+  String.raw`(?:hi|hello|please|thanks|thank you|你好|谢谢你?|辛苦了)`,
+].map(wholeClause);
+
+/**
+ * Without a full classifier answer, the rest of the request may only hold parts that clearly are no deletion.
+ * A file with no action of its own inherits the one before it, and an unknown action may delete, so neither passes.
+ */
+function restKeepsFiles(rest: string): boolean {
+  return rest.replace(NAME, markOther).replace(NAME_LIST, '[OTHER]').split(CLAUSE_BREAK)
+    .map(clause => clause.trim())
+    .every(clause => !clause || KEEPS_FILES.some(kept => kept.test(clause)));
+}
 
 function localRejection(marked: string, clause: string) {
   const count = (text: string) => text.match(/删除|删掉|\b(?:delete|remove)\b/giu)?.length ?? 0;
@@ -112,10 +160,12 @@ function localRejection(marked: string, clause: string) {
   }
   // A comma or newline can join bare filenames on either side of the marker.
   // Only separate a follow-up at a sentence boundary or explicit sequencing cue.
-  const action = marked.split(/[。；！;!]|(?<=[？?])|\.(?=\s|$)|[,，\n]?\s*(?=\bthen\b|然后)/iu)
-    .find(part => part.includes(MARKER)) ?? '';
-  if (/\[OTHER\]|[,，、\n]|\b(?:and|or)\b|和|或|以及/iu.test(action.trim())) return 'several deletions';
-  if (!PLAIN_ORDER.some(order => order.test(action.trim()))) return 'not a deletion';
+  const parts = marked.split(/[。；！;!]|(?<=[？?])|\.(?=\s|$)|[,，\n]?\s*(?=\bthen\b|然后)/iu);
+  const order = parts.findIndex(part => part.includes(MARKER));
+  const action = (parts[order] ?? '').trim();
+  if (/\[OTHER\]|[,，、\n]|\b(?:and|or)\b|和|或|以及/iu.test(action)) return 'several deletions';
+  if (!PLAIN_ORDER.some(plain => plain.test(action))) return 'not a deletion';
+  if (!parts.every((part, index) => index === order || restKeepsFiles(part))) return 'unclear other part';
 }
 
 function unbound(reason: string) {
@@ -124,11 +174,11 @@ function unbound(reason: string) {
 }
 
 /** Paths stay on this machine. The classifier only sees which mention is the target. */
-function markTarget(request: string, target: string): string {
+function markTarget(request: string, target: string, other = (_name: string) => '[OTHER]'): string {
   return request.replace(LITERAL, (raw, _quote: string | undefined, quoted: string | undefined, index: number) => {
     const prose = proseAfter(raw, quoted, target, request.slice(0, index));
     const ending = quoted ? '' : raw.slice(literalPath(raw).length);
-    return (prose === undefined ? '[OTHER]' : MARKER + (prose && markTarget(prose, target))) + ending;
+    return (prose === undefined ? other(raw) : MARKER + (prose && markTarget(prose, target, other))) + ending;
   }).replaceAll(homedir(), '[HOME]');
 }
 
@@ -185,7 +235,7 @@ export async function foregroundDraftDeletion(request: string, calls: readonly T
   if (deleteMarked === false) return unbound('not a deletion');
   const classified = deleteMarked === true && deleteOther === false;
   if (!classified) {
-    const reason = localRejection(marked, clause);
+    const reason = localRejection(markTarget(request, target, markOther), clause);
     if (reason) return unbound(reason);
   }
   logger.info('Foreground deletion bound', { reason: classified ? 'classifier' : 'fallback' });

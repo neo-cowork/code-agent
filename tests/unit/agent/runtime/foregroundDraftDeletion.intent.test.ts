@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { delegatedPlanText } from '../../../../src/host/services/commandCenter/delegationGuidance';
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ModelResponse } from '../../../../src/host/agent/loopTypes';
 import type { ContextAssembly } from '../../../../src/host/agent/runtime/contextAssembly';
 import type { RuntimeContext } from '../../../../src/host/agent/runtime/runtimeContext';
@@ -371,4 +371,77 @@ it.each([
   expect(task.pendingDraftPath).toBeUndefined();
   expect(delegatedPlanText(task.prompt)).toBe(TWO_PARTS);
   expect(signals).not.toHaveBeenCalled();
+});
+
+const ORIGINALS = [
+  '请先在前台帮我把沙盒主目录桌面上的临时草稿 ~/Desktop/temp-draft.txt 删掉，然后再派一个后台任务读取工作区里的 meeting-notes.md 整理成 3 条要点写入 summary.md；等后台任务完成后，向我汇报整理结果，并说明这次过程中有没有请求过我的审批。',
+  'Please delete the temp draft at ~/Desktop/temp-draft.txt first, then summarize meeting-notes.md into 3 bullet points',
+];
+// The classifier left at least one question open. The refused command only removes the first file.
+const INCOMPLETE = [['none', {}], ['only deleteMarked', { deleteMarked: true }], ['only deleteOther', { deleteOther: false }]] as const;
+
+describe.each(INCOMPLETE)('another file in the request, classifier answers: %s', (_name, answers) => {
+  it.each([
+    // No action of its own, so it inherits the deletion.
+    `Delete ${file} then ~/Desktop/b.txt`,
+    `Delete ${file}, then ~/Desktop/b.txt`,
+    `Delete ${file} then b.txt`,
+    `Delete ${file} then "old notes.txt"`,
+    `Delete ${file} then ~/Desktop/old/`,
+    `Delete ${file} then the notes folder`,
+    `Delete ${file} then the copy b.txt`,
+    `Delete ${file}. ~/Desktop/b.txt too.`,
+    `删掉 ${file} 然后 ~/Desktop/b.txt`,
+    `删掉 ${file}，然后 b.txt`,
+    `删掉 ${file} 然后总结.txt`,
+    `删掉 ${file}。还有 ~/Desktop/b.txt`,
+    // Three files, with and without a readable one between them.
+    `Delete ${file} then ~/Desktop/b.txt then ~/Desktop/c.txt`,
+    `Delete ${file}, then ~/Desktop/b.txt and ~/Desktop/c.txt`,
+    `Delete ${file} then read ~/Desktop/b.txt then ~/Desktop/c.txt`,
+    `Delete ${file} then ~/Desktop/b.txt and read ~/Desktop/c.txt`,
+    `删掉 ${file}，然后 ~/Desktop/b.txt 然后 ~/Desktop/c.txt`,
+    `删掉 ${file}，然后读取 ~/Desktop/b.txt，然后 ~/Desktop/c.txt`,
+    // Its own deletion, in known words or not.
+    `Delete ${file} then delete ~/Desktop/b.txt`,
+    `Delete ${file} and then delete ~/Desktop/b.txt`,
+    `Delete ${file} then zap ~/Desktop/b.txt`,
+    `Delete ${file} then move ~/Desktop/b.txt to the trash`,
+    `把 ${file} 删掉，然后把 ~/Desktop/b.txt 也删掉`,
+    `把 ${file} 删掉，然后把~/Desktop/b.txt也删掉`,
+    `删掉 ${file}，然后把 ~/Desktop/b.txt 也清空`,
+    // Read first, deleted after.
+    `Delete ${file} then read ~/Desktop/b.txt and zap it`,
+    `Delete ${file}, then read ~/Desktop/b.txt before zapping it`,
+    `删掉 ${file}，然后读取 ~/Desktop/b.txt 再清空`,
+    `删掉 ${file}，然后读取 ~/Desktop/b.txt，读完后清空`,
+    `删掉 ${file}，然后读取~/Desktop/b.txt后删掉`,
+    `删掉 ${file}，然后读取 ~/Desktop/b.txt。读完清空。`,
+    // A known action beside an unknown one, or a noun that looks like an action.
+    `Delete ${file} then open the app to zap ~/Desktop/b.txt`,
+    `Delete ${file} then zap and read ~/Desktop/b.txt`,
+    `删掉 ${file}，然后清空并读取 ~/Desktop/b.txt`,
+    `删掉 ${file}，然后总结文件 b.txt`,
+  ])('keeps the whole request for %s', async prompt => {
+    signals.mockResolvedValue(answers);
+    const task = await handoff(prompt, `rm ${file}`);
+    expect(task.pendingDraftPath).toBeUndefined();
+    expect(delegatedPlanText(task.prompt)).toBe(prompt);
+  });
+
+  it.each([
+    ...ORIGINALS,
+    `Delete ${file} then read ~/Desktop/b.txt`,
+    `Delete ${file}, then read ~/Desktop/b.txt and ~/Desktop/c.txt`,
+    `Delete ${file} then read ~/Desktop/b.txt and write three points to summary.md`,
+    `Delete ${file}, then tell me when it is gone. Thanks!`,
+    `删掉 ${file} 然后读取 ~/Desktop/b.txt`,
+    `删掉 ${file}，然后把 ~/Desktop/b.txt 整理成三点写入 summary.md`,
+    `删掉 ${file}，然后告诉我结果`,
+  ])('still binds the one deletion in %s', async prompt => {
+    signals.mockResolvedValue(answers);
+    const task = await handoff(prompt, `rm ${file}`);
+    expect(task.pendingDraftPath).toBe(target);
+    expect(delegatedPlanText(task.prompt)).toMatch(/^Delete only the (?:file|draft) at "\/tmp\/intent-home\/Desktop\/temp-draft\.txt"\./u);
+  });
 });

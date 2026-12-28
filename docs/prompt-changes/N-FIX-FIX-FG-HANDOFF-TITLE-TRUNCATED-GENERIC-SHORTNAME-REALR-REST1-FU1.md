@@ -14,4 +14,6 @@ A path that ends in a question mark is now read as that path, provided the refus
 
 When the classifier gives no answer, the local fallback accepts only a whole sentence that orders this one deletion. Questions, reports of past deletions, exceptions and alternatives keep the ordinary handoff.
 
+That fallback now also reads the rest of the request before it narrows anything. Every other clause must be led by its own known action that leaves the files it names in place, such as read, summarize or write to. A file without such an action inherits the deletion before it, as in `Delete ~/a.txt then ~/b.txt`, and an unknown action may be one more deletion. Both keep the full request in the ordinary handoff. The rule is the same for no answer and for only one of the two answers. A full classifier answer is used as before, and the text sent to the classifier is unchanged.
+
 Text printed by `echo` and output sent to `/dev/null` are no longer read as file targets. A read-only look such as `ls` at another file that the request names does not make the target ambiguous. Two real runs with the original wordings had lost the deletion-only plan that way.
