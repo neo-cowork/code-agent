@@ -23,11 +23,12 @@ const fmt = (n: number) => n.toLocaleString('en-US');
 
 const MONEY = '[¥￥]?(?:\\d{1,3}(?:,\\d{3})+|\\d+)(?:\\.\\d+)?\\s*万?\\s*元?';
 const REGION = `(${REGIONS.join('|')})(?:区域|地区|大区|区)?`;
-const toMoney = (s: string) => Math.round(parseFloat(s.replace(/[,¥￥]/g, '')) * (s.includes('万') ? 10_000 : 1) * 100) / 100;
+const toMoney = (s: string) => Math.round(parseFloat(s.replace(/[,¥￥]/g, '')) * (s.includes('万') ? 10_000 : s.includes('千') ? 1_000 : 1) * 100) / 100;
 
 interface Amount { value: number; about: boolean }
-/** 文字按出现顺序拆成区域、全体、月份和金额。带「元」「万」的、写在「合计」后面的、不小于 1,000 的数才是金额；写坏的数记成 NaN，对什么都对不上。 */
-const TOKEN = /(华东|华北|华南)|(全公司|三个?(?:大区|地区|区域?)|整体|大盘)|(\d{1,2}|[一二三四五六七八九十]{1,2})\s*月|(?:(约|近)\s*)?(?<![\w.,#])([-−]?[¥￥]?\d(?:[\d,.]*\d)?)(\s*万?\s*元?)(?!\s*月|[\w%年])/g;
+/** 文字按出现顺序拆成区域、全体、月份和金额。每个数字都要有着落：认出是金额，或在 NOT_MONEY 里；其余一律记成 NaN，对什么都对不上。 */
+const TOKEN = /q1-sales\.xlsx|Q1(?!\d)|(华东|华北|华南)|(全公司|三个?(?:大区|地区|区域?)|整体|大盘)|(\d{1,2}|[一二三四五六七八九十]{1,2})\s*月|(?:(约|近)\s*)?([-−]?[¥￥]?\d(?:[\d,.]*\d)?)(\s*[万千]?\s*元?)(?!\d|\s*月)|(\p{N}+|[零一二两三四五六七八九十百千壹贰叁肆伍陆柒捌玖拾佰仟]+\s*[百千万亿元])/giu;
+const NOT_MONEY = /^\s*(?:[%％年个格行列名位次倍张条]|季度|(?:[-–—~～至到→、/]\s*\d{1,2}\s*)+月)/;
 const CN_MONTH: Record<string, number> = { 一: 1, 二: 2, 三: 3 };
 type Token = { at: number; end: number } & ({ region: string } | { whole: true } | { month: number } | { amount: Amount });
 function tokens(text: string): Token[] {
@@ -36,11 +37,19 @@ function tokens(text: string): Token[] {
     if (m[1]) return [{ ...span, region: m[1] }];
     if (m[2]) return [{ ...span, whole: true }];
     if (m[3]) return [{ ...span, month: CN_MONTH[m[3]] ?? Number(m[3]) }];
-    const [digits, unit] = [m[5].replace(/[-−¥￥]/g, ''), m[6].trim()];
-    const valid = /^(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?$/.test(digits);
-    const value = (valid ? toMoney(digits + unit) : Number.NaN) * (/^[-−]/.test(m[5]) ? -1 : 1);
-    const isMoney = unit || /[合总]计\s*[是为：:]?\s*$/.test(text.slice(0, m.index)) || digits.replace(/\D/g, '').length > 3;
-    return isMoney ? [{ ...span, amount: { value, about: Boolean(m[4]) } }] : [];
+    const unreadable: Token[] = [{ ...span, amount: { value: Number.NaN, about: false } }];
+    if (m[7]) return unreadable;
+    if (!m[5]) return []; // 文件名和 Q1 里的数字
+    const [before, after] = [text.slice(0, m.index), text.slice(span.end)];
+    // 「40.5 万（12 + 13.5 + 15）」：连加的小数字省了「万」
+    const inSum = /\d\s*\+\s*$/.test(before) || /^\s*\+\s*\d/.test(after);
+    const digits = m[5].replace(/[-−¥￥]/g, '');
+    const unit = m[6].trim() || (inSum && digits.replace(/\D/g, '').length < 4 ? '万' : '');
+    const isMoney = unit || /[合总]计\s*[是为：:]?\s*$/.test(before) || digits.replace(/\D/g, '').length > 3;
+    if (!unit && NOT_MONEY.test(after) && (!isMoney || /^\s*[%％年]/.test(after))) return [];
+    const valid = /^(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?$/.test(digits) && !/[\w.,#$]$/.test(before) && !/^(?:\w|\s*[百千万亿])/.test(after);
+    if (!isMoney || !valid) return unreadable;
+    return [{ ...span, amount: { value: toMoney(digits + unit) * (/^[-−]/.test(m[5]) ? -1 : 1), about: Boolean(m[4]) } }];
   });
 }
 
@@ -69,6 +78,7 @@ const TRUE_ASIDES = [
   /华北最好的(?:月份)?是\s*2\s*月[（(]110,000[）)]/g,
   /华南最好的(?:月份)?是\s*3\s*月[（(]88,000[）)]/g,
 ];
+const TRUE_RANK = /华东排名为\s*1(?=\s*(?:$|[，,、）)]))/g;
 
 /** 围栏代码块（图表、表格）和正文分开，围栏上的说明另列。没收尾的围栏一直算到文末。 */
 function splitCode(reply: string): { body: string[]; blocks: string[]; captions: string[] } {
@@ -97,6 +107,7 @@ type Fact = { label: string; amount: number };
 function chartFacts(value: unknown, label = ''): Fact[] {
   if (typeof value === 'number') return [{ label, amount: value }];
   if (typeof value === 'string') {
+    if (/^#[\da-f]{6}$/i.test(value)) return []; // 图表配色
     if (MONEY_CELL.test(value.trim())) return [{ label, amount: toMoney(value) }];
     return tokens(value).flatMap((t) => ('amount' in t ? [{ label: value, amount: t.amount.value }] : []));
   }
@@ -171,17 +182,19 @@ function misplacedAmount(text: string): number | null {
 /** 代码块不能当答案，只核对：每个数都要等于它那一行一列在原表里的数。对不上或认不出，返回说明。 */
 function codeProblem(code: string): string | null {
   let facts: Fact[];
+  let isChart = true;
   try {
     facts = chartFacts(JSON.parse(code));
   } catch {
-    facts = code.split('\n').flatMap((label) => [...label.matchAll(/(?<![\w.,#])[-−]?\d(?:[\d,.]*\d)?(?!\s*月)(?:\s*万)?/g)]
+    isChart = false;
+    facts = code.split('\n').flatMap((label) => [...label.matchAll(/[\w.,#$]*\p{N}[\p{N}\w.,]*(?![\p{N}\w]|\s*月)(?:\s*万)?/gu)]
       .map((m) => ({ label, amount: MONEY_CELL.test(m[0].trim()) ? toMoney(m[0]) : Number.NaN })));
   }
   for (const { label, amount } of facts) {
     const regions = REGIONS.filter((r) => label.includes(r));
     const months = [...label.matchAll(/(\d{1,2})\s*月/g)].map((m) => Number(m[1]) - 1);
-    // 行名列名里没有区域和月份的小数字（行数、宽度）不是金额
-    if (!regions.length && !months.length && Math.abs(amount) < 1_000) continue;
+    // 图表数据里，行名列名都没有区域和月份的小数字（行数、宽度）不是金额
+    if (isChart && !regions.length && !months.length && Math.abs(amount) < 1_000) continue;
     const cells = regions.length ? CELLS[regions[0]] : MONTH_SUMS;
     const expected = regions.length > 1 || months.length > 1 ? null : months.length ? cells[months[0]] : sum(cells);
     if (amount !== expected && !(code.includes('万') && Math.round(amount * 10_000) === expected)) {
@@ -201,7 +214,7 @@ function asideProblem(text: string): string | null {
     const [before, ...after] = TRUE_ASIDES.reduce((t, aside) => t.replace(aside, '\u0000'), part).split('\u0000');
     const months = [...(before + after.join('')).matchAll(/([\d一二三四五六七八九十]+)\s*月/g)].map((m) => m[1]);
     if (RANK.test(after.join('')) || (RANK.test(before) && (/华北|华南/.test(before + after.join('')) || months.some((m) => m !== '3' && m !== '三')))) return `附带文字另有排名：${quote}`;
-    const misplaced = misplacedAmount(part);
+    const misplaced = misplacedAmount(part.replace(TRUE_RANK, '华东'));
     if (misplaced !== null) return `附带文字里的 ${fmt(misplaced)} 和原表对不上：${quote}`;
     if (REGIONS.some((r) => part.includes(r)) && /合计|总计|季度|一共|总共/.test(part)
       && tokens(part).some((t) => 'amount' in t && Object.values(TOTALS).includes(t.amount.value))) return `附带文字又写了分区合计：${quote}`;

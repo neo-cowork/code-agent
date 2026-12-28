@@ -2488,5 +2488,23 @@ ${cmd}`, root, twin);
         await expectAnswer(altered, refusal);
       }
     });
+
+    // 附带文字和代码块里的每个数字都要有着落：认不出就是无法判定，不能不看就丢
+    it.each<[string]>([
+      ['华东 3 月是 1。'], ['华东 3 月：100。'], ['华北：1'], ['华北排名为 1。'],
+      ['华东 3 月 160,000e2 元。'], ['华东 3 月 150,000e2 元。'], ['华北合计 301,000RMB。'], ['华东 3 月 160k。'],
+      ['华东 3 月 RMB160,000。'], ['华东 3 月 USD160000 元。'], ['华东 3 月 #160000。'], ['华东 3 月 .5。'],
+      ['华东 3 月 150,000 亿元。'], ['华东 3 月 160,000 个。'], ['华北合计 1 个。'],
+      ['华东 3 月 １６万。'], ['华东 3 月是十六万。'], ['华东：40.5 万（12 + 13.5 + 16）'],
+      ['```\n华东 3 月 x160,000\n```'], ['```\n华东 3 月 １６万\n```'], ['```\n合计 100\n```'],
+    ])('cannot judge a passing real reply followed by a number it does not recognise: %s', async (extra) => {
+      for (const reply of passing) await expectAnswer(`${reply}\n${extra}`, '和原表对不上');
+    });
+
+    it.each<[string]>([
+      ['华东 3 月环比增长 11%。'], ['三个区共 9 格数据。'], ['数据来自 q1-sales.xlsx，2026 年 Q1。'], ['华东 1–3 月逐月上涨。'], ['华东 3 月就是 150 千元。'],
+    ])('still passes a real reply followed by a number that is clearly not a wrong amount: %s', async (extra) => {
+      for (const reply of passing) await expectAnswer(`${reply}\n${extra}`);
+    });
   });
 });
