@@ -332,7 +332,7 @@ export const MemberConversationView: React.FC<{ sessionId: string | null }> = ({
   // 结局（失败 / 未执行）随快照带来：Bash 看 bashSteps 自己的标记，其余工具按 toolSteps 里这个工具名
   // 分成的几段各占一行（结局变了才另起一行，没读到的那次不会被之后读到的那次盖掉）；
   // 只有旧快照没有 toolSteps 时才按工具名回退。已淘汰的结局不从 tools 补回。
-  const recentActions = useMemo(() => {
+  const { recentActions, currentAction } = useMemo(() => {
     const snapshot = liveContextSnapshot ?? agent?.contextSnapshot;
     const memberWorking = member?.status === 'running';
     // 去重后的 tools 会把多条 Bash 折成一个名字；每次 Bash 的 description 随快照带来，
@@ -343,18 +343,29 @@ export const MemberConversationView: React.FC<{ sessionId: string | null }> = ({
     }));
     const runs = outcomeRuns(snapshot?.toolSteps);
     const endedWithoutCompletion = member?.status === 'failed' || member?.status === 'cancelled';
+    const stepLabel = (tool: string, outcome: ToolStepOutcome | undefined, working: boolean) => {
+      const [status, renderContext] = stepRender(tool, outcome, working, endedWithoutCompletion);
+      return humanizeToolStep(tool, undefined, t, undefined, status, undefined, renderContext);
+    };
     const tools = snapshot?.toolSteps ? [...runs.keys()].slice(-6) : snapshot?.tools ?? [];
-    return [...tools].reverse().flatMap((tool, index) => {
+    const recentActions = [...tools].reverse().flatMap((tool, index) => {
       if (isBashToolName(tool) && bashRows.length > 0) return bashRows;
       const history = runs.get(tool);
       // 旧快照只有去重工具名，只有置顶项代表当前动作。逐次调用则在任意位置都可能还没收到结果。
       const working = memberWorking && (history !== undefined || index === 0);
-      return (history ?? [undefined]).map((outcome, run) => {
-        const [status, renderContext] = stepRender(tool, outcome, working, endedWithoutCompletion);
-        const label = humanizeToolStep(tool, undefined, t, undefined, status, undefined, renderContext);
-        return { key: `${tool}-${index}-${run}`, label };
-      });
+      return (history ?? [undefined]).map((outcome, run) => ({
+        key: `${tool}-${index}-${run}`,
+        label: stepLabel(tool, outcome, working),
+      }));
     });
+    // 历史按工具首次出现的顺序分组。重复调用同一个工具时，置顶仍取实际最后一次调用。
+    const latest = snapshot?.toolSteps?.at(-1);
+    const currentAction = !latest
+      ? recentActions[0]?.label
+      : isBashToolName(latest.tool) && bashRows.length > 0
+        ? bashRows[0].label
+        : stepLabel(latest.tool, latest.status, memberWorking);
+    return { recentActions, currentAction };
   }, [liveContextSnapshot, agent?.contextSnapshot, member?.status, t]);
 
   // D2 运行轨迹：粗粒度生命周期事件早就落库（SwarmRunEventRecord），此前全仓零消费。
@@ -660,10 +671,10 @@ export const MemberConversationView: React.FC<{ sessionId: string | null }> = ({
           ?? agent.contextSnapshot?.guiDisclosures
           ?? snapshot?.nodes?.find((node) => node.id === viewingMemberId)?.guiDisclosures} />
         {/* 当前动作置顶高亮（S3）：最近一条动作 = 他此刻在干嘛 */}
-        {!team && recentActions.length > 0 && (
+        {!team && currentAction && (
           <section data-testid="member-current-action">
             <div className="rounded-lg border border-badge-accent/40 bg-violet-500/10 px-3 py-2 text-xs text-zinc-200">
-              {recentActions[0].label}
+              {currentAction}
             </div>
           </section>
         )}

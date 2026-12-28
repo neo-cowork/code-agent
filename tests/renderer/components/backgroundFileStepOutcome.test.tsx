@@ -135,6 +135,37 @@ describe.each([
       .toEqual(['Read a file', `${running} a file`]);
   });
 
+  describe.each(['zh', 'en'] as const)('current action after a different tool (%s)', locale => {
+    const t = locale === 'zh' ? zh : en;
+    const copy = t.toolStepHumanize;
+    const key = tool === 'Write' ? 'writeFallback' : 'editFallback';
+    const other = tool === 'Write' ? 'Edit' : 'Write';
+    const otherDone = other === 'Write' ? copy.writeFallback : copy.editFallback;
+
+    it.each([
+      [undefined, copy.statusForms.running[key]],
+      ['notRun', `${copy.notRunPrefix} · ${copy.statusForms['pending-approval'][key]}`],
+      ['failed', copy.statusForms.failed[key]],
+      ['completed', copy[key]],
+    ] as const)('pins the latest call (%s) and keeps earlier successes grouped', async (status, expected) => {
+      lang.t = t;
+      useMemberViewStore.setState({ viewingMemberId: 'researcher' });
+      swarmState.agents = [{
+        id: 'researcher', name: 'Researcher', role: 'researcher', status: 'running',
+        contextSnapshot: { tools: [tool, other], lastUpdated: 1, toolSteps: [
+          { tool, callId: 'first', status: 'completed' },
+          { tool: other, callId: 'middle', status: 'completed' },
+          { tool, callId: 'latest', status },
+        ] },
+      } as SwarmAgentState];
+      render(<MemberConversationView sessionId="session-1" />);
+      expect((await screen.findByTestId('member-current-action')).textContent).toBe(expected);
+      expect(screen.getAllByTestId('member-recent-action').map(row => row.textContent)).toEqual(
+        status === 'completed' ? [otherDone, copy[key]] : [otherDone, expected, copy[key]],
+      );
+    });
+  });
+
   it('keeps a new unresolved call separate from an earlier success', async () => {
     lang.t = zh;
     useMemberViewStore.setState({ viewingMemberId: 'researcher' });
