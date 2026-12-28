@@ -197,6 +197,12 @@ function declinedBeforeExecution(result: ToolResult): boolean {
     && result.metadata.denialSource === 'user' && hostReasonCode(result) === HostReasonCode.PermissionDeniedByUser;
 }
 
+/**
+ * Reported as successful, but the host never ran it: handed back to the user, done by the user, or only recorded for them.
+ * A read-only probe is the exception. The host answered it without starting the tool.
+ */
+const neverRan = (result: ToolResult) => result.success && result.metadata?.executionStarted === false && result.metadata.readonlyProbePlan !== true;
+
 /** The file a call would change, from the tool's own declaration. Reads, commands, searches and other actions have none. */
 function changedFile(call: ToolCall): { path: string; kind: 'write' | 'edit' } | undefined {
   const definition = getToolResolver().getDefinition(call.name);
@@ -246,9 +252,6 @@ const PROVABLE: Partial<Record<string, RegExp>> = {
 };
 const DISK_FULL_ERROR = /ENOSPC|EDQUOT|no space left|disk full/iu;
 const TIMEOUT_ERROR = /timed? ?out|ETIMEDOUT/iu;
-// Reported as successful although the step never ran: handed back to the user, or only recorded for them. A cached read is
-// marked as not executed too, but it did deliver, so the mark alone does not tell.
-const NOT_RUN_CODES: readonly unknown[] = ['SENSITIVE_STEP_HANDBACK', 'OBSERVE_MODE_RECORDED'];
 
 const sentencesOf = (text: string) => text.split(/(?<=[。！？\n])|(?<=[.!?]\s)/u).filter((sentence) => /[\p{L}\p{N}]/u.test(sentence));
 const statementsOf = (sentence: string) => sentence.split(/[,;:，；：]|\b(?:because|since|and)\b|因为|由于/iu)
@@ -283,7 +286,7 @@ function declinedFileFacts(
     for (const result of message.toolResults ?? []) {
       const call = calls.get(result.toolCallId);
       if (!call || isPlanningBookkeepingToolName(call.name)) continue;
-      if (result.metadata?.executionStarted === false && NOT_RUN_CODES.includes(result.metadata.code)) continue;
+      if (neverRan(result)) continue;
       const file = changedFile(call);
       const target = file && absolute(file.path);
       const permissionLevel = getToolResolver().getDefinition(call.name)?.permissionLevel;

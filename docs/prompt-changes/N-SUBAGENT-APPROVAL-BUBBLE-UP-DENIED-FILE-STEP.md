@@ -6,7 +6,7 @@ The main conversation sees it in two cases. A completed task gets the saved file
 
 The helper's own wording is not interpreted. One of its sentences is passed on only if all of it is one of a few fixed statements and a tool receipt proves it: a file was saved, a file could not be saved, a read was declined, the disk is full, or a page did not load. “The disk is full.” needs a failed step whose error says so. Everything else it says about files, approvals or causes is left out of the closing text, the reason and the details. This also applies when a payment or another sensitive step was handed back to the user in the same task.
 
-Any other step that failed or was declined is then named from its receipt, for example: “c.md” could not be saved. A step that was handed back to the user, or only recorded for them, never ran, so it counts neither as finished work nor as a successful retry. A declined read or action stays named until that same step went through.
+Any other step that failed or was declined is then named from its receipt, for example: “c.md” could not be saved. A step that was handed back to the user, taken over by the user on the approval card, or only recorded for them never ran, so it counts neither as finished work nor as a successful retry. A declined read or action stays named until that same step went through.
 
 Before this, the helper's account could claim that everything was saved, or that a read was declined. An unrelated failure was enough to bring such a claim back.
 

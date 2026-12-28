@@ -283,7 +283,7 @@ describe('background run marker parsing (via the terminal resolver)', () => {
 });
 
 describe('a declined file step is named from its own receipt', () => {
-  type Step = [id: string, tool: string, file: string, outcome: 'ok' | 'declined' | 'failed' | 'skipped' | 'deferred' | 'timeout' | 'slowSite' | 'noAccess' | 'handedBack' | 'recorded' | 'cached'];
+  type Step = [id: string, tool: string, file: string, outcome: 'ok' | 'declined' | 'failed' | 'skipped' | 'deferred' | 'timeout' | 'slowSite' | 'noAccess' | 'handedBack' | 'doneByUser' | 'recorded' | 'probed'];
   const results = {
     ok: { success: true },
     declined: { success: false, metadata: {
@@ -300,9 +300,11 @@ describe('a declined file step is named from its own receipt', () => {
     // As the host returns them: reported as successful, but the step itself never ran.
     handedBack: { success: true, output: 'SENSITIVE_STEP_PAYMENT — I did NOT perform this step. The user chose to skip "Pay" (payment).',
       metadata: { code: 'SENSITIVE_STEP_HANDBACK', outcome: 'skipped', executionStarted: false, sensitiveStepKind: 'payment' } },
+    // “I did it” on the approval card. The user may still be about to do it.
+    doneByUser: { success: true, metadata: { executionStarted: false } },
     recorded: { success: true, metadata: { code: 'OBSERVE_MODE_RECORDED', observeMode: true, executionStarted: false } },
-    // A read served from the cache did not run again either, but it did deliver.
-    cached: { success: true, metadata: { executionStarted: false } },
+    // The host answered a read-only command itself. The tool did not start, but the answer is real.
+    probed: { success: true, metadata: { readonlyProbePlan: true, executionStarted: false } },
     // A later call of the same batch that the host never started.
     deferred: { success: false, metadata: { skipped: true, blocked: true, deferred: true, code: 'BATCH_TERMINATED' } },
   } as const;
@@ -551,8 +553,20 @@ describe('a declined file step is named from its own receipt', () => {
       const shown = JSON.stringify(settle([['e1', 'calendar_create_event', '', 'failed'], recorded, SAVED, DECLINED], partial(''), locale));
       expect(shown).toContain(failure);
       expect(shown).not.toContain(finished);
-      expect(JSON.stringify(settle([['r1', 'Read', '/ws/report.md', 'cached'], DECLINED], partial(''), locale)))
-        .toContain({ en: 'Files read: “report.md”.', zh: '已读取「report.md」。' }[locale]);
+    });
+
+    it.each([
+      ['en', '“c.md” could not be saved.', 'Saved', '“Run command” did not work.'], ['zh', '「c.md」保存失败。', '已保存', '「运行命令」失败。'],
+    ] as const)('%s: a step the user took over is not called saved, and a read-only probe still counts', (locale, failure, saved, command) => {
+      const takenOver: Step = ['w3', 'Write', '/ws/c.md', 'doneByUser'];
+      const claim = { en: 'c.md was saved.', zh: '已保存 c.md。' }[locale];
+      expect(JSON.stringify(settle([takenOver, READ, DECLINED], partial(claim), locale))).not.toContain(saved);
+      const shown = JSON.stringify(settle([DISK, takenOver, READ, DECLINED], partial(claim), locale));
+      expect(shown).toContain(failure);
+      expect(shown).not.toContain(claim.slice(0, -1));
+      const failed: Step = ['c1', 'Bash', 'node -v', 'failed'];
+      expect(JSON.stringify(settle([failed, DECLINED], partial(''), locale))).toContain(command);
+      expect(JSON.stringify(settle([failed, ['c2', 'Bash', 'command -v node', 'probed'], DECLINED], partial(''), locale))).not.toContain(command);
     });
 
     it.each([
