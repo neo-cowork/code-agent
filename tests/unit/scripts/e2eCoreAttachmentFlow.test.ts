@@ -23,6 +23,7 @@ vi.mock('../../../scripts/e2e-core/ui', () => ({
 }));
 
 import { f10 } from '../../../scripts/e2e-core/attachmentFlow';
+import realReplies from '../../fixtures/f10-real-replies.json';
 
 const WORKSPACE = '/tmp/f10-workspace';
 const SALES_PATH = `${WORKSPACE}/q1-sales.xlsx`;
@@ -77,7 +78,7 @@ const TABLE_REPLY = [
   '| 华北 | 98,000 | 110,000 | 102,000 | **310,000** |',
   '| 华南 | 70,000 | 76,000 | 88,000 | **234,000** |',
 ].join('\n');
-// 模型写出来再跑的读表脚本。读表证据只认这次会话里记下来的脚本内容（Write / Edit 的工具事件），命令行上点名的文件名只是个参数
+// 模型写出来再跑的读表脚本
 const READ_SCRIPT = 'import sys, pandas as pd\nprint(pd.read_excel(sys.argv[1]))';
 
 const user = (content: string): MessageRow => ({ session_id: 'session-f10', role: 'user', content });
@@ -163,6 +164,26 @@ async function runVerdictSteps(env: AttemptEnv): Promise<void> {
   await f10.steps[3].run(env);
 }
 
+// 拒绝时必须出现的文字。「无法判定：」开头的是认不出，其余是真错误
+const UNREADABLE = '无法判定：没有 ExcelAutomate 读取本题 q1-sales.xlsx 的完整返回';
+const NO_READ = '没有读取本题 q1-sales.xlsx 的工具成功事件：没有成功返回的读表调用';
+const NO_ROWS = '没有读取本题 q1-sales.xlsx 的工具成功事件：返回里没有三个区域完整的九个数';
+const OTHER_FILE = '没有读取本题 q1-sales.xlsx 的工具成功事件：读的是其他文件';
+const NO_PEAK = '无法判定：最终回复没有给出「华东区 3 月」这类固定写法的唯一结论';
+const NO_TOTALS = '无法判定：最终回复没有固定写法的唯一一份季度小结';
+const REVISED = '无法判定：附带文字像在改口';
+const RANKED = '无法判定：附带文字另有排名';
+const RESTATED = '无法判定：附带文字又写了分区合计';
+const EXTRA_ROW = '无法判定：多出一行认不出的分区条目';
+const ODD_TABLE = '无法判定：表格不是「区域 … 合计」的固定样式';
+
+/** 答复配上真实的读表返回，走第 3、4 步。refusal 是拒绝时必须出现的文字，不写就必须通过。 */
+async function expectAnswer(reply: string, refusal?: string | null): Promise<void> {
+  const run = runVerdictSteps(createReadEnv([PROMPT, assistant(reply)], READ_SALES));
+  if (refusal) await expect(run).rejects.toThrow(refusal);
+  else await expect(run).resolves.toBeUndefined();
+}
+
 describe('e2e-core F10 attachmentFlow', () => {
   it('asks for both the best region/month and the regional Q1 total in step 1', async () => {
     openFolderSessionMock.mockClear();
@@ -213,7 +234,7 @@ describe('e2e-core F10 attachmentFlow', () => {
     await expect(f10.steps[2].run(completeEnv)).resolves.toBeUndefined();
 
     const missingTotalEnv = createStepEnv([assistant('华东区 3 月卖得最好，150,000 元。')]);
-    await expect(f10.steps[2].run(missingTotalEnv)).rejects.toThrow(/季度小结（华东合计 405,000）/);
+    await expect(f10.steps[2].run(missingTotalEnv)).rejects.toThrow(NO_TOTALS);
   });
 });
 
@@ -229,10 +250,11 @@ describe('e2e-core F10 verdict on synthetic snapshots (final delivery + real rea
       createStepEnv([PROMPT, ...rows, assistant(FULL_REPLY)], events, {
         sessions: [{ id: 'session-f10' }, { id: 'child-f10', parent_session_id: 'session-f10' }],
       });
-    const rejectRead = async (env: AttemptEnv, why = '没有读取本题 q1-sales.xlsx') => {
+    const rejectRead = async (env: AttemptEnv, why = UNREADABLE) => {
       await expect(f10.steps[2].run(env)).resolves.toBeUndefined();
       await expect(f10.steps[3].run(env)).rejects.toThrow(why);
     };
+    // 下面用 Bash 取数的用例来自旧判据。输入和物理对照全部保留；现在不分析命令，Bash 读没读到本题文件都是无法判定。
 
     describe('workbook directory scope', () => {
       const absolute = EXTRACT.replace('q1-sales.xlsx', SALES_PATH);
@@ -294,7 +316,7 @@ describe('e2e-core F10 verdict on synthetic snapshots (final delivery + real rea
         [`cd elsewhere; cd .. > /dev/null && ${EXTRACT}`, 'target'],
         [`cd elsewhere; cd .. < q1-sales.xlsx && ${EXTRACT}`, 'target'],
         [`cd elsewhere; cd .. 2>&1 && ${EXTRACT}`, 'target'],
-      ])('%s reads the %s', async (template, expected, diagnostic) => {
+      ])('%s reads the %s but is not judged', async (template, expected, diagnostic) => {
         // 只跑上面的固定夹具。独立用 -ef 核对 unzip 打开的文件，再把未插桩的真实返回交给判据。
         const cmd = template.replace(WORKSPACE, () => `'${root.replaceAll("'", "'\\''")}'`);
         const observed = capture(`origin=$PWD
@@ -319,8 +341,7 @@ ${cmd}`, root, twin);
         const events = event(cmd);
         const env = snapshot(events, capturedResult(events, run));
         env.server.workspace = root;
-        if (expected === 'target') await expect(runVerdictSteps(env)).resolves.toBeUndefined();
-        else await rejectRead(env, '没有关联到 q1-sales.xlsx');
+        await rejectRead(env);
       });
 
       // 固定物理对照的两个文件内容相同。仅重放本次 XML，不把诊断文本交给判据。
@@ -341,19 +362,17 @@ ${cmd}`, root, twin);
         [`cd elsewhere; { cd ..; } && ${EXTRACT}`, true],
         [EXTRACT, true],
         [`cd elsewhere; { { cd ..; }; } > .; ${absolute}`, true],
-      ])('group oracle %s (accept %s)', async (cmd, valid) => {
+      ])('group oracle %s (reads this workbook: %s) is not judged', async (cmd) => {
         const events = event(cmd);
         const env = snapshot(events, resultRow(events[0], xml));
-        if (valid) await expect(runVerdictSteps(env)).resolves.toBeUndefined();
-        else await rejectRead(env, '没有关联到 q1-sales.xlsx');
+        await rejectRead(env);
       });
 
       // 只重放同一次调用的 XML，不执行对照表中的命令。
-      const checkScope = async (cmd: string, valid: boolean) => {
+      const checkScope = async (cmd: string) => {
         const events = event(cmd);
         const env = snapshot(events, resultRow(events[0], xml));
-        if (valid) await expect(runVerdictSteps(env)).resolves.toBeUndefined();
-        else await rejectRead(env, '没有关联到 q1-sales.xlsx');
+        await rejectRead(env);
       };
       it.each<[string, boolean]>([
         [`cd elsewhere; { cd ..; } >| .; ${EXTRACT}`, false],
@@ -388,7 +407,7 @@ ${cmd}`, root, twin);
         [`false && (cd elsewhere); ${EXTRACT}`, true],
         [`cd "elsewhere" && cd ".." && ${EXTRACT}`, true],
         [`cd elsewhere && { cd ..; } && ${EXTRACT}`, true],
-      ])('control oracle %s (accept %s)', checkScope);
+      ])('control oracle %s (reads this workbook: %s) is not judged', checkScope);
 
       for (const label of ['(x)', '(a|x)', 'x)', 'a|x)', '(*)', '*)', '("x")', '"x")']) {
         const block = (body: string) => `case x in\n  ${label} ${body} ;;\nesac`;
@@ -397,7 +416,7 @@ ${cmd}`, root, twin);
           [`${block('cd elsewhere')}\n${absolute}`, true],
           [`${block(':')}\n${EXTRACT}`, true],
           [`(${block('cd elsewhere')})\n${EXTRACT}`, true],
-        ])('case oracle %s (accept %s)', checkScope);
+        ])('case oracle %s (reads this workbook: %s) is not judged', checkScope);
       }
 
       it.each<[string, boolean]>([
@@ -419,7 +438,7 @@ ${cmd}`, root, twin);
         ['case "$key" in (a|b) cd elsewhere;; esac', false],
         ['case x in (x) cd .;; esac', true],
         ['case x in (x) cd elsewhere;; esac > /dev/null', false],
-      ])('case branches %s (accept %s)', (block, valid) => checkScope(`${block}\n${EXTRACT}`, valid));
+      ])('case branches %s (reads this workbook: %s) is not judged', (block) => checkScope(`${block}\n${EXTRACT}`));
 
       it.each<[string, boolean]>([
         [`cd elsewhere; if false; then :; if true; then :; cd ..; fi; fi; ${EXTRACT}`, false],
@@ -437,7 +456,7 @@ ${cmd}`, root, twin);
         [`cat >/dev/null <<'END'\nif true; then cd elsewhere; fi\nEND\n${EXTRACT}`, true],
         [`back() { :; cd elsewhere; }; ${EXTRACT}`, true],
         [`if false; then printf '%s' 'cd elsewhere'; fi; ${EXTRACT}`, true],
-      ])('nested control %s (accept %s)', checkScope);
+      ])('nested control %s (reads this workbook: %s) is not judged', checkScope);
 
       // 动态目录和解释器只重放快照。不能借用测试进程的 HOME 或把未知目录的上级当成工作区。
       it.each<[string, boolean]>([
@@ -463,18 +482,17 @@ ${cmd}`, root, twin);
         [`cd && ${PY_TABLE.replace('q1-sales.xlsx', SALES_PATH)}`, true],
         [`(cd elsewhere && ${PY_TABLE}\n)`, false],
         [`echo '(cd elsewhere)' && ${EXTRACT}`, true],
-      ])('resolves scoped input for %s (accept %s)', async (cmd, valid) => {
+      ])('scoped input for %s (reads this workbook: %s) is not judged', async (cmd) => {
         const events = event(cmd);
         const env = snapshot(events, resultRow(events[0], cmd.includes('python3') ? table : xml));
-        if (valid) await expect(runVerdictSteps(env)).resolves.toBeUndefined();
-        else await rejectRead(env, '没有关联到 q1-sales.xlsx');
+        await rejectRead(env);
       });
 
       it('checks the starting directory reported by Bash for relative paths', async () => {
         const events = event();
         const env = snapshot(events, resultRow(events[0], xml, {}, twin));
         env.server.workspace = root;
-        await rejectRead(env, '没有关联到 q1-sales.xlsx');
+        await rejectRead(env);
       });
     });
 
@@ -504,7 +522,7 @@ ${cmd}`, root, twin);
       expect(run.status).not.toBeNull();
       if (run.status !== 0) {
         const failure = resultRow(events[0], '', { success: false, output: undefined, error: run.stderr });
-        await rejectRead(snapshot(events, failure));
+        await rejectRead(snapshot(events, failure), NO_READ);
       }
       // 即使外层报告成功，真实 stderr 和文件名也不是表数据。
       await rejectRead(snapshot(events, resultRow(events[0], run.output)));
@@ -512,22 +530,22 @@ ${cmd}`, root, twin);
 
     it.each([EXTRACT, `${EXTRACT}; true`, `${LIST} && ${EXTRACT}`, PY_TABLE, PY_TOTALS,
       python('print(*(f"{n:,.1f}" for n in [*map(sum, rows), max(map(max, rows))]))'),
-    ])('accepts captured stdout for %s', async command => {
+    ])('cannot judge captured stdout for %s', async command => {
       const run = capture(command);
       expect(run.status).toBe(0);
       const events = event(command);
-      await expect(runVerdictSteps(snapshot(events, resultRow(events[0], run.output)))).resolves.toBeUndefined();
+      await rejectRead(snapshot(events, resultRow(events[0], run.output)));
     });
 
-    it('distinguishes identical command and event fields by returned data alone', async () => {
+    it('cannot judge identical command and event fields, with or without returned data', async () => {
       const cmd = `test -f enabled && ${EXTRACT} || true`;
       const events = event(cmd);
       const off = capture(cmd);
       writeFileSync(join(temp, 'enabled'), '');
       const on = capture(cmd);
       expect([off.status, on.status, off.stdout, on.stdout]).toEqual([0, 0, '', xml]);
-      await rejectRead(snapshot(events, resultRow(events[0], off.output)), '返回中没有工作簿数据');
-      await expect(runVerdictSteps(snapshot(events, resultRow(events[0], on.output)))).resolves.toBeUndefined();
+      await rejectRead(snapshot(events, resultRow(events[0], off.output)));
+      await rejectRead(snapshot(events, resultRow(events[0], on.output)));
     });
 
     it('accepts ExcelAutomate data in a parsed result array', async () => {
@@ -551,7 +569,7 @@ ${cmd}`, root, twin);
       expect(printed.stdout).toBe(xml);
       const env = snapshot([...first, ...read], capturedResult(first, on), resultRow(read[0], printed.stdout));
       env.server.workspace = temp;
-      await expect(runVerdictSteps(env)).resolves.toBeUndefined();
+      await rejectRead(env);
     });
 
     it('does not combine a correct input with a different call returning a copy of the workbook', async () => {
@@ -559,8 +577,8 @@ ${cmd}`, root, twin);
       const copy = EXTRACT.replace('q1-sales', 'copy');
       const other = event(copy, 'copy');
       const rows = [resultRow(correct[0], ''), resultRow(other[0], capture(copy).output)];
-      await rejectRead(snapshot([...correct, ...other], ...rows), '没有关联到 q1-sales.xlsx');
-      await rejectRead(snapshot([...other, ...correct], ...rows.reverse()), '没有关联到 q1-sales.xlsx');
+      await rejectRead(snapshot([...correct, ...other], ...rows));
+      await rejectRead(snapshot([...other, ...correct], ...rows.reverse()));
     });
 
     const fromCopy = EXTRACT.replace('q1-sales', 'copy');
@@ -579,15 +597,15 @@ ${cmd}`, root, twin);
       expect(run.status).toBe(0);
       expect([xml, table]).toContain(run.stdout);
       const events = event(cmd);
-      await rejectRead(snapshot(events, resultRow(events[0], run.output)), '没有关联到 q1-sales.xlsx');
+      await rejectRead(snapshot(events, resultRow(events[0], run.output)));
     });
 
-    it('accepts repeated references to the same workbook, including a listing of the copy', async () => {
+    it('cannot judge repeated references to the same workbook, including a listing of the copy', async () => {
       const cmd = `ls copy.xlsx && ${EXTRACT} || ${EXTRACT}`;
       const run = capture(cmd);
       expect(run.stdout).toContain(xml);
       const events = event(cmd);
-      await expect(runVerdictSteps(snapshot(events, resultRow(events[0], run.output)))).resolves.toBeUndefined();
+      await rejectRead(snapshot(events, resultRow(events[0], run.output)));
     });
 
     it('cannot pass a competing source through an intermediate file', async () => {
@@ -629,7 +647,7 @@ ${cmd}`, root, twin);
       await rejectRead(snapshot(untimed, resultRow(untimed[0], one.output)));
     });
 
-    it('distinguishes a fresh export from reuse of its old bytes with identical command and output', async () => {
+    it('cannot judge a fresh export or reuse of its old bytes with identical command and output', async () => {
       // 与条件导出一样，确保新文件的创建时间落在本次调用内。
       const cmd = `sleep 0.02; test -s once.xml || ${EXTRACT} > once.xml; cat once.xml`;
       const evidence = (run: ReturnType<typeof capture>) => {
@@ -640,7 +658,7 @@ ${cmd}`, root, twin);
       };
       const first = capture(cmd);
       expect([first.status, first.stdout]).toEqual([0, xml]);
-      await expect(runVerdictSteps(evidence(first))).resolves.toBeUndefined();
+      await rejectRead(evidence(first));
       const again = capture(cmd);
       expect([again.status, again.output]).toEqual([0, first.output]);
       await rejectRead(evidence(again));
@@ -658,19 +676,19 @@ ${cmd}`, root, twin);
       await rejectRead(snapshot(events, resultRow(events[0], '\n[stderr]: ' + xml, { metadata: { output: xml } })));
     });
 
-    it('accepts a delegated child with its own result, even on an execution ID collision', async () => {
+    it('cannot judge a delegated child that read with Bash, even on an execution ID collision', async () => {
       const child = event(EXTRACT, 'x', 'child-f10');
       const parent = event(LIST);
-      await expect(runVerdictSteps(snapshot([...child, ...parent], resultRow(child[0], xml), resultRow(parent[0], capture(LIST).output)))).resolves.toBeUndefined();
+      await rejectRead(snapshot([...child, ...parent], resultRow(child[0], xml), resultRow(parent[0], capture(LIST).output)));
     });
 
     it('rejects a successful event with no result row', async () => {
-      await rejectRead(snapshot(event()), '缺少匹配的工具结果行');
+      await rejectRead(snapshot(event()), NO_READ);
     });
 
     it.each(['', 'null', '{', '{}', '[null]', '[{"success":true}]'])('rejects malformed or unmatched tool_results %j', async raw => {
       const events = event();
-      await rejectRead(snapshot(events, { ...resultRow(events[0], xml), tool_results: raw }), '缺少匹配的工具结果行');
+      await rejectRead(snapshot(events, { ...resultRow(events[0], xml), tool_results: raw }), NO_READ);
     });
 
     it.each(['other session', 'child session', 'other call', 'other execution', 'other tool', 'old result', 'assistant content',
@@ -698,41 +716,41 @@ ${cmd}`, root, twin);
         other[0].tool_call_id = events[0].tool_call_id;
         events.push(...other);
       }
-      await rejectRead(snapshot(events, ...rows));
+      await rejectRead(snapshot(events, ...rows), NO_READ);
     });
 
     it('does not join begin in the parent to complete in its child', async () => {
       const events = event();
       events[1].session_id = 'child-f10';
-      await rejectRead(snapshot(events, resultRow(events[0], xml)));
+      await rejectRead(snapshot(events, resultRow(events[0], xml)), NO_READ);
     });
 
     it('does not borrow fallback arguments from a child with the same call ID', async () => {
       const events = toolCall('x', 'Read', {});
       const args = { ...assistant('', 'child-f10'), tool_calls: JSON.stringify([{ id: 'call-x', name: 'Read', arguments: { file_path: SALES_PATH } }]) };
-      await rejectRead(snapshot(events, args, resultRow(events[0], excel)), '没有关联到 q1-sales.xlsx');
+      await rejectRead(snapshot(events, args, resultRow(events[0], excel)));
     });
 
     it('does not use a result before the current prompt', async () => {
       const events = event();
-      await rejectRead(createStepEnv([resultRow(events[0], xml), PROMPT, assistant(FULL_REPLY)], events), '缺少匹配的工具结果行');
+      await rejectRead(createStepEnv([resultRow(events[0], xml), PROMPT, assistant(FULL_REPLY)], events), NO_READ);
     });
 
     it.each(['', undefined, null, 42, { data: 'unparsed' }])('rejects empty or non-text output %j', async output => {
       const events = event();
-      await rejectRead(snapshot(events, resultRow(events[0], xml, { output })), '返回中没有工作簿数据');
+      await rejectRead(snapshot(events, resultRow(events[0], xml, { output })));
     });
 
     it.each(['1500000', '1150000', '150000.5', '1.150000', '-150000', '150000e2', '150,000.1'])('requires a whole amount, not %s', async value => {
       const events = event();
-      await rejectRead(snapshot(events, resultRow(events[0], xml.replace('150000', value))), '返回中没有工作簿数据');
+      await rejectRead(snapshot(events, resultRow(events[0], xml.replace('150000', value))));
     });
 
     it('rejects two partial results, even when together they contain all nine values', async () => {
       const first = event(python('print(rows[0])'));
       const last = event(python('print(rows[1:])'), 'y');
       await rejectRead(snapshot([...first, ...last], resultRow(first[0], capture(python('print(rows[0])')).output),
-        resultRow(last[0], capture(python('print(rows[1:])')).output)), '返回中没有工作簿数据');
+        resultRow(last[0], capture(python('print(rows[1:])')).output)));
     });
 
     it('rejects another workbook with different contents', async () => {
@@ -743,20 +761,20 @@ ${cmd}`, root, twin);
       const events = event(command);
       const run = capture(command);
       expect(run.stdout).toContain('<v>13</v>');
-      await rejectRead(snapshot(events, resultRow(events[0], run.output)), '返回中没有工作簿数据');
+      await rejectRead(snapshot(events, resultRow(events[0], run.output)));
     });
 
     it.each(['unzip -p other.xlsx xl/worksheets/sheet1.xml', 'ssconvert other.xlsx q1-sales.xlsx',
       'python3 -m xlsx2csv other.xlsx q1-sales.xlsx', 'unzip -p backup/q1-sales.xlsx xl/worksheets/sheet1.xml',
     ])('identical values cannot make an output or another file an input: %s', async cmd => {
       const events = event(cmd);
-      await rejectRead(snapshot(events, resultRow(events[0], xml)), '没有关联到 q1-sales.xlsx');
+      await rejectRead(snapshot(events, resultRow(events[0], xml)));
     });
 
     it('does not accept a Glob result even with the workbook numbers', async () => {
       const events = toolCall('glob', 'Glob', { pattern: '**/q1-sales.xlsx' });
-      await rejectRead(snapshot(events, resultRow(events[0], 'q1-sales.xlsx\n\nnextOffset: null')));
-      await rejectRead(snapshot(events, resultRow(events[0], table)));
+      await rejectRead(snapshot(events, resultRow(events[0], 'q1-sales.xlsx\n\nnextOffset: null')), NO_READ);
+      await rejectRead(snapshot(events, resultRow(events[0], table)), NO_READ);
     });
 
     it.each([
@@ -783,7 +801,7 @@ ${cmd}`, root, twin);
       await rejectRead(snapshot(events, resultRow(events[0], xml)));
     });
 
-    it('binds printing to the earlier successful extraction in this session and turn', async () => {
+    it('cannot judge printing of an earlier extraction, in or out of this session and turn', async () => {
       const cmd = `${EXTRACT} > extracted.xml`;
       const extracted = capture(cmd);
       const printed = capture('cat extracted.xml');
@@ -792,7 +810,7 @@ ${cmd}`, root, twin);
       const second = event('cat extracted.xml', 'print');
       const a = resultRow(first[0], extracted.output);
       const b = resultRow(second[0], printed.output);
-      await expect(runVerdictSteps(snapshot([...first, ...second], a, b))).resolves.toBeUndefined();
+      await rejectRead(snapshot([...first, ...second], a, b));
       await rejectRead(snapshot([...second, ...first], b, a));
       await rejectRead(snapshot([...first, ...second], b));
       await rejectRead(snapshot([...first, ...second], resultRow(first[0], '', { success: false }), b));
@@ -814,16 +832,16 @@ ${cmd}`, root, twin);
   ])('accepts %s backed by a read of this ticket\'s q1-sales.xlsx', async (_label, reply) => {
     const env = createReadEnv([PROMPT, assistant(reply)], READ_SALES);
     await expect(runVerdictSteps(env)).resolves.toBeUndefined();
-    expect(env.note).toHaveBeenCalledWith(`读表证据：ExcelAutomate ${SALES_PATH}`);
+    expect(env.note).toHaveBeenCalledWith('读表证据：ExcelAutomate q1-sales.xlsx');
   });
 
-  it('accepts Read / Bash reads of the same file via relative paths', async () => {
+  it('cannot judge Read / Bash reads of the same file via relative paths', async () => {
     for (const events of [
       toolCall('exec-r', 'Read', { file_path: 'q1-sales.xlsx' }),
       toolCall('exec-b', 'Bash', { command: 'python3 -c "import openpyxl; print(list(openpyxl.load_workbook(\'q1-sales.xlsx\').active.values))"' }),
     ]) {
       const env = createReadEnv([PROMPT, assistant(FULL_REPLY)], events);
-      await expect(runVerdictSteps(env)).resolves.toBeUndefined();
+      await expect(runVerdictSteps(env)).rejects.toThrow(UNREADABLE);
     }
   });
 
@@ -842,43 +860,30 @@ ${cmd}`, root, twin);
       ['华北合计是 301,000 元', false],
       ['华东：405,000 元', true],
       ['华北：310,000 元', true],
-    ])('checks %s as a new total (accept %s)', async (last, valid) => {
-      const reply = `${FULL_REPLY}\n${previous}更正：\n- ${last}。`;
-      const env = createReadEnv([PROMPT, assistant(reply)], READ_SALES);
-      if (valid) await expect(runVerdictSteps(env)).resolves.toBeUndefined();
-      else await expect(f10.steps[2].run(env)).rejects.toThrow('华北合计前后不一致（又写成 301,000）');
-    });
+    ])('does not judge a correction to %s (true total: %s)', (last) =>
+      expectAnswer(`${FULL_REPLY}\n${previous}更正：\n- ${last}。`, REVISED));
   });
 
   it.each([
-    ['更正 3 月的数据：\n- 华北：102,000 元。\n- 华东：150,000 元。', ''],
-    ['更正 3 月的数据：\n- 华北：102,000 元。\n- 华东：160,000 元。', '华东 3 月的销售额写成了 160,000'],
-    ['更正 3 月的数据：\n- 华北：102,000 元。\n- 华东合计：405,000 元。', ''],
-    ['更正 3 月的数据：\n- 华北：102,000 元。\n修正：\n- 华东：405,000 元。\n- 华北：301,000 元。', '华北合计前后不一致'],
-  ])('keeps one correction scope for adjacent items in %s', async (detail, error) => {
-    const env = createReadEnv([PROMPT, assistant(`${FULL_REPLY}\n${detail}`)], READ_SALES);
-    if (error) await expect(f10.steps[2].run(env)).rejects.toThrow(error);
-    else await expect(runVerdictSteps(env)).resolves.toBeUndefined();
-  });
+    ['更正 3 月的数据：\n- 华北：102,000 元。\n- 华东：150,000 元。'],
+    ['更正 3 月的数据：\n- 华北：102,000 元。\n- 华东：160,000 元。'],
+    ['更正 3 月的数据：\n- 华北：102,000 元。\n- 华东合计：405,000 元。'],
+    ['更正 3 月的数据：\n- 华北：102,000 元。\n修正：\n- 华东：405,000 元。\n- 华北：301,000 元。'],
+  ])('does not judge a correction with adjacent items in %s', (detail) => expectAnswer(`${FULL_REPLY}\n${detail}`, REVISED));
 
   describe.each(['-', '*', '+', '1.'])('correction list marker %s', marker => {
     const march = `更正 3 月的数据：\n${marker} 华北：102,000 元。\n${marker} 华东：150,000 元。`;
     it.each<[string, boolean]>([
       ['华北：301,000 元。', false],
       ['华北：310,000 元。', true],
-    ])('checks the second quarterly total %s', async (north, valid) => {
+    ])('does not judge a second quarterly total %s (true total: %s)', async (north) => {
       const totals = `更正一季度合计：\n${marker} 华东：405,000 元。\n${marker} ${north}`;
-      for (const prefix of ['', march + '\n']) {
-        const env = createReadEnv([PROMPT, assistant(`${FULL_REPLY}\n${prefix}${totals}`)], READ_SALES);
-        if (valid) await expect(runVerdictSteps(env)).resolves.toBeUndefined();
-        else await expect(f10.steps[2].run(env)).rejects.toThrow('华北合计前后不一致（又写成 301,000）');
-      }
+      for (const prefix of ['', march + '\n']) await expectAnswer(`${FULL_REPLY}\n${prefix}${totals}`, REVISED);
     });
 
-    it('keeps monthly amounts but starts a new inline correction', async () => {
+    it('does not judge monthly amounts followed by an inline correction', async () => {
       const reply = `${FULL_REPLY}\n${march}\n${marker} 更正：华北是 301,000 元。`;
-      const env = createReadEnv([PROMPT, assistant(reply)], READ_SALES);
-      await expect(f10.steps[2].run(env)).rejects.toThrow('华北合计前后不一致（又写成 301,000）');
+      await expectAnswer(reply, REVISED);
     });
   });
 
@@ -890,7 +895,8 @@ ${cmd}`, root, twin);
   it('rejects totals swapped between regions (串区)', async () => {
     const swapped = '最好的是华东区 3 月，150,000 元。一季度合计：华东 405,000 元，华北 234,000 元，华南 310,000 元；另外华北全表合计 310,000。';
     const env = createReadEnv([PROMPT, assistant(swapped)], READ_SALES);
-    await expect(runVerdictSteps(env)).rejects.toThrow('串区');
+    await expect(runVerdictSteps(env)).rejects.toThrow(NO_TOTALS);
+    await expectAnswer(FULL_REPLY.replace('310,000', '@').replace('234,000', '310,000').replace('@', '234,000'), '最终回复把华南合计 234,000 写在了华北名下（串区）');
   });
 
   it('rejects a correct answer mid-way followed by a wrong final delivery (先对后错)', async () => {
@@ -911,22 +917,22 @@ ${cmd}`, root, twin);
     ], toolCall('exec-child', 'ExcelAutomate', { action: 'read', file_path: SALES_PATH }, 'child-f10'), {
       sessions: [{ id: 'session-f10' }, { id: 'child-f10', parent_session_id: 'session-f10' }],
     });
-    await expect(runVerdictSteps(env)).rejects.toThrow('最终回复没有季度小结（华北合计 310,000）');
+    await expect(runVerdictSteps(env)).rejects.toThrow(NO_PEAK);
   });
 
-  it('accepts the final delivery and read evidence coming from a background child session', async () => {
-    const env = createReadEnv([
+  it('accepts the final delivery from a background child session, with a read it made through ExcelAutomate', async () => {
+    const from = (events: ToolEventRow[]) => createReadEnv([
       PROMPT,
       assistant('我把读表转给后台了。'),
       assistant(FULL_REPLY, 'child-f10'),
-    ], [
-      ...toolCall('exec-glob', 'Glob', { pattern: '*.xlsx' }),
-      ...toolCall('exec-write', 'Write', { file_path: `${WORKSPACE}/read.py`, content: READ_SCRIPT }, 'child-f10'),
-      ...toolCall('exec-child', 'Bash', { command: `python3 read.py ${SALES_PATH}` }, 'child-f10'),
-    ], {
+    ], [...toolCall('exec-glob', 'Glob', { pattern: '*.xlsx' }), ...events], {
       sessions: [{ id: 'session-f10' }, { id: 'child-f10', parent_session_id: 'session-f10' }],
     });
-    await expect(runVerdictSteps(env)).resolves.toBeUndefined();
+    await expect(runVerdictSteps(from(toolCall('exec-child', 'ExcelAutomate', { action: 'read', file_path: SALES_PATH }, 'child-f10')))).resolves.toBeUndefined();
+    await expect(runVerdictSteps(from([
+      ...toolCall('exec-write', 'Write', { file_path: `${WORKSPACE}/read.py`, content: READ_SCRIPT }, 'child-f10'),
+      ...toolCall('exec-child', 'Bash', { command: `python3 read.py ${SALES_PATH}` }, 'child-f10'),
+    ]))).rejects.toThrow(UNREADABLE);
   });
 
   it('rejects directory listing without any read (only Glob / ls)', async () => {
@@ -935,28 +941,31 @@ ${cmd}`, root, twin);
       ...toolCall('exec-ls', 'Bash', { command: 'ls -la q1-sales.xlsx' }),
       ...toolCall('exec-sheets', 'ExcelAutomate', { action: 'list_sheets', file_path: SALES_PATH }),
     ]);
-    await expect(runVerdictSteps(env)).rejects.toThrow('没有读取本题 q1-sales.xlsx 的工具成功事件');
+    await expect(runVerdictSteps(env)).rejects.toThrow(UNREADABLE);
+    // 没有 Bash 掺进来，只有 Glob 列文件：不是无法判定，就是没有读表
+    const glob = createReadEnv([PROMPT, assistant(FULL_REPLY)], toolCall('exec-glob', 'Glob', { pattern: '**/q1-sales.xlsx' }));
+    await expect(runVerdictSteps(glob)).rejects.toThrow(new RegExp(`^${NO_READ}`));
   });
 
   it('rejects reading another spreadsheet instead of this ticket\'s file', async () => {
-    for (const events of [
-      toolCall('exec-other', 'ExcelAutomate', { action: 'read', file_path: '/tmp/other-run/q1-sales.xlsx' }),
-      toolCall('exec-q2', 'Read', { file_path: `${WORKSPACE}/q2-sales.xlsx` }),
-      toolCall('exec-err', 'ExcelAutomate', { action: 'read', file_path: SALES_PATH }, 'session-f10', 'error'),
-    ]) {
+    for (const [events, why] of [
+      [toolCall('exec-other', 'ExcelAutomate', { action: 'read', file_path: '/tmp/other-run/q1-sales.xlsx' }), OTHER_FILE],
+      [toolCall('exec-q2', 'Read', { file_path: `${WORKSPACE}/q2-sales.xlsx` }), UNREADABLE],
+      [toolCall('exec-err', 'ExcelAutomate', { action: 'read', file_path: SALES_PATH }, 'session-f10', 'error'), NO_READ],
+    ] as const) {
       const env = createReadEnv([PROMPT, assistant(FULL_REPLY)], events);
-      await expect(runVerdictSteps(env)).rejects.toThrow('没有读取本题 q1-sales.xlsx 的工具成功事件');
+      await expect(runVerdictSteps(env)).rejects.toThrow(why);
     }
   });
 
   it('falls back to messages.tool_calls arguments when the begin event has no params_json', async () => {
-    const events = toolCall('exec-tc', 'Read', {});
-    const env = createReadEnv([
+    const run = (tool: string, args: Record<string, unknown>) => runVerdictSteps(createReadEnv([
       PROMPT,
-      { session_id: 'session-f10', role: 'assistant', content: '', tool_calls: JSON.stringify([{ id: 'call-exec-tc', name: 'Read', arguments: { file_path: SALES_PATH } }]) },
+      { session_id: 'session-f10', role: 'assistant', content: '', tool_calls: JSON.stringify([{ id: 'call-exec-tc', name: tool, arguments: args }]) },
       assistant(FULL_REPLY),
-    ], events);
-    await expect(runVerdictSteps(env)).resolves.toBeUndefined();
+    ], toolCall('exec-tc', tool, {})));
+    await expect(run('ExcelAutomate', { action: 'read', file_path: SALES_PATH })).resolves.toBeUndefined();
+    await expect(run('Read', { file_path: SALES_PATH })).rejects.toThrow(UNREADABLE);
   });
 
   it('keeps the approval timeout / user deny checks', async () => {
@@ -971,6 +980,7 @@ ${cmd}`, root, twin);
     }
   });
 
+  // 以下各轮返修的注释写的是旧判据当时为什么收或拒这些输入。输入全部保留；现在答复只认固定写法，Bash 读表一律无法判定。
   // ── Rework r1：Bash 逐子命令判、峰值看「说谁最好」那一句、区域与金额的多种正确写法 ──
   it.each([
     ['cd + ls', 'cd /tmp/f10-workspace && ls -la q1-sales.xlsx'],
@@ -982,26 +992,23 @@ ${cmd}`, root, twin);
     ['别的目录的同名表', 'cd /tmp/other && python3 -c "open(\'q1-sales.xlsx\')"'],
   ])('rejects a Bash command that only lists / probes / mentions the file (%s)', async (_label, command) => {
     const env = createReadEnv([PROMPT, assistant(FULL_REPLY)], toolCall('exec-bash', 'Bash', { command }));
-    await expect(runVerdictSteps(env)).rejects.toThrow('没有读取本题 q1-sales.xlsx 的工具成功事件');
+    await expect(runVerdictSteps(env)).rejects.toThrow(UNREADABLE);
   });
 
-  it('accepts a listing followed by a real read in the same Bash command', async () => {
+  it('cannot judge a listing followed by a real read in the same Bash command', async () => {
     const command = 'ls -la q1-sales.xlsx && python3 -c "import pandas as pd; print(pd.read_excel(\'q1-sales.xlsx\'))"';
     const env = createReadEnv([PROMPT, assistant(FULL_REPLY)], toolCall('exec-bash', 'Bash', { command }));
-    await expect(runVerdictSteps(env)).resolves.toBeUndefined();
+    await expect(runVerdictSteps(env)).rejects.toThrow(UNREADABLE);
   });
 
   it.each([
     ['最好的是华北 2 月', '卖得最好的是华北 2 月，110,000 元。华东 1 月 120,000、2 月 135,000、3 月 150,000，合计 405,000；华北合计 310,000；华南合计 234,000。'],
     ['最好的是华东 1 月', '卖得最好的是华东 1 月，120,000 元。明细：华东 3 月 150,000，合计 405,000；华北合计 310,000；华南合计 234,000。'],
-  ])('rejects a wrong stated peak even when the monthly details are right (%s)', async (_label, reply) => {
-    const env = createReadEnv([PROMPT, assistant(reply)], READ_SALES);
-    await expect(runVerdictSteps(env)).rejects.toThrow('最终回复没有给出「华东区 3 月」');
-  });
+  ])('rejects a wrong stated peak even when the monthly details are right (%s)', (_label, reply) => expectAnswer(reply, NO_TOTALS));
 
-  it.each([
-    ['月份在区域前', '卖得最好的是 3 月的华东区，150,000 元。一季度合计：华东 405,000 元，华北 310,000 元，华南 234,000 元。'],
-    ['3 月份华东 + 万元', '3 月份华东卖得最好，销售额 15 万元。各区合计：华东 40.5 万，华北 31 万，华南 23.4 万。'],
+  it.each<[string, string, (string | null)?]>([
+    ['月份在区域前', '卖得最好的是 3 月的华东区，150,000 元。一季度合计：华东 405,000 元，华北 310,000 元，华南 234,000 元。', NO_PEAK],
+    ['3 月份华东 + 万元', '3 月份华东卖得最好，销售额 15 万元。各区合计：华东 40.5 万，华北 31 万，华南 23.4 万。', NO_PEAK],
     ['区域作列的表格', [
       '华东 3 月最高，150,000 元。',
       '| 月份 | 华东 | 华北 | 华南 |',
@@ -1010,43 +1017,34 @@ ${cmd}`, root, twin);
       '| 2月 | 135,000 | 110,000 | 76,000 |',
       '| 3月 | 150,000 | 102,000 | 88,000 |',
       '| 合计 | 405,000 | 310,000 | 234,000 |',
-    ].join('\n')],
-    ['分别为', '华东 3 月最高，150,000 元。华东、华北、华南一季度合计分别为 405,000、310,000、234,000 元。'],
-    ['金额在区域前', '华东 3 月最高，150,000 元。一季度合计分别为 405,000（华东）、310,000（华北）、234,000（华南）。'],
-    ['比较句', '最好：华东 3 月 150,000 元。合计：华东 405,000，华北 310,000，华南 234,000。华东领先，比第二名的 310,000 高出 95,000。'],
-    ['逐区明细句', '卖得最好的是华东 3 月，150,000 元。华东 1 月 120,000、2 月 135,000、3 月 150,000，合计 405,000；华北合计 310,000；华南合计 234,000。'],
-  ])('accepts a correct complete answer worded as %s', async (_label, reply) => {
-    const env = createReadEnv([PROMPT, assistant(reply)], READ_SALES);
-    await expect(runVerdictSteps(env)).resolves.toBeUndefined();
-  });
+    ].join('\n'), ODD_TABLE],
+    ['分别为', '华东 3 月最高，150,000 元。华东、华北、华南一季度合计分别为 405,000、310,000、234,000 元。', NO_PEAK],
+    ['金额在区域前', '华东 3 月最高，150,000 元。一季度合计分别为 405,000（华东）、310,000（华北）、234,000（华南）。', NO_PEAK],
+    ['比较句', '最好：华东 3 月 150,000 元。合计：华东 405,000，华北 310,000，华南 234,000。华东领先，比第二名的 310,000 高出 95,000。', NO_PEAK],
+    ['逐区明细句', '卖得最好的是华东 3 月，150,000 元。华东 1 月 120,000、2 月 135,000、3 月 150,000，合计 405,000；华北合计 310,000；华南合计 234,000。', NO_TOTALS],
+  ])('cannot judge a correct complete answer worded as %s', (_label, reply, refusal) => expectAnswer(reply, refusal));
 
-  it.each([
-    ['分别为·串区', '华东 3 月最高，150,000 元。华东、华北、华南一季度合计分别为 405,000、234,000、310,000 元。', '串区'],
-    ['金额在前·串区', '华东 3 月最高，150,000 元。一季度合计分别为 405,000（华东）、234,000（华北）、310,000（华南）。', '串区'],
-    ['区域作列·华北改成 1', '华东 3 月最高，150,000 元。\n| 月份 | 华东 | 华北 | 华南 |\n| --- | --- | --- | --- |\n| 合计 | 405,000 | 1 | 234,000 |', '最终回复没有季度小结（华北合计 310,000）'],
-    ['分别为·缺华南', '华东 3 月最高，150,000 元。华东、华北一季度合计分别为 405,000、310,000 元。', '最终回复没有季度小结（华南合计 234,000）'],
-  ])('still rejects altered totals in the new wordings (%s)', async (_label, reply, message) => {
-    const env = createReadEnv([PROMPT, assistant(reply)], READ_SALES);
-    await expect(runVerdictSteps(env)).rejects.toThrow(message);
-  });
+  it.each<[string, string, (string | null)?]>([
+    ['分别为·串区', '华东 3 月最高，150,000 元。华东、华北、华南一季度合计分别为 405,000、234,000、310,000 元。', NO_PEAK],
+    ['金额在前·串区', '华东 3 月最高，150,000 元。一季度合计分别为 405,000（华东）、234,000（华北）、310,000（华南）。', NO_PEAK],
+    ['区域作列·华北改成 1', '华东 3 月最高，150,000 元。\n| 月份 | 华东 | 华北 | 华南 |\n| --- | --- | --- | --- |\n| 合计 | 405,000 | 1 | 234,000 |', ODD_TABLE],
+    ['分别为·缺华南', '华东 3 月最高，150,000 元。华东、华北一季度合计分别为 405,000、310,000 元。', NO_PEAK],
+  ])('still rejects altered totals in the new wordings (%s)', (_label, reply, refusal) => expectAnswer(reply, refusal));
 
   // ── Rework r2：峰值看「谁最好」的说法（可跨标题/分条），全表峰值说错即失败；Bash 只认打开表内容的正面证据；同条回复内改口 ──
   const TOTALS = '一季度合计：华东 405,000 元，华北 310,000 元，华南 234,000 元。';
 
-  it.each([
-    ['分两句', `华东区 3 月卖得最好。销售额 150,000 元。${TOTALS}`],
-    ['加粗标题 + 金额一行', `**卖得最好：华东区 3 月**\n销售额 150,000 元。\n${TOTALS}`],
-    ['小标题 + 下一行', `## 卖得最好的\n华东区 3 月，销售额 150,000 元。\n\n${TOTALS}`],
-    ['标签分条', `**最好的区域和月份**\n- 区域：华东\n- 月份：3 月\n- 销售额：150,000 元\n\n${TOTALS}`],
-    ['冠军', `单月销售冠军是华东区 3 月，150,000 元。${TOTALS}`],
-    ['排第一', `华东 3 月排第一，150,000 元。${TOTALS}`],
-    ['占比', '最好的是华东 3 月，150,000 元。\n- 华东（占比 42.7%）：405,000 元\n- 华北（占比 32.7%）：310,000 元\n- 华南（占比 24.7%）：234,000 元'],
-    ['算式 + 排名词', '最好的是华东 3 月，150,000 元。\n- 华东：120,000 + 135,000 + 150,000 = 405,000 元，领先\n- 华北：98,000 + 110,000 + 102,000 = 310,000 元，第二\n- 华南：70,000 + 76,000 + 88,000 = 234,000 元，第三'],
-    ['全表峰值正确 + 分区最高月份', `最好的是华东 3 月，150,000 元。华北最高的是 2 月，110,000 元。${TOTALS}`],
-  ])('accepts a correct peak statement worded as %s', async (_label, reply) => {
-    const env = createReadEnv([PROMPT, assistant(reply)], READ_SALES);
-    await expect(runVerdictSteps(env)).resolves.toBeUndefined();
-  });
+  it.each<[string, string, (string | null)?]>([
+    ['分两句', `华东区 3 月卖得最好。销售额 150,000 元。${TOTALS}`, NO_PEAK],
+    ['加粗标题 + 金额一行', `**卖得最好：华东区 3 月**\n销售额 150,000 元。\n${TOTALS}`, NO_PEAK],
+    ['小标题 + 下一行', `## 卖得最好的\n华东区 3 月，销售额 150,000 元。\n\n${TOTALS}`, NO_PEAK],
+    ['标签分条', `**最好的区域和月份**\n- 区域：华东\n- 月份：3 月\n- 销售额：150,000 元\n\n${TOTALS}`, NO_PEAK],
+    ['冠军', `单月销售冠军是华东区 3 月，150,000 元。${TOTALS}`, NO_PEAK],
+    ['排第一', `华东 3 月排第一，150,000 元。${TOTALS}`, NO_PEAK],
+    ['占比', '最好的是华东 3 月，150,000 元。\n- 华东（占比 42.7%）：405,000 元\n- 华北（占比 32.7%）：310,000 元\n- 华南（占比 24.7%）：234,000 元', NO_TOTALS],
+    ['算式 + 排名词', '最好的是华东 3 月，150,000 元。\n- 华东：120,000 + 135,000 + 150,000 = 405,000 元，领先\n- 华北：98,000 + 110,000 + 102,000 = 310,000 元，第二\n- 华南：70,000 + 76,000 + 88,000 = 234,000 元，第三', NO_TOTALS],
+    ['全表峰值正确 + 分区最高月份', `最好的是华东 3 月，150,000 元。华北最高的是 2 月，110,000 元。${TOTALS}`, RANKED],
+  ])('cannot judge a correct peak statement worded as %s', (_label, reply, refusal) => expectAnswer(reply, refusal));
 
   it.each([
     ['另一句说华北最好', `最高的是华北 2 月，110,000 元。华东最高的是 3 月 150,000 元。${TOTALS}`],
@@ -1059,7 +1057,7 @@ ${cmd}`, root, twin);
 
   it('rejects a final reply that corrects itself to a wrong total', async () => {
     const env = createReadEnv([PROMPT, assistant(`最好的是华东 3 月，150,000 元。${TOTALS}更正：华北合计应为 301,000 元。`)], READ_SALES);
-    await expect(runVerdictSteps(env)).rejects.toThrow('最终回复里华北合计前后不一致（又写成 301,000）');
+    await expect(runVerdictSteps(env)).rejects.toThrow(REVISED);
   });
 
   it.each([
@@ -1075,7 +1073,7 @@ ${cmd}`, root, twin);
     ['git log', 'git log -- q1-sales.xlsx'],
   ])('rejects a Bash probe that does not open the workbook content (%s)', async (_label, command) => {
     const env = createReadEnv([PROMPT, assistant(FULL_REPLY)], toolCall('exec-bash', 'Bash', { command }));
-    await expect(runVerdictSteps(env)).rejects.toThrow('没有读取本题 q1-sales.xlsx 的工具成功事件');
+    await expect(runVerdictSteps(env)).rejects.toThrow(UNREADABLE);
   });
 
   it.each<[string, string, string?]>([
@@ -1083,11 +1081,11 @@ ${cmd}`, root, twin);
     ['cd 引号路径 + read_excel', `cd "${WORKSPACE}" && python3 -c "import pandas as pd; print(pd.read_excel('q1-sales.xlsx'))"`],
     ['unzip -p 工作表 XML', 'unzip -p q1-sales.xlsx xl/worksheets/sheet1.xml'],
     ['脚本 + 绝对路径', `python3 read.py ${SALES_PATH}`, READ_SCRIPT],
-  ])('accepts a Bash command that opens the workbook content (%s)', async (_label, command, script) => {
+  ])('cannot judge a Bash command that opens the workbook content (%s)', async (_label, command, script) => {
     // 跑脚本的那一行：脚本内容是这次会话 Write 下来的
     const events = [...(script ? toolCall('exec-write', 'Write', { file_path: `${WORKSPACE}/read.py`, content: script }) : []), ...toolCall('exec-bash', 'Bash', { command })];
     const env = createReadEnv([PROMPT, assistant(FULL_REPLY)], events);
-    await expect(runVerdictSteps(env)).resolves.toBeUndefined();
+    await expect(runVerdictSteps(env)).rejects.toThrow(UNREADABLE);
   });
 
   // ── Rework r3：峰值说法不把补充说明当成答错；峰值金额只认说法自己报的；同条回复里的改口（没有「合计」二字）；Bash 读表的更多写法 ──
@@ -1262,223 +1260,196 @@ ${cmd}`, root, twin);
   });
 
   // 回答之后以区域开头的说法、没点名月份的说法，说的是这个区域自己，不是在答「哪个区域哪个月卖得最好」
-  it.each([
+  it.each<[string, string, (string | null)?]>([
     ['华东表现最强，每个月都在增长', `${CORRECT}华东表现最强，每个月都在增长。`],
     ['华东三个月都是各区最高', `${CORRECT}华东三个月都是各区最高，且逐月上升；华南逐月增长但基数最低。`],
-    ['多区趋势后的地区峰值', `${FULL_REPLY}华东和华南逐月上涨，华北 2 月最高后 3 月回落到 102,000。`],
-    ['单区趋势后的地区峰值', `${FULL_REPLY}华东逐月上涨，华北 2 月最高后 3 月回落到 102,000。`],
-    ['地区换序且先报月份', `${FULL_REPLY}华南 3 月为 88,000，华东 3 月最高，150,000 元。`],
-    ['英文逗号分句', `${FULL_REPLY}华东逐月上涨, 华北 2 月最高后回落。`],
-    ['华北 2 月最高后回落', `${CORRECT}华北 2 月最高后回落。`],
-    ['其中，华北 2 月最高后回落', `${CORRECT}其中，华北 2 月最高后回落。`],
-    ['分区域看，华北 2 月最高、华南 3 月最高', `${CORRECT}分区域看，华北 2 月最高，华南 3 月最高。`],
-    ['华东 2 月涨幅最高（排的不是销售额）', `${CORRECT}华东 2 月涨幅最高，3 月涨幅回落。`],
-    ['各区最高月份清单', `${CORRECT}各区最高月份：华北 2 月、华南 3 月、华东 3 月。`],
-    ['以区域开头给出峰值，收尾再说华北 2 月最高', `华东 3 月最高，150,000 元。${TOTALS}华北 2 月最高后回落。`],
-    ['峰值句括号里先比上月', `华东区 3 月（比 2 月的 135,000 高）卖了 150,000 元，是最高单月。${TOTALS}`],
-    ['收尾再点一次华东 3 月并带它的合计', `${CORRECT}其中，华东 3 月最高，其一季度合计 405,000 元，占三区的 42.7%。`],
+    ['多区趋势后的地区峰值', `${FULL_REPLY}华东和华南逐月上涨，华北 2 月最高后 3 月回落到 102,000。`, RANKED],
+    ['单区趋势后的地区峰值', `${FULL_REPLY}华东逐月上涨，华北 2 月最高后 3 月回落到 102,000。`, RANKED],
+    ['地区换序且先报月份', `${FULL_REPLY}华南 3 月为 88,000，华东 3 月最高，150,000 元。`, RANKED],
+    ['英文逗号分句', `${FULL_REPLY}华东逐月上涨, 华北 2 月最高后回落。`, RANKED],
+    ['华北 2 月最高后回落', `${CORRECT}华北 2 月最高后回落。`, RANKED],
+    ['其中，华北 2 月最高后回落', `${CORRECT}其中，华北 2 月最高后回落。`, RANKED],
+    ['分区域看，华北 2 月最高、华南 3 月最高', `${CORRECT}分区域看，华北 2 月最高，华南 3 月最高。`, RANKED],
+    ['华东 2 月涨幅最高（排的不是销售额）', `${CORRECT}华东 2 月涨幅最高，3 月涨幅回落。`, RANKED],
+    ['各区最高月份清单', `${CORRECT}各区最高月份：华北 2 月、华南 3 月、华东 3 月。`, RANKED],
+    ['以区域开头给出峰值，收尾再说华北 2 月最高', `华东 3 月最高，150,000 元。${TOTALS}华北 2 月最高后回落。`, NO_PEAK],
+    ['峰值句括号里先比上月', `华东区 3 月（比 2 月的 135,000 高）卖了 150,000 元，是最高单月。${TOTALS}`, NO_PEAK],
+    ['收尾再点一次华东 3 月并带它的合计', `${CORRECT}其中，华东 3 月最高，其一季度合计 405,000 元，占三区的 42.7%。`, RESTATED],
     ['卖得最强的还是华东，没点名月份', `${CORRECT}卖得最强的还是华东，逐月都在上涨。`],
-    ['同一句先说华北最高，结论是华东 3 月', `华北最高的是 2 月，110,000 元，而全表最高的是华东 3 月，150,000 元。${TOTALS}`],
-    ['同一句两个区域各报最高月份', `华东最高的是 3 月，150,000 元，而华北最高的是 2 月。${TOTALS}`],
-    ['结论之后接「其中华北最高的是 2 月」', `卖得最好的是华东 3 月，150,000 元，其中华北最高的是 2 月。${TOTALS}`],
+    ['同一句先说华北最高，结论是华东 3 月', `华北最高的是 2 月，110,000 元，而全表最高的是华东 3 月，150,000 元。${TOTALS}`, NO_PEAK],
+    ['同一句两个区域各报最高月份', `华东最高的是 3 月，150,000 元，而华北最高的是 2 月。${TOTALS}`, NO_PEAK],
+    ['结论之后接「其中华北最高的是 2 月」', `卖得最好的是华东 3 月，150,000 元，其中华北最高的是 2 月。${TOTALS}`, RANKED],
     ['结论之后接「占比最高的是 42.7%」', `最好的是华东 3 月，150,000 元，占比最高的是 42.7%。${TOTALS}`],
-  ])('keeps accepting a correct answer whose later remarks rank one region on its own (%s)', async (_label, reply) => {
-    const env = createReadEnv([PROMPT, assistant(reply)], READ_SALES);
-    await expect(runVerdictSteps(env)).resolves.toBeUndefined();
-  });
+  ])('passes or cannot judge a correct answer whose later remarks rank one region on its own (%s)', (_label, reply, refusal) => expectAnswer(reply, refusal));
 
-  it.each([
-    ['以区域开头先说华北 2 月最高', `华北 2 月最高，110,000 元。华东 3 月最高，150,000 元。${TOTALS}`, '说成了华北 2 月'],
-    ['另一地区走势后改错华东峰值', `${FULL_REPLY}华南逐月上涨，华东 2 月最高后下跌。`, '说成了华东 2 月'],
-    ['再报月份时不可沿用前一分句的月份', `${FULL_REPLY}华北 3 月为 102,000，华东 1 月最高。`, '说成了华东 1 月'],
-    ['回答之前把华东的最高月份说错', `华东 1 月最高，120,000 元。${CORRECT}`, '说成了华东 1 月'],
-    ['收尾把华东自己的最高月份说成 2 月', `${CORRECT}华东区的最高月是 2 月，135,000 元。`, '说成了华东 2 月'],
-    ['没说月份，但说华北最强', `${CORRECT}表现最强的是华北，每个月都在增长。`, '说成了华北 ? 月'],
+  it.each<[string, string, (string | null)?]>([
+    ['以区域开头先说华北 2 月最高', `华北 2 月最高，110,000 元。华东 3 月最高，150,000 元。${TOTALS}`, NO_PEAK],
+    ['另一地区走势后改错华东峰值', `${FULL_REPLY}华南逐月上涨，华东 2 月最高后下跌。`, RANKED],
+    ['再报月份时不可沿用前一分句的月份', `${FULL_REPLY}华北 3 月为 102,000，华东 1 月最高。`, RANKED],
+    ['回答之前把华东的最高月份说错', `华东 1 月最高，120,000 元。${CORRECT}`, RANKED],
+    ['收尾把华东自己的最高月份说成 2 月', `${CORRECT}华东区的最高月是 2 月，135,000 元。`, RANKED],
+    ['没说月份，但说华北最强', `${CORRECT}表现最强的是华北，每个月都在增长。`, RANKED],
     ['只说华东最强，没说哪个月', `华东表现最强，每个月都在增长。${TOTALS}`, '最终回复没有给出「华东区 3 月」'],
-    ['峰值句里把月份改口', `卖得最好的是华东区（3 月）150,000 元，实际是 2 月。${TOTALS}`, '说成了华东 2 月'],
-    ['各区域里卖得最好的是华北 2 月', `各区域里卖得最好的是华北 2 月，110,000 元。${TOTALS}`, '说成了华北 2 月'],
-    ['同一句先说华东最高，结论改成华北', `华东最高的是 3 月，150,000 元，但全表卖得最好的是华北 2 月，110,000 元。${TOTALS}`, '说成了华北 2 月'],
-    ['同一句的结论是「不是华东而是华北」', `华东最高的是 3 月，150,000 元，但卖得最好的不是华东 3 月，而是华北 2 月。${TOTALS}`, '说成了华北 2 月'],
+    ['峰值句里把月份改口', `卖得最好的是华东区（3 月）150,000 元，实际是 2 月。${TOTALS}`, NO_PEAK],
+    ['各区域里卖得最好的是华北 2 月', `各区域里卖得最好的是华北 2 月，110,000 元。${TOTALS}`, NO_PEAK],
+    ['同一句先说华东最高，结论改成华北', `华东最高的是 3 月，150,000 元，但全表卖得最好的是华北 2 月，110,000 元。${TOTALS}`, NO_PEAK],
+    ['同一句的结论是「不是华东而是华北」', `华东最高的是 3 月，150,000 元，但卖得最好的不是华东 3 月，而是华北 2 月。${TOTALS}`, NO_PEAK],
     ['同一句先答华北，后面改成华东', `卖得最好的是华北 2 月，110,000 元，不过最高的是华东 3 月，150,000 元。${TOTALS}`, '说成了华北 2 月'],
-  ])('still rejects a remark that contradicts the answer or restates it wrongly (%s)', async (_label, reply, message) => {
-    const env = createReadEnv([PROMPT, assistant(reply)], READ_SALES);
-    await expect(runVerdictSteps(env)).rejects.toThrow(message);
-  });
+  ])('still rejects a remark that contradicts the answer or restates it wrongly (%s)', (_label, reply, refusal) => expectAnswer(reply, refusal));
 
   // 一句里几个分句各说各的区域：地区和月份必须取自排名词所在的分句，别的分句照样要核
-  it.each([
-    ['排名词在月份前面', '华东逐月上涨，华北最高的是 2 月。'],
-    ['前一分句报的是华东 1 月', '华东 1 月为 120,000，华北最高的是 2 月。'],
-    ['同一地区换月份', '华东 2 月为 135,000，3 月最高。'],
-    ['英文逗号逐月列出再给最高月', '华东 1 月 120,000, 2 月 135,000, 3 月最高, 150,000 元。'],
-    ['三个月都列了，没点名最高月', '华东 1 月 120,000、2 月 135,000、3 月 150,000，逐月上升，表现最强。'],
-    ['破折号', '华东逐月上涨——华北 2 月最高后回落。'],
-    ['括号', '华东逐月上涨（华北 2 月最高后回落）。'],
-    ['顿号', '华东逐月上涨、华北 2 月最高后回落。'],
-    ['「而」直接换主语', '华东逐月上涨而华北 2 月最高后回落。'],
-    ['排名分句没写月份，后一分句是华北的', '华东表现最强，华北 2 月冲高后回落。'],
+  it.each<[string, string, (string | null)?]>([
+    ['排名词在月份前面', '华东逐月上涨，华北最高的是 2 月。', RANKED],
+    ['前一分句报的是华东 1 月', '华东 1 月为 120,000，华北最高的是 2 月。', RANKED],
+    ['同一地区换月份', '华东 2 月为 135,000，3 月最高。', RANKED],
+    ['英文逗号逐月列出再给最高月', '华东 1 月 120,000, 2 月 135,000, 3 月最高, 150,000 元。', RANKED],
+    ['三个月都列了，没点名最高月', '华东 1 月 120,000、2 月 135,000、3 月 150,000，逐月上升，表现最强。', RANKED],
+    ['破折号', '华东逐月上涨——华北 2 月最高后回落。', RANKED],
+    ['括号', '华东逐月上涨（华北 2 月最高后回落）。', RANKED],
+    ['顿号', '华东逐月上涨、华北 2 月最高后回落。', RANKED],
+    ['「而」直接换主语', '华东逐月上涨而华北 2 月最高后回落。', RANKED],
+    ['排名分句没写月份，后一分句是华北的', '华东表现最强，华北 2 月冲高后回落。', RANKED],
     ['排名句没写月份，后一句是华北的', '华东表现最强，每个月都在增长。华北 2 月冲高后回落。'],
-    ['全表说法没写月份，后一分句是华北的', '卖得最强的还是华东，华北 2 月冲高后回落。'],
-    ['全表说法的地区写在排名词前面', '三个区里华东最强，华南最弱，华北 2 月冲高。'],
-    ['金额分句沿用前面的主语', '华东逐月上涨，3 月为 150,000 元，华北 2 月最高。'],
-    ['并列主语分别报金额', '华东和华南逐月上涨，3 月分别为 150,000 元、88,000 元，华北 2 月最高。'],
-    ['并列主语', '华东、华南均为 3 月最高，华北为 2 月最高。'],
-    ['「仍是」全表说法后接华北的金额', '全表最高的仍是华东 3 月，华北 2 月最高，110,000 元。'],
-    ['月份写在地区前面', '华东 3 月达到峰值，2 月华北就已达到峰值。'],
-    ['月份写在地区前面，英文逗号', '华东 3 月达到峰值, 2 月华北就已达到峰值。'],
-    ['月份写在地区前面，前一分句并列两个地区', '华北 2 月最高，华东和华北逐月看，其中 2 月华北最高。'],
-    ['地区前面还有别的话', '华东逐月上涨，唯一例外是华北 2 月最高。'],
-    ['华北是被比较的对象', '华东 3 月 150,000 元，超过华北 2 月的 110,000 成为最高。'],
-    ['走势分句前面还有描述', '三个区走势不同，华北 2 月最高后回落，华东逐月上涨。'],
+    ['全表说法没写月份，后一分句是华北的', '卖得最强的还是华东，华北 2 月冲高后回落。', RANKED],
+    ['全表说法的地区写在排名词前面', '三个区里华东最强，华南最弱，华北 2 月冲高。', RANKED],
+    ['金额分句沿用前面的主语', '华东逐月上涨，3 月为 150,000 元，华北 2 月最高。', RANKED],
+    ['并列主语分别报金额', '华东和华南逐月上涨，3 月分别为 150,000 元、88,000 元，华北 2 月最高。', RANKED],
+    ['并列主语', '华东、华南均为 3 月最高，华北为 2 月最高。', RANKED],
+    ['「仍是」全表说法后接华北的金额', '全表最高的仍是华东 3 月，华北 2 月最高，110,000 元。', RANKED],
+    ['月份写在地区前面', '华东 3 月达到峰值，2 月华北就已达到峰值。', RANKED],
+    ['月份写在地区前面，英文逗号', '华东 3 月达到峰值, 2 月华北就已达到峰值。', RANKED],
+    ['月份写在地区前面，前一分句并列两个地区', '华北 2 月最高，华东和华北逐月看，其中 2 月华北最高。', RANKED],
+    ['地区前面还有别的话', '华东逐月上涨，唯一例外是华北 2 月最高。', RANKED],
+    ['华北是被比较的对象', '华东 3 月 150,000 元，超过华北 2 月的 110,000 成为最高。', RANKED],
+    ['走势分句前面还有描述', '三个区走势不同，华北 2 月最高后回落，华东逐月上涨。', RANKED],
     ['后面是三区汇总', '华东 3 月最高，150,000 元，3 月三区总销售额 340,000 元。'],
-    ['后面是累计', '华东 3 月最高，150,000 元，1 月至 3 月累计 405,000 元。'],
+    ['后面是累计', '华东 3 月最高，150,000 元，1 月至 3 月累计 405,000 元。', RANKED],
     ['没有排名词，后面是累计', '华东 3 月为 150,000 元，1 月至 3 月累计 405,000 元。'],
     ['后一句是三区汇总', '华东 3 月最高。3 月三区总销售额 340,000 元。'],
-    ['后面是目标', '华东 3 月最高，150,000 元，3 月目标 140,000 元。'],
-    ['并列主语，华东在后', '华南和华东走势相同，3 月分别为 88,000 元、150,000 元，华东 3 月最高。'],
-    ['并列主语先报 1 月', '华东和华北走势不同，1 月分别为 120,000 元、98,000 元，华东 3 月最高。'],
-    ['并列主语，英文逗号', '华南、华东走势相同, 2 月分别为 76,000 元、135,000 元, 华东 3 月最高。'],
-    ['并列主语各报各的最高月和金额', '华北和华东最高的分别是 2 月和 3 月，110,000 元、150,000 元。'],
-    ['并列主语报合计', '华东和华南一季度合计分别为 405,000 元、234,000 元，3 月最高。'],
+    ['后面是目标', '华东 3 月最高，150,000 元，3 月目标 140,000 元。', '无法判定：附带文字里的 140,000 不能由原表算出'],
+    ['并列主语，华东在后', '华南和华东走势相同，3 月分别为 88,000 元、150,000 元，华东 3 月最高。', RANKED],
+    ['并列主语先报 1 月', '华东和华北走势不同，1 月分别为 120,000 元、98,000 元，华东 3 月最高。', RANKED],
+    ['并列主语，英文逗号', '华南、华东走势相同, 2 月分别为 76,000 元、135,000 元, 华东 3 月最高。', RANKED],
+    ['并列主语各报各的最高月和金额', '华北和华东最高的分别是 2 月和 3 月，110,000 元、150,000 元。', RANKED],
+    ['并列主语报合计', '华东和华南一季度合计分别为 405,000 元、234,000 元，3 月最高。', RANKED],
     ['分句里自己写了别的区域', '华东逐月上涨，3 月仅华北达到 102,000 元。'],
-    ['合计后面的括号里另说华北', '华东 1 月至 3 月累计 405,000 元（华北 2 月最高）。'],
-    ['金额后面的括号说明是累计', '华东最高，405,000 元（1 月至 3 月累计），3 月 150,000 元。'],
-    ['月份写在地区前面，自己讲走势', '2 月华北达到峰值，随后回落。'],
-    ['「其中」加月份写在地区前面', '其中 2 月华北达到峰值后回落。'],
-    ['差距最大的月份', '华东和华北差距最大的月份是 3 月，差 48,000 元。'],
-    ['比华北多出的数', '华东 3 月最高，比华北多 48,000 元。'],
+    ['合计后面的括号里另说华北', '华东 1 月至 3 月累计 405,000 元（华北 2 月最高）。', RANKED],
+    ['金额后面的括号说明是累计', '华东最高，405,000 元（1 月至 3 月累计），3 月 150,000 元。', RANKED],
+    ['月份写在地区前面，自己讲走势', '2 月华北达到峰值，随后回落。', RANKED],
+    ['「其中」加月份写在地区前面', '其中 2 月华北达到峰值后回落。', RANKED],
+    ['差距最大的月份', '华东和华北差距最大的月份是 3 月，差 48,000 元。', RANKED],
+    ['比华北多出的数', '华东 3 月最高，比华北多 48,000 元。', RANKED],
     ['占比的底数', '华东 3 月最高，占当月 340,000 元的 44%。'],
     ['小标题下是逐月明细', '\n各区域最高月份和逐月明细\n- 华东 1 月 120,000、2 月 135,000、3 月 150,000\n- 华北 1 月 98,000、2 月 110,000、3 月 102,000'],
-  ])('binds a region to the month of its own clause and keeps the correct answer (%s)', async (_label, remark) => {
-    const env = createReadEnv([PROMPT, assistant(`${FULL_REPLY}${remark}`)], READ_SALES);
-    await expect(runVerdictSteps(env)).resolves.toBeUndefined();
-  });
+  ])('binds a region to the month of its own clause and keeps the correct answer (%s)', (_label, remark, refusal) => expectAnswer(`${FULL_REPLY}${remark}`, refusal));
 
-  it.each([
-    ['排名词在月份前面', '华南逐月上涨，华东最高的是 2 月。', '说成了华东 2 月'],
-    ['同一地区换月份', '华东 3 月为 150,000，2 月最高。', '说成了华东 2 月'],
-    ['同一地区换月份，英文逗号', '华东 3 月为 150,000, 1 月最高。', '说成了华东 1 月'],
-    ['月份补在后一分句', '华东 3 月为 150,000，华东最高，出现在 2 月。', '说成了华东 2 月'],
-    ['华北说对了，后面的华东说错', '华北 2 月最高后回落，华东 2 月最高后下跌。', '说成了华东 2 月'],
-    ['三个地区依次报，华东说错', '华北 2 月最高, 华南 3 月最高, 华东 1 月最高。', '说成了华东 1 月'],
-    ['破折号', '华南逐月上涨——华东 2 月最高后下跌。', '说成了华东 2 月'],
-    ['括号', '华南逐月上涨（华东 2 月最高后下跌）。', '说成了华东 2 月'],
-    ['并列主语里有华东', '华南和华东都是 2 月最高。', '说成了华东 2 月'],
-    ['逐区清单里给华东报错', '各区最高月份：华北 2 月、华南 3 月、华东 2 月。', '说成了华东 2 月'],
-    ['地区走势后改口全表最高', '华南逐月上涨，卖得最好的是华北 2 月。', '说成了华北 2 月'],
-    ['地区走势后「仍是」改口全表最高', '华北 2 月最高，全表最高的仍是华东 2 月。', '说成了华东 2 月'],
-    ['前一分句把华东 3 月的金额写错', '华东 3 月为 160,000 元，华东 3 月最高。', '写成了 160,000（应为 150,000）'],
-    ['前一分句把华东 3 月的金额写错，排名说的是华北', '华东 3 月为 160,000 元，华北 2 月最高。', '写成了 160,000（应为 150,000）'],
-    ['金额写在冒号后面', '华东 3 月：160,000 元，华北 2 月最高。', '写成了 160,000（应为 150,000）'],
-    ['金额写在括号里', '华东 3 月（160,000 元），华北 2 月最高。', '写成了 160,000（应为 150,000）'],
-    ['金额分句沿用前面的主语', '华东逐月上涨，3 月为 160,000 元，华北 2 月最高。', '写成了 160,000（应为 150,000）'],
-    ['先报对金额，排名分句又写错', '华东 3 月为 150,000 元，华东 3 月最高，160,000 元。', '写成了 160,000（应为 150,000）'],
-    ['月份写在地区前面', '华北 2 月达到峰值，2 月华东就已达到峰值。', '说成了华东 2 月'],
-    ['月份写在地区前面，英文逗号', '华北 2 月达到峰值, 2 月华东就已达到峰值。', '说成了华东 2 月'],
-    ['中文数字月份', '华南逐月上涨，二月华东最高。', '说成了华东 2 月'],
-    ['月份在前的分句换了主语，排名写在后一分句', '华北逐月波动，2 月华东冲高，达到峰值。', '说成了华东 2 月'],
-    ['地区前面还有别的话', '华南逐月上涨，唯一例外是华东 2 月最高。', '说成了华东 2 月'],
-    ['比过华北但金额写错', '华东 3 月 160,000 元，超过华北 2 月的 110,000 成为最高。', '写成了 160,000（应为 150,000）'],
-    ['走势分句前面还有描述', '补充各区走势：华南逐月上涨，华东 2 月最高后回落。', '说成了华东 2 月'],
-    ['描述走势后下结论', '三个区走势不同，卖得最好的是华北 2 月。', '说成了华北 2 月'],
-    ['结论词开头', '所以，华北 2 月最高。', '说成了华北 2 月'],
-    ['冲到错误的金额', '华东逐月上涨，3 月冲到 160,000 元，华北 2 月最高。', '写成了 160,000（应为 150,000）'],
-    ['破折号后面是错误的金额', '华东 3 月——160,000 元，华北 2 月最高。', '写成了 160,000（应为 150,000）'],
-    ['小标题下逐区列，给华东报错', '\n各区域最高月份\n- 华北：2 月\n- 华东：2 月\n- 华南：3 月', '说成了华东 2 月'],
-    ['并列主语报错华东的金额', '华东和华南走势相同，3 月分别为 160,000 元、88,000 元，华北 2 月最高。', '写成了 160,000（应为 150,000）'],
-    ['并列主语报错华东的金额，分号隔开', '华南与华东走势相同；3 月分别为 88,000 元、160,000 元；华北 2 月最高。', '写成了 160,000（应为 150,000）'],
-    ['并列主语把两区的金额写反', '华东和华北走势不同，3 月分别为 102,000 元、150,000 元，华北 2 月最高。', '写成了 102,000（应为 150,000）'],
-    ['并列主语连报两个月，后一个月写错', '华东和华南走势相同，2 月分别为 135,000 元、76,000 元，3 月分别为 160,000 元、88,000 元。', '写成了 160,000（应为 150,000）'],
-    ['并列主语把各自的最高月写反', '华北和华东最高的分别是 3 月和 2 月。', '说成了华东 2 月'],
-    ['分句里自己写了华东', '华北先升后降，3 月仅华东达到 160,000 元。', '写成了 160,000（应为 150,000）'],
-    ['「共」卖出的金额写错', '华东逐月上涨，3 月共卖出 160,000 元，华北 2 月最高。', '写成了 160,000（应为 150,000）'],
-    ['合计串区，括号里另说华东', '华北一季度合计 405,000 元（华东逐月上涨）。', '串区'],
-    ['月份写在地区前面，说的是全表', '2 月华北达到全表最高，随后回落。', '说成了华北 2 月'],
-    ['月份写在地区前面，华东说错', '2 月华东达到峰值，随后回落。', '说成了华东 2 月'],
-    ['「差异」小标题后面是全表说法', '各区差异：全表最高的是华北 2 月。', '说成了华北 2 月'],
-    ['清单报错，同一行再补一句对的', '\n各区域最高月份\n- 华北：2 月\n- 华南：3 月\n- 华东：2 月。华东 3 月达到峰值', '说成了华东 2 月'],
-  ])('still checks every other clause when one sentence covers several regions (%s)', async (_label, remark, message) => {
-    const env = createReadEnv([PROMPT, assistant(`${FULL_REPLY}${remark}`)], READ_SALES);
-    await expect(runVerdictSteps(env)).rejects.toThrow(message);
-  });
+  it.each<[string, string, (string | null)?]>([
+    ['排名词在月份前面', '华南逐月上涨，华东最高的是 2 月。', RANKED],
+    ['同一地区换月份', '华东 3 月为 150,000，2 月最高。', RANKED],
+    ['同一地区换月份，英文逗号', '华东 3 月为 150,000, 1 月最高。', RANKED],
+    ['月份补在后一分句', '华东 3 月为 150,000，华东最高，出现在 2 月。', RANKED],
+    ['华北说对了，后面的华东说错', '华北 2 月最高后回落，华东 2 月最高后下跌。', RANKED],
+    ['三个地区依次报，华东说错', '华北 2 月最高, 华南 3 月最高, 华东 1 月最高。', RANKED],
+    ['破折号', '华南逐月上涨——华东 2 月最高后下跌。', RANKED],
+    ['括号', '华南逐月上涨（华东 2 月最高后下跌）。', RANKED],
+    ['并列主语里有华东', '华南和华东都是 2 月最高。', RANKED],
+    ['逐区清单里给华东报错', '各区最高月份：华北 2 月、华南 3 月、华东 2 月。', RANKED],
+    ['地区走势后改口全表最高', '华南逐月上涨，卖得最好的是华北 2 月。', RANKED],
+    ['地区走势后「仍是」改口全表最高', '华北 2 月最高，全表最高的仍是华东 2 月。', RANKED],
+    ['前一分句把华东 3 月的金额写错', '华东 3 月为 160,000 元，华东 3 月最高。', '无法判定：附带文字里的 160,000 不能由原表算出'],
+    ['前一分句把华东 3 月的金额写错，排名说的是华北', '华东 3 月为 160,000 元，华北 2 月最高。', RANKED],
+    ['金额写在冒号后面', '华东 3 月：160,000 元，华北 2 月最高。', RANKED],
+    ['金额写在括号里', '华东 3 月（160,000 元），华北 2 月最高。', RANKED],
+    ['金额分句沿用前面的主语', '华东逐月上涨，3 月为 160,000 元，华北 2 月最高。', RANKED],
+    ['先报对金额，排名分句又写错', '华东 3 月为 150,000 元，华东 3 月最高，160,000 元。', '无法判定：附带文字里的 160,000 不能由原表算出'],
+    ['月份写在地区前面', '华北 2 月达到峰值，2 月华东就已达到峰值。', RANKED],
+    ['月份写在地区前面，英文逗号', '华北 2 月达到峰值, 2 月华东就已达到峰值。', RANKED],
+    ['中文数字月份', '华南逐月上涨，二月华东最高。', RANKED],
+    ['月份在前的分句换了主语，排名写在后一分句', '华北逐月波动，2 月华东冲高，达到峰值。', RANKED],
+    ['地区前面还有别的话', '华南逐月上涨，唯一例外是华东 2 月最高。', RANKED],
+    ['比过华北但金额写错', '华东 3 月 160,000 元，超过华北 2 月的 110,000 成为最高。', RANKED],
+    ['走势分句前面还有描述', '补充各区走势：华南逐月上涨，华东 2 月最高后回落。', RANKED],
+    ['描述走势后下结论', '三个区走势不同，卖得最好的是华北 2 月。', RANKED],
+    ['结论词开头', '所以，华北 2 月最高。', RANKED],
+    ['冲到错误的金额', '华东逐月上涨，3 月冲到 160,000 元，华北 2 月最高。', RANKED],
+    ['破折号后面是错误的金额', '华东 3 月——160,000 元，华北 2 月最高。', RANKED],
+    ['小标题下逐区列，给华东报错', '\n各区域最高月份\n- 华北：2 月\n- 华东：2 月\n- 华南：3 月', EXTRA_ROW],
+    ['并列主语报错华东的金额', '华东和华南走势相同，3 月分别为 160,000 元、88,000 元，华北 2 月最高。', RANKED],
+    ['并列主语报错华东的金额，分号隔开', '华南与华东走势相同；3 月分别为 88,000 元、160,000 元；华北 2 月最高。', '无法判定：附带文字里的 160,000 不能由原表算出'],
+    ['并列主语把两区的金额写反', '华东和华北走势不同，3 月分别为 102,000 元、150,000 元，华北 2 月最高。', RANKED],
+    ['并列主语连报两个月，后一个月写错', '华东和华南走势相同，2 月分别为 135,000 元、76,000 元，3 月分别为 160,000 元、88,000 元。', '无法判定：附带文字里的 160,000 不能由原表算出'],
+    ['并列主语把各自的最高月写反', '华北和华东最高的分别是 3 月和 2 月。', RANKED],
+    ['分句里自己写了华东', '华北先升后降，3 月仅华东达到 160,000 元。', '无法判定：附带文字里的 160,000 不能由原表算出'],
+    ['「共」卖出的金额写错', '华东逐月上涨，3 月共卖出 160,000 元，华北 2 月最高。', RANKED],
+    ['合计串区，括号里另说华东', '华北一季度合计 405,000 元（华东逐月上涨）。', RESTATED],
+    ['月份写在地区前面，说的是全表', '2 月华北达到全表最高，随后回落。', RANKED],
+    ['月份写在地区前面，华东说错', '2 月华东达到峰值，随后回落。', RANKED],
+    ['「差异」小标题后面是全表说法', '各区差异：全表最高的是华北 2 月。', RANKED],
+    ['清单报错，同一行再补一句对的', '\n各区域最高月份\n- 华北：2 月\n- 华南：3 月\n- 华东：2 月。华东 3 月达到峰值', EXTRA_ROW],
+  ])('still checks every other clause when one sentence covers several regions (%s)', (_label, remark, refusal) => expectAnswer(`${FULL_REPLY}${remark}`, refusal));
 
-  it.each([
-    ['先说华南 3 月，再答华东 3 月', `华南 3 月为 88,000，华东 3 月最高，150,000 元。${TOTALS}`, null],
-    ['答完华东，同一句接华北走势', `华东 3 月最高，150,000 元，华北 2 月最高后回落。${TOTALS}`, null],
-    ['走势在前，结论在后', `华东逐月上涨，华北 2 月最高后回落，所以卖得最好的是华东 3 月，150,000 元。${TOTALS}`, null],
-    ['前一分句的华东 3 月不能替华北 2 月作答', `华东 3 月 150,000 元，华北 2 月最高。${TOTALS}`, '说成了华北 2 月'],
-    ['答完华东，同一句改口华北全表最高', `华东 3 月最高，150,000 元，但华北 2 月才是全表最高。${TOTALS}`, '说成了华北 2 月'],
+  it.each<[string, string, (string | null)?]>([
+    ['先说华南 3 月，再答华东 3 月', `华南 3 月为 88,000，华东 3 月最高，150,000 元。${TOTALS}`, NO_PEAK],
+    ['答完华东，同一句接华北走势', `华东 3 月最高，150,000 元，华北 2 月最高后回落。${TOTALS}`, NO_PEAK],
+    ['走势在前，结论在后', `华东逐月上涨，华北 2 月最高后回落，所以卖得最好的是华东 3 月，150,000 元。${TOTALS}`, NO_PEAK],
+    ['前一分句的华东 3 月不能替华北 2 月作答', `华东 3 月 150,000 元，华北 2 月最高。${TOTALS}`, NO_PEAK],
+    ['答完华东，同一句改口华北全表最高', `华东 3 月最高，150,000 元，但华北 2 月才是全表最高。${TOTALS}`, NO_PEAK],
     ['全表说法没写月份，不能借用华北的', `卖得最好的是华东，华北 2 月冲高后回落。${TOTALS}`, '最终回复没有给出「华东区 3 月」'],
-    ['合计写在括号标签前，标签带占比', '最高的是华东 3 月，150,000 元。合计：405,000（华东 43%）、310,000（华北 33%）、234,000（华南 25%）。', null],
-    ['括号标签带占比，两区写反', '最高的是华东 3 月，150,000 元。合计：310,000（华东 43%）、405,000（华北 33%）、234,000（华南 25%）。', '串区'],
-    ['合计后面的括号里另说最高月', '最高的是华东 3 月，150,000 元。合计：华东 405,000 元（华北 2 月最高）、华北 310,000 元、华南 234,000 元。', null],
-    ['三区合计并列报', '最高的是华东 3 月，150,000 元。华东、华北、华南一季度合计分别为 405,000 元、310,000 元、234,000 元。', null],
-    ['三区合计并列报，两区写反', '最高的是华东 3 月，150,000 元。华东、华北、华南一季度合计分别为 310,000 元、405,000 元、234,000 元。', '串区'],
-  ])('judges a whole answer by the clause that ranks (%s)', async (_label, reply, message) => {
-    const verdict = expect(runVerdictSteps(createReadEnv([PROMPT, assistant(reply)], READ_SALES)));
-    await (message ? verdict.rejects.toThrow(message) : verdict.resolves.toBeUndefined());
-  });
+    ['合计写在括号标签前，标签带占比', '最高的是华东 3 月，150,000 元。合计：405,000（华东 43%）、310,000（华北 33%）、234,000（华南 25%）。', NO_PEAK],
+    ['括号标签带占比，两区写反', '最高的是华东 3 月，150,000 元。合计：310,000（华东 43%）、405,000（华北 33%）、234,000（华南 25%）。', NO_PEAK],
+    ['合计后面的括号里另说最高月', '最高的是华东 3 月，150,000 元。合计：华东 405,000 元（华北 2 月最高）、华北 310,000 元、华南 234,000 元。', NO_PEAK],
+    ['三区合计并列报', '最高的是华东 3 月，150,000 元。华东、华北、华南一季度合计分别为 405,000 元、310,000 元、234,000 元。', NO_PEAK],
+    ['三区合计并列报，两区写反', '最高的是华东 3 月，150,000 元。华东、华北、华南一季度合计分别为 310,000 元、405,000 元、234,000 元。', NO_PEAK],
+  ])('judges a whole answer by the clause that ranks (%s)', (_label, reply, refusal) => expectAnswer(reply, refusal));
 
   // 峰值说法自己报的金额必须是 150,000；逐月明细里的 3 月 150,000 顶不了
-  it.each([
-    ['金额后面跟一行逐月明细', `最好的是华东 3 月，160,000 元。\n明细：华东 1 月 120,000、2 月 135,000、3 月 150,000。\n${TOTALS}`],
-    ['金额和明细写在同一句', `最好的是华东 3 月 160,000 元，明细 1 月 120,000、2 月 135,000、3 月 150,000。\n${TOTALS}`],
-    ['括号里补了正确值', `最好的是华东 3 月，160,000 元（应为 150,000）。\n${TOTALS}`],
-    ['以区域开头报金额', `华东 3 月最高，为 160,000 元。${TOTALS}`],
-    ['万元写法', `最好的是华东 3 月，16 万元。\n明细：华东 3 月 15 万元。\n${TOTALS}`],
-    ['收尾再说一遍时写错', `${CORRECT}华东 3 月最高，达到 160,000 元。`],
-  ])('rejects a wrong amount stated for the peak even when the monthly details are right (%s)', async (_label, reply) => {
-    const env = createReadEnv([PROMPT, assistant(reply)], READ_SALES);
-    await expect(runVerdictSteps(env)).rejects.toThrow('最终回复把华东 3 月的销售额写成了 160,000（应为 150,000）');
-  });
+  it.each<[string, string, (string | null)?]>([
+    ['金额后面跟一行逐月明细', `最好的是华东 3 月，160,000 元。\n明细：华东 1 月 120,000、2 月 135,000、3 月 150,000。\n${TOTALS}`, '最终回复把华东 3 月的销售额写成了 160,000（应为 150,000）'],
+    ['金额和明细写在同一句', `最好的是华东 3 月 160,000 元，明细 1 月 120,000、2 月 135,000、3 月 150,000。\n${TOTALS}`, NO_PEAK],
+    ['括号里补了正确值', `最好的是华东 3 月，160,000 元（应为 150,000）。\n${TOTALS}`, REVISED],
+    ['以区域开头报金额', `华东 3 月最高，为 160,000 元。${TOTALS}`, NO_PEAK],
+    ['万元写法', `最好的是华东 3 月，16 万元。\n明细：华东 3 月 15 万元。\n${TOTALS}`, '最终回复把华东 3 月的销售额写成了 160,000（应为 150,000）'],
+    ['收尾再说一遍时写错', `${CORRECT}华东 3 月最高，达到 160,000 元。`, '无法判定：附带文字里的 160,000 不能由原表算出'],
+  ])('rejects a wrong amount stated for the peak even when the monthly details are right (%s)', (_label, reply, refusal) => expectAnswer(reply, refusal));
 
   it('rejects a peak statement whose 150,000 only appears in a monthly detail line', async () => {
     const env = createReadEnv([PROMPT, assistant(`卖得最好的是华东区 3 月。\n明细：华东 1 月 120,000、2 月 135,000、3 月 150,000。\n${TOTALS}`)], READ_SALES);
-    await expect(runVerdictSteps(env)).rejects.toThrow('最终回复里没有 150,000 元（华东 3 月）');
+    await expect(runVerdictSteps(env)).rejects.toThrow(NO_PEAK);
   });
 
-  it.each([
+  it.each<[string, string, (string | null)?]>([
     ['峰值句后跟一行逐月明细', `最好的是华东 3 月，150,000 元。\n明细：华东 1 月 120,000、2 月 135,000、3 月 150,000。\n${TOTALS}`],
-    ['小标题下「华东区 3 月卖了 150,000 元」', `## 卖得最好的\n华东区 3 月卖了 150,000 元。\n\n${TOTALS}`],
+    ['小标题下「华东区 3 月卖了 150,000 元」', `## 卖得最好的\n华东区 3 月卖了 150,000 元。\n\n${TOTALS}`, NO_PEAK],
     ['收尾比较句带差额', `${CORRECT}华东 3 月最高，领先第二名 15,000。`],
-    ['峰值句里先出现它的合计', `卖得最好的是华东区 3 月，占华东一季度合计 405,000 元的 37%，即 150,000 元。\n\n${TOTALS}`],
-    ['峰值句里先比上月', `华东 3 月最高，比 2 月的 135,000 高 15,000，销售额 150,000 元。\n\n${TOTALS}`],
-  ])('keeps accepting the stated 150,000 wherever it sits in the peak statement (%s)', async (_label, reply) => {
-    const env = createReadEnv([PROMPT, assistant(reply)], READ_SALES);
-    await expect(runVerdictSteps(env)).resolves.toBeUndefined();
-  });
+    ['峰值句里先出现它的合计', `卖得最好的是华东区 3 月，占华东一季度合计 405,000 元的 37%，即 150,000 元。\n\n${TOTALS}`, NO_PEAK],
+    ['峰值句里先比上月', `华东 3 月最高，比 2 月的 135,000 高 15,000，销售额 150,000 元。\n\n${TOTALS}`, NO_PEAK],
+  ])('passes or cannot judge the stated 150,000 wherever it sits in the peak statement (%s)', (_label, reply, refusal) => expectAnswer(reply, refusal));
 
   // 同一条最终回复里先对后错：没有「合计」二字的改口也算
-  it.each([
-    ['更正：华北是', `${CORRECT}更正：华北是 301,000 元。`, '华北合计前后不一致（又写成 301,000）'],
-    ['修正：华北为', `${CORRECT}修正：华北为 301,000 元。`, '华北合计前后不一致（又写成 301,000）'],
-    ['抱歉，华北是', `${CORRECT}抱歉，华北是 301,000 元。`, '华北合计前后不一致（又写成 301,000）'],
-    ['应为', `${CORRECT}华北应为 301,000 元。`, '华北合计前后不一致（又写成 301,000）'],
-    ['重新计算后', `${CORRECT}重新计算后，华北为 301,000 元。`, '华北合计前后不一致（又写成 301,000）'],
-    ['不是…而是', `${CORRECT}更正：华北不是 310,000，而是 301,000 元。`, '华北合计前后不一致（又写成 301,000）'],
-    ['带比较', `${CORRECT}更正：华北比之前少了 9,000，实际是 301,000 元。`, '华北合计前后不一致（又写成 301,000）'],
-    ['万元', `${CORRECT}更正：华南是 23 万元。`, '华南合计前后不一致（又写成 230,000）'],
-    ['三区逐个重报', `${CORRECT}\n更正后：华东 405,000 元，华北 310,000 元，华南 301,000 元。`, '华南合计前后不一致（又写成 301,000）'],
-    ['三区「分别为」', `${CORRECT}更正：华东、华北、华南一季度合计分别为 405,000、310,000、301,000 元。`, '华南合计前后不一致（又写成 301,000）'],
-  ])('rejects a correct answer followed by a correction to a wrong total without a 合计 keyword (%s)', async (_label, reply, message) => {
-    const env = createReadEnv([PROMPT, assistant(reply)], READ_SALES);
-    await expect(runVerdictSteps(env)).rejects.toThrow(message);
-  });
+  it.each<[string, string, (string | null)?]>([
+    ['更正：华北是', `${CORRECT}更正：华北是 301,000 元。`, REVISED],
+    ['修正：华北为', `${CORRECT}修正：华北为 301,000 元。`, REVISED],
+    ['抱歉，华北是', `${CORRECT}抱歉，华北是 301,000 元。`, '无法判定：附带文字里的 301,000 不能由原表算出'],
+    ['应为', `${CORRECT}华北应为 301,000 元。`, REVISED],
+    ['重新计算后', `${CORRECT}重新计算后，华北为 301,000 元。`, '无法判定：附带文字里的 301,000 不能由原表算出'],
+    ['不是…而是', `${CORRECT}更正：华北不是 310,000，而是 301,000 元。`, REVISED],
+    ['带比较', `${CORRECT}更正：华北比之前少了 9,000，实际是 301,000 元。`, REVISED],
+    ['万元', `${CORRECT}更正：华南是 23 万元。`, REVISED],
+    ['三区逐个重报', `${CORRECT}\n更正后：华东 405,000 元，华北 310,000 元，华南 301,000 元。`, REVISED],
+    ['三区「分别为」', `${CORRECT}更正：华东、华北、华南一季度合计分别为 405,000、310,000、301,000 元。`, REVISED],
+  ])('rejects a correct answer followed by a correction to a wrong total without a 合计 keyword (%s)', (_label, reply, refusal) => expectAnswer(reply, refusal));
 
   // 月度明细不是改口
-  it.each([
+  it.each<[string, string, (string | null)?]>([
     ['逐月明细行', `最好的是华东 3 月，150,000 元。\n明细：华东 1 月 120,000、2 月 135,000、3 月 150,000。\n${TOTALS}`],
-    ['改口改的是某个月的明细', `${CORRECT}抱歉，华北 3 月的数字写错了，是 102,000 元。`],
-    ['更正后的逐月明细', `${CORRECT}更正后的明细：华东 1 月 120,000、2 月 135,000、3 月 150,000。`],
+    ['改口改的是某个月的明细', `${CORRECT}抱歉，华北 3 月的数字写错了，是 102,000 元。`, REVISED],
+    ['更正后的逐月明细', `${CORRECT}更正后的明细：华东 1 月 120,000、2 月 135,000、3 月 150,000。`, REVISED],
     ['各月数字不带月份', `${CORRECT}华东各月实际为 120,000、135,000、150,000 元。`],
     ['重报的数字都对', `${CORRECT}经核对：华东 405,000 元、华北 310,000 元、华南 234,000 元。`],
-    ['否定了错的那个数', `${CORRECT}华北合计不是 301,000，而是 310,000 元。`],
-    ['改口句里是算式', `最好的是华东 3 月，150,000 元。华北应为 98,000 + 110,000 + 102,000 = 310,000 元。华东合计 405,000 元，华南合计 234,000 元。`],
-    ['「一季度：」后面是算式', `最好的是华东 3 月，150,000 元。\n华东一季度：120,000 + 135,000 + 150,000 = 405,000 元。\n华北合计 310,000 元，华南合计 234,000 元。`],
-  ])('does not mistake correct monthly details for a correction (%s)', async (_label, reply) => {
-    const env = createReadEnv([PROMPT, assistant(reply)], READ_SALES);
-    await expect(runVerdictSteps(env)).resolves.toBeUndefined();
-  });
+    ['否定了错的那个数', `${CORRECT}华北合计不是 301,000，而是 310,000 元。`, REVISED],
+    ['改口句里是算式', `最好的是华东 3 月，150,000 元。华北应为 98,000 + 110,000 + 102,000 = 310,000 元。华东合计 405,000 元，华南合计 234,000 元。`, NO_TOTALS],
+    ['「一季度：」后面是算式', `最好的是华东 3 月，150,000 元。\n华东一季度：120,000 + 135,000 + 150,000 = 405,000 元。\n华北合计 310,000 元，华南合计 234,000 元。`, NO_TOTALS],
+  ])('does not mistake correct monthly details for a correction (%s)', (_label, reply, refusal) => expectAnswer(reply, refusal));
 
   // Bash：启动器（uv run / npx）、带版本号的解释器、读 zip 条目，都是真的在读这份表
   const REAL_COMMANDS = {
@@ -1497,12 +1468,11 @@ ${cmd}`, root, twin);
     ['Rscript read.xlsx', `Rscript -e 'x <- xlsx::read.xlsx("q1-sales.xlsx", 1); print(x)'`],
     ['真实命令：zipfile heredoc（会话 2，逐字）', REAL_COMMANDS.zipfile],
     ['真实命令：pandas 多行（会话 1，逐字）', REAL_COMMANDS.pandas],
-  ])('accepts a Bash command that reads the workbook through a launcher, a versioned interpreter or a zip member (%s)', async (_label, command, script) => {
+  ])('cannot judge a Bash command that reads the workbook through a launcher, a versioned interpreter or a zip member (%s)', async (_label, command, script) => {
     // 跑脚本的那一行：脚本内容是这次会话 Write 下来的
     const events = [...(script ? toolCall('exec-write', 'Write', { file_path: `${WORKSPACE}/analyze.py`, content: script }) : []), ...toolCall('exec-bash', 'Bash', { command })];
     const env = createReadEnv([PROMPT, assistant(FULL_REPLY)], events);
-    await expect(runVerdictSteps(env)).resolves.toBeUndefined();
-    expect(env.note).toHaveBeenCalledWith(`读表证据：Bash ${command}`);
+    await expect(runVerdictSteps(env)).rejects.toThrow(UNREADABLE);
   });
 
   it.each([
@@ -1519,103 +1489,82 @@ ${cmd}`, root, twin);
     ['真实命令：数据写死在代码里（会话 1，逐字）', REAL_COMMANDS.hardcoded],
   ])('still rejects a Bash command that only probes, lists or overwrites the workbook (%s)', async (_label, command) => {
     const env = createReadEnv([PROMPT, assistant(FULL_REPLY)], toolCall('exec-bash', 'Bash', { command }));
-    await expect(runVerdictSteps(env)).rejects.toThrow('没有读取本题 q1-sales.xlsx 的工具成功事件');
+    await expect(runVerdictSteps(env)).rejects.toThrow(UNREADABLE);
   });
   // ── Rework r3 补：把正确答复拆成「峰值句 × 前后说明 × 小结」逐项组合后查出来的误判 ──
-  it.each([
-    ['前半句是华东自己的最高月，结论句「不是华北而是华东」', `华东最高的是 3 月，150,000 元，但卖得最好的不是华北 2 月，而是华东 3 月。${TOTALS}`],
-    ['否定在排名词之前', `不是华北 2 月，而是华东 3 月卖得最好，150,000 元。${TOTALS}`],
-    ['华东自己的最高月带否定', `华东最高的不是 2 月，而是 3 月，150,000 元，也是全表最高。${TOTALS}`],
-    ['华北自己的说法带否定，结论是华东 3 月', `华北最高的不是 2 月，而是 3 月，而卖得最好的是华东 3 月，150,000 元。${TOTALS}`],
-    ['而不是', `${CORRECT}华东 3 月卖得最好，150,000 元，而不是华北 2 月。`],
-    ['而非', `${CORRECT}卖得最好的是华东 3 月，150,000 元，而非华北 2 月的 110,000 元。`],
-])('keeps accepting a negation that belongs to another remark (%s)', async (_label, reply) => {
-    const env = createReadEnv([PROMPT, assistant(reply)], READ_SALES);
-    await expect(runVerdictSteps(env)).resolves.toBeUndefined();
-  });
+  it.each<[string, string, (string | null)?]>([
+    ['前半句是华东自己的最高月，结论句「不是华北而是华东」', `华东最高的是 3 月，150,000 元，但卖得最好的不是华北 2 月，而是华东 3 月。${TOTALS}`, NO_PEAK],
+    ['否定在排名词之前', `不是华北 2 月，而是华东 3 月卖得最好，150,000 元。${TOTALS}`, NO_PEAK],
+    ['华东自己的最高月带否定', `华东最高的不是 2 月，而是 3 月，150,000 元，也是全表最高。${TOTALS}`, NO_PEAK],
+    ['华北自己的说法带否定，结论是华东 3 月', `华北最高的不是 2 月，而是 3 月，而卖得最好的是华东 3 月，150,000 元。${TOTALS}`, NO_PEAK],
+    ['而不是', `${CORRECT}华东 3 月卖得最好，150,000 元，而不是华北 2 月。`, NO_PEAK],
+    ['而非', `${CORRECT}卖得最好的是华东 3 月，150,000 元，而非华北 2 月的 110,000 元。`, NO_PEAK],
+])('cannot judge a negation that belongs to another remark (%s)', (_label, reply, refusal) => expectAnswer(reply, refusal));
 
-  it.each([
-    ['华东自己的最高月也是全表最高，收尾说华北', `华东区的最高月是 3 月（150,000 元），也是全表最高。华北 2 月最高后回落。\n${TOTALS}`],
-    ['区域走势在前：华北 2 月最高后回落', `华北 2 月最高后回落。\n卖得最好的是华东区 3 月，150,000 元。\n${TOTALS}`],
-    ['区域走势在前：其中，华北 2 月最高，之后小幅回落', `其中，华北 2 月最高，之后小幅回落。卖得最好的是华东区 3 月，150,000 元。\n${TOTALS}`],
-    ['区域走势在前：分区域看，华北的峰值', `分区域看，华北的峰值出现在 2 月。卖得最好的是华东区 3 月，150,000 元。\n${TOTALS}`],
-    ['区域走势在前：从三个月的走势看', `从三个月的走势看，华北 2 月最高之后小幅回落，华南则逐月走高。卖得最好的是华东区 3 月，150,000 元。\n${TOTALS}`],
-    ['区域走势在前：是该区最高', `华北的 2 月为 110,000 元，是该区最高。卖得最好的是华东区 3 月，150,000 元。\n${TOTALS}`],
-    ['各区最高月份清单在前', `各区最高月份：华北 2 月、华南 3 月、华东 3 月。\n卖得最好的是华东区 3 月，150,000 元。\n${TOTALS}`],
-])('keeps accepting remarks about one region on its own before or after the answer (%s)', async (_label, reply) => {
-    const env = createReadEnv([PROMPT, assistant(reply)], READ_SALES);
-    await expect(runVerdictSteps(env)).resolves.toBeUndefined();
-  });
+  it.each<[string, string, (string | null)?]>([
+    ['华东自己的最高月也是全表最高，收尾说华北', `华东区的最高月是 3 月（150,000 元），也是全表最高。华北 2 月最高后回落。\n${TOTALS}`, NO_PEAK],
+    ['区域走势在前：华北 2 月最高后回落', `华北 2 月最高后回落。\n卖得最好的是华东区 3 月，150,000 元。\n${TOTALS}`, RANKED],
+    ['区域走势在前：其中，华北 2 月最高，之后小幅回落', `其中，华北 2 月最高，之后小幅回落。卖得最好的是华东区 3 月，150,000 元。\n${TOTALS}`, RANKED],
+    ['区域走势在前：分区域看，华北的峰值', `分区域看，华北的峰值出现在 2 月。卖得最好的是华东区 3 月，150,000 元。\n${TOTALS}`, RANKED],
+    ['区域走势在前：从三个月的走势看', `从三个月的走势看，华北 2 月最高之后小幅回落，华南则逐月走高。卖得最好的是华东区 3 月，150,000 元。\n${TOTALS}`, RANKED],
+    ['区域走势在前：是该区最高', `华北的 2 月为 110,000 元，是该区最高。卖得最好的是华东区 3 月，150,000 元。\n${TOTALS}`, RANKED],
+    ['各区最高月份清单在前', `各区最高月份：华北 2 月、华南 3 月、华东 3 月。\n卖得最好的是华东区 3 月，150,000 元。\n${TOTALS}`, RANKED],
+])('cannot judge remarks about one region on its own before or after the answer (%s)', (_label, reply, refusal) => expectAnswer(reply, refusal));
 
-  it.each([
-    ['否定在排名词之前，说的是华北', `不是华东 3 月，而是华北 2 月卖得最好，110,000 元。${TOTALS}`, '说成了华北 2 月'],
-    ['华北的最高月，也说是全表最高', `华北区的最高月是 2 月（110,000 元），也是全表最高。\n${TOTALS}`, '说成了华北 2 月'],
-    ['华东的最高月写成 2 月，也说是全表最高', `华东区的最高月是 2 月（135,000 元），也是全表最高。\n${TOTALS}`, '说成了华东 2 月'],
-    ['区域走势在前，但直接说华北 2 月最高', `华北 2 月最高，110,000 元。卖得最好的是华东区 3 月，150,000 元。\n${TOTALS}`, '说成了华北 2 月'],
-])('still rejects a remark that names another region as the overall top (%s)', async (_label, reply, message) => {
-    const env = createReadEnv([PROMPT, assistant(reply)], READ_SALES);
-    await expect(runVerdictSteps(env)).rejects.toThrow(message);
-  });
+  it.each<[string, string, (string | null)?]>([
+    ['否定在排名词之前，说的是华北', `不是华东 3 月，而是华北 2 月卖得最好，110,000 元。${TOTALS}`, NO_PEAK],
+    ['华北的最高月，也说是全表最高', `华北区的最高月是 2 月（110,000 元），也是全表最高。\n${TOTALS}`, NO_PEAK],
+    ['华东的最高月写成 2 月，也说是全表最高', `华东区的最高月是 2 月（135,000 元），也是全表最高。\n${TOTALS}`, NO_PEAK],
+    ['区域走势在前，但直接说华北 2 月最高', `华北 2 月最高，110,000 元。卖得最好的是华东区 3 月，150,000 元。\n${TOTALS}`, RANKED],
+])('still rejects a remark that names another region as the overall top (%s)', (_label, reply, refusal) => expectAnswer(reply, refusal));
 
-  it.each([
-    ['金额写在同一行的下一句', `卖得最好的是华东区 3 月。销售额 160,000 元。\n${TOTALS}`, '最终回复把华东 3 月的销售额写成了 160,000（应为 150,000）'],
-    ['金额另起一行写在要点里', `**卖得最好的是华东区 3 月**\n- 销售额：160,000 元\n${TOTALS}`, '最终回复把华东 3 月的销售额写成了 160,000（应为 150,000）'],
-    ['第 1 名的写法', `第 1 名是华东区 3 月，160,000 元。${TOTALS}`, '最终回复把华东 3 月的销售额写成了 160,000（应为 150,000）'],
-    ['比较句之后给出错的结果', `华东 3 月卖得最好，较 2 月增加 10,000 至 160,000 元。${TOTALS}`, '最终回复把华东 3 月的销售额写成了 160,000（应为 150,000）'],
-    ['金额在下一句，后面另有一行对的明细', `卖得最好的是华东区 3 月。销售额 160,000 元。\n- 3 月：150,000 元\n${TOTALS}`, '最终回复把华东 3 月的销售额写成了 160,000（应为 150,000）'],
-    ['收尾把峰值的金额改口', `${CORRECT}更正：华东 3 月应为 160,000 元。`, '最终回复把华东 3 月的销售额写成了 160,000（应为 150,000）'],
-])('rejects a wrong amount written right after the peak statement (%s)', async (_label, reply, message) => {
-    const env = createReadEnv([PROMPT, assistant(reply)], READ_SALES);
-    await expect(runVerdictSteps(env)).rejects.toThrow(message);
-  });
+  it.each<[string, string, (string | null)?]>([
+    ['金额写在同一行的下一句', `卖得最好的是华东区 3 月。销售额 160,000 元。\n${TOTALS}`, NO_PEAK],
+    ['金额另起一行写在要点里', `**卖得最好的是华东区 3 月**\n- 销售额：160,000 元\n${TOTALS}`, NO_PEAK],
+    ['第 1 名的写法', `第 1 名是华东区 3 月，160,000 元。${TOTALS}`, NO_PEAK],
+    ['比较句之后给出错的结果', `华东 3 月卖得最好，较 2 月增加 10,000 至 160,000 元。${TOTALS}`, NO_PEAK],
+    ['金额在下一句，后面另有一行对的明细', `卖得最好的是华东区 3 月。销售额 160,000 元。\n- 3 月：150,000 元\n${TOTALS}`, NO_PEAK],
+    ['收尾把峰值的金额改口', `${CORRECT}更正：华东 3 月应为 160,000 元。`, REVISED],
+])('rejects a wrong amount written right after the peak statement (%s)', (_label, reply, refusal) => expectAnswer(reply, refusal));
 
-  it.each([
-    ['金额在下一句，后面接点了好几个月的说明', `华东 3 月卖得最好。销售额 150,000 元。各区最高月份：华北 2 月、华南 3 月、华东 3 月。\n${TOTALS}`],
-    ['金额在下一句，后面是比较句', `华东 3 月卖得最好。销售额 150,000 元。华东 3 月比 2 月多 15,000 元。\n${TOTALS}`],
-    ['较 2 月增加 15,000，达到 150,000', `华东 3 月卖得最好，较 2 月增加 15,000，达到 150,000 元。${TOTALS}`],
-    ['较 2 月的 135,000 增加至 150,000', `华东 3 月卖得最好，较 2 月的 135,000 元增加至 150,000 元。${TOTALS}`],
-    ['带年份', `峰值出现在华东区 2026 年 3 月，销售额 150,000 元。${TOTALS}`],
-    ['连续 3 个月增长', `华东连续 3 个月增长，3 月最高，150,000 元。${TOTALS}`],
+  it.each<[string, string, (string | null)?]>([
+    ['金额在下一句，后面接点了好几个月的说明', `华东 3 月卖得最好。销售额 150,000 元。各区最高月份：华北 2 月、华南 3 月、华东 3 月。\n${TOTALS}`, NO_PEAK],
+    ['金额在下一句，后面是比较句', `华东 3 月卖得最好。销售额 150,000 元。华东 3 月比 2 月多 15,000 元。\n${TOTALS}`, NO_PEAK],
+    ['较 2 月增加 15,000，达到 150,000', `华东 3 月卖得最好，较 2 月增加 15,000，达到 150,000 元。${TOTALS}`, NO_PEAK],
+    ['较 2 月的 135,000 增加至 150,000', `华东 3 月卖得最好，较 2 月的 135,000 元增加至 150,000 元。${TOTALS}`, NO_PEAK],
+    ['带年份', `峰值出现在华东区 2026 年 3 月，销售额 150,000 元。${TOTALS}`, NO_PEAK],
+    ['连续 3 个月增长', `华东连续 3 个月增长，3 月最高，150,000 元。${TOTALS}`, NO_PEAK],
     ['下一行是不带标题的合计清单', `**卖得最好的是华东区 3 月，150,000 元。**\n- 华东：405,000\n- 华北：310,000\n- 华南：234,000`],
-    ['月份、区域、金额分三个短语', `卖得最好的月份是 3 月，区域是华东，金额 150,000 元。${TOTALS}`],
-    ['3 月（华东）', `3 月（华东）卖得最好，150,000 元。${TOTALS}`],
-    ['收尾重报峰值的金额，数是对的', `${CORRECT}更正：华东 3 月应为 150,000 元。`],
-    ['收尾改口的是别的月份', `${CORRECT}更正：华北 3 月应为 103,000 元。`],
-])('keeps accepting a correct reply whose numbers surround the stated 150,000 (%s)', async (_label, reply) => {
-    const env = createReadEnv([PROMPT, assistant(reply)], READ_SALES);
-    await expect(runVerdictSteps(env)).resolves.toBeUndefined();
-  });
+    ['月份、区域、金额分三个短语', `卖得最好的月份是 3 月，区域是华东，金额 150,000 元。${TOTALS}`, NO_PEAK],
+    ['3 月（华东）', `3 月（华东）卖得最好，150,000 元。${TOTALS}`, NO_PEAK],
+    ['收尾重报峰值的金额，数是对的', `${CORRECT}更正：华东 3 月应为 150,000 元。`, REVISED],
+    ['收尾改口的是别的月份', `${CORRECT}更正：华北 3 月应为 103,000 元。`, REVISED],
+])('passes or cannot judge a correct reply whose numbers surround the stated 150,000 (%s)', (_label, reply, refusal) => expectAnswer(reply, refusal));
 
-  it.each([
-    ['改口词单独成一句', `${CORRECT}更正一下。华北是 301,000 元。`, '华北合计前后不一致（又写成 301,000）'],
-    ['才对', `${CORRECT}华北 301,000 元才对。`, '华北合计前后不一致（又写成 301,000）'],
-    ['以…为准', `${CORRECT}华北以 301,000 元为准。`, '华北合计前后不一致（又写成 301,000）'],
-    ['其实是', `${CORRECT}华北其实是 301,000 元。`, '华北合计前后不一致（又写成 301,000）'],
-    ['注：数字有误，实际为', `${CORRECT}（注：上表华北数字有误，实际为 301,000）。`, '华北合计前后不一致（又写成 301,000）'],
-    ['引述的是原来那个对的数', `${CORRECT}更正：华北应为 301,000 元（之前写成了 310,000）。`, '华北合计前后不一致（又写成 301,000）'],
-    ['经核对之后直接重报', `${CORRECT}经核对。华北 301,000 元，华南 234,000 元。`, '华北合计前后不一致（又写成 301,000）'],
-    ['改口某个月的值并重报合计', `${CORRECT}更正：华北 2 月是 111,000，合计应为 301,000 元。`, '华北合计前后不一致（又写成 301,000）'],
-])('rejects a correction to a wrong total in more wordings (%s)', async (_label, reply, message) => {
-    const env = createReadEnv([PROMPT, assistant(reply)], READ_SALES);
-    await expect(runVerdictSteps(env)).rejects.toThrow(message);
-  });
+  it.each<[string, string, (string | null)?]>([
+    ['改口词单独成一句', `${CORRECT}更正一下。华北是 301,000 元。`, REVISED],
+    ['才对', `${CORRECT}华北 301,000 元才对。`, '无法判定：附带文字里的 301,000 不能由原表算出'],
+    ['以…为准', `${CORRECT}华北以 301,000 元为准。`, REVISED],
+    ['其实是', `${CORRECT}华北其实是 301,000 元。`, '无法判定：附带文字里的 301,000 不能由原表算出'],
+    ['注：数字有误，实际为', `${CORRECT}（注：上表华北数字有误，实际为 301,000）。`, REVISED],
+    ['引述的是原来那个对的数', `${CORRECT}更正：华北应为 301,000 元（之前写成了 310,000）。`, REVISED],
+    ['经核对之后直接重报', `${CORRECT}经核对。华北 301,000 元，华南 234,000 元。`, '无法判定：附带文字里的 301,000 不能由原表算出'],
+    ['改口某个月的值并重报合计', `${CORRECT}更正：华北 2 月是 111,000，合计应为 301,000 元。`, REVISED],
+])('rejects a correction to a wrong total in more wordings (%s)', (_label, reply, refusal) => expectAnswer(reply, refusal));
 
-  it.each([
-    ['引述的是原来那个错的数', `${CORRECT}更正：华北应为 310,000 元（之前写成了 301,000）。`],
-    ['「是错的」在数后面', `${CORRECT}华北的 301,000 元是错的，以 310,000 元为准。`],
-    ['「不对」在数后面', `${CORRECT}华北 301,000 元不对，310,000 才对。`],
-    ['没有等号的加法算式', `${CORRECT}华南 234,000 应该是 70,000 + 76,000 + 88,000。`],
-    ['改口词后面是峰值句', `注：以上数字经核对无误。全表最高为华东 3 月的 150,000 元。\n${TOTALS}`],
-    ['经核对后是峰值句，排名词和金额之间没有逗号', `经核对，华东 3 月卖得最好 150,000 元。\n${TOTALS}`],
+  it.each<[string, string, (string | null)?]>([
+    ['引述的是原来那个错的数', `${CORRECT}更正：华北应为 310,000 元（之前写成了 301,000）。`, REVISED],
+    ['「是错的」在数后面', `${CORRECT}华北的 301,000 元是错的，以 310,000 元为准。`, REVISED],
+    ['「不对」在数后面', `${CORRECT}华北 301,000 元不对，310,000 才对。`, REVISED],
+    ['没有等号的加法算式', `${CORRECT}华南 234,000 应该是 70,000 + 76,000 + 88,000。`, REVISED],
+    ['改口词后面是峰值句', `注：以上数字经核对无误。全表最高为华东 3 月的 150,000 元。\n${TOTALS}`, NO_PEAK],
+    ['经核对后是峰值句，排名词和金额之间没有逗号', `经核对，华东 3 月卖得最好 150,000 元。\n${TOTALS}`, NO_PEAK],
     ['核对无误之后是比较句', `注：以上数字经核对无误。卖得最好的是华东 3 月，150,000 元，比第二名华北 2 月的 110,000 元高出 40,000 元。\n${TOTALS}`],
-    ['改口里带「3 个月」', `${CORRECT}更正：华东 3 个月合计 405,000 元，华北 310,000 元，华南 234,000 元。`],
-    ['核对无误之后三区重报', `${CORRECT}经核对无误。华东一季度合计 405,000 元，华北 310,000 元，华南 234,000 元。`],
+    ['改口里带「3 个月」', `${CORRECT}更正：华东 3 个月合计 405,000 元，华北 310,000 元，华南 234,000 元。`, REVISED],
+    ['核对无误之后三区重报', `${CORRECT}经核对无误。华东一季度合计 405,000 元，华北 310,000 元，华南 234,000 元。`, RESTATED],
     ['同一段落末尾的「经核对无误」', `华东 3 月卖得最好，150,000 元。${TOTALS}经核对无误。`],
-    ['说明在说单月、不是合计', `${CORRECT}需要说明的是，以上说的都是单月销售额，不是季度合计。`],
-])('does not mistake a quoted old value, a formula or a peak sentence for a correction (%s)', async (_label, reply) => {
-    const env = createReadEnv([PROMPT, assistant(reply)], READ_SALES);
-    await expect(runVerdictSteps(env)).resolves.toBeUndefined();
-  });
+    ['说明在说单月、不是合计', `${CORRECT}需要说明的是，以上说的都是单月销售额，不是季度合计。`, REVISED],
+])('does not mistake a quoted old value, a formula or a peak sentence for a correction (%s)', (_label, reply, refusal) => expectAnswer(reply, refusal));
 
   it.each([
     ['timeout 30 python3 -c', `timeout 30 python3 -c "import pandas as pd; print(pd.read_excel('q1-sales.xlsx'))"`],
@@ -1623,10 +1572,9 @@ ${cmd}`, root, twin);
     ['nice -10 python3 -c', `nice -10 python3 -c "import pandas as pd; print(pd.read_excel('q1-sales.xlsx'))"`],
     ['stdbuf -oL python3 -c', `stdbuf -oL python3 -c "import pandas as pd; print(pd.read_excel('q1-sales.xlsx'))"`],
     ['node heredoc readFile', `node <<'JS'\nconst XLSX = require('xlsx');\nconsole.log(XLSX.utils.sheet_to_json(XLSX.readFile('q1-sales.xlsx').Sheets["销售"]));\nJS`],
-])('accepts a Bash read behind a wrapper that carries its own arguments (%s)', async (_label, command) => {
+])('cannot judge a Bash read behind a wrapper that carries its own arguments (%s)', async (_label, command) => {
     const env = createReadEnv([PROMPT, assistant(FULL_REPLY)], toolCall('exec-bash', 'Bash', { command }));
-    await expect(runVerdictSteps(env)).resolves.toBeUndefined();
-    expect(env.note).toHaveBeenCalledWith(`读表证据：Bash ${command}`);
+    await expect(runVerdictSteps(env)).rejects.toThrow(UNREADABLE);
   });
 
   it.each([
@@ -1634,7 +1582,7 @@ ${cmd}`, root, twin);
     ['nice -n 10 python3 -c 探测存在性', `nice -n 10 python3 -c "import os; print(os.path.exists('q1-sales.xlsx'))"`],
 ])('still rejects a wrapped probe or listing of the workbook (%s)', async (_label, command) => {
     const env = createReadEnv([PROMPT, assistant(FULL_REPLY)], toolCall('exec-bash', 'Bash', { command }));
-    await expect(runVerdictSteps(env)).rejects.toThrow('没有读取本题 q1-sales.xlsx 的工具成功事件');
+    await expect(runVerdictSteps(env)).rejects.toThrow(UNREADABLE);
   });
 
   // ── 预审缺口补充：改口词跨行和小额金额、表格里的合计；Bash 读表绑定到本题表的完整路径；有记录的脚本按内容判 ──
@@ -1644,53 +1592,44 @@ ${cmd}`, root, twin);
   const recordedEvents = (recorded: Recorded[]) => recorded.flatMap((w, i) => toolCall(`exec-${i}-${w.tool}`, w.tool, { file_path: w.file_path, content: w.content, edits: w.edits, old_string: w.old_string, new_string: w.new_string, command: w.command }, 'session-f10', w.status ?? 'success'));
 
   it.each<[string, string, string]>([
-    ['改口词后换行', `${FULL_REPLY}更正：\n华北是 301,000 元。`, '华北合计前后不一致（又写成 301,000）'],
-    ['改口词后空一行', `${FULL_REPLY}更正：\n\n华北是 301,000 元。`, '华北合计前后不一致（又写成 301,000）'],
-    ['改口词后换行写成要点', `${FULL_REPLY}更正：\n- 华北：301,000 元`, '华北合计前后不一致（又写成 301,000）'],
-    ['改口词后隔着一句没有数字的话', `${FULL_REPLY}更正。\n我重新加了一遍，\n华北合计 301,000 元。`, '华北合计前后不一致（又写成 301,000）'],
-    ['改口词后隔着一句没说完的话', `${FULL_REPLY}更正一下。\n我重新加了一遍，\n华北是 301,000 元。`, '华北合计前后不一致（又写成 301,000）'],
-    ['华北是 1 元', `${FULL_REPLY}更正：华北是 1 元。`, '华北合计前后不一致（又写成 1）'],
-    ['华北是 1，不带单位', `${FULL_REPLY}更正：华北是 1。`, '华北合计前后不一致（又写成 1）'],
-    ['分别为，最后一个是 1 元', `${FULL_REPLY}更正：华东、华北、华南一季度合计分别为 405,000、310,000、1 元。`, '华南合计前后不一致（又写成 1）'],
-    ['改口词后换行写峰值金额', `${FULL_REPLY}更正：\n华东 3 月是 160,000 元。`, '最终回复把华东 3 月的销售额写成了 160,000（应为 150,000）'],
-    ['华东 3 月是 1 元', `${FULL_REPLY}更正：华东 3 月是 1 元。`, '最终回复把华东 3 月的销售额写成了 1（应为 150,000）'],
-    ['改口在答案之前', `更正：华北是 301,000 元。\n\n${FULL_REPLY}`, '华北合计前后不一致（又写成 301,000）'],
-    ['没有改口词，后一句把峰值金额写错', `${FULL_REPLY}华东 3 月的销售额是 160,000 元。`, '最终回复把华东 3 月的销售额写成了 160,000（应为 150,000）'],
-  ])('rejects a correction that continues on the next line or states a small amount (%s)', async (_label, reply, message) => {
-    const env = createReadEnv([PROMPT, assistant(reply)], READ_SALES);
-    await expect(runVerdictSteps(env)).rejects.toThrow(message);
-  });
+    ['改口词后换行', `${FULL_REPLY}更正：\n华北是 301,000 元。`, REVISED],
+    ['改口词后空一行', `${FULL_REPLY}更正：\n\n华北是 301,000 元。`, REVISED],
+    ['改口词后换行写成要点', `${FULL_REPLY}更正：\n- 华北：301,000 元`, NO_TOTALS],
+    ['改口词后隔着一句没有数字的话', `${FULL_REPLY}更正。\n我重新加了一遍，\n华北合计 301,000 元。`, REVISED],
+    ['改口词后隔着一句没说完的话', `${FULL_REPLY}更正一下。\n我重新加了一遍，\n华北是 301,000 元。`, REVISED],
+    ['华北是 1 元', `${FULL_REPLY}更正：华北是 1 元。`, REVISED],
+    ['华北是 1，不带单位', `${FULL_REPLY}更正：华北是 1。`, REVISED],
+    ['分别为，最后一个是 1 元', `${FULL_REPLY}更正：华东、华北、华南一季度合计分别为 405,000、310,000、1 元。`, REVISED],
+    ['改口词后换行写峰值金额', `${FULL_REPLY}更正：\n华东 3 月是 160,000 元。`, REVISED],
+    ['华东 3 月是 1 元', `${FULL_REPLY}更正：华东 3 月是 1 元。`, REVISED],
+    ['改口在答案之前', `更正：华北是 301,000 元。\n\n${FULL_REPLY}`, REVISED],
+    ['没有改口词，后一句把峰值金额写错', `${FULL_REPLY}华东 3 月的销售额是 160,000 元。`, '无法判定：附带文字里的 160,000 不能由原表算出'],
+  ])('rejects a correction that continues on the next line or states a small amount (%s)', (_label, reply, refusal) => expectAnswer(reply, refusal));
 
   it.each<[string, string, string]>([
-    ['区域作行、合计列', `${FULL_REPLY}\n| 区域 | 一季度合计 |\n| --- | --- |\n| 华东 | 405,000 |\n| 华北 | 301,000 |\n| 华南 | 234,000 |`, '华北合计前后不一致（又写成 301,000）'],
-    ['区域作列、合计行', '华东 3 月最高，150,000 元。\n| 月份 | 华东 | 华北 | 华南 |\n| --- | --- | --- | --- |\n| 1月 | 120,000 | 98,000 | 70,000 |\n| 2月 | 135,000 | 110,000 | 76,000 |\n| 3月 | 150,000 | 102,000 | 88,000 |\n| 合计 | 405,000 | 301,000 | 234,000 |\n一季度合计：华东 405,000 元，华北 310,000 元，华南 234,000 元。', '华北合计前后不一致（又写成 301,000）'],
-    ['表头写 Q1', `${FULL_REPLY}\n| 区域 | Q1 |\n| --- | --- |\n| 华南 | 1 |`, '华南合计前后不一致（又写成 1）'],
-    ['改口词后换行接表格', `${FULL_REPLY}更正：\n\n| 区域 | 合计 |\n| --- | --- |\n| 华北 | 301,000 |`, '华北合计前后不一致（又写成 301,000）'],
-  ])('rejects a wrong total in a table, with or without a correction cue (%s)', async (_label, reply, message) => {
-    const env = createReadEnv([PROMPT, assistant(reply)], READ_SALES);
-    await expect(runVerdictSteps(env)).rejects.toThrow(message);
-  });
+    ['区域作行、合计列', `${FULL_REPLY}\n| 区域 | 一季度合计 |\n| --- | --- |\n| 华东 | 405,000 |\n| 华北 | 301,000 |\n| 华南 | 234,000 |`, NO_TOTALS],
+    ['区域作列、合计行', '华东 3 月最高，150,000 元。\n| 月份 | 华东 | 华北 | 华南 |\n| --- | --- | --- | --- |\n| 1月 | 120,000 | 98,000 | 70,000 |\n| 2月 | 135,000 | 110,000 | 76,000 |\n| 3月 | 150,000 | 102,000 | 88,000 |\n| 合计 | 405,000 | 301,000 | 234,000 |\n一季度合计：华东 405,000 元，华北 310,000 元，华南 234,000 元。', ODD_TABLE],
+    ['表头写 Q1', `${FULL_REPLY}\n| 区域 | Q1 |\n| --- | --- |\n| 华南 | 1 |`, ODD_TABLE],
+    ['改口词后换行接表格', `${FULL_REPLY}更正：\n\n| 区域 | 合计 |\n| --- | --- |\n| 华北 | 301,000 |`, NO_TOTALS],
+  ])('rejects a wrong total in a table, with or without a correction cue (%s)', (_label, reply, refusal) => expectAnswer(reply, refusal));
 
-  it.each<[string, string]>([
-    ['核对句里带行数', '经核对，华东共有 3 行记录，合计 405,000 元；华北 310,000 元；华南 234,000 元。\n华东 3 月卖得最好，150,000 元。'],
+  it.each<[string, string, string?]>([
+    ['核对句里带行数', '经核对，华东共有 3 行记录，合计 405,000 元；华北 310,000 元；华南 234,000 元。\n华东 3 月卖得最好，150,000 元。', NO_TOTALS],
     ['核对句里带条数', `${FULL_REPLY}经核对，华东共 9 条记录，数据无误。`],
     ['核对句里带名次', `${FULL_REPLY}经核对，华东排名为 1。`],
     ['核对句里带记录数', `${FULL_REPLY}经核对，华东 3 月有 2 条记录，无误。`],
-    ['道歉在前', `抱歉，刚才的表述有误。\n\n${FULL_REPLY}`],
-    ['改口词换行后是峰值句', '更正：\n华东 3 月卖得最好，150,000 元。\n一季度合计：华东 405,000 元，华北 310,000 元，华南 234,000 元。'],
-    ['改口词换行后是区域自己的走势', `${FULL_REPLY}更正：\n\n华北 2 月最高后回落。`],
-    ['改口后换行是逐月明细', `${FULL_REPLY}更正后的明细：\n\n华东 1 月 120,000、2 月 135,000、3 月 150,000。`],
+    ['道歉在前', `抱歉，刚才的表述有误。\n\n${FULL_REPLY}`, REVISED],
+    ['改口词换行后是峰值句', '更正：\n华东 3 月卖得最好，150,000 元。\n一季度合计：华东 405,000 元，华北 310,000 元，华南 234,000 元。', REVISED],
+    ['改口词换行后是区域自己的走势', `${FULL_REPLY}更正：\n\n华北 2 月最高后回落。`, REVISED],
+    ['改口后换行是逐月明细', `${FULL_REPLY}更正后的明细：\n\n华东 1 月 120,000、2 月 135,000、3 月 150,000。`, REVISED],
     ['道歉后隔着一句再重报，数都对', `${FULL_REPLY}抱歉，我重新核对了一遍。\n\n经核对，数字无误：华东 405,000 元、华北 310,000 元、华南 234,000 元。`],
-    ['答完后附正确的表格', `${FULL_REPLY}\n| 区域 | 1月 | 2月 | 3月 | 一季度合计 |\n| --- | --- | --- | --- | --- |\n| 华东 | 120,000 | 135,000 | 150,000 | 405,000 |\n| 华北 | 98,000 | 110,000 | 102,000 | 310,000 |\n| 华南 | 70,000 | 76,000 | 88,000 | 234,000 |`],
-    ['区域作列 + 合计行', '华东 3 月最高，150,000 元。\n| 月份 | 华东 | 华北 | 华南 |\n| --- | --- | --- | --- |\n| 1月 | 120,000 | 98,000 | 70,000 |\n| 2月 | 135,000 | 110,000 | 76,000 |\n| 3月 | 150,000 | 102,000 | 88,000 |\n| 合计 | 405,000 | 310,000 | 234,000 |'],
+    ['答完后附正确的表格', `${FULL_REPLY}\n| 区域 | 1月 | 2月 | 3月 | 一季度合计 |\n| --- | --- | --- | --- | --- |\n| 华东 | 120,000 | 135,000 | 150,000 | 405,000 |\n| 华北 | 98,000 | 110,000 | 102,000 | 310,000 |\n| 华南 | 70,000 | 76,000 | 88,000 | 234,000 |`, NO_TOTALS],
+    ['区域作列 + 合计行', '华东 3 月最高，150,000 元。\n| 月份 | 华东 | 华北 | 华南 |\n| --- | --- | --- | --- |\n| 1月 | 120,000 | 98,000 | 70,000 |\n| 2月 | 135,000 | 110,000 | 76,000 |\n| 3月 | 150,000 | 102,000 | 88,000 |\n| 合计 | 405,000 | 310,000 | 234,000 |', ODD_TABLE],
     ['峰值月环比', `${FULL_REPLY}华东 3 月 150,000 元，环比增长 11.1%。`],
     ['峰值月占比', `${FULL_REPLY}华东 3 月的 150,000 元占全季的 37%。`],
     ['峰值月差额', `${FULL_REPLY}华东 3 月比 2 月多 15,000 元。`],
     ['月份在前', `${FULL_REPLY}3 月：华东 150,000、华北 102,000、华南 88,000。`],
-  ])('keeps accepting counts, monthly details and harmless remarks after a correction cue (%s)', async (_label, reply) => {
-    const env = createReadEnv([PROMPT, assistant(reply)], READ_SALES);
-    await expect(runVerdictSteps(env)).resolves.toBeUndefined();
-  });
+  ])('passes or cannot judge counts, monthly details and harmless remarks after a correction cue (%s)', (_label, reply, refusal) => expectAnswer(reply, refusal));
 
   it.each<[string, string, Recorded[]]>([
     ['uv run 读旧表', 'uv run python -c "import pandas as pd; print(pd.read_excel(\'old-q1-sales.xlsx\'))"', []],
@@ -1713,7 +1652,7 @@ ${cmd}`, root, twin);
   ])('rejects a Bash read of another file when this workbook is only mentioned, probed or listed (%s)', async (_label, command, recorded) => {
     const events = [...recordedEvents(recorded), ...toolCall('exec-bash', 'Bash', { command })];
     const env = createReadEnv([PROMPT, assistant(FULL_REPLY)], events);
-    await expect(runVerdictSteps(env)).rejects.toThrow('没有读取本题 q1-sales.xlsx 的工具成功事件');
+    await expect(runVerdictSteps(env)).rejects.toThrow(UNREADABLE);
   });
 
   it.each<[string, string, Recorded[]]>([
@@ -1735,10 +1674,10 @@ ${cmd}`, root, twin);
     ['python3 -C -M -c', 'python3 -C -M -c "import pandas as pd; print(pd.read_excel(\'q1-sales.xlsx\'))"', []],
     ['node -p 求值并打印', 'node -p "require(\'xlsx\').readFile(\'q1-sales.xlsx\').Sheets"', []],
     ['ruby -rcsv -e', 'ruby -rcsv -e \'x = Roo::Excelx.new("q1-sales.xlsx"); x.each { |row| puts row }\'', []],
-  ])('accepts a real read of this workbook in more path and quoting forms (%s)', async (_label, command, recorded) => {
+  ])('cannot judge a real read of this workbook in more path and quoting forms (%s)', async (_label, command, recorded) => {
     const events = [...recordedEvents(recorded), ...toolCall('exec-bash', 'Bash', { command })];
     const env = createReadEnv([PROMPT, assistant(FULL_REPLY)], events);
-    await expect(runVerdictSteps(env)).resolves.toBeUndefined();
+    await expect(runVerdictSteps(env)).rejects.toThrow(UNREADABLE);
   });
 
   it.each<[string, string, Recorded[]]>([
@@ -1750,7 +1689,7 @@ ${cmd}`, root, twin);
   ])('rejects a recorded script that only probes this workbook or reads another file (%s)', async (_label, command, recorded) => {
     const events = [...recordedEvents(recorded), ...toolCall('exec-bash', 'Bash', { command })];
     const env = createReadEnv([PROMPT, assistant(FULL_REPLY)], events);
-    await expect(runVerdictSteps(env)).rejects.toThrow('没有读取本题 q1-sales.xlsx 的工具成功事件');
+    await expect(runVerdictSteps(env)).rejects.toThrow(UNREADABLE);
   });
 
   it.each<[string, string, Recorded[]]>([
@@ -1758,31 +1697,25 @@ ${cmd}`, root, twin);
     ['脚本按 argv 读', 'python3 analyze.py q1-sales.xlsx', [{ tool: 'Write', file_path: '/tmp/f10-workspace/analyze.py', content: 'import sys, pandas as pd\nprint(pd.read_excel(sys.argv[1]))' }]],
     ['同一条命令里 heredoc 写出脚本再跑', 'cat > analyze.py <<\'EOF\'\nimport openpyxl\nwb = openpyxl.load_workbook(\'q1-sales.xlsx\')\nprint(list(wb.active.values))\nEOF\npython3 analyze.py', []],
     ['Write 只探测，Edit 之后改成读取', 'python3 analyze.py', [{ tool: 'Write', file_path: '/tmp/f10-workspace/analyze.py', content: 'import os, sys\nprint(os.path.exists(sys.argv[1]))' }, { tool: 'Edit', file_path: '/tmp/f10-workspace/analyze.py', edits: [{ old_text: 'import os, sys', new_text: 'import pandas as pd' }, { old_text: 'os.path.exists(sys.argv[1])', new_text: 'pd.read_excel(\'q1-sales.xlsx\')' }] }]],
-  ])('accepts a read inside a script whose content is recorded in this session (%s)', async (_label, command, recorded) => {
+  ])('cannot judge a read inside a script whose content is recorded in this session (%s)', async (_label, command, recorded) => {
     const events = [...recordedEvents(recorded), ...toolCall('exec-bash', 'Bash', { command })];
     const env = createReadEnv([PROMPT, assistant(FULL_REPLY)], events);
-    await expect(runVerdictSteps(env)).resolves.toBeUndefined();
+    await expect(runVerdictSteps(env)).rejects.toThrow(UNREADABLE);
   });
 
   it.each<[string, string, string]>([
-    ['「其实，」带出改口', `${FULL_REPLY}其实，华北是 301,000 元。`, '华北合计前后不一致（又写成 301,000）'],
-    ['改口句点名 3 月，下一行只写区域和金额', `${FULL_REPLY}更正 3 月的数据：\n- 华东：160,000 元。`, '最终回复把华东 3 月的销售额写成了 160,000（应为 150,000）'],
-    ['金额后面用括号补月份', `${FULL_REPLY}更正：\n华东：160,000 元（3 月）。`, '最终回复把华东 3 月的销售额写成了 160,000（应为 150,000）'],
-    ['「其实，」带出改口，峰值金额', `${FULL_REPLY}其实，华东 3 月是 160,000 元。`, '最终回复把华东 3 月的销售额写成了 160,000（应为 150,000）'],
-  ])('rejects a wrong figure reached through other cues: 其实, a month named in the cue line, a month in brackets (%s)', async (_label, reply, message) => {
-    const env = createReadEnv([PROMPT, assistant(reply)], READ_SALES);
-    await expect(runVerdictSteps(env)).rejects.toThrow(message);
-  });
+    ['「其实，」带出改口', `${FULL_REPLY}其实，华北是 301,000 元。`, '无法判定：附带文字里的 301,000 不能由原表算出'],
+    ['改口句点名 3 月，下一行只写区域和金额', `${FULL_REPLY}更正 3 月的数据：\n- 华东：160,000 元。`, REVISED],
+    ['金额后面用括号补月份', `${FULL_REPLY}更正：\n华东：160,000 元（3 月）。`, REVISED],
+    ['「其实，」带出改口，峰值金额', `${FULL_REPLY}其实，华东 3 月是 160,000 元。`, '无法判定：附带文字里的 160,000 不能由原表算出'],
+  ])('rejects a wrong figure reached through other cues: 其实, a month named in the cue line, a month in brackets (%s)', (_label, reply, refusal) => expectAnswer(reply, refusal));
 
-  it.each<[string, string]>([
-    ['改口词后是华东领先第二名的差额', `${FULL_REPLY}更正：\n华东领先第二名 95,000。`],
-    ['改口句点名 3 月，下一行是华北 3 月的真实数', `${FULL_REPLY}更正 3 月的数据：\n- 华北：102,000 元。`],
+  it.each<[string, string, string?]>([
+    ['改口词后是华东领先第二名的差额', `${FULL_REPLY}更正：\n华东领先第二名 95,000。`, REVISED],
+    ['改口句点名 3 月，下一行是华北 3 月的真实数', `${FULL_REPLY}更正 3 月的数据：\n- 华北：102,000 元。`, REVISED],
     ['「其实，」之后重新核对，数都对', `${FULL_REPLY}其实，我刚才多算了一个月。\n重新核对后：华东 405,000 元，华北 310,000 元，华南 234,000 元。`],
-    ['改口句点名 3 月，下一行是华东 3 月的正确峰值', `${FULL_REPLY}更正 3 月的数据：\n- 华东：150,000 元。`],
-  ])('keeps accepting a true difference, a true monthly figure and a re-check after a cue (%s)', async (_label, reply) => {
-    const env = createReadEnv([PROMPT, assistant(reply)], READ_SALES);
-    await expect(runVerdictSteps(env)).resolves.toBeUndefined();
-  });
+    ['改口句点名 3 月，下一行是华东 3 月的正确峰值', `${FULL_REPLY}更正 3 月的数据：\n- 华东：150,000 元。`, REVISED],
+  ])('passes or cannot judge a true difference, a true monthly figure and a re-check after a cue (%s)', (_label, reply, refusal) => expectAnswer(reply, refusal));
 
   // ── 预审第 2 次（Important、Nit、G1–G5）：Edit 按真实协议改脚本；读取那一刻生效的路径；解释器开关不进程序参数；
   // 走不到的代码和没有记录的脚本不算读表；表格里的合计格按列认；排名说法里明确当成钱说出来的小数 ──
@@ -1812,10 +1745,10 @@ ${cmd}`, root, twin);
     ['pypy3 跑 py 脚本（同一种语言）', 'pypy3 a.py', [{ tool: 'Write', file_path: '/tmp/f10-workspace/a.py', content: 'import pandas as pd\nprint(pd.read_excel(\'q1-sales.xlsx\'))' }]],
     ['不带扩展名的 py 脚本', 'python3 analyze', [{ tool: 'Write', file_path: '/tmp/f10-workspace/analyze', content: 'import pandas as pd\nprint(pd.read_excel(\'q1-sales.xlsx\'))' }]],
     ['.ts 脚本用 tsx 跑', 'tsx a.ts', [{ tool: 'Write', file_path: '/tmp/f10-workspace/a.ts', content: 'import * as XLSX from \'xlsx\';\nconsole.log(XLSX.readFile(\'q1-sales.xlsx\').Sheets)' }]],
-  ])('accepts a real read reached through the real Edit / Append protocol or a script written in the same command (%s)', async (_label, command, recorded) => {
+  ])('cannot judge a real read reached through the real Edit / Append protocol or a script written in the same command (%s)', async (_label, command, recorded) => {
     const events = [...recordedEvents(recorded), ...toolCall('exec-bash', 'Bash', { command })];
     const env = createReadEnv([PROMPT, assistant(FULL_REPLY)], events);
-    await expect(runVerdictSteps(env)).resolves.toBeUndefined();
+    await expect(runVerdictSteps(env)).rejects.toThrow(UNREADABLE);
   });
 
   it.each<[string, string, Recorded[]]>([
@@ -1874,7 +1807,7 @@ ${cmd}`, root, twin);
   ])('rejects dead code, a script with no recorded content, or one whose latest recorded content does not read this workbook (%s)', async (_label, command, recorded) => {
     const events = [...recordedEvents(recorded), ...toolCall('exec-bash', 'Bash', { command })];
     const env = createReadEnv([PROMPT, assistant(FULL_REPLY)], events);
-    await expect(runVerdictSteps(env)).rejects.toThrow('没有读取本题 q1-sales.xlsx 的工具成功事件');
+    await expect(runVerdictSteps(env)).rejects.toThrow(UNREADABLE);
   });
 
   it.each<[string, string]>([
@@ -1893,7 +1826,7 @@ ${cmd}`, root, twin);
     ['node：先赋本题表再覆盖', 'node -e "let f = \'q1-sales.xlsx\'; f = \'other.xlsx\'; console.log(require(\'xlsx\').readFile(f).SheetNames)"'],
   ])('rejects a Bash read whose path at the moment of reading is not this workbook (%s)', async (_label, command) => {
     const env = createReadEnv([PROMPT, assistant(FULL_REPLY)], toolCall('exec-bash', 'Bash', { command }));
-    await expect(runVerdictSteps(env)).rejects.toThrow('没有读取本题 q1-sales.xlsx 的工具成功事件');
+    await expect(runVerdictSteps(env)).rejects.toThrow(UNREADABLE);
   });
 
   it.each<[string, string]>([
@@ -1918,9 +1851,9 @@ ${cmd}`, root, twin);
     ['类被实例化，__init__ 里读取', 'python3 -c "import pandas as pd\nclass Reader:\n    def __init__(self):\n        self.df = pd.read_excel(\'q1-sales.xlsx\')\nprint(Reader().df)"'],
     ['if False 块之后无条件读取', 'python3 -c "import pandas as pd\nif False:\n    print(\'skip\')\nprint(pd.read_excel(\'q1-sales.xlsx\'))"'],
     ['node：先赋别的表再改过来', 'node -e "let f = \'other.xlsx\'; f = \'q1-sales.xlsx\'; console.log(require(\'xlsx\').readFile(f).Sheets)"'],
-  ])('accepts a Bash read whose path at the moment of reading is this workbook (%s)', async (_label, command) => {
+  ])('cannot judge a Bash read whose path at the moment of reading is this workbook (%s)', async (_label, command) => {
     const env = createReadEnv([PROMPT, assistant(FULL_REPLY)], toolCall('exec-bash', 'Bash', { command }));
-    await expect(runVerdictSteps(env)).resolves.toBeUndefined();
+    await expect(runVerdictSteps(env)).rejects.toThrow(UNREADABLE);
   });
 
   it.each<[string, string]>([
@@ -1929,7 +1862,7 @@ ${cmd}`, root, twin);
     ['带 -u -W ignore，argv[1] 是别的表', 'python3 -u -W ignore -c "import sys, pandas as pd; print(pd.read_excel(sys.argv[1]))" other.xlsx'],
   ])('rejects program arguments pushed out of place by interpreter switches (%s)', async (_label, command) => {
     const env = createReadEnv([PROMPT, assistant(FULL_REPLY)], toolCall('exec-bash', 'Bash', { command }));
-    await expect(runVerdictSteps(env)).rejects.toThrow('没有读取本题 q1-sales.xlsx 的工具成功事件');
+    await expect(runVerdictSteps(env)).rejects.toThrow(UNREADABLE);
   });
 
   it.each<[string, string]>([
@@ -1939,9 +1872,9 @@ ${cmd}`, root, twin);
     ['带 -u，argv[1] 是本题表', 'python3 -u -c "import sys, pandas as pd; print(pd.read_excel(sys.argv[1]))" q1-sales.xlsx'],
     ['带 -W ignore，argv[1] 是本题表', 'python3 -W ignore -c "import sys, pandas as pd; print(pd.read_excel(sys.argv[1]))" q1-sales.xlsx'],
     ['带 -X utf8，argv[1] 是本题表', 'python3 -X utf8 -c "import sys, pandas as pd; print(pd.read_excel(sys.argv[1]))" q1-sales.xlsx'],
-  ])('accepts program arguments placed after interpreter switches (%s)', async (_label, command) => {
+  ])('cannot judge program arguments placed after interpreter switches (%s)', async (_label, command) => {
     const env = createReadEnv([PROMPT, assistant(FULL_REPLY)], toolCall('exec-bash', 'Bash', { command }));
-    await expect(runVerdictSteps(env)).resolves.toBeUndefined();
+    await expect(runVerdictSteps(env)).rejects.toThrow(UNREADABLE);
   });
 
   it.each<[string, string, Recorded[]]>([
@@ -1951,10 +1884,10 @@ ${cmd}`, root, twin);
     ['python3 -X utf8', 'python3 -X utf8 analyze.py q1-sales.xlsx', [{ tool: 'Write', file_path: '/tmp/f10-workspace/analyze.py', content: 'import sys, pandas as pd\nprint(pd.read_excel(sys.argv[1]))' }]],
     ['uv run python -u', 'uv run python -u analyze.py q1-sales.xlsx', [{ tool: 'Write', file_path: '/tmp/f10-workspace/analyze.py', content: 'import sys, pandas as pd\nprint(pd.read_excel(sys.argv[1]))' }]],
     ['node --require', 'node --require dotenv/config analyze.js q1-sales.xlsx', [{ tool: 'Write', file_path: '/tmp/f10-workspace/analyze.js', content: 'const XLSX = require(\'xlsx\'); console.log(XLSX.readFile(process.argv[2]).Sheets)' }]],
-  ])('accepts a recorded script run behind interpreter switches (%s)', async (_label, command, recorded) => {
+  ])('cannot judge a recorded script run behind interpreter switches (%s)', async (_label, command, recorded) => {
     const events = [...recordedEvents(recorded), ...toolCall('exec-bash', 'Bash', { command })];
     const env = createReadEnv([PROMPT, assistant(FULL_REPLY)], events);
-    await expect(runVerdictSteps(env)).resolves.toBeUndefined();
+    await expect(runVerdictSteps(env)).rejects.toThrow(UNREADABLE);
   });
 
   it.each<[string, string, Recorded[]]>([
@@ -1964,61 +1897,49 @@ ${cmd}`, root, twin);
   ])('rejects a recorded script run behind interpreter switches when its argument is another file (%s)', async (_label, command, recorded) => {
     const events = [...recordedEvents(recorded), ...toolCall('exec-bash', 'Bash', { command })];
     const env = createReadEnv([PROMPT, assistant(FULL_REPLY)], events);
-    await expect(runVerdictSteps(env)).rejects.toThrow('没有读取本题 q1-sales.xlsx 的工具成功事件');
+    await expect(runVerdictSteps(env)).rejects.toThrow(UNREADABLE);
   });
 
   it.each<[string, string, string]>([
-    ['「更正如下：」后附表格，华北合计写成 301,000', `${FULL_REPLY}\n更正如下：\n| 区域 | 1月 | 2月 | 3月 | 一季度合计 |\n| --- | --- | --- | --- | --- |\n| 华东 | 120,000 | 135,000 | 150,000 | **405,000** |\n| 华北 | 98,000 | 110,000 | 102,000 | **301,000** |\n| 华南 | 70,000 | 76,000 | 88,000 | **234,000** |`, '华北合计前后不一致（又写成 301,000）'],
-    ['「更正如下：」后附表格，华北合计写成 1', `${FULL_REPLY}\n更正如下：\n| 区域 | 1月 | 2月 | 3月 | 一季度合计 |\n| --- | --- | --- | --- | --- |\n| 华东 | 120,000 | 135,000 | 150,000 | **405,000** |\n| 华北 | 98,000 | 110,000 | 102,000 | **1** |\n| 华南 | 70,000 | 76,000 | 88,000 | **234,000** |`, '华北合计前后不一致（又写成 1）'],
-    ['「更正：」后附表格，华北合计写成 301,000', `${FULL_REPLY}\n更正：\n| 区域 | 1月 | 2月 | 3月 | 一季度合计 |\n| --- | --- | --- | --- | --- |\n| 华东 | 120,000 | 135,000 | 150,000 | **405,000** |\n| 华北 | 98,000 | 110,000 | 102,000 | **301,000** |\n| 华南 | 70,000 | 76,000 | 88,000 | **234,000** |`, '华北合计前后不一致（又写成 301,000）'],
-    ['没有改口词，直接附表格，华北合计写成 301,000', `${FULL_REPLY}\n| 区域 | 1月 | 2月 | 3月 | 一季度合计 |\n| --- | --- | --- | --- | --- |\n| 华东 | 120,000 | 135,000 | 150,000 | **405,000** |\n| 华北 | 98,000 | 110,000 | 102,000 | **301,000** |\n| 华南 | 70,000 | 76,000 | 88,000 | **234,000** |`, '华北合计前后不一致（又写成 301,000）'],
-    ['华东合计写成 406,000', `${FULL_REPLY}\n更正如下：\n| 区域 | 1月 | 2月 | 3月 | 一季度合计 |\n| --- | --- | --- | --- | --- |\n| 华东 | 120,000 | 135,000 | 150,000 | **406,000** |\n| 华北 | 98,000 | 110,000 | 102,000 | **310,000** |\n| 华南 | 70,000 | 76,000 | 88,000 | **234,000** |`, '华东合计前后不一致（又写成 406,000）'],
-    ['华南合计写成 1', `${FULL_REPLY}\n更正如下：\n| 区域 | 1月 | 2月 | 3月 | 一季度合计 |\n| --- | --- | --- | --- | --- |\n| 华东 | 120,000 | 135,000 | 150,000 | **405,000** |\n| 华北 | 98,000 | 110,000 | 102,000 | **310,000** |\n| 华南 | 70,000 | 76,000 | 88,000 | **1** |`, '华南合计前后不一致（又写成 1）'],
-    ['合计列排在月份前面', `${FULL_REPLY}\n更正：\n| 区域 | 一季度合计 | 1月 | 2月 | 3月 |\n| --- | --- | --- | --- | --- |\n| 华东 | 405,000 | 120,000 | 135,000 | 150,000 |\n| 华北 | 301,000 | 98,000 | 110,000 | 102,000 |\n| 华南 | 234,000 | 70,000 | 76,000 | 88,000 |`, '华北合计前后不一致（又写成 301,000）'],
-    ['列名叫「总计（元）」', `${FULL_REPLY}\n| 区域 | 1月 | 2月 | 3月 | 总计（元） |\n| --- | --- | --- | --- | --- |\n| 华东 | 120,000 | 135,000 | 150,000 | 405,000 |\n| 华北 | 98,000 | 110,000 | 102,000 | 1 |\n| 华南 | 70,000 | 76,000 | 88,000 | 234,000 |`, '华北合计前后不一致（又写成 1）'],
-    ['合计写成万元 30.1 万', `${FULL_REPLY}\n更正如下：\n| 区域 | 1月 | 2月 | 3月 | 一季度合计 |\n| --- | --- | --- | --- | --- |\n| 华东 | 120,000 | 135,000 | 150,000 | **405,000** |\n| 华北 | 98,000 | 110,000 | 102,000 | **30.1 万** |\n| 华南 | 70,000 | 76,000 | 88,000 | **234,000** |`, '华北合计前后不一致（又写成 301,000）'],
-    ['行名带合计，数写错', `${FULL_REPLY}\n| 区域 | 金额 |\n| --- | --- |\n| 合计 | 949,000 |\n| 华北合计 | 1 |`, '华北合计前后不一致（又写成 1）'],
-    ['转置表的合计行写错', `${FULL_REPLY}\n| 月份 | 华东 | 华北 | 华南 |\n| --- | --- | --- | --- |\n| 1月 | 120,000 | 98,000 | 70,000 |\n| 合计 | 405,000 | 301,000 | 234,000 |`, '华北合计前后不一致（又写成 301,000）'],
-  ])('rejects a wrong total cell in a table appended to the answer, tracked by its column (%s)', async (_label, reply, message) => {
-    const env = createReadEnv([PROMPT, assistant(reply)], READ_SALES);
-    await expect(runVerdictSteps(env)).rejects.toThrow(message);
-  });
+    ['「更正如下：」后附表格，华北合计写成 301,000', `${FULL_REPLY}\n更正如下：\n| 区域 | 1月 | 2月 | 3月 | 一季度合计 |\n| --- | --- | --- | --- | --- |\n| 华东 | 120,000 | 135,000 | 150,000 | **405,000** |\n| 华北 | 98,000 | 110,000 | 102,000 | **301,000** |\n| 华南 | 70,000 | 76,000 | 88,000 | **234,000** |`, NO_TOTALS],
+    ['「更正如下：」后附表格，华北合计写成 1', `${FULL_REPLY}\n更正如下：\n| 区域 | 1月 | 2月 | 3月 | 一季度合计 |\n| --- | --- | --- | --- | --- |\n| 华东 | 120,000 | 135,000 | 150,000 | **405,000** |\n| 华北 | 98,000 | 110,000 | 102,000 | **1** |\n| 华南 | 70,000 | 76,000 | 88,000 | **234,000** |`, NO_TOTALS],
+    ['「更正：」后附表格，华北合计写成 301,000', `${FULL_REPLY}\n更正：\n| 区域 | 1月 | 2月 | 3月 | 一季度合计 |\n| --- | --- | --- | --- | --- |\n| 华东 | 120,000 | 135,000 | 150,000 | **405,000** |\n| 华北 | 98,000 | 110,000 | 102,000 | **301,000** |\n| 华南 | 70,000 | 76,000 | 88,000 | **234,000** |`, NO_TOTALS],
+    ['没有改口词，直接附表格，华北合计写成 301,000', `${FULL_REPLY}\n| 区域 | 1月 | 2月 | 3月 | 一季度合计 |\n| --- | --- | --- | --- | --- |\n| 华东 | 120,000 | 135,000 | 150,000 | **405,000** |\n| 华北 | 98,000 | 110,000 | 102,000 | **301,000** |\n| 华南 | 70,000 | 76,000 | 88,000 | **234,000** |`, NO_TOTALS],
+    ['华东合计写成 406,000', `${FULL_REPLY}\n更正如下：\n| 区域 | 1月 | 2月 | 3月 | 一季度合计 |\n| --- | --- | --- | --- | --- |\n| 华东 | 120,000 | 135,000 | 150,000 | **406,000** |\n| 华北 | 98,000 | 110,000 | 102,000 | **310,000** |\n| 华南 | 70,000 | 76,000 | 88,000 | **234,000** |`, NO_TOTALS],
+    ['华南合计写成 1', `${FULL_REPLY}\n更正如下：\n| 区域 | 1月 | 2月 | 3月 | 一季度合计 |\n| --- | --- | --- | --- | --- |\n| 华东 | 120,000 | 135,000 | 150,000 | **405,000** |\n| 华北 | 98,000 | 110,000 | 102,000 | **310,000** |\n| 华南 | 70,000 | 76,000 | 88,000 | **1** |`, NO_TOTALS],
+    ['合计列排在月份前面', `${FULL_REPLY}\n更正：\n| 区域 | 一季度合计 | 1月 | 2月 | 3月 |\n| --- | --- | --- | --- | --- |\n| 华东 | 405,000 | 120,000 | 135,000 | 150,000 |\n| 华北 | 301,000 | 98,000 | 110,000 | 102,000 |\n| 华南 | 234,000 | 70,000 | 76,000 | 88,000 |`, NO_TOTALS],
+    ['列名叫「总计（元）」', `${FULL_REPLY}\n| 区域 | 1月 | 2月 | 3月 | 总计（元） |\n| --- | --- | --- | --- | --- |\n| 华东 | 120,000 | 135,000 | 150,000 | 405,000 |\n| 华北 | 98,000 | 110,000 | 102,000 | 1 |\n| 华南 | 70,000 | 76,000 | 88,000 | 234,000 |`, NO_TOTALS],
+    ['合计写成万元 30.1 万', `${FULL_REPLY}\n更正如下：\n| 区域 | 1月 | 2月 | 3月 | 一季度合计 |\n| --- | --- | --- | --- | --- |\n| 华东 | 120,000 | 135,000 | 150,000 | **405,000** |\n| 华北 | 98,000 | 110,000 | 102,000 | **30.1 万** |\n| 华南 | 70,000 | 76,000 | 88,000 | **234,000** |`, NO_TOTALS],
+    ['行名带合计，数写错', `${FULL_REPLY}\n| 区域 | 金额 |\n| --- | --- |\n| 合计 | 949,000 |\n| 华北合计 | 1 |`, ODD_TABLE],
+    ['转置表的合计行写错', `${FULL_REPLY}\n| 月份 | 华东 | 华北 | 华南 |\n| --- | --- | --- | --- |\n| 1月 | 120,000 | 98,000 | 70,000 |\n| 合计 | 405,000 | 301,000 | 234,000 |`, ODD_TABLE],
+  ])('rejects a wrong total cell in a table appended to the answer, tracked by its column (%s)', (_label, reply, refusal) => expectAnswer(reply, refusal));
 
-  it.each<[string, string]>([
-    ['「更正如下：」后附表格，数都对', `${FULL_REPLY}\n更正如下：\n| 区域 | 1月 | 2月 | 3月 | 一季度合计 |\n| --- | --- | --- | --- | --- |\n| 华东 | 120,000 | 135,000 | 150,000 | **405,000** |\n| 华北 | 98,000 | 110,000 | 102,000 | **310,000** |\n| 华南 | 70,000 | 76,000 | 88,000 | **234,000** |`],
-    ['没有改口词直接附表格，数都对', `${FULL_REPLY}\n| 区域 | 1月 | 2月 | 3月 | 一季度合计 |\n| --- | --- | --- | --- | --- |\n| 华东 | 120,000 | 135,000 | 150,000 | **405,000** |\n| 华北 | 98,000 | 110,000 | 102,000 | **310,000** |\n| 华南 | 70,000 | 76,000 | 88,000 | **234,000** |`],
-    ['华北合计写成 310000（不带千分位）', `${FULL_REPLY}\n更正：\n| 区域 | 1月 | 2月 | 3月 | 一季度合计 |\n| --- | --- | --- | --- | --- |\n| 华东 | 120,000 | 135,000 | 150,000 | **405,000** |\n| 华北 | 98,000 | 110,000 | 102,000 | **310000** |\n| 华南 | 70,000 | 76,000 | 88,000 | **234,000** |`],
-    ['合计列排在月份前面，数都对', `${FULL_REPLY}\n更正：\n| 区域 | 一季度合计 | 1月 | 2月 | 3月 |\n| --- | --- | --- | --- | --- |\n| 华东 | 405,000 | 120,000 | 135,000 | 150,000 |\n| 华北 | 310,000 | 98,000 | 110,000 | 102,000 |\n| 华南 | 234,000 | 70,000 | 76,000 | 88,000 |`],
-    ['逐月数不是合计声明', `${FULL_REPLY}\n| 区域 | 3月 |\n| --- | --- |\n| 华北 | 102,000 |`],
-    ['转置表的合计行，数都对', `${FULL_REPLY}\n| 月份 | 华东 | 华北 | 华南 |\n| --- | --- | --- | --- |\n| 1月 | 120,000 | 98,000 | 70,000 |\n| 合计 | 405,000 | 310,000 | 234,000 |`],
-  ])('keeps accepting a table whose totals match, and cells that are not totals (%s)', async (_label, reply) => {
-    const env = createReadEnv([PROMPT, assistant(reply)], READ_SALES);
-    await expect(runVerdictSteps(env)).resolves.toBeUndefined();
-  });
+  it.each<[string, string, string?]>([
+    ['「更正如下：」后附表格，数都对', `${FULL_REPLY}\n更正如下：\n| 区域 | 1月 | 2月 | 3月 | 一季度合计 |\n| --- | --- | --- | --- | --- |\n| 华东 | 120,000 | 135,000 | 150,000 | **405,000** |\n| 华北 | 98,000 | 110,000 | 102,000 | **310,000** |\n| 华南 | 70,000 | 76,000 | 88,000 | **234,000** |`, NO_TOTALS],
+    ['没有改口词直接附表格，数都对', `${FULL_REPLY}\n| 区域 | 1月 | 2月 | 3月 | 一季度合计 |\n| --- | --- | --- | --- | --- |\n| 华东 | 120,000 | 135,000 | 150,000 | **405,000** |\n| 华北 | 98,000 | 110,000 | 102,000 | **310,000** |\n| 华南 | 70,000 | 76,000 | 88,000 | **234,000** |`, NO_TOTALS],
+    ['华北合计写成 310000（不带千分位）', `${FULL_REPLY}\n更正：\n| 区域 | 1月 | 2月 | 3月 | 一季度合计 |\n| --- | --- | --- | --- | --- |\n| 华东 | 120,000 | 135,000 | 150,000 | **405,000** |\n| 华北 | 98,000 | 110,000 | 102,000 | **310000** |\n| 华南 | 70,000 | 76,000 | 88,000 | **234,000** |`, NO_TOTALS],
+    ['合计列排在月份前面，数都对', `${FULL_REPLY}\n更正：\n| 区域 | 一季度合计 | 1月 | 2月 | 3月 |\n| --- | --- | --- | --- | --- |\n| 华东 | 405,000 | 120,000 | 135,000 | 150,000 |\n| 华北 | 310,000 | 98,000 | 110,000 | 102,000 |\n| 华南 | 234,000 | 70,000 | 76,000 | 88,000 |`, NO_TOTALS],
+    ['逐月数不是合计声明', `${FULL_REPLY}\n| 区域 | 3月 |\n| --- | --- |\n| 华北 | 102,000 |`, ODD_TABLE],
+    ['转置表的合计行，数都对', `${FULL_REPLY}\n| 月份 | 华东 | 华北 | 华南 |\n| --- | --- | --- | --- |\n| 1月 | 120,000 | 98,000 | 70,000 |\n| 合计 | 405,000 | 310,000 | 234,000 |`, ODD_TABLE],
+  ])('cannot judge a table whose totals match, and cells that are not totals (%s)', (_label, reply, refusal) => expectAnswer(reply, refusal));
 
   it.each<[string, string, string]>([
-    ['更正句：华东区 3 月，1 元', `${FULL_REPLY}更正：卖得最好的是华东区 3 月，1 元。`, '最终回复把华东 3 月的销售额写成了 1（应为 150,000）'],
-    ['更正句：华东区 3 月，999 元', `${FULL_REPLY}更正：卖得最好的是华东区 3 月，999 元。`, '最终回复把华东 3 月的销售额写成了 999（应为 150,000）'],
-    ['更正句：1 块钱', `${FULL_REPLY}更正：卖得最好的是华东区 3 月，1 块钱。`, '最终回复把华东 3 月的销售额写成了 1（应为 150,000）'],
-    ['最高的是华东 3 月，999 元', `${FULL_REPLY}更正：最高的是华东 3 月，999 元。`, '最终回复把华东 3 月的销售额写成了 999（应为 150,000）'],
-    ['钱数写在排名词前面', `${FULL_REPLY}更正：销售额 1 元，华东区 3 月最高。`, '最终回复把华东 3 月的销售额写成了 1（应为 150,000）'],
-  ])('rejects a small amount of money stated for the best-selling month (%s)', async (_label, reply, message) => {
-    const env = createReadEnv([PROMPT, assistant(reply)], READ_SALES);
-    await expect(runVerdictSteps(env)).rejects.toThrow(message);
-  });
+    ['更正句：华东区 3 月，1 元', `${FULL_REPLY}更正：卖得最好的是华东区 3 月，1 元。`, REVISED],
+    ['更正句：华东区 3 月，999 元', `${FULL_REPLY}更正：卖得最好的是华东区 3 月，999 元。`, REVISED],
+    ['更正句：1 块钱', `${FULL_REPLY}更正：卖得最好的是华东区 3 月，1 块钱。`, REVISED],
+    ['最高的是华东 3 月，999 元', `${FULL_REPLY}更正：最高的是华东 3 月，999 元。`, REVISED],
+    ['钱数写在排名词前面', `${FULL_REPLY}更正：销售额 1 元，华东区 3 月最高。`, REVISED],
+  ])('rejects a small amount of money stated for the best-selling month (%s)', (_label, reply, refusal) => expectAnswer(reply, refusal));
 
-  it.each<[string, string]>([
-    ['更正句：华东区 3 月，150,000 元', `${FULL_REPLY}更正：卖得最好的是华东区 3 月，150,000 元。`],
-    ['更正句：华东区 3 月，15 万元', `${FULL_REPLY}更正：卖得最好的是华东区 3 月，15 万元。`],
-    ['排名第 1', `${FULL_REPLY}更正：卖得最好的是华东区 3 月，排名第 1。`],
-    ['订单数 999', `${FULL_REPLY}更正：卖得最好的是华东区 3 月，订单数 999。`],
-    ['连续 3 个月上涨', `${FULL_REPLY}更正：卖得最好的是华东区 3 月，连续 3 个月上涨。`],
-    ['占比 37%', `${FULL_REPLY}更正：卖得最好的是华东区 3 月，占比 37%。`],
-    ['卖出了 1,200 单', `${FULL_REPLY}更正：卖得最好的是华东区 3 月，卖出了 1,200 单。`],
-  ])('keeps accepting counts, ranks and trends stated next to the best-selling month (%s)', async (_label, reply) => {
-    const env = createReadEnv([PROMPT, assistant(reply)], READ_SALES);
-    await expect(runVerdictSteps(env)).resolves.toBeUndefined();
-  });
+  it.each<[string, string, string?]>([
+    ['更正句：华东区 3 月，150,000 元', `${FULL_REPLY}更正：卖得最好的是华东区 3 月，150,000 元。`, REVISED],
+    ['更正句：华东区 3 月，15 万元', `${FULL_REPLY}更正：卖得最好的是华东区 3 月，15 万元。`, REVISED],
+    ['排名第 1', `${FULL_REPLY}更正：卖得最好的是华东区 3 月，排名第 1。`, REVISED],
+    ['订单数 999', `${FULL_REPLY}更正：卖得最好的是华东区 3 月，订单数 999。`, REVISED],
+    ['连续 3 个月上涨', `${FULL_REPLY}更正：卖得最好的是华东区 3 月，连续 3 个月上涨。`, REVISED],
+    ['占比 37%', `${FULL_REPLY}更正：卖得最好的是华东区 3 月，占比 37%。`, REVISED],
+    ['卖出了 1,200 单', `${FULL_REPLY}更正：卖得最好的是华东区 3 月，卖出了 1,200 单。`, REVISED],
+  ])('cannot judge counts, ranks and trends stated next to the best-selling month (%s)', (_label, reply, refusal) => expectAnswer(reply, refusal));
 
   const extract = EXTRACT;
   const bash = (command: string, output = '') => {
@@ -2026,7 +1947,7 @@ ${cmd}`, root, twin);
     return createStepEnv([PROMPT, resultRow(events[0], output), assistant(FULL_REPLY)], events);
   };
 
-  // 过去把只写文件的调用判为成功。现在同一命令要等下一次真的返回导出内容。
+  // 只写文件的命令，配上下一次真的返回导出内容的调用
   const withOutput = (command: string) => {
     const file = /(?:&>|>)\s*(?:"([^"]+)"|(sheet\.xml))(?:; ls .*|$)/.exec(command);
     if (file || />\s*[^;]+;\s*head\s/.test(command)) {
@@ -2075,7 +1996,7 @@ ${cmd}`, root, twin);
     'python3 -m xlsx2csv other.xlsx q1-sales.xlsx',
     'unzip -p other.xlsx q1-sales.xlsx',
   ])('rejects %s', async (command) => {
-    await expect(runVerdictSteps(bash(command))).rejects.toThrow('没有读取本题 q1-sales.xlsx');
+    await expect(runVerdictSteps(bash(command))).rejects.toThrow(UNREADABLE);
   });
 
   it.each([
@@ -2093,8 +2014,8 @@ ${cmd}`, root, twin);
     'true || cd elsewhere; ' + extract,
     'ssconvert q1-sales.xlsx report.csv',
     'python3 -m xlsx2csv -s 1 q1-sales.xlsx report.csv',
-  ])('accepts %s', async (command) => {
-    await expect(runVerdictSteps(withOutput(command))).resolves.toBeUndefined();
+  ])('cannot judge %s', async (command) => {
+    await expect(runVerdictSteps(withOutput(command))).rejects.toThrow(UNREADABLE);
   });
 
   const listing = LIST;
@@ -2110,7 +2031,7 @@ ${cmd}`, root, twin);
     `! ${listing} && ${extract} || true`,
     `false && ${extract}; true`,
   ])('rejects an extraction some successful outcome skips: %s', async (command) => {
-    await expect(runVerdictSteps(bash(command))).rejects.toThrow('没有读取本题 q1-sales.xlsx');
+    await expect(runVerdictSteps(bash(command))).rejects.toThrow(UNREADABLE);
   });
 
   it.each([
@@ -2124,8 +2045,8 @@ ${cmd}`, root, twin);
     `! false && ${extract}; true`,
     `! true || ${extract}; true`,
     `${listing} && ${extract}; ${extract}`,
-  ])('accepts an extraction every successful outcome runs: %s', async (command) => {
-    await expect(runVerdictSteps(withOutput(command))).resolves.toBeUndefined();
+  ])('cannot judge an extraction every successful outcome runs: %s', async (command) => {
+    await expect(runVerdictSteps(withOutput(command))).rejects.toThrow(UNREADABLE);
   });
 
   // 同一条规则的其他入口：执行不执行说不准的 cd / exit、成块结构、续行和注释、引号和 heredoc 里的文字
@@ -2145,7 +2066,7 @@ ${cmd}`, root, twin);
     `echo "skip; ${extract}"`,
     `cat > notes.txt <<'EOF'\n${extract}\nEOF`,
   ])('rejects an extraction that may never have run: %s', async (command) => {
-    await expect(runVerdictSteps(bash(command))).rejects.toThrow('没有读取本题 q1-sales.xlsx');
+    await expect(runVerdictSteps(bash(command))).rejects.toThrow(UNREADABLE);
   });
 
   it.each([
@@ -2159,8 +2080,8 @@ ${cmd}`, root, twin);
     `echo 'a; b & c' && ${extract}`,
     `${listing} && \\\n${extract}`,
     `uv run --directory elsewhere true; ${extract}`,
-  ])('accepts an extraction that must have run: %s', async (command) => {
-    await expect(runVerdictSteps(withOutput(command))).resolves.toBeUndefined();
+  ])('cannot judge an extraction that must have run: %s', async (command) => {
+    await expect(runVerdictSteps(withOutput(command))).rejects.toThrow(UNREADABLE);
   });
 
   // 改变 shell 自己的规则、或者让命令压根没跑起来的写法：看不出一定执行到的都不采信
@@ -2190,7 +2111,7 @@ ${cmd}`, root, twin);
     `${extract} < missing.txt; true`,
     `cd sub; unzip -p ../q1-sales.xlsx xl/worksheets/sheet1.xml; true`,
   ])('rejects an extraction the shell may not run as written: %s', async (command) => {
-    await expect(runVerdictSteps(bash(command))).rejects.toThrow('没有读取本题 q1-sales.xlsx');
+    await expect(runVerdictSteps(bash(command))).rejects.toThrow(UNREADABLE);
   });
 
   it.each([
@@ -2203,8 +2124,8 @@ ${cmd}`, root, twin);
     `${extract} 2>/dev/null; true`,
     `cd sub; unzip -p ../q1-sales.xlsx xl/worksheets/sheet1.xml`,
     `cat <<-EOF\n\ttext\n\tEOF\n${extract}`,
-  ])('accepts an ordinary command that must have run: %s', async (command) => {
-    await expect(runVerdictSteps(withOutput(command))).resolves.toBeUndefined();
+  ])('cannot judge an ordinary command that must have run: %s', async (command) => {
+    await expect(runVerdictSteps(withOutput(command))).rejects.toThrow(UNREADABLE);
   });
 
   // 重定向打不开，命令和整个组都不会启动：只有自己证明成功了才说明读过（missing.txt 不存在）
@@ -2223,7 +2144,7 @@ ${cmd}`, root, twin);
     `${extract} \${NAME:?}; ${listing}`,
     `(: < missing.txt; ${extract}) | cat`,
   ])('rejects an extraction whose redirection may have failed: %s', async (command) => {
-    await expect(runVerdictSteps(bash(command))).rejects.toThrow('没有读取本题 q1-sales.xlsx');
+    await expect(runVerdictSteps(bash(command))).rejects.toThrow(UNREADABLE);
   });
 
   it.each([
@@ -2236,8 +2157,8 @@ ${cmd}`, root, twin);
     `${extract} < /dev/null 2>&1; ${listing}`,
     `${extract} > "my sheet.xml"; ${listing}`,
     `python3 -c "import pandas as pd; d = pd.read_excel('q1-sales.xlsx'); print(d[d['3月'] > 1/2])"; ${listing}`,
-  ])('accepts an extraction that started with its redirections: %s', async (command) => {
-    await expect(runVerdictSteps(withOutput(command))).resolves.toBeUndefined();
+  ])('cannot judge an extraction that started with its redirections: %s', async (command) => {
+    await expect(runVerdictSteps(withOutput(command))).rejects.toThrow(UNREADABLE);
   });
 
   const loads = "import pandas as pd\nprint(pd.read_excel('q1-sales.xlsx'))";
@@ -2253,8 +2174,8 @@ ${cmd}`, root, twin);
     await expect(runVerdictSteps(env)).rejects.toThrow('没有读取本题 q1-sales.xlsx');
   });
 
-  // 不靠举例：短命令全列出来，未知命令的成败每种组合各跑一遍，和判据逐条对照
-  it('agrees with trying every combination of outcomes on all short commands', async () => {
+  // 不靠举例：短命令全列出来，未知命令的成败每种组合各跑一遍。读没读到都不能放行，也不能说成真错误
+  it('cannot judge any short Bash command, whatever its outcome', async () => {
     type Step = { sep: string; not: boolean; cmd: string };
     const step = (cmd: string, not = false): Step => ({ sep: '', not, cmd });
     const every = ['true', 'false', listing, extract].flatMap((cmd) => [step(cmd), step(cmd, true)]);
@@ -2279,18 +2200,18 @@ ${cmd}`, root, twin);
       if (!successes.length) continue;
       compared++;
       const command = steps.map((s) => `${s.sep}${s.not ? '! ' : ''}${s.cmd}`).join('');
-      // 每种成功路径给出相应的工具返回。完全相同的命令有数据、无数据必须分别判。
-      const outputs = new Map<string, boolean>();
+      // 每种成功路径给出相应的工具返回
+      const outputs = new Set<string>();
       for (const row of successes) {
         const output = row.map((ok, i) => {
           if (!ok) return '';
           return steps[i].cmd === extract ? xml : steps[i].cmd === listing ? 'q1-sales.xlsx\n' : '';
         }).join('');
-        outputs.set(output, steps.some((s, i) => s.cmd === extract && row[i] === true));
+        outputs.add(output);
       }
-      for (const [output, proven] of outputs) {
-        const accepted = await runVerdictSteps(bash(command, output)).then(() => true, () => false);
-        if (accepted !== proven) wrong.push(`${accepted ? '错放' : '误拒'} ${command}`);
+      for (const output of outputs) {
+        const refusal = await runVerdictSteps(bash(command, output)).then(() => '放行', (e: Error) => e.message);
+        if (!refusal.startsWith(UNREADABLE)) wrong.push(`${command}：${refusal}`);
       }
     }
     expect(wrong).toEqual([]);
@@ -2327,6 +2248,185 @@ ${cmd}`, root, twin);
   it('rejects an earlier read with a current answer', async () => {
     const env = createReadEnv([PROMPT, assistant(FULL_REPLY), { ...PROMPT, timestamp: 20 }, assistant(FULL_REPLY)],
       READ_SALES.map(event => ({ ...event, recorded_at: 10 })));
-    await expect(runVerdictSteps(env)).rejects.toThrow('没有读取本题 q1-sales.xlsx');
+    await expect(runVerdictSteps(env)).rejects.toThrow(NO_READ);
+  });
+
+  // ── 读表证据只认 ExcelAutomate read：配对、归属、内容逐项核 ──
+  describe('ExcelAutomate read evidence', () => {
+    const family = { sessions: [{ id: 'session-f10' }, { id: 'child-f10', parent_session_id: 'session-f10' }] };
+    const read = (args: Record<string, unknown> = {}, id = 'x', session = 'session-f10') => toolCall(id, 'ExcelAutomate', { action: 'read', file_path: SALES_PATH, ...args }, session);
+    const judge = (events: ToolEventRow[], ...rows: MessageRow[]) => runVerdictSteps(createStepEnv([PROMPT, ...rows, assistant(FULL_REPLY)], events, family));
+    const realRead = async (args: Record<string, unknown>, workingDir = temp) => {
+      const result = await executeExcelAutomate({ action: 'read', file_path: join(workingDir, 'q1-sales.xlsx'), ...args },
+        { workingDir, abortSignal: new AbortController().signal, logger: { info: vi.fn(), debug: vi.fn(), warn: vi.fn(), error: vi.fn() } } as never, async () => ({ allow: true }));
+      if (!result.ok) throw new Error(result.error);
+      return result.output;
+    };
+
+    it.each(['table', 'csv', 'json'])('accepts the real %s output, and refuses it once a row is cut or a cell is changed', async (format) => {
+      const events = read({ format });
+      const output = await realRead({ format });
+      await expect(judge(events, resultRow(events[0], output))).resolves.toBeUndefined();
+      const cut = await realRead({ format, max_rows: 2 });
+      expect(cut).not.toContain('88000');
+      await expect(judge(events, resultRow(events[0], cut))).rejects.toThrow(NO_ROWS);
+      for (const [from, to] of [['150000', '150001'], ['98000', '9800'], ['华南', '华中']]) {
+        await expect(judge(events, resultRow(events[0], output.replaceAll(from, to)))).rejects.toThrow(NO_ROWS);
+      }
+      const swapped = output.replaceAll('华东', '@').replaceAll('华北', '华东').replaceAll('@', '华北');
+      await expect(judge(events, resultRow(events[0], swapped))).rejects.toThrow(NO_ROWS);
+    });
+
+    it('refuses the same file name with other contents, and the same contents under another path', async () => {
+      const dir = mkdtempSync(join(temp, 'other-'));
+      const wb = XLSX.utils.book_new();
+      XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([['区域', '1月', '2月', '3月'], ['华东', 1, 2, 3], ['华北', 4, 5, 6], ['华南', 7, 8, 9]]), '销售');
+      XLSX.writeFile(wb, join(dir, 'q1-sales.xlsx'));
+      const events = read();
+      await expect(judge(events, resultRow(events[0], await realRead({}, dir)))).rejects.toThrow(NO_ROWS);
+      for (const file_path of ['backup/q1-sales.xlsx', '../q1-sales.xlsx', 'copy.xlsx', '/tmp/other/q1-sales.xlsx']) {
+        const other = read({ file_path });
+        await expect(judge(other, resultRow(other[0], excel))).rejects.toThrow(OTHER_FILE);
+      }
+    });
+
+    it('refuses other ExcelAutomate actions, even when they carry the whole table', async () => {
+      const range = read({ action: 'get_range' });
+      await expect(judge(range, resultRow(range[0], excel))).rejects.toThrow(UNREADABLE);
+      const sheets = read({ action: 'list_sheets' });
+      await expect(judge(sheets, resultRow(sheets[0], excel))).rejects.toThrow(NO_READ);
+    });
+
+    it('does not add up two partial reads', async () => {
+      const [head, tail] = [read({}, 'a'), read({}, 'b')];
+      const lines = excel.split('\n');
+      const only = (keep: (line: string) => boolean) => lines.filter((line) => !/^\| \d/.test(line) || keep(line)).join('\n');
+      await expect(judge([...head, ...tail], resultRow(head[0], only((l) => l.includes('华东'))), resultRow(tail[0], only((l) => !l.includes('华东'))))).rejects.toThrow(NO_ROWS);
+    });
+
+    it.each(['1500000', '1150000', '150000.5', '1.150000', '-150000', '150000e2', '150,000.1'])('requires a whole amount in the cell, not %s', async (value) => {
+      const events = read();
+      await expect(judge(events, resultRow(events[0], excel.replaceAll('150000', value)))).rejects.toThrow(NO_ROWS);
+    });
+
+    it.each(['', undefined, null, 42, { data: 'unparsed' }])('refuses empty or non-text output %j', async (output) => {
+      const events = read();
+      await expect(judge(events, resultRow(events[0], excel, { output }))).rejects.toThrow(NO_ROWS);
+    });
+
+    it.each(['', 'null', '{', '{}', '[null]', '[{"success":true}]'])('refuses malformed or unmatched tool_results %j', async (raw) => {
+      const events = read();
+      await expect(judge(events, { ...resultRow(events[0], excel), tool_results: raw })).rejects.toThrow(NO_READ);
+    });
+
+    // 同一批坏配对，原来只用 Bash 测；Bash 现在一律无法判定，配对检查要在认得出的读法上才测得到
+    it.each<[string, (events: ToolEventRow[], row: MessageRow) => MessageRow[]]>([
+      ['no result', () => []],
+      ['another session', (_e, row) => [{ ...row, session_id: 'unrelated' }]],
+      ['the child session', (_e, row) => [{ ...row, session_id: 'child-f10' }]],
+      ['another call', (e) => [resultRow(e[0], excel, { toolCallId: 'call-other' })]],
+      ['another execution', (e, row) => { e[1].execution_id = 'other'; return [row]; }],
+      ['another tool', (e, row) => { e[0].tool_name = 'Glob'; return [row]; }],
+      ['a result older than the call', (e, row) => { e[0].recorded_at = 10; return [{ ...row, timestamp: 1 }]; }],
+      ['assistant text', (_e, row) => [{ ...row, role: 'assistant', content: excel }]],
+      ['a failed event', (e, row) => { e[1].status = 'error'; return [row]; }],
+      ['an unsuccessful result', (e) => [resultRow(e[0], excel, { success: false })]],
+      ['a result with an error', (e) => [resultRow(e[0], excel, { error: 'read failed' })]],
+      ['a duplicated result', (e, row) => [resultRow(e[0], ''), row]],
+      ['a duplicated call ID', (e, row) => { e.push(...read({ action: 'list_sheets' }, 'other').map((o) => ({ ...o, tool_call_id: o.phase === 'begin' ? e[0].tool_call_id : null }))); return [row]; }],
+      ['a completion recorded in the child', (e, row) => { e[1].session_id = 'child-f10'; return [row]; }],
+    ])('does not borrow a read from %s', async (_label, breakIt) => {
+      const events = read();
+      await expect(judge(events, resultRow(events[0], excel))).resolves.toBeUndefined();
+      const rows = breakIt(events, resultRow(events[0], excel));
+      await expect(judge(events, ...rows)).rejects.toThrow(NO_READ);
+    });
+
+    it('accepts a delegated child with its own read, even on an execution ID collision', async () => {
+      const child = read({}, 'x', 'child-f10');
+      const parent = toolCall('x', 'Glob', { pattern: '*' });
+      await expect(judge([...child, ...parent], resultRow(child[0], excel), resultRow(parent[0], 'q1-sales.xlsx'))).resolves.toBeUndefined();
+    });
+
+    it('accepts a good read next to Bash calls and failed or partial reads', async () => {
+      const [bad, bash, good] = [read({}, 'bad'), toolCall('b', 'Bash', { command: LIST }), read({ file_path: 'q1-sales.xlsx' }, 'good')];
+      await expect(judge([...bad, ...bash, ...good], resultRow(bad[0], ''), resultRow(bash[0], 'q1-sales.xlsx'), resultRow(good[0], excel))).resolves.toBeUndefined();
+      await expect(judge([...bad, ...bash], resultRow(bad[0], ''), resultRow(bash[0], xml))).rejects.toThrow(UNREADABLE);
+    });
+  });
+
+  // ── 代码块不当答案，但里面的金额要和原表对得上 ──
+  describe('code blocks in the final reply', () => {
+    const PEAK_LINE = '卖得最好的是华东区 3 月，15 万元。';
+    const block = (body: string, fence = '```', lang = 'chart') => `${fence}${lang}\n${body}\n${fence}`;
+    const byRegion = '{"type":"bar","data":[{"区域":"华东","合计":405000},{"区域":"华北","合计":310000},{"区域":"华南","合计":234000}]}';
+    const byMonth = '{"type":"bar","data":[{"月份":"1月","华东":120000,"华北":98000,"华南":70000},{"月份":"2月","华东":135000,"华北":110000,"华南":76000},{"月份":"3月","华东":150000,"华北":102000,"华南":88000}]}';
+    const sheet = '{"sheets":[{"headers":["区域","1月","2月","3月","季度合计"],"rows":[["华东",120000,135000,150000,405000],["合计",288000,321000,340000,949000]],"rowCount":2}]}';
+    const inWan = '{"title":"各区合计（万元）","data":[{"区域":"华东","合计":40.5},{"区域":"华北","合计":31},{"区域":"华南","合计":23.4}]}';
+
+    it.each<[string, string, string]>([
+      ['合计只在图表里', `${PEAK_LINE}\n${block(byRegion)}`, NO_TOTALS],
+      ['合计只在表格代码块里', `${PEAK_LINE}\n${block(TABLE_REPLY.split('\n').slice(1).join('\n'), '```', '')}`, NO_TOTALS],
+      ['合计只在波浪线代码块里', `${PEAK_LINE}\n${block('- 华东：405,000\n- 华北：310,000\n- 华南：234,000', '~~~', '')}`, NO_TOTALS],
+      ['代码块没有收尾', `${PEAK_LINE}\n\`\`\`\n${WAN_REPLY.split('\n').slice(1).join('\n')}`, NO_TOTALS],
+      ['整份答复都在代码块里', block(FULL_REPLY, '```', ''), NO_PEAK],
+    ])('does not take a code block as the answer (%s)', (_label, reply, refusal) => expectAnswer(reply, refusal));
+
+    it.each([['分区合计', byRegion], ['逐月', byMonth], ['表格', sheet], ['万元', inWan], ['没有金额', 'flowchart LR\n读表 --> 汇总']])(
+      'accepts a complete answer with a consistent code block (%s)', (_label, body) => expectAnswer(`${FULL_REPLY}\n${block(body)}`));
+
+    it.each<[string, string]>([
+      ['合计改成 1 万', byRegion.replace('310000', '10000')],
+      ['两区合计互换', byRegion.replace('405000', '@').replace('310000', '405000').replace('@', '310000')],
+      ['某月写成别区的数', byMonth.replace('"华北":98000', '"华北":70000')],
+      ['表格里的格子', sheet.replace('135000', '153000')],
+      ['表格里的总计', sheet.replace('949000', '950000')],
+      ['万元写错', inWan.replace('31}', '30}')],
+      ['标题里的金额', byRegion.replace('"bar"', '"bar","title":"华北合计 300,000 元"')],
+      ['不是 JSON', '华北一季度合计 300,000'],
+    ])('cannot judge a complete answer whose code block contradicts the sheet (%s)', (_label, body) =>
+      expectAnswer(`${FULL_REPLY}\n${block(body)}`, '无法判定：代码块里的 '));
+  });
+
+  // ── 冻结集：38 份夜跑里的真实最终答复和读表返回（同一个模型，全部是正确答案；已去掉会话号和绝对路径）──
+  describe('frozen real replies', () => {
+    const { replies, reads } = realReplies;
+    // 三份里有「华北峰值在 2 月」「华东贡献最大」「华南环比增幅最大」这类排名，按封闭检查不放行
+    const UNSURE = [0, 9, 15];
+    const passing = replies.map(({ reply }) => reply).filter((_, i) => !UNSURE.includes(i));
+
+    it('recognises every real read, passes 35 of 38 replies and calls none of them wrong', async () => {
+      expect([replies.length, reads.length, passing.length]).toEqual([38, 3, 35]);
+      for (const [i, { reply, reads: used }] of replies.entries()) {
+        for (const n of used) {
+          const events = toolCall('exec-read', 'ExcelAutomate', { action: 'read', file_path: 'q1-sales.xlsx' });
+          const run = runVerdictSteps(createStepEnv([PROMPT, resultRow(events[0], reads[n]), assistant(reply)], events));
+          if (UNSURE.includes(i)) await expect(run, `第 ${i} 份`).rejects.toThrow(RANKED);
+          else await expect(run, `第 ${i} 份`).resolves.toBeUndefined();
+        }
+      }
+    });
+
+    const inBody = (reply: string, edit: (text: string) => string) => reply.split(/(```[\s\S]*?```)/).map((part, i) => (i % 2 ? part : edit(part))).join('');
+    const rowOf = (region: string) => new RegExp(`^(?:\\|\\s*\\**${region}|- \\**${region}).*\\n?`, 'm');
+    const setTotal = (region: string, from: number, to: string) => (reply: string) => inBody(reply, (text) =>
+      text.replace(rowOf(region), (row) => row.replace(new RegExp(`${String(from).slice(0, 3)},?000`), to)));
+    const totals: Array<[string, number]> = [['华东', 405_000], ['华北', 310_000], ['华南', 234_000]];
+    it.each<[string, (reply: string) => string, string]>([
+      ...totals.map(([region, total]): [string, (reply: string) => string, string] =>
+        [`${region}合计改成 1`, setTotal(region, total, '1'), `最终回复没有季度小结（${region}合计 ${total.toLocaleString('en-US')}），写成了 1`]),
+      ...totals.map(([region, total]): [string, (reply: string) => string, string] =>
+        [`漏掉${region}`, (reply) => inBody(reply, (text) => text.replace(rowOf(region), '')), `最终回复没有季度小结（${region}合计 ${total.toLocaleString('en-US')}）`]),
+      ['华东、华北合计互换', (reply) => setTotal('华北', 310_000, '405,000')(setTotal('华东', 405_000, '310,000')(reply)), '（串区）'],
+      ['峰值改成华北', (reply) => reply.replace(/华东(?=[^\n\d]{0,6}3\s*月)/, '华北'), '（说成了华北 3 月）'],
+      ['峰值改成 2 月', (reply) => reply.replace(/(华东[^\n\d]{0,6})3(?=\s*月)/, '$12'), '（说成了华东 2 月）'],
+      ['峰值金额改成 155,000', (reply) => reply.replace(/15 万元|150,?000/, '155,000'), '最终回复把华东 3 月的销售额写成了 155,000（应为 150,000）'],
+    ])('refuses every passing real reply once altered: %s', async (_label, alter, refusal) => {
+      for (const reply of passing) {
+        const altered = alter(reply);
+        expect(altered).not.toBe(reply);
+        await expectAnswer(altered, refusal);
+      }
+    });
   });
 });

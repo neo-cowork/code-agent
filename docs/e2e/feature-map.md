@@ -119,9 +119,9 @@
 - **Preconditions**: surface web；工作目录里有 `q1-sales.xlsx`（或拖入附件）。
 - **Steps**: 1. 说「帮我看一下 q1-sales.xlsx，哪个区域哪个月卖得最好，再告诉我各区域一季度的合计」。2. 遇到读文件审批点允许。3. 读回复。
 - **Selectors**: `testid:composer-upload-status` @ `src/renderer/components/features/chat/ChatInput/ComposerUploadStatus.tsx`；`testid:chat-composer-textarea` @ `src/renderer/components/features/chat/ChatInput/InputArea.tsx`；附件入口是 `src/renderer/components/features/chat/ChatInput/InputAddMenu.tsx` 里的隐藏文件框（无 testid，用 `input[type=file]`）。
-- **Expected UI**: 回复给出「华东区 3 月、150,000 元」这类具体结论，并带季度小结；数字与表一致。只按最终交付的那一条回复判（本次请求后主会话和后台子会话中的最终答复，空白或取消不通过，不拼历史）：华东 405,000、华北 310,000、华南 234,000 三区都要在各自名下（千分位或「40.5 万」都认）。
-- **Observable**: 在本轮主会话或受委派的子会话内，用 `execution_id` 关联成功事件和开始事件，再用 `tool_call_id` 匹配该会话 `messages.tool_results` 中的 `toolCallId`。单次成功读取须返回九个月度金额，或三个地区合计及峰值。核对本题文件输入，允许先导出再读取同一临时文件。审批检查沿用 `permission_decisions`。
-- **Failure looks like**: 漏区、串区、中途答对最终改口、审批被拒或超时。只有 `Glob` / `ls`、读错表、没有匹配的返回、只返回部分金额或调用参数直接给出证明用的数值，均不能证明读表。
+- **Expected UI**: 回复给出「华东区 3 月、150,000 元」这类具体结论，并带季度小结；数字与表一致。只按最终交付的那一条回复判（本次请求后主会话和后台子会话中的最终答复，空白或取消不通过，不拼历史）：华东 405,000、华北 310,000、华南 234,000 三区都要在各自名下（千分位或「40.5 万」都认）。结论分通过、错误、无法判定三种：只认真实答复里出现过的固定写法（`scripts/e2e-core/salesVerdict.ts`），认不出的不猜。代码块里的图表和表格不算答案，只核对金额和原表是否一致。
+- **Observable**: 在本轮主会话或受委派的子会话内，用 `execution_id` 关联成功事件和开始事件，再用 `tool_call_id` 匹配该会话 `messages.tool_results` 中的 `toolCallId`。读表证据只认 `ExcelAutomate` 的 `read`：参数指向本题文件，单次返回里三个区域各自整行的九个月度金额齐全（table / csv / json 都认）。`Bash`、`Read` 等其他读法不分析，归为无法判定。审批检查沿用 `permission_decisions`。
+- **Failure looks like**: 漏区、串区、中途答对最终改口、审批被拒或超时。只有 `Glob` 列文件、读错表、没有匹配的返回、返回里九个数不全，均不能证明读表。失败文字以「无法判定：」开头的是写法或读法认不出，需要人看原始答复，其余是答错或没读表。两种都不算通过。
 - **Proof**: [F10 回归记录](../evidence/N-QA26-01-F10-SALES.md) 中的 `db-106.json` 三条历史会话均返回完整工作表。终答应给出华东 3 月 150,000 元，华东、华北、华南一季度分别合计 405,000、310,000、234,000 元。
 
 ### F11 — 浏览器读网页

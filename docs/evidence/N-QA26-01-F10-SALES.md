@@ -892,3 +892,17 @@ AssertionError: promise resolved "undefined" instead of rejecting
 每层 case 单独保存标签和命令阶段。仅对可确定的简单字面值裁剪分支，展开、通配符、穿透等保留可能路径，目录分歧时相对读取可能被保守拒绝。未执行任意输入，未修改共享解析器、产品、审批或模型，未发送真实消息。
 
 初始无 node_modules。`npm ci --replace-registry-host=always` 在 onnxruntime-node 安装时报 `getaddrinfo EAI_AGAIN api.nuget.org` 并回滚。按仓库云端配置用 `npm ci --ignore-scripts --replace-registry-host=always --offline` 从缓存恢复 1347 包后执行上述检查。
+
+# 第十二轮返修 · 整体更换判定方法
+
+负责人批准放弃逐条补规则的旧判定，改成「只认固定写法，认不出就是无法判定」。以上各轮关于答复句法、shell 和脚本静态分析的描述只作历史记录，对应代码已删除。
+
+- 新判定在 `scripts/e2e-core/salesVerdict.ts`，结论只有通过、错误、无法判定。后两种都抛错，无法判定的文字以「无法判定：」开头。
+- 读表证据只认 `ExcelAutomate` 的 `read` 返回本题 `q1-sales.xlsx` 的九个数。Bash、Read 等读法不分析，归为无法判定。
+- 代码块里的图表和表格不充当答案，其中的金额和原表对不上时归为无法判定。
+- 冻结集 `tests/fixtures/f10-real-replies.json` 是夜跑留下的 38 份真实最终答复和三种读表返回，已去掉会话号和绝对路径。它们来自同一个模型，全部是正确答案，不能说明真实错误答复也已覆盖。
+- 旧用例全部保留。旧版通过、现在无法判定的，预期改成明确的「无法判定」。
+
+已知限制，不再加规则：「把上面的华东换成华北」「上面三个合计都少算了 1 万元」这类不带可核对数字的改口，以及「华东 3 月其实是 135,000 元」这类金额在原表里有、但安错了位置的附带句，仍会放行。以后只在夜跑出现新的真实写法时扩充。
+
+复验：`npx vitest run --maxWorkers=2 tests/unit/scripts/e2eCoreAttachmentFlow.test.ts`。证据档位：static-contract + hermetic-protocol + fault-injection。
