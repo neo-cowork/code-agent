@@ -7,6 +7,7 @@ static NSMutableArray *sent;         // the arguments of every call that would r
 static NSMutableDictionary *script;  // scripted answers, by operation
 static double advance;
 static BOOL trusted = YES, running = YES, front = YES, launched = NO;
+static BOOL allowActivation, activated;
 static int automation = 0;
 static NSMutableDictionary *app;     // Excel's accessibility tree
 
@@ -64,6 +65,7 @@ static NSDictionary *fixtureExcel(NSArray<NSString *> *input) {
     }
     return nil;
 }
+- (void)activateExcel { activated = YES; if (allowActivation) front = YES; }
 - (BOOL)frontmost:(NSRunningApplication *)application { return front; }
 - (id)axApp:(NSRunningApplication *)application { return app; }
 - (NSRunningApplication *)launch { running = launched = YES; return [self excel]; }
@@ -115,6 +117,8 @@ int main(void) {
                 app[@"AXFocusedWindow"] = document ? @{ @"AXRole": @"AXWindow", @"AXDocument": document } : nil;
             }
             if (row[@"windows"]) app[@"AXWindows"] = [row[@"windows"] isEqual:@"other"] ? @[other] : @[copy];
+            if (row[@"missingDocument"]) [copy removeObjectForKey:@"AXDocument"];
+            if (row[@"allowActivation"]) allowActivation = YES;
             if (row[@"front"]) front = [row[@"front"] boolValue];
             if (row[@"running"]) running = [row[@"running"] boolValue];
             if (row[@"trusted"]) trusted = [row[@"trusted"] boolValue];
@@ -136,7 +140,7 @@ int main(void) {
         }
         NSData *json = [NSJSONSerialization dataWithJSONObject:@{
             @"replies": replies, @"sent": sent, @"ops": ops(),
-            @"bound": @([replay valueForKey:@"binding"] != nil), @"launched": @(launched), @"token": @([replay excel] != nil),
+            @"activated": @(activated), @"bound": @([replay valueForKey:@"binding"] != nil), @"launched": @(launched), @"token": @([replay excel] != nil),
             @"compiled": compiled ?: NSNull.null
         } options:0 error:nil];
         [NSFileHandle.fileHandleWithStandardOutput writeData:json];

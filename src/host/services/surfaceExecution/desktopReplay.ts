@@ -109,10 +109,10 @@ async function ask(operation: Operation, payload: Record<string, unknown>, budge
 const sha256 = (bytes: Buffer) => createHash('sha256').update(bytes).digest('hex');
 
 // Excel replaces a file while it saves. A copy that cannot be read again is not identified.
-async function hash(path: string): Promise<string> {
+async function readCopy(path: string): Promise<Buffer> {
   for (let attempt = 0; ; attempt++) {
     try {
-      return sha256(await readFile(path));
+      return await readFile(path);
     } catch (error) {
       if (attempt === 25) {
         warn('hash', error);
@@ -202,20 +202,25 @@ async function conversation(session: string): Promise<string> {
 // A refusal is never asked twice, and Excel has to be running before it can be asked.
 async function access(request: boolean): Promise<DesktopAccess> {
   const result: DesktopAccess = { accessibility: false, automation: 'unavailable' };
+  let stage = 'accessibility';
   try {
     result.accessibility = (await client().post<{ trusted?: unknown }>('/v1/passive/accessibility')).trusted === true;
     const probe = async (): Promise<DesktopAccess['automation']> => {
+      stage = 'automation';
       const { code } = await client().post<{ code: number }>('/v1/passive/automation',
         { targetBundleId: excel }, APPLE_EVENTS_PERMISSION_HELD_CHECK_MS);
       return code === 0 ? 'granted' : code === -1743 ? 'denied' : code === -600 ? 'not_running' : 'undecided';
     };
     result.automation = await probe();
     if (request && result.automation === 'undecided') {
+      stage = 'grant';
       await client().post('/v1/grant/automation', { targetBundleId: excel }, APPLE_EVENTS_PERMISSION_PROMPT_TIMEOUT_MS);
       result.automation = await probe();
     }
-  } catch {
-    logger.warn('desktop_replay:access_unavailable');
+  } catch (error) {
+    const failure = (error as { bridgeFailure?: unknown } | null)?.bridgeFailure;
+    logger.warn('desktop_replay:access_unavailable', { stage,
+      reason: failure === 'timeout' || failure === 'unreachable' ? failure : 'refused' });
     result.automation = 'unavailable';
   }
   return result;
@@ -270,7 +275,7 @@ async function readback(input: Buffer, saved: Buffer, steps: DesktopReplayStep[]
   };
   try {
     const { read, utils } = await import('xlsx');
-    const before = read(input, { type: 'buffer', sheetStubs: true });
+    const before = read(input, { type: 'buffer', sheetStubs: true, cellNF: true });
     const after = read(saved, { type: 'buffer', sheetStubs: true });
     if (JSON.stringify(before.SheetNames) !== JSON.stringify(after.SheetNames)) note('sheets');
     // Only requested edits may change a type. All other literal values,
@@ -280,14 +285,27 @@ async function readback(input: Buffer, saved: Buffer, steps: DesktopReplayStep[]
       if (!before.SheetNames.includes(step.sheet)) { note('sheets'); continue; }
       if (step.kind === 'cell') {
         const text = step.value;
-        before.Sheets[step.sheet][step.address] = /^-?\d+(?:\.\d+)?$/.test(text)
-          ? { t: 'n', v: Number(text) } : { t: 's', v: text };
+        const sheet = before.Sheets[step.sheet];
+        const z = (sheet[step.address] as Cell | undefined)?.z;
+        // Match the shell's literal prefix. An existing Excel text cell also
+        // retains bare numeric input as text, even across repeated edits.
+        sheet[step.address] = z !== '@' && /^-?(?:0|[1-9]\d*)(?:\.\d+)?$/.test(text)
+          ? { t: 'n', v: Number(text), z } : { t: 's', v: text, z };
       }
     }
     let named = false;
     for (const name of before.SheetNames) {
-      const expected = table(before.Sheets[name], utils);
+      const original = before.Sheets[name];
       const now = table(after.Sheets[name] ?? {}, utils);
+      // Excel may refresh a cached result after changing a referenced cell.
+      // Only the same formula may supply the refreshed value for summation.
+      for (const [key, savedCell] of now.cells) {
+        const source = original[key] as Cell | undefined;
+        if (source?.f === undefined || savedCell.f !== source.f) continue;
+        if (source.t === 'n' && typeof source.v === 'number' && savedCell.t !== 'n') note('amount');
+        original[key] = savedCell;
+      }
+      const expected = table(original, utils);
       if (JSON.stringify(expected.header) !== JSON.stringify(now.header)) note('headers');
       if (expected.rows.size !== now.rows.size) note('rows');
       for (const [address, cell] of expected.cells) {
@@ -308,7 +326,8 @@ async function readback(input: Buffer, saved: Buffer, steps: DesktopReplayStep[]
           column: actual.column, total: actual.total });
       }
     }
-    if (!result.sheet) note('amount');
+    // A later step may still fill in an amount. Require a total on final save.
+    if (!result.sheet && steps.at(-1)?.kind === 'copy') note('amount');
   } catch (error) {
     warn('readback', error);
     note('file');
@@ -375,15 +394,23 @@ async function attempt(job: Job, workbook: string, input: Buffer, steps: Desktop
       // Identify the copy again before acting on it: the window, the open workbook and its bytes.
       const check = await ask('check', { runId: state.runId }, DESKTOP_REPLAY.checkMs);
       if ('error' in check) return halt(n - 1, n, check.error);
-      const bytes = await hash(state.copy).catch(() => undefined);
+      const bytes = await readCopy(state.copy).catch(() => undefined);
       if (check.dirty) return halt(n - 1, n, 'touched');
       if (bytes === undefined) return halt(n - 1, n, 'unidentified');
-      if (bytes !== state.expected) return halt(n - 1, n, 'touched');
+      if (sha256(bytes) !== state.expected) return halt(n - 1, n, 'touched');
       if (job.stop || lostLock) return halt(n - 1, n, job.stop ? 'stopped' : 'lost');
       const applied = await ask('apply', { runId: state.runId, step }, DESKTOP_REPLAY.stepMs);
       if ('error' in applied) return halt(n - 1, n, applied.error);
-      state.expected = await hash(state.copy);
+      const savedStep = await readCopy(state.copy);
       state.trial.results.push({ step: n, verdict: 'ok' });
+      // A user may save while the apply reply is in transit. Only accept
+      // bytes matching the exact prefix of edits as the next baseline.
+      if (n < steps.length) {
+        const partial = await readback(input, savedStep, steps.slice(0, n));
+        if (partial.problems.includes('file')) return halt(n, n + 1, 'unidentified');
+        if (!partial.passed) return halt(n, n + 1, 'touched');
+      }
+      state.expected = sha256(savedStep);
     }
     if (job.stop || lostLock) return halt(steps.length - 1, steps.length, job.stop ? 'stopped' : 'lost');
     state.trial.passed = true;

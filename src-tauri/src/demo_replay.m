@@ -240,6 +240,12 @@ static NSDictionary *neoDemoExcel(NSArray<NSString *> *input) {
     return nil;
 }
 
+// Only the initial open may transfer focus from Neo. A subsequent change
+// belongs to the user, and is never undone by check or apply.
+- (void)activateExcel {
+    [[self excel] activateWithOptions:0];
+}
+
 - (BOOL)frontmost:(NSRunningApplication *)app {
     return NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier == app.processIdentifier;
 }
@@ -302,7 +308,8 @@ static NSDictionary *neoDemoExcel(NSArray<NSString *> *input) {
     id focused = replayAttr(app, @"AXFocusedWindow");
     NSString *url = replayText(focused, @"AXDocument");
     if (replayReadFailed) return @"DEMO_UNAVAILABLE";
-    if (!url.length) return @"DEMO_WINDOW";
+    if (!focused) return @"DEMO_WINDOW";
+    if (!url.length) return _window && ![_window isEqual:focused] ? @"DEMO_WINDOW" : @"DEMO_UNIDENTIFIED";
     NSURL *file = [NSURL URLWithString:url];
     // The window shows a file Neo cannot place: neither the copy nor another .xlsx.
     if (!file.isFileURL || !file.path.isAbsolutePath || ![file.pathExtension.lowercaseString isEqual:@"xlsx"]) {
@@ -352,6 +359,7 @@ static NSDictionary *neoDemoExcel(NSArray<NSString *> *input) {
         return reply;
     }
     if ([reply[@"error"] isEqual:@"DEMO_LOST"]) return reply;
+    if (!reply[@"error"]) [self activateExcel];
     NSString *problem = reply[@"error"] ?: [self settle];
     if (!problem) {
         _closing = NO;
@@ -369,8 +377,13 @@ static NSDictionary *neoDemoExcel(NSArray<NSString *> *input) {
     if (problem) return @{@"error": problem};
     if (dirty) return @{@"error": @"DEMO_TOUCHED"};
     NSString *kind = step[@"kind"];
+    // Excel's literal prefix prevents locale-dependent parsing of dates,
+    // percentages, grouped numbers and identifiers with leading zeroes.
+    NSString *entry = step[@"value"];
+    if (entry && [entry rangeOfString:@"^-?(0|[1-9][0-9]*)([.][0-9]+)?$"
+        options:NSRegularExpressionSearch].location == NSNotFound) entry = [@"'" stringByAppendingString:entry];
     NSDictionary *reply = [self send:[kind isEqual:@"copy"] ? @"save" : kind sheet:step[@"sheet"]
-        address:step[@"address"] text:step[@"value"]];
+        address:step[@"address"] text:entry];
     if (reply[@"error"]) return reply;
     // A later step reads the file Neo saved, not what Excel still holds.
     if (![kind isEqual:@"copy"]) {

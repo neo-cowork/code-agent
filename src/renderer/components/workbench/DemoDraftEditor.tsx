@@ -80,7 +80,9 @@ export function DemoDraftEditor({ conversationId, recordingId, draftId, desktop,
   const missing = draft ? demoReadiness(draft).missing : [];
   const d = desktopCopy(language);
   const labels = missing.map(item => 'source' in item ? item.source : 'step' in item ? [c.step, item.step].join(' ') :
-    'copy' in item ? d.copyLast : 'formula' in item ? d.startsFormula.replace('{n}', String(item.formula)) : c.success);
+    'copy' in item ? d.copyLast : 'formula' in item ?
+      (draft?.steps[item.formula - 1]?.value?.candidate?.trimStart().startsWith('=') ? d.startsFormula : d.unsafePrefix)
+        .replace('{n}', String(item.formula)) : c.success);
   // What is left to choose, said once: one item, or how many.
   const pending = (count: number) => count === 1 ? c.one : c.left.replace('{n}', String(count));
   const blocked = busy || (!!savedId && dirty && !error);

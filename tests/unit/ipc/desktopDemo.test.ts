@@ -395,10 +395,23 @@ if (process.platform === 'darwin') describe('native Excel replay', () => {
     expect(compiled === null || compiled).toBe(true);
     process.stdout.write('NATIVE compiled=' + JSON.stringify(compiled) + '\n');
   });
+  it('activates Excel once on open from Neo, never to reclaim lost focus', () => {
+    const result = native([{ path: copy() }, { op: 'open', front: false, allowActivation: true },
+      { front: false }, apply(cell), { op: 'close' }]);
+    expect(result).toMatchObject({ activated: true, replies: [{ ok: true }, { error: 'DEMO_WINDOW' }, { ok: true }] });
+    expect(result.ops).toBe('taken,open,state,close');
+  });
+  it('passes Excel literal prefixes as data for entries subject to automatic conversion', () => {
+    const values = ['0012', '2026-10-01', '12%', '1,200', '85', '-1.2'];
+    const result = native([{ path: copy() }, { op: 'open' }, ...values.map(value => apply({ ...cell, value })), { op: 'close' }]);
+    expect(result.sent.filter(call => call[0] === 'cell').map(call => call[5]))
+      .toEqual(["'0012", "'2026-10-01", "'12%", "'1,200", '85', '-1.2']);
+  });
   const window = { error: 'DEMO_WINDOW' };
   it.each([
     ['another workbook is in front', { focus: 'other' }, window],
     ['a file of another kind is in front', { focus: 'xls' }, { error: 'DEMO_UNIDENTIFIED' }],
+    ['the bound window loses AXDocument', { missingDocument: true }, { error: 'DEMO_UNIDENTIFIED' }],
     ['no window is in front', { focus: 'none' }, window],
     ['the copy is not among the windows', { windows: 'other' }, window],
     ['another app is in front', { front: false }, window],

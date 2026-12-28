@@ -131,10 +131,11 @@ function excel(operation: string, body: Body): Reply {
   }
   const step = body.step as DesktopReplayStep;
   if (!step || !['cell', 'sheet', 'copy'].includes(step.kind)) return { error: 'DEMO_REFUSED' };
-  const book = XLSX.readFile(file);
+  const book = XLSX.readFile(file, { cellNF: true });
   if (step.kind !== 'copy' && !book.Sheets[step.sheet]) return { error: 'DEMO_FAILED' };
   if (step.kind === 'cell') {
-    book.Sheets[step.sheet][step.address] = /^-?\d+(\.\d+)?$/.test(step.value) ?
+    const dest = book.Sheets[step.sheet][step.address];
+    book.Sheets[step.sheet][step.address] = dest?.z === '@' ? { t: 's', v: step.value, z: '@' } : /^-?\d+(\.\d+)?$/.test(step.value) ?
       { t: 'n', v: Number(step.value) } : { t: 's', v: step.value };
   }
   XLSX.writeFile(book, file);
@@ -307,7 +308,6 @@ const ok = (step: number) => ({ step, verdict: 'ok' });
 // Read the saved file without the engine: the cell, the columns, the rows, the total.
 const total = (cells: Record<string, CellObject>, rows: number) =>
   Array.from({ length: rows }, (_, i) => cells['F' + (i + 2)].v as number).reduce((sum, value) => sum + value, 0);
-
 it('works on a copy under another name, reads the saved file back, and only then runs on another workbook', async () => {
   const { draftId, draft } = await saveDraft(fixed);
   expect(demoReadiness(draft)).toEqual({ missing: [], trialReady: true });
@@ -389,7 +389,6 @@ it('works on a copy under another name, reads the saved file back, and only then
     result: { passed: true, readback: { passed: true, total: expected } } }]);
   expect(await routes.desktopReplayState({}, session)).toMatchObject({ status: 'completed', file: delivered });
 }, 30_000);
-
 it('takes the text of each value marked ask from the run, and refuses a formula or nothing at all', async () => {
   const { draftId, name } = await saveDraft(untouched);
   const input = join(folder, 'sales.xlsx');
@@ -410,7 +409,6 @@ it('takes the text of each value marked ask from the run, and refuses a formula 
   expect(await finished()).toMatchObject({ status: 'completed', file: delivered });
   expect(XLSX.readFile(join(folder, delivered)).Sheets['销售明细'].E2).toMatchObject({ t: 'n', v: 96 });
 }, 30_000);
-
 it('lists the xlsx files of the conversation folder by name, and takes a listed name as the workbook', async () => {
   await writeFile(join(folder, 'march.xlsx'), xlsx(quarter));
   await writeFile(join(folder, '.hidden.xlsx'), xlsx(quarter));
@@ -425,7 +423,6 @@ it('lists the xlsx files of the conversation folder by name, and takes a listed 
   for (const name of ['missing.xlsx', '.hidden.xlsx', 'notes.txt']) expect(await trial(draftId, name)).toEqual(refused);
   await expectQuiet(join(folder, 'march.xlsx'), before);
 });
-
 it('accepts a regular .xlsx file and nothing else', async () => {
   const { draftId } = await saveDraft(fixed);
   const good = join(folder, 'sales.xlsx');
@@ -441,7 +438,6 @@ it('accepts a regular .xlsx file and nothing else', async () => {
   }
   expect(log).toEqual([]);
 });
-
 it('takes a name as a file of the conversation folder only, and a path only when it is a full one', async () => {
   const { draftId } = await saveDraft(fixed);
   const { file, before } = await input();
@@ -471,7 +467,6 @@ const input = async (name = 'sales.xlsx') => {
   await writeFile(file, xlsx(quarter));
   return { file, before: sha(await readFile(file)) };
 };
-
 it('stops at the step where another window is in front and applies nothing after it', async () => {
   const { draftId } = await saveDraft(fixed);
   const { file, before } = await input();
@@ -482,7 +477,6 @@ it('stops at the step where another window is in front and applies nothing after
   expect(log.map(row => row.op)).toEqual(['open', 'check', 'apply', 'check', 'close']);
   await expectQuiet(file, before);
 });
-
 it('does not open the copy while Excel already has a workbook of that name', async () => {
   const { draftId } = await saveDraft(fixed);
   const { file, before } = await input();
@@ -503,7 +497,6 @@ it('does not open the copy while Excel already has a workbook of that name', asy
   expect(existsSync(join(folder, delivered))).toBe(false);
   await expectQuiet(file, before);
 });
-
 it('never starts a run under a name the conversation folder already has', async () => {
   await enabled();
   const { file, before } = await input('march.xlsx');
@@ -513,7 +506,6 @@ it('never starts a run under a name the conversation folder already has', async 
   expect(await readFile(join(folder, delivered), 'utf8')).toBe('the user\'s own file');
   await expectQuiet(file, before);
 });
-
 it('stops at delivery when that name was taken while it ran, and leaves the other file alone', async () => {
   await enabled();
   const { file, before } = await input('march.xlsx');
@@ -532,7 +524,6 @@ it('stops at delivery when that name was taken while it ran, and leaves the othe
   expect(await readFile(join(folder, delivered), 'utf8')).toBe('the user\'s own file');
   await expectQuiet(file, before);
 });
-
 it('stops at the step where Excel shows a file Neo cannot place', async () => {
   const { draftId } = await saveDraft(fixed);
   const { file, before } = await input();
@@ -543,7 +534,6 @@ it('stops at the step where Excel shows a file Neo cannot place', async () => {
   expect(log.map(row => row.op)).toEqual(['open', 'check', 'close']);
   await expectQuiet(file, before);
 });
-
 it('stops before acting when the copy can no longer be read', async () => {
   const { draftId } = await saveDraft(fixed);
   const { file, before } = await input();
@@ -564,7 +554,6 @@ it('stops before acting when the copy can no longer be read', async () => {
   expect(applied()).toEqual([]);
   await expectQuiet(file, before);
 });
-
 it.each([
   ['has unsaved changes', (run: string) => { dirty.add(run); }],
   ['was changed and saved by the user', (run: string) => {
@@ -586,7 +575,29 @@ it.each([
   expect(log.map(row => row.op)).toEqual(['open', 'check', 'apply', 'check', 'close']);
   await expectQuiet(file, before);
 });
-
+it.each(['trial', 'manual'])('refuses a user save before the cell reply in %s', async mode => {
+  if (mode === 'manual') await enabled();
+  const { draftId } = await saveDraft(fixed);
+  const { file, before } = await input();
+  after = (op, body) => {
+    if (op !== 'apply' || (body.step as DesktopReplayStep).kind !== 'cell') return undefined;
+    const path = held.get(String(body.runId))!;
+    const book = XLSX.readFile(path);
+    book.Sheets['销售明细'].A13.v = 'Q4-099';
+    XLSX.writeFile(book, path);
+    expect(dirty.has(String(body.runId))).toBe(false);
+    return undefined;
+  };
+  if (mode === 'manual') expect(await start(file, delivered)).toMatchObject({ status: 'running' });
+  const result = mode === 'trial' ? await trial(draftId, file) : (await finished()).result;
+  process.stdout.write('EARLY_SAVE ' + JSON.stringify({ mode, before, after: sha(await readFile(file)),
+    ops: log.map(row => row.op), applied: applied(), result }) + '\n');
+  expect(result).toMatchObject({ passed: false, results: [ok(1), { step: 2, verdict: 'touched' }] });
+  expect(applied()).toEqual(['cell']);
+  if (mode === 'trial') expect(await confirmSkillDraft(draftId)).toMatchObject({ success: false });
+  expect(existsSync(join(folder, delivered))).toBe(false);
+  await expectQuiet(file, before);
+});
 it('sends nothing to Excel when Neo cannot make a copy of its own', async () => {
   const { draftId } = await saveDraft(fixed);
   const { file, before } = await input();
@@ -606,7 +617,6 @@ it('sends nothing to Excel when Neo cannot make a copy of its own', async () => 
   expect(log).toEqual([]);
   await expectQuiet(file, before);
 });
-
 it.each([['denied', -1743], ['not yet decided', -1744]])(
   'checks Automation access before opening and stops when it is %s', async (_, code) => {
     const { draftId } = await saveDraft(fixed);
@@ -617,7 +627,6 @@ it.each([['denied', -1743], ['not yet decided', -1744]])(
     expect(log).toEqual([]);
     await expectQuiet(file, before);
   });
-
 it('refuses to start a run without Automation access, and does not ask for it', async () => {
   await enabled();
   const { file, before } = await input('march.xlsx');
@@ -629,7 +638,6 @@ it('refuses to start a run without Automation access, and does not ask for it', 
   expect(log).toEqual([]);
   await expectQuiet(file, before);
 });
-
 it.each([
   ['cannot bring Excel up', 'DEMO_WINDOW'],
   ['has no access to the interface', 'DEMO_PERMISSION'],
@@ -641,7 +649,6 @@ it.each([
   expect(log.map(row => row.op)).toEqual(['open']);   // nothing was opened, so nothing is closed
   await expectQuiet(file, before);
 });
-
 it('reads access without a prompt and asks for it only on request', async () => {
   automation = -1744;
   expect(await routes.desktopReplayAccess({}, { ...session, request: false })).toEqual({ accessibility: true, automation: 'undecided' });
@@ -655,7 +662,6 @@ it('reads access without a prompt and asks for it only on request', async () => 
   trusted = false;
   expect(await routes.desktopReplayAccess({}, session)).toEqual({ accessibility: false, automation: 'not_running' });
 });
-
 it('treats a reply that does not come back as lost: it stops there, asks once and still closes the copy', async () => {
   const { draftId } = await saveDraft(fixed);
   const { file, before } = await input();
@@ -689,7 +695,6 @@ it('treats a reply that does not come back as lost: it stops there, asks once an
     await expectQuiet(file, before);
   } finally { vi.useRealTimers(); }
 });
-
 it('stops at the step Excel could not do, asks nothing after it and still closes the copy', async () => {
   const { draftId } = await saveDraft(fixed);
   const { file, before } = await input();
@@ -710,7 +715,6 @@ it('retains the copy after a failed open and uncertain close', async () => {
   expect(log.map(row => row.op)).toEqual(['open']);
   await expectQuiet(file, before, 1);
 });
-
 it('does not pass a trial whose copy stayed open in Excel', async () => {
   const { draftId } = await saveDraft(fixed);
   const { file, before } = await input();
@@ -725,7 +729,6 @@ it('does not pass a trial whose copy stayed open in Excel', async () => {
   await expectQuiet(file, before, 1);              // the folder stays: Excel still shows the file
   expect(await confirmSkillDraft(draftId)).toEqual({ success: false, error: 'DEMO_TRIAL_REQUIRED' });
 });
-
 it('delivers nothing of a run whose copy stayed open in Excel', async () => {
   await enabled();
   const { file, before } = await input('march.xlsx');
@@ -745,7 +748,6 @@ it('delivers nothing of a run whose copy stayed open in Excel', async () => {
   held.clear();
   await expectQuiet(file, before, 1);              // the folder stays: Excel still shows the copy
 });
-
 it('stops a run on request and records it as stopped', async () => {
   await enabled();
   const { file, before } = await input('march.xlsx');
@@ -777,7 +779,6 @@ const spoil: [string, (book: WorkBook) => void, string, boolean][] = [
   }, 'sheets', false],
   ['the text of a formula changed', book => { book.Sheets['销售明细'].G2.f = 'F2*0.5'; }, 'formula', true],
 ];
-
 it.each(spoil)('delivers nothing when the saved copy shows that %s', async (_, change, problem, calculated) => {
   await enabled();
   const file = join(folder, 'march.xlsx');
@@ -827,7 +828,6 @@ it('does not give a receipt for an edited amount saved as text and checks the nu
   expect(result.readback).toEqual(summary('销售明细', 12, total(saved, 12)));
   await expectQuiet(file, before);
 });
-
 it('refuses a text-only table without a total for trial and run', async () => {
   await enabled();
   const { draftId } = await saveDraft(fixed);
@@ -851,7 +851,31 @@ it('preserves literal spaces and uses the last numeric column without a named am
   XLSX.writeFile(book, file);
   expect(await trial(draftId, file)).toMatchObject({ passed: true, readback: { column: 'Points', total: 400000 } });
 });
-
+it('checks unchanged formula text with a refreshed amount after an edit', async () => {
+  const { draftId } = await saveDraft(fixed);
+  const { file } = await input();
+  const book = XLSX.readFile(file);
+  book.Sheets['销售明细'].F2 = { t: 'n', f: 'E2*400', v: 32000 };
+  XLSX.writeFile(book, file);
+  after = (op, body) => {
+    if (op !== 'apply' || (body.step as DesktopReplayStep).kind !== 'cell') return undefined;
+    const path = held.get(String(body.runId))!;
+    const edited = XLSX.readFile(path);
+    edited.Sheets['销售明细'].F2.v = edited.Sheets['销售明细'].E2.v * 400;
+    XLSX.writeFile(edited, path);
+    return undefined;
+  };
+  expect(await trial(draftId, file)).toMatchObject({ passed: true, readback: summary('销售明细', 12, 402000) });
+});
+it.each(['0012', '12%', '2026-10-01', '1,200'])('preserves the literal %s on a text cell', async value => {
+  const { draftId } = await saveDraft(untouched);
+  const { file } = await input();
+  const book = XLSX.readFile(file);
+  book.Sheets['销售明细'].E2.z = '@';
+  XLSX.writeFile(book, file);
+  expect(await trial(draftId, file, [[value]])).toMatchObject({ passed: true });
+  expect(XLSX.readFile(saves.at(-1)!.file).Sheets['销售明细'].E2).toMatchObject({ t: 's', v: value });
+});
 it('compares formulas by their text, so a workbook with formulas passes untouched', async () => {
   await enabled();
   const file = join(folder, 'march.xlsx');
@@ -865,7 +889,6 @@ it('compares formulas by their text, so a workbook with formulas passes untouche
   expect(sheet.E2).toMatchObject({ t: 'n', v: 85 });
   await expectQuiet(file, before);
 });
-
 it('reads the total from the workbook it was given: one changed amount moves it', async () => {
   await enabled();
   const sum = (rows: unknown[][]) => rows.reduce((total, row) => total + Number(row[5]), 0);
@@ -886,7 +909,6 @@ it('reads the total from the workbook it was given: one changed amount moves it'
   expect(await run(quarter, 'as-shown.xlsx')).toEqual({ total: 400000, rows: 12, last: 31500, summed: 400000 });
   expect(await run(varied, 'one-amount-changed.xlsx')).toEqual({ total: 420000, rows: 12, last: 51500, summed: 420000 });
 });
-
 it('delivers nothing when the original itself changed while the copy was made', async () => {
   await enabled();
   const { file, before } = await input('march.xlsx');
@@ -915,7 +937,6 @@ it('requires the matching trial record even after installation', async () => {
   expect(await start(input, delivered)).toEqual({ error: 'DEMO_CHANGED' });
   expect(log).toEqual([]);
 });
-
 it('refuses to enable or run a draft that has not been tried', async () => {
   const { draftId, draft, readiness, name } = await saveDraft(fixed);
   expect(readiness).toEqual({ missing: [], trialReady: true });
@@ -926,7 +947,6 @@ it('refuses to enable or run a draft that has not been tried', async () => {
     .toEqual({ error: 'DEMO_CHANGED' });
   expect(log).toEqual([]);
 });
-
 it('refuses to enable after a trial that stopped', async () => {
   const { draftId, name } = await saveDraft(fixed);
   const { file } = await input();
@@ -935,7 +955,6 @@ it('refuses to enable after a trial that stopped', async () => {
   expect(await confirmSkillDraft(draftId)).toEqual({ success: false, error: 'DEMO_TRIAL_REQUIRED' });
   expect(await readdir(join(root, 'skills'))).not.toContain(name);
 });
-
 it('refuses to enable after the draft was edited, until it is tried again', async () => {
   const { draftId, draft } = await saveDraft(fixed);
   const { file } = await input();
@@ -947,7 +966,6 @@ it('refuses to enable after the draft was edited, until it is tried again', asyn
   expect((await trial(draftId, file)).passed).toBe(true);
   expect(await confirmSkillDraft(draftId)).toMatchObject({ success: true });
 });
-
 it('refuses to run an enabled skill whose installed steps changed', async () => {
   await enabled();
   const { file, before } = await input('march.xlsx');
@@ -961,7 +979,6 @@ it('refuses to run an enabled skill whose installed steps changed', async () => 
   expect(listed?.draft).toBeUndefined();
   await expectQuiet(file, before);
 });
-
 it.each([
   ['leaves the text of a cell to be chosen', undefined, recorded, [{ source: expect.any(String) }]],
   ['does not end by saving the copy', fixed, recorded.slice(0, 2), [{ success: true }, { copy: true }]],

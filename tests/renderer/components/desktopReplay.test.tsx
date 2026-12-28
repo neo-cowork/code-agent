@@ -290,6 +290,10 @@ it('tells which condition a desktop draft is missing', async () => {
   render(<DemoDraftEditor conversationId="c" draftId="d3" desktop onClose={() => {}} />);
   await screen.findByText('还有 1 项待选，补齐后才能试跑 · 第 1 步要写入的内容以 = 开头，请换成普通文字');
   expect(screen.getByTestId('demo-readiness').textContent).not.toContain('暂未开放');
+  cleanup();
+  shell.reply.demoRead = { draft: draft('zh', d => { d.steps[0].value!.candidate = '+85'; }) };
+  render(<DemoDraftEditor conversationId="c" draftId="d4" desktop onClose={() => {}} />);
+  await screen.findByText('还有 1 项待选，补齐后才能试跑 · 第 1 步的内容可能会被当作公式，请换成普通文字');
 });
 
 const run = (status: DemoRunState['status'], extra: Record<string, unknown> = {}): DemoRunState =>
@@ -367,6 +371,21 @@ it.each(['zh', 'en'] as const)('distinguishes isolation, open and destination fa
     await openRun(language);
     fireEvent.click(startButton(language));
     await waitFor(() => expect(text()).toContain(language === 'zh' ? zh : en));
+    cleanup();
+  }
+});
+it.each(['zh', 'en'] as const)('reports the correct stop reason in a manual run in %s', async language => {
+  for (const [verdict, zh, en] of [
+    ['unidentified', '认不出 Excel 当前显示的文件', 'cannot tell which file Excel is showing'],
+    ['touched', '副本在两步之间被改动过', 'The copy was changed between two steps'],
+    ['window', '副本窗口', 'not the front window'],
+  ] as const) {
+    shell.reply.desktopReplayRun = run('failed', { step: 2, result: { passed: false, intercepted: 0,
+      results: [ok(1), { step: 2, verdict }] } });
+    await openRun(language);
+    fireEvent.click(startButton(language));
+    await waitFor(() => expect(text()).toContain(language === 'zh' ? zh : en));
+    expect(text()).not.toContain('DEMO_');
     cleanup();
   }
 });
