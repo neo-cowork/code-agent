@@ -46,6 +46,12 @@ export type VoiceIntent = { origin?: VoiceToolCallOrigin } & (
       action: EarlyFirstStepAction;
       transcript: string;
       speakerMismatch?: boolean;
+      canFront?: () => boolean;
+    }
+  | {
+      kind: 'update_early_focus';
+      utteranceId: string;
+      transcript: string;
     }
   | {
       kind: 'retract_early_first_step';

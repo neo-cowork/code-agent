@@ -13,9 +13,24 @@ const usageKeys = Array.from(
   ([, key]) => key,
 );
 const calendarKeys = ['NSCalendarsFullAccessUsageDescription', 'NSCalendarsUsageDescription'];
+const photoPurpose = {
+  en: 'Agent Neo reads only the album or photos you specify, and only when you ask it to organize photos.',
+  'zh-Hans': '只有当你请 Agent Neo 整理照片时，它才会读取你指定的相册或照片。',
+};
 const { bundle: { resources } } = JSON.parse(readTauriFile('tauri.conf.json')) as {
   bundle: { resources: Record<string, string> };
 };
+
+it('enables both Photos library and Apple Events entitlements', () => {
+  const entitlements = readTauriFile('Entitlements.plist');
+  expect(entitlements).toMatch(/<key>com\.apple\.security\.personal-information\.photos-library<\/key>\s*<true\/>/);
+  expect(entitlements).toMatch(/<key>com\.apple\.security\.automation\.apple-events<\/key>\s*<true\/>/);
+});
+
+it('declares the Chinese Photos purpose in Info.plist', () => {
+  const purpose = basePlist.match(/<key>NSPhotoLibraryUsageDescription<\/key>\s*<string>([^<]*)<\/string>/);
+  expect(purpose?.[1]).toBe(photoPurpose['zh-Hans']);
+});
 
 describe.each([
   ['en', ['reads and adds calendar events when you ask it to check or plan your schedule',
@@ -48,6 +63,10 @@ describe.each([
       expect(fullAccess).toContain(phrase);
     }
     expect(legacy).toBe(fullAccess);
+  });
+
+  it('limits Photos reads to the specified album or photos and a request to organize them', () => {
+    expect(readLocalizedStrings().get('NSPhotoLibraryUsageDescription')).toBe(photoPurpose[locale]);
   });
 
   it('maps the translation directly into the macOS Resources directory', () => {

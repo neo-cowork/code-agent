@@ -17,6 +17,8 @@ export type DemoRunState = {
   redirected?: boolean;
   delivery?: 'sent' | 'unknown' | 'rejected';
   result?: DemoTrial;
+  /** Name of the workbook a desktop run delivered into the conversation folder. */
+  file?: string;
 };
 
 export type DemoSkill = {

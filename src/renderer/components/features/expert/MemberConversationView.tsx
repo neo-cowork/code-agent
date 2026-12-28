@@ -63,14 +63,13 @@ const LIVE_TASK_STATUSES = new Set(['queued', 'running']);
 
 type StepRender = [ToolStepStatus, { notRun?: boolean; skipped?: boolean } | undefined];
 
-/**
- * 步骤结局 → humanizeToolStep 的 status 与 renderContext：执行了但失败走 failed 词表；从未执行时 Bash 沿用
- * 既有整句（skipped），其余工具走「未执行 · 请求…」；没带结局（结果未到）= 旧词形。
- */
-function stepRender(outcome: ToolStepOutcome | undefined, isBash: boolean): StepRender {
-  if (outcome === 'notRun') return isBash ? ['completed', { skipped: true }] : ['failed', { notRun: true }];
+function stepRender(tool: string, outcome: ToolStepOutcome | undefined, working: boolean, endedWithoutCompletion: boolean): StepRender {
+  if (outcome === 'notRun') return ['completed', { skipped: true }];
   if (outcome === 'failed') return ['failed', undefined];
-  return ['completed', undefined];
+  if (outcome || isBashToolName(tool)) return ['completed', undefined];
+  return [resolveAgentActivityStepStatus({
+    step: { tool, at: 0 }, working, endedWithoutCompletion, activityIds: [],
+  }), undefined];
 }
 
 function bashStepLabel(
@@ -103,9 +102,9 @@ function bashStepLabel(
 function outcomeRuns(steps: SwarmAgentToolStep[] | undefined): Map<string, Array<ToolStepOutcome | undefined>> {
   const runs = new Map<string, Array<ToolStepOutcome | undefined>>();
   for (const step of steps ?? []) {
-    const outcome = step.status === 'failed' || step.status === 'notRun' ? step.status : undefined;
+    const outcome = step.status;
     const history = runs.get(step.tool) ?? [];
-    // undefined（完成 / 结果未到）也是一段结局，第一段要靠长度判断而不是比较 history[0]
+    // undefined（结果未到）也是一段结局，第一段要靠长度判断而不是比较 history[0]
     if (history.length === 0 || history[0] !== outcome) history.unshift(outcome);
     runs.set(step.tool, history);
   }
@@ -333,7 +332,7 @@ export const MemberConversationView: React.FC<{ sessionId: string | null }> = ({
   // 结局（失败 / 未执行）随快照带来：Bash 看 bashSteps 自己的标记，其余工具按 toolSteps 里这个工具名
   // 分成的几段各占一行（结局变了才另起一行，没读到的那次不会被之后读到的那次盖掉）；
   // 只有旧快照没有 toolSteps 时才按工具名回退。已淘汰的结局不从 tools 补回。
-  const recentActions = useMemo(() => {
+  const { recentActions, currentAction } = useMemo(() => {
     const snapshot = liveContextSnapshot ?? agent?.contextSnapshot;
     const memberWorking = member?.status === 'running';
     // 去重后的 tools 会把多条 Bash 折成一个名字；每次 Bash 的 description 随快照带来，
@@ -343,16 +342,30 @@ export const MemberConversationView: React.FC<{ sessionId: string | null }> = ({
       label: bashStepLabel(step, t, { working: memberWorking }),
     }));
     const runs = outcomeRuns(snapshot?.toolSteps);
-    const toolRow = (tool: string, key: string, outcome: ToolStepOutcome | undefined) => {
-      const [status, renderContext] = stepRender(outcome, isBashToolName(tool));
-      return { key, label: humanizeToolStep(tool, undefined, t, undefined, status, undefined, renderContext) };
+    const endedWithoutCompletion = member?.status === 'failed' || member?.status === 'cancelled';
+    const stepLabel = (tool: string, outcome: ToolStepOutcome | undefined, working: boolean) => {
+      const [status, renderContext] = stepRender(tool, outcome, working, endedWithoutCompletion);
+      return humanizeToolStep(tool, undefined, t, undefined, status, undefined, renderContext);
     };
     const tools = snapshot?.toolSteps ? [...runs.keys()].slice(-6) : snapshot?.tools ?? [];
-    return [...tools].reverse().flatMap((tool, index) => (
-      isBashToolName(tool) && bashRows.length > 0
-        ? bashRows
-        : (runs.get(tool) ?? [undefined]).map((outcome, run) => toolRow(tool, `${tool}-${index}-${run}`, outcome))
-    ));
+    const recentActions = [...tools].reverse().flatMap((tool, index) => {
+      if (isBashToolName(tool) && bashRows.length > 0) return bashRows;
+      const history = runs.get(tool);
+      // 旧快照只有去重工具名，只有置顶项代表当前动作。逐次调用则在任意位置都可能还没收到结果。
+      const working = memberWorking && (history !== undefined || index === 0);
+      return (history ?? [undefined]).map((outcome, run) => ({
+        key: `${tool}-${index}-${run}`,
+        label: stepLabel(tool, outcome, working),
+      }));
+    });
+    // 历史按工具首次出现的顺序分组。重复调用同一个工具时，置顶仍取实际最后一次调用。
+    const latest = snapshot?.toolSteps?.at(-1);
+    const currentAction = !latest
+      ? recentActions[0]?.label
+      : isBashToolName(latest.tool) && bashRows.length > 0
+        ? bashRows[0].label
+        : stepLabel(latest.tool, latest.status, memberWorking);
+    return { recentActions, currentAction };
   }, [liveContextSnapshot, agent?.contextSnapshot, member?.status, t]);
 
   // D2 运行轨迹：粗粒度生命周期事件早就落库（SwarmRunEventRecord），此前全仓零消费。
@@ -440,8 +453,7 @@ export const MemberConversationView: React.FC<{ sessionId: string | null }> = ({
     if (!member || !agent) {
       const name = plainNode ? agentNodeLabel(plainNode, t.agentRoleLabels)
         : plainTask ? backgroundTaskLabel(plainTask, t) : '';
-      // N-APPROVAL-PENDING-STATUS-COPY：审批未决亮「请求…」词形；连接器写工具与未落结局的
-      // Bash 在目标还在干活时亮「正在…」词形；终态/读类维持原词形。
+      // N-APPROVAL-PENDING-STATUS-COPY：审批未决亮「请求…」词形；未确认的文件变更随目标状态展示。
       const plainWorking = plainNode
         ? !isAgentNodeTerminalStatus(plainNode.status)
         : plainTask ? !isTaskTerminalStatus(plainTask.status) : false;
@@ -449,6 +461,7 @@ export const MemberConversationView: React.FC<{ sessionId: string | null }> = ({
       const activityStatus = resolveAgentActivityStepStatus({
         step: plainLastStep,
         working: plainWorking,
+        endedWithoutCompletion: !plainWorking && (plainNode?.status ?? plainTask?.status) !== 'completed',
         activityIds: plainNode ? [plainNode.id] : plainTask ? taskActivityIds(plainTask) : [],
         sessionId,
         permission: permissionState,
@@ -658,10 +671,10 @@ export const MemberConversationView: React.FC<{ sessionId: string | null }> = ({
           ?? agent.contextSnapshot?.guiDisclosures
           ?? snapshot?.nodes?.find((node) => node.id === viewingMemberId)?.guiDisclosures} />
         {/* 当前动作置顶高亮（S3）：最近一条动作 = 他此刻在干嘛 */}
-        {!team && recentActions.length > 0 && (
+        {!team && currentAction && (
           <section data-testid="member-current-action">
             <div className="rounded-lg border border-badge-accent/40 bg-violet-500/10 px-3 py-2 text-xs text-zinc-200">
-              {recentActions[0].label}
+              {currentAction}
             </div>
           </section>
         )}

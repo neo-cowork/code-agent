@@ -635,7 +635,8 @@ describe('inference context shrink retries', () => {
   beforeEach(() => vi.stubEnv('CODE_AGENT_MODEL_ENGINE', 'legacy'));
   afterEach(() => vi.unstubAllEnvs());
 
-  function driveOverflow() {
+  /** By default the estimate always fits, so only the provider's rejections move the level. */
+  function driveOverflow({ window = 50_000, triggerTokens = 40_000 } = {}) {
     const state = new CompressionState();
     const pipeline = new CompressionPipeline();
     const ctx = buildCtx({
@@ -674,14 +675,14 @@ describe('inference context shrink retries', () => {
       const entries = apiView.map((entry, turnIndex) =>
         ({ ...entry, originMessageId: entry.id, timestamp: 1, turnIndex })) as ContextTranscriptEntry[];
       return await projectContextRecovery(ctx, entries, { pinned: [], retained: [], excluded: [] }, {
-        contextWindowSize: 10_000,
-        autocompactTriggerTokens: 705,
+        contextWindowSize: 100_000,
+        autocompactTriggerTokens: triggerTokens,
         combinedPromptTokens: 5,
       }) as unknown as Awaited<ReturnType<typeof ctx.buildModelMessages>>;
     });
     ctx.inference = () => inference(ctx);
     const provider = vi.mocked(ctx.runtime.modelRouter.inference);
-    const overflow = new ContextLengthExceededError(5400, 5000, 'mock');
+    const overflow = new ContextLengthExceededError(window + 400, window, 'mock');
     return { ctx, provider, overflow, levels, state };
   }
 
@@ -700,6 +701,29 @@ describe('inference context shrink retries', () => {
     provider.mockRejectedValueOnce(overflow).mockResolvedValueOnce({ type: 'text', content: 'recovered again' });
     await expect(inference(ctx)).resolves.toMatchObject({ content: 'recovered again' });
     expect(levels).toEqual([undefined, 0, undefined, undefined, 0]);
+  });
+
+  it('goes straight to the first level that fits after one rejection, without sending the ones that do not', async () => {
+    const { ctx, provider, overflow, levels, state } = driveOverflow({ triggerTokens: 705 });
+    provider.mockRejectedValueOnce(overflow).mockResolvedValueOnce({ type: 'text', content: 'recovered' });
+
+    await expect(inference(ctx)).resolves.toMatchObject({ content: 'recovered' });
+    // The retry starts at level 0. Levels 0 and 1 are recounted locally and found too large.
+    expect(levels).toEqual([undefined, 0]);
+    expect(state.getCommitsByLayer('overflow-recovery').map((commit) => commit.metadata?.level)).toEqual([0, 1, 2]);
+    expect(provider).toHaveBeenCalledTimes(2);
+    expect(provider.mock.calls[1][0].map((message) => message.content)).toContain('finish the task');
+    expect(provider.mock.calls[1][0].some((message) => String(message.content).startsWith('oldest '))).toBe(false);
+  });
+
+  it('ends after one retry when that retry already used the last level', async () => {
+    const { ctx, provider, overflow, state } = driveOverflow({ triggerTokens: 705 });
+    provider.mockRejectedValue(overflow);
+
+    await expect(inference(ctx)).rejects.toMatchObject({ code: 'CONTEXT_LENGTH_EXCEEDED', retainedRounds: 2 });
+    expect(provider).toHaveBeenCalledTimes(2);
+    expect(state.getCommitsByLayer('overflow-recovery').map((commit) => commit.metadata?.level)).toEqual([0, 1, 2]);
+    expect(ctx.compressionRecovery._autoCompactPaused).toBe(true);
   });
 
   it('succeeds against the provider on the request shrunk by the last level', async () => {
@@ -723,7 +747,7 @@ describe('inference context shrink retries', () => {
     const attempt = inference(ctx);
     await expect(attempt).rejects.toThrow(getHostTurnProgress(getHostUiLocale()).contextRecoveryPaused(2));
     await expect(attempt).rejects.toMatchObject({
-      code: 'CONTEXT_LENGTH_EXCEEDED', requestedTokens: 5400, maxTokens: 5000, provider: 'mock',
+      code: 'CONTEXT_LENGTH_EXCEEDED', requestedTokens: 50_400, maxTokens: 50_000, provider: 'mock',
       // The last level keeps the "recent" and "active" rounds and drops part of the one before.
       retainedRounds: 2,
     });

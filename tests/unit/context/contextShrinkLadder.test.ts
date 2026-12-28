@@ -1,6 +1,9 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import { stepShrinkLevels } from '../../../src/host/agent/runtime/contextAssembly/compression';
+import type { ContextTranscriptEntry } from '../../../src/host/agent/runtime/contextAssembly/shared';
 import { CompressionPipeline, type PipelineConfig } from '../../../src/host/context/compressionPipeline';
 import { CompressionState } from '../../../src/host/context/compressionState';
+import { countContextTokens, type ContextShrinkOptions } from '../../../src/host/context/layers/contextShrinkLadder';
 import { applyOverflowRecovery } from '../../../src/host/context/layers/overflowRecovery';
 import type { ProjectableMessage } from '../../../src/host/context/projectionEngine';
 import { estimateTokens } from '../../../src/host/context/tokenEstimator';
@@ -62,6 +65,15 @@ async function project(transcript: ProjectableMessage[], overrides: Partial<Pipe
   return { pipeline, state, apiView };
 }
 
+type Projected = Awaited<ReturnType<typeof project>>;
+
+/** Walks up from level 0 the way request assembly and stored compaction do. */
+async function step({ pipeline, state, apiView }: Projected, options: ContextShrinkOptions, firstLevel = 0) {
+  const shrunk = await stepShrinkLevels(pipeline, state, firstLevel, options, () => apiView as ContextTranscriptEntry[]);
+  if (!shrunk) throw new Error('the walk stopped early');
+  return shrunk;
+}
+
 function expectPairsIntact(messages: ProjectableMessage[]) {
   const calls = messages.flatMap((item) => (item.toolCalls as Array<{ id: string }> | undefined) ?? []).map(({ id }) => id);
   const results = messages.flatMap((item) => typeof item.toolCallId === 'string' ? [item.toolCallId] : []);
@@ -91,30 +103,49 @@ describe('context shrink levels', () => {
       .toEqual([{ level, preserveRecentCount, maxTokensPerResult: cap, minSpanSize }]);
   });
 
-  it('steps up one level at a time and stops once the target is met', async () => {
+  it('recounts postTokens after every level and goes on only while it is over the target', async () => {
     const sizes: number[] = [];
-    for (const confirmedLevel of [0, 1, 2]) {
+    for (const level of [0, 1, 2]) {
       const { pipeline, state, apiView } = await project(longRequest());
-      sizes.push((await pipeline.handleOverflow(state, apiView, { targetTokens: 1_000_000, confirmedLevel })).totalTokens);
+      const view = await pipeline.handleOverflow(state, level, apiView, { targetTokens: 1_000_000 });
+      sizes.push(countContextTokens(view.apiView, { targetTokens: 0 }));
     }
     expect(sizes[1]).toBeLessThan(sizes[0]);
     expect(sizes[2]).toBeLessThan(sizes[1]);
 
-    for (const [targetTokens, levels] of [
-      [1_000_000, []], [sizes[0], [0]], [sizes[0] - 1, [0, 1]], [sizes[1] - 1, [0, 1, 2]],
-    ] as const) {
-      const { pipeline, state, apiView } = await project(longRequest());
-      const shrunk = await pipeline.handleOverflow(state, apiView, { targetTokens });
-      expect(shrunk.levels).toEqual(levels);
-      expect(shrunk.shouldPause).toBe(false);
-      expect(shrunk.totalTokens).toBeLessThanOrEqual(targetTokens);
-      expect(state.getCommitsByLayer('overflow-recovery').map((commit) => commit.metadata?.level)).toEqual(levels);
+    // The same comparison decides for a local estimate and for a provider rejection.
+    for (const providerRejected of [false, true]) {
+      for (const [targetTokens, firstLevel, levels] of [
+        [sizes[0], 0, [0]], [sizes[0] - 1, 0, [0, 1]], [sizes[1], 0, [0, 1]], [sizes[1] - 1, 0, [0, 1, 2]],
+        // A second rejection starts one level higher and still checks each level.
+        [sizes[1], 1, [1]], [sizes[1] - 1, 1, [1, 2]],
+      ] as const) {
+        const projected = await project(longRequest());
+        const shrunk = await step(projected, { targetTokens, providerRejected }, firstLevel);
+        expect(shrunk.levels).toEqual(levels);
+        expect(shrunk.overTarget).toBe(false);
+        expect(shrunk.postTokens).toBe(countContextTokens(shrunk.apiView, { targetTokens }));
+        expect(shrunk.postTokens).toBeLessThanOrEqual(targetTokens);
+        expect(projected.state.getCommitsByLayer('overflow-recovery').map((commit) => commit.metadata?.level)).toEqual(levels);
+      }
     }
+  });
+
+  it('compares the history each level is given, and stops when there is none', async () => {
+    const { pipeline, state, apiView } = await project(longRequest());
+    // Stored compaction hands over a shorter history at level 1.
+    const historyAt = vi.fn((level: number) => (level === 0 ? apiView : apiView.slice(-3)) as ContextTranscriptEntry[]);
+    const targetTokens = countContextTokens(apiView.slice(-3), { targetTokens: 0 });
+    await expect(stepShrinkLevels(pipeline, state, 0, { targetTokens }, historyAt)).resolves.toMatchObject({ levels: [0, 1] });
+    expect(historyAt.mock.calls).toEqual([[0], [1]]);
+
+    await expect(stepShrinkLevels(pipeline, state, 0, { targetTokens: 1 }, (level) =>
+      level === 0 ? apiView as ContextTranscriptEntry[] : undefined)).resolves.toBeUndefined();
   });
 
   it('caps an old observation first and preserves its call and the fresh pair', async () => {
     const { pipeline, state, apiView } = await project(history());
-    const after = await pipeline.handleOverflow(state, apiView, { confirmedLevel: 0, targetTokens: 1 });
+    const after = await pipeline.handleOverflow(state, 0, apiView, { targetTokens: 1 });
 
     const shortened = after.apiView.find((item) => item.id === 'result');
     expect(shortened).toMatchObject({ toolCallId: 'completed', content: expect.stringContaining('north region') });
@@ -133,21 +164,22 @@ describe('context shrink levels', () => {
   });
 
   it('compacts older rounds, then drops the oldest history outside the last three messages', async () => {
-    const { pipeline, state, apiView } = await project(history());
-    const compacted = await pipeline.handleOverflow(state, apiView, { targetTokens: 1, confirmedLevel: 1 });
+    const projected = await project(history());
+    const { pipeline, state, apiView } = projected;
+    const compacted = await pipeline.handleOverflow(state, 1, apiView, { targetTokens: 1 });
     // The last six messages start inside the middle round, so only level 2 may shorten it.
     expect(compacted.apiView.map((item) => item.id)).toEqual(apiView.map((item) => item.id));
 
-    const dropped = await pipeline.handleOverflow(state, apiView, { targetTokens: 1 });
+    const dropped = await step(projected, { targetTokens: 1 });
     expect(dropped.levels).toEqual([0, 1, 2]);
-    expect(dropped.shouldPause).toBe(true);
+    expect(dropped.overTarget).toBe(true);
     expect(dropped.apiView).toEqual([apiView[0], ...apiView.slice(-3)]);
     expect(apiView).toHaveLength(history().length);
 
     const roomy = history();
     roomy.splice(6, 0, message('later', 'user'), message('later-reply', 'assistant'));
     const next = await project(roomy);
-    const excerpted = await next.pipeline.handleOverflow(next.state, next.apiView, { targetTokens: 1, confirmedLevel: 1 });
+    const excerpted = await next.pipeline.handleOverflow(next.state, 1, next.apiView, { targetTokens: 1 });
     expect(excerpted.apiView.map((item) => item.id))
       .toEqual(['system', 'oldest', 'middle', 'later', 'later-reply', 'recent', 'active', 'active-call', 'fresh']);
     expect(excerpted.apiView[2].content).toContain('[Earlier turn excerpt] middle');
@@ -158,15 +190,13 @@ describe('context shrink levels', () => {
     transcript[4] = { ...transcript[4], preserveObservation: true, evidenceKind: 'file_read' };
     transcript.splice(2, 0, call('cross-call', 'cross'));
     transcript.splice(4, 0, result('cross-result', 'cross', output(3000)));
-    const { pipeline, state, apiView } = await project(transcript, {
+    const projected = await project(transcript, {
       protectedToolResultPredicate: (item) => item.preserveObservation === true,
     });
-    const shrunk = await pipeline.handleOverflow(state, apiView, {
-      targetTokens: 5, protectedMessageIds: new Set(['recent']),
-    });
+    const shrunk = await step(projected, { targetTokens: 5, protectedMessageIds: new Set(['recent']) });
 
     expect(shrunk.levels).toEqual([0, 1, 2]);
-    expect(shrunk.shouldPause).toBe(true);
+    expect(shrunk.overTarget).toBe(true);
     const required = new Set(['system', 'cross-call', 'middle', 'cross-result', 'call', 'result',
       'recent', 'active', 'active-call', 'fresh']);
     expect(shrunk.apiView.filter((item) => required.has(item.id)))
@@ -176,10 +206,11 @@ describe('context shrink levels', () => {
   it('removes completed exchanges in a long active request while preserving pending calls', async () => {
     const transcript = longRequest();
     transcript.push(call('active-call', 'new', 'pending'), result('fresh', 'new', output(300)));
-    const { pipeline, state, apiView } = await project(transcript);
-    const shrunk = await pipeline.handleOverflow(state, apiView, { targetTokens: 450 });
+    const projected = await project(transcript);
+    const { apiView } = projected;
+    const shrunk = await step(projected, { targetTokens: 450 });
 
-    expect(shrunk.shouldPause).toBe(false);
+    expect(shrunk.overTarget).toBe(false);
     expect(shrunk.apiView).toEqual([...apiView.slice(0, 2), ...apiView.slice(-3)]);
     expect(shrunk.retainedRounds).toBe(1);
   });
@@ -241,8 +272,8 @@ describe('context shrink levels', () => {
 
   it('counts only the newest rounds that are still complete', async () => {
     const { pipeline, state, apiView } = await project(history());
-    const at = async (confirmedLevel: number) =>
-      (await pipeline.handleOverflow(state, apiView, { targetTokens: 1, confirmedLevel })).retainedRounds;
+    const at = async (level: number) =>
+      (await pipeline.handleOverflow(state, level, apiView, { targetTokens: 1 })).retainedRounds;
     // Four rounds: oldest, middle, recent, active. The last level drops oldest, middle and recent.
     expect(await at(0)).toBe(4);
     expect(await at(1)).toBe(4);

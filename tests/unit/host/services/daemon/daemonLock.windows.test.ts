@@ -1,12 +1,9 @@
 // ============================================================================
 // daemonLock win32 半边单测（N-RESIDENT-HOST-SHELL-WIN-ATTACH · LOGIC half）。
-//   - WEB_DAEMON.WINDOWS_LOCK_ENABLED 被 vi.mock 翻成 true（真常量保持 false，
-//     翻转动作归 WIN-ATTACH-REALDEVICE；开关关闭期间的行为由 daemonLock.test.ts
-//     的「win32：不取锁也不执行锁」组钉住）。
+//   - 使用生产默认值。显式关闭的分支在 daemonLock.test.ts。
 //   - 身份源走 PowerShell CIM 探针：child_process 只 mock execFileSync（daemonLock
 //     唯一的子进程调用），spawn 透传真实现（造死 pid 用）。
-//   - 夹具是文档口径的 PowerShell 输出形状（'o' 档 ISO-8601 + 空格 + CommandLine），
-//     不是真机抓取——REALDEVICE 在真 Windows 机上复验。
+//   - 覆盖真实托管探针 51925470602 与 51925474879。
 // 驱动面只用公开入口（acquire/inspect/release），解析器与探针脚本经它们被咬合。
 // ============================================================================
 
@@ -29,14 +26,6 @@ vi.mock('child_process', async (importOriginal) => {
     ...actual,
     // daemonLock 唯一的子进程调用；测试里按用例喂 PowerShell 探针夹具
     execFileSync: vi.fn<(file: string, args: readonly string[]) => string>(),
-  };
-});
-
-vi.mock('../../../../../src/shared/constants/webServer', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('../../../../../src/shared/constants/webServer')>();
-  return {
-    ...actual,
-    WEB_DAEMON: { ...actual.WEB_DAEMON, WINDOWS_LOCK_ENABLED: true },
   };
 });
 
@@ -97,7 +86,33 @@ afterEach(() => {
 describe('win32 + WINDOWS_LOCK_ENABLED=true：锁生效，身份源是 PowerShell 探针', () => {
   beforeEach(() => stubProbe());
 
-  it('isDaemonLockSupported：win32 为真（开关翻开后的判据）', () => {
+  it.each([
+    ['2026-12-26T09:13:21.4104140Z', String.raw`"D:\a\_temp\AgentNeo-中文路径-baseline\dist\bundled-node\node.exe" D:\a\_temp\AgentNeo-中文路径-baseline\dist\web\webServer.cjs`],
+    ['2026-12-26T09:16:48.1024710Z', String.raw`"C:\测试 目录\Agent Neo\dist\bundled-node\node.exe" "C:\测试 目录\Agent Neo\dist\web\webServer.cjs"`],
+  ])('hosted CIM %s preserves the command and timestamp with CRLF', (startTime, command) => {
+    const restore = stubWin32();
+    const lower = vi.spyOn(String.prototype, 'toLowerCase');
+    try {
+      stubProbe(startTime + ' ' + command + '\r\n');
+      expect(inspectDaemonPid({ pid: process.pid, startTime })).toBe('owned');
+      expect(lower.mock.contexts.map(String)).toContain(command);
+    } finally {
+      lower.mockRestore();
+      restore();
+    }
+  });
+
+  it.each(['darwin', 'linux', 'win32'])('default lock enabled on %s', platform => {
+    const original = process.platform;
+    try {
+      Object.defineProperty(process, 'platform', { value: platform, configurable: true });
+      expect(isDaemonLockSupported()).toBe(true);
+    } finally {
+      Object.defineProperty(process, 'platform', { value: original, configurable: true });
+    }
+  });
+
+  it('isDaemonLockSupported：win32 为真（生产默认）', () => {
     const restore = stubWin32();
     try {
       expect(isDaemonLockSupported()).toBe(true);
@@ -261,6 +276,44 @@ describe('win32 + WINDOWS_LOCK_ENABLED=true：acquire / release 走锁语义', (
       stubProbe(`${WIN_TS} C:\\Windows\\System32\\svchost.exe`);
       writePidRecord(dataDir, process.pid, WIN_TS);
       expect(acquireDaemonLock(dataDir, 999)).toEqual({ acquired: true, pid: 999 });
+    } finally {
+      restore();
+    }
+  });
+
+  it('redacted CIM command with a different creation time proves PID reuse', () => {
+    const dataDir = makeTempDir();
+    const restore = stubWin32();
+    const old = WIN_TS.replace('4567Z', '4566Z');
+    try {
+      writePidRecord(dataDir, process.pid, old);
+      stubProbe(WIN_TS + ' \r\n');
+      expect(inspectDaemonPid({ pid: process.pid, startTime: old })).toBe('foreign');
+      vi.mocked(execFileSync).mockReturnValueOnce(WIN_TS + ' \r\n').mockReturnValue(WIN_NODE_LINE);
+      expect(acquireDaemonLock(dataDir, 888)).toEqual({ acquired: true, pid: 888 });
+      expect(JSON.parse(fs.readFileSync(path.join(dataDir, 'daemon.pid'), 'utf8')))
+        .toEqual({ pid: 888, startTime: WIN_TS });
+    } finally {
+      restore();
+    }
+  });
+
+  it.each([
+    [WIN_TS, WIN_TS],
+    [null, WIN_TS],
+    ['invalid', WIN_TS],
+    [WIN_TS, '2026-02-30T08:15:42.1234567Z'],
+    [WIN_TS, '2026-10-23T08:15:42Z'],
+  ])('redacted CIM command cannot establish ownership or reuse with %s / %s', (startTime, observed) => {
+    const dataDir = makeTempDir();
+    const restore = stubWin32();
+    try {
+      const record = { pid: process.pid, startTime };
+      writePidRecord(dataDir, record.pid, startTime);
+      stubProbe(observed + ' \r\n');
+      expect(inspectDaemonPid(record)).toBe('unknown');
+      expect(acquireDaemonLock(dataDir, 888)).toEqual({ acquired: false, existingPid: record.pid });
+      expect(JSON.parse(fs.readFileSync(path.join(dataDir, 'daemon.pid'), 'utf8'))).toEqual(record);
     } finally {
       restore();
     }

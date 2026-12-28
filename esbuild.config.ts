@@ -379,9 +379,6 @@ async function build(target: BuildTarget): Promise<void> {
     entryPoints: [target.entry],
     define: {
       __NEO_PROMPT_VERSION__: JSON.stringify(resolvePromptVersion(process.cwd(), loadPromptChangePaths(process.cwd()).versionFile)),
-      NEO_WINDOWS_REALRUN_ATTACH_BUILD: JSON.stringify(
-        target.entry === 'src/web/webServer.ts' && process.env.NEO_WINDOWS_TEST_FEATURE === 'windows-realrun-attach',
-      ),
     },
     outfile: target.outfile,
     bundle: true,
