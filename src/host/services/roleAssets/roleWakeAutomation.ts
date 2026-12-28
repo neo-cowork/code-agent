@@ -1,4 +1,4 @@
-import { withMaterialReadTracking } from './roleMaterialPrivacy';
+import { usedMaterialsDuringWake, withMaterialReadTracking } from './roleMaterialPrivacy';
 import { roleWakeWriteBackContext } from './roleWakeWriteBackContext';
 import { captureLoopOwnerStamp } from '../../loop/loopOwnership';
 import type { RoleWakeResult, RoleWakeTrigger } from '../../../shared/contract/roleAssets';
@@ -56,15 +56,24 @@ export async function withRoleWakeAutomation(input: {
   } catch (error) {
     logger.warn('Role wake automation creation feedback failed', { sessionId: input.sessionId, error: String(error) });
   }
+  let fromRoleMaterials = false;
   const recordEvent = async (event: RecordAutomationEventInput) => {
     try {
-      await service.recordEvent(event);
+      // The report lands in the source conversation, whose own calls show no material read.
+      await service.recordEvent(fromRoleMaterials
+        ? { ...event, configPatch: { ...event.configPatch, fromRoleMaterials } } : event);
     } catch (error) {
       logger.warn('Role wake automation result feedback failed', { sessionId: input.sessionId, error: String(error) });
     }
   };
   try {
-    const runTracked = () => withMaterialReadTracking(input.sessionId, !!input.resuming, run);
+    const runTracked = () => withMaterialReadTracking(input.sessionId, !!input.resuming, async () => {
+      try {
+        return await run();
+      } finally {
+        fromRoleMaterials = usedMaterialsDuringWake();
+      }
+    });
     const result = input.recovery?.firstWeekCheckin
       ? await roleWakeWriteBackContext.run({ roleId: input.roleId, sessionId: input.sessionId, kind: 'firstWeekProposal' }, runTracked)
       : await runTracked();

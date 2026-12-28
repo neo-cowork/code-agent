@@ -17,5 +17,5 @@ Two model-visible messages help the same task recover. Observed runs lost facts 
 
 Material text stays in the role's own conversation. Shared records and shared collectors no longer copy it.
 
-- For a role, `History` and `EpisodicRecall` skip every other conversation in which a role read its materials. `SessionManager` `get` and `read` refuse such a conversation. The current conversation, chats without a role and the user's own search keep the full history. Shared memory and skill consolidation never use these conversations as evidence.
+- For a role, `History` and `EpisodicRecall` skip every other conversation in which a role read its materials. `SessionManager` `get` and `read` refuse such a conversation, and leave a wake report that is based on materials out of the conversation it was delivered to. The current conversation, chats without a role and the user's own search keep the full history. Shared memory and skill consolidation never use these conversations as evidence.
 - A shortened `MemoryRead` result is no longer saved as an archive file. Its notice tells the model to call `MemoryRead` again with the same arguments, which also respects a deletion made in the meantime.

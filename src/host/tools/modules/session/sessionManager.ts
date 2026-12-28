@@ -183,6 +183,12 @@ function withheldFromRole(ctx: ToolContext, sessionId: string, messages: readonl
   };
 }
 
+/** A wake that read materials reports into the conversation it came from. A role elsewhere gets the rest of that one. */
+function withoutMaterialReports(ctx: ToolContext, sessionId: string, messages: Message[]): Message[] {
+  if (!ctx.subagent?.agentRole || sessionId === ctx.sessionId) return messages;
+  return messages.filter((message) => message.metadata?.automation?.fromRoleMaterials !== true);
+}
+
 async function executeGet(args: Record<string, unknown>, ctx: ToolContext): Promise<ToolResult<string>> {
   const sessionId = asTrimmedString(args.sessionId);
   if (!sessionId) {
@@ -199,7 +205,7 @@ async function executeGet(args: Record<string, unknown>, ctx: ToolContext): Prom
     const messages = await sessionManager.getMessages(sessionId);
     const withheld = withheldFromRole(ctx, sessionId, messages);
     if (withheld) return withheld;
-    const reference = await resolveSessionReference(session, messages);
+    const reference = await resolveSessionReference(session, withoutMaterialReports(ctx, sessionId, messages));
     return {
       ok: true,
       output: reference.output,
@@ -275,7 +281,7 @@ async function executeRead(args: Record<string, unknown>, ctx: ToolContext): Pro
   const stored = await sessionManager.getMessages(sessionId);
   const withheld = withheldFromRole(ctx, sessionId, stored);
   if (withheld) return withheld;
-  const messages = stored
+  const messages = withoutMaterialReports(ctx, sessionId, stored)
     .filter((message) => !isGoalNoticeMessage(message) && !isEnvAssistNoticeMessage(message));
   const totalMessages = messages.length;
   const requestedStart = recentArg

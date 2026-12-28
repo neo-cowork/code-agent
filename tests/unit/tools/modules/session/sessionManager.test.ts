@@ -417,6 +417,32 @@ describe('SessionManager dispatch', () => {
     expect(allowAll).not.toHaveBeenCalled();
   });
 
+  it('get and read leave a wake report based on role materials out for a role in another conversation', async () => {
+    const session = makeSession({ id: 'source-session', title: 'Willow' });
+    const automation = {
+      automationId: 'wake', automationType: 'role_wake' as const, event: 'completed' as const, sourceSessionId: session.id, fromRoleMaterials: true,
+    };
+    mocks.sessionManager.getSession.mockResolvedValue(session);
+    mocks.sessionManager.getMessages.mockResolvedValue([
+      { id: 'm1', role: 'user', content: 'Plan the Willow handover', timestamp: 1 },
+      { id: 'm2', role: 'assistant', content: 'Dock Cedar-731', timestamp: 2, isMeta: true, metadata: { automation } },
+      { id: 'm3', role: 'user', content: 'Thanks', timestamp: 3 },
+    ] satisfies Message[]);
+    const handler = await sessionManagerModule.createHandler();
+    for (const action of ['get', 'read']) {
+      const open = async (ctx: ToolContext) => {
+        const result = await handler.execute({ action, sessionId: session.id }, ctx, allowAll);
+        return result.ok ? String(result.output) : '';
+      };
+      const other = await open(makeCtx({ subagent: { agentRole: '岸桥' } }));
+      expect(other).toMatch(/Plan the Willow handover[\s\S]*Thanks/);
+      expect(other).not.toContain('Cedar-731');
+      for (const ctx of [makeCtx(), makeCtx({ sessionId: session.id, subagent: { agentRole: '岸桥' } })]) {
+        expect(await open(ctx)).toContain('Cedar-731');
+      }
+    }
+  });
+
   it('get and read withhold a conversation with role material reads from every role but keep it for its own chat and the user', async () => {
     const session = makeSession({ id: 'owner-session', title: 'Willow' });
     const messages: Message[] = [

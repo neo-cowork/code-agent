@@ -245,6 +245,8 @@ export interface SessionAutomationMessageMetadata {
   rationale?: string;
   evidence?: string;
   rationaleMissing?: boolean;
+  /** The role read its background materials for this report. The user sees it; roles in other conversations do not get it. */
+  fromRoleMaterials?: boolean;
 }
 
 export interface UpsertSessionAutomationInput {

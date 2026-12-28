@@ -805,6 +805,7 @@ export class SessionAutomationService {
             ...(evidence ? { evidence } : {}),
             rationaleMissing: rationaleMissing || !rationale,
           } : {}),
+          ...(config.fromRoleMaterials === true ? { fromRoleMaterials: true } : {}),
         },
       },
     };
