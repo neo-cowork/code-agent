@@ -161,7 +161,8 @@ outlives a deleted material. The full call stays in the role's own conversation.
 
 `AuditLogger.log()` applies this itself (`roleTextScope.ts`, `roleAuditEntry.ts`), so a new caller needs no extra step.
 The two log files, `completion-summaries.jsonl`, the run traces in `traces/` and a policy file's own audit log follow the
-same rule at their own writers.
+same rule at their own writers. In a log line the host's sentence stops at the first value it repeats, such as a link, a
+quoted text or an error message, and its data keeps identifiers, codes, numbers and existing paths only.
 
 ---
 

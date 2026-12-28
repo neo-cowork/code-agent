@@ -31,6 +31,12 @@ export function markRoleText(): void {
   for (let scope = scopes.getStore(); scope; scope = scope.outer) scope.carriesRoleText = true;
 }
 
+/** For handlers of later events, such as a page that finishes loading: they count as the work that set them up. */
+export function inThisRoleText<A extends unknown[]>(handle: (...args: A) => void): (...args: A) => void {
+  const scope = scopes.getStore();
+  return (...args) => (scope ? scopes.run(scope, handle, ...args) : handle(...args));
+}
+
 export function carriesRoleText(): boolean {
   return scopes.getStore()?.carriesRoleText === true;
 }
@@ -51,26 +57,43 @@ export function sharedReason(value: string): string {
 }
 
 export const PATH_FIELDS = new Set(['cwd', 'file_path', 'filePath', 'path', 'working_directory']);
-/** Log fields that hold what a model wrote. Identifiers, codes, names, counts and timings stay. */
+/** Log fields that hold what a model wrote. They are left out whole, even when the text looks like a code. */
 const MODEL_TEXT_FIELDS = new Set([
   'args', 'arguments', 'command', 'commandSummary', 'content', 'from', 'input', 'output', 'params', 'pattern', 'preview',
-  'query', 'rawArguments', 'url', 'validationIssues',
+  'prompt', 'query', 'rawArguments', 'text', 'title', 'url', 'validationIssues',
 ]);
+/** Identifiers and the host's own names, which may mix letters, digits and spaces. */
+const NAMING_FIELD = /^(?:ids?|model|tools?|version)$|(?:I[dD]s?|Model|Tools?|Version|(?:agent|error|role|server|[tT]ool)Name)$/;
+/** A code such as completed, sandboxed_command or ENOENT. */
+const CODE = /^[A-Za-z]+(?:[_-][A-Za-z]+)*$/;
+/** Where a log sentence starts to repeat a value: a link, path, quote or mixed number, or anything after a colon but one plain word. */
+const VALUE_START = /https?:\/\/|["“'‘`「《]|[:：=](?! ?(?:[A-Za-z]+(?:[_-][A-Za-z]+)*)?$)|(?<![\w/])~?\/\w|[A-Za-z]-?\d|\d(?!ms\b|s\b|x\b)[A-Za-z]/;
 
-/** Log data as it may reach a shared file. */
-export function sharedLogData<T>(data: T): T {
-  if (!carriesRoleText() || !data || typeof data !== 'object' || Array.isArray(data) || data instanceof Error) return data;
-  return Object.fromEntries(Object.entries(data).map(([key, value]) => {
-    if (MODEL_TEXT_FIELDS.has(key) && value !== null && ['string', 'object'].includes(typeof value)) {
-      return [key, omittedRoleText(typeof value === 'string' ? value : JSON.stringify(value))];
-    }
-    if (typeof value !== 'string') return [key, value];
-    if (PATH_FIELDS.has(key)) return [key, sharedPath(value)];
-    return [key, key === 'reason' ? sharedReason(value) : value];
-  })) as T;
+/** Log data as it may reach a shared file. Text that is not known to be harmless is left out, so a new field needs no rule. */
+function sharedLogValue(value: unknown, key: string, seen: Set<object>): unknown {
+  if (typeof value === 'string') {
+    if (key === 'stack') return value.split('\n').filter((line) => /^\s+at /.test(line)).join('\n');
+    if (MODEL_TEXT_FIELDS.has(key)) return omittedRoleText(value);
+    if (key === 'reason') return sharedLogMessage(value);
+    if (PATH_FIELDS.has(key) || /^~?\//.test(value)) return sharedPath(value);
+    return !value || NAMING_FIELD.test(key) || CODE.test(value) ? value : omittedRoleText(value);
+  }
+  if (!value || typeof value !== 'object' || value instanceof Date) return value;
+  if (MODEL_TEXT_FIELDS.has(key)) return `[role conversation text omitted: ${Object.keys(value).length} fields]`;
+  if (seen.has(value)) return '[Circular]';
+  const inside = new Set(seen).add(value);
+  if (Array.isArray(value)) return value.map((item) => sharedLogValue(item, key, inside));
+  const fields = value instanceof Error
+    ? { name: value.name, code: (value as { code?: unknown }).code, stack: value.stack } : value;
+  return Object.fromEntries(Object.entries(fields).map(([name, field]) => [name, sharedLogValue(field, name, inside)]));
 }
 
-/** An error message as it may reach a shared file: tools and parsers quote their input in it. */
-export function sharedErrorText(message: string): string {
-  return carriesRoleText() ? omittedRoleText(message) : message;
+export function sharedLogData<T>(data: T): T {
+  return carriesRoleText() ? sharedLogValue(data, '', new Set()) as T : data;
+}
+
+/** The host's own sentence of a log line, up to the first value it repeats: tools and parsers quote their input in errors. */
+export function sharedLogMessage(message: string): string {
+  const start = carriesRoleText() ? message.search(VALUE_START) : -1;
+  return start < 0 ? message : message.slice(0, start) + omittedRoleText(message.slice(start));
 }

@@ -91,6 +91,7 @@ import {
   writeBrowserClipboard,
   type BrowserPendingDialog,
 } from './browser/browserSurfaceInteractions';
+import { inThisRoleText } from '../../security/roleTextScope';
 import { captureJevPageFromTab, type JevCapturedSnapshot } from './browser/jevBrowserSnapshotPrep';
 import { JEV_MAX_INTERACTIVE_ELEMENTS } from './browser/domSnapshotParser';
 import {
@@ -474,14 +475,15 @@ export class BrowserService implements Disposable {
     this.tabs.set(tabId, tab);
     this.activeTabId = tabId;
 
+    const log = inThisRoleText((level: 'INFO' | 'WARN' | 'ERROR' | 'DEBUG', message: string) => this.logger.log(level, message));
     page.on('load', async () => {
       try {
         await this.refreshTabMetadata(tab);
-        this.logger.log('DEBUG', `Page loaded: ${summarizeBrowserUrlForLog(tab.url)} - "${tab.title}"`);
+        log('DEBUG', `Page loaded: ${summarizeBrowserUrlForLog(tab.url)} - "${tab.title}"`);
         this.emitSessionChanged('page_load');
       } catch (error) {
         // 有机跳转（表单提交/点击链）依赖这条路径回写地址栏/历史；失败不能静默丢广播
-        this.logger.log('WARN', `Page load metadata refresh failed: ${error}`);
+        log('WARN', `Page load metadata refresh failed: ${error}`);
         try {
           tab.url = tab.page.url();
           this.emitSessionChanged('page_load');
@@ -500,13 +502,13 @@ export class BrowserService implements Disposable {
         await this.refreshTabMetadata(tab);
         this.emitSessionChanged('page_load');
       } catch (error) {
-        this.logger.log('WARN', `Frame navigated metadata refresh failed: ${error}`);
+        log('WARN', `Frame navigated metadata refresh failed: ${error}`);
       }
     });
 
     page.on('dialog', (dialog) => {
       this.pendingDialogs.set(tabId, { dialog, openedAtMs: Date.now() });
-      this.logger.log('WARN', `Browser dialog paused for explicit handling (${dialog.type()})`);
+      log('WARN', `Browser dialog paused for explicit handling (${dialog.type()})`);
       this.emitSessionChanged('dialog');
     });
     page.on('close', () => this.pendingDialogs.delete(tabId));
@@ -516,9 +518,9 @@ export class BrowserService implements Disposable {
         const entry = `[${tabId}] ${msg.text()}`;
         this.consoleErrors.push(entry);
         this.consoleErrors = this.consoleErrors.slice(-50);
-        this.logger.log('ERROR', `[Page Console] ${entry}`);
+        log('ERROR', `[Page Console] ${entry}`);
       } else if (msg.type() === 'warning') {
-        this.logger.log('WARN', `[Page Console] ${msg.text()}`);
+        log('WARN', `[Page Console] ${msg.text()}`);
       }
     });
 
@@ -526,7 +528,7 @@ export class BrowserService implements Disposable {
       const entry = `[${tabId}] ${summarizeBrowserUrlForLog(request.url())} ${request.failure()?.errorText || 'request failed'}`;
       this.networkFailures.push(entry);
       this.networkFailures = this.networkFailures.slice(-50);
-      this.logger.log('WARN', `[Page Request Failed] ${entry}`);
+      log('WARN', `[Page Request Failed] ${entry}`);
     });
 
     page.on('response', (response) => {
@@ -534,7 +536,7 @@ export class BrowserService implements Disposable {
         const entry = `[${tabId}] ${response.status()} ${summarizeBrowserUrlForLog(response.url())}`;
         this.networkFailures.push(entry);
         this.networkFailures = this.networkFailures.slice(-50);
-        this.logger.log('WARN', `[Page Response] ${entry}`);
+        log('WARN', `[Page Response] ${entry}`);
       }
     });
 

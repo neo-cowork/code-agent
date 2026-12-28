@@ -132,7 +132,7 @@ import { attachEnvBlockedToolBatchOrigin, wasEnvBlockedSiblingWithdrawn } from '
 import { annotateToolExecution, beginApprovalWait, endApprovalWait, getApprovalWaitMs, reportUndeclaredToolParams, requestPermissionWithTelemetry } from './toolExecutionTelemetry';
 import type { ToolLedgerOrigin } from '../../shared/constants/toolLedger';
 import { recordCachedToolReplay } from './cachedToolReplay';
-import { carriesRoleText, withRoleText } from '../security/roleTextScope';
+import { withRoleText } from '../security/roleTextScope';
 import { createToolExecutionLedger } from './toolExecutionLedger';
 import { classifyToolReplaySafety } from './toolReplaySafety';
 import { type ExecutionTopology } from '../permissions';
@@ -3406,8 +3406,7 @@ export class ToolExecutor {
         throw error;
       }
       const duration = Date.now() - startTime;
-      const loggedError = carriesRoleText() ? { errorName: error instanceof Error ? error.name : typeof error } : error;
-      logger.error('Tool threw error', loggedError, { toolName: executionToolName });
+      logger.error('Tool threw error', error, { toolName: executionToolName });
       executionLedger.complete('error', error instanceof Error ? error.message : 'Unknown error');
 
       // Audit logging for errors

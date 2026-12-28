@@ -18,7 +18,6 @@ import {
 import { classifyExecutionPhase } from '../../tools/executionPhase';
 import { createLogger } from '../../services/infra/logger';
 import { logCollector } from '../../mcp/logCollector.js';
-import { sharedErrorText } from '../../security/roleTextScope';
 import { DELIVERY_CRITIC, MODEL_MAX_TOKENS, STOP_HOOK, getModelMaxOutputTokens } from '../../../shared/constants';
 import { runDeliveryCritic } from '../deliveryCritic';
 import { applyDeliverableCloseGates } from './artifactRenderReview';
@@ -879,7 +878,7 @@ export class MessageProcessor {
           duration: r.duration,
         });
       } else {
-        logCollector.tool('ERROR', `Tool result: failed - ${sharedErrorText(String(safeResult.error))}`, { toolCallId: r.toolCallId, phase });
+        logCollector.tool('ERROR', `Tool result: failed - ${safeResult.error}`, { toolCallId: r.toolCallId, phase });
       }
     });
 

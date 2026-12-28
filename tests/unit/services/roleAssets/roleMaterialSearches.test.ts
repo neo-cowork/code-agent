@@ -1,6 +1,7 @@
 // A role reads a private number from its PDF and then uses it: as a search text, a command argument, a file name, a link.
 // Every such call goes through the real tool executor. The shared audit and log files must keep the calls, not the number.
 import { execFileSync } from 'node:child_process';
+import { EventEmitter } from 'node:events';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import PDFDocument from 'pdfkit';
@@ -215,22 +216,65 @@ describe('a role uses a private number from its material', () => {
   it('keeps the number out of both log files and leaves an ordinary chat’s lines whole', async () => {
     const { createLogger } = await import('../../../../src/host/services/infra/logger');
     const logger = createLogger('RoleSearches');
-    const line = (command: string) => {
-      logger.warn('High-risk command detected', { command, flags: ['network'] });
-      logCollector.tool('INFO', 'Tool call: Bash', { toolId: 'call-1', phase: 'execute', args: { command } });
+    const link = `https://example.org/dispatch/${dock}`;
+    const line = (words: string, url: string) => {
+      const failed = Object.assign(new Error(`Command failed: rg ${words}\n${words}: No such file`), { code: 'ENOENT' });
+      logger.warn('High-risk command detected', { command: words, flags: ['network'] });
+      // Host code puts a call's words into sentences, errors, nested fields and fields nobody listed.
+      logger.warn(`Failed to fetch ${url}: ${words}`, failed);
+      logger.error('Tool threw error', failed, { toolName: 'Grep', count: 3 });
+      logger.info(`Skip file ${path.join(repo, `${words}.md`)}`, words, [words], { details: { summary: words, status: 'not_found', model: 'flash-1.5' } });
+      logCollector.tool('INFO', 'Tool call: Bash', { toolId: 'call-1', phase: 'execute', args: { command: words } });
+      logCollector.tool('ERROR', `Tool result: failed - ${words}`, { toolCallId: 'call-1', path: path.join(repo, 'manifest.csv') });
     };
-    withRoleText({ byRole: true }, () => line(`grep ${dock} manifest.csv`));
-    line('grep Birch-204 manifest.csv');
-
-    const collected = logCollector.getLogs('tool', 2);
-    expect(collected[0].metadata).toMatchObject({ toolId: 'call-1', phase: 'execute', args: expect.stringContaining('omitted') });
-    expect(collected[1].metadata).toMatchObject({ args: { command: 'grep Birch-204 manifest.csv' } });
+    withRoleText({ byRole: true }, () => line(dock, link));
+    line('Birch-204', 'https://example.org/ordinary');
+    const [call1, result1, call2, result2] = logCollector.getLogs('tool', 4);
     const file = path.join(dataDir, 'logs', `code-agent-${day()}.log`);
-    await vi.waitFor(async () => expect(await fs.readFile(file, 'utf8')).toContain('grep Birch-204 manifest.csv'));
-    const text = await fs.readFile(file, 'utf8');
-    expect(text).toMatch(/High-risk command detected.*omitted.*network/);
-    // Everything the calls above logged is in this file too.
-    expect(text).not.toContain(dock);
+    const all = await vi.waitFor(async () => {
+      const written = (await fs.readFile(file, 'utf8')).split('\n').filter((entry) => entry.includes('"RoleSearches"'));
+      expect(written).toHaveLength(8);
+      return written;
+    });
+
+    expect(call1).toMatchObject({ message: 'Tool call: Bash', metadata: { toolId: 'call-1', phase: 'execute', args: expect.stringContaining('omitted') } });
+    expect(result1).toMatchObject({ message: expect.stringMatching(/^Tool result.*omitted/), metadata: { toolCallId: 'call-1', path: path.join(repo, 'manifest.csv') } });
+    expect(call2.metadata).toMatchObject({ args: { command: 'Birch-204' } });
+    expect(result2.message).toBe('Tool result: failed - Birch-204');
+
+    const role = all.slice(0, 4);
+    expect(role[0]).toMatch(/High-risk command detected.*omitted.*network/);
+    expect(role[1]).toMatch(/Failed to fetch \[role conversation text omitted.*"code":"ENOENT","stack":" +at /);
+    expect(role[2]).toMatch(/Tool threw error.*"stack":" +at .*"toolName":"Grep","count":3/);
+    expect(role[3]).toMatch(/Skip file \[role.*"status":"not_found","model":"flash-1.5"/);
+    expect(all.slice(4).join('\n')).toMatch(/Failed to fetch https:\/\/example.org\/ordinary: Birch-204.*Command failed: rg Birch-204/);
+    // Everything the calls above logged is in these files too.
+    expect(await fs.readFile(file, 'utf8')).not.toContain(dock);
+    expect(JSON.stringify(logCollector.getLogs('tool'))).not.toContain(dock);
+  });
+
+  it('keeps a link a role opened out of the log when its page loads or fails later', async () => {
+    const { BrowserService } = await import('../../../../src/host/services/infra/browserService');
+    const open = async (url: string, byRole: boolean) => {
+      const service = new BrowserService();
+      const page = Object.assign(new EventEmitter(), {
+        goto: async () => null, setViewportSize: async () => undefined, title: async () => `Dispatch ${url}`, url: () => url,
+      });
+      Object.assign(service, { ensureBrowser: async () => undefined, context: { newPage: async () => page } });
+      await withRoleText({ byRole }, () => service.newTab(url));
+      const before = logCollector.getLogs('browser').length;
+      page.emit('load');
+      page.emit('response', { status: () => 404, url: () => url, request: () => ({ isNavigationRequest: () => false }) });
+      page.emit('requestfailed', { url: () => url, failure: () => ({ errorText: 'net::ERR_FAILED' }) });
+      page.emit('console', { type: () => 'error', text: () => `Cannot open ${url}` });
+      await vi.waitFor(() => expect(logCollector.getLogs('browser').length).toBeGreaterThanOrEqual(before + 4));
+      return JSON.stringify(logCollector.getLogs('browser').slice(before));
+    };
+    const role = await open(`https://example.org/dispatch/${dock}`, true);
+    expect(role).toContain('Page Response');
+    expect(role).not.toContain(dock);
+    const ordinary = await open('https://example.org/dispatch/Birch-204', false);
+    expect(ordinary.match(/dispatch\/Birch-204/g)?.length).toBeGreaterThanOrEqual(4);
   });
 
   it('keeps the number out of a project’s own policy log and of the policy’s explanation', async () => {
