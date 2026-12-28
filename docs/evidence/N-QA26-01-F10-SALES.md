@@ -730,3 +730,47 @@ AssertionError: promise resolved "undefined" instead of rejecting
 云端无 FAILED-CD-a8e90c991fdc 的 README 和 JSON。按说明重建 16 条固定命令，未比对 mini 原样本，原 22 组作用域和 13 组返回外部复核仍待 mini。未执行外来命令。首次 npm ci 因镜像 EADDRNOTAVAIL 中止，按仓库云端配置 `npm ci --ignore-scripts --replace-registry-host=always` 成功。
 
 初跑另有两条旧导出测试失败（11 败、749 过）。临时观测到 Linux 文件创建时间比调用起点早 0.2295 和 2.2288 毫秒。移除诊断，在这两条固定命令导出前各等 20 毫秒跨过时钟刻度。保留严格时间窗、旧文件拒绝和全部原断言。上述四次对照均含相同等待。
+
+## 第八轮返修 · 花括号组入口与失败目录
+
+在原草稿 PR #5446 的 `mq/qa26-01-f10-sales` 上从 `c361aa0b2e1442fdf61ce31a89c1d48e6f303a8b` 续作，包含 `376d2bdd484d`。实取 origin/main 为 `845d1fdcd0cf06510d0a8876ff79cd6f9f73e751`，无冲突，未合入。被测代码与测试提交为 `8841ab83a2f8d44d37d10e3fad74c0f49d20a249`。以下仅追加本轮结果。
+
+## 验收条件对照
+
+T 为 `npx vitest run tests/unit/scripts/e2eCoreAttachmentFlow.test.ts`。新样例只传入合成事件、当次调用匹配的真实工作表 XML 和同一个 FULL_REPLY。负例要求步骤 3 成功、步骤 4 报「没有关联到 q1-sales.xlsx」。既有物理测试仍在临时目录运行固定夹具。
+
+| 条件 | 命令与预期 | 实测 | 证据档位 |
+| --- | --- | --- | --- |
+| AC-1 | T，保留 F10 原题及三地一季度数据 | 步骤 1 原题 1/1，fixtures.ts 未改 | hermetic-protocol |
+| AC-2 | T，最终答复华东 405000、华北 310000、华南 234000，华东 3 月 150000 最高，须读原件 | 指定 16 条从 10/16 到 16/16，副本 8/8 拒绝，原件 8/8 通过。相邻对照 16/16。旧双表实测 48/48 保留 | hermetic-protocol，real-runtime 仅限原有固定夹具 |
+| AC-3 | T，华北改 1、缺华南、串区、先对后错、仅 Glob、其他表应失败 | 原六类均拦截。指定样例中原先误放的 6 条现均在步骤 4 拦截，未使用 stderr | hermetic-protocol，fault-injection |
+| AC-4 | T，完整答复、万元、千分位及原负例均保留，新增多层组与失败路径 | 旧 760/760，新增 32/32，合计 792 过、0 败、0 跳过。保留审批拒绝、超时、终态失败及工具关联 | hermetic-protocol，fault-injection |
+
+## 反向变异
+
+基线加测试先跑 T 加 `-t 'group oracle'`，过滤掉其余 776 条。再用 T 跑整文件。基线共 12 次误放和 2 次误拒。首次实现 791 过 1 败，拆分括号后单命令子 shell 丢失导出重定向，恢复导出关联后全绿，未修改原断言。
+
+备份 `cp scripts/e2e-core/attachmentFlow.ts /tmp/f10-r8-good`，只删 `outcome.failure = joinDirectories(entry, outcome.failure);` 一行，T 报 10 次误放和 1 次误拒。用 `cp /tmp/f10-r8-good scripts/e2e-core/attachmentFlow.ts` 还原，`cmp` 退出 0，再跑 T。下列依次为指定子集基线、整文件基线、第一次实现、修复、变异、恢复。
+
+```text
+      Tests  6 failed | 10 passed | 776 skipped (792)
+ FAIL  tests/unit/scripts/e2eCoreAttachmentFlow.test.ts > e2e-core F10 verdict on synthetic snapshots (final delivery + real read evidence) > persisted workbook results > workbook directory scope > group oracle cd elsewhere; { cd ..; } > .; unzip -p q1-sales.xlsx xl/worksheets/sheet1.xml (accept false)
+AssertionError: promise resolved "undefined" instead of rejecting
+      Tests  14 failed | 778 passed (792)
+      Tests  1 failed | 791 passed (792)
+      Tests  792 passed (792)
+AssertionError: promise resolved "undefined" instead of rejecting
+      Tests  11 failed | 781 passed (792)
+      Tests  792 passed (792)
+```
+
+## Acceptance self-check
+
+- [x] `npm run typecheck` 退出 0（static-contract），T 恢复后 1 文件全绿，`git diff --check` 通过。
+- [x] `npx tsx scripts/check-prompt-gate-evidence.ts --receipt-path` 返回已跟踪的 `docs/eval/prompt-receipts/158a98be637a0b5c55c80e35672955e93e1b11ed4cc7fb9e0a86ae71342e5bef.json`。无模型可见改动，未改提示、版本或回执，未运行队列专属门。无 UI 或交互改动，未运行 Playwright。
+- [ ] 在仓库根执行一次 `node --input-type=module -e "import {resolveAnswerSideRoot} from './src/host/testing/answerSide.ts'; console.log(resolveAnswerSideRoot(process.cwd()) ? 'AVAILABLE' : 'MISSING')"`，输出 `MISSING`。NOT_RUN gates:fast / private-inputs / mini。下游须在交付 HEAD 补验，旧回执不覆盖本次提交。
+- [ ] mini 独立探针与新 HEAD 的 CI 待验。此前外部 51 条未在本轮独立重跑。
+
+## 任务书缺什么、我假设了什么
+
+按题给物理判定重放新增命令，不再执行它们。相邻对照覆盖换行、嵌套重定向、短路、回退、绝对路径、流水线、子 shell、引号和 heredoc。只静态追踪目录，路径合流有分歧时不能据相对路径确认原件。未改共享安全解析器、产品或模型，未发送消息。初次 npm ci 遇镜像 HTTP 403 后停止，按仓库云端配置 `npm ci --ignore-scripts --replace-registry-host=always` 安装 1347 个包。
