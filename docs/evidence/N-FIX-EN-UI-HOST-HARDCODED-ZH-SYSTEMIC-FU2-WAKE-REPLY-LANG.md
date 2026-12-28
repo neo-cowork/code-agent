@@ -452,3 +452,109 @@ NOT_RUN gates:fast / private-inputs / mini
 ~~~
 
 Downstream fast gate on the delivered HEAD, prompt receipt, collector binding and final CI remain pending. CI only establishes the checks actually run by its jobs. G1 and G2 still require the configured mini.
+
+## Rework r2 (2026-12-28)
+
+PR #5464, cloud run `r2-6ab8f0939`, Node v24.22.3. Tested the fetched feature tip `6ab8f0939b0fe297d3fa1d085ac979a3953de0ca`. Local origin/main was `a573c30ff455bd26a4b318acd94c94079f88c374`. Common ancestor remains `e720f6fbe89ab89d2969c25f5b727122c6b8a82b`. No merge. Original clauses at lines 7–26 and self-checks above still apply. Only evidence changes in r2. Host prompts govern reply language. The source and test trees match 7d16f8b91, so the case inputs and expected assertions at lines 170–179 and the backup-based mutation failures and restored passes at lines 181–279 still apply. No new mutation or model-visible change.
+
+### Unrun — G1 and G2
+
+③ 01ad3e2d68ffc421 · **0/3 live runs**. The renderer built, but the cloud instance had no configured mini route. No resolved dogfood model. The workspace search found neither recipe nor mq-focus.py. File and environment presence checks against scripts/lib/slotlessProvider.mjs:8,24–31 and scripts/verify-slotless.mjs:23–25,308–311,824–827 gave these results (r2-preflight, lines 1–7).
+
+~~~text
+absent REALRUN-RECIPE.md
+absent WEB-SHOT-RECIPE.md
+absent mq-focus.py
+.ship/grab/realrun-dev-model false
+.ship/secrets/neo-dogfood.env false
+.code-agent-dev/config.json false
+override false
+~~~
+
+| Run ID | Planned input and target state | Expected output | Observed |
+|---|---|---|---|
+| r2-en-cadence | --lang en, realtime Muzhi, yoga requirements.md saved, Run now | Cadence log and stored suffix, English final reply and dry-run title/body | Blocked before setup |
+| r2-en-event | Same expert, new chat, write stories, screens and risks, cross-check all three | Long-task trigger linked to session, event suffix, English reply and dry-run title/body | Blocked before setup |
+| r2-zh-cadence | --lang zh, realtime 牧之, Chinese yoga setup, Run now | Unchanged prompt, Chinese final reply and dry-run title/body | Blocked before setup |
+
+No sessions, skip traces, approvals, goals, notifications or original screenshots exist for these runs. No retry condition was reached. Connected first wake remains unit-only by design.
+
+④ bb6faa9a1979e5df · **Unmeasured**. No before or after observation window. Zero sampled wakes. The Han scan has 0/6 English fields available (both replies, both titles and both bodies). Chinese control unavailable for visual review. FB-3048 and FB-3398 still lack end-to-end evidence. The parent cannot be reassessed on this run.
+
+**UI naming defects:** No live UI observations.
+
+### Failed and recovered
+
+Stopped npm ci after the lockfile mirror refused downloads. npm debug log 2026-12-28T13_10_50_496Z-debug-0.log:2713
+
+~~~text
+2712 http fetch GET 403 https://registry.npmmirror.com/zustand/-/zustand-5.1.0.tgz 1842ms (cache skip)
+~~~
+
+Recovered using the registry override in .agents/environment.json:2 with npm ci --ignore-scripts --replace-registry-host=always, npm run rebuild-native:system and npm rebuild node-pty.
+
+### Passed — ① d21f618ba18a4067 and ② 3e731a47fa50a005
+
+Run `r2-tests` repeated the exact r1-target command at line 362. Observed results matched the inputs and expectations at lines 170–179, including the negative cases. The extracts below retain log file names and line numbers. Paths in test names are relative to the repository.
+
+~~~text
+r2-tests.log
+10: ✓ tests/unit/services/roleAssets/roleProactivity.test.ts > roleProactivity > 配置与决策解析 > cadence wake language follows the UI after all context 9ms
+11: ✓ tests/unit/services/roleAssets/roleProactivity.test.ts > roleProactivity > 配置与决策解析 > event wake language follows the UI after all context 18ms
+12: ✓ tests/unit/services/roleAssets/roleProactivity.test.ts > roleProactivity > 配置与决策解析 > parses English wake text with the original tags 23ms
+13: ✓ tests/unit/services/roleAssets/roleProactivity.test.ts > roleProactivity > 配置与决策解析 > 解析四选一决策标记 72ms
+14: ✓ tests/unit/services/roleAssets/roleProactivity.test.ts > roleProactivity > 配置与决策解析 > 解析不出决策时保守兜底为汇报 6ms
+15: ✓ tests/unit/services/roleAssets/roleProactivity.test.ts > roleProactivity > 配置与决策解析 > 解析 rationale/evidence；缺失或格式坏时只记 missing，不编理由 19ms
+21: ✓ tests/unit/services/roleAssets/roleFirstWake.test.ts > enqueueFirstWake → runFirstWake 完整链路 > connected first wake reads the current locale for each new expert 185ms
+22: ✓ tests/unit/services/roleAssets/roleFirstWake.test.ts > enqueueFirstWake → runFirstWake 完整链路 > connected first wake uses English for text and suggestions unless Settings override it 178ms
+23: ✓ tests/unit/services/roleAssets/roleFirstWake.test.ts > enqueueFirstWake → runFirstWake 完整链路 > connected 源在场：prompt 点名已连接源并要求建议块；状态机走完并落建议 226ms
+64: ✓ tests/unit/services/roleAssets/roleProactivity.test.ts > roleProactivity > wakeRole 醒来循环 > event wake keeps the English rule on both sends when advancing a goal 18ms
+65: ✓ tests/unit/services/roleAssets/roleProactivity.test.ts > roleProactivity > wakeRole 醒来循环 > advance + <goal> 提案 → 升级为 goal run，回填 advanceGoalStatus（单测版 E2E AC4） zh 53ms
+66: ✓ tests/unit/services/roleAssets/roleProactivity.test.ts > roleProactivity > wakeRole 醒来循环 > advance + <goal> 提案 → 升级为 goal run，回填 advanceGoalStatus（单测版 E2E AC4） en 75ms
+124: ✓ tests/unit/services/roleAssets/roleWakeFindWork.test.ts > mixed unread markers override silence only when every source is unreadable 4ms
+138: ✓ tests/unit/services/roleAssets/roleWakeFindWork.test.ts > roleWakeFindWork — ① wakeRole 行为 > reports all unread sources despite silence with English markers in either case 16ms
+139: ✓ tests/unit/services/roleAssets/roleWakeFindWork.test.ts > roleWakeFindWork — ① wakeRole 行为 > 强制失败：声明 calendar+mail 的角色两源都「未读取」+ 模型选沉默 → 仍纠正为 report 39ms
+219: ✓ tests/unit/ipc/rolesIpc.test.ts > sanitizeLastWork > hides real buildWakePrompt instructions and keeps write-back history free of the scaffold 93ms
+230: ✓ tests/unit/services/roleAssets/roleWakePreflight.test.ts > retries a pending checkpoint after a mixed-case unread report 53ms
+231: ✓ tests/unit/services/roleAssets/roleWakePreflight.test.ts > checkpoint commit for Not read: Mail 8ms
+232: ✓ tests/unit/services/roleAssets/roleWakePreflight.test.ts > checkpoint commit for NOT READ: Calendar 3ms
+233: ✓ tests/unit/services/roleAssets/roleWakePreflight.test.ts > checkpoint commit for 未读取：Mail 4ms
+234: ✓ tests/unit/services/roleAssets/roleWakePreflight.test.ts > checkpoint commit for Checked the schedule. 27ms
+236: Test Files  6 passed (6)
+237:      Tests  212 passed (212)
+241:exit=0
+r2-build.log
+366:✓ built in 15.47s
+367:exit=0
+r2-types.log
+3:> node node_modules/typescript7/bin/tsc --noEmit
+5:exit=0
+r2-lint.log
+1:exit=0
+r2-host.log
+4:[host-chinese-error-ratchet] ✓ 低于基线 8 个；由队列基线单统一处理，单卡未删中文 error 文案时不要改动基线
+5:exit=0
+r2-attention.log
+4:[attention-budget-ratchet] ✓ 注入点计数、无守卫静态总量与语音固定开销均未超基线
+5:exit=0
+r2-snapshot.log
+1:[snapshot-replay-sync-gate] ✓ 快照基线与模型可见行为面同步（base=e720f6fbe8，敏感变更 1 个，快照变更 1 个（渲染 0，持久 0），用例 8 条，三层旁路 write-file 齐全）
+2:exit=0
+r2-path.log
+1:docs/eval/prompt-receipts/04d0cab52c941091169c130ce848740b44d1059c4877ea345228b7d8caf19136.json
+2:exit=0
+~~~
+
+Commands in log order after Vitest were `npm run build:renderer`, `npm run typecheck`, `npx eslint $(git diff --name-only origin/main...HEAD -- '*.ts')` (9 files), `node scripts/host-chinese-error-ratchet.mjs`, `node scripts/attention-budget-ratchet.mjs`, `npm run -s check:snapshot-replay-sync` and `PROMPT_RECEIPTS=1 npx tsx scripts/check-prompt-gate-evidence.ts --receipt-path`. SHA-256 of dist/renderer/index.html was `2c5445ab4e0fa170015da1bd885291e8c5aa2c226ac3e97b14723c9ad99ec372`.
+
+### Acceptance self-check
+
+- [x] ① and ② passed at the prompt, dispatch, parser and persistence boundaries. Prior mutation evidence retained. No product failure observed in these checks.
+- [ ] ③ and ④ require a configured mini with both recipes and the current dogfood model. Preserve dry-run mode, no login, separate approvals and the bounded retry rules.
+- [ ] The repository-root resolveAnswerSideRoot probe printed `MISSING` once (stdout line 1).
+
+~~~text
+NOT_RUN gates:fast / private-inputs / mini
+~~~
+
+The mini focus runner was absent. Used the unchanged-tests Vitest command. No renderer or interaction edits trigger swarm E2E. The queue owns the prompt receipt and collector binding. Downstream fast gate and final CI remain pending on the delivered HEAD. CI proves only the checks its jobs execute.
