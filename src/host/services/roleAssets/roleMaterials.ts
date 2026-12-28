@@ -10,6 +10,9 @@ import { getRoleDir, getRolesRootDir, getRoleHistoryPath, getRoleMemoriesDir, ge
 import { materialIdPattern as idPattern, validMaterialRole } from './roleMaterialPaths';
 import { deleteScopedMemory, writeScopedMemory } from './roleAssetService';
 import { withScopedMemoryLock } from '../../memory/scopedManualGuard';
+import { createLogger } from '../infra/logger';
+
+const logger = createLogger('RoleMaterials');
 
 const titleSchema = z.string().trim().min(1).max(255).regex(/^[^\p{Cc}\p{Cf}]+$/u);
 const metadataSchema = z.object({
@@ -208,7 +211,9 @@ async function materialPdfText(bytes: Buffer, signal: AbortSignal): Promise<stri
     useWasm: false, verbosity: 0,
   });
   let cleanup: Promise<void> | undefined;
-  const stop = () => { cleanup ??= task.destroy().catch(() => undefined); };
+  const stop = () => { cleanup ??= task.destroy().catch((error: unknown) => {
+    logger.warn('PDF parser cleanup failed', { errorName: error instanceof Error ? error.name : typeof error });
+  }); };
   active.addEventListener('abort', stop, { once: true });
   try {
     const pdf = await task.promise;

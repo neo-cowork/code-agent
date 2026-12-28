@@ -552,6 +552,10 @@ function isRoleMaterialPath(candidate: string, configDir: string): boolean {
 // A search expression is data, even when it contains a slash or a quoted
 // space. Only separate it for known argument forms. Pattern files, unknown
 // options, expansion and nested commands keep the full conservative scan.
+// The word after these options belongs to them. Taking it for the pattern would turn the pattern into a path.
+const VALUE_OPTIONS = new Set(['-A', '-B', '-C', '-m', '--after-context', '--before-context', '--context', '--max-count']);
+const RG_VALUE_OPTIONS = new Set(['-g', '--glob', '--iglob', '-t', '--type', '-T', '--type-not', '-d', '--max-depth']);
+
 function searchOperands(words: string[]) {
   const name = path.basename(words[0] ?? '');
   const rg = name === 'rg' || name === 'ripgrep';
@@ -563,7 +567,7 @@ function searchOperands(words: string[]) {
     if (arg === '--') { i++; break; }
     if (arg === '-e' || arg === '--regexp') {
       patterns.add(++i);
-    } else if (rg && (arg === '-g' || arg === '--glob' || arg === '--iglob')) {
+    } else if (VALUE_OPTIONS.has(arg) || (rg && RG_VALUE_OPTIONS.has(arg))) {
       i++;
     } else if (!(rg ? /^-[inHlswFxuv]+$/ : /^-[irRnHhlswFxvE]+$/).test(arg)
         && arg !== '--recursive' && arg !== '--hidden') {

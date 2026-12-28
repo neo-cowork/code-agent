@@ -1324,6 +1324,7 @@ describe('bashModule OS 沙箱 gating（bypassPermissions）', () => {
       for (const [command, cwd] of [
         [`grep -r private- "${data}"`, work], ['find . -type f', data], ['rg private-', data],
         ['ls -R alias', work], ['grep -r private- ..', work], ['find "$CODE_AGENT_DATA_DIR"', work],
+        ['rg -A 2 private-', data], ['grep -r -C 2 private-', data], ['rg -t md --max-count 1 private-', data],
       ]) {
         const result = await run(command, cwd);
         expect(result, command).toMatchObject({ ok: false, code: 'PERMISSION_DENIED' });
@@ -1352,7 +1353,7 @@ describe('bashModule OS 沙箱 gating（bypassPermissions）', () => {
     const run = (command: string) => handler.execute({ command, run_in_background: true },
       makeCtx({ workingDir: dir, subagent: { agentRole: 'reader-b' } }), allowAll);
     const searches = [
-      'rg "// TODO" src', 'grep -rn "a / b" src', 'rg "/" src', 'grep -r -e "a / b" src',
+      'rg "// TODO" src', 'grep -rn "a / b" src', 'rg "/" src', 'grep -r -e "a / b" src', 'rg -A 2 "// TODO" src',
       'rg -g "*.ts" "// TODO" src | grep -n "a / b"', 'rg "// TODO" src && grep -rn "a / b" src',
       "du -sk src | awk '{print $1 / 1024}'", "cp -r src out && echo 'done / ok'",
       'echo / && find src', 'du -sk src | sed "s| / | data |"', 'echo data && ls -R src',
