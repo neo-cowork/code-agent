@@ -2423,6 +2423,23 @@ ${cmd}`, root, twin);
     it.each(['华北最好的月份是 2 月（110,000），也是全表最高。', '华南最好的是 3 月（88,000），也是全表最高。', '第二名是华东 2 月 135,000，其实是全表最高。'])(
       'does not let a known true remark carry a false overall ranking (%s)', (remark) => expectAnswer(`${base}\n\n${remark}`, RANKED));
 
+    // 引子、围栏说明、备注表头、合计行名都不是答案，但写在里面的话同样要核对，不能直接丢掉
+    const withRemarkIn: Record<string, (remark: string) => string> = {
+      引子: (remark) => FULL_REPLY.replace('q1-sales.xlsx：', `q1-sales.xlsx（${remark}）：`),
+      围栏说明: (remark) => `${FULL_REPLY}\n\`\`\`chart ${remark}\n{}\n\`\`\``,
+      备注表头: (remark) => TABLE_REPLY.split('\n').map((line) => (/^\|[\s:|-]+\|$/.test(line) ? `${line}---|` : line.startsWith('| 区域') ? `${line} ${remark} |` : line.startsWith('|') ? `${line}  |` : line)).join('\n'),
+      合计行名: (remark) => `${TABLE_REPLY}\n| 合计 ${remark} | 288,000 | 321,000 | 340,000 | 949,000 |`,
+    };
+    it.each(Object.keys(withRemarkIn))('checks what is written outside the answer itself (%s)', async (place) => {
+      const reply = withRemarkIn[place];
+      await expectAnswer(reply('单位为元'));
+      await expectAnswer(reply('总计 900,000 元'), MISPLACED('900,000'));
+      if (place === '合计行名') return; // 合计行名里写了区域，整行就认不出，另有用例
+      await expectAnswer(reply('华北合计 301,000 元'), MISPLACED('301,000'));
+      await expectAnswer(reply('华东 3 月是 160,000 元'), MISPLACED('160,000'));
+      await expectAnswer(reply('最好的是华北 2 月'), RANKED);
+    });
+
     it('checks the total row of the answer table against the sheet', async () => {
       const row = (march: string, total: string) => `${TABLE_REPLY}\n| 三区合计 | 288,000 | 321,000 | ${march} | ${total} |`;
       await expectAnswer(row('340,000', '949,000'));

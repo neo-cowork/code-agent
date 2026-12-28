@@ -70,9 +70,10 @@ const TRUE_ASIDES = [
   /华南最好的(?:月份)?是\s*3\s*月[（(]88,000[）)]/g,
 ];
 
-/** 围栏代码块（图表、表格）和正文分开。没收尾的围栏一直算到文末。 */
-function splitCode(reply: string): { body: string[]; blocks: string[] } {
+/** 围栏代码块（图表、表格）和正文分开，围栏上的说明另列。没收尾的围栏一直算到文末。 */
+function splitCode(reply: string): { body: string[]; blocks: string[]; captions: string[] } {
   const body: string[] = [];
+  const captions: string[] = [];
   const blocks: string[][] = [];
   let fence = '';
   for (const line of reply.normalize('NFC').split('\n')) {
@@ -83,10 +84,11 @@ function splitCode(reply: string): { body: string[]; blocks: string[] } {
     } else if (mark) {
       fence = mark[1];
       blocks.push([]);
+      captions.push(mark[2]);
       body.push('');
     } else body.push(line);
   }
-  return { body, blocks: blocks.map((lines) => lines.join('\n')) };
+  return { body, blocks: blocks.map((lines) => lines.join('\n')), captions };
 }
 
 type Fact = { label: string; amount: number };
@@ -217,11 +219,12 @@ function readTable(lines: string[]): TableReading {
   if (head[0] !== '区域' || at.length !== 1 || !rule?.every((cell) => /^:?-+:?$/.test(cell))) return { problem: '表格不是「区域 … 合计」的固定样式' };
   const totals: Totals = {};
   const errors: string[] = [];
-  const asides: string[] = [];
+  const asides = head.filter((name, i) => i > 0 && i !== at[0] && !MONTH_HEAD.test(name));
   for (const row of rows) {
     const region = REGION_CELL.exec(row[0])?.[1];
     if (!region) {
       if (REGIONS.some((r) => row[0].includes(r))) return { problem: `表格行「${row[0]}」认不出` };
+      asides.push(row[0]);
       // 合计行：每列都要等于那一列的和
       for (let i = 1; i < row.length; i++) {
         const month = MONTH_HEAD.exec(head[i] ?? '');
@@ -247,15 +250,16 @@ function readTable(lines: string[]): TableReading {
 /** 判最终答复：恰好一句最高月份、恰好一份各区合计，数都对，其余文字和代码块没有疑点，才算通过。 */
 export function judgeAnswer(reply: string): SalesVerdict {
   const unknown = (why: string): SalesVerdict => ({ kind: 'unknown', why });
-  const { body, blocks } = splitCode(reply);
-  // 表格行、清单行保持整行；其余按句号拆开，去掉开头「看完了 …：」这类引子
+  const { body, blocks, captions } = splitCode(reply);
+  // 表格行、清单行保持整行；其余按句号拆开，开头「看完了 …：」这类引子单独成句
   const lines = body.map((line) => line.replace(/\*\*|__|`/g, '').trim())
-    .flatMap((line) => (/^(?:\||[-*+]\s)/.test(line) ? [line] : line.replace(/^已?看完了?[^：，。]*：/, '').split('。')))
+    .flatMap((line) => (/^(?:\||[-*+]\s)/.test(line) ? [line] : line.replace(/^(已?看完了?[^：，。]*)：/, '$1。').split('。')))
     .map((line) => line.trim()).filter(Boolean);
   const peaks: Array<{ region: string; month: number; amount: number }> = [];
   const summaries: Totals[] = [];
   const errors: string[] = [];
-  const asides: string[] = [];
+  // 不当答案的文字都放进来核对，不能不看就丢
+  const asides: string[] = [...captions];
   let list: Totals | null = null;
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
