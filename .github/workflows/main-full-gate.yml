@@ -17,7 +17,7 @@ on:
   workflow_dispatch:
     inputs:
       drill_shard_minutes:
-        description: 演练用：把分片时限缩短到几分钟，验证超时会判红并通知；留空 = 正常时限
+        description: 演练用：把跑测试这一步的时限缩短到几分钟，验证超时会判红并通知；留空 = 正常时限
         # 用 string：手动触发的 number 输入到表达式里是字符串，timeout-minutes 会求值失败（run 52274907603）。
         type: string
         default: ''
@@ -70,7 +70,7 @@ jobs:
     runs-on: macos-latest
     # 2026-12-28：单作业 100 分钟在慢 runner 上跑不完（42 次里 30 次撞上限、没有判决）。
     # 慢 runner 跑完整套约 120 分钟，三片各约 40 分钟，70 留余量。不拆更多：macOS runner 与 PR 检查共用。
-    timeout-minutes: ${{ fromJSON(inputs.drill_shard_minutes || '70') }}
+    timeout-minutes: 70
     strategy:
       fail-fast: false
       matrix:
@@ -102,6 +102,9 @@ jobs:
         uses: ./.github/actions/setup-playwright
 
       - name: Full vitest with coverage
+        # 时限放在步骤上：步骤超时算 failure，整轮就是红的；作业超时算 cancelled，会把整轮也记成 cancelled，
+        # 按整轮结果看红绿的地方（菜单栏、自动开单）照样看不见（演练 run 52275455556）。作业的 70 分钟只兜底。
+        timeout-minutes: ${{ fromJSON(inputs.drill_shard_minutes || '60') }}
         # --retry=1 与 swarm-ci flake 约定一致，吸收 game/browser 族已知负载抖动。
         # coverage 复用合后本就会跑的全量套件，不给 PR 门增加全量长跑。
         run: >-

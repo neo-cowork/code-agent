@@ -21,7 +21,7 @@ type Job = {
   'runs-on': string;
   'timeout-minutes': number | string;
   strategy?: { 'fail-fast'?: boolean };
-  steps: Array<{ name?: string; run?: string; uses?: string; with?: Record<string, unknown> }>;
+  steps: Array<{ name?: string; 'timeout-minutes'?: number | string; run?: string; uses?: string; with?: Record<string, unknown> }>;
 };
 const workflow = loadYaml(readFileSync('.github/workflows/main-full-gate.yml', 'utf8')) as {
   env: Record<string, string>;
@@ -103,18 +103,21 @@ describe('main full gate workflow', () => {
   });
 
   it('isolates drills from real runs', () => {
+    // A step timeout fails the run; a job timeout only cancels it, which status readers skip.
+    const suite = workflow.jobs.vitest.steps.find((step) => step.run?.includes('--shard='))!;
+    expect(Number(workflow.jobs.vitest['timeout-minutes'])).toBeGreaterThan(60);
     const at = (inputs: { drill_shard_minutes?: string }, ref = 'refs/heads/main') => ({
-      minutes: evaluate(workflow.jobs.vitest['timeout-minutes'], inputs, ref),
+      minutes: evaluate(suite['timeout-minutes']!, inputs, ref),
       group: evaluate(workflow.concurrency.group, inputs, ref),
       drill: evaluate(workflow.env.GATE_DRILL, inputs, ref),
     });
-    const normal = { minutes: '70', group: 'main-full-gate-refs/heads/main', drill: 'false' };
+    const normal = { minutes: '60', group: 'main-full-gate-refs/heads/main', drill: 'false' };
     expect(at({})).toEqual(normal);
     // GitHub hands dispatch inputs over as strings and rejects a string limit, so it must be converted.
-    expect(workflow.jobs.vitest['timeout-minutes']).toBe("${{ fromJSON(inputs.drill_shard_minutes || '70') }}");
+    expect(suite['timeout-minutes']).toBe("${{ fromJSON(inputs.drill_shard_minutes || '60') }}");
     expect(at({ drill_shard_minutes: '' })).toEqual(normal);
     expect(at({ drill_shard_minutes: '2' })).toEqual({ minutes: '2', group: 'main-full-gate-drill-refs/heads/main', drill: '2' });
-    expect(at({}, 'refs/heads/topic')).toEqual({ minutes: '70', group: 'main-full-gate-refs/heads/topic', drill: 'true' });
+    expect(at({}, 'refs/heads/topic')).toEqual({ minutes: '60', group: 'main-full-gate-refs/heads/topic', drill: 'true' });
     expect(workflow.concurrency['cancel-in-progress']).toBe(false);
   });
 });

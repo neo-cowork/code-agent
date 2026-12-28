@@ -8,7 +8,7 @@
 
 ## 方案
 
-`typecheck`、`vitest`（3 片，每片上限 70 分钟）、`coverage`（合并、核对文件名单、棘轮、改动行报表）、`verdict`（凡不是 success 一律判红并开或追评 issue）。
+`typecheck`、`vitest`（3 片，跑测试的步骤上限 60 分钟，作业 70 分钟兜底）、`coverage`（合并、核对文件名单、棘轮、改动行报表）、`verdict`（凡不是 success 一律判红并开或追评 issue）。
 
 - 为什么是 3 片：慢 runner 跑完整套约 120 分钟，每片约 40 分钟；macOS runner 与 PR 检查共用，不拆更多。
 - 覆盖率高出基线约 15 个点，少跑一片棘轮未必会红，所以合并前核 blob 份数，合并后按未分片的 `vitest list` 逐个核对文件（缺、多、重复都红）。
@@ -17,6 +17,8 @@
 原云端工人的提交 `e9f7aacc78` 未推送，运行环境已回收，无法取回 Git 对象；从线程记录取回了大部分原文，方案一致。本次代码为重写，采纳其中一处设置：上传 blob 用 `overwrite: true`。
 
 工人版的数字输入也试过，在真实 Actions 上不成立：run 52274907603 里分片作业因 `timeout-minutes` 求值失败而没有生成，判定作业正确报出 `vitest: failure`、`coverage: skipped` 并开了演练 issue #5473。改为字符串输入加 `fromJSON`。
+
+演练 run 52275455556（2 分钟作业时限）：三片都是 cancelled，判定作业变红并追评 #5473，主线 issue #2449 没有被动到；但整轮结论仍是 cancelled，按整轮结果看红绿的菜单栏和自动开单会漏掉。因此把时限改到步骤上，步骤超时算 failure。
 
 ## 步骤耗时（分钟，来自任务书的 GitHub API 记录）
 
