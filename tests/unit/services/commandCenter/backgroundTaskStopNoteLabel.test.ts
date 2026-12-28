@@ -200,3 +200,31 @@ describe('停止行标题：完整任务名，词边界截断，中文界面不�
     expect(stopNoteRows()[0].content).toBe(`「${'d'.repeat(24)}…」：已停止`);
   });
 });
+
+describe('closing line of a background task whose file write was declined', () => {
+  beforeEach(() => { harness.messages.length = 0; });
+
+  const DETAIL = { zh: '你拒绝了这一步，任务已停止。', en: 'You declined this step, so the task was stopped.' };
+  const close = async (locale: 'zh' | 'en', overrides: Partial<SessionCommandTask>) => {
+    harness.locale = locale;
+    await projectTerminalResult(makeTask({ title: 'Report', shortName: 'Report', detail: DETAIL[locale], ...overrides }), 'cancelled');
+    return stopNoteRows()[0].content;
+  };
+
+  it.each([
+    ['en', 'You declined the request to write “summary-d-en.md”. That step did not run, so it wrote nothing.',
+      'The three-point summary was not saved to the requested file; I did read the weekly report and have the summary ready.',
+      '"Report": You declined the request to write “summary-d-en.md”. That step did not run, so it wrote nothing. The three-point summary was not saved to the requested file; I did read the weekly report and have the summary ready.'],
+    ['zh', '你拒绝了写入文件「__init__.py」。这一步没有执行，因此没有写入。', '- **周报**已读完，摘要在 `草稿` 里。\n第二行。',
+      '「Report」：你拒绝了写入文件「__init__.py」。这一步没有执行，因此没有写入。周报已读完，摘要在 草稿 里。'],
+    ['zh', '你拒绝了修改文件「a.md」。这一步没有执行，因此没有修改。', '', '「Report」：你拒绝了修改文件「a.md」。这一步没有执行，因此没有修改。'],
+  ] as const)('%s: shows the declined file first, then the first line of the wrap-up', async (locale, receipt, wrapUp, expected) => {
+    expect(await close(locale, { conclusion: `${receipt}\n${wrapUp}` })).toBe(expected);
+  });
+
+  it('keeps a wrap-up without a host receipt, and a manual stop, as they were', async () => {
+    expect(await close('en', { conclusion: '- **Reading** was declined.\nMore.' })).toBe('"Report": Reading was declined.');
+    harness.messages.length = 0;
+    expect(await close('en', { detail: undefined, conclusion: undefined })).toBe('"Report": This background task was cancelled.');
+  });
+});

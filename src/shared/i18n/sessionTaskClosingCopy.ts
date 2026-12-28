@@ -54,6 +54,26 @@ export const DECLINED_COMMAND_RECEIPT = {
   en: 'You declined this command. It did not run, so no file was created by this step.',
 } as const;
 
+const DECLINED_FILE_LEAD = {
+  zh: { write: '你拒绝了写入文件', edit: '你拒绝了修改文件' },
+  en: { write: 'You declined the request to write', edit: 'You declined the request to edit' },
+} as const;
+
+/** Names the file step the user declined. One line, and only about that step: other steps may have run. */
+export const DECLINED_FILE_RECEIPT = {
+  zh: (kind: 'write' | 'edit', files: readonly string[]) => (
+    `${DECLINED_FILE_LEAD.zh[kind]}${files.map((file) => `「${file}」`).join('、')}。这一步没有执行，因此没有${kind === 'edit' ? '修改' : '写入'}。`
+  ),
+  en: (kind: 'write' | 'edit', files: readonly string[]) => (
+    `${DECLINED_FILE_LEAD.en[kind]} ${files.map((file) => `“${file}”`).join(', ')}. That step did not run, so it ${kind === 'edit' ? 'changed' : 'wrote'} nothing.`
+  ),
+} as const;
+
+/** The host's own line about a declined file step, as opposed to the helper's wrap-up. */
+export function isDeclinedFileReceipt(line: string): boolean {
+  return Object.values(DECLINED_FILE_LEAD).some((leads) => Object.values(leads).some((lead) => line.startsWith(lead)));
+}
+
 export const SCREENSHOT_DELIVERY = {
   en: {
     saved: 'Your screenshot is saved in this conversation. Open it in the sidebar.',

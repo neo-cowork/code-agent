@@ -5,9 +5,9 @@
 // 没有标记 = 不下结论，沿用原判决；绝不因为「没写标记」默认成完成，也不从措辞里猜。
 // ============================================================================
 
-import type { Message } from '../../shared/contract';
+import type { Message, ToolCall, ToolResult } from '../../shared/contract';
 import { HostReasonCode } from '../../shared/contract/permission';
-import { DECLINED_COMMAND_RECEIPT, SESSION_TASK_UNVERIFIED_REPORT_LEAD } from '../../shared/i18n/sessionTaskClosingCopy';
+import { DECLINED_COMMAND_RECEIPT, DECLINED_FILE_RECEIPT, SESSION_TASK_UNVERIFIED_REPORT_LEAD } from '../../shared/i18n/sessionTaskClosingCopy';
 import type { TaskOutcome } from '../../shared/contract/backgroundTask';
 import { stripCardToolCallMarkup } from '../../shared/modelMarkupStrip';
 import { matchRawExecutionDetails } from '../../shared/replyEgressLeakDetect';
@@ -181,6 +181,57 @@ function hasActiveAutomationPromptFailure(messages: readonly Message[]): boolean
   return promptFailure;
 }
 
+/** The user turned this exact call down on its approval card, so it never started. */
+function declinedBeforeExecution(result: ToolResult): boolean {
+  const reason = result.metadata?.hostReason as { code?: unknown } | undefined;
+  return !result.success && result.metadata?.executionStarted === false
+    && result.metadata.denialSource === 'user' && reason?.code === HostReasonCode.PermissionDeniedByUser;
+}
+
+/** The file a call would change, from the tool's own declaration. Reads, commands, searches and other actions have none. */
+function changedFile(call: ToolCall): { path: string; kind: 'write' | 'edit' } | undefined {
+  const definition = getToolResolver().getDefinition(call.name);
+  if (definition?.permissionLevel !== 'write') return undefined;
+  const file = (parameter: string, kind: 'write' | 'edit') => {
+    const path = call.arguments?.[parameter];
+    return typeof path === 'string' && path.trim() ? { path: path.trim(), kind } : undefined;
+  };
+  if (definition.emission?.kind === 'external_file_write') return file(definition.emission.targetParameter, 'write');
+  for (const target of definition.pathAuthority ?? []) {
+    if (target.kind !== 'path') continue;
+    if (target.whenParameter && !target.whenValues?.includes(String(call.arguments?.[target.whenParameter]))) continue;
+    // Edit declares no mutation. Any other tool without one only refers to a file, such as adding it to the library.
+    const mutation = target.mutation ?? (call.name === 'Edit' ? 'edit' : undefined);
+    if (mutation) return file(target.pathParameter, mutation === 'edit' ? 'edit' : 'write');
+  }
+  return undefined;
+}
+
+/**
+ * One line naming every file step the user declined, matched by call id. The helper's wrap-up may only say
+ * that nothing was saved. A file written after all is left out.
+ */
+function declinedFileReceipt(messages: readonly Message[], locale: SessionTaskResultStatusWordLocale): string | undefined {
+  const calls = new Map<string, ToolCall>();
+  const declined = new Map<string, 'write' | 'edit'>();
+  for (const message of messages) {
+    for (const call of message.toolCalls ?? []) calls.set(call.id, call);
+    for (const result of message.toolResults ?? []) {
+      const call = calls.get(result.toolCallId);
+      const file = call && changedFile(call);
+      if (!file) continue;
+      if (result.success) declined.delete(file.path);
+      else if (declinedBeforeExecution(result)) declined.set(file.path, file.kind);
+    }
+  }
+  const lines = (['write', 'edit'] as const).flatMap((kind) => {
+    const names = [...declined].filter(([, declinedKind]) => declinedKind === kind)
+      .map(([path]) => (path.split(/[\\/]/).filter(Boolean).pop() ?? path).replace(/\s+/g, ' '));
+    return names.length ? [DECLINED_FILE_RECEIPT[locale](kind, [...new Set(names)])] : [];
+  });
+  return lines.length ? lines.join(locale === 'zh' ? '' : ' ') : undefined;
+}
+
 function allCommandsDeclinedBeforeExecution(messages: readonly Message[]): boolean {
   const pending = new Set<string>();
   let declined = false;
@@ -192,11 +243,7 @@ function allCommandsDeclinedBeforeExecution(messages: readonly Message[]): boole
     }
     for (const result of message.toolResults ?? []) {
       if (!pending.delete(result.toolCallId)) continue;
-      const reason = result.metadata?.hostReason as { code?: unknown } | undefined;
-      if (result.success || result.metadata?.executionStarted !== false
-        || result.metadata.denialSource !== 'user' || reason?.code !== HostReasonCode.PermissionDeniedByUser) {
-        return false;
-      }
+      if (!declinedBeforeExecution(result)) return false;
       declined = true;
     }
   }
@@ -267,17 +314,22 @@ export function resolveBackgroundRunTerminal(input: {
   if (!handback && deliveryFailure === 'mail_send_blocked') {
     return { type: 'task_error', data: { ...desktopField, error: describeMailSendBlocked(messages, locale), verdict: deliveryFailure } };
   }
+  const fileReceipt = declinedFileReceipt(messages, locale);
   if (deliveryFailure === 'user_denied') {
+    // The host's receipt comes first, on its own line: the wrap-up alone may never say that the user declined.
+    const withFileReceipt = (note?: string) => [fileReceipt, note].filter(Boolean).join('\n');
     // Even a failed command can create a file by redirection without producing an artifact.
     if (!sensitiveStepReport && allCommandsDeclinedBeforeExecution(messages)) {
       return {
         type: 'task_cancelled',
-        data: { detail: formatSessionTaskUserDenied(locale), conclusion: DECLINED_COMMAND_RECEIPT[locale] },
+        data: { detail: formatSessionTaskUserDenied(locale), conclusion: withFileReceipt(DECLINED_COMMAND_RECEIPT[locale]) },
       };
     }
     // Only forward the worker's wrap-up when its structured marker agrees the task did not finish;
     // unmarked or self-reported "done" prose must not contradict the cancelled card (#3711).
-    const declinedConclusion = !sensitiveStepReport && outcome && outcome.status !== 'done' && text ? text : undefined;
+    const declinedConclusion = withFileReceipt(
+      !sensitiveStepReport && outcome && outcome.status !== 'done' && text ? text : undefined,
+    );
     return {
       type: 'task_cancelled',
       data: { ...reportField, detail: formatSessionTaskUserDenied(locale), ...(declinedConclusion ? { conclusion: declinedConclusion } : {}) },
@@ -318,7 +370,9 @@ export function resolveBackgroundRunTerminal(input: {
         // 宿主有更具体的白话判决时沿用它；助手自报 done 的 reason 绝不放进「没做完」句。
         ...reportField,
         ...desktopField,
-        error: withAutomationPromptTimeoutHint(baseError, locale, hasActiveAutomationPromptFailure(messages)),
+        // An earlier file was saved, so the task is not cancelled. The step declined after it still has to be named.
+        error: [withAutomationPromptTimeoutHint(baseError, locale, hasActiveAutomationPromptFailure(messages)),
+          verdict ? undefined : fileReceipt].filter(Boolean).join(locale === 'zh' ? '' : ' '),
         ...(rawDetail ? { rawDetail } : {}),
         ...(outcome ? { outcome } : {}),
         ...(verdict ? { verdict } : {}),

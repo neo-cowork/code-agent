@@ -2,11 +2,21 @@ import { describe, expect, it, vi } from 'vitest';
 import type { Message } from '../../../src/shared/contract';
 import { HostReasonCode } from '../../../src/shared/contract/permission';
 
-vi.mock('../../../src/host/tools/dispatch/toolResolver', () => ({
-  getToolResolver: () => ({
-    getDefinition: (name: string) => ({ bash: { permissionLevel: 'execute' }, write: { permissionLevel: 'write' } })[name.toLowerCase()],
-  }),
-}));
+// The real schemas say which argument names the file, so a renamed argument fails here too.
+vi.mock('../../../src/host/tools/dispatch/toolResolver', async () => {
+  const [{ writeSchema }, { multiEditSchema }, { appendSchema }, { libraryAddSchema }, { readSchema }] = await Promise.all([
+    import('../../../src/host/tools/modules/file/write.schema'),
+    import('../../../src/host/tools/modules/file/multiEdit.schema'),
+    import('../../../src/host/tools/modules/file/append.schema'),
+    import('../../../src/host/tools/modules/file/libraryAdd.schema'),
+    import('../../../src/host/tools/modules/file/read.schema'),
+  ]);
+  const definitions: Record<string, unknown> = {
+    bash: { permissionLevel: 'execute' }, write: writeSchema, edit: multiEditSchema, append: appendSchema,
+    library_add: libraryAddSchema, read: readSchema,
+  };
+  return { getToolResolver: () => ({ getDefinition: (name: string) => definitions[name.toLowerCase()] }) };
+});
 
 import { auxiliaryRunSystemContext, resolveBackgroundRunTerminal } from '../../../src/host/task/backgroundRunOutcome';
 import { resolveStoppedTaskOutcome } from '../../../src/host/services/commandCenter/sessionTaskStopConclusion';
@@ -267,5 +277,85 @@ describe('background run marker parsing (via the terminal resolver)', () => {
       type: 'task_cancelled',
       data: { detail: '你拒绝了这一步，任务已停止。' },
     });
+  });
+});
+
+describe('a declined file step is named from its own receipt', () => {
+  type Step = [id: string, tool: string, file: string, outcome: 'ok' | 'declined' | 'failed'];
+  const results = {
+    ok: { success: true },
+    declined: { success: false, metadata: {
+      hostReason: { code: HostReasonCode.PermissionDeniedByUser }, executionStarted: false, denialSource: 'user',
+    } },
+    failed: { success: false, error: 'disk full', metadata: { executionStarted: true } },
+  } as const;
+  const steps = (list: Step[]): Message[] => list.flatMap(([id, name, file, outcome], index) => [
+    { id: `call-${index}`, role: 'assistant' as const, content: '', timestamp: index, toolCalls: [{
+      id, name, arguments: name === 'Bash' ? { command: file } : { file_path: file },
+    }] },
+    { id: `result-${index}`, role: 'tool' as const, content: '', timestamp: index, toolResults: [{ toolCallId: id, ...results[outcome] }] },
+  ]);
+  const settle = (list: Step[], finalText: string, locale: 'zh' | 'en' = 'en') => resolveBackgroundRunTerminal({
+    messages: steps(list), finalText, artifactCount: 0, workingDirectory: undefined, locale,
+  });
+
+  // The wrap-up is the exact sentence from the real run where the user could not tell that the write was declined.
+  const SAVED_NOTHING = 'The three-point summary was not saved to the requested file; I did read the weekly report and have the summary ready.';
+  const READ_THEN_DECLINED: Step[] = [
+    ['r1', 'Read', '/ws/项目周报.md', 'ok'], ['w1', 'Write', '/outside/summary-d-en.md', 'declined'],
+  ];
+
+  it('puts the declined write before a wrap-up that only says nothing was saved', () => {
+    const result = settle(READ_THEN_DECLINED, `${M}{"status":"failed"}\n${SAVED_NOTHING}`);
+    expect(result).toEqual({ type: 'task_cancelled', data: {
+      detail: 'You declined this step, so the task was stopped.',
+      conclusion: `You declined the request to write “summary-d-en.md”. That step did not run, so it wrote nothing.\n${SAVED_NOTHING}`,
+    } });
+  });
+
+  it.each([
+    ['zh', 'Write', '你拒绝了写入文件「周报.md」。这一步没有执行，因此没有写入。'],
+    ['zh', 'Append', '你拒绝了写入文件「周报.md」。这一步没有执行，因此没有写入。'],
+    ['zh', 'Edit', '你拒绝了修改文件「周报.md」。这一步没有执行，因此没有修改。'],
+    ['en', 'Write', 'You declined the request to write “周报.md”. That step did not run, so it wrote nothing.'],
+    ['en', 'Edit', 'You declined the request to edit “周报.md”. That step did not run, so it changed nothing.'],
+  ] as const)('%s %s: the receipt stands alone when the helper claims it is done', (locale, tool, conclusion) => {
+    const result = settle([['f1', tool, '/outside/周报.md', 'declined']], `${M}{"status":"done"}\nSaved.`, locale);
+    expect(result.data).toMatchObject({ conclusion });
+    expect(result.data).not.toHaveProperty('conclusion', expect.stringContaining('/outside'));
+  });
+
+  it('names every declined file once and keeps a declined command next to it', () => {
+    const files: Step[] = [
+      ['w1', 'Write', '/outside/a.md', 'declined'], ['w2', 'Write', '/outside/a.md', 'declined'], ['w3', 'Write', '/outside/b.md', 'declined'],
+    ];
+    expect(settle(files, '', 'zh').data).toMatchObject({ conclusion: '你拒绝了写入文件「a.md」、「b.md」。这一步没有执行，因此没有写入。' });
+    expect(settle([files[0], ['c1', 'Bash', 'touch x', 'declined']], '').data).toMatchObject({
+      conclusion: 'You declined the request to write “a.md”. That step did not run, so it wrote nothing.\n'
+        + 'You declined this command. It did not run, so no file was created by this step.',
+    });
+  });
+
+  it.each([
+    ['a declined read', [['r1', 'Read', '/outside/a.md', 'declined']]],
+    ['a write that ran and failed', [['w1', 'Write', '/outside/a.md', 'failed']]],
+    ['a declined library import', [['l1', 'library_add', '/outside/a.md', 'declined']]],
+    ['a declined command', [['c1', 'Bash', 'touch /outside/a.md', 'declined']]],
+    ['a write approved on the second card', [['w1', 'Write', '/outside/a.md', 'declined'], ['w2', 'Write', '/outside/a.md', 'ok']]],
+  ] as Array<[string, Step[]]>)('never says a file write was declined after %s', (_label, list) => {
+    for (const status of ['done', 'partial', 'failed']) {
+      expect(JSON.stringify(settle(list, `${M}{"status":"${status}"}\nWrap-up.`))).not.toContain('declined the request to');
+    }
+  });
+
+  it('keeps an earlier saved file and names the write declined after it', () => {
+    const result = settle(
+      [['w1', 'Write', '/outside/a.md', 'ok'], ['w2', 'Write', '/outside/b.md', 'declined']],
+      `${M}{"status":"partial","reason":"the second file is missing"}\nI saved a.md.`,
+    );
+    expect(result).toMatchObject({ type: 'task_error', data: { rawDetail: expect.stringContaining('I saved a.md.') } });
+    expect(result.data).toHaveProperty('error', 'This background task is only partly done: the second file is missing. '
+      + 'Add what is missing and I can pick it up again. '
+      + 'You declined the request to write “b.md”. That step did not run, so it wrote nothing.');
   });
 });
