@@ -348,6 +348,66 @@ ${cmd}`, root, twin);
         else await rejectRead(env, '没有关联到 q1-sales.xlsx');
       });
 
+      // 只重放同一次调用的 XML，不执行对照表中的命令。
+      const checkScope = async (cmd: string, valid: boolean) => {
+        const events = event(cmd);
+        const env = snapshot(events, resultRow(events[0], xml));
+        if (valid) await expect(runVerdictSteps(env)).resolves.toBeUndefined();
+        else await rejectRead(env, '没有关联到 q1-sales.xlsx');
+      };
+      it.each<[string, boolean]>([
+        [`cd elsewhere; { cd ..; } >| .; ${EXTRACT}`, false],
+        [`cd elsewhere; { cd ..; } <> .; ${EXTRACT}`, false],
+        [`cd elsewhere; if false; then cd ..; fi; ${EXTRACT}`, false],
+        [`cd elsewhere; while false; do cd ..; done; ${EXTRACT}`, false],
+        [`cd elsewhere; until true; do cd ..; done; ${EXTRACT}`, false],
+        [`cd elsewhere; if false; then :; cd ..; fi; ${EXTRACT}`, false],
+        [`cd elsewhere; if true; then :; else cd ..; fi; ${EXTRACT}`, false],
+        [`cd elsewhere; for x in; do cd ..; done; ${EXTRACT}`, false],
+        [`cd elsewhere; go_back() { cd ..; }; ${EXTRACT}`, false],
+        [`cd elsewhere; (cd ..); ${EXTRACT}`, false],
+        [`cd elsewhere; false && cd ..; ${EXTRACT}`, false],
+        [`cd elsewhere; cd ../nothing/..; ${EXTRACT}`, false],
+        [`cd elsewhere; { :; cd ..; } < missing; ${EXTRACT}`, false],
+        [`cd elsewhere; if false; then { cd ..; }; fi; ${EXTRACT}`, false],
+        [`cd elsewhere; while false; do :; cd ..; done; ${EXTRACT}`, false],
+        [`cd elsewhere; printf "" "cd .."; ${EXTRACT}`, false],
+        [`cd elsewhere; if false; then cd ..; fi; ${absolute}`, true],
+        [`cd elsewhere; while false; do cd ..; done; ${absolute}`, true],
+        [`cd elsewhere; cd ..; ${absolute}`, true],
+        [`cd elsewhere; { cd ..; } > .; ${absolute}`, true],
+        [`${EXTRACT}`, true],
+        [`(cd elsewhere); ${EXTRACT}`, true],
+        [`printf "" "while false; do cd elsewhere; done"; ${EXTRACT}`, true],
+        [`printf "" "{ cd elsewhere; } >| ."; ${EXTRACT}`, true],
+        [`true # if false; then cd elsewhere; fi\n${EXTRACT}`, true],
+        [`if false; then :; fi; ${EXTRACT}`, true],
+        [`false && { cd elsewhere; }; ${EXTRACT}`, true],
+        [`cd elsewhere && cd .. && ${EXTRACT}`, true],
+        [`cd elsewhere; cd .. && ${EXTRACT}`, true],
+        [`false && (cd elsewhere); ${EXTRACT}`, true],
+        [`cd "elsewhere" && cd ".." && ${EXTRACT}`, true],
+        [`cd elsewhere && { cd ..; } && ${EXTRACT}`, true],
+      ])('control oracle %s (accept %s)', checkScope);
+
+      it.each<[string, boolean]>([
+        [`cd elsewhere; if false; then :; if true; then :; cd ..; fi; fi; ${EXTRACT}`, false],
+        [`cd elsewhere; if true; then :; elif true; then :; cd ..; fi; ${EXTRACT}`, false],
+        [`cd elsewhere; until true; do :; { cd ..; }; done; ${EXTRACT}`, false],
+        [`cd elsewhere; for x in; do :; cd ..; done; ${EXTRACT}`, false],
+        [`cd elsewhere; function back { :; cd ..; }; ${EXTRACT}`, false],
+        [`cd elsewhere; while false; do if true; then :; cd ..; fi; done; ${EXTRACT}`, false],
+        [`cd elsewhere; case x in y) :; cd ..;; esac; ${EXTRACT}`, false],
+        [`cd elsewhere; if false; then :; cd ..; fi && :; ${EXTRACT}`, false],
+        [`cd elsewhere; if false; then :; cd ..; fi || :; ${EXTRACT}`, false],
+        [`(if false; then :; cd elsewhere; fi); ${EXTRACT}`, true],
+        [`while false; do :; done; ${EXTRACT}`, true],
+        [`if true; then (cd elsewhere); fi; ${EXTRACT}`, true],
+        [`cat >/dev/null <<'END'\nif true; then cd elsewhere; fi\nEND\n${EXTRACT}`, true],
+        [`back() { :; cd elsewhere; }; ${EXTRACT}`, true],
+        [`if false; then printf '%s' 'cd elsewhere'; fi; ${EXTRACT}`, true],
+      ])('nested control %s (accept %s)', checkScope);
+
       // 动态目录和解释器只重放快照。不能借用测试进程的 HOME 或把未知目录的上级当成工作区。
       it.each<[string, boolean]>([
         [`cd elsewhere\n{ cd ..; } >> missing/log\n${EXTRACT}`, false],
