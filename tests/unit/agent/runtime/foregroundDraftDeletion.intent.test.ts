@@ -434,6 +434,9 @@ describe.each(INCOMPLETE)('another file in the request, classifier answers: %s',
     `删掉 ${file}，然后把 ~/Desktop/b.txt 整理成三点写入 summary.md 总结完就扔`,
     `删掉 ${file}，然后把旧笔记清空写入 ~/Desktop/b.txt`,
     `删掉 ${file}，然后查看旧笔记就删了`,
+    `删掉 ${file}，然后看一下 ~/Desktop/b.txt 就扔`,
+    `删掉 ${file}，然后看一下 ~/Desktop/b.txt，然后清空`,
+    `Delete ${file} then take a look at ~/Desktop/b.txt before wiping it`,
     `删掉 ${file}。等旧笔记清空完成，告诉我结果`,
     // It may be the other file.
     `Delete ${file} then read ~/Desktop/b.txt and tell me when it is gone`,
@@ -461,10 +464,55 @@ describe.each(INCOMPLETE)('another file in the request, classifier answers: %s',
     `删掉 ${file}，然后把 ~/Desktop/b.txt 看一眼`,
     `删掉 ${file}，然后把 ~/Desktop/b.txt 整理成三点`,
     `删掉 ${file}。等后台任务完成后，向我汇报结果`,
+    // A look is a reading order too, with the measure before the file.
+    `删掉 ${file}，然后看一下 ~/Desktop/b.txt`,
+    `删掉 ${file}，然后总结一下 b.txt，把整理结果告诉我`,
+    `Delete ${file} then take a look at ~/Desktop/b.txt`,
   ])('still binds the one deletion in %s', async prompt => {
     signals.mockResolvedValue(answers);
     const task = await handoff(prompt, `rm ${file}`);
     expect(task.pendingDraftPath).toBe(target);
     expect(delegatedPlanText(task.prompt)).toMatch(/^Delete only the (?:file|draft) at "\/tmp\/intent-home\/Desktop\/temp-draft\.txt"\./u);
   });
+});
+
+// The answers are complete but wrong: a live classifier missed files that only share the deletion before them.
+it.each([
+  `Delete ${file}\nthen ~/Desktop/b.txt`,
+  `删掉 ${file}，然后 会议.txt`,
+  `把${file}删掉然后/tmp/b.txt`,
+  `Delete ${file}, also b.txt`,
+  `Delete ${file}, please, and the file b.txt too`,
+  `删掉 ${file}，还有 b.txt`,
+  `把 b.txt 和 ${file} 删掉`,
+  `把备份.txt，${file} 删掉`,
+])('keeps the whole request although the classifier saw one deletion in %s', async prompt => {
+  signals.mockResolvedValue(POSITIVE);
+  const task = await handoff(prompt, `rm ${file}`);
+  expect(signals).toHaveBeenCalled();
+  expect(task.pendingDraftPath).toBeUndefined();
+  expect(delegatedPlanText(task.prompt)).toBe(prompt);
+});
+
+it.each([
+  ...ORIGINALS,
+  `Delete ${file} but keep ~/Desktop/b.txt`,
+  `Delete ${file} then email ~/Desktop/b.txt to Dana`,
+  `Delete ${file}, then read a.txt, b.txt`,
+  `Read a.txt, b.txt. Then delete ${file}`,
+  `删掉 ${file}，把 b.txt 发给 Dana`,
+])('still trusts a complete answer when the other file has its own action in %s', async prompt => {
+  signals.mockResolvedValue(POSITIVE);
+  expect((await handoff(prompt, `rm ${file}`)).pendingDraftPath).toBe(target);
+});
+
+it.each([
+  ['digits', `删掉 ${file}，然后汇报 ${'1234567890'.repeat(300)} 的状态`],
+  ['blanks', `删掉 ${file}，然后把 b.txt 整理${' '.repeat(4000)}呀`],
+  ['known words', `删掉 ${file}，然后汇报${'一个要点'.repeat(700)}呀`],
+  ['known English words', `Delete ${file} then read ${'the 3 points '.repeat(230)}!x`],
+])('reads long %s in the rest of the request quickly', async (_name, prompt) => {
+  const started = performance.now();
+  expect((await handoff(prompt, `rm ${file}`)).pendingDraftPath).toBeUndefined();
+  expect(performance.now() - started).toBeLessThan(1000);
 });

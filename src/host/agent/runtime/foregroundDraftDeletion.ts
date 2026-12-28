@@ -119,7 +119,7 @@ const CLAUSE_BREAK = /[，。；：！？,;:!?\n]|\.(?=\s|$)|\b(?:and|then|but|o
 
 const FILE = String.raw`\[(?:TARGET|OTHER)\]`;
 const EN_LEAD = String.raw`(?:(?:please|also|next|now|finally)\s+)*`;
-const EN_USE = 'read|open|view|show|check|review|inspect|summari[sz]e|translate|explain|analy[sz]e|compare|describe';
+const EN_USE = String.raw`(?:(?:have|take)\s+a\s+(?:quick\s+)?)?look\s+at|read|open|view|show|check|review|inspect|summari[sz]e|translate|explain|analy[sz]e|compare|describe`;
 const EN_MAKE = 'write|save|create|update|edit';
 const EN_INTO = String.raw`\s+(?:to|into|in)\s+${EN_FILE}${FILE}`;
 /**
@@ -127,11 +127,13 @@ const EN_INTO = String.raw`\s+(?:to|into|in)\s+${EN_FILE}${FILE}`;
  * "before deleting it" cannot be told from a harmless one. A word that is not here keeps the whole request.
  */
 const EN_DETAIL = String.raw`(?:\s+(?:the|a|an|of|in|into|as|to|for|back|me|my|it|its|\d+|one|two|three|four|five|six|seven|eight|nine|ten|few|short|brief|concise|key|main|bullets?|points?|sentences?|paragraphs?|lines?|list|table|outline|summary|notes|text|contents?|results?|findings?|english|chinese|french|german|spanish|japanese|korean)){0,12}`;
-const ZH_DETAIL = String.raw`(?:\s*(?:\d+|[一二两三四五六七八九十几个条点句段份页行项眼遍下成为出的中里给我]|要点|重点|摘要|概要|大纲|列表|清单|表格|内容|(?:整理|处理)?结果|中文|英文|简短|简要|主要|关键|核心|这次|过程|有没有|请求过?|审批|进度|情况)){0,20}`;
+const ZH_DETAIL = String.raw`(?:\s*(?:\d+(?!\d)|[一二两三四五六七八九十几个条点句段份页行项眼遍下成为出的中里给我]|要点|重点|摘要|概要|大纲|列表|清单|表格|内容|(?:整理|处理)?结果|中文|英文|简短|简要|主要|关键|核心|这次|过程|有没有|请求过?|审批|进度|情况)){0,20}`;
 const EN_DONE = String.raw`(?:(?:it|that|you|\[TARGET\]|the\s+(?:background\s+)?task)\s+(?:is|are|has|have)|(?:it|that)['’]s)(?:\s+been)?\s+(?:done|finished|completed?|gone|deleted|removed)`;
-const ZH_NEXT = String.raw`(?:${ZH_LEAD}(?:向我|给我|把结果|(?:派|让|叫)一?个?后台任务)\s*)*${ZH_LEAD}`;
+const ZH_NEXT = String.raw`(?:${ZH_LEAD}(?:向我|给我|把(?:整理|处理)?结果|(?:派|让|叫)一?个?后台任务)\s*)*${ZH_LEAD}`;
 // Some of these are nouns too: 总结文件 can be a summary file. 读完 and 读过的 only say when or which.
 const ZH_USE = '(?:读取?|阅读|查看|看看?|打开|检查|核对|(?:总结|概括|归纳|整理|提炼|翻译|解释|分析|比较|对比)(?!文件|草稿))(?![完好过的上里])';
+/** A measure may stand between the verb and its file, as in 看一下 b.txt. */
+const ZH_LOOK = `${ZH_USE}(?:一?[下眼遍])?`;
 const ZH_MAKE = '(?:写[入到进]|保存到|更新|修改|编辑|创建|新建|生成)(?!的)';
 const ZH_NAMED = String.raw`\s*(?:工作区)?${ZH_FILE}${FILE}`;
 /** What may stand beside the deletion: a clause made only of its own known action, the files it names and result details. */
@@ -140,12 +142,34 @@ const KEEPS_FILES = [
   String.raw`${EN_LEAD}(?:${EN_MAKE})(?:\s+${EN_FILE}${FILE}|${EN_DETAIL}${EN_INTO})`,
   String.raw`${EN_LEAD}(?:${EN_USE}|${EN_MAKE}|tell|report|confirm|let me know)${EN_DETAIL}(?:(?:\s+(?:when|once|after|that|whether))?\s+${EN_DONE})?`,
   String.raw`(?:when|once|after)\s+${EN_DONE}`,
-  String.raw`${ZH_NEXT}(?:${ZH_USE}${ZH_NAMED}|[把将]${ZH_NAMED}\s*${ZH_USE}${ZH_DETAIL})(?:\s*(?:${ZH_USE}${ZH_DETAIL})?\s*${ZH_MAKE}${ZH_NAMED})?(?:\s*${ZH_USE})?${ZH_DETAIL}`,
+  String.raw`${ZH_NEXT}(?:${ZH_LOOK}${ZH_NAMED}|[把将]${ZH_NAMED}\s*${ZH_USE}${ZH_DETAIL})(?:\s*(?:${ZH_USE}${ZH_DETAIL})?\s*${ZH_MAKE}${ZH_NAMED})?(?:\s*${ZH_USE})?${ZH_DETAIL}`,
   String.raw`${ZH_NEXT}(?:[把将]${ZH_DETAIL}\s*)?(?:${ZH_USE}${ZH_DETAIL}\s*)?${ZH_MAKE}${ZH_NAMED}`,
   String.raw`${ZH_NEXT}(?:${ZH_USE}|${ZH_MAKE}|告诉|汇报|报告|通知|确认|说明(?!文件|文档|书))${ZH_DETAIL}`,
   '等(?:它|这个|后台|任务|都|全部|读取|整理|总结)*(?:完成|结束)了?',
   String.raw`(?:hi|hello|please|thanks|thank you|你好|谢谢你?|辛苦了)`,
 ].map(wholeClause);
+const clausesOf = (text: string) => text.replace(NAME, markOther).replace(NAME_LIST, '[OTHER]').split(CLAUSE_BREAK)
+  .map(clause => clause.trim()).filter(Boolean);
+
+/** Words that hold no action, so a file beside nothing else shares the action before it. */
+const NO_ACTION = /\[(?:OTHER|UNCLEAR)\]|\b(?:please|also|too|as well|the|my|that|this|old|other|copy|file)\b|还有|以及|文件|草稿|[把将也都和与的请]/giu;
+const LISTED_TOGETHER = /\]\s*(?:和|与|及|以及|跟|、|&|plus)?\s*\[/iu;
+/** 读notes.md is a verb and a file. 总结.txt is only a file. */
+const GLUED_USE = new RegExp(`${ZH_USE}(?=[a-z])`, 'giu');
+
+/** Whether another file has no action but the deletion. The sentence itself shows this, so no answer overrides it. */
+function sharesDeletion(marked: string): boolean {
+  let deleting = true;
+  return clausesOf(marked.replace(GLUED_USE, '$& ')).some(clause => {
+    if (clause.includes(MARKER)) {
+      deleting = true;
+      return LISTED_TOGETHER.test(clause);
+    }
+    if (/[\p{L}\p{N}]/u.test(clause.replace(NO_ACTION, ''))) deleting = false;
+    return deleting && /\[(?:OTHER|UNCLEAR)\]/u.test(clause);
+  });
+}
+
 const IT_IS_GONE = /\b(?:it|that)\b.*\b(?:gone|deleted|removed)\b/iu;
 
 /**
@@ -153,8 +177,7 @@ const IT_IS_GONE = /\b(?:it|that)\b.*\b(?:gone|deleted|removed)\b/iu;
  * A file with no action of its own inherits the one before it, and an unknown action may delete, so neither passes.
  */
 function restKeepsFiles(rest: string[]): boolean {
-  const clauses = rest.flatMap(part => part.replace(NAME, markOther).replace(NAME_LIST, '[OTHER]').split(CLAUSE_BREAK))
-    .map(clause => clause.trim()).filter(Boolean);
+  const clauses = rest.flatMap(clausesOf);
   // Beside another file, "it is gone" may be about that file.
   if (clauses.some(clause => clause.includes('[OTHER]')) && clauses.some(clause => IT_IS_GONE.test(clause))) return false;
   return clauses.every(clause => KEEPS_FILES.some(kept => kept.test(clause)));
@@ -240,11 +263,13 @@ export async function foregroundDraftDeletion(request: string, calls: readonly T
   const marked = markTarget(request, target);
   const clause = marked.split(/[，。；！？,;.!?\n]/u).find(part => part.includes(MARKER)) ?? '';
   const { deleteMarked, deleteOther } = await readTurnSignals('user', marked, FILE_DELETION_QUESTIONS);
-  if (deleteOther) return unbound('several deletions');
+  // One space or line break for a whole run, so a wall of blanks cannot slow the local rules.
+  const local = markTarget(request, target, markOther).replace(/\s+/gu, blank => (blank.includes('\n') ? '\n' : ' '));
+  if (deleteOther || sharesDeletion(local)) return unbound('several deletions');
   if (deleteMarked === false) return unbound('not a deletion');
   const classified = deleteMarked === true && deleteOther === false;
   if (!classified) {
-    const reason = localRejection(markTarget(request, target, markOther), clause);
+    const reason = localRejection(local, clause);
     if (reason) return unbound(reason);
   }
   logger.info('Foreground deletion bound', { reason: classified ? 'classifier' : 'fallback' });
