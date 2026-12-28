@@ -30,9 +30,9 @@ const workflow = loadYaml(readFileSync('.github/workflows/main-full-gate.yml', '
 };
 
 /** Evaluate the small expression subset this workflow uses (its operators match JavaScript). */
-function evaluate(template: string | number, inputs: { drill_shard_minutes?: number }, ref: string) {
+function evaluate(template: string | number, inputs: { drill_shard_minutes?: string }, ref: string) {
   return String(template).replace(/\$\{\{(.+?)\}\}/g, (_, expression: string) => String(
-    new Function('inputs', 'github', `return (${expression});`)(inputs, { ref }),
+    new Function('inputs', 'github', 'fromJSON', `return (${expression});`)(inputs, { ref }, JSON.parse),
   ));
 }
 
@@ -103,15 +103,17 @@ describe('main full gate workflow', () => {
   });
 
   it('isolates drills from real runs', () => {
-    const at = (inputs: { drill_shard_minutes?: number }, ref = 'refs/heads/main') => ({
+    const at = (inputs: { drill_shard_minutes?: string }, ref = 'refs/heads/main') => ({
       minutes: evaluate(workflow.jobs.vitest['timeout-minutes'], inputs, ref),
       group: evaluate(workflow.concurrency.group, inputs, ref),
       drill: evaluate(workflow.env.GATE_DRILL, inputs, ref),
     });
     const normal = { minutes: '70', group: 'main-full-gate-refs/heads/main', drill: 'false' };
     expect(at({})).toEqual(normal);
-    expect(at({ drill_shard_minutes: 0 })).toEqual(normal);
-    expect(at({ drill_shard_minutes: 2 })).toEqual({ minutes: '2', group: 'main-full-gate-drill-refs/heads/main', drill: '2' });
+    // GitHub hands dispatch inputs over as strings and rejects a string limit, so it must be converted.
+    expect(workflow.jobs.vitest['timeout-minutes']).toBe("${{ fromJSON(inputs.drill_shard_minutes || '70') }}");
+    expect(at({ drill_shard_minutes: '' })).toEqual(normal);
+    expect(at({ drill_shard_minutes: '2' })).toEqual({ minutes: '2', group: 'main-full-gate-drill-refs/heads/main', drill: '2' });
     expect(at({}, 'refs/heads/topic')).toEqual({ minutes: '70', group: 'main-full-gate-refs/heads/topic', drill: 'true' });
     expect(workflow.concurrency['cancel-in-progress']).toBe(false);
   });

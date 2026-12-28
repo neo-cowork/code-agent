@@ -14,7 +14,9 @@
 - 覆盖率高出基线约 15 个点，少跑一片棘轮未必会红，所以合并前核 blob 份数，合并后按未分片的 `vitest list` 逐个核对文件（缺、多、重复都红）。
 - 演练：手动触发时可缩短分片时限；演练和非 main 分支上的手动运行都用自己的 issue 标记。基线数字没有改动。
 
-原云端工人的提交 `e9f7aacc78` 未推送，运行环境已回收，无法取回 Git 对象；从线程记录取回了大部分原文，方案一致。本次代码为重写，采纳其中两处设置：上传 blob 用 `overwrite: true`、演练时限用数字输入。
+原云端工人的提交 `e9f7aacc78` 未推送，运行环境已回收，无法取回 Git 对象；从线程记录取回了大部分原文，方案一致。本次代码为重写，采纳其中一处设置：上传 blob 用 `overwrite: true`。
+
+工人版的数字输入也试过，在真实 Actions 上不成立：run 52274907603 里分片作业因 `timeout-minutes` 求值失败而没有生成，判定作业正确报出 `vitest: failure`、`coverage: skipped` 并开了演练 issue #5473。改为字符串输入加 `fromJSON`。
 
 ## 步骤耗时（分钟，来自任务书的 GitHub API 记录）
 
@@ -96,3 +98,7 @@ AssertionError: main-full-gate.yml: expected 2 to be 3 // Object.is equality
 ## 证据边界
 
 以上是 static-contract、hermetic-protocol 和 fault-injection。GitHub Actions 上的真实分片运行与超时演练在本分支手动触发，结果贴在 PR 评论里。
+
+
+## ship 回执
+✓ gates:fast passed required local preflight. schema=2 head=4f84f7fd8cd3d23d96f38acb129da1bf3c6cedc2 base=53e28d7d8a1a83dce5efdafe0aa7b5b3721f8549 receipt=1d2b8b11-ae7e-4acd-bbc6-4cf9691591ed

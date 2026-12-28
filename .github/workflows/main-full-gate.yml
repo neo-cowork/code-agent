@@ -17,9 +17,10 @@ on:
   workflow_dispatch:
     inputs:
       drill_shard_minutes:
-        description: 演练用：把分片时限缩短到几分钟，验证超时会判红并通知；0 = 正常时限
-        type: number
-        default: 0
+        description: 演练用：把分片时限缩短到几分钟，验证超时会判红并通知；留空 = 正常时限
+        # 用 string：手动触发的 number 输入到表达式里是字符串，timeout-minutes 会求值失败（run 52274907603）。
+        type: string
+        default: ''
 
 env:
   # 演练 = 填了短时限，或不在 main 上手动触发。演练用自己的 issue 标记，不冒充主线红。
@@ -69,7 +70,7 @@ jobs:
     runs-on: macos-latest
     # 2026-12-28：单作业 100 分钟在慢 runner 上跑不完（42 次里 30 次撞上限、没有判决）。
     # 慢 runner 跑完整套约 120 分钟，三片各约 40 分钟，70 留余量。不拆更多：macOS runner 与 PR 检查共用。
-    timeout-minutes: ${{ inputs.drill_shard_minutes || 70 }}
+    timeout-minutes: ${{ fromJSON(inputs.drill_shard_minutes || '70') }}
     strategy:
       fail-fast: false
       matrix:
