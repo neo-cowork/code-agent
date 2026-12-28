@@ -121,6 +121,21 @@ describe('a role reads its materials while the data directory lies inside the pr
     expect(parallel.read).toBe(false);
   });
 
+  it('omits the answer from the audit entry of an ordinary chat’s call that made a role read', async () => {
+    const executor = new ToolExecutor({
+      workingDirectory: repo,
+      requestPermission: async () => true,
+      dispatchTool: () => readMaterial(OWNER, items[0].id),
+    });
+    executor.setAuditEnabled(true);
+    const result = await executor.execute('Read', { file_path: path.join(repo, 'notes.md') }, { sessionId: 'session-delegating' });
+    expect(result.output).toContain('orchid-89');
+    await vi.waitFor(async () => expect((await auditFile()).entries.at(-1)).toMatchObject({ sessionId: 'session-delegating' }));
+    const { entries, text } = await auditFile();
+    expect(entries.at(-1)?.output).toMatch(/^\[role conversation text omitted: \d+ characters\]$/);
+    expect(text).not.toMatch(PRIVATE);
+  });
+
   it('leaves an ordinary chat’s audit output as it was', async () => {
     await call(undefined, 'Read', { file_path: path.join(repo, 'notes.md') });
     await vi.waitFor(async () => expect((await auditFile()).entries.at(-1)).toMatchObject({
@@ -153,6 +168,21 @@ describe('a role reads its materials while the data directory lies inside the pr
     const patch = await fs.readFile(patchFile ?? '', 'utf8');
     expect(patch).toContain('+Berth 9');
     expect(patch).not.toContain('app-data/');
+  });
+
+  it('recognizes the data directory of another running copy, and only that directory', async () => {
+    const other = path.join(repo, 'runs', 'en', 'profile');
+    const files = [
+      path.join(other, 'code-agent.db'), path.join(other, 'audit', 'day.jsonl'), path.join(other, 'work', 'user.md'),
+      path.join(repo, 'runs', 'en', 'berths.md'), path.join(repo, 'code-agent.db'),
+    ];
+    for (const file of files) {
+      await fs.mkdir(path.dirname(file), { recursive: true });
+      await fs.writeFile(file, 'orchid-89\n');
+    }
+    const changed = [...(await captureWorkspaceMutationSnapshot(repo)).keys()];
+    expect(changed.filter((file) => files.includes(file)).sort()).toEqual([files[4], files[3], files[2]]);
+    expect((await captureTurnDiff(repo, 'turn-copy', files))?.files.map((file) => file.filePath)).toEqual(files.slice(2));
   });
 
   it('still diffs the user’s files in a repository that lies inside the data directory', async () => {

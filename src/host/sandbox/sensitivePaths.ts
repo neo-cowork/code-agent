@@ -61,7 +61,7 @@ const LAUNCH_AGENTS_DIR_NAMES = ['LaunchAgents'];
 const GIT_DIR_NAME = '.git';
 const GIT_HOOKS_DIR_NAME = 'hooks';
 
-const DATABASE_FILE_NAME = 'code-agent.db';
+export const DATABASE_FILE_NAME = 'code-agent.db';
 const DATA_DIR_SECRET_FILES = [
   '.secure-key',
   'secure-storage.json',
