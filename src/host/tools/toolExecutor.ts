@@ -133,6 +133,7 @@ import { annotateToolExecution, beginApprovalWait, endApprovalWait, getApprovalW
 import type { ToolLedgerOrigin } from '../../shared/constants/toolLedger';
 import { recordCachedToolReplay } from './cachedToolReplay';
 import { withRoleText } from '../security/roleTextScope';
+import { resolvePersistentRoleId } from '../agent/persistentRoleResolution';
 import { createToolExecutionLedger } from './toolExecutionLedger';
 import { classifyToolReplaySafety } from './toolReplaySafety';
 import { type ExecutionTopology } from '../permissions';
@@ -722,7 +723,9 @@ export class ToolExecutor {
     rawParams: Record<string, unknown>,
     options: ExecuteOptions
   ): Promise<ToolExecutionResult> {
-    const work = { byRole: Boolean(options.agentRole), cwd: this.executionCwd };
+    // Ordinary helpers such as explore have a role name too. Only an expert's words are private.
+    const byRole = Boolean(options.agentRole && await resolvePersistentRoleId(options.agentRole));
+    const work = { byRole, cwd: this.executionCwd };
     const invoke = () => withRoleText(work, async (): Promise<ToolExecutionResult> => {
       const result = await trackConnectorAccess(toolName, this.runContext?.sessionId ?? options.sessionId,
         this.executeInCorrelationContext(toolName, rawParams, options));

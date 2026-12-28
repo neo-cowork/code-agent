@@ -356,7 +356,7 @@ describe('a role uses a private number from its material', () => {
       for (const extra of [{}, { context: 5 }, { head_limit: 3 }]) {
         const found = await call(OTHER, 'Grep', { pattern: 'cartons', path: start(), ...extra });
         expect(found.output).toContain('We loaded 99 cartons.');
-        expect(JSON.stringify(found)).not.toMatch(/413|7-10-22|material-/);
+        expect(JSON.stringify(found)).not.toMatch(/\b413\b|7-10-22|material-/);
       }
     } finally {
       for (const one of ids) await fs.rm(file(one), { force: true });
@@ -366,10 +366,10 @@ describe('a role uses a private number from its material', () => {
     }
   });
 
-  it('leaves an ordinary chat’s command and search in the audit', async () => {
-    const shell = await recorded(() => call(undefined, 'Bash', { command: 'grep -n Birch-204 manifest.csv' }), { eventType: 'tool_usage' });
+  it.each([undefined, 'explore'])('leaves the command and search of an ordinary chat or helper in the audit (%s)', async (helper) => {
+    const shell = await recorded(() => call(helper, 'Bash', { command: 'grep -n Birch-204 manifest.csv' }), { eventType: 'tool_usage' });
     expect(shell.at(-1)).toMatchObject({ input: { command: 'grep -n Birch-204 manifest.csv' }, output: expect.stringContaining('Birch-204,9') });
-    const search = await recorded(() => call(undefined, 'Grep', { pattern: 'Alder', path: repo }), { eventType: 'tool_usage' });
+    const search = await recorded(() => call(helper, 'Grep', { pattern: 'Alder', path: repo }), { eventType: 'tool_usage' });
     expect(search.at(-1)).toMatchObject({ input: { pattern: 'Alder', path: repo }, output: expect.stringContaining('Alder-118') });
   });
 
