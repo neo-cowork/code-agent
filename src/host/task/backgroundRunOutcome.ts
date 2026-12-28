@@ -11,7 +11,7 @@ import type { Message, ToolCall, ToolResult } from '../../shared/contract';
 import { HostReasonCode } from '../../shared/contract/permission';
 import {
   DECLINED_COMMAND_RECEIPT, DECLINED_FILE_REASON, DECLINED_FILE_RECEIPT, OTHER_ACTION_RECEIPT, READ_FILE_RECEIPT,
-  SAVED_FILE_RECEIPT, SESSION_TASK_UNVERIFIED_REPORT_LEAD,
+  SAVED_FILE_RECEIPT, SESSION_TASK_UNVERIFIED_REPORT_LEAD, SKIPPED_FILE_RECEIPT,
 } from '../../shared/i18n/sessionTaskClosingCopy';
 import type { TaskOutcome } from '../../shared/contract/backgroundTask';
 import { stripCardToolCallMarkup } from '../../shared/modelMarkupStrip';
@@ -188,11 +188,12 @@ function hasActiveAutomationPromptFailure(messages: readonly Message[]): boolean
   return promptFailure;
 }
 
+const hostReasonCode = (result: ToolResult) => (result.metadata?.hostReason as { code?: unknown } | undefined)?.code;
+
 /** The user turned this exact call down on its approval card, so it never started. */
 function declinedBeforeExecution(result: ToolResult): boolean {
-  const reason = result.metadata?.hostReason as { code?: unknown } | undefined;
   return !result.success && result.metadata?.executionStarted === false
-    && result.metadata.denialSource === 'user' && reason?.code === HostReasonCode.PermissionDeniedByUser;
+    && result.metadata.denialSource === 'user' && hostReasonCode(result) === HostReasonCode.PermissionDeniedByUser;
 }
 
 /** The file a call would change, from the tool's own declaration. Reads, commands, searches and other actions have none. */
@@ -245,6 +246,7 @@ function declinedFileFacts(
   const read = new Set<string>();
   const actions = new Set<string>();
   const failed = new Set<string>();
+  const skipped = new Set<string>();
   const absolute = (path: string) => resolve(workingDirectory ?? '', path.trim().replace(/^~(?=\/|$)/, homedir()));
   for (const message of messages) {
     for (const call of message.toolCalls ?? []) calls.set(call.id, call);
@@ -257,26 +259,31 @@ function declinedFileFacts(
         declined.set(target, file.kind);
         continue;
       }
-      // A retry puts a failure right: the same file for a write, any later success of the same tool for the rest.
       if (!result.success) {
-        failed.add(target ?? call.name);
+        // A step the host skipped never ran. After a decline it is part of that decline, not another failure.
+        const hostSkipped = result.metadata?.skipped === true || hostReasonCode(result) === HostReasonCode.PermissionSkippedAfterUserDenial;
+        if (!hostSkipped) failed.add(target ?? call.name);
+        else if (target) skipped.add(target);
         continue;
       }
+      // A retry puts a failure right: the same file for a write, any later success of the same tool for the rest.
       failed.delete(target ?? call.name);
       const permissionLevel = getToolResolver().getDefinition(call.name)?.permissionLevel;
       const source = call.arguments?.file_path;
       if (target) {
         saved.add(target);
         declined.delete(target);
+        skipped.delete(target);
       } else if (permissionLevel === 'read' && typeof source === 'string' && source.trim()) read.add(absolute(source));
       // Folder access delivers nothing by itself.
       else if (permissionLevel === 'write' && call.name !== 'request_directory') actions.add(toolUserLabel(call.name, locale));
     }
   }
   if (!declined.size) return undefined;
-  const name = fileNames([...new Set([...saved, ...declined.keys(), ...read])]);
+  const name = fileNames([...new Set([...saved, ...declined.keys(), ...skipped, ...read])]);
   const gap = locale === 'zh' ? '' : ' ';
   const onlyRead = [...read].filter((target) => !saved.has(target));
+  const onlySkipped = [...skipped].filter((target) => !declined.has(target));
   const done = [
     saved.size ? SAVED_FILE_RECEIPT[locale]([...saved].map(name)) : '',
     actions.size ? OTHER_ACTION_RECEIPT[locale]([...actions]) : '',
@@ -286,7 +293,7 @@ function declinedFileFacts(
     return files.length ? [copy[locale](kind, files)] : [];
   });
   return {
-    declined: sentences(DECLINED_FILE_RECEIPT).join(gap),
+    declined: [...sentences(DECLINED_FILE_RECEIPT), ...(onlySkipped.length ? [SKIPPED_FILE_RECEIPT[locale](onlySkipped.map(name))] : [])].join(gap),
     reason: sentences(DECLINED_FILE_REASON).join(locale === 'zh' ? '，' : ', '),
     ...(onlyRead.length ? { read: READ_FILE_RECEIPT[locale](onlyRead.map(name)) } : {}),
     ...(done ? { done } : {}),

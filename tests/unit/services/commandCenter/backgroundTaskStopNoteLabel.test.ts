@@ -223,8 +223,10 @@ describe('closing line of a background task whose file write was declined', () =
     ['zh', '你拒绝了修改文件「a.md」。这一步没有执行，因此没有修改。', '', '「Report」：你拒绝了修改文件「a.md」。这一步没有执行，因此没有修改。'],
     ['zh', '你拒绝了写入文件「a.md」。这一步没有执行，因此没有写入。已读取「__init__.py」、「b」、「c」等 5 个文件。', '**网页**没有打开。',
       '「Report」：你拒绝了写入文件「a.md」。这一步没有执行，因此没有写入。已读取「__init__.py」、「b」、「c」等 5 个文件。网页没有打开。'],
-    ['en', 'You declined the request to edit “a.md”. That step did not run, so it changed nothing. Files read: “__init__.py”.', '',
-      '"Report": You declined the request to edit “a.md”. That step did not run, so it changed nothing. Files read: “__init__.py”.'],
+    ['en', 'You declined the request to edit “a.md”. That step did not run, so it changed nothing. “__main__.py” was skipped too. Files read: “__init__.py”.', '',
+      '"Report": You declined the request to edit “a.md”. That step did not run, so it changed nothing. “__main__.py” was skipped too. Files read: “__init__.py”.'],
+    ['zh', '你拒绝了写入文件「a.md」。这一步没有执行，因此没有写入。另外跳过了「__main__.py」。', '',
+      '「Report」：你拒绝了写入文件「a.md」。这一步没有执行，因此没有写入。另外跳过了「__main__.py」。'],
   ] as const)('%s: shows the declined file first, then the first line of the wrap-up', async (locale, receipt, wrapUp, expected) => {
     expect(await close(locale, { conclusion: `${receipt}\n${wrapUp}` })).toBe(expected);
   });

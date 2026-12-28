@@ -282,13 +282,19 @@ describe('background run marker parsing (via the terminal resolver)', () => {
 });
 
 describe('a declined file step is named from its own receipt', () => {
-  type Step = [id: string, tool: string, file: string, outcome: 'ok' | 'declined' | 'failed'];
+  type Step = [id: string, tool: string, file: string, outcome: 'ok' | 'declined' | 'failed' | 'skipped' | 'deferred'];
   const results = {
     ok: { success: true },
     declined: { success: false, metadata: {
       hostReason: { code: HostReasonCode.PermissionDeniedByUser }, executionStarted: false, denialSource: 'user',
     } },
     failed: { success: false, error: 'disk full', metadata: { executionStarted: true } },
+    // The host skips what the helper tries next in the same turn. It counts as part of that decline.
+    skipped: { success: false, metadata: {
+      hostReason: { code: HostReasonCode.PermissionSkippedAfterUserDenial },
+    } },
+    // A later call of the same batch that the host never started.
+    deferred: { success: false, metadata: { skipped: true, blocked: true, deferred: true, code: 'BATCH_TERMINATED' } },
   } as const;
   const steps = (list: Step[]): Message[] => list.flatMap(([id, name, file, outcome], index) => [
     { id: `call-${index}`, role: 'assistant' as const, content: '', timestamp: index, toolCalls: [{
@@ -330,6 +336,19 @@ describe('a declined file step is named from its own receipt', () => {
       .toHaveProperty('conclusion', `${receipt}\nReading b.md was declined as well.`);
     expect(settle([['r1', 'Read', '/ws/typo.md', 'failed'], ['r2', 'Read', '/ws/b.md', 'ok'], write], wrapUp).data)
       .toHaveProperty('conclusion', `${receipt} Files read: “b.md”.`);
+  });
+
+  it.each([
+    ['skipped', 'the same file', 'Write', '/outside/summary-d-en.md', '', ''],
+    ['skipped', 'a command that would write it', 'Bash', 'echo x > /outside/summary-d-en.md', '', ''],
+    ['skipped', 'another file', 'Write', '/outside/b.md', ' “b.md” was skipped too.', '另外跳过了「b.md」。'],
+    ['deferred', 'another file', 'Write', '/outside/b.md', ' “b.md” was skipped too.', '另外跳过了「b.md」。'],
+  ] as const)('does not take a %s step with %s for another failure', (outcome, _label, tool, target, en, zh) => {
+    const list: Step[] = [...READ_THEN_DECLINED, ['s1', tool, target, outcome]];
+    expect(settle(list, `${M}{"status":"failed"}\nReading was declined.`).data).toHaveProperty('conclusion',
+      `You declined the request to write “summary-d-en.md”. That step did not run, so it wrote nothing.${en} Files read: “项目周报.md”.`);
+    expect(settle(list, `${M}{"status":"failed"}\n读取被拒绝。`, 'zh').data).toHaveProperty('conclusion',
+      `你拒绝了写入文件「summary-d-en.md」。这一步没有执行，因此没有写入。${zh}已读取「项目周报.md」。`);
   });
 
   it('names three of many files read', () => {

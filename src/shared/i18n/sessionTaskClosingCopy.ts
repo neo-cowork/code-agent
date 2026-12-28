@@ -74,6 +74,12 @@ export const DECLINED_FILE_RECEIPT = {
   ),
 } as const;
 
+/** Other files the host skipped without asking the user, usually because one had just been declined. */
+export const SKIPPED_FILE_RECEIPT = {
+  zh: (files: readonly string[]) => `另外跳过了${files.map((file) => `「${file}」`).join('、')}。`,
+  en: (files: readonly string[]) => `${files.map((file) => `“${file}”`).join(', ')} ${files.length > 1 ? 'were' : 'was'} skipped too.`,
+} as const;
+
 const READ_NAMES_SHOWN = 3;
 
 /** Files the same task did read, so that a declined write never looks like a declined read. */
@@ -91,7 +97,8 @@ const DECLINED_FILE_LINES = (['zh', 'en'] as const).map((locale) => {
   const edit = pattern(DECLINED_FILE_RECEIPT[locale]('edit', ['\n']));
   // Without the closing quote: a count can follow the names.
   const read = pattern(READ_FILE_RECEIPT[locale](['\n']).replace(/[」”]/u, ''));
-  return new RegExp(`^(?:${write}(?: ?${edit})?|${edit})(?: ?${read})?$`, 'u');
+  const skipped = `${pattern(SKIPPED_FILE_RECEIPT[locale](['\n']))}|${pattern(SKIPPED_FILE_RECEIPT[locale](['\n', '\n']))}`;
+  return new RegExp(`^(?:${write}(?: ?${edit})?|${edit})(?: ?(?:${skipped}))?(?: ?${read})?$`, 'u');
 });
 
 /** True for the host's own line about a declined file step, false for a helper's wrap-up. */
