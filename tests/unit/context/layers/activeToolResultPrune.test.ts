@@ -93,6 +93,20 @@ describe('applyActiveToolResultPrune', () => {
     });
   });
 
+  it('never writes a MemoryRead result to an archive file in either context budget layer', () => {
+    const original = 'Dock Cedar-731\n' + makeText(5000);
+    const msg = makeToolMsg('memory-readout', original, 'MemoryRead');
+    const spillSessionId = 'scope-memory';
+    const messages = [msg, makeAssistantMsg('after-memory', 'done')];
+    expect(applyActiveToolResultPrune(messages, state, {
+      enabled: true, maxTokensPerResult: 4096, spillSessionId,
+    })).toBe(0);
+    applyToolResultBudget(messages, state, { maxTokensPerResult: 1000, spillSessionId });
+    expect(estimateTokens(msg.content)).toBeLessThan(1100);
+    expect(msg.content).toContain('call MemoryRead again');
+    expect(fs.existsSync(path.join(spillTestRoot, TOOL_RESULT_SPILL.TMP_DIR, spillSessionId))).toBe(false);
+  });
+
   it('does not create a new archive of a chunk readout in either context budget layer', () => {
     const original = 'Archive: fixture\n\n' + makeText(5000);
     const msg = makeToolMsg('archive-readout', original, TOOL_RESULT_SPILL.ARCHIVE_TOOL_NAME);

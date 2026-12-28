@@ -9,6 +9,7 @@ import type { CrossSessionSearchProjectScope } from '../../../../shared/ipc/type
 import { pushProjectScopeCondition } from './sessionProjectScope';
 import { TRANSCRIPT_FTS_BODY_COLUMN_INDEX, type TranscriptKind } from '../../../../shared/transcriptFts.sql';
 import { createLogger } from '../../infra/logger';
+import { notInSessions, searchWithoutMaterialSessions, type MaterialSessionFilter } from '../../roleAssets/roleMaterialSessions';
 import { isFtsSearchDegraded, markFtsTableRepairFailed, probeFtsTable, repairFtsTable, type FtsTableName } from '../database/ftsRepair';
 import { isSqliteCorruptionError } from '../database/sqliteErrors';
 import { activeMessageWhere, loopInternalMessageWhere, visibleHistoryMessageWhere } from './sessionRepositoryParsers';
@@ -42,7 +43,7 @@ export interface SessionMessagesFtsHit {
 }
 
 /** searchSessionMessagesFts 查询选项 */
-export interface SessionMessagesFtsSearchOptions {
+export interface SessionMessagesFtsSearchOptions extends MaterialSessionFilter {
   limit?: number;
   sessionId?: string;
   /** 多会话作用域过滤（UI 跨会话搜索）；与 sessionId 同时给时优先生效 */
@@ -68,6 +69,9 @@ export interface SessionMessagesFtsSearchOptions {
    */
   activeSessionScope?: { userId: string | null; projectScope?: CrossSessionSearchProjectScope; includeArchived?: boolean };
 }
+
+/** Conversations the search has already found to be hidden from this caller. */
+interface ExcludedSessions { excludedSessionIds?: string[] }
 
 /** session_messages_fts 命中计数选项 */
 export interface SessionMessagesFtsCountOptions {
@@ -122,7 +126,7 @@ function pushActiveSessionScope(
  * 默认分支 JOIN messages 做可见性过滤，会话列用 m.session_id。
  */
 function buildSessionMessagesFtsFilter(
-  options: SessionMessagesFtsCountOptions & Pick<SessionMessagesFtsSearchOptions, 'liveSessionsOnly'>,
+  options: SessionMessagesFtsCountOptions & Pick<SessionMessagesFtsSearchOptions, 'liveSessionsOnly'> & ExcludedSessions,
 ): { clause: string; params: unknown[] } {
   const conditions: string[] = [];
   const params: unknown[] = [];
@@ -141,6 +145,10 @@ function buildSessionMessagesFtsFilter(
   }
   pushActiveSessionScope(conditions, params, sessionColumn, options.activeSessionScope);
   if (options.liveSessionsOnly) conditions.push(liveSessionWhere(sessionColumn));
+  if (options.excludedSessionIds?.length) {
+    conditions.push(notInSessions(sessionColumn, options.excludedSessionIds));
+    params.push(...options.excludedSessionIds);
+  }
 
   return { clause: conditions.length > 0 ? `AND ${conditions.join(' AND ')}` : '', params };
 }
@@ -151,7 +159,7 @@ function buildSessionMessagesFtsFilter(
  * 与 session_messages_fts 触发器的排除口径（is_meta / 循环噪音）保持一致。
  */
 function buildShortQueryFilter(
-  options: SessionMessagesFtsCountOptions & Pick<SessionMessagesFtsSearchOptions, 'liveSessionsOnly'>,
+  options: SessionMessagesFtsCountOptions & Pick<SessionMessagesFtsSearchOptions, 'liveSessionsOnly'> & ExcludedSessions,
 ): { clause: string; params: unknown[] } {
   const conditions: string[] = [];
   const params: unknown[] = [];
@@ -168,6 +176,10 @@ function buildShortQueryFilter(
   }
   pushActiveSessionScope(conditions, params, 'm.session_id', options.activeSessionScope);
   if (options.liveSessionsOnly) conditions.push(liveSessionWhere('m.session_id'));
+  if (options.excludedSessionIds?.length) {
+    conditions.push(notInSessions('m.session_id', options.excludedSessionIds));
+    params.push(...options.excludedSessionIds);
+  }
   return { clause: conditions.length > 0 ? `AND ${conditions.join(' AND ')}` : '', params };
 }
 
@@ -186,7 +198,7 @@ function likeFallbackVisibilityWhere(options: { includeRewound?: boolean }): str
 function runFtsUnavailableLikeSearch(
   db: BetterSqlite3.Database,
   trimmed: string,
-  options: SessionMessagesFtsSearchOptions
+  options: SessionMessagesFtsSearchOptions & ExcludedSessions
 ): SessionMessagesFtsHit[] {
   const filter = buildShortQueryFilter(options);
   const limit = Math.max(1, Math.min(options.limit ?? 10, options.limitCap ?? SESSION_SEARCH.FTS_QUERY_LIMIT_CAP));
@@ -240,7 +252,7 @@ function mapSessionMessagesFtsRows(rows: SQLiteRow[]): SessionMessagesFtsHit[] {
 function executeSessionMessagesFtsSearch(
   db: BetterSqlite3.Database,
   trimmed: string,
-  options: SessionMessagesFtsSearchOptions,
+  options: SessionMessagesFtsSearchOptions & ExcludedSessions,
 ): SessionMessagesFtsHit[] {
   const ftsQuery = normalizeFtsQuery(trimmed);
   const limit = Math.max(1, Math.min(options.limit ?? 10, options.limitCap ?? SESSION_SEARCH.FTS_QUERY_LIMIT_CAP));
@@ -268,9 +280,20 @@ function executeSessionMessagesFtsSearch(
   return mapSessionMessagesFtsRows(rows);
 }
 
-export function runSessionMessagesFtsSearch(db: BetterSqlite3.Database,
+export function runSessionMessagesFtsSearch(
+  db: BetterSqlite3.Database,
   query: string,
-  options: SessionMessagesFtsSearchOptions = {}
+  options: SessionMessagesFtsSearchOptions = {},
+): SessionMessagesFtsHit[] {
+  return searchWithoutMaterialSessions(db, options, (excludedSessionIds) => (
+    searchSessionMessagesOnce(db, query, { ...options, excludedSessionIds })
+  ));
+}
+
+function searchSessionMessagesOnce(
+  db: BetterSqlite3.Database,
+  query: string,
+  options: SessionMessagesFtsSearchOptions & ExcludedSessions,
 ): SessionMessagesFtsHit[] {
   const trimmed = query.trim();
   if (shouldUseMessagesLikeFallback(trimmed, options)) {
@@ -386,26 +409,41 @@ export function runSessionMessagesFtsCount(db: BetterSqlite3.Database,
   }
 }
 
-export function runTranscriptFtsSearch(db: BetterSqlite3.Database,
-  query: string,
-  options: {
-    limit?: number;
-    sessionId?: string;
-    kinds?: TranscriptKind[];
-    toolName?: string;
-    timeAfter?: number;
-    timeBefore?: number;
-    includeRewound?: boolean;
-    liveSessionsOnly?: boolean;
-  } = {}
-): Array<{
+interface TranscriptFtsSearchOptions extends MaterialSessionFilter {
+  limit?: number;
+  sessionId?: string;
+  kinds?: TranscriptKind[];
+  toolName?: string;
+  timeAfter?: number;
+  timeBefore?: number;
+  includeRewound?: boolean;
+  liveSessionsOnly?: boolean;
+}
+
+interface TranscriptFtsHit {
   messageId: string;
   sessionId: string;
   kind: TranscriptKind;
   toolName: string | null;
   snippet: string;
   timestamp: number;
-}> {
+}
+
+export function runTranscriptFtsSearch(
+  db: BetterSqlite3.Database,
+  query: string,
+  options: TranscriptFtsSearchOptions = {},
+): TranscriptFtsHit[] {
+  return searchWithoutMaterialSessions(db, options, (excludedSessionIds) => (
+    searchTranscriptOnce(db, query, { ...options, excludedSessionIds })
+  ));
+}
+
+function searchTranscriptOnce(
+  db: BetterSqlite3.Database,
+  query: string,
+  options: TranscriptFtsSearchOptions & ExcludedSessions,
+): TranscriptFtsHit[] {
   const trimmed = query.trim();
   if (trimmed.length < 3) {
     return [];
@@ -437,6 +475,10 @@ export function runTranscriptFtsSearch(db: BetterSqlite3.Database,
     params.push(options.timeBefore);
   }
   if (options.liveSessionsOnly) conditions.push(liveSessionWhere('f.session_id'));
+  if (options.excludedSessionIds?.length) {
+    conditions.push(notInSessions('f.session_id', options.excludedSessionIds));
+    params.push(...options.excludedSessionIds);
+  }
   params.push(limit);
 
   const extra = conditions.length > 0 ? `AND ${conditions.join(' AND ')}` : '';

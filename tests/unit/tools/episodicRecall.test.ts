@@ -52,6 +52,15 @@ describe('EpisodicRecall tool', () => {
     expect(mockSearch).not.toHaveBeenCalled();
   });
 
+  it('lets a role see material conversations only when they are its current one', async () => {
+    mockSearch.mockReturnValue([]);
+    const handler = await episodicRecallModule.createHandler();
+    await handler.execute({ query: 'error' }, { ...makeCtx(), subagent: { agentRole: '岸桥' } }, canUseTool);
+    expect(mockSearch.mock.lastCall?.[1]).toMatchObject({ skipMaterialSessionsExcept: 'sess-current' });
+    await handler.execute({ query: 'error' }, makeCtx(), canUseTool);
+    expect(mockSearch.mock.lastCall?.[1].skipMaterialSessionsExcept).toBeUndefined();
+  });
+
   it('rejects empty query', async () => {
     const handler = await episodicRecallModule.createHandler();
     const result = await handler.execute({ query: '' }, makeCtx(), canUseTool);

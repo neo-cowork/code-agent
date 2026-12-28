@@ -22,6 +22,7 @@ import { TurnState } from '../../../../src/host/agent/runtime/turnState';
 import { getRoleMemoriesDir } from '../../../../src/host/services/roleAssets/roleAssetPaths';
 import { addRoleMaterial, deleteRoleMaterial } from '../../../../src/host/services/roleAssets/roleMaterials';
 import { ToolExecutor } from '../../../../src/host/tools/toolExecutor';
+import { modelVisibleToolOutput, serializeToolResultsForModel } from '../../../../src/host/tools/toolResultMessageContent';
 
 const ROLE = '海港 物流';
 const PROMPT = '请为柳树项目写一条发运交接消息，逐项注明依据。只用已有的内部信息，缺少的标为待确认，不要联网或猜测。';
@@ -102,16 +103,20 @@ describe('mixed-up material ID', () => {
 
     expect(denied).toMatchObject({ success: false, metadata: { code: 'ROLE_MATERIAL_UNAVAILABLE', memoryTainted: true } });
     expect(denied.output).toBeUndefined();
+    // Audit files, logs and traces copy the error, so the index only travels in the text for the model.
+    expect(denied.error).toBe('Role material unavailable.');
+    const shown = modelVisibleToolOutput(denied);
+    expect(JSON.parse(serializeToolResultsForModel([denied]))[0].output).toBe(shown);
     for (const item of [link, note, file]) {
-      expect(denied.error).toContain(item.id);
-      expect(denied.error).toContain(item.title);
+      expect(shown).toContain(item.id);
+      expect(shown).toContain(item.title);
     }
-    expect(denied.error).toContain('call MemoryRead again now with scope="materials" and its exact ID');
+    expect(shown).toContain('call MemoryRead again now with scope="materials" and its exact ID');
     // Names only: neither the contents nor another role's entries come back with a refusal.
-    expect(denied.error).not.toMatch(/orchid-89|413|Cedar-731/);
-    expect(denied.error).not.toContain(other.id);
-    expect(denied.error).not.toContain(other.title);
-    const listed = JSON.parse(/\[\{.*\}\]/.exec(denied.error ?? '')?.[0] ?? '[]') as Array<{ id: string; title: string }>;
+    expect(shown).not.toMatch(/orchid-89|413|Cedar-731/);
+    expect(shown).not.toContain(other.id);
+    expect(shown).not.toContain(other.title);
+    const listed = JSON.parse(/\[\{.*\}\]/.exec(shown)?.[0] ?? '[]') as Array<{ id: string; title: string }>;
     const exact = listed.find((item) => item.title === '发运入口')?.id ?? '';
     expect(await readAs(ROLE, exact)).toMatchObject({ success: true, output: expect.stringContaining(URL_FACT) });
   });
@@ -121,8 +126,8 @@ describe('mixed-up material ID', () => {
     for (const [filename, scope] of [[`material-${mixed(link, note)}.md`, 'role'], ['到货说明.md', 'materials'], [link.id.slice(0, 8), 'materials']]) {
       const denied = await readAs(ROLE, filename, scope);
       expect(denied, filename).toMatchObject({ success: false, metadata: { code: 'ROLE_MATERIAL_UNAVAILABLE' } });
-      expect(denied.error, filename).toContain(link.id);
-      expect(denied.error, filename).not.toContain('orchid-89');
+      expect(modelVisibleToolOutput(denied), filename).toContain(link.id);
+      expect(modelVisibleToolOutput(denied), filename).not.toContain('orchid-89');
     }
   });
 
@@ -130,23 +135,23 @@ describe('mixed-up material ID', () => {
     const { link, note, file } = await saveThree();
     const stranger = await readAs('岸桥', link.id);
     expect(stranger).toMatchObject({ success: false, metadata: { code: 'ROLE_MATERIAL_UNAVAILABLE' } });
-    expect(stranger.error).toBe('Role material unavailable.');
+    expect(modelVisibleToolOutput(stranger)).toBe('Role material unavailable.');
 
     await deleteRoleMaterial(ROLE, link.id);
     const removed = await readAs(ROLE, link.id);
     expect(removed.success).toBe(false);
-    expect(removed.error).not.toContain(link.id);
-    expect(removed.error).not.toContain('发运入口');
-    expect(removed.error).toContain(note.id);
+    expect(modelVisibleToolOutput(removed)).not.toContain(link.id);
+    expect(modelVisibleToolOutput(removed)).not.toContain('发运入口');
+    expect(modelVisibleToolOutput(removed)).toContain(note.id);
 
     for (const item of [note, file]) await deleteRoleMaterial(ROLE, item.id);
-    expect((await readAs(ROLE, link.id)).error).toBe('Role material unavailable.');
+    expect(modelVisibleToolOutput(await readAs(ROLE, link.id))).toBe('Role material unavailable.');
   });
 
   it('keeps the plain refusal for a listed item whose own content cannot be read', async () => {
     const { note } = await saveThree();
     await fs.rm(path.join(getRoleMemoriesDir(ROLE), `material-${note.id}.md`));
-    expect((await readAs(ROLE, note.id)).error).toBe('Role material unavailable.');
+    expect(modelVisibleToolOutput(await readAs(ROLE, note.id))).toBe('Role material unavailable.');
   });
 });
 

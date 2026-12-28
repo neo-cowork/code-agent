@@ -32,6 +32,9 @@ import { visibleHistoryMessageWhere } from './cliDatabaseSql';
 import { applyConversationBranchSchema } from '../host/services/core/database/schemaConversationBranch';
 import { SessionRepository } from '../host/services/core/repositories/SessionRepository';
 import { liveSessionWhere } from '../host/services/core/repositories/sessionRepositoryFtsSearch';
+import {
+  hidesMaterialSession, notInSessions, searchWithoutMaterialSessions, type MaterialSessionFilter,
+} from '../host/services/roleAssets/roleMaterialSessions';
 import { stampAssistantMessageCorrelation } from '../host/session/assistantCorrelation';
 import { ConversationBranchRepository } from '../host/services/core/repositories/ConversationBranchRepository';
 
@@ -803,7 +806,7 @@ export class CLIDatabaseService {
    */
   searchSessionMessagesFts(
     query: string,
-    options: { limit?: number; sessionId?: string; liveSessionsOnly?: boolean } = {},
+    options: { limit?: number; sessionId?: string; liveSessionsOnly?: boolean } & MaterialSessionFilter = {},
   ): Array<{
     messageId: string;
     sessionId: string;
@@ -825,10 +828,10 @@ export class CLIDatabaseService {
       whereSession = 'AND f.session_id = ?';
       params.push(options.sessionId);
     }
-    params.push(limit);
+    const db = this.db;
 
     try {
-      const rows = this.db
+      return searchWithoutMaterialSessions(db, options, (excluded) => (db
         .prepare(
           `
           SELECT f.message_id, f.session_id, f.role, f.content, f.timestamp
@@ -836,20 +839,19 @@ export class CLIDatabaseService {
           JOIN messages m ON m.id = f.message_id
           WHERE f.content MATCH ? ${whereSession}
             ${options.liveSessionsOnly ? `AND ${liveSessionWhere('m.session_id')}` : ''}
+            ${excluded.length ? `AND ${notInSessions('f.session_id', excluded)}` : ''}
             AND ${visibleHistoryMessageWhere('m')}
           ORDER BY rank, f.timestamp DESC
           LIMIT ?
           `,
         )
-        .all(...params) as SQLiteRow[];
-
-      return rows.map((row) => ({
-        messageId: String(row.message_id ?? ''),
-        sessionId: String(row.session_id ?? ''),
-        role: String(row.role ?? ''),
-        content: String(row.content ?? ''),
-        timestamp: Number(row.timestamp ?? 0),
-      }));
+        .all(...params, ...excluded, limit) as SQLiteRow[]).map((row) => ({
+          messageId: String(row.message_id ?? ''),
+          sessionId: String(row.session_id ?? ''),
+          role: String(row.role ?? ''),
+          content: String(row.content ?? ''),
+          timestamp: Number(row.timestamp ?? 0),
+        })));
     } catch {
       // FTS 表不存在或查询失败 — 返回空，不阻塞调用方
       return [];
@@ -870,7 +872,7 @@ export class CLIDatabaseService {
       timeAfter?: number;
       timeBefore?: number;
       liveSessionsOnly?: boolean;
-    } = {},
+    } & MaterialSessionFilter = {},
   ): Array<{
     messageId: string;
     sessionId: string;
@@ -911,10 +913,10 @@ export class CLIDatabaseService {
       params.push(options.timeBefore);
     }
     if (options.liveSessionsOnly) conditions.push(liveSessionWhere('f.session_id'));
-    params.push(limit);
 
     const extra = conditions.length > 0 ? `AND ${conditions.join(' AND ')}` : '';
-    const rows = this.db
+    const db = this.db;
+    return searchWithoutMaterialSessions(db, options, (excluded) => (db
       .prepare(
         `
         SELECT f.message_id, f.session_id, f.kind, f.tool_name, f.timestamp,
@@ -922,21 +924,20 @@ export class CLIDatabaseService {
         FROM transcript_fts f
         JOIN messages m ON m.id = f.message_id
         WHERE f.body MATCH ? ${extra}
+          ${excluded.length ? `AND ${notInSessions('f.session_id', excluded)}` : ''}
           AND COALESCE(m.visibility, 'active') = 'active'
         ORDER BY rank, f.timestamp DESC
         LIMIT ?
         `,
       )
-      .all(...params) as SQLiteRow[];
-
-    return rows.map((row) => ({
-      messageId: String(row.message_id ?? ''),
-      sessionId: String(row.session_id ?? ''),
-      kind: String(row.kind ?? '') as TranscriptKind,
-      toolName: row.tool_name ? String(row.tool_name) : null,
-      snippet: String(row.snip ?? ''),
-      timestamp: Number(row.timestamp ?? 0),
-    }));
+      .all(...params, ...excluded, limit) as SQLiteRow[]).map((row) => ({
+        messageId: String(row.message_id ?? ''),
+        sessionId: String(row.session_id ?? ''),
+        kind: String(row.kind ?? '') as TranscriptKind,
+        toolName: row.tool_name ? String(row.tool_name) : null,
+        snippet: String(row.snip ?? ''),
+        timestamp: Number(row.timestamp ?? 0),
+      })));
   }
 
   /**
@@ -944,7 +945,7 @@ export class CLIDatabaseService {
    */
   getTranscriptAround(
     messageId: string,
-    options: { before?: number; after?: number; liveSessionsOnly?: boolean } = {},
+    options: { before?: number; after?: number; liveSessionsOnly?: boolean } & MaterialSessionFilter = {},
   ): { sessionId: string; messages: Array<{ message: Message; matched: boolean }> } | null {
     if (!this.db) return null;
     const clampWindow = (value: number | undefined, fallback: number): number => {
@@ -957,7 +958,7 @@ export class CLIDatabaseService {
     const anchor = this.db
       .prepare(`SELECT rowid AS rid, session_id, timestamp FROM messages WHERE id = ? ${options.liveSessionsOnly ? `AND ${liveSessionWhere('session_id')}` : ''}`)
       .get(messageId) as { rid: number; session_id: string; timestamp: number } | undefined;
-    if (!anchor) return null;
+    if (!anchor || hidesMaterialSession(this.db, anchor.session_id, options)) return null;
 
     const visible = visibleHistoryMessageWhere('m');
     const beforeRows = this.db

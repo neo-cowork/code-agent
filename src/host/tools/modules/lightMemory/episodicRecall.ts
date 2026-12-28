@@ -21,6 +21,7 @@ import type {
 import { episodicRecallSchema } from './episodicRecall.schema';
 import { getDatabase } from '../../../services';
 import { MEMORY } from '../../../../shared/constants';
+import type { MaterialSessionFilter } from '../../../services/roleAssets/roleMaterialSessions';
 
 /**
  * duck-typed 最小接口 — 两个 DB 服务都实现 searchSessionMessagesFts
@@ -28,7 +29,7 @@ import { MEMORY } from '../../../../shared/constants';
 interface SearchableDatabase {
   searchSessionMessagesFts(
     query: string,
-    options: { limit?: number; sessionId?: string; liveSessionsOnly?: boolean },
+    options: { limit?: number; sessionId?: string; liveSessionsOnly?: boolean } & MaterialSessionFilter,
   ): Array<{
     messageId: string;
     sessionId: string;
@@ -163,6 +164,7 @@ class EpisodicRecallHandler
         limit,
         sessionId: scope === 'current' ? ctx.sessionId : undefined,
         liveSessionsOnly: true,
+        skipMaterialSessionsExcept: ctx.subagent?.agentRole ? ctx.sessionId : undefined,
       });
     } catch (err) {
       // FTS5 MATCH syntax error → tell the model how to recover

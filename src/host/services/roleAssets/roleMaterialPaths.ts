@@ -1,6 +1,7 @@
 import { lstatSync, readdirSync, realpathSync } from 'node:fs';
 import path from 'node:path';
 import { ROLE_ASSETS } from '../../../shared/constants/memory';
+import type { Message } from '../../../shared/contract';
 import { getRoleDir, getRolesRootDir, isSafeRoleId } from './roleAssetPaths';
 
 export const materialIdPattern = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/;
@@ -15,6 +16,10 @@ export function isRoleMaterialRead(call: { name?: string; arguments?: Record<str
   const args = call.arguments;
   return args?.scope === 'materials' || (args?.scope === 'role' && typeof args.filename === 'string'
     && Boolean(materialReferenceId(args.filename)));
+}
+
+export function hasMaterialReads(messages: ReadonlyArray<Pick<Message, 'toolCalls'>>): boolean {
+  return messages.some((message) => message.toolCalls?.some(isRoleMaterialRead));
 }
 
 export function validMaterialRole(roleId: string): boolean {

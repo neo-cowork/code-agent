@@ -214,7 +214,7 @@ function collectArtifactRefs(ctx: RuntimeContext): CompletionSummaryArtifactRef[
   return [...fromMessages, ...fromResults];
 }
 
-function getVisibleFinalAnswer(messages: Message[]): CompletionSummaryRecord['visibleFinalAnswer'] {
+function getVisibleFinalAnswer({ messages, persistentRoleId }: RuntimeContext): CompletionSummaryRecord['visibleFinalAnswer'] {
   const finalMessage = [...messages]
     .reverse()
     .find((message) => message.role === 'assistant' && !message.isMeta && !message.toolCalls?.length && message.content.trim());
@@ -224,7 +224,8 @@ function getVisibleFinalAnswer(messages: Message[]): CompletionSummaryRecord['vi
     messageId: finalMessage.id,
     timestamp: finalMessage.timestamp,
     sha256: sha256(finalMessage.content),
-    preview: compactText(finalMessage.content, MAX_PREVIEW_LENGTH) ?? '',
+    // One file holds every chat's summaries. A role's answer may quote its background materials, so it keeps the hash only.
+    preview: persistentRoleId ? '' : compactText(finalMessage.content, MAX_PREVIEW_LENGTH) ?? '',
   };
 }
 
@@ -296,7 +297,7 @@ export async function buildCompletionSummaryRecord(input: BuildCompletionSummary
   const endedAt = Date.now();
   const commands = collectCommands(ctx.messages);
   const changedFiles = collectChangedFiles(ctx);
-  const visibleFinalAnswer = getVisibleFinalAnswer(ctx.messages);
+  const visibleFinalAnswer = getVisibleFinalAnswer(ctx);
   const dirtyState = await readGitDirtyState(ctx.workingDirectory);
   const workspaceScope = ctx.workspaceScope;
   const dirtyStates = workspaceScope

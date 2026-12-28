@@ -246,6 +246,75 @@ describe('liveSessionsOnly through SessionRepository', () => {
   });
 });
 
+describe('conversations in which a role read its background materials', () => {
+  let rig: Rig;
+  let repo: SessionRepository;
+  const read = (args: Record<string, unknown>) => JSON.stringify([{ id: 'read-1', name: 'MemoryRead', arguments: args }]);
+
+  function seedCall(sessionId: string, toolCalls: string): void {
+    rig.db.prepare(`
+      INSERT INTO messages (id, session_id, role, content, timestamp, tool_calls) VALUES (?, ?, 'assistant', '', 1, ?)
+    `).run(`${sessionId}-call`, sessionId, toolCalls);
+  }
+
+  beforeEach(() => {
+    rig = createRig();
+    repo = new SessionRepository(rig.db);
+    for (const id of ['owner', 'owner-ref', 'damaged', 'plain']) seedSession(rig.db, id);
+    seedCall('owner', read({ scope: 'materials', filename: 'index' }));
+    seedCall('owner-ref', read({ scope: 'role', filename: 'material-4727a11c-9ed9-4b74-a3a4-023eff6d1628.md' }));
+    seedCall('damaged', '[{"name":"MemoryRead","arguments":');
+    // An ordinary memory read is no reason to hide a conversation.
+    seedCall('plain', read({ scope: 'role', filename: 'plan.md' }));
+    seedMessage(rig.db, 'plain', 'plain-hit', 'needle 验收', 1);
+    for (const id of ['owner', 'owner-ref', 'damaged']) {
+      for (let i = 0; i < 3; i += 1) seedMessage(rig.db, id, `${id}-${i}`, 'needle 验收 orchid-89', i + 2);
+    }
+  });
+
+  afterEach(() => rig.db.close());
+
+  it.each(['message FTS', 'short-query LIKE', 'degraded LIKE', 'transcript FTS'] as const)(
+    '%s skips them for another conversation before LIMIT, and only them',
+    (path) => {
+      if (path === 'degraded LIKE') markFtsTableRepairFailed('session_messages_fts');
+      const search = (skipMaterialSessionsExcept?: string, limit = 1) => {
+        const options = { limit, liveSessionsOnly: true, skipMaterialSessionsExcept };
+        const hits = path === 'transcript FTS'
+          ? repo.searchTranscriptFts('needle', options)
+          : repo.searchSessionMessagesFts(path === 'short-query LIKE' ? '验收' : 'needle', {
+            ...options, shortQueryFallback: path === 'short-query LIKE',
+          });
+        return [...new Set(hits.map(({ sessionId }) => sessionId))].sort();
+      };
+
+      for (const caller of ['', 'plain', 'another-chat']) {
+        expect(search(caller)).toEqual(['plain']);
+        expect(search(caller, 20)).toEqual(['plain']);
+      }
+      expect(search('owner', 20)).toEqual(['owner', 'plain']);
+      // The user's own search and a chat without a role keep the full history.
+      expect(search(undefined, 20)).toEqual(['damaged', 'owner', 'owner-ref', 'plain']);
+    },
+  );
+
+  it('does not open their messages by ID from another conversation', () => {
+    const around = (id: string, skipMaterialSessionsExcept?: string) => (
+      repo.getTranscriptAround(id, { liveSessionsOnly: true, skipMaterialSessionsExcept })?.sessionId
+    );
+    for (const id of ['owner-0', 'owner-ref-0', 'damaged-0']) expect(around(id, 'plain')).toBeUndefined();
+    expect(around('plain-hit', 'another-chat')).toBe('plain');
+    expect(around('owner-0', 'owner')).toBe('owner');
+    expect(around('owner-0')).toBe('owner');
+  });
+
+  it('never becomes evidence for shared memories and skills', async () => {
+    const service = new TranscriptHistoryService(repo);
+    expect((await service.search('needle', { limit: 10 })).map(({ sessionId }) => sessionId)).toEqual(['plain']);
+    await expect(service.around('owner-0')).resolves.toBeNull();
+  });
+});
+
 describe('runSessionMessagesFtsSearch — FTS path', () => {
   let rig: Rig;
 

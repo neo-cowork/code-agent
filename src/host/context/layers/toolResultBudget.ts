@@ -15,6 +15,8 @@ import {
   spillStrictToolResultArchive,
   spillToolResultArchive,
   buildSpillNotice,
+  isMemoryReadResult,
+  MEMORY_READ_AGAIN_NOTICE,
   type ToolResultArchiveRef,
 } from '../../utils/toolResultSpill';
 import {
@@ -387,7 +389,8 @@ export function applyToolResultBudget(
 
     // GAP-009: 截断前落盘完整输出（已带落盘提示的内容会被 spillToolResult 跳过，防止二次落盘）
     // An archive read may have stricter permissions and TTL than this history entry.
-    const spillResult = cfg.spillSessionId !== undefined && !isProgramTool && msg.toolName !== TOOL_RESULT_SPILL.ARCHIVE_TOOL_NAME
+    const isMemoryRead = isMemoryReadResult(msg.toolName);
+    const spillResult = cfg.spillSessionId !== undefined && !isProgramTool && !isMemoryRead && msg.toolName !== TOOL_RESULT_SPILL.ARCHIVE_TOOL_NAME
       ? spillToolResultArchive({
           content: msg.content,
           toolName: 'tool-result',
@@ -398,7 +401,9 @@ export function applyToolResultBudget(
         })
       : null;
 
-    const notice = spillResult ? buildSpillNotice(spillResult.archiveRef) + NEXT_READ_HINT : '';
+    const notice = spillResult
+      ? buildSpillNotice(spillResult.archiveRef) + NEXT_READ_HINT
+      : isMemoryRead ? MEMORY_READ_AGAIN_NOTICE : '';
     const truncated = cfg.fit
       ? cfg.fit(msg.content, maxTokensPerResult, notice)
       : truncateHeadTail(msg.content, maxTokensPerResult);

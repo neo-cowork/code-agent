@@ -159,6 +159,23 @@ describe('completionSummaryService', () => {
     }
   });
 
+  it('records a role’s final answer by hash only', async () => {
+    const workingDirectory = await makeGitWorkdir();
+    try {
+      const messages: Message[] = [{ id: 'answer', role: 'assistant', content: 'Dock Cedar-731', timestamp: 1 }];
+      const record = await buildCompletionSummaryRecord({
+        ctx: { ...makeRuntimeContext(workingDirectory, messages), persistentRoleId: '海港 物流' } as RuntimeContext,
+        status: 'completed',
+        iterations: 1,
+        userMessage: 'Where does it load?',
+      });
+      expect(record.visibleFinalAnswer).toMatchObject({ messageId: 'answer', sha256: expect.stringMatching(/^[a-f0-9]{64}$/), preview: '' });
+      expect(JSON.stringify(record)).not.toContain('Cedar-731');
+    } finally {
+      await rm(workingDirectory, { recursive: true, force: true });
+    }
+  });
+
   it('groups changed files and Git HEAD state for every Project Source', async () => {
     const primary = await makeGitWorkdir();
     const additional = await makeGitWorkdir();

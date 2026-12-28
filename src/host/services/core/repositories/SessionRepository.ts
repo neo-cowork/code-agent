@@ -62,6 +62,7 @@ import {
 import { runTransactionWithFtsRepair, runWithFtsWriteRepair } from '../database/ftsRepair';
 import { runWithSqliteBusyRetry } from '../database/sqliteBusyRetry';
 import { pushProjectScopeCondition } from './sessionProjectScope';
+import type { MaterialSessionFilter } from '../../roleAssets/roleMaterialSessions';
 
 export type { StoredSession, StoredMessage };
 export type {
@@ -927,7 +928,7 @@ export class SessionRepository {
       timeBefore?: number;
       includeRewound?: boolean;
       liveSessionsOnly?: boolean;
-    } = {},
+    } & MaterialSessionFilter = {},
   ): Array<{
     messageId: string;
     sessionId: string;
@@ -941,7 +942,7 @@ export class SessionRepository {
 
   getTranscriptAround(
     messageId: string,
-    options: { before?: number; after?: number; liveSessionsOnly?: boolean } = {},
+    options: { before?: number; after?: number; liveSessionsOnly?: boolean } & MaterialSessionFilter = {},
   ): {
     sessionId: string;
     messages: Array<{ message: Message; matched: boolean }>;

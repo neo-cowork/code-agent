@@ -22,6 +22,7 @@ import { getDatabase } from '../../../services';
 import { MEMORY } from '../../../../shared/constants';
 import { TRANSCRIPT_KINDS, type TranscriptKind } from '../../../../shared/transcriptFts.sql';
 import type { Message } from '../../../../shared/contract';
+import type { MaterialSessionFilter } from '../../../services/roleAssets/roleMaterialSessions';
 
 // ----------------------------------------------------------------------------
 // duck-typed 最小接口 — Electron DatabaseService 与 CLIDatabaseService 都实现
@@ -47,11 +48,11 @@ interface TranscriptDatabase {
       timeAfter?: number;
       timeBefore?: number;
       liveSessionsOnly?: boolean;
-    }
+    } & MaterialSessionFilter
   ): TranscriptSearchHit[];
   getTranscriptAround(
     messageId: string,
-    options: { before?: number; after?: number; liveSessionsOnly?: boolean }
+    options: { before?: number; after?: number; liveSessionsOnly?: boolean } & MaterialSessionFilter
   ): { sessionId: string; messages: Array<{ message: Message; matched: boolean }> } | null;
 }
 
@@ -241,6 +242,7 @@ class HistoryHandler implements ToolHandler<Record<string, unknown>, HistoryOutp
         sessionId: typed.session_scope === 'current' ? ctx.sessionId : undefined,
         limit,
         liveSessionsOnly: true,
+        skipMaterialSessionsExcept: ctx.subagent?.agentRole ? ctx.sessionId : undefined,
       });
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
@@ -285,7 +287,10 @@ class HistoryHandler implements ToolHandler<Record<string, unknown>, HistoryOutp
     const before = clampNumber(typed.before, MEMORY.HISTORY_AROUND_DEFAULT_WINDOW, MEMORY.HISTORY_AROUND_MAX_WINDOW);
     const after = clampNumber(typed.after, MEMORY.HISTORY_AROUND_DEFAULT_WINDOW, MEMORY.HISTORY_AROUND_MAX_WINDOW);
 
-    const around = db.getTranscriptAround(messageId, { before, after, liveSessionsOnly: true });
+    const around = db.getTranscriptAround(messageId, {
+      before, after, liveSessionsOnly: true,
+      skipMaterialSessionsExcept: ctx.subagent?.agentRole ? ctx.sessionId : undefined,
+    });
     if (!around) {
       return {
         ok: false,

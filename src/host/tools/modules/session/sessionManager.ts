@@ -15,6 +15,7 @@ import { SessionForkError } from '../../../../shared/contract/sessionFork';
 import { SessionHistoryAppService } from '../../../app/sessionHistoryAppService';
 import { resolveSessionDefaultModelConfig } from '../../../services/core/sessionDefaults';
 import { getSessionManager } from '../../../services/infra/sessionManager';
+import { hasMaterialReads } from '../../../services/roleAssets/roleMaterialPaths';
 import { getTaskManager } from '../../../task/TaskManager';
 import { sessionManagerSchema as schema } from './sessionManager.schema';
 import { resolveSessionReference } from './sessionReferenceDigest';
@@ -172,7 +173,17 @@ async function executeList(
   };
 }
 
-async function executeGet(args: Record<string, unknown>): Promise<ToolResult<string>> {
+/** A role never opens another conversation in which background materials were read: they may belong to someone else. */
+function withheldFromRole(ctx: ToolContext, sessionId: string, messages: readonly Message[]): ToolResult<never> | null {
+  if (!ctx.subagent?.agentRole || sessionId === ctx.sessionId || !hasMaterialReads(messages)) return null;
+  return {
+    ok: false,
+    error: 'This conversation contains private role background materials. Only its own role can use them.',
+    code: 'PERMISSION_DENIED',
+  };
+}
+
+async function executeGet(args: Record<string, unknown>, ctx: ToolContext): Promise<ToolResult<string>> {
   const sessionId = asTrimmedString(args.sessionId);
   if (!sessionId) {
     return { ok: false, error: 'sessionId is required', code: 'INVALID_ARGS' };
@@ -185,7 +196,10 @@ async function executeGet(args: Record<string, unknown>): Promise<ToolResult<str
   }
 
   try {
-    const reference = await resolveSessionReference(session, await sessionManager.getMessages(sessionId));
+    const messages = await sessionManager.getMessages(sessionId);
+    const withheld = withheldFromRole(ctx, sessionId, messages);
+    if (withheld) return withheld;
+    const reference = await resolveSessionReference(session, messages);
     return {
       ok: true,
       output: reference.output,
@@ -218,7 +232,7 @@ function formatMessage(message: Message, position: number): string {
   return `[${position}] ${message.role} (${message.id}, ${timestamp})\n${message.content}`;
 }
 
-async function executeRead(args: Record<string, unknown>): Promise<ToolResult<string>> {
+async function executeRead(args: Record<string, unknown>, ctx: ToolContext): Promise<ToolResult<string>> {
   const sessionId = asTrimmedString(args.sessionId);
   if (!sessionId) {
     return { ok: false, error: 'sessionId is required', code: 'INVALID_ARGS' };
@@ -258,7 +272,10 @@ async function executeRead(args: Record<string, unknown>): Promise<ToolResult<st
   }
 
   // /goal 卡片行和环境协助卡片行只供界面展示、正文恒空，不作为会话内容读回给模型。
-  const messages = (await sessionManager.getMessages(sessionId))
+  const stored = await sessionManager.getMessages(sessionId);
+  const withheld = withheldFromRole(ctx, sessionId, stored);
+  if (withheld) return withheld;
+  const messages = stored
     .filter((message) => !isGoalNoticeMessage(message) && !isEnvAssistNoticeMessage(message));
   const totalMessages = messages.length;
   const requestedStart = recentArg
@@ -694,10 +711,10 @@ export async function executeSessionManager(
       result = await executeList(args, ctx);
       break;
     case 'get':
-      result = await executeGet(args);
+      result = await executeGet(args, ctx);
       break;
     case 'read':
-      result = await executeRead(args);
+      result = await executeRead(args, ctx);
       break;
     case 'create':
       result = await executeCreate(args, ctx, canUseTool);

@@ -125,13 +125,14 @@ import { writeFenceObligationRoot } from '../sandbox/writeFence';
 import { resolveBackgroundWorkspaceAuthority } from '../runtime/workspaceAuthority';
 import { resolveWorkspacePath } from '../runtime/workspaceScope';
 import { skillBoundaryAllowsTool } from './skillBoundaryScope';
-import { sanitizeToolParams, toolMatchesPatternSet, truncateToolOutput } from './toolExecutorHelpers';
+import { auditToolTexts, sanitizeToolParams, toolMatchesPatternSet } from './toolExecutorHelpers';
 import { prepareNativeToolCheckpoint } from './nativeToolCheckpoint';
 import { observeInToolApproval } from './inToolApprovalObserve';
 import { attachEnvBlockedToolBatchOrigin, wasEnvBlockedSiblingWithdrawn } from '../agent/runtime/envBlockedToolBatch';
 import { annotateToolExecution, beginApprovalWait, endApprovalWait, getApprovalWaitMs, reportUndeclaredToolParams, requestPermissionWithTelemetry } from './toolExecutionTelemetry';
 import type { ToolLedgerOrigin } from '../../shared/constants/toolLedger';
 import { recordCachedToolReplay } from './cachedToolReplay';
+import { observeMaterialRead } from '../services/roleAssets/roleMaterialPrivacy';
 import { createToolExecutionLedger } from './toolExecutionLedger';
 import { classifyToolReplaySafety } from './toolReplaySafety';
 import { type ExecutionTopology } from '../permissions';
@@ -3006,7 +3007,9 @@ export class ToolExecutor {
             eventType: 'permission_check',
             sessionId: effectiveSessionId || 'unknown',
             toolName: executionToolName,
-            input: sanitizeToolParams(omitMailBodyFromDiagnostics(executionToolName, params)),
+            input: auditToolTexts(Boolean(options.agentRole), {
+              input: sanitizeToolParams(omitMailBodyFromDiagnostics(executionToolName, params)),
+            }).input,
             duration: 0,
             success: false,
             error: denialError,
@@ -3076,6 +3079,7 @@ export class ToolExecutor {
           sessionId: effectiveSessionId,
           toolCallId: options.currentToolCallId,
           auditEnabled: this.auditEnabled,
+          agentRole: options.agentRole,
         });
         return {
           success: true,
@@ -3211,12 +3215,15 @@ export class ToolExecutor {
         toolCallId: options.currentToolCallId ?? executionId, toolName: executionToolName,
       });
       let rawResult: ToolExecutionResult;
+      let privateToRole = Boolean(options.agentRole);
       let settled = true;
       try {
-        const delegatedResult = this.dispatchTool
-          ? await this.dispatchTool(executionToolName, params, context, options)
-          : null;
-        rawResult = delegatedResult ?? await resolver.execute(executionToolName, params, context);
+        const observed = await observeMaterialRead(async () => (
+          (this.dispatchTool ? await this.dispatchTool(executionToolName, params, context, options) : null)
+          ?? await resolver.execute(executionToolName, params, context)
+        ));
+        rawResult = observed.value;
+        privateToRole ||= observed.read;
       } finally {
         if (executeNestedTool) settled = await executeNestedTool.finish();
       }
@@ -3371,11 +3378,14 @@ export class ToolExecutor {
         auditLogger.logToolUsage({
           sessionId: effectiveSessionId || 'unknown',
           toolName: executionToolName,
-          input: sanitizeToolParams(omitMailBodyFromDiagnostics(executionToolName, params)),
-          output: result.result ? truncateToolOutput(String(result.result)) : undefined,
+          ...auditToolTexts(privateToRole, {
+            input: sanitizeToolParams(omitMailBodyFromDiagnostics(executionToolName, params)),
+            output: result.result ? String(result.result) : undefined,
+            error: result.error,
+            code: result.metadata?.code,
+          }),
           duration,
           success: result.success,
-          error: result.error,
           securityFlags: commandValidation?.securityFlags,
           riskLevel: commandValidation?.riskLevel,
           metadata: {
@@ -3412,10 +3422,12 @@ export class ToolExecutor {
         auditLogger.logToolUsage({
           sessionId: effectiveSessionId || 'unknown',
           toolName: executionToolName,
-          input: sanitizeToolParams(omitMailBodyFromDiagnostics(executionToolName, params)),
+          ...auditToolTexts(Boolean(options.agentRole), {
+            input: sanitizeToolParams(omitMailBodyFromDiagnostics(executionToolName, params)),
+            error: error instanceof Error ? error.message : 'Unknown error',
+          }),
           duration,
           success: false,
-          error: error instanceof Error ? error.message : 'Unknown error',
           securityFlags: commandValidation?.securityFlags,
           riskLevel: commandValidation?.riskLevel,
           metadata: pluginId ? { pluginId } : undefined,

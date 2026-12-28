@@ -14,7 +14,7 @@
 import * as fs from 'fs';
 import { CompressionState } from '../compressionState';
 import { estimateTokens } from '../tokenEstimator';
-import { spillToolResultArchive, SPILL_NOTICE_MARKER, type ToolResultArchiveRef } from '../../utils/toolResultSpill';
+import { isMemoryReadResult, spillToolResultArchive, SPILL_NOTICE_MARKER, type ToolResultArchiveRef } from '../../utils/toolResultSpill';
 import { SCRIPT_RUNTIME } from '../../../shared/constants/scriptRuntime';
 import { TOOL_RESULT_SPILL } from '../../../shared/constants/tools';
 
@@ -125,6 +125,7 @@ export function applyActiveToolResultPrune(
     // host 签发的 ProgramOutcome 走结构化压缩（toolResultBudget），不落 raw filePath 占位符
     if (msg.content.includes(SPILL_NOTICE_MARKER)) continue;
     if (msg.content.startsWith(ACTIVE_PRUNE_PLACEHOLDER_MARKER)) continue;
+    if (isMemoryReadResult(msg.toolName)) continue;
     if (msg.toolName === TOOL_RESULT_SPILL.ARCHIVE_TOOL_NAME || msg.toolName === SCRIPT_RUNTIME.PROGRAMMATIC_PARENT) continue;
 
     const maxTokensPerResult = config.resolveMaxTokens?.(msg) ?? config.maxTokensPerResult;

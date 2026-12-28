@@ -235,6 +235,26 @@ describe('CLIDatabaseService/core DatabaseService message parity', () => {
     expect(cliDb.getTranscriptAround(richMessage.id, options)).toBeNull();
   });
 
+  it('skips a conversation with role material reads for every other conversation', () => {
+    cliDb.addMessage(session.id, richMessage);
+    cliDb.addMessage(session.id, {
+      id: 'msg-material', role: 'assistant', content: '', timestamp: 1_700_000_000_050,
+      toolCalls: [{ id: 'read-1', name: 'MemoryRead', arguments: { scope: 'materials', filename: 'index' } }],
+    });
+    const found = (skipMaterialSessionsExcept?: string) => {
+      const options = { liveSessionsOnly: true, skipMaterialSessionsExcept };
+      return [
+        cliDb.searchSessionMessagesFts('Visible answer', options).length,
+        cliDb.searchTranscriptFts('Visible answer', options).length,
+        cliDb.getTranscriptAround(richMessage.id, options) ? 1 : 0,
+      ];
+    };
+    expect(found('another-chat')).toEqual([0, 0, 0]);
+    expect(found('')).toEqual([0, 0, 0]);
+    expect(found(session.id)).toEqual([1, 1, 1]);
+    expect(found()).toEqual([1, 1, 1]);
+  });
+
   it('兼容历史仅含 7 个基础字段的 attachments JSON', () => {
     const legacyAttachment = {
       id: 'legacy-1',

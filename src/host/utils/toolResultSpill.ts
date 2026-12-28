@@ -365,6 +365,15 @@ export function spillToolResultArchive(options: SpillOptions): ToolResultSpillRe
   }
 }
 
+/**
+ * MemoryRead can always be called again, and a role material that was deleted must not live on as an archive file.
+ * Its results are shortened without a copy on disk.
+ */
+export const MEMORY_READ_AGAIN_NOTICE = '\n[Shortened here. For the full text, call MemoryRead again with the same arguments.]';
+export function isMemoryReadResult(toolName: unknown): boolean {
+  return typeof toolName === 'string' && ['memoryread', 'memory_read'].includes(toolName.toLowerCase());
+}
+
 /** 兼容旧调用方：只需要路径时仍返回文件路径，但底层会写 ArchiveRef sidecar。 */
 export function spillToolResult(options: SpillOptions): string | null {
   return spillToolResultArchive(options)?.filePath ?? null;

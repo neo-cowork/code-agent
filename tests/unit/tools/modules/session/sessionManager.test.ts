@@ -417,6 +417,32 @@ describe('SessionManager dispatch', () => {
     expect(allowAll).not.toHaveBeenCalled();
   });
 
+  it('get and read withhold a conversation with role material reads from every role but keep it for its own chat and the user', async () => {
+    const session = makeSession({ id: 'owner-session', title: 'Willow' });
+    const messages: Message[] = [
+      {
+        id: 'm1', role: 'assistant', content: '', timestamp: 1,
+        toolCalls: [{ id: 'read-1', name: 'MemoryRead', arguments: { scope: 'materials', filename: 'index' } }],
+      },
+      { id: 'm2', role: 'assistant', content: 'Dock Cedar-731', timestamp: 2 },
+    ];
+    mocks.sessionManager.getSession.mockResolvedValue(session);
+    mocks.sessionManager.getMessages.mockResolvedValue(messages);
+    const handler = await sessionManagerModule.createHandler();
+    const open = (action: string, ctx: ToolContext) => handler.execute({ action, sessionId: session.id }, ctx, allowAll);
+
+    for (const action of ['get', 'read']) {
+      const other = await open(action, makeCtx({ subagent: { agentRole: '岸桥' } }));
+      expect(other).toMatchObject({ ok: false, code: 'PERMISSION_DENIED' });
+      expect(JSON.stringify(other)).not.toContain('Cedar-731');
+      for (const ctx of [makeCtx(), makeCtx({ sessionId: session.id, subagent: { agentRole: '海港 物流' } })]) {
+        expect(await open(action, ctx)).toMatchObject({ ok: true, output: expect.stringContaining('Cedar-731') });
+      }
+    }
+    mocks.sessionManager.getMessages.mockResolvedValue(messages.slice(1));
+    expect(await open('read', makeCtx({ subagent: { agentRole: '岸桥' } }))).toMatchObject({ ok: true });
+  });
+
   it('read leaves goal cards out: they only draw something on screen and are not conversation content', async () => {
     const session = makeSession({ id: 'goal-session', title: 'Goal' });
     const messages: Message[] = [

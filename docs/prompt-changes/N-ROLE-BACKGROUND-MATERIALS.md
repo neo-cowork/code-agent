@@ -12,5 +12,10 @@ The role context directs the model to cite the original title, file name or link
 
 Two model-visible messages help the same task recover. Observed runs lost facts in both situations.
 
-- A read with an ID that matches no current item stays denied and returns no content. When the active role still has material, the refusal now includes that role's current index (IDs, kinds and titles) and asks for the exact listed ID. A role without material, and any other failure, keeps the previous short refusal. IDs are never matched approximately.
+- A read with an ID that matches no current item stays denied and returns no content. When the active role still has material, the model also receives that role's current index (IDs, kinds and titles) and a request for the exact listed ID. That text is model guidance. The stored error stays the short refusal, because audit files, logs and traces copy errors. A role without material, and any other failure, keeps the previous short refusal. IDs are never matched approximately.
 - When a role's material read shares a batch with an unavailable tool, the whole batch still does not run. The skipped material read, and the policy note for that batch, now say that it has not run and must be sent again by itself before replying. Previously both told the model to answer directly from the conversation. Other skipped calls keep their existing guidance, a material read that the run itself denies is not reopened, and the existing retry limit applies.
+
+Material text stays in the role's own conversation. Shared records and shared collectors no longer copy it.
+
+- For a role, `History` and `EpisodicRecall` skip every other conversation in which a role read its materials. `SessionManager` `get` and `read` refuse such a conversation. The current conversation, chats without a role and the user's own search keep the full history. Shared memory and skill consolidation never use these conversations as evidence.
+- A shortened `MemoryRead` result is no longer saved as an archive file. Its notice tells the model to call `MemoryRead` again with the same arguments, which also respects a deletion made in the meantime.

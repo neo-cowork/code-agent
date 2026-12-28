@@ -297,6 +297,17 @@ describe('applyToolResultBudget', () => {
       expect(readToolResultArchive(archiveRef!)?.content).toBe(bigContent);
     });
 
+    it('shortens a MemoryRead result without a copy on disk and says how to get it back', () => {
+      const msg = { ...makeToolMsg('memory-1', makeText(3000)), toolName: 'MemoryRead' };
+
+      applyToolResultBudget([msg], state, { maxTokensPerResult: 2000, spillSessionId: 'sess-memory' });
+
+      expect(msg.content).not.toContain(SPILL_NOTICE_MARKER);
+      expect(msg.content).toContain('call MemoryRead again with the same arguments');
+      expect(state.getSnapshot().budgetedResults.get('memory-1')?.archiveRef).toBeUndefined();
+      expect(fs.existsSync(path.join(spillTestRoot, 'tmp', 'sess-memory'))).toBe(false);
+    });
+
     it('keeps plain truncation behavior when spillSessionId is not provided', () => {
       const msg = makeToolMsg('t1', makeText(3000));
 

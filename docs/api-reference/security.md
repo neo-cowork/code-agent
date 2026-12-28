@@ -153,6 +153,10 @@ Logs are stored at `~/.code-agent/audit/YYYY-MM-DD.jsonl`
 }
 ```
 
+For a tool call made by a persistent role, or a call that delegated to a role which read its background materials,
+the entry keeps the tool, its target, outcome, duration and text sizes. Written text, output and error text are replaced
+by a size note, because the file is shared by every chat and outlives a deleted material.
+
 ---
 
 ### Log Masker (`src/host/security/logMasker.ts`)

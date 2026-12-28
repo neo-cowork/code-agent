@@ -111,8 +111,11 @@ async function currentMaterialIndex(roleId: string): Promise<RoleMaterial[]> {
   }));
 }
 
-/** Models mix up long IDs. The read stays denied; the current index lets the same task pick the exact entry. */
-function unknownMaterialError(materials: RoleMaterial[]): string {
+/**
+ * Models mix up long IDs. The read stays denied; the current index lets the same task pick the exact entry.
+ * It travels as model guidance, not as the error: errors are copied into audit files, logs and traces.
+ */
+function unknownMaterialGuidance(materials: RoleMaterial[]): string {
   return 'Role material unavailable: no current item has this ID, and nothing was read. '
     + `Current items: ${JSON.stringify(materials)}\n`
     + 'If the needed item is listed, call MemoryRead again now with scope="materials" and its exact ID, copied character by character. '
@@ -161,7 +164,7 @@ class MemoryReadHandler implements ToolHandler<Record<string, unknown>, string> 
           return [];
         });
         if (!materials.length) return denied;
-        return { ...denied, error: unknownMaterialError(materials), meta: { memoryTainted: true } };
+        return { ...denied, meta: { memoryTainted: true, modelGuidance: unknownMaterialGuidance(materials) } };
       }
     }
 

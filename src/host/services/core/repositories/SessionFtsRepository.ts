@@ -7,6 +7,7 @@ import {
   type TranscriptKind,
 } from '../../../../shared/transcriptFts.sql';
 import { createLogger } from '../../infra/logger';
+import { hidesMaterialSession, type MaterialSessionFilter } from '../../roleAssets/roleMaterialSessions';
 import {
   isFtsDisabled,
   markFtsTableAvailable,
@@ -104,7 +105,7 @@ export class SessionFtsRepository {
       timeBefore?: number;
       includeRewound?: boolean;
       liveSessionsOnly?: boolean;
-    } = {},
+    } & MaterialSessionFilter = {},
   ): Array<{
     messageId: string;
     sessionId: string;
@@ -118,7 +119,7 @@ export class SessionFtsRepository {
 
   getTranscriptAround(
     messageId: string,
-    options: { before?: number; after?: number; liveSessionsOnly?: boolean } = {},
+    options: { before?: number; after?: number; liveSessionsOnly?: boolean } & MaterialSessionFilter = {},
   ): {
     sessionId: string;
     messages: Array<{ message: Message; matched: boolean }>;
@@ -133,7 +134,7 @@ export class SessionFtsRepository {
     const anchor = this.db
       .prepare(`SELECT rowid AS rid, session_id, timestamp FROM messages WHERE id = ? ${options.liveSessionsOnly ? `AND ${liveSessionWhere('session_id')}` : ''}`)
       .get(messageId) as { rid: number; session_id: string; timestamp: number } | undefined;
-    if (!anchor) {
+    if (!anchor || hidesMaterialSession(this.db, anchor.session_id, options)) {
       return null;
     }
 

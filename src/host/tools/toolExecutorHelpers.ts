@@ -42,11 +42,36 @@ export function sanitizeToolParams(params: Record<string, unknown>): Record<stri
   return sanitizeValue(params) as Record<string, unknown>;
 }
 
-export function truncateToolOutput(output: string, maxLength = 1000): string {
+function truncateToolOutput(output: string, maxLength = 1000): string {
   if (output.length > maxLength) {
     return `${output.substring(0, maxLength)}...[truncated]`;
   }
   return output;
+}
+
+/** Parameters that say what a call acted on. Any other text a role passes may quote its background materials. */
+const AUDIT_TARGET_KEYS = new Set(['action', 'command', 'file_path', 'filename', 'path', 'pattern', 'scope', 'url']);
+
+const omittedText = (value: string) => `[role conversation text omitted: ${value.length} characters]`;
+
+/**
+ * Audit files are shared by every chat and outlive a deleted role material. For a role's calls they keep the tool,
+ * its target, the outcome and the sizes; the texts themselves stay in that role's own conversation.
+ */
+export function auditToolTexts(
+  privateToRole: boolean,
+  call: { input: Record<string, unknown>; output?: string; error?: string; code?: unknown },
+): { input: Record<string, unknown>; output?: string; error?: string } {
+  const { input, output, error, code } = call;
+  if (!privateToRole) return { input, output: output && truncateToolOutput(output), error };
+  return {
+    input: Object.fromEntries(Object.entries(input).map(([key, value]) => {
+      if (AUDIT_TARGET_KEYS.has(key) || value === null || !['string', 'object'].includes(typeof value)) return [key, value];
+      return [key, omittedText(typeof value === 'string' ? value : JSON.stringify(value))];
+    })),
+    output: output && omittedText(output),
+    error: error && (typeof code === 'string' ? code : omittedText(error)),
+  };
 }
 
 // rm 的选项是一串 token（-rfv / -R / --recursive / -fr / -r -f 互为等价写法），不是

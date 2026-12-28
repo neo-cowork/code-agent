@@ -95,6 +95,20 @@ describe('History tool', () => {
     if (!result.ok) expect(result.code).toBe('DB_NOT_READY');
   });
 
+  it('lets a role see material conversations only when they are its current one', async () => {
+    mockSearch.mockReturnValue([]);
+    mockAround.mockReturnValue(null);
+    const handler = await historyModule.createHandler();
+    const run = async (ctx: ReturnType<typeof makeCtx>) => {
+      await handler.execute({ action: 'search', query: 'deployment' }, ctx, canUseTool);
+      await handler.execute({ action: 'around', message_id: 'm2' }, ctx, canUseTool);
+      return [mockSearch.mock.lastCall?.[1], mockAround.mock.lastCall?.[1]]
+        .map((options: { skipMaterialSessionsExcept?: string }) => options.skipMaterialSessionsExcept);
+    };
+    expect(await run({ ...makeCtx(), subagent: { agentRole: '岸桥' } })).toEqual(['sess-current', 'sess-current']);
+    expect(await run(makeCtx())).toEqual([undefined, undefined]);
+  });
+
   // ---- search ------------------------------------------------------------------
 
   it('passes filters through to the repository search', async () => {
