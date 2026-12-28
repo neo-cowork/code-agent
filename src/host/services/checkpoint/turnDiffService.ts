@@ -9,6 +9,7 @@ import type {
   TurnDiffFileChange,
 } from '../../../shared/contract/turnDiff';
 import { NETWORK_TOOL_TIMEOUTS } from '../../../shared/constants';
+import { createPrivateDataFilter } from './privateDataPaths';
 
 const execFileAsync = promisify(execFile);
 const GIT_TIMEOUT = NETWORK_TOOL_TIMEOUTS.GIT_OPERATION;
@@ -42,7 +43,8 @@ function splitNullTerminated(value: string): string[] {
 }
 
 /**
- * Return every tracked or untracked path currently changed relative to HEAD.
+ * Return every tracked or untracked path currently changed relative to HEAD,
+ * except the application's own data files.
  * This is the same disk/Git truth source used by workspace patch capture, but
  * exposes paths so Bash/scripts can join the normal mutation tracker.
  */
@@ -74,8 +76,10 @@ async function listWorkspaceChangedPaths(workingDir: string): Promise<string[]> 
     untracked = [];
   }
 
+  const isPrivateData = await createPrivateDataFilter(repoRoot);
   return [...new Set([...tracked, ...untracked])]
-    .map((filePath) => path.resolve(repoRoot, filePath));
+    .map((filePath) => path.resolve(repoRoot, filePath))
+    .filter((filePath) => !isPrivateData(filePath));
 }
 
 export type WorkspaceMutationSnapshot = ReadonlyMap<string, string>;
@@ -218,8 +222,11 @@ export async function captureTurnDiff(
       absolutePath: await resolveTrackedPath(repoRoot, workingDir, candidate),
     })),
   );
+  const isPrivateData = await createPrivateDataFilter(repoRoot);
   const absolutePaths = [...new Set(
-    resolvedEntries.flatMap((entry) => (entry.absolutePath ? [entry.absolutePath] : [])),
+    resolvedEntries.flatMap((entry) => (
+      entry.absolutePath && !isPrivateData(entry.absolutePath) ? [entry.absolutePath] : []
+    )),
   )];
   const rawCandidatesByAbsolute = new Map<string, string[]>();
   for (const entry of resolvedEntries) {

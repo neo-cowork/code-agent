@@ -61,11 +61,12 @@ const LAUNCH_AGENTS_DIR_NAMES = ['LaunchAgents'];
 const GIT_DIR_NAME = '.git';
 const GIT_HOOKS_DIR_NAME = 'hooks';
 
+const DATABASE_FILE_NAME = 'code-agent.db';
 const DATA_DIR_SECRET_FILES = [
   '.secure-key',
   'secure-storage.json',
   '.env',
-  'code-agent.db',
+  DATABASE_FILE_NAME,
 ];
 
 /** Reserved `.env*` names fold on every platform. Linux extra asks are the safe direction. */
@@ -103,7 +104,7 @@ export function getSensitiveSandboxPaths(
   }
 
   for (const dataDir of getCandidateDataDirs(homeDir, env)) {
-    for (const fileName of DATA_DIR_SECRET_FILES) {
+    for (const fileName of [...DATA_DIR_SECRET_FILES, ...existingDatabaseCopies(dataDir)]) {
       entries.push({ kind: 'file', path: path.join(dataDir, fileName) });
     }
   }
@@ -492,9 +493,21 @@ function walkForbiddenNamesUnderRoot(
   }
 }
 
-function getCandidateDataDirs(
-  homeDir: string,
-  env: Partial<Pick<NodeJS.ProcessEnv, 'CODE_AGENT_DATA_DIR'>>,
+/** SQLite keeps recent rows in the -wal file, and backups hold whole tables: both need the database's own rule. */
+function existingDatabaseCopies(dataDir: string): string[] {
+  try {
+    return fs.readdirSync(dataDir, { withFileTypes: true })
+      .filter((entry) => entry.isFile() && entry.name.startsWith(DATABASE_FILE_NAME))
+      .map((entry) => entry.name);
+  } catch {
+    return []; // Most candidate data directories do not exist on a given machine.
+  }
+}
+
+/** Every application data directory this machine may hold: the configured one, production and the dev slots. */
+export function getCandidateDataDirs(
+  homeDir: string = os.homedir(),
+  env: Partial<Pick<NodeJS.ProcessEnv, 'CODE_AGENT_DATA_DIR'>> = process.env,
 ): string[] {
   const dirs = [
     env.CODE_AGENT_DATA_DIR?.trim() ? path.resolve(env.CODE_AGENT_DATA_DIR.trim()) : undefined,

@@ -18,6 +18,7 @@ import * as path from 'path';
 import { getUserConfigDir } from '../../config/configPaths';
 import { NETWORK_TOOL_TIMEOUTS, TASK_PATCH } from '../../../shared/constants';
 import { createLogger } from '../infra/logger';
+import { createPrivateDataFilter } from './privateDataPaths';
 
 const execAsync = promisify(exec);
 const logger = createLogger('TaskPatchService');
@@ -64,7 +65,8 @@ async function getHeadShortHash(workingDir: string): Promise<string> {
  * 抓取 workingDir 的全量改动并合并成一个 patch 文本。
  * - tracked 改动：`git diff --binary HEAD`
  * - untracked 文件：`git ls-files --others --exclude-standard` 列出后逐个
- *   `git diff --binary --no-index /dev/null <file>`（exit code 1 = 有差异，非错误）
+ *   `git diff --binary --no-index /dev/null <file>`（exit code 1 = 有差异，非错误）；
+ *   应用自己的数据文件（数据库、审计、角色资料）不是用户改动，不进 patch
  * 无任何改动时返回空串。
  */
 async function collectWorkspacePatch(workingDir: string): Promise<string> {
@@ -98,7 +100,9 @@ async function collectWorkspacePatch(workingDir: string): Promise<string> {
       'git ls-files --others --exclude-standard',
       { cwd: workingDir, timeout: GIT_TIMEOUT, maxBuffer: EXEC_MAX_BUFFER },
     );
-    const files = listOut.split('\n').map((f) => f.trim()).filter(Boolean);
+    const isPrivateData = await createPrivateDataFilter(workingDir);
+    const files = listOut.split('\n').map((f) => f.trim())
+      .filter((file) => file && !isPrivateData(path.resolve(workingDir, file)));
     for (const file of files) {
       try {
         // --no-index 在有差异时以 exit code 1 退出，execAsync 会 reject；

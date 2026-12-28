@@ -66,6 +66,22 @@ describe('sensitive sandbox paths', () => {
     }
   });
 
+  it('covers the write-ahead log and the backups that hold the same rows as the database', () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'sensitive-db-'));
+    try {
+      const copies = ['code-agent.db-wal', 'code-agent.db-shm', 'code-agent.db.backup-1', 'code-agent.db.corrupt-1700000000000'];
+      for (const name of [...copies, 'notes.txt']) fs.writeFileSync(path.join(root, name), 'x');
+      fs.mkdirSync(path.join(root, 'code-agent.db-exports'));
+      const entries = getSensitiveSandboxPaths({ homeDir: path.join(root, 'home'), env: { CODE_AGENT_DATA_DIR: root } });
+      for (const name of copies) expect(entries).toContainEqual({ kind: 'file', path: path.join(root, name) });
+      for (const name of ['notes.txt', 'code-agent.db-exports']) {
+        expect(isPathDeniedBySensitiveSandboxPath(path.join(root, name), entries)).toBe(false);
+      }
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it('classifies credential read targets without depending on file existence', () => {
     const home = '/Users/tester';
     const project = '/Users/tester/work/repo';
