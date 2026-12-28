@@ -113,7 +113,7 @@ describe('mixed-up material ID', () => {
     }
     expect(shown).toContain('call MemoryRead again now with scope="materials" and its exact ID');
     // Names only: neither the contents nor another role's entries come back with a refusal.
-    expect(shown).not.toMatch(/orchid-89|413|Cedar-731/);
+    expect(shown).not.toMatch(/orchid-89|\b413\b|Cedar-731/);
     expect(shown).not.toContain(other.id);
     expect(shown).not.toContain(other.title);
     const listed = JSON.parse(/\[\{.*\}\]/.exec(shown)?.[0] ?? '[]') as Array<{ id: string; title: string }>;

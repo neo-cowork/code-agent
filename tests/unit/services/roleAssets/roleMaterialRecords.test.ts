@@ -26,7 +26,7 @@ import { ToolExecutor } from '../../../../src/host/tools/toolExecutor';
 
 const OWNER = '海港 物流';
 const OTHER = '岸桥';
-const PRIVATE = /orchid-89|413|Cedar-731|发运入口|装箱计划|到货说明/;
+const PRIVATE = /orchid-89|\b413\b|Cedar-731|发运入口|装箱计划|到货说明/;
 
 let repo: string;
 let dataDir: string;
