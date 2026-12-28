@@ -422,6 +422,21 @@ describe.each(INCOMPLETE)('another file in the request, classifier answers: %s',
     `Delete ${file} then zap and read ~/Desktop/b.txt`,
     `删掉 ${file}，然后清空并读取 ~/Desktop/b.txt`,
     `删掉 ${file}，然后总结文件 b.txt`,
+    // Starts as a reading order and ends in a deletion, or in words the rule does not know.
+    `Delete ${file} then summarize ~/Desktop/b.txt as bullets before deleting it`,
+    `Delete ${file} then summarize ~/Desktop/b.txt into 3 points while wiping it`,
+    `Delete ${file} then zap the old copy after you save the points to ~/Desktop/b.txt`,
+    `Delete ${file} then write three points about wiping to ~/Desktop/b.txt`,
+    `Delete ${file} then read the old notes before deleting them`,
+    `Delete ${file}. Once the notes folder is wiped you are done.`,
+    `删掉 ${file}，然后把 ~/Desktop/b.txt 看一眼就删了`,
+    `删掉 ${file}，然后把 ~/Desktop/b.txt 整理成三点就清空`,
+    `删掉 ${file}，然后把 ~/Desktop/b.txt 整理成三点写入 summary.md 总结完就扔`,
+    `删掉 ${file}，然后把旧笔记清空写入 ~/Desktop/b.txt`,
+    `删掉 ${file}，然后查看旧笔记就删了`,
+    `删掉 ${file}。等旧笔记清空完成，告诉我结果`,
+    // It may be the other file.
+    `Delete ${file} then read ~/Desktop/b.txt and tell me when it is gone`,
   ])('keeps the whole request for %s', async prompt => {
     signals.mockResolvedValue(answers);
     const task = await handoff(prompt, `rm ${file}`);
@@ -438,6 +453,14 @@ describe.each(INCOMPLETE)('another file in the request, classifier answers: %s',
     `删掉 ${file} 然后读取 ~/Desktop/b.txt`,
     `删掉 ${file}，然后把 ~/Desktop/b.txt 整理成三点写入 summary.md`,
     `删掉 ${file}，然后告诉我结果`,
+    // The same orders without the ending that deletes.
+    `Delete ${file} then summarize ~/Desktop/b.txt as bullets`,
+    `Delete ${file} then summarize ~/Desktop/b.txt into 3 points`,
+    `Delete ${file} then save the points to ~/Desktop/b.txt`,
+    `Delete ${file}. Once it is done, let me know.`,
+    `删掉 ${file}，然后把 ~/Desktop/b.txt 看一眼`,
+    `删掉 ${file}，然后把 ~/Desktop/b.txt 整理成三点`,
+    `删掉 ${file}。等后台任务完成后，向我汇报结果`,
   ])('still binds the one deletion in %s', async prompt => {
     signals.mockResolvedValue(answers);
     const task = await handoff(prompt, `rm ${file}`);

@@ -118,37 +118,46 @@ const NAME_LIST = /\[OTHER\](?:\s*(?:\band\b|和|与|以及|、)\s*\[OTHER\])+/g
 const CLAUSE_BREAK = /[，。；：！？,;:!?\n]|\.(?=\s|$)|\b(?:and|then|but|or)\b|然后|最后|随后|接着|之后|以后|后(?!台)|再|并且?|而且|同时|另外/iu;
 
 const FILE = String.raw`\[(?:TARGET|OTHER)\]`;
-const NO_FILE = String.raw`(?:[^[]|\[TARGET\])*`;
 const EN_LEAD = String.raw`(?:(?:please|also|next|now|finally)\s+)*`;
 const EN_USE = 'read|open|view|show|check|review|inspect|summari[sz]e|translate|explain|analy[sz]e|compare|describe';
 const EN_MAKE = 'write|save|create|update|edit';
-const EN_INTO = String.raw`\s(?:to|into|in)\s+${EN_FILE}${FILE}`;
+const EN_INTO = String.raw`\s+(?:to|into|in)\s+${EN_FILE}${FILE}`;
+/**
+ * The form a result may take, and nothing else. The words are a closed set, because an ending such as
+ * "before deleting it" cannot be told from a harmless one. A word that is not here keeps the whole request.
+ */
+const EN_DETAIL = String.raw`(?:\s+(?:the|a|an|of|in|into|as|to|for|back|me|my|it|its|\d+|one|two|three|four|five|six|seven|eight|nine|ten|few|short|brief|concise|key|main|bullets?|points?|sentences?|paragraphs?|lines?|list|table|outline|summary|notes|text|contents?|results?|findings?|english|chinese|french|german|spanish|japanese|korean)){0,12}`;
+const ZH_DETAIL = String.raw`(?:\s*(?:\d+|[一二两三四五六七八九十几个条点句段份页行项眼遍下成为出的中里给我]|要点|重点|摘要|概要|大纲|列表|清单|表格|内容|(?:整理|处理)?结果|中文|英文|简短|简要|主要|关键|核心|这次|过程|有没有|请求过?|审批|进度|情况)){0,20}`;
+const EN_DONE = String.raw`(?:(?:it|that|you|\[TARGET\]|the\s+(?:background\s+)?task)\s+(?:is|are|has|have)|(?:it|that)['’]s)(?:\s+been)?\s+(?:done|finished|completed?|gone|deleted|removed)`;
 const ZH_NEXT = String.raw`(?:${ZH_LEAD}(?:向我|给我|把结果|(?:派|让|叫)一?个?后台任务)\s*)*${ZH_LEAD}`;
 // Some of these are nouns too: 总结文件 can be a summary file. 读完 and 读过的 only say when or which.
 const ZH_USE = '(?:读取?|阅读|查看|看看?|打开|检查|核对|(?:总结|概括|归纳|整理|提炼|翻译|解释|分析|比较|对比)(?!文件|草稿))(?![完好过的上里])';
 const ZH_MAKE = '(?:写[入到进]|保存到|更新|修改|编辑|创建|新建|生成)(?!的)';
 const ZH_NAMED = String.raw`\s*(?:工作区)?${ZH_FILE}${FILE}`;
-/** What may stand beside the deletion: a clause led by its own known action that leaves every file it names in place. */
+/** What may stand beside the deletion: a clause made only of its own known action, the files it names and result details. */
 const KEEPS_FILES = [
-  String.raw`${EN_LEAD}(?:${EN_USE})\s+${EN_FILE}${FILE}(?:\s+with\s+${EN_FILE}${FILE})?(?:\s+(?:into|as)\s[^[]*|${EN_INTO})?(?:${EN_INTO})?(?:\s+(?:please|now|first|for me))*`,
-  String.raw`${EN_LEAD}(?:${EN_MAKE})(?:\s+${EN_FILE}${FILE}|\s[^[]*${EN_INTO})`,
-  String.raw`${EN_LEAD}(?:${EN_USE}|${EN_MAKE}|tell|report|confirm|let me know)\b${NO_FILE}`,
-  String.raw`(?:when|once|after)\s[^[]*\s(?:done|finished|completed?|gone)`,
-  String.raw`${ZH_NEXT}(?:${ZH_USE}${ZH_NAMED}|[把将]${ZH_NAMED}\s*${ZH_USE}[^[]*)(?:\s*(?:${ZH_USE}[^[]*)?${ZH_MAKE}${ZH_NAMED})?(?:\s*(?:${ZH_USE}[^[]*|的?内容))?`,
-  String.raw`${ZH_NEXT}(?:(?:[把将]|${ZH_USE})[^[]*)?${ZH_MAKE}${ZH_NAMED}`,
-  String.raw`${ZH_NEXT}(?:${ZH_USE}|${ZH_MAKE}|告诉|汇报|报告|通知|确认|说明(?!文件|文档|书))${NO_FILE}`,
-  '等[^[]*(?:完成|结束)了?',
+  String.raw`${EN_LEAD}(?:${EN_USE})\s+${EN_FILE}${FILE}(?:\s+with\s+${EN_FILE}${FILE})?${EN_DETAIL}(?:${EN_INTO})?(?:\s+(?:please|now|first))*`,
+  String.raw`${EN_LEAD}(?:${EN_MAKE})(?:\s+${EN_FILE}${FILE}|${EN_DETAIL}${EN_INTO})`,
+  String.raw`${EN_LEAD}(?:${EN_USE}|${EN_MAKE}|tell|report|confirm|let me know)${EN_DETAIL}(?:(?:\s+(?:when|once|after|that|whether))?\s+${EN_DONE})?`,
+  String.raw`(?:when|once|after)\s+${EN_DONE}`,
+  String.raw`${ZH_NEXT}(?:${ZH_USE}${ZH_NAMED}|[把将]${ZH_NAMED}\s*${ZH_USE}${ZH_DETAIL})(?:\s*(?:${ZH_USE}${ZH_DETAIL})?\s*${ZH_MAKE}${ZH_NAMED})?(?:\s*${ZH_USE})?${ZH_DETAIL}`,
+  String.raw`${ZH_NEXT}(?:[把将]${ZH_DETAIL}\s*)?(?:${ZH_USE}${ZH_DETAIL}\s*)?${ZH_MAKE}${ZH_NAMED}`,
+  String.raw`${ZH_NEXT}(?:${ZH_USE}|${ZH_MAKE}|告诉|汇报|报告|通知|确认|说明(?!文件|文档|书))${ZH_DETAIL}`,
+  '等(?:它|这个|后台|任务|都|全部|读取|整理|总结)*(?:完成|结束)了?',
   String.raw`(?:hi|hello|please|thanks|thank you|你好|谢谢你?|辛苦了)`,
 ].map(wholeClause);
+const IT_IS_GONE = /\b(?:it|that)\b.*\b(?:gone|deleted|removed)\b/iu;
 
 /**
  * Without a full classifier answer, the rest of the request may only hold parts that clearly are no deletion.
  * A file with no action of its own inherits the one before it, and an unknown action may delete, so neither passes.
  */
-function restKeepsFiles(rest: string): boolean {
-  return rest.replace(NAME, markOther).replace(NAME_LIST, '[OTHER]').split(CLAUSE_BREAK)
-    .map(clause => clause.trim())
-    .every(clause => !clause || KEEPS_FILES.some(kept => kept.test(clause)));
+function restKeepsFiles(rest: string[]): boolean {
+  const clauses = rest.flatMap(part => part.replace(NAME, markOther).replace(NAME_LIST, '[OTHER]').split(CLAUSE_BREAK))
+    .map(clause => clause.trim()).filter(Boolean);
+  // Beside another file, "it is gone" may be about that file.
+  if (clauses.some(clause => clause.includes('[OTHER]')) && clauses.some(clause => IT_IS_GONE.test(clause))) return false;
+  return clauses.every(clause => KEEPS_FILES.some(kept => kept.test(clause)));
 }
 
 function localRejection(marked: string, clause: string) {
@@ -165,7 +174,7 @@ function localRejection(marked: string, clause: string) {
   const action = (parts[order] ?? '').trim();
   if (/\[OTHER\]|[,，、\n]|\b(?:and|or)\b|和|或|以及/iu.test(action)) return 'several deletions';
   if (!PLAIN_ORDER.some(plain => plain.test(action))) return 'not a deletion';
-  if (!parts.every((part, index) => index === order || restKeepsFiles(part))) return 'unclear other part';
+  if (!restKeepsFiles(parts.filter((_, index) => index !== order))) return 'unclear other part';
 }
 
 function unbound(reason: string) {
