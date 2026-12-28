@@ -27,6 +27,8 @@ import {
   markDurableRecordInvalidated,
 } from '../../shared/contract/evidenceInvalidation';
 import { resolveWorkspacePath } from '../runtime/workspaceScope';
+import { roleCommandRecord } from '../security/roleAuditEntry';
+import { carriesRoleText, omittedRoleText } from '../security/roleTextScope';
 import { getProjectSourceGitStates } from '../services/git/gitStatusService';
 import { stripTelemetryRecoveryNoticeOrResidue } from '../../shared/telemetryRecovery';
 
@@ -214,7 +216,7 @@ function collectArtifactRefs(ctx: RuntimeContext): CompletionSummaryArtifactRef[
   return [...fromMessages, ...fromResults];
 }
 
-function getVisibleFinalAnswer({ messages, persistentRoleId }: RuntimeContext): CompletionSummaryRecord['visibleFinalAnswer'] {
+function getVisibleFinalAnswer(messages: Message[]): CompletionSummaryRecord['visibleFinalAnswer'] {
   const finalMessage = [...messages]
     .reverse()
     .find((message) => message.role === 'assistant' && !message.isMeta && !message.toolCalls?.length && message.content.trim());
@@ -224,8 +226,7 @@ function getVisibleFinalAnswer({ messages, persistentRoleId }: RuntimeContext): 
     messageId: finalMessage.id,
     timestamp: finalMessage.timestamp,
     sha256: sha256(finalMessage.content),
-    // One file holds every chat's summaries. A role's answer may quote its background materials, so it keeps the hash only.
-    preview: persistentRoleId ? '' : compactText(finalMessage.content, MAX_PREVIEW_LENGTH) ?? '',
+    preview: compactText(finalMessage.content, MAX_PREVIEW_LENGTH) ?? '',
   };
 }
 
@@ -297,7 +298,7 @@ export async function buildCompletionSummaryRecord(input: BuildCompletionSummary
   const endedAt = Date.now();
   const commands = collectCommands(ctx.messages);
   const changedFiles = collectChangedFiles(ctx);
-  const visibleFinalAnswer = getVisibleFinalAnswer(ctx);
+  const visibleFinalAnswer = getVisibleFinalAnswer(ctx.messages);
   const dirtyState = await readGitDirtyState(ctx.workingDirectory);
   const workspaceScope = ctx.workspaceScope;
   const dirtyStates = workspaceScope
@@ -366,10 +367,33 @@ export async function buildCompletionSummaryRecord(input: BuildCompletionSummary
   };
 }
 
+/**
+ * One file holds every chat's summaries, and a role may quote its background materials in commands, results and
+ * answers. Its summary keeps the outcome, programs, exit codes, files, hashes and sizes.
+ */
+function roleSummaryRecord(record: CompletionSummaryRecord): CompletionSummaryRecord {
+  const withoutWords = <T extends { command: string; outputPreview?: string }>(entry: T): T => ({
+    ...entry, command: roleCommandRecord(entry.command), outputPreview: entry.outputPreview && omittedRoleText(entry.outputPreview),
+  });
+  return {
+    ...record,
+    commands: record.commands.map(withoutWords),
+    verificationEvidence: record.verificationEvidence.map((evidence) => ({
+      ...withoutWords(evidence),
+      evidenceRef: evidence.evidenceRef && { ...evidence.evidenceRef, ref: roleCommandRecord(evidence.command) },
+    })),
+    risks: record.risks.map((risk) => omittedRoleText(risk)),
+    blockers: record.blockers.map((blocker) => omittedRoleText(blocker)),
+    artifactRefs: record.artifactRefs.map(({ title: _title, ...artifact }) => artifact),
+    visibleFinalAnswer: record.visibleFinalAnswer && { ...record.visibleFinalAnswer, preview: '' },
+  };
+}
+
 export async function persistCompletionSummaryRecord(record: CompletionSummaryRecord): Promise<void> {
   const filePath = getCompletionSummaryPath();
+  const stored = carriesRoleText() ? roleSummaryRecord(record) : record;
   await fs.mkdir(path.dirname(filePath), { recursive: true });
-  await fs.appendFile(filePath, `${JSON.stringify(record)}\n`, 'utf-8');
+  await fs.appendFile(filePath, `${JSON.stringify(stored)}\n`, 'utf-8');
 }
 
 async function readCompletionSummaryFile(): Promise<CompletionSummaryRecord[]> {

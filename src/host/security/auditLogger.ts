@@ -9,6 +9,8 @@ import { createLogger } from '../services/infra/logger';
 import { maskSensitiveData } from './sensitiveDetector';
 import { getUserConfigDir } from '../config/configPaths';
 import { getActiveRunTraceContext } from '../telemetry/runTraceContext';
+import { roleAuditEntry } from './roleAuditEntry';
+import { carriesRoleText } from './roleTextScope';
 
 const logger = createLogger('AuditLogger');
 
@@ -257,10 +259,12 @@ export class AuditLogger {
    *
    * @param entry - Partial audit entry (timestamp will be added)
    */
-  log(entry: Omit<AuditEntry, 'timestamp' | 'timestampISO'>): void {
+  log(event: Omit<AuditEntry, 'timestamp' | 'timestampISO'>): void {
     if (!this.enabled) {
       return;
     }
+
+    const entry = carriesRoleText() ? roleAuditEntry(event) : event;
 
     const now = new Date();
     const correlation = getActiveRunTraceContext();

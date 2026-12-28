@@ -16,11 +16,11 @@ vi.mock('../../../../src/host/platform', async (importOriginal) => {
 });
 
 import { resetAuditLogger } from '../../../../src/host/security/auditLogger';
+import { carriesRoleText, withRoleText } from '../../../../src/host/security/roleTextScope';
 import { captureWorkspacePatch } from '../../../../src/host/services/checkpoint/taskPatchService';
 import {
   captureTurnDiff, captureWorkspaceMutationSnapshot, listWorkspacePathsChangedSince,
 } from '../../../../src/host/services/checkpoint/turnDiffService';
-import { observeMaterialRead } from '../../../../src/host/services/roleAssets/roleMaterialPrivacy';
 import { addRoleMaterial, deleteRoleMaterial } from '../../../../src/host/services/roleAssets/roleMaterials';
 import { ToolExecutor } from '../../../../src/host/tools/toolExecutor';
 
@@ -110,15 +110,14 @@ describe('a role reads its materials while the data directory lies inside the pr
   });
 
   it('marks the call that delegated to a role, and not a parallel call', async () => {
-    const [delegated, parallel] = await Promise.all([
-      observeMaterialRead(async () => {
-        const inner = await observeMaterialRead(() => readMaterial(OWNER, items[0].id));
-        return inner.read;
-      }),
-      observeMaterialRead(() => call(undefined, 'Read', { file_path: path.join(repo, 'notes.md') })),
-    ]);
-    expect(delegated).toEqual({ value: true, read: true });
-    expect(parallel.read).toBe(false);
+    const markedAfter = (run: () => Promise<unknown>) => withRoleText({ byRole: false }, async () => {
+      await run();
+      return carriesRoleText();
+    });
+    expect(await Promise.all([
+      markedAfter(() => markedAfter(() => readMaterial(OWNER, items[0].id))),
+      markedAfter(() => call(undefined, 'Read', { file_path: path.join(repo, 'notes.md') })),
+    ])).toEqual([true, false]);
   });
 
   it('omits the answer from the audit entry of an ordinary chat’s call that made a role read', async () => {

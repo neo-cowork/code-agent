@@ -125,14 +125,14 @@ import { writeFenceObligationRoot } from '../sandbox/writeFence';
 import { resolveBackgroundWorkspaceAuthority } from '../runtime/workspaceAuthority';
 import { resolveWorkspacePath } from '../runtime/workspaceScope';
 import { skillBoundaryAllowsTool } from './skillBoundaryScope';
-import { auditToolTexts, sanitizeToolParams, toolMatchesPatternSet } from './toolExecutorHelpers';
+import { sanitizeToolParams, toolMatchesPatternSet, truncateToolOutput } from './toolExecutorHelpers';
 import { prepareNativeToolCheckpoint } from './nativeToolCheckpoint';
 import { observeInToolApproval } from './inToolApprovalObserve';
 import { attachEnvBlockedToolBatchOrigin, wasEnvBlockedSiblingWithdrawn } from '../agent/runtime/envBlockedToolBatch';
 import { annotateToolExecution, beginApprovalWait, endApprovalWait, getApprovalWaitMs, reportUndeclaredToolParams, requestPermissionWithTelemetry } from './toolExecutionTelemetry';
 import type { ToolLedgerOrigin } from '../../shared/constants/toolLedger';
 import { recordCachedToolReplay } from './cachedToolReplay';
-import { observeMaterialRead } from '../services/roleAssets/roleMaterialPrivacy';
+import { carriesRoleText, withRoleText } from '../security/roleTextScope';
 import { createToolExecutionLedger } from './toolExecutionLedger';
 import { classifyToolReplaySafety } from './toolReplaySafety';
 import { type ExecutionTopology } from '../permissions';
@@ -722,14 +722,15 @@ export class ToolExecutor {
     rawParams: Record<string, unknown>,
     options: ExecuteOptions
   ): Promise<ToolExecutionResult> {
-    const invoke = async (): Promise<ToolExecutionResult> => {
+    const work = { byRole: Boolean(options.agentRole), cwd: this.executionCwd };
+    const invoke = () => withRoleText(work, async (): Promise<ToolExecutionResult> => {
       const result = await trackConnectorAccess(toolName, this.runContext?.sessionId ?? options.sessionId,
         this.executeInCorrelationContext(toolName, rawParams, options));
       recordNeoTagFileToolResult(options.neoTag, toolName, rawParams, this.executionCwd, result);
       recordBrowserShellNavigation(this.runContext?.browserShellDetour, toolName, rawParams, result);
       return { ...result, metadata: { ...result.metadata,
         executionStarted: result.fromCache ? false : result.metadata?.executionStarted === true } };
-    };
+    });
     const active = getActiveRunTraceContext();
     if (!active) return invoke();
     const toolTraceContext = createChildRunTraceContext(active, {
@@ -3007,9 +3008,7 @@ export class ToolExecutor {
             eventType: 'permission_check',
             sessionId: effectiveSessionId || 'unknown',
             toolName: executionToolName,
-            input: auditToolTexts(Boolean(options.agentRole), {
-              input: sanitizeToolParams(omitMailBodyFromDiagnostics(executionToolName, params)),
-            }).input,
+            input: sanitizeToolParams(omitMailBodyFromDiagnostics(executionToolName, params)),
             duration: 0,
             success: false,
             error: denialError,
@@ -3079,7 +3078,6 @@ export class ToolExecutor {
           sessionId: effectiveSessionId,
           toolCallId: options.currentToolCallId,
           auditEnabled: this.auditEnabled,
-          agentRole: options.agentRole,
         });
         return {
           success: true,
@@ -3215,15 +3213,12 @@ export class ToolExecutor {
         toolCallId: options.currentToolCallId ?? executionId, toolName: executionToolName,
       });
       let rawResult: ToolExecutionResult;
-      let privateToRole = Boolean(options.agentRole);
       let settled = true;
       try {
-        const observed = await observeMaterialRead(async () => (
-          (this.dispatchTool ? await this.dispatchTool(executionToolName, params, context, options) : null)
-          ?? await resolver.execute(executionToolName, params, context)
-        ));
-        rawResult = observed.value;
-        privateToRole ||= observed.read;
+        const delegatedResult = this.dispatchTool
+          ? await this.dispatchTool(executionToolName, params, context, options)
+          : null;
+        rawResult = delegatedResult ?? await resolver.execute(executionToolName, params, context);
       } finally {
         if (executeNestedTool) settled = await executeNestedTool.finish();
       }
@@ -3378,19 +3373,17 @@ export class ToolExecutor {
         auditLogger.logToolUsage({
           sessionId: effectiveSessionId || 'unknown',
           toolName: executionToolName,
-          ...auditToolTexts(privateToRole, {
-            input: sanitizeToolParams(omitMailBodyFromDiagnostics(executionToolName, params)),
-            output: result.result ? String(result.result) : undefined,
-            error: result.error,
-            code: result.metadata?.code,
-          }),
+          input: sanitizeToolParams(omitMailBodyFromDiagnostics(executionToolName, params)),
+          output: result.result ? truncateToolOutput(String(result.result)) : undefined,
           duration,
           success: result.success,
+          error: result.error,
           securityFlags: commandValidation?.securityFlags,
           riskLevel: commandValidation?.riskLevel,
           metadata: {
             ...sandboxAuditMetadata(result.metadata),
             ...(pluginId ? { pluginId } : {}),
+            ...(typeof result.metadata?.code === 'string' ? { code: result.metadata.code } : {}),
           },
         });
       }
@@ -3413,7 +3406,8 @@ export class ToolExecutor {
         throw error;
       }
       const duration = Date.now() - startTime;
-      logger.error('Tool threw error', error, { toolName: executionToolName });
+      const loggedError = carriesRoleText() ? { errorName: error instanceof Error ? error.name : typeof error } : error;
+      logger.error('Tool threw error', loggedError, { toolName: executionToolName });
       executionLedger.complete('error', error instanceof Error ? error.message : 'Unknown error');
 
       // Audit logging for errors
@@ -3422,12 +3416,10 @@ export class ToolExecutor {
         auditLogger.logToolUsage({
           sessionId: effectiveSessionId || 'unknown',
           toolName: executionToolName,
-          ...auditToolTexts(Boolean(options.agentRole), {
-            input: sanitizeToolParams(omitMailBodyFromDiagnostics(executionToolName, params)),
-            error: error instanceof Error ? error.message : 'Unknown error',
-          }),
+          input: sanitizeToolParams(omitMailBodyFromDiagnostics(executionToolName, params)),
           duration,
           success: false,
+          error: error instanceof Error ? error.message : 'Unknown error',
           securityFlags: commandValidation?.securityFlags,
           riskLevel: commandValidation?.riskLevel,
           metadata: pluginId ? { pluginId } : undefined,

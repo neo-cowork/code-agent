@@ -153,9 +153,15 @@ Logs are stored at `~/.code-agent/audit/YYYY-MM-DD.jsonl`
 }
 ```
 
-For a tool call made by a persistent role, or a call that delegated to a role which read its background materials,
-the entry keeps the tool, its target, outcome, duration and text sizes. Written text, output and error text are replaced
-by a size note, because the file is shared by every chat and outlives a deleted material.
+Entries written during a persistent role's work, or around a call that made a role read its background materials, record
+what happened without the words. They keep the tool, session, decision, rule, flags, outcome, duration, text sizes, the
+programs a command runs and the paths that exist. Commands, search patterns, links, other text, output and error text
+become a size note, because a role may quote its materials in any of them and the file is shared by every chat and
+outlives a deleted material. The full call stays in the role's own conversation.
+
+`AuditLogger.log()` applies this itself (`roleTextScope.ts`, `roleAuditEntry.ts`), so a new caller needs no extra step.
+The two log files, `completion-summaries.jsonl`, the run traces in `traces/` and a policy file's own audit log follow the
+same rule at their own writers.
 
 ---
 

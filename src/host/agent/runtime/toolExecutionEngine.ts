@@ -29,6 +29,7 @@ import {
 } from '../../../shared/contract';
 import { getLangfuseService } from '../../services';
 import { logCollector } from '../../mcp/logCollector.js';
+import { sharedErrorText } from '../../security/roleTextScope';
 import { EXIT_ROLE_FLOW_TOOL_NAME } from '../../tools/modules/roleAuthoring/exitRoleFlow.schema';
 import { canonicalStrictBoundaryToolNames } from '../../tools/skillBoundaryScope';
 import { createLogger } from '../../services/infra/logger';
@@ -514,8 +515,8 @@ export class ToolExecutionEngine {
       const errorMessage = args.__errorMessage as string || 'Unknown JSON parse error';
       const rawArgs = args.__rawArguments as string || '';
 
-      logger.error(`[AgentLoop] Tool ${toolCall.name} arguments failed to parse: ${errorMessage}`);
-      logCollector.tool('ERROR', `Tool ${toolCall.name} arguments parse error: ${errorMessage}`, {
+      logger.error(`[AgentLoop] Tool ${toolCall.name} arguments failed to parse: ${sharedErrorText(errorMessage)}`);
+      logCollector.tool('ERROR', `Tool ${toolCall.name} arguments parse error: ${sharedErrorText(errorMessage)}`, {
         toolCallId: toolCall.id,
         rawArguments: rawArgs.substring(0, 500),
       });

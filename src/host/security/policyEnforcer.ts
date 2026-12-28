@@ -13,6 +13,8 @@ import { loadPolicy, hasPolicyFile } from './policyLoader';
 import type { SecurityPolicy } from './policyFile';
 import type { DecisionStep } from '../../shared/contract/decisionTrace';
 import { createTraceStep } from './decisionTraceBuilder';
+import { carriesRoleText, sharedReason } from './roleTextScope';
+import { roleAuditEntry } from './roleAuditEntry';
 
 const logger = createLogger('PolicyEnforcer');
 
@@ -330,7 +332,7 @@ export class PolicyEnforcer {
       toolName,
       params: this.sanitizeParams(params),
       result,
-      reason,
+      reason: reason && carriesRoleText() ? sharedReason(reason) : reason,
     };
 
     const line = JSON.stringify(entry) + '\n';
@@ -450,7 +452,8 @@ export class PolicyEnforcer {
    */
   private sanitizeParams(params: Record<string, unknown>): Record<string, unknown> {
     const sanitized: Record<string, unknown> = {};
-    for (const [key, value] of Object.entries(params)) {
+    const shared = carriesRoleText() ? roleAuditEntry({ eventType: 'permission_check', input: params }).input : params;
+    for (const [key, value] of Object.entries(shared)) {
       if (typeof value === 'string' && value.length > 500) {
         sanitized[key] = value.substring(0, 500) + '...[truncated]';
       } else {

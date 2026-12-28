@@ -80,6 +80,7 @@ import { ArtifactState } from './runtime/artifactState';
 import { createTelemetryAdapter } from '../telemetry/telemetryAdapter';
 import { composeTelemetryAdapters } from './metricsCollector';
 import { withRunTraceContext } from '../telemetry/runTraceContext';
+import { withRoleText } from '../security/roleTextScope';
 import { resolvePersistentRoleId } from './persistentRoleResolution';
 import { createTurnCostEventHandler } from './runtime/turnCostPersistence';
 import { GoalNoticeJournal } from './runtime/goalNoticeJournal';
@@ -483,14 +484,11 @@ export class AgentLoop {
       // userMessage 可能已被拼上 turnSystemContext 脚手架）。
       this.beginComboTurn(displayPrompt ?? userMessage);
       if (this.ctx.goalMode) await this.goalNotices.open(userMessage, displayPrompt);
-      if (this.ctx.runTraceContext) {
-        await withRunTraceContext(
-          this.ctx.runTraceContext,
-          () => this.conversationRuntime.run(effectiveUserMessage, displayPrompt),
-        );
-      } else {
-        await this.conversationRuntime.run(effectiveUserMessage, displayPrompt);
-      }
+      const { runTraceContext, persistentRoleId } = this.ctx;
+      await withRoleText({ byRole: Boolean(persistentRoleId) }, () => {
+        const run = () => this.conversationRuntime.run(effectiveUserMessage, displayPrompt);
+        return runTraceContext ? withRunTraceContext(runTraceContext, run) : run();
+      });
       this.schedulePersistentRoleWriteBack(
         displayPrompt ?? userMessage,
         assistantMessageIdsBeforeRun,

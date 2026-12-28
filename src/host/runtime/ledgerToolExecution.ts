@@ -11,9 +11,16 @@
 // ============================================================================
 
 import type { Message, ToolResult } from '../../shared/contract';
+import { withRoleText } from '../security/roleTextScope';
+import { hasMaterialReads } from '../services/roleAssets/roleMaterialPaths';
 import { canonicalToolName } from '../tools/toolNames';
 import { serializeToolResultsForModel } from '../tools/toolResultMessageContent';
 import type { ToolExecutionResult } from '../tools/types';
+
+/** A recovered call runs without its agent. Its conversation shows whether the call may quote role materials. */
+export function runAsRecordedCall<T>(messages: Message[], run: () => T): T {
+  return withRoleText({ byRole: hasMaterialReads(messages) }, run);
+}
 
 export async function executeRecoveredLedgerTool(
   input: Parameters<LedgerToolExecutionPorts['executeTool']>[0],
@@ -130,7 +137,7 @@ export async function dispatchLedgerToolApproval(
   if (!persisted) return { status: 'payload_unavailable' };
   const existing = toolResultEvidence(input.messages, input.toolCallId);
   if (existing) return { status: 'already_present', resultRef: existing.resultRef };
-  const result = input.preflightFailure ?? await ports.executeTool({
+  const result = input.preflightFailure ?? await runAsRecordedCall(input.messages, () => ports.executeTool({
     name: persisted.toolCall.name,
     arguments: persisted.toolCall.arguments,
     sessionId: input.sessionId,
@@ -138,7 +145,7 @@ export async function dispatchLedgerToolApproval(
     sourceMessageId: input.sourceMessageId ?? persisted.assistantMessage.id,
     toolCallId: persisted.toolCall.id,
     workingDirectory: input.workingDirectory,
-  });
+  }));
   // 未派发即失败 = 批准的动作压根没执行（如重启后 run 没有活 handle 时的 durable 检查点
   // 抛错）。executionStarted 缺省按已派发（与 staleIntentSteer 同口径）：注入的执行端口、
   // 派发后才失败的工具结果都算执行过。成功形的未派发结果（只读探测计划等）真拿到了

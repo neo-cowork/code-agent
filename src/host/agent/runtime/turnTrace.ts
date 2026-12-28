@@ -12,8 +12,9 @@
 
 import type { StreamFirstOutput } from '../../model/types';
 import path from 'path';
-import { appendFileSync, mkdirSync } from 'fs';
+import { appendFileSync, existsSync, mkdirSync } from 'fs';
 import { getPath } from '../../platform/appPaths';
+import { carriesRoleText, omittedRoleText } from '../../security/roleTextScope';
 import { createLogger } from '../../services/infra/logger';
 import type { EvidenceRef } from '../../../shared/contract/evidence';
 import type { VerificationSkippedCheck } from '../verification';
@@ -289,6 +290,27 @@ export type TraceEvent = {
   [T in TraceEventType]: TraceEventFor<T>;
 }[TraceEventType];
 
+/** Fields that can quote a call, its output or the answer. */
+const QUOTING_FIELDS = new Set([
+  'command', 'detail', 'error', 'evidenceProblems', 'finalArtifacts', 'problems', 'ref', 'runtimeLockKey', 'scratchDir',
+  'staticDomains', 'target', 'userMessage',
+]);
+/** Events whose `reason` is free text. In the others it is one of a few fixed values. */
+const EXPLAINING_EVENTS: ReadonlySet<TraceEventType> = new Set(['deliverables_declaration', 'goal_evidence_gate']);
+
+/** The line of an event of a role's run. Identifiers, codes, counts, commits and existing files stay. */
+function roleTraceLine(event: TraceEvent): string {
+  const shared = (value: unknown): unknown => (
+    typeof value !== 'string' || /^tool_execution:[\w-]+$/.test(value) || (path.isAbsolute(value) && existsSync(value))
+      ? value : omittedRoleText(value)
+  );
+  return JSON.stringify(event, function replace(this: { kind?: unknown }, key, value: unknown) {
+    if (key === 'reason' ? !EXPLAINING_EVENTS.has(event.type) : !QUOTING_FIELDS.has(key)) return value;
+    if (key === 'ref' && this.kind === 'diff') return value;
+    return Array.isArray(value) ? value.map(shared) : shared(value);
+  });
+}
+
 /**
  * 一个 run 内的结构化 turn trace。每个 AgentLoop 实例持有一个。
  * record() 入内存后按事件数 / 时间双路节流增量落盘；flush() 可用于收尾强制落盘，
@@ -298,6 +320,7 @@ export class TurnTraceRecorder {
   private events: TraceEvent[] = [];
   private flushedCount = 0;
   private currentTurn = 0;
+  private roleText = false;
   private flushTimer: ReturnType<typeof setTimeout> | null = null;
   private readonly filePath: string;
 
@@ -319,6 +342,7 @@ export class TurnTraceRecorder {
 
   /** 记一条 trace 事件，并按 8 条 / 2 秒（先到者）增量 append。 */
   record<T extends TraceEventType>(type: T, data: TraceEventDataMap[T]): void {
+    this.roleText ||= carriesRoleText();
     this.events.push({
       ts: Date.now(),
       sessionId: this.sessionId,
@@ -346,7 +370,7 @@ export class TurnTraceRecorder {
     if (pending.length === 0) return true;
     try {
       mkdirSync(path.dirname(this.filePath), { recursive: true });
-      const lines = pending.map((e) => JSON.stringify(e)).join('\n') + '\n';
+      const lines = pending.map((e) => (this.roleText ? roleTraceLine(e) : JSON.stringify(e))).join('\n') + '\n';
       appendFileSync(this.filePath, lines, 'utf-8');
       this.flushedCount = this.events.length;
       return true;

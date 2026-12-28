@@ -5,6 +5,7 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import { app } from '../platform';
+import { sharedLogData } from '../security/roleTextScope';
 import { redactCommandSecrets, sanitizeLogOutput } from '../security/secretRedaction';
 
 export type LogLevel = 'INFO' | 'WARN' | 'ERROR' | 'DEBUG';
@@ -211,7 +212,7 @@ class LogCollector {
   log(source: LogSource, level: LogLevel, message: string, metadata?: Record<string, unknown>): void {
     const safeMessage = redactCommandSecrets(message);
     const safeMetadata = metadata
-      ? sanitizeLogOutput(metadata) as Record<string, unknown>
+      ? sanitizeLogOutput(sharedLogData(metadata)) as Record<string, unknown>
       : undefined;
     const entry: LogEntry = {
       timestamp: new Date(),

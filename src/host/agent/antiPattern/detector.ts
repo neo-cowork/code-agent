@@ -11,6 +11,7 @@ import { trimIdentifierArgs } from '../../tools/trimIdentifierArgs';
 import { isBashToolName } from '../../tools/toolNames';
 import { createLogger } from '../../services/infra/logger';
 import { logCollector } from '../../mcp/logCollector';
+import { sharedErrorText } from '../../security/roleTextScope';
 import { getHarnessKnob } from '../runtime/harnessKnobs';
 import type { HarnessKnobKey } from '../../../shared/constants/harnessKnobs';
 import type { GuardCallResult } from '../runtime/doomLoopGuard';
@@ -469,7 +470,7 @@ export class AntiPatternDetector {
     // Strike 4+: Escalate to user (highest priority)
     if (count >= 4) {
       logger.warn(`Tool ${toolCall.name} failed ${count} times — escalating to user`);
-      logCollector.agent('WARN', `Strike 4+: Escalating ${toolCall.name} failure to user`, { count, error: error.substring(0, 200) });
+      logCollector.agent('WARN', `Strike 4+: Escalating ${toolCall.name} failure to user`, { count, error: sharedErrorText(error.substring(0, 200)) });
       return 'ESCALATE_TO_USER';
     }
 
@@ -478,12 +479,12 @@ export class AntiPatternDetector {
       const alternative = TOOL_ALTERNATIVES[toolCall.name];
       if (alternative) {
         logger.warn(`Tool ${toolCall.name} failed 3 times — FORCE switching to ${alternative.alternative}`);
-        logCollector.agent('WARN', `Strike 3: Force alternative for ${toolCall.name} → ${alternative.alternative}`, { error: error.substring(0, 200) });
+        logCollector.agent('WARN', `Strike 3: Force alternative for ${toolCall.name} → ${alternative.alternative}`, { error: sharedErrorText(error.substring(0, 200)) });
         return this.generateForceAlternative(toolCall.name, alternative.alternative, alternative.reason, error);
       }
       // 无替代工具时仍使用重新分析
       logger.warn(`Tool ${toolCall.name} failed 3 times — injecting rethink directive`);
-      logCollector.agent('WARN', `Strike 3: Rethink directive for ${toolCall.name}`, { error: error.substring(0, 200) });
+      logCollector.agent('WARN', `Strike 3: Rethink directive for ${toolCall.name}`, { error: sharedErrorText(error.substring(0, 200)) });
       return this.generateStrike3Rethink(toolCall.name, error);
     }
 

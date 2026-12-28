@@ -17,9 +17,11 @@ vi.mock('../../../src/host/config/configPaths', () => ({
   getUserConfigDir: () => mockConfig.userConfigDir,
 }));
 
+import { withRoleText } from '../../../src/host/security/roleTextScope';
 import {
   buildCompletionSummaryRecord,
   formatCompletionSummaryForHandoff,
+  getCompletionSummaryPath,
   persistCompletionSummaryRecord,
   readCompletionSummaryRecordsBySession,
   readLatestCompletionSummaryRecord,
@@ -159,18 +161,35 @@ describe('completionSummaryService', () => {
     }
   });
 
-  it('records a role’s final answer by hash only', async () => {
+  it('stores what a role’s run did without the words it used, and an ordinary run in full', async () => {
     const workingDirectory = await makeGitWorkdir();
-    try {
-      const messages: Message[] = [{ id: 'answer', role: 'assistant', content: 'Dock Cedar-731', timestamp: 1 }];
+    const command = 'npm test -- Cedar-731';
+    const messages: Message[] = [
+      { id: 'work', role: 'assistant', content: '', timestamp: 1, toolCalls: [{ id: 'check', name: 'Bash', arguments: { command } }] },
+      { id: 'result', role: 'tool', content: '', timestamp: 2, toolResults: [
+        { toolCallId: 'check', success: false, error: 'No test for Cedar-731', metadata: { exitCode: 1 } },
+      ] },
+      { id: 'answer', role: 'assistant', content: 'Dock Cedar-731', timestamp: 3 },
+    ];
+    const stored = async (byRole: boolean) => {
       const record = await buildCompletionSummaryRecord({
-        ctx: { ...makeRuntimeContext(workingDirectory, messages), persistentRoleId: '海港 物流' } as RuntimeContext,
-        status: 'completed',
-        iterations: 1,
-        userMessage: 'Where does it load?',
+        ctx: makeRuntimeContext(workingDirectory, messages), status: 'completed', iterations: 1, userMessage: 'Where does it load?',
       });
-      expect(record.visibleFinalAnswer).toMatchObject({ messageId: 'answer', sha256: expect.stringMatching(/^[a-f0-9]{64}$/), preview: '' });
-      expect(JSON.stringify(record)).not.toContain('Cedar-731');
+      await withRoleText({ byRole }, () => persistCompletionSummaryRecord(record));
+      return (await readFile(getCompletionSummaryPath(), 'utf8')).trim().split('\n').at(-1) ?? '';
+    };
+    try {
+      const role = await stored(true);
+      expect(role).not.toContain('Cedar-731');
+      expect(JSON.parse(role)).toMatchObject({
+        status: 'completed', objective: 'Where does it load?', toolCallCount: 1,
+        commands: [{ toolCallId: 'check', command: '[role conversation text omitted: 21 characters; programs: npm]', success: false, exitCode: 1, verification: true }],
+        verificationEvidence: [{ toolCallId: 'check', success: false, evidenceRef: { kind: 'test' } }],
+        visibleFinalAnswer: { messageId: 'answer', sha256: expect.stringMatching(/^[a-f0-9]{64}$/), preview: '' },
+      });
+      expect(JSON.parse(await stored(false))).toMatchObject({
+        commands: [{ command }], risks: [`Verification command failed: ${command}`], visibleFinalAnswer: { preview: 'Dock Cedar-731' },
+      });
     } finally {
       await rm(workingDirectory, { recursive: true, force: true });
     }

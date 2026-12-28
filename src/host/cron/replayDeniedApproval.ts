@@ -32,7 +32,7 @@ import {
 } from '../../shared/cronDeniedApprovalReplay';
 import { hashLedgerFormArgs, parseParkedApprovalPayload } from '../agent/parkedApprovalSurvival';
 import { sanitizeToolCallsForHistory } from '../agent/messageHandling/converter';
-import { persistedToolCall } from '../runtime/ledgerToolExecution';
+import { persistedToolCall, runAsRecordedCall } from '../runtime/ledgerToolExecution';
 import { getDatabase } from '../services/core/databaseService';
 import type { PendingApprovalRepository } from '../services/core/repositories/PendingApprovalRepository';
 import { createLogger } from '../services/infra/logger';
@@ -355,14 +355,14 @@ export async function replayDeniedApproval(input: {
 
   let replay: DeniedApprovalReplayResult;
   try {
-    const result = await ports.executeTool({
+    const result = await runAsRecordedCall(messages, () => ports.executeTool({
       name: persisted.toolCall.name,
       arguments: persisted.toolCall.arguments,
       sessionId: argsRef.sessionId,
       sourceMessageId: persisted.assistantMessage.id,
       toolCallId: persisted.toolCall.id,
       workingDirectory,
-    });
+    }));
     const output = extractReplayOutputText(result);
     replay = {
       approvalId,

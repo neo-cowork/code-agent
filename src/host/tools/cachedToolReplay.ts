@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type { ToolResult } from '../../shared/contract';
 import { getDatabase } from '../services/core/databaseService';
 import { getAuditLogger } from '../security';
-import { auditToolTexts, sanitizeToolParams } from './toolExecutorHelpers';
+import { sanitizeToolParams, truncateToolOutput } from './toolExecutorHelpers';
 import { fingerprintToolCall } from '../agent/runtime/stagnationDetector';
 import { markToolCacheHit } from './toolExecutionTelemetry';
 
@@ -14,7 +14,6 @@ export function recordCachedToolReplay(input: {
   sessionId?: string;
   toolCallId?: string;
   auditEnabled: boolean;
-  agentRole?: string;
 }): void {
   const executionId = randomUUID();
   const cachedParams = sanitizeToolParams(input.params);
@@ -57,7 +56,8 @@ export function recordCachedToolReplay(input: {
     getAuditLogger().logToolUsage({
       sessionId: input.sessionId || 'unknown',
       toolName: input.toolName,
-      ...auditToolTexts(Boolean(input.agentRole), { input: cachedParams, output: input.cached.output || undefined }),
+      input: cachedParams,
+      output: input.cached.output ? truncateToolOutput(input.cached.output) : undefined,
       duration: 0,
       success: true,
     });

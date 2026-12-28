@@ -46,6 +46,7 @@ import {
   executeRecoveredLedgerTool,
   persistedToolCall,
   rejectLedgerToolApproval,
+  runAsRecordedCall,
   toolResultEvidence as ledgerToolResultEvidence,
 } from '../runtime/ledgerToolExecution';
 
@@ -571,7 +572,7 @@ export function createApplicationNativeRecoveryPorts(
         input.assertAttemptActive?.();
         await checkpointToolReplayFence(registry, input, deps.now());
         input.assertAttemptActive?.();
-        const result = await deps.executeTool({
+        const result = await runAsRecordedCall(messages, () => deps.executeTool({
           name: persisted.toolCall.name,
           arguments: persisted.toolCall.arguments,
           sessionId: input.plan.envelope.sessionId,
@@ -580,7 +581,7 @@ export function createApplicationNativeRecoveryPorts(
           toolCallId: persisted.toolCall.id,
           workingDirectory: input.descriptor.workspace.cwd,
           ...(input.attemptSignal ? { signal: input.attemptSignal } : {}),
-        });
+        }));
         input.assertAttemptActive?.();
         const envNote = input.plan.envelope.envBlocked;
         if (input.calendarRecoveryFallback && isCalendarEnvBlock(envNote) && envNote.toolCallId === persisted.toolCall.id) {
