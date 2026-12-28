@@ -4,11 +4,10 @@ import { act, cleanup, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import type { RoleFirstWakeSnapshot } from '../../../src/shared/contract/roleAssets';
 
-const { getFirstWake, listRoles, listWakeProposals, emptyMessages } = vi.hoisted(() => ({
+const { getFirstWake, listRoles, listWakeProposals } = vi.hoisted(() => ({
   getFirstWake: vi.fn(),
   listRoles: vi.fn(),
   listWakeProposals: vi.fn(),
-  emptyMessages: [],
 }));
 
 vi.mock('../../../src/renderer/services/rolesClient', () => ({
@@ -20,7 +19,7 @@ vi.mock('../../../src/renderer/services/ipcService', () => ({
   default: { on: () => () => {}, invokeDomain: vi.fn(async () => null) },
 }));
 vi.mock('../../../src/renderer/hooks/useAgent', () => ({
-  useAgent: () => ({ messages: emptyMessages, sendMessage: vi.fn(), cancel: vi.fn() }),
+  useAgent: () => ({ messages: useSessionStore((state) => state.messages), sendMessage: vi.fn(), cancel: vi.fn() }),
 }));
 vi.mock('../../../src/renderer/hooks/useI18n', async () => {
   const { zh } = await import('../../../src/renderer/i18n/zh');
@@ -89,4 +88,35 @@ it('ChatView: expert empty session shows both remaining first-wake suggestions a
   });
   expect(screen.queryByTestId('role-wake-proposals-card')).toBeNull();
   expect(useSessionStore.getState().messages).toHaveLength(0);
+});
+
+it.each([0, 1])('ChatView: completed first wake without sources shows a stored proposal once with %i prior messages', async (count) => {
+  const roleId = 'news-expert';
+  const title = '整理每周竞品新闻';
+  const messages = count ? [{ id: 'request', role: 'user' as const, content: '关注定价变化', timestamp: 1 }] : [];
+  getFirstWake.mockResolvedValue({
+    state: 'completed', sourcesMode: 'none', suggestions: [], intro: '可以连接数据源。',
+  } satisfies RoleFirstWakeSnapshot);
+  listRoles.mockResolvedValue([{ roleId, displayName: '竞品观察员' }]);
+  listWakeProposals.mockResolvedValue([{ title, prompt: '请拟一份竞品周报模板', createdAt: '2026-12-26T01:00:00Z' }]);
+  useAppStore.setState({ firstWakeCardRoleId: null });
+  useSessionStore.setState({
+    currentSessionId: 'news-thread', messages, isLoading: false, isHydratingSession: false,
+    sessions: [{
+      id: 'news-thread', title: '竞品观察员', messageCount: count, turnCount: count,
+      createdAt: 1, updatedAt: 1,
+      modelConfig: { provider: 'openai', model: 'gpt-5.4' },
+      metadata: { expertThread: { roleId, setAt: 1 } },
+    }],
+  });
+
+  render(<ChatView />);
+
+  expect(await screen.findByTestId('role-first-wake-card')).toBeTruthy();
+  await waitFor(() => expect(useAppStore.getState().firstWakeCardRoleId).toBe(roleId));
+  expect(await screen.findByTestId('role-wake-proposals-card')).toBeTruthy();
+  expect(screen.getAllByRole('button', { name: title })).toHaveLength(1);
+  expect(screen.getByRole('button', { name: '先不用' })).toBeTruthy();
+  expect(screen.queryByTestId('chat-welcome-title')).toBeNull();
+  expect(useSessionStore.getState().messages).toHaveLength(count);
 });

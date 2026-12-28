@@ -4,6 +4,7 @@ import { normalizeBackgroundTaskReportText } from './backgroundTaskReportCleanup
 import { findMissingRequestedOutputsOnDisk, requestedOutputs } from '../../agent/runtime/requestedOutputs';
 import { hasUserDeclinedBackground } from '../../agent/runtime/toolRunPolicy';
 import { composedDeck, pptSampleReport } from './pptSample';
+import { undeliveredByTask } from './undeliveredByTask';
 import type { AgentEvent, Message, TaskProgressData } from '../../../shared/contract';
 import type { SystemEventMessageMetadata } from '../../../shared/contract/systemEventRegistry';
 import {
@@ -935,7 +936,7 @@ export function createForegroundWake(
             contract: task.options?.requestedOutputs,
             contractScope: 'user_request',
           }), undefined, options, relayedInputMetadata('background-wake', task)),
-        status === 'failed', task.id, helpers);
+        status === 'failed', task.id, helpers, undeliveredByTask(task, session, { request: originalUserRequest, turnStartedAt, producedPaths: taskProducedPaths, hasProducingAction: !isUnverifiedNoActionReport }));
       } catch (error) {
         thrownError = error instanceof Error ? error.message : String(error);
         thrownFailure = error;

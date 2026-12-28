@@ -1,3 +1,4 @@
+import { isUserRequest } from './userRequest';
 import { INFERENCE_TIMEOUTS } from '../../shared/constants';
 import { createLogger } from '../services/infra/logger';
 import {
@@ -160,7 +161,7 @@ function isCurrentTurnArtifactLike(messages: ModelMessage[]): boolean {
   if (hasArtifactRepairContextMarker(messages)) return true;
   for (let i = messages.length - 1; i >= 0; i -= 1) {
     const message = messages[i];
-    if (message.role !== 'user') continue;
+    if (!isUserRequest(message)) continue;
     const text = typeof message.content === 'string'
       ? message.content
       : Array.isArray(message.content)

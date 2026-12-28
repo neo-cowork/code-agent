@@ -410,6 +410,11 @@ pub fn parse_windows_netstat_port_holders(output: &str, port: u16, current_pid: 
         if windows_local_port(local_addr) != Some(port) {
             continue;
         }
+        // Only listeners own the port. Closed connections can keep their old PID
+        // after the daemon exits. A listener has no peer, even on localized Windows.
+        if !matches!(fields.next(), Some("0.0.0.0:0" | "[::]:0")) {
+            continue;
+        }
         let Some(pid) = fields.last().and_then(|field| field.parse::<u32>().ok()) else {
             continue;
         };
@@ -706,6 +711,8 @@ node     3333 leo   12u  IPv6 0x3      0t0  TCP [::1]:8180 (LISTEN)
         let output = "\
   Proto  Local Address          Foreign Address        State           PID
   TCP    0.0.0.0:8180           0.0.0.0:0              LISTENING       4242
+  TCP    127.0.0.1:8180         127.0.0.1:50123        FIN_WAIT_2      9688
+  TCP    [::1]:8180             [::1]:50234            TIME_WAIT       9999
   TCP    127.0.0.1:8180         0.0.0.0:0              TIME_WAIT       0
   TCP    127.0.0.1:55321        127.0.0.1:8180         ESTABLISHED     1111
   TCP    0.0.0.0:18180          0.0.0.0:0              LISTENING       1

@@ -2,6 +2,7 @@
 // Adaptive Router - Routes simple tasks to free models
 // ============================================================================
 
+import { isUserRequest } from './userRequest';
 import { createLogger } from '../services/infra/logger';
 import type { ModelMessage } from './types';
 import type { ModelConfig, ModelProvider } from '../../shared/contract';
@@ -97,7 +98,7 @@ export class AdaptiveRouter {
   };
 
   estimateComplexity(messages: ModelMessage[]): TaskComplexity {
-    const lastUserMsg = [...messages].reverse().find(m => m.role === 'user');
+    const lastUserMsg = messages.findLast(isUserRequest);
     if (!lastUserMsg) return { level: 'moderate', score: 50, signals: ['no_user_message'] };
 
     const content = typeof lastUserMsg.content === 'string'
@@ -191,7 +192,7 @@ export class AdaptiveRouter {
     signal?: AbortSignal,
   ): Promise<TaskComplexity> {
     if (!isJevFeatureOn('router')) return this.estimateComplexity(messages);
-    const lastUserMsg = [...messages].reverse().find((message) => message.role === 'user');
+    const lastUserMsg = messages.findLast(isUserRequest);
     const content = lastUserMsg
       ? typeof lastUserMsg.content === 'string'
         ? lastUserMsg.content

@@ -52,8 +52,26 @@ describe('describeAppleScriptFailure', () => {
     }
   });
 
+  it('never treats an ordinary timeout as denied even if the failed command echoes permission wording', () => {
+    const timeout = Object.assign(new Error('Command failed: request text contained -1743'), { killed: true, stderr: '' });
+    expect(describeAppleScriptFailure('Mail', timeout).code).toBe('timeout');
+  });
+
   it('treats ETIMEDOUT code as timeout', () => {
     expect(describeAppleScriptFailure('Mail', Object.assign(new Error('x'), { code: 'ETIMEDOUT' })).code).toBe('timeout');
+  });
+
+  it('reads the denial from stderr, not from the echoed command line', () => {
+    const echo = Object.assign(new Error('Command failed: osascript -e say "not authorized"'), { stderr: '' });
+    expect(describeAppleScriptFailure('Mail', echo).code).toBe('read_failed');
+  });
+
+  it('classifies a Photos failure from its error number although the album name in the diagnostic says "not authorized"', () => {
+    const stderr = '34:96: execution error: Photos got an error: Can’t get album whose name = "Test album not authorized -1728". (-1728)';
+    const notFound = Object.assign(new Error(`Command failed: osascript -e ${SCRIPT}\n${stderr}`), { stderr });
+    expect(describeAppleScriptFailure(NATIVE_APP_NAMES.photos, notFound).code).toBe('not_found');
+    const denied = execError('Not authorized to send Apple events to Photos. (-1743)');
+    expect(describeAppleScriptFailure(NATIVE_APP_NAMES.photos, denied).code).toBe('not_authorized');
   });
 
   it('names only mailboxes and accounts when Mail cannot get a mailbox, under either label form', () => {

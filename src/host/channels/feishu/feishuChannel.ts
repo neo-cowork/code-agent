@@ -28,6 +28,7 @@ import {
   resolveFeishuPrivacyMode,
 } from './feishuPrivacy';
 import { materializeFeishuMedia } from './feishuMedia';
+import { FeishuSendOutcomeUnknownError, sendFeishuMessageWithRetry } from './feishuSend';
 import {
   FEISHU_CHANNEL_CAPABILITIES,
   isRecord,
@@ -35,8 +36,6 @@ import {
   normalizeFeishuMessageEvent,
   readRecordField,
   readStringField,
-  type FeishuCardElement,
-  type FeishuCardContent,
   type FeishuMessageEvent,
   type FeishuPlatform,
 } from './feishuMessageEvent';
@@ -61,7 +60,9 @@ import { getAuditLogger } from '../../security/auditLogger';
 import { buildFeishuCardActionPayload } from './feishuCardAction';
 import { openFeishuWebSocket, type FeishuWsSession } from './feishuWsSession';
 import { feishuReportTarget } from './reportTarget';
-import { handleFeishuReportCallback, sendFeishuReportPart } from './feishuReportCallback';
+import { sendFeishuReportPart } from './feishuReportCallback';
+import { handleFeishuCardActionCallback } from './feishuApprovalCallback';
+import { buildFeishuSchema2Card, sendFeishuSchema2Card, type FeishuCardButton } from './feishuApprovalCardBuilder';
 
 const logger = createLogger('FeishuChannel');
 
@@ -203,7 +204,8 @@ export class FeishuChannel extends BaseChannelPlugin {
       contentLength: options.content?.length || 0,
     });
 
-    if (!this.client) {
+    const client = this.client;
+    if (!client) {
       logger.error('Channel not connected');
       return { success: false, error: 'Channel not connected' };
     }
@@ -216,7 +218,6 @@ export class FeishuChannel extends BaseChannelPlugin {
     }
 
     try {
-      // 构建消息内容
       const serializedContent = JSON.stringify(this.buildMessageContent(options.content));
       const replyToMessageId = options.replyToMessageId?.trim();
       const threadId = options.threadId?.trim();
@@ -236,15 +237,14 @@ export class FeishuChannel extends BaseChannelPlugin {
         let code: unknown;
         let msg: unknown;
         try {
-          const replyResponse = await this.client.im.message.reply({
-            path: {
-              message_id: replyToMessageId,
-            },
+          const replyResponse = await sendFeishuMessageWithRetry((uuid) => client.im.message.reply({
+            path: { message_id: replyToMessageId },
             data: {
               msg_type: 'text',
               content: serializedContent,
+              uuid,
             },
-          });
+          }));
 
           logger.info(`${this.meta.name} API response`, {
             route: 'thread-reply',
@@ -262,6 +262,7 @@ export class FeishuChannel extends BaseChannelPlugin {
           code = replyResponse.code;
           msg = replyResponse.msg;
         } catch (replyError) {
+          if (replyError instanceof FeishuSendOutcomeUnknownError) throw replyError;
           const errObj = replyError as {
             code?: unknown;
             msg?: unknown;
@@ -279,25 +280,21 @@ export class FeishuChannel extends BaseChannelPlugin {
         logger.warn(`${this.meta.name} thread reply failed, falling back to create`, details);
       }
 
-      // 确定接收方类型
       const receiveIdType = this.getReceiveIdType(options.chatId);
       logger.info(`Sending to ${this.meta.name} API`, {
         route: 'create',
         receiveIdType,
         chatId: options.chatId,
       });
-
-      // 发送消息
-      const response = await this.client.im.message.create({
-        params: {
-          receive_id_type: receiveIdType,
-        },
+      const response = await sendFeishuMessageWithRetry((uuid) => client.im.message.create({
+        params: { receive_id_type: receiveIdType },
         data: {
           receive_id: options.chatId,
           msg_type: 'text',
           content: serializedContent,
+          uuid,
         },
-      });
+      }));
 
       logger.info(`${this.meta.name} API response`, {
         route: 'create',
@@ -317,7 +314,7 @@ export class FeishuChannel extends BaseChannelPlugin {
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Unknown error';
       logger.error(`Failed to send ${this.meta.name} message`, { error: message });
-      return { success: false, error: message };
+      return { success: false, error: message, ...(error instanceof FeishuSendOutcomeUnknownError && { outcomeUnknown: true }) };
     }
   }
 
@@ -527,12 +524,18 @@ export class FeishuChannel extends BaseChannelPlugin {
     return sendFeishuReportPart(this.client, chat, text, ref);
   }
 
+  async sendApprovalCard(chat: string, target: string, sender: string, card: Record<string, unknown>) {
+    if (!this.client || !this.matchesReportTarget(chat, target, sender)) return { state: 'pending' } as const;
+    return sendFeishuSchema2Card(this.client, chat, card);
+  }
+
   async sendCard(
     chatId: string,
     text: string,
     buttons?: Array<{ text: string; value: string }>
   ): Promise<SendMessageResult> {
-    if (!this.client) {
+    const client = this.client;
+    if (!client) {
       return { success: false, error: 'Channel not connected' };
     }
 
@@ -546,15 +549,15 @@ export class FeishuChannel extends BaseChannelPlugin {
     try {
       const receiveIdType = this.getReceiveIdType(chatId);
       const card = this.buildCardContent(text, buttons);
-
-      const response = await this.client.im.message.create({
+      const response = await sendFeishuMessageWithRetry((uuid) => client.im.message.create({
         params: { receive_id_type: receiveIdType },
         data: {
           receive_id: chatId,
           msg_type: 'interactive',
           content: JSON.stringify(card),
+          uuid,
         },
-      });
+      }));
 
       if (response.code === 0 && response.data?.message_id) {
         return { success: true, messageId: response.data.message_id };
@@ -563,7 +566,7 @@ export class FeishuChannel extends BaseChannelPlugin {
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Unknown error';
       logger.error(`Failed to send ${this.meta.name} card`, { error: message });
-      return { success: false, error: message };
+      return { success: false, error: message, ...(error instanceof FeishuSendOutcomeUnknownError && { outcomeUnknown: true }) };
     }
   }
 
@@ -647,30 +650,8 @@ export class FeishuChannel extends BaseChannelPlugin {
     return readStringField(value, 'action') ?? '';
   }
 
-  private buildCardContent(text: string, buttons?: Array<{ text: string; value: string }>): FeishuCardContent {
-    const elements: FeishuCardElement[] = [
-      {
-        tag: 'div',
-        text: { content: text, tag: 'lark_md' },
-      },
-    ];
-
-    if (buttons && buttons.length > 0) {
-      elements.push({
-        tag: 'action',
-        actions: buttons.map((b) => ({
-          tag: 'button',
-          text: { content: b.text, tag: 'plain_text' },
-          value: { action: b.value },
-          type: 'primary',
-        })),
-      });
-    }
-
-    return {
-      config: { wide_screen_mode: true },
-      elements,
-    };
+  private buildCardContent(text: string, buttons?: FeishuCardButton[]): Record<string, unknown> {
+    return buildFeishuSchema2Card(text, buttons);
   }
 
   // ========== Private Methods ==========
@@ -840,7 +821,7 @@ export class FeishuChannel extends BaseChannelPlugin {
         this.setStatus(status, message);
       },
       onEvent: (data) => this.handleMessageEvent(data as unknown as FeishuMessageEvent),
-      onCardAction: (data) => handleFeishuReportCallback(this, data),
+      onCardAction: (data) => handleFeishuCardActionCallback(this, data),
       attach: (client) => { this.wsClient = client; },
       detach: () => { this.wsClient = null; },
       isCurrent: (client) => this.wsClient === client,

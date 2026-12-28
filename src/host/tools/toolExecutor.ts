@@ -5,6 +5,7 @@ import { omitUnrequestedReminderNotes } from './reminderUnrequestedNotes';
 import { normalizeCalendarEventTime } from './calendarEventTime';
 import { isEmergencyStopActive } from '../security/emergencyStop';
 import { detectMessageLanguage } from '../../shared/sessionTitlePrompt';
+import { resolveSpawnDisplayArgs } from '../agent/spawnDisplayNamePolicy';
 import { extractUserRequest } from '../../shared/utils/turnScaffold';
 import { emergencyStopMessage } from '../../shared/i18n/emergencyStop';
 import { getLocale } from '../platform/appPaths';
@@ -46,7 +47,7 @@ import { isLocalConnectorCreate, isNativeReadOnlyConnectorTool } from '../permis
 import { CONNECTOR_EXTERNAL_WRITE_RULE } from './connectorTokenWrite';
 import { resolvePreAskGrant } from '../permissions/preAskGrant';
 import { consumeRunScopedApproval } from '../permissions/runGrantScope';
-import { canRecordParkedCallApproval, consumeRestartApprovalNote, publishParkedReuseNotice, resolveParkedCallApproval } from '../permissions/parkedCallApproval';
+import { canRecordParkedCallApproval, consumeRestartApprovalNote, isParkedWriteConfirmationRequired, publishParkedReuseNotice, resolveParkedCallApproval } from '../permissions/parkedCallApproval';
 import { classifyFileWrite, fullAccessConfirmationReason } from './fileWriteClassification';
 import { BROWSER_TIMEOUTS } from '../../shared/constants/timeouts';
 import { withTimeout } from '../services/infra/timeoutController';
@@ -523,6 +524,8 @@ export interface ExecuteOptions {
   // 本轮 allowedToolNames 只是会话指挥台前台 brain 自己的工具面（ADR-059），不是 run 级硬边界：子代理不继承它，按角色声明拿工具（N-SUBAGENT-WEBSEARCH-INHERIT）。
   foregroundToolFace?: boolean;
   foregroundUserPrompt?: string;
+  /** Original request for display-name policy, including user turns outside the foreground tool face. */
+  spawnNamingUserPrompt?: string;
   foregroundAutoMcpServerIds?: readonly string[];
   requestToolNames?: readonly string[];
   // 通道访客轮标记：ToolSearch 据此不搜出白名单外的工具。
@@ -866,6 +869,8 @@ export class ToolExecutor {
     }
 
     const executionToolName = toolDef.name;
+    const namingRequest = options.spawnNamingUserPrompt ?? options.foregroundUserPrompt;
+    params = resolveSpawnDisplayArgs(executionToolName, params, namingRequest);
     // Bind the path the handler will actually open, including inline line ranges.
     // Keep ordinary direct calls on their existing path and permission policy.
     const guardedRead = executionToolName === 'Read' && (options.hookChangedInput || options.nestedToolCall);
@@ -1673,6 +1678,7 @@ export class ToolExecutor {
     // Create tool context
     const context: ToolContext & { sessionId?: string } = {
       ...(requestLanguage ? { requestLanguage } : {}),
+      spawnNamingUserPrompt: namingRequest,
       runId: effectiveRunId, turnId: options.turnId,
       spawnParentRunId: this.spawnParentRunId,
       sourceMessageId: options.sourceMessageId,
@@ -2188,9 +2194,8 @@ export class ToolExecutor {
     escalations.nlForcesAsk = nlRule.kind === 'ask' || nlRule.kind === 'handback' || nlExecPolicy === 'prompt';
     // Read the current flags at each phase (scheduled write and classifier update them below).
     const shortcutInputs = () => ({
-      ...escalations,
-      boundaryViolation: Boolean(boundaryViolation),
-      commandAnalysisFailedReason: Boolean(commandAnalysisFailedReason),
+      ...escalations, parkedWriteReissue: isParkedWriteConfirmationRequired(effectiveRunId, executionToolName),
+      boundaryViolation: Boolean(boundaryViolation), commandAnalysisFailedReason: Boolean(commandAnalysisFailedReason),
       shellDesktopAutomation: Boolean(shellDesktopAutomation),
       forcePermissionHandler: this.forcePermissionHandler,
       nlExecPolicyPrompt: nlExecPolicy === 'prompt',
@@ -2354,7 +2359,9 @@ export class ToolExecutor {
         : resolveInWorkspaceHtmlValidationTarget(executionToolName, params, this.executionCwd, this.writeWorkspaceRoot);
       // cua-driver 原生工具的按应用授权目标（N-COMPUTERUSE-CUADRIVER-APPGRANT）：host 侧
       // 解析（绝不采信模型自报），解析不出目标时 fail-closed——不碰驱动，给模型出路。
-      const cuaApp = await resolveCuaAppTarget(executionToolName, params);
+      const cuaApp = await resolveCuaAppTarget(executionToolName, params, undefined, {
+        cuaTakeover: { sessionId: effectiveSessionId, runId: effectiveRunId, agentId: contextAgentId },
+      });
       if (cuaApp.kind === 'unresolved') {
         recordDecision(executionToolName, params, 'policy-deny', 'cua-app-target-unresolved', permStartTime, undefined, effectiveSessionId, this.ledgerOrigin);
         return {
@@ -2713,7 +2720,7 @@ export class ToolExecutor {
         outboundMask,
         deterministicAskReason,
         bashWorkingDirectory,
-        effectiveSessionId,
+        effectiveSessionId, effectiveRunId,
         approvalQuoteMessageId,
         options,
         cuaSensitiveStep,

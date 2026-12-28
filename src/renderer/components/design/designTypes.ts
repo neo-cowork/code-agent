@@ -2,6 +2,14 @@
 // 原型 prompt 的硬约束与设计上下文移植自竞品 Kun（sdd-prototype-prompt /
 // sdd-design-context），详见 内部文档。
 import { DESIGN_DEVICE_PRESETS, type DesignDeviceId } from '@shared/constants';
+import {
+  DESIGN_MODEL_CONTEXT,
+  DESIGN_MODEL_CONTINUE_EDIT_PROMPT,
+  DESIGN_MODEL_IMAGE_PROMPT,
+  DESIGN_MODEL_PROTOTYPE_PROMPT,
+  DESIGN_MODEL_SURFACE_LABELS,
+  DESIGN_MODEL_TONE_OPTIONS,
+} from '../../i18n/designModelText';
 import type { DesignSelectionContext } from './designSelectionContext';
 import { selectionPromptHint } from './designSelectionContext';
 
@@ -58,21 +66,9 @@ export type DesignContextInput = {
 };
 
 /** 语气候选项（对齐 Kun SDD_DESIGN_TONE_OPTIONS）。 */
-export const DESIGN_TONE_OPTIONS = [
-  '编辑风',
-  '专业',
-  '活泼',
-  '极简',
-  '大胆',
-  '温暖',
-  '科技感',
-  '严肃',
-] as const;
+export const DESIGN_TONE_OPTIONS = DESIGN_MODEL_TONE_OPTIONS;
 
-const SURFACE_LABEL: Record<DesignSurface, string> = {
-  brand: 'Brand-led（营销 / 落地页 / 作品集——设计本身就是产品）',
-  product: 'Product-led（应用 UI / 仪表盘 / 工具——设计服务于产品）',
-};
+const SURFACE_LABEL: Record<DesignSurface, string> = DESIGN_MODEL_SURFACE_LABELS;
 
 /**
  * 把设计上下文渲染成 prompt 行。无内容时返回空数组，调用方可无条件展开。
@@ -84,17 +80,14 @@ export function formatDesignContextLines(ctx: DesignContextInput | undefined): s
   const parts: string[] = [];
   if (ctx.surface) parts.push(`- Surface: ${SURFACE_LABEL[ctx.surface]}`);
   if (ctx.brandColor) {
-    parts.push(
-      `- 品牌色锚点: ${ctx.brandColor} —— 围绕它组织配色；不要回退到紫→蓝的 AI 默认渐变。`,
-    );
+    parts.push(DESIGN_MODEL_CONTEXT.brandColorLine(ctx.brandColor));
   }
-  if (ctx.tone && ctx.tone.length > 0) parts.push(`- 语气: ${ctx.tone.join('、')}`);
+  if (ctx.tone && ctx.tone.length > 0) parts.push(DESIGN_MODEL_CONTEXT.toneLine(ctx.tone));
   if (parts.length === 0) return [];
   return [
-    '设计上下文（每个视觉决策都要遵守）：',
+    DESIGN_MODEL_CONTEXT.header,
     ...parts,
-    '- 规避通用 AI 痕迹：米/沙色默认底、紫→蓝渐变、弹跳/橡皮筋缓动、嵌套卡片、彩底灰字。' +
-      '校验文字对比度，并提供 prefers-reduced-motion 兜底。',
+    DESIGN_MODEL_CONTEXT.antiAiLine,
   ];
 }
 
@@ -118,28 +111,21 @@ export type BuildPrototypePromptInput = {
 export function buildPrototypePrompt(input: BuildPrototypePromptInput): string {
   const requirement = input.requirement.trim();
   const lines = [
-    '请构建一个可交互的 HTML 原型。',
-    `预留原型文件路径：${input.reservedPath}`,
+    DESIGN_MODEL_PROTOTYPE_PROMPT.intro,
+    DESIGN_MODEL_PROTOTYPE_PROMPT.reservedPathLine(input.reservedPath),
     '',
-    '硬性规则：',
-    `- 在 \`${input.reservedPath}\` 产出一个完整、独立的单文件 HTML 文档；按需创建父目录。`,
-    '- 分步增量构建：先用 Write 写一个最小可用骨架（doctype、head、空 body），' +
-      '再用若干次 Edit 逐段把 hero、内容、样式、脚本补全。每次写入控制在约 1500 字符' +
-      '以内的小块——不要试图在一次 Write 里塞进整页 HTML，过大的工具入参会在流式中途中断。',
-    '- 本回合只操作这一个文件，不要创建或修改其他文件。',
-    '- 文件内容必须是 raw HTML——不要 markdown 围栏、不要在文件内写说明。',
-    '- 任何 HTML 标签都写成真实标签，禁止用转义实体（如 &lt;nav&gt;）或把标签当可见文本，' +
-      '否则会在页面上显示成原始代码。导航 / 页头这类结构要在同一次 Edit 内把开闭标签成对写完，' +
-      '不要跨多次 Edit 把一个元素切成半截，避免预览在中途渲染出未闭合的原始标记残影。',
-    '- 需要配图 / 头像 / 封面 / 缩略图时，用真实占位图，不要灰色空框：' +
-      '`<img src="https://picsum.photos/seed/{desc}/{w}/{h}">`——{desc} 换成描述内容的英文 slug（如 ' +
-      '`office-team`）、{w}/{h} 换成像素宽高（如 `800/600`），并写贴切的 alt。禁止用灰色空 div、' +
-      '`background:#ccc` / `bg-gray-200` 这类纯色块或 via.placeholder.com / dummyimage.com 等灰图床充当图片。',
-    '- 以文档的 `</html>` 收尾，然后用一段话总结你实现了哪些交互。',
+    DESIGN_MODEL_PROTOTYPE_PROMPT.hardRulesHeader,
+    DESIGN_MODEL_PROTOTYPE_PROMPT.ruleSingleFile(input.reservedPath),
+    DESIGN_MODEL_PROTOTYPE_PROMPT.ruleIncremental,
+    DESIGN_MODEL_PROTOTYPE_PROMPT.ruleOnlyFile,
+    DESIGN_MODEL_PROTOTYPE_PROMPT.ruleRawHtml,
+    DESIGN_MODEL_PROTOTYPE_PROMPT.ruleRealTags,
+    DESIGN_MODEL_PROTOTYPE_PROMPT.rulePlaceholderImg,
+    DESIGN_MODEL_PROTOTYPE_PROMPT.ruleClosing,
   ];
   const ctxLines = formatDesignContextLines(input.designContext);
   if (ctxLines.length > 0) lines.push('', ...ctxLines);
-  if (requirement) lines.push('', '需求：', requirement);
+  if (requirement) lines.push('', DESIGN_MODEL_PROTOTYPE_PROMPT.requirementHeader, requirement);
   return lines.join('\n');
 }
 
@@ -170,29 +156,27 @@ export type BuildContinueEditPromptInput = {
 export function buildContinueEditPrompt(input: BuildContinueEditPromptInput): string {
   const instruction = input.instruction.trim();
   const lines = [
-    '在现有 HTML 原型上做局部修改，不要重写整页。',
-    `原型文件：${input.reservedPath}`,
+    DESIGN_MODEL_CONTINUE_EDIT_PROMPT.intro,
+    DESIGN_MODEL_CONTINUE_EDIT_PROMPT.fileLine(input.reservedPath),
     '',
-    '硬性规则：',
-    `- 用 Edit 工具对 \`${input.reservedPath}\` 做最小必要的局部修改，保持页面其余部分不变。`,
-    '- 本回合只操作这一个文件，不要新建或修改其他文件。',
-    '- 文件内容保持 raw HTML，仍以 `</html>` 收尾。',
+    DESIGN_MODEL_CONTINUE_EDIT_PROMPT.hardRulesHeader,
+    DESIGN_MODEL_CONTINUE_EDIT_PROMPT.ruleMinimalEdit(input.reservedPath),
+    DESIGN_MODEL_CONTINUE_EDIT_PROMPT.ruleOnlyFile,
+    DESIGN_MODEL_CONTINUE_EDIT_PROMPT.ruleRawHtml,
   ];
   const sel = input.selection;
   if (sel && (sel.selector || sel.tag || sel.text)) {
-    lines.push('', '目标元素（用户在预览里圈选的，优先改它）：');
-    if (sel.selector) lines.push(`- CSS 选择器：${sel.selector}`);
-    if (sel.tag) lines.push(`- 标签：<${sel.tag}>`);
-    if (sel.text) lines.push(`- 文案：「${sel.text}」`);
+    lines.push('', DESIGN_MODEL_CONTINUE_EDIT_PROMPT.targetHeader);
+    if (sel.selector) lines.push(DESIGN_MODEL_CONTINUE_EDIT_PROMPT.selectorLine(sel.selector));
+    if (sel.tag) lines.push(DESIGN_MODEL_CONTINUE_EDIT_PROMPT.tagLine(sel.tag));
+    if (sel.text) lines.push(DESIGN_MODEL_CONTINUE_EDIT_PROMPT.textLine(sel.text));
   }
-  if (instruction) lines.push('', '修改要求：', instruction);
+  if (instruction) lines.push('', DESIGN_MODEL_CONTINUE_EDIT_PROMPT.instructionHeader, instruction);
   return lines.join('\n');
 }
 
-const IMAGE_OUTPUT_LABEL: Record<Exclude<DesignOutputType, 'prototype' | 'slides' | 'video'>, string> = {
-  mockup: 'UI 设计稿',
-  infographic: '信息图',
-};
+const IMAGE_OUTPUT_LABEL: Record<Exclude<DesignOutputType, 'prototype' | 'slides' | 'video'>, string> =
+  DESIGN_MODEL_IMAGE_PROMPT.outputLabels;
 
 export type BuildImagePromptInput = {
   requirement: string;
@@ -210,10 +194,15 @@ export function buildImagePrompt(input: BuildImagePromptInput): string {
   const label = IMAGE_OUTPUT_LABEL[input.outputType];
   const parts: string[] = [requirement || label];
   const ctx = input.designContext;
-  if (ctx?.brandColor) parts.push(`主色调 ${ctx.brandColor}`);
-  if (ctx?.tone && ctx.tone.length > 0) parts.push(`风格：${ctx.tone.join('、')}`);
-  if (ctx?.surface === 'brand') parts.push('品牌主导视觉');
-  parts.push(input.outputType === 'infographic' ? '信息图排版，层次清晰' : 'UI 设计稿');
+  if (ctx?.brandColor) parts.push(DESIGN_MODEL_IMAGE_PROMPT.brandColorPart(ctx.brandColor));
+  if (ctx?.tone && ctx.tone.length > 0) parts.push(DESIGN_MODEL_IMAGE_PROMPT.tonePart(ctx.tone));
+  if (ctx?.surface === 'brand') parts.push(DESIGN_MODEL_IMAGE_PROMPT.brandSurfacePart);
+  parts.push(
+    input.outputType === 'infographic'
+      ? DESIGN_MODEL_IMAGE_PROMPT.infographicLayoutPart
+      : DESIGN_MODEL_IMAGE_PROMPT.mockupLayoutPart,
+  );
   const hint = selectionPromptHint(input.selectionContext);
-  return hint ? `${parts.join('，')}\n\n${hint}` : parts.join('，');
+  const joined = parts.join(DESIGN_MODEL_IMAGE_PROMPT.partSeparator);
+  return hint ? `${joined}\n\n${hint}` : joined;
 }

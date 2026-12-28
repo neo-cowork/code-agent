@@ -2,6 +2,7 @@
 // Test Runner - Execute test cases against the agent
 // ============================================================================
 
+import { blindPrompt, isExcelBlindSetup, runBlindVariant, type GradeArtifact } from './excel59196';
 import { exec } from 'child_process';
 import { promisify } from 'util';
 import os from 'os';
@@ -135,7 +136,7 @@ export class TestRunner {
     testCase: TestCase,
     fallback?: TestExecutionContext,
   ): Promise<TestResult> {
-    if (!this.isolatedExecutionFactory) return this.runSingleTest(testCase, fallback);
+    if (!this.isolatedExecutionFactory || isExcelBlindSetup(testCase)) return this.runSingleTest(testCase, fallback);
     const context = await this.isolatedExecutionFactory();
     try {
       return await this.runSingleTest(testCase, context);
@@ -525,6 +526,7 @@ export class TestRunner {
     testCase: TestCase,
     trialsPerCase: number,
     context: TestExecutionContext,
+    execute = (_trial: number) => this.runIsolatedSingleTest(testCase, context),
   ): Promise<TestResult> {
     if (testCase.answerSide === 'missing' || trialsPerCase <= 1) return this.runIsolatedSingleTest(testCase, context);
 
@@ -533,7 +535,7 @@ export class TestRunner {
     for (let trial = 0; trial < trialsPerCase; trial++) {
       if (this.aborted) break;
       logger.info(`Running trial ${trial + 1}/${trialsPerCase} for case ${testCase.id}`);
-      const result = await this.runIsolatedSingleTest(testCase, context);
+      const result = await execute(trial);
       completedTrials.push(result);
 
       if (result.status === 'cost_exceeded') {
@@ -609,7 +611,25 @@ export class TestRunner {
       agent: this.agent,
       workingDirectory: this.config.workingDirectory,
     },
+    gradeArtifact?: GradeArtifact,
   ): Promise<TestResult> {
+    if (isExcelBlindSetup(testCase) && testCase.answerSide !== 'missing' && !context.agent.usesMockEvalPolicy?.()) {
+      const mode = this.config.excel59196Mode ?? 'values';
+      // Fixed sample answers cannot grade rotating inputs. Each workbook has its own answer.
+      const constraints = { ...testCase.expect };
+      delete constraints.response_contains;
+      delete constraints.final_answer;
+      const request = {
+        ...testCase, setup: undefined, prompt: blindPrompt(testCase.prompt, mode),
+        expect: constraints,
+        expectations: testCase.expectations?.filter(rule =>
+          rule.type !== 'response_contains' || rule.params.text_from_json !== undefined),
+      };
+      return this.runParallelCaseTrials(request, 3, context, trial => runBlindVariant(
+        this.config.testCaseDir, trial + 1, mode, this.agentFactory, this.isolatedExecutionFactory,
+        (isolated, grade) => this.runSingleTest(request, isolated, grade),
+      ));
+    }
     const { agent, workingDirectory } = context;
     const startTime = Date.now();
     const result: TestResult = {
@@ -876,7 +896,7 @@ export class TestRunner {
       // 评分权威：有声明断言（含 P1 expectations）= 确定性背书；
       // 零断言的自动 pass 只是 agent 没崩，标 self_check 不作能力证据。
       const hasDeterministicEvidence =
-        countDeclaredAssertions(testCase.expect ?? {}) > 0 ||
+        gradeArtifact !== undefined || countDeclaredAssertions(testCase.expect ?? {}) > 0 ||
         (testCase.expectations?.length ?? 0) > 0;
       result.scoreAuthority = hasDeterministicEvidence ? 'deterministic_assertion' : 'self_check';
 
@@ -901,7 +921,8 @@ export class TestRunner {
       }
 
       // P1: Expectation-based assertions (when available, override legacy assertions)
-      if (testCase.expectations && testCase.expectations.length > 0) {
+      // Blind trials require both sets of process constraints before workbook grading.
+      if ((!gradeArtifact || assertionResult.score === 1) && testCase.expectations && testCase.expectations.length > 0) {
         const expResult = await runExpectations(testCase.expectations, {
           toolExecutions: result.toolExecutions,
           responses: result.responses,
@@ -943,6 +964,18 @@ export class TestRunner {
         result.failureStage = 'infra';
       }
 
+      // The workbook is an additional requirement. Preserve earlier assertion and execution failures.
+      if (gradeArtifact && result.status === 'passed') {
+        const verdict = result.errors.length ? 'agent-error' : await gradeArtifact().catch(error => {
+          result.score = 0;
+          throw error;
+        });
+        if (verdict !== 'pass') {
+          result.status = 'failed';
+          result.score = 0;
+          result.failureReason ??= result.errors[0] ?? `59196: ${verdict}`;
+        }
+      }
       completedExecution = true;
     } catch (error: unknown) {
       const message = error instanceof Error ? error.message : String(error);

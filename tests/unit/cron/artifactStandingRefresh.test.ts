@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from 'vitest';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, unlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { CronJobDefinition } from '../../../src/shared/contract/cron';
@@ -8,6 +8,7 @@ import {
   cronAgentWorkingDirectory,
   finishArtifactRefresh,
 } from '../../../src/host/cron/artifactStandingRefresh';
+import { handleArtifactUserState } from '../../../src/host/ipc/workspaceArtifactUserState';
 import { listPublishedVersions } from '../../../src/host/tools/document/snapshotManager';
 
 const cronState = vi.hoisted(() => ({
@@ -76,6 +77,34 @@ describe('artifactStandingRefresh host 执行段', () => {
 
   afterEach(async () => {
     await rm(workDir, { recursive: true, force: true });
+  });
+
+  it('restores the pre-refresh sidecar if regeneration removed it', async () => {
+    const filePath = join(workDir, 'checklist.html');
+    await writeFile(filePath, '<h1>Old list</h1><input type="checkbox" id="first">');
+    const edits = { first: true, second: true, note: 'keep my note' };
+    await handleArtifactUserState({ filePath, edits }, workDir);
+
+    const state = beginArtifactRefresh(refreshJob(filePath));
+    await writeFile(filePath, '<h1>New list</h1><input type="checkbox" id="first">');
+    await unlink(filePath + '.user-state.json');
+    await finishArtifactRefresh(state!, { runFailed: false, updateJob });
+
+    expect(await handleArtifactUserState({ filePath }, workDir)).toEqual(edits);
+    expect(await readFile(filePath, 'utf8')).toContain('<h1>New list</h1>');
+    expect(await readFile(filePath, 'utf8')).not.toContain(edits.note);
+    expect(listPublishedVersions(filePath)).toHaveLength(1);
+  });
+
+  it('preserves in-flight checkbox and note edits if the refresh also changes HTML', async () => {
+    const filePath = join(workDir, 'checklist.html');
+    await writeFile(filePath, '<textarea id="note"></textarea>');
+    await handleArtifactUserState({ filePath, edits: { first: true, second: true, note: 'before' } }, workDir);
+    const state = beginArtifactRefresh(refreshJob(filePath));
+    await handleArtifactUserState({ filePath, edits: { first: false, note: '' } }, workDir);
+    await writeFile(filePath, '<p>New content</p><textarea id="note"></textarea>');
+    await finishArtifactRefresh(state!, { runFailed: false, updateJob });
+    expect(await handleArtifactUserState({ filePath }, workDir)).toEqual({ first: false, second: true, note: '' });
   });
 
   it('成功且内容有变：出一个已发布版本，不写任务、无标注', async () => {

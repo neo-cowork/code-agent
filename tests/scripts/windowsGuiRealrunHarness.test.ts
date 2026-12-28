@@ -325,6 +325,16 @@ describe('windows-realrun workflow static and wiring contracts', () => {
     ]);
   });
 
+  it('static: cold attach retries against the current process window and requires exact foreground', () => {
+    expect(readRepoText(PS_SCRIPT_REL)).toContain(". (Join-Path $scriptRoot 'focus-app-window.ps1')");
+    const focus = readRepoText('scripts/acceptance/windows-realrun/focus-app-window.ps1').match(/function Focus-AppWindow \{[\s\S]*?^\}/m)?.[0];
+    expect(focus).toMatch(/do \{\s+\$appProcess\.Refresh\(\)[\s\S]*?\$hwnd = \$appProcess\.MainWindowHandle/);
+    expect(focus).toContain('$window.Current.ProcessId -eq $appProcess.Id');
+    expect(focus).toContain('if ([NeoWin32Gui]::GetForegroundWindow() -eq $hwnd) { return }');
+    expect(focus).toContain('could not acquire foreground');
+    expect(focus).not.toContain('SendKeys');
+  });
+
   it('static: every native SendKeys call checks foreground ownership immediately before sending', () => {
     const psText = readRepoText(PS_SCRIPT_REL);
     const sender = psText.match(/function Send-AppKeys \{[\s\S]*?^\}/m)?.[0];
@@ -368,7 +378,7 @@ describe('windows-realrun workflow static and wiring contracts', () => {
     }
   });
 
-  it('static: repository structure rejects an unrelated 24th workflow', () => {
+  it('static: repository structure rejects an unrelated 25th workflow', () => {
     const dir = makeTempDir('win-realrun-structure-');
     const gate = 'scripts/ci/check-repository-structure.mjs';
     function fixture(rel: string, content = '') {
@@ -378,6 +388,9 @@ describe('windows-realrun workflow static and wiring contracts', () => {
     }
     expect(spawnSync('git', ['init', '--quiet', dir]).status).toBe(0);
     fixture(gate, readRepoText(gate));
+    const drift = 'scripts/ci/documentation-drift.mjs';
+    fixture(drift, readRepoText(drift));
+    fixture('packages/mobile/README.md');
     for (const rel of [
       ...['', 'src/host/', 'tests/', 'scripts/', '.github/'].map((prefix) => prefix + 'README.md'),
       ...['repo-map', 'source-map', 'overview'].map((name) => `docs/architecture/${name}.md`),
@@ -387,14 +400,16 @@ describe('windows-realrun workflow static and wiring contracts', () => {
     for (let index = 1; index < 22; index++) fixture(`.github/workflows/existing-${index}.yml`);
     const workflow = readRepoText(WORKFLOW_REL);
     fixture(WORKFLOW_REL, workflow);
+    const businessSmoke = '.github/workflows/business-smoke.yml';
+    fixture(businessSmoke, readRepoText(businessSmoke));
     const check = () => spawnSync(process.execPath, [path.join(dir, gate)], { encoding: 'utf8' });
     const atCeiling = check();
     expect(atCeiling.status).toBe(0);
-    expect(atCeiling.stdout).toContain('"workflows": 23');
+    expect(atCeiling.stdout).toContain('"workflows": 24');
     fixture('.github/workflows/extra.yml', 'name: Unrelated workflow\non: workflow_dispatch\n');
     const overCeiling = check();
     expect(overCeiling.status).toBe(1);
-    expect(overCeiling.stderr).toContain('GitHub workflows: 24 exceeds ratchet 23');
+    expect(overCeiling.stderr).toContain('GitHub workflows: 25 exceeds ratchet 24');
   });
 
   it('static: operator documentation records scenario input, artifact layout, and nominal vs failure checks', () => {

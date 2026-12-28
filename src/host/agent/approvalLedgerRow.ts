@@ -1,12 +1,15 @@
 import type { PermissionRequest } from '../../shared/contract';
 import type { PendingApprovalKind, ToolApprovalPayload } from '../../shared/contract/pendingApproval';
-import { PARKED_APPROVAL_PREVIEW_MAX_CHARS } from '../../shared/constants/pendingApproval';
+import { PARKED_APPROVAL_PREVIEW_FIELDS, PARKED_APPROVAL_PREVIEW_MAX_CHARS } from '../../shared/constants/pendingApproval';
 import { connectorWriteTargetSummary } from '../../shared/i18n/approvalPreview';
 import { getHostUiLocale } from '../config/hostUiLocale';
 import { pickApprovalOrigin } from '../permissions/approvalOriginFields';
 import { redactCommandSecrets } from '../security/secretRedaction';
 import type { InsertPendingApprovalInput } from '../services/core/repositories/PendingApprovalRepository';
+import { EVENT_REPLY_TOOL_NAME } from '../tools/eventReplySession';
 import { isExternalSideEffectTool } from '../tools/externalSideEffect';
+import { mailRecipients } from '../tools/modules/connectors/mailRecipientCheck';
+import { requestDirectorySchema } from '../tools/modules/file/requestDirectory.schema';
 import { terminalApprovalPreviewText } from '../tools/modules/terminal/terminalApprovalPreview';
 
 /**
@@ -27,15 +30,12 @@ export function hasBackgroundRunIdentity(request: PermissionRequest): boolean {
 export function buildParkedArgsPreview(request: PermissionRequest): string | undefined {
   const writeTarget = request.details?.connectorWriteTarget;
   // 在线文档写入：host 解析出的文件 / 工作表 / 单元格 / 值就是全部要点，原始 url 等参数不再重复拼。
+  // replyText 是事件回复（N-TRIGGER-OBSERVE-ACTION-CONTRACT-DESIGN）「会发出的正文」。
+  const [command, ...others] = PARKED_APPROVAL_PREVIEW_FIELDS.map((field) => request.details?.[field]);
   const parts = writeTarget ? [connectorWriteTargetSummary(writeTarget, getHostUiLocale())] : [
-    request.details?.command,
+    command,
     terminalApprovalPreviewText(request.tool, request.details?.preview),
-    request.details?.path,
-    request.details?.filePath,
-    request.details?.url,
-    request.details?.changes,
-    // 事件回复（N-TRIGGER-OBSERVE-ACTION-CONTRACT-DESIGN）：参数摘要显示「会发出的正文」。
-    request.details?.replyText,
+    ...others,
   ].filter((part): part is string => typeof part === 'string' && part.length > 0);
   if (parts.length === 0) return undefined;
   const redacted = redactCommandSecrets(parts.join(' · '));
@@ -72,6 +72,12 @@ export function buildApprovalLedgerRow(
   const nativeRunId = fullRequest.runId ?? (localOrigin?.sessionId === fullRequest.sessionId
     && (localOrigin?.senderKind === 'user' || localOrigin?.senderKind === 'orchestrator') ? localOrigin.runId : undefined);
   const send = fullRequest.tool === 'browser_action.demo_send' ? fullRequest.details.demoSend : undefined;
+  // 只认宿主自己构造的回复请求：连接器写入会把模型参数摊进 details，同名参数不能冒充去向。
+  const replyDestination = fullRequest.tool === EVENT_REPLY_TOOL_NAME
+    && typeof fullRequest.details?.replyDestination === 'string'
+    ? fullRequest.details.replyDestination
+    : undefined;
+  const recipients = mailRecipients(fullRequest.tool, fullRequest.details);
   const payload: ToolApprovalPayload = {
     sessionId: fullRequest.sessionId ?? null,
     ...(fullRequest.parentToolUseId ? { toolCallId: fullRequest.parentToolUseId } : {}),
@@ -108,9 +114,15 @@ export function buildApprovalLedgerRow(
         }）${fullRequest.reason ? `· ${fullRequest.reason}` : ''}`
       // 事件回复（N-TRIGGER-OBSERVE-ACTION-CONTRACT-DESIGN）：卡上点名宿主绑定的去向
       // （群名），不裸奔工具内部名；正文在 argsPreview（参数行）。
-      : typeof fullRequest.details?.replyDestination === 'string' && fullRequest.details.replyDestination
-        ? `回复 ${fullRequest.details.replyDestination}`
+      : replyDestination
+        ? `回复 ${replyDestination}`
         : undefined,
+    ...(fullRequest.tool === requestDirectorySchema.name && isDirectoryAccess && fullRequest.details?.requestedAccess ? {
+      requestedAccess: fullRequest.details.requestedAccess,
+      ...(fullRequest.reason ? { accessReason: redactCommandSecrets(fullRequest.reason) } : {}),
+    } : {}),
+    ...(replyDestination ? { replyDestination } : {}),
+    ...(recipients ? { mailRecipients: recipients } : {}),
     riskClass: isExternalSideEffectTool(fullRequest.tool) ? 'external' : null,
     // B4：external+可提取 target 时非空 → 收件箱审批卡出「每次都允许发 <target>」铸权入口。
     standingGrantTarget: fullRequest.details?.standingGrantTarget ?? null,
