@@ -77,7 +77,7 @@ function Invoke-StopAndQuitResume {
     Add-StopSample -1
     Start-Sleep -Milliseconds 750
     Save-StopScreen (Get-StopDom)
-    $dialog = Request-PackagedQuitAndWaitForDialog -ExpectedButtonCount 2
+    $dialog = Request-PackagedQuitAndWaitForDialog -ExpectedButtonCount 3
     $button = @($dialog.ButtonElements | Where-Object { $_.Label -in @('Stop and Quit', '停止并退出') })[0]
     $obs.dialog = @{ pid = $dialog.Element.Current.ProcessId; handle = $dialog.Handle.ToInt64()
       title = $dialog.Title; buttons = $dialog.Buttons; clicked = $button.Label; body = $dialog.BodyText }

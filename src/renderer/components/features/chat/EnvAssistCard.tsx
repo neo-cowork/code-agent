@@ -192,7 +192,10 @@ function PermissionEnvAssistCard({ notice }: { notice: EnvAssistNotice }): React
       if (result.notice) useEnvAssistStore.getState().report(result.notice);
       if (request.actionKind === 'open_app_settings' && result.status === 'opened') {
         useAppStore.getState().openSettingsTab('model');
-      } else if (!isLogin && !isRuntime && !modelCopy && result.status !== 'opened' && !result.notice?.action) setAvailable(false);
+      } else if (!isLogin && !isRuntime && !modelCopy && result.status !== 'opened' && !result.notice?.action
+        // A request the shell accepted whose system dialog has no answer yet (still open, so nothing reads through,
+        // or simply not answered) leaves the card as it is: the host's waiter or the next recheck picks the answer up.
+        && !(result.status === 'checked' && (result.outcome?.status === 'unavailable' || result.outcome?.status === 'undecided'))) setAvailable(false);
     } catch { if (!isLogin && !isRuntime && !modelCopy) setAvailable(false); }
     finally { setBusy(false); }
   };

@@ -296,7 +296,7 @@ export function startWebCapabilityBootstrap(
 // SSE 客户端管理 & 会话缓存（从 helpers/ 导入）
 // ============================================================================
 
-import { broadcastSSE, hasInteractiveSSEClient } from './helpers/sse';
+import { broadcastSSE, hasInteractiveSSEClient, sseClients } from './helpers/sse';
 import { applyDbIntegrityOutcome, dbAvailable, setDbAvailable } from './helpers/sessionCache';
 import { ensureUploadRootDir, scheduleExpiredUploadReap } from './helpers/upload';
 
@@ -329,7 +329,7 @@ import { acquireDaemonLock, releaseDaemonLock } from '../host/services/daemon/da
 import type { DaemonIdleSnapshot } from '../host/services/daemon/daemonIdle';
 import { createDaemonResidencyReporter } from '../host/services/daemon/daemonStateReporter';
 import { getDaemonQuitIntent } from '../host/services/daemon/quitIntent';
-import { backgroundContinueDetachArmed, createDaemonExitRechecker, shouldStayResidentAfterShellExit, stdinEofIsQuitCommand } from '../host/services/daemon/shellExit';
+import { backgroundContinueDetachArmed, createDaemonExitRechecker, createShellStopReader, shouldStayResidentAfterShellExit, stdinEofIsQuitCommand } from '../host/services/daemon/shellExit';
 import { drainPendingOpsForShutdown, isDrainWatchdogActive } from '../host/services/daemon/daemonDrain';
 import { installExitCauseProbes, markShellPipeDetached, recordShutdownCause } from './shutdownCause';
 import { getBackgroundTaskLedger } from '../host/task/backgroundTaskLedger';
@@ -1219,7 +1219,7 @@ async function main(): Promise<void> {
     // ADR-083 daemon 排空：先给在跑的 run 自然收口窗口（未决口径 = 与防闲睡同一份
     // 「在跑 run」信号）。壳的 3s SIGKILL 看门狗还挂着（stdin 管道未断）时宽限压进
     // 预算并套 withCap；无看门狗（独立 daemon / 壳已死 / neo daemon stop）才用完整
-    // 宽限。win32 例外：stdin EOF 就是 Rust 的「请退出」指令（3s 后 TerminateProcess），
+    // 宽限。win32 例外：stop 行 + stdin EOF 是 Rust 的「请退出」指令（3s 后 TerminateProcess），
     // 管道断开时也必须留在看门狗档，档位判据在 isDrainWatchdogActive。
     // 强停后的真取消由下面的 reap 步骤执行。
     // stop 意图（「停止并退出」）：不再 60s 排空，改为先 cancel 所有 run（停止按钮同款路径）、等短宽限、
@@ -1298,17 +1298,16 @@ async function main(): Promise<void> {
   // 3s SIGKILL 看门狗才悬在头上；管道断开后没人再兜底杀我们，排空才可以用完整
   // 宽限，去留也改由空闲判据说了算：全空闲随壳退出（拍板记录 2），还有 run /
   // 配对伴侣 / 等审批就留守继续跑。standalone / dev 模式没有这个环境变量，不受影响。
-  // 例外：win32 的 stdin EOF 默认是 Rust「请退出」指令（3s 后 TerminateProcess），
-  // 驻留判据不成立；「停止并退出」壳先 POST /api/quit-intent{stop}，全平台 EOF
-  // 都成停机指令。「后台继续」= 壳不退出，没有 EOF（见 shellExit）。
+  // Windows 主动停止发送 stop 行，或由壳 POST stop 意图。裸 EOF 按空闲判据处理。
   // 回调与 rechecker 构造都必须在守卫块外：gracefulShutdown 静态门用 lazy 正则截守卫块
   // 体（到第一个独行 `}` 为止），块内多行调用的收尾 `});` 会把 'end' 监听挤出匹配（r3/r14
   // 同型回归）。无 boot token 时 rechecker 为 undefined，订阅与回调空转，行为不变。
   let shellPipeAttached = Boolean(process.env.CODE_AGENT_TAURI_BOOT_TOKEN);
-  const eofIsQuitCommand = () => stdinEofIsQuitCommand(process.platform, backgroundContinueDetachArmed(), getDaemonQuitIntent());
+  const stopReader = createShellStopReader();
+  const eofIsQuitCommand = () => stdinEofIsQuitCommand(process.platform, backgroundContinueDetachArmed(), getDaemonQuitIntent(), stopReader.sawStop());
   const daemonExitRechecker = process.env.CODE_AGENT_TAURI_BOOT_TOKEN
     ? createDaemonExitRechecker({
-      platform: process.platform,
+      platform: process.platform, rendererStreams: sseClients,
       getSnapshot: () => daemonIdleSnapshot?.(),
       shutdown,
       stdinEofIsQuitCommand: eofIsQuitCommand,
@@ -1323,10 +1322,8 @@ async function main(): Promise<void> {
       recheck: daemonExitRechecker.recheck,
     })
     : undefined;
-  let shellPipeClosedHandled = false;
   const onShellPipeClosed = (cause: 'stdin-eof' | 'stdin-error' = 'stdin-eof') => {
-    if (shellPipeClosedHandled) return;
-    shellPipeClosedHandled = true;
+    if (!shellPipeAttached) return;
     shellPipeAttached = false;
     // 取证同步：此后任何退出原因都带「管道已断」这条事实
     markShellPipeDetached();
@@ -1346,6 +1343,7 @@ async function main(): Promise<void> {
     getTaskManager().on('event', onResidencySignal);
   }
   if (process.env.CODE_AGENT_TAURI_BOOT_TOKEN) {
+    if (process.platform === 'win32') process.stdin.on('data', stopReader.onData);
     process.stdin.resume();
     process.stdin.on('end', () => onShellPipeClosed('stdin-eof'));
     process.stdin.on('error', () => onShellPipeClosed('stdin-error'));
