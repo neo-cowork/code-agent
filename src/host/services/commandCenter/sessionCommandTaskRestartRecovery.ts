@@ -19,7 +19,7 @@ import { getDatabase } from '../core';
 import { closeInterruptedCommandTaskChild } from '../../agent/parkedApprovalRunClosure';
 import { getBackgroundTaskLedger } from '../../task/backgroundTaskLedger';
 import { SqliteBackgroundTaskStore } from '../../task/backgroundTaskStore';
-import { formatSessionTaskOutcomeNotDone, formatSessionTaskResultLine, formatSessionTaskResultStatusWord } from '../../../shared/constants/sessionCommandCenter';
+import { SESSION_COMMAND_TASK_INTERRUPTED_REASON, formatSessionTaskOutcomeNotDone, formatSessionTaskResultLine, formatSessionTaskResultStatusWord } from '../../../shared/constants/sessionCommandCenter';
 import type { SessionTaskResultStatusWordLocale } from '../../../shared/constants/sessionCommandCenter';
 import { createSessionAccessRetry, isSessionNotAccessibleError } from './sessionAccessRetry';
 import { buildSensitiveStepTaskReply, clampTaskResultCardSummary } from './taskResultHandback';
@@ -33,8 +33,6 @@ import { cancelOrphanedBrowserTakeoverTasks } from './browserTakeoverTaskHandoff
 import { matchRawExecutionDetails } from '../../../shared/replyEgressLeakDetect';
 
 const logger = createLogger('SessionCommandRestartRecovery');
-
-const SESSION_COMMAND_TASK_INTERRUPTED_REASON = 'session_command_task_interrupted_by_restart';
 
 interface RunningMarker {
   requestedOutputs?: RequestedOutputs;
@@ -506,6 +504,23 @@ export async function recoverInterruptedSessionCommandTasks(): Promise<number> {
           AND json_extract(task_json, '$.failure.reason') = ?
       `).all(BACKGROUND_TASK_BROWSER_TAKEOVER) as Array<{ id: string }>;
       cancelOrphanedBrowserTakeoverTasks(store, waiting.map(({ id }) => id));
+
+      // The message consumes its marker even when a live lease defers child closure.
+      // Rebuild that process-local retry on every boot, without replaying the message.
+      const interrupted = db.prepare(`
+        SELECT t.id, t.session_id
+        FROM background_task_terminal_tasks t
+        JOIN durable_runs r ON r.run_id = t.id AND r.session_id = t.session_id
+        WHERE t.source = 'session_command_center' AND t.kind = 'session_command_task'
+          AND t.status = 'failed' AND json_extract(t.task_json, '$.failure.reason') = ?
+          AND r.parent_run_id IS NOT NULL AND r.status IN ('running', 'waiting', 'recovering')
+      `).all(SESSION_COMMAND_TASK_INTERRUPTED_REASON) as Array<{ id: string; session_id: string }>;
+      const database = getDatabase();
+      for (const row of interrupted) {
+        await closeInterruptedCommandTaskChild(
+          database.getDurableRunRepository(), database.getPendingApprovalRepo(), row.session_id, row.id, Date.now(),
+        );
+      }
     }
   } catch (error) {
     logger.warn('Background task store unavailable during restart recovery; ledger rows stay in memory', {
