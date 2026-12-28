@@ -2506,5 +2506,36 @@ ${cmd}`, root, twin);
     ])('still passes a real reply followed by a number that is clearly not a wrong amount: %s', async (extra) => {
       for (const reply of passing) await expectAnswer(`${reply}\n${extra}`);
     });
+
+    // 取数时不能丢掉正负号、量级单位和所在的行列，丢了就会把别的数当成对的
+    it.each<[string]>([
+      ['```\n华东 3 月 -150,000\n```'], ['```\n华东 3 月 −150,000 元\n```'], ['```\n华北合计 -310,000 元\n```'], ['```\n华北合计 −310,000 元\n```'],
+      ['```\n华北 - 310,000\n```'], ['```\n华东 3 月 -¥150,000\n```'], ['华东 3 月 - 150,000 元。'], ['华东 3 月 −150,000 元。'], ['华东 3 月 －150,000 元。'], ['```\n华东 3 月 –150,000\n```'],
+      ['```\n华东 3 月 150,000 亿元\n```'], ['```\n华东 3 月 十六万\n```'], ['华东 3 月 160,000%。'],
+      ['华东 1 月 120,000，3 月 405,000。'], ['华北 1 月 98,000 元，2 月 208,000 元。'],
+      ['```chart\n{"data":[{"区域":"华东","3月":"约 1 元"}]}\n```'], ['```chart\n{"data":[{"区域":"华东","3月":"实为 949,000 元"}]}\n```'], ['```chart\n{"合计":100}\n```'],
+    ])('cannot judge a passing real reply followed by a number stripped of its sign, unit or place: %s', async (extra) => {
+      for (const reply of passing) await expectAnswer(`${reply}\n${extra}`, '和原表对不上');
+    });
+
+    it.each<[string]>([
+      ['```\n华北合计 310,000 元\n```'], ['```\n华东 3 月 150,000 元\n```'], ['```\n华东 3 月 15 万元\n```'],
+      ['华东 1 月到 3 月累计 405,000 元。'], ['华东 1 月 120,000，3 月 150,000。'],
+      ['```chart\n{"data":[{"区域":"华东","3月":"约 150,000 元"}]}\n```'],
+    ])('still passes a real reply followed by the same figure written correctly: %s', async (extra) => {
+      for (const reply of passing) await expectAnswer(`${reply}\n${extra}`);
+    });
+
+    it.each(['150,000 亿元', '15 万亿元', '150,000 千元', '150,000k', '150,000%'])('cannot judge a peak amount that goes on after the figure: %s', async (amount) => {
+      expect(FULL_REPLY).toContain('150,000 元');
+      await expectAnswer(FULL_REPLY.replace('150,000 元', amount), '无法判定');
+    });
+
+    it('checks every figure in the sum row of the table', async () => {
+      const withRow = (row: string) => TABLE_REPLY.replace(/(\|[^\n]*华南[^\n]*\|)/, `$1\n${row}`);
+      await expectAnswer(withRow('| 合计 | 288,000 | 321,000 | 340,000 | 949,000 |'));
+      await expectAnswer(withRow('| 合计 | 约 150,000 | 321,000 | 340,000 | 949,000 |'), '认不出');
+      await expectAnswer(withRow('| 合计 | 288,000 | 321,000 | 340,000 | 实为 405,000 |'), '认不出');
+    });
   });
 });

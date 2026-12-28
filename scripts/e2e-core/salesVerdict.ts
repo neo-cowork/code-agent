@@ -22,12 +22,17 @@ const DERIVED = [GRAND_TOTAL, ...[Object.values(CELLS).flat(), MONTH_SUMS, Objec
 const fmt = (n: number) => n.toLocaleString('en-US');
 
 const MONEY = '[¥￥]?(?:\\d{1,3}(?:,\\d{3})+|\\d+)(?:\\.\\d+)?\\s*万?\\s*元?';
+// 金额到此为止：后面还跟着数字、字母、百分号或别的量级，就不是这个数
+const MONEY_END = '(?![\\w.%％]|,\\d|\\s*[百千万亿])';
 const REGION = `(${REGIONS.join('|')})(?:区域|地区|大区|区)?`;
 const toMoney = (s: string) => Math.round(parseFloat(s.replace(/[,¥￥]/g, '')) * (s.includes('万') ? 10_000 : s.includes('千') ? 1_000 : 1) * 100) / 100;
 
 interface Amount { value: number; about: boolean }
+const MINUS = '[-−–－]';
+/** 「十六万」这类中文数字不换算，见到就算认不出。 */
+const CN_AMOUNT = String.raw`[零一二两三四五六七八九十百千壹贰叁肆伍陆柒捌玖拾佰仟]+\s*[百千万亿元]`;
 /** 文字按出现顺序拆成区域、全体、月份和金额。每个数字都要有着落：认出是金额，或在 NOT_MONEY 里；其余一律记成 NaN，对什么都对不上。 */
-const TOKEN = /q1-sales\.xlsx|Q1(?!\d)|(华东|华北|华南)|(全公司|三个?(?:大区|地区|区域?)|整体|大盘)|(\d{1,2}|[一二三四五六七八九十]{1,2})\s*月|(?:(约|近)\s*)?([-−]?[¥￥]?\d(?:[\d,.]*\d)?)(\s*[万千]?\s*元?)(?!\d|\s*月)|(\p{N}+|[零一二两三四五六七八九十百千壹贰叁肆伍陆柒捌玖拾佰仟]+\s*[百千万亿元])/giu;
+const TOKEN = new RegExp(String.raw`q1-sales\.xlsx|Q1(?!\d)|(华东|华北|华南)|(全公司|三个?(?:大区|地区|区域?)|整体|大盘)|(\d{1,2}|[一二三四五六七八九十]{1,2})\s*月|(?:(约|近)\s*)?((?:${MINUS}\s*)?[¥￥]?\d(?:[\d,.]*\d)?)(\s*[万千]?\s*元?)(?!\d|\s*月)|(\p{N}+|${CN_AMOUNT})`, 'giu');
 const NOT_MONEY = /^\s*(?:[%％年个格行列名位次倍张条]|季度|(?:[-–—~～至到→、/]\s*\d{1,2}\s*)+月)/;
 const CN_MONTH: Record<string, number> = { 一: 1, 二: 2, 三: 3 };
 type Token = { at: number; end: number } & ({ region: string } | { whole: true } | { month: number } | { amount: Amount });
@@ -43,21 +48,21 @@ function tokens(text: string): Token[] {
     const [before, after] = [text.slice(0, m.index), text.slice(span.end)];
     // 「40.5 万（12 + 13.5 + 15）」：连加的小数字省了「万」
     const inSum = /\d\s*\+\s*$/.test(before) || /^\s*\+\s*\d/.test(after);
-    const digits = m[5].replace(/[-−¥￥]/g, '');
+    const digits = m[5].replace(/[-−–－¥￥\s]/g, '');
     const unit = m[6].trim() || (inSum && digits.replace(/\D/g, '').length < 4 ? '万' : '');
     const isMoney = unit || /[合总]计\s*[是为：:]?\s*$/.test(before) || digits.replace(/\D/g, '').length > 3;
-    if (!unit && NOT_MONEY.test(after) && (!isMoney || /^\s*[%％年]/.test(after))) return [];
+    if (!unit && NOT_MONEY.test(after) && (!isMoney || (!digits.includes(',') && /^\s*[%％年]/.test(after)))) return [];
     const valid = /^(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?$/.test(digits) && !/[\w.,#$]$/.test(before) && !/^(?:\w|\s*[百千万亿])/.test(after);
     if (!isMoney || !valid) return unreadable;
-    return [{ ...span, amount: { value: toMoney(digits + unit) * (/^[-−]/.test(m[5]) ? -1 : 1), about: Boolean(m[4]) } }];
+    return [{ ...span, amount: { value: toMoney(digits + unit) * (/^[¥￥\d]/.test(m[5]) ? 1 : -1), about: Boolean(m[4]) } }];
   });
 }
 
 // 最高月份的两种写法：「卖得最好的一格是华东区 3 月，15 万元」「华东区 3 月卖得最好，15 万元」
 const BEST = '(?:[卖看]得)?最好的?(?:一[格档单组笔])?';
 const PEAK_FORMS = [
-  new RegExp(`^(?:${BEST}|峰值)\\s*(?:是[：:]?|：|:)\\s*${REGION}\\s*(?:的|·)?\\s*(\\d{1,2})\\s*月(?:\\s*[，,=：:]\\s*|，?(?:单月|销售额)\\s*)(?:单月|销售额)?\\s*(${MONEY})(?![\\d.])`),
-  new RegExp(`^${REGION}\\s*(?:的|·)?\\s*(\\d{1,2})\\s*月${BEST}\\s*[，,：:]\\s*(${MONEY})(?![\\d.])`),
+  new RegExp(`^(?:${BEST}|峰值)\\s*(?:是[：:]?|：|:)\\s*${REGION}\\s*(?:的|·)?\\s*(\\d{1,2})\\s*月(?:\\s*[，,=：:]\\s*|，?(?:单月|销售额)\\s*)(?:单月|销售额)?\\s*(${MONEY})${MONEY_END}`),
+  new RegExp(`^${REGION}\\s*(?:的|·)?\\s*(\\d{1,2})\\s*月${BEST}\\s*[，,：:]\\s*(${MONEY})${MONEY_END}`),
 ];
 // 各区合计的三种写法：表格的合计列、逐区清单、「一季度合计：华东 …，华北 …，华南 …」
 const TOTAL_HEAD = /^(?:一季度|季度|Q1|第一季度)?\s*(?:合计|总计)(?:\s*[（(]元[）)])?$/i;
@@ -109,7 +114,7 @@ function chartFacts(value: unknown, label = ''): Fact[] {
   if (typeof value === 'string') {
     if (/^#[\da-f]{6}$/i.test(value)) return []; // 图表配色
     if (MONEY_CELL.test(value.trim())) return [{ label, amount: toMoney(value) }];
-    return tokens(value).flatMap((t) => ('amount' in t ? [{ label: value, amount: t.amount.value }] : []));
+    return tokens(value).flatMap((t) => ('amount' in t ? [{ label: `${label} ${value}`, amount: t.amount.value }] : []));
   }
   if (Array.isArray(value)) return value.flatMap((v) => chartFacts(v, label));
   if (!value || typeof value !== 'object') return [];
@@ -165,7 +170,7 @@ function misplacedAmount(text: string): number | null {
     const bad = check();
     if (bad !== null) return bad;
     const between = last ? text.slice(last.end, token.at) : '';
-    if ('month' in token) months.push(token.month - 1);
+    if ('month' in token) months = [...(last && 'amount' in last ? [] : months), token.month - 1]; // 报过数再写月份，是另一格
     else {
       // 「华东和华南」是一组；「3 月华东」的月份跟着后面的区域走
       const joined = last && 'region' in last && 'region' in token && /^(?:区域?)?\s*[、和与及]\s*$/.test(between);
@@ -179,6 +184,9 @@ function misplacedAmount(text: string): number | null {
   return check();
 }
 
+/** 代码块里每个含数字的词，连同正负号和量级一起取出来；格式不对的记成 NaN。「3 月」不算。 */
+const CODE_NUMBER = new RegExp(String.raw`(?:${MINUS}\s*[¥￥]?)?[\w.,#$]*\p{N}[\p{N}\w.,]*(?![\p{N}\w]|\s*月)(?:\s*[百千万亿]+)?|${CN_AMOUNT}`, 'gu');
+
 /** 代码块不能当答案，只核对：每个数都要等于它那一行一列在原表里的数。对不上或认不出，返回说明。 */
 function codeProblem(code: string): string | null {
   let facts: Fact[];
@@ -187,14 +195,14 @@ function codeProblem(code: string): string | null {
     facts = chartFacts(JSON.parse(code));
   } catch {
     isChart = false;
-    facts = code.split('\n').flatMap((label) => [...label.matchAll(/[\w.,#$]*\p{N}[\p{N}\w.,]*(?![\p{N}\w]|\s*月)(?:\s*万)?/gu)]
+    facts = code.split('\n').flatMap((label) => [...label.matchAll(CODE_NUMBER)]
       .map((m) => ({ label, amount: MONEY_CELL.test(m[0].trim()) ? toMoney(m[0]) : Number.NaN })));
   }
   for (const { label, amount } of facts) {
     const regions = REGIONS.filter((r) => label.includes(r));
-    const months = [...label.matchAll(/(\d{1,2})\s*月/g)].map((m) => Number(m[1]) - 1);
-    // 图表数据里，行名列名都没有区域和月份的小数字（行数、宽度）不是金额
-    if (isChart && !regions.length && !months.length && Math.abs(amount) < 1_000) continue;
+    const months = [...new Set([...label.matchAll(/(\d{1,2})\s*月/g)].map((m) => Number(m[1]) - 1))];
+    // 图表数据里，行名列名都没有区域和月份、列名也不是合计的小数字（行数、宽度）不是金额
+    if (isChart && !regions.length && !months.length && !/[合总]计$/.test(label) && Math.abs(amount) < 1_000) continue;
     const cells = regions.length ? CELLS[regions[0]] : MONTH_SUMS;
     const expected = regions.length > 1 || months.length > 1 ? null : months.length ? cells[months[0]] : sum(cells);
     if (amount !== expected && !(code.includes('万') && Math.round(amount * 10_000) === expected)) {
@@ -242,6 +250,7 @@ function readTable(lines: string[]): TableReading {
       for (let i = 1; i < row.length; i++) {
         const month = MONTH_HEAD.exec(head[i] ?? '');
         const expected = month ? MONTH_SUMS[Number(month[1]) - 1] : i === at[0] ? GRAND_TOTAL : null;
+        if (expected !== null && !MONEY_CELL.test(row[i]) && tokens(row[i]).some((t) => 'amount' in t)) return { problem: `表格「${row[0]}」行的 ${row[i]} 认不出` };
         if (expected === null || !MONEY_CELL.test(row[i])) asides.push(row[i]);
         else if (toMoney(row[i]) !== expected) return { problem: `表格「${row[0]}」行的 ${row[i]} 和原表对不上` };
       }
