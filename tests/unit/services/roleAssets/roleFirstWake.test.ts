@@ -87,6 +87,27 @@ describe('enqueueFirstWake → runFirstWake 完整链路', () => {
     expect(harness.listRecordedWorkingDirectories).not.toHaveBeenCalled();
   });
 
+  it('connected first wake reads the current locale for each new expert', async () => {
+    harness.listCapabilities.mockResolvedValue(connectedInventory());
+    for (const language of ['zh', 'en']) {
+      mockSettings.value = { ui: { language } };
+      const roleId = 'watcher-' + language;
+      await enqueueFirstWake(roleId, {
+        runner: async (input) => {
+          harness.runnerCalls.push(input);
+          return { finalOutput: 'Ready.' };
+        },
+      });
+      await vi.waitFor(async () => {
+        await expect(readState(roleId)).resolves.toMatchObject({ state: 'completed' });
+      });
+    }
+    const [zh, en] = harness.runnerCalls;
+    expect(zh!.prompt).toContain('判断不出用户语言时默认中文');
+    expect(en!.prompt).toContain('Write the message body, suggestion titles and prompts in English.');
+    expect(en!.prompt).not.toContain('默认中文');
+  });
+
   it('connected first wake uses English for text and suggestions unless Settings override it', async () => {
     mockSettings.value = { ui: { language: 'en' } };
     harness.listCapabilities.mockResolvedValue(connectedInventory());

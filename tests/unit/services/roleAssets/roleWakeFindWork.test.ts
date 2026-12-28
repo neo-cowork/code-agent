@@ -102,6 +102,7 @@ import {
   acceptWakeProposal,
   dismissWakeProposal,
   listWakeProposals,
+  correctDecisionForUnreadableSources,
   storeWakeProposalsFromWake,
 } from '../../../../src/host/services/roleAssets/roleWakeFindWork';
 import { appendRoleHistory, ensureRoleAssetDirs, loadRoleHistory } from '../../../../src/host/services/roleAssets/roleAssetService';
@@ -182,6 +183,19 @@ async function seedProposalsFile(roleId: string, state: unknown): Promise<void> 
 
 const PROPOSALS_FENCE = (items: unknown): string =>
   '```wake_proposals\n' + JSON.stringify(items) + '\n```';
+
+it('mixed unread markers override silence only when every source is unreadable', () => {
+  const input = {
+    roleId: RESEARCHER,
+    decision: 'silence' as const,
+    sourceNames: ['Mail', 'Calendar (work)'],
+    finalOutput: '未读取：Mail (offline)\n<decision>silence</decision>',
+  };
+  expect(correctDecisionForUnreadableSources(input)).toBe('silence');
+  expect(correctDecisionForUnreadableSources({
+    ...input, finalOutput: 'Not read: Calendar (work) (offline)\n' + input.finalOutput,
+  })).toBe('report');
+});
 
 describe('roleWakeFindWork — ① wakeRole 行为', () => {
   beforeEach(async () => {

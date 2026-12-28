@@ -636,6 +636,27 @@ describe('roleProactivity', () => {
       expect(wakeEntries[0]).toContain('[report]');
     });
 
+    it('event wake keeps the English rule on both sends when advancing a goal', async () => {
+      mockSettings.value.ui = { language: 'en' };
+      await seedProductHistory(RESEARCHER);
+      const id = 'event-goal';
+      const content = '<goal>Review the waitlist</goal><decision>advance</decision>';
+      mockSessionManager.createSession.mockResolvedValue({ id, workingDirectory: undefined });
+      mockSessionManager.getSession.mockResolvedValue({
+        id, messages: [{ id: 'reply', role: 'assistant', content, timestamp: 2 }],
+      });
+      mockOrchestrator.sendMessage.mockResolvedValue(undefined);
+      mockSessionEvents.getEventsByType.mockReturnValue([{ eventData: { status: 'met' } }]);
+
+      await wakeRole(RESEARCHER, 'event', { runSummary: '候补规则已更新。' });
+
+      const prompts = mockOrchestrator.sendMessage.mock.calls.map(([prompt]) => prompt);
+      expect(prompts).toHaveLength(2);
+      expect(prompts[0]).toContain('候补规则已更新。' + englishSuffix);
+      expect(prompts[1]).toContain('Review the waitlist');
+      expect(prompts[1].endsWith(englishSuffix)).toBe(true);
+    });
+
     it.each(['zh', 'en'])('advance + <goal> 提案 → 升级为 goal run，回填 advanceGoalStatus（单测版 E2E AC4） %s', async (language) => {
       mockSettings.value.ui = { language };
       await seedProductHistory(RESEARCHER);

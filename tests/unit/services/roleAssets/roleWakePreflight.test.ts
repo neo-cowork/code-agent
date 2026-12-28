@@ -9,6 +9,23 @@ vi.mock('../../../../src/host/services/roleAssets/roleAssetPaths', () => ({
   getProjectKey: () => 'test',
 }));
 
+it('retries a pending checkpoint after a mixed-case unread report', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'wake-retry-'));
+  try {
+    const file = join(directory, 'wake-inputs-test.json');
+    const initial = { pending: 'retry', seenKeys: ['mail:1'] };
+    const next = { at: 2, hash: 'new', seenKeys: ['mail:1', 'mail:2'] };
+    await writeFile(file, JSON.stringify(initial));
+    const wake = restoreWakeCheckpoint(directory, directory, { ...initial, ...next, sources: [] });
+    await wake.commit!('Calendar checked.\nnOt ReAd: Mail (offline)\n<decision>report</decision>', []);
+    expect(JSON.parse(await readFile(file, 'utf8'))).toEqual(initial);
+    await wake.commit!('Mail is back.<decision>report</decision>', []);
+    expect(JSON.parse(await readFile(file, 'utf8'))).toEqual(next);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
 it.each([
   ['Not read: Mail', false],
   ['NOT READ: Calendar', false],
