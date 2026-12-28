@@ -32,7 +32,7 @@ const MINUS = '[-−–－]';
 /** 「十六万」这类中文数字不换算，见到就算认不出。 */
 const CN_AMOUNT = String.raw`[零一二两三四五六七八九十百千壹贰叁肆伍陆柒捌玖拾佰仟]+\s*[百千万亿元]`;
 /** 文字按出现顺序拆成区域、全体、月份和金额。每个数字都要有着落：认出是金额，或在 NOT_MONEY 里；其余一律记成 NaN，对什么都对不上。 */
-const TOKEN = new RegExp(String.raw`q1-sales\.xlsx|Q1(?!\d)|(华东|华北|华南)|(全公司|三个?(?:大区|地区|区域?)|整体|大盘)|(\d{1,2}|[一二三四五六七八九十]{1,2})\s*月|(?:(约|近)\s*)?((?:${MINUS}\s*)?[¥￥]?\d(?:[\d,.]*\d)?)(\s*[万千]?\s*元?)(?!\d|\s*月)|(\p{N}+|${CN_AMOUNT})`, 'giu');
+const TOKEN = new RegExp(String.raw`q1-sales\.xlsx|Q1(?!\d)|(华东|华北|华南)|(全公司|三个?(?:大区|地区|区域?)|整体|大盘)|(\d{1,2}|[一二三四五六七八九十]{1,2})\s*月|(?:(约|近)\s*)?((?:${MINUS}\s*)?[¥￥]?(?:${MINUS}\s*)?\d(?:[\d,.]*\d)?)(\s*[万千]?\s*元?)(?!\d|\s*月)|(\p{N}+|${CN_AMOUNT})`, 'giu');
 const NOT_MONEY = /^\s*(?:[%％年个格行列名位次倍张条]|季度|(?:[-–—~～至到→、/]\s*\d{1,2}\s*)+月)/;
 const CN_MONTH: Record<string, number> = { 一: 1, 二: 2, 三: 3 };
 type Token = { at: number; end: number } & ({ region: string } | { whole: true } | { month: number } | { amount: Amount });
@@ -54,7 +54,7 @@ function tokens(text: string): Token[] {
     if (!unit && NOT_MONEY.test(after) && (!isMoney || (!digits.includes(',') && /^\s*[%％年]/.test(after)))) return [];
     const valid = /^(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?$/.test(digits) && !/[\w.,#$]$/.test(before) && !/^(?:\w|\s*[百千万亿])/.test(after);
     if (!isMoney || !valid) return unreadable;
-    return [{ ...span, amount: { value: toMoney(digits + unit) * (/^[¥￥\d]/.test(m[5]) ? 1 : -1), about: Boolean(m[4]) } }];
+    return [{ ...span, amount: { value: toMoney(digits + unit) * (/^[¥￥]?\d/.test(m[5]) ? 1 : -1), about: Boolean(m[4]) } }];
   });
 }
 
@@ -106,67 +106,84 @@ function splitCode(reply: string): { body: string[]; blocks: string[]; captions:
   return { body, blocks: blocks.map((lines) => lines.join('\n')), captions };
 }
 
-type Fact = { label: string; amount: number };
+/** bare：光秃秃的数，没写「元」「万」，才可能是行数、宽度，或标题里写明了单位。 */
+type Fact = { label: string; amount: number; bare?: boolean };
 
 /** 图表 JSON 里的每个数，连同它所在的行名和列名。 */
-function chartFacts(value: unknown, label = ''): Fact[] {
-  if (typeof value === 'number') return [{ label, amount: value }];
+function chartFacts(value: unknown, label = '', path = ''): Fact[] {
+  if (typeof value === 'number') return [{ label, amount: value, bare: true }];
   if (typeof value === 'string') {
     if (/^#[\da-f]{6}$/i.test(value)) return []; // 图表配色
-    if (MONEY_CELL.test(value.trim())) return [{ label, amount: toMoney(value) }];
+    if (MONEY_CELL.test(value.trim())) return [{ label, amount: toMoney(value), bare: !/[万元]/.test(value) }];
     return tokens(value).flatMap((t) => ('amount' in t ? [{ label: `${label} ${value}`, amount: t.amount.value }] : []));
   }
-  if (Array.isArray(value)) return value.flatMap((v) => chartFacts(v, label));
+  if (Array.isArray(value)) return value.flatMap((v) => chartFacts(v, label, path));
   if (!value || typeof value !== 'object') return [];
   const { headers, rows, ...rest } = value as Record<string, unknown>;
   const names = (cells: unknown[]) => cells.filter((v) => typeof v === 'string' && !MONEY_CELL.test(v.trim())).join(' ');
   if (Array.isArray(headers) && Array.isArray(rows)) {
-    return [...chartFacts(rest), ...rows.flatMap((row) => (Array.isArray(row)
+    return [...chartFacts(rest), ...chartFacts(headers), ...rows.flatMap((row) => (Array.isArray(row)
       ? row.flatMap((cell, i) => chartFacts(cell, `${names(row)} ${String(headers[i] ?? '')}`)) : chartFacts(row)))];
   }
   const own = names(Object.values(value));
-  return Object.entries(value).flatMap(([key, v]) => chartFacts(v, `${own} ${key}`));
+  // 「{name: 华东, points: [{x: 3月, …}]}」：里层的数属于外层写明的区域和月份
+  const place = Object.values(value).filter((v) => typeof v === 'string' && (REGION_CELL.test(v.trim()) || MONTH_HEAD.test(v.trim()))).join(' ');
+  return Object.entries(value).flatMap(([key, v]) => [...(REGIONS.some((r) => key.includes(r)) ? chartFacts(key) : []), ...chartFacts(v, `${own}${path} ${key}`, `${path} ${place} ${key}`)]);
 }
 
-/** 写明了区域或月份的金额，在原表里可以是哪些数：那一格或那一行一列的合计，以及同一行、同一列里的差。 */
-function expectedAmounts(regions: string[], whole: boolean, months: number[]): number[] {
+// 写着合计的只能是合计；写着增减高低的才可以是差额
+const TOTAL_SAID = /合计|总计|累计|季度|一共|总共/;
+const MOVE_SAID = /差|多|少|高|低|增|涨|升|降|跌|落|减|超|领先|环比|[+＋]/;
+/** 写明了区域或月份的金额，在原表里可以是哪些数：那一格，或那一行一列的合计。 */
+function expectedAmounts(regions: string[], whole: boolean, months: number[], total: boolean, moved: boolean): number[] {
   const month = months.at(-1);
   if (month !== undefined && !(month in MONTH_SUMS)) return [];
+  const diff = (...groups: number[][]) => (moved ? groups.flat() : []);
   if (!regions.length) {
-    if (month === undefined) return whole ? [GRAND_TOTAL, ...MONTH_SUMS, ...gaps(MONTH_SUMS)] : DERIVED;
+    if (month === undefined) return whole ? [GRAND_TOTAL, ...(total ? [] : MONTH_SUMS), ...diff(gaps(MONTH_SUMS))] : DERIVED;
     const column = REGIONS.map((r) => CELLS[r][month]);
-    return [MONTH_SUMS[month], ...gaps(MONTH_SUMS), ...(whole ? [] : [...column, ...gaps(column), ...REGIONS.flatMap((r) => gaps(CELLS[r]))])];
+    return [MONTH_SUMS[month], ...diff(gaps(MONTH_SUMS)), ...(whole || total ? [] : [...column, ...diff(gaps(column), ...REGIONS.map((r) => gaps(CELLS[r])))])];
   }
-  const joint = sum(regions.map((r) => (month === undefined ? TOTALS[r] : CELLS[r][month])));
-  return [joint, ...regions.flatMap((r) => {
+  const span = (r: string) => (month === undefined ? TOTALS[r] : sum(CELLS[r].slice(Math.min(...months), Math.max(...months) + 1)));
+  return [sum(regions.map(span)), ...(total ? [] : regions.map((r) => (month === undefined ? TOTALS[r] : CELLS[r][month]))), ...regions.flatMap((r) => {
     const others = REGIONS.filter((o) => o !== r);
-    if (month === undefined) return [...CELLS[r], TOTALS[r], GRAND_TOTAL, ...gaps(CELLS[r]), ...others.map((o) => Math.abs(TOTALS[r] - TOTALS[o]))];
-    return [CELLS[r][month], ...gaps(CELLS[r]), ...others.map((o) => Math.abs(CELLS[r][month] - CELLS[o][month])),
-      ...(months.length > 1 ? [sum(CELLS[r].slice(Math.min(...months), Math.max(...months) + 1))] : [])];
+    if (month === undefined) return [...(total ? [] : [...CELLS[r], GRAND_TOTAL]), ...diff(gaps(CELLS[r]), others.map((o) => Math.abs(TOTALS[r] - TOTALS[o])))];
+    return diff(gaps(CELLS[r]), others.map((o) => Math.abs(CELLS[r][month] - CELLS[o][month])));
   })];
 }
 
-const isRun = (row: readonly number[], values: number[]) => values.length > 1 && row.some((_, i) => values.every((v, k) => row[i + k] === v));
+const isRun = (row: readonly number[], values: number[], month?: number) => values.length > 1
+  && row.some((_, i) => values.every((v, k) => row[i + k] === v) && (month === undefined || (month >= i && month < i + values.length)));
 
 /** 每个金额归给它前面最近写出的区域和月份，核对原表。返回第一个对不上的数。 */
 function misplacedAmount(text: string): number | null {
   let regions: string[] = [];
   let whole = false;
   let months: number[] = [];
-  let group: Amount[] = [];
+  let group: Array<Amount & { total: boolean; moved: boolean }> = [];
   let last: Token | null = null;
+  let told = 0; // 上一个金额在哪里结束
   const check = (): number | null => {
     const values = group.map((a) => a.value);
     // 「110,000 → 102,000」「12 万 / 13.5 万 / 15 万」：连着报的几个数是同一行里相邻的几个月
     const rows = regions.length ? regions.map((r) => CELLS[r]) : whole ? [MONTH_SUMS] : [MONTH_SUMS, ...Object.values(CELLS)];
     const inOrder = regions.length > 1 && regions.length === group.length;
-    const bad = rows.some((row) => isRun(row, values)) ? undefined : group.find(({ value, about }, i) =>
-      !expectedAmounts(inOrder ? [regions[i]] : regions, whole, months).some((v) => v === value || (about && Math.abs(v - value) <= v * 0.01)));
+    const bad = rows.some((row) => isRun(row, values, months.at(-1)) && (!group[0].total || values.length === row.length)) ? undefined : group.find(({ value, about, total, moved }, i) =>
+      !expectedAmounts(inOrder ? [regions[i]] : regions, whole, months, total, moved).some((v) => v === value || (about && Math.abs(v - value) <= v * 0.01)));
     group = [];
     return bad ? bad.value : null;
   };
   for (const token of tokens(text)) {
-    if ('amount' in token) { group.push(token.amount); last = token; continue; }
+    if ('amount' in token) {
+      const lead = text.slice(last?.end ?? 0, token.at);
+      const tail = /^[^，,、；（）()\d]{0,6}/.exec(text.slice(token.end))?.[0] ?? '';
+      // 「一季度合计：华东 …」：合计写在区域前面，后面又没写月份
+      const total = TOTAL_SAID.test(lead) || (!months.length && /合计|总计/.test(text.slice(told, token.at)));
+      group.push({ ...token.amount, total, moved: MOVE_SAID.test(lead + tail) });
+      told = token.end;
+      last = token;
+      continue;
+    }
     const bad = check();
     if (bad !== null) return bad;
     const between = last ? text.slice(last.end, token.at) : '';
@@ -185,7 +202,7 @@ function misplacedAmount(text: string): number | null {
 }
 
 /** 代码块里每个含数字的词，连同正负号和量级一起取出来；格式不对的记成 NaN。「3 月」不算。 */
-const CODE_NUMBER = new RegExp(String.raw`(?:${MINUS}\s*[¥￥]?)?[\w.,#$]*\p{N}[\p{N}\w.,]*(?![\p{N}\w]|\s*月)(?:\s*[百千万亿]+)?|${CN_AMOUNT}`, 'gu');
+const CODE_NUMBER = new RegExp(String.raw`(?:[¥￥]?\s*${MINUS}\s*[¥￥]?)?[\w.,#$]*\p{N}[\p{N}\w.,]*(?![\p{N}\w]|\s*月)(?:\s*[百千万亿]+)?\s*元?\s*[%％]?|${CN_AMOUNT}`, 'gu');
 
 /** 代码块不能当答案，只核对：每个数都要等于它那一行一列在原表里的数。对不上或认不出，返回说明。 */
 function codeProblem(code: string): string | null {
@@ -196,16 +213,16 @@ function codeProblem(code: string): string | null {
   } catch {
     isChart = false;
     facts = code.split('\n').flatMap((label) => [...label.matchAll(CODE_NUMBER)]
-      .map((m) => ({ label, amount: MONEY_CELL.test(m[0].trim()) ? toMoney(m[0]) : Number.NaN })));
+      .map((m) => ({ label, amount: MONEY_CELL.test(m[0].trim()) ? toMoney(m[0]) : Number.NaN, bare: !/[万元]/.test(m[0]) })));
   }
-  for (const { label, amount } of facts) {
+  for (const { label, amount, bare } of facts) {
     const regions = REGIONS.filter((r) => label.includes(r));
     const months = [...new Set([...label.matchAll(/(\d{1,2})\s*月/g)].map((m) => Number(m[1]) - 1))];
     // 图表数据里，行名列名都没有区域和月份、列名也不是合计的小数字（行数、宽度）不是金额
-    if (isChart && !regions.length && !months.length && !/[合总]计$/.test(label) && Math.abs(amount) < 1_000) continue;
+    if (isChart && bare && !regions.length && !months.length && !/[合总]计(?:[（(].*[）)])?$/.test(label) && Math.abs(amount) < 1_000) continue;
     const cells = regions.length ? CELLS[regions[0]] : MONTH_SUMS;
     const expected = regions.length > 1 || months.length > 1 ? null : months.length ? cells[months[0]] : sum(cells);
-    if (amount !== expected && !(code.includes('万') && Math.round(amount * 10_000) === expected)) {
+    if (amount !== expected && !(bare && code.includes('万') && Math.round(amount * 10_000) === expected)) {
       return `代码块里的 ${fmt(amount)}（${label.trim().slice(0, 40)}）和原表对不上`;
     }
   }

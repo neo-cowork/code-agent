@@ -2537,5 +2537,37 @@ ${cmd}`, root, twin);
       await expectAnswer(withRow('| 合计 | 约 150,000 | 321,000 | 340,000 | 949,000 |'), '认不出');
       await expectAnswer(withRow('| 合计 | 288,000 | 321,000 | 340,000 | 实为 405,000 |'), '认不出');
     });
+
+    // 写着合计的只能是合计，没写增减的不能拿差额顶，写明了月份就只看那个月
+    it.each<[string]>([
+      ['华南一季度合计是 88 千元。'], ['华南一季度合计是 88,000 元。'], ['华东一季度合计 150,000 元。'], ['华北季度合计是 110,000 元。'], ['合计：华南 88,000 元。'],
+      ['三区合计 340,000 元。'], ['1 月三区合计 19,000 元。'], ['华东 1 月到 3 月累计 150,000 元。'], ['华东 1 月 15,000 元。'],
+      ['华东 3 月 120,000、135,000。'], ['华东 3 月 120,000 → 135,000。'],
+      ['```spreadsheet\n{"headers":["区域","华北合计 301,000 元"],"rows":[]}\n```'], ['```chart\n{"华东 3 月 160,000 元":""}\n```'],
+      ['```chart\n{"华东":{"3月":340000}}\n```'], ['```chart\n{"series":[{"name":"华东","points":[{"x":"3月","y":340000}]}]}\n```'], ['```chart\n{"合计":"约 1 元"}\n```'],
+      ['```\n说明：单位不是万\n华东 3 月 15 元\n```'], ['```\n华东 3 月 150,000%\n```'], ['华东 3 月 ¥-150,000。'],
+    ])('cannot judge a passing real reply followed by a real figure that belongs elsewhere: %s', async (extra) => {
+      for (const reply of passing) await expectAnswer(`${reply}\n${extra}`, '和原表对不上');
+    });
+
+    it.each<[string]>([
+      ['华南 3 月是 88 千元。'], ['华东 3 月比 2 月多 15,000 元。'], ['华东比华北高出 95,000 元。'], ['华北 3 月回落（110,000 → 102,000）。'], ['三区合计按月是 288,000 → 321,000 → 340,000。'],
+      ['```\n单位：万元\n华东 3 月 15\n```'], ['```chart\n{"华东":{"3月":150000}}\n```'], ['```chart\n{"series":[{"name":"华东","points":[{"x":"3月","y":150000}]}]}\n```'],
+    ])('still passes a real reply followed by a figure in its own place: %s', async (extra) => {
+      for (const reply of passing) await expectAnswer(`${reply}\n${extra}`);
+    });
+
+    it('never lets any other figure of the sheet stand in for a month or a total, whatever the unit', async () => {
+      const cells: Record<string, number[]> = { 华东: [120, 135, 150], 华北: [98, 110, 102], 华南: [70, 76, 88] };
+      const total = (row: number[]) => row.reduce((a, b) => a + b, 0);
+      const pool = [...new Set([...Object.values(cells).flat(), ...Object.values(cells).map(total), 288, 321, 340, 949, 8, 12, 15, 95])];
+      for (const [region, row] of Object.entries(cells)) {
+        for (const [subject, truth] of [...row.map((k, i): [string, number] => [`${region} ${i + 1} 月`, k]), [`${region}一季度合计`, total(row)] as [string, number]]) {
+          for (const k of pool.filter((x) => x !== truth)) {
+            for (const amount of [`${k},000 元`, `${k / 10} 万元`, `${k} 千元`]) await expectAnswer(`${FULL_REPLY}${subject}是 ${amount}。`, '和原表对不上');
+          }
+        }
+      }
+    });
   });
 });
