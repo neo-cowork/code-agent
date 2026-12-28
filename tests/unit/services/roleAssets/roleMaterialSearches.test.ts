@@ -293,6 +293,35 @@ describe('a role uses a private number from its material', () => {
     await fs.rm(path.join(dataDir, 'traces', 'trace-main.jsonl'));
   });
 
+  // The other role first finds the folder in a search and then searches again with that folder as the start.
+  it.each([
+    ['the project', () => repo], ['the roles folder', () => path.join(dataDir, 'roles')], ['a link to the roles folder', () => path.join(repo, 'linked')],
+  ])('leaves material files out of a search that starts at %s', async (_, start) => {
+    const memories = path.join(dataDir, 'roles', OWNER, 'memories');
+    const linked = path.join(repo, 'linked');
+    const { id } = await addRoleMaterial(OWNER, { kind: 'text', title: 'Packing plan', content: 'Load 413 cartons.\nLot 7-10-22.' });
+    // IDs are random. Any group of one can be digits only, which looks like a line number in a search result.
+    const ids = [id, 'da66f845-2664-43e0-b8f2-b525e1fd38ca', '8ed4c531-1f92-4737-8f50-217f02eaa790', '12345678-1234-4234-8234-123456789012'];
+    const file = (one: string) => path.join(memories, `material-${one}.md`);
+    const ordinary = path.join(dataDir, 'roles', OTHER, 'notes-2024-12-plan.md');
+    await fs.mkdir(path.dirname(ordinary), { recursive: true });
+    await fs.writeFile(ordinary, 'We loaded 99 cartons.\n');
+    await fs.symlink(path.join(dataDir, 'roles'), linked);
+    try {
+      for (const one of ids.slice(1)) await fs.copyFile(file(id), file(one));
+      for (const extra of [{}, { context: 5 }, { head_limit: 3 }]) {
+        const found = await call(OTHER, 'Grep', { pattern: 'cartons', path: start(), ...extra });
+        expect(found.output).toContain('We loaded 99 cartons.');
+        expect(JSON.stringify(found)).not.toMatch(/413|7-10-22|material-/);
+      }
+    } finally {
+      for (const one of ids) await fs.rm(file(one), { force: true });
+      await deleteRoleMaterial(OWNER, id).catch(() => undefined);
+      await fs.rm(path.dirname(ordinary), { recursive: true });
+      await fs.rm(linked);
+    }
+  });
+
   it('leaves an ordinary chat’s command and search in the audit', async () => {
     const shell = await recorded(() => call(undefined, 'Bash', { command: 'grep -n Birch-204 manifest.csv' }), { eventType: 'tool_usage' });
     expect(shell.at(-1)).toMatchObject({ input: { command: 'grep -n Birch-204 manifest.csv' }, output: expect.stringContaining('Birch-204,9') });

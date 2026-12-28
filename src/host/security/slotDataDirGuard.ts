@@ -692,6 +692,8 @@ export function collectForeignSlotTraversalExcludes(
       ?? toPosixRelative(searchCanonical, slot.canonicalRoot)
       ?? toPosixRelative(searchLexical, slot.canonicalRoot);
     if (relative) {
+      // Results are listed under the path the search was given, which may be a link or differ in letter case.
+      roots.push(path.join(searchLexical, relative));
       ignoreGlobs.push(relative, `${relative}/**`);
     }
   }
@@ -700,7 +702,7 @@ export function collectForeignSlotTraversalExcludes(
     const canonical = canonicalize(root);
     const relative = toPosixRelative(searchLexical, root) ?? toPosixRelative(searchCanonical, canonical);
     if (relative) {
-      roots.push(root, canonical);
+      roots.push(root, canonical, path.join(searchLexical, relative));
       ignoreGlobs.push(relative, `${relative}/**`);
     } else if (isSameOrChild(searchCanonical, canonical)) {
       roots.push(root, canonical, searchLexical);

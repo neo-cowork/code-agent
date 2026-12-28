@@ -483,6 +483,15 @@ function appendArchiveHint(output: string, archiveRef: ToolResultArchiveRef | un
   return `${output}${buildSpillNotice(archiveRef)}${NEXT_READ_HINT}`;
 }
 
+/**
+ * Every file a result line could belong to. A file name may itself contain "-2664-" (a UUID does), and a matched text
+ * may contain ":10:", so no single split is right; the real name is always one of these.
+ */
+function possibleFiles(line: string, searchPath: string): string[] {
+  return [...line.slice(0, GREP.MAX_PATH_LENGTH).matchAll(/[:-]\d+(?=[:-])/g)]
+    .map(({ index }) => path.resolve(searchPath, line.slice(0, index)));
+}
+
 function filterForeignSlotGrepOutput(
   stdout: string,
   searchPath: string,
@@ -493,13 +502,11 @@ function filterForeignSlotGrepOutput(
     .split('\n')
     .filter((line) => {
       if (!line || line === '--' || line.startsWith('... (') || line.startsWith('(showing ')) return true;
-      const match = line.match(/^(.*?)([:-])(\d+)([:-])(.*)$/);
-      if (!match) {
+      const files = possibleFiles(line, searchPath);
+      if (files.length === 0) {
         return !slotExcludes.roots.some((root) => line.includes(root));
       }
-      const rawFile = match[1];
-      const file = path.isAbsolute(rawFile) ? rawFile : path.resolve(searchPath, rawFile);
-      return !isListedPathInsideForeignSlot(file, slotExcludes.roots);
+      return !files.some((file) => isListedPathInsideForeignSlot(file, slotExcludes.roots));
     })
     .join('\n');
 }
@@ -523,21 +530,8 @@ function filterAppDataDiscoveryGrepOutput(
     .split('\n')
     .filter((line) => {
       if (!line || line === '--' || line.startsWith('... (') || line.startsWith('(showing ')) return true;
-      const match = line.match(/^(.*?)([:-])(\d+)([:-])(.*)$/);
-      // The lazy parse mis-splits filenames that themselves contain <sep><digits><sep>
-      // (e.g. "db-2024-11-x.json:3:hit" parses the file as "db"), so the file
-      // candidate is also taken from the greedy parse; a line is dropped when
-      // either extraction resolves to a data-dir root file.
-      if (match) {
-        const candidates = [match[1]];
-        const greedy = line.match(/^(.*)([:-])(\d+)([:-])(.*)$/);
-        if (greedy && greedy[1] !== match[1]) candidates.push(greedy[1]);
-        for (const rawFile of candidates) {
-          const file = path.isAbsolute(rawFile) ? rawFile : path.resolve(searchPath, rawFile);
-          if (appDataRootFilter(file)) return false;
-        }
-        return true;
-      }
+      const files = possibleFiles(line, searchPath);
+      if (files.length > 0) return !files.some(appDataRootFilter);
       return !line
         .split(/\s+/)
         .some((token) => appDataRootFilter(token.replace(/^["'(<[]+|["'()>\].:;,]+$/g, '')));

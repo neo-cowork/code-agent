@@ -95,6 +95,8 @@ export const GREP = {
   EAGAIN_RETRY_THREADS: 1,
   /** -A / -B / -C 上限（防止 LLM 写出爆炸性的 context=10000） */
   MAX_CONTEXT_LINES: 10,
+  /** 结果行里文件名最长能占多少字符（Linux PATH_MAX），再往后只会是正文 */
+  MAX_PATH_LENGTH: 4096,
 } as const;
 
 /** AskUserQuestion 在 provider / 兼容层的两个等价名字。 */
