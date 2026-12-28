@@ -834,3 +834,61 @@ AssertionError: promise resolved "undefined" instead of rejecting
 按题给的独立物理身份作为新增 32 条预期。只分析影响目录证明的路径，保留可能跳过控制体的入口，分歧时不能确认相对路径。未模拟条件值、循环次数或执行函数，遇已定义函数调用保守视目录未知。未改共享安全解析器、模型、策略或产品，未调用外部模型或发送消息。
 
 首次 `npm ci --replace-registry-host=always` 因 onnxruntime-node 安装脚本报 `getaddrinfo EAI_AGAIN api.nuget.org` 回滚，并行初次收集报 `Cannot find package 'uuid'`，未计为基线。按云端配置用 `npm ci --ignore-scripts --replace-registry-host=always --offline` 从缓存安装 1347 包后完整收集。
+
+# 第十轮返修 AC-2 · case 标签与命令边界
+
+`git fetch origin main mq/qa26-01-f10-sales` 实取 main 为 `bb8b562c9c1d8b1d18090ac2a32526515cdc82c9`，已是原 PR #5446 起点 `c3b8b37c90835af64083ea98ea6330fac3baaa69` 的祖先。被测代码与测试提交 `79f9490d474e9cefc7c7ec4cfb1f33bb9edd74cc`，后续仅追加本节。
+
+T = `npx vitest run tests/unit/scripts/e2eCoreAttachmentFlow.test.ts`。新增 50 条沿用 checkScope，Bash 事件与同 toolCallId 的成功返回绑定，output 含 cwd 前缀和同一份 XML，合成快照跑实际 runVerdictSteps。仅重放新增命令，文件身份预期来自题给物理对照。原有临时双表固定命令仍以 -ef 独立判断身份。
+
+## 验收条件对照
+
+| 条件 | 命令及预期 | 实测 | 证据档位 |
+|---|---|---|---|
+| AC-1 | T，沿用一季度三地原表和最高月份、分区合计原问题 | 原题 1/1，fixtures.ts 未改 | hermetic-protocol |
+| AC-2 | T，最终交付华东 405000、华北 310000、华南 234000，华东 3 月 150000 最高，且读取原件 | case oracle 从 28/32 到 32/32。副本拒绝从 4/8 到 8/8，绝对原路径、空操作、子 shell 各 8/8 接受。相邻分支从 10/18 到 18/18，其中接受 9、拒绝 9。旧物理双表 48/48，control oracle 32/32，nested control 15/15 | hermetic-protocol，fault-injection，real-runtime 仅原有固定夹具 |
+| AC-3 | T，拒绝漏区、串区、先对后错、只有 Glob | 原四类均拦截，新增 17/17 负例在读表步骤拒绝，含动态选择值无法确认目录 | fault-injection |
+| AC-4 | T，完整答复、万元、千分位应通过，华北仅 1、缺华南、仅列目录、读其他表、前对后错应拒绝 | 原 839/839 保留，含直接读取、审批拒绝、超时和终态失败。新增 50/50，合计 889 过、0 败、0 跳过 | hermetic-protocol，fault-injection |
+
+## 反向变异
+
+先只加测试跑 T，旧版误放 (x)、(a|x)、(*)、("x") 后的 cd 共 4 条，另误拒 8 条。修复后跑 T 全绿。临时丢弃标签闭合后同段的命令，T 再红，指定副本 8 条全部误放，相邻分支 5 条误放、3 条误拒。恢复后 cmp 退出 0，T 全绿。
+
+```sh
+file=scripts/e2e-core/attachmentFlow.ts
+cp "$file" /tmp/f10-r10-good
+sed -i "/branch.phase = 'body';/a\        words.length = 0;" "$file"
+npx vitest run tests/unit/scripts/e2eCoreAttachmentFlow.test.ts
+cp /tmp/f10-r10-good "$file"
+cmp /tmp/f10-r10-good "$file"
+npx vitest run tests/unit/scripts/e2eCoreAttachmentFlow.test.ts
+```
+
+按旧版、修复、变异、恢复顺序摘录。
+
+```text
+ FAIL  tests/unit/scripts/e2eCoreAttachmentFlow.test.ts > e2e-core F10 verdict on synthetic snapshots (final delivery + real read evidence) > persisted workbook results > workbook directory scope > case oracle case x in
+  (x) cd elsewhere ;;
+esac
+unzip -p q1-sales.xlsx xl/worksheets/sheet1.xml (accept false)
+AssertionError: promise resolved "undefined" instead of rejecting
+      Tests  12 failed | 877 passed (889)
+      Tests  889 passed (889)
+AssertionError: promise resolved "undefined" instead of rejecting
+      Tests  16 failed | 873 passed (889)
+ Test Files  1 passed (1)
+      Tests  889 passed (889)
+```
+
+## Acceptance self-check
+
+- [x] 恢复后 `npm run typecheck` 退出 0，T 通过，`git diff --check` 和 `git diff --cached --check` 通过。
+- [x] `npx tsx scripts/check-prompt-gate-evidence.ts --receipt-path` 返回已跟踪的 `docs/eval/prompt-receipts/158a98be637a0b5c55c80e35672955e93e1b11ed4cc7fb9e0a86ae71342e5bef.json`。无模型可见变化，未改提示、版本或回执，未跑队列专属门。无 UI、渲染或交互改动，未跑 Playwright。
+- [ ] 仓库根一次执行 `node --input-type=module -e "import {resolveAnswerSideRoot} from './src/host/testing/answerSide.ts'; console.log(resolveAnswerSideRoot(process.cwd()) ? 'AVAILABLE' : 'MISSING')"`，输出 `MISSING`。NOT_RUN gates:fast / private-inputs / mini。须下游在交付 HEAD 补验。
+- [ ] mini 独立验收与本轮 CI 待验。
+
+## 任务书缺什么、我假设了什么
+
+每层 case 单独保存标签和命令阶段。仅对可确定的简单字面值裁剪分支，展开、通配符、穿透等保留可能路径，目录分歧时相对读取可能被保守拒绝。未执行任意输入，未修改共享解析器、产品、审批或模型，未发送真实消息。
+
+初始无 node_modules。`npm ci --replace-registry-host=always` 在 onnxruntime-node 安装时报 `getaddrinfo EAI_AGAIN api.nuget.org` 并回滚。按仓库云端配置用 `npm ci --ignore-scripts --replace-registry-host=always --offline` 从缓存恢复 1347 包后执行上述检查。
