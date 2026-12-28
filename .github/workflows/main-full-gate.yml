@@ -15,9 +15,19 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      drill_shard_minutes:
+        description: 演练用：把分片时限缩短到几分钟，验证超时会判红并通知；0 = 正常时限
+        type: number
+        default: 0
+
+env:
+  # 演练 = 填了短时限，或不在 main 上手动触发。演练用自己的 issue 标记，不冒充主线红。
+  GATE_DRILL: ${{ inputs.drill_shard_minutes || github.ref != 'refs/heads/main' }}
 
 concurrency:
-  group: main-full-gate-${{ github.ref }}
+  # 演练单独一组：GitHub 每组只留一个排队，混在一起会挤掉真正的主线全量。
+  group: main-full-gate-${{ (inputs.drill_shard_minutes && 'drill-' || '') }}${{ github.ref }}
   # 2026-10-06：全量门一次约 40 分钟，合并频率更高，cancel-in-progress=true 时最近 40 次有 32 次被取消、
   # main 上大多数提交从没被全量门跑完。改为不取消：在跑的那次跑完，排队里只留最新一个（GitHub 并发组语义），
   # 每轮都有判决，最多晚一轮验到最新 head。
@@ -25,29 +35,48 @@ concurrency:
 
 permissions:
   contents: read
-  # 失败时开 / 追评 issue —— 见 job 末尾的 "Announce failure" 步骤
-  issues: write
 
 jobs:
-  full:
-    name: Full typecheck + full vitest
-    # macOS runner（公有仓免费）：全量套件的绿色档案建立在 darwin 上——
-    # bubblewrap 集成测试在 Linux 会真跑、runtime assets/folder-trust inode
-    # 语义也随平台漂,首跑 ubuntu 实测 10 个文件环境性红。与开发机同环境
-    # 才能让「本地全量绿=门绿」成立。
+  # macOS runner（公有仓免费）：全量套件的绿色档案建立在 darwin 上——
+  # bubblewrap 集成测试在 Linux 会真跑、runtime assets/folder-trust inode
+  # 语义也随平台漂,首跑 ubuntu 实测 10 个文件环境性红。与开发机同环境
+  # 才能让「本地全量绿=门绿」成立。分片与合并也必须同平台：blob 里记的是绝对路径。
+  typecheck:
+    name: Full typecheck
     runs-on: macos-latest
-    # 2026-10-15：近 9 次完整跑 24~39 分钟，40 分钟贴边；run 38746094153 跑完 3339/3420 个文件、零失败，
-    # 卡在 40 分钟被超时取消（GitHub 显示 cancelled），main 没拿到判决。放到 60 留余量。
-    # Run 50736676344 hit 60 minutes during full coverage. Keep all steps and allow time for reporting.
-    timeout-minutes: 100
+    timeout-minutes: 20
     steps:
       - name: Checkout
         uses: actions/checkout@v5
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v5
         with:
-          # coverage 基线方向和 merge diff 报表都需要「上一条 main 提交」。深度 2 只保证
-          # HEAD^；一次 push 带多个提交时 github.event.before 更早，由
-          # scripts/ci/resolve-push-base.mjs 按需补取该提交（run 43212993532 事故）。
-          fetch-depth: 2
+          node-version: 24
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci --ignore-scripts
+
+      - name: Full typecheck (root tsc --noEmit)
+        # macos-latest runner 7GB,V8 默认老生代堆顶不够本仓 tsc(首跑 Abort trap 6/exit 134 OOM)
+        run: npm run typecheck
+        env:
+          NODE_OPTIONS: --max-old-space-size=6144
+
+  vitest:
+    name: Full vitest (shard ${{ matrix.shard }}/3)
+    runs-on: macos-latest
+    # 2026-12-28：单作业 100 分钟在慢 runner 上跑不完（42 次里 30 次撞上限、没有判决）。
+    # 慢 runner 跑完整套约 120 分钟，三片各约 40 分钟，70 留余量。不拆更多：macOS runner 与 PR 检查共用。
+    timeout-minutes: ${{ inputs.drill_shard_minutes || 70 }}
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
 
       - name: Setup Node.js
         uses: actions/setup-node@v5
@@ -71,19 +100,71 @@ jobs:
         # browser 族测试依赖内置 Chromium。安装无条件执行，缓存命中也不跳过。
         uses: ./.github/actions/setup-playwright
 
-      - name: Full typecheck (root tsc --noEmit)
-        # macos-latest runner 7GB,V8 默认老生代堆顶不够本仓 tsc(首跑 Abort trap 6/exit 134 OOM)
-        run: npm run typecheck
-        env:
-          NODE_OPTIONS: --max-old-space-size=6144
-
       - name: Full vitest with coverage
         # --retry=1 与 swarm-ci flake 约定一致，吸收 game/browser 族已知负载抖动。
         # coverage 复用合后本就会跑的全量套件，不给 PR 门增加全量长跑。
-        run: node scripts/ci/vitest-with-flake-ledger.mjs --job "Full vitest with coverage" -- npx vitest run --retry=1 --coverage
+        run: >-
+          node scripts/ci/vitest-with-flake-ledger.mjs --job "Full vitest with coverage (shard ${{ matrix.shard }}/3)" --
+          npx vitest run --retry=1 --coverage --shard=${{ matrix.shard }}/3
+          --reporter=blob --outputFile.blob=vitest-blobs/blob-${{ matrix.shard }}.json
         env:
           CI: 'true'
           NODE_OPTIONS: --max-old-space-size=6144
+
+      - name: Upload shard blob
+        uses: actions/upload-artifact@v4
+        with:
+          name: main-gate-blob-${{ matrix.shard }}
+          path: vitest-blobs/blob-${{ matrix.shard }}.json
+          if-no-files-found: error
+          # 只重跑失败分片时，同名旧报告要能被替换。
+          overwrite: true
+          retention-days: 3
+
+  coverage:
+    name: Merge shards and coverage ratchet
+    needs: vitest
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+        with:
+          # coverage 基线方向和 merge diff 报表都需要「上一条 main 提交」。深度 2 只保证
+          # HEAD^；一次 push 带多个提交时 github.event.before 更早，由
+          # scripts/ci/resolve-push-base.mjs 按需补取该提交（run 43212993532 事故）。
+          fetch-depth: 2
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci --ignore-scripts
+
+      - name: Download shard blobs
+        uses: actions/download-artifact@v4
+        with:
+          pattern: main-gate-blob-*
+          path: vitest-blobs
+          merge-multiple: true
+
+      - name: Merge shard reports
+        # 少一份 blob 时 vitest 合并照样退出 0，先核齐再合并。
+        run: |
+          node scripts/ci/check-main-gate-shards.mjs --blobs vitest-blobs --shards 3
+          npx vitest run --merge-reports=vitest-blobs --coverage --reporter=default --reporter=json --outputFile.json="$RUNNER_TEMP/merged.json"
+        env:
+          CI: 'true'
+          NODE_OPTIONS: --max-old-space-size=6144
+
+      - name: Every test file ran in exactly the merged report
+        # 覆盖率高出基线约 15 个点，少跑一片棘轮也未必红，所以按文件名单核。
+        run: |
+          npx vitest list --filesOnly --json="$RUNNER_TEMP/expected.json"
+          node scripts/ci/check-main-gate-shards.mjs --expected "$RUNNER_TEMP/expected.json" --report "$RUNNER_TEMP/merged.json"
 
       - name: Coverage ratchet
         run: |
@@ -99,22 +180,26 @@ jobs:
           DIFF_BASE="$(node scripts/ci/resolve-push-base.mjs "${{ github.event.before }}")"
           node scripts/coverage-ratchet.mjs --changed-lines --diff-base "${DIFF_BASE}" --diff-head "${GITHUB_SHA}"
 
-      - name: Announce failure (open or update the tracking issue)
+  verdict:
+    name: Main full gate verdict
+    needs: [typecheck, vitest, coverage]
+    # 2026-12-28：超时的作业在 GitHub 上是 cancelled 不是 failure，原来挂 if: failure() 的通知被跳过，
+    # 主线没有判决却没人知道。这里凡不是 success 一律判红并通知。
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Announce anything but success (open or update the tracking issue)
         # 2026-07-25 建。这道门是**检测型**的：红了不挡任何合并，也不通知任何人——
         # 实测因此从 #636 起连红 15 个合并没人管。红色 check 挂在 main 上等人路过是不够的，
         # 必须主动出声。同一个 marker 复用一条 issue（连红只追评论，不刷屏开新 issue）。
-        if: failure()
+        run: node scripts/ci/main-gate-verdict.mjs
         env:
           GH_TOKEN: ${{ github.token }}
-          MARKER: main-full-gate-red
-        run: |
-          set -euo pipefail
-          RUN_URL="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
-          BODY=$(printf 'main 全量门失败（这道门不挡合并，需要人来看）。\n\n- commit: `%s`\n- run: %s\n\n修好后请手动关闭本 issue；再次失败会在这里追评论而不是新开。' "${GITHUB_SHA}" "${RUN_URL}")
-          EXISTING=$(gh issue list --state open --search "${MARKER} in:title" --json number --jq '.[0].number // empty')
-          if [ -n "${EXISTING}" ]; then
-            gh issue comment "${EXISTING}" --body "${BODY}"
-            echo "commented on existing issue #${EXISTING}"
-          else
-            gh issue create --title "main 全量门红了（${MARKER}）" --body "${BODY}"
-          fi
+          NEEDS_JSON: ${{ toJSON(needs) }}

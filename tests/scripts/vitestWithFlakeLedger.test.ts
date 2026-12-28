@@ -208,17 +208,22 @@ describe('vitest flake ledger wrapper', () => {
   it('keeps the shard denominator in step with the matrix list', () => {
     // `--shard=N/M` 的 M 写小了 = 后面的测试文件没人跑，而且不报错——这是分片化唯一的
     // 静默失败模式，所以把「分母 == matrix 列表长度」做成门，别靠改的人自己记得同步。
-    const swarm = readFileSync('.github/workflows/swarm-ci.yml', 'utf8');
-    const shards = swarm.match(/shard: \[([^\]]+)\]/);
-    expect(shards, 'unit job 的 matrix.shard 列表').not.toBeNull();
-    const count = shards![1].split(',').length;
-    expect(count).toBeGreaterThan(1);
-    const denominators = [...swarm.matchAll(/--shard=\$\{\{ matrix\.shard \}\}\/(\d+)/g)]
-      .map((match) => Number(match[1]));
-    expect(denominators.length).toBeGreaterThan(0);
-    for (const denominator of denominators) expect(denominator).toBe(count);
-    // 分片数改了，步骤名里的 /N 也要跟着改，否则失败归因看的是过期的数字
-    expect(swarm).toContain(`Unit + renderer vitest (shard \${{ matrix.shard }}/${count})`);
+    for (const [workflow, stepName] of [
+      ['swarm-ci.yml', 'Unit + renderer vitest'],
+      ['main-full-gate.yml', 'Full vitest'],
+    ]) {
+      const text = readFileSync(`.github/workflows/${workflow}`, 'utf8');
+      const shards = text.match(/shard: \[([^\]]+)\]/);
+      expect(shards, `${workflow} 的 matrix.shard 列表`).not.toBeNull();
+      const count = shards![1].split(',').length;
+      expect(count).toBeGreaterThan(1);
+      const denominators = [...text.matchAll(/--shard=\$\{\{ matrix\.shard \}\}\/(\d+)/g)]
+        .map((match) => Number(match[1]));
+      expect(denominators.length, workflow).toBeGreaterThan(0);
+      for (const denominator of denominators) expect(denominator, workflow).toBe(count);
+      // 分片数改了，步骤名里的 /N 也要跟着改，否则失败归因看的是过期的数字
+      expect(text).toContain(`${stepName} (shard \${{ matrix.shard }}/${count})`);
+    }
   });
 
   it('keeps all six local retry mirrors behind the wrapper', () => {
