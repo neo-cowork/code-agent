@@ -1128,9 +1128,11 @@ function freshExport(workspace: string, target: string, start: number, end: numb
 // 再用原解析器分词。每个子 shell 继承入口目录，退出时扔掉自己的目录，文件写入仍然共享。
 const ENTER = '\uE002';
 const LEAVE = '\uE003';
+const OPEN = '\uE005';
+const CLOSE = '\uE006';
 // 解析器不把 2>&1、0<&3 等描述符复制记作文件读写，分词前保留它们的存在。
 const FD_REDIRECT = '\uE004';
-const SHELL_PART = /\\[\s\S]|\$'(?:[^'\\]|\\[\s\S])*'|'[^']*'|"(?:[^"\\]|\\[\s\S])*"|(?<![^\s;&|()])#[^\n]*|(?<![^\s;&|()])\d+[<>]&|[<>]&|[()]/g;
+const SHELL_PART = /\\[\s\S]|\$'(?:[^'\\]|\\[\s\S])*'|'[^']*'|"(?:[^"\\]|\\[\s\S])*"|(?<![^\s;&|()])#[^\n]*|(?<![^\s;&|()])\d+[<>]&|[<>]&|(?<![^\s;&|()])[{}](?=[\s;&|()<>]|$)|[()]/g;
 
 function cdTarget(cwd: Cwd, words: string[]): { target: Cwd; mayFail: boolean } {
   const args = words.slice(1);
@@ -1144,76 +1146,108 @@ function cdTarget(cwd: Cwd, words: string[]): { target: Cwd; mayFail: boolean } 
   return { target: shellPath(cwd, args[0]), mayFail };
 }
 
-// 连接符只限定目录。&& 后的读取沿成功分支定位，但下一条独立命令也可能从
-// 跳过 cd 的分支进入。两条路径的目录不同时，只有绝对路径能证明来源。
-type DirectoryScope = { cwd: Cwd; listStart: Cwd; bypassed?: Cwd };
-const joinDirectories = (cwd: Cwd, other?: Cwd): Cwd => other === undefined || cwd === other ? cwd : null;
+// undefined 表示没有这条路径，null 表示到达了但目录不确定。分别保留成功和失败的
+// 出口，直到 &&、|| 选择分支或独立命令合流。组尾重定向失败会绕过整个组。
+type Route = Cwd | undefined;
+type Outcome = { success: Route; failure: Route };
+function joinDirectories(a: Route, b: Route): Route {
+  if (a === undefined) return b;
+  return b === undefined || a === b ? a : null;
+}
 
 function scopedCommands(shell: string, initial: Cwd) {
-  if ([ENTER, LEAVE, FD_REDIRECT].some(marker => shell.includes(marker))) return [];
+  if ([ENTER, LEAVE, OPEN, CLOSE, FD_REDIRECT].some(marker => shell.includes(marker))) return [];
   const marked = shell.replace(SHELL_PART, part => {
     if (/^\d*[<>]&$/.test(part)) return ` ${FD_REDIRECT} ${part}`;
-    return part === '(' ? ` ${ENTER} ` : part === ')' ? ` ${LEAVE} ` : part;
+    if (part === '{') return OPEN;
+    if (part === '}') return CLOSE;
+    return part === '(' ? ` ${ENTER} ` : part === ')' ? `; ${LEAVE} ` : part;
   });
   const { segments } = parseShellCommand(marked);
-  const frame = (cwd: Cwd): DirectoryScope => ({ cwd, listStart: cwd });
-  const parents: DirectoryScope[] = [];
+  type Segment = (typeof segments)[number];
+  const result: (Segment & { cwd: Cwd })[] = [];
+  const frame = (entry: Route, isolated = false) => ({
+    entry, isolated, first: result.length, listStart: entry, before: null as Segment['terminator'],
+    success: entry, failure: undefined as Route,
+  });
+  type Scope = ReturnType<typeof frame>;
+  const parents: Scope[] = [];
   let scope = frame(initial);
-  return segments.map((segment, i) => {
-    const words: string[] = [];
-    let previous: (typeof segments)[number] | undefined = segments[i - 1];
-    for (const word of segment.words) {
-      if (word === ENTER) {
-        // 命令替换（如 cd $(...)）没有可用的字面路径，不能在右括号处恢复成已知目录。
-        if (commandWords(words).length) scope.cwd = null;
-        parents.push(scope);
-        scope = frame(scope.cwd);
-        previous = undefined;
-      } else if (word !== LEAVE && word !== FD_REDIRECT) words.push(word);
-    }
+  const incoming = (): Route => scope.before === '&&' ? scope.success
+    : scope.before === '||' ? scope.failure : joinDirectories(scope.success, scope.failure);
 
-    const cwd = scope.cwd;
-    const before = previous?.terminator;
+  for (const segment of segments) {
+    const words = segment.words.filter(w => w !== FD_REDIRECT);
+    const redirected = segment.redirects.length || segment.reads.length || segment.words.includes(FD_REDIRECT);
     const after = segment.terminator;
-    const piped = before === '|' || before === '|&' || after === '|' || after === '|&';
-    // 只看显式的目录命令，不执行脚本文本，也不展开 source、函数或别名。
-    const conditional = ['if', 'elif', 'else', 'while', 'until'].includes(words[0]);
-    let builtin = commandWords(conditional ? words.slice(1) : words);
-    while (builtin[0] === 'command' || builtin[0] === 'builtin') {
-      builtin = builtin.slice(1);
-      if (builtin[0] === '-p') builtin = builtin.slice(1);
-      if (builtin[0] === '--') builtin = builtin.slice(1);
+    // 只有命令位置的独立花括号才分组。命令替换的结果不能当作字面目录。
+    while (words[0] === OPEN || words.includes(ENTER)) {
+      const index = words[0] === OPEN ? 0 : words.indexOf(ENTER);
+      if (index > 0) {
+        if (scope.success !== undefined) scope.success = null;
+        if (scope.failure !== undefined) scope.failure = null;
+      }
+      parents.push(scope);
+      scope = frame(incoming(), words[index] === ENTER);
+      words.splice(0, index + 1);
     }
-    if (!piped && ['cd', 'pushd', 'popd', 'eval'].includes(builtin[0])) {
-      const leading = segments[i - 2]?.terminator;
-      const simple = previous && previous.words.length === 1 && !previous.redirects.length && !previous.reads.length
-        && (!leading || [';', '\n', '&'].includes(leading)) ? previous.words[0] : undefined;
-      const succeeds = simple === 'true' || simple === ':';
-      const skipped = (before === '||' && succeeds) || (before === '&&' && simple === 'false');
-      if (!skipped) {
-        if (before === '&&' && !succeeds) scope.bypassed = joinDirectories(cwd, scope.bypassed);
-        const uncertain = (before === '||' && simple !== 'false') || after === '||'
-          || conditional || words.includes('!');
-        if (uncertain || builtin[0] !== 'cd') scope.cwd = null;
-        else {
-          const { target, mayFail } = cdTarget(cwd, builtin);
-          // 重定向在 cd 启动前完成。失败仍留在原目录，跳过 && 链后与成功分支汇合。
-          if (mayFail || segment.redirects.length || segment.reads.length || segment.words.includes(FD_REDIRECT)) {
-            scope.bypassed = joinDirectories(cwd, scope.bypassed);
-          }
-          scope.cwd = target;
+    if (!words.length && !redirected && segment.words.length) continue;
+
+    let entry = incoming();
+    let outcome: Outcome = { success: entry, failure: entry };
+    if (words[0] === CLOSE || words[0] === LEAVE) {
+      const group = scope;
+      const parent = parents.pop();
+      if (!parent || group.isolated !== (words[0] === LEAVE)) return [];
+      scope = parent;
+      entry = group.entry;
+      // 子 shell 只返回状态。花括号共享目录，但重定向在第一条成员命令之前打开。
+      outcome = group.isolated ? {
+        success: group.success === undefined ? undefined : entry,
+        failure: group.failure === undefined ? undefined : entry,
+      } : { success: group.success, failure: group.failure };
+      if (redirected) {
+        outcome.failure = joinDirectories(entry, outcome.failure);
+        // 单命令子 shell 的重定向仍属于该命令，后续调用可能读取它的导出文件。
+        const member = result[group.first];
+        if (group.isolated && result.length === group.first + 1 && member.cwd === entry) {
+          member.redirects = [...member.redirects, ...segment.redirects];
+          member.reads = [...member.reads, ...segment.reads];
         }
       }
+    } else if (entry !== undefined) {
+      const args = words.map(w => w === OPEN ? '{' : w === CLOSE ? '}' : w);
+      result.push({ ...segment, words: args, cwd: entry });
+      const conditional = ['if', 'elif', 'else', 'while', 'until'].includes(args[0]);
+      let builtin = commandWords(conditional ? args.slice(1) : args);
+      while (builtin[0] === 'command' || builtin[0] === 'builtin') {
+        builtin = builtin.slice(1);
+        if (builtin[0] === '-p') builtin = builtin.slice(1);
+        if (builtin[0] === '--') builtin = builtin.slice(1);
+      }
+      if (['cd', 'pushd', 'popd', 'eval'].includes(builtin[0])) {
+        if (conditional || args.includes('!') || builtin[0] !== 'cd') outcome = { success: null, failure: null };
+        else {
+          const { target, mayFail } = cdTarget(entry, builtin);
+          outcome = { success: target, failure: redirected || mayFail || after === '||' ? entry : undefined };
+        }
+      } else if (args.length === 1) {
+        if (args[0] === 'false') outcome.success = undefined;
+        if (!redirected && (args[0] === 'true' || args[0] === ':')) outcome.failure = undefined;
+      }
     }
-    for (const word of segment.words) if (word === LEAVE) scope = parents.pop() ?? frame(null);
-    if (after !== '&&' && after !== '|' && after !== '|&') {
-      scope.cwd = joinDirectories(scope.cwd, scope.bypassed);
-      scope.bypassed = undefined;
+
+    if (after === '|' || after === '|&' || scope.before === '|' || scope.before === '|&') {
+      outcome = { success: entry, failure: entry };
     }
-    if (after === '&') scope.cwd = scope.listStart;
-    if (after === '&' || after === ';' || after === '\n') scope.listStart = scope.cwd;
-    return { ...segment, words, cwd };
-  });
+    // 短路跳过的路径保留原状态，不受右侧命令或组内目录切换影响。
+    if (scope.before === '&&') outcome.failure = joinDirectories(scope.failure, outcome.failure);
+    if (scope.before === '||') outcome.success = joinDirectories(scope.success, outcome.success);
+    if (after === '&') outcome = { success: scope.listStart, failure: undefined };
+    if (after === '&' || after === ';' || after === '\n') scope.listStart = joinDirectories(outcome.success, outcome.failure);
+    Object.assign(scope, outcome, { before: after });
+  }
+  return parents.length ? [] : result;
 }
 
 // 仅取输入、输出路径。数据仍须来自同一工具调用的成功返回。

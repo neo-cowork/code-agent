@@ -323,8 +323,49 @@ ${cmd}`, root, twin);
         else await rejectRead(env, '没有关联到 q1-sales.xlsx');
       });
 
+      // 固定物理对照的两个文件内容相同。仅重放本次 XML，不把诊断文本交给判据。
+      it.each<[string, boolean]>([
+        [`cd elsewhere; { cd ..; } > .; ${EXTRACT}`, false],
+        [`cd elsewhere; { cd ..; } < gone.txt; ${EXTRACT}`, false],
+        [`cd elsewhere; { cd ..; } 2> .; ${EXTRACT}`, false],
+        [`cd elsewhere; { { cd ..; }; } > .; ${EXTRACT}`, false],
+        [`cd elsewhere; { cd ..; } > . || ${EXTRACT}`, false],
+        [`{ cd elsewhere; }; ${EXTRACT}`, false],
+        [`{ cd elsewhere; ${EXTRACT}; }`, false],
+        [`cd elsewhere; { :; cd ..; } > missing/out; ${EXTRACT}`, false],
+        [`cd elsewhere; { cd ..; } > .; ${absolute}`, true],
+        [`{ cd elsewhere; ${absolute}; }`, true],
+        [`(cd elsewhere; { cd ..; } > .); ${EXTRACT}`, true],
+        [`false && { cd elsewhere; }; ${EXTRACT}`, true],
+        [`{ :; } > .; ${EXTRACT}`, true],
+        [`cd elsewhere; { cd ..; } && ${EXTRACT}`, true],
+        [EXTRACT, true],
+        [`cd elsewhere; { { cd ..; }; } > .; ${absolute}`, true],
+      ])('group oracle %s (accept %s)', async (cmd, valid) => {
+        const events = event(cmd);
+        const env = snapshot(events, resultRow(events[0], xml));
+        if (valid) await expect(runVerdictSteps(env)).resolves.toBeUndefined();
+        else await rejectRead(env, '没有关联到 q1-sales.xlsx');
+      });
+
       // 动态目录和解释器只重放快照。不能借用测试进程的 HOME 或把未知目录的上级当成工作区。
       it.each<[string, boolean]>([
+        [`cd elsewhere\n{ cd ..; } >> missing/log\n${EXTRACT}`, false],
+        [`cd elsewhere; { { cd ..; } < gone; :; }; ${EXTRACT}`, false],
+        [`cd elsewhere; { cd ..; } 1>&89 && :; ${EXTRACT}`, false],
+        [`cd elsewhere; { cd ..; } > . || :; ${EXTRACT}`, false],
+        [`cd elsewhere; { cd ..; } > . || { cd ..; }; ${EXTRACT}`, true],
+        [`cd elsewhere; { cd ..; } > /dev/null && ${EXTRACT}`, true],
+        [`cd elsewhere; false && { { cd ..; }; }; ${EXTRACT}`, false],
+        [`cd elsewhere; true || { :; cd ..; }; ${EXTRACT}`, false],
+        [`cd elsewhere; test -d missing && { cd ..; }; ${EXTRACT}`, false],
+        [`cd elsewhere; { cd ..; } < gone || ${absolute}`, true],
+        [`{ cd elsewhere; } | true; ${EXTRACT}`, true],
+        [`( { cd elsewhere; }; false ); ${EXTRACT}`, true],
+        [`printf '%s' '{' "}" >/dev/null; ${EXTRACT}`, true],
+        [`cd elsewhere; echo '}' >/dev/null; { cd ..; } > .; ${EXTRACT}`, false],
+        [`printf %s { } >/dev/null; ${EXTRACT}`, true],
+        [`cat >/dev/null <<'DATA'\n{ cd elsewhere; }\nDATA\n${EXTRACT}`, true],
         [`cd "$folder" && cd .. && ${EXTRACT}`, false],
         [`cd "$folder" && cd "${WORKSPACE}" && ${EXTRACT}`, true],
         [`cd && ${PY_TABLE}`, false],
