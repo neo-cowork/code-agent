@@ -266,12 +266,12 @@ export function toolNameForDetail(name: string): string {
 type GenericActionKind = 'query' | 'create' | 'update' | 'delete' | 'operate';
 type GenericActionDomain = 'browser' | 'computer' | 'mcp' | 'tool';
 
-function classifyGenericAction(value: string): GenericActionKind {
+function classifyGenericAction(value: string, domain: GenericActionDomain): GenericActionKind {
   const normalized = value.trim().toLowerCase();
   if (/(?:^|_)(?:list|get|read|search|query|check|inspect|observe|find)(?:_|$)/u.test(normalized)) return 'query';
   if (/(?:^|_)(?:create|add|new|insert|send|post|write)(?:_|$)/u.test(normalized)) return 'create';
   if (/(?:^|_)(?:update|edit|set|change|rename|move)(?:_|$)/u.test(normalized)) return 'update';
-  if (/(?:^|_)(?:clear|delete|remove|close|kill|drop)(?:_|$)/u.test(normalized)) return 'delete';
+  if (/(?:^|_)(?:clear|delete|remove|kill|drop)(?:_|$)/u.test(normalized) || ((domain === 'browser' || domain === 'computer') && /(?:^|_)close(?:_|$)/u.test(normalized))) return 'delete';
   return 'operate';
 }
 
@@ -315,7 +315,7 @@ function buildDomainActionSentence(
   t: Translations,
   domainLabel?: string,
 ): string {
-  const kind = classifyGenericAction(actionValue);
+  const kind = classifyGenericAction(actionValue, domain);
   const template = t.toolStepHumanize.domainActions[status][domain][kind];
   if (domain === 'computer' && status === 'running' && kind === 'operate') {
     const app = lastComputerApp(args);

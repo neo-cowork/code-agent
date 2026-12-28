@@ -343,6 +343,76 @@ describe.each(['zh', 'en'] as const)('seven user-visible exits (%s)', (language)
     for (const [, zh, en] of toolFixtures) expect(banner).toContain(language === 'zh' ? zh : en);
   });
 
+  it('tool IDs stay off the plain-task member heading and finished hint while keeping user-typed titles and literal paths', () => {
+    const weeklyTitle = language === 'zh'
+      ? '核对周报数据：read_xlsx、mcp__acme-crm__close_deal、MemoryWrite'
+      : 'Check weekly totals with read_xlsx, mcp__acme-crm__close_deal and MemoryWrite';
+    const expectedWeekly = language === 'zh'
+      ? '核对周报数据：读取表格、Acme Crm · 外部工具、保存到记忆'
+      : 'Check weekly totals with Read spreadsheet, Acme Crm · External tool and Save to memory';
+    useMemberViewStore.setState({ viewingMemberId: 'weekly-delegate' });
+    useBackgroundTaskStore.setState({ tasks: [{
+      id: 'weekly-delegate', sessionId: 'notes', source: 'delegate_task',
+      title: weeklyTitle, status: 'completed', createdAt: 1, updatedAt: 31_000, events: [], outputRefs: [],
+    }] });
+    const view = render(<MemberConversationView sessionId="notes" />);
+    try {
+      const heading = visibleChrome(view.getByRole('heading', { level: 2 }));
+      const received = visibleChrome(view.getByTestId('member-dispatched-task'));
+      const finished = visibleChrome(view.getByTestId('member-input-finished'));
+      expect(heading).toBe(expectedWeekly);
+      expect(received).toContain(expectedWeekly);
+      expect(finished).toContain(expectedWeekly);
+      assertToolExit('member heading', heading);
+      assertToolExit('member received task', received);
+      assertToolExit('member finished hint', finished);
+    } finally {
+      view.unmount();
+      useMemberViewStore.setState({ viewingMemberId: null });
+      useBackgroundTaskStore.setState({ tasks: [] });
+    }
+
+    const userTypedTitle = language === 'zh'
+      ? '核对 /Users/me/reports/weekly.md 里的 MemoryWrite'
+      : 'Check MemoryWrite in /Users/me/reports/weekly.md';
+    useMemberViewStore.setState({ viewingMemberId: 'user-typed-task' });
+    useBackgroundTaskStore.setState({ tasks: [{
+      id: 'user-typed-task', sessionId: 'notes', source: 'session_command_center',
+      title: userTypedTitle, status: 'completed', createdAt: 1, updatedAt: 2, events: [], outputRefs: [],
+      metadata: { titleFromUser: true },
+    }] });
+    const userView = render(<MemberConversationView sessionId="notes" />);
+    try {
+      expect(userView.getByRole('heading', { level: 2 }).textContent).toBe(userTypedTitle);
+      expect(userView.getByTestId('member-input-finished').textContent).toContain(userTypedTitle);
+    } finally {
+      userView.unmount();
+      useMemberViewStore.setState({ viewingMemberId: null });
+      useBackgroundTaskStore.setState({ tasks: [] });
+    }
+
+    const literalPathTitle = language === 'zh'
+      ? '核对 /Users/me/reports/weekly.md 的 read_xlsx 数据'
+      : 'Check /Users/me/reports/weekly.md with read_xlsx';
+    const expectedPathTitle = language === 'zh'
+      ? '核对 /Users/me/reports/weekly.md 的 读取表格 数据'
+      : 'Check /Users/me/reports/weekly.md with Read spreadsheet';
+    useMemberViewStore.setState({ viewingMemberId: 'path-delegate' });
+    useBackgroundTaskStore.setState({ tasks: [{
+      id: 'path-delegate', sessionId: 'notes', source: 'delegate_task',
+      title: literalPathTitle, status: 'completed', createdAt: 1, updatedAt: 2, events: [], outputRefs: [],
+    }] });
+    const pathView = render(<MemberConversationView sessionId="notes" />);
+    try {
+      expect(pathView.getByRole('heading', { level: 2 }).textContent).toBe(expectedPathTitle);
+      expect(pathView.getByTestId('member-input-finished').textContent).toContain(expectedPathTitle);
+    } finally {
+      pathView.unmount();
+      useMemberViewStore.setState({ viewingMemberId: null });
+      useBackgroundTaskStore.setState({ tasks: [] });
+    }
+  });
+
   it('1 tool card, status variants and grouped line', () => {
     const { container } = render(<><ToolStepGroup nodes={[skillNode]} defaultExpanded /><ToolStepGroup nodes={[{ ...skillNode, id: 'skill-success', toolCall: { ...skillNode.toolCall!, id: 'skill-success-call', success: true, result: 'Done' } }]} defaultExpanded /></>);
     const statusLines = (['running', 'completed', 'failed'] as const).map((status) => humanizeToolStep('Skill', { command: slug }, t, undefined, status));
