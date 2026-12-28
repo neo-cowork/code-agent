@@ -20,6 +20,8 @@
 
 演练 run 52275455556（2 分钟作业时限）：三片都是 cancelled，判定作业变红并追评 #5473，主线 issue #2449 没有被动到；但整轮结论仍是 cancelled，按整轮结果看红绿的菜单栏和自动开单会漏掉。因此把时限改到步骤上，步骤超时算 failure。
 
+再次演练 run 52276169291（2 分钟步骤时限）：三片均为 failure，整轮结论为 failure。
+
 ## 步骤耗时（分钟，来自任务书的 GitHub API 记录）
 
 | run | 结果 | 作业 | npm ci | Playwright | 类型检查 | vitest |
