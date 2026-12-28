@@ -322,6 +322,44 @@ describe('closing line of a background task whose file write was declined', () =
     expect(JSON.stringify(harness.messages)).not.toContain(claim);
   });
 
+  // An action nobody asked for, and a save the receipts contradict, with and without the unrelated failure.
+  it.each([
+    ['en', 'You declined to delete b.md.'], ['en', 'With your approval, I saved b.md.'],
+    ['zh', '你拒绝了删除 b.md。'], ['zh', '经你批准，我已保存 b.md。'],
+  ] as const)('%s: the user never reads a claim the receipts do not prove (%s)', async (locale, claim) => {
+    const { receipt, failure, read, saved } = {
+      en: { receipt: 'You declined the request to write “b.md”. That step did not run, so it wrote nothing.', failure: ' “c.md” could not be saved.',
+        read: ' Files read: “report.md”.', saved: 'Saved “a.md”. ' },
+      zh: { receipt: '你拒绝了写入文件「b.md」。这一步没有执行，因此没有写入。', failure: '「c.md」保存失败。', read: '已读取「report.md」。', saved: '已保存「a.md」。' },
+    }[locale];
+    for (const failed of [true, false]) {
+      const first: Parameters<typeof settleSteps>[0] = failed ? [['Write', '/ws/c.md', 'failed']] : [];
+      const stopped = settleSteps([...first, ['Read', '/ws/report.md', 'ok'], ['Write', '/outside/b.md', 'declined']], claim, locale);
+      if (stopped.type !== 'task_cancelled') throw new Error(`unexpected ${stopped.type}`);
+      harness.messages.length = 0;
+      expect(await close(locale, stopped.data)).toBe(`${{ en: '"Report": ', zh: '「Report」：' }[locale]}${receipt}${failed ? failure : ''}${read}`);
+
+      const partly = settleSteps([...first, ['Write', '/ws/a.md', 'ok'], ['Write', '/outside/b.md', 'declined']], claim, locale);
+      if (partly.type !== 'task_error') throw new Error(`unexpected ${partly.type}`);
+      const { error, rawDetail, outcome } = partly.data;
+      harness.messages.length = 0;
+      await projectTerminalResult(makeTask({ detail: error, rawDetail, outcome, resultText: [error, rawDetail].filter(Boolean).join('\n\n'),
+        stopped: { content: error, kind: 'error' } }), 'failed');
+      expect(harness.messages).toHaveLength(2);
+      for (const row of harness.messages) expect(row.content).toContain(`${saved}${receipt}${failed ? failure : ''}`);
+      expect(JSON.stringify(harness.messages)).not.toContain(claim.replace(/[.。]$/, ''));
+    }
+  });
+
+  it.each([
+    ['en', 'c.md could not be written because the disk is full.', '"Report": You declined the request to write “b.md”. That step did not run, so it wrote nothing. Files read: “report.md”. c.md could not be written because the disk is full.'],
+    ['zh', 'c.md 没有写成，磁盘满了。', '「Report」：你拒绝了写入文件「b.md」。这一步没有执行，因此没有写入。已读取「report.md」。c.md 没有写成，磁盘满了。'],
+  ] as const)('%s: an account of the failure that its receipt proves stays in the closing line', async (locale, account, expected) => {
+    const terminal = settleSteps([['Write', '/ws/c.md', 'failed'], ['Read', '/ws/report.md', 'ok'], ['Write', '/outside/b.md', 'declined']], account, locale);
+    if (terminal.type !== 'task_cancelled') throw new Error(`unexpected ${terminal.type}`);
+    expect(await close(locale, terminal.data)).toBe(expected);
+  });
+
   it('keeps a wrap-up without a host receipt, and a manual stop, as they were', async () => {
     expect(await close('en', { conclusion: '- **Reading** was declined.\nMore.' })).toBe('"Report": Reading was declined.');
     harness.messages.length = 0;

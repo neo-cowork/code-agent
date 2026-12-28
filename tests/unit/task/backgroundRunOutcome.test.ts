@@ -4,17 +4,18 @@ import { HostReasonCode } from '../../../src/shared/contract/permission';
 
 // The real schemas say which argument names the file, so a renamed argument fails here too.
 vi.mock('../../../src/host/tools/dispatch/toolResolver', async () => {
-  const [{ writeSchema }, { multiEditSchema }, { appendSchema }, { libraryAddSchema }, { readSchema }, { calendarCreateEventSchema }] = await Promise.all([
+  const [{ writeSchema }, { multiEditSchema }, { appendSchema }, { libraryAddSchema }, { readSchema }, { calendarCreateEventSchema }, { webFetchUnifiedSchema }] = await Promise.all([
     import('../../../src/host/tools/modules/file/write.schema'),
     import('../../../src/host/tools/modules/file/multiEdit.schema'),
     import('../../../src/host/tools/modules/file/append.schema'),
     import('../../../src/host/tools/modules/file/libraryAdd.schema'),
     import('../../../src/host/tools/modules/file/read.schema'),
     import('../../../src/host/tools/modules/connectors/calendarCreateEvent.schema'),
+    import('../../../src/host/tools/modules/network/webFetchUnified.schema'),
   ]);
   const definitions: Record<string, unknown> = {
     bash: { permissionLevel: 'execute' }, write: writeSchema, edit: multiEditSchema, append: appendSchema,
-    library_add: libraryAddSchema, read: readSchema, calendar_create_event: calendarCreateEventSchema,
+    library_add: libraryAddSchema, read: readSchema, calendar_create_event: calendarCreateEventSchema, webfetch: webFetchUnifiedSchema,
   };
   return { getToolResolver: () => ({ getDefinition: (name: string) => definitions[name.toLowerCase()] }) };
 });
@@ -282,13 +283,15 @@ describe('background run marker parsing (via the terminal resolver)', () => {
 });
 
 describe('a declined file step is named from its own receipt', () => {
-  type Step = [id: string, tool: string, file: string, outcome: 'ok' | 'declined' | 'failed' | 'skipped' | 'deferred' | 'timeout'];
+  type Step = [id: string, tool: string, file: string, outcome: 'ok' | 'declined' | 'failed' | 'skipped' | 'deferred' | 'timeout' | 'slowSite' | 'noAccess'];
   const results = {
     ok: { success: true },
     declined: { success: false, metadata: {
       hostReason: { code: HostReasonCode.PermissionDeniedByUser }, executionStarted: false, denialSource: 'user',
     } },
     failed: { success: false, error: 'disk full', metadata: { executionStarted: true } },
+    slowSite: { success: false, error: 'The operation was aborted due to timeout', metadata: { executionStarted: true } },
+    noAccess: { success: false, error: "EACCES: permission denied, open '/ws/c.md'", metadata: { executionStarted: true } },
     timeout: { success: false, metadata: { hostReason: { code: HostReasonCode.PermissionDeniedTimeout }, executionStarted: false } },
     // The host skips what the helper tries next in the same turn. It counts as part of that decline.
     skipped: { success: false, metadata: {
@@ -479,6 +482,65 @@ describe('a declined file step is named from its own receipt', () => {
       }
     });
 
+    // Words are not evidence. These name an action nobody asked for, claim an approval, deny a finished read, or hide the failure.
+    it.each([
+      'You declined to delete b.md.', 'With your approval, I saved b.md.', 'I deleted a.md.', 'b.md was approved.', 'You did not let me see it.',
+      'The user said no.', 'I did not get to see the contents.', "I couldn't fetch it.", 'No step ran.', 'You did not answer.',
+      'It all worked, no trouble.', 'The disk is not full.', 'The disk is full and no step ran.', 'c.md could not be saved because you said no.',
+      'c.md failed and the first step never ran.', 'c.md was not needed.', 'c.md did not need saving.', 'The site timed out.',
+      '你拒绝了删除 b.md。', '经你批准，我已保存 b.md。', '我删掉了 a.md。', '用户不让我看。', '没看到内容。', '你没有回复。', '任务没有开始。',
+      '一切顺利，没有意外。', '磁盘没有问题。', 'c.md 没有写成，因为你没有回复。', 'c.md 不用保存。', '网站打不开。',
+    ])('passes on nothing the receipts do not prove: %s', (claim) => {
+      for (const locale of ['en', 'zh'] as const) {
+        for (const list of [[DISK, READ, DECLINED], [DISK, SAVED, DECLINED], [READ, DECLINED], [SAVED, DECLINED]]) {
+          for (const text of [partial(claim), `${M}${JSON.stringify({ status: 'failed', reason: claim, otherWork: claim })}`]) {
+            const shown = JSON.stringify(settle(list, text, locale));
+            expect(shown).not.toContain(claim.replace(/[.。]$/, ''));
+            expect(shown.includes({ en: '“c.md” could not be saved', zh: '「c.md」保存失败' }[locale])).toBe(list[0] === DISK);
+          }
+        }
+      }
+    });
+
+    it.each([
+      ['The disk is full.', ['f1', 'Write', '/ws/c.md', 'noAccess'], '“c.md” could not be saved.'],
+      ['The disk is full.', ['r0', 'Read', '/outside/x.md', 'declined'], 'You also declined the request to read “x.md”.'],
+      ['The site timed out.', ['n1', 'WebFetch', '', 'failed'], '“Web fetch” did not work.'],
+    ] as Array<[string, Step, string]>)('takes no cause that the receipt of the failed step does not show (%s %j)', (cause, step, receipt) => {
+      const shown = JSON.stringify(settle([step, SAVED, DECLINED], partial(cause)));
+      expect(shown).toContain(receipt);
+      expect(shown).not.toContain(cause);
+    });
+
+    it('still names a failed file when the helper explains only one with a longer or the same name', () => {
+      const longer: Step = ['f2', 'Write', '/ws/abc.md', 'failed'];
+      expect(settle([DISK, longer, READ, DECLINED], partial('abc.md could not be saved.')).data).toHaveProperty('conclusion',
+        `${RECEIPT.en} “c.md” could not be saved. Files read: “report.md”.\nabc.md could not be saved.`);
+      const same: Step = ['f2', 'Write', '/other/c.md', 'failed'];
+      expect(settle([DISK, same, READ, DECLINED], partial('c.md could not be saved.')).data).toHaveProperty('conclusion',
+        `${RECEIPT.en} “…/ws/c.md”, “…/other/c.md” could not be saved. Files read: “report.md”.`);
+    });
+
+    it.each([
+      ['en', 'Saved “a.md”. '], ['zh', '已保存「a.md」。'],
+    ] as const)('%s: next to a step handed back to the user, other work is named from its receipts too', (locale, saved) => {
+      const handBack = steps([['p1', 'computer_use', '', 'ok']]);
+      handBack[1].toolResults = [{ toolCallId: 'p1', success: false, output: 'SENSITIVE_STEP_PAYMENT — I did NOT perform this step. The user chose to skip "Pay" (payment).',
+        metadata: { code: 'SENSITIVE_STEP_HANDBACK', outcome: 'skipped', executionStarted: false, sensitiveStepKind: 'payment' } }];
+      const claim = { en: 'With your approval, I saved b.md.', zh: '经你批准，我已保存 b.md。' }[locale];
+      const shown = JSON.stringify(resolveBackgroundRunTerminal({
+        messages: [...steps([DISK, SAVED, DECLINED]), ...handBack], finalText: partial(claim), artifactCount: 1, workingDirectory: '/ws', locale,
+      }));
+      expect(shown).toContain(`${saved}${RECEIPT[locale]}`);
+      expect(shown).toContain({ en: '“c.md” could not be saved.', zh: '「c.md」保存失败。' }[locale]);
+      expect(shown).not.toContain(claim.slice(0, -1));
+    });
+
+    it('joins a declined write, a declined edit and a failure into one reason', () => {
+      expect(settle([DISK, SAVED, DECLINED, ['e1', 'Edit', '/outside/d.md', 'declined']], partial('')).data).toHaveProperty('outcome.reason',
+        'You declined the request to write “b.md”; You declined the request to edit “d.md”; “c.md” could not be saved');
+    });
+
     it.each([
       ['en', 'c.md could not be written because the disk is full.', ''], ['zh', 'c.md 没有写成，磁盘满了。', ''],
       ['en', 'The disk is full.', ' “c.md” could not be saved.'], ['zh', '磁盘满了。', '「c.md」保存失败。'],
@@ -504,7 +566,7 @@ describe('a declined file step is named from its own receipt', () => {
       ['en', 'The site timed out.', 'This background task is only partly done: The site timed out.'],
       ['zh', '网站没有响应。', '这个后台任务只做完了一部分：网站没有响应。'],
     ] as const)('%s: keeps the cause of a web step that failed', (locale, cause, lead) => {
-      const result = settle([['n1', 'WebFetch', '', 'failed'], SAVED, DECLINED], partial(cause), locale);
+      const result = settle([['n1', 'WebFetch', '', 'slowSite'], SAVED, DECLINED], partial(cause), locale);
       expect(result.data).toMatchObject({ error: expect.stringContaining(lead), outcome: { reason: cause }, rawDetail: `${cause}\n\n${cause}` });
       expect(result.data).toHaveProperty('error', expect.stringMatching(new RegExp(`${RECEIPT[locale].replace(/[.]/g, '\\.')}$`)));
     });

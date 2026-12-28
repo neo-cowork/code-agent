@@ -227,68 +227,43 @@ function fileNames(targets: readonly string[]): (target: string) => string {
     let depth = 1;
     while (depth < own.length && others.some((other) => tail(other, depth) === tail(own, depth))) depth += 1;
     const shown = tail(own, depth);
-    return (depth === 1 || shown.startsWith('~') ? shown : `…/${shown}`).replace(/\s+/g, ' ');
+    return (depth === 1 || (own[0] === '~' && depth === own.length) ? shown : `…/${shown}`).replace(/\s+/g, ' ');
   };
 }
 
-/** What the receipts settled about one file. */
-type FileClaim = `${'done' | 'declined' | 'failed'} ${'write' | 'read'}`;
-
 /** A step that failed or was declined, other than the declined file step itself. */
-interface OtherStep { tool: string; outcome: 'failed' | 'declined'; kind: (typeof OTHER_STEP_ORDER)[number][1]; target?: string }
+interface OtherStep { tool: string; outcome: 'failed' | 'declined'; kind: (typeof OTHER_STEP_ORDER)[number][1]; target?: string; error: string }
 
-// Which step a sentence of the helper speaks of. These words only decide what has to match a receipt; they never set a result.
-const CLAIM_WORDS = {
-  declined: /declin|den(?:y|ied)|refus|reject|\ballow|permi(?:t|ssion)|approv|authori[sz]|forbid|\bblock|\bcancel|\bskipp|拒|允许|许可|批准|同意|授权|权限|阻止|取消|跳过/iu,
-  failed: /\b(?:not?|never|cannot|unable|without|full(?! \w)|down|missing|offline|expired|limit|out of)\b|n[’']t\b|fail|error|unavailable|timed? ?out|dropped|lost|没|未(?!来)|不(?!错)|失败|错误|异常|缺|满(?![足意])|超时|断开|过期/iu,
-  read: /\bread(?:s|ing|able)?\b|\bunread|\bopen|\baccess|\bview|\blook|\bload(?:ed|ing)? (?:it|the|this|that)\b|读|打开|查看|访问/iu,
-  write: /\bsav(?:e|ing)|\bwr(?:it|ote)|\bcreat|\bedit|\bupdat|\bappend|\bchang|\bmodif|\bstor|\bexport|\bgenerat|写|保存|存好|存到|存入|创建|生成|修改|编辑|更新|导出/iu,
-  // Files the sentence does not name, or a claim about the whole task.
-  unnamed: /\bfiles?\b|\bdocuments?\b|\breports?\b|\bsummar|\bboth\b|\beverything\b|\bready\b|\bdone\b|\bfinish|\bcomplet|\bsucce|文件|文档|报告|周报|摘要|都|全部|两份|完成|做完|成功|nothing went wrong|\b(?:no|any) (?:error|problem|issue)|没有?(?:出现|发生|遇到)?(?:任何)?(?:错误|问题|异常)|[^\s/]\.(?!(?:com|cn|org|net|io)\b)[a-z]\w{1,4}\b/iu,
-  online: /\b(?:web|site|website|page|server|network|internet|connection)\b|网|页面|服务器/iu,
+// The only statements of the helper that are passed on: word for word, and next to a receipt that proves them. F is a file
+// name. Nothing else it says about files, approvals or causes is interpreted, because the receipts name every step themselves.
+const PROVABLE: Partial<Record<string, RegExp>> = {
+  'done write': /^(?:(?:I )?saved F|F was saved|(?:已经?)?保存(?:了|好)? ?F|F ?已经?保存)$/iu,
+  'failed write': /^(?:F (?:could not be|was not) (?:saved|written)|(?:saving|writing) F failed|F ?(?:没有写成|没有保存|写入失败|保存失败))$/iu,
+  'declined read': /^(?:(?:reading )?F was (?:also )?declined(?: as well| too)?|(?:读取 ?)?F ?也?被拒绝)$/iu,
+  'disk full': /^(?:the (?:disk|drive) (?:is|was) full|there (?:is|was) (?:no|not enough) (?:disk )?space(?: left)?|(?:磁盘|硬盘)(?:空间)?(?:已?满了?|不足|不够))$/iu,
+  'site failed': /^(?:the (?:\w+ )?(?:web)?(?:site|page) (?:did not|could not be) load(?:ed)?|(?:网站|网页|页面)(?:没有打开|打不开))$/iu,
+  'site timeout': /^(?:the (?:web)?(?:site|page|server) (?:timed out|did not respond)|(?:网站|网页|页面|服务器)(?:没有响应|超时了?))$/iu,
 };
+const DISK_FULL_ERROR = /ENOSPC|EDQUOT|no space left|disk full/iu;
+const TIMEOUT_ERROR = /timed? ?out|ETIMEDOUT/iu;
 
-// A line of the checklist the run appends to the last message (stoppedFileSummary): a file and its state, no explanation.
-const CHECKLIST_LINE = /^- (?:.+ · [^·]+|\[[^\]]+\]\(!open:.+\))$/u;
-
-const sentencesOf = (line: string) => line.split(/(?<=[。！？])|(?<=[.!?]\s)/u).filter((sentence) => /[\p{L}\p{N}]/u.test(sentence));
-
-/**
- * Whether a sentence of the helper agrees with the receipts of every file it names. Undefined when it speaks of no file,
- * no reading or saving and no refusal: no receipt can answer it.
- */
-function agreesWithReceipts(sentence: string, claims: ReadonlyMap<string, ReadonlyArray<ReadonlySet<FileClaim>>>): boolean | undefined {
-  const named: Array<ReadonlySet<FileClaim>> = [];
-  let rest = sentence;
-  // Longest first, so that a name inside a longer name is not taken for a second file.
-  for (const [file, settled] of [...claims].sort(([a], [b]) => b.length - a.length)) {
-    const without = rest.replace(new RegExp(`(?<![\\w.-])${file.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\w-])`, 'gu'), ' ');
-    if (without !== rest) named.push(...settled);
-    rest = without;
-  }
-  if (CLAIM_WORDS.unnamed.test(rest)) return false;
-  const outcome = CLAIM_WORDS.declined.test(rest) ? 'declined' : CLAIM_WORDS.failed.test(rest) ? 'failed' : 'done';
-  const verbs = (['write', 'read'] as const).filter((verb) => CLAIM_WORDS[verb].test(rest));
-  if (!named.length) return outcome === 'declined' || verbs.length ? false : undefined;
-  // "c.md does not exist" says enough without a verb. "a.md is ready" does not.
-  const meant = verbs.length ? verbs : outcome === 'done' ? [] : (['write', 'read'] as const);
-  return verbs.length < 2 && named.every((settled) => meant.some((verb) => settled.has(`${outcome} ${verb}`)));
-}
+const sentencesOf = (text: string) => text.split(/(?<=[。！？\n])|(?<=[.!?]\s)/u).filter((sentence) => /[\p{L}\p{N}]/u.test(sentence));
+const statementsOf = (sentence: string) => sentence.split(/[,;:，；：]|\b(?:because|since|and)\b|因为|由于/iu)
+  .map((part) => part.replace(/^\s+|[\s.!。！]+$/gu, '')).filter(Boolean);
 
 /**
  * What the tool receipts show, matched by call id, once the user declined a file step. The helper's own words may say that
- * everything was saved or that a read was declined, so no sentence of it is passed on against a receipt. It is used only to
- * explain another failure, and what it leaves open is named from the receipts. A file saved after all is not declined,
- * however its path was written.
+ * everything was saved or that a read was declined, so only what a receipt proves is passed on, and the receipts name the
+ * rest. A file saved after all is not declined, however its path was written.
  */
 function declinedFileFacts(
   messages: readonly Message[],
   workingDirectory: string | undefined,
   locale: SessionTaskResultStatusWordLocale,
 ): {
-  declined: string; reason: string; read?: string; done?: string; otherFailure: boolean;
-  /** The sentences of the helper's account that no receipt contradicts. With causesOnly, those that say what went wrong. */
-  account: (text: string | undefined, causesOnly: boolean) => string;
+  declined: string; reason: string; read?: string; done?: string;
+  /** The sentences of the helper's account that the receipts prove in full. */
+  proven: (text: string | undefined) => string;
   /** The other failed or declined steps that the text shown to the user does not cover. */
   unexplained: (shown?: string, alreadyTold?: (tool: string) => boolean) => string;
 } | undefined {
@@ -319,7 +294,7 @@ function declinedFileFacts(
         const hostSkipped = result.metadata?.skipped === true || hostReasonCode(result) === HostReasonCode.PermissionSkippedAfterUserDenial;
         if (!hostSkipped) {
           others.push({
-            tool: call.name, outcome: declinedBeforeExecution(result) ? 'declined' : 'failed', target: target ?? readTarget,
+            tool: call.name, outcome: declinedBeforeExecution(result) ? 'declined' : 'failed', target: target ?? readTarget, error: result.error ?? '',
             // A file that was saved before is still there: only the later change to it failed.
             kind: file && target ? (saved.has(target) ? 'edit' : file.kind) : readTarget ? 'read' : 'action',
           });
@@ -343,15 +318,23 @@ function declinedFileFacts(
   others = others.filter((step) => step.outcome === 'declined' || !step.target || !declined.has(step.target));
   const targets = [...new Set([...saved, ...declined.keys(), ...skipped, ...read, ...others.flatMap((step) => step.target ?? [])])];
   const name = fileNames(targets);
-  const claims = new Map<string, Array<ReadonlySet<FileClaim>>>();
-  for (const target of targets) {
-    const settled = new Set<FileClaim>([
-      ...(saved.has(target) ? ['done write'] as const : []), ...(read.has(target) ? ['done read'] as const : []),
-      ...(declined.has(target) ? ['declined write'] as const : []),
-      ...others.filter((step) => step.target === target).map((step): FileClaim => `${step.outcome} ${step.kind === 'read' ? 'read' : 'write'}`),
-    ]);
-    claims.set(basename(target), [...(claims.get(basename(target)) ?? []), settled]);
-  }
+  const failed = others.filter((step) => step.outcome === 'failed');
+  const online = failed.filter((step) => getToolResolver().getDefinition(step.tool)?.permissionLevel === 'network');
+  const oneSite = online.length > 0 && online.every((step) => step.tool === online[0].tool);
+  // What the receipts prove, the file it is about, and the steps a statement of it accounts for.
+  const facts: Array<{ says: string; target?: string; covers: OtherStep[] }> = [
+    ...[...saved].map((target) => ({ says: 'done write', target, covers: [] })),
+    ...others.filter((step) => step.target).map((step) => ({ says: `${step.outcome} ${step.kind}`, target: step.target, covers: [step] })),
+    ...(failed.some((step) => DISK_FULL_ERROR.test(step.error)) ? [{ says: 'disk full', covers: [] }] : []),
+    ...(oneSite ? [{ says: 'site failed', covers: online }] : []),
+    ...(oneSite && online.every((step) => TIMEOUT_ERROR.test(step.error)) ? [{ says: 'site timeout', covers: online }] : []),
+  ];
+  const factsIn = (statement: string) => facts.filter(({ says, target }) => {
+    const file = target && basename(target);
+    // A name two files share does not say which one is meant.
+    if (file && (!statement.includes(file) || targets.some((other) => other !== target && basename(other) === file))) return false;
+    return PROVABLE[says]?.test(file ? statement.replace(file, 'F') : statement);
+  });
   const gap = locale === 'zh' ? '' : ' ';
   const onlyRead = [...read].filter((target) => !saved.has(target));
   const onlySkipped = [...skipped].filter((target) => !declined.has(target));
@@ -370,22 +353,17 @@ function declinedFileFacts(
   });
   return {
     declined: [...sentences(DECLINED_FILE_RECEIPT), ...(onlySkipped.length ? [SKIPPED_FILE_RECEIPT[locale](onlySkipped.map(name))] : [])].join(gap),
-    reason: [sentences(DECLINED_FILE_REASON).join(locale === 'zh' ? '，' : ', '), ...receiptsFor(others).map((receipt) => receipt.slice(0, -1))]
+    reason: [...sentences(DECLINED_FILE_REASON), ...receiptsFor(others).map((receipt) => receipt.slice(0, -1))]
       .join(locale === 'zh' ? '，' : '; '),
     ...(onlyRead.length ? { read: READ_FILE_RECEIPT[locale](onlyRead.map(name)) } : {}),
     ...(done ? { done } : {}),
-    otherFailure: others.length > 0,
-    account: (text, causesOnly) => (text ?? '').split('\n').filter((line) => !CHECKLIST_LINE.test(line)).map((line) => sentencesOf(line).filter((sentence) => (
-      agreesWithReceipts(sentence, claims) ?? (!causesOnly || (CLAIM_WORDS.failed.test(sentence)
-        // A website cannot be why a file was not saved.
-        && (!CLAIM_WORDS.online.test(sentence) || others.some((step) => !step.target))))
-    )).join('').trim()).filter(Boolean).join('\n'),
+    proven: (text = '') => sentencesOf(text).filter((sentence) => {
+      const statements = statementsOf(sentence);
+      return statements.length > 0 && statements.every((statement) => factsIn(statement).length);
+    }).join('').trim(),
     unexplained: (shown = '', alreadyTold = () => false) => {
-      // A cause that names no file can only be matched to a step when a single action failed.
-      const matched = others.every((step) => !step.target && step.tool === others[0].tool)
-        && sentencesOf(shown).some((sentence) => agreesWithReceipts(sentence, claims) === undefined);
-      return receiptsFor(others.filter((step) => !alreadyTold(step.tool)
-        && (step.target ? !shown.includes(basename(step.target)) : !matched))).join(gap);
+      const told = new Set(sentencesOf(shown).flatMap(statementsOf).flatMap(factsIn).flatMap(({ covers }) => covers));
+      return receiptsFor(others.filter((step) => !alreadyTold(step.tool) && !told.has(step))).join(gap);
     },
   };
 }
@@ -450,15 +428,14 @@ export function resolveBackgroundRunTerminal(input: {
   const serviceKey = resolveBrowserTakeoverTaskHandoff(input.sessionId, messages, deliveryFailure);
   if (serviceKey) return { type: 'task_waiting_for_user', data: { serviceKey, detail: BROWSER_TAKEOVER_TASK_COPY[locale].reason } };
   const handback = resolveSensitiveStepReport(messages, locale);
-  // Once the user declined a file step, every use of the helper's account below goes through its receipts first.
+  // Once the user declined a file step, every use of the helper's account below holds only what its receipts prove.
   const fileFacts = declinedFileFacts(messages, input.workingDirectory, locale);
-  const account = (text: string | undefined) => (handback || fileFacts?.otherFailure ? fileFacts?.account(text, !handback) ?? '' : '');
   const receiptGap = locale === 'zh' ? '' : ' ';
   // Next to a more specific host verdict the receipts go to the details, otherwise into the sentence itself.
   const receipts = (shown?: string) => [fileFacts?.done, fileFacts?.declined, fileFacts?.unexplained(shown)].filter(Boolean).join(receiptGap);
   const parsed = fileFacts ? {
-    ...reported, text: account(reported.text), otherWork: account(reported.otherWork),
-    outcome: reported.outcome && { ...reported.outcome, reason: account(reported.outcome.reason) || undefined },
+    ...reported, text: fileFacts.proven(reported.text), otherWork: fileFacts.proven(reported.otherWork) || undefined,
+    outcome: reported.outcome && { ...reported.outcome, reason: fileFacts.proven(reported.outcome.reason) || undefined },
   } : reported;
   const independentDetail = handback && cleanIndependentReport(parsed.otherWork ?? parsed.text, handback.isSensitive);
   const unfinishedDetail = handback && parsed.remainingWork && cleanIndependentReport(parsed.outcome?.reason, handback.isSensitive);
