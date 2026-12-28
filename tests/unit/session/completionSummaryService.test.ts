@@ -173,7 +173,7 @@ describe('completionSummaryService', () => {
     ];
     const stored = async (byRole: boolean) => {
       const record = await buildCompletionSummaryRecord({
-        ctx: makeRuntimeContext(workingDirectory, messages), status: 'completed', iterations: 1, userMessage: 'Where does it load?',
+        ctx: makeRuntimeContext(workingDirectory, messages), status: 'completed', iterations: 1, userMessage: 'Is Cedar-731 free?',
       });
       await withRoleText({ byRole }, () => persistCompletionSummaryRecord(record));
       return (await readFile(getCompletionSummaryPath(), 'utf8')).trim().split('\n').at(-1) ?? '';
@@ -182,13 +182,13 @@ describe('completionSummaryService', () => {
       const role = await stored(true);
       expect(role).not.toContain('Cedar-731');
       expect(JSON.parse(role)).toMatchObject({
-        status: 'completed', objective: 'Where does it load?', toolCallCount: 1,
+        status: 'completed', objective: '[role conversation text omitted: 18 characters]', toolCallCount: 1,
         commands: [{ toolCallId: 'check', command: '[role conversation text omitted: 21 characters; programs: npm]', success: false, exitCode: 1, verification: true }],
         verificationEvidence: [{ toolCallId: 'check', success: false, evidenceRef: { kind: 'test' } }],
         visibleFinalAnswer: { messageId: 'answer', sha256: expect.stringMatching(/^[a-f0-9]{64}$/), preview: '' },
       });
       expect(JSON.parse(await stored(false))).toMatchObject({
-        commands: [{ command }], risks: [`Verification command failed: ${command}`], visibleFinalAnswer: { preview: 'Dock Cedar-731' },
+        objective: 'Is Cedar-731 free?', commands: [{ command }], risks: [`Verification command failed: ${command}`], visibleFinalAnswer: { preview: 'Dock Cedar-731' },
       });
     } finally {
       await rm(workingDirectory, { recursive: true, force: true });

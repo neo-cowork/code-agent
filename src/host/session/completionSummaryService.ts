@@ -368,8 +368,8 @@ export async function buildCompletionSummaryRecord(input: BuildCompletionSummary
 }
 
 /**
- * One file holds every chat's summaries, and a role may quote its background materials in commands, results and
- * answers. Its summary keeps the outcome, programs, exit codes, files, hashes and sizes.
+ * One file holds every chat's summaries, and a role may quote its background materials in requests, commands,
+ * results and answers. Its summary keeps the outcome, programs, exit codes, files, hashes and sizes.
  */
 function roleSummaryRecord(record: CompletionSummaryRecord): CompletionSummaryRecord {
   const withoutWords = <T extends { command: string; outputPreview?: string }>(entry: T): T => ({
@@ -377,6 +377,7 @@ function roleSummaryRecord(record: CompletionSummaryRecord): CompletionSummaryRe
   });
   return {
     ...record,
+    objective: record.objective && omittedRoleText(record.objective),
     commands: record.commands.map(withoutWords),
     verificationEvidence: record.verificationEvidence.map((evidence) => ({
       ...withoutWords(evidence),
