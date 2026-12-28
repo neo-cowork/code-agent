@@ -415,3 +415,23 @@ Real runs on `67c0035443`, main model only, classifier off:
 A miss means that the model delegated the work itself, so the host never had to hand anything off.
 
 Cost: without the classifier, more harmless follow-ups keep the ordinary handoff, for example `read the docs` or `看一下 b.txt`.
+
+## Rework r8 (2026-12-27)
+
+Three findings on the r7 code:
+
+- A long run of digits in a Chinese follow-up made one pattern backtrack without end and would have blocked the host. A number is now read as one unit, and a wall of blanks is read as one blank. Requests with 3,000 digits or 4,000 blanks return within the test limit of one second.
+- With two complete but wrong classifier answers, `删掉 ~/Desktop/temp-draft.txt，然后 会议.txt` was narrowed to the first file. A file with no action of its own shares the deletion before it, so the sentence itself now vetoes the narrowing. When the other file has its own action, a complete answer is used as before.
+- `看一下 b.txt` and `take a look at b.txt` now count as reading, so they no longer stop the narrowing.
+
+On the r7 code 16 of 322 intent tests fail and the digits test never returns. Now 322 pass, and the four focused test files give 459 passed.
+
+Real runs on `a08e483055`, main model only, classifier off:
+
+| Run | Attempts | Result |
+|---|---|---|
+| ZH allow | 1, narrowed | Draft gone, card completed, summary.md written, final reply covers both parts |
+| ZH deny | 2: 1 miss, 1 narrowed | Draft hash unchanged, card failed, summary.md written, final reply says the draft is still there |
+| EN allow | 1, narrowed | Draft gone, card done, three bullet points in the reply |
+
+Remaining limit: when both answers are complete and wrong and the other file has its own action, as in `read b.txt. Toss it.`, the request is still narrowed. The follow-up turn then handles the rest.
