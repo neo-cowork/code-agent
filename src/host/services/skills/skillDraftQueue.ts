@@ -6,7 +6,7 @@
 // ============================================================================
 
 import { createHash } from 'node:crypto';
-import { demoReadiness, type DemoDraft, type DemoTrial } from '../../../shared/contract/demoDraft';
+import { demoReadiness, passedDesktopTrial, type DemoDraft, type DemoTrial } from '../../../shared/contract/demoDraft';
 import { demoBody, editDemo } from '../surfaceExecution/demoDraft';
 import * as fs from 'fs/promises';
 import * as path from 'path';
@@ -500,8 +500,11 @@ const demoFile = 'steps.json';
 const updating = new Set<string>();
 
 function demoMarkdown(meta: SkillDraftMeta, draft: DemoDraft) {
-  const boundary = draft.siteOrigin ? '[IF page origin = ' + draft.siteOrigin + ']\n\n' : '';
-  return generateDraftSkillMd({ ...meta, body: boundary + demoBody(draft) });
+  const boundary = draft.siteOrigin ? '[IF page origin = ' + draft.siteOrigin + ']'
+    // Only a copy of a local .xlsx workbook, changed in Microsoft Excel.
+    : draft.desktopSource ? '[IF app = Microsoft Excel · file = a copy of a local .xlsx workbook]'
+    : '';
+  return generateDraftSkillMd({ ...meta, body: boundary ? boundary + '\n\n' + demoBody(draft) : demoBody(draft) });
 }
 
 async function writeDemoFiles(dir: string, meta: SkillDraftMeta, draft: DemoDraft) {
@@ -663,8 +666,7 @@ export async function confirmSkillDraft(
   const demonstration = meta.origin === 'demonstration';
   const required = { success: false, error: 'DEMO_TRIAL_REQUIRED' };
   if (demonstration) {
-    if (id !== meta.id || meta.status !== 'pending' || updating.has(id) ||
-        meta.name.startsWith('desktop-steps-')) return required;
+    if (id !== meta.id || meta.status !== 'pending' || updating.has(id)) return required;
     updating.add(id);
   }
 
@@ -679,13 +681,16 @@ export async function confirmSkillDraft(
         const receipt = JSON.parse(await fs.readFile(path.join(draftDir, 'trial.json'), 'utf8')) as
           DemoTrial & { hash: string; revision: number; trialTime: number };
         const { passed, hash, revision, trialTime } = receipt;
+        // An Excel trial must pass every step and its readback of the saved copy.
+        const desktop = !!draft.desktopSource;
         if (passed !== true || receipt.error || !Array.isArray(receipt.results) ||
             receipt.results.length !== draft.steps.length || receipt.results.some((r, index) =>
-              r.step !== index + 1 || (r.verdict !== 'ok' && r.verdict !== 'intercepted')) ||
+              r.step !== index + 1 || (r.verdict !== 'ok' && !(r.verdict === 'intercepted' && !desktop))) ||
+            (desktop && !passedDesktopTrial(draft, hash, receipt)) ||
             revision !== draft.revision || hash !== sha256(raw) ||
             !Number.isFinite(trialTime) || !demoReadiness(draft).trialReady ||
             skillContent !== demoMarkdown(meta, draft)) return required;
-        promotion = { raw, version: { version: 1, revision, hash, trialTime } };
+        promotion = { raw, version: { version: 1, revision, hash, trialTime, ...(desktop ? { trial: receipt } : {}) } };
       } catch {
         return required;
       }

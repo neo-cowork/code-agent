@@ -944,6 +944,21 @@ export const LIVE_MODEL_CATALOG_TIMEOUTS = {
 export const DEMO_TRIAL = { responseMs: 3000, pollMs: 80 } as const;
 export { default as DEMO_OBSERVATION } from './demoTiming.json';
 
+/** Desktop replay: each host wait exceeds the shell's own limit (demo_replay.m),
+ * so a slow Excel is a late answer and never a second request. */
+export const DESKTOP_REPLAY = {
+  /** Excel's first launch, the name check, opening the copy and its window taking focus. */
+  openMs: 180_000,
+  /** Identify the copy, apply one step, save it. */
+  stepMs: 40_000,
+  /** Identify the copy and read whether it was changed. */
+  checkMs: 20_000,
+  /** Close the copy and wait for its window to go. */
+  closeMs: 30_000,
+  /** Pause between asking for a reply. */
+  replyMs: 100,
+} as const;
+
 export const BROWSER_HOST_TIMEOUTS = {
   job: 120_000,
   interactionExpect: 5000,
