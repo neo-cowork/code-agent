@@ -384,7 +384,7 @@ describe('SubagentExecutor image handback', () => {
       expect(result.success).toBe(true);
       expect(result.error).toBeUndefined();
       expect(events.filter((event) => event.type === 'tool_call_end' && !event.data.success)).toEqual([]);
-      if (mode === 'images') expect(result.filesChanged).toContain(chart);
+      if (mode === 'images') expect(result.filesChanged).toContain(realpathSync(chart));
       expect(result.images ?? []).toEqual(mode === 'images'
         ? [{ path: realpathSync(chart), mimeType: 'image/png' }]
         : []);
