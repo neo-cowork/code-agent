@@ -2,6 +2,7 @@ import { writeFile, readFile, mkdir } from 'fs/promises';
 import { existsSync } from 'fs';
 import { join } from 'path';
 
+import { sharedLogData } from '../security/roleTextScope';
 import { TaskKernel, type TranscriptEntry, type TaskHookCallback } from './taskKernel';
 
 // 透传 kernel 公共类型，保持原 './agentTask' 模块对外 API 不变。
@@ -232,7 +233,7 @@ export class AgentTask extends TaskKernel<AgentTaskStatus> {
 
     // Transcript: JSONL format
     const transcriptPath = join(agentDir, 'transcript.jsonl');
-    const transcriptContent = this._transcript.map(e => JSON.stringify(e)).join('\n');
+    const transcriptContent = this._transcript.map(e => JSON.stringify(sharedLogData(e))).join('\n');
     await writeFile(transcriptPath, transcriptContent, 'utf-8');
 
     // Metadata: JSON
@@ -247,7 +248,7 @@ export class AgentTask extends TaskKernel<AgentTaskStatus> {
       blocks: Array.from(this.blocks),
       blockedBy: Array.from(this.blockedBy),
     };
-    await writeFile(metadataPath, JSON.stringify(metadata, null, 2), 'utf-8');
+    await writeFile(metadataPath, JSON.stringify(sharedLogData(metadata), null, 2), 'utf-8');
   }
 
   static async loadFromDisk(sessionDir: string, agentId: string): Promise<AgentTask | null> {

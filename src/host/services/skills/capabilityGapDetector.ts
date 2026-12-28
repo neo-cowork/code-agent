@@ -13,6 +13,7 @@
 // **绝不参与排序**——让它写描述，错了人一眼看出；让它定优先级，错了人看不出。
 
 import { CAPABILITY_CANDIDATES } from '../../../shared/constants';
+import { carriesRoleText } from '../../security/roleTextScope';
 import type {
   CapabilityCandidateRecord,
   CapabilityCandidateView,
@@ -79,9 +80,12 @@ export function observeTurn(turn: ObservedTurn, now: number): CapabilityCandidat
     variants.push(sequenceLabel);
   }
 
+  // The ledger is shared by every chat: a role's turn counts, but its request and failure texts stay in its own chat.
+  const keepsWords = !carriesRoleText();
   const sampleUserMessages = previous ? [...previous.sampleUserMessages] : [];
   const trimmedMessage = (turn.userMessage || '').trim().slice(0, 120);
-  if (trimmedMessage
+  if (keepsWords
+    && trimmedMessage
     && trimmedMessage !== '(auto)'
     && !sampleUserMessages.includes(trimmedMessage)
     && sampleUserMessages.length < CAPABILITY_CANDIDATES.MAX_SAMPLE_MESSAGES) {
@@ -89,7 +93,8 @@ export function observeTurn(turn: ObservedTurn, now: number): CapabilityCandidat
   }
 
   const missingHints = previous ? [...previous.signals.missingHints] : [];
-  if (missingHint
+  if (keepsWords
+    && missingHint
     && !missingHints.includes(missingHint)
     && missingHints.length < CAPABILITY_CANDIDATES.MAX_MISSING_HINTS) {
     missingHints.push(missingHint);

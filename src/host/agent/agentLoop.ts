@@ -485,9 +485,14 @@ export class AgentLoop {
       this.beginComboTurn(displayPrompt ?? userMessage);
       if (this.ctx.goalMode) await this.goalNotices.open(userMessage, displayPrompt);
       const { runTraceContext, persistentRoleId } = this.ctx;
-      await withRoleText({ byRole: Boolean(persistentRoleId) }, () => {
+      await withRoleText({ byRole: Boolean(persistentRoleId) }, async () => {
         const run = () => this.conversationRuntime.run(effectiveUserMessage, displayPrompt);
-        return runTraceContext ? withRunTraceContext(runTraceContext, run) : run();
+        try {
+          await (runTraceContext ? withRunTraceContext(runTraceContext, run) : run());
+        } finally {
+          // 缺口探测器（N-CAP1 / F1）：纯记账，不发事件、不弹卡、不通知。账本是共用文件，留在本次运行的范围里记。
+          void recordCapabilityGapTurn(this.ctx.sessionId, this.ctx.toolExecutor.getLedgerOrigin?.());
+        }
       });
       this.schedulePersistentRoleWriteBack(
         displayPrompt ?? userMessage,
@@ -501,8 +506,6 @@ export class AgentLoop {
       clearStreamProgress(sessionId);
       broadcastToRenderer(IPC_CHANNELS.STALL_NOTICE, { sessionId, clear: true });
       this.ctx.turn.setModelFacingUserMessage(undefined);
-      // 缺口探测器（N-CAP1 / F1）：纯记账，不发事件、不弹卡、不通知。
-      void recordCapabilityGapTurn(this.ctx.sessionId, this.ctx.toolExecutor.getLedgerOrigin?.());
     }
   }
 

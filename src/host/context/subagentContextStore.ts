@@ -10,6 +10,7 @@ import { getContextEventLedger } from './contextEventLedger';
 import path from 'path';
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'fs';
 import { getPath } from '../platform/appPaths';
+import { carriesRoleText } from '../security/roleTextScope';
 import { createLogger } from '../services/infra/logger';
 
 export interface SubagentContextAnnotation {
@@ -48,6 +49,8 @@ export interface SubagentContextRecord {
   updatedAt: number;
   /** Explicit graph lifecycle for members that have no SpawnGuard entry. */
   terminalStatus?: 'completed' | 'failed' | 'cancelled';
+  /** Which words belong to a role: the helper's own work, or also the task it was given. They are kept out of the file. */
+  roleText?: 'work' | 'task-and-work';
 }
 
 interface StoredSubagentContextRecord extends Omit<SubagentContextRecord, 'compressionState'> {
@@ -89,6 +92,17 @@ function cloneSnapshot(snapshot?: SwarmAgentContextSnapshot): SwarmAgentContextS
   };
 }
 
+/** The file is readable from every chat and outlives a deleted material, so a role's helper leaves only the facts of its run. */
+function withoutRoleText(record: StoredSubagentContextRecord): StoredSubagentContextRecord {
+  if (!record.roleText) return record;
+  const { messages: _messages, snapshot: _snapshot, compressionState: _compressionState, ...facts } = record;
+  return {
+    ...facts,
+    messages: [],
+    ...(facts.lifecycle && record.roleText === 'task-and-work' ? { lifecycle: { ...facts.lifecycle, task: '', explicitName: undefined } } : {}),
+  };
+}
+
 export class SubagentContextStore {
   private readonly store = new Map<string, StoredSubagentContextRecord>();
   private readonly persistencePath: string;
@@ -116,7 +130,7 @@ export class SubagentContextStore {
       const payload: PersistedSubagentContextStore = {
         version: 1,
         updatedAt: Date.now(),
-        records: Array.from(this.store.values()),
+        records: Array.from(this.store.values(), withoutRoleText),
       };
 
       const tmpPath = `${this.persistencePath}.${process.pid}.${Date.now()}.tmp`;
@@ -169,10 +183,14 @@ export class SubagentContextStore {
     const agentId = record.agentId?.trim();
     if (!sessionId || !agentId) return;
 
+    const previous = this.store.get(buildKey(sessionId, agentId));
+    // The first record is made by the chat that gives the task. Later ones can only add what the helper itself read.
+    const roleText = previous?.roleText ?? (carriesRoleText() ? (previous ? 'work' : 'task-and-work') : undefined);
     this.store.set(buildKey(sessionId, agentId), {
       ...record,
-      lifecycleStatus: record.lifecycleStatus ?? this.store.get(buildKey(sessionId, agentId))?.lifecycleStatus,
-      lifecycle: record.lifecycle ?? this.store.get(buildKey(sessionId, agentId))?.lifecycle,
+      lifecycleStatus: record.lifecycleStatus ?? previous?.lifecycleStatus,
+      lifecycle: record.lifecycle ?? previous?.lifecycle,
+      roleText,
       sessionId,
       agentId,
       messages: record.messages.map(cloneMessage),

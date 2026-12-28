@@ -8,6 +8,7 @@ import {
   markDurableRecordInvalidated,
 } from '../../shared/contract/evidenceInvalidation';
 import { PROOF_LEDGER } from '@shared/constants';
+import { sharedLogData } from '../security/roleTextScope';
 
 const LEDGER_FILE = 'browser-computer-proof-ledger.jsonl';
 const SCHEMA_VERSION = 1;
@@ -238,7 +239,8 @@ export function persistBrowserComputerProofFromResult(
     ...(surfaceScope ? { surfaceScope: sanitizeValue(surfaceScope) } : {}),
   };
 
-  appendBrowserComputerProofLedgerLine(`${JSON.stringify(record)}\n`);
+  // The ledger is one file for every chat. The page a role opened stays with its own message.
+  appendBrowserComputerProofLedgerLine(`${JSON.stringify(sharedLogData(record))}\n`);
   return record;
 }
 

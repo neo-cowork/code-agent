@@ -1,15 +1,19 @@
 import { AgentFailureCode, inferAgentFailureCode } from '../../shared/contract/agentFailure';
 import { agentFailureReasonText } from './subagentFailureReason';
 import { getSubagentContextStore } from '../context/subagentContextStore';
+import { withRoleText } from '../security/roleTextScope';
+import { resolvePersistentRoleId } from './persistentRoleResolution';
 import { stripWorkdirPrefix } from './workdirPrefix';
 import type { SubagentExecutionRequest, SubagentResult } from './subagentExecutorTypes';
 
 /** Every executor exit records the same lifecycle facts used by the panel and task_status. */
 export async function withPersistedSubagentLifecycle(
   request: SubagentExecutionRequest,
-  run: () => Promise<SubagentResult>,
+  execute: () => Promise<SubagentResult>,
 ): Promise<SubagentResult> {
   const { context, config, prompt } = request;
+  // The start is recorded below before anything waits, because a task list may be read right after a helper starts.
+  const run = async () => withRoleText({ byRole: Boolean(await resolvePersistentRoleId(config.roleId)) }, execute);
   // agentId may identify the caller of a nested tool, not this execution.
   const agentId = context.executionAgentId || context.spawnGuardId;
   if (context.suppressContextPublishing || !context.sessionId || !agentId) return run();

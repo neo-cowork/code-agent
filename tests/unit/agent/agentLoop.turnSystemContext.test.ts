@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { RuntimeContext } from '../../../src/host/agent/runtime/runtimeContext';
+import { recordCapabilityGapTurn } from '../../../src/host/agent/capabilityGapTurnRecorder';
 import { carriesRoleText } from '../../../src/host/security/roleTextScope';
 
 const runtimeProbe = vi.hoisted(() => ({
@@ -184,11 +185,17 @@ describe('AgentLoop turnSystemContext model-facing projection', () => {
 
   it('runs a persistent role’s turn, and only that, as text shared records must not copy', async () => {
     const run = (agentId: string) => createLoop([{ id: 'user-1', role: 'user', content: '继续', timestamp: 1 }], agentId).run('继续');
+    // The list of repeated work is written after the turn and is shared as well.
+    const whenRecorded: boolean[] = [];
+    vi.mocked(recordCapabilityGapTurn).mockImplementation(async () => { whenRecorded.push(carriesRoleText()); });
     await run('explore');
     expect(runtimeProbe.roleTextDuringRun).toBe(false);
     roleMocks.persistentRoleId = '牧之';
     await run('牧之');
     expect(runtimeProbe.roleTextDuringRun).toBe(true);
+    runtimeProbe.error = new Error('stopped');
+    await expect(run('牧之')).rejects.toThrow('stopped');
+    expect(whenRecorded).toEqual([false, true, true]);
     expect(carriesRoleText()).toBe(false);
   });
 

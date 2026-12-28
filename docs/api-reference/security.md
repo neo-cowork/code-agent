@@ -164,6 +164,12 @@ The two log files, `completion-summaries.jsonl`, the run traces in `traces/` and
 same rule at their own writers. In a log line the host's sentence stops at the first value it repeats, such as a link, a
 quoted text or an error message, and its data keeps identifiers, codes, numbers and existing paths only.
 
+Files that a run leaves behind follow it too: `capability-candidates.json`, `subagent-context-store.json`,
+`background-tasks.json`, the steps of a stopped helper and the page proof ledger under `sessions/`, and
+`logs/cua-failures.jsonl`. A role's helper keeps its conversation in memory, and after a restart only the facts of its run
+are left. A persistent role here means an expert with its own asset directory. Ordinary helpers such as `explore` have a
+role name as well, and their records stay whole unless an expert started them.
+
 ---
 
 ### Log Masker (`src/host/security/logMasker.ts`)

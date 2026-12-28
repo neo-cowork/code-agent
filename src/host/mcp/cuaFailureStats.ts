@@ -15,6 +15,7 @@
 import { appendFile, mkdir } from 'fs/promises';
 import { homedir } from 'os';
 import { join, dirname } from 'path';
+import { sharedLogMessage } from '../security/roleTextScope';
 
 export type CuaFailureCategory =
   | 'permission'
@@ -61,7 +62,7 @@ export async function recordCuaFailure(
       tool,
       sessionId,
       category: classifyCuaFailure(errorText),
-      error: errorText.slice(0, 200),
+      error: sharedLogMessage(errorText.slice(0, 200)),
     };
     const path = getStatsPath();
     await mkdir(dirname(path), { recursive: true });

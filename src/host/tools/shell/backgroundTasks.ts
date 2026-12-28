@@ -12,6 +12,7 @@ import { getUserConfigDir } from '../../config/configPaths';
 import { BASH } from '../../../shared/constants';
 import { quote } from 'shell-quote';
 import { getLiteralCopyMoveOperands, parseShellCommand } from '../../security/commandParse';
+import { carriesRoleText, omittedRoleText } from '../../security/roleTextScope';
 import { getBackgroundTaskUiLanguage } from '../../config/backgroundTaskLocale';
 import type { HostUiLocale } from '../../config/hostUiLocale';
 import {
@@ -48,6 +49,8 @@ export interface TaskState {
   maxRuntime: number;
   outputSize: number;
   command: string;
+  /** The command as the shared recovery file may hold it. */
+  sharedCommand: string;
   displayCommand?: string;
   displayName?: string;
   exitCode?: number;
@@ -289,6 +292,7 @@ function registerBackgroundTaskProcess(
     maxRuntime: Math.min(maxRuntime, BASH.BACKGROUND_MAX_RUNTIME),
     outputSize: 0,
     command,
+    sharedCommand: carriesRoleText() ? omittedRoleText(command) : command,
     displayCommand: options.displayCommand,
     displayName: options.displayName,
     lastReadPosition: 0,
@@ -666,7 +670,7 @@ export function persistRunningTasks(): void {
     if (task.status === 'running') {
       tasks.push({
         taskId: task.taskId,
-        command: task.command,
+        command: task.sharedCommand,
         cwd: task.cwd,
         startTime: task.startTime,
         outputFile: task.outputFile,
