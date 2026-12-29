@@ -5,6 +5,8 @@ const logger = createLogger('SettledDelegateCloseGate');
 
 // The result can arrive while the foreground model is composing its reply.
 // The separate receipt waits for this run to yield, so refresh the draft once.
+// The caller delivers the returned note at the end of the request: the model
+// trusts the hand-off receipt it read last, not a note placed above the history.
 export async function settledDelegateReminder(ctx: RuntimeContext): Promise<string | undefined> {
   if (!ctx.foregroundToolFace || ctx.auxiliaryRun || ctx.historyVisibility === 'meta') return;
 
@@ -29,9 +31,11 @@ export async function settledDelegateReminder(ctx: RuntimeContext): Promise<stri
     sessionId: ctx.sessionId, tasks: tasks.map(({ id, status }) => ({ id, status })),
   });
   return [
-    'Current background tasks:',
-    ...tasks.map(task => `${JSON.stringify(task.shortName)}: ${task.status}`),
-    'Do not describe ended tasks as running, queued or pending. Their results will be posted separately right after this reply.',
+    'Host status update, newer than the delegate_task result above and replacing it:',
+    ...tasks.map(task => `- background task ${JSON.stringify(task.shortName)}: ${task.status}`),
+    'A completed, failed or cancelled task has ended. It is not running, queued, pending or waiting for approval.',
+    'Do not say that it is, leave out the hand-off sentence for it and do not promise to report back.',
+    'The host posts its result separately right after this reply, so do not restate or guess the outcome.',
     "Still answer the rest of the user's request.",
   ].join('\n');
 }

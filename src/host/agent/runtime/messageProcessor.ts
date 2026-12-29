@@ -25,7 +25,6 @@ import { resolveDeliverableContentExhaustion } from './deliverableContentExhaust
 import { collectReplyFileArtifacts } from './deliverableProducedFiles';
 import type { ToolArtifact } from '../../../shared/contract/artifactBlob';
 import type { RuntimeContext } from './runtimeContext';
-import type { ContextInjectionSource } from '../../../shared/contract/contextView';
 import type { ContextAssembly } from './contextAssembly';
 import type { RunFinalizer } from './runFinalizer';
 import type { ToolExecutionEngine } from './toolExecutionEngine';
@@ -199,13 +198,12 @@ export class MessageProcessor {
     };
   }
 
-  private retryDraft(prompt: string, source: ContextInjectionSource): void {
+  private retractDraft(): void {
     // The rejected text may already be visible. Retract only this turn's draft before retrying.
     const turnId = this.ctx.turn.currentTurnId;
     if (turnId && this.ctx.historyVisibility !== 'meta') this.ctx.onEvent({
       type: 'message_delta', data: { role: 'assistant', path: 'content', op: 'replace', text: '', turnId, messageId: turnId, deltaSeq: this.ctx.turn.nextMessageDeltaSeq() },
     });
-    this.contextAssembly.injectSystemMessage(prompt, source);
   }
 
   private buildTextContinuationPrompt(): string {
@@ -559,7 +557,8 @@ export class MessageProcessor {
       if (gate.action === 'repair') {
         if (gate.kind === 'disk') this.guardState.deliverableRepairCount += 1; else this.guardState.artifactRenderRepairCount += 1;
         logger.warn(gate.logMessage, { sessionId: this.ctx.sessionId, ...(gate.missing ? { missing: gate.missing } : {}), ...(gate.items ? { items: gate.items } : {}) });
-        this.retryDraft(gate.prompt, gate.tag);
+        this.retractDraft();
+        this.contextAssembly.injectSystemMessage(gate.prompt, gate.tag);
         return 'continue';
       }
       replyFileArtifacts = await collectReplyFileArtifacts({
@@ -615,7 +614,9 @@ export class MessageProcessor {
       const reminder = await settledDelegateReminder(this.ctx);
       if (reminder) {
         this.guardState.settledDelegateRetried = true;
-        this.retryDraft(reminder, 'settled-delegate-guard');
+        this.retractDraft();
+        // End-of-request note: a ledger system message is hoisted above the stale hand-off and gets ignored.
+        this.contextAssembly.injectAdvisoryTailMessage(reminder, 'settled-delegate', 'settled-delegate-guard');
         return 'continue';
       }
     }

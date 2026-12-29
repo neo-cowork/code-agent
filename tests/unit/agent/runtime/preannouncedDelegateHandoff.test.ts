@@ -14,7 +14,9 @@ import { ConversationRuntime } from '../../../../src/host/agent/runtime/conversa
 import { RunFinalizer } from '../../../../src/host/agent/runtime/runFinalizer';
 import { RunStatsState } from '../../../../src/host/agent/runtime/runStatsState';
 import type { RuntimeContext } from '../../../../src/host/agent/runtime/runtimeContext';
-import { TurnState } from '../../../../src/host/agent/runtime/turnState';
+import { TurnState, type AdvisoryTailKey } from '../../../../src/host/agent/runtime/turnState';
+import { injectAdvisoryTailMessage } from '../../../../src/host/agent/runtime/contextAssembly/systemContextStack';
+import type { ContextInjectionSource } from '../../../../src/shared/contract/contextView';
 import {
   emitCommandCenterToolStart,
   finishCommandCenterPreannounce,
@@ -330,6 +332,9 @@ function buildRuntimeHarness(options: HarnessOptions) {
   const contextAssembly = {
     inference: inferenceMock,
     injectSystemMessage: vi.fn((text: string) => { reminders.push(text); }),
+    // Production implementation: the note lands in the real TurnState end-of-request slot.
+    injectAdvisoryTailMessage: vi.fn((text: string, key: AdvisoryTailKey, source: ContextInjectionSource) =>
+      injectAdvisoryTailMessage({ runtime: ctx, generateId: () => `note-${++messageSeq}`, recordContextEventsForMessage: vi.fn() } as never, text, key, source)),
     injectResearchModePrompt: vi.fn(),
     pushPersistentSystemContext: vi.fn(),
     checkAndAutoCompress: vi.fn().mockResolvedValue(undefined),
@@ -766,8 +771,12 @@ describe('preannounced delegate_task foreground hand-off (single reply)', () => 
       locale: 'en', userPrompt: request, scriptedTurns: [
         { response: delegation(route) },
         { duringInference: complete, response: { type: 'text', content: stale } },
-        { duringInference: (_, reminders) => expect(reminders.join(' ')).toMatch(/Wipe.*completed/),
-          response: { type: 'text', content: corrected } },
+        { duringInference: (retry, ledgerNotes) => {
+          // Real run B-en-2: the status was hoisted above the history as a ledger system message and the
+          // model repeated the stale hand-off. It must reach the model as the end-of-request note instead.
+          expect(retry.turn.advisoryTailBlocks.join('\n')).toMatch(/"Wipe": completed[\s\S]*not running, queued, pending or waiting for approval/);
+          expect(ledgerNotes.join(' ')).not.toContain('Wipe');
+        }, response: { type: 'text', content: corrected } },
       ],
     });
     await runtime.run(request);
@@ -790,6 +799,26 @@ describe('preannounced delegate_task foreground hand-off (single reply)', () => 
     expect(getSessionCommandCenter().list(ctx.sessionId)[0].status).toBe('running');
     expect(inferenceMock).toHaveBeenCalledTimes(2);
     expect(persisted.at(-1)?.content).toBe(stale);
+    expect(ctx.turn.advisoryTailBlocks).toEqual([]);
+  });
+
+  it('FB-4653 race: a task stopped by a declined card is reported as cancelled at the end of the request', async () => {
+    const { runtime, persisted, inferenceMock } = buildRuntimeHarness({
+      locale: 'en', userPrompt: request, scriptedTurns: [
+        { response: delegation('a') },
+        { duringInference: ({ sessionId }) => {
+          const [task] = getSessionCommandCenter().list(sessionId);
+          taskManager.emit('task_cancelled', { type: 'task_cancelled', sessionId, data: { taskId: task.id } });
+          expect(getSessionCommandCenter().list(sessionId)[0].status).toBe('cancelled');
+        }, response: { type: 'text', content: stale } },
+        { duringInference: retry => expect(retry.turn.advisoryTailBlocks.join('\n')).toContain('- background task "Wipe": cancelled'),
+          response: { type: 'text', content: corrected } },
+      ],
+    });
+    await runtime.run(request);
+    expect(inferenceMock).toHaveBeenCalledTimes(3);
+    expect(persisted.filter(m => m.role === 'assistant').map(m => m.content)).not.toContain(stale);
+    expect(persisted.at(-1)).toMatchObject({ role: 'assistant', content: corrected });
   });
 
   it('ignores a completed delegation before the latest user message', async () => {

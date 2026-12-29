@@ -25,12 +25,14 @@ export interface ModelFacingUserMessage {
  * buildAiSdkPrompt 会把它们提升进请求最前的 instructions，system+历史前缀
  * 缓存被整体打掉（N-EDIT-CACHEKEY）。
  */
-export type AdvisoryTailKey = 'current-plan' | 'goal-checkpoint' | 'adaptive-thinking';
+export type AdvisoryTailKey = 'current-plan' | 'goal-checkpoint' | 'adaptive-thinking' | 'settled-delegate';
 
 const ADVISORY_TAIL_ORDER: readonly AdvisoryTailKey[] = [
   'current-plan',
   'goal-checkpoint',
   'adaptive-thinking',
+  // Last, so a status that is newer than a tool result is the final note the model reads.
+  'settled-delegate',
 ];
 
 /**
