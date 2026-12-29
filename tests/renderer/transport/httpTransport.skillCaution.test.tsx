@@ -141,6 +141,13 @@ describe('httpTransport keeps the skill caution confirmation envelope intact', (
     expect(await api.invoke(SKILL_CHANNELS.DRAFT_CONFIRM, 'sample')).toEqual(refusal);
   });
 
+  it('preserves the recording-gaps refusal for the draft card', async () => {
+    const refusal = { success: false, error: 'DEMO_RECORDING_GAPS' };
+    globalThis.fetch = vi.fn(async () => jsonResponse(refusal)) as unknown as typeof fetch;
+    const api = createHttpCodeAgentAPI(new URL(LOCAL_ZIP_URL).origin);
+    expect(await api.invoke(SKILL_CHANNELS.DRAFT_CONFIRM, 'sample')).toEqual(refusal);
+  });
+
   it('passes a name collision discovered on confirmation back to the draft card', async () => {
     const conflict = { success: false, error: 'SKILL_DRAFT_NAME_CONFLICT' };
     globalThis.fetch = vi.fn(async () => jsonResponse(conflict)) as unknown as typeof fetch;
