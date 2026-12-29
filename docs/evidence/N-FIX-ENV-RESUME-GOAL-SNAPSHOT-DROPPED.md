@@ -1,0 +1,259 @@
+# N-FIX-ENV-RESUME-GOAL-SNAPSHOT-DROPPED
+
+Linux x64 Cloud，Node v24.22.3，code-agent 0.35.0，Vitest 5.1.2，better-sqlite3 13.0.3。启动时 origin/main 为 3f98fd847bf85fc9322f2981497d9b4b4e4277b3。生产修复 ac46f3421，最终测试构建 743e845044b34c32b64200ccba6b281a3fb1e9d6。后续提交只包含文档。下文使用本地运行编号，原始日志摘录按文件名和原行号保存在本页。CI 尚待执行，不能代表本地未跑项。
+
+- E = tests/unit/host/runtime/envResumeCuaHelperEntry.test.ts，runId env-run，sessionId env-session，source env-source。
+- D = tests/unit/host/runtime/durableGoalContinuation.test.ts，runId goal-run，各例使用独立 SQLite 仓库，source goal-source。
+- B = 3f98fd847 加回归断言，09:03:34，red1。G = 743e84504 恢复后的 finalgreen。M1 / M1L / M2 见反向变异。
+- 证据档位为 static-contract、hermetic-protocol、fault-injection。Linux 跑真实宿主代码、SQLite、TaskManager、orchestrator 和 AgentLoop。权限助手、联网探针及模型响应为模拟。没有 macOS 设备、原生应用操作或真实网络切换结果。
+
+## 验收条件对照
+
+### c70af24923255b39 [①] device
+
+> src/host/app/envBlockedContinuation.ts 的默认 continueLoop（约 162-197 行，即未传 input.ports 的分支）在停车检查点的 descriptor.goalState 存在时，把它作为 goalRecoverySnapshot 传给 resumeExistingDurableRun，写法与 src/host/app/nativeRecoveryHost.ts 的 347、450 行一致
+
+> 1. From the default environment route with no injected ports assert the checkpoint's entire pending goal state reaches resumeExistingDurableRun unchanged, including original contract, source ID, metadata and same run. Keep the explicit recovery branch green and prove one continuation.
+
+G 通过宿主断言，设备待验。src/host/app/envBlockedContinuation.ts:162–183 对齐 src/host/app/nativeRecoveryHost.ts:347,450。E:168–181,185–224,232–270 在 Notes 任务拒绝后授权，期望默认和显式各续一次。实测两例均保留同一 run、source、desktopVerification=unverified 及完整 pending 快照。原始行见 G 的两条 ② 和 COMPLETED。未更改审批、探针或目录策略。
+
+### 8645c6058b9c8285 [②] test
+
+> tests/unit/host/runtime/envResumeCuaHelperEntry.test.ts 中「② goal (default route)」用例同样断言续跑收到的 goalRecoverySnapshot.contract 等于原目标合同，并删掉说明默认路径漏传的注释；改前该断言失败（收到 undefined），改后通过
+
+> 2. Remove the obsolete omission comment. In “② goal (default route)” require goalRecoverySnapshot.contract equal to the original, just as in the native ports case. Run before editing production and paste the undefined failure, then the passing result. Keep all permission probe, timing, no-extra-user and zero-manual-continue assertions.
+
+B 和 M1 失败，G 通过。E:228–270 保留拒绝时不续跑、静默权限探测、授权后超时上限、一次调用及零新增用户消息、零手点断言。旧注释已删。原始行见 B、M1、G。B 的 completed 与 undefined 同时出现。
+
+### 16070c74824603ba [③] test
+
+> 默认路径续跑后，实际构建 AgentLoop 的配置带原目标合同，已用轮数和 token 预算沿用停车前的数值，不从零开始；用测试断言，不能只凭运行状态变为 completed
+
+> 3. Through continueParkedDurableRun and the default environment path drive actual TaskManager, orchestrator and AgentLoop construction. Use a real checkpoint with a distinct review condition, finite limits and nonzero usage, e.g. recordTurn(3) and snapshot(90,60,30,1200) within budget. Stub external permission and model I/O only. A spy must delegate to real construction.
+>    Capture the resulting configuration, first resumed iteration and totals after runtime initialization before fresh usage. Assert contract equality, 3 spent turns, 90 total tokens split 60/30, no reset or double count and carried elapsed time. Assert the next budget boundary at the remaining allowance, including a case where the original review condition is unsatisfied. A completed fixture or options spy alone fails.
+
+G 通过。D:42–88,145–251 保存 Inspect the report，要求 Cite the signed audit number.，限 6 轮、100 tokens、60000 ms。D:170–175 调用 super(config)，D:176–198 在 ModelRouter 返回前读取真实 RunStatsState、TurnTraceRecorder 和 getGoalRecoverySnapshot。原合同与配置相等，已用 3 轮和 1200 ms，首轮 4，90=60+30。模型答 No evidence found. 没有签字审计号。新增 6+4 后第 5 轮达到 100，唯一 goal_complete 为 aborted，未记为 met。见 G READ 和 M1L/M2。覆盖的是预算兜底，没有调用真实评审模型。
+
+### 652ed1a375bc9e46 [④] test
+
+> 非目标任务经默认路径续跑时不传 goalRecoverySnapshot，断网续跑仍带 recoveredWorkingDirectory，现有相关用例通过
+
+> 4. For a non-goal default resume assert the option is absent with an own-property check. For offline resume test with and without goal, verify recoveredWorkingDirectory, start hook, one continuation and unchanged workspace. Check a second park charges only new usage and a duplicate signal cannot start another loop. Simulate the offline checkpoint and recovery probe without disconnecting the host.
+
+G 通过。E:268–269 和 D:226–229 检查 Object.hasOwn 为 false。D:161–246 的 offline 模拟探针先 red 再 green，期望 red 时不启动、green 后启动一次。实测有无目标均保留目录、启动钩子和实际工作目录。模型调用中再发同一信号返回 alreadyContinuing，一次构造。repark 在新增 3+2 后触发 QuotaWaitSuspendError，真实第二次停车 waiting/quota_wait，pending 原合同、4 轮、95=63+32。见 G plain、repark 与 READ。
+
+### efe2956320b6397e [⑤] test
+
+> 检查 src/host/app/durableRunContinuation.ts 约 226-233 行的另一处续跑调用：停车检查点带 goalState 时是否同样漏传，是则一并修复并补用例，否则在交付说明里写明理由
+
+> 5. Prove the non-environment omission with a parked native model checkpoint such as quota wait, then verify the same full snapshot after fixing it. Test a plain stop with prefix unchanged, malformed or terminal goal safety, and no snapshot on ordinary continuation. Document the separate branch and outcomes.
+
+B、M2 证明独立调用漏传。G 通过。src/host/app/durableRunContinuation.ts:141–150,237–248 在重置重试次数前校验 descriptor、快照和 pending 状态。D:99–143 的 quota_wait 精确比对完整状态。普通 user_stop 保留 1. first，只有 sourceMessageId 的旧检查点继续，均不带目标属性。负数、met、缺失状态和无效 workspace 均拒绝，保持 waiting，零 reset 和零 resume。唤醒审批与重试策略未改。
+
+### dca39e54e182b1c5 [⑥] measure
+
+> Expected gain: 目标任务在授权或联网恢复后仍按原目标、验收条件和预算续做，不会退化成普通对话后被误记为完成
+
+> 6. Expected gain: after permission or connectivity returns the user retains the original goal, acceptance condition and remaining budget, avoiding false completion as plain chat. Demonstrate both routes with the production-entry assertions in 2–5 and raw before/after counter values.
+
+同一输入各跑一次，窗口从停靠到首个模型请求前，再观察新增 10 tokens 后的预算判定。M1L 和 M2 每次仅移除相应转发。G 使用相同 D budget 用例。两条路径首请求保留合同及用量从 0/2 变为 2/2，未满足条件时按剩余预算中止 2/2。权限入口另按 E 的默认目标用例比较 B 与 G，合同保留从 0/1 到 1/1。样本不代表线上误报率。
+
+| 路径 | 未转发时首轮 / 总量 (入+出) | 恢复后首轮 / 总量 (入+出) | 下一边界 |
+|---|---|---|---|
+| offline | 1 / 0 (0+0) | 4 / 90 (60+30) | 5 / 100 (66+34) aborted |
+| quota_wait | 1 / 0 (0+0) | 4 / 90 (60+30) | 5 / 100 (66+34) aborted |
+
+### 7
+
+> 7. Back up both fixes. Remove only the default forwarding and run the named default case in tests/unit/host/runtime/envResumeCuaHelperEntry.test.ts. Restore from backup, then remove only the sibling forwarding and run tests/unit/host/runtime/durableGoalContinuation.test.ts. Paste raw failures under ## 反向变异, reference them here, restore from copies without checkout and rerun green.
+
+见反向变异 M1、M1L、M2 及恢复后的 G。
+
+## 反向变异
+
+### B 改生产前的失败与通过
+
+`npx vitest run tests/unit/host/runtime/envResumeCuaHelperEntry.test.ts tests/unit/host/runtime/durableGoalContinuation.test.ts --reporter=verbose`。最初 8 例中 5 失败、3 通过、0 跳过。下列原行号对应改生产之前的测试版本。
+
+red1
+
+```text
+60: ✓ tests/unit/host/runtime/durableGoalContinuation.test.ts > non-environment parked continuation > plain stop retains its list prefix without a goal option 12ms
+78: ✓ tests/unit/host/runtime/envResumeCuaHelperEntry.test.ts > helper accessibility auto-continue from stored entry messages > ① slash finishes the same run without another user turn or manual Continue 629ms
+81:② goal (default route) COMPLETED {"runId":"env-run","elapsedMs":1100,"newUsers":0,"manualContinues":0}
+91: ✓ tests/unit/host/runtime/envResumeCuaHelperEntry.test.ts > helper accessibility auto-continue from stored entry messages > ② goal (native ports) finishes the same run without another user turn or manual Continue 197ms
+95: FAIL  tests/unit/host/runtime/durableGoalContinuation.test.ts > non-environment parked continuation > quota wait retains the entire pending native model snapshot
+96:AssertionError: expected undefined to deeply equal { contract: { …(7) }, …(16) }
+130:+ Received:
+131:undefined
+133: ❯ tests/unit/host/runtime/durableGoalContinuation.test.ts:81:59
+143: FAIL  tests/unit/host/runtime/durableGoalContinuation.test.ts > non-environment parked continuation > refuses malformed goal before resetting retry allowance
+144: FAIL  tests/unit/host/runtime/durableGoalContinuation.test.ts > non-environment parked continuation > refuses terminal goal before resetting retry allowance
+145: FAIL  tests/unit/host/runtime/durableGoalContinuation.test.ts > non-environment parked continuation > refuses missing goal before resetting retry allowance
+146:AssertionError: promise resolved "{ runId: 'goal-run' }" instead of rejecting
+157: ❯ tests/unit/host/runtime/durableGoalContinuation.test.ts:103:49
+167: FAIL  tests/unit/host/runtime/envResumeCuaHelperEntry.test.ts > helper accessibility auto-continue from stored entry messages > ② goal (default route) finishes the same run without another user turn or manual Continue
+168:AssertionError: expected undefined to deeply equal { …(7) }
+181:+ Received:
+182:undefined
+184: ❯ tests/unit/host/runtime/envResumeCuaHelperEntry.test.ts:263:55
+196:      Tests  5 failed | 3 passed (8)
+```
+
+### M1 和 M1L
+
+从 d05855b24 复制两处生产文件到临时备份，单删 src/host/app/envBlockedContinuation.ts:180 的条件展开。M1 用 `npx vitest run tests/unit/host/runtime/envResumeCuaHelperEntry.test.ts -t '② goal \(default route\)' --reporter=verbose`。1 失败，过滤 2 例。M1L 在相同单行变异下用 743e84504 的 D 追加 `-t 'env_blocked resumes.*budget'`，1 失败，过滤 10 例。两个版本的生产文件和 E 相同，D 后一版对统计实例增加类型检查。
+
+m1
+
+```text
+17:② goal (default route) COMPLETED {"runId":"env-run","elapsedMs":1100,"newUsers":0,"manualContinues":0}
+24: FAIL  tests/unit/host/runtime/envResumeCuaHelperEntry.test.ts > helper accessibility auto-continue from stored entry messages > ② goal (default route) finishes the same run without another user turn or manual Continue
+25:AssertionError: expected undefined to deeply equal { …(7) }
+38:+ Received:
+39:undefined
+41: ❯ tests/unit/host/runtime/envResumeCuaHelperEntry.test.ts:263:55
+53:      Tests  1 failed | 2 skipped (3)
+54:   Start at  09:09:07
+```
+
+
+m1live
+
+```text
+671:env_blocked READ {"iteration":1,"total":0,"input":0,"output":0}
+1979: FAIL  tests/unit/host/runtime/durableGoalContinuation.test.ts > live goal recovery > env_blocked resumes once with preserved workspace and accounting (budget)
+1980:AssertionError: expected undefined to deeply equal { contract: { …(7) }, …(16) }
+2014:+ Received:
+2015:undefined
+2017: ❯ tests/unit/host/runtime/durableGoalContinuation.test.ts:231:41
+2029:      Tests  1 failed | 10 skipped (11)
+2030:   Start at  09:09:48
+```
+
+### M2
+
+复制备份恢复默认文件后，在 743e84504 仅删除 src/host/app/durableRunContinuation.ts:243 的目标选项展开，保留校验和 prefix。`npx vitest run tests/unit/host/runtime/durableGoalContinuation.test.ts --reporter=verbose`。2 失败、9 通过、0 跳过。
+
+m2
+
+```text
+2676:quota_wait READ {"iteration":1,"total":0,"input":0,"output":0}
+8743: FAIL  tests/unit/host/runtime/durableGoalContinuation.test.ts > non-environment parked continuation > quota wait retains the entire pending native model snapshot
+8744:AssertionError: expected undefined to deeply equal { contract: { …(7) }, …(16) }
+8778:+ Received:
+8779:undefined
+8781: ❯ tests/unit/host/runtime/durableGoalContinuation.test.ts:105:59
+8791: FAIL  tests/unit/host/runtime/durableGoalContinuation.test.ts > live goal recovery > quota_wait resumes once with preserved workspace and accounting (budget)
+8792:AssertionError: expected undefined to deeply equal { contract: { …(7) }, …(16) }
+8826:+ Received:
+8827:undefined
+8829: ❯ tests/unit/host/runtime/durableGoalContinuation.test.ts:231:41
+8841:      Tests  2 failed | 9 passed (11)
+8842:   Start at  09:10:28
+```
+
+### G 恢复后通过
+
+从备份复制回第二个文件，两个 cmp 和 git diff --exit-code 均为 0，mutations.log 末行为 RESTORED。未使用 checkout 还原。下列 finalgreen 行号覆盖全部新增或强化用例。READ 中无 goal 的 env_blocked 第 1 轮是 plain 对照。前两组第 4、5 轮按 offline 和 quota_wait 的顺序排列，最后一组是 repark。
+
+```sh
+npx vitest run tests/unit/host/runtime/envResumeCuaHelperEntry.test.ts tests/unit/host/runtime/durableGoalContinuation.test.ts tests/unit/host/runtime/quotaWaitPark.test.ts tests/unit/host/app/nativeRecoveryHost.test.ts tests/agent/agentOrchestrator.test.ts tests/unit/host/runtime/envResumeCalendar.test.ts tests/unit/host/runtime/envResumePark.test.ts tests/unit/host/app/stopAlwaysPark.test.ts --maxWorkers=2 --reporter=verbose
+```
+
+finalgreen
+
+```text
+62: ✓ tests/agent/agentOrchestrator.test.ts > AgentOrchestrator > 工作目录管理 > forwards the durable goal recovery snapshot into the resumed AgentLoop 23ms
+85: ✓ tests/unit/host/app/nativeRecoveryHost.test.ts > application Native model continuation ports > passes the durable goal snapshot into the adopted live loop 52ms
+226: ↓ tests/agent/agentOrchestrator.test.ts > AgentOrchestrator > morning brief save-draft role mail tool gate > keeps mail_send for a role that really declares mail with the connector enabled
+229: ↓ tests/agent/agentOrchestrator.test.ts > AgentOrchestrator > morning brief save-draft role mail tool gate > leaves a non-save-draft mail prompt for a role without declared tools untouched
+397: ✓ tests/unit/host/runtime/durableGoalContinuation.test.ts > non-environment parked continuation > quota wait retains the entire pending native model snapshot 226ms
+398: ✓ tests/unit/host/runtime/durableGoalContinuation.test.ts > non-environment parked continuation > plain stop retains its list prefix without a goal option 13ms
+399: ✓ tests/unit/host/runtime/durableGoalContinuation.test.ts > non-environment parked continuation > continues a source-only checkpoint without a goal option 9ms
+400: ✓ tests/unit/host/runtime/durableGoalContinuation.test.ts > non-environment parked continuation > refuses malformed goal before resetting retry allowance 11ms
+401: ✓ tests/unit/host/runtime/durableGoalContinuation.test.ts > non-environment parked continuation > refuses terminal goal before resetting retry allowance 7ms
+402: ✓ tests/unit/host/runtime/durableGoalContinuation.test.ts > non-environment parked continuation > refuses missing goal before resetting retry allowance 25ms
+403: ✓ tests/unit/host/runtime/durableGoalContinuation.test.ts > non-environment parked continuation > refuses invalid descriptor goal before resetting retry allowance 8ms
+981:env_blocked READ {"iteration":4,"total":90,"input":60,"output":30,"goal":{"contract":{"goal":"Inspect the report","reviewCondition":"Cite the signed audit number.","tokenBudget":100,"maxTurns":6,"wallClockBudgetMs":60000,"allowSwarm":true},"status":"pending","inactiveTurns":1,"completionRequested":false,"swarmTokensUsed":0,"gateFailureCounts":{"1":0,"2":0},"verificationDegraded":false,"turnsCompleted":3,"replyEvidence":[],"tokensUsed":90,"inputTokensUsed":60,"outputTokensUsed":30,"wallClockElapsedMs":1492}}
+2288:env_blocked READ {"iteration":5,"total":100,"input":66,"output":34,"goal":{"contract":{"goal":"Inspect the report","reviewCondition":"Cite the signed audit number.","tokenBudget":100,"maxTurns":6,"wallClockBudgetMs":60000,"allowSwarm":true},"status":"aborted","inactiveTurns":2,"abortReason":"达到 token 预算上限 100，目标未达成","completionRequested":false,"swarmTokensUsed":0,"gateFailureCounts":{"1":0,"2":0},"verificationDegraded":false,"turnsCompleted":4,"replyEvidence":["No evidence found."],"tokensUsed":100,"inputTokensUsed":66,"outputTokensUsed":34,"wallClockElapsedMs":1943}}
+2701: ✓ tests/unit/host/runtime/durableGoalContinuation.test.ts > live goal recovery > env_blocked resumes once with preserved workspace and accounting (budget) 2454ms
+2982:quota_wait READ {"iteration":4,"total":90,"input":60,"output":30,"goal":{"contract":{"goal":"Inspect the report","reviewCondition":"Cite the signed audit number.","tokenBudget":100,"maxTurns":6,"wallClockBudgetMs":60000,"allowSwarm":true},"status":"pending","inactiveTurns":1,"completionRequested":false,"swarmTokensUsed":0,"gateFailureCounts":{"1":0,"2":0},"verificationDegraded":false,"turnsCompleted":3,"replyEvidence":[],"tokensUsed":90,"inputTokensUsed":60,"outputTokensUsed":30,"wallClockElapsedMs":1383}}
+4290:quota_wait READ {"iteration":5,"total":100,"input":66,"output":34,"goal":{"contract":{"goal":"Inspect the report","reviewCondition":"Cite the signed audit number.","tokenBudget":100,"maxTurns":6,"wallClockBudgetMs":60000,"allowSwarm":true},"status":"aborted","inactiveTurns":2,"abortReason":"达到 token 预算上限 100，目标未达成","completionRequested":false,"swarmTokensUsed":0,"gateFailureCounts":{"1":0,"2":0},"verificationDegraded":false,"turnsCompleted":4,"replyEvidence":["No evidence found."],"tokensUsed":100,"inputTokensUsed":66,"outputTokensUsed":34,"wallClockElapsedMs":1665}}
+4666: ✓ tests/unit/host/runtime/durableGoalContinuation.test.ts > live goal recovery > quota_wait resumes once with preserved workspace and accounting (budget) 860ms
+4981:env_blocked READ {"iteration":1,"total":0,"input":0,"output":0}
+6428: ✓ tests/unit/host/runtime/durableGoalContinuation.test.ts > live goal recovery > env_blocked resumes once with preserved workspace and accounting (plain) 920ms
+6757:env_blocked READ {"iteration":4,"total":90,"input":60,"output":30,"goal":{"contract":{"goal":"Inspect the report","reviewCondition":"Cite the signed audit number.","tokenBudget":100,"maxTurns":6,"wallClockBudgetMs":60000,"allowSwarm":true},"status":"pending","inactiveTurns":1,"completionRequested":false,"swarmTokensUsed":0,"gateFailureCounts":{"1":0,"2":0},"verificationDegraded":false,"turnsCompleted":3,"replyEvidence":[],"tokensUsed":90,"inputTokensUsed":60,"outputTokensUsed":30,"wallClockElapsedMs":1553}}
+8059:env_blocked READ {"iteration":5,"total":95,"input":63,"output":32,"goal":{"contract":{"goal":"Inspect the report","reviewCondition":"Cite the signed audit number.","tokenBudget":100,"maxTurns":6,"wallClockBudgetMs":60000,"allowSwarm":true},"status":"pending","inactiveTurns":2,"completionRequested":false,"swarmTokensUsed":0,"gateFailureCounts":{"1":0,"2":0},"verificationDegraded":false,"turnsCompleted":4,"replyEvidence":["No evidence found."],"tokensUsed":95,"inputTokensUsed":63,"outputTokensUsed":32,"wallClockElapsedMs":2456}}
+9269: ✓ tests/unit/host/runtime/durableGoalContinuation.test.ts > live goal recovery > env_blocked resumes once with preserved workspace and accounting (repark) 2796ms
+9336:① slash COMPLETED {"runId":"env-run","elapsedMs":1100,"newUsers":0,"manualContinues":0}
+9341: ✓ tests/unit/host/runtime/envResumeCuaHelperEntry.test.ts > helper accessibility auto-continue from stored entry messages > ① slash finishes the same run without another user turn or manual Continue 735ms
+9344:② goal (default route) COMPLETED {"runId":"env-run","elapsedMs":1100,"newUsers":0,"manualContinues":0}
+9349: ✓ tests/unit/host/runtime/envResumeCuaHelperEntry.test.ts > helper accessibility auto-continue from stored entry messages > ② goal (default route) finishes the same run without another user turn or manual Continue 1016ms
+9352:② goal (native ports) COMPLETED {"runId":"env-run","elapsedMs":1100,"newUsers":0,"manualContinues":0}
+9353: ✓ tests/unit/host/runtime/envResumeCuaHelperEntry.test.ts > helper accessibility auto-continue from stored entry messages > ② goal (native ports) finishes the same run without another user turn or manual Continue 243ms
+```
+
+## 本地检查
+
+G 核心用例 14 通过，相关回归 147 通过、2 跳过。按文件统计，E 3、D 11、quotaWaitPark 3、nativeRecoveryHost 14、agentOrchestrator 102（另跳过上述两例，tests/agent/agentOrchestrator.test.ts:2831,2857）、envResumeCalendar 9、envResumePark 12、stopAlwaysPark 7。失败 0。
+
+finalgreen
+
+```text
+9482: Test Files  8 passed (8)
+9483:      Tests  161 passed | 2 skipped (163)
+9484:   Start at  09:11:09
+9485:   Duration  148.54s (import 64%, transform 25%, tests 11%, setup 1%)
+```
+
+- `npx eslint src/host/app/envBlockedContinuation.ts src/host/app/durableRunContinuation.ts tests/unit/host/runtime/envResumeCuaHelperEntry.test.ts tests/unit/host/runtime/durableGoalContinuation.test.ts`
+- `node scripts/host-chinese-error-ratchet.mjs` 和 `node scripts/attention-budget-ratchet.mjs`
+- `npm run typecheck`
+
+以上命令在恢复后的 743e84504 顺序运行。ESLint 无输出，checksfinal 中 PASS 是脚本在命令返回 0 后输出的标记。
+
+checksfinal
+
+```text
+1:TEST_PASS
+2:ESLINT_PASS
+3:[host-chinese-error-ratchet] 扫描 602 个 host 源文件
+4:[host-chinese-error-ratchet] 中文 error 字面量 current=138 baseline=146
+5:[host-chinese-error-ratchet] 同步通道桥出站 send 调用 5 个，内联中文 current=0 baseline=0
+6:[host-chinese-error-ratchet] ✓ 低于基线 8 个；由队列基线单统一处理，单卡未删中文 error 文案时不要改动基线
+7:[attention-budget-ratchet] 扫描 22 个命中文件、114 个 injectSystemMessage/injectAdvisoryTailMessage 调用
+8:[attention-budget-ratchet] 本地无守卫静态注入总量 current=86 baseline=86
+9:[attention-budget-ratchet] 实时语音条件路径 current=103 baseline=103 tolerance=±10%
+10:[attention-budget-ratchet] ✓ 注入点计数、无守卫静态总量与语音固定开销均未超基线
+12:> code-agent@0.35.0 typecheck
+13:> node node_modules/typescript7/bin/tsc --noEmit
+15:TYPECHECK_PASS
+```
+
+## 未运行或待验
+
+- 私有输入仅在仓库根执行一次 `node --input-type=module -e "import {resolveAnswerSideRoot} from './src/host/testing/answerSide.ts'; console.log(resolveAnswerSideRoot(process.cwd()) ? 'AVAILABLE' : 'MISSING')"`。stdout 第 1 行为 `MISSING`。
+- [ ] NOT_RUN gates:fast / private-inputs / mini
+- [ ] mini 上的 `python3 -I ~/work/fleet-console/mini/bin/mq-focus.py tests/unit/host/runtime tests/unit/host/app tests/agent tests/unit/host/runtime/envResumeCuaHelperEntry.test.ts tests/unit/host/runtime/durableGoalContinuation.test.ts tests/unit/host/runtime/quotaWaitPark.test.ts tests/unit/host/app/nativeRecoveryHost.test.ts tests/agent/agentOrchestrator.test.ts tests/unit/host/runtime/envResumeCalendar.test.ts` 在 Cloud 无脚本，按云端规则不依赖 mini 路径。六个指定文件全部在 G 直接运行。未推断整个目录的 CI 覆盖。
+- [ ] macOS 权限、原生 Notes 操作和 Darwin 专属项待本机。Linux 没有切换机器网络。没有 UI、renderer、交互代码变更，Playwright 不适用。
+- [ ] 提交后 CI、队列 prompt gate、mini 完整门均待验。仅以具体 job 实际执行项为准。未合并。
+- `npx tsx scripts/check-prompt-gate-evidence.ts --receipt-path` 的 stdout 第 1 行为 `docs/eval/prompt-receipts/85e5648e8ad8f0449e06f19ad3756eb00c366e37cd54d89530427b1acf3c33f2.json`。版本和回执未修改。说明见 [prompt-changes](../prompt-changes/N-FIX-ENV-RESUME-GOAL-SNAPSHOT-DROPPED.md)。
+
+## Acceptance self-check
+
+- [x] 1、2 默认与显式权限恢复同一 run，一次调用，完整状态及原合同，改前红改后绿。
+- [x] 3 构造真实循环，首次模型调用前读数、耗时继承及预算边界。
+- [x] 4 非目标属性缺席、offline 目录与钩子、二次停车和去重。
+- [x] 5 quota、普通停靠、部分检查点及坏状态拒绝。
+- [x] 6 两条生产入口的定量对照，限上述封闭样本。
+- [x] 7 两个独立反向变异、备份恢复、复跑。
+- [ ] 设备、mini 和 CI 见上。
+
+## 任务书缺什么、我假设了什么
+
+默认权限入口使用原有助手夹具验证授权信号到 task 边界。真实循环用 offline 模型检查点驱动同一默认分支，避免依赖 macOS 权限。重复信号选在首次模型请求仍在执行时注入。第二次停车用模型额度挂起，真实存储读回。使用 goalState 或 isGoalRun 标识潜在目标，坏状态在重试重置之前拒绝。普通仅带来源的检查点照常续跑。测试计数不含 M1/M1L 的过滤项，未将开发中的重复运行相加。
+
+安装时普通 npm ci 的 ONNX 安装脚本报 `getaddrinfo EAI_AGAIN api.nuget.org`，按 .agents/environment.json 使用 `npm ci --ignore-scripts --replace-registry-host=always` 和 `npm run rebuild-native:system`，Node-API smoke 通过。早期测试接线诊断出现 SQLite 未启用和缺少会话导致的保存超时，最终用 WEB_MODE 与真实会话。修复后初次联合运行 try1 为 10 通过、2 失败，SQLite JSON 不保存未设置的 verifyCommand 键。对合同独立使用 toEqual、保留所有实值断言后 try2 为 14 通过。ESLint 的 no-this-alias 和可选测试类型检查的 TS18046 分别以绑定读取方法和实例收窄修正。测试环境 Electron Notification 不可用，日志有捕获的通知告警，未验桌面通知。
+
+额外诊断曾在变异期间限制内存并发运行，过慢后主动终止，不计成绩。恢复后的 743e84504 串行执行 `node node_modules/typescript7/bin/tsc -p tsconfig.tests.json --noEmit`，零诊断，ts-restored 第 1 行记录退出码 0。
