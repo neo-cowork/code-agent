@@ -4,11 +4,13 @@ import { HumanizedText } from './HumanizedText';
 // ============================================================================
 
 import React from 'react';
+import { createPortal } from 'react-dom';
 import { Check, X, Info, AlertTriangle } from 'lucide-react';
 import { useI18n } from '../hooks/useI18n';
 import { useToastStore, type ToastType } from '../hooks/useToast';
 import { Z_LAYERS } from '../styles/zLayers';
 import {
+  DENIED_NOTICE_KEY,
   hasToastBottomObstruction,
   setToastReserve,
   subscribeToastBottomObstruction,
@@ -29,68 +31,95 @@ const COLOR_MAP: Record<ToastType, string> = {
   warning: 'border-badge-warning/40 text-badge-warning',
 };
 
+// Both producers can mount independently (including inside transformed settings panels).
+// One body portal lets flex layout measure wrapped cards and maintain the gap.
+let host: HTMLDivElement | undefined;
+let owners = 0;
+
+function positionStack(stack: HTMLElement) {
+  const gap = 8;
+  const width = stack.offsetWidth;
+  let top = 56;
+  let right = 16;
+  const controls = Array.from(document.querySelectorAll(
+    'button, [role="button"], input, textarea, [contenteditable="true"], [data-testid="decision-slot"]',
+  )).filter(node => !stack.contains(node)).map(node => node.getBoundingClientRect())
+    .filter(box => box.width && box.height && box.bottom > 0 && box.left < innerWidth
+      && box.right > innerWidth - width - right && box.top < innerHeight / 2)
+    .sort((a, b) => a.top - b.top);
+  // Clear the header first, then leave a lane for compact right-edge list actions.
+  let bottom = innerHeight / 2;
+  for (const box of controls) {
+    if (box.right <= innerWidth - right - width - gap || box.left >= innerWidth - right + gap) continue;
+    if (box.top < top + gap && box.bottom < innerHeight / 4) {
+      top = Math.max(top, box.bottom + gap);
+    } else if (box.left > Math.max(width + 24, innerWidth * 0.75)) {
+      right = Math.max(right, innerWidth - box.left + gap);
+    } else if (box.bottom > top) {
+      bottom = Math.min(bottom, box.top - gap);
+    }
+  }
+  stack.style.top = top + 'px';
+  stack.style.right = right + 'px';
+  stack.style.maxHeight = Math.max(48, bottom - top) + 'px';
+}
+
+export function ToastStack({ children }: React.PropsWithChildren) {
+  const [target, setTarget] = React.useState<HTMLDivElement>();
+  React.useLayoutEffect(() => {
+    if (!host) {
+      host = document.createElement('div');
+      host.className = 'pointer-events-none fixed top-14 right-4 flex flex-col gap-2 max-w-sm w-[calc(100vw-2rem)] overflow-y-auto overscroll-contain';
+      host.style.zIndex = String(Z_LAYERS.toast);
+      document.body.appendChild(host);
+    }
+    ++owners;
+    setTarget(host);
+    return () => {
+      if (--owners === 0) {
+        host?.remove();
+        host = undefined;
+      }
+    };
+  }, []);
+  React.useLayoutEffect(() => {
+    if (!target) return;
+    const update = () => positionStack(target);
+    update();
+    const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(update);
+    observer?.observe(target);
+    window.addEventListener('resize', update);
+    return () => {
+      observer?.disconnect();
+      window.removeEventListener('resize', update);
+    };
+  }, [target, children]);
+  return target ? createPortal(children, target) : null;
+}
+
 export const ToastContainer: React.FC = () => {
   const { toasts, removeToast } = useToastStore();
   const { t: copy } = useI18n();
-  const workbenchFocused = useWorkbenchFocusStore((s) => s.workbenchFocused);
-  const bottomObstructed = React.useSyncExternalStore(
-    subscribeToastBottomObstruction,
-    hasToastBottomObstruction,
-    () => false,
+  // Re-measure when the preview or decision controls change.
+  useWorkbenchFocusStore((s) => s.workbenchFocused);
+  React.useSyncExternalStore(
+    subscribeToastBottomObstruction, hasToastBottomObstruction, () => false,
   );
-  // 底部决策卡（提问/审批/计划确认）展开或全屏预览专注态时，将浮层挪到顶部安全区，
-  // 避免遮挡提问输入、授权按钮或预览正文（NEO-026）。常态仍保持底部居中与 --toast-reserve 契约。
-  const avoidBottomCenter = bottomObstructed || workbenchFocused;
-  const stackRef = React.useRef<HTMLDivElement | null>(null);
-  const lastPublishedRef = React.useRef(-1);
-
-  // 底部居中的全局 toast 会盖住会话列表末条消息的操作行（复制/重试）。与其每个
-  // 页面自己躲，不如把占位发布成根节点上的 CSS 变量 --toast-reserve：值取真实
-  // 几何「栈顶到视口底的距离」（含 bottom-32 锚定偏移，即可能压到内容的整条带），
-  // 消费方（TurnBasedTraceView 的列表 Footer）用它把内容顶到 toast 上缘之上，
-  // 无 toast / 卸载 / 切到顶部避让态时归零，其他页面不受影响。发布走 toastReserve 的共享契约：
-  // 写变量的同帧广播事件，贴底跟随中的列表借它在同一帧内钉底（见
-  // useSessionEntryScroll 的 useToastReserveBottomKeep）。值没变就不重发。
-  const publishReserve = React.useCallback(() => {
-    const stack = stackRef.current;
-    const reserve = stack && !avoidBottomCenter
-      ? Math.max(0, window.innerHeight - stack.getBoundingClientRect().top)
-      : 0;
-    if (reserve === lastPublishedRef.current) return;
-    lastPublishedRef.current = reserve;
-    setToastReserve(reserve);
-  }, [avoidBottomCenter]);
-
-  // 每次 render 后重测（增删 toast 都会 render）；栈高变化（多条/换行）不一定
-  // 伴随 render，用 ResizeObserver 追帧。jsdom 没有这个 API 也没有布局，跳过——
-  // 契约由 renderer 测试锁字符串，几何由真浏览器证据证明。
-  React.useLayoutEffect(publishReserve);
-  React.useEffect(() => {
-    if (typeof ResizeObserver === 'undefined') return;
-    const stack = stackRef.current;
-    if (!stack) return;
-    const observer = new ResizeObserver(() => publishReserve());
-    observer.observe(stack);
-    return () => observer.disconnect();
-  });
-  React.useEffect(() => () => {
-    if (lastPublishedRef.current === 0) return;
-    lastPublishedRef.current = 0;
+  // An upper stack never occupies chat footer space.
+  React.useLayoutEffect(() => {
     setToastReserve(0);
+    return () => setToastReserve(0);
   }, []);
+  if (!toasts.length) return null;
 
-  if (toasts.length === 0) return null;
-
-  const anchorClass = avoidBottomCenter
-    ? 'pointer-events-none fixed top-14 left-1/2 -translate-x-1/2 flex flex-col gap-2 max-w-sm'
-    : 'pointer-events-none fixed bottom-32 left-1/2 -translate-x-1/2 flex flex-col gap-2 max-w-sm';
-
+  const ordered = [...toasts].sort((a, b) =>
+    Number(a.dedupeKey === DENIED_NOTICE_KEY) - Number(b.dedupeKey === DENIED_NOTICE_KEY));
   return (
-    <div ref={stackRef} className={anchorClass} style={{ zIndex: Z_LAYERS.toast }}>
-      {toasts.map((t) => (
+    <ToastStack>
+      {ordered.map((t) => (
         <div
           key={t.id}
-          className={`pointer-events-auto flex items-start gap-2 px-3 py-2.5 elevation-l3 popover-enter rounded-2xl ${COLOR_MAP[t.type]}`}
+          className={`pointer-events-auto shrink-0 flex items-start gap-2 px-3 py-2.5 elevation-l3 popover-enter rounded-2xl ${COLOR_MAP[t.type]}`}
           role="alert"
         >
           <span className="text-sm font-bold shrink-0 mt-0.5">{ICON_MAP[t.type]}</span>
@@ -117,6 +146,6 @@ export const ToastContainer: React.FC = () => {
           </button>
         </div>
       ))}
-    </div>
+    </ToastStack>
   );
 };

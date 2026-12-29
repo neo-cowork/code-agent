@@ -1,6 +1,6 @@
 import React from 'react';
 import { Loader2 } from 'lucide-react';
-import { Z_LAYERS } from '../../../../styles/zLayers';
+import { ToastStack } from '../../../Toast';
 
 interface Props {
   receipt: { kind: 'info' | 'success'; text: string } | null;
@@ -10,19 +10,20 @@ interface Props {
 export const SaaSConnectorFeedback: React.FC<Props> = ({ receipt, error }) => (
   <>
     {receipt && (
-      <div
-        role="status"
-        data-testid="saas-connector-toast"
-        className={`fixed bottom-32 left-1/2 -translate-x-1/2 flex max-w-sm items-center gap-2 rounded-lg border bg-zinc-900 px-3 py-2 text-xs shadow-md dark:shadow-2xl ${
-          receipt.kind === 'success'
-            ? 'border-emerald-500/30 text-badge-success'
-            : 'border-amber-500/30 text-badge-warning'
-        }`}
-        style={{ zIndex: Z_LAYERS.toast }}
-      >
-        {receipt.kind === 'success' ? null : <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-        {receipt.text}
-      </div>
+      <ToastStack>
+        <div
+          role="status"
+          data-testid="saas-connector-toast"
+          className={`pointer-events-auto shrink-0 break-words order-last flex max-w-sm items-center gap-2 rounded-lg border bg-zinc-900 px-3 py-2 text-xs shadow-md dark:shadow-2xl ${
+            receipt.kind === 'success'
+              ? 'border-emerald-500/30 text-badge-success'
+              : 'border-amber-500/30 text-badge-warning'
+          }`}
+        >
+          {receipt.kind === 'success' ? null : <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+          {receipt.text}
+        </div>
+      </ToastStack>
     )}
     {error && (
       <div

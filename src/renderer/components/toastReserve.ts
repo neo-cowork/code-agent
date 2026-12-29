@@ -1,3 +1,5 @@
+export const DENIED_NOTICE_KEY = 'notification-denied';
+
 // 全局 toast 让位机制的中枢契约：发布方是 ToastContainer（components/Toast.tsx），
 // 消费方是会话列表（features/chat/useSessionEntryScroll.ts 的钉底钩子）。变量挂在
 // 根节点上由 CSS 消费（列表 Footer 高度）；事件与变量同步发出，让消费方在同一帧
@@ -5,7 +7,7 @@
 const TOAST_RESERVE_VAR = '--toast-reserve';
 const TOAST_RESERVE_CHANGE_EVENT = 'toast-reserve-change';
 
-/** 把当前 toast 占位（px）发布到根节点，并同步广播给订阅方；0 表示无 toast。 */
+/** 把当前 toast 占位（px）发布到根节点，并同步广播给订阅方；0 表示底部无需占位。 */
 export function setToastReserve(reserve: number): void {
   document.documentElement.style.setProperty(TOAST_RESERVE_VAR, `${reserve}px`);
   window.dispatchEvent(new CustomEvent(TOAST_RESERVE_CHANGE_EVENT, { detail: { reserve } }));

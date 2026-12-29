@@ -47,13 +47,13 @@ describe('NEO-008: toast deduplication by dedupeKey', () => {
 });
 
 describe('NEO-026: ToastContainer avoids bottom-center when DecisionSlot or workbench focus is active', () => {
-  it('moves to top safe area when a bottom decision card is expanded', () => {
+  it('stays in top safe area when a bottom decision card is expanded', () => {
     render(<ToastContainer />);
     act(() => {
       toast.warning('有 3 条提醒需要你处理', undefined, 0);
     });
     const alert = screen.getByRole('alert');
-    expect(alert.parentElement?.classList.contains('bottom-32')).toBe(true);
+    expect(alert.parentElement?.classList.contains('right-4')).toBe(true);
 
     act(() => {
       setToastBottomObstruction('test-slot', true);
@@ -62,7 +62,7 @@ describe('NEO-026: ToastContainer avoids bottom-center when DecisionSlot or work
     expect(alert.parentElement?.classList.contains('bottom-32')).toBe(false);
   });
 
-  it('moves to top safe area when workbench is in fullscreen focus mode', () => {
+  it('stays in top safe area when workbench is in fullscreen focus mode', () => {
     useWorkbenchFocusStore.setState({ workbenchFocused: true });
     render(<ToastContainer />);
     act(() => {

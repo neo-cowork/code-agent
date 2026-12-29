@@ -66,13 +66,13 @@ import { projectTurns } from '../../../src/renderer/hooks/useTurnProjection';
 
 const RESERVE = '--toast-reserve';
 
-function expectBottomCenter(element: HTMLElement) {
+function expectCorner(element: HTMLElement) {
   expect(element.classList.contains('fixed')).toBe(true);
-  expect(element.classList.contains('bottom-32')).toBe(true);
-  expect(element.classList.contains('left-1/2')).toBe(true);
-  expect(element.classList.contains('-translate-x-1/2')).toBe(true);
+  expect(element.classList.contains('top-14')).toBe(true);
+  expect(element.classList.contains('right-4')).toBe(true);
+  expect(element.classList.contains('overflow-y-auto')).toBe(true);
   expect(element.classList.contains('max-w-sm')).toBe(true);
-  expect([...element.classList].filter((name) => /^(top|right)-/.test(name))).toEqual([]);
+  expect([...element.classList].filter((name) => /^(bottom|left)-/.test(name))).toEqual([]);
   expect(element.style.zIndex).toBe(String(Z_LAYERS.toast));
 }
 
@@ -95,7 +95,7 @@ describe('toast placement keeps page-header actions clear', () => {
 
     const cards = screen.getAllByRole('alert');
     const container = cards[0].parentElement!;
-    expectBottomCenter(container);
+    expectCorner(container);
     expect(container.classList.contains('pointer-events-none')).toBe(true);
     expect(cards.map((card) => card.textContent)).toEqual(['Expert deletedUndo', 'Could not save changes']);
     for (const card of cards) {
@@ -110,40 +110,45 @@ describe('toast placement keeps page-header actions clear', () => {
   });
 
   it.each(['info', 'success'] as const)('anchors connector %s feedback in the same position', (kind) => {
-    render(<SaaSConnectorFeedback receipt={{ kind, text: 'Connection updated' }} error={null} />);
-    expectBottomCenter(screen.getByTestId('saas-connector-toast'));
+    useToastStore.getState().addToast('info', 'Meeting', 0);
+    const { rerender } = render(<><ToastContainer /><SaaSConnectorFeedback
+      receipt={{ kind, text: 'Connection updated' }} error="Offline" /></>);
+    const status = screen.getByRole('status');
+    const stack = screen.getByText('Meeting').closest('[role=alert]')!.parentElement!;
+    expectCorner(stack);
+    expect(status.parentElement).toBe(stack);
+    expect(Boolean(status.querySelector('.animate-spin'))).toBe(kind === 'info');
+    expect(stack.contains(screen.getByText('Offline'))).toBe(false);
+    rerender(<ToastContainer />);
+    expect(screen.queryByRole('status')).toBeNull();
+    expect(screen.getByText('Meeting')).toBeTruthy();
   });
 });
 
 describe('toast reserve contract (toast yields to the chat list)', () => {
-  it('publishes --toast-reserve from real geometry while a toast shows and clears it after removal', () => {
+  it('remeasures header clearance on resize without moving the footer or leaking the stack', () => {
     vi.stubGlobal('innerHeight', 768);
-    render(<ToastContainer />);
+    vi.stubGlobal('innerWidth', 1000);
+    render(<><button>History</button><ToastContainer /></>);
+    const header = screen.getByRole('button');
+    const box = vi.spyOn(header, 'getBoundingClientRect');
+    box.mockReturnValue(new DOMRect(900, 52, 80, 44));
+    act(() => { useToastStore.getState().addToast('warning', 'Slow', 0); });
+    const stack = screen.getByRole('alert').parentElement!;
+    Object.defineProperty(stack, 'offsetWidth', { value: 384 });
+    fireEvent.resize(window);
+    expect(stack.style.top).toBe('104px');
+    expect(stack.style.maxHeight).toBe('280px');
+    box.mockReturnValue(new DOMRect(900, 24, 80, 24));
+    fireEvent.resize(window);
+    expect(stack.style.top).toBe('56px');
     expect(document.documentElement.style.getPropertyValue(RESERVE)).toBe('0px');
-
-    act(() => {
-      useToastStore.getState().addToast('warning', 'Upload slowed down', 0);
-    });
-    // jsdom 无布局：栈顶/视口高都量不出真值，按实现同源的方式喂确定性几何
-    // （栈顶 600、视口底 768 → 占位 168px）。
-    const container = screen.getByRole('alert').parentElement!;
-    vi.spyOn(container, 'getBoundingClientRect').mockReturnValue({ top: 600 } as DOMRect);
-    act(() => {
-      useToastStore.getState().addToast('error', 'Could not save changes', 0);
-    });
-    expect(document.documentElement.style.getPropertyValue(RESERVE)).toBe('168px');
-
-    act(() => {
-      for (const t of useToastStore.getState().toasts) useToastStore.getState().removeToast(t.id);
-    });
+    act(() => { useToastStore.setState({ toasts: [] }); });
+    expect(stack.isConnected).toBe(false);
     expect(document.documentElement.style.getPropertyValue(RESERVE)).toBe('0px');
-
-    // 卸载也要归零：页面切走不留残余占位
-    act(() => {
-      useToastStore.getState().addToast('info', 'Still here', 0);
-    });
-    expect(document.documentElement.style.getPropertyValue(RESERVE)).not.toBe('0px');
+    act(() => { useToastStore.getState().addToast('info', 'Still here', 0); });
     cleanup();
+    expect(screen.queryByRole('alert')).toBeNull();
     expect(document.documentElement.style.getPropertyValue(RESERVE)).toBe('0px');
   });
 
