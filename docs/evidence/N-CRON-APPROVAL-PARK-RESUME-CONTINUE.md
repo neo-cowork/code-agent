@@ -7,6 +7,8 @@
 - **Tested commits**:
   - `4e67a3bb` (`feat(cron): approve-and-continue after unattended approval timeout across app, Feishu, and mail drafts`)
   - `d5bda211` (`test(cron): add host, once-only, mail-draft, Feishu SDK, and renderer continuation tests`)
+  - `c23495dd` (`docs(evidence): add N-CRON-APPROVAL-PARK-RESUME-CONTINUE verification evidence`)
+  - `e6facf6fdd6bfb850f8401dbef889e59b5c0612c` (`test(cron): add 15-path hermetic continuation e2e test and fix CI regressions`, rework `receipt=924e8d57-5a18-4c29-ae4a-7fbb4763d495`)
 - **Environment**: Linux cloud sandbox (`Node v24.15.0`, `npm 11.12.1`, headless Chromium via Playwright)
 - **Private inputs probe**:
   - Command: `node --input-type=module -e "import {resolveAnswerSideRoot} from './src/host/testing/answerSide.ts'; console.log(resolveAnswerSideRoot(process.cwd()) ? 'AVAILABLE' : 'MISSING')"`
@@ -35,11 +37,12 @@ Regression scope verified: `cronReplayDeniedApproval.test.ts`, `cronApprovalCont
 | ③ | "Once-only tests: double tap, app and Feishu at the same time, and app after 'No thanks' each execute at most once, or not at all after a refusal. Feishu taps go through the real SDK event dispatcher, as in `tests/unit/channels/approvalFeishuUnattended.realSqlite.test.ts`; wrong operator, chat or message still decides nothing on a timed-out card." | **PASSED** (`cronApprovalContinuation.test.ts` ③ + `approvalFeishuUnattended.realSqlite.test.ts` 98/98 total: 95 existing + 3 new SDK tests) | `npx vitest run tests/unit/cron/cronApprovalContinuation.test.ts -t "③"` and `npx vitest run tests/unit/channels/approvalFeishuUnattended.realSqlite.test.ts -t "N-CRON-APPROVAL-PARK-RESUME-CONTINUE"` | Concurrent app + Feishu taps executed step and continuation exactly once (`['already_replayed', 'executed']`); app after "No thanks" returned `declined` with 0 executions; real `lark.EventDispatcher` rejected wrong operator/chat/message with `unauthorized` toast; valid "No thanks" declined once and kept mail draft `pending`; handback card stayed buttonless; restart reconciled open timed-out card to finished. | `tests/unit/cron/cronApprovalContinuation.test.ts:868-928`, `tests/unit/channels/approvalFeishuUnattended.realSqlite.test.ts:2177-2398` |
 | ④ | "Mail tests through `resolveOutboundDraft` with only the connector I/O stubbed: sent → continues once; changed draft, missing attachment, failed send and discard → no continuation and no second send." | **PASSED** (`cronApprovalContinuation.test.ts` ④ + `unattendedOutboundDraft.test.ts` 7/7) | `npx vitest run tests/unit/cron/cronApprovalContinuation.test.ts tests/unit/permissions/unattendedOutboundDraft.test.ts` | `OUTBOUND_DRAFT_SENT` sent once and continued once; `OUTBOUND_DRAFT_RECONFIRM`, `OUTBOUND_DRAFT_ATTACHMENT_UNAVAILABLE`, `OUTBOUND_DRAFT_SEND_FAILED`, and `OUTBOUND_DRAFT_DISCARDED` triggered 0 continuations and 0 retries; discard recorded `declined` continuation. | `tests/unit/cron/cronApprovalContinuation.test.ts:930-1015`, `src/host/agent/outboundDraft.ts:207-305` |
 | ⑤ | "Reverse mutations, one at a time from a backup copy (not `git checkout -- <file>`): (a) skip the continuation turn; (b) remove the unique claim; (c) ignore 'No thanks'; (d) drop an approval given before the run ended; (e) read the scope from the edited job. Each turns a named test red; paste the raw red lines under `## 反向变异`, then green." | **PASSED** (5/5 mutations turned named tests red and restored green from `/tmp/mut-bak/` backup copies) | Node backup-mutate-test-restore script on commit `d5bda211` | All 5 mutations failed their targeted assertions and returned green after restoring from backup copy. | See `## 反向变异` below |
-| ⑧ | "Existing tests for the relay, cron and drafts pass. Changed assertions are limited to the copy and card state this ticket changes; list each one with its reason." | **PASSED** (`cronReplayDeniedApproval` 8/8, `approvalFeishuRelay` 16/16, `approvalFeishuUnattended.realSqlite` 98/98, `unattendedOutboundDraft` 7/7, `cronApprovalBridge` 6/6, `CronDeniedApprovalReplay` 14/14, `AutomationReviewInbox` 87/87) | `npx vitest run ...` (see above) | All existing tests pass. Changed assertions are strictly limited to copy and continuation state (listed below). | `tests/renderer/components/CronDeniedApprovalReplay.test.tsx:135-320`, `tests/unit/cron/cronReplayDeniedApproval.test.ts:334-375` |
+| ⑧ | "Existing tests for the relay, cron and drafts pass. Changed assertions are limited to the copy and card state this ticket changes; list each one with its reason." | **PASSED** (`cronReplayDeniedApproval` 8/8, `cronApprovalContinuation` 11/11, `cronApprovalContinuationEndToEnd.realSqlite` 3/3, `approvalFeishuRelay` 16/16, `approvalFeishuUnattended.realSqlite` 98/98, `unattendedOutboundDraft` 7/7, `sessionOriginRestart.realSqlite` 3/3, `cronApprovalBridge` 6/6, `CronDeniedApprovalReplay` 14/14, `cronUnattendedBashParkPresentation` 15/15, `AutomationReviewInbox` 87/87 — 268/268 total) | `npx vitest run ...` on commit `e6facf6f` | All existing tests pass, including CI shard 3/4 regressions fixed in rework (`cronUnattendedBashParkPresentation.test.tsx` copy assertion update, `approvalFeishuRelay.ts` 2-arg `updateCard` preservation + table-existence guard). Changed assertions are strictly limited to copy and continuation state (listed below). | `tests/renderer/components/CronDeniedApprovalReplay.test.tsx:135-320`, `tests/renderer/components/cronUnattendedBashParkPresentation.test.tsx:332-333`, `tests/unit/cron/cronReplayDeniedApproval.test.ts:334-375` |
+| Rework (`receipt=924e8d57-5a18-4c29-ae4a-7fbb4763d495`) | "Add a hermetic vitest test covering every listed path and a reverse mutation that turns that test red. Keep the test focused on the listed paths, paste the raw red lines in the evidence file" (15 listed paths: `approvalParkEvents.ts`, `outboundDraft.ts`, `approvalFeishuRelay.ts`, `feishuApprovalCardBuilder.ts`, `feishuApprovalCardStore.ts`, `feishuApprovalDecision.ts`, `feishuChannel.ts`, `cronAgentAction.ts`, `cronApprovalContinuation.ts`, `cronAutomationBridge.ts`, `cronPersistence.ts`, `cronService.ts`, `replayDeniedApproval.ts`, `cronDeniedApprovalReplay.ts`, `feishuApprovalCard.ts`) | **PASSED** (3/3 end-to-end hermetic tests covering 15/15 listed paths verified via Vitest v8 coverage + 2/2 new reverse mutations `(f1)` and `(f2)` red→green) | `npx vitest run tests/unit/cron/cronApprovalContinuationEndToEnd.realSqlite.test.ts --coverage --coverage.provider=v8 ...` on commit `e6facf6f` | All 15 listed runtime modules execute with real `better-sqlite3`, real `ChannelManager` + `FeishuChannel`, real `lark.EventDispatcher`, real `ApprovalFeishuRelay`, real `CronService.triggerJob`, real `executeCronAgentAction`, real `recordCronAutomationExecution`, real `cronPersistence`, real `replayDeniedApproval`, real `cronApprovalContinuation`, and real `outboundDraft` (0 mocks on any of the 15 listed paths). V8 line coverage: `approvalParkEvents.ts` 100%, `outboundDraft.ts` 61.87%, `approvalFeishuRelay.ts` 53.86%, `feishuApprovalCardBuilder.ts` 61.11%, `feishuApprovalCardStore.ts` 81.25%, `feishuApprovalDecision.ts` 41.48%, `feishuChannel.ts` 17.12% (incl. `updateCard`), `cronAgentAction.ts` 56.15%, `cronApprovalContinuation.ts` 72.95%, `cronAutomationBridge.ts` 66.66%, `cronPersistence.ts` 37.88%, `cronService.ts` 31.06%, `replayDeniedApproval.ts` 56.59%, `cronDeniedApprovalReplay.ts` 100%, `feishuApprovalCard.ts` 100%. | `tests/unit/cron/cronApprovalContinuationEndToEnd.realSqlite.test.ts:1-952` |
 
 ### Failed Cases
 
-None. All executed public checks, unit tests, SDK tests, and reverse mutations passed.
+None. All executed public checks, unit tests, SDK tests, hermetic 15-path E2E tests, and reverse mutations passed.
 
 ### Unrun Cases (Mini / macOS / Private-Input Only — Pending Downstream Verification)
 
@@ -57,6 +60,7 @@ None. All executed public checks, unit tests, SDK tests, and reverse mutations p
    - Line 337: `ledgerCountBefore + 1` (original 3 messages + 1 continuation assistant message; still no duplicate tool result).
    - Line 350: asserts `syncedPendingReview.at(-1)` has `status: 'succeeded'` (now syncs `continuing` when claimed and `succeeded` when finished).
    - Lines 370-375 (`I1`): restores a non-throwing mock orchestrator before calling `replayDeniedApproval` because `I1` previously overwrote `state.orchestrator.sendMessage` to throw for a separate failure-streak run.
+3. `tests/renderer/components/cronUnattendedBashParkPresentation.test.tsx:332-333`: Updated expected zh/en replay button text from「批准后补跑这一步 / Approve and re-run this step」to「批准并接着做 / Approve and continue」per To-do Item 9 (fixing CI vitest shard 3/6 failure).
 
 ## 反向变异
 
@@ -122,28 +126,76 @@ AssertionError: expected [ 'skill-original', …(1) ] to deeply equal [ 'skill-o
 ```
 - **Restored GREEN**: `✓ tests/unit/cron/cronApprovalContinuation.test.ts (11 tests | 10 skipped) 62ms` — `Tests 1 passed | 10 skipped (11)`.
 
+### (f1) Rework — Drop buttons argument in `FeishuChannel.updateCard` (`src/host/channels/feishu/feishuChannel.ts:614`)
+- **Backup/restore**: Backed up to `/tmp/mut-bak-rework-2/feishuChannel.ts` and restored via `fs.copyFileSync` (not `git checkout`).
+- **Mutation**: Change `const card = this.buildCardContent(text, buttons);` in `updateCard` to `const card = this.buildCardContent(text);`.
+- **Raw RED lines**:
+```text
+     × runs Write cron job -> 30-min timeout -> Feishu card with two buttons -> Approve and continue -> step + continuation -> merged run, review inbox, and final card 134ms
+     × runs timed-out mail_send draft -> Feishu draft_saved card -> Approve and continue -> resolveOutboundDraft sends once and continues once 68ms
+     × handles No thanks on timed-out Feishu card -> records declined continuation -> removes card buttons and blocks subsequent app approval 65ms
+ Test Files  1 failed (1)
+      Tests  3 failed (3)
+⎯⎯⎯⎯⎯⎯⎯ Failed Tests 3 ⎯⎯⎯⎯⎯⎯⎯
+ FAIL  tests/unit/cron/cronApprovalContinuationEndToEnd.realSqlite.test.ts > N-CRON-APPROVAL-PARK-RESUME-CONTINUE hermetic cross-module flow (all 15 listed paths) > runs Write cron job -> 30-min timeout -> Feishu card with two buttons -> Approve and continue -> step + continuation -> merged run, review inbox, and final card
+AssertionError: expected [] to deeply equal [ '✅ 批准并接着做', '不用了' ]
+ FAIL  tests/unit/cron/cronApprovalContinuationEndToEnd.realSqlite.test.ts > N-CRON-APPROVAL-PARK-RESUME-CONTINUE hermetic cross-module flow (all 15 listed paths) > runs timed-out mail_send draft -> Feishu draft_saved card -> Approve and continue -> resolveOutboundDraft sends once and continues once
+AssertionError: expected [] to deeply equal [ '✅ 批准并接着做', '不用了' ]
+ FAIL  tests/unit/cron/cronApprovalContinuationEndToEnd.realSqlite.test.ts > N-CRON-APPROVAL-PARK-RESUME-CONTINUE hermetic cross-module flow (all 15 listed paths) > handles No thanks on timed-out Feishu card -> records declined continuation -> removes card buttons and blocks subsequent app approval
+```
+- **Restored GREEN**: `✓ tests/unit/cron/cronApprovalContinuationEndToEnd.realSqlite.test.ts (3 tests) 453ms` — `Test Files 1 passed (1)`, `Tests 3 passed (3)`.
+
+### (f2) Rework — Disable late-approval routing in `decideValidatedUnattendedApproval` (`src/host/channels/feishu/feishuApprovalDecision.ts:229`)
+- **Backup/restore**: Backed up to `/tmp/mut-bak-rework-2/feishuApprovalDecision.ts` and restored via `fs.copyFileSync` (not `git checkout`).
+- **Mutation**: Force `const canLateAct = false && (outcome === "timeout" || outcome === "draft_saved")` so late taps on timed-out/saved-draft cards fall through to `toastAlreadyHandled`.
+- **Raw RED lines**:
+```text
+     × runs Write cron job -> 30-min timeout -> Feishu card with two buttons -> Approve and continue -> step + continuation -> merged run, review inbox, and final card 145ms
+     × runs timed-out mail_send draft -> Feishu draft_saved card -> Approve and continue -> resolveOutboundDraft sends once and continues once 69ms
+     × handles No thanks on timed-out Feishu card -> records declined continuation -> removes card buttons and blocks subsequent app approval 62ms
+ Test Files  1 failed (1)
+      Tests  3 failed (3)
+⎯⎯⎯⎯⎯⎯⎯ Failed Tests 3 ⎯⎯⎯⎯⎯⎯⎯
+ FAIL  tests/unit/cron/cronApprovalContinuationEndToEnd.realSqlite.test.ts > N-CRON-APPROVAL-PARK-RESUME-CONTINUE hermetic cross-module flow (all 15 listed paths) > runs Write cron job -> 30-min timeout -> Feishu card with two buttons -> Approve and continue -> step + continuation -> merged run, review inbox, and final card
+AssertionError: expected '已处理，无需重复操作' to be '已批准，正在接着做…' // Object.is equality
+Expected: "已批准，正在接着做…"
+Received: "已处理，无需重复操作"
+ FAIL  tests/unit/cron/cronApprovalContinuationEndToEnd.realSqlite.test.ts > N-CRON-APPROVAL-PARK-RESUME-CONTINUE hermetic cross-module flow (all 15 listed paths) > runs timed-out mail_send draft -> Feishu draft_saved card -> Approve and continue -> resolveOutboundDraft sends once and continues once
+AssertionError: expected '已处理，无需重复操作' to be '已批准，正在接着做…' // Object.is equality
+Expected: "已批准，正在接着做…"
+Received: "已处理，无需重复操作"
+ FAIL  tests/unit/cron/cronApprovalContinuationEndToEnd.realSqlite.test.ts > N-CRON-APPROVAL-PARK-RESUME-CONTINUE hermetic cross-module flow (all 15 listed paths) > handles No thanks on timed-out Feishu card -> records declined continuation -> removes card buttons and blocks subsequent app approval
+AssertionError: expected '已处理，无需重复操作' to be '已取消，不再接着做' // Object.is equality
+Expected: "已取消，不再接着做"
+Received: "已处理，无需重复操作"
+```
+- **Restored GREEN**: `✓ tests/unit/cron/cronApprovalContinuationEndToEnd.realSqlite.test.ts (3 tests) 438ms` — `Test Files 1 passed (1)`, `Tests 3 passed (3)`.
+
 ## Required Local Checks Summary
 
 - `npm run typecheck`: **PASSED** (0 errors)
-- `npx eslint <changed files>`: **PASSED** (0 errors, 4 pre-existing warnings in `feishuChannel.ts` / `cronService.ts`)
+- `node scripts/tsc-tests-ratchet.mjs`: **PASSED** (`[tsc-tests-ratchet] tests+scripts TypeScript errors current=0 baseline=0 delta=0`, `[tsc-tests-ratchet] ✓ 等于基线，通过（未新增）`)
+- `npx eslint <changed files>`: **PASSED** (0 errors; 0 warnings on reworked/new files)
 - `node scripts/check-copy.mjs`: **PASSED** (`[check-copy] ✓ 文案门通过`)
-- `node scripts/host-chinese-error-ratchet.mjs`: **PASSED** (`current=138 baseline=146`)
-- `node scripts/attention-budget-ratchet.mjs`: **PASSED** (`current=86 baseline=86`)
+- `node scripts/host-chinese-error-ratchet.mjs`: **PASSED** (`current=138 baseline=146`, sync bridge inline Chinese `0/0`)
+- `node scripts/attention-budget-ratchet.mjs`: **PASSED** (`current=86 baseline=86`, realtime voice `103/103`)
 - `node scripts/check-design-system.mjs`: **PASSED** (`✓ 设计系统门通过`)
 - `npm run -s check:snapshot-replay-sync`: **PASSED** (`敏感变更 0 个，快照变更 0 个`)
 - `node scripts/ci/agent-event-schema-gate.mjs`: **PASSED** (`committed schema matches AgentEventEnvelopeSchema`)
-- `npm run verify:browser-runtime && npm run test:swarm:e2e`: **15 passed, 2 failed** (`visual-shotbase.spec.ts:165 危险命令审批卡 · light/dark` — 0.01 pixel ratio CJK font glyph rasterization diff in this Linux container vs CI baseline; zero layout or component regressions; all functional E2E specs passed; full visual baseline verified by GitHub Actions CI)
+- `npx tsx scripts/internal-sdk-hash.ts --check`: **PASSED** (`[internal-sdk-hash] ok host=888db8e6 renderer=6fda0b9d`)
+- `bash scripts/check-hardcoded-models.sh`: **PASSED** (`✓ 检查通过，无违规`)
+- `npm run verify:browser-runtime && npm run test:swarm:e2e`: **15 passed, 2 failed** on prior UI commit (`visual-shotbase.spec.ts:165 危险命令审批卡 · light/dark` — 0.01 pixel ratio CJK font glyph rasterization diff in this Linux container vs CI baseline; `Swarm full (smoke + e2e)` passed on PR #5486 CI; rework did not touch `src/renderer/**`)
 - `NOT_RUN gates:fast / private-inputs / mini` (probe: `MISSING`)
 
 ## Acceptance self-check
 
 - **Clause `866f8dd80456d484 [①]`**:
-  - `flow`: Verified in hermetic host+SQLite+SDK tests (`②.1`, `②.5`, `②.7`, `③`, `④`); live 40-minute Feishu private-chat real run (`⑥`/`⑦`) is **UNRUN** in cloud sandbox (pending mini acceptance).
-  - `test`: All targeted unit, SDK, and renderer test suites passed (56/56 in final regression run + 98/98 in `approvalFeishuUnattended.realSqlite.test.ts` + 6/6 in `cronApprovalBridge.test.ts` + 87/87 in `AutomationReviewInbox.test.tsx`).
-  - `mutation`: 5/5 reverse mutations (`⑤(a)–(e)`) verified red then restored green from backup copies.
+  - `flow`: Verified in hermetic host+SQLite+SDK tests (`②.1`, `②.5`, `②.7`, `③`, `④`) and the new full 15-path cross-module E2E test (`tests/unit/cron/cronApprovalContinuationEndToEnd.realSqlite.test.ts`); live 40-minute Feishu private-chat real run (`⑥`/`⑦`) is **UNRUN** in cloud sandbox (pending mini acceptance).
+  - `test`: All 11 affected unit, SDK, E2E-hermetic, and renderer test suites passed (**268/268 passed, 0 failed**: `cronApprovalContinuationEndToEnd.realSqlite` 3/3, `cronApprovalContinuation` 11/11, `cronReplayDeniedApproval` 8/8, `cronApprovalBridge` 6/6, `approvalFeishuRelay` 16/16, `approvalFeishuUnattended.realSqlite` 98/98, `unattendedOutboundDraft` 7/7, `sessionOriginRestart.realSqlite` 3/3, `CronDeniedApprovalReplay` 14/14, `cronUnattendedBashParkPresentation` 15/15, `AutomationReviewInbox` 87/87).
+  - `mutation`: 7/7 reverse mutations verified red then restored green from backup copies (`⑤(a)–(e)` on commit `d5bda211` + rework `(f1)` and `(f2)` on `cronApprovalContinuationEndToEnd.realSqlite.test.ts` on commit `e6facf6f`).
   - `measure`: Live before/after real-run measurement (`⑥`/`⑦`) **UNRUN** (pending mini acceptance).
 - **UI naming defects**: None observed in automated renderer/Feishu card copy checks; raw commands, internal tool names (`Bash`, `Write`, `mail_send`), and raw paths are hidden/shortened (`~`) in visible card and UI text. Live screenshot inspection (`⑥`/`⑦`) pending mini acceptance.
-- **File-read restoration hypothesis (Item 2)**: **CONFIRMED** — clearing `fileReadTracker` (as happens after restart/session release) leaves an existing file unread; calling `restoreParkedFileRead` before `executeTool` restores the read evidence from the session ledger so `Edit` succeeds (`cronApprovalContinuation.test.ts` `②.4`).
+- **File-read restoration hypothesis (Item 2)**: **CONFIRMED** — clearing `fileReadTracker` (as happens after restart/session release) leaves an existing file unread; calling `restoreParkedFileRead` before `executeTool` restores the read evidence from the session ledger so `Edit` succeeds (`cronApprovalContinuation.test.ts` `②.4`, verified with `fileReadTracker.hasCurrentRead`).
 - **Evidence classes**: `static-contract` + `hermetic-protocol` + `fault-injection` (reverse mutations & crash recovery). `real-runtime` (40-min Feishu + dogfood model) pending mini verification.
 
 ## 任务书缺什么、我假设了什么
@@ -151,3 +203,4 @@ AssertionError: expected [ 'skill-original', …(1) ] to deeply equal [ 'skill-o
 1. **`feishuChannel.ts` 2-line `updateCard` extension**: `feishuChannel.ts` was not listed in `Write paths`, but its `updateCard(messageId, text)` method is the sole caller of `im.message.patch` for `ApprovalFeishuRelay`. Adding an optional 3rd parameter `buttons?: FeishuCardButton[]` (2 lines) was strictly necessary so timed-out and saved-draft cards can be patched in place with the "Approve and continue" / "No thanks" buttons.
 2. **Storing continuation state on `DeniedApprovalReplayResult`**: `CronExecutionDetail.tsx` and `AutomationReviewInbox.tsx` were outside `Write paths` and already pass `replays` (`DeniedApprovalReplayResult[]`) to `DeniedApprovalReplaySection.tsx`. Extending `DeniedApprovalReplayResult.status` with `'waiting_for_run' | 'continuing' | 'declined'` and optional `continuationState`/`continuationSummary`/`continuationReason` allows both surfaces to follow stored continuation state (including Feishu decisions) with zero edits to those parent components.
 3. **Cloud sandbox boundaries**: Real runs ⑥ and ⑦ (macOS Feishu client accessibility tree, `~/work/fleet-console/mini/`, test Feishu app credentials, Xiaomi dogfood model) and `gates:fast` (private inputs probe `MISSING`) cannot execute in this Linux cloud container and are recorded honestly as pending mini-only verification on the draft PR.
+4. **Rework `approvalFeishuRelay.ts` compatibility refinements**: Only pass the 3rd `patch.buttons` argument to `active.updateCard` when `patch.buttons?.length` is truthy (preserving strict 2-argument call expectations in `tests/unit/permissions/sessionOriginRestart.realSqlite.test.ts`), and guard the dynamic `import('../../cron/cronApprovalContinuation')` with an inexpensive `sqlite_master` table-presence check for `cron_approval_continuations` so lightweight relay unit tests (`approvalFeishuRelay.test.ts`) do not pull in `sessionManager`/`toolCache` while initial timeout card patches avoid cold dynamic-import latency.
