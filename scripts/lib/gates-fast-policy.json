@@ -295,10 +295,28 @@
       "id": "axe-e2e-wiring",
       "paths": [
         "tests/e2e/*.spec.ts",
+        "tests/e2e/**/*.spec.ts",
         "tests/e2e/fixtures/axeTest.ts"
       ],
       "files": [
         "tests/scripts/a11yAxeRatchet.test.ts"
+      ]
+    },
+    {
+      "id": "e2e-spec-routing",
+      "paths": [
+        "tests/*.spec.ts",
+        "tests/**/*.spec.ts",
+        "tests/e2e/e2e-spec-manifest.json",
+        "scripts/ci/check-e2e-spec-routing.mjs",
+        "tests/e2e/playwright.*.config.ts",
+        "tests/*.playwright.config.ts",
+        "playwright.config.ts",
+        "package.json",
+        ".github/workflows/*.yml"
+      ],
+      "files": [
+        "tests/scripts/checkE2eSpecRouting.test.ts"
       ]
     },
     {
@@ -496,6 +514,7 @@
     "package-typechecks": 45000,
     "tests-typecheck": 45000,
     "shared-host-boundary": 20000,
-    "user-visible-leak": 20000
+    "user-visible-leak": 20000,
+    "e2e-spec-routing": 10000
   }
 }

@@ -3,7 +3,6 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
-  readdirSync,
   rmSync,
   writeFileSync,
 } from 'node:fs';
@@ -182,16 +181,38 @@ describe('a11y-axe-ratchet', () => {
 });
 
 describe('axe e2e wiring', () => {
-  it('当前全部 51 个 spec 走自动 fixture，配置统一挂聚合 reporter', () => {
-    const specFiles = readdirSync('tests/e2e')
-      .filter((file) => file.endsWith('.spec.ts'))
+  it('按 e2e-spec-manifest 递归校验全部 tests/e2e/**/*.spec.ts 走自动 fixture（允许增容、防回退），配置统一挂聚合 reporter', () => {
+    const manifest = JSON.parse(readFileSync('tests/e2e/e2e-spec-manifest.json', 'utf8')) as {
+      ratchets: { minAxeCoveredE2eSpecs: number; maxAxeExemptE2eSpecs: number };
+      specs: Array<{ path: string; bucket: string; axeExempt?: boolean }>;
+    };
+    const routingScript = resolve('scripts/ci/check-e2e-spec-routing.mjs');
+    const routingResult = spawnSync(process.execPath, [routingScript, '--json'], { encoding: 'utf8' });
+    expect(routingResult.status, routingResult.stderr || routingResult.stdout).toBe(0);
+    const parsed = JSON.parse(routingResult.stdout) as {
+      ok: boolean;
+      summary: {
+        e2eSpecs: number;
+        axeCoveredE2eSpecs: number;
+        axeExemptE2eSpecs: number;
+      };
+    };
+    expect(parsed.ok).toBe(true);
+    expect(parsed.summary.axeCoveredE2eSpecs).toBeGreaterThanOrEqual(manifest.ratchets.minAxeCoveredE2eSpecs);
+    expect(parsed.summary.axeExemptE2eSpecs).toBeLessThanOrEqual(manifest.ratchets.maxAxeExemptE2eSpecs);
+    expect(parsed.summary.axeCoveredE2eSpecs + parsed.summary.axeExemptE2eSpecs).toBe(parsed.summary.e2eSpecs);
+
+    // 抽样交叉核实 manifest 内所有非豁免 tests/e2e spec 确实引入 fixtures/axeTest
+    const nonExemptE2eSpecs = manifest.specs
+      .filter((entry) => entry.path.startsWith('tests/e2e/') && !entry.axeExempt)
+      .map((entry) => entry.path)
       .sort();
-    expect(specFiles).toHaveLength(51);
-    for (const file of specFiles) {
-      const source = readFileSync(join('tests/e2e', file), 'utf8');
-      expect(source, file).toContain("from './fixtures/axeTest'");
-      expect(source, file).not.toContain("from '@playwright/test'");
-      expect(source, file).not.toContain('new AxeBuilder');
+    expect(nonExemptE2eSpecs.length).toBe(parsed.summary.axeCoveredE2eSpecs);
+    for (const specPath of nonExemptE2eSpecs) {
+      const source = readFileSync(specPath, 'utf8');
+      expect(source, specPath).toMatch(/import\s*\{[^}]*\btest\b[^}]*\}\s*from\s*['"](?:\.\.?\/)+fixtures\/axeTest['"]/s);
+      expect(source, specPath).not.toMatch(/from\s*['"]@?playwright\/test['"]/);
+      expect(source, specPath).not.toContain('new AxeBuilder');
     }
 
     for (const config of [

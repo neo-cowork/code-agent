@@ -1,0 +1,712 @@
+{
+  "schemaVersion": 1,
+  "description": "Single source of truth for every tracked tests/**/*.spec.ts file. Verified by scripts/ci/check-e2e-spec-routing.mjs.",
+  "wave1Note": "Wave 1 new E2E specs (e.g. geometry-guard.spec.ts, permission-allowlist.spec.ts, notification-triage.spec.ts, schedule-confirm-footer.spec.ts) only need 1 entry each in `specs` (bucket `pr-required`, plus wired into package.json test:swarm:e2e when ciStatus is `wired`) to pass this gate.",
+  "ratchets": {
+    "maxQuarantineCount": 5,
+    "maxDeprecatedCount": 5,
+    "maxAxeExemptE2eSpecs": 1,
+    "minAxeCoveredE2eSpecs": 51,
+    "minWiredCiSpecs": 6
+  },
+  "legacyUnwiredBaseline": [
+    "tests/channels/channelMessage.spec.ts",
+    "tests/design-custom-image-model.spec.ts",
+    "tests/design-undo-redo.spec.ts",
+    "tests/e2e/app.spec.ts",
+    "tests/e2e/approval-command-card.spec.ts",
+    "tests/e2e/approval-compact-action-summary.spec.ts",
+    "tests/e2e/capability-productization.spec.ts",
+    "tests/e2e/chat-return-blank-log.spec.ts",
+    "tests/e2e/chat-short-content-top-align.spec.ts",
+    "tests/e2e/composer-plus-submenu-narrow.spec.ts",
+    "tests/e2e/composer-popover-short-viewport.spec.ts",
+    "tests/e2e/composer-shift-enter.spec.ts",
+    "tests/e2e/cronBudgetEditorFields.spec.ts",
+    "tests/e2e/cronDetailHeaderScroll.spec.ts",
+    "tests/e2e/cronEditorFooterVisible.spec.ts",
+    "tests/e2e/cronGeometry/featuredHeader.spec.ts",
+    "tests/e2e/cross-tab-same-session-live-turn.spec.ts",
+    "tests/e2e/delete-consequence-names.spec.ts",
+    "tests/e2e/design-canvas-interactions.spec.ts",
+    "tests/e2e/first-turn-feedback.spec.ts",
+    "tests/e2e/folder-pdf-attachment.spec.ts",
+    "tests/e2e/foreign-run-card-mirror.spec.ts",
+    "tests/e2e/geometry-sensor.regressions.spec.ts",
+    "tests/e2e/goal-mode.spec.ts",
+    "tests/e2e/httpreq-connector-card.spec.ts",
+    "tests/e2e/mcp-app-sandbox-isolation.spec.ts",
+    "tests/e2e/member-input.spec.ts",
+    "tests/e2e/model-settings-master-detail.spec.ts",
+    "tests/e2e/model-strategy-recommendation.spec.ts",
+    "tests/e2e/new-session.e2e.spec.ts",
+    "tests/e2e/recovery-matrix.spec.ts",
+    "tests/e2e/roles-tab-panel.spec.ts",
+    "tests/e2e/roles-tab-proactivity.spec.ts",
+    "tests/e2e/roles-tab-skill-history.spec.ts",
+    "tests/e2e/roles-tab-wake-proposal.spec.ts",
+    "tests/e2e/run-lifecycle-stability.spec.ts",
+    "tests/e2e/secondary-pages-layout.spec.ts",
+    "tests/e2e/settings-ia-folding.spec.ts",
+    "tests/e2e/slash-commands.spec.ts",
+    "tests/e2e/stream-resume.spec.ts",
+    "tests/e2e/streaming-ux.spec.ts",
+    "tests/e2e/swarm-discussion-stream.spec.ts",
+    "tests/e2e/task-panel-session-tasks.spec.ts",
+    "tests/e2e/tool-group-header-alignment.spec.ts",
+    "tests/e2e/turn-rail.spec.ts",
+    "tests/e2e/voice-prevgen-cut.spec.ts",
+    "tests/e2e/voice-projection.spec.ts",
+    "tests/e2e/voice-ux-display.spec.ts",
+    "tests/e2e/welcome-card-draft.spec.ts",
+    "tests/share-link-panel-visual.spec.ts",
+    "tests/turn-feedback-why-visual.spec.ts",
+    "tests/ui.spec.ts",
+    "tests/wake-rationale-visual.spec.ts"
+  ],
+  "buckets": [
+    "pr-required",
+    "pr-ui-tiered",
+    "pr-local-model",
+    "realrun-only",
+    "quarantine-fix",
+    "deprecated-delete"
+  ],
+  "specs": [
+    {
+      "path": "tests/e2e/swarm-chain.spec.ts",
+      "bucket": "pr-required",
+      "ciStatus": "wired",
+      "entry": {
+        "workflow": ".github/workflows/swarm-ci.yml",
+        "job": "full",
+        "npmScript": "test:swarm:e2e",
+        "config": "tests/e2e/playwright.e2e.config.ts"
+      },
+      "reason": "SwarmEvent backend-to-chat DOM end-to-end chain"
+    },
+    {
+      "path": "tests/e2e/chat-long-session-entry-wheel.spec.ts",
+      "bucket": "pr-required",
+      "ciStatus": "wired",
+      "entry": {
+        "workflow": ".github/workflows/swarm-ci.yml",
+        "job": "full",
+        "npmScript": "test:swarm:e2e",
+        "config": "tests/e2e/playwright.e2e.config.ts"
+      },
+      "reason": "Long session skeleton entry wheel scroll-up preservation"
+    },
+    {
+      "path": "tests/e2e/visual-shotbase.spec.ts",
+      "bucket": "pr-required",
+      "ciStatus": "wired",
+      "entry": {
+        "workflow": ".github/workflows/swarm-ci.yml",
+        "job": "full",
+        "npmScript": "test:swarm:e2e",
+        "config": "tests/e2e/playwright.e2e.config.ts"
+      },
+      "reason": "Linux/Chromium light+dark approval card pixel baseline"
+    },
+    {
+      "path": "tests/e2e/app.spec.ts",
+      "bucket": "pr-required",
+      "ciStatus": "planned",
+      "entry": {
+        "targetWorkflow": ".github/workflows/swarm-ci.yml",
+        "config": "tests/e2e/playwright.e2e.config.ts"
+      },
+      "reason": "F18 app shell mount, session switching, account and capability hub reachability"
+    },
+    {
+      "path": "tests/e2e/new-session.e2e.spec.ts",
+      "bucket": "pr-required",
+      "ciStatus": "planned",
+      "entry": {
+        "targetWorkflow": ".github/workflows/swarm-ci.yml",
+        "npmScript": "test:e2e:new-session",
+        "config": "tests/e2e/playwright.e2e.config.ts"
+      },
+      "reason": "New session creation, title persistence, and sidebar SSE sync"
+    },
+    {
+      "path": "tests/e2e/folder-pdf-attachment.spec.ts",
+      "bucket": "pr-required",
+      "ciStatus": "planned",
+      "entry": {
+        "targetWorkflow": ".github/workflows/swarm-ci.yml",
+        "npmScript": "test:l1:e2e",
+        "config": "tests/e2e/playwright.e2e.config.ts"
+      },
+      "reason": "Folder mixed-media PDF attachment extraction and inspection flow"
+    },
+    {
+      "path": "tests/e2e/approval-command-card.spec.ts",
+      "bucket": "pr-required",
+      "ciStatus": "planned",
+      "entry": {
+        "targetWorkflow": ".github/workflows/swarm-ci.yml",
+        "config": "tests/e2e/playwright.e2e.config.ts"
+      },
+      "reason": "F05/F06 command approval card expansion and spawn_agent approval display"
+    },
+    {
+      "path": "tests/e2e/approval-compact-action-summary.spec.ts",
+      "bucket": "pr-required",
+      "ciStatus": "planned",
+      "entry": {
+        "targetWorkflow": ".github/workflows/swarm-ci.yml",
+        "config": "tests/e2e/playwright.e2e.config.ts"
+      },
+      "reason": "Collapsed multi-approval compact summary contract"
+    },
+    {
+      "path": "tests/e2e/delete-consequence-names.spec.ts",
+      "bucket": "pr-required",
+      "ciStatus": "planned",
+      "entry": {
+        "targetWorkflow": ".github/workflows/swarm-ci.yml",
+        "config": "tests/e2e/playwright.e2e.config.ts"
+      },
+      "reason": "Delete command consequence names and home-path redaction (zh/en)"
+    },
+    {
+      "path": "tests/e2e/mcp-app-sandbox-isolation.spec.ts",
+      "bucket": "pr-required",
+      "ciStatus": "planned",
+      "entry": {
+        "targetWorkflow": ".github/workflows/swarm-ci.yml",
+        "config": "tests/e2e/playwright.e2e.config.ts"
+      },
+      "reason": "Security redline: hostile MCP App sandbox iframe isolation probes"
+    },
+    {
+      "path": "tests/e2e/run-lifecycle-stability.spec.ts",
+      "bucket": "pr-required",
+      "ciStatus": "planned",
+      "entry": {
+        "targetWorkflow": ".github/workflows/swarm-ci.yml",
+        "config": "tests/e2e/playwright.e2e.config.ts"
+      },
+      "reason": "F09 RunRegistry multi-session isolation and cancel 409 contract"
+    },
+    {
+      "path": "tests/e2e/streaming-ux.spec.ts",
+      "bucket": "pr-required",
+      "ciStatus": "planned",
+      "entry": {
+        "targetWorkflow": ".github/workflows/swarm-ci.yml",
+        "config": "tests/e2e/playwright.e2e.config.ts"
+      },
+      "reason": "Batched stream_chunk delivery through global SSE"
+    },
+    {
+      "path": "tests/e2e/geometry-sensor.regressions.spec.ts",
+      "bucket": "pr-required",
+      "ciStatus": "planned",
+      "entry": {
+        "targetWorkflow": ".github/workflows/swarm-ci.yml",
+        "npmScript": "test:e2e:geometry",
+        "config": "tests/e2e/playwright.geometry.config.ts"
+      },
+      "reason": "Geometry sensor self-test for sticky-header and right-overhang regressions"
+    },
+    {
+      "path": "tests/e2e/design-canvas-conversational.e2e.spec.ts",
+      "bucket": "pr-ui-tiered",
+      "ciStatus": "wired",
+      "entry": {
+        "workflow": ".github/workflows/swarm-ci.yml",
+        "job": "full",
+        "npmScript": "test:swarm:e2e",
+        "config": "tests/e2e/playwright.e2e.config.ts"
+      },
+      "domain": "workbench/design",
+      "reason": "Chat entry to design canvas tab and Konva rendering"
+    },
+    {
+      "path": "tests/e2e/workbench-overview-preview-first.spec.ts",
+      "bucket": "pr-ui-tiered",
+      "ciStatus": "wired",
+      "entry": {
+        "workflow": ".github/workflows/swarm-ci.yml",
+        "job": "full",
+        "npmScript": "test:swarm:e2e",
+        "config": "tests/e2e/playwright.e2e.config.ts"
+      },
+      "domain": "workbench/preview",
+      "reason": "Workbench preview-first layout and dynamic checklist recovery"
+    },
+    {
+      "path": "tests/e2e/chat-return-blank-log.spec.ts",
+      "bucket": "pr-ui-tiered",
+      "ciStatus": "planned",
+      "entry": {
+        "targetWorkflow": ".github/workflows/swarm-ci.yml",
+        "config": "tests/e2e/playwright.e2e.config.ts"
+      },
+      "domain": "chat/scroll",
+      "reason": "F16 returning to long session does not render blank log"
+    },
+    {
+      "path": "tests/e2e/chat-short-content-top-align.spec.ts",
+      "bucket": "pr-ui-tiered",
+      "ciStatus": "planned",
+      "entry": {
+        "targetWorkflow": ".github/workflows/swarm-ci.yml",
+        "config": "tests/e2e/playwright.e2e.config.ts"
+      },
+      "domain": "chat/scroll",
+      "reason": "Short content top alignment and streaming bottom-follow"
+    },
+    {
+      "path": "tests/e2e/composer-plus-submenu-narrow.spec.ts",
+      "bucket": "pr-ui-tiered",
+      "ciStatus": "planned",
+      "entry": {
+        "targetWorkflow": ".github/workflows/swarm-ci.yml",
+        "config": "tests/e2e/playwright.e2e.config.ts"
+      },
+      "domain": "chat/composer",
+      "reason": "390x844 narrow viewport composer plus submenu geometry"
+    },
+    {
+      "path": "tests/e2e/composer-popover-short-viewport.spec.ts",
+      "bucket": "pr-ui-tiered",
+      "ciStatus": "planned",
+      "entry": {
+        "targetWorkflow": ".github/workflows/swarm-ci.yml",
+        "config": "tests/e2e/playwright.e2e.config.ts"
+      },
+      "domain": "chat/composer",
+      "reason": "900x500 short viewport composer popover bounds and hit-testing"
+    },
+    {
+      "path": "tests/e2e/composer-shift-enter.spec.ts",
+      "bucket": "pr-ui-tiered",
+      "ciStatus": "planned",
+      "entry": {
+        "targetWorkflow": ".github/workflows/swarm-ci.yml",
+        "config": "tests/e2e/playwright.e2e.config.ts"
+      },
+      "domain": "chat/composer",
+      "reason": "Contenteditable Shift+Enter newline caret geometry"
+    },
+    {
+      "path": "tests/e2e/welcome-card-draft.spec.ts",
+      "bucket": "pr-ui-tiered",
+      "ciStatus": "planned",
+      "entry": {
+        "targetWorkflow": ".github/workflows/swarm-ci.yml",
+        "config": "tests/e2e/playwright.e2e.config.ts"
+      },
+      "domain": "chat/composer",
+      "reason": "Welcome sample cards draft preservation without accidental send"
+    },
+    {
+      "path": "tests/e2e/first-turn-feedback.spec.ts",
+      "bucket": "pr-ui-tiered",
+      "ciStatus": "planned",
+      "entry": {
+        "targetWorkflow": ".github/workflows/swarm-ci.yml",
+        "config": "tests/e2e/playwright.e2e.config.ts"
+      },
+      "domain": "chat/runtime",
+      "reason": "Queued to running to first-token event progression"
+    },
+    {
+      "path": "tests/e2e/httpreq-connector-card.spec.ts",
+      "bucket": "pr-ui-tiered",
+      "ciStatus": "planned",
+      "entry": {
+        "targetWorkflow": ".github/workflows/swarm-ci.yml",
+        "config": "tests/e2e/playwright.e2e.config.ts"
+      },
+      "domain": "permissions/connectors",
+      "reason": "Connector HTTP request approval card identity and privacy copy (zh/en)"
+    },
+    {
+      "path": "tests/e2e/cronBudgetEditorFields.spec.ts",
+      "bucket": "pr-ui-tiered",
+      "ciStatus": "planned",
+      "entry": {
+        "targetWorkflow": ".github/workflows/swarm-ci.yml",
+        "config": "tests/e2e/playwright.e2e.config.ts"
+      },
+      "domain": "cron/automation",
+      "reason": "Cron budget and max-runs two-column field alignment and validation"
+    },
+    {
+      "path": "tests/e2e/cronDetailHeaderScroll.spec.ts",
+      "bucket": "pr-ui-tiered",
+      "ciStatus": "planned",
+      "entry": {
+        "targetWorkflow": ".github/workflows/swarm-ci.yml",
+        "config": "tests/e2e/playwright.e2e.config.ts"
+      },
+      "domain": "cron/automation",
+      "reason": "Cron detail tall header scrolling geometry"
+    },
+    {
+      "path": "tests/e2e/cronEditorFooterVisible.spec.ts",
+      "bucket": "pr-ui-tiered",
+      "ciStatus": "planned",
+      "entry": {
+        "targetWorkflow": ".github/workflows/swarm-ci.yml",
+        "config": "tests/e2e/playwright.e2e.config.ts"
+      },
+      "domain": "cron/automation",
+      "reason": "F15 cron editor footer visibility across viewport heights"
+    },
+    {
+      "path": "tests/e2e/secondary-pages-layout.spec.ts",
+      "bucket": "pr-ui-tiered",
+      "ciStatus": "planned",
+      "entry": {
+        "targetWorkflow": ".github/workflows/swarm-ci.yml",
+        "config": "tests/e2e/playwright.e2e.config.ts"
+      },
+      "domain": "layout/navigation",
+      "reason": "Secondary pages inline layout without covering sidebar"
+    },
+    {
+      "path": "tests/e2e/settings-ia-folding.spec.ts",
+      "bucket": "pr-ui-tiered",
+      "ciStatus": "planned",
+      "entry": {
+        "targetWorkflow": ".github/workflows/swarm-ci.yml",
+        "config": "tests/e2e/playwright.e2e.config.ts"
+      },
+      "domain": "settings",
+      "reason": "F17 settings sidebar 5 groups and advanced section folding"
+    },
+    {
+      "path": "tests/e2e/model-settings-master-detail.spec.ts",
+      "bucket": "pr-ui-tiered",
+      "ciStatus": "planned",
+      "entry": {
+        "targetWorkflow": ".github/workflows/swarm-ci.yml",
+        "config": "tests/e2e/playwright.e2e.config.ts"
+      },
+      "domain": "settings",
+      "reason": "Model settings master-detail layout and empty state"
+    },
+    {
+      "path": "tests/e2e/roles-tab-panel.spec.ts",
+      "bucket": "pr-ui-tiered",
+      "ciStatus": "planned",
+      "entry": {
+        "targetWorkflow": ".github/workflows/swarm-ci.yml",
+        "config": "tests/e2e/playwright.e2e.config.ts"
+      },
+      "domain": "roles/capability-hub",
+      "reason": "Roles tab expert cards and detail panel mounting"
+    },
+    {
+      "path": "tests/e2e/roles-tab-proactivity.spec.ts",
+      "bucket": "pr-ui-tiered",
+      "ciStatus": "planned",
+      "entry": {
+        "targetWorkflow": ".github/workflows/swarm-ci.yml",
+        "config": "tests/e2e/playwright.e2e.config.ts"
+      },
+      "domain": "roles/capability-hub",
+      "reason": "Role proactivity daily brief persistence"
+    },
+    {
+      "path": "tests/e2e/roles-tab-skill-history.spec.ts",
+      "bucket": "pr-ui-tiered",
+      "ciStatus": "planned",
+      "entry": {
+        "targetWorkflow": ".github/workflows/swarm-ci.yml",
+        "config": "tests/e2e/playwright.e2e.config.ts"
+      },
+      "domain": "roles/capability-hub",
+      "reason": "Role skill history diff and restore previous version"
+    },
+    {
+      "path": "tests/e2e/roles-tab-wake-proposal.spec.ts",
+      "bucket": "pr-ui-tiered",
+      "ciStatus": "planned",
+      "entry": {
+        "targetWorkflow": ".github/workflows/swarm-ci.yml",
+        "npmScript": "test:e2e:role-wake",
+        "config": "tests/e2e/playwright.wake-role.config.ts"
+      },
+      "domain": "roles/capability-hub",
+      "reason": "@role-wake proposal card creates new role draft"
+    },
+    {
+      "path": "tests/e2e/swarm-discussion-stream.spec.ts",
+      "bucket": "pr-ui-tiered",
+      "ciStatus": "planned",
+      "entry": {
+        "targetWorkflow": ".github/workflows/swarm-ci.yml",
+        "config": "tests/e2e/playwright.e2e.config.ts"
+      },
+      "domain": "swarm/background",
+      "reason": "Multi-agent discussion stream and decision point highlight"
+    },
+    {
+      "path": "tests/e2e/task-panel-session-tasks.spec.ts",
+      "bucket": "pr-ui-tiered",
+      "ciStatus": "planned",
+      "entry": {
+        "targetWorkflow": ".github/workflows/swarm-ci.yml",
+        "config": "tests/e2e/playwright.e2e.config.ts"
+      },
+      "domain": "swarm/background",
+      "reason": "F08 right-hand task panel rendering and status transitions"
+    },
+    {
+      "path": "tests/e2e/tool-group-header-alignment.spec.ts",
+      "bucket": "pr-ui-tiered",
+      "ciStatus": "planned",
+      "entry": {
+        "targetWorkflow": ".github/workflows/swarm-ci.yml",
+        "config": "tests/e2e/playwright.e2e.config.ts"
+      },
+      "domain": "chat/typography",
+      "reason": "ToolStepGroup status word and label font baseline alignment"
+    },
+    {
+      "path": "tests/e2e/voice-projection.spec.ts",
+      "bucket": "pr-ui-tiered",
+      "ciStatus": "planned",
+      "entry": {
+        "targetWorkflow": ".github/workflows/swarm-ci.yml",
+        "config": "tests/e2e/playwright.e2e.config.ts"
+      },
+      "domain": "voice",
+      "reason": "Voice message persistence, reload, and projectTurns deduplication"
+    },
+    {
+      "path": "tests/share-link-panel-visual.spec.ts",
+      "bucket": "pr-ui-tiered",
+      "ciStatus": "planned",
+      "entry": {
+        "targetWorkflow": ".github/workflows/swarm-ci.yml",
+        "config": "tests/share-link-panel.playwright.config.ts"
+      },
+      "domain": "component-visual-harness",
+      "reason": "Standalone visual harness for ShareLinkPanel"
+    },
+    {
+      "path": "tests/turn-feedback-why-visual.spec.ts",
+      "bucket": "pr-ui-tiered",
+      "ciStatus": "planned",
+      "entry": {
+        "targetWorkflow": ".github/workflows/swarm-ci.yml",
+        "config": "tests/turn-feedback-why.playwright.config.ts"
+      },
+      "domain": "component-visual-harness",
+      "reason": "Standalone visual harness for TurnFeedback why-popover"
+    },
+    {
+      "path": "tests/wake-rationale-visual.spec.ts",
+      "bucket": "pr-ui-tiered",
+      "ciStatus": "planned",
+      "entry": {
+        "targetWorkflow": ".github/workflows/swarm-ci.yml",
+        "config": "tests/wake-rationale.playwright.config.ts"
+      },
+      "domain": "component-visual-harness",
+      "reason": "Standalone visual harness for WakeRationale card"
+    },
+    {
+      "path": "tests/e2e/internal-plugin-lifecycle.spec.ts",
+      "bucket": "pr-local-model",
+      "ciStatus": "wired",
+      "entry": {
+        "workflow": ".github/workflows/eval-harness-gate.yml",
+        "job": "internal-plugin-lifecycle",
+        "npmScript": "test:e2e:internal-plugin",
+        "config": "tests/e2e/playwright.internal-plugin.config.ts"
+      },
+      "reason": "macOS seatbelt + Chrome free L4 internal plugin install/open/uninstall lifecycle"
+    },
+    {
+      "path": "tests/e2e/cross-tab-same-session-live-turn.spec.ts",
+      "bucket": "pr-local-model",
+      "ciStatus": "planned",
+      "envGuard": "CODE_AGENT_E2E_LOCAL_AGENT_MODEL=1",
+      "entry": {
+        "targetWorkflow": ".github/workflows/swarm-ci.yml",
+        "config": "tests/e2e/playwright.e2e.config.ts"
+      },
+      "reason": "Two-tab same-session approval sync with local deterministic mock model"
+    },
+    {
+      "path": "tests/e2e/foreign-run-card-mirror.spec.ts",
+      "bucket": "pr-local-model",
+      "ciStatus": "planned",
+      "envGuard": "CODE_AGENT_E2E_LOCAL_AGENT_MODEL=1",
+      "entry": {
+        "targetWorkflow": ".github/workflows/swarm-ci.yml",
+        "config": "tests/e2e/playwright.e2e.config.ts"
+      },
+      "reason": "External /api/run approval card mirroring without reload"
+    },
+    {
+      "path": "tests/e2e/member-input.spec.ts",
+      "bucket": "pr-local-model",
+      "ciStatus": "planned",
+      "envGuard": "CODE_AGENT_E2E_LOCAL_AGENT_MODEL=1",
+      "entry": {
+        "targetWorkflow": ".github/workflows/swarm-ci.yml",
+        "config": "tests/e2e/playwright.e2e.config.ts"
+      },
+      "reason": "Mid-run follow-up input injection into background subagent ledger"
+    },
+    {
+      "path": "tests/e2e/stream-resume.spec.ts",
+      "bucket": "pr-local-model",
+      "ciStatus": "planned",
+      "envGuard": "CODE_AGENT_E2E_LOCAL_AGENT_MODEL=1",
+      "entry": {
+        "targetWorkflow": ".github/workflows/swarm-ci.yml",
+        "config": "tests/e2e/playwright.e2e.config.ts"
+      },
+      "reason": "Single-process stream disconnect and resume verification"
+    },
+    {
+      "path": "tests/e2e/turn-rail.spec.ts",
+      "bucket": "pr-local-model",
+      "ciStatus": "planned",
+      "envGuard": "CODE_AGENT_E2E_LOCAL_AGENT_MODEL=1",
+      "entry": {
+        "targetWorkflow": ".github/workflows/swarm-ci.yml",
+        "config": "tests/e2e/playwright.e2e.config.ts"
+      },
+      "reason": "10-turn deterministic local model run verifying right-edge turn rail navigation"
+    },
+    {
+      "path": "tests/e2e/recovery-matrix.spec.ts",
+      "bucket": "pr-local-model",
+      "ciStatus": "planned",
+      "envGuard": "CODE_AGENT_E2E_RECOVERY_MATRIX=1 CODE_AGENT_E2E_LOCAL_AGENT_MODEL=1",
+      "entry": {
+        "targetWorkflow": ".github/workflows/swarm-ci.yml",
+        "npmScript": "test:e2e:recovery-matrix",
+        "config": "tests/e2e/playwright.recovery-matrix.config.ts"
+      },
+      "reason": "15-cell SIGKILL restart recovery matrix with self-managed webServer"
+    },
+    {
+      "path": "tests/e2e/goal-mode.spec.ts",
+      "bucket": "realrun-only",
+      "ciStatus": "opt-in",
+      "envGuard": "GOAL_E2E_API_KEY",
+      "entry": {
+        "npmScript": "test:e2e:goal-mode",
+        "config": "tests/e2e/playwright.system-chrome.config.ts"
+      },
+      "reason": "Requires live LLM API key (GOAL_E2E_API_KEY) and system Chrome for multi-turn /goal loop"
+    },
+    {
+      "path": "tests/e2e/slash-commands.spec.ts",
+      "bucket": "realrun-only",
+      "ciStatus": "opt-in",
+      "envGuard": "CMD_E2E_API_KEY",
+      "entry": {
+        "config": "tests/e2e/playwright.system-chrome.config.ts"
+      },
+      "reason": "Requires live LLM API key (CMD_E2E_API_KEY or ~/.code-agent/.env XIAOMI_API_KEY) for /schedule and /loop"
+    },
+    {
+      "path": "tests/e2e/design-canvas-interactions.spec.ts",
+      "bucket": "quarantine-fix",
+      "ciStatus": "quarantined",
+      "entry": {
+        "npmScript": "acceptance:design-canvas-browser",
+        "config": "tests/e2e/playwright.e2e.config.ts"
+      },
+      "brokenReason": "Stale selectors design-workspace and design-import-image-input no longer exist in src/ (replaced by design-canvas-tab)"
+    },
+    {
+      "path": "tests/e2e/model-strategy-recommendation.spec.ts",
+      "bucket": "quarantine-fix",
+      "ciStatus": "quarantined",
+      "entry": {
+        "npmScript": "test:e2e:model-strategy",
+        "config": "tests/e2e/playwright.system-chrome.config.ts"
+      },
+      "brokenReason": "Stale testid model-strategy-recommendation has 0 matches in src/ and hardcodes macOS Chrome CDP path"
+    },
+    {
+      "path": "tests/e2e/voice-ux-display.spec.ts",
+      "bucket": "quarantine-fix",
+      "ciStatus": "quarantined",
+      "entry": {
+        "config": "tests/e2e/playwright.e2e.config.ts"
+      },
+      "brokenReason": "openSettings() clicks unauthenticated missing button '用户菜单'; needs ControlOrMeta+Comma shortcut"
+    },
+    {
+      "path": "tests/e2e/voice-prevgen-cut.spec.ts",
+      "bucket": "quarantine-fix",
+      "ciStatus": "quarantined",
+      "entry": {
+        "config": "tests/e2e/playwright.e2e.config.ts"
+      },
+      "brokenReason": "openVoiceModelSettings() else-branch clicks missing button '用户菜单'; needs ControlOrMeta+Comma shortcut"
+    },
+    {
+      "path": "tests/e2e/cronGeometry/featuredHeader.spec.ts",
+      "bucket": "quarantine-fix",
+      "ciStatus": "quarantined",
+      "axeExempt": true,
+      "axeExemptReason": "Subdirectory spec still imports @playwright/test directly; tracked for Step 2.2 migration to ../fixtures/axeTest",
+      "entry": {
+        "config": "tests/e2e/playwright.e2e.config.ts"
+      },
+      "brokenReason": "Nested spec bypasses fixtures/axeTest and geometrySensor; migrate to ../fixtures/axeTest in Step 2.2"
+    },
+    {
+      "path": "tests/e2e/capability-productization.spec.ts",
+      "bucket": "deprecated-delete",
+      "ciStatus": "deprecated",
+      "entry": {
+        "config": "tests/e2e/playwright.e2e.config.ts"
+      },
+      "reason": "Early P2-1/P2-2 transitional spec superseded by app.spec.ts and roles-tab-panel.spec.ts; writes relative screenshots/capprod-*.png; 0 refs in repo"
+    },
+    {
+      "path": "tests/ui.spec.ts",
+      "bucket": "deprecated-delete",
+      "ciStatus": "deprecated",
+      "entry": {
+        "config": "playwright.config.ts"
+      },
+      "reason": "Legacy 2026-05 root spec targeting removed Terminal Noir UI; 0 refs in package.json/workflows"
+    },
+    {
+      "path": "tests/channels/channelMessage.spec.ts",
+      "bucket": "deprecated-delete",
+      "ciStatus": "deprecated",
+      "entry": {
+        "config": "playwright.config.ts"
+      },
+      "reason": "Legacy 2026-05 spec targeting removed textarea placeholder; 0 refs in package.json/workflows"
+    },
+    {
+      "path": "tests/design-custom-image-model.spec.ts",
+      "bucket": "deprecated-delete",
+      "ciStatus": "deprecated",
+      "entry": {
+        "config": "playwright.config.ts"
+      },
+      "reason": "Legacy 2026-06 root design spec; 0 refs in package.json/workflows"
+    },
+    {
+      "path": "tests/design-undo-redo.spec.ts",
+      "bucket": "deprecated-delete",
+      "ciStatus": "deprecated",
+      "entry": {
+        "config": "playwright.config.ts"
+      },
+      "reason": "Legacy 2026-06 root design spec; 0 refs in package.json/workflows"
+    }
+  ]
+}
