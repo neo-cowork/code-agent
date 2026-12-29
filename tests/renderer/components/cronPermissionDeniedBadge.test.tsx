@@ -487,6 +487,29 @@ describe('cloud permission-denied runs in CronExecutionList and CronExecutionDet
     expect(run.result).toMatchObject({ summary });
   });
 
+  it.each([
+    ['en', 'Processed 1,234 orders; date -u was user-denied.', 'Processed 1,234 orders'],
+    ['en', 'Report: https://example.org/items?id=5&sort=asc; date -u was user-denied.',
+      'Report: https://example.org/items?id=5&sort=asc'],
+    ['en', 'Summarized 5 handoff items but date -u was user-denied and did not run.', 'Summarized 5 handoff items'],
+    ['zh', '已整理 1,234 条记录，但执行 date -u 时收到 user-denied，命令未运行。', '已整理 1,234 条记录'],
+  ] as const)('preserves the exact result next to a denied command: %s %s', (language, summary, expected) => {
+    useAppStore.setState({ language });
+    const run = execution({
+      runsOn: 'cloud',
+      result: {
+        summary,
+        permissionDenied: { count: 1, steps: [{ tool: 'Bash', summary: 'Bash', reason: 'user' }] },
+      },
+    });
+    render(<CronExecutionDetail execution={run} runsOn="cloud" />);
+    const text = screen.getByTestId('cron-result-summary').textContent;
+    expect(text).toBe(language === 'zh'
+      ? `${expected}；标注当前时间的步骤已被拒绝，因此未执行。`
+      : `${expected}. The timestamp step was declined and did not run.`);
+    expect(run.result).toMatchObject({ summary });
+  });
+
   it('handles timeout and non-date raw commands without exposing raw commands or wire states', () => {
     useAppStore.setState({ language: 'zh' });
     const timeoutRun = execution({

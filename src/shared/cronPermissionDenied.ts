@@ -135,15 +135,22 @@ interface CloudDeniedSummaryCopy {
 
 // A marker identifies a run, not a specific command. Only name a step when
 // its own clause associates it directly with the denial.
-function deniedSubject(before: string, copy: CloudDeniedSummaryCopy): string {
+function splitDeniedStep(before: string, copy: CloudDeniedSummaryCopy) {
   const command = [...before.matchAll(COMMANDS)].at(-1);
   if (!command || !/^\s*(?:时收到|was|:|：)?\s*$/i.test(before.slice(command.index + command[0].length))) {
-    return copy.action;
+    return { subject: copy.action, kept: before };
   }
-  const prefix = before.slice(0, command.index).trim();
-  const subject = prefix.match(/^(.+?)(?:执行|\s+(?:using|via|with))$/i)?.[1]?.trim();
-  if (subject && !hasRawCommandOrWireState(subject)) return subject;
-  return TIMESTAMP_COMMAND_PATTERN.test(command[0]) ? copy.timestamp : copy.action;
+  // Keep any preceding result, including one in the same sentence.
+  const lead = before.slice(0, command.index);
+  const connector = [...lead.matchAll(/\bbut\b|但是?/gi)].at(-1);
+  const result = connector ? lead.slice(0, connector.index) : '';
+  const action = connector ? lead.slice(connector.index + connector[0].length) : lead;
+  const name = action.trim().match(/^(.+?)(?:执行|\s+(?:using|via|with))$/i)?.[1]?.trim();
+  if (name && !hasRawCommandOrWireState(name)) return { subject: name, kept: result };
+  return {
+    subject: TIMESTAMP_COMMAND_PATTERN.test(command[0]) ? copy.timestamp : copy.action,
+    kept: result + action.replace(/执行\s*$/, ''),
+  };
 }
 
 /**
@@ -170,19 +177,23 @@ export function formatCloudPermissionDeniedSummary(
     }
     const kept: string[] = [];
     let afterDenial = false;
-    for (const clause of line.split(/(?<=[，,；;。！？!?])\s*|(?<=\.)\s+/)) {
+    // Use zero-width boundaries. Punctuation and spaces in numbers, URLs and
+    // ordinary prose must survive exactly as received.
+    for (const clause of line.split(/(?<=[，,；;。！？!?])|(?<=\.)(?=\s)/)) {
       const denial = DENIAL_TOKEN.exec(clause);
+      let content = clause;
       if (denial) {
-        subjects.add(deniedSubject(clause.slice(0, denial.index), copy));
+        const { subject, kept: prefix } = splitDeniedStep(clause.slice(0, denial.index), copy);
+        subjects.add(subject);
+        const tail = clause.slice(denial.index + denial[0].length);
+        content = prefix + (isTrailingDenialStub(tail) ? '' : tail);
         afterDenial = true;
-        continue;
-      }
-      if (afterDenial && isTrailingDenialStub(clause)) continue;
+      } else if (afterDenial && isTrailingDenialStub(clause)) continue;
       // A different step may have succeeded. Hide command syntax, keep its result.
-      const safe = clause.replace(COMMANDS, copy.command).trim();
-      if (safe && !OTHER_WIRE_TOKEN.test(safe)) kept.push(safe);
+      const safe = content.replace(COMMANDS, copy.command);
+      if (!OTHER_WIRE_TOKEN.test(safe)) kept.push(safe);
     }
-    const cleaned = kept.join(' ').replace(/[；;，,\s]+$/g, '').trim();
+    const cleaned = kept.join('').replace(/[；;，,\s]+$/g, '');
     if (cleaned) keptLines.push(cleaned);
   }
   const subject = subjects.size === 1 ? [...subjects][0] : copy.action;
