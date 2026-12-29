@@ -28,6 +28,7 @@ import { resolveBashWorkingDirectory, resolveToolWriteTargets, type ResolveToolW
 import { getHomeDir, getUserConfigDir } from '../config/configPaths';
 import { resolveCanonicalRunPath } from '../runtime/runContext';
 import { lenientCommandWords, parseShellCommand } from './commandParse';
+import { isOwnRoleTaskLog } from './roleTaskAccess';
 import { materialReferenceId } from '../services/roleAssets/roleMaterialPaths';
 import { ROLE_ASSETS } from '../../shared/constants/memory';
 import { CONFIG_DIR_NEW } from '../../shared/constants/configDir';
@@ -733,7 +734,7 @@ export function evaluateToolSlotDataDirAccess(
   toolName: string,
   params: Record<string, unknown>,
   workingDirectory: string,
-  options: SlotDataDirGuardOptions & { writing?: boolean } = {},
+  options: SlotDataDirGuardOptions & { writing?: boolean; sessionId?: string } = {},
 ): SlotDataDirAccess {
   try {
     const ctx = buildGuardContext(options);
@@ -746,7 +747,8 @@ export function evaluateToolSlotDataDirAccess(
       }
     }
     for (const candidate of candidates) {
-      if (isRoleMaterialPath(candidate, options.currentDataDir ?? getUserConfigDir())) {
+      if (isRoleMaterialPath(candidate, options.currentDataDir ?? getUserConfigDir())
+        && !(toolName === 'Read' && isOwnRoleTaskLog(candidate, options.sessionId))) {
         return {
           allowed: false,
           reason: MATERIAL_PATH_DENIAL,

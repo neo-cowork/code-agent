@@ -13,7 +13,7 @@ import { BASH } from '../../../shared/constants';
 import { quote } from 'shell-quote';
 import { getLiteralCopyMoveOperands, parseShellCommand } from '../../security/commandParse';
 import { omittedRoleText } from '../../security/roleTextScope';
-import { createRoleTaskLog, roleTaskOwner, type RoleTaskOwner } from './roleTaskAccess';
+import { createRoleTaskLog, roleTaskOwner, type RoleTaskOwner } from '../../security/roleTaskAccess';
 import { getBackgroundTaskUiLanguage } from '../../config/backgroundTaskLocale';
 import type { HostUiLocale } from '../../config/hostUiLocale';
 import {

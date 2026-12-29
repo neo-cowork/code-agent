@@ -34,7 +34,7 @@ import {
   type TerminalSnapshot,
 } from '../../../services/terminal/terminalSessionManager';
 import { validateCommand } from '../../../security';
-import { mayReadRoleTask, roleTaskOwner, type RoleTaskOwner } from '../../shell/roleTaskAccess';
+import { mayReadRoleTask, roleTaskOwner, type RoleTaskOwner } from '../../../security/roleTaskAccess';
 
 const DEFAULT_TAIL_LINES = 100;
 const MAX_TAIL_LINES = 500;

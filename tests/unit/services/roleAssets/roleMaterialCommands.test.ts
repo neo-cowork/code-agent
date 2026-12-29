@@ -146,8 +146,11 @@ describe('commands an expert leaves running', () => {
     };
     await refused('before deletion', ask);
 
-    // The chat that started the work keeps all of it, and is not sent to a file it cannot open.
-    expect(own.started.text).not.toContain('<output-file>');
+    // The chat that started the work keeps all of it. An expert without the Process tool opens the log that the receipt names.
+    if (mode !== 'overdue') {
+      const log = /<output-file>(.+)<\/output-file>/.exec(own.started.text)![1]!;
+      expect((await ask(EXPERT, 'Read', { file_path: log })).text).toContain(`does not list dock ${PRIVATE_DOCK}`);
+    }
     expect((await ask(EXPERT, 'Process', { action: 'list' })).text).toContain(own.id.slice(0, 8));
     expect((await ask(EXPERT, 'Process', { action: 'poll', session_id: own.id, block: false })).ok).toBe(true);
     expect((await ask({ sessionId: 'harbor' }, 'Process', { action: 'log', session_id: own.id })).text).toContain(PRIVATE_DOCK);
@@ -165,6 +168,11 @@ describe('commands an expert leaves running', () => {
     const askAgain = await startApplication();
     await refused('after a restart', askAgain);
     expect((await askAgain(EXPERT, 'Process', { action: 'log', session_id: own.id })).text).toContain(`does not list dock ${PRIVATE_DOCK}`);
+    if (mode !== 'overdue') {
+      const log = /<output-file>(.+)<\/output-file>/.exec(own.started.text)![1]!;
+      expect((await askAgain(EXPERT, 'Read', { file_path: log })).text).toContain(`does not list dock ${PRIVATE_DOCK}`);
+      for (const [who, reader] of OTHERS) expect((await askAgain(reader, 'Read', { file_path: log })).all, who).not.toContain(PRIVATE_DOCK);
+    }
     if (mode === 'terminal') expect((await askAgain(quay, 'Process', { action: 'log', session_id: plain.id })).text).toContain(PUBLIC_DOCK);
   });
 
@@ -195,7 +203,7 @@ describe('commands an expert leaves running', () => {
     }
   });
 
-  it('keeps the saved logs out of reach of files tools and commands', { timeout: 120_000 }, async () => {
+  it('opens a saved log only for the expert that started the command', { timeout: 120_000 }, async () => {
     const ask = await startApplication();
     const own = await check(ask, EXPERT, PRIVATE_DOCK, 'background');
     const plain = await check(ask, CHAT, PUBLIC_DOCK, 'background');
@@ -206,9 +214,13 @@ describe('commands an expert leaves running', () => {
 
     const search = async (when: string) => {
       const quay = OTHERS[0]![1];
+      for (const [, reader] of OTHERS) expect((await ask(reader, 'Read', { file_path: log })).all, when).not.toContain(PRIVATE_DOCK);
+      expect((await ask(EXPERT, 'Read', { file_path: log })).text, when).toContain(`dock ${PRIVATE_DOCK}`);
       for (const reader of [quay, EXPERT]) {
         for (const [tool, params] of [
-          ['Read', { file_path: log }],
+          ['Read', { file_path: log.replace('.log', '.json') }],
+          ['Read', { file_path: logs }],
+          ['Write', { file_path: log, content: 'x' }],
           ['Grep', { pattern: PRIVATE_DOCK, path: logs }],
           ['ListDirectory', { path: logs }],
           ['Bash', { command: `cat '${log}'` }],

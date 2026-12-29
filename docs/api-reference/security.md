@@ -170,15 +170,16 @@ Files that a run leaves behind follow it too: `capability-candidates.json`, `sub
 are left. A persistent role here means an expert with its own asset directory. Ordinary helpers such as `explore` have a
 role name as well, and their records stay whole unless an expert started them.
 
-Work that outlives its call has an owner instead (`tools/shell/roleTaskAccess.ts`). A background command, a terminal
+Work that outlives its call has an owner instead (`security/roleTaskAccess.ts`). A background command, a terminal
 session or a right-rail terminal that an expert used belongs to the chat it ran in, and inside that chat to that expert.
 `Process`, `task_output`, `kill_shell` and the `terminal_*` tools list and open it for that chat only. Every other caller
 gets the answer for an unknown ID, also after the material was deleted and after a restart. The chat keeps the command,
-the output and the log. The logs lie in `role-task-logs/`, which file tools refuse, commands may not name and the
-command sandbox hides like the database. Ordinary work stays in `tasks/` and `pty/` and visible to every chat. The user's
-own panels and commands are not filtered. Two limits remain. While a command runs, the operating system shows its
-arguments to other programs of the same user. Where commands run without a sandbox, a recursive search of the data folder
-can reach these logs as it can reach the database.
+the output and the log. The logs lie in `role-task-logs/`. An expert can open the log of its own command there with
+`Read`, because its tool list may have `Bash` without `Process`. File tools refuse everything else in that folder,
+commands may not name it and the command sandbox hides it like the database. Ordinary work stays in `tasks/` and `pty/`
+and visible to every chat. The user's own panels and commands are not filtered. Two limits remain. While a command runs,
+the operating system shows its arguments to other programs of the same user. Where commands run without a sandbox, a
+recursive search of the data folder can reach these logs as it can reach the database.
 
 ---
 

@@ -1,8 +1,8 @@
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import { getUserConfigDir } from '../../config/configPaths';
-import { carriesRoleText, markRoleText, roleAtWork } from '../../security/roleTextScope';
-import { ROLE_ASSETS } from '../../../shared/constants';
+import { getUserConfigDir } from '../config/configPaths';
+import { carriesRoleText, markRoleText, roleAtWork } from './roleTextScope';
+import { ROLE_ASSETS } from '../../shared/constants';
 
 /**
  * Background commands and terminal sessions outlive the call that started them, and every chat can list them. One that
@@ -32,16 +32,11 @@ export function mayReadRoleTask(owner: RoleTaskOwner | undefined, sessionId: str
 
 const logBase = (id: string) => path.join(getUserConfigDir(), ROLE_ASSETS.TASK_LOGS_DIR, id);
 
-/** These logs lie in a folder that no file tool or command may open. The owner is kept beside each for later readers. */
+/** These logs lie in a folder that is closed to file tools and commands. The owner is kept beside each for later readers. */
 export function createRoleTaskLog(id: string, owner: RoleTaskOwner): string {
   mkdirSync(path.dirname(logBase(id)), { recursive: true });
   writeFileSync(`${logBase(id)}.json`, JSON.stringify(owner));
   return `${logBase(id)}.log`;
-}
-
-/** The line of a start receipt that names the log. An expert reads its own through Process instead. */
-export function outputFileLine(file: string | undefined): string {
-  return carriesRoleText() ? '' : `<output-file>${file}</output-file>\n`;
 }
 
 /** The log of work that is no longer in memory, for the chat that started it. */
@@ -52,4 +47,9 @@ export function findRoleTaskLog(id: string, sessionId: string | undefined): stri
   } catch {
     return undefined;
   }
+}
+
+/** The start receipt names the log. An expert that has no Process tool reads its output there. */
+export function isOwnRoleTaskLog(file: string, sessionId: string | undefined): boolean {
+  return findRoleTaskLog(path.basename(file, '.log'), sessionId) === file;
 }

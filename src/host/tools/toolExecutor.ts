@@ -1217,7 +1217,7 @@ export class ToolExecutor {
     const slotAccess: SlotDataDirAccess = isBashToolName(policyToolName)
       ? evaluateBashMemoryWrites({ definition: toolDef, params, workingDirectory: this.executionCwd })
       : evaluateToolSlotDataDirAccess(executionToolName, params, this.executionCwd, {
-        writing: toolDef.permissionLevel === 'write',
+        writing: toolDef.permissionLevel === 'write', sessionId: effectiveSessionId,
       });
     if (!slotAccess.allowed) {
       logger.warn('Blocked by slot data dir isolation', {

@@ -1,6 +1,6 @@
 import { getAllBackgroundTasks, getBackgroundTask, isTaskId } from '../../shell/backgroundTasks';
 import { getAllPtySessions, isPtySessionId } from '../../shell/ptyExecutor';
-import { mayReadRoleTask } from '../../shell/roleTaskAccess';
+import { mayReadRoleTask } from '../../../security/roleTaskAccess';
 
 /**
  * Background work as the chat that calls a tool may see it. The tools use these and not the unfiltered lists, which

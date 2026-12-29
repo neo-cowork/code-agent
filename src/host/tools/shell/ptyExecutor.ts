@@ -9,7 +9,7 @@ import * as path from 'path';
 import { v4 as uuidv4 } from 'uuid';
 import { getUserConfigDir } from '../../config/configPaths';
 import { BASH } from '../../../shared/constants';
-import { createRoleTaskLog, findRoleTaskLog, mayReadRoleTask, roleTaskOwner, type RoleTaskOwner } from './roleTaskAccess';
+import { createRoleTaskLog, findRoleTaskLog, mayReadRoleTask, roleTaskOwner, type RoleTaskOwner } from '../../security/roleTaskAccess';
 import { killProcessTree, resolveWindowsShell, WINDOWS_SHELL_ENCODING_PRELUDE, type KillableChild } from './platformShell';
 
 // ============================================================================
