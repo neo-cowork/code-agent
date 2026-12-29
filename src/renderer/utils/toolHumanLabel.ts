@@ -59,7 +59,10 @@ export function getHumanToolLabel(args: {
   if (toolName === 'Bash' || toolName === 'Write' || toolName === 'Edit') return getToolDisplayName(toolName);
   const { language } = args.labels;
   if (catalogConnectorToolPhrase(toolName, language) && args.fallback) return args.fallback();
-  return resolveToolUserLabel(toolName, language) ?? args.fallback?.() ?? args.labels.unknownTool;
+  return resolveToolUserLabel(toolName, language)
+    ?? resolveReadObjectLabel({ toolName, labels: args.labels })
+    ?? args.fallback?.()
+    ?? args.labels.unknownTool;
 }
 
 // Background task details are not approval labels and may localize file actions.

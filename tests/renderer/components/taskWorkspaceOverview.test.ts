@@ -150,4 +150,31 @@ describe('buildOverviewContextRows', () => {
       detail: 'Not connected',
     })]);
   });
+
+  it('keeps attachment category badges instead of mapping them through tool labels', () => {
+    const rows = buildOverviewContextRows({
+      tools: [],
+      memoryActivities: [],
+      contextItems: [
+        { id: 'att:1', bucket: 'files', source: 'attachment', label: '合同.pdf', path: '/tmp/合同.pdf', detail: 'pdf' },
+        { id: 'att:2', bucket: 'files', source: 'attachment', label: '报表.xlsx', path: '/tmp/报表.xlsx', detail: 'excel' },
+        { id: 'att:3', bucket: 'files', source: 'attachment', label: 'notes.md', path: '/tmp/notes.md', detail: 'text' },
+        { id: 'tool:1', bucket: 'files', source: 'tool', label: 'summary.md', path: '/tmp/summary.md', detail: 'Read' },
+      ],
+      fallbacks: {
+        denied: zh.outcomeWords['failed-approval-denied'].timeline.label,
+        unnamedOutput: '未命名输出',
+        unknownCapability: '未知能力',
+        humanToolLabels: zh.receiptPresentation.humanToolLabels,
+      },
+    });
+
+    const byLabel = Object.fromEntries(rows.map((row) => [row.label, row.detail]));
+    expect(byLabel).toEqual({
+      '合同.pdf': 'pdf',
+      '报表.xlsx': 'excel',
+      'notes.md': 'text',
+      'summary.md': '读取文件',
+    });
+  });
 });

@@ -215,7 +215,11 @@ export function buildOverviewContextRows(args: {
     if (isInternalContextPath(item.path)) continue;
     const identity = item.path || item.label;
     const key = `file:${identity}`;
-    const detail = item.detail ? getBackgroundTaskToolLabel({ toolName: item.detail, labels: fallbacks.humanToolLabels }) : undefined;
+    const detail = !item.detail
+      ? undefined
+      : item.source === 'tool'
+        ? getBackgroundTaskToolLabel({ toolName: item.detail, labels: fallbacks.humanToolLabels })
+        : item.detail;
     const existing = rows.get(key);
     if (existing) {
       if (detail && existing.detail !== detail) {

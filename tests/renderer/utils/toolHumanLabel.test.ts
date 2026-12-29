@@ -103,6 +103,14 @@ describe('getHumanToolLabel', () => {
 
   it('未知工具使用中性标签且永不空白', () => {
     expect(getHumanToolLabel({
+      toolName: 'History',
+      labels: zh.receiptPresentation.humanToolLabels,
+    })).toBe('历史对话');
+    expect(getHumanToolLabel({
+      toolName: 'History',
+      labels: en.receiptPresentation.humanToolLabels,
+    })).toBe('past conversations');
+    expect(getHumanToolLabel({
       toolName: 'brand_new_tool',
       labels: zh.receiptPresentation.humanToolLabels,
     })).toBe('工具');
