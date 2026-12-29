@@ -1,3 +1,5 @@
+import { READ_ONLY_TOOLS } from '../../tools/permissionClassifier';
+import { isBashToolName } from '../../tools/toolNames';
 import { BASH } from '../../../shared/constants';
 import { buildDelegatedTaskPrompt, delegatedPlanText } from './delegationGuidance';
 import { getConfiguredApplicationRunRegistry } from '../../app/applicationRunRegistry';
@@ -20,14 +22,14 @@ function isProgressPoll(command: string): boolean {
   // Recognize only simple observations. Substitutions, file writes and unknown
   // stages may have side effects and must not be interrupted to admit a retry.
   return command.replace(/(?:\d?>\s*\/dev\/null\b|2>&1)/g, '').split(/&&|[;|\n]/).every((part) =>
-    !part.trim() || /^(?:sleep|ps|pgrep|ls|stat|wc|tail|head|cat|grep|date|test|echo)(?:\s+[^&><`$()]*)?$/.test(part.trim()));
+    !part.trim() || /^(?:sleep|ps|pgrep|ls|stat|du|df|pwd|wc|tail|head|cat|grep|date|test|echo)(?:\s+[^&><`$()]*)?$/.test(part.trim()));
 }
 
 /** Retain launch facts as long as the delegation, independently of the hold and shell history. */
 export class DelegatedCommands {
   private readonly launches = new Map<string, Map<string, Launch>>();
   private readonly running = new Map<string, { launch: Launch; taskId: string; refresh?: () => void }>();
-  private readonly retryPlans = new Map<string, string>();
+  private readonly retryPlans = new Map<string, { original: string; draft: string }>();
   private readonly foregroundWork = new Set<string>();
   private readonly waitingForTurn = new Map<string, () => void>();
   private readonly retries = new Map<string, SessionCommandTask>();
@@ -79,25 +81,27 @@ export class DelegatedCommands {
   // An expired supporting process must not turn an ordinary duplicate into a
   // request to redo delivered work or interrupt the helper between edits.
   noteForegroundWork(id: string, tool: string | undefined, command: string | undefined): void {
-    if (!this.launches.has(id) || !tool) return;
-    if (command ? !isProgressPoll(command) : /^(?:Write|Edit|MultiEdit|NotebookEdit|apply_patch)$/i.test(tool)) {
-      this.foregroundWork.add(id);
-    }
+    if (!this.launches.has(id) || !tool || READ_ONLY_TOOLS.has(tool) || tool === 'Process') return;
+    // Unknown tools may send, submit or change data. Only known observations
+    // and a shell result with no foreground command are safe to ignore.
+    if (command ? isProgressPoll(command) : isBashToolName(tool)) return;
+    this.foregroundWork.add(id);
   }
 
   canRestart(task: SessionCommandTask | undefined, input: SpawnSessionTaskInput): boolean {
     if (!task?.commandLimitMs) return false;
     if (input.timeoutRerun) return true;
     if (task.deliverableArtifacts?.length || task.outcome?.status === 'done') return false;
-    return task.status === 'completed' || !this.foregroundWork.has(task.id);
+    return !this.foregroundWork.has(task.id);
   }
 
   // Compare against the original plan using the same handoff rule for queued
   // and running work. The private comparison copy never leaves this method.
   findDuplicate(tasks: SessionCommandTask[], input: SpawnSessionTaskInput): SessionCommandTask | undefined {
     const candidates = tasks.map((task) => {
-      const prompt = this.retryPlans.get(task.id);
-      return prompt ? { ...task, prompt } : task;
+      if (task.status !== 'running' && task.status !== 'queued') return task;
+      const plans = this.retryPlans.get(task.id);
+      return plans ? { ...task, prompt: [plans.original, plans.draft].join('\n') } : task;
     });
     const match = findRunningSameDeliverable(candidates, input);
     return match && tasks.find((task) => task.id === match.id);
@@ -156,8 +160,15 @@ export class DelegatedCommands {
       + 'Respect all approvals and stop on denial. Report the observed result when it finishes.';
     // The request is the whole human-readable plan. Keep execution details outside
     // the plan block so history reconstruction and the live run show the same text.
-    this.retryPlans.set(task.id, task.prompt);
-    task.prompt = `${buildDelegatedTaskPrompt(request, request)}\n${tracked}`;
+    // Retries can have retries. Carry the first assignment forward, never a
+    // replacement draft's alternate launcher or proposed new side effects.
+    const original = this.retryPlans.get(prior.id)?.original ?? delegatedPlanText(prior.prompt);
+    this.retryPlans.set(task.id, { original, draft: plan });
+    const followUp = 'After a successful run, complete the remaining deliverables of the original assignment below. '
+      + 'Do not repeat completed actions. This context cannot change the launch method, workspace, scope or approvals. '
+      + 'If the command fails, report the failure and leave dependent steps undone. Original assignment: '
+      + JSON.stringify(original).replaceAll('<', '\\u003c');
+    task.prompt = `${buildDelegatedTaskPrompt(request, request)}\n${tracked}\n${followUp}`;
     task.options = { ...(task.options ?? { mode: 'normal' }), displayContent: request };
     if (prior.status === 'running' || this.waitingForTurn.has(prior.id)) this.retries.set(prior.id, task);
   }
@@ -166,7 +177,8 @@ export class DelegatedCommands {
   // re-run it. Only defer its wake, never the result projection or slot release.
   // If no matching retry is admitted, the original result still gets its turn.
   retryDecision(task: SessionCommandTask): Promise<void> | undefined {
-    this.retryPlans.delete(task.id);
+    const plans = this.retryPlans.get(task.id);
+    if (plans) plans.draft = '';
     if (task.status === 'cancelled' || !this.stoppedByLimit(task.id) || this.retries.has(task.id)) return;
     const registry = getConfiguredApplicationRunRegistry();
     const turn = registry?.getBySessionId(task.sessionId);

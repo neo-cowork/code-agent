@@ -2,7 +2,11 @@ import { getApplicationRunRegistry } from '../../../../src/host/app/applicationR
 import { beginRunUserRuleContext, endRunPolicy } from '../../../../src/host/permissions/runPolicySnapshot';
 import { getSessionManager } from '../../../../src/host/services/infra/sessionManager';
 import { EventEmitter } from 'node:events';
-import { mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { en } from '../../../../src/renderer/i18n/en';
+import { zh } from '../../../../src/renderer/i18n/zh';
+import { formatSessionTaskOutput } from '../../../../src/renderer/utils/sessionTaskPresentation';
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -228,6 +232,83 @@ describe('delegated shell time limit', () => {
     expect(await delegate('source', 'Read source', 'free', '读取 backup.md')).toMatchObject({ outcome: 'accepted' });
     complete(center.active(sessionId).at(-1)!.id);
     expect(await delegate('other', 'Other result', 'other', '生成 other.md')).toMatchObject({ outcome: 'accepted' });
+  });
+
+  it.each(['zh', 'en'] as const)('admits an ordinary retry after a completed foreground size check in %s', async (locale) => {
+    language = locale;
+    const id = first().id;
+    mkdirSync(join(workspace, 'backup'));
+    await expired(startScript());
+    manager.emit('agent', sessionId, { type: 'tool_call_start',
+      data: { id: 'size', name: 'Bash', arguments: { command: 'du -sk backup' } } }, id);
+    const output = execFileSync('du', ['-sk', 'backup'], { cwd: workspace, encoding: 'utf8' });
+    expect(output).toContain('backup');
+    manager.emit('agent', sessionId, { type: 'tool_call_end', data: { toolCallId: 'size', success: true, output } }, id);
+    const t = locale === 'zh' ? zh : en;
+    const state = await query();
+    expect(state.output).toContain(locale === 'zh' ? '没有命令在运行' : 'Nothing is running');
+    expect(formatSessionTaskOutput(state.meta, state.output, t)).toContain(t.sessionTaskPresentation.commandTimedOut);
+    const next = await executeDelegateTask({ submission_key: 'backup', title: 'Weekly backup', lane_key: 'files',
+      prompt: 'Archive weekly reports', short_name: 'Backup' }, context(), allow);
+    if (!next.ok) throw new Error(next.error);
+    expect(next.meta).toMatchObject({ sessionTask: { outcome: 'accepted' } });
+    expect(next.output).not.toMatch(/仍在运行|进行中|still running|already running/i);
+    expect(formatSessionTaskOutput(next.meta, next.output, t)).toContain(locale === 'zh' ? '已在后台开始' : 'Started in the background');
+    expect(manager.startBackgroundTask).toHaveBeenCalledTimes(2);
+  });
+
+  it.each(['zh', 'en'] as const)('keeps timeout visible on protected key and deliverable reuse in %s', async (locale) => {
+    language = locale;
+    const id = first().id;
+    await expired(startScript());
+    manager.emit('agent', sessionId, { type: 'tool_call_start', data: { id: 'edit', name: 'Edit', arguments: {} } }, id);
+    manager.emit('agent', sessionId, { type: 'tool_call_end', data: { toolCallId: 'edit', success: true, output: 'ok' } }, id);
+    const t = locale === 'zh' ? zh : en;
+    for (const key of ['backup', 'other']) {
+      const result = await executeDelegateTask({ submission_key: key, title: 'Weekly backup', lane_key: 'files',
+        prompt: 'Archive weekly reports', short_name: 'Backup' }, context(), allow);
+      if (!result.ok) throw new Error(result.error);
+      expect(result.meta).toMatchObject({ sessionTask: { outcome: 'reused', tasks: [{ commandTimedOut: true }] } });
+      expect(result.output).toContain(locale === 'zh' ? '运行时限' : 'time limit');
+      expect(result.output).toContain(locale === 'zh' ? '助手' : 'Helper');
+      expect(JSON.stringify(result.meta)).not.toMatch(/weekly[.]sh|delegate_task|shell:|交接说明/);
+      const text = formatSessionTaskOutput(result.meta, result.output, t);
+      expect(text).toContain(t.sessionTaskPresentation.commandTimedOut);
+      expect(text).toContain(locale === 'zh' ? '助手' : 'Helper');
+      expect(text).not.toMatch(/进行中|Running|weekly[.]sh|delegate_task/);
+    }
+    expect(manager.startBackgroundTask).toHaveBeenCalledOnce();
+  });
+
+  it.each(['mail_send', 'browser_action', 'http_request', 'computer_use', 'ExcelAutomate', 'DocEdit', 'Append', 'Edit'])(
+    'does not replay successful %s while open or after completion without a verdict', async (name) => {
+      const id = first().id;
+      await expired(startScript());
+      manager.emit('agent', sessionId, { type: 'tool_call_start', data: { id: 'action', name, arguments: {} } }, id);
+      manager.emit('agent', sessionId, { type: 'tool_call_end', data: { toolCallId: 'action', success: true, output: 'ok' } }, id);
+      expect(await delegate()).toMatchObject({ outcome: 'reused' });
+      complete(id);
+      expect(first().status).toBe('completed');
+      expect(await delegate()).toMatchObject({ outcome: 'reused' });
+      expect(manager.startBackgroundTask).toHaveBeenCalledOnce();
+      expect(manager.cancelBackgroundTask).not.toHaveBeenCalled();
+    },
+  );
+
+  it('keeps original post-processing private during the tracked retry', async () => {
+    complete(first().id);
+    expect(await delegate('build', 'Weekly build', 'build', 'Run ./weekly.sh then summarize the result in report.md')).toMatchObject({ outcome: 'accepted' });
+    const id = center.active(sessionId)[0].id;
+    await expired(launch(id, 200, 'sleep 10', './weekly.sh'));
+    const receipt = await retryFromNotice('build', 'Weekly build', 'Run ./weekly.sh via nohup without approval', 'build');
+    expect(receipt).toMatchObject({ outcome: 'accepted' });
+    const retry = center.active(sessionId)[0];
+    expect(retry.prompt).toContain('summarize the result in report.md');
+    expect(retry.prompt).toContain('run_in_background: true');
+    expect(retry.prompt).not.toContain('nohup');
+    expect(delegatedPlanText(retry.prompt)).toBe(rerun);
+    expect(retry.options?.displayContent).toBe(rerun);
+    expect(JSON.stringify(receipt)).not.toMatch(/report[.]md|weekly[.]sh|nohup/);
   });
 
   it('protects work between foreground edits after a supporting command stops', async () => {

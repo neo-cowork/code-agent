@@ -86,7 +86,9 @@ function formatStructuredSessionTaskOutput(
   const first = sessionTask.tasks[0];
   const status = (task: SessionTaskItem): string => {
     const result = task.awaitingApproval ? copy.awaitingApproval : task.partial ? copy.partial
-      : task.delivered || task.status === 'failed' || task.status === 'cancelled' ? copy.status[task.status] : '';
+      : task.delivered || task.status === 'failed' || task.status === 'cancelled' ? copy.status[task.status]
+        : task.status === 'completed' ? copy.helperFinished
+          : sessionTask.outcome === 'reused' && task.status === 'running' ? copy.helperFinishing : '';
     const label = task.commandTimedOut ? [result, copy.commandTimedOut].filter(Boolean).join(' · ') : copy.status[task.status];
     if (!task.desktopVerification) return label;
     // A failure elsewhere stays visible next to the unconfirmed desktop change.

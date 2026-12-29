@@ -154,6 +154,7 @@ it('keeps approval, partial work and delivered outcomes separate from a timed-ou
       [{ status: 'failed', partial: true }, copy.partial],
       [{ status: 'failed' }, copy.status.failed],
       [{ status: 'completed', delivered: true }, copy.status.completed],
+      [{ status: 'completed' }, copy.helperFinished],
     ] as const) {
       const tasks = [{ ...task, shortName: 'Backup', commandTimedOut: true, detail: 'Running ./weekly.sh' }];
       const text = formatSessionTaskOutput({ sessionTask: { outcome: 'status', tasks } }, '', t);

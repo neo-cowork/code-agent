@@ -286,7 +286,7 @@ export class SessionCommandCenter {
 
     if (admission.outcome === 'requires_choice') return { outcome: 'requires_choice', active: this.active(input.sessionId) };
     if (admission.outcome === 'reused') {
-      const reused = this.tasks(input.sessionId).get(admission.slot.workItemId);
+      const reused = tasks.find((task) => task.id === admission.slot.workItemId);
       if (!reused) throw new Error(`Reused task ${admission.slot.workItemId} is missing from the session ledger`);
       this.linkPlanningRow(reused);
       return { outcome: 'reused', task: { ...reused } };

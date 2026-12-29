@@ -1,4 +1,4 @@
-import { isTimeoutRerunRequest } from '../../../../shared/i18n/heldBackgroundShell';
+import { getHeldBackgroundShellCopy, isTimeoutRerunRequest } from '../../../../shared/i18n/heldBackgroundShell';
 import { createLogger } from '../../../services/infra/logger';
 import { broadcastToRenderer } from '../../../platform';
 import { IPC_CHANNELS } from '../../../../shared/ipc';
@@ -142,7 +142,10 @@ export function describeDelegateTaskResult(
 ): string {
   const { task } = result;
   const timeout = commandTimeoutRow(task, locale);
-  if (timeout) return timeout;
+  if (timeout) {
+    const helper = task.status === 'running' ? getHeldBackgroundShellCopy(locale).finishing + ' · ' : '';
+    return helper + timeout;
+  }
   return formatDelegateTaskReceipt(locale, {
     outcome: result.outcome,
     shortName: task.shortName,
@@ -201,7 +204,8 @@ function delegateTaskReceipt(
     // 指引放回执的 modelGuidance、不放工具说明：只在这一轮进上下文，常驻工具表预算没有余量。
     meta: {
       ...sessionTaskMeta(receiptMetaOutcome(result.outcome), [result.task], includeTaskIds),
-      modelGuidance: (result.task.options?.confirmBeforeRun
+      modelGuidance: result.task.commandLimitMs ? getHeldBackgroundShellCopy(resolveSessionTaskResultLocale()).limitReached
+        : (result.task.options?.confirmBeforeRun
         ? '交接时只说明任务状态和需要批准才能执行。不要承诺弹卡或让用户等卡，只有该任务已有待批请求时才能提示查看审批卡。聊天确认不算批准。'
         : '交接说明只说已开始或已排队。审批卡出没出由后台那次调用决定：'
         + '不要让用户去等或确认一张还没出现的审批卡。') + (pptSample ? ' ' + pptSampleReceipt(pptSample) : ''),

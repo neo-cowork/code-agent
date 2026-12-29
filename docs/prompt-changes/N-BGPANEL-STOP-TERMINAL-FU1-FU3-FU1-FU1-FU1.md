@@ -54,3 +54,11 @@ between foreground calls just because a supporting command timed out. An
 explicit re-run still goes through normal admission and approval. Status
 queries keep the completed helper's result alongside the time-limit fact
 even when no structured outcome was returned.
+
+A finished read-only size check leaves the timeout eligible for retry.
+Successful actions with possible side effects remain protected after
+settlement. A protected duplicate reports the command timeout and the
+helper's state together instead of claiming that a new attempt started.
+For a tracked retry the original assignment supplies any remaining
+deliverables after success. It is private context, cannot authorize new
+actions, and cannot replace the tracked launch with another method.
