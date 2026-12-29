@@ -1,6 +1,6 @@
 // src/host/services/checkpoint/fileCheckpointService.ts
 
-import { noteRepeatedTarget } from './writeRecords';
+import { noteRepeatedTarget, noteRetiredDigest, retireCheckpoints } from './writeRecords';
 import fs from 'fs/promises';
 import path from 'path';
 import { createHash } from 'node:crypto';
@@ -252,7 +252,9 @@ export class FileCheckpointService {
         SET post_write_digest = ?
         WHERE id = ?
       `).run(digest, checkpointId);
-      return result.changes === 1;
+      if (result.changes === 1) return true;
+      noteRetiredDigest(db, checkpointId, digest);
+      return false;
     } catch (error) {
       logger.error('Failed to finalize checkpoint digest', { checkpointId, filePath, error });
       return false;
@@ -602,13 +604,9 @@ export class FileCheckpointService {
       const expiryTime = Date.now() - this.config.retentionDays * 24 * 60 * 60 * 1000;
 
       // 删除过期 session 的检查点（基于 session 最后更新时间）
-      const result = db.prepare(`
-        DELETE FROM file_checkpoints
-        WHERE session_id IN (
-          SELECT id FROM sessions
-          WHERE updated_at < ? OR is_archived = 1
-        )
-      `).run(expiryTime);
+      const expired = 'session_id IN (SELECT id FROM sessions WHERE updated_at < ? OR is_archived = 1)';
+      const result = db.prepare(`DELETE FROM file_checkpoints WHERE ${expired}`).run(expiryTime);
+      db.prepare(`DELETE FROM retired_writes WHERE ${expired}`).run(expiryTime);
 
       const deletedCount = result?.changes || 0;
       if (deletedCount > 0) {
@@ -642,15 +640,12 @@ export class FileCheckpointService {
       if (count >= this.config.maxCheckpointsPerSession) {
         // 删除最旧的检查点
         const deleteCount = count - this.config.maxCheckpointsPerSession + 1;
-        db.prepare(`
-          DELETE FROM file_checkpoints
-          WHERE id IN (
-            SELECT id FROM file_checkpoints
-            WHERE session_id = ? AND COALESCE(uncertain_target, 0) = 0
-            ORDER BY created_at ASC, rowid ASC
-            LIMIT ?
-          )
-        `).run(sessionId, deleteCount);
+        retireCheckpoints(db, db.prepare(`
+          SELECT id FROM file_checkpoints
+          WHERE session_id = ? AND COALESCE(uncertain_target, 0) = 0
+          ORDER BY created_at ASC, rowid ASC
+          LIMIT ?
+        `).pluck().all(sessionId, deleteCount) as string[]);
 
         logger.debug('Enforced checkpoint limit', { sessionId, deleted: deleteCount });
       }
@@ -687,15 +682,12 @@ export class FileCheckpointService {
       const uncertainCount = uncertainResult?.cnt || 0;
       if (uncertainCount >= this.config.maxCheckpointsPerSession) {
         const uncertainDeleteCount = uncertainCount - this.config.maxCheckpointsPerSession + 1;
-        db.prepare(`
-          DELETE FROM file_checkpoints
-          WHERE id IN (
-            SELECT id FROM file_checkpoints
-            WHERE session_id = ? AND uncertain_target = 1 AND ${poolPredicate}
-            ORDER BY created_at ASC, rowid ASC
-            LIMIT ?
-          )
-        `).run(sessionId, UNDECLARED_TOOL_KEY_PREFIX, uncertainDeleteCount);
+        retireCheckpoints(db, db.prepare(`
+          SELECT id FROM file_checkpoints
+          WHERE session_id = ? AND uncertain_target = 1 AND ${poolPredicate}
+          ORDER BY created_at ASC, rowid ASC
+          LIMIT ?
+        `).pluck().all(sessionId, UNDECLARED_TOOL_KEY_PREFIX, uncertainDeleteCount) as string[]);
 
         logger.debug('Enforced uncertain disclosure limit', {
           sessionId,

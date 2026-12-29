@@ -1,5 +1,5 @@
 import { getBackgroundTaskLedger } from '../../task/backgroundTaskLedger';
-import { madeBy, recordedWrites } from '../checkpoint/writeRecords';
+import { clearRetiredWrites, madeBy, recordedWrites } from '../checkpoint/writeRecords';
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import type Database from 'better-sqlite3';
@@ -349,6 +349,7 @@ export function recordChatRevision(sessionId: string, runId: string, startedAt: 
     if (!s) return;
     if (authority && authority.primaryRoot !== s.workspace) return;
     const records = recordedWrites(s.db, sessionId).filter(record => record.at <= at);
+    clearRetiredWrites(s.db, sessionId, at);
     const made = callIds ? madeBy(callIds) : () => true;
     const mine = (record: typeof records[number]) => record.at >= startedAt && made(record);
     const changed = new Set(records.filter(mine).map(record => record.file));

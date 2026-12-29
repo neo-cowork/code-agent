@@ -30,5 +30,11 @@ export function applySessionItems(db: Database.Database): void {
       checkpoint_id TEXT NOT NULL, message_id TEXT NOT NULL, created_at INTEGER NOT NULL,
       PRIMARY KEY(checkpoint_id,message_id)
     );
+    CREATE TABLE IF NOT EXISTS retired_writes (
+      checkpoint_id TEXT NOT NULL, session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+      file TEXT NOT NULL, call TEXT NOT NULL, at INTEGER NOT NULL, digest TEXT, before TEXT,
+      PRIMARY KEY(checkpoint_id,call)
+    );
+    CREATE INDEX IF NOT EXISTS retired_writes_file ON retired_writes(session_id,file);
   `);
 }

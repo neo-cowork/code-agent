@@ -1884,3 +1884,131 @@ it('says the last attempt did not finish when the app was quit while the run was
   expect(fileVersions()).toEqual([['run', 'one']]);
   expect(first().versions).toHaveLength(1);
 });
+
+/** Write other files until rewind, which keeps 50 checkpoints per session, has given up every earlier one. */
+async function rollHistory() {
+  for (let i = 0; i < 50; i++) await recordWrite(`other-${i}`, `note ${i}`, join(dir, `note-${i}.txt`));
+  expect(db.prepare('SELECT count(*) AS kept, sum(file_path=?) AS brief FROM file_checkpoints').get(file())).toEqual({ kept: 50, brief: 0 });
+}
+const retired = () => db.prepare('SELECT count(*) FROM retired_writes').pluck().get();
+
+it.each([
+  [true, 'failed foreground draft'], [false, 'failed foreground draft'], [true, 'one'], [false, 'one'],
+])('a run keeps what it wrote after rewind gave up the records of both writers (declared: %s, chat wrote: %s)', async (declared, draft) => {
+  await deliver('one');
+  const run = await openRun('two', declared);
+  await runWrite(run, 'two');
+  await desktopTurn(async emit => {
+    await recordWrite('chat-edit', draft);
+    await emit(toolEnd('chat-edit'));
+    await rollHistory();
+    await settle(run);
+    await emit(failTurn);
+  });
+  expect(list()).toHaveLength(1);
+  expect(first()).toMatchObject({ status: 'delivered', reason: null });
+  expect(fileVersions()).toEqual([['run', 'two'], ['run', 'one']]);
+  expect(first().versions).toHaveLength(2);
+});
+
+it.each([[true, true], [false, true], [true, false], [false, false]])(
+  'a text-only run never claims a chat draft whose record rewind gave up (declared: %s, digest: %s)', async (declared, digest) => {
+    await deliver('one');
+    const [original] = first().versions;
+    const run = await openRun('two', declared);
+    await desktopTurn(async emit => {
+      await recordWrite('chat-edit', 'failed foreground draft', file(), digest);
+      await emit(toolEnd('chat-edit'));
+      await rollHistory();
+      await settle(run);
+      await emit(failTurn);
+    });
+    expect(first()).toMatchObject({ status: 'delivered', reason: null });
+    expect(fileVersions()).toEqual([['run', 'one']]);
+    expect(first().versions.find(version => version.id === original.id)).toEqual(original);
+  });
+
+it('a text-only run never claims a chat draft written to a target rewind could not snapshot, once that note is gone', async () => {
+  await deliver('one');
+  const run = await openRun('two', false);
+  const checkpoints = new FileCheckpointService();
+  await checkpoints.recordUncertainWriteTarget(sessionId, 'chat-shell', file());
+  // The second write to one target is noted under the first.
+  await checkpoints.recordUncertainWriteTarget(sessionId, 'chat-shell-2', file());
+  writeFileSync(file(), 'failed foreground draft');
+  for (let i = 0; i < 50; i++) await checkpoints.recordUncertainWriteTarget(sessionId, `other-${i}`, join(dir, `note-${i}.txt`));
+  expect(db.prepare('SELECT count(*) FROM file_checkpoints WHERE file_path=?').pluck().get(file())).toBe(0);
+  expect(db.prepare('SELECT call FROM retired_writes ORDER BY call').pluck().all()).toEqual(['chat-shell', 'chat-shell-2']);
+  await settle(run);
+  expect(first().status).toBe('delivered');
+  expect(fileVersions()).toEqual([['run', 'one']]);
+});
+
+it('a run still claims what its command wrote when the command returns after rewind gave up its record', async () => {
+  await deliver('one');
+  const run = await openRun('two', false);
+  observe(sessionId, { type: 'tool_call_start', data: { id: 'shell', name: 'Bash', arguments: { command: 'sleep 9; sort -o brief.md brief.md' } } } as AgentEvent, run.id);
+  const checkpoints = new FileCheckpointService();
+  const pending = await checkpoints.createCheckpoint(sessionId, 'shell', file());
+  await recordWrite('chat-edit', 'chat draft');
+  await rollHistory();
+  writeFileSync(file(), 'from a command');
+  await checkpoints.finalizeCheckpointDigest(pending ?? '', file());
+  await settle(run);
+  expect(fileVersions()).toEqual([['run', 'from a command'], ['run', 'one']]);
+});
+
+it.each([['with a run open', true], ['with no run open', false]])('records a chat revision after rewind gave up its record: %s', async (_name, busy) => {
+  await deliver('one');
+  const run = busy ? await openRun('two', false) : undefined;
+  await desktopTurn(async emit => {
+    await recordWrite('chat-edit', 'shorter');
+    await emit(toolEnd('chat-edit'));
+    // The run writes over the edit. What the turn left there is still the turn's result.
+    if (run) await runWrite(run, 'two');
+    await rollHistory();
+  });
+  expect(fileVersions()).toEqual([['chat', 'shorter'], ['run', 'one']]);
+  // Nothing needs the retired records of a finished turn, unless a run is still open.
+  expect(retired()).toBe(run ? 2 : 0);
+  if (!run) return;
+  await settle(run);
+  expect(fileVersions()).toEqual([['chat', 'shorter'], ['run', 'two'], ['run', 'one']]);
+  await desktopTurn(async emit => { await recordWrite('chat-next', 'next', join(dir, 'note.txt')); await emit(toolEnd('chat-next')); });
+  expect(retired()).toBe(0);
+});
+
+it('a first run that declared nothing keeps what it wrote after rewind gave up the records of both writers', async () => {
+  // The item opens only when this run settles, so nothing marks the session before that.
+  const run = await openRun('first', false);
+  await runWrite(run, 'one');
+  await recordWrite('chat-edit', 'failed foreground draft');
+  await rollHistory();
+  expect(list()).toHaveLength(0);
+  await settle(run, 'task_completed', { artifacts: [
+    { path: file(), label: 'brief.md', kind: 'document', role: 'deliverable', sourceTool: 'Write' },
+  ] });
+  expect(fileVersions()).toEqual([['run', 'one']]);
+});
+
+it('keeps no content for a session without an item, and nothing once a turn or the session is over', async () => {
+  const contents = () => db.prepare('SELECT count(before) FROM retired_writes').pluck().get();
+  await recordWrite('edit-1', 'first');
+  await recordWrite('edit-2', 'second');
+  await rollHistory();
+  expect([retired(), contents()]).toEqual([2, 0]);
+  await deliver('one');
+  const more = async () => {
+    await recordWrite('edit-3', 'third');
+    await recordWrite('edit-4', 'fourth');
+    await rollHistory();
+    expect(contents()).toBeGreaterThan(0);
+  };
+  await more();
+  await desktopTurn(async emit => { await recordWrite('chat-next', 'next', join(dir, 'note.txt')); await emit(toolEnd('chat-next')); });
+  expect(retired()).toBe(0);
+  await more();
+  db.pragma('foreign_keys = ON');
+  db.prepare('DELETE FROM sessions WHERE id=?').run(sessionId);
+  expect(retired()).toBe(0);
+});
