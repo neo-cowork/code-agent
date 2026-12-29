@@ -25,6 +25,12 @@ or running, the earlier report identifies the previous attempt and does not
 start a foreground reply about the new one. A completed task's
 reported deliverable can coexist with the stop of a supporting command.
 
+When the old helper finishes during the re-run turn, publish its result and
+free its slot immediately. Wait for that turn to end before deciding whether
+to ask the foreground model to report the old result. A matching queued or
+running retry already owns the reply. An unrelated delegation or a turn
+without a retry still gets the original report.
+
 For a matched retry of a simple relative executable, rebuild the helper plan
 from the recorded command and the ordinary re-run request. Use Bash with
 run_in_background enabled and the existing runtime limit. A generated draft

@@ -1057,6 +1057,7 @@ export class SessionCommandCenter {
     // Session not found）绝不能把唤醒一起跳过——旧代码两者同一个 try，一抛就只剩
     // 一行 warn，结果行/唤醒/失败句全丢。settle 也只等投影的首次尝试，重试全部
     // 离线进行，不推迟下面 startable 的下一轮 launch。
+    const decision = this.shellHold.commands.retryDecision(task);
     let terminalResultDelivered = false;
     try {
       await this.projectTerminalResult(task, status);
@@ -1072,6 +1073,13 @@ export class SessionCommandCenter {
       });
       handleTerminalProjectionFailure(error, task, status, this.projectTerminalResult, () => this.unprojected.delete(task.id));
     }
+    const report = () => this.reportSettlement(task, status, terminalResultDelivered);
+    if (decision) void decision.then(report);
+    else report();
+    for (const slot of startable) this.launchIfPresent(task.sessionId, slot.workItemId);
+  }
+
+  private reportSettlement(task: SessionCommandTask, status: TerminalTaskStatus, terminalResultDelivered: boolean): void {
     let wakeSkipped = '';
     if (this.shellHold.commands.hasPendingRetry(task.id)) {
       wakeSkipped = 'earlier_command_timed_out';
@@ -1105,11 +1113,6 @@ export class SessionCommandCenter {
         reason: wakeSkipped,
         logger,
       });
-    }
-
-    for (const slot of startable) {
-      const next = this.tasks(task.sessionId).get(slot.workItemId);
-      if (next && !TERMINAL.has(next.status)) this.launch(next);
     }
   }
 

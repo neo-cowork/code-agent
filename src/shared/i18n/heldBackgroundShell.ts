@@ -27,6 +27,10 @@ const copy = {
   },
 } as const;
 
+export function isTimeoutRerunRequest(text: string | undefined): boolean {
+  return text === copy.zh.rerunRequest || text === copy.en.rerunRequest;
+}
+
 export function getHeldBackgroundShellCopy(locale: keyof typeof copy) {
   return copy[locale];
 }

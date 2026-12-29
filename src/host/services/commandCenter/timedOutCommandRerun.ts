@@ -1,6 +1,8 @@
 import { BASH } from '../../../shared/constants';
 import { buildDelegatedTaskPrompt, delegatedPlanText } from './delegationGuidance';
-import { getHeldBackgroundShellCopy } from '../../../shared/i18n/heldBackgroundShell';
+import { getConfiguredApplicationRunRegistry } from '../../app/applicationRunRegistry';
+import { resolveRunUserRuleContext } from '../../permissions/runPolicySnapshot';
+import { getHeldBackgroundShellCopy, isTimeoutRerunRequest } from '../../../shared/i18n/heldBackgroundShell';
 import type { TaskManager } from '../../task/TaskManager';
 import { getBackgroundTask, onBackgroundTaskLifecycleEvent } from '../../tools/modules/shell/backgroundTaskSources';
 import type { SessionCommandTask, SpawnSessionTaskResult } from './sessionCommandCenter';
@@ -24,6 +26,7 @@ function isProgressPoll(command: string): boolean {
 export class DelegatedCommands {
   private readonly launches = new Map<string, Map<string, Launch>>();
   private readonly running = new Map<string, { launch: Launch; taskId: string; refresh?: () => void }>();
+  private readonly waitingForTurn = new Map<string, () => void>();
   private readonly retries = new Map<string, SessionCommandTask>();
   private readonly checks = new Map<string, Promise<boolean>>();
   private readonly superseded = new WeakSet<SessionCommandTask>();
@@ -124,7 +127,28 @@ export class DelegatedCommands {
     // the plan block so history reconstruction and the live run show the same text.
     task.prompt = `${buildDelegatedTaskPrompt(request, request)}\n${tracked}`;
     task.options = { ...(task.options ?? { mode: 'normal' }), displayContent: request };
-    if (prior.status === 'running') this.retries.set(prior.id, task);
+    if (prior.status === 'running' || this.waitingForTurn.has(prior.id)) this.retries.set(prior.id, task);
+  }
+
+  // The old helper may finish while the foreground is still deciding how to
+  // re-run it. Only defer its wake, never the result projection or slot release.
+  // If no matching retry is admitted, the original result still gets its turn.
+  retryDecision(task: SessionCommandTask): Promise<void> | undefined {
+    if (task.status === 'cancelled' || !this.stoppedByLimit(task.id) || this.retries.has(task.id)) return;
+    const registry = getConfiguredApplicationRunRegistry();
+    const turn = registry?.getBySessionId(task.sessionId);
+    if (!registry || !turn) return;
+    const { initiatingText } = resolveRunUserRuleContext(task.sessionId, turn.context.runId);
+    if (!isTimeoutRerunRequest(initiatingText)) return;
+    return new Promise<void>((resolve) => {
+      const unsubscribe = registry.onIdleTransition(() => {
+        if (registry.getBySessionId(task.sessionId) === turn) return;
+        unsubscribe();
+        this.waitingForTurn.delete(task.id);
+        resolve();
+      });
+      this.waitingForTurn.set(task.id, unsubscribe);
+    });
   }
 
   hasPendingRetry(id: string, consume = true): boolean {
@@ -181,6 +205,8 @@ export class DelegatedCommands {
     this.unsubscribe?.();
     this.launches.clear();
     this.running.clear();
+    for (const stop of this.waitingForTurn.values()) stop();
+    this.waitingForTurn.clear();
     this.retries.clear();
     this.checks.clear();
   }

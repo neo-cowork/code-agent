@@ -1,4 +1,4 @@
-import { getHeldBackgroundShellCopy } from '../../../../shared/i18n/heldBackgroundShell';
+import { isTimeoutRerunRequest } from '../../../../shared/i18n/heldBackgroundShell';
 import { createLogger } from '../../../services/infra/logger';
 import { broadcastToRenderer } from '../../../platform';
 import { IPC_CHANNELS } from '../../../../shared/ipc';
@@ -351,7 +351,7 @@ export async function executeDelegateTask(
   const spawnInput: SpawnSessionTaskInput = {
     sessionId: session,
     timeoutRerun: args.read_only !== true && !pptSample && !ctx.spawnParentRunId && !ctx.spawnDepth && !options.pendingDraftPath
-      && (originalRequest === getHeldBackgroundShellCopy('zh').rerunRequest || originalRequest === getHeldBackgroundShellCopy('en').rerunRequest),
+      && isTimeoutRerunRequest(originalRequest),
     title,
     shortName,
     givenShortName: rawShortName,

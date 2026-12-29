@@ -1,3 +1,5 @@
+import { getApplicationRunRegistry } from '../../../../src/host/app/applicationRunRegistry';
+import { beginRunUserRuleContext, endRunPolicy } from '../../../../src/host/permissions/runPolicySnapshot';
 import { getSessionManager } from '../../../../src/host/services/infra/sessionManager';
 import { EventEmitter } from 'node:events';
 import { mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
@@ -223,6 +225,43 @@ describe('delegated shell time limit', () => {
       expect(row.meta).toMatchObject({ sessionTask: { tasks: [{ commandTimedOut: true, awaitingApproval: true }] } });
     }
   });
+
+  it.each(['same key', 'changed key', 'different script', 'no delegation'])(
+    'settlement during the re-run turn waits for the actual admission decision: %s', async (scenario) => {
+      await expired(startScript());
+      const id = first().id;
+      const registry = getApplicationRunRegistry();
+      const { runId } = registry.start({ sessionId, workspace }).context;
+      beginRunUserRuleContext(runId, sessionId, { initiatingText: rerun });
+      try {
+        tool(id);
+        complete(id);
+        await vi.waitFor(() => expect(projected).toHaveBeenCalledOnce());
+        expect(first().status).toBe('completed');
+        const other = registry.start({ sessionId: crypto.randomUUID(), workspace });
+        registry.unregister(other.context.runId);
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        expect(wakeLog).not.toHaveBeenCalled();
+        if (scenario !== 'no delegation') {
+          const key = scenario === 'same key' ? 'backup' : 'another';
+          const plan = scenario === 'different script' ? 'Review ./weekly.sh.bak' : 'Run ./weekly.sh again';
+          expect(await retryFromNotice(key, 'Next task', plan)).toMatchObject({ outcome: 'accepted' });
+          expect(manager.startBackgroundTask).toHaveBeenCalledTimes(2);
+        }
+      } finally {
+        endRunPolicy(runId);
+        registry.unregister(runId);
+      }
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      if (scenario === 'different script' || scenario === 'no delegation') {
+        expect(wakeLog).toHaveBeenCalledOnce();
+      } else {
+        expect(wakeLog).not.toHaveBeenCalled();
+        expect(sendMessage).not.toHaveBeenCalled();
+        expect(wakeFailure).not.toHaveBeenCalled();
+      }
+    },
+  );
 
   it('queues a changed key and title but never wakes the parent with the old timeout as the new result', async () => {
     await expired(startScript());
