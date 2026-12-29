@@ -5,7 +5,7 @@ function findOpenTagIndex(text: string, openTags: readonly string[]): number {
   let firstIndex = -1;
 
   for (const tag of openTags) {
-    const index = lower.indexOf(tag);
+    const index = lower.indexOf(tag.toLowerCase());
     if (index >= 0 && (firstIndex < 0 || index < firstIndex)) {
       firstIndex = index;
     }
@@ -39,18 +39,26 @@ export function createHandoffTailStreamFilter(
 ): {
   push: (text: string | undefined) => void;
   flush: () => void;
+  /** The stream broke off. Returns the text held back so far. If there was any, the rest is held back too. */
+  breakOff: () => string;
 } {
   let pending = '';
+  let withheld = '';
   let suppressing = false;
 
   return {
     push: (text) => {
-      if (!text || suppressing) return;
+      if (!text) return;
+      if (suppressing) {
+        withheld += text;
+        return;
+      }
       pending += text;
 
       const openTagIndex = findOpenTagIndex(pending, openTags);
       if (openTagIndex >= 0) {
         const visibleText = pending.slice(0, openTagIndex);
+        withheld = pending.slice(openTagIndex);
         pending = '';
         suppressing = true;
         emit(visibleText);
@@ -70,6 +78,14 @@ export function createHandoffTailStreamFilter(
       if (suppressing || !pending) return;
       emit(pending);
       pending = '';
+    },
+
+    breakOff: () => {
+      const held = withheld + pending;
+      withheld = '';
+      pending = '';
+      if (held) suppressing = true;
+      return held;
     },
   };
 }

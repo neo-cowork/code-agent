@@ -50,7 +50,12 @@
     "create_new",
     "candidateSetId",
     "MemoryRead",
-    "Glob"
+    "Glob",
+    "propose_role",
+    "wake_proposals",
+    "new_role_suggestion",
+    "create_role",
+    "initialRoutine"
   ],
   "englishState": [
     "\\baccepted\\s*[：:]\\s*",

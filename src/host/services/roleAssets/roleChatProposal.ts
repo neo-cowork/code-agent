@@ -5,6 +5,7 @@
 // block is for the host only, so it leaves the reply before the reply is streamed,
 // saved or sent anywhere. The run stores it once it has finished.
 // ============================================================================
+import { nothingNewToAdd } from '../../../shared/i18n/roleChatProposal';
 import { IPC_CHANNELS } from '../../../shared/ipc';
 import type { RuntimeContext } from '../../agent/runtime/runtimeContext';
 import { getHostUiLocale } from '../../config/hostUiLocale';
@@ -14,7 +15,9 @@ import { createLogger } from '../infra/logger';
 import { listPersistentRoles } from './roleAssetService';
 import { matchRoleAuthoringSeed } from './roleCreationIntent';
 import { listRoleDrafts } from './roleDraftQueue';
-import { NEW_ROLE_EXAMPLE, PROPOSALS_FENCE, readChatAvoidTitles, storeWakeProposalsFromWake } from './roleWakeFindWork';
+import {
+  NEW_ROLE_EXAMPLE, previewWakeProposals, PROPOSALS_FENCE, readChatAvoidTitles, storeWakeProposalsFromWake,
+} from './roleWakeFindWork';
 
 const logger = createLogger('RoleChatProposal');
 
@@ -30,33 +33,43 @@ export class RoleChatProposal {
 
   constructor(private readonly roleId: string, readonly guidance: string) {}
 
-  /** Returns the reply without the block. A reply that was only the block keeps its title. */
-  takeFrom(reply: string): string {
+  /**
+   * Returns the reply without the block and keeps the block if it would add a card.
+   * A reply that was only the block shows that card's title. One the user has already
+   * dealt with must not come back as text, so it shows a neutral line instead.
+   */
+  async takeFrom(reply: string, callsTool = false): Promise<string> {
     const found = BLOCK_IN_REPLY.exec(reply);
     if (!found) return reply;
-    this.block = found[0];
-    const before = reply.slice(0, found.index).trimEnd();
-    const after = reply.slice(found.index + found[0].length).trimStart();
-    return [before, after].filter(Boolean).join('\n\n') || firstTitle(found[0]);
+    const [card] = await this.input(found[0]).then(previewWakeProposals).catch((error: unknown) => {
+      logger.warn('New-role suggestion could not be checked', { roleId: this.roleId, error: String(error) });
+      return [];
+    });
+    if (card) this.block = found[0];
+    const text = this.withoutBlock(reply);
+    return text || callsTool ? text : card?.title ?? nothingNewToAdd[getHostUiLocale()];
+  }
+
+  withoutBlock(text: string): string {
+    const found = BLOCK_IN_REPLY.exec(text);
+    if (!found) return text;
+    const before = text.slice(0, found.index).trimEnd();
+    const after = text.slice(found.index + found[0].length).trimStart();
+    return [before, after].filter(Boolean).join('\n\n');
   }
 
   /** Stores the suggestion and tells open windows to show its card. */
   async store(): Promise<void> {
     if (!this.block) return;
-    const { resolveRoleProactivityConfig } = await import('./roleProactivity');
-    const stored = await storeWakeProposalsFromWake({
-      roleId: this.roleId,
-      finalOutput: this.block,
-      config: await resolveRoleProactivityConfig(this.roleId),
-      newRolesOnly: true,
-    });
+    const stored = await storeWakeProposalsFromWake(await this.input(this.block));
     logger.info('New-role suggestion from chat', { roleId: this.roleId, stored });
     if (stored > 0) broadcastToRenderer(IPC_CHANNELS.ROLE_PROPOSALS_CHANGED, { roleId: this.roleId });
   }
-}
 
-function firstTitle(block: string): string {
-  return /"title"\s*:\s*"((?:[^"\\]|\\.)+)"/.exec(block)?.[1].replace(/\\(["\\/])/g, '$1') ?? '';
+  private async input(finalOutput: string): Promise<Parameters<typeof storeWakeProposalsFromWake>[0]> {
+    const { resolveRoleProactivityConfig } = await import('./roleProactivity');
+    return { roleId: this.roleId, finalOutput, config: await resolveRoleProactivityConfig(this.roleId), newRolesOnly: true };
+  }
 }
 
 /** Undefined when nobody would see the card, or when this chat is already creating a role. */

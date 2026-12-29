@@ -15,7 +15,7 @@ vi.mock('../../../src/host/agent/runtime/conversationRuntime', () => ({
     setModules(): void {}
     async run(userMessage: string): Promise<void> {
       probe.input = userMessage;
-      const content = this.ctx.roleChatProposal?.takeFrom(probe.reply) ?? probe.reply;
+      const content = await this.ctx.roleChatProposal?.takeFrom(probe.reply) ?? probe.reply;
       this.ctx.messages.push({ id: `reply-${this.ctx.messages.length}`, role: 'assistant', content, timestamp: 2 });
     }
     wasInterrupted(): boolean { return probe.interrupted; }
@@ -29,7 +29,9 @@ vi.mock('../../../src/host/agent/runtime/runFinalizer', () => ({ RunFinalizer: c
 vi.mock('../../../src/host/agent/runtime/learningPipeline', () => ({ LearningPipeline: class {} }));
 vi.mock('../../../src/host/agent/runtime/runtimeStatePersistence', () => ({ loadPersistedRuntimeState: vi.fn(() => null) }));
 vi.mock('../../../src/host/agent/runtime/scaffoldProfile', () => ({
-  resolveScaffoldProfileForModel: vi.fn(() => ({ tier: 'standard', auditNudgeIntervalMultiplier: 1 })),
+  resolveScaffoldProfileForModel: vi.fn(() => ({
+    tier: 'standard', thinkingInjection: true, auditNudgeIntervalMultiplier: 1, repairInstructionStyle: 'full',
+  })),
 }));
 vi.mock('../../../src/host/agent/runtime/turnCostPersistence', () => ({
   createTurnCostEventHandler: vi.fn(({ onEvent }: { onEvent: (event: unknown) => void }) => onEvent),
@@ -168,6 +170,13 @@ describe('a role suggesting a new role in conversation', () => {
     await dismissWakeProposal(ROLE, SUGGESTION.title);
     await chat('Compare the quotes');
     await nothingStored();
+
+    // The model may also answer with nothing but the suggestion.
+    probe.reply = probe.reply.slice(probe.reply.indexOf('```'));
+    const messages = await chat('And now?');
+    await nothingStored();
+    expect(messages.at(-1)?.content).toBeTruthy();
+    expect(messages.at(-1)?.content).not.toContain(SUGGESTION.title);
   });
 
   it('does not repeat a suggestion the user has accepted or still has in front of them', async () => {

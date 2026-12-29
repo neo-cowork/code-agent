@@ -291,24 +291,36 @@ export async function readChatAvoidTitles(roleId: string): Promise<string[] | nu
   return state.proposals.length < ROLE_PROACTIVITY.MAX_PROPOSALS ? activeAvoidTitles(state) : null;
 }
 
-/** 醒来或对话跑完后：解析提议块并落盘（与决策无关；无块/坏块不动现有 pending）。返回入库条数。 */
-export async function storeWakeProposalsFromWake(input: {
+interface ProposalReply {
   roleId: string;
   finalOutput: string;
   config?: RoleProactivityConfig;
   /** A chat only suggests roles. The user is already there to ask for ordinary work. */
   newRolesOnly?: boolean;
-}): Promise<number> {
+}
+
+/** What a reply suggests that the user has not seen, accepted or dismissed, up to the number of free places. */
+function newProposals(input: ProposalReply, state: WakeProposalsState): RoleWakeProposal[] {
+  const parsed = parseWakeProposals({
+    finalOutput: input.finalOutput,
+    pending: state.proposals,
+    dismissed: activeDismissals(state),
+    ...(input.config ? { config: input.config } : {}),
+    ...(input.newRolesOnly ? { newRolesOnly: true } : {}),
+  });
+  return parsed.slice(0, Math.max(0, ROLE_PROACTIVITY.MAX_PROPOSALS - state.proposals.length));
+}
+
+/** The cards this reply would add if it were stored now. */
+export async function previewWakeProposals(input: ProposalReply): Promise<RoleWakeProposal[]> {
+  return isSafeRoleId(input.roleId) ? updateProposals(input.roleId, async (state) => newProposals(input, state)) : [];
+}
+
+/** 醒来或对话跑完后：解析提议块并落盘（与决策无关；无块/坏块不动现有 pending）。返回入库条数。 */
+export async function storeWakeProposalsFromWake(input: ProposalReply): Promise<number> {
   if (!isSafeRoleId(input.roleId)) return 0;
   return updateProposals(input.roleId, async (state) => {
-    const parsed = parseWakeProposals({
-      finalOutput: input.finalOutput,
-      pending: state.proposals,
-      dismissed: activeDismissals(state),
-      ...(input.config ? { config: input.config } : {}),
-      ...(input.newRolesOnly ? { newRolesOnly: true } : {}),
-    });
-    const added = parsed.slice(0, Math.max(0, ROLE_PROACTIVITY.MAX_PROPOSALS - state.proposals.length));
+    const added = newProposals(input, state);
     if (added.length === 0) return 0;
     logger.info('Wake proposals stored', { roleId: input.roleId, stored: added.length });
     const createdAt = new Date().toISOString();

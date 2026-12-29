@@ -72,6 +72,11 @@ const INTERNAL_TOOL_LABELS: Record<string, { zh: string; en: string }> = {
   candidateSetId: { zh: '候选会话', en: 'candidate chats' },
   MemoryRead: { zh: '读取记忆', en: 'Read memory' },
   Glob: { zh: '按名称查找文件', en: 'Find files by name' },
+  propose_role: { zh: toolUserLabel('propose_role', 'zh'), en: toolUserLabel('propose_role', 'en') },
+  wake_proposals: { zh: '建议卡片', en: 'suggestion card' },
+  new_role_suggestion: { zh: '新角色建议', en: 'new role suggestion' },
+  create_role: { zh: '新建角色', en: 'new role' },
+  initialRoutine: { zh: '初始例行工作', en: 'initial routine' },
 };
 
 interface EnglishStatePattern {
