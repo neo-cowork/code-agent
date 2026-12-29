@@ -1,11 +1,13 @@
 // @vitest-environment jsdom
-import { act, cleanup, renderHook, waitFor } from '@testing-library/react';
+import { act, cleanup, render, renderHook, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { IPC_CHANNELS, IPC_DOMAINS, type NotificationShowEvent } from '../../../src/shared/ipc';
 import { useCronOsNotification } from '../../../src/renderer/hooks/useCronOsNotification';
 import { getOsNotificationPermissionSnapshot } from '../../../src/renderer/utils/osNotification';
 import { useToastStore } from '../../../src/renderer/hooks/useToast';
-import { cronCenterZh } from '../../../src/renderer/i18n/cronCenter';
+import { ToastContainer } from '../../../src/renderer/components/Toast';
+import { getMeetingReminderNotificationText } from '../../../src/shared/i18n/meetingReminderNotification';
+import { cronCenterEn, cronCenterZh } from '../../../src/renderer/i18n/cronCenter';
 import * as nativeDesktopModule from '../../../src/renderer/services/nativeDesktop';
 import { useAppStore } from '../../../src/renderer/stores/appStore';
 import { useSessionStore } from '../../../src/renderer/stores/sessionStore';
@@ -91,9 +93,11 @@ afterEach(() => {
   }
 });
 
-async function mount() {
+async function mount(language: 'zh' | 'en' = 'zh') {
+  useAppStore.setState({ language });
+  const copy = language === 'zh' ? cronCenterZh : cronCenterEn;
   const onOpenSession = vi.fn();
-  renderHook(() => useCronOsNotification(cronCenterZh.cronCenter, onOpenSession));
+  renderHook(() => useCronOsNotification(copy.cronCenter, onOpenSession));
   await waitFor(() => expect(invoke).toHaveBeenCalledWith('plugin:event|listen',
     expect.objectContaining({ event: 'notification-clicked' }), undefined));
   status = 'granted';
@@ -142,6 +146,29 @@ describe('UNC authorization denial through useCronOsNotification', () => {
       { type: 'info', message: '会议即将开始: 项目周会', duration: 0, action: viewAction },
       deniedNoticeToast,
     ]);
+  });
+
+  it.each(['zh', 'en'] as const)('keeps the latest meeting above the same actionable denial in %s', async language => {
+    vi.mocked(document.hasFocus).mockReturnValue(true);
+    await mount(language);
+    render(<ToastContainer />);
+    const zh = language === 'zh';
+    const text = getMeetingReminderNotificationText(language, zh ? '项目周会' : 'Weekly team meeting');
+    const ids = ['meeting-one', 'meeting-two'];
+    const cards: HTMLElement[][] = [];
+    for (const id of ids) {
+      await deliver({ ...text, id, urgent: true, sessionId: '' }, { ...denialReport, fallbackToast: true });
+      const alerts = screen.getAllByRole('alert');
+      expect(alerts).toHaveLength(2);
+      expect(alerts[0].textContent).toContain(text.title);
+      expect(alerts[0].textContent).toContain(text.body);
+      expect(within(alerts[0]).getByRole('button', { name: zh ? '查看' : 'View' })).toBeTruthy();
+      expect(within(alerts[1]).getByRole('button', { name: zh ? '去开启' : 'Turn on' })).toBeTruthy();
+      expect(screen.getAllByRole('button', { name: zh ? '关闭' : 'Close' })).toHaveLength(2);
+      cards.push(alerts);
+    }
+    expect(cards[1][0]).not.toBe(cards[0][0]);
+    expect(cards[1][1]).toBe(cards[0][1]);
   });
 
   it('(c) shows a warning for an unfocused meeting reminder only on return', async () => {
