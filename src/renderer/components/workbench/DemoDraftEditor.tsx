@@ -80,7 +80,7 @@ export function DemoDraftEditor({ conversationId, recordingId, draftId, desktop,
   const missing = draft ? demoReadiness(draft).missing : [];
   const d = desktopCopy(language);
   const labels = missing.map(item => 'source' in item ? item.source : 'step' in item ? [c.step, item.step].join(' ') :
-    'copy' in item ? d.copyLast : 'formula' in item ?
+    'copy' in item ? d.copyLast : 'gaps' in item ? d.recordingGaps : 'formula' in item ?
       (draft?.steps[item.formula - 1]?.value?.candidate?.trimStart().startsWith('=') ? d.startsFormula : d.unsafePrefix)
         .replace('{n}', String(item.formula)) : c.success);
   // What is left to choose, said once: one item, or how many.
@@ -94,7 +94,8 @@ export function DemoDraftEditor({ conversationId, recordingId, draftId, desktop,
     footer={<div className="flex w-full items-center gap-3 text-xs">
       <div className="min-w-0 flex-1">
         {draft && <p data-testid="demo-readiness" role="status" className="font-medium break-words">
-          {isDesktop ? (!draft.steps.length ? c.empty :
+          {draft.hasGaps ? d.recordingGaps :
+            isDesktop ? (!draft.steps.length ? c.empty :
               [missing.length ? pending(missing.length) : d.ready, ...labels].join(' · ')) :
             !draft.siteOrigin ? c.missingSite : !draft.steps.length ? c.empty : !missing.length ? c.complete :
             [pending(missing.length), ...labels].join(' · ')}

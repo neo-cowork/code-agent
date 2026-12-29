@@ -1,5 +1,5 @@
 import { demoColumns, type DemoDraft, type DemoRow } from '../../../shared/contract/demoDraft';
-import type { DesktopSource, DesktopStep } from '../../../shared/contract/desktopDemo';
+import type { DesktopGapReason, DesktopSource, DesktopStep } from '../../../shared/contract/desktopDemo';
 import type { DemoStep } from '../../../shared/contract/demoObservation';
 import { demoText, desktopAction } from '../../../shared/demoDraftText';
 
@@ -14,13 +14,14 @@ function target(step: DemoStep) {
   return { name, region, role };
 }
 
-type DesktopInput = { source: DesktopSource; steps: DesktopStep[] };
+type DesktopInput = { source: DesktopSource; steps: DesktopStep[]; gaps?: DesktopGapReason[] };
 
 export function synthesizeDemo(events: DemoStep[] | DesktopInput, language: DemoDraft['language']): DemoDraft {
   const copy = demoText[language];
   const draft: DemoDraft = { language, revision: 1, steps: [], success: '' };
   if (!Array.isArray(events)) {
     draft.desktopSource = events.source;
+    if (events.gaps?.length) draft.hasGaps = true;
     draft.steps = events.steps.map((step, index): DemoRow => {
       const [, before, after, mismatch] = copy[step.kind];
       const target = step.kind === 'cell' ? { sheet: step.sheet, address: step.address }
