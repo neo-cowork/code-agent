@@ -305,7 +305,7 @@ describe('AutomationReviewInbox 需处理徽章', () => {
 });
 
 describe('cloud permission-denied runs in CronExecutionList and CronExecutionDetail', () => {
-  const cloudSummary = 'Checked handoff items; date -u was skipped after approval was denied.';
+  const cloudSummary = 'Checked handoff items and prepared today\'s handoff digest.';
 
   it.each([
     {
@@ -405,5 +405,179 @@ describe('cloud permission-denied runs in CronExecutionList and CronExecutionDet
     expect(screen.queryByTestId('cron-execution-permission-denied')).toBeNull();
     expect(screen.queryByTestId('cron-exec-detail-permission-denied')).toBeNull();
     expect(screen.queryByTestId('cron-permission-denied-detail')).toBeNull();
+  });
+
+  it('replaces raw command and wire state in ZH cloud deny summary while preserving handoff result and stored record', () => {
+    useAppStore.setState({ language: 'zh' });
+    const rawSummary = '已整理今天的交接事项；执行 date -u 时收到 user-denied，命令未运行。';
+    const resultObj = {
+      summary: rawSummary,
+      permissionDenied: {
+        count: 1,
+        steps: [{ tool: 'Bash', summary: 'Bash', reason: 'user' as const }],
+      },
+    };
+    const deniedCloud = execution({
+      id: 'cloud-zh-raw-deny',
+      runsOn: 'cloud',
+      status: 'completed',
+      result: resultObj,
+    });
+
+    render(<CronExecutionDetail execution={deniedCloud} runsOn="cloud" />);
+
+    const summaryEl = screen.getByTestId('cron-result-summary');
+    expect(summaryEl.textContent).toContain('已整理今天的交接事项');
+    expect(summaryEl.textContent).toContain('时间');
+    expect(summaryEl.textContent).not.toContain('date -u');
+    expect(summaryEl.textContent).not.toContain('user-denied');
+    // Stored summary and structured marker stay untouched.
+    expect(resultObj.summary).toBe(rawSummary);
+    expect(resultObj.permissionDenied.steps[0].reason).toBe('user');
+  });
+
+  it('replaces raw command and wire state in EN cloud deny summary while preserving handoff result and stored record', () => {
+    useAppStore.setState({ language: 'en' });
+    const rawSummary = "Summarized today's handoff items; date -u was user-denied and did not run.";
+    const resultObj = {
+      summary: rawSummary,
+      permissionDenied: {
+        count: 1,
+        steps: [{ tool: 'Bash', summary: 'Bash', reason: 'user' as const }],
+      },
+    };
+    const deniedCloud = execution({
+      id: 'cloud-en-raw-deny',
+      runsOn: 'cloud',
+      status: 'completed',
+      result: resultObj,
+    });
+
+    render(<CronExecutionDetail execution={deniedCloud} runsOn="cloud" />);
+
+    const summaryEl = screen.getByTestId('cron-result-summary');
+    expect(summaryEl.textContent).toContain("Summarized today's handoff items");
+    expect(summaryEl.textContent).toMatch(/timestamp/i);
+    expect(summaryEl.textContent).not.toContain('date -u');
+    expect(summaryEl.textContent).not.toContain('user-denied');
+    expect(resultObj.summary).toBe(rawSummary);
+    expect(resultObj.permissionDenied.steps[0].reason).toBe('user');
+  });
+
+  it('handles timeout and non-date raw commands without exposing raw commands or wire states', () => {
+    useAppStore.setState({ language: 'zh' });
+    const timeoutRun = execution({
+      id: 'cloud-zh-timeout-cmd',
+      runsOn: 'cloud',
+      status: 'completed',
+      result: {
+        summary: '已整理今天的交接事项；执行 ls -la 时收到 approval-timeout，命令未运行。',
+        permissionDenied: {
+          count: 1,
+          steps: [{ tool: 'Bash', summary: 'Bash', reason: 'timeout' as const }],
+        },
+      },
+    });
+
+    render(<CronExecutionDetail execution={timeoutRun} runsOn="cloud" />);
+    const summaryEl = screen.getByTestId('cron-result-summary');
+    expect(summaryEl.textContent).toContain('已整理今天的交接事项');
+    expect(summaryEl.textContent).toContain('超时');
+    expect(summaryEl.textContent).not.toContain('ls -la');
+    expect(summaryEl.textContent).not.toContain('approval-timeout');
+  });
+
+  it.each([
+    ['zh', '标注当前时间的步骤已被拒绝，因此未执行。'],
+    ['en', 'The timestamp step was declined and did not run.'],
+  ] as const)('describes bare exact ZH raw denial phrase in the selected language (%s) while keeping technical details intact', (language, expectedText) => {
+    useAppStore.setState({ language });
+    const rawSummary = '执行 date -u 时收到 user-denied';
+    const deniedCloud = execution({
+      id: `cloud-bare-${language}`,
+      runsOn: 'cloud',
+      status: 'completed',
+      result: {
+        summary: rawSummary,
+        permissionDenied: {
+          count: 1,
+          steps: [{ tool: 'Bash', summary: 'Bash', reason: 'user' as const }],
+        },
+      },
+    });
+
+    render(<CronExecutionDetail execution={deniedCloud} runsOn="cloud" />);
+    const summaryEl = screen.getByTestId('cron-result-summary');
+    expect(summaryEl.textContent).toBe(expectedText);
+    expect(summaryEl.textContent).not.toContain('date -u');
+    expect(summaryEl.textContent).not.toContain('user-denied');
+
+    // Original stored summary and structured marker remain available in folded technical details.
+    const technical = screen.getByTestId('cron-result-technical');
+    expect(technical.textContent).toContain(rawSummary);
+    expect(technical.textContent).toContain('"permissionDenied"');
+  });
+
+  it('never infers denial from prose when no structured permissionDenied marker exists', () => {
+    useAppStore.setState({ language: 'zh' });
+    const proseOnly = '已整理今天的交接事项；执行 date -u 时收到 user-denied，命令未运行。';
+    const normalRun = execution({
+      id: 'cloud-zh-prose-only',
+      runsOn: 'cloud',
+      status: 'completed',
+      result: { summary: proseOnly },
+    });
+
+    render(<CronExecutionDetail execution={normalRun} runsOn="cloud" />);
+    expect(screen.getByText('完成').className).toContain('text-badge-success');
+    expect(screen.queryByTestId('cron-exec-detail-permission-denied')).toBeNull();
+    expect(screen.queryByTestId('cron-permission-denied-detail')).toBeNull();
+    expect(screen.getByTestId('cron-result-summary').textContent).toBe(proseOnly);
+  });
+
+  it.each([
+    ['zh', '已拒绝', '完成'],
+    ['en', 'Declined', 'Done'],
+  ] as const)('switches detail header badge from amber to green when selecting an approved run after a declined run in the same panel (%s)', (language, declinedBadge, completedBadge) => {
+    useAppStore.setState({ language });
+    const deniedCloud = execution({
+      id: `cloud-denied-${language}`,
+      runsOn: 'cloud',
+      status: 'completed',
+      result: {
+        summary: language === 'zh'
+          ? '已整理今天的交接事项；执行 date -u 时收到 user-denied，命令未运行。'
+          : "Summarized today's handoff items; date -u was user-denied and did not run.",
+        permissionDenied: {
+          count: 1,
+          steps: [{ tool: 'Bash', summary: 'Bash', reason: 'user' as const }],
+        },
+      },
+    });
+    const approvedCloud = execution({
+      id: `cloud-approved-${language}`,
+      runsOn: 'cloud',
+      status: 'completed',
+      result: {
+        summary: language === 'zh'
+          ? '已整理今天的交接事项，并已标注时间（2026-12-29T09:00:00Z）。'
+          : "Summarized today's handoff items with timestamp 2026-12-29T09:00:00Z.",
+      },
+    });
+
+    const { rerender } = render(<CronExecutionDetail execution={deniedCloud} runsOn="cloud" />);
+    const deniedBadgeEl = screen.getByTestId('cron-exec-detail-permission-denied');
+    expect(deniedBadgeEl.textContent).toBe(declinedBadge);
+    expect(deniedBadgeEl.className).toContain('text-badge-warning');
+    expect(deniedBadgeEl.className).toContain('bg-amber-500/10');
+
+    rerender(<CronExecutionDetail execution={approvedCloud} runsOn="cloud" />);
+    expect(screen.queryByTestId('cron-exec-detail-permission-denied')).toBeNull();
+    expect(screen.queryByTestId('cron-permission-denied-detail')).toBeNull();
+    const approvedBadgeEl = screen.getByText(completedBadge);
+    expect(approvedBadgeEl.className).toContain('text-badge-success');
+    expect(approvedBadgeEl.className).toContain('bg-emerald-500/10');
+    expect(approvedBadgeEl.className).not.toContain('text-badge-warning');
+    expect(approvedBadgeEl.className).not.toContain('bg-amber-500/10');
   });
 });

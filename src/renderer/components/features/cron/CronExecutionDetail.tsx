@@ -8,6 +8,7 @@ import { findConnectorToolMetadata } from '@shared/contract/workbenchTools';
 import { CRON_MEMORY_SAVE_DECLINED, CRON_MEMORY_CHANGE_ACTION, CRON_MEMORY_SAVED } from '@shared/i18n/cronMemoryOutcome';
 import {
   cronPermissionDeniedRunSentence,
+  formatCloudPermissionDeniedSummary,
   isCronPermissionDeniedMarker,
 } from '@shared/cronPermissionDenied';
 import { displayCronResultText } from './displayCronResultText';
@@ -155,11 +156,20 @@ export const CronExecutionDetail: React.FC<CronExecutionDetailProps> = ({
   }
 
   const resultView = cronRunResultView(execution.result);
-  const cloudSummaryText = !resultView.summaryText
+  // 需处理（N-CRON-RUN-COMPLETED-BUT-DENIED）：被拒且无产出的完成运行换琥珀徽章 + 一句话 + 重跑。
+  const deniedCandidate = isPermissionDeniedExecution(execution)
+    ? (execution.result as { permissionDenied?: unknown }).permissionDenied
+    : undefined;
+  const permissionDenied = isCronPermissionDeniedMarker(deniedCandidate) ? deniedCandidate : undefined;
+  const effectiveRunsOn = execution.runsOn ?? runsOn;
+  const rawCloudSummary = !resultView.summaryText
     && typeof execution.result === 'object' && execution.result !== null
     && typeof (execution.result as { summary?: unknown }).summary === 'string'
     ? displayCronResultText((execution.result as { summary: string }).summary) || undefined
     : undefined;
+  const cloudSummaryText = rawCloudSummary && permissionDenied && effectiveRunsOn === 'cloud'
+    ? formatCloudPermissionDeniedSummary(rawCloudSummary, permissionDenied, language === 'en' ? 'en' : 'zh')
+    : rawCloudSummary;
   const fallbackResultText = resultView.isAgentResult
     ? execution.sessionId ? cc.resultNoSummary : cc.resultNoSummaryNoSession
     : cc.resultNoText;
@@ -168,12 +178,11 @@ export const CronExecutionDetail: React.FC<CronExecutionDetailProps> = ({
     can_wait: cc.inboxUrgencySectionCanWait,
     fyi: cc.inboxUrgencySectionFyi,
   }[resultView.urgency];
-  const statusMeta = getLatestExecutionStatus(execution, cc, t.cronWakeCadence);
-  // 需处理（N-CRON-RUN-COMPLETED-BUT-DENIED）：被拒且无产出的完成运行换琥珀徽章 + 一句话 + 重跑。
-  const deniedCandidate = isPermissionDeniedExecution(execution)
-    ? (execution.result as { permissionDenied?: unknown }).permissionDenied
-    : undefined;
-  const permissionDenied = isCronPermissionDeniedMarker(deniedCandidate) ? deniedCandidate : undefined;
+  const statusMeta = getLatestExecutionStatus(
+    execution.runsOn || !effectiveRunsOn ? execution : { ...execution, runsOn: effectiveRunsOn },
+    cc,
+    t.cronWakeCadence,
+  );
   const unattendedDenials = readUnattendedApprovalDenials(execution.result);
   const showPermissionDeniedSection = permissionDenied != null
     && !(permissionDenied.partialReport && unattendedDenials.some(isReplayableUnattendedDenial));

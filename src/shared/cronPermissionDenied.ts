@@ -95,3 +95,121 @@ export function cronPermissionDeniedRunSentence(
     .map((reason) => RUN_SENTENCE[language].replace('{reason}', cronPermissionDeniedReasonText(reason, language)))
     .join(' ');
 }
+
+const TIMESTAMP_COMMAND_PATTERN =
+  /`date(?:\s+[^`\r\n]+)?`|\bdate\s+(?:-[a-zA-Z0-9]+|--[a-zA-Z0-9-]+|\+[^\s，。；;,.!！?？]+)(?:\s+(?:-[a-zA-Z0-9]+|--[a-zA-Z0-9-]+|\+[^\s，。；;,.!！?？]+))*/i;
+
+const RAW_SHELL_COMMAND_PATTERN =
+  /`(?:date|bash|sh|zsh|ls|cat|curl|wget|git|python3?|node|npm|rg|grep|find|rm|mv|cp|mkdir|chmod|chown|sed|awk|echo|uname|env|pwd|touch|exec)(?:\s+[^`\r\n]*)?`|\b(?:date|bash|sh|zsh|ls|cat|curl|wget|git|python3?|node|npm|rg|grep|find|rm|mv|cp|mkdir|chmod|chown|sed|awk|echo|uname|env|pwd|touch|exec)\s+(?:-[a-zA-Z0-9]+|--[a-zA-Z0-9-]+|\+[^\s，。；;,.!！?？]+|\/[^\s，。；;,.!！?？]+)/i;
+
+const WIRE_DENIAL_STATE_PATTERN =
+  /\b(?:user[-_]denied|approval[-_](?:denied|rejected|timeout|expired)|permission[-_]?denied|allow[-_]once|completionStatus|CLOUD_CRON_APPROVAL_EXPIRED)\b|`exec`/i;
+
+const TRAILING_DENIAL_STUB_PATTERN =
+  /^(?:(?:该|此|上述)?(?:命令|指令|步骤|操作)?(?:已?被拒绝|未获批准|未能?运行|未能?执行|已跳过|被跳过|没有运行|没有执行)|(?:and\s+)?(?:the\s+)?(?:command|step|action)?\s*(?:was\s+)?(?:not\s+run|did\s+not\s+run|was\s+skipped|skipped|not\s+executed))$/i;
+
+function hasRawCommandOrWireState(text: string): boolean {
+  return TIMESTAMP_COMMAND_PATTERN.test(text)
+    || RAW_SHELL_COMMAND_PATTERN.test(text)
+    || WIRE_DENIAL_STATE_PATTERN.test(text);
+}
+
+function isTrailingDenialStub(text: string): boolean {
+  const normalized = text.trim().replace(/[。.!！?？；;，,]+$/g, '').trim();
+  return normalized.length === 0 || TRAILING_DENIAL_STUB_PATTERN.test(normalized);
+}
+
+function deniedCloudStepSentence(
+  kind: 'timestamp' | 'action',
+  marker: CronPermissionDeniedMarker,
+  language: 'zh' | 'en',
+): string {
+  const allUser = isUserOnlyCronDenial(marker);
+  const allTimeout = marker.steps.every((step) => step.reason === 'timeout');
+  if (kind === 'timestamp') {
+    if (language === 'zh') {
+      if (allUser) return '标注当前时间的步骤已被拒绝，因此未执行。';
+      if (allTimeout) return '标注当前时间的步骤因等待批准超时，因此未执行。';
+      return '标注当前时间的步骤未获批准，因此未执行。';
+    }
+    if (allUser) return 'The timestamp step was declined and did not run.';
+    if (allTimeout) return 'The timestamp step timed out waiting for approval and did not run.';
+    return 'The timestamp step was not approved and did not run.';
+  }
+  if (language === 'zh') {
+    if (allUser) return '需要批准的操作已被拒绝，因此未执行。';
+    if (allTimeout) return '需要批准的操作因等待批准超时，因此未执行。';
+    return '需要批准的操作未获批准，因此未执行。';
+  }
+  if (allUser) return 'The requested action was declined and did not run.';
+  if (allTimeout) return 'The requested action timed out waiting for approval and did not run.';
+  return 'The requested action was not approved and did not run.';
+}
+
+function stripDirtySubClauses(clause: string): string {
+  const parts = clause.split(/(?<=[，,])\s*/);
+  if (parts.length <= 1) return '';
+  const kept: string[] = [];
+  let sawDirty = false;
+  for (const part of parts) {
+    if (hasRawCommandOrWireState(part)) {
+      sawDirty = true;
+      continue;
+    }
+    if (sawDirty && isTrailingDenialStub(part)) continue;
+    const trimmed = part.trim();
+    if (trimmed) kept.push(trimmed);
+  }
+  return kept.join(' ').replace(/[，,\s]+$/g, '').trim();
+}
+
+function cleanDirtyLine(line: string): string {
+  const clauses = line.split(/(?<=[；;。！？!?])\s*|(?<=\.)\s+/);
+  const kept: string[] = [];
+  let sawDirty = false;
+  for (const clause of clauses) {
+    if (hasRawCommandOrWireState(clause)) {
+      sawDirty = true;
+      const salvaged = stripDirtySubClauses(clause);
+      if (salvaged) kept.push(salvaged);
+      continue;
+    }
+    if (sawDirty && isTrailingDenialStub(clause)) continue;
+    const trimmed = clause.trim();
+    if (trimmed) kept.push(trimmed);
+  }
+  return kept.join(' ').replace(/[；;，,\s]+$/g, '').trim();
+}
+
+/**
+ * Display-only cleanup for cloud runs that already carry a structured
+ * `permissionDenied` marker: preserves substantive summary text while
+ * replacing raw shell commands or wire states with natural language in the
+ * selected UI language. Never called without a structured marker.
+ */
+export function formatCloudPermissionDeniedSummary(
+  summary: string,
+  marker: CronPermissionDeniedMarker,
+  language: 'zh' | 'en',
+): string {
+  if (!summary.trim() || !hasRawCommandOrWireState(summary)) return summary;
+  const kind = TIMESTAMP_COMMAND_PATTERN.test(summary) ? 'timestamp' : 'action';
+  const replacement = deniedCloudStepSentence(kind, marker, language);
+  const rawLines = summary.split(/\r?\n/);
+  const keptLines: string[] = [];
+  for (const line of rawLines) {
+    if (!hasRawCommandOrWireState(line)) {
+      if (line.trim()) keptLines.push(line.trim());
+      continue;
+    }
+    const cleaned = cleanDirtyLine(line);
+    if (cleaned) keptLines.push(cleaned);
+  }
+  if (keptLines.length === 0) return replacement;
+  if (rawLines.length > 1) return [...keptLines, replacement].join('\n');
+  const head = keptLines[0];
+  if (language === 'zh') {
+    return /[。！？]$/.test(head) ? `${head}${replacement}` : `${head}；${replacement}`;
+  }
+  return /[.!?]$/.test(head) ? `${head} ${replacement}` : `${head}. ${replacement}`;
+}
