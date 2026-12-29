@@ -1,5 +1,6 @@
 import type { Task } from '@shared/contract/backgroundTask';
 import { isForeignBackgroundTaskTitle, resolveBackgroundTaskTitle } from '@shared/backgroundTaskTitle';
+import { humanizeInternalText } from '@shared/humanizeInternalText';
 import type { AgentTreeNode } from '@shared/contract/agentTree';
 import { languages, type Translations } from '../i18n';
 import { useAppStore } from '../stores/appStore';
@@ -55,8 +56,8 @@ export function backgroundTaskLabel(task: { source?: Task['source']; title: stri
     ? t.agentRoleLabels.backgroundCommand
     : t.agentRoleLabels.roles.background;
   const locale = t === languages.en ? 'en' : 'zh';
-  const label = hasUserTitle(task)
-    ? task.title : resolveBackgroundTaskTitle(task, locale, fallback);
+  if (hasUserTitle(task)) return task.title;
+  const label = humanizeInternalText(resolveBackgroundTaskTitle(task, locale, fallback), locale).text;
   if (task.status !== 'failed' || (!shell && task.source !== 'delegate_task' && task.source !== 'session_command_center')) return label;
   if (/^(?:AppleScript|osascript)$/i.test(label.trim())) return fallback;
   const scriptName = locale === 'zh' ? / *\b(?:AppleScript|osascript)\b */gi : /\b(?:AppleScript|osascript)\b/gi;
