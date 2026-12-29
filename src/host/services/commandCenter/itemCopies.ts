@@ -9,11 +9,12 @@ import type { WorkspaceScope } from '../../../shared/contract/project';
 import { isPathWithinRoot, resolveWorkspacePath } from '../../runtime/workspaceScope';
 import { isSensitiveCredentialPath } from '../../sandbox/sensitivePaths';
 import { createLogger } from '../infra/logger';
+import type { FileOrigin } from './fileOrigins';
 
 const logger = createLogger('ItemCopies');
 
 // Log the step and error code only. File names and folders stay private.
-export function noteUnavailable(step: 'preview' | 'artifact' | 'capture' | 'asset', error: unknown): void {
+export function noteUnavailable(step: 'preview' | 'artifact' | 'capture' | 'asset' | 'hold', error: unknown): void {
   const code = (error as NodeJS.ErrnoException).code ?? 'unknown';
   if (code === 'ENOENT') logger.debug('Item file does not exist', { step, code });
   else logger.warn('Item file unavailable', { step, code });
@@ -43,10 +44,10 @@ export function currentArtifact(root: string, name: string, scope?: WorkspaceSco
   return undefined;
 }
 
-function inspect(root: string, name: string, scope?: WorkspaceScope) {
-  const file = path.resolve(root, name);
-  const real = realpathSync(file);
-  if (!allowed(root, real, scope)) return;
+const hashOf = (bytes: Buffer) => createHash('sha256').update(bytes).digest('hex');
+
+/** Read one plain file. Links are refused, and a file above the size cap gives its digest only. */
+function readPlain(file: string, real: string) {
   const fd = openSync(real, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   try {
     const stat = fstatSync(fd);
@@ -61,18 +62,37 @@ function inspect(root: string, name: string, scope?: WorkspaceScope) {
       hash.update(chunk.subarray(start, start + count));
       offset += count;
     }
-    return { path: file, digest: hash.digest('hex'), bytes };
+    return { digest: hash.digest('hex'), bytes };
   } finally {
     closeSync(fd);
   }
 }
 
-/** Whether a file was rewritten since a run began, and differs from the copy its last version kept. */
-export function changedSince(root: string, name: string, since: number, digest: string | undefined, scope?: WorkspaceScope): boolean {
+function inspect(root: string, name: string, scope?: WorkspaceScope) {
+  const file = path.resolve(root, name);
+  const real = realpathSync(file);
+  const content = allowed(root, real, scope) && readPlain(file, real);
+  return content ? { path: file, real, ...content } : undefined;
+}
+
+/** The content a run has just written, within what it may still keep. The workspace rules apply when it is saved. */
+export function holdContent(file: string, room: number): Buffer | undefined {
+  try {
+    const real = realpathSync(file);
+    if (isSensitiveCredentialPath(real) || statSync(real).size > Math.min(room, ITEM_COPY_MAX_BYTES)) return undefined;
+    return readPlain(file, real)?.bytes;
+  } catch (error) {
+    noteUnavailable('hold', error);
+    return undefined;
+  }
+}
+
+/** Whether a file the run left no receipt for was rewritten since it began, by nobody else on record. */
+export function changedSince(root: string, name: string, since: number, saved: string | undefined, origin: FileOrigin, scope?: WorkspaceScope): boolean {
   try {
     if (statSync(path.resolve(root, name)).mtimeMs <= since) return false;
     const file = inspect(root, name, scope);
-    return Boolean(file) && file?.digest !== digest;
+    return Boolean(file) && file?.digest !== saved && !origin(file?.real ?? '', file?.digest ?? '');
   } catch (error) {
     noteUnavailable('artifact', error);
     return false;
@@ -88,10 +108,29 @@ function copyTarget(folder: string, file: string, index: number, roots: string[]
   return target && !existsSync(target) ? target : path.join(folder, `file-${index}`, path.basename(file));
 }
 
-type Inspected = NonNullable<ReturnType<typeof inspect>>;
-type Asset = { path: string; digest?: string; bytes?: Buffer };
+/** `borrowed`: taken from an earlier delivery, because somebody else has written over the file. */
+type Content = { path: string; digest: string; bytes?: Buffer; borrowed?: boolean };
+type Asset = Partial<Content> & { path: string };
+type Sources = { origin: FileOrigin; delivered: readonly ItemVersion[] };
 
-function pageRefs({ path: page, bytes }: Inspected) {
+/**
+ * The content a version may keep for a file: what its writer put there. Where somebody else has written over
+ * the file since, that is what the writer had left, or else what was last delivered. Never the other's draft.
+ */
+function contentOf(root: string, name: string, { origin, delivered }: Sources, scope?: WorkspaceScope): Content | 'foreign' | undefined {
+  const file = inspect(root, name, scope);
+  if (!file) return undefined;
+  const saved = delivered.flatMap(version => version.files.flatMap(entry => [entry, ...entry.assets ?? []]))
+    .find(entry => entry.path === file.path && entry.digest);
+  if (saved?.digest === file.digest) return file;
+  const from = origin(file.real, file.digest);
+  if (!from) return file;
+  if (from !== 'other') return { path: file.path, digest: hashOf(from), bytes: from };
+  if (!saved?.digest) return 'foreign';
+  return { path: file.path, digest: saved.digest, bytes: saved.copy ? readFileSync(saved.copy) : undefined, borrowed: true };
+}
+
+function pageRefs({ path: page, bytes }: Content) {
   if (!bytes || !/\.html?$/i.test(page)) return [];
   return [...new Set(htmlAssetRefs(bytes.toString('utf8')).map(({ ref }) => path.resolve(path.dirname(page), ref)))];
 }
@@ -111,10 +150,11 @@ export function pageAssetPaths(root: string, names: string[], scope?: WorkspaceS
 
 // What the preview loads for this page, read under the same workspace rules as the page itself.
 // One that exists but cannot be kept stays listed without a copy, so the card can say so.
-function pageAssets(root: string, page: Inspected, scope?: WorkspaceScope): Asset[] {
+function pageAssets(root: string, page: Content, sources: Sources, scope?: WorkspaceScope): Asset[] {
   return pageRefs(page).flatMap((name): Asset[] => {
     try {
-      return [inspect(root, name, scope) ?? { path: name }];
+      const asset = contentOf(root, name, sources, scope);
+      return [!asset || asset === 'foreign' ? { path: name } : asset];
     } catch (error) {
       noteUnavailable('asset', error);
       // The page has no such file in the workspace either, so its copy loses nothing.
@@ -137,29 +177,36 @@ function keepAsset(folder: string, page: { path: string; copy: string }, { path:
   const copy = path.resolve(path.dirname(page.copy), path.relative(path.dirname(page.path), file));
   if (!bytes || !isPathWithinRoot(copy, folder)) return { path: file, digest };
   if (!existsSync(copy)) writeCopy(copy, bytes);
-  else if (createHash('sha256').update(readFileSync(copy)).digest('hex') !== digest) return { path: file, digest };
+  else if (hashOf(readFileSync(copy)) !== digest) return { path: file, digest };
   return { path: file, digest, copy };
 }
 
-const fingerprint = (assets: { path: string; digest?: string }[] = []) => JSON.stringify(assets.map(a => [a.path, a.digest]));
+const fingerprint = ({ digest, assets = [] }: { digest?: string; assets?: Asset[] }) => JSON.stringify([digest, ...assets.map(a => [a.path, a.digest])]);
 
-export function captureFiles(root: string, itemId: string, names: string[], previous?: ItemVersion, scope?: WorkspaceScope) {
-  const inspected: (Inspected & { assets: Asset[] })[] = [];
+/**
+ * Copy the files of one version. `previous` is a version this one must differ from.
+ * Returns nothing when the writer changed nothing, and `foreign` when a file never delivered is somebody else's.
+ */
+export function captureFiles(root: string, itemId: string, names: string[], sources: Sources, previous?: ItemVersion, scope?: WorkspaceScope) {
+  const inspected: (Content & { assets: Asset[] })[] = [];
   for (const name of names) {
+    let foreign = false;
     try {
-      const file = inspect(root, name, scope);
-      if (file) {
-        inspected.push({ ...file, assets: pageAssets(root, file, scope) });
+      const file = contentOf(root, name, sources, scope);
+      if (file && file !== 'foreign') {
+        inspected.push({ ...file, assets: pageAssets(root, file, sources, scope) });
         continue;
       }
+      foreign = file === 'foreign';
     } catch (error) {
       // A removed or unreadable output cannot count as a delivery.
       noteUnavailable('capture', error);
     }
-    return { missing: path.basename(name) };
+    return { missing: path.basename(name), foreign };
   }
-  if (previous && inspected.every((file, i) => file.digest === previous.files[i]?.digest
-    && fingerprint(file.assets) === fingerprint(previous.files[i]?.assets))) return;
+  const last = previous ?? (inspected.some(file => file.borrowed || file.assets.some(asset => asset.borrowed))
+    ? sources.delivered.find(version => version.files.length) : undefined);
+  if (last && inspected.every(file => last.files.some(saved => saved.path === file.path && fingerprint(saved) === fingerprint(file)))) return;
   const id = randomUUID();
   const folder = path.join(itemRoot(), itemId, id);
   const saved = inspected.map(({ path: file, digest, bytes }, i) => {

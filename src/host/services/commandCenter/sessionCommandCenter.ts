@@ -32,7 +32,7 @@ import { getTaskManager, type TaskManager, type TaskManagerEvent } from '../../t
 import { SESSION_STOP_REQUESTED_EVENT } from '../../task/taskManagerTypes';
 import { getBackgroundApprovalWithdrawalText } from '../../../shared/i18n/backgroundApprovalWithdrawal';
 import { SessionTaskSlotLedger, getSessionTaskConcurrencyPool, type SessionTaskSlotLedgerOptions, type SessionTaskSlotRecovery } from './sessionTaskSlotLedger';
-import { noteTaskWrites, taskWrites } from './taskWrites';
+import { noteTaskCall, noteTaskWrites, ownWrites, releaseHeldContent, taskWrites } from './taskWrites';
 import { projectSessionCommandTask } from './sessionCommandTaskProjection';
 import { registerBrowserTakeoverHandoff } from './browserTakeoverTaskHandoff';
 import { createForegroundWake } from './foregroundWake';
@@ -759,6 +759,7 @@ export class SessionCommandCenter {
       const call = event.data as Partial<ToolCall> | undefined;
       if (typeof call?.id === 'string' && typeof call.name === 'string') {
         this.toolNamesByCallId.set(`${taskId}:${call.id}`, call.name);
+        noteTaskCall(task, call.id);
         this.executedActions.recordStart(taskId, call.id, call.name, call.arguments as Record<string, unknown> | undefined);
         trackScreenshotCall(task, call.name);
         const disclosure = call.guiTakeoverDisclosure;
@@ -1111,9 +1112,12 @@ export class SessionCommandCenter {
 
   /** Pass the ledger's own task object: a copy has no entry in userRuleContexts and would erase the stored role. */
   private projectTask(task: SessionCommandTask, settled: NormalizedToolArtifactMeta[] = []): void {
-    const extra = TERMINAL.has(task.status) ? [...settled, ...taskWrites(task)] : settled;
-    const view = extra.length ? { ...task, deliverableArtifacts: [...(task.deliverableArtifacts ?? []), ...extra] } : task;
-    projectSessionCommandTask(view, TERMINAL.has(task.status), this.userRuleContexts.get(task)?.roleId);
+    const terminal = TERMINAL.has(task.status);
+    const roleId = this.userRuleContexts.get(task)?.roleId;
+    if (!terminal) return projectSessionCommandTask(task, false, roleId);
+    const deliverableArtifacts = [...(task.deliverableArtifacts ?? []), ...settled, ...taskWrites(task)];
+    projectSessionCommandTask({ ...task, deliverableArtifacts, own: ownWrites(task), interrupted: this.interruptedByQuit.has(task.id) }, true, roleId);
+    releaseHeldContent(task);
   }
 
   private previousTaskId(sessionId: string, submissionKey: string, currentTaskId: string): string | undefined {

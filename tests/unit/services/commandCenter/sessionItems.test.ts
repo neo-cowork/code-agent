@@ -1596,3 +1596,194 @@ it('⑤ lets the owner read and export a saved version but never publish, share 
   expect(await workspace('listFiles', { dirPath: dir })).toMatchObject({ success: true, data: expect.arrayContaining([expect.objectContaining({ name: 'brief.md' })]) });
   expect(await workspace('writeFile', { filePath: file(), content: 'next' })).toMatchObject({ success: true });
 });
+
+/** One recorded write, the way the tool executor does it: a row before, the digest after. Binary files get no digest. */
+async function recordWrite(call: string, content: string, target = file(), digest = true) {
+  const checkpoints = new FileCheckpointService();
+  const id = await checkpoints.createCheckpoint(sessionId, call, target);
+  if (!id) throw new Error('no checkpoint');
+  writeFileSync(target, content);
+  if (digest) await checkpoints.finalizeCheckpointDigest(id, target);
+}
+
+/** The same, made by a background run through its own tool call. */
+async function runWrite(task: SessionCommandTask, content: string, fileName = 'brief.md') {
+  await recordWrite(fileName, content, join(dir, fileName));
+  ownWrite(task, fileName);
+}
+
+async function openRun(submission: string, ...input: [output?: boolean, appendix?: boolean]) {
+  const run = await spawn(submission, 'brief', ...input);
+  await vi.waitFor(() => expect(Date.now()).toBeGreaterThan(run.createdAt + 1));
+  return run;
+}
+
+/** File versions only, newest first. A text answer is kept as a version without files. */
+const fileVersions = () => first().versions.filter(version => version.files.length)
+  .map(version => [version.source, ...version.files.map(f => readFileSync(f.copy ?? '', 'utf8'))]);
+const failTurn = { type: 'error', data: { message: 'No reply', code: 'RUN_FAILED' } } as AgentEvent;
+
+it.each([
+  ['declares nothing', false, true], ['declares nothing, digest unknown', false, false],
+  ['declares the file', true, true], ['declares the file, digest unknown', true, false],
+])('a text-only run that %s never claims the draft of a chat turn that failed meanwhile', async (_name, declared, digest) => {
+  await deliver('one');
+  const [original] = first().versions;
+  const run = await openRun('two', declared);
+  await desktopTurn(async emit => {
+    await recordWrite('chat-edit', 'failed foreground draft', file(), digest);
+    await emit(toolEnd('chat-edit'));
+    await settle(run);
+    await emit(failTurn);
+  });
+  expect(first()).toMatchObject({ status: 'delivered', reason: null, missing: null });
+  expect(fileVersions()).toEqual([['run', 'one']]);
+  expect(first().versions.find(version => version.id === original.id)).toEqual(original);
+  // The answer the run did give is kept, without any file.
+  expect(first().versions[0]).toMatchObject({ source: 'run', files: [], text: expect.stringContaining('Report prepared.') });
+});
+
+it('a text-only run whose settlement was missed leaves the draft of a chat turn alone as well', async () => {
+  await deliver('one');
+  const run = await openRun('two', false);
+  await recordWrite('chat-edit', 'failed foreground draft');
+  harness.owner = 'signed-out';
+  await settle(run);
+  harness.owner = 'owner';
+  expect(first().status).toBe('delivered');
+  expect(fileVersions()).toEqual([['run', 'one']]);
+});
+
+it.each([true, false])('a run that writes the file itself adds exactly one version, the latest (declared: %s)', async declared => {
+  await deliver('one');
+  const run = await openRun('two', declared);
+  await runWrite(run, 'two');
+  await settle(run);
+  expect(first().versions).toHaveLength(2);
+  expect(fileVersions()).toEqual([['run', 'two'], ['run', 'one']]);
+});
+
+it.each([true, false])('a run keeps what it wrote when a failing chat turn writes over it before the run settles (declared: %s)', async declared => {
+  await deliver('one');
+  const run = await openRun('two', declared);
+  await runWrite(run, 'two');
+  await desktopTurn(async emit => {
+    await recordWrite('chat-edit', 'failed foreground draft');
+    await emit(toolEnd('chat-edit'));
+    await settle(run);
+    await emit(failTurn);
+  });
+  expect(first().status).toBe('delivered');
+  expect(fileVersions()).toEqual([['run', 'two'], ['run', 'one']]);
+  expect(first().versions).toHaveLength(2);
+});
+
+it('a run keeps the page script it wrote when a chat turn writes over it before the run settles', async () => {
+  await runPage('First draft', { declared: false, html: pageHtml, artifacts: true });
+  const run = await spawn('second', 'site', false);
+  await vi.waitFor(() => expect(Date.now()).toBeGreaterThan(run.createdAt + 1));
+  await recordWrite('own', pageScript('Second draft'), script());
+  receipt(run);
+  await recordWrite('chat-edit', pageScript('Unfinished draft'), script());
+  await settle(run);
+  expect(await shown(0, 1)).toEqual(['Second draft', 'First draft']);
+});
+
+it('a run delivers its own file next to the last delivery of a file a chat turn left unfinished', async () => {
+  const both = await openRun('one', true, true);
+  await runWrite(both, 'one');
+  await runWrite(both, 'table', 'appendix.md');
+  await settle(both);
+  const run = await openRun('two', true, true);
+  await runWrite(run, 'two');
+  await recordWrite('chat-edit', 'unfinished table', join(dir, 'appendix.md'));
+  await settle(run);
+  expect(first()).toMatchObject({ status: 'delivered', missing: null });
+  expect(fileVersions()).toEqual([['run', 'two', 'table'], ['run', 'one', 'table']]);
+});
+
+it('a run still claims what its own command wrote, also after a chat turn touched the file', async () => {
+  await deliver('one');
+  const run = await openRun('two', false);
+  await recordWrite('chat-edit', 'chat draft');
+  // Bash leaves a record under the call that ran it, but no receipt. A program numbers its own calls.
+  observe(sessionId, { type: 'tool_call_start', data: { id: 'shell', name: 'Bash', arguments: { command: 'sort -o brief.md brief.md' } } } as AgentEvent, run.id);
+  await vi.waitFor(async () => {
+    await recordWrite('shell:nested:1', 'from a command');
+    const last = db.prepare("SELECT max(created_at) FROM file_checkpoints WHERE message_id='chat-edit'").pluck().get() as number;
+    expect(Date.now()).toBeGreaterThan(last + 1);
+  });
+  await settle(run);
+  expect(first().status).toBe('delivered');
+  expect(fileVersions()).toEqual([['run', 'from a command'], ['run', 'one']]);
+});
+
+it.each(['the run answers after the turn', 'the run answers during the turn'])('records a successful chat revision once while a text-only run is open: %s', async order => {
+  await deliver('one');
+  const run = await openRun('explain', false);
+  await desktopTurn(async emit => {
+    await recordWrite('chat-edit', 'shorter');
+    await emit(toolEnd('chat-edit'));
+    if (order.includes('during')) await settle(run);
+  });
+  if (order.includes('after')) {
+    // The run is still going, so the card says so. The chat revision is on it already.
+    expect(first().status).toBe('working');
+    expect(fileVersions()).toEqual([['chat', 'shorter'], ['run', 'one']]);
+    await settle(run);
+  }
+  expect(first()).toMatchObject({ status: 'delivered', reason: null });
+  expect(fileVersions()).toEqual([['chat', 'shorter'], ['run', 'one']]);
+});
+
+it('keeps the unfinished file of a run that is still going out of a chat revision', async () => {
+  const both = await openRun('one', true, true);
+  await runWrite(both, 'one');
+  await runWrite(both, 'table', 'appendix.md');
+  await settle(both);
+  const run = await openRun('two', true, true);
+  await runWrite(run, 'unfinished table', 'appendix.md');
+  await desktopTurn(async emit => {
+    await recordWrite('chat-edit', 'shorter');
+    await emit(toolEnd('chat-edit'));
+  });
+  expect(first().status).toBe('working');
+  expect(fileVersions()).toEqual([['chat', 'shorter', 'table'], ['run', 'one', 'table']]);
+  await settle(run, 'task_error', { error: 'unavailable' });
+  expect(first()).toMatchObject({ status: 'needsYou', reason: 'failed' });
+  expect(fileVersions()).toHaveLength(2);
+});
+
+it.each([['finishes', undefined, 'delivered', [['chat', 'by the chat turn']]], ['fails', failTurn, 'needsYou', []]] as const)(
+  'a first run that wrote nothing leaves the file to the chat turn that %s', async (_name, end, status, versions) => {
+    const run = await openRun('first');
+    await desktopTurn(async emit => {
+      await recordWrite('chat-edit', 'by the chat turn');
+      await emit(toolEnd('chat-edit'));
+      await settle(run);
+      expect(first()).toMatchObject({ status: 'needsYou', reason: 'missing', missing: 'brief.md', versions: [] });
+      if (end) await emit(end);
+    });
+    expect(first().status).toBe(status);
+    expect(fileVersions()).toEqual(versions);
+  });
+
+it('records a chat revision made by a program the turn ran', async () => {
+  await deliver('one');
+  await desktopTurn(async emit => {
+    await recordWrite('program:nested:1', 'shorter');
+    await emit(toolEnd('program'));
+  });
+  expect(fileVersions()).toEqual([['chat', 'shorter'], ['run', 'one']]);
+});
+
+it('says the last attempt did not finish when the app was quit while the run was working', async () => {
+  await deliver('one');
+  const run = await openRun('two');
+  Object.assign(manager, { getBackgroundTaskState: () => undefined });
+  center.beginStopIntentShutdown();
+  await settle(run, 'task_cancelled');
+  expect(first()).toMatchObject({ status: 'needsYou', reason: 'interrupted' });
+  expect(fileVersions()).toEqual([['run', 'one']]);
+  expect(first().versions).toHaveLength(1);
+});

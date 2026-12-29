@@ -1,6 +1,6 @@
 // src/host/services/checkpoint/fileCheckpointService.ts
 
-import { noteRepeatedTarget } from './repeatedWriteTargets';
+import { noteRepeatedTarget } from './writeRecords';
 import fs from 'fs/promises';
 import path from 'path';
 import { createHash } from 'node:crypto';
