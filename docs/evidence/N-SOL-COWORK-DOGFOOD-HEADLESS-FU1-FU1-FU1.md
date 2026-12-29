@@ -329,4 +329,58 @@ AssertionError: expected undefined to be 'SKILL_TEMP_WRITE_REDIRECT' // Object.i
 5. **返修 9 路径自包含测试对 `scripts/excel_recalc.py` 的无外网/无三方依赖执行**:
    - 为让 `executeExcelAutomate` 经由真实 `pythonBridge.ts` 执行真实 `scripts/excel_recalc.py` 且在无 `openpyxl`/无 LibreOffice 的云端容器与装有 LibreOffice 的本机上均稳定确定，测试在临时 `CODE_AGENT_DATA_DIR` 放置托管 Python 包装器（仅注入标准库 `zipfile`+`xml.etree.ElementTree` 实现的最小 `openpyxl` stub），并通过 `LIBREOFFICE_PATH` 切换失败/成功仿真 `soffice` 脚本，完全不修改或 mock 9 个被列路径。
 
-证据档位：static-contract + hermetic-protocol + fault-injection（real-runtime 的 Web 四技能双语实机跑测与独立 LibreOffice 重算待 mini 环境补齐）。
+---
+
+## Rework r1 (2026-12-29)
+
+- **Branch / Base**: Continued from `72bcdd54015df1b99938a7040f51490cb0c06c1f` on `mq/sol-cowork-dogfood-headless-fu1-fu1-fu1`; merged `origin/main` (`e9a70f63`) cleanly via `git merge origin/main` (merge commit `ceef2a03`, no rebase, no force push) and updated PR #5480 only.
+- **Private inputs probe**:
+  - Command: `node --input-type=module -e "import {resolveAnswerSideRoot} from './src/host/testing/answerSide.ts'; console.log(resolveAnswerSideRoot(process.cwd()) ? 'AVAILABLE' : 'MISSING')"`
+  - Observed: `MISSING`
+  - Record: `NOT_RUN gates:fast / private-inputs / mini`
+- **Prompt receipt path (derived after `origin/main` merge, not manually edited)**: `docs/eval/prompt-receipts/b723dc476b23baf5f0a3562d3795bcfd64db2208dfd0308e98711ba003d81623.json` (`npx tsx scripts/check-prompt-gate-evidence.ts` → `Prompt gate evidence gate passed.`).
+
+### CI 阻塞修复（PR #5480 RED → GREEN）
+
+1. **`tsc-tests-ratchet` 失败（阻塞 `Evidence producer type + contract gates` 与 `Swarm smoke (unit + integration)`）**:
+   - **RED（commit `72bcdd54`，CI jobs `162693131772` / `162693274003`，本地复现 `node_modules/typescript7/bin/tsc -p tsconfig.tests.json --noEmit`）**:
+     ```text
+     [tsc-tests-ratchet] tests+scripts TypeScript errors current=3 baseline=0 delta=+3
+     tests/unit/tools/fullAccessOfficeSkillsPaths.hermetic.test.ts(443,7): error TS2322: Type 'ToolDefinition | undefined' is not assignable to type 'ToolDefinition'.
+     tests/unit/tools/fullAccessOfficeSkillsPaths.hermetic.test.ts(445,7): error TS2820: Type '"file_write_outside_home"' is not assignable to type 'PermissionRequestReason | undefined'.
+     tests/unit/tools/fullAccessOfficeSkillsPaths.hermetic.test.ts(454,7): error TS2322: Type '"main"' is not assignable to type 'ToolLedgerOrigin'.
+     ```
+   - **修复**: 在 `tests/unit/tools/fullAccessOfficeSkillsPaths.hermetic.test.ts` 对 `getToolResolver().getDefinition('bash')` 做非空断言收窄，改为 `PermissionRequestReason.FileWriteOutsideHome` 与合法 `ToolLedgerOrigin` `'desktop'`（无 `as any`，无削弱断言）。
+   - **GREEN**: `node scripts/tsc-tests-ratchet.mjs` → `[tsc-tests-ratchet] tests+scripts TypeScript errors current=0 baseline=0 delta=0` / `[tsc-tests-ratchet] ✓ 等于基线，通过（未新增）`。
+2. **`Gitleaks PR diff gate (blocking)` 陈旧基线误扫（CI job `162693131216`）**:
+   - **RED**: PR #5480 的 `base.sha` 停留在 `3f98fd84`，导致 GitHub 合并 diff 将 `origin/main` 后续合入的 `8758cfd3` 中的 `docs/eval/prompt-receipts/b723dc476b23baf5f0a3562d3795bcfd64db2208dfd0308e98711ba003d81623.json:3` 计入本 PR 差异。
+   - **修复**: `git merge origin/main` 同步至 `e9a70f63`，使 `git diff origin/main...HEAD` 仅包含本单 18 个文件，无任何外部提交混入。
+
+### Rework r1 缺口状态（G1 / G2 / G3）与云端环境边界
+
+| Gap | 对应条款 | 状态 | 说明（禁止伪造输入或实机输出） |
+|---|---|---|---|
+| **G1** | 条款 ① (`466f121e1241c980` \| runtime) | **UNRUN / PENDING_MINI** | 云端 Linux 容器无 `~/work/fleet-console/mini/fixtures/realrun/季度销售.xlsx`、无 `~/work/fleet-console/mini/bin/neo-realrun.mjs`、无 `~/.code-agent/.env`（无 `XIAOMI_API_KEY` / `XIAOMI_MODEL` / `XIAOMI_API_URL`）、无 `soffice` 与 `openpyxl`，且 `resolveAnswerSideRoot` 返回 `MISSING`。中英文各 3 轮新 Web 会话实机 `/xlsx` 及 `soffice --headless --convert-to xlsx` + `openpyxl data_only=True` 独立重算必须在具备私有材料与 dogfood 凭证的 mini 上执行。 |
+| **G2** | 条款 ③ (`8666cabd4bd34a70` \| visual, test, mutation) | **代码/回归/变异 PASSED；Web 实机与截图 UNRUN / PENDING_MINI** | 同上，云端缺少私有双语材料、`neo-realrun.mjs`、Xiaomi 模型凭证与 LibreOffice；4 技能双语 Web 真跑、终态截图、默认模式 `mail_send` 审批卡拒绝截图留待 mini 实机验收。原有回归测试与 M1–M5 / RM1–RM9 反向变异证据全部保留且本轮 10 套件（257 用例）在合并 `origin/main` 后复跑全绿。 |
+| **G3** | 条款 ④ (`ec72257a3c02e3f5` \| measure) | **UNRUN / PENDING_MINI** | 同版构建四类交付物（PPT、表格、纪要、调研报告）与完成提示端到端前后对比依赖 G1/G2 实机产出，留待 mini 在交付 HEAD 上完成。 |
+
+### Rework r1 本地复跑汇总（合并 `origin/main` `e9a70f63` 后）
+
+- **PASSED**:
+  - `npm run typecheck`: **PASSED** (exit 0)
+  - `node scripts/tsc-tests-ratchet.mjs`: **PASSED** (`current=0 baseline=0 delta=0`)
+  - `npx eslint tests/unit/tools/fullAccessOfficeSkillsPaths.hermetic.test.ts`: **PASSED** (0 errors, 0 warnings)
+  - `node scripts/host-chinese-error-ratchet.mjs`: **PASSED** (`current=138 baseline=146`, channel bridge `0/0`)
+  - `node scripts/attention-budget-ratchet.mjs`: **PASSED** (`86/86`, live voice `103/103`)
+  - `npm run -s check:snapshot-replay-sync`: **PASSED** (`base=e9a70f63ce`, `敏感变更 0 个`, `用例 8 条`)
+  - `node scripts/ci/check-repository-structure.mjs`: **PASSED**
+  - `node scripts/check-copy.mjs`: **PASSED** (`pressure-word=0`, `ellipsis=0`, `jargon=0/4`, `tool-schema-cjk=159 schemas`)
+  - `npx tsx scripts/check-prompt-gate-evidence.ts`: **PASSED** (`Prompt gate evidence gate passed.`)
+  - `python3 -m py_compile scripts/excel_recalc.py`: **PASSED** (exit 0)
+  - `npx vitest run --maxWorkers=2` (10 affected & pinned regression suites: `fullAccessOfficeSkillsPaths.hermetic.test.ts`, `skillTempWriteRedirect.test.ts`, `skillToolBoundaryFullAccess.test.ts`, `toolExecutor.tempDirWriteApproval.test.ts`, `builtinSkillScratchGuidance.test.ts`, `excelGenerate.test.ts`, `readXlsx.test.ts`, `excelAutomate.test.ts`, `deliverablePlaceholderContext.test.ts`, `deliverableDiskCheck.test.ts`): **PASSED** (`10 passed (10), 257 passed (257)`)
+- **FAILED**: none (0)
+- **UNRUN / PENDING_MINI**:
+  - `NOT_RUN gates:fast / private-inputs / mini` (probe `resolveAnswerSideRoot(process.cwd())` → `MISSING`)
+  - G1 / G2 / G3 live dogfood Web runs, UI screenshots, independent LibreOffice + openpyxl recalculation, and default-mode `mail_send` UI card denial on mini.
+
+证据档位：static-contract + hermetic-protocol + fault-injection（real-runtime 的 Web 四技能双语实机跑测、独立 LibreOffice 重算与 `gates:fast` 私有评测待 mini 环境在交付 HEAD 上补齐）。

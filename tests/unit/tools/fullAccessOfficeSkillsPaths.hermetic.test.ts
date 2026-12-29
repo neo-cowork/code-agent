@@ -435,14 +435,17 @@ describe('N-SOL-COWORK-DOGFOOD-HEADLESS-FU1-FU1-FU1 hermetic 9-path integration'
     expect(executeSpy).not.toHaveBeenCalled();
 
     // Direct precondition check on skillTempWriteRedirect: non-temp outside-home target must not redirect.
+    const bashToolDef = getToolResolver().getDefinition('bash');
+    expect(bashToolDef).toBeDefined();
+    if (!bashToolDef) throw new Error('bash tool definition missing');
     const nonTempResult = await tryRedirectSkillTempWrite({
       executorToken: executor,
       toolName: 'bash',
       policyToolName: 'bash',
       params: { command: 'echo x > /var/tmp_other_dir/out.py' },
-      toolDefinition: getToolResolver().getDefinition('bash'),
+      toolDefinition: bashToolDef,
       permissionMode: 'bypassPermissions',
-      fullAccessReason: 'file_write_outside_home',
+      fullAccessReason: PermissionRequestReason.FileWriteOutsideHome,
       skillToolBoundary: xlsxCtx.contextModifier.toolBoundary,
       workingDirectory: workspace,
       workspaceRoot: workspace,
@@ -451,7 +454,7 @@ describe('N-SOL-COWORK-DOGFOOD-HEADLESS-FU1-FU1-FU1 hermetic 9-path integration'
       runId: `run-direct-${randomUUID()}`,
       commandAnalysisFailed: false,
       permStartTime: Date.now(),
-      ledgerOrigin: 'main',
+      ledgerOrigin: 'desktop',
     });
     expect(nonTempResult).toBeNull();
   });
