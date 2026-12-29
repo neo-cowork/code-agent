@@ -1,6 +1,6 @@
 # N-QA26-11-DASHBOARD
 
-Baseline origin/main 8758cfd3f0a8500cc17fa57dcdd618c42db75d12. Cloud Linux, Node v24.22.3, Chromium 156.0.8078.79, Vitest 5.1.2. Code build 0b788b76a3edf427f6001db255299acac6146b99. Only evidence follows this build. Local run labels F1 and F2 identify the two Vitest executions below. M− and M+ identify mutation and restoration on 3ebe1ab3dd717513d44921b3e2150f6ad684b93b. P is the CLI preflight 21f017d3-d69a-441c-b179-f70903db9f95 on 228da9dfee6fdf74c4b945f26479cf554c0c2d61 with the entry script still in the working tree. No model run ID exists.
+Baseline origin/main 8758cfd3f0a8500cc17fa57dcdd618c42db75d12. Cloud Linux, Node v24.22.3, Chromium 156.0.8078.79, Vitest 5.1.2. Code build 0b788b76a3edf427f6001db255299acac6146b99. Only evidence follows this build. Local run labels F1 and F2 identify the two Vitest executions below. M− and M+ identify mutation and restoration on 3ebe1ab3dd717513d44921b3e2150f6ad684b93b. P is the CLI preflight on 228da9dfee6fdf74c4b945f26479cf554c0c2d61 with the entry script still in the working tree. No model run ID exists.
 
 ## 验收条件对照
 
@@ -59,106 +59,30 @@ Requested mini command, unavailable on Cloud
 zsh ~/work/fleet-console/mini/bin/mq-eval.sh N-QA26-11-DASHBOARD npx tsx packages/internal/evaluation-center/scripts/acceptance/dashboard-eval.ts --ids data-dashboard-offline
 ```
 
-Cloud preflight P used `npx tsx packages/internal/evaluation-center/scripts/acceptance/dashboard-eval.ts --ids data-dashboard-offline`. Expected xiaomi / neohorse-1.5-flash-preview on the subscription route. No effective identity, no approvals or receipts, no transcript, no generated output or browser captures. No retry or alternate provider. Visible labels, internal text, paths, commands, tool names and irrelevant content on model output remain uninspected. P raw run.json follows with the temporary evidence directory omitted from publication.
+Cloud preflight P used `npx tsx packages/internal/evaluation-center/scripts/acceptance/dashboard-eval.ts --ids data-dashboard-offline`. Expected xiaomi / neohorse-1.5-flash-preview on the subscription route. No effective identity, no approvals or receipts, no transcript, no generated output or browser captures. No retry or alternate provider. Visible labels, internal text, paths, commands, tool names and irrelevant content on model output remain uninspected. P run.json excerpts below retain original line numbers. The CSV, prompt and hash appear in ①. The rerun under Rework lists the same oracle rows.
 
 ```text
-     1	{
-     2	  "runId": "21f017d3-d69a-441c-b179-f70903db9f95",
-     4	  "sources": [
      5	    "data-csv-aggregate",
      6	    "data-cleaning"
-     7	  ],
      8	  "artifact": "dashboard.html",
      9	  "decisions": [],
-    10	  "failures": [
     11	    "infrastructure: Error: Missing or mismatched Xiaomi subscription injection"
-    12	  ],
-    13	  "version": "228da9dfee6fdf74c4b945f26479cf554c0c2d61",
-    14	  "input": "order_id,region,kind,amount\nA1,East,sale,120.15\nB1,West,sale,90.22\nA2,East,refund,20.05\nC1,North,sale,40.04\nA1,East,sale,120.15\nB2,West,sale,\nB3,West,refund,8.13\nC2,North,sale,20.00\n",
-    15	  "sha256": "f9ff4aaa62427f9688a3537ee62891d1f01506b5cf142a2295e6073c3ec37f3a",
-    16	  "prompt": "Use orders.csv to build a self-contained offline dashboard.html. Keep the first row for each order ID and omit blank amounts. Sales add, refunds subtract. Show net sales overall and by region to two decimals, a live regional bar chart with a zero baseline, matching legend and labeled values, and order-level details with ID, region and signed amount. Let me filter All, East, West or North. Update the chart, legend, totals and rows together.",
     17	  "runner": "NOT_RUN",
     18	  "browser": "NOT_RUN",
-    19	  "staged": [
     20	    "orders.csv"
-    21	  ],
-    22	  "task": {
     23	    "id": "data-dashboard-offline",
     24	    "type": "task",
     25	    "category": "task_completion",
-    26	    "description": "Offline regional order dashboard",
-    27	    "prompt": "Use orders.csv to build a self-contained offline dashboard.html. Keep the first row for each order ID and omit blank amounts. Sales add, refunds subtract. Show net sales overall and by region to two decimals, a live regional bar chart with a zero baseline, matching legend and labeled values, and order-level details with ID, region and signed amount. Let me filter All, East, West or North. Update the chart, legend, totals and rows together.",
-    28	    "tags": [
     29	      "data",
     30	      "core-path"
-    31	    ],
     32	    "timeout": 600000,
     33	    "max_cost_usd": 0.1,
-    34	    "expect": {
-    35	      "file_exists": [
-    36	        "dashboard.html"
-    37	      ]
-    38	    }
-    39	  },
-    40	  "oracle": [
-    41	    {
-    42	      "filter": "All",
-    43	      "total": 24223,
-    44	      "regions": {
-    45	        "East": 10010,
-    46	        "West": 8209,
-    47	        "North": 6004
-    48	      },
-    49	      "rows": [
-    50	        "A1/East/12015",
-    51	        "A2/East/-2005",
-    52	        "B1/West/9022",
-    53	        "B3/West/-813",
-    54	        "C1/North/4004",
-    55	        "C2/North/2000"
-    56	      ]
-    57	    },
-    58	    {
-    59	      "filter": "West",
-    60	      "total": 8209,
-    61	      "regions": {
-    62	        "West": 8209
-    63	      },
-    64	      "rows": [
-    65	        "B1/West/9022",
-    66	        "B3/West/-813"
-    67	      ]
-    68	    },
-    69	    {
-    70	      "filter": "East",
-    71	      "total": 10010,
-    72	      "regions": {
-    73	        "East": 10010
-    74	      },
-    75	      "rows": [
-    76	        "A1/East/12015",
-    77	        "A2/East/-2005"
-    78	      ]
-    79	    },
-    80	    {
-    81	      "filter": "North",
-    82	      "total": 6004,
-    83	      "regions": {
-    84	        "North": 6004
-    85	      },
-    86	      "rows": [
-    87	        "C1/North/4004",
-    88	        "C2/North/2000"
-    89	      ]
-    90	    }
-    91	  ],
     92	  "passed": false
-    93	}
 ```
 
 ## 反向变异
 
-M− /tmp/db-red and M+ /tmp/db-green. Backed up dashboard-browser.ts to /tmp/dashboard-original.ts. Removed only `if (!same(rows, expected.rows)) failures.push('detail multiset');`. Ran `npx vitest run tests/unit/evaluation/dashboardReadback.test.ts --reporter=verbose -t 'rejects stale detail'`, restored with cp, checked with cmp and repeated. The 11 exclusions in each mutation run are the name filter. Raw rows list filter, observed cents, visible row count and failures.
+M− db-red and M+ db-green. Backed up dashboard-browser.ts to dashboard-original.ts. Removed only `if (!same(rows, expected.rows)) failures.push('detail multiset');`. Ran `npx vitest run tests/unit/evaluation/dashboardReadback.test.ts --reporter=verbose -t 'rejects stale detail'`, restored with cp, checked with cmp and repeated. The 11 exclusions in each mutation run are the name filter. Raw rows list filter, observed cents, visible row count and failures.
 
 ```text
      7	stale [["All",24223,6,[]],["West",8209,6,[]],["East",10010,6,[]],["All",24223,6,[]],["All",24223,6,[]],["North",6004,6,[]],["West",8209,6,[]],["All",24223,6,[]]]
@@ -205,7 +129,7 @@ M− /tmp/db-red and M+ /tmp/db-green. Backed up dashboard-browser.ts to /tmp/da
      4
 ```
 
-`npx eslint packages/internal/evaluation-center/scripts/acceptance/dashboard-{eval,oracle,browser}.ts tests/unit/evaluation/dashboardReadback.test.ts`, `node scripts/host-chinese-error-ratchet.mjs`, `node scripts/attention-budget-ratchet.mjs` on the code build. /tmp/db-checks
+`npx eslint packages/internal/evaluation-center/scripts/acceptance/dashboard-{eval,oracle,browser}.ts tests/unit/evaluation/dashboardReadback.test.ts`, `node scripts/host-chinese-error-ratchet.mjs`, `node scripts/attention-budget-ratchet.mjs` on the code build. db-checks
 
 ```text
      1	eslint=0
@@ -221,7 +145,7 @@ M− /tmp/db-red and M+ /tmp/db-green. Backed up dashboard-browser.ts to /tmp/da
     11	attention=0
 ```
 
-Selector negatives, code build, /tmp/db-selector. Each invocation used npx tsx dashboard-eval.ts with arguments in brackets. Expected and observed nonzero before loading the suite.
+Selector negatives, code build, db-selector. Each invocation used npx tsx dashboard-eval.ts with arguments in brackets. Expected and observed nonzero before loading the suite.
 
 ```text
      1	selector []
@@ -249,7 +173,7 @@ Mini-only `python3 -I ~/work/fleet-console/mini/bin/mq-focus.py tests/unit/evalu
 npx vitest run tests/unit/evaluation tests/unit/evaluation/dashboardReadback.test.ts tests/unit/evaluation/evalSandbox.test.ts tests/unit/testing/excel59196.runner.test.ts --reporter=verbose
 ```
 
-#### F1 failed, /tmp/db-focus
+#### F1 failed, db-focus
 
 Two existing bridge tests failed cleanup. PID 4441 was a zombie under PID 1 in group 4434. The dashboard cases passed. No repo change to resolve this environment issue.
 
@@ -266,7 +190,7 @@ Two existing bridge tests failed cleanup. PID 4441 was a zombie under PID 1 in g
   1933	   Duration  138.05s (tests 62%, transform 21%, import 15%, setup 1%)
 ```
 
-#### F2 with process reaping, /tmp/db-verified
+#### F2 with process reaping, db-verified
 
 `docker-init -s -- npx vitest run tests/unit/evaluation tests/unit/evaluation/dashboardReadback.test.ts tests/unit/evaluation/evalSandbox.test.ts tests/unit/testing/excel59196.runner.test.ts --reporter=verbose`. Identical inputs and tests, with a Linux subreaper. Each browser state below gives filter, cents, visible detail count and failure list. The success criterion on a faulty fixture is rejection by the checker.
 
@@ -318,7 +242,7 @@ Two existing bridge tests failed cleanup. PID 4441 was a zombie under PID 1 in g
   1880	   Duration  133.25s (tests 71%, import 19%, transform 9%, setup 1%)
 ```
 
-Code build typecheck repeat under docker-init -s, /tmp/db-code-type
+Code build typecheck repeat under docker-init -s, db-code-type
 
 ```text
      1
@@ -351,3 +275,93 @@ Evidence tiers checked here are static-contract, hermetic-protocol and fault-inj
 - Controls store captures and JSON in temporary directories during assertions and clean them afterward. The real entry preserves isolated/dashboard.html, per-state PNGs, browser.json and run.json outside the sandbox when a submission exists.
 - npm ci failed in the ONNX installer with `getaddrinfo EAI_AGAIN api.nuget.org`. Restored dependencies using npm install --ignore-scripts --no-save --replace-registry-host=always --prefer-offline and npm run rebuild-native:system. SQLite smoke passed. No lockfile changes.
 - The explicit Cloud instructions govern the feature push and draft. No merge.
+
+## Rework
+
+PR #5500 started at 1bda208dc96a8a5539f2b201a1083b900f7cc28e. Fetched origin/main e9a70f63ceed17b137b98242836fde77fccaf3ef was already an ancestor. R, G, O and P2 below use that baseline. G and O tested the code tree committed as bd87184bfb859570093edb01889a73911d0a6ac1. P2 ran on that commit.
+
+### Review and redactions
+
+The reported block was `ai-review-sensitive-context`. No rule or line was supplied. The ship executable and its standalone check are unavailable here. The exact trigger remains unconfirmed. I inspected the six-file diff, filenames, branch commit messages and PR title and body. No real credential or personal data was found. The YAML, sample values and prompt were unchanged. No submitted HTML, screenshot, snapshot or separate log was tracked.
+
+- docs/evidence/N-QA26-11-DASHBOARD.md previously contained a preflight UUID at lines 3 and 66 and temporary paths at 161, 208, 224, 252, 269 and 321. Kept the P label, build, failures and settings. Removed redundant JSON. The PR body also contained three old receipt identifiers.
+- dashboard-eval.ts previously emitted the evidence path, session ID and complete runner object including arbitrary tool payloads. It now records a local run label, directory basename, provider/model, decisions, ordered tool outcomes, response count, cost and failures. The route is still checked before dispatch.
+- dashboard-browser.ts previously persisted raw request URLs and errors. Both JSON reports now scrub credential patterns, local paths and URL details. The synthetic origin retains the path for diagnosis. Local isolated HTML and PNGs remain unchanged and require inspection before sharing.
+- dashboardReadback.test.ts adds a synthetic query assertion to the sibling dependency test. All earlier assertions remain. No changes to review rules or allowances.
+
+### Failed controls
+
+R used the original checker with the new assertion. An initial fixture put a request after a thrown error and never issued it. The corrected fixture uses a separate script element. R reproduced the actual persisted query with `docker-init -s -- npx vitest run tests/unit/evaluation/dashboardReadback.test.ts -t 'blocks sibling'`. dash-red2 excerpts follow.
+
+```text
+   10   FAIL  tests/unit/evaluation/dashboardReadback.test.ts > offline dashboard > blocks sibling requests and records runtime errors
+   11  AssertionError: expected '{\n  "passed": false,\n  "sha256": "c…' not to contain 'probe=synthetic'
+   23  +     "https://dashboard.invalid/extra?probe=synthetic",
+ 2876        Tests  1 failed | 11 skipped (12)
+```
+
+### Passed checks
+
+G ran `docker-init -s -- npx vitest run tests/unit/evaluation/dashboardReadback.test.ts --reporter=verbose` in preinstalled Chromium. dash-green excerpts follow. Test inputs and expected failures are in the F2 table above. The new assertion at T:103–105 requires the blocked path to remain and its query to disappear.
+
+```text
+    4   ✓ tests/unit/evaluation/dashboardReadback.test.ts > offline dashboard > recomputes the fixed bytes with first ID wins and signed cents 3ms
+    6  live [["All",24223,6,[]],["West",8209,2,[]],["East",10010,2,[]],["All",24223,6,[]],["All",24223,6,[]],["North",6004,2,[]],["West",8209,2,[]],["All",24223,6,[]]]
+    8   ✓ tests/unit/evaluation/dashboardReadback.test.ts > offline dashboard > live control restores all rows on both passes 6170ms
+   10  stale [["All",24223,6,[]],["West",8209,6,["detail multiset"]],["East",10010,6,["detail multiset"]],["All",24223,6,[]],["All",24223,6,[]],["North",6004,6,["detail multiset"]],["West",8209,6,["detail multiset"]],["All",24223,6,[]]]
+   12   ✓ tests/unit/evaluation/dashboardReadback.test.ts > offline dashboard > rejects stale detail while totals match 9379ms
+   13   ✓ tests/unit/evaluation/dashboardReadback.test.ts > offline dashboard > rejects a symbolic link before opening Chromium 3ms
+   14   ✓ tests/unit/evaluation/dashboardReadback.test.ts > offline dashboard > blocks sibling requests and records runtime errors 7842ms
+   18   ✓ tests/unit/evaluation/dashboardReadback.test.ts > offline dashboard > rejects picture 7127ms
+   22   ✓ tests/unit/evaluation/dashboardReadback.test.ts > offline dashboard > rejects duplicate 7800ms
+   26   ✓ tests/unit/evaluation/dashboardReadback.test.ts > offline dashboard > rejects different ID 6107ms
+   30   ✓ tests/unit/evaluation/dashboardReadback.test.ts > offline dashboard > rejects stale plot 5590ms
+   34   ✓ tests/unit/evaluation/dashboardReadback.test.ts > offline dashboard > rejects hidden 5994ms
+   38   ✓ tests/unit/evaluation/dashboardReadback.test.ts > offline dashboard > rejects color 5739ms
+   42   ✓ tests/unit/evaluation/dashboardReadback.test.ts > offline dashboard > rejects extent 5661ms
+   44   Test Files  1 passed (1)
+   45        Tests  12 passed (12)
+```
+
+O ran `npx tsx -e "import {oracle} from './packages/internal/evaluation-center/scripts/acceptance/dashboard-oracle'; for(const region of ['All','East','West','North'])console.log(region,JSON.stringify(oracle(region)))"` with an additional SHA-256 print of orders. dash-oracle lines 1–5 match the exact input and all expected signed cents in ①②.
+
+```text
+    1  f9ff4aaa62427f9688a3537ee62891d1f01506b5cf142a2295e6073c3ec37f3a
+    2  All {"total":24223,"regions":{"East":10010,"West":8209,"North":6004},"rows":["A1/East/12015","A2/East/-2005","B1/West/9022","B3/West/-813","C1/North/4004","C2/North/2000"]}
+    3  East {"total":10010,"regions":{"East":10010},"rows":["A1/East/12015","A2/East/-2005"]}
+    4  West {"total":8209,"regions":{"West":8209},"rows":["B1/West/9022","B3/West/-813"]}
+    5  North {"total":6004,"regions":{"North":6004},"rows":["C1/North/4004","C2/North/2000"]}
+```
+
+G lines 6–8 cover both ② and ⑤ on the live control. Lines 10–12 and 18–42 cover ③ and ⑦. Duplicate accumulation produced 36238 with seven rows (line 20). Changed ID retained 24223 and failed detail matching (24). Stale marks failed mark count (28). Hidden rows failed detail matching (32). Color and extent faults failed the series checks (36,40). ⑥ retains the original M− and M+ evidence above. No grading assertion changed.
+
+```text
+> code-agent@0.35.0 typecheck
+> node node_modules/typescript7/bin/tsc --noEmit
+typecheck=0
+eslint=0
+[host-chinese-error-ratchet] 中文 error 字面量 current=138 baseline=146
+[attention-budget-ratchet] 本地无守卫静态注入总量 current=86 baseline=86
+```
+
+The public commands above used the same four ESLint targets and both ratchets. Additional compiler API diagnostics using tsconfig.tests.json returned zero for each dashboard file. All five invalid selector variants above exited 1. git diff --check passed. The branch diff scan with repository credential redactors and patterns for paths, identifiers, headers, emails and long phone-like numbers found no remaining real sensitive value. No product UI or interaction code changed. The focused browser tests exercised the report changes. Bootstrap repeated the ONNX DNS failure and successful recovery described above.
+
+### Infrastructure and unrun checks
+
+P2 used the Cloud preflight command under 真实运行. dash-preflight lines 4–39 match ①④ input, exact prompt, staged filename, both sources, metadata and limits. Exit 1 before dispatch, no approvals or receipts. No provider transcript, creation trace, generated file, output hash or browser captures exist. No retry or provider substitution.
+
+```text
+    2    "runId": "dashboard-my9a7t4o",
+   11      "infrastructure: Error: Missing or mismatched Xiaomi subscription injection"
+   17    "runner": "NOT_RUN",
+   18    "browser": "NOT_RUN",
+   32      "timeout": 600000,
+   33      "max_cost_usd": 0.1,
+   92    "passed": false
+```
+
+- [ ] Xiaomi mini acceptance and generated output comparisons ①②④⑤.
+- [ ] NOT_RUN gates:fast / private-inputs / mini. Single root probe returned MISSING.
+- [ ] Standalone sensitive review and downstream gates on delivered HEAD. Queue owns the prompt receipt. The resolved path above was unchanged.
+
+Evidence classes are static-contract, hermetic-protocol and fault-injection. No real-runtime claim.
