@@ -142,13 +142,18 @@ describe.each(['zh', 'en'] as const)('first run %s', language => {
     expect(visible.textContent).not.toMatch(technical);
     const details = panel.querySelector('details')!;
     expect(details.open).toBe(false);
+    expect(visible.textContent).toContain(text.serviceHint);
     expect(details.textContent).toContain(getProviderInfo('deepseek')!.endpoint);
     for (const id of ONBOARDING_OFFICIAL_PROVIDERS) {
       expect(details.textContent).toContain(text.providerCards[id].description);
-      expect(visible.textContent).toContain(text.providerCards[id].name);
+      const card = Array.from(visible.querySelectorAll('button')).find(
+        button => button.firstElementChild?.textContent === text.providerCards[id].name,
+      );
+      expect(card?.textContent).toContain(text.serviceGuide[id]);
+      expect(details.textContent).toContain(getProviderInfo(id)!.endpoint);
     }
     for (const id of ['openai-compatible', 'anthropic-compatible'] as const) {
-      expect(visible.querySelector(`[data-api-compatibility="${id}"]`)?.textContent).toBeTruthy();
+      expect(visible.querySelector(`[data-api-compatibility="${id}"]`)?.textContent).toContain(text.customGuide[id].hint);
       const choice = text.providerCards.compatibility[id];
       expect(details.textContent).toContain(choice.description);
       fireEvent.click(details.querySelector('summary')!);
@@ -174,6 +179,7 @@ describe.each(['zh', 'en'] as const)('first run %s', language => {
     failure = { code, message, suggestion };
     await api();
     verify();
+    expect(screen.getByText(text.testingConnection)).toBeTruthy();
     await waitFor(() => expect(screen.queryByText(text.testingConnection)).toBeNull());
     const expected = [
       ...(message.trim() ? [[reasonLabel, message]] : []),
