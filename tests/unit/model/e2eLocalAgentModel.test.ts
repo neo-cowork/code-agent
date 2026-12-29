@@ -118,6 +118,8 @@ describe('e2eLocalAgentModel', () => {
       kind: 'create_role', title, draft: { name, responsibilities, initialRoutine },
     }]));
     expect(chat.content).not.toContain('<decision>');
+    const blockOnly = locale === 'zh' ? '只写建议' : 'Suggestion only';
+    expect(respond(`<new_role_suggestion> wake_proposals ${evidence} ${blockOnly}`).content).toMatch(/^```wake_proposals\n/);
     const prompt = `${name} ${friday}`;
     expect(respond(prompt).toolCalls).toMatchObject([{
       name: 'propose_role', arguments: { roleId: name, description: friday },

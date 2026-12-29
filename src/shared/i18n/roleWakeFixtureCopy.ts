@@ -2,6 +2,7 @@
 export const roleWakeFixtureCopy = {
   zh: {
     evidence: '三周询价',
+    blockOnly: '只写建议',
     summary: '连续三周的调研都需要跟进报价，建议由专人接手。',
     rationale: '连续三周都需要跟进报价。',
     title: '安排专人跟进供应商',
@@ -20,6 +21,7 @@ export const roleWakeFixtureCopy = {
   },
   en: {
     evidence: 'Three weeks of quote requests',
+    blockOnly: 'Suggestion only',
     summary: 'The last three weeks of research all required quote follow-up. I suggest assigning a specialist.',
     rationale: 'Quotes needed follow-up three weeks in a row.',
     title: 'Assign a dedicated supplier liaison',
