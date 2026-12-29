@@ -336,7 +336,7 @@ import { getBackgroundTaskLedger } from '../host/task/backgroundTaskLedger';
 import { closeDetachedManagedBrowsers, closeIdleManagedBrowsers } from '../host/services/infra/browser/closeIdleManagedBrowsers';
 import { listForegroundPermissionRequests, onForegroundPermissionStateChange } from './foregroundPermissionRegistry';
 import { createWebSessionContext } from './sessionDomainHandler';
-import { startDurableRunStartup } from './durableRunStartup';
+import { createDurableStartupGates, createEarlyParkedClaimCallbacks, startDurableRunStartup } from './durableRunStartup';
 import { notifyDurableRecoveryWaiting as notifyDurableRecoveryWaitingWith } from './durableRecoveryWaitingNotifier';
 import type { DurableRecoveryDispatchResult } from '../host/runtime/durableRecoveryDispatcher';
 
@@ -368,13 +368,7 @@ let durableRunReadService: DurableRunApplicationRuntime['readService'] | undefin
 let durableRunRolloutPolicy = resolveDurableRunRollout({});
 let durableRunRolloutReady = false;
 const queuedInputStartupSweep = createQueuedInputStartupSweepGate();
-// A Tauri desktop process starts the Node host before the renderer is hydrated.
-// Keep cross-process auto-resume behind the first renderer-ready health signal;
-// standalone web mode has no hidden window and can recover immediately.
-let resolveRendererWindowReady: (() => void) | undefined;
-const rendererWindowReady = process.env.CODE_AGENT_TAURI_BOOT_TOKEN
-  ? new Promise<void>((resolve) => { resolveRendererWindowReady = resolve; })
-  : Promise.resolve();
+const durableStartupGates = createDurableStartupGates();
 /**
  * 路由层的 drain 实例晚于 IPC handler 注册才建出来，用模块作用域把钩子传过去。
  * 没有它，「入队时 session 已空闲」的那条消息就没人抽（release 时的 drain 早跑完了）。
@@ -647,11 +641,11 @@ async function initializeServices(): Promise<void> {
   // must not sit in front of /api/health or Tauri's first window navigation.
   const capabilityBootstrap = startWebCapabilityBootstrap(configService);
   bootMark('capability-bootstrap-kickoff');
-  void rendererWindowReady.then(() => notificationService.replayPersistedHeld()); // 非阻塞；首个 renderer 就绪后补发上次遗留的暂存通知
+  void durableStartupGates.windowReady.then(() => notificationService.replayPersistedHeld()); // 非阻塞；首个 renderer 就绪后补发上次遗留的暂存通知
   if (databaseForDurableRun) {
     startDurableRunStartup({
       capabilityBootstrap,
-      windowReady: rendererWindowReady,
+      gates: durableStartupGates,
       assemble: () => assembleDurableRun({
         registry: runRegistry,
         persistenceUnavailable: databaseForDurableRun.isDegradedMode(),
@@ -661,6 +655,8 @@ async function initializeServices(): Promise<void> {
         ownerId: 'web-native-host',
         processInstanceId: `web-${process.pid}-${randomUUID()}`,
       }),
+      claimEarlyParked: (assembly) => assembly.claimEarlyParked(),
+      ...createEarlyParkedClaimCallbacks(logger, () => broadcastSSE(IPC_CHANNELS.SESSION_LIST_UPDATED, undefined)),
       onAssemblyReady: (assembly) => {
         durableRunReadService = assembly.readService;
         durableRunRolloutReady = true;
@@ -715,9 +711,7 @@ async function initializeServices(): Promise<void> {
           results: runtime.recoveryResults,
         });
       },
-      onRecoveryError: (error) => {
-        logger.warn('Durable rollout recovery failed (non-blocking):', error instanceof Error ? error.message : String(error));
-      },
+      onRecoveryError: (error) => logger.warn('Durable rollout recovery failed (non-blocking):', error instanceof Error ? error.message : String(error)),
     });
   }
 
@@ -1157,7 +1151,7 @@ async function main(): Promise<void> {
     registerQueuedInputStartupSweep: (runStartupSweep) => queuedInputStartupSweep.registerTrigger(runStartupSweep),
     registerQueuedInputEnqueueHook: (onEnqueued) => { onQueuedInputEnqueued = onEnqueued; setDelegationEnqueueSignal(onEnqueued); },
     registerQueuedInputSendNowHook: (sendNow) => { onQueuedInputSendNow = sendNow; },
-    onRendererReady: () => resolveRendererWindowReady?.(),
+    onRendererReady: () => durableStartupGates.markWindowReady(),
   });
   queuedInputStartupSweep.maybeRun();
   void import('./mcpAppSandboxOrigin').then((sandbox) => sandbox.startMcpAppSandboxOrigin()).catch((error) => logger.warn('MCP app sandbox origin unavailable', error)); // MCP Apps 独立源沙箱，起不来界面退回文字结果
@@ -1181,6 +1175,9 @@ async function main(): Promise<void> {
     // Service secrets remain memory-only. Desktop/dev retains the existing mirror
     // file because Tauri and Vite use it to survive backend restarts.
     if (!serviceMode) writeDevAuthToken(SERVER_AUTH_TOKEN);
+    // registerHandlers() (including boot approval hydration) has already returned and the
+    // HTTP server is listening; release early user_stop parked-run claim without blocking listen.
+    setImmediate(() => durableStartupGates.markHandlersReady());
 
     console.log();
     // Machine-readable startup JSON (Tauri main.rs parses this)

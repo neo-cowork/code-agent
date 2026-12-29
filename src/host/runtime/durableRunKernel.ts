@@ -127,7 +127,7 @@ export interface RunKernelAdapter {
   terminal(input: DurableTerminalInput): Promise<RunEnvelope>;
   release(runId: string, owner: RunOwnerLease, now: number): Promise<boolean>;
   getRehydrationPlan?(runId: string): Promise<RunRehydrationPlan>;
-  recoverOnStartup(now: number, limit?: number): Promise<RunRehydrationPlan[]>;
+  recoverOnStartup(now: number, limit?: number, options?: { onlyUserStopParked?: boolean }): Promise<RunRehydrationPlan[]>;
   prepareOperation(input: PrepareOperationInput): PendingOperation;
   prepareToolOperation(input: PrepareToolOperationInput): PendingOperation;
   getLatestBySession?(sessionId: string): Promise<RunEnvelope | null>;
@@ -402,51 +402,17 @@ export class DurableRunKernel implements RunKernelAdapter {
     };
   }
 
-  async recoverOnStartup(now: number, limit = 100): Promise<RunRehydrationPlan[]> {
+  async recoverOnStartup(
+    now: number,
+    limit = 100,
+    options?: { onlyUserStopParked?: boolean },
+  ): Promise<RunRehydrationPlan[]> {
     const stores = this.requireStores();
-    // 预算耗尽的崩溃 run 与显式停靠（user_stop / guard_halt / quota_wait）的 run：重启后认领为本进程持有、
-    // 停靠成 waiting 等用户「继续」，永不进自动续跑（ADR-075 修订 2026-09-29）。
-    const parked = stores.listParkedForReclaim
-      ? await stores.listParkedForReclaim(now, limit)
-      : [];
-    const plans: RunRehydrationPlan[] = [];
-    for (const envelope of parked) {
-      const previousAttempt = await stores.getAttempt(envelope.runId, envelope.attempt);
-      if (!previousAttempt) throw new Error(`Missing durable attempt ${envelope.runId}/${envelope.attempt}`);
-      const checkpoint = await stores.getLatest(envelope.runId);
-      const pendingOperations = await stores.listPendingOperations(envelope.runId);
-      const childRuns = await stores.listChildRuns(envelope.runId);
-      const claimed = await stores.claimLease({
-        runId: envelope.runId,
-        expectedEpoch: envelope.owner?.epoch ?? null,
-        ownerId: this.ownerId,
-        processInstanceId: this.processInstanceId,
-        now,
-        leaseDurationMs: this.leaseDurationMs,
-      });
-      if (!claimed) continue;
-      const parkedEnvelope = await stores.replaceRecoveryProjection({
-        runId: envelope.runId,
-        attempt: claimed.attempt.attempt,
-        expectedOwnerEpoch: claimed.owner.epoch,
-        status: 'waiting',
-        pendingOperations,
-        // 崩溃预算耗尽的停靠在数据上显式标成 budget_exhausted（ADR-075 修订二）：再次重启按标记认领，
-        // 不靠 crash_or_quit + 计数推断（那会与「预算耗尽后又等审批」的 waiting 混淆）。
-        interruptCause: parkedInterruptCause(getRunInterruptCause(claimed.envelope)),
-        autoResumeCount: claimed.envelope.autoResumeCount ?? MAX_AUTO_RESUME_COUNT,
-        updatedAt: now,
-      });
-      plans.push({
-        envelope: parkedEnvelope,
-        previousAttempt,
-        checkpoint,
-        pendingOperations,
-        childRuns,
-        requiresHumanConfirmation: [],
-        resumeBlocked: true,
-      });
-    }
+    const onlyUserStop = options?.onlyUserStopParked === true;
+    // 预算耗尽的崩溃 run 与显式停靠（user_stop / guard_halt / quota_wait / env_blocked）的 run：
+    // 重启后按页全部认领为本进程持有、停靠成 waiting 等用户「继续」，永不进自动续跑（ADR-075 修订 2026-09-29）。
+    const plans = await this.reclaimParkedRuns(stores, now, limit, onlyUserStop);
+    if (onlyUserStop) return plans;
     const recoverable = await stores.listRecoverable(now, limit);
     for (const envelope of recoverable) {
       const interruptCause = getRunInterruptCause(envelope);
@@ -562,6 +528,68 @@ export class DurableRunKernel implements RunKernelAdapter {
       logicalOperationId: input.logicalCallId,
       kind: 'tool_call',
     });
+  }
+
+  private async reclaimParkedRuns(
+    stores: DurableRunStores,
+    now: number,
+    limit: number,
+    onlyUserStop: boolean,
+  ): Promise<RunRehydrationPlan[]> {
+    const listParked = stores.listParkedForReclaim;
+    if (!listParked) return [];
+    const pageSize = Math.max(1, limit);
+    const attempted = new Set<string>();
+    const plans: RunRehydrationPlan[] = [];
+    for (;;) {
+      const page = onlyUserStop
+        ? await listParked.call(stores, now, pageSize, { onlyUserStop: true })
+        : await listParked.call(stores, now, pageSize);
+      const untried = page.filter((envelope) => !attempted.has(envelope.runId));
+      if (untried.length === 0) break;
+      for (const envelope of untried) {
+        attempted.add(envelope.runId);
+        if (onlyUserStop && (envelope.status !== 'waiting' || getRunInterruptCause(envelope) !== 'user_stop')) {
+          continue;
+        }
+        const previousAttempt = await stores.getAttempt(envelope.runId, envelope.attempt);
+        if (!previousAttempt) throw new Error(`Missing durable attempt ${envelope.runId}/${envelope.attempt}`);
+        const checkpoint = await stores.getLatest(envelope.runId);
+        const pendingOperations = await stores.listPendingOperations(envelope.runId);
+        const childRuns = await stores.listChildRuns(envelope.runId);
+        const claimed = await stores.claimLease({
+          runId: envelope.runId,
+          expectedEpoch: envelope.owner?.epoch ?? null,
+          ownerId: this.ownerId,
+          processInstanceId: this.processInstanceId,
+          now,
+          leaseDurationMs: this.leaseDurationMs,
+        });
+        if (!claimed) continue;
+        const parkedEnvelope = await stores.replaceRecoveryProjection({
+          runId: envelope.runId,
+          attempt: claimed.attempt.attempt,
+          expectedOwnerEpoch: claimed.owner.epoch,
+          status: 'waiting',
+          pendingOperations,
+          // 崩溃预算耗尽的停靠在数据上显式标成 budget_exhausted（ADR-075 修订二）：再次重启按标记认领，
+          // 不靠 crash_or_quit + 计数推断（那会与「预算耗尽后又等审批」的 waiting 混淆）。
+          interruptCause: parkedInterruptCause(getRunInterruptCause(claimed.envelope)),
+          autoResumeCount: claimed.envelope.autoResumeCount ?? MAX_AUTO_RESUME_COUNT,
+          updatedAt: now,
+        });
+        plans.push({
+          envelope: parkedEnvelope,
+          previousAttempt,
+          checkpoint,
+          pendingOperations,
+          childRuns,
+          requiresHumanConfirmation: [],
+          resumeBlocked: true,
+        });
+      }
+    }
+    return plans;
   }
 
   private requireStores(): DurableRunStores {

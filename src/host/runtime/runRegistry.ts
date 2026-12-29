@@ -770,9 +770,9 @@ export class RunRegistry implements AgentTeamDurableParentHost {
     await supersedeSessionRoots(this, superseded, sessionId, now);
   }
 
-  async recoverDurable(now = Date.now()): Promise<RunRehydrationPlan[]> {
+  async recoverDurable(now = Date.now(), options?: { onlyUserStopParked?: boolean }): Promise<RunRehydrationPlan[]> {
     await renewHeartbeatedLeasesBeforeSweep([...this.heartbeatTimers.keys()], (runId) => this.heartbeatDurable(runId, now, 'sweep'), (runId) => this.standDownDurableRun(runId));
-    const plans = await this.requireKernel().recoverOnStartup(now);
+    const plans = options ? await this.requireKernel().recoverOnStartup(now, undefined, options) : await this.requireKernel().recoverOnStartup(now);
     for (const plan of plans) {
       const owner = plan.envelope.owner;
       if (owner) {
