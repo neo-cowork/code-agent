@@ -1,0 +1,8 @@
+{
+  "files": {
+    "src/host/services/capabilities/capabilityCenterService.ts": 8,
+    "src/host/services/capabilities/curatedCapabilityRegistry.ts": 8,
+    "src/host/services/capabilities/manualCapabilityPackageService.ts": 44,
+    "src/host/services/capabilities/pluginPackageVersionRuntime.ts": 7
+  }
+}

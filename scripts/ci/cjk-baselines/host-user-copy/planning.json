@@ -1,0 +1,7 @@
+{
+  "files": {
+    "src/host/planning/executionMonitor.ts": 6,
+    "src/host/planning/feasibilityChecker.ts": 3,
+    "src/host/planning/planPersistence.ts": 1
+  }
+}
