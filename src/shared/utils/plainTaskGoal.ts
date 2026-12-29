@@ -10,12 +10,11 @@
 // ============================================================================
 
 import { collapseInternalDirectoryPaths } from '../humanizeInternalText';
-import { INTERNAL_TOOL_GLOBAL_RE } from '../internalTextLeakDetect';
+import { detectInternalTextLeaks } from '../internalTextLeakDetect';
 
 const DEFAULT_MAX_CHARS = 120;
 // 插件 id、浏览器驱动库、系统级打开命令模板：出现即是内部口径。
 const INTERNAL_TERM_RE = /\bbuiltin\.[A-Za-z][\w.-]*|\bPlaywright\b|\bosascript\b|\bopen\s+(?:-a\b|<[^>\n]*>)|<url>/i;
-const INTERNAL_TOOL_RE = new RegExp(INTERNAL_TOOL_GLOBAL_RE.source);
 // 只给模型看的守则句：以禁令开头。
 const RULE_SENTENCE_RE = /^(?:不要|不得|不许|不准|不能|别|严禁|禁止|切勿|绝对不要|绝不|do not\b|don['’]t\b|never\b|must not\b|avoid\b)/i;
 const LIST_MARKER_RE = /^(?:[-*•>#]+|\d+\s*[.)、．])\s*/;
@@ -25,7 +24,8 @@ const PARENTHESIZED_RE = /（[^（）]*）|\([^()]*\)/g;
 const MODEL_ASIDE_RE = /\b[a-z]{4,}\b|[A-Za-z]\w*[._/]\w|[a-z][A-Z]|_/;
 
 function hasInternalTerm(text: string): boolean {
-  return INTERNAL_TERM_RE.test(text) || INTERNAL_TOOL_RE.test(text);
+  return INTERNAL_TERM_RE.test(text)
+    || detectInternalTextLeaks(text).some(hit => hit.format === 'internal_tool_name');
 }
 
 function truncate(text: string, maxChars: number): string {

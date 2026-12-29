@@ -37,6 +37,7 @@ function writeBrowsersJson(nodeModules: string) {
       { name: 'chromium', revision: '999', installByDefault: true, browserVersion: '120.0.0.0' },
       { name: 'chromium-headless-shell', revision: '999', installByDefault: true, browserVersion: '120.0.0.0' },
       { name: 'ffmpeg', revision: '123', installByDefault: true },
+      { name: 'webkit', revision: '888', installByDefault: true },
       { name: 'firefox', revision: '777', installByDefault: true },
     ],
   });
@@ -92,6 +93,27 @@ describe('browser runtime diagnostics', () => {
     expect(formatted).toContain('system Chrome: yes');
     expect(formatted).toContain('chromium_headless_shell-999: missing');
     expect(formatted).toContain('This diagnostic is read-only');
+  });
+
+  it.each(['linux', 'darwin'])('checks the WebKit launcher independently of Chrome on %s', (platform) => {
+    const root = makeTempRoot();
+    writeBrowsersJson(path.join(root, 'node_modules'));
+    const cache = path.join(root, platform === 'darwin' ? 'Library/Caches' : '.cache', 'ms-playwright');
+    const inspect = (browser = 'webkit') => collectBrowserRuntimeDiagnostics({
+      cwd: root, env: { E2E_BROWSER_CHANNEL: 'chrome' }, homedir: root, platform, args: ['--browser', browser],
+    });
+    expect(inspect().browserMode).toMatchObject({ usesSystemChrome: false, selectedChannel: null });
+    expect(inspect().browserCache.checkedBrowsers).toEqual([
+      expect.objectContaining({ directoryName: 'webkit-888', status: 'missing' }),
+    ]);
+    expect(inspect().recommendations.join(' ')).toContain('npx playwright install webkit');
+    writeInstallComplete(cache, 'webkit-888');
+    expect(inspect().browserCache.checkedBrowsers[0].status).toBe('partial');
+    writeFileSync(path.join(cache, 'webkit-888', 'pw_run.sh'), '', { mode: 0o755 });
+    expect(inspect().browserCache.checkedBrowsers[0].status).toBe('installed');
+    expect(inspect('all').browserCache.checkedBrowsers).toContainEqual(
+      expect.objectContaining({ directoryName: 'webkit-888', status: 'installed' }),
+    );
   });
 
   it('detects symlinked node_modules and package-local browser cache settings', () => {
