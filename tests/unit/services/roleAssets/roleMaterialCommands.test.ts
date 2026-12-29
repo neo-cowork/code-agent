@@ -75,10 +75,19 @@ async function startApplication() {
 }
 type Ask = Awaited<ReturnType<typeof startApplication>>;
 
-/** Checks a manifest for a dock and complains about it, like a script would. Terminal sessions wait for an answer. */
-async function check(ask: Ask, reader: Reader, dock: string, mode: 'background' | 'terminal') {
+type Mode = 'background' | 'terminal' | 'overdue';
+
+/**
+ * Checks a manifest for a dock and complains about it, like a script would. Terminal sessions wait for an answer. An
+ * overdue command is an ordinary one that the application moves to the background when its time is up.
+ */
+async function check(ask: Ask, reader: Reader, dock: string, mode: Mode) {
   const command = `grep -c '${dock}' manifest.csv || echo 'manifest.csv does not list dock ${dock}' >&2`;
-  const started = await ask(reader, 'Bash', mode === 'terminal' ? { command: `${command}; cat`, pty: true } : { command, run_in_background: true });
+  const started = await ask(reader, 'Bash', {
+    background: { command, run_in_background: true },
+    terminal: { command: `${command}; cat`, pty: true },
+    overdue: { command: `${command}; sleep 60`, timeout: 1000 },
+  }[mode]);
   expect(started.ok, started.text).toBe(true);
   const id = /<(?:task|session)-id>([\w-]+)</.exec(started.text)![1]!;
   await vi.waitFor(async () => expect((await ask(reader, 'Process', { action: 'log', session_id: id })).text).toContain(`does not list dock ${dock}`), { timeout: 20_000, interval: 100 });
@@ -113,7 +122,7 @@ describe('commands an expert leaves running', () => {
     await addRoleMaterial(OWNER, { kind: 'text', title: 'Arrival', content: `Loading dock ${PRIVATE_DOCK}` });
   });
 
-  it.each(['background', 'terminal'] as const)('shows a %s command only to the chat that started it', { timeout: 120_000 }, async (mode) => {
+  it.each<Mode>(['background', 'terminal', 'overdue'])('shows a %s command only to the chat that started it', { timeout: 120_000 }, async (mode) => {
     const ask = await startApplication();
     const own = await check(ask, EXPERT, PRIVATE_DOCK, mode);
     const plain = await check(ask, CHAT, PUBLIC_DOCK, mode);
@@ -143,7 +152,7 @@ describe('commands an expert leaves running', () => {
     expect((await ask(EXPERT, 'Process', { action: 'poll', session_id: own.id, block: false })).ok).toBe(true);
     expect((await ask({ sessionId: 'harbor' }, 'Process', { action: 'log', session_id: own.id })).text).toContain(PRIVATE_DOCK);
     // Ordinary work stays readable for every chat, also for an expert.
-    expect(plain.started.text).toMatch(/<output-file>.+<\/output-file>/);
+    if (mode !== 'overdue') expect(plain.started.text).toMatch(/<output-file>.+<\/output-file>/);
     const quay = OTHERS[0]![1];
     expect((await ask(quay, 'Process', { action: 'list' })).text).toContain(plain.id.slice(0, 8));
     expect((await ask(quay, 'Process', { action: 'log', session_id: plain.id })).text).toContain(`does not list dock ${PUBLIC_DOCK}`);
