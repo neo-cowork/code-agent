@@ -506,9 +506,13 @@ if (process.platform === 'darwin') {
   });
 
   it('keeps a transient failure on a bound grid distinct from unrelated unreadable controls', () => {
-    for (const busy of [{ ...gridSummary, appFailure: 'AXFocusedUIElement' },
-      { ...gridSummary, node: { ...gridSummary.node, failure: 'AXSubrole' } }]) {
-      expect(replay([...committedE2, busy, panel, savedCopy, stop]).reply).toMatchObject(incomplete);
+    const unsafe = { ...gridSummary, node: { ...gridSummary.node, failure: 'AXSubrole' } };
+    // Without focus recovery the save panel is untrusted and the document change must stop recording.
+    expect(replay([...committedE2, unsafe, panel, savedCopy, stop]).reply)
+      .toMatchObject({ reason: 'changed-file', gaps: ['unknown-sheet'], steps: [expectedThree[0]] });
+    const recoveredPanel = { ...panel, focus: panel.node };
+    for (const busy of [{ ...gridSummary, appFailure: 'AXFocusedUIElement' }, unsafe]) {
+      expect(replay([...committedE2, busy, recoveredPanel, savedCopy, stop]).reply).toMatchObject(incomplete);
       expect(replay([...committedE2, busy, retry, panel, savedCopy, stop]).reply)
         .toMatchObject({ gaps: [], steps: expectedThree });
     }
