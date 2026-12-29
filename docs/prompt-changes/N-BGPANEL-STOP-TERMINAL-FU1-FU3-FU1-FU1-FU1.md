@@ -44,3 +44,13 @@ Status checks distinguish a helper doing foreground work from one polling
 for progress. The full response retains terminal results. Both full and
 repeated answers identify an outstanding approval alongside the command
 timeout. Cards use structured outcome flags to keep command details private.
+
+The host compares a queued or running retry against the draft's original
+output targets, even when the displayed plan only contains the user's
+re-run request. A duplicate writer gets the existing reuse receipt. This
+comparison does not add draft text to the model prompt or the public card.
+Ordinary duplicate calls cannot restart a delivered task or interrupt edits
+between foreground calls just because a supporting command timed out. An
+explicit re-run still goes through normal admission and approval. Status
+queries keep the completed helper's result alongside the time-limit fact
+even when no structured outcome was returned.

@@ -198,6 +198,50 @@ describe('delegated shell time limit', () => {
     expect(wakeLog).not.toHaveBeenCalled();
   });
 
+  it.each(['running', 'queued', 'queued with a new key'])('keeps the output identity of a %s retry private and rejects a second writer', async (status) => {
+    await expired(startScript());
+    const queued = status !== 'running';
+    if (status === 'queued') {
+      tool(first().id);
+      complete(first().id);
+      expect(first().status).toBe('completed');
+      expect(await delegate('busy', 'Another job')).toMatchObject({ outcome: 'accepted' });
+      launch(center.active(sessionId)[0].id, 20_000);
+    }
+    const retry = await retryFromNotice(status === 'queued with a new key' ? 'new' : 'backup', 'Repeat weekly archive', '运行 ./weekly.sh 并写入 backup.md');
+    expect(retry).toMatchObject({ outcome: queued ? 'queued' : 'accepted' });
+    const task = center.active(sessionId).at(-1)!;
+    expect(task.status).toBe(queued ? 'queued' : 'running');
+    expect(delegatedPlanText(task.prompt)).toBe(rerun);
+    expect(task.options?.displayContent).toBe(rerun);
+    expect(task.prompt).toContain('run_in_background: true');
+    if (!queued) launch(task.id, 20_000);
+    const starts = manager.startBackgroundTask.mock.calls.length;
+    const ids = center.active(sessionId).map((item) => item.id);
+    const spawn = vi.spyOn(center, 'spawn');
+    const duplicate = await delegate('another', 'New result', 'free', '生成 backup.md');
+    expect(await spawn.mock.results[0].value).toMatchObject({ outcome: 'already_running', task: { id: task.id, prompt: task.prompt } });
+    expect(duplicate).toMatchObject({ outcome: 'reused' });
+    expect(manager.startBackgroundTask).toHaveBeenCalledTimes(starts);
+    expect(center.active(sessionId).map((item) => item.id)).toEqual(ids);
+    expect(JSON.stringify([retry, duplicate, task.options?.displayContent])).not.toMatch(/backup[.]md|weekly[.]sh|写入/);
+    expect(await delegate('source', 'Read source', 'free', '读取 backup.md')).toMatchObject({ outcome: 'accepted' });
+    complete(center.active(sessionId).at(-1)!.id);
+    expect(await delegate('other', 'Other result', 'other', '生成 other.md')).toMatchObject({ outcome: 'accepted' });
+  });
+
+  it('protects work between foreground edits after a supporting command stops', async () => {
+    const id = first().id;
+    await expired(startScript());
+    manager.emit('agent', sessionId, { type: 'tool_call_start', data: { id: 'edit', name: 'Edit', arguments: {} } }, id);
+    manager.emit('agent', sessionId, { type: 'tool_call_end', data: { toolCallId: 'edit', success: true, output: 'ok' } }, id);
+    expect(await delegate()).toMatchObject({ outcome: 'reused' });
+    expect(await delegate('another')).toMatchObject({ outcome: 'reused' });
+    expect(manager.cancelBackgroundTask).not.toHaveBeenCalled();
+    expect(manager.startBackgroundTask).toHaveBeenCalledOnce();
+    expect(first().status).toBe('running');
+  });
+
   it('keeps foreground work protected but allows retry during a foreground poll', async () => {
     const id = first().id;
     await expired(startScript());
@@ -373,6 +417,7 @@ describe('delegated shell time limit', () => {
     await expired(shell);
     cleanupCompletedTasks();
     expect(getBackgroundTask(shell)).toBeUndefined();
+    expect((await query()).output).toContain('Archive started.');
     expect((await query()).output).toContain('Nothing is running');
     expect(await delegate()).toMatchObject({ outcome: 'accepted' });
     expect(center.active(sessionId)).toMatchObject([{ attempt: 2 }]);
@@ -390,6 +435,10 @@ describe('delegated shell time limit', () => {
     expect(result.meta).toMatchObject({ sessionTask: { tasks: [{ status: 'completed', commandTimedOut: true, delivered: true }] } });
     expect(result.output).toContain('Nothing is running');
     expect(first().status).toBe('completed');
+    expect(await delegate()).toMatchObject({ outcome: 'reused' });
+    expect(manager.startBackgroundTask).toHaveBeenCalledOnce();
+    expect(await retryFromNotice('backup', 'Weekly backup', 'Run the backup again')).toMatchObject({ outcome: 'accepted' });
+    expect(manager.startBackgroundTask).toHaveBeenCalledTimes(2);
   });
 
   it('new key with same title replaces the stopped helper ahead of queued work', async () => {

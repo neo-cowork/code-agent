@@ -5,7 +5,8 @@ import { resolveRunUserRuleContext } from '../../permissions/runPolicySnapshot';
 import { getHeldBackgroundShellCopy, isTimeoutRerunRequest } from '../../../shared/i18n/heldBackgroundShell';
 import type { TaskManager } from '../../task/TaskManager';
 import { getBackgroundTask, onBackgroundTaskLifecycleEvent } from '../../tools/modules/shell/backgroundTaskSources';
-import type { SessionCommandTask, SpawnSessionTaskResult } from './sessionCommandCenter';
+import { findRunningSameDeliverable } from './sessionWorkHandoff';
+import type { SessionCommandTask, SpawnSessionTaskInput, SpawnSessionTaskResult } from './sessionCommandCenter';
 import { resolveSessionTaskResultLocale } from './sessionTaskResultLocale';
 import type { SessionTaskSlotLedger } from './sessionTaskSlotLedger';
 
@@ -26,6 +27,8 @@ function isProgressPoll(command: string): boolean {
 export class DelegatedCommands {
   private readonly launches = new Map<string, Map<string, Launch>>();
   private readonly running = new Map<string, { launch: Launch; taskId: string; refresh?: () => void }>();
+  private readonly retryPlans = new Map<string, string>();
+  private readonly foregroundWork = new Set<string>();
   private readonly waitingForTurn = new Map<string, () => void>();
   private readonly retries = new Map<string, SessionCommandTask>();
   private readonly checks = new Map<string, Promise<boolean>>();
@@ -55,6 +58,7 @@ export class DelegatedCommands {
       launch.script = { command, cwd: state.cwd };
     }
     const previous = this.stoppedByLimit(taskId);
+    this.foregroundWork.delete(taskId);
     commands.set(shellId, launch);
     if (launch.running) this.running.set(shellId, { launch, taskId, refresh });
     else if (state?.timedOut) launch.limitMs = state.maxRuntime;
@@ -70,6 +74,33 @@ export class DelegatedCommands {
       latest = command;
     }
     return latest?.limitMs;
+  }
+
+  // An expired supporting process must not turn an ordinary duplicate into a
+  // request to redo delivered work or interrupt the helper between edits.
+  noteForegroundWork(id: string, tool: string | undefined, command: string | undefined): void {
+    if (!this.launches.has(id) || !tool) return;
+    if (command ? !isProgressPoll(command) : /^(?:Write|Edit|MultiEdit|NotebookEdit|apply_patch)$/i.test(tool)) {
+      this.foregroundWork.add(id);
+    }
+  }
+
+  canRestart(task: SessionCommandTask | undefined, input: SpawnSessionTaskInput): boolean {
+    if (!task?.commandLimitMs) return false;
+    if (input.timeoutRerun) return true;
+    if (task.deliverableArtifacts?.length || task.outcome?.status === 'done') return false;
+    return task.status === 'completed' || !this.foregroundWork.has(task.id);
+  }
+
+  // Compare against the original plan using the same handoff rule for queued
+  // and running work. The private comparison copy never leaves this method.
+  findDuplicate(tasks: SessionCommandTask[], input: SpawnSessionTaskInput): SessionCommandTask | undefined {
+    const candidates = tasks.map((task) => {
+      const prompt = this.retryPlans.get(task.id);
+      return prompt ? { ...task, prompt } : task;
+    });
+    const match = findRunningSameDeliverable(candidates, input);
+    return match && tasks.find((task) => task.id === match.id);
   }
 
   // The launch history is independent of foreground activity. Protect actual work
@@ -125,6 +156,7 @@ export class DelegatedCommands {
       + 'Respect all approvals and stop on denial. Report the observed result when it finishes.';
     // The request is the whole human-readable plan. Keep execution details outside
     // the plan block so history reconstruction and the live run show the same text.
+    this.retryPlans.set(task.id, task.prompt);
     task.prompt = `${buildDelegatedTaskPrompt(request, request)}\n${tracked}`;
     task.options = { ...(task.options ?? { mode: 'normal' }), displayContent: request };
     if (prior.status === 'running' || this.waitingForTurn.has(prior.id)) this.retries.set(prior.id, task);
@@ -134,6 +166,7 @@ export class DelegatedCommands {
   // re-run it. Only defer its wake, never the result projection or slot release.
   // If no matching retry is admitted, the original result still gets its turn.
   retryDecision(task: SessionCommandTask): Promise<void> | undefined {
+    this.retryPlans.delete(task.id);
     if (task.status === 'cancelled' || !this.stoppedByLimit(task.id) || this.retries.has(task.id)) return;
     const registry = getConfiguredApplicationRunRegistry();
     const turn = registry?.getBySessionId(task.sessionId);
@@ -207,6 +240,8 @@ export class DelegatedCommands {
     this.running.clear();
     for (const stop of this.waitingForTurn.values()) stop();
     this.waitingForTurn.clear();
+    this.retryPlans.clear();
+    this.foregroundWork.clear();
     this.retries.clear();
     this.checks.clear();
   }

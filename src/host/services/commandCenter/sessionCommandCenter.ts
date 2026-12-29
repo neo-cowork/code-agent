@@ -50,7 +50,7 @@ import { composeModelResultText, readOutcomeFields, type SessionTaskEventData, C
 import { clearAllBackgroundRunScreenshotDemotions, collectBackgroundTaskDeliverables, prepareSettledBackgroundTaskReport, projectSettledBackgroundOutputRefs, syncBackgroundTaskScreenshotPolicy } from './backgroundTaskReportCleanup';
 import { isBuiltInScreenshotAnalysisResult, screenshotTaskReport, trackScreenshotCall, type ScreenshotTaskState } from '../desktop/screenshotReport';
 import { appendBashStep, bashStepFromProgress, withSuccessfulToolCall, withToolCallOutcome } from '../../agent/bashStepOutcome';
-import { closePlanningTasksForHandoff, findRunningSameDeliverable, pendingDraftLeftovers, linkPlanningTasksToHandoff } from './sessionWorkHandoff';
+import { closePlanningTasksForHandoff, pendingDraftLeftovers, linkPlanningTasksToHandoff } from './sessionWorkHandoff';
 
 import { resolveRunUserRuleContext, type RunUserRuleContext } from '../../permissions/runPolicySnapshot';
 
@@ -262,11 +262,11 @@ export class SessionCommandCenter {
   async spawn(input: SpawnSessionTaskInput, priority = false): Promise<SpawnSessionTaskResult> {
     const delegatedUserRuleContext = resolveRunUserRuleContext(input.sessionId, input.parentRunId);
     const tasks = this.list(input.sessionId);
-    const alreadyRunning = findRunningSameDeliverable(tasks, input);
+    const alreadyRunning = this.shellHold.commands.findDuplicate(tasks, input);
     const previous = tasks.findLast((task) => task.submissionKey === input.submissionKey);
     const match = alreadyRunning ?? previous;
     const ledger = this.ledger(input.sessionId);
-    if (match?.commandLimitMs && !TERMINAL.has(match.status)) {
+    if (match && !TERMINAL.has(match.status) && this.shellHold.commands.canRestart(match, input)) {
       const live = this.tasks(input.sessionId).get(match.id);
       if (!live) throw new Error('TASK_SETTLEMENT_UNAVAILABLE');
       return this.shellHold.commands.restart(live, ledger, (detail) => this.settle(live, 'cancelled', detail),
@@ -282,7 +282,7 @@ export class SessionCommandCenter {
       sessionId: input.sessionId,
       laneKey: input.laneKey,
       submissionKey: input.submissionKey,
-    }, { queueWhenFull: input.queueWhenFull, priority, timedOutId: previous?.commandLimitMs ? previous.id : undefined });
+    }, { queueWhenFull: input.queueWhenFull, priority, timedOutId: this.shellHold.commands.canRestart(previous, input) ? previous?.id : undefined });
 
     if (admission.outcome === 'requires_choice') return { outcome: 'requires_choice', active: this.active(input.sessionId) };
     if (admission.outcome === 'reused') {
@@ -875,6 +875,7 @@ export class SessionCommandCenter {
   private applyToolCallEnd(task: SessionCommandTask, result: ToolResult): void {
     const mapKey = `${task.id}:${result.toolCallId}`;
     const tool = this.toolNamesByCallId.get(mapKey) ?? task.progress?.lastToolStep?.tool;
+    if (wasActionExecuted(result)) this.shellHold.commands.noteForegroundWork(task.id, tool, this.shellCommandsByCallId.get(mapKey));
     this.toolNamesByCallId.delete(mapKey);
     this.shellCommandsByCallId.delete(mapKey);
     this.shellHold.noteToolCallEnd(task.id, result, () => this.projectProgress(task));

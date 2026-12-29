@@ -605,8 +605,7 @@ export async function executeTaskStatus(
     const timeout = commandTimeoutRow(task, undefined, awaitingApproval.has(task.id));
     if (timeout) {
       // Keep terminal results in the model response. Never copy raw command output into the card.
-      const terminal = task.status === 'failed' || task.status === 'cancelled'
-        || (task.status === 'completed' && (task.outcome || task.deliverableArtifacts?.length));
+      const terminal = task.status === 'failed' || task.status === 'cancelled' || task.status === 'completed';
       const outcome = terminal && resultText ? `\n${resultText}` : '';
       return `${label} ${task.shortName} — ${timeout}${outcome}`;
     }
