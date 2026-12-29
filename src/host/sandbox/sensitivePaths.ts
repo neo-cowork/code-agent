@@ -62,6 +62,7 @@ const LAUNCH_AGENTS_DIR_NAMES = ['LaunchAgents'];
 /** What a wake keeps beside its role, in the role's own words. Only the app reads these files. */
 const ROLE_WAKE_FILES: readonly string[] = [
   ROLE_ASSETS.FIRST_WAKE_FILENAME, ROLE_ASSETS.WAKE_PROPOSALS_FILENAME, ROLE_ASSETS.WAKE_LEDGER_FILENAME,
+  ROLE_ASSETS.MATERIAL_SUGGESTIONS_FILENAME,
 ];
 
 const GIT_DIR_NAME = '.git';

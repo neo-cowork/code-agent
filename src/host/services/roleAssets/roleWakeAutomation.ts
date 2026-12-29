@@ -1,5 +1,6 @@
 import { withRoleText } from '../../security/roleTextScope';
 import { usedMaterialsDuringWake, withMaterialReadTracking } from './roleMaterialPrivacy';
+import { withListedSuggestions } from './roleMaterialSuggestions';
 import { roleWakeWriteBackContext } from './roleWakeWriteBackContext';
 import { captureLoopOwnerStamp } from '../../loop/loopOwnership';
 import type { RoleWakeResult, RoleWakeTrigger } from '../../../shared/contract/roleAssets';
@@ -63,6 +64,7 @@ async function runRoleWakeAutomation(input: {
     logger.warn('Role wake automation creation feedback failed', { sessionId: input.sessionId, error: String(error) });
   }
   let fromRoleMaterials = false;
+  const follow = { roleId: input.roleId, startedAt: input.recovery?.startedAt ?? Date.now(), resuming: !!input.resuming };
   const recordEvent = async (event: RecordAutomationEventInput) => {
     try {
       // The report lands in the source conversation, whose own calls show no material read.
@@ -75,7 +77,7 @@ async function runRoleWakeAutomation(input: {
   try {
     const runTracked = () => withMaterialReadTracking(input.sessionId, !!input.resuming, async () => {
       try {
-        return await run();
+        return await withListedSuggestions(follow, run);
       } finally {
         fromRoleMaterials = usedMaterialsDuringWake();
       }

@@ -9,6 +9,7 @@ import type { RoleMaterial, RoleMaterialInput } from '../../../shared/contract/r
 import { getRoleDir, getRolesRootDir, getRoleHistoryPath, getRoleMemoriesDir, getRoleMemoryIndexPath } from './roleAssetPaths';
 import { materialIdPattern as idPattern, validMaterialRole } from './roleMaterialPaths';
 import { deleteScopedMemory, writeScopedMemory } from './roleAssetService';
+import { takeBackMaterialSuggestions } from './roleMaterialSuggestions';
 import { withScopedMemoryLock } from '../../memory/scopedManualGuard';
 import { createLogger } from '../infra/logger';
 
@@ -188,6 +189,7 @@ export async function deleteRoleMaterial(roleId: string, id: string): Promise<bo
     const item = itemPath(directory, id);
     if (!await checkDirectory(item, false)) return false;
     const material = await readMetadata(directory, id);
+    await takeBackMaterialSuggestions(roleId);
     if (material.kind !== 'file') {
       await checkMemoryPaths(roleId);
       await deleteScopedMemory({ scope: 'role', roleId }, referenceName(id));

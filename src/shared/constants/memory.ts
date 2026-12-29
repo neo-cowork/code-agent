@@ -251,6 +251,8 @@ export const ROLE_ASSETS = {
   /** 每日醒来外部增量提议：roles/<roleId>/wake-proposals.json */
   WAKE_PROPOSALS_FILENAME: 'wake-proposals.json',
   WAKE_LEDGER_FILENAME: 'wake-ledger.jsonl',
+  /** 读过资料的醒来留下的提议标题：roles/<roleId>/material-suggestions.json，删资料时据此收回 */
+  MATERIAL_SUGGESTIONS_FILENAME: 'material-suggestions.json',
   /** 首次醒来的工具调用轮数预算（独立于巡检醒来：提示词要求 ≤3 次只读探查后作答，
    *  6 = 探查 + 多步读取余量，掐掉长探查拖慢首次醒来。不许挪用 ROLE_PROACTIVITY.WAKE_MAX_ITERATIONS，
    *  那是按「逐个检查产物」多步工作流设计的 15 轮预算，砍它会把巡检醒来掐断在半途）。 */

@@ -117,7 +117,7 @@ describe('the notes of a wake that read a material', () => {
   });
 
   it('leave no word in the log when a proposal is repeated or a card was already closed', async () => {
-    await wake(`Add someone for ${PRIVATE_DOCK}`);
+    for (const title of ['Add someone', 'Find someone']) await wake(`${title} for ${PRIVATE_DOCK}`);
     await app('wakeProposalsDismiss', { title: `No such ${PRIVATE_DOCK} card` });
     await app('firstWakeConsumeSuggestion', { title: `No such ${PRIVATE_DOCK} suggestion` });
     const [log] = await fs.readdir(path.join(dataDir, 'logs'));
@@ -144,14 +144,25 @@ describe('the notes of a wake that read a material', () => {
     if (state === 'failing') vi.spyOn(manager, 'wrapCommand').mockImplementation(() => { throw new Error('no sandbox'); });
     const materials = path.join(getRoleDir(OWNER), 'materials');
     try {
-      for (const command of [`grep -rn dock "${root}"`, `grep -rn dock "${dataDir}"`, `cd "${root}" && grep -rn dock`, `nice grep -rn dock "${path.dirname(getRoleDir(OWNER))}"`]) {
+      for (const command of [`grep -rn dock "${root}"`, `grep -rn dock "${dataDir}"`, `cd "${root}" && grep -rn dock`, `nice grep -rn dock "${path.dirname(getRoleDir(OWNER))}"`,
+        // The program that walks stands behind another word.
+        `time grep -rn dock "${root}"`, `time -p grep -rn dock "${dataDir}"`, `if true; then grep -rn dock "${root}"; fi`,
+        `cd "${root}" && time grep -rn dock .`, `time grep -rn dock "${path.dirname(dataDir)}"/*`,
+      ]) {
         const { text } = await call('Bash', { command });
         expect(text, command).not.toContain(PRIVATE_DOCK);
         if (state === 'on') expect(text, command).toContain(PUBLIC_DOCK);
         else expect(text, command).toBe('This location is unavailable.');
       }
-      expect((await call('Bash', { command: `grep -rn dock "${documents}"` })).text).toContain(PUBLIC_DOCK);
-      // The notes of an expert that never had a material are no reason to stop the same command.
+      for (const start of ['', 'time ', 'time -p ']) {
+        expect((await call('Bash', { command: `${start}grep -rn dock "${documents}"` })).text, start).toContain(PUBLIC_DOCK);
+      }
+      // The notes of an expert that never had a material are no reason to stop a command, also while another expert had one.
+      const plain = getRoleDir(OTHER);
+      await fs.mkdir(plain, { recursive: true });
+      await fs.writeFile(path.join(plain, 'cranes.md'), `The crane stands at the dock ${PUBLIC_DOCK}.\n`);
+      await fs.writeFile(path.join(plain, 'wake-ledger.jsonl'), '{"reason":"The crane is busy."}\n');
+      expect((await call('Bash', { command: `grep -rn dock "${plain}"` })).text).toContain(PUBLIC_DOCK);
       await fs.rename(materials, `${materials}-aside`);
       expect((await call('Bash', { command: `grep -rn dock "${documents}" "${root}"` })).text).toContain(PUBLIC_DOCK);
     } finally {
