@@ -180,7 +180,9 @@ describe('buildComputerUseBlock — 验证信号独立性', () => {
         expect(block).toContain('Point directly at the control for the requested command itself');
         expect(block).toContain('If that control sits in a menu');
         expect(block).toContain('menu title first');
+        expect(block).toContain('frame and window_bounds are both screen coordinates; never add one to the other');
         expect(block).toContain('If the mark was not shown, describe the control in words');
+        expect(block).toContain('in both the hand-off and the reply');
       }
     } finally {
       vi.unstubAllEnvs();

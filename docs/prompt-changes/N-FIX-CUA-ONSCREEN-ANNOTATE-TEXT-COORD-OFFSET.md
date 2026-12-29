@@ -1,0 +1,5 @@
+# Native teaching fallback coordinate grounding (N-FIX-CUA-ONSCREEN-ANNOTATE-TEXT-COORD-OFFSET)
+
+When the native `point_on_screen` overlay cannot be shown (`shown=false`), the tool error now keeps `"The mark was not shown."` and adds the observed control's short name (JSON-quoted as untrusted screen text, never an editable value or a secure text field's label), its relative position in the window (or menu bar placement for menu items), and the original rectangle explicitly labelled as screen coordinates with an instruction not to add the window origin. If the look expired, was replaced, or Neo acted on that window while waiting for the acknowledgement, no name or position is returned.
+
+`NATIVE_TEACHING_WORKFLOW` (used in both foreground `buildRuntimeModeBlock` and `buildComputerUseBlock` when Computer Use is installed with `CODE_AGENT_CUA_STATE_V2` unset) now states that `frame` and `window_bounds` are both screen coordinates (never add one to the other) and that both the hand-off and the reply use the returned name, relative position, and exact on-screen labels without guessing coordinates or claiming a visible mark.

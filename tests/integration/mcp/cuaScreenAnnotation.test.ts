@@ -89,7 +89,14 @@ describe('native point_on_screen through ToolExecutor and stdio', () => {
       .toMatchObject({ success: true });
   }
 
-  function point(elementIndex = 2, owner = options, instruction = 'Click Sign in.', abortSignal?: AbortSignal) {
+  function point(
+    elementIndex = 2,
+    owner = options,
+    instruction = 'Click Sign in.',
+    abortSignal?: AbortSignal,
+    shown = true,
+    beforeAck?: () => Promise<unknown> | void,
+  ) {
     return executor.execute('point_on_screen', { ...windowArgs, element_index: elementIndex, instruction }, {
       ...owner,
       abortSignal,
@@ -97,7 +104,13 @@ describe('native point_on_screen through ToolExecutor and stdio', () => {
         if (type !== 'screen_annotation') return;
         annotations.push(data);
         if (process.env.CUA_ANNOTATION_TEST_TRACE === '1') console.info(JSON.stringify({ type, data }));
-        settleScreenAnnotation((data as Extract<AgentEvent, { type: 'screen_annotation' }>['data']).id, true);
+        const id = (data as Extract<AgentEvent, { type: 'screen_annotation' }>['data']).id;
+        const pending = beforeAck?.();
+        if (pending && typeof pending.then === 'function') {
+          void pending.finally(() => settleScreenAnnotation(id, shown));
+        } else {
+          settleScreenAnnotation(id, shown);
+        }
       },
     });
   }
@@ -115,6 +128,100 @@ describe('native point_on_screen through ToolExecutor and stdio', () => {
       phase: 'show', id: expect.any(String), ...signIn, caption: 'Click Sign in.', durationMs: 5000,
     }]);
     expect(calls()).toEqual(['list_apps', 'get_window_state', 'list_windows', 'list_apps']);
+  });
+
+  it('reports the observed Sign in button in screen coordinates when the mark is not shown', async () => {
+    await install();
+    await look();
+    const result = await point(2, options, 'Click Sign in.', undefined, false);
+    expect(annotations).toEqual([expect.objectContaining(signIn)]);
+    expect(result).toMatchObject({ success: false, metadata: { code: 'SCREEN_ANNOTATION_UNAVAILABLE' } });
+    expect(result.error).toContain('The mark was not shown.');
+    expect(result.error).toContain('untrusted screen text');
+    expect(result.error).toContain('"Sign in"');
+    expect(result.error).toContain('upper left of the window');
+    expect(result.error).toContain(`Screen coordinates: ${JSON.stringify(signIn)}`);
+    expect(result.error).toMatch(/do not add the window origin/i);
+    // The window origin must not be added to the frame a second time.
+    const numbers = result.error?.match(/-?\d+(?:\.\d+)?/g)?.map(Number) ?? [];
+    expect(numbers).toEqual([10, 40, 80, 24]);
+    expect(calls()).toEqual(['list_apps', 'get_window_state', 'list_windows', 'list_apps']);
+  });
+
+  it('names the menu title in the menu bar without a window-relative position when the mark is not shown', async () => {
+    await install();
+    state(menuState());
+    await look();
+    const result = await point(3, options, 'Click Tools, then Crop', undefined, false);
+    expect(annotations).toEqual([expect.objectContaining(toolsMenu)]);
+    expect(result).toMatchObject({ success: false, metadata: { code: 'SCREEN_ANNOTATION_UNAVAILABLE' } });
+    expect(result.error).toContain('The mark was not shown.');
+    expect(result.error).toContain('untrusted screen text');
+    expect(result.error).toContain('"Tools"');
+    expect(result.error).toMatch(/menu bar at the top of the screen/i);
+    expect(result.error).toMatch(/inside that menu/i);
+    expect(result.error).toContain(`Screen coordinates: ${JSON.stringify(toolsMenu)}`);
+    expect(result.error).toMatch(/do not add the window origin/i);
+    expect(result.error).not.toMatch(/of the window|upper |lower |left|right/i);
+    expect(result.error?.match(/-?\d+(?:\.\d+)?/g)?.map(Number)).toEqual([300, 0, 48, 24]);
+  });
+
+  it('withholds name, position and numbers if the look expires, is replaced, or is acted on while waiting', async () => {
+    await install();
+    await look();
+    const expired = await point(2, options, 'Click Sign in.', undefined, false, () => {
+      vi.spyOn(Date, 'now').mockReturnValue(Date.now() + CUA_OBSERVATION_TTL_MS + 1);
+    });
+    expect(annotations).toEqual([expect.objectContaining(signIn)]);
+    expect(expired).toMatchObject({ success: false, error: expect.stringMatching(/The mark was not shown\..*look at the window again/i) });
+    expect(expired.error).not.toMatch(/\d|Sign in|left|right|upper|lower|coordinates/i);
+  });
+
+  it('withholds name, position and numbers if a newer look replaces the observation while waiting', async () => {
+    await install();
+    await look();
+    const result = await point(2, options, 'Click Sign in.', undefined, false, () =>
+      executor.execute('mcp__cua-driver__get_window_state', { ...windowArgs, capture_mode: 'som' }, options),
+    );
+    expect(result).toMatchObject({ success: false, error: expect.stringMatching(/The mark was not shown\..*look at the window again/i) });
+    expect(result.error).not.toMatch(/\d|Sign in|left|right|upper|lower|coordinates/i);
+  });
+
+  it('withholds name, position and numbers if Neo acts on the window while waiting', async () => {
+    await install();
+    await look();
+    const result = await point(2, options, 'Click Sign in.', undefined, false, () =>
+      executor.execute('mcp__cua-driver__click', { ...windowArgs, element_index: 2 }, options),
+    );
+    expectedInput = ['click'];
+    expect(result).toMatchObject({ success: false, error: expect.stringMatching(/The mark was not shown\..*look at the window again/i) });
+    expect(result.error).not.toMatch(/\d|Sign in|left|right|upper|lower|coordinates/i);
+  });
+
+  it('never leaks a text field value, a secure field label, or an overlong label when the mark is not shown', async () => {
+    await install();
+    state({
+      elements: [
+        { element_index: 2, role: 'AXTextField', value: 'private field', frame: { x: 170, y: 100, w: 30, h: 20 } },
+        { element_index: 3, role: 'AXSecureTextField', label: 'Master Password', value: 's3cr3t', frame: { x: 170, y: 100, w: 30, h: 20 } },
+        { element_index: 4, role: 'AXButton', label: 'x'.repeat(129), frame: { x: 170, y: 100, w: 30, h: 20 } },
+      ],
+    });
+    await look();
+    const field = await point(2, options, 'Click field', undefined, false);
+    expect(field.error).toContain('"AXTextField"');
+    expect(field.error).toContain('lower right of the window');
+    expect(field.error).not.toMatch(/private field|Click field/);
+
+    await look();
+    const secure = await point(3, options, 'Click password', undefined, false);
+    expect(secure.error).toContain('"AXSecureTextField"');
+    expect(secure.error).not.toMatch(/Master Password|s3cr3t/);
+
+    await look();
+    const overlong = await point(4, options, 'Click button', undefined, false);
+    expect(overlong.error).toContain('"AXButton"');
+    expect(overlong.error).not.toContain('x'.repeat(100));
   });
 
   it.each([
