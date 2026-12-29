@@ -1,4 +1,7 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, assert, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { Message } from '../../src/shared/contract/message';
+import { getFoldAnchors } from '../../src/renderer/components/features/chat/turnFoldVisibility';
+import { projectTurns } from '../../src/renderer/hooks/useTurnProjection';
 import type { AgentEvent } from '../../src/shared/contract/agent';
 import type { VoiceWorkItem, VoiceWorkNarration } from '../../src/shared/contract/voice';
 import { BROWSER_TAKEOVER_TASK_COPY } from '../../src/shared/i18n/browserTakeoverTask';
@@ -12,6 +15,10 @@ import {
 type TaskEvent = { type: string; sessionId: string; data?: unknown };
 
 const runtime = vi.hoisted(() => ({
+  messages: [] as Message[],
+  addMessageToSession: vi.fn(async (_sessionId: string, message: Message) => {
+    runtime.messages.push(message);
+  }),
   notifyVoiceWorkSettled: vi.fn(),
   buildRoleContextBlock: vi.fn(async () => null),
   perSessionLimit: 2,
@@ -27,7 +34,7 @@ const runtime = vi.hoisted(() => ({
     message: string,
     attachments?: unknown[],
     options?: unknown,
-    metadata?: unknown,
+    metadata?: Message['metadata'],
   ) => Promise<void>>(async () => undefined),
   cancelBackgroundTask: vi.fn<(taskId: string) => Promise<boolean>>(async () => true),
   interruptBackgroundTask: vi.fn<(
@@ -79,9 +86,7 @@ vi.mock('../../src/host/session/completionSummaryService', () => ({
 vi.mock('../../src/host/services/infra/notificationService', () => ({
   notificationService: { notifyVoiceWorkSettled: runtime.notifyVoiceWorkSettled },
 }));
-vi.mock('../../src/host/services/voice/voiceTaskResultProjector', () => ({
-  projectVoiceTaskTerminalResult: vi.fn(async () => undefined),
-}));
+vi.mock('../../src/host/services/voice/voiceTaskResultProjector', { spy: true });
 vi.mock('../../src/host/services/roleAssets/roleAssetService', () => ({
   buildRoleContextBlock: runtime.buildRoleContextBlock,
 }));
@@ -93,7 +98,10 @@ vi.mock('../../src/host/services/core/configService', () => ({
 }));
 vi.mock('../../src/host/services/planning/taskStore', () => ({ getIncompleteTasks: () => [] }));
 vi.mock('../../src/host/services/infra/sessionManager', () => ({
-  getSessionManager: () => ({ getSession: vi.fn(async () => ({ messages: [] })) }),
+  getSessionManager: () => ({
+    getSession: async () => ({ messages: runtime.messages }),
+    addMessageToSession: runtime.addMessageToSession,
+  }),
 }));
 vi.mock('../../src/host/services/infra/logger', () => ({
   createLogger: () => ({ info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() }),
@@ -156,6 +164,8 @@ beforeEach(() => {
   runtime.markLiveVoiceSession.mockClear();
   runtime.clearLiveVoiceSession.mockClear();
   runtime.notifyBrowserTakeoverTaskHandoff.mockClear();
+  runtime.messages.length = 0;
+  runtime.addMessageToSession.mockClear();
   runtime.listeners.clear();
   runtime.observers.clear();
   runtime.startBackgroundTask.mockClear();
@@ -246,11 +256,10 @@ describe('voice multi-slot coordinator', () => {
 
   const conclusion = '已通过 18 项，还剩 6 项。';
   function completeReport(id: string) {
+    const answer: Message = { role: 'assistant', content: conclusion, id: 'answer', timestamp: Date.now() };
+    runtime.messages.push(answer);
     for (const observe of runtime.observers) {
-      observe('session-1', {
-        type: 'message',
-        data: { role: 'assistant', content: conclusion, id: 'answer', timestamp: Date.now() },
-      }, id);
+      observe('session-1', { type: 'message', data: answer }, id);
     }
     runtime.emit('task_completed', id);
     runtime.emit('task_completed', id);
@@ -278,6 +287,10 @@ describe('voice multi-slot coordinator', () => {
       expect(call.slice(0, 3)).toEqual([id, 'session-1', 'Write the weekly report']);
       expect(call[5]).toMatchObject({ voiceDispatch: { workItemId: id } });
 
+      // Mirror the manager's chat history using the actual dispatch metadata and observed reply.
+      runtime.messages.push({
+        id: 'dispatch', role: 'user', isMeta: true, content: call[2], metadata: call[5], timestamp: Date.now(),
+      });
       completeReport(id);
       await vi.waitFor(() => expect(narrations).toHaveLength(1));
       await flush();
@@ -287,6 +300,21 @@ describe('voice multi-slot coordinator', () => {
       expect(projectVoiceTaskTerminalResult).toHaveBeenCalledExactlyOnceWith(
         'session-1', expect.objectContaining({ id, status: 'done' }), 'done', undefined, conclusion, undefined,
       );
+      expect(runtime.addMessageToSession).toHaveBeenCalledExactlyOnceWith('session-1', expect.objectContaining({
+        role: 'system',
+        content: expect.stringContaining(conclusion),
+        metadata: expect.objectContaining({
+          voiceWorkSettled: expect.objectContaining({ workItemId: id, outcome: 'done' }),
+          backgroundTaskResult: expect.objectContaining({ taskId: id, summary: conclusion, status: 'completed' }),
+        }),
+      }));
+      const { turns } = projectTurns(runtime.messages, 'session-1', false);
+      const report = turns.find(turn => turn.nodes.some(node => node.metadata?.voiceDispatch?.workItemId === id));
+      assert.isDefined(report);
+      expect(report.voiceWorkOutcome).toBe('done');
+      expect(getFoldAnchors(report, true, false).finalTextNode).toMatchObject({
+        messageId: 'answer', type: 'assistant_text', content: conclusion,
+      });
       expect(runtime.notifyVoiceWorkSettled).not.toHaveBeenCalled();
       expect(pool.runningCount()).toBe(3);
     },
