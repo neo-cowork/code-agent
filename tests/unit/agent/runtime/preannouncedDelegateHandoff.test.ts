@@ -167,6 +167,7 @@ interface HarnessOptions {
   withWorkspace?: boolean;
   invalidDelegate?: boolean;
   scriptedTurns: Array<{
+    duringInference?: (ctx: RuntimeContext, reminders: string[]) => void;
     streamPreannounce?: boolean;
     response: ModelResponse;
   }>;
@@ -264,6 +265,7 @@ function buildRuntimeHarness(options: HarnessOptions) {
     },
   } as unknown as RuntimeContext;
 
+  const reminders: string[] = [];
   let inferenceIndex = 0;
   const inferenceMock = vi.fn(async (): Promise<ModelResponse> => {
     const step = options.scriptedTurns[inferenceIndex];
@@ -271,6 +273,7 @@ function buildRuntimeHarness(options: HarnessOptions) {
     if (!step) {
       throw new Error(`Unexpected inference call #${inferenceIndex}`);
     }
+    step.duringInference?.(ctx, reminders);
     const response: ModelResponse = {
       ...step.response,
       toolCalls: step.response.toolCalls?.map((call) => ({ ...call, arguments: { ...call.arguments } })),
@@ -326,7 +329,7 @@ function buildRuntimeHarness(options: HarnessOptions) {
 
   const contextAssembly = {
     inference: inferenceMock,
-    injectSystemMessage: vi.fn(),
+    injectSystemMessage: vi.fn((text: string) => { reminders.push(text); }),
     injectResearchModePrompt: vi.fn(),
     pushPersistentSystemContext: vi.fn(),
     checkAndAutoCompress: vi.fn().mockResolvedValue(undefined),
@@ -739,6 +742,41 @@ describe('preannounced delegate_task foreground hand-off (single reply)', () => 
 
     expect(inferenceMock).toHaveBeenCalledTimes(2);
     expect(ctx.messages.filter((message) => message.role === 'assistant')).toHaveLength(2);
+  });
+
+  const stale = 'It is still running in the background; I will tell you when it finishes.';
+  const corrected = 'The remaining risks are schedule, staffing and scope.';
+  const request = 'Delete the test file and summarize the weekly notes.';
+  function delegation(route: string): ModelResponse {
+    const toolCalls = [makeDelegateCall('delete', { short_name: 'Wipe' })];
+    if (route === 'a') toolCalls.push({ id: 'read', name: 'Read', arguments: { path: 'notes.md' } });
+    return { type: 'tool_use', content: route === 'a' ? '' : 'Let me check.', toolCalls };
+  }
+
+  function complete({ sessionId }: RuntimeContext) {
+    const center = getSessionCommandCenter();
+    const [task] = center.list(sessionId);
+    expect(task.status).toBe('running');
+    taskManager.emit('task_completed', { type: 'task_completed', sessionId, data: { taskId: task.id, conclusion: 'Done' } });
+    expect(center.list(sessionId)[0].status).toBe('completed');
+  }
+
+  it.each(['a', 'b'])('FB-4653 race route %s refreshes a stale draft', async route => {
+    const { runtime, persisted, inferenceMock, events } = buildRuntimeHarness({
+      locale: 'en', userPrompt: request, scriptedTurns: [
+        { response: delegation(route) },
+        { duringInference: complete, response: { type: 'text', content: stale } },
+        { duringInference: (_, reminders) => expect(reminders.join(' ')).toMatch(/Wipe.*completed/),
+          response: { type: 'text', content: corrected } },
+      ],
+    });
+    await runtime.run(request);
+    expect(persisted.filter(m => m.role === 'assistant').map(m => m.content)).not.toContain(stale);
+    expect(inferenceMock).toHaveBeenCalledTimes(3);
+    expect(persisted.at(-1)).toMatchObject({ role: 'assistant', content: corrected });
+    expect(events).toContainEqual(expect.objectContaining({
+      type: 'message_delta', data: expect.objectContaining({ op: 'replace', text: '' }),
+    }));
   });
 
   it('retracting preview on cancel and marking interrupted handoff preserve existing renderer projection', async () => {
