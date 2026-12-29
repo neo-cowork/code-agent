@@ -40,7 +40,7 @@ async function fixture() {
   const iso = (offset: number) => new Date(now + offset).toISOString();
   const version = '131.0.2903.86';
   const dialog = { pid: shellPid, handle: 37, title: 'Quit Agent Neo?', body: 'Active work',
-    buttons: ['Stop and Quit', 'Cancel'], clicked: 'Stop and Quit' };
+    buttons: ['Keep Running in Background', 'Stop and Quit', 'Cancel'], clicked: 'Stop and Quit' };
   const screens = [];
   const steps = [];
   for (const [i, step] of config.steps.entries()) {
@@ -132,6 +132,8 @@ it('rejects stale sidecars before reopen despite a clean result', async () => {
 
 type Fixture = Awaited<ReturnType<typeof fixture>>;
 it.each<[string, (f: Fixture) => void]>([
+  ['two buttons', f => { f.observations.dialog.buttons.shift(); }],
+  ['four buttons', f => { f.observations.dialog.buttons.push('Extra'); }],
   ['late enumeration', f => { f.directory.at += 5000; }],
   ['live host', f => { f.timeline[11].tasklist.push('"node.exe","456","Console"'); }],
   ['PID reuse', f => { f.timeline[1].processes = f.timeline[1].processes.map(p => ({ ...p, started: new Date().toISOString() })); }],

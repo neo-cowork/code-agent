@@ -1,0 +1,11 @@
+{
+  "files": {
+    "src/host/tools/fileWriteClassification.ts": 2,
+    "src/host/tools/permissionClassifier.ts": 12,
+    "src/host/tools/permissionRequestBuilder.ts": {
+      "count": 9,
+      "reason": "toolExecutor.ts God-File 拆分（N-TOOLEXEC-SPLIT-S1）：buildPermissionRequest/fileWriteReasonCode/getFileBoundaryId 三方法逐字迁移至 permissionRequestBuilder.ts，9 条边界 reason 中文随迁；toolExecutor.ts 基线同步 10→1，CJK 总量不变"
+    },
+    "src/host/tools/toolExecutor.ts": 1
+  }
+}

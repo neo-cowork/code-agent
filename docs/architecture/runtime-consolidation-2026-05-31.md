@@ -2,7 +2,7 @@
 
 > 日期: 2026-06-01
 > 覆盖提交: 2026-05-29 00:00 +0800 到 2026-06-01 07:13 +0800
-> 关联 spec: [2026-05-31-runtime-consolidation-and-workflow.md](../specs/2026-05-31-runtime-consolidation-and-workflow.md)、[2026-05-31-agent-neo-product-closure.md](../specs/2026-05-31-agent-neo-product-closure.md)
+> 关联 spec: 2026-05-31-runtime-consolidation-and-workflow.md（历史资料，仓内未收录）、2026-05-31-agent-neo-product-closure.md（历史资料，仓内未收录）
 
 这份快照记录两天提交后的 as-built 架构边界。它不替代各子系统长文档，只把新增运行时、模型控制、验收面和删除后的新归属放在一张图里。
 
@@ -185,8 +185,8 @@ Admin 访问边界保持三层：Vercel SSO、Next proxy、Supabase RLS。app-ho
 ## 相关文档
 
 - [Dynamic Workflow](./dynamic-workflow.md)
-- [Agent Runtime Smoke Matrix](../acceptance/agent-runtime-smoke-matrix.md)
+- Agent Runtime Smoke Matrix（历史资料，仓内未收录）
 - [Fleet Observability](./observability.md)
 - [Data Storage](./data-storage.md)
 - [IPC Channels](./ipc-channels.md)
-- [Redundancy Audit](../audits/2026-05-30-redundancy-audit.md)
+- Redundancy Audit（历史资料，仓内未收录）

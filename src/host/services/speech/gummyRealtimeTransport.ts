@@ -73,64 +73,13 @@ export async function connectGummyRealtime({
   onTranscript,
   onError,
 }: GummyRealtimeConnectOptions): Promise<GummyRealtimeHandle> {
+  const cancelled = () => new Error('Gummy realtime connection cancelled');
+  if (signal?.aborted) throw cancelled();
+
   const taskId = randomUUID().replace(/-/g, '');
   const ws = new WebSocket(GUMMY_REALTIME_WS_URL, {
     headers: { Authorization: `Bearer ${apiKey}` },
   });
-
-  await new Promise<void>((resolve, reject) => {
-    let settled = false;
-    const onOpen = () => settle();
-    const onConnectError = (err: Error) => {
-      ws.terminate();
-      settle(err);
-    };
-    const onAbort = () => {
-      ws.terminate();
-      settle(new Error('Gummy realtime connection cancelled'));
-    };
-    const cleanup = () => {
-      clearTimeout(timer);
-      ws.off('open', onOpen);
-      ws.off('error', onConnectError);
-      signal?.removeEventListener('abort', onAbort);
-    };
-    const settle = (err?: Error) => {
-      if (settled) return;
-      settled = true;
-      cleanup();
-      if (err) reject(err);
-      else resolve();
-    };
-    const timer = setTimeout(() => {
-      ws.terminate();
-      settle(new Error('SPEECH_NO_CHANNEL'));
-    }, VOICE_UPSTREAM_CONNECT_TIMEOUT_MS);
-    ws.once('open', onOpen);
-    ws.once('error', onConnectError);
-    signal?.addEventListener('abort', onAbort, { once: true });
-    if (signal?.aborted) onAbort();
-  });
-  logger.info('upstream connection established', { streamId });
-
-  ws.send(JSON.stringify({
-    header: { action: 'run-task', task_id: taskId, streaming: 'duplex' },
-    payload: {
-      task_group: 'audio',
-      task: 'asr',
-      function: 'recognition',
-      model: GUMMY_REALTIME_MODEL,
-      input: {},
-      parameters: {
-        sample_rate: GUMMY_REALTIME_SAMPLE_RATE,
-        format: 'pcm',
-        source_language: 'auto',
-        transcription_enabled: true,
-        translation_enabled: false,
-        max_end_silence: GUMMY_REALTIME_MAX_END_SILENCE_MS,
-      },
-    },
-  }));
 
   let taskStarted = false;
   let finishRequested = false;
@@ -182,7 +131,7 @@ export async function connectGummyRealtime({
     settleFinish(new Error(message));
   };
 
-  ws.on('message', (raw) => {
+  const onMessage = (raw: WebSocket.RawData) => {
     const event = parseEvent(raw);
     if (!event) return;
     switch (event.header?.event) {
@@ -223,15 +172,66 @@ export async function connectGummyRealtime({
       default:
         break;
     }
-  });
+  };
 
-  ws.on('error', (err: Error) => {
-    fail('SPEECH_NO_CHANNEL', err.message);
+  await new Promise<void>((resolve, reject) => {
+    const cleanup = () => {
+      clearTimeout(timer);
+      ws.off('open', onOpen);
+      ws.off('error', rejectConnect);
+      signal?.removeEventListener('abort', onAbort);
+    };
+    const onOpen = () => {
+      cleanup();
+      // Install before resolving: an error can follow open in the same turn.
+      ws.on('message', onMessage);
+      ws.on('error', (err: Error) => fail('SPEECH_NO_CHANNEL', err.message));
+      ws.on('close', () => {
+        logReleased('socket-close');
+        if (finishRequested) settleFinish(new Error('Gummy realtime connection closed before task finished'));
+      });
+      resolve();
+    };
+    const rejectConnect = (err: Error) => {
+      cleanup();
+      // ws schedules error then close on the next tick for CONNECTING terminate().
+      const consumeTerminationError = () => {};
+      ws.on('error', consumeTerminationError);
+      ws.once('close', () => ws.off('error', consumeTerminationError));
+      ws.terminate();
+      reject(err);
+    };
+    const onAbort = () => rejectConnect(cancelled());
+    const timer = setTimeout(() => {
+      rejectConnect(new Error('SPEECH_NO_CHANNEL'));
+    }, VOICE_UPSTREAM_CONNECT_TIMEOUT_MS);
+    ws.once('open', onOpen);
+    ws.once('error', rejectConnect);
+    signal?.addEventListener('abort', onAbort, { once: true });
+    if (signal?.aborted) onAbort();
   });
-  ws.on('close', () => {
-    logReleased('socket-close');
-    if (finishRequested) settleFinish(new Error('Gummy realtime connection closed before task finished'));
-  });
+  if (!settled) {
+    logger.info('upstream connection established', { streamId });
+
+    ws.send(JSON.stringify({
+      header: { action: 'run-task', task_id: taskId, streaming: 'duplex' },
+      payload: {
+        task_group: 'audio',
+        task: 'asr',
+        function: 'recognition',
+        model: GUMMY_REALTIME_MODEL,
+        input: {},
+        parameters: {
+          sample_rate: GUMMY_REALTIME_SAMPLE_RATE,
+          format: 'pcm',
+          source_language: 'auto',
+          transcription_enabled: true,
+          translation_enabled: false,
+          max_end_silence: GUMMY_REALTIME_MAX_END_SILENCE_MS,
+        },
+      },
+    }));
+  }
 
   return {
     sendAudio(frame: Buffer) {

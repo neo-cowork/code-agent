@@ -113,6 +113,10 @@ describe('windows-realrun baseline quit/CIM and attach lifecycle contracts', () 
     expect(psHelpers).toContain('$wake.ExitCode -ne 0');
     expect(psScenarios).toContain('Wait-SingleInstanceWake -Handle $shellHandle');
     expect(psScenarios).not.toContain('Focus-AppWindow');
+    expect(psScenarios).not.toContain('Start-StandalonePackagedDaemon');
+    expect(psScenarios).not.toContain('steps[');
+    expect(psScenarios).toContain('$script:appProcess.Kill()');
+    expect(psScenarios).toContain('Assert-WorkingDaemonAttachment $attachedShellPid $daemonPid1');
     expect(psHelpers).toContain('[NeoWin32Gui]::IsWindow($Handle)');
     expect(psScenarios).not.toContain("terminalOutcome = 'client-aborted'");
 
@@ -221,6 +225,25 @@ describe('windows-realrun baseline quit/CIM and attach lifecycle contracts', () 
     90_000,
   );
 
+  it('observes a live stopped row without holding SQLite across the last writer close', () => {
+    const dir = makeTempDir('win-stop-snapshot-');
+    const file = path.join(dir, 'code-agent.db');
+    const db = new DatabaseSync(file);
+    try {
+      db.exec(`PRAGMA journal_mode=WAL;
+        CREATE TABLE durable_runs (run_id, session_id, status, attempt, created_at, updated_at, terminal_at, envelope_json);
+        INSERT INTO durable_runs VALUES ('r', 's', 'waiting', 1, 1, 2, NULL, '{"interruptCause":"user_stop"}');`);
+      const probe = spawnSync(process.execPath, [path.join(repoRoot, STUB_REL), '--read-stop-run', dir, 's'], { encoding: 'utf8' });
+      expect(probe.status).toBe(0);
+      expect(JSON.parse(probe.stdout).runs).toMatchObject([{ runId: 'r', status: 'waiting', interruptCause: 'user_stop' }]);
+      expect(fs.existsSync(file + '-wal')).toBe(true);
+    } finally {
+      db.close();
+    }
+    expect(fs.existsSync(file + '-wal')).toBe(false);
+    expect(fs.existsSync(file + '-shm')).toBe(false);
+  });
+
   it('script: loopback-model-stub CLI holds active SSE task, snapshots SQLite durable_runs, releases completion, and records client abort', async () => {
     const tmpDir = makeTempDir('win-realrun-stub-cli-');
     const dataDir = path.join(tmpDir, 'data');
@@ -292,6 +315,28 @@ describe('windows-realrun baseline quit/CIM and attach lifecycle contracts', () 
       const sseBody = await streamPromise;
       expect(sseBody).toContain('MNOTE-SUMMARY-DONE');
       expect(sseBody).toContain('data: [DONE]');
+
+      // The installed host generates follow-up suggestions just after a turn ends.
+      // It can quote the old controlled prompt before the next hold is armed.
+      for (const mode of [{ stream: false }, {}]) {
+        const suggestion = await fetch(`${baseUrl}/v1/chat/completions`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            ...mode,
+            messages: [{ role: 'user', content: '用户: 请总结本周周会纪要（TASK-BASELINE-01）\n后续建议：' }],
+          }),
+          signal: AbortSignal.timeout(2500),
+        });
+        expect(suggestion.ok).toBe(true);
+        expect(await suggestion.text()).not.toContain('MNOTE-SUMMARY-DONE');
+        expect(await (await fetch(`${baseUrl}/__stub/status`)).json()).toMatchObject({
+          activeCount: 0,
+          completedRequests: expect.arrayContaining([
+            expect.objectContaining({ matchedControlledPrompt: false, outcome: 'completed-immediate' }),
+          ]),
+        });
+      }
 
       const abortCtrl = new AbortController();
       const abortedFetch = fetch(`${baseUrl}/v1/chat/completions`, {
@@ -387,6 +432,79 @@ describe('windows-realrun baseline quit/CIM and attach lifecycle contracts', () 
 
   type RejectMutator = (dir: string, res: MutableFixtureBundle) => string[];
   const rejectionCases: Array<[string, 'baseline' | 'attach', RejectMutator, string]> = [
+    ['timeline: baseline Enter request ends after observation', 'baseline', (dir, res) => {
+      const file = path.join(dir, 'diagnostics/task-request-baseline-enter.json');
+      const status = JSON.parse(fs.readFileSync(file, 'utf8'));
+      const entered = res.steps.find(step => step.enterAttempt)!;
+      status.completedRequests[0].endedAt = new Date(Date.parse(String(entered.observedAt)) + 1).toISOString();
+      fs.writeFileSync(file, JSON.stringify(status));
+      return [];
+    }, 'request must end between action and completion observation'],
+    ['timeline: completion before cold attach', 'attach', (_, res) => {
+      const cold = res.steps.find(step => step.id === 'attach-cold-start-same-daemon-and-task')!;
+      const completion = res.steps.find(step => step.id === 'attach-same-run-completed')!;
+      completion.observedAt = new Date(Date.parse(String(cold.observedAt)) - 1).toISOString();
+      return [];
+    }, 'request must end between action and completion observation'],
+    ['timeline: completion before request end', 'attach', (dir, res) => {
+      const file = path.join(dir, 'diagnostics/task-request-cold-start.json');
+      const end = JSON.parse(fs.readFileSync(file, 'utf8')).completedRequests[0].endedAt;
+      const completion = res.steps.find(step => step.id === 'attach-same-run-completed')!;
+      completion.observedAt = new Date(Date.parse(end) - 1).toISOString();
+      return [];
+    }, 'request must end between action and completion observation'],
+    ['baseline Enter stops instead of keeping work', 'baseline', (_, res) => {
+      res.steps[3].enterAttempt!.appExited = true;
+      return [];
+    }, 'isolated Enter attempt must verify dialog foreground'],
+    ['baseline stale lock before reopening', 'baseline', (_, res) => {
+      res.steps[4].reopen!.lockRemovedBeforeReopen = false;
+      return [];
+    }, 'baseline must remove daemon.pid before reopening'],
+    ['baseline reopened lock points elsewhere', 'baseline', (dir) => {
+      fs.writeFileSync(path.join(dir, 'diagnostics/baseline-new-lock.json'), '{"pid":6101}');
+      return [];
+    }, 'baseline must remove daemon.pid before reopening'],
+    ['old shell woken', 'attach', (_, res) => {
+      res.steps[2].reopen!.shellPid = 8101;
+      return [];
+    }, 'a new shell PID must own the cold start and completion windows'],
+    ['old shell still in tasklist', 'attach', (dir) => {
+      fs.appendFileSync(path.join(dir, 'diagnostics/tasklist-shell-lost.txt'), tasklistCsv([['Agent Neo.exe', 8101, 'Agent Neo']]));
+      return [];
+    }, 'old shell still in tasklist at shell-lost'],
+    ['different daemon PID', 'attach', (_, res) => {
+      res.steps[2].reopen!.daemonPid = 9111;
+      return [];
+    }, 'daemon PID and start time must be unchanged'],
+    ['different daemon start time', 'attach', (dir) => {
+      const lock = path.join(dir, 'diagnostics/daemon-pid-cold-start.json');
+      fs.writeFileSync(lock, fs.readFileSync(lock, 'utf8').replace('7654321', '7654322'));
+      return [];
+    }, 'daemon.pid and CIM identity changed at cold-start'],
+    ['attach event naming another daemon', 'attach', (dir) => {
+      const events = path.join(dir, 'diagnostics/app-logs/shell-local/desktop-shell-events.ndjson');
+      fs.writeFileSync(events, fs.readFileSync(events, 'utf8').replace('"daemonPid":9101', '"daemonPid":9202'));
+      return [];
+    }, 'new shell attach event must name the working daemon'],
+    ['new shell spawned its own host', 'attach', (dir) => {
+      fs.appendFileSync(path.join(dir, 'diagnostics/app-logs/shell-local/desktop-shell-events.ndjson'),
+        JSON.stringify({ source: 'tauri-shell', event: 'desktop-shell-process-started', pid: 8303, webServerPid: 9202 }));
+      return [];
+    }, 'new shell spawned its own host'],
+    ['different run id', 'attach', (_, res) => {
+      res.steps[3].completion!.runId = 'other';
+      return [];
+    }, 'same run id must complete in the new shell'],
+    ['request replaced after shell loss', 'attach', (dir) => {
+      const file = path.join(dir, 'diagnostics/task-request-shell-lost-before.json');
+      fs.writeFileSync(file, fs.readFileSync(file, 'utf8').replace('req-1', 'req-3'));
+      return [];
+    }, 'missing active request or run at shell-lost'],
+    ['stop uses a replacement daemon', 'attach', (_, res) => {
+      res.attach!.attachedCleanup.attachedDaemonPid = 9202;
+      return [];
+    }, 'daemon PID and start time must be unchanged'],
     [
       'cross-phase expected scenario mismatch',
       'baseline',
@@ -412,13 +530,13 @@ describe('windows-realrun baseline quit/CIM and attach lifecycle contracts', () 
       'shellInvocations must record at least 2 launches reusing the exact phase dataDir',
     ],
     [
-      'baseline three-button dialog instead of two-button',
+      'baseline two-button dialog instead of three-button',
       'baseline',
       (_dir, res) => {
-        res.steps[0].dialog!.buttons = ['后台继续', '停止并退出', '取消'];
+        res.steps[0].dialog!.buttons = ['停止并退出', '取消'];
         return [];
       },
-      'step[baseline-two-button-dialog-cancel]: must photograph and observe the native two-button #32770 quit dialog',
+      'step[baseline-three-button-dialog-cancel]: must photograph and observe the native three-button #32770 quit dialog',
     ],
     [
       'baseline Escape foreground ownership mismatch',
@@ -445,7 +563,7 @@ describe('windows-realrun baseline quit/CIM and attach lifecycle contracts', () 
         res.baseline!.noStaleDaemonCleanup = false;
         return [];
       },
-      'baseline must prove daemonLockObserved === false and noStaleDaemonCleanup === true',
+      'baseline must prove daemonLockObserved === true and noStaleDaemonCleanup === true',
     ],
     [
       'baseline CIM probe PID mismatch with ownedHostPid',
@@ -556,12 +674,12 @@ describe('windows-realrun baseline quit/CIM and attach lifecycle contracts', () 
       'step[baseline-dialog-titlebar-x-keeps-task]: title-bar X must dismiss dialog',
     ],
     [
-      'baseline Enter reported aborted despite completed raw request',
+      'baseline Enter reported completed despite aborted raw request',
       'baseline',
       (dir) => {
         const file = path.join(dir, 'diagnostics', 'task-request-baseline-enter.json');
         const status = JSON.parse(fs.readFileSync(file, 'utf8'));
-        status.completedRequests[0].outcome = 'completed';
+        status.completedRequests[0].outcome = 'client-aborted';
         fs.writeFileSync(file, JSON.stringify(status));
         return [];
       },
@@ -598,7 +716,7 @@ describe('windows-realrun baseline quit/CIM and attach lifecycle contracts', () 
             level: 'info',
             event: 'desktop-shell-attached-daemon',
             pid: 8303,
-            details: { daemonPid: 9202 },
+            details: { daemonPid: 9101 },
           })}\n`,
           'utf8',
         );
@@ -612,7 +730,7 @@ describe('windows-realrun baseline quit/CIM and attach lifecycle contracts', () 
       (dir) => {
         fs.writeFileSync(
           path.join(dir, 'diagnostics', 'tasklist-after-stop.txt'),
-          tasklistCsv([['node.exe', 9202, 'N/A']]),
+          tasklistCsv([['node.exe', 9101, 'N/A']]),
           'utf8',
         );
         return [];
@@ -663,7 +781,7 @@ describe('windows-realrun baseline quit/CIM and attach lifecycle contracts', () 
       if (phase === 'baseline') {
         writeBaselineFixtureEvidenceBundle(dir);
       } else {
-        writeAttachFixtureEvidenceBundle(dir);
+        writeAttachFixtureEvidenceBundle(dir, 'graceful-taskkill');
       }
       const resultPath = path.join(dir, 'result.json');
       const result = JSON.parse(fs.readFileSync(resultPath, 'utf8')) as MutableFixtureBundle;

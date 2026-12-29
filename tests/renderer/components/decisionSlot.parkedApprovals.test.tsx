@@ -135,8 +135,8 @@ describe('DecisionSlot persisted decisions after restart', () => {
   it.each([
     ['zh', 'mcp__kdocs__sheet.update_range_data', '写入金山文档'],
     ['en', 'mcp__kdocs__sheet.update_range_data', 'Write to Kingsoft Docs'],
-    ['zh', 'mcp__my-server__run', 'My Server / run'],
-  ] as const)('names a catalog connector as the catalog does (%s, %s)', async (language, tool, title) => {
+    ['zh', 'mcp__my-server__run', 'My Server · 外部工具'],
+  ] as const)('uses the shared tool wording (%s, %s)', async (language, tool, title) => {
     useAppStore.setState({ language });
     await open([row({ tool })]);
     expect(screen.getByTestId('parked-approval-card').firstElementChild?.textContent).toBe(title);

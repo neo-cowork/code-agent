@@ -3,7 +3,7 @@
 // ============================================================================
 
 import type { ModelAuthFailureMarker, ModelQuotaFailureMarker, ModelUnavailableMarker, ModelUsageLimitFailureMarker } from '../../shared/contract/model';
-import { hasInsufficientBalanceSignal } from '../../shared/utils/providerError';
+import { hasInsufficientBalanceSignal, providerErrorCode, providerResponse } from '../../shared/utils/providerError';
 import { detectUsageLimit } from '../../shared/utils/usageLimitDetection';
 import { getModelErrorStatus } from '../../shared/modelErrorDiagnostics';
 
@@ -77,7 +77,6 @@ const MESSAGE_PATTERNS: Array<[RegExp, ErrorClass]> = [
   [/x-ratelimit-remaining.*\b0\b/i, 'quota_exhaustion'],
   [/content.?filter|content.?policy|safety|harmful|violat(?:es?|ion)|moderation/i, 'content_policy'],
   [/unexpected.?token|JSON\.parse|invalid json|SyntaxError|tool_use.*corrupt|malformed.*json/i, 'malformed_response'],
-  [/model.*(?:not.?found|deprecated|decommission|retired|does not exist)|(?:deprecated|retired).*model/i, 'model_deprecated'],
   [/rate limit|too many requests|quota exceeded/i, 'rate_limit'],
   [/invalid_api_key|authentication_error|invalid token|unauthorized|forbidden/i, 'auth'],
   [/econnreset|econnrefused|enotfound|eai_again|etimedout|socket hang up|network (?:error|request failed)|fetch failed/i, 'network'],
@@ -213,6 +212,28 @@ function classifyAvailabilityFailure(error: unknown): AvailabilityFailure | unde
   return undefined;
 }
 
+/** Resolve the subject of a provider rejection before changing model health.
+ * A parameter, resource path or quoted example is not a model identifier. */
+function missingModel(error: unknown, status: number | undefined): boolean {
+  const response = providerResponse(getMessage(error));
+  const code = providerErrorCode(error) ?? response.code;
+  status ??= response.status;
+  if (code === 'model_not_found' || code === 'model_deprecated') return true;
+  const words = response.message.trim().toLowerCase().split(/\s+/);
+  if (words[0] === 'the') words.shift();
+  if (words[0] === 'unsupported' && words[1]?.split(':')[0] === 'model') return status === 400;
+  if (!['model', 'engine', 'deployment'].includes(words.shift() ?? '')) return false;
+  const predicates = ['not found', 'does not exist', 'deprecated', 'retired', 'decommissioned'];
+  if (status === 400 || status === 404) predicates.push('not supported');
+  for (const offset of [0, 1]) {
+    const rest = words.slice(offset);
+    if (rest[0] === 'is' || rest[0] === 'was') rest.shift();
+    const predicate = rest.join(' ').split(' or ', 1)[0].split(/[.:,;]/, 1)[0];
+    if (predicates.includes(predicate)) return true;
+  }
+  return false;
+}
+
 export function classifyError(error: unknown): ErrorClass {
   const status = getStatus(error);
 
@@ -221,26 +242,14 @@ export function classifyError(error: unknown): ErrorClass {
       if (codes.includes(status)) return cls;
     }
 
-    // HTTP 404 + model-related keywords → model_deprecated
-    if (status === 404) {
-      const msg = getMessage(error);
-      if (/model|engine|deployment/i.test(msg)) return 'model_deprecated';
-    }
-
     // HTTP 400 + content policy keywords → content_policy
     if (status === 400) {
       const msg = getMessage(error);
       if (/content.?filter|content.?policy|safety|harmful|violat|moderation/i.test(msg)) return 'content_policy';
-      // 「Unsupported model」是模型下线，不是 content policy，也不是笼统 400。
-      // 不认 bare "unsupported"（会误伤 Unsupported value: temperature）。
-      // 「模型不支持/不存在」只在这个状态码分支里判，且 model 一律词边界锚定（\bmodel\b）：
-      // 「model_xxx parameter not supported」说的是参数不支持，参数名带 model 前缀
-      // 不代表模型停用（ai-review R7，别再让 loopDecision 建议切模型）。
-      if (/\bunsupported\s+model\b/i.test(msg) || /\bmodel\b[^\n]*?\b(?:not\.?found|does\s+not\s+exist|not\s+supported)\b/i.test(msg)) {
-        return 'model_deprecated';
-      }
     }
   }
+
+  if (missingModel(error, status)) return 'model_deprecated';
 
   // Check headers for quota exhaustion (x-ratelimit-remaining: 0)
   const headers = getHeaders(error);

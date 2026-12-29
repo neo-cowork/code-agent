@@ -2,14 +2,15 @@
 // 必须在工具执行前那唯一一次审批里补上。更新只补模型未传的字段，并记在
 // calendarApprovalSnapshotFields 上，确认修改时不会把查出来的旧值写回去。
 // 删除始终以查到的标题和时间为准。找不到（或删除时任何查询失败）则抛出，调用方不弹卡。
-// macOS 授权框还没人回答时两者都原样抛出，由 remindersAwaitingPermissionResult 收尾。
+// Permission failures from the read-only lookup are handled before showing any approval.
 import { getHostConnectorCopy } from '../../../../shared/i18n/hostConnectorCopy';
 import { getHostUiLocale } from '../../../config/hostUiLocale';
 import { getConnectorRegistry } from '../../../connectors';
-import { AwaitingAutomationPermission } from '../../../connectors/native/appleScriptFailure';
+import { AUTOMATION_BUNDLE_IDS } from '../../../../shared/constants/envAssist';
+import { isDataAccessRefused } from '../../../connectors/native/passiveAutomation';
 import { createLogger } from '../../../services/infra/logger';
-import type { ToolExecutionResult } from '../../types';
-import { appleScriptFailureForDisplay, describeAppleScriptWriteFailure } from './appleScriptWriteFailure';
+import type { ToolResult } from '../../../protocol/tools';
+import { appleScriptFailureForDisplay, appleScriptWriteFailureCode, describeAppleScriptWriteFailure } from './appleScriptWriteFailure';
 
 const logger = createLogger('RemindersApprovalDetails');
 
@@ -46,22 +47,25 @@ export function remindersUpdateNoChangeError(args: Record<string, unknown>): str
  * The lookup used up the one permission wait of this call: stop before any approval card, with the same
  * failure the tool itself reports. A card here would lead to a second wait once the user approves it.
  */
-export function remindersAwaitingPermissionResult(toolName: string, error: unknown): ToolExecutionResult | null {
-  if (!(error instanceof AwaitingAutomationPermission)) return null;
+export function remindersAutomationFailureResult(toolName: string, error: unknown): Extract<ToolResult, { ok: false }> | null {
+  const { code } = appleScriptWriteFailureCode(error);
+  if (!code && !isDataAccessRefused(AUTOMATION_BUNDLE_IDS.reminders)) return null;
   const locale = getHostUiLocale();
   return {
-    success: false,
+    ok: false,
     error: describeAppleScriptWriteFailure('Reminders', 'Reminders lookup failed', error, logger, toolName),
     ...(locale === 'en'
-      ? { userMessage: appleScriptFailureForDisplay(error, 'Reminders', getHostConnectorCopy(locale).appleScriptFailure, error.code) }
+      ? { userMessage: appleScriptFailureForDisplay(error, 'Reminders', getHostConnectorCopy(locale).appleScriptFailure, code) }
       : {}),
-    metadata: { code: error.code, connector: 'reminders' },
+    code,
+    meta: { connector: 'reminders' },
   };
 }
 
 export async function remindersApprovalDetails(
   toolName: string,
   params: Record<string, unknown>,
+  canPark = false,
 ): Promise<Record<string, unknown>> {
   if (toolName !== 'reminders_update' && toolName !== 'reminders_delete') return {};
   const connector = getConnectorRegistry().get('reminders');
@@ -86,7 +90,9 @@ export async function remindersApprovalDetails(
     }
     return details;
   } catch (error) {
-    if (error instanceof AwaitingAutomationPermission) throw error;
+    const { code } = appleScriptWriteFailureCode(error);
+    if (code === 'awaiting_permission' || (canPark && code === 'not_authorized')
+      || isDataAccessRefused(AUTOMATION_BUNDLE_IDS.reminders)) throw error;
     if (error instanceof Error && (error.message === NOT_FOUND_MESSAGE || error.message === DELETE_LOOKUP_FAILED)) throw error;
     const notFound = reminderLookupNotFound(error);
     if (notFound || toolName === 'reminders_delete') {

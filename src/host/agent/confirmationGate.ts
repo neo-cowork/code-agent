@@ -581,7 +581,7 @@ export class ConfirmationGate {
         }
         return {
           type: 'generic',
-          summary: catalogConnectorToolPhrase(toolName) ?? `执行工具 ${toolName}`,
+          summary: toolUserLabel(toolName, locale),
           ...(lines.length > 0 ? { diff: lines.join('\n') } : {}),
         };
       }

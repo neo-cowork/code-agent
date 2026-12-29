@@ -187,6 +187,25 @@ describe('swarm-ci Playwright jobs use the pinned Playwright image instead of ap
 });
 
 describe('Playwright install retries the real action script', () => {
+  it.each([true, false])('installs WebKit only on opt-in with-deps=%s', (withDeps) => {
+    const action = loadYaml(readFileSync(path.join(repoRoot, COMPOSITE, 'action.yml'), 'utf8')) as {
+      inputs: Record<string, unknown>;
+      runs: { steps: Array<WorkflowStep & { env?: Record<string, string> }> };
+    };
+    expect(action.inputs['with-webkit']).toMatchObject({ required: false, default: 'false' });
+    const step = action.runs.steps.find((candidate) => candidate.name === 'Install Playwright browsers');
+    expect(step?.env?.WITH_WEBKIT).toBe('${{ inputs.with-webkit }}');
+    const script = String(step?.run).replaceAll('${{ inputs.with-deps }}', String(withDeps))
+      .replaceAll('/etc/apt', '/nonexistent-apt');
+    const result = spawnSync('bash', ['-eo', 'pipefail', '-c', `npx() { echo "$*"; }\n${script}`], {
+      env: { ...process.env, WITH_WEBKIT: 'true' }, encoding: 'utf8',
+    });
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stdout.trim().split('\n').slice(1)).toEqual([
+      `playwright install ${withDeps ? '--with-deps ' : ''}chromium webkit`,
+    ]);
+  });
+
   const cases = [
     { failures: 0, withDeps: true, code: 100 },
     { failures: 1, withDeps: true, code: 100 },

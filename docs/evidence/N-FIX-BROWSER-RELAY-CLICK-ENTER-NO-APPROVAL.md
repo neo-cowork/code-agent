@@ -615,3 +615,82 @@ CI：以交付自查时该提交的 Swarm CI 结果为准。
 - 一个模型、一种请求语句。修复后 5 次尝试 5 次走到提交卡，样本很小，不代表其他模型或说法。
 
 证据档位：static-contract（eslint）+ hermetic-protocol（调度、审批、扩展协议单测 193 通过）+ fault-injection（新增测试修复前 3 红、5 红、1 红，修复后全绿）+ real-runtime（真实 dogfood 模型 + 真实扩展 + 真实系统 Chrome，拒绝 POST 0、允许 POST 1）
+
+---
+
+## Integration Rework r5 (2026-12-29) — Merge `origin/main`
+
+- **Previous PR branch tip**: `aff08c75cae735c2f8c2b6b391bf38553f011433` (descendant preserved; no rebase, no force push, no new branch/PR).
+- **Merged `origin/main` commit**: `e9a70f63c` (`merge-base`: `b981235e38af72d19d49979ce1bca08815a0c57d`).
+- **Conflict resolution**: `git merge --no-commit --no-ff origin/main` succeeded cleanly with **0 conflicts**. Seven files auto-merged; inspecting `git diff b981235e38af72d19d49979ce1bca08815a0c57d..origin/main` confirmed all `origin/main` changes in those files are orthogonal to this ticket:
+  - `src/host/protocol/tools.ts`, `src/host/tools/dispatch/shadowAdapter.ts`, `src/host/tools/types.ts`: added `spawnNamingUserPrompt?: string`.
+  - `src/host/tools/toolExecutor.ts`: added `spawnNamingUserPrompt`, `isParkedWriteConfirmationRequired`, and `cuaTakeover` options.
+  - `src/renderer/components/PermissionDialog/RequestDetails.tsx`, `src/renderer/components/PermissionDialog/describeApproval.tsx`: MCP tool display label and technical details disclosure.
+  - `src/renderer/i18n/agentError.ts`: context length auto-trimming copy (`shrunkTitle`, `shrunkSuggestion`, `shrunkSuggestionNoSizes`).
+- **No main tests weakened or removed.**
+- **Business logic & UI file parity / evidence reuse**: Because all relay approval logic, extension inspection code, word lists, and relay card i18n/UI paths are identical to the previously verified commits (`ecd5860d`, `d76200df`, `e46a617a21`, `c2dc03ecc8`, `aff08c75ca`), prior real-run results and screenshots are reused:
+  - ①–④ (real Chrome + unpacked extension loopback POST counter): cited from `b981235e` (before) and `ecd5860d` (after).
+  - ⑧ (4 rendered zh/en `PermissionCard` screenshots): cited from `ecd5860d`.
+  - ⑨ (real dogfood model deny/allow runs): cited from `e46a617a21` / `c2dc03ecc8` (`deny-6` POST=0, `allow-2` POST=1).
+
+### Fresh checks on the merged tree
+
+- **Private inputs probe**:
+  `node --input-type=module -e "import {resolveAnswerSideRoot} from './src/host/testing/answerSide.ts'; console.log(resolveAnswerSideRoot(process.cwd()) ? 'AVAILABLE' : 'MISSING')"` → `MISSING`.
+  Therefore: `NOT_RUN gates:fast / private-inputs / mini` (cloud sandbox does not mount private sibling inputs; full gate requires downstream verification / CI on the delivered HEAD).
+- `npm run -s typecheck`: **PASS** (`TYPECHECK=PASS`)
+- `node scripts/tsc-tests-ratchet.mjs`: **PASS** (`current=0 baseline=0 delta=0`)
+- `npx eslint <all 27 changed code/test files>`: **PASS** (`ESLINT=PASS`)
+- `node scripts/host-chinese-error-ratchet.mjs`: **PASS** (`current=138 baseline=146`, bridge inline zh `0/0`)
+- `node scripts/attention-budget-ratchet.mjs`: **PASS** (`local=86/86`, `voice=103/103`)
+- `node scripts/check-copy.mjs`: **PASS** (`pressure-word 0/0`, `ellipsis 0/0`, `jargon 0/4`)
+- `node scripts/check-design-system.mjs`: **PASS** (`✓ 设计系统门通过`)
+- `npx vitest run tests/security`: **20/20 files, 636 passed, 0 failed, 0 skipped**
+- `npx vitest run tests/unit/extension`: **4/4 files, 73 passed, 0 failed, 0 skipped**
+- `npx vitest run tests/unit/permissions/browserRelaySubmitApproval.test.ts tests/unit/permissions/browserSubmitInspectParity.test.ts tests/unit/permissions/browserSubmitLiveTarget.test.ts tests/unit/permissions/browserComputerConsequence.test.ts`: **4/4 files, 79 passed, 0 failed, 0 skipped**
+- `npx vitest run tests/renderer/components/browserSessionGrant.test.tsx`: **1/1 file, 18 passed, 0 failed, 0 skipped**
+- `npx vitest run tests/unit/tools/vision/browserEngineDispatch.intent.test.ts`: **1/1 file, 20 passed, 0 failed, 0 skipped**
+
+### Fresh reverse mutation on the merged tree
+
+Backed up `src/host/tools/toolExecutor.ts` to `/tmp/toolExecutor.ts.bak` and mutated line 238:
+```diff
+-  if (routeContext.route.selectedEngine === 'relay') {
++  if (false && routeContext.route.selectedEngine === 'relay') {
+```
+Mutated test run (`npx vitest run tests/unit/permissions/browserRelaySubmitApproval.test.ts --reporter=verbose`):
+```text
+ Failed Tests 21
+ FAIL  tests/unit/permissions/browserRelaySubmitApproval.test.ts > Relay browser click and Enter/Space approval through ToolExecutor > ⑤ asks fail-closed without reading Neo managed page: old extension (click)
+ FAIL  tests/unit/permissions/browserRelaySubmitApproval.test.ts > Relay browser click and Enter/Space approval through ToolExecutor > ⑤ asks fail-closed without reading Neo managed page: old extension (Space)
+ FAIL  tests/unit/permissions/browserRelaySubmitApproval.test.ts > Relay browser click and Enter/Space approval through ToolExecutor > ⑤ asks fail-closed without reading Neo managed page: unreadable target (click)
+ FAIL  tests/unit/permissions/browserRelaySubmitApproval.test.ts > Relay browser click and Enter/Space approval through ToolExecutor > ⑤ asks fail-closed without reading Neo managed page: old extension (Enter)
+ FAIL  tests/unit/permissions/browserRelaySubmitApproval.test.ts > Relay browser click and Enter/Space approval through ToolExecutor > ⑤ asks fail-closed without reading Neo managed page: timed-out inspect (Enter)
+ FAIL  tests/unit/permissions/browserRelaySubmitApproval.test.ts > Relay browser click and Enter/Space approval through ToolExecutor > ⑤ asks fail-closed without reading Neo managed page: unreadable target (Enter)
+ FAIL  tests/unit/permissions/browserRelaySubmitApproval.test.ts > Relay browser click and Enter/Space approval through ToolExecutor > ⑤ asks fail-closed without reading Neo managed page: timed-out inspect (click)
+ FAIL  tests/unit/permissions/browserRelaySubmitApproval.test.ts > Relay browser click and Enter/Space approval through ToolExecutor > ⑤ asks fail-closed without reading Neo managed page: unreadable target (click_text)
+ FAIL  tests/unit/permissions/browserRelaySubmitApproval.test.ts > Relay browser click and Enter/Space approval through ToolExecutor > ⑤ asks fail-closed without reading Neo managed page: unreadable target (omitted engine, desk…
+ FAIL  tests/unit/permissions/browserRelaySubmitApproval.test.ts > Relay browser click and Enter/Space approval through ToolExecutor > ⑥ checks explicit relay and omitted-engine desktop intent against the real relay target, and honors a click-only lease
+ FAIL  tests/unit/permissions/browserRelaySubmitApproval.test.ts > Relay browser click and Enter/Space approval through ToolExecutor > ⑥ asks on all five FB-6199 labels and stays card-free on noun/state names in BOTH managed and relay browsers
+ FAIL  tests/unit/permissions/browserRelaySubmitApproval.test.ts > Relay browser click and Enter/Space approval through ToolExecutor > ⑥ deny blocks execution, allow executes once, and the next submit asks again for both explicit relay and omitted-engine Enter/click
+ FAIL  tests/unit/permissions/browserRelaySubmitApproval.test.ts > Relay browser click and Enter/Space approval through ToolExecutor > ④ raises 0 cards in relay for paging, expanding, searching, and read-only viewing
+ FAIL  tests/unit/permissions/browserRelaySubmitApproval.test.ts > Relay browser click and Enter/Space approval through ToolExecutor > ⑥ raises card (deny=0, allow=1) in explicit relay and omitted engine for key spelling: enter
+ FAIL  tests/unit/permissions/browserRelaySubmitApproval.test.ts > Relay browser click and Enter/Space approval through ToolExecutor > ⑥ raises card (deny=0, allow=1) in explicit relay and omitted engine for key spelling: ENTER
+ FAIL  tests/unit/permissions/browserRelaySubmitApproval.test.ts > Relay browser click and Enter/Space approval through ToolExecutor > ⑥ raises card (deny=0, allow=1) in explicit relay and omitted engine for key spelling: shift+Enter
+ FAIL  tests/unit/permissions/browserRelaySubmitApproval.test.ts > Relay browser click and Enter/Space approval through ToolExecutor > ⑥ raises card (deny=0, allow=1) in explicit relay and omitted engine for key spelling: Shift + Enter
+ FAIL  tests/unit/permissions/browserRelaySubmitApproval.test.ts > Relay browser click and Enter/Space approval through ToolExecutor > ⑥ raises card (deny=0, allow=1) in explicit relay and omitted engine for key spelling: Enter (trailing space)
+ FAIL  tests/unit/permissions/browserRelaySubmitApproval.test.ts > Relay browser click and Enter/Space approval through ToolExecutor > ⑥ raises card (deny=0, allow=1) in explicit relay and omitted engine for key spelling: space
+ FAIL  tests/unit/permissions/browserRelaySubmitApproval.test.ts > Relay browser click and Enter/Space approval through ToolExecutor > when the browser changes between the check and the click > does not reuse a relay approval on the managed page: browser_action, 下一页
+ FAIL  tests/unit/permissions/browserRelaySubmitApproval.test.ts > Relay browser click and Enter/Space approval through ToolExecutor > when the browser changes between the check and the click > does not reuse a relay approval on the managed page: Browser, 下一页
+ Test Files  1 failed (1)
+      Tests  21 failed | 5 passed (26)
+```
+Restored from `/tmp/toolExecutor.ts.bak` (not `git checkout --`); `git diff -- src/host/tools/toolExecutor.ts | wc -l` = `0`. Restored test run:
+```text
+ Test Files  1 passed (1)
+      Tests  26 passed (26)
+```
+
+### Prompt-gate receipt path
+
+Resolved via `npx tsx scripts/check-prompt-gate-evidence.ts --receipt-path` (if applicable; not edited manually). No `PROMPT_VERSION` edits made.

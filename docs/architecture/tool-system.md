@@ -134,8 +134,8 @@ FOR EACH toolCall:
 
 | 层 | 职责 | 文件 |
 |----|------|------|
-| Tool schema | 暴露 `html / htmlPath / steps / timeoutMs`；steps 支持 click、click-selector、hover、type、press、wait；expect 支持 text/selector/canvas 断言 | `src/host/tools/modules/vision/validateHtmlInApp.schema.ts` |
-| Tool handler | 读取 inline HTML 或本地 HTML 文件，生成 requestId，调用 in-app validation service，返回逐步 pass/fail 汇总 | `src/host/tools/modules/vision/validateHtmlInApp.ts` |
+| Tool schema | 暴露 `html / htmlPath / steps / timeoutMs`；steps 支持 click、click-selector、hover、type、press、wait；expect 支持 text/selector/canvas 断言 | `src/host/plugins/builtin/browserControl/validateHtmlInApp.schema.ts` |
+| Tool handler | 读取 inline HTML 或本地 HTML 文件，生成 requestId，调用 in-app validation service，返回逐步 pass/fail 汇总 | `src/host/plugins/builtin/browserControl/validateHtmlInApp.ts` |
 | Shared DSL | main 的 `visualSmoke` 和 renderer 的 In-App panel 共用 `BrowserInteractionStep` / `BrowserInteractionExpect` | `src/shared/contract/browserInteraction.ts` |
 | IPC / service | main 向 renderer 发验证请求，renderer 回传结果或错误 | `src/host/ipc/inAppValidation.ipc.ts`、`src/host/services/inAppValidationService.ts` |
 | Renderer panel | 右侧 iframe 面板展示 HTML、步骤状态、失败原因和用户可见的验证过程 | `src/renderer/components/features/inAppValidation/InAppValidationWorkspace.tsx` |
@@ -189,7 +189,7 @@ FOR EACH toolCall:
 - fork 模式语义不变（已通过 subagent `availableTools` 天然受限）；
 - 例外（[ADR-092](decisions/ADR-092-full-access-builtin-skill-boundary.md)）：会话档为完全访问（`bypassPermissions`）且边界来自内置 skill（`SkillToolBoundary.source === 'builtin'`）时，边界外调用不再弹边界卡，交给正常分类；其他来源和缺少来源的边界照旧弹。
 
-关键文件：`src/host/tools/modules/skill/skill.ts`、`src/host/tools/toolExecutor.ts`、`src/host/services/skills/skillInvocationResolver.ts`、`src/shared/contract/agentSkill.ts`。细节见 [极客时间差距修复 spec](../specs/2026-06-02-geektime-gap-remediation.md)。
+关键文件：`src/host/tools/modules/skill/skill.ts`、`src/host/tools/toolExecutor.ts`、`src/host/services/skills/skillInvocationResolver.ts`、`src/shared/contract/agentSkill.ts`。
 
 `strictToolset` 是比 GAP-001 软边界更硬的收缩（把模型可见工具直接砍到 allowedTools，边界外工具不可见而非待审批），仅 create-role/edit-role 等 opt-in skill 使用。硬收缩激活时 `buildStrictToolsetNotice()`（`skillBoundaryScope.ts`）向模型注入原因和退出方式，配套的 `exit_role_flow` 工具让模型显式退出、恢复全量工具集。详见 [agent-core.md 的跨轮 sticky 恢复与退出](agent-core.md#跨轮-sticky-恢复与退出2026-07-21pr-532)。
 
@@ -197,7 +197,7 @@ FOR EACH toolCall:
 
 `PolicyEnforcer` 此前整层是 dead code（完整实现但从未被调用），`policy.toml` 的 `denied_path` 等规则形同虚设。现在它接进 `ToolExecutor.execute()`——在 guard_fabric 之后、任何审批路径（skill 预审批 / 安全白名单 / classifier）之前执行 policy 检查，规则真实生效，`DecisionTrace` 里随之出现 `policy_enforcer` 层。无 policy 文件时不再每次调用都重新探测文件系统。
 
-关键文件：`src/host/security/policyEnforcer.ts`、`src/host/agent/runtime/toolExecutionEngine.ts`。开关：`policy.toml` 存在即生效。细节见 [极客时间差距修复 spec](../specs/2026-06-02-geektime-gap-remediation.md)。
+关键文件：`src/host/security/policyEnforcer.ts`、`src/host/agent/runtime/toolExecutionEngine.ts`。开关：`policy.toml` 存在即生效。
 
 ### MCP dynamic direct execute
 
@@ -240,7 +240,7 @@ MCP 管理从"管理员代配"调整为"普通登录用户可自助管理 server
 
 MCP 工具不再把全量 schema 注入每轮请求。deferred-tools summary 只注入名字索引（`mcp__<server>__<tool>` 格式），完整 schema 通过 `ToolSearch` 按需加载，再走上面的 dynamic direct execute 链路调用。这样模型既能"看见"所有 MCP 工具的存在并主动检索，又不会被大量 MCP schema 撑爆上下文。
 
-关键文件：`src/host/mcp/mcpToolRegistry.ts`、`src/host/tools/dispatch/toolDefinitions.ts`、`src/host/services/toolSearch/toolSearchService.ts`。细节见 [极客时间差距修复 spec](../specs/2026-06-02-geektime-gap-remediation.md)。
+关键文件：`src/host/mcp/mcpToolRegistry.ts`、`src/host/tools/dispatch/toolDefinitions.ts`、`src/host/services/toolSearch/toolSearchService.ts`。
 
 ### ToolSearch loadable 语义
 
@@ -272,7 +272,7 @@ lazy stdio MCP server 不会在启动时全量拉起；ToolSearch 遇到相关 q
 
 - 新增三只读工具 `neo_list_tasks` / `neo_get_task_status` / `neo_list_projects`，只出状态枚举/进度计数/token-cost/`filesChangedCount`（计数不出路径），`includeContent` 默认 false。
 - 数据经 `TaskStatusProvider`（`src/host/mcp/taskStatusProvider.ts`）桥接，app 进程启动注册；web 路径（发行版）与 main 路径双注册幂等。
-- 完整工具清单与隐私边界见 [MCP_SERVER.md](../MCP_SERVER.md#41-只读任务项目状态p3-a2026-06-04)。延续 WS5 不变量：只读、绝不暴露控屏/写入/正文。
+- 工具清单和返回字段见 [MCP 服务端](../../src/host/mcp/mcpServer.ts)。上述状态查询只返回摘要。
 
 ---
 
@@ -318,7 +318,7 @@ LSP 不再只是“有 diagnostics 工具”。当前实现把语言识别、ser
 | 能力 | 文件 | 说明 |
 |------|------|------|
 | 语言映射 | `src/host/lsp/languages.ts` | 后缀映射扩到 100+，覆盖常见前后端、脚本、配置和文档语言 |
-| 自动安装 | `src/host/lsp/installer.ts` | npm 类 language server 可自动安装；安装失败不吞掉，返回可执行的 `installCmd` |
+| 自动安装 | `src/host/lsp/installer.ts` | npm 类服务串行安装到应用数据目录的 `lsp-servers/`，安装后检查可执行文件。需手动安装的服务按 `installCmd` 提示处理 |
 | 生命周期管理 | `src/host/lsp/manager.ts` | server 启动、复用、诊断请求和失败归因 |
 | ToolModule | `src/host/tools/modules/lsp/lsp.ts`、`diagnostics.ts` | LSP 与 diagnostics 走 native schema / handler |
 
@@ -330,7 +330,7 @@ LSP 不再只是“有 diagnostics 工具”。当前实现把语言识别、ser
 
 | 能力 | 文件 | 说明 |
 |------|------|------|
-| Computer ToolModule | `src/host/tools/modules/vision/computer.ts`、`computer.schema.ts` | `ComputerHandler` 做权限检查（`canUseTool`）后委托 legacy `ComputerTool.execute`，结果经 `adaptVisionLegacyResult` 适配回 native 形态 |
+| Computer ToolModule | `src/host/plugins/builtin/computerUse/computer.ts`、`computer.schema.ts` | `ComputerHandler` 做权限检查（`canUseTool`）后委托 legacy `ComputerTool.execute`，结果经 `adaptVisionLegacyResult` 适配回 native 形态 |
 | 当前边界 | — | 执行内核仍委托 legacy 实现，Level 2 原生重写后再替换为直连截图 / computer surface；computer-use 工作台诊断（失败原因 / 权限拒绝 / 目标应用状态）见 [workbench.md](./workbench.md) |
 
 ### Shell command policy
@@ -495,7 +495,7 @@ DocEdit({ file_path, operations })
 
 ### Word 原子编辑（历史能力）
 
-**当前位置**: native 入口走 `src/host/tools/modules/document/docEdit.ts`。旧 `src/host/tools/document/docxEdit.ts` 路径已不再作为当前事实源。
+**当前位置**: native 入口走 `src/host/tools/modules/document/docEdit.ts`。
 
 | 操作 | 说明 |
 |------|------|
@@ -728,7 +728,7 @@ pending → ready → running → completed
 
 ### 内置 Agent 角色 (v0.16+)
 
-**位置**: `src/shared/types/builtInAgents.ts` + `src/host/agent/hybrid/coreAgents.ts`
+**位置**: `src/shared/contract/builtInAgents.ts` + `src/host/agent/hybrid/coreAgents.ts`
 
 **核心角色（CoreAgentId, 5 个）**：
 
@@ -839,6 +839,10 @@ src/host/services/skills/
 
 ## 权限级别
 
+[运行时权限模式](../../src/host/permissions/modes.ts) 有七种取值。交互确认用 `default`，只读探索用 `readOnly`，自动接受编辑用 `acceptEdits`。另有 `dontAsk`、`bypassPermissions`、`plan` 和继承父级的 `delegate`。这是宿主内部枚举，界面只展示适用选项。
+
+排查时看 `getModeForSession` 的实际结果。满足首跑收紧条件时，能自动写入或执行的模式会收至 `readOnly`。无人值守和实时语音将 `bypassPermissions` 限到 `acceptEdits`。触发自动档限流后免确认档还会收至 `default`。目录授权另查 [folderGrant](../../src/host/permissions/folderGrant.ts)。
+
 | 级别 | 说明 | 默认行为 |
 |------|------|----------|
 | `read` | 只读操作 | 自动批准 |
@@ -848,7 +852,7 @@ src/host/services/skills/
 
 ### Command hook exit status
 
-Command hooks use 0 = allow, 2 = block (reason from stderr), and 1 = block for existing scripts. Other nonzero statuses produce an error handled by the existing hook error policy. An explicit JSON action or decision takes precedence over the exit status; arbitrary diagnostic JSON does not authorize a failed script.
+[Command hooks](../../src/host/hooks/scriptExecutor.ts) normally allow on exit 0. Exit 1 and 2 both block, preferring stderr. Only exit 1 falls back to stdout for the reason. Other nonzero statuses follow the hook error policy. An explicit JSON `decision: "block"` or a recognized string action takes precedence over a nonzero exit. Diagnostic JSON alone cannot authorize a failed script.
 
 ```sh
 # PreToolUse decision hook: explain the refusal on stderr.

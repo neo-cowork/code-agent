@@ -20,7 +20,7 @@ import { storedDescriptionUsableInUi } from './storedToolDescriptionLanguage';
 // ============================================================================
 
 import { isSemanticToolUIEnabled } from './featureFlags';
-import { formatDisplayPath } from './displayPath';
+import { formatDisplayPath, literalStepTargets } from './displayPath';
 import type { Translations } from '../i18n';
 import type { OfficeToolKind } from '../i18n/toolStepVerbs';
 import type { ToolCallTargetContext, ToolStepLabelKey, ToolStepStatus } from '@shared/contract';
@@ -266,12 +266,12 @@ export function toolNameForDetail(name: string): string {
 type GenericActionKind = 'query' | 'create' | 'update' | 'delete' | 'operate';
 type GenericActionDomain = 'browser' | 'computer' | 'mcp' | 'tool';
 
-function classifyGenericAction(value: string): GenericActionKind {
+function classifyGenericAction(value: string, domain: GenericActionDomain): GenericActionKind {
   const normalized = value.trim().toLowerCase();
   if (/(?:^|_)(?:list|get|read|search|query|check|inspect|observe|find)(?:_|$)/u.test(normalized)) return 'query';
   if (/(?:^|_)(?:create|add|new|insert|send|post|write)(?:_|$)/u.test(normalized)) return 'create';
   if (/(?:^|_)(?:update|edit|set|change|rename|move)(?:_|$)/u.test(normalized)) return 'update';
-  if (/(?:^|_)(?:clear|delete|remove|close|kill|drop)(?:_|$)/u.test(normalized)) return 'delete';
+  if (/(?:^|_)(?:clear|delete|remove|kill|drop)(?:_|$)/u.test(normalized) || ((domain === 'browser' || domain === 'computer') && /(?:^|_)close(?:_|$)/u.test(normalized))) return 'delete';
   return 'operate';
 }
 
@@ -315,7 +315,7 @@ function buildDomainActionSentence(
   t: Translations,
   domainLabel?: string,
 ): string {
-  const kind = classifyGenericAction(actionValue);
+  const kind = classifyGenericAction(actionValue, domain);
   const template = t.toolStepHumanize.domainActions[status][domain][kind];
   if (domain === 'computer' && status === 'running' && kind === 'operate') {
     const app = lastComputerApp(args);
@@ -540,7 +540,7 @@ export function humanizeToolStep(...args: Parameters<typeof buildToolStep>): str
     : notRun || skipped
     ? `${t.toolStepHumanize.notRunPrefix} · ${buildToolStep(args[0], args[1], t, args[3], actionStatus, args[5], args[6])}`
     : buildToolStep(...args);
-  return humanizeInternalText(step, language).text;
+  return humanizeInternalText(step, language, { preserveToolLiterals: literalStepTargets(args[1]) }).text;
 }
 
 /**
@@ -590,7 +590,11 @@ function buildToolStep(
     return (status === 'completed' ? t.toolStepHumanize : t.toolStepHumanize.statusForms[status]).memoryStore;
   }
   // Both an observed reply and a sent reply can complete this step.
-  if (name === 'reply_to_event') return t.toolStepHumanize.eventReply[status];
+  if (name === 'reply_to_event') {
+    return status === 'failed' && renderContext.resultMetadata?.outcomeUnknown === true
+      ? t.toolStepHumanize.eventReplyUnconfirmed
+      : t.toolStepHumanize.eventReply[status];
+  }
   if (SELF_WAKE_TOOL_NAMES.has(name)) return selfWakeStepSentence(name, args, t, status);
   // ponytail: 只认 pattern 恰好是单个 U+FFFD（替换字符）这一种形状——搜「文档里有没有乱码」
   // 是目前唯一会这么调的用法，写成规则集反而要先编出一批还不存在的用法。天花板：出现第二种

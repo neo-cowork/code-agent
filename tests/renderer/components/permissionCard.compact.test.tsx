@@ -251,14 +251,23 @@ describe('PermissionCard quiet face', () => {
     expect(screen.getAllByTestId('permission-consequence')).toHaveLength(1);
   });
 
-  it('MCP server / tool 只在内容区写一次，问句不露协议工具原名', () => {
+  it('外部工具标题使用服务名，函数名只在折叠详情里', () => {
     renderRequest(mcpRequest);
     const card = screen.getByTestId('permission-card').firstElementChild as HTMLElement;
     expect(screen.getByText('允许调用这个外部工具？')).toBeTruthy();
     expect(document.body.textContent).not.toContain('MCPUnified');
-    expect(screen.getByText('lark-prod / docs.search')).toBeTruthy();
+    expect(screen.getByText('Lark Prod · 外部工具')).toBeTruthy();
+    expect(card.querySelector('details:not([open]) code')?.textContent).toBe('docs.search');
     expect((card.firstElementChild as HTMLElement).textContent).not.toContain('MCPUnified');
     expect(screen.getByTestId('permission-card-face').textContent).not.toContain('lark-prod');
+  });
+
+  it('keeps exactly one command disclosure when the danger card rerenders', () => {
+    const view = renderRequest(dangerousCommand);
+    for (const update of [1, 2, 3]) {
+      view.rerender(<PermissionCard requestOverride={{ ...dangerousCommand, timestamp: update }} sessionIdOverride="session-current" />);
+      expect(screen.getAllByTestId('permission-command-details')).toHaveLength(1);
+    }
   });
 
   it.each(['medium', 'unknown'] as const)('routine %s risk has a normal card', (commandRiskLevel) => {

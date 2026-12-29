@@ -1,3 +1,4 @@
+import { ApprovalTechnicalDetails } from '../../PermissionDialog/ApprovalTechnicalDetails';
 import { getDisplaySessionTitle } from '../../../utils/sessionPresentation';
 // ============================================================================
 // AutomationReviewInbox —— 自动化页首的「待过目」收件箱（三件套 A4，独立卡片区）。
@@ -114,7 +115,12 @@ function parkedToolTitle(
   const bashDesc = knownTool === 'bash'
     ? usableBashDescription('Bash', { description: item.displayAction, command: item.commandPreview ?? item.argsPreview }, t)
     : undefined;
-  const displayName = bashDesc
+  // The host may have already composed the target-specific approval title.
+  // On restart displayTool can also be the original ID with only a prefix.
+  // Destinations and paths in composed titles are literal approval targets.
+  const hostTitle = item.displayTool && name !== item.tool && !name.startsWith('mcp_') && /[\s\p{Script=Han}]/u.test(name)
+    ? name : undefined;
+  const displayName = bashDesc ?? hostTitle
     ?? (knownTool === 'bash' || knownTool === 'write'
       ? copy.parkedVoided.tools[knownTool]
       : !name || name === 'unknown' ? copy.parkedPendingAction : toolUserLabel(name, language));
@@ -503,6 +509,7 @@ export const AutomationReviewInbox: React.FC<AutomationReviewInboxProps> = ({ on
                         )}
                         {/* 参数预览（host 已脱敏 + 截断）：命令与完整路径折在披露里；老行没有该字段不渲染 */}
                         {!isPairing && parkedArgs(item)}
+                        {item.kind === 'tool_approval' && <ApprovalTechnicalDetails tool={item.tool} />}
                         <div className="text-[11px] text-zinc-500">
                           {item.status === 'expired' ? cc.parkedExpired : isInactive ? cc.parkedOrphaned : cc.parkedWaiting.replace('{duration}', formatWaiting(item.requestedAt, cc))}
                         </div>

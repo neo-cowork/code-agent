@@ -92,10 +92,9 @@ async function check(card: HTMLElement) {
     fireEvent.click(button);
   });
   expect(button.disabled).toBe(false);
+  // Check renders its own status response; only a later remount should request statuses again.
   expect(mockInvokeDomain.mock.calls.slice(beforeCheck)).toEqual([
     ['domain:connector', 'probe', { connectorId: 'calendar' }],
-    ['domain:connector', 'listNativeInventory'],
-    ['domain:connector', 'listStatuses'],
   ]);
 }
 

@@ -1,0 +1,12 @@
+{
+  "files": {
+    "src/host/tools/modules/vision/visualEdit.ts": 15,
+    "src/host/tools/vision/browserActionSurfaceInteractions.ts": 3,
+    "src/host/tools/vision/browserEngineDispatch.ts": 1,
+    "src/host/tools/vision/browserProfileActions.ts": 1,
+    "src/host/tools/vision/browserRiskGate.ts": 1,
+    "src/host/tools/vision/browserUploadApproval.ts": 1,
+    "src/host/tools/vision/browserWorkbenchIntent.ts": 1,
+    "src/host/tools/vision/screenshot.ts": 1
+  }
+}

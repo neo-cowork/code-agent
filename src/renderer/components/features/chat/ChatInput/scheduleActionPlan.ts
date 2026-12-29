@@ -35,11 +35,12 @@ const saveFile = /\b(?:save|write|create|store)\b|(?:^|\b(?:and|then|please)\s+)
 const note = /\.(?:md|txt)\b|\b(?:a|the|markdown) note\b|笔记|便笺/i;
 const file = /\bfile\b|\.(?:csv|json|pdf|docx|xlsx)\b|文件(?!夹)/i;
 
-export function scheduleActionPlan(action: CreateCronJobInput['action']): ActionId[] {
+/** For a task bound to a file, pass the user's instruction. Its prompt wraps that in fixed read/write steps. */
+export function scheduleActionPlan(action: CreateCronJobInput['action'], instruction?: string): ActionId[] {
   if (action.type !== 'agent') return [];
   const ids = new Set<ActionId>();
   // Subjects can contain imperatives. Keep only a quoted file extension.
-  const prompt = action.prompt.replace(/“[^”\n]*”|‘[^’\n]*’|"[^"\n]*"|「[^」\n]*」|(?<!\w)'[^'\n]*'/g, (quoted) =>
+  const prompt = (instruction ?? action.prompt).replace(/“[^”\n]*”|‘[^’\n]*’|"[^"\n]*"|「[^」\n]*」|(?<!\w)'[^'\n]*'/g, (quoted) =>
     /\.(?:md|txt|csv|json|pdf|docx|xlsx)[”’"」']$/i.exec(quoted)?.[0] ?? ' ');
   // Scope prohibitions before splitting coordinated actions. A comma or
   // list item need not repeat "do not", so resume only at a new sentence.

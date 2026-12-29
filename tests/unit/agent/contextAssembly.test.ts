@@ -1,3 +1,4 @@
+import { buildCompactArtifactRepairWriteRetryMessages } from '../../../src/host/agent/runtime/contextAssembly/artifactRepairRetryMessages';
 import { ArtifactState } from '../../../src/host/agent/runtime/artifactState';
 // ============================================================================
 // ContextAssembly Tests
@@ -616,6 +617,86 @@ describe('local date changes in buildModelMessages', () => {
 });
 
 describe('ContextAssembly.buildModelMessages()', () => {
+  it('skips capability lookup on a turn without images', async () => {
+    const getModelInfo = vi.fn();
+    const context = buildRuntimeContext({ modelRouter: { getModelInfo } });
+    await new ContextAssembly(context as never).buildModelMessages();
+    expect(getModelInfo).not.toHaveBeenCalled();
+  });
+
+  it('projects automatic completion images only during the owning session report', async () => {
+    const { withBackgroundCompletionWake } = await import('../../../src/host/task/backgroundCompletionWakeScope');
+    const workingDirectory = mkdtempSync(path.join(tmpdir(), 'wake-vision-'));
+    try {
+      const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGPQKT0LAAI/AW+RQuZeAAAAAElFTkSuQmCC';
+      const chart = path.join(workingDirectory, 'sales.png');
+      writeFileSync(chart, Buffer.from(png, 'base64'));
+      const build = async (sessionId: string) => {
+        const context = buildRuntimeContext({
+          sessionId, workingDirectory, modelRouter: { getModelInfo: () => ({ supportsVision: true }) },
+        });
+        const wire = await new ContextAssembly(context as never).buildModelMessages();
+        return wire.filter(message => message.delegatedToolImages);
+      };
+      await withBackgroundCompletionWake('parent', async () => {
+        expect(await build('other')).toEqual([]);
+        const report = await build('parent');
+        expect(report[0]?.content).toContainEqual({
+          type: 'image', source: { type: 'base64', media_type: 'image/png', data: png },
+        });
+      }, false, undefined, undefined, undefined, [{ path: chart, mimeType: 'image/png' }]);
+      expect(await build('parent')).toEqual([]);
+    } finally {
+      rmSync(workingDirectory, { recursive: true, force: true });
+    }
+  });
+
+  it.each([true, false])('projects reloaded delegated images only for a vision-capable model (%s)', async (supportsVision) => {
+    const workingDirectory = mkdtempSync(path.join(tmpdir(), 'delegated-vision-'));
+    try {
+      const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGPQKT0LAAI/AW+RQuZeAAAAAElFTkSuQmCC';
+      const chartPath = path.join(workingDirectory, 'chart.png');
+      writeFileSync(chartPath, Buffer.from(png, 'base64'));
+      const calls = ['chart-call', 'other-call'].map(id => ({ id, name: 'Task', arguments: {} }));
+      const messages: Message[] = [
+        buildMessage('chart-user', 'user', 'Summarize the delegated chart'),
+        { ...buildMessage('chart-requests', 'assistant', ''), toolCalls: calls },
+        {
+          ...buildMessage('chart-results', 'tool', ''),
+          toolResults: [
+            { toolCallId: 'chart-call', success: true, output: 'Chart complete.',
+              metadata: { images: [{ path: chartPath, mimeType: 'image/png' }] } },
+            { toolCallId: 'other-call', success: true, output: 'Other task complete.' },
+          ],
+        },
+      ];
+      const context = buildRuntimeContext({
+        messages: JSON.parse(JSON.stringify(messages)),
+        workingDirectory,
+        modelRouter: { getModelInfo: () => ({ supportsVision }) },
+      });
+      const wire = await new ContextAssembly(context as never).buildModelMessages();
+      const chartResult = wire.findIndex(message => message.toolCallId === 'chart-call');
+      expect(chartResult).toBeGreaterThan(0);
+      expect(wire[chartResult + 1]?.toolCallId).toBe('other-call');
+      const vision = wire.filter(message => message.delegatedToolImages);
+      if (supportsVision) {
+        expect(vision).toHaveLength(1);
+        const retry = buildCompactArtifactRepairWriteRetryMessages({ runtime: context } as never, wire, 'timeout');
+        expect(retry.find(message => message.role === 'user')?.content).toContain('Summarize the delegated chart');
+        expect(JSON.stringify(retry)).not.toContain(png);
+        expect(wire[chartResult + 2]).toBe(vision[0]);
+        expect(vision[0].content).toContainEqual({
+          type: 'image', source: { type: 'base64', media_type: 'image/png', data: png },
+        });
+      } else {
+        expect(vision).toEqual([]);
+      }
+    } finally {
+      rmSync(workingDirectory, { recursive: true, force: true });
+    }
+  });
+
   it('keeps the host weekday when project SYSTEM.md replaces the default date anchor', async () => {
     const env = await vi.importActual<typeof import('../../../src/host/agent/messageHandling/contextBuilder')>(
       '../../../src/host/agent/messageHandling/contextBuilder',
@@ -3181,19 +3262,21 @@ describe('ContextAssembly.checkAndAutoCompress()', () => {
     expect(ctx.messages[2].content).toBe(hugeToolOutput);
     // 可无损化解不算卡死 → 计数器清零
     expect(assembly.compressionRecoveryForTest._consecutiveCompacts).toBe(0);
+    expect(assembly.compressionRecoveryForTest.contextShrinkTarget).toBeUndefined();
   });
 
-  it('pauses after consecutive compactions that stay over threshold (Item2 卡死护栏)', async () => {
+  it('stops paid summaries at the cap and pauses only after every shrink level fell short (Item2 卡死护栏)', async () => {
     const sessionId = `session-compact-stuck-${Date.now()}`;
     vi.mocked(getContextHealthService).mockReturnValue({
       get: vi.fn().mockReturnValue({ usagePercent: 95, currentTokens: 120000, maxTokens: 128000 }),
       update: vi.fn(),
     } as never);
-    const ctx = {
+    const recordCompaction = vi.fn();
+    const ctx = buildRuntimeContext({
       sessionId,
       agentId: undefined,
       messages: Array.from({ length: 8 }, (_, i) =>
-        buildMessage(`stuck-${i}`, i === 5 ? 'user' : 'assistant', 'stuck transcript '.repeat(200))),
+        buildMessage(`stuck-${i}`, i === 5 ? 'user' : 'assistant', 'stuck transcript '.repeat(700))),
       hookMessageBuffer: { add: vi.fn(), flush: vi.fn().mockReturnValue(''), size: 0 },
       onEvent: vi.fn(),
       modelConfig: { model: 'test-model', provider: 'test', maxTokens: 1024 },
@@ -3206,34 +3289,42 @@ describe('ContextAssembly.checkAndAutoCompress()', () => {
       MAX_CONSECUTIVE_COMPACTS: 2,
       autoCompressor: {
         shouldTriggerByTokens: vi.fn().mockReturnValue(true), // 始终 over → stillOver 恒真
-        getConfig: vi.fn().mockReturnValue({ enabled: true, warningThreshold: 0.75, preserveRecentCount: 2 }),
+        getConfig: vi.fn().mockReturnValue({ enabled: true, warningThreshold: 0.75, preserveRecentCount: 2, triggerTokens: 1000 }),
         shouldWrapUp: vi.fn().mockReturnValue(false),
         getCompactionCount: vi.fn().mockReturnValue(1),
         getStats: vi.fn().mockReturnValue({ compressionCount: 1, totalSavedTokens: 123 }),
-        recordCompaction: vi.fn(),
+        recordCompaction,
       },
       systemPrompt: '',
       hookManager: undefined,
-    };
+    });
 
     const assembly = new ContextAssembly(ctx as never);
-    // 预置已连续 1 次：本轮再压一次仍 over → 达上限 2 → 暂停
+    // 预置已连续 1 次：本轮再压一次仍 over → 达上限 2
     assembly.compressionRecoveryForTest._consecutiveCompacts = 1;
     await assembly.checkAndAutoCompress();
 
-    // 本轮压缩成功
-    expect(ctx.autoCompressor.recordCompaction).toHaveBeenCalled();
-    // 连续计数达上限 → 暂停自动压缩
+    expect(recordCompaction).toHaveBeenCalledTimes(1);
     expect(assembly.compressionRecoveryForTest._consecutiveCompacts).toBe(2);
+    // 达上限后不再付费摘要，只排免费的收缩阶梯
+    assembly.compressionRecoveryForTest.contextShrinkTarget = undefined;
+    await assembly.checkAndAutoCompress();
+    expect(recordCompaction).toHaveBeenCalledTimes(1);
+    expect(assembly.compressionRecoveryForTest.contextShrinkTarget).toBe(999);
+    expect(assembly.compressionRecoveryForTest._autoCompactPaused).toBe(false);
+    expect(ctx.contextHealth.compressionState.getCommitsByLayer('overflow-recovery')).toHaveLength(0);
+
+    const request = await assembly.buildModelMessages();
+
+    expect(request.some((message) => message.role === 'user'
+      && message.content === 'stuck transcript '.repeat(700))).toBe(true);
+    expect(ctx.contextHealth.compressionState.getCommitsByLayer('overflow-recovery')
+      .map((commit) => commit.metadata?.level)).toEqual([0, 1, 2]);
+    // 阶梯耗尽才暂停。提示只注入一次，先报保留的轮数，并随这次请求一起发出
     expect(assembly.compressionRecoveryForTest._autoCompactPaused).toBe(true);
-    // 注入了窗口太小的收窄提示（直接 push 到 messages 或经 hook buffer）
-    const injectedInMessages = ctx.messages.some(
-      (m: Message) => typeof m.content === 'string' && m.content.includes('context-window-too-small'),
-    );
-    const injectedViaBuffer = ctx.hookMessageBuffer.add.mock.calls.some(
-      (call: unknown[]) => typeof call[0] === 'string' && (call[0] as string).includes('context-window-too-small'),
-    );
-    expect(injectedInMessages || injectedViaBuffer).toBe(true);
+    const note = /<context-window-too-small>\s*(已自动降级保留最近 1 轮|Neo automatically trimmed this conversation to the most recent 1 round)/;
+    expect(ctx.messages.filter((m: Message) => note.test(m.content))).toHaveLength(1);
+    expect(request.filter((message) => note.test(String(message.content)))).toHaveLength(1);
   });
 
   // ==========================================================================

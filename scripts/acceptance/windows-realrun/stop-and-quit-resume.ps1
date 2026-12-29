@@ -39,10 +39,20 @@ function Invoke-StopAndQuitResume {
     }
 
     Focus-AppWindow
+    # A char-by-char leading slash can be consumed by the shortcut menu.
+    # Insert one edit through the focused WebView and verify its visible value before Enter.
     [void](Get-StopDom focus)
-    [void](Send-AppKeys -Keys $config.prompt)
-    Start-Sleep -Milliseconds 400
-    $obs.prompt = (Get-StopDom).composer
+    $inserted = Invoke-DomScript -Arguments @($config.prompt) -Script @"
+      const editor = document.querySelector('[data-testid="chat-composer-textarea"]');
+      return !!editor && editor === document.activeElement && editor.isContentEditable &&
+        document.execCommand('insertText', false, arguments[0]);
+"@
+    if (!$inserted) { throw 'Unable to enter skill in focused composer' }
+    $deadline = [DateTime]::UtcNow.AddSeconds(3)
+    do {
+      Start-Sleep -Milliseconds 100
+      $obs.prompt = (Get-StopDom).composer
+    } until ($obs.prompt -ceq $config.prompt -or [DateTime]::UtcNow -gt $deadline)
     if ($obs.prompt -cne $config.prompt) { throw 'Wrong skill prompt' }
     [void](Send-AppKeys -Keys '{ENTER}')
     $deadline = [DateTime]::UtcNow.AddSeconds(30)
@@ -67,7 +77,7 @@ function Invoke-StopAndQuitResume {
     Add-StopSample -1
     Start-Sleep -Milliseconds 750
     Save-StopScreen (Get-StopDom)
-    $dialog = Request-PackagedQuitAndWaitForDialog -ExpectedButtonCount 2
+    $dialog = Request-PackagedQuitAndWaitForDialog -ExpectedButtonCount 3
     $button = @($dialog.ButtonElements | Where-Object { $_.Label -in @('Stop and Quit', '停止并退出') })[0]
     $obs.dialog = @{ pid = $dialog.Element.Current.ProcessId; handle = $dialog.Handle.ToInt64()
       title = $dialog.Title; buttons = $dialog.Buttons; clicked = $button.Label; body = $dialog.BodyText }
