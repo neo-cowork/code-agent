@@ -335,7 +335,6 @@ const OWNED_POPUP_SELECTOR =
 const FLOATING_CANDIDATE_SELECTOR = '[role="dialog"][aria-modal="true"],[role="alertdialog"],.fixed,[style*="z-index"]';
 
 type InertElement = HTMLElement & { inert?: boolean };
-type TouchedInert = { el: InertElement; prevAriaHidden: string | null };
 
 function getOverlayZIndex(el: HTMLElement): number {
   const parsed = Number.parseInt(window.getComputedStyle(el).zIndex || el.style.zIndex, 10);
@@ -405,7 +404,7 @@ function isInsideExternalOverlay(target: HTMLElement, panelEl: HTMLElement, pane
   return false;
 }
 
-function markCoveredSubtreeInert(node: HTMLElement, panelZIndex: number, touched: TouchedInert[]): void {
+function markCoveredSubtreeInert(node: HTMLElement, panelZIndex: number, touched: InertElement[]): void {
   if (SKIP_INERT_TAGS.has(node.tagName) || node.matches(OWNED_POPUP_SELECTOR) || isFixedOverlayAtOrAbove(node, panelZIndex)) return;
   const inertEl = node as InertElement;
   if (inertEl.hasAttribute('inert') || Boolean(inertEl.inert)) return;
@@ -415,14 +414,14 @@ function markCoveredSubtreeInert(node: HTMLElement, panelZIndex: number, touched
     for (const child of Array.from(node.children)) if (child instanceof HTMLElement) markCoveredSubtreeInert(child, panelZIndex, touched);
     return;
   }
-  touched.push({ el: inertEl, prevAriaHidden: inertEl.getAttribute('aria-hidden') });
+  // Native inert also excludes the subtree from accessibility. React owns aria-hidden.
+  touched.push(inertEl);
   inertEl.inert = true;
   inertEl.setAttribute('inert', '');
-  inertEl.setAttribute('aria-hidden', 'true');
 }
 
 function applyReversibleSiblingInert(panelEl: HTMLElement, panelZIndex: number): () => void {
-  const touched: TouchedInert[] = [];
+  const touched: InertElement[] = [];
   for (let current: HTMLElement | null = panelEl; current && current !== document.body; current = current.parentElement) {
     const parent: HTMLElement | null = current.parentElement;
     if (!parent) break;
@@ -431,11 +430,9 @@ function applyReversibleSiblingInert(panelEl: HTMLElement, panelZIndex: number):
     }
   }
   return () => {
-    for (const { el, prevAriaHidden } of touched) {
+    for (const el of touched) {
       el.inert = false;
       el.removeAttribute('inert');
-      if (prevAriaHidden === null) el.removeAttribute('aria-hidden');
-      else el.setAttribute('aria-hidden', prevAriaHidden);
     }
   };
 }

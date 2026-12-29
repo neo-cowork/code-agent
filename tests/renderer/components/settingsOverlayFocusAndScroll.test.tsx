@@ -209,6 +209,7 @@ document.addEventListener('focusin', (event) => {
 }, true);
 
 function HarnessApp() {
+  const collapsed = useAppStore((state) => state.sidebarCollapsed);
   const showSettings = useAppStore((state) => state.showSettings);
   const [triggerCount, setTriggerCount] = useState(0);
   const [overlays, setOverlays] = useState({ toast: false, trustModal: false, memo: false, sidebarUndo: false });
@@ -235,7 +236,7 @@ function HarnessApp() {
       h('div', { role: 'alert', className: 'pointer-events-auto rounded-xl border border-zinc-700 bg-zinc-900 px-3 py-2 text-sm' },
         h('button', { type: 'button', 'data-testid': 'fixture-global-toast-action', onClick: () => { window.__HARNESS_STATE__.toastClicks += 1; } }, 'Dismiss toast'))) : null,
     h('div', { className: 'flex h-screen w-screen overflow-hidden bg-zinc-950 text-zinc-100' },
-      h('div', { 'data-testid': 'fixture-sidebar-wrap', className: 'w-60 shrink-0 overflow-hidden', 'aria-hidden': false, onClick: () => { window.__HARNESS_STATE__.sidebarClicks += 1; } },
+      h('div', { 'data-testid': 'fixture-sidebar-wrap', className: (collapsed ? 'w-0' : 'w-60') + ' shrink-0 overflow-hidden', 'aria-hidden': collapsed, onClick: () => { window.__HARNESS_STATE__.sidebarClicks += 1; } },
         h('div', { className: 'w-60 h-full flex flex-col' },
           h(Sidebar, null),
           overlays.sidebarUndo ? h('div', { className: 'fixed bottom-32 left-1/2 -translate-x-1/2', style: { zIndex: 1900 }, role: 'status' },
@@ -655,7 +656,6 @@ describe('Settings overlay focus containment and tab scroll reset', () => {
       await page.close();
     }
   }, 45_000);
-
   it.each(['zh', 'en'] as const)('%s signed-out fixture B: Shift+Tab from Back wraps inside Settings, never focuses covered sidebar footer, returns focus on close', async (locale) => {
     const copy = LOCALE_COPY[locale];
     const page = await openFixture(browser, baseUrl, locale, 'signed-out');
@@ -739,7 +739,6 @@ describe('Settings overlay focus containment and tab scroll reset', () => {
       await page.close();
     }
   }, 45_000);
-
   it.each(['zh', 'en'] as const)('%s scroll reset (lazy & warm), same-tab retention, search theme->Appearance, openModelSettings deep link, dirty ConfirmDialog scope', async (locale) => {
     const copy = LOCALE_COPY[locale];
     const page = await openFixture(browser, baseUrl, locale, 'signed-in', { width: 1280, height: 600 });
@@ -934,7 +933,6 @@ describe('Settings overlay focus containment and tab scroll reset', () => {
       await page.close();
     }
   }, 45_000);
-
   it('keeps sibling global toast, FolderTrust-style modal, sidebar UndoToast, role-less MemoFloater interactive and restores chat input focus', async () => {
     const page = await openFixture(browser, baseUrl, 'en', 'signed-in');
     try {
@@ -981,13 +979,20 @@ describe('Settings overlay focus containment and tab scroll reset', () => {
 
       await page.keyboard.press('Escape');
       await panel.waitFor({ state: 'hidden' });
+      const toggle = process.platform === 'darwin' ? 'Meta+Slash' : 'Control+Slash';
+      const sidebar = page.getByTestId('fixture-sidebar-wrap');
+      await page.keyboard.press(toggle);
+      expect(await sidebar.getAttribute('aria-hidden')).toBe('true');
       const chatInput = page.locator('[data-chat-input]');
       await chatInput.focus();
       await page.keyboard.press(process.platform === 'darwin' ? 'Meta+Comma' : 'Control+Comma');
       await panel.waitFor({ state: 'visible' });
+      await page.keyboard.press(toggle);
+      expect(await sidebar.getAttribute('aria-hidden')).toBe('false');
       await page.keyboard.press('Escape');
       await panel.waitFor({ state: 'hidden' });
       await page.waitForFunction(() => document.activeElement?.hasAttribute('data-chat-input'));
+      expect(await sidebar.getAttribute('aria-hidden')).toBe('false');
     } finally {
       await page.close();
     }
