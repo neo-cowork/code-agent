@@ -13,7 +13,7 @@
 //   不经过本组件，暂不拦截（拦截需把 dirty 提升到全局 store，留给后续批次）。
 // ============================================================================
 
-import React, { useState, useEffect, useCallback, useMemo } from 'react';
+import React, { useState, useEffect, useLayoutEffect, useCallback, useMemo, useRef } from 'react';
 import {
   ChevronLeft,
   ChevronDown,
@@ -327,6 +327,112 @@ function getErrorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
+const TABBABLE_SELECTOR =
+  'a[href],area[href],button:not([disabled]),input:not([disabled]):not([type="hidden"]),select:not([disabled]),textarea:not([disabled]),iframe,audio[controls],video[controls],details > summary:first-of-type,[contenteditable]:not([contenteditable="false"]),[tabindex]';
+const SKIP_INERT_TAGS = new Set(['SCRIPT', 'STYLE', 'LINK', 'META', 'TEMPLATE', 'NOSCRIPT']);
+const OWNED_POPUP_SELECTOR =
+  '[role="dialog"],[role="alertdialog"],[role="menu"],[role="listbox"],[data-radix-popper-content-wrapper],[data-floating-ui-portal]';
+
+type InertElement = HTMLElement & { inert?: boolean };
+
+function isElementDisabled(el: HTMLElement): boolean {
+  if (el.hasAttribute('disabled') || ('disabled' in el && Boolean((el as HTMLButtonElement).disabled))) return true;
+  try { return el.matches(':disabled'); } catch { return false; }
+}
+
+function isInertOrHidden(el: HTMLElement, stopAt?: HTMLElement): boolean {
+  const closedDetails = el.closest('details:not([open])');
+  if (closedDetails && !el.closest('summary')) return true;
+  for (let node: HTMLElement | null = el; node; node = node.parentElement) {
+    if (node.hidden || node.hasAttribute('hidden') || node.hasAttribute('inert') || Boolean((node as InertElement).inert)) {
+      return true;
+    }
+    const style = window.getComputedStyle(node);
+    if (style.display === 'none') return true;
+    if (node === el && (style.visibility === 'hidden' || style.visibility === 'collapse')) return true;
+    if (node === stopAt || node === document.body) break;
+  }
+  return false;
+}
+
+function isTabbableElement(el: HTMLElement, container: HTMLElement, hasLayout: boolean): boolean {
+  if (el.tabIndex < 0 || isElementDisabled(el) || isInertOrHidden(el, container)) return false;
+  if (hasLayout && el.getClientRects().length === 0) return false;
+  if (el instanceof HTMLInputElement && el.type === 'radio' && el.name) {
+    const scope = el.form ?? container;
+    const checked = Array.from(scope.querySelectorAll<HTMLInputElement>('input[type="radio"]'))
+      .find((radio) => radio.name === el.name && radio.checked && !isElementDisabled(radio));
+    if (checked && checked !== el) return false;
+  }
+  return true;
+}
+
+function getLiveTabbableElements(container: HTMLElement): HTMLElement[] {
+  const hasLayout = container.getClientRects().length > 0;
+  const tabbables = Array.from(container.querySelectorAll<HTMLElement>(TABBABLE_SELECTOR))
+    .filter((el) => isTabbableElement(el, container, hasLayout));
+  const positive: Array<{ el: HTMLElement; order: number; index: number }> = [];
+  const natural: HTMLElement[] = [];
+  tabbables.forEach((el, index) => (el.tabIndex > 0 ? positive.push({ el, order: el.tabIndex, index }) : natural.push(el)));
+  if (positive.length === 0) return natural;
+  positive.sort((a, b) => a.order - b.order || a.index - b.index);
+  return [...positive.map((item) => item.el), ...natural];
+}
+
+function hasNestedDialogOpen(panelEl: HTMLElement): boolean {
+  if (panelEl.querySelector('[role="dialog"],[role="alertdialog"]')) return true;
+  return Array.from(document.querySelectorAll<HTMLElement>('[role="dialog"][aria-modal="true"],[role="alertdialog"]'))
+    .some((dlg) => dlg !== panelEl && !dlg.contains(panelEl) && !isInertOrHidden(dlg));
+}
+
+function isInsideOwnedPopup(target: HTMLElement, panelEl: HTMLElement): boolean {
+  if (panelEl.contains(target)) return false;
+  const popup = target.closest<HTMLElement>(OWNED_POPUP_SELECTOR);
+  return Boolean(popup && !isInertOrHidden(popup));
+}
+
+function applyReversibleSiblingInert(panelEl: HTMLElement): () => void {
+  const touched: Array<{ el: InertElement; prevAriaHidden: string | null }> = [];
+  let current: HTMLElement | null = panelEl;
+  while (current && current !== document.body) {
+    const parent: HTMLElement | null = current.parentElement;
+    if (!parent) break;
+    for (const child of Array.from(parent.children)) {
+      if (child === current || !(child instanceof HTMLElement) || SKIP_INERT_TAGS.has(child.tagName)) continue;
+      if (parent === document.body && child.matches(OWNED_POPUP_SELECTOR)) continue;
+      const inertEl = child as InertElement;
+      if (inertEl.hasAttribute('inert') || Boolean(inertEl.inert)) continue;
+      touched.push({ el: inertEl, prevAriaHidden: inertEl.getAttribute('aria-hidden') });
+      inertEl.inert = true;
+      inertEl.setAttribute('inert', '');
+      inertEl.setAttribute('aria-hidden', 'true');
+    }
+    current = parent;
+  }
+  return () => {
+    for (const { el, prevAriaHidden } of touched) {
+      el.inert = false;
+      el.removeAttribute('inert');
+      if (prevAriaHidden === null) el.removeAttribute('aria-hidden');
+      else el.setAttribute('aria-hidden', prevAriaHidden);
+    }
+  };
+}
+
+function findRestoreFocusTarget(invokingControl: HTMLElement | null, panelEl: HTMLElement): HTMLElement | null {
+  const hasLayout = document.body.getClientRects().length > 0;
+  const isUsable = (el: HTMLElement | null): el is HTMLElement => Boolean(
+    el && el.isConnected && !panelEl.contains(el) && el.tabIndex >= 0
+    && !isElementDisabled(el) && !isInertOrHidden(el) && (!hasLayout || el.getClientRects().length > 0),
+  );
+  if (isUsable(invokingControl)) return invokingControl;
+  for (const selector of ['button[aria-haspopup="menu"]', '[data-testid="sidebar-signed-out-footer"] button', '[data-chat-input]']) {
+    const candidate = document.querySelector<HTMLElement>(selector);
+    if (isUsable(candidate)) return candidate;
+  }
+  return getLiveTabbableElements(document.body).find((el) => !panelEl.contains(el)) ?? null;
+}
+
 // ============================================================================
 // Component
 // ============================================================================
@@ -362,6 +468,9 @@ export const SettingsModal: React.FC = () => {
     ? DEFAULT_SETTINGS_TAB
     : requestedTab;
   const [adminUser, setAdminUser] = useState<{ adminId: string; userId: string } | null>(null);
+  const layoutBodyRef = useRef<HTMLDivElement>(null);
+  const mainRef = useRef<HTMLElement>(null);
+  const previousEffectiveTabRef = useRef<SettingsTab>(activeTab);
   usePageReturnPosition({ page: 'settings', tab: activeTab });
   // 「高级」等默认折叠组的展开状态（无权限语义，纯侧栏收纳）
   const [expandedCollapsedGroups, setExpandedCollapsedGroups] = useState<Set<SettingsTabGroupId>>(
@@ -539,15 +648,114 @@ export const SettingsModal: React.FC = () => {
     setActiveTab(DEFAULT_SETTINGS_TAB);
   }, [activeTab, tabs, externalImportStatus]);
 
+  useLayoutEffect(() => {
+    const panelEl = layoutBodyRef.current?.closest<HTMLElement>('[data-testid="settings-panel"]')
+      ?? layoutBodyRef.current?.parentElement ?? null;
+    if (!panelEl) return;
+
+    const invokingControl = document.activeElement instanceof HTMLElement
+      && document.activeElement !== document.body && !panelEl.contains(document.activeElement)
+      ? document.activeElement : null;
+    const restoreSiblings = applyReversibleSiblingInert(panelEl);
+    let lastFocusedInside: HTMLElement | null = null;
+
+    if (!hasNestedDialogOpen(panelEl) && !(
+      document.activeElement instanceof HTMLElement && panelEl.contains(document.activeElement) && document.activeElement !== panelEl
+    )) {
+      const initialTarget = getLiveTabbableElements(panelEl)[0] ?? panelEl;
+      initialTarget.focus({ preventScroll: true });
+      if (initialTarget !== panelEl) lastFocusedInside = initialTarget;
+    }
+
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Tab' || event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey) return;
+      if (hasNestedDialogOpen(panelEl)) return;
+      const active = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+      if (active && isInsideOwnedPopup(active, panelEl)) return;
+      const tabbables = getLiveTabbableElements(panelEl);
+      if (tabbables.length === 0) {
+        event.preventDefault();
+        panelEl.focus({ preventScroll: true });
+        return;
+      }
+      const first = tabbables[0];
+      const last = tabbables[tabbables.length - 1];
+      if (!active || !panelEl.contains(active) || active === panelEl) {
+        event.preventDefault();
+        (event.shiftKey ? last : first).focus();
+        return;
+      }
+      const idx = tabbables.indexOf(active);
+      if (idx !== -1) {
+        if (event.shiftKey && idx === 0) { event.preventDefault(); last.focus(); }
+        else if (!event.shiftKey && idx === tabbables.length - 1) { event.preventDefault(); first.focus(); }
+        return;
+      }
+      if (event.shiftKey && (first.compareDocumentPosition(active) & Node.DOCUMENT_POSITION_PRECEDING) !== 0) {
+        event.preventDefault(); last.focus();
+      } else if (!event.shiftKey && (last.compareDocumentPosition(active) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0) {
+        event.preventDefault(); first.focus();
+      }
+    };
+
+    const handleFocusIn = (event: FocusEvent) => {
+      const target = event.target instanceof HTMLElement ? event.target : null;
+      if (!target) return;
+      if (panelEl.contains(target)) {
+        const nearestDialog = target.closest('[role="dialog"],[role="alertdialog"]');
+        if (!nearestDialog || nearestDialog === panelEl) lastFocusedInside = target;
+        return;
+      }
+      if (hasNestedDialogOpen(panelEl) || isInsideOwnedPopup(target, panelEl)) return;
+      const fallback = lastFocusedInside && lastFocusedInside.isConnected && panelEl.contains(lastFocusedInside)
+        && !isElementDisabled(lastFocusedInside) && !isInertOrHidden(lastFocusedInside, panelEl)
+        ? lastFocusedInside : (getLiveTabbableElements(panelEl)[0] ?? panelEl);
+      fallback.focus({ preventScroll: true });
+    };
+
+    const observer = typeof MutationObserver === 'function' ? new MutationObserver(() => {
+      if (hasNestedDialogOpen(panelEl)) return;
+      const active = document.activeElement;
+      if ((active === document.body || active === null) && lastFocusedInside
+        && (!lastFocusedInside.isConnected || isElementDisabled(lastFocusedInside) || isInertOrHidden(lastFocusedInside, panelEl))) {
+        panelEl.focus({ preventScroll: true });
+      }
+    }) : null;
+
+    document.addEventListener('keydown', handleKeyDown);
+    document.addEventListener('focusin', handleFocusIn);
+    observer?.observe(panelEl, { childList: true, subtree: true, attributes: true, attributeFilter: ['disabled', 'hidden', 'inert'] });
+
+    return () => {
+      observer?.disconnect();
+      document.removeEventListener('keydown', handleKeyDown);
+      document.removeEventListener('focusin', handleFocusIn);
+      const shouldRestore = !document.activeElement || document.activeElement === document.body || panelEl.contains(document.activeElement);
+      restoreSiblings();
+      if (shouldRestore) findRestoreFocusTarget(invokingControl, panelEl)?.focus({ preventScroll: true });
+    };
+  }, []);
+
+  useLayoutEffect(() => {
+    if (previousEffectiveTabRef.current === activeTab) return;
+    previousEffectiveTabRef.current = activeTab;
+    const main = mainRef.current;
+    if (!main) return;
+    if (typeof main.scrollTo === 'function') main.scrollTo({ top: 0, left: 0 });
+    main.scrollTop = 0;
+  }, [activeTab]);
+
   return (
     <FullScreenPage
       role="dialog"
+      aria-modal="true"
       aria-label={t.settings.title}
+      tabIndex={-1}
       testId="settings-panel"
       variant="overlay"
-      className="overflow-hidden animate-fadeIn"
+      className="overflow-hidden animate-fadeIn focus:outline-hidden"
     >
-      <div className="flex min-h-0 flex-1">
+      <div ref={layoutBodyRef} className="flex min-h-0 flex-1">
         <aside className="flex w-[280px] shrink-0 flex-col border-r border-zinc-800 bg-zinc-900/95">
           {/* 整窗覆盖后侧栏/顶栏都被盖住，本行顶起拖拽区（控件逐个 no-drag，
               同 TitleBar 套路），不然设置打开期间窗口拖不动 */}
@@ -642,7 +850,7 @@ export const SettingsModal: React.FC = () => {
           </nav>
         </aside>
 
-        <main className="min-w-0 flex-1 overflow-y-auto bg-zinc-950">
+        <main ref={mainRef} className="min-w-0 flex-1 overflow-y-auto bg-zinc-950">
           <div data-testid="settings-content-column" className={`mr-auto min-h-full px-8 pb-16 pt-8 ${contentWidthClass}`}>
             {/* 页顶标题行即窗口拖拽区（二级页在位时右侧 TitleBar 不渲染）：
                 ="deep" 让整行可拖、双击缩放；X 关闭钮是 button，Tauri 自动豁免 */}
