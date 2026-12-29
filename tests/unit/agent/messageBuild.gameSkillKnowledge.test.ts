@@ -230,6 +230,8 @@ function makeCtx(
       },
       ...runtimeOverrides,
     },
+    inferenceRecovery: {},
+    compressionRecovery: {},
     taskProgress: {},
     recordTokenUsage: vi.fn(),
     inference: vi.fn(),

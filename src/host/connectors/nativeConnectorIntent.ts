@@ -13,7 +13,7 @@ import type { Message } from '../../shared/contract/message';
 import type { ToolCall } from '../../shared/contract/tool';
 import { isScheduleTaskChatIntent } from '../app/scheduleTaskChatIntent';
 import { CONNECTOR_TOOL_NAMES } from '../../shared/contract/workbenchTools';
-import { explicitNativeConnectorIntent } from '../../shared/nativeConnectorIntent';
+import { explicitNativeConnectorIntent, type NativeConnectorIntentId } from '../../shared/nativeConnectorIntent';
 import { extractUserRequest } from '../../shared/utils/turnScaffold';
 import { isCoreToolName } from '../services/toolSearch/deferredTools';
 import { createLogger } from '../services/infra/logger';
@@ -27,9 +27,10 @@ const logger = createLogger('ContextAssembly');
 export interface NativeConnectorIntentInput {
   /** 本轮用户输入（最新一条 user 消息或前台 prompt 原文）。 */
   userText: string;
+  signals?: Partial<Record<NativeConnectorIntentId | 'newTopic', boolean>>;
   /** Attended session history before this user message; never an authorization grant. */
   priorMessages?: readonly (
-    Pick<Message, 'role' | 'content' | 'isMeta' | 'visibility' | 'source'>
+    Pick<Message, 'role' | 'content' | 'isMeta' | 'visibility' | 'source' | 'metadata'>
     & { readonly toolCalls?: readonly Pick<ToolCall, 'name'>[] }
   )[];
   /**
@@ -81,7 +82,12 @@ function isLiveMessage(message: PriorMessage): boolean {
 }
 
 function isRealUserMessage(message: PriorMessage): boolean {
-  return message.role === 'user' && isLiveMessage(message) && (!message.source || message.source === 'user');
+  return message.role === 'user'
+    && isLiveMessage(message)
+    && !message.metadata?.relayedInput
+    && !message.metadata?.automation
+    && !message.metadata?.memoryTainted
+    && (!message.source || message.source === 'user');
 }
 
 function hasPriorCalendarUse(priorMessages: NativeConnectorIntentInput['priorMessages']): boolean {
@@ -131,7 +137,9 @@ function connectorIntent(input: NativeConnectorIntentInput): TurnConnectorIntent
   }
   const turn = calendarInUse ? classifyAgendaTurn(text) : null;
   // A bare day may also complete a change ("明天下午？"), so it can add the read tool but never narrows.
-  const agenda = turn === 'date' ? repeatsCalendarRead(input.priorMessages) && 'mixed' : turn;
+  const agenda = turn === 'date'
+    ? (!input.signals?.newTopic && repeatsCalendarRead(input.priorMessages) && 'mixed')
+    : turn;
   if (agenda === 'only' && !current.length) {
     return { connectorIds: ['calendar'], calendarReadOnly: true, freshCalendarRead: true };
   }
@@ -143,16 +151,42 @@ function connectorIntent(input: NativeConnectorIntentInput): TurnConnectorIntent
   return { connectorIds: [...others, 'calendar'], calendarReadOnly: true, freshCalendarRead: true };
 }
 
+function resolveConnectorIntent(input: NativeConnectorIntentInput): TurnConnectorIntent & { userText: string } {
+  const ids: NativeConnectorIntentId[] = ['reminders', 'mail', 'calendar'];
+  // Deferred preload sees model-facing blocks such as <calendar_fresh_read>.
+  // Match the same user request as the foreground allowlist, including read continuations.
+  const userText = extractUserRequest(input.userText);
+  const explicit = explicitConnectorIntent(userText.trim());
+  const fallback = connectorIntent(input);
+  // A correction or agenda follow-up can refer back past several turns. A classifier
+  // with a shorter context must not substitute a different target or veto it.
+  const inherited = fallback.connectorIds.length > 0 && explicit.length === 0;
+  const connectorIds = input.signals && !inherited
+    ? ids.filter((id) => (
+      (id === 'calendar' && fallback.calendarReadOnly)
+        ? true
+        : (input.signals?.[id] ?? fallback.connectorIds.includes(id))
+    ))
+    : fallback.connectorIds;
+  return {
+    userText,
+    connectorIds,
+    calendarReadOnly: fallback.calendarReadOnly,
+    freshCalendarRead: fallback.freshCalendarRead && connectorIds.includes('calendar'),
+  };
+}
+
 /** The chat already used the calendar and this turn asks about it again, so it must be read live. */
 export function shouldRequireFreshCalendarRead(
   userText: string,
   priorMessages?: NativeConnectorIntentInput['priorMessages'],
+  signals?: NativeConnectorIntentInput['signals'],
 ): boolean {
-  return connectorIntent({ userText, priorMessages }).freshCalendarRead;
+  return resolveConnectorIntent({ userText, priorMessages, signals }).freshCalendarRead;
 }
 
 function carriedConnectorIntent(input: NativeConnectorIntentInput): string[] {
-  if (!isConnectorFollowup(extractUserRequest(input.userText))) return [];
+  if (input.signals?.newTopic || !isConnectorFollowup(extractUserRequest(input.userText))) return [];
   const history = input.priorMessages ?? [];
   for (let index = history.length - 1; index >= 0; index--) {
     const message = history[index];
@@ -168,14 +202,12 @@ function carriedConnectorIntent(input: NativeConnectorIntentInput): string[] {
 /**
  * 意图 × 启用 × 就绪 → 连接器工具名（core 工具除外，它们本就常驻）。
  * 无意图命中时零副作用（不触 configService/registry），无关轮次的前缀缓存不受影响。
- * unchecked（重启后未探测）仍算可用。未启用、未注册，或 Reminders/Mail 授权被拒
+ * unchecked（重启后未探测）和 Reminders/Mail 的 awaiting_permission（等待授权）仍算可用，
+ * 由执行层在重试时核对授权。未启用、未注册，或 Reminders/Mail 授权被拒
  * （以及 Mail 上次探测超时）时，只放读工具，让调用方刷新状态或拿到对应连接器指引。
  */
 export function getNativeConnectorToolNamesForIntent(input: NativeConnectorIntentInput): string[] {
-  // Deferred preload sees model-facing blocks such as <calendar_fresh_read>.
-  // Match the same user request as the foreground allowlist, including read continuations.
-  const userText = extractUserRequest(input.userText);
-  const { connectorIds: matched, calendarReadOnly } = connectorIntent(input);
+  const { userText, connectorIds: matched, calendarReadOnly } = resolveConnectorIntent(input);
   if (matched.length === 0) return [];
 
   let enabledNative: readonly string[] = [];
@@ -227,17 +259,18 @@ export function getNativeConnectorToolNamesForIntent(input: NativeConnectorInten
     }
     const status = connector.getCachedStatus?.();
     const readiness = status?.readiness;
+    const supportsPermissionRetry = connectorId === 'mail' || connectorId === 'reminders';
     if (
       readiness === 'failed' && (
-        ((connectorId === 'mail' || connectorId === 'reminders')
-          && (status?.errorCode === 'not_authorized' || status?.detailCode === 'awaiting_permission'))
+        (supportsPermissionRetry && status?.errorCode === 'not_authorized')
         || (connectorId === 'mail' && status?.detailCode === 'timeout')
       )
     ) {
       exposeReadToolOnly(connectorId);
       continue;
     }
-    if (readiness === 'failed' || readiness === 'unavailable') {
+    const awaitingPermission = supportsPermissionRetry && status?.detailCode === 'awaiting_permission';
+    if ((readiness === 'failed' && !awaitingPermission) || readiness === 'unavailable') {
       logger.warn(`[ContextAssembly] Enabled native connector not preloaded (reason: readiness-${readiness}): ${connectorId}`);
       continue;
     }

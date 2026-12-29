@@ -55,3 +55,44 @@ export function middleEllipsis(text: string, maxLen: number): string {
   const tail = Math.floor(budget / 2);
   return `${text.slice(0, head)}…${text.slice(text.length - tail)}`;
 }
+
+const LITERAL_TARGET_ARG_KEYS = ['file_path', 'path', 'output_path', 'target_path', 'pattern', 'query'] as const;
+const PREVIEW_MAX_LEN = 80;
+
+/** Structured target values (file names, paths, search queries) stay literal in step text. */
+export function literalStepTargets(args?: Record<string, unknown>): string[] | undefined {
+  if (!args) return undefined;
+  const out = new Set<string>();
+  for (const key of LITERAL_TARGET_ARG_KEYS) {
+    const raw = args[key];
+    if (typeof raw !== 'string') continue;
+    const trimmed = raw.trim();
+    if (!trimmed) continue;
+    out.add(trimmed);
+    const collapsed = trimmed.replace(/\s+/g, ' ');
+    out.add(collapsed);
+    if (collapsed.length > PREVIEW_MAX_LEN) {
+      out.add(`${collapsed.slice(0, PREVIEW_MAX_LEN)}…`);
+    }
+    const display = formatDisplayPath(trimmed);
+    if (display) out.add(display);
+    const base = trimmed.split(/[\\/]+/).filter(Boolean).pop();
+    if (base) {
+      out.add(base);
+      const displayBase = formatDisplayPath(base);
+      if (displayBase) out.add(displayBase);
+    }
+  }
+  return out.size > 0 ? [...out] : undefined;
+}
+
+/**
+ * 展示用路径：把用户主目录折成 `~`，别把带真实用户名的绝对路径原样摊在界面上
+ * （`/Users/<name>/.code-agent-dev/plugins/...` 会随截图/录屏外泄用户名）。
+ * 覆盖 macOS `/Users/x`、Linux `/home/x`、Windows `C:\Users\x` 三种主目录形态。
+ */
+export function toDisplayPath(value: string): string {
+  return value
+    .replace(/^\/(?:Users|home)\/[^/]+/, '~')
+    .replace(/^[A-Za-z]:\\Users\\[^\\]+/, '~');
+}

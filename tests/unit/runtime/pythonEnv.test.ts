@@ -131,11 +131,11 @@ afterEach(() => {
 });
 
 describe('python runtime lockfiles', () => {
-  it('pins the five packages, the runtime version, and a hash on every requirement block', () => {
+  it('pins the managed packages, the runtime version, and a hash on every requirement block', () => {
     const pyproject = fs.readFileSync(path.join(resourceDir, 'pyproject.toml'), 'utf8');
     const dependencyBlock = pyproject.match(/dependencies\s*=\s*\[([\s\S]*?)\]/)?.[1] ?? '';
     const deps = [...dependencyBlock.matchAll(/"([^"]+)"/g)].map((match) => match[1]);
-    expect(deps).toEqual(['pandas', 'openpyxl', 'python-pptx', 'python-docx', 'pdfplumber']);
+    expect(deps).toEqual(['pandas', 'openpyxl', 'python-pptx', 'python-docx', 'pdfplumber', 'xlwings']);
     expect(pyproject).toContain('requires-python = "==3.14.*"');
     expect(pyproject).toContain('package = false');
 

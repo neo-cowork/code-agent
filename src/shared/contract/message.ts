@@ -322,6 +322,8 @@ export interface AgentErrorMetadata {
   /** context_length 专用：实际/上限 tokens，供卡片模板填空 */
   requestedTokens?: number;
   maxTokens?: number;
+  /** context_length 专用：自动降级后仍完整保留的最近轮数；没走过降级时缺省。 */
+  retainedRounds?: number;
   /** usage_limit 专用：供应商写的窗口词（如「5 小时」）与重置时间（ISO UTC）。 */
   usageWindowText?: string;
   resetAt?: string;
@@ -379,6 +381,15 @@ export function isGoalNoticeMessage(message: Pick<Message, 'metadata'>): boolean
 }
 
 /**
+ * This row is an environment card (a connector permission, a sign-in that expired, a missing runtime): like a goal
+ * card it only draws something on screen. It stays in storage for the interface and is neither model history nor
+ * conversation content. Its id starts with `env-assist:` and its text is always empty.
+ */
+export function isEnvAssistNoticeMessage(message: Pick<Message, 'id' | 'role'>): boolean {
+  return message.role === 'assistant' && message.id.startsWith('env-assist:');
+}
+
+/**
  * 用户开启新一轮的那句话。执行中补充的话属于正在跑的那一轮，不另起一轮；
  * 目标卡认的「开启话」就是它，投影、手动压缩、恢复续跑同一个口径。
  */
@@ -393,6 +404,7 @@ export function parseGoalNoticeMessageId(id: string): { kind: 'start' | 'end'; o
 }
 
 export interface MessageMetadata {
+  subagentImages?: import('./subagentResultImage').SubagentResultImage[];
   desktopVerification?: 'unverified';
   desktopEvidence?: { writeId: string; readId: string; status: 'confirmed' };
   mailboxWait?: { kind: 'waiting' | 'stopped' | 'expired'; id: string } | { kind: 'reply'; id: string; sender: string; text: string };

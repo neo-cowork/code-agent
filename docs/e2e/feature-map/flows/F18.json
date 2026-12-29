@@ -1,0 +1,19 @@
+{
+  "id": "F18",
+  "title": "首次打开配置模型",
+  "index": {
+    "prompt": "第一次打开，配好模型开始聊",
+    "surface": "web",
+    "automation": "tests/e2e/app.spec.ts",
+    "evidence": "hermetic-protocol"
+  },
+  "card": {
+    "preconditions": "surface web；全新数据目录（无已配置模型）。",
+    "steps": "1. 首次打开，出现「初始化 Neo」引导。2. 选订阅或填 API Key。3. 点「继续」进入聊天。",
+    "selectors": "`testid:onboarding-welcome` @ `src/renderer/components/onboarding/ModelOnboardingModal.tsx`；`testid:onboarding-model-step` @ `src/renderer/components/onboarding/ModelOnboardingModal.tsx`；`testid:onboarding-continue-to-chat` @ `src/renderer/components/onboarding/ModelOnboardingModal.tsx`；跳过按钮文案见 `src/renderer/i18n/onboarding.ts`（`skipButton`）。",
+    "expectedUi": "引导分步可前进，配好后进入聊天并可发第一条消息；跳过不阻塞使用。",
+    "observable": "`config.json` 的 `settings.onboarding.completedAt` 有值；第二次启动不再弹引导。",
+    "failureLooksLike": "引导弹窗盖住界面无法关闭；配好后仍提示「未配置模型」；第一条消息报 401 却不说明原因。",
+    "proof": "app.spec.ts（hermetic）；真实 Key 流程需真机批。"
+  }
+}

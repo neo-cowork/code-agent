@@ -45,6 +45,33 @@ export function registerAppStopCases(h: Harness, start: () => Promise<{
   onEvent: (event: VoiceEvent) => void;
   onToolCall: NonNullable<Parameters<VoiceTransport['connect']>[0]['onToolCall']>;
 }>, grant: (name: string) => void) {
+  it('misheard final after TextEdit returns confirmed open to XML cancel', async () => {
+    grant('TextEdit');
+    const windows = ['Finder'];
+    h.launch = name => {
+      windows.push(name);
+      return { success: true, output: name };
+    };
+    onTestFinished(() => { h.launch = null; });
+    const { onEvent, onToolCall } = await start();
+    const candidateId = 'misheard';
+    const responseId = 'misheard-response';
+    onEvent({ type: 'speech.started', candidateId });
+    onEvent({ type: 'user.transcript', candidateId, text: '请打开文本编辑。', done: false });
+    await vi.advanceTimersByTimeAsync(500);
+    onEvent({ type: 'speech.stopped', candidateId, durationMs: 500 });
+    onEvent({ type: 'user.transcript', candidateId, text: '请打开文本编辑。等等，先别别打。', done: true });
+    await vi.advanceTimersByTimeAsync(100);
+    onEvent({ type: 'response.created', responseId });
+    const result = await onToolCall({
+      callId: 'xml-fallback-misheard-response-1', responseId, name: 'cancel_task', origin: 'xml_fallback', arguments: '{}',
+    });
+    expect(result).toBe('文本编辑已经打开了。我就停在这里。');
+    expect(h.cancelIds).toEqual([]);
+    expect(windows).toEqual(['Finder', 'TextEdit']);
+    expect(h.toolCalls).toMatchObject([{ toolName: 'mcp__cua-driver__launch_app', params: { name: 'TextEdit' } }]);
+  });
+
   it.each(cases)('app correction through relay %s', async (id, prefix, suffix, app, title, expected) => {
     process.env.CODE_AGENT_VOICE_EARLY_FIRST_STEP = '1';
     const noLaunch = id === 'pending' || id === 'denied';

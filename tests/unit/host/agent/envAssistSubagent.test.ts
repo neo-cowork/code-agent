@@ -291,15 +291,23 @@ describe('SubagentExecutor environment notice', () => {
     expect(mocks.inference).toHaveBeenCalledTimes(2);
     const text = JSON.stringify(mocks.inference.mock.calls[1][0]);
     expect(text).not.toMatch(/-1743|osascript|Apple events|TCC|Permission is needed to continue/i);
-    if (tool === 'reminders') {
-      expect(text).toContain('Capability Hub > Connectors, action: Check');
-      expect(text).not.toMatch(/permission card.*already been shown/i);
-      return;
-    }
     expect(text).toMatch(/permission card.*already been shown/i);
     expect(text).toMatch(/do not.*quote/i);
     expect(text).toContain("user's language");
     expect(text).toContain('ask again');
+  });
+
+  it('keeps a delegated Reminders-data refusal on the tool result without an Automation card', async () => {
+    const guidance = 'Allow access in System Settings > Privacy & Security > Reminders, then try again.';
+    mocks.toolResult.current = { ...await realAutomationFailure('reminders'), error: guidance, metadata: { code: 'reminders_data_refused' } };
+    mocks.responses.push(toolResponse('reminders'), textResponse('Reminder access is off.'));
+    const request = createRequest('reminders');
+    await new SubagentExecutor().execute(request);
+    const text = JSON.stringify(mocks.inference.mock.calls[1][0]);
+    expect(text).toContain(guidance);
+    expect(text).not.toMatch(/permission card.*already been shown/i);
+    expect(request.context.events.emit.mock.calls.filter(([event]) => event === 'env_assist_notice')).toHaveLength(0);
+    expect(persistence.messages).toHaveLength(0);
   });
 
   it.each(['calendar', 'mail', 'reminders_create'] as const)('⑤ tells the child model what to do after a refusal (%s)', async (tool) => {
@@ -326,17 +334,13 @@ describe('SubagentExecutor environment notice', () => {
     const request = createRequest(tool);
     await new SubagentExecutor().execute(request);
     const notices = request.context.events.emit.mock.calls.filter(([event]) => event === 'env_assist_notice');
-    if (tool === 'reminders') {
-      expect(notices).toHaveLength(0);
-      expect(persistence.messages).toHaveLength(0);
-      return;
-    }
     expect(notices).toHaveLength(1);
     expect(notices[0][1]).toMatchObject({
       sessionId: request.context.sessionId, runId: request.context.runId,
       class: AUTOMATION_FAILURE_CASES[tool].blocker, target: { id: AUTOMATION_FAILURE_CASES[tool].target },
     });
     expect(persistence.messages).toHaveLength(1);
+    expect(persistence.messages[0]?.metadata?.envAssist).not.toHaveProperty('parkedToolCallId');
     expect(JSON.stringify(persistence.messages)).not.toMatch(/-1743|osascript|Apple events|TCC/i);
   });
 });

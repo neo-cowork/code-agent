@@ -730,4 +730,54 @@ describe('short command requests and safe titles', () => {
     expect(emit(request, 'zh').returned).toBe(BACKGROUND_TASK_PREANNOUNCE.zh.generic);
     expect(await metadataTitleFor(request)).toBeUndefined();
   });
+
+  it('appends the bring-app-to-front guidance when an empty-text native teaching delegation is preannounced', async () => {
+    const teachingPrompt = 'Find Preview with list_windows, look with get_window_state, then use point_on_screen.';
+    for (const { userMessage, locale } of [
+      { userMessage: '教我在预览里裁剪图片', locale: 'zh' as const },
+      { userMessage: 'Teach me how to crop an image in Preview', locale: 'en' as const },
+    ]) {
+      const { returned } = emit(userMessage, locale);
+      const extraDeltas: string[] = [];
+      const response = await finishCommandCenterPreannounce(
+        {
+          type: 'tool_use',
+          content: '',
+          toolCalls: [{ id: 'call-teach-1', name: 'delegate_task', arguments: { prompt: teachingPrompt } }],
+        },
+        returned,
+        userMessage,
+        unpublishedTurn(),
+        [],
+        undefined,
+        { locale, emitExtra: (delta) => extraDeltas.push(delta) },
+      );
+      const bringFront = BACKGROUND_TASK_PREANNOUNCE[locale].screenTeachingBringFront;
+      expect(response.content).toBe(`${returned}\n${bringFront}`);
+      // Keep bring-to-front guidance outside backgroundTaskPreannounce.text so
+      // TraceNodeRenderer's prefix replacement preserves it after message settle.
+      expect(response.backgroundTaskPreannounce?.text).toBe(returned);
+      expect(response.content?.slice(response.backgroundTaskPreannounce!.text.length)).toBe(`\n${bringFront}`);
+      expect(extraDeltas).toEqual([`\n${bringFront}`]);
+    }
+
+    // Ordinary non-teaching delegations must keep the existing preannounce copy unchanged.
+    const ordinaryExtras: string[] = [];
+    const { returned: ordinaryPreview } = emit('整理项目周报', 'zh');
+    const ordinary = await finishCommandCenterPreannounce(
+      {
+        type: 'tool_use',
+        content: '',
+        toolCalls: [{ id: 'call-other-1', name: 'delegate_task', arguments: { prompt: 'Summarize the weekly report.' } }],
+      },
+      ordinaryPreview,
+      '整理项目周报',
+      unpublishedTurn(),
+      [],
+      undefined,
+      { locale: 'zh', emitExtra: (delta) => ordinaryExtras.push(delta) },
+    );
+    expect(ordinary.content).toBe(ordinaryPreview);
+    expect(ordinaryExtras).toEqual([]);
+  });
 });

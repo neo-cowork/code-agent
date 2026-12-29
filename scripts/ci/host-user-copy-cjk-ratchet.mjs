@@ -20,7 +20,9 @@
 //     HOST_USER_COPY_RATCHET_BASE_REF 指定）；0 文件/0 命中/解析失败/基线损坏均非零退出。
 // ============================================================================
 
-import { spawnSync } from 'node:child_process';
+import {
+  baselineArgs, migrateShards, readBaseline, readCommittedBaseline, writeBaseline,
+} from './lib/cjk-baseline-shards.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import process from 'node:process';
@@ -39,8 +41,7 @@ const USER_COPY_KEYS = new Set([
   'error', 'message', 'summary', 'title', 'label', 'body', 'reason', 'description', 'text', 'hint',
 ]);
 const DEFAULT_BASELINE_REL = 'scripts/ci/host-user-copy-cjk-baseline.json';
-const BASE_REF_ENV = 'HOST_USER_COPY_RATCHET_BASE_REF';
-const DEFAULT_BASE_REFS = ['origin/main', 'main'];
+const KIND = 'host-user-copy';
 
 const SOURCE_EXTENSIONS = new Set(['.ts', '.tsx']);
 const HAN_RE = /[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]/u;
@@ -267,156 +268,6 @@ function scanAll(rootDir) {
   };
 }
 
-function normalizeBaselineEntry(file, raw) {
-  if (typeof raw === 'number') {
-    if (!Number.isInteger(raw) || raw <= 0) {
-      throw new Error(`基线文件条目无效（计数须为正整数）：${file}=${String(raw)}`);
-    }
-    return { count: raw, reason: undefined };
-  }
-  if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
-    const { count, reason, ...rest } = raw;
-    if (Object.keys(rest).length > 0) {
-      throw new Error(`基线文件条目含未知字段（${Object.keys(rest).join(', ')}）：${file}`);
-    }
-    if (!Number.isInteger(count) || count <= 0) {
-      throw new Error(`基线文件条目 count 须为正整数：${file}`);
-    }
-    if (typeof reason !== 'string' || !reason.trim()) {
-      throw new Error(`基线对象条目必须提供非空 reason：${file}`);
-    }
-    return { count, reason: reason.trim() };
-  }
-  throw new Error(`基线文件条目格式无效：${file}`);
-}
-
-function parseBaseline(jsonText, baselinePath) {
-  let parsed;
-  try {
-    parsed = JSON.parse(jsonText);
-  } catch (error) {
-    throw new Error(`基线 JSON 解析失败（${baselinePath}）：${error instanceof Error ? error.message : String(error)}`, { cause: error });
-  }
-  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-    throw new Error(`基线格式无效（须为 JSON 对象）：${baselinePath}`);
-  }
-  if (parsed.schemaVersion !== 1) {
-    throw new Error(`基线 schemaVersion 无效（期望 1）：${String(parsed.schemaVersion)}`);
-  }
-  if (!parsed.files || typeof parsed.files !== 'object' || Array.isArray(parsed.files)) {
-    throw new Error(`基线 files 字段缺失或格式无效：${baselinePath}`);
-  }
-  const entries = new Map();
-  let baselineTotal = 0;
-  for (const [file, value] of Object.entries(parsed.files)) {
-    if (typeof file !== 'string' || !file.trim()) {
-      throw new Error('基线含空文件路径键');
-    }
-    const normalized = normalizeBaselineEntry(file, value);
-    entries.set(file, normalized);
-    baselineTotal += normalized.count;
-  }
-  return {
-    raw: parsed,
-    entries,
-    baselineTotal,
-  };
-}
-
-function readBaseline(baselinePath) {
-  if (!fs.existsSync(baselinePath)) {
-    throw new Error(`基线文件不存在：${baselinePath}`);
-  }
-  return parseBaseline(fs.readFileSync(baselinePath, 'utf8'), baselinePath);
-}
-
-function runGit(repoRoot, args) {
-  return spawnSync('git', ['-C', repoRoot, ...args], { encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 });
-}
-
-// 已提交的基线：与 origin/main 的 merge-base 上那一份；那里还没有基线文件（本门首次引入的分支）
-// 时退到 HEAD。两处都没有 = 首次初始化，没有可比对象。每条跳过原因都单独说明，不静默。
-function readCommittedBaseline(repoRoot, baselinePath) {
-  const topLevel = runGit(repoRoot, ['rev-parse', '--show-toplevel']);
-  if (topLevel.error || topLevel.status !== 0) {
-    return { skipped: `${repoRoot} 不在 git 工作树内` };
-  }
-  const relPath = toPosix(path.relative(fs.realpathSync(topLevel.stdout.trim()), fs.realpathSync(baselinePath)));
-  if (relPath.startsWith('../') || path.isAbsolute(relPath)) {
-    return { skipped: `基线文件不在仓库内（${baselinePath}）` };
-  }
-
-  const configured = process.env[BASE_REF_ENV];
-  const candidates = configured ? [configured] : DEFAULT_BASE_REFS;
-  let mergeBase = '';
-  for (const candidate of candidates) {
-    const result = runGit(repoRoot, ['merge-base', 'HEAD', candidate]);
-    if (result.status === 0 && result.stdout.trim()) {
-      mergeBase = result.stdout.trim();
-      break;
-    }
-  }
-  if (!mergeBase) {
-    throw new Error(
-      `无法解析比较基点（试过 ${candidates.join(' / ')}）；` +
-      `设置 ${BASE_REF_ENV} 或确保 origin/main / main 可用（浅克隆先 git fetch --unshallow）`,
-    );
-  }
-
-  for (const ref of [mergeBase, 'HEAD']) {
-    const shown = runGit(repoRoot, ['show', `${ref}:${relPath}`]);
-    if (shown.status === 0) {
-      const label = ref === 'HEAD' ? 'HEAD' : ref.slice(0, 9);
-      return { label, entries: parseBaseline(shown.stdout, `${label}:${relPath}`).entries };
-    }
-  }
-  return { skipped: `比较基点 ${mergeBase.slice(0, 9)} 与 HEAD 都还没有已提交的基线（首次引入）` };
-}
-
-function serializeBaselineFiles(entriesMap) {
-  const sortedKeys = [...entriesMap.keys()].sort((a, b) => a.localeCompare(b));
-  const out = {};
-  for (const key of sortedKeys) {
-    const entry = entriesMap.get(key);
-    out[key] = entry.reason ? { count: entry.count, reason: entry.reason } : entry.count;
-  }
-  return out;
-}
-
-function parseCliArgs(argv) {
-  let repoRoot = defaultRepoRoot;
-  let baselineArg = DEFAULT_BASELINE_REL;
-  let updateBaseline = false;
-  let initBaseline = false;
-
-  for (let i = 0; i < argv.length; i += 1) {
-    const arg = argv[i];
-    if (arg === '--update-baseline') {
-      updateBaseline = true;
-    } else if (arg === '--init-baseline') {
-      initBaseline = true;
-    } else if (arg === '--repo-root') {
-      const next = argv[i + 1];
-      if (!next || next.startsWith('--')) throw new Error('--repo-root 需要目录参数');
-      repoRoot = path.resolve(next);
-      i += 1;
-    } else if (arg === '--baseline') {
-      const next = argv[i + 1];
-      if (!next || next.startsWith('--')) throw new Error('--baseline 需要文件路径参数');
-      baselineArg = next;
-      i += 1;
-    } else {
-      throw new Error(`不支持的参数：${arg}`);
-    }
-  }
-
-  const baselinePath = path.isAbsolute(baselineArg)
-    ? baselineArg
-    : path.resolve(repoRoot, baselineArg);
-
-  return { repoRoot, baselinePath, updateBaseline, initBaseline };
-}
-
 function formatFindingLines(findings, limit = 40) {
   const lines = [];
   if (findings.length > limit) {
@@ -439,7 +290,9 @@ function formatFindingLines(findings, limit = 40) {
 
 function runCli() {
   try {
-    const { repoRoot, baselinePath, updateBaseline, initBaseline } = parseCliArgs(process.argv.slice(2));
+    const options = baselineArgs(process.argv.slice(2), defaultRepoRoot, DEFAULT_BASELINE_REL);
+    const { repoRoot, baselinePath, updateBaseline, initBaseline, allowStale } = options;
+    if (options.migrate) return migrateShards(KIND, baselinePath);
     const report = scanAll(repoRoot);
 
     if (initBaseline) {
@@ -448,19 +301,16 @@ function runCli() {
       }
       const initialEntries = new Map();
       for (const [file, findings] of report.findingsByFile.entries()) {
-        initialEntries.set(file, { count: findings.length, reason: undefined });
+        initialEntries.set(file, findings.length);
       }
-      const payload = {
-        schemaVersion: 1,
-        files: serializeBaselineFiles(initialEntries),
-      };
-      fs.mkdirSync(path.dirname(baselinePath), { recursive: true });
-      fs.writeFileSync(baselinePath, `${JSON.stringify(payload, null, 2)}\n`, 'utf8');
+      writeBaseline(KIND, baselinePath, initialEntries, options);
       console.log(`[host-user-copy-cjk-ratchet] 已初始化基线：${initialEntries.size} 个文件，${report.totalTargets} 处命中`);
       return;
     }
 
-    const baseline = readBaseline(baselinePath);
+    const baseline = readBaseline(KIND, baselinePath);
+    const countOf = value => value?.count ?? value ?? 0;
+    const baselineTotal = [...baseline.entries.values()].reduce((sum, entry) => sum + countOf(entry), 0);
 
     console.log(
       `[host-user-copy-cjk-ratchet] 扫描 ${report.totalScannedCount} 个源文件` +
@@ -472,13 +322,13 @@ function runCli() {
 
     for (const file of allFiles) {
       const current = report.findingsByFile.get(file)?.length ?? 0;
-      const base = baseline.entries.get(file)?.count ?? 0;
+      const base = countOf(baseline.entries.get(file));
       console.log(`[host-user-copy-cjk-ratchet]   ${file}: current=${current} baseline=${base}`);
     }
 
     console.log(
       `[host-user-copy-cjk-ratchet] 汇总：files=${report.findingsByFile.size}/${baseline.entries.size} ` +
-      `targets=${report.totalTargets}/${baseline.baselineTotal}`,
+      `targets=${report.totalTargets}/${baselineTotal}`,
     );
 
     const regressions = [];
@@ -489,7 +339,7 @@ function runCli() {
       const findings = report.findingsByFile.get(file) ?? [];
       const current = findings.length;
       const baseEntry = baseline.entries.get(file);
-      const base = baseEntry?.count ?? 0;
+      const base = countOf(baseEntry);
 
       if (current > base) {
         regressions.push({ file, current, base });
@@ -512,16 +362,18 @@ function runCli() {
       );
     }
 
-    const committed = readCommittedBaseline(repoRoot, baselinePath);
+    const committed = readCommittedBaseline(KIND, repoRoot, baselinePath);
     if (committed.skipped) {
       console.log(`[host-user-copy-cjk-ratchet] 未做手工上调比对：${committed.skipped}`);
     } else {
       const raised = [];
       const reasoned = [];
       for (const [file, entry] of baseline.entries.entries()) {
-        const committedCount = committed.entries.get(file)?.count ?? 0;
-        if (entry.count <= committedCount) continue;
-        (entry.reason ? reasoned : raised).push({ file, count: entry.count, committedCount, reason: entry.reason });
+        const committedCount = countOf(committed.entries.get(file));
+        const count = countOf(entry);
+        if (count <= committedCount) continue;
+        const legacyException = !baseline.sharded && !committed.sharded && !committedCount && entry.reason;
+        (legacyException ? reasoned : raised).push({ file, count, committedCount, reason: entry.reason });
       }
       for (const r of reasoned) {
         console.log(
@@ -535,8 +387,7 @@ function runCli() {
           .join('\n');
         throw new Error(
           `基线被手工上调（对比 ${committed.label}），${raised.length} 个条目：\n${summary}\n` +
-          '基线只降不升：把新增中文迁入 src/shared/i18n/ 目录后还原这些条目；' +
-          '确属合法例外（如文件改名）时写成 { "count": N, "reason": "<原因>" }。',
+          '基线只降不升：把新增中文迁入 src/shared/i18n/ 目录后还原这些条目。',
         );
       }
     }
@@ -546,15 +397,10 @@ function runCli() {
       for (const [file, baseEntry] of baseline.entries.entries()) {
         const current = report.findingsByFile.get(file)?.length ?? 0;
         if (current > 0) {
-          nextEntries.set(file, { count: current, reason: baseEntry.reason });
+          nextEntries.set(file, baseEntry.reason ? { count: current, reason: baseEntry.reason } : current);
         }
       }
-      const nextPayload = {
-        ...baseline.raw,
-        schemaVersion: 1,
-        files: serializeBaselineFiles(nextEntries),
-      };
-      fs.writeFileSync(baselinePath, `${JSON.stringify(nextPayload, null, 2)}\n`, 'utf8');
+      writeBaseline(KIND, baselinePath, nextEntries, baseline);
       console.log(
         `[host-user-copy-cjk-ratchet] ✓ 已下调基线：下调 ${lowered.length} 个文件，` +
         `当前 ${nextEntries.size} 个文件 / ${report.totalTargets} 处命中`,
@@ -566,8 +412,12 @@ function runCli() {
       const summary = lowered
         .map((l) => `  ${l.file}: current=${l.current} < baseline=${l.base}`)
         .join('\n');
+      if (allowStale) {
+        console.log(`[host-user-copy-cjk-ratchet] 基线过期，待收紧 (pending tightening)：\n${summary}`);
+        return;
+      }
       throw new Error(
-        `基线过期：${lowered.length} 个文件的实际计数低于基线（共 ${baseline.baselineTotal - report.totalTargets} 处）：\n${summary}\n` +
+        `基线过期：${lowered.length} 个文件的实际计数低于基线（共 ${baselineTotal - report.totalTargets} 处）：\n${summary}\n` +
         '运行 node scripts/ci/host-user-copy-cjk-ratchet.mjs --update-baseline 把基线收紧到实际值并一并提交；' +
         '基线不允许比现状高（手工改大数字同样会落到这里）。',
       );

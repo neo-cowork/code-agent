@@ -1,4 +1,6 @@
+import { catalogConnectorToolPhrase } from '@shared/utils/catalogConnectorToolLabel';
 import { zh } from '../../../src/renderer/i18n/zh';
+import { en } from '../../../src/renderer/i18n/en';
 import { describe, expect, it } from 'vitest';
 import {
   buildOverviewContextRows,
@@ -66,6 +68,23 @@ describe('summarizeTodoProgress', () => {
 });
 
 describe('buildOverviewContextRows', () => {
+  it.each([
+    ['zh', '腾讯文档', '高德地图', '腾讯问卷'],
+    ['en', 'Tencent Docs', 'Amap', 'Tencent Survey'],
+  ] as const)('localizes catalog services without inferring connector access (%s)', (language, docs, maps, survey) => {
+    const copy = language === 'zh' ? zh : en;
+    const tools = ['tencent-survey', 'amap', 'tencent-docs'].map((server): ToolCapabilityView => {
+      const label = `mcp__${server}__lookup`;
+      expect(catalogConnectorToolPhrase(label, language)).toBeUndefined();
+      return { id: `tool:${label}`, label, source: 'mcp', callable: true, activatedForTurn: true };
+    });
+    const rows = buildOverviewContextRows({
+      tools, memoryActivities: [], contextItems: [],
+      fallbacks: { denied: 'x', unnamedOutput: 'x', unknownCapability: 'x', humanToolLabels: copy.receiptPresentation.humanToolLabels },
+    });
+    expect(rows.map(row => row.label)).toEqual([docs, maps, survey]);
+  });
+
   it('keeps invoked Skill, MCP, Memory and deduplicated files in one context projection', () => {
     const tools: ToolCapabilityView[] = [
       {
@@ -112,6 +131,22 @@ describe('buildOverviewContextRows', () => {
     expect(rows.find((row) => row.kind === 'mcp')).toMatchObject({ label: 'Filesystem' });
   });
 
+  it.each([
+    ['zh', ['使用外部工具', '外部工具', '添加外部服务']],
+    ['en', ['Use an external tool', 'External tool', 'Add an external service']],
+  ] as const)('keeps an invoked MCP row without a service name on the shared vocabulary (%s)', (language, expected) => {
+    const copy = language === 'zh' ? zh : en;
+    const tool = (id: string): ToolCapabilityView => ({ id: `tool:${id}`, label: id, source: 'mcp', callable: true, activatedForTurn: true });
+    const rows = buildOverviewContextRows({
+      tools: [tool('mcp_add_server'), tool('mcp_client'), tool('MCPUnified')],
+      memoryActivities: [],
+      contextItems: [],
+      fallbacks: { denied: copy.outcomeWords['failed-approval-denied'].timeline.label, unnamedOutput: 'x', unknownCapability: 'x', humanToolLabels: copy.receiptPresentation.humanToolLabels },
+    });
+    // Rows are projected newest first: MCPUnified, mcp_client, mcp_add_server.
+    expect(rows.filter((row) => row.kind === 'mcp').map((row) => row.label)).toEqual(expected);
+  });
+
   it('surfaces blocked context without turning it into an approval card', () => {
     const rows = buildOverviewContextRows({
       tools: [{
@@ -132,5 +167,32 @@ describe('buildOverviewContextRows', () => {
       blocked: true,
       detail: 'Not connected',
     })]);
+  });
+
+  it('keeps attachment category badges instead of mapping them through tool labels', () => {
+    const rows = buildOverviewContextRows({
+      tools: [],
+      memoryActivities: [],
+      contextItems: [
+        { id: 'att:1', bucket: 'files', source: 'attachment', label: '合同.pdf', path: '/tmp/合同.pdf', detail: 'pdf' },
+        { id: 'att:2', bucket: 'files', source: 'attachment', label: '报表.xlsx', path: '/tmp/报表.xlsx', detail: 'excel' },
+        { id: 'att:3', bucket: 'files', source: 'attachment', label: 'notes.md', path: '/tmp/notes.md', detail: 'text' },
+        { id: 'tool:1', bucket: 'files', source: 'tool', label: 'summary.md', path: '/tmp/summary.md', detail: 'Read' },
+      ],
+      fallbacks: {
+        denied: zh.outcomeWords['failed-approval-denied'].timeline.label,
+        unnamedOutput: '未命名输出',
+        unknownCapability: '未知能力',
+        humanToolLabels: zh.receiptPresentation.humanToolLabels,
+      },
+    });
+
+    const byLabel = Object.fromEntries(rows.map((row) => [row.label, row.detail]));
+    expect(byLabel).toEqual({
+      '合同.pdf': 'pdf',
+      '报表.xlsx': 'excel',
+      'notes.md': 'text',
+      'summary.md': '读取文件',
+    });
   });
 });

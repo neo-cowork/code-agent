@@ -1,5 +1,6 @@
 import { declinedTaskName } from './MessageBubble/ToolCallDisplay/delegationPresentation';
 import { CalendarDeleteUndo, canUndoCalendarDelete } from './MessageBubble/ToolCallDisplay/CalendarDeleteUndo';
+import { SubagentImagePreviews } from './MessageBubble/ToolCallDisplay/SubagentImagePreviews';
 import { McpAppFrame, readMcpAppLink } from './MessageBubble/ToolCallDisplay/McpAppFrame';
 import { backgroundTaskFailureCopy } from '../../../utils/agentFailureCopy';
 import {
@@ -385,14 +386,16 @@ export const ToolStepGroup: React.FC<ToolStepGroupProps> = ({
         { resultMetadata: toolCall.metadata },
       )
       : humanizeApprovedToolAction(request.tool, requestDetails, t, toolCall.stepLabel);
-    const connectorLabel = getHumanToolLabel({
+    // Only connector identity supplements a specific action; a generic tool
+    // label would duplicate (and can contradict) the action in the receipt.
+    const connectorLabel = findConnectorIdForToolName(request.tool) ? getHumanToolLabel({
       toolName: request.tool,
       labels: t.receiptPresentation.humanToolLabels,
-    });
+    }) : undefined;
     const subject = typeof requestDetails.subject === 'string' ? requestDetails.subject.trim() : '';
     const stepLabel = request.tool === 'tmeetMeetingCreate'
       ? `${p.writeback.tmeetCreateTitle}${subject ? ` ${subject}` : ''}`
-      : connectorLabel !== request.tool && !humanizedStep.includes(connectorLabel)
+      : connectorLabel && connectorLabel !== request.tool && !humanizedStep.includes(connectorLabel)
         ? `${connectorLabel} · ${humanizedStep}`
         : humanizedStep;
     const details = redactCredentialText(JSON.stringify(request.details, null, 2));
@@ -748,6 +751,12 @@ export const ToolStepGroup: React.FC<ToolStepGroupProps> = ({
           </div>
         ) : null;
       })}
+
+      {tier !== 'expanded' && toolCalls.map((toolCall) => (
+        toolCall.id !== truncatedRunningToolCall?.id && (
+          <SubagentImagePreviews key={toolCall.id} toolCall={toolCall} />
+        )
+      ))}
 
       {tier === 'truncated' && (
         <div className="ml-4 mt-1 space-y-1 pl-3">

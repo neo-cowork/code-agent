@@ -1,0 +1,5 @@
+{
+  "tools/modules/connectors/feishuMinutesRead.schema.ts": 1,
+  "tools/modules/connectors/feishuMinutesSearch.schema.ts": 1,
+  "tools/modules/connectors/tmeetMeetingList.schema.ts": 1
+}

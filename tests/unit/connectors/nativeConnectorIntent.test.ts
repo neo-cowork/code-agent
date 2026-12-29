@@ -211,3 +211,12 @@ describe('calendar agenda questions after prior calendar use (N-FIX-ENV-ASSIST-S
     })).toEqual(['calendar']);
   });
 });
+
+it('keeps inherited calendar scope beyond a short acknowledgement despite a partial view', () => {
+  enableReadyCalendar();
+  const priorMessages = ['在日历加个会', '好吧'].map(content => ({ role:'user' as const, content }));
+  const input = { userText: '改到下午4点', priorMessages, signals: { calendar:false, reminders:false, mail:false } };
+  expect(getNativeConnectorToolNamesForIntent(input)).toContain('calendar_create_event');
+  expect(getNativeConnectorToolNamesForIntent({...input, allowedConnectorIds:['mail']})).not.toContain('calendar_create_event');
+  expect(getNativeConnectorToolNamesForIntent({...input, userText:'换个话题', signals: {...input.signals, newTopic:true}})).not.toContain('calendar_create_event');
+});

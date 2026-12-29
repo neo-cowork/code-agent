@@ -1,0 +1,19 @@
+{
+  "id": "F09",
+  "title": "停止正在运行的回合",
+  "index": {
+    "prompt": "跑到一半点停止",
+    "surface": "web",
+    "automation": "tests/e2e/run-lifecycle-stability.spec.ts",
+    "evidence": "hermetic-protocol"
+  },
+  "card": {
+    "preconditions": "surface web；发送一个会跑较久的任务。",
+    "steps": "1. 发送长任务。2. 输入框右侧发送键变成停止键，点它。",
+    "selectors": "`testid:composer-stop-button` @ `src/renderer/components/features/chat/ChatInput/SendButton.tsx`；`testid:composer-stop-stopping` @ `src/renderer/components/features/chat/ChatInput/SendButton.tsx`；`testid:chat-composer-textarea` @ `src/renderer/components/features/chat/ChatInput/InputArea.tsx`。",
+    "expectedUi": "点后进入「停止中」，随后回合以「已停止」收尾，输入框恢复可发送，已有输出保留。",
+    "observable": "事件流出现回合终止事件（非 error）；会话可立即再发一条并正常回复。",
+    "failureLooksLike": "停止键点了没反应；一直停在「停止中」；停止后下一条消息被吞。",
+    "proof": "run-lifecycle 类 Playwright 用例（hermetic）。"
+  }
+}

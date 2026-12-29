@@ -15,7 +15,7 @@
 //
 // launch_app 有 bundle_id 时用驱动反查和应用包名称，只有 name 时沿用参数。带 pid
 // 的工具每次实时反查 list_apps（只有 window_id 时查 list_windows）。应用包名可缓存，
-// 但 PID 与应用的绑定不可缓存（PID 会被复用）。
+// 但不能用旧的 PID 绑定授权（PID 会被复用）。更正启动回执后，每次另查系统核对当前归属。
 // 反查失败 / 既无 pid 又无 window_id：不调驱动，返回给模型的 plain-language 错误。
 // 反查记录的读取顺序（0.14.2 实测形状）：structuredContent 优先——驱动的 JSON 记录
 // 只在 structuredContent（Neo 经 buildCuaStructuredMetadata 暴露为
@@ -27,7 +27,10 @@
 // ============================================================================
 
 import { MCP_TIMEOUTS } from '../../shared/constants';
+import { CUA_OBSERVATION_TTL_MS } from '../../shared/constants/cuaSensitiveStep';
+import { runningBundlePids } from '../mcp/cuaRunningApps';
 import { CUA_DRIVER_SERVER_NAME } from '../mcp/types';
+import type { MCPToolCallOptions } from '../mcp/mcpClientHelpers';
 import type { ComputerTargetApp } from './computerAppTarget';
 import { resolveCuaAppBundleName } from './cuaAppBundleName';
 
@@ -70,6 +73,22 @@ const DESKTOP_READ_CUA_TOOLS = new Set([
 
 const CUA_MCP_TOOL_PREFIX = `mcp__${CUA_DRIVER_SERVER_NAME}__`;
 const needsBundleBoundGrant = new WeakSet<ComputerTargetApp>();
+
+// A correction only selects the bundle to probe. Never reuse the launch-time
+// verification, a narration entry or a model-supplied name as proof of identity.
+const launchCorrections = new Map<number, { bundle: string; expiresAt: number }>();
+
+function recentCorrections() {
+  const now = Date.now();
+  for (const [key, correction] of launchCorrections) {
+    if (correction.expiresAt <= now) launchCorrections.delete(key);
+  }
+  return launchCorrections;
+}
+
+export function noteCuaLaunchCorrection(pid: number, bundle: string): void {
+  recentCorrections().set(pid, { bundle, expiresAt: Date.now() + CUA_OBSERVATION_TTL_MS });
+}
 
 /** 命名空间 MCP 全名 → cua-driver 裸工具名；非 cua-driver 工具返回 null。 */
 export function parseCuaToolName(executionToolName: string): string | null {
@@ -116,6 +135,7 @@ type CuaDriverReadLookup = (
 async function defaultCuaDriverReadLookup(
   toolName: 'list_apps' | 'list_windows',
   args: Record<string, unknown>,
+  context?: Pick<MCPToolCallOptions, 'sessionId' | 'cuaTakeover'>,
 ): Promise<CuaDriverLookupPayload | null> {
   try {
     // 懒加载：permissions 层不静态依赖 mcpClient，避免 import 环。
@@ -125,7 +145,7 @@ async function defaultCuaDriverReadLookup(
       CUA_DRIVER_SERVER_NAME,
       toolName,
       args,
-      { timeoutMs: MCP_TIMEOUTS.TOOL_RETRY },
+      { timeoutMs: MCP_TIMEOUTS.TOOL_RETRY, ...context },
     );
     if (!result.success) return null;
     return {
@@ -199,7 +219,7 @@ function recordsFromAppListText(output: string | null): Array<Record<string, unk
  * 反查返回 → 记录数组，三源按优先级：structuredContent（真实 JSON 所在）→ JSON in
  * output（异构/旧驱动）→ list_apps 文本行。全部落空返回 null（按反查不可用处理）。
  */
-function parseToolRecords(
+export function parseCuaAppRecords(
   payload: CuaDriverLookupPayload | null,
   key: 'apps' | 'windows',
 ): Array<Record<string, unknown>> | null {
@@ -213,7 +233,7 @@ function parseToolRecords(
 async function appFromBundleEntry(
   bundleId: string,
   entry: Record<string, unknown> | undefined,
-  launching: boolean,
+  requireBundleGrant: boolean,
 ): Promise<ComputerTargetApp> {
   const driverName = cleanText(entry?.name);
   const name = await resolveCuaAppBundleName(bundleId, entry && {
@@ -222,15 +242,35 @@ async function appFromBundleEntry(
   });
   const app = { name, bundleId };
   // A new display name cannot make an existing name-only or V2 grant applicable.
-  if (launching || name.toLowerCase() !== (driverName ?? bundleId).toLowerCase()) {
+  if (requireBundleGrant || name.toLowerCase() !== (driverName ?? bundleId).toLowerCase()) {
     needsBundleBoundGrant.add(app);
   }
   return app;
 }
 
-async function appFromPidAndEntry(pid: number, entry: Record<string, unknown> | undefined): Promise<ComputerTargetApp | null> {
-  if (entry?.pid !== pid) return null;
-  const bundleId = cleanText(entry.bundle_id);
+async function appFromPid(pid: number, records: Array<Record<string, unknown>> | null): Promise<ComputerTargetApp | null> {
+  if (!records) return null;
+  const entry = records.find(row => row.pid === pid);
+  const bundleId = cleanText(entry?.bundle_id);
+  const corrections = recentCorrections();
+  // Also recheck an old PID still claimed by this bundle, without remembering
+  // the obsolete PID or blocking its legitimate reuse by another application.
+  const bundle = corrections.get(pid)?.bundle
+    ?? (bundleId && [...corrections.values()].some(item => item.bundle === bundleId) ? bundleId : undefined);
+  if (bundle) {
+    // A lagging driver can still supply the app's display information. A row
+    // claiming this PID for a different or unknown app is a conflict, not lag.
+    if (records.some(row => row.pid === pid && (cleanText(row.bundle_id) !== bundle || row.running === false))) return null;
+    const candidate = entry ?? records.find(row => cleanText(row.bundle_id) === bundle && row.running !== false);
+    if (!candidate) return null;
+    try {
+      if (!(await runningBundlePids(bundle)).pids.has(pid)) return null;
+    } catch {
+      return null;
+    }
+    return appFromBundleEntry(bundle, candidate, true);
+  }
+  if (!entry) return null;
   if (bundleId) return appFromBundleEntry(bundleId, entry, false);
   const name = cleanText(entry.name);
   return name ? { name } : null;
@@ -253,8 +293,10 @@ function appFromWindowEntry(windowId: number, entry: Record<string, unknown> | u
 export async function resolveCuaAppTarget(
   executionToolName: string,
   params: Record<string, unknown> | null | undefined,
-  lookup: CuaDriverReadLookup = defaultCuaDriverReadLookup,
+  lookup?: CuaDriverReadLookup,
+  context?: Pick<MCPToolCallOptions, 'sessionId' | 'cuaTakeover'>,
 ): Promise<CuaAppResolution> {
+  const read: CuaDriverReadLookup = lookup ?? ((tool, args) => defaultCuaDriverReadLookup(tool, args, context));
   const tool = parseCuaToolName(executionToolName);
   if (tool === null) return { kind: 'none' };
   if (METADATA_CUA_TOOLS.has(tool) || DESKTOP_READ_CUA_TOOLS.has(tool)) return { kind: 'none' };
@@ -263,7 +305,7 @@ export async function resolveCuaAppTarget(
     const bundleId = cleanText(params?.bundle_id);
     const name = cleanText(params?.name);
     if (bundleId) {
-      const records = parseToolRecords(await lookup('list_apps', {}), 'apps');
+      const records = parseCuaAppRecords(await read('list_apps', {}), 'apps');
       const entry = records?.find((record) => cleanText(record.bundle_id) === bundleId);
       return { kind: 'app', app: await appFromBundleEntry(bundleId, entry, true) };
     }
@@ -276,8 +318,8 @@ export async function resolveCuaAppTarget(
 
   const pid = typeof params?.pid === 'number' ? params.pid : undefined;
   if (pid !== undefined) {
-    const records = parseToolRecords(await lookup('list_apps', {}), 'apps');
-    const app = await appFromPidAndEntry(pid, records?.find((entry) => entry.pid === pid));
+    const records = parseCuaAppRecords(await read('list_apps', {}), 'apps');
+    const app = await appFromPid(pid, records);
     if (app) return { kind: 'app', app };
     return {
       kind: 'unresolved',
@@ -287,7 +329,7 @@ export async function resolveCuaAppTarget(
 
   const windowId = typeof params?.window_id === 'number' ? params.window_id : undefined;
   if (windowId !== undefined) {
-    const records = parseToolRecords(await lookup('list_windows', {}), 'windows');
+    const records = parseCuaAppRecords(await read('list_windows', {}), 'windows');
     const app = appFromWindowEntry(windowId, records?.find((entry) => entry.window_id === windowId));
     if (app) return { kind: 'app', app };
     return {

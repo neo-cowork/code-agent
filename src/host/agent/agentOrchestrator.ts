@@ -1,6 +1,4 @@
 import { bindMailboxReplyContinuation, mailboxReplyTelemetryText } from '../services/mailboxWaitReply/replyContinuation';
-import { RepeatedFirstOutputTimeout, summarizeModelErrorForUser } from '../../shared/modelErrorDiagnostics';
-import { getHostUiLocale, getHostUiSurface } from '../config/hostUiLocale';
 import { takeApprovedRmLeftovers } from '../session/approvedRmSettlementTargets';
 import type { RunCancelReason } from '../runtime/runContext';
 import { cancelTimeWakesOnUserReturn } from '../services/wake/userReturn';
@@ -29,28 +27,21 @@ import type { PermissionAskResult, PermissionDeliveryOutcome } from '../../share
 import { externalEngineWriteDenial } from '../services/agentEngine/agentEngineGuards';
 import type { ConfigService } from '../services/core/configService';
 import { getSessionManager } from '../services';
-import { getToolSearchService } from '../services/toolSearch/toolSearchService';
 import type { PlanningService } from '../planning';
 import { DeepResearchMode, SemanticResearchOrchestrator } from '../research';
 import { analyzeTask } from './hybrid/taskRouter';
 import { getSessionStateManager } from '../session/sessionStateManager';
 import { generateMessageId } from '../../shared/utils/id';
 import { createLogger } from '../services/infra/logger';
-import { getAgentRequirementsAnalyzer } from './agentRequirementsAnalyzer';
 import type { RoutingResolution } from '../../shared/contract/agentRouting';
 import { getTelemetryCollector } from '../telemetry';
-import { isPlaceholderSessionTitle } from '../../shared/sessionTitlePlaceholder';
-import { taskComplexityAnalyzer } from '../planning/taskComplexityAnalyzer';
-import type { EffortLevel } from '../../shared/contract/agent';
 import { getTaskListManager, type TaskListManager } from './taskList';
 import { getEventBus } from '../services/eventing';
 import { getComboRecorder } from '../services/skills/comboRecorder';
 import { resolveAgent as registryResolveAgent } from './agentRegistry';
-import { buildRoutingResolvedEventData } from './routingResolvedEvent';
 import { assembleTurnDenylist } from './routingToolPolicy';
 import { queuePendingSteerMessagesOrWarn, steerOrQueue, type SteerOrQueueOutcome } from '../runtime/steerQueueFence';
 import { adoptExistingDurableRun, startRunPreferringDurable } from './orchestrator/durableRunStart';
-import { observeSpawnDenial } from './orchestrator/spawnDenialTimeout';
 import { createTerminalEventTracker, finalizeOrParkDurableRun } from './orchestrator/durableRunTerminal';
 import { getUserPresenceToolNames } from '../tools/dispatch/toolDefinitions';
 import { OrchestratorRunSettings } from './orchestratorRunSettings';
@@ -75,7 +66,8 @@ import {
   resolveTurnModelConfig,
 } from './orchestrator/modelConfigResolver';
 import { runDeepResearch } from './orchestrator/researchRunner';
-import { runAutoAgentMode } from './orchestrator/autoAgentRunner';
+import { runNormalMode } from './orchestrator/normalModeRunner';
+import { announceRoutingResolution, readSessionMemoryPreferences, selectAutomaticEffort } from './orchestrator/standardLoopHelpers';
 import { resolveNeoTagModelIntent } from '../services/project/neoTagModelIntentResolver';
 import { createBrowserShellDetourScope, type BrowserShellDetourScope } from '../tools/browserShellDetourGate';
 import { createRunContext, type RunHandle } from '../runtime/runContext';
@@ -83,15 +75,11 @@ import { executingBackgroundPrimaryRunId } from '../session/backgroundSettlement
 import { selectBackgroundWorkspaceScope } from '../runtime/workspaceAuthority';
 import type { RunRegistry } from '../runtime/runRegistry';
 import { getProjectService } from '../services/project/projectService';
-import { resolveEffectiveMemoryMode, resolveProjectMemoryPolicySafe } from './sessionMemoryPolicy';
-import { getProjectSourceTrustFailureMarker } from '../services/project/projectSourceTrustError';
-import { getModelAuthFailureMarker } from '../model/errorClassifier';
 import { resolveWorkspacePath } from '../runtime/workspaceScope';
 import { resolveSessionWorkspaceScope } from '../services/sessionFork/workspace';
 import { getAuthService } from '../services/auth/authService';
 import { getDatabase } from '../services/core/databaseService';
 import type { WorkspaceScope } from '../../shared/contract/project';
-import { broadcastAgentNotice } from './orchestrator/agentNotice';
 import { updateContextHealthSnapshot } from './orchestrator/contextHealthSnapshot';
 import { initializeLSP, updateSkillWatcher } from './orchestrator/workspaceServices';
 import { resolveAgentRouting } from './orchestrator/agentRoutingResolver';
@@ -709,119 +697,21 @@ export class AgentOrchestrator {
     sessionId?: string,
     options?: AgentRunOptions,
   ): Promise<void> {
-    const { onEvent, finish } = observeSpawnDenial(deliver);
-    const sessionStateManager = getSessionStateManager();
-    if (sessionId) {
-      sessionStateManager.updateStatus(sessionId, 'running');
-      getTelemetryCollector().startSession(sessionId, {
-        title: content.substring(0, 80),
-        modelProvider: modelConfig.provider,
-        modelName: modelConfig.model,
-        workingDirectory: this.workingDirectory,
-      });
-    }
-
-    let terminalError: unknown;
-    try {
-      const requirementsAnalyzer = getAgentRequirementsAnalyzer();
-      const requirements = await requirementsAnalyzer.analyze(content, this.workingDirectory);
-      const executionContent = this.applyTurnSystemContext(content, options, sessionId);
-
-      if (options?.disableAutoAgent) {
-        if (requirements.needsAutoAgent) {
-          logger.info('[AutoAgentRouting] skipped: disableAutoAgent option set by system-generated turn (e.g. background notification wake)', { sessionId });
-        }
-        requirements.needsAutoAgent = false;
-        requirements.executionStrategy = 'sequential';
-      }
-
-      if (this.shouldForceDelegateAutoAgent(requirements.needsAutoAgent, options)) {
-        logger.info('[DelegateMode] Forcing auto agent mode — orchestrator will not execute tools directly');
-        requirements.needsAutoAgent = true;
-        requirements.executionStrategy = requirements.executionStrategy || 'parallel';
-        requirements.confidence = Math.max(requirements.confidence, 0.8);
-        void broadcastAgentNotice({ reasonCode: 'delegate_mode_active' });
-      }
-
-      if (requirements.needsAutoAgent) {
-        await runAutoAgentMode(content, executionContent, requirements, onEvent, modelConfig, {
-          workingDirectory: this.workingDirectory, requestPermission: async (request) => (await this.permissions.requestPermission(request as Parameters<OrchestratorPermissionIsland['requestPermission']>[0])).approved,
-          sessionId: this.sessionId,
-          taskListManager: this.taskListManager,
-          generateId: () => this.generateId(),
-          addMessage: (msg) => this.addMessage(this.applyHistoryVisibility(msg, options)),
-          sendDAGStatusEvent: (dagId, agentId, status) => this.syncAutoAgentDAGStatus(dagId, agentId, status),
-          runStandardAgentLoop: (c, e, m, s, executionPrompt, toolScope, executionIntent) =>
-            this.runStandardAgentLoop(c, e, m, s, executionPrompt, toolScope, executionIntent, options),
-          toolScope: options?.toolScope,
-          executionIntent: options?.executionIntent,
-          sourceMessageId: this.messageHistory.getMessagesForRun().filter((message) => message.role === 'user').at(-1)?.id,
-        }, sessionId);
-      } else {
-        await this.runStandardAgentLoop(
-          content,
-          onEvent,
-          modelConfig,
-          sessionId,
-          executionContent,
-          options?.toolScope,
-          options?.executionIntent,
-          options,
-        );
-      }
-    } catch (error) {
-      logger.error('========== Normal mode EXCEPTION ==========');
-      logger.error('Error:', error, error instanceof Error ? error.stack : 'no stack');
-      const failureMarker = getProjectSourceTrustFailureMarker(error) ?? getModelAuthFailureMarker(error);
-      onEvent({
-        type: 'error',
-        data: {
-          message: error instanceof RepeatedFirstOutputTimeout
-            ? summarizeModelErrorForUser(error.message, undefined, getHostUiLocale(), getHostUiSurface(), true)
-            : error instanceof Error ? error.message : 'Unknown error',
-          // 同一次失败会经由多个出口各发一条 error（这里 + runFinalizer 的 RUN_FAILED）。
-          // 渲染侧按后到的覆盖，所以每一条都得带这一轮真跑的模型，缺一条就把前面
-          // 带对的那条盖掉——真机 2026-08-01：卡片指认了一个根本没跑过的模型。
-          details: { provider: modelConfig.provider, model: modelConfig.model },
-          ...(failureMarker ? { failure: failureMarker } : {}),
-        },
-      });
-      terminalError = error;
-    } finally {
-      if (sessionId) {
-        // 本轮结束即放开工具占用，避免冻结的回合钟钉住别的会话。
-        sessionStateManager.updateStatus(sessionId, 'idle'); getToolSearchService().releaseSession(sessionId);
-        // 云端同步直写 db.updateSession，绕过 SM 钩子；轮末把 sessions 真标题补进遥测。
-        try {
-          const session = await getSessionManager().getSession(sessionId);
-          if (session?.title && !isPlaceholderSessionTitle(session.title)) {
-            getTelemetryCollector().updateSessionTitle(sessionId, session.title);
-          }
-        } catch { /* ignore - title sync is best effort */ }
-        try {
-          const sessionData = getTelemetryCollector().getSessionData(sessionId);
-          if (sessionData && (sessionData.totalInputTokens > 0 || sessionData.totalOutputTokens > 0)) {
-            const sm = getSessionManager();
-            await sm.updateSession(sessionId, {
-              lastTokenUsage: {
-                inputTokens: sessionData.totalInputTokens,
-                outputTokens: sessionData.totalOutputTokens,
-                totalTokens: sessionData.totalTokens,
-                timestamp: Date.now(),
-              },
-            });
-          }
-        } catch { /* ignore - token sync is best effort */ }
-        getTelemetryCollector().endSession(sessionId);
-      }
-    }
-
-    if (await finish(async message => {
-      const visible = this.applyHistoryVisibility(message, options);
-      if (sessionId) await getSessionManager().addMessageToSession(sessionId, visible);
-      this.addMessage(visible);
-    })) return;
-    if (terminalError) throw terminalError;
+    await runNormalMode({
+      getWorkingDirectory: () => this.workingDirectory,
+      getSessionId: () => this.sessionId,
+      taskListManager: this.taskListManager,
+      permissions: this.permissions,
+      applyTurnSystemContext: (c, o, s) => this.applyTurnSystemContext(c, o, s),
+      shouldForceDelegateAutoAgent: (needsAutoAgent, o) => this.shouldForceDelegateAutoAgent(needsAutoAgent, o),
+      generateId: () => this.generateId(),
+      addMessage: (msg) => this.addMessage(msg),
+      applyHistoryVisibility: (msg, o) => this.applyHistoryVisibility(msg, o),
+      syncAutoAgentDAGStatus: (dagId, agentId, status) => this.syncAutoAgentDAGStatus(dagId, agentId, status),
+      getMessagesForRun: () => this.messageHistory.getMessagesForRun(),
+      runStandardAgentLoop: (c, e, m, s, executionContent, toolScope, executionIntent, o) =>
+        this.runStandardAgentLoop(c, e, m, s, executionContent, toolScope, executionIntent, o),
+    }, content, deliver, modelConfig, sessionId, options);
   }
 
   private async runStandardAgentLoop(
@@ -852,82 +742,22 @@ export class AgentOrchestrator {
     );
     const neoTagFixedModel = options?.neoTag?.modelIntent.mode === 'fixed_model';
     const effectiveModelConfig = resolveTurnModelConfig(modelConfig, routingResolution, neoTagFixedModel);
-    // UI effort previously never reached a real request because this analyzer overwrote every
-    // newly-created loop. Legacy users therefore remain automatic; an explicit envelope value
-    // is the user's per-turn decision and takes priority over automatic complexity selection.
-    const automaticEffort = options?.effortLevel === undefined
-      ? (() => {
-        const complexityAnalysis = taskComplexityAnalyzer.analyze(content);
-        const effortMap: Record<string, EffortLevel> = {
-          simple: 'low',
-          moderate: 'medium',
-          complex: 'high',
-        };
-        const effort = effortMap[complexityAnalysis.complexity] || 'high';
-        logger.info(`[EffortLevel] complexity=${complexityAnalysis.complexity} → effort=${effort}`);
-        return effort;
-      })()
-      : undefined;
+    const automaticEffort = selectAutomaticEffort(content, options?.effortLevel);
 
-    if (routingResolution) {
-      logger.info('Agent routing resolved', {
-        agentId: routingResolution.agent.id,
-        agentName: routingResolution.agent.name,
-        score: routingResolution.score,
-        reason: routingResolution.reason,
-      });
-
-      if (routingResolution.agent.modelOverride && !neoTagFixedModel) {
-        logger.debug('Model config overridden by agent', {
-          provider: effectiveModelConfig.provider,
-          model: effectiveModelConfig.model,
-        });
-      } else if (routingResolution.agent.modelOverride && neoTagFixedModel) {
-        logger.info('Neo Tag fixed_model is active; agent routing model override skipped', {
-          workCardId: options?.neoTag?.workCardId,
-          provider: effectiveModelConfig.provider,
-          model: effectiveModelConfig.model,
-        });
-      }
-
-      if (routingResolution.agent.systemPrompt) {
-        logger.debug('System prompt overridden by agent', {
-          agentId: routingResolution.agent.id,
-        });
-      }
-
-      onEvent({
-        type: 'routing_resolved',
-        data: buildRoutingResolvedEventData(routingResolution, { requestedAgentId, timestamp: Date.now() }),
-      });
-
-      void broadcastAgentNotice({
-        reasonCode: 'agent_routed',
-        params: { agentName: routingResolution.agent.name },
-      });
-    } else {
-      onEvent({
-        type: 'routing_resolved',
-        data: buildRoutingResolvedEventData(null, { requestedAgentId, timestamp: Date.now() }),
-      });
-    }
+    announceRoutingResolution({
+      routingResolution,
+      requestedAgentId,
+      neoTagFixedModel,
+      effectiveModelConfig,
+      workCardId: options?.neoTag?.workCardId,
+      onEvent,
+    });
 
     const telemetryAdapter = sessionId
       ? getTelemetryCollector().createAdapter(sessionId, 'main')
       : undefined;
-    let sessionMemoryMode: import('../../shared/contract/session').SessionMemoryMode = 'auto';
-    let projectMemoryPolicy: import('../../shared/contract/project').ProjectMemoryPolicy = 'default';
-    let suppressedMemoryEntryIds: string[] | undefined;
-    if (sessionId) {
-      try {
-        const session = await getSessionManager().getSession(sessionId);
-        projectMemoryPolicy = resolveProjectMemoryPolicySafe(session?.projectId);
-        sessionMemoryMode = resolveEffectiveMemoryMode(session?.memoryMode, projectMemoryPolicy);
-        suppressedMemoryEntryIds = session?.suppressedMemoryEntryIds?.length ? [...session.suppressedMemoryEntryIds] : undefined;
-      } catch (error) {
-        logger.warn('Failed to read session memory preferences; using defaults', { sessionId, error: error instanceof Error ? error.message : String(error) });
-      }
-    }
+    const { sessionMemoryMode, projectMemoryPolicy, suppressedMemoryEntryIds } =
+      await readSessionMemoryPreferences(sessionId);
 
     // /goal 自治模式：options.goal 存在则建 goalContract → AgentLoop 据此建 ctx.goalMode
     // + maxIterations=maxTurns + 预加载 attempt_completion（与 web /api/run 路径同源逻辑）。

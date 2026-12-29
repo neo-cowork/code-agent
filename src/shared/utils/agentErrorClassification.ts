@@ -113,6 +113,7 @@ export function classifyAgentError(
       httpStatus: explicitStatus,
       requestedTokens: getNumberPayloadField(details, 'requested'),
       maxTokens: getNumberPayloadField(details, 'max'),
+      retainedRounds: getNumberPayloadField(details, 'retainedRounds'),
     };
   }
 

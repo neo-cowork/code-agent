@@ -47,7 +47,7 @@ import { isLocalConnectorCreate, isNativeReadOnlyConnectorTool } from '../permis
 import { CONNECTOR_EXTERNAL_WRITE_RULE } from './connectorTokenWrite';
 import { resolvePreAskGrant } from '../permissions/preAskGrant';
 import { consumeRunScopedApproval } from '../permissions/runGrantScope';
-import { canRecordParkedCallApproval, consumeRestartApprovalNote, publishParkedReuseNotice, resolveParkedCallApproval } from '../permissions/parkedCallApproval';
+import { canRecordParkedCallApproval, consumeRestartApprovalNote, isParkedWriteConfirmationRequired, publishParkedReuseNotice, resolveParkedCallApproval } from '../permissions/parkedCallApproval';
 import { classifyFileWrite, fullAccessConfirmationReason } from './fileWriteClassification';
 import { BROWSER_TIMEOUTS } from '../../shared/constants/timeouts';
 import { withTimeout } from '../services/infra/timeoutController';
@@ -2194,9 +2194,8 @@ export class ToolExecutor {
     escalations.nlForcesAsk = nlRule.kind === 'ask' || nlRule.kind === 'handback' || nlExecPolicy === 'prompt';
     // Read the current flags at each phase (scheduled write and classifier update them below).
     const shortcutInputs = () => ({
-      ...escalations,
-      boundaryViolation: Boolean(boundaryViolation),
-      commandAnalysisFailedReason: Boolean(commandAnalysisFailedReason),
+      ...escalations, parkedWriteReissue: isParkedWriteConfirmationRequired(effectiveRunId, executionToolName),
+      boundaryViolation: Boolean(boundaryViolation), commandAnalysisFailedReason: Boolean(commandAnalysisFailedReason),
       shellDesktopAutomation: Boolean(shellDesktopAutomation),
       forcePermissionHandler: this.forcePermissionHandler,
       nlExecPolicyPrompt: nlExecPolicy === 'prompt',
@@ -2360,7 +2359,9 @@ export class ToolExecutor {
         : resolveInWorkspaceHtmlValidationTarget(executionToolName, params, this.executionCwd, this.writeWorkspaceRoot);
       // cua-driver 原生工具的按应用授权目标（N-COMPUTERUSE-CUADRIVER-APPGRANT）：host 侧
       // 解析（绝不采信模型自报），解析不出目标时 fail-closed——不碰驱动，给模型出路。
-      const cuaApp = await resolveCuaAppTarget(executionToolName, params);
+      const cuaApp = await resolveCuaAppTarget(executionToolName, params, undefined, {
+        cuaTakeover: { sessionId: effectiveSessionId, runId: effectiveRunId, agentId: contextAgentId },
+      });
       if (cuaApp.kind === 'unresolved') {
         recordDecision(executionToolName, params, 'policy-deny', 'cua-app-target-unresolved', permStartTime, undefined, effectiveSessionId, this.ledgerOrigin);
         return {
@@ -2719,7 +2720,7 @@ export class ToolExecutor {
         outboundMask,
         deterministicAskReason,
         bashWorkingDirectory,
-        effectiveSessionId,
+        effectiveSessionId, effectiveRunId,
         approvalQuoteMessageId,
         options,
         cuaSensitiveStep,

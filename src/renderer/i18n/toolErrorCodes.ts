@@ -9,6 +9,10 @@ export const toolErrorCodesZh = {
     summary: '还没确认目标已达成，所以这一步没有执行',
     detail: '还没确认目标已达成，所以这一步没有执行。Neo 会先处理检查发现的问题。',
   },
+  ENV_BLOCKED_NOT_RUN: {
+    summary: '等待授权期间未执行这一步',
+    detail: '授权前没有发出或改动任何内容。',
+  },
   HELPER_CANNOT_ASK_USER: {
     summary: '这位助手不能直接向你提问',
     detail: '可以让 Neo 现在问你，改用后台助手并在聊天里回答它的问题，或等助手汇报后再问。',
@@ -68,6 +72,14 @@ export const toolErrorCodesZh = {
   PR_UNCOMMITTED_CHANGES: {
     summary: '有未提交的更改，不能创建 PR',
     detail: '先提交（commit）这些更改，再创建 PR。',
+  },
+  EXCEL_APP_UNAVAILABLE: {
+    summary: 'Neo 无法连接到 Microsoft Excel。',
+    detail: '可以直接编辑工作簿文件，或让 Neo 看着屏幕操作。',
+  },
+  PYTHON_RUNTIME_INSTALLING: {
+    summary: 'Neo 正在准备组件，通常需要 1 到 3 分钟。',
+    detail: '这一步还没执行，请稍后重试。',
   },
   NUMBERS_UNAVAILABLE: {
     summary: '无法使用 Numbers', detail: '请在装有 Numbers 的 Mac 上重试。',
@@ -155,6 +167,10 @@ export const toolErrorCodesEn: typeof toolErrorCodesZh = {
     summary: 'This step did not run because the goal was not yet confirmed complete',
     detail: 'This step did not run because the goal was not yet confirmed complete.',
   },
+  ENV_BLOCKED_NOT_RUN: {
+    summary: 'This step did not run while waiting for access',
+    detail: 'Nothing was sent or changed before access was granted.',
+  },
   HELPER_CANNOT_ASK_USER: {
     summary: 'This helper cannot ask you directly',
     detail: 'Neo can ask you now, start a background helper whose question appears in “Waiting for you”, or ask after the helper reports.',
@@ -214,6 +230,14 @@ export const toolErrorCodesEn: typeof toolErrorCodesZh = {
   PR_UNCOMMITTED_CHANGES: {
     summary: 'There are uncommitted changes; cannot create a PR',
     detail: 'Commit these changes first, then create the PR.',
+  },
+  EXCEL_APP_UNAVAILABLE: {
+    summary: 'Neo cannot connect to Microsoft Excel.',
+    detail: 'Edit the workbook file directly, or let Neo work on screen.',
+  },
+  PYTHON_RUNTIME_INSTALLING: {
+    summary: 'Neo is preparing a component. This usually takes 1–3 minutes.',
+    detail: 'This step has not run yet. Try again shortly.',
   },
   NUMBERS_UNAVAILABLE: {
     summary: 'Numbers is unavailable', detail: 'Try again on a Mac with Numbers installed.',

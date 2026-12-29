@@ -214,7 +214,7 @@ class AgentLoop {
 | Tool required fields | 工具执行前检查 schema required 字段，缺字段时直接返回可被模型理解的 parse/required-field 反馈，让模型按 schema 重调，而不是进入 handler 后报模糊错误 | `src/host/tools/toolExecutor.ts` |
 | Tool result recovery | auto-loaded retry 和已恢复失败不参与“工具报错”判定；真实失败有复制错误和从此重试 action，复用 session fork 路径 | `src/renderer/utils/toolExecutionPresentation.ts` |
 | Bash result trust | Bash 长输出展示层保留头尾和最终进度帧；Bash metadata 里非 0 `exitCode` 会让 UI 标出“判定可能不可靠”，即使工具 result 被标成 success | `ToolCallDisplay/bashOutputPreview.ts`、`statusLabels.ts` |
-| Compaction stuck guard | auto-compaction 成功插入 summary block 后重新估算 raw tokens；若连续多次仍超过绝对 token 或 warning ratio 阈值，则暂停 `_autoCompactPaused`，并注入 `<context-window-too-small>` 提示模型收窄范围 | `src/host/agent/runtime/contextAssembly/compression.ts` |
+| Compaction stuck guard | auto-compaction 成功插入 summary block 后重新估算 raw tokens；若连续多次仍超过绝对 token 或 warning ratio 阈值，则不再付费摘要，只走免费的三级收缩（`CONTEXT_SHRINK_LEVELS`）。三级都压不到目标以下才暂停 `_autoCompactPaused`（持续到本次运行结束），注入一次 `<context-window-too-small>`，先说明已保留最近几轮再给建议，请求照常发出；provider 拒绝且重试级数用完才结束本轮 | `src/host/agent/runtime/contextAssembly/compression.ts`、`inferenceContextRecovery.ts` |
 | AutoCompressor runtime state | `AutoContextCompressor` 只保留压力配置、token threshold、compaction 统计和 wrap-up；测试覆盖这组仍被生产消费的状态接口 | `tests/unit/context/autoCompressor.test.ts` |
 
 边界：
@@ -623,7 +623,7 @@ GAP-009 的"落盘后截断"进一步升级为**可寻址归档 + 按需回水**
 
 **位置**: `src/host/context/compressionPipeline.ts`、`src/host/context/contextPressureController.ts`、`src/host/context/compactionService.ts`
 
-线上链路由三段组成。`ContextAssembly` 每轮先运行 `CompressionPipeline` 生成非破坏性的 API projection；若投影后的上下文仍达到 L5 压力线，只上报 `autocompact-needed`。`checkAndAutoCompress()` 再把这个信号、绝对 token 阈值和百分比 warning 交给 `ContextPressureController` 统一裁决，选择 checkpoint rebuild 或调用 `CompactionService` 生成并提交 handoff summary。
+线上链路由三段组成。`ContextAssembly` 每轮先运行 `CompressionPipeline` 生成非破坏性的 API projection；若投影后的上下文仍达到 L5 压力线，只上报 `autocompact-needed`。`checkAndAutoCompress()` 再把这个信号、绝对 token 阈值和百分比 warning 交给 `ContextPressureController` 统一裁决，选择 checkpoint rebuild 或调用 `CompactionService` 生成并提交 handoff summary。压完仍超目标时按 `CONTEXT_SHRINK_LEVELS` 逐级收紧：`compression.ts` 的 `stepShrinkLevels` 每压完一级重算 `postTokens`，降到目标以下即停，未达标才进下一级；provider 确认溢出走同一处判断，末级之后才暂停。
 
 | 层级 | 触发 | 当前行为 |
 |------|------|----------|
