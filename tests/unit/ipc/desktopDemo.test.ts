@@ -424,6 +424,72 @@ if (process.platform === 'darwin') {
     });
   });
 
+  const committedE2 = [{ ...initial, selection: 'E2' }, editE2, gridDetail, moveE3];
+  const detailButton = { AXRole: 'AXButton', AXIdentifier: '销售明细' };
+  const unreadableButton = { ...tabSummary.node, failure: 'AXIdentifier' };
+  const unresolved = { ...gridSummary, tabs: [detailButton, unreadableButton] };
+  const retry = { ...gridSummary, tabs: [detailButton, tabSummary.node] };
+  const stop = { op: 'stop', recordingId: 'fixture' };
+  const incomplete = { gaps: ['unknown-sheet'], steps: [expectedThree[0], expectedThree[2]] };
+
+  it.each([
+    ['shortcut', []],
+    ['tab', [{ ...tabSummary, node: unreadableButton }]],
+  ] as const)('preserves an unresolved %s switch through save and stop', (_, events) => {
+    const switched = [...committedE2, ...events, unresolved];
+    const saved = [...switched, panel, savedCopy];
+    expect(replay(saved)).toMatchObject({ state: 'recording', ...incomplete });
+    expect(replay([...saved, stop]).reply).toMatchObject({ state: 'stopped', ...incomplete });
+    expect(replay([...switched, stop]).reply).toMatchObject({ gaps: incomplete.gaps, steps: [expectedThree[0]] });
+    expect(replay([...switched, retry, retry, panel, savedCopy, stop]).reply)
+      .toMatchObject({ gaps: [], steps: expectedThree });
+  });
+
+  it('requires a matching retry and never uses the previous sheet for an unresolved grid', () => {
+    const switched = [...committedE2, unresolved];
+    expect(replay([...switched, gridDetail, panel, savedCopy, stop]).reply).toMatchObject(incomplete);
+    expect(replay([...switched, moveE2, editE2, gridDetail, moveE3, stop]).reply)
+      .toMatchObject({ gaps: expect.arrayContaining(incomplete.gaps), steps: [expectedThree[0]] });
+    expect(replay([...switched, panel, savedCopy, { op: 'discard', recordingId: 'fixture' }]).reply)
+      .toMatchObject({ gaps: [], steps: [] });
+  });
+
+  it('accepts a verified tab or keyboard switch despite unrelated unreadable buttons', () => {
+    const sibling = { AXRole: 'AXButton', failure: 'AXIdentifier' };
+    const verified = { ...retry, unreadableChild: sibling };
+    for (const events of [[tabSummary, unresolved], [verified], [unresolved, { event: 'AXValueChanged', node: sibling }, verified]]) {
+      expect(replay([...committedE2, ...events, panel, savedCopy, stop]).reply)
+        .toMatchObject({ gaps: [], steps: expectedThree });
+    }
+  });
+
+  it('blocks trial and enabling after an unresolved switch survives saving, reloading and editing', async () => {
+    const key = await start();
+    const recorded = replay([...committedE2, unresolved, panel, savedCopy, stop]);
+    expect(recorded.reply).toMatchObject(incomplete);
+    current = { ...recorded.reply!, recordingId: key.recordingId };
+    expect(await routes.desktopFinish({}, key)).toMatchObject(incomplete);
+    const input = { ...key, language: 'en' };
+    const { draft } = await routes.desktopSynthesize({}, input) as { draft: DemoDraft };
+    expect(draft.hasGaps).toBe(true);
+    draft.steps[0].value!.source = 'fixed';
+    const { draftId } = await routes.desktopSave({}, { ...input, draft }) as { draftId: string };
+    const context = { getUserBrowserLinks: () => { throw new Error('web invoked'); } };
+    const saved = { ...session, draftId };
+    const read = await demoRoutes.demoRead(context, saved);
+    const blocked = { trialReady: false, missing: [{ gaps: true }] };
+    expect(read.readiness).toEqual(blocked);
+    delete read.draft.hasGaps;
+    const edited = await demoRoutes.demoUpdate(context, { ...saved, draft: { ...read.draft, success: 'Check total' } });
+    expect(edited.readiness).toEqual(blocked);
+    expect(edited.draft.hasGaps).toBe(true);
+    const before = requests.length;
+    expect(await routes.desktopReplayTrial({}, { ...saved, values: [[], []], workbook: '季度销售.xlsx' }))
+      .toMatchObject({ passed: false, error: 'DEMO_NOT_READY' });
+    expect(requests.slice(before)).not.toContain('/v1/demo/open');
+    expect(await confirmSkillDraft(draftId)).toEqual({ success: false, error: 'DEMO_RECORDING_GAPS' });
+  });
+
   it('records cell, sheet and copy when focus starts outside the grid through beginObservation', () => {
     const result = replay([
       {

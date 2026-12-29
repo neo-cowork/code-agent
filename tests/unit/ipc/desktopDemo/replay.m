@@ -49,6 +49,7 @@ int main(void) {
         NSMutableDictionary *window = [@{@"AXRole":@"AXWindow", @"AXDocument":file,
             @"AXChildren":@[@{@"AXRole":@"AXButton",@"AXIdentifier":@"销售明细"},
                             @{@"AXRole":@"AXButton",@"AXIdentifier":@"汇总"}]} mutableCopy];
+        NSArray *tabs = window[@"AXChildren"];
         NSMutableDictionary *app = [@{@"AXFocusedWindow":window, @"AXWindows":@[window]} mutableCopy];
         [demo setValuesForKeysWithDictionary:@{@"window":window, @"file":file, @"app":app,
             @"steps":[NSMutableArray array], @"gaps":[NSMutableArray array],
@@ -78,11 +79,10 @@ int main(void) {
             app[@"failure"] = row[@"appFailure"];
             window[@"failure"] = row[@"fileFailure"];
             if ([row[@"resume"] boolValue]) [demo resetInput];
-            if (row[@"selection"] || row[@"grid"] || row[@"unreadableChild"]) {
+            if (row[@"selection"] || row[@"grid"] || row[@"unreadableChild"] || row[@"tabs"]) {
                 NSMutableArray *children = [NSMutableArray array];
                 if (row[@"unreadableChild"]) [children addObject:attachParent(row[@"unreadableChild"], window)];
-                [children addObject:window[@"AXChildren"][0]];
-                [children addObject:window[@"AXChildren"][1]];
+                [children addObjectsFromArray:row[@"tabs"] ?: tabs];
                 if (row[@"selection"]) {
                     [box setDictionary:@{@"AXRole":@"AXTextField", @"AXValue":row[@"selection"], @"AXParent":window}];
                     NSDictionary *combo = @{@"AXRole":@"AXComboBox", @"AXValue":row[@"selection"], @"AXChildren":@[box], @"AXParent":window};
