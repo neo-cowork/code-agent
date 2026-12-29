@@ -96,7 +96,7 @@ function formatGuidance(avoidTitles: readonly string[], otherRoles: readonly str
     '- It needs an owner from now on.',
     'First do what the user asked. Then say in one sentence why a dedicated role would help, and put this block at the very end of your final reply:',
     PROPOSALS_FENCE, `[${NEW_ROLE_EXAMPLE.en}]`, '```',
-    'The app turns the block into a card and the user decides. Do not mention the block, do not say a role was created, and do not create a role or schedule anything yourself. Write title, name, responsibilities and initialRoutine in the language the user writes in.',
+    'The app turns the block into a card and the user decides. Do not mention the block, do not say a role was created, and do not create one yourself. The initial routine already covers when the work happens, so do not also draft or set up a scheduled task for it. Write title, name, responsibilities and initialRoutine in the language the user writes in.',
     'Leave the block out for one-off requests and for work within your specialty.',
   ] : [
     '建议专人负责：以下几点都满足时，可以建议设立一名新角色。',
@@ -105,7 +105,7 @@ function formatGuidance(avoidTitles: readonly string[], otherRoles: readonly str
     '- 今后需要有人长期负责。',
     '先完成用户这次的要求，再用一句话说明为什么值得交给专人，并在最终回复的最末尾附上这一段：',
     PROPOSALS_FENCE, `[${NEW_ROLE_EXAMPLE.zh}]`, '```',
-    '应用会把这一段变成一张卡片，由用户决定。不要提到这一段，不要说角色已经创建，也不要自己创建角色或设置日程。title、name、responsibilities 和 initialRoutine 用用户所用的语言填写。',
+    '应用会把这一段变成一张卡片，由用户决定。不要提到这一段，不要说角色已经创建，也不要自己创建角色。初始例行工作已经包含时间安排，不要再为这类工作起草或设置定时任务。title、name、responsibilities 和 initialRoutine 用用户所用的语言填写。',
     '一次性的要求和你专长内的工作都不要附这一段。',
   ];
   if (otherRoles.length > 0) {
