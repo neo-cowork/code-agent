@@ -21,7 +21,7 @@
 // ============================================================================
 
 import { FOREIGN_SLOT_DENIAL_ZH } from '../../shared/i18n/foreignSlotDenial';
-import { lstatSync, readdirSync, realpathSync, statSync } from 'node:fs';
+import { existsSync, lstatSync, readdirSync, realpathSync, statSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { resolveBashWorkingDirectory, resolveToolWriteTargets, type ResolveToolWriteTargetsInput } from '../tools/writeTargets';
@@ -519,9 +519,11 @@ export function collectRoleMaterialProtection(configDir = getUserConfigDir()) {
   return { directories, files };
 }
 
+/** What no file tool may list or open: the materials, and the logs of commands that experts started. */
 export function collectRoleMaterialRoots(configDir = getUserConfigDir()): string[] {
   const { directories, files } = collectRoleMaterialProtection(configDir);
-  return [...directories, ...files];
+  const logs = path.join(configDir, ROLE_ASSETS.TASK_LOGS_DIR);
+  return [...directories, ...files, ...(existsSync(logs) ? [logs] : [])];
 }
 
 function materialRealPath(candidate: string): string {
@@ -536,6 +538,7 @@ function isRoleMaterialPath(candidate: string, configDir: string): boolean {
   const roots = [lexicalPath(configDir), canonicalize(configDir)];
   return [lexicalPath(candidate), materialRealPath(candidate)].some(value => roots.some(root => {
     const roles = path.join(root, ROLE_ASSETS.ROLES_DIR);
+    if (isSameOrChild(value, path.join(root, ROLE_ASSETS.TASK_LOGS_DIR))) return true;
     if (isSameOrChild(value, path.join(root, ROLE_ASSETS.TRASH_DIR_NAME))) {
       return collectRoleMaterialRoots(configDir).some(item => isSameOrChild(value, item) || isSameOrChild(value, materialRealPath(item)));
     }
@@ -638,14 +641,18 @@ function directoryWalk(command: string) {
 // including paths in redirections and commands that may later degrade on wrap.
 // Sandbox masks remain the enforcement mechanism for dynamically computed paths.
 export function targetsRoleMaterial(command: string, cwd: string, protectedPaths: string[]): boolean {
-  if (!protectedPaths.length) return false;
   const config = getUserConfigDir();
+  // The sandbox hides the logs of experts' commands like the database, so a search from above them stays allowed.
+  // Naming them is refused also where no sandbox runs.
+  const logs = path.join(config, ROLE_ASSETS.TASK_LOGS_DIR);
+  if (!protectedPaths.length && !existsSync(logs)) return false;
   const roots = uniqueStrings([...protectedPaths, ...protectedPaths.map(materialRealPath)]);
+  const named = uniqueStrings([...roots, logs, materialRealPath(logs)]);
   const { words, traversal, implicit, scanAll } = directoryWalk(command);
   const paths = new Set([...traversal, ...words, ...words.flatMap(word => word.split(/[\s"'=;<>|()]+/))]);
   const roleRoots = [path.join(config, ROLE_ASSETS.ROLES_DIR), path.join(materialRealPath(config), ROLE_ASSETS.ROLES_DIR)];
   const current = materialRealPath(cwd);
-  if (roots.some(root => isSameOrChild(current, root))) return true;
+  if (named.some(root => isSameOrChild(current, root))) return true;
   // A recursive search with no explicit path can start at the data directory.
   if (implicit && roots.some(root => isSameOrChild(root, current))) return true;
   for (const word of paths) {
@@ -654,7 +661,7 @@ export function targetsRoleMaterial(command: string, cwd: string, protectedPaths
       .replace(/^\$\{?CODE_AGENT_HOME\}?(?=\/|$)/, getHomeDir());
     const candidate = resolveCandidate(expanded, cwd, getHomeDir());
     const actual = materialRealPath(candidate);
-    if (roots.some(root => isSameOrChild(candidate, root) || isSameOrChild(actual, root))) return true;
+    if (named.some(root => isSameOrChild(candidate, root) || isSameOrChild(actual, root))) return true;
     // Passing a role directory to a recursive utility also targets the store.
     const recursive = scanAll || traversal.has(word);
     if ((recursive || roleRoots.some(root => isSameOrChild(actual, root)))
@@ -662,7 +669,7 @@ export function targetsRoleMaterial(command: string, cwd: string, protectedPaths
     if (globLiteralPrefix(expanded) === expanded) continue;
     // A glob can cross the root before its final component (roles/*/materials/*).
     for (let pattern = candidate; pattern !== path.dirname(pattern); pattern = path.dirname(pattern)) {
-      if (roots.some(root => path.matchesGlob(root, pattern))) return true;
+      if (named.some(root => path.matchesGlob(root, pattern))) return true;
       if (recursive && roleRoots.some(root => path.matchesGlob(root, pattern) || path.matchesGlob(path.dirname(root), pattern))) return true;
     }
   }

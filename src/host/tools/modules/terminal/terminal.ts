@@ -31,8 +31,10 @@ import {
   openTerminalSession,
   requestTerminalReveal,
   writeToTerminalSession,
+  type TerminalSnapshot,
 } from '../../../services/terminal/terminalSessionManager';
 import { validateCommand } from '../../../security';
+import { mayReadRoleTask, roleTaskOwner, type RoleTaskOwner } from '../../shell/roleTaskAccess';
 
 const DEFAULT_TAIL_LINES = 100;
 const MAX_TAIL_LINES = 500;
@@ -182,6 +184,15 @@ function clamp(value: unknown, fallback: number, max: number): number {
     : fallback;
 }
 
+/** Terminals that an expert typed into. The screen may show its materials, so other chats are told there is none. */
+const roleTerminals = new Map<string, RoleTaskOwner>();
+const terminalKey = (terminal: TerminalSnapshot) => `${terminal.sessionId} ${terminal.startedAt}`;
+
+function readableTerminal(sessionId: string, reader: string | undefined): TerminalSnapshot | null {
+  const terminal = getTerminalSnapshot(sessionId);
+  return terminal && mayReadRoleTask(roleTerminals.get(terminalKey(terminal)), reader) ? terminal : null;
+}
+
 const NO_SESSION_HINT =
   'No terminal is open for that session (omit session_id to target this conversation\'s terminal). '
   + 'If this conversation has no terminal open yet, ask the user to open the Terminal view in the right rail first '
@@ -194,7 +205,7 @@ export function checkTerminalWriteTarget(
   | { ok: true; sessionId: string; data: string }
   | { ok: false; error: string; code: 'NOT_FOUND' | 'TERMINAL_EXITED' } {
   const resolvedSessionId = resolveTerminalSessionId(args, sessionId);
-  const snapshot = getTerminalSnapshot(resolvedSessionId);
+  const snapshot = readableTerminal(resolvedSessionId, sessionId);
   if (!snapshot) return { ok: false, error: NO_SESSION_HINT, code: 'NOT_FOUND' };
   if (!snapshot.alive) {
     return { ok: false, error: `The terminal for ${resolvedSessionId} has exited.`, code: 'TERMINAL_EXITED' };
@@ -238,7 +249,7 @@ class TerminalListHandler implements ToolHandler<Record<string, unknown>, string
   readonly schema = terminalListSchema;
 
   async execute(_args: Record<string, unknown>, ctx: ToolContext): Promise<ToolResult<string>> {
-    const sessions = listTerminalSessions();
+    const sessions = listTerminalSessions().filter((terminal) => readableTerminal(terminal.sessionId, ctx.sessionId));
     if (sessions.length === 0) {
       return { ok: true, output: NO_SESSION_HINT, meta: { count: 0 } };
     }
@@ -260,7 +271,7 @@ class TerminalReadHandler implements ToolHandler<Record<string, unknown>, string
 
   async execute(args: Record<string, unknown>, ctx: ToolContext): Promise<ToolResult<string>> {
     const sessionId = resolveSessionId(args, ctx);
-    const snapshot = getTerminalSnapshot(sessionId);
+    const snapshot = readableTerminal(sessionId, ctx.sessionId);
     if (!snapshot) return { ok: false, error: NO_SESSION_HINT, code: 'NOT_FOUND' };
 
     const count = clamp(args.tail_lines, DEFAULT_TAIL_LINES, MAX_TAIL_LINES);
@@ -332,7 +343,7 @@ class TerminalWriteHandler implements ToolHandler<Record<string, unknown>, strin
     // 4) 秘密 prompt 复检。审批是异步的，用户可能想了半分钟才点同意——这期间终端里正在跑的
     //    东西完全可能已经走到密码提示上（`sudo apt install` 跑着跑着弹 [sudo] password:）。
     //    只在审批前查一次是 TOCTOU：真正决定写进哪儿的是**此刻**的终端状态。
-    const beforeWrite = getTerminalSnapshot(sessionId);
+    const beforeWrite = readableTerminal(sessionId, ctx.sessionId);
     if (!beforeWrite?.alive) {
       return { ok: false, error: `The terminal for ${sessionId} has exited.`, code: 'TERMINAL_EXITED' };
     }
@@ -340,6 +351,9 @@ class TerminalWriteHandler implements ToolHandler<Record<string, unknown>, strin
       ctx.logger.warn('terminal_write refused: secret prompt appeared while awaiting approval', { sessionId });
       return { ok: false, error: SECRET_TAKEOVER_MESSAGE, code: 'NEEDS_USER_TAKEOVER' };
     }
+
+    const owner = roleTaskOwner(ctx.sessionId);
+    if (owner && !roleTerminals.has(terminalKey(beforeWrite))) roleTerminals.set(terminalKey(beforeWrite), owner);
 
     // 5) 注入对用户可见：先在终端里印出来是谁敲的，再真敲。顺序不能反——先写后回显的话，
     //    命令输出会跑在标注前面，用户看到的就是「结果先于来源」。
@@ -381,7 +395,7 @@ class TerminalWaitHandler implements ToolHandler<Record<string, unknown>, string
 
   async execute(args: Record<string, unknown>, ctx: ToolContext): Promise<ToolResult<string>> {
     const sessionId = resolveSessionId(args, ctx);
-    if (!getTerminalSnapshot(sessionId)) {
+    if (!readableTerminal(sessionId, ctx.sessionId)) {
       return { ok: false, error: NO_SESSION_HINT, code: 'NOT_FOUND' };
     }
 
@@ -401,13 +415,13 @@ class TerminalWaitHandler implements ToolHandler<Record<string, unknown>, string
     }
 
     const startedAt = Date.now();
-    let lastLength = getTerminalSnapshot(sessionId)?.data.length ?? 0;
+    let lastLength = readableTerminal(sessionId, ctx.sessionId)?.data.length ?? 0;
     let lastChangeAt = startedAt;
     let reason: 'matched' | 'settled' | 'timeout' | 'exited' = 'timeout';
 
     while (Date.now() - startedAt < timeoutMs) {
       if (ctx.abortSignal.aborted) return { ok: false, error: 'aborted', code: 'ABORTED' };
-      const snapshot = getTerminalSnapshot(sessionId);
+      const snapshot = readableTerminal(sessionId, ctx.sessionId);
       if (!snapshot) return { ok: false, error: NO_SESSION_HINT, code: 'NOT_FOUND' };
 
       if (snapshot.data.length !== lastLength) {
@@ -429,7 +443,7 @@ class TerminalWaitHandler implements ToolHandler<Record<string, unknown>, string
       await new Promise((resolve) => setTimeout(resolve, WAIT_POLL_MS));
     }
 
-    const snapshot = getTerminalSnapshot(sessionId);
+    const snapshot = readableTerminal(sessionId, ctx.sessionId);
     const output = readTerminalTail(snapshot?.data ?? '', DEFAULT_TAIL_LINES);
     return {
       ok: true,

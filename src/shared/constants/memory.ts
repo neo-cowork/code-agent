@@ -204,6 +204,8 @@ export const ROLE_ASSETS = {
   /** 角色资产根目录名（相对 getUserConfigDir()）：~/.code-agent/roles/ */
   ROLES_DIR: 'roles',
   MATERIALS_SUBDIR: 'materials',
+  /** 专家启动的后台命令与终端会话日志目录（相对 getUserConfigDir()）：可能含资料原文，文件工具与命令都打不开 */
+  TASK_LOGS_DIR: 'role-task-logs',
   /** 项目记忆根目录名（相对 getUserConfigDir()）：~/.code-agent/projects/（P0-2 项目空间落地前的过渡 key） */
   PROJECTS_DIR: 'projects',
   /** 角色/项目记忆正文子目录名 */

@@ -15,12 +15,8 @@ import type {
   ToolResult,
 } from '../../../protocol/tools';
 import { killShellSchema as schema } from './killShell.schema';
-import {
-  killBackgroundTask,
-  isTaskId,
-  getAllBackgroundTasks,
-  getBackgroundTask,
-} from '../../shell/backgroundTasks';
+import { killBackgroundTask, getBackgroundTask } from '../../shell/backgroundTasks';
+import { isReadableTask, readableTasks } from './readableTasks';
 
 class KillShellHandler implements ToolHandler<Record<string, unknown>, string> {
   readonly schema = schema;
@@ -47,8 +43,8 @@ class KillShellHandler implements ToolHandler<Record<string, unknown>, string> {
 
     onProgress?.({ stage: 'starting', detail: `kill ${taskId}` });
 
-    if (!isTaskId(taskId)) {
-      const tasks = getAllBackgroundTasks();
+    if (!isReadableTask(taskId, ctx)) {
+      const tasks = readableTasks(ctx);
       const runningTasks = tasks.filter((t) => t.status === 'running');
 
       if (runningTasks.length === 0) {

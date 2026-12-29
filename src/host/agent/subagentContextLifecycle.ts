@@ -13,7 +13,7 @@ export async function withPersistedSubagentLifecycle(
 ): Promise<SubagentResult> {
   const { context, config, prompt } = request;
   // The start is recorded below before anything waits, because a task list may be read right after a helper starts.
-  const run = async () => withRoleText({ byRole: Boolean(await resolvePersistentRoleId(config.roleId)) }, execute);
+  const run = async () => withRoleText({ byRole: await resolvePersistentRoleId(config.roleId) }, execute);
   // agentId may identify the caller of a nested tool, not this execution.
   const agentId = context.executionAgentId || context.spawnGuardId;
   if (context.suppressContextPublishing || !context.sessionId || !agentId) return run();

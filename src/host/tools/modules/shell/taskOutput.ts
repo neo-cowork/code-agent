@@ -16,12 +16,8 @@ import type {
 import { createFileArtifact, createVirtualArtifact } from '../../artifacts/artifactMeta';
 import { commandReportedFileArtifacts } from '../../artifacts/commandProducedFiles';
 import { taskOutputSchema as schema } from './taskOutput.schema';
-import {
-  getTaskOutput,
-  getAllBackgroundTasks,
-  isTaskId,
-  getBackgroundTask,
-} from '../../shell/backgroundTasks';
+import { getTaskOutput, getBackgroundTask } from '../../shell/backgroundTasks';
+import { isReadableTask, readableTasks } from './readableTasks';
 import { diagnoseSandboxDenial } from '../../shell/sandboxFailureDiagnostics';
 import { getBackgroundTaskUiLanguage } from '../../../config/backgroundTaskLocale';
 import { isLikelyUnansweredMacOsAutomationPrompt } from '../../../task/macosAutomationPrompt';
@@ -54,7 +50,7 @@ class TaskOutputHandler implements ToolHandler<Record<string, unknown>, string> 
 
     // No task_id → list all tasks
     if (!taskId) {
-      const tasks = getAllBackgroundTasks();
+      const tasks = readableTasks(ctx);
 
       if (tasks.length === 0) {
         const output = 'No background tasks found.';
@@ -92,7 +88,7 @@ class TaskOutputHandler implements ToolHandler<Record<string, unknown>, string> 
         if (task.exitCode !== undefined) {
           lines.push(`   Exit code: ${task.exitCode}`);
         }
-        lines.push(`   Output file: ${task.outputFile}`);
+        if (!task.roleOwner) lines.push(`   Output file: ${task.outputFile}`);
         lines.push('');
       }
       const output = lines.join('\n');
@@ -120,8 +116,8 @@ class TaskOutputHandler implements ToolHandler<Record<string, unknown>, string> 
     }
 
     // Check task exists
-    if (!isTaskId(taskId)) {
-      const tasks = getAllBackgroundTasks();
+    if (!isReadableTask(taskId, ctx)) {
+      const tasks = readableTasks(ctx);
       if (tasks.length === 0) {
         return {
           ok: false,
@@ -155,7 +151,7 @@ class TaskOutputHandler implements ToolHandler<Record<string, unknown>, string> 
     }
     if (task) {
       lines.push(`Command: ${task.command}`);
-      lines.push(`Output file: ${task.outputFile}`);
+      if (!task.roleOwner) lines.push(`Output file: ${task.outputFile}`);
     }
     lines.push('');
     lines.push('--- Output ---');

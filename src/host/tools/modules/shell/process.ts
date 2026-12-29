@@ -24,13 +24,7 @@ import { commandReportedFileArtifacts } from '../../artifacts/commandProducedFil
 import { processSchema as schema } from './process.schema';
 import { decodePtyInput } from './ptyInput';
 import { resolveForegroundTimeoutTier, resolveShortTierWait, grantShortTierWait, settleShortTierWait } from '../../shell/foregroundTier';
-import {
-  getAllBackgroundTasks,
-  getBackgroundTask,
-  getTaskOutput,
-  killBackgroundTask,
-  isTaskId,
-} from '../../shell/backgroundTasks';
+import { getBackgroundTask, getTaskOutput, killBackgroundTask } from '../../shell/backgroundTasks';
 import { formatDuration } from '../../../../shared/utils/format';
 import {
   getAllPtySessions,
@@ -40,8 +34,8 @@ import {
   writeToPtySession,
   submitToPtySession,
   killPtySession,
-  isPtySessionId,
 } from '../../shell/ptyExecutor';
+import { isReadablePtySession, isReadableTask, readablePtySessions, readableTasks } from './readableTasks';
 import { diagnoseSandboxDenial } from '../../shell/sandboxFailureDiagnostics';
 import { getBackgroundTaskUiLanguage } from '../../../config/backgroundTaskLocale';
 import { isLikelyUnansweredMacOsAutomationPrompt } from '../../../task/macosAutomationPrompt';
@@ -152,8 +146,8 @@ function appendBackgroundFailureHints(
 
 function handleList(args: Record<string, unknown>, ctx: ToolContext): ToolResult<string> {
   const filter = (args.filter as string | undefined) ?? 'all';
-  const backgroundTasks = getAllBackgroundTasks();
-  const ptySessions = getAllPtySessions();
+  const backgroundTasks = readableTasks(ctx);
+  const ptySessions = readablePtySessions(ctx);
 
   const allProcesses = [
     ...backgroundTasks.map((t) => ({
@@ -254,7 +248,7 @@ async function handlePoll(args: Record<string, unknown>, ctx: ToolContext): Prom
     return { ok: false, error: 'session_id is required for poll action', code: 'INVALID_ARGS' };
   }
 
-  if (isPtySessionId(sessionId)) {
+  if (isReadablePtySession(sessionId, ctx)) {
     if (block) {
       const output = await getPtySessionOutput(sessionId, true, timeout);
       if (!output) {
@@ -311,7 +305,7 @@ async function handlePoll(args: Record<string, unknown>, ctx: ToolContext): Prom
     };
   }
 
-  if (isTaskId(sessionId)) {
+  if (isReadableTask(sessionId, ctx)) {
     const budget = meterTaskWait(ctx.sessionId, sessionId, block, timeout);
     if (budget.refusal) return { ok: false, error: budget.refusal, code: 'INVALID_ARGS' };
     const waitStart = Date.now();
@@ -365,8 +359,9 @@ async function handleLog(args: Record<string, unknown>, ctx: ToolContext): Promi
   }
 
   // Try PTY session first
-  const ptyResult = getPtySessionLog(sessionId, tail);
-  if (ptyResult.success) {
+  const isTask = isReadableTask(sessionId, ctx);
+  const ptyResult = isTask ? undefined : getPtySessionLog(sessionId, tail, ctx.sessionId);
+  if (ptyResult?.success) {
     const log = ptyResult.log ?? '';
     const pty = getAllPtySessions().find((session) => session.sessionId === sessionId);
     const baseOutput = `Log for PTY session ${sessionId}:\n\n${log}`;
@@ -391,7 +386,7 @@ async function handleLog(args: Record<string, unknown>, ctx: ToolContext): Promi
   }
 
   // Try background task
-  const taskOutput = await getTaskOutput(sessionId, false);
+  const taskOutput = isTask ? await getTaskOutput(sessionId, false) : null;
   if (taskOutput) {
     let log = taskOutput.output;
     if (tail && tail > 0) {
@@ -440,7 +435,7 @@ function handleWrite(args: Record<string, unknown>, ctx: ToolContext): ToolResul
     return { ok: false, error: 'session_id and data are required for write action', code: 'INVALID_ARGS' };
   }
 
-  if (!isPtySessionId(sessionId)) {
+  if (!isReadablePtySession(sessionId, ctx)) {
     return {
       ok: false,
       error: `Not a PTY session: ${sessionId}. Use this action only with PTY sessions.`,
@@ -480,7 +475,7 @@ function handleSubmit(args: Record<string, unknown>, ctx: ToolContext): ToolResu
     return { ok: false, error: 'session_id and input are required for submit action', code: 'INVALID_ARGS' };
   }
 
-  if (!isPtySessionId(sessionId)) {
+  if (!isReadablePtySession(sessionId, ctx)) {
     return {
       ok: false,
       error: `Not a PTY session: ${sessionId}. Use this action only with PTY sessions.`,
@@ -517,7 +512,7 @@ async function handleKill(args: Record<string, unknown>, ctx: ToolContext): Prom
   }
 
   // Try PTY session first
-  if (isPtySessionId(id)) {
+  if (isReadablePtySession(id, ctx)) {
     const result = await killPtySession(id);
     if (!result.success) {
       return { ok: false, error: result.error ?? 'kill pty failed', code: 'KILL_FAILED' };
@@ -537,7 +532,7 @@ async function handleKill(args: Record<string, unknown>, ctx: ToolContext): Prom
     };
   }
 
-  if (isTaskId(id)) {
+  if (isReadableTask(id, ctx)) {
     const result = await killBackgroundTask(id);
     if (!result.success) {
       return { ok: false, error: result.error ?? 'kill task failed', code: 'KILL_FAILED' };
@@ -569,7 +564,7 @@ async function handleOutput(args: Record<string, unknown>, ctx: ToolContext): Pr
 
   if (!id) {
     // No id → list all tasks（沿用 task_output 的 list 行为）
-    const tasks = getAllBackgroundTasks();
+    const tasks = readableTasks(ctx);
     if (tasks.length === 0) {
       const output = 'No background tasks found.';
       return {
@@ -618,7 +613,7 @@ async function handleOutput(args: Record<string, unknown>, ctx: ToolContext): Pr
     };
   }
 
-  if (!isTaskId(id)) {
+  if (!isReadableTask(id, ctx)) {
     return { ok: false, error: `Task ${id} not found.`, code: 'NOT_FOUND' };
   }
 

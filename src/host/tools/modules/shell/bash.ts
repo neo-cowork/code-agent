@@ -20,6 +20,7 @@ import { sandboxDeniedWritePathAfterApprovedRm } from '../../shell/approvedRmPri
 import { HostReasonCode, createHostReason } from '../../../../shared/contract/permission';
 import { resolveBackgroundTaskName, startBackgroundTask } from '../../shell/backgroundTasks';
 import { handoverTimedOutCommand } from '../../shell/timeoutHandover';
+import { outputFileLine } from '../../shell/roleTaskAccess';
 import { checkNoWaitCommand, clampToShortTier, exceededShortTierMessage, resolveForegroundTimeoutTier } from '../../shell/foregroundTier';
 import { runForegroundCommand } from './foregroundCommand';
 import { createPtySession, getPtySessionOutput } from '../../shell/ptyExecutor';
@@ -640,8 +641,7 @@ class BashHandler implements ToolHandler<Record<string, unknown>, string> {
 
 <session-id>${result.sessionId}</session-id>
 <session-type>pty</session-type>
-<output-file>${result.outputFile}</output-file>
-<status>running</status>
+${outputFileLine(result.outputFile)}<status>running</status>
 <terminal-size>${cols}x${rows}</terminal-size>
 <summary>PTY session for "${normalizedCommand.substring(0, 50)}${normalizedCommand.length > 50 ? '...' : ''}" started.</summary>
 
@@ -735,8 +735,7 @@ Use process_kill to terminate the session.`;
 
 <task-id>${result.taskId}</task-id>
 <task-type>bash</task-type>
-<output-file>${result.outputFile}</output-file>
-<status>running</status>
+${outputFileLine(result.outputFile)}<status>running</status>
 <summary>Command "${normalizedCommand.substring(0, 50)}${normalizedCommand.length > 50 ? '...' : ''}" started in background.</summary>
 
 Use Process tool with action="output", task_id="${result.taskId}" to check status and retrieve output.

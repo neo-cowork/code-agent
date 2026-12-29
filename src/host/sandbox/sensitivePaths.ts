@@ -2,6 +2,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { CONFIG_DIR_NEW } from '../../shared/constants/configDir';
+import { ROLE_ASSETS } from '../../shared/constants/memory';
 import { ESCALATE_DIR_FORBIDDEN_WALK, TASK_OUTPUT_RECORD_FILE } from '../../shared/constants/sandbox';
 import { MAX_DEV_SLOT, devSlotDataDirName } from '../../shared/devSlot';
 import { createLogger } from '../services/infra/logger';
@@ -107,6 +108,7 @@ export function getSensitiveSandboxPaths(
     for (const fileName of [...DATA_DIR_SECRET_FILES, ...existingDatabaseCopies(dataDir)]) {
       entries.push({ kind: 'file', path: path.join(dataDir, fileName) });
     }
+    entries.push({ kind: 'directory', path: path.join(dataDir, ROLE_ASSETS.TASK_LOGS_DIR) });
   }
 
   return dedupeSensitivePaths(entries);

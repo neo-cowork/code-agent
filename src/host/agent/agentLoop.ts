@@ -485,7 +485,7 @@ export class AgentLoop {
       this.beginComboTurn(displayPrompt ?? userMessage);
       if (this.ctx.goalMode) await this.goalNotices.open(userMessage, displayPrompt);
       const { runTraceContext, persistentRoleId } = this.ctx;
-      await withRoleText({ byRole: Boolean(persistentRoleId) }, async () => {
+      await withRoleText({ byRole: persistentRoleId }, async () => {
         const run = () => this.conversationRuntime.run(effectiveUserMessage, displayPrompt);
         try {
           await (runTraceContext ? withRunTraceContext(runTraceContext, run) : run());

@@ -724,7 +724,7 @@ export class ToolExecutor {
     options: ExecuteOptions
   ): Promise<ToolExecutionResult> {
     // Ordinary helpers such as explore have a role name too. Only an expert's words are private.
-    const byRole = Boolean(options.agentRole && await resolvePersistentRoleId(options.agentRole));
+    const byRole = await resolvePersistentRoleId(options.agentRole);
     const work = { byRole, cwd: this.executionCwd };
     const invoke = () => withRoleText(work, async (): Promise<ToolExecutionResult> => {
       const result = await trackConnectorAccess(toolName, this.runContext?.sessionId ?? options.sessionId,

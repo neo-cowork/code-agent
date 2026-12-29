@@ -12,7 +12,8 @@ import { getUserConfigDir } from '../../config/configPaths';
 import { BASH } from '../../../shared/constants';
 import { quote } from 'shell-quote';
 import { getLiteralCopyMoveOperands, parseShellCommand } from '../../security/commandParse';
-import { carriesRoleText, omittedRoleText } from '../../security/roleTextScope';
+import { omittedRoleText } from '../../security/roleTextScope';
+import { createRoleTaskLog, roleTaskOwner, type RoleTaskOwner } from './roleTaskAccess';
 import { getBackgroundTaskUiLanguage } from '../../config/backgroundTaskLocale';
 import type { HostUiLocale } from '../../config/hostUiLocale';
 import {
@@ -49,8 +50,8 @@ export interface TaskState {
   maxRuntime: number;
   outputSize: number;
   command: string;
-  /** The command as the shared recovery file may hold it. */
-  sharedCommand: string;
+  /** Set when an expert started it: who may read the command and its output. */
+  roleOwner?: RoleTaskOwner;
   displayCommand?: string;
   displayName?: string;
   exitCode?: number;
@@ -75,6 +76,7 @@ export interface TaskInfo {
   taskId: string;
   status: 'running' | 'completed' | 'failed';
   command: string;
+  roleOwner?: RoleTaskOwner;
   displayCommand?: string;
   displayName?: string;
   cwd: string;
@@ -203,6 +205,7 @@ function toTaskInfo(task: TaskState): TaskInfo {
     taskId: task.taskId,
     status: task.status,
     command: task.command,
+    ...(task.roleOwner ? { roleOwner: task.roleOwner } : {}),
     displayCommand: task.displayCommand,
     displayName: task.displayName,
     cwd: task.cwd,
@@ -278,7 +281,8 @@ function registerBackgroundTaskProcess(
   if (!capacity.success) return capacity;
 
   const taskId = uuidv4();
-  const outputFile = getTaskOutputPath(taskId);
+  const roleOwner = roleTaskOwner(options.sessionId);
+  const outputFile = roleOwner ? createRoleTaskLog(taskId, roleOwner) : getTaskOutputPath(taskId);
   const outputStream = fs.createWriteStream(outputFile, { flags: 'w' });
   const ownerAgentId = normalizeOwnerAgentId(options.ownerAgentId);
   const taskState: TaskState = {
@@ -292,7 +296,7 @@ function registerBackgroundTaskProcess(
     maxRuntime: Math.min(maxRuntime, BASH.BACKGROUND_MAX_RUNTIME),
     outputSize: 0,
     command,
-    sharedCommand: carriesRoleText() ? omittedRoleText(command) : command,
+    ...(roleOwner ? { roleOwner } : {}),
     displayCommand: options.displayCommand,
     displayName: options.displayName,
     lastReadPosition: 0,
@@ -670,7 +674,7 @@ export function persistRunningTasks(): void {
     if (task.status === 'running') {
       tasks.push({
         taskId: task.taskId,
-        command: task.sharedCommand,
+        command: task.roleOwner ? omittedRoleText(task.command) : task.command,
         cwd: task.cwd,
         startTime: task.startTime,
         outputFile: task.outputFile,

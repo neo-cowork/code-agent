@@ -9,6 +9,7 @@ import * as path from 'path';
 import { v4 as uuidv4 } from 'uuid';
 import { getUserConfigDir } from '../../config/configPaths';
 import { BASH } from '../../../shared/constants';
+import { createRoleTaskLog, findRoleTaskLog, mayReadRoleTask, roleTaskOwner, type RoleTaskOwner } from './roleTaskAccess';
 import { killProcessTree, resolveWindowsShell, WINDOWS_SHELL_ENCODING_PRELUDE, type KillableChild } from './platformShell';
 
 // ============================================================================
@@ -41,6 +42,8 @@ interface PtySessionState {
   timeout?: NodeJS.Timeout;
   cwd: string;
   ownerSessionId?: string;
+  /** Set when an expert started it: who may read the command and its output. */
+  roleOwner?: RoleTaskOwner;
   toolCallId?: string;
   cols: number;
   rows: number;
@@ -66,6 +69,7 @@ export interface PtySessionInfo {
   args: string[];
   cwd: string;
   ownerSessionId?: string;
+  roleOwner?: RoleTaskOwner;
   toolCallId?: string;
   startTime: number;
   endTime?: number;
@@ -129,6 +133,7 @@ function toPtySessionInfo(session: PtySessionState): PtySessionInfo {
     args: session.args,
     cwd: session.cwd,
     ownerSessionId: session.ownerSessionId,
+    ...(session.roleOwner ? { roleOwner: session.roleOwner } : {}),
     toolCallId: session.toolCallId,
     startTime: session.startTime,
     endTime: session.endTime,
@@ -207,7 +212,8 @@ export function createPtySession(options: {
   }
 
   const sessionId = uuidv4();
-  const outputFile = getPtyOutputPath(sessionId);
+  const roleOwner = roleTaskOwner(options.sessionId);
+  const outputFile = roleOwner ? createRoleTaskLog(sessionId, roleOwner) : getPtyOutputPath(sessionId);
 
   const {
     command,
@@ -262,6 +268,7 @@ export function createPtySession(options: {
       lastReadPosition: 0,
       cwd,
       ownerSessionId: options.sessionId,
+      ...(roleOwner ? { roleOwner } : {}),
       toolCallId: options.toolCallId,
       cols,
       rows,
@@ -512,17 +519,21 @@ export function pollPtySession(sessionId: string): {
 }
 
 /**
- * Get PTY session log from file
+ * Get PTY session log from file, for the chat that asks
  */
-export function getPtySessionLog(sessionId: string, tail?: number): {
+export function getPtySessionLog(sessionId: string, tail: number | undefined, readerSessionId: string | undefined): {
   success: boolean;
   log?: string;
   error?: string;
 } {
   const session = ptySessions.get(sessionId);
+  // The ID becomes a file name below, so it must not lead to another folder.
+  if (sessionId !== path.basename(sessionId) || (session && !mayReadRoleTask(session.roleOwner, readerSessionId))) {
+    return { success: false, error: `No PTY session found with ID: ${sessionId}` };
+  }
   if (!session) {
     // Try to read from file directly if session was cleaned up
-    const logPath = getPtyOutputPath(sessionId);
+    const logPath = findRoleTaskLog(sessionId, readerSessionId) ?? getPtyOutputPath(sessionId);
     if (fs.existsSync(logPath)) {
       try {
         const content = fs.readFileSync(logPath, 'utf-8');

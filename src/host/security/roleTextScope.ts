@@ -11,6 +11,8 @@ import path from 'node:path';
  */
 interface RoleTextScope {
   carriesRoleText: boolean;
+  /** The expert at work. True when a saved conversation shows that it was one, but not which. */
+  role?: string | true;
   /** Where the relative paths of the current call start. */
   cwd?: string;
   outer?: RoleTextScope;
@@ -19,10 +21,11 @@ interface RoleTextScope {
 const scopes = new AsyncLocalStorage<RoleTextScope>();
 
 /** Everything started inside a role's work also counts as that role's. */
-export function withRoleText<T>(work: { byRole: boolean; cwd?: string }, run: () => T): T {
+export function withRoleText<T>(work: { byRole: string | boolean | undefined; cwd?: string }, run: () => T): T {
   const outer = scopes.getStore();
   return scopes.run({
-    carriesRoleText: work.byRole || outer?.carriesRoleText === true, cwd: work.cwd ?? outer?.cwd, outer,
+    carriesRoleText: Boolean(work.byRole) || outer?.carriesRoleText === true, role: work.byRole || outer?.role,
+    cwd: work.cwd ?? outer?.cwd, outer,
   }, run);
 }
 
@@ -39,6 +42,11 @@ export function inThisRoleText<A extends unknown[]>(handle: (...args: A) => void
 
 export function carriesRoleText(): boolean {
   return scopes.getStore()?.carriesRoleText === true;
+}
+
+/** The expert whose work this is. An ordinary chat has none, even after it received an expert's text. */
+export function roleAtWork(): string | true | undefined {
+  return scopes.getStore()?.role;
 }
 
 export function omittedRoleText(value: string, kept = ''): string {
