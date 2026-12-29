@@ -1106,3 +1106,104 @@ describe('recordCronAutomationExecution — urgencyCriteria 安静轮仍进待�
     });
   });
 });
+
+describe('recordCronAutomationExecution — cloud permission-denied source chat notice', () => {
+  const cloudExec = (over: Partial<CronJobExecution> = {}): CronJobExecution => ({
+    id: 'cloud-exec-1',
+    jobId: 'job-cloud',
+    runsOn: 'cloud',
+    status: 'completed',
+    scheduledAt: 0,
+    completedAt: 1234,
+    retryAttempt: 0,
+    ...over,
+  });
+
+  it.each([
+    [
+      'zh',
+      '自动化未完成：每日交接摘要',
+      '有操作没有获批准（你当时拒绝了它），云端没有执行这一步。',
+      '自动化已完成',
+    ],
+    [
+      'en',
+      'Automation incomplete: 每日交接摘要',
+      'An action was not approved (you declined it), so it did not run in the cloud.',
+      'Automation completed',
+    ],
+  ] as const)('posts incomplete heading and cloud denial sentence instead of completed (%s)', async (locale, heading, sentence, forbidden) => {
+    const localeSpy = vi.spyOn(hostUiLocale, 'getHostUiLocale').mockReturnValue(locale);
+    try {
+      const automationService = new SessionAutomationService();
+      service.upsert.mockImplementation(automationService.upsert.bind(automationService));
+      service.getBySourceRef.mockImplementation(automationService.getBySourceRef.bind(automationService));
+      service.recordEvent.mockImplementation(automationService.recordEvent.bind(automationService));
+      dbState.db?.prepare(`
+        INSERT INTO sessions (id, title, model_provider, model_name, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?)
+      `).run('source', 'Source', 'test', 'test', 1, 1);
+
+      await recordCronAutomationExecution(
+        def({
+          id: 'job-cloud',
+          name: '每日交接摘要',
+          runsOn: 'cloud',
+          metadata: { sourceSessionId: 'source' },
+          action: { type: 'agent', agentType: 'default', prompt: 'Summarize handoff' },
+        }),
+        cloudExec({
+          result: {
+            summary: 'Command was user-denied.',
+            permissionDenied: {
+              count: 1,
+              steps: [{ tool: 'Bash', summary: 'Bash', reason: 'user' }],
+            },
+          },
+        }),
+        identityRuntime,
+      );
+
+      const content = sessionMessages.addMessageToSession.mock.calls[0]?.[1].content as string;
+      expect(content).toContain(`${heading}\n${sentence}`);
+      expect(content).not.toContain(forbidden);
+      expect(service.recordEvent.mock.calls[0]?.[0]).toMatchObject({
+        heading,
+        summary: sentence,
+      });
+    } finally {
+      localeSpy.mockRestore();
+    }
+  });
+
+  it('keeps a normal cloud run notice unchanged', async () => {
+    const automationService = new SessionAutomationService();
+    service.upsert.mockImplementation(automationService.upsert.bind(automationService));
+    service.getBySourceRef.mockImplementation(automationService.getBySourceRef.bind(automationService));
+    service.recordEvent.mockImplementation(automationService.recordEvent.bind(automationService));
+    dbState.db?.prepare(`
+      INSERT INTO sessions (id, title, model_provider, model_name, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?)
+    `).run('source', 'Source', 'test', 'test', 1, 1);
+
+    await recordCronAutomationExecution(
+      def({
+        id: 'job-cloud',
+        name: '每日交接摘要',
+        runsOn: 'cloud',
+        metadata: { sourceSessionId: 'source' },
+        action: { type: 'agent', agentType: 'default', prompt: 'Summarize handoff' },
+      }),
+      cloudExec({
+        id: 'cloud-exec-normal',
+        result: { summary: 'All items summarized.' },
+      }),
+      identityRuntime,
+    );
+
+    const content = sessionMessages.addMessageToSession.mock.calls[0]?.[1].content as string;
+    expect(content).toContain('每日交接摘要');
+    expect(content).toContain('定时任务已完成');
+    expect(service.recordEvent.mock.calls[0]?.[0].heading).toBeUndefined();
+  });
+});

@@ -171,4 +171,62 @@ describe('getStats 执行统计读 DB 权威窗（N-FIX-CRON-STATS-SUCCESS-RATE-
     // 统计与内存脱钩：内存 1 条，DB 窗口 3 条，成功率仍按 DB 算。
     expect(service.getStats().totalExecutions).toBe(3);
   });
+
+  it('excludes a permission-denied cloud run from outcomeSuccessRate while counting normal cloud runs', async () => {
+    await saveCronJob({
+      ...localJob(),
+      id: 'job-cloud-stats',
+      runsOn: 'cloud',
+      action: { type: 'agent', agentType: 'default', prompt: 'daily handoff' },
+    });
+    await saveCronExecution({
+      ...execution('cloud-ok', 'completed', NOW),
+      jobId: 'job-cloud-stats',
+      runsOn: 'cloud',
+      result: { summary: 'Completed normally.' },
+    });
+    await saveCronExecution({
+      ...execution('cloud-denied', 'completed', NOW - DAY),
+      jobId: 'job-cloud-stats',
+      runsOn: 'cloud',
+      result: {
+        summary: 'Command was user-denied.',
+        permissionDenied: {
+          count: 1,
+          steps: [{ tool: 'Bash', summary: 'Bash', reason: 'user' }],
+        },
+      },
+    });
+
+    expect(new CronService().getStats()).toMatchObject({
+      totalExecutions: 2,
+      successfulExecutions: 2,
+      jobsByStatus: { completed: 2 },
+      successRate: 100,
+      outcomeSuccessRate: 50,
+    });
+  });
+
+  it('keeps normal cloud runs counted in outcomeSuccessRate', async () => {
+    await saveCronJob({
+      ...localJob(),
+      id: 'job-cloud-normal',
+      runsOn: 'cloud',
+      action: { type: 'agent', agentType: 'default', prompt: 'daily handoff' },
+    });
+    await saveCronExecution({
+      ...execution('cloud-ok-1', 'completed', NOW),
+      jobId: 'job-cloud-normal',
+      runsOn: 'cloud',
+      result: { summary: 'Completed normally.' },
+    });
+
+    expect(new CronService().getStats()).toMatchObject({
+      totalExecutions: 1,
+      successfulExecutions: 1,
+      jobsByStatus: { completed: 1 },
+      successRate: 100,
+      outcomeSuccessRate: 100,
+    });
+  });
 });

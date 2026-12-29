@@ -75,6 +75,7 @@ describe('cloud cron approval over HTTP SSE', () => {
   let fixture: Awaited<ReturnType<typeof openFixture>>;
   let runtime: CronCloudRuntime;
   let executed: CronJobExecution[];
+  let completed: ReturnType<typeof vi.fn>;
   let hooks: CronApiHookEvent[];
   let web: Invoke;
   let inbox: SessionAutomationService;
@@ -155,6 +156,7 @@ describe('cloud cron approval over HTTP SSE', () => {
     approvalParkEvents.on('resolved', resolved);
     fixture = await openFixture();
     executed = [];
+    completed = vi.fn(async () => {});
     hooks = [];
     const definition: CronJobDefinition = {
       id: 'local-schedule', name: 'Daily handoff summary', runsOn: 'cloud', enabled: true,
@@ -168,7 +170,9 @@ describe('cloud cron approval over HTTP SSE', () => {
       persistJob: async () => {},
       persistExecution: async (execution) => { executed.push(execution); },
       loadExecutionStatus: () => undefined,
-      onCompleted: async () => {},
+      onCompleted: async (def, execution, manualCloudRun, summary) => {
+        await completed(def, execution, manualCloudRun, summary);
+      },
       unavailableMessage: () => 'Schedule unavailable',
     });
     inbox = new SessionAutomationService();
@@ -388,5 +392,341 @@ describe('cloud cron approval over HTTP SSE', () => {
     expect(cardTextFor(execRow.id)).toContain(commandLabel);
     expect(cardTextFor(bashRow.id)).toContain(genericLabel);
     expect(cardTextFor(bashRow.id)).not.toContain(commandLabel);
+  });
+
+  it('attaches permissionDenied marker with reason user when a cloud exec approval is declined', async () => {
+    const approval = frame('declined-exec');
+    await fixture.send(approvalWire(approval), approval);
+    const row = await pendingFor(approval);
+    expect(await web(null, row.id, 'deny')).toMatchObject({ success: true });
+    expect(repo.getById(row.id)?.status).toBe('rejected');
+
+    const summary = 'Command execution was user-denied; date -u did not run.';
+    await fixture.send(wire('cron', {
+      jobId,
+      action: 'finished',
+      ts: 200,
+      runAtMs: 200,
+      durationMs: 1200,
+      runId: 'manual:remote-schedule:200:1',
+      sessionId: approval.runId,
+      status: 'ok',
+      completionStatus: 'succeeded',
+      summary,
+    }));
+
+    await vi.waitFor(() => expect(
+      executed.find((item) => item.id === 'cloud:manual:remote-schedule:200:1'),
+    ).toBeDefined());
+    const run = executed.find((item) => item.id === 'cloud:manual:remote-schedule:200:1')!;
+    expect(run.status).toBe('completed');
+    expect(run.sessionId).toBeUndefined();
+    expect(run.result).toEqual({
+      summary,
+      permissionDenied: {
+        count: 1,
+        steps: [{ tool: 'Bash', summary: 'Bash', reason: 'user' }],
+      },
+    });
+  });
+
+  it('does not attach permissionDenied when a cloud approval is allowed once', async () => {
+    const approval = frame('allowed-exec');
+    await fixture.send(approvalWire(approval), approval);
+    const row = await pendingFor(approval);
+    expect(await web(null, row.id, 'allow')).toMatchObject({ success: true });
+    expect(repo.getById(row.id)?.status).toBe('approved');
+
+    const summary = 'Handoff summary stamped with 2026-12-29T09:00:00Z.';
+    await fixture.send(wire('cron', {
+      jobId,
+      action: 'finished',
+      ts: 201,
+      runAtMs: 201,
+      durationMs: 900,
+      runId: 'manual:remote-schedule:201:1',
+      sessionId: approval.runId,
+      status: 'ok',
+      completionStatus: 'succeeded',
+      summary,
+    }));
+
+    await vi.waitFor(() => expect(
+      executed.find((item) => item.id === 'cloud:manual:remote-schedule:201:1'),
+    ).toBeDefined());
+    const run = executed.find((item) => item.id === 'cloud:manual:remote-schedule:201:1')!;
+    expect(run.status).toBe('completed');
+    expect(run.result).toEqual({ summary });
+  });
+
+  it('does not attach permissionDenied when there is no approval even if the summary mentions user-denied', async () => {
+    const summary = 'Notes mention a previous user-denied request in prose.';
+    await fixture.send(wire('cron', {
+      jobId,
+      action: 'finished',
+      ts: 202,
+      runAtMs: 202,
+      durationMs: 600,
+      runId: 'manual:remote-schedule:202:1',
+      sessionId: randomUUID(),
+      status: 'ok',
+      completionStatus: 'succeeded',
+      summary,
+    }));
+
+    await vi.waitFor(() => expect(
+      executed.find((item) => item.id === 'cloud:manual:remote-schedule:202:1'),
+    ).toBeDefined());
+    const run = executed.find((item) => item.id === 'cloud:manual:remote-schedule:202:1')!;
+    expect(run.status).toBe('completed');
+    expect(run.result).toEqual({ summary });
+  });
+
+  it('does not attach permissionDenied from another declined run of the same job', async () => {
+    const declined = frame('earlier-declined');
+    await fixture.send(approvalWire(declined), declined);
+    const row = await pendingFor(declined);
+    expect(await web(null, row.id, 'deny')).toMatchObject({ success: true });
+
+    const otherSessionId = randomUUID();
+    const summary = 'Later run completed without needing approval.';
+    await fixture.send(wire('cron', {
+      jobId,
+      action: 'finished',
+      ts: 203,
+      runAtMs: 203,
+      durationMs: 500,
+      runId: 'manual:remote-schedule:203:1',
+      sessionId: otherSessionId,
+      status: 'ok',
+      completionStatus: 'succeeded',
+      summary,
+    }));
+
+    await vi.waitFor(() => expect(
+      executed.find((item) => item.id === 'cloud:manual:remote-schedule:203:1'),
+    ).toBeDefined());
+    const run = executed.find((item) => item.id === 'cloud:manual:remote-schedule:203:1')!;
+    expect(run.status).toBe('completed');
+    expect(run.result).toEqual({ summary });
+  });
+
+  it('waits for an in-flight decline response before projecting the finished frame and calls onCompleted once', async () => {
+    await vi.waitFor(() => expect(executed.some((item) => item.id === 'cloud:remote-schedule:100')).toBe(true));
+    completed.mockClear();
+
+    const approval = frame('held-decline');
+    await fixture.send(approvalWire(approval), approval);
+    const row = await pendingFor(approval);
+
+    fixture.hold();
+    const decisionPromise = web(null, row.id, 'deny');
+    await vi.waitFor(() => expect(fixture.posts).toHaveLength(1));
+
+    const summary = 'Declined while HTTP settlement was still in flight.';
+    await fixture.send(wire('cron', {
+      jobId,
+      action: 'finished',
+      ts: 204,
+      runAtMs: 204,
+      durationMs: 1100,
+      runId: 'manual:remote-schedule:204:1',
+      sessionId: approval.runId,
+      status: 'ok',
+      completionStatus: 'succeeded',
+      summary,
+    }));
+
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    expect(executed.find((item) => item.id === 'cloud:manual:remote-schedule:204:1')).toBeUndefined();
+    expect(completed).not.toHaveBeenCalled();
+
+    fixture.release();
+    expect(await decisionPromise).toMatchObject({ success: true });
+
+    await vi.waitFor(() => expect(
+      executed.find((item) => item.id === 'cloud:manual:remote-schedule:204:1'),
+    ).toBeDefined());
+    const run = executed.find((item) => item.id === 'cloud:manual:remote-schedule:204:1')!;
+    expect(run.status).toBe('completed');
+    expect(run.result).toEqual({
+      summary,
+      permissionDenied: {
+        count: 1,
+        steps: [{ tool: 'Bash', summary: 'Bash', reason: 'user' }],
+      },
+    });
+    expect(completed).toHaveBeenCalledTimes(1);
+    expect(completed.mock.calls[0]?.[1]).toEqual(run);
+  });
+
+  it('waits for an in-flight allow-once response before projecting the finished frame with no marker', async () => {
+    await vi.waitFor(() => expect(executed.some((item) => item.id === 'cloud:remote-schedule:100')).toBe(true));
+    completed.mockClear();
+
+    const approval = frame('held-allow');
+    await fixture.send(approvalWire(approval), approval);
+    const row = await pendingFor(approval);
+
+    fixture.hold();
+    const decisionPromise = web(null, row.id, 'allow');
+    await vi.waitFor(() => expect(fixture.posts).toHaveLength(1));
+
+    const summary = 'Allowed while HTTP settlement was still in flight.';
+    await fixture.send(wire('cron', {
+      jobId,
+      action: 'finished',
+      ts: 205,
+      runAtMs: 205,
+      durationMs: 1100,
+      runId: 'manual:remote-schedule:205:1',
+      sessionId: approval.runId,
+      status: 'ok',
+      completionStatus: 'succeeded',
+      summary,
+    }));
+
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    expect(executed.find((item) => item.id === 'cloud:manual:remote-schedule:205:1')).toBeUndefined();
+
+    fixture.release();
+    expect(await decisionPromise).toMatchObject({ success: true });
+
+    await vi.waitFor(() => expect(
+      executed.find((item) => item.id === 'cloud:manual:remote-schedule:205:1'),
+    ).toBeDefined());
+    const run = executed.find((item) => item.id === 'cloud:manual:remote-schedule:205:1')!;
+    expect(run.status).toBe('completed');
+    expect(run.result).toEqual({ summary });
+    expect(completed).toHaveBeenCalledTimes(1);
+  });
+
+  it('maps an expired cloud approval to permissionDenied reason timeout', async () => {
+    const approval = frame('expired-exec', { expiresAt: Date.now() + 250 });
+    await fixture.send(approvalWire(approval), approval);
+    const row = await pendingFor(approval);
+    await vi.waitFor(() => expect(repo.getById(row.id)?.feedback).toBe('CLOUD_CRON_APPROVAL_EXPIRED'), { timeout: 2500 });
+
+    const summary = 'Approval timed out before execution.';
+    await fixture.send(wire('cron', {
+      jobId,
+      action: 'finished',
+      ts: 206,
+      runAtMs: 206,
+      durationMs: 2000,
+      runId: 'manual:remote-schedule:206:1',
+      sessionId: approval.runId,
+      status: 'ok',
+      completionStatus: 'succeeded',
+      summary,
+    }));
+
+    await vi.waitFor(() => expect(
+      executed.find((item) => item.id === 'cloud:manual:remote-schedule:206:1'),
+    ).toBeDefined());
+    const run = executed.find((item) => item.id === 'cloud:manual:remote-schedule:206:1')!;
+    expect(run.status).toBe('completed');
+    expect(run.result).toEqual({
+      summary,
+      permissionDenied: {
+        count: 1,
+        steps: [{ tool: 'Bash', summary: 'Bash', reason: 'timeout' }],
+      },
+    });
+  });
+
+  it('records a single denied step when one approval is allowed and another is declined in the same run', async () => {
+    const sharedRunUuid = randomUUID();
+    const first = frame('mixed-allow', { runId: sharedRunUuid });
+    const second = frame('mixed-deny', { runId: sharedRunUuid, tool: 'custom-wire-tool' });
+    await fixture.send([first, second].map(approvalWire).join(''), first, second);
+    await vi.waitFor(() => expect(repo.listByKindAndStatus('cloud_cron_approval', 'pending')).toHaveLength(2));
+    const rows = repo.listByKindAndStatus('cloud_cron_approval', 'pending');
+    const firstRow = rows.find((r) => (JSON.parse(r.payloadJson) as { item: { tool: string } }).item.tool === 'exec')!;
+    const secondRow = rows.find((r) => (JSON.parse(r.payloadJson) as { item: { tool: string } }).item.tool === 'custom-wire-tool')!;
+
+    expect(await web(null, firstRow.id, 'allow')).toMatchObject({ success: true });
+    expect(await web(null, secondRow.id, 'deny')).toMatchObject({ success: true });
+
+    const summary = 'First command ran; second step was declined.';
+    await fixture.send(wire('cron', {
+      jobId,
+      action: 'finished',
+      ts: 207,
+      runAtMs: 207,
+      durationMs: 1400,
+      runId: 'manual:remote-schedule:207:1',
+      sessionId: sharedRunUuid,
+      status: 'ok',
+      completionStatus: 'succeeded',
+      summary,
+    }));
+
+    await vi.waitFor(() => expect(
+      executed.find((item) => item.id === 'cloud:manual:remote-schedule:207:1'),
+    ).toBeDefined());
+    const run = executed.find((item) => item.id === 'cloud:manual:remote-schedule:207:1')!;
+    expect(run.status).toBe('completed');
+    expect(run.result).toEqual({
+      summary,
+      permissionDenied: {
+        count: 1,
+        steps: [{ tool: '', summary: '', reason: 'user' }],
+      },
+    });
+    expect(JSON.stringify(run.result)).not.toContain('custom-wire-tool');
+  });
+
+  it('keeps a cloud run with status error as failed without attaching permissionDenied', async () => {
+    const approval = frame('error-after-decline');
+    await fixture.send(approvalWire(approval), approval);
+    const row = await pendingFor(approval);
+    expect(await web(null, row.id, 'deny')).toMatchObject({ success: true });
+
+    await fixture.send(wire('cron', {
+      jobId,
+      action: 'finished',
+      ts: 208,
+      runAtMs: 208,
+      durationMs: 700,
+      runId: 'manual:remote-schedule:208:1',
+      sessionId: approval.runId,
+      status: 'error',
+      error: 'Upstream model timeout',
+    }));
+
+    await vi.waitFor(() => expect(
+      executed.find((item) => item.id === 'cloud:manual:remote-schedule:208:1'),
+    ).toBeDefined());
+    const run = executed.find((item) => item.id === 'cloud:manual:remote-schedule:208:1')!;
+    expect(run.status).toBe('failed');
+    expect(run.error).toBe('Upstream model timeout');
+    expect(run.result).toBeUndefined();
+  });
+
+  it('leaves a finished frame without sessionId unchanged even when approvals were declined', async () => {
+    const approval = frame('unrelated-decline-no-session');
+    await fixture.send(approvalWire(approval), approval);
+    const row = await pendingFor(approval);
+    expect(await web(null, row.id, 'deny')).toMatchObject({ success: true });
+
+    const summary = 'Legacy gateway frame without sessionId.';
+    await fixture.send(wire('cron', {
+      jobId,
+      action: 'finished',
+      ts: 209,
+      runAtMs: 209,
+      durationMs: 400,
+      runId: 'manual:remote-schedule:209:1',
+      status: 'ok',
+      summary,
+    }));
+
+    await vi.waitFor(() => expect(
+      executed.find((item) => item.id === 'cloud:manual:remote-schedule:209:1'),
+    ).toBeDefined());
+    const run = executed.find((item) => item.id === 'cloud:manual:remote-schedule:209:1')!;
+    expect(run.status).toBe('completed');
+    expect(run.result).toEqual({ summary });
   });
 });

@@ -303,3 +303,107 @@ describe('AutomationReviewInbox 需处理徽章', () => {
     expect(badges[0].textContent).toBe('需处理');
   });
 });
+
+describe('cloud permission-denied runs in CronExecutionList and CronExecutionDetail', () => {
+  const cloudSummary = 'Checked handoff items; date -u was skipped after approval was denied.';
+
+  it.each([
+    {
+      language: 'zh' as const,
+      reason: 'user' as const,
+      badge: '已拒绝',
+      completedBadge: '完成',
+      sentence: '有操作没有获批准（你当时拒绝了它），云端没有执行这一步。',
+      forbiddenNoOutput: '没有产出',
+    },
+    {
+      language: 'en' as const,
+      reason: 'user' as const,
+      badge: 'Declined',
+      completedBadge: 'Done',
+      sentence: 'An action was not approved (you declined it), so it did not run in the cloud.',
+      forbiddenNoOutput: 'produced nothing',
+    },
+    {
+      language: 'zh' as const,
+      reason: 'timeout' as const,
+      badge: '审批未通过',
+      completedBadge: '完成',
+      sentence: '有操作没有获批准（等批准超时，没有人处理），云端没有执行这一步。',
+      forbiddenNoOutput: '没有产出',
+    },
+    {
+      language: 'en' as const,
+      reason: 'timeout' as const,
+      badge: 'Not approved',
+      completedBadge: 'Done',
+      sentence: 'An action was not approved (nobody approved it in time), so it did not run in the cloud.',
+      forbiddenNoOutput: 'produced nothing',
+    },
+  ])('renders amber $badge, cloud sentence, and cloud summary without produced-nothing text ($language / $reason)', ({
+    language,
+    reason,
+    badge,
+    completedBadge,
+    sentence,
+    forbiddenNoOutput,
+  }) => {
+    useAppStore.setState({ language });
+    const cloudRun = execution({
+      id: `cloud-${language}-${reason}`,
+      runsOn: 'cloud',
+      status: 'completed',
+      result: {
+        summary: cloudSummary,
+        permissionDenied: {
+          count: 1,
+          steps: [{ tool: 'Bash', summary: 'Bash', reason }],
+        },
+      },
+    });
+
+    const { container } = render(<>
+      <CronExecutionList executions={[cloudRun]} selectedExecutionId={cloudRun.id} onSelectExecution={() => undefined} />
+      <CronExecutionDetail execution={cloudRun} runsOn="cloud" />
+    </>);
+
+    const listBadge = screen.getByTestId('cron-execution-permission-denied');
+    const detailBadge = screen.getByTestId('cron-exec-detail-permission-denied');
+    expect(listBadge.textContent).toBe(badge);
+    expect(listBadge.className).toContain('text-badge-warning');
+    expect(detailBadge.textContent).toBe(badge);
+    expect(detailBadge.className).toContain('text-badge-warning');
+    expect(screen.queryByText(completedBadge)).toBeNull();
+
+    expect(screen.getByTestId('cron-execution-permission-denied-reason').textContent).toBe(sentence);
+    expect(screen.getByTestId('cron-permission-denied-sentence').textContent).toBe(sentence);
+    expect(screen.getByTestId('cron-result-summary').textContent).toContain(cloudSummary);
+    expect(screen.getByTestId('cron-permission-denied-rerun')).toBeTruthy();
+    expect(container.textContent).not.toContain(forbiddenNoOutput);
+  });
+
+  it.each([
+    ['zh', '完成'],
+    ['en', 'Done'],
+  ] as const)('keeps normal cloud runs on the green completed badge (%s)', (language, completedBadge) => {
+    useAppStore.setState({ language });
+    const normalCloud = execution({
+      id: `cloud-ok-${language}`,
+      runsOn: 'cloud',
+      status: 'completed',
+      result: { summary: 'Handoff summary finished normally.' },
+    });
+
+    render(<>
+      <CronExecutionList executions={[normalCloud]} selectedExecutionId={normalCloud.id} onSelectExecution={() => undefined} />
+      <CronExecutionDetail execution={normalCloud} runsOn="cloud" />
+    </>);
+
+    const badges = screen.getAllByText(completedBadge);
+    expect(badges).toHaveLength(2);
+    for (const badge of badges) expect(badge.className).toContain('text-badge-success');
+    expect(screen.queryByTestId('cron-execution-permission-denied')).toBeNull();
+    expect(screen.queryByTestId('cron-exec-detail-permission-denied')).toBeNull();
+    expect(screen.queryByTestId('cron-permission-denied-detail')).toBeNull();
+  });
+});
