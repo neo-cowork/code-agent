@@ -87,7 +87,12 @@ export const CronExecutionList: React.FC<CronExecutionListProps> = ({
         </thead>
         <tbody>
           {executions.map((execution) => {
-            const statusMeta = getLatestExecutionStatus(execution, cc, t.cronWakeCadence);
+            const costRunsOn = execution.runsOn ?? runsOnByJobId?.[execution.jobId];
+            const statusMeta = getLatestExecutionStatus(
+              execution.runsOn || !costRunsOn ? execution : { ...execution, runsOn: costRunsOn },
+              cc,
+              t.cronWakeCadence,
+            );
             // 需处理（N-CRON-RUN-COMPLETED-BUT-DENIED）：被拒且无产出的完成运行换琥珀徽章。
             const permissionDenied = isPermissionDeniedExecution(execution);
             const wakeSkipText = wakeSkipSentence(execution, {
@@ -103,7 +108,9 @@ export const CronExecutionList: React.FC<CronExecutionListProps> = ({
             const deniedMarker = permissionDenied
               ? (execution.result as { permissionDenied: CronPermissionDeniedMarker }).permissionDenied
               : undefined;
-            const deniedSentence = deniedMarker ? cronPermissionDeniedRunSentence(deniedMarker, language) : undefined;
+            const deniedSentence = deniedMarker
+              ? cronPermissionDeniedRunSentence(deniedMarker, language, costRunsOn)
+              : undefined;
             const incompleteReason = isIncompleteCronExecution(execution)
               ? readCronDigestReason((execution.result as { digest?: unknown } | null | undefined)?.digest)
               : undefined;
@@ -116,7 +123,6 @@ export const CronExecutionList: React.FC<CronExecutionListProps> = ({
                 ? cronFailureSentence(classified.kind, classified, cc, language)
                 : undefined;
             const rowReason = deniedSentence ?? wakeSkipText ?? incompleteReason ?? failureReason;
-            const costRunsOn = execution.runsOn ?? runsOnByJobId?.[execution.jobId];
             const awaitingLabel = awaitingApprovalLabel(cc, awaitingByJobId?.get(execution.jobId), t);
             const isSelected = execution.id === selectedExecutionId;
             const rowTone = isSelected ? 'bg-zinc-800/80' : 'bg-zinc-900/40 hover:bg-zinc-800/50';

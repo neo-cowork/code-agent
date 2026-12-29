@@ -25,6 +25,8 @@ export const cronCloudZh = {
   },
   cloudRunCancelledHeading: '原因',
   cloudRunCancelledByOperator: CRON_CLOUD_RUN_CANCELLED_SUMMARY.zh,
+  cloudPermissionDeniedDeclinedBadge: '已拒绝',
+  cloudPermissionDeniedNotApprovedBadge: '审批未通过',
 };
 
 export const cronCloudEn: typeof cronCloudZh = {
@@ -50,4 +52,6 @@ export const cronCloudEn: typeof cronCloudZh = {
   },
   cloudRunCancelledHeading: 'Reason',
   cloudRunCancelledByOperator: CRON_CLOUD_RUN_CANCELLED_SUMMARY.en,
+  cloudPermissionDeniedDeclinedBadge: 'Declined',
+  cloudPermissionDeniedNotApprovedBadge: 'Not approved',
 };

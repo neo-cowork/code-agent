@@ -385,9 +385,9 @@ export const CronExecutionDetail: React.FC<CronExecutionDetailProps> = ({
       {showPermissionDeniedSection && permissionDenied && (
         <section className="mt-4" data-testid="cron-permission-denied-detail">
           <h5 className="mb-2 text-xs font-medium uppercase tracking-wide text-badge-warning">{cc.permissionDeniedTitle}</h5>
-          {permissionDenied.partialReport ? (
+          {permissionDenied.partialReport || (execution.runsOn ?? runsOn) === 'cloud' ? (
             <p className="text-sm text-zinc-100" data-testid="cron-permission-denied-sentence">
-              {cronPermissionDeniedRunSentence(permissionDenied, language === 'en' ? 'en' : 'zh')}
+              {cronPermissionDeniedRunSentence(permissionDenied, language === 'en' ? 'en' : 'zh', execution.runsOn ?? runsOn)}
             </p>
           ) : permissionDenied.steps.map((step, index) => {
             const labels = t.receiptPresentation.humanToolLabels;

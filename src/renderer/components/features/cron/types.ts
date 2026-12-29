@@ -22,7 +22,7 @@ import type {
   WebhookAction,
 } from '@shared/contract';
 import { validateEventScheduleConstraints } from '@shared/cronEventValidation';
-import { isCronPermissionDeniedMarker } from '@shared/cronPermissionDenied';
+import { isCronPermissionDeniedMarker, isUserOnlyCronDenial } from '@shared/cronPermissionDenied';
 import { hasCronRunResult, isIncompleteCronResult } from '@shared/cronRunDigest';
 import { CRON_AGENT_TYPES, CRON_EVENT_TRIGGER } from '@shared/constants';
 import { formatCronExpressionLabel, humanizeEverySchedule, type CronHumanLang } from '@shared/cronHumanize';
@@ -761,14 +761,28 @@ export function prettyJson(value: unknown, mode: 'folded' | 'display' = 'display
 /** Shared localized verdict for run rows, run details and latest-run summaries. */
 export function getLatestExecutionStatus(
   execution: CronJobExecution | null | undefined,
-  copy: { status: Record<Exclude<CronJobStatus, 'incomplete'> | 'none', string>; permissionDeniedBadge: string; incompleteBadge: string; partialReportBadge?: string },
+  copy: {
+    status: Record<Exclude<CronJobStatus, 'incomplete'> | 'none', string>;
+    permissionDeniedBadge: string;
+    cloudPermissionDeniedDeclinedBadge?: string;
+    cloudPermissionDeniedNotApprovedBadge?: string;
+    incompleteBadge: string;
+    partialReportBadge?: string;
+  },
   wakeCopy?: { skippedBadge: string },
 ): { label: string; className: string } {
   if (!execution) {
     return { label: copy.status.none, className: 'text-zinc-300 bg-zinc-500/10' };
   }
   if (isPermissionDeniedExecution(execution)) {
-    const partial = (execution.result as { permissionDenied?: { partialReport?: boolean } }).permissionDenied?.partialReport === true;
+    const marker = (execution.result as { permissionDenied: unknown }).permissionDenied;
+    if (execution.runsOn === 'cloud') {
+      const label = isUserOnlyCronDenial(marker)
+        ? (copy.cloudPermissionDeniedDeclinedBadge ?? copy.permissionDeniedBadge)
+        : (copy.cloudPermissionDeniedNotApprovedBadge ?? copy.permissionDeniedBadge);
+      return { label, className: 'text-badge-warning bg-amber-500/10' };
+    }
+    const partial = (marker as { partialReport?: boolean }).partialReport === true;
     return {
       label: partial ? (copy.partialReportBadge ?? copy.incompleteBadge) : copy.permissionDeniedBadge,
       className: 'text-badge-warning bg-amber-500/10',
