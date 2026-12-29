@@ -189,7 +189,7 @@ describe('plain 停 through the channel bridge', () => {
         providers: {
           custom: {
             enabled: true,
-            apiKey: 'local-integration-key',
+            apiKey: 'stub-key',
             model: 'stub-channel-natural-stop',
             baseUrl: `http://127.0.0.1:${providerPort}/v1`,
           },
