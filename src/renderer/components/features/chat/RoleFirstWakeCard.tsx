@@ -32,6 +32,7 @@ import { goToExpertThread, prepareExpertThread } from '../../../utils/inviteExpe
 import { resolveAgentErrorCopy, WAKE_CARD_CHECK_ACCOUNT_CATEGORIES } from './AgentErrorCard';
 import { MODEL_OVERRIDE_CHANGE_EVENT, OPEN_MODEL_SWITCHER_EVENT } from '../../StatusBar/ModelSwitcher';
 import { hasCalendarSource } from './roleWakeSources';
+import { RoleFirstWakeStateContext } from './roleFirstWakeStateContext';
 import { RoleWakeProposalsCard } from './RoleWakeProposalsCard';
 import { PendingThinkingLine } from './ThinkingDigestBanner';
 
@@ -55,6 +56,7 @@ interface RoleFirstWakeCardProps {
   /** 确认刚成功、快照还没回来时先显示进行中，避免空一拍。 */
   expectLive?: boolean;
   onDismissed?: () => void;
+  onWakeStateChange?: (state: RoleFirstWakeSnapshot['state'] | undefined) => void;
 }
 
 function isActiveState(state: RoleFirstWakeSnapshot['state'] | undefined): boolean {
@@ -70,6 +72,7 @@ const RoleFirstWakeCardBody: React.FC<RoleFirstWakeCardProps> = ({
   framed = false,
   expectLive = false,
   onDismissed,
+  onWakeStateChange,
 }) => {
   const { t, language } = useI18n();
   const copy = t.roleFirstWake;
@@ -142,6 +145,11 @@ const RoleFirstWakeCardBody: React.FC<RoleFirstWakeCardProps> = ({
   useEffect(() => {
     if (snapshot === null || snapshot?.state === 'skipped') onDismissedRef.current?.();
   }, [snapshot]);
+
+  // Visibility stays true when a running wake turns into an introduction.
+  useEffect(() => {
+    onWakeStateChange?.(snapshot?.state);
+  }, [onWakeStateChange, snapshot?.state]);
 
   const live = snapshot ?? (expectLive ? 'optimistic' : null);
   const visible = !dismissed && snapshot !== null && snapshot?.state !== 'skipped' && Boolean(live);
@@ -445,12 +453,13 @@ export const RoleFirstWakeThreadBanner: React.FC<{
   const currentSession = useSessionStore((state) => (
     state.sessions.find((session) => session.id === state.currentSessionId)
   ));
+  const [wakeState, setWakeState] = useState<RoleFirstWakeSnapshot['state']>();
   const roleId = resolveBannerRoleId(currentSession);
   if (!currentSessionId || !roleId) return null;
   return (
-    <>
-      <RoleFirstWakeCard roleId={roleId} framed />
+    <RoleFirstWakeStateContext.Provider value={wakeState}>
+      <RoleFirstWakeCard roleId={roleId} framed onWakeStateChange={setWakeState} />
       {!suppressWakeProposals && <RoleWakeProposalsCard roleId={roleId} framed />}
-    </>
+    </RoleFirstWakeStateContext.Provider>
   );
 };

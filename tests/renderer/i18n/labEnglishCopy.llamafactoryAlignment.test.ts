@@ -22,12 +22,8 @@ function strings(root: unknown, name: string): Array<[string, string]> {
   return out;
 }
 
-// LLaMA-Factory dataset-format JSON samples stay Chinese (they are data); each carries an English gloss in `exampleGloss`.
-const ALLOW: Record<string, string> = {
-  'labLlamafactoryEn.labLlamafactory.sft.dataFormats.alpaca.exampleLines': 'Alpaca JSON sample, glossed in exampleGloss',
-  'labLlamafactoryEn.labLlamafactory.sft.dataFormats.sharegpt.exampleLines': 'ShareGPT JSON sample, glossed in exampleGloss',
-  'labLlamafactoryEn.labLlamafactory.sft.dataFormats.openai.exampleLines': 'OpenAI-format JSON sample, glossed in exampleGloss',
-};
+// LLaMA-Factory English dataset-format JSON samples use English values directly (zero CJK).
+const ALLOW: Record<string, string> = {};
 
 describe('English lab teaching copy (LLaMA-Factory / Alignment)', () => {
   const all = [...strings(labLlamafactoryEn, 'labLlamafactoryEn'), ...strings(labAlignmentEn, 'labAlignmentEn')];
@@ -35,14 +31,15 @@ describe('English lab teaching copy (LLaMA-Factory / Alignment)', () => {
     .filter(([, v]) => CJK.test(v))
     .map(([p, v]) => [p.replace(/\[\d+\]$/, ''), v] as [string, string]);
 
-  it('every CJK string is allow-listed and keeps an English gloss', () => {
+  it('English LLaMA-Factory and Alignment copy carries zero CJK', () => {
     const paths = [...new Set(cjk.map(([p]) => p))];
     expect(paths.filter((p) => !(p in ALLOW))).toEqual([]);
     expect(Object.keys(ALLOW).filter((p) => !paths.includes(p))).toEqual([]);
     const f = labLlamafactoryEn.labLlamafactory.sft.dataFormats;
     for (const fmt of [f.alpaca, f.sharegpt, f.openai]) {
-      expect(fmt.exampleGloss).toMatch(/[A-Za-z]{3,}.*[A-Za-z]{3,}/);
-      expect(CJK.test(fmt.exampleGloss)).toBe(false);
+      expect(fmt.exampleLines.join('\n')).toMatch(/[A-Za-z]{3,}/);
+      expect(CJK.test(fmt.exampleLines.join('\n'))).toBe(false);
+      expect(fmt.exampleGloss).toBe('');
     }
   });
 

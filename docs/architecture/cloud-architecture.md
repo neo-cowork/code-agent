@@ -1,12 +1,16 @@
 # 云端与本地协同架构
 
-> Gen 5-8 演进的核心基础设施
->
-> 2026-05-17 状态：本文大部分 cloud task / cloud agent / orchestrator 内容是历史设计归档。近两周已删除旧 `src/host/cloud/*`、cloud agent module、POC cloud tools 和相关 legacy provider path。2026-05-15 之后，服务器侧 `cloud-proxy` provider 也已退场，模型请求默认依赖用户本机配置的 Provider API Key。当前仍保留的 cloud 相关代码主要在 `src/host/services/cloud/`，用于 cloud config、prompt/update、feature flag、orchestrator config 和 Tauri update/同步边界；不要把本文里的云端任务调度当作当前 active path。
+## 云端运行、排队与取消
 
-## 当前架构：云端控制平面（三件套）
+[运行账本](../../src/host/services/cloudRun/cloudRunLedger.ts) 记录每次请求。每个账户同时运行的上限为 2 个（[`CLOUD_RUN_MAX_IN_FLIGHT = 2`](../../src/shared/constants/cloudRun.ts)），同一会话内串行执行。排队顺序和会话占用共同决定何时轮到这次任务。查看已有运行的状态，避免重复提交。
 
-> 这是**当前生效**的云端形态。下方「架构总览」起的大图是 Gen 5-8 的历史设计归档（云端任务调度 / cloud agent 已删除），勿当现状。
+[取消接口](../../src/web/routes/cloudRunRoutes.ts) 可以直接取消排队中的任务。执行中的任务若尚未绑定执行实例或在等待期限内没有结束，接口返回 HTTP 202 和 `CANCEL_REQUESTED`。这只说明请求已记录，需继续查看最终状态。
+
+[云端定时调度器](../../src/host/services/cloudRun/cloudCronScheduler.ts) 支持指定时刻、间隔和 cron 表达式。事件触发需要留在本地。错过多个周期合并处理一次，一次性任务触发后停用。先登记运行，再推进下次时间，重启撞到同一时段会去重。调度器的实现不能证明特定环境已经部署或配置好执行服务。
+
+## 云端控制平面
+
+模型配置、更新与同步仍可从 `src/host/services/cloud/` 查起。下文「架构总览」起保留早期 Gen 5–8 的设计，原 cloud agent 和 POC 工具的描述仅供追溯。现行运行以本页开头的账本、路由与调度器为准。
 
 桌面 app 的云端能力共享 Supabase 的 `control_plane_*` / `telemetry_*` 表作为**单一真源**；admin features live in the app's Settings > Admin group (admin-only)，控制平面 API 与 app 消费端靠 DB 解耦：
 

@@ -77,6 +77,7 @@ function buildBrowserSessionState(): BrowserSessionState {
     busyActionKind: null,
     actionError: null,
     ownedByCurrentSession: true,
+    ownershipPending: false,
     browserSurfaceSessionId: 'surface-agent',
     browserSurfaceTitle: '百度一下',
     browserSurfaceOrigin: 'https://www.baidu.com',

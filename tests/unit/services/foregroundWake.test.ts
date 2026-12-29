@@ -1494,6 +1494,44 @@ describe('foreground task-result wake', () => {
       }
     });
 
+    // r4 裁定：请求里没有指定回复语言时，设置里保存的回复语言偏好排在按这句话识别出的语言之前。
+    // 两个分支的通知都先点名识别出的语言，再以设置偏好这条例外收尾；这条例外不能被拿掉。
+    // 上面三条不指定语言的用例只查了「Settings」「设置」两个词，通用分支的长指令里本来就有「设置」。
+    it.each([
+      {
+        name: 'English request',
+        request: 'Use delegate_task to read trip-notes.md in the background and write a three-bullet summary to trip-summary.md.',
+        core: EN_RULE_CORE, otherCore: ZH_RULE_CORE, saved: EN_SAVED, tail: `${EN_SAVED}.`,
+      },
+      {
+        name: 'Chinese request',
+        request: '帮我在后台整理一下 trip-notes.md 的要点。',
+        core: ZH_RULE_CORE, otherCore: EN_RULE_CORE, saved: ZH_SAVED, tail: `${ZH_SAVED}。`,
+      },
+    ])('keeps the saved Settings preference above the detected request language when the request names no reply language: $name', async ({ request, core, otherCore, saved, tail }) => {
+      for (const [index, resultDisplayText] of [undefined, 'Summary written to trip-summary.md.'].entries()) {
+        sendMessage.mockClear();
+        const deps = dependencies({
+          loadSession: vi.fn(async () => ({
+            ...session,
+            messages: [{ id: `user-no-named-language-${index}`, role: 'user' as const, content: request, timestamp: 1 }],
+          })),
+        });
+        await createForegroundWake(deps)({
+          ...task(`task-no-named-language-${index}`),
+          createdAt: 2,
+          ...(resultDisplayText === undefined ? {} : { resultDisplayText }),
+        }, 'completed');
+
+        expect(sendMessage).toHaveBeenCalledTimes(1);
+        const [prompt] = sendMessage.mock.calls[0] as [string];
+        expect(prompt).toContain(core);
+        expect(prompt).not.toContain(otherCore);
+        expect(prompt.indexOf(core)).toBeLessThan(prompt.indexOf(saved));
+        expect(prompt.endsWith(tail)).toBe(true);
+      }
+    });
+
     // 跨任务：上一项任务里只要求过一次的语言不带到下一项任务。宿主点名的语言取自发起本任务的那条消息，
     // 句子里的例外也只认这条消息和仍有效的长期要求，过期的单次要求排在设置偏好之后。
     it.each([
@@ -1531,6 +1569,62 @@ describe('foreground task-result wake', () => {
       expect(prompt).toContain(expired);
       expect(prompt).toContain(saved);
       for (const wording of CONVERSATION_WIDE) expect(prompt).not.toContain(wording);
+    });
+
+    // 真跑里出过：存了中文偏好、本次要求英文，汇报正文是英文，末尾链接却写成「打开 trip-summary.md」。
+    // 链接和按钮上的文字要和回复语言一起被直接点名（紧跟在点名的语言后面），两条例外也要写明连链接文字一起换语言。
+    // 只在句末笼统写「整条回复同一种语言」的那一版真跑 10 次仍有 1 次不通过，不能退回去。
+    const EN_LABELS = 'Any link or button label in the reply must be in English as well.';
+    const ZH_LABELS = '回复里如果有链接或按钮，上面的文字也必须是中文。';
+    const EN_LABELS_FOLLOW_EXCEPTIONS = 'each one switches the whole reply, labels included, to that language';
+    const ZH_LABELS_FOLLOW_EXCEPTIONS = '命中任何一种都是整条回复连同链接文字一起改用那种语言';
+
+    it.each([
+      {
+        name: 'English request that says "Reply in English"',
+        request: 'Reply in English. Use delegate_task to read trip-notes.md in the background and write a summary to trip-summary.md.',
+        lead: `${EN_RULE_CORE}. ${EN_LABELS}`, tail: `${EN_SAVED}.`, labels: EN_LABELS, otherLabels: ZH_LABELS, follow: EN_LABELS_FOLLOW_EXCEPTIONS, explicit: EN_EXPLICIT, saved: EN_SAVED,
+      },
+      {
+        name: 'plain Chinese request',
+        request: '帮我在后台把 trip-notes.md 的要点整理到 trip-summary.md。',
+        lead: `${ZH_RULE_CORE}。${ZH_LABELS}`, tail: `${ZH_SAVED}。`, labels: ZH_LABELS, otherLabels: EN_LABELS, follow: ZH_LABELS_FOLLOW_EXCEPTIONS, explicit: ZH_EXPLICIT, saved: ZH_SAVED,
+      },
+    ])('names the reply language for link and button labels on both branches: $name', async ({ request, lead, tail, labels, otherLabels, follow, explicit, saved }) => {
+      for (const [index, resultDisplayText] of [undefined, 'Summary written to trip-summary.md.'].entries()) {
+        sendMessage.mockClear();
+        const deps = dependencies({
+          loadSession: vi.fn(async () => ({
+            ...session,
+            messages: [{ id: `user-labels-${index}`, role: 'user' as const, content: request, timestamp: 1 }],
+          })),
+        });
+        await createForegroundWake(deps)({
+          ...task(`task-link-labels-${index}`),
+          createdAt: 2,
+          ...(resultDisplayText === undefined ? {} : { resultDisplayText }),
+        }, 'completed');
+
+        expect(sendMessage).toHaveBeenCalledTimes(1);
+        const [prompt] = sendMessage.mock.calls[0] as [string];
+        expect(prompt).toContain(labels);
+        expect(prompt).not.toContain(otherLabels);
+        // 链接文字的语言紧跟在点名的语言后面、排在例外之前；例外写明连链接文字一起换。
+        expect(prompt).toContain(lead);
+        expect(prompt.indexOf(labels)).toBeLessThan(prompt.indexOf(follow));
+        expect(prompt.indexOf(follow)).toBeGreaterThan(-1);
+        expect(prompt.indexOf(follow)).toBeLessThan(prompt.indexOf(explicit));
+        expect(prompt.indexOf(explicit)).toBeLessThan(prompt.indexOf(saved));
+        // 语言句仍在通知末尾，任务名开头不变。
+        expect(prompt.startsWith('后台任务 报告 已完成，结果摘要：')).toBe(true);
+        expect(prompt.endsWith(tail)).toBe(true);
+        // 上一版把这句放在句末、不点名语言。
+        expect(prompt).not.toContain('Whichever language applies');
+        expect(prompt).not.toContain('不论最后用哪种语言');
+        // 带例子的那一版会让模型在大多数汇报里主动加链接（真跑 25 次里 18 次），语言句不举链接文字的例子。
+        expect(prompt).not.toContain('Open notes.md');
+        expect(prompt).not.toContain('打开 notes.md');
+      }
     });
   });
 });

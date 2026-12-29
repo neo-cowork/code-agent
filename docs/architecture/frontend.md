@@ -4,7 +4,7 @@
 
 ## 平台
 
-桌面端基于 **Tauri 2.x**（Rust），替代早期的 Electron 方案。Tauri 壳层（`src-tauri/src/host.rs`）负责：
+桌面端基于 **Tauri 2.x**（Rust），替代早期的 Electron 方案。Tauri 壳层（`src-tauri/src/main.rs`）负责：
 
 - 启动 Node.js Web Server 子进程
 - System Tray 菜单（新建对话 / 粘贴上下文 / 退出）
@@ -500,7 +500,7 @@ ModelSwitcher（`StatusBar/ModelSwitcher.tsx` + `modelRuntime.ts`）过滤未配
 
 ## 2026-06-03 ~ 06-04 增量 — Swarm 讨论流 + 项目 header + 能力产品化 + 定点反馈
 
-承接[多 Agent 协作批次](../specs/2026-06-04-swarm-project-space-and-capability-batch.md)的前端落点。
+团队运行与取消语义见[多 Agent 系统](./multiagent-system.md)。
 
 ### Swarm 协作可见性（讨论流，P1-3）
 
@@ -509,10 +509,10 @@ ModelSwitcher（`StatusBar/ModelSwitcher.tsx` + `modelRuntime.ts`）过滤未配
 | 组件 | 文件 | 职责 |
 |------|------|------|
 | **DiscussionStream** | `features/swarm/DiscussionStream.tsx` | 时间线讨论流，按 `SwarmContextUpdate.kind`（finding/decision/status/result）给图标，决策高亮，相对时间；收起态显近 3 条、展开全时间线 |
-| **SwarmInlineMonitor** | `features/swarm/SwarmInlineMonitor.tsx` | 把 DiscussionStream 嵌入悬浮监控层 |
+| **SessionAgentsPanel** | `src/renderer/components/TaskPanel/SessionAgentsPanel.tsx` | 在会话代理面板查看成员与事件 |
 | **swarmStore** | `stores/swarmStore.ts` | `buildTimelineEntry()` 把 `swarm:context:update` 事件映射进 eventLog |
 
-> ⚠️ `SwarmMonitor`（旧全屏面板）是死代码；可见性走 `SwarmInlineMonitor` 这条线。
+> `SwarmInlineMonitor.tsx` 仅保留停止运行的辅助逻辑，讨论流由 `DiscussionStream` 渲染。
 
 ### 项目 header（项目空间 P0-2，D5/D6）
 

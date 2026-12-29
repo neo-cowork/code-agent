@@ -164,6 +164,39 @@ describe('Agent Team 完成账本 filesChanged', { concurrent: false }, () => {
     shutdownEventBus();
   });
 
+  it('parallel spawn_agent returns distinct successful member images', async () => {
+    const { executeSpawnAgent } = await import('../../../src/host/agent/multiagentTools/spawnAgent');
+    const { SubagentExecutor } = await import('../../../src/host/agent/subagentExecutor');
+    const image = { path: path.join(cwd, 'chart.png'), mimeType: 'image/png' };
+    const execute = vi.spyOn(SubagentExecutor.prototype, 'execute').mockResolvedValue({
+      success: true, output: 'ready', images: [image], iterations: 1, toolsUsed: [], duration: 1,
+    } as never);
+    await appRuns.getApplicationRunRegistry().startDurable({ runId: 'images-ledger-native-run', sessionId: 'images-ledger-session', workspace: cwd });
+    try {
+      const result = await executeSpawnAgent({ parallel: true, agents: [
+        { role: 'coder', name: 'a', task: 'Chart sales' },
+        { role: 'coder', name: 'b', task: 'Check sales chart' },
+      ] }, {
+        sessionId: 'images-ledger-session',
+        runId: 'images-ledger-native-run',
+        currentToolCallId: 'images-ledger-call',
+        cwd,
+        workspace: cwd,
+        modelConfig: { provider: 'zhipu', model: 'glm-5.3', apiKey: 'scripted-test-key', temperature: 0 },
+        resolver: (await import('../../../src/host/tools/dispatch/toolResolver')).getToolResolver(),
+        permission: { request: async () => true },
+        events: { emit: () => {} },
+        abortSignal: new AbortController().signal,
+      } as never);
+      expect(result.error ?? '').toBe('');
+      expect(result.success).toBe(true);
+      expect(execute).toHaveBeenCalledTimes(2);
+      expect(result.metadata?.images).toEqual([image]);
+    } finally {
+      execute.mockRestore();
+    }
+  }, 60_000);
+
   it('两个写文件的成员完成后，事件与 files_changed_json 都带真实路径', async () => {
     const fake = await startScriptedModel();
     await appRuns.getApplicationRunRegistry().startDurable({ runId: 'files-ledger-native-run', sessionId: 'files-ledger-session', workspace: cwd });

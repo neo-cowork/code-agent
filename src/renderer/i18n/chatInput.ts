@@ -1,3 +1,4 @@
+import { skillDraftEn, skillDraftZh } from './skillDraft';
 import { unsortedProjectName } from '@shared/i18n/unsortedProjectName';
 // ============================================================================
 
@@ -163,23 +164,7 @@ export const chatInputZh = {
     loadingDefinition: '加载中…',
     definitionUnavailable: '（无法读取定义）',
   },
-  skillDraft: {
-    originLlm: 'Neo 从对话中整理',
-    originTelemetry: '从重复操作中整理',
-    originUser: '根据你的描述起草',
-    laterTitle: '稍后处理',
-    banner: { one: '{count} 份技能草稿，采纳后保存', other: '{count} 份技能草稿，采纳后保存' },
-    preview: '预览', hidePreview: '收起预览', previewLoading: '正在读取草稿',
-    previewUnavailable: '无法读取草稿', whenToUse: '适用场景',
-    savedToast: '技能已保存',
-    acceptFailedToast: '无法保存技能草稿',
-    discardedToast: '已丢弃技能草稿',
-    processFailedToast: '无法丢弃技能草稿',
-    subtitleSuffix: '（成功 {n} 次）',
-    untitledDraft: '未命名技能草稿',
-    accept: '采纳',
-    reject: '丢弃',
-  },
+  skillDraft: skillDraftZh,
   comboSkill: {
     bannerPrefix: '检测到可复用的工作流（',
     bannerMiddle: ' 步 · ',
@@ -654,23 +639,7 @@ export const chatInputEn: typeof chatInputZh = {
     loadingDefinition: 'Loading…',
     definitionUnavailable: '(Could not load the definition)',
   },
-  skillDraft: {
-    originLlm: 'Drafted by Neo from your chats',
-    originTelemetry: 'Drafted from repeated steps',
-    originUser: 'Drafted from your description',
-    laterTitle: 'Handle later',
-    banner: { one: '{count} skill draft ready to review', other: '{count} skill drafts ready to review' },
-    preview: 'Preview', hidePreview: 'Hide preview', previewLoading: 'Loading draft',
-    previewUnavailable: 'Could not load the draft', whenToUse: 'When to use',
-    savedToast: 'Skill saved',
-    acceptFailedToast: 'Could not save the skill draft',
-    discardedToast: 'Skill draft discarded',
-    processFailedToast: 'Could not discard the skill draft',
-    subtitleSuffix: ' (succeeded {n}x)',
-    untitledDraft: 'Untitled skill draft',
-    accept: 'Accept',
-    reject: 'Discard',
-  },
+  skillDraft: skillDraftEn,
   comboSkill: {
     bannerPrefix: 'Found a reusable workflow (',
     bannerMiddle: ' steps · ',

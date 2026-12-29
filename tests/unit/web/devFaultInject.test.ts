@@ -200,6 +200,22 @@ describe('connector_auth_invalid', () => {
     expect(injectedLines()[0]).toContain('connector_auth_invalid');
   });
 
+  it('releases an already wrapped connector without rebuilding the registry', async () => {
+    useFault('connector_auth_invalid:mail', devDir);
+    const registry = new ConnectorRegistry('darwin');
+    registry.register({ ...stubMail(), getCachedStatus: () => ({ connected: true, capabilities: [] }) });
+    const mail = registry.get('mail')!;
+    const execute = mail.execute;
+    const cached = mail.getCachedStatus!;
+    await expect(execute('list_accounts', {})).rejects.toMatchObject({ stderr: expect.stringContaining('-1743') });
+    expect(cached()).toMatchObject({ connected: false });
+    fs.mkdirSync(path.join(devDir, 'dev-fault'), { recursive: true });
+    fs.writeFileSync(path.join(devDir, 'dev-fault', 'connector_auth.release'), '');
+    await expect(execute('list_accounts', {})).resolves.toEqual({ data: [] });
+    await expect(mail.getStatus()).resolves.toMatchObject({ connected: true });
+    expect(cached()).toMatchObject({ connected: true });
+  });
+
   it('指定 id：connector_auth_invalid:reminders 只改 reminders，报 Reminders', async () => {
     useFault('connector_auth_invalid:reminders', devDir);
     const registry = new ConnectorRegistry('darwin');
@@ -207,6 +223,20 @@ describe('connector_auth_invalid', () => {
     registry.register({ ...stubMail(), id: 'reminders' });
     await expect(registry.get('mail')!.execute('x', {})).resolves.toEqual({ data: [] });
     await expect(registry.get('reminders')!.execute('x', {})).rejects.toMatchObject({ stderr: expect.stringContaining('Reminders') });
+  });
+
+  it('simulates Photos refusal without exposing the process error in its status', async () => {
+    useFault('connector_auth_invalid:photos', devDir);
+    const registry = new ConnectorRegistry('darwin');
+    registry.configure(['photos']);
+    const photos = registry.get('photos')!;
+    await expect(photos.execute('export_photos', { album: 'Test album' })).rejects.toMatchObject({
+      stderr: 'Not authorized to send Apple events to Photos. (-1743)',
+    });
+    const status = await photos.getStatus();
+    expect(status).toMatchObject({ connected: false, readiness: 'failed', detailCode: 'photos_failed' });
+    expect(status.error).toBeUndefined();
+    expect(injectedLines()).toContain('dev_fault_inject connector_auth_invalid photos');
   });
 
   it('keeps the Mail authorization action on passive recheck until the fault is cleared', async () => {
@@ -285,7 +315,7 @@ describe('connector_auth_invalid', () => {
 });
 
 describe('connector_auth_pending', () => {
-  it.each(['mail', 'reminders'] as const)('only simulates an unanswered %s dialog in a Dev data directory', async (id) => {
+  it.each(['mail', 'reminders', 'photos'] as const)('only simulates an unanswered %s dialog in a Dev data directory', async (id) => {
     const read = vi.fn(async () => 0 as const);
     const bridge = { AEDeterminePermissionToAutomateTarget: read } as unknown as PassiveBridge;
     const bundle = AUTOMATION_BUNDLE_IDS[id];
@@ -299,6 +329,11 @@ describe('connector_auth_pending', () => {
     expect(devAutomationWaitCommand(other, APPLE_EVENTS_PERMISSION_PROMPT_TIMEOUT_MS)).toBeUndefined();
     await expect(automationProbe(bridge, other)()).resolves.toEqual({ status: 'granted' });
     expect(injectedLines()).toEqual([`dev_fault_inject connector_auth_pending ${id}`]);
+
+    fs.mkdirSync(path.join(devDir, 'dev-fault'), { recursive: true });
+    fs.writeFileSync(path.join(devDir, 'dev-fault', 'connector_auth.release'), '');
+    await expect(probe()).resolves.toEqual({ status: 'granted' });
+    expect(waitCommand()).toBeUndefined();
 
     useFault(`connector_auth_pending:${id}`, prodDir);
     await expect(probe()).resolves.toEqual({ status: 'granted' });

@@ -50,11 +50,14 @@ export type CronFailureKind = 'transient' | 'permanent' | 'capacity-wait' | 'log
 // ----------------------------------------------------------------------------
 
 /** 排队等容量/并发槽时被中断：不是任务本身的失败。ConcurrencyLimiter/ConcurrencyGate 抛的形状。 */
-const CAPACITY_WAIT_PATTERNS: RegExp[] = [
-  /cancelled while waiting/i,
-  /aborted while queued/i,
-  /aborted before admission/i,
-];
+const CAPACITY_WAIT_MESSAGES = new Set([
+  'cancelled while waiting',
+  'Request was cancelled while waiting',
+  ...['write agent', 'agent call'].flatMap((source) => [
+    source + ' aborted while queued',
+    source + ' aborted before admission',
+  ]),
+]);
 
 /**
  * permanent 判据（重试无用的确定性失败——重试只会烧钱/刷屏，直接 failed + 停用 + 告知）。
@@ -107,7 +110,7 @@ export function cronDisableReasonForFailure(error: unknown): 'budget' | 'permane
 export function classifyCronFailure(error: unknown | string): CronFailureKind {
   const message = typeof error === 'string' ? error : errorMessage(error);
   if (message.startsWith(`${CRON_LOGIN_WALL_STOP}|`)) return 'login-wall';
-  if (CAPACITY_WAIT_PATTERNS.some((pattern) => pattern.test(message))) return 'capacity-wait';
+  if (CAPACITY_WAIT_MESSAGES.has(message.trim())) return 'capacity-wait';
   if (SHELL_EXEC_FAILED_PATTERN.test(message)) return 'transient';
   if (PERMANENT_PATTERNS.some((pattern) => pattern.test(message))) return 'permanent';
   return 'transient';
@@ -308,7 +311,7 @@ export function cronNotifyQuietRound(
 }
 
 /**
- * 定时 agent 任务结束后发送通知。
+ * 定时 agent 任务结束、或本地 shell 任务失败后发送通知。
  * agent action 的通知优先跳到本地会话。没有本地会话的手动失败（含云端执行）、
  * 云端调度不可用和运行时启动超时可用 jobId 跳到自动化中心。
  * 自动失败告警走 noticeGate（jobId+归一化错误 + 1h 冷却）。
@@ -323,12 +326,16 @@ export function notifyCronAgentExecution(
   noticeGate: CronFailureNoticeGate,
   options?: { manual?: boolean },
 ): void {
-  const sessionlessKind = execution.status === 'failed' && !execution.sessionId
-    ? classifyCronFailurePresentation(execution.error).kind : undefined;
-  const allowSessionlessFailure = sessionlessKind === 'cloud_unavailable'
-    || sessionlessKind === 'runtime_starting'
-    || (options?.manual === true && execution.status === 'failed');
-  if ((definition.action.type !== 'agent' && definition.action.type !== 'demonstration') || (!execution.sessionId && !allowSessionlessFailure)) return;
+  const shellFailure = definition.action.type === 'shell' && definition.runsOn !== 'cloud'
+    && execution.status === 'failed';
+  if (!shellFailure && definition.action.type !== 'agent' && definition.action.type !== 'demonstration') return;
+  // Shell errors can contain commands, paths and stderr. Use them only for the cooldown key.
+  const noticeError = shellFailure ? undefined : execution.error;
+  if (!execution.sessionId && !shellFailure) {
+    if (execution.status !== 'failed') return;
+    const kind = classifyCronFailurePresentation(noticeError).kind;
+    if (!options?.manual && kind !== 'cloud_unavailable' && kind !== 'runtime_starting') return;
+  }
   // cancelled = 等容量被中断，不是失败，不发失败告警
   // Transport succeeded for an incomplete run. Keep quiet-round and budget rules.
   const succeeded = hasCronRunResult(execution.status);
@@ -345,9 +352,9 @@ export function notifyCronAgentExecution(
     }
     const locale = readCronNoticeLocale();
     const copy = cronNoticeCopy[locale];
-    const loginWall = parseCronLoginWallStop(execution.error);
+    const loginWall = parseCronLoginWallStop(noticeError);
     const presentation = !succeeded && !loginWall
-      ? classifyCronFailurePresentation(execution.error)
+      ? classifyCronFailurePresentation(noticeError)
       : undefined;
     // 需处理标记：被拒且无产出的完成轮，正文说没获批准与原因，不带被拒命令原文。
     const permissionDenied = succeeded ? readCronPermissionDenied(execution.result) : undefined;
@@ -380,7 +387,7 @@ export function notifyCronAgentExecution(
               : incomplete ? CRON_RUN_INCOMPLETE_SUMMARY[locale] : copy.completed)
           : presentation
             ? `${copy.failed}${presentation.kind === 'cloud_unavailable'
-              ? execution.error ?? copy.unknownError
+              ? noticeError ?? copy.unknownError
               : cronFailureNoticeSentence(presentation.kind, locale, presentation)}`
             : undefined,
         duration: !permissionDenied && digestReason !== undefined ? undefined : execution.duration ?? 0,

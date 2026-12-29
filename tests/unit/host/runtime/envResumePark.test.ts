@@ -74,6 +74,36 @@ describe('environment parks through production engine, finalizer, registry and c
     expect((await f.repository.get('env-run'))?.status).toBe('completed');
   });
 
+  // The system dialog a card click raised keeps the shell busy, so nothing reads through until the user answers it.
+  // A wait asked for by that click outlasts the unreadable probes; one from parking still ends on the first.
+  it('a wait that tolerates unreadable probes resumes on the answer and stays quiet until then', async () => {
+    const f = await setup();
+    let answered = false;
+    f.wire(async () => answered ? 'green' : 'unavailable'); await f.park();
+    await vi.advanceTimersByTimeAsync(ENV_RESUME_POLL_INTERVAL_MS * 2);
+    expect(warn).toHaveBeenCalledWith('Environment auto-continue stopped', expect.objectContaining({ reason: 'probe_unavailable' }));
+    const stopped = warn.mock.calls.length;
+    armEnvResumeOnPark({ runId: 'env-run', sessionId: 'env-session', envBlocked: (await f.repository.get('env-run'))!.envBlocked!, tolerateUnavailableProbe: true });
+    await vi.advanceTimersByTimeAsync(ENV_RESUME_TIMEOUT_MS / 2);
+    expect(warn.mock.calls).toHaveLength(stopped);
+    expect(f.counts().resumes).toBe(0);
+    answered = true; f.green();
+    await vi.advanceTimersByTimeAsync(ENV_RESUME_POLL_INTERVAL_MS * 2);
+    await vi.waitFor(() => expect(f.counts()).toMatchObject({ executions: 2, resumes: 1 }));
+    expect(await f.repository.get('env-run')).toMatchObject({ status: 'completed' });
+    expect(warn.mock.calls).toHaveLength(stopped);
+  });
+
+  it('a wait that tolerates unreadable probes still ends with its deadline when the dialog is never answered', async () => {
+    const f = await setup();
+    f.wire(async () => 'unavailable'); await f.park();
+    armEnvResumeOnPark({ runId: 'env-run', sessionId: 'env-session', envBlocked: (await f.repository.get('env-run'))!.envBlocked!, tolerateUnavailableProbe: true });
+    await vi.advanceTimersByTimeAsync(ENV_RESUME_TIMEOUT_MS + 1);
+    expect(warn).toHaveBeenLastCalledWith('Environment auto-continue stopped', expect.objectContaining({ reason: 'timeout' }));
+    expect(f.counts().resumes).toBe(0);
+    expect(await f.repository.get('env-run')).toMatchObject({ status: 'waiting', interruptCause: 'env_blocked' });
+  });
+
   it('continuer failure warns and does not restart polling or lose the park metadata', async () => {
     const f = await setup(); await f.park();
     registerEnvResumeContinuer(async () => { throw new Error('injected continuer failure'); }, () => async () => 'green');

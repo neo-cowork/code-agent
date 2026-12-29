@@ -7,9 +7,10 @@ import { promisify } from 'node:util';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { CanUseToolFn, ToolContext } from '../../../../../src/host/protocol/tools';
 
-const { runProcess, runLog, processes, log } = vi.hoisted(() => ({
+const { runProcess, runLog, streamLog, processes, log } = vi.hoisted(() => ({
   runProcess: vi.fn(),
   runLog: vi.fn(),
+  streamLog: vi.fn(async (_args: string[]) => ({ stdout: '' })),
   processes: [] as string[],
   log: { info: vi.fn(), debug: vi.fn(), warn: vi.fn(), error: vi.fn() },
 }));
@@ -24,6 +25,7 @@ vi.mock('child_process', async (importOriginal) => {
         args: string[],
         options: unknown,
       ) => {
+        if (file === 'log' && args[0] === 'stream') return streamLog(args);
         if (file === 'log') {
           processes.push('log');
           return runLog(file, args, options);
@@ -163,6 +165,7 @@ beforeEach(() => {
   processes.length = 0;
   log.info.mockClear();
   log.warn.mockClear();
+  streamLog.mockReset();
   runLog.mockReset();
   runLog.mockImplementation(async (_file: string, args: string[]) => {
     const reply = args.at(-1) === 'process == "Mail"'
@@ -233,6 +236,34 @@ describe('Mail sync log availability through list_messages', () => {
     });
   });
 });
+
+it.each([['IMAP', 'ok'], ['POP', 'checked'], ['Exchange', 'checked']])(
+  'chat list_messages: %s inbox arrival confirms only its own account despite quarantine', async (account, state) => {
+    const received = localIso(clock + 1_000);
+    streamLog.mockResolvedValueOnce({ stdout: state === 'ok' ? logReply(logLine(account, FETCHED, clock + 100))
+      : ['Beginning to check for mail with progress 0x1', 'Connected to server', 'Finished checking for mail']
+        .map(step => JSON.stringify({ timestamp: logTime(clock + 100), eventMessage: `[${account}] ${step}` })).join('\n') });
+    syncReplies = [`${account}|before|A|0|0|\n${account}|${state}\nWork|before|B|0|0|\nWork|ok`];
+    inboxReplies = [`${account}|after|A|1|642|${received}\n${account}|${received}\nWork|after|B|0|0|\nWork|\n#account|${account}\n#account|Work`];
+    logReplies = [logReply()];
+    availabilityReply = quarantineLine();
+    const all = await runMail({ action: 'list_messages', mailbox: 'INBOX' });
+    expect(all.ok && all.meta?.mailSync).toEqual({
+      ok: false, accounts: [account], failures: [{ account: 'Work', reason: 'not_fetched' }], reused: false,
+    });
+    expect(streamLog).toHaveBeenCalledTimes(1);
+    expect(streamLog.mock.calls[0][0]).toEqual(expect.arrayContaining(['stream', '--timeout', '--predicate', '--style', 'ndjson']));
+    const [sync, inbox] = scripts();
+    const sample = sync.script.indexOf('set initialInbox to mailbox "INBOX" of acc');
+    expect(sample).toBeGreaterThan(0);
+    expect(sample).toBeLessThan(sync.script.indexOf('synchronize with acc'));
+    expect(sync.script.join('\n')).toContain('"|before|" & (my sanitizeText(id of acc))');
+    expect(inbox.script.join('\n')).toContain('"|after|" & (my sanitizeText(id of acc))');
+    const named = await startMail({ action: 'list_messages', account, mailbox: 'INBOX' });
+    expect(named.ok && named.meta?.mailSync).toEqual({ ok: true, accounts: [account], failures: [], reused: true });
+    expect(named.ok && named.output).toMatch(/^邮件列表/);
+  },
+);
 
 describe('mail list_messages on Mac Mail: refresh first', () => {
   it('syncs the named account, waits SETTLE_MS, then lists; the output is unchanged when the sync is confirmed', async () => {
@@ -400,6 +431,7 @@ describe('mail list_messages on Mac Mail: refresh first', () => {
       expect(result.ok).toBe(true);
       expect(runProcess).not.toHaveBeenCalled();
       expect(runLog).not.toHaveBeenCalled();
+      expect(streamLog).not.toHaveBeenCalled();
     } finally {
       getConnectorRegistry().unregister(MAILBOX_CONNECTOR_ID);
     }
@@ -412,7 +444,10 @@ describe('accounts without IMAP sync activity', () => {
   const begin = 'Beginning to check for mail with progress 0x1';
   const end = 'Finished checking for mail';
 
-  it.each([[begin], [begin, end], [begin, 'Connected to server', 'Failed to connect to server', end]])(
+  it.each([
+    [begin], [begin, end], [begin, 'Connected to server', 'Failed to connect to server', end],
+    [begin, end, 'Connected to server', end],
+  ])(
     'an incomplete or failed POP check never vouches for a quiet inbox (%s)', async (...steps) => {
       syncReplies = ['POP|checked'];
       inboxReplies = [`POP|${localIso(clock - 72 * HOUR_MS)}`];
@@ -421,6 +456,24 @@ describe('accounts without IMAP sync activity', () => {
       expect(list.ok && list.meta?.mailSync).toMatchObject({ ok: false, accounts: [], reused: false });
       expect(syncCalls()[0].script).toContain('set end of outputLines to accName & "|checked"');
     });
+
+  it('a connection-specific POP failure still prevents confirmation', async () => {
+    syncReplies = ['POP|checked'];
+    inboxReplies = ['POP|'];
+    logReplies = [checkLog('POP', begin, 'Connected to server', 'Could not connect: retrying', end)
+      .replaceAll(`[${redacted('POP')}]`, `[${redacted('POP')}:0x12]`)];
+    const result = await runMail({ action: 'list_messages', account: 'POP', mailbox: 'INBOX' });
+    expect(result.ok && result.meta?.mailSync).toMatchObject({ ok: false, failures: [{ account: 'POP', reason: 'offline' }] });
+  });
+
+  it('partial POP checks across saved and live logs cannot be stitched into a fetch', async () => {
+    syncReplies = ['POP|before|A|0|0|\nPOP|checked'];
+    inboxReplies = ['POP|after|A|0|0|\nPOP|\n#account|POP'];
+    logReplies = [checkLog('POP', begin, 'Connected to server')];
+    streamLog.mockResolvedValueOnce({ stdout: checkLog('POP', end) });
+    const list = await runMail({ action: 'list_messages', account: 'POP', mailbox: 'INBOX' });
+    expect(list.ok && list.meta?.mailSync).toMatchObject({ ok: false, failures: [{ account: 'POP', reason: 'not_fetched' }] });
+  });
 
   it('a connected and completed POP check confirms a quiet inbox without IMAP logs', async () => {
     syncReplies = ['POP|checked'];
@@ -607,6 +660,12 @@ describe('Mail took the refresh: did Mail actually fetch the inbox from the serv
     expect(result.ok && result.meta?.mailSync).toEqual({ ok: true, accounts: ['163'], failures: [], reused: false });
   });
 
+  it('a failed stream leaves the saved fetch path intact', async () => {
+    streamLog.mockRejectedValueOnce(new Error('cannot stream'));
+    const result = await runMail({ action: 'list_messages', account: '163', mailbox: 'INBOX' });
+    expect(result.ok && result.meta?.mailSync).toMatchObject({ ok: true, accounts: ['163'] });
+  });
+
   it('a fetch logged with the account name shown in full (private data visible) counts', async () => {
     logReplies = [logReply(logLine('163', FETCHED))];
     const result = await runMail({ action: 'list_messages', account: '163', mailbox: 'INBOX' });
@@ -689,6 +748,7 @@ describe('only an approved mail tool call refreshes Mail', () => {
     expect(refused).toMatchObject({ ok: false, code: 'PERMISSION_DENIED' });
     expect(runProcess).not.toHaveBeenCalled();
     expect(runLog).not.toHaveBeenCalled();
+    expect(streamLog).not.toHaveBeenCalled();
     expect(syncLogs('info')).toEqual([]);
     expect(syncLogs('warn')).toEqual([]);
   });
@@ -714,9 +774,159 @@ describe('other readers of the Mail connector', () => {
       expect(syncCalls()).toHaveLength(0);
       expect(inboxCalls()).toHaveLength(0);
       expect(runLog).not.toHaveBeenCalled();
+      expect(streamLog).not.toHaveBeenCalled();
       expect(syncLogs('info')).toEqual([]);
     } finally {
       if (platform) Object.defineProperty(process, 'platform', platform);
     }
+  });
+});
+
+describe('list_messages with incomplete Mail logs', () => {
+  const work = 'Work|before|A|0|0|\nWork|ok';
+  const workInbox = 'Work|after|A|0|0|\nWork|';
+  const both = '#account|Work\n#account|Wolf';
+  const list = { action: 'list_messages', mailbox: 'INBOX' };
+
+  it.each(['outside target', 'already fetched'] as const)(
+    'does not veto a live fetch for a shared redacted failure label with a second enabled owner %s', async (other) => {
+      const named = other === 'outside target';
+      syncReplies = [named ? work : work + '\nWolf|ok'];
+      inboxReplies = [[workInbox, ...(named ? [] : ['Wolf|']), both].join('\n')];
+      streamLog.mockResolvedValueOnce({ stdout: logReply(logLine('Work', FETCHED)) });
+      logReplies = [named ? logReply() : logReply(logLine('Wolf', FETCHED))];
+      availabilityReply = logReply(quarantineLine(), JSON.stringify({
+        timestamp: logTime(clock), eventMessage: `[${redacted('Wolf')}:0xab] Failed to connect to server`,
+      }), JSON.stringify({
+        timestamp: logTime(clock), eventMessage: `[${redacted('Wolf')}] Failed to connect to server`,
+      }));
+      const result = await runMail(named ? { ...list, account: 'Work' } : list);
+      expect(result.ok && result.meta?.mailSync).toEqual({
+        ok: true, accounts: named ? ['Work'] : ['Work', 'Wolf'], failures: [], reused: false,
+      });
+    },
+  );
+
+  it('does not assign a broad failure or a fetch to either account sharing the same name', async () => {
+    syncReplies = [work + '\nWork|before|B|0|0|\nWork|ok'];
+    inboxReplies = [[workInbox, 'Work|after|B|0|0|\nWork|', '#account|Work', '#account|Work'].join('\n')];
+    streamLog.mockResolvedValueOnce({ stdout: logReply(logLine('Work', FETCHED)) });
+    logReplies = [logReply()];
+    availabilityReply = logReply(logLine('Work', OFFLINE));
+    const result = await runMail(list);
+    expect(result.ok && result.meta?.mailSync).toEqual({
+      ok: false, accounts: [], failures: Array(2).fill({ account: 'Work', reason: 'not_fetched' }), reused: false,
+    });
+  });
+
+  it('a uniquely attributed broad failure still vetoes only its own live fetch', async () => {
+    syncReplies = [work + '\nWolf|before|B|0|0|\nWolf|ok'];
+    inboxReplies = [[workInbox, 'Wolf|after|B|0|0|\nWolf|', both].join('\n')];
+    streamLog.mockResolvedValueOnce({ stdout: logReply(logLine('Work', FETCHED), logLine('Wolf', FETCHED)) });
+    logReplies = [logReply()];
+    availabilityReply = logReply(quarantineLine(), logLine('Wolf', OFFLINE));
+    const result = await runMail(list);
+    expect(result.ok && result.meta?.mailSync).toEqual({
+      ok: false, accounts: ['Work'], failures: [{ account: 'Wolf', reason: 'offline' }], reused: false,
+    });
+  });
+
+  it.each([
+    ['stream', 'saved', true],
+    ['broad', 'stream', true],
+    ['saved', 'stream', true],
+    ['saved', 'saved', true],
+    ['stream', 'saved', false],
+    ['broad', 'stream', false],
+  ] as const)('IMAP retry: failure in %s, fetch in %s, success later: %s', async (failureSource, fetchSource, later) => {
+    syncReplies = [work];
+    inboxReplies = [workInbox + '\n#account|Work'];
+    const fetch = logLine('Work', FETCHED, clock + 500);
+    const failure = JSON.stringify({
+      timestamp: logTime(clock + (later ? 100 : 900)), eventMessage: '[Work] Failed to connect to server',
+    });
+    // A buffered stream can deliver an older failure after a later fetch.
+    const source = (name: string) => logReply(...[
+      ...(name === fetchSource ? [fetch] : []),
+      ...(name === failureSource ? [failure] : []),
+    ]);
+    logReplies = [source('saved')];
+    streamLog.mockResolvedValueOnce({ stdout: source('stream') });
+    availabilityReply = source('broad');
+    const result = await runMail({ ...list, account: 'Work' });
+    expect(result.ok && result.meta?.mailSync).toEqual({
+      ok: later, accounts: later ? ['Work'] : [], failures: later ? [] : [{ account: 'Work', reason: 'offline' }], reused: false,
+    });
+  });
+
+  it.each([
+    ['stream', 'saved', ' - Archive', OFFLINE],
+    ['broad', 'stream', ' - Trash', OFFLINE],
+    ['stream', 'stream', ' - Sent', OFFLINE],
+    ['stream', 'saved', ':0x12', 'Could not connect: retrying'],
+    ['broad', 'stream', ':0x12', 'Could not connect: retrying'],
+    ['stream', 'saved', ':<private>', 'Failed to connect to server'],
+    ['stream', 'saved', '', 'Could not connect: retrying'],
+  ])('unrelated %s failure does not override %s INBOX fetch (%s %s)', async (source, fetched, suffix, step) => {
+    syncReplies = [work];
+    inboxReplies = [workInbox + '\n#account|Work'];
+    const success = logLine(redacted('Work'), FETCHED, clock + 500);
+    const failure = JSON.stringify({
+      timestamp: logTime(clock + 900), eventMessage: `[${redacted('Work')}${suffix}] ${step}`,
+    });
+    streamLog.mockResolvedValueOnce({ stdout: logReply(...[
+      ...(fetched === 'stream' ? [success] : []), ...(source === 'stream' ? [failure] : []),
+    ]) });
+    logReplies = [fetched === 'saved' ? logReply(success) : logReply()];
+    availabilityReply = source === 'broad' ? logReply(quarantineLine(), failure) : quarantineLine();
+    const result = await runMail({ ...list, account: 'Work' });
+    expect(result.ok && result.meta?.mailSync).toEqual({ ok: true, accounts: ['Work'], failures: [], reused: false });
+  });
+
+  it('an explicitly offline redacted INBOX still vetoes the saved fetch', async () => {
+    syncReplies = [work];
+    inboxReplies = [workInbox + '\n#account|Work'];
+    streamLog.mockResolvedValueOnce({ stdout: logReply(logLine(redacted('Work'), OFFLINE, clock + 900)) });
+    logReplies = [logReply(logLine('Work', FETCHED, clock + 500))];
+    const result = await runMail({ ...list, account: 'Work' });
+    expect(result.ok && result.meta?.mailSync).toEqual({
+      ok: false, accounts: [], failures: [{ account: 'Work', reason: 'offline' }], reused: false,
+    });
+  });
+
+  it('a failed show stays unreadable for other accounts after live success and offline evidence', async () => {
+    syncReplies = [work + '\nWolf|ok\nHome|ok'];
+    inboxReplies = [[workInbox, 'Wolf|', 'Home|', both, '#account|Home'].join('\n')];
+    streamLog.mockResolvedValueOnce({ stdout: logReply(logLine('Work', FETCHED), logLine('Home', OFFLINE)) });
+    logReplies = [Object.assign(new Error('private description'), { code: 'EACCES', stderr: 'private log' })];
+    const result = await runMail(list);
+    expect(result.ok && result.meta?.mailSync).toEqual({
+      ok: false, accounts: ['Work'], failures: [{ account: 'Wolf', reason: 'not_fetched' }, { account: 'Home', reason: 'offline' }], reused: false,
+    });
+    expect(syncLogs('warn')[0][1]).toMatchObject({
+      syncLog: [{ account: 'Wolf', state: 'unreadable', cause: 'unreadable' }],
+    });
+    expect(log.warn).toHaveBeenCalledWith('Mail sync log query failed', { source: 'show', code: 'EACCES' });
+    expect(JSON.stringify(log.warn.mock.calls)).not.toContain('private');
+  });
+
+  it.each([
+    [{ killed: true, signal: 'SIGTERM' }, 'timeout'],
+    [{ code: 2 }, 2],
+    [{ signal: 'SIGKILL' }, 'SIGKILL'],
+    [{ code: 'EPERM' }, 'EPERM'],
+  ] as const)('records stream error %j without losing the saved fetch', async (details, code) => {
+    streamLog.mockRejectedValueOnce(Object.assign(new Error('private description'), details));
+    const result = await runMail({ ...list, account: '163' });
+    expect(result.ok && result.meta?.mailSync).toMatchObject({ ok: true, accounts: ['163'] });
+    expect(log.warn).toHaveBeenCalledWith('Mail sync log query failed', { source: 'stream', code });
+  });
+
+  it('records an availability failure separately from an empty saved search', async () => {
+    logReplies = [logReply()];
+    availabilityReply = Object.assign(new Error('private description'), { code: 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER' });
+    await runMail({ ...list, account: '163' });
+    expect(log.warn).toHaveBeenCalledWith('Mail sync log query failed', { source: 'availability', code: 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER' });
+    expect(syncLogs('warn')[0][1]).toMatchObject({ syncLog: [{ account: '163', state: 'none', cause: 'availability_check_failed' }] });
   });
 });

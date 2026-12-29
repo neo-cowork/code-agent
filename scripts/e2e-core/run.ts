@@ -10,7 +10,7 @@ import { pickSlotFlows } from './calendarFlows';
 import { family, providerRefusal } from './db';
 import { CORE_FLOWS, CORE_FLOW_IDS } from './flows';
 import { buildAttempt, buildFlowResult, buildResult, exitCodeFor, formatFailure, type AttemptResult, type FlowResult } from './result';
-import { assertRealrunBin, cancelSessions, captureEvents, dumpDb, quiesceServer, startServer, stopServer } from './server';
+import { assertRealrunBin, cancelSessions, captureEvents, dumpDb, pinSuiteTimeZone, quiesceServer, startServer, stopServer } from './server';
 import { attachSlot, dumpSlotDb } from './slotAttach';
 import type { AttemptEnv, DbSnapshot, FlowDef, ServerInfo } from './types';
 import { dismissFirstRunLayers, setDeliveryProbe, setStallRecovery } from './ui';
@@ -148,6 +148,7 @@ async function main(): Promise<number> {
   // neo-realrun 只开 CODE_AGENT_ENABLE_DEV_API。种子写进的是本次隔离 HOME 的库，先于起服务设好
   // （该标志在隔离服务里只是多放行 e2e 种子钩子、少连 MCP/auth/telemetry 这类本次用不到的远端）。
   process.env.CODE_AGENT_E2E ??= '1';
+  if (args.slot === null) pinSuiteTimeZone();
   const startedAt = new Date().toISOString();
   // --slot 的缺省清单与 foreign 校验都在 pickSlotFlows 里：不带 --only 就是四条日历流程
   const wanted = args.only ?? CORE_FLOW_IDS;

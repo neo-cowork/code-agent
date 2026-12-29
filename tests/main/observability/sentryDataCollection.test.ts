@@ -79,6 +79,7 @@ describe('initSentryNode v10 dataCollection baseline', () => {
 
     const home = os.homedir();
     const event = {
+      server_name: 'private-laptop.local',
       message: `failed at ${home}/secret-notes.txt`,
       exception: {
         values: [{
@@ -93,7 +94,9 @@ describe('initSentryNode v10 dataCollection baseline', () => {
 
     const sent = options.beforeSend(event) as typeof event;
     expect(sent).toBe(event);
+    expect(sent).not.toHaveProperty('server_name');
     expect(JSON.stringify(sent)).not.toContain(home);
+    expect(sent).toMatchObject({ user: { ip_address: "0.0.0.0" } });
     expect(sent.message).toBe('failed at ~/secret-notes.txt');
     expect(sent.exception.values[0].value).toBe('boom reading ~/secret-notes.txt');
     expect(sent.exception.values[0].stacktrace.frames[0].filename).toBe('~/capture-sample.ts');

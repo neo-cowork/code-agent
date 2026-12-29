@@ -9,7 +9,7 @@ interface ActiveOperation {
   controller: AbortController;
   detachParent?: () => void;
   releaseInput?: () => void | Promise<void>;
-  released?: boolean;
+  release?: Promise<void>;
 }
 
 interface SessionInterruptState {
@@ -81,17 +81,12 @@ export class SurfaceInterruptService {
       ...(input.releaseInput ? { releaseInput: input.releaseInput } : {}),
     };
     state.operations.set(input.operationId, operation);
-    let finished = false;
     return {
       signal: controller.signal,
       abort(reason?: unknown) {
         controller.abort(reason);
       },
-      finish: async () => {
-        if (finished) return;
-        finished = true;
-        await this.releaseOperation(state, operation);
-      },
+      finish: () => this.releaseOperation(state, operation),
     };
   }
 
@@ -223,15 +218,17 @@ export class SurfaceInterruptService {
     }
   }
 
-  private async releaseOperation(
+  private releaseOperation(
     state: SessionInterruptState,
     operation: ActiveOperation,
   ): Promise<void> {
-    if (operation.released) return;
-    operation.released = true;
-    state.operations.delete(operation.operationId);
+    // stop() and the dispatch finalizer can race. Both wait for the same cleanup.
+    if (operation.release) return operation.release;
     operation.detachParent?.();
-    await operation.releaseInput?.();
+    operation.release = Promise.resolve()
+      .then(() => operation.releaseInput?.())
+      .finally(() => { state.operations.delete(operation.operationId); });
+    return operation.release;
   }
 
   private controlError(

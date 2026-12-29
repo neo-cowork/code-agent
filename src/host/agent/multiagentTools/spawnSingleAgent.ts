@@ -516,6 +516,7 @@ Stats:
               cost: result.cost,
               tokensUsed: result.tokensUsed,
               ...(managedAgentId ? { toolsUsed: result.toolsUsed, iterations: result.iterations, completionFacts } : {}),
+              ...(result.images?.length ? { images: result.images } : {}),
               ...(result.filesChanged?.length ? { filesChanged: result.filesChanged } : {}),
               ...(result.missingTools?.length ? { missingTools: result.missingTools } : {}),
               ...(context.swarmRunScope ?? {}),

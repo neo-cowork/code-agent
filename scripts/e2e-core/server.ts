@@ -8,6 +8,11 @@ const START_TIMEOUT_MS = 300_000;
 const SAMPLE_SECONDS = 3;
 const SAMPLE_TIMEOUT_MS = 30_000;
 
+// F15 的简易表单使用本地时间，隔离服务和浏览器须继承与断言一致的时区。
+export function pinSuiteTimeZone(): void {
+  process.env.TZ = 'Asia/Shanghai';
+}
+
 function findOnPath(command: string): string | null {
   for (const dir of (process.env.PATH ?? '').split(path.delimiter)) {
     if (!dir) continue;

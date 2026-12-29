@@ -369,6 +369,16 @@ const copy: Record<Locale, HostConnectorCopy> = {
   },
 };
 
+export const remindersDataPendingCopy = {
+  zh: '还没有访问提醒事项。请回答 macOS 的提醒事项授权提示，然后再试。',
+  en: 'Neo hasn’t accessed your reminders yet. Answer the macOS prompt for Reminders access, then try again.',
+} as const;
+
+export const remindersDataRefusedCopy = {
+  zh: '没有访问提醒事项的权限。请在「系统设置 > 隐私与安全性 > 提醒事项」中允许 Neo 访问，然后重试。',
+  en: 'Neo does not have access to your reminders. Allow access in System Settings > Privacy & Security > Reminders, then try again.',
+} as const;
+
 export function getHostConnectorCopy(locale: Locale): HostConnectorCopy {
   return copy[locale];
 }
