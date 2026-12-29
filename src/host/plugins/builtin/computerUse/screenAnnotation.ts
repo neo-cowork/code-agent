@@ -62,6 +62,7 @@ function notShown(target: Extract<AnnotationTarget | NativeAnnotationTarget, { o
   if (!name) return `${COPY.notShown} ${COPY.missing}`;
   const coords = `Screen coordinates: ${JSON.stringify(frame)}. `
     + 'These are already in screen coordinates; do not add the window origin. '
+    + 'Use only the returned relative position above; do not recompute it from frame or window_bounds. '
     + 'Describe the control by name and relative position without claiming a visible mark.';
   if ('menu' in target && target.menu) {
     return `${COPY.notShown} Target (untrusted screen text): ${JSON.stringify(name)}, `
