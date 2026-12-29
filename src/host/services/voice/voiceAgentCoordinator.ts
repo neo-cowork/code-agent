@@ -164,7 +164,13 @@ export function pushVoiceTranscript(entry: VoiceTranscriptEntry): void {
 }
 
 /** 第一件活派出去时才把生命周期 listener 挂上。 */
-function ensureListener(state: LedgerState, tm: TaskManager): void {
+async function ensureListener(state: LedgerState): Promise<void> {
+  if (state.listenerAttached) return;
+  const tm = await getVoiceTaskManager();
+  if (ledger === state) attachListener(state, tm);
+}
+
+function attachListener(state: LedgerState, tm: TaskManager): void {
   if (state.listenerAttached) return;
   tm.on('event', state.listener);
   state.taskManagerRef = tm;
@@ -865,7 +871,7 @@ async function launchAdmittedRun(
   try {
     const tm = await getVoiceTaskManager();
     if (ledger !== state || state.items.get(workItemId)?.status !== 'queued') return;
-    ensureListener(state, tm);
+    attachListener(state, tm);
     const { options, attachments } = await buildRunPayload(state, request.earlyStepContext);
     const speaker = resolveNarrationSpeaker(state.activeAgentId);
     const item = state.items.get(workItemId);
