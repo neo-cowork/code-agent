@@ -154,6 +154,15 @@ static BOOL replayIsUuid(id value) {
         [NSCharacterSet characterSetWithCharactersInString:value]];
 }
 
+static BOOL replayIsOutputName(id value) {
+    if (![value isKindOfClass:NSString.class]) return NO;
+    NSString *name = value;
+    if (!name.length || name.length > 180 || [name hasPrefix:@"."]) return NO;
+    if ([name rangeOfCharacterFromSet:NSCharacterSet.controlCharacterSet].location != NSNotFound) return NO;
+    if ([name containsString:@"/"] || [name containsString:@"\\"]) return NO;
+    return [name.pathExtension.lowercaseString isEqual:@"xlsx"] && name.stringByDeletingPathExtension.length > 0;
+}
+
 // Rust checks the data root. Reject aliases and non-private folders here
 // on the worker, including substitutions between check and apply.
 static BOOL replayIsCopy(NSString *path, NSString *run) {
@@ -338,16 +347,22 @@ static NSDictionary *neoDemoExcel(NSArray<NSString *> *input) {
     return @"DEMO_WINDOW";
 }
 
-- (NSDictionary *)open:(NSString *)key path:(NSString *)path {
+- (NSDictionary *)open:(NSString *)key path:(NSString *)path outputName:(id)outputName {
     if (_binding) return @{@"error": @"DEMO_BUSY"};
     if (!AXIsProcessTrusted()) return @{@"error": @"DEMO_PERMISSION"};
     if (!replayIsCopy(path, key)) return @{@"error": @"DEMO_FILE"};
+    if (outputName && !replayIsOutputName(outputName)) return @{@"error": @"DEMO_FILE"};
     if (![self excel] && ![self launch]) return @{@"error": @"DEMO_WINDOW"};
     if ([self automation] != 0) return @{@"error": @"DEMO_PERMISSION"};
     NSString *name = path.lastPathComponent;
     NSDictionary *reply = [self send:@"taken" path:path sheet:@"" address:@"" text:@""];
     if (reply[@"error"]) return reply;
     if (reply[@"taken"]) return @{@"error": @"DEMO_NAME_TAKEN"};
+    if (outputName && ![outputName isEqual:name]) {
+        reply = [self send:@"taken" path:outputName sheet:@"" address:@"" text:@""];
+        if (reply[@"error"]) return reply;
+        if (reply[@"taken"]) return @{@"error": @"DEMO_NAME_TAKEN"};
+    }
     // Bind before sending. Even a timed-out open can leave Excel holding
     // the file. Until settle succeeds, only cleanup may use this binding.
     _binding = @{@"runId": key, @"path": path, @"name": name};
@@ -443,7 +458,7 @@ static NSDictionary *neoDemoExcel(NSArray<NSString *> *input) {
     if (!replayIsUuid(key)) return @{@"error": @"DEMO_EXPIRED"};
     NSLog(@"excel-replay /v1/demo/%@", op);
     [self tick];
-    if ([op isEqual:@"open"]) return [self open:key path:args[@"path"]];
+    if ([op isEqual:@"open"]) return [self open:key path:args[@"path"] outputName:args[@"outputName"]];
     if (!_binding || ![_binding[@"runId"] isEqual:key]) return @{@"error": @"DEMO_EXPIRED"};
     _lastUsed = replayNow();
     if (_closing && ![op isEqual:@"close"]) return @{@"error": @"DEMO_COPY_OPEN"};

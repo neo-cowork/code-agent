@@ -748,7 +748,7 @@ export function createHttpCodeAgentAPI(baseUrl: string): CommandBridgeAPI {
               }
               // skill caution「待确认」信封同理原样透传（不是传输故障），见 helper 注释。
               if ((channel === SKILL_CHANNELS.DRAFT_CONFIRM &&
-                  (json.error === 'DEMO_TRIAL_REQUIRED' || json.error === SKILL_DRAFT_NAME_CONFLICT)) ||
+                  (json.error === 'DEMO_TRIAL_REQUIRED' || json.error === 'DEMO_RECORDING_GAPS' || json.error === SKILL_DRAFT_NAME_CONFLICT)) ||
                   isSkillCautionConfirmationEnvelope(json)) {
                 return json as ReturnType<IpcInvokeHandlers[K]>;
               }
