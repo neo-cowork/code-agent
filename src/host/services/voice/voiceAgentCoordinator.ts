@@ -50,7 +50,7 @@ import { upsertVoiceWorkItem as upsert } from './voiceWorkItemState';
 import { appendVoiceTranscript, buildVoiceTranscriptBlock, type VoiceTranscriptEntry } from './voiceTranscriptHandoff';
 export type { VoiceTranscriptEntry } from './voiceTranscriptHandoff';
 import { cancelVoiceManagedTask, getVoiceTaskManager } from './voiceTaskManagerBridge';
-import { abortEarlyFirstStepsOnEndCall, createVoiceEarlyFirstStepLedger, dispatchEarlyFirstStepIntent, hasLiveNonEarlyWork, isEarlyFirstStepWorkItem, noteEarlyUtteranceSpeechStopped, noteEarlyUtteranceStarted, observeEarlyFirstStepAgentEvent, reconcileFinalDelegateWithEarlyStep, retractEarlyFirstStepIntent } from './voiceEarlyFirstStepCoordinator';
+import { abortEarlyFirstStepsOnEndCall, confirmedAppStopSpeech, createVoiceEarlyFirstStepLedger, dispatchEarlyFirstStepIntent, hasLiveNonEarlyWork, isEarlyFirstStepWorkItem, noteEarlyUtteranceSpeechStopped, noteEarlyUtteranceStarted, observeEarlyFirstStepAgentEvent, reconcileFinalDelegateWithEarlyStep, retractEarlyFirstStepIntent, updateEarlyFocus } from './voiceEarlyFirstStepCoordinator';
 
 const logger = createLogger('VoiceCoordinator');
 
@@ -115,6 +115,7 @@ export function beginVoiceDispatch(binding: VoiceDispatchBinding): void {
     emit: binding.onWorkItem,
     onFailed: binding.onWorkFailed,
     narrate: binding.onWorkNarration,
+    endCallDecision: binding.endCallDecision,
     endCall: binding.onEndCall,
     items: new Map(),
     slots,
@@ -741,6 +742,9 @@ export async function dispatchVoiceIntent(intent: VoiceIntent): Promise<string> 
       return delegateTask(state, intent.title, intent.prompt, intent.shortName, intent.laneKey, intent.submissionKey, intent.replaceCurrent, intent.origin, intent.utteranceId);
     case 'early_first_step':
       return dispatchEarlyFirstStepIntent(state, intent, { newWorkItemId, runHoldId, ensureListener, upsert, settle });
+    case 'update_early_focus':
+      updateEarlyFocus(state, intent);
+      return 'EARLY_FOCUS_UPDATED';
     case 'retract_early_first_step':
       return retractEarlyFirstStepIntent(state, intent);
     case 'steer_task':
@@ -752,7 +756,7 @@ export async function dispatchVoiceIntent(intent: VoiceIntent): Promise<string> 
         const receipt = state.earlyFirstStep.retractedUtterances.get(intent.utteranceId);
         if (receipt?.appStop && receipt.speech) return receipt.speech;
       }
-      return cancelTask(state, intent.target);
+      return cancelTask(state, intent.target, intent.utteranceId);
     }
     case 'end_call':
       return endCall(state);
@@ -1113,6 +1117,13 @@ async function steerTask(state: LedgerState, instruction: string, target?: strin
  */
 function endCall(state: LedgerState): string {
   logger.info('end call requested by model');
+  const decision = state.endCallDecision?.();
+  if (decision === 'confirm') {
+    return '通话仍在继续。请简短确认一次，告诉用户可以直接说「挂断」结束通话。等用户回答，不要自行重试。';
+  }
+  if (decision !== 'ready') {
+    return '用户尚未明确要求结束通话，请继续通话，不要告别。';
+  }
   state.endCall();
   return '挂断动作已经执行，通话马上结束。跟用户说一句简短的告别，不要再问别的。';
 }
@@ -1124,7 +1135,7 @@ function endCall(state: LedgerState): string {
  * 而终态事件是之后才到的——说"停了"的那一刻并没有确认它停了，这就是一句 fail-open 的
  * 谎报。现在返回值只说"正在停"（一件已经真发生的事），停没停稳由后续注入回报兑现。
  */
-async function cancelTask(state: LedgerState, target?: string): Promise<string> {
+async function cancelTask(state: LedgerState, target?: string, utteranceId?: string): Promise<string> {
   const resolution = resolveVoiceTaskReference([...state.items.values()], target);
   if (resolution.outcome === 'missing') {
     if (target) {
@@ -1134,7 +1145,8 @@ async function cancelTask(state: LedgerState, target?: string): Promise<string> 
       }
       return `我这边没有编号是「${target}」的活在进行，什么都没停。先调 task_status 看一下。`;
     }
-    return '现在没有在跑的活，不用停。';
+    const opened = utteranceId && confirmedAppStopSpeech(state, utteranceId);
+    return opened || '现在对用户说：「现在没有在跑的活，不用停。我什么都没停。」不要说已经取消或停止了任务。';
   }
   if (resolution.outcome === 'ambiguous') {
     offerTaskChoice(state, '停止', resolution.candidates, async (item) => {

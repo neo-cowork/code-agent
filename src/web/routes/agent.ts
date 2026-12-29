@@ -1,4 +1,5 @@
 import { recordWebChatRevision } from '../../host/services/commandCenter/chatTurnRevision';
+import { judgeChatTurn } from '../../host/app/chatTurnIntent';
 import { projectInferenceHistory } from '../../host/context/inferenceHistory';
 import { noteFirstModelRequestPhase, watchFirstModelRequest } from '../../host/agent/runtime/firstModelRequestWatch';
 import { expandSlashPromptForModel } from './agentSlashExpansion';
@@ -35,6 +36,7 @@ import {
   buildWorkbenchToolScope,
 } from '../../host/app/workbenchTurnContext';
 import { withMissingAttachmentTurnSystemContext } from '../../host/app/missingAttachmentTurnContext';
+import { refreshDeniedNativeConnectors } from '../../host/connectors/refreshDeniedNativeConnectors';
 import { resolveForegroundMcpToolScope } from '../../host/mcp/foregroundMcpServers';
 import { getSessionCommandCenterBrainContextForPrompt, getSessionCommandCenterTurnRulesForPrompt, getTextForegroundToolNamesForPrompt, resolveForegroundBrainTurnBudget } from '../../host/app/sessionCommandCenterBrain';
 import { resolveRoleChatToolFace } from '../../host/app/morningBriefSaveDraftTools';
@@ -1507,7 +1509,11 @@ export function createAgentRouter(deps: AgentRouterDeps): Router {
       if (firstRunNoFolderSession) noteFirstModelRequestPhase('web_turn_config');
       const roleMailPermissionBlock = await buildSaveDraftRoleMailPermissionContext(prompt, preferredAgentId, 'web-save-draft');
       const commandCenterBrain = isSessionCommandCenterTurn({ prompt, hasGoal: Boolean(body.goal) });
+      const turnSignals = commandCenterBrain && config.originKind !== 'headless' && !config.delegationOrigin
+        && !body.context?.memoryTainted && !body.context?.mcpAppSource
+        ? await judgeChatTurn(prompt, cachedHistory) : undefined;
       if (commandCenterBrain) {
+        await refreshDeniedNativeConnectors(prompt);
         Object.assign(config, await resolveForegroundMcpToolScope(config.toolScope));
         // 文字前台由 web TaskManager 承载，免除 CLI 专用的任务工具禁用表。
         config.taskManagerToolsEnabled = true;
@@ -1519,7 +1525,7 @@ export function createAgentRouter(deps: AgentRouterDeps): Router {
           getTextForegroundToolNamesForPrompt(prompt, config.toolScope?.allowedConnectorIds, {
             attachments: body.attachments,
             model: config.modelConfig,
-          }, foregroundHistory, config.executionIntent?.designCanvasActive),
+          }, foregroundHistory, config.executionIntent?.designCanvasActive, turnSignals),
           config.agentOverride?.tools, config.agentOverride?.id, true, undefined, foregroundHistory,
         );
         config.foregroundToolFace = true;
@@ -1528,7 +1534,7 @@ export function createAgentRouter(deps: AgentRouterDeps): Router {
         // mail_draft 不送解析规则，模型即兴解析晨报草稿块）。
         config.systemPrompt = [
           config.systemPrompt,
-          ...applySaveDraftRoleMailPermission(getSessionCommandCenterBrainContextForPrompt(prompt, config.originKind === 'headless' ? undefined : cachedHistory), roleMailPermissionBlock),
+          ...applySaveDraftRoleMailPermission(getSessionCommandCenterBrainContextForPrompt(prompt, config.originKind === 'headless' ? undefined : cachedHistory, turnSignals), roleMailPermissionBlock),
         ]
           .filter((part): part is string => Boolean(part?.trim()))
           .join('\n\n');
@@ -1644,7 +1650,7 @@ export function createAgentRouter(deps: AgentRouterDeps): Router {
       // 基块由 config.systemPrompt 保留，回合规则与桌面 envelope 路
       // （withSessionCommandCenterBrain → turnSystemContext）同源同形。
       capabilityContextLines.push(
-        ...applySaveDraftRoleMailPermission(getSessionCommandCenterTurnRulesForPrompt(prompt, config.originKind === 'headless' ? undefined : cachedHistory), roleMailPermissionBlock),
+        ...applySaveDraftRoleMailPermission(getSessionCommandCenterTurnRulesForPrompt(prompt, config.originKind === 'headless' ? undefined : cachedHistory, turnSignals), roleMailPermissionBlock),
       );
       const missingAttachmentContext = withMissingAttachmentTurnSystemContext(
         { turnSystemContext: capabilityContextLines },

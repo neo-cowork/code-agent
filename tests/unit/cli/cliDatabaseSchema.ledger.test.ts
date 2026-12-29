@@ -29,22 +29,28 @@ describe('CLI 账本 schema', () => {
       const decisionColumns = db.prepare('PRAGMA table_info(permission_decisions)').all().map((row) => (row as { name: string }).name);
       const executionColumns = db.prepare('PRAGMA table_info(tool_execution_events)').all().map((row) => (row as { name: string }).name);
       expect(decisionColumns).toEqual(expect.arrayContaining(['origin', 'wait_ms']));
-      expect(executionColumns).toEqual(expect.arrayContaining(['origin', 'tool_call_id']));
+      expect(executionColumns).toEqual(expect.arrayContaining(['origin', 'tool_call_id', 'replay_safety']));
 
       const sink = createCliLedgerSink({ getDb: () => db });
       sink.appendToolExecutionBegin({
         executionId: 'exec-cli-1',
         sessionId: 'sess-cli-1',
-        toolName: 'calendar',
-        summary: 'list_events',
-        params: { action: 'list_events' },
+        toolName: 'mail',
+        summary: 'list_accounts',
+        params: { action: 'list_accounts' },
         origin: 'cli',
         toolCallId: 'call-cli-1',
+        replaySafety: 'automatic',
         recordedAt: 1_700_000_000_000,
       });
-      const row = db.prepare('SELECT execution_id, tool_call_id, phase FROM tool_execution_events WHERE execution_id = ?')
-        .get('exec-cli-1') as { execution_id: string; tool_call_id: string | null; phase: string } | undefined;
-      expect(row).toEqual({ execution_id: 'exec-cli-1', tool_call_id: 'call-cli-1', phase: 'begin' });
+      const row = db.prepare('SELECT execution_id, tool_call_id, replay_safety, phase FROM tool_execution_events WHERE execution_id = ?')
+        .get('exec-cli-1') as { execution_id: string; tool_call_id: string | null; replay_safety: string | null; phase: string } | undefined;
+      expect(row).toEqual({
+        execution_id: 'exec-cli-1',
+        tool_call_id: 'call-cli-1',
+        replay_safety: 'automatic',
+        phase: 'begin',
+      });
     } finally {
       db.close();
     }

@@ -59,6 +59,28 @@ describe('notification budget one-hour replay', () => {
     vi.useRealTimers();
   });
 
+  it('routes a local shell failure by job during the quiet window without echoing stderr', () => {
+    const shell: CronJobDefinition = {
+      ...definition, id: 'local-check', name: '核对库存', action: { type: 'shell', command: 'wc -l input.txt' },
+    };
+    const gate = new CronFailureNoticeGate();
+    const failed = {
+      ...execution('failed'), jobId: shell.id, sessionId: undefined,
+      error: 'Command failed: wc -l /private/fixture/inventory.txt: No such file or directory',
+    };
+    notifyCronAgentExecution(definition, execution('completed', {}), gate);
+    notifyCronAgentExecution(shell, { ...failed, status: 'completed' }, gate);
+    notifyCronAgentExecution(shell, { ...failed, status: 'cancelled' }, gate);
+    expect(notificationService.getRecentNotifications()).toHaveLength(1);
+    notifyCronAgentExecution(shell, failed, gate);
+    notifyCronAgentExecution(shell, failed, gate);
+    const entries = notificationService.getRecentNotifications();
+    expect(entries).toHaveLength(2);
+    expect(entries[1]).toMatchObject({ type: 'task_failed', jobId: shell.id });
+    expect(entries[1]?.title).toContain(shell.name);
+    expect(JSON.stringify(entries[1])).not.toContain('inventory.txt');
+  });
+
   it('folds 20 ordinary completions while urgent and failed results arrive immediately', () => {
     const sources = ['role-a', 'role-b', 'role-c', 'cron-a', 'cron-b', 'cron-c', 'cron-d'];
     for (let index = 0; index < 20; index += 1) {
@@ -262,6 +284,35 @@ describe('notification budget one-hour replay', () => {
       sessionId: '', sessionTitle: '[定时] 云端任务', jobId: 'remote', toolsUsed: [],
     }, { force: true });
     expect(events().filter(e => e.markSessionUnread)).toHaveLength(1);
+  });
+
+  it('fits six scheduled results into four native rows without losing the unfinished status', () => {
+    const jobs = ['儿童读书活动提醒', '旧书捐赠分类提纲', '志愿物资清点安排',
+      '阅读角陈列筹备稿', '图书捐赠值班提示', '开馆交接备忘录'];
+    for (const name of ['首条', ...jobs]) {
+      notificationService.notifyTaskComplete({
+        sessionId: 'session-' + name, sessionTitle: '[定时] ' + name, jobId: name,
+        incomplete: name === jobs[1], toolsUsed: [],
+      }, { force: true });
+    }
+    vi.advanceTimersByTime(NOTIFICATION_BUDGET.WINDOW_MS);
+    expect(notificationService.getRecentNotifications().at(-1)).toMatchObject({
+      title: '另有 6 条通知',
+      body: [
+        jobs[0], '任务未完成 - [定时] 旧书捐赠分类提纲',
+        '志愿物资清点安排、阅读角陈列筹备稿', '图书捐赠值班提示、开馆交接备忘录',
+      ].join('\n'),
+    });
+  });
+
+  it('packs short successes in order while leaving ambiguous job names on separate rows', () => {
+    for (const name of ['首条', '甲、乙', '丙', '丁', '戊', '己']) {
+      notificationService.notifyTaskComplete({
+        sessionId: 'session-' + name, sessionTitle: '[定时] ' + name, jobId: name, toolsUsed: [],
+      }, { force: true });
+    }
+    vi.advanceTimersByTime(NOTIFICATION_BUDGET.WINDOW_MS);
+    expect(notificationService.getRecentNotifications().at(-1)?.body).toBe('甲、乙\n丙、丁\n戊\n己');
   });
 
   it('keeps the incomplete status when one scheduled job did not finish', () => {

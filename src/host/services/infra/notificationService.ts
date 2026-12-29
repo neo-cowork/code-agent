@@ -193,6 +193,7 @@ interface NotificationDeliveryPayload extends Pick<NotificationShowEvent, 'sessi
 }
 
 interface BudgetedNotification extends NotificationBudgetItem {
+  omitTitleFromLogs?: boolean;
   /** Only plain successes can drop the completion prefix. Older persisted items keep their full titles. */
   plainScheduledCompletion?: boolean;
   helperSuffix?: string;
@@ -202,6 +203,35 @@ interface BudgetedNotification extends NotificationBudgetItem {
   delivery: Omit<NotificationDeliveryPayload, 'id' | 'title' | 'body' | 'sessionId'>;
   /** 首次暂存时间（落盘用，补发日志报最老一条的年龄）。 */
   enqueuedAt?: number;
+}
+
+// The native card fits roughly four lines. Only pair adjacent, short successes.
+// Keep exceptional titles intact and in order, including their status.
+function compactScheduledDigest(
+  items: BudgetedNotification[], titles: string[], locale: NotificationDigestLocale,
+): string | undefined {
+  if (items.length < 3 || items.some(item => !item.delivery.jobId || item.helperSuffix)) return;
+  const names = titles.map(title => parseScheduledJobName(title));
+  if (names.some(name => !name) || new Set(names).size !== names.length) return;
+  const rows = titles.map((title, i) => items[i].plainScheduledCompletion ? names[i]! : title);
+  if (items.some(item => !item.plainScheduledCompletion) && items.length <= 4) return;
+  const separator = locale === 'zh' ? '、' : ', ';
+  const lines: string[] = [];
+  for (let i = 0; i < rows.length; i++) {
+    const needsSpace = lines.length + rows.length - i > 4;
+    if (needsSpace && items[i].plainScheduledCompletion && items[i + 1]?.plainScheduledCompletion
+      && !rows[i].includes(separator) && !rows[i + 1].includes(separator)) {
+      const pair = rows[i] + separator + rows[i + 1];
+      if (pair.length <= 19) {
+        lines.push(pair);
+        i++;
+        continue;
+      }
+    }
+    lines.push(rows[i]);
+  }
+  const body = lines.join('\n');
+  return body.length <= 320 ? body : undefined;
 }
 
 class NotificationService implements Disposable {
@@ -380,7 +410,7 @@ class NotificationService implements Disposable {
       body: entry.body,
       sessionId: entry.sessionId,
       ...item.delivery,
-    }, { intent: item.intent, type: item.type, via }, nativeSessionId);
+    }, { intent: item.intent, type: item.type, via }, nativeSessionId, item.omitTitleFromLogs);
   }
 
   private logDropped(items: readonly BudgetedNotification[], reason: 'budget-cleared'): void {
@@ -403,7 +433,8 @@ class NotificationService implements Disposable {
       this.deliverNow(items[0], 'window-end');
       return false;
     }
-    const text = getNotificationDigestText(readNotificationLocale());
+    const locale = readNotificationLocale();
+    const text = getNotificationDigestText(locale);
     const sessionIds = [...new Set(items.map((item) => item.sessionId).filter(Boolean))];
     const unique = new Map<string, { suffix?: string; count: number }>();
     for (const item of items) {
@@ -453,14 +484,9 @@ class NotificationService implements Disposable {
       }
     }
     const omitted = items.length - shown;
-    // Native cards have room for about four rows. The title already carries the
-    // total. Drop repeated boilerplate only when every job remains identifiable.
-    const compactNames = !omitted && titles.length >= 3 && titles.length === items.length
-      && items.every(item => item.plainScheduledCompletion)
-      ? groups.map(group => parseScheduledJobName(group.title)) : [];
-    const compact = compactNames.length > 0 && compactNames.every(Boolean)
-      && new Set(compactNames).size === compactNames.length && compactNames.join('\n').length <= 320;
-    const body = compact ? compactNames.join('\n') : text.body(titles, shown, omitted);
+    const compact = !omitted && titles.length === items.length
+      ? compactScheduledDigest(items, groups.map(group => group.title), locale) : undefined;
+    const body = compact ?? text.body(titles, shown, omitted);
     const digestNotificationId = `notification_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
     logger.info('Notification folded into digest', {
       reason: 'budget-digest', count: items.length, ...(omitted ? { omitted } : {}),
@@ -483,6 +509,7 @@ class NotificationService implements Disposable {
     payload: NotificationDeliveryPayload,
     trace: { intent: NotificationIntent; type: RecordedNotification['type']; via: 'immediate' | 'window-end' | 'digest' },
     nativeSessionId = payload.sessionId,
+    omitTitleFromLogs = false,
   ): void {
     if (this.isDryRun()) return;
     const delivery = {
@@ -490,7 +517,7 @@ class NotificationService implements Disposable {
       title: sanitizeNotificationText(payload.title, 120, { omitIds: true }),
       body: notificationBody(payload.body, trace.type),
     };
-    const fields = { notificationId: delivery.id, sessionId: delivery.sessionId, title: delivery.title, ...trace };
+    const fields = { notificationId: delivery.id, sessionId: delivery.sessionId, ...(omitTitleFromLogs ? {} : { title: delivery.title }), ...trace };
     if (!hasInteractiveUi()) {
       if (getDaemonQuitIntent() !== 'background') {
         logger.warn('Notification has no interactive window', { ...fields, reason: 'no-window-not-background' });
@@ -808,14 +835,15 @@ class NotificationService implements Disposable {
    * 会前提醒（N-MEETING-SESSION）：日历上的会快开始了，问用户要不要记这场会。
    * 要用户决定，按 needs_input 放行、绕过焦点门；没有目标会话，点击只唤起应用（录制条上点开始）。
    */
-  notifyMeetingStarting(data: { meetingTitle: string }): void {
-    if (!this.isIntentAllowed('needs_input')) return;
-    if (!this.shouldNotify(true)) return;
+  notifyMeetingStarting(data: { meetingTitle: string }): NotificationBudgetDisposition | 'duplicate' | 'intent-blocked-by-policy' | 'not-delivered' {
+    if (!this.isIntentAllowed('needs_input')) return 'intent-blocked-by-policy';
+    if (!this.shouldNotify(true)) return 'not-delivered';
     // 文案跟随 ui.language；没标题的会用同语言兜底（调用方传原始标题）
     const text = getMeetingReminderNotificationText(readNotificationLocale(), data.meetingTitle);
-    this.enqueueBudgeted({
+    return this.enqueueBudgeted({
       intent: 'needs_input',
       type: 'plugin',
+      omitTitleFromLogs: true,
       sessionId: '',
       title: text.title,
       body: text.body,

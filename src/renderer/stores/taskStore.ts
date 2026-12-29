@@ -268,30 +268,6 @@ export const useTaskStore = create<TaskStore>()((set, get) => ({
 // ============================================================================
 
 /**
- * 获取状态的显示标签
- */
-export function getStatusLabel(status: SessionStatus): string {
-  switch (status) {
-    case 'idle':
-      return '空闲';
-    case 'running':
-      return '运行中';
-    case 'paused':
-      return '已暂停';
-    case 'queued':
-      return '排队中';
-    case 'cancelling':
-      return '取消中';
-    case 'cancelled':
-      return '已取消';
-    case 'error':
-      return '错误';
-    default:
-      return status;
-  }
-}
-
-/**
  * 获取状态的颜色
  */
 export function getStatusColor(status: SessionStatus): string {

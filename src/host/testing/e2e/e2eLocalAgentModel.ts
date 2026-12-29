@@ -1,5 +1,8 @@
 import path from 'path';
+import { setTimeout as delay } from 'node:timers/promises';
 
+import { roleWakeFixtureCopy } from '../../../shared/i18n/roleWakeFixtureCopy';
+import { getHostUiLocale } from '../../config/hostUiLocale';
 import type { ModelConfig, ToolDefinition } from '../../../shared/contract';
 import type { ModelMessage, ModelResponse, StreamCallback } from '../../model/types';
 
@@ -812,6 +815,19 @@ function buildStreamBreakE2EResponse(
   };
 }
 
+const EMPTY_FINAL_MARKER = 'E2E_RECOVERY_EMPTY_FINAL';
+const EMPTY_FINAL_WRITE_ID = 'e2e-recovery-empty-final-write';
+
+export async function waitForE2EEmptyFinalCancellation(messages: ModelMessage[], signal?: AbortSignal): Promise<void> {
+  if (!shouldUseE2ELocalAgentModel() || !latestUserText(messages).includes(EMPTY_FINAL_MARKER + '_CANCEL')) return;
+  console.warn('[E2E recovery] awaiting cancellation');
+  // Let the in-flight request return a normal stop even after the user has cancelled.
+  await delay(30_000, undefined, { signal }).catch((error: unknown) => {
+    if (!signal?.aborted) throw error;
+    console.warn('[E2E recovery] cancellation observed');
+  });
+}
+
 export function buildE2ELocalAgentModelResponse(
   messages: ModelMessage[],
   tools: ToolDefinition[],
@@ -819,6 +835,61 @@ export function buildE2ELocalAgentModelResponse(
   onStream?: StreamCallback,
   env: NodeJS.ProcessEnv = process.env,
 ): ModelResponse {
+  if (env.CODE_AGENT_E2E_WAKE_ROLE === '1' && shouldUseE2ELocalAgentModel(env)) {
+    const input = messages.map(getMessageText).join('\n');
+    const meta = { actualProvider: 'acceptance', actualModel: 'e2e-local-agent-model', usage: { inputTokens: 160, outputTokens: 32 } };
+    const reply = (content: string): ModelResponse => {
+      onStream?.({ type: 'text', content });
+      onStream?.({ type: 'complete', finishReason: 'stop' });
+      return { type: 'text', content, finishReason: 'stop', ...meta };
+    };
+    const copy = roleWakeFixtureCopy[getHostUiLocale()];
+    const { title, draft } = copy;
+    if (input.includes('wake_proposals') && input.includes(copy.evidence)) {
+      return reply([
+        copy.summary,
+        '```wake_proposals', JSON.stringify([{ kind: 'create_role', title, draft }]), '```',
+        `<decision>suggest</decision><rationale>${copy.rationale}</rationale><evidence>${copy.evidence}</evidence>`,
+      ].join('\n'));
+    }
+    if (input.includes(draft.name) && input.includes(copy.friday)) {
+      const revised = input.includes(copy.revision);
+      const id = revised ? 'wake-role-revised' : 'wake-role-first';
+      if (findToolResultContent(messages, id) !== null) return reply(copy.review);
+      const toolCall = {
+        id, name: 'propose_role',
+        arguments: {
+          roleId: draft.name, description: revised ? copy.afternoon : copy.friday,
+          systemPrompt: revised ? copy.revisedInstructions : copy.instructions, tools: ['Read'],
+        },
+      };
+      onStream?.({ type: 'tool_call_start', toolCall: { index: 0, id, name: toolCall.name } });
+      onStream?.({ type: 'complete', finishReason: 'tool_calls' });
+      return { type: 'tool_use', content: '', toolCalls: [toolCall], finishReason: 'tool_calls', ...meta };
+    }
+    return reply(copy.empty);
+  }
+  if (shouldUseE2ELocalAgentModel(env) && latestUserText(messages).includes(EMPTY_FINAL_MARKER)) {
+    if (
+      latestUserText(messages).includes(EMPTY_FINAL_MARKER + '_DELIVER')
+      && hasTool(tools, 'Write')
+      && !findToolResultContent(messages, EMPTY_FINAL_WRITE_ID)
+    ) {
+      return snapshotToolUseResponse({
+        id: EMPTY_FINAL_WRITE_ID,
+        name: 'Write',
+        arguments: { file_path: 'recovery-f.txt', content: 'Recovery F artifact\n' },
+      }, '', onStream);
+    }
+    console.warn('[E2E recovery] empty content; finishReason=stop');
+    onStream?.({ type: 'complete', finishReason: 'stop' });
+    return {
+      type: 'text', content: '', finishReason: 'stop',
+      actualProvider: 'acceptance', actualModel: 'e2e-local-agent-model',
+      usage: { inputTokens: 100, outputTokens: 0 },
+    };
+  }
+
   const streamBreakResponse = buildStreamBreakE2EResponse(messages, onStream, env);
   if (streamBreakResponse) return streamBreakResponse;
 

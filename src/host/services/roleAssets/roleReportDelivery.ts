@@ -8,9 +8,8 @@ import type { RoleReportSettings, RoleWakeDecision } from '../../../shared/contr
 import type { ChannelMessage } from '../../../shared/contract/channel';
 import type { ChannelManager } from '../../channels/channelManager';
 import { FeishuChannel } from '../../channels/feishu/feishuChannel';
-import { feishuReportTarget } from '../../channels/feishu/reportTarget';
 import { TelegramChannel } from '../../channels/telegram/telegramChannel';
-import { reportTarget as telegramReportTarget } from '../../channels/telegram/reportTarget';
+import { computeConfiguredReportTarget } from './unattendedPrivateChatTarget';
 import { getHostUiLocale } from '../../config/hostUiLocale';
 import { createLogger } from '../infra/logger';
 
@@ -44,6 +43,7 @@ export class RoleReportDelivery {
   constructor(private db: Database.Database, private channels: Channels) {
     db.exec(`
       CREATE TABLE IF NOT EXISTS role_report_dm(target TEXT PRIMARY KEY, account TEXT, chat TEXT, sender TEXT);
+      CREATE TABLE IF NOT EXISTS role_report_private_chat(chat TEXT PRIMARY KEY);
       CREATE TABLE IF NOT EXISTS role_report_binding(role TEXT PRIMARY KEY, target TEXT, generation TEXT);
       CREATE TABLE IF NOT EXISTS role_report_outbox(
         report TEXT PRIMARY KEY, target TEXT, generation TEXT, role TEXT, body TEXT, state TEXT,
@@ -101,15 +101,7 @@ export class RoleReportDelivery {
   }
 
   private configured(account: string, chat: string, sender?: string | null) {
-    const entry = this.channels.getAccount(account);
-    if (!entry?.enabled) return null;
-    if (entry.type === 'telegram' && entry.config.type === 'telegram') {
-      return !sender || sender === chat ? telegramReportTarget(account, entry.config, chat) : null;
-    }
-    if (entry.type === 'feishu' && entry.config.type === 'feishu') {
-      return sender ? feishuReportTarget(account, entry.config, chat, sender) : null;
-    }
-    return null;
+    return computeConfiguredReportTarget(this.channels.getAccount(account), account, chat, sender)?.target ?? null;
   }
 
   private observe = (account: string, message: ChannelMessage) => {
@@ -118,6 +110,8 @@ export class RoleReportDelivery {
       const sender = message.sender.id;
       if (message.channelId !== account || message.ingressAuth !== 'paired' || message.sender.isBot
         || message.context.chatType !== 'p2p' || !chat || !sender) return;
+      // That this chat is one person's stays true after it is revoked, or if it is never confirmed.
+      this.db.prepare('INSERT OR IGNORE INTO role_report_private_chat(chat) VALUES(?)').run(chat);
       const target = this.configured(account, chat, sender);
       if (target && this.adapter({ account, chat, target, sender })) {
         const result = this.db.prepare('INSERT OR IGNORE INTO role_report_dm(target,account,chat,sender) VALUES(?,?,?,?)')
@@ -137,6 +131,7 @@ export class RoleReportDelivery {
           if (this.configured(pair.account, pair.chat, pair.sender) === pair.target) continue;
           this.db.prepare("UPDATE role_report_outbox SET state='revoked',body=NULL WHERE target=? AND state='pending'").run(pair.target);
           this.db.prepare('DELETE FROM role_report_binding WHERE target=?').run(pair.target);
+          this.db.prepare('INSERT OR IGNORE INTO role_report_private_chat(chat) VALUES(?)').run(pair.chat);
           this.db.prepare('DELETE FROM role_report_dm WHERE target=?').run(pair.target);
         }
       }).immediate();

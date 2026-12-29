@@ -26,6 +26,7 @@ import { RESTART_ORIGIN_PREFIX } from '../../shared/i18n/restartOriginPrefix';
 import { createLogger } from '../services/infra/logger';
 import {
   classifyParkedToolApprovalForSurvival,
+  hasConsistentParkedApprovalRef,
   describeParkedApprovalClosure,
   parseParkedApprovalPayload,
 } from './parkedApprovalSurvival';
@@ -135,11 +136,8 @@ export function hydrateApprovalGatesAtBoot(
       survivors.push(row.id);
       if (verdict.wake) {
         watchRestoredWake(repo, row.id, verdict.wake.runId, (payload?.requestedAt ?? now) + INTERACTION_TIMEOUTS.PARKED_APPROVAL);
-        // A concurrent claim must never be replaced with a fresh pending row.
-        const displayTool = RESTART_ORIGIN_PREFIX + (payload?.displayTool ?? payload?.tool ?? '').replace(RESTART_ORIGIN_PREFIX_RUN, '');
-        repo.ledger.prepare("UPDATE pending_approvals SET payload_json=? WHERE id=? AND status='pending' AND payload_json=?")
-          .run(JSON.stringify({ ...payload, displayTool }), row.id, row.payloadJson);
-      } else markSurvivorRestartOrigin(repo, row, payload);
+      }
+      markSurvivorRestartOrigin(repo, row, payload);
       if (sessionId) {
         survivingSessions.add(sessionId);
         parkSessionDurableRuns(sessionId, now);
@@ -164,7 +162,7 @@ export function hydrateApprovalGatesAtBoot(
       });
     }
     // A button request ends with its card. It owns neither a root run nor a tool result.
-    if (changes > 0 && sessionId && !payload?.outsideAgentTurn) {
+    if (changes > 0 && sessionId && !payload?.outsideAgentTurn && hasConsistentParkedApprovalRef(payload)) {
       const requestedAt = payload?.requestedAt ?? row.submittedAt;
       closedSessions.set(sessionId, Math.min(closedSessions.get(sessionId) ?? requestedAt, requestedAt));
       // 台账可读且 toolCall 还悬空时补一条 denied 结果（rejectLedgerToolApproval 按稳定消息 id 幂等）。
@@ -300,15 +298,9 @@ function markSurvivorRestartOrigin(
   const tool = payload?.displayTool ?? payload?.tool ?? '';
   const marked = `${RESTART_ORIGIN_PREFIX}${tool.replace(RESTART_ORIGIN_PREFIX_RUN, '')}`;
   try {
-    repo.insert({
-      id: row.id,
-      kind: 'tool_approval',
-      agentId: row.agentId,
-      agentName: row.agentName,
-      coordinatorId: row.coordinatorId,
-      payload: { ...payload, displayTool: marked },
-      submittedAt: row.submittedAt,
-    });
+    // A claim by another host can land after the boot scan. Only update the title of the same pending snapshot.
+    repo.ledger.prepare("UPDATE pending_approvals SET payload_json=? WHERE id=? AND status='pending' AND payload_json=?")
+      .run(JSON.stringify({ ...payload, displayTool: marked }), row.id, row.payloadJson);
   } catch (err) {
     logger.warn(`Failed to mark surviving parked approval ${row.id}`, err);
   }

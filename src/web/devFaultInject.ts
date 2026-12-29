@@ -33,20 +33,25 @@ function parseFaults(env: NodeJS.ProcessEnv = process.env): Map<string, string |
   return out;
 }
 
-function authInvalidTarget(): string | undefined {
+function connectorFaultActive(ctx: FaultContext): boolean {
+  return ctx.active() && !fs.existsSync(stateFile(ctx.dataDir, 'connector_auth.release'));
+}
+
+function authInvalidTarget(ctx: FaultContext): string | undefined {
+  if (!connectorFaultActive(ctx)) return undefined;
   const faults = parseFaults();
   if (!faults.has('connector_auth_invalid')) return undefined;
   return faults.get('connector_auth_invalid') ?? DEFAULT_CONNECTOR_ID;
 }
 
 function authIsPending(connectorId: string, ctx: FaultContext): boolean {
-  return ctx.active() && Object.hasOwn(APPLE_EVENTS_CONNECTORS, connectorId)
+  return connectorFaultActive(ctx) && Object.hasOwn(APPLE_EVENTS_CONNECTORS, connectorId)
     && parseFaults().get('connector_auth_pending') === connectorId;
 }
 
 // Only Reminders has a second system dialog, for the reminders themselves.
 function dataIsPending(connectorId: string, ctx: FaultContext): boolean {
-  return ctx.active() && connectorId === 'reminders' && parseFaults().get('connector_auth_pending') === 'reminders_data';
+  return connectorFaultActive(ctx) && connectorId === 'reminders' && parseFaults().get('connector_auth_pending') === 'reminders_data';
 }
 
 function stateFile(dataDir: string, name: string): string {
@@ -183,7 +188,7 @@ export const devFaultHooks: DevFaultHooks = {
   },
 
   wrapConnector(connector, ctx) {
-    const targetId = authInvalidTarget();
+    const targetId = authInvalidTarget(ctx);
     if (targetId !== connector.id) return connector;
     const label = APPLE_EVENTS_CONNECTORS[connector.id];
     if (!label) {
@@ -204,25 +209,30 @@ export const devFaultHooks: DevFaultHooks = {
     return new Proxy(connector, {
       get(target, prop, receiver) {
         if (prop === 'execute') {
-          return async () => {
+          return async (...args: Parameters<typeof target.execute>) => {
+            if (!connectorFaultActive(ctx)) return target.execute(...args);
             hit(ctx, 'connector_auth_invalid', connector.id);
             throw authInvalidError(label);
           };
         }
         if (prop === 'getStatus') {
           return async () => {
+            if (!connectorFaultActive(ctx)) return target.getStatus();
             hit(ctx, 'connector_auth_invalid', connector.id);
             return failedStatus();
           };
         }
-        if (prop === 'getCachedStatus') return failedStatus;
+        if (prop === 'getCachedStatus') {
+          if (!target.getCachedStatus && !connectorFaultActive(ctx)) return undefined;
+          return () => connectorFaultActive(ctx) ? failedStatus() : target.getCachedStatus?.();
+        }
         return Reflect.get(target, prop, receiver);
       },
     });
   },
 
   isAutomationDenied(connectorId, ctx) {
-    if (!Object.hasOwn(APPLE_EVENTS_CONNECTORS, connectorId) || authInvalidTarget() !== connectorId) return false;
+    if (!Object.hasOwn(APPLE_EVENTS_CONNECTORS, connectorId) || authInvalidTarget(ctx) !== connectorId) return false;
     hit(ctx, 'connector_auth_invalid', `${connectorId} passive_automation_denied`);
     return true;
   },

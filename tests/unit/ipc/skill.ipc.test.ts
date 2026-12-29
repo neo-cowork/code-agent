@@ -747,6 +747,13 @@ describe('草稿确认队列', () => {
     expect(svc.discovery.initialize).not.toHaveBeenCalled();
   });
 
+  it('forwards explicit backup approval only for the selected revision', async () => {
+    const approval = { backupAndReplace: 'reviewed-revision' };
+    await call(SKILL_CHANNELS.DRAFT_CONFIRM, 'd1', '/wd', approval);
+    expect(svc.drafts.confirmSkillDraft).toHaveBeenCalledWith('d1', '/wd', approval);
+    expect(svc.discovery.initialize).toHaveBeenCalledWith('/wd');
+  });
+
   it('DRAFT_REJECT 委派（带正确 draftId）', async () => {
     expect(await call(SKILL_CHANNELS.DRAFT_REJECT, 'd1')).toEqual({ success: true });
     expect(svc.drafts.rejectSkillDraft).toHaveBeenCalledWith('d1');
