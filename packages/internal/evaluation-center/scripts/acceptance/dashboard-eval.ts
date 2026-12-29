@@ -1,6 +1,6 @@
 #!/usr/bin/env npx tsx
 import { execFileSync } from 'node:child_process';
-import { createHash, randomUUID } from 'node:crypto';
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -8,7 +8,7 @@ import type { TestCase } from '@host/testing/types';
 import { createCleanEvalSandbox } from '../lib/eval-sandbox';
 import { createIsolatedEvalState } from '../lib/eval-isolated-state';
 import { orders, oracle } from './dashboard-oracle';
-import { checkDashboard } from './dashboard-browser';
+import { checkDashboard, dashboardJson } from './dashboard-browser';
 
 const id = 'data-dashboard-offline';
 const sources = ['data-csv-aggregate', 'data-cleaning'];
@@ -36,11 +36,14 @@ async function loadCase(): Promise<TestCase> {
   };
 }
 
+const credentials = [process.env.AUTO_TEST_API_KEY, process.env.XIAOMI_API_KEY]
+  .filter((value): value is string => Boolean(value));
+
 function subscription() {
   const env = process.env;
   const provider = env.AUTO_TEST_PROVIDER ?? 'xiaomi';
   const model = env.AUTO_TEST_MODEL ?? env.XIAOMI_MODEL;
-  const apiKey = env.AUTO_TEST_API_KEY || env.XIAOMI_API_KEY;
+  const [apiKey] = credentials;
   const baseUrl = env.AUTO_TEST_BASE_URL ?? env.XIAOMI_API_URL;
   if (provider !== 'xiaomi' || model !== 'neohorse-1.5-flash-preview' ||
       baseUrl !== 'https://tokenrhythm.studio/v1' || !apiKey) {
@@ -50,26 +53,22 @@ function subscription() {
 }
 
 function redact(value: unknown) {
-  let text = JSON.stringify(value, null, 2);
-  for (const key of [process.env.AUTO_TEST_API_KEY, process.env.XIAOMI_API_KEY]) {
-    if (key) text = text.replaceAll(key, '[redacted]');
-  }
-  return text.replaceAll(os.homedir(), '~');
+  return dashboardJson(value, credentials);
 }
 
 async function main(args: string[]) {
   if (args.length !== 2 || args[0] !== '--ids' || args[1] !== id) {
     throw new Error('Required selector --ids ' + id);
   }
-  const runId = randomUUID();
-  const evidence = fs.mkdtempSync(path.join(os.tmpdir(), 'dashboard-' + runId + '-'));
+  const runId = 'dashboard-' + Date.now().toString(36);
+  const evidence = fs.mkdtempSync(path.join(os.tmpdir(), runId + '-'));
   const data = fs.mkdtempSync(path.join(os.tmpdir(), 'dashboard-db-'));
   process.env.CODE_AGENT_DATA_DIR = data;
   const sandbox = createCleanEvalSandbox(process.cwd());
   const decisions: unknown[] = [];
   const failures: string[] = [];
   const report: Record<string, unknown> = {
-    runId, evidence, sources, artifact, decisions, failures,
+    runId, evidence: path.basename(evidence), sources, artifact, decisions, failures,
     version: execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim(),
     input: orders, sha256: createHash('sha256').update(orders).digest('hex'), prompt,
     runner: 'NOT_RUN', browser: 'NOT_RUN',
@@ -102,21 +101,31 @@ async function main(args: string[]) {
       },
     });
     const info = agent.getAgentInfo();
-    report.identity = info;
+    report.identity = { provider: info.provider, model: info.model };
     if (info.provider !== modelConfig.provider || info.model !== modelConfig.model ||
         info.endpoint !== new URL(modelConfig.baseUrl).host) throw new Error('Effective route mismatch');
     const runner = new TestRunner(createDefaultConfig(sandbox.dir), agent);
     try {
       const result = await runner.runSingleTest(task);
-      report.runner = result;
-      report.session = agent.getSessionId();
+      // A runner result can include session identifiers, private paths and entire tool payloads.
+      const { status, invalid, duration, costUsd, costLimitUsd, usageStatus, failureReason, errors } = result;
+      report.runner = {
+        status, invalid, duration, costUsd, costLimitUsd, usageStatus, failureReason, errors,
+        responses: result.responses.length,
+        toolExecutions: result.toolExecutions.map(({ tool, success, permissionDenied, error }) =>
+          ({ tool, success, permissionDenied, error })),
+      };
       runnerPassed = result.status === 'passed' && !result.invalid;
     } catch (error) {
       failures.push('runner: ' + String(error));
     }
     try {
       const browser = await checkDashboard(path.join(sandbox.dir, artifact), evidence);
-      report.browser = browser;
+      report.browser = {
+        passed: browser.passed, sha256: browser.sha256, errors: browser.errors,
+        states: browser.states.map(({ capture, filter, total, rows, failures }) =>
+          ({ capture, filter, total, rows, failures })),
+      };
       browserPassed = browser.passed;
     } catch (error) {
       failures.push('inspection: ' + String(error));

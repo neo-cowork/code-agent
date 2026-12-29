@@ -2,6 +2,8 @@ import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import os from 'node:os';
+import { redactCommandSecrets } from '@host/security/secretRedaction';
 import { chromium, type Page } from 'playwright';
 import sharp from 'sharp';
 import { oracle } from './dashboard-oracle';
@@ -190,6 +192,22 @@ async function choose(page: Page, filter: string) {
   else await page.getByText(name).first().click();
 }
 
+// Redact individual strings before JSON escaping. Keep raw observations in memory for grading.
+export function dashboardJson(value: unknown, secrets: string[] = []) {
+  return JSON.stringify(value, (_, field) => {
+    if (typeof field !== 'string') return field;
+    let text = field;
+    for (const secret of secrets) text = text.replaceAll(secret, '[redacted]');
+    return redactCommandSecrets(text)
+      .replaceAll(os.homedir(), '~')
+      .replaceAll(os.tmpdir() + '/', '<temp>/')
+      .replace(/\b(?:https?|wss?):\/\/[^\s"'<>]+/gi, url => {
+        const parsed = URL.parse(url);
+        return parsed?.origin === 'https://dashboard.invalid' ? parsed.origin + parsed.pathname : '[external URL]';
+      });
+  }, 2);
+}
+
 export async function checkDashboard(source: string, evidence: string) {
   if (!fs.lstatSync(source).isFile()) throw new Error('Expected a regular dashboard.html');
   const copy = path.join(evidence, 'isolated');
@@ -212,7 +230,7 @@ export async function checkDashboard(source: string, evidence: string) {
       const previousColors = new Set<number>();
       const context = await browser.newContext({ offline: true, serviceWorkers: 'block', viewport: { width: 1440, height: 1800 } });
       try {
-        // Serve just the copied bytes from a synthetic origin. No file:// access,
+        // Serve just the copied bytes from a synthetic origin. No local file access,
         // directory server, auth state, request passthrough or injected page code.
         const url = 'https://dashboard.invalid/dashboard.html';
         let opened = false;
@@ -267,6 +285,6 @@ export async function checkDashboard(source: string, evidence: string) {
   if (hash(fs.readFileSync(file)) !== sha256 || hash(fs.readFileSync(source)) !== sha256) errors.push('artifact changed');
   const passed = !errors.length && states.length === 8 && states.every(s => !s.failures.length);
   const report = { passed, sha256, requests, errors, states };
-  fs.writeFileSync(path.join(evidence, 'browser.json'), JSON.stringify(report, null, 2));
+  fs.writeFileSync(path.join(evidence, 'browser.json'), dashboardJson(report));
   return report;
 }

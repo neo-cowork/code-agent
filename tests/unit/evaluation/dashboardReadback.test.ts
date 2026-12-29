@@ -95,11 +95,14 @@ describe('offline dashboard', () => {
     dirs.push(dir);
     const file = path.join(dir, 'dashboard.html');
     fs.writeFileSync(path.join(dir, 'sibling.js'), 'document.body.remove()');
-    fs.writeFileSync(file, control('live') + '<script src="sibling.js"></script><script>throw Error("broken")</script>');
+    fs.writeFileSync(file, control('live') + '<script src="sibling.js"></script><script>throw Error("broken")</script><script src="extra?probe=synthetic"></script>');
     const report = await checkDashboard(file, dir);
     expect(report.passed).toBe(false);
     expect(report.errors).toContain('dependency https://dashboard.invalid/sibling.js');
     expect(report.errors).toContain('Error: broken');
+    const persisted = fs.readFileSync(path.join(dir, 'browser.json'), 'utf8');
+    expect(persisted).not.toContain('probe=synthetic');
+    expect(JSON.parse(persisted).errors).toContain('dependency https://dashboard.invalid/extra');
     expect(fs.readdirSync(path.join(dir, 'isolated'))).toEqual(['dashboard.html']);
   }, 60000);
   it.each([
