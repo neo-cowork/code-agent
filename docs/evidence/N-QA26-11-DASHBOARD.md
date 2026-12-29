@@ -365,3 +365,82 @@ P2 used the Cloud preflight command under 真实运行. dash-preflight lines 4�
 - [ ] Standalone sensitive review and downstream gates on delivered HEAD. Queue owns the prompt receipt. The resolved path above was unchanged.
 
 Evidence classes are static-contract, hermetic-protocol and fault-injection. No real-runtime claim.
+
+## Rework r2 (2026-12-29)
+
+Tested PR #5500 tip `012013062674df51ffce15f920ec12744f04fb48` on Linux with Node v24.22.3 and Chromium 156.0.8078.79. Last merged main was `e9a70f63ceed17b137b98242836fde77fccaf3ef`. W2, O2 and V2 are local log labels. No model run ID was issued. Original criteria, self-checks, P2 and mutation results above still apply.
+
+### Failed infrastructure • W2
+
+One invocation from the repository root. Home directory redacted to `~`.
+
+```sh
+zsh ~/work/fleet-console/mini/bin/mq-eval.sh N-QA26-11-DASHBOARD npx tsx packages/internal/evaluation-center/scripts/acceptance/dashboard-eval.ts --ids data-dashboard-offline
+```
+
+```text
+W2:1 zsh: can't open input file: ~/work/fleet-console/mini/bin/mq-eval.sh
+W2:2 wrapper_exit=127
+```
+
+- e5d06a836c114778 [①] G1 remains open. Expected the task and CSV quoted at lines 14–26 above to reach xiaomi / neohorse-1.5-flash-preview and create `dashboard.html`. W2:1–2 stopped before the entry point. The mini model selector, environment file and injected AUTO_TEST_* and XIAOMI_* variables were absent. No staging, effective identity, task transcript, decisions, receipts, runner result, creation trace, output or output hash. No retry, substitute provider or mock.
+- 06d80e86059c13b9 [④] The expected suite inputs remain data-csv-aggregate and data-cleaning, task / task_completion, data and core-path, 600000 ms and USD 0.10 (dashboard-eval.ts:13–36 and P2 above). W2 never reached the loader. The existing prompt note applies unchanged.
+
+### Unrun on generated HTML
+
+- [ ] f0237bbba3529bf9 [②⑤] G2 depends on W2. All → West → East → All and fresh All → North → West → All each have four unobserved states. O2 below supplies expectations only. There is no file to inspect for hash stability, visible text, totals, signed detail, legend colors, labels, scale, bar extent, restoration, dependencies or runtime errors. No captures or artifact verdict.
+- [ ] NOT_RUN gates:fast / private-inputs / mini. Single root probe per Build instructions returned `MISSING` (stdout line 1). Full gate, queue receipt and CI on delivered HEAD remain pending.
+
+### Passed local checks
+
+O2 used Node's module loader to import `orders` and `oracle` from dashboard-oracle.ts:2–30, hash the UTF-8 bytes with SHA-256 and print each filter result in cents. Lines 1–5 match ①② including the signed rows and subsets.
+
+```text
+     1	f9ff4aaa62427f9688a3537ee62891d1f01506b5cf142a2295e6073c3ec37f3a
+     2	All {"total":24223,"regions":{"East":10010,"West":8209,"North":6004},"rows":["A1/East/12015","A2/East/-2005","B1/West/9022","B3/West/-813","C1/North/4004","C2/North/2000"]}
+     3	West {"total":8209,"regions":{"West":8209},"rows":["B1/West/9022","B3/West/-813"]}
+     4	East {"total":10010,"regions":{"East":10010},"rows":["A1/East/12015","A2/East/-2005"]}
+     5	North {"total":6004,"regions":{"North":6004},"rows":["C1/North/4004","C2/North/2000"]}
+```
+
+V2 ran `docker-init -s -- npx vitest run --maxWorkers=2 tests/unit/evaluation/dashboardReadback.test.ts --reporter=verbose`. 38334b66ba8449e8 [③⑦] used only the local controls in T:14–67. T:70–121 specifies the expected results and failure reasons. The live page must restore all six rows twice. The stale detail, picture and changed-ID controls must retain correct totals while failing the matching checks. Numbered excerpts from r2-vitest show filter, cents, visible row count and failures.
+
+```text
+     4	 ✓ tests/unit/evaluation/dashboardReadback.test.ts > offline dashboard > recomputes the fixed bytes with first ID wins and signed cents 3ms
+     6	live [["All",24223,6,[]],["West",8209,2,[]],["East",10010,2,[]],["All",24223,6,[]],["All",24223,6,[]],["North",6004,2,[]],["West",8209,2,[]],["All",24223,6,[]]]
+     8	 ✓ tests/unit/evaluation/dashboardReadback.test.ts > offline dashboard > live control restores all rows on both passes 10288ms
+    10	stale [["All",24223,6,[]],["West",8209,6,["detail multiset"]],["East",10010,6,["detail multiset"]],["All",24223,6,[]],["All",24223,6,[]],["North",6004,6,["detail multiset"]],["West",8209,6,["detail multiset"]],["All",24223,6,[]]]
+    12	 ✓ tests/unit/evaluation/dashboardReadback.test.ts > offline dashboard > rejects stale detail while totals match 7918ms
+    13	 ✓ tests/unit/evaluation/dashboardReadback.test.ts > offline dashboard > rejects a symbolic link before opening Chromium 2ms
+    14	 ✓ tests/unit/evaluation/dashboardReadback.test.ts > offline dashboard > blocks sibling requests and records runtime errors 6712ms
+    18	 ✓ tests/unit/evaluation/dashboardReadback.test.ts > offline dashboard > rejects picture 7243ms
+    20	duplicate [["All",36238,7,["detail multiset","grand total","East chart label","East scale/extent"]],["West",8209,2,[]],["East",22025,3,["detail multiset","grand total","East chart label","East scale/extent"]],["All",36238,7,["detail multiset","grand total","East chart label","East scale/extent"]],["All",36238,7,["detail multiset","grand total","East chart label","East scale/extent"]],["North",6004,2,[]],["West",8209,2,[]],["All",36238,7,["detail multiset","grand total","East chart label","East scale/extent"]]]
+    22	 ✓ tests/unit/evaluation/dashboardReadback.test.ts > offline dashboard > rejects duplicate 7311ms
+    24	different ID [["All",24223,6,["detail multiset"]],["West",8209,2,[]],["East",10010,2,["detail multiset"]],["All",24223,6,["detail multiset"]],["All",24223,6,["detail multiset"]],["North",6004,2,[]],["West",8209,2,[]],["All",24223,6,["detail multiset"]]]
+    26	 ✓ tests/unit/evaluation/dashboardReadback.test.ts > offline dashboard > rejects different ID 7012ms
+    30	 ✓ tests/unit/evaluation/dashboardReadback.test.ts > offline dashboard > rejects stale plot 6332ms
+    34	 ✓ tests/unit/evaluation/dashboardReadback.test.ts > offline dashboard > rejects hidden 6546ms
+    38	 ✓ tests/unit/evaluation/dashboardReadback.test.ts > offline dashboard > rejects color 6001ms
+    42	 ✓ tests/unit/evaluation/dashboardReadback.test.ts > offline dashboard > rejects extent 6677ms
+    44	 Test Files  1 passed (1)
+    45	      Tests  12 passed (12)
+```
+
+⑥ retains M− and M+ under 反向变异. No checker fix or test change occurred in r2. No product UI, renderer or interaction change required a swarm E2E run. No new model-visible changes arose. The existing prompt note and receipt path at line 268 still apply, confirmed by `npx tsx scripts/check-prompt-gate-evidence.ts --receipt-path`.
+
+Bootstrap log dashboard-r2-install.log:10–17 showed `onnxruntime-node` failing during npm ci with `npm error Error: getaddrinfo EAI_AGAIN api.nuget.org`. Recovery used `npm install --ignore-scripts --no-save --replace-registry-host=always --prefer-offline` and `npm run rebuild-native:system`. SQLite smoke passed. No dependency files changed.
+
+Public check summary for `npm run typecheck`, the four original ESLint targets and both ratchet scripts
+
+```text
+> code-agent@0.35.0 typecheck
+> node node_modules/typescript7/bin/tsc --noEmit
+typecheck=0
+eslint=0
+[host-chinese-error-ratchet] 中文 error 字面量 current=138 baseline=146
+host=0
+[attention-budget-ratchet] 本地无守卫静态注入总量 current=86 baseline=86
+attention=0
+```
+
+Local tiers are static-contract, hermetic-protocol and fault-injection. Real-runtime remains unchecked.
