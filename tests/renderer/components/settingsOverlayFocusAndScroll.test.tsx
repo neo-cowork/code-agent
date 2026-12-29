@@ -139,6 +139,7 @@ window.__HARNESS_STATE__ = {
   userMenuOpenEvents: 0,
   toastClicks: 0,
   globalModalClicks: 0,
+  undoToastClicks: 0,
   focusinLog: [],
   setGlobalOverlays: null,
   openModelSettings: (provider) => useAppStore.getState().openModelSettings(provider),
@@ -210,7 +211,7 @@ document.addEventListener('focusin', (event) => {
 function HarnessApp() {
   const showSettings = useAppStore((state) => state.showSettings);
   const [triggerCount, setTriggerCount] = useState(0);
-  const [overlays, setOverlays] = useState({ toast: false, trustModal: false, memo: false });
+  const [overlays, setOverlays] = useState({ toast: false, trustModal: false, memo: false, sidebarUndo: false });
   useKeyboardShortcuts({ enableCancel: true, enableSettings: true });
 
   useEffect(() => {
@@ -235,7 +236,10 @@ function HarnessApp() {
         h('button', { type: 'button', 'data-testid': 'fixture-global-toast-action', onClick: () => { window.__HARNESS_STATE__.toastClicks += 1; } }, 'Dismiss toast'))) : null,
     h('div', { className: 'flex h-screen w-screen overflow-hidden bg-zinc-950 text-zinc-100' },
       h('div', { 'data-testid': 'fixture-sidebar-wrap', className: 'w-60 shrink-0 overflow-hidden', 'aria-hidden': false, onClick: () => { window.__HARNESS_STATE__.sidebarClicks += 1; } },
-        h('div', { className: 'w-60 h-full flex flex-col' }, h(Sidebar, null))),
+        h('div', { className: 'w-60 h-full flex flex-col' },
+          h(Sidebar, null),
+          overlays.sidebarUndo ? h('div', { className: 'fixed bottom-32 left-1/2 -translate-x-1/2', style: { zIndex: 1900 }, role: 'status' },
+            h('button', { type: 'button', 'data-testid': 'fixture-sidebar-undo', onClick: (e) => { e.stopPropagation(); window.__HARNESS_STATE__.undoToastClicks += 1; } }, 'Undo')) : null)),
       h('div', { className: 'flex-1 flex flex-col min-w-0 bg-zinc-900' },
         h(SettingsShell, { active: showSettings, className: 'flex-1 min-h-0 flex overflow-hidden' },
           h('div', { className: 'flex flex-1 flex-col items-start gap-4 p-6' },
@@ -931,31 +935,31 @@ describe('Settings overlay focus containment and tab scroll reset', () => {
     }
   }, 45_000);
 
-  it('keeps sibling global toast, FolderTrust-style modal, and role-less MemoFloater interactive alongside Settings', async () => {
+  it('keeps sibling global toast, FolderTrust-style modal, sidebar UndoToast, role-less MemoFloater interactive and restores chat input focus', async () => {
     const page = await openFixture(browser, baseUrl, 'en', 'signed-in');
     try {
-      // Mount Toast + FolderTrust-style global modal BEFORE opening Settings (mirrors App.tsx siblings)
+      // Mount Toast + FolderTrust-style global modal + sidebar UndoToast BEFORE opening Settings
       await page.evaluate(() => {
         (window as unknown as { __HARNESS_STATE__: { setGlobalOverlays: (o: Record<string, boolean>) => void } })
-          .__HARNESS_STATE__.setGlobalOverlays({ toast: true, trustModal: true });
+          .__HARNESS_STATE__.setGlobalOverlays({ toast: true, trustModal: true, sidebarUndo: true });
       });
       await page.getByTestId('fixture-global-modal-open-settings').click();
       const panel = page.getByTestId('settings-panel');
       await panel.waitFor({ state: 'visible' });
 
-      // Both pre-existing Toast and global FolderTrust-style modal remain non-inert and clickable
       await page.getByTestId('fixture-global-toast-action').click();
       await page.getByTestId('fixture-global-modal-action').click();
+      await page.getByTestId('fixture-sidebar-undo').click();
       const overlayCounts = await page.evaluate(() => {
-        const s = (window as unknown as { __HARNESS_STATE__: { toastClicks: number; globalModalClicks: number } }).__HARNESS_STATE__;
-        return { toastClicks: s.toastClicks, globalModalClicks: s.globalModalClicks };
+        const s = (window as unknown as { __HARNESS_STATE__: { toastClicks: number; globalModalClicks: number; undoToastClicks: number } }).__HARNESS_STATE__;
+        return { toastClicks: s.toastClicks, globalModalClicks: s.globalModalClicks, undoToastClicks: s.undoToastClicks };
       });
-      expect(overlayCounts).toEqual({ toastClicks: 1, globalModalClicks: 1 });
+      expect(overlayCounts).toEqual({ toastClicks: 1, globalModalClicks: 1, undoToastClicks: 1 });
 
       // Role-less MemoFloater opened while Settings is open keeps focus and accepts typing
       await page.evaluate(() => {
         (window as unknown as { __HARNESS_STATE__: { setGlobalOverlays: (o: Record<string, boolean>) => void } })
-          .__HARNESS_STATE__.setGlobalOverlays({ toast: false, trustModal: false, memo: true });
+          .__HARNESS_STATE__.setGlobalOverlays({ toast: false, trustModal: false, sidebarUndo: false, memo: true });
       });
       const memoInput = page.getByTestId('fixture-memo-input');
       await memoInput.waitFor({ state: 'visible' });
@@ -964,7 +968,7 @@ describe('Settings overlay focus containment and tab scroll reset', () => {
       expect(await memoInput.inputValue()).toBe('quick memo');
       expect((await describeActive(page)).testId).toBe('fixture-memo-input');
 
-      // Closing global overlays restores strict focus containment inside Settings
+      // Closing global overlays restores strict focus containment inside Settings; closing via Escape from chat-input entry restores chat input
       await page.evaluate(() => {
         (window as unknown as { __HARNESS_STATE__: { setGlobalOverlays: (o: Record<string, boolean>) => void } })
           .__HARNESS_STATE__.setGlobalOverlays({ memo: false });
@@ -974,6 +978,16 @@ describe('Settings overlay focus containment and tab scroll reset', () => {
       const wrap = await pressAndRecord(page, 'after-global-overlays-closed-shift-tab', 'Shift+Tab');
       expect(wrap.active.inSettingsPanel).toBe(true);
       expect(wrap.active.inSidebar).toBe(false);
+
+      await page.keyboard.press('Escape');
+      await panel.waitFor({ state: 'hidden' });
+      const chatInput = page.locator('[data-chat-input]');
+      await chatInput.focus();
+      await page.keyboard.press(process.platform === 'darwin' ? 'Meta+Comma' : 'Control+Comma');
+      await panel.waitFor({ state: 'visible' });
+      await page.keyboard.press('Escape');
+      await panel.waitFor({ state: 'hidden' });
+      await page.waitForFunction(() => document.activeElement?.hasAttribute('data-chat-input'));
     } finally {
       await page.close();
     }

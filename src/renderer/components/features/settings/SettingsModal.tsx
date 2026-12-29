@@ -332,8 +332,10 @@ const TABBABLE_SELECTOR =
 const SKIP_INERT_TAGS = new Set(['SCRIPT', 'STYLE', 'LINK', 'META', 'TEMPLATE', 'NOSCRIPT']);
 const OWNED_POPUP_SELECTOR =
   '[role="dialog"],[role="alertdialog"],[role="menu"],[role="listbox"],[data-radix-popper-content-wrapper],[data-floating-ui-portal]';
+const FLOATING_CANDIDATE_SELECTOR = '[role="dialog"][aria-modal="true"],[role="alertdialog"],.fixed,[style*="z-index"]';
 
 type InertElement = HTMLElement & { inert?: boolean };
+type TouchedInert = { el: InertElement; prevAriaHidden: string | null };
 
 function getOverlayZIndex(el: HTMLElement): number {
   const parsed = Number.parseInt(window.getComputedStyle(el).zIndex || el.style.zIndex, 10);
@@ -342,11 +344,9 @@ function getOverlayZIndex(el: HTMLElement): number {
 
 function isFixedOverlayAtOrAbove(el: HTMLElement, panelZIndex: number): boolean {
   const style = window.getComputedStyle(el);
-  const isFixed = style.position === 'fixed' || el.classList.contains('fixed');
-  if (!isFixed) return false;
+  if (style.position !== 'fixed' && !el.classList.contains('fixed')) return false;
   const parsed = Number.parseInt(style.zIndex || el.style.zIndex, 10);
-  if (!Number.isNaN(parsed)) return parsed >= panelZIndex;
-  return /\bz-(50|\[)/.test(el.className);
+  return Number.isNaN(parsed) ? /\bz-(50|\[)/.test(el.className) : parsed >= panelZIndex;
 }
 
 function isElementDisabled(el: HTMLElement): boolean {
@@ -358,9 +358,7 @@ function isInertOrHidden(el: HTMLElement, stopAt?: HTMLElement): boolean {
   const closedDetails = el.closest('details:not([open])');
   if (closedDetails && !el.closest('summary')) return true;
   for (let node: HTMLElement | null = el; node; node = node.parentElement) {
-    if (node.hidden || node.hasAttribute('hidden') || node.hasAttribute('inert') || Boolean((node as InertElement).inert)) {
-      return true;
-    }
+    if (node.hidden || node.hasAttribute('hidden') || node.hasAttribute('inert') || Boolean((node as InertElement).inert)) return true;
     const style = window.getComputedStyle(node);
     if (style.display === 'none') return true;
     if (node === el && (style.visibility === 'hidden' || style.visibility === 'collapse')) return true;
@@ -373,8 +371,7 @@ function isTabbableElement(el: HTMLElement, container: HTMLElement, hasLayout: b
   if (el.tabIndex < 0 || isElementDisabled(el) || isInertOrHidden(el, container)) return false;
   if (hasLayout && el.getClientRects().length === 0) return false;
   if (el instanceof HTMLInputElement && el.type === 'radio' && el.name) {
-    const scope = el.form ?? container;
-    const checked = Array.from(scope.querySelectorAll<HTMLInputElement>('input[type="radio"]'))
+    const checked = Array.from((el.form ?? container).querySelectorAll<HTMLInputElement>('input[type="radio"]'))
       .find((radio) => radio.name === el.name && radio.checked && !isElementDisabled(radio));
     if (checked && checked !== el) return false;
   }
@@ -403,34 +400,35 @@ function isInsideExternalOverlay(target: HTMLElement, panelEl: HTMLElement, pane
   if (panelEl.contains(target)) return false;
   for (let node: HTMLElement | null = target; node && node !== document.body; node = node.parentElement) {
     if (node.contains(panelEl)) break;
-    if ((node.matches(OWNED_POPUP_SELECTOR) || isFixedOverlayAtOrAbove(node, panelZIndex)) && !isInertOrHidden(node)) {
-      return true;
-    }
+    if ((node.matches(OWNED_POPUP_SELECTOR) || isFixedOverlayAtOrAbove(node, panelZIndex)) && !isInertOrHidden(node)) return true;
   }
   return false;
 }
 
+function markCoveredSubtreeInert(node: HTMLElement, panelZIndex: number, touched: TouchedInert[]): void {
+  if (SKIP_INERT_TAGS.has(node.tagName) || node.matches(OWNED_POPUP_SELECTOR) || isFixedOverlayAtOrAbove(node, panelZIndex)) return;
+  const inertEl = node as InertElement;
+  if (inertEl.hasAttribute('inert') || Boolean(inertEl.inert)) return;
+  const hasNestedOverlay = Array.from(node.querySelectorAll<HTMLElement>(FLOATING_CANDIDATE_SELECTOR))
+    .some((el) => el.matches(OWNED_POPUP_SELECTOR) || isFixedOverlayAtOrAbove(el, panelZIndex));
+  if (hasNestedOverlay) {
+    for (const child of Array.from(node.children)) if (child instanceof HTMLElement) markCoveredSubtreeInert(child, panelZIndex, touched);
+    return;
+  }
+  touched.push({ el: inertEl, prevAriaHidden: inertEl.getAttribute('aria-hidden') });
+  inertEl.inert = true;
+  inertEl.setAttribute('inert', '');
+  inertEl.setAttribute('aria-hidden', 'true');
+}
+
 function applyReversibleSiblingInert(panelEl: HTMLElement, panelZIndex: number): () => void {
-  const touched: Array<{ el: InertElement; prevAriaHidden: string | null }> = [];
-  let current: HTMLElement | null = panelEl;
-  while (current && current !== document.body) {
+  const touched: TouchedInert[] = [];
+  for (let current: HTMLElement | null = panelEl; current && current !== document.body; current = current.parentElement) {
     const parent: HTMLElement | null = current.parentElement;
     if (!parent) break;
     for (const child of Array.from(parent.children)) {
-      if (child === current || !(child instanceof HTMLElement) || SKIP_INERT_TAGS.has(child.tagName)) continue;
-      if (
-        child.matches(OWNED_POPUP_SELECTOR)
-        || isFixedOverlayAtOrAbove(child, panelZIndex)
-        || Boolean(child.querySelector('[role="dialog"][aria-modal="true"],[role="alertdialog"]'))
-      ) continue;
-      const inertEl = child as InertElement;
-      if (inertEl.hasAttribute('inert') || Boolean(inertEl.inert)) continue;
-      touched.push({ el: inertEl, prevAriaHidden: inertEl.getAttribute('aria-hidden') });
-      inertEl.inert = true;
-      inertEl.setAttribute('inert', '');
-      inertEl.setAttribute('aria-hidden', 'true');
+      if (child !== current && child instanceof HTMLElement) markCoveredSubtreeInert(child, panelZIndex, touched);
     }
-    current = parent;
   }
   return () => {
     for (const { el, prevAriaHidden } of touched) {
@@ -442,16 +440,19 @@ function applyReversibleSiblingInert(panelEl: HTMLElement, panelZIndex: number):
   };
 }
 
-function findRestoreFocusTarget(invokingControl: HTMLElement | null, panelEl: HTMLElement): HTMLElement | null {
+function isUsableRestoreTarget(el: HTMLElement | null, panelEl: HTMLElement): el is HTMLElement {
   const hasLayout = document.body.getClientRects().length > 0;
-  const isUsable = (el: HTMLElement | null): el is HTMLElement => Boolean(
+  return Boolean(
     el && el.isConnected && !panelEl.contains(el) && el.tabIndex >= 0
     && !isElementDisabled(el) && !isInertOrHidden(el) && (!hasLayout || el.getClientRects().length > 0),
   );
-  if (isUsable(invokingControl)) return invokingControl;
+}
+
+function findRestoreFocusTarget(invokingControl: HTMLElement | null, panelEl: HTMLElement): HTMLElement | null {
+  if (isUsableRestoreTarget(invokingControl, panelEl)) return invokingControl;
   for (const selector of ['button[aria-haspopup="menu"]', '[data-testid="sidebar-signed-out-footer"] button', '[data-chat-input]']) {
     const candidate = document.querySelector<HTMLElement>(selector);
-    if (isUsable(candidate)) return candidate;
+    if (isUsableRestoreTarget(candidate, panelEl)) return candidate;
   }
   return getLiveTabbableElements(document.body).find((el) => !panelEl.contains(el)) ?? null;
 }
@@ -758,7 +759,18 @@ export const SettingsModal: React.FC = () => {
       document.removeEventListener('focusin', handleFocusIn);
       const shouldRestore = !document.activeElement || document.activeElement === document.body || panelEl.contains(document.activeElement);
       restoreSiblings();
-      if (shouldRestore) findRestoreFocusTarget(invokingControl, panelEl)?.focus({ preventScroll: true });
+      if (shouldRestore) {
+        const immediate = findRestoreFocusTarget(invokingControl, panelEl);
+        immediate?.focus({ preventScroll: true });
+        if (invokingControl && immediate !== invokingControl && invokingControl.isConnected && !panelEl.contains(invokingControl)) {
+          requestAnimationFrame(() => {
+            if (document.querySelector('[data-testid="settings-panel"]')) return;
+            const current = document.activeElement;
+            if (current && current !== document.body && current !== immediate) return;
+            if (isUsableRestoreTarget(invokingControl, panelEl)) invokingControl.focus({ preventScroll: true });
+          });
+        }
+      }
     };
   }, []);
 
