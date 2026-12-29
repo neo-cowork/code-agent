@@ -127,6 +127,7 @@ export interface SteerOptions {
 export interface SpawnSessionTaskInput extends Pick<SessionCommandTask,
   'sessionId' | 'title' | 'shortName' | 'givenShortName' | 'laneKey' | 'submissionKey' | 'prompt' | 'workspaceScope' | 'pendingDraftPath'
 > {
+  timeoutRerun?: boolean;
   queueWhenFull?: boolean;
   attachments?: MessageAttachment[];
   options?: BackgroundRunOptions;
@@ -291,7 +292,6 @@ export class SessionCommandCenter {
       return { outcome: 'reused', task: { ...reused } };
     }
 
-    const retryOf = admission.slot.attempt > 1 ? previous : undefined;
     const now = Date.now();
     const task: SessionCommandTask = {
       id,
@@ -304,14 +304,8 @@ export class SessionCommandCenter {
       workspaceScope: input.workspaceScope,
       status: admission.outcome === 'started' ? 'running' : 'queued',
       attempt: admission.slot.attempt,
-      ...(retryOf && (retryOf.status === 'failed' || retryOf.status === 'cancelled')
-        ? {
-          retryOf: {
-            taskId: retryOf.id,
-            status: retryOf.status,
-            ...(retryOf.detail ? { detail: retryOf.detail } : {}),
-          },
-        }
+      ...(admission.slot.attempt > 1 && previous && (previous.status === 'failed' || previous.status === 'cancelled')
+        ? { retryOf: { taskId: previous.id, status: previous.status, ...(previous.detail ? { detail: previous.detail } : {}) } }
         : {}),
       createdAt: now,
       updatedAt: now,
@@ -323,6 +317,7 @@ export class SessionCommandCenter {
       approvalQuoteMessageId: input.approvalQuoteMessageId,
       ...(input.pendingDraftPath ? { pendingDraftPath: input.pendingDraftPath } : {}),
     };
+    if (input.timeoutRerun) this.shellHold.commands.bindRetry(task, tasks);
     this.userRuleContexts.set(task, delegatedUserRuleContext);
     this.tasks(input.sessionId).set(id, task);
     this.unprojected.set(id, task.sessionId);
@@ -664,6 +659,10 @@ export class SessionCommandCenter {
     }
   }
 
+  private projectProgress(task: SessionCommandTask): void {
+    if (!TERMINAL.has(task.status)) projectSessionCommandTask(this.shellHold.commands.display(task), false, this.userRuleContexts.get(task)?.roleId);
+  }
+
   private async handleTaskEvent(event: TaskManagerEvent): Promise<void> {
     const data = event.data as SessionTaskEventData | undefined;
     const id = typeof data?.taskId === 'string' ? data.taskId : undefined;
@@ -781,7 +780,7 @@ export class SessionCommandCenter {
         if (disclosure?.code === 'gui_takeover' && !guiDisclosures.some((entry) => entry.callId === call.id)) {
           task.progress = { ...task.progress, guiDisclosures: [...guiDisclosures, { app: disclosure.app, callId: call.id }] };
           task.updatedAt = Date.now();
-          this.projectTask(task);
+          this.projectProgress(task);
         }
         const url = call.arguments?.url;
         if (typeof url === 'string' && url && url !== 'about:blank') this.lastUrlByTask.set(taskId, readableBrowserPage(url));
@@ -865,7 +864,7 @@ export class SessionCommandCenter {
       },
     };
     task.updatedAt = Date.now();
-    this.projectTask(task);
+    this.projectProgress(task);
   }
 
   /**
@@ -881,7 +880,7 @@ export class SessionCommandCenter {
     const tool = this.toolNamesByCallId.get(mapKey) ?? task.progress?.lastToolStep?.tool;
     this.toolNamesByCallId.delete(mapKey);
     this.shellCommandsByCallId.delete(mapKey);
-    this.shellHold.noteToolCallEnd(task.id, result);
+    this.shellHold.noteToolCallEnd(task.id, result, () => this.projectProgress(task));
 
     if (result.success) {
       const progress = withSuccessfulToolCall(task.progress, result, tool);
@@ -889,7 +888,7 @@ export class SessionCommandCenter {
         task.progress = progress;
         // 只发布进度、不挪 updatedAt：账本把 running 任务的 startedAt 记成 updatedAt
         // （sessionCommandTaskProjection），挪了就把开始时刻改成结果到达的时刻。
-        this.projectTask(task);
+        this.projectProgress(task);
       }
       return;
     }
@@ -898,7 +897,7 @@ export class SessionCommandCenter {
     task.updatedAt = Date.now();
     const code = result.metadata?.code;
     if (typeof code !== 'string' || !LAST_TOOL_FAILURE_CODES.has(code)) {
-      this.projectTask(task);
+      this.projectProgress(task);
       return;
     }
     const alternatives = result.metadata?.alternatives;
@@ -912,7 +911,7 @@ export class SessionCommandCenter {
       },
     };
     task.updatedAt = Date.now();
-    this.projectTask(task);
+    this.projectProgress(task);
   }
 
   private cancelIdleRun(taskId: string): void {
@@ -1077,7 +1076,9 @@ export class SessionCommandCenter {
       handleTerminalProjectionFailure(error, task, status, this.projectTerminalResult, () => this.unprojected.delete(task.id));
     }
     let wakeSkipped = '';
-    if (task.leftoverPaths) {
+    if (this.shellHold.commands.hasPendingRetry(task.id)) {
+      wakeSkipped = 'earlier_command_timed_out';
+    } else if (task.leftoverPaths) {
       // Terminal projection owns the parent reply, including retries. No second model turn.
       wakeSkipped = 'delete_incomplete_fixed_reply';
     } else if (task.screenshotReport) {

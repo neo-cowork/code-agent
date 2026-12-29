@@ -78,10 +78,10 @@ export class BackgroundShellHold {
   private readonly trailingLaunchByTask = new Map<string, string>();
   private readonly pendingByTask = new Map<string, Pending>();
 
-  noteToolCallEnd(taskId: string, result: ToolResult): void {
+  noteToolCallEnd(taskId: string, result: ToolResult, refresh?: () => void): void {
     const shellId = readLaunchedShellId(result);
     if (shellId) {
-      this.commands.record(taskId, shellId);
+      this.commands.record(taskId, shellId, refresh);
       this.trailingLaunchByTask.set(taskId, shellId);
     } else this.trailingLaunchByTask.delete(taskId);
   }

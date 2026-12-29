@@ -1,7 +1,8 @@
+import { getSessionManager } from '../../../../src/host/services/infra/sessionManager';
 import { EventEmitter } from 'node:events';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AgentEvent } from '../../../../src/shared/contract';
 import type { ToolContext } from '../../../../src/host/protocol/tools';
@@ -47,6 +48,26 @@ let dataDir: string;
 let workspace: string;
 let sessionId: string;
 const shells: string[] = [];
+vi.mock('../../../../src/host/task/userApprovalRequest', () => ({ userWantsApproval: vi.fn() }));
+const rerun = 'The background task that was just stopped for running too long: please run it again in the background.';
+async function retryFromNotice(key: string, title: string, prompt: string) {
+  const spy = vi.spyOn(getSessionManager(), 'getMessages').mockResolvedValue([
+    { id: 'rerun', role: 'user', content: rerun, timestamp: Date.now() },
+  ]);
+  try {
+    const result = await executeDelegateTask({
+      submission_key: key, title, lane_key: 'files', prompt, short_name: 'Backup',
+    }, { ...context(), sourceMessageId: 'rerun' }, allow);
+    if (!result.ok) throw new Error(result.error);
+    return result.meta?.sessionTask;
+  } finally {
+    spy.mockRestore();
+  }
+}
+function startScript() {
+  writeFileSync(join(workspace, 'weekly.sh'), '#!/bin/sh\nsleep 10\n', { mode: 0o700 });
+  return launch(first().id, 200, 'sh ./weekly.sh', './weekly.sh');
+}
 function context() {
   return { sessionId, workspace, abortSignal: new AbortController().signal,
     logger: { debug: vi.fn(), warn: vi.fn(), info: vi.fn() } } as unknown as ToolContext;
@@ -69,8 +90,8 @@ function tool(id: string, shellId?: string) {
   manager.emit('agent', sessionId, { type: 'tool_call_end', data: { toolCallId: call, success: true, output: 'ok',
     ...(shellId ? { metadata: { background: true, taskId: shellId } } : {}) } }, id);
 }
-function launch(id: string, limit = 180, command = 'sleep 20') {
-  const shell = startBackgroundTask(command, workspace, limit, { sessionId });
+function launch(id: string, limit = 180, command = 'sleep 20', displayCommand?: string) {
+  const shell = startBackgroundTask(command, workspace, limit, { sessionId, displayCommand });
   if (!shell.taskId) throw new Error(shell.error);
   shells.push(shell.taskId);
   tool(id, shell.taskId);
@@ -90,7 +111,7 @@ describe('delegated shell time limit', () => {
   beforeEach(async () => {
     vi.clearAllMocks();
     language = 'en';
-    workspace = mkdtempSync(join(tmpdir(), 'backup-rerun-'));
+    workspace = realpathSync(mkdtempSync(join(tmpdir(), 'backup-rerun-')));
     dataDir = mkdtempSync(join(tmpdir(), 'rerun-data-'));
     vi.stubEnv('CODE_AGENT_DATA_DIR', dataDir);
     sessionId = crypto.randomUUID();
@@ -128,6 +149,64 @@ describe('delegated shell time limit', () => {
     vi.unstubAllEnvs();
     rmSync(dataDir, { recursive: true, force: true });
     rmSync(workspace, { recursive: true, force: true });
+  });
+
+  it('binds the generated retry plan to the original workspace and keeps denial effective', async () => {
+    await expired(startScript());
+    const wrong = join(workspace, '..', 'similar', basename(workspace));
+    const plan = `In ${wrong} run ./weekly.sh (absolute path ${wrong}/weekly.sh). Do not edit it.`;
+    const denied = await executeDelegateTask({
+      submission_key: 'backup', title: 'Weekly backup', lane_key: 'files', prompt: plan, short_name: 'Backup',
+    }, context(), async () => ({ allow: false, reason: 'denied' }));
+    expect(denied.ok).toBe(false);
+    expect(manager.startBackgroundTask).toHaveBeenCalledTimes(1);
+    expect(await retryFromNotice('backup', 'Weekly backup', plan)).toMatchObject({ outcome: 'accepted' });
+    const retry = center.active(sessionId)[0];
+    expect(retry.workspaceScope.primaryRoot).toBe(workspace);
+    expect(retry.prompt).not.toContain(wrong);
+    expect(retry.prompt).toContain('./weekly.sh');
+    expect(retry.prompt).toContain('Do not edit it.');
+    expect(manager.startBackgroundTask.mock.calls[1][2]).toBe(retry.prompt);
+  });
+
+  it('queues a changed key and title but never wakes the parent with the old timeout as the new result', async () => {
+    await expired(startScript());
+    const id = first().id;
+    const plan = 'Run ./weekly.sh again in the background';
+    expect(await retryFromNotice('retry-key', 'Run the archive again', plan)).toMatchObject({ outcome: 'queued' });
+    expect(manager.startBackgroundTask).toHaveBeenCalledTimes(1);
+    tool(id);
+    complete(id);
+    await vi.waitFor(() => expect(manager.startBackgroundTask).toHaveBeenCalledTimes(2));
+    expect(projected).toHaveBeenCalledOnce();
+    expect(manager.cancelBackgroundTask).not.toHaveBeenCalled();
+    expect(wakeLog).not.toHaveBeenCalled();
+    expect(sendMessage).not.toHaveBeenCalled();
+    expect(center.active(sessionId)).toMatchObject([{ submissionKey: 'retry-key', status: 'running' }]);
+  });
+
+  it('distinct work on that lane still queues and the first result keeps its own wake', async () => {
+    await expired(startScript());
+    const plan = 'Review ./weekly.sh.bak';
+    expect(await retryFromNotice('review', 'Review the archive', plan)).toMatchObject({ outcome: 'queued' });
+    tool(first().id);
+    complete(first().id);
+    await vi.waitFor(() => expect(manager.startBackgroundTask).toHaveBeenCalledTimes(2));
+    expect(wakeLog).toHaveBeenCalled();
+  });
+
+  it.each(['zh', 'en'] as const)('projects helper wrap-up in %s until a real relaunch', async (locale) => {
+    language = locale;
+    const id = first().id;
+    const ledger = getBackgroundTaskLedger();
+    await expired(launch(id));
+    const label = locale === 'zh' ? '命令已超时停止' : 'command timed out';
+    expect(ledger.getTask(id)?.title).toContain(label);
+    expect(ledger.getTask(id)?.metadata?.shortName).toContain(label);
+    expect(first().title).toBe('Weekly backup');
+    launch(id, 20_000);
+    expect(ledger.getTask(id)).toMatchObject({ title: 'Weekly backup', status: 'running' });
+    expect(ledger.getTask(id)?.metadata?.shortName).not.toContain(label);
   });
 
   it('same key while helper open cancels once without another notice, wake or failure banner', async () => {
@@ -185,6 +264,18 @@ describe('delegated shell time limit', () => {
     expect(await delegate()).toMatchObject({ outcome: 'accepted' });
     expect(center.active(sessionId)).toMatchObject([{ attempt: 2 }]);
     expect(manager.cancelBackgroundTask).not.toHaveBeenCalled();
+  });
+
+  it('retains a completed deliverable when its supporting command later expires', async () => {
+    const shell = launch(first().id, 350);
+    tool(first().id);
+    manager.emit('task_completed', { type: 'task_completed', sessionId,
+      data: { taskId: first().id, outcome: { status: 'done' }, conclusion: 'The slides were delivered.' } });
+    await expired(shell);
+    const result = await query();
+    expect(result.output).toContain('The slides were delivered.');
+    expect(result.output).toContain('Nothing is running');
+    expect(first().status).toBe('completed');
   });
 
   it('new key with same title replaces the stopped helper ahead of queued work', async () => {

@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { getHeldBackgroundShellCopy } from '../../../src/shared/i18n/heldBackgroundShell';
 import { TASK_STATUS_UNCHANGED_HINT } from '../../../src/shared/constants/sessionCommandCenter';
 import { en } from '../../../src/renderer/i18n/en';
 import { zh } from '../../../src/renderer/i18n/zh';
@@ -133,4 +134,14 @@ it('shows the command limit instead of stale running text for status and reuse i
       expect(formatSessionTaskOutput(meta, 'delegate_task', t)).not.toMatch(/进行中|Running|delegate_task|backup\.sh/);
     }
   }
+});
+
+it('matches both ordinary rerun prompts and formats recorded limits without long fractions', () => {
+  const english = getHeldBackgroundShellCopy('en');
+  const chinese = getHeldBackgroundShellCopy('zh');
+  expect(english.rerunRequest).toBe(en.chat.taskTimeoutRerunPrompt);
+  expect(chinese.rerunRequest).toBe(zh.chat.taskTimeoutRerunPrompt);
+  expect(english.timeout(1)).toContain('(1 minute)');
+  expect(english.timeout(100 / 60)).toContain('(1.67 minutes)');
+  expect(chinese.timeout(100 / 60)).toContain('1.67 分钟');
 });

@@ -1,3 +1,4 @@
+import { getHeldBackgroundShellCopy } from '../../../../shared/i18n/heldBackgroundShell';
 import { createLogger } from '../../../services/infra/logger';
 import { broadcastToRenderer } from '../../../platform';
 import { IPC_CHANNELS } from '../../../../shared/ipc';
@@ -344,6 +345,8 @@ export async function executeDelegateTask(
   onProgress?.({ stage: 'starting', detail: shortName });
   const spawnInput: SpawnSessionTaskInput = {
     sessionId: session,
+    timeoutRerun: !pptSample && !ctx.spawnParentRunId && !ctx.spawnDepth && !options.pendingDraftPath
+      && (originalRequest === getHeldBackgroundShellCopy('zh').rerunRequest || originalRequest === getHeldBackgroundShellCopy('en').rerunRequest),
     title,
     shortName,
     givenShortName: rawShortName,
@@ -595,7 +598,12 @@ export async function executeTaskStatus(
     const activeIndex = activeIds.indexOf(task.id);
     const label = activeIndex >= 0 ? `${activeIndex + 1}.` : '-';
     const timeout = commandTimeoutRow(task);
-    if (timeout) return `${label} ${task.shortName} — ${timeout}`;
+    if (timeout) {
+      // A completed deliverable can outlive a temporary command used to check it.
+      const completed = task.status === 'completed' && (task.outcome?.status === 'done' || task.deliverableArtifacts?.length);
+      const outcome = completed ? `${sessionTaskStatusLabel(task.status)} ${resultText ?? ''}\n` : '';
+      return `${label} ${task.shortName} — ${outcome}${timeout}`;
+    }
     return `${label} ${task.shortName}：${sessionTaskStatusLabel(awaitingApproval.has(task.id) ? 'awaiting_approval' : task.status)}${resultText ? `：${resultText}` : ''}`;
   });
   const roots = tasks.filter((task) => !task.commandLimitMs).map((task) => task.workspaceScope.primaryRoot);

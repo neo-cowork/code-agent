@@ -14,3 +14,12 @@ retry, its reason names the time limit. A live replacement still deduplicates.
 The button sends the existing localized user request. This changes dynamic
 tool results only. The tool schema, prompt assembly, permission checks and
 runtime limit are unchanged.
+
+For the ordinary re-run request, a new draft may repeat an inaccurate absolute
+workspace prefix. If it names the same simple relative executable recorded in
+the current project, the helper receives the project-relative plan and a scope
+reminder. This supplies no permission. Declining the command still stops it.
+A retry with a different key and title still queues. When the same command is
+queued behind its timed-out attempt, the earlier report remains on that attempt
+and does not start a foreground reply about the new one. A completed task's
+reported deliverable can coexist with the stop of a supporting command.
