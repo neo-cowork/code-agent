@@ -1,0 +1,10 @@
+{
+  "files": {
+    "src/host/services/design/brandExtract.ts": 4,
+    "src/host/services/design/brandRegistry.ts": 4,
+    "src/host/services/design/pdfExport.ts": 1,
+    "src/host/services/design/pptxExport.ts": 2,
+    "src/host/services/design/slidesAiOutline.ts": 1,
+    "src/host/services/design/slidesGenerator.ts": 2
+  }
+}

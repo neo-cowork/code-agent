@@ -1,0 +1,11 @@
+{
+  "entries": [
+    {
+      "file": "src/shared/contract/planning.ts",
+      "symbol": "reason",
+      "literal": "`：${blockedReason}`",
+      "status": "exempt",
+      "reason": "只有全角冒号，同一行按界面语言另有英文分支"
+    }
+  ]
+}

@@ -1,0 +1,25 @@
+{
+  "files": {
+    "src/host/tools/modules/network/academicSearch.ts": 1,
+    "src/host/tools/modules/network/chartGenerate.ts": 2,
+    "src/host/tools/modules/network/docxGenerate.ts": 1,
+    "src/host/tools/modules/network/excelGenerate.ts": 3,
+    "src/host/tools/modules/network/githubPr.ts": 9,
+    "src/host/tools/modules/network/imageAnalyze.ts": 10,
+    "src/host/tools/modules/network/jira.ts": 11,
+    "src/host/tools/modules/network/localSpeechToText.ts": 4,
+    "src/host/tools/modules/network/mermaidExport.ts": 2,
+    "src/host/tools/modules/network/pdfCompress.ts": 4,
+    "src/host/tools/modules/network/pdfGenerate.ts": 1,
+    "src/host/tools/modules/network/pdfTextExtract.ts": 1,
+    "src/host/tools/modules/network/pptEdit.ts": 14,
+    "src/host/tools/modules/network/pptGenerate.ts": 2,
+    "src/host/tools/modules/network/qrcodeGenerate.ts": 1,
+    "src/host/tools/modules/network/readDocx.ts": 3,
+    "src/host/tools/modules/network/readPdf.ts": 3,
+    "src/host/tools/modules/network/readXlsx.ts": 4,
+    "src/host/tools/modules/network/screenshotPage.ts": 10,
+    "src/host/tools/modules/network/twitterFetch.ts": 3,
+    "src/host/tools/modules/network/youtubeTranscript.ts": 5
+  }
+}
