@@ -156,15 +156,15 @@ describe('Built-in in-process connector approval card chain', () => {
   it.each([
     {
       language: 'zh' as const,
-      expectedNetworkTitle: zh.decisionCard.permission.titleNetwork,
+      expectedNetworkTitle: 'GitHub',
       forbiddenOffline: '只在本机运行，不联网。',
     },
     {
       language: 'en' as const,
-      expectedNetworkTitle: en.decisionCard.permission.titleNetwork,
+      expectedNetworkTitle: 'GitHub',
       forbiddenOffline: 'Runs only on this computer and does not go online.',
     },
-  ])('③ keeps network title, omits offline line, and strips spoofed localConnector for remote MCP in $language', ({
+  ])('③ names the remote service, omits offline line, and strips spoofed localConnector for remote MCP in $language', ({
     language,
     expectedNetworkTitle,
     forbiddenOffline,
