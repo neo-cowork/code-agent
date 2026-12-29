@@ -22,10 +22,14 @@ const item = (id: string, over: Partial<SessionItem>): SessionItem => ({
   status: 'delivered', version: 1, versions: [], ...over,
 });
 const file = { path: `/workspace/${name}`, copy: `/copies/${name}`, digest: 'a' };
+// One of each kind of content a written answer can hold. Tables and code blocks scroll inside themselves.
+const answer = [`1. **${stem}**: ${stem}`, `2. \`${name}\``, `3. [${name}](!open)`, `4. [${stem}](file:///workspace/page.html)`,
+  `5. [${stem}](!copy)`, `\n## ${stem}`, `\n| ${stem} | ${stem} |\n| --- | --- |\n| ${stem} | \`${stem}\` |`,
+  `\n\`\`\`text\n${stem} ${stem}\n\`\`\``].join('\n');
 const items: SessionItem[] = [
   item('delivered', { versions: [
     { id: 'v4', startedAt: 4, source: 'chat', files: [file, { path: `/workspace/2-${name}` }] },
-    { id: 'v3', startedAt: 3, source: 'run', files: [], text: stem },
+    { id: 'v3', startedAt: 3, source: 'run', files: [], text: answer },
     { id: 'v2', startedAt: 2, source: 'run', files: [{ ...file, assets: [{ path: '/workspace/app.js' }] }] },
     { id: 'v1', startedAt: 1, source: 'run', files: [file] },
   ] }),

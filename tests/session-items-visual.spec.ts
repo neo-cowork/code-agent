@@ -11,12 +11,16 @@ const status = {
 /** jsdom has no layout, so whether text fits can only be read here. */
 const sizes = (target: Locator) => target.evaluate(el => ({ scroll: el.scrollWidth, client: el.clientWidth }));
 
-async function expectShown(target: Locator, box: Locator) {
-  await target.scrollIntoViewIfNeeded();
-  await expect(target).toBeInViewport({ ratio: 1 });
+async function expectWithin(target: Locator, box: Locator) {
   const [inner, outer] = [await target.boundingBox(), await box.boundingBox()];
   expect(inner!.x).toBeGreaterThanOrEqual(outer!.x);
   expect(inner!.x + inner!.width).toBeLessThanOrEqual(outer!.x + outer!.width);
+}
+
+async function expectShown(target: Locator, box: Locator) {
+  await target.scrollIntoViewIfNeeded();
+  await expect(target).toBeInViewport({ ratio: 1 });
+  await expectWithin(target, box);
 }
 
 for (const lang of ['zh', 'en'] as const) for (const name of ['latin', 'zh'] as const) for (const width of [1440, 760]) {
@@ -49,6 +53,18 @@ for (const lang of ['zh', 'en'] as const) for (const name of ['latin', 'zh'] as 
         expect(await label.evaluate(el => getComputedStyle(el).textOverflow)).toBe('ellipsis');
       }
       if (state !== 'done') for (const action of [copy.mark, copy.drop]) await expectShown(card.getByRole('button', { name: action }), card);
+      if (state === 'delivered') {
+        // A text answer is shown the way the chat shows it, not with the marks the model wrote.
+        const answer = card.getByTestId('item-answer');
+        await expect(answer.locator('strong')).toBeVisible();
+        await expect(answer).not.toContainText(/\*\*|##|`/);
+        // Links with an icon are as wide as their longest word unless they may break it.
+        const links = await answer.locator('.inline-flex').all();
+        expect(links.length).toBeGreaterThanOrEqual(2);
+        for (const link of links) await expectWithin(link, card);
+        await answer.scrollIntoViewIfNeeded();
+        await shot('answer');
+      }
       const inside = await sizes(card);
       expect(inside.scroll).toBeLessThanOrEqual(inside.client);
     }

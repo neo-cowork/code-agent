@@ -11,6 +11,7 @@ import { useSessionStore } from '../../../stores/sessionStore';
 import { formatDateTime } from '../../../utils/formatDateTime';
 import { sessionItems } from '../../../i18n/sessionItems';
 import { Button } from '../../primitives/Button';
+import { MemberOutputMarkdown } from '../expert/MemberOutputMarkdown';
 
 type Action = 'markItemDone' | 'cancelItem';
 type Confirmation = { action: Action; work: string[]; version: number };
@@ -72,7 +73,10 @@ function ItemCard({ item, refresh }: { item: SessionItem; refresh: () => void })
           </React.Fragment>;
         })}
         {v.files.some(file => file.assets?.some(asset => !asset.copy)) && <span className="w-full">{copy.incomplete}</span>}
-        {v.text && <p className="w-full whitespace-pre-wrap">{v.text}</p>}
+        {/* The shared renderer sets its own wrapping, which leaves its icon links as wide as their longest word. */}
+        {v.text && <div className="w-full min-w-0 [&_.inline-flex]:[overflow-wrap:anywhere]" data-testid="item-answer">
+          <MemberOutputMarkdown output={v.text} fallback="" />
+        </div>}
       </div>)}
       {error && <p role="alert">{error}</p>}
       {!closed && <div className="flex flex-wrap gap-2">
