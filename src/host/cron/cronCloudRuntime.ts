@@ -355,6 +355,15 @@ export class CronCloudRuntime {
     }
 
     const execution = cloudRunToExecution(run, active.definition.id, executionIdOverride);
+    if (run.action === 'finished' && execution.status === 'completed' && run.sessionId) {
+      const permissionDenied = await this.approvals.readDeniedMarker(run.sessionId);
+      if (permissionDenied) {
+        const baseResult = typeof execution.result === 'object' && execution.result !== null && !Array.isArray(execution.result)
+          ? execution.result as Record<string, unknown>
+          : {};
+        execution.result = { ...baseResult, permissionDenied };
+      }
+    }
     if (matchesPending && run.action === 'finished') {
       this.pendingManualRuns.delete(run.jobId);
       if (run.runId) this.rememberSettledManualRun(run.runId, pending.localExecutionId);

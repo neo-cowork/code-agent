@@ -61,6 +61,11 @@ const RUN_SENTENCE = {
   en: 'An action was not approved ({reason}); this run produced nothing.',
 } as const;
 
+const CLOUD_RUN_SENTENCE = {
+  zh: '有操作没有获批准（{reason}），云端没有执行这一步。',
+  en: 'An action was not approved ({reason}), so it did not run in the cloud.',
+} as const;
+
 const PARTIAL_RUN_SENTENCE = {
   zh: '已生成部分报告；有步骤未获批准（{reason}），可在详情中批准后补跑。',
   en: 'Partial report ready; a step was not approved ({reason}) and can be re-run after you approve it.',
@@ -73,8 +78,14 @@ const PARTIAL_RUN_SENTENCE = {
 export function cronPermissionDeniedRunSentence(
   marker: CronPermissionDeniedMarker,
   language: 'zh' | 'en',
+  runsOn?: 'local' | 'cloud',
 ): string {
   const reasons = [...new Set(marker.steps.map((step) => step.reason))];
+  if (runsOn === 'cloud') {
+    if (reasons.length === 0) return '';
+    const joined = reasons.map((reason) => cronPermissionDeniedReasonText(reason, language)).join(REASON_JOINER[language]);
+    return CLOUD_RUN_SENTENCE[language].replace('{reason}', joined);
+  }
   if (marker.partialReport) {
     if (reasons.length === 0) return '';
     const joined = reasons.map((reason) => cronPermissionDeniedReasonText(reason, language)).join(REASON_JOINER[language]);

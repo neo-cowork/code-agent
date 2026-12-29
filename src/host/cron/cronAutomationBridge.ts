@@ -27,6 +27,10 @@ import {
   readUnattendedApprovalDenials,
 } from '../../shared/cronDeniedApprovalReplay';
 import { readCronPermissionDenied } from './cronNormalizers';
+import {
+  cronPermissionDeniedRunSentence,
+  isCronPermissionDeniedMarker,
+} from '../../shared/cronPermissionDenied';
 import { cronSourceSessionIdFromDefinition } from '../../shared/cronWriteScope';
 import { resolveCronArtifactsForReview } from '../../shared/cronArtifactPath';
 import { formatCronExpressionLabel, humanizeEverySchedule } from '../../shared/cronHumanize';
@@ -358,10 +362,20 @@ export async function recordCronAutomationExecution(
     // 需处理标记透传（N-CRON-RUN-COMPLETED-BUT-DENIED）：agent 结果由 cronAgentAction
     // 扫工具结果打上；收件箱据此把「成功」卡片换成琥珀色「需处理」。
     const permissionDenied = readCronPermissionDenied(execution.result);
+    const cloudPermissionDenied = eventStatus === 'completed' && !operatorCancelled
+      && (execution.runsOn ?? definition.runsOn) === 'cloud'
+      && isCronPermissionDeniedMarker(resultRecord?.permissionDenied)
+      ? resultRecord.permissionDenied
+      : undefined;
+    const cloudDeniedLocale = cloudPermissionDenied ? getHostUiLocale() : undefined;
+    const cloudDeniedSummary = cloudPermissionDenied && cloudDeniedLocale
+      ? cronPermissionDeniedRunSentence(cloudPermissionDenied, cloudDeniedLocale, 'cloud')
+      : undefined;
     const incompleteLocale = eventStatus === 'completed' && !operatorCancelled
       && definition.runsOn !== 'cloud' && isIncompleteCronResult(execution.result)
       ? getHostUiLocale()
       : undefined;
+    const incompleteHeadingLocale = cloudDeniedLocale ?? incompleteLocale;
     // 回流到源会话的原因是模型写的：过与被拒步骤摘要同一套脱敏再写进消息。
     const incompleteSummary = incompleteLocale
       ? [CRON_RUN_INCOMPLETE_SUMMARY[incompleteLocale], redactCommandSecrets(readCronDigestReason(resultRecord?.digest) ?? '')]
@@ -402,14 +416,14 @@ export async function recordCronAutomationExecution(
           ? { configPatch: { loginWall: { siteOrigin: loginWall.siteOrigin, at: execution.completedAt ?? Date.now() } } }
           : {}),
       resultSessionId: execution.sessionId,
-      ...(incompleteLocale ? { heading: CRON_RUN_INCOMPLETE_HEADING[incompleteLocale] + definition.name } : {}),
+      ...(incompleteHeadingLocale ? { heading: CRON_RUN_INCOMPLETE_HEADING[incompleteHeadingLocale] + definition.name } : {}),
       summary: skipped
         ? noticeCopy.cronSkipped
         : operatorCancelled
           ? CRON_CLOUD_RUN_CANCELLED_SUMMARY[getHostUiLocale()]
           : cancelled || failed
             ? undefined
-            : incompleteSummary ?? noticeCopy.cronCompleted,
+            : cloudDeniedSummary ?? incompleteSummary ?? noticeCopy.cronCompleted,
       // 回流到源会话的消息会写「错误：<这段>」：项目文件夹信任失败写人话，不写内部标记；
       // 运营方取消已在 summary 写人话，不把稳定码作为错误透传。
       error: operatorCancelled || execution.status === 'incomplete'
