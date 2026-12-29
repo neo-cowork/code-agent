@@ -64,13 +64,19 @@ vi.mock('../../../src/host/platform/windowBridge', () => ({ broadcastToRenderer:
 const ROLE = '溯真';
 const DAY_MS = 24 * 60 * 60 * 1000;
 const TITLE = '安排专人跟进供应商';
-const block = (title: string, name: string, responsibilities: string, initialRoutine: string) => '```wake_proposals\n'
-  + JSON.stringify([{ kind: 'create_role', title, draft: { name, responsibilities, initialRoutine } }]) + '\n```';
-const BLOCK = block(TITLE, '供应商联络员', '追踪报价和交期', '每周核对待回复的报价');
+const REASON = '连续三周都要跟进报价，值得交给专人。';
+const block = (title: string, reason: string | undefined, name: string, responsibilities: string, initialRoutine: string) => (
+  '```wake_proposals\n' + JSON.stringify([{ kind: 'create_role', title, reason, draft: { name, responsibilities, initialRoutine } }]) + '\n```'
+);
+const supplierBlock = (reason?: string) => block(TITLE, reason, '供应商联络员', '追踪报价和交期', '每周核对待回复的报价');
+const BLOCK = supplierBlock(REASON);
 const OTHER_TITLE = '设立访谈费用核对专员';
-const OTHER_BLOCK = block(OTHER_TITLE, '访谈费用核对专员', '核对访谈费用的发票和报销', '每周一列出缺票和金额不符的条目');
+const OTHER_REASON = '访谈费用每周一都有新的一批，应该有人固定核对。';
+const OTHER_BLOCK = block(OTHER_TITLE, OTHER_REASON, '访谈费用核对专员', '核对访谈费用的发票和报销', '每周一列出缺票和金额不符的条目');
 const NOTHING_NEW = '这次没有新的内容要补充。';
-const ANSWER = '报价已经对过。这类跟进值得交给专人。';
+/** The work itself. The case for a new role is in the block, and the host adds it. */
+const ANSWER = '三家报价已经对过，两家涨价，一家还缺交期。';
+const ANSWER_AND_REASON = `${ANSWER}\n\n${REASON}`;
 
 function buildCtx(roleChatProposal?: RoleChatProposal): ContextAssemblyCtx {
   return {
@@ -164,8 +170,8 @@ describe('a new-role suggestion inside a chat reply', () => {
       size,
     );
 
-    expect(result.content).toBe(ANSWER);
-    expect(deltas.trim()).toBe(ANSWER);
+    expect(result.content).toBe(ANSWER_AND_REASON);
+    expect(deltas).toBe(ANSWER_AND_REASON);
     expect(stopped.trim()).toBe(ANSWER);
     expect(persistedSnapshots.length).toBeGreaterThan(0);
     for (const { content } of persistedSnapshots) expect(content).not.toMatch(/wake_|create_role|供应商联络员/);
@@ -178,9 +184,9 @@ describe('a new-role suggestion inside a chat reply', () => {
       contentParts: [{ type: 'text', text: `${ANSWER}\n${BLOCK}` }, { type: 'tool_call', toolCallId: 'c1' }],
     }, 9);
 
-    expect(result.content).toBe(ANSWER);
+    expect(result.content).toBe(ANSWER_AND_REASON);
     expect(result.toolCalls).toEqual(toolCalls);
-    expect(result.contentParts).toEqual([{ type: 'text', text: ANSWER }, { type: 'tool_call', toolCallId: 'c1' }]);
+    expect(result.contentParts).toEqual([{ type: 'text', text: ANSWER_AND_REASON }, { type: 'tool_call', toolCallId: 'c1' }]);
   });
 
   it('cleans a block cut off by the output limit, and keeps a readable line when the block was the whole reply', async () => {
@@ -189,18 +195,36 @@ describe('a new-role suggestion inside a chat reply', () => {
     }, 5);
     expect(cut.result.content).toBe(ANSWER);
 
-    const bare = await run(buildCtx(new RoleChatProposal('溯真', '')), { type: 'text', content: BLOCK, finishReason: 'stop' }, 5);
-    expect(bare.result.content).toBe(TITLE);
+    const bare = async (content: string) => (
+      await run(buildCtx(new RoleChatProposal('溯真', '')), { type: 'text', content, finishReason: 'stop' }, 5)
+    ).result.content;
+    expect(await bare(BLOCK)).toBe(REASON);
+    expect(await bare(supplierBlock())).toBe(TITLE);
+  });
+
+  it.each(['', '\n', '\n\n', '\n\n\n', ' \n'])('streams the same reason it saves when %j comes before the block', async (gap) => {
+    const { result, deltas } = await run(
+      buildCtx(new RoleChatProposal(ROLE, '')), { type: 'text', content: `${ANSWER}${gap}${BLOCK}`, finishReason: 'stop' }, 6,
+    );
+    expect(deltas).toBe(result.content);
+    expect(result.content?.split(/\n\s*\n/).map((line) => line.trim())).toEqual([ANSWER, REASON]);
+  });
+
+  it('gives the reason once when the model also wrote it in the reply', async () => {
+    const { result } = await run(
+      buildCtx(new RoleChatProposal(ROLE, '')), { type: 'text', content: `${ANSWER_AND_REASON}\n\n${BLOCK}`, finishReason: 'stop' }, 6,
+    );
+    expect(result.content).toBe(ANSWER_AND_REASON);
   });
 
   it.each([
     ['a wake card', () => storeWakeProposalsFromWake({ roleId: ROLE, finalOutput: BLOCK })],
     ['a chat card', async () => {
       const earlier = new RoleChatProposal(ROLE, '');
-      await earlier.takeFrom(`${ANSWER}\n${BLOCK}`);
+      expect(await earlier.takeFrom(`${ANSWER}\n${BLOCK}`)).toBe(ANSWER_AND_REASON);
       await earlier.store();
     }],
-  ])('does not repeat a suggestion dismissed on %s, until seven days have passed', async (_origin, suggest) => {
+  ])('does not repeat a suggestion or its reason once dismissed on %s, until seven days have passed', async (_origin, suggest) => {
     vi.useFakeTimers({ toFake: ['Date'] });
     await suggest();
     const dismissedAt = Date.now();
@@ -217,21 +241,25 @@ describe('a new-role suggestion inside a chat reply', () => {
       return { reply: seen.result.content, everything: JSON.stringify([seen, persistedSnapshots]) };
     };
 
-    vi.setSystemTime(dismissedAt + 7 * DAY_MS - 1);
-    const bare = await again(BLOCK);
-    expect(bare.reply).toBe(NOTHING_NEW);
-    expect(bare.everything).not.toMatch(/安排专人跟进供应商|供应商联络员|wake_proposals/);
-    const answered = await again(`${ANSWER}\n${BLOCK}`);
-    expect(answered.reply).toBe(ANSWER);
-    expect(answered.everything).not.toMatch(/安排专人跟进供应商|供应商联络员|wake_proposals/);
-    expect(await listWakeProposals(ROLE)).toEqual([]);
+    const suggestion = /专人|安排专人跟进供应商|供应商联络员|wake_proposals/;
+    for (const at of [dismissedAt, dismissedAt + 7 * DAY_MS - 1]) {
+      vi.setSystemTime(at);
+      const bare = await again(BLOCK);
+      expect(bare.reply).toBe(NOTHING_NEW);
+      expect(bare.everything).not.toMatch(suggestion);
+      // The work comes through whole, without the case for a role the user turned down.
+      const answered = await again(`${ANSWER}\n${BLOCK}`);
+      expect(answered.reply).toBe(ANSWER);
+      expect(answered.everything).not.toMatch(suggestion);
+      expect(await listWakeProposals(ROLE)).toEqual([]);
+    }
 
-    // Unrelated work is still offered, and its card has the same title.
-    expect((await again(OTHER_BLOCK)).reply).toBe(OTHER_TITLE);
+    // Unrelated work is still offered, with its own reason.
+    expect((await again(`${ANSWER}\n${OTHER_BLOCK}`)).reply).toBe(`${ANSWER}\n\n${OTHER_REASON}`);
     expect(await listWakeProposals(ROLE)).toMatchObject([{ title: OTHER_TITLE }]);
 
     vi.setSystemTime(dismissedAt + 7 * DAY_MS);
-    expect((await again(BLOCK)).reply).toBe(TITLE);
+    expect((await again(`${ANSWER}\n${BLOCK}`)).reply).toBe(ANSWER_AND_REASON);
     expect(await listWakeProposals(ROLE)).toMatchObject([{ title: OTHER_TITLE }, { title: TITLE }]);
   });
 
@@ -247,12 +275,12 @@ describe('a new-role suggestion inside a chat reply', () => {
         { type: 'function_call', call_id: 'c1', name: 'Read', arguments: '{}' },
       ],
     }, 9);
-    expect(result).toMatchObject({ content: ANSWER, toolCalls, responsesOutput: [compaction] });
+    expect(result).toMatchObject({ content: ANSWER_AND_REASON, toolCalls, responsesOutput: [compaction] });
 
     // Some providers fill only the parts. A tool step needs no sentence of its own.
     const parts = await run(buildCtx(new RoleChatProposal(ROLE, '')), {
       type: 'tool_use', toolCalls, finishReason: 'tool_calls',
-      contentParts: [{ type: 'text', text: BLOCK }, { type: 'tool_call', toolCallId: 'c1' }],
+      contentParts: [{ type: 'text', text: supplierBlock() }, { type: 'tool_call', toolCallId: 'c1' }],
     }, 9);
     expect(parts.result.content).toBe('');
     expect(parts.result.contentParts).toEqual([{ type: 'tool_call', toolCallId: 'c1' }]);
@@ -277,7 +305,7 @@ describe('a new-role suggestion inside a chat reply', () => {
     const result = await inference(ctx);
     await proposal.store();
 
-    expect(result.content).toBe(TITLE);
+    expect(result.content).toBe(REASON);
     const deltas = vi.mocked(ctx.runtime.onEvent).mock.calls
       .flatMap(([event]: [AgentEvent]) => (event.type === 'message_delta' ? [(event.data as { text: string }).text] : [])).join('');
     expect(deltas).toContain(ANSWER);

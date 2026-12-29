@@ -3,7 +3,8 @@ import { expect, test } from './fixtures/axeTest';
 import { dismissFirstRunDialogs } from './firstRunDialogs';
 
 const NAME = '供应商联络员';
-const SUMMARY = '连续三周的调研都需要跟进报价，建议由专人接手。';
+const ANSWER = '三家供应商的报价和交期都已核对。';
+const REASON = '连续三周的调研都需要跟进报价，建议由专人接手。';
 const REQUEST = '三周询价又来了，帮我把供应商的报价和交期再跟进一遍。';
 
 async function open(page: Page, request: APIRequestContext, info: TestInfo) {
@@ -54,7 +55,8 @@ test('a role suggests a new role in its own chat and the user confirms it', { ta
   await app.send(REQUEST);
   const card = page.getByTestId('role-wake-proposals-card');
   await expect(card).toContainText(NAME, { timeout: 15_000 });
-  await expect(page.getByText(SUMMARY)).toBeVisible();
+  await expect(page.getByText(ANSWER)).toBeVisible();
+  await expect(page.getByText(REASON)).toBeVisible();
   await expect(page.locator('body')).not.toContainText(/wake_proposals|create_role|new_role_suggestion/);
   await expect(page.locator('[data-current-session-id]').first()).toHaveAttribute('data-current-session-id', sessionId);
   const proposals = await app.domain<unknown[]>('roles/wakeProposalsList', { roleId });
@@ -67,7 +69,8 @@ test('a role suggests a new role in its own chat and the user confirms it', { ta
 
   // Reopening the chat reads the saved reply, which has to be as clean as the streamed one.
   await page.reload();
-  await expect(page.getByText(SUMMARY)).toBeVisible();
+  await expect(page.getByText(ANSWER)).toBeVisible();
+  await expect(page.getByText(REASON)).toBeVisible();
   await expect(page.locator('body')).not.toContainText(/wake_proposals|create_role|new_role_suggestion/);
   await expect(card).toContainText(NAME);
 
@@ -109,15 +112,17 @@ test('a role picked in an ordinary chat suggests once, and stays quiet after a d
   await card.getByRole('button', { name: '先不', exact: true }).click();
   await expect(card).toHaveCount(0);
 
-  // The same reply comes back, with the same block in it.
+  // The model writes the same reply with the same block. The work shows again, and the case for the role does not:
+  // its one occurrence is in the reply from before the dismissal.
   await app.send(REQUEST);
-  await expect(page.getByText(SUMMARY)).toHaveCount(2, { timeout: 15_000 });
+  await expect(page.getByText(ANSWER)).toHaveCount(2, { timeout: 15_000 });
   await expect(page.getByTestId('chat-composer-textarea')).toBeEnabled();
   await page.waitForTimeout(1_000);
+  await expect(page.getByText(REASON)).toHaveCount(1);
   await expect(card).toHaveCount(0);
   expect(await app.domain('roles/wakeProposalsList', { roleId })).toEqual([]);
   expect(await app.installed('dismissed')).toEqual([]);
-  await app.capture('side-chat-after-dismissal', page.getByText(SUMMARY).last());
+  await app.capture('side-chat-after-dismissal', page.getByText(ANSWER).last());
 
   // A reply with nothing but the dismissed suggestion must not bring it back as text.
   await app.send(REQUEST + '只写建议。');
@@ -126,6 +131,8 @@ test('a role picked in an ordinary chat suggests once, and stays quiet after a d
   await expect(page.locator('body')).not.toContainText(/安排专人跟进供应商|wake_proposals/);
   await page.reload();
   await expect(neutral).toBeVisible();
+  await expect(page.getByText(ANSWER)).toHaveCount(2);
+  await expect(page.getByText(REASON)).toHaveCount(1);
   await expect(page.locator('body')).not.toContainText(/安排专人跟进供应商|wake_proposals/);
   await expect(card).toHaveCount(0);
   await app.capture('side-chat-bare-suggestion', neutral);

@@ -100,9 +100,10 @@ describe('TurnCard → ThinkingDigestBanner — 展开的思考不外露内部�
 
 describe('expanded thinking about suggesting a new role', () => {
   const FIELDS = ['访谈费用核对专员', '核对发票与报销', '每周一列出缺票'];
-  const BLOCK = '```wake_proposals\n' + JSON.stringify([{
+  const ROLE = {
     kind: 'create_role', title: '设立访谈费用核对专员', draft: { name: FIELDS[0], responsibilities: FIELDS[1], initialRoutine: FIELDS[2] },
-  }], null, 2) + '\n```';
+  };
+  const BLOCK = '```wake_proposals\n' + JSON.stringify([ROLE], null, 2) + '\n```';
   const INTERNAL = /wake_proposals|new_role_suggestion|create_role|initialRoutine|propose_role|&quot;(?:kind|draft)&quot;/;
   // Taken from real Chinese and English runs.
   const PROSE_ABOUT_BLOCK = [
@@ -122,6 +123,7 @@ describe('expanded thinking about suggesting a new role', () => {
 
   it.each([
     ['zh', BLOCK], ['en', BLOCK], ['zh', BLOCK.replace(/^```\w+\n|\n```$/g, '')],
+    ['en', JSON.stringify([{ ...ROLE, reason: '每周一都有新的一批' }])],
   ] as const)('%s: shows a drafted block as its three fields', (language, block) => {
     const html = renderThinking(language, `Draft it first.\n${block}\nNow write the reply.`);
     expect(html).not.toMatch(INTERNAL);

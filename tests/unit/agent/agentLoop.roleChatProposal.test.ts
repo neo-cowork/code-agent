@@ -68,8 +68,9 @@ const DRAFT = {
   initialRoutine: 'Check outstanding quotes weekly',
 };
 const SUGGESTION = { kind: 'create_role', title: 'Assign a dedicated supplier liaison', draft: DRAFT };
-const reply = (...items: unknown[]) => 'The quotes are compared. This keeps coming back.\n\n```wake_proposals\n'
-  + JSON.stringify(items) + '\n```';
+const REASON = 'Quotes come up every week, so this is worth a dedicated owner.';
+const reply = (...items: object[]) => 'The quotes are compared.\n\n```wake_proposals\n'
+  + JSON.stringify(items.map((item) => ({ reason: REASON, ...item }))) + '\n```';
 
 type LoopOptions = ConstructorParameters<typeof AgentLoop>[0];
 
@@ -130,11 +131,13 @@ describe('a role suggesting a new role in conversation', () => {
     expect(probe.input).toContain('"kind":"create_role"');
     expect(probe.input).toContain('["Bookkeeper"]');
     expect(probe.input).toContain(`<role_assets role="${ROLE}">`);
-    expect(await stored()).toMatchObject([SUGGESTION]);
+    const [card] = await stored();
+    expect(card).toMatchObject(SUGGESTION);
+    expect(card).not.toHaveProperty('reason');
     await vi.waitFor(() => expect(announced()).toEqual([[IPC_CHANNELS.ROLE_PROPOSALS_CHANGED, { roleId: ROLE }]]));
     expect(messages.map(({ role, content }) => [role, content])).toEqual([
       ['user', 'Compare the supplier quotes again, third week running'],
-      ['assistant', 'The quotes are compared. This keeps coming back.'],
+      ['assistant', `The quotes are compared.\n\n${REASON}`],
     ]);
     expect(await roleAssets.listPersistentRoles()).not.toContain(DRAFT.name);
   });
@@ -168,7 +171,7 @@ describe('a role suggesting a new role in conversation', () => {
   it('honours a dismissal made on a wake card', async () => {
     expect(await storeWakeProposalsFromWake({ roleId: ROLE, finalOutput: reply(SUGGESTION) })).toBe(1);
     await dismissWakeProposal(ROLE, SUGGESTION.title);
-    await chat('Compare the quotes');
+    expect((await chat('Compare the quotes')).at(-1)?.content).toBe('The quotes are compared.');
     await nothingStored();
 
     // The model may also answer with nothing but the suggestion.
@@ -176,14 +179,14 @@ describe('a role suggesting a new role in conversation', () => {
     const messages = await chat('And now?');
     await nothingStored();
     expect(messages.at(-1)?.content).toBeTruthy();
-    expect(messages.at(-1)?.content).not.toContain(SUGGESTION.title);
+    expect(messages.at(-1)?.content).not.toMatch(/liaison|dedicated owner/);
   });
 
   it('does not repeat a suggestion the user has accepted or still has in front of them', async () => {
     await chat('Compare the quotes');
     await stored();
     probe.broadcast.mockReset();
-    await chat('And the delivery dates');
+    expect((await chat('And the delivery dates')).at(-1)?.content).toBe('The quotes are compared.');
     await new Promise((resolve) => setTimeout(resolve, 50));
     expect(await listWakeProposals(ROLE)).toHaveLength(1);
     expect(announced()).toEqual([]);

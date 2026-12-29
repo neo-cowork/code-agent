@@ -32,7 +32,7 @@ async function takeProposal(proposal: RoleChatProposal, response: ModelResponse,
   const content = await proposal.takeFrom(resumeBlock(proposal, brokenOff, written), Boolean(response.toolCalls?.length));
   if (content === written) return response;
   // Parts keep their place among the tool calls unless they no longer add up to the reply.
-  const cleaned = parts.map((part) => part.type === 'text' ? { ...part, text: proposal.withoutBlock(part.text) } : part)
+  const cleaned = parts.map((part) => part.type === 'text' ? { ...part, text: proposal.replaceBlock(part.text) } : part)
     .filter((part) => part.type !== 'text' || part.text.trim());
   const squash = (text: string) => text.replace(/\s+/g, '');
   const inPlace = squash(cleaned.map((part) => part.type === 'text' ? part.text : '').join('')) === squash(content);

@@ -14,7 +14,7 @@ export function stripValidationReceipts(text: string): string {
 
 // Thinking may draft the block that becomes a suggestion card. Show what the card shows, not the JSON.
 // A block that is still streaming in stays hidden until it can be read.
-const SUGGESTION_BLOCK = /\x60{3}wake_proposals\s*(?=\[)[\s\S]*?(?:\x60{3}|$)|\x60{3}wake\w*\s*$|\[\s*\{\s*"kind"\s*:\s*"create_role"[\s\S]*?\}\s*\}\s*\]/gi;
+const SUGGESTION_BLOCK = /\x60{3}wake_proposals\s*(?=\[)[\s\S]*?(?:\x60{3}|$)|\x60{3}wake\w*\s*$|\[\s*\{\s*"kind"\s*:\s*"create_role"[\s\S]*?\}\s*\]/gi;
 
 export function showDraftedSuggestions(text: string): string {
   return text.replace(SUGGESTION_BLOCK, (block) => {
