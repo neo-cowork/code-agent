@@ -10,8 +10,12 @@ import { hasOfficialSkillSections } from '../../security/skillOfficialSectionGua
 import { renderSkillContent } from './skillRenderer';
 import { hasSkillExecutor, runRegisteredSkillExecutor } from './skillExecutorRegistry';
 import { createLogger } from '../infra/logger';
+import { isBashToolName } from '../../tools/toolNames';
 
 const logger = createLogger('SkillInvocationResolver');
+
+const BUILTIN_BASH_SCRATCH_GUIDANCE =
+  '\n\nScratch files: put helper scripts and intermediate files in `./.work/` under the working folder, never in `/tmp` or `$TMPDIR`; save only the requested file outside `./.work/`.';
 
 const NAME_PATTERN = /^[a-z]([a-z0-9-]*[a-z0-9])?$/;
 const DIRECT_SLASH_PATTERN = /^\s*\/([a-z][a-z0-9-]*)(?:\s+([\s\S]*))?\s*$/i;
@@ -429,6 +433,10 @@ export async function buildSkillInvocationContext(
     promptContent += `
 
 日程简报的职责已经明确。首次起草时跳过访谈，本轮直接调用 propose_role，不要询问唤醒时间、清单范围或格式。按用户所说只读日历、列出当天安排。未明确几点就省略 dailyBriefTime，不要声称已设置定时任务。创建仍按上述确认规则处理。后续修改或退出按用户最新要求处理。`;
+  }
+
+  if (skill.source === 'builtin' && allowedTools.some(isBashToolName)) {
+    promptContent += BUILTIN_BASH_SCRATCH_GUIDANCE;
   }
 
   const contextModifier: SkillContextModifier = {};
