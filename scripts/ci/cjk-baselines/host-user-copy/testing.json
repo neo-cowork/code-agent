@@ -1,0 +1,22 @@
+{
+  "files": {
+    "src/host/testing/agentAdapter.ts": 1,
+    "src/host/testing/answerSide.ts": 1,
+    "src/host/testing/assertionEngine.ts": 2,
+    "src/host/testing/ci/baselineManager.ts": 13,
+    "src/host/testing/ci/noiseBand.ts": 1,
+    "src/host/testing/comparator/compareAgentFactory.ts": 1,
+    "src/host/testing/comparator/runCompare.ts": 2,
+    "src/host/testing/comparator/shipGate.ts": 1,
+    "src/host/testing/e2e/e2eLocalAgentModel.ts": 9,
+    "src/host/testing/e2e/subagentE2ELocalExecutor.ts": 1,
+    "src/host/testing/failureCodes.ts": 1,
+    "src/host/testing/gaiaImporter.ts": 1,
+    "src/host/testing/memoryEval.ts": 1,
+    "src/host/testing/postlaunch/postLaunchScorerRuntime.ts": 1,
+    "src/host/testing/reportGenerator.ts": 3,
+    "src/host/testing/skillSelection.ts": 1,
+    "src/host/testing/testCaseLoader.ts": 5,
+    "src/host/testing/testRunner.ts": 3
+  }
+}

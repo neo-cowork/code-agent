@@ -1,4 +1,4 @@
-import type { Page, Response } from 'playwright';
+import type { Locator, Page, Request, Response } from 'playwright';
 import { hasCronRunResult, readCronDigestReason } from '../../src/shared/cronRunDigest';
 import { cronWorkingDirectoryFromMetadata } from '../../src/shared/cronWriteScope';
 import { writeHtmlPages } from './fixtures';
@@ -78,6 +78,54 @@ function watchCronAction(page: Page, action: string, onBody: (body: unknown) => 
 function successData(body: unknown): Row | undefined {
   const b = body as { success?: unknown; data?: unknown } | null;
   return b?.success === true && b.data && typeof b.data === 'object' ? b.data as Row : undefined;
+}
+
+/** 确认卡出现时表单已经卸载。只收本次确认发起的请求，等所有在途响应读完再认领。 */
+async function confirmCreatedJob(env: AttemptEnv, confirm: Locator): Promise<Row> {
+  const { page, server } = env;
+  const pending = new Set<Request>();
+  const created: Array<Row | undefined> = [];
+  let received = false;
+  let notify: (() => void) | undefined;
+  const onRequest = (req: Request) => {
+    if (req.method() === 'POST' && req.url() === `http://127.0.0.1:${server.port}/api/domain/cron/createJob`) {
+      pending.add(req);
+    }
+  };
+  const onResponse = async (res: Response) => {
+    const req = res.request();
+    if (!pending.has(req)) return;
+    const body = await res.json().catch(() => null);
+    received = true;
+    if (res.ok() && body?.success === true) created.push(successData(body));
+    pending.delete(req);
+    notify?.();
+  };
+  const failure = (reason: string) => new Error(
+    `本轮没有确证由自己创建的任务 id（createJob 成功响应 ${created.length} 个，${reason}），不按同名猜`,
+  );
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const deadline = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(failure(`等待超时，仍在途 ${pending.size} 个`)), CREATE_TIMEOUT_MS);
+  });
+  page.on('request', onRequest);
+  page.on('response', onResponse);
+  try {
+    await Promise.race([confirm.click({ timeout: CREATE_TIMEOUT_MS }), deadline]);
+    while (!received || pending.size) {
+      await Promise.race([new Promise<void>((resolve) => { notify = resolve; }), deadline]);
+    }
+    if (created.length !== 1) throw failure('要求恰好一个');
+    const [job] = created;
+    if (!job || typeof job.id !== 'string' || !job.id.trim() || job.name !== GOAL) throw failure('任务信息不符');
+    env.scratch.createdJobId = job.id;
+    return job;
+  } finally {
+    clearTimeout(timer);
+    page.off('request', onRequest);
+    page.off('response', onResponse);
+    if (!env.scratch.createdJobId) env.note('本轮未确证任务 id，不触发、不审批、不删除');
+  }
 }
 
 /** 本轮执行：triggerJob 响应给了 id 就钉死它；否则只认触发前不存在的唯一一条，多于一条视为不确定。 */
@@ -186,29 +234,16 @@ export const f15: FlowDef = {
       text: '确认任务摘要并核对创建结果中的工作文件夹。',
       run: async (env) => {
         const page = env.page;
-        // 任务 id 只取本页 createJob 的成功响应；同名任务可能是别的任务或上一轮建的，不按名字认
-        const created: Row[] = [];
-        const stopCreateWatch = watchCronAction(page, 'createJob', (body) => {
-          const job = successData(body);
-          if (job && typeof job.id === 'string' && job.id && job.name === GOAL) created.push(job);
-        });
-        try {
-          await page.getByRole('button', { name: '创建自动化' }).click();
-          // 无角色任务先出「保存前确认」复述卡，确认后才真正创建（任务摘要确认）
-          const confirm = page.getByTestId('cron-pending-routine-confirm');
-          await confirm.waitFor({ state: 'visible', timeout: CREATE_TIMEOUT_MS });
-          await confirm.click();
-          await page.getByTestId('cron-simple-create').waitFor({ state: 'hidden', timeout: CREATE_TIMEOUT_MS });
-        } finally {
-          // 步骤中途失败也要记下已确证的 id，cleanup 才能删掉本轮真建出来的那条
-          await stopCreateWatch();
-          if (created.length === 1) env.scratch.createdJobId = String(created[0].id);
-          else if (created.length > 1) env.note(`本页收到 ${created.length} 个创建成功响应，无法确证本轮任务，不认领任何 id`);
-        }
+        await page.getByRole('button', { name: '创建自动化' }).click();
+        const confirm = page.getByTestId('cron-pending-routine-confirm');
+        await confirm.waitFor({ state: 'visible', timeout: CREATE_TIMEOUT_MS });
+        const created = await confirmCreatedJob(env, confirm);
         const jobId = requireCreatedJobId(env);
-        const folder = cronWorkingDirectoryFromMetadata(created[0].metadata as Row | undefined);
+        const folder = cronWorkingDirectoryFromMetadata(created.metadata as Row | undefined);
         if (!folder || folder !== env.server.workspace) throw new Error('createJob 未保留本轮工作文件夹');
-        // 任务行 = 列表滚动区里 data-job-id 等于本轮 id 的行按钮（复述卡也含任务名，所以先等它收起）
+        env.note(`createJob 任务 ${jobId} 工作文件夹与本轮一致`);
+        await page.getByTestId('cron-simple-create').waitFor({ state: 'hidden', timeout: CREATE_TIMEOUT_MS });
+        // 只按本轮 id 选中列表行，复述卡和旧任务也可能含有相同的任务名。
         const row = page.getByTestId('cron-center-scroll')
           .locator(`[data-testid="cron-job-row"][data-job-id=${JSON.stringify(jobId)}]`).getByRole('button').first();
         await row.waitFor({ state: 'visible', timeout: CREATE_TIMEOUT_MS });
@@ -218,7 +253,7 @@ export const f15: FlowDef = {
         const text = (await nextRun.innerText()).trim();
         if (!text) throw new Error('这条任务的「下次运行」是空的');
         if (/\*/.test(text)) throw new Error(`下次运行暴露了原始 cron 表达式：${text}`);
-        checkWeeklyTime(text, created[0].schedule);
+        checkWeeklyTime(text, created.schedule);
         env.note(`下次运行（Asia/Shanghai）：${text}`);
         // 选中这条任务，右侧出详情（手动触发的入口在详情里）
         await row.click();
@@ -240,6 +275,7 @@ export const f15: FlowDef = {
           }
         });
         await env.page.getByRole('button', { name: '手动触发' }).click();
+        env.note(`已点击任务 ${jobId} 的手动触发`);
         await sleep(1_000);
       },
     },

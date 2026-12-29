@@ -587,7 +587,7 @@ export function getBrowserWaitForUserLimitMs(): number {
 // 再决定是否重试），否则模型把超时当失败直接重试会重复发送/重复创建（mail_send、
 // github_pr、calendar_create_event 等）。只读工具重试安全，不在此列。
 const TOOL_EXECUTION_OUTCOME_UNKNOWN_NAMES = [
-  'mail_send', 'github_pr', 'jira',
+  'mail_send', 'github_pr', 'jira', 'reply_to_event',
   'calendar_create_event', 'calendar_update_event', 'calendar_delete_event',
   'reminders_create', 'reminders_update', 'reminders_delete', 'tmeetmeetingcreate',
   'write_file', 'append_file', 'edit_file',
@@ -942,7 +942,22 @@ export const LIVE_MODEL_CATALOG_TIMEOUTS = {
 } as const;
 
 export const DEMO_TRIAL = { responseMs: 3000, pollMs: 80 } as const;
-export const DEMO_OBSERVATION = { limitMs: 10 * 60_000, refreshMs: 400 } as const;
+export { default as DEMO_OBSERVATION } from './demoTiming.json';
+
+/** Desktop replay: each host wait exceeds the shell's own limit (demo_replay.m),
+ * so a slow Excel is a late answer and never a second request. */
+export const DESKTOP_REPLAY = {
+  /** Excel's first launch, the name check, opening the copy and its window taking focus. */
+  openMs: 180_000,
+  /** Identify the copy, apply one step, save it. */
+  stepMs: 40_000,
+  /** Identify the copy and read whether it was changed. */
+  checkMs: 20_000,
+  /** Close the copy and wait for its window to go. */
+  closeMs: 30_000,
+  /** Pause between asking for a reply. */
+  replyMs: 100,
+} as const;
 
 export const BROWSER_HOST_TIMEOUTS = {
   job: 120_000,

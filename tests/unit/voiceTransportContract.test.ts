@@ -18,11 +18,24 @@ import { REALTIME_VOICE_PROVIDER_PROFILES } from '../../src/shared/constants/rea
 class FakeUpstream extends EventEmitter {
   static OPEN = 1;
   readyState = 1;
+  private issued = new Set<string>();
+  constructor() {
+    super();
+    this.on('message', raw => {
+      const frame = JSON.parse(String(raw));
+      if (frame.type === 'response.function_call_arguments.done') this.issued.add(frame.call_id);
+    });
+  }
   url = '';
   sent: string[] = [];
   send(data: string) {
     this.sent.push(data);
-    const event = JSON.parse(data) as { type?: string; session?: Record<string, unknown> };
+    const event = JSON.parse(data) as { type?: string; session?: Record<string, unknown>; item?: { type: string; call_id: string } };
+    if (event.item?.type === 'function_call_output' && !this.issued.has(event.item.call_id)) {
+      this.emit('message', JSON.stringify({
+        type: 'error', error: { message: 'Unknown function call id: ' + event.item.call_id },
+      }));
+    }
     if (event.type === 'session.update' && sessionUpdatedReplyDelayMs !== null) {
       const reply = () => this.emit('message', JSON.stringify({
         type: 'session.updated',
@@ -810,6 +823,39 @@ describe('VoiceTransport 契约（relay / direct 双跑）', () => {
     });
     expect(after().some((f) => f.item?.type === 'function_call_output')).toBe(true);
 
+    expect(after().find(f => f.item?.type === 'function_call_output')?.item).toMatchObject({ call_id: 'call-1' });
+    await handle.close();
+  });
+
+  it('XML cancel sends one backend message and continues without an unknown call id', async () => {
+    const events: VoiceEvent[] = [];
+    const onToolCallMeta = vi.fn();
+    const onToolCall = vi.fn(async () => 'nothing stopped');
+    const handle = await qwenOmniTransport.connect({
+      apiKey: 'fixture',
+      config: { neoSessionId: 's1', tools: [{ ...DELEGATE_TOOL, name: 'cancel_task' }] },
+      onEvent: event => events.push(event), onAudio: vi.fn(), onToolCall, onToolCallMeta,
+    });
+    const upstream = upstreams[upstreams.length - 1];
+    const responseId = 'cancel';
+    upstream.emit('message', JSON.stringify({ type: 'response.created', response: { id: responseId } }));
+    upstream.emit('message', JSON.stringify({
+      type: 'response.audio_transcript.done', response_id: responseId, transcript: '<invoke name="cancel_task"></invoke>',
+    }));
+    const mark = upstream.sent.length;
+    upstream.emit('message', JSON.stringify({ type: 'response.done', response: { id: responseId } }));
+    await vi.waitFor(() => expect(upstream.sent.slice(mark).some(raw => JSON.parse(raw).type === 'response.create')).toBe(true));
+    const frames = upstream.sent.slice(mark).map(raw => JSON.parse(raw));
+    const callId = 'xml-fallback-cancel-1';
+    expect(onToolCallMeta).toHaveBeenCalledWith({ callId, responseId });
+    expect(onToolCall).toHaveBeenCalledWith({ name: 'cancel_task', origin: 'xml_fallback', callId, arguments: '{}' });
+    expect(events.filter(e => e.type === 'error')).toEqual([]);
+    expect(frames.filter(f => f.item?.type === 'function_call_output')).toEqual([]);
+    expect(frames.filter(f => f.type === 'conversation.item.create' || f.type === 'response.create')).toEqual([
+      { type: 'conversation.item.create', item: { type: 'message', role: 'user',
+        content: [{ type: 'input_text', text: '[BACKEND] nothing stopped' }] } },
+      expect.objectContaining({ type: 'response.create' }),
+    ]);
     await handle.close();
   });
 

@@ -19,7 +19,7 @@ gh workflow run build-windows-test.yml \
 
 ### Resident-Host Baseline Quit & CIM Probe (`resident-host-quit-cim-baseline`)
 
-Replay on `main` (with `WINDOWS_ATTACH_ENABLED = false` and `WEB_DAEMON.WINDOWS_LOCK_ENABLED = false`) to capture the two-button native quit confirmation dialog (`handle_exit_requested` → `show_quit_confirm_dialog`), active-task continuity across Cancel / Escape / title-bar X, isolated default Enter behavior, explicit Stop and Exit + clean reopen without stale daemon cleanup, and the production `Get-CimInstance Win32_Process` probe on the owned `node.exe` host PID staged under a non-ASCII directory (`AgentNeo-中文路径-baseline`):
+Windows builds enable `WINDOWS_ATTACH_ENABLED` and `WEB_DAEMON.WINDOWS_LOCK_ENABLED` by default. The workflow can still pass `windows-realrun-attach` and `NEO_WINDOWS_TEST_FEATURE`. Neither affects the build. Replay the baseline without the feature to check the three-button native dialog and the production CIM probe under `AgentNeo-中文路径-baseline`.
 
 ```bash
 gh workflow run build-windows-test.yml \
@@ -29,11 +29,11 @@ gh workflow run build-windows-test.yml \
 
 ### Resident-Host Enabled Attach Lifecycle (`resident-host-attach-lifecycle`)
 
-Replay on the candidate branch enabling `WINDOWS_ATTACH_ENABLED` and `WEB_DAEMON.WINDOWS_LOCK_ENABLED` to capture the three-button native quit dialog, `Continue in Background`, shell close and reopen onto the same `daemon.pid` and continuing task through same-run completion (`MNOTE-SUMMARY-DONE`), and `Stop and Exit` from an attached shell (`desktop-shell-attached-daemon` → `terminate_attached_daemon_windows` / attached cleanup + `daemon.pid` product cleanup observed prior to harness teardown):
+Use this scenario to distinguish a single-instance wake from a new process attaching to a busy daemon. The shell that started the task must exit before a different shell displays the result.
 
 ```bash
 gh workflow run build-windows-test.yml \
-  --ref <enable-candidate-branch> \
+  --ref <branch> \
   -f scenario=resident-host-attach-lifecycle
 ```
 
@@ -43,8 +43,10 @@ gh workflow run build-windows-test.yml \
 |-------------|---------|---------------------|-------------------|
 | `build-only` | Yes | None | Existing test bundle build, installer artifact, and optional test OSS upload |
 | `ctrl-p-ctrl-f-session-search` | No | No | 1. `ctrl-p-expanded-sidebar`: `Ctrl+P` with expanded sidebar opens `SidebarSearchDialog` with search input focused and no native print window.<br>2. `ctrl-p-collapsed-sidebar`: `Ctrl+P` with collapsed sidebar opens `SidebarSearchDialog` with search input focused and no native print window.<br>3. `ctrl-f-in-session-find`: `Ctrl+F` on the same conversation opens `ChatSearchBar` with input focused and matches `MNOTE-4821`. |
-| `resident-host-quit-cim-baseline` | No | Yes (`127.0.0.1`, dummy key) | 1. `baseline-two-button-dialog-cancel`: active weekly-meeting-notes summary task opens native two-button `#32770` quit dialog; Cancel keeps run active.<br>2. `baseline-dialog-escape-keeps-task`: Escape on focused dialog dismisses dialog and keeps same run active.<br>3. `baseline-dialog-titlebar-x-keeps-task`: dialog title-bar X dismisses dialog, keeps same run active, then completes run.<br>4. `baseline-default-enter-isolated-attempt`: default Enter in an isolated active run records `stop-and-quit` exit.<br>5. `baseline-explicit-stop-and-clean-reopen`: explicit Stop and Quit exits app + host, reopens cleanly on the same phase `dataDir` with no `daemon.pid` or stale daemon cleanup, and validates non-ASCII same-PID `Get-CimInstance` output against Rust & TS parsers. |
-| `resident-host-attach-lifecycle` | No | Yes (`127.0.0.1`, dummy key) | 1. `attach-three-button-dialog`: active weekly-meeting-notes summary task opens native three-button `#32770` quit dialog and chooses Continue in Background.<br>2. `attach-reopen-same-daemon-and-task`: closing and reopening the shell reuses the phase `dataDir` and observes the same `daemon.pid` (`pid` + `startTime`) and continuing `runId`.<br>3. `attach-same-run-completed`: releasing the loopback stub completes that same `runId` (`MNOTE-SUMMARY-DONE`) in the reopened window.<br>4. `attach-stop-and-exit-dialog`: from an attached shell (`desktop-shell-attached-daemon`) with an active task, opens three-button dialog and chooses Stop and Quit.<br>5. `attach-post-cleanup-desktop`: observes product daemon termination (`terminate_attached_daemon_windows` / attached cleanup in `desktop-shell-events.ndjson`), post-stop `tasklist-after-stop.txt` absence, and `daemon.pid` cleanup before harness teardown. |
+| `resident-host-quit-cim-baseline` | No | Yes (loopback) | `baseline-three-button-dialog-cancel`, `baseline-dialog-escape-keeps-task` and `baseline-dialog-titlebar-x-keeps-task` keep the same task active. In `baseline-default-enter-isolated-attempt` Enter selects Keep Running in Background. Wake the same window and complete that task. In `baseline-explicit-stop-and-clean-reopen` Stop and Quit ends a distinct task. Check that both old processes and the lock are gone before launching a new owner. |
+| `resident-host-attach-lifecycle` | No | Yes (loopback) | `attach-three-button-dialog` selects Keep Running in Background. `attach-reopen-same-daemon-and-task` wakes the minimized shell. `attach-cold-start-same-daemon-and-task` ends only that shell and opens a new one. `attach-same-run-completed` checks the result in the new window. `attach-stop-and-exit-dialog` and `attach-post-cleanup-desktop` check Stop and Quit and product cleanup on the same daemon. |
+| `resident-host-nonascii-path` | No | Yes (loopback) | The installed Unicode path scenario retains the dialog, wake and completion steps. |
+| `stop-and-quit-resume` | No | Yes (loopback) | Require exactly three buttons and click Stop and Quit. Check interruption, clean reopen and Continue. |
 
 When invoked directly, the GUI runner rejects any value outside `allowedScenarios` in `scripts/acceptance/windows-realrun/scenario-spec.json` fail-closed (`errorCode: "UNKNOWN_SCENARIO"`) and leaves a diagnostic `result.json`.
 
@@ -62,7 +64,7 @@ Every GUI scenario run uploads artifact **`windows-gui-realrun-evidence`** (`if:
 windows-gui-realrun-evidence/
 ├── result.json
 ├── screenshots/
-│   ├── 01-ctrl-p-expanded-sidebar.png          # Shortcut scenario PNGs (or 01..05 baseline/attach PNGs)
+│   ├── 01-ctrl-p-expanded-sidebar.png          # Shortcut scenario PNGs (or five baseline or six attach PNGs)
 │   ├── 02-ctrl-p-collapsed-sidebar.png
 │   ├── 03-ctrl-f-in-session-find.png
 │   └── 99-failure-state.png                    # Present when a GUI step throws on desktop
@@ -88,9 +90,9 @@ windows-gui-realrun-evidence/
 
 The resident-host scripts run under Windows PowerShell 5.1. The CIM probe passes the production script as a UTF-16LE `-EncodedCommand` argument to avoid command-line quoting ambiguity without changing its console encoding. The harness preserves stdout and stderr bytes and the exit status. A native encoding or parser mismatch fails the replay and leaves those files for triage.
 
-The running Windows shell minimizes when the user chooses Continue in Background. The single-instance relaunch uses the same isolated data directory. The harness waits for the launcher to exit successfully and for the original window to restore before it proceeds. A fresh shell has its own launch PID and a new WebView2 attachment.
+The harness waits for the single-instance launcher to exit successfully and the original window to restore. It then ends only the original shell PID. The `tasklist-shell-lost.txt` and `tasklist-cold-start.txt` captures must both lack that PID. Compare the daemon lock and raw CIM captures at each stage. The new PID must log `desktop-shell-attached-daemon` naming the original daemon and must never log `desktop-shell-process-started`. Only then release the held request and check `MNOTE-SUMMARY-DONE` in that window. No script-started daemon can stand in for this process.
 
-For each Stop or Enter action, the bundle links the observed dialog HWND and action time to a running database row and a held loopback request ID. The stub's post-action response must show that request disconnecting. `client-aborted` describes the model request's terminal outcome. The process and lock observations cover product cleanup separately. Cancel, Escape and title-bar X require disappearance of the captured dialog HWND while the same task stays active.
+For each Stop or Enter action, the bundle links the observed dialog HWND and action time to a running database row and a held loopback request ID. Stop requires `client-aborted`. Enter keeps the same request active until release and requires completion. Cancel, Escape and title-bar X require disappearance of the captured dialog HWND while the same task stays active.
 
 ## 3. Verifying Nominal vs. Failure Bundles
 
@@ -117,8 +119,8 @@ A nominal bundle exits `0` (`[windows-realrun-evidence] PASS`) only when:
 - Installed `versions.webview2Runtime`, live `versions.liveWebview2Runtime`, and `versions.edgeDriver` share the same major.minor.build and appear in `diagnostics/scenario.log`.
 - Every scenario step decodes via Sharp as a full-screen PNG (`>= 800x600`) matching `screenshotDimensions` and `screenshotSha256`, and matches its labeled UIAutomation snapshot in `diagnostics/native-windows.json` with `printDialogDetected === false`.
 - For `ctrl-p-ctrl-f-session-search`: all three shortcut steps verify Neo foreground ownership before `SendKeys`, focused search inputs, and in-session match count on `win-realrun-meeting-notes-01`.
-- For `resident-host-quit-cim-baseline`: proves the two-button `#32770` quit dialog, task continuity across Cancel / Escape / title-bar X to completion, isolated default Enter exit, explicit Stop and Exit + clean reopen reusing `dataDir` with `daemonLockObserved === false` and `noStaleDaemonCleanup === true`, same-PID `Get-CimInstance` stdout preserving the non-ASCII path and passing both Rust and TS identity parsers, `screenHygiene.clean === true`, and `harnessCleanup` flags all `false`.
-- For `resident-host-attach-lifecycle`: proves the three-button `#32770` quit dialog, identical pre/post reopen `daemon.pid` (`pid` + `startTime`) and CIM timestamp, continuing `runId` reaching `completed` (`MNOTE-SUMMARY-DONE`) after reopen, attached-shell Stop and Exit logging `desktop-shell-attached-daemon` and `resident-daemon` cleanup (`terminate_attached_daemon_windows` / attached exit reason) in `desktop-shell-events.ndjson`, post-stop `tasklist-after-stop.txt` process absence, and product `daemon.pid` cleanup prior to harness teardown (`harnessCleanup` flags all `false`).
+- `resident-host-quit-cim-baseline` requires the three-button `#32770` dialog and the interactions above. Compare `baseline-initial-lock.json` and `baseline-new-lock.json` with their spawn events and CIM captures. Between launches, `scenario.log` must record `daemon.pid=absent`. The new owner must set `daemonLockObserved === true` with `noStaleDaemonCleanup === true`.
+- `resident-host-attach-lifecycle` requires the same `daemon.pid` identity and held request through wake, shell loss and cold start. Verify the original run reaches `completed` and that the new shell records `resident-daemon` cleanup in `desktop-shell-events.ndjson`. Check `tasklist-after-stop.txt` and product removal of `daemon.pid` before harness teardown.
 
 ### Failure Bundle Triage Check
 

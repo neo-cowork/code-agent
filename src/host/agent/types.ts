@@ -204,6 +204,7 @@ export interface AgentTask {
  * Result from a sub-agent execution
  */
 export interface SubagentResult {
+  images?: import('../../shared/contract/subagentResultImage').SubagentResultImage[];
   /** Sub-agent instance ID */
   instanceId: string;
 

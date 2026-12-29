@@ -26,11 +26,12 @@ import {
 interface ImageResultDisplayProps {
   imagePath?: string;
   imageBase64?: string;
+  alt?: string;
   asset?: SessionMediaAsset;
   pointerEvent?: AgentPointerEvent | null;
 }
 
-export function ImageResultDisplay({ imagePath, imageBase64, asset, pointerEvent }: ImageResultDisplayProps) {
+export function ImageResultDisplay({ imagePath, imageBase64, alt, asset, pointerEvent }: ImageResultDisplayProps) {
   const { t, language } = useI18n();
   const [imageError, setImageError] = useState(false);
   const [isExpanded, setIsExpanded] = useState(false);
@@ -131,7 +132,7 @@ export function ImageResultDisplay({ imagePath, imageBase64, asset, pointerEvent
       >
         <img
           src={imageSrc}
-          alt={screenshotName ?? 'Generated'}
+          alt={alt ?? screenshotName ?? 'Generated'}
           className={`w-full object-contain ${isExpanded ? '' : 'max-h-64'}`}
           onError={() => setImageError(true)}
         />

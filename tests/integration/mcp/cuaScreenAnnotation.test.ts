@@ -9,7 +9,11 @@ import { CUA_DRIVER_SERVER_NAME } from '../../../src/host/mcp/types';
 import { activate } from '../../../src/host/plugins/builtin/computerUse';
 import { settleScreenAnnotation } from '../../../src/host/plugins/builtin/computerUse/screenAnnotationBridge';
 import type { AgentEvent } from '../../../src/shared/contract';
-import { CUA_OBSERVATION_TTL_MS } from '../../../src/shared/constants/cuaSensitiveStep';
+import {
+  CUA_OBSERVATION_TTL_MS,
+  SCREEN_ANNOTATION_FRONT_POLL_MS,
+  SCREEN_ANNOTATION_FRONT_WAIT_MS,
+} from '../../../src/shared/constants/cuaSensitiveStep';
 import type { ToolModule } from '../../../src/host/protocol/tools';
 import { ToolSearchService } from '../../../src/host/services/toolSearch/toolSearchService';
 import { getDeferredToolsSummary } from '../../../src/host/tools/dispatch/toolDefinitions';
@@ -22,7 +26,8 @@ const windowRecord = {
   bounds: { x: 20, y: 40, width: 200, height: 100 },
 };
 const signIn = { x: 10, y: 40, width: 80, height: 24 };
-const inputTools = /^(click|double_click|right_click|set_value|type_text|press_key|hotkey|scroll|drag)$/;
+const toolsMenu = { x: 300, y: 0, width: 48, height: 24 };
+const inputTools = /^(click|double_click|right_click|set_value|type_text|press_key|hotkey|scroll|drag|launch_app)$/;
 
 describe('native point_on_screen through ToolExecutor and stdio', () => {
   const client = getMCPClient();
@@ -84,9 +89,10 @@ describe('native point_on_screen through ToolExecutor and stdio', () => {
       .toMatchObject({ success: true });
   }
 
-  function point(elementIndex = 2, owner = options) {
-    return executor.execute('point_on_screen', { ...windowArgs, element_index: elementIndex, instruction: 'Click Sign in.' }, {
+  function point(elementIndex = 2, owner = options, instruction = 'Click Sign in.', abortSignal?: AbortSignal) {
+    return executor.execute('point_on_screen', { ...windowArgs, element_index: elementIndex, instruction }, {
       ...owner,
+      abortSignal,
       emitEvent(type, data) {
         if (type !== 'screen_annotation') return;
         annotations.push(data);
@@ -263,5 +269,258 @@ describe('native point_on_screen through ToolExecutor and stdio', () => {
     expect(await search.searchTools(query)).toMatchObject({
       tools: [{ name: 'point_on_screen', loadable: true }], loadedTools: ['point_on_screen'],
     });
+  });
+
+  const menuState = (extra: Record<string, unknown> = {}) => ({
+    appName: 'Preview',
+    active: true,
+    windows: [{ ...windowRecord, app_name: 'Preview', title: 'photo.png' }],
+    elements: [
+      { element_index: 1, role: 'AXMenuBarItem', label: 'File', frame: { x: 100, y: 0, w: 36, h: 24 } },
+      { element_index: 2, role: 'AXMenuBarItem', label: 'Tools', frame: { x: 300, y: 0, w: 48, h: 24 } },
+      { element_index: 3, role: 'AXMenuItem', label: 'Crop', parent_index: 2 },
+      { element_index: 4, role: 'AXMenu', label: 'Submenu', parent_index: 3 },
+      { element_index: 5, role: 'AXMenuBarItem', label: 'InnerBar', frame: { x: 310, y: 24, w: 40, h: 20 }, parent_index: 4 },
+      { element_index: 6, role: 'AXMenuItem', label: 'Nested Crop', parent_index: 5 },
+      { element_index: 7, role: 'AXMenuItem', label: 'Orphan Crop' },
+      { element_index: 8, role: 'AXMenuItem', label: 'Loop A', parent_index: 9 },
+      { element_index: 9, role: 'AXMenuBarItem', label: 'Loop Bar', frame: { x: 200, y: 0, w: 40, h: 24 }, parent_index: 8 },
+      { element_index: 10, role: 'AXMenuBarItem', label: 'Frameless Title' },
+      { element_index: 11, role: 'AXMenuItem', label: 'Child Of Frameless', parent_index: 10 },
+    ],
+    ...extra,
+  });
+
+  async function waitForPollWait(timerSpy: { mock: { calls: unknown[][] } }, expectedWaits: number): Promise<void> {
+    const start = performance.now();
+    while (timerSpy.mock.calls.filter((args) => args[1] === SCREEN_ANNOTATION_FRONT_POLL_MS).length < expectedWaits) {
+      if (performance.now() - start > 5000) {
+        throw new Error(`Timed out waiting for front-poll wait #${expectedWaits}`);
+      }
+      await new Promise<void>((resolveImmediate) => setImmediate(resolveImmediate));
+    }
+  }
+
+  it('marks an ordinary control normally when its parent_index points to a missing node', async () => {
+    await install();
+    state({
+      elements: [
+        { element_index: 2, role: 'AXButton', label: 'Sign in', parent_index: 999, frame: { x: 10, y: 40, w: 80, h: 24 } },
+      ],
+    });
+    await look();
+    expect(await point(2)).toMatchObject({ success: true });
+    expect(annotations).toEqual([expect.objectContaining(signIn)]);
+  });
+
+  it('marks a menu item whose outermost AXMenuBarItem has a missing parent_index', async () => {
+    await install();
+    state(menuState({
+      elements: [
+        { element_index: 2, role: 'AXMenuBarItem', label: 'Tools', parent_index: 0, frame: { x: 300, y: 0, w: 48, h: 24 } },
+        { element_index: 3, role: 'AXMenuItem', label: 'Crop', parent_index: 2 },
+      ],
+    }));
+    await look();
+    const res = await point(3, options, 'Click Tools, then Crop');
+    expect(res).toMatchObject({
+      success: true,
+      output: expect.stringMatching(/menu['’]s title.*inside/i),
+    });
+    expect(annotations).toEqual([expect.objectContaining(toolsMenu)]);
+  });
+
+  it.each([
+    ['menu item without a frame', 3],
+    ['nested submenu item', 6],
+    ['menu title itself', 2],
+  ] as const)('marks the outermost menu title for a %s', async (_label, index) => {
+    await install();
+    state(menuState());
+    await look();
+    const res = await point(index, options, 'Click Tools, then Crop');
+    expect(res).toMatchObject({
+      success: true,
+      output: expect.stringMatching(/menu['’]s title.*inside/i),
+    });
+    expect(annotations).toEqual([{
+      phase: 'show', id: expect.any(String), ...toolsMenu, caption: 'Click Tools, then Crop', durationMs: 5000,
+    }]);
+  });
+
+  it.each([
+    ['menu item with no menu-bar ancestor', 7],
+    ['parent loop', 8],
+    ['menu title without a frame', 10],
+    ['menu item whose title has no frame', 11],
+  ] as const)('refuses a %s and draws nothing', async (_label, index) => {
+    await install();
+    state(menuState());
+    await look();
+    await expectRefused(index, /no place on screen/i);
+  });
+
+  it('draws a menu mark at once when the app is active even if covered by another window', async () => {
+    await install();
+    state(menuState({
+      windows: [
+        { ...windowRecord, app_name: 'Preview', title: 'photo.png', z_index: 4 },
+        { ...windowRecord, pid: 99, window_id: 8, app_name: 'Neo', z_index: 10, bounds: { x: 0, y: 0, width: 800, height: 600 } },
+      ],
+    }));
+    await look();
+    const beforeApps = calls().filter((name) => name === 'list_apps').length;
+    const res = await point(3, options, 'Click Tools, then Crop');
+    expect(res).toMatchObject({ success: true });
+    expect(annotations).toEqual([expect.objectContaining(toolsMenu)]);
+    expect(calls().filter((name) => name === 'list_apps').length).toBe(beforeApps + 1);
+  });
+
+  it('waits until the app becomes active during the poll window and draws nothing earlier', async () => {
+    await install();
+    state(menuState({ active: false }));
+    await look();
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    const timerSpy = vi.spyOn(globalThis, 'setTimeout');
+    try {
+      const pending = point(3, options, 'Click Tools, then Crop');
+      await waitForPollWait(timerSpy, 1);
+      expect(annotations).toEqual([]);
+
+      await vi.advanceTimersByTimeAsync(SCREEN_ANNOTATION_FRONT_POLL_MS);
+      await waitForPollWait(timerSpy, 2);
+      expect(annotations).toEqual([]);
+
+      state(menuState({ active: true }));
+      await vi.advanceTimersByTimeAsync(SCREEN_ANNOTATION_FRONT_POLL_MS);
+      const res = await pending;
+      expect(res).toMatchObject({ success: true });
+      expect(annotations).toEqual([expect.objectContaining(toolsMenu)]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([
+    ['active is false', { active: false }],
+    ['active field is missing', { active: undefined }],
+  ] as const)('refuses after the front-wait limit when %s', async (_label, override) => {
+    await install();
+    const initial = menuState();
+    if (override.active === undefined) {
+      delete (initial as Record<string, unknown>).active;
+    } else {
+      initial.active = override.active;
+    }
+    state(initial);
+    await look();
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    const timerSpy = vi.spyOn(globalThis, 'setTimeout');
+    try {
+      const pending = point(3, options, 'Click Tools, then Crop');
+      const totalPolls = Math.ceil(SCREEN_ANNOTATION_FRONT_WAIT_MS / SCREEN_ANNOTATION_FRONT_POLL_MS);
+      for (let i = 1; i <= totalPolls; i += 1) {
+        await waitForPollWait(timerSpy, i);
+        await vi.advanceTimersByTimeAsync(SCREEN_ANNOTATION_FRONT_POLL_MS);
+      }
+      const res = await pending;
+      expect(res).toMatchObject({
+        success: false,
+        error: expect.stringMatching(/not in front.*nothing was marked.*menu path in words/i),
+      });
+      expect(annotations).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('ends the front-wait promptly when aborted', async () => {
+    await install();
+    state(menuState({ active: false }));
+    await look();
+    const timerSpy = vi.spyOn(globalThis, 'setTimeout');
+    const ac = new AbortController();
+    const startedAt = performance.now();
+    const pending = point(3, options, 'Click Tools, then Crop', ac.signal);
+    await waitForPollWait(timerSpy, 1);
+    ac.abort();
+    const res = await pending;
+    expect(performance.now() - startedAt).toBeLessThan(2000);
+    expect(res).toMatchObject({ success: false, error: expect.stringMatching(/screen changed|look.*again/i) });
+    expect(annotations).toEqual([]);
+  });
+
+  it('refuses if the window moves during the front wait', async () => {
+    await install();
+    state(menuState({ active: false }));
+    await look();
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    const timerSpy = vi.spyOn(globalThis, 'setTimeout');
+    try {
+      const pending = point(3, options, 'Click Tools, then Crop');
+      await waitForPollWait(timerSpy, 1);
+      state(menuState({
+        active: true,
+        windows: [{ ...windowRecord, app_name: 'Preview', title: 'photo.png', bounds: { x: 25, y: 40, width: 200, height: 100 } }],
+      }));
+      await vi.advanceTimersByTimeAsync(SCREEN_ANNOTATION_FRONT_POLL_MS);
+      const res = await pending;
+      expect(res).toMatchObject({ success: false, error: expect.stringMatching(/screen changed|look.*again/i) });
+      expect(annotations).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('refuses if the look turns stale during the front wait', async () => {
+    await install();
+    state(menuState({ active: false }));
+    await look();
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    const timerSpy = vi.spyOn(globalThis, 'setTimeout');
+    try {
+      const pending = point(3, options, 'Click Tools, then Crop');
+      await waitForPollWait(timerSpy, 1);
+      // Expire the observation mid-wait before the front wait limit is reached.
+      vi.setSystemTime(Date.now() + CUA_OBSERVATION_TTL_MS + 1);
+      await vi.advanceTimersByTimeAsync(SCREEN_ANNOTATION_FRONT_POLL_MS);
+      const res = await pending;
+      expect(res).toMatchObject({ success: false, error: expect.stringMatching(/screen changed|look.*again/i) });
+      expect(annotations).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([
+    ['app-list identity', false],
+    ['window-list identity', true],
+  ] as const)('refuses after the wait if the app loses focus before drawing (false -> true -> false, %s)', async (_label, useWindowIdentity) => {
+    await install();
+    // Call sequence on list_apps:
+    //   1 (look pre-approval) -> false
+    //   2 (point initial check) -> false
+    //   3 (poll #1) -> true (exits wait loop)
+    //   4 (post-wait recheck) -> false (must refuse as not_front!)
+    state(menuState({ activeSequence: [false, false, true, false] }));
+    if (useWindowIdentity) {
+      expect(await executor.execute('mcp__cua-driver__list_windows', {}, options)).toMatchObject({ success: true });
+    }
+    await look();
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    const timerSpy = vi.spyOn(globalThis, 'setTimeout');
+    try {
+      const pending = point(3, options, 'Click Tools, then Crop');
+      await waitForPollWait(timerSpy, 1);
+      await vi.advanceTimersByTimeAsync(SCREEN_ANNOTATION_FRONT_POLL_MS);
+      const res = await pending;
+      expect(res).toMatchObject({
+        success: false,
+        error: expect.stringMatching(/not in front.*nothing was marked.*menu path in words/i),
+      });
+      expect(annotations).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

@@ -826,6 +826,45 @@ describe('SessionCommandCenter', () => {
     center.dispose();
   });
 
+  it.each(['Write', 'Edit'])('tracks %s through decline, success, failure and late results', async (tool) => {
+    const manager = new FakeTaskManager();
+    const center = new SessionCommandCenter(manager as unknown as TaskManager, {
+      projectTerminalResult: vi.fn(), wakeForegroundBrain: vi.fn(),
+    });
+    try {
+      const spawned = await center.spawn(input(1, 'file-outcomes'));
+      if (spawned.outcome === 'requires_choice') throw new Error('unexpected admission result');
+      const taskId = spawned.task.id;
+      const read = () => getBackgroundTaskLedger().getTask(taskId)?.progress?.lastToolStep;
+      const start = (toolCallId: string) => manager.emitAgent('session-a', {
+        type: 'task_progress', data: { turnId: 'turn', phase: 'tool_running', tool, toolCallId, target: 'weekly.md' },
+      }, taskId);
+      const end = (toolCallId: string, success: boolean, declined = false) => manager.emitAgent('session-a', {
+        type: 'tool_call_end', data: { toolCallId, success,
+          metadata: declined ? { failureCode: AgentFailureCode.PermissionDenied } : { executionStarted: true } },
+      }, taskId);
+      start('declined');
+      const before = read();
+      expect(before).toEqual({ tool, callId: 'declined', target: 'weekly.md', at: expect.any(Number) });
+      end('declined', false, true);
+      expect(read()).toEqual({ ...before, notRun: true });
+      start('ok');
+      end('declined', false, true);
+      expect(read()?.notRun).toBeUndefined();
+      end('ok', true);
+      expect(read()).toMatchObject({ callId: 'ok', succeeded: true });
+      start('failed');
+      end('failed', false);
+      expect(read()).toMatchObject({ callId: 'failed', failed: true });
+      start('late');
+      manager.emitTask({ type: 'task_error', sessionId: 'session-a', data: { taskId, error: 'timeout' } });
+      end('late', true);
+      expect(read()).toEqual({ tool, callId: 'late', target: 'weekly.md', at: expect.any(Number) });
+    } finally {
+      center.dispose();
+    }
+  });
+
   it('tracks Bash step states (no result yet, declined, succeeded, ran and failed) from agent events by callId', async () => {
     const manager = new FakeTaskManager();
     const center = new SessionCommandCenter(manager as unknown as TaskManager, {

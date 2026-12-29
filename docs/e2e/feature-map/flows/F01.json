@@ -1,0 +1,19 @@
+{
+  "id": "F01",
+  "title": "新建日程（自然语言 + 写入审批）",
+  "index": {
+    "prompt": "「明天下午三点帮我约个评审会」",
+    "surface": "shell",
+    "automation": "none（审批卡形状见 approval-command-card.spec.ts）",
+    "evidence": "hermetic-protocol；真机批"
+  },
+  "card": {
+    "preconditions": "surface shell；已授权系统日历；挂靠脚本模式（`--slot`）另需专属日历（环境变量 `NEO_E2E_CALENDAR`）且完全访问授权，事件标题带本次运行标记（`E2E-<6 hex>`）；已配置模型；新会话。",
+    "steps": "1. 在输入框说「明天下午三点帮我约个评审会」并发送。2. 出现审批卡，核对时间 / 标题。3. 点「创建」。",
+    "selectors": "`testid:chat-composer-textarea` @ `src/renderer/components/features/chat/ChatInput/InputArea.tsx`；`testid:permission-card` @ `src/renderer/components/PermissionDialog/PermissionCard.tsx`；按钮文案「创建」「取消」见 `src/renderer/i18n/decisionCard.ts`（`optionCreateItem` / `optionDenyCreate`）。",
+    "expectedUi": "审批卡标题是日程语义（不是「执行工具」），点「创建」后卡片收起，回复里说明已创建及时间。",
+    "observable": "`tool_execution_events` 有 `tool_name='calendar_create_event'` 的 `begin` + `complete`(status success)；`permission_decisions` 对应行 `final_outcome='allow'`。",
+    "failureLooksLike": "审批卡不出现直接写入；卡片空壳 / 只显示工具名；时间差几小时（时区）；点创建后日历里没有事件。",
+    "proof": "原生 EventKit 只在壳里，Web 构建跑不了；靠 hermetic 审批卡形状测试 + 真机批。"
+  }
+}

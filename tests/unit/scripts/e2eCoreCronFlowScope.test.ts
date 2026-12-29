@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { f15 } from '../../../scripts/e2e-core/cronFlow';
+import { pinSuiteTimeZone } from '../../../scripts/e2e-core/server';
 import type { AttemptEnv, DbSnapshot, ServerInfo } from '../../../scripts/e2e-core/types';
 import { sleep } from '../../../scripts/e2e-core/ui';
 
@@ -11,7 +12,7 @@ const GOAL = '每周一早上 9 点帮我整理周报';
 const T0 = 1_800_000_000_000;
 const PORT = 18_015;
 type Row = Record<string, unknown>;
-type Create = 'ok' | 'fail' | 'none' | 'double';
+type Create = 'ok' | 'fail' | 'none' | 'double' | 'delayed' | 'stalledBody' | 'lateDuplicate' | 'clickFails';
 interface Options {
   dropFolder?: boolean;
   nextRun?: string;
@@ -72,13 +73,21 @@ function world(opts: Options) {
     });
   };
   const listeners = new Set<(res: unknown) => void>();
-  const emit = (action: string, body: unknown) => {
+  const requests = new Set<(req: unknown) => void>();
+  const emit = (action: string, body: unknown, responseDelay = 0, bodyDelay = 0) => {
+    const url = () => `http://127.0.0.1:${PORT}/api/domain/cron/${action}`;
+    const req = { method: () => 'POST', url };
+    for (const listener of requests) listener(req);
     const res = {
-      url: () => `http://127.0.0.1:${PORT}/api/domain/cron/${action}`,
-      request: () => ({ method: () => 'POST' }),
-      json: async () => body,
+      url, request: () => req, ok: () => true,
+      json: async () => {
+        if (bodyDelay) await new Promise(resolve => setTimeout(resolve, bodyDelay));
+        return body;
+      },
     };
-    for (const listener of [...listeners]) listener(res);
+    const respond = () => { for (const listener of [...listeners]) listener(res); };
+    if (responseDelay) setTimeout(respond, responseDelay);
+    else respond();
   };
   const addJob = (id: string) => {
     jobs.push({ id, name: GOAL, enabled: 1, created_at: T0 + 1_000 });
@@ -88,12 +97,23 @@ function world(opts: Options) {
     }
     return { success: true, data: { id, name: GOAL, enabled: true,
       metadata: opts.dropFolder ? {} : { workingDirectory: workspace },
-      schedule: { type: 'cron', expression: '0 9 * * 1', timezone: opts.timezone ?? 'Asia/Shanghai' } } };
+      schedule: { type: 'cron', expression: '0 9 * * 1', ...(opts.timezone === undefined ? {} : { timezone: opts.timezone }) } } };
   };
   const onClick = (label: string) => {
-    if (label.includes('创建自动化')) emit('createJob', { success: false, error: { code: 'PREAPPROVAL_REQUIRED' } });
+    if (label.includes('创建自动化')) {
+      emit('createJob', { success: false, error: { code: 'PREAPPROVAL_REQUIRED' } });
+      // 确认前就发出的同名任务请求，响应却在本轮确认后才到。
+      if (opts.create === 'delayed') emit('createJob', { success: true, data: jobs[0] }, 25);
+    }
     if (label.includes('cron-pending-routine-confirm')) {
       const create = opts.create ?? 'ok';
+      if (create === 'clickFails') throw new Error('confirm click failed');
+      if (create === 'delayed') emit('createJob', addJob('job-new'), 50, 50);
+      if (create === 'stalledBody') emit('createJob', addJob('job-new'), 0, 61_000);
+      if (create === 'lateDuplicate') {
+        emit('createJob', addJob('job-new'));
+        emit('createJob', addJob('job-new2'), 50, 50);
+      }
       if (create === 'ok') emit('createJob', addJob('job-new'));
       if (create === 'fail') emit('createJob', { success: false, error: { code: 'CRON_CREATE_FAILED' } });
       if (create === 'double') { emit('createJob', addJob('job-new')); emit('createJob', addJob('job-new2')); }
@@ -136,8 +156,8 @@ function world(opts: Options) {
     },
   });
   const page = new Proxy({
-    on: (_event: string, fn: (res: unknown) => void) => { listeners.add(fn); },
-    off: (_event: string, fn: (res: unknown) => void) => { listeners.delete(fn); },
+    on: (event: string, fn: (res: unknown) => void) => { (event === 'request' ? requests : listeners).add(fn); },
+    off: (event: string, fn: (res: unknown) => void) => { (event === 'request' ? requests : listeners).delete(fn); },
   } as Record<string, unknown>, {
     get(target, prop) {
       if (typeof prop === 'string' && prop in target) return target[prop];
@@ -192,7 +212,7 @@ function world(opts: Options) {
     process.stdout.write(`\n[F15 trace] ${name}\n  triggers: ${JSON.stringify(triggers)}\n  calls: ${JSON.stringify(writes(), null, 0)}\n  notes: ${
       JSON.stringify(note.mock.calls.map((c) => c[0]))}\n  jobs left: ${jobs.map((j) => j.id).join(',')}\n`);
   };
-  return { env, fill, note, calls, triggers, jobs, writes, trace, fetchRecorder, listeners };
+  return { env, fill, note, calls, triggers, jobs, writes, trace, fetchRecorder, listeners, requests };
 }
 
 const step = (env: AttemptEnv, n: number) => f15.steps[n].run(env);
@@ -210,12 +230,27 @@ describe('F15 only approves and cleans up IDs proven to belong to this attempt',
     return w;
   };
   beforeEach(() => {
+    vi.stubEnv('TZ', 'Asia/Shanghai');
     vi.useFakeTimers();
     vi.mocked(sleep).mockReset().mockImplementation(async (ms) => { vi.advanceTimersByTime(ms); });
   });
   afterEach(() => {
+    vi.unstubAllEnvs();
     vi.unstubAllGlobals();
     vi.useRealTimers();
+  });
+
+  it('rejects a schedule without timezone on a Los Angeles host', async () => {
+    vi.stubEnv('TZ', 'America/Los_Angeles');
+    const { env } = start();
+    await expect(step(env, 1)).rejects.toThrow('实际 America/Los_Angeles 0 9 * * 1');
+  });
+
+  it('accepts a schedule without timezone after pinning the isolated suite zone', async () => {
+    vi.stubEnv('TZ', 'America/Los_Angeles');
+    pinSuiteTimeZone();
+    const { env } = start();
+    await expect(step(env, 1)).resolves.toBeUndefined();
   });
 
   it('fills the goal and working folder without editing the schedule', async () => {
@@ -235,12 +270,36 @@ describe('F15 only approves and cleans up IDs proven to belong to this attempt',
     expect(deleteCalls(calls, 'job-new')).toBe(1);
   });
 
+  it('waits for the delayed createJob response and body after the form and card hide, ignoring same-name jobs', async () => {
+    const { env, listeners, requests, triggers, writes, trace } = start({ create: 'delayed' });
+    await step(env, 0);
+    const saved = step(env, 1).catch((error: Error) => error);
+    await vi.advanceTimersByTimeAsync(49);
+    expect.soft(listeners.size).toBe(1);
+    await vi.advanceTimersByTimeAsync(50);
+    expect(env.scratch.createdJobId).toBeUndefined();
+    expect.soft(listeners.size).toBe(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(await saved).toBeUndefined();
+    expect(env.scratch.createdJobId).toBe('job-new');
+    expect(listeners.size + requests.size).toBe(0);
+    await step(env, 2);
+    await step(env, 3);
+    await cleanup(env);
+    trace('delayed response + same-name jobs');
+    expect(triggers).toEqual(['job-new']);
+    expect(writes()).toEqual([
+      '/api/agent/permission-response ["perm-cur","allow","sess-cur"]',
+      '/api/domain/cron/deleteJob {"payload":{"jobId":"job-new"}}',
+    ]);
+  });
+
   it.each([
     { nextRun: '2027/1/4 17:30' },
     { nextRun: '2027/1/4 09:01' },
     { nextRun: '2027/1/5 09:00' },
     { timezone: 'UTC' },
-  ])('rejects wrong schedule %#', async (options) => {
+  ])('rejects wrong schedule %# %j', async (options) => {
     const { env } = start(options);
     await expect(step(env, 1)).rejects.toThrow();
   });
@@ -351,11 +410,24 @@ describe('F15 only approves and cleans up IDs proven to belong to this attempt',
     expect(writes()).toEqual(['/api/domain/cron/deleteJob {"payload":{"jobId":"job-new"}}']);
   });
 
-  it.each<[string, Create]>([['rejected create', 'fail'], ['no create response', 'none'], ['two create successes', 'double']])(
+  it.each<[string, Create]>([
+    ['rejected create', 'fail'], ['no create response', 'none'], ['two create successes', 'double'],
+    ['stalled JSON body', 'stalledBody'], ['second response delayed', 'lateDuplicate'],
+  ])(
     'creation not proven (%s): step stops and cleanup writes nothing',
     async (name, create) => {
-      const { env, note, calls, triggers, writes, trace } = start({ create });
-      await expect(step(env, 1)).rejects.toThrow('本轮没有确证由自己创建的任务 id');
+      const { env, note, calls, triggers, writes, trace, listeners, requests } = start({ create });
+      const failure = step(env, 1);
+      const rejected = expect(failure).rejects.toThrow('本轮没有确证由自己创建的任务 id');
+      await vi.advanceTimersByTimeAsync(59_999);
+      if (create === 'none' || create === 'stalledBody') expect(listeners.size).toBe(1);
+      await vi.advanceTimersByTimeAsync(1);
+      await rejected;
+      const count = create === 'double' || create === 'lateDuplicate' ? 2 : 0;
+      await expect(failure).rejects.toThrow(`createJob 成功响应 ${count} 个`);
+      if (create === 'none' || create === 'stalledBody') await expect(failure).rejects.toThrow('等待超时');
+      expect(listeners.size + requests.size).toBe(0);
+      await vi.advanceTimersByTimeAsync(1_000);
       await expect(step(env, 2)).rejects.toThrow('本轮没有确证由自己创建的任务 id');
       await expect(step(env, 3)).rejects.toThrow('本轮没有确证由自己创建的任务 id');
       await cleanup(env);
@@ -365,9 +437,20 @@ describe('F15 only approves and cleans up IDs proven to belong to this attempt',
       expect(triggers).toEqual([]);
       expect(calls).toEqual([]);
       expect(writes()).toEqual([]);
+      expect(env.readDb).not.toHaveBeenCalled();
+      expect(note).toHaveBeenCalledWith(expect.stringContaining('不触发、不审批、不删除'));
       expect(note).toHaveBeenCalledWith('收尾：本轮没有确证由自己创建的任务 id，不删除任何任务');
     },
   );
+
+  it('removes listeners and the timer if the confirm click fails', async () => {
+    const { env, listeners, requests, calls } = start({ create: 'clickFails' });
+    await expect(step(env, 1)).rejects.toThrow('confirm click failed');
+    expect(listeners.size + requests.size).toBe(0);
+    expect(vi.getTimerCount()).toBe(0);
+    await cleanup(env);
+    expect(calls).toEqual([]);
+  });
 
   it('early exit before any step: cleanup writes nothing', async () => {
     const { env, calls, trace } = start();
