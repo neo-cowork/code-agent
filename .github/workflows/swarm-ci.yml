@@ -246,6 +246,11 @@ jobs:
       - name: Host tools (lsof / ps) for container
         uses: ./.github/actions/container-tools
 
+      - name: Install pinned gitleaks
+        run: |
+          bash scripts/security/install-gitleaks.sh "${RUNNER_TEMP}/bin"
+          echo "${RUNNER_TEMP}/bin" >> "$GITHUB_PATH"
+
       - name: Setup Node.js
         uses: actions/setup-node@v5
         with:

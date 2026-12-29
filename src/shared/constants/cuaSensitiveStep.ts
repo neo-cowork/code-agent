@@ -52,6 +52,10 @@ export const CUA_OBSERVATION_TTL_MS = 120_000;
 export const SCREEN_ANNOTATION_ACK_MS = 3000;
 /** One short instruction, counted in Unicode scalars. */
 export const SCREEN_ANNOTATION_CAPTION_MAX_CHARS = 80;
+/** How long native menu-bar annotation waits for the user to bring the target app to the front. */
+export const SCREEN_ANNOTATION_FRONT_WAIT_MS = 20_000;
+/** Poll interval while waiting for the target app to become frontmost. */
+export const SCREEN_ANNOTATION_FRONT_POLL_MS = 1000;
 
 const SENSITIVE_STEP_REPORTS = {
   en: {

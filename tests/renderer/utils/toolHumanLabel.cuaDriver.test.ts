@@ -63,17 +63,17 @@ describe('getHumanToolLabel cua-driver / mcp__（FB-2291）', () => {
     expect(getHumanToolLabel({
       toolName: 'mcp__',
       labels: zh.receiptPresentation.humanToolLabels,
-    })).toBe('工具');
+    })).toBe('外部工具');
     expect(getHumanToolLabel({
       toolName: 'mcp__',
       labels: en.receiptPresentation.humanToolLabels,
-    })).toBe('Tool');
+    })).toBe('External tool');
     const label = getHumanToolLabel({
       toolName: 'mcp__totally-unknown-server__do_thing',
       labels: zh.receiptPresentation.humanToolLabels,
     });
     expectNoInternalName(label, 'mcp__totally-unknown-server__do_thing');
-    expect(label).toBe('Totally Unknown Server');
+    expect(label).toBe('Totally Unknown Server · 外部工具');
   });
 
   it('已知 server / 既有工具键行为不变', () => {

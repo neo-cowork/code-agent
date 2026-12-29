@@ -380,7 +380,9 @@ async function attempt(job: Job, workbook: string, input: Buffer, steps: Desktop
       return halt(0, 0, 'DEMO_ISOLATION');
     }
     if (job.stop || lostLock) return halt(0, 1, job.stop ? 'stopped' : 'lost');
-    const opened = await ask('open', { runId: state.runId, path: state.copy }, DESKTOP_REPLAY.openMs);
+    const openPayload = deliver ? { runId: state.runId, path: state.copy, outputName: deliver.name }
+      : { runId: state.runId, path: state.copy };
+    const opened = await ask('open', openPayload, DESKTOP_REPLAY.openMs);
     // A refusal opened nothing. A lost reply may have: only then is there something to close.
     state.sent = !('error' in opened) || opened.error === 'DEMO_LOST' || opened.error === 'DEMO_UNAVAILABLE';
     if ('error' in opened) {

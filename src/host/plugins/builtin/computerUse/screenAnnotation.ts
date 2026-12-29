@@ -2,7 +2,7 @@ import {
   SCREEN_ANNOTATION_CAPTION_MAX_CHARS,
   SCREEN_ANNOTATION_DURATION_MS,
 } from '../../../../shared/constants';
-import { readNativeAnnotationTarget } from '../../../mcp/cuaNativeAnnotation';
+import { readNativeAnnotationTarget, type NativeAnnotationTarget } from '../../../mcp/cuaNativeAnnotation';
 import type { AnnotationTarget, CuaDriverCallContext, CuaStateAdapter } from '../../../mcp/cuaStateAdapter';
 import type { ToolContext, ToolHandler, ToolModule, ToolResult, ToolSchema } from '../../../protocol/tools';
 import { nativeScreenAnnotationSchema, screenAnnotationSchema } from './screenAnnotation.schema';
@@ -18,8 +18,10 @@ const COPY = {
   wrong_window: 'That window is not the one on screen. Look again before pointing.',
   no_frame: 'That control has no place on screen, so nothing was marked.',
   covered: 'That control is covered by another window. Ask the user to bring the app to the front, then look again.',
+  not_front: 'That app is not in front, so nothing was marked. Give the user the menu path in words without claiming a circle is visible.',
   notShown: 'The mark was not shown.',
   shown: 'A mark is on that control for 5 seconds. The user can press Esc to clear it. Neo did not click.',
+  shownMenu: 'A mark is on that menu’s title for 5 seconds; the item itself is inside that menu, not circled directly. The user can press Esc to clear it. Neo did not click.',
   badArgs: 'Say which control to mark, using the current view.',
 } as const;
 
@@ -51,7 +53,7 @@ function normalizeInstruction(value: unknown): string | null {
 }
 
 type ReadTarget = (args: Record<string, unknown>, context: CuaDriverCallContext) =>
-  Promise<AnnotationTarget | { ok: false; reason: 'covered' } | null>;
+  Promise<AnnotationTarget | NativeAnnotationTarget | null>;
 
 class ScreenAnnotationHandler implements ToolHandler<Record<string, unknown>, string> {
   constructor(
@@ -83,7 +85,8 @@ class ScreenAnnotationHandler implements ToolHandler<Record<string, unknown>, st
     };
     const shown = await this.bridge.show(request, ctx).then((result) => result.shown, () => false);
     if (!shown) return fail(COPY.notShown, 'SCREEN_ANNOTATION_UNAVAILABLE');
-    return { ok: true, output: COPY.shown };
+    const isMenu = 'menu' in target && target.menu === true;
+    return { ok: true, output: isMenu ? COPY.shownMenu : COPY.shown };
   }
 }
 
