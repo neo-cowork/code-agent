@@ -243,9 +243,13 @@ const originalWake = {
 
 系统会在你申请完成时独立验证，过不了会要求你继续。请一步步推进直到目标真正达成。`,
 };
+// r3: the wake body and the stored work history stay Chinese; a pasted citation would show Chinese in the
+// English UI's "Why" note, so the rule asks for a restatement of system-written notes.
+const historyRestatement = 'Internal notes such as the work history may be written in another language: when you rely on one in the message body, <rationale> or <evidence>, restate in English what it records instead of pasting its wording.';
 const englishSuffix = [
   '', '',
   'Write everything the user will read in English: the message body and the contents of <rationale>, <evidence>, <goal> and proposal cards.',
+  historyRestatement,
   'Exception: if the user saved a reply-language preference in Settings, use that preference.',
   'Keep all tags and the decision words silence, report, suggest and advance exactly as given, and keep <verify> a shell command.',
   'Name a source you could not read as "Not read: <source name>", followed by the reason.',
@@ -333,6 +337,17 @@ describe('roleProactivity', () => {
       const prompt = buildWakePrompt(trigger, summary);
       expect(prompt).toBe(originalWake[trigger] + englishSuffix);
       expect(prompt).toMatch(ROLE_ASSETS.WAKE_TASK_PROMPT_PATTERN);
+    });
+
+    it.each(['cadence', 'event'] as const)('%s wake asks for a restatement of system-written notes in the English UI only', (trigger) => {
+      const summary = trigger === 'event' ? 'Run finished.' : undefined;
+      mockSettings.value.ui = { language: 'zh' };
+      const zh = buildWakePrompt(trigger, summary);
+      expect(zh).not.toContain(historyRestatement);
+      mockSettings.value.ui = { language: 'en' };
+      const en = buildWakePrompt(trigger, summary);
+      expect(en).toBe(zh + englishSuffix);
+      expect(en.slice(zh.length)).toContain(historyRestatement);
     });
 
     it('parses English wake text with the original tags', () => {
@@ -655,6 +670,7 @@ describe('roleProactivity', () => {
       expect(prompts[0]).toContain('候补规则已更新。' + englishSuffix);
       expect(prompts[1]).toContain('Review the waitlist');
       expect(prompts[1].endsWith(englishSuffix)).toBe(true);
+      expect(prompts[1]).toContain(historyRestatement);
     });
 
     it.each(['zh', 'en'])('advance + <goal> 提案 → 升级为 goal run，回填 advanceGoalStatus（单测版 E2E AC4） %s', async (language) => {
