@@ -59,8 +59,11 @@ async function addAll(): Promise<string[]> {
 
 type Suggestion = { title: string; prompt: string };
 const block = (suggestions: Suggestion[]) => `\`\`\`wake_proposals\n${JSON.stringify(suggestions)}\n\`\`\``;
-const wake = (suggestions: Suggestion[], options: { reads?: boolean; startedAt?: number; resuming?: boolean; meanwhile?: () => Promise<unknown>; after?: () => Promise<unknown> } = {}) =>
-  withRoleWakeAutomation({
+/** Wakes are minutes apart. On a fast machine two of them, or a deletion and a wake, would share a millisecond here. */
+const laterMoment = async () => { for (const now = Date.now(); Date.now() <= now;) await new Promise((resolve) => setTimeout(resolve, 1)); };
+const wake = async (suggestions: Suggestion[], options: { reads?: boolean; startedAt?: number; resuming?: boolean; meanwhile?: () => Promise<unknown>; after?: () => Promise<unknown> } = {}) => {
+  await laterMoment();
+  return withRoleWakeAutomation({
     sessionId: 'wake', roleId: role, trigger: 'cadence', title: 'Wake', resuming: options.resuming,
     ...(options.startedAt ? { recovery: { startedAt: options.startedAt } } : {}),
   }, async () => {
@@ -70,6 +73,7 @@ const wake = (suggestions: Suggestion[], options: { reads?: boolean; startedAt?:
     await options.after?.();
     return { roleId: role, trigger: 'cadence', status: 'completed', decision: 'suggest', summary: '' } as RoleWakeResult;
   });
+};
 
 /** What the next wake is told, on an ordinary day and in the first week. */
 const nextWake = async () => `${(await resolveWakeExternalDelta({ roleId: role, hasProducts: true, sourceNames: ['mail'] })).section}
