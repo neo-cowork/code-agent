@@ -6,6 +6,7 @@ export const sessionTaskPresentationZh = {
   ...steerInterruptionTailZh,
   sessionTaskPresentation: {
     unverified: desktopVerification.zh.label,
+    commandTimedOut: '已达到运行时限，已停止',
     replaced: '已停止「{name}」。',
     stopping: '已请求停止「{name}」。',
     accepted: '已在后台开始：{name}，完成后会告诉你。',
@@ -29,6 +30,7 @@ export const sessionTaskPresentationEn: typeof sessionTaskPresentationZh = {
   ...steerInterruptionTailEn,
   sessionTaskPresentation: {
     unverified: desktopVerification.en.label,
+    commandTimedOut: 'Stopped at the time limit',
     replaced: 'Stopped “{name}”. ',
     stopping: 'Requested stopping “{name}”. ',
     accepted: "Started in the background: {name}. I'll tell you when it's done.",

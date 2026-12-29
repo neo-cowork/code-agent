@@ -121,3 +121,16 @@ describe('sessionTaskPresentation', () => {
     expect(hint).not.toMatch(/\b(running|completed|failed|cancelled|queued)\b/);
   });
 });
+
+it('shows the command limit instead of stale running text for status and reuse in both languages', () => {
+  for (const outcome of ['status', 'reused']) {
+    const meta = { sessionTask: { outcome, tasks: [
+      { shortName: 'Backup', status: 'running', commandTimedOut: true, detail: 'Running ./backup.sh' },
+    ] } };
+    expect(formatSessionTaskOutput(meta, 'delegate_task', zh)).toContain('已达到运行时限，已停止');
+    expect(formatSessionTaskOutput(meta, 'delegate_task', en)).toContain('Stopped at the time limit');
+    for (const t of [zh, en]) {
+      expect(formatSessionTaskOutput(meta, 'delegate_task', t)).not.toMatch(/进行中|Running|delegate_task|backup\.sh/);
+    }
+  }
+});

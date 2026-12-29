@@ -83,6 +83,7 @@ export interface SessionCommandTask extends ScreenshotTaskState, Pick<Task, 'lef
   resultText?: string;
   resultDisplayText?: string; // Public result when the model result carries private execution details.
   desktopVerification?: 'unverified';
+  commandLimitMs?: number;
   sensitiveStepReport?: string;
   browserTakeoverWaiting?: true;
   browserTakeoverServiceKey?: string;
@@ -235,7 +236,11 @@ export class SessionCommandCenter {
     dependencies: SessionCommandCenterDependencies = {},
   ) {
     this.manager = manager;
-    this.projectTerminalResult = dependencies.projectTerminalResult ?? projectTerminalResult;
+    // The shell already owns the timeout notice. Internal replacement needs no second stop note.
+    this.projectTerminalResult = async (task, status) => {
+      if (status === 'cancelled' && this.shellHold.commands.isSuperseded(task)) return;
+      await (dependencies.projectTerminalResult ?? projectTerminalResult)(task, status);
+    };
     this.persistMemberInput = dependencies.persistMemberInput
       ?? ((sessionId, message) => getSessionManager().addMessageToSession(sessionId, message));
     this.wakeForegroundBrain = dependencies.wakeForegroundBrain ?? createForegroundWake();
@@ -255,19 +260,28 @@ export class SessionCommandCenter {
 
   async spawn(input: SpawnSessionTaskInput, priority = false): Promise<SpawnSessionTaskResult> {
     const delegatedUserRuleContext = resolveRunUserRuleContext(input.sessionId, input.parentRunId);
-    const alreadyRunning = findRunningSameDeliverable(this.list(input.sessionId), input);
+    const tasks = this.list(input.sessionId);
+    const alreadyRunning = findRunningSameDeliverable(tasks, input);
+    const previous = tasks.findLast((task) => task.submissionKey === input.submissionKey);
+    const match = alreadyRunning ?? previous;
+    const ledger = this.ledger(input.sessionId);
+    if (match?.commandLimitMs && !TERMINAL.has(match.status)) {
+      const live = this.tasks(input.sessionId).get(match.id);
+      if (!live) throw new Error('TASK_SETTLEMENT_UNAVAILABLE');
+      return this.shellHold.commands.restart(live, ledger, (detail) => this.settle(live, 'cancelled', detail),
+        this.manager, () => this.spawn(input, true), (id) => this.launchIfPresent(input.sessionId, id));
+    }
     if (alreadyRunning) {
       this.linkPlanningRow(alreadyRunning);
       return { outcome: 'already_running', task: { ...alreadyRunning } };
     }
-    const ledger = this.ledger(input.sessionId);
     const id = taskId();
     const admission = ledger.admit({
       workItemId: id,
       sessionId: input.sessionId,
       laneKey: input.laneKey,
       submissionKey: input.submissionKey,
-    }, { queueWhenFull: input.queueWhenFull, priority });
+    }, { queueWhenFull: input.queueWhenFull, priority, timedOutId: previous?.commandLimitMs ? previous.id : undefined });
 
     if (admission.outcome === 'requires_choice') return { outcome: 'requires_choice', active: this.active(input.sessionId) };
     if (admission.outcome === 'reused') {
@@ -277,10 +291,7 @@ export class SessionCommandCenter {
       return { outcome: 'reused', task: { ...reused } };
     }
 
-    const retryOfId = admission.slot.attempt > 1
-      ? this.previousTaskId(input.sessionId, input.submissionKey, admission.slot.workItemId)
-      : undefined;
-    const retryOf = retryOfId ? this.tasks(input.sessionId).get(retryOfId) : undefined;
+    const retryOf = admission.slot.attempt > 1 ? previous : undefined;
     const now = Date.now();
     const task: SessionCommandTask = {
       id,
@@ -327,7 +338,10 @@ export class SessionCommandCenter {
   list(sessionId: string): SessionCommandTask[] {
     return [...this.tasks(sessionId).values()]
       .sort((left, right) => left.createdAt - right.createdAt)
-      .map((task) => ({ ...task }));
+      .map((task) => {
+        const commandLimitMs = this.shellHold.commands.stoppedByLimit(task.id);
+        return commandLimitMs ? { ...task, commandLimitMs } : { ...task };
+      });
   }
 
   heldShellStatusForModel(taskId: string): string | undefined {
@@ -478,10 +492,7 @@ export class SessionCommandCenter {
       const replacement = await this.spawn({ ...input, queueWhenFull: true }, true);
       return { cancellation, replacement };
     } finally {
-      for (const slot of ledger.releaseDrain()) {
-        const task = this.tasks(input.sessionId).get(slot.workItemId);
-        if (task) this.launch(task);
-      }
+      for (const slot of ledger.releaseDrain()) this.launchIfPresent(input.sessionId, slot.workItemId);
     }
   }
 
@@ -541,10 +552,7 @@ export class SessionCommandCenter {
         shouldSkipExpiry: (slot) => this.waitHold.shouldSkipIdleExpiry(slot),
         ...this.slotLedgerOptions,
         onCapacityAvailable: (slots) => {
-          for (const slot of slots) {
-            const next = this.tasks(sessionId).get(slot.workItemId);
-            if (next && !TERMINAL.has(next.status)) this.launch(next);
-          }
+          for (const slot of slots) this.launchIfPresent(sessionId, slot.workItemId);
         },
         onRecovery: (recovery) => this.handleSlotRecovery(sessionId, recovery),
       });
@@ -615,6 +623,11 @@ export class SessionCommandCenter {
     }
   }
 
+  private launchIfPresent(sessionId: string, id: string): void {
+    const next = this.tasks(sessionId).get(id);
+    if (next && !TERMINAL.has(next.status)) this.launch(next);
+  }
+
   private launch(task: SessionCommandTask): void {
     task.status = 'running';
     task.updatedAt = Date.now();
@@ -656,7 +669,7 @@ export class SessionCommandCenter {
     const id = typeof data?.taskId === 'string' ? data.taskId : undefined;
     if (!id) return;
     const task = this.tasksBySession.get(event.sessionId)?.get(id);
-    if (!task || this.completions.has(task.id)) return;
+    if (!task || TERMINAL.has(task.status) || this.completions.has(task.id)) return;
 
     if (event.type !== 'task_started') Object.assign(task, readOutcomeFields(data));
     if (event.type === 'task_started') {
@@ -695,7 +708,7 @@ export class SessionCommandCenter {
       const resultCheck = this.completions.check(task, conclusion, stopped.status === 'completed'
         && !input.requestedFileDelivered && !artifacts?.length && !stepCap);
       if (resultCheck) {
-        const unfinished = await resultCheck;
+        const unfinished = await this.shellHold.commands.trackCheck(task.id, resultCheck);
         if (this.tasksBySession.get(event.sessionId)?.get(id) !== task || TERMINAL.has(task.status)) return;
         if (unfinished) stopped = resolveStoppedTaskOutcome({ ...input, reportedUnfinished: true });
       }
@@ -903,21 +916,13 @@ export class SessionCommandCenter {
   }
 
   private cancelIdleRun(taskId: string): void {
+    const warn = (error: unknown) => logger.warn('Failed to cancel a background task after it stopped responding', {
+      taskId, reason: 'idle_timeout_cancel_failed', message: error instanceof Error ? error.message : String(error),
+    });
     try {
-      const cancel = this.manager.cancelBackgroundTask(taskId, 'idle-reaped');
-      void Promise.resolve(cancel).catch((error: unknown) => {
-        logger.warn('Failed to cancel a background task after it stopped responding', {
-          taskId,
-          reason: 'idle_timeout_cancel_failed',
-          message: error instanceof Error ? error.message : String(error),
-        });
-      });
+      void Promise.resolve(this.manager.cancelBackgroundTask(taskId, 'idle-reaped')).catch(warn);
     } catch (error) {
-      logger.warn('Failed to cancel a background task after it stopped responding', {
-        taskId,
-        reason: 'idle_timeout_cancel_failed',
-        message: error instanceof Error ? error.message : String(error),
-      });
+      warn(error);
     }
   }
 
@@ -1112,13 +1117,6 @@ export class SessionCommandCenter {
 
   private projectTask(task: SessionCommandTask): void {
     projectSessionCommandTask(task, TERMINAL.has(task.status), this.userRuleContexts.get(task)?.roleId);
-  }
-
-  private previousTaskId(sessionId: string, submissionKey: string, currentTaskId: string): string | undefined {
-    const previous = this.list(sessionId)
-      .filter((task) => task.submissionKey === submissionKey && task.id !== currentTaskId)
-      .at(-1);
-    return previous?.id;
   }
 }
 

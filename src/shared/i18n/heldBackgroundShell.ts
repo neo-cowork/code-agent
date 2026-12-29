@@ -1,5 +1,8 @@
 const copy = {
   zh: {
+    limitReached: '后台命令已达到运行时限，已停止。',
+    unchanged: '状态没有变化。',
+    timeout: (minutes: number) => `命令已达到运行时限（${minutes < 1 ? '不到 1' : minutes} 分钟），已停止。此任务没有命令在运行。用户要求重跑时，请调用 delegate_task 重新委派。不要在回复中提及工具名、命令、路径或运行标识。`,
     stopped: '后台协作者启动了命令，随后按你的要求停止。',
     stoppedFact: '后台协作者已启动该命令并取得运行标识，用户随后主动停止了该命令。',
     stoppedGuidance: '用用户的语言说明后台工作在成功启动后按用户要求停止。答复和建议按钮里都不要复述命令、运行标识、工具名、内部状态或内部路径。',
@@ -7,6 +10,9 @@ const copy = {
     running: '后台协作者已启动该命令并取得运行标识。命令仍在运行，用户可以在专家面板停止它。答复和建议按钮里都不要复述命令、运行标识、工具名或内部状态。',
   },
   en: {
+    limitReached: 'The background command stopped at its time limit.',
+    unchanged: 'Status unchanged.',
+    timeout: (minutes: number) => `The command stopped at the time limit (${minutes < 1 ? 'under 1 minute' : `${minutes} minutes`}). Nothing is running for this task. If the user requests a re-run, call delegate_task again. Keep tool names, commands, paths and run identifiers out of the reply.`,
     stopped: 'The background helper launched the command. It was then stopped at your request.',
     stoppedFact: 'The background helper launched the command and obtained its run identifier. The user then deliberately stopped the command.',
     stoppedGuidance: 'Tell the user in their language that the background work was stopped at their request. Never describe it as not started, failed, or missing a run identifier. Keep the command, run identifier, tool names, internal states, and internal paths out of the reply and any suggested actions.',

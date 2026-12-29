@@ -39,6 +39,7 @@ import { getAgentTreeSnapshot } from '../../../agent/agentTreeService';
 import { isAgentAwaitingApproval } from '../../../agent/attendedLiveApprovals';
 import { formatBackgroundSubagentRows } from './backgroundSubagentTaskRows';
 import {
+  commandTimeoutRow,
   dropTaskStatusRecordIfIdle,
   recordTaskStatusAnswer,
   shouldReturnTaskStatusUnchangedHint,
@@ -139,6 +140,8 @@ export function describeDelegateTaskResult(
   locale: SessionTaskResultStatusWordLocale = resolveSessionTaskResultLocale(),
 ): string {
   const { task } = result;
+  const timeout = commandTimeoutRow(task, locale);
+  if (timeout) return timeout;
   return formatDelegateTaskReceipt(locale, {
     outcome: result.outcome,
     shortName: task.shortName,
@@ -158,6 +161,10 @@ function sessionTaskMeta(
     sessionTask: {
       outcome,
       tasks: tasks.map((task) => {
+        if (task.commandLimitMs) {
+          return { shortName: task.shortName, status: task.status, commandTimedOut: true,
+            ...(includeTaskIds ? { taskId: task.id } : {}) };
+        }
         const detail = stripInlineFileActionsForPlainText(task.resultDisplayText ?? task.resultText ?? task.detail ?? task.summary);
         return { ...(task.desktopVerification ? { desktopVerification: task.desktopVerification } : {}),
           ...(includeTaskIds ? { taskId: task.id } : {}), shortName: task.shortName, status: task.status, ...(detail ? { detail } : {}) };
@@ -587,14 +594,17 @@ export async function executeTaskStatus(
     const resultText = task.resultText ?? task.summary;
     const activeIndex = activeIds.indexOf(task.id);
     const label = activeIndex >= 0 ? `${activeIndex + 1}.` : '-';
+    const timeout = commandTimeoutRow(task);
+    if (timeout) return `${label} ${task.shortName} — ${timeout}`;
     return `${label} ${task.shortName}：${sessionTaskStatusLabel(awaitingApproval.has(task.id) ? 'awaiting_approval' : task.status)}${resultText ? `：${resultText}` : ''}`;
   });
+  const roots = tasks.filter((task) => !task.commandLimitMs).map((task) => task.workspaceScope.primaryRoot);
   const result: ToolResult<string> = {
     ok: true,
     output: [...taskRows, ...formatBackgroundSubagentRows(backgroundSubagents, snapshot.generatedAt, tasks.some((task) => task.status === 'running'), awaitingApproval)].join('\n'),
     meta: {
       ...sessionTaskMeta('status', tasks),
-      ...(tasks.length ? { sessionTaskWorkspaceRoots: [...new Set(tasks.map((task) => task.workspaceScope.primaryRoot))] } : {}),
+      ...(roots.length ? { sessionTaskWorkspaceRoots: [...new Set(roots)] } : {}),
     },
   };
   // 一条用户消息可触发多轮模型迭代。只缩短模型输出，保留卡片展示与折叠所用的 meta。

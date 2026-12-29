@@ -1,3 +1,4 @@
+import { DelegatedCommands } from './timedOutCommandRerun';
 import type { ToolResult } from '../../../shared/contract/tool';
 import { MCP_TIMEOUTS, SUBAGENT_COMPLETION_NOTIFICATIONS } from '../../../shared/constants/timeouts';
 import { getHeldBackgroundShellCopy } from '../../../shared/i18n/heldBackgroundShell';
@@ -72,14 +73,17 @@ function describeTerminalShell(
 }
 
 export class BackgroundShellHold {
+  readonly commands = new DelegatedCommands();
   /** 每个任务最近一次「起后台命令之后还没有后续工具调用」的 shell id */
   private readonly trailingLaunchByTask = new Map<string, string>();
   private readonly pendingByTask = new Map<string, Pending>();
 
   noteToolCallEnd(taskId: string, result: ToolResult): void {
     const shellId = readLaunchedShellId(result);
-    if (shellId) this.trailingLaunchByTask.set(taskId, shellId);
-    else this.trailingLaunchByTask.delete(taskId);
+    if (shellId) {
+      this.commands.record(taskId, shellId);
+      this.trailingLaunchByTask.set(taskId, shellId);
+    } else this.trailingLaunchByTask.delete(taskId);
   }
 
   isHeld(taskId: string): boolean {
@@ -138,5 +142,6 @@ export class BackgroundShellHold {
   dispose(): void {
     for (const taskId of [...this.pendingByTask.keys()]) this.drop(taskId);
     this.trailingLaunchByTask.clear();
+    this.commands.dispose();
   }
 }

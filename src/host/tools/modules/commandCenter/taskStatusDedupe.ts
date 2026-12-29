@@ -14,6 +14,8 @@
 // 会话里已无可跟踪的任务/子代理时由调用方顺路清掉。
 // ============================================================================
 
+import { getHeldBackgroundShellCopy } from '../../../../shared/i18n/heldBackgroundShell';
+import { resolveSessionTaskResultLocale } from '../../../services/commandCenter/sessionTaskResultLocale';
 import type { AgentTreeNode } from '../../../../shared/contract/agentTree';
 import type { SessionCommandTask } from '../../../services/commandCenter/sessionCommandCenter';
 import {
@@ -48,6 +50,7 @@ function signatureOf(tasks: SessionCommandTask[], subagents: AgentTreeNode[], aw
       id: task.id,
       shortName: task.shortName,
       status: task.status,
+      commandLimitMs: task.commandLimitMs,
       awaitingApproval: awaitingApproval.has(task.id),
       // 与全量输出行同口径：resultText 优先，缺省回落 240 字 summary
       resultText: task.resultText ?? task.summary ?? '',
@@ -59,6 +62,11 @@ function signatureOf(tasks: SessionCommandTask[], subagents: AgentTreeNode[], aw
       detail: composeSessionCommandTaskResultText(node.progress) ?? '',
     })),
   });
+}
+
+export function commandTimeoutRow(task: SessionCommandTask, locale = resolveSessionTaskResultLocale()): string | undefined {
+  if (!task.commandLimitMs) return;
+  return getHeldBackgroundShellCopy(locale).timeout(task.commandLimitMs / 60_000);
 }
 
 /** 同一用户请求、签名未变且仍有活跃项时才允许用短提示替代全量回答。 */
@@ -100,9 +108,14 @@ export function taskStatusUnchangedHint(
   const taskRows = tasks.map((task) => {
     const activeIndex = activeIds.indexOf(task.id);
     const label = activeIndex >= 0 ? `${activeIndex + 1}.` : '-';
+    const timeout = commandTimeoutRow(task);
+    if (timeout) return `${label} ${task.shortName} — ${timeout}`;
     return `${label} ${task.shortName}：${sessionTaskStatusLabel(awaitingApproval.has(task.id) ? 'awaiting_approval' : task.status)}`;
   });
   const rows = [...taskRows, ...subagentRows];
+  if (tasks.some((task) => task.commandLimitMs)) {
+    return [getHeldBackgroundShellCopy(resolveSessionTaskResultLocale()).unchanged, ...rows].join('\n');
+  }
   return rows.length > 0 ? `${TASK_STATUS_UNCHANGED_HINT}\n${rows.join('\n')}` : TASK_STATUS_UNCHANGED_HINT;
 }
 
