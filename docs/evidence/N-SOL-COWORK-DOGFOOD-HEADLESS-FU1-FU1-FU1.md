@@ -172,6 +172,103 @@ AssertionError: expected [ { claimed: 'minutes.docx', …(2) } ] to deeply equal
       Tests  12 passed (12)
 ```
 
+### Rework 9-path hermetic suite (`receipt=910c5d09-bd2e-4008-b10f-06bfb8cb2740`)
+
+针对返修增量说明列出的全部 9 个变更路径，新增聚焦的单一自包含 Vitest 套件 `tests/unit/tools/fullAccessOfficeSkillsPaths.hermetic.test.ts`（3 个用例，不 mock 任何被列路径及 `pythonBridge`，通过临时 `CODE_AGENT_DATA_DIR` 托管 Python 包装器 + 标准库 `openpyxl` stub + `LIBREOFFICE_PATH` 仿真脚本真实执行 `scripts/excel_recalc.py`）：
+
+1. `scripts/excel_recalc.py`
+2. `src/host/agent/runtime/deliverablePlaceholderScan.ts`
+3. `src/host/services/skills/builtinSkillsData.ts`
+4. `src/host/services/skills/skillInvocationResolver.ts`
+5. `src/host/tools/modules/excel/excelAutomate.ts`
+6. `src/host/tools/modules/network/excelGenerate.ts`
+7. `src/host/tools/modules/network/readXlsx.ts`
+8. `src/host/tools/skillTempWriteRedirect.ts`
+9. `src/host/tools/toolExecutor.ts`
+
+逐项单点反向变异（均通过外部备份副本 `shutil.copy2` 恢复，未使用 `git checkout -- <file>`），基准 commit `fde50507`：
+
+- **RM1 (`scripts/excel_recalc.py` — 禁用 `status = 'not_recalculated'`) RED (`exit=1`)**:
+```text
+ Test Files  1 failed (1)
+      Tests  1 failed | 2 passed (3)
+ FAIL  tests/unit/tools/fullAccessOfficeSkillsPaths.hermetic.test.ts > N-SOL-COWORK-DOGFOOD-HEADLESS-FU1-FU1-FU1 hermetic 9-path integration > covers excelGenerate, readXlsx, excelAutomate, and scripts/excel_recalc.py end-to-end without mocking pythonBridge
+AssertionError: expected 'clean' to be 'not_recalculated' // Object.is equality
+Expected: "not_recalculated"
+Received: "clean"
+```
+
+- **RM2 (`src/host/agent/runtime/deliverablePlaceholderScan.ts` — 禁用 `PROGRESS_PENDING_PHRASE_RE`) RED (`exit=1`)**:
+```text
+ Test Files  1 failed (1)
+      Tests  1 failed | 2 passed (3)
+ FAIL  tests/unit/tools/fullAccessOfficeSkillsPaths.hermetic.test.ts > N-SOL-COWORK-DOGFOOD-HEADLESS-FU1-FU1-FU1 hermetic 9-path integration > covers deliverablePlaceholderScan progress-verb and filled-heading exemptions while still blocking real placeholders
+AssertionError: expected [ …(2) ] to deeply equal []
+```
+
+- **RM3 (`src/host/services/skills/builtinSkillsData.ts` — 删除 `xlsx` 重算值核对第 7 步) RED (`exit=1`)**:
+```text
+ Test Files  1 failed (1)
+      Tests  1 failed | 2 passed (3)
+ FAIL  tests/unit/tools/fullAccessOfficeSkillsPaths.hermetic.test.ts > N-SOL-COWORK-DOGFOOD-HEADLESS-FU1-FU1-FU1 hermetic 9-path integration > covers builtinSkillsData, skillInvocationResolver, toolExecutor, and skillTempWriteRedirect together
+AssertionError: expected '<required-skill-invocation name="xlsx…' to contain '重算后的公式计算值'
+```
+
+- **RM4 (`src/host/services/skills/skillInvocationResolver.ts` — 禁用 `BUILTIN_BASH_SCRATCH_GUIDANCE` 追加) RED (`exit=1`)**:
+```text
+ Test Files  1 failed (1)
+      Tests  1 failed | 2 passed (3)
+ FAIL  tests/unit/tools/fullAccessOfficeSkillsPaths.hermetic.test.ts > N-SOL-COWORK-DOGFOOD-HEADLESS-FU1-FU1-FU1 hermetic 9-path integration > covers builtinSkillsData, skillInvocationResolver, toolExecutor, and skillTempWriteRedirect together
+AssertionError: expected '<required-skill-invocation name="xlsx…' to contain './.work/'
+```
+
+- **RM5 (`src/host/tools/modules/excel/excelAutomate.ts` — 清空 `formula_values` 展示) RED (`exit=1`)**:
+```text
+ Test Files  1 failed (1)
+      Tests  1 failed | 2 passed (3)
+ FAIL  tests/unit/tools/fullAccessOfficeSkillsPaths.hermetic.test.ts > N-SOL-COWORK-DOGFOOD-HEADLESS-FU1-FU1-FU1 hermetic 9-path integration > covers excelGenerate, readXlsx, excelAutomate, and scripts/excel_recalc.py end-to-end without mocking pythonBridge
+AssertionError: expected '📊 公式验证完成\n\n公式总数: 2\n错误数量: 0\n状态: ⚠️…' to contain '(not calculated yet)'
+```
+
+- **RM6 (`src/host/tools/modules/network/excelGenerate.ts` — 移除列范围输出行) RED (`exit=1`)**:
+```text
+ Test Files  1 failed (1)
+      Tests  1 failed | 2 passed (3)
+ FAIL  tests/unit/tools/fullAccessOfficeSkillsPaths.hermetic.test.ts > N-SOL-COWORK-DOGFOOD-HEADLESS-FU1-FU1-FU1 hermetic 9-path integration > covers excelGenerate, readXlsx, excelAutomate, and scripts/excel_recalc.py end-to-end without mocking pythonBridge
+AssertionError: expected '✅ Excel 表格已生成！\n\n📄 文件路径: ~/…' to contain 'A (订单号): A4:A15'
+```
+
+- **RM7 (`src/host/tools/modules/network/readXlsx.ts` — 回退无缓存公式为 `String(cell)`) RED (`exit=1`)**:
+```text
+ Test Files  1 failed (1)
+      Tests  1 failed | 2 passed (3)
+ FAIL  tests/unit/tools/fullAccessOfficeSkillsPaths.hermetic.test.ts > N-SOL-COWORK-DOGFOOD-HEADLESS-FU1-FU1-FU1 hermetic 9-path integration > covers excelGenerate, readXlsx, excelAutomate, and scripts/excel_recalc.py end-to-end without mocking pythonBridge
+AssertionError: expected '📊 Excel 内容 (region-summary.xlsx)\n工作…' to contain '=SUMIF(Sales!B4:B15,"华东",Sales!C4:C15…'
+```
+
+- **RM8 (`src/host/tools/skillTempWriteRedirect.ts` — 令 `tryRedirectSkillTempWrite` 恒返回 `null`) RED (`exit=1`)**:
+```text
+ Test Files  1 failed (1)
+      Tests  1 failed | 2 passed (3)
+ FAIL  tests/unit/tools/fullAccessOfficeSkillsPaths.hermetic.test.ts > N-SOL-COWORK-DOGFOOD-HEADLESS-FU1-FU1-FU1 hermetic 9-path integration > covers builtinSkillsData, skillInvocationResolver, toolExecutor, and skillTempWriteRedirect together
+AssertionError: expected undefined to be 'SKILL_TEMP_WRITE_REDIRECT' // Object.is equality
+```
+
+- **RM9 (`src/host/tools/toolExecutor.ts` — 跳过 `tempWriteRedirect` 返回分支) RED (`exit=1`)**:
+```text
+ Test Files  1 failed (1)
+      Tests  1 failed | 2 passed (3)
+ FAIL  tests/unit/tools/fullAccessOfficeSkillsPaths.hermetic.test.ts > N-SOL-COWORK-DOGFOOD-HEADLESS-FU1-FU1-FU1 hermetic 9-path integration > covers builtinSkillsData, skillInvocationResolver, toolExecutor, and skillTempWriteRedirect together
+AssertionError: expected undefined to be 'SKILL_TEMP_WRITE_REDIRECT' // Object.is equality
+```
+
+- **RESTORED GREEN (`exit=0`)**:
+```text
+ ✓ tests/unit/tools/fullAccessOfficeSkillsPaths.hermetic.test.ts (3 tests) 591ms
+ Test Files  1 passed (1)
+      Tests  3 passed (3)
+```
+
 ---
 
 ## 本地检查汇总
@@ -185,10 +282,20 @@ AssertionError: expected [ { claimed: 'minutes.docx', …(2) } ] to deeply equal
 - `npx vitest run` (10 项核心与回归文件): **PASSED** (`10 passed (10), 303 passed (303)`)
 - `npx vitest run tests/security tests/unit/services/skills`: **PASSED** (`70 passed (70), 1045 passed | 6 skipped (1051)`)
 - `npx vitest run tests/unit/agent/runtime tests/unit/tools/modules/excel ...`: **PASSED** (`107 passed (107), 1928 passed (1928)`)
+- **Rework 增量复跑（基于 `fde50507` + 新增 `tests/unit/tools/fullAccessOfficeSkillsPaths.hermetic.test.ts`）**:
+  - `npm run typecheck`: **PASSED** (exit 0)
+  - `npx eslint tests/unit/tools/fullAccessOfficeSkillsPaths.hermetic.test.ts`: **PASSED** (exit 0, 0 warnings/errors)
+  - `node scripts/host-chinese-error-ratchet.mjs`: **PASSED** (`current=138 baseline=146`)
+  - `node scripts/attention-budget-ratchet.mjs`: **PASSED** (`current=86 baseline=86`, `实时语音 current=103 baseline=103`)
+  - `npm run -s check:snapshot-replay-sync`: **PASSED** (`base=3f98fd847b`, `敏感变更 0 个`, `用例 8 条`)
+  - `node scripts/ci/check-repository-structure.mjs`: **PASSED**
+  - `npx tsx scripts/check-prompt-gate-evidence.ts --receipt-path`: `docs/eval/prompt-receipts/85e5648e8ad8f0449e06f19ad3756eb00c366e37cd54d89530427b1acf3c33f2.json`
+  - `npx vitest run` (新增 9 路径自包含套件 + 9 项核心与未改基线回归文件，共 10 文件): **PASSED** (`10 passed (10), 257 passed (257)`)
+  - Private inputs probe: `MISSING` → `NOT_RUN gates:fast / private-inputs / mini`
 - `gates:fast`: **NOT_RUN** — `NOT_RUN gates:fast / private-inputs / mini`（probe 返回 `MISSING`）。
 - 跨目录改动与回归范围说明：
   - `src/host/services/skills`（`skillInvocationResolver.ts`、`builtinSkillsData.ts`）：任务书条目 1 与条目 4 显式要求在共用构建点追加 `./.work/` 临时文件指引，并在 `xlsx` 技能追加 1 行重算值核对指引；已全量回归 `tests/unit/services/skills`（50 文件）。
-  - `scripts`（`scripts/excel_recalc.py`）：任务书条目 4 显式要求返回有界公式重算值并在未重算时显式报告而非静默降级为 clean；已做语法编译与 `excelAutomate.test.ts` 协议回归。
+  - `scripts`（`scripts/excel_recalc.py`）：任务书条目 4 显式要求返回有界公式重算值并在未重算时显式报告而非静默降级为 clean；已做语法编译、`excelAutomate.test.ts` 协议回归及 `fullAccessOfficeSkillsPaths.hermetic.test.ts` 真实执行回归。
   - `tests/security`（`tests/security/skillTempWriteRedirect.test.ts`）：任务书 Write paths 与条目 ② 显式要求新增安全回归并保持 `skillToolBoundaryFullAccess.test.ts` 未改且全绿；已全量回归 `tests/security`（20 文件）。
 - 行数约束核查：`toolExecutor.ts` 仅新增 1 条 import 与 1 处调用（+21 行），`builtinSkillsData.ts` 仅新增 1 行；其余全部改动/新增文件均远低于 1000 行（最大 677 行）。
 - 无仅用于测试的导出（`skillTempWriteRedirect.ts` 仅导出 `tryRedirectSkillTempWrite` 与其入参类型 `SkillTempWriteRedirectInput`，均由 `toolExecutor.ts` 直接消费）。
@@ -197,11 +304,12 @@ AssertionError: expected [ { claimed: 'minutes.docx', …(2) } ] to deeply equal
 
 ## Acceptance self-check
 
-- [x] **Item 1 (Scratch guidance)**: `buildSkillInvocationContext` appends shared `./.work/` guidance for built-in Bash skills (`/xlsx`, `/ppt`, `/frontend-slides`), skips non-Bash (`/meeting-summary`, `/research-brief-and-split`) and non-builtin skills — verified by `builtinSkillScratchGuidance.test.ts` (7/7).
-- [x] **Item 2 (One-time host redirect)**: `skillTempWriteRedirect.ts` wired right after `fullAccessConfirmationReason`; enforces all 7 preconditions, preserves hard denials, protected paths, sends, Write/Append, other modes, non-builtin sources, user-named temp paths, and non-temp outside-home targets; records decision row + log line — verified by `skillTempWriteRedirect.test.ts` (15/15), `skillToolBoundaryFullAccess.test.ts` (unedited, 16/16), `toolExecutor.tempDirWriteApproval.test.ts` (unedited, 12/12), and Mutation M1.
-- [x] **Item 3 (Real ranges)**: `excel_generate` reports sheet name, header row, first/last data row, and column A1 ranges computed from actual written rows without changing layout — verified by `excelGenerate.test.ts` (21/21) and Mutation M2.
-- [x] **Item 4 (Computed values & uncalculated formulas)**: `scripts/excel_recalc.py` + `excelAutomate.ts` return bounded formula values with `more omitted` notice and explicit non-recalculated warning instead of `clean`; `readXlsx.ts` renders uncalculated formulas as `=FORMULA (not calculated yet)` instead of `[object Object]`; `builtinSkillsData.ts` adds 1 line to `xlsx` — verified by `excelAutomate.test.ts` (38/38), `readXlsx.test.ts` (23/23), `builtinSkillScratchGuidance.test.ts`, and Mutation M3.
-- [x] **Item 5 (Placeholder context)**: Only `deliverablePlaceholderScan.ts` modified (`placeholderMarkers.ts` and `deliverableDiskCheck.ts` untouched); progress verbs after `待补` skipped per-match while continuing scan; Markdown/Word/PPTX pending headings exempted only when their own section has real content — verified by `deliverablePlaceholderContext.test.ts` (12/12), `deliverableDiskCheck.test.ts`, and Mutations M4 & M5.
+- [x] **Item 1 (Scratch guidance)**: `buildSkillInvocationContext` appends shared `./.work/` guidance for built-in Bash skills (`/xlsx`, `/ppt`, `/frontend-slides`), skips non-Bash (`/meeting-summary`, `/research-brief-and-split`) and non-builtin skills — verified by `builtinSkillScratchGuidance.test.ts` (7/7) and `fullAccessOfficeSkillsPaths.hermetic.test.ts`.
+- [x] **Item 2 (One-time host redirect)**: `skillTempWriteRedirect.ts` wired right after `fullAccessConfirmationReason`; enforces all 7 preconditions, preserves hard denials, protected paths, sends, Write/Append, other modes, non-builtin sources, user-named temp paths, and non-temp outside-home targets; records decision row + log line — verified by `skillTempWriteRedirect.test.ts` (15/15), `skillToolBoundaryFullAccess.test.ts` (unedited, 16/16), `toolExecutor.tempDirWriteApproval.test.ts` (unedited, 12/12), `fullAccessOfficeSkillsPaths.hermetic.test.ts`, and Mutations M1 / RM8 / RM9.
+- [x] **Item 3 (Real ranges)**: `excel_generate` reports sheet name, header row, first/last data row, and column A1 ranges computed from actual written rows without changing layout — verified by `excelGenerate.test.ts` (21/21), `fullAccessOfficeSkillsPaths.hermetic.test.ts`, and Mutations M2 / RM6.
+- [x] **Item 4 (Computed values & uncalculated formulas)**: `scripts/excel_recalc.py` + `excelAutomate.ts` return bounded formula values with `more omitted` notice and explicit non-recalculated warning instead of `clean`; `readXlsx.ts` renders uncalculated formulas as `=FORMULA (not calculated yet)` instead of `[object Object]`; `builtinSkillsData.ts` adds 1 line to `xlsx` — verified by `excelAutomate.test.ts` (38/38), `readXlsx.test.ts` (23/23), `builtinSkillScratchGuidance.test.ts`, `fullAccessOfficeSkillsPaths.hermetic.test.ts`, and Mutations M3 / RM1 / RM3 / RM5 / RM7.
+- [x] **Item 5 (Placeholder context)**: Only `deliverablePlaceholderScan.ts` modified (`placeholderMarkers.ts` and `deliverableDiskCheck.ts` untouched); progress verbs after `待补` skipped per-match while continuing scan; Markdown/Word/PPTX pending headings exempted only when their own section has real content — verified by `deliverablePlaceholderContext.test.ts` (12/12), `deliverableDiskCheck.test.ts`, `fullAccessOfficeSkillsPaths.hermetic.test.ts`, and Mutations M4 / M5 / RM2.
+- [x] **Rework (`receipt=910c5d09-bd2e-4008-b10f-06bfb8cb2740`)**: Added focused hermetic Vitest test `tests/unit/tools/fullAccessOfficeSkillsPaths.hermetic.test.ts` covering all 9 listed changed paths without mocking any of them (including live execution of `scripts/excel_recalc.py`), plus 9/9 single-point reverse mutations (RM1–RM9) turning the test red and restoring to green from backup copies.
 - [ ] **Mini-only live web runs & `gates:fast` (clauses ①/③/④ real-runtime)**: Pending downstream mini execution (`NOT_RUN gates:fast / private-inputs / mini`, missing private fixtures, Xiaomi API credentials, `neo-realrun.mjs`, `soffice`, and `openpyxl`).
 
 ---
@@ -210,7 +318,7 @@ AssertionError: expected [ { claimed: 'minutes.docx', …(2) } ] to deeply equal
 
 1. **云端沙箱缺少 mini 私有依赖与实机运行材料**:
    - 缺失：`answerSide` 私有评测根（probe 返回 `MISSING`）、`~/work/fleet-console/mini/bin/neo-realrun.mjs`、`~/work/fleet-console/mini/fixtures/realrun/*`、`~/.code-agent/.env` Xiaomi 模型密钥、以及容器内的 `soffice`（LibreOffice）与 Python `openpyxl`。
-   - 处理：依据 Cloud Sandbox Execution Rules 与施工环境说明，不伪造任何实机输出或截图，如实登记 `NOT_RUN gates:fast / private-inputs / mini`，并以 `--draft` PR 交付，保留 mini-only 实机验收条款为未勾选待下游验收。
+   - 处理：依据 Cloud Sandbox Execution Rules 与施工环境说明，不伪造任何实机输出或截图，如实登记 `NOT_RUN gates:fast / private-inputs / mini`，并更新原 `--draft` PR #5480，保留 mini-only 实机验收条款为未勾选待下游验收。
 2. **提示变更说明文件名与回执规则**:
    - 任务书正文提到 `docs/prompt-changes/sol-cowork-dogfood-headless-fu1-fu1-fu1.md`，而 Cloud Sandbox Execution Rules 明确覆盖为 `docs/prompt-changes/N-SOL-COWORK-DOGFOOD-HEADLESS-FU1-FU1-FU1.md` 且禁止手跑 `npm run eval:prompt-gate` 或手改 `PROMPT_VERSION`/回执；按覆盖规则落盘为 `docs/prompt-changes/N-SOL-COWORK-DOGFOOD-HEADLESS-FU1-FU1-FU1.md`。
 3. **一次性重定向的用户原话来源与 run 作用域判断**:
@@ -218,5 +326,7 @@ AssertionError: expected [ { claimed: 'minutes.docx', …(2) } ] to deeply equal
    - 当调用方未传 `runId`（例如直接单测调用）时，回落到按 `ToolExecutor` 实例 `WeakMap` 隔离的 `sourceMessageId`/`sessionId` 键，从而既保证每 run 仅触发一次，又避免新增仅测试用的 reset 导出。
 4. **Word 标题样式识别**:
    - `mammoth.extractRawText` 会丢失 Word 的 `Heading1`–`Heading6` 样式，因此 `extractDocxSegments` 改用仓内已有的 `jszip` 直接解析 `word/document.xml` 与 `word/styles.xml`（识别 `Heading1..6`、`标题 1..6` 及 `w:outlineLvl`），在缺少 `word/document.xml` 时回退到 `mammoth.extractRawText`。
+5. **返修 9 路径自包含测试对 `scripts/excel_recalc.py` 的无外网/无三方依赖执行**:
+   - 为让 `executeExcelAutomate` 经由真实 `pythonBridge.ts` 执行真实 `scripts/excel_recalc.py` 且在无 `openpyxl`/无 LibreOffice 的云端容器与装有 LibreOffice 的本机上均稳定确定，测试在临时 `CODE_AGENT_DATA_DIR` 放置托管 Python 包装器（仅注入标准库 `zipfile`+`xml.etree.ElementTree` 实现的最小 `openpyxl` stub），并通过 `LIBREOFFICE_PATH` 切换失败/成功仿真 `soffice` 脚本，完全不修改或 mock 9 个被列路径。
 
 证据档位：static-contract + hermetic-protocol + fault-injection（real-runtime 的 Web 四技能双语实机跑测与独立 LibreOffice 重算待 mini 环境补齐）。
