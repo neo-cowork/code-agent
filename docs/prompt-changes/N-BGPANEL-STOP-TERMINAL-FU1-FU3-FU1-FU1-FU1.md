@@ -19,7 +19,8 @@ For the ordinary re-run request, a new draft may repeat an inaccurate absolute
 workspace prefix. If it names the same simple relative executable recorded in
 the current project, the helper receives the project-relative plan and a scope
 reminder. This supplies no permission. Declining the command still stops it.
-A retry with a different key and title still queues. When the same command is
-queued behind its timed-out attempt, the earlier report remains on that attempt
-and does not start a foreground reply about the new one. A completed task's
+A retry with a different key and title still queues on a busy lane. On another
+lane it can start immediately under normal limits. While that retry is queued
+or running, the earlier report identifies the previous attempt and does not
+start a foreground reply about the new one. A completed task's
 reported deliverable can coexist with the stop of a supporting command.

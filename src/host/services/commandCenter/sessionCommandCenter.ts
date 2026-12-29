@@ -240,7 +240,7 @@ export class SessionCommandCenter {
     // The shell already owns the timeout notice. Internal replacement needs no second stop note.
     this.projectTerminalResult = async (task, status) => {
       if (status === 'cancelled' && this.shellHold.commands.isSuperseded(task)) return;
-      await (dependencies.projectTerminalResult ?? projectTerminalResult)(task, status);
+      await (dependencies.projectTerminalResult ?? projectTerminalResult)(this.shellHold.commands.terminalDisplay(task), status);
     };
     this.persistMemberInput = dependencies.persistMemberInput
       ?? ((sessionId, message) => getSessionManager().addMessageToSession(sessionId, message));

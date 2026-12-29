@@ -50,13 +50,13 @@ let sessionId: string;
 const shells: string[] = [];
 vi.mock('../../../../src/host/task/userApprovalRequest', () => ({ userWantsApproval: vi.fn() }));
 const rerun = 'The background task that was just stopped for running too long: please run it again in the background.';
-async function retryFromNotice(key: string, title: string, prompt: string) {
+async function retryFromNotice(key: string, title: string, prompt: string, lane = 'files') {
   const spy = vi.spyOn(getSessionManager(), 'getMessages').mockResolvedValue([
     { id: 'rerun', role: 'user', content: rerun, timestamp: Date.now() },
   ]);
   try {
     const result = await executeDelegateTask({
-      submission_key: key, title, lane_key: 'files', prompt, short_name: 'Backup',
+      submission_key: key, title, lane_key: lane, prompt, short_name: 'Backup',
     }, { ...context(), sourceMessageId: 'rerun' }, allow);
     if (!result.ok) throw new Error(result.error);
     return result.meta?.sessionTask;
@@ -183,6 +183,23 @@ describe('delegated shell time limit', () => {
     expect(wakeLog).not.toHaveBeenCalled();
     expect(sendMessage).not.toHaveBeenCalled();
     expect(center.active(sessionId)).toMatchObject([{ submissionKey: 'retry-key', status: 'running' }]);
+  });
+
+  it('a changed lane can start immediately without the previous timeout waking the new turn', async () => {
+    await expired(startScript());
+    const id = first().id;
+    const plan = '请在当前目录重新运行 ./weekly.sh。';
+    expect(await retryFromNotice('next', 'Run again', plan, 'new-lane')).toMatchObject({ outcome: 'accepted' });
+    expect(manager.startBackgroundTask).toHaveBeenCalledTimes(2);
+    tool(id);
+    complete(id);
+    await vi.waitFor(() => expect(projected).toHaveBeenCalledOnce());
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(projected).toHaveBeenCalledWith(expect.objectContaining({ id, title: 'Previous attempt (timed out)' }), expect.any(String));
+    expect(center.active(sessionId)).toMatchObject([{ submissionKey: 'next', status: 'running' }]);
+    expect(manager.cancelBackgroundTask).not.toHaveBeenCalled();
+    expect(wakeLog).not.toHaveBeenCalled();
+    expect(sendMessage).not.toHaveBeenCalled();
   });
 
   it('distinct work on that lane still queues and the first result keeps its own wake', async () => {

@@ -74,13 +74,21 @@ export class DelegatedCommands {
   bindRetry(task: SessionCommandTask, history: SessionCommandTask[]): void {
     const plan = delegatedPlanText(task.prompt);
     const root = task.workspaceScope.primaryRoot;
-    const candidates = history.filter((old) => old.commandLimitMs && old.workspaceScope.primaryRoot === root
-      && (old.submissionKey === task.submissionKey || old.laneKey === task.laneKey));
-    const prior = candidates.findLast((old) => old.submissionKey === task.submissionKey) ?? candidates.at(-1);
-    if (!prior) return;
-    const commands = this.launches.get(prior.id);
-    const script = commands && [...commands.values()].at(-1)?.script;
-    if (script?.cwd !== root || !plan.split(/[^\w./-]+/u).some((part) => part === script.command || part === script.command + '.')) return;
+    // A foreground handoff can generate both a different key and a different lane.
+    // Match an explicit executable in this project only. Never change slot admission.
+    const parts = new Set(plan.split(/[^\w./-]+/u));
+    const candidates = history.flatMap((old) => {
+      if (!old.commandLimitMs || old.workspaceScope.primaryRoot !== root) return [];
+      const commands = this.launches.get(old.id);
+      const script = commands && [...commands.values()].at(-1)?.script;
+      if (script?.cwd !== root || !(parts.has(script.command) || parts.has(script.command + '.'))) return [];
+      return [{ old, script }];
+    });
+    const match = candidates.findLast(({ old }) => old.submissionKey === task.submissionKey)
+      ?? candidates.findLast(({ old }) => old.laneKey === task.laneKey)
+      ?? (candidates.length === 1 ? candidates[0] : undefined);
+    if (!match) return;
+    const { old: prior, script } = match;
     // A copied absolute workspace prefix can lose a path component. Keep the original
     // constraints, replacing only references to this workspace leaf and this script in it.
     const fixed = plan.replace(/\/(?:[\w.+-]+\/)*[\w.+-]+/gu, (path, at: number) => {
@@ -92,13 +100,19 @@ export class DelegatedCommands {
     const at = task.prompt.lastIndexOf(plan);
     task.prompt = task.prompt.slice(0, at) + scoped + task.prompt.slice(at + plan.length);
     if (task.options) task.options = { ...task.options, displayContent: fixed };
-    if (prior.status === 'running' && task.status === 'queued') this.retries.set(prior.id, task);
+    if (prior.status === 'running') this.retries.set(prior.id, task);
   }
 
-  hasPendingRetry(id: string): boolean {
+  hasPendingRetry(id: string, consume = true): boolean {
     const next = this.retries.get(id);
-    this.retries.delete(id);
-    return next?.status === 'queued' && Boolean(this.stoppedByLimit(id));
+    if (consume) this.retries.delete(id);
+    return (next?.status === 'queued' || next?.status === 'running') && Boolean(this.stoppedByLimit(id));
+  }
+
+  terminalDisplay(task: SessionCommandTask): SessionCommandTask {
+    if (!this.hasPendingRetry(task.id, false)) return task;
+    const title = getHeldBackgroundShellCopy(resolveSessionTaskResultLocale()).previousAttempt;
+    return { ...task, title, shortName: title };
   }
 
   trackCheck(taskId: string, check: Promise<boolean>): Promise<boolean> {
