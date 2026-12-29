@@ -42,6 +42,7 @@ function recordedValue(key: string, value: unknown): unknown {
 export function roleAuditEntry<T extends SharedEntry>(entry: T): T {
   const explained = {
     ...entry, output: entry.output && sharedReason(entry.output), error: entry.error && sharedReason(entry.error),
+    ...(entry.metadata ? { metadata: sharedLogData(entry.metadata) } : {}),
   };
   if (entry.eventType === 'security_incident') {
     const { command } = entry.input;
@@ -52,7 +53,7 @@ export function roleAuditEntry<T extends SharedEntry>(entry: T): T {
   }
   const input = Object.fromEntries(Object.entries(entry.input).map(([key, value]) => [key, recordedValue(key, value)]));
   if (entry.eventType === 'permission_check') {
-    return { ...explained, input, ...(entry.metadata ? { metadata: sharedLogData(entry.metadata) } : {}) };
+    return { ...explained, input };
   }
   const code = entry.metadata?.code;
   return {

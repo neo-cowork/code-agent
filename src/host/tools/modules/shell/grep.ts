@@ -488,6 +488,9 @@ function appendArchiveHint(output: string, archiveRef: ToolResultArchiveRef | un
  * may contain ":10:", so no single split is right; the real name is always one of these.
  */
 function possibleFiles(line: string, searchPath: string): string[] {
+  // The system grep names a binary file in a sentence. An ID in that name is no line number either.
+  const binary = /^(?:Binary file (.+) matches|grep: (.+): binary file matches)$/.exec(line);
+  if (binary) return [path.resolve(searchPath, binary[1] ?? binary[2])];
   return [...line.slice(0, GREP.MAX_PATH_LENGTH).matchAll(/[:-]\d+(?=[:-])/g)]
     .map(({ index }) => path.resolve(searchPath, line.slice(0, index)));
 }

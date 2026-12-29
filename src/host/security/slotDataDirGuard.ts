@@ -522,13 +522,19 @@ function roleRecords(configDir: string): string[] {
   return getRoleRecordPaths(configDir).map(entry => entry.path).filter(entry => existsSync(entry));
 }
 
+/** Records that may repeat a material, also one the user deleted: those of every expert that has or had one. */
+function materialRecords(configDir: string): string[] {
+  const owners = getRoleFolders(configDir).filter(dir => existsSync(path.join(dir, ROLE_ASSETS.MATERIALS_SUBDIR)));
+  return owners.length ? roleRecords(configDir).filter(record => !isRoleWakeFile(path.basename(record)) || owners.includes(path.dirname(record))) : [];
+}
+
 /** What no file tool may list or open: the materials, and the records that experts leave behind. */
 export function collectRoleMaterialRoots(configDir = getUserConfigDir()): string[] {
   const { directories, files } = collectRoleMaterialProtection(configDir);
   return [...directories, ...files, ...roleRecords(configDir)];
 }
 
-/** The folders of all experts. A command that walks a folder above the data directory runs without them. */
+/** The folders of all experts. While one of them has a material, a command that walks past them runs without them. */
 export function collectRoleFolderRoots(configDir = getUserConfigDir()): string[] {
   return [ROLE_ASSETS.ROLES_DIR, ROLE_ASSETS.TRASH_DIR_NAME].map(name => path.join(configDir, name))
     .filter(dir => lstatSync(dir, { throwIfNoEntry: false })?.isDirectory());
@@ -542,9 +548,11 @@ const EXPERT_FOLDERS_OMITTED = "Experts' private folders were left out of this c
  */
 export function summarizeHiddenRoleFolders(stderr: string, configDir = getUserConfigDir()): string {
   const folders = `(?:${[ROLE_ASSETS.ROLES_DIR, ROLE_ASSETS.TRASH_DIR_NAME, ROLE_ASSETS.TASK_LOGS_DIR].join('|')})`;
-  const dataDir = path.basename(configDir).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const literal = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  // The path as it was given: in full, or from the folder in which the search started.
+  const dataDir = `(?:${literal(configDir)}|${literal(materialRealPath(configDir))}|(?:[^/\\s'"‘][^:]*/)?${literal(path.basename(configDir))})`;
   // ls names the folder without its path and then reports the data directory itself, which nothing else closes.
-  const hidden = new RegExp(`(?:[/\\s'"‘]${dataDir}(?:/${folders}(?:/.*)?)?|^[^:]*: ${folders})['"’]?: (?:operation not permitted|permission denied)`, 'i');
+  const hidden = new RegExp(`(?:[\\s'"‘]${dataDir}(?:/${folders}(?:/.*)?)?|^[^:]*: ${folders})['"’]?: (?:operation not permitted|permission denied)`, 'i');
   const lines = stderr.split('\n');
   const kept = lines.filter(line => !hidden.test(line));
   return kept.length === lines.length ? stderr : [...kept.filter(line => line.trim()), EXPERT_FOLDERS_OMITTED].join('\n');
@@ -667,31 +675,32 @@ function directoryWalk(command: string) {
 /**
  * How a command reaches role materials, judged before selecting foreground, background or PTY, including paths in
  * redirections and commands that may later degrade on wrap.
- * 'named': it points at them or walks the data directory itself. That is refused everywhere.
- * 'above': it only walks a folder further up, such as the home folder. The sandbox hides the experts' folders from
- * that walk, so it is refused only where no sandbox runs.
+ * 'named': it points at them, or walks the data directory itself while it holds a material. That is refused everywhere.
+ * 'passed': it only walks past them, from a folder further up such as the home folder, or past the records that remain
+ * after a deletion. The sandbox hides them from that walk, so it is refused only where no sandbox runs.
  * Sandbox masks remain the enforcement mechanism for dynamically computed paths.
  */
-export function roleMaterialReach(command: string, cwd: string, protectedPaths: string[]): 'named' | 'above' | undefined {
+export function roleMaterialReach(command: string, cwd: string, protectedPaths: string[]): 'named' | 'passed' | undefined {
   const config = getUserConfigDir();
-  // The sandbox hides the records of experts like the database, so a search from above them stays allowed.
-  // Naming them is refused also where no sandbox runs.
   const records = roleRecords(config);
   if (!protectedPaths.length && !records.length) return;
   const roots = uniqueStrings([...protectedPaths, ...protectedPaths.map(materialRealPath)]);
   const named = uniqueStrings([...roots, ...records, ...records.map(materialRealPath)]);
+  const kept = materialRecords(config);
+  const hidden = uniqueStrings([...roots, ...kept, ...kept.map(materialRealPath)]);
   const dataDir = materialRealPath(config);
+  const holdsMaterial = (dir: string) => roots.some(root => isSameOrChild(root, dir));
   const isAbove = (dir: string) => dir !== dataDir && isSameOrChild(dataDir, dir);
-  let above = false;
+  let passed = false;
   const { words, traversal, implicit, scanAll } = directoryWalk(command);
   const paths = new Set([...traversal, ...words, ...words.flatMap(word => word.split(/[\s"'=;<>|()]+/))]);
   const roleRoots = [path.join(config, ROLE_ASSETS.ROLES_DIR), path.join(materialRealPath(config), ROLE_ASSETS.ROLES_DIR)];
   const current = materialRealPath(cwd);
   if (named.some(root => isSameOrChild(current, root))) return 'named';
   // A recursive search with no explicit path can start at the data directory.
-  if (implicit && roots.some(root => isSameOrChild(root, current))) {
-    if (!isAbove(current)) return 'named';
-    above = true;
+  if (implicit && hidden.some(root => isSameOrChild(root, current))) {
+    if (holdsMaterial(current) && !isAbove(current)) return 'named';
+    passed = true;
   }
   for (const word of paths) {
     if (!word) continue;
@@ -703,9 +712,9 @@ export function roleMaterialReach(command: string, cwd: string, protectedPaths: 
     // Passing a role directory to a recursive utility also targets the store.
     const recursive = scanAll || traversal.has(word);
     if ((recursive || roleRoots.some(root => isSameOrChild(actual, root)))
-      && roots.some(root => isSameOrChild(root, actual))) {
-      if (!isAbove(actual)) return 'named';
-      above = true;
+      && hidden.some(root => isSameOrChild(root, actual))) {
+      if (holdsMaterial(actual) && !isAbove(actual)) return 'named';
+      passed = true;
     }
     if (globLiteralPrefix(expanded) === expanded) continue;
     // A glob can cross the root before its final component (roles/*/materials/*).
@@ -714,7 +723,7 @@ export function roleMaterialReach(command: string, cwd: string, protectedPaths: 
       if (recursive && roleRoots.some(root => path.matchesGlob(root, pattern) || path.matchesGlob(path.dirname(root), pattern))) return 'named';
     }
   }
-  return above ? 'above' : undefined;
+  return passed ? 'passed' : undefined;
 }
 
 /**

@@ -423,8 +423,8 @@ class BashHandler implements ToolHandler<Record<string, unknown>, string> {
       extraWriteFile?: string | readonly string[],
       extraWriteRoot?: string,
     ): { ok: true; command: string } | { ok: false; error: string; code: 'PERMISSION_DENIED' | 'SANDBOX_UNAVAILABLE' } => {
-      // Without a sandbox nothing would hide the experts' folders from a walk above them.
-      const runBare = () => (materialReach === 'above'
+      // Without a sandbox nothing would hide the experts' materials and records from a command that walks past them.
+      const runBare = () => (materialReach === 'passed'
         ? { ok: false as const, error: MATERIAL_PATH_DENIAL, code: 'PERMISSION_DENIED' as const } : { ok: true as const, command: cmd });
       if (!sandboxDecision.apply) return runBare();
       try {
@@ -474,7 +474,7 @@ class BashHandler implements ToolHandler<Record<string, unknown>, string> {
           deniedReadRoots: [
             ...(ctx.deniedReadRoots ?? []),
             ...materials.directories,
-            ...(materialReach === 'above' ? collectRoleFolderRoots() : []),
+            ...(materialReach === 'passed' && materials.directories.length ? collectRoleFolderRoots() : []),
             ...(process.env.CODE_AGENT_EVAL_REAL_ROOT ? [process.env.CODE_AGENT_EVAL_REAL_ROOT] : []),
           ],
           allowNetwork,

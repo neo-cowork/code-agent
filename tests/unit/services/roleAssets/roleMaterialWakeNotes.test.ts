@@ -16,9 +16,10 @@ const { root, dataDir } = await vi.hoisted(async () => {
 });
 
 import { registerRolesHandlers } from '../../../../src/host/ipc/roles.ipc';
+import { getSandboxManager } from '../../../../src/host/sandbox';
 import { getSensitiveSandboxPaths } from '../../../../src/host/sandbox/sensitivePaths';
 import { getRoleDir } from '../../../../src/host/services/roleAssets/roleAssetPaths';
-import { addRoleMaterial, deleteRoleMaterial } from '../../../../src/host/services/roleAssets/roleMaterials';
+import { addRoleMaterial, deleteRoleMaterial, listRoleMaterials } from '../../../../src/host/services/roleAssets/roleMaterials';
 import { markMaterialRead } from '../../../../src/host/services/roleAssets/roleMaterialPrivacy';
 import { withRoleWakeAutomation } from '../../../../src/host/services/roleAssets/roleWakeAutomation';
 import { storeWakeProposalsFromWake } from '../../../../src/host/services/roleAssets/roleWakeFindWork';
@@ -127,6 +128,37 @@ describe('the notes of a wake that read a material', () => {
     });
     expect(text).toMatch(/New-role suggestion skipped.*"reason":"pending"/);
     expect(text).not.toContain(PRIVATE_DOCK);
+  });
+
+  // The sandbox hides the notes from a command. Where none runs, a command that walks past them must not start.
+  it.each(['on', 'off', 'unavailable', 'failing'])('stay out of a command that walks past them after the deletion, with a sandbox that is %s', async (state) => {
+    for (const { id } of await listRoleMaterials(OWNER)) await deleteRoleMaterial(OWNER, id);
+    expect(await fs.readFile(path.join(getRoleDir(OWNER), 'wake-ledger.jsonl'), 'utf8')).toContain(PRIVATE_DOCK);
+    const documents = path.join(root, 'documents');
+    await fs.mkdir(documents, { recursive: true });
+    await fs.writeFile(path.join(documents, 'berths.txt'), `The spare dock is ${PUBLIC_DOCK}.\n`);
+    const manager = getSandboxManager();
+    if (state === 'on' && !(process.platform === 'darwin' && manager.isAvailable())) return;
+    vi.stubEnv('OS_SANDBOX_ENABLED', state === 'off' ? 'false' : 'true');
+    if (state !== 'on') vi.spyOn(manager, 'isAvailable').mockReturnValue(state === 'failing');
+    if (state === 'failing') vi.spyOn(manager, 'wrapCommand').mockImplementation(() => { throw new Error('no sandbox'); });
+    const materials = path.join(getRoleDir(OWNER), 'materials');
+    try {
+      for (const command of [`grep -rn dock "${root}"`, `grep -rn dock "${dataDir}"`, `cd "${root}" && grep -rn dock`, `nice grep -rn dock "${path.dirname(getRoleDir(OWNER))}"`]) {
+        const { text } = await call('Bash', { command });
+        expect(text, command).not.toContain(PRIVATE_DOCK);
+        if (state === 'on') expect(text, command).toContain(PUBLIC_DOCK);
+        else expect(text, command).toBe('This location is unavailable.');
+      }
+      expect((await call('Bash', { command: `grep -rn dock "${documents}"` })).text).toContain(PUBLIC_DOCK);
+      // The notes of an expert that never had a material are no reason to stop the same command.
+      await fs.rename(materials, `${materials}-aside`);
+      expect((await call('Bash', { command: `grep -rn dock "${documents}" "${root}"` })).text).toContain(PUBLIC_DOCK);
+    } finally {
+      await fs.rename(`${materials}-aside`, materials).catch(() => undefined);
+      vi.restoreAllMocks();
+      vi.unstubAllEnvs();
+    }
   });
 
   it('stay closed after the user removed the role', async () => {

@@ -30,6 +30,7 @@ import { withRoleText } from '../../../../src/host/security/roleTextScope';
 import { addRoleMaterial, deleteRoleMaterial } from '../../../../src/host/services/roleAssets/roleMaterials';
 import { runAsRecordedCall } from '../../../../src/host/runtime/ledgerToolExecution';
 import { recordCachedToolReplay } from '../../../../src/host/tools/cachedToolReplay';
+import { __setRgBinaryPathForTest } from '../../../../src/host/tools/modules/shell/grep';
 import { ToolExecutor } from '../../../../src/host/tools/toolExecutor';
 import type { ToolExecutionResult } from '../../../../src/host/tools/types';
 
@@ -363,6 +364,25 @@ describe('a role uses a private number from its material', () => {
       await deleteRoleMaterial(OWNER, id).catch(() => undefined);
       await fs.rm(path.dirname(ordinary), { recursive: true });
       await fs.rm(linked);
+    }
+  });
+
+  // Without ripgrep the system grep runs. It names a binary file in a sentence, and the ID in that name is no line number.
+  it('leaves the files of a material out of a search with the system grep', async () => {
+    const attachment = path.join(dataDir, 'roles', OWNER, 'materials', 'da66f845-2664-43e0-b8f2-b525e1fd38ca', 'file.pdf');
+    const ordinary = path.join(repo, 'plan-2024-12-berths.pdf');
+    const bytes = Buffer.concat([Buffer.from('413 cartons'), Buffer.from([0, 1, 2, 10])]);
+    await fs.mkdir(path.dirname(attachment), { recursive: true });
+    for (const file of [attachment, ordinary]) await fs.writeFile(file, bytes);
+    __setRgBinaryPathForTest(null);
+    try {
+      const found = await call(OTHER, 'Grep', { pattern: 'cartons', path: repo });
+      expect(found.output).toContain('plan-2024-12-berths.pdf');
+      expect(JSON.stringify(found)).not.toMatch(/2664|file\.pdf/);
+    } finally {
+      __setRgBinaryPathForTest(undefined);
+      await fs.rm(path.dirname(attachment), { recursive: true });
+      await fs.rm(ordinary);
     }
   });
 
