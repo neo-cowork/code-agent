@@ -229,7 +229,11 @@ async function executeReminders(
     const isScriptFailure = isAppleScriptFailure(error);
     const failure = describeAppleScriptFailure(
       'Reminders', error,
-      !probingAccess && action === 'list_reminders' ? { timeoutContext: 'list_reminders' } : undefined,
+      probingAccess
+        ? { timeoutContext: 'access_probe' }
+        : action === 'list_reminders'
+          ? { timeoutContext: 'list_reminders' }
+          : undefined,
     );
     const after = connector.getCachedStatus?.();
     ctx.logger.warn('reminders connector failed', {

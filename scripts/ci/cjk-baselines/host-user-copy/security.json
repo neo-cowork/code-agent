@@ -1,0 +1,10 @@
+{
+  "files": {
+    "src/host/security/execPolicyCheck.ts": 11,
+    "src/host/security/inputSanitizer.ts": 2,
+    "src/host/security/patterns/injectionPatterns.ts": 33,
+    "src/host/security/shellRules/windowsRules.ts": 23,
+    "src/host/security/slotDataDirGuard.ts": 1,
+    "src/host/security/ssrfGuard.ts": 14
+  }
+}

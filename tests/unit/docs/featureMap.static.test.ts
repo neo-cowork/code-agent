@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 
@@ -57,5 +58,9 @@ describe('docs/e2e/feature-map.md', () => {
       expect(section, `${card.id} not mapped`).toContain(card.id);
     }
     expect(MAP).toMatch(/^## 评分标准/m);
+  });
+
+  it('is deterministically in sync with sharded docs/e2e/feature-map/ sources', () => {
+    execFileSync(process.execPath, ['scripts/ci/e2e-feature-map-gen.mjs', '--check'], { cwd: ROOT });
   });
 });
