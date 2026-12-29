@@ -1,0 +1,7 @@
+{
+  "files": {
+    "src/host/lightMemory/conversationReview.ts": 1,
+    "src/host/lightMemory/durableFactWriter.ts": 1,
+    "src/host/lightMemory/failureJournal.ts": 1
+  }
+}
