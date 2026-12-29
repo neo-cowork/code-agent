@@ -320,23 +320,218 @@ MUTATED_EXIT=1
 ## Acceptance self-check
 
 - [x] ① (`deb05a002640d6e0`) Reproduced red before fix through `CronCloudRuntime.start` → SSE → `projectRun` and verified green after fix
-- [x] ② (`80768f2c470de5c9`) Fixed mapping & ZH/EN UI display (`已拒绝`/`Declined`, `审批未通过`/`Not approved`, cloud sentence without "produced nothing", cloud summary preserved)
+- [x] ② (`80768f2c470de5c9`) Fixed mapping & ZH/EN UI display (`已拒绝`/`Declined`, `审批未通过`/`Not approved`, cloud sentence without "produced nothing", cloud summary preserved; **G1 display cleanup & G2 retrievable screenshots verified in Rework r1 below**)
 - [x] ③ (`3ee83a7dabe2acfa`) Unit tests in `cronApprovalBridge.test.ts` cover decline, allow-once, `"user-denied"` prose with no approval, and cross-run isolation
 - [x] ④ Held-response ordering tests pass for both decline (`onCompleted` once, marker attached) and allow-once (`onCompleted` once, no marker)
 - [x] ⑤ Variant tests pass for expired (`timeout`), mixed approve+decline (1 step, no raw wire tool name), `status: 'error'` stays `failed`, and missing `sessionId` unchanged
 - [x] ⑥ Source chat (`CRON_RUN_INCOMPLETE_HEADING` + cloud sentence) and `outcomeSuccessRate` exclusion tests pass with normal cloud runs unchanged
-- [x] ⑦ Real web build (`dist/web/webServer.cjs` + `dist/renderer/`) ZH & EN declined runs verified end-to-end with screenshots, stand-in logs, and SQLite DB UUID correlation
-- [x] ⑧ Real web build ZH & EN approved runs verified end-to-end with green `完成` / `Done` row badges and no `permissionDenied` in SQLite
-- [x] ⑨ Reverse mutation on `cronCloudRuntime.ts` failed red as expected and passed green after restoring from backup copy
-- [x] ⑩ End-to-end user-facing gain verified; documented that `~/.ship/grab/realrun-dev-model` is not called on this path
+- [x] ⑦ Real web build (`dist/web/webServer.cjs` + `dist/renderer/`) ZH & EN declined runs verified end-to-end with **tracked, retrievable screenshots** (`docs/evidence/N-CLOUD-CRON-APPROVAL-DENY-STATUS-UI/{zh,en}-deny.png`), stand-in logs, and SQLite DB UUID correlation (prior round had filenames only; remediated in Rework r1)
+- [x] ⑧ Real web build ZH & EN approved runs verified end-to-end with green `完成` / `Done` row badges, **green detail header badge after same-panel switch from declined row**, **tracked, retrievable screenshots** (`docs/evidence/N-CLOUD-CRON-APPROVAL-DENY-STATUS-UI/{zh,en}-allow-once.png`), and no `permissionDenied` in SQLite (remediated in Rework r1)
+- [x] ⑨ Reverse mutation on `cronCloudRuntime.ts` failed red as expected and passed green after restoring from backup copy (repeated in Rework r1)
+- [x] ⑩ End-to-end user-facing gain verified with retrievable screenshots and natural-language denied-step summary in ZH & EN; documented that `~/.ship/grab/realrun-dev-model` is not called on this path
 - [ ] Mini-only checks (`gates:fast` with mounted private inputs, `neo-realrun.mjs` / `mq-focus.py` on mini) — pending downstream verification
 
 ---
 
 ## 任务书缺什么、我假设了什么
 
-1. **Out-of-lane write paths (`src/shared`, `src/renderer`)**: The ticket explicitly scopes changes into `src/shared/cronPermissionDenied.ts`, `src/renderer/components/features/cron/{types.ts,CronExecutionList.tsx,CronExecutionDetail.tsx}`, and `src/renderer/i18n/cronCloud.ts`. Reason: the cloud run-location wording (`cronPermissionDeniedRunSentence`) is shared between host source-chat notices and renderer list/detail views, and cloud-specific badge labels (`已拒绝`/`Declined`, `审批未通过`/`Not approved`) live in `getLatestExecutionStatus` and `cronCloud` i18n. Regression scope verified: all 19 tests in `cronPermissionDeniedBadge.test.tsx`, all 1825 tests across 118 `tests/unit/cron` + `tests/renderer/cron` files, `check-copy`, `check-design-system`, and 5 cron Playwright E2E tests; local-run labels and sentences remain unchanged.
+1. **Out-of-lane write paths (`src/shared`, `src/renderer`)**: The ticket explicitly scopes changes into `src/shared/cronPermissionDenied.ts`, `src/renderer/components/features/cron/{types.ts,CronExecutionList.tsx,CronExecutionDetail.tsx}`, and `src/renderer/i18n/cronCloud.ts`. Reason: the cloud run-location wording (`cronPermissionDeniedRunSentence`) and cloud denied summary display sanitizer (`formatCloudPermissionDeniedSummary`) live in `src/shared/cronPermissionDenied.ts`, and cloud-specific badge labels (`已拒绝`/`Declined`, `审批未通过`/`Not approved`) live in `getLatestExecutionStatus` and `cronCloud` i18n. Regression scope verified: all 32 tests in `cronPermissionDeniedBadge.test.tsx`, all 1833 tests across 118 `tests/unit/cron` + `tests/renderer/cron` files, `check-copy`, `check-design-system`, and 5 cron Playwright E2E tests; local-run labels and sentences remain unchanged.
 2. **Linux cloud sandbox vs Mac mini real-run tooling**: `~/work/fleet-console/mini/bin/neo-realrun.mjs` and `~/work/fleet-console/mini/bin/mq-focus.py` do not exist in this Linux cloud container, and `node-pty` required `npm rebuild node-pty` (outside git) for Node 24 Linux x64. I assumed running the freshly built `dist/web/webServer.cjs` + `dist/renderer/` directly with isolated `CODE_AGENT_DATA_DIR` directories, `CODE_AGENT_DISABLE_RENDERER_HOT_UPDATE=1`, `NEO_CRON_CLOUD_TOKEN=synthetic-cron-credential`, local `127.0.0.1` stand-in cronapi servers, and Playwright Chromium faithfully exercises the exact same runtime path (`respondToCloudCronApproval` → `projectRun` → SQLite → UI).
-3. **Automation inbox tab navigation**: In the real UI, `AutomationReviewInbox` is mounted inside the `运行记录` / `Run history` tab (hidden via CSS while on `自动化任务` / `Automation tasks`), and a fresh instance displays `ModelOnboardingModal` on initial load; the real-run script dismisses onboarding via its skip button, triggers the job on `自动化任务`, switches to `运行记录` to click `拒绝`/`批准` on the parked approval card, and inspects the resulting row and detail pane.
-4. **No new test-only exports**: `CronApprovalBridge.readDeniedMarker(runId)` is an instance method consumed in production by `CronCloudRuntime.projectRun`; no helper was exported solely for tests.
-5. **Observation during visual screenshot review**: In `zh-allow-once.png` and `en-allow-once.png`, the Run history table row badge for the approved run rendered green (`完成` / `Done`, `text-badge-success bg-emerald-500/10`) as required, while `CronExecutionDetail`'s top-right badge switched text to `完成` / `Done` without `data-testid="cron-exec-detail-permission-denied"` yet appeared amber visually when transitioning directly from a selected denied row in the same mounted panel. Because `CronExecutionDetail.tsx` has active in-flight branch overlap and the ticket explicitly instructed keeping our edit there strictly to the permission-denied section, I left the header badge block untouched and noted this as a potential pre-existing follow-up.
+3. **Automation inbox tab navigation**: In the real UI, `AutomationReviewInbox` is mounted inside the `运行记录` / `Run history` tab (hidden via CSS while on `自动化任务` / `Automation tasks`), and a fresh web instance shows an auth/onboarding overlay on initial load; the real-run script dismisses that overlay via `先不登录` / `Skip`, triggers the job on `自动化任务` / `Automation tasks`, switches to `运行记录` / `Run history` to click `拒绝` / `Reject` on the parked approval card, triggers the control run from `立即重跑` / `Run again now` in the same panel to click `批准` / `Approve`, and switches directly from the declined row to the approved row in the same mounted panel.
+4. **No new test-only exports**: `CronApprovalBridge.readDeniedMarker(runId)` is consumed in production by `CronCloudRuntime.projectRun`, and `formatCloudPermissionDeniedSummary` is consumed in production by `CronExecutionDetail.tsx`; no export exists only for tests.
+5. **Resolution of prior-round visual observation (G2)**: In Rework r1, switching directly from the declined run (`已拒绝` / `Declined`, `rgb(180, 83, 9)`) to the approved run in the same mounted `CronExecutionDetail` panel updated the detail header badge cleanly to green `完成` / `Done` (`text-badge-success bg-emerald-500/10`, computed `rgb(4, 120, 87)` on `oklab(0.696 -0.162114 0.0511765 / 0.1)`) with zero amber remnants, verified by both DOM computed-style inspection and visual review of the committed PNGs (`zh-allow-once.png`, `en-allow-once.png`) plus same-panel RTL rerender tests.
+
+---
+
+## Rework r1 (2026-12-29)
+
+- **Tested code commit**: `57ba3d5168985c49d21e83420908c8d4477b0bc0` (parent `46180452e6ce7d05c99866fd73bb1fb8faab814c` on `mq/cloud-cron-approval-deny-status-ui`)
+- **Model-visible / prompt-gate check**: Zero prompt files were modified. `npx tsx scripts/check-prompt-gate-evidence.ts --receipt-path` resolved `docs/eval/prompt-receipts/85e5648e8ad8f0449e06f19ad3756eb00c366e37cd54d89530427b1acf3c33f2.json` (unchanged); `docs/prompt-changes/N-CLOUD-CRON-APPROVAL-DENY-STATUS-UI.md` is not applicable.
+- **Private inputs probe**:
+  ```text
+  $ node --input-type=module -e "import {resolveAnswerSideRoot} from './src/host/testing/answerSide.ts'; console.log('PRIVATE_INPUTS=' + (resolveAnswerSideRoot(process.cwd()) ? 'AVAILABLE' : 'MISSING'))"
+  PRIVATE_INPUTS=MISSING
+  ```
+  Result: `NOT_RUN gates:fast / private-inputs / mini`
+
+### G1 Summary & Code Changes (`80768f2c470de5c9` [②])
+- **`src/shared/cronPermissionDenied.ts:99-215`**: Added `formatCloudPermissionDeniedSummary(summary, marker, language)`.
+  - Display-only: never mutates the stored `execution.result.summary` or `execution.result.permissionDenied`.
+  - Never infers denial from prose: called **only** when a valid structured `permissionDenied` marker is present on a cloud execution.
+  - Clean summaries without raw shell commands or wire states pass through verbatim.
+  - Summaries containing raw commands (e.g. `date -u`, `ls -la`, backticked shell commands) or internal wire states (`user-denied`, `approval-timeout`, `approval-denied`, `CLOUD_CRON_APPROVAL_EXPIRED`, `` `exec` ``) preserve the substantive handoff lines/clauses and replace only the raw command/wire-state denial segment with localized natural language (e.g. ZH user-denied timestamp: `标注当前时间的步骤已被拒绝，因此未执行。`; EN user-denied timestamp: `The timestamp step was declined and did not run.`).
+- **`src/renderer/components/features/cron/CronExecutionDetail.tsx:10-12,158-184`**: Wired `formatCloudPermissionDeniedSummary` on `cloudSummaryText` when `permissionDenied && effectiveRunsOn === 'cloud'`, passed `effectiveRunsOn` into `getLatestExecutionStatus`, and kept folded `ResultDetails` (`cron-result-technical`) showing the original stored JSON.
+- **`tests/renderer/components/cronPermissionDeniedBadge.test.tsx:308,410-582`**: Kept clean-summary and normal-success tests intact, and added tests covering the exact ZH input (`已整理今天的交接事项；执行 date -u 时收到 user-denied，命令未运行。`), bare exact ZH input (`执行 date -u 时收到 user-denied`), EN input (`Summarized today's handoff items; date -u was user-denied and did not run.`), timeout + non-date raw command (`ls -la` / `approval-timeout`), stored-record & folded technical-details preservation, negative no-prose-inference check (normal cloud run mentioning `date -u` and `user-denied` stays green `完成` with verbatim summary), and same-panel transition from declined run to approved run (ZH & EN).
+
+### Display Regression Red → Green (`cronPermissionDeniedBadge.test.tsx`)
+
+#### Raw red output before G1 fix (command: `npx vitest run tests/renderer/components/cronPermissionDeniedBadge.test.tsx`, run ID `task-82`, exit code `1`)
+```text
+      × replaces raw command and wire state in ZH cloud deny summary while preserving handoff result and stored record 23ms
+      × replaces raw command and wire state in EN cloud deny summary while preserving handoff result and stored record 13ms
+      × handles timeout and non-date raw commands without exposing raw commands or wire states 11ms
+
+ FAIL  tests/renderer/components/cronPermissionDeniedBadge.test.tsx > cloud permission-denied runs in CronExecutionList and CronExecutionDetail > replaces raw command and wire state in ZH cloud deny summary while preserving handoff result and stored record
+AssertionError: expected '已整理今天的交接事项；执行 date -u 时收到 user-denied…' to contain '时间'
+Expected: "时间"
+Received: "已整理今天的交接事项；执行 date -u 时收到 user-denied，命令未运行。"
+ ❯ tests/renderer/components/cronPermissionDeniedBadge.test.tsx:431:35
+
+ FAIL  tests/renderer/components/cronPermissionDeniedBadge.test.tsx > cloud permission-denied runs in CronExecutionList and CronExecutionDetail > replaces raw command and wire state in EN cloud deny summary while preserving handoff result and stored record
+AssertionError: expected 'Summarized today\'s handoff items; da…' to match /timestamp/i
++ Received:
+"Summarized today's handoff items; date -u was user-denied and did not run."
+ ❯ tests/renderer/components/cronPermissionDeniedBadge.test.tsx:460:35
+
+ FAIL  tests/renderer/components/cronPermissionDeniedBadge.test.tsx > cloud permission-denied runs in CronExecutionList and CronExecutionDetail > handles timeout and non-date raw commands without exposing raw commands or wire states
+AssertionError: expected '已整理今天的交接事项；执行 ls -la 时收到 approval-tim…' not to contain 'ls -la'
+Received: "已整理今天的交接事项；执行 ls -la 时收到 approval-timeout，命令未运行。"
+ ❯ tests/renderer/components/cronPermissionDeniedBadge.test.tsx:485:39
+
+ Test Files  1 failed (1)
+      Tests  3 failed | 27 passed (30)
+```
+
+#### Raw green output after G1 fix (command: `npx vitest run tests/renderer/components/cronPermissionDeniedBadge.test.tsx`, exit code `0`)
+```text
+ ✓ tests/renderer/components/cronPermissionDeniedBadge.test.tsx (32 tests) 485ms
+
+ Test Files  1 passed (1)
+      Tests  32 passed (32)
+```
+
+### Rework r1 Acceptance ⑨ Reverse Mutation (backup copy, no `git checkout`)
+- Command (run ID `task-198`): backed up `src/host/cron/cronCloudRuntime.ts` to `/tmp/cronCloudRuntime.ts.r1.bak`, spliced out the 9-line `if (run.action === 'finished' && execution.status === 'completed' && run.sessionId) { ... }` marker-attachment block, ran `npx vitest run tests/unit/cron/cronApprovalBridge.test.ts -t "attaches permissionDenied marker with reason user when a cloud exec approval is declined"`, restored via `cp /tmp/cronCloudRuntime.ts.r1.bak src/host/cron/cronCloudRuntime.ts && rm -f /tmp/cronCloudRuntime.ts.r1.bak`, and re-ran the test.
+
+#### Raw red output (mutated, `MUTATED_EXIT=1`)
+```text
+ ❯ tests/unit/cron/cronApprovalBridge.test.ts (16 tests | 1 failed | 15 skipped) 309ms
+      × attaches permissionDenied marker with reason user when a cloud exec approval is declined 306ms
+
+ FAIL  tests/unit/cron/cronApprovalBridge.test.ts > cloud cron approval over HTTP SSE > attaches permissionDenied marker with reason user when a cloud exec approval is declined
+AssertionError: expected { Object (summary) } to deeply equal { …(2) }
+
+- Expected
++ Received
+
+  {
+-   "permissionDenied": {
+-     "count": 1,
+-     "steps": [
+-       {
+-         "reason": "user",
+-         "summary": "Bash",
+-         "tool": "Bash",
+-       },
+-     ],
+-   },
+    "summary": "Command execution was user-denied; date -u did not run.",
+  }
+
+ ❯ tests/unit/cron/cronApprovalBridge.test.ts:424:24
+
+ Test Files  1 failed (1)
+      Tests  1 failed | 15 skipped (16)
+MUTATED_EXIT=1
+```
+
+#### Raw green output (restored from backup copy, exit code `0`)
+```text
+ ✓ tests/unit/cron/cronApprovalBridge.test.ts (16 tests | 15 skipped) 290ms
+
+ Test Files  1 passed (1)
+      Tests  1 passed | 15 skipped (16)
+```
+
+## Siblings
+
+| Surface / File | Renders cloud `result.summary`? | Status / Coverage |
+|---|---|---|
+| `src/renderer/components/features/cron/CronExecutionDetail.tsx` | **Yes** (`cron-result-summary` via `cloudSummaryText`) | **Covered** — primary display path mounted by both `CronCenterPanel` (Run history tab) and `CronJobDetail` (per-task execution history). Applies `formatCloudPermissionDeniedSummary` only when `permissionDenied && effectiveRunsOn === 'cloud'`; folded `ResultDetails` (`cron-result-technical`) keeps original stored JSON intact. |
+| `src/renderer/components/features/cron/CronExecutionList.tsx` | No (renders badge + `cronPermissionDeniedRunSentence`) | **Covered** — shows amber `已拒绝`/`Declined` or `审批未通过`/`Not approved` and localized cloud sentence without raw commands or wire states. |
+| `src/renderer/components/features/cron/CronJobList.tsx` | No (renders latest status badge via `getLatestExecutionStatus`) | **Covered** — inherits cloud `已拒绝`/`Declined` and `审批未通过`/`Not approved` labels via `getLatestExecutionStatus` (`runsOn` joined by `cronPersistence.ts`). |
+| `src/renderer/components/features/cron/CronJobDetail.tsx` | Delegates to `CronExecutionDetail` + `getLatestExecutionStatus` | **Covered** — embeds `CronExecutionDetail` (gets sanitized cloud summary) and uses `getLatestExecutionStatus` for latest run badge. |
+| `src/renderer/components/features/timeCapability/TimeCapabilityPanel.tsx` | No (renders latest status badge via `getLatestExecutionStatus`) | **Covered** — inherits cloud denied badge labels through `getLatestExecutionStatus`. |
+| `src/host/cron/cronAutomationBridge.ts` | No (replaces cloud denied source-chat notice with `CRON_RUN_INCOMPLETE_HEADING` + `cronPermissionDeniedRunSentence`) | **Covered** — never forwards raw gateway `result.summary` for cloud denied runs. |
+| `src/renderer/components/features/cron/AutomationReviewInbox.tsx` / `CronReviewDigest.tsx` | Excluded (local session reviews only) | **Excluded** — `cronAutomationBridge.ts:349-350` sets `reviewable = ... && Boolean(execution.sessionId)`, and cloud runs keep `execution.sessionId = undefined`, so cloud runs do not create `pendingReview` digest items. |
+| `src/renderer/components/features/chat/CronRunSessionStatusBar.tsx` | Excluded (local run session header only) | **Excluded** — only rendered inside a local run session; cloud runs have no local session row. |
+| `src/host/cron/cronResultDelivery.ts` / phone / Feishu cards | Excluded (explicitly out of scope in brief) | **Excluded** — brief states "push notifications, phone and Feishu cards" are not in scope. |
+
+## Screenshot self-check
+
+All four screenshots were captured at `1440×1180` against freshly built `dist/web/webServer.cjs` + `dist/renderer/` from tested code commit `57ba3d5168985c49d21e83420908c8d4477b0bc0` (run ID `task-180`, exit code `0`), committed under `docs/evidence/N-CLOUD-CRON-APPROVAL-DENY-STATUS-UI/`, and visually inspected pixel-by-pixel.
+
+### 1. `docs/evidence/N-CLOUD-CRON-APPROVAL-DENY-STATUS-UI/zh-deny.png`
+- **Image**: ![zh-deny](N-CLOUD-CRON-APPROVAL-DENY-STATUS-UI/zh-deny.png)
+- **Tested commit**: `57ba3d5168985c49d21e83420908c8d4477b0bc0`
+- **Decision & Receipt**: `decision=deny`, `source=local-ui`, card ID `cloud-cron-approval:3dfa272d1d6c5719bdf07e1810cb620eedce877c36d1f14fee04c3ff93fe5908`, receipt `{"success":true,"data":{"requestId":"cloud-cron-approval:3dfa272d1d6c5719bdf07e1810cb620eedce877c36d1f14fee04c3ff93fe5908","sessionId":null,"source":"cloud-cron"}}`
+- **Stand-in finished frame**: `runId="manual:cloud-job-1:1798534804460:1"`, `sessionId="ae48d0b0-d663-4722-8294-a404d0da7df0"`, `status="ok"`, `completionStatus="succeeded"`, `summary="已整理今天的交接事项；执行 date -u 时收到 user-denied，命令未运行。"`
+- **DB rows (SQLite `code-agent.db`, exact UUID match `ae48d0b0-d663-4722-8294-a404d0da7df0`)**:
+  - `pending_approvals`: `id="cloud-cron-approval:3dfa272d1d6c5719bdf07e1810cb620eedce877c36d1f14fee04c3ff93fe5908"`, `kind="cloud_cron_approval"`, `status="rejected"`, `feedback=null`, `payload.runId="ae48d0b0-d663-4722-8294-a404d0da7df0"`
+  - `cron_executions`: `id="231ba9a4-7f13-4ac8-8e80-5db1bfc855ae"`, `session_id=null`, `status="completed"`, `result='{"summary":"已整理今天的交接事项；执行 date -u 时收到 user-denied，命令未运行。","permissionDenied":{"count":1,"steps":[{"tool":"Bash","summary":"Bash","reason":"user"}]}}'`
+- **Observed text & computed colors in image**:
+  - Page title: `自动化`, active tab: `运行记录`, KPI tile: `0% 成功率`.
+  - Run list row (`每日交接摘要`): status badge **`已拒绝`** in amber (`text-badge-warning bg-amber-500/10`, `color: rgb(180, 83, 9)`, `backgroundColor: oklab(0.769 0.0640531 0.176752 / 0.1)`); blue location pill `云端`; row reason `有操作没有获批准（你当时拒绝了它），云端没有执行这一步。`.
+  - Detail panel (`执行详情 · 每日交接摘要`): top-right badge **`已拒绝`** in amber (`rgb(180, 83, 9)` on amber wash); amber heading `有命令没获批准`; sentence `有操作没有获批准（你当时拒绝了它），云端没有执行这一步。`; rerun button **`立即重跑`** + note `重新运行会再次请求批准`; `结果` shows **`已整理今天的交接事项；标注当前时间的步骤已被拒绝，因此未执行。`** (substantive handoff preserved; NO `date -u`, NO `user-denied`); collapsed `查看技术详情` below.
+
+### 2. `docs/evidence/N-CLOUD-CRON-APPROVAL-DENY-STATUS-UI/en-deny.png`
+- **Image**: ![en-deny](N-CLOUD-CRON-APPROVAL-DENY-STATUS-UI/en-deny.png)
+- **Tested commit**: `57ba3d5168985c49d21e83420908c8d4477b0bc0`
+- **Decision & Receipt**: `decision=deny`, `source=local-ui`, card ID `cloud-cron-approval:fe3c7e5ac99f66ecc7a946bc86652886cf34b2241abd7b3e5d561d4091353396`, receipt `{"success":true,"data":{"requestId":"cloud-cron-approval:fe3c7e5ac99f66ecc7a946bc86652886cf34b2241abd7b3e5d561d4091353396","sessionId":null,"source":"cloud-cron"}}`
+- **Stand-in finished frame**: `runId="manual:cloud-job-1:1798534846985:1"`, `sessionId="2a9fed85-5795-480a-8d69-2f143e91c7e7"`, `status="ok"`, `completionStatus="succeeded"`, `summary="Summarized today's handoff items; date -u was user-denied and did not run."`
+- **DB rows (SQLite `code-agent.db`, exact UUID match `2a9fed85-5795-480a-8d69-2f143e91c7e7`)**:
+  - `pending_approvals`: `id="cloud-cron-approval:fe3c7e5ac99f66ecc7a946bc86652886cf34b2241abd7b3e5d561d4091353396"`, `kind="cloud_cron_approval"`, `status="rejected"`, `feedback=null`, `payload.runId="2a9fed85-5795-480a-8d69-2f143e91c7e7"`
+  - `cron_executions`: `id="a0ce1712-ccc5-46ce-8608-dc9e87238769"`, `session_id=null`, `status="completed"`, `result='{"summary":"Summarized today'\''s handoff items; date -u was user-denied and did not run.","permissionDenied":{"count":1,"steps":[{"tool":"Bash","summary":"Bash","reason":"user"}]}}'`
+- **Observed text & computed colors in image**:
+  - Page title: `Automations`, active tab: `Run history`, KPI tile: `0% Success rate`.
+  - Run list row (`Daily handoff summary`): status badge **`Declined`** in amber (`rgb(180, 83, 9)` on amber wash); blue location pill `Cloud`; row reason `An action was not approved (you declined it), so it did not run in the cloud.`.
+  - Detail panel (`Run details · Daily handoff summary`): top-right badge **`Declined`** in amber (`rgb(180, 83, 9)` on amber wash); amber heading `A COMMAND WAS NOT APPROVED`; sentence `An action was not approved (you declined it), so it did not run in the cloud.`; rerun button **`Run again now`** + note `Running it again will ask for approval again`; `RESULT` shows **`Summarized today's handoff items. The timestamp step was declined and did not run.`** (substantive handoff preserved; NO `date -u`, NO `user-denied`); collapsed `Technical details` below.
+
+### 3. `docs/evidence/N-CLOUD-CRON-APPROVAL-DENY-STATUS-UI/zh-allow-once.png` (same-panel switch control)
+- **Image**: ![zh-allow-once](N-CLOUD-CRON-APPROVAL-DENY-STATUS-UI/zh-allow-once.png)
+- **Tested commit**: `57ba3d5168985c49d21e83420908c8d4477b0bc0`
+- **Decision & Receipt**: Triggered via `立即重跑` in the same mounted panel; `decision=allow-once`, `source=local-ui`, card ID `cloud-cron-approval:84b350172f9baf5b09e4e55c7eb4c871d77f6356bfe7bb4f96c93b8298de1844`, receipt `{"success":true,"data":{"requestId":"cloud-cron-approval:84b350172f9baf5b09e4e55c7eb4c871d77f6356bfe7bb4f96c93b8298de1844","sessionId":null,"source":"cloud-cron"}}`
+- **Stand-in finished frame**: `runId="manual:cloud-job-1:1798534817821:2"`, `sessionId="cb43d1a9-5085-48e6-aa9a-feba78ca4455"`, `status="ok"`, `completionStatus="succeeded"`, `summary="已整理今天的交接事项，并已标注时间（2026-12-29T09:00:00Z）。"`
+- **DB rows (SQLite `code-agent.db`, exact UUID match `cb43d1a9-5085-48e6-aa9a-feba78ca4455`)**:
+  - `pending_approvals`: `id="cloud-cron-approval:84b350172f9baf5b09e4e55c7eb4c871d77f6356bfe7bb4f96c93b8298de1844"`, `kind="cloud_cron_approval"`, `status="approved"`, `feedback=null`, `payload.runId="cb43d1a9-5085-48e6-aa9a-feba78ca4455"`
+  - `cron_executions`: `id="b049e0ce-d773-4562-9dbe-10cf3cb5eb56"`, `session_id=null`, `status="completed"`, `result='{"summary":"已整理今天的交接事项，并已标注时间（2026-12-29T09:00:00Z）。"}'` (no `permissionDenied`)
+- **Same-panel switch verification & observed text/colors**:
+  - Pre-switch detail badge (declined Run #1 still selected): amber `已拒绝` (`rgb(180, 83, 9)`).
+  - After clicking approved Run #2 in the same mounted panel: KPI tile `50% 成功率`; top row shows green **`完成`** (`text-badge-success bg-emerald-500/10`, `color: rgb(4, 120, 87)`, `backgroundColor: oklab(0.696 -0.162114 0.0511765 / 0.1)`); second row still shows amber **`已拒绝`** + reason for direct visual contrast; detail top-right badge switched cleanly to green **`完成`** (`color: rgb(4, 120, 87)`, `backgroundColor: oklab(0.696 -0.162114 0.0511765 / 0.1)`, **not amber**); no permission-denied section; `结果` shows `已整理今天的交接事项，并已标注时间（2026-12-29T09:00:00Z）。`.
+
+### 4. `docs/evidence/N-CLOUD-CRON-APPROVAL-DENY-STATUS-UI/en-allow-once.png` (same-panel switch control)
+- **Image**: ![en-allow-once](N-CLOUD-CRON-APPROVAL-DENY-STATUS-UI/en-allow-once.png)
+- **Tested commit**: `57ba3d5168985c49d21e83420908c8d4477b0bc0`
+- **Decision & Receipt**: Triggered via `Run again now` in the same mounted panel; `decision=allow-once`, `source=local-ui`, card ID `cloud-cron-approval:88ac98fb30b5a4671e793f9244adc83bdeab0c58970fd61dbbcc8dc8be298fb7`, receipt `{"success":true,"data":{"requestId":"cloud-cron-approval:88ac98fb30b5a4671e793f9244adc83bdeab0c58970fd61dbbcc8dc8be298fb7","sessionId":null,"source":"cloud-cron"}}`
+- **Stand-in finished frame**: `runId="manual:cloud-job-1:1798534860266:2"`, `sessionId="01d35958-27fd-4481-b6f7-78a2718e6146"`, `status="ok"`, `completionStatus="succeeded"`, `summary="Summarized today's handoff items and stamped the time (2026-12-29T09:00:00Z)."`
+- **DB rows (SQLite `code-agent.db`, exact UUID match `01d35958-27fd-4481-b6f7-78a2718e6146`)**:
+  - `pending_approvals`: `id="cloud-cron-approval:88ac98fb30b5a4671e793f9244adc83bdeab0c58970fd61dbbcc8dc8be298fb7"`, `kind="cloud_cron_approval"`, `status="approved"`, `feedback=null`, `payload.runId="01d35958-27fd-4481-b6f7-78a2718e6146"`
+  - `cron_executions`: `id="be60b2cb-b067-4fba-82ef-2d836618d98b"`, `session_id=null`, `status="completed"`, `result='{"summary":"Summarized today'\''s handoff items and stamped the time (2026-12-29T09:00:00Z)."}'` (no `permissionDenied`)
+- **Same-panel switch verification & observed text/colors**:
+  - Pre-switch detail badge (declined Run #1 still selected): amber `Declined` (`rgb(180, 83, 9)`).
+  - After clicking approved Run #2 in the same mounted panel: KPI tile `50% Success rate`; top row shows green **`Done`** (`color: rgb(4, 120, 87)`, `backgroundColor: oklab(0.696 -0.162114 0.0511765 / 0.1)`, matching `outcomeWordsEn.outcomeWords.completed.badge.label`); second row still shows amber **`Declined`** + reason; detail top-right badge switched cleanly to green **`Done`** (`color: rgb(4, 120, 87)`, `backgroundColor: oklab(0.696 -0.162114 0.0511765 / 0.1)`, **not amber**); no permission-denied section; `RESULT` shows `Summarized today's handoff items and stamped the time (2026-12-29T09:00:00Z).`.
+
+### Rework r1 Local Checks Summary (on `57ba3d5168985c49d21e83420908c8d4477b0bc0`)
+
+#### Passed local checks
+- `npm run typecheck` (`task-202`): **PASSED** (0 errors)
+- `npx eslint <all 14 changed files>` (`task-202`): **PASSED** (0 errors, 0 warnings)
+- `bash scripts/check-hardcoded-models.sh`: **PASSED** (`✓ 检查通过，无违规`)
+- `node scripts/host-chinese-error-ratchet.mjs` (`task-202`): **PASSED** (`current=138 baseline=146`, outbound send inline ZH `0/0`)
+- `node scripts/attention-budget-ratchet.mjs` (`task-202`): **PASSED** (`local=86/86`, `voice=103/103`)
+- `node scripts/check-copy.mjs` (`task-202`): **PASSED** (`pressure-word=0`, `ellipsis=0`, `jargon=0/4`)
+- `node scripts/check-design-system.mjs` (`task-202`): **PASSED** (`hardcoded-hex=0`, `bare-button=643 < 695`)
+- Line counts (`wc -l`, max-lines=1000, `task-202`): `types.ts` 799, `cronApiClient.ts` 669, `CronExecutionDetail.tsx` 602, `cronAutomationBridge.ts` 500, `cronCloudRuntime.ts` 377, `cronApprovalBridge.ts` 255, `cronPermissionDenied.ts` 215, `CronExecutionList.tsx` 210, `cronCloud.ts` 57, `cronServiceStats.ts` 54 (all ≤ 1000)
+- `npm run verify:webserver-boot` (`task-202`): **PASSED** (`✓ static: no external require of 5 must-bundle libs`, `✓ runtime boot reached HTTP stage with must-bundle libs hidden.`)
+- `npx vitest run --maxWorkers=2 tests/unit/cron/cronApprovalBridge.test.ts tests/unit/cron/cronAutomationBridge.test.ts tests/unit/cron/cronStatsSuccessRateWindow.test.ts tests/renderer/components/cronPermissionDeniedBadge.test.tsx` (`task-100`): **PASSED** — 4 files, **113 passed**, 0 failed, 0 skipped
+- `npx vitest run --maxWorkers=2 tests/unit/cron tests/renderer/cron tests/renderer/components/cronPermissionDeniedBadge.test.tsx tests/renderer/components/cronUnattendedBashParkPresentation.test.tsx tests/renderer/components/cronFailurePlain.test.tsx` (`task-206`): **PASSED** — 118 files, **1833 passed**, 0 failed, 0 skipped
+- `node scripts/verify-browser-runtime.mjs --config tests/e2e/playwright.e2e.config.ts && npx playwright test --config tests/e2e/playwright.e2e.config.ts tests/e2e/cronBudgetEditorFields.spec.ts tests/e2e/cronDetailHeaderScroll.spec.ts` (`task-207`): **PASSED** — **5 passed**, 0 failed
+- Real web build ZH & EN stand-in walkthrough (`task-180`): **PASSED** — 4 retrievable screenshots (`zh-deny.png`, `en-deny.png`, `zh-allow-once.png`, `en-allow-once.png`), DB UUID correlation, and same-panel transition verified
+
+#### Unrun / pending downstream checks (separated)
+- `NOT_RUN gates:fast / private-inputs / mini` — private-input probe returned `MISSING`; requires downstream verification where private inputs are mounted.
+- `NOT_RUN ~/work/fleet-console/mini/bin/mq-focus.py` — Mac-mini-only wrapper absent in Linux cloud sandbox; covered directly by `npx vitest run --maxWorkers=2` over the exact targets (118 files, 1833 passed).
+- `NOT_RUN ~/work/fleet-console/mini/bin/neo-realrun.mjs` — Mac-mini-only harness absent in Linux cloud sandbox; covered directly by freshly built `dist/web/webServer.cjs` + `dist/renderer/` + Playwright Chromium against local `127.0.0.1` stand-in servers.
+- Pending GitHub Actions PR CI (`swarm-ci.yml`, `provider-symmetry`, `repository-structure`, `ai-review`) on the pushed Rework r1 HEAD.
+
+证据档位：`static-contract` + `hermetic-protocol` + `fault-injection` + `real-runtime`
