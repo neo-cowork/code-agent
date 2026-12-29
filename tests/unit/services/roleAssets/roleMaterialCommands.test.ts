@@ -229,6 +229,8 @@ describe('commands an expert leaves running', () => {
         ] as [string, Record<string, unknown>][]) {
           const found = await ask(reader, tool, params);
           expect(found.ok, `${when}: ${tool} ${JSON.stringify(params)}`).toBe(false);
+          // Refused before it runs, so also on a machine without a sandbox.
+          expect(found.text, `${when}: ${tool} ${JSON.stringify(params)}`).toContain('This location is unavailable.');
           expect(found.all.replaceAll(JSON.stringify(params), ''), `${when}: ${tool} ${JSON.stringify(params)}`).not.toContain(`dock ${PRIVATE_DOCK}`);
         }
       }
