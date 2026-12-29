@@ -555,8 +555,9 @@ describe('N-CRON-APPROVAL-PARK-RESUME-CONTINUE ② ③ ④', () => {
 
     // Simulate process restart clearing the in-memory fileReadTracker.
     fileReadTracker.clear();
-    const actorId = getFileMutationActorId({ sessionId: seeded.sessionId, agentId: 'primary' });
-    expect(fileReadTracker.hasBeenRead(targetFile, { actorId })).toBe(false);
+    const actorId = getFileMutationActorId({ sessionId: seeded.sessionId, agentId: 'primary' }) ?? '';
+    expect(actorId).not.toBe('');
+    expect(fileReadTracker.hasCurrentRead(targetFile, actorId, fs.statSync(targetFile))).toBe(false);
 
     let trackedBeforeEdit = false;
     const outcome = await replayDeniedApproval({
@@ -573,7 +574,7 @@ describe('N-CRON-APPROVAL-PARK-RESUME-CONTINUE ② ③ ④', () => {
         loadMessages: (sid) => state.messagesBySession.get(sid) ?? [],
         resolveWorkingDirectory: () => dir,
         executeTool: async () => {
-          trackedBeforeEdit = fileReadTracker.hasBeenRead(targetFile, { actorId });
+          trackedBeforeEdit = fileReadTracker.hasCurrentRead(targetFile, actorId, fs.statSync(targetFile));
           return { success: true, output: 'edited' };
         },
         runContinuationTurn: async () => ({

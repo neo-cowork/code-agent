@@ -329,8 +329,8 @@ describe('N-CRON-UNATTENDED-BASH-PARK-STUCK-REST3 rework regressions', () => {
   });
 
   it.each([
-    ['zh', '部分完成', '这次运行没有产出', '需要你批准的一步：刷新团队项目动态', '批准后补跑这一步'],
-    ['en', 'Partial report', 'this run produced nothing', 'Step that needs your approval: Refresh team project feed', 'Approve and re-run this step'],
+    ['zh', '部分完成', '这次运行没有产出', '需要你批准的一步：刷新团队项目动态', '批准并接着做'],
+    ['en', 'Partial report', 'this run produced nothing', 'Step that needs your approval: Refresh team project feed', 'Approve and continue'],
   ] as const)('renders partial-report timeout status without claiming no output and names the source in degrade feedback (%s)', async (language, partialBadge, forbiddenNoOutput, expectedReplayStep, replayBtnText) => {
     useAppStore.setState({ language });
     const stepDesc = language === 'zh' ? '刷新团队项目动态' : 'Refresh team project feed';

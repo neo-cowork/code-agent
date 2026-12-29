@@ -572,7 +572,9 @@ export class ApprovalFeishuRelay {
 
     this.patching.add(approvalId);
     try {
-      const continuation = (outcome === 'timeout' || outcome === 'draft_saved' || card.finalState !== null)
+      const hasContinuationTable = (outcome === 'timeout' || outcome === 'draft_saved' || card.finalState !== null)
+        && Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'cron_approval_continuations'").get());
+      const continuation = hasContinuationTable
         ? (await import('../../cron/cronApprovalContinuation')).getApprovalContinuation(db, approvalId)
         : null;
       const patch = resolveFeishuApprovalCardPatch({
@@ -602,7 +604,9 @@ export class ApprovalFeishuRelay {
       const active = channels.getActiveChannel(card.accountId);
       if (!hasFeishuCardApi(active) || (active.status && active.status !== 'connected')) return;
 
-      const result = await active.updateCard(card.messageId, patch.text, patch.buttons);
+      const result = patch.buttons?.length
+        ? await active.updateCard(card.messageId, patch.text, patch.buttons)
+        : await active.updateCard(card.messageId, patch.text);
       if (result.success) {
         markFeishuApprovalCardFinalState(db, approvalId, patch.stateKey);
         if (isFeishuApprovalCardFinalState(patch.stateKey)) {
