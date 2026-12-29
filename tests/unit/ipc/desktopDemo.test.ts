@@ -359,12 +359,14 @@ if (process.platform === 'darwin') {
     const missingRole = { event: 'AXValueChanged', node: {} };
     const unreadableSubrole = { event: 'AXValueChanged', node: { AXRole: 'AXGroup', failure: 'AXSubrole' } };
     const unrelatedTextArea = { event: 'AXValueChanged', node: { AXRole: 'AXTextArea', AXIdentifier: 'OtherControl', failure: 'AXSubrole' } };
+    const unrelatedSearchField = { event: 'AXValueChanged', node: { AXRole: 'AXTextField', AXSubrole: 'AXSearchField', AXIdentifier: 'OtherControl', failure: 'AXIdentifier' } };
     const startWithUnreadableSibling = { ...initial, selection: 'E2', unreadableChild: { failure: 'AXRole' } };
     const result = replay([
       startWithUnreadableSibling,
       { event: 'AXFocusedUIElementChanged', node: { AXRole: 'AXTextArea', AXIdentifier: 'XLIncellEditor', AXValue: '8' } },
       editE2,
       unrelatedTextArea,
+      unrelatedSearchField,
       unreadableRole,
       { ...unreadableSubrole, wait: 6 },
       missingRole,
