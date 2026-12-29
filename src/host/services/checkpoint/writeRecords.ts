@@ -7,6 +7,8 @@ export interface WriteRecord {
   at: number;
   /** Content the call left behind. Missing for binary files and for a call that has not returned. */
   digest: string | null;
+  /** What the call found, which is what the writer before it had left. Kept for text files. */
+  before: string | null;
 }
 
 // Rewind retains the first uncertain checkpoint per path. A later tool call
@@ -20,9 +22,9 @@ export function noteRepeatedTarget(db: Database.Database, id: string, messageId:
 
 /** Every recorded write of a session, oldest first, whichever run or chat turn made it. */
 export function recordedWrites(db: Database.Database, sessionId: string): WriteRecord[] {
-  return db.prepare(`SELECT file_path AS file, message_id AS call, created_at AS at, replace(post_write_digest,'sha256:','') AS digest
-      FROM file_checkpoints WHERE session_id=?
-    UNION ALL SELECT c.file_path, t.message_id, t.created_at, NULL
+  return db.prepare(`SELECT file_path AS file, message_id AS call, created_at AS at, replace(post_write_digest,'sha256:','') AS digest,
+      original_content AS before FROM file_checkpoints WHERE session_id=?
+    UNION ALL SELECT c.file_path, t.message_id, t.created_at, NULL, NULL
       FROM repeated_write_targets t JOIN file_checkpoints c ON c.id=t.checkpoint_id WHERE c.session_id=?
     ORDER BY at`).all(sessionId, sessionId) as WriteRecord[];
 }

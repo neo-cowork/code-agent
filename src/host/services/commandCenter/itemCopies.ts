@@ -87,18 +87,6 @@ export function holdContent(file: string, room: number): Buffer | undefined {
   }
 }
 
-/** Whether a file the run left no receipt for was rewritten since it began, by nobody else on record. */
-export function changedSince(root: string, name: string, since: number, saved: string | undefined, origin: FileOrigin, scope?: WorkspaceScope): boolean {
-  try {
-    if (statSync(path.resolve(root, name)).mtimeMs <= since) return false;
-    const file = inspect(root, name, scope);
-    return Boolean(file) && file?.digest !== saved && !origin(file?.real ?? '', file?.digest ?? '');
-  } catch (error) {
-    noteUnavailable('artifact', error);
-    return false;
-  }
-}
-
 // Keep folder relations inside a version, so a saved page still finds the styles and scripts saved with it.
 function copyTarget(folder: string, file: string, index: number, roots: string[]): string {
   const relatives = roots.map(root => path.relative(root, file));
@@ -111,23 +99,37 @@ function copyTarget(folder: string, file: string, index: number, roots: string[]
 /** `borrowed`: taken from an earlier delivery, because somebody else has written over the file. */
 type Content = { path: string; digest: string; bytes?: Buffer; borrowed?: boolean };
 type Asset = Partial<Content> & { path: string };
-type Sources = { origin: FileOrigin; delivered: readonly ItemVersion[] };
+/** Whose content each file holds, and the versions to fall back on, nearest first. */
+export type Sources = { origin: FileOrigin; delivered: readonly ItemVersion[] };
 
 /**
  * The content a version may keep for a file: what its writer put there. Where somebody else has written over
  * the file since, that is what the writer had left, or else what was last delivered. Never the other's draft.
+ * The author comes first: content equal to the last delivery can be somebody else undoing what the writer did.
  */
 function contentOf(root: string, name: string, { origin, delivered }: Sources, scope?: WorkspaceScope): Content | 'foreign' | undefined {
   const file = inspect(root, name, scope);
   if (!file) return undefined;
-  const saved = delivered.flatMap(version => version.files.flatMap(entry => [entry, ...entry.assets ?? []]))
-    .find(entry => entry.path === file.path && entry.digest);
-  if (saved?.digest === file.digest) return file;
   const from = origin(file.real, file.digest);
   if (!from) return file;
   if (from !== 'other') return { path: file.path, digest: hashOf(from), bytes: from };
+  const saved = delivered.flatMap(version => version.files.flatMap(entry => [entry, ...entry.assets ?? []]))
+    .find(entry => entry.path === file.path && entry.digest);
   if (!saved?.digest) return 'foreign';
+  if (saved.digest === file.digest) return { ...file, borrowed: true };
   return { path: file.path, digest: saved.digest, bytes: saved.copy ? readFileSync(saved.copy) : undefined, borrowed: true };
+}
+
+/** Whether the run gave a file it left no receipt for new content since it began. What somebody else wrote does not count. */
+export function changedSince(root: string, name: string, since: number, saved: string | undefined, sources: Sources, scope?: WorkspaceScope): boolean {
+  try {
+    if (statSync(path.resolve(root, name)).mtimeMs <= since) return false;
+    const file = contentOf(root, name, sources, scope);
+    return Boolean(file && file !== 'foreign' && !file.borrowed && file.digest !== saved);
+  } catch (error) {
+    noteUnavailable('artifact', error);
+    return false;
+  }
 }
 
 function pageRefs({ path: page, bytes }: Content) {
@@ -135,12 +137,12 @@ function pageRefs({ path: page, bytes }: Content) {
   return [...new Set(htmlAssetRefs(bytes.toString('utf8')).map(({ ref }) => path.resolve(path.dirname(page), ref)))];
 }
 
-/** Paths these results load right now, including one that is still missing and may be written later. */
-export function pageAssetPaths(root: string, names: string[], scope?: WorkspaceScope): string[] {
+/** Paths these results load, including one that is still missing and may be written later. */
+export function pageAssetPaths(root: string, names: string[], sources: Sources, scope?: WorkspaceScope): string[] {
   return names.flatMap(name => {
     try {
-      const file = inspect(root, name, scope);
-      return file ? pageRefs(file) : [];
+      const page = contentOf(root, name, sources, scope);
+      return page && page !== 'foreign' ? pageRefs(page) : [];
     } catch (error) {
       noteUnavailable('asset', error);
       return [];

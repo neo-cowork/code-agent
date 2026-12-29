@@ -11,8 +11,8 @@ import { getEventBus } from '../eventing/bus';
 import { canonicalizeWorkspacePath, isPathWithinRoot } from '../../runtime/workspaceScope';
 import { getProjectService } from '../project/projectService';
 import { resolveSessionWorkspaceScope } from '../sessionFork/workspace/resolveSessionWorkspaceScope';
-import { captureFiles, changedSince, currentArtifact, itemRoot, noteUnavailable, pageAssetPaths } from './itemCopies';
-import { fileOrigins, type FileOrigin, type OwnWrites } from './fileOrigins';
+import { captureFiles, changedSince, currentArtifact, itemRoot, noteUnavailable, pageAssetPaths, type Sources } from './itemCopies';
+import { fileOrigins, type OwnWrites } from './fileOrigins';
 import { joinExpected, openFormat, settleSlots, splitExpected } from './itemOutputSlots';
 import type { NormalizedToolArtifactMeta } from '../../../shared/contract/artifactBlob';
 import { resolveWrittenFileArtifactRole } from '../../../shared/contract/artifactRoleRegistry';
@@ -169,9 +169,7 @@ interface Delivery {
   source: ItemVersion['source'];
   files: string[];
   text?: string;
-  /** Whose content each file holds, and the versions to fall back on, nearest first. */
-  from: FileOrigin;
-  delivered: readonly ItemVersion[];
+  from: Sources;
   /** Only a chat turn has to differ from the version before it. */
   previous?: ItemVersion;
   authority?: Run['workspaceScope'];
@@ -179,7 +177,7 @@ interface Delivery {
 
 /** `foreign`: a file never delivered so far was written by somebody else. `same`: the writer changed nothing. */
 function deliver(s: Scope, row: Row, d: Delivery): 'saved' | 'missing' | 'foreign' | 'same' {
-  const result = captureFiles(s.workspace, row.id, d.files, { origin: d.from, delivered: d.delivered }, d.previous, d.authority);
+  const result = captureFiles(s.workspace, row.id, d.files, d.from, d.previous, d.authority);
   if (!result) return 'same';
   if (!result.files) {
     row.status = 'needsYou';
@@ -243,8 +241,9 @@ function intake(s: Scope, task: Run, terminal: boolean) {
   const prior = versions.find(version => version.files.length);
   const wrote = new Set(receipts.map(a => a.file));
   // Chat turns and other runs share the folder. The write records say whose content a file holds.
-  const from = fileOrigins(finished ? recordedWrites(db, sessionId) : [],
-    { mine: madeBy(task.own?.calls ?? []), since: start, held: task.own?.files }, current);
+  const from: Sources = { delivered: [...versions.filter(version => version.startedAt <= start), ...versions],
+    origin: fileOrigins(finished ? recordedWrites(db, sessionId) : [],
+      { mine: madeBy(task.own?.calls ?? []), since: start, held: task.own?.files }, current) };
   // The run's own receipts decide what it wrote. A shell command can rewrite a document without leaving one,
   // so a file of the item that changed while the run was open counts as well, unless somebody else wrote it.
   const rewritten = finished ? expected.filter(name => wrote.has(current(name) ?? '')
@@ -252,7 +251,7 @@ function intake(s: Scope, task: Run, terminal: boolean) {
   // Rewriting only what a delivered page loads still gives a new result. Only receipts prove that,
   // because another turn can write the same script while this run is open.
   const pages = !finished || !wrote.size ? [] : prior?.files.map(file => file.path).filter(page =>
-    pageAssetPaths(workspace, [page], task.workspaceScope).some(name => wrote.has(current(name) ?? ''))) ?? [];
+    pageAssetPaths(workspace, [page], from, task.workspaceScope).some(name => wrote.has(current(name) ?? ''))) ?? [];
   const asked = [...owed, ...outputs.filter(slot => !slot.file).map(slot => slot.format)];
   const touched = rewritten.length > 0 || actual.length > 0 || pages.length > 0
     || working.some(name => asked.some(format => formatMatchesFileExtension(format, name)));
@@ -323,7 +322,7 @@ function intake(s: Scope, task: Run, terminal: boolean) {
     const files = textOnly ? [] : [...new Set([...required, ...pages, ...actual])];
     const delivery: Delivery = { origin: task.id, startedAt: start, source: 'run', files, from,
       text: task.resultDisplayText ?? task.detail ?? task.summary ?? task.resultText,
-      delivered: [...versions.filter(version => version.startedAt <= start), ...versions], authority: task.workspaceScope };
+      authority: task.workspaceScope };
     // Everything in the folder that is new came from somebody else. The answer is all this run gave.
     if (deliver(s, next, delivery) === 'same') deliver(s, next, { ...delivery, files: [] });
   }
@@ -366,11 +365,12 @@ export function recordChatRevision(sessionId: string, runId: string, startedAt: 
     });
     // A run that is still going has drafts in the folder. They are not this turn's to deliver.
     const open = items.flatMap(item => item.runs).filter(run => !run.terminal);
-    const from = fileOrigins(records, { mine, since: Math.min(startedAt, ...open.map(run => run.started_at)), alone: !open.length }, current);
+    const origin = fileOrigins(records, { mine, since: Math.min(startedAt, ...open.map(run => run.started_at)), alone: !open.length }, current);
     const written = [...changed].flatMap(name => current(name) ?? []);
     for (const { row, names, owed, versions, files, runs } of items) {
       if (row.status === 'planned') continue;
       const previous = versions.find(version => version.files.length);
+      const from: Sources = { origin, delivered: versions };
       const busy = runs.some(run => !run.terminal);
       // The newest run owns the status. A turn can bring what that run left missing, and nothing else.
       const settled = !busy && (row.reason === 'missing' || runs.every(run => run.started_at < startedAt));
@@ -384,13 +384,12 @@ export function recordChatRevision(sessionId: string, runId: string, startedAt: 
       if (!settles && !slots.files.length) continue;
       const added = slots.files.filter(name => !files.has(name));
       for (const name of added) files.add(name);
-      if (!slots.files.length && ![...files, ...pageAssetPaths(s.workspace, [...files], reach)].some(name => changed.has(name))) continue;
+      if (!slots.files.length && ![...files, ...pageAssetPaths(s.workspace, [...files], from, reach)].some(name => changed.has(name))) continue;
       if (s.db.prepare('SELECT 1 FROM item_events WHERE item_id=? AND origin=?').get(row.id, runId)) continue;
       const expected = joinExpected([...names, ...added], slots.open);
       const next: Row = { ...row, expected, reason: undefined, missing: undefined, wait: null };
       s.db.transaction(() => {
-        const outcome = settles && deliver(s, next, { origin: runId, startedAt, source: 'chat', files: [...files], from,
-          delivered: versions, previous, authority: reach });
+        const outcome = settles && deliver(s, next, { origin: runId, startedAt, source: 'chat', files: [...files], from, previous, authority: reach });
         if (outcome === 'foreign') return;
         if (outcome === 'same') {
           // Same content needs no new version. It only settles the item when a missing file is back.

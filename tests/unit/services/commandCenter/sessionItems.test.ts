@@ -1663,19 +1663,87 @@ it.each([true, false])('a run that writes the file itself adds exactly one versi
   expect(fileVersions()).toEqual([['run', 'two'], ['run', 'one']]);
 });
 
-it.each([true, false])('a run keeps what it wrote when a failing chat turn writes over it before the run settles (declared: %s)', async declared => {
+it.each([
+  [true, 'failed foreground draft'], [false, 'failed foreground draft'],
+  // Undoing the run by hand brings back exactly what the version before holds. It is still not the run's result.
+  [true, 'one'], [false, 'one'],
+])('a run keeps what it wrote when a failing chat turn writes over it before the run settles (declared: %s, chat wrote: %s)', async (declared, draft) => {
   await deliver('one');
   const run = await openRun('two', declared);
   await runWrite(run, 'two');
   await desktopTurn(async emit => {
-    await recordWrite('chat-edit', 'failed foreground draft');
+    await recordWrite('chat-edit', draft);
     await emit(toolEnd('chat-edit'));
     await settle(run);
     await emit(failTurn);
   });
+  expect(list()).toHaveLength(1);
   expect(first().status).toBe('delivered');
   expect(fileVersions()).toEqual([['run', 'two'], ['run', 'one']]);
   expect(first().versions).toHaveLength(2);
+});
+
+it.each(['one', 'failed foreground draft'])('a run whose settlement was missed keeps what it wrote after a chat turn wrote: %s', async draft => {
+  await deliver('one');
+  const run = await openRun('two', false);
+  await runWrite(run, 'two');
+  await recordWrite('chat-edit', draft);
+  harness.owner = 'signed-out';
+  await settle(run);
+  harness.owner = 'owner';
+  expect(first().status).toBe('delivered');
+  expect(fileVersions()).toEqual([['run', 'two'], ['run', 'one']]);
+});
+
+it.each(['one', 'failed foreground draft'])('a run keeps what its own command wrote after a chat turn wrote: %s', async draft => {
+  await deliver('one');
+  const run = await openRun('two', false);
+  observe(sessionId, { type: 'tool_call_start', data: { id: 'shell', name: 'Bash', arguments: { command: 'sort -o brief.md brief.md' } } } as AgentEvent, run.id);
+  await recordWrite('shell', 'from a command');
+  await recordWrite('chat-edit', draft);
+  await settle(run);
+  expect(first().status).toBe('delivered');
+  expect(fileVersions()).toEqual([['run', 'from a command'], ['run', 'one']]);
+});
+
+it.each(['its own tool', 'a command'])('a run that wrote twice keeps the second content when a chat turn brings back the first: %s', async second => {
+  await deliver('one');
+  const run = await openRun('two', false);
+  await runWrite(run, 'two');
+  if (second === 'a command') {
+    observe(sessionId, { type: 'tool_call_start', data: { id: 'shell', name: 'Bash', arguments: { command: 'sort -o brief.md brief.md' } } } as AgentEvent, run.id);
+    await recordWrite('shell', 'three');
+  } else await runWrite(run, 'three');
+  await recordWrite('chat-edit', 'two');
+  await settle(run);
+  expect(first().status).toBe('delivered');
+  expect(fileVersions()).toEqual([['run', 'three'], ['run', 'one']]);
+});
+
+it.each(['two', 'one'])('records a successful chat revision that a run still going wrote over with: %s', async content => {
+  await deliver('one');
+  const run = await openRun('two', false);
+  await desktopTurn(async emit => {
+    await recordWrite('chat-edit', 'shorter');
+    await emit(toolEnd('chat-edit'));
+    await runWrite(run, content);
+  });
+  expect(first().status).toBe('working');
+  expect(fileVersions()).toEqual([['chat', 'shorter'], ['run', 'one']]);
+  await settle(run);
+  expect(first().status).toBe('delivered');
+  // The turn started after the run, so it stays the newest version whichever ends first.
+  expect(fileVersions()).toEqual([['chat', 'shorter'], ['run', content], ['run', 'one']]);
+});
+
+it.each([true, false])('a run that wrote nothing adds no file version when a chat turn edits the file and undoes it (declared: %s)', async declared => {
+  await deliver('one');
+  const run = await openRun('two', declared);
+  await recordWrite('chat-edit', 'chat draft');
+  await recordWrite('chat-undo', 'one');
+  await settle(run);
+  expect(first()).toMatchObject({ status: 'delivered', reason: null });
+  expect(fileVersions()).toEqual([['run', 'one']]);
 });
 
 it('a run keeps the page script it wrote when a chat turn writes over it before the run settles', async () => {
@@ -1687,6 +1755,35 @@ it('a run keeps the page script it wrote when a chat turn writes over it before 
   await recordWrite('chat-edit', pageScript('Unfinished draft'), script());
   await settle(run);
   expect(await shown(0, 1)).toEqual(['Second draft', 'First draft']);
+});
+
+it.each([
+  ['puts the script back as it was', () => recordWrite('chat-edit', pageScript('First draft'), script())],
+  ['leaves a page that no longer loads the script', () => recordWrite('chat-edit', '<html><body>Unfinished</body></html>', page())],
+])('a run keeps the page script it wrote when a chat turn %s', async (_name, chat) => {
+  await runPage('First draft', { declared: false, html: pageHtml, artifacts: true });
+  const run = await spawn('second', 'site', false);
+  await vi.waitFor(() => expect(Date.now()).toBeGreaterThan(run.createdAt + 1));
+  await recordWrite('own', pageScript('Second draft'), script());
+  receipt(run);
+  await chat();
+  await settle(run);
+  expect(first().versions).toHaveLength(2);
+  expect(await shown(0, 1)).toEqual(['Second draft', 'First draft']);
+});
+
+it('records a chat revision of a page script while the page itself is the unfinished draft of a run', async () => {
+  await runPage('First draft', { declared: false, html: pageHtml, artifacts: true });
+  const run = await spawn('second', 'site', false);
+  await vi.waitFor(() => expect(Date.now()).toBeGreaterThan(run.createdAt + 1));
+  await recordWrite('own', '<html><body>Unfinished</body></html>', page());
+  receipt(run, 'Write', true, page());
+  await desktopTurn(async emit => {
+    await recordWrite('chat-edit', pageScript('Chat draft'), script());
+    await emit(toolEnd('chat-edit'));
+  });
+  expect(first().versions.map(version => version.source)).toEqual(['chat', 'run']);
+  expect(await shown(0, 1)).toEqual(['Chat draft', 'First draft']);
 });
 
 it('a run delivers its own file next to the last delivery of a file a chat turn left unfinished', async () => {

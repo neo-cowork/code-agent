@@ -28,6 +28,15 @@ interface Writer {
   alone?: boolean;
 }
 
+const digestOf = (content: Buffer | string) => createHash('sha256').update(content).digest('hex');
+
+/** What a write left in a file that has been written since. The next record found it there, and the digest proves it. */
+function recovered(touching: readonly WriteRecord[], write: WriteRecord | undefined): Buffer | undefined {
+  if (!write?.digest) return undefined;
+  const found = touching.flatMap(record => record.before ?? []).find(content => digestOf(content) === write.digest);
+  return found === undefined ? undefined : Buffer.from(found);
+}
+
 function changedAfter(file: string, since: number): boolean {
   try {
     // Copying can keep an old modification time. The change time cannot be set.
@@ -47,19 +56,20 @@ export function fileOrigins(records: readonly WriteRecord[], writer: Writer, loc
   const places = new Map([...records.map(record => record.file), ...held.map(file => file.path)].map(name => [name, locate(name)]));
   return (file, digest) => {
     const touching = records.filter(record => places.get(record.file) === file);
-    const own = touching.filter(mine);
+    // Only the last write of each side counts: a file can be put back to what an earlier one had left.
+    const own = touching.findLast(mine);
     // A call recorded before `since` can still finish after it. Its digest gives it away.
     const others = touching.filter(record => !mine(record) && (record.at >= since || record.digest === digest));
     const last = others.at(-1);
     const kept = held.findLast(entry => places.get(entry.path) === file);
-    if (!last || !changedAfter(file, since) || own.some(record => record.digest === digest)
-      || (kept?.bytes && createHash('sha256').update(kept.bytes).digest('hex') === digest)) return undefined;
+    const left = recovered(touching, own) ?? kept?.bytes;
+    if (!last || !changedAfter(file, since) || own?.digest === digest || (left && digestOf(left) === digest)) return undefined;
     if (!others.some(record => record.digest === digest)) {
       // No digest settles it, so the order of the writes does.
       if (alone) return undefined;
-      const proven = Math.max(own.at(-1)?.at ?? 0, kept?.bytes ? kept.at - 1 : kept?.at ?? 0);
+      const proven = Math.max(own?.at ?? 0, kept?.bytes ? kept.at - 1 : kept?.at ?? 0);
       if (proven >= last.at) return undefined;
     }
-    return kept?.bytes ?? 'other';
+    return left ?? 'other';
   };
 }
