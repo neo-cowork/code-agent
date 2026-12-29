@@ -347,3 +347,129 @@ S2 suite
 - 真实运行 W2 ZH/EN pending. Repository search found no tracked driver, recipes or weekly report fixture. XIAOMI_API_KEY presence check returned absent. No resolved model, simulated peer, calls, approvals, question submissions, Web receipts, screenshots or UI naming observations. No substituted data or provider. Item 5 and rendered chat in item 4 remain unchecked.
 
 Evidence classes for this recheck are static-contract, hermetic-protocol and fault-injection.
+
+## Rework r1 (2026-12-29)
+
+Tested PR 5498 tip e2805f9701b68dd6e48c44f395ae00e1acfe1340 on Linux x64, Node v24.22.3, Vitest 5.1.2. Fetched origin/main 08da4f214e87a4f11c653dff66c24c69e8a043c5 is already an ancestor. This update appends evidence only. Original acceptance quotes, C/T/P aliases and self-checks above still apply. Numbered excerpts below refer to run-local files in /tmp/voice5498.
+
+### Acceptance self-check
+
+- [x] 03a598315264d9e5 [①] S3, C106–110,343–350,866–911 and T215–280. beginVoiceDispatch → dispatchVoiceIntent with four occupied external slots and explicit Queue. Expected and observed one acquisition for the queued ID and one launch with that ID, session-1 and “Write the weekly report”. The callback consumes the drained slot directly.
+- [x] fccd50b296a3044e [②] S3 and R3 red:14–20 vs G3 green:5–10 below. T259–280, job-0 cancelled (ZH) or completed (EN). Both restored cases went queued/0 → running/1 with 4 → 3 → 4 occupied. Repeated settlement left job-1/2/3 and one voice run. The mutant missed both starts after the three-holder assertions.
+- [x] c2ea6d5e28bc5449 [③] S3 coordinator rows below, T295–370,441–529,601 onward. Decline, targeted cancellation and forced disposal prevented launch as expected. One opening admitted one waiter, failed setup returned capacity, local completion and recovery continued once.
+- [x] e24937bae1e1c8c9 [④] S3 boundary cases, T247–292,372–391. Feeding “已通过 18 项，还剩 6 项。” on the same task followed by two completion events produced one attributed narration and one projection with that text. Hangup while queued retained one launch, one projection, one notification, no narration and zero remaining observers/listeners.
+- [ ] G1 [④] rendered report during that call remains unobserved. Separate S3 renderer checks in tests/renderer/components/turnCard.voiceDispatch.test.tsx:97–125,235–279 exercise the fixture conclusion “已创建 test3.txt。” outside the card and settlement matching by workItemId. These cases have no live connection to T.
+- [ ] G2 070d7d187c75ecd1 [⑤] W3-ZH and W3-EN unrun. Web attempts 0/2, no elapsed time or delivery rate. Only the coordinator start metric is available. With the same 1 s wait after job-0 release, R3 observed 0/2 once-only starts and G3 observed 2/2. The failed controls never reached the report assertions.
+- [x] 6. R3/G3 below. Copied C to /tmp/voice5498/backup, removed only C109, restored by copy and verified with cmp.
+
+## 反向变异
+
+R3 and G3 ran `npx vitest run --maxWorkers=2 tests/unit/voiceMultiSlotCoordinator.test.ts -t "external session release starts queued voice work once"`. Expected failures only in R3. Each filter excluded 27 cases.
+
+```text
+red
+14: FAIL  tests/unit/voiceMultiSlotCoordinator.test.ts > voice multi-slot coordinator > external session release starts queued voice work once (cancelled)
+15: FAIL  tests/unit/voiceMultiSlotCoordinator.test.ts > voice multi-slot coordinator > external session release starts queued voice work once (completed)
+16:AssertionError: expected "vi.fn()" to be called once, but got 0 times
+17: ❯ tests/unit/voiceMultiSlotCoordinator.test.ts:268:66
+18:    266|       expect(pool.runningCount()).toBe(3);
+19:    267|       expect(holders[0].running()).toEqual([]);
+20:    268|       await vi.waitFor(() => expect(runtime.startBackgroundTask).toHav…
+28: Test Files  1 failed (1)
+29:      Tests  2 failed | 27 skipped (29)
+33:exit=1
+green
+2: RUN  v5.1.2 /workspace/code-agent
+5: Test Files  1 passed (1)
+6:      Tests  2 passed | 27 skipped (29)
+7:   Start at  18:13:26
+8:   Duration  2.81s (import 47%, transform 43%, tests 9%, setup 1%)
+10:exit=0
+```
+
+### Passed public checks
+
+S3 passed 572 tests in 40 files, 0 failed, 0 skipped. Renderer test warning at suite:58008 about MessageContextFrame updates outside act(...). B3 emitted a chunk size warning. Evidence classes are static-contract, hermetic-protocol and fault-injection. L3 ran npm run typecheck, the scoped ESLint, both ratchets and receipt path command above. B3 ran npm run build:renderer. Initial npm ci --replace-registry-host=always failed at bootstrap:10,17 in onnxruntime-node with `npm error Error: getaddrinfo EAI_AGAIN api.nuget.org`. Recovered using the cloud install with --ignore-scripts and npm run rebuild-native:system. S3 ran the command at line 117 with tests/renderer/components/turnCard.voiceDispatch.test.tsx added before --reporter=verbose.
+
+```text
+type
+2:> code-agent@0.35.0 typecheck
+3:> node node_modules/typescript7/bin/tsc --noEmit
+5:exit=0
+static
+1:eslint=0
+2:[host-chinese-error-ratchet] 扫描 602 个 host 源文件
+3:[host-chinese-error-ratchet] 中文 error 字面量 current=138 baseline=146
+4:[host-chinese-error-ratchet] 同步通道桥出站 send 调用 5 个，内联中文 current=0 baseline=0
+5:[host-chinese-error-ratchet] ✓ 低于基线 8 个；由队列基线单统一处理，单卡未删中文 error 文案时不要改动基线
+6:host=0
+7:[attention-budget-ratchet] 扫描 22 个命中文件、114 个 injectSystemMessage/injectAdvisoryTailMessage 调用
+8:[attention-budget-ratchet] 本地无守卫静态注入总量 current=86 baseline=86
+9:[attention-budget-ratchet] 实时语音条件路径 current=103 baseline=103 tolerance=±10%
+10:[attention-budget-ratchet] ✓ 注入点计数、无守卫静态总量与语音固定开销均未超基线
+11:attention=0
+12:docs/eval/prompt-receipts/b723dc476b23baf5f0a3562d3795bcfd64db2208dfd0308e98711ba003d81623.json
+13:receipt=0
+build
+361:✓ built in 18.40s
+367:exit=0
+suite
+250: ✓ tests/unit/voiceMultiSlotCoordinator.test.ts > voice multi-slot coordinator > starts two different lanes in parallel 55ms
+251: ✓ tests/unit/voiceMultiSlotCoordinator.test.ts > voice multi-slot coordinator > external session release starts queued voice work once (cancelled) 1081ms
+252: ✓ tests/unit/voiceMultiSlotCoordinator.test.ts > voice multi-slot coordinator > external session release starts queued voice work once (completed) 119ms
+253: ✓ tests/unit/voiceMultiSlotCoordinator.test.ts > voice multi-slot coordinator > reuses the reservation after manager setup fails 56ms
+254: ✓ tests/unit/voiceMultiSlotCoordinator.test.ts > voice multi-slot coordinator > ignores a late Queue answer after the original binding was disposed 6ms
+255: ✓ tests/unit/voiceMultiSlotCoordinator.test.ts > voice multi-slot coordinator > drops a replaced binding during manager setup 3ms
+256: ✓ tests/unit/voiceMultiSlotCoordinator.test.ts > voice multi-slot coordinator > never launches a targeted queued cancellation on external release 7ms
+257: ✓ tests/unit/voiceMultiSlotCoordinator.test.ts > voice multi-slot coordinator > reserves one opening for only the first of two waiters 71ms
+258: ✓ tests/unit/voiceMultiSlotCoordinator.test.ts > voice multi-slot coordinator > drops a replaced binding during payload setup 339ms
+259: ✓ tests/unit/voiceMultiSlotCoordinator.test.ts > voice multi-slot coordinator > keeps ordinary queued work after hangup and notifies once without speech 113ms
+260: ✓ tests/unit/voiceMultiSlotCoordinator.test.ts > voice multi-slot coordinator > offers Queue and Don't create in that order when other sessions hold all slots 3ms
+261: ✓ tests/unit/voiceMultiSlotCoordinator.test.ts > voice multi-slot coordinator > keeps Don't create last with 1 running tasks and at most two replacements 7ms
+262: ✓ tests/unit/voiceMultiSlotCoordinator.test.ts > voice multi-slot coordinator > keeps Don't create last with 3 running tasks and at most two replacements 9ms
+263: ✓ tests/unit/voiceMultiSlotCoordinator.test.ts > voice multi-slot coordinator > creates and stops nothing after overflow answer 暂不创建 with 0 running tasks 6ms
+264: ✓ tests/unit/voiceMultiSlotCoordinator.test.ts > voice multi-slot coordinator > creates and stops nothing after overflow answer 暂不创建 with 1 running tasks 2ms
+265: ✓ tests/unit/voiceMultiSlotCoordinator.test.ts > voice multi-slot coordinator > creates and stops nothing after overflow answer timeout with 0 running tasks 6ms
+266: ✓ tests/unit/voiceMultiSlotCoordinator.test.ts > voice multi-slot coordinator > queues only after the Queue answer and starts when a slot frees 125ms
+267: ✓ tests/unit/voiceMultiSlotCoordinator.test.ts > voice multi-slot coordinator > queues after the English Queue answer when the UI language is English 61ms
+268: ✓ tests/unit/voiceMultiSlotCoordinator.test.ts > voice multi-slot coordinator > waits for the selected replacement to stop before starting the new task 122ms
+269: ✓ tests/unit/voiceMultiSlotCoordinator.test.ts > voice multi-slot coordinator > serializes the same lane until the first task settles 56ms
+270: ✓ tests/unit/voiceMultiSlotCoordinator.test.ts > voice multi-slot coordinator > settles a browser handoff and admits the queued voice task in the same lane 52ms
+271: ✓ tests/unit/voiceMultiSlotCoordinator.test.ts > voice multi-slot coordinator > clears the run approval hold and sends a browser needs-input notice after hangup 52ms
+272: ✓ tests/unit/voiceMultiSlotCoordinator.test.ts > voice multi-slot coordinator > fails loudly and starts the same-lane successor when a voice run stops reporting terminal events 12ms
+273: ✓ tests/unit/voiceMultiSlotCoordinator.test.ts > voice multi-slot coordinator > reuses a duplicate submission key 1ms
+274: ✓ tests/unit/voiceMultiSlotCoordinator.test.ts > voice multi-slot coordinator > a failed voice task stays retryable under the same submission key 1ms
+275: ✓ tests/unit/voiceMultiSlotCoordinator.test.ts > voice multi-slot coordinator > cancels one task by short name without touching its sibling 6ms
+276: ✓ tests/unit/voiceMultiSlotCoordinator.test.ts > voice multi-slot coordinator > asks a voice-rendered question when the target is ambiguous 2ms
+277: ✓ tests/unit/voiceMultiSlotCoordinator.test.ts > voice multi-slot coordinator > deduplicates terminal events per task and prefixes each result with its short name 57ms
+278: ✓ tests/unit/voiceMultiSlotCoordinator.test.ts > voice multi-slot coordinator > keeps concurrent tool result ledgers isolated by background task id 57ms
+58008:An update to MessageContextFrame inside a test was not wrapped in act(...).
+58019: ✓ tests/renderer/components/turnCard.voiceDispatch.test.tsx > 语音派活任务卡（W6-5） > 折成一张卡：卡头有标题、无任何状态徽章，过程默认不在文档里，点卡头展开后出现；结论始终留在卡外 179ms
+58020: ✓ tests/renderer/components/turnCard.voiceDispatch.test.tsx > 语音派活任务卡（W6-5） > speaker 存在 → 卡头显示该专家显示名 18ms
+58021: ✓ tests/renderer/components/turnCard.voiceDispatch.test.tsx > 语音派活任务卡（W6-5） > speaker 是内置专家：英文界面卡头显示拼音名，中文不变 123ms
+58022: ✓ tests/renderer/components/turnCard.voiceDispatch.test.tsx > 语音派活任务卡（W6-5） > 卡头与正文同一左缘基线（R4b）：负 margin 抵消 Button 内边距，且不许再有 px-* 覆盖类 27ms
+58023: ✓ tests/renderer/components/turnCard.voiceDispatch.test.tsx > 语音派活任务卡（W6-5） > speaker 不存在 → 卡头一个人名都不出现（不编默认署名） 16ms
+58024: ✓ tests/renderer/components/turnCard.voiceDispatch.test.tsx > 语音派活任务卡（W6-5） > 失败的轮（真实 projectTurns：失败留痕按 workItemId 对回任务卡）→ 留痕进轮，但卡头照样不显示任何状态徽章（R4a） 32ms
+58025: ✓ tests/renderer/components/turnCard.voiceDispatch.test.tsx > 语音派活任务卡（W6-5） > 没有 host 结局印章的轮：卡头同样没有状态徽章，标题照在 20ms
+58026: ✓ tests/renderer/components/turnCard.voiceDispatch.test.tsx > 语音派活任务卡（W6-5） > 无印章的完整一轮：不显示徽章，结论正文照旧留在卡外 18ms
+58027: ✓ tests/renderer/components/turnCard.voiceDispatch.test.tsx > 语音派活任务卡（W6-5） > 印章是 unverified：同样不显示徽章，一个「已结束 · 待核验」都没有 16ms
+58028: ✓ tests/renderer/components/turnCard.voiceDispatch.test.tsx > 语音派活任务卡（W6-5） > 真实 projectTurns：结局印章按 workItemId 对回任务卡，且自己不占一条气泡 41ms
+58029: ✓ tests/renderer/components/turnCard.voiceDispatch.test.tsx > 语音派活任务卡（W6-5） > 普通（非语音）turn 完全不受影响：无任务卡卡头，节点照常铺开 12ms
+58174: ✓ tests/unit/voiceWorkEvidenceGate.test.ts > 接线：task_completed 之后真的去查了证据 > 证据读不出来时 fail-closed 落 unverified，不是默认放行 3ms
+58175: ✓ tests/unit/voiceWorkEvidenceGate.test.ts > 接线：task_completed 之后真的去查了证据 > 挂断之后才落地的活：通知走待核验口径，一个「完成」字都没有 5ms
+58742: ✓ tests/unit/services/commandCenter/crossSessionCapacity.test.ts > starts an unrelated queued session once when the shared pool frees up 4ms
+58744: Test Files  40 passed (40)
+58745:      Tests  572 passed (572)
+58747:   Duration  138.85s (import 44%, transform 33%, tests 22%)
+58753:exit=0
+```
+
+## 真实运行
+
+W3-ZH and W3-EN stopped at prerequisite inspection before server startup. The mini driver neo-realrun.mjs, realrun fixture README and 项目周报.md, realrun-dev-model and mq-focus.py were absent at the supplied locations. No tracked mini recipes or driver were found. XIAOMI_API_KEY presence was false. The requested Xiaomi subscription model could not be resolved. No substitute fixture, executor or provider used.
+
+No simulated upstream peer, external voice traffic, holder jobs, questions, approvals or calls. No frames, logs of dispatch, DB records, summary.md, screenshots or rendered report exist for these runs. The 18/24, six remaining, testing completion and rollback guidance checks remain open in both languages. UI naming defects were not assessed.
+
+### Pending checks and assumptions
+
+P3 ran the specified repository-root resolveAnswerSideRoot probe once. Raw stdout line 1 was `MISSING`. NOT_RUN gates:fast / private-inputs / mini. Full gate on delivered HEAD, mini focus wrapper and CI pending. S3 ran the public paths directly. No renderer or interaction changes requiring Playwright, no native replay. No model-visible edit, prompt evaluation or receipt change. G1/G2 require the prescribed environment, so this round leaves runtime and tests intact.
