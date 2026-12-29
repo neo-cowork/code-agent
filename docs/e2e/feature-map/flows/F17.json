@@ -1,0 +1,19 @@
+{
+  "id": "F17",
+  "title": "界面语言中英切换",
+  "index": {
+    "prompt": "界面语言中英切换",
+    "surface": "web",
+    "automation": "tests/e2e/settings-ia-folding.spec.ts（只覆盖设置布局）",
+    "evidence": "hermetic-protocol"
+  },
+  "card": {
+    "preconditions": "surface web。",
+    "steps": "1. 设置里找到「界面语言」，选 English。2. 看主界面和输入框占位。3. 切回简体中文。",
+    "selectors": "设置项标题「界面语言」见 `src/renderer/i18n/zh.ts`（`language.title`）；`testid:chat-welcome-title` @ `src/renderer/components/features/chat/NewSessionWelcome.tsx`；`testid:sidebar-new-task` @ `src/renderer/components/features/sidebar/SidebarNewTaskRow.tsx`。",
+    "expectedUi": "切换即时生效、不用重启；英文下无残留中文，中文下无残留英文内部状态词。",
+    "observable": "`GET /api/settings` 返回 `ui.language` 为 `en` / `zh`；重启后保持。",
+    "failureLooksLike": "切了一半（侧栏还是中文）；重启后回到旧语言；审批卡按钮仍是另一种语言。",
+    "proof": "审批卡 spec 用 `PUT /api/settings` 切语言（hermetic）；全界面扫描尚无。Web 构建把「界面语言」选项禁用了（`AppearanceSettings.tsx` 的 `disabled={isWebMode()}`，网页版点不了）：核心跑批脚本核对设置页「界面语言」区块在场后，用按钮背后同一入口 `PUT /api/settings` 切换再整页断言（N-E2E-CORE-FLOWS-SUITE-PATHS-REST）。"
+  }
+}
