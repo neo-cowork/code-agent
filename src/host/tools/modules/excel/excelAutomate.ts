@@ -61,12 +61,26 @@ interface FormulaErrorRow {
   formula: string;
 }
 
+interface FormulaValueRow {
+  sheet: string;
+  cell: string;
+  formula: string;
+  value: unknown;
+}
+
 interface FormulaValidateResult {
   total_formulas?: number;
   total_errors?: number;
   status?: string;
   error_summary?: FormulaErrorRow[];
+  recalc_requested?: boolean;
+  recalculated?: boolean;
+  recalc_skipped_reason?: string | null;
+  formula_values?: FormulaValueRow[];
+  omitted_formula_values?: number;
 }
+
+const MAX_DISPLAYED_FORMULA_VALUES = 50;
 
 const allowAllChild: CanUseToolFn = async () => ({ allow: true });
 
@@ -409,10 +423,42 @@ export async function executeExcelAutomate(
       }
 
       const errors = result.error_summary || [];
+      const recalcRequested = Boolean(args.recalc) || result.recalc_requested === true;
+      const recalcNotRun = recalcRequested && (result.recalculated !== true || result.status === 'not_recalculated');
+      const hasErrors = errors.length > 0 || (result.total_errors ?? 0) > 0 || (result.status !== 'clean' && !recalcNotRun);
+
       let output = `📊 公式验证完成\n\n`;
       output += `公式总数: ${result.total_formulas}\n`;
       output += `错误数量: ${result.total_errors}\n`;
-      output += `状态: ${result.status === 'clean' ? '✅ 无错误' : '⚠️ 发现错误'}\n`;
+      if (hasErrors) {
+        output += `状态: ⚠️ 发现错误\n`;
+      } else if (recalcNotRun) {
+        output += `状态: ⚠️ 未重算（未执行公式重算，未确认计算结果）\n`;
+      } else {
+        output += `状态: ✅ 无错误\n`;
+      }
+
+      if (recalcNotRun) {
+        const reason = result.recalc_skipped_reason
+          || 'No recalculation was performed (LibreOffice unavailable or recalculation failed).';
+        output += `重算说明: ${reason}\n`;
+      }
+
+      const allValues = Array.isArray(result.formula_values) ? result.formula_values : [];
+      if (allValues.length > 0) {
+        const shownValues = allValues.slice(0, MAX_DISPLAYED_FORMULA_VALUES);
+        const omittedCount = (result.omitted_formula_values ?? 0) + Math.max(0, allValues.length - shownValues.length);
+        output += `\n公式计算值:\n`;
+        for (const item of shownValues) {
+          const displayVal = item.value === null || item.value === undefined
+            ? '(not calculated yet)'
+            : String(item.value);
+          output += `  - ${item.sheet}!${item.cell}: ${displayVal} (${item.formula})\n`;
+        }
+        if (omittedCount > 0) {
+          output += `  ... (${omittedCount} more omitted)\n`;
+        }
+      }
 
       if (errors.length > 0) {
         output += `\n错误详情:\n`;

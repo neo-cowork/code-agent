@@ -319,4 +319,50 @@ describe('excelGenerateModule (native)', () => {
       expect(stages).toContain('completing');
     });
   });
+
+  describe('real row and column ranges', () => {
+    it('returns sheet name, header row, data row range, and per-column A1 ranges for 12 orders', async () => {
+      const orders = Array.from({ length: 12 }, (_, idx) => ({
+        订单号: `ORD-${idx + 1}`,
+        区域: idx % 2 === 0 ? '华东' : '华北',
+        销售额: (idx + 1) * 1000,
+      }));
+      const result = await run({
+        title: '季度销售明细',
+        sheet_name: '订单明细',
+        data: orders,
+      });
+      expect(result.ok).toBe(true);
+      if (!result.ok) return;
+
+      expect(result.output).toContain('工作表: 订单明细');
+      expect(result.output).toContain('表头第 3 行');
+      expect(result.output).toContain('数据第 4–15 行');
+      expect(result.output).toContain('A (订单号): A4:A15');
+      expect(result.output).toContain('B (区域): B4:B15');
+      expect(result.output).toContain('C (销售额): C4:C15');
+
+      const meta = result.meta as Record<string, unknown>;
+      expect(meta.sheetName).toBe('订单明细');
+      expect(meta.headerRow).toBe(3);
+      expect(meta.firstDataRow).toBe(4);
+      expect(meta.lastDataRow).toBe(15);
+      expect(meta.columns).toEqual([
+        { letter: 'A', header: '订单号', range: 'A4:A15' },
+        { letter: 'B', header: '区域', range: 'B4:B15' },
+        { letter: 'C', header: '销售额', range: 'C4:C15' },
+      ]);
+    });
+
+    it('handles multi-letter column names beyond Z (column 27 = AA)', async () => {
+      const wideRow: Record<string, number> = {};
+      for (let i = 1; i <= 27; i += 1) wideRow[`C${i}`] = i;
+      const result = await run({ title: 'Wide', data: [wideRow, wideRow] });
+      expect(result.ok).toBe(true);
+      if (!result.ok) return;
+      const cols = (result.meta as { columns: Array<{ letter: string; range: string }> }).columns;
+      expect(cols[25]).toMatchObject({ letter: 'Z', range: 'Z4:Z5' });
+      expect(cols[26]).toMatchObject({ letter: 'AA', range: 'AA4:AA5' });
+    });
+  });
 });

@@ -42,6 +42,17 @@ function stripInlineMarkdown(text: string): string {
     .replace(/`([^`]+)`/g, '$1');
 }
 
+function columnIndexToLetter(index: number): string {
+  let n = index;
+  let letter = '';
+  while (n > 0) {
+    const rem = (n - 1) % 26;
+    letter = String.fromCharCode(65 + rem) + letter;
+    n = Math.floor((n - 1) / 26);
+  }
+  return letter;
+}
+
 interface ThemeConfig {
   headerBgColor: string;
   headerFontColor: string;
@@ -275,8 +286,13 @@ export async function executeExcelGenerate(
 
     worksheet.addRow([]);
 
-    worksheet.addRow(headers.map(stripInlineMarkdown));
-    const headerRow = worksheet.getRow(3);
+    const cleanHeaders = headers.map(stripInlineMarkdown);
+    const addedHeaderRow = worksheet.addRow(cleanHeaders);
+    const headerRowNumber =
+      typeof addedHeaderRow.number === 'number' && addedHeaderRow.number > 0
+        ? addedHeaderRow.number
+        : 3;
+    const headerRow = worksheet.getRow(headerRowNumber);
     headerRow.font = {
       bold: true,
       color: { argb: themeConfig.headerFontColor },
@@ -294,12 +310,20 @@ export async function executeExcelGenerate(
       column.width = Math.max(header.length * 2, 15);
     });
 
+    let firstDataRow: number | undefined;
+    let lastDataRow: number | undefined;
     tableData.forEach((row, rowIdx) => {
       const values = headers.map((h) => {
         const value = row[h];
         return typeof value === 'string' ? stripInlineMarkdown(value) : value;
       });
       const excelRow = worksheet.addRow(values);
+      const writtenRowNumber =
+        typeof excelRow.number === 'number' && excelRow.number > 0
+          ? excelRow.number
+          : headerRowNumber + 1 + rowIdx;
+      if (firstDataRow === undefined) firstDataRow = writtenRowNumber;
+      lastDataRow = writtenRowNumber;
 
       excelRow.fill = {
         type: 'pattern',
@@ -325,6 +349,17 @@ export async function executeExcelGenerate(
           }
         });
       }
+    });
+
+    const dataStartRow = firstDataRow ?? headerRowNumber + 1;
+    const dataEndRow = lastDataRow ?? dataStartRow + tableData.length - 1;
+    const columnRanges = cleanHeaders.map((header, idx) => {
+      const letter = columnIndexToLetter(idx + 1);
+      return {
+        letter,
+        header,
+        range: `${letter}${dataStartRow}:${letter}${dataEndRow}`,
+      };
     });
 
     const lastRow = worksheet.rowCount;
@@ -363,14 +398,20 @@ export async function executeExcelGenerate(
       cols: headers.length,
     });
 
+    const columnRangeLine = columnRanges
+      .map((col) => `${col.letter} (${col.header}): ${col.range}`)
+      .join(' | ');
+
     return {
       ok: true,
       output: `✅ Excel 表格已生成！
 
 📄 文件路径: ${finalPath}
+📑 工作表: ${sheet_name}
 🎨 主题风格: ${theme}
-📊 数据行数: ${tableData.length}
+📊 数据行数: ${tableData.length}（表头第 ${headerRowNumber} 行，数据第 ${dataStartRow}–${dataEndRow} 行）
 📋 列数: ${headers.length}
+📐 列范围: ${columnRangeLine}
 📦 文件大小: ${formatFileSize(stats.size)}
 
 点击上方文件路径可直接打开。`,
@@ -385,12 +426,21 @@ export async function executeExcelGenerate(
             rowCount: tableData.length,
             columnCount: headers.length,
             sheetName: sheet_name,
+            headerRow: headerRowNumber,
+            firstDataRow: dataStartRow,
+            lastDataRow: dataEndRow,
+            columns: columnRanges,
             theme,
           },
         }),
         filePath: finalPath,
         fileName: path.basename(finalPath),
         fileSize: stats.size,
+        sheetName: sheet_name,
+        headerRow: headerRowNumber,
+        firstDataRow: dataStartRow,
+        lastDataRow: dataEndRow,
+        columns: columnRanges,
         rowCount: tableData.length,
         columnCount: headers.length,
         theme,

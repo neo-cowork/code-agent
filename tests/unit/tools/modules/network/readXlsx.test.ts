@@ -367,4 +367,47 @@ describe('readXlsxModule (native)', () => {
       expect(result.message).toContain('未识别的参数 `sheet_name`，本工具只接受：file_path, sheet, format, max_rows');
     });
   });
+
+  describe('formula cell rendering', () => {
+    it('shows formula text plus "not calculated yet" instead of [object Object] when cached result is absent', async () => {
+      state().sheets = [
+        {
+          name: 'Summary',
+          rowsRaw: [
+            ['Region', 'Sales'],
+            ['East China', { formula: 'SUMIF(Orders!B4:B15,"East China",Orders!C4:C15)' }],
+            ['Grand Total', { formula: '=SUM(B2:B5)', result: undefined }],
+          ],
+        },
+      ];
+
+      const result = await run({ file_path: '/abs/region-summary.xlsx' });
+      expect(result.ok).toBe(true);
+      if (!result.ok) return;
+
+      expect(result.output).not.toContain('[object Object]');
+      expect(result.output).toContain('=SUMIF(Orders!B4:B15,"East China",Orders!C4:C15) (not calculated yet)');
+      expect(result.output).toContain('=SUM(B2:B5) (not calculated yet)');
+    });
+
+    it('renders cached numeric values and formula error objects without [object Object]', async () => {
+      state().sheets = [
+        {
+          name: 'Summary',
+          rowsRaw: [
+            ['Region', 'Sales', 'Ratio'],
+            ['East China', { formula: 'SUMIF(B4:B15,"华东",C4:C15)', result: 169000 }, { formula: 'B2/0', result: { error: '#DIV/0!' } }],
+          ],
+        },
+      ];
+
+      const result = await run({ file_path: '/abs/region-summary.xlsx' });
+      expect(result.ok).toBe(true);
+      if (!result.ok) return;
+
+      expect(result.output).not.toContain('[object Object]');
+      expect(result.output).toContain('169000');
+      expect(result.output).toContain('#DIV/0!');
+    });
+  });
 });

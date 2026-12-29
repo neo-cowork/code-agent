@@ -536,6 +536,7 @@ sheet['D20'] = '=AVERAGE(D2:D19)'
    "$NEO_PYTHON" ~/.code-agent/skills/anthropic-skills/skills/skills/xlsx/recalc.py output.xlsx
    \`\`\`
    返回 JSON: status/total_errors/error_summary，有错误则修复后重新运行
+7. 回复中的数字一律取自重算后的公式计算值（validate_formulas recalc 或 LibreOffice 重算结果），并逐一核对公式引用范围覆盖全部源数据行（含首行与末行）。
 
 ## 常见公式错误
 - #REF! → 无效的单元格引用（检查是否删除了被引用的行/列）

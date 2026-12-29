@@ -150,8 +150,40 @@ export async function executeReadXlsx(
       const cleanRow: CellValue[] = rowData.slice(1).map(cell => {
         if (cell === null || cell === undefined) return '';
         if (typeof cell === 'object' && cell !== null) {
+          if (cell instanceof Date) return cell.toISOString();
+          if ('formula' in cell || 'sharedFormula' in cell) {
+            const formulaCell = cell as { formula?: unknown; sharedFormula?: unknown; result?: unknown };
+            const rawFormula = typeof formulaCell.formula === 'string'
+              ? (formulaCell.formula.startsWith('=') ? formulaCell.formula : `=${formulaCell.formula}`)
+              : typeof formulaCell.sharedFormula === 'string'
+                ? `=[shared:${formulaCell.sharedFormula}]`
+                : '=<formula>';
+            const cached = formulaCell.result;
+            if (cached === undefined || cached === null) {
+              return `${rawFormula} (not calculated yet)`;
+            }
+            if (typeof cached === 'object' && cached !== null && 'error' in cached) {
+              return String((cached as { error: unknown }).error);
+            }
+            if (typeof cached === 'number' || typeof cached === 'boolean' || typeof cached === 'string') {
+              return cached;
+            }
+            if (cached instanceof Date) return cached.toISOString();
+            return String(cached);
+          }
+          if ('richText' in cell && Array.isArray((cell as { richText: unknown }).richText)) {
+            return (cell as { richText: Array<{ text?: string }> }).richText.map(part => part.text ?? '').join('');
+          }
           if ('text' in cell) return (cell as { text: string }).text;
-          if ('result' in cell) return String((cell as { result: unknown }).result);
+          if ('result' in cell) {
+            const cached = (cell as { result: unknown }).result;
+            if (cached === undefined || cached === null) return '(not calculated yet)';
+            if (typeof cached === 'object' && cached !== null && 'error' in cached) {
+              return String((cached as { error: unknown }).error);
+            }
+            return String(cached);
+          }
+          if ('error' in cell) return String((cell as { error: unknown }).error);
           return String(cell);
         }
         if (typeof cell === 'string' || typeof cell === 'number' || typeof cell === 'boolean') {

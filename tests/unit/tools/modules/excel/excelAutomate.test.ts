@@ -480,6 +480,80 @@ describe('excelAutomateModule (native)', () => {
         expect(r.output).toContain('Sheet1!B2: #REF!');
       }
     });
+
+    it('returns recalculated formula values when recalc: true succeeds', async () => {
+      executePythonScriptMock.mockResolvedValue({
+        success: true,
+        total_formulas: 2,
+        total_errors: 0,
+        status: 'clean',
+        recalc_requested: true,
+        recalculated: true,
+        error_summary: [],
+        formula_values: [
+          { sheet: 'Summary', cell: 'B2', formula: '=SUMIF(Sales!B4:B15,"华东",Sales!C4:C15)', value: 169000 },
+          { sheet: 'Summary', cell: 'B6', formula: '=SUM(B2:B5)', value: 400000 },
+        ],
+        omitted_formula_values: 0,
+      });
+      const r = await run({ action: 'validate_formulas', file_path: '/tmp/region-summary.xlsx', recalc: true });
+      expect(r.ok).toBe(true);
+      if (!r.ok) return;
+      expect(r.output).toContain('✅ 无错误');
+      expect(r.output).toContain('Summary!B2: 169000 (=SUMIF(Sales!B4:B15,"华东",Sales!C4:C15))');
+      expect(r.output).toContain('Summary!B6: 400000 (=SUM(B2:B5))');
+    });
+
+    it('bounds returned formula values and prints a clear more omitted note', async () => {
+      const manyValues = Array.from({ length: 55 }, (_, i) => ({
+        sheet: 'Summary',
+        cell: `B${i + 2}`,
+        formula: `=A${i + 2}*2`,
+        value: (i + 2) * 2,
+      }));
+      executePythonScriptMock.mockResolvedValue({
+        success: true,
+        total_formulas: 65,
+        total_errors: 0,
+        status: 'clean',
+        recalc_requested: true,
+        recalculated: true,
+        error_summary: [],
+        formula_values: manyValues,
+        omitted_formula_values: 10,
+      });
+      const r = await run({ action: 'validate_formulas', file_path: '/tmp/big.xlsx', recalc: true });
+      expect(r.ok).toBe(true);
+      if (!r.ok) return;
+      expect(r.output).toContain('Summary!B2: 4');
+      expect(r.output).toContain('Summary!B51: 102');
+      expect(r.output).not.toContain('Summary!B52:');
+      expect(r.output).toContain('15 more omitted');
+    });
+
+    it('reports explicitly when recalc: true did not recalculate instead of reporting a clean result', async () => {
+      executePythonScriptMock.mockResolvedValue({
+        success: true,
+        total_formulas: 4,
+        total_errors: 0,
+        status: 'not_recalculated',
+        recalc_requested: true,
+        recalculated: false,
+        recalc_skipped_reason: 'LibreOffice (soffice) was not found; formulas were not recalculated',
+        error_summary: [],
+        formula_values: [
+          { sheet: 'Summary', cell: 'B6', formula: '=SUM(B2:B5)', value: null },
+        ],
+        omitted_formula_values: 0,
+      });
+      const r = await run({ action: 'validate_formulas', file_path: '/tmp/a.xlsx', recalc: true });
+      expect(r.ok).toBe(true);
+      if (!r.ok) return;
+      expect(r.output).not.toContain('✅ 无错误');
+      expect(r.output).toContain('未重算');
+      expect(r.output).toContain('LibreOffice (soffice) was not found');
+      expect(r.output).toContain('(not calculated yet)');
+    });
   });
 
   describe('progress events', () => {
