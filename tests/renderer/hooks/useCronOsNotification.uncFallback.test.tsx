@@ -3,7 +3,7 @@ import { act, cleanup, renderHook, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { IPC_CHANNELS, IPC_DOMAINS, type NotificationShowEvent } from '../../../src/shared/ipc';
 import { useCronOsNotification } from '../../../src/renderer/hooks/useCronOsNotification';
-import { postOsNotification } from '../../../src/renderer/utils/osNotification';
+import { getOsNotificationPermissionSnapshot } from '../../../src/renderer/utils/osNotification';
 import { useToastStore } from '../../../src/renderer/hooks/useToast';
 import { cronCenterZh } from '../../../src/renderer/i18n/cronCenter';
 import * as nativeDesktopModule from '../../../src/renderer/services/nativeDesktop';
@@ -21,13 +21,17 @@ const viewAction = { label: '查看', onClick: expect.any(Function) };
 const deniedNoticeToast = {
   type: 'error',
   message: '系统通知已被关闭，任务提醒不会弹出',
-  duration: 0,
+  duration: 10_000,
   action: { label: '去开启', onClick: expect.any(Function) },
 };
+let status = 'denied';
 let uncResult: { backend: string; ok: boolean; reason?: string } = denial;
 let show: ((event: NotificationShowEvent) => void) | undefined;
 
 const invoke = vi.fn(async (command: string, _args?: Record<string, unknown>, _options?: unknown) => {
+  if (command === 'desktop_get_permission_status') {
+    return { platform: 'macos', permissions: [{ kind: 'notifications', status }] };
+  }
   if (command === 'post_system_notification') return uncResult;
   if (command === 'desktop_open_system_settings') return true;
   if (command === 'plugin:event|listen') return 1;
@@ -87,21 +91,15 @@ afterEach(() => {
   }
 });
 
-// 「已提示过系统通知被关」是 osNotification 的模块级状态，跨用例存活。每个用例先真发一条
-// 成功 UNC（与产线同一复位路径）把它复位，保证各用例从同一状态出发。
-async function resetDeniedNoticeBySuccessfulSend() {
-  uncResult = { backend: 'unc', ok: true };
-  await act(async () => { await postOsNotification({ title: '权限探针', body: '复位' }, { urgent: true }); });
-  uncResult = denial;
-  useToastStore.setState({ toasts: [] });
-}
-
 async function mount() {
   const onOpenSession = vi.fn();
   renderHook(() => useCronOsNotification(cronCenterZh.cronCenter, onOpenSession));
   await waitFor(() => expect(invoke).toHaveBeenCalledWith('plugin:event|listen',
     expect.objectContaining({ event: 'notification-clicked' }), undefined));
-  await resetDeniedNoticeBySuccessfulSend();
+  status = 'granted';
+  await getOsNotificationPermissionSnapshot();
+  status = 'denied';
+  expect(window.localStorage.getItem('neo.notifications.deniedMuted')).toBeNull();
   vi.useFakeTimers();
 }
 
@@ -151,6 +149,7 @@ describe('UNC authorization denial through useCronOsNotification', () => {
     await deliver(meeting, denialReport);
     expect(useToastStore.getState().toasts).toMatchObject([deniedNoticeToast]);
 
+    focusWindow();
     focusWindow();
     expect(useToastStore.getState().toasts).toMatchObject([
       deniedNoticeToast,
@@ -203,7 +202,15 @@ describe('UNC authorization denial through useCronOsNotification', () => {
     expect(initial).toHaveLength(2);
 
     vi.advanceTimersByTime(60_000);
-    expect(useToastStore.getState().toasts).toEqual(initial);
+    expect(useToastStore.getState().toasts).toEqual([initial[0]]);
+    expect(window.localStorage.getItem('neo.notifications.deniedMuted')).toBeNull();
+    focusWindow();
+    expect(useToastStore.getState().toasts).toMatchObject([initial[0], deniedNoticeToast]);
+    vi.advanceTimersByTime(9_999);
+    expect(useToastStore.getState().toasts).toHaveLength(2);
+    vi.advanceTimersByTime(1);
+    expect(useToastStore.getState().toasts).toEqual([initial[0]]);
+    expect(window.localStorage.getItem('neo.notifications.deniedMuted')).toBe('1');
 
     for (const t of initial) useToastStore.getState().removeToast(t.id);
     expect(useToastStore.getState().toasts).toEqual([]);
@@ -236,14 +243,17 @@ describe('UNC authorization denial through useCronOsNotification', () => {
     expect(toasts[0]).toMatchObject({ type: 'info', message: '任务完成 - 周报: 第二版周报已生成' });
   });
 
-  it('(i) shows the notice again only after a successful UNC send', async () => {
+  it('(i) shows the notice again only after a successful send with confirmed grant', async () => {
     await mount();
     await deliver(completion, { ...denialReport, fallbackToast: true });
     expect(useToastStore.getState().toasts.some((t) => t.type === 'error')).toBe(true);
 
     uncResult = { backend: 'unc', ok: true };
+    await deliver({ ...completion, id: 'unconfirmed' }, successReport);
+    expect(useToastStore.getState().toasts).toMatchObject([{ type: 'info' }, deniedNoticeToast]);
+    status = 'granted';
     await deliver({ ...completion, id: 'recovered' }, successReport);
-    // 成功发送：提示撤下，只剩事件自己的 fallback toast
+    // 读到授权恢复：提示撤下，只剩事件自己的 fallback toast
     expect(useToastStore.getState().toasts).toMatchObject([
       { type: 'info', message: '任务完成 - 周报: 周报已生成' },
     ]);

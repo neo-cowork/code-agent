@@ -620,7 +620,7 @@ describe('osNotification', () => {
     expect(sendCalls).toHaveLength(1);
   });
 
-  describe('sticky deniedNotice recovery on permission grant', () => {
+  describe('finite deniedNotice recovery on permission grant', () => {
     const uncDenialReason =
       'UNUserNotificationCenter authorization request failed: UNErrorDomain 1 Notifications are not allowed for this application';
 
@@ -668,7 +668,86 @@ describe('osNotification', () => {
       };
     }
 
-    it('dismisses the sticky deniedNotice toast on window focus once permission becomes granted, coalesces simultaneous events, unbinds listeners, and allows re-raising on a subsequent denial', async () => {
+    const key = 'neo.notifications.deniedMuted';
+    const denied = { backend: 'unc', ok: false, reason: uncDenialReason };
+    const snapshot = (status: string) => ({ permissions: [{ kind: 'notifications', status }] });
+    const message = { title: 'Calendar', body: 'Weekly meeting' };
+
+    it('restores mute on reload, keeps fallback and rearms once after a fresh focus grant', async () => {
+      const values = new Map<string, string>();
+      const storage = {
+        getItem: (k: string) => values.get(k) ?? null,
+        setItem: (k: string, v: string) => values.set(k, v),
+        removeItem: (k: string) => values.delete(k),
+      };
+      async function load() {
+        vi.resetModules();
+        const dom = installInteractiveDom();
+        Object.assign(window, { localStorage: storage });
+        const { postOsNotification } = await import('../../../src/renderer/utils/osNotification');
+        const { useToastStore } = await import('../../../src/renderer/hooks/useToast');
+        return { dom, post: () => postOsNotification(message), store: useToastStore.getState };
+      }
+      tauriInvoke.mockResolvedValue(denied);
+      getNativeDesktopPermissionStatus.mockResolvedValue(snapshot('denied'));
+      const first = await load();
+      await first.post();
+      first.store().removeToast(first.store().toasts.find(t => t.type === 'error')!.id);
+      expect(storage.getItem(key)).toBe('1');
+      const next = await load();
+      await next.post();
+      expect(next.store().toasts.map(t => t.type)).toEqual(['info']);
+      expect(getNativeDesktopPermissionStatus).toHaveBeenCalledOnce();
+      expect(next.dom.windowListenerCount('focus')).toBe(1);
+      getNativeDesktopPermissionStatus.mockResolvedValue(snapshot('granted'));
+      next.dom.fireWindowFocus();
+      await vi.waitFor(() => expect(storage.getItem(key)).toBeNull());
+      expect(next.dom.documentListenerCount('visibilitychange')).toBe(0);
+      await Promise.all([next.post(), next.post()]);
+      expect(next.store().toasts.filter(t => t.type === 'error')).toHaveLength(1);
+    });
+
+    it('clears a restored mute at startup only when the snapshot grants permission', async () => {
+      const dom = installInteractiveDom();
+      const removeItem = vi.fn();
+      Object.assign(window, { localStorage: { getItem: (k: string) => k === key ? '1' : null, removeItem } });
+      await import('../../../src/renderer/utils/osNotification');
+      await vi.waitFor(() => expect(removeItem).toHaveBeenCalledWith(key));
+      expect(dom.windowListenerCount('focus')).toBe(0);
+    });
+
+    it('keeps in-memory mute on blocked storage, stale grant, timeout and unconfirmed success', async () => {
+      vi.useFakeTimers();
+      try {
+        const dom = installInteractiveDom();
+        Object.defineProperty(window, 'localStorage', { get() { throw new Error('blocked'); } });
+        tauriInvoke.mockResolvedValue(denied);
+        const { postOsNotification, getOsNotificationPermissionSnapshot } = await import('../../../src/renderer/utils/osNotification');
+        const { useToastStore } = await import('../../../src/renderer/hooks/useToast');
+        await postOsNotification(message);
+        const store = useToastStore.getState;
+        store().removeToast(store().toasts.find(t => t.type === 'error')!.id);
+        let resolve!: (value: ReturnType<typeof snapshot>) => void;
+        getNativeDesktopPermissionStatus.mockReturnValueOnce(new Promise(done => { resolve = done; }));
+        const stale = getOsNotificationPermissionSnapshot();
+        await postOsNotification(message);
+        resolve(snapshot('granted'));
+        await stale;
+        getNativeDesktopPermissionStatus.mockReturnValueOnce(new Promise(() => {}));
+        dom.fireWindowFocus();
+        await vi.advanceTimersByTimeAsync(OS_NOTIFICATION_TIMEOUTS.PERMISSION_READ_MS);
+        getNativeDesktopPermissionStatus.mockResolvedValue(snapshot('unknown'));
+        tauriInvoke.mockResolvedValueOnce({ backend: 'unc', ok: true });
+        await postOsNotification(message);
+        await postOsNotification(message);
+        expect(store().toasts.map(t => t.type)).toEqual(['info']);
+        expect(dom.windowListenerCount('focus')).toBe(1);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('dismisses the finite deniedNotice toast on window focus once permission becomes granted, coalesces simultaneous events, unbinds listeners, and allows re-raising on a subsequent denial', async () => {
       const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
       try {
         const dom = installInteractiveDom(false);
@@ -683,7 +762,7 @@ describe('osNotification', () => {
         await postOsNotification({ title: '任务完成', body: '周报已生成' });
 
         const firstDenied = useToastStore.getState().toasts.find((t) => t.type === 'error');
-        expect(firstDenied).toMatchObject({ type: 'error', duration: 0 });
+        expect(firstDenied).toMatchObject({ type: 'error', duration: 10_000 });
         expect(dom.windowListenerCount('focus')).toBe(1);
         expect(dom.documentListenerCount('visibilitychange')).toBe(1);
 
@@ -713,10 +792,10 @@ describe('osNotification', () => {
         await Promise.resolve();
         expect(getNativeDesktopPermissionStatus).toHaveBeenCalledTimes(1);
 
-        // Subsequent UNC denial raises the sticky deniedNotice toast again.
+        // Subsequent UNC denial raises the finite deniedNotice toast again.
         await postOsNotification({ title: '任务完成', body: '第二份周报' });
         const secondDenied = useToastStore.getState().toasts.find((t) => t.type === 'error');
-        expect(secondDenied).toMatchObject({ type: 'error', duration: 0 });
+        expect(secondDenied).toMatchObject({ type: 'error', duration: 10_000 });
         expect(secondDenied?.id).not.toBe(firstDenied?.id);
         expect(dom.windowListenerCount('focus')).toBe(1);
         expect(dom.documentListenerCount('visibilitychange')).toBe(1);
@@ -725,7 +804,7 @@ describe('osNotification', () => {
       }
     });
 
-    it('dismisses the sticky deniedNotice toast on document visibilitychange to visible (ignoring hidden), unbinds listeners, and allows a subsequent denial to raise it again', async () => {
+    it('dismisses the finite deniedNotice toast on document visibilitychange to visible (ignoring hidden), unbinds listeners, and allows a subsequent denial to raise it again', async () => {
       const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
       try {
         const dom = installInteractiveDom(true);
@@ -747,7 +826,7 @@ describe('osNotification', () => {
         expect(getNativeDesktopPermissionStatus).not.toHaveBeenCalled();
         expect(useToastStore.getState().toasts.some((t) => t.type === 'error')).toBe(true);
 
-        // Becoming visible rechecks permission and dismisses the sticky toast.
+        // Becoming visible rechecks permission and dismisses the finite toast.
         dom.fireVisibilityChange(false);
         await vi.waitFor(() => {
           expect(useToastStore.getState().toasts.some((t) => t.type === 'error')).toBe(false);
@@ -763,7 +842,7 @@ describe('osNotification', () => {
       }
     });
 
-    it('dismisses the sticky deniedNotice toast and unbinds listeners when getOsNotificationPermissionSnapshot reads granted directly', async () => {
+    it('dismisses the finite deniedNotice toast and unbinds listeners when getOsNotificationPermissionSnapshot reads granted directly', async () => {
       const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
       try {
         const dom = installInteractiveDom(false);
@@ -794,7 +873,7 @@ describe('osNotification', () => {
       }
     });
 
-    it('keeps the sticky toast while permission stays denied or unknown and preserves anti-nag after manual close or Turn on click', async () => {
+    it('keeps the finite toast while permission stays denied or unknown and preserves anti-nag after manual close or Turn on click', async () => {
       const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
       const flushAsync = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
       try {
