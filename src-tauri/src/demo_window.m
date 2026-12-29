@@ -413,17 +413,18 @@ static BOOL mayBeEditor(id node) {
 }
 
 - (BOOL)isNameBox:(id)node event:(NSString *)event {
-    if (!node) return NO;
-    if (_box && [node isEqual:_box]) return YES;
-    if (_box) {
-        readFailed = NO;
-        id parent = attr(node, @"AXParent");
-        if (!readFailed && [parent isEqual:_box]) return YES;
-    }
+    if (!node || !_box) return NO;
+    if ([node isEqual:_box]) return YES;
+    readFailed = NO;
+    id parent = attr(node, @"AXParent");
+    if (!readFailed) return [parent isEqual:_box];
     if (![event isEqual:@"AXValueChanged"]) return NO;
     readFailed = NO;
     NSString *role = text(node, @"AXRole");
     if (readFailed || ![role isEqual:@"AXTextField"]) return NO;
+    readFailed = NO;
+    NSString *subrole = text(node, @"AXSubrole");
+    if (!readFailed && [subrole isEqual:@"AXSearchField"]) return NO;
     readFailed = NO;
     NSString *identifier = text(node, @"AXIdentifier");
     return readFailed || !identifier.length;
@@ -610,7 +611,7 @@ static BOOL mayBeEditor(id node) {
         readFailed = NO;
         NSString *address = text(node, @"AXValue");
         if (readFailed) {
-            if (_edit || _doubt) { _edit = nil; _doubt = YES; }
+            if ((_edit || _doubt) && [self isNameBox:node event:event]) { _edit = nil; _doubt = YES; }
             return;
         }
         if (!isAddress(address)) {
