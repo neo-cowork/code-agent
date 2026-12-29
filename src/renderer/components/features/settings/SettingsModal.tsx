@@ -335,6 +335,20 @@ const OWNED_POPUP_SELECTOR =
 
 type InertElement = HTMLElement & { inert?: boolean };
 
+function getOverlayZIndex(el: HTMLElement): number {
+  const parsed = Number.parseInt(window.getComputedStyle(el).zIndex || el.style.zIndex, 10);
+  return Number.isNaN(parsed) ? 50 : parsed;
+}
+
+function isFixedOverlayAtOrAbove(el: HTMLElement, panelZIndex: number): boolean {
+  const style = window.getComputedStyle(el);
+  const isFixed = style.position === 'fixed' || el.classList.contains('fixed');
+  if (!isFixed) return false;
+  const parsed = Number.parseInt(style.zIndex || el.style.zIndex, 10);
+  if (!Number.isNaN(parsed)) return parsed >= panelZIndex;
+  return /\bz-(50|\[)/.test(el.className);
+}
+
 function isElementDisabled(el: HTMLElement): boolean {
   if (el.hasAttribute('disabled') || ('disabled' in el && Boolean((el as HTMLButtonElement).disabled))) return true;
   try { return el.matches(':disabled'); } catch { return false; }
@@ -385,13 +399,18 @@ function hasNestedDialogOpen(panelEl: HTMLElement): boolean {
     .some((dlg) => dlg !== panelEl && !dlg.contains(panelEl) && !isInertOrHidden(dlg));
 }
 
-function isInsideOwnedPopup(target: HTMLElement, panelEl: HTMLElement): boolean {
+function isInsideExternalOverlay(target: HTMLElement, panelEl: HTMLElement, panelZIndex: number): boolean {
   if (panelEl.contains(target)) return false;
-  const popup = target.closest<HTMLElement>(OWNED_POPUP_SELECTOR);
-  return Boolean(popup && !isInertOrHidden(popup));
+  for (let node: HTMLElement | null = target; node && node !== document.body; node = node.parentElement) {
+    if (node.contains(panelEl)) break;
+    if ((node.matches(OWNED_POPUP_SELECTOR) || isFixedOverlayAtOrAbove(node, panelZIndex)) && !isInertOrHidden(node)) {
+      return true;
+    }
+  }
+  return false;
 }
 
-function applyReversibleSiblingInert(panelEl: HTMLElement): () => void {
+function applyReversibleSiblingInert(panelEl: HTMLElement, panelZIndex: number): () => void {
   const touched: Array<{ el: InertElement; prevAriaHidden: string | null }> = [];
   let current: HTMLElement | null = panelEl;
   while (current && current !== document.body) {
@@ -399,7 +418,11 @@ function applyReversibleSiblingInert(panelEl: HTMLElement): () => void {
     if (!parent) break;
     for (const child of Array.from(parent.children)) {
       if (child === current || !(child instanceof HTMLElement) || SKIP_INERT_TAGS.has(child.tagName)) continue;
-      if (parent === document.body && child.matches(OWNED_POPUP_SELECTOR)) continue;
+      if (
+        child.matches(OWNED_POPUP_SELECTOR)
+        || isFixedOverlayAtOrAbove(child, panelZIndex)
+        || Boolean(child.querySelector('[role="dialog"][aria-modal="true"],[role="alertdialog"]'))
+      ) continue;
       const inertEl = child as InertElement;
       if (inertEl.hasAttribute('inert') || Boolean(inertEl.inert)) continue;
       touched.push({ el: inertEl, prevAriaHidden: inertEl.getAttribute('aria-hidden') });
@@ -653,14 +676,17 @@ export const SettingsModal: React.FC = () => {
       ?? layoutBodyRef.current?.parentElement ?? null;
     if (!panelEl) return;
 
+    const panelZIndex = getOverlayZIndex(panelEl);
     const invokingControl = document.activeElement instanceof HTMLElement
       && document.activeElement !== document.body && !panelEl.contains(document.activeElement)
       ? document.activeElement : null;
-    const restoreSiblings = applyReversibleSiblingInert(panelEl);
+    const restoreSiblings = applyReversibleSiblingInert(panelEl, panelZIndex);
     let lastFocusedInside: HTMLElement | null = null;
 
     if (!hasNestedDialogOpen(panelEl) && !(
-      document.activeElement instanceof HTMLElement && panelEl.contains(document.activeElement) && document.activeElement !== panelEl
+      document.activeElement instanceof HTMLElement
+      && ((panelEl.contains(document.activeElement) && document.activeElement !== panelEl)
+        || isInsideExternalOverlay(document.activeElement, panelEl, panelZIndex))
     )) {
       const initialTarget = getLiveTabbableElements(panelEl)[0] ?? panelEl;
       initialTarget.focus({ preventScroll: true });
@@ -671,7 +697,7 @@ export const SettingsModal: React.FC = () => {
       if (event.key !== 'Tab' || event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey) return;
       if (hasNestedDialogOpen(panelEl)) return;
       const active = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-      if (active && isInsideOwnedPopup(active, panelEl)) return;
+      if (active && isInsideExternalOverlay(active, panelEl, panelZIndex)) return;
       const tabbables = getLiveTabbableElements(panelEl);
       if (tabbables.length === 0) {
         event.preventDefault();
@@ -706,7 +732,7 @@ export const SettingsModal: React.FC = () => {
         if (!nearestDialog || nearestDialog === panelEl) lastFocusedInside = target;
         return;
       }
-      if (hasNestedDialogOpen(panelEl) || isInsideOwnedPopup(target, panelEl)) return;
+      if (hasNestedDialogOpen(panelEl) || isInsideExternalOverlay(target, panelEl, panelZIndex)) return;
       const fallback = lastFocusedInside && lastFocusedInside.isConnected && panelEl.contains(lastFocusedInside)
         && !isElementDisabled(lastFocusedInside) && !isInertOrHidden(lastFocusedInside, panelEl)
         ? lastFocusedInside : (getLiveTabbableElements(panelEl)[0] ?? panelEl);

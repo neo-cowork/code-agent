@@ -1,5 +1,6 @@
 import { mkdir, writeFile } from 'node:fs/promises';
 import { mkdtempSync, rmSync } from 'node:fs';
+import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { chromium, type Browser, type Page } from 'playwright';
@@ -16,12 +17,14 @@ interface FocusTraceEntry {
   active: ElementDescriptor;
   focusinEvents: ElementDescriptor[];
   userMenuExpanded: string | null;
+  userMenuOpenEvents: number;
   showAuthModal: boolean;
   underlyingClicks: number;
   sidebarClicks: number;
 }
 
 interface ElementDescriptor {
+  stopId: string | null;
   tag: string;
   id: string;
   testId: string;
@@ -76,58 +79,30 @@ const authMode = params.get('auth') === 'signed-out' ? 'signed-out' : 'signed-in
 
 const settingsState = {
   ui: { language: locale, theme: 'dark', fontSize: 14 },
-  models: {
-    default: 'openai',
-    routing: {},
-    providers: {
-      openai: { enabled: true },
-      deepseek: { enabled: true },
-    },
-  },
+  models: { default: 'openai', routing: {}, providers: { openai: { enabled: true }, deepseek: { enabled: true } } },
   keybindings: {},
   privacy: { outboundMaskEnabled: true, customRules: [] },
   pluginUi: { thirdPartyEnabled: false },
 };
-
 let permissionGrants = Array.from({ length: 12 }, (_, idx) => ({
-  id: 'grant-' + (idx + 1),
-  kind: 'tool-always',
-  label: idx % 2 === 0 ? 'bash' : 'write_file',
-  source: 'settings',
-  grantedAt: Date.UTC(2026, 11, 1, 10, idx, 0),
-  expiresAt: null,
-  detail: 'Offline workspace rule #' + (idx + 1),
+  id: 'grant-' + (idx + 1), kind: 'tool-always', label: idx % 2 === 0 ? 'bash' : 'write_file',
+  source: 'settings', grantedAt: Date.UTC(2026, 11, 1, 10, idx, 0), expiresAt: null, detail: 'Offline workspace rule #' + (idx + 1),
 }));
 
 window.__CODE_AGENT_TOKEN__ = 'offline-settings-overlay-token';
-const commandApi = {
-  invoke: async (channel) => {
-    if (channel === 'app:get-version') return '0.0.0-offline';
-    return null;
-  },
-  on: () => () => {},
-  off: () => {},
-};
+const commandApi = { invoke: async (ch) => (ch === 'app:get-version' ? '0.0.0-offline' : null), on: () => () => {}, off: () => {} };
 const domainApi = {
   invoke: async (rawDomain, action, payload) => {
     const domain = String(rawDomain || '').replace(/^domain:/, '');
     if (domain === 'settings') {
       if (action === 'get') return { success: true, data: structuredClone(settingsState) };
-      if (action === 'set') {
-        Object.assign(settingsState, payload || {});
-        return { success: true, data: structuredClone(settingsState) };
-      }
-      if (action === 'listPermissionGrants') {
-        return { success: true, data: structuredClone(permissionGrants) };
-      }
+      if (action === 'set') { Object.assign(settingsState, payload || {}); return { success: true, data: structuredClone(settingsState) }; }
+      if (action === 'listPermissionGrants') return { success: true, data: structuredClone(permissionGrants) };
       if (action === 'revokePermissionGrant') {
-        const id = payload && payload.id;
-        permissionGrants = permissionGrants.filter((row) => row.id !== id);
+        permissionGrants = permissionGrants.filter((row) => row.id !== (payload && payload.id));
         return { success: true, data: { revoked: true } };
       }
-      if (action === 'listOutboundMaskRecords') {
-        return { success: true, data: [] };
-      }
+      if (action === 'listOutboundMaskRecords') return { success: true, data: [] };
     }
     if (domain === 'pii') {
       if (action === 'setup:isReady') return { success: true, data: { ready: false } };
@@ -137,68 +112,68 @@ const domainApi = {
       if (action === 'listJobs') return { success: true, data: [] };
       if (action === 'getStats') return { success: true, data: { total: 0, enabled: 0, running: 0, failed: 0 } };
     }
-    if (domain === 'session') {
-      if (action === 'list') return { success: true, data: [] };
-    }
+    if (domain === 'session' && action === 'list') return { success: true, data: [] };
     return { success: true, data: null };
   },
 };
-window.codeAgentAPI = commandApi;
-window.electronAPI = commandApi;
-window.codeAgentDomainAPI = domainApi;
-window.domainAPI = domainApi;
+window.codeAgentAPI = commandApi; window.electronAPI = commandApi;
+window.codeAgentDomainAPI = domainApi; window.domainAPI = domainApi;
 
 useAppStore.setState({
-  language: locale,
-  showSettings: false,
-  settingsInitialTab: null,
-  settingsModelFocus: null,
-  settingsMemoryFocus: null,
-  settingsReturnTo: null,
-  sidebarCollapsed: false,
+  language: locale, showSettings: false, settingsInitialTab: null,
+  settingsModelFocus: null, settingsMemoryFocus: null, settingsReturnTo: null, sidebarCollapsed: false,
 });
-
-useAuthStore.setState(
-  authMode === 'signed-in'
-    ? {
-        isAuthenticated: true,
-        hasResolvedStatus: true,
-        isLoading: false,
-        showAuthModal: false,
-        sessionTrustState: 'verified',
-        user: {
-          id: 'fixture-user-01',
-          email: 'fixture.member@example.invalid',
-          username: 'fixture_member',
-          nickname: 'Alex Chen',
-          isAdmin: false,
-        },
-      }
-    : {
-        isAuthenticated: false,
-        hasResolvedStatus: true,
-        isLoading: false,
-        showAuthModal: false,
-        sessionTrustState: 'none',
-        user: null,
-      },
-);
-
+useAuthStore.setState(authMode === 'signed-in'
+  ? { isAuthenticated: true, hasResolvedStatus: true, isLoading: false, showAuthModal: false, sessionTrustState: 'verified',
+      user: { id: 'fixture-user-01', email: 'fixture.member@example.invalid', username: 'fixture_member', nickname: 'Alex Chen', isAdmin: false } }
+  : { isAuthenticated: false, hasResolvedStatus: true, isLoading: false, showAuthModal: false, sessionTrustState: 'none', user: null });
 useSessionStore.setState({ sessions: [], currentSessionId: null });
 useBundledCapabilityStore.setState({ installed: {} });
 useExternalImportStore.setState({ status: 'unavailable', ensureChecked: async () => {} });
 useServerConnectionStore.getState().setStatus('ok');
 
+const stopIds = new WeakMap();
 window.__HARNESS_STATE__ = {
   underlyingClicks: 0,
   sidebarClicks: 0,
+  userMenuOpenEvents: 0,
+  toastClicks: 0,
+  globalModalClicks: 0,
   focusinLog: [],
+  setGlobalOverlays: null,
   openModelSettings: (provider) => useAppStore.getState().openModelSettings(provider),
   getShowSettings: () => useAppStore.getState().showSettings,
   getShowAuthModal: () => useAuthStore.getState().showAuthModal,
+  snapshotTabStops: () => {
+    const panel = document.querySelector('[data-testid="settings-panel"]');
+    if (!panel) return [];
+    const selector = 'a[href],area[href],button:not([disabled]),input:not([disabled]):not([type="hidden"]),select:not([disabled]),textarea:not([disabled]),iframe,audio[controls],video[controls],details > summary:first-of-type,[contenteditable]:not([contenteditable="false"]),[tabindex]';
+    const eligible = Array.from(panel.querySelectorAll(selector)).filter((el) => {
+      if (!(el instanceof HTMLElement) || el.tabIndex < 0) return false;
+      if (el.hasAttribute('disabled') || el.matches(':disabled')) return false;
+      if (el.closest('[inert],[hidden]')) return false;
+      const style = getComputedStyle(el);
+      if (style.display === 'none' || style.visibility === 'hidden' || style.visibility === 'collapse') return false;
+      if (el.getClientRects().length === 0) return false;
+      if (el instanceof HTMLInputElement && el.type === 'radio' && el.name) {
+        const checked = Array.from((el.form || panel).querySelectorAll('input[type="radio"]'))
+          .find((r) => r.name === el.name && r.checked && !r.disabled);
+        if (checked && checked !== el) return false;
+      }
+      return true;
+    });
+    const ids = [];
+    eligible.forEach((el, idx) => {
+      const id = 'stop-' + idx;
+      stopIds.set(el, id);
+      ids.push(id);
+    });
+    return ids;
+  },
   resetMetrics: () => {
     window.__HARNESS_STATE__.underlyingClicks = 0;
     window.__HARNESS_STATE__.sidebarClicks = 0;
+    window.__HARNESS_STATE__.userMenuOpenEvents = 0;
     window.__HARNESS_STATE__.focusinLog = [];
   },
 };
@@ -206,21 +181,15 @@ window.__HARNESS_STATE__ = {
 function describeNode(el) {
   if (!el || !(el instanceof HTMLElement)) {
     return {
-      tag: el ? el.nodeName.toLowerCase() : 'none',
-      id: '',
-      testId: '',
-      ariaLabel: '',
-      role: '',
-      text: '',
-      inSettingsPanel: false,
-      inSidebar: false,
-      inConfirmDialog: false,
+      stopId: null, tag: el ? el.nodeName.toLowerCase() : 'none', id: '', testId: '', ariaLabel: '', role: '',
+      text: '', inSettingsPanel: false, inSidebar: false, inConfirmDialog: false,
     };
   }
   const panel = document.querySelector('[data-testid="settings-panel"]');
   const sidebar = document.querySelector('[data-testid="fixture-sidebar-wrap"]');
   const confirmDialog = panel ? panel.querySelector('[role="dialog"]') : null;
   return {
+    stopId: stopIds.get(el) || null,
     tag: el.tagName.toLowerCase(),
     id: el.id || '',
     testId: el.getAttribute('data-testid') || '',
@@ -241,62 +210,52 @@ document.addEventListener('focusin', (event) => {
 function HarnessApp() {
   const showSettings = useAppStore((state) => state.showSettings);
   const [triggerCount, setTriggerCount] = useState(0);
+  const [overlays, setOverlays] = useState({ toast: false, trustModal: false, memo: false });
   useKeyboardShortcuts({ enableCancel: true, enableSettings: true });
 
   useEffect(() => {
+    window.__HARNESS_STATE__.setGlobalOverlays = (next) => setOverlays((prev) => ({ ...prev, ...next }));
+    const menuBtn = document.querySelector('button[aria-haspopup="menu"]');
+    const mo = menuBtn ? new MutationObserver(() => {
+      if (menuBtn.getAttribute('aria-expanded') === 'true') {
+        window.__HARNESS_STATE__.userMenuOpenEvents += 1;
+      }
+    }) : null;
+    if (menuBtn && mo) mo.observe(menuBtn, { attributes: true, attributeFilter: ['aria-expanded'] });
     window.__HARNESS_READY__ = true;
+    return () => { mo?.disconnect(); };
   }, []);
 
-  return React.createElement(
-    'div',
-    { className: 'flex h-screen w-screen overflow-hidden bg-zinc-950 text-zinc-100' },
-    React.createElement(
-      'div',
-      {
-        'data-testid': 'fixture-sidebar-wrap',
-        className: 'w-60 shrink-0 overflow-hidden',
-        'aria-hidden': false,
-        onClick: () => {
-          window.__HARNESS_STATE__.sidebarClicks += 1;
-        },
-      },
-      React.createElement(
-        'div',
-        { className: 'w-60 h-full flex flex-col' },
-        React.createElement(Sidebar, null),
-      ),
-    ),
-    React.createElement(
-      'div',
-      { className: 'flex-1 flex flex-col min-w-0 bg-zinc-900' },
-      React.createElement(
-        SettingsShell,
-        { active: showSettings, className: 'flex-1 min-h-0 flex overflow-hidden' },
-        React.createElement(
-          'div',
-          { className: 'flex flex-1 flex-col items-start gap-4 p-6' },
-          React.createElement(
-            'button',
-            {
-              type: 'button',
-              'data-testid': 'underlying-positive-control',
+  const h = React.createElement;
+  return h(
+    React.Fragment,
+    null,
+    overlays.toast ? h('div', { className: 'pointer-events-none fixed bottom-8 left-1/2 -translate-x-1/2', style: { zIndex: 2000 } },
+      h('div', { role: 'alert', className: 'pointer-events-auto rounded-xl border border-zinc-700 bg-zinc-900 px-3 py-2 text-sm' },
+        h('button', { type: 'button', 'data-testid': 'fixture-global-toast-action', onClick: () => { window.__HARNESS_STATE__.toastClicks += 1; } }, 'Dismiss toast'))) : null,
+    h('div', { className: 'flex h-screen w-screen overflow-hidden bg-zinc-950 text-zinc-100' },
+      h('div', { 'data-testid': 'fixture-sidebar-wrap', className: 'w-60 shrink-0 overflow-hidden', 'aria-hidden': false, onClick: () => { window.__HARNESS_STATE__.sidebarClicks += 1; } },
+        h('div', { className: 'w-60 h-full flex flex-col' }, h(Sidebar, null))),
+      h('div', { className: 'flex-1 flex flex-col min-w-0 bg-zinc-900' },
+        h(SettingsShell, { active: showSettings, className: 'flex-1 min-h-0 flex overflow-hidden' },
+          h('div', { className: 'flex flex-1 flex-col items-start gap-4 p-6' },
+            h('button', {
+              type: 'button', 'data-testid': 'underlying-positive-control',
               className: 'rounded-lg border border-zinc-700 bg-zinc-800 px-3 py-2 text-sm text-zinc-100',
-              onClick: () => {
-                window.__HARNESS_STATE__.underlyingClicks += 1;
-                setTriggerCount((n) => n + 1);
-              },
-            },
-            (locale === 'zh' ? '底层操作按钮' : 'Underlying action') + ' (' + triggerCount + ')',
-          ),
-          React.createElement('textarea', {
-            'data-chat-input': true,
-            'aria-label': locale === 'zh' ? '聊天输入' : 'Chat input',
-            className: 'w-80 rounded-lg border border-zinc-700 bg-zinc-950 p-2 text-sm text-zinc-100',
-            placeholder: locale === 'zh' ? '输入消息…' : 'Type a message...',
-          }),
-        ),
-      ),
-    ),
+              onClick: () => { window.__HARNESS_STATE__.underlyingClicks += 1; setTriggerCount((n) => n + 1); },
+            }, (locale === 'zh' ? '底层操作按钮' : 'Underlying action') + ' (' + triggerCount + ')'),
+            h('textarea', {
+              'data-chat-input': true, 'aria-label': locale === 'zh' ? '聊天输入' : 'Chat input',
+              className: 'w-80 rounded-lg border border-zinc-700 bg-zinc-950 p-2 text-sm text-zinc-100',
+              placeholder: locale === 'zh' ? '输入消息…' : 'Type a message...',
+            }))))),
+    overlays.trustModal ? h('div', { className: 'fixed inset-0 flex items-center justify-center', style: { zIndex: 50 } },
+      h('div', { role: 'dialog', 'aria-modal': 'true', 'data-testid': 'fixture-global-modal', className: 'rounded-xl border border-zinc-700 bg-zinc-900 p-4' },
+        h('button', { type: 'button', 'data-testid': 'fixture-global-modal-open-settings', onClick: () => useAppStore.getState().setShowSettings(true) }, 'Open Settings'),
+        h('button', { type: 'button', 'data-testid': 'fixture-global-modal-action', onClick: () => { window.__HARNESS_STATE__.globalModalClicks += 1; } }, 'Trust folder'))) : null,
+    overlays.memo ? h('div', { className: 'fixed inset-0 flex items-start justify-center pt-20', style: { zIndex: 1000 } },
+      h('div', { 'data-testid': 'fixture-memo-floater', className: 'rounded-xl border border-zinc-700 bg-zinc-900 p-3' },
+        h('textarea', { 'data-testid': 'fixture-memo-input', 'aria-label': 'Memo input', rows: 2 }))) : null,
   );
 }
 
@@ -362,6 +321,7 @@ async function getHarnessSnapshot(page: Page): Promise<{
   active: ElementDescriptor;
   focusinLog: ElementDescriptor[];
   userMenuExpanded: string | null;
+  userMenuOpenEvents: number;
   showAuthModal: boolean;
   underlyingClicks: number;
   sidebarClicks: number;
@@ -371,6 +331,7 @@ async function getHarnessSnapshot(page: Page): Promise<{
       __DESCRIBE_ELEMENT__: (el: Element | null) => ElementDescriptor;
       __HARNESS_STATE__: {
         focusinLog: ElementDescriptor[];
+        userMenuOpenEvents: number;
         underlyingClicks: number;
         sidebarClicks: number;
         getShowAuthModal: () => boolean;
@@ -381,6 +342,7 @@ async function getHarnessSnapshot(page: Page): Promise<{
       active: w.__DESCRIBE_ELEMENT__(document.activeElement),
       focusinLog: [...w.__HARNESS_STATE__.focusinLog],
       userMenuExpanded: menuBtn ? menuBtn.getAttribute('aria-expanded') : null,
+      userMenuOpenEvents: w.__HARNESS_STATE__.userMenuOpenEvents,
       showAuthModal: w.__HARNESS_STATE__.getShowAuthModal(),
       underlyingClicks: w.__HARNESS_STATE__.underlyingClicks,
       sidebarClicks: w.__HARNESS_STATE__.sidebarClicks,
@@ -399,7 +361,6 @@ async function pressAndRecord(page: Page, step: string, key: string): Promise<Fo
     (window as unknown as { __HARNESS_STATE__: { focusinLog: unknown[] } }).__HARNESS_STATE__.focusinLog.length
   ));
   await page.keyboard.press(key);
-  await page.waitForTimeout(20);
   const snap = await getHarnessSnapshot(page);
   return {
     step,
@@ -407,6 +368,7 @@ async function pressAndRecord(page: Page, step: string, key: string): Promise<Fo
     active: snap.active,
     focusinEvents: snap.focusinLog.slice(beforeLen),
     userMenuExpanded: snap.userMenuExpanded,
+    userMenuOpenEvents: snap.userMenuOpenEvents,
     showAuthModal: snap.showAuthModal,
     underlyingClicks: snap.underlyingClicks,
     sidebarClicks: snap.sidebarClicks,
@@ -439,51 +401,53 @@ async function measureMainGeometry(page: Page, grantsTitle: string): Promise<Scr
   }, grantsTitle);
 }
 
-async function countVisibleTabbablesInPanel(page: Page): Promise<number> {
-  return page.evaluate(() => {
-    const panel = document.querySelector('[data-testid="settings-panel"]');
-    if (!panel) return 0;
-    const selector = 'a[href],area[href],button:not([disabled]),input:not([disabled]):not([type="hidden"]),select:not([disabled]),textarea:not([disabled]),[tabindex]';
-    const candidates = Array.from(panel.querySelectorAll<HTMLElement>(selector));
-    return candidates.filter((el) => {
-      if (el.tabIndex < 0) return false;
-      if (el.closest('[inert],[hidden]')) return false;
-      const style = getComputedStyle(el);
-      if (style.display === 'none' || style.visibility === 'hidden') return false;
-      return el.getClientRects().length > 0;
-    }).length;
-  });
+async function snapshotEligibleTabStops(page: Page): Promise<string[]> {
+  return page.evaluate(() => (
+    (window as unknown as { __HARNESS_STATE__: { snapshotTabStops: () => string[] } }).__HARNESS_STATE__.snapshotTabStops()
+  ));
 }
 
-async function runTabCycle(
+async function runExactTabCycle(
   page: Page,
+  expectedStops: string[],
   direction: 'Tab' | 'Shift+Tab',
   prefix: string,
-  expectedCount: number,
   trace: FocusTraceEntry[],
-): Promise<number> {
+  expectMenuClosed: boolean,
+): Promise<string[]> {
+  const n = expectedStops.length;
+  expect(n).toBeGreaterThanOrEqual(8);
   const start = await describeActive(page);
-  const startKey = `${start.tag}|${start.text}|${start.ariaLabel}`;
-  const visited = new Set<string>();
-  let wrapped = false;
-  for (let i = 0; i < expectedCount + 5; i += 1) {
-    const entry = await pressAndRecord(page, `${prefix}-${i + 1}`, direction);
+  expect(start.stopId).toBe(expectedStops[0]);
+
+  const observedOrder: string[] = [];
+  for (let stepIdx = 1; stepIdx <= n; stepIdx += 1) {
+    const entry = await pressAndRecord(page, `${prefix}-${stepIdx}`, direction);
     trace.push(entry);
+    const expectedId = direction === 'Tab'
+      ? expectedStops[stepIdx % n]
+      : expectedStops[(n - stepIdx) % n];
     expect(entry.active.inSettingsPanel).toBe(true);
     expect(entry.active.inSidebar).toBe(false);
+    expect(
+      entry.active.stopId,
+      `${prefix} step ${stepIdx}/${n} (${direction}): expected ${expectedId}, got ${entry.active.stopId} (${entry.active.tag} ${entry.active.text || entry.active.ariaLabel})`,
+    ).toBe(expectedId);
     for (const ev of entry.focusinEvents) {
       expect(ev.inSettingsPanel).toBe(true);
       expect(ev.inSidebar).toBe(false);
     }
-    const key = `${entry.active.tag}|${entry.active.text}|${entry.active.ariaLabel}`;
-    visited.add(key);
-    if (i >= 3 && key === startKey) {
-      wrapped = true;
-      break;
+    expect(entry.sidebarClicks).toBe(0);
+    expect(entry.underlyingClicks).toBe(0);
+    if (expectMenuClosed) {
+      expect(entry.userMenuExpanded, `${prefix} step ${stepIdx}: user menu opened`).toBe('false');
+      expect(entry.userMenuOpenEvents, `${prefix} step ${stepIdx}: intermediate user menu open detected`).toBe(0);
     }
+    observedOrder.push(entry.active.stopId!);
   }
-  expect(wrapped).toBe(true);
-  return visited.size;
+  expect(new Set(observedOrder).size).toBe(n);
+  expect(observedOrder[n - 1]).toBe(expectedStops[0]);
+  return observedOrder;
 }
 
 describe('Settings overlay focus containment and tab scroll reset', () => {
@@ -493,11 +457,20 @@ describe('Settings overlay focus containment and tab scroll reset', () => {
   let cacheDir: string;
 
   beforeAll(async () => {
+    const freePort = await new Promise<number>((resolve, reject) => {
+      const probe = net.createServer();
+      probe.once('error', reject);
+      probe.listen(0, '127.0.0.1', () => {
+        const addr = probe.address();
+        const port = typeof addr === 'object' && addr ? addr.port : 0;
+        probe.close(() => resolve(port));
+      });
+    });
     cacheDir = mkdtempSync(path.join(os.tmpdir(), 'settings-overlay-vite-'));
     server = await createServer({
       configFile: path.resolve(process.cwd(), 'vite.config.ts'),
       cacheDir,
-      server: { host: '127.0.0.1', port: 0, strictPort: false },
+      server: { host: '127.0.0.1', port: freePort, strictPort: true },
       logLevel: 'error',
       plugins: [{
         name: 'settings-overlay-harness',
@@ -629,13 +602,12 @@ describe('Settings overlay focus containment and tab scroll reset', () => {
 
       await maybeSaveShot(page, `shots/${locale}-01-signed-in-settings-contained.png`);
 
-      // Full forward Tab cycle + full backward Shift+Tab cycle including both wraps
+      // Full exact forward Tab cycle + full exact backward Shift+Tab cycle over ALL eligible stops
       await backBtn.focus();
       await resetMetrics(page);
-      const expectedCount = await countVisibleTabbablesInPanel(page);
-      expect(expectedCount).toBeGreaterThanOrEqual(8);
-      expect(await runTabCycle(page, 'Tab', 'forward-tab', expectedCount, trace)).toBeGreaterThanOrEqual(8);
-      expect(await runTabCycle(page, 'Shift+Tab', 'backward-shift-tab', expectedCount, trace)).toBeGreaterThanOrEqual(8);
+      const expectedStops = await snapshotEligibleTabStops(page);
+      await runExactTabCycle(page, expectedStops, 'Tab', 'forward-tab', trace, true);
+      await runExactTabCycle(page, expectedStops, 'Shift+Tab', 'backward-shift-tab', trace, true);
 
       // Verify zero covered escapes across the whole run
       const snap = await getHarnessSnapshot(page);
@@ -740,12 +712,12 @@ describe('Settings overlay focus containment and tab scroll reset', () => {
       expect(spaceRes.showAuthModal).toBe(false);
       expect(spaceRes.sidebarClicks).toBe(0);
 
-      // Full Tab + Shift+Tab cycles inside signed-out fixture
+      // Full exact Tab + Shift+Tab cycles over ALL eligible stops inside signed-out fixture
       await backBtn.focus();
       await resetMetrics(page);
-      const expectedCount = await countVisibleTabbablesInPanel(page);
-      expect(await runTabCycle(page, 'Tab', 'signed-out-fwd', expectedCount, trace)).toBeGreaterThanOrEqual(8);
-      expect(await runTabCycle(page, 'Shift+Tab', 'signed-out-bwd', expectedCount, trace)).toBeGreaterThanOrEqual(8);
+      const expectedStops = await snapshotEligibleTabStops(page);
+      await runExactTabCycle(page, expectedStops, 'Tab', 'signed-out-fwd', trace, false);
+      await runExactTabCycle(page, expectedStops, 'Shift+Tab', 'signed-out-bwd', trace, false);
 
       await maybeSaveShot(page, `shots/${locale}-02-signed-out-settings-contained.png`);
 
@@ -954,6 +926,54 @@ describe('Settings overlay focus containment and tab scroll reset', () => {
       expect((await measureMainGeometry(page, copy.grantsTitle)).scrollTop).toBe(0);
 
       await maybeWriteEvidence(`logs/${locale}-scroll-and-deeplink.json`, JSON.stringify(geomLog, null, 2));
+    } finally {
+      await page.close();
+    }
+  }, 45_000);
+
+  it('keeps sibling global toast, FolderTrust-style modal, and role-less MemoFloater interactive alongside Settings', async () => {
+    const page = await openFixture(browser, baseUrl, 'en', 'signed-in');
+    try {
+      // Mount Toast + FolderTrust-style global modal BEFORE opening Settings (mirrors App.tsx siblings)
+      await page.evaluate(() => {
+        (window as unknown as { __HARNESS_STATE__: { setGlobalOverlays: (o: Record<string, boolean>) => void } })
+          .__HARNESS_STATE__.setGlobalOverlays({ toast: true, trustModal: true });
+      });
+      await page.getByTestId('fixture-global-modal-open-settings').click();
+      const panel = page.getByTestId('settings-panel');
+      await panel.waitFor({ state: 'visible' });
+
+      // Both pre-existing Toast and global FolderTrust-style modal remain non-inert and clickable
+      await page.getByTestId('fixture-global-toast-action').click();
+      await page.getByTestId('fixture-global-modal-action').click();
+      const overlayCounts = await page.evaluate(() => {
+        const s = (window as unknown as { __HARNESS_STATE__: { toastClicks: number; globalModalClicks: number } }).__HARNESS_STATE__;
+        return { toastClicks: s.toastClicks, globalModalClicks: s.globalModalClicks };
+      });
+      expect(overlayCounts).toEqual({ toastClicks: 1, globalModalClicks: 1 });
+
+      // Role-less MemoFloater opened while Settings is open keeps focus and accepts typing
+      await page.evaluate(() => {
+        (window as unknown as { __HARNESS_STATE__: { setGlobalOverlays: (o: Record<string, boolean>) => void } })
+          .__HARNESS_STATE__.setGlobalOverlays({ toast: false, trustModal: false, memo: true });
+      });
+      const memoInput = page.getByTestId('fixture-memo-input');
+      await memoInput.waitFor({ state: 'visible' });
+      await memoInput.click();
+      await page.keyboard.type('quick memo');
+      expect(await memoInput.inputValue()).toBe('quick memo');
+      expect((await describeActive(page)).testId).toBe('fixture-memo-input');
+
+      // Closing global overlays restores strict focus containment inside Settings
+      await page.evaluate(() => {
+        (window as unknown as { __HARNESS_STATE__: { setGlobalOverlays: (o: Record<string, boolean>) => void } })
+          .__HARNESS_STATE__.setGlobalOverlays({ memo: false });
+      });
+      const backBtn = panel.getByRole('button', { name: LOCALE_COPY.en.backToApp });
+      await backBtn.focus();
+      const wrap = await pressAndRecord(page, 'after-global-overlays-closed-shift-tab', 'Shift+Tab');
+      expect(wrap.active.inSettingsPanel).toBe(true);
+      expect(wrap.active.inSidebar).toBe(false);
     } finally {
       await page.close();
     }
