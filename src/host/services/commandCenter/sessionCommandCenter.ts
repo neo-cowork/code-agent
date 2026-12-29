@@ -38,9 +38,8 @@ import { createForegroundWake } from './foregroundWake';
 import { relayedInputMetadata } from './relayedInput';
 import { BackgroundShellHold } from './backgroundShellHold';
 import { SessionTaskWaitHold } from './sessionTaskWaitHold';
-import { clearSessionCommandTaskMarker, markSessionCommandTaskRunning, settleSessionCommandTaskMarkerForDeferredProjection } from './sessionCommandTaskRestartRecovery';
-import { deferTerminalResultProjectionUntilAccessible, projectTerminalResult } from './terminalResultProjection';
-import { isSessionNotAccessibleError } from './sessionAccessRetry';
+import { clearSessionCommandTaskMarker, markSessionCommandTaskRunning } from './sessionCommandTaskRestartRecovery';
+import { handleTerminalProjectionFailure, projectTerminalResult } from './terminalResultProjection';
 import { getConfigService } from '../core/configService';
 import { formatSessionCommandTaskIdleFailure, formatSessionTaskApprovalWaitFailure } from '../../../shared/i18n/sessionTaskSlot';
 import { SESSION_COMMAND_TASK_IDLE_TIMEOUT_MS, resolveSessionCommandTaskIdleTimeoutMs } from '../../../shared/constants/sessionCommandCenter';
@@ -187,6 +186,7 @@ export class SessionCommandCenter {
   private readonly completions = new CompletionChecks();
   private readonly startedToolCallsByTask = new Map<string, Set<string>>();
   // Queued tasks have no registry handle. Keep cancellations visible through both message writes.
+  private readonly interruptedByQuit = new Set<string>();
   private readonly unprojected = new Map<string, string>();
   get pendingStopTasks(): ReadonlyMap<string, string> { return this.unprojected; }
 
@@ -597,6 +597,14 @@ export class SessionCommandCenter {
       if (key.startsWith(prefix) && commandMayAwaitSystemPrompt(command)) return true;
     }
     return false;
+  }
+
+  // Snapshot before session cancellation can synchronously emit task_cancelled.
+  beginStopIntentShutdown(): void {
+    for (const [id, sessionId] of this.unprojected) {
+      if (this.tasksBySession.get(sessionId)?.get(id)?.status === 'running'
+        && this.manager.getBackgroundTaskState(id)?.status !== 'cancelling') this.interruptedByQuit.add(id);
+    }
   }
 
   // All sessions have withdrawn their queues. Persist stop even if a tool never returns.
@@ -1037,6 +1045,13 @@ export class SessionCommandCenter {
       });
     }
 
+    if (this.interruptedByQuit.delete(task.id) && status === 'cancelled') {
+      // Leave the running marker for startup's localized, idempotent interruption
+      // projection. A normal cancellation would also emit a separate stop note.
+      this.unprojected.delete(task.id);
+      return;
+    }
+
     // 投影与唤醒各用各的 try：投影失败（登录恢复窗口里 addMessageToSession 抛
     // Session not found）绝不能把唤醒一起跳过——旧代码两者同一个 try，一抛就只剩
     // 一行 warn，结果行/唤醒/失败句全丢。settle 也只等投影的首次尝试，重试全部
@@ -1054,25 +1069,7 @@ export class SessionCommandCenter {
         taskId: task.id,
         message: error instanceof Error ? error.message : String(error),
       });
-      if (isSessionNotAccessibleError(error)) {
-        // running 标记先补终态快照再保留：重试窗口内宿主再崩，下次启动按真实结局补投结果，
-        // 不会把已 settle 的任务当中断改写成 failed（Rework r1）。
-        // 重试写成/致命失败时清标记；耗尽时保留——下次启动还能补投一次真实结果。
-        settleSessionCommandTaskMarkerForDeferredProjection({ ...task, status });
-        deferTerminalResultProjectionUntilAccessible({
-          task,
-          status,
-          write: (deferredTask, deferredStatus) => this.projectTerminalResult(deferredTask, deferredStatus),
-          onSettled: (outcome) => {
-            this.unprojected.delete(task.id);
-            if (outcome === 'exhausted') return;
-            clearSessionCommandTaskMarker(task.id);
-          },
-        });
-      } else {
-        this.unprojected.delete(task.id);
-        clearSessionCommandTaskMarker(task.id);
-      }
+      handleTerminalProjectionFailure(error, task, status, this.projectTerminalResult, () => this.unprojected.delete(task.id));
     }
     let wakeSkipped = '';
     if (task.leftoverPaths) {

@@ -59,7 +59,7 @@ function describeAppleScriptFailureText(
   label: string,
   code: AppleScriptFailureCode,
   app: string,
-  timeoutContext?: 'calendar_list_events' | 'list_reminders' | 'write',
+  timeoutContext?: 'calendar_list_events' | 'list_reminders' | 'write' | 'access_probe',
 ): string {
   if (app === NATIVE_APP_NAMES.photos.en) {
     return PHOTO_ARCHIVE_FAILURE_COPY[english ? 'en' : 'zh'][code === 'read_failed' ? 'ARCHIVE_FAILED' : code];
@@ -76,6 +76,9 @@ function describeAppleScriptFailureText(
       case 'not_found':
         return notFoundText(true, label, app);
       case 'timeout':
+        if (timeoutContext === 'access_probe') {
+          return `The ${label} access check timed out before anything was read. Open ${label} and respond to any permission prompt, check that Neo is allowed under System Settings > Privacy & Security > Automation, then try again.`;
+        }
         if (timeoutContext === 'list_reminders') {
           return `${label} took too long to read reminders. Open ${label} and check for a pending permission prompt, then try a specific list name or a lower limit.`;
         }
@@ -94,6 +97,9 @@ function describeAppleScriptFailureText(
     case 'not_found':
       return notFoundText(false, label, app);
     case 'timeout':
+      if (timeoutContext === 'access_probe') {
+        return `${label} 的访问检查超时，尚未开始读取。请打开 ${label}，处理可能出现的授权提示，并在「系统设置 > 隐私与安全性 > 自动化」中确认已允许 Neo 控制 ${label}，然后重试。`;
+      }
       if (timeoutContext === 'list_reminders') {
         return `${label} 读取提醒超时：请打开 ${label}，检查是否有待处理的授权提示，然后指定列表名称或减少读取条数。`;
       }
@@ -115,7 +121,7 @@ function describeAppleScriptFailureText(
 export function describeAppleScriptFailure(
   connectorLabel: string | { zh: string; en: string },
   error: unknown,
-  options?: { timeoutContext?: 'calendar_list_events' | 'list_reminders' | 'write' },
+  options?: { timeoutContext?: 'calendar_list_events' | 'list_reminders' | 'write' | 'access_probe' },
 ): { message: string; code: AppleScriptFailureCode } {
   const fields = (typeof error === 'object' && error !== null ? error : {}) as {
     killed?: unknown; signal?: unknown; code?: unknown; stderr?: unknown;

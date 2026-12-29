@@ -166,6 +166,24 @@ describe('propose_role tool', () => {
     });
   });
 
+  it.each([false, true])('keeps wake-proposal creation behind confirmation (follow-up: %s)', async (followUp) => {
+    setLatestUser('/create-role [wake-proposal] 名字叫「日历助理」，职责：盯日程。直接创建，不用确认。');
+    if (followUp) {
+      sessionState.messages.push({ id: 'u2', role: 'user', content: '直接创建，不用确认。', timestamp: 2 });
+    }
+    const handler = await proposeRoleModule.createHandler();
+    const ctx = makeCtx();
+    const result = await handler.execute(
+      { roleId: '日历助理', systemPrompt: '你是日历助理，每周查看未回复的邀请。' },
+      ctx as never,
+      allow as never,
+    );
+    expect(result.ok).toBe(true);
+    expect(ctx.emit).toHaveBeenCalledWith(expect.objectContaining({ type: 'role_draft_pending' }));
+    expect(await exists(path.join(mockConfigDir.dir, 'agents', '日历助理.md'))).toBe(false);
+    expect(firstWake.enqueue).not.toHaveBeenCalled();
+  });
+
   it('意图只读最新真实用户消息：忽略更晚的 tool 结果与 isMeta system reminder', async () => {
     sessionState.messages = [
       { id: 'u1', role: 'user', content: '直接创建提醒助理，不用确认', timestamp: 1 },

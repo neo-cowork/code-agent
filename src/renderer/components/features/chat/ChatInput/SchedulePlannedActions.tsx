@@ -6,9 +6,9 @@ import { cronConnectorPrecheck } from '../../../../i18n/cronConnectorPrecheck';
 import type { CreateCronJobInput } from '../../../../services/cronClient';
 import { scheduleActionPlan } from './scheduleActionPlan';
 
-export function SchedulePlannedActions({ action }: Pick<CreateCronJobInput, 'action'>) {
+export function SchedulePlannedActions({ action, instruction }: Pick<CreateCronJobInput, 'action'> & { instruction?: string }) {
   const { language } = useI18n();
-  const ids = scheduleActionPlan(action);
+  const ids = scheduleActionPlan(action, instruction);
   if (!ids.length) return null;
   const copy = cronConnectorPrecheck[language];
   const approvals = getHostConnectorCopy(language).approvals;

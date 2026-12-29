@@ -1,3 +1,4 @@
+import { resetBackgroundTaskLedgerForTest } from '../../../src/host/task/backgroundTaskLedger';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -35,10 +36,6 @@ vi.mock('../../../src/host/services/core/databaseService', () => ({
 
 vi.mock('../../../src/host/services/auth/authService', () => ({
   getAuthService: () => ({ getCurrentUser: () => ({ id: 'owner-1' }) }),
-}));
-
-vi.mock('../../../src/host/task/backgroundTaskLedger', () => ({
-  getBackgroundTaskLedger: () => ({ listTasks: () => [] }),
 }));
 
 function insertHome(id: string, roleId: string, options: { projectId?: string; updatedAt?: number } = {}) {
@@ -98,6 +95,7 @@ async function read(payload?: unknown): Promise<ExpertRosterActivity> {
 
 describe('expertRosterActivity: what each expert is working on', () => {
   beforeEach(() => {
+    resetBackgroundTaskLedgerForTest();
     running.clear();
     taskStatus.clear();
     runs.clear();
@@ -108,6 +106,7 @@ describe('expertRosterActivity: what each expert is working on', () => {
   });
 
   afterEach(() => {
+    resetBackgroundTaskLedgerForTest();
     db.close();
     rmSync(dir, { recursive: true, force: true });
   });

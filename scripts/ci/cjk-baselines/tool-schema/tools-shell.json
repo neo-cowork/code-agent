@@ -1,0 +1,5 @@
+{
+  "tools/modules/shell/gitCommit.schema.ts": 1,
+  "tools/modules/shell/gitDiff.schema.ts": 1,
+  "tools/modules/shell/gitWorktree.schema.ts": 1
+}

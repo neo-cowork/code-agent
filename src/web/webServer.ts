@@ -1207,6 +1207,7 @@ async function main(): Promise<void> {
   // 'stdin-error'；无参调用 = daemon rechecker 触发。落盘在 shutdownCause.ts。
   const shutdown = async (source?: string) => {
     recordShutdownCause(source ?? 'daemon-rechecker');
+    if (getDaemonQuitIntent() === 'stop') getSessionCommandCenter().beginStopIntentShutdown();
     beginBackgroundQuestionShutdown();
     closeIdleManagedBrowsers('shutdown');
     configService.stopWatchingConfigFile();

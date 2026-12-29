@@ -6,6 +6,11 @@ export const scheduleTaskSchema: ToolSchema = {
   inputSchema: {
     type: 'object',
     properties: {
+      targetArtifactPath: {
+        type: 'string',
+        minLength: 1,
+        description: 'For a recurring request to update a specific existing workspace file in place, pass its exact workspace-relative or absolute path. Omit for reminders, read-only checks, one-time tasks, and requests with no concrete file.',
+      },
       trackChanges: { type: 'boolean', description: 'Suggest true only for explicit requests to compare checks and report changes or new items. Use false for explicit opt-outs. Omit for reminders and unclear intent.' },
       description: { type: 'string', minLength: 1, description: 'The user’s own request, including when to run and what Neo should do.' },
     },
