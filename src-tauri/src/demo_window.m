@@ -167,7 +167,7 @@ static void answer(NSDictionary *args, NSDictionary *result) {
     id _app, _window, _activation, _box;
     AXObserverRef _observer;
     NSString *_recording, *_file, *_state, *_reason, *_sheet, *_address, *_tab;
-    NSString *_unresolvedLayout, *_switchEvent;
+    NSString *_initialLayout, *_unresolvedLayout, *_switchEvent;
     NSDictionary *_edit;
     NSMutableArray *_steps, *_gaps;
     NSTimeInterval _deadline, _lastRead, _silence, _saveUntil, _returnUntil;
@@ -316,7 +316,7 @@ static void answer(NSDictionary *args, NSDictionary *result) {
     _doubt = NO;
     _box = nil;
     _address = _tab = nil;
-    if (!keepSheet) _sheet = nil;
+    if (!keepSheet) _sheet = _initialLayout = nil;
     _saveUntil = _returnUntil = _retryUntil = 0;
     _starting = NO;
 }
@@ -593,25 +593,39 @@ static BOOL mayBeEditor(id node) {
         if (_edit || _doubt) _returnUntil = now() + 0.5;
         readFailed = NO;
         NSString *layout = text(node, @"AXDescription");
-        if (readFailed) return;
+        if (readFailed || !layout.length) {
+            // Do not reuse the old address or overwrite a more specific pending layout.
+            if ((_sheet || _initialLayout) && !_unresolvedLayout) {
+                _unresolvedLayout = @"";
+                _switchEvent = event;
+            }
+            _address = nil;
+            return;
+        }
         NSArray *current = (!_sheet || _tab || !_address || !tabMatches(_sheet, layout))
             ? selection(_window, layout) : nil;
         NSString *sheet = tabMatches(_tab, layout) ? _tab :
             tabMatches(_sheet, layout) ? _sheet : current.firstObject;
-        if (_unresolvedLayout && ![_unresolvedLayout isEqual:layout] && !tabMatches(sheet, _unresolvedLayout)) {
+        // An unidentified first grid is a baseline, not a step. Compare the
+        // verified destination against it without extracting a name from text.
+        BOOL changed = _sheet ? ![sheet isEqual:_sheet] :
+            _initialLayout && ![_initialLayout isEqual:layout] && !tabMatches(sheet, _initialLayout);
+        if (_unresolvedLayout.length && ![_unresolvedLayout isEqual:layout] && !tabMatches(sheet, _unresolvedLayout)) {
             [self dropUnresolvedSwitch];
         }
         if (sheet) {
-            _unresolvedLayout = _switchEvent = nil;
-        } else if (_sheet && layout.length) {
+            _initialLayout = _unresolvedLayout = _switchEvent = nil;
+        } else if (changed) {
             _unresolvedLayout = layout;
             _switchEvent = event;
+        } else if (!_initialLayout) {
+            _initialLayout = layout;
         }
-        if (sheet && _sheet && ![sheet isEqual:_sheet]) {
+        if (sheet && changed) {
             [_steps addObject:@{@"kind":@"sheet", @"sheet":sheet}];
             [self display];
         }
-        if (!sheet || (_sheet && ![sheet isEqual:_sheet])) {
+        if (!sheet || changed) {
             if (_edit || _doubt) {
                 [self noteGap:_doubt ? @"value-in-doubt" : @"unfinished-entry" event:event role:role];
                 _edit = nil;

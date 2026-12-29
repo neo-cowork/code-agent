@@ -445,6 +445,27 @@ if (process.platform === 'darwin') {
       .toMatchObject({ gaps: [], steps: expectedThree });
   });
 
+  it.each([false, true])('tracks the first switch after an unidentified starting grid (resume=%s)', resume => {
+    const begin = { ...initial, begin: true, resume, tabs: [{ ...detailButton, failure: 'AXIdentifier' }, tabSummary.node] };
+    const startEvents = resume ? [gridSummary, begin] : [begin];
+    const save = [panel, savedCopy, stop];
+    for (const events of [[tabSummary, gridSummary], [gridSummary], [unresolved, retry, retry]]) {
+      expect(replay([...startEvents, ...events, ...save]).reply).toMatchObject({ gaps: [], steps: expectedThree.slice(1) });
+    }
+    expect(replay([...startEvents, unresolved, ...save]).reply)
+      .toMatchObject({ gaps: ['unknown-sheet'], steps: [expectedThree[2]] });
+    for (const events of [[], [{ ...gridDetail, selection: 'E2' }]]) {
+      expect(replay([...startEvents, ...events, ...save]).reply).toMatchObject({ gaps: [], steps: [expectedThree[2]] });
+    }
+  });
+
+  it('keeps an unreadable grid description unresolved until a readable retry', () => {
+    const busy = { ...gridSummary, node: { ...gridSummary.node, failure: 'AXDescription' } };
+    expect(replay([...committedE2, busy, panel, savedCopy, stop]).reply).toMatchObject(incomplete);
+    expect(replay([...committedE2, busy, retry, retry, panel, savedCopy, stop]).reply)
+      .toMatchObject({ gaps: [], steps: expectedThree });
+  });
+
   it('requires a matching retry and never uses the previous sheet for an unresolved grid', () => {
     const switched = [...committedE2, unresolved];
     expect(replay([...switched, gridDetail, panel, savedCopy, stop]).reply).toMatchObject(incomplete);
