@@ -257,3 +257,147 @@ checksfinal
 安装时普通 npm ci 的 ONNX 安装脚本报 `getaddrinfo EAI_AGAIN api.nuget.org`，按 .agents/environment.json 使用 `npm ci --ignore-scripts --replace-registry-host=always` 和 `npm run rebuild-native:system`，Node-API smoke 通过。早期测试接线诊断出现 SQLite 未启用和缺少会话导致的保存超时，最终用 WEB_MODE 与真实会话。修复后初次联合运行 try1 为 10 通过、2 失败，SQLite JSON 不保存未设置的 verifyCommand 键。对合同独立使用 toEqual、保留所有实值断言后 try2 为 14 通过。ESLint 的 no-this-alias 和可选测试类型检查的 TS18046 分别以绑定读取方法和实例收窄修正。测试环境 Electron Notification 不可用，日志有捕获的通知告警，未验桌面通知。
 
 额外诊断曾在变异期间限制内存并发运行，过慢后主动终止，不计成绩。恢复后的 743e84504 串行执行 `node node_modules/typescript7/bin/tsc -p tsconfig.tests.json --noEmit`，零诊断，ts-restored 第 1 行记录退出码 0。
+
+## 返修 68a5c7ef-ee6a-40c2-8236-211edd9b9c4a
+
+沿用上文逐字条款、E/D 路径和 run ID。PR #5483 从 9c3c965693902527bf2818c6e0a27a1cebb33abb 继续，origin/main 仍为 3f98fd847bf85fc9322f2981497d9b4b4e4277b3。以下 R1、R2、G5483、C5483、T5483 均以 00baba332d6ed303435f16e96d82b1c5b1ea505c 为测试构建，Linux x64、Node v24.22.3、Vitest 5.1.2。日志名是本轮命令的输出文件名，摘录前缀为原行号。证据档位为 static-contract、hermetic-protocol、fault-injection。
+
+### 验收条件对照增量
+
+D:253–272 新增同一参数化测试。先写入真实 SQLite native model 检查点，再用含 earlier、goal-source 两条用户消息的历史触发 continueParkedDurableRun。未注入恢复端口，任务接收端用 spy 隔离。两种原因均要求只调用一次、session 和 goal-run 不变、历史完整、选中 goal-source 及其 desktopVerification=unverified 元数据、交付完整 pending 快照。D:261 先核对落盘输入，D:270 单独校验转发结果。
+
+| 条款 | 预期与实测（通过） | 原始输出 |
+|---|---|---|
+| c70af24923255b39 ① | env_blocked 经 src/host/app/envBlockedContinuation.ts:180 满足上述全部断言。Linux 模拟权限助手的默认和显式路径各续一次，原生设备待验 | G5483:9281,9339–9351 |
+| 8645c6058b9c8285 ② | E:228–270 合同相等，1100 ms，新增用户和手动继续均为 0。移除后合同为 undefined | G5483:9339,9348，R1:2089–2106 |
+| 16070c74824603ba ③ | D:161–250 真实构造及初始化后两路均继承 3 轮、90 tokens 和至少 1200 ms。未提供签名审计编号，耗尽剩余 10 tokens 后均 aborted | G5483:968,2275,2971,4279,4477,4847 |
+| 652ed1a375bc9e46 ④ | 非目标无自有属性，offline 两种任务工作目录及启动回调正确，重复信号无第二次构造。二次停车 90→95，60/30→63/32 | G5483:4477,4971,6746,7999,8049,9280,9331–9337 |
+| efe2956320b6397e ⑤ | quota_wait 独立经过 src/host/app/durableRunContinuation.ts:237–246，同样选中正确请求和完整状态。普通停止前缀、仅 source、四种拒绝均符合预期 | G5483:822–828,9282，R2:8831–8869 |
+| dca39e54e182b1c5 ⑥ | 每路每版本各 1 次 budget，窗口为停车至首次模型调用前，随后观察预算边界。首轮保留原预算由 0/2 到 2/2，迭代 1→4，总量 0→90，输入/输出 0/0→60/30 | R1:672，R2:2655，G5483:968,2275,2971,4279 |
+| ⑦ | 两次单行变异均只破坏对应参数，备份恢复后两参数均绿 | 下列反向变异，G5483:9281–9282 |
+
+### 反向变异增量（预期失败）
+
+R1 先复制两份生产文件备份，仅删 envBlockedContinuation.ts:180。运行 `npx vitest run "$E" "$D" -t '② goal \(default route\)|parked goal handoff|env_blocked resumes once.*budget' --maxWorkers=2 --reporter=verbose`。3 失败、1 通过、12 被过滤。
+
+```text
+644:② goal (default route) COMPLETED {"runId":"env-run","elapsedMs":1100,"newUsers":0,"manualContinues":0}
+672:env_blocked READ {"iteration":1,"total":0,"input":0,"output":0}
+1954: × tests/unit/host/runtime/durableGoalContinuation.test.ts > parked goal handoff via env_blocked forwards the checkpoint and its matching source exactly once 14ms
+1956: ✓ tests/unit/host/runtime/durableGoalContinuation.test.ts > parked goal handoff via quota_wait forwards the checkpoint and its matching source exactly once 5ms
+1993: FAIL  tests/unit/host/runtime/durableGoalContinuation.test.ts > live goal recovery > env_blocked resumes once with preserved workspace and accounting (budget)
+1994:AssertionError: expected undefined to deeply equal { contract: { …(7) }, …(16) }
+2028:+ Received:
+2029:undefined
+2031: ❯ tests/unit/host/runtime/durableGoalContinuation.test.ts:231:41
+2041: FAIL  tests/unit/host/runtime/durableGoalContinuation.test.ts > parked goal handoff via env_blocked forwards the checkpoint and its matching source exactly once
+2042:AssertionError: expected undefined to deeply equal { contract: { …(7) }, …(16) }
+2076:+ Received:
+2077:undefined
+2079: ❯ tests/unit/host/runtime/durableGoalContinuation.test.ts:270:43
+2089: FAIL  tests/unit/host/runtime/envResumeCuaHelperEntry.test.ts > helper accessibility auto-continue from stored entry messages > ② goal (default route) finishes the same run without another user turn or manual Continue
+2090:AssertionError: expected undefined to deeply equal { …(7) }
+2103:+ Received:
+2104:undefined
+2106: ❯ tests/unit/host/runtime/envResumeCuaHelperEntry.test.ts:263:55
+2118:      Tests  3 failed | 1 passed | 12 skipped (16)
+2119:   Start at  09:56:32
+```
+
+R2 从副本恢复默认路径，仅删 durableRunContinuation.ts:243。运行 `npx vitest run "$D" --reporter=verbose`。3 失败、10 通过、0 跳过。
+
+```text
+2655:quota_wait READ {"iteration":1,"total":0,"input":0,"output":0}
+8715: ✓ tests/unit/host/runtime/durableGoalContinuation.test.ts > parked goal handoff via env_blocked forwards the checkpoint and its matching source exactly once 24ms
+8716: × tests/unit/host/runtime/durableGoalContinuation.test.ts > parked goal handoff via quota_wait forwards the checkpoint and its matching source exactly once 7ms
+8735: FAIL  tests/unit/host/runtime/durableGoalContinuation.test.ts > non-environment parked continuation > quota wait retains the entire pending native model snapshot
+8736:AssertionError: expected undefined to deeply equal { contract: { …(7) }, …(16) }
+8770:+ Received:
+8771:undefined
+8773: ❯ tests/unit/host/runtime/durableGoalContinuation.test.ts:105:59
+8783: FAIL  tests/unit/host/runtime/durableGoalContinuation.test.ts > live goal recovery > quota_wait resumes once with preserved workspace and accounting (budget)
+8784:AssertionError: expected undefined to deeply equal { contract: { …(7) }, …(16) }
+8818:+ Received:
+8819:undefined
+8821: ❯ tests/unit/host/runtime/durableGoalContinuation.test.ts:231:41
+8831: FAIL  tests/unit/host/runtime/durableGoalContinuation.test.ts > parked goal handoff via quota_wait forwards the checkpoint and its matching source exactly once
+8832:AssertionError: expected undefined to deeply equal { contract: { …(7) }, …(16) }
+8866:+ Received:
+8867:undefined
+8869: ❯ tests/unit/host/runtime/durableGoalContinuation.test.ts:270:43
+8881:      Tests  3 failed | 10 passed (13)
+8882:   Start at  09:56:53
+```
+
+### 恢复后通过
+
+从副本恢复，两个 cmp 和 git diff --exit-code 均成功，输出 RESTORED。G5483 复用上文 G 的八文件完整命令。核心 16/16，合计 163 通过、0 失败、2 跳过。
+
+```text
+229: ↓ tests/agent/agentOrchestrator.test.ts > AgentOrchestrator > morning brief save-draft role mail tool gate > keeps mail_send for a role that really declares mail with the connector enabled
+232: ↓ tests/agent/agentOrchestrator.test.ts > AgentOrchestrator > morning brief save-draft role mail tool gate > leaves a non-save-draft mail prompt for a role without declared tools untouched
+822: ✓ tests/unit/host/runtime/durableGoalContinuation.test.ts > non-environment parked continuation > quota wait retains the entire pending native model snapshot 14ms
+823: ✓ tests/unit/host/runtime/durableGoalContinuation.test.ts > non-environment parked continuation > plain stop retains its list prefix without a goal option 6ms
+824: ✓ tests/unit/host/runtime/durableGoalContinuation.test.ts > non-environment parked continuation > continues a source-only checkpoint without a goal option 5ms
+825: ✓ tests/unit/host/runtime/durableGoalContinuation.test.ts > non-environment parked continuation > refuses malformed goal before resetting retry allowance 6ms
+826: ✓ tests/unit/host/runtime/durableGoalContinuation.test.ts > non-environment parked continuation > refuses terminal goal before resetting retry allowance 4ms
+827: ✓ tests/unit/host/runtime/durableGoalContinuation.test.ts > non-environment parked continuation > refuses missing goal before resetting retry allowance 4ms
+828: ✓ tests/unit/host/runtime/durableGoalContinuation.test.ts > non-environment parked continuation > refuses invalid descriptor goal before resetting retry allowance 4ms
+968:env_blocked READ {"iteration":4,"total":90,"input":60,"output":30,"goal":{"contract":{"goal":"Inspect the report","reviewCondition":"Cite the signed audit number.","tokenBudget":100,"maxTurns":6,"wallClockBudgetMs":60000,"allowSwarm":true},"status":"pending","inactiveTurns":1,"completionRequested":false,"swarmTokensUsed":0,"gateFailureCounts":{"1":0,"2":0},"verificationDegraded":false,"turnsCompleted":3,"replyEvidence":[],"tokensUsed":90,"inputTokensUsed":60,"outputTokensUsed":30,"wallClockElapsedMs":1335}}
+2275:env_blocked READ {"iteration":5,"total":100,"input":66,"output":34,"goal":{"contract":{"goal":"Inspect the report","reviewCondition":"Cite the signed audit number.","tokenBudget":100,"maxTurns":6,"wallClockBudgetMs":60000,"allowSwarm":true},"status":"aborted","inactiveTurns":2,"abortReason":"达到 token 预算上限 100，目标未达成","completionRequested":false,"swarmTokensUsed":0,"gateFailureCounts":{"1":0,"2":0},"verificationDegraded":false,"turnsCompleted":4,"replyEvidence":["No evidence found."],"tokensUsed":100,"inputTokensUsed":66,"outputTokensUsed":34,"wallClockElapsedMs":1514}}
+2971:quota_wait READ {"iteration":4,"total":90,"input":60,"output":30,"goal":{"contract":{"goal":"Inspect the report","reviewCondition":"Cite the signed audit number.","tokenBudget":100,"maxTurns":6,"wallClockBudgetMs":60000,"allowSwarm":true},"status":"pending","inactiveTurns":1,"completionRequested":false,"swarmTokensUsed":0,"gateFailureCounts":{"1":0,"2":0},"verificationDegraded":false,"turnsCompleted":3,"replyEvidence":[],"tokensUsed":90,"inputTokensUsed":60,"outputTokensUsed":30,"wallClockElapsedMs":1250}}
+4279:quota_wait READ {"iteration":5,"total":100,"input":66,"output":34,"goal":{"contract":{"goal":"Inspect the report","reviewCondition":"Cite the signed audit number.","tokenBudget":100,"maxTurns":6,"wallClockBudgetMs":60000,"allowSwarm":true},"status":"aborted","inactiveTurns":2,"abortReason":"达到 token 预算上限 100，目标未达成","completionRequested":false,"swarmTokensUsed":0,"gateFailureCounts":{"1":0,"2":0},"verificationDegraded":false,"turnsCompleted":4,"replyEvidence":["No evidence found."],"tokensUsed":100,"inputTokensUsed":66,"outputTokensUsed":34,"wallClockElapsedMs":1323}}
+4477: ✓ tests/unit/host/runtime/durableGoalContinuation.test.ts > live goal recovery > env_blocked resumes once with preserved workspace and accounting (budget) 582ms
+4847: ✓ tests/unit/host/runtime/durableGoalContinuation.test.ts > live goal recovery > quota_wait resumes once with preserved workspace and accounting (budget) 293ms
+4971:env_blocked READ {"iteration":1,"total":0,"input":0,"output":0}
+6746:env_blocked READ {"iteration":4,"total":90,"input":60,"output":30,"goal":{"contract":{"goal":"Inspect the report","reviewCondition":"Cite the signed audit number.","tokenBudget":100,"maxTurns":6,"wallClockBudgetMs":60000,"allowSwarm":true},"status":"pending","inactiveTurns":1,"completionRequested":false,"swarmTokensUsed":0,"gateFailureCounts":{"1":0,"2":0},"verificationDegraded":false,"turnsCompleted":3,"replyEvidence":[],"tokensUsed":90,"inputTokensUsed":60,"outputTokensUsed":30,"wallClockElapsedMs":1257}}
+7999: ✓ tests/unit/host/runtime/durableGoalContinuation.test.ts > live goal recovery > env_blocked resumes once with preserved workspace and accounting (plain) 296ms
+8049:env_blocked READ {"iteration":5,"total":95,"input":63,"output":32,"goal":{"contract":{"goal":"Inspect the report","reviewCondition":"Cite the signed audit number.","tokenBudget":100,"maxTurns":6,"wallClockBudgetMs":60000,"allowSwarm":true},"status":"pending","inactiveTurns":2,"completionRequested":false,"swarmTokensUsed":0,"gateFailureCounts":{"1":0,"2":0},"verificationDegraded":false,"turnsCompleted":4,"replyEvidence":["No evidence found."],"tokensUsed":95,"inputTokensUsed":63,"outputTokensUsed":32,"wallClockElapsedMs":1327}}
+9280: ✓ tests/unit/host/runtime/durableGoalContinuation.test.ts > live goal recovery > env_blocked resumes once with preserved workspace and accounting (repark) 268ms
+9281: ✓ tests/unit/host/runtime/durableGoalContinuation.test.ts > parked goal handoff via env_blocked forwards the checkpoint and its matching source exactly once 23ms
+9282: ✓ tests/unit/host/runtime/durableGoalContinuation.test.ts > parked goal handoff via quota_wait forwards the checkpoint and its matching source exactly once 7ms
+9331:① slash COMPLETED {"runId":"env-run","elapsedMs":1100,"newUsers":0,"manualContinues":0}
+9337: ✓ tests/unit/host/runtime/envResumeCuaHelperEntry.test.ts > helper accessibility auto-continue from stored entry messages > ① slash finishes the same run without another user turn or manual Continue 159ms
+9339:② goal (default route) COMPLETED {"runId":"env-run","elapsedMs":1100,"newUsers":0,"manualContinues":0}
+9348: ✓ tests/unit/host/runtime/envResumeCuaHelperEntry.test.ts > helper accessibility auto-continue from stored entry messages > ② goal (default route) finishes the same run without another user turn or manual Continue 109ms
+9350:② goal (native ports) COMPLETED {"runId":"env-run","elapsedMs":1100,"newUsers":0,"manualContinues":0}
+9351: ✓ tests/unit/host/runtime/envResumeCuaHelperEntry.test.ts > helper accessibility auto-continue from stored entry messages > ② goal (native ports) finishes the same run without another user turn or manual Continue 107ms
+9480: Test Files  8 passed (8)
+9481:      Tests  163 passed | 2 skipped (165)
+9482:   Start at  09:57:03
+9483:   Duration  23.02s (import 63%, transform 23%, tests 14%)
+```
+
+C5483 依次为上文的单次私有输入探针、receipt-path、四文件 ESLint、两条棘轮和 npm run typecheck。T5483 另跑 `node node_modules/typescript7/bin/tsc -p tsconfig.tests.json --noEmit`。PASS 为退出 0 后输出的标记。
+
+```text
+1:MISSING
+2:docs/eval/prompt-receipts/85e5648e8ad8f0449e06f19ad3756eb00c366e37cd54d89530427b1acf3c33f2.json
+3:ESLINT_PASS
+4:[host-chinese-error-ratchet] 扫描 602 个 host 源文件
+5:[host-chinese-error-ratchet] 中文 error 字面量 current=138 baseline=146
+6:[host-chinese-error-ratchet] 同步通道桥出站 send 调用 5 个，内联中文 current=0 baseline=0
+7:[host-chinese-error-ratchet] ✓ 低于基线 8 个；由队列基线单统一处理，单卡未删中文 error 文案时不要改动基线
+8:[attention-budget-ratchet] 扫描 22 个命中文件、114 个 injectSystemMessage/injectAdvisoryTailMessage 调用
+9:[attention-budget-ratchet] 本地无守卫静态注入总量 current=86 baseline=86
+10:[attention-budget-ratchet] 实时语音条件路径 current=103 baseline=103 tolerance=±10%
+11:[attention-budget-ratchet] ✓ 注入点计数、无守卫静态总量与语音固定开销均未超基线
+13:> code-agent@0.35.0 typecheck
+14:> node node_modules/typescript7/bin/tsc --noEmit
+16:TYPECHECK_PASS
+```
+
+```text
+1:TEST_TYPES_PASS
+```
+
+### Acceptance self-check 增量
+
+- [x] ①–⑦ 的宿主断言和两处单行变异已复跑。生产文件和原提示影响说明保持原样。
+- [ ] NOT_RUN gates:fast / private-inputs / mini
+- [ ] mini mq-focus、完整门、真实 macOS 权限与 Notes、两项 Darwin 邮件测试未运行。无交互或 UI 改动，Playwright 不适用。
+- [ ] 最终 HEAD 的 CI、队列 prompt gate 待验，仅按各 job 明确要求计证。未手动生成 receipt。
+
+### 任务书缺什么、我假设了什么（增量）
+
+收集器只列出两处路径，未指定识别算法。采用同一测试的两项独立输入和相互对照的变异，保留原有真实循环测试。收集器重新登记结果待下游确认。首次 npm ci 的 ONNX 安装报 `getaddrinfo EAI_AGAIN api.nuget.org`，按 .agents/environment.json 禁用安装脚本后重装并执行 npm run rebuild-native:system，SQLite smoke 通过。
