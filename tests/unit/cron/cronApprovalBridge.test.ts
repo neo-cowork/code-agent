@@ -75,10 +75,10 @@ describe('cloud cron approval over HTTP SSE', () => {
   let fixture: Awaited<ReturnType<typeof openFixture>>;
   let runtime: CronCloudRuntime;
   let executed: CronJobExecution[];
-  let completed: ReturnType<typeof vi.fn>;
   let hooks: CronApiHookEvent[];
   let web: Invoke;
   let inbox: SessionAutomationService;
+  const completed = vi.fn<ConstructorParameters<typeof CronCloudRuntime>[1]['onCompleted']>(async () => {});
   const parked = vi.fn();
   const resolved = vi.fn();
 
@@ -156,7 +156,6 @@ describe('cloud cron approval over HTTP SSE', () => {
     approvalParkEvents.on('resolved', resolved);
     fixture = await openFixture();
     executed = [];
-    completed = vi.fn(async () => {});
     hooks = [];
     const definition: CronJobDefinition = {
       id: 'local-schedule', name: 'Daily handoff summary', runsOn: 'cloud', enabled: true,
@@ -170,9 +169,7 @@ describe('cloud cron approval over HTTP SSE', () => {
       persistJob: async () => {},
       persistExecution: async (execution) => { executed.push(execution); },
       loadExecutionStatus: () => undefined,
-      onCompleted: async (def, execution, manualCloudRun, summary) => {
-        await completed(def, execution, manualCloudRun, summary);
-      },
+      onCompleted: completed,
       unavailableMessage: () => 'Schedule unavailable',
     });
     inbox = new SessionAutomationService();
