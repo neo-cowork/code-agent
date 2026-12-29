@@ -128,6 +128,7 @@ export const CONTEXT_INJECTION_SOURCES = [
   'desktop-claim-guard',
   'no-action-guard',
   'browser-keep-claim-guard',
+  'settled-delegate-guard',
   'output-continuation',
   'stagnation-guard',
   'file-change-warning',

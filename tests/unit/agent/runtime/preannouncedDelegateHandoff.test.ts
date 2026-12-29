@@ -779,6 +779,49 @@ describe('preannounced delegate_task foreground hand-off (single reply)', () => 
     }));
   });
 
+  it('stores the second reply unchanged while the task is running', async () => {
+    const { runtime, persisted, inferenceMock, ctx } = buildRuntimeHarness({
+      locale: 'en', userPrompt: request, scriptedTurns: [
+        { response: delegation('a') },
+        { response: { type: 'text', content: stale } },
+      ],
+    });
+    await runtime.run(request);
+    expect(getSessionCommandCenter().list(ctx.sessionId)[0].status).toBe('running');
+    expect(inferenceMock).toHaveBeenCalledTimes(2);
+    expect(persisted.at(-1)?.content).toBe(stale);
+  });
+
+  it('ignores a completed delegation before the latest user message', async () => {
+    const first = buildRuntimeHarness({
+      locale: 'en', userPrompt: request, scriptedTurns: [
+        { response: { type: 'tool_use', content: '', toolCalls: [makeDelegateCall('old')] } },
+      ],
+    });
+    await first.runtime.run(request);
+    complete(first.ctx);
+    const next = buildRuntimeHarness({
+      locale: 'en', userPrompt: 'Summarize the risks.', scriptedTurns: [{ response: { type: 'text', content: corrected } }],
+    });
+    next.ctx.messages.unshift(...first.ctx.messages);
+    await next.runtime.run('Summarize the risks.');
+    expect(next.inferenceMock).toHaveBeenCalledOnce();
+    expect(next.persisted.at(-1)?.content).toBe(corrected);
+  });
+
+  it('accepts even a repeated stale claim after one retry', async () => {
+    const { runtime, persisted, inferenceMock } = buildRuntimeHarness({
+      locale: 'en', userPrompt: request, scriptedTurns: [
+        { response: delegation('b') },
+        { duringInference: complete, response: { type: 'text', content: stale } },
+        { response: { type: 'text', content: stale } },
+      ],
+    });
+    await runtime.run(request);
+    expect(inferenceMock).toHaveBeenCalledTimes(3);
+    expect(persisted.filter(m => m.content === stale)).toHaveLength(1);
+  });
+
   it('retracting preview on cancel and marking interrupted handoff preserve existing renderer projection', async () => {
     const userPrompt = 'Summarize the weekly notes';
     const { ctx, runtime } = buildRuntimeHarness({

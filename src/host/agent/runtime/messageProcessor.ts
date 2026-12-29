@@ -25,6 +25,7 @@ import { resolveDeliverableContentExhaustion } from './deliverableContentExhaust
 import { collectReplyFileArtifacts } from './deliverableProducedFiles';
 import type { ToolArtifact } from '../../../shared/contract/artifactBlob';
 import type { RuntimeContext } from './runtimeContext';
+import type { ContextInjectionSource } from '../../../shared/contract/contextView';
 import type { ContextAssembly } from './contextAssembly';
 import type { RunFinalizer } from './runFinalizer';
 import type { ToolExecutionEngine } from './toolExecutionEngine';
@@ -51,6 +52,7 @@ import { ANTI_SCRAPING_HINT_MARKER } from '../../tools/modules/network/antiScrap
 import { applyGroundTruthGate } from './groundTruthGate';
 import { applyDesktopActionClaimGate, collectRecentUserTexts } from './desktopActionClaimGate';
 import { messagesOfCurrentTask, NO_ACTION_REPAIR_PROMPT, shouldSendBackForAction } from '../../task/noActionClaim';
+import { settledDelegateReminder } from './settledDelegateCloseGate';
 import { applyBrowserKeepClaimGate, collectBrowserEngines } from './browserKeepClaimGate';
 import { isLikelyIncompleteStopText } from './incompleteStopDetector';
 import { finishHiddenWakeNoop, isTerminalWakeNoop as isTerminalWakeNoopCall } from './hiddenWakeNoop';
@@ -103,6 +105,7 @@ export class MessageProcessor {
     deliveryCriticBlockCount: 0,
     deliverableRepairCount: 0,
     browserKeepClaimRetryCount: 0,
+    settledDelegateRetried: false,
     noActionRetryCount: 0,
     artifactRenderRepairCount: 0,
     _consecutiveTruncations: 0,
@@ -194,6 +197,15 @@ export class MessageProcessor {
           : part
       ),
     };
+  }
+
+  private retryDraft(prompt: string, source: ContextInjectionSource): void {
+    // The rejected text may already be visible. Retract only this turn's draft before retrying.
+    const turnId = this.ctx.turn.currentTurnId;
+    if (turnId && this.ctx.historyVisibility !== 'meta') this.ctx.onEvent({
+      type: 'message_delta', data: { role: 'assistant', path: 'content', op: 'replace', text: '', turnId, messageId: turnId, deltaSeq: this.ctx.turn.nextMessageDeltaSeq() },
+    });
+    this.contextAssembly.injectSystemMessage(prompt, source);
   }
 
   private buildTextContinuationPrompt(): string {
@@ -547,12 +559,7 @@ export class MessageProcessor {
       if (gate.action === 'repair') {
         if (gate.kind === 'disk') this.guardState.deliverableRepairCount += 1; else this.guardState.artifactRenderRepairCount += 1;
         logger.warn(gate.logMessage, { sessionId: this.ctx.sessionId, ...(gate.missing ? { missing: gate.missing } : {}), ...(gate.items ? { items: gate.items } : {}) });
-        // The rejected text may already be visible. Retract only this turn's draft before retrying.
-        const turnId = this.ctx.turn.currentTurnId;
-        if (turnId && this.ctx.historyVisibility !== 'meta') this.ctx.onEvent({
-          type: 'message_delta', data: { role: 'assistant', path: 'content', op: 'replace', text: '', turnId, messageId: turnId, deltaSeq: this.ctx.turn.nextMessageDeltaSeq() },
-        });
-        this.contextAssembly.injectSystemMessage(gate.prompt, gate.tag);
+        this.retryDraft(gate.prompt, gate.tag);
         return 'continue';
       }
       replyFileArtifacts = await collectReplyFileArtifacts({
@@ -603,6 +610,15 @@ export class MessageProcessor {
     await reconcileFinalOutputs(this.ctx, assistantMessage);
     const artifacts = extractArtifacts(assistantMessage.content);
     if (artifacts.length > 0) assistantMessage.artifacts = artifacts;
+
+    if (!isForcedFinalTextPass && !this.guardState.settledDelegateRetried && !this.ctx.control.isCancelled) {
+      const reminder = await settledDelegateReminder(this.ctx);
+      if (reminder) {
+        this.guardState.settledDelegateRetried = true;
+        this.retryDraft(reminder, 'settled-delegate-guard');
+        return 'continue';
+      }
+    }
 
     if (this.ctx.control.isCancelled) {
       logger.info('[AgentLoop] Skipping final text persistence after late cancellation', {
