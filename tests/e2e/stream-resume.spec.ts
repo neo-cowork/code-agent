@@ -280,9 +280,13 @@ interface PersistedCheckpoint {
   assistant: PersistedRow[];
 }
 
-interface BodyCheckpoint { blocks: string[]; statusLines: number; notes: number; keptIndicators: number }
+interface SignalCounts { statusLines: number; notes: number; keptIndicators: number }
 
-interface DomCheckpoint extends BodyCheckpoint {
+/** 一个助手正文块：块内各段文字 + 挂在它身上的信号计数。 */
+interface BodyCheckpoint extends SignalCounts { blocks: string[] }
+
+/** 全页 checkpoint：各正文块 + 全页信号计数（全页没有「块」这一层，块在 bodies 里）。 */
+interface DomCheckpoint extends SignalCounts {
   bodies: BodyCheckpoint[];
   stopButtons: number;
   approvalCards: number;
