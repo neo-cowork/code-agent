@@ -42,6 +42,7 @@ export function createInferenceStream(ctx: ContextAssemblyCtx, modelMessages: Mo
   };
   const hostReply = ctx.runtime.turn.activeSkillInvocation?.hostReply;
   let commandCenterPreannounce = ctx.runtime.turn.submissionCommandCenterPreannounce;
+  let commandCenterLocale: 'en' | 'zh' = 'zh';
   // 按句流出：证据检查改成记录式后不再改写正文，可见文本与原始 chunk 逐字一致，
   // 所以 turn 由 pushContent 边收边存（取消/转向走 abort，inference Promise 立刻 reject，
   // finish 根本执行不到，preserveStreamedPartial 只能靠 turn 里那份留底——正是
@@ -92,9 +93,10 @@ export function createInferenceStream(ctx: ContextAssemblyCtx, modelMessages: Mo
       else emitAssistantMessageDelta(ctx, 'reasoning', chunk.content);
     } else if (chunk.type === 'tool_call_start') {
       const latestUserMessage = modelMessages.findLast(isUserRequest);
+      commandCenterLocale = getConfigService()?.getSettings?.()?.ui?.language ?? 'zh';
       commandCenterPreannounce = emitCommandCenterToolStart({
         toolName: chunk.toolCall?.name,
-        locale: getConfigService().getSettings().ui?.language ?? 'zh',
+        locale: commandCenterLocale,
         commandCenterEnabled: ctx.runtime.allowedToolNames?.includes('delegate_task') === true,
         streamedContent: ctx.runtime.turn.lastStreamedContent,
         existingPreannounce: commandCenterPreannounce, messages: ctx.runtime.messages,
@@ -229,7 +231,7 @@ export function createInferenceStream(ctx: ContextAssemblyCtx, modelMessages: Mo
         ctx.runtime.messages,
         ctx.runtime.persistMessage,
         {
-          locale: getConfigService().getSettings().ui?.language ?? 'zh',
+          locale: commandCenterLocale,
           emitExtra: (delta) => {
             if (!inferenceAbortController.signal.aborted && !ctx.runtime.control.isCancelled) {
               ctx.runtime.turn.appendStreamedContent(delta);
