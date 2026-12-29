@@ -376,6 +376,10 @@ export function humanizeInternalText(
     (list, listOffset: number) => list.replace(/\b(?:Edit|Read)\b/g, (name, relOffset: number) =>
       (isInsidePreservedSpan(preSpans, listOffset + relOffset, name.length) ? name : toolUserLabel(name, lang))));
 
+  // A field name, so it can stand in a list such as `name/responsibilities/initialRoutine`.
+  const fieldSpans = findPreservedSpans(input, preservedLiterals);
+  input = input.replace(/(?<![\w-])initialRoutine(?![\w-]|\.\w)/g, (name, offset: number) =>
+    (isInsidePreservedSpan(fieldSpans, offset, name.length) ? name : toolUserLabel(name, lang)));
   const verbSpans = findPreservedSpans(input, preservedLiterals);
   input = input.replace(VERB_TOOL_NOUN_RE, (_match, name: string, offset: number) =>
     (isInsidePreservedSpan(verbSpans, offset, name.length) ? name : toolUserLabel(name, lang)));
