@@ -1,3 +1,4 @@
+import { catalogConnectorToolPhrase } from '@shared/utils/catalogConnectorToolLabel';
 import { zh } from '../../../src/renderer/i18n/zh';
 import { en } from '../../../src/renderer/i18n/en';
 import { describe, expect, it } from 'vitest';
@@ -67,6 +68,23 @@ describe('summarizeTodoProgress', () => {
 });
 
 describe('buildOverviewContextRows', () => {
+  it.each([
+    ['zh', '腾讯文档', '高德地图'],
+    ['en', 'Tencent Docs', 'Amap'],
+  ] as const)('localizes catalog services without inferring connector access (%s)', (language, docs, maps) => {
+    const copy = language === 'zh' ? zh : en;
+    const tools = ['amap', 'tencent-docs'].map((server): ToolCapabilityView => {
+      const label = `mcp__${server}__lookup`;
+      expect(catalogConnectorToolPhrase(label, language)).toBeUndefined();
+      return { id: `tool:${label}`, label, source: 'mcp', callable: true, activatedForTurn: true };
+    });
+    const rows = buildOverviewContextRows({
+      tools, memoryActivities: [], contextItems: [],
+      fallbacks: { denied: 'x', unnamedOutput: 'x', unknownCapability: 'x', humanToolLabels: copy.receiptPresentation.humanToolLabels },
+    });
+    expect(rows.map(row => row.label)).toEqual([docs, maps]);
+  });
+
   it('keeps invoked Skill, MCP, Memory and deduplicated files in one context projection', () => {
     const tools: ToolCapabilityView[] = [
       {
