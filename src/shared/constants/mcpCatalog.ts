@@ -55,6 +55,7 @@ export const RECOMMENDED_MCP_SERVERS: RecommendedMcpServerEntry[] = [
   {
     id: 'exa',
     name: MCP_SERVER_COPY.exa.name.zh,
+    displayNameEn: MCP_SERVER_COPY.exa.name.en,
     logo: 'exa',
     description: MCP_SERVER_COPY.exa.description.zh,
     category: 'search-scrape',
@@ -70,6 +71,7 @@ export const RECOMMENDED_MCP_SERVERS: RecommendedMcpServerEntry[] = [
   {
     id: 'tavily',
     name: MCP_SERVER_COPY.tavily.name.zh,
+    displayNameEn: MCP_SERVER_COPY.tavily.name.en,
     logo: 'tavily',
     description: MCP_SERVER_COPY.tavily.description.zh,
     category: 'search-scrape',
@@ -100,6 +102,7 @@ export const RECOMMENDED_MCP_SERVERS: RecommendedMcpServerEntry[] = [
   {
     id: 'firecrawl',
     name: MCP_SERVER_COPY.firecrawl.name.zh,
+    displayNameEn: MCP_SERVER_COPY.firecrawl.name.en,
     logo: 'firecrawl',
     description: MCP_SERVER_COPY.firecrawl.description.zh,
     category: 'search-scrape',
@@ -143,6 +146,7 @@ export const RECOMMENDED_MCP_SERVERS: RecommendedMcpServerEntry[] = [
   {
     id: 'brave-search',
     name: MCP_SERVER_COPY.braveSearch.name.zh,
+    displayNameEn: MCP_SERVER_COPY.braveSearch.name.en,
     logo: 'brave',
     description: MCP_SERVER_COPY.braveSearch.description.zh,
     category: 'search-scrape',
@@ -232,6 +236,7 @@ export const RECOMMENDED_MCP_SERVERS: RecommendedMcpServerEntry[] = [
   {
     id: 'tencent-survey',
     name: MCP_SERVER_COPY.tencentSurvey.name.zh,
+    displayNameEn: MCP_SERVER_COPY.tencentSurvey.name.en,
     logo: 'tencent-survey',
     description: MCP_SERVER_COPY.tencentSurvey.description.zh,
     category: 'office-collab',
@@ -248,6 +253,7 @@ export const RECOMMENDED_MCP_SERVERS: RecommendedMcpServerEntry[] = [
   {
     id: 'tencent-weiyun',
     name: MCP_SERVER_COPY.tencentWeiyun.name.zh,
+    displayNameEn: MCP_SERVER_COPY.tencentWeiyun.name.en,
     logo: 'tencent-weiyun',
     description: MCP_SERVER_COPY.tencentWeiyun.description.zh,
     category: 'office-collab',
@@ -303,6 +309,7 @@ export const RECOMMENDED_MCP_SERVERS: RecommendedMcpServerEntry[] = [
   {
     id: 'excel',
     name: MCP_SERVER_COPY.excel.name.zh,
+    displayNameEn: MCP_SERVER_COPY.excel.name.en,
     logo: 'excel',
     description: MCP_SERVER_COPY.excel.description.zh,
     category: 'data-table',
@@ -542,6 +549,7 @@ export const RECOMMENDED_MCP_SERVERS: RecommendedMcpServerEntry[] = [
   {
     id: 'memory',
     name: MCP_SERVER_COPY.memory.name.zh,
+    displayNameEn: MCP_SERVER_COPY.memory.name.en,
     description: MCP_SERVER_COPY.memory.description.zh,
     category: 'dev-tools',
     builtin: true,
@@ -561,6 +569,7 @@ export const RECOMMENDED_MCP_SERVERS: RecommendedMcpServerEntry[] = [
   {
     id: 'sequential-thinking',
     name: MCP_SERVER_COPY.sequentialThinking.name.zh,
+    displayNameEn: MCP_SERVER_COPY.sequentialThinking.name.en,
     description: MCP_SERVER_COPY.sequentialThinking.description.zh,
     category: 'dev-tools',
     builtin: true,
@@ -572,6 +581,7 @@ export const RECOMMENDED_MCP_SERVERS: RecommendedMcpServerEntry[] = [
   {
     id: 'tencent-map',
     name: MCP_SERVER_COPY.tencentMap.name.zh,
+    displayNameEn: MCP_SERVER_COPY.tencentMap.name.en,
     logo: 'tencent-map',
     description: MCP_SERVER_COPY.tencentMap.description.zh,
     category: 'dev-tools',

@@ -69,11 +69,11 @@ describe('summarizeTodoProgress', () => {
 
 describe('buildOverviewContextRows', () => {
   it.each([
-    ['zh', '腾讯文档', '高德地图'],
-    ['en', 'Tencent Docs', 'Amap'],
-  ] as const)('localizes catalog services without inferring connector access (%s)', (language, docs, maps) => {
+    ['zh', '腾讯文档', '高德地图', '腾讯问卷'],
+    ['en', 'Tencent Docs', 'Amap', 'Tencent Survey'],
+  ] as const)('localizes catalog services without inferring connector access (%s)', (language, docs, maps, survey) => {
     const copy = language === 'zh' ? zh : en;
-    const tools = ['amap', 'tencent-docs'].map((server): ToolCapabilityView => {
+    const tools = ['tencent-survey', 'amap', 'tencent-docs'].map((server): ToolCapabilityView => {
       const label = `mcp__${server}__lookup`;
       expect(catalogConnectorToolPhrase(label, language)).toBeUndefined();
       return { id: `tool:${label}`, label, source: 'mcp', callable: true, activatedForTurn: true };
@@ -82,7 +82,7 @@ describe('buildOverviewContextRows', () => {
       tools, memoryActivities: [], contextItems: [],
       fallbacks: { denied: 'x', unnamedOutput: 'x', unknownCapability: 'x', humanToolLabels: copy.receiptPresentation.humanToolLabels },
     });
-    expect(rows.map(row => row.label)).toEqual([docs, maps]);
+    expect(rows.map(row => row.label)).toEqual([docs, maps, survey]);
   });
 
   it('keeps invoked Skill, MCP, Memory and deduplicated files in one context projection', () => {
