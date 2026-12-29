@@ -174,10 +174,10 @@ for (const language of ['zh', 'en']) {
           return route.fulfill({ body, contentType: contentType + '; charset=utf-8' });
         });
         const page = await context.newPage();
-        page.setDefaultTimeout(5000);
         page.on('pageerror', error => console.error(error.message));
-        await page.goto('https://frame.invalid');
+        await page.goto('https://frame.invalid', { waitUntil: 'commit' });
         await page.waitForFunction(() => !!window.fixture);
+        page.setDefaultTimeout(5000);
         const bar = page.getByTestId('live-preview-selection-bar');
         const input = bar.getByRole('textbox');
         const zh = language === 'zh';
