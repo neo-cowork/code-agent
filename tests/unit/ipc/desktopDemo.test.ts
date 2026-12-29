@@ -489,6 +489,56 @@ if (process.platform === 'darwin') {
     }
   });
 
+  const missingDescription = {
+    ...initial, begin: true, node: { ...initial.node, failure: 'AXDescription' }, tabs: [detailButton, tabSummary.node],
+  };
+  it.each([false, true])('blocks an unprovable first switch after a failed initial description (resume=%s)', resume => {
+    const startEvents = [...(resume ? [gridDetail] : []), { ...missingDescription, resume }];
+    const save = [panel, savedCopy, stop];
+    for (const events of [[tabSummary, gridSummary], [gridSummary], [gridSummary, gridSummary]]) {
+      expect(replay([...startEvents, ...events, ...save]).reply)
+        .toMatchObject({ gaps: ['unknown-sheet'], steps: [expectedThree[2]] });
+    }
+    expect(replay([{ ...initial, begin: true, resume }, gridDetail, gridDetail, ...save]).reply)
+      .toMatchObject({ gaps: [], steps: [expectedThree[2]] });
+    expect(replay([{ ...initial, begin: true, resume }, tabSummary, gridSummary, gridSummary, ...save]).reply)
+      .toMatchObject({ gaps: [], steps: expectedThree.slice(1) });
+  });
+
+  it('keeps a transient failure on a bound grid distinct from unrelated unreadable controls', () => {
+    for (const busy of [{ ...gridSummary, appFailure: 'AXFocusedUIElement' },
+      { ...gridSummary, node: { ...gridSummary.node, failure: 'AXSubrole' } }]) {
+      expect(replay([...committedE2, busy, panel, savedCopy, stop]).reply).toMatchObject(incomplete);
+      expect(replay([...committedE2, busy, retry, panel, savedCopy, stop]).reply)
+        .toMatchObject({ gaps: [], steps: expectedThree });
+    }
+  });
+
+  it('blocks a copy-only draft after a failed starting description across save, reload and edit', async () => {
+    const recorded = replay([missingDescription, tabSummary, gridSummary, panel, savedCopy, stop]);
+    expect(recorded.reply).toMatchObject({ gaps: ['unknown-sheet'], steps: [expectedThree[2]] });
+    const key = await start();
+    current = { ...recorded.reply!, recordingId: key.recordingId };
+    await routes.desktopFinish({}, key);
+    const input = { ...key, language: 'zh' };
+    const { draft } = await routes.desktopSynthesize({}, input) as { draft: DemoDraft };
+    expect(draft.hasGaps).toBe(true);
+    const { draftId } = await routes.desktopSave({}, { ...input, draft }) as { draftId: string };
+    const context = { getUserBrowserLinks: () => { throw new Error('web invoked'); } };
+    const saved = { ...session, draftId };
+    const read = await demoRoutes.demoRead(context, saved);
+    expect(read.readiness).toEqual({ trialReady: false, missing: [{ gaps: true }] });
+    delete read.draft.hasGaps;
+    const edited = await demoRoutes.demoUpdate(context, { ...saved, draft: { ...read.draft, success: 'Check copy' } });
+    expect(edited.draft.hasGaps).toBe(true);
+    expect(edited.readiness).toEqual(read.readiness);
+    const before = requests.length;
+    expect(await routes.desktopReplayTrial({}, { ...saved, values: [[]], workbook: '季度销售.xlsx' }))
+      .toMatchObject({ passed: false, error: 'DEMO_NOT_READY' });
+    expect(requests.slice(before)).not.toContain('/v1/demo/open');
+    expect(await confirmSkillDraft(draftId)).toEqual({ success: false, error: 'DEMO_RECORDING_GAPS' });
+  });
+
   it('blocks trial and enabling after an unresolved switch survives saving, reloading and editing', async () => {
     const key = await start();
     const recorded = replay([...committedE2, unresolved, panel, savedCopy, stop]);
@@ -896,6 +946,16 @@ if (process.platform === 'darwin') describe('native Excel replay', () => {
     expect(run.replies).toEqual([{ ok: true }, { ok: true }]);
     expect(run.launched).toBe(true);
   });
+  it('checks output names in UTF-16 units before asking Excel', () => {
+    const accepted = '表'.repeat(175) + '.xlsx';
+    const taken = native([{ path: copy() }, { takenNames: [accepted], op: 'open', outputName: accepted }]);
+    expect(taken.replies).toEqual([{ error: 'DEMO_NAME_TAKEN' }]);
+    expect(taken.ops).toBe('taken,taken');
+    const tooLong = native([{ path: copy() }, { op: 'open', outputName: '📈'.repeat(88) + '.xlsx' }]);
+    expect(tooLong.replies).toEqual([{ error: 'DEMO_FILE' }]);
+    expect(tooLong.sent).toEqual([]);
+  });
+
   it('checks both the copy name and result name before opening on manual runs, and only the copy on trials', () => {
     const manualOk = native([{ path: copy() }, { op: 'open', outputName: '季度销售-副本.xlsx' }, { op: 'close' }]);
     expect(manualOk.replies).toEqual([{ ok: true }, { ok: true }]);

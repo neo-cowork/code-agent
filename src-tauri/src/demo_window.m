@@ -440,7 +440,19 @@ static BOOL mayBeEditor(id node) {
     return readFailed || !identifier.length;
 }
 
+- (void)unreadableGrid:(NSString *)event {
+    _address = nil;
+    if (!_sheet && !_initialLayout) {
+        // A grid was observed, but there is no baseline for the next grid.
+        _initialLayout = @"";
+    } else if (!_unresolvedLayout) {
+        _unresolvedLayout = @"";
+        _switchEvent = event;
+    }
+}
+
 - (void)unreadable:(id)node event:(NSString *)event {
+    if ([text(node, @"AXRole") isEqual:@"AXLayoutArea"]) [self unreadableGrid:event];
     if (_edit || mayBeEditor(node) || ([self isNameBox:node event:event] && _doubt)) {
         _edit = nil;
         _doubt = YES;
@@ -521,6 +533,7 @@ static BOOL mayBeEditor(id node) {
             [self display];
             return;
         }
+        if ([text(node, @"AXRole") isEqual:@"AXLayoutArea"]) [self unreadableGrid:event];
         BOOL editorNode = mayBeEditor(node);
         BOOL nameBoxNode = [self isNameBox:node event:event];
         BOOL editing = (_edit != nil || _doubt) && !_returnUntil;
@@ -594,13 +607,14 @@ static BOOL mayBeEditor(id node) {
         readFailed = NO;
         NSString *layout = text(node, @"AXDescription");
         if (readFailed || !layout.length) {
-            // Do not reuse the old address or overwrite a more specific pending layout.
-            if ((_sheet || _initialLayout) && !_unresolvedLayout) {
-                _unresolvedLayout = @"";
-                _switchEvent = event;
-            }
-            _address = nil;
+            [self unreadableGrid:event];
             return;
+        }
+        if (_initialLayout && !_initialLayout.length) {
+            // Without the first description, a retry and a shortcut to a
+            // different sheet look identical. Do not invent a sheet step.
+            [self noteGap:@"unknown-sheet" event:event role:role];
+            _initialLayout = nil;
         }
         NSArray *current = (!_sheet || _tab || !_address || !tabMatches(_sheet, layout))
             ? selection(_window, layout) : nil;
