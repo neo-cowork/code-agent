@@ -11,9 +11,9 @@ A matching delegation goes through normal admission again. Its receipt reports
 the actual new attempt or queue state. If an open helper was cancelled for the
 retry, its reason names the time limit. A live replacement still deduplicates.
 
-The button sends the existing localized user request. This changes dynamic
-tool results only. The tool schema, prompt assembly, permission checks and
-runtime limit are unchanged.
+The button sends the existing localized user request. Only the dynamic tool
+results and the matched retry prompt change. The tool schema, permission
+checks and runtime limit are unchanged.
 
 For the ordinary re-run request, a new draft may repeat an inaccurate absolute
 workspace prefix. If it names the same simple relative executable recorded in
@@ -29,7 +29,10 @@ For a matched retry of a simple relative executable, rebuild the helper plan
 from the recorded command and the ordinary re-run request. Use Bash with
 run_in_background enabled and the existing runtime limit. A generated draft
 proposing a detached process or its own approval cannot override that method.
-The existing workspace, tool scope and approval policy still apply.
+The existing workspace, tool scope and approval policy still apply. Use the
+localized request as both the visible plan and the saved display text. Append
+the tracked execution instructions outside the plan so extracting the plan
+for history cannot expose the script, its arguments or the helper instructions.
 
 Status checks distinguish a helper doing foreground work from one polling
 for progress. The full response retains terminal results. Both full and

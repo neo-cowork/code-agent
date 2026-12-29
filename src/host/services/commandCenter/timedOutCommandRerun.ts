@@ -120,8 +120,10 @@ export class DelegatedCommands {
       + `${runtime} Use the tracked task to check the result. `
       + 'Do not edit it. Do not change directories or modify the script or source files. '
       + 'Respect all approvals and stop on denial. Report the observed result when it finishes.';
-    task.prompt = buildDelegatedTaskPrompt(tracked, request);
-    if (task.options) task.options = { ...task.options, displayContent: request };
+    // The request is the whole human-readable plan. Keep execution details outside
+    // the plan block so history reconstruction and the live run show the same text.
+    task.prompt = `${buildDelegatedTaskPrompt(request, request)}\n${tracked}`;
+    task.options = { ...(task.options ?? { mode: 'normal' }), displayContent: request };
     if (prior.status === 'running') this.retries.set(prior.id, task);
   }
 

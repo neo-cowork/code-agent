@@ -5,10 +5,11 @@ import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AgentEvent } from '../../../../src/shared/contract';
-import type { ToolContext } from '../../../../src/host/protocol/tools';
+import type { CanUseToolFn, ToolContext } from '../../../../src/host/protocol/tools';
 import type { TaskManager } from '../../../../src/host/task/TaskManager';
 import { getSessionCommandCenter, SessionCommandCenter } from '../../../../src/host/services/commandCenter/sessionCommandCenter';
 import { createForegroundWake } from '../../../../src/host/services/commandCenter/foregroundWake';
+import { delegatedPlanText } from '../../../../src/host/services/commandCenter/delegationGuidance';
 import { resetSessionTaskConcurrencyPoolForTest } from '../../../../src/host/services/commandCenter/sessionTaskSlotLedger';
 import { getBackgroundTaskLedger, resetBackgroundTaskLedgerForTest } from '../../../../src/host/task/backgroundTaskLedger';
 import { installBackgroundTaskEventAdapters, resetBackgroundTaskEventAdaptersForTest } from '../../../../src/host/task/backgroundTaskSnapshotAdapters';
@@ -37,7 +38,7 @@ class Manager extends EventEmitter {
   }
 }
 
-const allow = async () => ({ allow: true });
+const allow: CanUseToolFn = async () => ({ allow: true });
 const projected = vi.fn();
 const wakeLog = vi.fn();
 const sendMessage = vi.fn();
@@ -167,6 +168,8 @@ describe('delegated shell time limit', () => {
     expect(retry.prompt).toContain('./weekly.sh');
     expect(retry.prompt).toContain('Do not edit it.');
     expect(manager.startBackgroundTask.mock.calls[1][2]).toBe(retry.prompt);
+    expect(delegatedPlanText(retry.prompt)).toBe(rerun);
+    expect(manager.startBackgroundTask.mock.calls[1][4].displayContent).toBe(rerun);
   });
 
   it('keeps the tracked launch when a changed key queues a detached draft on the same lane', async () => {
@@ -187,6 +190,8 @@ describe('delegated shell time limit', () => {
     expect(retry.prompt).toContain('stop on denial');
     expect(retry.prompt).toContain('timeout');
     expect(retry.prompt).toContain('200 ms');
+    expect(delegatedPlanText(retry.prompt)).toBe(rerun);
+    expect(manager.startBackgroundTask.mock.calls[1][4].displayContent).toBe(rerun);
     expect(JSON.stringify([retry.prompt, retry.options?.displayContent])).not.toMatch(/nohup|backup-run[.]log|脱离会话|无需审批/);
     expect(wakeLog).not.toHaveBeenCalled();
   });
