@@ -158,8 +158,8 @@ export function formatCloudPermissionDeniedSummary(
   copy: CloudDeniedSummaryCopy,
 ): string {
   if (!summary.trim() || !hasRawCommandOrWireState(summary)) return summary;
-  const sentence = isUserOnlyCronDenial(marker) ? copy.user
-    : marker.steps.every((step) => step.reason === 'timeout') ? copy.timeout : copy.other;
+  const allTimeout = marker.steps.every((step) => step.reason === 'timeout');
+  const sentence = isUserOnlyCronDenial(marker) ? copy.user : allTimeout ? copy.timeout : copy.other;
   const subjects = new Set<string>();
   const rawLines = summary.split(/\r?\n/);
   const keptLines: string[] = [];
