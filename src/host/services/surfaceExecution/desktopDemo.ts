@@ -9,6 +9,7 @@ import { createLogger } from '../infra/logger';
 const logger = createLogger('DesktopDemo');
 const name = z.string().regex(/^[^/\\\0]+\.xlsx$/i);
 const sheet = z.string().min(1).max(31).regex(/^[^/\\\0]+$/);
+const gapReason = z.enum(['unknown-address', 'value-in-doubt', 'late-commit', 'unfinished-entry']);
 const snapshot = z.object({
   recordingId: z.string().uuid(),
   state: z.enum(['recording', 'paused', 'stopped']),
@@ -19,6 +20,7 @@ const snapshot = z.object({
     z.object({ kind: z.literal('sheet'), sheet }),
     z.object({ kind: z.literal('copy'), fileName: name }),
   ])),
+  gaps: z.array(gapReason),
 });
 const title = z.string().regex(/^[^/\\\0]*$/);
 const choices = z.array(z.union([
@@ -74,6 +76,7 @@ async function finish(run: Run, reason: DesktopSnapshot['reason']) {
   run.view = { ...run.view, state: 'stopped', reason, remainingMs: 0 };
   if (reason === 'discarded' || reason === 'host-lost') {
     run.view.steps = [];
+    run.view.gaps = [];
     completed.delete(run.session);
   } else completed.set(run.session, run.view);
   await releaseCuaLock(run.lock);
@@ -92,6 +95,9 @@ async function update(run: Run, op: 'start' | 'read' | 'resume' | 'stop' | 'disc
     }
     const next = snapshot.parse(await command(action, windowId ? { recordingId, windowId } : { recordingId }));
     if (next.recordingId !== recordingId) throw new Error('DEMO_UNAVAILABLE');
+    if (next.gaps.length && (next.state === 'stopped' || next.gaps.join(',') !== run.view.gaps.join(','))) {
+      logger.warn('desktop_demo:recording_gaps', { gaps: next.gaps, steps: next.steps.length });
+    }
     run.view = { ...next, source: run.view.source, remainingMs: Math.max(0, run.deadline - Date.now()) };
     if (next.state === 'stopped') {
       await finish(run, next.reason);
@@ -159,7 +165,7 @@ export const desktopDemo = {
       selection = undefined;
       active = { session, lock, deadline: Date.now() + timing.limitMs, renewed: Date.now(),
         view: { recordingId, source: { appId: 'com.microsoft.Excel', fileName: choice.fileName },
-          state: 'recording', reason: '', steps: [], remainingMs: timing.limitMs } };
+          state: 'recording', reason: '', steps: [], gaps: [], remainingMs: timing.limitMs } };
       await update(active, 'start', choice.windowId);
       return state(session);
     });
