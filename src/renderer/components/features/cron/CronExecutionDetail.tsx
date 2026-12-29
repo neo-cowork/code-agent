@@ -168,7 +168,7 @@ export const CronExecutionDetail: React.FC<CronExecutionDetailProps> = ({
     ? displayCronResultText((execution.result as { summary: string }).summary) || undefined
     : undefined;
   const cloudSummaryText = rawCloudSummary && permissionDenied && effectiveRunsOn === 'cloud'
-    ? formatCloudPermissionDeniedSummary(rawCloudSummary, permissionDenied, language === 'en' ? 'en' : 'zh')
+    ? formatCloudPermissionDeniedSummary(rawCloudSummary, permissionDenied, cc.cloudDeniedSummary)
     : rawCloudSummary;
   const fallbackResultText = resultView.isAgentResult
     ? execution.sessionId ? cc.resultNoSummary : cc.resultNoSummaryNoSession

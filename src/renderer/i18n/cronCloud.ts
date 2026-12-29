@@ -27,6 +27,16 @@ export const cronCloudZh = {
   cloudRunCancelledByOperator: CRON_CLOUD_RUN_CANCELLED_SUMMARY.zh,
   cloudPermissionDeniedDeclinedBadge: '已拒绝',
   cloudPermissionDeniedNotApprovedBadge: '审批未通过',
+  cloudDeniedSummary: {
+    timestamp: '标注当前时间的步骤',
+    action: '需要批准的操作',
+    command: '命令',
+    user: '{step}已被拒绝，因此未执行。',
+    timeout: '{step}因等待批准超时，因此未执行。',
+    other: '{step}未获批准，因此未执行。',
+    separator: '；',
+    afterSentence: '',
+  },
 };
 
 export const cronCloudEn: typeof cronCloudZh = {
@@ -54,4 +64,14 @@ export const cronCloudEn: typeof cronCloudZh = {
   cloudRunCancelledByOperator: CRON_CLOUD_RUN_CANCELLED_SUMMARY.en,
   cloudPermissionDeniedDeclinedBadge: 'Declined',
   cloudPermissionDeniedNotApprovedBadge: 'Not approved',
+  cloudDeniedSummary: {
+    timestamp: 'The timestamp step',
+    action: 'The requested action',
+    command: 'the command',
+    user: '{step} was declined and did not run.',
+    timeout: '{step} timed out waiting for approval and did not run.',
+    other: '{step} was not approved and did not run.',
+    separator: '. ',
+    afterSentence: ' ',
+  },
 };

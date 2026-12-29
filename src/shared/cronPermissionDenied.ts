@@ -102,8 +102,10 @@ const TIMESTAMP_COMMAND_PATTERN =
 const RAW_SHELL_COMMAND_PATTERN =
   /`(?:date|bash|sh|zsh|ls|cat|curl|wget|git|python3?|node|npm|rg|grep|find|rm|mv|cp|mkdir|chmod|chown|sed|awk|echo|uname|env|pwd|touch|exec)(?:\s+[^`\r\n]*)?`|\b(?:date|bash|sh|zsh|ls|cat|curl|wget|git|python3?|node|npm|rg|grep|find|rm|mv|cp|mkdir|chmod|chown|sed|awk|echo|uname|env|pwd|touch|exec)\s+(?:-[a-zA-Z0-9]+|--[a-zA-Z0-9-]+|\+[^\s，。；;,.!！?？]+|\/[^\s，。；;,.!！?？]+)/i;
 
-const WIRE_DENIAL_STATE_PATTERN =
-  /\b(?:user[-_]denied|approval[-_](?:denied|rejected|timeout|expired)|permission[-_]?denied|allow[-_]once|completionStatus|CLOUD_CRON_APPROVAL_EXPIRED)\b|`exec`/i;
+const DENIAL_TOKEN =
+  /\b(?:user[-_]denied|approval[-_](?:denied|rejected|timeout|expired)|permission[-_]?denied|CLOUD_CRON_APPROVAL_EXPIRED)\b/i;
+const OTHER_WIRE_TOKEN = /\b(?:allow[-_]once|completionStatus)\b|`exec`/i;
+const COMMANDS = new RegExp(TIMESTAMP_COMMAND_PATTERN.source + '|' + RAW_SHELL_COMMAND_PATTERN.source, 'gi');
 
 const TRAILING_DENIAL_STUB_PATTERN =
   /^(?:(?:该|此|上述)?(?:命令|指令|步骤|操作)?(?:已?被拒绝|未获批准|未能?运行|未能?执行|已跳过|被跳过|没有运行|没有执行)|(?:and\s+)?(?:the\s+)?(?:command|step|action)?\s*(?:was\s+)?(?:not\s+run|did\s+not\s+run|was\s+skipped|skipped|not\s+executed))$/i;
@@ -111,7 +113,8 @@ const TRAILING_DENIAL_STUB_PATTERN =
 function hasRawCommandOrWireState(text: string): boolean {
   return TIMESTAMP_COMMAND_PATTERN.test(text)
     || RAW_SHELL_COMMAND_PATTERN.test(text)
-    || WIRE_DENIAL_STATE_PATTERN.test(text);
+    || DENIAL_TOKEN.test(text)
+    || OTHER_WIRE_TOKEN.test(text);
 }
 
 function isTrailingDenialStub(text: string): boolean {
@@ -119,66 +122,28 @@ function isTrailingDenialStub(text: string): boolean {
   return normalized.length === 0 || TRAILING_DENIAL_STUB_PATTERN.test(normalized);
 }
 
-function deniedCloudStepSentence(
-  kind: 'timestamp' | 'action',
-  marker: CronPermissionDeniedMarker,
-  language: 'zh' | 'en',
-): string {
-  const allUser = isUserOnlyCronDenial(marker);
-  const allTimeout = marker.steps.every((step) => step.reason === 'timeout');
-  if (kind === 'timestamp') {
-    if (language === 'zh') {
-      if (allUser) return '标注当前时间的步骤已被拒绝，因此未执行。';
-      if (allTimeout) return '标注当前时间的步骤因等待批准超时，因此未执行。';
-      return '标注当前时间的步骤未获批准，因此未执行。';
-    }
-    if (allUser) return 'The timestamp step was declined and did not run.';
-    if (allTimeout) return 'The timestamp step timed out waiting for approval and did not run.';
-    return 'The timestamp step was not approved and did not run.';
-  }
-  if (language === 'zh') {
-    if (allUser) return '需要批准的操作已被拒绝，因此未执行。';
-    if (allTimeout) return '需要批准的操作因等待批准超时，因此未执行。';
-    return '需要批准的操作未获批准，因此未执行。';
-  }
-  if (allUser) return 'The requested action was declined and did not run.';
-  if (allTimeout) return 'The requested action timed out waiting for approval and did not run.';
-  return 'The requested action was not approved and did not run.';
+interface CloudDeniedSummaryCopy {
+  timestamp: string;
+  action: string;
+  command: string;
+  user: string;
+  timeout: string;
+  other: string;
+  separator: string;
+  afterSentence: string;
 }
 
-function stripDirtySubClauses(clause: string): string {
-  const parts = clause.split(/(?<=[，,])\s*/);
-  if (parts.length <= 1) return '';
-  const kept: string[] = [];
-  let sawDirty = false;
-  for (const part of parts) {
-    if (hasRawCommandOrWireState(part)) {
-      sawDirty = true;
-      continue;
-    }
-    if (sawDirty && isTrailingDenialStub(part)) continue;
-    const trimmed = part.trim();
-    if (trimmed) kept.push(trimmed);
+// A marker identifies a run, not a specific command. Only name a step when
+// its own clause associates it directly with the denial.
+function deniedSubject(before: string, copy: CloudDeniedSummaryCopy): string {
+  const command = [...before.matchAll(COMMANDS)].at(-1);
+  if (!command || !/^\s*(?:时收到|was|:|：)?\s*$/i.test(before.slice(command.index + command[0].length))) {
+    return copy.action;
   }
-  return kept.join(' ').replace(/[，,\s]+$/g, '').trim();
-}
-
-function cleanDirtyLine(line: string): string {
-  const clauses = line.split(/(?<=[；;。！？!?])\s*|(?<=\.)\s+/);
-  const kept: string[] = [];
-  let sawDirty = false;
-  for (const clause of clauses) {
-    if (hasRawCommandOrWireState(clause)) {
-      sawDirty = true;
-      const salvaged = stripDirtySubClauses(clause);
-      if (salvaged) kept.push(salvaged);
-      continue;
-    }
-    if (sawDirty && isTrailingDenialStub(clause)) continue;
-    const trimmed = clause.trim();
-    if (trimmed) kept.push(trimmed);
-  }
-  return kept.join(' ').replace(/[；;，,\s]+$/g, '').trim();
+  const prefix = before.slice(0, command.index).trim();
+  const subject = prefix.match(/^(.+?)(?:执行|\s+(?:using|via|with))$/i)?.[1]?.trim();
+  if (subject && !hasRawCommandOrWireState(subject)) return subject;
+  return TIMESTAMP_COMMAND_PATTERN.test(command[0]) ? copy.timestamp : copy.action;
 }
 
 /**
@@ -190,26 +155,40 @@ function cleanDirtyLine(line: string): string {
 export function formatCloudPermissionDeniedSummary(
   summary: string,
   marker: CronPermissionDeniedMarker,
-  language: 'zh' | 'en',
+  copy: CloudDeniedSummaryCopy,
 ): string {
   if (!summary.trim() || !hasRawCommandOrWireState(summary)) return summary;
-  const kind = TIMESTAMP_COMMAND_PATTERN.test(summary) ? 'timestamp' : 'action';
-  const replacement = deniedCloudStepSentence(kind, marker, language);
+  const sentence = isUserOnlyCronDenial(marker) ? copy.user
+    : marker.steps.every((step) => step.reason === 'timeout') ? copy.timeout : copy.other;
+  const subjects = new Set<string>();
   const rawLines = summary.split(/\r?\n/);
   const keptLines: string[] = [];
   for (const line of rawLines) {
     if (!hasRawCommandOrWireState(line)) {
-      if (line.trim()) keptLines.push(line.trim());
+      keptLines.push(line);
       continue;
     }
-    const cleaned = cleanDirtyLine(line);
+    const kept: string[] = [];
+    let afterDenial = false;
+    for (const clause of line.split(/(?<=[，,；;。！？!?])\s*|(?<=\.)\s+/)) {
+      const denial = DENIAL_TOKEN.exec(clause);
+      if (denial) {
+        subjects.add(deniedSubject(clause.slice(0, denial.index), copy));
+        afterDenial = true;
+        continue;
+      }
+      if (afterDenial && isTrailingDenialStub(clause)) continue;
+      // A different step may have succeeded. Hide command syntax, keep its result.
+      const safe = clause.replace(COMMANDS, copy.command).trim();
+      if (safe && !OTHER_WIRE_TOKEN.test(safe)) kept.push(safe);
+    }
+    const cleaned = kept.join(' ').replace(/[；;，,\s]+$/g, '').trim();
     if (cleaned) keptLines.push(cleaned);
   }
+  const subject = subjects.size === 1 ? [...subjects][0] : copy.action;
+  const replacement = sentence.replace('{step}', () => subject);
   if (keptLines.length === 0) return replacement;
   if (rawLines.length > 1) return [...keptLines, replacement].join('\n');
   const head = keptLines[0];
-  if (language === 'zh') {
-    return /[。！？]$/.test(head) ? `${head}${replacement}` : `${head}；${replacement}`;
-  }
-  return /[.!?]$/.test(head) ? `${head} ${replacement}` : `${head}. ${replacement}`;
+  return head + (/[。！？.!?]$/.test(head) ? copy.afterSentence : copy.separator) + replacement;
 }

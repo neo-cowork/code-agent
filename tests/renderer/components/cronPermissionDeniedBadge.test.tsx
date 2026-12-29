@@ -464,6 +464,29 @@ describe('cloud permission-denied runs in CronExecutionList and CronExecutionDet
     expect(resultObj.permissionDenied.steps[0].reason).toBe('user');
   });
 
+  it.each([
+    ['zh', '已通过 date -u 标注时间（09:00 UTC）；上传步骤执行 curl -X 时收到 user-denied，命令未运行。',
+      '标注时间（09:00 UTC）', '上传步骤已被拒绝', '标注当前时间的步骤已被拒绝'],
+    ['en', 'Stamped 09:00 UTC with date -u; Upload using curl -X was user-denied and did not run.',
+      'Stamped 09:00 UTC', 'Upload was declined', 'timestamp step was declined'],
+  ] as const)('keeps the successful timestamp when only the upload was declined (%s)', (language, summary, kept, declined, falseClaim) => {
+    useAppStore.setState({ language });
+    const run = execution({
+      runsOn: 'cloud',
+      result: {
+        summary,
+        permissionDenied: { count: 1, steps: [{ tool: 'Bash', summary: 'Bash', reason: 'user' }] },
+      },
+    });
+    render(<CronExecutionDetail execution={run} runsOn="cloud" />);
+    const text = screen.getByTestId('cron-result-summary').textContent;
+    expect(text).toContain(kept);
+    expect(text).toContain(declined);
+    expect(text).not.toContain(falseClaim);
+    expect(text).not.toMatch(/date -u|curl -X|user-denied/);
+    expect(run.result).toMatchObject({ summary });
+  });
+
   it('handles timeout and non-date raw commands without exposing raw commands or wire states', () => {
     useAppStore.setState({ language: 'zh' });
     const timeoutRun = execution({
