@@ -41,14 +41,25 @@ export function isReplayableUnattendedDenial(
     && !isExcludedDeniedReplayTool(denial.tool);
 }
 
+const VALID_REPLAY_STATUSES = new Set([
+  'waiting_for_run',
+  'continuing',
+  'succeeded',
+  'failed',
+  'declined',
+]);
+
 function isDeniedApprovalReplayResult(value: unknown): value is DeniedApprovalReplayResult {
   if (!isRecord(value)) return false;
   if (typeof value.approvalId !== 'string' || !value.approvalId.trim()) return false;
   if (typeof value.tool !== 'string' || !value.tool.trim()) return false;
-  if (value.status !== 'succeeded' && value.status !== 'failed') return false;
+  if (typeof value.status !== 'string' || !VALID_REPLAY_STATUSES.has(value.status)) return false;
   if (typeof value.executedAt !== 'number' || !Number.isFinite(value.executedAt)) return false;
   if (value.output !== undefined && typeof value.output !== 'string') return false;
   if (value.error !== undefined && typeof value.error !== 'string') return false;
+  if (value.continuationState !== undefined && typeof value.continuationState !== 'string') return false;
+  if (value.continuationSummary !== undefined && typeof value.continuationSummary !== 'string') return false;
+  if (value.continuationReason !== undefined && typeof value.continuationReason !== 'string') return false;
   return true;
 }
 

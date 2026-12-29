@@ -37,9 +37,9 @@ import {
   type LongConnectionApprovalClickInput,
 } from './feishuApprovalCallback';
 import {
-  buildApprovalFinalCardText,
   buildApprovalParkedCard,
   classifyLedgerApprovalOutcome,
+  resolveFeishuApprovalCardPatch,
   sanitizeFeishuOutboundText,
   selectParkedStepText,
   selectRecipientFacts,
@@ -50,6 +50,7 @@ import {
   claimFeishuApprovalCardForSend,
   getFeishuApprovalCard,
   insertFeishuApprovalCard,
+  isFeishuApprovalCardFinalState,
   listOpenSentFeishuApprovalCards,
   listPendingFeishuApprovalCards,
   markFeishuApprovalCardClosedWithoutSend,
@@ -89,7 +90,7 @@ interface FeishuCardApi {
     text: string,
     buttons?: FeishuCardButton[],
   ): Promise<SendMessageResult>;
-  updateCard(messageId: string, text: string): Promise<SendMessageResult>;
+  updateCard(messageId: string, text: string, buttons?: FeishuCardButton[]): Promise<SendMessageResult>;
   sendApprovalCard?(
     chat: string,
     target: string,
@@ -187,6 +188,10 @@ export class ApprovalFeishuRelay {
     this.runDetached('resolved', () => this.onResolved(event));
   };
 
+  private readonly continuationListener = (event: { approvalId: string }) => {
+    this.runDetached('continuation', () => this.syncCardWithLedger(event.approvalId));
+  };
+
   private readonly cardActionListener = (accountId: string, payload: CardActionPayload) => {
     this.runDetached('card_action', () => this.onCardAction(accountId, payload));
   };
@@ -217,6 +222,7 @@ export class ApprovalFeishuRelay {
     registerFeishuApprovalClickHandler(this.clickHandler);
     approvalParkEvents.on('parked', this.parkedListener);
     approvalParkEvents.on('resolved', this.resolvedListener);
+    approvalParkEvents.on('continuation', this.continuationListener);
     const channels = getChannelManager();
     channels.on('card_action', this.cardActionListener);
     channels.on('accounts_changed', this.accountsChangedListener);
@@ -235,6 +241,7 @@ export class ApprovalFeishuRelay {
     registerFeishuApprovalClickHandler(null);
     approvalParkEvents.off('parked', this.parkedListener);
     approvalParkEvents.off('resolved', this.resolvedListener);
+    approvalParkEvents.off('continuation', this.continuationListener);
     const channels = getChannelManager();
     channels.off('card_action', this.cardActionListener);
     channels.off('accounts_changed', this.accountsChangedListener);
@@ -557,38 +564,50 @@ export class ApprovalFeishuRelay {
     const db = tryGetRelayDb();
     if (!db) return;
     const card = preloaded ?? getFeishuApprovalCard(db, approvalId);
-    if (card?.sendState !== 'sent' || !card.messageId || card.finalState !== null) return;
+    if (card?.sendState !== 'sent' || !card.messageId || isFeishuApprovalCardFinalState(card.finalState)) return;
     const ledgerRow = tryGetPendingApprovalRepo(db)?.getById(approvalId) ?? null;
     if (!ledgerRow) return;
     const outcome = classifyLedgerApprovalOutcome(ledgerRow);
     if (!outcome) return;
 
-    const channels = getChannelManager();
-    if (card.routeKind === 'unattended_dm') {
-      // Closing an old card only needs the pairing: after the expert moves to another chat,
-      // the card left behind still has to lose its buttons.
-      const target = cardDmTarget(card);
-      if (!target || !isConfirmedFeishuDmAllowed(db, channels, { ...target, binding: undefined })) return;
-    }
-
-    const active = channels.getActiveChannel(card.accountId);
-    if (!hasFeishuCardApi(active) || (active.status && active.status !== 'connected')) return;
-
     this.patching.add(approvalId);
     try {
-      const text = buildApprovalFinalCardText({
+      const continuation = (outcome === 'timeout' || outcome === 'draft_saved' || card.finalState !== null)
+        ? (await import('../../cron/cronApprovalContinuation')).getApprovalContinuation(db, approvalId)
+        : null;
+      const patch = resolveFeishuApprovalCardPatch({
         locale: getHostUiLocale(),
         outcome,
+        routeKind: card.routeKind,
+        noButtons: card.noButtons,
+        isRoleWake: card.isRoleWake,
         tool: card.tool,
         displayAction: card.actionLabel,
-        taskName: card.routeKind === 'unattended_dm' ? card.taskName : null,
-        isRoleWake: card.isRoleWake,
+        taskName: card.taskName,
         sessionId: card.sessionId,
+        approvalId,
+        encodeButtonValue: encodeApprovalValue,
+        continuation,
       });
-      const result = await active.updateCard(card.messageId, text);
+      if (card.finalState === patch.stateKey) return;
+
+      const channels = getChannelManager();
+      if (card.routeKind === 'unattended_dm') {
+        // Closing an old card only needs the pairing: after the expert moves to another chat,
+        // the card left behind still has to lose its buttons.
+        const target = cardDmTarget(card);
+        if (!target || !isConfirmedFeishuDmAllowed(db, channels, { ...target, binding: undefined })) return;
+      }
+
+      const active = channels.getActiveChannel(card.accountId);
+      if (!hasFeishuCardApi(active) || (active.status && active.status !== 'connected')) return;
+
+      const result = await active.updateCard(card.messageId, patch.text, patch.buttons);
       if (result.success) {
-        markFeishuApprovalCardFinalState(db, approvalId, outcome);
-        this.cards.delete(approvalId);
+        markFeishuApprovalCardFinalState(db, approvalId, patch.stateKey);
+        if (isFeishuApprovalCardFinalState(patch.stateKey)) {
+          this.cards.delete(approvalId);
+        }
       }
     } finally {
       this.patching.delete(approvalId);

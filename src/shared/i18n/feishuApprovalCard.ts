@@ -42,6 +42,26 @@ interface FeishuApprovalCardCopy {
   toastProcessing: string;
   toastRetry: string;
   toastAlreadyHandled: string;
+  approveAndContinue: string;
+  noThanks: string;
+  continuationWaiting: string;
+  continuationRunning: string;
+  continuationFinished: string;
+  continuationStopped: string;
+  continuationDeclined: string;
+  continuationCheckInApp: string;
+  toastWaiting: string;
+  toastContinuing: string;
+  toastDeclined: string;
+  toastCheckInApp: string;
+  stopReasonRunEnded: string;
+  stopReasonFolderGone: string;
+  stopReasonExpertGone: string;
+  stopReasonBudgetExhausted: string;
+  stopReasonInterrupted: string;
+  stopReasonSendFailed: string;
+  stopReasonUnavailable: string;
+  stopReasonFailed: string;
 }
 
 export const FEISHU_APPROVAL_CARD_TEXT: Record<'zh' | 'en', FeishuApprovalCardCopy> = {
@@ -81,6 +101,26 @@ export const FEISHU_APPROVAL_CARD_TEXT: Record<'zh' | 'en', FeishuApprovalCardCo
     toastProcessing: '已收到，正在处理…',
     toastRetry: '暂时无法处理，请再点一次',
     toastAlreadyHandled: '已处理，无需重复操作',
+    approveAndContinue: '✅ 批准并接着做',
+    noThanks: '不用了',
+    continuationWaiting: '⏳ 已收到批准，等这次运行收尾后就接着做：{label}',
+    continuationRunning: '🔄 已批准，正在执行并接着完成剩余步骤：{label}',
+    continuationFinished: '✅ 已批准并接着做完：{label}',
+    continuationStopped: '⚠️ 未能接着做完：{label}\n原因：{reason}',
+    continuationDeclined: '已放弃接着做：{label}',
+    continuationCheckInApp: `📝 草稿有变动或附件不可用，请到 Neo 的${PARKED_APPROVAL_ENTRY_PATH}中核对后再发送：{label}`,
+    toastWaiting: '已收到，等本次运行结束后接着做',
+    toastContinuing: '已批准，正在接着做…',
+    toastDeclined: '已取消，不再接着做',
+    toastCheckInApp: '请到 Neo 中核对草稿后再发送',
+    stopReasonRunEnded: '原运行已结束或未成功，无法接着做',
+    stopReasonFolderGone: '原任务文件夹已不存在，未执行任何操作',
+    stopReasonExpertGone: '原任务的专家已不存在，未执行任何操作',
+    stopReasonBudgetExhausted: '本次运行预算已用完，未继续执行',
+    stopReasonInterrupted: 'Neo 重启打断了继续执行，未重复执行',
+    stopReasonSendFailed: '邮件发送未成功，未继续执行',
+    stopReasonUnavailable: '这一步已无法继续执行',
+    stopReasonFailed: '继续执行时出错，请在 Neo 中查看详情',
   },
   en: {
     heading: '**An action needs your approval**',
@@ -118,5 +158,25 @@ export const FEISHU_APPROVAL_CARD_TEXT: Record<'zh' | 'en', FeishuApprovalCardCo
     toastProcessing: 'Received, processing…',
     toastRetry: 'Could not save yet. Please tap again.',
     toastAlreadyHandled: 'Already handled.',
+    approveAndContinue: '✅ Approve and continue',
+    noThanks: 'No thanks',
+    continuationWaiting: '⏳ Approved. Will continue once this run finishes: {label}',
+    continuationRunning: '🔄 Approved. Running this step and finishing the remaining steps: {label}',
+    continuationFinished: '✅ Approved and finished: {label}',
+    continuationStopped: '⚠️ Could not finish continuing: {label}\nReason: {reason}',
+    continuationDeclined: 'Declined to continue: {label}',
+    continuationCheckInApp: '📝 The draft changed or an attachment is unavailable. Please review it in Agent Neo under Automations → Run history before sending: {label}',
+    toastWaiting: 'Received. Will continue once this run finishes.',
+    toastContinuing: 'Approved, continuing…',
+    toastDeclined: 'Declined, will not continue.',
+    toastCheckInApp: 'Please review the draft in Agent Neo before sending.',
+    stopReasonRunEnded: 'The original run ended without completing, so it cannot continue.',
+    stopReasonFolderGone: 'The original task folder is no longer available; nothing was run.',
+    stopReasonExpertGone: 'The expert for this task is no longer available; nothing was run.',
+    stopReasonBudgetExhausted: 'The budget for this run has been reached.',
+    stopReasonInterrupted: 'Neo restarted while continuing; it was not repeated.',
+    stopReasonSendFailed: 'The email could not be sent; continuation did not run.',
+    stopReasonUnavailable: 'This step can no longer be continued.',
+    stopReasonFailed: 'Continuation encountered an error; check details in Agent Neo.',
   },
 };

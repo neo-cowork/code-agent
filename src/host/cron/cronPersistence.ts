@@ -38,9 +38,14 @@ export function patchCachedCronExecutionResult(
   executions: Map<string, CronJobExecution[]>,
   execution: Pick<CronJobExecution, 'id' | 'jobId'>,
   result: unknown,
+  status?: CronJobExecution['status'],
+  cost?: number,
 ): void {
   const cached = executions.get(execution.jobId)?.find((item) => item.id === execution.id);
-  if (cached) cached.result = result;
+  if (!cached) return;
+  cached.result = result;
+  if (status !== undefined) cached.status = status;
+  if (cost !== undefined) cached.cost = cost;
 }
 
 /** 库外收口（如重启后恢复的醒来）改了执行行：把同一条缓存对齐，别让列表继续显示 running。 */
@@ -241,6 +246,11 @@ export async function saveCronExecution(execution: CronJobExecution, cloudManual
   } catch (error) {
     console.warn('[CronService] Failed to notify renderer of settled execution:', error);
   }
+  void import('./cronApprovalContinuation')
+    .then(({ onCronExecutionSettledForContinuations }) => onCronExecutionSettledForContinuations(execution))
+    .catch((error) => {
+      console.warn('[CronService] Failed to notify approval continuations of settled execution:', error);
+    });
 }
 
 /** Atomically reserve the one outbound attempt for this run before calling the channel. */
@@ -480,6 +490,51 @@ export function updateCronExecutionResult(executionId: string, result: unknown):
   }
 }
 
+/** 续跑合并写回同一条执行记录（result + 可选 status / cost_usd），并广播刷新。 */
+export function updateCronExecutionContinuation(
+  executionId: string,
+  patch: { result: unknown; status?: CronJobExecution['status']; cost?: number },
+): boolean {
+  try {
+    const db = getDatabase().getDb();
+    if (!db) return false;
+    const fields: string[] = ['result = ?'];
+    const params: unknown[] = [patch.result === undefined ? null : JSON.stringify(patch.result)];
+    if (patch.status !== undefined) {
+      fields.push('status = ?');
+      params.push(patch.status);
+    }
+    if (patch.cost !== undefined) {
+      fields.push('cost_usd = ?');
+      params.push(patch.cost);
+    }
+    params.push(executionId);
+    const info = db.prepare(`UPDATE cron_executions SET ${fields.join(', ')} WHERE id = ?`).run(...params);
+    if (info.changes === 1) {
+      const row = db.prepare('SELECT session_id, status FROM cron_executions WHERE id = ?').get(executionId) as {
+        session_id?: string | null;
+        status?: CronJobExecution['status'];
+      } | undefined;
+      if (row?.session_id && row.status) {
+        try {
+          broadcastToRenderer(IPC_CHANNELS.CRON_EXECUTION_SETTLED, {
+            sessionId: row.session_id,
+            executionId,
+            status: row.status,
+          });
+        } catch {
+          // Ignore renderer broadcast errors in headless contexts.
+        }
+      }
+      return true;
+    }
+    return false;
+  } catch (error) {
+    console.error('[CronService] Failed to update execution continuation in database:', error);
+    return false;
+  }
+}
+
 export function loadCronExecutionStatus(
   executionId: string,
 ): CronJobExecution['status'] | undefined {
@@ -532,27 +587,32 @@ export function deleteSettledCloudGhostExecutions(): Promise<void> {
  * 上次进程退出前没跑完的执行会永远停在 running，误导用户以为还在跑。
  * 单条 UPDATE，幂等（重复跑不会二次改动已是 interrupted 的行），不影响启动耗时。
  */
-export function markInterruptedCronExecutions(): Promise<void> {
+export async function markInterruptedCronExecutions(): Promise<void> {
   try {
     const db = getDatabase().getDb();
-    if (!db) return Promise.resolve();
+    if (!db) return;
     const hasAutomations = db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='session_automations'").get();
     const liveWakes = hasAutomations ? `AND id NOT IN (
       SELECT json_extract(config_json,'$.wakeRecovery.executionId') FROM session_automations
       WHERE type='role_wake' AND status='running' AND json_valid(config_json)
       AND json_extract(config_json,'$.wakeRecovery.executionId') IS NOT NULL)` : '';
+    const now = Date.now();
     const result = db.prepare(`
         UPDATE cron_executions
         SET status = 'interrupted', completed_at = COALESCE(completed_at, ?)
         WHERE status = 'running' ${liveWakes}
-      `).run(Date.now());
+      `).run(now);
     if (result.changes > 0) {
       console.error(`[CronService] Marked ${result.changes} stale running execution(s) as interrupted`);
+    }
+    const { recoverInterruptedApprovalContinuations } = await import('./cronApprovalContinuation');
+    const recovered = recoverInterruptedApprovalContinuations(db, now);
+    if (recovered > 0) {
+      console.error(`[CronService] Marked ${recovered} interrupted approval continuation(s) as stopped`);
     }
   } catch (error) {
     console.error('[CronService] Failed to mark interrupted executions:', error);
   }
-  return Promise.resolve();
 }
 
 /** 任务最近一次执行开始时间（ms）；没有执行记录时 undefined。 */
