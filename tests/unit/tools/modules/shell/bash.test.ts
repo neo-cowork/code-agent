@@ -1284,6 +1284,10 @@ describe('bashModule OS 沙箱 gating（bypassPermissions）', () => {
           expect(JSON.stringify(result)).not.toMatch(/private-|materials|memoryread|material-[0-9a-f]/i);
         }
       }
+      for (const cmd of ['cd .. && find .', 'cd .. && time find .', 'if cd ..; then ls -R .; fi']) {
+        expect(await run(cmd, work), cmd).toMatchObject({ ok: false, code: 'PERMISSION_DENIED', error: 'This location is unavailable.' });
+      }
+      expect(await run('time find .', work)).toMatchObject({ ok: true, output: expect.stringContaining('note.txt') });
       expect(await run('grep -r public-control work', parent)).toMatchObject({ ok: true, output: expect.stringContaining('public-control') });
       writeFileSync(join(work, 'formula.txt'), 'value = a / b');
       expect(await run('grep -rn "a / b" work', parent)).toMatchObject({ ok: true, output: expect.stringContaining('value = a / b') });
