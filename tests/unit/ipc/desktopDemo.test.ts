@@ -501,6 +501,18 @@ if (process.platform === 'darwin') {
   const missingDescription = {
     ...initial, begin: true, node: { ...initial.node, failure: 'AXDescription' }, tabs: [detailButton, tabSummary.node],
   };
+  const missingGrid = { begin: true, selection: 'E2', node: { AXRole: 'AXToolbar' } };
+  it.each([false, true])('flags an unprovable switch when the starting grid is absent (resume=%s)', resume => {
+    const save = [panel, savedCopy, stop];
+    for (const begin of [missingGrid, { ...missingGrid, grid: { ...initial.node, failure: 'AXRole' } }]) {
+      const startEvents = [...(resume ? [gridDetail] : []), { ...begin, resume }];
+      expect(replay([...startEvents, ...save]).reply).toMatchObject({ gaps: [], steps: [expectedThree[2]] });
+      for (const events of [[tabSummary, gridSummary], [gridSummary, gridSummary]]) {
+        expect(replay([...startEvents, ...events, ...save]).reply)
+          .toMatchObject({ gaps: ['unknown-sheet'], steps: [expectedThree[2]] });
+      }
+    }
+  });
   it.each([false, true])('blocks an unprovable first switch after a failed initial description (resume=%s)', resume => {
     const startEvents = [...(resume ? [gridDetail] : []), { ...missingDescription, resume }];
     const save = [panel, savedCopy, stop];
@@ -527,8 +539,8 @@ if (process.platform === 'darwin') {
     }
   });
 
-  it('blocks a copy-only draft after a failed starting description across save, reload and edit', async () => {
-    const recorded = replay([missingDescription, tabSummary, gridSummary, panel, savedCopy, stop]);
+  it.each([missingDescription, missingGrid])('blocks a copy-only draft across save, reload and edit ($node.AXRole)', async begin => {
+    const recorded = replay([begin, tabSummary, gridSummary, panel, savedCopy, stop]);
     expect(recorded.reply).toMatchObject({ gaps: ['unknown-sheet'], steps: [expectedThree[2]] });
     const key = await start();
     current = { ...recorded.reply!, recordingId: key.recordingId };
@@ -581,19 +593,8 @@ if (process.platform === 'darwin') {
 
   it('records cell, sheet and copy when focus starts outside the grid through beginObservation', () => {
     const result = replay([
-      {
-        begin: true,
-        selection: 'E2',
-        grid: EB1[0].node,
-        node: { AXRole: 'AXToolbar' },
-      },
-      editE2,
-      gridDetail,
-      moveE3,
-      tabSummary,
-      gridSummary,
-      panel,
-      savedCopy,
+      { ...missingGrid, grid: EB1[0].node },
+      editE2, gridDetail, moveE3, tabSummary, gridSummary, panel, savedCopy,
     ]);
     expect(result).toMatchObject({ state: 'recording', gaps: [], steps: expectedThree });
   });

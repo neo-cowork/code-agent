@@ -470,7 +470,7 @@ static BOOL mayBeEditor(id node) {
     _returnedToCell = NO;
     _address = nil;
     if (!_sheet && !_initialLayout) {
-        // A grid was observed, but there is no baseline for the next grid.
+        // The starting grid or its description was unavailable.
         _initialLayout = @"";
     } else if (!_unresolvedLayout) {
         _unresolvedLayout = @"";
@@ -766,6 +766,7 @@ static BOOL mayBeEditor(id node) {
     [self display];
     id grid = [text(focus, @"AXRole") isEqual:@"AXLayoutArea"] ? focus : gridIn(_window);
     if (grid) [self notify:grid event:@"initial"];
+    if ([_state isEqual:@"recording"] && !_sheet && !_initialLayout) [self unreadableGrid:@"initial"];
 }
 
 - (NSDictionary *)run:(NSDictionary *)args {
