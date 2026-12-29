@@ -266,4 +266,50 @@ describe('CronJobList + CronJobDetail login-wall pause presentation & actions', 
       onSpy.mockRestore();
     }
   });
+
+  it('live-refreshes open CronCenterPanel on CRON_JOBS_CHANGED unless the editor is open', async () => {
+    const initialJob: CronJobDefinition = {
+      ...makePausedJob(),
+      id: 'job-existing',
+      name: '每日晨报',
+      metadata: undefined,
+      nextRunAt: Date.now() + 60_000,
+    };
+    const createdJob: CronJobDefinition = {
+      ...initialJob,
+      id: 'job-created-in-chat',
+      name: '每周三页周报汇总',
+    };
+    let jobsChangedListener: (() => void) | undefined;
+    const onSpy = vi.spyOn(ipcService, 'on').mockImplementation((channel, cb) => {
+      if (channel === IPC_CHANNELS.CRON_JOBS_CHANGED) {
+        jobsChangedListener = cb as () => void;
+      }
+      return () => undefined;
+    });
+    clientMocks.listJobs.mockResolvedValue([initialJob]);
+
+    try {
+      const { CronCenterPanel } = await import('../../../src/renderer/components/features/cron/CronCenterPanel');
+      render(<CronCenterPanel onClose={vi.fn()} />);
+
+      await waitFor(() => expect(screen.getAllByText('每日晨报').length).toBeGreaterThan(0));
+      expect(jobsChangedListener).toBeDefined();
+
+      // While editor is open, CRON_JOBS_CHANGED must not clobber the form.
+      useCronStore.setState({ isEditorOpen: true });
+      const callsBefore = clientMocks.listJobs.mock.calls.length;
+      jobsChangedListener!();
+      expect(clientMocks.listJobs.mock.calls.length).toBe(callsBefore);
+
+      // Once editor is closed, CRON_JOBS_CHANGED refreshes newly created jobs live.
+      useCronStore.setState({ isEditorOpen: false });
+      clientMocks.listJobs.mockResolvedValue([initialJob, createdJob]);
+      jobsChangedListener!();
+      await waitFor(() => expect(screen.getAllByText('每周三页周报汇总').length).toBeGreaterThan(0));
+    } finally {
+      useCronStore.setState({ isEditorOpen: false });
+      onSpy.mockRestore();
+    }
+  });
 });

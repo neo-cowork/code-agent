@@ -1,6 +1,6 @@
 import { getInferenceCache } from '../../../src/host/model/inferenceCache';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { IPC_DOMAINS, type IPCRequest, type IPCResponse } from '../../../src/shared/ipc';
+import { IPC_CHANNELS, IPC_DOMAINS, type IPCRequest, type IPCResponse } from '../../../src/shared/ipc';
 import { DEFAULT_MODEL, DEFAULT_PROVIDER, MODEL_MAX_OUTPUT_TOKENS, MODEL_MAX_TOKENS } from '../../../src/shared/constants';
 import { getConnectorRegistry } from '../../../src/host/connectors/registry';
 import { sanitizeLogOutput } from '../../../src/host/security/secretRedaction';
@@ -16,6 +16,8 @@ import { getPolicyEngine, resetPolicyEngine } from '../../../src/host/permission
 
 const h = vi.hoisted(() => ({
   handlers: new Map<string, (event: unknown, request: IPCRequest) => Promise<IPCResponse>>(),
+  jobsChangedListeners: new Set<() => void>(),
+  broadcastToRenderer: vi.fn(),
   getSession: vi.fn(async (_sessionId: string) => ({} as object | null)),
   logError: vi.fn(),
   logWarn: vi.fn(),
@@ -41,11 +43,18 @@ const h = vi.hoisted(() => ({
     getJobExecutions: vi.fn((..._a: unknown[]) => ['exec']),
     getRecentExecutions: vi.fn((..._a: unknown[]) => ['recent']),
     getStats: vi.fn(() => ({ total: 3 })),
+    onJobsChanged: vi.fn((listener: () => void) => {
+      h.jobsChangedListeners.add(listener);
+      return () => { h.jobsChangedListeners.delete(listener); };
+    }),
   },
 }));
 
 vi.mock('../../../src/host/platform', () => ({
   ipcHost: { handle: (ch: string, fn: (event: unknown, request: IPCRequest) => Promise<IPCResponse>) => h.handlers.set(ch, fn) },
+}));
+vi.mock('../../../src/host/platform/windowBridge', () => ({
+  broadcastToRenderer: (...args: unknown[]) => h.broadcastToRenderer(...args),
 }));
 vi.mock('../../../src/host/services/infra/sessionManager', () => ({ getSessionManager: () => ({ getSession: h.getSession }) }));
 vi.mock('../../../src/host/cron/cronService', () => ({ getCronService: () => h.service }));
@@ -935,5 +944,23 @@ describe('generateFromPrompt event limits in the generation prompt', () => {
       expect(line).toContain(`${CRON_EVENT_TRIGGER.MIN_MAX_RUNS_PER_HOUR}-${CRON_EVENT_TRIGGER.MAX_MAX_RUNS_PER_HOUR}`);
       expect(line).toContain(String(CRON_EVENT_TRIGGER.MAX_PREFILTER_CHARS));
     }
+  });
+});
+
+describe('registerCronHandlers job catalog change broadcast (R3)', () => {
+  it('forwards CronService.onJobsChanged to CRON_JOBS_CHANGED without duplicate subscriptions across re-registration', () => {
+    expect(h.jobsChangedListeners.size).toBe(1);
+    h.broadcastToRenderer.mockClear();
+
+    for (const listener of h.jobsChangedListeners) listener();
+    expect(h.broadcastToRenderer).toHaveBeenCalledTimes(1);
+    expect(h.broadcastToRenderer).toHaveBeenCalledWith(IPC_CHANNELS.CRON_JOBS_CHANGED, undefined);
+
+    // Re-registering cleans up the previous listener so catalog changes broadcast once.
+    registerCronHandlers();
+    expect(h.jobsChangedListeners.size).toBe(1);
+    h.broadcastToRenderer.mockClear();
+    for (const listener of h.jobsChangedListeners) listener();
+    expect(h.broadcastToRenderer).toHaveBeenCalledTimes(1);
   });
 });

@@ -422,6 +422,26 @@ test('side panel stays closed by default (#2837), renders 4 sections with plain 
   await jobRow.getByTestId('sidepanel-scheduled-job-stop').click();
   await expect(jobRow).toHaveCount(0, { timeout: 10_000 });
 
+  // R3: Creating a new scheduled job while the side panel is ALREADY OPEN must appear live without reopening or reloading
+  const liveCreateResult = await page.evaluate(async () => {
+    const api = (window as unknown as {
+      domainAPI?: { invoke: (domain: string, action: string, payload?: unknown) => Promise<{ success: boolean; data?: { id?: string }; error?: { message?: string } }> };
+    }).domainAPI;
+    if (!api) return { success: false, error: { message: 'domainAPI missing' } };
+    return api.invoke('cron', 'createJob', {
+      name: '面板打开后新建的定时巡检',
+      enabled: true,
+      scheduleType: 'cron',
+      schedule: { type: 'cron', expression: '0 10 * * 2' },
+      action: { type: 'agent', agentType: 'default', prompt: 'Check status every Tuesday' },
+    });
+  });
+  expect(liveCreateResult.success, `live cron createJob failed: ${liveCreateResult.error?.message}`).toBe(true);
+  const liveJobRow = page.getByTestId('sidepanel-scheduled-job-item').filter({ hasText: '面板打开后新建的定时巡检' });
+  await expect(liveJobRow).toBeVisible({ timeout: 10_000 });
+  await liveJobRow.getByTestId('sidepanel-scheduled-job-stop').click();
+  await expect(liveJobRow).toHaveCount(0, { timeout: 10_000 });
+
   // Switch to English and preserve English formatting at 1200px & 390px
   await page.evaluate(async () => {
     const api = (window as unknown as {

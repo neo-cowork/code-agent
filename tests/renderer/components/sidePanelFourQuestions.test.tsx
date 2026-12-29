@@ -7,6 +7,8 @@ import type { BackgroundSessionInfo } from '@shared/contract/sessionState';
 import type { CronJobDefinition, CronJobExecution } from '@shared/contract';
 import { CRON_HISTORY_TIMEOUTS } from '@shared/constants';
 import { IPC_CHANNELS, IPC_DOMAINS, type ConnectorStatusSummary } from '@shared/ipc';
+import { createSwarmTraceStorageId } from '@shared/contract/swarm';
+import type { SwarmRunDetail } from '@shared/contract/swarmTrace';
 import type { Task } from '@shared/contract/backgroundTask';
 import type { MCPServerStateSummary } from '../../../src/renderer/hooks/useMcpStatus';
 
@@ -75,6 +77,7 @@ import { backgroundPanelEn, backgroundPanelZh } from '../../../src/renderer/i18n
 import { useAppStore } from '../../../src/renderer/stores/appStore';
 import { useBackgroundTaskStore } from '../../../src/renderer/stores/backgroundTaskStore';
 import { useMemberViewStore } from '../../../src/renderer/stores/memberViewStore';
+import { useSwarmStore } from '../../../src/renderer/stores/swarmStore';
 import ipcService from '../../../src/renderer/services/ipcService';
 
 const INITIAL_WORKBENCH_COLLAPSED = useAppStore.getState().workbenchCollapsed;
@@ -161,6 +164,7 @@ function resetFixtures() {
   sessionMock.dismissBackgroundSession.mockReset();
   useBackgroundTaskStore.setState({ tasks: [], settledByTaskId: {}, readFailure: null });
   useMemberViewStore.setState({ viewingMemberId: null });
+  useSwarmStore.setState({ activeSessionId: undefined, activeRunId: undefined, activeTreeId: undefined, agents: [] });
   useAppStore.setState({
     language: 'zh',
     workingDirectory: '/workspace/reports',
@@ -593,5 +597,166 @@ describe('SidePanelFourQuestions', () => {
     ];
     render(<SidePanelFourQuestions />);
     expect(screen.getAllByTestId('sidepanel-connector-chip').map((chip) => chip.textContent)).toEqual(['Firecrawl']);
+  });
+
+  it('passes resolved runId when stopping a running background team member (R1)', async () => {
+    const storageRunId = createSwarmTraceStorageId({
+      sessionId: 'session-report',
+      runId: 'team-run-42',
+      treeId: 'tree-1',
+    });
+    const detail: SwarmRunDetail = {
+      run: {
+        id: storageRunId,
+        sessionId: 'session-report',
+        coordinator: 'parallel',
+        status: 'running',
+        startedAt: 1_700_000_000_000,
+        endedAt: null,
+        totalAgents: 1,
+        completedCount: 0,
+        failedCount: 0,
+        parallelPeak: 1,
+        totalTokensIn: 0,
+        totalTokensOut: 0,
+        totalToolCalls: 0,
+        totalCostUsd: 0,
+        trigger: 'auto',
+        errorSummary: null,
+        aggregation: null,
+        tags: [],
+      },
+      agents: [
+        {
+          runId: storageRunId,
+          agentId: 'researcher',
+          name: '资料调研员',
+          role: 'researcher',
+          status: 'running',
+          startTime: 1_700_000_000_000,
+          endTime: null,
+          durationMs: null,
+          tokensIn: 0,
+          tokensOut: 0,
+          toolCalls: 1,
+          costUsd: 0,
+          error: null,
+          failureCategory: null,
+          filesChanged: [],
+          dispatchedTask: '核对三份周报',
+        },
+      ],
+      events: [],
+    };
+    const invokeMock = vi.spyOn(ipcService, 'invoke').mockImplementation(((channel: unknown) => {
+      if (channel === IPC_CHANNELS.SWARM_LIST_TRACE_RUNS) return Promise.resolve([detail.run]);
+      if (channel === IPC_CHANNELS.SWARM_GET_TRACE_RUN_DETAIL) return Promise.resolve(detail);
+      if (channel === IPC_CHANNELS.SWARM_CANCEL_AGENT) return Promise.resolve(true);
+      return Promise.resolve(null);
+    }) as typeof ipcService.invoke);
+    vi.spyOn(ipcService, 'invokeDomain').mockImplementation((domain: unknown, action: unknown) => {
+      if (domain === IPC_DOMAINS.AGENT && action === 'getTree') {
+        return Promise.resolve({
+          sessionId: 'session-report',
+          generatedAt: Date.now(),
+          nodes: [
+            {
+              id: 'researcher',
+              role: 'researcher',
+              name: '资料调研员',
+              status: 'running',
+              background: true,
+              sources: ['swarm'],
+              budgetSummary: {},
+              createdAt: Date.now() - 8_000,
+              updatedAt: Date.now(),
+            },
+          ],
+          summary: { total: 1, running: 1, completed: 0, failed: 0, ownershipConflicts: [] },
+        }) as never;
+      }
+      return Promise.resolve(null) as never;
+    });
+
+    render(<SidePanelFourQuestions />);
+    const stopBtn = await screen.findByTestId('sidepanel-bg-task-stop');
+    fireEvent.click(stopBtn);
+
+    await waitFor(() => expect(invokeMock).toHaveBeenCalledWith(IPC_CHANNELS.SWARM_CANCEL_AGENT, {
+      sessionId: 'session-report',
+      runId: 'team-run-42',
+      agentId: 'researcher',
+    }));
+    expect(screen.queryByTestId('sidepanel-bg-task-stop-hint')).toBeNull();
+  });
+
+  it('shows incomplete cron runs with warning icon and incomplete copy instead of green completed (R2)', () => {
+    vi.spyOn(ipcService, 'invokeDomain').mockResolvedValue(null as never);
+    vi.spyOn(ipcService, 'invoke').mockResolvedValue([] as never);
+    const incompleteCronTask = delegatedTask({
+      id: 'cron:exec-incomplete-1',
+      kind: 'cron',
+      source: 'cron',
+      title: '每日舆情巡检',
+      status: 'completed',
+      completedAt: Date.now() - 5_000,
+      metadata: {
+        jobId: 'job-monitor',
+        executionId: 'exec-incomplete-1',
+        cronStatus: 'incomplete',
+      },
+    });
+    useBackgroundTaskStore.setState({ tasks: [incompleteCronTask] });
+
+    useAppStore.setState({ language: 'zh' });
+    render(<SidePanelFourQuestions />);
+    const zhRow = screen.getByTestId('sidepanel-bg-task-item');
+    expect(zhRow.getAttribute('data-status')).toBe('incomplete');
+    expect(screen.getByTestId('sidepanel-bg-task-status').textContent).toBe('未完成');
+    expect(screen.getByTestId('sidepanel-bg-task-status').textContent).not.toBe('已完成');
+    expect(zhRow.querySelector('.text-badge-warning')).toBeTruthy();
+    expect(zhRow.querySelector('.text-badge-success')).toBeNull();
+    expect(screen.getByTestId('sidepanel-bg-task-clear-finished')).toBeTruthy();
+
+    cleanup();
+    useAppStore.setState({ language: 'en' });
+    render(<SidePanelFourQuestions />);
+    const enRow = screen.getByTestId('sidepanel-bg-task-item');
+    expect(enRow.getAttribute('data-status')).toBe('incomplete');
+    expect(screen.getByTestId('sidepanel-bg-task-status').textContent).toBe('Incomplete');
+    expect(screen.getByTestId('sidepanel-bg-task-status').textContent).not.toBe('Completed');
+    expect(enRow.querySelector('.text-badge-warning')).toBeTruthy();
+    expect(enRow.querySelector('.text-badge-success')).toBeNull();
+  });
+
+  it('refreshes the schedule list immediately on CRON_JOBS_CHANGED while the panel stays open, except when editor is open (R3)', () => {
+    const listeners = new Map<string, () => void>();
+    vi.spyOn(ipcService, 'on').mockImplementation(((channel: string, listener: () => void) => {
+      listeners.set(channel, listener);
+      return () => { listeners.delete(channel); };
+    }) as never);
+
+    // Panel opens while no scheduled jobs exist yet.
+    const { rerender, unmount } = render(<SidePanelFourQuestions />);
+    expect(screen.getByTestId('sidepanel-background-empty')).toBeTruthy();
+    expect(listeners.has(IPC_CHANNELS.CRON_JOBS_CHANGED)).toBe(true);
+
+    // User creates a schedule via /schedule while panel stays open: host broadcasts CRON_JOBS_CHANGED.
+    cronMock.refresh.mockClear();
+    cronMock.allJobs = [SAMPLE_CRON_JOB];
+    act(() => listeners.get(IPC_CHANNELS.CRON_JOBS_CHANGED)?.());
+    expect(cronMock.refresh).toHaveBeenCalledTimes(1);
+
+    rerender(<SidePanelFourQuestions />);
+    expect(screen.getByTestId('sidepanel-scheduled-job-item').textContent).toContain('每周项目周报汇总');
+    unmount();
+
+    // Never subscribe or refresh under an open schedule editor.
+    listeners.clear();
+    cronMock.refresh.mockClear();
+    cronMock.isEditorOpen = true;
+    render(<SidePanelFourQuestions />);
+    expect(listeners.has(IPC_CHANNELS.CRON_JOBS_CHANGED)).toBe(false);
+    expect(cronMock.refresh).not.toHaveBeenCalled();
   });
 });

@@ -1093,3 +1093,108 @@ r5「Siblings」查过的三类同因不变，r6 新修的四处各查了一遍�
 - 没说派出任务的停止用哪种说法。我沿用专家页签的「已停止」，对话里的「已取消」留给后续单统一。
 - 验收①提到「下次运行倒计时」，我显示具体时刻，理由见 r6「验收①」。
 - 没给三个网页的地址。我用了 WHO、NASA、Google 产品博客三个公开页面。
+
+---
+
+## Rework (2026-12-29 · PR #5441 ai-review R1–R3)
+
+- **Branch / Base tip**: `mq/neo-sidepanel-four-questions-design` starting from `e46639ba185f9a352ff7dccef5d63c0888fad313` (no rebase, no force-push).
+- **Environment**: Linux cloud sandbox (`Node v24.15.0`, `npm 11.12.1`, Playwright `1.60.0` + bundled Chromium).
+
+### Step 0 · Findings Loaded
+
+#### (a) Code review (PR #5441 comment `8120695038`, `codex/gpt-6-astra@high`, head `e46639b`, 3 Important, 0 Nit)
+
+Loaded via `gh api repos/neo-cowork/code-agent/issues/comments/8120695038 --jq '.body'`. Verbatim blocking findings:
+
+1. **R1** — `` `src/renderer/components/TaskPanel/SidePanelBackgroundTasks.tsx:83` 后台团队成员被纳入列表，但停止调用缺少 expert 分支必需的 runId；应按成员所属运行传入正确 ID。　— 后果：后台团队成员运行时点击侧栏停止，stopSessionAgent 直接返回 not_stopped，不发送取消请求，任务继续执行。 ``
+   > 1. **后台团队成员的“停止”必然失败** — `src/renderer/components/TaskPanel/SidePanelBackgroundTasks.tsx:83`
+   >    第 60 行会纳入 `node.background === true` 的团队成员，但这里未向 `stopSessionAgent` 传入 `runId`。普通团队成员仍为 `expert`，会在 `stopSessionAgent.ts:21` 直接返回 `not_stopped`，不发送取消请求。基线专家面板传入了该参数。
+   >    **consequence：** 后台团队成员运行时，用户点击新侧栏的“停止”，任务仍继续执行。
+   >    **修复：** 从成员所属运行解析并传入正确的 `runId`，补充后台团队成员的停止用例。
+2. **R2** — `` `src/renderer/components/TaskPanel/SidePanelBackgroundTasks.tsx:107` 普通完成态提前返回，绕过 metadata.cronStatus === incomplete 的既有判定，需同步修正状态、图标和文案。　— 后果：宿主标记为 incomplete 的定时执行被侧栏显示为绿色已完成，用户会误认为未达成的任务已经交付。 ``
+   > 2. **未完成的定时任务被显示为“已完成”** — `src/renderer/components/TaskPanel/SidePanelBackgroundTasks.tsx:107`
+   >    宿主 `src/host/task/backgroundTaskStore.ts:481` 将 `incomplete` 执行投影为 `status: 'completed'`，另用 `metadata.cronStatus` 保留未完成语义。新分支提前返回“已完成”，绕过了 `agentRowStatusLabel` 中已有的未完成判定，图标也呈成功态。
+   >    **consequence：** 定时任务没有达成目标时，侧栏却显示绿色完成状态，用户会误认为结果已交付。
+   >    **修复：** 在普通完成态之前处理 `cronStatus === 'incomplete'`，统一状态、图标与文案。
+3. **R3** — `` `src/renderer/components/TaskPanel/useSidePanelScheduledJobs.ts:28` 目录刷新只监听执行事件，遗漏对话创建计划后的刷新；应接入创建及变更通知。　— 后果：侧栏保持打开且没有运行中计划时，通过 /schedule 创建成功的任务不会出现，用户无法在该处查看或暂停它，直到重新打开面板或其他事件触发刷新。 ``
+   > 3. **对话中新建的定时任务不会及时进入侧栏** — `src/renderer/components/TaskPanel/useSidePanelScheduledJobs.ts:28`
+   >    新 hook 只监听执行开始、结束；无运行任务时也不轮询目录。`useChatInputSubmit.ts:364` 通过 `cronClient.createJob` 创建任务，没有刷新 `cronStore`；创建通知的接收方 `useAppIpcListeners.ts:151` 也只追加消息。因此，侧栏保持打开时，通过 `/schedule` 新建任务不会更新列表。
+   >    **consequence：** 创建成功的计划仍可能被侧栏显示为不存在，用户无法在那里查看下次运行时间或暂停它，直到重新打开面板或其他事件触发刷新。
+   >    **修复：** 将任务创建及变更通知接入目录刷新，并覆盖“面板已打开后创建计划”的场景。
+
+#### (b) Screenshot review (`ui-shots` / S-set) — MISSING ON THIS HOST (NOT CLAIMED RESOLVED)
+
+Every configured lookup path was tried and returned missing / absent:
+- Local macOS collect path (`~/.ship/collect/work/N-NEO-SIDEPANEL-FOUR-QUESTIONS-DESIGN/ui-shots/ui-shots-body.md` and the brief's macOS host path): `ls: cannot access '...': No such file or directory`.
+- Private archive path (`~/work/code-agent-private-archive/docs/evidence/` matching `N-NEO-SIDEPANEL-FOUR-QUESTIONS-DESIGN-ui-shots-*`): `ls: cannot access '~/work/code-agent-private-archive/docs/evidence/': No such file or directory` (`~/work` does not exist in this Linux cloud container).
+- GitHub PR #5441 comments/reviews:
+  - `gh api repos/neo-cowork/code-agent/issues/5441/comments --jq 'map({id, user: .user.login, created_at})'` → `[{"created_at":"2026-12-27T12:49:01Z","id":8120695038,"user":"baochipham942-eng"}]` (only the `ai-review` comment; no screenshot-review comment).
+  - `gh api repos/neo-cowork/code-agent/pulls/5441/reviews` → empty (`0` reviews).
+  - `gh api repos/neo-cowork/code-agent/pulls/5441/comments --jq 'length'` → `0`.
+- **Status**: The S-set screenshot-review findings could not be read on this host and are **NOT claimed resolved** here; downstream mini/human review must confirm S-set items against the recaptured web screenshots below.
+
+### Findings Resolution Table
+
+| Finding ID | Verbatim Text | Fix (`file:line`) | Regression Test & Raw Red/Green Lines | Screenshot Link |
+|---|---|---|---|---|
+| **R1** | `src/renderer/components/TaskPanel/SidePanelBackgroundTasks.tsx:83` 后台团队成员被纳入列表，但停止调用缺少 expert 分支必需的 runId；应按成员所属运行传入正确 ID。— 后果：后台团队成员运行时点击侧栏停止，stopSessionAgent 直接返回 not_stopped，不发送取消请求，任务继续执行。 | Added `agentRowStopRunId` in `src/renderer/utils/agentRowPresentation.ts:22-36` (decodes scoped `SwarmTraceStorageId` with session check, falls back to session-scoped `activeRunId` before legacy unscoped `record.runId`); wired in `src/renderer/components/TaskPanel/SidePanelBackgroundTasks.tsx:69-88` (reading `useSwarmStore` scoped `activeRunId`) and sibling `src/renderer/components/TaskPanel/SessionAgentsPanel.tsx:166-170`. | `tests/renderer/components/sidePanelFourQuestions.test.tsx` › `passes resolved runId when stopping a running background team member (R1)` — **RED (without fix)**: `AssertionError: expected "invoke" to be called with arguments: [ 'swarm:cancel-agent', { …(3) } ]`; **GREEN (restored)**: `✓` passed (`sessionAgentsPanel.test.tsx` also all green). | `docs/design/neo-sidepanel-four-questions-assets/sidepanel-live-running-zh.png` / `sidepanel-live-stopped-zh.png` |
+| **R2** | `src/renderer/components/TaskPanel/SidePanelBackgroundTasks.tsx:107` 普通完成态提前返回，绕过 metadata.cronStatus === incomplete 的既有判定，需同步修正状态、图标和文案。— 后果：宿主标记为 incomplete 的定时执行被侧栏显示为绿色已完成，用户会误认为未达成的任务已经交付。 | Added `isIncompleteCronRow` in `src/renderer/utils/agentRowPresentation.ts:39-41` (reused by `agentRowStatusLabel`); added `'incomplete'` to `RowState` + amber `AlertTriangle` (`text-badge-warning`) in `src/renderer/components/TaskPanel/SidePanelBackgroundTasks.tsx:31,45,51-55` so `rowState()` returns `'incomplete'` before `ROW_STATE[row.status]` and `statusLine()` falls through to `agentRowStatusLabel(row, t)` (`未完成` / `Incomplete`); aligned sibling `src/renderer/components/TaskPanel/SessionAgentsPanel.tsx:278` with `text-badge-warning`. | `tests/renderer/components/sidePanelFourQuestions.test.tsx` › `shows incomplete cron runs with warning icon and incomplete copy instead of green completed (R2)` — **RED (without fix)**: `AssertionError: expected 'completed' to be 'incomplete' // Object.is equality`; **GREEN (restored)**: `✓` passed (verified both `zh` `'未完成'` and `en` `'Incomplete'`, warning icon, zero success icon). | N/A (unit/component rendered row state verified in both `zh` & `en`) |
+| **R3** | `src/renderer/components/TaskPanel/useSidePanelScheduledJobs.ts:28` 目录刷新只监听执行事件，遗漏对话创建计划后的刷新；应接入创建及变更通知。— 后果：侧栏保持打开且没有运行中计划时，通过 /schedule 创建成功的任务不会出现，用户无法在该处查看或暂停它，直到重新打开面板或其他事件触发刷新。 | Added symmetric `IPC_CHANNELS.CRON_JOBS_CHANGED` (`'cron:jobsChanged'`) in `src/shared/ipc/legacy-channels.ts:190` and `src/shared/ipc/handlers.ts:759`; wired `registerCronHandlers()` in `src/host/ipc/cron.ipc.ts:628-643` to forward `getCronService().onJobsChanged(...)` to `broadcastToRenderer(IPC_CHANNELS.CRON_JOBS_CHANGED, undefined)` (covering `createJob`/`updateJob`/`resumeJob`/`deleteJob`/`setEventActionMode`/`reconcileJobsFromDatabase` from `/schedule`, tools, and other surfaces); subscribed in `src/renderer/components/TaskPanel/useSidePanelScheduledJobs.ts:32` (skipped while `isEditorOpen`) and sibling `src/renderer/components/features/cron/CronCenterPanel.tsx:271-273` (guarded by `!isEditorOpen`). | 1) `tests/renderer/components/sidePanelFourQuestions.test.tsx` › `refreshes the schedule list immediately on CRON_JOBS_CHANGED while the panel stays open, except when editor is open (R3)` — **RED**: `AssertionError: expected false to be true`; **GREEN**: `✓` passed. 2) `tests/unit/ipc/cron.domain.ipc.test.ts` › `forwards CronService.onJobsChanged to CRON_JOBS_CHANGED without duplicate subscriptions across re-registration` — **RED**: `AssertionError: expected +0 to be 1`; **GREEN**: `✓` passed. 3) Sibling `tests/renderer/components/CronLoginWallPause.test.tsx` › `live-refreshes open CronCenterPanel on CRON_JOBS_CHANGED unless the editor is open` (`✓` passed). 4) Live E2E `tests/e2e/sidepanel-four-questions.spec.ts:425-443` creates `面板打开后新建的定时巡检` while the side panel stays open and verifies live appearance + inline pause without reload (`✓` passed). | `docs/design/neo-sidepanel-four-questions-assets/sidepanel-1200-zh.png`, `sidepanel-390-zh.png`, `sidepanel-1200-en.png`, `sidepanel-390-en.png` |
+| **S1..** | *Source missing on cloud host* (see Step 0(b) above). | Not applied (missing source). | Not run (missing source). | Recaptured baseline 1200px & 390px zh/en screenshots visually inspected below; S-set pending mini/human confirmation. |
+
+### Raw Red/Green Mutation Proof (Restored from Backup Copy, Not `git checkout`)
+
+Backed up `SidePanelBackgroundTasks.tsx`, `useSidePanelScheduledJobs.ts`, and `cron.ipc.ts` to `/tmp/rework-r7-bak/`, reverted the R1/R2/R3 fixes in place, ran `npx vitest run --maxWorkers=2 --no-color tests/renderer/components/sidePanelFourQuestions.test.tsx tests/unit/ipc/cron.domain.ipc.test.ts -t "R1|R2|R3"`, restored all 3 files via `cp /tmp/rework-r7-bak/*` (verified zero `diff -q`), and re-ran:
+
+```text
+RED_EXIT=1
+⎯⎯⎯⎯⎯⎯⎯ Failed Tests 4 ⎯⎯⎯⎯⎯⎯⎯
+ FAIL  tests/renderer/components/sidePanelFourQuestions.test.tsx > SidePanelFourQuestions > passes resolved runId when stopping a running background team member (R1)
+AssertionError: expected "invoke" to be called with arguments: [ 'swarm:cancel-agent', { …(3) } ]
+ FAIL  tests/renderer/components/sidePanelFourQuestions.test.tsx > SidePanelFourQuestions > shows incomplete cron runs with warning icon and incomplete copy instead of green completed (R2)
+AssertionError: expected 'completed' to be 'incomplete' // Object.is equality
+ FAIL  tests/renderer/components/sidePanelFourQuestions.test.tsx > SidePanelFourQuestions > refreshes the schedule list immediately on CRON_JOBS_CHANGED while the panel stays open, except when editor is open (R3)
+AssertionError: expected false to be true // Object.is equality
+ FAIL  tests/unit/ipc/cron.domain.ipc.test.ts > registerCronHandlers job catalog change broadcast (R3) > forwards CronService.onJobsChanged to CRON_JOBS_CHANGED without duplicate subscriptions across re-registration
+AssertionError: expected +0 to be 1 // Object.is equality
+ Test Files  2 failed (2)
+      Tests  4 failed | 146 skipped (150)
+
+GREEN_EXIT=0
+ ✓ tests/unit/ipc/cron.domain.ipc.test.ts (130 tests | 129 skipped) 9ms
+ ✓ tests/renderer/components/sidePanelFourQuestions.test.tsx (20 tests | 17 skipped) 267ms
+ Test Files  2 passed (2)
+      Tests  4 passed | 146 skipped (150)
+```
+
+### Recaptured Web Screenshots Inspection (Built Web App)
+
+Rebuilt `dist/web` and `dist/renderer` (`npm run build:web && npm run build:renderer`) and ran `env -u CODE_AGENT_E2E_LOCAL_AGENT_MODEL npx playwright test --config tests/e2e/playwright.e2e.config.ts tests/e2e/sidepanel-four-questions.spec.ts` (`3 passed (2.1m)`), recapturing and visually opening every image:
+- `docs/design/neo-sidepanel-four-questions-assets/sidepanel-1200-zh.png` & `sidepanel-390-zh.png`: all 4 sections (`环境`, `上下文`, `连接器` + persistent `本机操作`, `后台任务` + `每周三页周报汇总` `下次运行：01/04 09:00` + `暂停`) rendered in plain Chinese (`0 / 12.8万 词元`), zero internal IDs, zero English status tokens, zero transport/command text, zero horizontal overflow; secondary panel stayed closed by default (#2837) before and after reload.
+- `docs/design/neo-sidepanel-four-questions-assets/sidepanel-1200-en.png` & `sidepanel-390-en.png`: plain English headings (`Environment`, `Context`, `Connectors` + `Local Operations`, `Background tasks`), `0 / 128.0k Token`, zero horizontal overflow.
+- `docs/design/neo-sidepanel-four-questions-assets/sidepanel-live-running-zh.png` & `sidepanel-live-stopped-zh.png` (integration-only scripted-model E2E): populated bound folder (`neo-sidepanel-demo/weekly-reports`), Chinese breakdown (`22% 已用 · 剩余 78%`, `2.8万 / 12.8万 词元`), running task with red `停止` button transitioning to `已停止` on click while the scheduled job remains intact.
+
+### Real-Run Dogfood Evidence Note (Step 4)
+
+- The r6 real dogfood-model evidence (`docs/design/neo-sidepanel-four-questions-assets/realrun-*.png` and `## 真实运行` / `## 停止确认` above) is preserved intact.
+- Because R1, R2, and R3 touch background-task stop/incomplete presentation and scheduled-task catalog refresh (`SidePanelBackgroundTasks.tsx`, `agentRowPresentation.ts`, `useSidePanelScheduledJobs.ts`, `cron.ipc.ts`, `SessionAgentsPanel.tsx`, `CronCenterPanel.tsx`, `legacy-channels.ts`, `handlers.ts`), a fresh external dogfood-model re-run of the affected flows is warranted on a provisioned dogfood seat; however `~/.ship/grab/realrun-dev-model` does not exist in this Linux cloud sandbox (`ls: cannot access '~/.ship': No such file or directory`), so that external dogfood re-run is honestly marked **NOT_RUN (cloud sandbox lacks `~/.ship/grab/realrun-dev-model`)**.
+
+### Verification Summary (Cloud Rework r7)
+
+- `npm run typecheck`: **PASS** (`node node_modules/typescript7/bin/tsc --noEmit`, exit 0)
+- `node scripts/tsc-tests-ratchet.mjs`: **PASS** (`current=0 baseline=0 delta=0`, exit 0)
+- `npx vitest run --maxWorkers=2 --no-color tests/renderer/components/sidePanelFourQuestions.test.tsx tests/renderer/components/sessionAgentsPanel.test.tsx tests/renderer/components/CronLoginWallPause.test.tsx tests/unit/ipc/cron.domain.ipc.test.ts tests/scripts/domainRouteParity.test.ts tests/unit/cron/cronService.test.ts tests/renderer/components/chatInput.scheduleConfirm.test.tsx`: **PASS** (`Test Files 7 passed (7)`, `Tests 597 passed (597)`)
+- `npm run verify:browser-runtime`: **PASS** (Playwright `1.60.0` + bundled Chromium ready)
+- `env -u CODE_AGENT_E2E_LOCAL_AGENT_MODEL npx playwright test --config tests/e2e/playwright.e2e.config.ts tests/e2e/sidepanel-four-questions.spec.ts`: **PASS** (`3 passed (2.1m)`)
+- `npm run test:e2e:workbench-overview`: **PASS** (`3 passed (2.1m)`)
+- `npx eslint <all 12 changed files>`: **PASS** (0 errors, 0 warnings)
+- `node scripts/check-design-system.mjs`: **PASS** (`✓ 设计系统门通过`; `hardcoded-hex=0`, `bare-button=645 < 695`)
+- `node scripts/renderer-cjk-literal-ratchet.mjs`: **PASS** (`✓ 等于基线，通过（未新增）`, `files=10/10 targets=73/73`)
+- `node scripts/attention-budget-ratchet.mjs`: **PASS** (`✓ 注入点计数、无守卫静态总量与语音固定开销均未超基线`)
+- `node scripts/check-copy.mjs`: **PASS** (`✓ 文案门通过`, `pressure-word=0`, `ellipsis=0`, `jargon=0/4`)
+- `git diff --check`: **PASS** (clean)
+- Private input probe (`node --input-type=module -e "import {resolveAnswerSideRoot} from './src/host/testing/answerSide.ts'; console.log(resolveAnswerSideRoot(process.cwd()) ? 'AVAILABLE' : 'MISSING')"`): `MISSING` → `NOT_RUN gates:fast / private-inputs / mini` (pending downstream verification on delivered HEAD).
+- External dogfood model re-run (`~/.ship/grab/realrun-dev-model`) & S-set screenshot review (`ui-shots-body.md`): **NOT_RUN / MISSING ON CLOUD HOST** (pending mini/provisioned worker verification).
+
+证据档位：static-contract + hermetic-protocol + fault-injection + real-runtime (local built webServer + Chromium E2E; external dogfood model re-run and private `gates:fast` pending mini worker)
