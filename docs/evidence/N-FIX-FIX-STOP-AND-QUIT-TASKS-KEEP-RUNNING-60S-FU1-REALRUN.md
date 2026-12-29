@@ -1,0 +1,287 @@
+# Evidence — N-FIX-FIX-STOP-AND-QUIT-TASKS-KEEP-RUNNING-60S-FU1-REALRUN
+
+- **Ticket**: `N-FIX-FIX-STOP-AND-QUIT-TASKS-KEEP-RUNNING-60S-FU1-REALRUN`
+- **Branch**: `mq/fix-fix-stop-and-quit-tasks-keep-running-60s-fu1-realrun`
+- **Acceptance baseline (`origin/main`)**: `f2dd3462c8133dca4e64f4f4556557dccd21ee8f`
+- **Environment**: Linux Node `v24.15.0` / npm `11.12.1` headless cloud sandbox (`CI=true`, `CODE_AGENT_KEYCHAIN_DISABLED=1`, `CODE_AGENT_SKIP_CLOUD_SESSION_LIST=1`, `OS_SANDBOX_ENABLED=false`)
+- **Native follow-up**: `N-FIX-STOP-AND-QUIT-TASKS-KEEP-RUNNING-60S-FU1-REALRUN`
+
+## 摘要与改动范围
+
+1. **按页认领全部停靠 run**（[src/host/runtime/durableRunKernel.ts](../../src/host/runtime/durableRunKernel.ts#L405-L420), [src/host/runtime/durableRunKernel.ts](../../src/host/runtime/durableRunKernel.ts#L533-L593)）：`recoverOnStartup(now, limit = 100, options)` 将 `limit` 作为 `listParkedForReclaim` 的页大小循环拉取全部过期停靠行，维护本轮 `attempted` 集合，当某页不再带来任何本轮未尝试的 `runId` 时退出循环（防止 `claimLease` 返回 `null` 时死循环）。启动恢复与 sweeper 共用同一路径；`listRecoverable(now, limit)` 上限保持不变。
+2. **启动早通道仅认领 `waiting + user_stop` 停靠 run**（[src/host/services/core/repositories/DurableRunRepository.ts](../../src/host/services/core/repositories/DurableRunRepository.ts#L271-L287), [src/host/runtime/durableRunStores.ts](../../src/host/runtime/durableRunStores.ts#L88), [src/host/runtime/runRegistry.ts](../../src/host/runtime/runRegistry.ts#L773-L775), [src/host/runtime/durableRecoveryRuntime.ts](../../src/host/runtime/durableRecoveryRuntime.ts#L50-L62), [src/host/app/initializeDurableRun.ts](../../src/host/app/initializeDurableRun.ts#L79-L176), [src/web/durableRunStartup.ts](../../src/web/durableRunStartup.ts#L1-L120), [src/web/webServer.ts](../../src/web/webServer.ts#L371), [src/web/webServer.ts](../../src/web/webServer.ts#L644-L712), [src/web/webServer.ts](../../src/web/webServer.ts#L1154-L1180)）：
+   - `reclaimUserStopParkedRuns` 复用既有 `registry.recoverDurable(now, { onlyUserStopParked: true })`（保留 owner / heartbeat / trace）及 `retryDeferredParkedRunCloses` / `closeUnrejoinableWakeRuns`，不进入 `DurableRecoveryDispatcher`，不执行任何 recovery handler。
+   - 早通道由 `handlersReady` 门控：在 `registerHandlers()`（含 `hydrateApprovalGatesAtBoot(pendingApprovalRepo)`）返回且 `server.listen()` 绑定端口后通过 `setImmediate(() => durableStartupGates.markHandlersReady())` 触发，既不等 `capabilityBootstrap`（远端 MCP 连接），也不等 `rendererWindowReady`，且不阻塞 HTTP listen 或在 `EADDRINUSE` 退出前误抢租约。
+   - 常规恢复通过 `Promise.all([earlyPass, input.capabilityBootstrap, waitForWindowReady(windowReady)])` 等待早通道 settle；早通道抛错时记 `warn` 日志并带出原因，不阻塞常规恢复。
+   - 早通道认领数量 `count > 0` 时广播一次 `IPC_CHANNELS.SESSION_LIST_UPDATED`，并记一行 `Durable parked runs claimed early`（含 `count` 与 `durationMs`）。
+   - `env_blocked`、`quota_wait`、`guard_halt`、`budget_exhausted` 与崩溃 run 留在常规恢复通道。
+
+## 跨区改动说明（为什么改了 `src/web` 与 `src/host/app`）
+
+本单主责域在 `src/host/runtime`，同时必须改动以下两处边界文件：
+
+- **`src/host/app/initializeDurableRun.ts`**：`assembleDurableRun(...)` 是运行时内核配置与 `DurableRecoveryRuntime` 装配的唯一应用层入口；早通道必须在 `assemble` 完成、`recover` 尚未触发的窗口内复用同一个 `RunRegistry` 与 `DurableRunKernel`，因此需在 assembly 返回对象上暴露 `claimEarlyParked(now?)` 委托给 `reclaimUserStopParkedRuns`。
+  - 回归覆盖：`tests/unit/host/runtime/durableParkedStartupReclaim.test.ts`（通过真实内存 SQLite + `assembleDurableRun(...)` 测 `claimEarlyParked` 与 `recover`）、`tests/unit/host/app/durableRunReadService.test.ts`（16/16 通过，确认投影契约未变）。
+- **`src/web/durableRunStartup.ts` 与 `src/web/webServer.ts`**：`capabilityBootstrap`、`rendererWindowReady` 与 `registerHandlers()`（审批水合）都在 Web 宿主启动编排层。将 `rendererWindowReady` 门控逻辑从 `webServer.ts` 迁入 `durableRunStartup.ts` 的 `createDurableStartupGates` 并增加 `handlersReady` 与 `createEarlyParkedClaimCallbacks`，同时让 `webServer.ts` 有效行数从 `1000` 降到 `998`（满足 `<= 1000` 硬限制）。
+  - 回归覆盖：`tests/unit/web/durableRunStartup.test.ts`（8/8 通过，保留既有 4 条断言并新增 4 条早通道门控/串行/容错/广播测试）以及真实 `dist/web/webServer.cjs` + Playwright 持久化上下文实测。
+
+## 验收条件对照
+
+### 条款状态总览（区分 Passed / Failed / Unrun）
+
+- **Failed**: 无（0 项）。
+- **Passed（本云端沙箱实测通过）**：
+  - ① 自动化与投影闭环（`durableParkedStartupReclaim.test.ts` + `durableRunKernel.test.ts` + `durableRunReadService.test.ts`）
+  - ② Headless 真实 `webServer.cjs` + 真实 `dist/renderer` + 持久化 Playwright（ZH / EN，350 条更早停靠积压 + 1 条目标 `user_stop`，不切会话首屏 3–4 ms 出现提示与继续、点一次触发 `manual_resume_requested`；见下方注明模型/驱动差异）
+  - ③ 慢远端 MCP（本地挂起 HTTP `/mcp` + `mcp.json`，真实 `webServer` 拨号 `mcpHits=1`、`Web capability bootstrap complete` 未完成时首屏 4 ms 出现 Continue）
+  - ④ 选择性与门控隔离（`durableRunStartup.test.ts` + `durableParkedStartupReclaim.test.ts`）
+  - ⑤ 成本测量（351 条停靠认领耗时 328–350 ms；`/api/health` 中位数及 350 积压重启增量均 `< 0.5 s`）
+  - ⑥ 反向变异（单次 100 页变异、早通道等待 `capabilityBootstrap` 变异、备份恢复复绿、双变异实机延迟 `14,392 ms` 对照）
+- **Unrun / Pending（待本机 Mac mini / 后续原生单验收，未伪造）**：
+  - 原生 macOS Dev 槽 ⌘Q 退出弹窗与托管浏览器步骤（归属原生后续单 `N-FIX-STOP-AND-QUIT-TASKS-KEEP-RUNNING-60S-FU1-REALRUN`，任务书 ① 已明确留给原生单）。
+  - 使用 Mac mini 本机 dogfood 模型（`~/.ship/grab/realrun-dev-model`）与 `~/work/fleet-console/mini/fixtures/realrun/会议纪要.md` 跑真实外部 LLM 生成 `执行手册.md` 与 `POST /api/quit-intent` 中断写文件（云端 Linux 容器无 Mac mini 本地路径与外部 LLM API Key）。
+  - `npm run gates:fast`：`NOT_RUN gates:fast / private-inputs / mini`（`resolveAnswerSideRoot(process.cwd())` 探针返回 `MISSING`）。
+  - PR CI（GitHub Actions `swarm-ci` / `typecheck` on final HEAD）：待推送后由 PR CI 执行。
+
+---
+
+### Clause `00cbdbd5688ff1ec` [①] (`device, storage`) & 验收项 ①
+
+> **原要求（逐字引用）**：
+> "按复现步骤操作，问题不再出现：1. Dev 包主槽（构建 9ba499d）让 Neo 用托管浏览器打开 example.com，再发起持续写 CSV 的长任务。2. 写入进行中按 ⌘Q，鼠标点原生「停止并退出」/「Stop and Quit」，等进程退净。3. 重开应用，自动回到原会话。实际：首屏只有「任务已停止」/「Task stopped」，输入框旁只有发送键，没有指定提示，也没有「继续」。此时库里该 run 已是 waiting + user_stop。时间线：中文新 webServer 10:47:19 启动，run 到 10:47:53.8 才被认领（attempt=2）；英文 10:53:04 健康检查已通过，10:53:37.0 才认领。英文 10:53:11 的控件读取仍只有 Task stopped，10:53:39 才读到 Continue。预期：重开回到原会话即显示「你停止了这次任务」/「You stopped this task」和可点的「继续」。排查线索：退出后库里的租约到期时间已等于退出时刻（中文 1798397229447，英文 1798397572795），所以不是旧租约没释放，而是重开后认领太晚。src/host/app/durableRunReadService.ts:207-256 在认领前（continuable=false）对 user_stop 不返回 durableResume，首屏因此没有提示和按钮。工人写的「须切走再选回才出现」未证实：英文按钮出现时刚过认领 2 秒，也可能是认领后自行刷新出来的。"
+>
+> "① ... Prove here with new `tests/unit/host/runtime/durableParkedStartupReclaim.test.ts`, on a real in-memory SQLite repository through `assembleDurableRun(...)` and its `recover(...)`: 250 older parked runs with mixed causes plus one newest `user_stop` run. After one `recover` call, without advancing any sweep timer, all are owned, the newest projects `mode: 'continue'` and `canContinue: true`, and no recovery handler ran for any of them. Add a case where `claimLease` keeps returning null for one run: the pass ends and the rest are claimed. State that the native dialog steps are left to the native follow-up."
+
+- **状态**：代码与 SQLite 集成证明 **PASSED**；原生 macOS ⌘Q 弹窗与 Dev 槽步骤 **UNRUN（留给原生后续单 `N-FIX-STOP-AND-QUIT-TASKS-KEEP-RUNNING-60S-FU1-REALRUN`）**。
+- **测试基线 / 命令**：`origin/main` `f2dd3462` + 本分支实现；`npx vitest run tests/unit/host/runtime/durableParkedStartupReclaim.test.ts tests/unit/host/runtime/durableRunKernel.test.ts tests/unit/host/app/durableRunReadService.test.ts`
+- **输入与存储读回（`storage`）**：
+  - 用例 1（[durableParkedStartupReclaim.test.ts](../../tests/unit/host/runtime/durableParkedStartupReclaim.test.ts#L112-L195)）：内存 SQLite `DurableRunRepository` 写入 250 条更早停靠 run（混合 `user_stop` / `guard_halt` / `budget_exhausted` / `quota_wait` / `env_blocked` / 预算耗尽 `crash_or_quit`）+ 1 条最新 `run-newest-user-stop`（`session-newest-user-stop`，`updated_at=95000`）。单次 `assembly.recover(...)`（不拨动任何 sweeper 定时器）后：全部 251 条 `registry.hasDurableOwner(runId) === true`，库读回 `status='waiting'`、`attempt=2`；`readService.readSessionReplay('session-newest-user-stop', ...)` 投影为 `{ status: 'interrupted', durableResume: { runId: 'run-newest-user-stop', mode: 'continue', interruptCause: 'user_stop', canContinue: true } }`；7 个 recovery handler spy 调用次数均为 `0`。
+  - 用例 2（[durableParkedStartupReclaim.test.ts](../../tests/unit/host/runtime/durableParkedStartupReclaim.test.ts#L197-L256)）：125 条停靠 run（跨多页）且 `repository.claimLease` 对最老行 `run-null-claim-000` 恒返回 `null`；单次 `recover` 正常结束，`run-null-claim-000` 保持 `attempt=1`、未被认领且只尝试 1 次，其余 124 条全部 `attempt=2` 且被本进程持有，handler spy 均未调用。
+- **实测结果**：`durableParkedStartupReclaim.test.ts` 3/3 passed，`durableRunKernel.test.ts` 33/33 passed，`durableRunReadService.test.ts` 16/16 passed。
+- **关于“无需切走再选回”**：在双变异实机对照中（见 `## 反向变异`），未切会话、14.4s 后 sweeper 认领并广播 `SESSION_LIST_UPDATED` 后 `Continue` 自动出现在原页面，证实原缺陷只是认领过晚，并非必须切换会话。
+
+---
+
+### Clause `4a418c6455e07b39` [②] (`measure`) & 验收项 ②
+
+> **原要求（逐字引用）**：
+> "Expected gain: N-FIX-STOP-AND-QUIT-TASKS-KEEP-RUNNING-60S-FU1-REALRUN 能重新验收通过"
+>
+> "② Expected gain: N-FIX-STOP-AND-QUIT-TASKS-KEEP-RUNNING-60S-FU1-REALRUN can be accepted again: a user who reopens Neo sees the notice and Continue on the first screen and one press resumes the work — proven by this end-to-end real run with the current dogfood model (`~/.ship/grab/realrun-dev-model`), screenshots and raw output pasted. Once with `--lang zh`, once with `--lang en`, separate `--out` directories, UI language checked on screen first: a. `npm run build:renderer`, start the driver, `cp ~/work/fleet-console/mini/fixtures/realrun/会议纪要.md "$workspace/"` ... b. Send ZH/EN prompt ... c. While the run is active, POST `{"mode":"stop"}` to `/api/quit-intent` ..., then stop ... d. While stopped, add 350 older parked `user_stop` runs under other session IDs ... e. `restart`, reopen the page in the same context, do not switch sessions. Notice and Continue must be visible within 3 s of the session's user message appearing. Screenshot, then press Continue once and show new `tool_execution_events` rows or new assistant text for the same run ID. Path proof: the early-pass log line, the `durable_run_attempts` row of attempt 2 with `started_at`, and no `[durable-sweeper] reclaimed runId=` line for this run."
+
+- **状态**：
+  - **Headless 真实 `webServer.cjs` + 真实 `dist/renderer` + 持久化 Playwright（ZH & EN，350 条积压）**：**PASSED**（见 `## 真实运行` 原始 JSON、日志与数据库读回）。
+  - **Mac mini 驱动 + dogfood 外部 LLM 模型（生成真实 `执行手册.md` 与 `tool_execution_events`）**：**UNRUN（待 Mac mini 复验）**——云端容器无 `~/work/fleet-console/mini/...` 与 `~/.ship/grab/realrun-dev-model` / 外部 LLM 密钥；在云端实测中点击 `继续`/`Continue` 一次已验证同一 `run_id` 从 `waiting` 转 `running` 并写入 `attempt=2` 的 `manual_resume_requested` 事件（无外部 API Key 故模型调用无法产出真实助手文本/写文件事件）。
+- **前后对照度量（`measure`，350 条更早停靠 + 1 条目标 `user_stop`，同窗口、同分母：用户消息可见到 `Continue`/`继续` 可见）**：
+  - **修复前（双变异基线 `mutated-en-350`）**：`continueAfterUserMsgMs = 14,392 ms`（`14.4 s`，目标 run 由 `[durable-sweeper] reclaimed runId=target-run-en-1798517296955` 在第 2 轮 sweep 认领）。
+  - **修复后（`after-zh-350` / `after-en-350`）**：`continueAfterUserMsgMs = 4 ms`（ZH）/ `3 ms`（EN）（`< 3,000 ms` 目标，缩短 `> 99.9%`），`sweeperLinesForTarget = []`。
+
+---
+
+### 验收项 ③（Slow remote MCP）
+
+> **原要求（逐字引用）**：
+> "③ Slow remote MCP: repeat ② (one language, no backlog) with an `mcp.json` placed in the isolated data directory before `restart`, holding `{"mcpServers":{"slow":{"url":"http://127.0.0.1:<port>/mcp"}}}`, where a small local server accepts connections and never answers. Continue is visible within the same 3 s, without switching sessions. Path proof: the attempt 2 `started_at` is earlier than the `Web capability bootstrap complete` log line."
+
+- **状态**：**PASSED**（在真实 `dist/web/webServer.cjs` 关闭 `CODE_AGENT_E2E` 跳过开关、真实加载 `<dataDir>/mcp.json` 拨号本地挂起 HTTP `/mcp` 的条件下实测通过）。
+- **实测证据（Run ID: `target-run-en-1798517116697`）**：
+  - 本地挂起服务器收到连接请求：`mcpHits = 1`；
+  - `continueAfterUserMsgMs = 4 ms`（`< 3,000 ms`，未切会话，屏幕可见 `"You stopped this task · press Continue to pick it up"` 与 `"Continue"`）；
+  - 早通道日志：`2026-12-29T04:05:18.679Z INFO [WebServer] Durable parked runs claimed early { count: 1, durationMs: 4 }`；
+  - `durable_run_attempts` attempt 2：`started_at = 1798517118675`（`2026-12-29T04:05:18.675Z`）；
+  - `bootstrapCompleteAtContinue = false`，`bootstrapCompleteLines = []`（在 `Continue` 已可见并结束采样时，`Web capability bootstrap complete` 仍被慢远端 MCP 阻塞而未完成，严格晚于 attempt 2 的 `started_at`）。
+
+---
+
+### 验收项 ④（选择性与隔离，不误启动）
+
+> **原要求（逐字引用）**：
+> "④ Nothing else starts early or by itself, tested in `tests/unit/web/durableRunStartup.test.ts` and the new test file: while the capability bootstrap is pending, a `user_stop` run is claimed but `env_blocked`, `quota_wait`, `guard_halt`, `budget_exhausted` and crashed runs are not; the early pass does not start before the handlers-registered signal; normal recovery waits for it and still runs when it fails; no run executes without a user action. Existing assertions in these areas stay unchanged."
+
+- **状态**：**PASSED**。
+- **验证点与位置**：
+  - [durableParkedStartupReclaim.test.ts](../../tests/unit/host/runtime/durableParkedStartupReclaim.test.ts#L258-L386)：在 `capabilityBootstrap` pending 时，释放 `handlersReady` 前 6 类 run 均未认领；释放 `handlersReady` 后仅 `run-early-user-stop` 被认领（带 owner / trace / `mode: 'continue'` / `canContinue: true`），`env_blocked` / `quota_wait` / `guard_halt` / `budget_exhausted` / `crashed` 均未被认领，且无任何 handler 执行；待 `capabilityBootstrap` resolve 后，常规恢复认领剩余 5 条、`run-early-user-stop` 保持 `attempt=2` 不重复认领、仅 `run-early-crashed` 进入 native recovery handler。
+  - [durableRunStartup.test.ts](../../tests/unit/web/durableRunStartup.test.ts#L102-L204)：既有 4 条断言原封不动；新增 4 条覆盖 `handlersReady` 门控、常规恢复等待早通道 settle、早通道抛错记 warn 且常规恢复继续执行、`count > 0` 才广播一次并记录 `Durable parked runs claimed early`。
+  - [durableRunKernel.test.ts](../../tests/unit/host/runtime/durableRunKernel.test.ts#L757-L851)：验证 `recoverOnStartup` 分页认领停靠行同时保留 `listRecoverable` 上限，且 `onlyUserStopParked: true` 跨页仅认领 `waiting + user_stop`。
+
+---
+
+### 验收项 ⑤（Cost：350 条认领耗时与 `/api/health` 延迟对比）
+
+> **原要求（逐字引用）**：
+> "⑤ Cost: log and report how long the startup pass takes for the 350 runs in ②, and the time from process start to the first healthy `/api/health`, before and after the change. The healthy time must not grow by more than 0.5 s."
+
+- **状态**：**PASSED**。
+- **测量窗口与分母**：同台 Linux 容器、`dist/web/webServer.cjs` 进程 `spawn` 到首次 `GET /api/health` 返回 HTTP 200 的耗时（25 ms 轮询间隔），以及日志中的 `Durable parked runs claimed early` `durationMs`（351 条 = 350 积压 + 1 目标）。
+- **前后实测数据**：
+
+| 指标 | 修复前（双变异基线） | 修复后 | 变化量 | 预算 |
+|---|---|---|---|---|
+| 0 条停靠 run 启动至 `/api/health`（3 次样本） | `[2468, 2577, 2720]` ms，中位 **2577 ms** | `[2828, 2756, 2770]` ms，中位 **2770 ms** | **+193 ms**（+0.19 s） | `<= +500 ms` |
+| 351 条停靠 run 重启至 `/api/health` | **1900 ms**（`mutated-en-350`） | **2065 ms**（EN）/ **2241 ms**（ZH） | **+165 ms / +341 ms** | `<= +500 ms` |
+| 早通道认领 351 条停靠 run 耗时（`durationMs`） | N/A（单页只认领 100 条用 91 ms，其余靠 2 轮 sweeper 花 14.4 s） | **328 ms**（EN）/ **350 ms**（ZH） | 一次认领全部 351 条 | 首屏 `< 3 s` |
+
+---
+
+### 验收项 ⑥（反向变异）
+
+见下文 `## 反向变异`。
+
+## 反向变异
+
+备份路径位于容器外部 scratch 目录（通过 `cp` 备份与恢复，**未使用** `git checkout -- <file>`），恢复后以 `diff -u` 确认逐字节一致并重跑回归转绿。
+
+### 变异 1：恢复单页 100 条上限（`src/host/runtime/durableRunKernel.ts` 在 `reclaimParkedRuns` 首轮末尾加入 `break;`）
+
+命令：`npx vitest run tests/unit/host/runtime/durableParkedStartupReclaim.test.ts tests/unit/host/runtime/durableRunKernel.test.ts`
+
+原始标红输出（节选）：
+```text
+ ❯ tests/unit/host/runtime/durableParkedStartupReclaim.test.ts (3 tests | 2 failed) 522ms
+   × claims 250 older mixed-cause parked runs plus the newest user_stop run in one recover pass without executing any handler 250ms
+   × ends cleanly and claims the remaining parked runs when claimLease keeps returning null for one run 143ms
+
+ FAIL  tests/unit/host/runtime/durableParkedStartupReclaim.test.ts > durable parked startup reclaim > claims 250 older mixed-cause parked runs plus the newest user_stop run in one recover pass without executing any handler
+AssertionError: expected false to be true // Object.is equality
+ ❯ tests/unit/host/runtime/durableParkedStartupReclaim.test.ts:175:47
+
+ FAIL  tests/unit/host/runtime/durableParkedStartupReclaim.test.ts > durable parked startup reclaim > ends cleanly and claims the remaining parked runs when claimLease keeps returning null for one run
+AssertionError: expected false to be true // Object.is equality
+ ❯ tests/unit/host/runtime/durableParkedStartupReclaim.test.ts:249:47
+
+ FAIL  tests/unit/host/runtime/durableRunKernel.test.ts > DurableRunKernel > pages through all parked runs using limit as page size while keeping the listRecoverable cap
+AssertionError: expected [ 'run-paged-parked-0', …(1) ] to deeply equal [ 'run-paged-parked-0', …(4) ]
+ ❯ tests/unit/host/runtime/durableRunKernel.test.ts:803:60
+
+ FAIL  tests/unit/host/runtime/durableRunKernel.test.ts > DurableRunKernel > reclaims only waiting user_stop runs across pages when onlyUserStopParked is set
+AssertionError: expected [ 'run-filter-0', 'run-filter-1' ] to deeply equal [ Array(3) ]
+ ❯ tests/unit/host/runtime/durableRunKernel.test.ts:842:54
+
+ Test Files  2 failed (2)
+      Tests  4 failed | 32 passed (36)
+```
+
+从备份 `cp` 恢复后重跑结果：
+```text
+ ✓ tests/unit/host/runtime/durableRunKernel.test.ts (33 tests) 1257ms
+ ✓ tests/unit/host/runtime/durableParkedStartupReclaim.test.ts (3 tests) 595ms
+ Test Files  2 passed (2)
+      Tests  36 passed (36)
+```
+
+### 变异 2：让早通道等待 `capabilityBootstrap`（`src/web/durableRunStartup.ts` 改为 `Promise.all([handlersReady, input.capabilityBootstrap])`）
+
+命令：`npx vitest run tests/unit/web/durableRunStartup.test.ts tests/unit/host/runtime/durableParkedStartupReclaim.test.ts`
+
+原始标红输出（节选）：
+```text
+ ❯ tests/unit/web/durableRunStartup.test.ts (8 tests | 1 failed) 1272ms
+   × waits for handlersReady before early claim and runs it without waiting for capabilityBootstrap or windowReady 1004ms
+ ❯ tests/unit/host/runtime/durableParkedStartupReclaim.test.ts (3 tests | 1 failed) 1458ms
+   × claims only user_stop runs early while capability bootstrap is pending and leaves other causes for normal recovery 1014ms
+
+ FAIL  tests/unit/web/durableRunStartup.test.ts > startDurableRunStartup > waits for handlersReady before early claim and runs it without waiting for capabilityBootstrap or windowReady
+AssertionError: expected "vi.fn()" to be called with arguments: [ { count: 2, durationMs: 7 } ]
+Number of calls: 0
+ ❯ tests/unit/web/durableRunStartup.test.ts:132:57
+
+ FAIL  tests/unit/host/runtime/durableParkedStartupReclaim.test.ts > durable parked startup reclaim > claims only user_stop runs early while capability bootstrap is pending and leaves other causes for normal recovery
+AssertionError: expected "vi.fn()" to be called with arguments: [ …(2) ]
+Number of calls: 0
+ ❯ tests/unit/host/runtime/durableParkedStartupReclaim.test.ts:351:48
+
+ Test Files  2 failed (2)
+      Tests  2 failed | 9 passed (11)
+```
+
+从备份 `cp` 恢复后重跑结果：
+```text
+ ✓ tests/unit/web/durableRunStartup.test.ts (8 tests) 317ms
+ ✓ tests/unit/host/runtime/durableParkedStartupReclaim.test.ts (3 tests) 579ms
+ Test Files  2 passed (2)
+      Tests  11 passed (11)
+```
+
+### 双变异同时生效时的实机 ② step e 对照
+
+同时启用变异 1 + 变异 2，重新 `npm run build:web` 后对 350 积压 + 1 目标 `user_stop`（EN）重启并重开持久化 Playwright 上下文（不切会话）：
+- `earlyLogLines`: `2026-12-29T04:08:19.083Z INFO [WebServer] Durable parked runs claimed early { count: 100, durationMs: 91 }`（晚于 `2026-12-29T04:08:18.992Z INFO [WebServer] Web capability bootstrap complete`，且只认领 100 条）
+- `sweeperLinesForTarget`: `2026-12-29T04:08:34.258Z INFO [DurableRecoveryRuntime] [durable-sweeper] reclaimed runId=target-run-en-1798517296955`
+- `continueAfterUserMsgMs`: **`14,392 ms`**（约 **14.4 秒**后才出现 Continue，对比修复后 **3 ms**）。
+- 两文件随后均从备份 `cp` 恢复、`diff -u` 为空，并重新 `npm run build:web` 及全套复绿。
+
+## 真实运行
+
+- **说明**：在 Linux 云端容器中无 Mac mini 的 `~/.ship/grab/realrun-dev-model` 与外部 LLM API Key，故使用仓库真实构建产物 `dist/web/webServer.cjs` + `dist/renderer` + 真实 SQLite (`DurableRunKernel` / `DurableRunRepository` / `SessionRepository`) + Headless Playwright Chromium 持久化上下文完成 ②（ZH/EN，350 积压）与 ③（挂起远端 MCP）路径实跑；完整外部 LLM 写文件 + 审批卡片真跑留待 Mac mini 环境复验。
+- **构建与执行命令**：
+  - `npm run build:web && npm run build:renderer`
+  - 外部脚本（位于容器 scratch 目录，不进仓库）启动隔离 `CODE_AGENT_DATA_DIR` 的真实 `dist/web/webServer.cjs` 与 Playwright `launchPersistentContext`
+- **原始输出摘录（修复后 `after` 轮）**：
+  - **ZH 350 积压（`target-run-zh-1798517090660`）**：
+    - `htmlLang`: `zh-CN`；`totalParkedBeforeRestart`: `351`；`restartHealthMs`: `2241 ms`
+    - `userMsgAfterNavMs`: `1211 ms`；`continueAfterUserMsgMs`: **`4 ms`**（未切会话）
+    - 首屏可见文案：`你停止了这次任务 · 点「继续」可接着做`，按钮：`继续`
+    - 路径证明日志：`2026-12-29T04:04:52.890Z INFO [WebServer] Durable parked runs claimed early { count: 351, durationMs: 350 }`
+    - `Web capability bootstrap complete`：`2026-12-29T04:04:53.109Z`
+    - `durable_run_attempts` attempt 2：`{"run_id":"target-run-zh-1798517090660","attempt":2,"status":"active","recovery_reason":"lease_expired","started_at":1798517092540,"ended_at":null}`
+    - `[durable-sweeper] reclaimed runId=`：无（`[]`）
+    - 点击一次「继续」后 `durable_runs.status`: `running`，`durable_run_events` 新增 `{"seq":2,"attempt":2,"event_type":"manual_resume_requested","recorded_at":1798517094361}`
+  - **EN 350 积压（`target-run-en-1798517102975`）**：
+    - `htmlLang`: `en`；`totalParkedBeforeRestart`: `351`；`restartHealthMs`: `2065 ms`
+    - `userMsgAfterNavMs`: `1174 ms`；`continueAfterUserMsgMs`: **`3 ms`**（未切会话）
+    - 首屏可见文案：`You stopped this task · press Continue to pick it up`，按钮：`Continue`
+    - 路径证明日志：`2026-12-29T04:05:05.065Z INFO [WebServer] Durable parked runs claimed early { count: 351, durationMs: 328 }`
+    - `Web capability bootstrap complete`：`2026-12-29T04:05:05.322Z`
+    - `durable_run_attempts` attempt 2：`{"run_id":"target-run-en-1798517102975","attempt":2,"status":"active","recovery_reason":"lease_expired","started_at":1798517104737,"ended_at":null}`
+    - `[durable-sweeper] reclaimed runId=`：无（`[]`）
+    - 点击一次 `Continue` 后 `durable_runs.status`: `running`，`durable_run_events` 新增 `{"seq":2,"attempt":2,"event_type":"manual_resume_requested","recorded_at":1798517106459}`
+  - **慢远端 MCP（`target-run-en-1798517116697`，无积压，`mcp.json` 指向本地挂起 HTTP `/mcp`）**：
+    - `mcpHits`: `1`；`bootstrapCompleteAtContinue`: `false`；`bootstrapCompleteLines`: `[]`
+    - `restartHealthMs`: `1966 ms`；`continueAfterUserMsgMs`: **`4 ms`**（未切会话）
+    - 首屏可见文案：`You stopped this task · press Continue to pick it up`，按钮：`Continue`
+    - 路径证明日志：`2026-12-29T04:05:18.679Z INFO [WebServer] Durable parked runs claimed early { count: 1, durationMs: 4 }`
+    - `durable_run_attempts` attempt 2：`{"run_id":"target-run-en-1798517116697","attempt":2,"status":"active","recovery_reason":"lease_expired","started_at":1798517118675,"ended_at":null}`（严格早于被阻塞未完成的 `Web capability bootstrap complete`）
+    - `[durable-sweeper] reclaimed runId=`：无（`[]`）
+- **写文件审批卡片记录**：无（云端未连接外部 LLM，未触发实际文件写入审批卡片）。
+- **UI naming defects:** 无（核查 ZH/EN 3 张首屏截图：所有侧栏、提示条与按钮均使用自然中/英文文案，无裸命令、绝对路径、工具名或内部状态泄漏；EN 界面无中文泄漏）。
+
+## 本地检查汇总
+
+- `npm run typecheck`：PASS（exit 0，0 errors）
+- `npx eslint --no-config-lookup --config eslint.config.js <all 11 changed/added files>`：PASS（exit 0，0 errors，0 warnings）
+- 有效行数检查（`scripts/lib/eslint-ratchet-950.config.mjs`）：`src/web/webServer.ts` **998** 行（`<= 1000`），`src/host/runtime/runRegistry.ts` **987** 行（`<= 1000`），其余改动文件均 `< 950` 行
+- `node scripts/host-chinese-error-ratchet.mjs`：PASS（`中文 error 字面量 current=138 baseline=146`，`内联中文 current=0 baseline=0`）
+- `node scripts/attention-budget-ratchet.mjs`：PASS（`本地无守卫静态注入总量 current=86 baseline=86`，`实时语音条件路径 current=103 baseline=103`）
+- `npm run lint:knip-dependency-gate`：PASS（`依赖维度 0 处，档位 0 处错档`）
+- `npm run lint:shared-host-boundary`：PASS（`违规 0 处`）
+- `npm run lint:host-esm-cjs`：PASS（`裸 CJS 原语命中 0 处`）
+- `git diff --check`：PASS（无空白/冲突标记问题）
+- **本地单测结果（独立于 CI）**：
+  - 全量 `tests/unit/host/runtime` + `tests/unit/web/durableRunStartup.test.ts` + `tests/unit/host/app/durableRunReadService.test.ts`：**50/50 文件通过**（初始 49/50 + `npm rebuild node-pty` 后 `envResumeKill.test.ts` 26/26 通过，合计 **441 passed / 0 failed / 2 pre-existing skipped**）
+  - 备份恢复后终检 `npx vitest run tests/unit/host/runtime/durableParkedStartupReclaim.test.ts tests/unit/host/runtime/durableRunKernel.test.ts tests/unit/web/durableRunStartup.test.ts tests/unit/host/app/durableRunReadService.test.ts`：**4/4 文件通过（60 passed / 0 failed / 0 skipped）**
+- **私有输入探测与 `gates:fast`**：
+  - 探针命令：`node --input-type=module -e "import {resolveAnswerSideRoot} from './src/host/testing/answerSide.ts'; console.log(resolveAnswerSideRoot(process.cwd()) ? 'AVAILABLE' : 'MISSING')"`
+  - 探针输出：`MISSING`
+  - 结果：`NOT_RUN gates:fast / private-inputs / mini`（因私有输入缺失，按施工环境规则以 Draft PR 交付，待下游/本机对交付 HEAD 补跑全门）
+- **Pending CI**：PR CI（`.github/workflows/swarm-ci.yml` 及终版 HEAD typecheck / 专项工作流）尚未运行，待推送分支后触发。
+
+## Acceptance self-check
+
+- [x] ①（代码与真实 SQLite 集成）：`durableParkedStartupReclaim.test.ts` 覆盖 250 混合停靠 + 1 最新 `user_stop` 单次 `recover` 全认领、最新投影 `mode: 'continue'` & `canContinue: true`、0 recovery handler 执行，以及 `claimLease` 恒返回 `null` 不死循环且认领其余 run。
+- [ ] ①（原生 macOS ⌘Q 弹窗与 Dev 槽）：未在本 Linux 云端容器运行，留给原生后续单 `N-FIX-STOP-AND-QUIT-TASKS-KEEP-RUNNING-60S-FU1-REALRUN`。
+- [x] ②（Headless 真实 `webServer` + 持久化 Playwright，ZH/EN 350 积压）：首屏 3–4 ms 出现提示与继续、早通道日志与 attempt 2 `started_at` 命中、无 sweeper 认领、点击继续一次触发 `manual_resume_requested`。
+- [ ] ②（Mac mini dogfood 真实外部 LLM 写 `执行手册.md` 与审批卡片）：未在云端运行（缺 `~/work/fleet-console/mini/...` 与外部模型密钥），待 Mac mini 复验。
+- [x] ③（Slow remote MCP）：本地挂起 `/mcp` + `mcp.json` 下 `mcpHits=1`、`Continue` 4 ms 出现、`attempt 2 started_at` 严格早于未完成的 `Web capability bootstrap complete`。
+- [x] ④（选择性与门控隔离）：`durableRunStartup.test.ts` 与 `durableParkedStartupReclaim.test.ts` 全部通过，既有断言未削弱。
+- [x] ⑤（Cost）：351 条早通道耗时 328–350 ms；`/api/health` 0-run 与 351-run 增量分别为 +193 ms 与 +165–341 ms，均 `< 0.5 s`。
+- [x] ⑥（反向变异）：两项单变异分别打红、备份恢复复绿，双变异实机延迟 `14,392 ms`（对比修复后 `3–4 ms`）。
+- [ ] `gates:fast`：`NOT_RUN gates:fast / private-inputs / mini`（probe `MISSING`）。
+
+## 任务书缺什么、我假设了什么
+
+1. **云端沙箱与 Mac mini 本机路径/资源差异**：任务书引用了 Mac mini 本机路径（`~/work/fleet-console/mini/fixtures/realrun/会议纪要.md`、`~/.ship/grab/realrun-dev-model`、`~/work/fleet-console/mini/bin/mq-focus.py`）和私有输入挂载；云端 Linux 容器中均不存在。我用等价的 `npx vitest run` 与容器内真实构建 `dist/web/webServer.cjs` + `dist/renderer` + 持久化 Playwright 验证了核心启动/恢复/UI 路径，并将缺失项如实标记为 `UNRUN` / `NOT_RUN` 与 Draft PR，不伪造数据。
+2. **早通道释放时机决策**：任务书要求早通道在 `registerHandlers()` 返回之后启动且“不阻塞 HTTP server 监听”。在 `src/web/webServer.ts` 中，`startServer()` 在 `registerHandlers()` 返回后仅隔数毫秒执行 `activateStagedRendererBundle`、`createApp` 和 `server.listen`。若在 `registerHandlers()` 返回行直接同步 resolve promise，351 条同步 SQLite 事务会在首个 `await` 微任务队列中阻塞 `server.listen()`，且端口冲突（`EADDRINUSE`）退出前还会误抢租约。因此我将 `setImmediate(() => durableStartupGates.markHandlersReady())` 放在 `server.listen` 回调内（`registerHandlers()` 已返回、`hydrateApprovalGatesAtBoot` 已执行、端口已成功监听之后），既满足顺序约束又完全不阻塞 HTTP 监听。
+3. **无测试专用导出**：`reclaimUserStopParkedRuns`、`createDurableStartupGates`、`createEarlyParkedClaimCallbacks` 均由生产代码（`initializeDurableRun.ts`、`webServer.ts`）直接消费，并经 `lint:knip-dependency-gate` 验证 0 死导出。
+4. **`node-pty` Linux 原生模块**：容器预装的 `node-pty` 仅含 macOS/Windows prebuild，导致 `tests/unit/host/runtime/envResumeKill.test.ts` 首跑缺 `pty.node`；在容器内执行 `npm rebuild node-pty`（仅编本地 `node_modules`，无仓库 diff）后该文件 26/26 全绿。
+
+证据档位：static-contract + hermetic-protocol + fault-injection + real-runtime（headless webServer + Playwright，Mac mini 原生弹窗与外部 dogfood LLM 实跑待补）
