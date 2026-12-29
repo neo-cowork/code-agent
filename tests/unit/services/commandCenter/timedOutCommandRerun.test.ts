@@ -49,6 +49,7 @@ const projected = vi.fn();
 const wakeLog = vi.fn();
 const sendMessage = vi.fn();
 const wakeFailure = vi.fn();
+const wakeTimers = new Set<ReturnType<typeof setTimeout>>();
 let manager: Manager;
 let center: SessionCommandCenter;
 let dataDir: string;
@@ -136,7 +137,12 @@ describe('delegated shell time limit', () => {
         loadSession: async () => null,
         hasQueuedUserInput: () => false, isVoiceSession: () => false,
         recordWakeFailureNote: wakeFailure, recordWakeDeferredNote: wakeFailure,
-        setTimeout, clearTimeout: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
+        setTimeout: (callback, delay) => {
+          const timer = setTimeout(callback, delay);
+          wakeTimers.add(timer);
+          return timer;
+        },
+        clearTimeout: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
         logger: { info: wakeLog, warn: vi.fn() },
       }),
     });
@@ -145,6 +151,10 @@ describe('delegated shell time limit', () => {
   });
   afterEach(async () => {
     center.dispose();
+    // A deferred owner check from another session must not wake the next test.
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    for (const timer of wakeTimers) clearTimeout(timer);
+    wakeTimers.clear();
     for (const shell of shells.splice(0)) {
       const state = getBackgroundTask(shell);
       if (state?.status === 'running') await killBackgroundTask(shell);
