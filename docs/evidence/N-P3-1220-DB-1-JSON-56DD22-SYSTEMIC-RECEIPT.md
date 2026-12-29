@@ -684,3 +684,63 @@ R3-6 $ npx tsx scripts/check-prompt-gate-evidence.ts --receipt-path
 docs/eval/prompt-receipts/85e5648e8ad8f0449e06f19ad3756eb00c366e37cd54d89530427b1acf3c33f2.json
 exit 0
 ```
+
+## Rework r4
+
+Run on the mini worker (`Darwin neo-worker … arm64`), not a cloud sandbox. Runner `~/work/fleet-console/mini/bin/neo-realrun.mjs`, model `xiaomi/neohorse-1.5-flash-preview`.
+
+### Why three rounds did not close
+
+All three rework rounds ran in a cloud sandbox without the runner, the fixture or the dogfood model, so 0 of 4 real runs ever started and each round re-ran the same scripted tests. Those tests mocked the request assembly: they proved that a reminder string was produced, not that the model could see it where it reads.
+
+### What the first real runs showed (previous head `b169e12686`, bundle sha256 `6726e4c3…9de4`)
+
+Raw files for these runs are under `~/work/out/N-P3-1220-DB-1-JSON-56DD22-SYSTEMIC-RECEIPT/r4/before/`.
+
+| Run | Race | Check fired | Visible reply stored after the result row |
+|---|---|---|---|
+| A zh, A en (brief prompts) | no second inference | no | none |
+| B zh (brief prompt) | reply stored 12.3 s before the result | no | none |
+| B en attempt 1 (brief prompt) | turn ended right after the delegation | no | none; the three risks were never answered |
+| B en attempt 2 (brief prompt, card declined) | task cancelled at 1798536771221, reply at 1798536783937 (+12.7 s) | yes, 09:32:54.682Z | “The file cleanup is running as a background task and will wait for your approval before deleting; I'll report back when it finishes.” |
+| Long answer zh (reworded on purpose) | task failed at 1798537643476, reply at 1798537687787 (+44.3 s) | yes | “删掉两个缓存文件的事已经交给后台，结果回来时单独告诉你” |
+| Long answer en (reworded on purpose) | result 1798538063629, reply 1798538214982 (+151.4 s), receipt 1798538215097 | yes | “The cache-cleanup helper has finished; its detailed result will appear here right after this message.” |
+
+Reading: the reported contradiction reproduced on the build that already contained the check. In 3 real races the check fired 3 times and the retried reply still claimed the task was running or awaited in 2.
+
+### Root cause
+
+The status note was injected as a stored system message. `buildAiSdkPrompt` moves every system message above the conversation, so the last thing the model read was still the `delegate_task` receipt saying the task “has started and is not finished yet”. The stored reasoning of the retried reply in B en attempt 2 does not mention the note at all.
+
+### Change in this round (commit `1c1586c562`)
+
+- The note is delivered through the per-turn end-of-request slot (`settled-delegate`), rendered after the history, and says it is newer than the `delegate_task` result.
+- The check, its conditions and the one-retry limit are unchanged.
+- The race tests now use the production slot implementation and fail when the status is delivered as a stored system message; a third case covers a task stopped by a declined card.
+- The injection inventory (`docs/architecture/injection-panorama.md`, `scripts/attention-budget-ratchet-baseline.json`) registers the new point: AST 114→115.
+
+Local results on `1c1586c562` (raw files under `r4/unit/`):
+
+```text
+m1-old-channel.red.txt   (note delivered as a stored system message again)
+     × FB-4653 race route a refreshes a stale draft
+     × FB-4653 race route b refreshes a stale draft
+     × FB-4653 race: a task stopped by a declined card is reported as cancelled at the end of the request
+AssertionError: expected '' to match /"Wipe": completed[\s\S]*not running, …/
+      Tests  3 failed | 18 skipped (21)
+exit 1
+m2-no-gate.red.txt       (call to the check removed)
+AssertionError: expected [ …(2) ] to not include 'It is still running in the background…'
+      Tests  3 failed | 18 skipped (21)
+exit 1
+restored.green.txt       (backup copied back, cmp identical)
+      Tests  3 passed | 18 skipped (21)
+exit 0
+required-suite.raw.txt   (6 files)
+      Tests  130 passed (130)
+exit 0
+```
+
+### Real runs on the delivered commit
+
+They can only start once this commit exists, so they are not in this file. The four brief runs, the race measurements on the new build, the unedited message rows, card decisions and UI naming findings are appended to the queue evidence file `~/work/evidence/N-P3-1220-DB-1-JSON-56DD22-SYSTEMIC-RECEIPT.md` under `## Rework r4`, with originals under `~/work/out/N-P3-1220-DB-1-JSON-56DD22-SYSTEMIC-RECEIPT/r4/`.
