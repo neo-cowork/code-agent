@@ -54,6 +54,92 @@ export const DECLINED_COMMAND_RECEIPT = {
   en: 'You declined this command. It did not run, so no file was created by this step.',
 } as const;
 
+/** Short enough for the reason on a task card. */
+export const DECLINED_FILE_REASON = {
+  zh: (kind: 'write' | 'edit', files: readonly string[]) => (
+    `你拒绝了${kind === 'edit' ? '修改' : '写入'}文件${files.map((file) => `「${file}」`).join('、')}`
+  ),
+  en: (kind: 'write' | 'edit', files: readonly string[]) => (
+    `You declined the request to ${kind} ${files.map((file) => `“${file}”`).join(', ')}`
+  ),
+} as const;
+
+/** Names the file step the user declined. One line, and only about that step: other steps may have run. */
+export const DECLINED_FILE_RECEIPT = {
+  zh: (kind: 'write' | 'edit', files: readonly string[]) => (
+    `${DECLINED_FILE_REASON.zh(kind, files)}。这一步没有执行，因此没有${kind === 'edit' ? '修改' : '写入'}。`
+  ),
+  en: (kind: 'write' | 'edit', files: readonly string[]) => (
+    `${DECLINED_FILE_REASON.en(kind, files)}. That step did not run, so it ${kind === 'edit' ? 'changed' : 'wrote'} nothing.`
+  ),
+} as const;
+
+/** Other files the host skipped without asking the user, usually because one had just been declined. */
+export const SKIPPED_FILE_RECEIPT = {
+  zh: (files: readonly string[]) => `另外跳过了${files.map((file) => `「${file}」`).join('、')}。`,
+  en: (files: readonly string[]) => `${files.map((file) => `“${file}”`).join(', ')} ${files.length > 1 ? 'were' : 'was'} skipped too.`,
+} as const;
+
+const READ_NAMES_SHOWN = 3;
+
+/** Files the same task did read, so that a declined write never looks like a declined read. */
+export const READ_FILE_RECEIPT = {
+  zh: (files: readonly string[]) => `已读取${files.slice(0, READ_NAMES_SHOWN).map((file) => `「${file}」`).join('、')}${
+    files.length > READ_NAMES_SHOWN ? `等 ${files.length} 个文件` : ''}。`,
+  en: (files: readonly string[]) => `Files read: ${files.slice(0, READ_NAMES_SHOWN).map((file) => `“${file}”`).join(', ')}${
+    files.length > READ_NAMES_SHOWN ? ` and ${files.length - READ_NAMES_SHOWN} more` : ''}.`,
+} as const;
+
+type OtherStepKind = 'write' | 'edit' | 'read' | 'action';
+
+/** Other steps of the same task that failed or were declined: files by name, actions by their user-facing names. */
+export const OTHER_STEP_RECEIPT = {
+  zh: (outcome: 'failed' | 'declined', kind: OtherStepKind, names: readonly string[]) => {
+    const quoted = names.map((name) => `「${name}」`).join('、');
+    if (outcome === 'declined') return `你还拒绝了${kind === 'read' ? '读取' : ''}${quoted}。`;
+    return `${quoted}${{ write: '保存', edit: '修改', read: '读取', action: '' }[kind]}失败。`;
+  },
+  en: (outcome: 'failed' | 'declined', kind: OtherStepKind, names: readonly string[]) => {
+    const quoted = names.map((name) => `“${name}”`).join(', ');
+    if (outcome === 'declined') return `You also declined ${kind === 'read' ? 'the request to read ' : ''}${quoted}.`;
+    return `${quoted} ${{ write: 'could not be saved', edit: 'could not be edited', read: 'could not be read', action: 'did not work' }[kind]}.`;
+  },
+} as const;
+
+/** The order in which the host line lists them. */
+export const OTHER_STEP_ORDER = [
+  ['failed', 'write'], ['failed', 'edit'], ['failed', 'read'], ['failed', 'action'], ['declined', 'read'], ['declined', 'action'],
+] as const;
+
+// The whole line has to be the host's: a helper can open its own wrap-up with the same words.
+const DECLINED_FILE_LINES = (['zh', 'en'] as const).map((locale) => {
+  const pattern = (sentence: string) => sentence.split('\n').map((part) => part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('.+?');
+  const write = pattern(DECLINED_FILE_RECEIPT[locale]('write', ['\n']));
+  const edit = pattern(DECLINED_FILE_RECEIPT[locale]('edit', ['\n']));
+  // Without the closing quote: a count can follow the names.
+  const read = pattern(READ_FILE_RECEIPT[locale](['\n']).replace(/[」”]/u, ''));
+  const skipped = `${pattern(SKIPPED_FILE_RECEIPT[locale](['\n']))}|${pattern(SKIPPED_FILE_RECEIPT[locale](['\n', '\n']))}`;
+  const others = OTHER_STEP_ORDER.map(([outcome, kind]) => `(?: ?${pattern(OTHER_STEP_RECEIPT[locale](outcome, kind, ['\n']))})?`).join('');
+  return new RegExp(`^(?:${write}(?: ?${edit})?|${edit})(?: ?(?:${skipped}))?${others}(?: ?${read})?$`, 'u');
+});
+
+/** True for the host's own line about a declined file step, false for a helper's wrap-up. */
+export function isDeclinedFileReceipt(line: string): boolean {
+  return DECLINED_FILE_LINES.some((pattern) => pattern.test(line));
+}
+
+/** Files that were saved in the same task. */
+export const SAVED_FILE_RECEIPT = {
+  zh: (files: readonly string[]) => `已保存${files.map((file) => `「${file}」`).join('、')}。`,
+  en: (files: readonly string[]) => `Saved ${files.map((file) => `“${file}”`).join(', ')}.`,
+} as const;
+
+/** Finished actions that leave no file, such as a calendar event, by their user-facing names. */
+export const OTHER_ACTION_RECEIPT = {
+  zh: (actions: readonly string[]) => `另外已完成${actions.map((action) => `「${action}」`).join('、')}。`,
+  en: (actions: readonly string[]) => `Also finished ${actions.map((action) => `“${action}”`).join(', ')}.`,
+} as const;
+
 export const SCREENSHOT_DELIVERY = {
   en: {
     saved: 'Your screenshot is saved in this conversation. Open it in the sidebar.',

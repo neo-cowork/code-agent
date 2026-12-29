@@ -1,0 +1,6 @@
+{
+  "files": {
+    "src/host/services/speech/speechTranscriptionService.ts": 8,
+    "src/host/services/speech/voiceInputCapability.ts": 1
+  }
+}

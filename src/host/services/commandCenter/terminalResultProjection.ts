@@ -21,6 +21,7 @@ import { resolveSessionTaskResultLocale } from './sessionTaskResultLocale';
 import {
   formatSessionTaskCancelledClosing, formatSessionTaskUserDenied, isSessionTaskUserDeniedDetail,
 } from '../../../shared/constants/sessionCommandCenter';
+import { isDeclinedFileReceipt } from '../../../shared/i18n/sessionTaskClosingCopy';
 import { toolUserLabel } from '../../../shared/utils/toolUserLabel';
 import { stripCardToolCallMarkup } from '../../../shared/modelMarkupStrip';
 
@@ -105,6 +106,14 @@ function formatDeclinedClosingLine(raw: string | undefined): string | undefined 
   return undefined;
 }
 
+/** The host's line about a declined file comes first and keeps the file names as they are. A wrap-up follows only when the receipts left something open. */
+function declinedClosing(conclusion: string | undefined): string | undefined {
+  const [first = '', ...rest] = conclusion?.split(/\r?\n/) ?? [];
+  if (!isDeclinedFileReceipt(first)) return formatDeclinedClosingLine(conclusion);
+  return [stripCardToolCallMarkup(first), formatDeclinedClosingLine(rest.join('\n'))].filter(Boolean)
+    .join(first.endsWith('。') ? '' : ' ');
+}
+
 /**
  * 正常终态的 [任务结果] 行。消息 id 由 taskId 派生：迟到的重试与正常写撞同一 id 时
  * addMessageToSession 走幂等分支（更新而非插入），不会写出第二行。
@@ -169,12 +178,12 @@ export async function projectTerminalResult(
     return;
   }
   // 取消（含用户拒绝审批）不唤醒模型（foregroundWake 对 cancelled 直接跳过），
-  // 由宿主写一句收尾，让对话正文与卡片的「已取消」一致；拒绝类优先沿用助手自己的收尾说明。
+  // 由宿主写一句收尾，让对话正文与卡片的「已取消」一致；拒绝类先说宿主回执里被拒的写入，再接助手自己的收尾说明。
   if (status === 'cancelled') {
     const locale = resolveLocale();
     const declined = isSessionTaskUserDeniedDetail(task.detail);
     const closing = declined
-      ? (formatDeclinedClosingLine(task.conclusion) ?? formatSessionTaskUserDenied(locale))
+      ? (declinedClosing(task.conclusion) ?? formatSessionTaskUserDenied(locale))
       : formatSessionTaskCancelledClosing(locale);
     await recordBackgroundTaskStopNote(
       task.sessionId,
