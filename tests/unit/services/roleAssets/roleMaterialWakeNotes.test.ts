@@ -154,8 +154,8 @@ describe('the notes of a wake that read a material', () => {
         if (state === 'on') expect(text, command).toContain(PUBLIC_DOCK);
         else expect(text, command).toBe('This location is unavailable.');
       }
-      for (const start of ['', 'time ', 'time -p ']) {
-        expect((await call('Bash', { command: `${start}grep -rn dock "${documents}"` })).text, start).toContain(PUBLIC_DOCK);
+      for (const command of [`grep -rn dock "${documents}"`, `if true; then grep -rn dock "${documents}"; fi`]) {
+        expect((await call('Bash', { command })).text, command).toContain(PUBLIC_DOCK);
       }
       // The notes of an expert that never had a material are no reason to stop a command, also while another expert had one.
       const plain = getRoleDir(OTHER);

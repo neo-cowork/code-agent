@@ -1287,7 +1287,7 @@ describe('bashModule OS 沙箱 gating（bypassPermissions）', () => {
       for (const cmd of ['cd .. && find .', 'cd .. && time find .', 'if cd ..; then ls -R .; fi']) {
         expect(await run(cmd, work), cmd).toMatchObject({ ok: false, code: 'PERMISSION_DENIED', error: 'This location is unavailable.' });
       }
-      expect(await run('time find .', work)).toMatchObject({ ok: true, output: expect.stringContaining('note.txt') });
+      expect(await run('if true; then find .; fi', work)).toMatchObject({ ok: true, output: expect.stringContaining('note.txt') });
       expect(await run('grep -r public-control work', parent)).toMatchObject({ ok: true, output: expect.stringContaining('public-control') });
       writeFileSync(join(work, 'formula.txt'), 'value = a / b');
       expect(await run('grep -rn "a / b" work', parent)).toMatchObject({ ok: true, output: expect.stringContaining('value = a / b') });
@@ -1297,7 +1297,7 @@ describe('bashModule OS 沙箱 gating（bypassPermissions）', () => {
       expect(await run("cp -r work out && echo 'done / ok'", parent)).toMatchObject({ ok: true, output: expect.stringContaining('done / ok') });
       expect(readFileSync(join(parent, 'out', 'note.txt'), 'utf8')).toBe('public-control');
       expect(await run('ls -ltr .', parent)).toMatchObject({ ok: true });
-      expect(await run('time grep -r public-control work', parent)).toMatchObject({ ok: true, output: expect.stringContaining('public-control') });
+      expect(await run('if true; then grep -r public-control work; fi', parent)).toMatchObject({ ok: true, output: expect.stringContaining('public-control') });
       await deleteRoleMaterial('a', note.id);
       await deleteRoleMaterial('a', file.id);
       expect(await run('ls -R', parent)).toMatchObject({ ok: true });

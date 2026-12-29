@@ -16,7 +16,7 @@ vi.mock('../../../src/host/services/infra/sessionManager', () => ({
 vi.mock('../../../src/host/task/TaskManager', () => ({
   getTaskManager: () => ({ emitAgentEventForSession: receipts.broadcast }),
 }));
-vi.mock('../../../src/host/services/roleAssets/roleFirstWake', () => ({ enqueueFirstWake: vi.fn() }));
+vi.mock('../../../src/host/services/roleAssets/roleFirstWake', () => ({ enqueueFirstWake: vi.fn(), getFirstWakeSnapshot: vi.fn(async () => null), skipFirstWake: vi.fn() }));
 vi.mock('../../../src/host/model/quickModel', () => ({
   quickTask: vi.fn(async () => ({ success: false, error: 'model unavailable' })),
 }));

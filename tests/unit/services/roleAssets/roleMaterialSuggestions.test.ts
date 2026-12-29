@@ -2,6 +2,7 @@
 // and no later wake may bring those words back. Suggestions that have nothing to do with a material stay.
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs/promises';
+import { syncBuiltinESMExports } from 'node:module';
 import path from 'node:path';
 import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -57,6 +58,7 @@ async function addAll(): Promise<string[]> {
 }
 
 type Suggestion = { title: string; prompt: string };
+const block = (suggestions: Suggestion[]) => `\`\`\`wake_proposals\n${JSON.stringify(suggestions)}\n\`\`\``;
 const wake = (suggestions: Suggestion[], options: { reads?: boolean; startedAt?: number; resuming?: boolean; meanwhile?: () => Promise<unknown>; after?: () => Promise<unknown> } = {}) =>
   withRoleWakeAutomation({
     sessionId: 'wake', roleId: role, trigger: 'cadence', title: 'Wake', resuming: options.resuming,
@@ -64,7 +66,7 @@ const wake = (suggestions: Suggestion[], options: { reads?: boolean; startedAt?:
   }, async () => {
     if (options.reads !== false) markMaterialRead();
     await options.meanwhile?.();
-    await storeWakeProposalsFromWake({ roleId: role, finalOutput: `\`\`\`wake_proposals\n${JSON.stringify(suggestions)}\n\`\`\`` });
+    await storeWakeProposalsFromWake({ roleId: role, finalOutput: block(suggestions) });
     await options.after?.();
     return { roleId: role, trigger: 'cadence', status: 'completed', decision: 'suggest', summary: '' } as RoleWakeResult;
   });
@@ -167,9 +169,24 @@ describe('the suggestions of a wake that read a material', () => {
     const [link] = await addAll();
     await wake([UNRELATED], { reads: false });
     await wake([REVEALING]);
-    await Promise.all([
-      app('wakeProposalsDismiss', { title: UNRELATED.title }), app('deleteMaterial', { id: link }), app('wakeProposalsDismiss', { title: REVEALING.title }),
-    ]);
+    // The click has read the whole file and is about to write it back when the material goes.
+    const { mkdir } = fs;
+    let proceed = () => {};
+    const waits = new Promise<void>((resolve) => { proceed = resolve; });
+    const reached = new Promise<void>((resolve) => {
+      vi.spyOn(fs, 'mkdir').mockImplementation(async (...args: Parameters<typeof mkdir>) => { resolve(); await waits; return mkdir(...args); });
+    });
+    syncBuiltinESMExports();
+    try {
+      const click = app('wakeProposalsDismiss', { title: UNRELATED.title });
+      await reached;
+      const deletion = app('deleteMaterial', { id: link });
+      setTimeout(proceed, 200);
+      expect(await Promise.all([click, deletion])).toMatchObject([{ success: true }, { success: true }]);
+    } finally {
+      vi.restoreAllMocks();
+      syncBuiltinESMExports();
+    }
     const state = JSON.parse(await fs.readFile(getRoleWakeProposalsPath(role), 'utf8')) as { proposals: unknown[]; dismissed: Array<{ title: string }> };
     expect(state.proposals).toEqual([]);
     expect(state.dismissed.map(({ title }) => title)).toEqual([UNRELATED.title]);
