@@ -451,6 +451,15 @@ describe('ConfirmationGate', () => {
       } finally { warn.mockRestore(); locale.mockRestore(); }
     });
 
+    it('uses localized action names for the generic approval preview', () => {
+      const locale = vi.spyOn(hostUiLocale, 'getHostUiLocale').mockReturnValue('en');
+      try {
+        expect(gate.buildPreview('custom_tool', {})?.summary).toBe('Action');
+        expect(gate.buildPreview('MemoryWrite', {})?.summary).toBe('Save to memory');
+        expect(gate.buildPreview('mcp__acme-crm__close_deal', {})?.summary).toBe('Acme Crm · External tool');
+      } finally { locale.mockRestore(); }
+    });
+
     it('shows three redacted lines for default tools and says how much is left out', () => {
       const preview = gate.buildPreview('custom_tool', {
         query: 'search term',
@@ -461,7 +470,7 @@ describe('ConfirmationGate', () => {
       });
       expect(preview).toBeDefined();
       expect(preview!.type).toBe('generic');
-      expect(preview!.summary).toBe('执行工具 custom_tool');
+      expect(preview!.summary).toBe('操作');
       expect(preview!.diff).toBeDefined();
       const lines = preview!.diff!.split('\n');
       expect(lines).toHaveLength(4);
