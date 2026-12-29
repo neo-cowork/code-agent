@@ -5,7 +5,9 @@ import Database from 'better-sqlite3';
 
 import { assembleDurableRun } from '../../../../src/host/app/initializeDurableRun';
 import { projectDurableRunToSessionPayload } from '../../../../src/host/app/durableRunReadService';
+import { reclaimUserStopParkedRuns } from '../../../../src/host/runtime/durableRecoveryRuntime';
 import { DurableRunKernel } from '../../../../src/host/runtime/durableRunKernel';
+import type { RunRehydrationPlan, RunStore } from '../../../../src/host/runtime/durableRunStores';
 import { RunRegistry } from '../../../../src/host/runtime/runRegistry';
 import { DurableRunRepository } from '../../../../src/host/services/core/repositories/DurableRunRepository';
 import {
@@ -87,13 +89,13 @@ async function seedParkedRun(
 }
 
 function createHandlerSpies() {
-  const native = vi.fn(async () => ({ status: 'recovered' as const, reason: 'native' }));
-  const agentTeam = vi.fn(async () => ({ status: 'recovered' as const, reason: 'agent_team' }));
-  const externalEngine = vi.fn(async () => ({ status: 'recovered' as const, reason: 'external_cli' }));
-  const dynamicWorkflow = vi.fn(async () => ({ status: 'recovered' as const, reason: 'dynamic_workflow' }));
-  const backgroundSubagent = vi.fn(async () => ({ status: 'recovered' as const, reason: 'subagent_single' }));
-  const loop = vi.fn(async () => ({ status: 'recovered' as const, reason: 'loop' }));
-  const mcpOperation = vi.fn(async () => ({ status: 'recovered' as const, reason: 'mcp' }));
+  const native = vi.fn(async (_plan: RunRehydrationPlan) => ({ status: 'recovered' as const, reason: 'native' }));
+  const agentTeam = vi.fn(async (_plan: RunRehydrationPlan) => ({ status: 'recovered' as const, reason: 'agent_team' }));
+  const externalEngine = vi.fn(async (_plan: RunRehydrationPlan) => ({ status: 'recovered' as const, reason: 'external_cli' }));
+  const dynamicWorkflow = vi.fn(async (_plan: RunRehydrationPlan) => ({ status: 'recovered' as const, reason: 'dynamic_workflow' }));
+  const backgroundSubagent = vi.fn(async (_plan: RunRehydrationPlan) => ({ status: 'recovered' as const, reason: 'subagent_single' }));
+  const loop = vi.fn(async (_plan: RunRehydrationPlan) => ({ status: 'recovered' as const, reason: 'loop' }));
+  const mcpOperation = vi.fn(async (_plan: RunRehydrationPlan) => ({ status: 'recovered' as const, reason: 'mcp' }));
   return {
     spies: { native, agentTeam, externalEngine, dynamicWorkflow, backgroundSubagent, loop, mcpOperation },
     overrides: {
@@ -391,5 +393,182 @@ describe('durable parked startup reclaim', () => {
     // Only the crashed run entered the native recovery handler; none of the parked runs executed.
     expect(spies.native).toHaveBeenCalledTimes(1);
     expect(spies.native.mock.calls[0]?.[0]?.envelope.runId).toBe('run-early-crashed');
+  });
+
+  it('covers all seven early-reclaim paths end to end across store, repository, kernel, registry, recovery runtime, assembly, and startup gates', async () => {
+    // 1) Store & Repository contract (durableRunStores.ts + DurableRunRepository.ts)
+    //    and direct recovery runtime path (durableRecoveryRuntime.ts + runRegistry.ts + durableRunKernel.ts)
+    const directFixture = createDbFixture();
+    const directSeedKernel = new DurableRunKernel({
+      stores: directFixture.repository,
+      ownerId: 'web-native-host',
+      processInstanceId: 'old-direct-process',
+      leaseDurationMs: 15_000,
+    });
+    const directUserStopIds: string[] = [];
+    for (let i = 0; i < 105; i += 1) {
+      const runId = `run-direct-user-stop-${String(i).padStart(3, '0')}`;
+      directUserStopIds.push(runId);
+      await seedParkedRun(directSeedKernel, {
+        runId,
+        sessionId: `session-direct-user-stop-${String(i).padStart(3, '0')}`,
+        cause: 'user_stop',
+        createdAt: 10_000 + i * 10,
+        parkedAt: 20_000 + i * 10,
+      });
+    }
+    await seedParkedRun(directSeedKernel, {
+      runId: 'run-direct-guard-halt',
+      sessionId: 'session-direct-guard-halt',
+      cause: 'guard_halt',
+      createdAt: 10_005,
+      parkedAt: 20_005,
+    });
+    await seedParkedRun(directSeedKernel, {
+      runId: 'run-direct-env-blocked',
+      sessionId: 'session-direct-env-blocked',
+      cause: 'env_blocked',
+      createdAt: 10_006,
+      parkedAt: 20_006,
+    });
+
+    const runStore: RunStore = directFixture.repository;
+    const filteredPage = await runStore.listParkedForReclaim?.(200_000, 50, { onlyUserStop: true });
+    expect(filteredPage).toHaveLength(50);
+    expect(filteredPage?.every((row) => row.status === 'waiting' && row.interruptCause === 'user_stop')).toBe(true);
+
+    const directRegistry = new RunRegistry();
+    shutdowns.push(async () => { directRegistry.clear(); });
+    directRegistry.configureDurableKernel(new DurableRunKernel({
+      stores: directFixture.repository,
+      ownerId: 'web-native-host',
+      processInstanceId: 'new-direct-process',
+      leaseDurationMs: 15_000,
+    }));
+
+    const directPlans: RunRehydrationPlan[] = await reclaimUserStopParkedRuns(directRegistry, 200_000);
+    expect(directPlans).toHaveLength(105);
+    expect(directPlans.map((plan) => plan.envelope.runId)).toEqual(directUserStopIds);
+    expect(directRegistry.hasDurableOwner(directUserStopIds[104])).toBe(true);
+    expect(directRegistry.getTraceContext(directUserStopIds[104])).toBeDefined();
+    expect(directRegistry.hasDurableOwner('run-direct-guard-halt')).toBe(false);
+    expect(directRegistry.hasDurableOwner('run-direct-env-blocked')).toBe(false);
+    expect((await directFixture.repository.get('run-direct-guard-halt'))?.attempt).toBe(1);
+    expect((await directFixture.repository.get('run-direct-env-blocked'))?.attempt).toBe(1);
+
+    // 2) Assembly & startup orchestration (initializeDurableRun.ts + durableRunStartup.ts)
+    const degradedRegistry = new RunRegistry();
+    shutdowns.push(async () => { degradedRegistry.clear(); });
+    const degradedAssembly = assembleDurableRun({
+      registry: degradedRegistry,
+      repository: null,
+      persistenceUnavailable: true,
+      ownerId: 'web-native-host',
+      processInstanceId: 'degraded-process',
+      env: { CODE_AGENT_DURABLE_RUN_MODE: 'durable_preferred' },
+      hasActionablePendingInput: () => false,
+    });
+    expect(await degradedAssembly.claimEarlyParked(200_000)).toEqual({ count: 0, durationMs: 0 });
+
+    const { repository } = createDbFixture();
+    const seedKernel = new DurableRunKernel({
+      stores: repository,
+      ownerId: 'web-native-host',
+      processInstanceId: 'old-startup-process',
+      leaseDurationMs: 15_000,
+    });
+    for (let i = 0; i < 105; i += 1) {
+      await seedParkedRun(seedKernel, {
+        runId: `run-chain-older-${String(i).padStart(3, '0')}`,
+        sessionId: `session-chain-older-${String(i).padStart(3, '0')}`,
+        cause: 'user_stop',
+        createdAt: 10_000 + i * 10,
+        parkedAt: 20_000 + i * 10,
+      });
+    }
+    await seedParkedRun(seedKernel, {
+      runId: 'run-chain-newest-user-stop',
+      sessionId: 'session-chain-newest-user-stop',
+      cause: 'user_stop',
+      createdAt: 90_000,
+      parkedAt: 95_000,
+    });
+    await seedParkedRun(seedKernel, {
+      runId: 'run-chain-quota-wait',
+      sessionId: 'session-chain-quota-wait',
+      cause: 'quota_wait',
+      createdAt: 10_001,
+      parkedAt: 20_001,
+    });
+
+    const registry = new RunRegistry();
+    shutdowns.push(async () => { registry.clear(); });
+    const gates = createDurableStartupGates({});
+    const { spies, overrides } = createHandlerSpies();
+    const logger = { info: vi.fn(), warn: vi.fn() };
+    const broadcast = vi.fn();
+    let releaseCapabilities!: () => void;
+    const capabilityBootstrap = new Promise<void>((resolve) => { releaseCapabilities = resolve; });
+    const onRecoveryComplete = vi.fn((runtime: Awaited<ReturnType<ReturnType<typeof assembleDurableRun>['recover']>>) => {
+      shutdowns.push(() => runtime.shutdown());
+    });
+    let assembled!: ReturnType<typeof assembleDurableRun>;
+
+    startDurableRunStartup({
+      capabilityBootstrap,
+      gates,
+      assemble: () => assembleDurableRun({
+        registry,
+        repository,
+        ownerId: 'web-native-host',
+        processInstanceId: 'new-startup-process',
+        leaseDurationMs: 15_000,
+        env: { CODE_AGENT_DURABLE_RUN_MODE: 'durable_preferred' },
+        hasActionablePendingInput: () => false,
+      }),
+      claimEarlyParked: (assembly) => assembly.claimEarlyParked(200_000),
+      ...createEarlyParkedClaimCallbacks(logger, broadcast),
+      onAssemblyReady: (assembly) => { assembled = assembly; },
+      onAssemblyError: vi.fn(),
+      recover: (assembly) => assembly.recover({
+        dataDir: '/tmp/durable-parked-all-seven-paths-test',
+        now: 201_000,
+        recoveryHandlerOverrides: overrides,
+      }),
+      onRecoveryComplete,
+      onRecoveryError: vi.fn(),
+    });
+
+    gates.markHandlersReady();
+    await vi.waitFor(() => expect(logger.info).toHaveBeenCalledWith(
+      'Durable parked runs claimed early',
+      expect.objectContaining({ count: 106, durationMs: expect.any(Number) }),
+    ));
+    expect(broadcast).toHaveBeenCalledTimes(1);
+    expect(registry.hasDurableOwner('run-chain-newest-user-stop')).toBe(true);
+    expect((await repository.get('run-chain-newest-user-stop'))?.attempt).toBe(2);
+    expect(registry.hasDurableOwner('run-chain-quota-wait')).toBe(false);
+    expect((await repository.get('run-chain-quota-wait'))?.attempt).toBe(1);
+    expect(onRecoveryComplete).not.toHaveBeenCalled();
+
+    const earlyView = await assembled.readService.readSessionReplay('session-chain-newest-user-stop', () => ({ status: 'idle' }));
+    expect(projectDurableRunToSessionPayload(earlyView)).toMatchObject({
+      status: 'interrupted',
+      durableResume: {
+        runId: 'run-chain-newest-user-stop',
+        mode: 'continue',
+        interruptCause: 'user_stop',
+        canContinue: true,
+      },
+    });
+
+    releaseCapabilities();
+    await vi.waitFor(() => expect(onRecoveryComplete).toHaveBeenCalledOnce());
+    expect(registry.hasDurableOwner('run-chain-quota-wait')).toBe(true);
+    expect((await repository.get('run-chain-quota-wait'))?.attempt).toBe(2);
+    expect((await repository.get('run-chain-newest-user-stop'))?.attempt).toBe(2);
+    for (const spy of Object.values(spies)) {
+      expect(spy).not.toHaveBeenCalled();
+    }
   });
 });

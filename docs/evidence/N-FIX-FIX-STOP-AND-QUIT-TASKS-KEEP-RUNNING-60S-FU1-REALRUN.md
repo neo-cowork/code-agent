@@ -210,6 +210,70 @@ Number of calls: 0
 - `continueAfterUserMsgMs`: **`14,392 ms`**（约 **14.4 秒**后才出现 Continue，对比修复后 **3 ms**）。
 - 两文件随后均从备份 `cp` 恢复、`diff -u` 为空，并重新 `npm run build:web` 及全套复绿。
 
+### 返修变异 A：`src/host/runtime/durableRecoveryRuntime.ts` 去掉 `{ onlyUserStopParked: true }`（`reclaimUserStopParkedRuns` 改为 `registry.recoverDurable(now)`）
+
+目的：验证新增 7 路径聚焦隔离单测（[durableParkedStartupReclaim.test.ts](../../tests/unit/host/runtime/durableParkedStartupReclaim.test.ts#L398-L573)）在早通道丢失 `user_stop` 过滤时稳定标红。
+
+命令：`npx vitest run tests/unit/host/runtime/durableParkedStartupReclaim.test.ts`
+
+原始标红输出（节选）：
+```text
+ ❯ tests/unit/host/runtime/durableParkedStartupReclaim.test.ts (4 tests | 2 failed) 2494ms
+   × claims only user_stop runs early while capability bootstrap is pending and leaves other causes for normal recovery 1023ms
+   × covers all seven early-reclaim paths end to end across store, repository, kernel, registry, recovery runtime, assembly, and startup gates 198ms
+
+ FAIL  tests/unit/host/runtime/durableParkedStartupReclaim.test.ts > durable parked startup reclaim > claims only user_stop runs early while capability bootstrap is pending and leaves other causes for normal recovery
+AssertionError: expected "vi.fn()" to be called with arguments: [ …(2) ]
+-     "count": 1,
++     "count": 6,
+ ❯ tests/unit/host/runtime/durableParkedStartupReclaim.test.ts:353:48
+
+ FAIL  tests/unit/host/runtime/durableParkedStartupReclaim.test.ts > durable parked startup reclaim > covers all seven early-reclaim paths end to end across store, repository, kernel, registry, recovery runtime, assembly, and startup gates
+AssertionError: expected [ …(107) ] to have a length of 105 but got 107
+- 105
++ 107
+ ❯ tests/unit/host/runtime/durableParkedStartupReclaim.test.ts:450:25
+
+ Test Files  1 failed (1)
+      Tests  2 failed | 2 passed (4)
+```
+
+从外部 scratch 备份 `cp` 恢复后 `diff -u` 为空（`RESTORE_A_DIFF=CLEAN`）。
+
+### 返修变异 B：`src/host/services/core/repositories/DurableRunRepository.ts` 屏蔽 `options?.onlyUserStop` 分支（改为 `if (false && options?.onlyUserStop)`）
+
+目的：验证新增 7 路径聚焦隔离单测直接覆盖 `RunStore` / `DurableRunRepository.listParkedForReclaim(..., { onlyUserStop: true })` 契约，在仅破坏仓库层 SQL 过滤（原有 3 条用例仍绿）时单独打红。
+
+命令：`npx vitest run tests/unit/host/runtime/durableParkedStartupReclaim.test.ts`
+
+原始标红输出（节选）：
+```text
+ ❯ tests/unit/host/runtime/durableParkedStartupReclaim.test.ts (4 tests | 1 failed) 790ms
+   ✓ claims 250 older mixed-cause parked runs plus the newest user_stop run in one recover pass without executing any handler 401ms
+   ✓ ends cleanly and claims the remaining parked runs when claimLease keeps returning null for one run 173ms
+   ✓ claims only user_stop runs early while capability bootstrap is pending and leaves other causes for normal recovery 128ms
+   × covers all seven early-reclaim paths end to end across store, repository, kernel, registry, recovery runtime, assembly, and startup gates 86ms
+
+ FAIL  tests/unit/host/runtime/durableParkedStartupReclaim.test.ts > durable parked startup reclaim > covers all seven early-reclaim paths end to end across store, repository, kernel, registry, recovery runtime, assembly, and startup gates
+AssertionError: expected false to be true // Object.is equality
+- true
++ false
+ ❯ tests/unit/host/runtime/durableParkedStartupReclaim.test.ts:438:106
+
+ Test Files  1 failed (1)
+      Tests  1 failed | 3 passed (4)
+```
+
+从外部 scratch 备份 `cp` 恢复后 `diff -u` 为空（`RESTORE_B_DIFF=CLEAN`），恢复后重跑 4 个目标测试文件全绿：
+```text
+ ✓ tests/unit/host/runtime/durableRunKernel.test.ts (33 tests) 2109ms
+ ✓ tests/unit/web/durableRunStartup.test.ts (8 tests) 350ms
+ ✓ tests/unit/host/app/durableRunReadService.test.ts (16 tests) 21ms
+ ✓ tests/unit/host/runtime/durableParkedStartupReclaim.test.ts (4 tests) 1695ms
+ Test Files  4 passed (4)
+      Tests  61 passed (61)
+```
+
 ## 真实运行
 
 - **说明**：在 Linux 云端容器中无 Mac mini 的 `~/.ship/grab/realrun-dev-model` 与外部 LLM API Key，故使用仓库真实构建产物 `dist/web/webServer.cjs` + `dist/renderer` + 真实 SQLite (`DurableRunKernel` / `DurableRunRepository` / `SessionRepository`) + Headless Playwright Chromium 持久化上下文完成 ②（ZH/EN，350 积压）与 ③（挂起远端 MCP）路径实跑；完整外部 LLM 写文件 + 审批卡片真跑留待 Mac mini 环境复验。
@@ -283,5 +347,31 @@ Number of calls: 0
 2. **早通道释放时机决策**：任务书要求早通道在 `registerHandlers()` 返回之后启动且“不阻塞 HTTP server 监听”。在 `src/web/webServer.ts` 中，`startServer()` 在 `registerHandlers()` 返回后仅隔数毫秒执行 `activateStagedRendererBundle`、`createApp` 和 `server.listen`。若在 `registerHandlers()` 返回行直接同步 resolve promise，351 条同步 SQLite 事务会在首个 `await` 微任务队列中阻塞 `server.listen()`，且端口冲突（`EADDRINUSE`）退出前还会误抢租约。因此我将 `setImmediate(() => durableStartupGates.markHandlersReady())` 放在 `server.listen` 回调内（`registerHandlers()` 已返回、`hydrateApprovalGatesAtBoot` 已执行、端口已成功监听之后），既满足顺序约束又完全不阻塞 HTTP 监听。
 3. **无测试专用导出**：`reclaimUserStopParkedRuns`、`createDurableStartupGates`、`createEarlyParkedClaimCallbacks` 均由生产代码（`initializeDurableRun.ts`、`webServer.ts`）直接消费，并经 `lint:knip-dependency-gate` 验证 0 死导出。
 4. **`node-pty` Linux 原生模块**：容器预装的 `node-pty` 仅含 macOS/Windows prebuild，导致 `tests/unit/host/runtime/envResumeKill.test.ts` 首跑缺 `pty.node`；在容器内执行 `npm rebuild node-pty`（仅编本地 `node_modules`，无仓库 diff）后该文件 26/26 全绿。
+
+## 返修增量验证（receipt=83e8d0bf-503f-4854-b14b-44cbbaf8aa49）
+
+- **起点提交**：`6399376f2c18c6aaf22cd51a839e514ae9a8d32f`（分支 `mq/fix-fix-stop-and-quit-tasks-keep-running-60s-fu1-realrun`，仅更新 PR #5478）。
+- **新增 7 路径聚焦隔离单测**（[durableParkedStartupReclaim.test.ts](../../tests/unit/host/runtime/durableParkedStartupReclaim.test.ts#L398-L573)）：直接导入并端到端覆盖返修清单列出的全部 7 个路径：
+  1. `src/host/services/core/repositories/DurableRunRepository.ts`：`listParkedForReclaim(200_000, 50, { onlyUserStop: true })` 仅返回 `waiting + user_stop` 行，过滤 `guard_halt`/`env_blocked`。
+  2. `src/host/runtime/durableRunStores.ts`：通过 `const runStore: RunStore = directFixture.repository` 与 `const directPlans: RunRehydrationPlan[]` 显式验证 `RunStore.listParkedForReclaim(..., { onlyUserStop?: boolean })` 与返还计划契约。
+  3. `src/host/runtime/durableRunKernel.ts`：`recoverOnStartup(..., { onlyUserStopParked: true })` 跨越 100 条默认页上限分两页认领 105 条 `user_stop`。
+  4. `src/host/runtime/runRegistry.ts`：`recoverDurable(now, { onlyUserStopParked: true })` 为全部 105 条建立 owner、心跳与 traceContext。
+  5. `src/host/runtime/durableRecoveryRuntime.ts`：直接调用 `reclaimUserStopParkedRuns(directRegistry, 200_000)`，验证 105 条全认领且不碰 `guard_halt`/`env_blocked`。
+  6. `src/host/app/initializeDurableRun.ts`：验证 `persistenceUnavailable: true` 分支 `claimEarlyParked()` 返回 `{ count: 0, durationMs: 0 }`，正常分支通过 `assembleDurableRun(...).claimEarlyParked(200_000)` 一次认领 106 条并保持 `quota_wait` 未认领。
+  7. `src/web/durableRunStartup.ts`：验证 `createDurableStartupGates` + `createEarlyParkedClaimCallbacks` + `startDurableRunStartup` 在 `handlersReady` 后、`capabilityBootstrap` 仍挂起时完成早认领、广播一次 `SESSION_LIST_UPDATED` 并记日志，随后在 `capabilityBootstrap` resolve 后才执行常规 `recover`（且不重复认领 `user_stop`、0 handler 执行）。
+- **同步修复 PR #5478 CI 失败（`Swarm smoke (unit + integration)` → `tsc-tests-ratchet`）**：
+  - 根因：`tests/unit/host/runtime/durableParkedStartupReclaim.test.ts`（L393 处 `vi.fn` 未声明 `_plan: RunRehydrationPlan` 参数导致 2 处 TS2493/TS2339）与 `tests/unit/web/durableRunStartup.test.ts`（L142 处 `recover` spy 未声明 `_assembly: string` 导致 1 处 TS2554）。
+  - 修复：为上述 mock 补齐精确参数类型（未用 `as any`，未削弱断言）；`node scripts/tsc-tests-ratchet.mjs` 实测 `current=0 baseline=0 delta=0`。
+- **反向变异验证**：见上方 `## 反向变异` 下的「返修变异 A」（`durableRecoveryRuntime.ts`）与「返修变异 B」（`DurableRunRepository.ts`），均稳定打红新增 7 路径测试并在 `cp` 恢复后全绿。
+- **本轮返修实跑汇总**：
+  - `npm run typecheck`：PASS（exit 0）
+  - `node scripts/tsc-tests-ratchet.mjs`：PASS（`current=0 baseline=0 delta=0`）
+  - `npx eslint --no-config-lookup --config eslint.config.js <all 11 changed code+test files>`：PASS（0 errors, 0 warnings）
+  - `node scripts/host-chinese-error-ratchet.mjs`：PASS（`current=138 baseline=146`, `inline=0 baseline=0`）
+  - `node scripts/attention-budget-ratchet.mjs`：PASS（`static=86 baseline=86`, `voice=103 baseline=103`）
+  - `npm run lint:knip-dependency-gate` / `npm run lint:shared-host-boundary` / `npm run lint:host-esm-cjs`：PASS（均 0 违规）
+  - `npx vitest run tests/unit/host/runtime/durableParkedStartupReclaim.test.ts tests/unit/host/runtime/durableRunKernel.test.ts tests/unit/web/durableRunStartup.test.ts tests/unit/host/app/durableRunReadService.test.ts`：PASS（**4/4 files, 61 passed / 0 failed / 0 skipped**）
+  - 私有输入探针：`resolveAnswerSideRoot(process.cwd())` → `MISSING`；`NOT_RUN gates:fast / private-inputs / mini`（待下游/本机对交付 HEAD 补跑）。
+  - Pending CI：待本轮推送后由 GitHub Actions `swarm-ci` 在最终 HEAD 验证。
 
 证据档位：static-contract + hermetic-protocol + fault-injection + real-runtime（headless webServer + Playwright，Mac mini 原生弹窗与外部 dogfood LLM 实跑待补）

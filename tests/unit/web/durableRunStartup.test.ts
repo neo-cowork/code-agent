@@ -139,7 +139,7 @@ describe('startDurableRunStartup', () => {
     const claimEarlyParked = vi.fn(() => new Promise<{ count: number; durationMs: number }>((resolve) => {
       finishEarly = () => resolve({ count: 1, durationMs: 3 });
     }));
-    const recover = vi.fn(async () => 'recovered');
+    const recover = vi.fn(async (_assembly: string) => 'recovered');
     const order: string[] = [];
 
     startDurableRunStartup({
