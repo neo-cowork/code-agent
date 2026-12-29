@@ -399,14 +399,43 @@ static void answer(NSDictionary *args, NSDictionary *result) {
     return NO;
 }
 
-- (void)unreadable {
-    if (_edit) {
+static BOOL mayBeEditor(id node) {
+    if (!node) return NO;
+    readFailed = NO;
+    NSString *ni = text(node, @"AXIdentifier");
+    BOOL idFailed = readFailed;
+    if ([ni isEqual:@"XLIncellEditor"]) return YES;
+    // A readable non-empty identifier other than XLIncellEditor proves this is not the in-cell editor.
+    if (!idFailed && ni.length) return NO;
+    readFailed = NO;
+    NSString *nr = text(node, @"AXRole");
+    return [nr isEqual:@"AXTextArea"];
+}
+
+- (BOOL)isNameBox:(id)node event:(NSString *)event {
+    if (!node) return NO;
+    if (_box && [node isEqual:_box]) return YES;
+    if (_box) {
+        readFailed = NO;
+        id parent = attr(node, @"AXParent");
+        if (!readFailed && [parent isEqual:_box]) return YES;
+    }
+    if (![event isEqual:@"AXValueChanged"]) return NO;
+    readFailed = NO;
+    NSString *role = text(node, @"AXRole");
+    if (readFailed || ![role isEqual:@"AXTextField"]) return NO;
+    readFailed = NO;
+    NSString *identifier = text(node, @"AXIdentifier");
+    return readFailed || !identifier.length;
+}
+
+- (void)unreadable:(id)node event:(NSString *)event {
+    if (_edit || mayBeEditor(node) || ([self isNameBox:node event:event] && _doubt)) {
         _edit = nil;
         _doubt = YES;
         _returnUntil = 0;
     }
-    _address = _tab = nil;
-    _box = nil;
+    _tab = nil;
     if (!_retryUntil) _retryUntil = now() + maxReadGap;
     if (now() >= _retryUntil) [self end:@"interrupted"];
 }
@@ -457,12 +486,12 @@ static void answer(NSDictionary *args, NSDictionary *result) {
     if (!front || focusMissing || readFailed) {
         NSArray *windows = attr(_app, @"AXWindows");
         if (windows && ![windows containsObject:_window]) [self end:@"closed"];
-        else [self unreadable];
+        else [self unreadable:node event:event];
         return;
     }
     readFailed = NO;
     if (![self owns:front panel:&panel]) {
-        if (readFailed) { [self unreadable]; return; }
+        if (readFailed) { [self unreadable:node event:event]; return; }
         NSArray *windows = attr(_app, @"AXWindows");
         [self end:windows && ![windows containsObject:_window] ? @"closed" : @"left-window"];
         return;
@@ -470,7 +499,7 @@ static void answer(NSDictionary *args, NSDictionary *result) {
     if (nodeUnreadable || focusUnreadable) {
         readFailed = NO;
         NSString *file = document(_window);
-        if (readFailed) { [self unreadable]; return; }
+        if (readFailed) { [self unreadable:node event:event]; return; }
         _retryUntil = 0;
         if (![_file isEqual:file]) {
             if (!file || _saveUntil < now()) { [self end:@"changed-file"]; return; }
@@ -481,16 +510,16 @@ static void answer(NSDictionary *args, NSDictionary *result) {
             [self display];
             return;
         }
-        readFailed = NO;
-        NSString *nr = text(node, @"AXRole");
-        readFailed = NO;
-        NSString *ni = text(node, @"AXIdentifier");
-        BOOL editorNode = [nr isEqual:@"AXTextArea"] || [ni isEqual:@"XLIncellEditor"];
+        BOOL editorNode = mayBeEditor(node);
+        BOOL nameBoxNode = [self isNameBox:node event:event];
         BOOL editing = (_edit != nil || _doubt) && !_returnUntil;
         if (editorNode || (focusUnreadable && editing)) {
             _edit = nil;
             _doubt = YES;
             _returnUntil = 0;
+        } else if (nameBoxNode && (_edit || _doubt)) {
+            _edit = nil;
+            _doubt = YES;
         }
         return;
     }
@@ -500,12 +529,12 @@ static void answer(NSDictionary *args, NSDictionary *result) {
         [role isEqual:@"AXButton"] || [role isEqual:@"AXLayoutArea"] || [role isEqual:@"AXSheet"] ||
         [role isEqual:@"AXDialog"] || [role isEqual:@"AXWindow"];
     if (relevant && ![self owns:node panel:&panel]) {
-        if (readFailed) [self unreadable]; else [self end:@"left-window"];
+        if (readFailed) [self unreadable:node event:event]; else [self end:@"left-window"];
         return;
     }
     readFailed = NO;
     NSString *file = document(_window);
-    if (readFailed) { [self unreadable]; return; }
+    if (readFailed) { [self unreadable:node event:event]; return; }
     _retryUntil = 0;
     if (panel) {
         if (_edit || _doubt) {
@@ -537,6 +566,7 @@ static void answer(NSDictionary *args, NSDictionary *result) {
     NSString *identifier = text(node, @"AXIdentifier");
     if (readFailed) {
         if ([role isEqual:@"AXTextArea"]) { _edit = nil; _doubt = YES; _returnUntil = 0; }
+        else if ([self isNameBox:node event:event] && (_edit || _doubt)) { _edit = nil; _doubt = YES; }
         return;
     }
     if ([role isEqual:@"AXButton"] && [event isEqual:@"AXFocusedUIElementChanged"]) {
@@ -579,7 +609,10 @@ static void answer(NSDictionary *args, NSDictionary *result) {
     } else if ([role isEqual:@"AXTextField"] && !identifier.length && [event isEqual:@"AXValueChanged"]) {
         readFailed = NO;
         NSString *address = text(node, @"AXValue");
-        if (readFailed) return;
+        if (readFailed) {
+            if (_edit || _doubt) { _edit = nil; _doubt = YES; }
+            return;
+        }
         if (!isAddress(address)) {
             if (_edit || _doubt) {
                 [self noteGap:_doubt ? @"value-in-doubt" : @"unknown-address" event:event role:role];
@@ -654,10 +687,10 @@ static void answer(NSDictionary *args, NSDictionary *result) {
     _state = @"recording";
     _reason = nil;
     id front = attr(_app, @"AXFocusedWindow");
-    if (!focus || !front || readFailed) { [self unreadable]; return; }
+    if (!focus || !front || readFailed) { [self unreadable:nil event:nil]; return; }
     if (![front isEqual:_window] || ![self frontmost]) { [self end:@"left-window"]; return; }
     NSString *file = document(_window);
-    if (readFailed) { [self unreadable]; return; }
+    if (readFailed) { [self unreadable:nil event:nil]; return; }
     if (![_file isEqual:file]) { [self end:@"changed-file"]; return; }
     _starting = NO;
     _retryUntil = 0;
