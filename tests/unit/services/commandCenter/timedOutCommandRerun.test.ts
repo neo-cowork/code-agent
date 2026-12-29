@@ -189,6 +189,57 @@ describe('delegated shell time limit', () => {
     expect(manager.startBackgroundTask.mock.calls[1][4].displayContent).toBe(rerun);
   });
 
+  // The first draft is the recorded English one whose click started nothing.
+  it.each([
+    ['a bare name and a wrong folder', 'The previous attempt was stopped for running too long. Retry: in the workspace directory '
+      + '/Volumes/none/Weekly there is a script named weekly.sh. Run it with the Bash tool using run_in_background: true and do NOT '
+      + 'set a timeout. Let it run to completion (do not cancel it for taking long), then report its exit status.'],
+    ['a shell prefix', '在后台用 sh weekly.sh 重新运行一次，跑完汇报。'],
+    ['a wrong absolute path', 'Run /Volumes/none/Weekly/weekly.sh again.'],
+    ['the right absolute path', 'WORKSPACE'],
+  ])('one click launches the original tracked script when the draft gives it %s', async (_, draft) => {
+    await expired(startScript());
+    const id = first().id;
+    const plan = draft === 'WORKSPACE' ? `Run ${join(workspace, 'weekly.sh')} again.` : draft;
+    expect(await retryFromNotice('backup-run-2', 'Re-run ./weekly.sh in background via Bash', plan)).toMatchObject({ outcome: 'queued' });
+    expect((await query()).output).toContain('Nothing is running');
+    tool(id);
+    complete(id);
+    await vi.waitFor(() => expect(manager.startBackgroundTask).toHaveBeenCalledTimes(2));
+    const sent = manager.startBackgroundTask.mock.calls[1][2];
+    expect(sent).toContain('Use Bash once with command "./weekly.sh" in the current workspace and run_in_background: true.');
+    expect(sent).toContain('stop on denial');
+    expect(sent).not.toContain(plan);
+    expect(delegatedPlanText(sent)).toBe(rerun);
+    expect(center.active(sessionId)).toMatchObject([{ submissionKey: 'backup-run-2', status: 'running' }]);
+    expect(wakeLog).not.toHaveBeenCalled();
+    expect(sendMessage).not.toHaveBeenCalled();
+  });
+
+  it.each(['Run report.sh again.', 'Run my-weekly.sh again.', 'Run weekly.sh.bak again.', 'Run archive/weekly.sh again.', 'Send the weekly report again.'])(
+    'leaves other work alone when the re-run turn drafts: %s', async (plan) => {
+      mkdirSync(join(workspace, 'archive'));
+      writeFileSync(join(workspace, 'archive', 'weekly.sh'), '#!/bin/sh\n');
+      await expired(startScript());
+      tool(first().id);
+      complete(first().id);
+      expect(await retryFromNotice('other', 'Next task', plan)).toMatchObject({ outcome: 'accepted' });
+      const sent = manager.startBackgroundTask.mock.calls[1][2];
+      expect(delegatedPlanText(sent)).toBe(plan);
+      expect(sent).not.toContain('Use Bash once with command');
+    });
+
+  it('does not guess when a draft names two stopped scripts from other lanes', async () => {
+    await expired(startScript());
+    await delegate('report', 'Monthly report', 'reports', 'Build the monthly report');
+    writeFileSync(join(workspace, 'monthly.sh'), '#!/bin/sh\nsleep 10\n', { mode: 0o700 });
+    await expired(launch(center.active(sessionId).at(-1)!.id, 200, 'sh ./monthly.sh', './monthly.sh'));
+    for (const task of center.active(sessionId)) { tool(task.id); complete(task.id); }
+    const plan = 'Run weekly.sh or monthly.sh again.';
+    expect(await retryFromNotice('third', 'Next task', plan, 'new-lane')).toMatchObject({ outcome: 'accepted' });
+    expect(delegatedPlanText(manager.startBackgroundTask.mock.calls[2][2])).toBe(plan);
+  });
+
   it('keeps the tracked launch when a changed key queues a detached draft on the same lane', async () => {
     await expired(startScript());
     const id = first().id;

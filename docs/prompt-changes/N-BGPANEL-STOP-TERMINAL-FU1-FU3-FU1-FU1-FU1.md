@@ -69,3 +69,10 @@ delegate_task for a requested re-run, in the UI language, is in the result's
 modelGuidance. The model reads it ahead of the rows in full and repeated
 answers. The CLI prints a tool result as is, so the instruction and the tool
 name no longer reach its users or the saved result text.
+
+A re-run draft is matched to the stopped script by its file name, with or
+without "./" and even when the draft misremembers the folder. The helper then
+gets the recorded command instead of the draft's spelling. A path to another
+existing script, a longer file name or an extensionless bare word does not
+match. Two stopped scripts in one draft are not resolved by guessing.
+Approval of the recorded command and denial work as before.

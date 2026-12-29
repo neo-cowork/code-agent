@@ -1,3 +1,6 @@
+import { existsSync, realpathSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { basename, dirname, resolve } from 'node:path';
 import { READ_ONLY_TOOLS } from '../../tools/permissionClassifier';
 import { isBashToolName } from '../../tools/toolNames';
 import { BASH } from '../../../shared/constants';
@@ -23,6 +26,21 @@ function isProgressPoll(command: string): boolean {
   // stages may have side effects and must not be interrupted to admit a retry.
   return command.replace(/(?:\d?>\s*\/dev\/null\b|2>&1)/g, '').split(/&&|[;|\n]/).every((part) =>
     !part.trim() || /^(?:sleep|ps|pgrep|ls|stat|du|df|pwd|wc|tail|head|cat|grep|date|test|echo)(?:\s+[^&><`$()]*)?$/.test(part.trim()));
+}
+
+/**
+ * Drafts often drop "./" or misremember the folder. A path to another script that really exists
+ * is different work, and so is a bare word that could mean something else.
+ */
+function namesScript(plan: string, root: string, command: string): boolean {
+  const name = basename(command);
+  return plan.split(/[^\w./~-]+/u).some((part) => {
+    const path = part.replace(/\.+$/, '');
+    if (path === name) return name.includes('.');
+    if (!path.endsWith(`/${name}`)) return false;
+    const full = resolve(root, path.replace(/^~(?=\/)/, homedir()));
+    return !existsSync(full) || realpathSync(dirname(full)) === realpathSync(root);
+  });
 }
 
 /** Retain launch facts as long as the delegation, independently of the hold and shell history. */
@@ -136,12 +154,11 @@ export class DelegatedCommands {
     const root = task.workspaceScope.primaryRoot;
     // A foreground handoff can generate both a different key and a different lane.
     // Match an explicit executable in this project only. Never change slot admission.
-    const parts = new Set(plan.split(/[^\w./-]+/u));
     const candidates = history.flatMap((old) => {
       if (!old.commandLimitMs || old.workspaceScope.primaryRoot !== root) return [];
       const commands = this.launches.get(old.id);
       const script = commands && [...commands.values()].at(-1)?.script;
-      if (script?.cwd !== root || !(parts.has(script.command) || parts.has(script.command + '.'))) return [];
+      if (script?.cwd !== root || !namesScript(plan, root, script.command)) return [];
       return [{ old, script }];
     });
     const match = candidates.findLast(({ old }) => old.submissionKey === task.submissionKey)
