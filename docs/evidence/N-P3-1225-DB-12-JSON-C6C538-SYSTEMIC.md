@@ -675,7 +675,7 @@ wt: ~/work/wt/N-P3-1225-DB-12-JSON-C6C538-SYSTEMIC | model: xiaomi/neohorse-1.5-
 session: web-session-5bbf80fd-54fe-4b05-a799-2d4b38994a3f | title: 本周测试项目待办事项按截止日期整理
 [user request] id=b2753739-4672-4c50-862f-25259795de32: 请在后台整理这周测试项目的待办，按截止日期列出负责人。
 [delegate_task] {"title": "整理本周测试项目待办并按截止日期列出负责人", "short_name": "待办整理"}
-[task result row] id=session-task-result-session-work-1798353800018-q6rte7 role=system
+[task result row] id=session-task_result-session-work-1798353800018-q6rte7 role=system
 [任务结果] 待办整理｜已完成｜本周（12-21 至 12-27）测试项目待办共 2 条，已按截止日期排好：
 
 | 截止日期 | 待办事项 | 负责人 |
@@ -709,7 +709,7 @@ wt: ~/work/wt/N-P3-1225-DB-12-JSON-C6C538-SYSTEMIC | model: xiaomi/neohorse-1.5-
 session: web-session-7dbb8595-1bb1-4dc7-a0ed-b6cdb6e9366b | title: 本周测试项目待办按截止日期列负责人
 [user request] id=7e2c5300-9ecc-4d25-94b4-400d3cc27873: 请在后台整理这周测试项目的待办，按截止日期列出负责人。
 [delegate_task] {"title": "整理本周测试项目待办并按截止日期列出负责人", "short_name": "WeeklyDigest"}
-[task result row] id=session-task-result-session-work-1798354305908-7ours0 role=system
+[task result row] id=session-task_result-session-work-1798354305908-7ours0 role=system
 [任务结果] WeeklyDigest｜已完成｜**WeeklyDigest — Weekly To-Do Roundup (Test Project)**
 
 | # | Due | Owner | Action item (quoted as is) |
@@ -752,7 +752,7 @@ wt: ~/work/wt/N-P3-1225-DB-12-JSON-C6C538-SYSTEMIC | model: xiaomi/neohorse-1.5-
 session: web-session-4cc58834-0c18-469d-a5ef-ea04dd20fac2 | title: 本周测试项目待办按截止日期列负责人
 [user request] id=5224e326-93fb-443e-b0fd-32693a13fef3: 请在后台整理这周测试项目的待办，按截止日期列出负责人。
 [delegate_task] {"title": "整理本周测试项目待办并按截止日期列出负责人", "short_name": "WeeklyDigest"}
-[task result row] id=session-task-result-session-work-1798354462165-e4q4co role=system
+[task result row] id=session-task_result-session-work-1798354462165-e4q4co role=system
 [任务结果] WeeklyDigest｜已完成｜本周测试项目待办已整理完成，汇总文件已保存为 `weeklydigest-2026-12-26.md`（英文，按内部代号 WeeklyDigest 命名）。共找到 2 条待办，均写明截止日期和负责人，按最早到期排序：
 
 1. **12-24 周四** — 重新测试结账流程（Retest checkout）— 负责人 **Alex**
