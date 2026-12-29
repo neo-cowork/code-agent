@@ -153,6 +153,16 @@ test('断流续接：信号出现 → B2 分段续接（断点段定格+续答�
   // （宿主的终态广播一到，页面就离开生成态、把断点段收起，重载后才回来）。页内在续答首帧之后
   // 压住响应流的余下帧与终态广播，同屏时读现场、截图，再放行收线。
   await waitForSideBySide(page);
+  // 看得见才算数：折叠或隐藏的节点照样有 textContent，而下面的 checkpoint 只读文字。主线原有的两条
+  // 检查留在这里（两段各一份、续答段可见），再加断点段可见与「两段各占一个助手正文块，两块都看得见」。
+  const headBody = page.locator(ASSISTANT_ROOTS).filter({ hasText: HEAD_TOKEN });
+  const tailBody = page.locator(ASSISTANT_ROOTS).filter({ hasText: TAIL_TOKEN });
+  await expect(page.getByText(HEAD_TOKEN), '两段同屏时断点段应各一份').toHaveCount(1);
+  await expect(page.getByText(TAIL_TOKEN), '两段同屏时续答段应各一份').toHaveCount(1);
+  await expect(page.getByText(HEAD_TOKEN), '两段同屏时断点段应看得见').toBeVisible();
+  await expect(page.getByText(TAIL_TOKEN), '两段同屏时续答段应看得见').toBeVisible({ timeout: 30_000 });
+  await expect(headBody, '两段同屏时断点段应独占一个看得见的助手正文块').toBeVisible();
+  await expect(tailBody, '两段同屏时续答段应独占一个看得见的助手正文块').toBeVisible();
   await page.screenshot({ path: path.join(EVIDENCE_DIR, '02-live-split.png'), fullPage: false });
   const splitShot = await captureDom(page);
   await releaseStreamHold(page);
@@ -230,8 +240,10 @@ test('断流续接：信号出现 → B2 分段续接（断点段定格+续答�
 //   余下帧与 /api/events 上的广播一起压住，等用例读完同屏现场再按原顺序放行——内容不动，
 //   只推迟到达。
 // • 判定输入先落成 checkpoint（test-results/stream-resume-evidence/checkpoint-*.json），
-//   断言只读 checkpoint：可见正文按完整片段文字与尾段记号计数（跨块合计、块内各查），
-//   落库行独立按顺序逐字比对，副作用（提交 / 工具执行 / 多出的回复）单独计数。
+//   断言只读 checkpoint：可见正文按完整片段文字与尾段记号计数（跨块合计、块内各查，两段各至多
+//   一份、续答段必有一份），checkpoint 同时记下「看不看得见」；落库行独立按顺序逐字比对，副作用
+//   （提交 / 工具执行 / 多出的回复）单独计数。文字在 DOM 里不等于看得见：流中两段同屏那一刻另由
+//   Playwright 的可见性断言把关（见用例 ②）。
 // • 缺数据一律按失败处理，不折算成 0；收尾与重载后都要求终态成功：状态行 0、输入框为空时
 //   没有停止按钮、不在生成中。
 // ---------------------------------------------------------------------------
@@ -282,8 +294,16 @@ interface PersistedCheckpoint {
 
 interface SignalCounts { statusLines: number; notes: number; keptIndicators: number }
 
-/** 一个助手正文块：块内各段文字 + 挂在它身上的信号计数。 */
-interface BodyCheckpoint extends SignalCounts { blocks: string[] }
+/** 一个助手正文块的文字面：块内各段文字 + 挂在它身上的信号计数（观察器的逐格采样用这一层）。 */
+interface BodyTextCheckpoint extends SignalCounts { blocks: string[] }
+
+/** captureDom 读到的一个助手正文块：文字面之外再记「看不看得见」——文字在 DOM 里不等于看得见。 */
+interface BodyCheckpoint extends BodyTextCheckpoint {
+  /** 正文块本身看得见：有尺寸、不是 visibility: hidden（口径同 Playwright 的可见性断言）。 */
+  visible: boolean;
+  /** 块里看得见的段落个数（与 blocks 等长才是整块都看得见）。 */
+  visibleBlocks: number;
+}
 
 /** 全页 checkpoint：各正文块 + 全页信号计数（全页没有「块」这一层，块在 bodies 里）。 */
 interface DomCheckpoint extends SignalCounts {
@@ -310,7 +330,7 @@ interface SideEffectCheckpoint {
   };
 }
 
-interface RootSample extends BodyCheckpoint { head: number; tail: number }
+interface RootSample extends BodyTextCheckpoint { head: number; tail: number }
 
 interface TimelineSample {
   at: number;
@@ -694,12 +714,22 @@ async function captureDom(page: Page): Promise<DomCheckpoint> {
       notes: count(scope, signals.notes),
       keptIndicators: count(scope, signals.keptIndicators),
     });
+    // 看得见：与 Playwright 的可见性断言同一口径——有尺寸、不是 visibility: hidden。文字在 DOM 里不算数。
+    const shown = (element: Element): boolean => {
+      const rect = element.getBoundingClientRect();
+      return rect.width > 0 && rect.height > 0 && element.checkVisibility({ checkVisibilityCSS: true });
+    };
     const bodyOf = (root: Element): BodyCheckpoint => {
       const body = root.querySelector('.select-text .prose');
-      const blocks = body
-        ? [...body.querySelectorAll(blockSelector)].filter((block) => !block.parentElement?.closest(blockSelector)).map((block) => block.textContent ?? '')
+      const elements = body
+        ? [...body.querySelectorAll(blockSelector)].filter((block) => !block.parentElement?.closest(blockSelector))
         : [];
-      return { blocks, ...signalsOf(root) };
+      return {
+        blocks: elements.map((block) => block.textContent ?? ''),
+        visibleBlocks: elements.filter(shown).length,
+        visible: Boolean(body) && shown(root),
+        ...signalsOf(root),
+      };
     };
     const composer = document.querySelector('[data-testid="chat-composer-textarea"]');
     return {
@@ -826,6 +856,11 @@ function expectLiveSplit(timeline: LiveTimeline, splitShot: DomCheckpoint, strea
   // 压流窗口里读到的现场：两段各占一个正文块、按序，续答段带着一次性说明。
   expect(stream.releasedBy, '两段同屏的现场应在压流窗口内读完、由用例放行').toBe('test');
   expect(stream.heldMs, '响应流应在续答首帧之后被压住过').toBeGreaterThan(0);
+  // 看得见：两块本身与块里的段落都看得见（用例里 Playwright 的可见性断言已经把过关，这里让 checkpoint 自己也说得清）。
+  splitShot.bodies.forEach((body, index) => {
+    expect(body.visible, `两段同屏时第 ${index + 1} 个助手正文块应看得见`).toBe(true);
+    expect(body.visibleBlocks, `两段同屏时第 ${index + 1} 个正文块里的段落应都看得见`).toBe(body.blocks.length);
+  });
   expectAnswerIntegrity(splitShot, '两段同屏时', [HEAD_TOKEN, TAIL_TOKEN]);
   const tailBody = splitShot.bodies.find((body) => body.blocks.join('').includes(TAIL_TOKEN));
   expect(tailBody?.notes, '两段同屏时续答段应带一次性续接说明').toBe(1);
@@ -833,9 +868,10 @@ function expectLiveSplit(timeline: LiveTimeline, splitShot: DomCheckpoint, strea
 
 /**
  * 可见正文的完整性。段落文字由渲染器成形（夹具里成对的 `__` 会被配平，段尾多出一对），
- * 所以这里按出现次数计：带记号的正文块按序各一份、每个块里完整片段文字恰好一次、
- * 续答尾段跨块合计一次且块内不重复（同节点重放）、没有一块同时装着两段。
- * expectedOrder 给到时两段都必须在屏上；不给时只约束在屏的那些（收尾刷新会把断点段折起来）。
+ * 所以这里按出现次数计：两段各至多一份、续答段必有一份、带记号的正文块按序、每个块里完整片段
+ * 文字恰好一次、跨块合计也不重复（跨块重放）、没有一块同时装着两段。
+ * expectedOrder 给到时形状必须是它（两段同屏、重载后）；不给时（收尾后产品会把断点段折起来）只认
+ * 「只有续答段」或「断点段 → 续答段」两种形状——两份保留片段加一份续答不在其内。
  */
 function expectAnswerIntegrity(dom: { bodies: BodyCheckpoint[] }, label: string, expectedOrder?: readonly string[]): void {
   const segmentBodies = dom.bodies
@@ -843,19 +879,23 @@ function expectAnswerIntegrity(dom: { bodies: BodyCheckpoint[] }, label: string,
     .filter((body) => body.text.includes(HEAD_TOKEN) || body.text.includes(TAIL_TOKEN));
   const tokensOf = (text: string) => [HEAD_TOKEN, TAIL_TOKEN].filter((token) => text.includes(token));
   const order = segmentBodies.flatMap((body) => tokensOf(body.text));
-  if (expectedOrder) expect(order, `${label}：可见正文应按顺序各一份（${expectedOrder.join(' → ')}）`).toEqual([...expectedOrder]);
+  const shapes: readonly (readonly string[])[] = expectedOrder ? [expectedOrder] : [[TAIL_TOKEN], [HEAD_TOKEN, TAIL_TOKEN]];
+  const shapeText = shapes.map((shape) => shape.join(' → ')).join(' 或 ');
+  expect(shapes, expectedOrder
+    ? `${label}：可见正文应按顺序各一份（${shapeText}）`
+    : `${label}：可见正文应按顺序、每段至多一份（${shapeText}）`).toContainEqual(order);
   for (const body of segmentBodies) {
     expect(tokensOf(body.text), `${label}：第 ${body.index + 1} 个正文块不应同时装着断点段和续答段（不拼缝）`).toHaveLength(1);
     expect(occurrences(body.text, body.text.includes(HEAD_TOKEN) ? HEAD_SEGMENT : TAIL_SEGMENT), `${label}：第 ${body.index + 1} 个正文块里完整片段文字应恰好一份`).toBe(1);
   }
-  const tailBodies = segmentBodies.filter((body) => body.text.includes(TAIL_TOKEN));
-  expect(tailBodies, `${label}：续答段应只有一段`).toHaveLength(1);
-  expect(order.indexOf(HEAD_TOKEN), `${label}：断点段不应排在续答段之后`).toBeLessThan(order.indexOf(TAIL_TOKEN));
-  const tailTotal = dom.bodies.reduce((sum, body) => sum + body.blocks.reduce((blockSum, block) => blockSum + occurrences(block, TAIL_TOKEN), 0), 0);
-  expect(tailTotal, `${label}：续答尾段在各正文块合计应恰好一次（跨块重放）`).toBe(1);
+  const totalOf = (token: string) => dom.bodies
+    .reduce((sum, body) => sum + body.blocks.reduce((blockSum, block) => blockSum + occurrences(block, token), 0), 0);
+  expect(totalOf(TAIL_TOKEN), `${label}：续答尾段在各正文块合计应恰好一次（跨块重放）`).toBe(1);
+  expect(totalOf(HEAD_TOKEN), `${label}：断点段（保留片段）在各正文块合计至多一次（跨块重复显示）`).toBeLessThanOrEqual(1);
   for (const body of dom.bodies) {
     for (const block of body.blocks) {
       expect(occurrences(block, TAIL_TOKEN), `${label}：同一个正文块里续答尾段不应出现两次（同节点重放）`).toBeLessThanOrEqual(1);
+      expect(occurrences(block, HEAD_TOKEN), `${label}：同一个正文块里断点段不应出现两次（同节点重复显示）`).toBeLessThanOrEqual(1);
     }
   }
 }
