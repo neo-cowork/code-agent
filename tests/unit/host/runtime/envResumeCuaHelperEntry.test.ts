@@ -266,7 +266,7 @@ describe('helper accessibility auto-continue from stored entry messages', () => 
         status: 'pending', turnsCompleted: 3, tokensUsed: 90, inputTokensUsed: 60, outputTokensUsed: 30, wallClockElapsedMs: 1200,
       });
     } else {
-      expect(Object.hasOwn(options!, 'goalRecoverySnapshot')).toBe(false);
+      expect(Object.hasOwn(options ?? {}, 'goalRecoverySnapshot')).toBe(false);
     }
   });
 });
