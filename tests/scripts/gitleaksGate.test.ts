@@ -170,4 +170,86 @@ describe('scripts/ci/gitleaks-gate.mjs', () => {
       cleanup();
     }
   });
+
+  it('allows pure deletion, env-var replacement, and edits outside unchanged pre-existing secrets', () => {
+    const { dir, git, cleanup } = initRepo();
+    try {
+      fs.mkdirSync(path.join(dir, 'src'), { recursive: true });
+      fs.writeFileSync(
+        path.join(dir, 'src/existing.ts'),
+        [
+          `export const leaked = "${FAKE_PAT}";`,
+          'export const marker = "\u4e25\u7981\u5916\u4f20";',
+          'export const keep = 1;',
+          'export const unrelated = 2;',
+        ].join('\n') + '\n',
+      );
+      git('add', '.');
+      git('commit', '-qm', 'baseline with preexisting secret');
+      const base = git('rev-parse', 'HEAD');
+      git('update-ref', 'refs/remotes/origin/main', base);
+
+      // 1. Editing an unrelated line while leaving existing secret in unchanged context passes
+      fs.writeFileSync(
+        path.join(dir, 'src/existing.ts'),
+        [
+          `export const leaked = "${FAKE_PAT}";`,
+          'export const marker = "\u4e25\u7981\u5916\u4f20";',
+          'export const keep = 1;',
+          'export const unrelated = 3;',
+        ].join('\n') + '\n',
+      );
+      git('add', 'src/existing.ts');
+      const unchangedCtx = runGate(dir, ['--staged']);
+      expect(unchangedCtx.status, unchangedCtx.stderr).toBe(0);
+
+      // 2. Replacing secret/marker with env var passes
+      fs.writeFileSync(
+        path.join(dir, 'src/existing.ts'),
+        [
+          'export const leaked = process.env.GH_TOKEN ?? "";',
+          'export const keep = 1;',
+          'export const unrelated = 3;',
+        ].join('\n') + '\n',
+      );
+      git('add', 'src/existing.ts');
+      const replaced = runGate(dir, ['--staged']);
+      expect(replaced.status, replaced.stderr).toBe(0);
+      git('commit', '-qm', 'replace secret with env var');
+      const prReplaced = runGate(dir, ['--base', base, '--head', 'HEAD', '--trusted-ref', base]);
+      expect(prReplaced.status, prReplaced.stderr).toBe(0);
+
+      // 3. Pure file deletion passes
+      fs.unlinkSync(path.join(dir, 'src/existing.ts'));
+      git('add', '-A');
+      const deleted = runGate(dir, ['--staged']);
+      expect(deleted.status, deleted.stderr).toBe(0);
+    } finally {
+      cleanup();
+    }
+  });
+
+  it('does not swallow +++ hunk body lines or collide a/key.txt with key.txt', () => {
+    const { dir, git, cleanup } = initRepo();
+    try {
+      fs.writeFileSync(path.join(dir, 'doc.txt'), 'public\n++ \u4e25\u7981\u5916\u4f20\n');
+      git('add', 'doc.txt');
+      const triplePlus = runGate(dir, ['--staged']);
+      expect(triplePlus.status).toBe(1);
+      expect(triplePlus.stderr).toContain('sensitive-marker doc.txt:2');
+
+      fs.unlinkSync(path.join(dir, 'doc.txt'));
+      git('reset', '-q');
+      fs.mkdirSync(path.join(dir, 'a'), { recursive: true });
+      fs.writeFileSync(path.join(dir, 'a/key.txt'), `export const k = "${FAKE_PAT}";\n`);
+      fs.writeFileSync(path.join(dir, 'key.txt'), 'clean\n');
+      git('add', 'a/key.txt', 'key.txt');
+      const prefRes = runGate(dir, ['--staged']);
+      expect(prefRes.status).toBe(1);
+      expect(prefRes.stderr).toContain('github-pat a/key.txt:1');
+      expect(prefRes.stderr).not.toContain(FAKE_PAT);
+    } finally {
+      cleanup();
+    }
+  });
 });

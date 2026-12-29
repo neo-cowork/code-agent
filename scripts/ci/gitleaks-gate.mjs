@@ -5,6 +5,10 @@
  * Invariants:
  * - Credential detection delegates exclusively to gitleaks (no hand-written secret regexes).
  * - Explicit sensitivity markers remain enforced.
+ * - Only findings intersecting newly added (+) lines block commits/PRs, so cleanup commits
+ *   that delete or replace pre-existing secrets/markers are never blocked.
+ * - Hunk line counts are tracked strictly so body lines like `+++ ...` are never dropped.
+ * - `a/` / `b/` diff prefixes are stripped exactly once so `a/key.txt` and `key.txt` never collide.
  * - Trusted allowlists (.gitleaks.toml / .gitleaksignore) are loaded strictly from the
  *   trusted base git ref, never from the candidate working tree, index, or PR head.
  * - Staged/diff dotfiles (.gitleaks.toml / .gitleaksignore / gitleaks.toml, case-insensitive)
@@ -25,10 +29,9 @@ const SENSITIVE_MARKERS = [
   '\u5ba2\u6237\u9690\u79c1',
   '\u4e25\u7981\u5916\u4f20',
 ];
-const DELETED_PREFIX = '__deleted__/';
 const GITLEAKS_CONFIG_NAMES = new Set(['.gitleaks.toml', '.gitleaksignore', 'gitleaks.toml']);
 const DIFF_HEADER_RE = /^diff --git a\/(.+?) b\/(.+)$/;
-const HUNK_RE = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/;
+const HUNK_RE = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/;
 
 export class ScanUnavailableError extends Error {}
 
@@ -65,10 +68,15 @@ function isExecutable(filePath) {
 }
 
 function safeRelPath(raw) {
-  let cleaned = String(raw || '').trim();
-  if (cleaned.startsWith('a/') || cleaned.startsWith('b/')) cleaned = cleaned.slice(2);
+  const cleaned = String(raw || '').trim();
   const parts = cleaned.split(/[\\/]+/).filter((p) => p && p !== '.' && p !== '..');
   return parts.length ? parts.join('/') : 'unknown';
+}
+
+function stripDiffPrefix(raw, prefix) {
+  let cleaned = String(raw || '').trim();
+  if (cleaned.startsWith(prefix)) cleaned = cleaned.slice(prefix.length);
+  return safeRelPath(cleaned);
 }
 
 function stageRelPath(logicalRel) {
@@ -81,60 +89,81 @@ function stageRelPath(logicalRel) {
 export function parseUnifiedDiff(diffText) {
   /** @type {Map<string, Map<number, string>>} */
   const files = new Map();
-  let curOld = null;
+  /** @type {Map<string, Set<number>>} */
+  const addedLines = new Map();
   let curNew = null;
-  let oldLine = 0;
   let newLine = 0;
+  let oldRem = 0;
+  let newRem = 0;
   let inHunk = false;
 
-  const setLine = (rel, lineno, text) => {
+  const setLine = (rel, lineno, text, isAdded) => {
     let map = files.get(rel);
     if (!map) {
       map = new Map();
       files.set(rel, map);
     }
     map.set(lineno, text);
+    if (isAdded) {
+      let set = addedLines.get(rel);
+      if (!set) {
+        set = new Set();
+        addedLines.set(rel, set);
+      }
+      set.add(lineno);
+    }
   };
 
   for (const rawLine of diffText.split(/\r?\n/)) {
+    if (inHunk) {
+      if (rawLine.startsWith('+') && newRem > 0) {
+        if (curNew) setLine(curNew, newLine, rawLine.slice(1), true);
+        newLine += 1;
+        newRem -= 1;
+        if (oldRem === 0 && newRem === 0) inHunk = false;
+        continue;
+      }
+      if (rawLine.startsWith('-') && oldRem > 0) {
+        oldRem -= 1;
+        if (oldRem === 0 && newRem === 0) inHunk = false;
+        continue;
+      }
+      if (rawLine.startsWith(' ') && oldRem > 0 && newRem > 0) {
+        if (curNew) setLine(curNew, newLine, rawLine.slice(1), false);
+        oldRem -= 1;
+        newRem -= 1;
+        newLine += 1;
+        if (oldRem === 0 && newRem === 0) inHunk = false;
+        continue;
+      }
+      if (rawLine.startsWith('\\')) continue;
+      inHunk = false;
+    }
+
     const hdr = DIFF_HEADER_RE.exec(rawLine);
     if (hdr) {
-      curOld = safeRelPath(hdr[1]);
       curNew = safeRelPath(hdr[2]);
       inHunk = false;
       continue;
     }
     if (rawLine.startsWith('+++ ')) {
       const target = rawLine.slice(4).trim();
-      if (target !== '/dev/null') curNew = safeRelPath(target);
+      curNew = target === '/dev/null' ? null : stripDiffPrefix(target, 'b/');
       continue;
     }
     if (rawLine.startsWith('--- ')) {
-      const src = rawLine.slice(4).trim();
-      if (src !== '/dev/null') curOld = safeRelPath(src);
       continue;
     }
     const hunk = HUNK_RE.exec(rawLine);
     if (hunk) {
-      oldLine = Number.parseInt(hunk[1], 10);
-      newLine = Number.parseInt(hunk[2], 10);
-      inHunk = true;
+      oldRem = hunk[2] !== undefined ? Number.parseInt(hunk[2], 10) : 1;
+      newLine = Number.parseInt(hunk[3], 10);
+      newRem = hunk[4] !== undefined ? Number.parseInt(hunk[4], 10) : 1;
+      inHunk = oldRem > 0 || newRem > 0;
       continue;
     }
-    if (!inHunk) continue;
-    if (rawLine.startsWith('+')) {
-      if (curNew) setLine(curNew, newLine, rawLine.slice(1));
-      newLine += 1;
-    } else if (rawLine.startsWith('-')) {
-      if (curOld) setLine(DELETED_PREFIX + curOld, oldLine, rawLine.slice(1));
-      oldLine += 1;
-    } else if (rawLine.startsWith(' ')) {
-      if (curNew) setLine(curNew, newLine, rawLine.slice(1));
-      oldLine += 1;
-      newLine += 1;
-    }
   }
-  return files;
+  return { files, addedLines };
 }
 
 function materializeLines(lineMap) {
@@ -173,14 +202,26 @@ function readTrustedBlob(repo, trustedRef, relPath) {
   return blob.stdout;
 }
 
-function checkMarkers(items) {
+function intersectsAdded(addedLines, file, startLine, endLine) {
+  const set = addedLines.get(file);
+  if (!set || set.size === 0) return false;
+  const hi = Math.max(startLine, endLine || startLine);
+  for (let ln = startLine; ln <= hi; ln += 1) {
+    if (set.has(ln)) return true;
+  }
+  return false;
+}
+
+function checkMarkers(items, addedLines) {
   const hits = [];
   for (const [rel, text] of items.entries()) {
-    const logical = rel.startsWith(DELETED_PREFIX) ? rel.slice(DELETED_PREFIX.length) : rel;
+    const added = addedLines.get(rel);
+    if (!added || added.size === 0) continue;
     const lines = text.split('\n');
-    for (let i = 0; i < lines.length; i += 1) {
-      if (SENSITIVE_MARKERS.some((mark) => lines[i].includes(mark))) {
-        hits.push({ rule: 'sensitive-marker', file: logical, line: i + 1 });
+    for (const ln of added) {
+      const line = lines[ln - 1] ?? '';
+      if (SENSITIVE_MARKERS.some((mark) => line.includes(mark))) {
+        hits.push({ rule: 'sensitive-marker', file: rel, line: ln });
       }
     }
   }
@@ -202,16 +243,19 @@ export function formatFindings(findings, limit = 10) {
 }
 
 export function scanDiff({ repo, diffText, trustedRef, env = process.env }) {
-  const parsed = parseUnifiedDiff(diffText);
-  if (parsed.size === 0) return [];
-  const items = new Map();
-  for (const [rel, lineMap] of parsed.entries()) {
-    items.set(rel, materializeLines(lineMap));
-  }
-  const markerHits = checkMarkers(items);
+  const { files, addedLines } = parseUnifiedDiff(diffText);
+  // Check trusted allowlists and gitleaks binary availability fail-closed even on pure deletions.
   const cfgBytes = trustedRef ? readTrustedBlob(repo, trustedRef, '.gitleaks.toml') : null;
   const ignBytes = trustedRef ? readTrustedBlob(repo, trustedRef, '.gitleaksignore') : null;
   const gitleaksBin = findGitleaks(env);
+
+  const items = new Map();
+  for (const [rel, lineMap] of files.entries()) {
+    if (!addedLines.get(rel)?.size) continue;
+    items.set(rel, materializeLines(lineMap));
+  }
+  if (items.size === 0) return [];
+  const markerHits = checkMarkers(items, addedLines);
 
   const stageDir = fs.mkdtempSync(path.join(os.tmpdir(), 'code-gl-stage-'));
   const metaDir = fs.mkdtempSync(path.join(os.tmpdir(), 'code-gl-meta-'));
@@ -274,10 +318,11 @@ export function scanDiff({ repo, diffText, trustedRef, env = process.env }) {
         if (!entry || typeof entry !== 'object') continue;
         const rule = String(entry.RuleID || 'gitleaks-unknown');
         const stagedPath = String(entry.File || 'unknown').replace(/^\.\//, '');
-        let fpath = stagedToLogical.get(stagedPath) || stagedPath;
-        if (fpath.startsWith(DELETED_PREFIX)) fpath = fpath.slice(DELETED_PREFIX.length);
-        const line = Number.parseInt(String(entry.StartLine || 1), 10) || 1;
-        glHits.push({ rule, file: fpath, line });
+        const fpath = stagedToLogical.get(stagedPath) || stagedPath;
+        const startLine = Number.parseInt(String(entry.StartLine || 1), 10) || 1;
+        const endLine = Number.parseInt(String(entry.EndLine || startLine), 10) || startLine;
+        if (!intersectsAdded(addedLines, fpath, startLine, endLine)) continue;
+        glHits.push({ rule, file: fpath, line: startLine });
       }
     }
     return [...markerHits, ...glHits];

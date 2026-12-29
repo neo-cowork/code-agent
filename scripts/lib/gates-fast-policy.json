@@ -460,7 +460,8 @@
         ".husky/pre-commit",
         ".gitleaks.toml",
         ".gitleaksignore",
-        ".github/workflows/security.yml"
+        ".github/workflows/security.yml",
+        ".github/workflows/swarm-ci.yml"
       ],
       "files": [
         "tests/scripts/gitleaksGate.test.ts"
