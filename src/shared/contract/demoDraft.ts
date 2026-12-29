@@ -22,6 +22,7 @@ export type DemoDraft = {
   siteOrigin?: string;
   desktopSource?: DesktopSource;
   copyEvent?: number;
+  hasGaps?: true;
   language: 'zh' | 'en';
   revision: number;
   steps: DemoRow[];
@@ -61,10 +62,11 @@ export function demoReadiness(draft: DemoDraft) {
       }
     });
   }
+  if (draft.hasGaps) missing.push({ gaps: true });
   return { trialReady: missing.length === 0, missing };
 }
 
-type Missing = { source: string } | { step: number } | { success: true } | { copy: true } | { formula: number };
+type Missing = { source: string } | { step: number } | { success: true } | { copy: true } | { formula: number } | { gaps: true };
 
 export type TrialStep = {
   step: number;

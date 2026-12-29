@@ -559,8 +559,11 @@ async function withPendingDemo<T>(id: string, sessionId: string,
     const raw = await fs.readFile(path.join(dir, demoFile), 'utf8');
     const stored = JSON.parse(raw) as DemoDraft;
     // Readiness is a derived disk snapshot, never a second source of truth in an edit.
-    const { language, revision, steps, success, downloadEvent, siteOrigin, desktopSource, copyEvent } = stored;
-    const current = { language, revision, steps, success, downloadEvent, siteOrigin, desktopSource, copyEvent };
+    const { language, revision, steps, success, downloadEvent, siteOrigin, desktopSource, copyEvent, hasGaps } = stored;
+    const current: DemoDraft = {
+      language, revision, steps, success, downloadEvent, siteOrigin, desktopSource, copyEvent,
+      ...(hasGaps ? { hasGaps: true } : {}),
+    };
     return await use(current, dir, meta, raw);
   } finally {
     updating.delete(id);
@@ -678,6 +681,7 @@ export async function confirmSkillDraft(
       try {
         const raw = await fs.readFile(path.join(draftDir, demoFile), 'utf8');
         const draft = JSON.parse(raw) as DemoDraft;
+        if (draft.hasGaps) return { success: false, error: 'DEMO_RECORDING_GAPS' };
         const receipt = JSON.parse(await fs.readFile(path.join(draftDir, 'trial.json'), 'utf8')) as
           DemoTrial & { hash: string; revision: number; trialTime: number };
         const { passed, hash, revision, trialTime } = receipt;
