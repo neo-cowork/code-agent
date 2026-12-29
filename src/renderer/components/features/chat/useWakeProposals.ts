@@ -20,7 +20,12 @@ export function useWakeProposals(roleId: string | undefined) {
 
   useEffect(() => {
     if (!roleId) return;
-    return ipcService.on(IPC_CHANNELS.CRON_EXECUTION_SETTLED, () => setRevision(value => value + 1));
+    const refresh = () => setRevision(value => value + 1);
+    const stops = [
+      ipcService.on(IPC_CHANNELS.CRON_EXECUTION_SETTLED, refresh),
+      ipcService.on(IPC_CHANNELS.ROLE_PROPOSALS_CHANGED, (event) => { if (event.roleId === roleId) refresh(); }),
+    ];
+    return () => stops.forEach(stop => stop?.());
   }, [roleId]);
 
   useEffect(() => {
@@ -52,6 +57,9 @@ export function useWakeProposals(roleId: string | undefined) {
   const wake = snapshot?.wake;
   const introOnly = wake?.state === 'completed' && wake.sourcesMode === 'none';
   const visible = introOnly || (firstWakeCardRoleId !== roleId && (!wake || wake.state === 'skipped'));
-  const proposals = visible && snapshot && snapshot.roleId === roleId ? snapshot.proposals : [];
+  // A new role is not one of today's tasks, so it can stand next to a first wake that has finished.
+  const wakeFinished = wake?.state === 'completed' || wake?.state === 'failed';
+  const current = snapshot && snapshot.roleId === roleId ? snapshot.proposals : [];
+  const proposals = visible ? current : wakeFinished ? current.filter(p => p.kind === 'create_role') : [];
   return { proposals, remove };
 }

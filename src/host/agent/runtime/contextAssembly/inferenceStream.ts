@@ -4,6 +4,7 @@ import { normalizeBackgroundTaskReportText } from '../../../services/commandCent
 import { createTurnStreamSnapshotCapture } from '../../../session/turnStreamSnapshotCapture';
 import { UNATTENDED_STREAM_BREAK_CIRCUIT, UNATTENDED_STREAM_RECONNECT_MAX } from '../../../../shared/constants';
 import { noteStreamProgress, noteStreamThinking } from '../../stallObserver';
+import { createHandoffTailStreamFilter } from '../../../handoff/handoffStream';
 import { createDocumentEvidenceStream } from '../documentEvidenceStream';
 import { isLimitHandoff } from '../maxStepsFallback';
 import { createNarrationHold } from '../narrationSuppression';
@@ -18,6 +19,14 @@ import { extractUserRequestText } from '../../../agent/messageHandling/converter
 import { logger, type ContextAssemblyCtx } from './shared';
 import { emitAssistantMessageDelta } from './inferenceArtifactRepair';
 import { persistStreamedPartialBeforeResend, STREAM_BREAK_SEGMENT_MARKER } from './systemContextStack';
+
+function takeProposal(proposal: NonNullable<ContextAssemblyCtx['runtime']['roleChatProposal']>, response: ModelResponse): ModelResponse {
+  if (!response.content) return response;
+  const content = proposal.takeFrom(response.content);
+  if (content === response.content) return response;
+  const contentParts = response.contentParts?.map((part) => part.type === 'text' ? { ...part, text: proposal.takeFrom(part.text) } : part);
+  return { ...response, content, ...(contentParts ? { contentParts } : {}) };
+}
 
 export function createInferenceStream(ctx: ContextAssemblyCtx, modelMessages: ModelMessage[], inferenceAbortController: AbortController) {
   // Reset partial content accumulator for this inference call
@@ -49,7 +58,15 @@ export function createInferenceStream(ctx: ContextAssemblyCtx, modelMessages: Mo
   const narrationHold = createNarrationHold(ctx.runtime.turn?.runUserPrompt ?? '', (text) => emitAssistantMessageDelta(ctx, 'content', text));
   const contentStreamFilter = createDocumentEvidenceStream(ctx.runtime.messages, narrationHold.emit);
 
-  const pushContent = (text: string) => { ctx.runtime.turn.appendStreamedContent(text); contentStreamFilter.push(text); };
+  const showContent = (text: string) => { ctx.runtime.turn.appendStreamedContent(text); contentStreamFilter.push(text); };
+  // A new-role suggestion is for the host. Keep it out of deltas, snapshots and partials left by Stop.
+  const roleChatProposal = ctx.runtime.roleChatProposal;
+  const proposalFilter = roleChatProposal && createHandoffTailStreamFilter(showContent, [roleChatProposal.openTag]);
+  const pushContent = (text: string) => {
+    if (!proposalFilter) return showContent(text);
+    noteStreamProgress(ctx.runtime.sessionId);
+    proposalFilter.push(text);
+  };
   // ADR-068 D4：无人值守轮（loop/cron·heartbeat·channel 会话、async_agent、goal）续接取高预算，同 run 连续断流轮数到阈值熔断（预算 0）；前台不传，adapter 用默认预算
   const unattendedRun = ctx.runtime.unattendedTurn === true || ctx.runtime.budgetScope === 'unattended' || Boolean(ctx.runtime.goalMode);
   const streamReconnectMax = unattendedRun ? (ctx.inferenceRecovery.consecutiveStreamBreakRounds >= UNATTENDED_STREAM_BREAK_CIRCUIT ? 0 : UNATTENDED_STREAM_RECONNECT_MAX) : undefined;
@@ -209,7 +226,9 @@ export function createInferenceStream(ctx: ContextAssemblyCtx, modelMessages: Mo
       // 熔断计数：断流轮 +1；只有「成功且无断流」才清零——熔断轮（预算 0 不发 reconnecting）再断流抛错时计数保持，熔断不被一次失败解除（PR #1839 ai-review Important）
       if (unattendedRun) ctx.inferenceRecovery.consecutiveStreamBreakRounds = streamBrokeThisRound ? ctx.inferenceRecovery.consecutiveStreamBreakRounds + 1 : roundSucceeded ? 0 : ctx.inferenceRecovery.consecutiveStreamBreakRounds;
     },
-    async finish(response: ModelResponse): Promise<ModelResponse> {
+    async finish(raw: ModelResponse): Promise<ModelResponse> {
+      proposalFilter?.flush();
+      const response = roleChatProposal ? takeProposal(roleChatProposal, raw) : raw;
       if (hostReply) {
         if (!inferenceAbortController.signal.aborted && !ctx.runtime.control.isCancelled && !ctx.runtime.turn.needsReinference) {
           ctx.runtime.turn.appendStreamedContent(hostReply);

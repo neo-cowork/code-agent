@@ -81,6 +81,8 @@ export interface RuntimeContext {
   readonly agentId?: string;
   /** 本轮路由到的持久化角色；仅角色资产目录存在时设置。 */
   persistentRoleId?: string;
+  /** Set while a role talks with the user and may suggest a dedicated new role. */
+  roleChatProposal?: import('../../services/roleAssets/roleChatProposal').RoleChatProposal;
   readonly agentName?: string;
   /** 用户显式 /agent 请求的 agent id；与 agentId 不一致 = 显式选择已降级 */
   readonly requestedAgentId?: string;

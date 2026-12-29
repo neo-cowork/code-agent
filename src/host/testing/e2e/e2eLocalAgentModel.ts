@@ -846,9 +846,12 @@ export function buildE2ELocalAgentModelResponse(
     const copy = roleWakeFixtureCopy[getHostUiLocale()];
     const { title, draft } = copy;
     if (input.includes('wake_proposals') && input.includes(copy.evidence)) {
+      const block = ['```wake_proposals', JSON.stringify([{ kind: 'create_role', title, draft }]), '```'];
+      // In a chat the reply ends with the block. Only a wake adds its decision.
+      if (input.includes('<new_role_suggestion>')) return reply([copy.summary, ...block].join('\n'));
       return reply([
         copy.summary,
-        '```wake_proposals', JSON.stringify([{ kind: 'create_role', title, draft }]), '```',
+        ...block,
         `<decision>suggest</decision><rationale>${copy.rationale}</rationale><evidence>${copy.evidence}</evidence>`,
       ].join('\n'));
     }

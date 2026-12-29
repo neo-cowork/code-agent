@@ -13,6 +13,18 @@ describe('handoff stream filter', () => {
     expect(emitted.join('')).toBe('Done.\n');
   });
 
+  it('holds back only the block its caller names, and releases a near miss', () => {
+    const emitted: string[] = [];
+    const filter = createHandoffTailStreamFilter((text) => emitted.push(text), ['```wake_proposals']);
+
+    filter.push('Code: ``');
+    filter.push('`ts\nlet a = "<handoff-proposal>"\n```\nDone.\n```wake_');
+    filter.push('proposals\n[{"kind":"create_role"}]\n```\ntail');
+    filter.flush();
+
+    expect(emitted.join('')).toBe('Code: ```ts\nlet a = "<handoff-proposal>"\n```\nDone.\n');
+  });
+
   it('flushes ordinary content when no handoff tail begins', () => {
     const emitted: string[] = [];
     const filter = createHandoffTailStreamFilter((text) => emitted.push(text));

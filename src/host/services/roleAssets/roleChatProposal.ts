@@ -1,0 +1,118 @@
+// ============================================================================
+// RoleChatProposal — a role suggests a dedicated new role while talking to the user
+//
+// Same block, store, dismissal window and confirmation as a wake suggestion. The
+// block is for the host only, so it leaves the reply before the reply is streamed,
+// saved or sent anywhere. The run stores it once it has finished.
+// ============================================================================
+import { IPC_CHANNELS } from '../../../shared/ipc';
+import type { RuntimeContext } from '../../agent/runtime/runtimeContext';
+import { getHostUiLocale } from '../../config/hostUiLocale';
+import { getPermissionModeManager } from '../../permissions/modes';
+import { broadcastToRenderer } from '../../platform/windowBridge';
+import { createLogger } from '../infra/logger';
+import { listPersistentRoles } from './roleAssetService';
+import { matchRoleAuthoringSeed } from './roleCreationIntent';
+import { listRoleDrafts } from './roleDraftQueue';
+import { NEW_ROLE_EXAMPLE, PROPOSALS_FENCE, readChatAvoidTitles, storeWakeProposalsFromWake } from './roleWakeFindWork';
+
+const logger = createLogger('RoleChatProposal');
+
+/** An unfinished block runs to the end of the text. */
+const BLOCK_IN_REPLY = /```wake_proposals\b[\s\S]*?(?:```|$)/i;
+/** A /create-role interview goes on for a few messages before there is a draft. */
+const ROLE_INTERVIEW_MESSAGES = 3;
+
+export class RoleChatProposal {
+  /** Streaming stops showing the reply from here on. */
+  readonly openTag = PROPOSALS_FENCE;
+  private block?: string;
+
+  constructor(private readonly roleId: string, readonly guidance: string) {}
+
+  /** Returns the reply without the block. A reply that was only the block keeps its title. */
+  takeFrom(reply: string): string {
+    const found = BLOCK_IN_REPLY.exec(reply);
+    if (!found) return reply;
+    this.block = found[0];
+    const before = reply.slice(0, found.index).trimEnd();
+    const after = reply.slice(found.index + found[0].length).trimStart();
+    return [before, after].filter(Boolean).join('\n\n') || firstTitle(found[0]);
+  }
+
+  /** Stores the suggestion and tells open windows to show its card. */
+  async store(): Promise<void> {
+    if (!this.block) return;
+    const { resolveRoleProactivityConfig } = await import('./roleProactivity');
+    const stored = await storeWakeProposalsFromWake({
+      roleId: this.roleId,
+      finalOutput: this.block,
+      config: await resolveRoleProactivityConfig(this.roleId),
+      newRolesOnly: true,
+    });
+    logger.info('New-role suggestion from chat', { roleId: this.roleId, stored });
+    if (stored > 0) broadcastToRenderer(IPC_CHANNELS.ROLE_PROPOSALS_CHANGED, { roleId: this.roleId });
+  }
+}
+
+function firstTitle(block: string): string {
+  return /"title"\s*:\s*"((?:[^"\\]|\\.)+)"/.exec(block)?.[1].replace(/\\(["\\/])/g, '$1') ?? '';
+}
+
+/** Undefined when nobody would see the card, or when this chat is already creating a role. */
+export async function openRoleChatProposal(ctx: RuntimeContext, userText: string): Promise<RoleChatProposal | undefined> {
+  const roleId = ctx.persistentRoleId;
+  if (!roleId || !isUserConversation(ctx)) return;
+  if (await isCreatingRole(ctx, userText)) return;
+  const avoidTitles = await readChatAvoidTitles(roleId);
+  if (!avoidTitles) return;
+  const otherRoles = (await listPersistentRoles()).filter((id) => id !== roleId);
+  return new RoleChatProposal(roleId, formatGuidance(avoidTitles, otherRoles));
+}
+
+async function isCreatingRole(ctx: RuntimeContext, userText: string): Promise<boolean> {
+  const recent = ctx.messages.filter((message) => message.role === 'user' && message.visibility !== 'rewound')
+    .slice(-ROLE_INTERVIEW_MESSAGES).map((message) => message.content);
+  return [userText, ...recent].some((text) => matchRoleAuthoringSeed(text) !== null)
+    || (await listRoleDrafts()).some((draft) => draft.sessionId === ctx.sessionId);
+}
+
+function isUserConversation(ctx: RuntimeContext): boolean {
+  return ctx.historyVisibility !== 'meta'
+    && ctx.publishContextHealth !== false
+    && ctx.persistLongTermMemory !== false
+    && ctx.budgetScope !== 'unattended'
+    && !ctx.unattendedTurn && !ctx.auxiliaryRun && !ctx.delegationOrigin
+    && !ctx.channelGuest && !ctx.neoTag && !ctx.goalMode
+    && !getPermissionModeManager().isUnattendedSession(ctx.sessionId);
+}
+
+function formatGuidance(avoidTitles: readonly string[], otherRoles: readonly string[]): string {
+  const english = getHostUiLocale() === 'en';
+  const lines = english ? [
+    'Suggesting a dedicated role: you may suggest one when all of these hold.',
+    '- The same work has come up at least twice in this conversation, your history or your memory, or the user says it will keep coming up.',
+    '- It is outside your own specialty.',
+    '- It needs an owner from now on.',
+    'First do what the user asked. Then say in one sentence why a dedicated role would help, and put this block at the very end of your final reply:',
+    PROPOSALS_FENCE, `[${NEW_ROLE_EXAMPLE.en}]`, '```',
+    'The app turns the block into a card and the user decides. Do not mention the block, do not say a role was created, and do not create a role or schedule anything yourself. Write title, name, responsibilities and initialRoutine in the language the user writes in.',
+    'Leave the block out for one-off requests and for work within your specialty.',
+  ] : [
+    '建议专人负责：以下几点都满足时，可以建议设立一名新角色。',
+    '- 同一类工作在本次对话、履历或记忆里至少出现过两次，或用户说明以后还会反复需要。',
+    '- 这类工作不属于你的专长。',
+    '- 今后需要有人长期负责。',
+    '先完成用户这次的要求，再用一句话说明为什么值得交给专人，并在最终回复的最末尾附上这一段：',
+    PROPOSALS_FENCE, `[${NEW_ROLE_EXAMPLE.zh}]`, '```',
+    '应用会把这一段变成一张卡片，由用户决定。不要提到这一段，不要说角色已经创建，也不要自己创建角色或设置日程。title、name、responsibilities 和 initialRoutine 用用户所用的语言填写。',
+    '一次性的要求和你专长内的工作都不要附这一段。',
+  ];
+  if (otherRoles.length > 0) {
+    lines.push(`${english ? 'Other roles the user already has. Do not suggest a new one for work that is theirs: ' : '用户已有以下其他角色，属于他们的工作不要建议新角色：'}${JSON.stringify(otherRoles)}`);
+  }
+  if (avoidTitles.length > 0) {
+    lines.push(`${english ? 'Already in front of the user, accepted or turned down. Do not suggest these again under any name: ' : '以下建议用户已经看到或处理过，换个名字也不要再提：'}${JSON.stringify(avoidTitles)}`);
+  }
+  return ['<new_role_suggestion>', ...lines, '</new_role_suggestion>'].join('\n');
+}

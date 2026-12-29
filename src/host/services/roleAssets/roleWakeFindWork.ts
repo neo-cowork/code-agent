@@ -7,6 +7,7 @@
 // roles/<roleId>/wake-proposals.json。卡片点击 = 以 prompt 在专家会话开一轮
 // 对话（发送/写日历仍走审批）；「先不」= PROPOSAL_DISMISS_DAYS 天内不再重复。
 // 发送类工具在 resolveWakeRunToolScope 已排除，这里只约定只读巡检。
+// 角色在普通对话里也能用同一个块建议新角色（roleChatProposal.ts），入库与冷却共用本文件。
 // ============================================================================
 import * as fs from 'fs/promises';
 import * as path from 'path';
@@ -23,14 +24,20 @@ import { formatTopicPreferencePrompt, topicExcludeHits } from './wakeRationale';
 const logger = createLogger('RoleWakeFindWork');
 
 /** 提议块标记：模型在回复末尾用 ```wake_proposals JSON 围栏给出提议。 */
+export const PROPOSALS_FENCE = '```wake_proposals';
 const PROPOSALS_BLOCK_PATTERN = /```wake_proposals\s*([\s\S]*?)```/i;
+/** One new-role suggestion as the model should write it, shared by wakes and chats. */
+export const NEW_ROLE_EXAMPLE = {
+  zh: '{"kind":"create_role","title":"设立供应商跟进专员","draft":{"name":"供应商跟进专员","responsibilities":"跟踪报价和交付承诺","initialRoutine":"每周检查待回复报价，起草跟进清单"}}',
+  en: '{"kind":"create_role","title":"Create a supplier liaison","draft":{"name":"Supplier liaison","responsibilities":"Track quotes and delivery commitments","initialRoutine":"Review outstanding quotes weekly and draft a follow-up list"}}',
+} as const;
 const TITLE_MAX_CHARS = 80;
 const PROMPT_MAX_CHARS = 500;
 
 /** wake-proposals.json 落盘形状（dismissed 名单是 host 私有，不出 IPC）。 */
 interface WakeProposalsState {
   proposals: RoleWakeProposal[];
-  /** draft: the dismissed new-role suggestion, kept verbatim for later comparison. */
+  /** Turned-down cards and accepted new roles. draft: the new-role suggestion, kept verbatim for later comparison. */
   dismissed: Array<{ title: string; dismissedAt: string; draft?: NewRoleSuggestion['draft'] }>;
 }
 
@@ -73,10 +80,10 @@ function buildWakeExternalDeltaSection(input: WakeExternalDeltaInput): string {
   lines.push(
     '',
     `有值得处理的工作时，最多给出 ${ROLE_PROACTIVITY.MAX_PROPOSALS} 条提议，放在回复末尾。没有合适提议就省略此块。示例：`,
-    '```wake_proposals',
+    PROPOSALS_FENCE,
     english
-      ? '[{"title":"Short title","prompt":"A request to draft or plan first"},{"kind":"create_role","title":"Create a supplier liaison","draft":{"name":"Supplier liaison","responsibilities":"Track quotes and delivery commitments","initialRoutine":"Review outstanding quotes weekly and draft a follow-up list"}}]'
-      : '[{"title":"一句话标题","prompt":"以第一人称写给自己的一条委托：从起草或拟定计划开始"},{"kind":"create_role","title":"设立供应商跟进专员","draft":{"name":"供应商跟进专员","responsibilities":"跟踪报价和交付承诺","initialRoutine":"每周检查待回复报价，起草跟进清单"}}]',
+      ? `[{"title":"Short title","prompt":"A request to draft or plan first"},${NEW_ROLE_EXAMPLE.en}]`
+      : `[{"title":"一句话标题","prompt":"以第一人称写给自己的一条委托：从起草或拟定计划开始"},${NEW_ROLE_EXAMPLE.zh}]`,
     '```',
     '提议规则：普通提议只做起草、拟计划或整理。发送或改写外部数据必须等用户确认。',
     english
@@ -96,6 +103,7 @@ function parseWakeProposals(input: {
   pending: readonly RoleWakeProposal[];
   dismissed: WakeProposalsState['dismissed'];
   config?: RoleProactivityConfig;
+  newRolesOnly?: boolean;
 }): RoleWakeProposal[] {
   const block = input.finalOutput.match(PROPOSALS_BLOCK_PATTERN)?.[1];
   if (!block?.trim()) return [];
@@ -116,6 +124,7 @@ function parseWakeProposals(input: {
     if (proposals.length >= ROLE_PROACTIVITY.MAX_PROPOSALS) break;
     const proposal = readProposal(item);
     if (!proposal || seen.has(proposal.title)) continue;
+    if (input.newRolesOnly && proposal.kind !== 'create_role') continue;
     const details = proposal.kind === 'create_role'
       ? Object.values(proposal.draft).join('\n')
       : proposal.prompt;
@@ -218,6 +227,14 @@ async function updateProposals<T>(roleId: string, update: (state: WakeProposalsS
   }
 }
 
+function settledEntry(proposal: RoleWakeProposal): WakeProposalsState['dismissed'][number] {
+  return {
+    title: proposal.title,
+    dismissedAt: new Date().toISOString(),
+    ...(proposal.kind === 'create_role' ? { draft: proposal.draft } : {}),
+  };
+}
+
 function activeDismissals(state: WakeProposalsState, now = Date.now()): WakeProposalsState['dismissed'] {
   const cutoff = now - ROLE_PROACTIVITY.PROPOSAL_DISMISS_DAYS * 24 * 60 * 60 * 1000;
   return state.dismissed.filter((entry) => Date.parse(entry.dismissedAt) > cutoff);
@@ -268,11 +285,19 @@ export async function buildFirstWeekFindWorkPrompt(roleId: string, config: RoleP
   return formatFirstWeekFindWorkPrompt(formatTopicPreferencePrompt(config), avoidTitles, getHostUiLocale());
 }
 
-/** 醒来跑完后：解析提议块并落盘（与决策无关；无块/坏块不动现有 pending）。返回入库条数。 */
+/** Titles a chat should not suggest again. Null means the role has no room for another card. */
+export async function readChatAvoidTitles(roleId: string): Promise<string[] | null> {
+  const state = await readWakeProposalsState(roleId);
+  return state.proposals.length < ROLE_PROACTIVITY.MAX_PROPOSALS ? activeAvoidTitles(state) : null;
+}
+
+/** 醒来或对话跑完后：解析提议块并落盘（与决策无关；无块/坏块不动现有 pending）。返回入库条数。 */
 export async function storeWakeProposalsFromWake(input: {
   roleId: string;
   finalOutput: string;
   config?: RoleProactivityConfig;
+  /** A chat only suggests roles. The user is already there to ask for ordinary work. */
+  newRolesOnly?: boolean;
 }): Promise<number> {
   if (!isSafeRoleId(input.roleId)) return 0;
   return updateProposals(input.roleId, async (state) => {
@@ -281,6 +306,7 @@ export async function storeWakeProposalsFromWake(input: {
       pending: state.proposals,
       dismissed: activeDismissals(state),
       ...(input.config ? { config: input.config } : {}),
+      ...(input.newRolesOnly ? { newRolesOnly: true } : {}),
     });
     const added = parsed.slice(0, Math.max(0, ROLE_PROACTIVITY.MAX_PROPOSALS - state.proposals.length));
     if (added.length === 0) return 0;
@@ -341,6 +367,8 @@ export async function acceptWakeProposal(roleId: string, title: string): Promise
     const found = state.proposals.find((p) => p.title === trimmed);
     if (!found) return null;
     state.proposals = state.proposals.filter((p) => p !== found);
+    // An accepted role is settled too. Without this the same chat would suggest it again next turn.
+    if (found.kind === 'create_role') state.dismissed.push(settledEntry(found));
     await writeWakeProposalsState(roleId, state);
     if (found.kind === 'create_role') {
       return {
@@ -362,11 +390,7 @@ export async function dismissWakeProposal(roleId: string, title: string): Promis
       return { success: false };
     }
     state.proposals = state.proposals.filter((p) => p !== found);
-    state.dismissed.push({
-      title: found.title,
-      dismissedAt: new Date().toISOString(),
-      ...(found.kind === 'create_role' ? { draft: found.draft } : {}),
-    });
+    state.dismissed.push(settledEntry(found));
     await writeWakeProposalsState(roleId, state);
     return { success: true };
   });

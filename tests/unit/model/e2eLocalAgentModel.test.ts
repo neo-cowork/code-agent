@@ -112,6 +112,12 @@ describe('e2eLocalAgentModel', () => {
     expect(proposal.content).toContain(JSON.stringify([{
       kind: 'create_role', title, draft: { name, responsibilities, initialRoutine },
     }]));
+    expect(proposal.content).toContain('<decision>');
+    const chat = respond(`<new_role_suggestion> wake_proposals ${evidence}`);
+    expect(chat.content).toContain(JSON.stringify([{
+      kind: 'create_role', title, draft: { name, responsibilities, initialRoutine },
+    }]));
+    expect(chat.content).not.toContain('<decision>');
     const prompt = `${name} ${friday}`;
     expect(respond(prompt).toolCalls).toMatchObject([{
       name: 'propose_role', arguments: { roleId: name, description: friday },
