@@ -1,0 +1,6 @@
+{
+  "files": {
+    "src/host/internalFeatures/internalFeatureContract.ts": 3,
+    "src/host/internalFeatures/internalFeatureHostRuntime.ts": 4
+  }
+}

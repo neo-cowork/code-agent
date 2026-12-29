@@ -2,7 +2,9 @@
 // Scope 4 compares source literals by file and nearest declaration. Only removals
 // can be automated (--update-baseline). Exceptions require a reviewed reason.
 // --init-baseline is reserved for the first scan or a scope migration.
-import { spawnSync } from 'node:child_process';
+import {
+  baselineArgs, migrateShards, readBaseline, readCommittedBaseline, writeBaseline, keyOf, SCOPE_VERSION,
+} from './lib/cjk-baseline-shards.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import process from 'node:process';
@@ -12,7 +14,6 @@ import { fileURLToPath } from 'node:url';
 const scriptPath = fileURLToPath(import.meta.url);
 const defaultRepoRoot = path.resolve(path.dirname(scriptPath), '../..');
 
-const SCOPE_VERSION = 4;
 const RENDERER_ROOT = 'src/renderer';
 const LITERAL_ROOTS = [
   'src/shared/contract',
@@ -21,8 +22,7 @@ const LITERAL_ROOTS = [
   'src/host/diagnostics',
 ];
 const DEFAULT_BASELINE_REL = 'scripts/ci/renderer-cjk-expanded-baseline.json';
-const BASE_REF_ENV = 'RENDERER_CJK_RATCHET_BASE_REF';
-const DEFAULT_BASE_REFS = ['origin/main', 'main'];
+const KIND = 'renderer-cjk-expanded';
 
 const SOURCE_EXTENSIONS = new Set(['.ts', '.tsx', '.mts', '.cts', '.js', '.jsx', '.mjs', '.cjs']);
 // 汉字 + 中文标点（CJK 符号与标点区 \u3000-\u303f：、。「」等；全角形式区 \uff00-\uffef：：，（）；！？等）。
@@ -138,10 +138,6 @@ function exempt(node) {
     ['console', 'logger'].includes(ts.isIdentifier(receiver) ? receiver.text : receiver.name.text);
 }
 
-function keyOf({ file, symbol, literal }) {
-  return JSON.stringify([file, symbol, literal]);
-}
-
 function scanFile(source, file, findings) {
   function visit(node) {
     if (node !== source && exempt(node)) return;
@@ -233,151 +229,28 @@ function scanAll(rootDir) {
   return findings;
 }
 
-function parseBaseline(jsonText, baselinePath) {
-  const parsed = JSON.parse(jsonText);
-  const scopeVersion = parsed.scopeVersion ?? 1;
-  if (parsed.schemaVersion === 1 && Number.isInteger(scopeVersion) && scopeVersion > 0 && scopeVersion < SCOPE_VERSION) {
-    return { scopeVersion };
-  }
-  if (parsed.schemaVersion !== 2 || scopeVersion !== SCOPE_VERSION || !Array.isArray(parsed.entries)) {
-    throw new Error(`基线格式无效：${baselinePath}`);
-  }
+function saveFindings(baselinePath, findings, baseline) {
   const entries = new Map();
-  for (const entry of parsed.entries) {
-    const { file, symbol, literal, status, count = 1, reason, ...rest } = entry;
-    const key = keyOf(entry);
-    if (![file, symbol, literal].every(x => typeof x === 'string' && x.trim()) ||
-        !['todo', 'exempt'].includes(status) || !Number.isSafeInteger(count) || count < 1 ||
-        Object.keys(rest).length || entries.has(key)) {
-      throw new Error('基线条目无效或重复：' + key);
-    }
-    if (status === 'exempt' && (typeof reason !== 'string' || !reason.trim())) {
-      throw new Error('例外必须提供非空 reason：' + key);
-    }
-    if (status === 'todo' && reason !== undefined) throw new Error('todo 不允许 reason：' + key);
-    entries.set(key, { ...entry, count });
+  for (const [key, hit] of findings) {
+    const { file, symbol, literal, count } = hit;
+    const { status = 'todo', reason } = baseline.entries?.get(key) ?? {};
+    const entry = { file, symbol, literal, status };
+    if (reason) entry.reason = reason;
+    if (count > 1 || baseline.entries?.get(key)?.count === 1) entry.count = count;
+    entries.set(key, entry);
   }
-  return { scopeVersion, entries };
+  writeBaseline(KIND, baselinePath, entries, baseline);
 }
 
-function readBaseline(baselinePath) {
-  if (!fs.existsSync(baselinePath)) {
-    throw new Error(`基线文件不存在：${baselinePath}`);
-  }
-  return parseBaseline(fs.readFileSync(baselinePath, 'utf8'), baselinePath);
-}
-
-function runGit(repoRoot, args) {
-  return spawnSync('git', ['-C', repoRoot, ...args], { encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 });
-}
-
-// 已提交的基线：与 origin/main 的 merge-base 上那一份；那里还没有基线文件（本门首次引入的分支）
-// 或扫描口径不同的时候退到 HEAD。两处都没有可比基线 = 首次初始化/扩围。跳过原因不静默。
-function readCommittedBaseline(repoRoot, baselinePath) {
-  const topLevel = runGit(repoRoot, ['rev-parse', '--show-toplevel']);
-  if (topLevel.error || topLevel.status !== 0) {
-    if (topLevel.error || fs.existsSync(path.join(repoRoot, '.git'))) throw new Error('无法确定 git 工作树');
-    return { skipped: '不在 git 工作树内' };
-  }
-  const relPath = toPosix(path.relative(fs.realpathSync(topLevel.stdout.trim()), fs.realpathSync(baselinePath)));
-  if (relPath.startsWith('../') || path.isAbsolute(relPath)) {
-    throw new Error('基线文件不在仓库内');
-  }
-
-  const configured = process.env[BASE_REF_ENV];
-  const candidates = configured ? [configured] : DEFAULT_BASE_REFS;
-  let mergeBase = '';
-  for (const candidate of candidates) {
-    const result = runGit(repoRoot, ['merge-base', 'HEAD', candidate]);
-    if (result.status === 0 && result.stdout.trim()) {
-      mergeBase = result.stdout.trim();
-      break;
-    }
-  }
-  if (!mergeBase) {
-    throw new Error(
-      `无法解析比较基点（试过 ${candidates.join(' / ')}）；` +
-      `设置 ${BASE_REF_ENV} 或确保 origin/main / main 可用（浅克隆先 git fetch --unshallow）`,
-    );
-  }
-
-  const skippedScopes = [];
-  for (const ref of [mergeBase, 'HEAD']) {
-    const shown = runGit(repoRoot, ['show', `${ref}:${relPath}`]);
-    if (shown.status !== 0) {
-      const tracked = runGit(repoRoot, ['ls-tree', ref, '--', relPath]);
-      if (tracked.status !== 0 || tracked.stdout.trim()) throw new Error('无法读取已提交的基线：' + ref);
-      continue;
-    }
-    const label = ref === 'HEAD' ? 'HEAD' : ref.slice(0, 9);
-    const committed = parseBaseline(shown.stdout, `${label}:${relPath}`);
-    if (committed.scopeVersion !== SCOPE_VERSION) {
-      skippedScopes.push(`已提交的基线（${label}）按口径 ${committed.scopeVersion} 录制，当前口径 ${SCOPE_VERSION}`);
-      continue;
-    }
-    return { label, entries: committed.entries };
-  }
-  return {
-    skipped: skippedScopes.length > 0
-      ? `${skippedScopes.join('；')}；口径升级后的重录不与旧基线逐条比对`
-      : `比较基点 ${mergeBase.slice(0, 9)} 与 HEAD 都还没有已提交的基线（首次引入）`,
-  };
-}
-
-function parseCliArgs(argv) {
-  let repoRoot = defaultRepoRoot;
-  let baselineArg = DEFAULT_BASELINE_REL;
-  let updateBaseline = false;
-  let initBaseline = false;
-
-  for (let i = 0; i < argv.length; i += 1) {
-    const arg = argv[i];
-    if (arg === '--update-baseline') {
-      updateBaseline = true;
-    } else if (arg === '--init-baseline') {
-      initBaseline = true;
-    } else if (arg === '--repo-root') {
-      const next = argv[i + 1];
-      if (!next || next.startsWith('--')) throw new Error('--repo-root 需要目录参数');
-      repoRoot = path.resolve(next);
-      i += 1;
-    } else if (arg === '--baseline') {
-      const next = argv[i + 1];
-      if (!next || next.startsWith('--')) throw new Error('--baseline 需要文件路径参数');
-      baselineArg = next;
-      i += 1;
-    } else {
-      throw new Error(`不支持的参数：${arg}`);
-    }
-  }
-
-  const baselinePath = path.isAbsolute(baselineArg)
-    ? baselineArg
-    : path.resolve(repoRoot, baselineArg);
-
-  return { repoRoot, baselinePath, updateBaseline, initBaseline };
-}
-
-
-function writeBaseline(baselinePath, findings, previous) {
-  const entries = [...findings.keys()].sort().map(key => {
-    const { file, symbol, literal, count } = findings.get(key);
-    const { status = 'todo', reason } = previous?.get(key) ?? {};
-    return { file, symbol, literal, status, reason, count: count > 1 ? count : undefined };
-  });
-  fs.mkdirSync(path.dirname(baselinePath), { recursive: true });
-  fs.writeFileSync(baselinePath, JSON.stringify({ schemaVersion: 2, scopeVersion: SCOPE_VERSION, entries }, null, 2) + '\n');
-}
-
-function checkCommitted(entries, committed, errors) {
+function checkCommitted(baseline, committed, errors) {
   if (committed.skipped) {
     console.log('未做手工上调比对：' + committed.skipped);
     return;
   }
-  for (const [key, entry] of entries) {
+  for (const [key, entry] of baseline.entries) {
     const old = committed.entries.get(key);
-    if (old?.status === entry.status && entry.count <= old.count) continue;
-    if (entry.status === 'exempt' && old?.status !== 'todo') {
+    if (old?.status === entry.status && (entry.count ?? 1) <= (old.count ?? 1)) continue;
+    if (!baseline.sharded && !committed.sharded && entry.status === 'exempt' && !old) {
       console.log(`例外上调：${key} reason=${entry.reason}`);
     } else {
       errors.push(`基线被手工上调（对比 ${committed.label}）或更改状态：${key}；todo 只允许删除，请使用 src/renderer/i18n/`);
@@ -387,24 +260,27 @@ function checkCommitted(entries, committed, errors) {
 
 function runCli() {
   try {
-    const { repoRoot, baselinePath, updateBaseline, initBaseline } = parseCliArgs(process.argv.slice(2));
+    const options = baselineArgs(process.argv.slice(2), defaultRepoRoot, DEFAULT_BASELINE_REL);
+    const { repoRoot, baselinePath, updateBaseline, initBaseline, allowStale } = options;
+    if (options.migrate) return migrateShards(KIND, baselinePath);
     const findings = scanAll(repoRoot);
     if (initBaseline) {
-      if (fs.existsSync(baselinePath) && readBaseline(baselinePath).scopeVersion === SCOPE_VERSION) {
+      if (fs.existsSync(baselinePath) && readBaseline(KIND, baselinePath).scopeVersion === SCOPE_VERSION) {
         throw new Error('禁止 --init-baseline 覆盖，清理后请用 --update-baseline');
       }
-      writeBaseline(baselinePath, findings);
+      saveFindings(baselinePath, findings, options);
       console.log(`已初始化基线：${findings.size} 条`);
       return;
     }
-    const { scopeVersion, entries } = readBaseline(baselinePath);
+    const baseline = readBaseline(KIND, baselinePath);
+    const { scopeVersion, entries } = baseline;
     if (scopeVersion !== SCOPE_VERSION) {
       throw new Error(`基线按口径 ${scopeVersion} 录制，脚本当前口径 ${SCOPE_VERSION}，请用 --init-baseline 重录`);
     }
     const errors = [];
-    checkCommitted(entries, readCommittedBaseline(repoRoot, baselinePath), errors);
+    checkCommitted(baseline, readCommittedBaseline(KIND, repoRoot, baselinePath), errors);
     for (const [key, hit] of findings) {
-      const allowed = entries.get(key)?.count ?? 0;
+      const allowed = entries.has(key) ? entries.get(key).count ?? 1 : 0;
       if (hit.count > allowed) {
         errors.push(`${hit.location} [${hit.symbol}] ${hit.literal.replace(/\r?\n/g, '\\n')} current=${hit.count} > baseline=${allowed} 请移入 src/renderer/i18n/`);
       }
@@ -412,10 +288,13 @@ function runCli() {
     const removed = { todo: 0, exempt: 0 };
     for (const [key, entry] of entries) {
       const current = findings.get(key)?.count ?? 0;
-      if (current >= entry.count) continue;
-      removed[entry.status] += entry.count - current;
+      const count = entry.count ?? 1;
+      if (current >= count) continue;
+      removed[entry.status] += count - current;
       if (!updateBaseline) {
-        errors.push(`基线过期：${key} status=${entry.status} current=${current} < baseline=${entry.count} 请用 --update-baseline`);
+        const message = `基线过期：${key} status=${entry.status} current=${current} < baseline=${count} 请用 --update-baseline`;
+        if (allowStale) console.log('待收紧 (pending tightening)：' + message);
+        else errors.push(message);
       }
     }
     if (errors.length) {
@@ -423,9 +302,10 @@ function runCli() {
       throw new Error(errors.join('\n'));
     }
     if (updateBaseline) {
-      writeBaseline(baselinePath, findings, entries);
+      saveFindings(baselinePath, findings, baseline);
       console.log(`Removed baseline occurrences: todo=${removed.todo}, exempt=${removed.exempt}`);
     }
+    if (!updateBaseline && (removed.todo || removed.exempt)) return;
     console.log(`[renderer-cjk-expanded-ratchet] ✓ ${findings.size} 条与基线一致`);
   } catch (error) {
     console.error(`[renderer-cjk-expanded-ratchet] ✗ ${error instanceof Error ? error.message : String(error)}`);

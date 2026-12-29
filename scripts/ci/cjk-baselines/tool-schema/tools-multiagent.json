@@ -1,0 +1,5 @@
+{
+  "tools/modules/multiagent/spawnAgent.schema.ts": 2,
+  "tools/modules/multiagent/workflow.schema.ts": 2,
+  "tools/modules/multiagent/workflowOrchestrate.schema.ts": 1
+}
