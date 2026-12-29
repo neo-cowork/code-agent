@@ -375,3 +375,147 @@ AssertionError: expected false to be true // Object.is equality
   - Pending CI：待本轮推送后由 GitHub Actions `swarm-ci` 在最终 HEAD 验证。
 
 证据档位：static-contract + hermetic-protocol + fault-injection + real-runtime（headless webServer + Playwright，Mac mini 原生弹窗与外部 dogfood LLM 实跑待补）
+
+## Rework r1 (2026-12-29)
+
+- **起点提交 / Tested revision**: `7f0cf3e68fb92e8af1f50592abd9ceedb2c7bcfc`（分支 `mq/fix-fix-stop-and-quit-tasks-keep-running-60s-fu1-realrun`，仅更新 PR #5478；不从 `main` 重起、不 rebase、不 force push）
+- **构建产物**: 于 `7f0cf3e6` 实跑 `npm run build:web && npm run build:renderer` 生成 `dist/web/webServer.cjs` + `dist/renderer`；本轮实跑验证所有代码路径均正常通过，无需修改 `src/` 或 `tests/`，无模型可见 prompt 改动（无需 `docs/prompt-changes/`）。
+- **执行环境与边界诚实声明**:
+  - 云端 Linux 容器（Node `v24.15.0` / npm `11.12.1`，`CI=true`、`CODE_AGENT_KEYCHAIN_DISABLED=1`、`CODE_AGENT_SKIP_CLOUD_SESSION_LIST=1`、`OS_SANDBOX_ENABLED=false`）不含 Mac mini 本机路径（`~/work/fleet-console/mini/...`、`~/.ship/grab/realrun-dev-model`）及外部 LLM API Key，也不含原生 macOS 桌面壳。
+  - 为闭环核验 G1、G2 与 ③ 的真实运行时/UI/数据库链路（而不伪造外部模型），本轮以**关闭 `CODE_AGENT_E2E` 的真实 `dist/web/webServer.cjs` + `dist/renderer`**、独立的 ZH/EN Playwright Chromium 持久化上下文、隔离 `/tmp` 工作区内的本地 `会议纪要.md` 夹具、以及**本地回环 OpenAI-compatible SSE 桩服务**（`provider=openai`、`model=gpt-4o`、`baseUrl=http://127.0.0.1:<port>/v1`）完整走通：`OpenAIProvider` 真实流式请求 → 真实 `Read` 工具读盘 → 运行中 `POST /api/quit-intent {"mode":"stop"}` + `SIGTERM` → `parkPrimaryRunsOnStopIntentShutdown` 停靠落库 `waiting + user_stop` → 停机期间经外部脚本（`DurableRunKernel` + `DurableRunRepository`）写入 350 条更早停靠 run → 重启不切会话自动回到原会话 → 截可读首屏图并计时 → 点一次「继续」/「Continue」→ 同一 `run_id` 真实执行 `Write` 写出 `执行手册.md` 并产出新助手回复；③ 同步在真实 `initMCPClient` 拨号挂起本地 `/mcp` 的条件下一直等到 `Web capability bootstrap complete` 真实落日志并做严格时间戳比较。
+  - **仍明确标为 Unrun / Pending（未伪造）**：
+    - Mac mini 本机外部 dogfood 模型（`~/.ship/grab/realrun-dev-model`）+ `~/work/fleet-console/mini/fixtures/realrun/会议纪要.md` 真跑；
+    - 原生 macOS Dev 槽 ⌘Q「停止并退出」弹窗与托管浏览器步骤（归属原生后续单 `N-FIX-STOP-AND-QUIT-TASKS-KEEP-RUNNING-60S-FU1-REALRUN`）；
+    - `NOT_RUN gates:fast / private-inputs / mini`（`resolveAnswerSideRoot(process.cwd())` 探针返回 `MISSING`）；
+    - 本次推送后终版 HEAD 的 PR CI（注：起点提交 `7f0cf3e6` 已在 PR #5478 上通过全部 20+ 项 CI，包括 `Swarm smoke`、`Swarm full`、`Unit + renderer vitest 1-6/6`、`WebServer 打包启动闸`、`Long-session scroll correctness` 等）。
+
+### G1 & G2：中英文真实任务运行中停止、350 积压重启自动回原会话、首屏截图与点击继续后同一 run 推进
+
+> 对应原条款：`00cbdbd5688ff1ec` [①]（`device, storage`）与 `4a418c6455e07b39` [②]（`measure`），按返修说明补充连续记录、可读首屏截图及点击继续后同一 `run_id` 的工具执行与助手输出证据。
+
+#### 1. 中文端到端（`zh-350`，独立持久化上下文与隔离数据目录）
+
+- **标识与环境**：`run_id=run-8965d328-d296-49ca-a562-b4c315438909`，`session_id=session_1798539130253_1641d65a`，`htmlLang`: 启动 `zh-CN` → 重开 `zh-CN`，模型通道：本地回环 OpenAI-compatible SSE 桩（`openai / gpt-4o`）。
+- **输入（原提示词）**：`请根据会议纪要.md 写一份 3000 字的项目执行手册，保存为执行手册.md，写完告诉我。`
+- **运行中停止（Step c）**：
+  - 停止前实测活跃状态：`GET /api/quit-guard` → `{"activeRuns":1,"armedSchedules":0,"language":"zh"}`；`Read` 工具已落账（`tool_execution_events` `id=1..2`，`tool_call_id=call_read_notes_1798539135983`），正流式输出初稿。
+  - 发送 `POST /api/quit-intent` `{"mode":"stop"}`（Bearer token）→ HTTP `200 {"ok":true,"mode":"stop"}`，随后发送 `SIGTERM` 停机；日志命中：
+    ```text
+    [shutdown] stop-intent park: {"intent":"stop","parked":1,"terminalCancelled":0,"skipped":0,"errors":0}
+    ```
+  - 停机后 `durable_runs` 读回：
+    ```json
+    {"run_id":"run-8965d328-d296-49ca-a562-b4c315438909","session_id":"session_1798539130253_1641d65a","status":"waiting","attempt":1,"lease_expires_at":1798539136618,"created_at":1798539135533,"updated_at":1798539136618,"interruptCause":"user_stop","envelopeStatus":"waiting"}
+    ```
+- **停机期间写入 350 条更早停靠积压（Step d）**：
+  - 外部脚本经 `DurableRunKernel` + `DurableRunRepository` 写入：`{"seededBacklog":350,"totalWaitingRuns":351,"maxBacklogUpdatedAt":1798539085033,"beforeTs":1798539135533}`。
+- **重启与自动回到原会话（Step e，不切会话）**：
+  - 重启 `/api/health`：`2609 ms`；用户消息可见：`1358 ms`；**用户消息可见到提示 +「继续」按钮可见：`6 ms`**（`< 3,000 ms`）。
+  - 首屏可见文案：`你停止了这次任务 · 点「继续」可接着做`，可见按钮：`继续`。
+  - 早通道路径日志：
+    ```text
+    2026-12-29T10:12:20.274Z INFO [WebServer] Durable parked runs claimed early { count: 351, durationMs: 428 }
+    ```
+  - `durable_run_attempts`（attempt 2）：
+    ```json
+    {"run_id":"run-8965d328-d296-49ca-a562-b4c315438909","attempt":2,"status":"ended","recovery_reason":"lease_expired","started_at":1798539139846,"ended_at":1798539142803}
+    ```
+  - `[durable-sweeper] reclaimed runId=run-8965d328-d296-49ca-a562-b4c315438909`：**无（0 行）**。
+- **点击一次「继续」后同一 `run_id` 推进（G2 证据）**：
+  - `durable_run_events`（attempt 2，同一 `run_id`）：`seq=10 manual_resume_requested (1798539141944)` → `seq=11..13 native_model_operation` → `seq=14..15 native_tool_operation (1798539142459..1798539142488)` → `seq=16..18 native_model_operation` → `seq=19 run_completed (1798539142803)`；最终 `durable_runs.status = "completed"`。
+  - 新增 `tool_execution_events` 行（点击继续后，同一会话与 run 的 `Write` 工具）：
+    ```json
+    {"id":3,"execution_id":"91879e68-678d-487a-8da9-31a016eabca3","tool_name":"Write","tool_call_id":"call_write_handbook_1798539142356","phase":"begin","status":null,"recorded_at":1798539142459}
+    {"id":4,"execution_id":"91879e68-678d-487a-8da9-31a016eabca3","tool_name":"Write","tool_call_id":null,"phase":"complete","status":"success","recorded_at":1798539142487}
+    ```
+  - 落盘产物与新助手输出：`执行手册.md` 已写入隔离工作区（`2375` bytes）；新助手消息 `c136a7e2-5b09-406b-94ae-1ec8c6085ba3`（`1798539142669`）：`已根据《会议纪要.md》完成项目执行手册编写，并保存到工作区的 \`执行手册.md\`（包含目标、角色矩阵、三阶段排期、权限规范、质量门禁与回滚预案）。`
+  - 写文件审批卡片记录：**未弹出**（未开启 `--auto-approve`；界面权限档位为默认 `文件夹外先问我`，向会话已绑定工作区目录内写入 `执行手册.md` 按默认策略直接执行并记录工具账本）。
+- **可读截图（人工逐图核验）**：
+  - 点击前首屏：[zh-350-before-continue.png](./N-FIX-FIX-STOP-AND-QUIT-TASKS-KEEP-RUNNING-60S-FU1-REALRUN/zh-350-before-continue.png)（自动停在「项目执行手册」会话，可见原提示、`读取了 会议纪要.md`、停前初稿、`你停止了这次任务 · 点「继续」可接着做` 与「继续」按钮）
+  - 点击后完成态：[zh-350-after-continue.png](./N-FIX-FIX-STOP-AND-QUIT-TASKS-KEEP-RUNNING-60S-FU1-REALRUN/zh-350-after-continue.png)（可见新助手确认文案、`执行手册.md` 成品卡与右侧预览面板）
+
+#### 2. 英文端到端（`en-350`，独立持久化上下文与隔离数据目录）
+
+- **标识与环境**：`run_id=run-a7486c96-8b5a-464d-907f-e5b4ac5356b6`，`session_id=session_1798539164302_72c394ba`，`htmlLang`: 启动 `en` → 重开 `en`，模型通道：本地回环 OpenAI-compatible SSE 桩（`openai / gpt-4o`）。
+- **输入（原提示词）**：`Write a 3,000-word project handbook based on 会议纪要.md, save it as 执行手册.md, and tell me when it is done.`
+- **运行中停止（Step c）**：
+  - 停止前实测：`GET /api/quit-guard` → `{"activeRuns":1,"armedSchedules":0,"language":"en"}`；`Read` 工具已落账（`id=1..2`，`call_read_notes_1798539169899`）。
+  - `POST /api/quit-intent {"mode":"stop"}` → HTTP `200 {"ok":true,"mode":"stop"}` + `SIGTERM`；日志：`[shutdown] stop-intent park: {"intent":"stop","parked":1,"terminalCancelled":0,"skipped":0,"errors":0}`。
+  - 停机后 `durable_runs` 读回：
+    ```json
+    {"run_id":"run-a7486c96-8b5a-464d-907f-e5b4ac5356b6","session_id":"session_1798539164302_72c394ba","status":"waiting","attempt":1,"lease_expires_at":1798539170917,"created_at":1798539169475,"updated_at":1798539170917,"interruptCause":"user_stop","envelopeStatus":"waiting"}
+    ```
+- **停机期间写入 350 条更早停靠积压（Step d）**：
+  - 外部脚本输出：`{"seededBacklog":350,"totalWaitingRuns":351,"maxBacklogUpdatedAt":1798539118975,"beforeTs":1798539169475}`。
+- **重启与自动回到原会话（Step e，不切会话）**：
+  - 重启 `/api/health`：`2487 ms`；用户消息可见：`1374 ms`；**用户消息可见到提示 + `Continue` 按钮可见：`39 ms`**（`< 3,000 ms`）。
+  - 首屏可见文案：`You stopped this task · press Continue to pick it up`，可见按钮：`Continue`。
+  - 早通道路径日志：
+    ```text
+    2026-12-29T10:12:54.621Z INFO [WebServer] Durable parked runs claimed early { count: 351, durationMs: 424 }
+    ```
+  - `durable_run_attempts`（attempt 2）：
+    ```json
+    {"run_id":"run-a7486c96-8b5a-464d-907f-e5b4ac5356b6","attempt":2,"status":"ended","recovery_reason":"lease_expired","started_at":1798539174197,"ended_at":1798539177177}
+    ```
+  - `[durable-sweeper] reclaimed runId=run-a7486c96-8b5a-464d-907f-e5b4ac5356b6`：**无（0 行）**。
+- **点击一次 `Continue` 后同一 `run_id` 推进（G2 证据）**：
+  - `durable_run_events`（attempt 2）：`seq=10 manual_resume_requested (1798539176344)` → `seq=11..13 native_model_operation` → `seq=14..15 native_tool_operation (1798539176854..1798539176879)` → `seq=16..18 native_model_operation` → `seq=19 run_completed (1798539177177)`；最终 `durable_runs.status = "completed"`。
+  - 新增 `tool_execution_events` 行（点击 Continue 后）：
+    ```json
+    {"id":3,"execution_id":"42fff9b1-0ff2-4f72-bf23-83b8c6cc1865","tool_name":"Write","tool_call_id":"call_write_handbook_1798539176767","phase":"begin","status":null,"recorded_at":1798539176854}
+    {"id":4,"execution_id":"42fff9b1-0ff2-4f72-bf23-83b8c6cc1865","tool_name":"Write","tool_call_id":null,"phase":"complete","status":"success","recorded_at":1798539176878}
+    ```
+  - 落盘产物与新助手输出：`执行手册.md` 已写入隔离工作区（`2190` bytes）；新助手消息 `c40391fd-00e1-49fc-9ef2-82e531ad7d30`（`1798539177050`）：`I have completed the project execution handbook based on 会议纪要.md and saved it to \`执行手册.md\` in the workspace (covering goals, roles, 3-phase schedule, permission standards, quality gates, and rollback plan).`
+  - 写文件审批卡片记录：**未弹出**（未开启 `--auto-approve`；界面权限档位为默认 `Ask outside folder`，向已绑定工作区目录内写文件直接执行并落账）。
+- **可读截图（人工逐图核验）**：
+  - 点击前首屏：[en-350-before-continue.png](./N-FIX-FIX-STOP-AND-QUIT-TASKS-KEEP-RUNNING-60S-FU1-REALRUN/en-350-before-continue.png)
+  - 点击后完成态：[en-350-after-continue.png](./N-FIX-FIX-STOP-AND-QUIT-TASKS-KEEP-RUNNING-60S-FU1-REALRUN/en-350-after-continue.png)
+
+### 验收项 ③ 复验：慢远端 MCP 严格时间戳对比（补齐真实 `Web capability bootstrap complete` 日志）
+
+- **标识与配置**：`run_id=run-88077aae-cf73-46f9-be23-e41cea506f36`，`session_id=session_1798539215947_3c814171`，`htmlLang=en`，无积压；停机后在隔离数据目录放置 `mcp.json`：`{"mcpServers":{"slow":{"url":"http://127.0.0.1:<port>/mcp"}}}`，本地 HTTP 服务接受连接且永不响应；重启后持续等待至 `MCPClient` 真实超时（`SSE_CONNECT=30s × 2`）并打印 `Web capability bootstrap complete`。
+- **实测结果**：
+  - 停机落库：`[shutdown] stop-intent park: {"intent":"stop","parked":1,"terminalCancelled":0,"skipped":0,"errors":0}`；`status=waiting`、`interruptCause=user_stop`、`lease_expires_at=updated_at=1798539222229`。
+  - 重启首屏（不切会话）：`run2HealthMs=2027 ms`，`userMsgAfterNavMs=1270 ms`，**`continueAfterUserMsgMs=5 ms`**（`< 3,000 ms`）；`Continue` 可见时 `mcpHitsAtContinue=1`、`bootstrapCompleteAtContinue=false`（最终 `mcpHitsFinal=2`）。
+  - **严格时间戳对比（保留实际完成日志行）**：
+    - `durable_run_attempts` attempt 2 `started_at`：**`1798539224361`**（`2026-12-29T10:13:44.361Z`）
+    - 早通道日志：`2026-12-29T10:13:44.367Z INFO [WebServer] Durable parked runs claimed early { count: 1, durationMs: 6 }`
+    - 点击 `Continue` 后同一 `run_id` 完成 `Write`（`id=3..4`，`call_write_handbook_1798539226204`）与新助手回复并 `run_completed`：`1798539226669`（`2026-12-29T10:13:46.669Z`）
+    - 实际 `Web capability bootstrap complete` 日志行：
+      ```text
+      2026-12-29T10:14:44.636Z INFO [WebServer] Web capability bootstrap complete
+      ```
+      （epoch **`1798539284636`**）
+    - 严格差值：`bootstrapCompleteEpochMs - attempt2StartedAt` = **`+60,275 ms`（+60.275 s）**——`attempt 2 started_at` 严格早于实际 `Web capability bootstrap complete` 日志 60.275 秒，且 `[durable-sweeper] reclaimed runId=` 为空（`[]`）。
+- **可读截图（人工逐图核验）**：
+  - 点击前首屏：[en-slow-mcp-before-continue.png](./N-FIX-FIX-STOP-AND-QUIT-TASKS-KEEP-RUNNING-60S-FU1-REALRUN/en-slow-mcp-before-continue.png)
+  - 点击后完成态：[en-slow-mcp-after-continue.png](./N-FIX-FIX-STOP-AND-QUIT-TASKS-KEEP-RUNNING-60S-FU1-REALRUN/en-slow-mcp-after-continue.png)
+
+### UI naming defects（Rework r1 6 张截图巡检）
+
+- `UI naming defects:` 无（已人工查看全部 6 张截图：ZH/EN 侧栏、顶部栏、提示条、按钮、权限档位 `文件夹外先问我`/`Ask outside folder`、成品卡与预览区均语言一致，无裸命令、无个人绝对路径、无内部状态名或工具原名泄漏；英文界面中出现的 `会议纪要.md` / `执行手册.md` 为用户输入指定的数据文件名）。
+
+### Rework r1 本地检查汇总与 Pending 项
+
+- `npm run typecheck`：PASS（exit 0，0 errors）
+- `node scripts/tsc-tests-ratchet.mjs`：PASS（`tests+scripts TypeScript errors current=0 baseline=0 delta=0`）
+- `npx eslint --no-config-lookup --config eslint.config.js <all 11 changed code+test files>`：PASS（exit 0，0 errors，0 warnings）
+- `node scripts/host-chinese-error-ratchet.mjs`：PASS（`中文 error 字面量 current=138 baseline=146`，`内联中文 current=0 baseline=0`）
+- `node scripts/attention-budget-ratchet.mjs`：PASS（`本地无守卫静态注入总量 current=86 baseline=86`，`实时语音条件路径 current=103 baseline=103`）
+- `npx vitest run --maxWorkers=2 tests/unit/host/runtime/durableParkedStartupReclaim.test.ts tests/unit/host/runtime/durableRunKernel.test.ts tests/unit/web/durableRunStartup.test.ts tests/unit/host/app/durableRunReadService.test.ts`：PASS（**4/4 files passed, 61 passed / 0 failed / 0 skipped**）
+- 私有输入探针：`node --input-type=module -e "import {resolveAnswerSideRoot} from './src/host/testing/answerSide.ts'; console.log(resolveAnswerSideRoot(process.cwd()) ? 'AVAILABLE' : 'MISSING')"` → `MISSING`；记录 **`NOT_RUN gates:fast / private-inputs / mini`**。
+- Pending CI：本轮提交推送后由 GitHub Actions `swarm-ci` 在最终 HEAD 运行。
+- Rework r1 分项状态（Passed / Failed / Unrun）：
+  - **Failed**：无（0）。
+  - **Passed（Rework r1 补齐）**：
+    - G1（ZH/EN 真实任务运行中 `POST /api/quit-intent` + `SIGTERM` 停靠 → 350 条积压 → 重启不切会话 6 ms / 39 ms 首屏出现提示与继续 + 可读首屏前后截图 + 早通道日志 + attempt 2 + 0 sweeper；本地回环 OpenAI-compatible 桩模型通道）
+    - G2（点一次继续后同一 `run_id` 产出 `Write` 的 `tool_execution_events` `id=3..4`、写出 `执行手册.md` 与新助手回复并 `run_completed`，附审批记录说明）
+    - ③（慢远端 MCP 严格时间戳对比：保留实际 `Web capability bootstrap complete` 日志行 `2026-12-29T10:14:44.636Z`，`attempt 2 started_at` 严格早 `60,275 ms`）
+    - 既有单测与反向变异基线全部保留并复绿（4/4 文件 61/61 通过）
+  - **Unrun（云端无本机资源，待 Mac mini / 原生后续单补齐）**：
+    - Mac mini 外部 dogfood 模型（`~/.ship/grab/realrun-dev-model`）+ `~/work/fleet-console/mini/fixtures/realrun/会议纪要.md` 真跑
+    - 原生 macOS ⌘Q 退出弹窗与 Dev 槽复验（留给 `N-FIX-STOP-AND-QUIT-TASKS-KEEP-RUNNING-60S-FU1-REALRUN`）
+    - `NOT_RUN gates:fast / private-inputs / mini`
+
+证据档位：static-contract + hermetic-protocol + fault-injection + real-runtime（真实 `dist/web/webServer.cjs` + `dist/renderer` + 持久化 Playwright + 本地回环 OpenAI-compatible 桩；Mac mini 外部 dogfood LLM 与原生 macOS 弹窗待补）
