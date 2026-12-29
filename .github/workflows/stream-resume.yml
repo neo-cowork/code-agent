@@ -49,8 +49,6 @@ jobs:
     runs-on: macos-latest
     timeout-minutes: 20
     env:
-      # 报告与用例现场原件先落这里，脱敏后才上传。
-      STREAM_RESUME_RESULTS: ${{ runner.temp }}/stream-resume-results
       # 付费的真模型评测只在本地显式打开；CI 不吃凭据、不花模型额度。
       CODE_AGENT_REAL_EVAL_E2E: '0'
     steps:
@@ -86,6 +84,9 @@ jobs:
 
       - name: Run the stream-resume case
         env:
+          # 报告与用例现场原件先落这里，脱敏后才上传。只能写在步骤级：作业级 env 里拿不到 runner
+          # 上下文，写在那儿整个 workflow 会在启动阶段判无效、一个作业都不跑（2026-12-29 实录）。
+          STREAM_RESUME_RESULTS: ${{ runner.temp }}/stream-resume-results
           # 本地假模型开关：去掉这一行，用例会被 test.skip 整条跳过，下一步随之判失败。
           CODE_AGENT_E2E_LOCAL_AGENT_MODEL: '1'
           E2E_BROWSER_CHANNEL: chrome
@@ -100,6 +101,8 @@ jobs:
       - name: Require one executed pass
         # Playwright 对「整条跳过」退出码是 0，所以判决不能只看上一步的红绿。
         if: always()
+        env:
+          STREAM_RESUME_RESULTS: ${{ runner.temp }}/stream-resume-results
         run: |
           node <<'NODE'
           const fs = require('node:fs');
@@ -164,6 +167,8 @@ jobs:
         # 现场图与页面快照。文本里的家目录路径、Bearer 令牌、token / api key 字段一律打码。
         # trace 与 html 报告带一次性服务令牌，整份不带。
         if: always()
+        env:
+          STREAM_RESUME_RESULTS: ${{ runner.temp }}/stream-resume-results
         run: |
           node <<'NODE'
           const fs = require('node:fs');
@@ -213,6 +218,6 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: stream-resume-results-${{ github.run_id }}
-          path: ${{ env.STREAM_RESUME_RESULTS }}/sanitized
+          path: ${{ runner.temp }}/stream-resume-results/sanitized
           if-no-files-found: warn
           retention-days: 14
