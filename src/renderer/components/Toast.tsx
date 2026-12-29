@@ -12,6 +12,7 @@ import { Z_LAYERS } from '../styles/zLayers';
 import {
   DENIED_NOTICE_KEY,
   hasToastBottomObstruction,
+  isDeniedNoticeExposed,
   reportDeniedNoticeExposure,
   setToastReserve,
   subscribeToastBottomObstruction,
@@ -49,12 +50,22 @@ function isInteractiveVisible(node: Element): boolean {
 
 function measureDeniedExposure(stack: HTMLElement): void {
   const card = stack.querySelector<HTMLElement>(`[data-toast-key="${DENIED_NOTICE_KEY}"]`);
+  const stackRect = stack.getBoundingClientRect();
   if (!card) {
-    reportDeniedNoticeExposure(null);
+    // If a denied warning timed out while clipped, emit true once space frees up so
+    // osNotification can restore it without waiting for a focus/blur event.
+    if (!isDeniedNoticeExposed()) {
+      const limit = stackRect.height > 0 ? stackRect.height : Number.parseFloat(stack.style.maxHeight) || 0;
+      const used = stack.scrollHeight;
+      if (limit === 0 || limit - used >= 48) {
+        reportDeniedNoticeExposure(true);
+      }
+    } else {
+      reportDeniedNoticeExposure(null);
+    }
     return;
   }
   const cardRect = card.getBoundingClientRect();
-  const stackRect = stack.getBoundingClientRect();
   // Headless jsdom without mocked layout yields zero boxes; do not treat that as clipped.
   if (cardRect.height <= 0 && stackRect.height <= 0) {
     reportDeniedNoticeExposure(null);
@@ -72,12 +83,13 @@ function measureDeniedExposure(stack: HTMLElement): void {
 
 function positionStack(stack: HTMLElement) {
   const gap = 8;
-  const width = stack.offsetWidth;
+  stack.style.maxWidth = '';
+  const width = stack.offsetWidth || 384;
   let top = 56;
   let right = 16;
-  const dialogs = Array.from(document.querySelectorAll('[role="dialog"], [aria-modal="true"]'))
+  const modals = Array.from(document.querySelectorAll('[aria-modal="true"]'))
     .filter((node) => !stack.contains(node) && isInteractiveVisible(node));
-  const scopeRoot: ParentNode = dialogs.length > 0 ? dialogs[dialogs.length - 1] : document;
+  const scopeRoot: ParentNode = modals.length > 0 ? modals[modals.length - 1] : document;
   const controls = Array.from(scopeRoot.querySelectorAll(
     'button, [role="button"], input, textarea, [contenteditable="true"]',
   )).filter((node) => !stack.contains(node) && isInteractiveVisible(node))
@@ -85,14 +97,40 @@ function positionStack(stack: HTMLElement) {
     .filter((box) => box.width && box.height && box.bottom > 0 && box.left < innerWidth
       && box.right > innerWidth - width - right && box.top < innerHeight / 2)
     .sort((a, b) => a.top - b.top);
-  // Clear top header controls first, then leave a horizontal lane for compact right-edge actions.
+  // Clear top header controls first, then leave a horizontal lane for compact right-edge actions
+  // that actually intersect the stack's vertical span.
   // Never let wide mid-page inputs/textareas crush the upper stack below readable multi-card height.
+  const stackSpan = Math.max(stack.scrollHeight, 160);
   for (const box of controls) {
     if (box.right <= innerWidth - right - width - gap || box.left >= innerWidth - right + gap) continue;
     if (box.top < Math.max(112, top + gap) && box.bottom < innerHeight / 4) {
       top = Math.max(top, box.bottom + gap);
-    } else if (box.left > Math.max(width + 24, innerWidth * 0.75)) {
+    } else if (
+      box.left > Math.max(width + 24, innerWidth * 0.75)
+      && box.top < top + stackSpan + gap
+      && box.bottom > top - gap
+    ) {
       right = Math.max(right, innerWidth - box.left + gap);
+    }
+  }
+  // Keep clickable table rows (e.g. Run history rows) unobstructed across scroll and resize.
+  const rowBand = Math.max(stack.scrollHeight, 190);
+  const clickableRows = Array.from(scopeRoot.querySelectorAll('tbody tr.cursor-pointer'))
+    .filter((node) => !stack.contains(node) && isInteractiveVisible(node))
+    .map((node) => node.getBoundingClientRect())
+    .filter((box) => box.width > 0 && box.height > 0 && box.bottom > top - gap && box.top < top + rowBand + gap);
+  if (clickableRows.length > 0) {
+    const maxRowRight = Math.max(...clickableRows.map((box) => box.right));
+    if (innerWidth - right - width < maxRowRight + gap) {
+      const rightEdgeLane = Math.floor(innerWidth - 16 - maxRowRight - gap);
+      if (right > 16 && rightEdgeLane >= width) {
+        right = 16;
+      } else {
+        const laneWidth = Math.floor(innerWidth - right - maxRowRight - gap);
+        if (laneWidth >= 280) {
+          stack.style.maxWidth = `${laneWidth}px`;
+        }
+      }
     }
   }
   let bottom = Math.min(innerHeight - 16, Math.max(top + 200, Math.floor(innerHeight / 2)));
@@ -138,25 +176,34 @@ export function ToastStack({ children }: React.PropsWithChildren) {
     observer?.observe(target);
     // A sticky fallback can outlive the page that produced it.
     let frame = 0;
-    const changes = new MutationObserver(records => {
-      if (frame || records.every(record => target.contains(record.target))) return;
-      if (!records.some(record => [...record.addedNodes, ...record.removedNodes].some(node =>
-        node instanceof Element && (node.matches('header, button') || node.querySelector('header, button')),
-      ))) return;
+    const scheduleUpdate = () => {
+      if (frame) return;
       frame = requestAnimationFrame(() => {
         frame = 0;
         update();
       });
+    };
+    const changes = new MutationObserver(records => {
+      if (frame || records.every(record => target.contains(record.target))) return;
+      if (!records.some(record => [...record.addedNodes, ...record.removedNodes].some(node =>
+        node instanceof Element && (
+          node.matches('header, button, tr, [data-testid="decision-slot"], [data-chat-input]')
+          || node.querySelector('header, button, tr, [data-testid="decision-slot"], [data-chat-input]')
+        ),
+      ))) return;
+      scheduleUpdate();
     });
     changes.observe(document.body, { childList: true, subtree: true });
     const onScroll = () => measureDeniedExposure(target);
     target.addEventListener('scroll', onScroll, { passive: true });
+    window.addEventListener('scroll', scheduleUpdate, { capture: true, passive: true });
     window.addEventListener('resize', update);
     return () => {
       observer?.disconnect();
       changes.disconnect();
       cancelAnimationFrame(frame);
       target.removeEventListener('scroll', onScroll);
+      window.removeEventListener('scroll', scheduleUpdate, { capture: true });
       window.removeEventListener('resize', update);
     };
   }, [target, children]);
@@ -179,6 +226,11 @@ export const ToastContainer: React.FC = () => {
       reportDeniedNoticeExposure(null);
     };
   }, []);
+  React.useLayoutEffect(() => {
+    if (toasts.length === 0 && !isDeniedNoticeExposed()) {
+      reportDeniedNoticeExposure(true);
+    }
+  }, [toasts.length]);
   if (!toasts.length) return null;
 
   const ordered = [...toasts].sort((a, b) =>

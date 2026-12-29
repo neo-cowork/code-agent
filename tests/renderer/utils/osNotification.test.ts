@@ -113,6 +113,38 @@ describe('osNotification', () => {
       expect(domainInvoke.mock.calls).toEqual([[IPC_DOMAINS.NOTIFICATION, 'reportClientDelivery', suppressed]]);
     });
 
+    it('keeps denied warning unmuted through expiry on stale DOM focus and expires once visible on return', async () => {
+      vi.useFakeTimers();
+      const values = new Map<string, string>();
+      const focusListeners = new Set<() => void>();
+      const storage = { getItem: (k: string) => values.get(k) ?? null, setItem: (k: string, v: string) => values.set(k, v), removeItem: (k: string) => values.delete(k) };
+      vi.stubGlobal('document', { hasFocus: () => true, hidden: false, addEventListener: vi.fn(), removeEventListener: vi.fn() });
+      Object.assign(window, {
+        localStorage: storage,
+        addEventListener: (ev: string, cb: () => void) => { if (ev === 'focus') focusListeners.add(cb); },
+        removeEventListener: (ev: string, cb: () => void) => { if (ev === 'focus') focusListeners.delete(cb); },
+      });
+      let nativeFocused = false;
+      tauriInvoke.mockImplementation(async (cmd: string) => (
+        cmd === 'plugin:window|is_focused' ? nativeFocused
+          : cmd === 'post_system_notification' ? { backend: 'unc', ok: false, reason: 'UNUserNotificationCenter authorization denied' } : null
+      ));
+      getNativeDesktopPermissionStatus.mockResolvedValue({ platform: 'macos', permissions: [{ kind: 'notifications', status: 'denied' }] });
+      const { postOsNotification } = await import('../../../src/renderer/utils/osNotification');
+      const { useToastStore } = await import('../../../src/renderer/hooks/useToast');
+      await postOsNotification(notice, flags);
+      expect(useToastStore.getState().toasts.filter((t) => t.type === 'error')).toHaveLength(1);
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(storage.getItem('neo.notifications.deniedMuted')).toBeNull();
+      expect(useToastStore.getState().toasts.some((t) => t.type === 'error')).toBe(false);
+      nativeFocused = true;
+      for (const cb of [...focusListeners]) cb();
+      await vi.waitFor(() => expect(useToastStore.getState().toasts.filter((t) => t.type === 'error')).toHaveLength(1));
+      await vi.advanceTimersByTimeAsync(10_000);
+      await vi.waitFor(() => expect(storage.getItem('neo.notifications.deniedMuted')).toBe('1'));
+      expect(useToastStore.getState().toasts.some((t) => t.type === 'error')).toBe(false);
+    });
+
     it('checks focus again at delivery and retains the visibility guard', async () => {
       const { postOsNotification } = await import('../../../src/renderer/utils/osNotification');
       tauriInvoke.mockResolvedValueOnce(true).mockResolvedValueOnce(true);
@@ -944,41 +976,6 @@ describe('osNotification', () => {
         expect(useToastStore.getState().toasts.some((t) => t.type === 'error')).toBe(false);
       } finally {
         warn.mockRestore();
-      }
-    });
-
-    it('does not persist mute when a clipped warning times out and rearms once exposed', async () => {
-      vi.useFakeTimers();
-      try {
-        const values = new Map<string, string>();
-        const dom = installInteractiveDom(false);
-        dom.doc.hasFocus = () => true;
-        Object.assign(window, {
-          localStorage: {
-            getItem: (k: string) => values.get(k) ?? null,
-            setItem: (k: string, v: string) => values.set(k, v),
-            removeItem: (k: string) => values.delete(k),
-          },
-        });
-        tauriInvoke.mockResolvedValue(denied);
-        getNativeDesktopPermissionStatus.mockResolvedValue(snapshot('denied'));
-        const { postOsNotification } = await import('../../../src/renderer/utils/osNotification');
-        const { useToastStore } = await import('../../../src/renderer/hooks/useToast');
-        const { reportDeniedNoticeExposure } = await import('../../../src/renderer/components/toastReserve');
-        await postOsNotification(message, { urgent: true });
-        expect(useToastStore.getState().toasts.some((t) => t.type === 'error')).toBe(true);
-        reportDeniedNoticeExposure(false);
-        await vi.advanceTimersByTimeAsync(10_000);
-        expect(values.get(key)).toBeUndefined();
-        expect(useToastStore.getState().toasts.some((t) => t.type === 'error')).toBe(false);
-        reportDeniedNoticeExposure(true);
-        expect(useToastStore.getState().toasts.some((t) => t.type === 'error')).toBe(true);
-        await vi.advanceTimersByTimeAsync(10_000);
-        expect(values.get(key)).toBe('1');
-        expect(dom.windowListenerCount('focus')).toBe(1);
-        reportDeniedNoticeExposure(null);
-      } finally {
-        vi.useRealTimers();
       }
     });
   });

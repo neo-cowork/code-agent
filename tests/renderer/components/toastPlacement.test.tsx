@@ -156,6 +156,100 @@ describe('toast placement keeps page-header actions clear', () => {
     fireEvent.resize(window);
     expect(isDeniedNoticeExposed()).toBe(true);
   });
+
+  it('narrows into the right lane at 1000x670 so clickable Run history rows stay unobstructed', () => {
+    vi.stubGlobal('innerWidth', 1000);
+    vi.stubGlobal('innerHeight', 670);
+    render(
+      <>
+        <table><tbody><tr className="cursor-pointer"><td>Weekly report digest #1</td></tr></tbody></table>
+        <ToastContainer />
+      </>,
+    );
+    const row = screen.getByRole('row');
+    vi.spyOn(row, 'getBoundingClientRect').mockReturnValue(new DOMRect(25, 220, 622, 43));
+    act(() => {
+      useToastStore.getState().addToast('info', 'Weekly team meeting', 0);
+      useToastStore.getState().addToast('error', 'Notifications off', 10_000, undefined, 'notification-denied');
+    });
+    const stack = screen.getAllByRole('alert')[0].parentElement!;
+    Object.defineProperty(stack, 'offsetWidth', { value: 384, configurable: true });
+    fireEvent.resize(window);
+    const rightPx = parseFloat(stack.style.right);
+    const maxWidthPx = parseFloat(stack.style.maxWidth);
+    expect(Number.isFinite(maxWidthPx)).toBe(true);
+    // Stack left edge must clear row.right (25 + 622 = 647) by at least the 8px gap.
+    expect(1000 - rightPx - maxWidthPx).toBeGreaterThanOrEqual(647 + 8);
+  });
+
+  it('restores a clipped warning through mounted ToastContainer when space frees without a focus event', async () => {
+    vi.useFakeTimers();
+    vi.resetModules();
+    const values = new Map<string, string>();
+    const storage = {
+      getItem: (k: string) => values.get(k) ?? null,
+      setItem: (k: string, v: string) => values.set(k, v),
+      removeItem: (k: string) => values.delete(k),
+    };
+    vi.stubGlobal('localStorage', storage);
+    vi.spyOn(document, 'hasFocus').mockReturnValue(true);
+    vi.spyOn(document, 'hidden', 'get').mockReturnValue(false);
+    const invoke = vi.fn(async (cmd: string) => {
+      if (cmd === 'plugin:window|is_focused') return true;
+      if (cmd === 'post_system_notification') {
+        return { backend: 'unc', ok: false, reason: 'UNUserNotificationCenter authorization denied' };
+      }
+      if (cmd === 'desktop_get_permission_status') {
+        return { platform: 'macos', permissions: [{ kind: 'notifications', status: 'denied' }] };
+      }
+      return null;
+    });
+    Object.assign(window, {
+      __TAURI_INTERNALS__: { invoke, metadata: { currentWindow: { label: 'main' } } },
+      domainAPI: { invoke: vi.fn(async () => ({ success: true, data: null })) },
+    });
+    try {
+      const { ToastContainer: MountedToast } = await import('../../../src/renderer/components/Toast');
+      const { postOsNotification } = await import('../../../src/renderer/utils/osNotification');
+      const { useToastStore: liveStore } = await import('../../../src/renderer/hooks/useToast');
+      render(<MountedToast />);
+      await act(async () => {
+        await postOsNotification({ title: 'Calendar', body: 'Weekly team meeting' }, { urgent: true });
+      });
+      const alerts = screen.getAllByRole('alert');
+      expect(alerts).toHaveLength(2);
+      const stack = alerts[0].parentElement!;
+      const deniedCard = stack.querySelector<HTMLElement>('[data-toast-key="notification-denied"]')!;
+      let clipped = true;
+      vi.spyOn(stack, 'getBoundingClientRect').mockImplementation(() => new DOMRect(800, 56, 384, clipped ? 90 : 344));
+      Object.defineProperty(stack, 'scrollHeight', { get: () => (clipped ? 300 : 82), configurable: true });
+      vi.spyOn(deniedCard, 'getBoundingClientRect').mockImplementation(() => new DOMRect(800, clipped ? 150 : 146, 384, 62));
+      // Trigger layout measurement while clipped.
+      fireEvent.resize(window);
+      // Let 10s elapse while continuously focused and clipped -> card expires, MUST NOT persist mute.
+      await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+      expect(storage.getItem('neo.notifications.deniedMuted')).toBeNull();
+      expect(liveStore.getState().toasts.some((t) => t.type === 'error')).toBe(false);
+      // Now free space (resize / stack height grows) WITHOUT any focus or blur event.
+      clipped = false;
+      fireEvent.resize(window);
+      // Production flow must restore ONE actionable warning card automatically.
+      const restored = liveStore.getState().toasts.filter((t) => t.type === 'error');
+      expect(restored).toHaveLength(1);
+      // Give the newly mounted restored card its unclipped box in the freed stack and re-measure.
+      const restoredCard = stack.querySelector<HTMLElement>('[data-toast-key="notification-denied"]')!;
+      vi.spyOn(restoredCard, 'getBoundingClientRect').mockReturnValue(new DOMRect(800, 146, 384, 62));
+      fireEvent.resize(window);
+      // Once exposed in the freed space, a full 10s visible window expires into persisted mute.
+      await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+      await vi.waitFor(() => expect(storage.getItem('neo.notifications.deniedMuted')).toBe('1'));
+      expect(liveStore.getState().toasts.some((t) => t.type === 'error')).toBe(false);
+    } finally {
+      vi.useRealTimers();
+      Reflect.deleteProperty(window, '__TAURI_INTERNALS__');
+      Reflect.deleteProperty(window, 'domainAPI');
+    }
+  });
 });
 
 describe('toast reserve contract (toast yields to the chat list)', () => {

@@ -37,6 +37,7 @@ const MUTE_KEY = 'neo.notifications.deniedMuted';
 let muted = false;
 let deniedNoticeToastId: string | undefined;
 let waitingForReturn = false;
+let nativeWindowFocused: boolean | undefined;
 let stopWatchingCard: (() => void) | undefined;
 let permissionRevision = 0;
 let detachDeniedNoticeRecoveryListeners: (() => void) | undefined;
@@ -71,24 +72,35 @@ function setMuted(value: boolean): void {
   }
 }
 
+function isDarwinTauri(): boolean {
+  return isTauriMode() && getCurrentKeybindingPlatform() === 'darwin';
+}
+
+function isAwayNow(knownNativeFocus?: boolean): boolean {
+  if (typeof document === 'undefined') return false;
+  const effectiveFocus = knownNativeFocus ?? nativeWindowFocused ?? document.hasFocus();
+  return !shouldSuppressOsNotification(effectiveFocus, !document.hidden);
+}
+
 function recoverPermission(): void {
   detachDeniedNoticeRecoveryListeners?.();
   detachDeniedNoticeRecoveryListeners = undefined;
   stopWatchingCard?.();
   stopWatchingCard = undefined;
   waitingForReturn = false;
+  nativeWindowFocused = undefined;
   if (muted) setMuted(false);
   const id = deniedNoticeToastId;
   deniedNoticeToastId = undefined;
   if (id) useToastStore.getState().removeToast(id);
 }
 
-function showDeniedNotice(): void {
+function showDeniedNotice(initialNativeFocus?: boolean): void {
   const notice = languages[useAppStore.getState().language].settings.general.notifications;
   const duration = NOTIFICATION_TOAST_MS;
   const expiresAt = Date.now() + duration;
   let manualDismiss = false;
-  waitingForReturn = isWindowAway() || !isDeniedNoticeExposed();
+  waitingForReturn = isAwayNow(initialNativeFocus) || !isDeniedNoticeExposed();
   stopWatchingCard?.();
   const id = useToastStore.getState().addToast('error', notice.deniedNotice, duration, {
     label: notice.deniedNoticeAction,
@@ -108,10 +120,33 @@ function showDeniedNotice(): void {
     stopWatchingCard?.();
     stopWatchingCard = undefined;
     deniedNoticeToastId = undefined;
-    // An unattended or clipped timeout is not an acknowledgement. Re-arm on return/exposure.
     const timedOut = Date.now() >= expiresAt;
-    waitingForReturn = timedOut && !manualDismiss && (isWindowAway() || !isDeniedNoticeExposed());
-    if (!waitingForReturn) setMuted(true);
+    if (!timedOut || manualDismiss) {
+      waitingForReturn = false;
+      setMuted(true);
+      return;
+    }
+    // An unattended or clipped timeout is not an acknowledgement. Re-arm on return/exposure.
+    if (isAwayNow() || !isDeniedNoticeExposed()) {
+      waitingForReturn = true;
+      return;
+    }
+    if (isDarwinTauri()) {
+      // WKWebView can keep DOM hasFocus()=true after another app becomes active;
+      // verify native window focus before persisting timeout acknowledgement.
+      void readWindowFocus().then((freshFocus) => {
+        if (muted || deniedNoticeToastId) return;
+        if (freshFocus === false || isAwayNow(freshFocus) || !isDeniedNoticeExposed()) {
+          waitingForReturn = true;
+        } else {
+          waitingForReturn = false;
+          setMuted(true);
+        }
+      });
+      return;
+    }
+    waitingForReturn = false;
+    setMuted(true);
   });
 }
 
@@ -135,11 +170,20 @@ function registerDeniedNotificationRecoveryListeners(): void {
   if (!hasWindowListener && !hasDocumentListener) return;
 
   const onAway = (): void => {
+    if (isDarwinTauri()) nativeWindowFocused = false;
     if (deniedNoticeToastId) waitingForReturn = true;
   };
   const onFocus = (): void => {
-    if (waitingForReturn && !isWindowAway() && isDeniedNoticeExposed()) {
-      showDeniedNotice();
+    if (waitingForReturn && !document.hidden && isDeniedNoticeExposed()) {
+      if (isDarwinTauri() && nativeWindowFocused === false) {
+        void readWindowFocus().then((freshFocus) => {
+          if (freshFocus !== false && waitingForReturn && !document.hidden && !muted && isDeniedNoticeExposed()) {
+            showDeniedNotice(freshFocus ?? true);
+          }
+        });
+      } else if (!isAwayNow()) {
+        showDeniedNotice();
+      }
     }
     recheckDeniedNotificationPermission();
   };
@@ -150,7 +194,7 @@ function registerDeniedNotificationRecoveryListeners(): void {
   const stopExposureSub = subscribeDeniedNoticeExposure((exposed) => {
     if (!exposed) {
       if (deniedNoticeToastId) waitingForReturn = true;
-    } else if (waitingForReturn && !isWindowAway()) {
+    } else if (waitingForReturn && !isAwayNow()) {
       showDeniedNotice();
     }
   });
@@ -362,7 +406,10 @@ async function readWindowFocus(): Promise<boolean | undefined> {
         timer = setTimeout(() => resolve(undefined), OS_NOTIFICATION_TIMEOUTS.FOCUS_READ_MS);
       }),
     ]);
-    if (typeof focused === 'boolean') return focused;
+    if (typeof focused === 'boolean') {
+      nativeWindowFocused = focused;
+      return focused;
+    }
     console.warn('[osNotification] Window focus unavailable or timed out, using DOM focus');
   } catch (error) {
     console.warn('[osNotification] Window focus read failed, using DOM focus', error);
@@ -501,9 +548,14 @@ async function postOsNotificationInner(
         // A grant read started before this denial cannot re-arm this episode.
         ++permissionRevision;
         deniedNoticeRecheckInFlight = null;
-        if (!flags.chatNotice && !muted && !deniedNoticeToastId && !waitingForReturn) {
+        if (
+          !flags.chatNotice
+          && !muted
+          && !deniedNoticeToastId
+          && (!waitingForReturn || (!isAwayNow(nativeFocus) && isDeniedNoticeExposed()))
+        ) {
           registerDeniedNotificationRecoveryListeners();
-          showDeniedNotice();
+          showDeniedNotice(nativeFocus);
         }
       }
       reportDelivery({

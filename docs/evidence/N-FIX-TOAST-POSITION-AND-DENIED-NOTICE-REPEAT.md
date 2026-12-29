@@ -6,7 +6,7 @@
 
 ## 验收条件对照
 
-All before runs use fetched origin/main `3f98fd847bf85fc9322f2981497d9b4b4e4277b3` (baseline-build:366). After runs, E2E and mutation use `161541591e7c96da686c92b92b4e9179b4b0f4f0` (build:367). The final unit and static checks use `92e7b57b2` with two additional mounted cases. Subsequent changes are documentation only. Each log stem is the run ID. File references are relative to the cloud evidence archive. All results are local. CI pending.
+All before runs use fetched origin/main `3f98fd847bf85fc9322f2981497d9b4b4e4277b3` (baseline-build:366). Initial cloud runs used `161541591e7c` / `92e7b57b2`; subsequent mini integration and rework commits added `Toast.tsx` / `toastReserve.ts` / `osNotification.ts` layout, clipped-recovery, and macOS native-focus guards with fresh local unit suites (6 files, 194 passed), reverse mutation, and bilingual real-browser verification recorded in `~/work/evidence/N-FIX-TOAST-POSITION-AND-DENIED-NOTICE-REPEAT.md`. Each log stem is the run ID. All local results are separated from CI.
 
 > 1. Move global, meeting and connector overlays into a safe corner. In both languages open 自动化 / Automations → 运行记录 / Run history and 新任务 / New task. Through Toast.tsx ToastContainer capture active alerts, bounds and unforced hit tests at 1440×900 and 1000×670. Exercise scrolling, list actions, composer, expanded decision and focused preview. Assert no overlap, blocked actions or jump. Render connector success and progress with another toast and retain inline errors.
 
