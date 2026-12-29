@@ -44,7 +44,8 @@ const e2eDataDir = process.env.CODE_AGENT_E2E_DATA_DIR
 // 兜底仍在：tests/e2e/firstRunDialogs.ts 的 dismissFirstRunDialogs（点掉已经弹出来的层）。
 // ============================================================================
 
-export default defineConfig({
+// Shot configs inherit the server and renderer settings, without the functional projects.
+export const sharedE2eConfig = defineConfig({
   testDir: '.',
   testMatch: ['**/*.spec.ts'],
   // 视觉基线只能由 Swarm full 的 Ubuntu/Chromium record 阶段产生；路径把浏览器与平台
@@ -75,7 +76,6 @@ export default defineConfig({
   timeout: 60000,
   use: {
     baseURL: `http://127.0.0.1:${webPort}`,
-    ...(browserChannel ? { channel: browserChannel } : {}),
     // ADR-010 #1: 失败（或重试）时强制保留 trace + 截图作为 CI artifact。
     trace: 'retain-on-failure',
     screenshot: 'only-on-failure',
@@ -100,4 +100,22 @@ export default defineConfig({
       ...(useLocalAgentModel ? { CODE_AGENT_E2E_LOCAL_AGENT_MODEL: '1' } : {}),
     },
   },
+});
+
+export default defineConfig({
+  ...sharedE2eConfig,
+  projects: [
+    // Playwright ignores undefined overrides, so a shared channel would leak into WebKit.
+    // Inherit testMatch from the top level for the wake-role config.
+    { name: 'chromium', use: { browserName: 'chromium', channel: browserChannel } },
+    {
+      name: 'webkit',
+      testMatch: [
+        '**/folder-pdf-attachment.spec.ts',
+        '**/approval-command-card.spec.ts',
+        '**/approval-compact-action-summary.spec.ts',
+      ],
+      use: { browserName: 'webkit', channel: undefined },
+    },
+  ],
 });

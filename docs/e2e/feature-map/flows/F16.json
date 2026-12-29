@@ -1,0 +1,19 @@
+{
+  "id": "F16",
+  "title": "重新打开很长的旧会话",
+  "index": {
+    "prompt": "重新打开一个很长的旧会话",
+    "surface": "web",
+    "automation": "tests/e2e/chat-return-blank-log.spec.ts",
+    "evidence": "hermetic-protocol"
+  },
+  "card": {
+    "preconditions": "surface web；已有一条几十轮的会话。",
+    "steps": "1. 在侧栏点这条会话。2. 滚动到顶部 / 底部。",
+    "selectors": "`testid:sidebar-session-scroll` @ `src/renderer/components/features/sidebar/SidebarSessionList.tsx`；`testid:turn-rail` @ `src/renderer/components/features/chat/TurnRail.tsx`；`testid:session-load-error` @ `src/renderer/components/features/chat/SessionSwitchSkeleton.tsx`。",
+    "expectedUi": "会话内容完整出现，不是空白；滚动位置在底部；没有「加载失败」。",
+    "observable": "`messages` 表该会话条数与界面轮数一致；`session-load-error` 不出现。",
+    "failureLooksLike": "打开是空白；只显示最后几条；切回来后输入框内容丢失。",
+    "proof": "chat-return-blank-log 类 Playwright 用例（hermetic）。"
+  }
+}

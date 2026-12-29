@@ -1,0 +1,9 @@
+{
+  "files": {
+    "src/host/tools/modules/shell/bash.ts": 1,
+    "src/host/tools/modules/shell/commandPolicy.ts": 14,
+    "src/host/tools/modules/shell/gitCommit.ts": 7,
+    "src/host/tools/modules/shell/gitDiff.ts": 2,
+    "src/host/tools/modules/shell/gitWorktree.ts": 5
+  }
+}
