@@ -1,21 +1,20 @@
 // ============================================================================
 // shellExit 单测（返修 Important 1）：壳退出后驻留判据的平台分叉。
-//   - Windows：Rust terminate_child 用「关 stdin 写端」表示「请退出」（3s 后
-//     TerminateProcess 兜底）——stdin EOF 在那边是停机指令，不是「没人再杀
-//     我们」。win32 一律不留守（false = 走优雅停机），忙也一样，否则优雅停机
-//     退化为被硬杀（回归）。
+//   - Windows：主动停止有 stop 行，裸 EOF 与 unix 采用相同的空闲判据。
 //   - macOS/Linux：交给空闲判据——忙则留守，全空闲/拿不到快照则随壳退出。
 //   - 接线静态钉：webServer 的 onShellPipeClosed 必须把 process.platform 喂给
 //     本判据、false 路径必须落到 shutdown()——本地/CI 都在 mac 上跑，win32
 //     分支真机不可达，只能这样钉（同 gracefulShutdown T1 静态门的口径）。
 // ============================================================================
 
+import { PassThrough } from 'node:stream';
 import fs from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 
 import {
   createDaemonExitRechecker,
+  createShellStopReader,
   shouldStayResidentAfterShellExit,
   stdinEofIsQuitCommand,
 } from '../../../../../src/host/services/daemon/shellExit';
@@ -32,9 +31,9 @@ describe('shouldStayResidentAfterShellExit（表驱动，返修 Important 1）',
     snapshot: { runningRuns: boolean; pairedCompanion: boolean; awaitingApproval: boolean } | undefined;
     expected: boolean;
   }> = [
-    { name: 'win32 + 在跑 run：不留守，stdin EOF 走停机（Rust 关 stdin = 请退出）', platform: 'win32', snapshot: busy, expected: false },
-    { name: 'win32 + 三项全忙：仍不留守（忙时驻留会耗在被 TerminateProcess 硬杀上）', platform: 'win32', snapshot: allBusy, expected: false },
-    { name: 'win32 + 全空闲：不留守（同 origin/main：EOF 一律停机）', platform: 'win32', snapshot: idle, expected: false },
+    { name: 'win32 + 在跑 run：裸 EOF 留守', platform: 'win32', snapshot: busy, expected: true },
+    { name: 'win32 + 三项全忙：裸 EOF 留守', platform: 'win32', snapshot: allBusy, expected: true },
+    { name: 'win32 + 全空闲：随壳退出', platform: 'win32', snapshot: idle, expected: false },
     { name: 'win32 + 拿不到快照：不留守', platform: 'win32', snapshot: undefined, expected: false },
     { name: 'darwin + 在跑 run：留守', platform: 'darwin', snapshot: busy, expected: true },
     { name: 'linux + 三项全忙：留守', platform: 'linux', snapshot: allBusy, expected: true },
@@ -51,6 +50,8 @@ describe('shouldStayResidentAfterShellExit（表驱动，返修 Important 1）',
   it('win32 后台继续摘掉停机指令后，忙则留守、空闲仍退出', () => {
     expect(stdinEofIsQuitCommand('win32', false)).toBe(true);
     expect(stdinEofIsQuitCommand('win32', true)).toBe(false);
+    expect(stdinEofIsQuitCommand('win32', true, 'background', true)).toBe(true);
+    expect(stdinEofIsQuitCommand('win32', false, 'none', false)).toBe(false);
     expect(stdinEofIsQuitCommand('darwin', true)).toBe(false);
     expect(shouldStayResidentAfterShellExit('win32', busy, false)).toBe(true);
     expect(shouldStayResidentAfterShellExit('win32', allBusy, false)).toBe(true);
@@ -75,13 +76,13 @@ describe('webServer 接线（静态钉，win32 真机不可达）', () => {
     expect(callback![0]).toContain('eofIsQuitCommand()');
     expect(callback![0]).toMatch(/void shutdown\(cause\)/);
     expect(src).toContain('stdinEofIsQuitCommand: eofIsQuitCommand');
-    expect(src).toContain('backgroundContinueDetachArmed()');
+    expect(src).toContain('backgroundContinueDetachArmed(), getDaemonQuitIntent(), stopReader.sawStop()');
   });
 
   it('EOF 判据与 rechecker 都带上壳声明的退出意图，留守状态文件也接线（append 2026-10-18）', () => {
     const src = fs.readFileSync(path.join(process.cwd(), 'src/web/webServer.ts'), 'utf8');
     expect(src).toContain('getQuitIntent: getDaemonQuitIntent');
-    expect(src).toContain('getDaemonQuitIntent())');
+    expect(src).toContain('getDaemonQuitIntent(), stopReader.sawStop())');
     expect(src).toContain('createDaemonResidencyReporter({');
   });
 });
@@ -107,12 +108,70 @@ describe('createDaemonExitRechecker（返修 Important 1 回归）', () => {
     expect(shutdown).toHaveBeenCalledOnce();
   });
 
-  it('win32 未 detach 时 EOF 即使在忙也立即停机', () => {
+  it.each([
+    ['no input', [], false],
+    ['unterminated', ['NEO_DAEMON_STOP'], false],
+    ['other lines', ['xNEO_DAEMON_STOP\nNEO_DAEMON_STOPx\nNEO_DAEMON_STOP\r\r\n'], false],
+    ['split stop line', ['ignored\nNEO_', 'DAEMON_ST', 'OP', '\nother\n'], true],
+    ['CRLF', ['NEO_DAEMON_STOP\r', '\n'], true],
+  ] as const)('win32 busy EOF: %s', (_, chunks, stop) => {
+    const reader = createShellStopReader();
+    for (const chunk of chunks) reader.onData(Buffer.from(chunk));
+    let snapshot = allBusy;
     const shutdown = vi.fn();
     const rechecker = createDaemonExitRechecker({
-      platform: 'win32',
-      getSnapshot: () => busy,
-      shutdown,
+      platform: 'win32', getSnapshot: () => snapshot, shutdown,
+      stdinEofIsQuitCommand: () => stdinEofIsQuitCommand('win32', false, 'none', reader.sawStop()),
+    });
+    expect(rechecker.onShellPipeClosed()).toBe(stop);
+    expect(shutdown).toHaveBeenCalledTimes(stop ? 1 : 0);
+    snapshot = idle;
+    expect(rechecker.recheck()).toBe(!stop);
+    expect(shutdown).toHaveBeenCalledOnce();
+  });
+
+  it('win32 idle EOF exits immediately, busy EOF waits for idle without a command', () => {
+    for (const initial of [busy, idle]) {
+      let snapshot = initial;
+      const shutdown = vi.fn();
+      const rechecker = createDaemonExitRechecker({ platform: 'win32', getSnapshot: () => snapshot, shutdown, rendererStreams: [new PassThrough()] });
+      expect(rechecker.onShellPipeClosed()).toBe(initial === idle);
+      snapshot = idle;
+      expect(rechecker.recheck()).toBe(initial === busy);
+      expect(shutdown).toHaveBeenCalledOnce();
+    }
+  });
+
+  it.each(['disconnect', 'stop'] as const)('win32 cold attach holds results until %s', async action => {
+    let snapshot = busy;
+    const streams = new Set<PassThrough>();
+    const renderer = new PassThrough();
+    let stop = false;
+    const shutdown = vi.fn();
+    const rechecker = createDaemonExitRechecker({
+      platform: 'win32', getSnapshot: () => snapshot, shutdown,
+      rendererStreams: streams, getQuitIntent: () => stop ? 'stop' : 'none',
+    });
+    expect(rechecker.onShellPipeClosed()).toBe(false);
+    streams.add(renderer);
+    snapshot = idle;
+    expect(rechecker.recheck()).toBe(false);
+    if (action === 'stop') {
+      snapshot = busy;
+      stop = true;
+      expect(rechecker.recheck()).toBe(true);
+    } else {
+      renderer.destroy();
+      await new Promise<void>(resolve => { setImmediate(() => setImmediate(resolve)); });
+    }
+    expect(rechecker.recheck()).toBe(false);
+    expect(shutdown).toHaveBeenCalledOnce();
+  });
+
+  it('win32 posted stop exits even while busy without the stop line', () => {
+    const shutdown = vi.fn();
+    const rechecker = createDaemonExitRechecker({
+      platform: 'win32', getSnapshot: () => busy, shutdown, getQuitIntent: () => 'stop',
     });
     expect(rechecker.onShellPipeClosed()).toBe(true);
     expect(shutdown).toHaveBeenCalledOnce();

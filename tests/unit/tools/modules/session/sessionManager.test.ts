@@ -447,6 +447,36 @@ describe('SessionManager dispatch', () => {
     }
   });
 
+  it('read leaves environment cards out as well: a permission card is not conversation content', async () => {
+    const session = makeSession({ id: 'env-card-session', title: 'Reminders' });
+    const messages: Message[] = [
+      { id: 'm1', role: 'user', content: '看下「Neo E2E 专属提醒列表」里的提醒', timestamp: 1 },
+      {
+        id: 'env-assist:run-1|perm_automation|reminders', role: 'assistant', content: '', timestamp: 2,
+        metadata: { envAssist: {
+          id: 'run-1|perm_automation|reminders', sessionId: session.id, runId: 'run-1', class: 'perm_automation',
+          target: { id: 'reminders', labelKey: 'env.target.reminders' }, phase: 'resolved',
+          sentenceKey: 'env.done.reminders', resume: { mode: 'auto' }, updatedAt: 3,
+        } },
+      },
+      { id: 'm2', role: 'assistant', content: '「Neo E2E 专属提醒列表」里目前有 1 条提醒。', timestamp: 4 },
+    ];
+    mocks.sessionManager.getSession.mockResolvedValue(session);
+    mocks.sessionManager.getMessages.mockResolvedValue(messages);
+    const handler = await sessionManagerModule.createHandler();
+
+    const result = await handler.execute({ action: 'read', sessionId: session.id }, makeCtx(), allowAll);
+
+    expect(result.ok).toBe(true);
+    if (result.ok) {
+      expect(result.output).toContain('Total messages: 2.');
+      expect(result.output).toContain('[1] user');
+      expect(result.output).toContain('[2] assistant');
+      expect(result.output).not.toMatch(/env-assist|envAssist|perm_automation/);
+      expect(result.meta).toMatchObject({ action: 'read', totalMessages: 2, selection: { positions: [1, 2] } });
+    }
+  });
+
   it('read filters message content by keyword while preserving original positions', async () => {
     const session = makeSession({ id: 'history-session' });
     mocks.sessionManager.getSession.mockResolvedValue(session);

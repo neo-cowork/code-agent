@@ -55,3 +55,14 @@ export function middleEllipsis(text: string, maxLen: number): string {
   const tail = Math.floor(budget / 2);
   return `${text.slice(0, head)}…${text.slice(text.length - tail)}`;
 }
+
+/**
+ * 展示用路径：把用户主目录折成 `~`，别把带真实用户名的绝对路径原样摊在界面上
+ * （`/Users/<name>/.code-agent-dev/plugins/...` 会随截图/录屏外泄用户名）。
+ * 覆盖 macOS `/Users/x`、Linux `/home/x`、Windows `C:\Users\x` 三种主目录形态。
+ */
+export function toDisplayPath(value: string): string {
+  return value
+    .replace(/^\/(?:Users|home)\/[^/]+/, '~')
+    .replace(/^[A-Za-z]:\\Users\\[^\\]+/, '~');
+}

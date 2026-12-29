@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { f15 } from '../../../scripts/e2e-core/cronFlow';
+import { pinSuiteTimeZone } from '../../../scripts/e2e-core/server';
 import type { AttemptEnv, DbSnapshot, ServerInfo } from '../../../scripts/e2e-core/types';
 import { sleep } from '../../../scripts/e2e-core/ui';
 
@@ -96,7 +97,7 @@ function world(opts: Options) {
     }
     return { success: true, data: { id, name: GOAL, enabled: true,
       metadata: opts.dropFolder ? {} : { workingDirectory: workspace },
-      schedule: { type: 'cron', expression: '0 9 * * 1', timezone: opts.timezone ?? 'Asia/Shanghai' } } };
+      schedule: { type: 'cron', expression: '0 9 * * 1', ...(opts.timezone === undefined ? {} : { timezone: opts.timezone }) } } };
   };
   const onClick = (label: string) => {
     if (label.includes('创建自动化')) {
@@ -229,12 +230,27 @@ describe('F15 only approves and cleans up IDs proven to belong to this attempt',
     return w;
   };
   beforeEach(() => {
+    vi.stubEnv('TZ', 'Asia/Shanghai');
     vi.useFakeTimers();
     vi.mocked(sleep).mockReset().mockImplementation(async (ms) => { vi.advanceTimersByTime(ms); });
   });
   afterEach(() => {
+    vi.unstubAllEnvs();
     vi.unstubAllGlobals();
     vi.useRealTimers();
+  });
+
+  it('rejects a schedule without timezone on a Los Angeles host', async () => {
+    vi.stubEnv('TZ', 'America/Los_Angeles');
+    const { env } = start();
+    await expect(step(env, 1)).rejects.toThrow('实际 America/Los_Angeles 0 9 * * 1');
+  });
+
+  it('accepts a schedule without timezone after pinning the isolated suite zone', async () => {
+    vi.stubEnv('TZ', 'America/Los_Angeles');
+    pinSuiteTimeZone();
+    const { env } = start();
+    await expect(step(env, 1)).resolves.toBeUndefined();
   });
 
   it('fills the goal and working folder without editing the schedule', async () => {

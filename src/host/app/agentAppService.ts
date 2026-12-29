@@ -81,6 +81,7 @@ import type {
 } from '../../shared/contract/conversationEnvelope';
 import { resolveConnectorRequiredForTurn, withWorkbenchTurnSystemContext } from './workbenchTurnContext';
 import { withMissingAttachmentTurnSystemContext } from './missingAttachmentTurnContext';
+import { refreshDeniedNativeConnectors } from '../connectors/refreshDeniedNativeConnectors';
 import { resolveForegroundMcpToolScope } from '../mcp/foregroundMcpServers';
 import { resolveForegroundImageTurn, withSessionCommandCenterBrain } from './sessionCommandCenterBrain';
 import { withSaveDraftRoleMailPermissionContext } from './roleMailPermissionContext';
@@ -851,6 +852,7 @@ export class AgentAppServiceImpl implements AgentApplicationService {
       hasGoal: Boolean(optionsWithTurnSettings.goal),
     });
     const history = foreground ? await getSessionManager().getMessages(resolvedSessionId) : [];
+    if (foreground) await refreshDeniedNativeConnectors(envelope.content);
     const options = foreground
       ? withSessionCommandCenterBrain(
         {
@@ -1110,6 +1112,7 @@ export class AgentAppServiceImpl implements AgentApplicationService {
       hasGoal: Boolean(workbenchOptions?.goal),
     });
     const history = foreground ? await getSessionManager().getMessages(resolvedSessionId) : [];
+    if (foreground) await refreshDeniedNativeConnectors(envelope.content);
     const options = foreground
       ? withSessionCommandCenterBrain(
         {

@@ -21,7 +21,8 @@ import {
 import type { WorkspaceScope } from '../../shared/contract/project';
 import type { ToolDefinition, ToolReplaySafety, ToolResult } from '../../shared/contract';
 import { getRunInterruptCause, isCalendarEnvBlock, type RunEnvelope } from '../../shared/contract/durableRun';
-import { attendedRefusalMetadata, hasFreshNativeRefusal } from '../permissions/envAssist/nativeToolPermission';
+import { attendedRefusalMetadata, hasFreshNativeRefusal, isNativeAutomationRead, isNativeAutomationTarget, nativeToolPermissionTarget } from '../permissions/envAssist/nativeToolPermission';
+import { requireParkedWriteConfirmation } from '../permissions/parkedCallApproval';
 import { classifyCalendarReplayFailure } from './envBlockedContinuation';
 import type { ToolExecutionResult } from '../tools/types';
 import { getToolDefinitionWithCloudMeta } from '../tools/dispatch/toolDefinitions';
@@ -51,6 +52,8 @@ import {
 const MAIL_PERMISSION_REFUSED_NOT_RUN =
   'not run: Mail automation permission was missing when this call was made, so nothing was saved or sent. '
   + 'The permission is now granted. Call this tool again once with the same arguments.';
+const AUTOMATION_WRITE_NOT_RUN = 'not run: system access was missing, so nothing was changed. Now that access is granted, call this tool again once with the same arguments. Do not say it finished until the new call succeeds.';
+const AUTOMATION_READ_APPROVAL_NOT_RUN = 'not run: this read still needs confirmation. Call this tool again once with the same arguments so the user can confirm.';
 const HELPER_PERMISSION_REFUSED_NOT_RUN = (target: HelperEnvBlockerTarget) =>
   `not run: ${target === 'helperScreen' ? 'Screen Recording' : 'Accessibility'} permission for the computer-control helper was missing when this call was made, so nothing ran. `
   + 'Once the permission is effective, call this tool again once with the same arguments.';
@@ -528,7 +531,10 @@ export function createApplicationNativeRecoveryPorts(
           return { stored: 'forbidden', current: 'forbidden' };
         }
         const envNote = input.plan.envelope.envBlocked;
-        if (persisted && envNote?.toolCallId === persisted.toolCall.id && isHelperEnvBlocker(envNote)) {
+        if (persisted && envNote?.toolCallId === persisted.toolCall.id
+          && (isHelperEnvBlocker(envNote) || (envNote.class === 'perm_automation'
+            && isNativeAutomationTarget(envNote.target) && nativeToolPermissionTarget(toolName) === envNote.target
+            && !isNativeAutomationRead(toolName)))) {
           return { stored: 'forbidden', current: 'forbidden' };
         }
         return {
@@ -581,7 +587,13 @@ export function createApplicationNativeRecoveryPorts(
           const failure = classifyCalendarReplayFailure(result);
           if (failure) throw failure;
         }
-        const toolResult: ToolResult = {
+        const automationReplay = envNote?.class === 'perm_automation' && envNote.toolCallId === persisted.toolCall.id
+          && envNote.target === persisted.toolCall.name && isNativeAutomationRead(persisted.toolCall.name);
+        const needsApproval = automationReplay && !result.success && result.metadata?.recoveryApprovalRequired === true;
+        const toolResult: ToolResult = needsApproval ? {
+          toolCallId: persisted.toolCall.id, success: false, duration: 0, error: AUTOMATION_READ_APPROVAL_NOT_RUN,
+          metadata: { code: 'ENV_BLOCKED_NOT_RUN', executionStarted: false },
+        } : {
           toolCallId: persisted.toolCall.id,
           success: result.success,
           ...(result.output !== undefined ? { output: result.output } : {}),
@@ -595,16 +607,16 @@ export function createApplicationNativeRecoveryPorts(
           toolCallId: persisted.toolCall.id,
           result: toolResult,
           now: deps.now(),
-          kind: 'replayed',
+          kind: needsApproval ? 'interrupted' : 'replayed',
         });
         await deps.persistToolMessage(input.plan.envelope.sessionId, message);
-        if (result.success && envNote?.class === 'perm_calendars' && envNote.target === 'calendar'
-          && envNote.toolCallId === persisted.toolCall.id) {
+        if (automationReplay || (result.success && envNote?.class === 'perm_calendars' && envNote.target === 'calendar'
+          && envNote.toolCallId === persisted.toolCall.id)) {
           // Publish the committed receipt with its ledger id so a live turn hydrates just like reload.
           try {
             emitExternalAgentEvent(input.plan.envelope.sessionId, { type: 'message', data: message });
           } catch (error) {
-            logger.warn('Could not broadcast persisted calendar replay', { messageId: message.id, error });
+            logger.warn('Could not broadcast persisted permission replay', { messageId: message.id, error });
           }
         }
         deps.acknowledgeToolRecovery(
@@ -624,13 +636,13 @@ export function createApplicationNativeRecoveryPorts(
         if (existing) return existing;
         const persisted = persistedToolCall(messages, input.descriptor.logicalOperationId);
         if (!persisted) throw new Error('native interrupted tool payload is unavailable');
-        // A permission-refused Mail write (the first Apple event was refused) and a shell command held for a runtime
+        // A blocked Apple Events call and a shell command held for a runtime
         // install are the interrupted calls whose outcome is known: nothing ran. Keyed on the stored env-blocked note
         // (the tool name only picks the wording).
         const envNote = input.plan.envelope.envBlocked;
         const parkedHere = envNote?.toolCallId === persisted.toolCall.id ? envNote : undefined;
-        const refusedMail = parkedHere && persisted.toolCall.name === 'mail_draft'
-          && parkedHere.class === 'perm_automation' && parkedHere.target === 'mail';
+        const automationBlocked = parkedHere?.class === 'perm_automation' && isNativeAutomationTarget(parkedHere.target)
+          && nativeToolPermissionTarget(persisted.toolCall.name) === parkedHere.target;
         const refusedHelper = parkedHere && parseCuaToolName(persisted.toolCall.name) !== null
           && isHelperEnvBlocker(parkedHere);
         const runtimeReady = parkedHere && persisted.toolCall.name === 'Bash'
@@ -638,20 +650,31 @@ export function createApplicationNativeRecoveryPorts(
         const loginBlocked = parkedHere?.class === 'login_expired';
         const loginSkipped = loginBlocked && consumeSkippedLoginToolCall(input.plan.envelope.runId, persisted.toolCall.id);
         const declined = skippedNativePermission(input.plan.envelope, persisted.toolCall.id);
+        if (!declined && automationBlocked && persisted.toolCall.name !== 'mail_draft' && !isNativeAutomationRead(persisted.toolCall.name)) {
+          requireParkedWriteConfirmation(input.plan.envelope.runId, persisted.toolCall.name);
+        }
         const errorText = declined ? NATIVE_PERMISSION_SKIPPED_NOT_RUN
-          : refusedMail ? MAIL_PERMISSION_REFUSED_NOT_RUN
+          : automationBlocked && isNativeAutomationRead(persisted.toolCall.name) ? AUTOMATION_READ_APPROVAL_NOT_RUN
+          : automationBlocked ? (persisted.toolCall.name === 'mail_draft' ? MAIL_PERMISSION_REFUSED_NOT_RUN : AUTOMATION_WRITE_NOT_RUN)
           : refusedHelper ? HELPER_PERMISSION_REFUSED_NOT_RUN(parkedHere.target)
           : runtimeReady ? RUNTIME_READY_NOT_RUN
           : loginSkipped ? LOGIN_SKIPPED_NOT_RUN(parkedHere.target)
           : loginBlocked ? LOGIN_RECOVERED_NOT_RUN(parkedHere.target)
           : interruptedToolCallSettleText(persisted.toolCall.name);
+        const envNotRun = declined || automationBlocked || Boolean(refusedHelper) || Boolean(runtimeReady) || Boolean(loginBlocked);
         const toolResult: ToolResult = {
           toolCallId: persisted.toolCall.id,
           success: false,
           // 存储型自动操作来自账本，必然有 begin 事件 → 恒为 OUTCOME_UNKNOWN 档
           error: errorText,
           duration: 0,
-          ...(declined && parkedHere?.attended ? { metadata: attendedRefusalMetadata(parkedHere.target) } : {}),
+          ...(envNotRun ? {
+            metadata: {
+              code: 'ENV_BLOCKED_NOT_RUN',
+              executionStarted: false,
+              ...(declined && parkedHere?.attended ? attendedRefusalMetadata(parkedHere.target) : {}),
+            },
+          } : {}),
         };
         const message = buildRecoveredToolMessage({
           assistantMessage: persisted.assistantMessage,
@@ -661,6 +684,13 @@ export function createApplicationNativeRecoveryPorts(
           kind: 'interrupted',
         });
         await deps.persistToolMessage(input.plan.envelope.sessionId, message);
+        if (envNotRun) {
+          try {
+            emitExternalAgentEvent(input.plan.envelope.sessionId, { type: 'message', data: message });
+          } catch (error) {
+            logger.warn('Could not broadcast settled env-blocked tool result', { messageId: message.id, error });
+          }
+        }
         deps.acknowledgeToolRecovery(
           input.plan.envelope.sessionId,
           input.operation.providerOperationId,
