@@ -26,10 +26,29 @@ function resumeBlock(proposal: RoleChatProposal, brokenOff: string, next: string
   return next.toLowerCase().includes(proposal.openTag) ? next : brokenOff + next;
 }
 
+/**
+ * The finished reply only takes the held text back when the two read as one: a whole block, or a code
+ * fence that closes. Otherwise the model answered afresh, and joining them would swallow that answer.
+ */
+function finishResume(proposal: RoleChatProposal, brokenOff: string, next: string): string {
+  if (!brokenOff) return next;
+  const joined = resumeBlock(proposal, brokenOff, next);
+  if (joined === next) return next;
+  if (!joined.toLowerCase().startsWith(proposal.openTag)) return joined.split('```').length % 2 === 1 ? joined : next;
+  const end = joined.indexOf('```', proposal.openTag.length);
+  if (end < 0) return next;
+  try {
+    JSON.parse(joined.slice(proposal.openTag.length, end));
+    return joined;
+  } catch {
+    return next;
+  }
+}
+
 async function takeProposal(proposal: RoleChatProposal, response: ModelResponse, brokenOff: string): Promise<ModelResponse> {
   const parts = response.contentParts ?? [];
   const written = response.content || parts.map((part) => part.type === 'text' ? part.text : '').join('');
-  const content = await proposal.takeFrom(resumeBlock(proposal, brokenOff, written), Boolean(response.toolCalls?.length));
+  const content = await proposal.takeFrom(finishResume(proposal, brokenOff, written), Boolean(response.toolCalls?.length));
   if (content === written) return response;
   // Parts keep their place among the tool calls unless they no longer add up to the reply.
   const cleaned = parts.map((part) => part.type === 'text' ? { ...part, text: proposal.replaceBlock(part.text) } : part)

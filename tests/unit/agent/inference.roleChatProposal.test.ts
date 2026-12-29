@@ -324,6 +324,22 @@ describe('a new-role suggestion inside a chat reply', () => {
     expect((await inference(ctx)).content).toBe('```js\n1\n```');
   });
 
+  it.each([
+    ['inside the block, then answers afresh', () => `${ANSWER}\n${BLOCK.slice(0, 90)}`, '重新核对完了，三家都能按期交货。'],
+    ['inside the block, then answers with its own code', () => `${ANSWER}\n${BLOCK.slice(0, 90)}`, '改用脚本核对：\n```js\n1\n```\n结果一致。'],
+    ['at a code fence, then answers afresh', () => '示例如下：\n```', '直接给结论：三家都能按期交货。'],
+    ['at a code fence, then writes the code block again', () => '示例如下：\n```', '```js\n1\n```'],
+  ])('keeps the whole new answer when the stream breaks off %s', async (_name, first, next) => {
+    const ctx = buildCtx(new RoleChatProposal(ROLE, ''));
+    ctx.runtime.modelRouter.inference = vi.fn(async (_m: unknown, _t: unknown, _c: unknown, onStream?: StreamCallback) => {
+      await onStream?.({ type: 'text', content: first() });
+      await onStream?.({ type: 'stream_break', error: 'reset' });
+      await onStream?.({ type: 'text', content: next });
+      return { type: 'text', content: next, finishReason: 'stop' };
+    }) as never;
+    expect((await inference(ctx)).content).toBe(next);
+  });
+
   it('gives the reason once when two replies of a run carry the suggestion', async () => {
     const proposal = new RoleChatProposal(ROLE, '');
     expect(await proposal.takeFrom(`${ANSWER}\n${BLOCK}`, true)).toBe(ANSWER_AND_REASON);
