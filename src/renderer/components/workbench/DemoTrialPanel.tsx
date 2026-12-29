@@ -81,7 +81,8 @@ export function DemoTrialPanel({ draft, conversationId, draftId, onBack, onClose
     try {
       const reply = await ipcService.invoke(SKILL_CHANNELS.DRAFT_CONFIRM, draftId);
       if (!reply?.success) {
-        toast.error(reply?.error === 'DEMO_TRIAL_REQUIRED' ? desktop ? d.tryFirst : c.trial : c.enableFailed);
+        toast.error(reply?.error === 'DEMO_RECORDING_GAPS' ? d.recordingGaps
+          : reply?.error === 'DEMO_TRIAL_REQUIRED' ? desktop ? d.tryFirst : c.trial : c.enableFailed);
         return;
       }
       toast.success(c.enabled);

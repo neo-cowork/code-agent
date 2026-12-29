@@ -1,0 +1,10 @@
+{
+  "tools/modules/planning/askUserQuestion.schema.ts": 2,
+  "tools/modules/planning/attemptCompletion.schema.ts": 5,
+  "tools/modules/planning/confirmAction.schema.ts": 4,
+  "tools/modules/planning/declareDeliverables.schema.ts": 3,
+  "tools/modules/planning/enterPlanMode.schema.ts": 2,
+  "tools/modules/planning/exitPlanMode.schema.ts": 2,
+  "tools/modules/planning/recommendCapability.schema.ts": 3,
+  "tools/modules/planning/taskManager.schema.ts": 2
+}

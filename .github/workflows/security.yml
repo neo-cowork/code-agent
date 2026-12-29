@@ -23,6 +23,36 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  pr-diff-gate:
+    name: Gitleaks PR diff gate (blocking)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          package-manager-cache: false
+
+      - name: Install pinned gitleaks
+        run: |
+          bash scripts/security/install-gitleaks.sh "${RUNNER_TEMP}/bin"
+          echo "${RUNNER_TEMP}/bin" >> "$GITHUB_PATH"
+
+      - name: Gitleaks diff & sensitivity-marker gate
+        run: |
+          BASE_SHA="${{ github.event.pull_request.base.sha || github.event.before }}"
+          if [ -n "$BASE_SHA" ] && [ "$BASE_SHA" != "0000000000000000000000000000000000000000" ] && git cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null; then
+            node scripts/ci/gitleaks-gate.mjs --base "$BASE_SHA" --head HEAD --trusted-ref "$BASE_SHA"
+          else
+            node scripts/ci/gitleaks-gate.mjs --base origin/main --head HEAD --trusted-ref origin/main
+          fi
+
   full-history:
     name: Gitleaks full history
     runs-on: ubuntu-24.04

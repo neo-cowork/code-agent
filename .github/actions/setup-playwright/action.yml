@@ -1,9 +1,13 @@
 name: Setup Playwright browsers
 description: >-
-  Cache Playwright's Chromium under a lockfile version key suffixed -v2,
-  then install it unconditionally. A cache hit must not skip install.
+  Cache Chromium and optional WebKit under a lockfile version key suffixed -v2,
+  then install requested browsers unconditionally. A cache hit must not skip install.
 
 inputs:
+  with-webkit:
+    description: Install WebKit alongside Chromium for L1 functional tests.
+    required: false
+    default: 'false'
   with-deps:
     description: >-
       When true, pass --with-deps so Playwright installs OS libraries.
@@ -33,6 +37,8 @@ runs:
 
     - name: Install Playwright browsers
       shell: bash
+      env:
+        WITH_WEBKIT: ${{ inputs.with-webkit }}
       run: |
         base_delay="${PLAYWRIGHT_INSTALL_RETRY_BASE_DELAY:-15}"
         log="$(mktemp)"
@@ -50,7 +56,13 @@ runs:
             done
           fi
           if {
-            if [ "${{ inputs.with-deps }}" = "true" ]; then
+            if [ "$WITH_WEBKIT" = "true" ]; then
+              if [ "${{ inputs.with-deps }}" = "true" ]; then
+                npx playwright install --with-deps chromium webkit
+              else
+                npx playwright install chromium webkit
+              fi
+            elif [ "${{ inputs.with-deps }}" = "true" ]; then
               npx playwright install --with-deps chromium
             else
               npx playwright install chromium

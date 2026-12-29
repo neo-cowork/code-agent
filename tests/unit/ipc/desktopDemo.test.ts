@@ -9,7 +9,7 @@ import { desktopDemoRoutes as routes } from '../../../src/host/ipc/workspaceDesk
 import { demoRoutes } from '../../../src/host/ipc/workspaceDemo.ipc';
 import { confirmSkillDraft, getSkillDraftsDir } from '../../../src/host/services/skills/skillDraftQueue';
 import { releaseCuaLock, tryAcquireCuaLock } from '../../../src/host/mcp/cuaSessionLock';
-import type { DesktopSnapshot, DesktopState } from '../../../src/shared/contract/desktopDemo';
+import type { DesktopSnapshot, DesktopState, DesktopStep } from '../../../src/shared/contract/desktopDemo';
 import type { DemoDraft } from '../../../src/shared/contract/demoDraft';
 import { DEMO_OBSERVATION } from '../../../src/shared/constants/timeouts';
 import EB1 from './desktopDemo/EB1.json';
@@ -54,7 +54,7 @@ beforeAll(async () => {
         return Response.json({ opened: true });
       case '/v1/demo/list': reply = { windows }; break;
       case '/v1/demo/start':
-        current = { state: 'recording', reason: '', steps: [], recordingId: args.recordingId };
+        current = { state: 'recording', reason: '', steps: [], gaps: [], recordingId: args.recordingId };
         reply = current;
         break;
       case '/v1/demo/read': reply = expired ? { error: 'DEMO_EXPIRED' } : current; break;
@@ -66,7 +66,7 @@ beforeAll(async () => {
         else reply = current = { ...current, state: 'stopped', reason: op === 'expire' ? 'time-limit' : 'done' };
         break;
       }
-      case '/v1/demo/discard': reply = current = { ...current, state: 'stopped', steps: [], reason: 'discarded' }; break;
+      case '/v1/demo/discard': reply = current = { ...current, state: 'stopped', steps: [], gaps: [], reason: 'discarded' }; break;
       case '/v1/demo/result': return Response.json(reply);
       default: throw new Error(path);
     }
@@ -340,6 +340,510 @@ if (process.platform === 'darwin') {
     const unsafe = { ...editor, node: { ...editor.node, failure: 'AXSubrole' } };
     expect(replay([initial, { ...move, node: { ...move.node, AXValue: 'A1' } }, unsafe, layout, move]).steps).toEqual([]);
   });
+
+  const expectedThree: DesktopStep[] = [
+    { kind: 'cell', sheet: '销售明细', address: 'E2', value: '85' },
+    { kind: 'sheet', sheet: '汇总' },
+    { kind: 'copy', fileName: '季度销售-副本.xlsx' },
+  ];
+  const gridSummary = { event: 'AXFocusedUIElementChanged', node: { AXRole: 'AXLayoutArea', AXDescription: 'Workbook area, 汇总, Sheet 2 of 2, Used range: A1 to B2' } };
+  const gridDetail = { event: 'AXFocusedUIElementChanged', node: { AXRole: 'AXLayoutArea', AXDescription: 'Workbook area, 销售明细, Sheet 1 of 2, Used range: A1 to F13' } };
+  const tabSummary = { event: 'AXFocusedUIElementChanged', node: { AXRole: 'AXButton', AXIdentifier: '汇总' } };
+  const editE2 = { event: 'AXValueChanged', node: { AXRole: 'AXTextArea', AXIdentifier: 'XLIncellEditor', AXValue: '85' } };
+  const moveE2 = { event: 'AXValueChanged', node: { AXRole: 'AXTextField', AXValue: 'E2' } };
+  const moveE3 = { event: 'AXValueChanged', node: { AXRole: 'AXTextField', AXValue: 'E3' } };
+  const savedCopy = { ...gridSummary, copy: '季度销售-副本.xlsx' };
+
+  it('records cell, sheet and copy when unrelated unreadable controls fire in between (role, subrole and selection)', () => {
+    const unreadableRole = { event: 'AXValueChanged', node: { failure: 'AXRole' } };
+    const missingRole = { event: 'AXValueChanged', node: {} };
+    const unreadableSubrole = { event: 'AXValueChanged', node: { AXRole: 'AXGroup', failure: 'AXSubrole' } };
+    const unrelatedTextArea = { event: 'AXValueChanged', node: { AXRole: 'AXTextArea', AXIdentifier: 'OtherControl', failure: 'AXSubrole' } };
+    const unrelatedSearchField = { event: 'AXValueChanged', node: { AXRole: 'AXTextField', AXSubrole: 'AXSearchField', AXIdentifier: 'OtherControl', failure: 'AXIdentifier' } };
+    const startWithUnreadableSibling = { ...initial, selection: 'E2', unreadableChild: { failure: 'AXRole' } };
+    const result = replay([
+      startWithUnreadableSibling,
+      { event: 'AXFocusedUIElementChanged', node: { AXRole: 'AXTextArea', AXIdentifier: 'XLIncellEditor', AXValue: '8' } },
+      editE2,
+      unrelatedTextArea,
+      unrelatedSearchField,
+      unreadableRole,
+      { ...unreadableSubrole, wait: 6 },
+      missingRole,
+      gridDetail,
+      unreadableSubrole,
+      moveE3,
+      tabSummary,
+      unreadableRole,
+      unreadableSubrole,
+      gridSummary,
+      panel,
+      savedCopy,
+    ]);
+    expect(result).toMatchObject({ state: 'recording', gaps: [], steps: expectedThree });
+  });
+
+  const committedE2 = [{ ...initial, selection: 'E2' }, editE2, gridDetail, moveE3];
+  it('records cell, sheet and copy when switching sheets by keyboard shortcut, deduplicating repeated grid events', () => {
+    const result = replay([...committedE2, gridSummary, gridSummary, gridSummary, panel, savedCopy]);
+    expect(result).toMatchObject({ state: 'recording', gaps: [], steps: expectedThree });
+
+    const thereAndBack = replay([{ ...initial, selection: 'E2' }, gridSummary, gridSummary, gridDetail, gridDetail]);
+    expect(thereAndBack).toMatchObject({
+      state: 'recording',
+      gaps: [],
+      steps: [{ kind: 'sheet', sheet: '汇总' }, { kind: 'sheet', sheet: '销售明细' }],
+    });
+
+    const keepSheetAcrossSave = replay([
+      { ...initial, selection: 'E2' },
+      panel,
+      { ...gridDetail, copy: '季度销售-副本.xlsx' },
+      gridDetail,
+      gridSummary,
+    ]);
+    expect(keepSheetAcrossSave).toMatchObject({
+      state: 'recording',
+      gaps: [],
+      steps: [{ kind: 'copy', fileName: '季度销售-副本.xlsx' }, { kind: 'sheet', sheet: '汇总' }],
+    });
+  });
+
+  const detailButton = { AXRole: 'AXButton', AXIdentifier: '销售明细' };
+  const unreadableButton = { ...tabSummary.node, failure: 'AXIdentifier' };
+  const unresolved = { ...gridSummary, tabs: [detailButton, unreadableButton] };
+  const retry = { ...gridSummary, tabs: [detailButton, tabSummary.node] };
+  const stop = { op: 'stop', recordingId: 'fixture' };
+  const incomplete = { gaps: ['unknown-sheet'], steps: [expectedThree[0], expectedThree[2]] };
+
+  const cancelled = [{ ...initial, begin: true, selection: 'E2' }, editE2, gridDetail];
+  const timeout = { event: 'check', wait: 0.6 };
+  it.each([
+    ['timer', [timeout], []],
+    ['tab', [tabSummary, gridSummary], [expectedThree[1]]],
+    ['shortcut', [{ ...gridSummary, selection: 'A1' }], [expectedThree[1]]],
+    ['save', [panel, savedCopy], [expectedThree[2]]],
+    ['stop', [], []],
+  ] as const)('recognizes Esc without another Name Box notification before %s', (_, events, steps) => {
+    expect(replay([...cancelled, ...events, stop]).reply).toMatchObject({ reason: 'done', steps, gaps: [] });
+  });
+
+  it('requires a verified return to the original cell to infer Esc', () => {
+    const typing = [{ ...initial, selection: 'E2' }, editE2];
+    for (const event of [gridSummary, tabSummary, { ...gridDetail, selection: 'E3' }]) {
+      expect(replay([...typing, event, stop]).gaps).toEqual(['unfinished-entry']);
+    }
+    for (const change of [{ selection: 'E3' }, { boxFailure: 'AXSubrole' }, { boxFailure: 'AXValue' }]) {
+      expect(replay([...cancelled, { ...timeout, ...change }, stop]).gaps).toEqual(['late-commit']);
+    }
+    expect(replay([...typing, { ...gridDetail, focus: editE2.node }, stop]).gaps).toEqual(['unfinished-entry']);
+    expect(replay([...typing, { ...gridDetail, boxFailure: 'AXRole' }, gridSummary, stop]).gaps).toEqual(['unfinished-entry']);
+    expect(replay([...cancelled, timeout, moveE3])).toMatchObject({ unfinished: false, steps: [], gaps: [] });
+  });
+
+  it.each([
+    ['shortcut', []],
+    ['tab', [{ ...tabSummary, node: unreadableButton }]],
+  ] as const)('preserves an unresolved %s switch through save and stop', (_, events) => {
+    const switched = [...committedE2, ...events, unresolved];
+    const saved = [...switched, panel, savedCopy];
+    expect(replay(saved)).toMatchObject({ state: 'recording', ...incomplete });
+    expect(replay([...saved, stop]).reply).toMatchObject({ state: 'stopped', ...incomplete });
+    expect(replay([...switched, stop]).reply).toMatchObject({ gaps: incomplete.gaps, steps: [expectedThree[0]] });
+    expect(replay([...switched, retry, retry, panel, savedCopy, stop]).reply)
+      .toMatchObject({ gaps: [], steps: expectedThree });
+  });
+
+  it.each([false, true])('tracks the first switch after an unidentified starting grid (resume=%s)', resume => {
+    const begin = { ...initial, begin: true, resume, tabs: [{ ...detailButton, failure: 'AXIdentifier' }, tabSummary.node] };
+    const startEvents = resume ? [gridSummary, begin] : [begin];
+    const save = [panel, savedCopy, stop];
+    for (const events of [[tabSummary, gridSummary], [gridSummary], [unresolved, retry, retry]]) {
+      expect(replay([...startEvents, ...events, ...save]).reply).toMatchObject({ gaps: [], steps: expectedThree.slice(1) });
+    }
+    expect(replay([...startEvents, unresolved, ...save]).reply)
+      .toMatchObject({ gaps: ['unknown-sheet'], steps: [expectedThree[2]] });
+    for (const events of [[], [{ ...gridDetail, selection: 'E2' }]]) {
+      expect(replay([...startEvents, ...events, ...save]).reply).toMatchObject({ gaps: [], steps: [expectedThree[2]] });
+    }
+  });
+
+  it('keeps an unreadable grid description unresolved until a readable retry', () => {
+    const busy = { ...gridSummary, node: { ...gridSummary.node, failure: 'AXDescription' } };
+    expect(replay([...committedE2, busy, panel, savedCopy, stop]).reply).toMatchObject(incomplete);
+    expect(replay([...committedE2, busy, retry, retry, panel, savedCopy, stop]).reply)
+      .toMatchObject({ gaps: [], steps: expectedThree });
+  });
+
+  it('requires a matching retry and never uses the previous sheet for an unresolved grid', () => {
+    const switched = [...committedE2, unresolved];
+    expect(replay([...switched, gridDetail, panel, savedCopy, stop]).reply).toMatchObject(incomplete);
+    const unverified = { ...gridSummary, node: { ...gridSummary.node, AXDescription: 'Workbook area, Arbitrary, Sheet 2 of 2' } };
+    expect(replay([...committedE2, unverified, panel, savedCopy, stop]).reply).toMatchObject(incomplete);
+    const noGridId = { ...unresolved, node: { ...unresolved.node, failure: 'AXIdentifier' } };
+    const noCopyRole = { ...savedCopy, node: { failure: 'AXRole' } };
+    expect(replay([...committedE2, noGridId, panel, noCopyRole, stop]).reply).toMatchObject(incomplete);
+    expect(replay([...switched, moveE2, editE2, gridDetail, moveE3, stop]).reply)
+      .toMatchObject({ gaps: expect.arrayContaining(incomplete.gaps), steps: [expectedThree[0]] });
+    expect(replay([...switched, panel, savedCopy, { op: 'discard', recordingId: 'fixture' }]).reply)
+      .toMatchObject({ gaps: [], steps: [] });
+  });
+
+  it('accepts a verified tab or keyboard switch despite unrelated unreadable buttons', () => {
+    const sibling = { AXRole: 'AXButton', failure: 'AXIdentifier' };
+    const verified = { ...retry, unreadableChild: sibling };
+    for (const events of [[tabSummary, unresolved], [verified], [unresolved, { event: 'AXValueChanged', node: sibling }, verified]]) {
+      expect(replay([...committedE2, ...events, panel, savedCopy, stop]).reply)
+        .toMatchObject({ gaps: [], steps: expectedThree });
+    }
+  });
+
+  const missingDescription = {
+    ...initial, begin: true, node: { ...initial.node, failure: 'AXDescription' }, tabs: [detailButton, tabSummary.node],
+  };
+  const missingGrid = { begin: true, selection: 'E2', node: { AXRole: 'AXToolbar' } };
+  it.each([false, true])('flags an unprovable switch when the starting grid is absent (resume=%s)', resume => {
+    const save = [panel, savedCopy, stop];
+    for (const begin of [missingGrid, { ...missingGrid, grid: { ...initial.node, failure: 'AXRole' } }]) {
+      const startEvents = [...(resume ? [gridDetail] : []), { ...begin, resume }];
+      expect(replay([...startEvents, ...save]).reply).toMatchObject({ gaps: [], steps: [expectedThree[2]] });
+      for (const events of [[tabSummary, gridSummary], [gridSummary, gridSummary]]) {
+        expect(replay([...startEvents, ...events, ...save]).reply)
+          .toMatchObject({ gaps: ['unknown-sheet'], steps: [expectedThree[2]] });
+      }
+    }
+  });
+  it.each([false, true])('blocks an unprovable first switch after a failed initial description (resume=%s)', resume => {
+    const startEvents = [...(resume ? [gridDetail] : []), { ...missingDescription, resume }];
+    const save = [panel, savedCopy, stop];
+    for (const events of [[tabSummary, gridSummary], [gridSummary], [gridSummary, gridSummary]]) {
+      expect(replay([...startEvents, ...events, ...save]).reply)
+        .toMatchObject({ gaps: ['unknown-sheet'], steps: [expectedThree[2]] });
+    }
+    expect(replay([{ ...initial, begin: true, resume }, gridDetail, gridDetail, ...save]).reply)
+      .toMatchObject({ gaps: [], steps: [expectedThree[2]] });
+    expect(replay([{ ...initial, begin: true, resume }, tabSummary, gridSummary, gridSummary, ...save]).reply)
+      .toMatchObject({ gaps: [], steps: expectedThree.slice(1) });
+  });
+
+  it('keeps a transient failure on a bound grid distinct from unrelated unreadable controls', () => {
+    const unsafe = { ...gridSummary, node: { ...gridSummary.node, failure: 'AXSubrole' } };
+    // Without focus recovery the save panel is untrusted and the document change must stop recording.
+    expect(replay([...committedE2, unsafe, panel, savedCopy, stop]).reply)
+      .toMatchObject({ reason: 'changed-file', gaps: ['unknown-sheet'], steps: [expectedThree[0]] });
+    const recoveredPanel = { ...panel, focus: panel.node };
+    for (const busy of [{ ...gridSummary, appFailure: 'AXFocusedUIElement' }, unsafe]) {
+      expect(replay([...committedE2, busy, recoveredPanel, savedCopy, stop]).reply).toMatchObject(incomplete);
+      expect(replay([...committedE2, busy, retry, panel, savedCopy, stop]).reply)
+        .toMatchObject({ gaps: [], steps: expectedThree });
+    }
+  });
+
+  it.each([missingDescription, missingGrid])('blocks a copy-only draft across save, reload and edit ($node.AXRole)', async begin => {
+    const recorded = replay([begin, tabSummary, gridSummary, panel, savedCopy, stop]);
+    expect(recorded.reply).toMatchObject({ gaps: ['unknown-sheet'], steps: [expectedThree[2]] });
+    const key = await start();
+    current = { ...recorded.reply!, recordingId: key.recordingId };
+    await routes.desktopFinish({}, key);
+    const input = { ...key, language: 'zh' };
+    const { draft } = await routes.desktopSynthesize({}, input) as { draft: DemoDraft };
+    expect(draft.hasGaps).toBe(true);
+    const { draftId } = await routes.desktopSave({}, { ...input, draft }) as { draftId: string };
+    const context = { getUserBrowserLinks: () => { throw new Error('web invoked'); } };
+    const saved = { ...session, draftId };
+    const read = await demoRoutes.demoRead(context, saved);
+    expect(read.readiness).toEqual({ trialReady: false, missing: [{ gaps: true }] });
+    delete read.draft.hasGaps;
+    const edited = await demoRoutes.demoUpdate(context, { ...saved, draft: { ...read.draft, success: 'Check copy' } });
+    expect(edited.draft.hasGaps).toBe(true);
+    expect(edited.readiness).toEqual(read.readiness);
+    const before = requests.length;
+    expect(await routes.desktopReplayTrial({}, { ...saved, values: [[]], workbook: '季度销售.xlsx' }))
+      .toMatchObject({ passed: false, error: 'DEMO_NOT_READY' });
+    expect(requests.slice(before)).not.toContain('/v1/demo/open');
+    expect(await confirmSkillDraft(draftId)).toEqual({ success: false, error: 'DEMO_RECORDING_GAPS' });
+  });
+
+  it('blocks trial and enabling after an unresolved switch survives saving, reloading and editing', async () => {
+    const key = await start();
+    const recorded = replay([...committedE2, unresolved, panel, savedCopy, stop]);
+    expect(recorded.reply).toMatchObject(incomplete);
+    current = { ...recorded.reply!, recordingId: key.recordingId };
+    expect(await routes.desktopFinish({}, key)).toMatchObject(incomplete);
+    const input = { ...key, language: 'en' };
+    const { draft } = await routes.desktopSynthesize({}, input) as { draft: DemoDraft };
+    expect(draft.hasGaps).toBe(true);
+    draft.steps[0].value!.source = 'fixed';
+    const { draftId } = await routes.desktopSave({}, { ...input, draft }) as { draftId: string };
+    const context = { getUserBrowserLinks: () => { throw new Error('web invoked'); } };
+    const saved = { ...session, draftId };
+    const read = await demoRoutes.demoRead(context, saved);
+    const blocked = { trialReady: false, missing: [{ gaps: true }] };
+    expect(read.readiness).toEqual(blocked);
+    delete read.draft.hasGaps;
+    const edited = await demoRoutes.demoUpdate(context, { ...saved, draft: { ...read.draft, success: 'Check total' } });
+    expect(edited.readiness).toEqual(blocked);
+    expect(edited.draft.hasGaps).toBe(true);
+    const before = requests.length;
+    expect(await routes.desktopReplayTrial({}, { ...saved, values: [[], []], workbook: '季度销售.xlsx' }))
+      .toMatchObject({ passed: false, error: 'DEMO_NOT_READY' });
+    expect(requests.slice(before)).not.toContain('/v1/demo/open');
+    expect(await confirmSkillDraft(draftId)).toEqual({ success: false, error: 'DEMO_RECORDING_GAPS' });
+  });
+
+  it('records cell, sheet and copy when focus starts outside the grid through beginObservation', () => {
+    const result = replay([
+      { ...missingGrid, grid: EB1[0].node },
+      editE2, gridDetail, moveE3, tabSummary, gridSummary, panel, savedCopy,
+    ]);
+    expect(result).toMatchObject({ state: 'recording', gaps: [], steps: expectedThree });
+  });
+
+  it('reports every gap reason, keeps gaps until discard, ignores Esc, and never commits stale values in doubt', () => {
+    // unknown-address (stays even after later readable Name Box move)
+    const unknownAddr = replay([layout, editE2, gridDetail, moveE3, moveE2]);
+    expect(unknownAddr).toMatchObject({ steps: [], gaps: ['unknown-address'] });
+
+    // value-in-doubt: unreadable editor event after "8" never records "8"
+    const editorInDoubt = replay([
+      { ...initial, selection: 'E2' },
+      { event: 'AXFocusedUIElementChanged', node: { AXRole: 'AXTextArea', AXIdentifier: 'XLIncellEditor', AXValue: '8' } },
+      { event: 'AXValueChanged', node: { AXRole: 'AXTextArea', AXIdentifier: 'XLIncellEditor', AXValue: '85', failure: 'AXSubrole' } },
+      gridDetail,
+      moveE3,
+    ]);
+    expect(editorInDoubt).toMatchObject({ steps: [], gaps: ['value-in-doubt'] });
+
+    // value-in-doubt: unreadable focus while editing never records "8"
+    const focusInDoubt = replay([
+      { ...initial, selection: 'E2' },
+      { event: 'AXFocusedUIElementChanged', node: { AXRole: 'AXTextArea', AXIdentifier: 'XLIncellEditor', AXValue: '8' } },
+      { event: 'AXFocusedUIElementChanged', node: { failure: 'AXRole' } },
+      gridDetail,
+      moveE3,
+    ]);
+    expect(focusInDoubt).toMatchObject({ steps: [], gaps: ['value-in-doubt'] });
+
+    // Recovery: a later readable editor event clears doubt and records the latest value
+    const recovered = replay([
+      { ...initial, selection: 'E2' },
+      { event: 'AXFocusedUIElementChanged', node: { AXRole: 'AXTextArea', AXIdentifier: 'XLIncellEditor', AXValue: '8' } },
+      { event: 'AXValueChanged', node: { AXRole: 'AXTextArea', AXIdentifier: 'XLIncellEditor', AXValue: '85', failure: 'AXValue' } },
+      editE2,
+      gridDetail,
+      moveE3,
+    ]);
+    expect(recovered).toMatchObject({
+      gaps: [],
+      steps: [{ kind: 'cell', sheet: '销售明细', address: 'E2', value: '85' }],
+    });
+
+    // late-commit
+    const lateCommit = replay([
+      { ...initial, selection: 'E2' },
+      editE2,
+      gridDetail,
+      { ...moveE3, wait: 0.6 },
+    ]);
+    expect(lateCommit).toMatchObject({ steps: [], gaps: ['late-commit'] });
+
+    // unfinished-entry on save
+    const saveUnfinished = replay([
+      { ...initial, selection: 'E2' },
+      editE2,
+      panel,
+      savedCopy,
+    ]);
+    expect(saveUnfinished).toMatchObject({
+      steps: [{ kind: 'copy', fileName: '季度销售-副本.xlsx' }],
+      gaps: ['unfinished-entry'],
+    });
+
+    // unfinished-entry on stop
+    const stopUnfinished = replay([
+      { ...initial, selection: 'E2' },
+      editE2,
+      { op: 'stop', recordingId: 'fixture' },
+    ]);
+    expect(stopUnfinished).toMatchObject({ state: 'stopped', reason: 'done', steps: [], gaps: ['unfinished-entry'] });
+
+    // Esc is NOT a gap
+    const escaped = replay([
+      { ...initial, selection: 'E2' },
+      editE2,
+      gridDetail,
+      moveE2,
+    ]);
+    expect(escaped).toMatchObject({ steps: [], gaps: [] });
+
+    // Discard clears gaps
+    const discarded = replay([
+      layout,
+      editE2,
+      { op: 'discard', recordingId: 'fixture' },
+    ]);
+    expect(discarded).toMatchObject({ state: 'stopped', reason: 'discarded', steps: [], gaps: [] });
+
+    // Unreadable Name Box event after typing (e.g. Esc whose AXValue/AXSubrole/AXIdentifier failed)
+    // must never leave pending edit alive to be committed by a subsequent move within 0.5s.
+    for (const failure of ['AXValue', 'AXSubrole', 'AXIdentifier'] as const) {
+      const boxReadFail = replay([
+        { ...initial, selection: 'E2' },
+        editE2,
+        gridDetail,
+        { event: 'AXValueChanged', node: { AXRole: 'AXTextField', AXValue: 'E2', failure } },
+        moveE3,
+      ]);
+      expect(boxReadFail).toMatchObject({ steps: [], gaps: ['value-in-doubt'] });
+    }
+  });
+
+  it.each([
+    { appFailure: 'AXFocusedWindow' },
+    { fileFailure: 'AXDocument' },
+    { appFailure: 'AXFocusedUIElement' },
+  ])('records a gap and blocks trial/enable when the first editor event hits transient %o', async failure => {
+    const busy = { ...editE2, ...failure };
+    // Through save and stop: cell edit was dropped so gaps must carry value-in-doubt.
+    const snapped = replay([
+      { ...initial, selection: 'E2' },
+      busy,
+      gridDetail,
+      moveE3,
+      tabSummary,
+      gridSummary,
+      panel,
+      savedCopy,
+      { op: 'stop', recordingId: 'fixture' },
+    ]);
+    expect(snapped).toMatchObject({
+      state: 'stopped',
+      reason: 'done',
+      gaps: ['value-in-doubt'],
+      steps: [
+        { kind: 'sheet', sheet: '汇总' },
+        { kind: 'copy', fileName: '季度销售-副本.xlsx' },
+      ],
+    });
+
+    // Cancellation (Esc) after transient failure is not a gap.
+    expect(replay([{ ...initial, selection: 'E2' }, busy, gridDetail, moveE2]))
+      .toMatchObject({ state: 'recording', steps: [], gaps: [] });
+    // Normal recovery when a later readable editor event arrives before commit.
+    expect(replay([{ ...initial, selection: 'E2' }, busy, editE2, gridDetail, moveE3]))
+      .toMatchObject({ state: 'recording', gaps: [], steps: [{ kind: 'cell', sheet: '销售明细', address: 'E2', value: '85' }] });
+    // Password field still pauses and clears pending doubt.
+    expect(replay([
+      { ...initial, selection: 'E2' },
+      busy,
+      { event: 'AXFocusedUIElementChanged', foreign: true, node: { AXRole: 'AXTextField', AXSubrole: 'AXSecureTextField' } },
+    ])).toMatchObject({ state: 'paused', reason: 'sensitive-input', detached: true, steps: [], gaps: [] });
+
+    // Feed the production snapshot through the draft path: warning survives save/reload/edit, trial sends no open, enable refuses.
+    const key = await start();
+    current = {
+      ...current,
+      state: 'recording',
+      reason: '',
+      steps: snapped.steps,
+      gaps: snapped.gaps,
+    };
+    const stopped = await routes.desktopFinish({}, key) as DesktopSnapshot;
+    expect(stopped.gaps).toEqual(['value-in-doubt']);
+
+    const input = { ...key, language: 'zh' };
+    const synthesized = await routes.desktopSynthesize({}, input) as { draft: DemoDraft; readiness: { trialReady: boolean; missing: unknown[] } };
+    expect(synthesized.draft.hasGaps).toBe(true);
+    expect(synthesized.readiness).toEqual({ trialReady: false, missing: [{ gaps: true }] });
+
+    const saved = await routes.desktopSave({}, { ...input, draft: synthesized.draft }) as { draftId: string; draft: DemoDraft; readiness: { trialReady: boolean; missing: unknown[] } };
+    expect(saved.draft.hasGaps).toBe(true);
+    const context = { getUserBrowserLinks: () => { throw new Error('web invoked'); } };
+    const reloaded = await demoRoutes.demoRead(context, { ...session, draftId: saved.draftId });
+    expect(reloaded.draft.hasGaps).toBe(true);
+    expect(reloaded.readiness).toEqual({ trialReady: false, missing: [{ gaps: true }] });
+
+    const editedDraft = { ...reloaded.draft, success: '已更新核对说明' };
+    delete editedDraft.hasGaps;
+    const updated = await demoRoutes.demoUpdate(context, { ...session, draftId: saved.draftId, draft: editedDraft });
+    expect(updated.draft.hasGaps).toBe(true);
+    expect(updated.readiness).toEqual({ trialReady: false, missing: [{ gaps: true }] });
+
+    const openBefore = requests.filter(r => r === '/v1/demo/open').length;
+    expect(await routes.desktopReplayTrial({}, {
+      ...session, draftId: saved.draftId, values: [[], []], workbook: '季度销售.xlsx',
+    })).toEqual({ passed: false, results: [], intercepted: 0, error: 'DEMO_NOT_READY' });
+    expect(requests.filter(r => r === '/v1/demo/open').length).toBe(openBefore);
+    expect(await confirmSkillDraft(saved.draftId)).toEqual({ success: false, error: 'DEMO_RECORDING_GAPS' });
+  });
+
+  it('blocks trial and enabling when a recording has gaps, and preserves the gap across save, read and edit', async () => {
+    const key = await start();
+    current = {
+      ...current,
+      state: 'recording',
+      reason: '',
+      steps: expectedThree,
+      gaps: ['unknown-address'],
+    };
+    const stopped = await routes.desktopFinish({}, key) as DesktopSnapshot;
+    expect(stopped.gaps).toEqual(['unknown-address']);
+
+    const input = { ...key, language: 'en' };
+    const synthesized = await routes.desktopSynthesize({}, input) as { draft: DemoDraft; readiness: { trialReady: boolean; missing: unknown[] } };
+    expect(synthesized.draft.hasGaps).toBe(true);
+    expect(synthesized.readiness).toEqual({ trialReady: false, missing: [{ source: expect.any(String) }, { gaps: true }] });
+
+    synthesized.draft.steps[0].value!.source = 'fixed';
+    const saved = await routes.desktopSave({}, { ...input, draft: synthesized.draft }) as { draftId: string; draft: DemoDraft; readiness: { trialReady: boolean; missing: unknown[] } };
+    expect(saved.draft.hasGaps).toBe(true);
+    expect(saved.readiness).toEqual({ trialReady: false, missing: [{ gaps: true }] });
+
+    const context = { getUserBrowserLinks: () => { throw new Error('web invoked'); } };
+    const read = await demoRoutes.demoRead(context, { ...session, draftId: saved.draftId });
+    expect(read.draft.hasGaps).toBe(true);
+    expect(read.readiness).toEqual({ trialReady: false, missing: [{ gaps: true }] });
+
+    // Renderer cannot clear the host-owned gap flag via demoUpdate.
+    const tampered = { ...read.draft };
+    delete tampered.hasGaps;
+    tampered.success = 'Edited success text';
+    const updated = await demoRoutes.demoUpdate(context, { ...session, draftId: saved.draftId, draft: tampered });
+    expect(updated.draft.hasGaps).toBe(true);
+    expect(updated.readiness).toEqual({ trialReady: false, missing: [{ gaps: true }] });
+
+    const openBefore = requests.filter(r => r === '/v1/demo/open').length;
+    const trialResult = await routes.desktopReplayTrial({}, {
+      ...session, draftId: saved.draftId, values: [[], [], []], workbook: '季度销售.xlsx',
+    });
+    expect(trialResult).toEqual({ passed: false, results: [], intercepted: 0, error: 'DEMO_NOT_READY' });
+    expect(requests.filter(r => r === '/v1/demo/open').length).toBe(openBefore);
+
+    expect(await confirmSkillDraft(saved.draftId)).toEqual({ success: false, error: 'DEMO_RECORDING_GAPS' });
+
+    // A complete recording (gaps: []) still becomes ready once sources are chosen.
+    const cleanKey = await start();
+    const clean = replay([...cancelled, timeout, editE2, gridDetail, moveE3, gridSummary, panel, savedCopy]);
+    expect(clean).toMatchObject({ state: 'recording', steps: expectedThree, gaps: [] });
+    current = { ...current, state: 'recording', reason: '', steps: clean.steps, gaps: clean.gaps };
+    await routes.desktopFinish({}, cleanKey);
+    const cleanSynth = await routes.desktopSynthesize({}, { ...cleanKey, language: 'zh' }) as { draft: DemoDraft };
+    expect(cleanSynth.draft.hasGaps).toBeUndefined();
+    cleanSynth.draft.steps[0].value!.source = 'fixed';
+    const cleanSaved = await routes.desktopSave({}, { ...cleanKey, language: 'zh', draft: cleanSynth.draft }) as {
+      draftId: string; readiness: { trialReady: boolean; missing: unknown[] };
+    };
+    expect(cleanSaved.readiness).toEqual({ trialReady: true, missing: [] });
+
+    // Snapshot schema requires the gaps field.
+    const missingGapsKey = await start();
+    dispatchEnd = () => ({ state: 'stopped', reason: 'done', steps: [], recordingId: missingGapsKey.recordingId } as unknown as DesktopSnapshot);
+    try {
+      await expect(routes.desktopFinish({}, missingGapsKey)).rejects.toThrow('DEMO_UNAVAILABLE');
+    } finally {
+      dispatchEnd = undefined;
+    }
+  });
 }
 
 if (process.platform === 'darwin') describe('native Excel replay', () => {
@@ -457,5 +961,36 @@ if (process.platform === 'darwin') describe('native Excel replay', () => {
     const run = native([{ path: copy() }, { running: false }, { op: 'open' }, { op: 'close' }]);
     expect(run.replies).toEqual([{ ok: true }, { ok: true }]);
     expect(run.launched).toBe(true);
+  });
+  it('checks output names in UTF-16 units before asking Excel', () => {
+    const accepted = '表'.repeat(175) + '.xlsx';
+    const taken = native([{ path: copy() }, { takenNames: [accepted], op: 'open', outputName: accepted }]);
+    expect(taken.replies).toEqual([{ error: 'DEMO_NAME_TAKEN' }]);
+    expect(taken.ops).toBe('taken,taken');
+    const tooLong = native([{ path: copy() }, { op: 'open', outputName: '📈'.repeat(88) + '.xlsx' }]);
+    expect(tooLong.replies).toEqual([{ error: 'DEMO_FILE' }]);
+    expect(tooLong.sent).toEqual([]);
+  });
+
+  it('checks both the copy name and result name before opening on manual runs, and only the copy on trials', () => {
+    const manualOk = native([{ path: copy() }, { op: 'open', outputName: '季度销售-副本.xlsx' }, { op: 'close' }]);
+    expect(manualOk.replies).toEqual([{ ok: true }, { ok: true }]);
+    expect(manualOk.sent.filter(call => call[0] === 'taken').map(call => call[1]))
+      .toEqual([`neo-00000000-0000-4000-8000-000000000001.xlsx`, '季度销售-副本.xlsx']);
+    expect(manualOk.ops).toBe('taken,taken,open,state,close');
+
+    const manualTaken = native([
+      { path: copy() },
+      { takenNames: ['季度销售-副本.xlsx'], op: 'open', outputName: '季度销售-副本.xlsx' },
+    ]);
+    expect(manualTaken.replies).toEqual([{ error: 'DEMO_NAME_TAKEN' }]);
+    expect(manualTaken.ops).toBe('taken,taken');
+    expect(manualTaken.bound).toBe(0);
+
+    const trialOnly = native([{ path: copy() }, { op: 'open' }, { op: 'close' }]);
+    expect(trialOnly.replies).toEqual([{ ok: true }, { ok: true }]);
+    expect(trialOnly.sent.filter(call => call[0] === 'taken').map(call => call[1]))
+      .toEqual(['neo-00000000-0000-4000-8000-000000000001.xlsx']);
+    expect(trialOnly.ops).toBe('taken,open,state,close');
   });
 });

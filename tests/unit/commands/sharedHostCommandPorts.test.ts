@@ -462,7 +462,7 @@ describe('shared command host ports', () => {
 
   it.each([
     ['zh', '启动协作助手', '网页抓取', '外部工具', '管理后台任务', '操作'],
-    ['en', 'Start helper', 'Web fetch', 'External tool', 'Manage background jobs', 'Action'],
+    ['en', 'Start a collaborating assistant', 'Web fetch', 'External tool', 'Manage background jobs', 'Action'],
   ])('renders /permissions with %s labels and omits legacy tool-ID summaries', async (language, helper, web, external, background, unknown) => {
     const toolNames = ['spawn_agent', 'Task', 'AgentSpawn', 'web_fetch', 'mcp__example__invoke', 'MCPUnified', 'Process', 'unknown_tool'];
     const recent = toolNames.map((toolName) => ({
@@ -481,7 +481,7 @@ describe('shared command host ports', () => {
     expect((await permissionsCommand.handler(present.ctx, [])).success).toBe(true);
     const rows = present.lines[0].split('\n').filter((line) => line.includes(language === 'zh' ? '→ 自动放行' : '→ Auto-approved'));
     expect(rows.map((row) => row.trim().replace(/^\d{2}:\d{2}:\d{2} /, ''))).toEqual(
-      [helper, helper, helper, web, external, external, background, unknown].map((label) => (language === 'zh' ? `${label} → 自动放行  （已放行，3 毫秒）` : `${label} → Auto-approved  (system rule, 3 ms)`)),
+      [helper, helper, helper, web, `Example · ${external}`, external, background, unknown].map((label) => (language === 'zh' ? `${label} → 自动放行  （已放行，3 毫秒）` : `${label} → Auto-approved  (system rule, 3 ms)`)),
     );
     for (const toolName of toolNames) {
       expect(rows.join('\n').toLowerCase()).not.toContain(toolName.toLowerCase());
