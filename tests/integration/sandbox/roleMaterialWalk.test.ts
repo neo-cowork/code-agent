@@ -53,7 +53,7 @@ const sandboxReady = process.platform === 'darwin' && getSandboxManager().isAvai
     const commands = [
       `find "${home}" -name "*.pdf"`, `find "${home}" -type f`, `nice -n 5 find "${home}" -type f`, `ls -R "${home}"`,
       `grep -rn -e public-invoice -e Cedar "${home}"`, `cd "${home}" && grep -rn -e public-invoice -e Cedar .`,
-      `find "${home}" -type f | sort`,
+      `find "${home}" -type f | sort`, `time find "${home}" -type f`, `if true; then find "${home}" -type f; fi`,
     ];
     for (const command of commands) {
       const { sandboxed, text, asked } = await run(command);

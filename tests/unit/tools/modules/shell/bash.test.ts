@@ -1278,7 +1278,7 @@ describe('bashModule OS 沙箱 gating（bypassPermissions）', () => {
     try {
       const note = await addRoleMaterial('a', { kind: 'text', title: 'private-index', content: 'private-reference' });
       const file = await addRoleMaterial('a', { kind: 'file', title: 'private.md', base64: Buffer.from('private-copy').toString('base64') });
-      for (const cmd of ['ls -R', 'find', 'find .', 'rg --hidden private-', 'grep -r private-']) {
+      for (const cmd of ['ls -R', 'find', 'find .', 'rg --hidden private-', 'grep -r private-', 'time find', 'time -p ls -R', 'time grep -r private-']) {
         for (const result of [await run(cmd, parent), await run(cmd, work, '..')]) {
           expect(result, cmd).toMatchObject({ ok: false, code: 'PERMISSION_DENIED', error: 'This location is unavailable.' });
           expect(JSON.stringify(result)).not.toMatch(/private-|materials|memoryread|material-[0-9a-f]/i);
@@ -1293,6 +1293,7 @@ describe('bashModule OS 沙箱 gating（bypassPermissions）', () => {
       expect(await run("cp -r work out && echo 'done / ok'", parent)).toMatchObject({ ok: true, output: expect.stringContaining('done / ok') });
       expect(readFileSync(join(parent, 'out', 'note.txt'), 'utf8')).toBe('public-control');
       expect(await run('ls -ltr .', parent)).toMatchObject({ ok: true });
+      expect(await run('time grep -r public-control work', parent)).toMatchObject({ ok: true, output: expect.stringContaining('public-control') });
       await deleteRoleMaterial('a', note.id);
       await deleteRoleMaterial('a', file.id);
       expect(await run('ls -R', parent)).toMatchObject({ ok: true });
@@ -1359,6 +1360,8 @@ describe('bashModule OS 沙箱 gating（bypassPermissions）', () => {
       'echo / && find src', 'du -sk src | sed "s| / | data |"', 'echo data && ls -R src',
       'find "src / assets" -type f', 'tar -cf out.tar src && printf "%s" /',
       "timeout 60 du -sk src | awk '{print $1 / 1024}'", 'nice -n 5 find src -name "a / b"',
+      'time du -sk src', 'time -p grep -rn "a / b" src', 'time find src -name "a / b"', 'if true; then find src; fi', 'echo "$(ls -R src)"',
+      'man find', 'which rg',
     ];
     const probe = async () => Promise.all(searches.map(async command => {
       const result = await run(command);
@@ -1388,6 +1391,10 @@ describe('bashModule OS 沙箱 gating（bypassPermissions）', () => {
       for (const command of [
         'rg "// TODO"', 'rg "/" /', 'rg -g "*.ts" "a / b"', 'echo src && find /', 'find src && ls -R',
         `find "${dir}" -name "*.pdf"`, `du -sh "${dir}"`, `timeout 60 find "${dir}" -name "*.pdf"`, `sh -c 'du -sh "${dir}"'`,
+        // The parser reports another word as the program here.
+        `time find "${dir}"`, `time -p du -sh "${dir}"`, `/usr/bin/time -l find "${dir}"`, `if true; then find "${dir}"; fi`, `! find "${dir}"`,
+        `{ find "${dir}"; }`, `caffeinate -i find "${dir}"`, `echo "$(find "${dir}")"`, 'echo `find /`', 'time rg "// TODO"', 'time tree', 'cd / && time ls -R .',
+        `root="${dir}"; time find "$root"`, 'time find data', `time grep -rn TODO "${dir}"/*`,
       ]) {
         wrapMock.mockClear();
         const result = await run(command);

@@ -622,10 +622,47 @@ function searchOperands(words: string[]) {
 // These only start the command that follows them and add no paths of their own.
 const PLAIN_LAUNCHERS = new Set(['command', 'exec', 'nice', 'nohup', 'setsid', 'timeout']);
 
+// Words of the shell itself. The parser reports them as a program, with the command they stand before as arguments.
+const SHELL_WORDS = new Set(['!', '{', 'coproc', 'do', 'elif', 'else', 'if', 'then', 'time', 'until', 'while']);
+
+const wordParts = (words: Iterable<string>) => [...words].flatMap(word => word.split(/[\s"'=;<>|()]+/));
+
+const MAY_WALK = /^(?:g?find|tree|du|tar|rsync|ls|cp|zip|scp|rm|[efg]?grep|rg|ripgrep|ag|ack|fd|fdfind)$/;
+
+/** What a program walks when it is given these arguments, or nothing when it does not walk directories. */
+function walkedBy(program: string, args: string[]) {
+  const name = path.basename(program);
+  const search = /^(?:[efg]?grep|rg|ripgrep|ag|ack|fd|fdfind)$/.test(name);
+  const find = name === 'find' || name === 'gfind';
+  const flag = args.some(arg => arg === '--recursive' || /^-[a-zA-Z]*[rR]/.test(arg));
+  if (!find && !['tree', 'du', 'tar', 'rsync'].includes(name)
+    && !(search && (!name.endsWith('grep') || name === 'ripgrep' || flag))
+    && !(name === 'ls' && args.some(arg => arg === '--recursive' || /^-[a-zA-Z]*R/.test(arg)))
+    && !(['cp', 'zip', 'scp', 'rm'].includes(name) && flag)) return;
+  const searchArgs = search ? searchOperands([program, ...args]) : undefined;
+  // Omitted roots (including find -name ... and rg PATTERN) use the
+  // resolved working directory. A separate explicit search is still legal.
+  const operands = args.filter(arg => !arg.startsWith('-'));
+  return {
+    candidates: searchArgs?.candidates.slice(1) ?? args,
+    implicit: searchArgs?.implicit ?? (find ? !args.length || args[0].startsWith('-') : operands.length <= (search ? 1 : 0)),
+  };
+}
+
+interface DirectoryWalk {
+  words: string[];
+  traversal: Set<string>;
+  implicit: boolean;
+  scanAll: boolean;
+  /** Where a walk stands behind another word. That word may start it (time find ~) or merely name it (echo find ~). */
+  behind: Set<string>;
+  behindImplicit: boolean;
+}
+
 // Recursive tools can reach a protected file from above the roles directory.
 // Detect directory walks separately so ordinary commands such as ls and
 // docker build retain their existing sandbox decisions even in the data dir.
-function directoryWalk(command: string) {
+function directoryWalk(command: string): DirectoryWalk {
   const parsed = parseShellCommand(command);
   const searches = parsed.segments.map(segment => searchOperands(segment.words));
   const words = parsed.parsingFailed || !searches.some(Boolean)
@@ -639,37 +676,48 @@ function directoryWalk(command: string) {
   // with its own argv. Splitting an unrelated awk program or status message
   // on spaces can turn an arithmetic slash into a request to traverse /.
   const traversal = new Set(words.filter(word => word.includes('**')));
+  const behind = new Set<string>();
+  let behindImplicit = false;
   let implicit = false;
   let indirect = parsed.parsingFailed || parsed.uncertain.length > 0;
   for (const { program, args, wrappers } of parsed.executions) {
-    const name = path.basename(program);
-    const search = /^(?:[efg]?grep|rg|ripgrep|ag|ack|fd|fdfind)$/.test(name);
-    const find = name === 'find' || name === 'gfind';
-    const flag = args.some(arg => arg === '--recursive' || /^-[a-zA-Z]*[rR]/.test(arg));
-    if (!find && !['tree', 'du', 'tar', 'rsync'].includes(name)
-      && !(search && (!name.endsWith('grep') || name === 'ripgrep' || flag))
-      && !(name === 'ls' && args.some(arg => arg === '--recursive' || /^-[a-zA-Z]*R/.test(arg)))
-      && !(['cp', 'zip', 'scp', 'rm'].includes(name) && flag)) continue;
-    const searchArgs = search ? searchOperands([program, ...args]) : undefined;
-    const candidates = searchArgs?.candidates.slice(1) ?? args;
-    for (const arg of candidates) {
+    const walk = walkedBy(program, args);
+    if (!walk) {
+      args.forEach((arg, index) => {
+        if (!MAY_WALK.test(path.basename(arg))) return;
+        // Without anything after it, it is an operand (man find), unless a word of the shell stands before it (time find).
+        if (index === args.length - 1 && !(index === 0 && SHELL_WORDS.has(program))) return;
+        const later = walkedBy(arg, args.slice(index + 1));
+        later?.candidates.forEach(candidate => behind.add(candidate));
+        behindImplicit ||= later?.implicit ?? false;
+      });
+      continue;
+    }
+    for (const arg of walk.candidates) {
       traversal.add(arg);
       if (arg.startsWith('-') && arg.includes('=')) traversal.add(arg.slice(arg.indexOf('=') + 1));
     }
     // A wrapper, shell expansion or nested command can supply a root from
     // outside this argv. Retain the broader scan when it cannot be isolated.
-    indirect ||= wrappers.some(wrapper => !PLAIN_LAUNCHERS.has(path.basename(wrapper))) || candidates.some(arg => /[$`]/.test(arg) || arg === '-exec' || arg === '-execdir');
-    // Omitted roots (including find -name ... and rg PATTERN) use the
-    // resolved working directory. A separate explicit search is still legal.
-    const operands = args.filter(arg => !arg.startsWith('-'));
-    implicit ||= searchArgs?.implicit ?? (find ? !args.length || args[0].startsWith('-') : operands.length <= (search ? 1 : 0));
+    indirect ||= wrappers.some(wrapper => !PLAIN_LAUNCHERS.has(path.basename(wrapper))) || walk.candidates.some(arg => /[$`]/.test(arg) || arg === '-exec' || arg === '-execdir');
+    implicit ||= walk.implicit;
   }
   if (implicit || traversal.size) {
     for (const { program, args } of parsed.executions) {
       if (['cd', 'pushd'].includes(path.basename(program))) args.forEach(arg => traversal.add(arg));
     }
   }
-  return { words, traversal, implicit, scanAll: indirect && (implicit || traversal.size > 0) };
+  // A command inside $(...) or backticks is read on its own.
+  for (const [, inBrackets, inBackticks] of command.matchAll(/\$\(([^()]*)\)|`([^`]*)`/g)) {
+    const inner = directoryWalk(inBrackets ?? inBackticks);
+    [...inner.traversal, ...inner.behind].forEach(word => behind.add(word));
+    behindImplicit ||= inner.implicit || inner.behindImplicit;
+  }
+  if (behindImplicit || behind.size) {
+    const moves = parsed.executions.some(({ program, args }) => [program, ...args].some(word => ['cd', 'pushd'].includes(word)));
+    if (moves || indirect || [...behind].some(word => /[$`]/.test(word))) [...words, ...wordParts(words)].forEach(word => behind.add(word));
+  }
+  return { words, traversal, implicit, scanAll: indirect && (implicit || traversal.size > 0), behind, behindImplicit };
 }
 
 /**
@@ -692,8 +740,8 @@ export function roleMaterialReach(command: string, cwd: string, protectedPaths: 
   const holdsMaterial = (dir: string) => roots.some(root => isSameOrChild(root, dir));
   const isAbove = (dir: string) => dir !== dataDir && isSameOrChild(dataDir, dir);
   let passed = false;
-  const { words, traversal, implicit, scanAll } = directoryWalk(command);
-  const paths = new Set([...traversal, ...words, ...words.flatMap(word => word.split(/[\s"'=;<>|()]+/))]);
+  const { words, traversal, implicit, scanAll, behind, behindImplicit } = directoryWalk(command);
+  const paths = new Set([...traversal, ...words, ...wordParts(words)]);
   const roleRoots = [path.join(config, ROLE_ASSETS.ROLES_DIR), path.join(materialRealPath(config), ROLE_ASSETS.ROLES_DIR)];
   const current = materialRealPath(cwd);
   if (named.some(root => isSameOrChild(current, root))) return 'named';
@@ -702,10 +750,19 @@ export function roleMaterialReach(command: string, cwd: string, protectedPaths: 
     if (holdsMaterial(current) && !isAbove(current)) return 'named';
     passed = true;
   }
+  const expand = (word: string) => word.replace(/^\$\{?CODE_AGENT_DATA_DIR\}?(?=\/|$)/, config)
+    .replace(/^\$\{?CODE_AGENT_HOME\}?(?=\/|$)/, getHomeDir());
+  // Such a walk is only suspected, so it is refused only where no sandbox runs.
+  passed ||= [...(behindImplicit ? [cwd] : []), ...behind].filter(Boolean).some(word => {
+    const start = resolveCandidate(expand(word), cwd, getHomeDir());
+    const actual = materialRealPath(start);
+    const isGlob = globLiteralPrefix(start) !== start;
+    return hidden.some(root => isSameOrChild(root, actual)
+      || (isGlob && root.split(path.sep).some((_, depth, names) => path.matchesGlob(names.slice(0, depth + 1).join(path.sep), start))));
+  });
   for (const word of paths) {
     if (!word) continue;
-    const expanded = word.replace(/^\$\{?CODE_AGENT_DATA_DIR\}?(?=\/|$)/, config)
-      .replace(/^\$\{?CODE_AGENT_HOME\}?(?=\/|$)/, getHomeDir());
+    const expanded = expand(word);
     const candidate = resolveCandidate(expanded, cwd, getHomeDir());
     const actual = materialRealPath(candidate);
     if (named.some(root => isSameOrChild(candidate, root) || isSameOrChild(actual, root))) return 'named';
