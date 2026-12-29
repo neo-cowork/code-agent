@@ -94,7 +94,8 @@ fn copy(value: &str, run: &str, data_dir: Option<&Path>) -> bool {
 /// A plain .xlsx file name, without path separators, control characters or a leading dot.
 fn result_name(value: &str) -> bool {
     let path = Path::new(value);
-    (1..=255).contains(&value.len())
+    // Match outputName() and NSString.length, including surrogate pairs.
+    (1..=180).contains(&value.encode_utf16().count())
         && !value.starts_with('.')
         && !value.chars().any(|c| c.is_control() || c == '/' || c == '\\')
         && path.components().count() == 1
@@ -277,6 +278,18 @@ mod tests {
             // The admitted keys and the operation, nothing else.
             assert_eq!(parsed.len(), keys);
         }
+    }
+
+    #[test]
+    fn replay_output_name_counts_utf16_units_like_the_host() {
+        let open = |name: String| {
+            let args = json!({"runId": RUN, "path": COPY, "outputName": name});
+            parse("/v1/demo/open", &body(args), Some(Path::new(DIR)))
+        };
+        assert!(open(format!("{}.xlsx", "表".repeat(175))).is_some());
+        assert!(open(format!("{}表.xlsx", "📈".repeat(87))).is_some());
+        assert!(open(format!("{}.xlsx", "📈".repeat(88))).is_none());
+        assert!(open(format!("{}.xlsx", "a".repeat(176))).is_none());
     }
 
     #[test]

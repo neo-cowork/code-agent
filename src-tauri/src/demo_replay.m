@@ -157,7 +157,7 @@ static BOOL replayIsUuid(id value) {
 static BOOL replayIsOutputName(id value) {
     if (![value isKindOfClass:NSString.class]) return NO;
     NSString *name = value;
-    if (!name.length || name.length > 255 || [name hasPrefix:@"."]) return NO;
+    if (!name.length || name.length > 180 || [name hasPrefix:@"."]) return NO;
     if ([name rangeOfCharacterFromSet:NSCharacterSet.controlCharacterSet].location != NSNotFound) return NO;
     if ([name containsString:@"/"] || [name containsString:@"\\"]) return NO;
     return [name.pathExtension.lowercaseString isEqual:@"xlsx"] && name.stringByDeletingPathExtension.length > 0;
