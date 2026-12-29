@@ -7,6 +7,7 @@ import type { IpcMain } from '../platform';
 import type { DomainRouteHandlers } from '../../shared/ipc/domainRoutes';
 import { McpSchemas, type McpDomainRequest, type McpEnableOutcome } from '../../shared/ipc/schemas/mcp';
 import { WPS_PERSONAL_AUTH_MODE } from '../../shared/constants';
+import { isMcpServerSlug } from '../../shared/utils/mcpToolName';
 import { defineDomainRoutes, installDomainRoutes } from './domainRoutes/registry';
 import {
   getMCPClient,
@@ -183,7 +184,7 @@ function readRequiredString(record: Record<string, unknown>, key: string, messag
 }
 
 function validateServerName(name: string): void {
-  if (!/^[a-zA-Z0-9_-]+$/.test(name)) {
+  if (!isMcpServerSlug(name)) {
     throw new Error('Server name can only contain letters, numbers, dashes, and underscores');
   }
 }

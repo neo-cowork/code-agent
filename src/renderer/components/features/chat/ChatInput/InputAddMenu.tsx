@@ -26,6 +26,8 @@ import { localizeBuiltinRoleCopy } from '@shared/localizeBuiltinRoleCopy';
 import { getNativeDesktopPermissionStatus, isNativeDesktopAvailable } from '../../../../services/nativeDesktop';
 import { Button } from '../../../primitives/Button';
 import { desktopCopy } from '../../../../i18n/desktopDemo';
+import type { DemoSkill } from '@shared/contract/demoRun';
+import { DesktopRunDialog } from '../../../workbench/DesktopRunDialog';
 import { desktopRequest, useDesktopDemoStore } from '../../../../stores/desktopDemoStore';
 import { useMeetingSessionStore } from '../../../../stores/meetingSessionStore';
 import {
@@ -160,6 +162,17 @@ export const InputAddMenu: React.FC<Props> = ({
     }).catch(() => { if (live) setDesktopAvailable(false); });
     return () => { live = false; };
   }, [open]);
+  // 照学过的步骤做：只在本机装有 Excel 壳、且这个对话启用过 Excel 技能时出现
+  const [replayable, setReplayable] = useState(false);
+  const [excelRun, setExcelRun] = useState<string>();
+  useEffect(() => {
+    if (!open || !currentSessionId) { setReplayable(false); return; }
+    let live = true;
+    void desktopRequest<DemoSkill[]>('desktopReplaySkills', currentSessionId).then(list => {
+      if (live) setReplayable((list ?? []).some(skill => skill.draft));
+    }, () => { if (live) setReplayable(false); });
+    return () => { live = false; };
+  }, [open, currentSessionId]);
   // 「记这场会」：只在桌面端出现（录音靠本机采集）；已在记录时禁用，录制条上操作
   const meetingRecording = useMeetingSessionStore((s) => Boolean(s.status?.current));
   const startMeeting = useMeetingSessionStore((s) => s.start);
@@ -511,6 +524,14 @@ export const InputAddMenu: React.FC<Props> = ({
               if (session) useDesktopDemoStore.setState({ session });
             }}>{desktopCopy(language).entry}</Button>}
 
+          {desktopAvailable && replayable && <Button type="button" size="sm" variant="ghost" fullWidth
+            className="justify-start" data-testid="input-add-desktop-run"
+            leftIcon={<MonitorUp className="size-3.5" />}
+            onClick={() => {
+              closeMenu();
+              if (currentSessionId) setExcelRun(currentSessionId);
+            }}>{desktopCopy(language).runEntry}</Button>}
+
           {isNativeDesktopAvailable() && (
             <button /* ds-allow:button: 添加菜单整行热区（图标+标签+提示），与上方上传项同形，Button primitive 不适配 */
               type="button"
@@ -608,6 +629,8 @@ export const InputAddMenu: React.FC<Props> = ({
           </div>
         </div>
       )}
+
+      {excelRun && <DesktopRunDialog conversationId={excelRun} onClose={() => setExcelRun(undefined)} />}
     </div>
   );
 };

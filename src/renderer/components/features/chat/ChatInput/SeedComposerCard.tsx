@@ -1,6 +1,9 @@
 import React, { useEffect, useState } from 'react';
 import { Loader2, Target, X } from 'lucide-react';
+import { Textarea } from '../../../primitives/Textarea';
+import type { Translations } from '../../../../i18n';
 import { useI18n } from '../../../../hooks/useI18n';
+import { WAKE_CREATE_ROLE_PREFIX } from '@shared/contract/roleAssets';
 import { IPC_DOMAINS } from '@shared/ipc';
 import ipcService from '../../../../services/ipcService';
 import { interpolatePlural } from '../../../../i18n/interpolate';
@@ -26,7 +29,31 @@ export function getBareSeedComposerKind(raw: string): SeedComposerKind | null {
   return match ? match[1] as SeedComposerKind : null;
 }
 
-export const SeedComposerCard: React.FC<SeedComposerCardProps> = ({
+function formatWakeDraft(payload: string, copy: Translations['roleWakeProposals']): string {
+  if (!payload.trimStart().startsWith('{')) return payload;
+  try {
+    const { name, responsibilities, initialRoutine } = JSON.parse(payload) as Record<string, unknown>;
+    if (typeof name !== 'string' || !name.trim()
+      || typeof responsibilities !== 'string' || !responsibilities.trim()
+      || typeof initialRoutine !== 'string' || !initialRoutine.trim()) return '';
+    return [
+      copy.roleName + copy.separator + name,
+      copy.responsibilities + copy.separator + responsibilities,
+      copy.initialRoutine + copy.separator + initialRoutine,
+    ].join('\n');
+  } catch {
+    // A broken structured seed must not leak its wire format into the editor.
+    return '';
+  }
+}
+
+// A second composer can open in the same slot. Reset the editable text and its
+// confirmation requirement together, while keeping edits on unrelated renders.
+export const SeedComposerCard: React.FC<SeedComposerCardProps> = (props) => (
+  <SeedComposerForm key={`${props.kind}:${props.initialText ?? ''}`} {...props} />
+);
+
+const SeedComposerForm: React.FC<SeedComposerCardProps> = ({
   kind,
   title,
   placeholder,
@@ -36,7 +63,10 @@ export const SeedComposerCard: React.FC<SeedComposerCardProps> = ({
   initialText = '',
 }) => {
   const { t } = useI18n();
-  const [text, setText] = useState(initialText);
+  const wakeProposal = kind === 'role' && initialText.startsWith(WAKE_CREATE_ROLE_PREFIX);
+  const [text, setText] = useState(() => wakeProposal
+    ? formatWakeDraft(initialText.slice(WAKE_CREATE_ROLE_PREFIX.length), t.roleWakeProposals)
+    : initialText);
   const [expertCount, setExpertCount] = useState<number | null>(null);
   const canStart = text.trim().length > 0 && !submitting;
 
@@ -56,7 +86,10 @@ export const SeedComposerCard: React.FC<SeedComposerCardProps> = ({
 
   const hint = expertCount === null ? undefined : interpolatePlural(t.seedComposer.availableExpertsHint, expertCount);
   const submit = () => {
-    if (canStart) onSubmit(text.trim());
+    if (!canStart) return;
+    // The host uses this marker to require confirmation even after the user edits the draft.
+    const args = wakeProposal ? WAKE_CREATE_ROLE_PREFIX.slice('/create-role '.length) + text.trim() : text.trim();
+    onSubmit(args);
   };
 
   return (
@@ -69,8 +102,9 @@ export const SeedComposerCard: React.FC<SeedComposerCardProps> = ({
         </button>
       </div>
       <div className="mt-2.5 space-y-2">
-        <textarea
+        <Textarea
           data-seed-composer-field
+          aria-label={title}
           value={text}
           onChange={(event) => setText(event.target.value)}
           onKeyDown={(event) => {
@@ -80,7 +114,8 @@ export const SeedComposerCard: React.FC<SeedComposerCardProps> = ({
             }
           }}
           placeholder={placeholder}
-          rows={2}
+          autoResize={wakeProposal}
+          rows={wakeProposal ? 3 : 2}
           autoFocus
           className="w-full resize-none rounded border border-badge-info/30 bg-zinc-800 px-2 py-1 text-xs text-zinc-200 outline-hidden focus:border-badge-info/50"
         />

@@ -1,0 +1,7 @@
+{
+  "files": {
+    "src/host/services/roleAssets/roleDraftQueue.ts": 12,
+    "src/host/services/roleAssets/rolePackInstallService.ts": 5,
+    "src/host/services/roleAssets/roleProactivity.ts": 2
+  }
+}

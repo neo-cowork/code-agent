@@ -1,0 +1,19 @@
+{
+  "id": "F03",
+  "title": "删除日程并撤销",
+  "index": {
+    "prompt": "「把明天的评审会删了」→ 点撤销",
+    "surface": "shell",
+    "automation": "none（撤销组件有单测）",
+    "evidence": "hermetic-protocol；真机批"
+  },
+  "card": {
+    "preconditions": "surface shell；专属日历（`NEO_E2E_CALENDAR`）已完全访问授权；日历里有一个带本次运行标记（`E2E-<6 hex>`）的事件（挂靠脚本经同一聊天 + 审批路径先创建）。",
+    "steps": "1. 说「把明天的评审会删了」。2. 审批卡点「删除」。3. 回复里出现「撤销」按钮，点它。",
+    "selectors": "`testid:calendar-delete-undo` @ `src/renderer/components/features/chat/MessageBubble/ToolCallDisplay/CalendarDeleteUndo.tsx`；`testid:calendar-delete-undone` @ `src/renderer/components/features/chat/MessageBubble/ToolCallDisplay/CalendarDeleteUndo.tsx`；`testid:calendar-delete-undo-failed` @ `src/renderer/components/features/chat/MessageBubble/ToolCallDisplay/CalendarDeleteUndo.tsx`。",
+    "expectedUi": "删除后出现撤销入口；点后变为已撤销状态；日历里事件回来。",
+    "observable": "`tool_execution_events.tool_name='calendar_delete_event'` success；撤销后事件重新存在（真机），`calendar-delete-undo-failed` 不应出现。",
+    "failureLooksLike": "没有撤销入口；点撤销报失败；撤销后事件内容丢字段（地点 / 备注）。",
+    "proof": "撤销组件单测（hermetic）+ 真机批。"
+  }
+}

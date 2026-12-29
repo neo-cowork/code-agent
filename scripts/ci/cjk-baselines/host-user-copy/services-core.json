@@ -1,0 +1,8 @@
+{
+  "files": {
+    "src/host/services/core/configDefaults.ts": 10,
+    "src/host/services/core/permissionPresets.ts": 4,
+    "src/host/services/core/repositories/SessionForkPortabilitySourceReader.ts": 3,
+    "src/host/services/core/repositories/sessionForkPublishedWorkspaceReader.ts": 1
+  }
+}
