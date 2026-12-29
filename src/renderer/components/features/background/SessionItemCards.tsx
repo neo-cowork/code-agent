@@ -47,25 +47,30 @@ function ItemCard({ item, refresh }: { item: SessionItem; refresh: () => void })
       refresh();
     }
   };
-  return <section data-testid="session-item" className="rounded-xl border border-zinc-700/50 bg-zinc-800/60 text-sm text-zinc-200">
-    <Button variant="ghost" size="sm" className="w-full min-w-0 !justify-start gap-2 [&>span]:w-full [&>span]:min-w-0" aria-expanded={expanded} onClick={() => expand(!expanded)}>
+  // Titles and file names come from the model and can be any length. Button wraps its content in a span that does
+  // not shrink, so the whole card, its dialog included, lets that span shrink and breaks words that have no spaces.
+  return <section data-testid="session-item" className="rounded-xl border border-zinc-700/50 bg-zinc-800/60 text-sm text-zinc-200 [overflow-wrap:anywhere] [&_button>span]:min-w-0">
+    <Button variant="ghost" size="sm" className="w-full min-w-0 !justify-start gap-2 [&>span]:w-full" aria-expanded={expanded} onClick={() => expand(!expanded)}>
       {expanded ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
-      <span className="min-w-0 flex-1 truncate text-left">{item.title}</span>
+      <span className="min-w-0 flex-1 truncate text-left" title={item.title}>{item.title}</span>
       <span className="max-w-[60%] whitespace-normal text-right text-xs">{copy[item.status]}</span>
     </Button>
-    {expanded && <div className="space-y-2 px-3 pb-2 text-xs [overflow-wrap:anywhere]">
+    {expanded && <div className="space-y-2 px-3 pb-2 text-xs">
       {item.reason && <p role="status">{copy[item.reason]} {item.missing}
         {count > 0 && <> · {copy.retained} {count}</>}</p>}
       {item.wait && <p>{item.wait.reason} · {item.wait.wake || (item.wait.nextCheck && formatDateTime(item.wait.nextCheck, language))}</p>}
       <p className="whitespace-pre-wrap text-zinc-300">{copy.source} · {item.sourceText}</p>
       {item.versions.map((v, index) => <div key={v.id} className="flex flex-wrap items-center gap-1">
         <span>{copy.version}{count - index}{v.source === 'chat' && ' · ' + copy.chat}</span>
-        {v.files.map(file => <React.Fragment key={file.path}>
-          <Button variant="secondary" size="sm" className="max-w-full" onClick={() => useAppStore.getState().openPreview(file.copy ?? file.path)}>
-            <span className="truncate">{file.path.split(/[\\/]/).pop()}</span>
-          </Button>
-          {!file.copy && <span>{copy.large}</span>}
-        </React.Fragment>)}
+        {v.files.map(file => {
+          const name = file.path.split(/[\\/]/).pop();
+          return <React.Fragment key={file.path}>
+            <Button variant="secondary" size="sm" className="max-w-full" title={name} onClick={() => useAppStore.getState().openPreview(file.copy ?? file.path)}>
+              <span className="truncate">{name}</span>
+            </Button>
+            {!file.copy && <span>{copy.large}</span>}
+          </React.Fragment>;
+        })}
         {v.files.some(file => file.assets?.some(asset => !asset.copy)) && <span className="w-full">{copy.incomplete}</span>}
         {v.text && <p className="w-full whitespace-pre-wrap">{v.text}</p>}
       </div>)}
