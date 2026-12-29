@@ -249,3 +249,24 @@ describe('live goal recovery', () => {
       .toMatchObject([{ status: 'aborted', turns: 5, tokensUsed: 100 }]);
   }, 30000);
 });
+
+it.each(['env_blocked', 'quota_wait'] as const)(
+  'parked goal handoff via %s forwards the checkpoint and its matching source exactly once',
+  async (reason) => {
+    const earlier: Message = { ...source, id: 'earlier', content: 'Previous request' };
+    const request: Message = { ...source, metadata: { desktopVerification: 'unverified' } };
+    const messages = [earlier, request];
+    await park(reason, snapshot);
+    const checkpoint = registry.getDurableCheckpointState(runId);
+    expect(checkpoint).toMatchObject({ sourceMessageId: request.id, goalState: snapshot });
+
+    const { input, resume } = route(messages);
+    await continueParkedDurableRun(input);
+
+    expect(resume).toHaveBeenCalledTimes(1);
+    const [session, resumedRun, history, options, metadata, sourceId] = resume.mock.calls[0];
+    expect([session, resumedRun, history, metadata, sourceId])
+      .toEqual([sessionId, runId, messages, request.metadata, request.id]);
+    expect(options?.goalRecoverySnapshot).toEqual(snapshot);
+  },
+);
