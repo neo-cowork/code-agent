@@ -19,6 +19,7 @@
 //
 // 用法：node scripts/check-copy.mjs [renderer root] [host root] — no arguments checks both, renderer alone scopes to renderer.
 
+import { baselineArgs, migrateShards, readBaseline, readCommittedBaseline, writeBaseline } from './ci/lib/cjk-baseline-shards.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import process from 'node:process';
@@ -281,16 +282,20 @@ export function scanCopy(rootDir) {
 // ---------------------------------------------------------------------------
 // Count each literal once, including an interpolated template with multiple CJK
 // segments. Visit its expressions separately for nested literals. Ignore comments.
-async function checkToolSchemas(hostRoot) {
+const TOOL_KIND = 'tool-schema';
+async function checkToolSchemas(hostRoot, options) {
+  const { baselinePath, repoRoot, initBaseline, updateBaseline, allowStale } = options;
+  const scoped = options.positionals.length > 0 && !options.customBaseline;
+  if (scoped && (initBaseline || updateBaseline)) throw new Error('Specify --baseline for a custom host root');
   const { default: ts } = await import('typescript');
-  const baseline = JSON.parse(fs.readFileSync(path.join(scriptDir, 'ci/tool-schema-cjk-baseline.json'), 'utf8'));
+  const counts = new Map();
   const files = fs.globSync('**/*.schema.ts', { cwd: hostRoot }).sort();
   if (!files.length) throw new Error('[check-copy] No host tool schemas found');
   const cjk = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u;
-  let failed = false;
   for (const file of files) {
     const source = fs.readFileSync(path.join(hostRoot, file), 'utf8');
     const tree = ts.createSourceFile(file, source, ts.ScriptTarget.Latest);
+    if (tree.parseDiagnostics?.length) throw new Error('TypeScript 解析失败：' + file);
     let count = 0;
     function visit(node) {
       if (ts.isStringLiteralLike(node) && cjk.test(node.text)) count++;
@@ -299,26 +304,62 @@ async function checkToolSchemas(hostRoot) {
       ts.forEachChild(node, visit);
     }
     visit(tree);
-    const key = toPosix(file);
-    const limit = baseline[key] ?? 0;
+    if (count) counts.set(toPosix(file), count);
+  }
+  console.log(`[check-copy] [tool-schema-cjk] scanned ${files.length} schemas`);
+  if (initBaseline) {
+    if (fs.existsSync(baselinePath)) throw new Error('禁止 --init-baseline 覆盖');
+    writeBaseline(TOOL_KIND, baselinePath, counts, options);
+    return false;
+  }
+
+  const baseline = readBaseline(TOOL_KIND, baselinePath);
+  let failed = false;
+  for (const [key, count] of counts) {
+    const limit = baseline.entries.get(key) ?? 0;
     if (count > limit) {
       console.error(`[check-copy] ✗ [tool-schema-cjk] src/host/${key}: ${count} > ${limit}`);
       failed = true;
     }
   }
-  console.log(`[check-copy] [tool-schema-cjk] scanned ${files.length} schemas`);
+  const committed = readCommittedBaseline(TOOL_KIND, repoRoot, baselinePath);
+  if (committed.skipped) console.log('[tool-schema-cjk] 未做手工上调比对：' + committed.skipped);
+  for (const [key, limit] of baseline.entries) {
+    if (committed.entries && limit > (committed.entries.get(key) ?? 0)) {
+      console.error(`[tool-schema-cjk] 基线被手工上调（对比 ${committed.label}）：${key}`);
+      failed = true;
+    }
+    const count = counts.get(key) ?? 0;
+    // Positional fixture roots only scan a subset of the repository.
+    if (!scoped && !updateBaseline && count < limit) {
+      const message = `[tool-schema-cjk] 基线过期：${key} current=${count} < baseline=${limit}`;
+      if (allowStale) console.log('待收紧 (pending tightening)：' + message);
+      else {
+        console.error(message + ' 请用 --update-baseline');
+        failed = true;
+      }
+    }
+  }
+  if (!failed && updateBaseline) writeBaseline(TOOL_KIND, baselinePath, counts, baseline);
   return failed;
 }
 
-if (process.argv[1] && process.argv[1].endsWith('check-copy.mjs')) {
-  const { violations, jargonCounts, fileCount } = scanCopy(process.argv[2]);
+async function runCli() {
+  const options = baselineArgs(process.argv.slice(2), repoRoot, 'scripts/ci/tool-schema-cjk-baseline.json', true);
+  if (options.migrate) return migrateShards(TOOL_KIND, options.baselinePath);
+  if (options.positionals.length > 2) throw new Error('Expected [renderer root] [host root]');
+  const [renderer, host] = options.positionals;
+  const hostRoot = host ?? (renderer ? undefined : path.join(options.repoRoot, 'src/host'));
+  if (!hostRoot && (options.initBaseline || options.updateBaseline || options.customBaseline)) {
+    throw new Error('Specify a host root for tool-schema checks');
+  }
+  const { violations, jargonCounts, fileCount } = scanCopy(renderer ?? path.join(options.repoRoot, 'src/renderer'));
   const gates = [
     { rule: 'pressure-word', hits: violations['pressure-word'], max: PRESSURE_BASELINE_MAX, hint: '换成陈述式措辞（如「一键安装」→「安装全部」），或加 // copy-allow: 理由' },
     { rule: 'ellipsis', hits: violations.ellipsis, max: ELLIPSIS_BASELINE_MAX, hint: '中文串用省略号 …（U+2026），不用三个点' },
   ];
 
-  const hostRoot = process.argv[3] ?? (process.argv[2] ? undefined : path.join(repoRoot, 'src/host'));
-  let failed = hostRoot ? await checkToolSchemas(hostRoot) : false;
+  let failed = false;
   console.log(`[check-copy] 扫描 ${fileCount} 个文件`);
   for (const g of gates) {
     const count = g.hits.length;
@@ -344,9 +385,19 @@ if (process.argv[1] && process.argv[1].endsWith('check-copy.mjs')) {
     console.log(`[check-copy] = [jargon] ${violations.jargon.length}/${JARGON_BASELINE_MAX} 处，逐词上限通过：${counts}`);
   }
 
+  if (hostRoot && (!failed || !(options.updateBaseline || options.initBaseline))) {
+    failed = await checkToolSchemas(hostRoot, options) || failed;
+  }
   if (failed) {
     console.error('\n[check-copy] 文案门失败：禁止引入超出基线的新违规。');
     process.exit(1);
   }
   console.log('\n[check-copy] ✓ 文案门通过');
+}
+
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  runCli().catch(error => {
+    console.error('[check-copy] ✗ ' + error.message);
+    process.exitCode = 1;
+  });
 }
