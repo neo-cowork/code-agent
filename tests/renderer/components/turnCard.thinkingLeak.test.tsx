@@ -109,6 +109,7 @@ describe('expanded thinking about suggesting a new role', () => {
     'Then one sentence on why a dedicated role helps, plus the wake_proposals block at the very end.',
     'This fits the new_role_suggestion criteria: recurring weekly expense reconciliation.',
     'Should I mention "每周" in initialRoutine? I will call propose_role later, not create_role.',
+    'The user writes in English, so title/name/responsibilities/initialRoutine in English.',
   ].join('\n');
 
   it.each(['zh', 'en'] as const)('%s: names the suggestion in plain words and keeps the reasoning', (language) => {

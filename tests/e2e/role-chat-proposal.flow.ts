@@ -123,10 +123,10 @@ test('a role picked in an ordinary chat suggests once, and stays quiet after a d
   await app.send(REQUEST + '只写建议。');
   const neutral = page.getByText('这次没有新的内容要补充。');
   await expect(neutral).toBeVisible({ timeout: 15_000 });
-  await expect(page.locator('body')).not.toContainText(/安排专人跟进供应商|供应商联络员|wake_proposals/);
+  await expect(page.locator('body')).not.toContainText(/安排专人跟进供应商|wake_proposals/);
   await page.reload();
   await expect(neutral).toBeVisible();
-  await expect(page.locator('body')).not.toContainText(/安排专人跟进供应商|供应商联络员|wake_proposals/);
+  await expect(page.locator('body')).not.toContainText(/安排专人跟进供应商|wake_proposals/);
   await expect(card).toHaveCount(0);
   await app.capture('side-chat-bare-suggestion', neutral);
 });

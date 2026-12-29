@@ -357,6 +357,8 @@ export function humanizeInternalText(
   input = input.replace(/\b(?:tools available|available tools|tool list):[ \t]*\w+(?:,[ \t]*\w+)+(?=[.\n]|$)/gi,
     (list) => list.replace(/\b(?:Edit|Read)\b/g, (name) => toolUserLabel(name, lang)));
 
+  // A field name, so it can stand in a list such as `name/responsibilities/initialRoutine`.
+  input = input.replace(/(?<![\w-])initialRoutine(?![\w-]|\.\w)/g, (name) => INTERNAL_TOOL_LABELS[name][lang]);
   input = input.replace(VERB_TOOL_NOUN_RE, (name) => toolUserLabel(name, lang));
   input = describeToolReferences(input, lang);
 
