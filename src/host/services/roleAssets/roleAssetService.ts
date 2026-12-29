@@ -22,6 +22,8 @@ import { createLogger } from '../infra/logger';
 import { guardSensitiveText } from '../../security/sensitiveDataGuard';
 import { admitStrictUntrustedText } from '../../security/inputSanitizer';
 import { ROLE_ASSETS, ROLE_PROACTIVITY } from '../../../shared/constants';
+import { isRoleSkillMemoryFilename } from '../../../shared/contract/roleSkillHistory';
+import { resolveSkillPaths, writeRoleSkillWithHistory } from './roleSkillHistory';
 import { plainEvidenceText } from '../../../shared/plainEvidenceText';
 import {
   getRoleDir,
@@ -64,6 +66,8 @@ export interface RoleMemoryFile extends RoleMemoryEntry {
 }
 
 export interface RoleHistoryEntry {
+  /** Persisted provenance only. Never included in displayed or injected summaries. */
+  firstWakeIntro?: true;
   /** 日期（YYYY-MM-DD） */
   date: string;
   /** 产物名（或任务一句话总结） */
@@ -216,6 +220,9 @@ export interface ScopedMemoryTarget {
 /** 写入一条记忆（带 frontmatter）+ 更新该层索引 */
 export async function writeScopedMemory(target: ScopedMemoryTarget, entry: RoleMemoryEntry): Promise<string> {
   const filename = sanitizeMemoryFilename(entry.filename);
+  const skill = target.scope === 'role' && target.roleId && isRoleSkillMemoryFilename(filename)
+    ? await resolveSkillPaths(target.roleId, filename)
+    : null;
   if (target.scope === 'role' && target.roleId) {
     await ensureRoleAssetDirs(target.roleId);
   } else if (target.scope === 'project' && target.workspacePath) {
@@ -238,7 +245,8 @@ ${safeContent}
 `;
 
   const filePath = path.join(dirs.memoriesDir, filename);
-  await fs.writeFile(filePath, fileContent, 'utf-8');
+  if (skill) await writeRoleSkillWithHistory(skill, fileContent);
+  else await fs.writeFile(filePath, fileContent, 'utf-8');
   await updateScopedIndex(dirs.indexPath, filename, safeDescription);
   logger.info('Scoped memory written', { scope: target.scope, roleId: target.roleId, filename });
   return filePath;
@@ -282,6 +290,10 @@ export async function archiveScopedMemory(target: ScopedMemoryTarget, filename: 
 export async function deleteScopedMemory(target: ScopedMemoryTarget, filename: string): Promise<boolean> {
   const sanitized = sanitizeMemoryFilename(filename);
   const dirs = resolveScopeDirs(target.scope, target.roleId, target.workspacePath);
+  if (target.scope === 'role' && target.roleId && isRoleSkillMemoryFilename(sanitized)) {
+    const skill = await resolveSkillPaths(target.roleId, sanitized);
+    await fs.rm(skill.previous, { force: true });
+  }
   let existed = true;
   try {
     await fs.unlink(path.join(dirs.memoriesDir, sanitized));
@@ -355,13 +367,14 @@ export async function loadScopedMemoryIndex(target: ScopedMemoryTarget): Promise
 
 const HISTORY_WHY_SEP = ' | why: ';
 const HISTORY_EVIDENCE_SEP = ' | evidence: ';
+const FIRST_WAKE_INTRO_MARKER = ' <!-- first-wake-intro -->';
 
 function flattenHistoryText(text: string): string {
   return text.replace(/\s+/g, ' ').trim();
 }
 
 /** 履历落盘格式：单物理行。why / evidence 是独立字段，不占用 summary 截断预算。 */
-function formatRoleHistoryLine(entry: RoleHistoryEntry): string {
+export function formatRoleHistoryLine(entry: RoleHistoryEntry): string {
   const label = entry.artifactRef && entry.artifactRef !== '-'
     ? `[${entry.artifactLabel}](${entry.artifactRef})`
     : entry.artifactLabel;
@@ -377,7 +390,8 @@ function formatRoleHistoryLine(entry: RoleHistoryEntry): string {
 export function parseRoleHistoryLine(raw: string): RoleHistoryEntry | null {
   const trimmed = raw.trim();
   if (!trimmed.startsWith('- ')) return null;
-  let body = trimmed.slice(2);
+  const firstWakeIntro = trimmed.endsWith(FIRST_WAKE_INTRO_MARKER);
+  let body = firstWakeIntro ? trimmed.slice(2, -FIRST_WAKE_INTRO_MARKER.length) : trimmed.slice(2);
   let evidence: string | undefined;
   let why: string | undefined;
   const evidenceIdx = body.lastIndexOf(HISTORY_EVIDENCE_SEP);
@@ -408,6 +422,7 @@ export function parseRoleHistoryLine(raw: string): RoleHistoryEntry | null {
     artifactLabel,
     artifactRef,
     summary,
+    ...(firstWakeIntro ? { firstWakeIntro: true } : {}),
     ...(why ? { why } : {}),
     ...(evidence ? { evidence } : {}),
   };
@@ -429,11 +444,12 @@ function collectHistoryBlocks(content: string): string[] {
 export async function appendRoleHistory(roleId: string, entry: RoleHistoryEntry): Promise<void> {
   await ensureRoleAssetDirs(roleId);
   const historyPath = getRoleHistoryPath(roleId);
-  await fs.appendFile(historyPath, `${formatRoleHistoryLine(entry)}\n`, 'utf-8');
+  const marker = entry.firstWakeIntro ? FIRST_WAKE_INTRO_MARKER : '';
+  await fs.appendFile(historyPath, `${formatRoleHistoryLine(entry)}${marker}\n`, 'utf-8');
 }
 
 /** 读取履历最近 N 条（结构化；旧多行格式会拼回并抽出 why） */
-async function loadRoleHistoryEntries(roleId: string, maxEntries?: number, onIncomplete?: () => void): Promise<RoleHistoryEntry[]> {
+export async function loadRoleHistoryEntries(roleId: string, maxEntries?: number, onIncomplete?: () => void): Promise<RoleHistoryEntry[]> {
   try {
     const content = await fs.readFile(getRoleHistoryPath(roleId), 'utf-8');
     const blocks = collectHistoryBlocks(content);
@@ -586,6 +602,10 @@ async function exists(filePath: string): Promise<boolean> {
 }
 
 /** 索引格式与全局 Light Memory INDEX.md 一致：- [filename](filename) — description */
+export function scopedIndexEntry(filename: string, description: string): string {
+  return `- [${filename}](${ROLE_ASSETS.MEMORIES_SUBDIR}/${filename}) — ${description}`;
+}
+
 export async function updateScopedIndex(indexPath: string, filename: string, description: string): Promise<void> {
   let lines: string[];
   try {
@@ -595,7 +615,7 @@ export async function updateScopedIndex(indexPath: string, filename: string, des
   }
   const entryPattern = new RegExp(`^- \\[${escapeRegex(filename)}\\]`);
   lines = lines.filter((line) => !entryPattern.test(line));
-  lines.push(`- [${filename}](${ROLE_ASSETS.MEMORIES_SUBDIR}/${filename}) — ${description}`);
+  lines.push(scopedIndexEntry(filename, description));
   await fs.writeFile(indexPath, lines.join('\n'), 'utf-8');
 }
 

@@ -463,7 +463,7 @@ export class RunRegistry implements AgentTeamDurableParentHost {
     sourceMessageId: string;
     toolName: string;
     logicalOperationId: string;
-    providerOperationId: string;
+    providerOperationId?: string;
     sideEffect: boolean;
     status: PendingOperation['status'];
     resultRef?: string;
@@ -931,6 +931,8 @@ export class RunRegistry implements AgentTeamDurableParentHost {
   }
 
   hasSession(sessionId: string): boolean { return this.runIdBySessionId.has(sessionId); }
+
+  ownedDurableRunIds(): string[] { return [...this.durableOwners.keys()]; }
 
   hasDurableOwner(runId: string): boolean { return this.durableOwners.has(runId); }
 

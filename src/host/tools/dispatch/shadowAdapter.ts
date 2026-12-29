@@ -138,6 +138,7 @@ export function buildProtocolContext(input: ProtocolContextInput): ProtocolToolC
     // 常量，同目标第二个不同正文的委托被 G4 误拒。
     turnId: input.legacyCtx.turnId,
     sourceMessageId: input.legacyCtx.sourceMessageId,
+    spawnNamingUserPrompt: input.legacyCtx.spawnNamingUserPrompt,
     sessionId: input.sessionId ?? 'protocol-unknown',
     workspace: input.workspace,
     workspaceScope: input.workspaceScope ?? input.legacyCtx.workspaceScope,

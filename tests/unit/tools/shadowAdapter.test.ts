@@ -39,6 +39,14 @@ function makeLegacyCtx(workingDir: string): LegacyToolContext {
 // ----------------------------------------------------------------------------
 
 describe('protocolAdapter — buildProtocolContext', () => {
+  it('carries the host-captured request into protocol helpers', () => {
+    const original = '请让费用核算核对出行费用。';
+    const ctx = buildProtocolContext({
+      sessionId: 'sess-naming', workingDirectory: '/tmp/workdir',
+      legacyCtx: { ...makeLegacyCtx('/tmp/workdir'), spawnNamingUserPrompt: original },
+    });
+    expect(ctx.spawnNamingUserPrompt).toBe(original);
+  });
   // N-PTCEXEC：PTC 再入口由 ToolExecutor 挂在 legacy ctx 上，adapter 漏搬 = 真实调用
   // 路径上通道恒关闭，而单测里直接注入 protocol ctx 又永远是通的（假绿）。
   it('原样搬运 requiresOsWriteFence 套笼义务，漏搬会让 bash 重新自算资格', () => {

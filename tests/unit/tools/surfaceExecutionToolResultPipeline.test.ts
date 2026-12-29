@@ -1,4 +1,4 @@
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -300,6 +300,45 @@ describe('surfaceExecutionToolResultPipeline proof projection', () => {
           ref: expect.stringMatching(/^surface-output:\/\//),
           label: 'successor.png',
         })]);
+    } finally {
+      await rm(workingDirectory, { recursive: true, force: true });
+    }
+  });
+
+  it('registers the screenshot on the action without attaching it to lock cleanup', async () => {
+    const workingDirectory = await mkdtemp(path.join(tmpdir(), 'surface-action-output-'));
+    try {
+      const outputPath = path.join(workingDirectory, 'action.png');
+      const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
+      await writeFile(outputPath, Buffer.from(png, 'base64'));
+      const identity = { conversationId: 'conversation-action', runId: 'run-action', agentId: 'agent-action' };
+      getApplicationRunRegistry().start({ runId: identity.runId, sessionId: identity.conversationId, workspace: workingDirectory });
+      const runtime = getSurfaceExecutionRuntime();
+      const { session } = runtime.prepareComputerSession({ identity });
+      const action = {
+        ...identity, sessionId: session.sessionId, version: 1, sequence: 1, eventId: 'action',
+        surface: 'computer', phase: 'act', status: 'succeeded', userSummary: 'Action done',
+        evidenceRefs: [], artifactRefs: [], availableControls: [], startedAt: 1,
+      };
+      const release = {
+        ...action, sequence: 2, eventId: 'release', phase: 'cleanup',
+        operation: { action: 'computer_input_lock_release', risk: 'input' },
+      };
+      const result = await finalizeSurfaceAwareToolResult({
+        toolName: 'computer_use', arguments: { action: 'screenshot' }, workingDirectory,
+        ...identity, toolCallId: 'tool-action', startedAt: 1,
+        result: { success: true, metadata: {
+          surfaceSessionId: session.sessionId, path: outputPath, analyzed: true, surfaceExecutionEventsV1: [action, release],
+        } },
+      });
+      const [output] = runtime.snapshotConversation(identity.conversationId).sessions[0].outputs;
+      expect(output.ref).toMatch(/^surface-output:\/\//);
+      const ref = output.ref;
+      expect(result.metadata?.surfaceExecutionEventV1).toMatchObject({ eventId: 'action', artifactRefs: [ref] });
+      expect(result.metadata?.surfaceExecutionEventsV1).toMatchObject([
+        { eventId: 'action', artifactRefs: [ref] },
+        { eventId: 'release', artifactRefs: [], evidenceRefs: [] },
+      ]);
     } finally {
       await rm(workingDirectory, { recursive: true, force: true });
     }

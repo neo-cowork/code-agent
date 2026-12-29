@@ -1,12 +1,12 @@
 // Failure classification and display text only; native execution stays in the connector executor.
 import type { NativeConnectorDetailCode } from '../../../shared/ipc';
+import { PHOTO_ARCHIVE_FAILURE_COPY } from '../../../shared/i18n/photoArchive';
 import { getConfigService } from '../../services/core/configService';
 import { NATIVE_APP_NAMES } from './appNames';
 
 // TCC 拒绝 Apple Events 自动化时执行进程以 errno -1743 退出（典型文案
 // "Not authorized to send Apple events to Mail."）。匹配错误码或措辞把这类失败
-// 归为「授权被拒」而不是一般读取失败（screenshotFailureCause / photos.ts 各有
-// 私有同款判断，这里是可复用的一份）。
+// 归为「授权被拒」而不是一般读取失败。
 const APPLE_EVENTS_DENIED_PATTERN = /-1743|not authorized to send apple events/i;
 
 /**
@@ -21,6 +21,12 @@ export function isAppleEventsDenied(error: unknown): boolean {
   const stderr = typeof error === 'object' && error !== null && typeof (error as { stderr?: unknown }).stderr === 'string'
     ? (error as { stderr: string }).stderr : '';
   return APPLE_EVENTS_DENIED_PATTERN.test(message) || APPLE_EVENTS_DENIED_PATTERN.test(stderr);
+}
+
+/** An explicit data denial is not the Apple Events -1743 Automation denial. */
+export function isRemindersDataAccessDenied(error: unknown): boolean {
+  const stderr = (error as { stderr?: unknown } | null)?.stderr;
+  return typeof stderr === 'string' && /not authorized to access reminders\b/i.test(stderr);
 }
 
 export type AppleScriptFailureCode = 'not_authorized' | 'not_found' | 'timeout' | 'read_failed' | 'awaiting_permission';
@@ -53,8 +59,11 @@ function describeAppleScriptFailureText(
   label: string,
   code: AppleScriptFailureCode,
   app: string,
-  timeoutContext?: 'calendar_list_events' | 'list_reminders' | 'write',
+  timeoutContext?: 'calendar_list_events' | 'list_reminders' | 'write' | 'access_probe',
 ): string {
+  if (app === NATIVE_APP_NAMES.photos.en) {
+    return PHOTO_ARCHIVE_FAILURE_COPY[english ? 'en' : 'zh'][code === 'read_failed' ? 'ARCHIVE_FAILED' : code];
+  }
   if (code === 'awaiting_permission') {
     return english
       ? `Waiting for you to allow ${label}. ${timeoutContext === 'write' ? '' : 'The data was not read yet. '}Answer the macOS dialog, then ask again.`
@@ -67,6 +76,9 @@ function describeAppleScriptFailureText(
       case 'not_found':
         return notFoundText(true, label, app);
       case 'timeout':
+        if (timeoutContext === 'access_probe') {
+          return `The ${label} access check timed out before anything was read. Open ${label} and respond to any permission prompt, check that Neo is allowed under System Settings > Privacy & Security > Automation, then try again.`;
+        }
         if (timeoutContext === 'list_reminders') {
           return `${label} took too long to read reminders. Open ${label} and check for a pending permission prompt, then try a specific list name or a lower limit.`;
         }
@@ -85,6 +97,9 @@ function describeAppleScriptFailureText(
     case 'not_found':
       return notFoundText(false, label, app);
     case 'timeout':
+      if (timeoutContext === 'access_probe') {
+        return `${label} 的访问检查超时，尚未开始读取。请打开 ${label}，处理可能出现的授权提示，并在「系统设置 > 隐私与安全性 > 自动化」中确认已允许 Neo 控制 ${label}，然后重试。`;
+      }
       if (timeoutContext === 'list_reminders') {
         return `${label} 读取提醒超时：请打开 ${label}，检查是否有待处理的授权提示，然后指定列表名称或减少读取条数。`;
       }
@@ -106,27 +121,35 @@ function describeAppleScriptFailureText(
 export function describeAppleScriptFailure(
   connectorLabel: string | { zh: string; en: string },
   error: unknown,
-  options?: { timeoutContext?: 'calendar_list_events' | 'list_reminders' | 'write' },
+  options?: { timeoutContext?: 'calendar_list_events' | 'list_reminders' | 'write' | 'access_probe' },
 ): { message: string; code: AppleScriptFailureCode } {
   const fields = (typeof error === 'object' && error !== null ? error : {}) as {
     killed?: unknown; signal?: unknown; code?: unknown; stderr?: unknown;
   };
-  const text = [
-    error instanceof Error ? error.message : typeof error === 'string' ? error : '',
-    typeof fields.stderr === 'string' ? fields.stderr : '',
-  ].join('\n');
+  const app = typeof connectorLabel === 'string' ? connectorLabel : connectorLabel.en;
+  const message = error instanceof Error ? error.message : typeof error === 'string' ? error : '';
+  const stderr = typeof fields.stderr === 'string' ? fields.stderr : '';
+  // Photos includes the album name in both the command and the diagnostic. When stderr ends
+  // with an AppleScript error number, classify from the number rather than the quoted name.
+  const photosStatus = app === NATIVE_APP_NAMES.photos.en ? /\((-\d+)\)\s*$/.exec(stderr)?.[1] : undefined;
+  const text = photosStatus ?? (app === NATIVE_APP_NAMES.photos.en && message.startsWith('Command failed:')
+    ? stderr
+    : `${message}\n${stderr}`);
   let code: AppleScriptFailureCode = 'read_failed';
   if (error instanceof AwaitingAutomationPermission) code = error.code;
-  else if (isAppleEventsDenied(text) || /not authorized/i.test(text)) code = 'not_authorized';
-  else if (APPLE_SCRIPT_NOT_FOUND_PATTERN.test(text)) code = 'not_found';
   else if (fields.killed === true || fields.signal === 'SIGTERM' || fields.code === 'ETIMEDOUT') code = 'timeout';
+  // The failed command line can echo model-supplied text, unlike the native diagnostic in stderr.
+  // Photos keeps the narrower text above, so an album name quoted in its diagnostic never decides the class.
+  else if (isAppleEventsDenied(app === NATIVE_APP_NAMES.photos.en ? text : (fields.stderr ?? text))
+    || /not authorized/i.test(app === NATIVE_APP_NAMES.photos.en ? text : (typeof fields.stderr === 'string' ? fields.stderr : text))) {
+    code = 'not_authorized';
+  } else if (APPLE_SCRIPT_NOT_FOUND_PATTERN.test(text)) code = 'not_found';
   let english: boolean;
   try {
     english = getConfigService().getSettings().ui?.language === 'en';
   } catch {
     english = false;
   }
-  const app = typeof connectorLabel === 'string' ? connectorLabel : connectorLabel.en;
   return {
     message: describeAppleScriptFailureText(
       english,

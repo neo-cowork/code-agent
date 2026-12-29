@@ -36,7 +36,8 @@ import { collectProducedPathsThisRun, namedCreatedFormat, namedRequestedFileWrit
 import { extractUserRequest } from '../../../shared/utils/turnScaffold';
 import { isBackgroundWakeMessage } from './backgroundWakeMessage';
 import { claimsUnexecutedBackgroundDelegation } from './unexecutedDelegationCheck';
-import { analyzeRequestedOutputs, findMissingRequestedOutputsOnDisk, isCompletedBackgroundWake, isReadOnlyVerificationRequest, isSubstituteOrProcessFileForRequest, resolveRequestedOutputs } from './requestedOutputs';
+import { missingNamedOutputs } from './missingNamedOutputs';
+import { analyzeRequestedOutputs, isCompletedBackgroundWake, isReadOnlyVerificationRequest, isSubstituteOrProcessFileForRequest, resolveRequestedOutputs } from './requestedOutputs';
 import type { RequestedOutputs } from '../../task/requestedOutputSlots';
 import {
   inspectFileEvidenceBoundary,
@@ -1085,7 +1086,7 @@ function appendMissingNamedRequestedOutputs(
   const hasProducingAction = runHasProducingActivity(input.messages)
     || nudgeTouchedPaths(input.messages, input.nudgeManager)
     || Boolean(latestUser && isCompletedBackgroundWake(latestUser));
-  const missingNamed = findMissingRequestedOutputsOnDisk(input.activeRequestText, input.workingDirectory, touchedPaths, {
+  const missingNamed = missingNamedOutputs(latestUser, input.activeRequestText, input.workingDirectory, touchedPaths, {
     turnStartedAt: turnStartedAt > 0 ? turnStartedAt : undefined, hasProducingAction, requestedOutputs: input.requestedOutputs,
   });
   if (missingNamed.length === 0) return check;

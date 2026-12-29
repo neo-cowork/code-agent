@@ -30,6 +30,8 @@ mod appshots_hotkey_gate;
 mod background_resident;
 #[cfg(all(target_os = "macos", feature = "wk-probe"))]
 mod wk_probe;
+#[cfg(target_os = "macos")]
+mod demo_window;
 mod env_assist_bridge;
 mod env_assist_calendar;
 mod exit_watchdog;
@@ -51,6 +53,8 @@ mod quit_flow_tests;
 mod quit_dialog_i18n;
 mod resident_host;
 mod resident_host_windows;
+#[cfg(target_os = "windows")]
+mod windows_checkpoint;
 mod stale_port;
 mod traffic_lights;
 mod webserver_exit;
@@ -398,7 +402,7 @@ impl AppState {
 // 主动收 webServer；但真机孤儿（连续 3 代 msedgewebview2，最老存活 4 天）
 // 来自**任务管理器"结束任务"/进程崩溃**——这类情况下本进程的任何清理代码
 // 都不会跑，只能靠：
-//   1. webServer(node.exe) 自己监听 stdin EOF 自杀（webServer.ts 已有，
+//   1. webServer(node.exe) 收到裸 EOF 后忙则留守，空闲退出（webServer.ts，
 //      `Command::stdin(Stdio::piped())` 保证父进程消失时子进程收到 EOF）；
 //   2. WebView2 的浏览器/GPU/渲染子进程不是我们 `Command::spawn()` 出来的，
 //      没有那根 stdin 管道，只能靠 WebView2 自己的心跳检测宿主存活——真机
@@ -2437,6 +2441,8 @@ fn cleanup_server<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
         .state::<Arc<quit_guard::QuitCoordinator>>()
         .stop_intent_landed();
     if let Some(cleanup) = app.state::<AppState>().cleanup(stop_intent_landed) {
+        #[cfg(target_os = "windows")]
+        windows_checkpoint::after_exit(&cleanup);
         write_process_cleanup_event(app, cleanup);
     }
 }
@@ -2623,8 +2629,8 @@ fn spawn_quit_guard_flow_with<R: tauri::Runtime>(
 }
 
 /// 原生退出确认框（非阻塞 show_with_result，回调在插件自己的线程上跑）。
-/// 按钮组两套（N-RESIDENT-HOST-SHELL-RUST-FU1）：附着成立（mac/linux）→
-/// 「取消 / 后台继续 / 停止并退出」；不成立（Windows）→「取消 / 停止并退出」，
+/// 按钮组两套（N-RESIDENT-HOST-SHELL-RUST-FU1）：支持附着（macOS/Linux/Windows）→
+/// 「取消 / 后台继续 / 停止并退出」；不支持附着→「取消 / 停止并退出」，
 /// 判据唯一来自 resident_host::quit_dialog_button_set_current()（无平台分支）。
 /// 槽位（N-RESIDENT-HOST-SHELL-RUST-FU3）：两组都把「取消」放 cancel 槽
 /// （三键组 YesNoCancelCustom 第三参 / 两键组 OkCancelCustom 第二参）——

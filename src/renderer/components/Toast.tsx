@@ -5,6 +5,7 @@ import { HumanizedText } from './HumanizedText';
 
 import React from 'react';
 import { Check, X, Info, AlertTriangle } from 'lucide-react';
+import { useI18n } from '../hooks/useI18n';
 import { useToastStore, type ToastType } from '../hooks/useToast';
 import { Z_LAYERS } from '../styles/zLayers';
 import {
@@ -30,6 +31,7 @@ const COLOR_MAP: Record<ToastType, string> = {
 
 export const ToastContainer: React.FC = () => {
   const { toasts, removeToast } = useToastStore();
+  const { t: copy } = useI18n();
   const workbenchFocused = useWorkbenchFocusStore((s) => s.workbenchFocused);
   const bottomObstructed = React.useSyncExternalStore(
     subscribeToastBottomObstruction,
@@ -107,6 +109,7 @@ export const ToastContainer: React.FC = () => {
             </button>
           )}
           <button
+            aria-label={copy.common.close}
             onClick={() => removeToast(t.id)}
             className="ml-auto text-zinc-500 hover:text-zinc-300 shrink-0"
           >

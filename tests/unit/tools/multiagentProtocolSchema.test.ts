@@ -66,4 +66,49 @@ describe('multiagent protocol schemas', () => {
     expect(dynamicWorkflow?.inputSchema.required).toEqual(['script']);
     expect(legacyWorkflow?.inputSchema.required).toEqual(['workflow', 'task']);
   });
+
+  it('keeps spawn_agent descriptions free of CJK and asks for helper names in the user request language', () => {
+    const collectDescriptions = (node: unknown, pathPrefix: string, out: Array<{ path: string; text: string }>): void => {
+      if (!node || typeof node !== 'object') return;
+      const record = node as Record<string, unknown>;
+      if (typeof record.description === 'string') {
+        out.push({ path: `${pathPrefix}.description`, text: record.description });
+      }
+      if (record.properties && typeof record.properties === 'object') {
+        for (const [key, value] of Object.entries(record.properties as Record<string, unknown>)) {
+          collectDescriptions(value, `${pathPrefix}.properties.${key}`, out);
+        }
+      }
+      if (record.items && typeof record.items === 'object') {
+        collectDescriptions(record.items, `${pathPrefix}.items`, out);
+      }
+    };
+
+    const schema = getProtocolRegistry().getSchemas().find((toolSchema) => toolSchema.name === 'spawn_agent');
+    expect(schema).toBeDefined();
+
+    const descriptions: Array<{ path: string; text: string }> = [
+      { path: 'spawn_agent.description', text: schema!.description },
+    ];
+    if (schema!.dynamicDescription) {
+      descriptions.push({ path: 'spawn_agent.dynamicDescription', text: schema!.dynamicDescription() });
+    }
+    collectDescriptions(schema!.inputSchema, 'spawn_agent.inputSchema', descriptions);
+
+    const cjkHits = descriptions.filter(({ text }) => /\p{Script=Han}/u.test(text));
+    expect(cjkHits).toEqual([]);
+
+    const properties = schema!.inputSchema.properties as Record<string, { description?: string; items?: { properties?: Record<string, { description?: string }> } }>;
+    const topNameDescription = properties.name?.description ?? '';
+    const agentsDescription = properties.agents?.description ?? '';
+    const agentItemNameDescription = properties.agents?.items?.properties?.name?.description ?? '';
+
+    expect(schema!.description).toMatch(/English for an English request, Chinese for a Chinese request/);
+    expect(schema!.dynamicDescription?.()).toMatch(/Do not mix languages/);
+    expect(topNameDescription).toMatch(/language of the user(?:'s)? request/i);
+    expect(agentsDescription).toMatch(/language of the user(?:'s)? request/i);
+    expect(agentItemNameDescription).toMatch(/language of the user(?:'s)? request/i);
+
+    expect(agentSpawnSchema.inputSchema).toEqual(spawnAgentSchema.inputSchema);
+  });
 });

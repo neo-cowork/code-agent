@@ -8,18 +8,13 @@ import { ChevronLeft, Send, Sparkles, BarChart3, Settings2 } from 'lucide-react'
 import { useI18n } from '../../../../../hooks/useI18n';
 import { interpolatePlural } from '../../../../../i18n/interpolate';
 
-// 模拟回复生成
-const simulatedResponses: Record<string, string[]> = {
-  '你好': ['你好！很高兴和你聊天。', '你好！有什么我可以帮你的吗？', '你好啊！今天过得怎么样？'],
-  '今天天气怎么样': ['我无法看到外面的天气，你那里天气如何？', '作为AI，我没办法观察天气，不过希望你那边阳光明媚！'],
-  '你叫什么名字': ['我是一个AI助手，你可以叫我小助手。', '我是你的AI对话伙伴，很高兴认识你！'],
-  '给我讲个笑话': ['好的！为什么程序员不喜欢户外？因为有太多的bugs！', '程序员最喜欢的饮料是什么？Java咖啡！'],
-  '你会做什么': ['我可以回答问题、聊天、讲笑话，还能帮你思考问题。', '我能和你聊天，回答问题，给你一些建议。'],
-  '再见': ['再见！希望我们的对话让你开心。', '拜拜！期待下次聊天！'],
-};
-
 // 获取模拟回复
-const getSimulatedResponse = (input: string, temperature: number): string => {
+const getSimulatedResponse = (
+  input: string,
+  temperature: number,
+  simulatedResponses: Record<string, string[]>,
+  defaults: string[],
+): string => {
   // 查找最匹配的问题
   const normalizedInput = input.toLowerCase().trim();
   for (const [key, responses] of Object.entries(simulatedResponses)) {
@@ -32,17 +27,11 @@ const getSimulatedResponse = (input: string, temperature: number): string => {
     }
   }
   // 默认回复
-  const defaults = [
-    '这是个有趣的问题，让我想想…',
-    '我理解你的意思，不过作为一个小模型，我的知识有限。',
-    '嗯，这个话题很有意思！你能告诉我更多吗？',
-  ];
   return temperature > 0.5 ? defaults[Math.floor(Math.random() * defaults.length)] : defaults[0];
 };
 
 // 模拟 Token 概率
-const generateTokenProbabilities = (): { token: string; prob: number }[] => {
-  const tokens = ['你', '好', '我', '是', '的', '很', '高', '兴', '和', '聊', '天', '！', '？', '。'];
+const generateTokenProbabilities = (tokens: string[]): { token: string; prob: number }[] => {
   return tokens
     .map((token) => ({ token, prob: Math.random() }))
     .sort((a, b) => b.prob - a.prob)
@@ -62,6 +51,7 @@ interface Props {
 export const InferenceTest: React.FC<Props> = ({ onBack }) => {
   const { t } = useI18n();
   const it = t.labGpt1.inferenceTest;
+  const infSamples = t.labSamples.gpt1.inference;
   const [messages, setMessages] = useState<Message[]>([]);
   const [input, setInput] = useState('');
   const [isGenerating, setIsGenerating] = useState(false);
@@ -82,11 +72,11 @@ export const InferenceTest: React.FC<Props> = ({ onBack }) => {
     await new Promise((resolve) => setTimeout(resolve, 500 + Math.random() * 1000));
 
     // 生成回复
-    const response = getSimulatedResponse(userMessage, temperature);
+    const response = getSimulatedResponse(userMessage, temperature, infSamples.responses, infSamples.defaults);
     setMessages((prev) => [...prev, { role: 'assistant', content: response }]);
 
     // 生成 token 概率可视化
-    setTokenProbs(generateTokenProbabilities());
+    setTokenProbs(generateTokenProbabilities(infSamples.tokens));
     setIsGenerating(false);
   };
 
@@ -193,7 +183,7 @@ export const InferenceTest: React.FC<Props> = ({ onBack }) => {
               <div className="space-y-2">
                 {tokenProbs.map((item, i) => (
                   <div key={i} className="flex items-center gap-2">
-                    <span className="w-8 text-sm text-zinc-400 font-bold">{item.token}</span>
+                    <span className="min-w-12 text-sm text-zinc-400 font-bold">{item.token}</span>
                     <div className="flex-1 h-4 bg-zinc-700 rounded overflow-hidden">
                       <div
                         className="h-full bg-gradient-to-r from-purple-500 to-pink-500 transition-all duration-300"
@@ -254,7 +244,7 @@ export const InferenceTest: React.FC<Props> = ({ onBack }) => {
                     {it.chatEmptyHint}
                   </p>
                   <div className="mt-4 flex flex-wrap gap-2 justify-center">
-                    {['你好', '给我讲个笑话', '你会做什么'].map((suggestion) => (
+                    {infSamples.suggestions.map((suggestion) => (
                       <button
                         key={suggestion}
                         onClick={() => setInput(suggestion)}

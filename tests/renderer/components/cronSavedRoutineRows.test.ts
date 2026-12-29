@@ -14,6 +14,7 @@ import {
   cronJobBoundRoleId,
   isRoleBoundCronJob,
 } from '../../../src/shared/cronRoleBinding';
+import { CRON_TEMPLATES } from '../../../src/renderer/components/features/cron/cronTemplates';
 import { buildCronJobInput, buildDraftFromJob, createDefaultCronJobDraft, formatActionSummary } from '../../../src/renderer/components/features/cron/types';
 
 const labels = {
@@ -498,6 +499,61 @@ describe('buildSavedRoutineRestateRows · 归档项目行', () => {
     ]) {
       const rows = buildSavedRoutineRestateRows({ lang: 'zh', job, channelLabel: '', labels, archiveProjectName: '不该出现' });
       expect(rows.map((row) => row.key)).not.toContain('archive');
+    }
+  });
+});
+
+describe('morning-triage restate summary', () => {
+  it.each([
+    ['zh', 'en', 'Review unread emails, chat messages, and calendar changes since last night, then group them by urgency.'],
+    ['en', 'zh', '查看昨晚以来的未读邮件、即时消息和日历变动，按轻重缓急整理。'],
+  ] as const)('localizes a saved %s prompt for the %s UI', (promptLanguage, lang, expected) => {
+    const template = CRON_TEMPLATES.find(({ id }) => id === 'morning-triage')!;
+    const draft = template.generate({ roleId: 'role-x' }, promptLanguage);
+    const job = buildCronJobInput(draft);
+    expect(job.action).toMatchObject({ prompt: draft.agentPrompt, roleId: 'role-x' });
+    const rows = buildSavedRoutineRestateRows({ job, channelLabel: '', labels, lang });
+    expect(rows.find(({ key }) => key === 'what')?.value).toBe(expected);
+  });
+
+  it('keeps a customized morning-triage goal visible', () => {
+    const template = CRON_TEMPLATES.find(({ id }) => id === 'morning-triage')!;
+    const draft = template.generate({}, 'en');
+    const prompt = `${draft.agentPrompt} Also check the team inbox.`;
+    const job = buildCronJobInput({ ...draft, agentPrompt: prompt });
+    const rows = buildSavedRoutineRestateRows({ job, channelLabel: '', labels, lang: 'en' });
+    expect(rows.find(({ key }) => key === 'what')?.value).toContain('Also check the team inbox.');
+  });
+});
+
+describe('template summaries', () => {
+  const values = {
+    calendarId: 'team-calendar', baseAppToken: 'example-base', tableId: 'tblExample',
+    task: 'Review questions', accountId: 'account', chatId: 'group', url: 'https://example.org',
+  };
+
+  for (const template of CRON_TEMPLATES) {
+    it.each(['zh', 'en'] as const)(`${template.id} hides internal instructions (%s)`, (lang) => {
+      const job = agentJob(buildCronJobInput(template.generate(values, lang)));
+      const [what] = buildSavedRoutineRestateRows({ job, lang, labels, channelLabel: '' });
+      expect(what.key).toBe('what');
+      expect(what.value).not.toMatch(/<[^>]+>|\bIM\b|start_time|appTableRecord\.search|record_id/);
+      expect(formatActionSummary(job, lang)).toBe(what.value);
+    });
+  }
+
+  it.each(['feishu-calendar-conflict', 'feishu-table-change'])('%s follows the UI and preserves edits', (id) => {
+    const template = CRON_TEMPLATES.find((item) => item.id === id)!;
+    for (const lang of ['zh', 'en'] as const) {
+      const draft = template.generate(values, lang === 'zh' ? 'en' : 'zh');
+      const job = buildCronJobInput(draft);
+      const [what] = buildSavedRoutineRestateRows({ job, lang, labels, channelLabel: '' });
+      expect(what.value).toContain(lang === 'zh' ? '飞书' : 'Feishu');
+      expect(what.value).not.toContain(values.baseAppToken);
+      const prompt = draft.agentPrompt.replace('cron_snapshot', 'custom_snapshot');
+      const edited = buildCronJobInput({ ...draft, agentPrompt: prompt });
+      const [custom] = buildSavedRoutineRestateRows({ job: edited, lang, labels, channelLabel: '' });
+      expect(custom.value).toBe(prompt);
     }
   });
 });

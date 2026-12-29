@@ -18,6 +18,7 @@ import type { SwarmTimelineEvent } from '../stores/swarmStore';
 import { defaultLanguage, type Language } from '../i18n';
 import type { Translations } from '../i18n/zh';
 import { getHookEventLabel } from '../i18n/hookEventLabels';
+import { formatTimelineEntry } from './swarmTimeline';
 import { interpolate, interpolatePlural } from '../i18n/interpolate';
 import { TURN_TIMELINE_COPY } from '../i18n/runWorkbenchCopy';
 import { buildArtifactOwnershipItems } from './artifactOwnership';
@@ -558,7 +559,7 @@ function buildParallelRoutingEvidence(
   if (startedEvent) {
     steps.push({
       status: 'started',
-      label: startedEvent.summary || copy.parallelStarted,
+      label: formatTimelineEntry(startedEvent, language).summary || copy.parallelStarted,
       tone: 'success',
       timestamp: startedEvent.timestamp,
     });

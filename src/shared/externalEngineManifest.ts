@@ -7,6 +7,7 @@ import type {
   ExternalAgentEngineKind,
 } from './contract/agentEngine';
 import { isAgentEngineKind } from './contract/agentEngine';
+import { ENGINE_MANIFEST_COPY } from './i18n/engineManifest';
 
 export type ExternalEngineModelSelection =
   | 'neo_provider'
@@ -92,7 +93,7 @@ const EXTERNAL_ENGINE_MANIFESTS: readonly ExternalEngineManifest[] = [
     id: 'native',
     kind: 'native',
     label: 'Neo',
-    summary: 'Neo 原生执行引擎，使用现有 Provider、工具、权限、Trace 与 Review。',
+    summary: ENGINE_MANIFEST_COPY.native.summary.zh,
     iconAsset: '/code-agent/agent-neo-mark.svg',
     adapter: {
       adapterId: 'native',
@@ -117,7 +118,7 @@ const EXTERNAL_ENGINE_MANIFESTS: readonly ExternalEngineManifest[] = [
     id: 'codex_cli',
     kind: 'codex_cli',
     label: 'Codex CLI',
-    summary: '复用本机 Codex 登录态，在受控工作区中执行并归一化事件流。',
+    summary: ENGINE_MANIFEST_COPY.codex_cli.summary.zh,
     commandSummary: 'codex exec --json',
     probe: {
       commands: ['codex'],
@@ -156,7 +157,7 @@ const EXTERNAL_ENGINE_MANIFESTS: readonly ExternalEngineManifest[] = [
     macAppNames: ['Claude.app'],
     kind: 'claude_code',
     label: 'Claude Code',
-    summary: '复用本机 Claude Code 登录态，以只读工具和流式事件执行。',
+    summary: ENGINE_MANIFEST_COPY.claude_code.summary.zh,
     commandSummary: 'claude -p --output-format stream-json --permission-mode plan',
     probe: {
       commands: ['claude'],
@@ -194,7 +195,7 @@ const EXTERNAL_ENGINE_MANIFESTS: readonly ExternalEngineManifest[] = [
     id: 'mimo_code',
     kind: 'mimo_code',
     label: 'MiMo-Code',
-    summary: '复用本机 MiMo-Code 登录态，通过受控 JSON 事件流执行。',
+    summary: ENGINE_MANIFEST_COPY.mimo_code.summary.zh,
     commandSummary: 'mimo run --format json',
     probe: { commands: ['mimo'], versionArgs: ['--version'] },
     adapter: {
@@ -226,7 +227,7 @@ const EXTERNAL_ENGINE_MANIFESTS: readonly ExternalEngineManifest[] = [
     macAppNames: ['Kimi.app'],
     kind: 'kimi_code',
     label: 'Kimi Code',
-    summary: '复用本机 Kimi Code 登录态，通过归一化 stream-json 执行。',
+    summary: ENGINE_MANIFEST_COPY.kimi_code.summary.zh,
     commandSummary: 'kimi -p --output-format stream-json',
     probe: {
       commands: ['kimi'],
@@ -281,7 +282,7 @@ const EXTERNAL_ENGINE_MANIFESTS: readonly ExternalEngineManifest[] = [
     macAppNames: ['Kimi.app'],
     kind: 'kimi_code_acp',
     label: 'Kimi Code (ACP)',
-    summary: '以 Agent Client Protocol 驱动本机 Kimi Code：结构化事件流 + 可续接会话，工具副作用回 Neo 审批。',
+    summary: ENGINE_MANIFEST_COPY.kimi_code_acp.summary.zh,
     commandSummary: 'kimi acp',
     probe: {
       commands: ['kimi'],
@@ -338,7 +339,7 @@ const EXTERNAL_ENGINE_MANIFESTS: readonly ExternalEngineManifest[] = [
     macAppNames: ['WorkBuddy.app', 'CodeBuddy.app'],
     kind: 'codebuddy_code',
     label: 'WorkBuddy',
-    summary: '复用本机 WorkBuddy / CodeBuddy 官方账号，以禁用工具的流式会话执行。',
+    summary: ENGINE_MANIFEST_COPY.codebuddy_code.summary.zh,
     commandSummary: 'codebuddy -p --output-format stream-json --permission-mode plan --tools ""',
     probe: {
       commands: ['codebuddy', 'cbc'],
@@ -385,7 +386,7 @@ const EXTERNAL_ENGINE_MANIFESTS: readonly ExternalEngineManifest[] = [
     id: 'grok_cli',
     kind: 'grok_cli',
     label: 'Grok Build',
-    summary: '复用本机 Grok 官方登录态，以禁用工具和联网搜索的流式会话执行。',
+    summary: ENGINE_MANIFEST_COPY.grok_cli.summary.zh,
     commandSummary: 'grok -p --output-format streaming-json --permission-mode plan --tools ""',
     probe: {
       commands: ['grok'],
@@ -436,7 +437,7 @@ const EXTERNAL_ENGINE_MANIFESTS: readonly ExternalEngineManifest[] = [
     id: 'dsh_cli',
     kind: 'dsh_cli',
     label: 'DeepSeek Harness',
-    summary: '把一条任务交给本机 DeepSeek Harness 的一次性 headless 会话执行，回答由 dsh 自己的凭据与模型产生。',
+    summary: ENGINE_MANIFEST_COPY.dsh_cli.summary.zh,
     commandSummary: 'DSH_PERMISSION_MODE=read-only dsh --profile headless --patch <event-sink-patch>',
     probe: {
       commands: ['dsh'],
@@ -477,7 +478,7 @@ const EXTERNAL_ENGINE_MANIFESTS: readonly ExternalEngineManifest[] = [
     id: 'qoder_work',
     macAppNames: ['Qoder.app'],
     label: 'Qoder Work',
-    summary: '已检测本机 Qoder Work CLI；当前 CLI 尚未登录，执行与模型能力保持关闭。',
+    summary: ENGINE_MANIFEST_COPY.qoder_work.summary.zh,
     commandSummary: 'qoderclicn -p -o stream-json --permission-mode dont_ask --tools ""',
     probe: {
       commands: ['qoderclicn'],
@@ -515,16 +516,13 @@ const EXTERNAL_ENGINE_MANIFESTS: readonly ExternalEngineManifest[] = [
       'The real execution probe failed closed because the official CLI reported that it was not logged in.',
       'Neo does not read, copy, display, or persist Qoder Work credentials.',
     ],
-    recommendation: {
-      label: '需要登录',
-      reason: '请先在 Qoder Work CLI 完成官方登录，再验证模型目录和真实事件流。',
-    },
+    recommendation: ENGINE_MANIFEST_COPY.qoder_work.recommendation.zh,
   },
   {
     id: 'comate_zulu',
     macAppNames: ['Comate.app'],
     label: 'Comate / Zulu',
-    summary: '已发现本机 CLI/HTTP/SSE 能力证据；生产 Adapter 尚未开放。',
+    summary: ENGINE_MANIFEST_COPY.comate_zulu.summary.zh,
     commandSummary: 'zulu run / zulu serve',
     probe: { commands: ['zulu'], versionArgs: ['--version'] },
     adapter: {
@@ -547,16 +545,13 @@ const EXTERNAL_ENGINE_MANIFESTS: readonly ExternalEngineManifest[] = [
       'The local spike proved discovery, login status, models, JSONL, conversation continuation, cancellation, and local HTTP/SSE.',
       'Execution remains blocked until private event mapping, prompt exposure, tool denial, persistence, and loopback checks are enforced.',
     ],
-    recommendation: {
-      label: '可探测',
-      reason: '适合后续通过通用 Manifest + Zulu codec 接入。',
-    },
+    recommendation: ENGINE_MANIFEST_COPY.comate_zulu.recommendation.zh,
   },
   {
     id: 'cursor_cli',
     macAppNames: ['Cursor.app'],
     label: 'Cursor CLI',
-    summary: '推荐项；尚无本仓实机协议证据，不会伪装成可执行引擎。',
+    summary: ENGINE_MANIFEST_COPY.cursor_cli.summary.zh,
     adapter: {
       transport: 'cli',
       promptTransport: 'stdin',
@@ -574,10 +569,7 @@ const EXTERNAL_ENGINE_MANIFESTS: readonly ExternalEngineManifest[] = [
       transcriptMode: 'unknown',
     },
     auditNotes: ['No executable probe or adapter is enabled without repository evidence.'],
-    recommendation: {
-      label: '推荐了解',
-      reason: '需要完成官方协议与实机验证后才能在 Neo 中选择。',
-    },
+    recommendation: ENGINE_MANIFEST_COPY.cursor_cli.recommendation.zh,
   },
 ] as const;
 

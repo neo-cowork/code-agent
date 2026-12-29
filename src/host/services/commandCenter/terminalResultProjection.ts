@@ -9,7 +9,7 @@
 import { withTurnCorrelation } from '../../session/assistantCorrelation';
 import type { SessionCommandTask } from './sessionCommandCenter';
 import { buildSensitiveStepTaskReply } from './taskResultHandback';
-import { buildSessionTaskResultMessage } from './sessionCommandTaskRestartRecovery';
+import { buildSessionTaskResultMessage, clearSessionCommandTaskMarker, settleSessionCommandTaskMarkerForDeferredProjection } from './sessionCommandTaskRestartRecovery';
 import { normalizeBackgroundTaskReportText } from './backgroundTaskReportCleanup';
 import { createSessionAccessRetry, isSessionNotAccessibleError, type SessionAccessRetryOutcome } from './sessionAccessRetry';
 import { recordBackgroundWakeFailureNoteWithOwnerRetry } from './backgroundWakeNoteRetry';
@@ -21,12 +21,36 @@ import { resolveSessionTaskResultLocale } from './sessionTaskResultLocale';
 import {
   formatSessionTaskCancelledClosing, formatSessionTaskUserDenied, isSessionTaskUserDeniedDetail,
 } from '../../../shared/constants/sessionCommandCenter';
+import { isDeclinedFileReceipt } from '../../../shared/i18n/sessionTaskClosingCopy';
 import { toolUserLabel } from '../../../shared/utils/toolUserLabel';
 import { stripCardToolCallMarkup } from '../../../shared/modelMarkupStrip';
 
 const logger = createLogger('TerminalResultProjection');
 
 export type TerminalResultStatus = 'completed' | 'failed' | 'cancelled';
+
+export function handleTerminalProjectionFailure(
+  error: unknown,
+  task: SessionCommandTask,
+  status: TerminalResultStatus,
+  write: (task: SessionCommandTask, status: TerminalResultStatus) => Promise<void>,
+  finish: () => void,
+): void {
+  if (!isSessionNotAccessibleError(error)) {
+    finish();
+    clearSessionCommandTaskMarker(task.id);
+    return;
+  }
+  // Preserve the real outcome across a restart during the sign-in retry window.
+  settleSessionCommandTaskMarkerForDeferredProjection({ ...task, status });
+  deferTerminalResultProjectionUntilAccessible({
+    task, status, write,
+    onSettled: (outcome) => {
+      finish();
+      if (outcome !== 'exhausted') clearSessionCommandTaskMarker(task.id);
+    },
+  });
+}
 
 const resolveLocale = resolveSessionTaskResultLocale;
 
@@ -82,6 +106,14 @@ function formatDeclinedClosingLine(raw: string | undefined): string | undefined 
   return undefined;
 }
 
+/** The host's line about a declined file comes first and keeps the file names as they are. A wrap-up follows only when the receipts left something open. */
+function declinedClosing(conclusion: string | undefined): string | undefined {
+  const [first = '', ...rest] = conclusion?.split(/\r?\n/) ?? [];
+  if (!isDeclinedFileReceipt(first)) return formatDeclinedClosingLine(conclusion);
+  return [stripCardToolCallMarkup(first), formatDeclinedClosingLine(rest.join('\n'))].filter(Boolean)
+    .join(first.endsWith('。') ? '' : ' ');
+}
+
 /**
  * 正常终态的 [任务结果] 行。消息 id 由 taskId 派生：迟到的重试与正常写撞同一 id 时
  * addMessageToSession 走幂等分支（更新而非插入），不会写出第二行。
@@ -95,7 +127,7 @@ export async function projectTerminalResult(
   const resultDisplayText = task.resultDisplayText ?? (task.rawDetail ? task.detail ?? '' : undefined);
   const resultText = (task.rawDetail || task.sensitiveStepReport ? task.resultText : task.resultDisplayText) ?? task.resultText ?? task.summary;
   const resultMessage = buildSessionTaskResultMessage(
-    { id: task.id, shortName: task.shortName, desktopVerification: task.desktopVerification,
+    { id: task.id, shortName: task.shortName, createdAt: task.createdAt, desktopVerification: task.desktopVerification,
       browserTakeoverWaiting: task.browserTakeoverWaiting, resultDisplayText, workingDirectory },
     status, resultText, `session-task-result-${task.id}`, resolveLocale(), task.deliverableArtifacts, task.outcome,
   );
@@ -146,12 +178,12 @@ export async function projectTerminalResult(
     return;
   }
   // 取消（含用户拒绝审批）不唤醒模型（foregroundWake 对 cancelled 直接跳过），
-  // 由宿主写一句收尾，让对话正文与卡片的「已取消」一致；拒绝类优先沿用助手自己的收尾说明。
+  // 由宿主写一句收尾，让对话正文与卡片的「已取消」一致；拒绝类先说宿主回执里被拒的写入，再接助手自己的收尾说明。
   if (status === 'cancelled') {
     const locale = resolveLocale();
     const declined = isSessionTaskUserDeniedDetail(task.detail);
     const closing = declined
-      ? (formatDeclinedClosingLine(task.conclusion) ?? formatSessionTaskUserDenied(locale))
+      ? (declinedClosing(task.conclusion) ?? formatSessionTaskUserDenied(locale))
       : formatSessionTaskCancelledClosing(locale);
     await recordBackgroundTaskStopNote(
       task.sessionId,
@@ -167,7 +199,7 @@ export async function projectTerminalResult(
  * （BACKGROUND_WAKE_OWNER_*）与登录态信号；耗尽后写一句人话（见 backgroundWakeNoteRetry），
  * 写不进就留有区别度的 warn。settle 不等这个重试。
  */
-export function deferTerminalResultProjectionUntilAccessible(input: {
+function deferTerminalResultProjectionUntilAccessible(input: {
   task: SessionCommandTask;
   status: TerminalResultStatus;
   /** settle 侧的写入口；缺省走本模块的产线实现，SessionCommandCenter 传入尊重 DI 的那个。 */

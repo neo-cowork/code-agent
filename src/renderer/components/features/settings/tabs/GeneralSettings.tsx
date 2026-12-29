@@ -39,7 +39,7 @@ import { toast } from '../../../../hooks/useToast';
 import { useI18n } from '../../../../hooks/useI18n';
 import { zh } from '../../../../i18n/zh';
 import { useDoctorStore } from '../../../../stores/doctorStore';
-import { OS_SANDBOX_DOCTOR_ITEM_NAME } from '@shared/constants/sandbox';
+import { OS_SANDBOX_DISABLED_DOCTOR_CODE, OS_SANDBOX_DOCTOR_ITEM_NAME } from '@shared/constants/sandbox';
 import { validateUserPermissionRule } from '@shared/permissionRuleSyntax';
 import { JevKeyConfig } from './JevKeyConfig';
 import { NotificationPermissionRow } from './NotificationPermissionRow';
@@ -309,7 +309,7 @@ export const GeneralSettings: React.FC = () => {
   const sandboxWarning = sandboxDoctor?.status === 'warn' || sandboxDoctor?.status === 'fail';
   const sandbox = generalText.sandbox;
   const sandboxCopy = !sandboxWarning ? sandbox.available
-    : sandboxDoctor.status === 'warn' && sandboxDoctor.message.includes('disabled')
+    : sandboxDoctor.status === 'warn' && sandboxDoctor.code === OS_SANDBOX_DISABLED_DOCTOR_CODE
       ? sandbox.disabled : sandbox.unavailable;
   const budgetText = t.settings.general.budget;
   const isAdmin = useAuthStore((state) => state.user?.isAdmin === true);
@@ -695,13 +695,13 @@ export const GeneralSettings: React.FC = () => {
             ))}
           </div>
 
-          <div className="overflow-x-auto">
-            <table className="w-full min-w-[820px] text-left text-xs">
+          <div className="@container overflow-x-auto">
+            <table className="w-full break-words text-left text-xs">
               <thead className="border-b border-zinc-700/60 bg-zinc-900/80 text-[11px] uppercase tracking-[0.08em] text-zinc-500">
                 <tr>
                   <th className="px-3 py-2 font-medium">{generalText.controlPlane.mainAgentMode}</th>
                   <th className="px-3 py-2 font-medium">{generalText.controlPlane.status}</th>
-                  <th className="px-3 py-2 font-medium">{generalText.controlPlane.permissionBehavior}</th>
+                  <th className="@max-[700px]:hidden px-3 py-2 font-medium">{generalText.controlPlane.permissionBehavior}</th>
                   <th className="px-3 py-2 font-medium">{generalText.controlPlane.risk}</th>
                   <th className="px-3 py-2 text-right font-medium">{generalText.controlPlane.action}</th>
                 </tr>
@@ -728,7 +728,7 @@ export const GeneralSettings: React.FC = () => {
                           </div>
                         </div>
                       </td>
-                      <td className="px-3 py-3 align-middle">
+                      <td className="px-3 py-3 align-middle whitespace-nowrap">
                         {row.selected ? (
                           <span className="inline-flex items-center gap-1 rounded border border-badge-info/30 bg-blue-500/10 px-2 py-1 text-badge-info">
                             <CheckCircle className="h-3 w-3" />
@@ -740,13 +740,13 @@ export const GeneralSettings: React.FC = () => {
                           </span>
                         )}
                       </td>
-                      <td className="px-3 py-3 align-middle text-zinc-300">{row.operationScope}</td>
-                      <td className="px-3 py-3 align-middle">
+                      <td className="@max-[700px]:hidden px-3 py-3 align-middle text-zinc-300">{row.operationScope}</td>
+                      <td className="px-3 py-3 align-middle whitespace-nowrap">
                         <span className={`inline-flex rounded border px-2 py-1 ${getRiskClass(row.riskLevel)}`}>
                           {row.riskLabel}
                         </span>
                       </td>
-                      <td className="px-3 py-3 align-middle">
+                      <td className="px-3 py-3 align-middle whitespace-nowrap">
                         <div className="flex justify-end">
                           <button
                             type="button"
@@ -793,13 +793,13 @@ export const GeneralSettings: React.FC = () => {
           </div>
         )}
         <div className="rounded-lg border border-zinc-700/70 bg-zinc-900/60">
-          <div className="overflow-x-auto">
-            <table className="w-full min-w-[760px] text-left text-xs">
+          <div className="@container overflow-x-auto">
+            <table className="w-full break-words text-left text-xs">
               <thead className="border-b border-zinc-700/60 bg-zinc-900/80 text-[11px] uppercase tracking-[0.08em] text-zinc-500">
                 <tr>
                   <th className="px-3 py-2 font-medium">{generalText.inheritanceSection.strategy}</th>
                   <th className="px-3 py-2 font-medium">{generalText.inheritanceSection.status}</th>
-                  <th className="px-3 py-2 font-medium">{generalText.inheritanceSection.exposure}</th>
+                  <th className="@max-[700px]:hidden px-3 py-2 font-medium">{generalText.inheritanceSection.exposure}</th>
                   <th className="px-3 py-2 text-right font-medium">{generalText.inheritanceSection.action}</th>
                 </tr>
               </thead>
@@ -838,7 +838,7 @@ export const GeneralSettings: React.FC = () => {
                           </div>
                         </div>
                       </td>
-                      <td className="px-3 py-3 align-top">
+                      <td className="px-3 py-3 align-top whitespace-nowrap">
                         <span className={`inline-flex rounded border px-2 py-1 ${
                           row.selected
                             ? 'border-zinc-500 bg-zinc-800 text-zinc-200'
@@ -848,8 +848,8 @@ export const GeneralSettings: React.FC = () => {
                           {row.selected ? generalText.currentPolicyAction : row.statusLabel}
                         </span>
                       </td>
-                      <td className="px-3 py-3 align-top text-zinc-300">{row.exposureLabel}</td>
-                      <td className="px-3 py-3 align-top">
+                      <td className="@max-[700px]:hidden px-3 py-3 align-top text-zinc-300">{row.exposureLabel}</td>
+                      <td className="px-3 py-3 align-top whitespace-nowrap">
                         <div className="flex justify-end">
                           <button
                             type="button"

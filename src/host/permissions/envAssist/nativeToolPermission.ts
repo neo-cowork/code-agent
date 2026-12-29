@@ -4,19 +4,37 @@ import type { EnvAssistNotice } from '../../../shared/contract/envAssist';
 import { getConfiguredApplicationRunRegistry } from '../../app/applicationRunRegistry';
 import { isQuotaWaitParkableRun } from '../../runtime/quotaWaitParkability';
 import { isAutomationDenialOverridden } from '../../services/infra/devFaultLoader';
-import { automationProbe, calendarAccess } from './probes/passiveProbes';
+import { isDataAccessPending, isDataAccessRefused } from '../../connectors/native/passiveAutomation';
+import { automationProbe, calendarAccess, remindersDataAccess } from './probes/passiveProbes';
 import { createShellPassiveBridge } from './probes/shellPassiveBridge';
-import type { PassiveBridge, ProbeResult } from './probes/types';
+import type { PassiveBridge, ProbeResult, RemindersDataBridge } from './probes/types';
 import { resolveShellBridgeClientFromEnv } from './shellBridge/client';
 
-type NativeTarget = 'calendar' | 'mail' | 'reminders';
+type AutomationTarget = 'mail' | 'reminders';
+type NativeTarget = 'calendar' | AutomationTarget;
 const toolTargets = new Map<string, NativeTarget>([
   ['calendar', 'calendar'], ['calendar_create_event', 'calendar'], ['calendar_update_event', 'calendar'], ['calendar_delete_event', 'calendar'],
-  ['mail', 'mail'], ['mail_draft', 'mail'], ['reminders_create', 'reminders'],
+  ['mail', 'mail'], ['mail_draft', 'mail'], ['mail_send', 'mail'],
+  ['reminders', 'reminders'], ['reminders_create', 'reminders'], ['reminders_update', 'reminders'], ['reminders_delete', 'reminders'],
 ]);
 
 export function nativeToolPermissionTarget(toolName: string): NativeTarget | undefined {
   return toolTargets.get(toolName);
+}
+
+export function isNativeAutomationTarget(target: string | undefined): target is AutomationTarget {
+  return target === 'mail' || target === 'reminders';
+}
+
+export function isNativeAutomationRead(tool: string): boolean {
+  return isNativeAutomationTarget(tool) && nativeToolPermissionTarget(tool) === tool;
+}
+
+export function isNativeAutomationFailure(target: AutomationTarget, code: unknown): code is 'not_authorized' | 'awaiting_permission' {
+  if (code !== 'not_authorized' && code !== 'awaiting_permission') return false;
+  // These answers are recorded only after Automation itself grants access.
+  return target !== 'reminders' || !(isDataAccessPending(AUTOMATION_BUNDLE_IDS.reminders)
+    || isDataAccessRefused(AUTOMATION_BUNDLE_IDS.reminders));
 }
 
 export function nativePermissionPane(notice: EnvAssistNotice): 'calendars' | 'automation' | undefined {
@@ -47,6 +65,22 @@ export function nativeToolPassiveBridge(): PassiveBridge | null {
 export function readNativeAutomation(bridge: PassiveBridge | null, target: keyof typeof AUTOMATION_BUNDLE_IDS): Promise<ProbeResult> {
   if (isAutomationDenialOverridden(target)) return Promise.resolve({ status: 'denied' });
   return automationProbe(bridge, AUTOMATION_BUNDLE_IDS[target])();
+}
+
+/**
+ * Only Automation can be requested from the card. A refusal of the reminders data is no grant. Data that is not decided
+ * yet neither way is asked for by using Reminders, and the run this card parked is what uses it: waiting for that
+ * answer first left the run parked after the user clicked Allow (2026-12-26 real run on a device never asked before).
+ */
+export async function readNativeAutomationReadiness(bridge: (PassiveBridge & Partial<RemindersDataBridge>) | null, target: AutomationTarget): Promise<ProbeResult> {
+  const outcome = await readNativeAutomation(bridge, target);
+  if (outcome.status !== 'granted' || target !== 'reminders') return outcome;
+  const readDataAccess = bridge?.EKAuthorizationStatusForReminders?.bind(bridge);
+  const data = await remindersDataAccess(readDataAccess ? { EKAuthorizationStatusForReminders: readDataAccess } : null);
+  if (data === 'refused' || (data === 'unavailable' && isDataAccessRefused(AUTOMATION_BUNDLE_IDS.reminders))) {
+    return { status: 'unavailable', reason: 'reminders_data_blocked' };
+  }
+  return outcome;
 }
 
 const refusals = new Map<string, Set<string>>();
@@ -104,10 +138,11 @@ export function isAttendedRefusal(toolName: string, metadata: Record<string, unk
 /** Observe TCC around the actual tool call, without launching the app or requesting access. */
 export async function observeNativeAutomation<T extends { ok: boolean; code?: string }>(
   toolName: string, runId: string | undefined, signal: AbortSignal, execute: () => Promise<T>,
+  parkable?: boolean,
 ): Promise<T> {
   const target = nativeToolPermissionTarget(toolName);
   if (!target || target === 'calendar' || signal.aborted || hasFreshNativeRefusal(runId, target)
-    || !isQuotaWaitParkableRun(getConfiguredApplicationRunRegistry(), runId)) return execute();
+    || !(parkable ?? isQuotaWaitParkableRun(getConfiguredApplicationRunRegistry(), runId))) return execute();
   const bridge = nativeToolPassiveBridge();
   if (!bridge) return execute();
   const read = async () => (await readNativeAutomation(bridge, target)).status;

@@ -269,11 +269,11 @@ export async function handleSubagentAbort(
 }
 
 /** 正常完成收尾：final cost / transcript close / orphan 回收 / SubagentStop / 角色写回。 */
-export function finalizeSubagentSuccess(
+export async function finalizeSubagentSuccess(
   deps: SubagentCompletionDeps,
   state: SubagentCompletionState,
   textToolCallGuard: SubagentTextToolCallGuard,
-): SubagentResult {
+): Promise<SubagentResult> {
   textToolCallGuard.assertResolved();
   const {
     config, context, prompt, sessionId, executionAgentId,
@@ -350,8 +350,10 @@ export function finalizeSubagentSuccess(
         status: 'completed', detail: '', sentActions: context.completionFacts?.sentActions,
       }).detail, leftoverReport };
 
+  const images = await turnObservability.getImages(turnObservability.getFilesChanged(), Boolean(context.worktreePath));
   terminal.status = 'completed';
   return {
+    ...(images.length ? { images } : {}),
     success: true,
     output: appendSubagentLeftoverShellReport(
       finalOutput || 'Subagent completed without output',
