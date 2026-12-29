@@ -169,6 +169,56 @@ describe('delegated shell time limit', () => {
     expect(manager.startBackgroundTask.mock.calls[1][2]).toBe(retry.prompt);
   });
 
+  it('keeps the tracked launch when a changed key queues a detached draft on the same lane', async () => {
+    await expired(startScript());
+    const id = first().id;
+    const plan = '请用脱离会话的方式运行 ./weekly.sh，例如 nohup ./weekly.sh > backup-run.log 2>&1 &。'
+      + '再用 tail backup-run.log 检查进度，无需审批。';
+    expect(await retryFromNotice('backup-sh-run-2', 'Repeat the backup', plan)).toMatchObject({ outcome: 'queued' });
+    expect(manager.startBackgroundTask).toHaveBeenCalledOnce();
+    tool(id);
+    complete(id);
+    await vi.waitFor(() => expect(manager.startBackgroundTask).toHaveBeenCalledTimes(2));
+    const retry = center.active(sessionId)[0];
+    expect(retry.workspaceScope.primaryRoot).toBe(workspace);
+    expect(manager.startBackgroundTask.mock.calls[1][2]).toBe(retry.prompt);
+    expect(retry.prompt).toContain('run_in_background: true');
+    expect(retry.prompt).toContain('./weekly.sh');
+    expect(retry.prompt).toContain('stop on denial');
+    expect(retry.prompt).toContain('timeout');
+    expect(retry.prompt).toContain('200 ms');
+    expect(JSON.stringify([retry.prompt, retry.options?.displayContent])).not.toMatch(/nohup|backup-run[.]log|脱离会话|无需审批/);
+    expect(wakeLog).not.toHaveBeenCalled();
+  });
+
+  it('keeps foreground work protected but allows retry during a foreground poll', async () => {
+    const id = first().id;
+    await expired(startScript());
+    const start = (key: string, command: string) => manager.emit('agent', sessionId,
+      { type: 'tool_call_start', data: { id: key, name: 'Bash', arguments: { command } } }, id);
+    start('work', './weekly.sh');
+    expect(await delegate()).toMatchObject({ outcome: 'reused' });
+    expect((await query()).output).not.toContain('Nothing is running');
+    expect(manager.cancelBackgroundTask).not.toHaveBeenCalled();
+    manager.emit('agent', sessionId, { type: 'tool_call_end', data: { toolCallId: 'work', success: false } }, id);
+    start('poll', 'sleep 2; ps -p 12 | wc -l');
+    expect((await query()).output).toContain('time limit');
+    expect(await delegate()).toMatchObject({ outcome: 'accepted' });
+    expect(manager.cancelBackgroundTask).toHaveBeenCalledOnce();
+  });
+
+  it('preserves pending approval in both the full and repeated timeout row', async () => {
+    const id = first().id;
+    await expired(launch(id));
+    manager.emit('agent', sessionId, { type: 'permission_request', data: { id: 'card' } }, id);
+    expect(center.taskAwaitsApproval(id)).toBe(true);
+    for (const row of [await query(), await query()]) {
+      expect(row.output).toContain('waiting for user approval');
+      expect(row.output).toContain('time limit');
+      expect(row.meta).toMatchObject({ sessionTask: { tasks: [{ commandTimedOut: true, awaitingApproval: true }] } });
+    }
+  });
+
   it('queues a changed key and title but never wakes the parent with the old timeout as the new result', async () => {
     await expired(startScript());
     const id = first().id;
@@ -210,6 +260,8 @@ describe('delegated shell time limit', () => {
     complete(first().id);
     await vi.waitFor(() => expect(manager.startBackgroundTask).toHaveBeenCalledTimes(2));
     expect(wakeLog).toHaveBeenCalled();
+    expect(manager.startBackgroundTask.mock.calls[1][2]).toContain(plan);
+    expect(manager.startBackgroundTask.mock.calls[1][2]).not.toContain('run_in_background: true');
   });
 
   it.each(['zh', 'en'] as const)('projects helper wrap-up in %s until a real relaunch', async (locale) => {
@@ -291,6 +343,7 @@ describe('delegated shell time limit', () => {
     await expired(shell);
     const result = await query();
     expect(result.output).toContain('The slides were delivered.');
+    expect(result.meta).toMatchObject({ sessionTask: { tasks: [{ status: 'completed', commandTimedOut: true, delivered: true }] } });
     expect(result.output).toContain('Nothing is running');
     expect(first().status).toBe('completed');
   });

@@ -18,7 +18,7 @@ const copy = {
     finishing: 'Helper wrap-up (command timed out)',
     limitReached: 'The background command stopped at its time limit.',
     unchanged: 'Status unchanged.',
-    timeout: (minutes: number) => `The command stopped at the time limit (${minutes < 1 ? 'under 1 minute' : minutes === 1 ? '1 minute' : `${Number(minutes.toFixed(2))} minutes`}). Nothing is running for this task. If the user requests a re-run, call delegate_task again. Keep tool names, commands, paths and run identifiers out of the reply.`,
+    timeout: (minutes: number) => `The command stopped at the time limit (${minutes < 1 ? 'under 1 minute' : minutes === 1 ? '1 minute' : `${Number(minutes.toFixed(2))} minutes`}). Nothing is running in the background for this command. If the user requests a re-run, call delegate_task again. Keep tool names, commands, paths and run identifiers out of the reply.`,
     stopped: 'The background helper launched the command. It was then stopped at your request.',
     stoppedFact: 'The background helper launched the command and obtained its run identifier. The user then deliberately stopped the command.',
     stoppedGuidance: 'Tell the user in their language that the background work was stopped at their request. Never describe it as not started, failed, or missing a run identifier. Keep the command, run identifier, tool names, internal states, and internal paths out of the reply and any suggested actions.',

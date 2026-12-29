@@ -333,10 +333,7 @@ export class SessionCommandCenter {
   list(sessionId: string): SessionCommandTask[] {
     return [...this.tasks(sessionId).values()]
       .sort((left, right) => left.createdAt - right.createdAt)
-      .map((task) => {
-        const commandLimitMs = this.shellHold.commands.stoppedByLimit(task.id);
-        return commandLimitMs ? { ...task, commandLimitMs } : { ...task };
-      });
+      .map((task) => this.shellHold.commands.snapshot(task, this.toolNamesByCallId, this.shellCommandsByCallId));
   }
 
   heldShellStatusForModel(taskId: string): string | undefined {

@@ -157,6 +157,7 @@ function sessionTaskMeta(
   outcome: 'accepted' | 'queued' | 'reused' | 'status',
   tasks: SessionCommandTask[],
   includeTaskIds = false,
+  awaitingApproval?: ReadonlySet<string>,
 ): Record<string, unknown> {
   return {
     sessionTask: {
@@ -164,6 +165,10 @@ function sessionTaskMeta(
       tasks: tasks.map((task) => {
         if (task.commandLimitMs) {
           return { shortName: task.shortName, status: task.status, commandTimedOut: true,
+            ...(awaitingApproval?.has(task.id) ? { awaitingApproval: true } : {}),
+            ...(task.outcome?.status === 'partial' ? { partial: true } : {}),
+            ...(task.status === 'completed' && (task.outcome?.status === 'done' || task.deliverableArtifacts?.length) ? { delivered: true } : {}),
+            ...(task.desktopVerification ? { desktopVerification: task.desktopVerification } : {}),
             ...(includeTaskIds ? { taskId: task.id } : {}) };
         }
         const detail = stripInlineFileActionsForPlainText(task.resultDisplayText ?? task.resultText ?? task.detail ?? task.summary);
@@ -345,7 +350,7 @@ export async function executeDelegateTask(
   onProgress?.({ stage: 'starting', detail: shortName });
   const spawnInput: SpawnSessionTaskInput = {
     sessionId: session,
-    timeoutRerun: !pptSample && !ctx.spawnParentRunId && !ctx.spawnDepth && !options.pendingDraftPath
+    timeoutRerun: args.read_only !== true && !pptSample && !ctx.spawnParentRunId && !ctx.spawnDepth && !options.pendingDraftPath
       && (originalRequest === getHeldBackgroundShellCopy('zh').rerunRequest || originalRequest === getHeldBackgroundShellCopy('en').rerunRequest),
     title,
     shortName,
@@ -597,12 +602,13 @@ export async function executeTaskStatus(
     const resultText = task.resultText ?? task.summary;
     const activeIndex = activeIds.indexOf(task.id);
     const label = activeIndex >= 0 ? `${activeIndex + 1}.` : '-';
-    const timeout = commandTimeoutRow(task);
+    const timeout = commandTimeoutRow(task, undefined, awaitingApproval.has(task.id));
     if (timeout) {
-      // A completed deliverable can outlive a temporary command used to check it.
-      const completed = task.status === 'completed' && (task.outcome?.status === 'done' || task.deliverableArtifacts?.length);
-      const outcome = completed ? `${sessionTaskStatusLabel(task.status)} ${resultText ?? ''}\n` : '';
-      return `${label} ${task.shortName} — ${outcome}${timeout}`;
+      // Keep terminal results in the model response. Never copy raw command output into the card.
+      const terminal = task.status === 'failed' || task.status === 'cancelled'
+        || (task.status === 'completed' && (task.outcome || task.deliverableArtifacts?.length));
+      const outcome = terminal && resultText ? `\n${resultText}` : '';
+      return `${label} ${task.shortName} — ${timeout}${outcome}`;
     }
     return `${label} ${task.shortName}：${sessionTaskStatusLabel(awaitingApproval.has(task.id) ? 'awaiting_approval' : task.status)}${resultText ? `：${resultText}` : ''}`;
   });
@@ -611,7 +617,7 @@ export async function executeTaskStatus(
     ok: true,
     output: [...taskRows, ...formatBackgroundSubagentRows(backgroundSubagents, snapshot.generatedAt, tasks.some((task) => task.status === 'running'), awaitingApproval)].join('\n'),
     meta: {
-      ...sessionTaskMeta('status', tasks),
+      ...sessionTaskMeta('status', tasks, false, awaitingApproval),
       ...(roots.length ? { sessionTaskWorkspaceRoots: [...new Set(roots)] } : {}),
     },
   };

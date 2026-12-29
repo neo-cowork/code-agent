@@ -64,9 +64,11 @@ function signatureOf(tasks: SessionCommandTask[], subagents: AgentTreeNode[], aw
   });
 }
 
-export function commandTimeoutRow(task: SessionCommandTask, locale = resolveSessionTaskResultLocale()): string | undefined {
+export function commandTimeoutRow(task: SessionCommandTask, locale = resolveSessionTaskResultLocale(), awaiting = false): string | undefined {
   if (!task.commandLimitMs) return;
-  return getHeldBackgroundShellCopy(locale).timeout(task.commandLimitMs / 60_000);
+  const timeout = getHeldBackgroundShellCopy(locale).timeout(task.commandLimitMs / 60_000);
+  const state = awaiting ? 'awaiting_approval' : isTerminalStatus(task.status) ? task.status : undefined;
+  return state ? sessionTaskStatusLabel(state, locale) + ' · ' + timeout : timeout;
 }
 
 /** 同一用户请求、签名未变且仍有活跃项时才允许用短提示替代全量回答。 */
@@ -108,7 +110,7 @@ export function taskStatusUnchangedHint(
   const taskRows = tasks.map((task) => {
     const activeIndex = activeIds.indexOf(task.id);
     const label = activeIndex >= 0 ? `${activeIndex + 1}.` : '-';
-    const timeout = commandTimeoutRow(task);
+    const timeout = commandTimeoutRow(task, undefined, awaitingApproval.has(task.id));
     if (timeout) return `${label} ${task.shortName} — ${timeout}`;
     return `${label} ${task.shortName}：${sessionTaskStatusLabel(awaitingApproval.has(task.id) ? 'awaiting_approval' : task.status)}`;
   });

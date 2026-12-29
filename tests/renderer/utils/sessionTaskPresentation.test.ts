@@ -145,3 +145,21 @@ it('matches both ordinary rerun prompts and formats recorded limits without long
   expect(english.timeout(100 / 60)).toContain('(1.67 minutes)');
   expect(chinese.timeout(100 / 60)).toContain('1.67 分钟');
 });
+
+it('keeps approval, partial work and delivered outcomes separate from a timed-out command', () => {
+  for (const t of [zh, en]) {
+    const copy = t.sessionTaskPresentation;
+    for (const [task, expected] of [
+      [{ status: 'running', awaitingApproval: true }, copy.awaitingApproval],
+      [{ status: 'failed', partial: true }, copy.partial],
+      [{ status: 'failed' }, copy.status.failed],
+      [{ status: 'completed', delivered: true }, copy.status.completed],
+    ] as const) {
+      const tasks = [{ ...task, shortName: 'Backup', commandTimedOut: true, detail: 'Running ./weekly.sh' }];
+      const text = formatSessionTaskOutput({ sessionTask: { outcome: 'status', tasks } }, '', t);
+      expect(text).toContain(expected);
+      expect(text).toContain(copy.commandTimedOut);
+      expect(text).not.toMatch(/Running|weekly[.]sh/);
+    }
+  }
+});

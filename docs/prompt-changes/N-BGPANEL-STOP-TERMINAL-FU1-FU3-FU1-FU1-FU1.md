@@ -24,3 +24,14 @@ lane it can start immediately under normal limits. While that retry is queued
 or running, the earlier report identifies the previous attempt and does not
 start a foreground reply about the new one. A completed task's
 reported deliverable can coexist with the stop of a supporting command.
+
+For a matched retry of a simple relative executable, rebuild the helper plan
+from the recorded command and the ordinary re-run request. Use Bash with
+run_in_background enabled and the existing runtime limit. A generated draft
+proposing a detached process or its own approval cannot override that method.
+The existing workspace, tool scope and approval policy still apply.
+
+Status checks distinguish a helper doing foreground work from one polling
+for progress. The full response retains terminal results. Both full and
+repeated answers identify an outstanding approval alongside the command
+timeout. Cards use structured outcome flags to keep command details private.

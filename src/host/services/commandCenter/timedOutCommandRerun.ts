@@ -1,5 +1,5 @@
-import { basename } from 'node:path';
-import { delegatedPlanText } from './delegationGuidance';
+import { BASH } from '../../../shared/constants';
+import { buildDelegatedTaskPrompt, delegatedPlanText } from './delegationGuidance';
 import { getHeldBackgroundShellCopy } from '../../../shared/i18n/heldBackgroundShell';
 import type { TaskManager } from '../../task/TaskManager';
 import { getBackgroundTask, onBackgroundTaskLifecycleEvent } from '../../tools/modules/shell/backgroundTaskSources';
@@ -11,6 +11,13 @@ interface Launch {
   running: boolean;
   script?: { command: string; cwd: string };
   limitMs?: number;
+}
+
+function isProgressPoll(command: string): boolean {
+  // Recognize only simple observations. Substitutions, file writes and unknown
+  // stages may have side effects and must not be interrupted to admit a retry.
+  return command.replace(/(?:\d?>\s*\/dev\/null\b|2>&1)/g, '').split(/&&|[;|\n]/).every((part) =>
+    !part.trim() || /^(?:sleep|ps|pgrep|ls|stat|wc|tail|head|cat|grep|date|test|echo)(?:\s+[^&><`$()]*)?$/.test(part.trim()));
 }
 
 /** Retain launch facts as long as the delegation, independently of the hold and shell history. */
@@ -62,6 +69,21 @@ export class DelegatedCommands {
     return latest?.limitMs;
   }
 
+  // The launch history is independent of foreground activity. Protect actual work
+  // in flight without turning a progress poll into a second live backup.
+  snapshot(task: SessionCommandTask, tools: ReadonlyMap<string, string>, commands: ReadonlyMap<string, string>): SessionCommandTask {
+    const commandLimitMs = this.stoppedByLimit(task.id);
+    if (!commandLimitMs) return { ...task };
+    if (task.status === 'running') {
+      for (const [id, tool] of tools) {
+        if (!id.startsWith(task.id + ':') || /^(?:Process|Read|Glob|Grep|ListDirectory)$/i.test(tool)) continue;
+        const command = commands.get(id);
+        if (!command || !isProgressPoll(command)) return { ...task };
+      }
+    }
+    return { ...task, commandLimitMs };
+  }
+
   // Only the helper is still active. Change the two display names, never the slot or its identity.
   display(task: SessionCommandTask): SessionCommandTask {
     if (task.status !== 'running' || !this.stoppedByLimit(task.id)) return task;
@@ -89,17 +111,17 @@ export class DelegatedCommands {
       ?? (candidates.length === 1 ? candidates[0] : undefined);
     if (!match) return;
     const { old: prior, script } = match;
-    // A copied absolute workspace prefix can lose a path component. Keep the original
-    // constraints, replacing only references to this workspace leaf and this script in it.
-    const fixed = plan.replace(/\/(?:[\w.+-]+\/)*[\w.+-]+/gu, (path, at: number) => {
-      if (at && /[\w.:/-]/.test(plan[at - 1])) return path;
-      if (path.endsWith('/' + basename(root) + script.command.slice(1))) return script.command;
-      return basename(path) === basename(root) ? '.' : path;
-    });
-    const scoped = `${fixed}\nUse only ${script.command} relative to the current workspace. Do not change directories or use an absolute command. Respect all approvals and stop on denial.`;
-    const at = task.prompt.lastIndexOf(plan);
-    task.prompt = task.prompt.slice(0, at) + scoped + task.prompt.slice(at + plan.length);
-    if (task.options) task.options = { ...task.options, displayContent: fixed };
+    // A new draft can suggest a detached launcher to bypass the limit. The original
+    // managed command defines this retry, not the draft or a pasted workspace path.
+    const request = task.options?.browserShellDetourUserPrompt || getHeldBackgroundShellCopy(resolveSessionTaskResultLocale()).rerunRequest;
+    const runtime = prior.commandLimitMs && prior.commandLimitMs < BASH.BACKGROUND_MAX_RUNTIME
+      ? `Set timeout to ${prior.commandLimitMs} ms.` : 'Omit timeout.';
+    const tracked = `Use Bash once with command "${script.command}" in the current workspace and run_in_background: true. `
+      + `${runtime} Use the tracked task to check the result. `
+      + 'Do not edit it. Do not change directories or modify the script or source files. '
+      + 'Respect all approvals and stop on denial. Report the observed result when it finishes.';
+    task.prompt = buildDelegatedTaskPrompt(tracked, request);
+    if (task.options) task.options = { ...task.options, displayContent: request };
     if (prior.status === 'running') this.retries.set(prior.id, task);
   }
 
