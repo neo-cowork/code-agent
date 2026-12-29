@@ -368,12 +368,18 @@ describe('a role uses a private number from its material', () => {
   });
 
   // Without ripgrep the system grep runs. It names a binary file in a sentence, and the ID in that name is no line number.
-  it('leaves the files of a material out of a search with the system grep', async () => {
+  // The sentence differs between systems, so the test brings its own grep.
+  it.each(['Binary file %s matches', 'grep: %s: binary file matches'])('leaves the files of a material out of a search with a system grep that says "%s"', async (sentence) => {
     const attachment = path.join(dataDir, 'roles', OWNER, 'materials', 'da66f845-2664-43e0-b8f2-b525e1fd38ca', 'file.pdf');
     const ordinary = path.join(repo, 'plan-2024-12-berths.pdf');
     const bytes = Buffer.concat([Buffer.from('413 cartons'), Buffer.from([0, 1, 2, 10])]);
     await fs.mkdir(path.dirname(attachment), { recursive: true });
     for (const file of [attachment, ordinary]) await fs.writeFile(file, bytes);
+    const programs = path.join(repo, 'programs');
+    await fs.mkdir(programs);
+    await fs.writeFile(path.join(programs, 'grep'), `#!/bin/sh\nprintf '${sentence}\\n' '${attachment}' '${ordinary}'\n`, { mode: 0o755 });
+    const search = process.env.PATH;
+    vi.stubEnv('PATH', [programs, search].join(path.delimiter));
     __setRgBinaryPathForTest(null);
     try {
       const found = await call(OTHER, 'Grep', { pattern: 'cartons', path: repo });
@@ -381,8 +387,10 @@ describe('a role uses a private number from its material', () => {
       expect(JSON.stringify(found)).not.toMatch(/2664|file\.pdf/);
     } finally {
       __setRgBinaryPathForTest(undefined);
+      vi.stubEnv('PATH', search);
       await fs.rm(path.dirname(attachment), { recursive: true });
       await fs.rm(ordinary);
+      await fs.rm(programs, { recursive: true });
     }
   });
 

@@ -244,9 +244,10 @@ describe('commands an expert leaves running', () => {
     await deleteAll(OWNER);
     await search('after deletion');
     await deleteAll(OTHER);
-    // A search from the folder above stays allowed then. Where commands run in the sandbox, it does not see the log.
+    // The sandbox keeps the log out of a search from the folder above. Without one, that search does not start.
     const above = await ask(OTHERS[0]![1], 'Bash', { command: `grep -rl 'does not list dock' .app-data` });
-    expect(above.text).toContain(`${plain.id}.log`);
-    if (above.all.includes('"sandboxed":true')) expect(above.text).not.toContain(own.id);
+    const sandboxed = above.all.includes('"sandboxed":true');
+    expect(above.text).toContain(sandboxed ? `${plain.id}.log` : 'This location is unavailable.');
+    expect(above.text).not.toContain(own.id);
   });
 });
