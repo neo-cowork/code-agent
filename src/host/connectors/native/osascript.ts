@@ -8,7 +8,7 @@ import { createLogger } from '../../services/infra/logger';
 import { APPLE_EVENTS_PERMISSION_PROMPT_TIMEOUT_MS, APPLE_EVENTS_PERMISSION_RETRY_WINDOW_MS, AUTOMATION_BUNDLE_IDS } from '../../../shared/constants/envAssist';
 import { devAutomationWaitCommand } from '../../services/infra/devFaultLoader';
 import { AwaitingAutomationPermission, isAppleEventsDenied } from './appleScriptFailure';
-import { didNotStartJustNow, isAnswerPending, noteDidNotStart, noteScriptReturned, readAutomationAnswer } from './passiveAutomation';
+import { didNotStartJustNow, isAnswerPending, isDataAccessPending, noteDidNotStart, noteScriptReturned, readAutomationAnswer } from './passiveAutomation';
 import { currentWaitStop } from './waitStop';
 
 const logger = createLogger('AppleScriptDate', { lane: 'mcp' });
@@ -48,12 +48,17 @@ function endWaitOnStop(child: ChildProcess | undefined, stop: AbortSignal): () =
   return () => { stop.removeEventListener('abort', end); };
 }
 
-const unansweredUntil = new Map<string, number>();
+type PendingQuestion = 'automation' | 'data';
+const unanswered = new Map<string, { until: number; question: PendingQuestion }>();
 const pendingScripts = new Map<string, Set<object>>();
+
+function currentPendingQuestion(target: string): PendingQuestion {
+  return isDataAccessPending(target) ? 'data' : 'automation';
+}
 
 /** A queued write never launched; report what is blocking the queue only if the dialog is still unanswered. */
 export async function isAutomationPromptBlockingQueue(target: string): Promise<boolean> {
-  return Boolean(pendingScripts.get(target)?.size || (unansweredUntil.get(target) ?? 0) > Date.now())
+  return Boolean(pendingScripts.get(target)?.size || (unanswered.get(target)?.until ?? 0) > Date.now())
     && isAnswerPending(await readAutomationAnswer(target));
 }
 
@@ -74,15 +79,18 @@ export async function runAppleScript(
 ): Promise<string> {
   const target = options?.permissionTarget;
   const waitStop = currentWaitStop();
-  const justUnanswered = target !== undefined && (unansweredUntil.get(target) ?? 0) > Date.now();
+  const lastUnanswered = target !== undefined ? unanswered.get(target) : undefined;
+  const justUnanswered = lastUnanswered !== undefined && lastUnanswered.until > Date.now() ? lastUnanswered : undefined;
   const status = target ? await readAutomationAnswer(target) : undefined;
   // The stop may arrive during the preflight above. Do not start a script for it.
   options?.signal?.throwIfAborted();
   waitStop?.throwIfAborted();
-  if (justUnanswered && isAnswerPending(status)) {
+  if (justUnanswered && target && isAnswerPending(status) && justUnanswered.question === currentPendingQuestion(target)) {
     throw new AwaitingAutomationPermission();
   }
-  if (target && (status === 'granted' || status === 'denied')) unansweredUntil.delete(target);
+  if (target && (status === 'granted' || status === 'denied' || (justUnanswered && isAnswerPending(status)))) {
+    unanswered.delete(target);
+  }
   // -600 means the target is not running, so the answer is unknown until the script launches it.
   const pendingTarget = isAnswerPending(status) || status === 'not_running' ? target : undefined;
   const guarded = pendingTarget !== undefined && !options?.language;
@@ -128,7 +136,12 @@ export async function runAppleScript(
     if (target && timedOut && appAnswered) noteScriptReturned(target);
     const awaiting = guarded && timedOut && !appAnswered && !isAppleEventsDenied(stderr)
       && isAnswerPending(await readAutomationAnswer(pendingTarget));
-    if (awaiting && pendingTarget) unansweredUntil.set(pendingTarget, Date.now() + APPLE_EVENTS_PERMISSION_RETRY_WINDOW_MS);
+    if (awaiting && pendingTarget) {
+      unanswered.set(pendingTarget, {
+        until: Date.now() + APPLE_EVENTS_PERMISSION_RETRY_WINDOW_MS,
+        question: currentPendingQuestion(pendingTarget),
+      });
+    }
     else if (guarded && timedOut && !appAnswered) noteDidNotStart(pendingTarget);
     logger.warn('AppleScript execution failed', {
       permissionTarget: target,
