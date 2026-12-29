@@ -124,6 +124,8 @@ describe('expanded thinking about suggesting a new role', () => {
   it.each([
     ['zh', BLOCK], ['en', BLOCK], ['zh', BLOCK.replace(/^```\w+\n|\n```$/g, '')],
     ['en', JSON.stringify([{ ...ROLE, reason: '每周一都有新的一批' }])],
+    // A real run wrapped its draft in the tag of the prompt section.
+    ['zh', `<new_role_suggestion>\n${BLOCK}\n</new_role_suggestion>`],
   ] as const)('%s: shows a drafted block as its three fields', (language, block) => {
     const html = renderThinking(language, `Draft it first.\n${block}\nNow write the reply.`);
     expect(html).not.toMatch(INTERNAL);

@@ -16,8 +16,11 @@ export function stripValidationReceipts(text: string): string {
 // A block that is still streaming in stays hidden until it can be read.
 const SUGGESTION_BLOCK = /\x60{3}wake_proposals\s*(?=\[)[\s\S]*?(?:\x60{3}|$)|\x60{3}wake\w*\s*$|\[\s*\{\s*"kind"\s*:\s*"create_role"[\s\S]*?\}\s*\]/gi;
 
+// The tag of the prompt section, when a draft is wrapped in it. Inside a sentence it is named in plain words instead.
+const SUGGESTION_TAG = /<\/new_role_suggestion>|^[ \t]*<new_role_suggestion>[ \t]*$/gm;
+
 export function showDraftedSuggestions(text: string): string {
-  return text.replace(SUGGESTION_BLOCK, (block) => {
+  return text.replace(SUGGESTION_TAG, '').replace(SUGGESTION_BLOCK, (block) => {
     try {
       const items = JSON.parse(block.replace(/^\x60{3}\w*\s*|\x60{3}$/g, '')) as Array<{ title?: unknown; draft?: Record<string, unknown> }>;
       return items.flatMap(({ title, draft }) => (
