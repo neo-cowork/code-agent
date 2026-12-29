@@ -448,6 +448,11 @@ if (process.platform === 'darwin') {
   it('requires a matching retry and never uses the previous sheet for an unresolved grid', () => {
     const switched = [...committedE2, unresolved];
     expect(replay([...switched, gridDetail, panel, savedCopy, stop]).reply).toMatchObject(incomplete);
+    const unverified = { ...gridSummary, node: { ...gridSummary.node, AXDescription: 'Workbook area, Arbitrary, Sheet 2 of 2' } };
+    expect(replay([...committedE2, unverified, panel, savedCopy, stop]).reply).toMatchObject(incomplete);
+    const noGridId = { ...unresolved, node: { ...unresolved.node, failure: 'AXIdentifier' } };
+    const noCopyRole = { ...savedCopy, node: { failure: 'AXRole' } };
+    expect(replay([...committedE2, noGridId, panel, noCopyRole, stop]).reply).toMatchObject(incomplete);
     expect(replay([...switched, moveE2, editE2, gridDetail, moveE3, stop]).reply)
       .toMatchObject({ gaps: expect.arrayContaining(incomplete.gaps), steps: [expectedThree[0]] });
     expect(replay([...switched, panel, savedCopy, { op: 'discard', recordingId: 'fixture' }]).reply)

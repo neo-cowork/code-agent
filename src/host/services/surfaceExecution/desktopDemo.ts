@@ -9,7 +9,7 @@ import { createLogger } from '../infra/logger';
 const logger = createLogger('DesktopDemo');
 const name = z.string().regex(/^[^/\\\0]+\.xlsx$/i);
 const sheet = z.string().min(1).max(31).regex(/^[^/\\\0]+$/);
-const gapReason = z.enum(['unknown-address', 'value-in-doubt', 'late-commit', 'unfinished-entry']);
+const gapReason = z.enum(['unknown-sheet', 'unknown-address', 'value-in-doubt', 'late-commit', 'unfinished-entry']);
 const snapshot = z.object({
   recordingId: z.string().uuid(),
   state: z.enum(['recording', 'paused', 'stopped']),

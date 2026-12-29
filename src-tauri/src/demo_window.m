@@ -167,6 +167,7 @@ static void answer(NSDictionary *args, NSDictionary *result) {
     id _app, _window, _activation, _box;
     AXObserverRef _observer;
     NSString *_recording, *_file, *_state, *_reason, *_sheet, *_address, *_tab;
+    NSString *_unresolvedLayout, *_switchEvent;
     NSDictionary *_edit;
     NSMutableArray *_steps, *_gaps;
     NSTimeInterval _deadline, _lastRead, _silence, _saveUntil, _returnUntil;
@@ -301,7 +302,16 @@ static void answer(NSDictionary *args, NSDictionary *result) {
     }
 }
 
+// A layout can establish that we left the last sheet without identifying
+// the destination. Only a matching, verified button can resolve that switch.
+- (void)dropUnresolvedSwitch {
+    if (!_unresolvedLayout) return;
+    [self noteGap:@"unknown-sheet" event:_switchEvent role:@"AXLayoutArea"];
+    _unresolvedLayout = _switchEvent = nil;
+}
+
 - (void)resetInputKeepingSheet:(BOOL)keepSheet {
+    [self dropUnresolvedSwitch];
     _edit = nil;
     _doubt = NO;
     _box = nil;
@@ -564,7 +574,7 @@ static BOOL mayBeEditor(id node) {
     if (panel || !relevant) return;
 
     readFailed = NO;
-    NSString *identifier = text(node, @"AXIdentifier");
+    NSString *identifier = [role isEqual:@"AXLayoutArea"] ? nil : text(node, @"AXIdentifier");
     if (readFailed) {
         if ([role isEqual:@"AXTextArea"]) { _edit = nil; _doubt = YES; _returnUntil = 0; }
         else if ([self isNameBox:node event:event] && (_edit || _doubt)) { _edit = nil; _doubt = YES; }
@@ -588,6 +598,15 @@ static BOOL mayBeEditor(id node) {
             ? selection(_window, layout) : nil;
         NSString *sheet = tabMatches(_tab, layout) ? _tab :
             tabMatches(_sheet, layout) ? _sheet : current.firstObject;
+        if (_unresolvedLayout && ![_unresolvedLayout isEqual:layout] && !tabMatches(sheet, _unresolvedLayout)) {
+            [self dropUnresolvedSwitch];
+        }
+        if (sheet) {
+            _unresolvedLayout = _switchEvent = nil;
+        } else if (_sheet && layout.length) {
+            _unresolvedLayout = layout;
+            _switchEvent = event;
+        }
         if (sheet && _sheet && ![sheet isEqual:_sheet]) {
             [_steps addObject:@{@"kind":@"sheet", @"sheet":sheet}];
             [self display];
@@ -655,7 +674,7 @@ static BOOL mayBeEditor(id node) {
         readFailed = NO;
         BOOL boxUnsafe = !_box || secure(_box) || readFailed;
         NSString *boxVal = boxUnsafe ? @"" : text(_box, @"AXValue");
-        if (!_sheet.length || !_address || boxUnsafe || readFailed || ![_address isEqual:boxVal]) {
+        if (_unresolvedLayout || !_sheet.length || !_address || boxUnsafe || readFailed || ![_address isEqual:boxVal]) {
             [self noteGap:@"unknown-address" event:event role:role];
             _edit = nil;
             _doubt = NO;
