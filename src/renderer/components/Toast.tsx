@@ -12,6 +12,7 @@ import { Z_LAYERS } from '../styles/zLayers';
 import {
   DENIED_NOTICE_KEY,
   hasToastBottomObstruction,
+  reportDeniedNoticeExposure,
   setToastReserve,
   subscribeToastBottomObstruction,
 } from './toastReserve';
@@ -36,32 +37,79 @@ const COLOR_MAP: Record<ToastType, string> = {
 let host: HTMLDivElement | undefined;
 let owners = 0;
 
+function isInteractiveVisible(node: Element): boolean {
+  if (typeof window === 'undefined' || typeof window.getComputedStyle !== 'function') return true;
+  const style = window.getComputedStyle(node);
+  if (style.display === 'none' || style.visibility === 'hidden' || style.pointerEvents === 'none') {
+    return false;
+  }
+  const opacity = Number.parseFloat(style.opacity);
+  return !Number.isFinite(opacity) || opacity > 0;
+}
+
+function measureDeniedExposure(stack: HTMLElement): void {
+  const card = stack.querySelector<HTMLElement>(`[data-toast-key="${DENIED_NOTICE_KEY}"]`);
+  if (!card) {
+    reportDeniedNoticeExposure(null);
+    return;
+  }
+  const cardRect = card.getBoundingClientRect();
+  const stackRect = stack.getBoundingClientRect();
+  // Headless jsdom without mocked layout yields zero boxes; do not treat that as clipped.
+  if (cardRect.height <= 0 && stackRect.height <= 0) {
+    reportDeniedNoticeExposure(null);
+    return;
+  }
+  const visibleTop = Math.max(cardRect.top, stackRect.top, 0);
+  const visibleBottom = Math.min(cardRect.bottom, stackRect.bottom, innerHeight);
+  const visibleLeft = Math.max(cardRect.left, stackRect.left, 0);
+  const visibleRight = Math.min(cardRect.right, stackRect.right, innerWidth);
+  const exposed =
+    visibleBottom - visibleTop >= Math.min(cardRect.height, 24)
+    && visibleRight - visibleLeft >= Math.min(cardRect.width, 48);
+  reportDeniedNoticeExposure(exposed);
+}
+
 function positionStack(stack: HTMLElement) {
   const gap = 8;
   const width = stack.offsetWidth;
   let top = 56;
   let right = 16;
-  const controls = Array.from(document.querySelectorAll(
-    'button, [role="button"], input, textarea, [contenteditable="true"], [data-testid="decision-slot"]',
-  )).filter(node => !stack.contains(node)).map(node => node.getBoundingClientRect())
-    .filter(box => box.width && box.height && box.bottom > 0 && box.left < innerWidth
+  const dialogs = Array.from(document.querySelectorAll('[role="dialog"], [aria-modal="true"]'))
+    .filter((node) => !stack.contains(node) && isInteractiveVisible(node));
+  const scopeRoot: ParentNode = dialogs.length > 0 ? dialogs[dialogs.length - 1] : document;
+  const controls = Array.from(scopeRoot.querySelectorAll(
+    'button, [role="button"], input, textarea, [contenteditable="true"]',
+  )).filter((node) => !stack.contains(node) && isInteractiveVisible(node))
+    .map((node) => node.getBoundingClientRect())
+    .filter((box) => box.width && box.height && box.bottom > 0 && box.left < innerWidth
       && box.right > innerWidth - width - right && box.top < innerHeight / 2)
     .sort((a, b) => a.top - b.top);
-  // Clear the header first, then leave a lane for compact right-edge list actions.
-  let bottom = innerHeight / 2;
+  // Clear top header controls first, then leave a horizontal lane for compact right-edge actions.
+  // Never let wide mid-page inputs/textareas crush the upper stack below readable multi-card height.
   for (const box of controls) {
     if (box.right <= innerWidth - right - width - gap || box.left >= innerWidth - right + gap) continue;
     if (box.top < Math.max(112, top + gap) && box.bottom < innerHeight / 4) {
       top = Math.max(top, box.bottom + gap);
     } else if (box.left > Math.max(width + 24, innerWidth * 0.75)) {
       right = Math.max(right, innerWidth - box.left + gap);
-    } else if (box.bottom > top) {
-      bottom = Math.min(bottom, box.top - gap);
     }
+  }
+  let bottom = Math.min(innerHeight - 16, Math.max(top + 200, Math.floor(innerHeight / 2)));
+  const bottomBlockers = Array.from(document.querySelectorAll(
+    '[data-testid="decision-slot"], [data-chat-input]',
+  )).filter((node) => !stack.contains(node) && isInteractiveVisible(node))
+    .map((node) => node.getBoundingClientRect())
+    .filter((box) => box.width > 0 && box.height > 0
+      && box.right > innerWidth - right - width - gap && box.left < innerWidth - right + gap
+      && box.top > top);
+  for (const blocker of bottomBlockers) {
+    bottom = Math.min(bottom, blocker.top - gap);
   }
   stack.style.top = top + 'px';
   stack.style.right = right + 'px';
-  stack.style.maxHeight = Math.max(48, bottom - top) + 'px';
+  stack.style.maxHeight = Math.max(160, bottom - top) + 'px';
+  measureDeniedExposure(stack);
 }
 
 export function ToastStack({ children }: React.PropsWithChildren) {
@@ -101,11 +149,14 @@ export function ToastStack({ children }: React.PropsWithChildren) {
       });
     });
     changes.observe(document.body, { childList: true, subtree: true });
+    const onScroll = () => measureDeniedExposure(target);
+    target.addEventListener('scroll', onScroll, { passive: true });
     window.addEventListener('resize', update);
     return () => {
       observer?.disconnect();
       changes.disconnect();
       cancelAnimationFrame(frame);
+      target.removeEventListener('scroll', onScroll);
       window.removeEventListener('resize', update);
     };
   }, [target, children]);
@@ -123,7 +174,10 @@ export const ToastContainer: React.FC = () => {
   // An upper stack never occupies chat footer space.
   React.useLayoutEffect(() => {
     setToastReserve(0);
-    return () => setToastReserve(0);
+    return () => {
+      setToastReserve(0);
+      reportDeniedNoticeExposure(null);
+    };
   }, []);
   if (!toasts.length) return null;
 
@@ -131,9 +185,12 @@ export const ToastContainer: React.FC = () => {
     Number(a.dedupeKey === DENIED_NOTICE_KEY) - Number(b.dedupeKey === DENIED_NOTICE_KEY));
   return (
     <ToastStack>
-      {ordered.map((t) => (
+      {ordered.map((t) => {
+        const { action } = t;
+        return (
         <div
           key={t.id}
+          data-toast-key={t.dedupeKey}
           className={`pointer-events-auto shrink-0 flex items-start gap-2 px-3 py-2.5 elevation-l3 popover-enter rounded-2xl ${COLOR_MAP[t.type]}`}
           role="alert"
         >
@@ -141,15 +198,15 @@ export const ToastContainer: React.FC = () => {
           {/* 高度上限（现象 11）：超长错误原文（如几十条 lineage findings）超出滚动，
               不许一条 toast 占满半个屏幕。 */}
           <span className="text-sm text-zinc-200 break-words max-h-40 overflow-y-auto"><HumanizedText text={t.message} /></span>
-          {t.action && (
+          {action && (
             <button /* ds-allow:button: toast 内的描边小动作钮（不再提示），Button primitive 的主按钮语义不符 */
               onClick={() => {
-                t.action!.onClick();
+                action.onClick();
                 removeToast(t.id);
               }}
               className="shrink-0 rounded border border-zinc-600 px-2 py-0.5 text-xs text-zinc-300 hover:border-zinc-400 hover:text-zinc-100"
             >
-              <HumanizedText text={t.action.label} />
+              <HumanizedText text={action.label} />
             </button>
           )}
           <button
@@ -160,7 +217,8 @@ export const ToastContainer: React.FC = () => {
             <X className="h-3.5 w-3.5" />
           </button>
         </div>
-      ))}
+        );
+      })}
     </ToastStack>
   );
 };

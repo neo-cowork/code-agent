@@ -15,7 +15,11 @@ import ipcService from '../services/ipcService';
 import { getNativeDesktopPermissionStatus, isNativeDesktopAvailable, openNativeDesktopSystemSettings } from '../services/nativeDesktop';
 import { invokeNativeCommandAction, type NativeSystemNotificationResult } from '../services/nativeCommandFacade';
 import { toast, useToastStore } from '../hooks/useToast';
-import { DENIED_NOTICE_KEY } from '../components/toastReserve';
+import {
+  DENIED_NOTICE_KEY,
+  isDeniedNoticeExposed,
+  subscribeDeniedNoticeExposure,
+} from '../components/toastReserve';
 import { notificationToastText } from './notificationToastText';
 import { OS_NOTIFICATION_TIMEOUTS } from '@shared/constants';
 import { languages } from '../i18n';
@@ -83,12 +87,14 @@ function showDeniedNotice(): void {
   const notice = languages[useAppStore.getState().language].settings.general.notifications;
   const duration = NOTIFICATION_TOAST_MS;
   const expiresAt = Date.now() + duration;
-  waitingForReturn = isWindowAway();
+  let manualDismiss = false;
+  waitingForReturn = isWindowAway() || !isDeniedNoticeExposed();
   stopWatchingCard?.();
   const id = useToastStore.getState().addToast('error', notice.deniedNotice, duration, {
     label: notice.deniedNoticeAction,
     onClick: () => {
       if (deniedNoticeToastId !== id) return;
+      manualDismiss = true;
       // Store subscribers run synchronously, before settings can take focus.
       useToastStore.getState().removeToast(id);
       openNativeDesktopSystemSettings('notifications').catch((err) => {
@@ -102,8 +108,9 @@ function showDeniedNotice(): void {
     stopWatchingCard?.();
     stopWatchingCard = undefined;
     deniedNoticeToastId = undefined;
-    // An unattended timeout is not an acknowledgement. Re-arm on return.
-    waitingForReturn = isWindowAway() && Date.now() >= expiresAt;
+    // An unattended or clipped timeout is not an acknowledgement. Re-arm on return/exposure.
+    const timedOut = Date.now() >= expiresAt;
+    waitingForReturn = timedOut && !manualDismiss && (isWindowAway() || !isDeniedNoticeExposed());
     if (!waitingForReturn) setMuted(true);
   });
 }
@@ -131,13 +138,22 @@ function registerDeniedNotificationRecoveryListeners(): void {
     if (deniedNoticeToastId) waitingForReturn = true;
   };
   const onFocus = (): void => {
-    if (waitingForReturn && !isWindowAway()) showDeniedNotice();
+    if (waitingForReturn && !isWindowAway() && isDeniedNoticeExposed()) {
+      showDeniedNotice();
+    }
     recheckDeniedNotificationPermission();
   };
   const onVisibilityChange = (): void => {
     if (document.hidden) onAway();
     else onFocus();
   };
+  const stopExposureSub = subscribeDeniedNoticeExposure((exposed) => {
+    if (!exposed) {
+      if (deniedNoticeToastId) waitingForReturn = true;
+    } else if (waitingForReturn && !isWindowAway()) {
+      showDeniedNotice();
+    }
+  });
 
   if (hasWindowListener) {
     window.addEventListener('focus', onFocus);
@@ -148,6 +164,7 @@ function registerDeniedNotificationRecoveryListeners(): void {
   }
 
   detachDeniedNoticeRecoveryListeners = () => {
+    stopExposureSub();
     if (typeof window !== 'undefined' && typeof window?.removeEventListener === 'function') {
       window.removeEventListener('focus', onFocus);
       window.removeEventListener('blur', onAway);

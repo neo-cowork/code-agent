@@ -5,7 +5,7 @@
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ToastContainer } from '../../../src/renderer/components/Toast';
-import { setToastReserve } from '../../../src/renderer/components/toastReserve';
+import { isDeniedNoticeExposed, setToastReserve } from '../../../src/renderer/components/toastReserve';
 import { SaaSConnectorFeedback } from '../../../src/renderer/components/features/settings/sections/SaaSConnectorFeedback';
 import { useToastStore } from '../../../src/renderer/hooks/useToast';
 import { Z_LAYERS } from '../../../src/renderer/styles/zLayers';
@@ -122,6 +122,39 @@ describe('toast placement keeps page-header actions clear', () => {
     rerender(<ToastContainer />);
     expect(screen.queryByRole('status')).toBeNull();
     expect(screen.getByText('Meeting')).toBeTruthy();
+  });
+
+  it('keeps both meeting and denied warning unclipped when a wide textarea crosses y=150', () => {
+    vi.stubGlobal('innerWidth', 1200);
+    vi.stubGlobal('innerHeight', 800);
+    render(
+      <>
+        <textarea aria-label="Rule editor" />
+        <ToastContainer />
+      </>,
+    );
+    const editor = screen.getByRole('textbox', { name: 'Rule editor' });
+    vi.spyOn(editor, 'getBoundingClientRect').mockReturnValue(new DOMRect(120, 150, 1020, 180));
+    act(() => {
+      useToastStore.getState().addToast('info', 'Meeting reminder', 0);
+      useToastStore.getState().addToast('error', 'Notifications off', 10_000, undefined, 'notification-denied');
+    });
+    const stack = screen.getAllByRole('alert')[0].parentElement!;
+    Object.defineProperty(stack, 'offsetWidth', { value: 384 });
+    fireEvent.resize(window);
+    expect(parseFloat(stack.style.top)).toBe(56);
+    // Meeting (82px) + 8px gap + deniedNotice (62px) = 152px; must never collapse to 86px / 48px.
+    expect(parseFloat(stack.style.maxHeight)).toBeGreaterThanOrEqual(200);
+    // Verify exposure reporter accurately detects clipped vs exposed deniedNotice cards.
+    const deniedCard = stack.querySelector<HTMLElement>('[data-toast-key="notification-denied"]')!;
+    vi.spyOn(stack, 'getBoundingClientRect').mockReturnValue(new DOMRect(800, 56, 384, 90));
+    const cardRect = vi.spyOn(deniedCard, 'getBoundingClientRect');
+    cardRect.mockReturnValue(new DOMRect(800, 150, 384, 62));
+    fireEvent.resize(window);
+    expect(isDeniedNoticeExposed()).toBe(false);
+    vi.spyOn(stack, 'getBoundingClientRect').mockReturnValue(new DOMRect(800, 56, 384, 344));
+    fireEvent.resize(window);
+    expect(isDeniedNoticeExposed()).toBe(true);
   });
 });
 
