@@ -451,6 +451,20 @@
       "files": [
         "tests/scripts/tauriCommandAcl.test.ts"
       ]
+    },
+    {
+      "id": "gitleaks-commit-pr-gate",
+      "note": "Fail-closed commit & PR secret/sensitivity-marker gate backed by gitleaks with trusted base allowlists.",
+      "paths": [
+        "scripts/ci/gitleaks-gate.mjs",
+        ".husky/pre-commit",
+        ".gitleaks.toml",
+        ".gitleaksignore",
+        ".github/workflows/security.yml"
+      ],
+      "files": [
+        "tests/scripts/gitleaksGate.test.ts"
+      ]
     }
   ],
   "sharedPackageInputs": [
