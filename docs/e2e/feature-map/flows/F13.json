@@ -1,0 +1,19 @@
+{
+  "id": "F13",
+  "title": "会议记录",
+  "index": {
+    "prompt": "开会时录音，会后看纪要",
+    "surface": "shell",
+    "automation": "none",
+    "evidence": "真机批"
+  },
+  "card": {
+    "preconditions": "surface shell；麦克风 / 系统音频授权。",
+    "steps": "1. 在输入区「+」菜单开始会议记录。2. 说几句话后结束。3. 打开会议页看纪要。",
+    "selectors": "`testid:input-add-meeting` @ `src/renderer/components/features/chat/ChatInput/InputAddMenu.tsx`；`testid:meeting-bar` @ `src/renderer/components/features/chat/ChatInput/MeetingBar.tsx`；`testid:meeting-page` @ `src/renderer/components/features/meetings/MeetingPage.tsx`；`testid:meeting-minutes` @ `src/renderer/components/features/meetings/MeetingPage.tsx`。",
+    "expectedUi": "录制中有会议条；结束后会议页有转写和纪要，可「交给 Neo」继续处理。",
+    "observable": "会议记录落库，`meeting_records` 工具可查到；纪要状态不停在「生成中」。",
+    "failureLooksLike": "录音没有声音；纪要空白或一直生成中；结束后会议条残留。",
+    "proof": "真机批（音频采集是壳能力）。"
+  }
+}
