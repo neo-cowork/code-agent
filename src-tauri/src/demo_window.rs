@@ -91,6 +91,18 @@ fn copy(value: &str, run: &str, data_dir: Option<&Path>) -> bool {
         && path.file_name().is_some_and(|name| name == std::ffi::OsStr::new(&format!("neo-{run}.xlsx")))
 }
 
+/// A plain .xlsx file name, without path separators, control characters or a leading dot.
+fn result_name(value: &str) -> bool {
+    let path = Path::new(value);
+    (1..=255).contains(&value.len())
+        && !value.starts_with('.')
+        && !value.chars().any(|c| c.is_control() || c == '/' || c == '\\')
+        && path.components().count() == 1
+        && matches!(path.components().next(), Some(Component::Normal(_)))
+        && path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("xlsx"))
+        && path.file_stem().is_some_and(|stem| !stem.is_empty())
+}
+
 /// Every argument is admitted here or nowhere. The Objective-C side only ever
 /// sees what this returns.
 fn parse(route: &str, body: &[u8], data_dir: Option<&Path>) -> Option<Map<String, Value>> {
@@ -120,7 +132,12 @@ fn parse(route: &str, body: &[u8], data_dir: Option<&Path>) -> Option<Map<String
             if args.len() == 1 && id("recordingId") => {}
         // Replay drives one copy at a time and identifies it again before every step.
         "open"
-            if args.len() == 2
+            if (args.len() == 2
+                || (args.len() == 3
+                    && args
+                        .get("outputName")
+                        .and_then(Value::as_str)
+                        .is_some_and(result_name)))
                 && id("runId")
                 && args.get("path").and_then(Value::as_str).is_some_and(|path| copy(path, args["runId"].as_str().unwrap_or_default(), data_dir)) => {}
         "check" | "close" if args.len() == 1 && id("runId") => {}
@@ -251,6 +268,8 @@ mod tests {
             ("/v1/demo/check", json!({"runId": RUN}), 2),
             ("/v1/demo/close", json!({"runId": RUN}), 2),
             ("/v1/demo/open", json!({"runId": RUN, "path": COPY}), 3),
+            ("/v1/demo/open", json!({"runId": RUN, "path": COPY, "outputName": "季度销售-副本.xlsx"}), 4),
+            ("/v1/demo/open", json!({"runId": RUN, "path": COPY, "outputName": "report.XLSX"}), 4),
             ("/v1/demo/apply", json!({"runId": RUN, "step": {"kind": "copy"}}), 3),
         ] {
             let parsed = parse(route, body.to_string().as_bytes(), dir).unwrap();
@@ -258,6 +277,42 @@ mod tests {
             // The admitted keys and the operation, nothing else.
             assert_eq!(parsed.len(), keys);
         }
+    }
+
+    #[test]
+    fn replay_open_validates_result_name_and_rejects_extra_keys() {
+        let dir = Some(Path::new(DIR));
+        let open = |extra: Value| parse("/v1/demo/open", &body(extra), dir);
+        assert!(open(json!({"runId": RUN, "path": COPY, "outputName": "sales-copy.xlsx"})).is_some());
+        assert!(open(json!({"runId": RUN, "path": COPY, "outputName": "季度销售-副本.xlsx"})).is_some());
+        for bad in [
+            json!("sub/report.xlsx"),
+            json!("/tmp/report.xlsx"),
+            json!("sub\\report.xlsx"),
+            json!("../report.xlsx"),
+            json!(".hidden.xlsx"),
+            json!(".xlsx"),
+            json!("report.xlsm"),
+            json!("report.xls"),
+            json!("report.csv"),
+            json!("report"),
+            json!(""),
+            json!("report\n.xlsx"),
+            json!("report\u{0}.xlsx"),
+            json!(123),
+        ] {
+            assert!(
+                open(json!({"runId": RUN, "path": COPY, "outputName": bad})).is_none(),
+                "{bad}"
+            );
+        }
+        assert!(open(json!({
+            "runId": RUN,
+            "path": COPY,
+            "outputName": "sales-copy.xlsx",
+            "extra": true
+        }))
+        .is_none());
     }
 
     #[test]
@@ -364,8 +419,8 @@ mod tests {
             seconds(shell, "stepLimit ="), seconds(shell, "settleLimit ="),
         );
         let budget = |name: &str| seconds(host, name) / 1000.0;
-        // open: name check, launch, the open itself, then focus settling.
-        assert!(budget("openMs:") > step + launch + open + settle, "open");
+        // open: two name checks (copy + result), launch, the open itself, then focus settling.
+        assert!(budget("openMs:") > 2.0 * step + launch + open + settle, "open");
         // apply: identify, the step, a save.
         assert!(budget("stepMs:") > 3.0 * step, "step");
         // check: identify.
