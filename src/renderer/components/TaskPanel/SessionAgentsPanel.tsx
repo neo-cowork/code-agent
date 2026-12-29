@@ -29,7 +29,12 @@ import { useVoiceLiveRuntime } from '../../hooks/useVoiceLiveRuntime';
 import { deriveAgentMergeState } from '../../utils/agentMergeState';
 import { useAgentRowStallLevels } from '../../hooks/useAgentRowStallLevels';
 import { stopSessionAgent } from '../../utils/stopSessionAgent';
-import { agentRowStatusLabel, agentRowStopTarget } from '../../utils/agentRowPresentation';
+import {
+  agentRowStatusLabel,
+  agentRowStopRunId,
+  agentRowStopTarget,
+  isIncompleteCronRow,
+} from '../../utils/agentRowPresentation';
 import type { AgentRow, AgentRowWorktreeInfo } from '../../utils/agentRows';
 import { RoleInitialAvatar } from '../features/expert/RoleInitialAvatar';
 import { Button } from '../primitives/Button';
@@ -158,7 +163,11 @@ export const SessionAgentsPanel: React.FC<SessionAgentsPanelProps> = ({ onReview
     setStoppingKey(row.key);
     setStopHintKey(null);
     try {
-      const result = await stopSessionAgent(agentRowStopTarget(row), sessionId, viewedRunId ?? undefined);
+      const result = await stopSessionAgent(
+        agentRowStopTarget(row),
+        sessionId,
+        agentRowStopRunId(row, sessionId, viewedRunId ?? undefined),
+      );
       if (result !== 'stopped') setStopHintKey(row.key);
       else if (division) toast.success(divisionCopy[language].stopped);
       if (row.kind === 'task') {
@@ -266,7 +275,7 @@ export const SessionAgentsPanel: React.FC<SessionAgentsPanelProps> = ({ onReview
               <span
                 data-testid={`agents-panel-status-${row.key}`}
                 className={`min-w-0 break-words text-[11px] ${
-                  row.hold === 'approval' || row.status === 'waiting'
+                  row.hold === 'approval' || row.status === 'waiting' || isIncompleteCronRow(row)
                     ? 'text-badge-warning'
                     : row.status === 'failed'
                       ? 'text-badge-danger'

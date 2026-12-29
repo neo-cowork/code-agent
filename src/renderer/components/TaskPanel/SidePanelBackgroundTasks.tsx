@@ -7,14 +7,20 @@
 // ============================================================================
 
 import React, { useMemo, useState } from 'react';
-import { CheckCircle2, CircleStop, Clock3, Loader2, Square, XCircle } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, CircleStop, Clock3, Loader2, Square, XCircle } from 'lucide-react';
 import { isTerminalTaskStatus } from '@shared/contract/backgroundTask';
 import { useI18n } from '../../hooks/useI18n';
 import { useSessionAgentRows } from '../../hooks/useSessionAgentRows';
 import { useBackgroundTaskStore } from '../../stores/backgroundTaskStore';
 import { useMemberViewStore } from '../../stores/memberViewStore';
+import { useSwarmStore } from '../../stores/swarmStore';
 import { describeLastToolStep, resolveAgentActivityStepStatus } from '../../utils/agentActivity';
-import { agentRowStatusLabel, agentRowStopTarget } from '../../utils/agentRowPresentation';
+import {
+  agentRowStatusLabel,
+  agentRowStopRunId,
+  agentRowStopTarget,
+  isIncompleteCronRow,
+} from '../../utils/agentRowPresentation';
 import type { AgentRow } from '../../utils/agentRows';
 import { stopSessionAgent } from '../../utils/stopSessionAgent';
 import { Button } from '../primitives';
@@ -25,7 +31,7 @@ import { Button } from '../primitives';
  */
 export const SIDE_PANEL_ROW_OPEN_CLASS = 'min-w-0 flex-1 !justify-start !px-0 !py-0 text-left hover:!bg-transparent [&>span]:min-w-0 [&>span]:flex-1';
 
-type RowState = 'running' | 'queued' | 'waiting' | 'completed' | 'stopped' | 'failed';
+type RowState = 'running' | 'queued' | 'waiting' | 'incomplete' | 'completed' | 'stopped' | 'failed';
 
 const ROW_STATE: Record<AgentRow['status'], RowState> = {
   working: 'running',
@@ -40,13 +46,16 @@ const STATE_ICON: Record<RowState, React.ReactNode> = {
   running: <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-badge-info" aria-hidden="true" />,
   queued: <Clock3 className="h-3.5 w-3.5 shrink-0 text-zinc-400" aria-hidden="true" />,
   waiting: <Clock3 className="h-3.5 w-3.5 shrink-0 text-badge-warning" aria-hidden="true" />,
+  incomplete: <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-badge-warning" aria-hidden="true" />,
   completed: <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-badge-success" aria-hidden="true" />,
   stopped: <CircleStop className="h-3.5 w-3.5 shrink-0 text-zinc-400" aria-hidden="true" />,
   failed: <XCircle className="h-3.5 w-3.5 shrink-0 text-badge-danger" aria-hidden="true" />,
 };
 
 function rowState(row: AgentRow): RowState {
-  return row.hold === 'approval' ? 'waiting' : ROW_STATE[row.status];
+  if (row.hold === 'approval') return 'waiting';
+  if (isIncompleteCronRow(row)) return 'incomplete';
+  return ROW_STATE[row.status];
 }
 
 export function isBackgroundTaskRowRunning(row: AgentRow): boolean {
@@ -71,6 +80,9 @@ export const SidePanelBackgroundTasks: React.FC<{
   const sp = t.workbenchTabs.sidePanelFourQuestions;
   const bar = t.expert.memberBar;
   const setViewingMemberId = useMemberViewStore((state) => state.setViewingMemberId);
+  const activeRunId = useSwarmStore((state) => (
+    state.activeSessionId === sessionId ? state.activeRunId : undefined
+  ));
   const [stoppingKey, setStoppingKey] = useState<string | null>(null);
   const [stopHintKey, setStopHintKey] = useState<string | null>(null);
   const [clearing, setClearing] = useState(false);
@@ -80,7 +92,11 @@ export const SidePanelBackgroundTasks: React.FC<{
     setStoppingKey(row.key);
     setStopHintKey(null);
     try {
-      const result = await stopSessionAgent(agentRowStopTarget(row), sessionId);
+      const result = await stopSessionAgent(
+        agentRowStopTarget(row),
+        sessionId,
+        agentRowStopRunId(row, sessionId, activeRunId),
+      );
       if (result !== 'stopped') setStopHintKey(row.key);
       if (row.task) await useBackgroundTaskStore.getState().refreshTasks().catch(() => undefined);
     } finally {
@@ -102,7 +118,7 @@ export const SidePanelBackgroundTasks: React.FC<{
 
   const statusLine = (row: AgentRow, state: RowState): string => {
     if (state === 'queued') return t.sessionReplay.dialog.taskQueued;
-    // 停止、完成两态与同区的后台会话行用同一个词；其余结局走「专家」面板的共用说法
+    // 停止、完成两态与同区的后台会话行用同一个词；未完成定时任务与其余结局走「专家」面板的共用说法
     if (state === 'stopped') return t.backgroundPanel.stoppedLine;
     if (state === 'completed') return t.outcomeWords.completed.timeline.label;
     if (state !== 'running') return agentRowStatusLabel(row, t);
