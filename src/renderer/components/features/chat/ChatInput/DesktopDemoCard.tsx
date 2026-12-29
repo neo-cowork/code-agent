@@ -106,6 +106,8 @@ function Recording({ session }: { session: string }) {
     </> : <>
       <p role="status" className="break-words">{[view.source.fileName, view.reason ? c[view.reason] : c.working,
         c.count.replace('{n}', String(view.steps.length))].join(' · ')}</p>
+      {view.gaps.length > 0 && <p data-testid="desktop-demo-gaps" role="alert"
+        className="rounded bg-badge-warning p-2 text-badge-warning break-words">{c.recordingGaps}</p>}
       {view.state === 'stopped' && <ol className="max-h-40 list-inside list-decimal overflow-y-auto">
         {view.steps.map((step, i) => <li key={i} className="break-words">{describe(step)}</li>)}
       </ol>}

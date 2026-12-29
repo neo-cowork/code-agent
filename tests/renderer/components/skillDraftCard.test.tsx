@@ -39,6 +39,8 @@ import * as fs from 'fs/promises';
 import os from 'os';
 import path from 'path';
 import { getSkillDraftsDir, listSkillDrafts, readSkillDraftBody } from '../../../src/host/services/skills/skillDraftQueue';
+import { useToastStore } from '../../../src/renderer/hooks/useToast';
+import { useAppStore } from '../../../src/renderer/stores/appStore';
 import { SkillDraftCard, SkillDraftNotifications } from '../../../src/renderer/components/features/chat/ChatInput/SkillDraftCard';
 
 function render(draft: Record<string, unknown>): string {
@@ -441,4 +443,40 @@ it('keeps the trial invitation on web drafts only', () => {
   expect(desktop).toContain('查看和编辑示范步骤');
   expect(desktop).not.toContain('试跑');
   expect(render({ ...demo, name: 'browser-steps-1234' })).toContain('查看示范步骤和试跑结果');
+});
+
+it.each([
+  ['zh', '采纳', '有操作没录下来，不能试跑或启用。请丢弃后重新示范一次。', '请先换一份工作簿试跑'],
+  ['en', 'Accept', 'Some actions were not recorded, so these steps cannot be tried or enabled. Discard them and show the steps again.', 'Try the steps on another workbook'],
+] as const)('explains recording gaps when adopting a gapped desktop draft (%s)', async (language, acceptLabel, expected, notExpected) => {
+  const prevLang = useAppStore.getState().language;
+  useAppStore.setState({ language });
+  useToastStore.setState({ toasts: [] });
+  invoke.mockResolvedValue({ success: false, error: 'DEMO_RECORDING_GAPS' });
+  try {
+    renderDom(
+      <SkillDraftCard
+        drafts={[{
+          id: 'desktop-gap-1',
+          name: 'desktop-steps-gap1',
+          description: '在 Excel 里示范的步骤 · 季度销售.xlsx',
+          toolSequence: [],
+          occurrences: 0,
+          origin: 'demonstration',
+        }]}
+        onResolved={() => {}}
+        onDismiss={() => {}}
+      />,
+    );
+    fireEvent.click(screen.getByRole('button', { name: acceptLabel }));
+    await waitFor(() => {
+      const messages = useToastStore.getState().toasts.map(t => t.message);
+      expect(messages).toContain(expected);
+      expect(messages.join(' ')).not.toContain(notExpected);
+    });
+  } finally {
+    cleanup();
+    useToastStore.setState({ toasts: [] });
+    useAppStore.setState({ language: prevLang });
+  }
 });
