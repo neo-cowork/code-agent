@@ -18,6 +18,7 @@ import ipcService from '../services/ipcService';
 import { useAppStore } from './appStore';
 import { useSessionStore } from './sessionStore';
 import { languages } from '../i18n';
+import type { ChatSendDelivery } from '../utils/chatSendState';
 import { toast } from '../hooks/useToast';
 
 /**
@@ -28,6 +29,7 @@ import { toast } from '../hooks/useToast';
 type SendContext = Pick<ConversationEnvelopeContext, 'localityAnchor'> & {
   /** 重试时把原消息的附件一起带回去——只带文本等于让用户丢文件（ai-review #1694 第四轮）。 */
   attachments?: MessageAttachment[];
+  sessionId?: string;
   /**
    * 失败气泡 / 错误卡重试复用的原 clientMessageId。
    * 不带则走新 UUID（已成功轮 regenerate 必须新开，不能替换原气泡）。
@@ -41,7 +43,7 @@ type RestoreComposerDraft = {
   clientMessageId?: string;
 };
 
-type SendFn = (content: string, context?: SendContext) => void | Promise<void>;
+type SendFn = (content: string, context?: SendContext) => void | ChatSendDelivery | Promise<void | ChatSendDelivery>;
 type RestoreComposerFn = (draft: RestoreComposerDraft) => void;
 
 interface MessageActionState {
@@ -61,7 +63,7 @@ interface MessageActionState {
   /** Unregister on unmount */
   unregister: () => void;
   /** Send a plain prompt through the registered chat sender. */
-  sendPrompt: (content: string, context?: SendContext) => Promise<void>;
+  sendPrompt: (content: string, context?: SendContext) => Promise<ChatSendDelivery | void | null>;
 
   /** Regenerate an assistant message: re-send the preceding user message (a user message id re-sends that question itself). Returns true if a send was dispatched. */
   regenerateMessage: (messageId: string) => boolean;
@@ -99,8 +101,8 @@ export const useMessageActionStore = create<MessageActionState>((set, get) => ({
 
   sendPrompt: async (content: string, context?: SendContext) => {
     const { _send } = get();
-    if (!_send) return;
-    await _send(content, context);
+    if (!_send) return null;
+    return _send(content, context);
   },
 
   regenerateMessage: (messageId: string) => {

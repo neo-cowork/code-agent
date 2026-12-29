@@ -254,6 +254,7 @@ export const ChatView: React.FC = () => {
       (content: string, context?: Pick<ConversationEnvelopeContext, 'localityAnchor'> & {
         attachments?: MessageAttachment[];
         clientMessageId?: string;
+        sessionId?: string;
       }) => {
         const retryId = context?.clientMessageId;
         const isOfflineRetry = retryId && (
@@ -263,10 +264,13 @@ export const ChatView: React.FC = () => {
           )
         );
         const envelope = buildEnvelope(content, context?.attachments, retryId);
-        if (isOfflineRetry) envelope.sessionId = useSessionStore.getState().currentSessionId ?? undefined;
+        if (context?.sessionId) {
+          if (context.sessionId !== useSessionStore.getState().currentSessionId) return { outcome: 'failed' as const };
+          envelope.sessionId = context.sessionId;
+        } else if (isOfflineRetry) envelope.sessionId = useSessionStore.getState().currentSessionId ?? undefined;
         // ADR-040：定点反馈的结构化锚点并进 composer context，host 侧补 revision 后
         // 落 user message metadata，供写前 guard 对账。不带锚点时 envelope 一字不变。
-        void Promise.resolve(sendMessage(
+        return Promise.resolve(sendMessage(
           context?.localityAnchor
             ? { ...envelope, context: { ...envelope.context, localityAnchor: context.localityAnchor } }
             : envelope,

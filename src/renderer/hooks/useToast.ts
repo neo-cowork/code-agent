@@ -9,6 +9,8 @@ export type ToastType = 'success' | 'error' | 'info' | 'warning';
 export interface ToastAction {
   label: string;
   onClick: () => void;
+  /** The action owns dismissal (e.g. it may have to keep the notice for another session). */
+  keepOpen?: boolean;
 }
 
 export interface Toast {
@@ -16,7 +18,7 @@ export interface Toast {
   type: ToastType;
   message: string;
   duration?: number;
-  /** 可选动作按钮（如「不再提示」）；点击后 toast 立即关闭 */
+  /** 可选动作按钮（如「不再提示」）；点击后默认立即关闭 */
   action?: ToastAction;
   /** 可选去重键：相同 dedupeKey 的新提示会原地替换旧提示并重置计时，避免叠加重复警告 */
   dedupeKey?: string;

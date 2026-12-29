@@ -100,8 +100,8 @@ export const ToastContainer: React.FC = () => {
           {t.action && (
             <button /* ds-allow:button: toast 内的描边小动作钮（不再提示），Button primitive 的主按钮语义不符 */
               onClick={() => {
-                t.action!.onClick();
-                removeToast(t.id);
+                t.action?.onClick();
+                if (!t.action?.keepOpen) removeToast(t.id);
               }}
               className="shrink-0 rounded border border-zinc-600 px-2 py-0.5 text-xs text-zinc-300 hover:border-zinc-400 hover:text-zinc-100"
             >
