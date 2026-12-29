@@ -79,6 +79,7 @@ import { listAllAgents } from '../agent/agentRegistry';
 import { parseAgentMd, parseAgentMdVisual, updateAgentMdBody, updateAgentMdEquipment, updateAgentMdVisual, type AgentMdEquipment } from '../agent/hybrid/agentMdLoader';
 import { getAgentsMdDir } from '../config/configPaths';
 import { createLogger } from '../services/infra/logger';
+import { withRoleText } from '../security/roleTextScope';
 import { BUILTIN_ROLES } from '../services/roleAssets/builtinRoles';
 import { readRolePersonalization, writeRolePersonalization } from '../services/roleAssets/rolePersonalization';
 import { getInstalledRolePackState, getRolePackFactoryDefinition } from '../services/roleAssets/rolePackInstallService';
@@ -935,7 +936,7 @@ const rolesHandlers: RawDomainRouteHandlers<RolesDomainRequest, void> = {
       return { success: false, error: { code: 'INVALID_ARGS', message: 'a safe roleId and title are required' } };
     }
     const { dismissWakeProposal } = await import('../services/roleAssets/roleWakeFindWork');
-    return { success: true, data: await dismissWakeProposal(roleId, title) };
+    return { success: true, data: await withRoleText({ byRole: roleId }, () => dismissWakeProposal(roleId, title)) };
   },
   firstWakeSkip: async (_ctx, payload) => {
     const { roleId } = (payload ?? {}) as RoleIdPayload;
@@ -953,7 +954,7 @@ const rolesHandlers: RawDomainRouteHandlers<RolesDomainRequest, void> = {
     if (!roleId || !isSafeRoleId(roleId) || !title?.trim()) {
       return { success: false, error: { code: 'INVALID_ARGS', message: 'a safe roleId and title are required' } };
     }
-    const result = await consumeFirstWakeSuggestion(roleId, title);
+    const result = await withRoleText({ byRole: roleId }, () => consumeFirstWakeSuggestion(roleId, title));
     if (!result.success) {
       return { success: false, error: { code: 'FIRST_WAKE_CONSUME_FAILED', message: 'consume failed' } };
     }

@@ -3,7 +3,7 @@
 // keeping permission, sandbox, background, PTY, diagnostics, and artifact paths.
 // ============================================================================
 
-import { collectRoleMaterialProtection, MATERIAL_PATH_DENIAL, targetsRoleMaterial } from '../../../security/slotDataDirGuard';
+import { collectRoleFolderRoots, collectRoleMaterialProtection, MATERIAL_PATH_DENIAL, roleMaterialReach } from '../../../security/slotDataDirGuard';
 import path from 'node:path';
 import type { ModelConfig } from '../../../../shared/contract/model';
 import type {
@@ -363,7 +363,8 @@ class BashHandler implements ToolHandler<Record<string, unknown>, string> {
       return { ok: false, error: `working directory is not a usable path: ${detail}`, code: 'INVALID_ARGS' };
     }
     const materials = collectRoleMaterialProtection();
-    if (targetsRoleMaterial(normalizedCommand, workingDirectory, [...materials.directories, ...materials.files])) {
+    const materialReach = roleMaterialReach(normalizedCommand, workingDirectory, [...materials.directories, ...materials.files]);
+    if (materialReach === 'named') {
       return { ok: false, code: 'PERMISSION_DENIED', error: MATERIAL_PATH_DENIAL };
     }
     let canonicalWorkspace: string | undefined;
@@ -421,8 +422,11 @@ class BashHandler implements ToolHandler<Record<string, unknown>, string> {
       allowNetwork: boolean,
       extraWriteFile?: string | readonly string[],
       extraWriteRoot?: string,
-    ): { ok: true; command: string } | { ok: false; error: string } => {
-      if (!sandboxDecision.apply) return { ok: true, command: cmd };
+    ): { ok: true; command: string } | { ok: false; error: string; code: 'PERMISSION_DENIED' | 'SANDBOX_UNAVAILABLE' } => {
+      // Without a sandbox nothing would hide the experts' folders from a walk above them.
+      const runBare = () => (materialReach === 'above'
+        ? { ok: false as const, error: MATERIAL_PATH_DENIAL, code: 'PERMISSION_DENIED' as const } : { ok: true as const, command: cmd });
+      if (!sandboxDecision.apply) return runBare();
       try {
         if (writeFence && (!fenceRoot || !isOsWriteFenceAvailable())) {
           throw new Error('write fence cannot contain workspace root');
@@ -470,6 +474,7 @@ class BashHandler implements ToolHandler<Record<string, unknown>, string> {
           deniedReadRoots: [
             ...(ctx.deniedReadRoots ?? []),
             ...materials.directories,
+            ...(materialReach === 'above' ? collectRoleFolderRoots() : []),
             ...(process.env.CODE_AGENT_EVAL_REAL_ROOT ? [process.env.CODE_AGENT_EVAL_REAL_ROOT] : []),
           ],
           allowNetwork,
@@ -494,7 +499,7 @@ class BashHandler implements ToolHandler<Record<string, unknown>, string> {
             degradeIfUnavailable: true,
             code: OS_SANDBOX_CODES.DEGRADED_UNAVAILABLE,
           };
-          return { ok: true, command: cmd };
+          return runBare();
         }
         sandboxDecision = {
           ...sandboxDecision,
@@ -504,6 +509,7 @@ class BashHandler implements ToolHandler<Record<string, unknown>, string> {
         };
         return {
           ok: false,
+          code: 'SANDBOX_UNAVAILABLE',
           error: writeFence
             ? `OS write-fence requires an OS sandbox, but it is unavailable: ${detail}`
             : `OS sandbox is required but unavailable: ${detail}`,
@@ -526,7 +532,7 @@ class BashHandler implements ToolHandler<Record<string, unknown>, string> {
         return {
           ok: false,
           error: sandboxed.error,
-          code: 'SANDBOX_UNAVAILABLE',
+          code: sandboxed.code,
           meta: buildSandboxMeta(sandboxDecision),
         };
       }
@@ -680,7 +686,7 @@ Use process_kill to terminate the session.`;
         return {
           ok: false,
           error: sandboxed.error,
-          code: 'SANDBOX_UNAVAILABLE',
+          code: sandboxed.code,
           meta: buildSandboxMeta(sandboxDecision),
         };
       }
@@ -822,7 +828,7 @@ Use Process tool with action="kill", task_id="${result.taskId}" to terminate if 
       return {
         ok: false,
         error: sandboxedFg.error,
-        code: 'SANDBOX_UNAVAILABLE',
+        code: sandboxedFg.code,
         meta: buildSandboxMeta(sandboxDecision),
       };
     }

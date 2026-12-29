@@ -1,3 +1,4 @@
+import { withRoleText } from '../../security/roleTextScope';
 import { usedMaterialsDuringWake, withMaterialReadTracking } from './roleMaterialPrivacy';
 import { roleWakeWriteBackContext } from './roleWakeWriteBackContext';
 import { captureLoopOwnerStamp } from '../../loop/loopOwnership';
@@ -32,8 +33,13 @@ function suggestDigest(result: RoleWakeResult): { digest?: { artifactCount: numb
   return { digest: { artifactCount: 0, ...(line ? { summaryLine: line } : {}), ...(text ? { summaryText: text } : {}) } };
 }
 
+/** A wake goes on after its conversation: it logs what it decided and proposed. That is still the role's text. */
+export function withRoleWakeAutomation(...args: Parameters<typeof runRoleWakeAutomation>): Promise<RoleWakeResult> {
+  return withRoleText({ byRole: args[0].roleId }, () => runRoleWakeAutomation(...args));
+}
+
 /** Every wake, including one without a source conversation, owns a visible run record. */
-export async function withRoleWakeAutomation(input: {
+async function runRoleWakeAutomation(input: {
   sessionId: string; roleId: string; trigger: RoleWakeTrigger; title: string;
   recovery?: WakeRecoveryData; resuming?: boolean;
   sourceSessionId?: string; handoffPrompt?: string;

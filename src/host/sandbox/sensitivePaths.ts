@@ -59,6 +59,11 @@ const HOME_SHELL_RC_FILES = [
 
 const LAUNCH_AGENTS_DIR_NAMES = ['LaunchAgents'];
 
+/** What a wake keeps beside its role, in the role's own words. Only the app reads these files. */
+const ROLE_WAKE_FILES: readonly string[] = [
+  ROLE_ASSETS.FIRST_WAKE_FILENAME, ROLE_ASSETS.WAKE_PROPOSALS_FILENAME, ROLE_ASSETS.WAKE_LEDGER_FILENAME,
+];
+
 const GIT_DIR_NAME = '.git';
 const GIT_HOOKS_DIR_NAME = 'hooks';
 
@@ -69,6 +74,39 @@ const DATA_DIR_SECRET_FILES = [
   '.env',
   DATABASE_FILE_NAME,
 ];
+
+function childFolders(dir: string): string[] {
+  try {
+    return fs.readdirSync(dir, { withFileTypes: true }).filter((entry) => entry.isDirectory()).map((entry) => path.join(dir, entry.name));
+  } catch (error) {
+    if (['ENOENT', 'ENOTDIR'].includes((error as NodeJS.ErrnoException).code ?? '')) return [];
+    throw error;
+  }
+}
+
+/** The folder of every expert, including those the user removed and can still restore. */
+export function getRoleFolders(dataDir: string): string[] {
+  const trash = path.join(dataDir, ROLE_ASSETS.TRASH_DIR_NAME);
+  const removed = fs.lstatSync(trash, { throwIfNoEntry: false })?.isDirectory() ? childFolders(trash).flatMap(childFolders) : [];
+  return [...childFolders(path.join(dataDir, ROLE_ASSETS.ROLES_DIR)), ...removed];
+}
+
+export function isRoleWakeFile(fileName: string): boolean {
+  return ROLE_WAKE_FILES.includes(fileName);
+}
+
+/**
+ * Text that experts leave behind while they work: the logs of their commands and the notes of their wakes. It can
+ * repeat a background material and outlives it, so no tool of any chat opens it.
+ */
+export function getRoleRecordPaths(dataDir: string): SensitiveSandboxPath[] {
+  const notes = getRoleFolders(dataDir).flatMap((dir) => ROLE_WAKE_FILES.map((name) => path.join(dir, name)))
+    .filter((file) => fs.lstatSync(file, { throwIfNoEntry: false })?.isFile());
+  return [
+    { kind: 'directory', path: path.join(dataDir, ROLE_ASSETS.TASK_LOGS_DIR) },
+    ...notes.map((file) => ({ kind: 'file' as const, path: file })),
+  ];
+}
 
 /** Reserved `.env*` names fold on every platform. Linux extra asks are the safe direction. */
 function isEnvFamilyFileName(fileName: string): boolean {
@@ -108,7 +146,7 @@ export function getSensitiveSandboxPaths(
     for (const fileName of [...DATA_DIR_SECRET_FILES, ...existingDatabaseCopies(dataDir)]) {
       entries.push({ kind: 'file', path: path.join(dataDir, fileName) });
     }
-    entries.push({ kind: 'directory', path: path.join(dataDir, ROLE_ASSETS.TASK_LOGS_DIR) });
+    entries.push(...getRoleRecordPaths(dataDir));
   }
 
   return dedupeSensitivePaths(entries);

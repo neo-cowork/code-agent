@@ -1358,6 +1358,7 @@ describe('bashModule OS 沙箱 gating（bypassPermissions）', () => {
       "du -sk src | awk '{print $1 / 1024}'", "cp -r src out && echo 'done / ok'",
       'echo / && find src', 'du -sk src | sed "s| / | data |"', 'echo data && ls -R src',
       'find "src / assets" -type f', 'tar -cf out.tar src && printf "%s" /',
+      "timeout 60 du -sk src | awk '{print $1 / 1024}'", 'nice -n 5 find src -name "a / b"',
     ];
     const probe = async () => Promise.all(searches.map(async command => {
       const result = await run(command);
@@ -1371,15 +1372,36 @@ describe('bashModule OS 沙箱 gating（bypassPermissions）', () => {
       symlinkSync(join(dir, 'data'), join(dir, 'alias'));
       expect(await probe()).toEqual(before);
       for (const command of [
-        'rg "// TODO"', 'grep -rn "a / b" data', 'rg "// TODO" alias', 'rg "/" /', 'rg --files data',
+        'grep -rn "a / b" data', 'rg "// TODO" alias', 'rg --files data',
         'rg "a / b" src && grep -r private data', 'rg "a / b" src < data/roles/owner/MEMORY.md',
-        'grep -r -f data/roles/owner/MEMORY.md src', 'rg -g "*.ts" "a / b"', 'rg -e "a / b" "$CODE_AGENT_DATA_DIR"',
+        'grep -r -f data/roles/owner/MEMORY.md src', 'rg -e "a / b" "$CODE_AGENT_DATA_DIR"',
         "du -sk alias | awk '{print $1 / 1024}'", "cp -r data out && echo 'done / ok'",
-        'du -sk src && find data', 'echo src && find /', 'du -sk src | cat data/roles/owner/MEMORY.md',
-        'find src && ls -R', 'cd data && du -sk .', 'root=data; find "$root"', 'tar --directory=data -cf copy.tar .',
+        'du -sk src && find data', 'du -sk src | cat data/roles/owner/MEMORY.md',
+        'cd data && du -sk .', 'root=data; find "$root"', 'tar --directory=data -cf copy.tar .',
         'echo ok && sh -c "du -sk alias"', 'find src | cat < data/roles/owner/MEMORY.md',
+        `find / && cat "${join(dir, 'data', 'roles', 'owner', 'MEMORY.md')}"`, 'timeout 60 find data',
       ]) {
         expect(await run(command), command).toMatchObject({ ok: false, code: 'PERMISSION_DENIED' });
+      }
+      // These start above the data directory. A sandbox takes the experts' folders out of them. Nothing else can.
+      const experts = join(dir, 'data', 'roles');
+      for (const command of [
+        'rg "// TODO"', 'rg "/" /', 'rg -g "*.ts" "a / b"', 'echo src && find /', 'find src && ls -R',
+        `find "${dir}" -name "*.pdf"`, `du -sh "${dir}"`, `timeout 60 find "${dir}" -name "*.pdf"`, `sh -c 'du -sh "${dir}"'`,
+      ]) {
+        wrapMock.mockClear();
+        const result = await run(command);
+        if (state !== 'on') {
+          expect(result, command).toMatchObject({ ok: false, code: 'PERMISSION_DENIED', error: 'This location is unavailable.' });
+          continue;
+        }
+        expect(result, command).toMatchObject({ ok: true, meta: { sandboxed: true } });
+        expect(wrapMock.mock.calls.at(-1)?.[1].deniedReadRoots, command).toContain(experts);
+      }
+      // Only such a walk loses sight of the experts' ordinary files.
+      if (state === 'on') {
+        await run('find src');
+        expect(wrapMock.mock.calls.at(-1)?.[1].deniedReadRoots).not.toContain(experts);
       }
       await deleteRoleMaterial('owner', note.id);
       expect(await probe()).toEqual(before);

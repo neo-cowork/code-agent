@@ -29,6 +29,7 @@ import { getHomeDir, getUserConfigDir } from '../config/configPaths';
 import { resolveCanonicalRunPath } from '../runtime/runContext';
 import { lenientCommandWords, parseShellCommand } from './commandParse';
 import { isOwnRoleTaskLog } from './roleTaskAccess';
+import { getRoleFolders, getRoleRecordPaths, isRoleWakeFile } from '../sandbox/sensitivePaths';
 import { materialReferenceId } from '../services/roleAssets/roleMaterialPaths';
 import { ROLE_ASSETS } from '../../shared/constants/memory';
 import { CONFIG_DIR_NEW } from '../../shared/constants/configDir';
@@ -480,7 +481,6 @@ function foreignSlotsUnderSearchRoot(
 // Only nonempty stores participate. Include reference files and their index
 // as files, so a sandbox never needs to hide a role's other ordinary memories.
 export function collectRoleMaterialProtection(configDir = getUserConfigDir()) {
-  const roles = path.join(configDir, ROLE_ASSETS.ROLES_DIR);
   const directories: string[] = [];
   const files: string[] = [];
   const entries = (dir: string) => {
@@ -505,10 +505,7 @@ export function collectRoleMaterialProtection(configDir = getUserConfigDir()) {
       if ((error as NodeJS.ErrnoException).code !== 'ELOOP') throw error;
     }
   };
-  const trash = path.join(configDir, ROLE_ASSETS.TRASH_DIR_NAME);
-  const children = (dir: string) => entries(dir).filter(entry => entry.isDirectory()).map(entry => path.join(dir, entry.name));
-  const retained = lstatSync(trash, { throwIfNoEntry: false })?.isDirectory() ? children(trash).flatMap(children) : [];
-  for (const dir of [...children(roles), ...retained]) {
+  for (const dir of getRoleFolders(configDir)) {
     const store = path.join(dir, ROLE_ASSETS.MATERIALS_SUBDIR);
     if (!lstatSync(store, { throwIfNoEntry: false })?.isDirectory() || !entries(store).length) continue;
     directories.push(store);
@@ -520,11 +517,21 @@ export function collectRoleMaterialProtection(configDir = getUserConfigDir()) {
   return { directories, files };
 }
 
-/** What no file tool may list or open: the materials, and the logs of commands that experts started. */
+/** The records that experts leave behind, as far as they exist. */
+function roleRecords(configDir: string): string[] {
+  return getRoleRecordPaths(configDir).map(entry => entry.path).filter(entry => existsSync(entry));
+}
+
+/** What no file tool may list or open: the materials, and the records that experts leave behind. */
 export function collectRoleMaterialRoots(configDir = getUserConfigDir()): string[] {
   const { directories, files } = collectRoleMaterialProtection(configDir);
-  const logs = path.join(configDir, ROLE_ASSETS.TASK_LOGS_DIR);
-  return [...directories, ...files, ...(existsSync(logs) ? [logs] : [])];
+  return [...directories, ...files, ...roleRecords(configDir)];
+}
+
+/** The folders of all experts. A command that walks a folder above the data directory runs without them. */
+export function collectRoleFolderRoots(configDir = getUserConfigDir()): string[] {
+  return [ROLE_ASSETS.ROLES_DIR, ROLE_ASSETS.TRASH_DIR_NAME].map(name => path.join(configDir, name))
+    .filter(dir => lstatSync(dir, { throwIfNoEntry: false })?.isDirectory());
 }
 
 function materialRealPath(candidate: string): string {
@@ -546,7 +553,7 @@ function isRoleMaterialPath(candidate: string, configDir: string): boolean {
     if (!isSameOrChild(value, roles)) return false;
     const [role, child, name] = path.relative(roles, value).split(path.sep);
     if (!role || !child) return false;
-    if (child === ROLE_ASSETS.MATERIALS_SUBDIR) return true;
+    if (child === ROLE_ASSETS.MATERIALS_SUBDIR || (isRoleWakeFile(child) && !name)) return true;
     if (child === ROLE_ASSETS.MEMORIES_SUBDIR && name && materialReferenceId(name)) return true;
     return child === ROLE_ASSETS.INDEX_FILENAME && collectRoleMaterialProtection(configDir).files
       .some(file => file === value || materialRealPath(file) === value);
@@ -588,6 +595,9 @@ function searchOperands(words: string[]) {
   };
 }
 
+// These only start the command that follows them and add no paths of their own.
+const PLAIN_LAUNCHERS = new Set(['command', 'exec', 'nice', 'nohup', 'setsid', 'timeout']);
+
 // Recursive tools can reach a protected file from above the roles directory.
 // Detect directory walks separately so ordinary commands such as ls and
 // docker build retain their existing sandbox decisions even in the data dir.
@@ -624,7 +634,7 @@ function directoryWalk(command: string) {
     }
     // A wrapper, shell expansion or nested command can supply a root from
     // outside this argv. Retain the broader scan when it cannot be isolated.
-    indirect ||= wrappers.length > 0 || candidates.some(arg => /[$`]/.test(arg) || arg === '-exec' || arg === '-execdir');
+    indirect ||= wrappers.some(wrapper => !PLAIN_LAUNCHERS.has(path.basename(wrapper))) || candidates.some(arg => /[$`]/.test(arg) || arg === '-exec' || arg === '-execdir');
     // Omitted roots (including find -name ... and rg PATTERN) use the
     // resolved working directory. A separate explicit search is still legal.
     const operands = args.filter(arg => !arg.startsWith('-'));
@@ -638,43 +648,57 @@ function directoryWalk(command: string) {
   return { words, traversal, implicit, scanAll: indirect && (implicit || traversal.size > 0) };
 }
 
-// Reject explicit shell targets before selecting foreground, background or PTY,
-// including paths in redirections and commands that may later degrade on wrap.
-// Sandbox masks remain the enforcement mechanism for dynamically computed paths.
-export function targetsRoleMaterial(command: string, cwd: string, protectedPaths: string[]): boolean {
+/**
+ * How a command reaches role materials, judged before selecting foreground, background or PTY, including paths in
+ * redirections and commands that may later degrade on wrap.
+ * 'named': it points at them or walks the data directory itself. That is refused everywhere.
+ * 'above': it only walks a folder further up, such as the home folder. The sandbox hides the experts' folders from
+ * that walk, so it is refused only where no sandbox runs.
+ * Sandbox masks remain the enforcement mechanism for dynamically computed paths.
+ */
+export function roleMaterialReach(command: string, cwd: string, protectedPaths: string[]): 'named' | 'above' | undefined {
   const config = getUserConfigDir();
-  // The sandbox hides the logs of experts' commands like the database, so a search from above them stays allowed.
+  // The sandbox hides the records of experts like the database, so a search from above them stays allowed.
   // Naming them is refused also where no sandbox runs.
-  const logs = path.join(config, ROLE_ASSETS.TASK_LOGS_DIR);
-  if (!protectedPaths.length && !existsSync(logs)) return false;
+  const records = roleRecords(config);
+  if (!protectedPaths.length && !records.length) return;
   const roots = uniqueStrings([...protectedPaths, ...protectedPaths.map(materialRealPath)]);
-  const named = uniqueStrings([...roots, logs, materialRealPath(logs)]);
+  const named = uniqueStrings([...roots, ...records, ...records.map(materialRealPath)]);
+  const dataDir = materialRealPath(config);
+  const isAbove = (dir: string) => dir !== dataDir && isSameOrChild(dataDir, dir);
+  let above = false;
   const { words, traversal, implicit, scanAll } = directoryWalk(command);
   const paths = new Set([...traversal, ...words, ...words.flatMap(word => word.split(/[\s"'=;<>|()]+/))]);
   const roleRoots = [path.join(config, ROLE_ASSETS.ROLES_DIR), path.join(materialRealPath(config), ROLE_ASSETS.ROLES_DIR)];
   const current = materialRealPath(cwd);
-  if (named.some(root => isSameOrChild(current, root))) return true;
+  if (named.some(root => isSameOrChild(current, root))) return 'named';
   // A recursive search with no explicit path can start at the data directory.
-  if (implicit && roots.some(root => isSameOrChild(root, current))) return true;
+  if (implicit && roots.some(root => isSameOrChild(root, current))) {
+    if (!isAbove(current)) return 'named';
+    above = true;
+  }
   for (const word of paths) {
     if (!word) continue;
     const expanded = word.replace(/^\$\{?CODE_AGENT_DATA_DIR\}?(?=\/|$)/, config)
       .replace(/^\$\{?CODE_AGENT_HOME\}?(?=\/|$)/, getHomeDir());
     const candidate = resolveCandidate(expanded, cwd, getHomeDir());
     const actual = materialRealPath(candidate);
-    if (named.some(root => isSameOrChild(candidate, root) || isSameOrChild(actual, root))) return true;
+    if (named.some(root => isSameOrChild(candidate, root) || isSameOrChild(actual, root))) return 'named';
     // Passing a role directory to a recursive utility also targets the store.
     const recursive = scanAll || traversal.has(word);
     if ((recursive || roleRoots.some(root => isSameOrChild(actual, root)))
-      && roots.some(root => isSameOrChild(root, actual))) return true;
+      && roots.some(root => isSameOrChild(root, actual))) {
+      if (!isAbove(actual)) return 'named';
+      above = true;
+    }
     if (globLiteralPrefix(expanded) === expanded) continue;
     // A glob can cross the root before its final component (roles/*/materials/*).
     for (let pattern = candidate; pattern !== path.dirname(pattern); pattern = path.dirname(pattern)) {
-      if (named.some(root => path.matchesGlob(root, pattern))) return true;
-      if (recursive && roleRoots.some(root => path.matchesGlob(root, pattern) || path.matchesGlob(path.dirname(root), pattern))) return true;
+      if (named.some(root => path.matchesGlob(root, pattern))) return 'named';
+      if (recursive && roleRoots.some(root => path.matchesGlob(root, pattern) || path.matchesGlob(path.dirname(root), pattern))) return 'named';
     }
   }
-  return false;
+  return above ? 'above' : undefined;
 }
 
 /**
