@@ -181,6 +181,7 @@ describe('live goal recovery', () => {
     let duplicate: Awaited<ReturnType<typeof continueParkedDurableRun>> | undefined;
     vi.spyOn(ModelRouter.prototype, 'inference').mockImplementation(async () => {
       const stats = begin.mock.contexts[0];
+      if (!(stats instanceof RunStatsState)) throw new Error('Missing initialized run statistics');
       const goal = readGoal();
       const reading = {
         iteration: turns.mock.calls.at(-1)?.[0], total: stats.totalTokensUsed,
