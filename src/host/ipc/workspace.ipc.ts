@@ -1,4 +1,5 @@
 import { checkItemPreview } from '../services/commandCenter/sessionItems';
+import { desktopDemoRoutes } from './workspaceDesktopDemo.ipc';
 import { demoRoutes } from './workspaceDemo.ipc';
 // ============================================================================
 // Workspace IPC Handlers - workspace:* 通道
@@ -14,6 +15,7 @@ import { IPC_CHANNELS } from '../../shared/ipc/legacy-channels';
 import { handleSaveTextToDownloads, handleSaveBinaryToDownloads } from './workspaceSaveExport';
 import { htmlToPdf, imageToPdf } from '../services/design/pdfExport';
 import { handleExportCanvasPptx, handleGenerateSlidesDeck, handleGenerateSlidesOutline, handleGenerateSlidesPreview, type GenerateSlidesDeckPayload, type GenerateSlidesOutlinePayload, type GenerateSlidesPreviewPayload } from './workspaceSlidesExport';
+import { handleArtifactUserState } from './workspaceArtifactUserState';
 import { assertWithinDesignDir } from './workspaceDesignPaths';
 import { listBrands as registryListBrands, saveBrand as registrySaveBrand, deleteBrand as registryDeleteBrand, setActiveBrand as registrySetActiveBrand } from '../services/design/brandRegistry';
 import type { BrandContract } from '../../shared/contract/brandContract';
@@ -870,6 +872,7 @@ const workspaceRoutes = defineDomainRoutes<WorkspaceDomainRequest, WorkspaceRout
   getFileMetadata: async (_ctx, payload) => {
     return await handleGetFileMetadata(payload as { filePath: string });
   },
+  artifactUserState: ({ getAppService }, payload) => handleArtifactUserState(payload, getAppService()?.getWorkingDirectory()),
   getPublishInfo: async (_ctx, payload) => {
     const { filePath } = payload as { filePath: string };
     const standingRefresh = await resolveArtifactStandingRefresh(filePath);
@@ -978,6 +981,7 @@ const workspaceRoutes = defineDomainRoutes<WorkspaceDomainRequest, WorkspaceRout
       action: historyPayload.action,
     });
   },
+  ...desktopDemoRoutes,
   ...demoRoutes,
   dispatchUserBrowserInput: async ({ getUserBrowserLinks }, payload) => {
     // 与 openLinkInRail 同兜底：画面透传不能要求用户先绑工作区

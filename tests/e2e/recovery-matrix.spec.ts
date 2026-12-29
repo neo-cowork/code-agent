@@ -5,7 +5,7 @@
 // action is visible, lineage is not quarantined). The full visible list is
 // recorded; starter cards and expand toggles do not count as an exit.
 import { expect, test, type Page } from './fixtures/axeTest';
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { dismissFirstRunDialogs } from './firstRunDialogs';
 import {
@@ -488,18 +488,99 @@ test('E stream break keeps the segment and continues', async ({ page }) => {
     screenshot: 'test-results/recovery-matrix/E-stream-break.png',
   }, true, part2 || part2AfterReload);
 });
-test('F empty final is not injectable today', async () => {
-  await publish({
-    cell: 'F-empty-final',
-    injection: 'not injectable today',
-    statusText: '',
-    actions: [],
-    actionTaken: 'none',
-    result: 'missing hook: a mock marker that returns empty content with finishReason stop. Hermetic substitute is vitest tests/unit/services/neoTagRuntime.test.ts and tests/unit/services/neoTagContinuation.test.ts.',
-    screenshot: 'n/a',
-    notes: 'e2eLocalAgentModel.ts has no empty-final marker; adding one is out of scope',
-  }, false, false);
+test('F empty final without delivery offers retry before and after reload', async ({ page }) => {
+  const cell = 'F-empty-final';
+  const { server, sessionId } = await openEmptyFinalSession(page, cell);
+  await sendComposer(page, '请回答一个问题：E2E_RECOVERY_EMPTY_FINAL');
+  await expect.poll(() => server.output().includes('[E2E recovery] empty content; finishReason=stop'), {
+    message: 'NOT_RUN: local model did not emit the empty stop',
+    timeout: 20_000,
+  }).toBe(true);
+  const retry = page.getByRole('button', { name: '重试', exact: true });
+  await expect(retry).toBeVisible({ timeout: 20_000 });
+  await preparePage(page, server.baseUrl);
+  await openSession(page, sessionId);
+  await expect(retry).toBeVisible({ timeout: 10_000 });
+  await expect(retry).toBeEnabled();
+  expect(await readdir(server.dirs.workspace)).toEqual([]);
+  await recordEmptyFinal(page, cell, 'none', 'Retry remained available after reload', false);
 });
+
+test('F empty final after delivery retains the openable file', async ({ page }) => {
+  const cell = 'F-empty-final-delivered';
+  const { server, sessionId } = await openEmptyFinalSession(page, cell);
+  await sendComposer(page, '请创建文件 recovery-f.txt：E2E_RECOVERY_EMPTY_FINAL_DELIVER');
+  await expect.poll(() => server.output().includes('[E2E recovery] empty content; finishReason=stop'), {
+    message: 'NOT_RUN: local model did not emit the empty stop',
+    timeout: 30_000,
+  }).toBe(true);
+  expect(await readFile(path.join(server.dirs.workspace, 'recovery-f.txt'), 'utf8')).toBe('Recovery F artifact\n');
+  const file = page.getByRole('button', { name: '打开文件预览: recovery-f.txt', exact: true });
+  await expect(file).toBeVisible();
+  await preparePage(page, server.baseUrl);
+  await openSession(page, sessionId);
+  await expect(file).toBeVisible();
+  await file.click();
+  await expect(page.getByTestId('text-preview')).toContainText('Recovery F artifact');
+  await recordEmptyFinal(page, cell, '打开文件预览', 'File content opened after reload', true);
+});
+
+test('F cancelled empty final does not resume', async ({ page }) => {
+  const cell = 'F-empty-final-cancelled';
+  const { server, sessionId } = await openEmptyFinalSession(page, cell);
+  await sendComposer(page, '请回答一个问题：E2E_RECOVERY_EMPTY_FINAL_CANCEL');
+  await expect.poll(() => server.output().includes('[E2E recovery] awaiting cancellation'), {
+    message: 'NOT_RUN: local model did not enter the cancellation fixture',
+    timeout: 20_000,
+  }).toBe(true);
+  await page.getByTestId('composer-stop-button').click();
+  await expect.poll(() => /cancellation observed[\s\S]*empty content; finishReason=stop/.test(server.output()), {
+    message: 'NOT_RUN: empty stop did not race cancellation',
+  }).toBe(true);
+  await expect.poll(() => server.output().includes('Loop exited due to cancellation')).toBe(true);
+  const token = await getAuthToken(page);
+  const session = async () => {
+    const response = await api(server.baseUrl, token, 'GET', `/api/sessions/${sessionId}`);
+    expect(response.ok).toBe(true);
+    return JSON.parse(response.text).data as { activeRun: boolean; status: string };
+  };
+  await expect.poll(async () => (await session()).activeRun).toBe(false);
+  await expect.poll(async () => (await session()).status).toBe('interrupted');
+  const ids = await messageIds(page, server, sessionId);
+  expect(ids.length).toBeGreaterThan(0);
+  await preparePage(page, server.baseUrl);
+  await openSession(page, sessionId);
+  await expect(page.getByTestId('composer-stop-button')).toHaveCount(0);
+  expect(await session()).toMatchObject({ activeRun: false, status: 'interrupted' });
+  expect(await messageIds(page, server, sessionId)).toEqual(ids);
+  expect(server.output().match(/empty content; finishReason=stop/g)).toHaveLength(1);
+  await recordEmptyFinal(page, cell, '停止', 'Session stayed interrupted without resuming after reload', true);
+});
+
+async function recordEmptyFinal(page: Page, cell: string, actionTaken: string, result: string, autoResolved: boolean) {
+  const surface = await captureSurface(page);
+  await page.screenshot({ path: shotPath(cell), fullPage: false });
+  await publish({
+    cell,
+    injection: 'local model returned empty content with finishReason=stop',
+    ...surface,
+    actionTaken,
+    result,
+    screenshot: `test-results/recovery-matrix/${cell}.png`,
+  }, true, autoResolved);
+}
+
+async function openEmptyFinalSession(page: Page, cell: string) {
+  // Real settings and a dead loopback provider keep the browser send gate configured and
+  // prevent a missing fixture from reaching a live model endpoint.
+  const server = await boot(cell, { isolateLoopback: true, closedBaseUrlPort: await allocatePort() });
+  current = server;
+  await preparePage(page, server.baseUrl);
+  const sessionId = await createSession(server.baseUrl, await getAuthToken(page), cell, server.dirs.workspace);
+  await openSession(page, sessionId);
+  return { server, sessionId };
+}
+
 async function runOrphanCell(page: Page, variant: 'D1' | 'D2', cell: string): Promise<void> {
   const booted = await boot(cell);
   current = booted;
@@ -704,8 +785,8 @@ async function getAuthToken(page: Page): Promise<string> {
   if (!token) throw new Error('window.__CODE_AGENT_TOKEN__ missing');
   return token;
 }
-async function createSession(baseUrl: string, token: string, title: string): Promise<string> {
-  const response = await api(baseUrl, token, 'POST', '/api/sessions', { title });
+async function createSession(baseUrl: string, token: string, title: string, workingDirectory?: string): Promise<string> {
+  const response = await api(baseUrl, token, 'POST', '/api/sessions', { title, workingDirectory });
   expect(response.ok, `create session failed: ${response.status} ${response.text.slice(0, 300)}`).toBe(true);
   const body = JSON.parse(response.text) as { data?: { id?: string } };
   const id = body.data?.id;

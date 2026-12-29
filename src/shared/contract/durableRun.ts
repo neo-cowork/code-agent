@@ -172,6 +172,8 @@ export interface RunEnvelope {
         target: string;
         toolCallId: string;
         approvedCallKey?: string;
+        /** Only a park on an unanswered Automation request can become a fresh refusal during polling. */
+        permissionCode?: 'awaiting_permission';
         /** The user was at the run when it parked. Absent on scheduled or background runs and on parks from older versions. */
         attended?: true;
         /** Persisted only after confirmed Calendar access when post-restart automatic recovery fails or times out. */
@@ -404,6 +406,8 @@ export function isValidEnvBlockedMetadata(block: unknown): block is NonNullable<
   const candidate = block as Partial<NonNullable<RunEnvelope['envBlocked']>> & { autoRecoveryFallback?: unknown };
   if (!isEnvBlockerClass(candidate.class)) return false;
   if (typeof candidate.target !== 'string' || !candidate.target.trim()) return false;
+  if ('permissionCode' in candidate && candidate.permissionCode !== undefined
+    && (candidate.class !== 'perm_automation' || candidate.permissionCode !== 'awaiting_permission')) return false;
   if (candidate.class === 'offline') {
     return candidate.target === 'network' && candidate.toolCallId === undefined && candidate.autoRecoveryFallback === undefined
       && Number.isFinite(candidate.deadlineAt)

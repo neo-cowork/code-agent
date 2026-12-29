@@ -1,3 +1,4 @@
+import type { SkillDraftBackupConfirmation, SkillDraftConfirmResult } from '../skillDraftConflict';
 // ============================================================================
 // IPC Handlers - Invoke + Event handler 接口定义
 // ============================================================================
@@ -366,13 +367,11 @@ export interface IpcInvokeHandlers {
     sessionId: string;
     createdAt: number;
     status: 'pending';
+    nameConflict?: boolean;
+    backupRevision?: string;
   }>>;
   [SKILL_CHANNELS.DRAFT_READ]: (draftId: string) => Promise<string | null>;
-  [SKILL_CHANNELS.DRAFT_CONFIRM]: (draftId: string, workingDirectory?: string) => Promise<{
-    success: boolean;
-    skillPath?: string;
-    error?: string;
-  }>;
+  [SKILL_CHANNELS.DRAFT_CONFIRM]: (draftId: string, workingDirectory?: string, backup?: SkillDraftBackupConfirmation) => Promise<SkillDraftConfirmResult>;
   [SKILL_CHANNELS.DRAFT_REJECT]: (draftId: string) => Promise<{ success: boolean; error?: string }>;
 
   // Session status (multi-session parallel support)
@@ -860,6 +859,13 @@ export interface BudgetAlertEvent {
  * 发 reason code + 参数，不发拼好的中文原文；renderer 侧按 i18n 模板渲染，见 AgentNoticeToast.tsx。
  * 2026-08-08 从 AgentEvent 的 'notification' 分支迁出（那条通路桌面 renderer 端零消费者）。
  */
+export type ExpiredDecisionKind =
+  | 'mcp_elicitation'
+  | 'mcp_oauth_consent'
+  | 'confirm_action'
+  | 'workflow_launch_approval'
+  | 'user_question';
+
 export interface AgentNoticeEvent {
   reasonCode:
     | 'heartbeat_check_failed'
@@ -876,6 +882,6 @@ export interface AgentNoticeEvent {
     status?: string;
     agentName?: string;
     count?: number;
-    kind?: string;
+    kind?: ExpiredDecisionKind;
   };
 }

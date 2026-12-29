@@ -1,3 +1,5 @@
+import { promptCatalogEn } from '../../../i18n/promptCatalog';
+import { useI18n } from '../../../hooks/useI18n';
 // ============================================================================
 // PromptManagerModal - 提示词管理（查看 + override）
 // ============================================================================
@@ -36,6 +38,7 @@ async function invokePrompt<T>(action: string, payload?: unknown): Promise<T> {
 }
 
 export const PromptManagerModal: React.FC = () => {
+  const { t, language } = useI18n();
   const showPromptManager = useAppStore((s) => s.showPromptManager);
   const showSettings = useAppStore((s) => s.showSettings);
   const setShowPromptManager = useAppStore((s) => s.setShowPromptManager);
@@ -75,17 +78,21 @@ export const PromptManagerModal: React.FC = () => {
       .catch((err) => logger.error('Failed to load prompt detail', err));
   }, [selectedId, showPromptManager]);
 
+  const detailCopy = detail && (language === 'en' ? promptCatalogEn[detail.id] ?? t.promptManager.unlisted : detail);
+
   // 按 category 分组
   const grouped = useMemo(() => {
     const map = new Map<string, PromptListItem[]>();
     for (const item of list) {
-      const arr = map.get(item.category) ?? [];
-      arr.push(item);
-      map.set(item.category, arr);
+      const display = language === 'en' ? { ...item, ...(promptCatalogEn[item.id] ?? t.promptManager.unlisted) } : item;
+      const arr = map.get(display.category) ?? [];
+      arr.push(display);
+      map.set(display.category, arr);
     }
     return Array.from(map.entries());
-  }, [list]);
+  }, [language, list, t.promptManager.unlisted]);
 
+  const overridePath = `~/.code-agent/prompts-overrides/${detail?.id}.md`;
   const dirty = detail !== null && editText !== (detail.override ?? detail.defaultText);
 
   const handleSave = useCallback(async () => {
@@ -134,14 +141,14 @@ export const PromptManagerModal: React.FC = () => {
   return (
     <FullScreenPage
       role="dialog"
-      aria-label="提示词"
+      aria-label={t.promptManager.title}
       testId="prompt-manager-panel"
       variant="inline"
     >
       <FullScreenPageHeader
         icon={<ScrollText className="h-4 w-4 text-badge-accent" />}
-        title="提示词"
-        description="默认提示词、自定义覆盖和远端片段"
+        title={t.promptManager.title}
+        description={t.promptManager.description}
         onClose={showSettings ? () => setShowPromptManager(false) : undefined}
       />
 
@@ -149,9 +156,9 @@ export const PromptManagerModal: React.FC = () => {
           {/* 左侧分类列表 */}
           <div className="w-64 border-r border-zinc-700 overflow-y-auto p-2">
             {loading && list.length === 0 ? (
-              <div className="px-3 py-2 text-xs text-zinc-500">加载中…</div>
+              <div className="px-3 py-2 text-xs text-zinc-500">{t.promptManager.loading}</div>
             ) : grouped.length === 0 ? (
-              <div className="px-3 py-2 text-xs text-zinc-500">暂无已注册的 prompt</div>
+              <div className="px-3 py-2 text-xs text-zinc-500">{t.promptManager.empty}</div>
             ) : (
               grouped.map(([category, items]) => (
                 <div key={category} className="space-y-1 mb-3">
@@ -168,11 +175,11 @@ export const PromptManagerModal: React.FC = () => {
                           : 'text-zinc-400 hover:text-zinc-200 hover:bg-zinc-800'
                       }`}
                     >
-                      <span className="text-sm flex-1 truncate" title={item.name}>{item.name}</span>
+                      <span className="text-sm flex-1 truncate" title={language === 'zh' ? item.name : item.description || item.name}>{item.name}</span>
                       {item.overridden && (
                         <span
                           className="w-1.5 h-1.5 rounded-full bg-mark-warning flex-shrink-0"
-                          title="已自定义"
+                          title={t.promptManager.customized}
                         />
                       )}
                     </button>
@@ -184,26 +191,24 @@ export const PromptManagerModal: React.FC = () => {
 
           {/* 右侧详情 */}
           <div className="flex-1 flex flex-col overflow-hidden">
-            {!detail ? (
+            {!detail || !detailCopy ? (
               <div className="flex-1 flex items-center justify-center text-zinc-500 text-sm">
-                选择左侧一个提示词查看
+                {t.promptManager.choose}
               </div>
             ) : (
               <>
                 <div className="px-6 py-4 border-b border-zinc-700 flex items-center justify-between">
                   <div className="min-w-0">
-                    <div className="text-base font-semibold text-zinc-200 truncate">{detail.name}</div>
-                    <div className="text-xs text-zinc-500 mt-0.5 truncate" title={detail.id}>
-                      {detail.category} · {detail.id}
-                    </div>
-                    {detail.description && (
-                      <div className="text-xs text-zinc-400 mt-1">{detail.description}</div>
+                    <div className="text-base font-semibold text-zinc-200 truncate">{detailCopy.name}</div>
+                    <div className="text-xs text-zinc-500 mt-0.5 truncate">{detailCopy.category}</div>
+                    {detailCopy.description && (
+                      <div className="text-xs text-zinc-400 mt-1">{detailCopy.description}</div>
                     )}
                   </div>
                   <div className="flex items-center gap-2 flex-shrink-0">
                     {detail.overridden && (
                       <span className="text-xs px-2 py-1 rounded-full bg-amber-500/15 text-badge-warning border border-badge-warning/30">
-                        已自定义
+                        {t.promptManager.customized}
                       </span>
                     )}
                   </div>
@@ -213,14 +218,14 @@ export const PromptManagerModal: React.FC = () => {
                   {/* 默认文本 */}
                   <div className="flex flex-col min-h-0">
                     <div className="flex items-center justify-between mb-2">
-                      <span className="text-xs font-medium text-zinc-400">默认</span>
+                      <span className="text-xs font-medium text-zinc-400">{t.promptManager.default}</span>
                       <button
                         type="button"
                         onClick={() => handleCopy('default')}
                         className="flex items-center gap-1 text-xs text-zinc-500 hover:text-zinc-300"
                       >
                         {copied === 'default' ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
-                        复制
+                        {t.toolDisplay.copy}
                       </button>
                     </div>
                     <textarea
@@ -234,7 +239,7 @@ export const PromptManagerModal: React.FC = () => {
                   <div className="flex flex-col min-h-0">
                     <div className="flex items-center justify-between mb-2">
                       <span className="text-xs font-medium text-zinc-400">
-                        当前生效 {dirty && <span className="text-badge-warning ml-1">·  未保存</span>}
+                        {t.promptManager.active} {dirty && <span className="text-badge-warning ml-1">{t.promptManager.dirty}</span>}
                       </span>
                       <button
                         type="button"
@@ -242,7 +247,7 @@ export const PromptManagerModal: React.FC = () => {
                         className="flex items-center gap-1 text-xs text-zinc-500 hover:text-zinc-300"
                       >
                         {copied === 'override' ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
-                        复制
+                        {t.toolDisplay.copy}
                       </button>
                     </div>
                     <textarea
@@ -255,8 +260,8 @@ export const PromptManagerModal: React.FC = () => {
                 </div>
 
                 <div className="flex items-center justify-between gap-4 px-6 py-3 border-t border-zinc-700 bg-zinc-900/60 flex-shrink-0">
-                  <div className="text-xs text-zinc-500 flex-1 min-w-0 truncate" title={`保存到 ~/.code-agent/prompts-overrides/${detail.id}.md，下一轮对话立即生效`}>
-                    保存到 <code className="text-zinc-400">~/.code-agent/prompts-overrides/{detail.id}.md</code> · 下一轮对话立即生效
+                  <div className="text-xs text-zinc-500 flex-1 min-w-0 truncate" title={t.promptManager.saveLocation.replace('{path}', () => overridePath)}>
+                    {language === 'zh' ? t.promptManager.saveLocationInline.replace('{path}', () => overridePath) : t.promptManager.saveLocation}
                   </div>
                   <div className="flex items-center gap-2 flex-shrink-0">
                     <button
@@ -266,7 +271,7 @@ export const PromptManagerModal: React.FC = () => {
                       className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-sm text-zinc-300 bg-zinc-800 hover:bg-zinc-700 disabled:opacity-50 disabled:cursor-not-allowed transition-colors whitespace-nowrap"
                     >
                       <RotateCcw className="w-3.5 h-3.5" />
-                      恢复默认
+                      {t.promptManager.reset}
                     </button>
                     <button
                       type="button"
@@ -275,7 +280,7 @@ export const PromptManagerModal: React.FC = () => {
                       className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-sm text-white bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 disabled:cursor-not-allowed transition-colors whitespace-nowrap"
                     >
                       <Save className="w-3.5 h-3.5" />
-                      {saving ? '保存中…' : '保存'}
+                      {saving ? t.common.saving : t.common.save}
                     </button>
                   </div>
                 </div>

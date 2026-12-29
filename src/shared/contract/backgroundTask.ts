@@ -95,12 +95,14 @@ export interface LastToolStep {
   action?: string;
   /** Bash 的 arguments.description；渲染端过滤（usableBashDescription）后才上屏，不是 shortDescription。 */
   description?: string;
-  /** 产生这一步的工具调用 id（task_progress 在 prepare 阶段带来）；notRun/failed 只按它精确落标。 */
+  /** 产生这一步的工具调用 id（task_progress 在 prepare 阶段带来）；notRun/failed/succeeded 只按它精确落标。 */
   callId?: string;
   /** 该调用从未执行（被拒/封存）；缺省 = 未知或已执行。 */
   notRun?: boolean;
   /** the call ran and returned success=false; absent = succeeded or unknown. */
   failed?: boolean;
+  /** the call ran and returned success=true; absent = pending, failed, notRun, or pre-change record. */
+  succeeded?: boolean;
   at: number;
 }
 
@@ -120,12 +122,14 @@ export interface LastToolFailure {
 export interface BashStep {
   description?: string;
   command: string;
-  /** 工具调用 id；结果到达时按它精确标 notRun / failed，绝不按命令文本匹配。 */
+  /** 工具调用 id；结果到达时按它精确标 notRun / failed / succeeded，绝不按命令文本匹配。 */
   callId?: string;
   /** 该调用从未执行（用户拒绝 / 主机封存）；缺省 = 已执行或未知。 */
   notRun?: boolean;
   /** 该调用执行了但返回 success=false（notRun 优先：没跑过的不算失败）；缺省 = 成功、未执行或未知。 */
   failed?: boolean;
+  /** 该调用执行了且返回 success=true；缺省 = 尚未结束、未执行、失败或旧记录。 */
+  succeeded?: boolean;
 }
 
 export interface TaskProgress {

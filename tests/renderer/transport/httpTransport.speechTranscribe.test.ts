@@ -37,6 +37,32 @@ describe('httpTransport.transcribeSpeech — missingComponent', () => {
     expect(result).toMatchObject({ success: false, code: 'NOT_INITIALIZED', missingComponent: 'speech-model' });
   });
 
+  it('keeps the structured failure reason and its scalar placeholders', async () => {
+    respond({
+      success: false,
+      error: '转写超时（超过 300 秒）。',
+      code: 'TIMEOUT',
+      failure: { reason: 'timeout', params: { seconds: 300, note: 'x', nested: { a: 1 }, list: [1] } },
+    });
+
+    const result = await createHttpCodeAgentAPI('http://localhost:8180').transcribeSpeech('YWJj', 'audio/webm');
+
+    expect(result.failure).toEqual({ reason: 'timeout', params: { seconds: 300, note: 'x' } });
+  });
+
+  it.each([
+    [{ reason: 'made-up-reason' }],
+    [{ params: { seconds: 300 } }],
+    ['timeout'],
+    [null],
+  ])('drops a failure outside the contract: %j', async (failure) => {
+    respond({ success: false, error: 'x', code: 'TIMEOUT', failure });
+
+    const result = await createHttpCodeAgentAPI('http://localhost:8180').transcribeSpeech('YWJj', 'audio/webm');
+
+    expect(result.failure).toBeUndefined();
+  });
+
   it('drops values outside the contract instead of passing arbitrary strings through', async () => {
     respond({ success: false, error: 'x', code: 'NOT_INITIALIZED', missingComponent: '/Users/someone/.cache/whisper' });
 

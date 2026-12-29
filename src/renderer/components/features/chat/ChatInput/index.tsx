@@ -89,6 +89,7 @@ import ipcService, { DomainInvokeError } from '../../../../services/ipcService';
 import { invokeNativeCommandAction, isNativeCommandRuntimeAvailable } from '../../../../services/nativeCommandFacade';
 import { goalComposerDraftToParsed } from './parseGoalCommand';
 import { LoopStatusBar } from './LoopStatusBar';
+import { DesktopDemoCard } from './DesktopDemoCard';
 import { MeetingBar } from './MeetingBar';
 import { ScheduleComposerCard } from './ScheduleComposerCard';
 import { ScheduleConfirmCard } from './ScheduleConfirmCard';
@@ -1268,7 +1269,7 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(({
   handleVoiceTranscriptRef.current = handleVoiceTranscript;
   const handleSubmitRef = useRef(submitWithRuntimeChoice);
   handleSubmitRef.current = submitWithRuntimeChoice;
-  const offlineSend = useOfflinePendingSend({ sessionId: currentSessionId, sessionless, scopeProjectId, value, attachments, setValue, setAttachments, disabled: disabled || isUploading, isProcessing: Boolean(isProcessing), replayRef: handleSubmitRef, onDiscardDraft: composerDraft.discard });
+  const offlineSend = useOfflinePendingSend({ sessionId: currentSessionId, sessionless, scopeProjectId, value, attachments, setValue, setAttachments, disabled: disabled || isUploading, isProcessing: Boolean(isProcessing), replayRef: handleSubmitRef, onDiscardDraft: composerDraft.discard, onClaimRestoredDraft: composerDraft.claimRestoredDraft });
   offlineSendRef.current = offlineSend;
   // 浏览器批注（N3）：appshotsStore 已写 pending 后，把 pin 文案塞进输入框并走主提交链路
   // （appshot 附件/XML 与用户手动发送同路径）；必须挂在 handleSubmitRef 之后。
@@ -1445,6 +1446,8 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(({
           <SlotEntry id="loop-status">
             <LoopStatusBar sessionId={currentSessionId} />
           </SlotEntry>
+
+          <SlotEntry id="desktop-demo"><DesktopDemoCard /></SlotEntry>
 
           {/* 「记这场会」录制条（L3 上下文层，组件自闸；入口在 + 菜单） */}
           <SlotEntry id="meeting-status">

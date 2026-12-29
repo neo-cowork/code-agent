@@ -1,3 +1,5 @@
+import { useAppStore } from '../../../../stores/appStore';
+import { languages } from '../../../../i18n';
 // ============================================================================
 // mentionAttachment - @ 面板选中工作区文件 → 附件（文件 chip 的数据载体）
 // ============================================================================
@@ -88,7 +90,7 @@ export async function buildMentionAttachment(input: BuildMentionAttachmentInput)
     const content = await readWorkspaceFile(absolutePath);
     if (content !== null) {
       data = content.length > MAX_MENTION_INLINE_CHARS
-        ? `${content.slice(0, MAX_MENTION_INLINE_CHARS)}\n…（内容过长已截断）`
+        ? `${content.slice(0, MAX_MENTION_INLINE_CHARS)}\n${languages[useAppStore.getState().language].chatIo.attachmentTruncated}`
         : content;
     }
   }

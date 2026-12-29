@@ -2,7 +2,6 @@ import { describe, expect, it } from 'vitest';
 import type { Message } from '../../../src/shared/contract';
 import type { SwarmLaunchRequest } from '../../../src/shared/contract/swarm';
 import { projectTurns } from '../../../src/renderer/hooks/useTurnProjection';
-import { encodeGoalNotice } from '../../../src/shared/contract/goalNotice';
 import { encodeModelFallbackNotice } from '../../../src/renderer/components/features/chat/fallbackNotice';
 
 describe('projectTurns', () => {
@@ -128,7 +127,7 @@ describe('projectTurns', () => {
   });
 
   it('drops stale preamble content when contentParts are authoritative tool-only (no trailing text below tool)', () => {
-    // 实时态：模型先吐 preamble 文本"使用Write工具来创建文件"，随后该消息被精简成
+    // 实时态：模型返回 preamble 文本，随后该消息被精简成
     // 纯工具调用（content_parts 只剩 tool_call，无 text part），但内存里旧 content 仍残留。
     // 不应把残留 content 作为尾随 assistant_text 节点追加到工具行之后。
     const messages: Message[] = [
@@ -136,7 +135,7 @@ describe('projectTurns', () => {
       {
         id: 'assistant-1',
         role: 'assistant',
-        content: '使用Write工具来创建文件', // 残留 preamble（服务端已丢弃，落库 content 为空）
+        content: 'Writing the snapshot note through the real Write tool.', // 残留 preamble
         timestamp: 150,
         toolCalls: [{ id: 'call_1', name: 'Write', arguments: { path: 'a.txt' } }],
         contentParts: [{ type: 'tool_call', toolCallId: 'call_1' }],
@@ -671,28 +670,26 @@ describe('projectTurns', () => {
       {
         id: 'goal-met-1',
         role: 'system',
-        content: encodeGoalNotice({
-          kind: 'met',
-          goal: '修好登录',
-          turns: 2,
-          tokensUsed: 1234,
-          durationMs: 2500,
-        }),
+        content: '',
+        metadata: {
+          goalNotice: { kind: 'met', goal: '修好登录', turns: 2, tokensUsed: 1234, durationMs: 2500 },
+        },
         timestamp: 180,
-        source: 'goal',
       },
     ];
 
     const projection = projectTurns(messages, 'session-goal', false, []);
 
     expect(projection.turns).toHaveLength(1);
+    // 回执钉在结论上方：可折叠的轮把结论锚在卡外固定槽，排在结论之后的节点反而画在结论
+    // 上方；投影时统一钉到结论前一位，直播、重载、折叠、展开是同一个位置。
     expect(projection.turns[0].nodes.map((node) => node.id)).toEqual([
       'user-1',
-      'assistant-1-text',
       'goal-met-1',
+      'assistant-1-text',
     ]);
-    expect(projection.turns[0].nodes[2]?.type).toBe('system');
-    expect(projection.turns[0].nodes[2]?.subtype).toBe('goal_notice');
+    expect(projection.turns[0].nodes[1]?.type).toBe('system');
+    expect(projection.turns[0].nodes[1]?.subtype).toBe('goal_notice');
   });
 
   it('marks a newly submitted normal user turn active while waiting for the assistant response', () => {

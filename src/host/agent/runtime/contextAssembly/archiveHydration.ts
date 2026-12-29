@@ -105,6 +105,9 @@ export function applyArchiveHydration(
 
   const hydratedEntries: ContextTranscriptEntry[] = [];
   for (const ref of requestedRefs.slice(0, 3)) {
+    // Strict scoped archives must be read via read_tool_result_archive with full
+    // principal/session/workspace/permission verification, never auto-hydrated blindly.
+    if (ref.strict) continue;
     const archive = readToolResultArchive(ref);
     if (!archive) continue;
     const hydrated = clampHydratedContent(archive.content);

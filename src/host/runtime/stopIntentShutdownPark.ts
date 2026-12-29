@@ -12,6 +12,7 @@
 // 非 stop 意图（none/background）不改任何行为。
 // ============================================================================
 
+import { getRunInterruptCause } from '../../shared/contract/durableRun';
 import type { RunRegistry } from './runRegistry';
 import { finalizeOrParkDurableRun } from '../agent/orchestrator/durableRunTerminal';
 import { getDaemonQuitIntent } from '../services/daemon/quitIntent';
@@ -76,6 +77,20 @@ export async function parkPrimaryRunsOnStopIntentShutdown(registry: RunRegistry)
         sessionId: handle.context.sessionId,
         error: error instanceof Error ? error.message : String(error),
       });
+    }
+  }
+  // Fast cancellation parks and unregisters before this pass. The lease is
+  // still ours and would otherwise block recovery on immediate relaunch.
+  for (const runId of registry.ownedDurableRunIds()) {
+    const envelope = registry.getDurableEnvelope(runId);
+    if (registry.get(runId) || !envelope || envelope.parentRunId || envelope.engine?.kind === 'external_cli'
+      || envelope.status !== 'waiting' || getRunInterruptCause(envelope) !== 'user_stop') continue;
+    try {
+      if (await registry.releaseDurable(runId)) summary.parked += 1;
+      else summary.errors += 1;
+    } catch (error) {
+      summary.errors += 1;
+      logger.warn('Failed to release stopped run on shutdown', { runId, error: String(error) });
     }
   }
   return summary;

@@ -73,6 +73,13 @@ export interface ToolApprovalPayload {
   displayTool?: string;
   /** 人话动作描述 */
   displayAction?: string;
+  /** 目录授权（request_directory）申请的档位与 agent 给用户的理由；displayTool 是拼好的中文句，非中文界面用这两项。 */
+  requestedAccess?: 'read_only' | 'read_write';
+  accessReason?: string;
+  /** 事件回复会发到哪个会话（host 绑定，不采信参数）。 */
+  replyDestination?: string;
+  /** 邮件（发送 / 存草稿）真正会用到的收件人，host 从 to / cc / bcc 取，其他参数写什么都进不来。 */
+  mailRecipients?: { to: string[]; cc: string[]; bcc: string[] };
   /** B1 对外风险类（EXTERNAL 等），null 表示未分类 */
   riskClass?: string | null;
   /**

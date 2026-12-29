@@ -24,6 +24,8 @@ import { applySnip } from './layers/snip';
 import { applyMicrocompact } from './layers/microcompact';
 import { applyContextCollapse } from './layers/contextCollapse';
 import { applyOverflowRecovery } from './layers/overflowRecovery';
+import type { ContextShrinkOptions, ContextShrinkView } from './layers/contextShrinkLadder';
+import { CONTEXT_SHRINK_LEVELS } from '../../shared/constants';
 import type { ContextInterventionSnapshot } from '../../shared/contract/contextView';
 import { getProtectedMessageIds } from './contextInterventionHelpers';
 import { createLogger } from '../services/infra/logger';
@@ -79,6 +81,12 @@ export interface PipelineConfig {
   interventions?: ContextInterventionSnapshot;
   /** GAP-009: 提供时 L1 超预算结果先落盘再截断（透传给 toolResultBudget） */
   spillSessionId?: string;
+  /** Optional strict archive scope for ProgramOutcome L1 budget compression. */
+  spillScope?: {
+    principalId?: string;
+    workspace?: string;
+    permissionScope?: string;
+  };
   /**
    * Absolute autocompact line from resolveTriggerTokens.
    * Absent → derive from maxTokens with the same function (no output reserve).
@@ -254,6 +262,7 @@ export class CompressionPipeline {
       resolveMaxTokens: (message) => resolveMessageBudget(message, 'l1'),
       protectedMessageIds: toolResultBudgetProtectedMessageIds,
       spillSessionId: config.spillSessionId,
+      spillScope: config.spillScope,
     });
     layersTriggered.push('tool-result-budget');
 
@@ -329,7 +338,7 @@ export class CompressionPipeline {
           collapseProtectedMessageIds.add(messageId);
         }
         await applyContextCollapse(messagesWithTurnIndex, state, {
-          minSpanSize: 3,
+          minSpanSize: CONTEXT_SHRINK_LEVELS[0].minSpanSize,
           summarize: config.summarize,
           maxSummaryTokens: 200,
           protectedMessageIds: collapseProtectedMessageIds,
@@ -366,9 +375,15 @@ export class CompressionPipeline {
   }
 
   /**
-   * Handle API overflow: apply L6 overflow recovery.
+   * Shrink a history by one level. The caller recounts the result and decides
+   * whether the next level is needed (stepShrinkLevels in contextAssembly/compression.ts).
    */
-  handleOverflow(state: CompressionState): void {
-    applyOverflowRecovery(state);
+  async handleOverflow<T extends ProjectableMessage>(
+    state: CompressionState,
+    level: number,
+    messages: T[],
+    options: ContextShrinkOptions,
+  ): Promise<ContextShrinkView<T>> {
+    return applyOverflowRecovery(state, level, messages, options);
   }
 }

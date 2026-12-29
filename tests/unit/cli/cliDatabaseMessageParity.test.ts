@@ -5,8 +5,8 @@ import path from 'path';
 vi.unmock('better-sqlite3');
 import Database from 'better-sqlite3';
 import type { AgentEvent, GoalGateVerificationCard, Message, Session } from '../../../src/shared/contract';
-import { isGoalNoticeMessage, parseGoalNotice } from '../../../src/shared/contract/goalNotice';
-import { createGoalReceiptSink } from '../../../src/host/agent/runtime/goalReceipt';
+import { isGoalNoticeMessage } from '../../../src/shared/contract/message';
+import { GoalNoticeJournal } from '../../../src/host/agent/runtime/goalNoticeJournal';
 import { projectInferenceHistory } from '../../../src/host/context/inferenceHistory';
 import { CLIDatabaseService } from '../../../src/cli/database';
 import { DatabaseService } from '../../../src/host/services/core/databaseService';
@@ -151,12 +151,16 @@ describe('CLIDatabaseService/core DatabaseService message parity', () => {
     { status: 'failed', commandRan: true, keepReason: false },
     { status: 'passed', commandRan: true, keepReason: true },
   ] as const)('reloads one $status goal receipt from SQLite (command: $commandRan)', async ({ status, commandRan, keepReason }) => {
-    const onEvent = vi.fn<(event: AgentEvent) => void>();
-    const sink = createGoalReceiptSink({
-      runId: 'weekly-run',
+    const opening = '/goal Summarize the weekly report';
+    const emitted: AgentEvent[] = [];
+    const journal = new GoalNoticeJournal({
       goal: 'Summarize the weekly report',
-      onEvent,
-      persistMessage: async (message) => cliDb.addMessage(session.id, message),
+      visible: true,
+      resumed: false,
+      resumedElapsedMs: undefined,
+      messages: [{ id: 'user-weekly', role: 'user', content: opening, timestamp: 1_700_000_000_000 }],
+      persist: (message) => Promise.resolve(cliDb.addMessage(session.id, message)).then(() => undefined),
+      emit: (event) => { emitted.push(event); },
     });
     const card: GoalGateVerificationCard = {
       status, requiredStatus: status, summary: 'Internal check output',
@@ -164,31 +168,39 @@ describe('CLIDatabaseService/core DatabaseService message parity', () => {
       evidenceRefIds: ['evidence_568c5052'], skippedChecks: [],
       commands: commandRan ? [{ id: 'test', command: 'test -s report.md', kind: 'test', reason: 'verify', required: true, pass: status === 'passed' }] : [],
     };
-    sink.onEvent({ type: 'goal_gate', data: { gate: 1, pass: status === 'passed', verificationCard: card } });
+    await journal.open(opening);
+    journal.observe({ type: 'goal_gate', data: { gate: 1, pass: status === 'passed', verificationCard: card } });
     // A terminal gate verdict can follow the evidence event without its own card.
-    sink.onEvent({ type: 'goal_gate', data: { gate: 1, pass: false } });
+    journal.observe({ type: 'goal_gate', data: { gate: 1, pass: false } });
     const complete = {
       type: 'goal_complete',
       data: { status: 'met', turns: 2, tokensUsed: 12, degraded: true, degradedReason: 'Needs a date' },
     } as const;
-    sink.onEvent(complete);
-    sink.onEvent(complete);
-    await sink.waitForWrite();
+    journal.observe(complete);
+    journal.observe(complete);
+    await journal.settle();
 
     const connection = new Database(path.join(tmpDir, 'code-agent.db'), { readonly: true });
     try {
       const rows = new SessionRepository(connection).getMessages(session.id);
-      expect(rows).toHaveLength(1);
-      const [row] = rows;
-      expect(row).toMatchObject({ role: 'system', isMeta: true });
+      // The start card and one receipt: the second completion event adds nothing.
+      expect(rows.map((row) => row.metadata?.goalNotice?.kind)).toEqual(['start', 'met']);
+      const [row] = rows.filter((candidate) => candidate.metadata?.goalNotice?.kind === 'met');
+      expect(row).toMatchObject({ role: 'system', content: '' });
+      expect(row.isMeta).toBeUndefined();
       expect(row.source).toBeUndefined();
       expect(isGoalNoticeMessage(row)).toBe(true);
       expect(projectInferenceHistory(rows)).toEqual([]);
-      expect(parseGoalNotice(row.content)).toMatchObject({ kind: 'met', goal: 'Summarize the weekly report', degraded: true, verificationCard: { status } });
-      expect(parseGoalNotice(row.content)?.degradedReason).toBe(keepReason ? 'Needs a date' : undefined);
-      expect(row.content).not.toMatch(/evidence_|Internal check output|test -s report.md/);
-      const live = onEvent.mock.calls.map(([event]) => event).filter((event) => event.type === 'message');
-      expect(live).toEqual([{ type: 'message', data: expect.objectContaining({ id: row.id, content: row.content }) }]);
+      expect(row.metadata?.goalNotice).toMatchObject({
+        kind: 'met', goal: 'Summarize the weekly report', degraded: true, verificationCard: { status },
+      });
+      expect(row.metadata?.goalNotice?.degradedReason).toBe(keepReason ? 'Needs a date' : undefined);
+      expect(JSON.stringify(row.metadata)).not.toMatch(/evidence_|Internal check output|test -s report.md/);
+      const live = emitted.filter((event) => event.type === 'message');
+      expect(live).toEqual([{
+        type: 'message',
+        data: expect.objectContaining({ id: row.id, content: '', metadata: row.metadata }),
+      }]);
     } finally {
       connection.close();
     }

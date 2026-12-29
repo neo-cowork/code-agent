@@ -3,6 +3,8 @@ import type { CreateCronJobInput } from '../../../../services/cronClient';
 import { CRON_EVENT_TRIGGER, CRON_SOURCE_CHAT_CONTEXT } from '@shared/constants';
 import { humanizeEverySchedule, type CronHumanLang } from '@shared/cronHumanize';
 import { estimateScheduleRuns } from '@shared/cronScheduleEstimate';
+import { buildStandingRefreshJobInput, getArtifactRefreshMetadata, type StandingRefreshCadence } from '@shared/artifactStandingRefresh';
+import { cronWriteScopeFolder } from '@shared/cronWriteScope';
 import type { CronJobExecution } from '@shared/contract/cron';
 import { withChangeTracking } from '../../cron/CronChangeTracking';
 import type { PendingScheduleDraft, ScheduleRestatement } from './useScheduleDraft';
@@ -11,9 +13,11 @@ import { mailboxDisplayName } from '../../../../utils/mailboxDisplayName';
 import { languages } from '../../../../i18n';
 import { formatScheduleRunCount } from '../../../../i18n/cronScheduleEstimate';
 import { formatRunCostUsd, redactCronDisplayText } from '../../cron/types';
+import { toDisplayPath } from '../../../../utils/displayPath';
 
 interface ScheduleConfirmLabels {
   what: string;
+  targetArtifact?: string;
   when: string;
   notifyWhen: string;
   sourceChat?: string;
@@ -40,7 +44,7 @@ export interface ScheduleEventConfirmLabels {
 }
 
 interface ScheduleConfirmRow {
-  key: 'what' | 'when' | 'estimate' | 'notifyWhen' | 'sourceChat' | 'result' | 'group' | 'budget' | 'mail';
+  key: 'what' | 'targetArtifact' | 'when' | 'estimate' | 'notifyWhen' | 'sourceChat' | 'result' | 'group' | 'budget' | 'mail';
   label: string;
   value: string;
   hint?: string;
@@ -237,7 +241,7 @@ function formatScheduleWhenLabel(
         : Date.parse(String(schedule.datetime));
       return Number.isFinite(ts)
         ? formatDateTime(ts, lang)
-        : (lang === 'zh' ? '一次性' : 'Once');
+        : languages[lang].chatIo.once;
     }
     case 'cron':
       return formatCronScheduleLabelWithZone(schedule.expression, schedule.timezone, lang);
@@ -264,6 +268,44 @@ function buildSourceChatRow(
     key: 'sourceChat',
     label: labels.sourceChat,
     value: formatValue(displayName, CRON_SOURCE_CHAT_CONTEXT.MAX_MESSAGES),
+  };
+}
+
+export function getScheduleArtifactCadence(schedule: CreateCronJobInput['schedule']): StandingRefreshCadence | undefined {
+  if (schedule.type === 'cron') {
+    const fields = schedule.expression.trim().split(/\s+/);
+    if (fields.length === 6) fields.shift(); // 6 段写法首段是秒，和 cronHumanize 同口径
+    if (fields.length !== 5) return undefined;
+    const [, hour, dayOfMonth, month, dayOfWeek] = fields;
+    if (dayOfMonth !== '*' || month !== '*' || (dayOfWeek !== '*' && dayOfWeek !== '1-5')) return 'weekly';
+    return /^\d+$/.test(hour) ? 'daily' : 'hourly';
+  }
+  if (schedule.type !== 'every') return undefined;
+  const unitsPerDay = { seconds: 24 * 60 * 60, minutes: 24 * 60, hours: 24, days: 1 };
+  const days = schedule.interval / unitsPerDay[schedule.unit];
+  if (days < 1) return 'hourly';
+  return days >= 7 ? 'weekly' : 'daily';
+}
+
+export function bindScheduleArtifact(
+  input: CreateCronJobInput,
+  path: string,
+  instruction: string,
+): CreateCronJobInput | null {
+  const cadence = getScheduleArtifactCadence(input.schedule);
+  if (!cadence || input.action.type !== 'agent') return null;
+  const ref = { path, instruction, cadence };
+  const folder = cronWriteScopeFolder({ metadata: { artifactRefresh: ref } }, undefined);
+  if (!folder) return null;
+  const { action, metadata, tags } = buildStandingRefreshJobInput(ref, folder);
+  if (action.type !== 'agent') return null;
+  return {
+    ...input,
+    runsOn: 'local',
+    scheduleType: input.schedule.type,
+    action: { ...input.action, prompt: action.prompt },
+    metadata,
+    tags: [...new Set([...(Array.isArray(input.tags) ? input.tags : []), ...(tags ?? [])])],
   };
 }
 
@@ -346,6 +388,10 @@ export function buildScheduleConfirmRows(
     { key: 'what', label: labels.what, value: what },
     { key: 'when', label: labels.when, value: when },
   ];
+  const artifactPath = getArtifactRefreshMetadata(draft.input.metadata)?.path;
+  if (artifactPath && labels.targetArtifact) {
+    rows.splice(1, 0, { key: 'targetArtifact', label: labels.targetArtifact, value: toDisplayPath(artifactPath) });
+  }
   if (estimate) {
     const copy = languages[lang].cronScheduleEstimate;
     const cadence = formatScheduleRunCount(copy, estimate);

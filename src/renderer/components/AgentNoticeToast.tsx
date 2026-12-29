@@ -49,8 +49,13 @@ export function formatAgentNoticeToast(event: AgentNoticeEvent, t: Translations)
     }
     case 'historical_images_omitted':
       return interpolatePlural(an.historicalImagesOmitted, params.count ?? 0);
-    case 'interaction_response_expired':
-      return interpolate(an.interactionResponseExpired, { kind: params.kind ?? '请求' });
+    case 'interaction_response_expired': {
+      const kindMap: Record<NonNullable<NonNullable<AgentNoticeEvent['params']>['kind']>, string> = an.expiredDecisionKinds;
+      const kind = params.kind && Object.hasOwn(kindMap, params.kind)
+        ? kindMap[params.kind]
+        : t.chatIo.request;
+      return interpolate(an.interactionResponseExpired, { kind });
+    }
     default: {
       // 穷举检查：新增 reasonCode 忘记在这里加分支会在此处报编译错误
       const exhaustive: never = event.reasonCode;

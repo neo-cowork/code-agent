@@ -77,6 +77,12 @@ describe('built-in expert copy in English UI', () => {
 });
 
 describe('role wake titles', () => {
+  it('recognizes a legacy persisted wake title independently of today’s prefix', () => {
+    const stored = '牧之 · 主动巡检 11-25 09:00';
+    expect(localizeRoleWakeTitle(stored, 'en')).toBe('Muzhi · Proactive check 11-25 09:00');
+    expect(localizeRoleWakeTitle(stored, 'zh')).toBe(stored);
+  });
+
   it.each([
     [`牧之 · ${WAKE} 11-25 09:00`, 'Muzhi · Proactive check 11-25 09:00'],
     [`牧之 · ${WAKE}`, 'Muzhi · Proactive check'],

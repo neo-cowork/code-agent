@@ -141,7 +141,7 @@ export async function executeConfirmAction(
     const decision = await new Promise<{ confirmed: boolean; timedOut: boolean }>((resolve, reject) => {
       const timeout = setTimeout(() => {
         pendingConfirms.delete(request.id);
-        markDecisionRequestExpired(request.id, '确认操作');
+        markDecisionRequestExpired(request.id, 'confirm_action');
         resolve({ confirmed: false, timedOut: true });
       }, timeoutMs);
 

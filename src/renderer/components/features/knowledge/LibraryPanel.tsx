@@ -1,3 +1,4 @@
+import { FINAL_DELIVERABLE_LIBRARY_TAG } from '@shared/i18n/storedLabels';
 import { getDisplaySessionTitle } from '../../../utils/sessionPresentation';
 // ============================================================================
 // LibraryPanel - 资料库全屏页（2026-07-26 导航去重方案 9）
@@ -45,6 +46,7 @@ import { BrandManager } from '../../design/BrandManager';
 import { MeetingsView } from '../meetings/MeetingsView';
 import { DRAFT_SCOPE_KEY, useComposerStore } from '../../../stores/composerStore';
 import { DeliverablePublishBadge } from '../../DeliverablePublishBadge';
+import { LibraryRefreshDetails, LibraryRefreshStatus } from './LibraryStandingRefresh';
 import { ShareLinkPanel } from '../chat/MessageBubble/ShareLinkPanel';
 
 const GLOBAL_SCOPE = 'global';
@@ -61,10 +63,7 @@ interface LibraryItemDraft {
   title: string;
   tags: string;
   summary: string;
-}
-
-function tagsToInput(tags: string[]): string {
-  return tags.join(', ');
+  finalTagLabel?: string;
 }
 
 function parseTags(value: string): string[] {
@@ -136,7 +135,7 @@ export const LibraryPanel: React.FC = () => {
     const ungrouped: LibraryGroup = { id: 'ungrouped', name: t.library.ungrouped, items: [] };
     const visibleItems = items
       .filter((item) => selectedKind === 'all' || item.kind === selectedKind)
-      .filter((item) => matchesLibraryItemSearch(item, search))
+      .filter((item) => matchesLibraryItemSearch(item, search, t.chatIo.finalTag))
       .sort((left, right) => updatedAtDescending ? right.updatedAt - left.updatedAt : left.updatedAt - right.updatedAt);
 
     for (const item of visibleItems) {
@@ -154,7 +153,7 @@ export const LibraryPanel: React.FC = () => {
       }
     }
     return [...grouped.values(), ...(ungrouped.items.length > 0 ? [ungrouped] : [])];
-  }, [items, search, selectedKind, sessionTitles, t.library.ungrouped, updatedAtDescending]);
+  }, [items, search, selectedKind, sessionTitles, t.chatIo.finalTag, t.library.ungrouped, updatedAtDescending]);
 
   const toggleGroup = (groupId: string) => {
     setCollapsedGroups((current) => {
@@ -257,7 +256,12 @@ export const LibraryPanel: React.FC = () => {
 
   const openEdit = (item: LibraryItem) => {
     setEditingItem(item);
-    setDraft({ title: item.title, tags: tagsToInput(item.tags), summary: item.summary ?? '' });
+    // Only translate the reserved tag already on this item. An existing literal
+    // tag with the same label must remain separately editable and round-trip.
+    const finalTagLabel = item.tags.includes(FINAL_DELIVERABLE_LIBRARY_TAG) && !item.tags.includes(t.chatIo.finalTag)
+      ? t.chatIo.finalTag : undefined;
+    const tags = item.tags.map((tag) => tag === FINAL_DELIVERABLE_LIBRARY_TAG ? finalTagLabel ?? tag : tag);
+    setDraft({ title: item.title, tags: tags.join(', '), summary: item.summary ?? '', finalTagLabel });
   };
 
   const closeEdit = () => {
@@ -270,7 +274,7 @@ export const LibraryPanel: React.FC = () => {
     try {
       const updatedItem = await updateLibraryItem(editingItem.id, {
         title: draft.title.trim(),
-        tags: parseTags(draft.tags),
+        tags: parseTags(draft.tags).map((tag) => tag === draft.finalTagLabel ? FINAL_DELIVERABLE_LIBRARY_TAG : tag),
         summary: draft.summary,
       });
       setItems((currentItems) => currentItems.map((item) => (
@@ -556,6 +560,9 @@ export const LibraryPanel: React.FC = () => {
                       {!collapsed && group.items.map((item) => {
                         const publishModel = projectLibraryItemPublishModel(publishInfoByPath[item.pathOrUri]);
                         const expanded = expandedVersionItemIds.has(item.id);
+                        const refresh = publishModel.standingRefresh;
+                        const hasVersions = publishModel.publishedVersions.length > 0;
+                        const hasDetails = hasVersions || Boolean(refresh);
                         return (
                         <React.Fragment key={item.id}>
                         <tr data-library-item={item.id} className={`group border-t border-zinc-800/80 hover:bg-zinc-800/50 ${selectedIds.has(item.id) ? 'bg-indigo-500/10' : 'bg-zinc-900/40'}`}>
@@ -574,17 +581,18 @@ export const LibraryPanel: React.FC = () => {
                               <span className="mt-0.5 flex h-6 w-6 flex-shrink-0 items-center justify-center rounded-md bg-zinc-800">{KIND_ICONS[item.kind]}</span>
                               <div className="min-w-0">
                                 <div className="flex min-w-0 items-center gap-1.5">
-                                  {publishModel.publishedVersions.length > 0 && (
-                                    <button /* ds-allow:button: 条目标题旁的极小版本展开热区 */ type="button" onClick={() => toggleVersions(item.id)} className="shrink-0 rounded p-0.5 text-zinc-500 hover:bg-zinc-800 hover:text-zinc-200" aria-label={t.deliverable.versions} aria-expanded={expanded}>
+                                  {hasDetails && (
+                                    <button /* ds-allow:button: 条目标题旁的极小版本展开热区 */ type="button" onClick={() => toggleVersions(item.id)} className="shrink-0 rounded p-0.5 text-zinc-500 hover:bg-zinc-800 hover:text-zinc-200" aria-label={refresh ? t.library.refreshDetails : t.deliverable.versions} aria-expanded={expanded}>
                                       {expanded ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />}
                                     </button>
                                   )}
                                   <button /* ds-allow:button: 行标题即预览入口，纯文字热区，Button primitive 不适配 */ type="button" onClick={() => handlePreview(item)} title={t.library.preview} className="min-w-0 truncate text-left text-sm text-zinc-200 hover:text-zinc-100 hover:underline">{item.title}</button>
                                   <DeliverablePublishBadge state={publishModel.publishState} testId={`library-publish-state-${item.id}`} />
                                 </div>
+                                {refresh && <LibraryRefreshStatus refresh={refresh} />}
                                 {/* 摘要为空不渲染第二行：绝不回退本地 pathOrUri（内部绝对路径），同 atMentionPanelModel libraryRowSubtitle 口径 */}
                                 {item.summary?.trim() && <div className="mt-0.5 truncate text-[11px] text-zinc-500">{item.summary}</div>}
-                                <div className="mt-1 flex flex-wrap gap-1">{item.tags.map((tag) => <span key={tag} className="rounded bg-zinc-800 px-1.5 py-0.5 text-[10px] text-zinc-400">{tag}</span>)}</div>
+                                <div className="mt-1 flex flex-wrap gap-1">{item.tags.map((tag) => <span key={tag} className="rounded bg-zinc-800 px-1.5 py-0.5 text-[10px] text-zinc-400">{tag === FINAL_DELIVERABLE_LIBRARY_TAG ? t.chatIo.finalTag : tag}</span>)}</div>
                               </div>
                             </div>
                           </td>
@@ -602,11 +610,12 @@ export const LibraryPanel: React.FC = () => {
                           <td className="px-3 py-2.5 text-zinc-500">{new Date(item.updatedAt).toLocaleDateString(language === 'zh' ? 'zh-CN' : 'en-US')}</td>
                           <td className="px-3 py-2.5"><div className="flex items-center gap-1"><IconButton variant="ghost" size="sm" data-testid={`library-preview-${item.id}`} onClick={() => handlePreview(item)} title={t.library.preview} aria-label={t.library.preview} icon={<Eye className="h-3.5 w-3.5" />} /><IconButton variant="ghost" size="sm" data-testid={`library-edit-${item.id}`} onClick={() => openEdit(item)} title={t.library.edit} aria-label={t.library.edit} icon={<Pencil className="h-3.5 w-3.5" />} /><IconButton variant="danger" size="sm" data-testid={`library-delete-${item.id}`} onClick={() => void handleDelete(item.id)} className={confirmingDelete === item.id ? 'bg-red-500/20 text-badge-danger' : ''} title={confirmingDelete === item.id ? t.library.deleteConfirm : t.library.deleteAction} aria-label={confirmingDelete === item.id ? t.library.deleteConfirm : t.library.deleteAction} icon={<Trash2 className="h-3.5 w-3.5" />} /></div></td>
                         </tr>
-                        {expanded && publishModel.publishedVersions.length > 0 && (
+                        {expanded && hasDetails && (
                           <tr className="border-t border-zinc-800/80 bg-zinc-950/40" data-testid={`library-versions-${item.id}`}>
                             <td />
                             <td colSpan={6} className="px-3 py-2.5">
-                              <div className="overflow-hidden rounded-lg border border-teal-500/40 bg-zinc-900/70">
+                              {refresh && <LibraryRefreshDetails filePath={item.pathOrUri} refresh={refresh} onChange={load} />}
+                              {hasVersions && <div className="overflow-hidden rounded-lg border border-teal-500/40 bg-zinc-900/70">
                                 <div className="border-b border-zinc-800 px-3 py-2 text-[11px] text-zinc-500">{t.deliverable.versions}</div>
                                 {publishModel.publishedVersions.map((version, index) => (
                                   <div key={version.version} className="flex items-center gap-2 border-b border-zinc-800/70 px-3 py-2 text-xs last:border-b-0">
@@ -632,7 +641,7 @@ export const LibraryPanel: React.FC = () => {
                                     <button /* ds-allow:button: 草稿行内文字动作 */ type="button" onClick={() => handlePreview(item)} className="inline-flex items-center gap-1 text-badge-info hover:underline"><Eye className="h-3 w-3" />{t.deliverable.viewVersion}</button>
                                   </div>
                                 )}
-                              </div>
+                              </div>}
                             </td>
                           </tr>
                         )}

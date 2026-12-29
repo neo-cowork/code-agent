@@ -111,6 +111,29 @@ describe('applyContextCollapse summary admission', () => {
     expect(projected[1]).not.toHaveProperty('toolCallId');
   });
 
+  it.each([
+    { split: 'after the first result', noteAt: 3 },
+    { split: 'before the last result', noteAt: 4 },
+  ])('leaves a parallel round alone when a system note sits $split', async ({ noteAt }) => {
+    const round = parallelToolRound();
+    round.splice(noteAt, 0, { id: 'note', role: 'system', content: 'files changed on disk', turnIndex: 3 });
+    // A complete round next to it still collapses.
+    const complete = [
+      { id: 'n1', role: 'assistant', content: '', turnIndex: 6, toolCalls: [{ id: 'd1' }] },
+      { id: 'n2', role: 'tool', content: 'single tool output '.repeat(1_000), turnIndex: 7, toolCallId: 'd1' },
+    ];
+    const messages = [...round, ...complete];
+
+    await applyContextCollapse(messages, state, {
+      minSpanSize: 2,
+      maxSummaryTokens: 200,
+      summarize: async () => 'tool round summarized',
+    });
+
+    expect(state.getSnapshot().collapsedSpans.map((span) => span.messageIds)).toEqual([['n1', 'n2']]);
+    expect(orphanCallIds(new ProjectionEngine().projectMessages(messages, state))).toEqual([]);
+  });
+
   it('does not collapse the remainder of a tool round whose assistant was snipped', async () => {
     const messages = parallelToolRound();
     const summarize = vi.fn().mockResolvedValue('parallel tool round summarized');

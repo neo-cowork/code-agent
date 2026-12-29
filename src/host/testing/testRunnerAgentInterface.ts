@@ -107,7 +107,7 @@ interface IsolatedTestExecutionContext extends TestExecutionContext {
   cleanup(): void | Promise<void>;
 }
 
-export type IsolatedTestExecutionFactory = () =>
+export type IsolatedTestExecutionFactory = (workingDirectory?: string) =>
   | IsolatedTestExecutionContext
   | Promise<IsolatedTestExecutionContext>;
 

@@ -13,7 +13,7 @@ Code Agent 使用类型安全的 IPC 通道进行 Electron 主进程和渲染进
 | schema | `src/shared/ipc/schemas/` | 定义 payload / response zod schema |
 | main handler | `src/host/platform/ipcRegistry.ts` | `defineHandler(schema, handler)` 注册时做 payload 校验 |
 | renderer | `src/renderer/services/typedInvoke.ts` | dev 模式校验 response，避免 renderer 误读 |
-| Web HTTP | `src/web/helpers/typedBody.ts` | Express body 用 `parseBody(req, schema)` 校验 |
+| Web HTTP | `src/web/routes/agentLifecycleControls.ts` | 例如取消请求在路由内用 `AgentCancelBodySchema.safeParse` 校验 |
 
 当前只有部分 domain / legacy channel 已迁移，未迁移通道仍走 `window.domainAPI.invoke` 或 legacy `ipcService.invoke`。
 
@@ -251,7 +251,7 @@ Dynamic Workflow（命令式脚本运行时，见 [dynamic-workflow.md](./dynami
 
 ### 评测实验通道 (`evaluation.ipc.ts`)
 
-GAP-017（阶段四）新增的 Harness 对照实验入口。固定模型、变 harness 配置做 ablation 对比，详见 [评测系统指南 — Harness 对照实验](../guides/evaluation-system.md) 与 [极客时间差距修复 spec](../specs/2026-06-02-geektime-gap-remediation.md)。
+GAP-017（阶段四）新增的 Harness 对照实验入口。固定模型、变 harness 配置做 ablation 对比。当前评测入口见[内部评测中心](../../packages/internal/evaluation-center/README.md)。
 
 | 通道常量 | 字符串 | 方向 | Payload | 说明 |
 |---------|--------|------|---------|------|
@@ -260,7 +260,7 @@ GAP-017（阶段四）新增的 Harness 对照实验入口。固定模型、变 
 
 ### Skill 草稿确认通道 (`skill.ipc.ts`)
 
-GAP-005（阶段四）skill 蒸馏半自动确认队列。蒸馏出的草稿**严禁自动入库**，必须经此队列人工确认，详见 [极客时间差距修复 spec](../specs/2026-06-02-geektime-gap-remediation.md)。
+GAP-005（阶段四）skill 蒸馏半自动确认队列。蒸馏出的草稿**严禁自动入库**，必须经此队列人工确认。
 
 | 通道常量 | 字符串 | 方向 | Payload | 说明 |
 |---------|--------|------|---------|------|
@@ -270,7 +270,9 @@ GAP-005（阶段四）skill 蒸馏半自动确认队列。蒸馏出的草稿**�
 
 ### 项目空间通道 (`project.ipc.ts`)
 
-P0-2 项目空间容器，把会话级组织升到项目级。`domain:project` 处理器同时服务桌面原生与 HTTP 双路（不另起 express 路由）。后端 `ProjectService` / `ProjectRepository` 管 `projects` / `project_goals` / `project_roles` 三表 + `sessions.project_id` 幂等回填；设计见 [批次 spec](../specs/2026-06-04-swarm-project-space-and-capability-batch.md)。
+[空间列表](../../src/renderer/components/features/projectSpace/ProjectListView.tsx) 使用归档和恢复。兼容接口 [deleteProject](../../src/host/services/project/projectService.ts) 行为不同，有运行中会话时拒绝删除，有不可迁移历史时转归档，否则把会话移至未归类再删除。调用方要隐藏空间时应更新状态。
+
+P0-2 项目空间容器，把会话级组织升到项目级。`domain:project` 处理器同时服务桌面原生与 HTTP 双路（不另起 express 路由）。后端 `ProjectService` / `ProjectRepository` 管 `projects` / `project_goals` / `project_roles` 三表 + `sessions.project_id` 幂等回填。
 
 | action | 方向 | 说明 |
 |--------|------|------|

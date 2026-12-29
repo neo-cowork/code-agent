@@ -48,12 +48,20 @@ export interface CreateAgentWakeInput {
   createdAt: number;
 }
 
+// The wake scheduler sends this prompt to the model.
+const wakeResumeText = {
+  zh: {
+    trigger: {
+      time: '你之前设定的时间到了',
+      job: '你之前等的那个自动化任务跑完了',
+      event: '你之前等的事件发生了',
+    },
+    resume: (trigger: string, reason: string) => `${trigger}。当初挂起的理由是：${reason}\n\n现在继续把这件事做完。`,
+  },
+};
+
 /** 醒来时投递给会话的续跑提示词。醒来原因原样带回，模型才知道自己当初挂起想干什么。 */
 export function buildWakeResumePrompt(record: Pick<AgentWakeRecord, 'kind' | 'reason'>): string {
-  const trigger = record.kind === 'time'
-    ? '你之前设定的时间到了'
-    : record.kind === 'job'
-      ? '你之前等的那个自动化任务跑完了'
-      : '你之前等的事件发生了';
-  return `${trigger}。当初挂起的理由是：${record.reason}\n\n现在继续把这件事做完。`;
+  const trigger = wakeResumeText.zh.trigger[record.kind];
+  return wakeResumeText.zh.resume(trigger, record.reason);
 }

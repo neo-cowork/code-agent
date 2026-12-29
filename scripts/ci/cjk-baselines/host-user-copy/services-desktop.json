@@ -1,0 +1,8 @@
+{
+  "files": {
+    "src/host/services/desktop/meetingImport.ts": 2,
+    "src/host/services/desktop/meetingMinutes.ts": 1,
+    "src/host/services/desktop/meetingRecords.ts": 1,
+    "src/host/services/desktop/photoLibraryTagger.ts": 1
+  }
+}

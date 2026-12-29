@@ -16,6 +16,7 @@
 // ============================================================================
 import { describe, expect, it, vi } from 'vitest';
 import type { Message, MessageMetadata } from '../../../src/shared/contract';
+import { isGoalNoticeMessage } from '../../../src/shared/contract/message';
 import {
   USER_VISIBLE_SYSTEM_EVENT_REGISTRY,
   type UserVisibleSystemEventKey,
@@ -27,6 +28,7 @@ import { buildRunUiState } from '../../../src/renderer/utils/runWorkbenchProject
 import { applyStreamingMessageDeltasToProjection } from '../../../src/renderer/utils/streamingProjectionOverlay';
 import { applyVoicePartialsToProjection } from '../../../src/renderer/utils/voicePartialOverlay';
 import { projectTurns } from '../../../src/renderer/hooks/useTurnProjection';
+import { buildGoalNoticeMessage } from '../../../src/renderer/components/features/chat/goalNotice';
 
 const SESSION_ID = 'session-1';
 const WORK_ITEM_ID = 'wi-1';
@@ -61,6 +63,7 @@ const SAMPLE_PAYLOADS: { [K in UserVisibleSystemEventKey]: NonNullable<MessageMe
   backgroundWakeDeferred: { taskId: 'session-work-1', outcome: 'completed' },
   mailForwardReplyWithheld: true,
   cronSourceChatUnavailable: true,
+  goalNotice: { kind: 'met', goal: '把项目周报整理成三条要点', turns: 3, tokensUsed: 1234, durationMs: 65_000 },
   backgroundTaskInterrupted: { taskId: 'session-work-1' },
   turnCheckoutNote: {
     operation: 'checkout',
@@ -428,5 +431,141 @@ describe('用户可见 system 事件登记制（P0-2）', () => {
     } finally {
       spy.mockRestore();
     }
+  });
+});
+
+// N-FIX-GOAL-RECEIPT-NOT-PERSISTED：目标开始卡与回执是宿主落库的 role:'system' 行
+// （metadata.goalNotice，正文恒空），按登记表投影；渲染端的乐观开始卡与之同 id。
+describe('目标开始卡与回执按登记表投影', () => {
+  const GOAL = '把项目周报整理成三条要点';
+  const startRow = (id = 'goal-start:u-goal', timestamp = 999) => ({
+    id, role: 'system', content: '', timestamp,
+    metadata: { goalNotice: { kind: 'start', goal: GOAL } },
+  }) as Message;
+  const receiptRow = (id = 'goal-end:u-goal', timestamp = 2_700) => ({
+    id, role: 'system', content: '', timestamp,
+    metadata: {
+      goalNotice: {
+        kind: 'met', goal: GOAL, turns: 2, tokensUsed: 1234, durationMs: 700,
+        verificationCard: { status: 'passed' },
+      },
+    },
+  }) as Message;
+  const earlierTurn = () => [
+    { id: 'u1', role: 'user', content: '上一轮的提问', timestamp: 1_000 },
+    { id: 'a1', role: 'assistant', content: '上一轮的回答', timestamp: 1_500 },
+  ] as Message[];
+  const goalTurn = () => [
+    { id: 'u-goal', role: 'user', content: `/goal ${GOAL}`, timestamp: 2_000 },
+    { id: 'a2', role: 'assistant', content: '', timestamp: 2_600, toolCalls: [{ id: 'tc-1', name: 'Write', arguments: {} }] },
+    { id: 'a3', role: 'assistant', content: '要点已写进 weekly-summary.md。', timestamp: 2_800 },
+  ] as Message[];
+  const nodeIds = (messages: Message[], sessionId = SESSION_ID) => (
+    projectTurns(messages, sessionId, false).turns.map((turn) => turn.nodes.map((node) => node.id))
+  );
+  const nodes = (messages: Message[]) => projectTurns(messages, SESSION_ID, false).turns.flatMap((turn) => turn.nodes);
+
+  it('开始卡排在开启话上方，回执落在目标结束的那一轮、收尾正文之前', () => {
+    const turns = [...earlierTurn(), startRow(), ...goalTurn().slice(0, 2), receiptRow(), ...goalTurn().slice(2)];
+    expect(nodeIds(turns)).toEqual([
+      ['u1', 'a1-text'],
+      ['goal-start:u-goal'],
+      ['u-goal', 'a2-tc-tc-1', 'goal-end:u-goal', 'a3-text'],
+    ]);
+  });
+
+  it('开始卡是紧挨着开启话的独立一条，不算对话轮', () => {
+    const projection = projectTurns([...earlierTurn(), startRow(), ...goalTurn()], SESSION_ID, false);
+    const [cardTurn, goalTurnProjected] = projection.turns.slice(1);
+    expect(cardTurn).toMatchObject({
+      standalone: true, status: 'completed', startTime: 999, endTime: 999,
+      nodes: [{ id: 'goal-start:u-goal', type: 'system', subtype: 'goal_notice' }],
+    });
+    expect(goalTurnProjected?.standalone).toBeUndefined();
+    expect(goalTurnProjected?.nodes.map((node) => node.id)).toEqual(['u-goal', 'a2-tc-tc-1', 'a3-text']);
+  });
+
+  it('行的先后不固定（冷库按时间戳、会话缓存按写入先后），两种顺序画面相同', () => {
+    const coldDatabaseOrder = [...earlierTurn(), startRow(), ...goalTurn(), receiptRow()];
+    const sessionCacheOrder = [...earlierTurn(), goalTurn()[0], startRow(), ...goalTurn().slice(1), receiptRow()];
+    expect(nodeIds(coldDatabaseOrder)).toEqual([
+      ['u1', 'a1-text'],
+      ['goal-start:u-goal'],
+      ['u-goal', 'a2-tc-tc-1', 'goal-end:u-goal', 'a3-text'],
+    ]);
+    expect(nodeIds(sessionCacheOrder)).toEqual(nodeIds(coldDatabaseOrder));
+  });
+
+  it('回执钉在结论上方：直播时它晚于结论到达，重载后行的先后不同，落点不变', () => {
+    const reloaded = [...goalTurn(), receiptRow()];
+    const live = [...goalTurn().slice(0, 2), receiptRow(), ...goalTurn().slice(2)];
+    expect(nodeIds(reloaded)).toEqual([['u-goal', 'a2-tc-tc-1', 'goal-end:u-goal', 'a3-text']]);
+    expect(nodeIds(live)).toEqual(nodeIds(reloaded));
+  });
+
+  it('回执这一行排在结论前面时（降级放行：宿主先发回执、再让模型写收尾），回执钉在收尾上方，不钉到过程说明上方', () => {
+    const processNote = { id: 'a-process', role: 'assistant', content: '要点已经整理好，正在收尾。', timestamp: 2_500 } as Message;
+    const closing = { id: 'a-final', role: 'assistant', content: '本次没有可用的校验命令，请你自己过一遍。', timestamp: 2_900 } as Message;
+    // 会话缓存按写入先后、冷库按时间戳，这里都是「过程说明、回执、收尾」。
+    expect(nodeIds([goalTurn()[0], processNote, receiptRow(), closing])).toEqual([
+      ['u-goal', 'a-process-text', 'goal-end:u-goal', 'a-final-text'],
+    ]);
+  });
+
+  it('开启话已不在列表里（回撤到目标那句之前）时，开始卡留在原位置', () => {
+    expect(nodeIds([...earlierTurn(), startRow()])).toEqual([['u1', 'a1-text'], ['goal-start:u-goal']]);
+  });
+
+  it('新会话的第一张卡独立成一条不进轨道的条目，开启话所在轮照常是当前轮', () => {
+    const projection = projectTurns([startRow(), ...goalTurn().slice(0, 1)], SESSION_ID, true);
+    expect(nodeIds([startRow(), ...goalTurn().slice(0, 1)])).toEqual([['goal-start:u-goal'], ['u-goal']]);
+    expect(projection.activeTurnIndex).toBe(1);
+    expect(projection.turns[0]).toMatchObject({ standalone: true, status: 'completed', nodes: [{ subtype: 'goal_notice' }] });
+  });
+
+  it('节点带着落库的卡片内容，界面语言切换后仍按当前语言出文案', () => {
+    const node = nodes([...goalTurn().slice(0, 1), receiptRow()]).find((candidate) => candidate.id === 'goal-end:u-goal');
+    expect(node).toMatchObject({ type: 'system', subtype: 'goal_notice', content: '' });
+    expect(node?.metadata?.goalNotice).toEqual(receiptRow().metadata?.goalNotice);
+  });
+
+  it('乐观开始卡与落库的开始行同 id：先后到达只投一张', () => {
+    const live = buildGoalNoticeMessage({ kind: 'start', goal: GOAL }, 'u-goal');
+    expect(live).toMatchObject({ id: 'goal-start:u-goal', role: 'system', content: '' });
+    expect(nodes([...earlierTurn(), live, startRow(), ...goalTurn().slice(0, 1)])
+      .filter((node) => node.subtype === 'goal_notice')).toHaveLength(1);
+  });
+
+  it('同一条回执被送达两次（直播 + 重载）只投一个节点', () => {
+    expect(nodes([...goalTurn(), receiptRow(), receiptRow()]).filter((node) => node.subtype === 'goal_notice')).toHaveLength(1);
+  });
+
+  // 卡片内容只写在 metadata.goalNotice 里：正文里的同名 JSON 不论出现在哪种行上都只是正文。
+  // #5320 曾短暂把回执 JSON 写进正文，没有进过任何发版 tag；按 AGENTS.md §5.6 不留兼容读取
+  // （PR #5350 审查 I1），这里守的就是它不被加回来。
+  const bodyJsonRows = () => {
+    const content = JSON.stringify({ __goalNotice: { kind: 'met', goal: GOAL } });
+    return [
+      { id: 'user-paste', role: 'user', content, timestamp: 2_750 },
+      { id: 'system-body', role: 'system', content, timestamp: 2_760 },
+      { id: 'hidden-system-body', role: 'system', isMeta: true, content, timestamp: 2_770 },
+    ] as Message[];
+  };
+
+  it('正文里写着卡片 JSON 的行不成卡：用户行照常显示原文，可见或隐藏的 system 行都不投', () => {
+    const spy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const projected = nodes([...goalTurn(), ...bodyJsonRows()]);
+      expect(projected.filter((node) => node.subtype === 'goal_notice')).toHaveLength(0);
+      expect(projected.filter((node) => node.content.includes('__goalNotice')).map((node) => node.id)).toEqual(['user-paste']);
+      expect(spy).not.toHaveBeenCalled();
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it('读行入口共用的判据只认 metadata.goalNotice', () => {
+    expect([startRow(), receiptRow(), ...bodyJsonRows()].map((row) => isGoalNoticeMessage(row)))
+      .toEqual([true, true, false, false, false]);
   });
 });

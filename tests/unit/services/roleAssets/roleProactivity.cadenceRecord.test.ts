@@ -433,7 +433,7 @@ describe('cadence input checkpoints through wakeRole', () => {
   });
 });
 
-describe('cadence wake with no products and no connected source stays silent', () => {
+describe('cadence wake with no products and no connected source stays silent after the first week', () => {
   const enabledOnly = (id: string) => ({ name: id, kind: 'connector', tags: ['native', id], state: { enable: 'enabled', runtime: 'disconnected' } });
   beforeEach(async () => {
     vi.clearAllMocks();
@@ -443,6 +443,7 @@ describe('cadence wake with no products and no connected source stays silent', (
     primeWakeRun('report', 'should-not-exist');
   });
   afterEach(async () => {
+    vi.useRealTimers();
     Object.assign(fixture, { connected: true, inventory: undefined });
     await fs.rm(mockConfigDir.dir, { recursive: true, force: true });
   });
@@ -457,6 +458,9 @@ describe('cadence wake with no products and no connected source stays silent', (
   ])('%s', async (_case, role, arrange) => {
     await ensureRoleAssetDirs(role);
     await arrange();
+    const { getRoleDir } = await import('../../../../src/host/services/roleAssets/roleAssetPaths');
+    const { birthtimeMs } = await fs.stat(getRoleDir(role));
+    vi.setSystemTime(new Date(Math.ceil(birthtimeMs) + 7 * 24 * 60 * 60 * 1000));
     const result = await wakeRole(role, 'cadence', { workspacePath: mockConfigDir.dir });
     expect.soft(mockSessionManager.createSession, 'wake sessions').toHaveBeenCalledTimes(0);
     expect.soft(mockOrchestrator.sendMessage, 'model calls').toHaveBeenCalledTimes(0);

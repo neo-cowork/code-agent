@@ -1,15 +1,19 @@
 import {
   browserSubmitButtonWordsZh,
   browserSubmitFallbackExtraWordsZh,
-  browserSubmitNonActionPhrasesZh,
   browserSubmitNonActionPrefixesZh,
-  browserSubmitNonActionWholeLabelsZh,
+  browserSubmitNonActionPrefixExceptionsZh,
+  browserSubmitNounLabelsZh,
+  browserSubmitNounLabelTailsZh,
+  browserSubmitProgressLabelsZh,
+  browserSubmitWholeLabelLeadsZh,
+  browserSubmitWholeLabelsZh,
 } from '../i18n/browserSubmitButtonWords';
 
 /**
  * Shared word list for browser click confirmation on submit, publish, sign-up,
  * send, and payment controls. Latin words match on word boundaries; CJK words
- * match as substrings outside specific unambiguous noun/state forms.
+ * match anywhere in a label that is not itself a noun or a state.
  */
 export const BROWSER_SUBMIT_CLICK_WORDS = {
   latin: [
@@ -40,33 +44,50 @@ export const BROWSER_SUBMIT_FALLBACK_EXTRA_WORDS = {
 } as const;
 
 /**
- * Narrow, word-scoped exclusions covering only labels that cannot be read as
- * performing a submit/publish/send/pay action. Ambiguous verb + object labels
- * (e.g. "Publish draft", "Send receipt", "Submit records") are never excluded.
+ * Labels that contain an action word but only name something or report a state.
+ * They describe the label as a whole: a noun phrase inside a longer label
+ * ("提交状态" in "提交状态报告", "pay period" in "Pay period invoice") never
+ * hides the action. Ambiguous labels ("Publish draft") are not listed.
  */
-export const BROWSER_SUBMIT_NON_ACTION_MODIFIERS = {
-  latinPrefixes: [
-    'view',
-    'read',
-    'show',
-    'preview',
-    'search',
-    'find',
-    'filter',
-    'sort',
-    'browse',
-    'already',
+export const BROWSER_SUBMIT_NON_ACTION_LABELS = {
+  /** Reading verbs that open the label and take what follows as their object ("View post"). */
+  latinReadVerbs: ['view', 'read', 'show', 'preview', 'search', 'find', 'filter', 'sort', 'browse'],
+  /** Action words that are also nouns; any other one ending the label is a second verb ("Preview Publish"). */
+  latinNounWords: ['post', 'pay', 'checkout', 'register', 'signup', 'sign-up'],
+  latinNounLabels: [
+    'next post',
+    'previous post',
+    'prev post',
+    'blog post',
+    'forum post',
+    'social post',
+    'base pay',
+    'net pay',
+    'gross pay',
+    'hourly pay',
+    'annual pay',
+    'monthly pay',
+    'weekly pay',
+    'cash register',
+    'pay history',
+    'pay method',
+    'pay methods',
+    'pay stub',
+    'pay stubs',
+    'pay slip',
+    'pay slips',
+    'pay period',
+    'pay periods',
+    'pay scale',
+    'pay scales',
+    'checkout history',
   ],
-  latinWordPrefixes: {
-    post: ['next', 'previous', 'prev', 'blog', 'forum', 'social'],
-    pay: ['base', 'net', 'gross', 'hourly', 'annual', 'monthly', 'weekly'],
-    register: ['cash'],
-  } as Readonly<Record<string, readonly string[]>>,
-  latinWordSuffixes: {
-    pay: ['history', 'method', 'methods', 'stub', 'stubs', 'slip', 'slips', 'period', 'periods', 'scale', 'scales'],
-    checkout: ['history'],
-  } as Readonly<Record<string, readonly string[]>>,
+  latinNounLabelLeads: ['my', 'your', 'all', 'the', 'this', 'recent', 'download', 'export'],
   cjkPrefixes: browserSubmitNonActionPrefixesZh,
-  cjkWholeLabels: browserSubmitNonActionWholeLabelsZh,
-  cjkPhrases: browserSubmitNonActionPhrasesZh,
+  cjkPrefixExceptions: browserSubmitNonActionPrefixExceptionsZh,
+  cjkNounLabels: browserSubmitNounLabelsZh,
+  cjkNounLabelTails: browserSubmitNounLabelTailsZh,
+  cjkProgressLabels: browserSubmitProgressLabelsZh,
+  cjkWholeLabels: browserSubmitWholeLabelsZh,
+  cjkWholeLabelLeads: browserSubmitWholeLabelLeadsZh,
 } as const;

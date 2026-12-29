@@ -71,7 +71,8 @@ vi.mock('../../src/host/services/infra/logger', () => ({
 vi.mock('../../src/host/agent/agentRegistry', () => ({ resolveAgent: () => undefined }));
 vi.mock('../../src/shared/contract/agentRegistry', () => ({ isPanelVisibleAgent: () => false }));
 vi.mock('../../src/host/services/roleAssets/builtinRoles', () => ({ getBuiltinRoleVisual: () => undefined }));
-vi.mock('../../src/host/services/voice/voiceTurnTaking', () => ({
+vi.mock('../../src/host/services/voice/voiceTurnTaking', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../../src/host/services/voice/voiceTurnTaking')>(),
   decideVoiceInterrupt: () => ({ terminal: false }),
   shouldDisarmHangup: () => false,
 }));

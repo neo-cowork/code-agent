@@ -169,19 +169,22 @@ export interface ProgramBudget {
     readonly signal: AbortSignal;
     readonly deadlineAt: number;
     readonly timeoutMs?: number;
+    readonly remainingOutputBytes?: number;
+    /** When true, oversized values up to frameBytes are returned to the host for preview/archive delivery. */
+    readonly allowOversizeOutput?: boolean;
     readonly names: readonly string[];
     /** A host-owned page boundary. The program can never select or configure it. */
     readonly read: (name: string, args: Record<string, unknown>, signal: AbortSignal) => Promise<unknown>;
-  }): Promise<ProgramOutcome>;
+  }): Promise<ProgramRunOutcome>;
 }
 
-export type ProgramOutcome =
+export type ProgramRunOutcome =
   | { ok: true; result: unknown; stats: ProgramStats }
   | { ok: false; error: string; stats: ProgramStats }
   // Refused before a process existed: nothing ran, so there is nothing to report.
   | { ok: false; error: string };
 
-/** Module-internal: read these through ProgramOutcome. */
+/** Module-internal: read these through ProgramRunOutcome. */
 interface ProgramStats {
   readonly pid: number;
   readonly peakRss: number;
@@ -191,13 +194,95 @@ interface ProgramStats {
   readonly peakActive: number;
 }
 
+export type ProgramOutcomeStatus = 'complete' | 'partial' | 'failed' | 'cancelled' | 'unknown';
+export type ProgramOutcomeDelivery = 'full' | 'preview' | 'unavailable';
+
+interface ProgramOutcomeRedactionScope {
+  readonly path: string;
+  readonly reason: 'sensitive_key' | 'secret_pattern' | 'host_path' | 'input_sanitizer';
+  readonly critical: boolean;
+}
+
+export interface ProgramOutcomeUnresolvedItem {
+  readonly code: string;
+  readonly ref?: string;
+  readonly ranges?: readonly (readonly [number, number | null])[];
+  readonly count?: number;
+}
+
+export interface ProgramOutcomeCheckedItem {
+  readonly ref: string;
+  readonly kind: 'text' | 'listing';
+  readonly ranges: readonly ProgramRange[];
+  readonly total?: number;
+  readonly complete: boolean;
+}
+
+export interface ProgramOutcomeEvidence {
+  readonly sourceRefs: readonly string[];
+  /** Number of sourceRefs omitted to fit the remaining output byte budget. */
+  readonly omittedSourceRefs?: number;
+  /** Number of eligible summary statistics not included in the bounded summary. */
+  readonly omittedSummaryStats?: number;
+  /** Number of redaction scopes omitted to fit the output byte budget. */
+  readonly omittedRedactedScopes?: number;
+  /** Host-recorded tool names whose reads produced this outcome (never script-supplied). */
+  readonly sourceTools?: readonly string[];
+  readonly unresolved: readonly string[];
+  /** Number of unresolved codes omitted because even the smallest envelope had no room for them. */
+  readonly omittedUnresolved?: number;
+  readonly unresolvedDetails?: readonly ProgramOutcomeUnresolvedItem[];
+  readonly calls: number;
+  readonly checked?: readonly ProgramOutcomeCheckedItem[];
+  readonly coverageState?: 'complete' | 'partial' | 'unknown';
+}
+
+export interface ProgramOutcomePreviewMeta {
+  readonly originalBytes: number;
+  readonly deliveredBytes: number;
+  readonly budgetBytes: number;
+  readonly archiveAvailable: boolean;
+  readonly archiveFailureCode?: string;
+  readonly summaryStats?: Readonly<Record<string, number | string | boolean>>;
+  /** Last eligible field in the original value; keep it across L1 re-compression. */
+  readonly summaryTailKey?: string;
+}
+
+/**
+ * Host-issued synchronous program outcome. Status, delivery, coverage evidence,
+ * redaction scope and untrusted taint are all decided by the host and cannot be
+ * forged or cleared by script return values.
+ */
+export interface ProgramOutcome {
+  readonly kind: 'program_outcome';
+  readonly version: 1;
+  readonly status: ProgramOutcomeStatus;
+  readonly value?: unknown;
+  readonly evidence: ProgramOutcomeEvidence;
+  readonly redacted: boolean;
+  readonly redactedScopes?: readonly ProgramOutcomeRedactionScope[];
+  readonly delivery: ProgramOutcomeDelivery;
+  readonly artifactId?: string;
+  readonly untrusted: boolean;
+  readonly untrustedSourceRefs?: readonly string[];
+  readonly errorCode?: string;
+  readonly previewMeta?: ProgramOutcomePreviewMeta;
+}
+
 /** The request's plan for one declared parent call. */
 export interface ProgramPlan {
   /** Child tools this request bound. */
   readonly children: readonly string[];
   readonly turn: ProgramBudget;
-  /** The session, turn and workspace the request was assembled for. */
-  readonly scope: { readonly sessionId: string; readonly turnId: string; readonly workspace: string };
+  /** Remaining context-derived inline output budget in UTF-8 bytes, capped at 32 KiB. */
+  readonly remainingOutputBytes?: number;
+  /** The session, turn, principal and workspace the request was assembled for. */
+  readonly scope: {
+    readonly sessionId: string;
+    readonly turnId: string;
+    readonly workspace: string;
+    readonly principalId?: string;
+  };
 }
 
 /**
@@ -325,6 +410,8 @@ export interface ToolContext {
   readonly turnId?: string;
   /** Stable user message that originated this native turn. */
   readonly sourceMessageId?: string;
+  /** Host-only original request used for helper names, not approval or routing. */
+  readonly spawnNamingUserPrompt?: string;
   readonly sessionId: string;
   /** Immutable authorization/artifact boundary for this run. */
   readonly workspace?: string;

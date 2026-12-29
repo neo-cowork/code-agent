@@ -4,6 +4,7 @@ import React, { useEffect, useState } from 'react';
 import { ArrowRight, CalendarCheck, ClipboardList, FileSpreadsheet, Radar } from 'lucide-react';
 import { UNSORTED_PROJECT_ID } from '@shared/contract/project';
 import { getProjectDetail } from '../../../services/projectClient';
+import type { RoleWakeProposal } from '@shared/contract/roleAssets';
 import type { SessionWorkbenchSnapshot } from '@shared/contract/sessionWorkspace';
 import { isPlainChatSummary } from '@shared/i18n/sessionWorkbenchLabels';
 import { useI18n } from '../../../hooks/useI18n';
@@ -13,11 +14,13 @@ import { formatRelativeTime } from '../../../utils/i18nTime';
 import { useProjectNameStore } from '../../../stores/projectNameStore';
 import { isBlankNewSession, type SessionWithMeta } from '../../../stores/sessionStore';
 import { DomainInvokeError } from '../../../services/ipcService';
-import { acceptWakeProposal, listRoles, listWakeProposals } from '../../../services/rolesClient';
+import { acceptWakeProposal, listRoles } from '../../../services/rolesClient';
 import { PlanetSphere } from '../../brand/PlanetSphere';
 import { resolveRoleIcon } from '../shared/RoleIcon';
 import { usePinnedLibraryItems } from './ChatInput/PinnedLibraryChips';
 import { resolveBannerRoleId } from './RoleFirstWakeCard';
+import { RoleWakeProposalList } from './RoleWakeProposalsCard';
+import { useWakeProposals } from './useWakeProposals';
 
 type ResumableSession = Pick<
   SessionWithMeta,
@@ -79,17 +82,20 @@ export function buildDefaultSuggestions(t: Translations): SuggestionItem[] {
 interface ExpertRoleInfo {
   /** 展示名（RolePanelEntry.displayName；缺省回退 roleId，同 RoleFirstWakeCard 的兜底） */
   name: string;
-  cards: SuggestionItem[];
+  roleId: string;
+  icon?: string;
+  quickPrompts: readonly string[];
 }
 
 function buildExpertRoleCards(
   entryIcon: string | undefined,
   quickPrompts: readonly string[],
-  proposals: ReadonlyArray<{ title: string; prompt: string }>,
+  proposals: readonly RoleWakeProposal[],
+  cardLimit: number,
 ): SuggestionItem[] {
   const icon = resolveRoleIcon(entryIcon);
   const cards: SuggestionItem[] = [
-    ...proposals.map((proposal) => ({
+    ...proposals.filter((proposal) => proposal.kind !== 'create_role').map((proposal) => ({
       icon,
       title: proposal.title,
       description: '',
@@ -109,7 +115,7 @@ function buildExpertRoleCards(
   ];
   return cards
     .filter((card) => card.title.trim().length > 0 && card.prompt.trim().length > 0)
-    .slice(0, 4);
+    .slice(0, cardLimit);
 }
 
 // 新会话欢迎页（示例建议 + 工作区上下文标签）——不是通用空态，别并进 primitives/EmptyState
@@ -156,7 +162,11 @@ export const NewSessionWelcome: React.FC<{
   // 分支接住，显示「继续上次的会话：{角色名}」+「这条会话还没有内容」，对刚建好的
   // 专家 thread 自相矛盾（2026-11-05 owner 返修）。专家分支优先于 resumed 分支。
   const expertRoleId = resolveBannerRoleId(session ?? undefined);
-  const [expert, setExpert] = useState<ExpertRoleInfo | null>(null);
+  const [info, setExpert] = useState<ExpertRoleInfo | null>(null);
+  const expert = info?.roleId === expertRoleId ? info : null;
+  const { proposals, remove: removeWakeProposalCard } = useWakeProposals(expertRoleId);
+  const roleDrafts = proposals.filter((proposal) => proposal.kind === 'create_role');
+  const cards = expert ? buildExpertRoleCards(expert.icon, expert.quickPrompts, proposals, 4 - roleDrafts.length) : [];
 
   useEffect(() => {
     if (!expertRoleId) {
@@ -165,18 +175,20 @@ export const NewSessionWelcome: React.FC<{
     }
     let cancelled = false;
     // 卡片数据只取角色既有数据（醒来提议 + 快捷开场 prompt），不加模型调用、不编造。
-    void Promise.all([listRoles(), listWakeProposals(expertRoleId)])
-      .then(([entries, proposals]) => {
+    void listRoles()
+      .then((entries) => {
         if (cancelled) return;
         const entry = entries.find((candidate) => candidate.roleId === expertRoleId);
         setExpert({
+          roleId: expertRoleId,
+          icon: entry?.icon,
           name: (entry?.displayName?.trim() ? localizeBuiltinRole(expertRoleId, { name: entry.displayName.trim() }, language).name : '') || expertRoleId,
-          cards: buildExpertRoleCards(entry?.icon, localizeBuiltinRoleCopy(expertRoleId, { quickPrompts: entry?.quickPrompts ?? [] }, language).quickPrompts, proposals),
+          quickPrompts: localizeBuiltinRoleCopy(expertRoleId, { quickPrompts: entry?.quickPrompts ?? [] }, language).quickPrompts,
         });
       })
       .catch(() => {
         // roles IPC 不可用：保底用 roleId 命名、不摆卡（展示名兜底与 RoleFirstWakeCard 一致）
-        if (!cancelled) setExpert({ name: expertRoleId, cards: [] });
+        if (!cancelled) setExpert(null);
       });
     return () => { cancelled = true; };
   }, [expertRoleId, language]);
@@ -204,12 +216,6 @@ export const NewSessionWelcome: React.FC<{
       return;
     }
     onSend(prompt);
-  };
-  const removeWakeProposalCard = (title: string) => {
-    setExpert((current) => current ? {
-      ...current,
-      cards: current.cards.filter((card) => card.wakeProposalTitle !== title),
-    } : current);
   };
   const handleSuggestionActivate = (prompt: string, wakeProposalTitle?: string) => {
     if (!expertRoleId) {
@@ -239,18 +245,21 @@ export const NewSessionWelcome: React.FC<{
   };
 
   return (
-    <div className="h-full flex flex-col items-center justify-center px-6 py-12">
+    // 输入框上方的卡片（草稿确认、Excel 示范等）会把这块挤矮。矮到放不下时先收紧排版
+    // （short-home，见 global.css），仍放不下就在本区滚动，示例卡不会被卡片裁掉。
+    // 用子元素的 my-auto 居中而不是 justify-center：后者溢出时会把顶部裁到滚不到的地方。
+    <div data-testid="chat-welcome" className="@container-size scrollbar-band flex h-full flex-col items-center overflow-y-auto px-6 py-3">
       {/* max-w-3xl(768px) 与消息流/输入框同宽（2026-07-27 拍板）：首发消息后内容列不再跳 96px */}
-      <div className="w-full max-w-3xl animate-fade-in">
+      <div className="my-auto w-full max-w-3xl animate-fade-in">
         {/* 品牌区（2026-08-02 星球品牌升级拍板，同日修订）：42px 慢转地球（24s/周，
             静态 fx）单独作主视觉——不与 NeoBrandMark 并排（双标并置生硬，且品牌标
             在侧栏常驻，此处重复）。建议卡维持原样（用户否掉"航线"包装）；整页不加
             星点纹理（舷窗原则：阅读区保持干净）。reduced-motion 停转由 PlanetSphere
             内建 CSS 兜底，此处零处理。 */}
-        <div className="mb-4">
+        <div className="mb-4 short-home:hidden">
           <PlanetSphere kind="earth" spinSeconds={24} glowColor="rgba(96,165,250,.20)" size={42} interactive />
         </div>
-        <div className="mb-5 flex items-center justify-between gap-4">
+        <div className="mb-5 flex items-center justify-between gap-4 short-home:mb-3">
           <div className="min-w-0">
             <h1 className="text-xl font-semibold text-zinc-100" data-testid="chat-welcome-title">
               {expertRoleId
@@ -277,13 +286,16 @@ export const NewSessionWelcome: React.FC<{
           </div>
         )}
 
+        {expertRoleId && expert && roleDrafts.length > 0 && (
+          <RoleWakeProposalList roleId={expertRoleId} proposals={roleDrafts} remove={removeWakeProposalCard} />
+        )}
         {expertRoleId ? (
           // 专家空态：只摆角色自己的建议（醒来提议 + 快捷开场 prompt，≤4 张，同一
           // 一键直发 / 填草稿行为），不受工作区或 pin 材料影响；角色没有建议时不摆，绝不回退到
           // 与专家无关的通用职场模板卡。
-          expert !== null && expert.cards.length > 0 && (
-            <div className="grid grid-cols-2 gap-3">
-              {expert.cards.map((card, index) => (
+          cards.length > 0 && (
+            <div className="grid grid-cols-2 gap-3 short-home:gap-2">
+              {cards.map((card, index) => (
                 <SuggestionCard
                   key={`${card.prompt}-${index}`}
                   {...card}
@@ -294,7 +306,7 @@ export const NewSessionWelcome: React.FC<{
             </div>
           )
         ) : showSuggestions && (
-          <div className="grid grid-cols-2 gap-3">
+          <div className="grid grid-cols-2 gap-3 short-home:gap-2">
             {suggestions.map((suggestion, index) => (
               <SuggestionCard
                 key={suggestion.title}
@@ -400,22 +412,25 @@ const SuggestionCard: React.FC<SuggestionCardProps> = ({
     <button
       onClick={() => onActivate(prompt, wakeProposalTitle)}
       className={`group relative min-h-[128px] rounded-lg border p-4 text-left ${accent}
+                  short-home:flex short-home:min-h-0 short-home:items-center short-home:gap-3 short-home:p-3
                   transition-colors duration-200 hover:border-border-hover hover:bg-surface-hover
                   animate-fade-in-up`}
       style={{ animationDelay: `${delay}ms` }}
     >
-      <div className="mb-3 flex items-center justify-between gap-3">
+      <div className="mb-3 flex items-center justify-between gap-3 short-home:mb-0">
         <div className="flex h-8 w-8 items-center justify-center rounded-lg border border-[color-mix(in_srgb,var(--text-primary)_8%,transparent)] bg-black/20">
           <Icon className={`h-4 w-4 ${iconColor}`} />
         </div>
-        <ArrowRight className="h-4 w-4 text-zinc-600 transition-colors group-hover:text-zinc-300" />
+        <ArrowRight className="h-4 w-4 text-zinc-600 transition-colors group-hover:text-zinc-300 short-home:hidden" />
       </div>
 
-      <div className="text-sm font-medium text-zinc-100">
-        {title}
-      </div>
-      <div className="mt-1 text-xs leading-relaxed text-zinc-500">
-        {description}
+      <div className="min-w-0">
+        <div className="text-sm font-medium text-zinc-100">
+          {title}
+        </div>
+        <div className="mt-1 text-xs leading-relaxed text-zinc-500">
+          {description}
+        </div>
       </div>
     </button>
   );

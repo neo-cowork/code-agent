@@ -1,3 +1,4 @@
+import { isPlaceholderSessionTitle } from '../../../src/shared/sessionTitlePlaceholder';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { executeCreateSession, type SessionCreateDeps } from '../../../src/renderer/stores/sessionCreate';
 import { useAppStore } from '../../../src/renderer/stores/appStore';
@@ -75,6 +76,23 @@ describe('executeCreateSession — 复用的草稿就是当前会话时给出回
     expect(useAppStore.getState().composerFocusNonce).toBe(1);
     expect(mockDomainInvoke.mock.calls.some(([, action]) => action === 'create')).toBe(false);
     expect(state.sessions[0].title).toBe('New conversation');
+  });
+
+  it('creates the legacy stored placeholder even when the English UI requests a new conversation', async () => {
+    useAppStore.setState({ language: 'en' });
+    reusable = null;
+    mockDomainInvoke.mockImplementation(async (_domain: string, action: string, payload?: { title?: string }) => ({
+      success: true,
+      data: action === 'create' ? { ...makeDraft('new'), title: payload?.title } : null,
+    }));
+    try {
+      await executeCreateSession(deps, 'New conversation');
+      const request = mockDomainInvoke.mock.calls.find(([, action]) => action === 'create');
+      expect(request?.[2]?.title).toBe('新对话');
+      expect(isPlaceholderSessionTitle(request?.[2]?.title)).toBe(true);
+    } finally {
+      useAppStore.setState({ language: 'zh' });
+    }
   });
 
   it('草稿是别的会话时走切换，不发聚焦请求', async () => {

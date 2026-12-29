@@ -20,6 +20,10 @@ import { createLogger } from '../infra/logger';
 import { getDatabase } from '../core/databaseService';
 import { getConnectorRegistry } from '../../connectors/registry';
 import type { ConnectorExecutionResult } from '../../connectors/base';
+import { appleScriptFailureLogDetail, describeAppleScriptFailure, type AppleScriptFailureCode } from '../../connectors/native/appleScriptFailure';
+import { NATIVE_APP_NAMES } from '../../connectors/native/appNames';
+import { getConfigService } from '../core/configService';
+import { PHOTO_ARCHIVE_FAILURE_COPY } from '../../../shared/i18n/photoArchive';
 
 const logger = createLogger('PhotoLibraryTagger');
 
@@ -255,6 +259,7 @@ export interface ArchiveAlbumOptions {
 export interface ArchiveAlbumReport {
   ok: boolean;
   error?: string;
+  code?: Exclude<AppleScriptFailureCode, 'read_failed'> | 'PHOTOS_DISABLED' | 'PHOTO_ARCHIVE_UNAVAILABLE';
   exportDir?: string;
   processed: number;
   failed: number;
@@ -278,11 +283,13 @@ export async function archiveAlbum(options: ArchiveAlbumOptions): Promise<Archiv
     };
   }
 
+  const copy = PHOTO_ARCHIVE_FAILURE_COPY[getConfigService().getSettings().ui?.language === 'en' ? 'en' : 'zh'];
   const binary = findVisionTaggerBinary();
   if (!binary) {
     return {
       ok: false,
-      error: 'vision-tagger binary 未找到。请运行 scripts/build-vision-tagger.sh',
+      error: copy.PHOTO_ARCHIVE_UNAVAILABLE,
+      code: 'PHOTO_ARCHIVE_UNAVAILABLE',
       processed: 0,
       failed: 0,
       faceCount: 0,
@@ -302,7 +309,8 @@ export async function archiveAlbum(options: ArchiveAlbumOptions): Promise<Archiv
   if (!photosConnector) {
     return {
       ok: false,
-      error: 'photos connector 未注册。请到 Settings → Connectors 启用 Photos',
+      error: copy.PHOTOS_DISABLED,
+      code: 'PHOTOS_DISABLED',
       processed: 0,
       failed: 0,
       faceCount: 0,
@@ -319,9 +327,12 @@ export async function archiveAlbum(options: ArchiveAlbumOptions): Promise<Archiv
       uuids: options.uuids,
     })) as ConnectorExecutionResult<{ exportDir: string; files: string[]; count: number }>;
   } catch (err) {
+    const { code, message } = describeAppleScriptFailure(NATIVE_APP_NAMES.photos, err);
+    logger.warn('Photos export failed', { code, detail: appleScriptFailureLogDetail(err) });
     return {
       ok: false,
-      error: `导出照片失败: ${err instanceof Error ? err.message : String(err)}`,
+      code: code !== 'read_failed' ? code : undefined,
+      error: message,
       processed: 0,
       failed: 0,
       faceCount: 0,

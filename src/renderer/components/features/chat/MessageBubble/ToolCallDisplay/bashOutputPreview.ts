@@ -1,3 +1,5 @@
+import { useAppStore } from '../../../../../stores/appStore';
+import { languages } from '../../../../../i18n';
 // ============================================================================
 // Bash Output Preview — 纯逻辑（无 React 依赖，便于单测）
 // ============================================================================
@@ -60,7 +62,7 @@ export function computeBashPreviewLines(
   const omittedCount = allLines.length - headCount - tailCount;
 
   return {
-    displayLines: [...head, `…省略 ${omittedCount} 行…`, ...tail],
+    displayLines: [...head, languages[useAppStore.getState().language].toolOutputCopy.omittedLines.replace('{count}', String(omittedCount)), ...tail],
     omittedCount,
   };
 }

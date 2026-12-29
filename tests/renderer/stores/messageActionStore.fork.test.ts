@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { IPC_DOMAINS } from '../../../src/shared/ipc';
+import { useAppStore } from '../../../src/renderer/stores/appStore';
 import { useMessageActionStore } from '../../../src/renderer/stores/messageActionStore';
 import { useSessionStore } from '../../../src/renderer/stores/sessionStore';
 
@@ -32,7 +33,11 @@ describe('messageActionStore Fork', () => {
     { id: 'u3', role: 'user', content: '第三问', timestamp: 5 },
   ] as any[];
 
+  const initialLanguage = useAppStore.getState().language;
+  afterEach(() => useAppStore.setState({ language: initialLanguage }));
+
   beforeEach(() => {
+    useAppStore.setState({ language: 'zh' });
     vi.clearAllMocks();
     useMessageActionStore.getState().unregister();
     useSessionStore.setState({

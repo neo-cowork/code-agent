@@ -22,9 +22,14 @@ vi.mock('../../../src/host/config/configPaths', async () => {
 import {
   spillToolResult,
   spillToolResultArchive,
+  spillStrictToolResultArchive,
   buildSpillNotice,
   getToolResultSpillDir,
   readToolResultArchive,
+  findToolResultArchiveRef,
+  resolveAndReadToolResultArchive,
+  removeSessionToolResultSpills,
+  sweepToolResultSpillArchives,
   SPILL_NOTICE_MARKER,
 } from '../../../src/host/utils/toolResultSpill';
 import { TOOL_RESULT_SPILL } from '../../../src/shared/constants';
@@ -36,6 +41,75 @@ describe('toolResultSpill (GAP-009)', () => {
 
   afterAll(() => {
     fs.rmSync(testRoot, { recursive: true, force: true });
+  });
+
+  it('allows the scoped reader to recover an ordinary shared archive', () => {
+    const archive = spillToolResultArchive({ content: 'ordinary legacy output', toolName: 'Bash' });
+    expect(archive).not.toBeNull();
+    expect(resolveAndReadToolResultArchive(archive!.archiveRef.artifactId, { sessionId: 'legacy-reader' }))
+      .toMatchObject({ ok: true, content: 'ordinary legacy output' });
+  });
+
+  it('lets a tool context without a session read back the ordinary archive it wrote', () => {
+    const sessionId = 'protocol-unknown';
+    const archive = spillToolResultArchive({
+      content: 'sessionless full output', toolName: 'Bash', sessionId, toolCallId: 'sessionless-call',
+    });
+    expect(archive).not.toBeNull();
+    const { artifactId } = archive!.archiveRef;
+
+    expect(resolveAndReadToolResultArchive(artifactId, { sessionId }))
+      .toMatchObject({ ok: true, content: 'sessionless full output' });
+    expect(findToolResultArchiveRef(artifactId, sessionId)).toEqual(archive!.archiveRef);
+    // A named session still cannot reach it.
+    expect(resolveAndReadToolResultArchive(artifactId, { sessionId: 'named-session' }))
+      .toEqual({ ok: false, code: 'ARCHIVE_CROSS_SESSION' });
+  });
+
+  it.each(['protocol-unknown', TOOL_RESULT_SPILL.SHARED_SESSION])(
+    'still refuses a strict sidecar placed in the %s directory',
+    (sessionId) => {
+      const access = { sessionId, principalId: 'owner:primary', workspace: '/sample-workspace' };
+      const archive = spillToolResultArchive({
+        content: 'strict output', toolName: 'run_code', sessionId, toolCallId: 'planted-call',
+      });
+      expect(archive).not.toBeNull();
+      const { archiveRef, filePath } = archive!;
+      fs.writeFileSync(
+        `${filePath}.archive.json`,
+        JSON.stringify({ ...archiveRef, strict: true, principalId: access.principalId }),
+        'utf-8',
+      );
+
+      expect(resolveAndReadToolResultArchive(archiveRef.artifactId, access))
+        .toEqual({ ok: false, code: 'ARCHIVE_SESSION_REQUIRED' });
+      expect(findToolResultArchiveRef(archiveRef.artifactId, sessionId)).toBeNull();
+    },
+  );
+
+  it('keeps a strict archive immutable when a spill is projected again', () => {
+    const options = {
+      content: 'strict output', toolName: 'run_code', sessionId: 'stable', toolCallId: 'stable-call',
+      principalId: 'owner:primary', workspace: '/sample-workspace', now: 1000, ttlMs: 500,
+    };
+    const original = spillStrictToolResultArchive(options);
+    expect(original.ok).toBe(true);
+    expect(spillStrictToolResultArchive({ ...options, now: 1200 })).toEqual(original);
+    expect(spillStrictToolResultArchive({ ...options, now: 1200, principalId: 'owner:other' })).toMatchObject({ ok: false });
+    expect(spillStrictToolResultArchive({ ...options, now: 1500 })).toMatchObject({ ok: false });
+  });
+
+  it('does not follow symlinked spill directories during deletion or retention', async () => {
+    const outside = path.join(testRoot, 'outside');
+    fs.mkdirSync(outside, { recursive: true });
+    const marker = path.join(outside, 'keep.txt');
+    fs.writeFileSync(marker, 'retain me');
+    const linkedDir = getToolResultSpillDir('linked-session');
+    fs.mkdirSync(path.dirname(linkedDir), { recursive: true });
+    fs.symlinkSync(outside, linkedDir, 'junction');
+    expect(await removeSessionToolResultSpills('linked-session')).toEqual({ deletedFiles: 0, removedDir: false });
+    expect(await sweepToolResultSpillArchives({ maxAgeMs: 0 })).toMatchObject({ deleted: 0 });
+    expect(fs.readFileSync(marker, 'utf-8')).toBe('retain me');
   });
 
   it('writes full content to the session tool-results directory and returns the path', () => {
@@ -217,5 +291,145 @@ describe('toolResultSpill (GAP-009)', () => {
     const spillPath = spillToolResult({ content: 'data', toolName: 'Bash', sessionId: 's1' });
 
     expect(spillPath).toBeNull();
+  });
+
+  describe('strict scoped archive binding, deletion, and retention', () => {
+    it('rejects missing/shared sessionId without writing to shared directory', () => {
+      for (const badSession of [undefined, '', 'shared', 'protocol-unknown']) {
+        const res = spillStrictToolResultArchive({
+          content: 'payload',
+          toolName: 'run_code',
+          sessionId: badSession,
+          principalId: 'owner:primary',
+          workspace: testRoot,
+        });
+        expect(res).toEqual({ ok: false, code: 'ARCHIVE_SESSION_REQUIRED' });
+      }
+      expect(fs.existsSync(getToolResultSpillDir(TOOL_RESULT_SPILL.SHARED_SESSION))).toBe(false);
+    });
+
+    it('rejects cross-session, cross-principal, cross-workspace, revoked, expired, and tampered reads', () => {
+      const now = 1_700_000_000_000;
+      const wsA = path.join(testRoot, 'ws-a');
+      const wsB = path.join(testRoot, 'ws-b');
+      fs.mkdirSync(wsA, { recursive: true });
+      fs.mkdirSync(wsB, { recursive: true });
+
+      const written = spillStrictToolResultArchive({
+        content: '{"tailTotal":1099}',
+        toolName: 'run_code',
+        sessionId: 'sess-a',
+        principalId: 'owner:primary',
+        workspace: wsA,
+        permissionScope: 'program:read:v1',
+        toolCallId: 'call-strict',
+        ttlMs: 60_000,
+        now,
+      });
+      expect(written.ok).toBe(true);
+      if (!written.ok) return;
+      const { artifactId, filePath } = written.archiveRef;
+
+      // Cross-session lookup fails closed.
+      expect(findToolResultArchiveRef(artifactId, 'sess-b')).toBeNull();
+      expect(findToolResultArchiveRef(artifactId, undefined)).toBeNull();
+      expect(readToolResultArchive(written.archiveRef)).toBeNull();
+
+      const validAccess = {
+        sessionId: 'sess-a',
+        principalId: 'owner:primary',
+        workspace: wsA,
+        permissionScope: 'program:read:v1',
+        now: now + 10_000,
+      };
+      expect(resolveAndReadToolResultArchive(artifactId, validAccess)).toMatchObject({
+        ok: true,
+        content: '{"tailTotal":1099}',
+      });
+      expect(resolveAndReadToolResultArchive(artifactId, { ...validAccess, sessionId: 'sess-b' }))
+        .toEqual({ ok: false, code: 'ARCHIVE_CROSS_SESSION' });
+      expect(resolveAndReadToolResultArchive(artifactId, { ...validAccess, principalId: 'owner:sub-1' }))
+        .toEqual({ ok: false, code: 'ARCHIVE_CROSS_PRINCIPAL' });
+      expect(resolveAndReadToolResultArchive(artifactId, { ...validAccess, workspace: wsB }))
+        .toEqual({ ok: false, code: 'ARCHIVE_CROSS_WORKSPACE' });
+      expect(resolveAndReadToolResultArchive(artifactId, { ...validAccess, revoked: true }))
+        .toEqual({ ok: false, code: 'ARCHIVE_PERMISSION_REVOKED' });
+      expect(resolveAndReadToolResultArchive(artifactId, { ...validAccess, deniedToolNames: ['run_code'] }))
+        .toEqual({ ok: false, code: 'ARCHIVE_PERMISSION_REVOKED' });
+      expect(resolveAndReadToolResultArchive(artifactId, { ...validAccess, permissionScope: undefined }))
+        .toEqual({ ok: false, code: 'ARCHIVE_PERMISSION_REVOKED' });
+      expect(resolveAndReadToolResultArchive(artifactId, { ...validAccess, now: now + 60_000 }))
+        .toEqual({ ok: false, code: 'ARCHIVE_EXPIRED' });
+
+      // Corrupt payload fails hash verification.
+      fs.writeFileSync(filePath, '{"tailTotal":9999}', 'utf-8');
+      expect(resolveAndReadToolResultArchive(artifactId, validAccess))
+        .toEqual({ ok: false, code: 'ARCHIVE_INVALID' });
+    });
+
+    it('deleting a session keeps the archives of another session that shares its directory', async () => {
+      const write = (sessionId: string) => spillToolResultArchive({
+        content: `output of ${sessionId}`, toolName: 'Bash', sessionId, toolCallId: `call-${sessionId}`,
+      })!.archiveRef;
+      const deletedRef = write('team:a');
+      const keptRef = write('team_a');
+      expect(getToolResultSpillDir('team:a')).toBe(getToolResultSpillDir('team_a'));
+
+      expect(await removeSessionToolResultSpills('team:a')).toEqual({ deletedFiles: 2, removedDir: false });
+      expect(fs.existsSync(deletedRef.filePath)).toBe(false);
+      expect(resolveAndReadToolResultArchive(keptRef.artifactId, { sessionId: 'team_a' }))
+        .toMatchObject({ ok: true, content: 'output of team_a' });
+      expect(await removeSessionToolResultSpills('team_a')).toEqual({ deletedFiles: 2, removedDir: true });
+    });
+
+    it('supports session deletion and auditable TTL + quota retention sweeps', async () => {
+      const now = 1_700_000_000_000;
+      const ws = path.join(testRoot, 'ws-ret');
+      fs.mkdirSync(ws, { recursive: true });
+
+      const a = spillStrictToolResultArchive({
+        content: 'A'.repeat(200),
+        toolName: 'run_code',
+        sessionId: 'sess-del',
+        principalId: 'owner:primary',
+        workspace: ws,
+        toolCallId: 'c1',
+        ttlMs: 100_000,
+        now,
+      });
+      const b = spillStrictToolResultArchive({
+        content: 'B'.repeat(200),
+        toolName: 'run_code',
+        sessionId: 'sess-keep',
+        principalId: 'owner:primary',
+        workspace: ws,
+        toolCallId: 'c2',
+        ttlMs: 1_000,
+        now,
+      });
+      const c = spillStrictToolResultArchive({
+        content: 'C'.repeat(300),
+        toolName: 'run_code',
+        sessionId: 'sess-quota',
+        principalId: 'owner:primary',
+        workspace: ws,
+        toolCallId: 'c3',
+        ttlMs: 100_000,
+        now: now + 100,
+      });
+      expect(a.ok && b.ok && c.ok).toBe(true);
+
+      const deleted = await removeSessionToolResultSpills('sess-del');
+      expect(deleted.deletedFiles).toBe(2);
+      expect(deleted.removedDir).toBe(true);
+
+      const sweep = await sweepToolResultSpillArchives({
+        now: now + 5_000,
+        maxTotalBytes: 100,
+      });
+      expect(sweep.deletedExpired).toBe(1);
+      expect(sweep.deletedOverQuota).toBe(1);
+      expect(sweep.failed).toBe(0);
+    });
   });
 });

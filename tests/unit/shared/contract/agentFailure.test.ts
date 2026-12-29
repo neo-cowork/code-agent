@@ -59,6 +59,7 @@ describe('AgentFailureCode contract', () => {
     expect(inferAgentFailureCode({ error })).toBe(AgentFailureCode.InvalidArguments);
     expect(inferAgentFailureCode({ failureCode: AgentFailureCode.InvalidArguments, error })).toBe(AgentFailureCode.InvalidArguments);
     expect(inferAgentFailureCode({ error: 'execution timeout' })).toBe(AgentFailureCode.Timeout);
+    expect(inferAgentFailureCode({ error: '本次执行已取消' })).toBe(AgentFailureCode.CancelledByUser);
     expect(inferAgentFailureCode({ error: 'max token budget exhausted' })).toBe(AgentFailureCode.BudgetExhausted);
     expect(inferAgentFailureCode({ error: 'Max iterations reached' })).toBe(AgentFailureCode.StepCapReached);
     expect(inferAgentFailureCode({ failureCode: AgentFailureCode.StepCapReached, error: 'max token budget exhausted' })).toBe(AgentFailureCode.StepCapReached);

@@ -10,7 +10,6 @@ import type { Language } from '../../../i18n';
 import {
   isInternalRuntimeText,
   NEO_WORK_CARD_PHASE_CHIP_STYLE,
-  NEO_WORK_CARD_PHASE_LABEL,
   statusPhase,
 } from '../chat/neoWorkCardPhase';
 import {
@@ -339,10 +338,10 @@ export const ProjectCollaborationDetailPane: React.FC<ProjectCollaborationDetail
             <Badge className={`font-medium ${NEO_WORK_CARD_PHASE_CHIP_STYLE[granted ? 'running' : phase]}`}>
               {phase === 'running' && <Loader2 className="h-3 w-3 animate-spin" />}
               {granted ? t.neoTopics.fileGranted : fileReason ? t.neoTopics.fileUndelivered
-                : requestedFile && phase === 'done' ? t.neoTopics.fileCompleted : requestedFile ? t.neoTopics.phaseFilters[phase] : NEO_WORK_CARD_PHASE_LABEL[phase]}
+                : requestedFile && phase === 'done' ? t.neoTopics.fileCompleted : requestedFile ? t.neoTopics.phaseFilters[phase] : t.chatTrace.workCardPhase[phase]}
             </Badge>
             <span>{t.neoTopics.requester} {requestedFile && workCard.requesterUserId === 'local-user'
-              ? t.neoTopics.you : formatRequesterLabel(workCard.requesterUserId, currentUser)}</span>
+              ? t.neoTopics.you : formatRequesterLabel(workCard.requesterUserId, currentUser, language)}</span>
             <span>{t.neoTopics.updated} {formatTime(workCard.updatedAt, language)}</span>
             <select
               value={workCard.priority ?? 'medium'}
@@ -482,7 +481,7 @@ export const ProjectCollaborationDetailPane: React.FC<ProjectCollaborationDetail
       )}
       {!requestedFile && changedFiles.length > 0 && (
         <div className="mt-4">
-          <div className="mb-1.5 text-[11px] font-medium text-zinc-500">产物</div>
+          <div className="mb-1.5 text-[11px] font-medium text-zinc-500">{t.neoTopics.artifacts}</div>
           <div className="grid gap-1" data-testid="neo-topic-detail-files">
             {changedFiles.slice(0, 20).map((file) => (
               <div key={file} className="truncate rounded border border-zinc-800 bg-zinc-950/45 px-2 py-1 text-[11px] text-zinc-400">{file}</div>
@@ -495,7 +494,7 @@ export const ProjectCollaborationDetailPane: React.FC<ProjectCollaborationDetail
       {pendingMemory.length > 0 && (
         <div className="mt-4" data-testid="neo-topic-detail-memory">
           <div className="mb-1.5 flex items-center gap-1 text-[11px] font-medium text-badge-accent/70">
-            <Brain className="h-3.5 w-3.5" />可记住
+            <Brain className="h-3.5 w-3.5" />{t.neoTopics.memorable}
           </div>
           <div className="grid gap-1.5">
             {pendingMemory.map((candidate) => (
@@ -507,7 +506,7 @@ export const ProjectCollaborationDetailPane: React.FC<ProjectCollaborationDetail
                   className="inline-flex shrink-0 items-center gap-1 rounded border border-badge-accent/25 bg-fuchsia-400/10 px-1.5 py-0.5 text-[11px] text-badge-accent hover:bg-fuchsia-400/15"
                   data-testid={`neo-topic-detail-approve-memory-${candidate.id}`}
                 >
-                  写入记忆
+                  {t.neoTopics.writeMemory}
                 </button>
               </div>
             ))}

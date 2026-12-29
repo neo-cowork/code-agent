@@ -5,7 +5,7 @@ import type { ToolStepStatus } from '@shared/contract';
 import type { PermissionRequest } from '@shared/contract/permission';
 import { findConnectorToolMetadata } from '@shared/contract/workbenchTools';
 import type { Translations } from '../i18n';
-import { humanizeToolStep } from './humanizeToolStep';
+import { classifyToolCall, humanizeToolStep } from './humanizeToolStep';
 import { humanizeToolError, type HumanizedToolError } from './toolExecutionPresentation';
 import type { SessionPermissionNeedsInputState } from './sessionNeedsInput';
 import { isShellBackgroundTask, notDoneOutcome } from './agentFailureCopy';
@@ -100,16 +100,8 @@ export function describeLastToolStep(
 // 后台代理活动行的状态推导（N-APPROVAL-PENDING-STATUS-COPY）
 // ----------------------------------------------------------------------------
 // LastToolStep 由 host 在工具 START 时写（task_progress），结果到达后按同一 callId
-// 补 failed/notRun。这里一处推导供两个消费方共用
-// （DelegationReceipt 工作态 / MemberConversationView 普通代理页）：
-//   1. 审批未决（pending 或本会话 queued，口径同 useSessionAgentRows.approvalIdsForSession）
-//      且请求点名的就是这个任务/代理（agentId/runId 命中关联键）且工具一致
-//      → pending-approval；
-//   2. 调用已返回 success=false → failed；
-//   3. 其余连接器写工具（findConnectorToolMetadata 带 action 的写档）在目标还在干活时
-//      → running；
-//   4. 其余（读类工具、终态目标）维持 completed 旧词形。
-// ============================================================================
+// 补 failed/notRun/succeeded。聊天任务行和成员页共用以下推导。
+// 未落结局的文件变更只有在目标完成时才沿用旧记录的完成词形。
 
 /** 终态判定：任务不再产生新的工具步。 */
 export function isTaskTerminalStatus(status: string | undefined): boolean {
@@ -156,9 +148,12 @@ export function hasPendingActivityApproval(
   return queued.some(namesThisTarget);
 }
 
+const isBashTool = (tool: string): boolean => tool === 'Bash' || tool === 'bash';
+
 export function resolveAgentActivityStepStatus(input: {
   step: LastToolStep | undefined;
   working: boolean;
+  endedWithoutCompletion?: boolean;
   activityIds: readonly string[];
   sessionId?: string | null;
   permission?: SessionPermissionNeedsInputState | null;
@@ -169,6 +164,14 @@ export function resolveAgentActivityStepStatus(input: {
     return 'pending-approval';
   }
   if (step.failed) return 'failed';
+  if (step.notRun) return 'completed'; // describeLastToolStep uses the skipped wording.
+  const kind = classifyToolCall(step.tool, { action: step.action });
+  if (kind === 'write' || kind === 'append' || kind === 'edit' || kind === 'office') {
+    if (step.succeeded) return 'completed';
+    if (working) return 'running';
+    if (input.endedWithoutCompletion) return 'pending-approval';
+  }
+  if (working && isBashTool(step.tool) && !step.succeeded) return 'running';
   if (working && findConnectorToolMetadata(step.tool)?.action) return 'running';
   return 'completed';
 }

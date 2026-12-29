@@ -16,6 +16,7 @@ import { ToolHeader } from './ToolHeader';
 import { ResultSummary } from './ResultSummary';
 import { McpAppFrame, readMcpAppLink } from './McpAppFrame';
 import { ToolDetails } from './ToolDetails';
+import { SubagentImagePreviews } from './SubagentImagePreviews';
 import { getStatusColor, type ToolStatus } from './styles';
 import {
   buildBrowserComputerActionPreview,
@@ -451,6 +452,8 @@ export function ToolCallDisplay({
 
       {delegationPresentation && !declined && <DelegationReceipt presentation={delegationPresentation} />}
 
+      <SubagentImagePreviews toolCall={toolCall} />
+
       {!delegationPresentation && actionPreview && (
         <BrowserComputerActionPreviewLine preview={actionPreview} />
       )}
@@ -757,7 +760,7 @@ const WorkflowStagePreview: React.FC<{ preview: WorkflowStagePreviewData }> = ({
 const AskUserQuestionRecordBlock: React.FC<{ record: AskUserQuestionRecord }> = ({ record }) => {
   const { t } = useI18n();
   const [expanded, setExpanded] = useState(false);
-  const declinedLine = `${t.userQuestion.declinedRecord}${record.declineReason ? `：${record.declineReason}` : ''}`;
+  const declinedLine = `${t.userQuestion.declinedRecord}${record.declineReason ? t.toolOutputCopy.declineReason.replace('{reason}', () => record.declineReason ?? '') : ''}`;
   const summary = record.kind === 'answered'
     ? t.userQuestion.answeredSummary(record.items.length)
     : declinedLine;

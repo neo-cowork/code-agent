@@ -166,6 +166,7 @@ describe('agentTreeService', () => {
     expect(child?.activeTool).toBe('Edit');
     expect(child?.lastToolStep).toEqual({
       tool: 'Edit',
+      callId: 'tool-edit',
       target: '/repo/src/main.ts',
       at: 55,
     });
@@ -270,7 +271,7 @@ describe('agentTreeService', () => {
       contextRecords: [{ sessionId: 'session-1', agentId: 'member', updatedAt: 20, ...record }],
     }).nodes[0];
 
-    it('executor snapshot flags reach node.bashSteps: denied → notRun, ran and failed → failed, succeeded → no flag', () => {
+    it('executor snapshot flags reach node.bashSteps: denied → notRun, ran and failed → failed, succeeded → succeeded', () => {
       const snapshot = ledger(bashCalls, [{ toolCallId: 'b-ok', success: true, output: 'ok' }, denied('b-denied'), ranAndFailed('b-failed')]);
       expect(snapshot.toolSteps).toEqual([
         { tool: 'Bash', callId: 'b-ok', status: 'completed' },
@@ -282,9 +283,44 @@ describe('agentTreeService', () => {
         snapshot,
       });
       expect(tree?.bashSteps).toEqual([
-        { description: 'List the folder', command: 'ls', callId: 'b-ok' },
+        { description: 'List the folder', command: 'ls', callId: 'b-ok', succeeded: true },
         { description: 'Remove the build output', command: 'rm -rf build', callId: 'b-denied', notRun: true },
         { description: 'Check the quarterly ledger', command: 'cat missing-q4-ledger.csv', callId: 'b-failed', failed: true },
+      ]);
+    });
+
+    it('spawn_agent helper derives succeeded from per-call toolSteps outcomes and leaves pending Bash steps unmarked', () => {
+      const sameCmdPending = call('b-pending', 'Bash', { command: 'python3 -c "print(23+56)"' });
+      const sameCmdDone = call('b-done', 'Bash', { command: 'python3 -c "print(23+56)"' });
+      // Snapshot carries toolSteps only (no succeeded flag on bashSteps yet) to verify derivation from toolSteps by callId.
+      const pendingTree = node({
+        messages: [{ id: 'm-1', role: 'assistant', content: '', timestamp: 10, toolCalls: [sameCmdDone, sameCmdPending] }],
+        snapshot: buildContextSnapshot(
+          [],
+          'test-model',
+          'test',
+          ['Bash'],
+          undefined,
+          [{ command: 'python3 -c "print(23+56)"', callId: 'b-done' }, { command: 'python3 -c "print(23+56)"', callId: 'b-pending' }],
+          [{ tool: 'Bash', callId: 'b-done', status: 'completed' }, { tool: 'Bash', callId: 'b-pending' }],
+        ),
+      });
+      expect(pendingTree?.lastToolStep).toMatchObject({ tool: 'Bash', callId: 'b-pending' });
+      expect(pendingTree?.lastToolStep?.succeeded).toBeUndefined();
+      expect(pendingTree?.lastToolStep?.failed).toBeUndefined();
+      expect(pendingTree?.lastToolStep?.notRun).toBeUndefined();
+      expect(pendingTree?.bashSteps).toEqual([
+        { command: 'python3 -c "print(23+56)"', callId: 'b-done', succeeded: true },
+        { command: 'python3 -c "print(23+56)"', callId: 'b-pending' },
+      ]);
+
+      const completedTree = node({
+        messages: [{ id: 'm-1', role: 'assistant', content: '', timestamp: 10, toolCalls: [sameCmdDone] }],
+        snapshot: ledger([sameCmdDone], [{ toolCallId: 'b-done', success: true, output: '79' }]),
+      });
+      expect(completedTree?.lastToolStep).toMatchObject({ tool: 'Bash', callId: 'b-done', succeeded: true });
+      expect(completedTree?.bashSteps).toEqual([
+        { command: 'python3 -c "print(23+56)"', callId: 'b-done', succeeded: true },
       ]);
     });
 
@@ -313,21 +349,40 @@ describe('agentTreeService', () => {
       ]);
     });
 
-    it.each(['Read', 'Write', 'Edit'] as const)('%s that ran and failed or was denied leaves lastToolStep failed, never success', (tool) => {
-      const missing = call('x1', tool, { file_path: '/repo/missing-q4-ledger.csv' });
-      for (const [result, status] of [[ranAndFailed('x1'), 'failed'], [denied('x1'), 'notRun']] as const) {
-        // 执行器快照的逐次调用表记下这次调用的结局（成员页据它换词形）
-        const snapshot = ledger([missing], [result]);
-        expect(snapshot.toolSteps).toEqual([{ tool, callId: 'x1', status }]);
+    describe.each(['Read', 'Write', 'Edit'])('%s call outcomes', (tool) => {
+      const current = call('x1', tool, { file_path: '/repo/report.md' });
+      const previous = call('x0', tool, current.arguments);
+      it('uses the latest snapshot call when its message has not arrived', () => {
         const tree = node({
-          messages: [
-            { id: 'm-call', role: 'assistant', content: '', timestamp: 10, toolCalls: [missing] },
-            { id: 'm-result', role: 'tool', content: '', timestamp: 11, toolResults: [result] },
-          ],
-          snapshot,
+          messages: [{ id: 'old', role: 'assistant', content: '', timestamp: 10, toolCalls: [previous] }],
+          snapshot: ledger([previous, current], [{ toolCallId: 'x0', success: true }, denied('x1')]),
         });
-        expect(tree?.lastToolStep).toMatchObject({ tool, failed: true });
-      }
+        expect(tree?.lastToolStep).toMatchObject({ tool, callId: 'x1', notRun: true });
+        expect(tree?.lastToolStep?.succeeded).toBeUndefined();
+      });
+      it.each([
+        ['failed', ranAndFailed('x1')],
+        ['notRun', denied('x1')],
+        ['completed', { toolCallId: 'x1', success: true }],
+        [undefined, undefined],
+      ] as const)('projects %s by callId with and without structured results', (status, result) => {
+        const snapshot = ledger([previous, current], [denied('x0'), result]);
+        expect(snapshot.toolSteps?.[1]).toEqual({ tool, callId: 'x1', status });
+        for (const structured of [false, true]) {
+          const tree = node({
+            messages: [
+              { id: 'm-call', role: 'assistant', content: '', timestamp: 10, toolCalls: [previous, current] },
+              { id: 'm-result', role: 'tool', content: '', timestamp: 11, toolResults: structured && result ? [result] : [] },
+            ],
+            snapshot: structured ? { ...snapshot, toolSteps: undefined } : snapshot,
+          });
+          const step = tree?.lastToolStep;
+          expect(step).toMatchObject({ tool, callId: 'x1' });
+          expect([step?.notRun, step?.failed, step?.succeeded]).toEqual([
+            status === 'notRun' || undefined, status === 'failed' || undefined, status === 'completed' || undefined,
+          ]);
+        }
+      });
     });
 
     it('the top step reads a ran-and-failed command as failed from the executor snapshot alone, like the step rows', () => {

@@ -402,6 +402,39 @@ describe('applyConversationStreamEvent host message commits', () => {
       backgroundTaskPreannounce: preannounce,
     });
   });
+
+  // N-FIX-GOAL-RECEIPT-NOT-PERSISTED：目标回执是宿主落库的 system 行，随 message 事件到来；
+  // 同一行直播一次、重放一次时按 id 只留一张。
+  const goalReceipt = (): Message => ({
+    id: 'goal-end:u-goal', role: 'system', content: '', timestamp: 450,
+    metadata: { goalNotice: { kind: 'met', goal: '整理周报', turns: 2, tokensUsed: 20, durationMs: 400 } },
+  });
+  const goalOpening = (): Message[] => [
+    { id: 'goal-start:u-goal', role: 'system', content: '', timestamp: 99, metadata: { goalNotice: { kind: 'start', goal: '整理周报' } } },
+    { id: 'u-goal', role: 'user', content: '/goal 整理周报', timestamp: 100 },
+  ];
+
+  it('adds a goal receipt once when the host delivers the same stored row twice', () => {
+    const messagesRef = { current: [...goalOpening(), { id: 'turn-1', role: 'assistant', content: '要点已写好', timestamp: 300 } as Message] };
+    run({ data: { ...goalReceipt() } }, messagesRef);
+    run({ data: { ...goalReceipt() } }, messagesRef);
+    expect(messagesRef.current.filter((m) => m.id === 'goal-end:u-goal')).toHaveLength(1);
+    expect(messagesRef.current.map((m) => m.id)).toEqual(['goal-start:u-goal', 'u-goal', 'turn-1', 'goal-end:u-goal']);
+  });
+
+  it('projects the live receipt and the reloaded rows to one start card above the request and one receipt', () => {
+    const reply = { id: 'a-2', role: 'assistant', content: '要点已写好', timestamp: 300 } as Message;
+    // Live: one draft carries the turn. Reload: the stored rows, with the same reply and the same card ids.
+    const live = [...goalOpening(), reply, goalReceipt()];
+    const reloaded = [...goalOpening(), { ...reply, toolCalls: [{ id: 'tc-1', name: 'Write', arguments: {} }] }, goalReceipt()];
+    for (const messages of [live, reloaded]) {
+      const nodes = projectTurns(messages, 'session-1', false).turns.flatMap((turn) => turn.nodes);
+      expect(nodes.filter((node) => node.type !== 'tool_call').map((node) => node.id))
+        .toEqual(['goal-start:u-goal', 'u-goal', 'goal-end:u-goal', 'a-2-text']);
+      expect(nodes.filter((node) => node.subtype === 'goal_notice').map((node) => node.metadata?.goalNotice?.kind))
+        .toEqual(['start', 'met']);
+    }
+  });
 });
 
 

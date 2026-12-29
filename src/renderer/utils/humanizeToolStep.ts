@@ -590,7 +590,11 @@ function buildToolStep(
     return (status === 'completed' ? t.toolStepHumanize : t.toolStepHumanize.statusForms[status]).memoryStore;
   }
   // Both an observed reply and a sent reply can complete this step.
-  if (name === 'reply_to_event') return t.toolStepHumanize.eventReply[status];
+  if (name === 'reply_to_event') {
+    return status === 'failed' && renderContext.resultMetadata?.outcomeUnknown === true
+      ? t.toolStepHumanize.eventReplyUnconfirmed
+      : t.toolStepHumanize.eventReply[status];
+  }
   if (SELF_WAKE_TOOL_NAMES.has(name)) return selfWakeStepSentence(name, args, t, status);
   // ponytail: 只认 pattern 恰好是单个 U+FFFD（替换字符）这一种形状——搜「文档里有没有乱码」
   // 是目前唯一会这么调的用法，写成规则集反而要先编出一批还不存在的用法。天花板：出现第二种
@@ -641,7 +645,8 @@ function buildToolStep(
     const fallback = status === 'completed' ? t.toolStepHumanize.bashFallback : t.toolStepHumanize.statusForms[status].bashFallback;
     const description = usableBashDescription(name, args, t);
     if (!description) return fallback;
-    return status === 'completed' || status === 'running' ? description : `${fallback} · ${description}`;
+    // 描述本身不带时态：只有完成态单独显示；结果没到时必须由状态词说明命令还在跑，否则看不出跑没跑完。
+    return status === 'completed' ? description : `${fallback} · ${description}`;
   }
 
   const schemaDescription = '';

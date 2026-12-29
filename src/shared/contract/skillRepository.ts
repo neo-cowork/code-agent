@@ -310,6 +310,7 @@ export interface SkillRecommendation {
   libraryId: string;
   /** 推荐理由 */
   reason: string;
+  match?: { kind: 'semantic' | 'keyword' | 'marketplace'; terms: string[] } | { kind: 'catalog'; description: string };
   /** 推荐分数 (0-1) */
   score: number;
   /** 推荐动作：mount=已安装可挂载（默认），install=未安装可从推荐目录获取 */

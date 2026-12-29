@@ -1,3 +1,4 @@
+import { backgroundWakeForSession } from '../../task/backgroundCompletionWakeScope';
 import { reconcileFinalOutputs } from './requestedOutputs';
 import { continueList } from '../../../shared/utils/continuedList';
 import { getHostTurnProgress } from '../../../shared/i18n/hostTurnProgress';
@@ -83,6 +84,7 @@ import { emitArtifactRepairStopError } from './artifactRepairStopError';
 import { networkReply } from './foregroundNetworkTurn';
 import { emitAssistantClose } from './emitAssistantClose';
 import { ensureUniqueToolCallIds } from './toolCallIdUniqueness';
+import { resolveSpawnDisplayArgs, spawnNamingRequestForTurn } from '../spawnDisplayNamePolicy';
 import { getHostUiLocale } from '../../config/hostUiLocale';
 import { userFacingMessage } from './narrationSuppression';
 const logger = createLogger('MessageProcessor');
@@ -165,6 +167,7 @@ export class MessageProcessor {
   private buildAssistantMessageFromResponse(response: ModelResponse, content: string, surface: TraceEventDataMap['evidence_boundary']['surface'] = 'final_response'): Message {
     // 记录式：只统计问题、不改写正文（2026-09-11 爸拍板）。误伤的代价从「毁掉整段回答」
     // 降到「trace 里多一行」；无证据的断言照原样发出去，但在 evidence_boundary 里留痕。
+    const images = backgroundWakeForSession(this.ctx.sessionId)?.images;
     const claimProblems = checkDocumentEvidenceClaims(content, this.ctx.messages);
     if (claimProblems.length) this.ctx.turnTrace?.record('evidence_boundary', { problems: claimProblems, surface });
     return {
@@ -178,8 +181,10 @@ export class MessageProcessor {
       inputTokens: response.usage?.inputTokens,
       outputTokens: response.usage?.outputTokens,
       modelDecision: response.runtimeDiagnostics?.modelDecision,
-      metadata: attachTurnQualityMetadata(this.ctx, response.backgroundTaskPreannounce
-        ? { backgroundTaskPreannounce: response.backgroundTaskPreannounce } : undefined, response),
+      metadata: attachTurnQualityMetadata(this.ctx, {
+        ...(response.backgroundTaskPreannounce ? { backgroundTaskPreannounce: response.backgroundTaskPreannounce } : {}),
+        ...(images?.length ? { subagentImages: images } : {}),
+      }, response),
       // 逐段就地映射，保住 provider 记录的 text/tool 交错顺序——渲染层拿它当权威顺序。
       // 拍平成「一段合并 text + 其余非 text」会把「先读 config」→Read→「再看 package.json」→Read
       // 渲染成两段旁白粘连并全部前置、两张卡在后，叙事顺序对不上实际发生顺序。
@@ -689,7 +694,13 @@ export class MessageProcessor {
     // 下游一律以 toolCallId 为 Map 键做配对，同 id 后写覆盖前写（导出里 Bash 的
     // 结果被同 id 调用的错误顶掉）。入口统一改写成全局唯一 id，细节见
     // toolCallIdUniqueness.ts。
-    const toolCalls = ensureUniqueToolCallIds(response.toolCalls ?? [], this.ctx.messages).toolCalls;
+    // Slash and Goal turns can use a different tool face but still have an original user request.
+    const namingRequest = spawnNamingRequestForTurn(this.ctx);
+    const calls = (response.toolCalls ?? []).map((call) => {
+      const args = resolveSpawnDisplayArgs(call.name, call.arguments, namingRequest);
+      return args === call.arguments ? call : { ...call, arguments: args };
+    });
+    const toolCalls = ensureUniqueToolCallIds(calls, this.ctx.messages).toolCalls;
     const requestedToolNames = toolCalls.map((toolCall) => toolCall.name).join(', ');
 
     // 强制收尾生效中模型仍回了 tool_use：整轮封口——不派发 executor、不计工具失败
@@ -831,6 +842,7 @@ export class MessageProcessor {
         messages: this.ctx.messages,
         assistantMessage,
         toolCalls: envBlockedCancelledClosures(this.ctx.runId, toolCalls),
+        sessionId: this.ctx.sessionId,
         persistMessage: (message) => this.contextAssembly.addAndPersistMessage(message),
       });
       return 'break';

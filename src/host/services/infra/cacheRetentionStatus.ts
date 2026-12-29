@@ -14,6 +14,7 @@
 // ============================================================================
 
 import { getUserConfigDir } from '../../config/configPaths';
+import { sweepToolResultSpillArchives } from '../../utils/toolResultSpill';
 import { getAppCacheRetentionStatus, sweepAppCacheRetention } from './appCacheRetention';
 import { createLogger } from './logger';
 import {
@@ -69,6 +70,7 @@ export async function retryCacheRetentionSweeps(): Promise<CacheRetentionStatus>
   const settled = await Promise.allSettled([
     sweepAppCacheRetention(),
     sweepPresentationPreviewRetention(),
+    sweepToolResultSpillArchives(),
   ]);
   for (const result of settled) {
     if (result.status === 'rejected') {

@@ -1,3 +1,4 @@
+import { FINAL_DELIVERABLE_LIBRARY_TAG } from '@shared/i18n/storedLabels';
 import { CRON_NOT_DONE, trackCronTerminalVerdict } from '../task/cronTerminalVerdict';
 import { withTrackedAutomationRun } from '../task/automationRunTracker';
 import { cronRunPreapproval } from './cronPreapproval';
@@ -32,6 +33,8 @@ import {
   buildCronAgentPrompt,
   CRON_NO_WORKING_FOLDER_NOTICE,
   CRON_NO_WORKING_FOLDER_NOTICE_EN,
+  CRON_WORKING_FOLDER_NOTICE,
+  CRON_WORKING_FOLDER_NOTICE_EN,
   resolveCronReplyLanguage,
   truncateUtf8Snapshot,
 } from './cronAgentPrompt';
@@ -54,7 +57,7 @@ import {
   sourceChatUnavailableNoticeFor,
   withCronSourceChatUnavailablePushNotice,
 } from './cronSourceChatContext';
-import { cronSourceSessionIdFromDefinition } from '../../shared/cronWriteScope';
+import { cronSourceSessionIdFromDefinition, cronWorkingDirectoryFromMetadata } from '../../shared/cronWriteScope';
 import { recordCronConnectorLost, refreshLostCoreCliConnectors, scanLostMcpConnectors } from './cronConnectorLost';
 import { alignTriageSummary } from './cronTriageSummary';
 import { isIncompleteCronResult, parseCronRunDigest } from '../../shared/cronRunDigest';
@@ -247,9 +250,12 @@ export async function executeCronAgentAction(
   // 与 readOnly 会话档双保险。必须在 sendMessage 前标注。
   const optInPersonalSkillIds = normalizePersonalSkillIds(action.allowedPersonalSkillIds);
   const timeZone = definition.schedule.type === 'cron' ? definition.schedule.timezone : undefined;
-  const noWorkingFolderNotice = resolveCronReplyLanguage(action.prompt) === 'en'
-    ? CRON_NO_WORKING_FOLDER_NOTICE_EN
-    : CRON_NO_WORKING_FOLDER_NOTICE;
+  const en = resolveCronReplyLanguage(action.prompt) === 'en';
+  const noWorkingFolderNotice = en ? CRON_NO_WORKING_FOLDER_NOTICE_EN : CRON_NO_WORKING_FOLDER_NOTICE;
+  const taskFolder = cronWorkingDirectoryFromMetadata(definition.metadata);
+  const workingFolderNotice = !ctx?.heartbeatTask && !mailForward && taskFolder && taskFolder === cronSession.workingDirectory
+    ? (en ? CRON_WORKING_FOLDER_NOTICE_EN : CRON_WORKING_FOLDER_NOTICE)
+    : undefined;
   const previousSnapshot = ctx?.[CRON_AGENT_SNAPSHOT.CONTEXT_KEY];
   const snapshotTrackingEnabled = ctx?.[CRON_AGENT_SNAPSHOT.ENABLED_KEY] === true;
   // external_event（业务事件监听）任务：无 <cron_alert> = 无新料 = 本次安静。
@@ -295,6 +301,7 @@ export async function executeCronAgentAction(
   agentRunOptions.systemInstructions = [
     UNATTENDED_TRUST_NOTICE,
     ...(cronSession.workingDirectory ? [] : [noWorkingFolderNotice]),
+    ...(workingFolderNotice ? [workingFolderNotice] : []),
   ];
 
   // 常设刷新（metadata.artifactRefresh）：跑前建快照记基线；非刷新任务返回 undefined 零扰动
@@ -403,7 +410,7 @@ export async function executeCronAgentAction(
               projectId: action.libraryProjectId,
               title: definition.name,
               text: readableText,
-              tags: ['定稿'],
+              tags: [FINAL_DELIVERABLE_LIBRARY_TAG],
               sourceSessionId: cronSession.id,
               sourceRoleId: action.roleId,
             });

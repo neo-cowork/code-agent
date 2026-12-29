@@ -13,7 +13,12 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type React from 'react';
 import type { MessageAttachment } from '@shared/contract';
-import { composerDraftStorageKey, readComposerDraftEntry, removeComposerDraft } from './composerDraftStore';
+import {
+  composerDraftStorageKey,
+  readComposerDraftEntries,
+  removeMatchingComposerDraft,
+  type ComposerDraftEntry,
+} from './composerDraftStore';
 import {
   clearComposerOfflineFailureRevision,
   clearOfflinePendingSend,
@@ -70,6 +75,7 @@ interface UseOfflinePendingSendParams {
     ((event?: React.FormEvent, opts?: { steer?: boolean; content?: string; clientMessageId?: string; replayAttachments?: MessageAttachment[] }) => Promise<boolean | void> | unknown) | null
   >;
   onDiscardDraft: () => void;
+  onClaimRestoredDraft: (entry: ComposerDraftEntry) => void;
 }
 
 export interface OfflinePendingSendController {
@@ -93,6 +99,7 @@ export function useOfflinePendingSend(params: UseOfflinePendingSendParams): Offl
     isProcessing = false,
     replayRef,
     onDiscardDraft,
+    onClaimRestoredDraft,
   } = params;
 
   const composerKey = composerDraftStorageKey(sessionId, sessionless, scopeProjectId);
@@ -110,12 +117,39 @@ export function useOfflinePendingSend(params: UseOfflinePendingSendParams): Offl
 
   const valueRef = useRef(value);
   valueRef.current = value;
+  const attachmentsRef = useRef(attachments);
+  attachmentsRef.current = attachments;
   const composerKeyRef = useRef(composerKey);
   composerKeyRef.current = composerKey;
   const replayingIdRef = useRef<string | null>(null);
   // 刷新重挂或刚回滚时把文本填进输入框的那一拍不算用户编辑。
   const hydratedTextRef = useRef<string | null>(null);
   const prevValueRef = useRef(value);
+
+  const restorePendingDraft = useCallback((record: OfflinePendingSendRecord, allowRoundtripText = false) => {
+    if (record.composerKey !== composerKeyRef.current) return;
+    const currentText = valueRef.current;
+    if (currentText.trim() && !(allowRoundtripText && currentText === record.text)) return;
+    // Only claim the matched row if the box can hold all of it. An in-page replay
+    // snapshot is not an attachment in the editor, including after a Settings roundtrip.
+    const draft = readComposerDraftEntries(record.composerKey).find((entry) => entry.text === record.text);
+    if (draft) {
+      const current = attachmentsRef.current;
+      if (draft.attachments.length > 0) {
+        if (current.length === 0) setAttachments(draft.attachments);
+        else if (current.length !== draft.attachments.length
+          || current.some((attachment, i) => attachment.id !== draft.attachments[i]?.id)) return;
+      } else if (!record.text.trim()) {
+        // A dropped-attachment-only row has nothing to put in the editor; leave it stored.
+        return;
+      }
+      onClaimRestoredDraft(draft);
+    }
+    if (currentText !== record.text) {
+      hydratedTextRef.current = record.text;
+      setValue(record.text);
+    }
+  }, [onClaimRestoredDraft, setAttachments, setValue]);
 
   // composerKey 切换（含首次挂载）时同步 sessionStorage 里的待发记录；输入框为空则填回原文。
   useEffect(() => {
@@ -124,17 +158,8 @@ export function useOfflinePendingSend(params: UseOfflinePendingSendParams): Offl
     const needsManualSend = existing?.hasAttachments && !existing.attachmentSnapshot;
     setStatus(needsManualSend ? 'attachments_not_sent' : existing ? 'waiting' : 'idle');
     replayingIdRef.current = null;
-    if (existing && !valueRef.current.trim()) {
-      // Restore the saved draft as a pair so the draft writer never sees a text-only recovery.
-      const draft = needsManualSend ? readComposerDraftEntry(composerKey) : null;
-      if (draft?.attachments.length) {
-        setAttachments((current) => current.length ? current : draft.attachments);
-      }
-      const restoredText = draft?.text ?? existing.text;
-      hydratedTextRef.current = restoredText;
-      setValue(restoredText);
-    }
-  }, [composerKey, setAttachments, setValue]);
+    if (existing) restorePendingDraft(existing, true);
+  }, [composerKey, restorePendingDraft]);
 
   // 等待期间用户修改了输入框文本 → 视为改主意，取消自动发送；失败提示同理在编辑后收起。
   useEffect(() => {
@@ -202,13 +227,10 @@ export function useOfflinePendingSend(params: UseOfflinePendingSendParams): Offl
     const activeKey = pendingRecord?.composerKey ?? composerKeyRef.current;
     clearOfflinePendingSend(activeKey);
     if (activeKey) clearComposerOfflineFailureRevision(activeKey);
-    if (pendingRecord && !valueRef.current.trim()) {
-      hydratedTextRef.current = pendingRecord.text;
-      setValue(pendingRecord.text);
-    }
+    if (pendingRecord) restorePendingDraft(pendingRecord);
     setPendingRecord(null);
     setStatus('idle');
-  }, [pendingRecord, setValue]);
+  }, [pendingRecord, restorePendingDraft]);
 
   const discardWithDraft = useCallback(() => {
     const activeKey = pendingRecord?.composerKey ?? composerKeyRef.current;
@@ -239,7 +261,7 @@ export function useOfflinePendingSend(params: UseOfflinePendingSendParams): Offl
         });
         clearOfflinePendingSend(pendingRecord.composerKey);
         clearComposerOfflineFailureRevision(pendingRecord.composerKey);
-        removeComposerDraft(pendingRecord.composerKey);
+        removeMatchingComposerDraft(pendingRecord.composerKey, pendingRecord.text);
         setPendingRecord(null);
         setStatus('idle');
         if (valueRef.current === pendingRecord.text) {
@@ -272,8 +294,7 @@ export function useOfflinePendingSend(params: UseOfflinePendingSendParams): Offl
       clearOfflinePendingSend(pendingRecord.composerKey);
       clearComposerOfflineFailureRevision(pendingRecord.composerKey);
       setPendingRecord(null);
-      hydratedTextRef.current = pendingRecord.text;
-      if (!valueRef.current.trim()) setValue(pendingRecord.text);
+      restorePendingDraft(pendingRecord);
       setStatus('replay_failed');
       return;
     }
@@ -290,6 +311,16 @@ export function useOfflinePendingSend(params: UseOfflinePendingSendParams): Offl
         trigger,
       });
 
+      const restoreFailedReplay = () => {
+        if (record.attachmentSnapshot) {
+          // Submit restores the live editor snapshot. Treat that rollback as a refill,
+          // but don't replace its attachments with the budgeted version from storage.
+          if (composerKeyRef.current === record.composerKey) hydratedTextRef.current = record.text;
+        } else {
+          restorePendingDraft(record);
+        }
+        setStatus('replay_failed');
+      };
       void (async () => {
         try {
           const result = await replayRef.current?.(undefined, {
@@ -303,17 +334,13 @@ export function useOfflinePendingSend(params: UseOfflinePendingSendParams): Offl
           if (result === true) {
             setStatus('idle');
           } else {
-            hydratedTextRef.current = record.text;
-            if (!valueRef.current.trim()) setValue(record.text);
-            setStatus('replay_failed');
+            restoreFailedReplay();
           }
         } catch {
           clearOfflinePendingSend(record.composerKey);
           clearComposerOfflineFailureRevision(record.composerKey);
           setPendingRecord(null);
-          hydratedTextRef.current = record.text;
-          if (!valueRef.current.trim()) setValue(record.text);
-          setStatus('replay_failed');
+          restoreFailedReplay();
         } finally {
           finishOfflineAutoReplayAttempt(record.clientMessageId);
           if (replayingIdRef.current === record.clientMessageId) {
@@ -374,6 +401,7 @@ export function useOfflinePendingSend(params: UseOfflinePendingSendParams): Offl
     isProcessing,
     pendingRecord,
     replayRef,
+    restorePendingDraft,
     onlineTick,
     retryTick,
     serverStatus,

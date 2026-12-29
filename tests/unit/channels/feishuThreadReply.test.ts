@@ -4,8 +4,12 @@ import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ChannelAgentBridge } from '../../../src/host/channels/channelAgentBridge';
 import { ChannelManager } from '../../../src/host/channels/channelManager';
+import type { FeishuChannel } from '../../../src/host/channels/feishu/feishuChannel';
 import type { ConfigService } from '../../../src/host/services/core/configService';
 import type { ChannelMessage } from '../../../src/shared/contract/channel';
+import type { ToolContext } from '../../../src/host/protocol/tools';
+import { bindEventReplySession } from '../../../src/host/tools/eventReplySession';
+import { replyToEventModule } from '../../../src/host/tools/modules/cronEvent/replyToEvent';
 
 type WsStartOptions = {
   onReady?: () => void;
@@ -155,6 +159,7 @@ describe('Feishu thread-aware outbound routing', () => {
       path: { message_id: 'om_inbound_topic_1' },
       data: {
         msg_type: 'text',
+        uuid: expect.any(String),
         content: JSON.stringify({ text: 'topic answer' }),
       },
     });
@@ -202,6 +207,7 @@ describe('Feishu thread-aware outbound routing', () => {
       path: { message_id: 'om_lark_topic_1' },
       data: {
         msg_type: 'text',
+        uuid: expect.any(String),
         content: JSON.stringify({ text: 'lark topic reply' }),
       },
     });
@@ -230,6 +236,7 @@ describe('Feishu thread-aware outbound routing', () => {
       data: {
         receive_id: 'oc_group_main',
         msg_type: 'text',
+        uuid: expect.any(String),
         content: JSON.stringify({ text: 'main timeline answer' }),
       },
     });
@@ -249,6 +256,132 @@ describe('Feishu thread-aware outbound routing', () => {
     await manager.sendErrorResponse(accountId, mainMsg, 'boom');
     expect(sdkMocks.create).toHaveBeenCalledTimes(2);
     expect(sdkMocks.reply).not.toHaveBeenCalled();
+  });
+
+  const lostResponses = [
+    ['timeout', Object.assign(new Error('socket did not return a response'), { code: 'ETIMEDOUT' })],
+    ['connection reset', Object.assign(new Error('read ECONNRESET'), { code: 'ECONNRESET' })],
+    ['socket hang up', new Error('socket hang up')],
+    ['broken pipe', Object.assign(new Error('write EPIPE'), { code: 'EPIPE' })],
+    ['gateway 502', Object.assign(new Error('Request failed with status code 502'), { response: { status: 502 } })],
+  ] as const;
+
+  function mockRemoteDelivery(endpoint: typeof sdkMocks.create, loseRetryResponse: boolean, lost: Error = lostResponses[0][1]) {
+    const delivered = new Map<string, string>();
+    let calls = 0;
+    endpoint.mockImplementation(async ({ data }: { data: { uuid?: string } }) => {
+      calls += 1;
+      const key = data.uuid ?? `unkeyed-${calls}`;
+      const messageId = delivered.get(key) ?? `om_delivered_${calls}`;
+      delivered.set(key, messageId);
+      if (calls === 1 || (calls === 2 && loseRetryResponse)) {
+        throw lost;
+      }
+      return { code: 0, data: { message_id: messageId } };
+    });
+    return delivered;
+  }
+
+  it.each(['reply', 'create'] as const)('deduplicates a timed-out group %s and gives the next send a fresh uuid', async (route) => {
+    const accountId = await addConnectedAccount('feishu');
+    const endpoint = sdkMocks[route];
+    const delivered = mockRemoteDelivery(endpoint, false);
+    const manager = ChannelManager.getInstance();
+    const target = route === 'reply' ? { replyToMessageId: 'om_parent', threadId: 'omt_topic' } : undefined;
+
+    await expect(manager.sendMessage(accountId, 'oc_group', 'same text', target))
+      .resolves.toEqual({ success: true, messageId: 'om_delivered_1' });
+    expect(delivered.size).toBe(1);
+
+    await expect(manager.sendMessage(accountId, 'oc_group', 'same text', target))
+      .resolves.toEqual({ success: true, messageId: 'om_delivered_3' });
+    expect(delivered.size).toBe(2);
+    expect(endpoint).toHaveBeenCalledTimes(3);
+    const keys = endpoint.mock.calls.map(([request]) => request.data.uuid);
+    expect(keys[0]).toMatch(/^[a-f0-9-]{36}$/);
+    expect(keys[1]).toBe(keys[0]);
+    expect(keys[2]).not.toBe(keys[0]);
+    expect(sdkMocks[route === 'reply' ? 'create' : 'reply']).not.toHaveBeenCalled();
+  });
+
+  it('deduplicates a timed-out card and reports it as uncertain when the retry times out too', async () => {
+    const accountId = await addConnectedAccount('feishu');
+    const channel = ChannelManager.getInstance().getActiveChannel(accountId) as FeishuChannel;
+
+    const delivered = mockRemoteDelivery(sdkMocks.create, false);
+    await expect(channel.sendCard('oc_group', 'Approve this step?'))
+      .resolves.toEqual({ success: true, messageId: 'om_delivered_1' });
+    expect(delivered.size).toBe(1);
+
+    const lost = mockRemoteDelivery(sdkMocks.create, true);
+    await expect(channel.sendCard('oc_group', 'Approve this step?'))
+      .resolves.toMatchObject({ success: false, outcomeUnknown: true });
+    expect(lost.size).toBe(1);
+  });
+
+  async function replyOnce(accountId: string) {
+    const sessionId = 'reply-feishu-lost-response';
+    const unbind = bindEventReplySession(sessionId, accountId, [
+      { eventId: 'om_parent', chatId: 'oc_group', chatName: 'Test group' },
+    ]);
+    try {
+      const handler = await replyToEventModule.createHandler();
+      return await handler.execute(
+        { text: 'reply once' },
+        { sessionId, abortSignal: new AbortController().signal, logger: { info: vi.fn() } } as unknown as ToolContext,
+        vi.fn(),
+      );
+    } finally {
+      unbind();
+    }
+  }
+
+  it.each(lostResponses)('reports uncertain delivery to reply_to_event when both responses are lost to a %s after one remote delivery', async (_kind, lost) => {
+    const accountId = await addConnectedAccount('feishu');
+    const delivered = mockRemoteDelivery(sdkMocks.create, true, lost);
+    const result = await replyOnce(accountId);
+
+    expect(sdkMocks.create).toHaveBeenCalledTimes(2);
+    expect(delivered.size).toBe(1);
+    expect(result).toMatchObject({
+      ok: false,
+      code: 'CHANNEL_SEND_OUTCOME_UNKNOWN',
+      meta: { outcomeUnknown: true },
+      error: expect.stringMatching(/Delivery outcome uncertain for Test group.*Do not blindly resend/),
+    });
+  });
+
+  it.each([
+    ['refused connection', () => Promise.reject(Object.assign(new Error('connect ECONNREFUSED 127.0.0.1:443'), { code: 'ECONNREFUSED' }))],
+    ['unknown host', () => Promise.reject(Object.assign(new Error('getaddrinfo ENOTFOUND open.feishu.cn'), { code: 'ENOTFOUND' }))],
+    ['business rejection', () => Promise.resolve({ code: 230002, msg: 'Bot is not in the chat' })],
+  ] as const)('keeps a %s as a definite failure with the existing fallback', async (_kind, respond) => {
+    const accountId = await addConnectedAccount('feishu');
+    sdkMocks.create.mockImplementation(respond);
+    expect(await replyOnce(accountId)).toMatchObject({ ok: false, code: 'CHANNEL_SEND_FAILED' });
+    expect(sdkMocks.create).toHaveBeenCalledTimes(1);
+
+    sdkMocks.reply.mockImplementation(respond);
+    sdkMocks.create.mockReset().mockResolvedValue({ code: 0, data: { message_id: 'om_fallback' } });
+    await expect(ChannelManager.getInstance().sendMessage(accountId, 'oc_group', 'topic reply', {
+      replyToMessageId: 'om_parent',
+      threadId: 'omt_topic',
+    })).resolves.toEqual({ success: true, messageId: 'om_fallback' });
+    expect(sdkMocks.reply).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(lostResponses)('does not fall back to the group timeline after a thread reply loses both responses to a %s', async (_kind, lost) => {
+    const accountId = await addConnectedAccount('feishu');
+    const delivered = mockRemoteDelivery(sdkMocks.reply, true, lost);
+    const result = await ChannelManager.getInstance().sendMessage(accountId, 'oc_group', 'topic reply', {
+      replyToMessageId: 'om_parent',
+      threadId: 'omt_topic',
+    });
+
+    expect(result).toMatchObject({ success: false, outcomeUnknown: true });
+    expect(sdkMocks.reply).toHaveBeenCalledTimes(2);
+    expect(delivered.size).toBe(1);
+    expect(sdkMocks.create).not.toHaveBeenCalled();
   });
 
   it('keeps 1:1 p2p messages unchanged on im.message.create', async () => {
@@ -272,6 +405,7 @@ describe('Feishu thread-aware outbound routing', () => {
       data: {
         receive_id: 'ou_direct_user_1',
         msg_type: 'text',
+        uuid: expect.any(String),
         content: JSON.stringify({ text: 'direct reply' }),
       },
     });
@@ -306,6 +440,7 @@ describe('Feishu thread-aware outbound routing', () => {
       data: {
         receive_id: 'oc_group_fallback',
         msg_type: 'text',
+        uuid: expect.any(String),
         content: JSON.stringify({ text: 'fallback after non-zero code' }),
       },
     });
@@ -368,6 +503,7 @@ describe('Feishu thread-aware outbound routing', () => {
       data: {
         receive_id: 'oc_p2p_chat_1',
         msg_type: 'text',
+        uuid: expect.any(String),
         content: JSON.stringify({ text: 'p2p quoted answer' }),
       },
     });
@@ -628,6 +764,7 @@ describe('Feishu thread-aware outbound routing', () => {
       path: { message_id: 'om_unauth_in_topic_1' },
       data: {
         msg_type: 'text',
+        uuid: expect.any(String),
         content: JSON.stringify({ text: '未授权。请先在私聊中完成配对。' }),
       },
     });
@@ -665,6 +802,7 @@ describe('Feishu thread-aware outbound routing', () => {
           path: { message_id: 'om_unauth_in_topic_1' },
           data: {
             msg_type: 'text',
+            uuid: expect.any(String),
             content: JSON.stringify({ text: '未授权。请先在私聊中完成配对。' }),
           },
         });
@@ -731,6 +869,7 @@ describe('Feishu thread-aware outbound routing', () => {
       data: {
         receive_id: 'oc_group_unauth_main',
         msg_type: 'text',
+        uuid: expect.any(String),
         content: JSON.stringify({ text: '未授权。请先在私聊中完成配对。' }),
       },
     });

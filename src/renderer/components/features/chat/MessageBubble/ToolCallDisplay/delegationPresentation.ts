@@ -1,4 +1,3 @@
-import { isSessionTaskUserDeniedDetail } from '@shared/constants/sessionCommandCenter';
 import { reconcileAgentNodeLifecycle } from '../../../../../utils/agentNodeLifecycle';
 import { agentNodeLabel, backgroundTaskLabel, backgroundTaskLabels } from '../../../../../utils/agentRoleLabel';
 import { humanizeToolStep, parseDelegateSessionReceipt } from '../../../../../utils/humanizeToolStep';
@@ -210,7 +209,8 @@ function taskStepCount(task: Task): number | undefined {
   const progress = task.progress;
   const count = progress?.toolSteps ?? completedStepCount(progress?.lastToolStep, progress?.current);
   // The ledger increments toolSteps at prepare time, before the user can decline the last call.
-  if (task.status === 'cancelled' && isSessionTaskUserDeniedDetail(task.summary) && progress?.lastToolStep?.notRun) {
+  // The task can end cancelled or failed after that; either way the declined call was not a step that ran.
+  if (progress?.lastToolStep?.notRun) {
     return count && count > 1 ? count - 1 : undefined;
   }
   return count;

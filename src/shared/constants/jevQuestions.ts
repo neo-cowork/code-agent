@@ -606,10 +606,13 @@ export function buildBrowserStepQuestions(
   };
 }
 
+// Browser tool description assembled for the model.
+const browserJevDoneVerified = { zh: '以调用方提供的 assertions 为准' };
+
 const BROWSER_JEV_STEP_DESCRIPTION_SUFFIX = `
 
 ## Goal execution (execute_goal):
-- execute_goal: Run a natural-language \`task\` through the Host-verified browser step loop. If this action returns an error (disabled/unarmed) or fallback=true, continue with click/type/get_dom_snapshot from the current snapshot. Page evidence must pass before the task is done; Jev done is only a signal. done_verified 以调用方提供的 assertions 为准.
+- execute_goal: Run a natural-language \`task\` through the Host-verified browser step loop. If this action returns an error (disabled/unarmed) or fallback=true, continue with click/type/get_dom_snapshot from the current snapshot. Page evidence must pass before the task is done; Jev done is only a signal. done_verified ${browserJevDoneVerified.zh}.
 - task: Natural-language goal for execute_goal
 - assertions: Optional frozen gold assertions for execute_goal
 - jevBudgetUsd: Optional per-task Jev USD budget`;
@@ -888,6 +891,7 @@ export const VOICE_EARLY_FIRST_STEP_THRESHOLDS = {
 
 export function buildVoiceEarlyFirstStepQuestions(
   candidateCriteria: Record<string, string>,
+  foreground = false,
 ): Record<string, JevQuestionSpec> {
   return {
     early_first_step_kind: {
@@ -895,8 +899,9 @@ export function buildVoiceEarlyFirstStepQuestions(
       instructions:
         'In a live voice call, the user is speaking (`utterance_text` may be a partial ASR transcript). Has the current speaker already clearly and unambiguously asked Neo to perform ONE reversible first step right now — specifically opening one named desktop application or navigating to one explicit web destination — without retracting, negating, hedging, or naming conflicting targets?',
       criteria: {
-        open_app:
-          'The speaker explicitly and unambiguously asks to open or launch one specific named desktop application as a clear first step (not a question about it, not retracted or negated, not choosing between multiple targets).',
+        open_app: foreground
+          ? 'The speaker explicitly and unambiguously asks to open, launch, or bring one specific named desktop application to the front. Switching to that app or putting it in the foreground counts as opening that named app. Exclude questions, hedges, negations, retractions, clicks and multiple targets.'
+          : 'The speaker explicitly and unambiguously asks to open or launch one specific named desktop application as a clear first step (not a question about it, not retracted or negated, not choosing between multiple targets).',
         navigate_url:
           'The speaker explicitly and unambiguously asks to open or go to one specific explicit web URL or domain as a clear first step (not a question about it, not retracted or negated, not choosing between multiple targets).',
         defer:
@@ -905,8 +910,9 @@ export function buildVoiceEarlyFirstStepQuestions(
     },
     early_first_step_target: {
       type: 'choice',
-      instructions:
-        'Pick the single candidate key from `candidates` that the speaker explicitly named to open or navigate to right now. Pick `none` unless `early_first_step_kind` is `open_app` or `navigate_url` and exactly one candidate matches unambiguously.',
+      instructions: foreground
+        ? 'Which single named desktop app does the speaker explicitly ask to bring to the front or switch to? Select the matching candidate key. Choose none for unclear, conflicting, negated or withdrawn requests.'
+        : 'Pick the single candidate key from `candidates` that the speaker explicitly named to open or navigate to right now. Pick `none` unless `early_first_step_kind` is `open_app` or `navigate_url` and exactly one candidate matches unambiguously.',
       criteria: {
         ...candidateCriteria,
         [VOICE_EARLY_FIRST_STEP_TARGET_NONE]: 'No single unambiguous named app or web destination.',
@@ -914,8 +920,9 @@ export function buildVoiceEarlyFirstStepQuestions(
     },
     early_first_step_confident: {
       type: 'noul',
-      instructions:
-        'Has the speaker clearly and unambiguously named one reversible app open or web navigation that is safe to start before they finish speaking, with no retraction, hesitation, or conflicting targets?',
+      instructions: foreground
+        ? 'Is the speaker clearly asking right now to bring one named desktop app to the foreground, with no hesitation, negation, retraction or conflicting target?'
+        : 'Has the speaker clearly and unambiguously named one reversible app open or web navigation that is safe to start before they finish speaking, with no retraction, hesitation, or conflicting targets?',
     },
   };
 }

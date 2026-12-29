@@ -8,7 +8,7 @@
 |---|---|---|---|
 | 会话与消息 | `$CODE_AGENT_DATA_DIR/code-agent.db` 的 `sessions`、`messages` | `DatabaseService` / CLI session manager | SQLite；对话事实源，消息关联键在 `messages.metadata.correlation` |
 | 五泳道账本 | 同库的 `session_task_events`、`swarm_runs`、`swarm_run_events`、`permission_decisions`、`tool_execution_events` | 各运行时账本 repository | SQLite append-only 小账本；`neo session timeline` 在读取时合并 |
-| Telemetry | 同库的 `telemetry_sessions`、`telemetry_turns`、`telemetry_tool_calls`、`telemetry_events` | `TelemetryStorage` | SQLite；会话、turn 和工具聚合。遥测关闭时允许缺席 |
+| Telemetry | 同库的 `telemetry_sessions`、`telemetry_turns`、`telemetry_model_calls`、`telemetry_tool_calls`、`telemetry_events` | `TelemetryStorage` | SQLite；会话、turn 和工具聚合。遥测关闭时允许缺席 |
 | 运行时压缩状态 | 同库的 `session_runtime_state.compression_state_json` | `SessionRepository` | SQLite JSON；用于定位上下文压缩与恢复问题 |
 | 审计 | `$CODE_AGENT_DATA_DIR/audit/YYYY-MM-DD.jsonl` | `AuditLogger` | JSONL；工具输入、输出、风险和成功状态，可能含本机敏感内容 |
 | 工程日志 | `$CODE_AGENT_DATA_DIR/logs/code-agent-YYYY-MM-DD.log` | `logger.ts` file sink | JSONL；`lane` 行内区分 `mcp`、`sandbox`、`browser`、`computer-use` 等 |

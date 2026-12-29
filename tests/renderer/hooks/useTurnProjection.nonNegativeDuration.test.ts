@@ -1,7 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { Message } from '../../../src/shared/contract';
 import { projectTurns } from '../../../src/renderer/hooks/useTurnProjection';
-import { encodeGoalNotice } from '../../../src/shared/contract/goalNotice';
 import { encodeModelFallbackNotice } from '../../../src/renderer/components/features/chat/fallbackNotice';
 
 interface NegativeDurationFixture {
@@ -58,8 +57,8 @@ const negativeDurationFixtures: NegativeDurationFixture[] = [
       {
         id: 'goal-old',
         role: 'system',
-        source: 'goal',
-        content: encodeGoalNotice({ kind: 'met', goal: '开始任务', turns: 1 }),
+        content: '',
+        metadata: { goalNotice: { kind: 'met', goal: '开始任务', turns: 1 } },
         timestamp: 9_000,
       },
     ],

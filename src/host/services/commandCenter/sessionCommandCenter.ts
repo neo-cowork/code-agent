@@ -39,19 +39,18 @@ import { createForegroundWake } from './foregroundWake';
 import { relayedInputMetadata } from './relayedInput';
 import { BackgroundShellHold } from './backgroundShellHold';
 import { SessionTaskWaitHold } from './sessionTaskWaitHold';
-import { clearSessionCommandTaskMarker, markSessionCommandTaskRunning, settleSessionCommandTaskMarkerForDeferredProjection } from './sessionCommandTaskRestartRecovery';
-import { deferTerminalResultProjectionUntilAccessible, projectTerminalResult } from './terminalResultProjection';
-import { isSessionNotAccessibleError } from './sessionAccessRetry';
+import { clearSessionCommandTaskMarker, markSessionCommandTaskRunning } from './sessionCommandTaskRestartRecovery';
+import { handleTerminalProjectionFailure, projectTerminalResult } from './terminalResultProjection';
 import { getConfigService } from '../core/configService';
 import { formatSessionCommandTaskIdleFailure, formatSessionTaskApprovalWaitFailure } from '../../../shared/i18n/sessionTaskSlot';
 import { SESSION_COMMAND_TASK_IDLE_TIMEOUT_MS, resolveSessionCommandTaskIdleTimeoutMs } from '../../../shared/constants/sessionCommandCenter';
 import type { RuntimeInputMode } from '../../../shared/contract/conversationEnvelope';
 import { RUNTIME_INPUT_REDIRECT_LINE, RUNTIME_INPUT_SUPPLEMENT_LINE } from '../../../shared/constants/runtimeInput';
 import { commandMayAwaitSystemPrompt } from '../../task/macosAutomationPrompt';
-import { composeModelResultText, readOutcomeFields } from './sessionTaskOutcomeFields';
+import { composeModelResultText, readOutcomeFields, type SessionTaskEventData, CompletionChecks } from './sessionTaskOutcomeFields';
 import { clearAllBackgroundRunScreenshotDemotions, collectBackgroundTaskDeliverables, prepareSettledBackgroundTaskReport, projectSettledBackgroundOutputRefs, syncBackgroundTaskScreenshotPolicy } from './backgroundTaskReportCleanup';
 import { isBuiltInScreenshotAnalysisResult, screenshotTaskReport, trackScreenshotCall, type ScreenshotTaskState } from '../desktop/screenshotReport';
-import { appendBashStep, bashStepFromProgress, withToolCallOutcome } from '../../agent/bashStepOutcome';
+import { appendBashStep, bashStepFromProgress, withSuccessfulToolCall, withToolCallOutcome } from '../../agent/bashStepOutcome';
 import { closePlanningTasksForHandoff, findRunningSameDeliverable, pendingDraftLeftovers, linkPlanningTasksToHandoff } from './sessionWorkHandoff';
 
 import { resolveRunUserRuleContext, type RunUserRuleContext } from '../../permissions/runPolicySnapshot';
@@ -185,8 +184,10 @@ function compactSummary(value: string | undefined, fallback: string): string {
 }
 
 export class SessionCommandCenter {
+  private readonly completions = new CompletionChecks();
   private readonly startedToolCallsByTask = new Map<string, Set<string>>();
   // Queued tasks have no registry handle. Keep cancellations visible through both message writes.
+  private readonly interruptedByQuit = new Set<string>();
   private readonly unprojected = new Map<string, string>();
   get pendingStopTasks(): ReadonlyMap<string, string> { return this.unprojected; }
 
@@ -379,6 +380,7 @@ export class SessionCommandCenter {
   ): Promise<SessionTaskReferenceResult> {
     const resolution = this.resolve(sessionId, target);
     if (resolution.outcome !== 'resolved') return resolution;
+    if (this.completions.has(resolution.task.id)) return { outcome: 'missing' };
     // resolve() 经 list() 拿到的是快照拷贝；改 prompt / 计数必须落到台账里那份，否则排队任务
     // 开工时读到的还是老任务书（此前团长 steer_task 排队任务就是这样静默丢的）。
     const task = this.tasks(sessionId).get(resolution.task.id) ?? resolution.task;
@@ -447,6 +449,7 @@ export class SessionCommandCenter {
   async cancel(sessionId: string, target?: string): Promise<SessionTaskReferenceResult> {
     const resolution = this.resolve(sessionId, target);
     if (resolution.outcome !== 'resolved') return resolution;
+    if (this.completions.has(resolution.task.id)) return { outcome: 'missing' };
     const task = resolution.task;
     // resolve() returns a copy. Settle the ledger's own task so its status and role context stay with it.
     const live = this.tasks(sessionId).get(task.id) ?? task;
@@ -594,6 +597,14 @@ export class SessionCommandCenter {
     return false;
   }
 
+  // Snapshot before session cancellation can synchronously emit task_cancelled.
+  beginStopIntentShutdown(): void {
+    for (const [id, sessionId] of this.unprojected) {
+      if (this.tasksBySession.get(sessionId)?.get(id)?.status === 'running'
+        && this.manager.getBackgroundTaskState(id)?.status !== 'cancelling') this.interruptedByQuit.add(id);
+    }
+  }
+
   // All sessions have withdrawn their queues. Persist stop even if a tool never returns.
   settleStoppedDelegations(): void {
     for (const [id, sessionId] of this.unprojected) {
@@ -639,20 +650,11 @@ export class SessionCommandCenter {
   }
 
   private async handleTaskEvent(event: TaskManagerEvent): Promise<void> {
-    const data = event.data as {
-      taskId?: unknown;
-      error?: unknown;
-      conclusion?: unknown;
-      detail?: unknown;
-      artifacts?: unknown;
-      requestedWrite?: { outcome: 'written_this_run'; files: { path: string }[] };
-      cancellationReason?: unknown;
-      serviceKey?: unknown;
-    } | undefined;
+    const data = event.data as SessionTaskEventData | undefined;
     const id = typeof data?.taskId === 'string' ? data.taskId : undefined;
     if (!id) return;
     const task = this.tasksBySession.get(event.sessionId)?.get(id);
-    if (!task) return;
+    if (!task || this.completions.has(task.id)) return;
 
     if (event.type !== 'task_started') Object.assign(task, readOutcomeFields(data));
     if (event.type === 'task_started') {
@@ -679,14 +681,22 @@ export class SessionCommandCenter {
         logger.info('Deferring task settlement until its background command exits', { taskId: task.id });
         return;
       }
-      const stopped = resolveStoppedTaskOutcome({
-        status: 'completed',
+      const input = {
+        status: 'completed' as const,
         detail: conclusion,
         requestedFileDelivered: data?.requestedWrite?.outcome === 'written_this_run'
           && collectBackgroundTaskDeliverables(artifacts, task).some((file) => data.requestedWrite?.files.some(({ path }) => path === file.path)),
         lastUrl: this.lastUrlByTask.get(task.id),
         stepCap, sentActions: this.executedActions.sentActions(task.id, resolveSessionTaskResultLocale()),
-      });
+      };
+      let stopped = resolveStoppedTaskOutcome(input);
+      const resultCheck = this.completions.check(task, conclusion, stopped.status === 'completed'
+        && !input.requestedFileDelivered && !artifacts?.length && !stepCap);
+      if (resultCheck) {
+        const unfinished = await resultCheck;
+        if (this.tasksBySession.get(event.sessionId)?.get(id) !== task || TERMINAL.has(task.status)) return;
+        if (unfinished) stopped = resolveStoppedTaskOutcome({ ...input, reportedUnfinished: true });
+      }
       if (stopped.notice && stopped.kind) task.stopped = { content: stopped.notice, kind: stopped.kind };
       await this.settle(task, stopped.status, stopped.detail, stopped.status === 'completed' ? artifacts : undefined,
         stopped.status === 'completed' && stopped.kind !== 'step_cap');
@@ -860,12 +870,11 @@ export class SessionCommandCenter {
     this.shellHold.noteToolCallEnd(task.id, result);
 
     if (result.success) {
-      const failure = task.progress?.lastToolFailure;
-      if (failure && failure.tool === tool) {
-        const progress = { ...task.progress };
-        delete progress.lastToolFailure;
+      const progress = withSuccessfulToolCall(task.progress, result, tool);
+      if (progress !== task.progress) {
         task.progress = progress;
-        task.updatedAt = Date.now();
+        // 只发布进度、不挪 updatedAt：账本把 running 任务的 startedAt 记成 updatedAt
+        // （sessionCommandTaskProjection），挪了就把开始时刻改成结果到达的时刻。
         this.projectTask(task);
       }
       return;
@@ -919,7 +928,7 @@ export class SessionCommandCenter {
     checkDelete = status === 'completed',
     modelNote?: string,
   ): Promise<void> {
-    if (TERMINAL.has(task.status) || hasBackgroundQuestionAtShutdown(task.id)) return;
+    if (TERMINAL.has(task.status) || this.completions.has(task.id) || hasBackgroundQuestionAtShutdown(task.id)) return;
     if (status === 'completed' && task.screenshotReport && !task.screenshotReport.success) {
       status = 'failed';
       detail = task.screenshotReport.content;
@@ -1035,6 +1044,13 @@ export class SessionCommandCenter {
       });
     }
 
+    if (this.interruptedByQuit.delete(task.id) && status === 'cancelled') {
+      // Leave the running marker for startup's localized, idempotent interruption
+      // projection. A normal cancellation would also emit a separate stop note.
+      this.unprojected.delete(task.id);
+      return;
+    }
+
     // 投影与唤醒各用各的 try：投影失败（登录恢复窗口里 addMessageToSession 抛
     // Session not found）绝不能把唤醒一起跳过——旧代码两者同一个 try，一抛就只剩
     // 一行 warn，结果行/唤醒/失败句全丢。settle 也只等投影的首次尝试，重试全部
@@ -1052,25 +1068,7 @@ export class SessionCommandCenter {
         taskId: task.id,
         message: error instanceof Error ? error.message : String(error),
       });
-      if (isSessionNotAccessibleError(error)) {
-        // running 标记先补终态快照再保留：重试窗口内宿主再崩，下次启动按真实结局补投结果，
-        // 不会把已 settle 的任务当中断改写成 failed（Rework r1）。
-        // 重试写成/致命失败时清标记；耗尽时保留——下次启动还能补投一次真实结果。
-        settleSessionCommandTaskMarkerForDeferredProjection({ ...task, status });
-        deferTerminalResultProjectionUntilAccessible({
-          task,
-          status,
-          write: (deferredTask, deferredStatus) => this.projectTerminalResult(deferredTask, deferredStatus),
-          onSettled: (outcome) => {
-            this.unprojected.delete(task.id);
-            if (outcome === 'exhausted') return;
-            clearSessionCommandTaskMarker(task.id);
-          },
-        });
-      } else {
-        this.unprojected.delete(task.id);
-        clearSessionCommandTaskMarker(task.id);
-      }
+      handleTerminalProjectionFailure(error, task, status, this.projectTerminalResult, () => this.unprojected.delete(task.id));
     }
     let wakeSkipped = '';
     if (task.leftoverPaths) {

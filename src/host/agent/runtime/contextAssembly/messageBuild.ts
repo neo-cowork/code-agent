@@ -3,10 +3,12 @@ import type { Message } from '../../../../shared/contract';
 import { ACTIVE_TOOL_RESULT_PRUNE, CONTEXT_LEDGER } from '../../../../shared/constants';
 import { resolveContextWindow, resolveModelMaxOutputTokens } from '../../../model/modelLimits';
 import { resolveToolResultBudget } from '../../../context/layers/toolResultBudget';
+import { resolveArchivePermissionScope, resolveArchivePrincipal } from '../../../utils/toolResultSpill';
 import { resolveTriggerTokens } from '../../../context/triggerTokens';
 import { withTelemetryRecoveryNoticeForModel } from '../../../../shared/telemetryRecovery';
 import { withMailboxRepliesForModel } from '../../../services/mailboxWaitReply/replyContent';
 import type { ModelMessage } from '../../../agent/loopTypes';
+import { appendSubagentResultVision } from './subagentResultVision';
 import { projectToolCallForModel, formatToolCallForHistory, buildMultimodalContent } from '../../../agent/messageHandling/converter';
 import {
   injectWorkingDirectoryContext,
@@ -19,10 +21,7 @@ import { withMemoryBackgroundGuidance } from '../../../memory/memoryContextGuida
 import { buildFailureJournalBlock } from '../../../lightMemory/failureJournal';
 import { loadRelevantSkills, buildSkillInjectionBlock } from '../../../lightMemory/skillLoader';
 import { getRepoMap } from '../../../context/repoMap';
-import {
-  DEFAULT_COMPRESSION_PIPELINE_ENABLED,
-  getCompressionPipelineOverride,
-} from '../../../context/compressionPipeline';
+import { DEFAULT_COMPRESSION_PIPELINE_ENABLED, getCompressionPipelineOverride } from '../../../context/compressionPipeline';
 import { buildSessionMetadataBlock } from '../../../lightMemory/sessionMetadata';
 import { appendPinnedLibraryPromptBlock, getSessionPinFingerprint } from './libraryPins';
 import { injectRuntimeModelIdentity } from './runtimeModelIdentity';
@@ -62,8 +61,6 @@ import { getDeferredToolsSummary } from '../../../tools/dispatch/toolDefinitions
 import { getCheckpointWriterService } from '../../checkpointWriterService';
 import { estimateModelMessageTokens, estimateTokens } from '../../../context/tokenOptimizer';
 import { CompressionState } from '../../../context/compressionState';
-import { getContextInterventionState } from '../../../context/contextInterventionState';
-import { applyInterventionsToMessages } from '../../../context/contextInterventionHelpers';
 import { getContextEventLedger } from '../../../context/contextEventLedger';
 import { getSystemPromptCache } from '../../../telemetry/systemPromptCache';
 import { applyProviderVariant } from '../../../prompts/providerVariants';
@@ -71,9 +68,8 @@ import { logCollector } from '../../../mcp/logCollector.js';
 import { countTraceEntries, recordMemoryInjectionTrace } from '../../../memory/memoryInjectionTrace';
 import { recordTurnMemoryBlock } from '../turnQuality';
 import { createHash } from 'crypto';
-import type { ContextAssemblyCtx, ContextTranscriptEntry, ModelMessagesWithSources } from './shared';
+import { logger, type ContextAssemblyCtx, type ContextTranscriptEntry, type ModelMessagesWithSources } from './shared';
 import { isMainSessionCheckpointAgent } from '../../../context/checkpoint/runtimeBoundary';
-import { logger } from './shared';
 import { appendDateChangeNote } from './dateChangeNote';
 import { persistRuntimeState } from '../runtimeStatePersistence';
 import { appendNativeGenerativeUIPromptBlocks } from './nativeGenerativeUIPrompt';
@@ -94,12 +90,11 @@ import {
   REQUIRED_REPAIR_TRIM_CANDIDATES,
 } from './promptBudget';
 import { buildSpaceContextPrompt } from '../../../prompts/spaceContextPrompt';
-import { getConfigService } from '../../../services/core/configService';
 import { IPC_CHANNELS } from '../../../../shared/ipc';
 import type { AgentNoticeEvent } from '../../../../shared/ipc/handlers';
-import { applyHistoricalImageBudget } from './imageBudget';
-import { projectReadTranscriptEntries } from '../../../context/readResultProjection';
 import { getRuntimeAssemblyCache } from './runtimeAssemblyCache';
+import { projectContextRecovery } from './inferenceContextRecovery';
+import { buildInterventionAdjustedEntries, projectRequestEntries } from './transcriptProjection';
 import { flattenTransparentImagesInModelMessages } from '../../../services/media/visionImageAlpha';
 import { applyAutoHandoffOriginalRecall, canUseOriginalRecallForRun, recallAnswerReminder } from './handoffOriginalRecall';
 
@@ -134,14 +129,6 @@ interface DynamicPromptParts {
 
 function getLastUserMessage(ctx: ContextAssemblyCtx): Message | undefined {
   return [...ctx.runtime.messages].reverse().find((message) => message.role === 'user');
-}
-
-function readImageBudgetLocale(): 'zh' | 'en' {
-  try {
-    return getConfigService().getSettings().ui.language === 'en' ? 'en' : 'zh';
-  } catch {
-    return 'zh';
-  }
 }
 
 async function broadcastImageBudgetNotice(event: AgentNoticeEvent): Promise<void> {
@@ -856,8 +843,6 @@ export async function buildModelMessages(ctx: ContextAssemblyCtx): Promise<Model
   });
   modelMessageSourceIds.push('__system_prompt__');
 
-  const interventionState = getContextInterventionState();
-  const effectiveInterventions = interventionState.getEffectiveSnapshot(ctx.runtime.sessionId, ctx.runtime.agentId);
   // 当前 run 的模型面 user 内容只投影进最终请求，历史/落库仍保留展示面原话。
   // 不能直接改 ctx.messages：telemetry backfill、renderer、checkpoint 都依赖原话语义。
   const modelFacingUserMessage = ctx.runtime.turn.modelFacingUserMessage;
@@ -869,17 +854,8 @@ export async function buildModelMessages(ctx: ContextAssemblyCtx): Promise<Model
           ? { ...message, content: modelFacingUserMessage.content }
           : message)
     : history);
-  const transcriptEntries = ctx.buildContextTranscriptEntries(transcriptMessages);
-  const transcriptInterventions = ctx.mapInterventionsToTranscriptEntries(
-    effectiveInterventions,
-    transcriptEntries,
-  );
-  const excludedTranscriptIds = new Set(transcriptInterventions.excluded);
-  const interventionAdjustedEntries = applyInterventionsToMessages(
-    transcriptEntries.filter((entry) => !excludedTranscriptIds.has(entry.id)),
-    transcriptInterventions,
-    transcriptEntries,
-  );
+  const { entries: interventionAdjustedEntries, interventions: transcriptInterventions } =
+    buildInterventionAdjustedEntries(ctx, transcriptMessages);
 
   // Keep the unprojected transcript through compression. A duplicate Read
   // receipt may refer to an earlier result, so projection must run only after
@@ -891,20 +867,21 @@ export async function buildModelMessages(ctx: ContextAssemblyCtx): Promise<Model
     ctx.runtime.autoCompressor.getConfig().triggerTokens,
     resolveModelMaxOutputTokens(ctx.runtime.modelConfig.model, ctx.runtime.modelConfig.provider),
   );
+  const compressionCache = getRuntimeAssemblyCache(ctx);
+  let projectionCacheKey: string | undefined;
   try {
-    const cache = getRuntimeAssemblyCache(ctx);
-    const compressionCacheKey = buildCompressionCacheKey(
+    projectionCacheKey = buildCompressionCacheKey(
       ctx,
       interventionAdjustedEntries,
       transcriptInterventions,
       contextWindowSize,
       autocompactTriggerTokens,
     );
-    const cachedCompression = cache.compression;
+    const cachedCompression = compressionCache.compression;
     const now = Date.now();
 
     if (
-      cachedCompression?.key === compressionCacheKey &&
+      cachedCompression?.key === projectionCacheKey &&
       now - cachedCompression.createdAt < COMPRESSION_CACHE_TTL_MS
     ) {
       ctx.runtime.contextHealth.replaceCompressionState(CompressionState.deserialize(cachedCompression.state));
@@ -950,6 +927,7 @@ export async function buildModelMessages(ctx: ContextAssemblyCtx): Promise<Model
           interventions: transcriptInterventions,
           // GAP-009: 超预算工具结果落盘到 session 临时目录
           spillSessionId: ctx.runtime.sessionId,
+          spillScope: { principalId: resolveArchivePrincipal(ctx.runtime), workspace: ctx.runtime.workspaceScope?.primaryRoot ?? ctx.runtime.workingDirectory, permissionScope: resolveArchivePermissionScope(ctx.runtime) },
           autocompactTriggerTokens,
         },
       );
@@ -957,8 +935,8 @@ export async function buildModelMessages(ctx: ContextAssemblyCtx): Promise<Model
       ctx.runtime.contextHealth.replaceCompressionState(nextCompressionState);
       persistRuntimeState(ctx.runtime, { compressionState: true, persistentSystemContext: false });
       contextApiView = pipelineResult.apiView as ContextTranscriptEntry[];
-      cache.compression = {
-        key: compressionCacheKey,
+      compressionCache.compression = {
+        key: projectionCacheKey,
         createdAt: now,
         apiView: cloneTranscriptEntries(contextApiView),
         state: nextCompressionState.serialize(),
@@ -1009,14 +987,7 @@ export async function buildModelMessages(ctx: ContextAssemblyCtx): Promise<Model
   contextApiView = applyArchiveHydration(contextApiView, ctx.runtime.contextHealth.compressionState, ctx.runtime.sessionId);
   // Project duplicate Read output only after compression. The transcript and
   // persisted tool results remain unchanged for UI, audit, and callers.
-  contextApiView = projectReadTranscriptEntries(contextApiView);
-
-  const currentUserMessageId = getLastUserMessage(ctx)?.id;
-  const imageBudgetResult = applyHistoricalImageBudget(contextApiView, {
-    modelConfig: ctx.runtime.modelConfig,
-    currentUserMessageId,
-    locale: readImageBudgetLocale(),
-  });
+  const imageBudgetResult = projectRequestEntries(ctx, contextApiView);
   contextApiView = imageBudgetResult.entries;
   if (imageBudgetResult.omittedImages > 0) {
     logger.info('[ContextAssembly] Historical images omitted by request budget', {
@@ -1028,7 +999,7 @@ export async function buildModelMessages(ctx: ContextAssemblyCtx): Promise<Model
       currentImagesExceedBudget: imageBudgetResult.currentImagesExceedBudget,
     });
     const cache = getRuntimeAssemblyCache(ctx);
-    const noticeKey = `${currentUserMessageId ?? ''}:${imageBudgetResult.family}:${imageBudgetResult.omittedImages}`;
+    const noticeKey = `${getLastUserMessage(ctx)?.id ?? ''}:${imageBudgetResult.family}:${imageBudgetResult.omittedImages}`;
     if (cache.imageBudgetNoticeKey !== noticeKey) {
       cache.imageBudgetNoticeKey = noticeKey;
       void broadcastImageBudgetNotice({
@@ -1037,6 +1008,10 @@ export async function buildModelMessages(ctx: ContextAssemblyCtx): Promise<Model
       });
     }
   }
+
+  contextApiView = await projectContextRecovery(ctx, contextApiView, transcriptInterventions, {
+    contextWindowSize, autocompactTriggerTokens, combinedPromptTokens, projectionCacheKey,
+  });
 
   if (isMainSessionCheckpointAgent(ctx.runtime)) {
     try {
@@ -1142,6 +1117,8 @@ export async function buildModelMessages(ctx: ContextAssemblyCtx): Promise<Model
       modelMessageSourceIds.push(entry.originMessageId);
     }
   }
+
+  await appendSubagentResultVision(ctx, contextApiView, modelMessages, modelMessageSourceIds, imageBudgetResult);
 
   // 动态尾巴：位于全部历史之后的 transient system 消息（每请求重建，不参与
   // provider prompt cache 前缀；Anthropic 路径不在其上打 cache_control 断点）

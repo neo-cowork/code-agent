@@ -1,8 +1,8 @@
 import { IPC_CHANNELS } from '../../shared/ipc';
-import type { AgentNoticeEvent } from '../../shared/ipc/handlers';
+import type { AgentNoticeEvent, ExpiredDecisionKind } from '../../shared/ipc/handlers';
 
 export const USER_INPUT_TIMEOUT_CODE = 'USER_INPUT_TIMEOUT';
-const expiredDecisionRequests = new Map<string, string>();
+const expiredDecisionRequests = new Map<string, ExpiredDecisionKind>();
 const MAX_EXPIRED_REQUESTS = 200;
 
 function formatMinutes(timeoutMs: number): string {
@@ -36,7 +36,7 @@ export function notifyDecisionNeeded(input: { sessionId?: string; title: string;
 }
 
 /** 请求已结算后收到旧卡应答，给当前可见 renderer 一条明确反馈。 */
-function notifyLateDecisionResponse(kind: string): void {
+function notifyLateDecisionResponse(kind: ExpiredDecisionKind): void {
   const event: AgentNoticeEvent = {
     reasonCode: 'interaction_response_expired',
     params: { kind },
@@ -46,7 +46,7 @@ function notifyLateDecisionResponse(kind: string): void {
     .catch(() => undefined);
 }
 
-export function markDecisionRequestExpired(requestId: string, kind: string): void {
+export function markDecisionRequestExpired(requestId: string, kind: ExpiredDecisionKind): void {
   expiredDecisionRequests.set(requestId, kind);
   if (expiredDecisionRequests.size > MAX_EXPIRED_REQUESTS) {
     const oldest = expiredDecisionRequests.keys().next().value;

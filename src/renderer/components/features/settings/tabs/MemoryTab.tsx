@@ -1,3 +1,4 @@
+import { useMarkdownCore } from '../../chat/MessageBubble/markdownCoreLoader';
 import { isJournalFile } from '../../../../utils/memoryJournal';
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import {
@@ -370,6 +371,16 @@ export const ExternalImportLinkSection: React.FC = () => {
     </SettingsSection>
   );
 };
+
+function MemoryMarkdown({ content }: { content: string }) {
+  const MarkdownCore = useMarkdownCore(content);
+  return MarkdownCore ? (
+    <MarkdownCore content={content} components={{
+      a: ({ children }) => <span>{children}</span>,
+      img: ({ alt }) => <span>{alt}</span>,
+    }} />
+  ) : <pre className="whitespace-pre-wrap">{content}</pre>;
+}
 
 export const MemoryTab: React.FC = () => {
   const { t, language } = useI18n();
@@ -753,13 +764,13 @@ export const MemoryTab: React.FC = () => {
                 </div>
               </div>
 
-              <div className="overflow-x-auto rounded border border-zinc-800">
-                <table className="w-full min-w-[760px] text-left text-xs">
+              <div className="@container overflow-x-auto rounded border border-zinc-800">
+                <table className="w-full break-words text-left text-xs">
                   <thead className="border-b border-zinc-800 bg-zinc-950/60 text-[11px] uppercase tracking-[0.08em] text-zinc-500">
                     <tr>
                       <th className="px-3 py-2 font-medium">{memoryText.import.table.status}</th>
                       <th className="px-3 py-2 font-medium">{memoryText.import.table.title}</th>
-                      <th className="px-3 py-2 font-medium">{memoryText.import.table.source}</th>
+                      <th className="@max-[700px]:hidden px-3 py-2 font-medium">{memoryText.import.table.source}</th>
                       <th className="px-3 py-2 font-medium">{memoryText.import.table.reason}</th>
                     </tr>
                   </thead>
@@ -785,7 +796,7 @@ export const MemoryTab: React.FC = () => {
                               {title || memoryText.import.untitled}
                             </div>
                           </td>
-                          <td className="px-3 py-2 align-top text-zinc-400">
+                          <td className="@max-[700px]:hidden px-3 py-2 align-top text-zinc-400">
                             {getMemorySourceOfTruthLabel(item.sourceOfTruth, memoryText.sourceLabels)}
                           </td>
                           <td className="px-3 py-2 align-top text-zinc-400">
@@ -878,14 +889,14 @@ export const MemoryTab: React.FC = () => {
             </div>
           </div>
 
-          <div className="overflow-x-auto">
-            <table className="w-full min-w-[880px] text-left text-xs">
+          <div className="@container overflow-x-auto">
+            <table className="w-full break-words text-left text-xs">
               <thead className="border-b border-zinc-700/60 bg-zinc-900/80 text-[11px] uppercase tracking-[0.08em] text-zinc-500">
                 <tr>
                   <th className="px-3 py-2 font-medium">{memoryText.files.table.file}</th>
                   <th className="px-3 py-2 font-medium">{memoryText.files.table.type}</th>
-                  <th className="px-3 py-2 font-medium">{memoryText.files.table.updatedAt}</th>
-                  <th className="px-3 py-2 font-medium">{memoryText.files.table.content}</th>
+                  <th className="@max-[700px]:hidden px-3 py-2 font-medium">{memoryText.files.table.updatedAt}</th>
+                  <th className="@max-[700px]:hidden px-3 py-2 font-medium">{memoryText.files.table.content}</th>
                   <th className="px-3 py-2 text-right font-medium">{memoryText.files.table.actions}</th>
                 </tr>
               </thead>
@@ -903,9 +914,9 @@ export const MemoryTab: React.FC = () => {
                         <div className="min-w-0">
                           <div className="flex items-center gap-2">
                             <FileText className="h-4 w-4 shrink-0 text-zinc-500" />
-                            <span className="truncate text-sm font-medium text-zinc-200">{row.name}</span>
+                            <span className="[overflow-wrap:anywhere] text-sm font-medium text-zinc-200">{row.name}</span>
                           </div>
-                          <div className="mt-1 max-w-[420px] truncate text-zinc-500">
+                          <div className="mt-1 max-w-[420px] [overflow-wrap:anywhere] text-zinc-500">
                             {row.description || memoryText.files.noDescription}
                           </div>
                         </div>
@@ -916,10 +927,10 @@ export const MemoryTab: React.FC = () => {
                           {row.typeLabel}
                         </span>
                       </td>
-                      <td className="px-3 py-3 align-top text-zinc-400">
+                      <td className="@max-[700px]:hidden px-3 py-3 align-top text-zinc-400">
                         {row.updatedAtLabel}
                       </td>
-                      <td className="px-3 py-3 align-top text-zinc-400">
+                      <td className="@max-[700px]:hidden px-3 py-3 align-top text-zinc-400">
                         {row.contentLength.toLocaleString()}{memoryText.files.charSuffix}
                       </td>
                       <td className="px-3 py-3 align-top">
@@ -960,12 +971,14 @@ export const MemoryTab: React.FC = () => {
           description={`${selectedFile.name} · ${formatMemoryUpdatedAt(selectedFile.updatedAt, new Date(), memoryText.relativeDate, localeForLanguage(language))}`}
         >
           <div className="grid gap-4 rounded-lg border border-zinc-700/70 bg-zinc-900/60 p-4 lg:grid-cols-[minmax(0,1fr)_260px]">
-            <pre
+            <div
               data-testid="memory-file-detail"
-              className="max-h-[360px] overflow-auto whitespace-pre-wrap rounded-lg border border-zinc-800 bg-zinc-950/50 p-3 text-xs leading-relaxed text-zinc-300"
+              className="max-h-[360px] overflow-auto break-words space-y-2 [&_:is(h1,h2,h3,h4,h5,h6)]:font-semibold [&_ul]:list-disc [&_ol]:list-decimal [&_li]:ms-5 rounded-lg border border-zinc-800 bg-zinc-950/50 p-3 text-xs leading-relaxed text-zinc-300"
             >
-              {isJournalFile(selectedFile.filename) ? memoryText.journal.detail : selectedFile.content || memoryText.files.emptyContent}
-            </pre>
+              {isJournalFile(selectedFile.filename) ? memoryText.journal.detail : (
+                <MemoryMarkdown content={selectedFile.content || memoryText.files.emptyContent} />
+              )}
+            </div>
             <div className="rounded-lg border border-zinc-800 bg-zinc-950/40 p-3">
               <div className="flex items-center gap-2 text-sm font-medium text-zinc-200">
                 <Brain className="h-4 w-4 text-badge-accent" />

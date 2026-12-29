@@ -35,7 +35,7 @@ import {
 import type { SubagentResult } from './subagentExecutorTypes';
 import { listAgentWorktreeArtifacts } from './agentWorktree';
 import { bashStepDescription, extractToolStepAction, extractToolStepTarget } from './toolStepTarget';
-import { toolNotRunCallIds, toolRanFailedCallIds } from './bashStepOutcome';
+import { toolNotRunCallIds, toolRanFailedCallIds, toolSucceededCallIds } from './bashStepOutcome';
 import { getFileOwnershipRegistry } from '../services/infra/fileOwnershipRegistry';
 import { stripWorkdirPrefix } from './workdirPrefix';
 import { cleanDisplayText, resolveSessionWorkspaceRoot, shortenDisplayPaths } from './workspacePathDisplay';
@@ -262,45 +262,39 @@ function backgroundStatusToTree(
 
 function activeToolFromContext(record: SubagentContextRecord): string | undefined {
   const tools = record.snapshot?.tools;
-  return tools && tools.length > 0 ? tools[tools.length - 1] : undefined;
-}
-
-function toolFailedCallIds(messages: SubagentContextRecord['messages']): Set<string> {
-  const ids = new Set<string>();
-  for (const message of messages) {
-    for (const result of message.toolResults ?? []) if (result.success === false) ids.add(result.toolCallId);
-  }
-  return ids;
+  return record.snapshot?.toolSteps?.at(-1)?.tool ?? tools?.at(-1);
 }
 
 function lastToolStepFromContext(record: SubagentContextRecord) {
   const tool = activeToolFromContext(record);
   if (!tool) return undefined;
 
-  const notRun = toolNotRunCallIds(record.messages, record.snapshot?.bashSteps);
-  const failedCallIds = toolFailedCallIds(record.messages);
-  // 置顶句和下面的步骤行同口径：执行器快照里落了 failed 的调用也算失败（执行器落盘的消息里只有文本结果，快照是唯一的来源）
-  for (const step of record.snapshot?.bashSteps ?? []) {
-    if (step.failed && step.callId) failedCallIds.add(step.callId);
-  }
+  const { bashSteps, toolSteps } = record.snapshot ?? {};
+  const notRun = toolNotRunCallIds(record.messages, bashSteps, toolSteps);
+  const failedCallIds = toolRanFailedCallIds(record.messages, bashSteps, toolSteps);
+  const succeededCallIds = toolSucceededCallIds(record.messages, bashSteps, toolSteps);
+  const latestId = toolSteps?.at(-1)?.callId;
+  const outcome = (callId: string) => {
+    if (notRun.has(callId)) return { callId, notRun: true };
+    if (failedCallIds.has(callId)) return { callId, failed: true };
+    if (succeededCallIds.has(callId)) return { callId, succeeded: true };
+    return { callId };
+  };
   for (let messageIndex = record.messages.length - 1; messageIndex >= 0; messageIndex -= 1) {
     const message = record.messages[messageIndex];
     const calls = message.toolCalls ?? [];
     for (let callIndex = calls.length - 1; callIndex >= 0; callIndex -= 1) {
       const call = calls[callIndex];
-      if (call.name !== tool) continue;
+      if (call.name !== tool || (latestId && call.id !== latestId)) continue;
       const target = extractToolStepTarget(call.arguments, call.name);
       const action = extractToolStepAction(call.arguments);
       const description = bashStepDescription(call.name, call.arguments);
-      const isBash = call.name === 'Bash' || call.name === 'bash';
       return {
         tool,
         ...(target ? { target } : {}),
         ...(action ? { action } : {}),
         ...(description ? { description } : {}),
-        ...(isBash ? { callId: call.id } : {}),
-        ...(isBash && notRun.has(call.id) ? { notRun: true } : {}),
-        ...(failedCallIds.has(call.id) ? { failed: true } : {}),
+        ...outcome(call.id),
         at: message.timestamp || record.snapshot?.lastUpdated || record.updatedAt,
       };
     }
@@ -308,6 +302,7 @@ function lastToolStepFromContext(record: SubagentContextRecord) {
 
   return {
     tool,
+    ...(latestId ? outcome(latestId) : {}),
     at: record.snapshot?.lastUpdated || record.updatedAt,
   };
 }
@@ -316,6 +311,7 @@ function bashStepsFromContext(record: SubagentContextRecord): BashStep[] | undef
   const steps: BashStep[] = [];
   const notRun = toolNotRunCallIds(record.messages, record.snapshot?.bashSteps);
   const failed = toolRanFailedCallIds(record.messages, record.snapshot?.bashSteps);
+  const succeeded = toolSucceededCallIds(record.messages, record.snapshot?.bashSteps, record.snapshot?.toolSteps);
   for (const message of record.messages) {
     for (const call of message.toolCalls ?? []) {
       if (call.name !== 'Bash' && call.name !== 'bash') continue;
@@ -324,8 +320,14 @@ function bashStepsFromContext(record: SubagentContextRecord): BashStep[] | undef
         ...(description ? { description } : {}),
         command: extractToolStepTarget(call.arguments) ?? '',
         callId: call.id,
-        // 未执行优先于失败：被拒的那次调用不算「执行了但失败」
-        ...(notRun.has(call.id) ? { notRun: true } : failed.has(call.id) ? { failed: true } : {}),
+        // 未执行优先于失败，失败优先于成功：按 callId 精确落标
+        ...(notRun.has(call.id)
+          ? { notRun: true }
+          : failed.has(call.id)
+            ? { failed: true }
+            : succeeded.has(call.id)
+              ? { succeeded: true }
+              : {}),
       });
     }
   }
