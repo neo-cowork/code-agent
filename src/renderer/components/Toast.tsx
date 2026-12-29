@@ -51,7 +51,7 @@ function positionStack(stack: HTMLElement) {
   let bottom = innerHeight / 2;
   for (const box of controls) {
     if (box.right <= innerWidth - right - width - gap || box.left >= innerWidth - right + gap) continue;
-    if (box.top < top + gap && box.bottom < innerHeight / 4) {
+    if (box.top < Math.max(112, top + gap) && box.bottom < innerHeight / 4) {
       top = Math.max(top, box.bottom + gap);
     } else if (box.left > Math.max(width + 24, innerWidth * 0.75)) {
       right = Math.max(right, innerWidth - box.left + gap);
@@ -88,9 +88,24 @@ export function ToastStack({ children }: React.PropsWithChildren) {
     update();
     const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(update);
     observer?.observe(target);
+    // A sticky fallback can outlive the page that produced it.
+    let frame = 0;
+    const changes = new MutationObserver(records => {
+      if (frame || records.every(record => target.contains(record.target))) return;
+      if (!records.some(record => [...record.addedNodes, ...record.removedNodes].some(node =>
+        node instanceof Element && (node.matches('header, button') || node.querySelector('header, button')),
+      ))) return;
+      frame = requestAnimationFrame(() => {
+        frame = 0;
+        update();
+      });
+    });
+    changes.observe(document.body, { childList: true, subtree: true });
     window.addEventListener('resize', update);
     return () => {
       observer?.disconnect();
+      changes.disconnect();
+      cancelAnimationFrame(frame);
       window.removeEventListener('resize', update);
     };
   }, [target, children]);

@@ -21,7 +21,7 @@ import { OS_NOTIFICATION_TIMEOUTS } from '@shared/constants';
 import { languages } from '../i18n';
 import { useAppStore } from '../stores/appStore';
 
-const FOREGROUND_FAILURE_TOAST_MS = 10_000;
+const NOTIFICATION_TOAST_MS = 10_000;
 let lastFallbackToastMeta: {
   toastId: string;
   notificationId?: string;
@@ -81,7 +81,7 @@ function recoverPermission(): void {
 
 function showDeniedNotice(): void {
   const notice = languages[useAppStore.getState().language].settings.general.notifications;
-  const duration = FOREGROUND_FAILURE_TOAST_MS;
+  const duration = NOTIFICATION_TOAST_MS;
   const expiresAt = Date.now() + duration;
   waitingForReturn = isWindowAway();
   stopWatchingCard?.();
@@ -390,7 +390,7 @@ async function postOsNotificationInner(
     toast.error(
       `${opts.title}: ${opts.body}`,
       onOpen && openLabel ? { label: openLabel, onClick: onOpen } : undefined,
-      FOREGROUND_FAILURE_TOAST_MS,
+      NOTIFICATION_TOAST_MS,
     );
   }
   const toastFlag = toastShown ? { toastShown: true } : {};
