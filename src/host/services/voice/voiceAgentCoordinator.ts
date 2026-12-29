@@ -1035,7 +1035,7 @@ function offerOverflowChoice(state: LedgerState, request: VoiceSpawnRequest): vo
   void promptUserInChat([{
     header: card.header, question: card.question, options: card.options,
   }], { sessionId: state.neoSessionId }).then(async (result) => {
-    if (result.status !== 'answered') return;
+    if (ledger !== state || result.status !== 'answered') return;
     const answer = result.response?.answers?.[card.header];
     if (answer === card.queueLabel) return startRun(state, request, { queueWhenFull: true });
     if (answer === card.declineLabel || typeof answer !== 'string' || !answer.startsWith(card.replacePrefix)) return;
