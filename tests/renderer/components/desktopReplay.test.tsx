@@ -63,7 +63,9 @@ vi.mock('../../../src/renderer/utils/platform', () => ({ isTauriMode: () => fals
 import { DemoDraftEditor } from '../../../src/renderer/components/workbench/DemoDraftEditor';
 import { DemoTrialPanel } from '../../../src/renderer/components/workbench/DemoTrialPanel';
 import { DesktopRunDialog } from '../../../src/renderer/components/workbench/DesktopRunDialog';
+import { DesktopDemoCard } from '../../../src/renderer/components/features/chat/ChatInput/DesktopDemoCard';
 import { InputAddMenu } from '../../../src/renderer/components/features/chat/ChatInput/InputAddMenu';
+import { useDesktopDemoStore } from '../../../src/renderer/stores/desktopDemoStore';
 
 const source = { appId: 'com.microsoft.Excel' as const, fileName: '季度销售.xlsx' };
 const shown = [
@@ -294,6 +296,42 @@ it('tells which condition a desktop draft is missing', async () => {
   shell.reply.demoRead = { draft: draft('zh', d => { d.steps[0].value!.candidate = '+85'; }) };
   render(<DemoDraftEditor conversationId="c" draftId="d4" desktop onClose={() => {}} />);
   await screen.findByText('还有 1 项待选，补齐后才能试跑 · 第 1 步的内容可能会被当作公式，请换成普通文字');
+});
+
+it.each([
+  ['zh', '有操作没录下来，不能试跑或启用。请丢弃后重新示范一次。', '换份样例试试', '待选'],
+  ['en', 'Some actions were not recorded, so these steps cannot be tried or enabled. Discard them and show the steps again.', 'Try another sample', 'choices left'],
+] as const)('shows the recording-gaps reason instead of choices left and disables trial (%s)', async (language, message, tryBtn, choicesLeft) => {
+  state.language = language;
+  const gapped = draft(language, d => { d.hasGaps = true; });
+  expect(demoReadiness(gapped)).toEqual({ missing: [{ gaps: true }], trialReady: false });
+  shell.reply.demoRead = { draft: gapped };
+  render(<DemoDraftEditor conversationId="c" draftId="d-gap" desktop onClose={() => {}} />);
+  await screen.findByText(message);
+  expect(screen.getByTestId('demo-readiness').textContent).toBe(message);
+  expect(screen.getByTestId('demo-readiness').textContent).not.toContain(choicesLeft);
+  expect((screen.getByRole('button', { name: tryBtn }) as HTMLButtonElement).disabled).toBe(true);
+});
+
+it.each([
+  ['zh', '有操作没录下来，不能试跑或启用。请丢弃后重新示范一次。'],
+  ['en', 'Some actions were not recorded, so these steps cannot be tried or enabled. Discard them and show the steps again.'],
+] as const)('shows the recording-gaps warning on the stopped recording card (%s)', async (language, message) => {
+  state.language = language;
+  session.currentSessionId = 'c';
+  useDesktopDemoStore.setState({ session: 'c' });
+  shell.reply.desktopState = {
+    state: 'stopped',
+    recordingId: '00000000-0000-4000-8000-000000000009',
+    reason: 'done',
+    source,
+    steps: shown,
+    gaps: ['unknown-address'],
+    remainingMs: 0,
+  };
+  render(<DesktopDemoCard />);
+  expect((await screen.findByTestId('desktop-demo-gaps')).textContent).toBe(message);
+  useDesktopDemoStore.setState({ session: undefined });
 });
 
 const run = (status: DemoRunState['status'], extra: Record<string, unknown> = {}): DemoRunState =>

@@ -54,7 +54,7 @@ beforeAll(async () => {
         return Response.json({ opened: true });
       case '/v1/demo/list': reply = { windows }; break;
       case '/v1/demo/start':
-        current = { state: 'recording', reason: '', steps: [], recordingId: args.recordingId };
+        current = { state: 'recording', reason: '', steps: [], gaps: [], recordingId: args.recordingId };
         reply = current;
         break;
       case '/v1/demo/read': reply = expired ? { error: 'DEMO_EXPIRED' } : current; break;
@@ -66,7 +66,7 @@ beforeAll(async () => {
         else reply = current = { ...current, state: 'stopped', reason: op === 'expire' ? 'time-limit' : 'done' };
         break;
       }
-      case '/v1/demo/discard': reply = current = { ...current, state: 'stopped', steps: [], reason: 'discarded' }; break;
+      case '/v1/demo/discard': reply = current = { ...current, state: 'stopped', steps: [], gaps: [], reason: 'discarded' }; break;
       case '/v1/demo/result': return Response.json(reply);
       default: throw new Error(path);
     }
@@ -340,6 +340,256 @@ if (process.platform === 'darwin') {
     const unsafe = { ...editor, node: { ...editor.node, failure: 'AXSubrole' } };
     expect(replay([initial, { ...move, node: { ...move.node, AXValue: 'A1' } }, unsafe, layout, move]).steps).toEqual([]);
   });
+
+  const expectedThree = [
+    { kind: 'cell', sheet: '销售明细', address: 'E2', value: '85' },
+    { kind: 'sheet', sheet: '汇总' },
+    { kind: 'copy', fileName: '季度销售-副本.xlsx' },
+  ];
+  const gridSummary = { event: 'AXFocusedUIElementChanged', node: { AXRole: 'AXLayoutArea', AXDescription: 'Workbook area, 汇总, Sheet 2 of 2, Used range: A1 to B2' } };
+  const gridDetail = { event: 'AXFocusedUIElementChanged', node: { AXRole: 'AXLayoutArea', AXDescription: 'Workbook area, 销售明细, Sheet 1 of 2, Used range: A1 to F13' } };
+  const tabSummary = { event: 'AXFocusedUIElementChanged', node: { AXRole: 'AXButton', AXIdentifier: '汇总' } };
+  const editE2 = { event: 'AXValueChanged', node: { AXRole: 'AXTextArea', AXIdentifier: 'XLIncellEditor', AXValue: '85' } };
+  const moveE2 = { event: 'AXValueChanged', node: { AXRole: 'AXTextField', AXValue: 'E2' } };
+  const moveE3 = { event: 'AXValueChanged', node: { AXRole: 'AXTextField', AXValue: 'E3' } };
+  const savedCopy = { ...gridSummary, copy: '季度销售-副本.xlsx' };
+
+  it('records cell, sheet and copy when unrelated unreadable controls fire in between (role, subrole and selection)', () => {
+    const unreadableRole = { event: 'AXValueChanged', node: { failure: 'AXRole' } };
+    const missingRole = { event: 'AXValueChanged', node: {} };
+    const unreadableSubrole = { event: 'AXValueChanged', node: { AXRole: 'AXGroup', failure: 'AXSubrole' } };
+    const startWithUnreadableSibling = { ...initial, selection: 'E2', unreadableChild: { failure: 'AXRole' } };
+    const result = replay([
+      startWithUnreadableSibling,
+      { event: 'AXFocusedUIElementChanged', node: { AXRole: 'AXTextArea', AXIdentifier: 'XLIncellEditor', AXValue: '8' } },
+      editE2,
+      unreadableRole,
+      { ...unreadableSubrole, wait: 6 },
+      missingRole,
+      gridDetail,
+      unreadableSubrole,
+      moveE3,
+      tabSummary,
+      unreadableRole,
+      unreadableSubrole,
+      gridSummary,
+      panel,
+      savedCopy,
+    ]);
+    expect(result).toMatchObject({ state: 'recording', gaps: [], steps: expectedThree });
+  });
+
+  it('records cell, sheet and copy when switching sheets by keyboard shortcut, deduplicating repeated grid events', () => {
+    const result = replay([
+      { ...initial, selection: 'E2' },
+      editE2,
+      gridDetail,
+      moveE3,
+      gridSummary,
+      gridSummary,
+      gridSummary,
+      panel,
+      savedCopy,
+    ]);
+    expect(result).toMatchObject({ state: 'recording', gaps: [], steps: expectedThree });
+
+    const thereAndBack = replay([
+      { ...initial, selection: 'E2' },
+      gridSummary,
+      gridSummary,
+      gridDetail,
+      gridDetail,
+    ]);
+    expect(thereAndBack).toMatchObject({
+      state: 'recording',
+      gaps: [],
+      steps: [{ kind: 'sheet', sheet: '汇总' }, { kind: 'sheet', sheet: '销售明细' }],
+    });
+
+    const keepSheetAcrossSave = replay([
+      { ...initial, selection: 'E2' },
+      panel,
+      { ...gridDetail, copy: '季度销售-副本.xlsx' },
+      gridDetail,
+      gridSummary,
+    ]);
+    expect(keepSheetAcrossSave).toMatchObject({
+      state: 'recording',
+      gaps: [],
+      steps: [{ kind: 'copy', fileName: '季度销售-副本.xlsx' }, { kind: 'sheet', sheet: '汇总' }],
+    });
+  });
+
+  it('records cell, sheet and copy when focus starts outside the grid through beginObservation', () => {
+    const result = replay([
+      {
+        begin: true,
+        selection: 'E2',
+        grid: EB1[0].node,
+        node: { AXRole: 'AXToolbar' },
+      },
+      editE2,
+      gridDetail,
+      moveE3,
+      tabSummary,
+      gridSummary,
+      panel,
+      savedCopy,
+    ]);
+    expect(result).toMatchObject({ state: 'recording', gaps: [], steps: expectedThree });
+  });
+
+  it('reports every gap reason, keeps gaps until discard, ignores Esc, and never commits stale values in doubt', () => {
+    // unknown-address (stays even after later readable Name Box move)
+    const unknownAddr = replay([layout, editE2, gridDetail, moveE3, moveE2]);
+    expect(unknownAddr).toMatchObject({ steps: [], gaps: ['unknown-address'] });
+
+    // value-in-doubt: unreadable editor event after "8" never records "8"
+    const editorInDoubt = replay([
+      { ...initial, selection: 'E2' },
+      { event: 'AXFocusedUIElementChanged', node: { AXRole: 'AXTextArea', AXIdentifier: 'XLIncellEditor', AXValue: '8' } },
+      { event: 'AXValueChanged', node: { AXRole: 'AXTextArea', AXIdentifier: 'XLIncellEditor', AXValue: '85', failure: 'AXSubrole' } },
+      gridDetail,
+      moveE3,
+    ]);
+    expect(editorInDoubt).toMatchObject({ steps: [], gaps: ['value-in-doubt'] });
+
+    // value-in-doubt: unreadable focus while editing never records "8"
+    const focusInDoubt = replay([
+      { ...initial, selection: 'E2' },
+      { event: 'AXFocusedUIElementChanged', node: { AXRole: 'AXTextArea', AXIdentifier: 'XLIncellEditor', AXValue: '8' } },
+      { event: 'AXFocusedUIElementChanged', node: { failure: 'AXRole' } },
+      gridDetail,
+      moveE3,
+    ]);
+    expect(focusInDoubt).toMatchObject({ steps: [], gaps: ['value-in-doubt'] });
+
+    // Recovery: a later readable editor event clears doubt and records the latest value
+    const recovered = replay([
+      { ...initial, selection: 'E2' },
+      { event: 'AXFocusedUIElementChanged', node: { AXRole: 'AXTextArea', AXIdentifier: 'XLIncellEditor', AXValue: '8' } },
+      { event: 'AXValueChanged', node: { AXRole: 'AXTextArea', AXIdentifier: 'XLIncellEditor', AXValue: '85', failure: 'AXValue' } },
+      editE2,
+      gridDetail,
+      moveE3,
+    ]);
+    expect(recovered).toMatchObject({
+      gaps: [],
+      steps: [{ kind: 'cell', sheet: '销售明细', address: 'E2', value: '85' }],
+    });
+
+    // late-commit
+    const lateCommit = replay([
+      { ...initial, selection: 'E2' },
+      editE2,
+      gridDetail,
+      { ...moveE3, wait: 0.6 },
+    ]);
+    expect(lateCommit).toMatchObject({ steps: [], gaps: ['late-commit'] });
+
+    // unfinished-entry on save
+    const saveUnfinished = replay([
+      { ...initial, selection: 'E2' },
+      editE2,
+      panel,
+      savedCopy,
+    ]);
+    expect(saveUnfinished).toMatchObject({
+      steps: [{ kind: 'copy', fileName: '季度销售-副本.xlsx' }],
+      gaps: ['unfinished-entry'],
+    });
+
+    // unfinished-entry on stop
+    const stopUnfinished = replay([
+      { ...initial, selection: 'E2' },
+      editE2,
+      { op: 'stop', recordingId: 'fixture' },
+    ]);
+    expect(stopUnfinished).toMatchObject({ state: 'stopped', reason: 'done', steps: [], gaps: ['unfinished-entry'] });
+
+    // Esc is NOT a gap
+    const escaped = replay([
+      { ...initial, selection: 'E2' },
+      editE2,
+      gridDetail,
+      moveE2,
+    ]);
+    expect(escaped).toMatchObject({ steps: [], gaps: [] });
+
+    // Discard clears gaps
+    const discarded = replay([
+      layout,
+      editE2,
+      { op: 'discard', recordingId: 'fixture' },
+    ]);
+    expect(discarded).toMatchObject({ state: 'stopped', reason: 'discarded', steps: [], gaps: [] });
+  });
+
+  it('blocks trial and enabling when a recording has gaps, and preserves the gap across save, read and edit', async () => {
+    const key = await start();
+    current = {
+      ...current,
+      state: 'recording',
+      reason: '',
+      steps: expectedThree,
+      gaps: ['unknown-address'],
+    };
+    const stopped = await routes.desktopFinish({}, key) as DesktopSnapshot;
+    expect(stopped.gaps).toEqual(['unknown-address']);
+
+    const input = { ...key, language: 'en' };
+    const synthesized = await routes.desktopSynthesize({}, input) as { draft: DemoDraft; readiness: { trialReady: boolean; missing: unknown[] } };
+    expect(synthesized.draft.hasGaps).toBe(true);
+    expect(synthesized.readiness).toEqual({ trialReady: false, missing: [{ source: expect.any(String) }, { gaps: true }] });
+
+    synthesized.draft.steps[0].value!.source = 'fixed';
+    const saved = await routes.desktopSave({}, { ...input, draft: synthesized.draft }) as { draftId: string; draft: DemoDraft; readiness: { trialReady: boolean; missing: unknown[] } };
+    expect(saved.draft.hasGaps).toBe(true);
+    expect(saved.readiness).toEqual({ trialReady: false, missing: [{ gaps: true }] });
+
+    const context = { getUserBrowserLinks: () => { throw new Error('web invoked'); } };
+    const read = await demoRoutes.demoRead(context, { ...session, draftId: saved.draftId });
+    expect(read.draft.hasGaps).toBe(true);
+    expect(read.readiness).toEqual({ trialReady: false, missing: [{ gaps: true }] });
+
+    // Renderer cannot clear the host-owned gap flag via demoUpdate.
+    const tampered = { ...read.draft };
+    delete tampered.hasGaps;
+    tampered.success = 'Edited success text';
+    const updated = await demoRoutes.demoUpdate(context, { ...session, draftId: saved.draftId, draft: tampered });
+    expect(updated.draft.hasGaps).toBe(true);
+    expect(updated.readiness).toEqual({ trialReady: false, missing: [{ gaps: true }] });
+
+    const openBefore = requests.filter(r => r === '/v1/demo/open').length;
+    const trialResult = await routes.desktopReplayTrial({}, {
+      ...session, draftId: saved.draftId, values: [[], [], []], workbook: '季度销售.xlsx',
+    });
+    expect(trialResult).toEqual({ passed: false, results: [], intercepted: 0, error: 'DEMO_NOT_READY' });
+    expect(requests.filter(r => r === '/v1/demo/open').length).toBe(openBefore);
+
+    expect(await confirmSkillDraft(saved.draftId)).toEqual({ success: false, error: 'DEMO_RECORDING_GAPS' });
+
+    // A complete recording (gaps: []) still becomes ready once sources are chosen.
+    const cleanKey = await start();
+    current = { ...current, state: 'recording', reason: '', steps: expectedThree, gaps: [] };
+    await routes.desktopFinish({}, cleanKey);
+    const cleanSynth = await routes.desktopSynthesize({}, { ...cleanKey, language: 'zh' }) as { draft: DemoDraft };
+    expect(cleanSynth.draft.hasGaps).toBeUndefined();
+    cleanSynth.draft.steps[0].value!.source = 'fixed';
+    const cleanSaved = await routes.desktopSave({}, { ...cleanKey, language: 'zh', draft: cleanSynth.draft }) as {
+      draftId: string; readiness: { trialReady: boolean; missing: unknown[] };
+    };
+    expect(cleanSaved.readiness).toEqual({ trialReady: true, missing: [] });
+
+    // Snapshot schema requires the gaps field.
+    const missingGapsKey = await start();
+    dispatchEnd = () => ({ state: 'stopped', reason: 'done', steps: [], recordingId: missingGapsKey.recordingId } as unknown as DesktopSnapshot);
+    try {
+      await expect(routes.desktopFinish({}, missingGapsKey)).rejects.toThrow('DEMO_UNAVAILABLE');
+    } finally {
+      dispatchEnd = undefined;
+    }
+  });
 }
 
 if (process.platform === 'darwin') describe('native Excel replay', () => {
@@ -457,5 +707,26 @@ if (process.platform === 'darwin') describe('native Excel replay', () => {
     const run = native([{ path: copy() }, { running: false }, { op: 'open' }, { op: 'close' }]);
     expect(run.replies).toEqual([{ ok: true }, { ok: true }]);
     expect(run.launched).toBe(true);
+  });
+  it('checks both the copy name and result name before opening on manual runs, and only the copy on trials', () => {
+    const manualOk = native([{ path: copy() }, { op: 'open', outputName: '季度销售-副本.xlsx' }, { op: 'close' }]);
+    expect(manualOk.replies).toEqual([{ ok: true }, { ok: true }]);
+    expect(manualOk.sent.filter(call => call[0] === 'taken').map(call => call[1]))
+      .toEqual([`neo-00000000-0000-4000-8000-000000000001.xlsx`, '季度销售-副本.xlsx']);
+    expect(manualOk.ops).toBe('taken,taken,open,state,close');
+
+    const manualTaken = native([
+      { path: copy() },
+      { takenNames: ['季度销售-副本.xlsx'], op: 'open', outputName: '季度销售-副本.xlsx' },
+    ]);
+    expect(manualTaken.replies).toEqual([{ error: 'DEMO_NAME_TAKEN' }]);
+    expect(manualTaken.ops).toBe('taken,taken');
+    expect(manualTaken.bound).toBe(0);
+
+    const trialOnly = native([{ path: copy() }, { op: 'open' }, { op: 'close' }]);
+    expect(trialOnly.replies).toEqual([{ ok: true }, { ok: true }]);
+    expect(trialOnly.sent.filter(call => call[0] === 'taken').map(call => call[1]))
+      .toEqual(['neo-00000000-0000-4000-8000-000000000001.xlsx']);
+    expect(trialOnly.ops).toBe('taken,open,state,close');
   });
 });
