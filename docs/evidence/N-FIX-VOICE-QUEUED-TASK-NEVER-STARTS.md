@@ -228,3 +228,122 @@ MISSING
 ## 任务书缺什么、我假设了什么
 
 Cloud instructions govern missing private inputs. Used real pool, ledgers, coordinator, evidence decision and narration builder. Manager, storage, notification, question UI and projection are test boundaries. App receipt and rendered result still need item 5. Run labels are local to this report. Filtered cases in R/G are excluded by -t and rerun in S. No model-facing text, schemas or prompt version changed. Existing receipt path resolved only, no prompt evaluation or receipt edit. No policy, capacity or provider changes.
+
+## PR 5498 integration recheck
+
+Tested merge 9649d5affd1d5a1cddfa845963061defd0d4e26b, Linux x64 Node v24.22.3. Fetched feature tip 9dcdb956b6883a6f3c31e4e20e35d665d898ad75 was already current when merged first. Fetched main 08da4f214e87a4f11c653dff66c24c69e8a043c5 merged cleanly as second parent. No conflicts, manual resolutions or test removals. Both ancestry checks passed. Relative to main only C, T, this evidence and the prompt note differ.
+
+Compared original verified 668e8378232fedf2922ce7a33eab08dbce0693fe to the merge using git diff --exit-code. Items 1–4 and 6 have identical voice and commandCenter services, host task code and T. For 4–5, src/web, voice components, TurnCard.tsx, UserQuestionCard.tsx, Capability Hub components, voiceCallStore.ts, voice constants, overflow labels and planning/commandCenter tools also match. Main changed shared foreground inference and sessionCommandCenterPreannounce handling that can affect item 5 holder messages. Its renderer changes concern desktop demos and skill drafts, including the demo error in httpTransport.ts. No previous Web run or screenshot exists to reuse. Fresh 4–5 Web evidence remains required. No branch-specific UI or interaction surface edit.
+
+### Acceptance self-check on the merge
+
+Original verbatim clauses, source line references and checks above apply. New run IDs below use /tmp/voice5498 at execution time. Numbered excerpts are preserved here.
+
+- [x] 03a598315264d9e5 [①] S2 suite:251–252. C106–110 and C343–350, T215–280. After holder-0 settles job-0, expected and observed one acquisition and launch for the same queued ID, with session-1 and the original report prompt.
+- [x] fccd50b296a3044e [②] S2 suite:251–252, R2 red:14–20 and G2 green:5–6 below. Both cancelled and completed delivered queued/0 → running/1, occupancy 4 → 3 → 4. Repeated settlement did not duplicate. Both mutants missed the start.
+- [x] c2ea6d5e28bc5449 [③] S2 suite:253–258,263–267,272. T295–370,441–529,601 onward. Expected and observed zero launches after stale choice, cancellation, decline, timeout or binding replacement during either setup phase. One waiter admitted per opening, failed setup released capacity, local completion and timeout recovery each admitted the successor once.
+- [x] e24937bae1e1c8c9 [④] S2 suite:251–252,259. T248–293,372–391. With duplicate completion and the ID-specific answer, active speech and projection each received the conclusion once. Hangup retained one ordinary start and produced one projection, one notification and zero speech.
+- [ ] 070d7d187c75ecd1 [⑤] and [④] visible result. R2/G2 T265–292 measured 0/2 versus 2/2 once-only starts within the same 1 s wait after release. Only G2 reached the two narration/projection checks. Web denominator 0 of 2 attempted. No field gain measured.
+- [x] 6. R2 red:14–20,28–33 and G2 green:5–10. Only C109 removed after copying C to /tmp/voice5498/backup. Restored by copying back and checked byte equality with cmp before the other public checks.
+
+## 反向变异
+
+R2 expected failures and G2 restored passes, same command for both.
+
+```sh
+npx vitest run --maxWorkers=2 tests/unit/voiceMultiSlotCoordinator.test.ts -t "external session release starts queued voice work once"
+```
+
+```text
+R2 red
+14: FAIL  tests/unit/voiceMultiSlotCoordinator.test.ts > voice multi-slot coordinator > external session release starts queued voice work once (cancelled)
+15: FAIL  tests/unit/voiceMultiSlotCoordinator.test.ts > voice multi-slot coordinator > external session release starts queued voice work once (completed)
+16:AssertionError: expected "vi.fn()" to be called once, but got 0 times
+17: ❯ tests/unit/voiceMultiSlotCoordinator.test.ts:268:66
+18:    266|       expect(pool.runningCount()).toBe(3);
+19:    267|       expect(holders[0].running()).toEqual([]);
+20:    268|       await vi.waitFor(() => expect(runtime.startBackgroundTask).toHav…
+28: Test Files  1 failed (1)
+29:      Tests  2 failed | 27 skipped (29)
+33:exit=1
+G2 green
+5: Test Files  1 passed (1)
+6:      Tests  2 passed | 27 skipped (29)
+10:exit=0
+```
+
+### Passed public checks on integration
+
+L2 and B2 repeat the L and B commands above. Cloud bootstrap followed .agents/environment.json for the root install and native rebuild. Renderer emitted chunk size and ineffective dynamic import warnings. The receipt path below supersedes L after integrating main. No prompt evaluation or receipt modification.
+
+```text
+L2 type
+2:> code-agent@0.35.0 typecheck
+3:> node node_modules/typescript7/bin/tsc --noEmit
+5:exit=0
+L2 static
+1:eslint=0
+2:[host-chinese-error-ratchet] 扫描 602 个 host 源文件
+3:[host-chinese-error-ratchet] 中文 error 字面量 current=138 baseline=146
+4:[host-chinese-error-ratchet] 同步通道桥出站 send 调用 5 个，内联中文 current=0 baseline=0
+5:[host-chinese-error-ratchet] ✓ 低于基线 8 个；由队列基线单统一处理，单卡未删中文 error 文案时不要改动基线
+6:host=0
+7:[attention-budget-ratchet] 扫描 22 个命中文件、114 个 injectSystemMessage/injectAdvisoryTailMessage 调用
+8:[attention-budget-ratchet] 本地无守卫静态注入总量 current=86 baseline=86
+9:[attention-budget-ratchet] 实时语音条件路径 current=103 baseline=103 tolerance=±10%
+10:[attention-budget-ratchet] ✓ 注入点计数、无守卫静态总量与语音固定开销均未超基线
+11:attention=0
+12:docs/eval/prompt-receipts/b723dc476b23baf5f0a3562d3795bcfd64db2208dfd0308e98711ba003d81623.json
+13:receipt=0
+B2 build
+366:✓ built in 16.23s
+367:exit=0
+```
+
+S2 repeated the exact S command above with the same Linux settings. 39 files, 561 passed including all 29 coordinator cases, 0 failed, 0 skipped. R2/G2 excluded 27 each by filter. No unexpected failures on the merge.
+
+```text
+S2 suite
+250: ✓ tests/unit/voiceMultiSlotCoordinator.test.ts > voice multi-slot coordinator > starts two different lanes in parallel 11ms
+251: ✓ tests/unit/voiceMultiSlotCoordinator.test.ts > voice multi-slot coordinator > external session release starts queued voice work once (cancelled) 108ms
+252: ✓ tests/unit/voiceMultiSlotCoordinator.test.ts > voice multi-slot coordinator > external session release starts queued voice work once (completed) 106ms
+253: ✓ tests/unit/voiceMultiSlotCoordinator.test.ts > voice multi-slot coordinator > ignores a late Queue answer after the original binding was disposed 1ms
+254: ✓ tests/unit/voiceMultiSlotCoordinator.test.ts > voice multi-slot coordinator > never launches a targeted queued cancellation on external release 2ms
+255: ✓ tests/unit/voiceMultiSlotCoordinator.test.ts > voice multi-slot coordinator > reserves one opening for only the first of two waiters 53ms
+256: ✓ tests/unit/voiceMultiSlotCoordinator.test.ts > voice multi-slot coordinator > reuses the reservation after manager setup fails 52ms
+257: ✓ tests/unit/voiceMultiSlotCoordinator.test.ts > voice multi-slot coordinator > drops a replaced binding during manager setup 2ms
+258: ✓ tests/unit/voiceMultiSlotCoordinator.test.ts > voice multi-slot coordinator > drops a replaced binding during payload setup 53ms
+259: ✓ tests/unit/voiceMultiSlotCoordinator.test.ts > voice multi-slot coordinator > keeps ordinary queued work after hangup and notifies once without speech 102ms
+260: ✓ tests/unit/voiceMultiSlotCoordinator.test.ts > voice multi-slot coordinator > offers Queue and Don't create in that order when other sessions hold all slots 2ms
+261: ✓ tests/unit/voiceMultiSlotCoordinator.test.ts > voice multi-slot coordinator > keeps Don't create last with 1 running tasks and at most two replacements 2ms
+262: ✓ tests/unit/voiceMultiSlotCoordinator.test.ts > voice multi-slot coordinator > keeps Don't create last with 3 running tasks and at most two replacements 2ms
+263: ✓ tests/unit/voiceMultiSlotCoordinator.test.ts > voice multi-slot coordinator > creates and stops nothing after overflow answer 暂不创建 with 0 running tasks 1ms
+264: ✓ tests/unit/voiceMultiSlotCoordinator.test.ts > voice multi-slot coordinator > creates and stops nothing after overflow answer 暂不创建 with 1 running tasks 1ms
+265: ✓ tests/unit/voiceMultiSlotCoordinator.test.ts > voice multi-slot coordinator > creates and stops nothing after overflow answer timeout with 0 running tasks 1ms
+266: ✓ tests/unit/voiceMultiSlotCoordinator.test.ts > voice multi-slot coordinator > queues only after the Queue answer and starts when a slot frees 53ms
+267: ✓ tests/unit/voiceMultiSlotCoordinator.test.ts > voice multi-slot coordinator > queues after the English Queue answer when the UI language is English 54ms
+268: ✓ tests/unit/voiceMultiSlotCoordinator.test.ts > voice multi-slot coordinator > waits for the selected replacement to stop before starting the new task 104ms
+269: ✓ tests/unit/voiceMultiSlotCoordinator.test.ts > voice multi-slot coordinator > serializes the same lane until the first task settles 52ms
+270: ✓ tests/unit/voiceMultiSlotCoordinator.test.ts > voice multi-slot coordinator > settles a browser handoff and admits the queued voice task in the same lane 52ms
+271: ✓ tests/unit/voiceMultiSlotCoordinator.test.ts > voice multi-slot coordinator > clears the run approval hold and sends a browser needs-input notice after hangup 59ms
+272: ✓ tests/unit/voiceMultiSlotCoordinator.test.ts > voice multi-slot coordinator > fails loudly and starts the same-lane successor when a voice run stops reporting terminal events 8ms
+273: ✓ tests/unit/voiceMultiSlotCoordinator.test.ts > voice multi-slot coordinator > reuses a duplicate submission key 1ms
+274: ✓ tests/unit/voiceMultiSlotCoordinator.test.ts > voice multi-slot coordinator > a failed voice task stays retryable under the same submission key 2ms
+275: ✓ tests/unit/voiceMultiSlotCoordinator.test.ts > voice multi-slot coordinator > cancels one task by short name without touching its sibling 1ms
+276: ✓ tests/unit/voiceMultiSlotCoordinator.test.ts > voice multi-slot coordinator > asks a voice-rendered question when the target is ambiguous 1ms
+277: ✓ tests/unit/voiceMultiSlotCoordinator.test.ts > voice multi-slot coordinator > deduplicates terminal events per task and prefixes each result with its short name 52ms
+278: ✓ tests/unit/voiceMultiSlotCoordinator.test.ts > voice multi-slot coordinator > keeps concurrent tool result ledgers isolated by background task id 54ms
+58719: ✓ tests/unit/services/commandCenter/crossSessionCapacity.test.ts > starts an unrelated queued session once when the shared pool frees up 4ms
+58721: Test Files  39 passed (39)
+58722:      Tests  561 passed (561)
+58724:   Duration  95.71s (import 48%, transform 26%, tests 25%)
+58730:exit=0
+```
+
+### Unrun and pending on integration
+
+- P2 single repository root probe using resolveAnswerSideRoot(process.cwd()), stdout line 1 `MISSING`. NOT_RUN gates:fast / private-inputs / mini. Downstream full gate on delivered HEAD and CI pending. No CI credit assumed.
+- Mini mq-focus wrapper unavailable. Direct S2 covered its named public paths. No affected renderer interaction change relative to fetched main, so no separate Playwright suite. No native replay.
+- 真实运行 W2 ZH/EN pending. Repository search found no tracked driver, recipes or weekly report fixture. XIAOMI_API_KEY presence check returned absent. No resolved model, simulated peer, calls, approvals, question submissions, Web receipts, screenshots or UI naming observations. No substituted data or provider. Item 5 and rendered chat in item 4 remain unchecked.
+
+Evidence classes for this recheck are static-contract, hermetic-protocol and fault-injection.
