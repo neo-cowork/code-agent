@@ -9,7 +9,7 @@ import { desktopDemoRoutes as routes } from '../../../src/host/ipc/workspaceDesk
 import { demoRoutes } from '../../../src/host/ipc/workspaceDemo.ipc';
 import { confirmSkillDraft, getSkillDraftsDir } from '../../../src/host/services/skills/skillDraftQueue';
 import { releaseCuaLock, tryAcquireCuaLock } from '../../../src/host/mcp/cuaSessionLock';
-import type { DesktopSnapshot, DesktopState } from '../../../src/shared/contract/desktopDemo';
+import type { DesktopSnapshot, DesktopState, DesktopStep } from '../../../src/shared/contract/desktopDemo';
 import type { DemoDraft } from '../../../src/shared/contract/demoDraft';
 import { DEMO_OBSERVATION } from '../../../src/shared/constants/timeouts';
 import EB1 from './desktopDemo/EB1.json';
@@ -341,7 +341,7 @@ if (process.platform === 'darwin') {
     expect(replay([initial, { ...move, node: { ...move.node, AXValue: 'A1' } }, unsafe, layout, move]).steps).toEqual([]);
   });
 
-  const expectedThree = [
+  const expectedThree: DesktopStep[] = [
     { kind: 'cell', sheet: '销售明细', address: 'E2', value: '85' },
     { kind: 'sheet', sheet: '汇总' },
     { kind: 'copy', fileName: '季度销售-副本.xlsx' },
