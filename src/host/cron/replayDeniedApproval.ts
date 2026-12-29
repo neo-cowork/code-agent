@@ -46,8 +46,10 @@ import {
   claimApprovalContinuation,
   enqueueCronApprovalContinuation,
   getApprovalContinuation,
+  isCronContinuationSessionBusy,
   persistReplayStateOnExecution,
   readContinuationScope,
+  registerBusySessionContinuationRunner,
   registerWaitingContinuationRunner,
   resolveExecutionIdForSession,
   runCronApprovalContinuationTurn,
@@ -596,7 +598,9 @@ export async function replayDeniedApproval(input: {
   }
 
   const claimAt = fixedNow ?? ports.now();
-  const initialState = isRunning ? 'waiting_for_run' : 'running';
+  const sessionBusy = !isRunning && !ports.runContinuationTurn && await isCronContinuationSessionBusy(argsRef.sessionId);
+  const deferUntilIdle = isRunning || sessionBusy;
+  const initialState = deferUntilIdle ? 'waiting_for_run' : 'running';
   if (db) {
     const claim = claimApprovalContinuation(db, {
       approvalId,
@@ -620,7 +624,7 @@ export async function replayDeniedApproval(input: {
   const initialReplay: DeniedApprovalReplayResult = {
     approvalId,
     tool: payload.tool,
-    status: isRunning ? 'waiting_for_run' : 'continuing',
+    status: deferUntilIdle ? 'waiting_for_run' : 'continuing',
     executedAt: claimAt,
     continuationState: initialState,
   };
@@ -642,6 +646,10 @@ export async function replayDeniedApproval(input: {
 
   if (isRunning) {
     registerWaitingContinuationRunner(approvalId, runTask);
+    return { status: 'queued', replay: initialReplay };
+  }
+  if (sessionBusy) {
+    await registerBusySessionContinuationRunner(argsRef.sessionId, approvalId, runTask);
     return { status: 'queued', replay: initialReplay };
   }
 

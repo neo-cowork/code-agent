@@ -21,12 +21,14 @@ import { toolUserLabel } from '../../shared/utils/toolUserLabel';
 import { resolveAgent } from '../agent/agentRegistry';
 import { approvalParkEvents } from '../agent/approvalParkEvents';
 import { takeUnattendedApprovalDenials } from '../agent/unattendedApprovalTerminal';
+import { projectInferenceHistory } from '../context/inferenceHistory';
 import { getPermissionModeManager } from '../permissions/modes';
 import { BACKGROUND_AGENT_EVENT_FILTER } from '../protocol/events/eventFilter';
 import { withScheduledPromptClock } from '../prompts/promptClock';
 import type { AgentRunOptions } from '../research/types';
 import { getDatabase } from '../services/core/databaseService';
 import { createLogger } from '../services/infra/logger';
+import { normalizePersistedSessionMessages } from '../services/infra/sessionManagerTelemetryBackfill';
 import { getSessionAutomationService } from '../services/sessionAutomation';
 import { trackCronTerminalVerdict } from '../task/cronTerminalVerdict';
 import { bindEventReplySession } from '../tools/eventReplySession';
@@ -65,92 +67,52 @@ export type CronApprovalContinuationAnswer = 'continue' | 'declined';
 export type CronApprovalContinuationSource = 'app' | 'feishu' | 'mail_draft';
 
 export interface CronApprovalContinuationRow {
-  approvalId: string;
-  executionId: string | null;
-  sessionId: string;
-  answer: CronApprovalContinuationAnswer;
-  state: CronApprovalContinuationState;
-  source: CronApprovalContinuationSource;
-  reason: string | null;
-  summary: string | null;
-  createdAt: number;
-  updatedAt: number;
+  approvalId: string; executionId: string | null; sessionId: string;
+  answer: CronApprovalContinuationAnswer; state: CronApprovalContinuationState; source: CronApprovalContinuationSource;
+  reason: string | null; summary: string | null; createdAt: number; updatedAt: number;
 }
 
 export interface CronApprovalContinuationScope {
-  jobId: string;
-  jobName: string;
-  prompt: string;
-  roleId?: string;
-  workingDirectory?: string;
-  taskFolder?: string;
-  optInPersonalSkillIds?: string[];
-  allowedConnectorIds?: string[];
-  allowedToolNames?: string[];
-  deniedToolNames?: string[];
+  jobId: string; jobName: string; prompt: string; roleId?: string;
+  workingDirectory?: string; taskFolder?: string;
+  optInPersonalSkillIds?: string[]; allowedConnectorIds?: string[];
+  allowedToolNames?: string[]; deniedToolNames?: string[];
   observeMode?: { enabled: boolean; chatName?: string; accountName?: string };
   eventReply?: { accountId: string; targets: Parameters<typeof bindEventReplySession>[2] };
-  timeZone?: string;
-  timeoutMs?: number;
-  maxRunBudget?: number;
-  remainingBudgetUsd?: number;
-  sourceChatContextReadOnly?: boolean;
-  isHeartbeat?: boolean;
-  isMailForward?: boolean;
+  timeZone?: string; timeoutMs?: number; maxRunBudget?: number; remainingBudgetUsd?: number;
+  sourceChatContextReadOnly?: boolean; isHeartbeat?: boolean; isMailForward?: boolean;
 }
 
 interface RawContinuationRow {
-  approval_id: string;
-  execution_id: string | null;
-  session_id: string;
-  answer: string;
-  state: string;
-  source: string;
-  reason: string | null;
-  summary: string | null;
-  created_at: number;
-  updated_at: number;
+  approval_id: string; execution_id: string | null; session_id: string;
+  answer: string; state: string; source: string;
+  reason: string | null; summary: string | null; created_at: number; updated_at: number;
 }
 
 const ensuredDbs = new WeakSet<Database.Database>();
 const sessionQueues = new Map<string, Promise<void>>();
 const settledRunWaiters = new Map<string, () => Promise<void>>();
-
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
 
 function mapContinuationRow(row: RawContinuationRow): CronApprovalContinuationRow {
   return {
-    approvalId: row.approval_id,
-    executionId: row.execution_id,
-    sessionId: row.session_id,
+    approvalId: row.approval_id, executionId: row.execution_id, sessionId: row.session_id,
     answer: row.answer === 'declined' ? 'declined' : 'continue',
     state: row.state as CronApprovalContinuationState,
     source: row.source === 'feishu' || row.source === 'mail_draft' ? row.source : 'app',
-    reason: row.reason,
-    summary: row.summary,
-    createdAt: Number(row.created_at) || 0,
-    updatedAt: Number(row.updated_at) || 0,
+    reason: row.reason, summary: row.summary,
+    createdAt: Number(row.created_at) || 0, updatedAt: Number(row.updated_at) || 0,
   };
 }
 
 function ensureTable(db: Database.Database): void {
   if (ensuredDbs.has(db)) return;
-  db.exec(`
-    CREATE TABLE IF NOT EXISTS cron_approval_continuations (
-      approval_id TEXT PRIMARY KEY,
-      execution_id TEXT,
-      session_id TEXT NOT NULL,
-      answer TEXT NOT NULL,
-      state TEXT NOT NULL,
-      source TEXT NOT NULL,
-      reason TEXT,
-      summary TEXT,
-      created_at INTEGER NOT NULL,
-      updated_at INTEGER NOT NULL
-    );
+  db.exec(`CREATE TABLE IF NOT EXISTS cron_approval_continuations (
+      approval_id TEXT PRIMARY KEY, execution_id TEXT, session_id TEXT NOT NULL,
+      answer TEXT NOT NULL, state TEXT NOT NULL, source TEXT NOT NULL,
+      reason TEXT, summary TEXT, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
     CREATE INDEX IF NOT EXISTS idx_cron_approval_continuations_exec ON cron_approval_continuations(execution_id, state);
-    CREATE INDEX IF NOT EXISTS idx_cron_approval_continuations_session ON cron_approval_continuations(session_id, state);
-  `);
+    CREATE INDEX IF NOT EXISTS idx_cron_approval_continuations_session ON cron_approval_continuations(session_id, state);`);
   ensuredDbs.add(db);
 }
 
@@ -548,7 +510,90 @@ function mergeContinuationIntoExecutionResult(input: {
   };
 }
 
+type ContinuationOrchestratorLike = {
+  setExecutionTopology: (topology: 'async_agent') => void;
+  setMessages?: (messages: Message[]) => void;
+  getMessages: () => Message[];
+  isProcessing?: () => boolean;
+  sendMessage: (content: string, attachments?: unknown[], options?: AgentRunOptions, metadata?: { memoryTainted?: boolean }) => Promise<void>;
+  cancel: (reason: 'time-limit') => Promise<void>;
+};
+
+type ContinuationTaskManagerLike = {
+  getSessionState?: (sessionId: string) => { status?: string } | undefined;
+  hasActivePrimaryRun?: (sessionId: string) => boolean;
+  canStartTask?: (sessionId: string) => { canStart: boolean; reason?: string };
+  getOrchestrator?: (sessionId?: string) => { isProcessing?: () => boolean } | undefined;
+  setSessionContextIfIdle?: (sessionId: string, messages: Message[]) => boolean;
+  getOrCreateCurrentOrchestrator: (sessionId?: string) => ContinuationOrchestratorLike | undefined;
+  on?: (event: string, listener: (ev: { sessionId?: string }) => void) => unknown;
+  off?: (event: string, listener: (ev: { sessionId?: string }) => void) => unknown;
+  onRunIdle?: (listener: () => void) => () => void;
+};
+
+function loadPersistedSessionMessages(sessionId: string): Message[] | null {
+  try { return getDatabase().getMessages(sessionId); } catch { return null; }
+}
+
+function isTaskManagerSessionBusy(tm: ContinuationTaskManagerLike, sessionId: string): boolean {
+  const status = tm.getSessionState?.(sessionId)?.status;
+  return status === 'running' || status === 'paused' || status === 'queued' || status === 'cancelling'
+    || Boolean(tm.hasActivePrimaryRun?.(sessionId))
+    || Boolean(tm.canStartTask && !tm.canStartTask(sessionId).canStart)
+    || tm.getOrchestrator?.(sessionId)?.isProcessing?.() === true;
+}
+
+export async function isCronContinuationSessionBusy(sessionId: string): Promise<boolean> {
+  try {
+    const { getTaskManager } = await import('../task');
+    return isTaskManagerSessionBusy(getTaskManager() as unknown as ContinuationTaskManagerLike, sessionId);
+  } catch { return false; }
+}
+
+export async function registerBusySessionContinuationRunner(sessionId: string, approvalId: string, runner: () => Promise<void>): Promise<void> {
+  const { getTaskManager } = await import('../task');
+  const tm = getTaskManager() as unknown as ContinuationTaskManagerLike;
+  let dispatched = false;
+  let cleanup: (() => void) | null = null;
+  const finish = () => { dispatched = true; cleanup?.(); cleanup = null; };
+  const dispatchOnce = () => {
+    if (dispatched || isTaskManagerSessionBusy(tm, sessionId)) return;
+    finish();
+    settledRunWaiters.delete(approvalId);
+    void enqueueCronApprovalContinuation(sessionId, runner);
+  };
+  const onEvent = (ev?: { sessionId?: string }) => { if (!ev?.sessionId || ev.sessionId === sessionId) dispatchOnce(); };
+  const onRunIdle = () => { dispatchOnce(); if (!dispatched) queueMicrotask(dispatchOnce); };
+  const events = ['task_completed', 'task_error', 'task_cancelled', 'state_change'] as const;
+  for (const name of events) tm.on?.(name, onEvent);
+  const offRunIdle = tm.onRunIdle?.(onRunIdle);
+  cleanup = () => { for (const name of events) tm.off?.(name, onEvent); offRunIdle?.(); };
+  settledRunWaiters.set(approvalId, async () => { if (dispatched) return; finish(); await runner(); });
+  dispatchOnce();
+}
+
+function hydrateContinuationOrchestrator(
+  tm: ContinuationTaskManagerLike,
+  sessionId: string,
+  persistedMessages: Message[],
+): { ok: true; orchestrator: ContinuationOrchestratorLike } | { ok: false; reason: 'busy' | 'unavailable' } {
+  if (isTaskManagerSessionBusy(tm, sessionId)) return { ok: false, reason: 'busy' };
+  if (typeof tm.setSessionContextIfIdle === 'function') {
+    if (!tm.setSessionContextIfIdle(sessionId, persistedMessages)) return { ok: false, reason: 'busy' };
+    const orchestrator = tm.getOrCreateCurrentOrchestrator(sessionId);
+    if (!orchestrator) return { ok: false, reason: 'unavailable' };
+    if (persistedMessages.length === 0) orchestrator.setMessages?.([]);
+    return { ok: true, orchestrator };
+  }
+  const orchestrator = tm.getOrCreateCurrentOrchestrator(sessionId);
+  if (!orchestrator) return { ok: false, reason: 'unavailable' };
+  if (orchestrator.isProcessing?.() === true) return { ok: false, reason: 'busy' };
+  orchestrator.setMessages?.(projectInferenceHistory(persistedMessages));
+  return { ok: true, orchestrator };
+}
+
 export interface RunContinuationTurnPorts {
+  loadMessages?: (sessionId: string) => Message[] | null;
   resolveWorkingDirectory?: (sessionId: string) => string | null | Promise<string | null>;
   runContinuationTurn?: (input: {
     sessionId: string;
@@ -666,15 +711,22 @@ export async function runCronApprovalContinuationTurn(input: {
       });
       turnOutput = { ...custom, notDone: Boolean(custom.notDone) };
     } else {
-      const modes = getPermissionModeManager();
-      modes.markUnattendedSession(input.sessionId);
-      modes.markUnattendedApprovalDegrade(input.sessionId);
       const { getTaskManager } = await import('../task');
       const tm = getTaskManager();
       if (!await tm.waitUntilReady(CRON_GUARDRAILS.RUNTIME_READY_WAIT_MS)) return finishStopped('continuation_failed');
-      const orchestrator = tm.getOrCreateCurrentOrchestrator(input.sessionId);
-      if (!orchestrator) return finishStopped('continuation_failed');
-
+      const rawPersisted = input.ports?.loadMessages ? input.ports.loadMessages(input.sessionId) : loadPersistedSessionMessages(input.sessionId);
+      if (rawPersisted === null) return finishStopped('continuation_failed');
+      const persistedMessages = normalizePersistedSessionMessages(input.sessionId, rawPersisted);
+      const hydrated = hydrateContinuationOrchestrator(tm as unknown as ContinuationTaskManagerLike, input.sessionId, persistedMessages);
+      if (!hydrated.ok) {
+        logger.warn('Continuation turn skipped before send', { executionId: input.executionId, approvalId: input.approvalId, sessionId: input.sessionId, reason: hydrated.reason });
+        return finishStopped('continuation_failed');
+      }
+      const { orchestrator } = hydrated;
+      const modes = getPermissionModeManager();
+      modes.markUnattendedSession(input.sessionId);
+      modes.markUnattendedApprovalDegrade(input.sessionId);
+      const preTurnMessageIds = new Set(orchestrator.getMessages().map((m) => m.id));
       orchestrator.setExecutionTopology('async_agent');
       if (scope.workingDirectory) tm.setWorkingDirectory(input.sessionId, scope.workingDirectory);
       const leaveEventReply = scope.eventReply && scope.eventReply.targets.length > 0
@@ -695,7 +747,8 @@ export async function runCronApprovalContinuationTurn(input: {
           scope.timeoutMs, () => orchestrator.cancel('time-limit'), () => costMeter.run(send),
         ));
         const turnMessages = orchestrator.getMessages();
-        const lastAssistant = [...turnMessages].reverse().find((m) => m.role === 'assistant');
+        const newTurnMessages = turnMessages.filter((m) => !preTurnMessageIds.has(m.id));
+        const lastAssistant = [...newTurnMessages].reverse().find((m) => m.role === 'assistant');
         turnOutput = {
           finalAssistantText: lastAssistant?.content.trim() ?? '',
           messages: turnMessages,
@@ -891,7 +944,9 @@ export async function continueAfterOutboundDraftSent(input: {
     }, now);
     return { claimed: false, state: 'stopped' };
   }
-  const initialState: CronApprovalContinuationState = isRunning ? 'waiting_for_run' : 'running';
+  const sessionBusy = !isRunning && !input.ports?.runContinuationTurn && await isCronContinuationSessionBusy(input.sessionId);
+  const deferUntilIdle = isRunning || sessionBusy;
+  const initialState: CronApprovalContinuationState = deferUntilIdle ? 'waiting_for_run' : 'running';
   const claim = claimApprovalContinuation(db, {
     approvalId: input.approvalId, executionId, sessionId: input.sessionId,
     answer: 'continue', state: initialState, source: input.source,
@@ -916,6 +971,10 @@ export async function continueAfterOutboundDraftSent(input: {
   };
   if (isRunning) {
     registerWaitingContinuationRunner(input.approvalId, runTask);
+    return { claimed: true, state: 'waiting_for_run' };
+  }
+  if (sessionBusy) {
+    await registerBusySessionContinuationRunner(input.sessionId, input.approvalId, runTask);
     return { claimed: true, state: 'waiting_for_run' };
   }
   const work = enqueueCronApprovalContinuation(input.sessionId, runTask);
