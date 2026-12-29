@@ -576,3 +576,111 @@ R2-CHECK-6 $ npx tsx scripts/check-prompt-gate-evidence.ts --receipt-path
 docs/eval/prompt-receipts/85e5648e8ad8f0449e06f19ad3756eb00c366e37cd54d89530427b1acf3c33f2.json
 exit 0
 ```
+
+## Rework r3
+
+### Failed preflight · headless-web-build · try-failed
+
+R3-PRE on Cloud Linux, Node v24.22.3, commit `dcc16f6c6c416c3540cf06d5616275f3bad78071`, tree `a9bff676bc5ee2d292eb169f0630979e78c0e1e0`. Expected a readable worker entry, recipe, runner, fixture and Xiaomi model configuration. The capability registry itself was unavailable, so this entry records try-failed here only. No runner path resolved. Stopped the mini workflow at step 0.
+
+```bash
+for p in .ship/capabilities/WORKER-CAPS.md work/fleet-console/mini/loops/templates/REALRUN-RECIPE.md work/fleet-console/mini/bin/neo-realrun.mjs work/fleet-console/mini/fixtures/realrun/项目周报.md .ship/grab/realrun-dev-model .code-agent/.env work/fleet-console/mini/bin/mq-focus.py; do
+  if test -r "$HOME/$p"; then echo "READABLE ~/$p"; else echo "MISSING ~/$p"; fi
+done
+if test -r ~/.ship/capabilities/WORKER-CAPS.md; then grep -A12 headless-web-build ~/.ship/capabilities/WORKER-CAPS.md; fi
+realpath -e ~/work/fleet-console/mini/bin/neo-realrun.mjs 2>/dev/null || echo 'runner unresolved'
+```
+
+```text
+MISSING ~/.ship/capabilities/WORKER-CAPS.md
+MISSING ~/work/fleet-console/mini/loops/templates/REALRUN-RECIPE.md
+MISSING ~/work/fleet-console/mini/bin/neo-realrun.mjs
+MISSING ~/work/fleet-console/mini/fixtures/realrun/项目周报.md
+MISSING ~/.ship/grab/realrun-dev-model
+MISSING ~/.code-agent/.env
+MISSING ~/work/fleet-console/mini/bin/mq-focus.py
+runner unresolved
+```
+
+### 真实运行 · unrun · acaa249a7334bfd7 [①], ⑤, ⑥
+
+Inputs and acceptance window appear at lines 7–12 above. A-ZH (a1/a2), A-EN (b1/b2), B-ZH (c1/c2) and B-EN (d1/d2) all remain unchecked. 0/4 started, 0 passed, 0 failed, 4 unrun. No mini build fingerprint, model ID, run IDs, files, approval decisions, transcripts or DB rows exist for r3. Second inference, settlement timing and race occurrence are unknown in each case.
+
+For each linked task, count visible assistant replies claiming running, queued or awaited status between its result and completion receipt, over all visible assistant replies in that interval. Expected zero claims. The reported incident has no recoverable DB denominator and r3 has zero observed windows. No before/after rate or user-visible gain can be established.
+
+UI naming defects: unassessed across all four cases. Both B three-point risk answers remain unevaluated.
+
+### Deterministic controls · ②③④
+
+`git diff --exit-code 1b306b6cc HEAD -- src tests docs/prompt-changes` exited 0 at the tested commit. Prior control logs in this file (lines 26–29, 67–98, 128–176) remain applicable. These excerpts are from fb-mut and fb-green after backup restoration, respectively. No new mutation in r3.
+
+```text
+     × FB-4653 race route a refreshes a stale draft 179ms
+     × FB-4653 race route b refreshes a stale draft 40ms
+AssertionError: expected [ …(2) ] to not include 'It is still running in the background…'
+```
+
+```text
+ Test Files  1 passed (1)
+      Tests  2 passed | 18 skipped (20)
+```
+
+R3-1 reran `tests/unit/agent/runtime/preannouncedDelegateHandoff.test.ts:747–824` with the scripted harness identified at line 26. From settlement during inference two through final storage, both routes received the ended status on retry and stored the corrected reply. Stale drafts stored across these two routes fell from 2/2 on BASE to 0/2 on FIX and r3. Running and prior-turn controls passed, as did the one-retry limit even if the retry repeats the claim.
+
+### Unrun checks
+
+```text
+$ node --input-type=module -e "import {resolveAnswerSideRoot} from './src/host/testing/answerSide.ts'; console.log(resolveAnswerSideRoot(process.cwd()) ? 'AVAILABLE' : 'MISSING')"
+MISSING
+NOT_RUN gates:fast / private-inputs / mini
+```
+
+mq-focus unavailable (R3-PRE). Full gate, queue prompt gate and CI pending downstream. Evidence-only change, no UI E2E or snapshot recording triggered.
+
+### Passed Cloud checks
+
+Installed with `npm ci --ignore-scripts --replace-registry-host=always --no-audit --no-fund && npm run rebuild-native:system` (exit 0). Each local run below expected exit 0. R3-6 resolves the receipt path only.
+
+```text
+R3-1 $ npx vitest run --maxWorkers=2 tests/unit/agent/runtime/preannouncedDelegateHandoff.test.ts tests/unit/agent/runtime/foregroundDenialHandoff.gate.test.ts tests/unit/services/commandCenter/approvedDeleteSingleSentenceReply.test.ts
+
+ RUN  v5.1.2 /workspace/code-agent
+
+
+ Test Files  3 passed (3)
+      Tests  116 passed (116)
+   Start at  08:37:19
+   Duration  47.42s (transform 68%, import 29%, tests 3%)
+
+     Import  2962 modules were evaluated 7913 times · 25.36s total, 29% of tracked time
+             ~3.80s faster with isolate: false — shared modules are evaluated once per worker instead of once per file
+             learn more: https://vitest.dev/guide/improving-performance#test-isolation
+
+exit 0
+R3-0 $ npm run typecheck
+
+> code-agent@0.35.0 typecheck
+> node node_modules/typescript7/bin/tsc --noEmit
+
+exit 0
+R3-2 $ npx eslint src/host/agent/runtime/messageProcessor.ts src/host/agent/runtime/settledDelegateCloseGate.ts src/shared/contract/contextView.ts tests/unit/agent/runtime/preannouncedDelegateHandoff.test.ts
+exit 0
+R3-3 $ node scripts/host-chinese-error-ratchet.mjs
+[host-chinese-error-ratchet] 扫描 602 个 host 源文件
+[host-chinese-error-ratchet] 中文 error 字面量 current=138 baseline=146
+[host-chinese-error-ratchet] 同步通道桥出站 send 调用 5 个，内联中文 current=0 baseline=0
+[host-chinese-error-ratchet] ✓ 低于基线 8 个；由队列基线单统一处理，单卡未删中文 error 文案时不要改动基线
+exit 0
+R3-4 $ node scripts/attention-budget-ratchet.mjs
+[attention-budget-ratchet] 扫描 22 个命中文件、114 个 injectSystemMessage/injectAdvisoryTailMessage 调用
+[attention-budget-ratchet] 本地无守卫静态注入总量 current=86 baseline=86
+[attention-budget-ratchet] 实时语音条件路径 current=103 baseline=103 tolerance=±10%
+[attention-budget-ratchet] ✓ 注入点计数、无守卫静态总量与语音固定开销均未超基线
+exit 0
+R3-5 $ npm run -s check:snapshot-replay-sync
+[snapshot-replay-sync-gate] ✓ 快照基线与模型可见行为面同步（base=f2dd3462c8，敏感变更 0 个，快照变更 0 个（渲染 0，持久 0），用例 8 条，三层旁路 write-file 齐全）
+exit 0
+R3-6 $ npx tsx scripts/check-prompt-gate-evidence.ts --receipt-path
+docs/eval/prompt-receipts/85e5648e8ad8f0449e06f19ad3756eb00c366e37cd54d89530427b1acf3c33f2.json
+exit 0
+```
