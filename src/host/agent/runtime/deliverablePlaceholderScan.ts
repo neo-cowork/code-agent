@@ -41,12 +41,6 @@ import {
 
 const logger = createLogger('DeliverablePlaceholderScan');
 
-/** 无 g 标志：只用 search 定位首个命中，规避 test/exec 的 lastIndex 状态泄漏。 */
-const PLACEHOLDER_SEARCH_PATTERN = new RegExp(PLACEHOLDER_TEXT_PATTERN_SOURCE, 'i');
-
-/** md/txt 行扫描的无歧义词族（裸英文单词另走脚手架形态判据）。 */
-const UNAMBIGUOUS_SEARCH_PATTERN = new RegExp(PLACEHOLDER_UNAMBIGUOUS_TEXT_SOURCE, 'i');
-
 /** 裸英文单词的脚手架形态①：方括号/双花括号/中文括号包住（[TODO]、{{placeholder}}、【待补】）。 */
 const BRACKETED_BARE_WORD_PATTERN = new RegExp(
   `(?:\\[\\s*(?:${PLACEHOLDER_BARE_WORD_SOURCE})\\s*\\]|\\{\\{\\s*(?:${PLACEHOLDER_BARE_WORD_SOURCE})\\s*\\}\\}|【\\s*(?:${PLACEHOLDER_BARE_WORD_SOURCE})\\s*】)`,
@@ -131,6 +125,8 @@ export interface PlaceholderScanInput {
 /** 单段可扫文本：一段 = 一个可定位单元（行 / 工作表行 / 页）。 */
 interface TextSegment extends Pick<DeliverablePlaceholderHit, 'location' | 'locationEn'> {
   invalidBackground?: boolean;
+  headingLevel?: number;
+  headingText?: string;
   text: string;
 }
 
@@ -140,6 +136,48 @@ type ScannableContent =
   | { kind: 'mdtxt'; segments: TextSegment[] }
   | { kind: 'csv'; rows: string[][] }
   | { kind: 'json'; values: TextSegment[] };
+
+/**
+ * 真实进度短语（待补 + 动作动词：待补测 / 待补录 / 待补发 / 待补交 / 待补签等）
+ * 属于普通业务文本而非未填占位；仅跳过该次匹配并继续扫描同行/同页其余文本。
+ */
+const PROGRESS_PENDING_PHRASE_RE =
+  /^待补(?:测|录|发|交|签|考|办|缴|报|寄|贴|偿|课|修|焊|漆|种|苗|货|仓|单|票|卡|领|打|印|拍|扫|传|核|审|查|验)/;
+
+const PENDING_SECTION_HEADING_RE =
+  /^(?:(?:待办|待补齐|待补充|待确认|待定|后续待办|未决事项|开放事项|TODO|TBD|Open\s+Items|Next\s+Steps)(?:事项|清单)?(?:\s*[/／·|、&与和]\s*(?:待办|待补齐|待补充|待确认|待定|后续待办|未决事项|开放事项|事项|清单|TODO|TBD|Open\s+Items))?)$/i;
+
+const MARKDOWN_ATX_HEADING_RE = /^\s*(#{1,6})\s+(.+?)\s*#*\s*$/;
+
+function normalizePendingHeadingCandidate(raw: string): string {
+  return raw
+    .trim()
+    .replace(/^(?:\*\*|__)(.+)(?:\*\*|__)$/, '$1')
+    .replace(/^(?:(?:\d+(?:\.\d+)*|[一二三四五六七八九十]+)\s*[.、:：)）]\s*)/, '')
+    .trim();
+}
+
+function isPendingSectionHeadingText(raw: string): boolean {
+  const candidate = normalizePendingHeadingCandidate(raw);
+  return candidate.length > 0 && PENDING_SECTION_HEADING_RE.test(candidate);
+}
+
+/**
+ * 扫描文本中首个真正的占位命中：遇到「待补」后紧跟真实进度动词（待补测等）时
+ * 仅跳过这一处匹配，继续扫描同行/同页的后续文本。
+ */
+function findPlaceholderMatchIndex(text: string, patternSource: string): number {
+  const globalPattern = new RegExp(patternSource, 'gi');
+  for (const match of text.matchAll(globalPattern)) {
+    const index = match.index ?? -1;
+    if (index < 0) continue;
+    if (match[0].startsWith('待补') && PROGRESS_PENDING_PHRASE_RE.test(text.slice(index))) {
+      continue;
+    }
+    return index;
+  }
+  return -1;
+}
 
 /** 只有扫描集合内的扩展名才抽正文（代码文件结构性不进——TODO 注释不算交付物占位）。 */
 export function isPlaceholderScannablePath(path: string): boolean {
@@ -181,7 +219,7 @@ async function insideCodeRepoCodeDir(filePath: string, repoMarkerCache: Map<stri
   }
 }
 
-function lineSegments(text: string): TextSegment[] {
+function lineSegments(text: string, options?: { markdownHeadings?: boolean }): TextSegment[] {
   // markdown 围栏代码块是「正文里引用的代码」，里面的 TODO 是代码注释不是文档占位；
   // 整块替换成空行保住行号对齐，后续行定位不失真。
   const blanked: string[] = [];
@@ -194,7 +232,15 @@ function lineSegments(text: string): TextSegment[] {
     }
     blanked.push(inFence ? '' : line);
   }
-  return blanked.map((line, index) => ({ location: `第 ${index + 1} 行`, locationEn: `line ${index + 1}`, text: line }));
+  return blanked.map((line, index) => {
+    const headingMatch = options?.markdownHeadings ? MARKDOWN_ATX_HEADING_RE.exec(line) : null;
+    return {
+      location: `第 ${index + 1} 行`,
+      locationEn: `line ${index + 1}`,
+      text: line,
+      ...(headingMatch ? { headingLevel: headingMatch[1].length, headingText: headingMatch[2].trim() } : {}),
+    };
+  });
 }
 
 /** HTML 取「可见文本」：先按原行数等量挖掉注释/script/style 块（里面的 TODO 是代码），再剥标签。 */
@@ -215,10 +261,54 @@ function fragmentAround(text: string, matchIndex: number): string {
   return start + MAX_FRAGMENT_CHARS < text.length ? `${fragment.slice(0, MAX_FRAGMENT_CHARS - 1)}…` : fragment;
 }
 
+function hasRealSectionContent(text: string, mode: 'mdtxt' | 'substring'): boolean {
+  const trimmed = text.trim();
+  if (!trimmed) return false;
+  if (/^[-*_]{3,}$/.test(trimmed) || /^\|?[\s:|_-]+\|?$/.test(trimmed)) return false;
+  const cleaned = trimmed
+    .replace(/^(?:#{1,6}\s+|>\s*|[-*+•·]\s+|\d+[.)]\s+|\|\s*)+/, '')
+    .replace(/\s*\|\s*$/, '')
+    .replace(/[*_`~]/g, '')
+    .trim();
+  if (!cleaned) return false;
+  if (!/[\u4e00-\u9fff]{2}|[A-Za-z]{2,}\s+[A-Za-z]{2,}|[A-Za-z0-9]{3,}/.test(cleaned)) {
+    return false;
+  }
+  if (isPendingSectionHeadingText(cleaned) || isWholeTextPlaceholder(cleaned)) {
+    return false;
+  }
+  const hitIndex = mode === 'mdtxt'
+    ? mdTxtLineHitIndex(cleaned)
+    : findPlaceholderMatchIndex(cleaned, PLACEHOLDER_TEXT_PATTERN_SOURCE);
+  return hitIndex < 0;
+}
+
+function isExemptPendingHeading(
+  segments: readonly TextSegment[],
+  index: number,
+  mode: 'mdtxt' | 'substring',
+): boolean {
+  const segment = segments[index];
+  if (!segment.headingLevel || !segment.headingText) return false;
+  if (!isPendingSectionHeadingText(segment.headingText)) return false;
+  for (let next = index + 1; next < segments.length; next += 1) {
+    const candidate = segments[next];
+    if (candidate.headingLevel !== undefined && candidate.headingLevel <= segment.headingLevel) {
+      break;
+    }
+    if (hasRealSectionContent(candidate.text, mode)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function collectHits(segments: readonly TextSegment[]): DeliverablePlaceholderHit[] {
   const hits: DeliverablePlaceholderHit[] = [];
-  for (const segment of segments) {
-    const index = segment.text.search(PLACEHOLDER_SEARCH_PATTERN);
+  for (let i = 0; i < segments.length; i += 1) {
+    const segment = segments[i];
+    if (isExemptPendingHeading(segments, i, 'substring')) continue;
+    const index = findPlaceholderMatchIndex(segment.text, PLACEHOLDER_TEXT_PATTERN_SOURCE);
     if (index < 0) continue;
     hits.push({ location: segment.location, locationEn: segment.locationEn, fragment: fragmentAround(segment.text, index) });
     if (hits.length >= MAX_HITS_PER_FILE) break;
@@ -228,7 +318,7 @@ function collectHits(segments: readonly TextSegment[]): DeliverablePlaceholderHi
 
 /** md/txt 行判据：无歧义词族 substring 命中，或裸英文单词的脚手架形态。返回命中锚点。 */
 function mdTxtLineHitIndex(line: string): number {
-  const unambiguous = line.search(UNAMBIGUOUS_SEARCH_PATTERN);
+  const unambiguous = findPlaceholderMatchIndex(line, PLACEHOLDER_UNAMBIGUOUS_TEXT_SOURCE);
   if (unambiguous >= 0) return unambiguous;
   const bracketed = line.search(BRACKETED_BARE_WORD_PATTERN);
   if (bracketed >= 0) return bracketed;
@@ -237,7 +327,9 @@ function mdTxtLineHitIndex(line: string): number {
 
 function collectMdtxtHits(segments: readonly TextSegment[]): DeliverablePlaceholderHit[] {
   const hits: DeliverablePlaceholderHit[] = [];
-  for (const segment of segments) {
+  for (let i = 0; i < segments.length; i += 1) {
+    const segment = segments[i];
+    if (isExemptPendingHeading(segments, i, 'mdtxt')) continue;
     const index = mdTxtLineHitIndex(segment.text);
     if (index < 0) continue;
     hits.push({ location: segment.location, locationEn: segment.locationEn, fragment: fragmentAround(segment.text, index) });
@@ -332,7 +424,88 @@ function collectJsonHits(values: readonly TextSegment[]): DeliverablePlaceholder
   return hits;
 }
 
+const WORD_HEADING_STYLE_RE = /^(?:heading|标题)\s*([1-6])$/i;
+
+function parseDocxHeadingStyleMap(stylesXml: string | null): Map<string, number> {
+  const map = new Map<string, number>();
+  if (!stylesXml) return map;
+  for (const styleMatch of stylesXml.matchAll(/<w:style\b([^>]*)>([\s\S]*?)<\/w:style>/g)) {
+    const attrs = styleMatch[1];
+    const body = styleMatch[2];
+    const idMatch = /\bw:styleId="([^"]+)"/.exec(attrs);
+    if (!idMatch) continue;
+    const styleId = decodeXmlEntities(idMatch[1]);
+    const idLevel = WORD_HEADING_STYLE_RE.exec(styleId);
+    if (idLevel) {
+      map.set(styleId, Number(idLevel[1]));
+      continue;
+    }
+    const nameMatch = /<w:name\b[^>]*w:val="([^"]+)"/.exec(body);
+    if (nameMatch) {
+      const nameLevel = WORD_HEADING_STYLE_RE.exec(decodeXmlEntities(nameMatch[1]));
+      if (nameLevel) {
+        map.set(styleId, Number(nameLevel[1]));
+        continue;
+      }
+    }
+    const outlineMatch = /<w:outlineLvl\b[^>]*w:val="([0-5])"/.exec(body);
+    if (outlineMatch) {
+      map.set(styleId, Number(outlineMatch[1]) + 1);
+    }
+  }
+  return map;
+}
+
+function docxParagraphHeadingLevel(paragraphXml: string, styleMap: ReadonlyMap<string, number>): number | undefined {
+  const pPrMatch = /<w:pPr\b[^>]*>([\s\S]*?)<\/w:pPr>/.exec(paragraphXml);
+  if (!pPrMatch) return undefined;
+  const pPr = pPrMatch[1];
+  const styleMatch = /<w:pStyle\b[^>]*w:val="([^"]+)"/.exec(pPr);
+  if (styleMatch) {
+    const styleId = decodeXmlEntities(styleMatch[1]);
+    const direct = WORD_HEADING_STYLE_RE.exec(styleId);
+    if (direct) return Number(direct[1]);
+    const mapped = styleMap.get(styleId);
+    if (mapped) return mapped;
+  }
+  const outlineMatch = /<w:outlineLvl\b[^>]*w:val="([0-5])"/.exec(pPr);
+  if (outlineMatch) return Number(outlineMatch[1]) + 1;
+  return undefined;
+}
+
+function docxParagraphText(paragraphXml: string): string {
+  const normalized = paragraphXml
+    .replace(/<w:tab\b[^>]*\/>/g, '\t')
+    .replace(/<w:br\b[^>]*\/>/g, ' ');
+  return [...normalized.matchAll(/<w:t\b[^>]*>([\s\S]*?)<\/w:t>/g)]
+    .map((match) => decodeXmlEntities(match[1]))
+    .join('');
+}
+
 async function extractDocxSegments(buffer: Buffer): Promise<TextSegment[]> {
+  const { default: JSZip } = await import('jszip');
+  const zip = await JSZip.loadAsync(buffer);
+  const documentEntry = zip.files['word/document.xml'];
+  if (documentEntry) {
+    const documentXml = await documentEntry.async('string');
+    const stylesEntry = zip.files['word/styles.xml'];
+    const styleMap = parseDocxHeadingStyleMap(stylesEntry ? await stylesEntry.async('string') : null);
+    const segments: TextSegment[] = [];
+    let index = 0;
+    for (const paraMatch of documentXml.matchAll(/<w:p\b[^>]*>([\s\S]*?)<\/w:p>/g)) {
+      index += 1;
+      const paraXml = paraMatch[1];
+      const text = docxParagraphText(paraXml);
+      const headingLevel = docxParagraphHeadingLevel(paraXml, styleMap);
+      segments.push({
+        location: `第 ${index} 行`,
+        locationEn: `line ${index}`,
+        text,
+        ...(headingLevel ? { headingLevel, headingText: text.trim() } : {}),
+      });
+    }
+    if (segments.length > 0) return segments;
+  }
   const { default: mammoth } = await import('mammoth');
   const { value } = await mammoth.extractRawText({ buffer });
   return lineSegments(value);
@@ -366,8 +539,6 @@ function decodeXmlEntities(value: string): string {
     .replace(/&amp;/g, '&');
 }
 
-const PENDING_SECTION_HEADING_RE = /^(?:(?:待办|待补齐|待补充|待确认|待定|后续待办|未决事项|开放事项|TODO|TBD|Open\s+Items|Next\s+Steps)(?:\s*[/／·|、&与和]\s*(?:待办|待补齐|待补充|待确认|待定|后续待办|未决事项|开放事项|事项|清单|TODO|TBD|Open\s+Items))?)$/i;
-
 /** pptx 抽正文：ppt/slides/slideN.xml 的 <a:t> 文本游程（pptEdit 替换标题/内容同款口径）。 */
 async function extractPptxSegments(buffer: Buffer): Promise<TextSegment[]> {
   const { default: JSZip } = await import('jszip');
@@ -377,11 +548,11 @@ async function extractPptxSegments(buffer: Buffer): Promise<TextSegment[]> {
     const match = /^ppt\/slides\/slide(\d+)\.xml$/.exec(name);
     if (!match) continue;
     const xml = await zip.files[name].async('string');
-    const runs = [...xml.matchAll(/<a:t>([\s\S]*?)<\/a:t>/g)].map((run) => decodeXmlEntities(run[1]));
+    const runs = [...xml.matchAll(/<a:t\b[^>]*>([\s\S]*?)<\/a:t>/g)].map((run) => decodeXmlEntities(run[1]));
     const invalidBackground = /<p:spTree\b[^>]*>(?:(?!<\/p:spTree>)[\s\S])*?<p:bg\b/.test(xml);
     if (invalidBackground || runs.length) slides.push({ page: Number(match[1]), text: runs.map((run, i) =>
-      PENDING_SECTION_HEADING_RE.test(run.trim())
-      && runs.slice(i + 1).some((item) => /[\u4e00-\u9fff]{3}|[A-Za-z]{4,}\s+[A-Za-z]{3,}/.test(item))
+      isPendingSectionHeadingText(run)
+      && runs.slice(i + 1).some((item) => hasRealSectionContent(item, 'substring'))
         ? '待办' : run).join(' '), invalidBackground });
   }
   slides.sort((left, right) => left.page - right.page);
@@ -430,6 +601,7 @@ function withExtractionTimeout<T>(promise: Promise<T>): Promise<T> {
 async function extractContent(path: string, extension: string): Promise<ScannableContent | null> {
   switch (extension) {
     case 'md':
+      return { kind: 'mdtxt', segments: lineSegments(await readFile(path, 'utf8'), { markdownHeadings: true }) };
     case 'txt':
       return { kind: 'mdtxt', segments: lineSegments(await readFile(path, 'utf8')) };
     case 'csv':
