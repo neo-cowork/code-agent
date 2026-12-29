@@ -40,6 +40,7 @@ import { getAgentTreeSnapshot } from '../../../agent/agentTreeService';
 import { isAgentAwaitingApproval } from '../../../agent/attendedLiveApprovals';
 import { formatBackgroundSubagentRows } from './backgroundSubagentTaskRows';
 import {
+  commandTimeoutGuidance,
   commandTimeoutRow,
   dropTaskStatusRecordIfIdle,
   recordTaskStatusAnswer,
@@ -204,8 +205,8 @@ function delegateTaskReceipt(
     // 指引放回执的 modelGuidance、不放工具说明：只在这一轮进上下文，常驻工具表预算没有余量。
     meta: {
       ...sessionTaskMeta(receiptMetaOutcome(result.outcome), [result.task], includeTaskIds),
-      modelGuidance: result.task.commandLimitMs ? getHeldBackgroundShellCopy(resolveSessionTaskResultLocale()).limitReached
-        : (result.task.options?.confirmBeforeRun
+      modelGuidance: commandTimeoutGuidance([result.task])
+        ?? (result.task.options?.confirmBeforeRun
         ? '交接时只说明任务状态和需要批准才能执行。不要承诺弹卡或让用户等卡，只有该任务已有待批请求时才能提示查看审批卡。聊天确认不算批准。'
         : '交接说明只说已开始或已排队。审批卡出没出由后台那次调用决定：'
         + '不要让用户去等或确认一张还没出现的审批卡。') + (pptSample ? ' ' + pptSampleReceipt(pptSample) : ''),
@@ -616,12 +617,14 @@ export async function executeTaskStatus(
     return `${label} ${task.shortName}：${sessionTaskStatusLabel(awaitingApproval.has(task.id) ? 'awaiting_approval' : task.status)}${resultText ? `：${resultText}` : ''}`;
   });
   const roots = tasks.filter((task) => !task.commandLimitMs).map((task) => task.workspaceScope.primaryRoot);
+  const modelGuidance = commandTimeoutGuidance(tasks);
   const result: ToolResult<string> = {
     ok: true,
     output: [...taskRows, ...formatBackgroundSubagentRows(backgroundSubagents, snapshot.generatedAt, tasks.some((task) => task.status === 'running'), awaitingApproval)].join('\n'),
     meta: {
       ...sessionTaskMeta('status', tasks, false, awaitingApproval),
       ...(roots.length ? { sessionTaskWorkspaceRoots: [...new Set(roots)] } : {}),
+      ...(modelGuidance ? { modelGuidance } : {}),
     },
   };
   // 一条用户消息可触发多轮模型迭代。只缩短模型输出，保留卡片展示与折叠所用的 meta。

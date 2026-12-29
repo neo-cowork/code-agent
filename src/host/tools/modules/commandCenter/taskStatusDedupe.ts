@@ -25,6 +25,7 @@ import {
   TASK_STATUS_UNCHANGED_HINT,
 } from '../../../../shared/constants/sessionCommandCenter';
 import { sessionTaskStatusLabel } from '../../../../shared/i18n/sessionTaskStatus';
+import { delegateTaskSchema } from './sessionCommandCenter.schema';
 
 interface TaskStatusAnswerRecord {
   requestKey: string | undefined;
@@ -69,6 +70,12 @@ export function commandTimeoutRow(task: SessionCommandTask, locale = resolveSess
   const timeout = getHeldBackgroundShellCopy(locale).timeout(task.commandLimitMs / 60_000);
   const state = awaiting ? 'awaiting_approval' : isTerminalStatus(task.status) ? task.status : undefined;
   return state ? sessionTaskStatusLabel(state, locale) + ' · ' + timeout : timeout;
+}
+
+/** For meta.modelGuidance only. The CLI prints output as is, so the row states facts and the instruction stays here. */
+export function commandTimeoutGuidance(tasks: SessionCommandTask[]): string | undefined {
+  if (!tasks.some((task) => task.commandLimitMs)) return;
+  return getHeldBackgroundShellCopy(resolveSessionTaskResultLocale()).timeoutGuidance(delegateTaskSchema.name);
 }
 
 /** 同一用户请求、签名未变且仍有活跃项时才允许用短提示替代全量回答。 */

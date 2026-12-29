@@ -16,6 +16,7 @@ import type { TaskManager } from '../../../../src/host/task/TaskManager';
 import { getSessionCommandCenter, SessionCommandCenter } from '../../../../src/host/services/commandCenter/sessionCommandCenter';
 import { createForegroundWake } from '../../../../src/host/services/commandCenter/foregroundWake';
 import { delegatedPlanText } from '../../../../src/host/services/commandCenter/delegationGuidance';
+import { modelVisibleToolOutput } from '../../../../src/host/tools/toolResultMessageContent';
 import { resetSessionTaskConcurrencyPoolForTest } from '../../../../src/host/services/commandCenter/sessionTaskSlotLedger';
 import { getBackgroundTaskLedger, resetBackgroundTaskLedgerForTest } from '../../../../src/host/task/backgroundTaskLedger';
 import { installBackgroundTaskEventAdapters, resetBackgroundTaskEventAdaptersForTest } from '../../../../src/host/task/backgroundTaskSnapshotAdapters';
@@ -281,7 +282,11 @@ describe('delegated shell time limit', () => {
       expect(result.meta).toMatchObject({ sessionTask: { outcome: 'reused', tasks: [{ commandTimedOut: true }] } });
       expect(result.output).toContain(locale === 'zh' ? '运行时限' : 'time limit');
       expect(result.output).toContain(locale === 'zh' ? '助手' : 'Helper');
-      expect(JSON.stringify(result.meta)).not.toMatch(/weekly[.]sh|delegate_task|shell:|交接说明/);
+      const { modelGuidance, ...cardMeta } = result.meta ?? {};
+      expect(JSON.stringify(cardMeta)).not.toMatch(/weekly[.]sh|delegate_task|shell:|交接说明/);
+      expect(modelGuidance).toContain('delegate_task');
+      expect(modelGuidance).not.toMatch(/weekly[.]sh|shell:|交接说明/);
+      expect(result.output).not.toMatch(/delegate_task|工具名|tool names/);
       const text = formatSessionTaskOutput(result.meta, result.output, t);
       expect(text).toContain(t.sessionTaskPresentation.commandTimedOut);
       expect(text).toContain(locale === 'zh' ? '助手' : 'Helper');
@@ -493,8 +498,12 @@ describe('delegated shell time limit', () => {
     for (const row of [after, repeat]) {
       expect(row.output).toContain(locale === 'zh' ? '运行时限（不到 1 分钟）' : 'time limit (under 1 minute)');
       expect(row.output).toContain(locale === 'zh' ? '没有命令在运行' : 'Nothing is running');
-      expect(row.output).toContain('delegate_task');
-      expect(row.output).not.toMatch(/进行中|in progress/);
+      // The CLI prints output as is. Only the model reads the re-run instruction.
+      expect(row.output).not.toMatch(/delegate_task|工具名|tool names/);
+      const read = modelVisibleToolOutput({ output: row.output, metadata: row.meta });
+      expect(read).toContain(row.output);
+      expect(read).toMatch(locale === 'zh' ? /用户要求重跑.*delegate_task/ : /requests a re-run.*delegate_task/);
+      expect(read).not.toMatch(/进行中|in progress/);
       expect(row.meta).toMatchObject({ sessionTask: { tasks: [{ commandTimedOut: true }] } });
       for (const hidden of [workspace, shell, 'sleep 20']) expect(JSON.stringify(row)).not.toContain(hidden);
     }
@@ -554,7 +563,8 @@ describe('delegated shell time limit', () => {
     await expired(launch(id));
     if (last) launch(id, 20_000);
     expect(await delegate()).toMatchObject({ outcome: 'reused' });
-    expect((await query()).output).not.toContain('delegate_task');
+    const status = await query();
+    expect(modelVisibleToolOutput({ output: status.output, metadata: status.meta })).not.toContain('delegate_task');
     expect(manager.startBackgroundTask).toHaveBeenCalledTimes(1);
   });
 

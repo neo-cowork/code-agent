@@ -62,3 +62,10 @@ helper's state together instead of claiming that a new attempt started.
 For a tracked retry the original assignment supplies any remaining
 deliverables after success. It is private context, cannot authorize new
 actions, and cannot replace the tracked launch with another method.
+
+The status row and the protected receipt state only facts: the stop, its
+recorded limit and that nothing is running. The instruction to use
+delegate_task for a requested re-run, in the UI language, is in the result's
+modelGuidance. The model reads it ahead of the rows in full and repeated
+answers. The CLI prints a tool result as is, so the instruction and the tool
+name no longer reach its users or the saved result text.
