@@ -1,5 +1,6 @@
 import { BACKGROUND_TASK_PREANNOUNCE } from '@shared/constants/backgroundTaskPreannounce';
 import type { Message } from '../../../../shared/contract';
+import { detectMessageLanguage } from '../../../../shared/sessionTitlePrompt';
 import { stripTelemetryRecoveryNoticeOrResidue } from '../../../../shared/telemetryRecovery';
 import { extractUserRequest } from '../../turnScaffold';
 import type { ModelResponse } from '../../loopTypes';
@@ -116,6 +117,15 @@ export function emitCommandCenterToolStart(input: CommandCenterToolStartInput): 
   return preannounce;
 }
 
+function isNativeScreenTeachingDelegate(response: ModelResponse): boolean {
+  const delegates = response.toolCalls?.filter((call) => call.name === 'delegate_task') ?? [];
+  return delegates.some((call) => {
+    const prompt = typeof call.arguments?.prompt === 'string' ? call.arguments.prompt : '';
+    return prompt.includes('point_on_screen')
+      && (prompt.includes('get_window_state') || prompt.includes('list_windows'));
+  });
+}
+
 function applyCommandCenterPreannounce(
   response: ModelResponse,
   preannounce: string,
@@ -160,6 +170,7 @@ export async function finishCommandCenterPreannounce(
   turn: SubmissionPreannounceTurn,
   messages: Message[],
   persistMessage?: (message: Message) => Promise<unknown>,
+  options?: { locale?: 'en' | 'zh'; emitExtra?: (delta: string) => void },
 ): Promise<ModelResponse> {
   if (!preannounce || response.type !== 'tool_use') return response;
   const emitted = turn.commandCenterPreannounceThisInference ?? '';
@@ -181,7 +192,17 @@ export async function finishCommandCenterPreannounce(
     }
     if (turn.submissionCommandCenterPreannouncePublished) return response;
   }
-  const applied = applyCommandCenterPreannounce(response, preannounce, userMessage);
+  let effectivePreannounce = preannounce;
+  if (!response.content?.trim() && isNativeScreenTeachingDelegate(response)) {
+    const lang = detectMessageLanguage(userMessage) ?? options?.locale ?? 'zh';
+    const bringFront = BACKGROUND_TASK_PREANNOUNCE[lang].screenTeachingBringFront;
+    if (!effectivePreannounce.includes(bringFront)) {
+      const suffix = `\n${bringFront}`;
+      effectivePreannounce = `${effectivePreannounce}${suffix}`;
+      options?.emitExtra?.(suffix);
+    }
+  }
+  const applied = applyCommandCenterPreannounce(response, effectivePreannounce, userMessage);
   turn.markSubmissionCommandCenterPreannouncePublished();
   return applied;
 }

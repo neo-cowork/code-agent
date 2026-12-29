@@ -337,6 +337,9 @@ export async function readNativeAnnotationTarget(
       if (waited) {
         const rechecked = await verifyWindowAndIdentity();
         if (!rechecked.ok) return rechecked;
+        const latestApps = rechecked.apps ?? await list('list_apps', {});
+        if (!isCurrent() || !latestApps) return stale;
+        if (!isAppActive(latestApps, pid)) return { ok: false, reason: 'not_front' };
       }
       if (!isCurrent()) return stale;
       session.looks.delete(key);

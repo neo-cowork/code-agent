@@ -462,4 +462,36 @@ describe('native point_on_screen through ToolExecutor and stdio', () => {
       vi.useRealTimers();
     }
   });
+
+  it.each([
+    ['app-list identity', false],
+    ['window-list identity', true],
+  ] as const)('refuses after the wait if the app loses focus before drawing (false -> true -> false, %s)', async (_label, useWindowIdentity) => {
+    await install();
+    // Call sequence on list_apps:
+    //   1 (look pre-approval) -> false
+    //   2 (point initial check) -> false
+    //   3 (poll #1) -> true (exits wait loop)
+    //   4 (post-wait recheck) -> false (must refuse as not_front!)
+    state(menuState({ activeSequence: [false, false, true, false] }));
+    if (useWindowIdentity) {
+      expect(await executor.execute('mcp__cua-driver__list_windows', {}, options)).toMatchObject({ success: true });
+    }
+    await look();
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    const timerSpy = vi.spyOn(globalThis, 'setTimeout');
+    try {
+      const pending = point(3, options, 'Click Tools, then Crop');
+      await waitForPollWait(timerSpy, 1);
+      await vi.advanceTimersByTimeAsync(SCREEN_ANNOTATION_FRONT_POLL_MS);
+      const res = await pending;
+      expect(res).toMatchObject({
+        success: false,
+        error: expect.stringMatching(/not in front.*nothing was marked.*menu path in words/i),
+      });
+      expect(annotations).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

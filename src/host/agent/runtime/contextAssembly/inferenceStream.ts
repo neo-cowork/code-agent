@@ -221,7 +221,23 @@ export function createInferenceStream(ctx: ContextAssemblyCtx, modelMessages: Mo
         return { type: 'text', content: hostReply, finishReason: 'stop', usage, actualModel, actualProvider, fallback, runtimeDiagnostics };
       }
       if (!holdContent && !ctx.runtime.control.isCancelled) { contentStreamFilter.finish(response.content); narrationHold.settle((response.toolCalls?.length ?? 0) > 0); }
-      return finishCommandCenterPreannounce(response, commandCenterPreannounce, extractUserRequestText(modelMessages.findLast(isUserRequest)), ctx.runtime.turn, ctx.runtime.messages, ctx.runtime.persistMessage);
+      return finishCommandCenterPreannounce(
+        response,
+        commandCenterPreannounce,
+        extractUserRequestText(modelMessages.findLast(isUserRequest)),
+        ctx.runtime.turn,
+        ctx.runtime.messages,
+        ctx.runtime.persistMessage,
+        {
+          locale: getConfigService().getSettings().ui?.language ?? 'zh',
+          emitExtra: (delta) => {
+            if (!inferenceAbortController.signal.aborted && !ctx.runtime.control.isCancelled) {
+              ctx.runtime.turn.appendStreamedContent(delta);
+              emitAssistantMessageDelta(ctx, 'content', delta);
+            }
+          },
+        },
+      );
     },
   };
 }
