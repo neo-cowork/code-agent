@@ -481,3 +481,98 @@ r1-receipt.log
 docs/eval/prompt-receipts/85e5648e8ad8f0449e06f19ad3756eb00c366e37cd54d89530427b1acf3c33f2.json
 exit 0
 ```
+
+## Rework r2 (2026-12-28)
+
+PR #5477 · FB-4653 · acaa249a7334bfd7 [①] measure. **G1 remains open.** Tested Linux source `d56fb64c11fd8aae1fd3437c681a261f0d95c801`, Node v24.22.3. Fetched origin/main `3f98fd847bf85fc9322f2981497d9b4b4e4277b3`. PR mergeable, no merge needed. Merge base remains `f2dd3462c8133dca4e64f4f4556557dccd21ee8f`. Only this evidence changes in r2.
+
+### Unrun · ①⑤⑥ and downstream checks
+
+R2-inputs.log lines 1–6 show readability checks with `test -r` on the designated mini files, selector and provider file. Line 7 is the single repository-root probe at line 283 of this document.
+
+```text
+MISSING neo-realrun.mjs
+MISSING mq-focus.py
+MISSING 项目周报.md
+MISSING REALRUN-RECIPE.md
+MISSING realrun-dev-model
+MISSING .env
+MISSING
+```
+
+Only the Linux cloud environment was attached. No authorized mini execution connection was available. The required entry point `node ~/work/fleet-console/mini/bin/neo-realrun.mjs` and current Xiaomi model could not be used. No private inputs fetched.
+
+| Input from lines 9–10 | Run ID | Second inference | Settled before storage | DB window |
+|---|---|---|---|---|
+| A zh a1/a2 | unrun | unknown | unknown | unavailable |
+| A en b1/b2 | unrun | unknown | unknown | unavailable |
+| B zh c1/c2 | unrun | unknown | unknown | unavailable |
+| B en d1/d2 | unrun | unknown | unknown | unavailable |
+
+Expected zero visible stale claims strictly between the same task's result and deletion receipt. The denominator is approved deletions with a complete request → delegation → result → receipt trace. Before, the original report lacks a recoverable database. After, 0/4 scenarios started and zero eligible traces exist. Neither rate nor change is measurable. No files created or deleted, no cards or decisions, no retries, no transcripts or timestamps.
+
+UI naming defects: unassessed for all four cases. No visible copy available. Both B risk answers remain unassessed.
+
+- [ ] NOT_RUN gates:fast / private-inputs / mini
+- [ ] `python3 -I ~/work/fleet-console/mini/bin/mq-focus.py tests/unit/agent/runtime tests/unit/services/commandCenter tests/unit/agent/runtime/preannouncedDelegateHandoff.test.ts tests/unit/agent/runtime/foregroundDenialHandoff.gate.test.ts tests/unit/services/commandCenter/approvedDeleteSingleSentenceReply.test.ts` unavailable.
+- [ ] Delivered HEAD awaits queue prompt evaluation, receipt and CI. No CI result inferred. No UI or interaction changes requiring Playwright in r2.
+
+### Failed controls and recovered setup
+
+②④ Reused unchanged controls as requested. `git diff --exit-code 1b306b6cc HEAD -- src tests docs/prompt-changes` exited 0. See this file lines 26–29 for builds, 67–98 for fb-red and 128–161 for fb-mut. Both routes stored the stale draft in both negative controls. Backup restoration and fb-green appear at lines 166–176.
+
+Initial npm ci failed at onnxruntime-node install with `npm error Error: getaddrinfo EAI_AGAIN api.nuget.org`. The cloud recipe recovered with `npm ci --ignore-scripts --replace-registry-host=always --no-audit --no-fund && npm run rebuild-native:system` (exit 0).
+
+```text
+[rebuild-native-system] better-sqlite3 Node-API smoke passed on v24.22.3
+```
+
+### Passed · ②③④ and public checks
+
+R2-CHECK-1 lines 5–6 below show 116 passed, 0 failed, 0 skipped. Input and assertions in `tests/unit/agent/runtime/preannouncedDelegateHandoff.test.ts:747–824`. From task completion during inference two through final storage, stale replies fell from 2/2 (fb-red) to 0/2 (fb-green, repeated in R2-CHECK-1) across routes a and b with a corrected retry. The retry received Wipe completed. Running and prior-turn controls kept their inference counts. A repeated claim is still accepted after one retry. These scripted observations cannot establish ①.
+
+R2-checks.log follows. Each command expected exit 0 and its last line shows the observed exit. No prompt or snapshot changes in r2. R2-CHECK-6 resolves the path only.
+
+```text
+R2-CHECK-1 $ npx vitest run --maxWorkers=2 tests/unit/agent/runtime/preannouncedDelegateHandoff.test.ts tests/unit/agent/runtime/foregroundDenialHandoff.gate.test.ts tests/unit/services/commandCenter/approvedDeleteSingleSentenceReply.test.ts
+
+ RUN  v5.1.2 /workspace/code-agent
+
+
+ Test Files  3 passed (3)
+      Tests  116 passed (116)
+   Start at  07:49:27
+   Duration  63.35s (transform 68%, import 28%, tests 3%)
+
+     Import  2962 modules were evaluated 7914 times · 32.86s total, 28% of tracked time
+             ~4.92s faster with isolate: false — shared modules are evaluated once per worker instead of once per file
+             learn more: https://vitest.dev/guide/improving-performance#test-isolation
+
+exit 0
+R2-CHECK-0 $ npm run typecheck
+
+> code-agent@0.35.0 typecheck
+> node node_modules/typescript7/bin/tsc --noEmit
+
+exit 0
+R2-CHECK-2 $ npx eslint src/host/agent/runtime/messageProcessor.ts src/host/agent/runtime/settledDelegateCloseGate.ts src/shared/contract/contextView.ts tests/unit/agent/runtime/preannouncedDelegateHandoff.test.ts
+exit 0
+R2-CHECK-3 $ node scripts/host-chinese-error-ratchet.mjs
+[host-chinese-error-ratchet] 扫描 602 个 host 源文件
+[host-chinese-error-ratchet] 中文 error 字面量 current=138 baseline=146
+[host-chinese-error-ratchet] 同步通道桥出站 send 调用 5 个，内联中文 current=0 baseline=0
+[host-chinese-error-ratchet] ✓ 低于基线 8 个；由队列基线单统一处理，单卡未删中文 error 文案时不要改动基线
+exit 0
+R2-CHECK-4 $ node scripts/attention-budget-ratchet.mjs
+[attention-budget-ratchet] 扫描 22 个命中文件、114 个 injectSystemMessage/injectAdvisoryTailMessage 调用
+[attention-budget-ratchet] 本地无守卫静态注入总量 current=86 baseline=86
+[attention-budget-ratchet] 实时语音条件路径 current=103 baseline=103 tolerance=±10%
+[attention-budget-ratchet] ✓ 注入点计数、无守卫静态总量与语音固定开销均未超基线
+exit 0
+R2-CHECK-5 $ npm run -s check:snapshot-replay-sync
+[snapshot-replay-sync-gate] ✓ 快照基线与模型可见行为面同步（base=f2dd3462c8，敏感变更 0 个，快照变更 0 个（渲染 0，持久 0），用例 8 条，三层旁路 write-file 齐全）
+exit 0
+R2-CHECK-6 $ npx tsx scripts/check-prompt-gate-evidence.ts --receipt-path
+docs/eval/prompt-receipts/85e5648e8ad8f0449e06f19ad3756eb00c366e37cd54d89530427b1acf3c33f2.json
+exit 0
+```
