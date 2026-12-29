@@ -1,0 +1,19 @@
+{
+  "id": "F06",
+  "title": "审批卡：拒绝",
+  "index": {
+    "prompt": "审批卡：拒绝",
+    "surface": "web",
+    "automation": "tests/e2e/approval-command-card.spec.ts（只验卡片渲染）",
+    "evidence": "hermetic-protocol"
+  },
+  "card": {
+    "preconditions": "同 F05。",
+    "steps": "1. 触发审批卡。2. 点「不允许」。",
+    "selectors": "`testid:permission-card` @ `src/renderer/components/PermissionDialog/PermissionCard.tsx`；按钮文案「不允许」见 `src/renderer/i18n/decisionCard.ts`（`notNow`）。",
+    "expectedUi": "卡片收起；回复说明没有执行，且不是报「失败」；不再重试同一动作。",
+    "observable": "`permission_decisions` 行 `final_outcome='deny'`；无该工具的 `complete success` 事件。",
+    "failureLooksLike": "拒绝后仍然执行；回复把拒绝说成「出错了」；任务被记为失败。",
+    "proof": "无人点击（超时）时同样走拒绝：本单真跑 `realrun/db-4.json` 里 `deny | ask-denied | timeout`（等待 60 秒）。"
+  }
+}

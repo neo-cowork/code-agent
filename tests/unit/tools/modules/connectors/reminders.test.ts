@@ -575,7 +575,11 @@ describe('reminders stage timing through remindersModule', () => {
     const ctx = makeCtx();
     const result = await run({ action: 'list_reminders' }, ctx);
     expect(result.ok).toBe(false);
-    if (!result.ok) expect(result.code).toBe('timeout');
+    if (!result.ok) {
+      expect(result.code).toBe('timeout');
+      expect(result.error).toMatch(/列表名称.*减少读取条数/);
+      expect(result.error).not.toMatch(/尚未开始读取/);
+    }
     expect(execute.mock.calls.map((call) => call[0])).toEqual(['probe_access', 'list_reminders']);
     const meta = logMeta(vi.mocked(ctx.logger.warn), 'reminders connector failed');
     expect(meta).toMatchObject({
@@ -589,6 +593,74 @@ describe('reminders stage timing through remindersModule', () => {
     });
     expectNonNegativeMs(meta, ['probeMs', 'actionMs']);
     expect(vi.mocked(ctx.logger.info).mock.calls.some((call) => call[0] === 'reminders completed')).toBe(false);
+  });
+
+  it('reports access_probe timeout without running the requested action or implying denial or slow read', async () => {
+    const cases = [
+      { lang: 'zh', action: 'list_reminders', err: Object.assign(new Error('Command failed: osascript -e probe'), { killed: true }) },
+      { lang: 'zh', action: 'list_lists', err: Object.assign(new Error('Command failed: osascript -e probe'), { code: 'ETIMEDOUT' }) },
+      { lang: 'en', action: 'list_reminders', err: Object.assign(new Error('Command failed: osascript -e probe'), { killed: true }) },
+      { lang: 'en', action: 'get_status', err: Object.assign(new Error('Command failed: osascript -e probe'), { code: 'ETIMEDOUT' }) },
+    ] as const;
+
+    for (const c of cases) {
+      configState.language = c.lang;
+      const { execute } = installStageConnector({ readiness: 'unchecked', detailCode: 'unchecked' });
+      execute.mockImplementation(async (action: string) => {
+        if (action === 'probe_access') throw c.err;
+        throw new Error(`unexpected ${action}`);
+      });
+      const ctx = makeCtx();
+      const result = await run({ action: c.action }, ctx);
+      expect(result.ok).toBe(false);
+      if (result.ok) throw new Error('Expected probe timeout');
+      expect(result.code).toBe('timeout');
+      expect(result.meta?.accessProbeDenied).toBeUndefined();
+      expect(execute.mock.calls.map((call) => call[0])).toEqual(['probe_access']);
+      expect(result.error).not.toMatch(/osascript|Command failed|tell application/);
+      if (c.lang === 'zh') {
+        expect(result.error).toContain('尚未开始读取');
+        expect(result.error).toContain('授权提示');
+        expect(result.error).toContain('系统设置 > 隐私与安全性 > 自动化');
+        expect(result.error).not.toMatch(/未获授权|读取提醒超时/);
+      } else {
+        expect(result.error).toContain('before anything was read');
+        expect(result.error).toContain('permission prompt');
+        expect(result.error).toContain('System Settings > Privacy & Security > Automation');
+        expect(result.error).not.toMatch(/access was denied|took too long to read/i);
+        expect(result.userMessage).toBe(result.error);
+      }
+      const meta = logMeta(vi.mocked(ctx.logger.warn), 'reminders connector failed');
+      expect(meta).toMatchObject({
+        connector: 'reminders',
+        code: 'timeout',
+        action: c.action,
+        probingAccess: true,
+        actionMs: 0,
+      });
+    }
+  });
+
+  it('keeps generic timeout copy for non-list actions after a successful probe', async () => {
+    const { execute, state } = installStageConnector({ readiness: 'unchecked', detailCode: 'unchecked' });
+    execute.mockImplementation(async (action: string) => {
+      if (action === 'probe_access') {
+        state.readiness = 'ready';
+        state.detailCode = 'ready';
+        return { data: { connected: true, readiness: 'ready', detailCode: 'ready', capabilities: [] } };
+      }
+      if (action === 'list_lists') {
+        throw Object.assign(new Error('Command failed: osascript -e lists'), { killed: true });
+      }
+      throw new Error(`unexpected ${action}`);
+    });
+    const result = await run({ action: 'list_lists' }, makeCtx());
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.code).toBe('timeout');
+      expect(result.error).toBe('Reminders 响应超时，请稍后重试。');
+    }
+    expect(execute.mock.calls.map((call) => call[0])).toEqual(['probe_access', 'list_lists']);
   });
 
   it('logs stage ms when probe_access fails not_authorized before the read', async () => {

@@ -949,7 +949,7 @@ describe('delegated reminders_create final user-facing presentation', () => {
       locale: 'zh',
       settlement: 'stop_note',
     });
-    expect(denied.run.calls.map((c) => c.action)).toEqual(['create_reminder', 'list_reminders']);
+    expect(denied.run.calls.map((c) => c.action)).toEqual(['create_reminder']);
     expect(denied.stopNoteMessage).toBeDefined();
     expect(denied.finalAssistantMessage?.id ?? '').not.toMatch(/^session-write-unconfirmed-/);
     expect(denied.bgResultMessage?.metadata?.backgroundTaskResult?.status).toBe('failed');

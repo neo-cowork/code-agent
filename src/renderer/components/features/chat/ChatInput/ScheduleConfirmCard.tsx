@@ -27,7 +27,8 @@ import { getDisplaySessionTitle } from '../../../../utils/sessionPresentation';
 import { getSessionTitlePlaceholder } from '../../../../utils/sessionTitlePlaceholder';
 import { CronCloudCreateNotice } from '../../cron/CronCloudCreateNotice';
 import { useScheduleEstimateHistory } from '../../cron/useScheduleEstimateHistory';
-import { buildScheduleConfirmRows } from './scheduleConfirm';
+import { getArtifactRefreshMetadata } from '@shared/artifactStandingRefresh';
+import { buildScheduleConfirmRows, getScheduleArtifactCadence } from './scheduleConfirm';
 import { SchedulePlannedActions } from './SchedulePlannedActions';
 import { ScheduleConfirmConnectorPrecheck } from './ScheduleConfirmConnectorPrecheck';
 
@@ -313,6 +314,7 @@ export const ScheduleConfirmCard: React.FC<ScheduleConfirmCardProps> = ({
     });
   };
 
+  const artifactRefresh = getArtifactRefreshMetadata(draft.input.metadata);
   const [editingWhen, setEditingWhen] = useState(false);
   const [whenEdit, setWhenEdit] = useState<WhenEditState>(() => initialWhenEditState(draft.input.schedule));
   const [editingNotify, setEditingNotify] = useState(false);
@@ -325,8 +327,8 @@ export const ScheduleConfirmCard: React.FC<ScheduleConfirmCardProps> = ({
     { value: 'weekdays', label: labels.freqWeekdays },
     { value: 'weekly', label: labels.freqWeekly },
     { value: 'hourly', label: labels.freqHourly },
-    { value: 'once', label: labels.freqOnce },
-  ], [labels]);
+    ...(artifactRefresh ? [] : [{ value: 'once', label: labels.freqOnce }]),
+  ], [artifactRefresh, labels]);
   const weekdayOptions = useMemo(
     () => labels.weekdays.map((name, index) => ({ value: String(index), label: name })),
     [labels],
@@ -339,11 +341,16 @@ export const ScheduleConfirmCard: React.FC<ScheduleConfirmCardProps> = ({
 
   const applyWhenEdit = () => {
     if (!compiledWhen || !onDraftChange) return;
+    const cadence = artifactRefresh && getScheduleArtifactCadence(compiledWhen);
+    if (artifactRefresh && !cadence) return;
+    const metadata = artifactRefresh && cadence
+      ? { ...draft.input.metadata, artifactRefresh: { ...artifactRefresh, cadence } }
+      : draft.input.metadata;
     // 时间真的变了：模型写的 what 句可能还带着旧间隔，清掉让 What 行走兜底链；notifyWhen 是通知门规则，保留。
     const scheduleChanged = stableJson(compiledWhen) !== stableJson(draft.input.schedule);
     onDraftChange({
       ...draft,
-      input: { ...draft.input, schedule: compiledWhen, scheduleType: compiledWhen.type },
+      input: { ...draft.input, schedule: compiledWhen, scheduleType: compiledWhen.type, ...(metadata && { metadata }) },
       ...(scheduleChanged && draft.restatement
         ? { restatement: { what: '', notifyWhen: draft.restatement.notifyWhen } }
         : {}),
@@ -370,7 +377,7 @@ export const ScheduleConfirmCard: React.FC<ScheduleConfirmCardProps> = ({
     const value = row?.value ?? '';
     return (
       <>
-        <span className="flex-1 min-w-0 text-[11px] leading-relaxed text-zinc-200">
+        <span className="flex-1 min-w-0 break-words text-[11px] leading-relaxed text-zinc-200">
           {value}
           {row?.hint && <span className="block text-badge-warning">{row.hint}</span>}
         </span>
@@ -413,7 +420,7 @@ export const ScheduleConfirmCard: React.FC<ScheduleConfirmCardProps> = ({
         />
       </div>
 
-      {/* 滚动区上限 40dvh：对话里建立的本地任务带「参考对话」一行时，默认内容约 292px，末尾是「在哪跑」
+      {/* 滚动区上限 40dvh：对话里建立的本地任务带「参考对话」一行时，默认内容约 314px，末尾是「在哪跑」
           下拉框。原上限 30dvh 在 900 高的窗口里只有 270px，会把下拉框切在裁切边上。40dvh 在桌面默认窗口
           1200×800 给 320px、900 高给 360px，默认内容不用滚动就整张露出；更矮的窗口里露出的也不比加这一行之前少。 */}
       <div data-schedule-confirm-body className="mt-2.5 min-h-0 max-h-[40dvh] space-y-1.5 overflow-y-auto">
@@ -430,7 +437,7 @@ export const ScheduleConfirmCard: React.FC<ScheduleConfirmCardProps> = ({
           </div>
         ))}
 
-        <SchedulePlannedActions action={action} />
+        <SchedulePlannedActions action={action} instruction={artifactRefresh?.instruction} />
         {draft.input.schedule.type !== 'event' && (
           <ScheduleConfirmConnectorPrecheck draft={draft} />
         )}
@@ -445,8 +452,9 @@ export const ScheduleConfirmCard: React.FC<ScheduleConfirmCardProps> = ({
             })}
           />
         )}
-        {onDraftChange && draft.input.schedule.type !== 'event' && <label className="block space-y-1 text-xs">
-          <span>{cc.executionLocationTitle}</span>
+        {/* 绑定了文件的任务只能在文件所在的这台电脑上跑，没有可选项，不放下拉框。 */}
+        {onDraftChange && draft.input.schedule.type !== 'event' && !artifactRefresh && <label className="flex items-center gap-3 text-xs">
+          <span className="shrink-0">{cc.executionLocationTitle}</span>
           <Select
             value={draft.input.runsOn ?? 'local'}
             options={[{ value: 'local', label: cc.locationLocal }, { value: 'cloud', label: cc.locationCloud }]}

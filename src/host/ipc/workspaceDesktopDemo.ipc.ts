@@ -2,9 +2,13 @@ import { demoReadiness, type DemoDraft } from '../../shared/contract/demoDraft';
 import { demoText } from '../../shared/demoDraftText';
 import { desktopDemo } from '../services/surfaceExecution/desktopDemo';
 import { editDemo, synthesizeDemo } from '../services/surfaceExecution/demoDraft';
-import { enqueueSkillDraft } from '../services/skills/skillDraftQueue';
+import { desktopReplay } from '../services/surfaceExecution/desktopReplay';
+import { enqueueSkillDraft, trialPendingDemo } from '../services/skills/skillDraftQueue';
 
-type Input = { conversationId: string; recordingId?: string; windowId?: string; language?: string; draft?: DemoDraft };
+type Input = {
+  conversationId: string; recordingId?: string; windowId?: string; language?: string; draft?: DemoDraft;
+  draftId?: string; values?: unknown; workbook?: unknown; skill?: string; outputName?: unknown; request?: boolean;
+};
 function route(action: (session: string, input: Input) => unknown) {
   return async (_context: unknown, payload: unknown) => {
     const input = payload as Input;
@@ -56,4 +60,16 @@ export const desktopDemoRoutes = {
   desktopDiscard: route((session, input) => desktopDemo.control(session, 'discard', input.recordingId)),
   desktopSynthesize: draftHandler(false),
   desktopSave: draftHandler(true),
+  // Trying and running learned Excel steps. One replay at a time, always on a copy.
+  desktopReplayAccess: route((_session, { request }) => desktopReplay.access(request === true)),
+  desktopReplayWorkbooks: route(session => desktopReplay.workbooks(session)),
+  desktopReplaySkills: route(session => desktopReplay.skills(session)),
+  desktopReplayTrial: route(async (session, { draftId, values, workbook }) => {
+    if (typeof draftId !== 'string') throw new Error('DEMO_REQUIRED');
+    return trialPendingDemo(draftId, session, draft => desktopReplay.trial(session, draft, values, workbook));
+  }),
+  desktopReplayProgress: route(session => desktopReplay.progress(session)),
+  desktopReplayRun: route((session, input) => desktopReplay.start(session, input)),
+  desktopReplayState: route(async session => desktopReplay.state(session) ?? null),
+  desktopReplayStop: route(session => desktopReplay.stop(session)),
 };

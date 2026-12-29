@@ -623,7 +623,7 @@ GAP-009 的"落盘后截断"进一步升级为**可寻址归档 + 按需回水**
 
 **位置**: `src/host/context/compressionPipeline.ts`、`src/host/context/contextPressureController.ts`、`src/host/context/compactionService.ts`
 
-线上链路由三段组成。`ContextAssembly` 每轮先运行 `CompressionPipeline` 生成非破坏性的 API projection；若投影后的上下文仍达到 L5 压力线，只上报 `autocompact-needed`。`checkAndAutoCompress()` 再把这个信号、绝对 token 阈值和百分比 warning 交给 `ContextPressureController` 统一裁决，选择 checkpoint rebuild 或调用 `CompactionService` 生成并提交 handoff summary。
+线上链路由三段组成。`ContextAssembly` 每轮先运行 `CompressionPipeline` 生成非破坏性的 API projection；若投影后的上下文仍达到 L5 压力线，只上报 `autocompact-needed`。`checkAndAutoCompress()` 再把这个信号、绝对 token 阈值和百分比 warning 交给 `ContextPressureController` 统一裁决，选择 checkpoint rebuild 或调用 `CompactionService` 生成并提交 handoff summary。压完仍超目标时按 `CONTEXT_SHRINK_LEVELS` 逐级收紧：`compression.ts` 的 `stepShrinkLevels` 每压完一级重算 `postTokens`，降到目标以下即停，未达标才进下一级；provider 确认溢出走同一处判断，末级之后才暂停。
 
 | 层级 | 触发 | 当前行为 |
 |------|------|----------|

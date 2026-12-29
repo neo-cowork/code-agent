@@ -175,9 +175,11 @@ export const SkillDraftCard: React.FC<SkillDraftCardProps> = ({
         setConflictedIds((prev) => prev.includes(draftId) ? prev : [...prev, draftId]);
       } else {
         const desktop = drafts.some(draft => draft.id === draftId && isDesktopDraft(draft));
-        toast.error(result?.error === 'DEMO_TRIAL_REQUIRED'
-          ? desktop ? desktopCopy(language).trial : copy.trial
-          : s.acceptFailedToast);
+        toast.error(result?.error === 'DEMO_RECORDING_GAPS'
+          ? desktopCopy(language).recordingGaps
+          : result?.error === 'DEMO_TRIAL_REQUIRED'
+            ? desktop ? desktopCopy(language).tryFirst : copy.trial
+            : s.acceptFailedToast);
       }
     } catch {
       toast.error(s.acceptFailedToast);

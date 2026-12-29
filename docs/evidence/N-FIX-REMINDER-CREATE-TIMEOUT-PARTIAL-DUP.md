@@ -921,3 +921,83 @@ docs/eval/prompt-receipts/b9a70fa92d2858648f8543fb1a12f689a5fc3e99a642c04ab8ec8c
 - [x] 验收③ 立即核对为空后迟到落库: 验收③、FINAL_PRESENTATION_D_ZH 和 FINAL_PRESENTATION_D_EN，写入一次，迟到后仅一条。
 - [x] 验收④ 真实工具三种状态和脚本次数: 验收④、本轮反向变异及恢复后的 mq-focus 结果。
 - [x] 验收⑤ Expected gain: 验收⑤、真实运行、Screenshot self-check、B1/B2/C/D 原始宿主记录及中英文原图、任务进度查询与混合任务停止说明。
+
+## 返修合并（Integration rework: merge `origin/main` into `mq/fix-reminder-create-timeout-partial-dup`）
+
+- 分支基线：`origin/mq/fix-reminder-create-timeout-partial-dup` (`7fc7521a63df4f15800740df91f10ee28a405064`)
+- 合并主线：`origin/main` (`e9a70f63ceed17b137b98242836fde77fccaf3ef`)
+- 施工环境：Linux Node `v24.15.0`, npm `11.12.1`
+- Prompt receipt path (`npx tsx scripts/check-prompt-gate-evidence.ts --receipt-path`): `docs/eval/prompt-receipts/b723dc476b23baf5f0a3562d3795bcfd64db2208dfd0308e98711ba003d81623.json`（按规则不手动运行 `eval:prompt-gate` 或编辑 receipt；保留 `docs/prompt-changes/N-FIX-REMINDER-CREATE-TIMEOUT-PARTIAL-DUP.md`，未改动 `PROMPT_VERSION`）
+- 私有输入探测：`node --input-type=module -e "import {resolveAnswerSideRoot} from './src/host/testing/answerSide.ts'; console.log(resolveAnswerSideRoot(process.cwd()) ? 'AVAILABLE' : 'MISSING')"` → `MISSING`
+- `NOT_RUN gates:fast / private-inputs / mini`（云端沙箱无私有输入挂载）
+
+### 冲突解决记录
+
+1. `src/host/services/commandCenter/terminalResultProjection.ts`：保留 `origin/main` 新增的 `clearSessionCommandTaskMarker`、`settleSessionCommandTaskMarkerForDeferredProjection` 导入，同时保留本分支的 `readTaskUnconfirmedWriteOutcome` / `type readOutcomeFields` 导入。
+2. `src/host/tools/modules/connectors/remindersCreate.ts`：保留 `origin/main` 的 `failureCode`（避免脚本文本回显用户内容被误判为 `not_authorized`）及 `appleScriptWriteFailureCode` 早期返回逻辑，同时保留本分支的 `'unconfirmed' | 'partial' | 'uncertain'` 状态枚举参数传递（`buildRemindersCreateFailureResult` 第 5 参数）。
+3. `tests/scripts/a11yAxeRatchet.test.ts`：`origin/main` 为 51 个 spec，本分支新增 1 个 spec，合并后实际共 52 个 spec，预期长度更新为 `52`。
+4. `tests/integration/delegate-reminders/delegateRemindersCreateFinalPresentation.test.ts:952`：合并后 `origin/main` 的 `appleScriptWriteFailureCode` 在确认 `not_authorized` (`-1743`) 时直接返回、不再调用 `list_reminders`，因此将 `denied.run.calls.map((c) => c.action)` 断言从 `['create_reminder', 'list_reminders']` 更新为 `['create_reminder']`（其余 6 项 `not_authorized` 保护断言未放宽，全部通过）。
+
+### 文件行数核对（< 1000 行）
+
+```text
+  279 src/host/services/commandCenter/terminalResultProjection.ts
+  384 src/host/tools/modules/connectors/remindersCreate.ts
+  632 src/host/connectors/native/reminders.ts
+  225 tests/scripts/a11yAxeRatchet.test.ts
+ 1520 total
+```
+
+### 返修合并后必跑检查结果
+
+- `npm run typecheck`: exit 0 (`node node_modules/typescript7/bin/tsc --noEmit`)
+- `node scripts/host-chinese-error-ratchet.mjs && node scripts/attention-budget-ratchet.mjs`:
+  ```text
+  [host-chinese-error-ratchet] 扫描 607 个 host 源文件
+  [host-chinese-error-ratchet] 中文 error 字面量 current=138 baseline=146
+  [host-chinese-error-ratchet] 同步通道桥出站 send 调用 5 个，内联中文 current=0 baseline=0
+  [host-chinese-error-ratchet] ✓ 低于基线 8 个；由队列基线单统一处理，单卡未删中文 error 文案时不要改动基线
+  [attention-budget-ratchet] 扫描 22 个命中文件、114 个 injectSystemMessage/injectAdvisoryTailMessage 调用
+  [attention-budget-ratchet] 本地无守卫静态注入总量 current=86 baseline=86
+  [attention-budget-ratchet] 实时语音条件路径 current=103 baseline=103 tolerance=±10%
+  [attention-budget-ratchet] ✓ 注入点计数、无守卫静态总量与语音固定开销均未超基线
+  ```
+- `npx eslint src/host/services/commandCenter/terminalResultProjection.ts src/host/tools/modules/connectors/remindersCreate.ts src/host/connectors/native/reminders.ts tests/scripts/a11yAxeRatchet.test.ts tests/integration/delegate-reminders/delegateRemindersCreateFinalPresentation.test.ts`: exit 0 (0 errors, 0 warnings)
+- 定向 vitest（7 个文件，合计 148 项测试全部通过）：
+  - 初跑 7 文件：`tests/unit/tools/modules/connectors/remindersCreate.test.ts`, `tests/unit/tools/modules/connectors/reminders.test.ts`, `tests/integration/delegate-reminders/delegateRemindersCreateFaultInjection.test.ts`, `tests/unit/tools/modules/connectors/remindersCreate.realConnector.test.ts`, `tests/integration/delegate-reminders/delegateRemindersCreateFinalPresentation.test.ts`, `tests/integration/delegate-reminders/terminalReminderNotices.test.ts`, `tests/scripts/a11yAxeRatchet.test.ts` → `6 passed (7)`，`147 passed | 1 failed (148)`（唯一失败为上述 `not_authorized` 断言期望 `list_reminders`）。
+  - 更新断言后复跑 `tests/integration/delegate-reminders/delegateRemindersCreateFinalPresentation.test.ts` → `1 passed (1)`，`17 passed (17)`。
+
+## 反向变异（返修合并后复核）
+
+对合并后的 `src/host/tools/modules/connectors/remindersCreate.ts` 备份后临时屏蔽 `partial` 与 `uncertain` 分支（使 timeout 回落到 `"Nothing was created."`），运行 `npx vitest run --maxWorkers=2 tests/unit/tools/modules/connectors/remindersCreate.test.ts`：
+
+```text
+AssertionError: expected 'Reminders 响应超时：结果无法确认，请先在 Reminders 中…' not to contain 'Nothing was created.'
+AssertionError: expected 'Reminders did not respond in time (ti…' not to contain 'Nothing was created.'
+AssertionError: expected 'Reminders 响应超时：结果无法确认，请先在 Reminders 中…' to contain '缺少提醒时间'
+ Test Files  1 failed (1)
+      Tests  8 failed | 67 passed (75)
+```
+
+从备份恢复后复跑同一测试文件：
+
+```text
+ Test Files  1 passed (1)
+      Tests  75 passed (75)
+```
+
+## 验收条件对照（返修合并版）
+
+- cfba7670d6c31bc3 [①] `createReminder` 原子创建与中断处理：`src/host/connectors/native/reminders.ts` 与 `origin/mq/fix-reminder-create-timeout-partial-dup` (`7fc7521a63df4f15800740df91f10ee28a405064`) 完全一致；`remindersCreate.realConnector.test.ts` / `reminders.test.ts` 通过；macOS 真机 `osascript` 运行待本机验收。
+- 9772d88df1401dc7 [②] 超时后同标题半成品中英文回报：`remindersCreate.ts` 合并冲突已保留 `partial` / `unconfirmed` 分支并对齐 `origin/main` 的 `failureCode`；`remindersCreate.test.ts` (75/75) 与 `delegateRemindersCreateFinalPresentation.test.ts` (17/17) 通过。
+- 2dc74fb8f0e3ff86 [③] 超时立即核对为空与迟到落库不重复创建：`remindersCreate.ts` 保留 `uncertain` 分支；相关单测与故障注入集成测试全部通过。
+- ffd772e38d66ee49 [④] 真实工具三种超时状态与反向变异：7 文件 148 项测试通过；反向变异 8 failed / 67 passed，恢复后 75/75 passed。
+- 4d4e181463604551 [⑤] Expected gain：与 `7fc7521a63df4f15800740df91f10ee28a405064` 相比无 UI/renderer 改动，复用原 Web 截图证据；合并后全量宿主定向测试通过。
+
+## 任务书缺什么、我假设了什么（返修合并补充）
+
+- 云端 Linux 沙箱无 macOS `Reminders.app` / `osascript`，真机原生写入结果保持待本机验收。
+- 私有输入探测返回 `MISSING`，因此未运行 `npm run gates:fast`，在 PR 与本文如实标注 `NOT_RUN gates:fast / private-inputs / mini`。
+- `origin/main` 的 `appleScriptWriteFailureCode` 在真实 `not_authorized` (`-1743`) 时跳过 `list_reminders` 直接返回失败，据此更新了对应测试对调用序列的断言。
+
+证据档位：static-contract + hermetic-protocol + fault-injection

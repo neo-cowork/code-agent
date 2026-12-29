@@ -5,9 +5,14 @@
 // 没有标记 = 不下结论，沿用原判决；绝不因为「没写标记」默认成完成，也不从措辞里猜。
 // ============================================================================
 
-import type { Message } from '../../shared/contract';
+import { homedir } from 'node:os';
+import { basename, resolve, sep } from 'node:path';
+import type { Message, ToolCall, ToolResult } from '../../shared/contract';
 import { HostReasonCode } from '../../shared/contract/permission';
-import { DECLINED_COMMAND_RECEIPT, SESSION_TASK_UNVERIFIED_REPORT_LEAD } from '../../shared/i18n/sessionTaskClosingCopy';
+import {
+  DECLINED_COMMAND_RECEIPT, DECLINED_FILE_REASON, DECLINED_FILE_RECEIPT, OTHER_ACTION_RECEIPT, OTHER_STEP_ORDER, OTHER_STEP_RECEIPT,
+  READ_FILE_RECEIPT, SAVED_FILE_RECEIPT, SESSION_TASK_UNVERIFIED_REPORT_LEAD, SKIPPED_FILE_RECEIPT,
+} from '../../shared/i18n/sessionTaskClosingCopy';
 import type { TaskOutcome } from '../../shared/contract/backgroundTask';
 import { stripCardToolCallMarkup } from '../../shared/modelMarkupStrip';
 import { matchRawExecutionDetails } from '../../shared/replyEgressLeakDetect';
@@ -15,10 +20,13 @@ import {
   formatSessionTaskDeliveryFailure,
   formatSessionTaskOutcomeNotDone,
   formatSessionTaskUserDenied,
+  pickSafeOutcomeReason,
   sessionTaskDeliveryFailureCode,
   type SessionTaskDeliveryFailure,
   type SessionTaskResultStatusWordLocale,
 } from '../../shared/constants/sessionCommandCenter';
+import { isPlanningBookkeepingToolName } from '../../shared/utils/planningToolNames';
+import { toolUserLabel } from '../../shared/utils/toolUserLabel';
 import { withAutomationPromptTimeoutHint } from '../../shared/i18n/sessionTaskSlot';
 import { BROWSER_TAKEOVER_TASK_COPY } from '../../shared/i18n/browserTakeoverTask';
 import { resolveBrowserTakeoverTaskHandoff } from '../services/commandCenter/browserTakeoverTaskHandoff';
@@ -231,6 +239,196 @@ function hasActiveAutomationPromptFailure(messages: readonly Message[]): boolean
   return promptFailure;
 }
 
+const hostReasonCode = (result: ToolResult) => (result.metadata?.hostReason as { code?: unknown } | undefined)?.code;
+
+/** The user turned this exact call down on its approval card, so it never started. */
+function declinedBeforeExecution(result: ToolResult): boolean {
+  return !result.success && result.metadata?.executionStarted === false
+    && result.metadata.denialSource === 'user' && hostReasonCode(result) === HostReasonCode.PermissionDeniedByUser;
+}
+
+/**
+ * Reported as successful, but the host never ran it: handed back to the user, done by the user, or only recorded for them.
+ * A read-only probe is the exception. The host answered it without starting the tool.
+ */
+const neverRan = (result: ToolResult) => result.success && result.metadata?.executionStarted === false && result.metadata.readonlyProbePlan !== true;
+
+/** The file a call would change, from the tool's own declaration. Reads, commands, searches and other actions have none. */
+function changedFile(call: ToolCall): { path: string; kind: 'write' | 'edit' } | undefined {
+  const definition = getToolResolver().getDefinition(call.name);
+  if (definition?.permissionLevel !== 'write') return undefined;
+  const file = (parameter: string, kind: 'write' | 'edit') => {
+    const path = call.arguments?.[parameter];
+    return typeof path === 'string' && path.trim() ? { path: path.trim(), kind } : undefined;
+  };
+  if (definition.emission?.kind === 'external_file_write') return file(definition.emission.targetParameter, 'write');
+  for (const target of definition.pathAuthority ?? []) {
+    if (target.kind !== 'path') continue;
+    if (target.whenParameter && !target.whenValues?.includes(String(call.arguments?.[target.whenParameter]))) continue;
+    // Edit declares no mutation. Any other tool without one only refers to a file, such as adding it to the library.
+    const mutation = target.mutation ?? (call.name === 'Edit' ? 'edit' : undefined);
+    if (mutation) return file(target.pathParameter, mutation === 'edit' ? 'edit' : 'write');
+  }
+  return undefined;
+}
+
+/** Shortest names that tell the files apart, starting from the plain file name. The home folder shows as ~. */
+function fileNames(targets: readonly string[]): (target: string) => string {
+  const home = homedir();
+  const parts = (target: string) => (target.startsWith(home + sep) ? `~${target.slice(home.length)}` : target).split(/[\\/]/).filter(Boolean);
+  return (target) => {
+    const own = parts(target);
+    const tail = (from: string[], depth: number) => from.slice(-depth).join('/');
+    const others = targets.filter((other) => other !== target).map(parts);
+    let depth = 1;
+    while (depth < own.length && others.some((other) => tail(other, depth) === tail(own, depth))) depth += 1;
+    const shown = tail(own, depth);
+    return (depth === 1 || (own[0] === '~' && depth === own.length) ? shown : `…/${shown}`).replace(/\s+/g, ' ');
+  };
+}
+
+/** A step that failed or was declined, other than the declined file step itself. */
+interface OtherStep { tool: string; outcome: 'failed' | 'declined'; kind: (typeof OTHER_STEP_ORDER)[number][1]; target?: string; request: string; error: string }
+
+// The only statements of the helper that are passed on: word for word, and next to a receipt that proves them. F is a file
+// name. Nothing else it says about files, approvals or causes is interpreted, because the receipts name every step themselves.
+const PROVABLE: Partial<Record<string, RegExp>> = {
+  'done write': /^(?:(?:I )?saved F|F was saved|(?:已经?)?保存(?:了|好)? ?F|F ?已经?保存)$/iu,
+  'failed write': /^(?:F (?:could not be|was not) (?:saved|written)|(?:saving|writing) F failed|F ?(?:没有写成|没有保存|写入失败|保存失败))$/iu,
+  'declined read': /^(?:(?:reading )?F was (?:also )?declined(?: as well| too)?|(?:读取 ?)?F ?也?被拒绝)$/iu,
+  'disk full': /^(?:the (?:disk|drive) (?:is|was) full|there (?:is|was) (?:no|not enough) (?:disk )?space(?: left)?|(?:磁盘|硬盘)(?:空间)?(?:已?满了?|不足|不够))$/iu,
+  'site failed': /^(?:the (?:\w+ )?(?:web)?(?:site|page) (?:did not load|could not be loaded)|(?:网站|网页|页面)(?:没有打开|打不开))$/iu,
+  'site timeout': /^(?:the (?:web)?(?:site|page|server) (?:timed out|did not respond)|(?:网站|网页|页面|服务器)(?:没有响应|超时了?))$/iu,
+};
+const DISK_FULL_ERROR = /ENOSPC|EDQUOT|no space left|disk full/iu;
+const TIMEOUT_ERROR = /timed? ?out|ETIMEDOUT/iu;
+
+const sentencesOf = (text: string) => text.split(/(?<=[。！？\n])|(?<=[.!?]\s)/u).filter((sentence) => /[\p{L}\p{N}]/u.test(sentence));
+const statementsOf = (sentence: string) => sentence.split(/[,;:，；：]|\b(?:because|since|and)\b|因为|由于/iu)
+  .map((part) => part.replace(/^\s+|[\s.!。！]+$/gu, '')).filter(Boolean);
+
+/**
+ * What the tool receipts show, matched by call id, once the user declined a file step. The helper's own words may say that
+ * everything was saved or that a read was declined, so only what a receipt proves is passed on, and the receipts name the
+ * rest. A file saved after all is not declined, however its path was written.
+ */
+function declinedFileFacts(
+  messages: readonly Message[],
+  workingDirectory: string | undefined,
+  locale: SessionTaskResultStatusWordLocale,
+): {
+  declined: string; reason: string; read?: string; done?: string;
+  /** The sentences of the helper's account that the receipts prove in full. */
+  proven: (text: string | undefined) => string;
+  /** The other failed or declined steps that the text shown to the user does not cover. */
+  unexplained: (shown?: string, alreadyTold?: (tool: string) => boolean) => string;
+} | undefined {
+  const calls = new Map<string, ToolCall>();
+  const declined = new Map<string, 'write' | 'edit'>();
+  const saved = new Set<string>();
+  const read = new Set<string>();
+  const actions = new Set<string>();
+  const skipped = new Set<string>();
+  let others: OtherStep[] = [];
+  const absolute = (path: string) => resolve(workingDirectory ?? '', path.trim().replace(/^~(?=\/|$)/, homedir()));
+  for (const message of messages) {
+    for (const call of message.toolCalls ?? []) calls.set(call.id, call);
+    for (const result of message.toolResults ?? []) {
+      const call = calls.get(result.toolCallId);
+      if (!call || isPlanningBookkeepingToolName(call.name)) continue;
+      if (neverRan(result)) continue;
+      const file = changedFile(call);
+      const target = file && absolute(file.path);
+      const permissionLevel = getToolResolver().getDefinition(call.name)?.permissionLevel;
+      const source = permissionLevel === 'read' ? call.arguments?.file_path : undefined;
+      const readTarget = typeof source === 'string' && source.trim() ? absolute(source) : undefined;
+      const request = JSON.stringify(call.arguments);
+      if (file && target && declinedBeforeExecution(result)) {
+        declined.set(target, file.kind);
+        continue;
+      }
+      if (!result.success) {
+        // A step the host skipped never ran, whether for the decline or because the batch ended early. Neither is another failure.
+        const hostSkipped = result.metadata?.skipped === true || hostReasonCode(result) === HostReasonCode.PermissionSkippedAfterUserDenial;
+        if (!hostSkipped) {
+          others.push({
+            tool: call.name, outcome: declinedBeforeExecution(result) ? 'declined' : 'failed', target: target ?? readTarget, request, error: result.error ?? '',
+            // A file that was saved before is still there: only the later change to it failed.
+            kind: file && target ? (saved.has(target) ? 'edit' : file.kind) : readTarget ? 'read' : 'action',
+          });
+        } else if (target) skipped.add(target);
+        continue;
+      }
+      // A retry puts a failure right: the same file for a write, any later success of the same tool for the rest.
+      // What the user declined stays declined until that same read or request went through after all.
+      others = others.filter((step) => {
+        if (step.outcome === 'declined') return step.target ? step.target !== readTarget : step.tool !== call.name || step.request !== request;
+        return target ? step.target !== target : step.tool !== call.name;
+      });
+      if (target) {
+        saved.add(target);
+        declined.delete(target);
+        skipped.delete(target);
+      } else if (readTarget) read.add(readTarget);
+      // Folder access delivers nothing by itself.
+      else if (permissionLevel === 'write' && call.name !== 'request_directory') actions.add(toolUserLabel(call.name, locale));
+    }
+  }
+  if (!declined.size) return undefined;
+  // The decline is what counts for that file, not an earlier attempt on it or a look at whether it exists.
+  others = others.filter((step) => step.outcome === 'declined' || !step.target || !declined.has(step.target));
+  const targets = [...new Set([...saved, ...declined.keys(), ...skipped, ...read, ...others.flatMap((step) => step.target ?? [])])];
+  const name = fileNames(targets);
+  const failed = others.filter((step) => step.outcome === 'failed');
+  const online = failed.filter((step) => getToolResolver().getDefinition(step.tool)?.permissionLevel === 'network');
+  const oneSite = online.length > 0 && online.every((step) => step.tool === online[0].tool);
+  // What the receipts prove, the file it is about, and the steps a statement of it accounts for.
+  const facts: Array<{ says: string; target?: string; covers: OtherStep[] }> = [
+    ...[...saved].map((target) => ({ says: 'done write', target, covers: [] })),
+    ...others.filter((step) => step.target).map((step) => ({ says: `${step.outcome} ${step.kind}`, target: step.target, covers: [step] })),
+    ...(failed.some((step) => DISK_FULL_ERROR.test(step.error)) ? [{ says: 'disk full', covers: [] }] : []),
+    ...(oneSite ? [{ says: 'site failed', covers: online }] : []),
+    ...(oneSite && online.every((step) => TIMEOUT_ERROR.test(step.error)) ? [{ says: 'site timeout', covers: online }] : []),
+  ];
+  const factsIn = (statement: string) => facts.filter(({ says, target }) => {
+    const file = target && basename(target);
+    // A name two files share does not say which one is meant.
+    if (file && (!statement.includes(file) || targets.some((other) => other !== target && basename(other) === file))) return false;
+    return PROVABLE[says]?.test(file ? statement.replace(file, 'F') : statement);
+  });
+  const gap = locale === 'zh' ? '' : ' ';
+  const onlyRead = [...read].filter((target) => !saved.has(target));
+  const onlySkipped = [...skipped].filter((target) => !declined.has(target));
+  const done = [
+    saved.size ? SAVED_FILE_RECEIPT[locale]([...saved].map(name)) : '',
+    actions.size ? OTHER_ACTION_RECEIPT[locale]([...actions]) : '',
+  ].filter(Boolean).join(gap);
+  const sentences = (copy: typeof DECLINED_FILE_RECEIPT | typeof DECLINED_FILE_REASON) => (['write', 'edit'] as const).flatMap((kind) => {
+    const files = [...declined].filter(([, declinedKind]) => declinedKind === kind).map(([target]) => name(target));
+    return files.length ? [copy[locale](kind, files)] : [];
+  });
+  const receiptsFor = (steps: readonly OtherStep[]) => OTHER_STEP_ORDER.flatMap(([outcome, kind]) => {
+    const names = steps.filter((step) => step.outcome === outcome && step.kind === kind)
+      .map((step) => (step.target ? name(step.target) : toolUserLabel(step.tool, locale)));
+    return names.length ? [OTHER_STEP_RECEIPT[locale](outcome, kind, [...new Set(names)])] : [];
+  });
+  return {
+    declined: [...sentences(DECLINED_FILE_RECEIPT), ...(onlySkipped.length ? [SKIPPED_FILE_RECEIPT[locale](onlySkipped.map(name))] : [])].join(gap),
+    reason: [...sentences(DECLINED_FILE_REASON), ...receiptsFor(others).map((receipt) => receipt.slice(0, -1))]
+      .join(locale === 'zh' ? '，' : '; '),
+    ...(onlyRead.length ? { read: READ_FILE_RECEIPT[locale](onlyRead.map(name)) } : {}),
+    ...(done ? { done } : {}),
+    proven: (text = '') => sentencesOf(text).filter((sentence) => {
+      const statements = statementsOf(sentence);
+      return statements.length > 0 && statements.every((statement) => factsIn(statement).length);
+    }).join('').trim(),
+    unexplained: (shown = '', alreadyTold = () => false) => {
+      const told = new Set(sentencesOf(shown).flatMap(statementsOf).flatMap(factsIn).flatMap(({ covers }) => covers));
+      return receiptsFor(others.filter((step) => !alreadyTold(step.tool) && !told.has(step))).join(gap);
+    },
+  };
+}
+
 function allCommandsDeclinedBeforeExecution(messages: readonly Message[]): boolean {
   const pending = new Set<string>();
   let declined = false;
@@ -242,11 +440,7 @@ function allCommandsDeclinedBeforeExecution(messages: readonly Message[]): boole
     }
     for (const result of message.toolResults ?? []) {
       if (!pending.delete(result.toolCallId)) continue;
-      const reason = result.metadata?.hostReason as { code?: unknown } | undefined;
-      if (result.success || result.metadata?.executionStarted !== false
-        || result.metadata.denialSource !== 'user' || reason?.code !== HostReasonCode.PermissionDeniedByUser) {
-        return false;
-      }
+      if (!declinedBeforeExecution(result)) return false;
       declined = true;
     }
   }
@@ -282,7 +476,7 @@ export function resolveBackgroundRunTerminal(input: {
   locale: SessionTaskResultStatusWordLocale;
 }): BackgroundRunTerminal {
   const { messages, locale } = input;
-  const parsed = extractTaskOutcome(input.finalText);
+  const reported = extractTaskOutcome(input.finalText);
   const sharedConclusion = resolveRunTerminalConclusion(messages, {
     finalText: input.finalText,
     artifactCount: input.artifactCount,
@@ -295,6 +489,15 @@ export function resolveBackgroundRunTerminal(input: {
   const serviceKey = resolveBrowserTakeoverTaskHandoff(input.sessionId, messages, deliveryFailure);
   if (serviceKey) return { type: 'task_waiting_for_user', data: { serviceKey, detail: BROWSER_TAKEOVER_TASK_COPY[locale].reason } };
   const handback = resolveSensitiveStepReport(messages, locale);
+  // Once the user declined a file step, every use of the helper's account below holds only what its receipts prove.
+  const fileFacts = declinedFileFacts(messages, input.workingDirectory, locale);
+  const receiptGap = locale === 'zh' ? '' : ' ';
+  // Next to a more specific host verdict the receipts go to the details, otherwise into the sentence itself.
+  const receipts = (shown?: string) => [fileFacts?.done, fileFacts?.declined, fileFacts?.unexplained(shown)].filter(Boolean).join(receiptGap);
+  const parsed = fileFacts ? {
+    ...reported, text: fileFacts.proven(reported.text), otherWork: fileFacts.proven(reported.otherWork) || undefined,
+    outcome: reported.outcome && { ...reported.outcome, reason: fileFacts.proven(reported.outcome.reason) || undefined },
+  } : reported;
   const independentDetail = handback && cleanIndependentReport(parsed.otherWork ?? parsed.text, handback.isSensitive);
   const unfinishedDetail = handback && parsed.remainingWork && cleanIndependentReport(parsed.outcome?.reason, handback.isSensitive);
   const clickDetails = handback?.clickedLabels
@@ -318,16 +521,22 @@ export function resolveBackgroundRunTerminal(input: {
     return { type: 'task_error', data: { ...desktopField, error: describeMailSendBlocked(messages, locale), verdict: deliveryFailure } };
   }
   if (deliveryFailure === 'user_denied') {
+    // The host's line comes first, on its own. Only the first line of a note after it is shown.
+    const withFileReceipt = (note?: string, alreadyTold?: (tool: string) => boolean) => [
+      [fileFacts?.declined, fileFacts?.unexplained(note?.split('\n', 1)[0], alreadyTold), fileFacts?.read].filter(Boolean).join(receiptGap), note,
+    ].filter(Boolean).join('\n');
     // Even a failed command can create a file by redirection without producing an artifact.
     if (!sensitiveStepReport && allCommandsDeclinedBeforeExecution(messages)) {
       return {
         type: 'task_cancelled',
-        data: { detail: formatSessionTaskUserDenied(locale), conclusion: DECLINED_COMMAND_RECEIPT[locale] },
+        data: { detail: formatSessionTaskUserDenied(locale), conclusion: withFileReceipt(DECLINED_COMMAND_RECEIPT[locale], isBashToolName) },
       };
     }
     // Only forward the worker's wrap-up when its structured marker agrees the task did not finish;
     // unmarked or self-reported "done" prose must not contradict the cancelled card (#3711).
-    const declinedConclusion = !sensitiveStepReport && outcome && outcome.status !== 'done' && text ? text : undefined;
+    const declinedConclusion = withFileReceipt(
+      !sensitiveStepReport && outcome && outcome.status !== 'done' && text ? text : undefined,
+    );
     return {
       type: 'task_cancelled',
       data: { ...reportField, detail: formatSessionTaskUserDenied(locale), ...(declinedConclusion ? { conclusion: declinedConclusion } : {}) },
@@ -335,6 +544,14 @@ export function resolveBackgroundRunTerminal(input: {
   }
   const reportedNotDone = outcome && outcome.status !== 'done' ? outcome.status : undefined;
   if (!deliveryFailure && !reportedNotDone && sharedConclusion.status !== 'error') {
+    if (fileFacts) {
+      // Something was delivered, so the task still completes with it. The helper reported no open step although the
+      // user declined one, so the receipts replace its account.
+      return { type: 'task_completed', data: { ...reportField, ...desktopField,
+        conclusion: [handback?.receipt, fileFacts.done, [fileFacts.declined, fileFacts.unexplained()].filter(Boolean).join(receiptGap)]
+          .filter(Boolean).join('\n\n'),
+        ...(outcome ? { outcome: { status: outcome.status } } : {}) } };
+    }
     // 真机见过命令没跑、整段输出是编的还自称 done（写在正文里、写在标记里都有）。收尾前已退回重做过一次；
     // 按材料写报告这类任务本来就不用动手，所以内容照给、标明没核实。
     const account = text || markerNote || outcome?.reason;
@@ -377,25 +594,30 @@ export function resolveBackgroundRunTerminal(input: {
     return { type: 'task_error', data: { ...desktopField, error: verdictSentence, verdict } };
   }
   if (deliveryFailure === 'command_failed' || reportedNotDone) {
+    // An earlier step was delivered, so the task is not cancelled. The declined file still has to be named, and without
+    // a reason that agrees with the receipts, they are the reason.
+    const shownOutcome = fileFacts && outcome && !outcome.reason && !verdict && !sensitiveStepReport ? { ...outcome, reason: fileFacts.reason } : outcome;
     const command = describeFailedCommand(messages, input.workingDirectory, locale, reportedNotDone !== undefined);
-    const rawDetail = [command, outcome?.reason, sensitiveStepReport ? undefined : text || markerNote].filter(Boolean).join('\n\n');
+    const rawDetail = [command, verdict && receipts(), outcome?.reason, sensitiveStepReport ? undefined : text || markerNote].filter(Boolean).join('\n\n');
     // A delegated edit may paraphrase away the app name. Preserve the
     // localized tool receipt only if that failure is still the last action.
     const last = messages.findLast(message => message.toolResults?.length)?.toolResults?.at(-1);
     const openSheet = !last?.success && last?.metadata?.code === 'SPREADSHEET_OPEN_IN_APP'
       ? last.userMessage : undefined;
+    const reason = reportedNotDone && !sensitiveStepReport && !openSheet ? pickSafeOutcomeReason(outcome?.reason, locale) : undefined;
     const baseError = verdictSentence ?? (sensitiveStepReport
       ? CUA_HAND_BACK_REMAINING_WORK[locale]
-      : openSheet ?? formatSessionTaskOutcomeNotDone(locale, reportedNotDone ?? 'failed', reportedNotDone ? outcome?.reason : undefined));
+      : openSheet ?? formatSessionTaskOutcomeNotDone(locale, reportedNotDone ?? 'failed', reason));
     return {
       type: 'task_error',
       data: {
         // 宿主有更具体的白话判决时沿用它；助手自报 done 的 reason 绝不放进「没做完」句。
         ...reportField,
         ...desktopField,
-        error: withAutomationPromptTimeoutHint(baseError, locale, hasActiveAutomationPromptFailure(messages)),
+        error: [withAutomationPromptTimeoutHint(baseError, locale, hasActiveAutomationPromptFailure(messages)),
+          verdict ? '' : receipts(reason)].filter(Boolean).join(receiptGap),
         ...(rawDetail ? { rawDetail } : {}),
-        ...(outcome ? { outcome } : {}),
+        ...(shownOutcome ? { outcome: shownOutcome } : {}),
         ...(verdict ? { verdict } : {}),
       },
     };
@@ -404,16 +626,18 @@ export function resolveBackgroundRunTerminal(input: {
     ? formatSessionTaskDeliveryFailure(sharedConclusion.detail, locale)
       ?? formatSessionTaskOutcomeNotDone(locale, 'failed')
     : undefined;
+  const error = verdictSentence
+    ?? (deliveryFailure
+      ? (sensitiveStepReport ? CUA_HAND_BACK_REMAINING_WORK[locale] : text || formatSessionTaskOutcomeNotDone(locale, 'failed'))
+      : sharedFailureSentence ?? (sensitiveStepReport ? CUA_HAND_BACK_REMAINING_WORK[locale] : formatSessionTaskOutcomeNotDone(locale, 'failed')));
+  const verdictDetail = verdict && [receipts(), verdict === 'deliverable_incomplete' ? text : ''].filter(Boolean).join('\n\n');
   return {
     type: 'task_error',
     data: {
       ...reportField,
       ...desktopField,
-      error: verdictSentence
-        ?? (deliveryFailure
-          ? (sensitiveStepReport ? CUA_HAND_BACK_REMAINING_WORK[locale] : text || formatSessionTaskOutcomeNotDone(locale, 'failed'))
-          : sharedFailureSentence ?? (sensitiveStepReport ? CUA_HAND_BACK_REMAINING_WORK[locale] : formatSessionTaskOutcomeNotDone(locale, 'failed'))),
-      ...(verdict === 'deliverable_incomplete' && text ? { rawDetail: text } : {}),
+      error: [error, verdict ? '' : receipts()].filter(Boolean).join(receiptGap),
+      ...(verdictDetail ? { rawDetail: verdictDetail } : {}),
       ...(verdict ? { verdict } : {}),
     },
   };

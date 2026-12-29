@@ -167,13 +167,15 @@ export async function publishParkedEnvAssistNotice(input: {
   runId?: string;
   onEvent: (event: AgentEvent) => void;
 }): Promise<void> {
-  if (input.error instanceof EnvBlockedError && input.error.noticePublished) return;
+  if (!(input.error instanceof EnvBlockedError) || input.error.noticePublished) return;
+  const parked = peekEnvBlockedNote(input.runId);
+  if (parked?.toolCallId !== input.error.toolCallId) return;
   await publishEnvAssistToolNotice({
     toolName: input.toolName,
-    result: { success: false, metadata: { code: 'not_authorized' } },
+    result: { success: false, metadata: { code: input.error.permissionCode ?? 'not_authorized' } },
     sessionId: input.sessionId,
     runId: input.runId,
-    parkedToolCallId: peekEnvBlockedNote(input.runId)?.toolCallId,
+    parkedToolCallId: parked.toolCallId,
     onEvent: input.onEvent,
   });
 }
