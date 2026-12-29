@@ -380,6 +380,13 @@ export function humanizeInternalText(
   const fieldSpans = findPreservedSpans(input, preservedLiterals);
   input = input.replace(/(?<![\w-])initialRoutine(?![\w-]|\.\w)/g, (name, offset: number) =>
     (isInsidePreservedSpan(fieldSpans, offset, name.length) ? name : toolUserLabel(name, lang)));
+  // `suggest/create_role proposal`: a verb joined to an identifier. The noun after it tells it apart from a path.
+  const joinedSpans = findPreservedSpans(input, preservedLiterals);
+  input = input.replace(
+    /(?<![\w./\\:~-])([a-z]+\/)(create_role|propose_role|wake_proposals|new_role_suggestion)(?=[ \t]+(?:proposal|card|block|suggestion)s?\b)/g,
+    (match, verb: string, name: string, offset: number) =>
+      (isInsidePreservedSpan(joinedSpans, offset, match.length) ? match : verb + toolUserLabel(name, lang)),
+  );
   const verbSpans = findPreservedSpans(input, preservedLiterals);
   input = input.replace(VERB_TOOL_NOUN_RE, (_match, name: string, offset: number) =>
     (isInsidePreservedSpan(verbSpans, offset, name.length) ? name : toolUserLabel(name, lang)));

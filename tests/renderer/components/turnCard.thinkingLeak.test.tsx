@@ -121,6 +121,21 @@ describe('expanded thinking about suggesting a new role', () => {
     expect(html).toContain(language === 'zh' ? '初始例行工作' : 'initial routine');
   });
 
+  // A real run joined the identifier to a verb with a slash.
+  it.each(['zh', 'en'] as const)('%s: names an identifier slash-joined to a word and keeps paths and links', (language) => {
+    const html = renderThinking(language, [
+      "so I can't do it) + suggest/create_role proposal.",
+      'Or suggest/propose_role card.',
+      'The notes stay in docs/create_role and https://example.com/suggest/create_role proposal.',
+      'Keep ./suggest/create_role block and suggest/create_role.md as they are.',
+    ].join('\n'));
+    expect(html).toContain(language === 'zh' ? 'suggest/新建角色 proposal.' : 'suggest/new role proposal.');
+    expect(html).not.toContain('suggest/propose_role card');
+    for (const literal of [
+      'docs/create_role', 'https://example.com/suggest/create_role proposal', './suggest/create_role block', 'suggest/create_role.md',
+    ]) expect(html).toContain(literal);
+  });
+
   it.each([
     ['zh', BLOCK], ['en', BLOCK], ['zh', BLOCK.replace(/^```\w+\n|\n```$/g, '')],
     ['en', JSON.stringify([{ ...ROLE, reason: '每周一都有新的一批' }])],
