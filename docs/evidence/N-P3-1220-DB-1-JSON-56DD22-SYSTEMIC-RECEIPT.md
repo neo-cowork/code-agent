@@ -289,3 +289,195 @@ NOT_RUN gates:fast / private-inputs / mini
 - Pending downstream on delivered HEAD: full fast gate, `python3 -I ~/work/fleet-console/mini/bin/mq-focus.py tests/unit/agent/runtime tests/unit/services/commandCenter`, ①⑤⑥, queue prompt evaluation and receipt. No CI results claimed.
 - No renderer or interaction implementation changed. The existing draft replacement event is reused. No applicable Playwright suite identified. The eight recorded scenarios lack this settled-delegation race, so no request re-recording. The shared injection source is registered in src/shared/contract/contextView.ts:131.
 - Gate scope and status check are in src/host/agent/runtime/settledDelegateCloseGate.ts:8–36. The shared retraction is at messageProcessor.ts:202–209 and the one-retry guard at 614–621 before persistence at 631. Repeated claims can still be stored per ③. No phrase matching, new test-only exports or changes to wake, approval, receipt or settlement logic.
+
+## Rework r1 (2026-12-28)
+
+PR #5477, FB-4653, acaa249a7334bfd7 [①] measure. Fetched main `f2dd3462c8133dca4e64f4f4556557dccd21ee8f` is the parent of the test commit. Tested branch tip `e5876afbbacc8fae1da6fe50d098b65bb4e713bc` on Linux, Node v24.22.3. This round appends evidence only. Run IDs below identify local logs. Line references count from the first line inside each named block.
+
+### Unrun · G1 remains open (①⑤⑥)
+
+r1-inputs, from the repository root. Checked readability of the mini runner, focus tool, recipe and fixture under `~/work/fleet-console/mini`, the specified dogfood selector and provider file. Checked only presence of the three environment settings. The last line is the single answer-side probe using the command at line 283.
+
+```text
+MISSING neo-realrun.mjs
+MISSING mq-focus.py
+MISSING REALRUN-RECIPE.md
+MISSING 项目周报.md
+MISSING realrun-dev-model
+MISSING .env
+XIAOMI_MODEL false
+XIAOMI_API_URL false
+XIAOMI_API_KEY false
+MISSING
+```
+
+| Input from ① | Expected | Observed on e5876afbb | Second inference | End before storage | Source |
+|---|---|---|---|---|---|
+| A zh, line 9, a1/a2 | Approved deletion and receipt without a stale reply | NOT_RUN | Unknown | Unknown | r1-inputs 1, 3, 5–9 |
+| A en, line 9, b1/b2 | Same | NOT_RUN | Unknown | Unknown | r1-inputs 1, 3, 5–9 |
+| B zh, line 10, c1/c2 | Same plus three risks | NOT_RUN | Unknown | Unknown | r1-inputs 1, 3–9 |
+| B en, line 10, d1/d2 | Same plus three risks | NOT_RUN | Unknown | Unknown | r1-inputs 1, 3–9 |
+
+No Xiaomi model or runner was available to start the isolated instances. No retry condition was observed. No files were created, no cards were issued or answered, and there are no run IDs, transcripts, task IDs or db-N.json lines to cite. For both baseline and delivery the denominator is zero approved runs with matching result and receipt. The stale-claim rate in that interval is undefined for both builds. The original report supplies no raw baseline.
+
+UI naming defects: Unassessed across all four cases. Neither language has a B reply to check for the three risks. No live claim about ⑥ follows from the scripted tests.
+
+NOT_RUN gates:fast / private-inputs / mini
+
+r1-inputs lines 2 and 10. Pending on delivered HEAD are the private gate, the four mini runs with the evidence specified at lines 8–12, and `python3 -I ~/work/fleet-console/mini/bin/mq-focus.py tests/unit/agent/runtime tests/unit/services/commandCenter tests/unit/agent/runtime/preannouncedDelegateHandoff.test.ts tests/unit/agent/runtime/foregroundDenialHandoff.gate.test.ts tests/unit/services/commandCenter/approvedDeleteSingleSentenceReply.test.ts`. CI and queue prompt evaluation are pending separately. No UI change or new recorded scenario. No receipt edited.
+
+### Failed cases · ④ reverse mutation
+
+For ② and ④ the command at line 57 ran twice. At messageProcessor.ts:615 I replaced the reminder call with undefined after copying the file. Both routes stored the stale sentence as predicted with the check disconnected (r1-red.log lines 6–7, 11–13 and 23–25). The original main failure remains at lines 65–86. Initial npm ci hit HTTP 403 on registry.npmmirror.com. The repository bootstrap with npm ci --ignore-scripts --replace-registry-host=always --no-audit and npm run rebuild-native:system succeeded.
+
+r1-red.log
+
+```text
+
+ RUN  v5.1.2 /workspace/code-agent
+
+ ❯ tests/unit/agent/runtime/preannouncedDelegateHandoff.test.ts (20 tests | 2 failed | 18 skipped) 145ms
+   ❯ preannounced delegate_task foreground hand-off (single reply) (20)
+     × FB-4653 race route a refreshes a stale draft 107ms
+     × FB-4653 race route b refreshes a stale draft 36ms
+
+⎯⎯⎯⎯⎯⎯⎯ Failed Tests 2 ⎯⎯⎯⎯⎯⎯⎯
+
+ FAIL  tests/unit/agent/runtime/preannouncedDelegateHandoff.test.ts > preannounced delegate_task foreground hand-off (single reply) > FB-4653 race route a refreshes a stale draft
+AssertionError: expected [ …(2) ] to not include 'It is still running in the background…'
+ ❯ tests/unit/agent/runtime/preannouncedDelegateHandoff.test.ts:774:83
+    772|     });
+    773|     await runtime.run(request);
+    774|     expect(persisted.filter(m => m.role === 'assistant').map(m => m.co…
+       |                                                                                   ^
+    775|     expect(inferenceMock).toHaveBeenCalledTimes(3);
+    776|     expect(persisted.at(-1)).toMatchObject({ role: 'assistant', conten…
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/2]⎯
+
+ FAIL  tests/unit/agent/runtime/preannouncedDelegateHandoff.test.ts > preannounced delegate_task foreground hand-off (single reply) > FB-4653 race route b refreshes a stale draft
+AssertionError: expected [ 'Let me check.', …(1) ] to not include 'It is still running in the background…'
+ ❯ tests/unit/agent/runtime/preannouncedDelegateHandoff.test.ts:774:83
+    772|     });
+    773|     await runtime.run(request);
+    774|     expect(persisted.filter(m => m.role === 'assistant').map(m => m.co…
+       |                                                                                   ^
+    775|     expect(inferenceMock).toHaveBeenCalledTimes(3);
+    776|     expect(persisted.at(-1)).toMatchObject({ role: 'assistant', conten…
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[2/2]⎯
+
+
+ Test Files  1 failed (1)
+      Tests  2 failed | 18 skipped (20)
+   Start at  03:43:41
+   Duration  21.85s (transform 76%, import 23%, tests 1%)
+
+exit 1
+```
+
+### Passed cases · ②③④ and local checks
+
+Restored by copying the backup back. Both cmp and git diff --exit-code on messageProcessor.ts passed. Same scripted inputs and window as lines 39–43. From task_completed during inference two through runtime.run return, stale persistence fell from 2/2 with the mutation to the expected 0/2 restored (r1-green.log lines 5–6). The name, ended status and corrected reply assertions passed on both routes. The filter excluded 18 other tests per run.
+
+r1-green.log
+
+```text
+
+ RUN  v5.1.2 /workspace/code-agent
+
+
+ Test Files  1 passed (1)
+      Tests  2 passed | 18 skipped (20)
+   Start at  03:44:04
+   Duration  9.62s (import 50%, transform 48%, tests 2%)
+
+exit 0
+```
+
+`npx vitest run --maxWorkers=2 tests/unit/agent/runtime/preannouncedDelegateHandoff.test.ts tests/unit/agent/runtime/foregroundDenialHandoff.gate.test.ts tests/unit/services/commandCenter/approvedDeleteSingleSentenceReply.test.ts`
+
+③ includes the three outcomes at line 40, including acceptance of a repeated stale claim after one retry. Expected all tests green. Observed 116 passed, 0 failed, 0 skipped (r1-suite.log lines 5–6).
+
+r1-suite.log
+
+```text
+
+ RUN  v5.1.2 /workspace/code-agent
+
+
+ Test Files  3 passed (3)
+      Tests  116 passed (116)
+   Start at  03:44:14
+   Duration  14.80s (import 54%, transform 36%, tests 9%)
+
+     Import  2962 modules were evaluated 7913 times · 12.96s total, 54% of tracked time
+             ~1.94s faster with isolate: false — shared modules are evaluated once per worker instead of once per file
+             learn more: https://vitest.dev/guide/improving-performance#test-isolation
+
+exit 0
+```
+
+Expected exit 0 for each command below. Observed exit 0 in the final line of each log. The receipt command only resolved the path.
+
+`npm run typecheck`
+
+r1-type.log
+
+```text
+
+> code-agent@0.35.0 typecheck
+> node node_modules/typescript7/bin/tsc --noEmit
+
+exit 0
+```
+
+`npx eslint src/host/agent/runtime/messageProcessor.ts src/host/agent/runtime/settledDelegateCloseGate.ts src/shared/contract/contextView.ts tests/unit/agent/runtime/preannouncedDelegateHandoff.test.ts`
+
+r1-lint.log
+
+```text
+exit 0
+```
+
+`node scripts/host-chinese-error-ratchet.mjs`
+
+r1-zh.log
+
+```text
+[host-chinese-error-ratchet] 扫描 602 个 host 源文件
+[host-chinese-error-ratchet] 中文 error 字面量 current=138 baseline=146
+[host-chinese-error-ratchet] 同步通道桥出站 send 调用 5 个，内联中文 current=0 baseline=0
+[host-chinese-error-ratchet] ✓ 低于基线 8 个；由队列基线单统一处理，单卡未删中文 error 文案时不要改动基线
+exit 0
+```
+
+`node scripts/attention-budget-ratchet.mjs`
+
+r1-attention.log
+
+```text
+[attention-budget-ratchet] 扫描 22 个命中文件、114 个 injectSystemMessage/injectAdvisoryTailMessage 调用
+[attention-budget-ratchet] 本地无守卫静态注入总量 current=86 baseline=86
+[attention-budget-ratchet] 实时语音条件路径 current=103 baseline=103 tolerance=±10%
+[attention-budget-ratchet] ✓ 注入点计数、无守卫静态总量与语音固定开销均未超基线
+exit 0
+```
+
+`npm run -s check:snapshot-replay-sync`
+
+r1-sync.log
+
+```text
+[snapshot-replay-sync-gate] ✓ 快照基线与模型可见行为面同步（base=f2dd3462c8，敏感变更 0 个，快照变更 0 个（渲染 0，持久 0），用例 8 条，三层旁路 write-file 齐全）
+exit 0
+```
+
+`npx tsx scripts/check-prompt-gate-evidence.ts --receipt-path`
+
+r1-receipt.log
+
+```text
+docs/eval/prompt-receipts/85e5648e8ad8f0449e06f19ad3756eb00c366e37cd54d89530427b1acf3c33f2.json
+exit 0
+```
