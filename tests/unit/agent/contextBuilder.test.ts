@@ -157,6 +157,34 @@ describe('buildComputerUseBlock — 验证信号独立性', () => {
       delete process.env.CODE_AGENT_ENABLE_CUA;
     }
   });
+
+  it('foreground runtime mode widens native teaching to Mac-app how-to requests with menu and not-open rules', async () => {
+    vi.stubEnv('CODE_AGENT_ENABLE_CUA', '1');
+    vi.stubEnv('CODE_AGENT_CUA_STATE_V2', undefined);
+    vi.stubEnv('CODE_AGENT_WEB_MODE', 'true');
+    try {
+      const { buildRuntimeModeBlock, buildComputerUseBlock } = await import(
+        '../../../src/host/agent/messageHandling/contextBuilder'
+      );
+      const fg = buildRuntimeModeBlock(process.cwd(), true);
+      expect(fg).toContain('in an app on this Mac');
+      expect(fg).toContain('do not answer from memory');
+      expect(fg).toContain('bring that app to the front');
+      expect(fg).toContain('delegate_task');
+      expect(fg).toContain('General questions (cooking, languages, concepts)');
+      expect(fg).toContain('questions about Neo itself');
+      expect(fg).toContain('web pages');
+      expect(fg).toContain('app is not open');
+      for (const block of [fg, buildComputerUseBlock()]) {
+        expect(block).toContain('if list_windows shows no window of that app, stop and report');
+        expect(block).toContain('If the control sits in a menu');
+        expect(block).toContain('menu title first');
+        expect(block).toContain('If the mark was not shown, describe the control in words');
+      }
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
 });
 
 // ============================================================================

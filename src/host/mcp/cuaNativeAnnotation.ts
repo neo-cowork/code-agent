@@ -1,4 +1,8 @@
-import { CUA_OBSERVATION_TTL_MS } from '../../shared/constants/cuaSensitiveStep';
+import {
+  CUA_OBSERVATION_TTL_MS,
+  SCREEN_ANNOTATION_FRONT_POLL_MS,
+  SCREEN_ANNOTATION_FRONT_WAIT_MS,
+} from '../../shared/constants/cuaSensitiveStep';
 import { MCP_TIMEOUTS } from '../../shared/constants/timeouts';
 import type { ToolResult } from '../../shared/contract';
 import { parseCuaAppRecords } from '../permissions/cuaAppTarget';
@@ -11,19 +15,28 @@ const MAX_SESSIONS = 32;
 const MAX_LOOKS_PER_SESSION = 4;
 const MAX_NAMES_PER_SESSION = 256;
 const MAX_ELEMENTS_PER_LOOK = 4096;
+const MAX_PARENT_CHAIN_DEPTH = 64;
 
 type RecordValue = Record<string, unknown>;
 type Rect = Extract<AnnotationTarget, { ok: true }>['frame'];
+export type NativeAnnotationTarget =
+  | { ok: true; frame: Rect; menu?: true }
+  | { ok: false; reason: 'missing' | 'stale' | 'wrong_window' | 'no_frame' | 'covered' | 'not_front' };
 type Target = { pid?: number; windowId?: number };
 type Owner = Pick<CuaDriverCallContext, 'sessionId' | 'runId' | 'agentId'>;
 type Identity = { source: 'apps' | 'windows'; name: string };
+type LookElement = {
+  role?: string;
+  parentIndex?: number;
+  frame?: Rect;
+};
 type Look = {
   generation: string;
   snapshotId: string;
   expiresAt: number;
   bounds?: Rect;
   identity?: Identity;
-  frames: Map<number, Rect | undefined>;
+  elements: Map<number, LookElement | undefined>;
 };
 type Session = {
   looks: Map<string, { target: Target; look?: Look }>;
@@ -135,18 +148,30 @@ export async function trackCuaNativeAnnotation<T extends ToolResult | null>(
     const raw = record(result?.metadata?.mcpStructuredContent);
     if (result?.success && !context?.abortSignal?.aborted && generation === getGeneration()
       && typeof raw?.snapshot_id === 'string' && raw.snapshot_id.trim()) {
-      const frames = new Map<number, Rect | undefined>();
+      const elements = new Map<number, LookElement | undefined>();
       if (Array.isArray(raw.elements)) {
         for (const element of raw.elements.slice(0, MAX_ELEMENTS_PER_LOOK)) {
           const ax = record(element);
           if (typeof ax?.element_index === 'number' && Number.isSafeInteger(ax.element_index)) {
-            frames.set(ax.element_index, frames.has(ax.element_index) ? undefined : rect(ax.frame, true));
+            if (elements.has(ax.element_index)) {
+              elements.set(ax.element_index, undefined);
+            } else {
+              const role = typeof ax.role === 'string' && ax.role.trim() ? ax.role.trim() : undefined;
+              const parentIndex = typeof ax.parent_index === 'number' && Number.isSafeInteger(ax.parent_index)
+                ? ax.parent_index
+                : undefined;
+              elements.set(ax.element_index, {
+                role,
+                parentIndex,
+                frame: rect(ax.frame, true),
+              });
+            }
           }
         }
       }
       entry.look = {
         generation, snapshotId: raw.snapshot_id, expiresAt: Date.now() + CUA_OBSERVATION_TTL_MS,
-        bounds: rect(raw.window_bounds), identity, frames,
+        bounds: rect(raw.window_bounds), identity, elements,
       };
     }
     return result;
@@ -176,14 +201,55 @@ function contains(bounds: Rect, x: number, y: number): boolean {
   return x >= bounds.x && x < bounds.x + bounds.width && y >= bounds.y && y < bounds.y + bounds.height;
 }
 
+function resolveMenuBarItem(
+  elements: Map<number, LookElement | undefined>,
+  elementIndex: number,
+): { kind: 'none' } | { kind: 'loop' } | { kind: 'menu'; frame?: Rect } {
+  let currentIndex: number | undefined = elementIndex;
+  const visited = new Set<number>();
+  let outermost: LookElement | undefined;
+  for (let step = 0; step < MAX_PARENT_CHAIN_DEPTH && currentIndex !== undefined; step += 1) {
+    if (visited.has(currentIndex)) return { kind: 'loop' };
+    visited.add(currentIndex);
+    const el = elements.get(currentIndex);
+    if (!el) break;
+    if (el.role === 'AXMenuBarItem') outermost = el;
+    currentIndex = el.parentIndex;
+  }
+  if (currentIndex !== undefined && visited.has(currentIndex)) return { kind: 'loop' };
+  if (!outermost) return { kind: 'none' };
+  return { kind: 'menu', frame: outermost.frame };
+}
+
+function isAppActive(apps: RecordValue[], pid: number): boolean {
+  return apps.some((app) => app.pid === pid && app.active === true);
+}
+
+function waitWithAbort(ms: number, signal?: AbortSignal): Promise<boolean> {
+  if (signal?.aborted) return Promise.resolve(false);
+  return new Promise((resolve) => {
+    const onAbort = () => {
+      clearTimeout(timer);
+      resolve(false);
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve(true);
+    }, ms);
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
 export async function readNativeAnnotationTarget(
   context: CuaDriverCallContext, pid: number, windowId: number, elementIndex: number,
-): Promise<AnnotationTarget | { ok: false; reason: 'covered' }> {
+): Promise<NativeAnnotationTarget> {
   const session = sessions.get(context.sessionId);
   const key = lookKey(context, { pid, windowId });
   const look = session?.looks.get(key)?.look;
   const stale = { ok: false, reason: 'stale' } as const;
   if (!look?.bounds || !look.identity || !session) return stale;
+  const lookBounds = look.bounds;
+  const lookIdentity = look.identity;
   const { getMCPClient } = await import('./mcpClient');
   const client = getMCPClient();
   const isCurrent = () => !context.abortSignal?.aborted && sessions.get(context.sessionId) === session
@@ -203,30 +269,87 @@ export async function readNativeAnnotationTarget(
     return parseCuaAppRecords({ output: result.output ?? null, structured: result.metadata?.mcpStructuredContent },
       tool === 'list_windows' ? 'windows' : 'apps');
   };
-
-  try {
+  const verifyWindowAndIdentity = async (): Promise<
+    | { ok: true; windows: RecordValue[]; window: RecordValue; bounds: Rect; apps?: RecordValue[] }
+    | { ok: false; reason: 'stale' | 'wrong_window' }
+  > => {
     const windows = await list('list_windows', { on_screen_only: false });
     if (!isCurrent() || !windows) return stale;
     const window = windows.find((item) => item.pid === pid && item.window_id === windowId);
     if (!window || !visible(window)) return wrongWindow();
     const bounds = rect(window.bounds);
-    const before = look.bounds;
-    if (before.x !== bounds?.x || before.y !== bounds.y || before.width !== bounds.width || before.height !== bounds.height) {
+    if (!bounds) {
       if (isCurrent()) session.looks.delete(key);
       return stale;
     }
-    const name = look.identity.source === 'windows' ? window.app_name
-      : (await list('list_apps', {}))?.find((app) => app.pid === pid)?.name;
+    if (lookBounds.x !== bounds.x || lookBounds.y !== bounds.y
+      || lookBounds.width !== bounds.width || lookBounds.height !== bounds.height) {
+      if (isCurrent()) session.looks.delete(key);
+      return stale;
+    }
+    let apps: RecordValue[] | undefined;
+    let name: unknown;
+    if (lookIdentity.source === 'windows') {
+      name = window.app_name;
+    } else {
+      const fetched = await list('list_apps', {});
+      if (!isCurrent()) return stale;
+      apps = fetched ?? undefined;
+      name = fetched?.find((app) => app.pid === pid)?.name;
+    }
     if (!isCurrent()) return stale;
-    if (typeof name !== 'string' || name.trim() !== look.identity.name) return wrongWindow();
-    if (!look.frames.has(elementIndex)) return { ok: false, reason: 'missing' };
-    const frame = look.frames.get(elementIndex);
+    if (typeof name !== 'string' || name.trim() !== lookIdentity.name) return wrongWindow();
+    return { ok: true, windows, window, bounds, apps };
+  };
+
+  try {
+    const checked = await verifyWindowAndIdentity();
+    if (!checked.ok) return checked;
+    if (!look.elements.has(elementIndex)) return { ok: false, reason: 'missing' };
+    const targetElement = look.elements.get(elementIndex);
+    if (!targetElement) return { ok: false, reason: 'no_frame' };
+
+    const menuResolved = resolveMenuBarItem(look.elements, elementIndex);
+    if (menuResolved.kind === 'loop') return { ok: false, reason: 'no_frame' };
+    if (menuResolved.kind === 'menu') {
+      if (!menuResolved.frame) return { ok: false, reason: 'no_frame' };
+      const initialApps = checked.apps ?? await list('list_apps', {});
+      if (!isCurrent() || !initialApps) return stale;
+      let active = isAppActive(initialApps, pid);
+      let waited = false;
+      const deadline = Date.now() + SCREEN_ANNOTATION_FRONT_WAIT_MS;
+      while (!active) {
+        if (!isCurrent()) return stale;
+        const remaining = deadline - Date.now();
+        if (remaining <= 0) break;
+        waited = true;
+        const slept = await waitWithAbort(
+          Math.min(SCREEN_ANNOTATION_FRONT_POLL_MS, remaining),
+          context.abortSignal,
+        );
+        if (!slept || !isCurrent()) return stale;
+        const polledApps = await list('list_apps', {});
+        if (!isCurrent() || !polledApps) return stale;
+        active = isAppActive(polledApps, pid);
+      }
+      if (!isCurrent()) return stale;
+      if (!active) return { ok: false, reason: 'not_front' };
+      if (waited) {
+        const rechecked = await verifyWindowAndIdentity();
+        if (!rechecked.ok) return rechecked;
+      }
+      if (!isCurrent()) return stale;
+      session.looks.delete(key);
+      return { ok: true, frame: menuResolved.frame, menu: true };
+    }
+
+    const frame = targetElement.frame;
     if (!frame) return { ok: false, reason: 'no_frame' };
     const centerX = frame.x + frame.width / 2;
     const centerY = frame.y + frame.height / 2;
-    if (!contains(bounds, centerX, centerY)) return { ok: false, reason: 'no_frame' };
-    const z = window.z_index;
-    if (finite(z) && windows.some((other) => {
+    if (!contains(checked.bounds, centerX, centerY)) return { ok: false, reason: 'no_frame' };
+    const z = checked.window.z_index;
+    if (finite(z) && checked.windows.some((other) => {
       if (other.window_id === windowId && other.pid === pid) return false;
       const otherBounds = rect(other.bounds);
       return visible(other) && finite(other.z_index) && other.z_index > z

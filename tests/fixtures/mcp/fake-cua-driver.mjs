@@ -140,9 +140,16 @@ server.setRequestHandler('tools/call', async (request) => {
 
   if (toolName === 'list_apps') {
     recordCall(toolName, args);
+    const dyn = readDynamicState();
+    const app = {
+      pid: 42,
+      name: dyn?.appName ?? 'Notes',
+      running: true,
+      ...(typeof dyn?.active === 'boolean' ? { active: dyn.active } : {}),
+    };
     return {
       content: [{ type: 'text', text: 'Found one running app.' }],
-      structuredContent: { apps: [{ pid: 42, name: readDynamicState()?.appName ?? 'Notes', running: true }] },
+      structuredContent: { apps: [app] },
     };
   }
 
