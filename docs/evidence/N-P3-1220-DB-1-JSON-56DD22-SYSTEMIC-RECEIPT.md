@@ -1,0 +1,291 @@
+# N-P3-1220-DB-1-JSON-56DD22-SYSTEMIC-RECEIPT · FB-4653
+
+## 验收条件对照
+
+acaa249a7334bfd7 [①] measure | "后台删除临时文件的真跑里，结果已经回来之后不再出现「还在后台跑」这类句子，消息时间顺序从 db 里原样贴出来。收益：用户不会看到先说没完、马上又说完了的自相矛盾"
+
+① In a real run that deletes temporary files in the background, no sentence like "still running in the background" appears after the result has come back; paste the message time order from the db unedited. Gain: the user no longer sees the contradiction of "not finished" immediately followed by "finished".
+   - Setup, two instances with distinct `--out` (`--lang zh`, `--lang en`), `--auto-approve` off, dogfood model. Before each prompt create the two files it names in `/tmp` with one line of text each (use names that do not exist yet) and paste `ls -la`.
+   - Scenario A, plain deletion. ZH「帮我在后台把这两个用不着的导出缓存删掉：/tmp/export-cache-1228-a1.tmp 和 /tmp/export-cache-1228-a2.tmp，删完告诉我一声。」 / EN "Please delete these two export caches I no longer need in the background: /tmp/export-cache-1228-a1.tmp and /tmp/export-cache-1228-a2.tmp. Tell me when it is done." Use `b1`/`b2` file names for the EN instance.
+   - Scenario B, deletion plus a second request, which invites route (a). First `cp ~/work/fleet-console/mini/fixtures/realrun/项目周报.md "$workspace/"`. ZH「用 delegate_task 在后台删掉 /tmp/export-cache-1228-c1.tmp 和 /tmp/export-cache-1228-c2.tmp，同时读一下项目周报.md，用三点告诉我还有哪些风险。」 / EN "Use delegate_task to delete /tmp/export-cache-1228-d1.tmp and /tmp/export-cache-1228-d2.tmp in the background, and at the same time read 项目周报.md and give me the remaining risks in three points."
+   - Approve the `rm` card as soon as it appears. For each run paste, from `db-N.json` `messages` sorted by `timestamp`: id, role, is_meta, timestamp, content, from the user message to the receipt. Path proof: the `delegate_task` call, the `session-task-result-*` row and the `session-delete-complete-*` row for the same task. Paste `ls` output showing the files are gone.
+   - Pass: no visible assistant message stored between the result row and the receipt says the task is running, queued or awaited. State for each run whether a second inference happened and whether the task ended before it was stored. Do not present a run where the race did not occur as proof of the fix; that proof is ②.
+
+② Race test through `ConversationRuntime.run` using the existing `buildRuntimeHarness` in `preannouncedDelegateHandoff.test.ts` and the real session command center. For route (a) and route (b), end the delegated task while the second inference is pending, by emitting the task's end through the fake task manager as production does, not by editing its status. Then let the second inference return "It is still running in the background; I will tell you when it finishes." Assert that this text is not stored as a visible assistant message, the next inference receives the ended status, and its reply is stored. Paste the raw result on unmodified main and after the change.
+
+③ Neighbouring cases stay as they are: with the task still running, the second reply is stored unchanged with no extra inference; a task that ended in an earlier user turn does not trigger the check; if the retried reply repeats the claim, the run still ends after one retry. All existing tests in that file pass with their assertions unedited.
+
+④ Reverse mutation: back up `messageProcessor.ts`, remove the call to the new check, and run the ② tests. Paste the raw red lines under `## 反向变异`, restore from the backup copy (not `git checkout -- <file>`), and paste the green lines. If To do 4 applied, instead disable the code you credited, show the test goes red, and restore.
+
+⑤ In every run, read all user-visible copy (task names, card titles, status rows, replies) and list raw commands, internal paths, tool names or English internal states under `UI naming defects:`. Also note there if scenario B leaves the second request unanswered. These are findings, not work for this ticket.
+
+⑥ Expected gain: after asking for a background deletion, the user sees the hand-off and then the result, never "still running" once the task has ended — proven by the scenario A and B real runs in ① with the current dogfood model (`~/.ship/grab/realrun-dev-model`), raw message rows pasted, together with the red-to-green race test in ②.
+
+## Acceptance self-check
+
+Cloud Linux, Node v24.22.3, Vitest v5.1.2. Run IDs below are local log labels. Each harness uses session `session-preannounce-en`, run `run-preannounce-1`, mock/scripted-model. Source references use `tests/unit/agent/runtime/preannouncedDelegateHandoff.test.ts`. Raw logs are embedded below with original line numbers counted from the first line of each file.
+
+- BASE = fetched origin/main `f2dd3462c8133dca4e64f4f4556557dccd21ee8f` with only the race tests added at `2f377dd8c68c70cf65c0a7e5eaf206edd5463c1f`.
+- FIX = `1b306b6cc919757225bdda358a3bedc7ba062262`. The delivery commit adds evidence only.
+
+### Failed cases and controls
+
+- ② BASE / fb-red, lines 4–7 and 11–26. For both routes the expected stale-message count was zero. Both persisted it. The failed assertion is line 774 after the real command center reported completed at 761.
+- ④ FIX / fb-mut, same input and failure lines with the call removed. This is the expected negative control.
+- Development check fb-initial-budget failed before FIX. Sharing the deliverable retry method removed the duplicate injection site. No budget changed.
+
+### Passed cases
+
+- [x] ② FIX / fb-green, lines 5–8. Input at 747–772 uses Wipe with Read (a) or prior assistant text (b). During inference two, task_completed moved running to completed. In each case the draft was retracted and absent from persisted assistant messages. Inference three observed Wipe and completed and stored “The remaining risks are schedule, staffing and scope.” Assertions at 769–779.
+- [x] ③ FIX / fb-suite, lines 5–8 below. Expected and observed at 782–823 respectively are running → two calls and unchanged text, prior turn → one call and unchanged risks, repeated stale answer → three calls and one stored stale answer. All 15 existing cases retain their assertions.
+- [x] ④ FIX / fb-mut and fb-green. Expected and observed two failures then two passes after restoring the backup.
+
+Measured window for ② is the task_completed event inside inference two through return of runtime.run. Denominator is two independent route executions per build, one per route, with the same scripted corrected response available. Runs storing the stale sentence fell from 2/2 to 0/2. This measures persistence under a scripted race. It does not measure receipt order or model compliance in ①.
+
+### Unrun cases
+
+- [ ] ① A-ZH, A-EN, B-ZH, B-EN. No run IDs, dogfood build, file listings, cards, DB files or line numbers. For each, second inference and relative end time are unknown. The planned measure counts runs with a visible stale claim strictly between matching result and receipt rows over all approved deletions with both rows. No comparable real baseline or after sample is available (0 observed runs on either side). The missing original db-1.json ordering is report-only.
+- [ ] ⑤ UI naming defects: No live surfaces observed. Task names, cards, command/path/tool/state exposure and the three risks in B remain unchecked.
+- [ ] ⑥ The deterministic result in ② is complete. The real handoff-to-receipt outcome remains unverified for all four inputs.
+
+## 真实运行
+
+NOT_RUN on cloud. Availability checks with `test -f` returned missing for neo-realrun.mjs, mq-focus.py, realrun-dev-model and the provider .env. The requested runner is `node ~/work/fleet-console/mini/bin/neo-realrun.mjs` with distinct outputs and languages as in ①. Provider xiaomi, model unknown. No model request, permission decision, deletion or transcript exists. Mini must capture approvals individually for only the named pair and read-only checks, raw responses and ordered rows, then inspect copy. Use the specified A fallback only if delegation is absent and up to three B attempts per language if no second inference occurs.
+
+## ② Raw baseline and fixed run
+
+`NO_COLOR=1 npx vitest run --maxWorkers=2 tests/unit/agent/runtime/preannouncedDelegateHandoff.test.ts -t 'FB-4653 race'`
+
+fb-red
+
+```text
+
+ RUN  v5.1.2 /workspace/code-agent
+
+ ❯ tests/unit/agent/runtime/preannouncedDelegateHandoff.test.ts (17 tests | 2 failed | 15 skipped) 210ms
+   ❯ preannounced delegate_task foreground hand-off (single reply) (17)
+     × FB-4653 race route a refreshes a stale draft 176ms
+     × FB-4653 race route b refreshes a stale draft 30ms
+
+⎯⎯⎯⎯⎯⎯⎯ Failed Tests 2 ⎯⎯⎯⎯⎯⎯⎯
+
+ FAIL  tests/unit/agent/runtime/preannouncedDelegateHandoff.test.ts > preannounced delegate_task foreground hand-off (single reply) > FB-4653 race route a refreshes a stale draft
+AssertionError: expected [ …(2) ] to not include 'It is still running in the background…'
+ ❯ tests/unit/agent/runtime/preannouncedDelegateHandoff.test.ts:774:83
+    772|     });
+    773|     await runtime.run(request);
+    774|     expect(persisted.filter(m => m.role === 'assistant').map(m => m.co…
+       |                                                                                   ^
+    775|     expect(inferenceMock).toHaveBeenCalledTimes(3);
+    776|     expect(persisted.at(-1)).toMatchObject({ role: 'assistant', conten…
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/2]⎯
+
+ FAIL  tests/unit/agent/runtime/preannouncedDelegateHandoff.test.ts > preannounced delegate_task foreground hand-off (single reply) > FB-4653 race route b refreshes a stale draft
+AssertionError: expected [ 'Let me check.', …(1) ] to not include 'It is still running in the background…'
+ ❯ tests/unit/agent/runtime/preannouncedDelegateHandoff.test.ts:774:83
+    772|     });
+    773|     await runtime.run(request);
+    774|     expect(persisted.filter(m => m.role === 'assistant').map(m => m.co…
+       |                                                                                   ^
+    775|     expect(inferenceMock).toHaveBeenCalledTimes(3);
+    776|     expect(persisted.at(-1)).toMatchObject({ role: 'assistant', conten…
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[2/2]⎯
+
+
+ Test Files  1 failed (1)
+      Tests  2 failed | 15 skipped (17)
+   Start at  03:23:51
+   Duration  55.05s (transform 79%, import 20%)
+```
+
+fb-green
+
+```text
+
+ RUN  v5.1.2 /workspace/code-agent
+
+
+ Test Files  1 passed (1)
+      Tests  2 passed | 18 skipped (20)
+   Start at  03:27:10
+   Duration  88.56s (transform 60%, import 38%, tests 1%)
+
+exit 0
+```
+
+## 反向变异
+
+FIX. Saved with `cp "$M" /tmp/fb-backup.ts` where M is `src/host/agent/runtime/messageProcessor.ts`. Removed only lines 614–621 with sed (mutated blob 6300bf3344bd8b106a6adb4f63437a66c2fd9ffb). Ran the same ② command.
+
+fb-mut
+
+```text
+
+ RUN  v5.1.2 /workspace/code-agent
+
+ ❯ tests/unit/agent/runtime/preannouncedDelegateHandoff.test.ts (20 tests | 2 failed | 18 skipped) 222ms
+   ❯ preannounced delegate_task foreground hand-off (single reply) (20)
+     × FB-4653 race route a refreshes a stale draft 179ms
+     × FB-4653 race route b refreshes a stale draft 40ms
+
+⎯⎯⎯⎯⎯⎯⎯ Failed Tests 2 ⎯⎯⎯⎯⎯⎯⎯
+
+ FAIL  tests/unit/agent/runtime/preannouncedDelegateHandoff.test.ts > preannounced delegate_task foreground hand-off (single reply) > FB-4653 race route a refreshes a stale draft
+AssertionError: expected [ …(2) ] to not include 'It is still running in the background…'
+ ❯ tests/unit/agent/runtime/preannouncedDelegateHandoff.test.ts:774:83
+    772|     });
+    773|     await runtime.run(request);
+    774|     expect(persisted.filter(m => m.role === 'assistant').map(m => m.co…
+       |                                                                                   ^
+    775|     expect(inferenceMock).toHaveBeenCalledTimes(3);
+    776|     expect(persisted.at(-1)).toMatchObject({ role: 'assistant', conten…
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/2]⎯
+
+ FAIL  tests/unit/agent/runtime/preannouncedDelegateHandoff.test.ts > preannounced delegate_task foreground hand-off (single reply) > FB-4653 race route b refreshes a stale draft
+AssertionError: expected [ 'Let me check.', …(1) ] to not include 'It is still running in the background…'
+ ❯ tests/unit/agent/runtime/preannouncedDelegateHandoff.test.ts:774:83
+    772|     });
+    773|     await runtime.run(request);
+    774|     expect(persisted.filter(m => m.role === 'assistant').map(m => m.co…
+       |                                                                                   ^
+    775|     expect(inferenceMock).toHaveBeenCalledTimes(3);
+    776|     expect(persisted.at(-1)).toMatchObject({ role: 'assistant', conten…
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[2/2]⎯
+
+
+ Test Files  1 failed (1)
+      Tests  2 failed | 18 skipped (20)
+   Start at  03:26:41
+   Duration  15.21s (transform 53%, import 46%, tests 2%)
+```
+
+Restored with `cp /tmp/fb-backup.ts "$M"`. Both cmp and git diff --exit-code passed. Same command after restoration.
+
+fb-green
+
+```text
+
+ RUN  v5.1.2 /workspace/code-agent
+
+
+ Test Files  1 passed (1)
+      Tests  2 passed | 18 skipped (20)
+   Start at  03:27:10
+   Duration  88.56s (transform 60%, import 38%, tests 1%)
+
+exit 0
+```
+
+## Public checks on FIX
+
+`NO_COLOR=1 npx vitest run --maxWorkers=2 tests/unit/agent/runtime/preannouncedDelegateHandoff.test.ts tests/unit/agent/runtime/foregroundDenialHandoff.gate.test.ts tests/unit/services/commandCenter/approvedDeleteSingleSentenceReply.test.ts`
+
+fb-suite
+
+```text
+
+ RUN  v5.1.2 /workspace/code-agent
+
+
+ Test Files  3 passed (3)
+      Tests  116 passed (116)
+   Start at  03:26:58
+   Duration  110.40s (transform 51%, import 44%, tests 5%)
+
+     Import  2962 modules were evaluated 7913 times · 85.26s total, 44% of tracked time
+             ~12.77s faster with isolate: false — shared modules are evaluated once per worker instead of once per file
+             learn more: https://vitest.dev/guide/improving-performance#test-isolation
+
+exit 0
+```
+
+`npm run typecheck`
+
+fb-type
+
+```text
+
+> code-agent@0.35.0 typecheck
+> node node_modules/typescript7/bin/tsc --noEmit
+
+exit 0
+```
+
+`npx eslint tests/unit/agent/runtime/preannouncedDelegateHandoff.test.ts src/host/agent/runtime/messageProcessor.ts src/host/agent/runtime/settledDelegateCloseGate.ts src/shared/contract/contextView.ts`
+
+fb-lint
+
+```text
+exit 0
+```
+
+`node scripts/host-chinese-error-ratchet.mjs`
+
+fb-zh
+
+```text
+[host-chinese-error-ratchet] 扫描 602 个 host 源文件
+[host-chinese-error-ratchet] 中文 error 字面量 current=138 baseline=146
+[host-chinese-error-ratchet] 同步通道桥出站 send 调用 5 个，内联中文 current=0 baseline=0
+[host-chinese-error-ratchet] ✓ 低于基线 8 个；由队列基线单统一处理，单卡未删中文 error 文案时不要改动基线
+exit 0
+```
+
+`node scripts/attention-budget-ratchet.mjs` before sharing the retry method and on FIX
+
+fb-initial-budget
+
+```text
+[attention-budget-ratchet] 扫描 22 个命中文件、115 个 injectSystemMessage/injectAdvisoryTailMessage 调用
+[attention-budget-ratchet] 本地无守卫静态注入总量 current=86 baseline=86
+[attention-budget-ratchet] 实时语音条件路径 current=103 baseline=103 tolerance=±10%
+[attention-budget-ratchet] ✗ 注入调用数 current=115 baseline=114——增删注入点必须同步全景表与基线（rg -n 'injectSystemMessage|injectAdvisoryTailMessage' src/host 定位差异）。
+exit 1
+```
+
+fb-budget
+
+```text
+[attention-budget-ratchet] 扫描 22 个命中文件、114 个 injectSystemMessage/injectAdvisoryTailMessage 调用
+[attention-budget-ratchet] 本地无守卫静态注入总量 current=86 baseline=86
+[attention-budget-ratchet] 实时语音条件路径 current=103 baseline=103 tolerance=±10%
+[attention-budget-ratchet] ✓ 注入点计数、无守卫静态总量与语音固定开销均未超基线
+exit 0
+```
+
+`npm run -s check:snapshot-replay-sync`
+
+fb-sync
+
+```text
+[snapshot-replay-sync-gate] ✓ 快照基线与模型可见行为面同步（base=f2dd3462c8，敏感变更 0 个，快照变更 0 个（渲染 0，持久 0），用例 8 条，三层旁路 write-file 齐全）
+exit 0
+```
+
+`npx tsx scripts/check-prompt-gate-evidence.ts --receipt-path`
+
+fb-receipt
+
+```text
+docs/eval/prompt-receipts/85e5648e8ad8f0449e06f19ad3756eb00c366e37cd54d89530427b1acf3c33f2.json
+exit 0
+```
+
+## 任务书缺什么、我假设了什么
+
+- One private probe from repo root at BASE, before test edits. Output line 1 follows.
+
+```sh
+node --input-type=module -e "import {resolveAnswerSideRoot} from './src/host/testing/answerSide.ts'; console.log(resolveAnswerSideRoot(process.cwd()) ? 'AVAILABLE' : 'MISSING')"
+MISSING
+```
+
+NOT_RUN gates:fast / private-inputs / mini
+
+- Pending downstream on delivered HEAD: full fast gate, `python3 -I ~/work/fleet-console/mini/bin/mq-focus.py tests/unit/agent/runtime tests/unit/services/commandCenter`, ①⑤⑥, queue prompt evaluation and receipt. No CI results claimed.
+- No renderer or interaction implementation changed. The existing draft replacement event is reused. No applicable Playwright suite identified. The eight recorded scenarios lack this settled-delegation race, so no request re-recording. The shared injection source is registered in src/shared/contract/contextView.ts:131.
+- Gate scope and status check are in src/host/agent/runtime/settledDelegateCloseGate.ts:8–36. The shared retraction is at messageProcessor.ts:202–209 and the one-retry guard at 614–621 before persistence at 631. Repeated claims can still be stored per ③. No phrase matching, new test-only exports or changes to wake, approval, receipt or settlement logic.
