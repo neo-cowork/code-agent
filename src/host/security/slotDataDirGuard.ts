@@ -534,6 +534,22 @@ export function collectRoleFolderRoots(configDir = getUserConfigDir()): string[]
     .filter(dir => lstatSync(dir, { throwIfNoEntry: false })?.isDirectory());
 }
 
+const EXPERT_FOLDERS_OMITTED = "Experts' private folders were left out of this command. The other results are not affected.";
+
+/**
+ * A walk above the data directory reports every folder that the sandbox hides from it as a refusal. No permission
+ * opens those, so the refusals become one plain sentence instead of a reason to ask the user for access.
+ */
+export function summarizeHiddenRoleFolders(stderr: string, configDir = getUserConfigDir()): string {
+  const folders = `(?:${[ROLE_ASSETS.ROLES_DIR, ROLE_ASSETS.TRASH_DIR_NAME, ROLE_ASSETS.TASK_LOGS_DIR].join('|')})`;
+  const dataDir = path.basename(configDir).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  // ls names the folder without its path and then reports the data directory itself, which nothing else closes.
+  const hidden = new RegExp(`(?:[/\\s'"‘]${dataDir}(?:/${folders}(?:/.*)?)?|^[^:]*: ${folders})['"’]?: (?:operation not permitted|permission denied)`, 'i');
+  const lines = stderr.split('\n');
+  const kept = lines.filter(line => !hidden.test(line));
+  return kept.length === lines.length ? stderr : [...kept.filter(line => line.trim()), EXPERT_FOLDERS_OMITTED].join('\n');
+}
+
 function materialRealPath(candidate: string): string {
   try {
     return realpathSync.native(candidate);

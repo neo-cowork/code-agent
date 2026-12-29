@@ -53,6 +53,7 @@ const sandboxReady = process.platform === 'darwin' && getSandboxManager().isAvai
     const commands = [
       `find "${home}" -name "*.pdf"`, `find "${home}" -type f`, `nice -n 5 find "${home}" -type f`, `ls -R "${home}"`,
       `grep -rn -e public-invoice -e Cedar "${home}"`, `cd "${home}" && grep -rn -e public-invoice -e Cedar .`,
+      `find "${home}" -type f | sort`,
     ];
     for (const command of commands) {
       const { sandboxed, text, asked } = await run(command);
@@ -60,10 +61,18 @@ const sandboxReady = process.platform === 'darwin' && getSandboxManager().isAvai
       expect(text, command).toContain('invoice.pdf');
       expect(text, command).not.toMatch(/Cedar|harbor|materials|material-|wake-ledger/);
       expect(text, command).not.toContain(material);
-      // The hidden folder is no reason to ask the user for more access.
+      // The hidden folder is no reason to ask the user for more access, neither by the app nor by the model.
       expect(asked, command).toBe(1);
+      expect(text, command).toContain("Experts' private folders were left out of this command.");
+      expect(text, command).not.toMatch(/not permitted|沙盒/);
     }
     expect((await run(`du -sk "${home}"`)).text).toMatch(new RegExp(`^\\d+\\s+${home}$`, 'm'));
+    // A refusal that has nothing to do with experts keeps its own explanation.
+    const keys = path.join(home, 'app-data', 'secure-storage.json');
+    fs.writeFileSync(keys, '{}');
+    const other = (await run(`find "${home}" -name "*.pdf"; cat "${keys}"`)).text;
+    expect(other).toContain('secure-storage.json: Operation not permitted');
+    expect(other).toContain('沙盒拒绝');
   });
 
   it('still refuses to walk the data directory itself, until the last material is deleted', async () => {

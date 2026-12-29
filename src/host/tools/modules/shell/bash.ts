@@ -3,7 +3,7 @@
 // keeping permission, sandbox, background, PTY, diagnostics, and artifact paths.
 // ============================================================================
 
-import { collectRoleFolderRoots, collectRoleMaterialProtection, MATERIAL_PATH_DENIAL, roleMaterialReach } from '../../../security/slotDataDirGuard';
+import { collectRoleFolderRoots, collectRoleMaterialProtection, MATERIAL_PATH_DENIAL, roleMaterialReach, summarizeHiddenRoleFolders } from '../../../security/slotDataDirGuard';
 import path from 'node:path';
 import type { ModelConfig } from '../../../../shared/contract/model';
 import type {
@@ -1003,7 +1003,8 @@ Use Process tool with action="kill", task_id="${result.taskId}" to terminate if 
         };
       }
 
-      const { stdout, stderr } = foregroundResult;
+      const { stdout } = foregroundResult;
+      const stderr = summarizeHiddenRoleFolders(foregroundResult.stderr);
 
       let output = stdout;
       if (stderr) {
@@ -1076,8 +1077,9 @@ Use Process tool with action="kill", task_id="${result.taskId}" to terminate if 
       const errMsg = error instanceof Error ? error.message : String(error);
 
       let errorOutput = String(errObj.stdout || '');
-      if (errObj.stderr) {
-        errorOutput += (errorOutput ? '\n' : '') + `[stderr]: ${String(errObj.stderr)}`;
+      const stderr = errObj.stderr ? summarizeHiddenRoleFolders(String(errObj.stderr)) : undefined;
+      if (stderr) {
+        errorOutput += (errorOutput ? '\n' : '') + `[stderr]: ${stderr}`;
       }
       errorOutput = errorOutput
         ? truncateOutput(errorOutput, maxOutputLength, { sessionId: ctx.sessionId, toolCallId: ctx.currentToolCallId })
@@ -1094,7 +1096,7 @@ Use Process tool with action="kill", task_id="${result.taskId}" to terminate if 
         command: normalizedCommand,
         message: errMsg,
         stdout: typeof errObj.stdout === 'string' ? errObj.stdout : undefined,
-        stderr: typeof errObj.stderr === 'string' ? errObj.stderr : undefined,
+        stderr,
         signal: typeof errObj.signal === 'string' ? errObj.signal as NodeJS.Signals : undefined,
         code: typeof errObj.code === 'number' || typeof errObj.code === 'string' ? errObj.code : undefined,
         durationMs: typeof errObj.durationMs === 'number' ? errObj.durationMs : undefined,
