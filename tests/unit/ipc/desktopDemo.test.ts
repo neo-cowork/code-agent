@@ -358,11 +358,13 @@ if (process.platform === 'darwin') {
     const unreadableRole = { event: 'AXValueChanged', node: { failure: 'AXRole' } };
     const missingRole = { event: 'AXValueChanged', node: {} };
     const unreadableSubrole = { event: 'AXValueChanged', node: { AXRole: 'AXGroup', failure: 'AXSubrole' } };
+    const unrelatedTextArea = { event: 'AXValueChanged', node: { AXRole: 'AXTextArea', AXIdentifier: 'OtherControl', failure: 'AXSubrole' } };
     const startWithUnreadableSibling = { ...initial, selection: 'E2', unreadableChild: { failure: 'AXRole' } };
     const result = replay([
       startWithUnreadableSibling,
       { event: 'AXFocusedUIElementChanged', node: { AXRole: 'AXTextArea', AXIdentifier: 'XLIncellEditor', AXValue: '8' } },
       editE2,
+      unrelatedTextArea,
       unreadableRole,
       { ...unreadableSubrole, wait: 6 },
       missingRole,
@@ -523,6 +525,98 @@ if (process.platform === 'darwin') {
       { op: 'discard', recordingId: 'fixture' },
     ]);
     expect(discarded).toMatchObject({ state: 'stopped', reason: 'discarded', steps: [], gaps: [] });
+
+    // Unreadable Name Box event after typing (e.g. Esc whose AXValue/AXSubrole/AXIdentifier failed)
+    // must never leave pending edit alive to be committed by a subsequent move within 0.5s.
+    for (const failure of ['AXValue', 'AXSubrole', 'AXIdentifier'] as const) {
+      const boxReadFail = replay([
+        { ...initial, selection: 'E2' },
+        editE2,
+        gridDetail,
+        { event: 'AXValueChanged', node: { AXRole: 'AXTextField', AXValue: 'E2', failure } },
+        moveE3,
+      ]);
+      expect(boxReadFail).toMatchObject({ steps: [], gaps: ['value-in-doubt'] });
+    }
+  });
+
+  it.each([
+    { appFailure: 'AXFocusedWindow' },
+    { fileFailure: 'AXDocument' },
+    { appFailure: 'AXFocusedUIElement' },
+  ])('records a gap and blocks trial/enable when the first editor event hits transient %o', async failure => {
+    const busy = { ...editE2, ...failure };
+    // Through save and stop: cell edit was dropped so gaps must carry value-in-doubt.
+    const snapped = replay([
+      { ...initial, selection: 'E2' },
+      busy,
+      gridDetail,
+      moveE3,
+      tabSummary,
+      gridSummary,
+      panel,
+      savedCopy,
+      { op: 'stop', recordingId: 'fixture' },
+    ]);
+    expect(snapped).toMatchObject({
+      state: 'stopped',
+      reason: 'done',
+      gaps: ['value-in-doubt'],
+      steps: [
+        { kind: 'sheet', sheet: '汇总' },
+        { kind: 'copy', fileName: '季度销售-副本.xlsx' },
+      ],
+    });
+
+    // Cancellation (Esc) after transient failure is not a gap.
+    expect(replay([{ ...initial, selection: 'E2' }, busy, gridDetail, moveE2]))
+      .toMatchObject({ state: 'recording', steps: [], gaps: [] });
+    // Normal recovery when a later readable editor event arrives before commit.
+    expect(replay([{ ...initial, selection: 'E2' }, busy, editE2, gridDetail, moveE3]))
+      .toMatchObject({ state: 'recording', gaps: [], steps: [{ kind: 'cell', sheet: '销售明细', address: 'E2', value: '85' }] });
+    // Password field still pauses and clears pending doubt.
+    expect(replay([
+      { ...initial, selection: 'E2' },
+      busy,
+      { event: 'AXFocusedUIElementChanged', foreign: true, node: { AXRole: 'AXTextField', AXSubrole: 'AXSecureTextField' } },
+    ])).toMatchObject({ state: 'paused', reason: 'sensitive-input', detached: true, steps: [], gaps: [] });
+
+    // Feed the production snapshot through the draft path: warning survives save/reload/edit, trial sends no open, enable refuses.
+    const key = await start();
+    current = {
+      ...current,
+      state: 'recording',
+      reason: '',
+      steps: snapped.steps,
+      gaps: snapped.gaps,
+    };
+    const stopped = await routes.desktopFinish({}, key) as DesktopSnapshot;
+    expect(stopped.gaps).toEqual(['value-in-doubt']);
+
+    const input = { ...key, language: 'zh' };
+    const synthesized = await routes.desktopSynthesize({}, input) as { draft: DemoDraft; readiness: { trialReady: boolean; missing: unknown[] } };
+    expect(synthesized.draft.hasGaps).toBe(true);
+    expect(synthesized.readiness).toEqual({ trialReady: false, missing: [{ gaps: true }] });
+
+    const saved = await routes.desktopSave({}, { ...input, draft: synthesized.draft }) as { draftId: string; draft: DemoDraft; readiness: { trialReady: boolean; missing: unknown[] } };
+    expect(saved.draft.hasGaps).toBe(true);
+    const context = { getUserBrowserLinks: () => { throw new Error('web invoked'); } };
+    const reloaded = await demoRoutes.demoRead(context, { ...session, draftId: saved.draftId });
+    expect(reloaded.draft.hasGaps).toBe(true);
+    expect(reloaded.readiness).toEqual({ trialReady: false, missing: [{ gaps: true }] });
+
+    const editedDraft = { ...reloaded.draft, success: '已更新核对说明' };
+    delete editedDraft.hasGaps;
+    const updated = await demoRoutes.demoUpdate(context, { ...session, draftId: saved.draftId, draft: editedDraft });
+    expect(updated.draft.hasGaps).toBe(true);
+    expect(updated.readiness).toEqual({ trialReady: false, missing: [{ gaps: true }] });
+
+    const openBefore = requests.filter(r => r === '/v1/demo/open').length;
+    expect(await routes.desktopReplayTrial({}, {
+      ...session, draftId: saved.draftId, values: [[], []], workbook: '季度销售.xlsx',
+    })).toEqual({ passed: false, results: [], intercepted: 0, error: 'DEMO_NOT_READY' });
+    expect(requests.filter(r => r === '/v1/demo/open').length).toBe(openBefore);
+    expect(await confirmSkillDraft(saved.draftId)).toEqual({ success: false, error: 'DEMO_RECORDING_GAPS' });
   });
 
   it('blocks trial and enabling when a recording has gaps, and preserves the gap across save, read and edit', async () => {
