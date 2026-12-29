@@ -192,17 +192,18 @@ export async function finishCommandCenterPreannounce(
     }
     if (turn.submissionCommandCenterPreannouncePublished) return response;
   }
-  let effectivePreannounce = preannounce;
   if (!response.content?.trim() && isNativeScreenTeachingDelegate(response)) {
     const lang = detectMessageLanguage(userMessage) ?? options?.locale ?? 'zh';
     const bringFront = BACKGROUND_TASK_PREANNOUNCE[lang].screenTeachingBringFront;
-    if (!effectivePreannounce.includes(bringFront)) {
-      const suffix = `\n${bringFront}`;
-      effectivePreannounce = `${effectivePreannounce}${suffix}`;
-      options?.emitExtra?.(suffix);
+    if (!preannounce.includes(bringFront)) {
+      // Keep bring-to-front guidance in response body rather than inside
+      // backgroundTaskPreannounce.text, because TraceNodeRenderer replaces
+      // the preannounce.text prefix with the localized generic copy on settle.
+      response.content = bringFront;
+      options?.emitExtra?.(`\n${bringFront}`);
     }
   }
-  const applied = applyCommandCenterPreannounce(response, effectivePreannounce, userMessage);
+  const applied = applyCommandCenterPreannounce(response, preannounce, userMessage);
   turn.markSubmissionCommandCenterPreannouncePublished();
   return applied;
 }

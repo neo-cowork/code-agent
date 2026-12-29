@@ -210,9 +210,9 @@ function resolveMenuBarItem(
   let outermost: LookElement | undefined;
   for (let step = 0; step < MAX_PARENT_CHAIN_DEPTH && currentIndex !== undefined; step += 1) {
     if (visited.has(currentIndex)) return { kind: 'loop' };
-    visited.add(currentIndex);
     const el = elements.get(currentIndex);
     if (!el) break;
+    visited.add(currentIndex);
     if (el.role === 'AXMenuBarItem') outermost = el;
     currentIndex = el.parentIndex;
   }

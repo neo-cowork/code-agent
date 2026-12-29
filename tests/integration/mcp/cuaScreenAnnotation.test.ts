@@ -301,6 +301,35 @@ describe('native point_on_screen through ToolExecutor and stdio', () => {
     }
   }
 
+  it('marks an ordinary control normally when its parent_index points to a missing node', async () => {
+    await install();
+    state({
+      elements: [
+        { element_index: 2, role: 'AXButton', label: 'Sign in', parent_index: 999, frame: { x: 10, y: 40, w: 80, h: 24 } },
+      ],
+    });
+    await look();
+    expect(await point(2)).toMatchObject({ success: true });
+    expect(annotations).toEqual([expect.objectContaining(signIn)]);
+  });
+
+  it('marks a menu item whose outermost AXMenuBarItem has a missing parent_index', async () => {
+    await install();
+    state(menuState({
+      elements: [
+        { element_index: 2, role: 'AXMenuBarItem', label: 'Tools', parent_index: 0, frame: { x: 300, y: 0, w: 48, h: 24 } },
+        { element_index: 3, role: 'AXMenuItem', label: 'Crop', parent_index: 2 },
+      ],
+    }));
+    await look();
+    const res = await point(3, options, 'Click Tools, then Crop');
+    expect(res).toMatchObject({
+      success: true,
+      output: expect.stringMatching(/menu['’]s title.*inside/i),
+    });
+    expect(annotations).toEqual([expect.objectContaining(toolsMenu)]);
+  });
+
   it.each([
     ['menu item without a frame', 3],
     ['nested submenu item', 6],

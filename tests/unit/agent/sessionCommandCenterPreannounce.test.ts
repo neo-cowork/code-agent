@@ -753,8 +753,11 @@ describe('short command requests and safe titles', () => {
         { locale, emitExtra: (delta) => extraDeltas.push(delta) },
       );
       const bringFront = BACKGROUND_TASK_PREANNOUNCE[locale].screenTeachingBringFront;
-      expect(response.content).toContain(bringFront);
-      expect(response.backgroundTaskPreannounce?.text).toContain(bringFront);
+      expect(response.content).toBe(`${returned}\n${bringFront}`);
+      // Keep bring-to-front guidance outside backgroundTaskPreannounce.text so
+      // TraceNodeRenderer's prefix replacement preserves it after message settle.
+      expect(response.backgroundTaskPreannounce?.text).toBe(returned);
+      expect(response.content?.slice(response.backgroundTaskPreannounce!.text.length)).toBe(`\n${bringFront}`);
       expect(extraDeltas).toEqual([`\n${bringFront}`]);
     }
 
