@@ -204,3 +204,112 @@ Received: "已处理，无需重复操作"
 2. **Storing continuation state on `DeniedApprovalReplayResult`**: `CronExecutionDetail.tsx` and `AutomationReviewInbox.tsx` were outside `Write paths` and already pass `replays` (`DeniedApprovalReplayResult[]`) to `DeniedApprovalReplaySection.tsx`. Extending `DeniedApprovalReplayResult.status` with `'waiting_for_run' | 'continuing' | 'declined'` and optional `continuationState`/`continuationSummary`/`continuationReason` allows both surfaces to follow stored continuation state (including Feishu decisions) with zero edits to those parent components.
 3. **Cloud sandbox boundaries**: Real runs ⑥ and ⑦ (macOS Feishu client accessibility tree, `~/work/fleet-console/mini/`, test Feishu app credentials, Xiaomi dogfood model) and `gates:fast` (private inputs probe `MISSING`) cannot execute in this Linux cloud container and are recorded honestly as pending mini-only verification on the draft PR.
 4. **Rework `approvalFeishuRelay.ts` compatibility refinements**: Only pass the 3rd `patch.buttons` argument to `active.updateCard` when `patch.buttons?.length` is truthy (preserving strict 2-argument call expectations in `tests/unit/permissions/sessionOriginRestart.realSqlite.test.ts`), and guard the dynamic `import('../../cron/cronApprovalContinuation')` with an inexpensive `sqlite_master` table-presence check for `cron_approval_continuations` so lightweight relay unit tests (`approvalFeishuRelay.test.ts`) do not pull in `sessionManager`/`toolCache` while initial timeout card patches avoid cold dynamic-import latency.
+
+## Rework r1 (2026-12-29)
+
+- **Tested commit**: `88f0b850230e951e511df85c5c79432a78d34309` (`fix(cron): restore persisted inference history and respect busy sessions on continuation`)
+- **Base tip**: `e71f4ec9ab3ae2becc2e852ee5adc10abaf9b8e9` on `mq/cron-approval-park-resume-continue` (PR #5486; `git merge-tree --write-tree origin/main HEAD` clean)
+- **Environment**: Linux cloud sandbox (`Node v24.15.0`, `npm 11.12.1`)
+
+### Gap Resolution Summary
+
+- **G1 (CLOSED — code, real-SQLite regression tests & reverse mutations)**:
+  - **Root cause**: `executeCronAgentAction` calls `tm.releaseSettledSession(cronSession.id)` at `src/host/cron/cronAgentAction.ts:430`, deleting the in-memory `AgentOrchestrator`. Previously, `runCronApprovalContinuationTurn` called `tm.getOrCreateCurrentOrchestrator(input.sessionId)` without restoring persisted inference history, so the newly created orchestrator started with `messages = []` (missing the original prompt and prior tool exchanges).
+  - **Fix**:
+    - `src/host/cron/cronApprovalContinuation.ts`: Added `loadPersistedSessionMessages`, `isTaskManagerSessionBusy`, `isCronContinuationSessionBusy`, `registerBusySessionContinuationRunner`, and `hydrateContinuationOrchestrator`. In the shared continuation path `runCronApprovalContinuationTurn`, before calling `orchestrator.sendMessage(...)`, the host now loads persisted messages for `input.sessionId`, normalizes them via `normalizePersistedSessionMessages`, checks session busy state and hydrates synchronously via `tm.setSessionContextIfIdle(input.sessionId, persistedMessages)` (which applies `canHydrateSessionContext` + `projectInferenceHistory`, filtering `isMeta` / `rewound` / notice rows and compaction boundaries). If the session is busy mid-flight, it refuses to call `setMessages`, `sendMessage`, or `releaseSettledSession` and stops cleanly (`continuation_failed`). It also computes `lastAssistant` strictly from messages created after hydration (`preTurnMessageIds`) so prior timeout replies cannot be mistaken for a new continuation reply. `continueAfterOutboundDraftSent` also defers to `waiting_for_run` + `registerBusySessionContinuationRunner` when the target session is busy.
+    - `src/host/cron/replayDeniedApproval.ts`: Defers late approval to `waiting_for_run` + `registerBusySessionContinuationRunner` when the owning session is currently busy in `TaskManager`, resuming automatically once the session transitions to idle.
+  - **Regression suite**: `tests/unit/cron/cronApprovalContinuationHistory.realSqlite.test.ts` (4/4 passed; real `better-sqlite3` `sessions`/`messages` tables via `SessionRepository`, real `canHydrateSessionContext`, real `projectInferenceHistory`, actual `releaseSettledSession` orchestrator deletion and full cold restart without preloading any mock orchestrator):
+    - `G1.1 App path`: actual `releaseSettledSession` deletes orchestrator → job widened after run → `replayDeniedApproval(source='app')` creates fresh orchestrator → executes blocked `Write` before continuation → model input includes original request, prior `Read` tool call/result, blocked `Write` call/denial, and original assistant reply **exactly once**, excludes `isMeta: true` row, preserves saved `toolScope.optInPersonalSkillIds`, and finishes the same run ID as `completed`.
+    - `G1.2 Feishu path`: actual `releaseSettledSession` + full cold restart → real `lark.EventDispatcher` tap → blocked `Write` precedes continuation → model input includes original request and prior tool exchange **exactly once** → saved scope preserved → same run finishes `completed` and Feishu card patches to `continuation_finished`.
+    - `G1.3 Sent mail-draft path (app & Feishu)`: actual `releaseSettledSession` + full cold restart → `resolveOutboundDraft('send')` (app) and Feishu saved-draft card tap both execute `mail_send` once before continuation → model input includes original request and prior `Read` + `mail_send` exchange **exactly once** → saved scope preserved → same run finishes `completed`.
+    - `G1.4 Busy session protection`: (a) mid-flight busy session in `runCronApprovalContinuationTurn` returns `stopped(continuation_failed)` without calling `setMessages`, `sendMessage`, or `releaseSettledSession` and leaves live messages untouched; (b) entry-time approval while session is busy returns `queued` (`waiting_for_run`) without touching the live orchestrator or running tools, then automatically wakes on `task_completed` idle transition, hydrates persisted history, runs blocked step first, and finishes the same run `completed`.
+
+- **G2 (UNRUN — blocked by missing mini/macOS/Feishu/dogfood-model capabilities in cloud Linux container)**:
+  - Explicit capability probes executed on `88f0b850`:
+    - `node --input-type=module -e "import {resolveAnswerSideRoot} from './src/host/testing/answerSide.ts'; console.log('private-inputs:', resolveAnswerSideRoot(process.cwd()) ? 'AVAILABLE' : 'MISSING')"` → `private-inputs: MISSING` → `NOT_RUN gates:fast / private-inputs / mini`
+    - `~/work/fleet-console/mini/fixtures/realrun/项目周报.md` → `MISSING`
+    - `~/work/fleet-console/mini/bin/neo-realrun.mjs` → `MISSING`
+    - `~/.ship/creds/neo-test-feishu.env` → `MISSING`
+    - `~/.code-agent/.env` → `MISSING`
+    - `~/.ship/grab/realrun-dev-model` → `MISSING`
+    - `uname -s` → `Linux` (no macOS Feishu desktop client / accessibility tree)
+    - `which lark-cli` → `MISSING`
+  - Clauses `①` (40-minute real-run expected gain), `⑥(a)–(d)`, and `⑦` remain **UNRUN** pending execution on the authorized mini with the current dogfood model and test Feishu private chat (`autoApprove=false`).
+
+### Rework r1 Reverse Mutations (from backup copy `/tmp/mut-bak-g1/`, restored via `fs.copyFileSync`, not `git checkout`)
+
+#### (g1-a) Skip persisted history hydration in `hydrateContinuationOrchestrator` (`src/host/cron/cronApprovalContinuation.ts`)
+- **Mutation**: Remove `if (!tm.setSessionContextIfIdle(sessionId, persistedMessages)) return { ok: false, reason: 'busy' };` so the fresh orchestrator created after `releaseSettledSession` / cold restart starts empty (exact pre-fix bug).
+- **Raw RED lines**:
+```text
+Failed Tests 4 ⎯⎯⎯⎯⎯⎯⎯
+
+ FAIL  tests/unit/cron/cronApprovalContinuationHistory.realSqlite.test.ts > N-CRON-APPROVAL-PARK-RESUME-CONTINUE G1 — Persisted history hydration after release & cold restart > G1.1 App path: restores persisted inference history after actual releaseSettledSession, preserves saved scope, runs blocked step first, and finishes same run
+AssertionError: expected [] to have a length of 1 but got +0
+- Expected
++ Received
+- 1
++ 0
+ ❯ assertHistoryExactlyOnce tests/unit/cron/cronApprovalContinuationHistory.realSqlite.test.ts:571:30
+
+ FAIL  tests/unit/cron/cronApprovalContinuationHistory.realSqlite.test.ts > N-CRON-APPROVAL-PARK-RESUME-CONTINUE G1 — Persisted history hydration after release & cold restart > G1.2 Feishu path: restores persisted inference history after release and cold restart without preloading mock
+AssertionError: expected [] to have a length of 1 but got +0
+ ❯ assertHistoryExactlyOnce tests/unit/cron/cronApprovalContinuationHistory.realSqlite.test.ts:571:30
+
+ FAIL  tests/unit/cron/cronApprovalContinuationHistory.realSqlite.test.ts > N-CRON-APPROVAL-PARK-RESUME-CONTINUE G1 — Persisted history hydration after release & cold restart > G1.3 Sent mail-draft path (app & Feishu): restores persisted inference history after release and cold restart
+AssertionError: expected [] to have a length of 1 but got +0
+ ❯ assertHistoryExactlyOnce tests/unit/cron/cronApprovalContinuationHistory.realSqlite.test.ts:571:30
+
+ × G1.4 Busy session protection: defers approval when session is busy and refuses to clobber live history if busy mid-flight
+```
+- **Restored GREEN**: `✓ tests/unit/cron/cronApprovalContinuationHistory.realSqlite.test.ts (4 tests) 746ms` — `Test Files 1 passed (1)`, `Tests 4 passed (4)`.
+
+#### (g1-b) Disable busy-session guard (`src/host/cron/cronApprovalContinuation.ts`)
+- **Mutation**: Force `isTaskManagerSessionBusy` to return `false` and bypass `setSessionContextIfIdle` busy check with direct `setMessages(...)`.
+- **Raw RED lines**:
+```text
+Failed Tests 1 ⎯⎯⎯⎯⎯⎯⎯
+
+ FAIL  tests/unit/cron/cronApprovalContinuationHistory.realSqlite.test.ts > N-CRON-APPROVAL-PARK-RESUME-CONTINUE G1 — Persisted history hydration after release & cold restart > G1.4 Busy session protection: defers approval when session is busy and refuses to clobber live history if busy mid-flight
+AssertionError: expected 'finished' to be 'stopped' // Object.is equality
+
+Expected: "stopped"
+Received: "finished"
+
+ ❯ tests/unit/cron/cronApprovalContinuationHistory.realSqlite.test.ts:945:29
+    945|     expect(midFlight.state).toBe('stopped');
+```
+- **Restored GREEN**: `✓ tests/unit/cron/cronApprovalContinuationHistory.realSqlite.test.ts (4 tests) 712ms` — `Test Files 1 passed (1)`, `Tests 4 passed (4)`.
+
+### Rework r1 Verification Results (Commit `88f0b850`)
+
+- **Local targeted tests (`npx vitest run --maxWorkers=2 ...`)**: **12/12 files passed, 272/272 tests passed, 0 failed, 0 skipped**:
+  - `tests/unit/cron/cronApprovalContinuationHistory.realSqlite.test.ts` (4/4)
+  - `tests/unit/cron/cronApprovalContinuationEndToEnd.realSqlite.test.ts` (3/3)
+  - `tests/unit/cron/cronApprovalContinuation.test.ts` (11/11)
+  - `tests/unit/cron/cronReplayDeniedApproval.test.ts` (8/8)
+  - `tests/unit/cron/cronApprovalBridge.test.ts` (6/6)
+  - `tests/unit/channels/approvalFeishuRelay.test.ts` (16/16)
+  - `tests/unit/channels/approvalFeishuUnattended.realSqlite.test.ts` (98/98)
+  - `tests/unit/permissions/unattendedOutboundDraft.test.ts` (7/7)
+  - `tests/unit/permissions/sessionOriginRestart.realSqlite.test.ts` (3/3)
+  - `tests/renderer/components/CronDeniedApprovalReplay.test.tsx` (14/14)
+  - `tests/renderer/components/cronUnattendedBashParkPresentation.test.tsx` (15/15)
+  - `tests/renderer/components/AutomationReviewInbox.test.tsx` (87/87)
+- **Static & typecheck gates**:
+  - `npm run typecheck`: **PASSED** (0 errors)
+  - `node scripts/tsc-tests-ratchet.mjs`: **PASSED** (`current=0 baseline=0 delta=0`)
+  - `npx eslint src/host/cron/cronApprovalContinuation.ts src/host/cron/replayDeniedApproval.ts tests/unit/cron/cronApprovalContinuationHistory.realSqlite.test.ts`: **PASSED** (0 errors, 0 warnings; raw lines: `985`, `699`, `985`)
+  - `node scripts/host-chinese-error-ratchet.mjs`: **PASSED** (`current=138 baseline=146`, sync bridge `0/0`)
+  - `node scripts/attention-budget-ratchet.mjs`: **PASSED** (`current=86 baseline=86`, voice `103/103`)
+  - `node scripts/check-copy.mjs`: **PASSED** (`[check-copy] ✓ 文案门通过`)
+  - `node scripts/check-design-system.mjs`: **PASSED** (`✓ 设计系统门通过`)
+  - `npm run -s check:snapshot-replay-sync`: **PASSED** (`敏感变更 0 个，快照变更 0 个`)
+  - `node scripts/ci/agent-event-schema-gate.mjs`: **PASSED** (`committed schema matches AgentEventEnvelopeSchema`)
+  - `npx tsx scripts/internal-sdk-hash.ts --check`: **PASSED** (`host=888db8e6 renderer=6fda0b9d`)
+  - `bash scripts/check-hardcoded-models.sh` (on staged files): **PASSED** (`✓ 检查通过，无违规`)
+  - `npx tsx scripts/check-prompt-gate-evidence.ts`: **PASSED** (`Prompt gate evidence gate passed.`; receipt path `docs/eval/prompt-receipts/85e5648e8ad8f0449e06f19ad3756eb00c366e37cd54d89530427b1acf3c33f2.json`, no model-visible prompt bytes modified in rework r1)
+- **UI/Renderer**: Not modified in Rework r1 (no Playwright E2E re-run needed beyond prior UI commit; Swarm CI pending on pushed HEAD).
+- **Private inputs / fast gate**: `NOT_RUN gates:fast / private-inputs / mini` (probe: `MISSING`).
+- **CI status**: Pending on newly pushed HEAD of PR #5486.
+- **证据档位**：`static-contract` + `hermetic-protocol` + `fault-injection`（`real-runtime` 待授权 mini 真机验收，未运行）
