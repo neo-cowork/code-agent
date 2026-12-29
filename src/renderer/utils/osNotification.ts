@@ -15,6 +15,7 @@ import ipcService from '../services/ipcService';
 import { getNativeDesktopPermissionStatus, isNativeDesktopAvailable, openNativeDesktopSystemSettings } from '../services/nativeDesktop';
 import { invokeNativeCommandAction, type NativeSystemNotificationResult } from '../services/nativeCommandFacade';
 import { toast, useToastStore } from '../hooks/useToast';
+import { DENIED_NOTICE_KEY } from '../components/toastReserve';
 import { notificationToastText } from './notificationToastText';
 import { OS_NOTIFICATION_TIMEOUTS } from '@shared/constants';
 import { languages } from '../i18n';
@@ -28,9 +29,12 @@ let lastFallbackToastMeta: {
   urgent?: boolean;
   failure?: boolean;
 } | null = null;
-/** 「系统通知已关闭」提示的 toast id。非 undefined = 自上次 UNC 成功发送或确认授权恢复起已提示过
- *  （含用户手动关掉后），再被拒不重复唠叨；UNC 成功发送或系统权限读回 granted 时复位。 */
+const MUTE_KEY = 'neo.notifications.deniedMuted';
+let muted = false;
 let deniedNoticeToastId: string | undefined;
+let waitingForReturn = false;
+let stopWatchingCard: (() => void) | undefined;
+let permissionRevision = 0;
 let detachDeniedNoticeRecoveryListeners: (() => void) | undefined;
 let deniedNoticeRecheckInFlight: Promise<void> | null = null;
 /** In-flight postOsNotification promises keyed by notification id so retract waits for send completion. */
@@ -53,17 +57,59 @@ type OsNotificationPermissionSnapshot = {
   permissionReadTimedOut?: true;
 };
 
-function dismissDeniedNotificationToast(): void {
-  detachDeniedNoticeRecoveryListeners?.();
-  detachDeniedNoticeRecoveryListeners = undefined;
-  if (deniedNoticeToastId !== undefined) {
-    useToastStore.getState().removeToast(deniedNoticeToastId);
-    deniedNoticeToastId = undefined;
+function setMuted(value: boolean): void {
+  muted = value;
+  try {
+    if (value) window.localStorage.setItem(MUTE_KEY, '1');
+    else window.localStorage.removeItem(MUTE_KEY);
+  } catch {
+    // Storage can be disabled. Keep the episode in memory.
   }
 }
 
+function recoverPermission(): void {
+  detachDeniedNoticeRecoveryListeners?.();
+  detachDeniedNoticeRecoveryListeners = undefined;
+  stopWatchingCard?.();
+  stopWatchingCard = undefined;
+  waitingForReturn = false;
+  if (muted) setMuted(false);
+  const id = deniedNoticeToastId;
+  deniedNoticeToastId = undefined;
+  if (id) useToastStore.getState().removeToast(id);
+}
+
+function showDeniedNotice(): void {
+  const notice = languages[useAppStore.getState().language].settings.general.notifications;
+  const duration = FOREGROUND_FAILURE_TOAST_MS;
+  const expiresAt = Date.now() + duration;
+  waitingForReturn = isWindowAway();
+  stopWatchingCard?.();
+  const id = useToastStore.getState().addToast('error', notice.deniedNotice, duration, {
+    label: notice.deniedNoticeAction,
+    onClick: () => {
+      if (deniedNoticeToastId !== id) return;
+      // Store subscribers run synchronously, before settings can take focus.
+      useToastStore.getState().removeToast(id);
+      openNativeDesktopSystemSettings('notifications').catch((err) => {
+        console.warn('[osNotification] failed to open the system notification settings page', err);
+      });
+    },
+  }, DENIED_NOTICE_KEY);
+  deniedNoticeToastId = id;
+  stopWatchingCard = useToastStore.subscribe(({ toasts }) => {
+    if (toasts.some(card => card.id === id)) return;
+    stopWatchingCard?.();
+    stopWatchingCard = undefined;
+    deniedNoticeToastId = undefined;
+    // An unattended timeout is not an acknowledgement. Re-arm on return.
+    waitingForReturn = isWindowAway() && Date.now() >= expiresAt;
+    if (!waitingForReturn) setMuted(true);
+  });
+}
+
 function recheckDeniedNotificationPermission(): void {
-  if (deniedNoticeToastId === undefined || deniedNoticeRecheckInFlight !== null) return;
+  if (!detachDeniedNoticeRecoveryListeners || deniedNoticeRecheckInFlight) return;
   const check = getOsNotificationPermissionSnapshot().then(
     () => {
       if (deniedNoticeRecheckInFlight === check) deniedNoticeRecheckInFlight = null;
@@ -81,17 +127,21 @@ function registerDeniedNotificationRecoveryListeners(): void {
   const hasDocumentListener = typeof document !== 'undefined' && typeof document?.addEventListener === 'function';
   if (!hasWindowListener && !hasDocumentListener) return;
 
+  const onAway = (): void => {
+    if (deniedNoticeToastId) waitingForReturn = true;
+  };
   const onFocus = (): void => {
+    if (waitingForReturn && !isWindowAway()) showDeniedNotice();
     recheckDeniedNotificationPermission();
   };
   const onVisibilityChange = (): void => {
-    if (typeof document !== 'undefined' && !document.hidden) {
-      recheckDeniedNotificationPermission();
-    }
+    if (document.hidden) onAway();
+    else onFocus();
   };
 
   if (hasWindowListener) {
     window.addEventListener('focus', onFocus);
+    window.addEventListener('blur', onAway);
   }
   if (hasDocumentListener) {
     document.addEventListener('visibilitychange', onVisibilityChange);
@@ -100,6 +150,7 @@ function registerDeniedNotificationRecoveryListeners(): void {
   detachDeniedNoticeRecoveryListeners = () => {
     if (typeof window !== 'undefined' && typeof window?.removeEventListener === 'function') {
       window.removeEventListener('focus', onFocus);
+      window.removeEventListener('blur', onAway);
     }
     if (typeof document !== 'undefined' && typeof document?.removeEventListener === 'function') {
       document.removeEventListener('visibilitychange', onVisibilityChange);
@@ -107,7 +158,18 @@ function registerDeniedNotificationRecoveryListeners(): void {
   };
 }
 
+try {
+  muted = window.localStorage.getItem(MUTE_KEY) === '1';
+} catch {
+  // No accessible profile storage.
+}
+if (muted) {
+  registerDeniedNotificationRecoveryListeners();
+  recheckDeniedNotificationPermission();
+}
+
 export async function getOsNotificationPermissionSnapshot(): Promise<OsNotificationPermissionSnapshot> {
+  const revision = ++permissionRevision;
   if (!isNativeDesktopAvailable()) return { permission: 'unknown', platform: null };
   try {
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -122,8 +184,8 @@ export async function getOsNotificationPermissionSnapshot(): Promise<OsNotificat
     const snapshot = raced;
     const status = snapshot.permissions.find((item) => item.kind === 'notifications')?.status;
     const permission: OsNotificationPermission = status === 'granted' || status === 'denied' ? status : 'unknown';
-    if (permission === 'granted' && deniedNoticeToastId !== undefined) {
-      dismissDeniedNotificationToast();
+    if (permission === 'granted' && revision === permissionRevision && (muted || waitingForReturn || deniedNoticeToastId)) {
+      recoverPermission();
     }
     return {
       permission,
@@ -388,9 +450,8 @@ async function postOsNotificationInner(
     }
 
     if (result.ok) {
-      // 授权恢复了（如用户去系统设置打开后成功发出）：撤下还开着的「系统通知已关闭」提示，
-      // 并允许下次被拒时再提示。
-      dismissDeniedNotificationToast();
+      // A successful dispatch alone does not establish a permission transition.
+      recheckDeniedNotificationPermission();
       reportDelivery({
         mode: 'tauri',
         backend: 'unc',
@@ -419,21 +480,14 @@ async function postOsNotificationInner(
           failure: flags.failure === true,
         };
       }
-      // 授权被拒 = 系统通知整体哑掉：每件事自己的 toast 还在，但没人告诉用户根因。
-      // 补一条常驻红提示 + 「去开启」直达系统设置；自上次成功发送起至多一条，不随焦点/前台变化。
-      if (!flags.chatNotice && isUncAuthorizationDenied(reason) && deniedNoticeToastId === undefined) {
-        const notice = languages[useAppStore.getState().language].settings.general.notifications;
-        const noticeId = useToastStore.getState().addToast('error', notice.deniedNotice, 0, {
-          label: notice.deniedNoticeAction,
-          onClick: () => {
-            openNativeDesktopSystemSettings('notifications').catch((err) => {
-              console.warn('[osNotification] failed to open the system notification settings page', err);
-            });
-            useToastStore.getState().removeToast(noticeId);
-          },
-        });
-        deniedNoticeToastId = noticeId;
-        registerDeniedNotificationRecoveryListeners();
+      if (isUncAuthorizationDenied(reason)) {
+        // A grant read started before this denial cannot re-arm this episode.
+        ++permissionRevision;
+        deniedNoticeRecheckInFlight = null;
+        if (!flags.chatNotice && !muted && !deniedNoticeToastId && !waitingForReturn) {
+          registerDeniedNotificationRecoveryListeners();
+          showDeniedNotice();
+        }
       }
       reportDelivery({
         mode: 'tauri',
