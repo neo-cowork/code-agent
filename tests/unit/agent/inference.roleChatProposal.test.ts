@@ -324,6 +324,14 @@ describe('a new-role suggestion inside a chat reply', () => {
     expect((await inference(ctx)).content).toBe('```js\n1\n```');
   });
 
+  it('gives the reason once when two replies of a run carry the suggestion', async () => {
+    const proposal = new RoleChatProposal(ROLE, '');
+    expect(await proposal.takeFrom(`${ANSWER}\n${BLOCK}`, true)).toBe(ANSWER_AND_REASON);
+    expect(await proposal.takeFrom(`以后每周一直接发我就行。\n${supplierBlock('报价跟进每周都有，专人盯更稳。')}`)).toBe('以后每周一直接发我就行。');
+    await proposal.store();
+    expect(await listWakeProposals(ROLE)).toMatchObject([{ title: TITLE }]);
+  });
+
   it('keeps a usable suggestion when a later reply of the run carries an unusable one', async () => {
     const proposal = new RoleChatProposal(ROLE, '');
     await proposal.takeFrom(`${ANSWER}\n${BLOCK}`);

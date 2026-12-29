@@ -32,6 +32,7 @@ export class RoleChatProposal {
   private block?: string;
   /** What the last reply says in place of its block. */
   private reason = '';
+  private reasonGiven = false;
 
   constructor(private readonly roleId: string, readonly guidance: string) {}
 
@@ -49,7 +50,10 @@ export class RoleChatProposal {
       return [];
     });
     if (card) this.block = found[0];
-    this.reason = card?.reason && !reply.slice(0, found.index).includes(card.reason) ? card.reason : '';
+    const reason = card?.reason ?? '';
+    // A run can write the block in more than one reply.
+    this.reason = this.reasonGiven || reply.slice(0, found.index).includes(reason) ? '' : reason;
+    if (reason) this.reasonGiven = true;
     const text = this.replaceBlock(reply);
     return text || callsTool ? text : card?.title ?? nothingNewToAdd[getHostUiLocale()];
   }
