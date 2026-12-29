@@ -187,6 +187,7 @@ export const IPC_CHANNELS = {
   SESSION_AUTOMATION_MESSAGE: 'sessionAutomation:message',
   CRON_EXECUTION_STARTED: 'cron:executionStarted',
   CRON_EXECUTION_SETTLED: 'cron:executionSettled',
+  CRON_JOBS_CHANGED: 'cron:jobsChanged',
 
   // Security channels (API Key setup, tool create confirm)
   SECURITY_CHECK_API_KEY_CONFIGURED: 'security:check-api-key-configured',

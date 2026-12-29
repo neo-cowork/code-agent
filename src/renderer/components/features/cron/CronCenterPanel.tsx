@@ -264,10 +264,15 @@ export const CronCenterPanel: React.FC<CronCenterPanelProps> = ({ onClose }) => 
   useEffect(() => {
     refresh();
     // Sync open Automations views whenever a background cron execution settles
-    // (including login-wall pause transitions) so status badges and Resume appear live.
-    return typeof ipcService.on === 'function'
-      ? ipcService.on(IPC_CHANNELS.CRON_EXECUTION_SETTLED, () => { void refresh(); })
-      : undefined;
+    // (including login-wall pause transitions) or the job catalog changes from chat/tools.
+    if (typeof ipcService.on !== 'function') return undefined;
+    const stops = [
+      ipcService.on(IPC_CHANNELS.CRON_EXECUTION_SETTLED, () => { void refresh(); }),
+      ipcService.on(IPC_CHANNELS.CRON_JOBS_CHANGED, () => {
+        if (!useCronStore.getState().isEditorOpen) void refresh();
+      }),
+    ];
+    return () => stops.forEach((stop) => stop?.());
   }, [refresh]);
 
   const hasEnabledMailJob = jobs.some(({ enabled, schedule }) =>

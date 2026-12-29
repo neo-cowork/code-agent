@@ -27,10 +27,11 @@ export function useSidePanelScheduledJobs(): {
 
   useEffect(() => {
     if (isEditorOpen || typeof ipcService.on !== 'function') return;
-    const onRunChanged = () => { void refresh(); };
+    const onCatalogChanged = () => { void refresh(); };
     const stops = [
-      ipcService.on(IPC_CHANNELS.CRON_EXECUTION_STARTED, onRunChanged),
-      ipcService.on(IPC_CHANNELS.CRON_EXECUTION_SETTLED, onRunChanged),
+      ipcService.on(IPC_CHANNELS.CRON_JOBS_CHANGED, onCatalogChanged),
+      ipcService.on(IPC_CHANNELS.CRON_EXECUTION_STARTED, onCatalogChanged),
+      ipcService.on(IPC_CHANNELS.CRON_EXECUTION_SETTLED, onCatalogChanged),
     ];
     return () => stops.forEach((stop) => stop?.());
   }, [isEditorOpen, refresh]);

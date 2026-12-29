@@ -8,7 +8,8 @@ import { normalizePersonalSkillIds } from '../../shared/cronPersonalSkills';
 import { loadCronExecutionForSession, loadCronExecutionsForSessions } from '../cron/cronPersistence';
 import { loadCronEventStats } from '../cron/cronEventStats';
 import { ipcHost } from '../platform';
-import type { IPCResponse } from '../../shared/ipc';
+import { broadcastToRenderer } from '../platform/windowBridge';
+import { IPC_CHANNELS, type IPCResponse } from '../../shared/ipc';
 import type { RawDomainRouteHandlers } from '../../shared/ipc/domainRoutes';
 import { CronSchemas, ScheduleDraftAckSchema, ScheduleDraftRefSchema, SchedulePreapprovalInputSchema, type CronDomainRequest } from '../../shared/ipc/schemas/cron';
 import { defineDomainRoutes, installDomainRoutes } from './domainRoutes/registry';
@@ -624,8 +625,21 @@ const cronRoutes = defineDomainRoutes<CronDomainRequest, void>(CronSchemas.REQUE
   },
 });
 
+let unsubscribeCronJobsChanged: (() => void) | null = null;
+
 export function registerCronHandlers(): void {
   installDomainRoutes(ipcHost, cronRoutes, undefined);
+  unsubscribeCronJobsChanged?.();
+  const service = getCronService();
+  unsubscribeCronJobsChanged = typeof service?.onJobsChanged === 'function'
+    ? service.onJobsChanged(() => {
+      try {
+        broadcastToRenderer(IPC_CHANNELS.CRON_JOBS_CHANGED, undefined);
+      } catch (error) {
+        logger.warn('Failed to notify renderer of cron jobs change:', error);
+      }
+    })
+    : null;
 }
 
 // 表挂装配函数对象上供 parity 门枚举（同 registerMemoryHandlers.routes 先例）
