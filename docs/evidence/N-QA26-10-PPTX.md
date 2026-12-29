@@ -271,3 +271,108 @@ package.json:249:    "jszip": "^3.10.1",
 - [ ] mini 专属 `python3 -I ~/work/fleet-console/mini/bin/mq-focus.py tests/unit/services/design tests/integration/designCanvasPptx.test.tsx tests/unit/services/design/pptxExport.test.ts tests/renderer/design/designCanvasPersistence.actor.test.ts tests/renderer/components/livePreviewAndCanvasI18n.test.tsx` 未跑，云端直接运行上述 Vitest。
 - [ ] 最终 HEAD 的 CI/typecheck 与队列 prompt gate 待验，仅按实际 job 认定。无模型可见改动。npx tsx scripts/check-prompt-gate-evidence.ts --receipt-path 返回 docs/eval/prompt-receipts/85e5648e8ad8f0449e06f19ad3756eb00c366e37cd54d89530427b1acf3c33f2.json，未运行 gate 或修改回执。
 - 排除项为全仓测试、Playwright（无 UI、renderer 或交互代码变更）、桌面包及样本交付流程。
+
+## PR #5497 合并复验
+
+从 origin/mq/qa26-10-pptx e18f43f65f9e0d72c5ad7eb05128485f2ec9040b 起步，先合并同名远端（Already up to date），再合并 origin/main 08da4f214e87a4f11c653dff66c24c69e8a043c5。自动合并无冲突，无手工取舍。被测双亲提交 a5d70b932f0ffca5b8a4f7db356402567501d24e，后续只追加本文。运行 ID tmp.o35Yae9QE9，原始日志在 /tmp/tmp.o35Yae9QE9，制品目录 /tmp/tmp.M3PekWMEzK。版本同首段。
+
+与原实测 7ad966867e8181eb0bb299c194d4087b11193778 比较，以下命令退出 0 且无输出。①②⑤ 涉及的画布 UI、存取、导出链路，③⑥ 的写入器和检查器，④ 的原套件均未变化。沿用上文逐条原文、输入、命令与运行证据，并用新制品交叉验证。无独立 UI 截图或模型运行要求。
+
+```
+git diff --exit-code 7ad966867 HEAD -- src/host/{services/design/pptxExport.ts,ipc/workspace*.ts} src/renderer/components/design tests/integration/designCanvasPptx.test.tsx tests/unit/services/design tests/renderer/design/designCanvasPersistence.actor.test.ts tests/renderer/components/livePreviewAndCanvasI18n.test.tsx
+```
+
+### 通过
+
+- db7d45e04a385e6f ① red then blue 与 exports visible nodes before and after a saved reorder 均通过。green:4–5,10–16 的直接导出、重排前、存档重开后分别符合红蓝、红蓝、蓝红，绿图仍丢弃，坐标不变。
+- 9bf379b0b4e81671 ② 通过。green:4–5,11–12,15–16 六页逐字节相等，源 4:3，显示 16:9，零原点、无裁剪。复跑本文 113–133 行命令，open:1–3 未提示修复，pdf:14,34,54 各 2 页，pixels:1–6 中心及四角 30/30 符合预期。
+- 484bc30e6564d965 ③ 和 ⑤ 通过。四次原包对照通过，rejects swap slide IDs、repeat first image、remove media、fake PK 均命中指定错误（green:6–9）。
+- f6f2c10d8c1582cb ④ 通过。原回归命令见第 161 行，unit:41–44,73–74。⑥ 通过，见下方反向变异。
+
+按 green:4–16、open:1–3、pdf 页数、pixels:1–6 摘录。
+
+```
+direct.pptx ppt/presentation.xml 256 rId2 ppt/slides/slide1.xml rId1 ppt/media/image-1-1.png red.png 96 bytes equal, 8x6 at 0,0 12192000x6858000
+direct.pptx ppt/presentation.xml 257 rId3 ppt/slides/slide2.xml rId1 ppt/media/image-2-1.png blue.png 95 bytes equal, 8x6 at 0,0 12192000x6858000
+swap slide IDs rejected: slide 1 expected red.png PNG bytes
+repeat first image rejected: slide 2 expected blue.png PNG bytes
+remove media rejected: missing part: ppt/media/image-2-1.png
+fake PK rejected: end of central directory
+before.pptx Downloads/neo-design-1798568496276.pptx
+before.pptx ppt/presentation.xml 256 rId2 ppt/slides/slide1.xml rId1 ppt/media/image-1-1.png red.png 96 bytes equal, 8x6 at 0,0 12192000x6858000
+before.pptx ppt/presentation.xml 257 rId3 ppt/slides/slide2.xml rId1 ppt/media/image-2-1.png blue.png 95 bytes equal, 8x6 at 0,0 12192000x6858000
+reopened green.png,10,20,true blue.png,20,20,false red.png,0,20,false
+after.pptx Downloads/neo-design-1798568496306.pptx
+after.pptx ppt/presentation.xml 256 rId2 ppt/slides/slide1.xml rId1 ppt/media/image-1-1.png blue.png 95 bytes equal, 8x6 at 0,0 12192000x6858000
+after.pptx ppt/presentation.xml 257 rId3 ppt/slides/slide2.xml rId1 ppt/media/image-2-1.png red.png 96 bytes equal, 8x6 at 0,0 12192000x6858000
+convert /tmp/tmp.M3PekWMEzK/direct.pptx as a Impress document -> /tmp/tmp.M3PekWMEzK/direct.pdf using filter : impress_pdf_Export
+convert /tmp/tmp.M3PekWMEzK/before.pptx as a Impress document -> /tmp/tmp.M3PekWMEzK/before.pdf using filter : impress_pdf_Export
+convert /tmp/tmp.M3PekWMEzK/after.pptx as a Impress document -> /tmp/tmp.M3PekWMEzK/after.pdf using filter : impress_pdf_Export
+Pages:           2
+Pages:           2
+Pages:           2
+direct-1.png 640 360 255,0,0 255,0,0 255,0,0 255,0,0 255,0,0
+direct-2.png 640 360 0,0,255 0,0,255 0,0,255 0,0,255 0,0,255
+before-1.png 640 360 255,0,0 255,0,0 255,0,0 255,0,0 255,0,0
+before-2.png 640 360 0,0,255 0,0,255 0,0,255 0,0,255 0,0,255
+after-1.png 640 360 0,0,255 0,0,255 0,0,255 0,0,255 0,0,255
+after-2.png 640 360 255,0,0 255,0,0 255,0,0 255,0,0 255,0,0
+```
+
+### 反向变异复验与失败项
+
+复跑第 57 行命令与同一变异。树外备份，Python finally 还原，字节相同，git diff --exit-code HEAD -- src 返回 0。仅故意变异退出 1，六项均在有效包第二页失败。首次恢复运行因子 shell 未继承日志目录报 bash: line 1: /green: Permission denied，未启动 Vitest。导出目录变量后重跑成功。red:16–22,26–35 与 green:18–19 如下。
+
+```
+ ❯ tests/integration/designCanvasPptx.test.tsx (6 tests | 6 failed) 156ms
+   × red then blue 37ms
+   × rejects swap slide IDs 14ms
+   × rejects repeat first image 13ms
+   × rejects remove media 12ms
+   × rejects fake PK 12ms
+   × exports visible nodes before and after a saved reorder 47ms
+ FAIL  tests/integration/designCanvasPptx.test.tsx > red then blue
+AssertionError: slide 2 expected blue.png PNG bytes: expected false to be true // Object.is equality
+
+- Expected
++ Received
+
+- true
++ false
+
+ ❯ checkDeck tests/integration/designCanvasPptx.test.tsx:127:100
+ Test Files  1 passed (1)
+      Tests  6 passed (6)
+```
+
+### Acceptance self-check 复验
+
+- [x] 恢复后共 12 文件 62 通过，0 失败，0 跳过。上述 31 条 grep 加 -nH 全部命中（grep:1–35）。第 162 行四项公开检查 4/4，另用 --receipt-path 解析新路径，未改回执或版本。摘录 unit:41–44,73–74 与 static:2–16。
+```
+ ✓ tests/unit/services/design/pptxExport.test.ts > imagesToPptx > packs 2 PNGs into a valid PPTX (ZIP magic PK, non-trivial size) 23ms
+ ✓ tests/unit/services/design/pptxExport.test.ts > imagesToPptx > packs a single image as well 5ms
+ ✓ tests/unit/services/design/pptxExport.test.ts > imagesToPptx > throws a readable error on empty array 2ms
+ ✓ tests/unit/services/design/pptxExport.test.ts > imagesToPptx > throws when an image buffer is empty 1ms
+ Test Files  11 passed (11)
+      Tests  56 passed (56)
+> code-agent@0.35.0 typecheck
+> node node_modules/typescript7/bin/tsc --noEmit
+
+typecheck=0
+eslint=0
+[host-chinese-error-ratchet] 扫描 602 个 host 源文件
+[host-chinese-error-ratchet] 中文 error 字面量 current=138 baseline=146
+[host-chinese-error-ratchet] 同步通道桥出站 send 调用 5 个，内联中文 current=0 baseline=0
+[host-chinese-error-ratchet] ✓ 低于基线 8 个；由队列基线单统一处理，单卡未删中文 error 文案时不要改动基线
+[attention-budget-ratchet] 扫描 22 个命中文件、114 个 injectSystemMessage/injectAdvisoryTailMessage 调用
+[attention-budget-ratchet] 本地无守卫静态注入总量 current=86 baseline=86
+[attention-budget-ratchet] 实时语音条件路径 current=103 baseline=103 tolerance=±10%
+[attention-budget-ratchet] ✓ 注入点计数、无守卫静态总量与语音固定开销均未超基线
+287 tests/integration/designCanvasPptx.test.tsx
+docs/eval/prompt-receipts/b723dc476b23baf5f0a3562d3795bcfd64db2208dfd0308e98711ba003d81623.json
+```
+
+### 未运行与待验
+
+- [ ] NOT_RUN gates:fast / private-inputs / mini。仓根一次探针 probe:1 为 MISSING，交付 HEAD 待下游补验。mini mq-focus 未运行。
+- [ ] 交付 HEAD 的 CI/typecheck 与队列 prompt gate 待验，仅按实际 job 范围认定。全仓、Playwright、桌面包和样本交付流程沿用前述排除理由。
