@@ -383,27 +383,12 @@ if (process.platform === 'darwin') {
     expect(result).toMatchObject({ state: 'recording', gaps: [], steps: expectedThree });
   });
 
+  const committedE2 = [{ ...initial, selection: 'E2' }, editE2, gridDetail, moveE3];
   it('records cell, sheet and copy when switching sheets by keyboard shortcut, deduplicating repeated grid events', () => {
-    const result = replay([
-      { ...initial, selection: 'E2' },
-      editE2,
-      gridDetail,
-      moveE3,
-      gridSummary,
-      gridSummary,
-      gridSummary,
-      panel,
-      savedCopy,
-    ]);
+    const result = replay([...committedE2, gridSummary, gridSummary, gridSummary, panel, savedCopy]);
     expect(result).toMatchObject({ state: 'recording', gaps: [], steps: expectedThree });
 
-    const thereAndBack = replay([
-      { ...initial, selection: 'E2' },
-      gridSummary,
-      gridSummary,
-      gridDetail,
-      gridDetail,
-    ]);
+    const thereAndBack = replay([{ ...initial, selection: 'E2' }, gridSummary, gridSummary, gridDetail, gridDetail]);
     expect(thereAndBack).toMatchObject({
       state: 'recording',
       gaps: [],
@@ -424,13 +409,37 @@ if (process.platform === 'darwin') {
     });
   });
 
-  const committedE2 = [{ ...initial, selection: 'E2' }, editE2, gridDetail, moveE3];
   const detailButton = { AXRole: 'AXButton', AXIdentifier: '销售明细' };
   const unreadableButton = { ...tabSummary.node, failure: 'AXIdentifier' };
   const unresolved = { ...gridSummary, tabs: [detailButton, unreadableButton] };
   const retry = { ...gridSummary, tabs: [detailButton, tabSummary.node] };
   const stop = { op: 'stop', recordingId: 'fixture' };
   const incomplete = { gaps: ['unknown-sheet'], steps: [expectedThree[0], expectedThree[2]] };
+
+  const cancelled = [{ ...initial, begin: true, selection: 'E2' }, editE2, gridDetail];
+  const timeout = { event: 'check', wait: 0.6 };
+  it.each([
+    ['timer', [timeout], []],
+    ['tab', [tabSummary, gridSummary], [expectedThree[1]]],
+    ['shortcut', [{ ...gridSummary, selection: 'A1' }], [expectedThree[1]]],
+    ['save', [panel, savedCopy], [expectedThree[2]]],
+    ['stop', [], []],
+  ] as const)('recognizes Esc without another Name Box notification before %s', (_, events, steps) => {
+    expect(replay([...cancelled, ...events, stop]).reply).toMatchObject({ reason: 'done', steps, gaps: [] });
+  });
+
+  it('requires a verified return to the original cell to infer Esc', () => {
+    const typing = [{ ...initial, selection: 'E2' }, editE2];
+    for (const event of [gridSummary, tabSummary, { ...gridDetail, selection: 'E3' }]) {
+      expect(replay([...typing, event, stop]).gaps).toEqual(['unfinished-entry']);
+    }
+    for (const change of [{ selection: 'E3' }, { boxFailure: 'AXSubrole' }, { boxFailure: 'AXValue' }]) {
+      expect(replay([...cancelled, { ...timeout, ...change }, stop]).gaps).toEqual(['late-commit']);
+    }
+    expect(replay([...typing, { ...gridDetail, focus: editE2.node }, stop]).gaps).toEqual(['unfinished-entry']);
+    expect(replay([...typing, { ...gridDetail, boxFailure: 'AXRole' }, gridSummary, stop]).gaps).toEqual(['unfinished-entry']);
+    expect(replay([...cancelled, timeout, moveE3])).toMatchObject({ unfinished: false, steps: [], gaps: [] });
+  });
 
   it.each([
     ['shortcut', []],
@@ -813,7 +822,9 @@ if (process.platform === 'darwin') {
 
     // A complete recording (gaps: []) still becomes ready once sources are chosen.
     const cleanKey = await start();
-    current = { ...current, state: 'recording', reason: '', steps: expectedThree, gaps: [] };
+    const clean = replay([...cancelled, timeout, editE2, gridDetail, moveE3, gridSummary, panel, savedCopy]);
+    expect(clean).toMatchObject({ state: 'recording', steps: expectedThree, gaps: [] });
+    current = { ...current, state: 'recording', reason: '', steps: clean.steps, gaps: clean.gaps };
     await routes.desktopFinish({}, cleanKey);
     const cleanSynth = await routes.desktopSynthesize({}, { ...cleanKey, language: 'zh' }) as { draft: DemoDraft };
     expect(cleanSynth.draft.hasGaps).toBeUndefined();

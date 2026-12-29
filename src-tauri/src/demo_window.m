@@ -171,7 +171,7 @@ static void answer(NSDictionary *args, NSDictionary *result) {
     NSDictionary *_edit;
     NSMutableArray *_steps, *_gaps;
     NSTimeInterval _deadline, _lastRead, _silence, _saveUntil, _returnUntil;
-    BOOL _zh, _readLogged, _doubt, _starting;
+    BOOL _zh, _readLogged, _doubt, _starting, _returnedToCell;
     NSTimeInterval _retryUntil;
     // Main-thread only
     NSPanel *_panel;
@@ -325,7 +325,33 @@ static void answer(NSDictionary *args, NSDictionary *result) {
     [self resetInputKeepingSheet:NO];
 }
 
+- (BOOL)atEditAddress {
+    BOOL panel = NO;
+    readFailed = NO;
+    if (!_box || ![_address isEqual:_edit[@"address"]] || secure(_box) || readFailed ||
+        ![self owns:_box panel:&panel] || panel || readFailed) return NO;
+    return [_address isEqual:text(_box, @"AXValue")] && !readFailed;
+}
+
+// Excel need not notify the Name Box on Esc. Keep the normal Return window
+// open for a move, then settle an unmoved edit at the next boundary. After
+// a verified switch the Name Box already belongs to the destination sheet.
+- (void)finishEntry:(NSString *)event role:(NSString *)role switched:(BOOL)switched {
+    if (!_edit && !_doubt) return;
+    BOOL cancelled = _edit && _returnUntil && _returnedToCell &&
+        (switched || [self atEditAddress]);
+    if (!cancelled) {
+        BOOL late = _returnUntil && now() > _returnUntil;
+        [self noteGap:_doubt ? @"value-in-doubt" : late ? @"late-commit" : @"unfinished-entry"
+                event:event role:role];
+    }
+    _edit = nil;
+    _doubt = NO;
+    _returnUntil = 0;
+}
+
 - (void)end:(NSString *)why {
+    if ([why isEqual:@"done"] && !_retryUntil) [self finishEntry:why role:@"-" switched:NO];
     BOOL hadPending = _edit != nil || _doubt;
     BOOL hadDoubt = _doubt;
     [self detach];
@@ -441,6 +467,7 @@ static BOOL mayBeEditor(id node) {
 }
 
 - (void)unreadableGrid:(NSString *)event {
+    _returnedToCell = NO;
     _address = nil;
     if (!_sheet && !_initialLayout) {
         // A grid was observed, but there is no baseline for the next grid.
@@ -561,12 +588,7 @@ static BOOL mayBeEditor(id node) {
     if (readFailed) { [self unreadable:node event:event]; return; }
     _retryUntil = 0;
     if (panel) {
-        if (_edit || _doubt) {
-            [self noteGap:_doubt ? @"value-in-doubt" : @"unfinished-entry" event:event role:role];
-            _edit = nil;
-            _doubt = NO;
-            _returnUntil = 0;
-        }
+        [self finishEntry:event role:role switched:NO];
         _saveUntil = now() + saveCompletionLimit;
     }
     if (![_file isEqual:file]) {
@@ -578,11 +600,10 @@ static BOOL mayBeEditor(id node) {
         [self display];
         return;
     }
-    if ((_edit || _doubt) && _returnUntil && now() > _returnUntil) {
-        [self noteGap:_doubt ? @"value-in-doubt" : @"late-commit" event:event role:role];
-        _edit = nil;
-        _doubt = NO;
-        _returnUntil = 0;
+    BOOL expired = _returnUntil && now() > _returnUntil;
+    if (expired && ![role isEqual:@"AXLayoutArea"] &&
+        !([role isEqual:@"AXTextField"] && [event isEqual:@"AXValueChanged"])) {
+        [self finishEntry:event role:role switched:NO];
     }
     if (panel || !relevant) return;
 
@@ -594,16 +615,10 @@ static BOOL mayBeEditor(id node) {
         return;
     }
     if ([role isEqual:@"AXButton"] && [event isEqual:@"AXFocusedUIElementChanged"]) {
-        if (_edit || _doubt) {
-            [self noteGap:_doubt ? @"value-in-doubt" : @"unfinished-entry" event:event role:role];
-            _edit = nil;
-            _doubt = NO;
-            _returnUntil = 0;
-        }
+        [self finishEntry:event role:role switched:NO];
         _tab = identifier;
         _address = nil;
     } else if ([role isEqual:@"AXLayoutArea"]) {
-        if (_edit || _doubt) _returnUntil = now() + 0.5;
         readFailed = NO;
         NSString *layout = text(node, @"AXDescription");
         if (readFailed || !layout.length) {
@@ -640,13 +655,18 @@ static BOOL mayBeEditor(id node) {
             [self display];
         }
         if (!sheet || changed) {
-            if (_edit || _doubt) {
-                [self noteGap:_doubt ? @"value-in-doubt" : @"unfinished-entry" event:event role:role];
-                _edit = nil;
-                _doubt = NO;
-                _returnUntil = 0;
-            }
+            [self finishEntry:event role:role switched:sheet && changed];
             _address = nil;
+        } else if (expired) {
+            [self finishEntry:event role:role switched:NO];
+        } else if (_edit || _doubt) {
+            if (!_returnUntil) {
+                _returnUntil = now() + 0.5;
+                _returnedToCell = NO;
+            }
+            if (_edit && [event isEqual:@"AXFocusedUIElementChanged"] && [node isEqual:focus]) {
+                _returnedToCell = [self atEditAddress];
+            }
         }
         if (!_address && current.count == 3 && [sheet isEqual:current[0]]) {
             _box = current[1];

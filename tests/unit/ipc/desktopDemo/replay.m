@@ -76,6 +76,7 @@ int main(void) {
                 break;
             }
             advance += [row[@"wait"] doubleValue];
+            if (row[@"boxFailure"]) box[@"failure"] = row[@"boxFailure"];
             app[@"failure"] = row[@"appFailure"];
             window[@"failure"] = row[@"fileFailure"];
             if ([row[@"resume"] boolValue]) [demo resetInput];
@@ -129,7 +130,7 @@ int main(void) {
             @"state":[demo valueForKey:@"state"], @"reason":[demo valueForKey:@"reason"] ?: @"",
             @"displayReason":demo.displayReason ?: @"", @"reply":reply ?: NSNull.null,
             @"steps":[demo valueForKey:@"steps"] ?: @[], @"gaps":[demo valueForKey:@"gaps"] ?: @[],
-            @"detached":@(demo.detached), @"unfinished":@([demo valueForKey:@"edit"] != nil)
+            @"detached":@(demo.detached), @"unfinished":[demo valueForKey:@"edit"] ? @YES : @NO
         } options:0 error:nil];
         [NSFileHandle.fileHandleWithStandardOutput writeData:json];
     }
