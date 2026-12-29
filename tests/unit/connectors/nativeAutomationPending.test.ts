@@ -575,3 +575,187 @@ describe('Stop while a dialog is open', () => {
     expect(mock.launch).toHaveBeenCalledTimes(1);
   });
 });
+
+describe('repeating after allowing automation lets the second Reminders question run', () => {
+  const harmlessRead = 'tell application id "com.apple.reminders" to get name of every list';
+  const expectedPrefix = ['-e', 'try', '-e', harmlessRead, '-e', 'end try', '-e', `log "${answeredMark}"`];
+  const listArgs = { action: 'list_reminders', list: 'Fixture list' };
+  const reminderLine = 'stub-1|Fixture list|Check weekly notes|false||';
+
+  it('①a starts a second 90-second guarded script for list_reminders inside the 5-second window and returns the reminders once data is allowed', async () => {
+    killAtBudget();
+    mock.probe.mockResolvedValue(-1744);
+    mock.remindersData.mockResolvedValue(0);
+
+    const first = run(remindersModule, listArgs);
+    await vi.advanceTimersByTimeAsync(wait);
+    await expect(first).resolves.toMatchObject({ ok: false, code: 'awaiting_permission' });
+    expect(mock.launch).toHaveBeenCalledTimes(1);
+
+    mock.probe.mockResolvedValue(0);
+    mock.remindersData.mockResolvedValue(0);
+    const secondCallArgs: string[][] = [];
+    mock.launch.mockImplementation((_cmd, args, { timeout }) => {
+      secondCallArgs.push(args);
+      const isRead = args.join('\n').includes('every reminder');
+      return new Promise((resolve) => {
+        setTimeout(() => resolve({ stdout: isRead ? reminderLine : 'Fixture list' }), Math.min(timeout, 25_000));
+      });
+    });
+
+    await vi.advanceTimersByTimeAsync(1_000);
+    const repeated = run(remindersModule, listArgs);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(mock.launch).toHaveBeenCalledTimes(2);
+    expect(mock.launch.mock.calls[1]?.[2].timeout).toBe(wait);
+    expect(secondCallArgs[0]?.slice(0, 8)).toEqual(expectedPrefix);
+
+    mock.remindersData.mockResolvedValue(3);
+    await vi.advanceTimersByTimeAsync(60_000);
+    const result = await repeated;
+    expect(result).toMatchObject({ ok: true, output: expect.stringContaining('Check weekly notes') });
+  });
+
+  it('①b starts the second guarded script when the silent check from the first dialog is still in flight and automation resolves while data is held', async () => {
+    killAtBudget();
+    let resolveProbe: ((code: number) => void) | undefined;
+    let resolveData: ((status: number) => void) | undefined;
+    mock.probe.mockImplementation(() => mock.launch.mock.calls.length === 0
+      ? Promise.resolve(-1744)
+      : new Promise<number>((resolve) => { resolveProbe = resolve; }));
+    mock.remindersData.mockImplementation(() => new Promise<number>((resolve) => { resolveData = resolve; }));
+
+    const first = run(remindersModule, listArgs);
+    await vi.advanceTimersByTimeAsync(wait);
+    await vi.advanceTimersByTimeAsync(APPLE_EVENTS_PERMISSION_RETRY_WINDOW_MS);
+    await expect(first).resolves.toMatchObject({ ok: false, code: 'awaiting_permission' });
+    expect(mock.launch).toHaveBeenCalledTimes(1);
+
+    await vi.advanceTimersByTimeAsync(1_000);
+    resolveProbe?.(0);
+    await Promise.resolve();
+    await Promise.resolve();
+
+    const secondCallArgs: string[][] = [];
+    mock.launch.mockImplementation((_cmd, args) => {
+      secondCallArgs.push(args);
+      const isRead = args.join('\n').includes('every reminder');
+      return new Promise((resolve) => {
+        setTimeout(() => resolve({ stdout: isRead ? reminderLine : 'Fixture list' }), 25_000);
+      });
+    });
+
+    const repeated = run(remindersModule, listArgs);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(mock.launch).toHaveBeenCalledTimes(2);
+    expect(mock.launch.mock.calls[1]?.[2].timeout).toBe(wait);
+    expect(secondCallArgs[0]?.slice(0, 8)).toEqual(expectedPrefix);
+
+    resolveData?.(3);
+    await vi.advanceTimersByTimeAsync(60_000);
+    const result = await repeated;
+    expect(result).toMatchObject({ ok: true, output: expect.stringContaining('Check weekly notes') });
+  });
+
+  it.each([
+    ['automation still undecided', -1744, false],
+    ['automation still held', -1744, true],
+  ] as const)('③ %s inside the 5-second window does not start a second script', async (_label, probeCode, held) => {
+    killAtBudget();
+    if (held) holdCheckWhileDialogIsOpen(probeCode);
+    else mock.probe.mockResolvedValue(probeCode);
+
+    const first = run(remindersModule, listArgs);
+    await vi.advanceTimersByTimeAsync(held ? wait + APPLE_EVENTS_PERMISSION_RETRY_WINDOW_MS : wait);
+    await expect(first).resolves.toMatchObject({ ok: false, code: 'awaiting_permission' });
+    expect(mock.launch).toHaveBeenCalledTimes(1);
+
+    await vi.advanceTimersByTimeAsync(1_000);
+    const repeated = run(remindersModule, listArgs);
+    await vi.advanceTimersByTimeAsync(toolLimit);
+    await expect(repeated).resolves.toMatchObject({ ok: false, code: 'awaiting_permission' });
+    expect(mock.launch).toHaveBeenCalledTimes(1);
+  });
+
+  it('③ data question itself unanswered inside the 5-second window does not start a second script', async () => {
+    killAtBudget();
+    mock.probe.mockResolvedValue(0);
+    mock.remindersData.mockResolvedValue(0);
+
+    const first = run(remindersModule, listArgs);
+    await vi.advanceTimersByTimeAsync(wait);
+    await expect(first).resolves.toMatchObject({ ok: false, code: 'awaiting_permission' });
+    expect(mock.launch).toHaveBeenCalledTimes(1);
+
+    await vi.advanceTimersByTimeAsync(1_000);
+    const repeated = run(remindersModule, listArgs);
+    await vi.advanceTimersByTimeAsync(wait);
+    await expect(repeated).resolves.toMatchObject({ ok: false, code: 'awaiting_permission' });
+    expect(mock.launch).toHaveBeenCalledTimes(1);
+  });
+
+  it('③ Mail still undecided inside the 5-second window does not start a second script', async () => {
+    killAtBudget();
+    mock.probe.mockResolvedValue(-1744);
+
+    const first = run(mailModule, listMail);
+    await vi.advanceTimersByTimeAsync(wait);
+    await expect(first).resolves.toMatchObject({ ok: false, code: 'awaiting_permission' });
+    expect(mock.launch).toHaveBeenCalledTimes(1);
+
+    await vi.advanceTimersByTimeAsync(1_000);
+    const repeated = run(mailModule, listMail);
+    await vi.advanceTimersByTimeAsync(wait);
+    await expect(repeated).resolves.toMatchObject({ ok: false, code: 'awaiting_permission' });
+    expect(mock.launch).toHaveBeenCalledTimes(1);
+  });
+
+  it('③ data refused after automation was allowed does not wait 90 seconds or report awaiting_permission', async () => {
+    killAtBudget();
+    mock.probe.mockResolvedValue(-1744);
+    mock.remindersData.mockResolvedValue(0);
+
+    const first = run(remindersModule, listArgs);
+    await vi.advanceTimersByTimeAsync(wait);
+    await expect(first).resolves.toMatchObject({ ok: false, code: 'awaiting_permission' });
+    expect(mock.launch).toHaveBeenCalledTimes(1);
+
+    mock.probe.mockResolvedValue(0);
+    mock.remindersData.mockResolvedValue(2);
+    await vi.advanceTimersByTimeAsync(1_000);
+    const repeated = run(remindersModule, listArgs);
+    await vi.advanceTimersByTimeAsync(normalRead + 1_000);
+    const failed = await repeated;
+    expect(failed.ok).toBe(false);
+    expect(failed).not.toHaveProperty('code', 'awaiting_permission');
+    expect(budgets()).toEqual([wait, normalRead]);
+  });
+
+  it('③ reminders_create repeated after Allow still puts the harmless read before the write', async () => {
+    killAtBudget();
+    mock.probe.mockResolvedValue(-1744);
+    mock.remindersData.mockResolvedValue(0);
+
+    const first = run(remindersCreateModule, defaultListReminder);
+    await vi.advanceTimersByTimeAsync(wait);
+    await expect(first).resolves.toMatchObject({ ok: false, code: 'awaiting_permission' });
+    expect(mock.launch).toHaveBeenCalledTimes(1);
+
+    mock.probe.mockResolvedValue(0);
+    mock.remindersData.mockResolvedValue(0);
+    const secondCallArgs: string[][] = [];
+    mock.launch.mockImplementation((_cmd, args) => {
+      secondCallArgs.push(args);
+      return Promise.reject(new Error('script boundary reached'));
+    });
+
+    await vi.advanceTimersByTimeAsync(1_000);
+    const repeated = run(remindersCreateModule, defaultListReminder);
+    await vi.advanceTimersByTimeAsync(1_000);
+    await expect(repeated).resolves.toMatchObject({ ok: false });
+    expect(mock.launch).toHaveBeenCalledTimes(2);
+    expect(mock.launch.mock.calls[1]?.[2].timeout).toBe(wait);
+    expect(secondCallArgs[0]?.slice(0, 8)).toEqual(expectedPrefix);
+    expect(secondCallArgs[0]?.slice(8).join('\n')).toMatch(/make new reminder/);
+  });
+});
