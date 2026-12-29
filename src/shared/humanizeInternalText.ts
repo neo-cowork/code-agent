@@ -1,7 +1,7 @@
 import { internalText } from './i18n/internalText';
 import { currentTaskFolderLabel, readLimitInstruction } from './i18n/toolParamLabels';
 import { resolveSkillName } from './resolveSkillName';
-import { toolUserLabel } from './utils/toolUserLabel';
+import { resolveToolUserLabel, toolUserLabel } from './utils/toolUserLabel';
 import leakPatterns from './internalTextLeakPatterns.json';
 import {
   detectInternalTextLeaks, CATALOG_SLUG_GLOBAL_RE,
@@ -25,54 +25,6 @@ export interface HumanizedInternalTextResult {
   detectedFormats: InternalTextFormat[];
   collapseIntoDetails?: CollapseIntoDetailsInstruction;
 }
-
-const INTERNAL_TOOL_LABELS: Record<string, { zh: string; en: string }> = {
-  ReadDocument: { zh: '读取文档', en: 'Read document' },
-  read_pdf: { zh: '读取文档', en: 'Read document' },
-  ListDirectory: { zh: toolUserLabel('listdirectory', 'zh'), en: toolUserLabel('listdirectory', 'en') },
-  read_file: { zh: toolUserLabel('read', 'zh'), en: toolUserLabel('read', 'en') },
-  write_file: { zh: toolUserLabel('write', 'zh'), en: toolUserLabel('write', 'en') },
-  edit_file: { zh: toolUserLabel('edit', 'zh'), en: toolUserLabel('edit', 'en') },
-  list_directory: { zh: '查看目录', en: 'List directory' },
-  web_fetch: { zh: toolUserLabel('webfetch', 'zh'), en: toolUserLabel('webfetch', 'en') },
-  todo_write: { zh: '更新待办清单', en: 'Update checklist' },
-  spawn_agent: { zh: '启动协作助手', en: 'Start helper' },
-  agent_message: { zh: '发送协作消息', en: 'Send helper message' },
-  delegate_task: { zh: '委派子任务', en: 'Delegate subtask' },
-  declare_deliverables: { zh: '列出交付文件', en: 'List deliverables' },
-  library_add: { zh: toolUserLabel('library_add', 'zh'), en: toolUserLabel('library_add', 'en') },
-  meeting_records: { zh: '查看会议记录', en: 'View meeting records' },
-  schedule_task: { zh: '安排定时任务', en: 'Schedule a task' },
-  sleep_until: { zh: toolUserLabel('sleep_until', 'zh'), en: toolUserLabel('sleep_until', 'en') },
-  task_create: { zh: toolUserLabel('task_create', 'zh'), en: toolUserLabel('task_create', 'en') },
-  task_update: { zh: toolUserLabel('task_update', 'zh'), en: toolUserLabel('task_update', 'en') },
-  wake_on: { zh: toolUserLabel('wake_on', 'zh'), en: toolUserLabel('wake_on', 'en') },
-  wake_on_event: { zh: toolUserLabel('wake_on_event', 'zh'), en: toolUserLabel('wake_on_event', 'en') },
-  task_status: { zh: '查看任务进度', en: 'Check task status' },
-  steer_task: { zh: '调整任务方向', en: 'Steer task' },
-  cancel_task: { zh: '停止任务', en: 'Stop task' },
-  memory_store: { zh: '保存记忆', en: 'Save memory' },
-  memory_search: { zh: toolUserLabel('memorysearch', 'zh'), en: toolUserLabel('memorysearch', 'en') },
-  tool_search: { zh: '查找可用工具', en: 'Find available tools' },
-  computer_use: { zh: '操作桌面界面', en: 'Control desktop screen' },
-  browser_action: { zh: '操作浏览器', en: 'Control browser' },
-  plan_update: { zh: '更新执行计划', en: 'Update plan' },
-  plan_read: { zh: '查看执行计划', en: 'Read plan' },
-  findings_write: { zh: '记录关键发现', en: 'Record findings' },
-  AskUserQuestion: { zh: '向你确认问题', en: 'Ask a clarifying question' },
-  NotebookEdit: { zh: '编辑笔记本', en: 'Edit notebook' },
-  MultiEdit: { zh: '批量编辑文件', en: 'Batch-edit files' },
-  ToolSearch: { zh: '查找可用工具', en: 'Find available tools' },
-  AgentSpawn: { zh: '启动协作助手', en: 'Start helper' },
-  TaskManager: { zh: '管理后台任务', en: 'Manage background tasks' },
-  delegate_session: { zh: '转交到另一个会话', en: 'Hand off to another chat' },
-  list_session_candidates: { zh: '查找可转交的会话', en: 'Find chats to hand off to' },
-  delegate_existing: { zh: '转交到已有会话', en: 'Hand off to an existing chat' },
-  create_new: { zh: '新建会话', en: 'Create a new chat' },
-  candidateSetId: { zh: '候选会话', en: 'candidate chats' },
-  MemoryRead: { zh: '读取记忆', en: 'Read memory' },
-  Glob: { zh: '按名称查找文件', en: 'Find files by name' },
-};
 
 interface EnglishStatePattern {
   regex: RegExp;
@@ -173,8 +125,53 @@ const TOOL_REFERENCE_RE = new RegExp(
 const CALL_CONTEXT = /\b(?:use|using|call|calling|via|with)[ \t]+$/i;
 const CHECK_CONTEXT = /\b(?:verified|checked|confirmed|validated)[ \t]+(?:by|via|with)[ \t]+$/i;
 
-function describeToolReferences(text: string, lang: InternalTextLanguage): string {
+interface TextSpan {
+  start: number;
+  end: number;
+}
+
+function findPreservedSpans(text: string, literals?: readonly string[]): TextSpan[] {
+  if (!literals?.length) return [];
+  const spans: TextSpan[] = [];
+  for (const literal of literals) {
+    if (!literal) continue;
+    let from = 0;
+    while (from < text.length) {
+      const index = text.indexOf(literal, from);
+      if (index === -1) break;
+      spans.push({ start: index, end: index + literal.length });
+      from = index + literal.length;
+    }
+  }
+  return spans;
+}
+
+function isInsidePreservedSpan(spans: readonly TextSpan[], offset: number, length: number): boolean {
+  const end = offset + length;
+  return spans.some((span) => offset >= span.start && end <= span.end);
+}
+
+function allOccurrencesPreserved(text: string, sample: string, spans: readonly TextSpan[]): boolean {
+  if (!spans.length || !sample) return false;
+  let from = 0;
+  let found = false;
+  while (from < text.length) {
+    const index = text.indexOf(sample, from);
+    if (index === -1) break;
+    found = true;
+    if (!isInsidePreservedSpan(spans, index, sample.length)) return false;
+    from = index + sample.length;
+  }
+  return found;
+}
+
+function describeToolReferences(
+  text: string,
+  lang: InternalTextLanguage,
+  preservedSpans: readonly TextSpan[] = [],
+): string {
   return text.replace(TOOL_REFERENCE_RE, (reference, offset: number) => {
+    if (isInsidePreservedSpan(preservedSpans, offset, reference.length)) return reference;
     const before = text.slice(Math.max(0, offset - 48), offset);
     const after = text.slice(offset + reference.length);
     // A completed check names the method, so describe the action in context.
@@ -189,7 +186,7 @@ function describeToolReferences(text: string, lang: InternalTextLanguage): strin
     }
     // Label the verbs first: a label such as `Read document` starts with one.
     return reference.replace(VERB_TOOL_RE, name => toolUserLabel(name, lang))
-      .replace(INTERNAL_TOOL_GLOBAL_RE, names => humanizeToolToken(names, lang))
+      .replace(INTERNAL_TOOL_GLOBAL_RE, names => humanizeToolToken(names, lang) ?? names)
       .replace(/(?<! )\/(?! )/g, ' / ');
   });
 }
@@ -274,26 +271,47 @@ export function collapseInternalDirectoryPaths(text: string): string {
   return out + text.slice(cursor);
 }
 
-function humanizeMcpToolName(rawName: string, lang: InternalTextLanguage): string {
-  const parts = rawName.replace(/^mcp__/, '').split('__').filter(Boolean);
-  const tail = parts[parts.length - 1] || rawName;
-  const readableTail = tail.replace(/[_-]+/g, ' ').trim();
-  return internalText[lang].plugin(readableTail);
+function humanizeToolToken(token: string, lang: InternalTextLanguage): string | undefined {
+  const labels = token.split('/').map(name => resolveToolUserLabel(name, lang, 'reference'));
+  if (labels.includes(undefined)) return undefined;
+  // Joined alternatives can share one label, so name it once.
+  return [...new Set(labels)].join(' / ');
 }
 
-function humanizeToolToken(token: string, lang: InternalTextLanguage): string {
-  // Joined alternatives can share one label, so name it once.
-  if (token.includes('/')) {
-    return [...new Set(token.split('/').map((name) => humanizeToolToken(name, lang)))].join(' / ');
-  }
-  const known = INTERNAL_TOOL_LABELS[token];
-  if (known) {
-    return known[lang];
-  }
-  if (token.startsWith('mcp__')) {
-    return humanizeMcpToolName(token, lang);
-  }
-  return token;
+// URLs are consumed whole (including query strings); shell snippets are literal.
+// Backticks alone do not imply shell: internal identifiers are often quoted that way.
+const LITERAL_TOOL_TEXT = /\b[A-Za-z][A-Za-z\d+.-]*:\/\/[^\s<>"'`]+|```(?:sh|bash|zsh|shell|fish|SH|BASH|ZSH|SHELL|FISH)\b[\s\S]*?```|`[^`\r\n]+`|^[ \t]*\$[ \t]+[^\r\n]*/;
+
+function replaceToolNamesInProse(
+  text: string,
+  lang: InternalTextLanguage,
+  preservedLiterals?: readonly string[],
+): string {
+  const preservedSpans = findPreservedSpans(text, preservedLiterals);
+  const spans = new RegExp(`${LITERAL_TOOL_TEXT.source}|${INTERNAL_TOOL_GLOBAL_RE.source}`, 'gm');
+  return text.replace(spans, (token, offset: number) => {
+    if (token.includes('://') || token.startsWith('```') || token.trimStart().startsWith('$')) return token;
+    if (isInsidePreservedSpan(preservedSpans, offset, token.length)) return token;
+    if (token.startsWith('`')) {
+      const inner = token.slice(1, -1);
+      if (isInsidePreservedSpan(preservedSpans, offset + 1, inner.length)) return token;
+      // Rewrite an explicit inventory only if every entry is a tool. In an
+      // invocation, anything after the first ID may be a literal argument.
+      const entries = inner.split(/(\s*(?:→|->|,|\band\b|\bor\b)\s*)/);
+      if (entries.length > 1) {
+        const labels = entries.map((entry, i) => i % 2 === 1 ? entry
+          : entry.match(INTERNAL_TOOL_GLOBAL_RE)?.[0] === entry ? humanizeToolToken(entry, lang) : undefined);
+        if (!labels.includes(undefined)) return `\`${labels.join('')}\``;
+      }
+      const first = inner.match(INTERNAL_TOOL_GLOBAL_RE)?.[0];
+      // A quoted tool call starts with its identifier. Keep the arguments,
+      // while a quoted shell command (command first, IDs as args) stays literal.
+      if (!first || !inner.startsWith(first) || isInsidePreservedSpan(preservedSpans, offset + 1, first.length)) return token;
+      const label = humanizeToolToken(first, lang);
+      return label ? `\`${label}${inner.slice(first.length)}\`` : token;
+    }
+    return humanizeToolToken(token, lang) ?? token;
+  });
 }
 
 function summarizeParsedJson(
@@ -327,7 +345,7 @@ function summarizeParsedJson(
 export function humanizeInternalText(
   input: string,
   lang: InternalTextLanguage = 'zh',
-  options: { omitIds?: boolean } = {},
+  options: { omitIds?: boolean; preserveToolLiterals?: readonly string[] } = {},
 ): HumanizedInternalTextResult {
   if (!input) {
     return { text: input, detectedFormats: [] };
@@ -337,29 +355,40 @@ export function humanizeInternalText(
     return { text: internalText.zh.done, detectedFormats: ['english_state_word'] };
   }
 
+  const preservedLiterals = options.preserveToolLiterals?.length
+    ? options.preserveToolLiterals
+    : undefined;
+
   if (options.omitIds) {
     const withoutIds = input.replace(UUID_GLOBAL_RE, '').replace(SESSION_ID_GLOBAL_RE, '')
       .replace(CALL_ID_GLOBAL_RE, '').replace(OU_ID_GLOBAL_RE, '');
     const cleanName = withoutIds === input ? input : withoutIds
       .replace(/[（(]\s*(?:工单|ID|record|ticket|issue)?\s*[）)]/gi, '')
       .replace(/(?:\s*[·:：,，;；|—-]\s*)+$/g, '').replace(/\s{2,}/g, ' ').trim();
-    return humanizeInternalText(cleanName, lang);
+    return humanizeInternalText(cleanName, lang, preservedLiterals ? { preserveToolLiterals: preservedLiterals } : {});
   }
 
   // Keep ordinary verbs intact outside explicit calls and tool inventories.
   input = input.replace(/\b(?:[Uu]se[ \t]+)?Read[ \t]+(?:with[ \t]+)?limit[ \t]*=[ \t]*([1-9]\d*)\b(?!\.\d)/g,
     (_, lines: string) => readLimitInstruction(lines, lang));
+  const preSpans = findPreservedSpans(input, preservedLiterals);
   input = input.replace(/\b(?:tools available|available tools|tool list):[ \t]*\w+(?:,[ \t]*\w+)+(?=[.\n]|$)/gi,
-    (list) => list.replace(/\b(?:Edit|Read)\b/g, (name) => toolUserLabel(name, lang)));
+    (list, listOffset: number) => list.replace(/\b(?:Edit|Read)\b/g, (name, relOffset: number) =>
+      (isInsidePreservedSpan(preSpans, listOffset + relOffset, name.length) ? name : toolUserLabel(name, lang))));
 
-  input = input.replace(VERB_TOOL_NOUN_RE, (name) => toolUserLabel(name, lang));
-  input = describeToolReferences(input, lang);
+  const verbSpans = findPreservedSpans(input, preservedLiterals);
+  input = input.replace(VERB_TOOL_NOUN_RE, (_match, name: string, offset: number) =>
+    (isInsidePreservedSpan(verbSpans, offset, name.length) ? name : toolUserLabel(name, lang)));
+  input = describeToolReferences(input, lang, findPreservedSpans(input, preservedLiterals));
 
   input = input.replace(ISOLATED_TASK_FOLDER, (_, slash: string | undefined) =>
     slash ? '' : currentTaskFolderLabel[lang]);
   input = input.replace(TASK_WORKSPACE_PREFIX, '');
   input = input.replace(ABBREVIATED_HOME_PATH_RE, (_, name: string) => name);
-  const leaks = detectInternalTextLeaks(input);
+  const leakSpans = findPreservedSpans(input, preservedLiterals);
+  const leaks = detectInternalTextLeaks(input).filter(
+    (leak) => !(leak.format === 'internal_tool_name' && allOccurrencesPreserved(input, leak.sample, leakSpans)),
+  );
   if (leaks.length === 0) {
     return { text: input, detectedFormats: [] };
   }
@@ -381,7 +410,7 @@ export function humanizeInternalText(
     };
   }
 
-  if (SESSION_ID_EXACT_RE.test(trimmed)) {
+  if (SESSION_ID_EXACT_RE.test(trimmed) && !resolveToolUserLabel(trimmed, lang, 'reference')) {
     return {
       text: internalText[lang].session,
       detectedFormats,
@@ -498,9 +527,7 @@ export function humanizeInternalText(
   }
 
   // 5. Replace internal tool names
-  next = next.replace(INTERNAL_TOOL_GLOBAL_RE, (token) =>
-    humanizeToolToken(token, lang),
-  );
+  next = replaceToolNamesInProse(next, lang, preservedLiterals);
 
   // 5b. Storage paths: drop internal directories before step 6 rewrites the id in place.
   next = collapseInternalDirectoryPaths(next);

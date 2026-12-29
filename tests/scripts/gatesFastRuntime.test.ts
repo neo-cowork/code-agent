@@ -128,7 +128,7 @@ function runFixture(count: number, failing = false, dirOf: (index: number) => st
     if (sharedDependency?.rewriteHiddenDuringRun) {
       write('scripts/check-provider-symmetry.sh', `cat > ${shellQuote(path.join(sharedNodeModules, '.package-lock.json'))} <<'EOF'\n${hiddenLockSource(tinyHiddenRewriteVersion)}EOF\necho hidden-lock-rewritten-during-run\nexit 0\n`);
     }
-    for (const name of ['shell-fail-loud-lint.mjs', 'tsc-tests-ratchet.mjs', 'ci/check-casebank-answers.mjs', 'ci/shared-host-boundary.mjs', 'ci/user-visible-leak.mjs', 'ci/check-no-direct-app-exec.mjs']) {
+    for (const name of ['shell-fail-loud-lint.mjs', 'tsc-tests-ratchet.mjs', 'ci/check-casebank-answers.mjs', 'ci/shared-host-boundary.mjs', 'ci/user-visible-leak.mjs', 'ci/check-no-direct-app-exec.mjs', 'ci/gitleaks-gate.mjs']) {
       write(`scripts/${name}`, name === 'tsc-tests-ratchet.mjs' && opts.ratchet ? opts.ratchet : 'process.exit(0);\n');
     }
     // Start the short hold at the last command before src, independent of Git/npm startup.

@@ -307,6 +307,7 @@ try {
   await gate('user-visible-leak', true, () => command([process.execPath, 'scripts/ci/user-visible-leak.mjs']));
   await gate('commit-checks', true, async () => {
     await command(['bash', 'scripts/check-prompt-version-bump.sh', '--base', receipt.baseSha, '--head', receipt.headSha]);
+    await command([process.execPath, 'scripts/ci/gitleaks-gate.mjs', '--base', receipt.baseSha, '--head', receipt.headSha, '--trusted-ref', receipt.baseSha]);
     const tsFiles = receipt.changedFiles.filter((file) => /\.tsx?$/.test(file) && fs.existsSync(file));
     for (const file of tsFiles) await command(['bash', 'scripts/check-hardcoded-models.sh', '--file', file]);
     const lintFiles = tsFiles.filter((file) => !file.startsWith('docs/'));
