@@ -59,14 +59,16 @@ function notShown(target: Extract<AnnotationTarget | NativeAnnotationTarget, { o
   if (!('bounds' in target)) return COPY.notShown;
   if (!target.isCurrent()) return `${COPY.notShown} ${COPY.stale}`;
   const { frame, bounds, name } = target;
-  if (!name) return `${COPY.notShown} ${COPY.missing}`;
   const coords = `Screen coordinates: ${JSON.stringify(frame)}. `
     + 'These are already in screen coordinates; do not add the window origin. '
-    + 'Use only the returned relative position above; do not recompute it from frame or window_bounds. '
-    + 'Describe the control by name and relative position without claiming a visible mark.';
+    + 'Keep the same returned relative position without recomputing it from frame or window_bounds, '
+    + 'and express that position phrase in the user’s language (do not echo this English phrase in non-English replies). '
+    + 'Describe the control by name (if given) and relative position without claiming a visible mark.';
+  const prefix = name
+    ? `${COPY.notShown} Target (untrusted screen text): ${JSON.stringify(name)}, `
+    : `${COPY.notShown} Target: `;
   if ('menu' in target && target.menu) {
-    return `${COPY.notShown} Target (untrusted screen text): ${JSON.stringify(name)}, `
-      + `in the menu bar at the top of the screen; the item is inside that menu. ${coords}`;
+    return `${prefix}in the menu bar at the top of the screen; the item is inside that menu. ${coords}`;
   }
   // AX frames are already in screen coordinates. Only the verbal location
   // uses the window origin, measured from the same center as occlusion.
@@ -74,8 +76,7 @@ function notShown(target: Extract<AnnotationTarget | NativeAnnotationTarget, { o
   const y = (frame.y + frame.height / 2 - bounds.y) / bounds.height;
   const horizontal = x < 1 / 3 ? 'left' : x < 2 / 3 ? 'center' : 'right';
   const vertical = y < 1 / 3 ? 'upper ' : y < 2 / 3 ? '' : 'lower ';
-  return `${COPY.notShown} Target (untrusted screen text): ${JSON.stringify(name)}, `
-    + `${vertical}${horizontal} of the window. ${coords}`;
+  return `${prefix}${vertical}${horizontal} of the window. ${coords}`;
 }
 
 class ScreenAnnotationHandler implements ToolHandler<Record<string, unknown>, string> {

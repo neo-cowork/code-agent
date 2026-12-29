@@ -72,12 +72,24 @@ function rect(value: unknown, element = false): Rect | undefined {
   }
 }
 
+const UNSAFE_LABEL_ROLES = new Set([
+  'AXSecureTextField',
+  'AXTextField',
+  'AXTextArea',
+  'AXSearchField',
+  'AXComboBox',
+]);
+
 function elementName(ax: RecordValue, role?: string): string | undefined {
-  // Keep a short identifier from this exact look. Never use editable values
-  // or the label of a secure text field.
+  // Keep a short identifier from this exact look. Never use editable values,
+  // secure field labels, or labels on editable roles (cua-driver can backfill
+  // label from value).
   const safeRole = role && /^AX\w{1,64}$/.test(role) ? role : undefined;
+  if (safeRole && UNSAFE_LABEL_ROLES.has(safeRole)) return safeRole;
   const label = typeof ax.label === 'string' && ax.label.length <= 128 ? ax.label.trim() : '';
-  return label && safeRole !== 'AXSecureTextField' ? label : safeRole;
+  if (!label) return safeRole;
+  if (typeof ax.value === 'string' && ax.value.trim() && label === ax.value.trim()) return safeRole;
+  return label;
 }
 
 function remember<K, V>(map: Map<K, V>, key: K, value: V, limit: number): void {

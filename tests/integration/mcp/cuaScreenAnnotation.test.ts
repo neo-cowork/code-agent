@@ -205,6 +205,10 @@ describe('native point_on_screen through ToolExecutor and stdio', () => {
         { element_index: 2, role: 'AXTextField', value: 'private field', frame: { x: 170, y: 100, w: 30, h: 20 } },
         { element_index: 3, role: 'AXSecureTextField', label: 'Master Password', value: 's3cr3t', frame: { x: 170, y: 100, w: 30, h: 20 } },
         { element_index: 4, role: 'AXButton', label: 'x'.repeat(129), frame: { x: 170, y: 100, w: 30, h: 20 } },
+        { element_index: 5, role: 'AXTextField', label: 'copied value', value: 'copied value', frame: { x: 170, y: 100, w: 30, h: 20 } },
+        { element_index: 6, role: 'AXTextArea', label: 'draft body', frame: { x: 170, y: 100, w: 30, h: 20 } },
+        { element_index: 7, role: 'AXSearchField', label: 'query secret', frame: { x: 170, y: 100, w: 30, h: 20 } },
+        { element_index: 8, role: 'AXComboBox', label: 'typed combo', frame: { x: 170, y: 100, w: 30, h: 20 } },
       ],
     });
     await look();
@@ -222,6 +226,43 @@ describe('native point_on_screen through ToolExecutor and stdio', () => {
     const overlong = await point(4, options, 'Click button', undefined, false);
     expect(overlong.error).toContain('"AXButton"');
     expect(overlong.error).not.toContain('x'.repeat(100));
+
+    await look();
+    const backfilled = await point(5, options, 'Click input', undefined, false);
+    expect(backfilled.error).toContain('"AXTextField"');
+    expect(backfilled.error).not.toContain('copied value');
+
+    await look();
+    const area = await point(6, options, 'Click area', undefined, false);
+    expect(area.error).toContain('"AXTextArea"');
+    expect(area.error).not.toContain('draft body');
+
+    await look();
+    const search = await point(7, options, 'Click search', undefined, false);
+    expect(search.error).toContain('"AXSearchField"');
+    expect(search.error).not.toContain('query secret');
+
+    await look();
+    const combo = await point(8, options, 'Click combo', undefined, false);
+    expect(combo.error).toContain('"AXComboBox"');
+    expect(combo.error).not.toContain('typed combo');
+  });
+
+  it('keeps screen coordinates and relative position when a current frame-only element has no name or role', async () => {
+    await install();
+    const frameOnly = { x: 50, y: 40, width: 80, height: 24 };
+    state({ elements: [{ element_index: 3, frame: { ...signIn, x: 50 } }] });
+    await look();
+    const result = await point(3, options, 'Click control.', undefined, false);
+    expect(annotations).toEqual([expect.objectContaining(frameOnly)]);
+    expect(result).toMatchObject({ success: false, metadata: { code: 'SCREEN_ANNOTATION_UNAVAILABLE' } });
+    expect(result.error).toContain('The mark was not shown.');
+    expect(result.error).not.toMatch(/not in the current view|Look again|untrusted screen text|undefined/i);
+    // Center is (50+40, 40+12) = (90, 52) inside [20, 220) x [40, 140) => x=0.35 (center), y=0.12 (upper).
+    expect(result.error).toContain('upper center of the window');
+    expect(result.error).toContain(`Screen coordinates: ${JSON.stringify(frameOnly)}`);
+    expect(result.error).toMatch(/do not add the window origin/i);
+    expect(result.error?.match(/-?\d+(?:\.\d+)?/g)?.map(Number)).toEqual([50, 40, 80, 24]);
   });
 
   it.each([
