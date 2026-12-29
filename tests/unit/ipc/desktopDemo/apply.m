@@ -5,6 +5,7 @@
 
 static NSMutableArray *sent;         // the arguments of every call that would reach Excel
 static NSMutableDictionary *script;  // scripted answers, by operation
+static NSMutableSet *takenNames;     // workbook names already open in Excel
 static double advance;
 static BOOL trusted = YES, running = YES, front = YES, launched = NO;
 static BOOL allowActivation, activated;
@@ -46,6 +47,7 @@ static void hide(id window) {
 
 static NSDictionary *fixtureExcel(NSArray<NSString *> *input) {
     [sent addObject:input];
+    if ([input[0] isEqual:@"taken"] && [takenNames containsObject:input[1]]) return @{ @"taken": @YES };
     NSDictionary *answer = script[input[0]] ?: @{ @"ok": @YES };
     if (answer[@"error"]) return answer;
     if ([input[0] isEqual:@"open"]) show(app[@"opening"]);
@@ -82,6 +84,7 @@ int main(void) {
     @autoreleasepool {
         sent = [NSMutableArray array];
         script = [NSMutableDictionary dictionary];
+        takenNames = [NSMutableSet set];
         NSData *input = NSFileHandle.fileHandleWithStandardInput.readDataToEndOfFile;
         NSArray *events = [NSJSONSerialization JSONObjectWithData:input options:0 error:nil];
         Replay *replay = [Replay new];
@@ -123,6 +126,7 @@ int main(void) {
             if (row[@"running"]) running = [row[@"running"] boolValue];
             if (row[@"trusted"]) trusted = [row[@"trusted"] boolValue];
             if (row[@"automation"]) automation = [row[@"automation"] intValue];
+            if (row[@"takenNames"]) [takenNames addObjectsFromArray:row[@"takenNames"]];
             for (NSString *op in @[@"taken", @"state", @"cell", @"sheet", @"save", @"open", @"close"]) {
                 if (!row[op]) continue;
                 NSString *answer = row[op];
@@ -135,6 +139,7 @@ int main(void) {
             if (!row[@"op"]) continue;
             NSMutableDictionary *args = [@{ @"op": row[@"op"], @"runId": row[@"runId"] ?: @"00000000-0000-4000-8000-000000000001" } mutableCopy];
             if (path) args[@"path"] = path;
+            if (row[@"outputName"]) args[@"outputName"] = row[@"outputName"];
             if (row[@"step"]) args[@"step"] = row[@"step"];
             [replies addObject:[replay run:args] ?: NSNull.null];
         }

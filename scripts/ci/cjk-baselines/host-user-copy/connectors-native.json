@@ -1,0 +1,6 @@
+{
+  "files": {
+    "src/host/connectors/native/calendar.ts": 4,
+    "src/host/connectors/native/photos.ts": 6
+  }
+}

@@ -7,12 +7,15 @@ export type WorkbookChoice =
   | { windowId: string; title: string; fileName: string; disabled?: undefined }
   | { disabled: 'numbers' | 'wps' | 'xlsx'; title?: string };
 
+export type DesktopGapReason = 'unknown-sheet' | 'unknown-address' | 'value-in-doubt' | 'late-commit' | 'unfinished-entry';
+
 export type DesktopSnapshot = {
   state: 'recording' | 'paused' | 'stopped';
   recordingId: string;
   reason: '' | 'sensitive-input' | 'done' | 'time-limit' | 'left-window' | 'left-app' |
     'closed' | 'changed-file' | 'interrupted' | 'discarded' | 'host-lost';
   steps: DesktopStep[];
+  gaps: DesktopGapReason[];
 };
 export type DesktopState = { state: 'idle' } | (DesktopSnapshot & { source: DesktopSource; remainingMs: number });
 

@@ -11,6 +11,7 @@ const zh = {
   'time-limit': '已满 10 分钟，录制结束。', 'left-window': '已切换窗口，录制结束。', 'left-app': '已切换应用，录制结束。',
   closed: '工作簿已关闭，录制结束。', 'changed-file': '窗口里的文件已改变，录制结束。', interrupted: '录制中断。',
   done: '示范完成', discarded: '记录已丢弃', 'host-lost': '连接中断，已清除记录。',
+  recordingGaps: '有操作没录下来，不能试跑或启用。请丢弃后重新示范一次。',
   // Trying and running the learned steps, always on a copy.
   trial: '试跑只在 Neo 复制出的副本上进行，你的原文件不会改动。',
   tryFirst: '请先换一份工作簿试跑，通过后才能启用。',
@@ -65,6 +66,7 @@ const en: typeof zh = {
   'time-limit': 'Stopped after 10 minutes.', 'left-window': 'Stopped when you switched windows.', 'left-app': 'Stopped when you switched apps.',
   closed: 'Stopped when the workbook closed.', 'changed-file': 'Stopped because the file changed.', interrupted: 'Recording interrupted.',
   done: 'Recording complete', discarded: 'Recording discarded', 'host-lost': 'Disconnected. Recording cleared.',
+  recordingGaps: 'Some actions were not recorded, so these steps cannot be tried or enabled. Discard them and show the steps again.',
   trial: 'A trial works on a copy Neo makes. Your original file is not changed.',
   tryFirst: 'Try the steps on another workbook before enabling this skill.',
   ready: 'Steps complete. Ready to try on another workbook.', copyLast: 'The last step has to be saving a copy',

@@ -66,6 +66,7 @@ const ALL_TOOLS = [
 ];
 
 let observation = 0;
+let listAppsCalls = 0;
 
 function frame(state) {
   const width = state?.captureWidth ?? 200;
@@ -139,10 +140,21 @@ server.setRequestHandler('tools/call', async (request) => {
   }
 
   if (toolName === 'list_apps') {
+    listAppsCalls += 1;
     recordCall(toolName, args);
+    const dyn = readDynamicState();
+    const active = Array.isArray(dyn?.activeSequence) && dyn.activeSequence.length > 0
+      ? dyn.activeSequence[Math.min(listAppsCalls - 1, dyn.activeSequence.length - 1)]
+      : dyn?.active;
+    const app = {
+      pid: 42,
+      name: dyn?.appName ?? 'Notes',
+      running: true,
+      ...(typeof active === 'boolean' ? { active } : {}),
+    };
     return {
       content: [{ type: 'text', text: 'Found one running app.' }],
-      structuredContent: { apps: [{ pid: 42, name: readDynamicState()?.appName ?? 'Notes', running: true }] },
+      structuredContent: { apps: [app] },
     };
   }
 
