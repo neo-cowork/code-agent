@@ -139,13 +139,17 @@ describe('shared application feedback surface', () => {
       useAppStore.setState({ sidebarCollapsed: true });
       meetings.getState().show({ id: 'weekly', title: 'Weekly', body: 'Join' });
       const shell = <><ToastContainer /><MeetingReminderSlot /></>;
-      const { rerender } = render(<>{shell}<div data-testid="cron-center-panel">Summary</div></>);
+      const { rerender } = render(<>{shell}<div data-testid="cron-center-panel"><header><p>Summary</p></header></div></>);
       const meeting = screen.getByTestId('meeting-reminder-slot');
       vi.spyOn(meeting, 'offsetLeft', 'get').mockReturnValue(16);
       vi.spyOn(meeting, 'offsetWidth', 'get').mockReturnValue(280);
       fireEvent.resize(window);
       const runs = screen.getByTestId('cron-center-panel');
       expect(runs.style.marginLeft).toBe('312px');
+      vi.spyOn(screen.getByText('Summary'), 'getBoundingClientRect').mockReturnValue(new DOMRect(384, 100, 300, 20));
+      act(() => { useToastStore.getState().addToast('info', 'Saved', 0); });
+      fireEvent.resize(window);
+      expect(screen.getByTestId('toast-container').style.top).toBe('120px');
       rerender(<>{shell}<section data-testid="chat-welcome">Introduction</section></>);
       await act(async () => { await Promise.resolve(); });
       const welcome = screen.getByTestId('chat-welcome');

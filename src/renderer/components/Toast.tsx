@@ -55,6 +55,12 @@ function positionStack(stack: HTMLElement, topOffset: number) {
   const modals = Array.from(document.querySelectorAll('[aria-modal="true"]'))
     .filter((node) => !stack.contains(node) && isInteractiveVisible(node));
   const scopeRoot: ParentNode = modals.length > 0 ? modals[modals.length - 1] : document;
+  // In Automations the tabs end above the subtitle. The collapsed meeting
+  // moves that text into the right corner, so clear its last line as well.
+  const subtitle = scopeRoot.querySelector('[data-testid="cron-center-panel"] header p');
+  if (subtitle && document.querySelector('[data-slot="meeting-reminder"][data-anchor="top-left"]')) {
+    top = Math.max(top, subtitle.getBoundingClientRect().bottom);
+  }
   const controls = Array.from(scopeRoot.querySelectorAll(
     'button, [role="button"], input, textarea, [contenteditable="true"]',
   )).filter((node) => !stack.contains(node) && isInteractiveVisible(node))
