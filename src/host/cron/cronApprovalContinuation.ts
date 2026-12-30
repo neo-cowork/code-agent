@@ -22,6 +22,7 @@ import { truncateSummaryAtBoundary } from '../../shared/truncateSummary';
 import { toolUserLabel } from '../../shared/utils/toolUserLabel';
 import { resolveAgent } from '../agent/agentRegistry';
 import { approvalParkEvents } from '../agent/approvalParkEvents';
+import { dropAnsweredStepArgs } from '../agent/timedOutStepArgs';
 import { takeUnattendedApprovalDenials } from '../agent/unattendedApprovalTerminal';
 import { projectInferenceHistory } from '../context/inferenceHistory';
 import { getPermissionModeManager } from '../permissions/modes';
@@ -859,6 +860,7 @@ export function declineLateApprovalContinuation(input: {
     source: input.source,
   }, now);
   if (!claim.claimed) return { outcome: 'already_handled', row: claim.existing };
+  dropAnsweredStepArgs(db, input.approvalId);
   if (executionId) {
     persistReplayStateOnExecution(executionId, {
       approvalId: input.approvalId,

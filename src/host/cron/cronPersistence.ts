@@ -613,6 +613,7 @@ export async function markInterruptedCronExecutions(): Promise<void> {
     if (recovered > 0) {
       console.error(`[CronService] Marked ${recovered} interrupted approval continuation(s) as stopped`);
     }
+    (await import('../agent/timedOutStepArgs')).dropOrphanedStepArgs(db);
   } catch (error) {
     console.error('[CronService] Failed to mark interrupted executions:', error);
   }

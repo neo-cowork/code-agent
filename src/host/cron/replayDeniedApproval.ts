@@ -34,6 +34,7 @@ import {
 import { resolveAgent } from '../agent/agentRegistry';
 import { restoreParkedFileRead } from '../agent/parkedApprovalFileRead';
 import { hashLedgerFormArgs, parseParkedApprovalPayload } from '../agent/parkedApprovalSurvival';
+import { dropAnsweredStepArgs, readApprovedStepArgs } from '../agent/timedOutStepArgs';
 import { sanitizeToolCallsForHistory } from '../agent/messageHandling/converter';
 import { persistedToolCall } from '../runtime/ledgerToolExecution';
 import { getDatabase } from '../services/core/databaseService';
@@ -48,7 +49,6 @@ import {
   getApprovalContinuation,
   isCronContinuationSessionBusy,
   persistReplayStateOnExecution,
-  readContinuationScope,
   registerBusySessionContinuationRunner,
   registerWaitingContinuationRunner,
   resolveExecutionIdForSession,
@@ -57,6 +57,7 @@ import {
   type CronApprovalContinuationSource,
   type RunContinuationTurnPorts,
 } from './cronApprovalContinuation';
+import { readContinuationScope } from './cronApprovalContinuationResult';
 import { loadCronExecutionById, updateCronExecutionResult } from './cronPersistence';
 import { getCronService } from './cronService';
 
@@ -299,9 +300,10 @@ async function executeClaimedStepAndContinue(input: {
   const payload = row ? parseParkedApprovalPayload(row.payloadJson) : null;
   const argsRef = payload?.argsRef;
   const persisted = messages && argsRef?.toolCallId ? persistedToolCall(messages, argsRef.toolCallId) : null;
+  const stepArgs = readApprovedStepArgs(db, payload, persisted?.toolCall.arguments);
   const workingDirectory = await ports.resolveWorkingDirectory(sessionId);
 
-  if (!messages || !payload || !argsRef || !persisted || !workingDirectory) {
+  if (!messages || !payload || !argsRef || !persisted || !stepArgs || !workingDirectory) {
     const reason = !workingDirectory ? 'working_directory_unavailable' : 'step_unavailable';
     const stoppedReplay: DeniedApprovalReplayResult = {
       approvalId,
@@ -369,17 +371,18 @@ async function executeClaimedStepAndContinue(input: {
   }
 
   let stepReplay: DeniedApprovalReplayResult;
+  if (db) dropAnsweredStepArgs(db, approvalId);
   try {
     const readFailure = await restoreParkedFileRead(
       messages,
       persisted.assistantMessage,
-      persisted.toolCall,
+      { ...persisted.toolCall, arguments: stepArgs },
       sessionId,
       workingDirectory,
     );
     const result = readFailure ?? await ports.executeTool({
       name: persisted.toolCall.name,
-      arguments: persisted.toolCall.arguments,
+      arguments: stepArgs,
       sessionId,
       sourceMessageId: persisted.assistantMessage.id,
       toolCallId: persisted.toolCall.id,
@@ -544,7 +547,6 @@ export async function replayDeniedApproval(input: {
     !argsRef?.sessionId
     || !argsRef.toolCallId
     || !payload.argsFingerprint
-    || payload.ledgerFaithful !== true
   ) {
     return { status: 'unavailable', reason: 'args_unavailable' };
   }
@@ -573,9 +575,10 @@ export async function replayDeniedApproval(input: {
     return { status: 'unavailable', reason: 'fingerprint_mismatch' };
   }
 
-  const recomputedFingerprint = hashLedgerFormArgs(
-    sanitizeLedgerArgsForFingerprint(persisted.toolCall.name, persisted.toolCall.arguments),
-  );
+  // A shortened call is already in its history form; shortening it again would restate its lengths.
+  const recomputedFingerprint = hashLedgerFormArgs(payload.ledgerFaithful === true
+    ? sanitizeLedgerArgsForFingerprint(persisted.toolCall.name, persisted.toolCall.arguments)
+    : persisted.toolCall.arguments);
   if (recomputedFingerprint !== payload.argsFingerprint) {
     logger.warn('Denied approval replay fingerprint mismatch', {
       executionId,
@@ -583,6 +586,10 @@ export async function replayDeniedApproval(input: {
       toolCallId: argsRef.toolCallId,
     });
     return { status: 'unavailable', reason: 'fingerprint_mismatch' };
+  }
+
+  if (!readApprovedStepArgs(db, payload, persisted.toolCall.arguments)) {
+    return { status: 'unavailable', reason: 'args_unavailable' };
   }
 
   const scope = readContinuationScope(execution.result);
