@@ -536,7 +536,7 @@
         "npmScript": "test:swarm:e2e",
         "config": "tests/e2e/playwright.e2e.config.ts"
       },
-      "reason": "ScheduleConfirmCard flex-col sticky action footer visibility and scroll containment across 960x640..1440x900 viewports"
+      "reason": "ScheduleConfirmCard flex-col sticky action footer visibility and short-window scroll fallback across 1024x420, 960x640, 1200x800, and 1440x900 viewports"
     },
     {
       "path": "tests/e2e/cross-tab-same-session-live-turn.spec.ts",

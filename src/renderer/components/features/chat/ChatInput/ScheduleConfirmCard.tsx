@@ -400,7 +400,7 @@ export const ScheduleConfirmCard: React.FC<ScheduleConfirmCardProps> = ({
   return (
     <div
       data-schedule-confirm
-      className="mb-2 flex max-h-[calc(100dvh-280px)] flex-col px-3 py-3 bg-indigo-500/10 border border-badge-accent/20 rounded-lg animate-fadeIn"
+      className="mb-2 flex max-h-[max(8.75rem,calc(100dvh-280px))] flex-col overflow-y-auto px-3 py-3 bg-indigo-500/10 border border-badge-accent/20 rounded-lg animate-fadeIn"
     >
       <div className="flex shrink-0 items-start gap-2">
         <Clock3 className="w-4 h-4 text-badge-accent shrink-0 mt-0.5" />
@@ -422,7 +422,7 @@ export const ScheduleConfirmCard: React.FC<ScheduleConfirmCardProps> = ({
 
       {/* 滚动区上限保持 40dvh（不靠放大高度糊弄）：底部开关与主操作按钮固定在滚动区外的 sticky footer，
           内容区在 960×640 叠加日历预检横幅时独立滚动，footer 恒定可见且不被裁切。 */}
-      <div data-schedule-confirm-body className="mt-2.5 flex-1 min-h-0 max-h-[40dvh] space-y-1.5 overflow-y-auto">
+      <div data-schedule-confirm-body className="mt-2.5 flex-1 min-h-[5.5rem] max-h-[40dvh] space-y-1.5 overflow-y-auto">
         {rows.map((row) => (
           <div
             key={row.key}

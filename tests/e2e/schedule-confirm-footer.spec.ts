@@ -255,6 +255,14 @@ const SCENARIOS = [
     expectScrollableBody: true,
     testMultilineComposer: false,
   },
+  {
+    id: '1440x900-calendar-banner',
+    viewport: { width: 1440, height: 900 },
+    draft: DRAFT_WITH_CALENDAR_BANNER,
+    withCalendarBanner: true,
+    expectScrollableBody: false,
+    testMultilineComposer: false,
+  },
 ] as const;
 
 for (const scenario of SCENARIOS) {
@@ -365,6 +373,8 @@ for (const scenario of SCENARIOS) {
     // Typing 4 lines in [data-chat-input] must not push card header above ChatView or composer toolbar below 640px.
     if (scenario.testMultilineComposer) {
       const input = page.locator('[data-chat-input]');
+      const singleLineBox = await input.boundingBox();
+      expect(singleLineBox, 'single-line chat input boundingBox missing').toBeTruthy();
       await input.click();
       await page.keyboard.type('第一行补充说明');
       await page.keyboard.press('Shift+Enter');
@@ -373,6 +383,17 @@ for (const scenario of SCENARIOS) {
       await page.keyboard.type('第三行补充说明');
       await page.keyboard.press('Shift+Enter');
       await page.keyboard.type('第四行补充说明');
+
+      await expect(input).toHaveAttribute(
+        'data-plain-text',
+        '第一行补充说明\n第二行补充说明\n第三行补充说明\n第四行补充说明',
+      );
+      const multiLineBox = await input.boundingBox();
+      expect(multiLineBox, 'multiline chat input boundingBox missing').toBeTruthy();
+      expect(
+        multiLineBox!.height,
+        `${scenario.id}: 4-line Shift+Enter input should grow taller than single-line composer`,
+      ).toBeGreaterThan(singleLineBox!.height + 24);
 
       await saveShot(page, `schedule-confirm-${scenario.id}-scrolled-on-multiline.png`);
 
@@ -423,3 +444,38 @@ for (const scenario of SCENARIOS) {
     }
   });
 }
+
+test('1024x420 short Web window preserves readable body minimum height and reaches footer via whole-card scroll fallback', async ({ page }) => {
+  const card = await openScheduleConfirmCard(page, { width: 1024, height: 640 }, DRAFT_WITH_CALENDAR_BANNER, true);
+  await page.setViewportSize({ width: 1024, height: 420 });
+  await expect(card).toBeVisible();
+
+  const body = card.locator('[data-schedule-confirm-body]');
+  const whenRow = card.locator('[data-schedule-row="when"]');
+  const toggle = card.getByRole('switch');
+  const submit = card.locator('[data-schedule-confirm-submit]');
+  const cancel = card.locator('[data-schedule-confirm-cancel]');
+
+  const bodyMetrics = await body.evaluate((el) => ({
+    clientHeight: el.clientHeight,
+    scrollHeight: el.scrollHeight,
+  }));
+  // Body must retain its minimum operable height (>= 80px for 5.5rem) rather than collapsing to 0px.
+  expect(bodyMetrics.clientHeight).toBeGreaterThanOrEqual(80);
+  await expect(whenRow).toBeVisible();
+
+  // Scroll the card container to reach footer actions in the 420px short window and verify hit-testability + toggle interaction.
+  await card.evaluate((el) => {
+    el.scrollTop = el.scrollHeight;
+  });
+  await expect.poll(async () => (await measureControl(card, submit)).centerHit).toBe(true);
+  const submitShortGeom = await measureControl(card, submit);
+  const cancelShortGeom = await measureControl(card, cancel);
+  expect(submitShortGeom.insideViewport && submitShortGeom.insideCard && submitShortGeom.centerHit).toBe(true);
+  expect(cancelShortGeom.insideViewport && cancelShortGeom.insideCard && cancelShortGeom.centerHit).toBe(true);
+
+  await toggle.scrollIntoViewIfNeeded();
+  await expect(toggle).toHaveAttribute('aria-checked', 'false');
+  await toggle.click();
+  await expect(toggle).toHaveAttribute('aria-checked', 'true');
+});

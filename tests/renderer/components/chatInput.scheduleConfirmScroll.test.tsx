@@ -45,10 +45,10 @@ it('keeps the mail confirmation actions outside the viewport-bounded body', asyn
   const cancel = container.querySelector('[data-schedule-confirm-cancel]');
   await waitFor(() => expect(body?.querySelector('#cron-event-mail-account')).not.toBeNull());
   expect(Array.from(card?.classList ?? [])).toEqual(
-    expect.arrayContaining(['flex', 'flex-col', 'max-h-[calc(100dvh-280px)]']),
+    expect.arrayContaining(['flex', 'flex-col', 'overflow-y-auto', 'max-h-[max(8.75rem,calc(100dvh-280px))]']),
   );
   expect(Array.from(body?.classList ?? [])).toEqual(
-    expect.arrayContaining(['flex-1', 'min-h-0', 'overflow-y-auto', 'max-h-[40dvh]']),
+    expect.arrayContaining(['flex-1', 'min-h-[5.5rem]', 'overflow-y-auto', 'max-h-[40dvh]']),
   );
   expect(footer).not.toBeNull();
   expect(toggle).not.toBeNull();
