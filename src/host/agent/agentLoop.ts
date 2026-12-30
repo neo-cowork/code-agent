@@ -467,7 +467,8 @@ export class AgentLoop {
       beginWorkDirectoryRun(trackedWorkDir);
       // 轮级只判定一次；普通预定义 agent（如 explore）不会取得角色记忆写入身份。
       this.ctx.persistentRoleId = await resolvePersistentRoleId(this.ctx.agentId);
-      effectiveUserMessage = await this.injectPersistentRoleContext(effectiveUserMessage);
+      this.ctx.roleChatProposal = undefined;
+      effectiveUserMessage = await this.injectPersistentRoleContext(effectiveUserMessage, displayPrompt ?? userMessage);
       const storedUserPrompt = displayPrompt ?? userMessage;
       const sourceUserMessage = storedUserPrompt !== effectiveUserMessage
         ? [...this.ctx.messages].reverse().find((message) => message.role === 'user')
@@ -531,7 +532,20 @@ export class AgentLoop {
     return { progressKey, phase: 'model', detail, held, progressAt };
   }
 
-  private async injectPersistentRoleContext(userMessage: string): Promise<string> {
+  /** Without it the role still answers with its own memory and history. */
+  private async openRoleChatProposal(roleId: string, userText: string): Promise<void> {
+    try {
+      const { openRoleChatProposal } = await import('../services/roleAssets/roleChatProposal');
+      this.ctx.roleChatProposal = await openRoleChatProposal(this.ctx, userText);
+    } catch (error) {
+      logger.warn('[AgentLoop] new-role suggestions unavailable (non-blocking)', {
+        roleId,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+  }
+
+  private async injectPersistentRoleContext(userMessage: string, userText: string): Promise<string> {
     if (this.ctx.memoryMode === 'off') return userMessage;
     const roleId = this.ctx.persistentRoleId;
     if (!roleId || userMessage.includes(`<role_assets role="${roleId}">`)) return userMessage;
@@ -540,7 +554,9 @@ export class AgentLoop {
       const roleBlock = await buildRoleContextBlock(roleId, this.ctx.workingDirectory);
       if (!roleBlock) return userMessage;
       logger.info('[AgentLoop] foreground role assets injected', { roleId, sessionId: this.ctx.sessionId });
-      return mergeTurnSystemContext([roleBlock], userMessage);
+      await this.openRoleChatProposal(roleId, userText);
+      const guidance = this.ctx.roleChatProposal?.guidance;
+      return mergeTurnSystemContext([roleBlock, ...(guidance ? [guidance] : [])], userMessage);
     } catch (error) {
       logger.warn('[AgentLoop] foreground role assets injection failed (non-blocking)', {
         roleId,
@@ -557,6 +573,10 @@ export class AgentLoop {
     if (this.ctx.memoryMode === 'off' || this.ctx.persistLongTermMemory === false) return;
     const roleId = this.ctx.persistentRoleId;
     if (!roleId || this.ctx.control.isCancelled || this.conversationRuntime.wasInterrupted()) return;
+    void this.ctx.roleChatProposal?.store().catch((error) => logger.warn('[AgentLoop] new-role suggestion not stored (non-blocking)', {
+      roleId,
+      error: error instanceof Error ? error.message : String(error),
+    }));
     const finalMessage = [...this.ctx.messages].reverse().find((message) => (
       message.role === 'assistant'
       && !assistantMessageIdsBeforeRun.has(message.id)

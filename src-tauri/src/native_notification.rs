@@ -177,7 +177,68 @@ fn notification_id(user_info: &serde_json::Value) -> Option<&str> {
         .filter(|id| !id.is_empty())
 }
 
+const NOTIFICATION_REQUEST_ID_PREFIX: &str = "agent-neo-notification-";
+const NOTIFICATION_REQUEST_STABLE_ID_PREFIX: &str = "agent-neo-notification-id-";
+const NOTIFICATION_REQUEST_HASH_ID_PREFIX: &str = "agent-neo-notification-hash-";
+const MAX_INLINE_REQUEST_ID_LEN: usize = 128;
+
+fn is_safe_inline_request_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= MAX_INLINE_REQUEST_ID_LEN
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+}
+
+fn sha256_hex(input: &str) -> String {
+    let digest = ring::digest::digest(&ring::digest::SHA256, input.as_bytes());
+    let mut hex = String::with_capacity(digest.as_ref().len() * 2);
+    for byte in digest.as_ref() {
+        use std::fmt::Write as _;
+        let _ = write!(&mut hex, "{byte:02x}");
+    }
+    hex
+}
+
+/// Map a non-blank notification `id` to a deterministic, collision-resistant
+/// `UNNotificationRequest` identifier so post and `retract_system_notification`
+/// construct the exact same identifier (OS-level Notification Center replacement
+/// and retraction semantics require packaged macOS real-device verification).
+/// Returns `None` for empty or whitespace-only `id` values.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn stable_notification_request_identifier(id: &str) -> Option<String> {
+    if id.trim().is_empty() {
+        return None;
+    }
+    if is_safe_inline_request_id(id) {
+        Some(format!("{NOTIFICATION_REQUEST_STABLE_ID_PREFIX}{id}"))
+    } else {
+        Some(format!(
+            "{NOTIFICATION_REQUEST_HASH_ID_PREFIX}{}",
+            sha256_hex(id)
+        ))
+    }
+}
+
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn ephemeral_notification_request_identifier() -> String {
+    static EPHEMERAL_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let seq = EPHEMERAL_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    format!("{NOTIFICATION_REQUEST_ID_PREFIX}{nanos}-{seq}")
+}
+
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn notification_request_identifier(id: Option<&str>) -> String {
+    id.and_then(stable_notification_request_identifier)
+        .unwrap_or_else(ephemeral_notification_request_identifier)
+}
+
 /// Select UNC request identifiers whose `userInfo[neoNotificationId]` matches `target_id`.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn matching_delivered_identifiers<'a>(
     delivered: &'a [(String, Option<String>)],
     target_id: &str,
@@ -191,6 +252,27 @@ fn matching_delivered_identifiers<'a>(
             (user_info_id.as_deref() == Some(target_id)).then_some(identifier.as_str())
         })
         .collect()
+}
+
+/// Compute all UNC request identifiers to retract for `target_id`:
+/// always includes the deterministic stable request identifier (for pending + delivered
+/// direct removal), followed by any deduplicated legacy delivered identifiers whose
+/// `userInfo[neoNotificationId]` matches `target_id`.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn retract_request_identifiers(
+    target_id: &str,
+    delivered: &[(String, Option<String>)],
+) -> Vec<String> {
+    let Some(stable) = stable_notification_request_identifier(target_id) else {
+        return Vec::new();
+    };
+    let mut identifiers = vec![stable];
+    for legacy in matching_delivered_identifiers(delivered, target_id) {
+        if !identifiers.iter().any(|existing| existing == legacy) {
+            identifiers.push(legacy.to_string());
+        }
+    }
+    identifiers
 }
 
 fn clicked_payload(id: &str, session_id: Option<&str>) -> serde_json::Value {
@@ -613,13 +695,7 @@ fn post_unc_with_session(
             unsafe { content.setUserInfo(&user_info) };
         }
 
-        let identifier = NSString::from_str(&format!(
-            "agent-neo-notification-{}",
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_nanos()
-        ));
+        let identifier = NSString::from_str(&notification_request_identifier(id));
         let request = UNNotificationRequest::requestWithIdentifier_content_trigger(
             &identifier,
             &content,
@@ -667,7 +743,7 @@ fn retract_unc(id: &str) -> Result<(), String> {
     if decide_backend(in_app_bundle, true) != NotificationBackend::Unc {
         return Err("UNUserNotificationCenter is reserved for macOS app bundles".to_string());
     }
-    if id.is_empty() {
+    if stable_notification_request_identifier(id).is_none() {
         return Ok(());
     }
     objc2::exception::catch(std::panic::AssertUnwindSafe(|| retract_unc_inner(id)))
@@ -683,8 +759,18 @@ fn retract_unc_inner(id: &str) -> Result<(), String> {
     use std::ptr::NonNull;
     use std::sync::mpsc;
 
+    let Some(stable_identifier) = stable_notification_request_identifier(id) else {
+        return Ok(());
+    };
+
     autoreleasepool(|_| {
         let center = UNUserNotificationCenter::currentNotificationCenter();
+        let stable_ns = NSArray::from_retained_slice(&[NSString::from_str(&stable_identifier)]);
+        center.removePendingNotificationRequestsWithIdentifiers(&stable_ns);
+        center.removeDeliveredNotificationsWithIdentifiers(&stable_ns);
+
+        // Best-effort sweep for any legacy delivered banners posted with timestamp identifiers
+        // whose userInfo[neoNotificationId] matches `id`.
         let (sender, receiver) = mpsc::channel();
         let completion: RcBlock<dyn Fn(NonNull<NSArray<UNNotification>>)> =
             RcBlock::new(move |notifications: NonNull<NSArray<UNNotification>>| {
@@ -710,16 +796,16 @@ fn retract_unc_inner(id: &str) -> Result<(), String> {
                 });
             });
         center.getDeliveredNotificationsWithCompletionHandler(&completion);
-        let delivered = receiver
-            .recv_timeout(UNC_CALLBACK_TIMEOUT)
-            .map_err(|_| {
-                "UNUserNotificationCenter getDeliveredNotifications timed out".to_string()
-            })?;
-        let to_remove = matching_delivered_identifiers(&delivered, id);
-        if !to_remove.is_empty() {
-            let identifiers: Vec<_> = to_remove.into_iter().map(NSString::from_str).collect();
-            let ns_identifiers = NSArray::from_retained_slice(&identifiers);
-            center.removeDeliveredNotificationsWithIdentifiers(&ns_identifiers);
+        if let Ok(delivered) = receiver.recv_timeout(UNC_CALLBACK_TIMEOUT) {
+            let legacy_only: Vec<_> = retract_request_identifiers(id, &delivered)
+                .into_iter()
+                .filter(|identifier| identifier != &stable_identifier)
+                .map(|identifier| NSString::from_str(&identifier))
+                .collect();
+            if !legacy_only.is_empty() {
+                let ns_identifiers = NSArray::from_retained_slice(&legacy_only);
+                center.removeDeliveredNotificationsWithIdentifiers(&ns_identifiers);
+            }
         }
         Ok(())
     })
@@ -1308,6 +1394,136 @@ mod tests {
             super::matching_delivered_identifiers(&delivered, "notif-dup"),
             vec!["unc-4", "unc-5"]
         );
+    }
+
+    #[test]
+    fn same_id_produces_identical_request_identifier() {
+        let first = super::notification_request_identifier(Some("banner-pending-4"));
+        let second = super::notification_request_identifier(Some("banner-pending-4"));
+        assert_eq!(first, second);
+        assert_eq!(first, "agent-neo-notification-id-banner-pending-4");
+
+        let padded_first = super::notification_request_identifier(Some("  banner-pending-4  "));
+        let padded_second = super::notification_request_identifier(Some("  banner-pending-4  "));
+        assert_eq!(padded_first, padded_second);
+        assert!(padded_first.starts_with("agent-neo-notification-hash-"));
+        assert_ne!(first, padded_first);
+
+        let special_first =
+            super::notification_request_identifier(Some("needs-input:sess-123/审批"));
+        let special_second =
+            super::notification_request_identifier(Some("needs-input:sess-123/审批"));
+        assert_eq!(special_first, special_second);
+        assert!(special_first.starts_with("agent-neo-notification-hash-"));
+
+        let long_id = "x".repeat(200);
+        let long_first = super::notification_request_identifier(Some(&long_id));
+        let long_second = super::notification_request_identifier(Some(&long_id));
+        assert_eq!(long_first, long_second);
+        assert!(long_first.starts_with("agent-neo-notification-hash-"));
+    }
+
+    #[test]
+    fn different_ids_produce_distinct_request_identifiers() {
+        let long_a = "x".repeat(200);
+        let long_b = "x".repeat(201);
+        let literal_hash_id = format!("hash-{}", super::sha256_hex("a:b"));
+        let ids = [
+            "banner-a",
+            "banner-b",
+            " banner-a ",
+            "a:b",
+            " a:b ",
+            "a_b",
+            "a/b",
+            "a-b",
+            "会话-1",
+            "会话-2",
+            "id-foo",
+            "hash-foo",
+            literal_hash_id.as_str(),
+            "12345",
+            long_a.as_str(),
+            long_b.as_str(),
+        ];
+        let mapped: std::collections::HashSet<String> = ids
+            .iter()
+            .map(|id| super::notification_request_identifier(Some(id)))
+            .collect();
+        assert_eq!(mapped.len(), ids.len());
+        assert_ne!(
+            super::notification_request_identifier(Some("a:b")),
+            super::notification_request_identifier(Some(&literal_hash_id))
+        );
+    }
+
+    #[test]
+    fn empty_and_whitespace_ids_fall_back_to_unique_ephemeral_identifiers() {
+        let none_1 = super::notification_request_identifier(None);
+        let none_2 = super::notification_request_identifier(None);
+        let empty_1 = super::notification_request_identifier(Some(""));
+        let empty_2 = super::notification_request_identifier(Some(""));
+        let space_1 = super::notification_request_identifier(Some("   \t\n "));
+        let space_2 = super::notification_request_identifier(Some("   \t\n "));
+
+        let all = [&none_1, &none_2, &empty_1, &empty_2, &space_1, &space_2];
+        let unique: std::collections::HashSet<&str> = all.iter().map(|s| s.as_str()).collect();
+        assert_eq!(unique.len(), all.len());
+        for identifier in all {
+            assert!(identifier.starts_with("agent-neo-notification-"));
+            assert!(!identifier.starts_with("agent-neo-notification-id-"));
+            assert!(!identifier.starts_with("agent-neo-notification-hash-"));
+        }
+    }
+
+    #[test]
+    fn retract_request_identifiers_matches_post_identifier_symmetrically() {
+        let long_id = "z".repeat(200);
+        for id in [
+            "banner-pending-4",
+            "  banner-pending-4  ",
+            "needs-input:sess-123/审批",
+            long_id.as_str(),
+        ] {
+            let posted = super::notification_request_identifier(Some(id));
+            // Even when delivered list is empty (e.g. request still pending), retract targets exact posted id.
+            assert_eq!(super::retract_request_identifiers(id, &[]), vec![posted.clone()]);
+
+            // When delivered list already has the stable id plus a legacy timestamp id, dedupes stable id
+            // and still includes the legacy delivered identifier.
+            let delivered = vec![
+                (posted.clone(), Some(id.to_string())),
+                ("agent-neo-notification-1700000000000".to_string(), Some(id.to_string())),
+                ("agent-neo-notification-id-other".to_string(), Some("other".to_string())),
+            ];
+            assert_eq!(
+                super::retract_request_identifiers(id, &delivered),
+                vec![posted, "agent-neo-notification-1700000000000".to_string()]
+            );
+        }
+
+        // Empty / whitespace-only ids retract nothing.
+        let delivered = vec![("agent-neo-notification-1".to_string(), Some("x".to_string()))];
+        assert!(super::retract_request_identifiers("", &delivered).is_empty());
+        assert!(super::retract_request_identifiers("   \t\n ", &delivered).is_empty());
+    }
+
+    #[test]
+    fn click_payload_preserves_original_id_for_normalized_and_hashed_request_ids() {
+        for raw_id in ["banner-pending-4", "needs-input:sess-123/审批"] {
+            let req_id = super::notification_request_identifier(Some(raw_id));
+            assert!(req_id.starts_with("agent-neo-notification-"));
+            assert_ne!(req_id, raw_id);
+
+            let user_info = super::notification_user_info(raw_id, Some("sess-123"), None, false);
+            assert_eq!(
+                payload_from_pairs(&user_info),
+                Some(serde_json::json!({
+                    "id": raw_id,
+                    "sessionId": "sess-123"
+                }))
+            );
+        }
     }
 
     #[test]

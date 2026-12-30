@@ -1,3 +1,5 @@
+export const SHORT_FEEDBACK_TOAST_MS = 3_000;
+
 // 全局 toast 让位机制的中枢契约：发布方是 ToastContainer（components/Toast.tsx），
 // 消费方是会话列表（features/chat/useSessionEntryScroll.ts 的钉底钩子）。变量挂在
 // 根节点上由 CSS 消费（列表 Footer 高度）；事件与变量同步发出，让消费方在同一帧
@@ -30,24 +32,8 @@ export function subscribeToastReserveChange(listener: (reserve: number) => void)
 // 底部决策卡（审批/提问/计划确认）展开时，通知全局 toast 暂时避让到顶部安全区，
 // 防止浮动提示盖住提问输入框或审批按钮（NEO-026）。
 const activeBottomObstructions = new Set<string>();
-const obstructionListeners = new Set<() => void>();
 
 export function setToastBottomObstruction(id: string, active: boolean): void {
-  const prev = activeBottomObstructions.size > 0;
   if (active) activeBottomObstructions.add(id);
   else activeBottomObstructions.delete(id);
-  if ((activeBottomObstructions.size > 0) !== prev) {
-    obstructionListeners.forEach((listener) => listener());
-  }
-}
-
-export function hasToastBottomObstruction(): boolean {
-  return activeBottomObstructions.size > 0;
-}
-
-export function subscribeToastBottomObstruction(listener: () => void): () => void {
-  obstructionListeners.add(listener);
-  return () => {
-    obstructionListeners.delete(listener);
-  };
 }

@@ -1,5 +1,5 @@
 // ============================================================================
-// RoleWakeProposalsCard — 每日醒来「外部增量」巡检给出的一键工作提议
+// RoleWakeProposalsCard — 每日醒来「外部增量」巡检给出的一键工作提议，以及对话中建议的新角色
 // 与首次醒来卡同位挂在专家主会话顶部（RoleFirstWakeThreadBanner）。点击 = 以提议
 // prompt 在该专家会话开一轮对话（发送/写日历仍走审批）；「先不」= 搁置期内不再出现。
 // ============================================================================
@@ -23,9 +23,13 @@ interface RoleWakeProposalsCardProps {
   framed?: boolean;
 }
 
-export const RoleWakeProposalsCard: React.FC<RoleWakeProposalsCardProps> = ({ roleId, framed }) => {
+export const RoleWakeProposalsCard: React.FC<RoleWakeProposalsCardProps & {
+  /** Other chats with this role show its new-role suggestions but leave daily work to its main thread. */
+  newRolesOnly?: boolean;
+}> = ({ roleId, framed, newRolesOnly }) => {
   const { proposals, remove } = useWakeProposals(roleId);
-  return <RoleWakeProposalList roleId={roleId} framed={framed} proposals={proposals} remove={remove} />;
+  const shown = newRolesOnly ? proposals.filter((proposal) => proposal.kind === 'create_role') : proposals;
+  return <RoleWakeProposalList roleId={roleId} framed={framed} proposals={shown} remove={remove} />;
 };
 
 export const RoleWakeProposalList: React.FC<RoleWakeProposalsCardProps & {

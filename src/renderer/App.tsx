@@ -43,6 +43,8 @@ import { useDisclosure } from './hooks/useDisclosure';
 import { useMemoryEvents } from './hooks/useMemoryEvents';
 import { MemoryLearningProvider } from './components/features/memory';
 import { ToastContainer } from './components/Toast';
+import { MeetingReminderSlot } from './components/MeetingReminderSlot';
+import { NotificationEnvStatusBar } from './components/NotificationEnvStatusBar';
 import { ProviderStatusNotice } from './components/ProviderStatusNotice';
 import { SessionExpiredNotice } from './components/SessionExpiredNotice';
 import { SettingsShell } from './components/features/settings/SettingsShell';
@@ -719,6 +721,7 @@ export const App: React.FC = () => {
     <ErrorBoundary>
       <MemoryLearningProvider>
       <ToastContainer />
+      <MeetingReminderSlot />
       <ProviderStatusNotice /><BudgetAlertNotice />
       <VoiceBudgetAlertNotice />
       <CompanionPairRequestCard />
@@ -744,6 +747,7 @@ export const App: React.FC = () => {
               sidebarCollapsed ? 'w-0' : 'w-60'
             }`}
             aria-hidden={sidebarCollapsed}
+            inert={sidebarCollapsed}
           >
             <div className="w-60 h-full flex flex-col">
               <Sidebar newChatRef={newChatRef} />
@@ -832,6 +836,7 @@ export const App: React.FC = () => {
                             通顶、tab 条贴窗口最顶（WorkBuddy）；右栏开关仍在顶栏右端那组，
                             两态同一行同一槽位（2026-07-27 房规：纵向不跳、顶栏单点可达）。 */}
                         <TitleBar />
+                        <NotificationEnvStatusBar />
                         {modelSetupPending && !showSettings && (
                           <ModelSetupPendingBanner
                             settingsOpen={showSettings}

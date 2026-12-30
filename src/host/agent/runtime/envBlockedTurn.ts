@@ -112,7 +112,7 @@ export function envBlockedCancelledClosures(runId: string | undefined, toolCalls
 }
 
 /**
- * Calendar reads and Mail/Reminders Automation blocks park when the run is durable.
+ * Calendar reads and Mail/Reminders/Photos Automation blocks park when the run is durable.
  * Only definite permission failures qualify, never an ordinary timeout with an unknown outcome.
  * Helper-identity permissions park after notice classification in helperEnvBlock. Other native permissions keep the ordinary failure.
  */
