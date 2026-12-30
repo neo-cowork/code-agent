@@ -9,14 +9,17 @@
  *    no new spec may be added as `planned`, `quarantined`, `deprecated`, or
  *    unapproved `realrun-only` (including 1-for-1 replacement). New PR specs
  *    must be genuinely wired (`ciStatus: "wired"`).
- * 3. Every `ciStatus: "wired"` spec is genuinely executed by its declared
- *    non-commented workflow job -> `package.json` `playwright test` command
- *    segment (`--config` + explicit spec list) -> Playwright config (`testDir`
- *    containment + `testMatch` positive match + `testIgnore` non-exclusion).
+ * 3. Every `ciStatus: "wired"` spec is genuinely executed by an actual `run:`
+ *    step in its declared workflow job -> `package.json` `playwright test`
+ *    command segment (`--config`, `--project`, explicit spec list) ->
+ *    Playwright config (`testDir` containment + top-level and project-level
+ *    `testMatch` / `testIgnore`).
  * 4. Every `tests/e2e/**\/*.spec.ts` imports `test` from `fixtures/axeTest`
  *    (never `@playwright/test`, `playwright/test`, or `new AxeBuilder`), except
- *    explicit `quarantine-fix` exemptions capped by a non-increasing ratchet (`<= 5`).
- * 5. Quarantine count (`<= 5`), deprecated count, wired CI floor, and axe coverage ratchets.
+ *    frozen historical `quarantine-fix` exemptions (no new exemptions or 1-for-1
+ *    exemption transfers allowed).
+ * 5. Repository-root boundary & regular-file enforcement on manifest-referenced
+ *    config/workflow/spec paths (rejects `..` escapes and symlinks).
  */
 
 import { execFileSync } from 'node:child_process';
@@ -55,7 +58,7 @@ export const HARD_MAX_AXE_EXEMPT = 5;
 /**
  * Frozen baseline of legacy specs that are not yet wired into PR CI on origin/main.
  * Entries may ONLY be removed as they are wired into CI or deleted; new specs
- * must never be added here without explicit review.
+ * must never be added here.
  */
 export const FROZEN_LEGACY_UNWIRED_SPECS = new Set([
   // pr-required (planned)
@@ -119,6 +122,15 @@ export const FROZEN_LEGACY_UNWIRED_SPECS = new Set([
   'tests/ui.spec.ts',
 ]);
 
+/**
+ * Frozen historical axeExempt paths. Only deletion/migration off exemption is
+ * permitted; adding new axeExempt paths or swapping exemptions onto existing
+ * specs is strictly forbidden.
+ */
+export const FROZEN_LEGACY_AXE_EXEMPT_SPECS = new Set([
+  'tests/e2e/cronGeometry/featuredHeader.spec.ts',
+]);
+
 const DEFAULT_REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const MANIFEST_REL_PATH = 'tests/e2e/e2e-spec-manifest.json';
 
@@ -137,13 +149,103 @@ function stripJsComments(source) {
 }
 
 /**
- * Discover all `tests/**\/*.spec.ts` files.
+ * Find matching closing bracket (`]` or `}`) respecting JS string literals.
+ */
+function findMatchingBracket(text, openIndex, openChar, closeChar) {
+  let depth = 0;
+  let quote = null;
+  for (let i = openIndex; i < text.length; i += 1) {
+    const ch = text[i];
+    if (quote) {
+      if (ch === '\\') {
+        i += 1;
+      } else if (ch === quote) {
+        quote = null;
+      }
+      continue;
+    }
+    if (ch === '\'' || ch === '"' || ch === '`') {
+      quote = ch;
+      continue;
+    }
+    if (ch === openChar) depth += 1;
+    else if (ch === closeChar) {
+      depth -= 1;
+      if (depth === 0) return i;
+    }
+  }
+  return -1;
+}
+
+/**
+ * Split Playwright config source into `{ topLevelSource, projects }`, where
+ * `topLevelSource` has any `projects: [...]` block stripped so project-scoped
+ * `testMatch` / `testIgnore` fields do not masquerade as top-level settings.
+ */
+export function parsePlaywrightConfigScopes(configSource) {
+  const cleaned = stripJsComments(configSource);
+  let topLevelSource = cleaned;
+  const projects = [];
+
+  const projectsKeyRe = /\bprojects\s*:\s*\[/g;
+  let m;
+  while ((m = projectsKeyRe.exec(cleaned)) !== null) {
+    const openIdx = cleaned.indexOf('[', m.index);
+    const closeIdx = findMatchingBracket(cleaned, openIdx, '[', ']');
+    if (closeIdx === -1) break;
+    const arrayBody = cleaned.slice(openIdx + 1, closeIdx);
+    topLevelSource = topLevelSource.replace(cleaned.slice(m.index, closeIdx + 1), '');
+
+    let cursor = 0;
+    while (cursor < arrayBody.length) {
+      const objStart = arrayBody.indexOf('{', cursor);
+      if (objStart === -1) break;
+      const objEnd = findMatchingBracket(arrayBody, objStart, '{', '}');
+      if (objEnd === -1) break;
+      const objText = arrayBody.slice(objStart, objEnd + 1);
+      const nameMatch = objText.match(/\bname\s*:\s*['"]([^'"]+)['"]/);
+      if (nameMatch) {
+        projects.push({
+          name: nameMatch[1],
+          testMatch: extractRawStringList(objText, 'testMatch'),
+          testIgnore: extractRawStringList(objText, 'testIgnore') ?? [],
+        });
+      }
+      cursor = objEnd + 1;
+    }
+  }
+
+  return { topLevelSource, projects };
+}
+
+function extractRawStringList(cleanedFragment, fieldName) {
+  const arrayRe = new RegExp(`\\b${fieldName}\\s*:\\s*\\[([\\s\\S]*?)\\]`, 'm');
+  const arrayMatch = cleanedFragment.match(arrayRe);
+  if (arrayMatch) {
+    const patterns = [];
+    const itemRe = /['"]([^'"]+)['"]/g;
+    let item;
+    while ((item = itemRe.exec(arrayMatch[1])) !== null) {
+      patterns.push(item[1]);
+    }
+    return patterns;
+  }
+  const strRe = new RegExp(`\\b${fieldName}\\s*:\\s*['"]([^'"]+)['"]`);
+  const strMatch = cleanedFragment.match(strRe);
+  if (strMatch) {
+    return [strMatch[1]];
+  }
+  return null;
+}
+
+/**
+ *Discover all `tests/**\/*.spec.ts` files.
  */
 export function discoverSpecFiles(repoRoot) {
   try {
     const out = execFileSync(
       'git',
-      ['ls-files', '--cached', '--others', '--exclude-standard', '-z', 'tests/*.spec.ts', 'tests/**/*.spec.ts'],
+      ['ls-files', '--cached', '--others', '--exclude-standard', '-z', 'tests/*.spec.ts', 'tests/**\/*.spec.ts'],
       { cwd: repoRoot, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] },
     );
     return [...new Set(out.split('\0').filter((f) => f.endsWith('.spec.ts') && fs.existsSync(path.join(repoRoot, f))))].sort();
@@ -166,28 +268,9 @@ export function discoverSpecFiles(repoRoot) {
   }
 }
 
-/**
- * Extract a string or string[] field from a Playwright config (comment-stripped).
- */
 export function extractConfigStringList(configSource, fieldName) {
-  const cleaned = stripJsComments(configSource);
-  const arrayRe = new RegExp(`\\b${fieldName}\\s*:\\s*\\[([\\s\\S]*?)\\]`, 'm');
-  const arrayMatch = cleaned.match(arrayRe);
-  if (arrayMatch) {
-    const patterns = [];
-    const itemRe = /['"]([^'"]+)['"]/g;
-    let item;
-    while ((item = itemRe.exec(arrayMatch[1])) !== null) {
-      patterns.push(item[1]);
-    }
-    return patterns;
-  }
-  const strRe = new RegExp(`\\b${fieldName}\\s*:\\s*['"]([^'"]+)['"]`);
-  const strMatch = cleaned.match(strRe);
-  if (strMatch) {
-    return [strMatch[1]];
-  }
-  return null;
+  const { topLevelSource } = parsePlaywrightConfigScopes(configSource);
+  return extractRawStringList(topLevelSource, fieldName);
 }
 
 export function extractTestIgnorePatterns(configSource) {
@@ -199,8 +282,8 @@ export function extractTestMatchPatterns(configSource) {
 }
 
 export function extractTestDir(configSource) {
-  const cleaned = stripJsComments(configSource);
-  const match = cleaned.match(/\btestDir\s*:\s*['"]([^'"]+)['"]/);
+  const { topLevelSource } = parsePlaywrightConfigScopes(configSource);
+  const match = topLevelSource.match(/\btestDir\s*:\s*['"]([^'"]+)['"]/);
   return match ? match[1] : '.';
 }
 
@@ -235,11 +318,20 @@ export function matchesGlobPattern(relPath, pattern) {
   return new RegExp(regexStr).test(normalizedPath);
 }
 
+function matchesPatternList(relFromTestDir, specRelPath, patterns) {
+  return patterns.some((pattern) => (
+    matchesGlobPattern(relFromTestDir, pattern)
+    || matchesGlobPattern(specRelPath, pattern)
+    || (!pattern.includes('/') && matchesGlobPattern(path.basename(specRelPath), pattern))
+  ));
+}
+
 /**
- * Check `testDir` containment, `testIgnore`, and `testMatch` for a spec against
- * its Playwright config. Returns an array of error strings (empty if valid).
+ * Check `testDir` containment, top-level `testIgnore`/`testMatch`, and
+ * `--project` project-level `testIgnore`/`testMatch` for a spec against its
+ * Playwright config.
  */
-export function validateConfigCoverage(repoRoot, configRelPath, specRelPath, configSource) {
+export function validateConfigCoverage(repoRoot, configRelPath, specRelPath, configSource, selectedProjects = []) {
   const issues = [];
   const configDir = path.dirname(path.join(repoRoot, configRelPath));
   const testDirRel = extractTestDir(configSource);
@@ -252,25 +344,80 @@ export function validateConfigCoverage(repoRoot, configRelPath, specRelPath, con
     return issues;
   }
 
-  const ignorePatterns = extractTestIgnorePatterns(configSource);
-  for (const pattern of ignorePatterns) {
-    if (matchesGlobPattern(relFromTestDir, pattern) || matchesGlobPattern(specRelPath, pattern)) {
-      issues.push(`${specRelPath}: silently ignored by ${configRelPath} testIgnore pattern "${pattern}"`);
+  const { topLevelSource, projects } = parsePlaywrightConfigScopes(configSource);
+  const topIgnorePatterns = extractRawStringList(topLevelSource, 'testIgnore') ?? [];
+  const topMatchPatterns = extractRawStringList(topLevelSource, 'testMatch');
+
+  const checkAgainstScope = (ignoreList, matchList) => {
+    const ignored = ignoreList.find((pattern) => (
+      matchesGlobPattern(relFromTestDir, pattern) || matchesGlobPattern(specRelPath, pattern)
+    ));
+    if (ignored) return { ok: false, reason: `ignored by pattern "${ignored}"` };
+    if (matchList !== null && !matchesPatternList(relFromTestDir, specRelPath, matchList)) {
+      return { ok: false, reason: `not matched by testMatch (${JSON.stringify(matchList)})` };
+    }
+    return { ok: true, reason: null };
+  };
+
+  if (projects.length === 0 || selectedProjects.length === 0) {
+    for (const pattern of topIgnorePatterns) {
+      if (matchesGlobPattern(relFromTestDir, pattern) || matchesGlobPattern(specRelPath, pattern)) {
+        issues.push(`${specRelPath}: silently ignored by ${configRelPath} testIgnore pattern "${pattern}"`);
+      }
+    }
+    if (topMatchPatterns !== null && !matchesPatternList(relFromTestDir, specRelPath, topMatchPatterns)) {
+      issues.push(`${specRelPath}: not matched by ${configRelPath} testMatch (${JSON.stringify(topMatchPatterns)})`);
+    }
+    if (projects.length > 0 && issues.length === 0) {
+      const anyEligible = projects.some((proj) => {
+        const effIgnore = proj.testIgnore.length > 0 ? proj.testIgnore : topIgnorePatterns;
+        const effMatch = proj.testMatch ?? topMatchPatterns;
+        return checkAgainstScope(effIgnore, effMatch).ok;
+      });
+      if (!anyEligible) {
+        issues.push(`${specRelPath}: excluded by every project in ${configRelPath}`);
+      }
+    }
+    return issues;
+  }
+
+  // Explicit `--project` flags provided in script
+  const targetProjects = [];
+  for (const projName of selectedProjects) {
+    const found = projects.find((p) => p.name === projName);
+    if (!found) {
+      issues.push(`${specRelPath}: project "${projName}" not defined in ${configRelPath}`);
+    } else {
+      targetProjects.push(found);
     }
   }
 
-  const matchPatterns = extractTestMatchPatterns(configSource);
-  if (matchPatterns !== null) {
-    const matched = matchPatterns.some((pattern) => (
-      matchesGlobPattern(relFromTestDir, pattern)
-      || (!pattern.includes('/') && matchesGlobPattern(path.basename(specRelPath), pattern))
-    ));
-    if (!matched) {
-      issues.push(`${specRelPath}: not matched by ${configRelPath} testMatch (${JSON.stringify(matchPatterns)})`);
+  if (targetProjects.length > 0) {
+    const results = targetProjects.map((proj) => {
+      const effIgnore = proj.testIgnore.length > 0 ? proj.testIgnore : topIgnorePatterns;
+      const effMatch = proj.testMatch ?? topMatchPatterns;
+      return { name: proj.name, ...checkAgainstScope(effIgnore, effMatch) };
+    });
+    if (!results.some((r) => r.ok)) {
+      const detail = results.map((r) => `${r.name}: ${r.reason}`).join('; ');
+      issues.push(`${specRelPath}: excluded by selected project(s) in ${configRelPath} (${detail})`);
     }
   }
 
   return issues;
+}
+
+/**
+ * Extract `--project=<name>` or `--project <name>` values from a `playwright test` command segment.
+ */
+export function extractSelectedProjects(pwSegment) {
+  const names = [];
+  const re = /(?:^|\s)--project(?:=|\s+)['"]?([A-Za-z0-9_.-]+)['"]?/g;
+  let m;
+  while ((m = re.exec(pwSegment)) !== null) {
+    names.push(m[1]);
+  }
+  return names;
 }
 
 /**
@@ -282,7 +429,7 @@ export function validatePlaywrightScript(specPath, npmScript, scriptCmd, expecte
   const pwSegment = segments.find((seg) => /(?:^|\s)(?:npx\s+)?playwright\s+test(?:\s|$)/.test(seg));
   if (!pwSegment) {
     issues.push(`${specPath}: package.json script "${npmScript}" does not invoke "playwright test"`);
-    return issues;
+    return { issues, selectedProjects: [] };
   }
 
   const configMatch = pwSegment.match(/(?:^|\s)(?:--config|-c)(?:=|\s+)['"]?([^\s'"]+)['"]?/);
@@ -301,7 +448,7 @@ export function validatePlaywrightScript(specPath, npmScript, scriptCmd, expecte
     issues.push(`${specPath}: package.json script "${npmScript}" lists explicit specs in playwright test segment but omits "${specPath}"`);
   }
 
-  return issues;
+  return { issues, selectedProjects: extractSelectedProjects(pwSegment) };
 }
 
 /**
@@ -315,7 +462,6 @@ export function extractWorkflowJobText(workflowSource, jobName) {
   const collected = [];
 
   for (const rawLine of lines) {
-    // Strip full-line comments and trailing `# ...` comments (outside quotes)
     if (/^\s*#/.test(rawLine)) continue;
     const stripped = rawLine.replace(/\s+#.*$/, '');
     if (!jobName) {
@@ -327,7 +473,6 @@ export function extractWorkflowJobText(workflowSource, jobName) {
       continue;
     }
     if (/^[A-Za-z0-9_-]+:\s*/.test(stripped)) {
-      // Left the `jobs:` top-level section
       if (inTargetJob) break;
       inJobs = false;
       continue;
@@ -351,6 +496,67 @@ export function extractWorkflowJobText(workflowSource, jobName) {
 }
 
 /**
+ * Extract executable shell subcommands ONLY from YAML `run:` steps inside a job,
+ * excluding step `name:` strings and `echo` / `printf` print-only subcommands.
+ */
+export function extractWorkflowRunSubcommands(jobText) {
+  const lines = jobText.split(/\r?\n/);
+  const runBlocks = [];
+  let blockIndent = -1;
+  let currentBlock = [];
+
+  for (const line of lines) {
+    if (blockIndent >= 0) {
+      if (!line.trim()) {
+        currentBlock.push('');
+        continue;
+      }
+      const indent = line.match(/^(\s*)/)[1].length;
+      if (indent > blockIndent) {
+        currentBlock.push(line.trim());
+        continue;
+      }
+      runBlocks.push(currentBlock.join('\n'));
+      currentBlock = [];
+      blockIndent = -1;
+    }
+
+    const runMatch = line.match(/^(\s*(?:-\s+)?)run:\s*(.*)$/);
+    if (runMatch) {
+      const keyIndent = line.match(/^(\s*)/)[1].length;
+      const value = runMatch[2].trim();
+      if (/^[|>][-+]?$/.test(value) || value === '') {
+        blockIndent = keyIndent;
+        currentBlock = [];
+      } else {
+        const unquoted = (
+          (value.startsWith('"') && value.endsWith('"'))
+          || (value.startsWith('\'') && value.endsWith('\''))
+        )
+          ? value.slice(1, -1)
+          : value;
+        runBlocks.push(unquoted);
+      }
+    }
+  }
+  if (blockIndent >= 0 && currentBlock.length > 0) {
+    runBlocks.push(currentBlock.join('\n'));
+  }
+
+  const subcommands = [];
+  for (const block of runBlocks) {
+    const normalized = block.replace(/\\\n/g, ' ');
+    for (const stmt of normalized.split(/\n|&&|\|\||;|\|/)) {
+      const trimmed = stmt.trim();
+      if (!trimmed || trimmed.startsWith('#')) continue;
+      if (/^(?:echo|printf)\b/.test(trimmed)) continue;
+      subcommands.push(trimmed);
+    }
+  }
+  return subcommands;
+}
+
+/**
  * Check whether a `tests/e2e/**\/*.spec.ts` file properly wires `fixtures/axeTest`.
  */
 export function checkAxeWiring(specRelPath, source) {
@@ -371,25 +577,67 @@ export function checkAxeWiring(specRelPath, source) {
 }
 
 /**
+ * Safely read a repository-contained regular file (rejecting `..` escapes,
+ * absolute paths, non-regular files, and symlinks).
+ */
+function readRepoRegularFile(resolvedRoot, realRepoRoot, relPath) {
+  if (typeof relPath !== 'string' || !relPath.trim()) {
+    return { source: null, error: `invalid empty path "${String(relPath)}"` };
+  }
+  if (path.isAbsolute(relPath)) {
+    return { source: null, error: `path "${relPath}" must be relative to repository root` };
+  }
+  const abs = path.resolve(resolvedRoot, relPath);
+  const relCheck = path.relative(resolvedRoot, abs);
+  if (!relCheck || relCheck.startsWith('..') || path.isAbsolute(relCheck)) {
+    return { source: null, error: `path "${relPath}" escapes repository root` };
+  }
+  if (!fs.existsSync(abs)) {
+    return { source: null, error: null };
+  }
+  let lstat;
+  try {
+    lstat = fs.lstatSync(abs);
+  } catch (err) {
+    return { source: null, error: `unable to stat "${relPath}": ${err instanceof Error ? err.message : String(err)}` };
+  }
+  if (lstat.isSymbolicLink()) {
+    return { source: null, error: `path "${relPath}" must be a regular file inside repository, not a symlink` };
+  }
+  if (!lstat.isFile()) {
+    return { source: null, error: `path "${relPath}" is not a regular file` };
+  }
+  const realAbs = fs.realpathSync(abs);
+  const realRel = path.relative(realRepoRoot, realAbs);
+  if (!realRel || realRel.startsWith('..') || path.isAbsolute(realRel)) {
+    return { source: null, error: `real path of "${relPath}" escapes repository root` };
+  }
+  return { source: fs.readFileSync(realAbs, 'utf8'), error: null };
+}
+
+/**
  * Validate manifest and repository state. Returns `{ ok, errors, summary }`.
  */
 export function validateE2eSpecRouting(repoRoot, options = {}) {
   const errors = [];
   const resolvedRoot = path.resolve(repoRoot);
+  if (!fs.existsSync(resolvedRoot)) {
+    return { ok: false, errors: [`Repository root does not exist: ${resolvedRoot}`], summary: null };
+  }
+  const realRepoRoot = fs.realpathSync(resolvedRoot);
   const manifestRel = options.manifestPath || MANIFEST_REL_PATH;
-  const manifestAbs = path.join(resolvedRoot, manifestRel);
 
-  if (!fs.existsSync(manifestAbs)) {
-    return {
-      ok: false,
-      errors: [`Missing manifest: ${manifestRel}`],
-      summary: null,
-    };
+  const manifestRead = readRepoRegularFile(resolvedRoot, realRepoRoot, manifestRel);
+  if (manifestRead.error) {
+    return { ok: false, errors: [`Invalid manifest path (${manifestRel}): ${manifestRead.error}`], summary: null };
+  }
+  if (manifestRead.source === null) {
+    return { ok: false, errors: [`Missing manifest: ${manifestRel}`], summary: null };
   }
 
   let manifest;
   try {
-    manifest = JSON.parse(fs.readFileSync(manifestAbs, 'utf8'));
+    manifest = JSON.parse(manifestRead.source);
   } catch (err) {
     return {
       ok: false,
@@ -406,12 +654,8 @@ export function validateE2eSpecRouting(repoRoot, options = {}) {
     };
   }
 
-  // Determine the frozen legacy unwired set.
-  // Against the real repository root, manifest.legacyUnwiredBaseline MUST be a
-  // subset of the hardcoded FROZEN_LEGACY_UNWIRED_SPECS (preventing silent
-  // additions to the manifest baseline). Against temp test fixtures, callers may
-  // supply `options.frozenLegacyUnwired` or rely on `manifest.legacyUnwiredBaseline`.
-  const isRealRepo = resolvedRoot === DEFAULT_REPO_ROOT;
+  const isRealRepo = realRepoRoot === fs.realpathSync(DEFAULT_REPO_ROOT);
+
   let allowedUnwiredSet;
   if (options.frozenLegacyUnwired) {
     allowedUnwiredSet = new Set(options.frozenLegacyUnwired);
@@ -430,9 +674,27 @@ export function validateE2eSpecRouting(repoRoot, options = {}) {
     allowedUnwiredSet = new Set();
   }
 
-  const pkgPath = path.join(resolvedRoot, 'package.json');
-  const pkgScripts = fs.existsSync(pkgPath)
-    ? (JSON.parse(fs.readFileSync(pkgPath, 'utf8')).scripts ?? {})
+  let allowedAxeExemptSet;
+  if (options.frozenLegacyAxeExempt) {
+    allowedAxeExemptSet = new Set(options.frozenLegacyAxeExempt);
+  } else if (isRealRepo) {
+    allowedAxeExemptSet = FROZEN_LEGACY_AXE_EXEMPT_SPECS;
+    if (Array.isArray(manifest.legacyAxeExemptBaseline)) {
+      for (const p of manifest.legacyAxeExemptBaseline) {
+        if (!FROZEN_LEGACY_AXE_EXEMPT_SPECS.has(p)) {
+          errors.push(`manifest.legacyAxeExemptBaseline contains unauthorized non-frozen path: ${p}`);
+        }
+      }
+    }
+  } else if (Array.isArray(manifest.legacyAxeExemptBaseline)) {
+    allowedAxeExemptSet = new Set(manifest.legacyAxeExemptBaseline);
+  } else {
+    allowedAxeExemptSet = FROZEN_LEGACY_AXE_EXEMPT_SPECS;
+  }
+
+  const pkgRead = readRepoRegularFile(resolvedRoot, realRepoRoot, 'package.json');
+  const pkgScripts = pkgRead.source !== null
+    ? (JSON.parse(pkgRead.source).scripts ?? {})
     : {};
 
   const discovered = options.specFiles ?? discoverSpecFiles(resolvedRoot);
@@ -470,8 +732,7 @@ export function validateE2eSpecRouting(repoRoot, options = {}) {
   const fileCache = new Map();
   function readCached(relPath) {
     if (!fileCache.has(relPath)) {
-      const abs = path.join(resolvedRoot, relPath);
-      fileCache.set(relPath, fs.existsSync(abs) ? fs.readFileSync(abs, 'utf8') : null);
+      fileCache.set(relPath, readRepoRegularFile(resolvedRoot, realRepoRoot, relPath));
     }
     return fileCache.get(relPath);
   }
@@ -498,14 +759,12 @@ export function validateE2eSpecRouting(repoRoot, options = {}) {
       continue;
     }
 
-    // Enforce frozen legacy unwired baseline: no new unwired specs allowed!
     if (item.ciStatus !== 'wired' && !allowedUnwiredSet.has(specPath)) {
       errors.push(
         `${specPath}: new unwired spec (bucket="${item.bucket}", ciStatus="${item.ciStatus}") is forbidden — new specs must be wired into CI (ciStatus="wired")`,
       );
     }
 
-    // Bucket-specific metadata rules
     if (item.bucket === 'quarantine-fix' && !item.brokenReason) {
       errors.push(`${specPath}: quarantine-fix entry requires non-empty brokenReason`);
     }
@@ -516,54 +775,68 @@ export function validateE2eSpecRouting(repoRoot, options = {}) {
       errors.push(`${specPath}: deprecated-delete entry requires non-empty reason`);
     }
 
-    // 3. Config existence, testDir, testMatch, and testIgnore checks
+    // Optional npmScript validation (if declared) — run first so selectedProjects feed into config validation
     const configRel = item.entry?.config;
-    if (PR_BUCKETS.has(item.bucket) && !configRel) {
-      errors.push(`${specPath}: PR bucket "${item.bucket}" requires entry.config`);
-    }
-    if (configRel) {
-      const configSource = readCached(configRel);
-      if (configSource === null) {
-        errors.push(`${specPath}: declared entry.config does not exist: ${configRel}`);
-      } else if (PR_BUCKETS.has(item.bucket)) {
-        errors.push(...validateConfigCoverage(resolvedRoot, configRel, specPath, configSource));
-      }
-    }
-
-    // Optional npmScript validation (if declared)
     const npmScript = item.entry?.npmScript;
+    let selectedProjects = [];
     if (npmScript) {
       const scriptCmd = pkgScripts[npmScript];
       if (!scriptCmd) {
         errors.push(`${specPath}: declared entry.npmScript "${npmScript}" not found in package.json`);
       } else {
-        errors.push(...validatePlaywrightScript(specPath, npmScript, scriptCmd, configRel));
+        const scriptResult = validatePlaywrightScript(specPath, npmScript, scriptCmd, configRel);
+        errors.push(...scriptResult.issues);
+        selectedProjects = scriptResult.selectedProjects;
       }
     }
 
-    // Wired CI execution verification (anti-fake-gate)
+    // 3. Config existence, repository-containment, testDir, testMatch, and testIgnore checks
+    if (PR_BUCKETS.has(item.bucket) && !configRel) {
+      errors.push(`${specPath}: PR bucket "${item.bucket}" requires entry.config`);
+    }
+    if (configRel) {
+      const configRead = readCached(configRel);
+      if (configRead.error) {
+        errors.push(`${specPath}: invalid entry.config (${configRel}): ${configRead.error}`);
+      } else if (configRead.source === null) {
+        errors.push(`${specPath}: declared entry.config does not exist: ${configRel}`);
+      } else if (PR_BUCKETS.has(item.bucket)) {
+        errors.push(...validateConfigCoverage(resolvedRoot, configRel, specPath, configRead.source, selectedProjects));
+      }
+    }
+
+    // Wired CI execution verification (anti-fake-gate: actual run: step subcommands only)
     if (item.ciStatus === 'wired') {
       wiredCount += 1;
       const workflowRel = item.entry?.workflow;
       if (!workflowRel) {
         errors.push(`${specPath}: ciStatus="wired" requires entry.workflow`);
       } else {
-        const workflowSource = readCached(workflowRel);
-        if (workflowSource === null) {
+        const workflowRead = readCached(workflowRel);
+        if (workflowRead.error) {
+          errors.push(`${specPath}: invalid entry.workflow (${workflowRel}): ${workflowRead.error}`);
+        } else if (workflowRead.source === null) {
           errors.push(`${specPath}: declared entry.workflow does not exist: ${workflowRel}`);
         } else {
-          const jobText = extractWorkflowJobText(workflowSource, item.entry?.job);
+          const jobText = extractWorkflowJobText(workflowRead.source, item.entry?.job);
           if (jobText === null) {
             errors.push(`${specPath}: workflow ${workflowRel} has no job named "${item.entry?.job}"`);
-          } else if (npmScript) {
-            const npmCallRe = new RegExp(`(?:^|[\\s;&|])npm\\s+run\\s+${npmScript.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?:\\s|$|[;&|])`, 'm');
-            if (!npmCallRe.test(jobText)) {
-              const scopeLabel = item.entry?.job ? `job "${item.entry.job}" in ${workflowRel}` : workflowRel;
-              errors.push(`${specPath}: ${scopeLabel} does not execute non-commented "npm run ${npmScript}"`);
-            }
-          } else if (!jobText.includes(specPath)) {
+          } else {
+            const runSubcommands = extractWorkflowRunSubcommands(jobText);
             const scopeLabel = item.entry?.job ? `job "${item.entry.job}" in ${workflowRel}` : workflowRel;
-            errors.push(`${specPath}: ${scopeLabel} neither runs an npmScript nor references ${specPath}`);
+            if (npmScript) {
+              const escaped = npmScript.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+              const npmRunRe = new RegExp(`^(?:[A-Za-z_][A-Za-z0-9_]*=[^\\s]+\\s+)*npm\\s+run\\s+${escaped}(?:\\s|$)`);
+              if (!runSubcommands.some((cmd) => npmRunRe.test(cmd))) {
+                errors.push(`${specPath}: ${scopeLabel} does not execute non-commented "npm run ${npmScript}" in an executable run: step`);
+              }
+            } else {
+              const escapedSpec = specPath.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+              const directPwRe = new RegExp(`\\bplaywright\\s+test\\b[\\s\\S]*\\b${escapedSpec}(?:\\s|$)`);
+              if (!runSubcommands.some((cmd) => directPwRe.test(cmd))) {
+                errors.push(`${specPath}: ${scopeLabel} has no executable run: step invoking playwright test on ${specPath}`);
+              }
+            }
           }
         }
       }
@@ -572,10 +845,15 @@ export function validateE2eSpecRouting(repoRoot, options = {}) {
       }
     }
 
-    // 4. axeTest wiring enforcement for all tests/e2e/**/*.spec.ts
+    // 4. axeTest wiring enforcement for all tests/e2e/**\/*.spec.ts (with frozen exemption set)
     if (specPath.startsWith('tests/e2e/') && discoveredSet.has(specPath)) {
       e2eSpecs.push(specPath);
       if (item.axeExempt) {
+        if (!allowedAxeExemptSet.has(specPath)) {
+          errors.push(
+            `${specPath}: axeExempt=true is frozen to historical exempt paths only (adding or transferring exemptions is forbidden)`,
+          );
+        }
         if (item.bucket !== 'quarantine-fix') {
           errors.push(`${specPath}: axeExempt=true is only allowed for quarantine-fix specs`);
         }
@@ -584,11 +862,13 @@ export function validateE2eSpecRouting(repoRoot, options = {}) {
         }
         axeExemptE2eCount += 1;
       } else {
-        const source = readCached(specPath);
-        if (source === null) {
+        const specRead = readCached(specPath);
+        if (specRead.error) {
+          errors.push(`${specPath}: invalid spec file: ${specRead.error}`);
+        } else if (specRead.source === null) {
           errors.push(`${specPath}: unable to read spec source for axeTest check`);
         } else {
-          const axeIssues = checkAxeWiring(specPath, source);
+          const axeIssues = checkAxeWiring(specPath, specRead.source);
           if (axeIssues.length > 0) {
             errors.push(...axeIssues);
           } else {

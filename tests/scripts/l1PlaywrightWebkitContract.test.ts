@@ -53,9 +53,16 @@ describe('L1 Playwright discovery', () => {
     }
   });
 
-  it('keeps all five swarm files on Chromium', () => {
+  it('keeps all swarm files (at least baseline five) on Chromium', () => {
     const files = scripts['test:swarm:e2e'].split(' ').filter(arg => arg.endsWith('.spec.ts'));
-    expect(files).toHaveLength(5);
+    expect(files.length).toBeGreaterThanOrEqual(5);
+    expect(files).toEqual(expect.arrayContaining([
+      'tests/e2e/swarm-chain.spec.ts',
+      'tests/e2e/design-canvas-conversational.e2e.spec.ts',
+      'tests/e2e/workbench-overview-preview-first.spec.ts',
+      'tests/e2e/visual-shotbase.spec.ts',
+      'tests/e2e/chat-long-session-entry-wheel.spec.ts',
+    ]));
     const tests = list('e2e', ...files);
     expect([...new Set(tests.map(t => t.file))].sort()).toEqual(files.map(file => basename(file)).sort());
     expect([...new Set(tests.map(t => t.project))]).toEqual(['chromium']);

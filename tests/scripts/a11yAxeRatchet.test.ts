@@ -2,6 +2,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import {
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   rmSync,
   writeFileSync,
@@ -202,7 +203,18 @@ describe('axe e2e wiring', () => {
     expect(parsed.summary.axeExemptE2eSpecs).toBeLessThanOrEqual(manifest.ratchets.maxAxeExemptE2eSpecs);
     expect(parsed.summary.axeCoveredE2eSpecs + parsed.summary.axeExemptE2eSpecs).toBe(parsed.summary.e2eSpecs);
 
-    // 抽样交叉核实 manifest 内所有非豁免 tests/e2e spec 确实引入 fixtures/axeTest
+    // 顶层 tests/e2e/*.spec.ts 100% 零豁免保护（保留基线逐文件约束，允许增容 >= 51、严禁转豁免）
+    const topLevelSpecFiles = readdirSync('tests/e2e')
+      .filter((file) => file.endsWith('.spec.ts'))
+      .map((file) => `tests/e2e/${file}`)
+      .sort();
+    expect(topLevelSpecFiles.length).toBeGreaterThanOrEqual(51);
+    const exemptPaths = new Set(manifest.specs.filter((entry) => entry.axeExempt).map((entry) => entry.path));
+    for (const specPath of topLevelSpecFiles) {
+      expect(exemptPaths.has(specPath), `top-level spec must never be axeExempt: ${specPath}`).toBe(false);
+    }
+
+    // 交叉核实 manifest 内所有非豁免 tests/e2e spec 确实引入 fixtures/axeTest
     const nonExemptE2eSpecs = manifest.specs
       .filter((entry) => entry.path.startsWith('tests/e2e/') && !entry.axeExempt)
       .map((entry) => entry.path)

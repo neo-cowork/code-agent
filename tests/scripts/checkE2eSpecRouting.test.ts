@@ -1,6 +1,7 @@
 import { spawnSync } from 'node:child_process';
 import {
   mkdirSync,
+  symlinkSync,
   mkdtempSync,
   readFileSync,
   rmSync,
@@ -81,6 +82,9 @@ function createFixtureRepo(options: FixtureOptions = {}) {
     },
     legacyUnwiredBaseline: [
       'tests/e2e/tiered.spec.ts',
+      'tests/e2e/broken.spec.ts',
+    ],
+    legacyAxeExemptBaseline: [
       'tests/e2e/broken.spec.ts',
     ],
     specs: [
@@ -405,5 +409,84 @@ describe('check-e2e-spec-routing gate', () => {
     const parsed = JSON.parse(passed.stdout);
     expect(parsed.summary.axeCoveredE2eSpecs).toBe(6);
     expect(parsed.summary.wiredCiSpecs).toBe(5);
+  });
+
+  it('反向变异：axeExempt 等量转移（将历史豁免迁走并转给既有非豁免 spec）时门禁变红', () => {
+    const root = createFixtureRepo({
+      extraFiles: {
+        'tests/e2e/broken.spec.ts': "import { test, expect } from './fixtures/axeTest';\ntest('fixed', async () => { expect(1).toBe(1); });\n",
+        'tests/e2e/tiered.spec.ts': "import { test, expect } from '@playwright/test';\ntest('regressed', async () => { expect(1).toBe(1); });\n",
+      },
+      manifestOverride: (manifest) => {
+        const specs = manifest.specs as Array<Record<string, unknown>>;
+        const broken = specs.find((s) => s.path === 'tests/e2e/broken.spec.ts')!;
+        delete broken.axeExempt;
+        delete broken.axeExemptReason;
+        const tiered = specs.find((s) => s.path === 'tests/e2e/tiered.spec.ts')!;
+        tiered.bucket = 'quarantine-fix';
+        tiered.ciStatus = 'quarantined';
+        tiered.brokenReason = 'Swapped exemption attempt';
+        tiered.axeExempt = true;
+        tiered.axeExemptReason = 'Attempted 1-for-1 exemption transfer';
+      },
+    });
+    const failed = runGate(root);
+    expect(failed.status).toBe(1);
+    expect(failed.stderr).toContain('tests/e2e/tiered.spec.ts: axeExempt=true is frozen to historical exempt paths only');
+  });
+
+  it('反向变异：workflow 仅在 step name 或 echo 中出现 npm run 命令时门禁变红', () => {
+    const root = createFixtureRepo({
+      workflowContent: [
+        'jobs:',
+        '  full:',
+        '    steps:',
+        '      - name: npm run test:swarm:e2e',
+        '        run: echo "npm run test:swarm:e2e"',
+      ].join('\n'),
+    });
+    const failed = runGate(root);
+    expect(failed.status).toBe(1);
+    expect(failed.stderr).toContain('does not execute non-commented "npm run test:swarm:e2e" in an executable run: step');
+  });
+
+  it('反向变异：--project=webkit 指向的 project testMatch 未覆盖该 spec 时门禁变红', () => {
+    const root = createFixtureRepo({
+      packageScripts: {
+        'test:swarm:e2e': 'playwright test --config tests/e2e/playwright.e2e.config.ts --project=webkit tests/e2e/core.spec.ts',
+      },
+      configContent: `export default {
+  testDir: '.',
+  projects: [
+    { name: 'chromium' },
+    { name: 'webkit', testMatch: ['**/only-webkit.spec.ts'] },
+  ],
+};\n`,
+    });
+    const failed = runGate(root);
+    expect(failed.status).toBe(1);
+    expect(failed.stderr).toContain('tests/e2e/core.spec.ts: excluded by selected project(s) in tests/e2e/playwright.e2e.config.ts');
+  });
+
+  it('反向变异：entry.config 使用越界相对路径（../）或软链逃逸仓库边界时门禁变红', () => {
+    const root = createFixtureRepo({
+      manifestOverride: (manifest) => {
+        const specs = manifest.specs as Array<Record<string, unknown>>;
+        (specs[0].entry as Record<string, unknown>).config = '../outside.config.ts';
+      },
+    });
+    const failed = runGate(root);
+    expect(failed.status).toBe(1);
+    expect(failed.stderr).toContain('escapes repository root');
+
+    const symRoot = createFixtureRepo();
+    const outsideCfg = join(tmpdir(), `outside-pw-${Date.now()}.config.ts`);
+    writeFileSync(outsideCfg, "export default { testDir: '.' };\n", "utf8");
+    rmSync(join(symRoot, "tests/e2e/playwright.e2e.config.ts"));
+    symlinkSync(outsideCfg, join(symRoot, "tests/e2e/playwright.e2e.config.ts"));
+    const symFailed = runGate(symRoot);
+    rmSync(outsideCfg, { force: true });
+    expect(symFailed.status).toBe(1);
+    expect(symFailed.stderr).toContain('not a symlink');
   });
 });

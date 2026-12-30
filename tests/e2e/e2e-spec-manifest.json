@@ -708,5 +708,8 @@
       },
       "reason": "Legacy 2026-06 root design spec; 0 refs in package.json/workflows"
     }
+  ],
+  "legacyAxeExemptBaseline": [
+    "tests/e2e/cronGeometry/featuredHeader.spec.ts"
   ]
 }
