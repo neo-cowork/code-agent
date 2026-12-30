@@ -19,6 +19,11 @@ import {
 } from '../../../src/shared/constants';
 import type { RunRegistry } from '../../../src/host/runtime/runRegistry';
 
+// Port shapes come from the production sweep: fs.promises.lstat is overloaded
+// (its untyped ReturnType widens to Stats | BigIntStats), which the port rejects.
+type SweepFsOps = NonNullable<ConstructorParameters<typeof CloudRunRetentionSweep>[0]['fsOps']>;
+type LstatPort = NonNullable<SweepFsOps['lstat']>;
+
 const HOUR_MS = 60 * 60 * 1000;
 const DAY_MS = 24 * HOUR_MS;
 const ACCOUNT = 'acct_retention_notices';
@@ -253,7 +258,7 @@ describe('CloudRunRetentionSweep notice save vs banner paths', () => {
     failSave?: () => Error | null;
     onBanner?: (data: { sessionId: string; title: string; body: string }) => boolean | void;
     onRm?: (targetPath: string, opts: { recursive: boolean; force: boolean }) => Promise<void>;
-    onLstat?: (targetPath: string) => Promise<Awaited<ReturnType<typeof fs.lstat>>>;
+    onLstat?: LstatPort;
   } = {}): CloudRunRetentionSweep {
     return new CloudRunRetentionSweep({
       db,
