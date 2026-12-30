@@ -1,5 +1,6 @@
 // useAgentPermissionQueueEffects - permission_request, currentSessionId permission drift
 import { useEffect } from 'react';
+import { isTerminalAgentError } from '@shared/utils/agentErrorClassification';
 import type { PermissionRequest } from '@shared/contract';
 import { createLogger } from '../../../utils/logger';
 import { useAppStore } from '../../../stores/appStore';
@@ -92,6 +93,7 @@ export function applyPermissionQueueEvent(
     case 'agent_cancelled':
     case 'error':
     case 'stream_end':
+      if (event.type === 'error' && !isTerminalAgentError(event.data)) return;
       // 前台 run 终态只清前台（无 run 身份）的请求；后台任务/子代理的审批卡带自己的
       // runId/agentId，宿主侧在前台 run 结束后仍 pending，卡要留给用户点
       // （N-SUBAGENT-APPROVAL-BUBBLE-UP-CARD-REPRO）。它们的收线走下面的 subagent_run_end。
@@ -242,9 +244,11 @@ export const usePermissionQueueEffects = ({
     });
     const applyLive = (event: AgentEvent) => {
       switch (event.type) {
+        case 'error':
+          if (isTerminalAgentError(event.data)) resync.invalidate();
+          break;
         case 'agent_complete':
         case 'agent_cancelled':
-        case 'error':
         case 'stream_end':
         case 'subagent_run_end':
           resync.invalidate();

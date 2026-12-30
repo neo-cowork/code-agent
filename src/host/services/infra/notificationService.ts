@@ -168,7 +168,7 @@ export interface RecordedNotification extends Pick<NotificationShowEvent, 'sessi
   delivery: 'sent' | 'dry_run';
 }
 
-interface NotificationDeliveryPayload extends Pick<NotificationShowEvent, 'sessionIds' | 'chatNotice'> {
+interface NotificationDeliveryPayload extends Pick<NotificationShowEvent, 'sessionIds' | 'chatNotice' | 'meetingReminder'> {
   id: string;
   title: string;
   body: string;
@@ -835,7 +835,7 @@ class NotificationService implements Disposable {
    * 会前提醒（N-MEETING-SESSION）：日历上的会快开始了，问用户要不要记这场会。
    * 要用户决定，按 needs_input 放行、绕过焦点门；没有目标会话，点击只唤起应用（录制条上点开始）。
    */
-  notifyMeetingStarting(data: { meetingTitle: string }): NotificationBudgetDisposition | 'duplicate' | 'intent-blocked-by-policy' | 'not-delivered' {
+  notifyMeetingStarting(data: { meetingTitle: string; meetingId?: string; meetingStartAtMs?: number }): NotificationBudgetDisposition | 'duplicate' | 'intent-blocked-by-policy' | 'not-delivered' {
     if (!this.isIntentAllowed('needs_input')) return 'intent-blocked-by-policy';
     if (!this.shouldNotify(true)) return 'not-delivered';
     // 文案跟随 ui.language；没标题的会用同语言兜底（调用方传原始标题）
@@ -847,7 +847,17 @@ class NotificationService implements Disposable {
       sessionId: '',
       title: text.title,
       body: text.body,
-      delivery: { urgent: true },
+      delivery: {
+        urgent: true,
+        ...(data.meetingId
+          ? {
+              meetingReminder: {
+                id: data.meetingId,
+                ...(data.meetingStartAtMs !== undefined ? { startAtMs: data.meetingStartAtMs } : {}),
+              },
+            }
+          : {}),
+      },
     });
   }
 

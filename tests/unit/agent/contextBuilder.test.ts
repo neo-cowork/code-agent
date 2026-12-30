@@ -181,7 +181,14 @@ describe('buildComputerUseBlock — 验证信号独立性', () => {
         expect(block).toContain('Point directly at the control for the requested command itself');
         expect(block).toContain('If that control sits in a menu');
         expect(block).toContain('menu title first');
+        expect(block).toContain('frame and window_bounds are both screen coordinates; never add one to the other');
         expect(block).toContain('If the mark was not shown, describe the control in words');
+        expect(block).toContain('exact on-screen UI labels verbatim');
+        expect(block).toContain('express the returned relative position in the user’s language');
+        expect(block).toContain('do not echo English position phrases into non-English replies');
+        expect(block).toContain('do not recompute it from frame or window_bounds');
+        expect(block).toContain('in both the hand-off and the reply');
+        expect(block).toContain('Use the returned location as the only direction in the background result, task summary and final reply');
       }
     } finally {
       vi.unstubAllEnvs();
