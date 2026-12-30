@@ -104,6 +104,7 @@ import { useShellLanguage } from './hooks/useShellLanguage';
 import { useDesktopPresence } from './hooks/useDesktopPresence';
 import { useI18n } from './hooks/useI18n';
 import { useCronOsNotification } from './hooks/useCronOsNotification';
+import { retainMeetingSync } from './stores/meetingSessionStore';
 import { openNotificationSession } from './utils/openNotificationSession';
 import { isSecondaryPageActive } from './utils/secondaryPageActive';
 import { InternalFeatureWorkspaceRegistration, PluginUiActivationPolicyBootstrap, ShellOverlaySlotHost, WorkspacePageSlotHost } from './slots/productSlotHosts';
@@ -595,6 +596,7 @@ export const App: React.FC = () => {
   });
 
   useCronOsNotification(t.cronCenter, openNotificationSession);
+  useEffect(() => retainMeetingSync(), []);
 
   const hasOpenSessionTask = sessionTasks.some((task) => isOpenTaskStatus(task.status));
   const hasOpenTodo = todos.some((todo) => todo.status !== 'completed');

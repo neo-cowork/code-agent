@@ -112,6 +112,9 @@ async function installSimulatedTauriUncDenied(page: Page): Promise<void> {
         if (command === 'plugin:window|is_focused') {
           return document.hasFocus();
         }
+        if (command === 'keybindings_set_global_hotkeys') {
+          return [];
+        }
         if (command === 'plugin:event|listen') {
           return 1;
         }
