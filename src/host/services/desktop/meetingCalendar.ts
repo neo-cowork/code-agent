@@ -26,6 +26,8 @@ export interface CalendarReminderDeps {
   upcoming: (fromMs: number, toMs: number) => Promise<MeetingUpcoming[]>;
   isMeetingActive: () => boolean;
   notify: (event: MeetingUpcoming) => NotifyOutcome | Promise<NotifyOutcome>;
+  /** 即将开始的会议提醒变更（出现新提醒或被关闭）时回调，供宿主广播状态 */
+  onUpcomingChange?: () => void;
   now?: () => number;
 }
 
@@ -33,12 +35,24 @@ export interface CalendarReminderDeps {
 export class MeetingCalendarReminder {
   private reminded = new Set<string>();
   private current: MeetingUpcoming | null = null;
+  private lastVisibleKey: string | null = null;
   private timer: ReturnType<typeof setInterval> | null = null;
   private lastLogAt = new Map<string, number>();
   private readonly now: () => number;
 
   constructor(private readonly deps: CalendarReminderDeps) {
     this.now = deps.now ?? Date.now;
+  }
+
+  private syncVisibleUpcoming(next: MeetingUpcoming | null): void {
+    const nextKey = next ? `${next.id}:${next.startAtMs}` : null;
+    if (nextKey === this.lastVisibleKey) return;
+    this.lastVisibleKey = nextKey;
+    this.deps.onUpcomingChange?.();
+  }
+
+  private isExpired(event: MeetingUpcoming): boolean {
+    return this.now() - event.startAtMs >= MEETING_SESSION_LIMITS.CALENDAR_LEAD_MS;
   }
 
   private logThrottled(level: 'info' | 'warn', reason: string, detail?: Record<string, unknown>): void {
@@ -57,26 +71,53 @@ export class MeetingCalendarReminder {
 
   /** 录制条上显示的「XX 快开始了」：开关关了立刻不挂；开始后过了 LEAD 也不再挂着 */
   async upcoming(): Promise<MeetingUpcoming | null> {
-    const cur = this.current;
-    if (!cur || this.deps.isMeetingActive()) return null;
-    try {
-      if (!(await this.deps.enabled())) {
-        this.current = null;
-        return null;
-      }
-    } catch (error) {
-      this.logThrottled('warn', 'enabled_failed', { error: errMsg(error) });
+    const initial = this.current;
+    if (!initial || this.deps.isMeetingActive()) {
+      this.syncVisibleUpcoming(null);
       return null;
     }
-    return this.now() - cur.startAtMs < MEETING_SESSION_LIMITS.CALENDAR_LEAD_MS ? cur : null;
+    let isEnabled: boolean;
+    try {
+      isEnabled = Boolean(await this.deps.enabled());
+    } catch (error) {
+      this.logThrottled('warn', 'enabled_failed', { error: errMsg(error) });
+      this.syncVisibleUpcoming(null);
+      return null;
+    }
+    if (!isEnabled) {
+      this.current = null;
+      this.syncVisibleUpcoming(null);
+      return null;
+    }
+    // await 返回后重读 this.current，防止并发 dismiss() 后拿旧局部变量复活提醒并触发二次撤回广播
+    const latest = this.current;
+    if (!latest || this.deps.isMeetingActive()) {
+      this.syncVisibleUpcoming(null);
+      return null;
+    }
+    if (this.isExpired(latest)) {
+      this.current = null;
+      this.syncVisibleUpcoming(null);
+      return null;
+    }
+    this.syncVisibleUpcoming(latest);
+    return latest;
   }
 
   dismiss(): void {
     this.current = null;
+    this.syncVisibleUpcoming(null);
   }
 
   async tick(): Promise<void> {
-    if (this.deps.isMeetingActive()) return;
+    if (this.current && this.isExpired(this.current)) {
+      this.current = null;
+      this.syncVisibleUpcoming(null);
+    }
+    if (this.deps.isMeetingActive()) {
+      this.syncVisibleUpcoming(null);
+      return;
+    }
     let isEnabled: boolean;
     try {
       isEnabled = Boolean(await this.deps.enabled());
@@ -84,7 +125,11 @@ export class MeetingCalendarReminder {
       this.logThrottled('warn', 'enabled_failed', { error: errMsg(error) });
       return;
     }
-    if (!isEnabled) return;
+    if (!isEnabled) {
+      this.current = null;
+      this.syncVisibleUpcoming(null);
+      return;
+    }
 
     let access: boolean | string;
     try {
@@ -94,6 +139,8 @@ export class MeetingCalendarReminder {
       return;
     }
     if (access !== true && access !== 'granted') {
+      this.current = null;
+      this.syncVisibleUpcoming(null);
       this.logThrottled('warn', 'not_granted', typeof access === 'string' ? { status: access } : undefined);
       return;
     }
@@ -113,6 +160,7 @@ export class MeetingCalendarReminder {
       if (this.reminded.has(e.id)) continue;
       this.reminded.add(e.id);
       this.current = e;
+      this.syncVisibleUpcoming(e);
       try {
         const outcome = await this.deps.notify(e);
         if (outcome === 'intent-blocked-by-policy') {

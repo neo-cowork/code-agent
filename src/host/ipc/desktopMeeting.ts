@@ -4,8 +4,10 @@
 // ============================================================================
 
 import { execFileSync } from 'node:child_process';
-import type { IPCResponse } from '@shared/ipc';
+import { randomUUID } from 'node:crypto';
+import { IPC_CHANNELS, type IPCResponse } from '@shared/ipc';
 import type { MeetingImportCandidate, MeetingSessionStatus } from '@shared/contract/audioCapture';
+import { broadcastToRenderer } from '../platform';
 import { getAudioCaptureStatus, getSqlitePath } from '../services/desktop/desktopAudioCapture';
 import { MeetingSession, createSqliteMeetingStore } from '../services/desktop/meetingSession';
 import { MeetingCalendarReminder } from '../services/desktop/meetingCalendar';
@@ -26,7 +28,10 @@ export interface MeetingAudioControl {
 }
 
 /** 会前提醒：只在有原生桥（桌面壳）时巡检；授权与日程都走 EventKit，不弹框、不打开「日历」app */
-function createReminder(isMeetingActive: () => boolean): MeetingCalendarReminder | null {
+function createReminder(
+  isMeetingActive: () => boolean,
+  onUpcomingChange?: () => void,
+): MeetingCalendarReminder | null {
   if (process.platform !== 'darwin') return null;
   const client = resolveShellBridgeClientFromEnv();
   if (!client) {
@@ -42,6 +47,7 @@ function createReminder(isMeetingActive: () => boolean): MeetingCalendarReminder
     granted: () => calendarAccess(passive),
     upcoming: createCalendarEventsReader(client),
     isMeetingActive,
+    onUpcomingChange,
     // 只提醒，绝不自动开录（会被标成屏幕共享）
     notify: (event) =>
       import('../services/infra/notificationService').then(({ notificationService }) =>
@@ -51,6 +57,50 @@ function createReminder(isMeetingActive: () => boolean): MeetingCalendarReminder
 }
 
 export function createMeetingIpc(audio: MeetingAudioControl) {
+  const epoch = randomUUID();
+  let statusVersion = 0;
+  let reminder: MeetingCalendarReminder | null = null;
+
+  /**
+   * 原子构造带 version + epoch 的会议状态快照：
+   * 先记录版本号并 await upcoming，确认 await 期间未发生并发状态跃迁后再同步读取 session.status()，
+   * 确保同一 (epoch, version) 绝不会携带冲突状态。
+   */
+  const readAtomicStatus = async (): Promise<MeetingSessionStatus> => {
+    let snapshot: MeetingSessionStatus | null = null;
+    while (!snapshot) {
+      const versionBefore = statusVersion;
+      const upcoming = (await reminder?.upcoming()) ?? null;
+      if (statusVersion !== versionBefore) continue;
+      snapshot = {
+        ...session.status(),
+        upcoming,
+        version: versionBefore,
+        epoch,
+      };
+    }
+    return snapshot;
+  };
+
+  const broadcastStatus = () => {
+    const version = ++statusVersion;
+    void (async () => {
+      try {
+        const upcoming = (await reminder?.upcoming()) ?? null;
+        if (version !== statusVersion) return;
+        const snapshot: MeetingSessionStatus = {
+          ...session.status(),
+          upcoming,
+          version,
+          epoch,
+        };
+        broadcastToRenderer(IPC_CHANNELS.MEETING_STATUS_CHANGED, snapshot);
+      } catch {
+        // 广播失败不打断会议主流程，且不记录敏感会议标题/日程字段
+      }
+    })();
+  };
+
   // 只由用户手动开始（+ 菜单 / 录制条），录音走会议模式
   const session = new MeetingSession(
     createSqliteMeetingStore(() => getSqlitePath(), (dbPath, sql, json) => {
@@ -71,13 +121,14 @@ export function createMeetingIpc(audio: MeetingAudioControl) {
     (record) => {
       void import('../services/desktop/meetingMinutes').then(({ enqueueMeetingMinutes }) => enqueueMeetingMinutes(record.id));
     },
+    () => {
+      broadcastStatus();
+    },
   );
 
-  const reminder = createReminder(() => Boolean(session.status().current));
+  reminder = createReminder(() => Boolean(session.status().current), broadcastStatus);
   reminder?.start();
 
-  /** 会议状态 + 会前提醒（开关关着时 upcoming 恒为空：upcoming() 每次现读开关） */
-  const status = async (): Promise<MeetingSessionStatus> => ({ ...session.status(), upcoming: (await reminder?.upcoming()) ?? null });
   const ok = (data: unknown): IPCResponse<unknown> => ({ success: true, data });
   const idOf = (raw: unknown) => (typeof (raw as { id?: unknown } | undefined)?.id === 'string' ? (raw as { id: string }).id : '');
 
@@ -90,22 +141,40 @@ export function createMeetingIpc(audio: MeetingAudioControl) {
       const payload = raw as { title?: unknown } | undefined;
       // 没给标题时用日历上快开始的那场会的名字
       const title = typeof payload?.title === 'string' ? payload.title : (await reminder?.upcoming())?.title;
+      const prevVersion = statusVersion;
+      await session.start(title);
       reminder?.dismiss();
-      return ok(await session.start(title));
+      if (statusVersion === prevVersion) broadcastStatus();
+      return ok(await readAtomicStatus());
     },
-    pauseMeeting: async () => ok(session.pause()),
+    pauseMeeting: async () => {
+      const prevVersion = statusVersion;
+      session.pause();
+      if (statusVersion === prevVersion) broadcastStatus();
+      return ok(await readAtomicStatus());
+    },
     resumeMeeting: async (service: unknown) => {
       if (session.status().current?.state === 'paused') {
         const started = await audio.startMeetingCapture(service);
         if (!started.success) return started;
       }
-      return ok(await session.resume());
+      const prevVersion = statusVersion;
+      await session.resume();
+      if (statusVersion === prevVersion) broadcastStatus();
+      return ok(await readAtomicStatus());
     },
-    stopMeeting: async () => ok(session.end('manual')),
-    getMeetingStatus: async () => ok(await status()),
+    stopMeeting: async () => {
+      const prevVersion = statusVersion;
+      session.end('manual');
+      if (statusVersion === prevVersion) broadcastStatus();
+      return ok(await readAtomicStatus());
+    },
+    getMeetingStatus: async () => ok(await readAtomicStatus()),
     dismissMeetingUpcoming: async () => {
+      const prevVersion = statusVersion;
       reminder?.dismiss();
-      return ok(await status());
+      if (statusVersion === prevVersion) broadcastStatus();
+      return ok(await readAtomicStatus());
     },
     // 会议页（N-MEETING-PAGE）：列表带纪要状态，详情带整场转写；导入后与本机录的会一样按设置自动出纪要
     listMeetings: async () => {

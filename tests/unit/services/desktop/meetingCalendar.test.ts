@@ -131,4 +131,80 @@ describe('会前提醒（只提醒，不自动开录）', () => {
     expect(warnSpy).toHaveBeenCalledTimes(1);
     expect(warnSpy).toHaveBeenCalledWith('[meeting-reminder] enabled_failed', { reason: 'enabled_failed', error: 'cfg_read_err' });
   });
+
+  it('I4: 提醒自然过期、关闭设置开关或失权时触发 onUpcomingChange 撤回广播', async () => {
+    let now = 1_000_000;
+    const onUpcomingChange = vi.fn();
+    const ev = { id: 'ek-expire', title: '评审会', startAtMs: now + MIN };
+    const enabled = vi.fn(() => true);
+    const granted = vi.fn(async () => true);
+    const upcoming = vi.fn(async () => [ev]);
+    const r = new MeetingCalendarReminder({
+      enabled,
+      granted,
+      upcoming,
+      isMeetingActive: () => false,
+      notify: vi.fn(),
+      onUpcomingChange,
+      now: () => now,
+    });
+
+    // 1. New reminder appears -> 1st callback
+    await r.tick();
+    expect(onUpcomingChange).toHaveBeenCalledTimes(1);
+
+    // 2. Natural expiration on next tick -> 2nd callback (clears upcoming)
+    now = ev.startAtMs + L.CALENDAR_LEAD_MS;
+    upcoming.mockResolvedValueOnce([]);
+    await r.tick();
+    expect(onUpcomingChange).toHaveBeenCalledTimes(2);
+    expect(await r.upcoming()).toBeNull();
+
+    // 3. Another reminder appears -> 3rd callback, then user turns switch off -> 4th callback
+    const ev2 = { id: 'ek-toggle', title: '站会', startAtMs: now + MIN };
+    upcoming.mockResolvedValueOnce([ev2]);
+    await r.tick();
+    expect(onUpcomingChange).toHaveBeenCalledTimes(3);
+
+    enabled.mockReturnValue(false);
+    await r.tick();
+    expect(onUpcomingChange).toHaveBeenCalledTimes(4);
+    expect(await r.upcoming()).toBeNull();
+
+    // 4. Expired reminder clears and broadcasts even if enabled()/granted() throws
+    enabled.mockReturnValue(true);
+    const ev3 = { id: 'ek-err-expire', title: '故障演练', startAtMs: now + MIN };
+    upcoming.mockResolvedValueOnce([ev3]);
+    await r.tick();
+    expect(onUpcomingChange).toHaveBeenCalledTimes(5);
+
+    now = ev3.startAtMs + L.CALENDAR_LEAD_MS;
+    granted.mockRejectedValueOnce(new Error('probe_boom'));
+    await r.tick();
+    expect(onUpcomingChange).toHaveBeenCalledTimes(6);
+
+    // 5. Concurrent dismiss() while upcoming() awaits enabled() must not resurrect reminder or double-broadcast
+    const ev4 = { id: 'ek-race', title: '并发验证', startAtMs: now + MIN };
+    let resolveEnabled!: (v: boolean) => void;
+    upcoming.mockResolvedValueOnce([ev4]);
+    await r.tick();
+    expect(onUpcomingChange).toHaveBeenCalledTimes(7);
+
+    enabled.mockImplementationOnce(() => new Promise<boolean>((res) => { resolveEnabled = res; }) as unknown as boolean);
+    const pendingUpcoming = r.upcoming();
+    r.dismiss(); // 8th callback (withdraw)
+    expect(onUpcomingChange).toHaveBeenCalledTimes(8);
+    resolveEnabled(true);
+    expect(await pendingUpcoming).toBeNull();
+    expect(onUpcomingChange).toHaveBeenCalledTimes(8); // NO duplicate withdrawal!
+
+    // 6. enabled() throwing inside upcoming() also calls onUpcomingChange to keep version consistent
+    const ev5 = { id: 'ek-err-up', title: '异常验证', startAtMs: now + MIN };
+    upcoming.mockResolvedValueOnce([ev5]);
+    await r.tick();
+    expect(onUpcomingChange).toHaveBeenCalledTimes(9);
+    enabled.mockImplementationOnce(() => { throw new Error('cfg_boom'); });
+    expect(await r.upcoming()).toBeNull();
+    expect(onUpcomingChange).toHaveBeenCalledTimes(10);
+  });
 });
