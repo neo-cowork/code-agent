@@ -8,7 +8,7 @@
 // ============================================================================
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { existsSync, mkdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -182,6 +182,27 @@ describe('applyDeliverableCloseGates：表格按整表一页出图', () => {
     // 四周各补 45 像素白边（长边 1500 × 3%），页图路径不变。
     expect(framedSizes).toEqual([{ width: 1590, height: 990, format: 'jpeg' }]);
     expect(stamp?.status).toBe('passed');
+    expect(result.action).toBe('pass');
+  });
+
+  // 真实跑出来的误报（zh r18-xlsx-1）：说明写在表格下方，比已用列宽；整表一页按已用列裁边，
+  // 看图的一方读到「最后一个字只露出左半边」。表格应用里这句话伸到空白列上，整句都在。
+  it('小表里伸到空白列上的长句：交给转换的是撑宽过的临时副本，原文件不动', async () => {
+    mkdirSync(workRoot, { recursive: true });
+    const filePath = path.join(workRoot, 'region-summary.xlsx');
+    const original = await openpyxlWorkbook({
+      sheetName: '区域汇总', chart: true,
+      cells: { ...REGION_SUMMARY, A7: '说明：销售额用 SUMIF 按区域加总「销售明细」第 2–13 行，占比为各区域销售额占合计的比例' },
+    });
+    writeFileSync(filePath, original);
+
+    const { result } = await runVisualCloseGate([filePath], async () => JSON.stringify({ passed: true, issues: [] }));
+
+    const [input, , , options] = h.convertOfficeToPdf.mock.calls[0];
+    expect(input).not.toBe(realpathSync(filePath));
+    expect(path.basename(input)).toBe('region-summary.xlsx');
+    expect(options).toEqual({ singlePageSheets: true });
+    expect(readFileSync(filePath).equals(original)).toBe(true);
     expect(result.action).toBe('pass');
   });
 

@@ -23,6 +23,7 @@ import {
 } from '../../tools/media/officeRaster';
 import { inspectPptxQuality } from '../../tools/media/ppt/ooxmlInspector';
 import { frameSheetPages } from '../../tools/media/sheetPageFrame';
+import { withRoomForSpilledText } from '../../tools/media/sheetSpillPage';
 import { inspectHtmlQuality, type HtmlQualityCheckResult } from '../../tools/media/htmlQualityCheck';
 import {
   inspectVideoQuality,
@@ -450,9 +451,13 @@ async function rasterizeDeliverable(
       rows: ARTIFACT_RENDER_REVIEW.SINGLE_PAGE_SHEET_MAX_ROWS,
       columns: ARTIFACT_RENDER_REVIEW.SINGLE_PAGE_SHEET_MAX_COLUMNS,
     });
+  // 整表一页按已用列裁边：伸到右边空白列上的长句会被页边切掉，先在临时副本里撑开页宽。
+  const printable = singlePageSheets
+    ? await withRoomForSpilledText(canonicalInput, path.join(screenshotDir, '_sheet'))
+    : canonicalInput;
   const pdfPath = ext === 'pdf'
     ? canonicalInput
-    : await convertOfficeToPdf(canonicalInput, path.join(screenshotDir, '_pdf'), signal, { singlePageSheets });
+    : await convertOfficeToPdf(printable, path.join(screenshotDir, '_pdf'), signal, { singlePageSheets });
   const pages = await rasterizePdfToImages(pdfPath, screenshotDir, baseName, {
     maxPages: ARTIFACT_RENDER_REVIEW.MAX_PAGES,
     signal,
