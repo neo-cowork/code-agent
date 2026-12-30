@@ -115,9 +115,9 @@ function quotedOrBare(source: string): string {
   return `(?:"${source}"|'${source}'|\`${source}\`|\\b${source}\\b)`;
 }
 
-const ANNOTATION_SEP = '\\s*[:：=]\\s*';
+const ANNOTATION_SEP = /\s*[:：=]\s*/.source;
 const ANNOTATION_VALUE =
-  '(?:"[^"\\r\\n]{1,64}"|\'[^\'\\r\\n]{1,64}\'|`[^`\\r\\n]{1,64}`|[a-zA-Z0-9_-]+(?:\\.[a-zA-Z0-9_-]+)*|[^\\s，,；;。\\.!！?？)）\\]】}"\'`—–:：=]+)';
+  /(?:"[^"\r\n]{1,64}"|'[^'\r\n]{1,64}'|`[^`\r\n]{1,64}`|[a-zA-Z0-9_-]+(?:\.[a-zA-Z0-9_-]+)*|[^\s，,；;。.!！?？)）\]】}"'`—–:：=]+)/.source;
 const WIRE_META_KEY =
   '(?:decision|approval(?:[-_]?(?:decision|status|result|outcome))?|status|reason|error|feedback|outcome|result)';
 
@@ -133,16 +133,8 @@ const WIRE_ANNOTATION_PATTERN = new RegExp(
   'i',
 );
 
-const WRAPPER_PAIRS: ReadonlyArray<readonly [string, string]> = [
-  ['(', ')'],
-  ['（', '）'],
-  ['[', ']'],
-  ['【', '】'],
-  ['{', '}'],
-  ['`', '`'],
-  ['"', '"'],
-  ["'", "'"],
-];
+// The two characters around a removed span, when they wrap only that span.
+const WRAPPER_PAIR_RE = /^(?:\(\)|（）|\[\]|【】|\{\}|``|""|'')$/;
 
 const OPENING_BRACKET_RE = /[（([【{][ \t]*$/;
 const CLOSING_BRACKET_RE = /^[ \t]*[）)\]】}]/;
@@ -155,19 +147,12 @@ function removeSpanCleanly(text: string, start: number, end: number): string {
   let before = text.slice(0, start);
   let after = text.slice(end);
 
-  let unwrapped = true;
-  while (unwrapped) {
-    unwrapped = false;
+  for (;;) {
     const beforeTrim = before.replace(/[ \t]+$/, '');
     const afterTrim = after.replace(/^[ \t]+/, '');
-    for (const [open, close] of WRAPPER_PAIRS) {
-      if (beforeTrim.endsWith(open) && afterTrim.startsWith(close)) {
-        before = beforeTrim.slice(0, -open.length);
-        after = afterTrim.slice(close.length);
-        unwrapped = true;
-        break;
-      }
-    }
+    if (!WRAPPER_PAIR_RE.test(beforeTrim.slice(-1) + afterTrim.slice(0, 1))) break;
+    before = beforeTrim.slice(0, -1);
+    after = afterTrim.slice(1);
   }
 
   const beforeEmpty = before.trim().length === 0;
