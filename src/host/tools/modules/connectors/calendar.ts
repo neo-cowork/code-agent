@@ -277,8 +277,14 @@ async function executeCalendar(
         reason: 'failed',
       });
     }
+    // Preserve the requested local day even when the desktop bridge is absent.
+    const { from_ms: from, to_ms: to } = connectorArgs;
+    const singleDay = action === 'list_events' && calendarFailure && error.code === 'unavailable'
+      && typeof from === 'number' && typeof to === 'number'
+      && Number.isFinite(new Date(from).getTime()) && new Date(from).toDateString() === new Date(to).toDateString();
     return {
       ok: false,
+      ...(singleDay ? { meta: { calendarQueryDate: new Date(from).toLocaleDateString('sv-SE') } } : {}),
       error: calendarFailure
         ? error.message
         : `Calendar connector failed: ${error instanceof Error ? error.message : String(error)}`,
