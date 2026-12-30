@@ -467,6 +467,9 @@ describe('N-CRON-APPROVAL-PARK-RESUME-CONTINUE ② ③ ④', () => {
       executionId: seeded.execution.id, approvalId: seeded.approvalId, source: 'app',
       ports: {
         db: state.db, repo: state.repo!, loadExecution: loadCronExecutionById, now: () => 1_764_000_000_000,
+        saveExecutionResult: (exec, next) => {
+          state.db!.prepare('UPDATE cron_executions SET result = ? WHERE id = ?').run(JSON.stringify(next), exec.id);
+        },
         loadMessages: (sid) => state.messagesBySession.get(sid) ?? [], resolveWorkingDirectory: () => dir,
         executeTool: vi.fn(async () => ({ success: true, output: 'wrote digest.md' })),
         runContinuationTurn: vi.fn(async () => ({
