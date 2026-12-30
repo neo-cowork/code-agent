@@ -366,26 +366,11 @@ describe('live model catalog cache via handleDiscoverModels', () => {
     vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
       Response.json({
         data: [
-          { id: 'mimo-v2-tts' },
-          { id: 'qwen-image' },
-          { id: 'qwen-image-max' },
-          { id: 'cogview-3-flash' },
-          { id: 'cogvideox-flash' },
-          { id: 'dall-e-3' },
-          { id: 'openai/dall-e-3' },
-          { id: 'black-forest-labs/FLUX.1-dev' },
-          { id: 'qwen3-asr-flash-realtime' },
-          { id: 'text-embedding-v4' },
-          { id: 'bge-m3' },
-          { id: 'BAAI/bge-m3' },
-          { id: 'whisper-1' },
-          { id: 'bge-reranker-v2' },
-          { id: 'speech-02' },
-          { id: 'gpt-4o-audio-preview' },
-          { id: 'mimo-v2.6-flash' },
-          { id: 'hy4' },
-          { id: 'hy4-vl-unknown' },
-        ],
+          'mimo-v2-tts', 'qwen-image', 'qwen-image-max', 'cogview-3-flash', 'cogvideox-flash',
+          'dall-e-3', 'openai/dall-e-3', 'black-forest-labs/FLUX.1-dev', 'qwen3-asr-flash-realtime',
+          'text-embedding-v4', 'bge-m3', 'BAAI/bge-m3', 'whisper-1', 'bge-reranker-v2', 'speech-02',
+          'gpt-4o-audio-preview', 'mimo-v2.6-flash', 'hy4', 'hy4-vl-unknown',
+        ].map(id => ({ id })),
       }),
     );
 
@@ -487,7 +472,34 @@ describe('live model catalog cache via handleDiscoverModels', () => {
   const qwenCalls = ['qwen3.5-omni-flash-realtime', 'qwen3-omni-flash-realtime'];
 
   it.each([
+    {
+      provider: 'custom-gemini',
+      excluded: ['lyria-4', 'gemini-nano-banana-3', 'gemini-omni-1.1-flash', 'gemini-omni-1.2-flash']
+        .flatMap(id => ['', ':batch', ':free', ':tee', ':priority'].map(suffix => `~google/${id}${suffix}`)),
+      chat: ['~google/gemini-flash-latest'],
+    },
+    {
+      provider: 'custom-openrouter',
+      excluded: [
+        'google/lyria-4', 'google/lyria-3-pro-preview', 'google/gemini-nano-banana-3',
+        'google/gemini-3.1-flash-lite-image', 'openai/gpt-5.4-image-2',
+        'google/gemini-omni-1.1-flash', 'google/gemini-omni-1.2-flash', 'google/veo',
+      ].flatMap(id => ['', ':batch', ':free', ':tee', ':priority'].map(suffix => id + suffix)),
+      chat: [
+        'google/gemini-3.1-flash-lite', 'openai/gpt-5.4:free', 'openrouter/auto',
+        'openrouter/auto-code', 'openrouter/auto-beta', 'qwen/qwen3.8-omni-flash',
+        'qwen/qwen3.8-omni-flash:tee',
+      ],
+    },
     { provider: 'openai', excluded: openaiCalls, chat: ['gpt-5.5'] },
+    {
+      provider: 'custom-prefixed',
+      excluded: [
+        'openai:tts-1', 'azure:dall-e-3', 'vendor:text-embedding-3-small', 'openai:whisper-1',
+        'gpt-5.4-image:batch', 'qwen3:embedding', 'llama3:tts', 'vendor/model:whisper', 'vendor1:rerank',
+      ],
+      chat: ['openai:gpt-5.5', 'qwen3:8b'],
+    },
     { provider: 'qwen', excluded: qwenCalls, chat: ['qwen3.8-omni-flash', 'qwen-vl-max'] },
     { provider: 'custom-relay', excluded: [...openaiCalls, ...qwenCalls], chat: ['hy4'] },
     {
@@ -514,9 +526,16 @@ describe('live model catalog cache via handleDiscoverModels', () => {
       baseUrl: 'https://catalog.test/v1',
       apiKey: 'test-catalog',
       liveCatalog: true,
-      ...(provider.startsWith('custom-') ? { includeAllModels: true } : {}),
+      ...(provider.startsWith('custom-') && provider !== 'custom-gemini' ? { includeAllModels: true } : {}),
     };
     const live = await handleDiscoverModels(payload);
+    // Simulate a catalog written before the filter was tightened.
+    const cachePath = path.join(tmpDir, CACHE_FILE_NAME);
+    const disk = JSON.parse(fs.readFileSync(cachePath, 'utf8'));
+    disk.entries[Object.keys(disk.entries)[0]].models.push(
+      ...excluded.map(id => ({ id, label: id, capabilities: ['general'] })),
+    );
+    fs.writeFileSync(cachePath, JSON.stringify(disk));
     const cached = await handleDiscoverModels(payload);
     expect(fetchSpy).toHaveBeenCalledTimes(1);
     expect([live.source, cached.source]).toEqual(['live', 'cache']);
