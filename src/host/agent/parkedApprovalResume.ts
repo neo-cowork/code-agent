@@ -72,21 +72,13 @@ export type ParkedApprovalResumeOutcome =
 const LEDGER_UNAVAILABLE = { handled: true, status: 'retry' } as const;
 
 function defaultPorts(nowFn: () => number): ParkedApprovalResumePorts | null {
-  let repo: PendingApprovalRepository;
-  try {
-    repo = getDatabase().getPendingApprovalRepo();
-  } catch {
-    return null;
-  }
+  const database = getDatabase();
+  // With no open ledger there is no recovery owner. A failed read on an
+  // open ledger must instead propagate to the pre-claim retry boundary.
+  if (database.isReady === false) return null;
   return {
-    repo,
-    loadMessages(sessionId) {
-      try {
-        return getDatabase().getMessages(sessionId);
-      } catch {
-        return null;
-      }
-    },
+    repo: database.getPendingApprovalRepo(),
+    loadMessages: sessionId => database.getMessages(sessionId),
     async resolveWorkingDirectory(sessionId) {
       try {
         // 与判据链同口径直读会话记录（loadMessages→getMessages 不带 owner 过滤）：
@@ -119,11 +111,12 @@ export async function resumeSurvivingParkedApproval(input: {
   ports?: ParkedApprovalResumePorts;
 }): Promise<ParkedApprovalResumeOutcome> {
   const now = input.now ?? Date.now();
-  const ports = input.ports ?? defaultPorts(() => now);
-  if (!ports) return LEDGER_UNAVAILABLE;
+  let ports: ParkedApprovalResumePorts | null;
   let row: PendingApprovalRecord | null;
   let wakeSessionId: string | undefined;
   try {
+    ports = input.ports ?? defaultPorts(() => now);
+    if (!ports) return { handled: false };
     row = ports.repo.getById(input.requestId);
     const payload = row?.kind === 'tool_approval' && parseParkedApprovalPayload(row.payloadJson);
     const sessionId = payload && (payload.sessionId ?? payload.argsRef?.sessionId);
