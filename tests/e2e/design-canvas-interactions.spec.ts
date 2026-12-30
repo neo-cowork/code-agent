@@ -1,7 +1,10 @@
 import { expect, test } from './fixtures/axeTest';
 import { dismissFirstRunDialogs } from './firstRunDialogs';
 
-test('design canvas tab, side panel toggle, and camera gestures stay stable', async ({ page }) => {
+const ONE_PIXEL_PNG_BASE64 =
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAFgwJ/lR8aWQAAAABJRU5ErkJggg==';
+
+test('design canvas image drop import, layer inspector controls, and camera gestures stay stable', async ({ page }) => {
   const pageErrors: string[] = [];
   const consoleErrors: string[] = [];
   page.on('pageerror', (error) => pageErrors.push(error.message));
@@ -35,20 +38,46 @@ test('design canvas tab, side panel toggle, and camera gestures stay stable', as
   expect(box!.width).toBeGreaterThan(0);
   expect(box!.height).toBeGreaterThan(0);
 
-  // Side panel toggle opens and collapses cleanly without blocking canvas
+  // Import an image via the canvas drag-and-drop handler (DesignCanvas.tsx onDrop)
+  const dataTransfer = await page.evaluateHandle((base64) => {
+    const dt = new DataTransfer();
+    const binary = atob(base64);
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i);
+    const file = new File([bytes], 'design-canvas-smoke.png', { type: 'image/png' });
+    dt.items.add(file);
+    return dt;
+  }, ONE_PIXEL_PNG_BASE64);
+  await canvas.dispatchEvent('drop', { dataTransfer });
+
+  // Open side panel and verify the imported image appears in the layer list
   const sidePanelToggle = page.getByTestId('design-canvas-sidepanel-toggle');
   await expect(sidePanelToggle).toBeVisible({ timeout: 10_000 });
-  await expect(sidePanelToggle).toHaveAttribute('aria-expanded', 'false');
   await sidePanelToggle.click();
-  await expect(sidePanelToggle).toHaveAttribute('aria-expanded', 'true');
-  await expect(page.getByTestId('design-canvas-sidepanel')).toBeVisible({ timeout: 5_000 });
-  await sidePanelToggle.click();
-  await expect(sidePanelToggle).toHaveAttribute('aria-expanded', 'false');
 
-  // Camera wheel, Ctrl+wheel zoom, and Space+drag pan gestures stay responsive
-  const emptyGuide = page.getByTestId('design-canvas-empty-guide');
-  await expect(emptyGuide).toBeVisible({ timeout: 10_000 });
+  const sidePanel = page.getByTestId('design-canvas-sidepanel');
+  await expect(sidePanel).toBeVisible({ timeout: 10_000 });
+  const layersTab = page.getByTestId('design-canvas-sidepanel-tab-layers');
+  await layersTab.click();
 
+  const layerButton = sidePanel.getByRole('button', { name: /design-canvas-smoke|未命名节点/ }).first();
+  await expect(layerButton).toBeVisible({ timeout: 15_000 });
+  await layerButton.click();
+
+  // Verify layer inspector fields and primary/discard action controls are visible and interactive
+  const layerNameLabel = sidePanel.getByText('图层名称');
+  await expect(layerNameLabel).toBeVisible();
+  const setMainBtn = sidePanel.getByRole('button', { name: '设为主版' });
+  const discardBtn = sidePanel.getByRole('button', { name: /^淘汰/ });
+  await expect(setMainBtn).toBeVisible();
+  await expect(setMainBtn).toBeEnabled();
+  await expect(discardBtn).toBeVisible();
+  await expect(discardBtn).toBeEnabled();
+
+  await setMainBtn.click();
+  await expect(layerButton).toContainText('主版');
+
+  // Camera wheel, Ctrl+wheel zoom, and Space+drag pan gestures stay stable
   const center = {
     x: box!.x + box!.width / 2,
     y: box!.y + box!.height / 2,
@@ -67,8 +96,20 @@ test('design canvas tab, side panel toggle, and camera gestures stay stable', as
   await page.mouse.up();
   await page.keyboard.up('Space');
 
-  await expect(canvas).toBeVisible();
-  await expect(emptyGuide).toBeVisible();
+  // Re-open side panel if blank-canvas click collapsed it, then confirm inspector persists
+  if (!(await sidePanel.isVisible().catch(() => false))) {
+    await sidePanelToggle.click();
+    await expect(sidePanel).toBeVisible({ timeout: 5_000 });
+  }
+  await expect(layerButton).toBeVisible();
+  await layerButton.click();
+  await expect(layerNameLabel).toBeVisible();
+  await expect(discardBtn).toBeVisible();
+  await discardBtn.click();
+  await expect(layerButton).toContainText('已淘汰');
+  await layerButton.click();
+  await expect(discardBtn).toBeDisabled();
+
   expect(pageErrors).toEqual([]);
   expect(consoleErrors).toEqual([]);
 });
