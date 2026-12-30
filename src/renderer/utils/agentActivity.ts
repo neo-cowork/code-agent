@@ -48,8 +48,9 @@ export function duplicateManagedProcessRows(tasks: readonly Task[]): Set<Task> {
       // Keep ownership and retry controls on the helper if the process failed to run.
       if (process.status === 'failed') duplicates.add(process);
       // A later step can need approval or a separate stop action while the process keeps running.
-      else if (helper.status === 'completed' || !helper.progress?.lastToolStep?.callId
-        || helper.progress.lastToolStep.callId === step.callId) duplicates.add(helper);
+      // A helper whose command hit its time limit reports no current step. An earlier process does not stand for it.
+      else if (helper.status === 'completed' || (helper.metadata?.commandTimedOut !== true && (!helper.progress?.lastToolStep?.callId
+        || helper.progress.lastToolStep.callId === step.callId))) duplicates.add(helper);
     }
   }
   return duplicates;

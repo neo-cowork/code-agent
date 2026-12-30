@@ -117,6 +117,11 @@ export class DelegatedCommands {
   // Compare against the original plan using the same handoff rule for queued
   // and running work. The private comparison copy never leaves this method.
   findDuplicate(tasks: SessionCommandTask[], input: SpawnSessionTaskInput): SessionCommandTask | undefined {
+    // One click is one re-run, however many drafts the turn makes for it.
+    const old = input.timeoutRerun ? this.findStopped(input, tasks)?.old : undefined;
+    const rerun = old && tasks.find((task) => (task.status === 'running' || task.status === 'queued') && !task.commandLimitMs
+      && this.retryPlans.get(task.id)?.original === this.originalPlan(old));
+    if (rerun) return rerun;
     const candidates = tasks.map((task) => {
       if (task.status !== 'running' && task.status !== 'queued') return task;
       const plans = this.retryPlans.get(task.id);
@@ -141,14 +146,15 @@ export class DelegatedCommands {
     return { ...task, commandLimitMs };
   }
 
-  // Only the helper is still active. Change the two display names, never the slot or its identity.
+  // Only the helper is still active. Change what the row says, never the slot or its identity.
   // The limit travels with the row, so the chat step it answers for never reads as a running command.
+  // Neither does the helper's own step: "running a command, waiting for the backup" was a poll.
   display(task: SessionCommandTask): SessionCommandTask {
     const commandLimitMs = this.stoppedByLimit(task.id);
-    if (!commandLimitMs || (task.status !== 'running' && task.status !== 'cancelling' && !this.superseded.has(task))) return task;
-    if (task.status !== 'running') return { ...task, commandLimitMs };
+    if (!commandLimitMs) return task;
+    if (task.status !== 'running' && task.status !== 'cancelling') return this.superseded.has(task) ? { ...task, commandLimitMs } : task;
     const title = getHeldBackgroundShellCopy(resolveSessionTaskResultLocale()).finishing;
-    return { ...task, title, shortName: title, commandLimitMs };
+    return { ...task, title, shortName: title, commandLimitMs, progress: task.progress && { ...task.progress, lastToolStep: undefined } };
   }
 
   // Retries can have retries. Carry the first assignment forward, never a
@@ -157,10 +163,10 @@ export class DelegatedCommands {
     return this.retryPlans.get(task.id)?.original ?? delegatedPlanText(task.prompt);
   }
 
-  /** The helper still wrapping up after the command this click runs again, unless that re-run is already under way. */
+  /** The helper still wrapping up after the command this click runs again. Nobody waits for it: that took nine minutes once. */
   leftoverHelper(input: SpawnSessionTaskInput, tasks: SessionCommandTask[]): string | undefined {
     const old = input.timeoutRerun ? this.findStopped(input, tasks)?.old : undefined;
-    return old?.status === 'running' && !this.hasPendingRetry(old.id, false) ? old.id : undefined;
+    return old?.status === 'running' ? old.id : undefined;
   }
 
   /** The one stopped command this draft runs again. Nothing when the draft is unrelated or could mean several. */
@@ -210,7 +216,7 @@ export class DelegatedCommands {
       + JSON.stringify(original).replaceAll('<', '\\u003c');
     task.prompt = `${buildDelegatedTaskPrompt(request, request)}\n${tracked}\n${followUp}`;
     task.options = { ...(task.options ?? { mode: 'normal' }), displayContent: request };
-    if (prior.status === 'running' || this.waitingForTurn.has(prior.id)) this.retries.set(prior.id, task);
+    if (this.waitingForTurn.has(prior.id)) this.retries.set(prior.id, task);
   }
 
   // The old helper may finish while the foreground is still deciding how to
@@ -236,16 +242,10 @@ export class DelegatedCommands {
     });
   }
 
-  hasPendingRetry(id: string, consume = true): boolean {
+  hasPendingRetry(id: string): boolean {
     const next = this.retries.get(id);
-    if (consume) this.retries.delete(id);
+    this.retries.delete(id);
     return (next?.status === 'queued' || next?.status === 'running') && Boolean(this.stoppedByLimit(id));
-  }
-
-  terminalDisplay(task: SessionCommandTask): SessionCommandTask {
-    if (!this.hasPendingRetry(task.id, false)) return task;
-    const title = getHeldBackgroundShellCopy(resolveSessionTaskResultLocale()).previousAttempt;
-    return { ...task, title, shortName: title };
   }
 
   trackCheck(taskId: string, check: Promise<boolean>): Promise<boolean> {

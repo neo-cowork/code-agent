@@ -19,11 +19,13 @@ For the ordinary re-run request, a new draft may repeat an inaccurate absolute
 workspace prefix. If it names the same simple relative executable recorded in
 the current project, the helper receives the project-relative plan and a scope
 reminder. This supplies no permission. Declining the command still stops it.
-A retry with a different key and title still queues on a busy lane. On another
-lane it can start immediately under normal limits. While that retry is queued
-or running, the earlier report identifies the previous attempt and does not
-start a foreground reply about the new one. A completed task's
-reported deliverable can coexist with the stop of a supporting command.
+When a clicked re-run matches the stopped command, that command's leftover
+helper ends first, whatever key, title or lane the draft chose. The re-run then
+takes the freed slot under the normal limits, so its receipt says "started
+again" instead of "set to run again" unless other live work holds the lane or
+the pool. A second draft of the same click gets the existing reuse receipt.
+A completed task's reported deliverable can coexist with the stop of a
+supporting command.
 
 When the old helper finishes during the re-run turn, publish its result and
 free its slot immediately. Wait for that turn to end before deciding whether

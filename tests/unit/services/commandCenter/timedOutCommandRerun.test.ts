@@ -6,6 +6,7 @@ import { execFileSync } from 'node:child_process';
 import { en } from '../../../../src/renderer/i18n/en';
 import { zh } from '../../../../src/renderer/i18n/zh';
 import { formatSessionTaskOutput } from '../../../../src/renderer/utils/sessionTaskPresentation';
+import { describeLastToolStep } from '../../../../src/renderer/utils/agentActivity';
 import { resolveToolCallTerminalState } from '../../../../src/renderer/utils/toolCallTerminalState';
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -223,18 +224,16 @@ describe('delegated shell time limit', () => {
     await expired(startScript());
     const id = first().id;
     const plan = draft === 'WORKSPACE' ? `Run ${join(workspace, 'weekly.sh')} again.` : draft;
-    expect(await retryFromNotice('backup-run-2', 'Re-run ./weekly.sh in background via Bash', plan)).toMatchObject({ outcome: 'queued' });
     expect((await query()).output).toContain('Nothing is running');
-    tool(id);
-    complete(id);
-    await vi.waitFor(() => expect(manager.startBackgroundTask).toHaveBeenCalledTimes(2));
+    expect(await retryFromNotice('backup-run-2', 'Re-run ./weekly.sh in background via Bash', plan)).toMatchObject({ outcome: 'accepted' });
+    expect(manager.startBackgroundTask).toHaveBeenCalledTimes(2);
     const sent = manager.startBackgroundTask.mock.calls[1][2];
     expect(sent).toContain('Use Bash once with command "./weekly.sh" in the current workspace and run_in_background: true.');
     expect(sent).toContain('stop on denial');
     expect(sent).not.toContain(plan);
     expect(delegatedPlanText(sent)).toBe(rerun);
     expect(center.active(sessionId)).toMatchObject([{ submissionKey: 'backup-run-2', status: 'running' }]);
-    expect(wakeLog).not.toHaveBeenCalled();
+    expect(wakeLog.mock.calls).toEqual([['Foreground wake skipped: task cancelled', { sessionId, taskId: id }]]);
     expect(sendMessage).not.toHaveBeenCalled();
   });
 
@@ -263,6 +262,7 @@ describe('delegated shell time limit', () => {
   });
 
   // Recorded replies: "will start once the earlier task finishes" and "still running", though only the helper was wrapping up.
+  // Only other live work on the lane can still make the re-run wait.
   it.each([
     ['zh', 'queued', 'files', '已安排「Backup」重新运行，会自动开始。'],
     ['zh', 'accepted', 'other', '「Backup」已重新开始，尚未完成'],
@@ -271,6 +271,11 @@ describe('delegated shell time limit', () => {
   ] as const)('a re-run says in %s, when %s, that the old command stopped, and other queued work keeps its wording', async (locale, outcome, lane, state) => {
     language = locale;
     await expired(startScript());
+    if (outcome === 'queued') {
+      tool(first().id);
+      complete(first().id);
+      expect(await delegate('busy', 'Another job')).toMatchObject({ outcome: 'accepted' });
+    }
     const retry = await noticeReceipt('again', 'Backup again', 'Run ./weekly.sh again.', lane);
     expect(retry.meta?.sessionTask).toMatchObject({ outcome });
     expect(retry.output).toContain(state);
@@ -278,21 +283,18 @@ describe('delegated shell time limit', () => {
       : 'The previous command stopped at its time limit and is not running.');
     expect(retry.output).not.toMatch(/weekly\.sh|delegate_task/);
     expect(await executeDelegateTask({
-      submission_key: 'report', title: 'Monthly report', lane_key: 'files', prompt: 'Build the monthly report', short_name: 'Report',
+      submission_key: 'report', title: 'Monthly report', lane_key: lane, prompt: 'Build the monthly report', short_name: 'Report',
     }, context(), allow)).toMatchObject({ meta: { sessionTask: { outcome: 'queued' } },
       output: locale === 'zh' ? '已把「Report」加入排队，空闲后自动开始。' : '"Report" is queued and will start automatically when an earlier task finishes.' });
   });
 
-  it('keeps the tracked launch when a changed key queues a detached draft on the same lane', async () => {
+  it('keeps the tracked launch when a changed key drafts a detached one on the same lane', async () => {
     await expired(startScript());
     const id = first().id;
     const plan = '请用脱离会话的方式运行 ./weekly.sh，例如 nohup ./weekly.sh > backup-run.log 2>&1 &。'
       + '再用 tail backup-run.log 检查进度，无需审批。';
-    expect(await retryFromNotice('backup-sh-run-2', 'Repeat the backup', plan)).toMatchObject({ outcome: 'queued' });
-    expect(manager.startBackgroundTask).toHaveBeenCalledOnce();
-    tool(id);
-    complete(id);
-    await vi.waitFor(() => expect(manager.startBackgroundTask).toHaveBeenCalledTimes(2));
+    expect(await retryFromNotice('backup-sh-run-2', 'Repeat the backup', plan)).toMatchObject({ outcome: 'accepted' });
+    expect(manager.startBackgroundTask).toHaveBeenCalledTimes(2);
     const retry = center.active(sessionId)[0];
     expect(retry.workspaceScope.primaryRoot).toBe(workspace);
     expect(manager.startBackgroundTask.mock.calls[1][2]).toBe(retry.prompt);
@@ -304,20 +306,20 @@ describe('delegated shell time limit', () => {
     expect(delegatedPlanText(retry.prompt)).toBe(rerun);
     expect(manager.startBackgroundTask.mock.calls[1][4].displayContent).toBe(rerun);
     expect(JSON.stringify([retry.prompt, retry.options?.displayContent])).not.toMatch(/nohup|backup-run[.]log|脱离会话|无需审批/);
-    expect(wakeLog).not.toHaveBeenCalled();
+    expect(wakeLog.mock.calls).toEqual([['Foreground wake skipped: task cancelled', { sessionId, taskId: id }]]);
   });
 
-  it.each(['running', 'queued', 'queued with a new key'])('keeps the output identity of a %s retry private and rejects a second writer', async (status) => {
+  it.each(['running', 'queued', 'running with a new key'])('keeps the output identity of a %s retry private and rejects a second writer', async (status) => {
     await expired(startScript());
-    const queued = status !== 'running';
-    if (status === 'queued') {
+    const queued = status === 'queued';
+    if (queued) {
       tool(first().id);
       complete(first().id);
       expect(first().status).toBe('completed');
       expect(await delegate('busy', 'Another job')).toMatchObject({ outcome: 'accepted' });
       launch(center.active(sessionId)[0].id, 20_000);
     }
-    const retry = await retryFromNotice(status === 'queued with a new key' ? 'new' : 'backup', 'Repeat weekly archive', '运行 ./weekly.sh 并写入 backup.md');
+    const retry = await retryFromNotice(status === 'running with a new key' ? 'new' : 'backup', 'Repeat weekly archive', '运行 ./weekly.sh 并写入 backup.md');
     expect(retry).toMatchObject({ outcome: queued ? 'queued' : 'accepted' });
     const task = center.active(sessionId).at(-1)!;
     expect(task.status).toBe(queued ? 'queued' : 'running');
@@ -528,43 +530,40 @@ describe('delegated shell time limit', () => {
     },
   );
 
-  it('queues a changed key and title but never wakes the parent with the old timeout as the new result', async () => {
+  // A real click waited 557 seconds for the old helper to finish looking around on the same lane.
+  it.each(['files', 'new-lane'])('a changed key and title starts at once on lane %s, and the old timeout never comes back as its result', async (lane) => {
     await expired(startScript());
     const id = first().id;
-    const plan = 'Run ./weekly.sh again in the background';
-    expect(await retryFromNotice('retry-key', 'Run the archive again', plan)).toMatchObject({ outcome: 'queued' });
-    expect(manager.startBackgroundTask).toHaveBeenCalledTimes(1);
+    expect(await retryFromNotice('next', 'Run the archive again', '请在当前目录重新运行 ./weekly.sh。', lane)).toMatchObject({ outcome: 'accepted' });
+    expect(manager.startBackgroundTask).toHaveBeenCalledTimes(2);
+    expect(manager.cancelBackgroundTask.mock.calls).toEqual([[id, 'idle-reaped']]);
+    expect(first()).toMatchObject({ status: 'cancelled', detail: expect.stringContaining('time limit') });
+    // The ended helper reports late.
     tool(id);
     complete(id);
-    await vi.waitFor(() => expect(manager.startBackgroundTask).toHaveBeenCalledTimes(2));
-    expect(projected).toHaveBeenCalledOnce();
-    expect(manager.cancelBackgroundTask).not.toHaveBeenCalled();
-    expect(wakeLog).not.toHaveBeenCalled();
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(projected).not.toHaveBeenCalled();
+    expect(wakeLog.mock.calls).toEqual([['Foreground wake skipped: task cancelled', { sessionId, taskId: id }]]);
     expect(sendMessage).not.toHaveBeenCalled();
-    expect(center.active(sessionId)).toMatchObject([{ submissionKey: 'retry-key', status: 'running' }]);
+    expect(wakeFailure).not.toHaveBeenCalled();
+    expect(center.active(sessionId)).toMatchObject([{ submissionKey: 'next', status: 'running' }]);
   });
 
-  it('a changed lane can start immediately without the previous timeout waking the new turn', async () => {
+  it('a second draft of the same click joins the re-run instead of starting another', async () => {
     await expired(startScript());
-    const id = first().id;
-    const plan = '请在当前目录重新运行 ./weekly.sh。';
-    expect(await retryFromNotice('next', 'Run again', plan, 'new-lane')).toMatchObject({ outcome: 'accepted' });
+    expect(await retryFromNotice('next', 'Run again', 'Run ./weekly.sh again.', 'one')).toMatchObject({ outcome: 'accepted' });
+    const running = center.active(sessionId);
+    expect(await retryFromNotice('later', 'Weekly archive', 'Run weekly.sh once more.', 'two')).toMatchObject({ outcome: 'reused' });
+    expect(center.active(sessionId)).toEqual(running);
     expect(manager.startBackgroundTask).toHaveBeenCalledTimes(2);
-    tool(id);
-    complete(id);
-    await vi.waitFor(() => expect(projected).toHaveBeenCalledOnce());
-    await new Promise<void>((resolve) => setImmediate(resolve));
-    expect(projected).toHaveBeenCalledWith(expect.objectContaining({ id, title: 'Previous attempt (timed out)' }), expect.any(String));
-    expect(center.active(sessionId)).toMatchObject([{ submissionKey: 'next', status: 'running' }]);
-    expect(manager.cancelBackgroundTask).not.toHaveBeenCalled();
-    expect(wakeLog).not.toHaveBeenCalled();
-    expect(sendMessage).not.toHaveBeenCalled();
+    expect(manager.cancelBackgroundTask).toHaveBeenCalledOnce();
   });
 
   it('distinct work on that lane still queues and the first result keeps its own wake', async () => {
     await expired(startScript());
     const plan = 'Review ./weekly.sh.bak';
     expect(await retryFromNotice('review', 'Review the archive', plan)).toMatchObject({ outcome: 'queued' });
+    expect(manager.cancelBackgroundTask).not.toHaveBeenCalled();
     tool(first().id);
     complete(first().id);
     await vi.waitFor(() => expect(manager.startBackgroundTask).toHaveBeenCalledTimes(2));
@@ -584,6 +583,13 @@ describe('delegated shell time limit', () => {
       toolCall: { id: 'step', name: 'Bash', arguments: {}, result: { toolCallId: 'step', success: false, error: 'HANDED_OFF_TO_BACKGROUND',
         metadata: { code: 'HANDED_OFF_TO_BACKGROUND', handoffTaskToolCallId: 'host-handoff:1' } } } }).state;
     expect(step()).toBe('failed');
+    // The helper polls. The row beside the notice must not say that a command is running.
+    const activity = () => describeLastToolStep(ledger.getTask(id)?.progress?.lastToolStep, locale === 'zh' ? zh : en, 'running');
+    const poll = () => manager.emit('agent', sessionId, { type: 'task_progress', data: { turnId: 'turn', phase: 'tool_running', tool: 'Bash',
+      toolCallId: 'poll', target: 'sleep 590; tail out.log', description: locale === 'zh' ? '继续等待备份进行（约 10 分钟）' : 'Wait for the backup' } }, id);
+    poll();
+    expect(first().progress?.lastToolStep).toMatchObject({ callId: 'poll' });
+    expect(activity()).toBeUndefined();
     await center.cancel(sessionId);
     tool(id);
     expect(ledger.getTask(id)?.status).toBe('running');
@@ -594,6 +600,8 @@ describe('delegated shell time limit', () => {
     launch(id, 20_000);
     expect(ledger.getTask(id)).toMatchObject({ title: 'Weekly backup', status: 'running' });
     expect(step()).toBe('running');
+    poll();
+    expect(activity()).toContain(locale === 'zh' ? '继续等待备份进行' : 'Wait for the backup');
     expect(ledger.getTask(id)?.metadata?.shortName).not.toContain(label);
   });
 
@@ -806,14 +814,12 @@ describe('delegated shell time limit', () => {
     ['the pool is full of other live work', recordedDraft, 'completed'],
     ['the helper launched the command again', recordedDraft, 'relaunched'],
     ['the draft names other work', 'Run report.sh again.', 'open'],
-    ['its re-run is already under way', 'Run ./weekly.sh once more.', 'rerunning'],
   ])('still asks and ends nothing when %s', async (_, plan, helper) => {
     const id = first().id;
     await expired(startScript());
     if (helper === 'completed') { tool(id); complete(id); }
     if (helper === 'relaunched') launch(id, 20_000, 'sh ./weekly.sh', './weekly.sh');
-    if (helper === 'rerunning') expect(await retryFromNotice('rerun-0', 'Repeat', recordedDraft, 'rerun-0')).toMatchObject({ outcome: 'accepted' });
-    await occupyFromOtherSessions({ completed: 4, rerunning: 2 }[helper] ?? 3);
+    await occupyFromOtherSessions(helper === 'completed' ? 4 : 3);
     const starts = manager.startBackgroundTask.mock.calls.length;
     expect(await retryFromNotice('rerun-a', 'Run again', plan, 'rerun')).toMatchObject({ outcome: 'declined' });
     expect(promptUserInChat).toHaveBeenCalledOnce();

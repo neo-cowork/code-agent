@@ -40,6 +40,7 @@ vi.mock('../../../src/renderer/services/ipcService', () => ({
 import { StallNoticeLine } from '../../../src/renderer/components/features/chat/StallNoticeLine';
 import { CANCELLATION_TIMEOUTS } from '../../../src/shared/constants';
 import { IPC_CHANNELS } from '../../../src/shared/ipc';
+import { useBackgroundTaskStore } from '../../../src/renderer/stores/backgroundTaskStore';
 import { useMessageActionStore } from '../../../src/renderer/stores/messageActionStore';
 import { useSessionStore } from '../../../src/renderer/stores/sessionStore';
 
@@ -74,6 +75,7 @@ describe('StallNoticeLine 卡住提示', () => {
     send.mockClear();
     useSessionStore.setState({ currentSessionId: SESSION, runningSessionIds: new Set([SESSION]) });
     useMessageActionStore.getState().register(send, () => timeline);
+    useBackgroundTaskStore.setState({ tasks: [] });
   });
 
   afterEach(() => {
@@ -146,6 +148,37 @@ describe('StallNoticeLine 卡住提示', () => {
     expect(ipc.invoke).toHaveBeenCalledWith(IPC_CHANNELS.AGENT_CANCEL, { sessionId: SESSION });
     expect(send).not.toHaveBeenCalled();
   });
+
+  // Recorded next to the timeout notice: "Still stuck: Running a command", ten minutes after the backup had been stopped.
+  it.each([['zh', '还是卡住：正在运行命令先停下'], ['en', 'Still stuck: Running a commandStop']] as const)(
+    'never says in %s that a command is still running once the background command hit its time limit', (language, line) => {
+      i18nState.language = language;
+      const helper = {
+        id: 'helper', sessionId: SESSION, source: 'session_command_center' as const, title: 'Backup', status: 'running' as const,
+        createdAt: 1, updatedAt: 2, events: [], outputRefs: [],
+      };
+      const setHelper = (change: object) => act(() => { useBackgroundTaskStore.setState({ tasks: [{ ...helper, ...change }] }); });
+      const text = () => screen.queryByTestId('stall-notice')?.textContent;
+      const stuck = { sessionId: SESSION, level: 'escalated', phase: 'tool', detail: 'Bash' };
+      setHelper({});
+      render(<StallNoticeLine />);
+      emit(stuck);
+      expect(text()).toBe(line);
+      setHelper({ metadata: { commandTimedOut: true } });
+      expect(text()).toBeUndefined();
+      emit(stuck);
+      expect(text()).toBeUndefined();
+      // The model is still waited for, the helper started the command again, it is done, or it belongs to another session.
+      emit(modelNotice('model_waiting'));
+      expect(text()).toBeTruthy();
+      emit(stuck);
+      setHelper({ metadata: {} });
+      expect(text()).toBe(line);
+      setHelper({ metadata: { commandTimedOut: true }, status: 'cancelled' });
+      expect(text()).toBe(line);
+      setHelper({ metadata: { commandTimedOut: true }, sessionId: 'session-other' });
+      expect(text()).toBe(line);
+    });
 
   it('does not re-ask into another task when the user switched away before the stop settled', async () => {
     render(<StallNoticeLine />);

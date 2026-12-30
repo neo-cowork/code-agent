@@ -118,6 +118,16 @@ describe('buildAgentRows 三源合并去重', () => {
       .map((row) => row.key)).toEqual(['helper-node', shell.id]);
   });
 
+  it('keeps the helper of a command stopped by its time limit, although an earlier process of it ran', () => {
+    const helper = task({
+      id: 'helper-task', source: 'session_command_center', title: '助手收尾（命令已超时停止）', metadata: { commandTimedOut: true },
+      progress: { bashSteps: [{ callId: 'early', command: 'npm run preview' }, { callId: 'backup', command: './weekly.sh' }] },
+    });
+    const early = task({ id: 'shell:early', source: 'shell', title: '本地预览服务', toolCallId: 'early' });
+    const stopped = task({ id: 'shell:backup', source: 'shell', title: '备份', toolCallId: 'backup', status: 'failed' });
+    expect(buildAgentRows({ members: [], nodes: [], tasks: [helper, early, stopped] }).map((row) => row.key)).toEqual([helper.id, early.id]);
+  });
+
   it('members 成 expert 行：状态映射、standby 不可停、running 可停', () => {
     const rows = buildAgentRows({
       members: [

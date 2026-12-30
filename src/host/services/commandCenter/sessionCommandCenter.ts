@@ -240,7 +240,7 @@ export class SessionCommandCenter {
     // The shell already owns the timeout notice. Internal replacement needs no second stop note.
     this.projectTerminalResult = async (task, status) => {
       if (status === 'cancelled' && this.shellHold.commands.isSuperseded(task)) return;
-      await (dependencies.projectTerminalResult ?? projectTerminalResult)(this.shellHold.commands.terminalDisplay(task), status);
+      await (dependencies.projectTerminalResult ?? projectTerminalResult)(task, status);
     };
     this.persistMemberInput = dependencies.persistMemberInput
       ?? ((sessionId, message) => getSessionManager().addMessageToSession(sessionId, message));
@@ -266,29 +266,29 @@ export class SessionCommandCenter {
     const previous = tasks.findLast((task) => task.submissionKey === input.submissionKey);
     const match = alreadyRunning ?? previous;
     const ledger = this.ledger(input.sessionId);
-    // The helper is gone by the time its slot is taken again, so a full pool can only mean "wait", never "ask".
-    const restart = (id: string) => {
-      const live = this.tasks(input.sessionId).get(id);
+    const open = match && !TERMINAL.has(match.status) ? match : undefined;
+    const helperId = open ? (this.shellHold.commands.canRestart(open, input) ? open.id : undefined)
+      : this.shellHold.commands.leftoverHelper(input, tasks);
+    if (helperId) {
+      const live = this.tasks(input.sessionId).get(helperId);
       if (!live) throw new Error('TASK_SETTLEMENT_UNAVAILABLE');
+      // The helper gives its slot back first, so a full pool can only mean "wait" here, never "ask".
       return this.shellHold.commands.restart(live, ledger, (detail) => this.settle(live, 'cancelled', detail),
-        this.manager, () => this.spawn({ ...input, queueWhenFull: true }, true), (next) => this.launchIfPresent(input.sessionId, next));
-    };
-    if (match && !TERMINAL.has(match.status) && this.shellHold.commands.canRestart(match, input)) return restart(match.id);
+        this.manager, () => this.spawn({ ...input, queueWhenFull: true }, true), (id) => this.launchIfPresent(input.sessionId, id));
+    }
     if (alreadyRunning) {
       this.linkPlanningRow(alreadyRunning);
       return { outcome: 'already_running', task: { ...alreadyRunning } };
     }
     const id = taskId();
-    // The stopped command's own helper must not be what keeps its re-run out.
-    const helperId = this.shellHold.commands.leftoverHelper(input, tasks);
     const admission = ledger.admit({
       workItemId: id,
       sessionId: input.sessionId,
       laneKey: input.laneKey,
       submissionKey: input.submissionKey,
-    }, { queueWhenFull: input.queueWhenFull && !helperId, priority, timedOutId: this.shellHold.commands.canRestart(previous, input) ? previous?.id : undefined });
+    }, { queueWhenFull: input.queueWhenFull, priority, timedOutId: this.shellHold.commands.canRestart(previous, input) ? previous?.id : undefined });
 
-    if (admission.outcome === 'requires_choice') return helperId ? restart(helperId) : { outcome: 'requires_choice', active: this.active(input.sessionId) };
+    if (admission.outcome === 'requires_choice') return { outcome: 'requires_choice', active: this.active(input.sessionId) };
     if (admission.outcome === 'reused') {
       const reused = tasks.find((task) => task.id === admission.slot.workItemId);
       if (!reused) throw new Error(`Reused task ${admission.slot.workItemId} is missing from the session ledger`);

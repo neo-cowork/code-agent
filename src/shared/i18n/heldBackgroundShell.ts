@@ -1,7 +1,6 @@
 const copy = {
   zh: {
     rerunRequest: '刚才那个因运行太久被停止的后台任务，请帮我在后台重新运行一次。',
-    previousAttempt: '上一次运行（已超时停止）',
     finishing: '助手收尾（命令已超时停止）',
     limitReached: '后台命令已达到运行时限，已停止。',
     rerun: (name: string, queued: boolean) => (queued ? `已安排「${name}」重新运行，会自动开始。` : `「${name}」已重新开始，尚未完成；完成后会在这里告诉你结果。`)
@@ -17,7 +16,6 @@ const copy = {
   },
   en: {
     rerunRequest: 'The background task that was just stopped for running too long: please run it again in the background.',
-    previousAttempt: 'Previous attempt (timed out)',
     finishing: 'Helper wrap-up (command timed out)',
     limitReached: 'The background command stopped at its time limit.',
     rerun: (name: string, queued: boolean) => (queued ? `"${name}" is set to run again and will start automatically.`
