@@ -14,7 +14,8 @@ import { NotificationEnvStatusBar } from '../../../src/renderer/components/Notif
 import { NotificationSettingsDot } from '../../../src/renderer/components/NotificationSettingsDot';
 import { MeetingReminderSlot } from '../../../src/renderer/components/MeetingReminderSlot';
 import { ToastContainer } from '../../../src/renderer/components/Toast';
-import { SHORT_FEEDBACK_TOAST_MS, toast, useToastStore } from '../../../src/renderer/hooks/useToast';
+import { SHORT_FEEDBACK_TOAST_MS } from '../../../src/renderer/components/toastReserve';
+import { toast, useToastStore } from '../../../src/renderer/hooks/useToast';
 import {
   selectShowNotificationDeniedBanner,
   selectShowNotificationSettingsDot,

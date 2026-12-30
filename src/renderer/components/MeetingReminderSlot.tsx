@@ -62,7 +62,7 @@ export const MeetingReminderSlot: React.FC = () => {
                 notice.action?.onClick();
                 dismiss(notice.id);
               }}
-              className="mt-1 rounded border border-zinc-600 px-2 py-0.5 text-xs text-zinc-300 hover:border-zinc-400 hover:text-zinc-100"
+              className="mt-1 shrink-0 whitespace-nowrap rounded border border-zinc-600 px-2 py-0.5 text-xs text-zinc-300 hover:border-zinc-400 hover:text-zinc-100"
             >
               <HumanizedText text={notice.action.label} />
             </button>

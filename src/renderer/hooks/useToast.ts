@@ -7,7 +7,7 @@ import { create } from 'zustand';
 export type ToastType = 'success' | 'error' | 'info' | 'warning';
 
 /** 固定角落短反馈 Toast 的标准驻留时长（3 秒）。环境故障与待办计数不得进此槽位。 */
-export const SHORT_FEEDBACK_TOAST_MS = 3_000;
+import { SHORT_FEEDBACK_TOAST_MS } from '../components/toastReserve';
 
 export interface ToastAction {
   label: string;

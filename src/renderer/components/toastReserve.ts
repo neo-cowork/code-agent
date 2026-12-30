@@ -1,3 +1,5 @@
+export const SHORT_FEEDBACK_TOAST_MS = 3_000;
+
 // 全局 toast 让位机制的中枢契约：发布方是 ToastContainer（components/Toast.tsx），
 // 消费方是会话列表（features/chat/useSessionEntryScroll.ts 的钉底钩子）。变量挂在
 // 根节点上由 CSS 消费（列表 Footer 高度）；事件与变量同步发出，让消费方在同一帧

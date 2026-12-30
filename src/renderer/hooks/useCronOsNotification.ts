@@ -14,7 +14,8 @@ import { useTaskNoticeStore } from '../stores/taskNoticeStore';
 import { useBackgroundTaskStore } from '../stores/backgroundTaskStore';
 import { useMeetingReminderNoticeStore } from '../stores/meetingReminderNoticeStore';
 import { isTaskTerminalStatus } from '../utils/agentActivity';
-import { SHORT_FEEDBACK_TOAST_MS, toast } from './useToast';
+import { SHORT_FEEDBACK_TOAST_MS } from '../components/toastReserve';
+import { toast } from './useToast';
 import {
   createMissedAlertQueue,
   createOsPendingNotificationTracker,
