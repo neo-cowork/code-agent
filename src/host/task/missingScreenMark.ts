@@ -1,0 +1,84 @@
+import type { Message, ToolResult } from '../../shared/contract';
+import { missingScreenMarkText } from '../../shared/i18n/missingScreenMark';
+import { detectMessageLanguage } from '../../shared/sessionTitlePrompt';
+import { CUA_READONLY_TOOLS } from '../mcp/cuaSessionLock';
+import { parseCuaToolName } from '../permissions/cuaAppTarget';
+import { delegatedOriginalUserRequest, isDelegatedTaskPrompt } from '../services/commandCenter/delegationGuidance';
+import type { resolveBackgroundRunTerminal } from './backgroundRunOutcome';
+import { extractTaskOutcome } from './taskOutcomeMarkerStrip';
+
+type Terminal = ReturnType<typeof resolveBackgroundRunTerminal>;
+
+// Match only the host prefix. A quoted screen label can itself contain a comma,
+// quotes or a direction. Never search the label or the coordinate suffix for a target.
+function readTarget(error: string) {
+  const match = /^The mark was not shown\. Target(?: \(untrusted screen text\): ("(?:[^"\\]|\\.)*"), |: )(?:(in the menu bar at the top of the screen);|((?:(?:upper|lower) )?(?:left|center|right)) of the window\.)/u.exec(error);
+  if (!match) return;
+  const position = match[2] ? 'menu' : match[3];
+  if (!match[1]) return { position };
+  try {
+    const name: unknown = JSON.parse(match[1]);
+    if (typeof name === 'string' && !/^AX[A-Z]\w*$/.test(name) && !/[\p{C}<>]|https?:|\]\(/iu.test(name) && !coordinates.test(name)) {
+      return { position, name };
+    }
+  } catch {
+    // A malformed label is not needed to give the location.
+  }
+  return { position };
+}
+
+const pointing = /标[记注出示识]|标了|浮层|画[了出]|亮起|已框|已指|指给|高亮|圈|箭头|指[向到针示]|光标|鼠标|点击|点[了按它一下过]|单击|双击|替你点|自己点|帮你点|框出|移到|\b(?:mark(?:ed|ing|s)?|highlight\w*|circl\w*|arrow\w*|point(?:s|er|ers|ing|ed)?|cursor\w*|mouse|click\w*|overlay|indicator|tapped|tap)\b/iu;
+const direction = /左|右|上[方边侧半]|下[方边侧半]|顶[端部]|底[端部]|中[央间]|居中|菜单栏|位于|位置|\b(?:left|right|upper|lower|top|bottom|cent(?:er|re)|middle|above|below|corner|menu bar|located|position)\b/iu;
+const coordinates = /坐标|coordinates?|\d\s*[,，×x]\s*-?\d|["']?[xy]["']?\s*[:=]\s*-?\d/iu;
+
+function independentAccount(text: string, located: boolean) {
+  return text.split(/(?<=[。！？!?]|\.(?!\d))|\n/u)
+    .map(line => line.trim())
+    .filter(line => line && !pointing.test(line) && !coordinates.test(line) && !(located && direction.test(line)))
+    .join(' ');
+}
+
+export function settleMissingScreenMark(terminal: Terminal, messages: readonly Message[], ui: 'zh' | 'en'): Terminal {
+  if (terminal.type !== 'task_completed' && !(terminal.type === 'task_error' && !terminal.data.verdict)) return terminal;
+
+  const calls = messages.flatMap(message => message.toolCalls ?? []);
+  const points = new Set(calls.filter(call => call.name === 'point_on_screen').map(call => call.id));
+  if (!points.size) return terminal;
+  let last: ToolResult | undefined;
+  let shown = false;
+  for (const message of messages) {
+    if (message.role !== 'tool') continue;
+    for (const result of message.toolResults ?? []) {
+      if (!points.has(result.toolCallId)) continue;
+      last = result;
+      shown ||= result.success;
+    }
+  }
+  if (last?.success !== false || last.metadata?.code !== 'SCREEN_ANNOTATION_UNAVAILABLE') return terminal;
+
+  let noInput = true;
+  let onlyPointing = !shown;
+  for (const call of calls) {
+    if (points.has(call.id) || call.name === 'ToolSearch') continue;
+    const desktop = parseCuaToolName(call.name);
+    if (desktop && CUA_READONLY_TOOLS.has(desktop)) continue;
+    onlyPointing = false;
+    if (desktop || /^(computer|computer_use)$/i.test(call.name)) noInput = false;
+  }
+
+  const prompt = messages.find(message => message.role === 'user')?.content ?? '';
+  const request = delegatedOriginalUserRequest(prompt) ?? (isDelegatedTaskPrompt(prompt) ? '' : prompt);
+  const target = readTarget(last.error ?? '');
+  const error = missingScreenMarkText(detectMessageLanguage(request) ?? ui, noInput, target?.position, target?.name);
+  const final = messages.findLast(message => message.role === 'assistant' && message.content?.trim());
+  const rawDetail = independentAccount(extractTaskOutcome(final?.content).text, !!target);
+  return {
+    type: 'task_error',
+    data: {
+      error, outcome: { status: 'partial' },
+      ...(terminal.data.desktopVerification && { desktopVerification: terminal.data.desktopVerification }),
+      ...(rawDetail && { rawDetail }),
+      ...(onlyPointing && { sensitiveStepReport: [error, rawDetail].filter(Boolean).join('\n\n') }),
+    },
+  };
+}

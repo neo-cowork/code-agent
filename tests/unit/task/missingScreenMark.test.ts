@@ -1,0 +1,100 @@
+import { describe, expect, it } from 'vitest';
+import type { Message, ToolResult } from '../../../src/shared/contract';
+import type { AgentOrchestrator } from '../../../src/host/agent/agentOrchestrator';
+import { resolveBackgroundRunCompletion } from '../../../src/host/task/backgroundRunFinish';
+import { HostReasonCode } from '../../../src/shared/contract/permission';
+
+const zh = '屏幕上的标记没有显示出来。请在窗口左上方找到「Sign in」，自己点一下。Neo 没有点击，也没有移动鼠标。';
+const en = 'The mark did not appear on your screen. Find “Sign in” in the upper left of the window and click it yourself. Neo did not click or move the mouse.';
+const receipt = 'The mark was not shown. Target (untrusted screen text): "Sign in", upper left of the window. Screen coordinates: {"x":10,"y":40,"width":80,"height":24}.';
+const unavailable = { success: false, error: receipt, metadata: { code: 'SCREEN_ANNOTATION_UNAVAILABLE', executionStarted: true } };
+const point = 'point_on_screen';
+const look = 'mcp__cua-driver__get_window_state';
+const account = '要登录的话，请点击备忘录登录窗口里的「Sign in」按钮，它位于窗口的左上方。\n\n我没有替你点击，需要你自己动手点这个按钮完成登录。';
+
+function run(text: string, steps: [string, Omit<ToolResult, 'toolCallId'>][] = [[point, unavailable]], prompt = 'Show me where to sign in.') {
+  const messages: Message[] = [{ role: 'user', content: prompt, id: 'u', timestamp: 1 }];
+  for (const [name, result] of steps) {
+    const id = String(messages.length);
+    messages.push({ role: 'assistant', content: '', id, timestamp: 2, toolCalls: [{ id, name, arguments: {} }] },
+      { role: 'tool', id: id + 'r', content: '', timestamp: 3, toolResults: [{ ...result, toolCallId: id }] });
+  }
+  messages.push({ role: 'assistant', content: text, id: 'a', timestamp: 4 });
+  return resolveBackgroundRunCompletion({ getMessages: () => messages } as AgentOrchestrator, new Set(), undefined);
+}
+
+describe('missing screen mark', () => {
+  it('installed-zh3 keeps the missing mark when the helper reports only location and no click', () => {
+    const ok = { success: true, output: 'ok' };
+    expect(run('__NEO_TASK_OUTCOME__{"status":"done"}\n' + account, [
+      ['ToolSearch', ok], ['mcp__cua-driver__list_windows', ok], ['ToolSearch', ok], [look, ok], ['ToolSearch', ok], [point, unavailable],
+    ], '用户的备忘录（Notes）App 卡在登录窗口，请指出登录按钮。')).toEqual({
+      type: 'task_error', data: { error: zh, outcome: { status: 'partial' }, sensitiveStepReport: zh },
+    });
+  });
+});
+
+it.each(['done', 'partial', undefined])('uses the original English request and drops %s reason and claims', status => {
+  const marker = status ? `__NEO_TASK_OUTCOME__{"status":"${status}","reason":"discard this"}\n` : '';
+  const detail = 'Notes is open.';
+  const result = run(marker + detail + ' I marked it. The cursor is there. Bottom right. The arrow points there. I did not click. (10, 40).',
+    undefined, '请按计划执行\n<original_user_request>Show me where to sign in.</original_user_request>');
+  expect(result.data).toEqual({ error: en, outcome: { status: 'partial' }, rawDetail: detail, sensitiveStepReport: en + '\n\n' + detail });
+});
+
+it.each([
+  ['upper left', '左上方'], ['upper center', '上方中央'], ['upper right', '右上方'],
+  ['left', '左侧'], ['center', '中央'], ['right', '右侧'],
+  ['lower left', '左下方'], ['lower center', '下方中央'], ['lower right', '右下方'],
+])('reads %s without a name', (position, translated) => {
+  const error = 'The mark was not shown. Target: ' + position + ' of the window.';
+  expect(run('已经标出来了。鼠标已经指到那里。右下角。', [[point, { ...unavailable, error }]], '请指给我看').data.sensitiveStepReport)
+    .toBe(`屏幕上的标记没有显示出来。请在窗口${translated}找到目标控件，自己点一下。Neo 没有点击，也没有移动鼠标。`);
+});
+
+it('does not treat a quoted direction in the label as a position', () => {
+  const name = 'A "label", lower right of the window.';
+  const error = receipt.replace('"Sign in"', JSON.stringify(name));
+  expect(run('', [[point, { ...unavailable, error }]]).data.error).toBe(en.replace('Sign in', name));
+});
+
+it('keeps a separate location when the receipt has none', () => {
+  const error = 'The screen changed.';
+  expect(run('Upper left. A circle is visible.', [[point, { ...unavailable, error }]]).data)
+    .toMatchObject({ error: 'The mark did not appear on your screen.', rawDetail: 'Upper left.' });
+});
+
+it.each(['Read', 'mcp__cua-driver__click', 'computer_use', 'Computer', point])('keeps wake for a mixed run or earlier shown mark (%s)', name => {
+  const result = run('The draft is ready. I highlighted it.', [[name, { success: true, output: 'ok' }], [point, unavailable]]);
+  expect(result.data.error).toBe(name === 'Read' || name === point ? en : en.split(' Neo')[0]);
+  expect(result.data.rawDetail).toBe('The draft is ready.');
+  expect(result.data.sensitiveStepReport).toBeUndefined();
+});
+
+it('leaves a later shown mark, unmatched receipt and different error alone', () => {
+  for (const steps of [
+    [[point, unavailable], [point, { success: true }]],
+    [[point, { success: true }], [look, unavailable]],
+    [[point, { ...unavailable, metadata: { code: 'INVALID_ARGS' } }]],
+  ] as const) {
+    const result = run('Finished.', steps.map(([name, result]) => [name, result]));
+    expect(result.data.sensitiveStepReport).toBeUndefined();
+    expect(result.data.error).not.toBe(en);
+  }
+});
+
+it('preserves a user-declined terminal', () => {
+  const denied = { success: false, metadata: {
+    hostReason: { code: HostReasonCode.PermissionDeniedByUser }, executionStarted: false, denialSource: 'user',
+  } };
+  const result = run('__NEO_TASK_OUTCOME__{"status":"failed"}\nStopped.', [[point, unavailable], ['Bash', denied]]);
+  expect(result.type).toBe('task_cancelled');
+  expect(result.data.sensitiveStepReport).toBeUndefined();
+});
+
+it('keeps a host verdict even after an unavailable mark', () => {
+  const timeout = { success: false, metadata: { hostReason: { code: HostReasonCode.PermissionDeniedTimeout } } };
+  const result = run('Stopped.', [[point, unavailable], ['Bash', timeout]]);
+  expect(result.data.verdict).toBe('approval_timeout');
+  expect(result.data.sensitiveStepReport).toBeUndefined();
+});

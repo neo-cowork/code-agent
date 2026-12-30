@@ -1,6 +1,7 @@
 // 后台 run 的收尾（从 TaskManager.startBackgroundTask 拆出，行为不变）：sendMessage 正常
 // 返回时按本 run 新增的消息判出终态事件；无论成败，finally 里释放这个 run 的内存状态，
 // 并撤下这个助手还没答的提问（宿主关机时的提问由 backgroundQuestionLedger 留给重启恢复）。
+import { settleMissingScreenMark } from './missingScreenMark';
 import { screenshotDelivery } from './screenshotDelivery';
 import { inferArtifactKind, inferMimeType } from '../tools/artifacts/artifactMeta';
 import { basename, resolve } from 'node:path';
@@ -96,7 +97,7 @@ export function resolveBackgroundRunCompletion(
       messages, workingDirectory, finalText: '', delegatedRequest: delegatedOriginalUserRequest(prompt) ?? plan, delegatedPlan: plan, runBaseline, runStartEvidence, taskId,
     }, requestedOutputs, startedAt)
     : undefined;
-  if (!requestedWrite || !workingDirectory) return completionFromTerminal(terminal, artifacts);
+  if (!requestedWrite || !workingDirectory) return completionFromTerminal(settleMissingScreenMark(terminal, messages, locale), artifacts);
   const outputs = requestedWrite.files.map(({ path, sizeBytes }) => {
     const original = artifacts.find((item) => item.path && resolve(workingDirectory, item.path) === path);
     return {
