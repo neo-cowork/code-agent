@@ -5,6 +5,16 @@
   "description": "Fixed-SHA bilingual (zh + en) golden regression suite covering 6 historical Skydive real-run failures, 6 reachable multi-state overlays, and the 9-step macOS packaged real-device acceptance task.",
   "locales": ["zh", "en"],
   "videoRequired": true,
+  "specConfigs": {
+    "defaultConfig": "tests/e2e/playwright.e2e.config.ts",
+    "defaultProject": "chromium",
+    "overrides": {
+      "tests/e2e/geometry-sensor.regressions.spec.ts": {
+        "config": "tests/e2e/playwright.geometry.config.ts",
+        "project": null
+      }
+    }
+  },
   "gates": {
     "deterministic": [
       "runtimeErrorSensor",
@@ -28,6 +38,7 @@
       "name": "Photos 授权卡 / 拒权切设置 / Retry 绕旧缓存续跑",
       "defectFamily": "photos-tcc-auth-resume",
       "locales": ["zh", "en"],
+      "webE2eLocales": [],
       "videoRequired": true,
       "specs": [],
       "unitTests": [
@@ -48,6 +59,7 @@
       "name": "Excel 切 Sheet 不 0 步中断演示录制",
       "defectFamily": "demo-recording-zero-step-abort",
       "locales": ["zh", "en"],
+      "webE2eLocales": ["zh"],
       "videoRequired": true,
       "specs": ["tests/e2e/meeting-sync.spec.ts"],
       "unitTests": [],
@@ -61,6 +73,7 @@
       "name": "PDF 会话不跨会话残留 Excel 0 步条 / 结束条",
       "defectFamily": "cross-session-transient-bar-leak",
       "locales": ["zh", "en"],
+      "webE2eLocales": ["zh"],
       "videoRequired": true,
       "specs": [
         "tests/e2e/folder-pdf-attachment.spec.ts",
@@ -77,6 +90,7 @@
       "name": "纯思考折叠展开 + 角色首醒不裸露 JSON 围栏",
       "defectFamily": "thinking-collapse-and-wake-fence",
       "locales": ["zh", "en"],
+      "webE2eLocales": ["zh"],
       "videoRequired": true,
       "specs": ["tests/e2e/thinking-collapse.spec.ts"],
       "unitTests": [],
@@ -93,6 +107,7 @@
       "name": "通知分流 + 合并横幅 Policy A/B + FU1 前台审批横幅",
       "defectFamily": "notification-triage-and-merged-banner",
       "locales": ["zh", "en"],
+      "webE2eLocales": ["zh"],
       "videoRequired": true,
       "specs": ["tests/e2e/notification-triage.spec.ts"],
       "unitTests": [],
@@ -115,6 +130,7 @@
       "name": "审批卡硬白名单（无 detail / 英文日历键 / UID 泄漏与路径简写展开）",
       "defectFamily": "permission-card-field-leak",
       "locales": ["zh", "en"],
+      "webE2eLocales": ["zh", "en"],
       "videoRequired": true,
       "specs": ["tests/e2e/permission-allowlist.spec.ts"],
       "unitTests": [],
@@ -133,6 +149,7 @@
       "name": "960×640 最小窗 + ScheduleConfirmCard sticky footer + 日历横幅 + 4 行输入",
       "viewport": { "width": 960, "height": 640 },
       "locales": ["zh", "en"],
+      "webE2eLocales": ["zh"],
       "videoRequired": true,
       "specs": [
         "tests/e2e/schedule-confirm-footer.spec.ts",
@@ -146,6 +163,7 @@
       "name": "960×640 折叠侧栏 + 顶部双状态条（通知关闭+模型待接入）+ 右上角 Toast + 左上 MeetingReminderSlot",
       "viewport": { "width": 960, "height": 640 },
       "locales": ["zh", "en"],
+      "webE2eLocales": ["zh"],
       "videoRequired": true,
       "specs": [
         "tests/e2e/notification-triage.spec.ts",
@@ -159,6 +177,7 @@
       "name": "录制中 MeetingBar + 审批卡同屏",
       "viewport": { "width": 1280, "height": 800 },
       "locales": ["zh", "en"],
+      "webE2eLocales": ["zh"],
       "videoRequired": true,
       "specs": [
         "tests/e2e/meeting-sync.spec.ts",
@@ -172,6 +191,7 @@
       "name": "侧栏切会话 A↔B（结束条与未决角标隔离）",
       "viewport": { "width": 1280, "height": 800 },
       "locales": ["zh", "en"],
+      "webE2eLocales": ["zh"],
       "videoRequired": true,
       "specs": [
         "tests/e2e/meeting-sync.spec.ts",
@@ -185,6 +205,7 @@
       "name": "成员子视图 MemberInputBar 几何与运行期零报错",
       "viewport": { "width": 1280, "height": 800 },
       "locales": ["zh", "en"],
+      "webE2eLocales": ["zh"],
       "videoRequired": true,
       "specs": [
         "tests/e2e/member-input.spec.ts",
@@ -198,6 +219,7 @@
       "name": "校准库 11 图 VR-01..VR-15 盲测回归",
       "viewport": null,
       "locales": ["zh", "en"],
+      "webE2eLocales": [],
       "videoRequired": false,
       "specs": [],
       "calibrationManifest": "scripts/visual-review/calibration-examples/calibration-manifest.json",

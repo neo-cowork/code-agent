@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import {
@@ -12,6 +13,7 @@ import {
 export const VALID_STEP_STATUSES = Object.freeze(['pending', 'pass', 'fail', 'skip']);
 export const VALID_RUN_MODES = Object.freeze(['dry-run', 'web-e2e', 'packaged-acceptance']);
 export const VALID_LOCALES = Object.freeze(['zh', 'en', 'all']);
+export const ACCEPTED_EVIDENCE_EXTENSIONS = Object.freeze(['.png', '.webm', '.mp4']);
 
 const VALID_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 const EXPECTED_FAILURE_SCENARIO_COUNT = 6;
@@ -62,6 +64,17 @@ function assertBilingualLocales(locales, label) {
   }
 }
 
+function assertWebE2eLocales(webE2eLocales, label) {
+  if (!Array.isArray(webE2eLocales)) {
+    throw new Error(`${label} must declare webE2eLocales array`);
+  }
+  for (const loc of webE2eLocales) {
+    if (loc !== 'zh' && loc !== 'en') {
+      throw new Error(`${label} has invalid webE2eLocales entry: "${String(loc)}"`);
+    }
+  }
+}
+
 export async function loadGoldenSuite(suitePath, repoRoot = process.cwd()) {
   const resolvedRoot = path.resolve(repoRoot);
   const resolvedSuite = path.resolve(suitePath);
@@ -85,6 +98,23 @@ export async function loadGoldenSuite(suitePath, repoRoot = process.cwd()) {
     );
   }
 
+  const specConfigs = suite.specConfigs ?? {};
+  if (typeof specConfigs.defaultConfig === 'string') {
+    await assertExistingContainedFile(resolvedRoot, specConfigs.defaultConfig, 'specConfigs.defaultConfig');
+  }
+  if (specConfigs.overrides && typeof specConfigs.overrides === 'object') {
+    for (const [specRel, override] of Object.entries(specConfigs.overrides)) {
+      await assertExistingContainedFile(resolvedRoot, specRel, `specConfigs.overrides[${specRel}]`);
+      if (typeof override?.config === 'string') {
+        await assertExistingContainedFile(
+          resolvedRoot,
+          override.config,
+          `specConfigs.overrides[${specRel}].config`,
+        );
+      }
+    }
+  }
+
   const vlmGate = suite.gates?.vlm ?? {};
   await assertExistingContainedFile(resolvedRoot, vlmGate.evaluatorScript, 'gates.vlm.evaluatorScript');
   await assertExistingContainedFile(resolvedRoot, vlmGate.calibrationRunner, 'gates.vlm.calibrationRunner');
@@ -94,6 +124,7 @@ export async function loadGoldenSuite(suitePath, repoRoot = process.cwd()) {
   for (const scenario of scenarios) {
     assertValidUniqueId(scenario.id, seenScenarioIds, 'failureScenario');
     assertBilingualLocales(scenario.locales, `failureScenario:${scenario.id}`);
+    assertWebE2eLocales(scenario.webE2eLocales, `failureScenario:${scenario.id}`);
     for (const spec of scenario.specs ?? []) {
       await assertExistingContainedFile(resolvedRoot, spec, `failureScenario:${scenario.id}.specs`);
     }
@@ -106,6 +137,7 @@ export async function loadGoldenSuite(suitePath, repoRoot = process.cwd()) {
   for (const matrix of matrices) {
     assertValidUniqueId(matrix.id, seenMatrixIds, 'multiStateMatrix');
     assertBilingualLocales(matrix.locales, `multiStateMatrix:${matrix.id}`);
+    assertWebE2eLocales(matrix.webE2eLocales, `multiStateMatrix:${matrix.id}`);
     for (const spec of matrix.specs ?? []) {
       await assertExistingContainedFile(resolvedRoot, spec, `multiStateMatrix:${matrix.id}.specs`);
     }
@@ -166,7 +198,11 @@ export async function loadGoldenSuite(suitePath, repoRoot = process.cwd()) {
   };
 }
 
-export async function verifyEvidenceFile(filePath, repoRoot = process.cwd()) {
+export async function verifyEvidenceFile(
+  filePath,
+  repoRoot = process.cwd(),
+  { acceptedExtensions = ACCEPTED_EVIDENCE_EXTENSIONS } = {},
+) {
   if (typeof filePath !== 'string' || !filePath.trim() || filePath.includes('\0')) {
     throw new Error('Evidence path must be a non-empty file path');
   }
@@ -178,12 +214,18 @@ export async function verifyEvidenceFile(filePath, repoRoot = process.cwd()) {
   if (!stat.isFile()) {
     throw new Error(`Evidence path is not a regular file: ${path.basename(resolved)}`);
   }
+  const ext = path.extname(resolved).toLowerCase();
+  const normalizedAllowed = acceptedExtensions.map((item) => String(item).toLowerCase());
+  if (!normalizedAllowed.includes(ext)) {
+    throw new Error(
+      `Unsupported evidence file extension "${ext || '(none)'}" for ${path.basename(resolved)}: allowed extensions are ${normalizedAllowed.join(', ')}`,
+    );
+  }
   const buffer = await fs.readFile(resolved);
   if (buffer.byteLength === 0) {
     throw new Error(`Evidence file is empty: ${path.basename(resolved)}`);
   }
-  const ext = path.extname(resolved).toLowerCase();
-  let kind = 'other';
+  let kind;
   let dimensions = null;
   if (ext === '.png') {
     dimensions = validatePngBuffer(buffer, path.basename(resolved));
@@ -191,6 +233,8 @@ export async function verifyEvidenceFile(filePath, repoRoot = process.cwd()) {
   } else if (ext === '.webm' || ext === '.mp4') {
     validateVideoBuffer(buffer, ext, path.basename(resolved));
     kind = 'video';
+  } else {
+    throw new Error(`Unsupported evidence type for extension "${ext}": ${path.basename(resolved)}`);
   }
   const digest = await sha256File(resolved, { baseDir: repoRoot });
   return {
@@ -201,6 +245,79 @@ export async function verifyEvidenceFile(filePath, repoRoot = process.cwd()) {
     sha256: digest.sha256,
     bytes: digest.bytes,
     ...(dimensions ? { width: dimensions.width, height: dimensions.height } : {}),
+  };
+}
+
+export async function computeAppBundleIdentity(
+  appPath,
+  repoRoot = process.cwd(),
+  explicitBuildVersion = null,
+) {
+  if (typeof appPath !== 'string' || !appPath.trim() || appPath.includes('\0')) {
+    throw new Error('--app-path must be a non-empty path');
+  }
+  const resolved = path.resolve(appPath);
+  const stat = await fs.lstat(resolved);
+  if (stat.isSymbolicLink()) {
+    throw new Error(`--app-path must not be a symbolic link: ${path.basename(resolved)}`);
+  }
+  const realResolved = await fs.realpath(resolved);
+  const pathFingerprint = crypto.createHash('sha256').update(realResolved, 'utf8').digest('hex');
+  const portablePath = toPortablePath(resolved, repoRoot);
+
+  let detectedVersion = explicitBuildVersion ? String(explicitBuildVersion).trim() : null;
+  let bundleFingerprint = null;
+  let fingerprintSource = 'path-and-version';
+
+  if (stat.isDirectory()) {
+    const plistPath = path.join(resolved, 'Contents', 'Info.plist');
+    let plistBuf = null;
+    try {
+      const plistStat = await fs.lstat(plistPath);
+      if (plistStat.isFile() && !plistStat.isSymbolicLink()) {
+        plistBuf = await fs.readFile(plistPath);
+      }
+    } catch {
+      // Directory without Contents/Info.plist falls back to path-and-version binding.
+    }
+    if (plistBuf) {
+      if (!detectedVersion) {
+        const match = plistBuf
+          .toString('utf8')
+          .match(/<key>CFBundleShortVersionString<\/key>\s*<string>([^<]+)<\/string>/i);
+        if (match) detectedVersion = match[1].trim();
+      }
+      const hash = crypto.createHash('sha256');
+      hash.update('Contents/Info.plist\0');
+      hash.update(plistBuf);
+      const macosDir = path.join(resolved, 'Contents', 'MacOS');
+      try {
+        const entries = (await fs.readdir(macosDir, { withFileTypes: true }))
+          .filter((e) => e.isFile() && !e.isSymbolicLink())
+          .sort((a, b) => a.name.localeCompare(b.name));
+        for (const entry of entries) {
+          const binBuf = await fs.readFile(path.join(macosDir, entry.name));
+          hash.update(`Contents/MacOS/${entry.name}\0`);
+          hash.update(binBuf);
+        }
+      } catch {
+        // Optional Contents/MacOS directory.
+      }
+      bundleFingerprint = hash.digest('hex');
+      fingerprintSource = 'macos-app-bundle';
+    }
+  } else if (stat.isFile()) {
+    const fileBuf = await fs.readFile(resolved);
+    bundleFingerprint = crypto.createHash('sha256').update(fileBuf).digest('hex');
+    fingerprintSource = 'file-sha256';
+  }
+
+  return {
+    portablePath,
+    buildVersion: detectedVersion,
+    pathFingerprint,
+    bundleFingerprint,
+    fingerprintSource,
   };
 }
 
@@ -246,6 +363,7 @@ export function buildPackagedAcceptanceReceipt({
   branch,
   appPath = null,
   appBuildVersion = null,
+  appIdentity = null,
   suiteVersion,
   packagedTask,
   existingReceipt = null,
@@ -259,6 +377,27 @@ export function buildPackagedAcceptanceReceipt({
     throw new Error(`Invalid commit SHA: "${String(commitSha)}"`);
   }
   const normalizedSha = commitSha.trim();
+  const acceptedExts = Array.isArray(packagedTask?.evidenceRequirements?.acceptedExtensions)
+    ? packagedTask.evidenceRequirements.acceptedExtensions.map((e) => String(e).toLowerCase())
+    : [...ACCEPTED_EVIDENCE_EXTENSIONS];
+
+  const incomingApp = appIdentity
+    ? {
+      portablePath: appIdentity.portablePath ?? null,
+      buildVersion: appIdentity.buildVersion ?? appBuildVersion ?? null,
+      pathFingerprint: appIdentity.pathFingerprint ?? null,
+      bundleFingerprint: appIdentity.bundleFingerprint ?? null,
+      fingerprintSource: appIdentity.fingerprintSource ?? null,
+    }
+    : (appPath || appBuildVersion
+      ? {
+        portablePath: appPath ? toPortablePath(appPath, repoRoot) : null,
+        buildVersion: appBuildVersion ?? null,
+        pathFingerprint: null,
+        bundleFingerprint: null,
+        fingerprintSource: 'path-and-version',
+      }
+      : null);
 
   if (existingReceipt) {
     if (existingReceipt.mode !== 'packaged-acceptance') {
@@ -268,6 +407,25 @@ export function buildPackagedAcceptanceReceipt({
       throw new Error(
         `Cannot resume receipt across different commits: existing=${existingReceipt.commitSha}, current=${normalizedSha}`,
       );
+    }
+    const prevApp = existingReceipt.app ?? {};
+    if (incomingApp) {
+      if (prevApp.portablePath && incomingApp.portablePath && prevApp.portablePath !== incomingApp.portablePath) {
+        throw new Error(
+          `Cannot resume receipt across different app targets: existing="${prevApp.portablePath}", current="${incomingApp.portablePath}"`,
+        );
+      }
+      if (prevApp.pathFingerprint && incomingApp.pathFingerprint && prevApp.pathFingerprint !== incomingApp.pathFingerprint) {
+        throw new Error('Cannot resume receipt across different app paths (pathFingerprint mismatch)');
+      }
+      if (prevApp.buildVersion && incomingApp.buildVersion && prevApp.buildVersion !== incomingApp.buildVersion) {
+        throw new Error(
+          `Cannot resume receipt across different app build versions: existing="${prevApp.buildVersion}", current="${incomingApp.buildVersion}"`,
+        );
+      }
+      if (prevApp.bundleFingerprint && incomingApp.bundleFingerprint && prevApp.bundleFingerprint !== incomingApp.bundleFingerprint) {
+        throw new Error('Cannot resume receipt across different packaged app binaries (bundleFingerprint mismatch)');
+      }
     }
   }
 
@@ -288,24 +446,43 @@ export function buildPackagedAcceptanceReceipt({
     const addedEvidence = evidenceByStep.get(stepDef.id) ?? [];
     const evidenceByHash = new Map();
     for (const entry of [...prevEvidence, ...addedEvidence]) {
+      const ext = typeof entry?.ext === 'string'
+        ? entry.ext.toLowerCase()
+        : path.extname(String(entry?.basename ?? '')).toLowerCase();
+      const validKind = (entry?.kind === 'screenshot' && ext === '.png')
+        || (entry?.kind === 'video' && (ext === '.webm' || ext === '.mp4'));
       if (
         !entry
+        || !validKind
+        || !acceptedExts.includes(ext)
         || typeof entry.sha256 !== 'string'
         || !/^[a-f0-9]{64}$/i.test(entry.sha256)
         || !(typeof entry.bytes === 'number' && entry.bytes > 0)
         || typeof entry.basename !== 'string'
         || !entry.basename.trim()
       ) {
-        throw new Error(`Invalid or tampered evidence entry for step "${stepDef.id}"`);
+        throw new Error(`Invalid or unsupported evidence entry for step "${stepDef.id}"`);
       }
       evidenceByHash.set(`${entry.sha256}:${entry.basename}`, entry);
     }
     const mergedEvidence = [...evidenceByHash.values()];
 
-    if (status === 'pass' && mergedEvidence.length === 0) {
-      throw new Error(
-        `Step "${stepDef.id}" cannot be marked "pass" without at least one verified screenshot/video evidence file`,
-      );
+    if (status === 'pass') {
+      if (mergedEvidence.length === 0) {
+        throw new Error(
+          `Step "${stepDef.id}" cannot be marked "pass" without at least one verified screenshot/video evidence file`,
+        );
+      }
+      const requiredTypes = Array.isArray(stepDef.requiredEvidenceTypes)
+        ? stepDef.requiredEvidenceTypes
+        : [];
+      const presentKinds = new Set(mergedEvidence.map((e) => e.kind));
+      const missingTypes = requiredTypes.filter((reqType) => !presentKinds.has(reqType));
+      if (missingTypes.length > 0) {
+        throw new Error(
+          `Step "${stepDef.id}" cannot be marked "pass": missing required evidence type(s): ${missingTypes.join(', ')}`,
+        );
+      }
     }
 
     const updatedNote = notesByStep.get(stepDef.id);
@@ -343,9 +520,14 @@ export function buildPackagedAcceptanceReceipt({
     overallStatus = 'INCOMPLETE';
   }
 
-  const portableApp = appPath
-    ? toPortablePath(appPath, repoRoot)
-    : (existingReceipt?.app?.portablePath ?? null);
+  const prevApp = existingReceipt?.app ?? {};
+  const resolvedApp = {
+    portablePath: incomingApp?.portablePath ?? prevApp.portablePath ?? null,
+    buildVersion: incomingApp?.buildVersion ?? prevApp.buildVersion ?? null,
+    pathFingerprint: incomingApp?.pathFingerprint ?? prevApp.pathFingerprint ?? null,
+    bundleFingerprint: incomingApp?.bundleFingerprint ?? prevApp.bundleFingerprint ?? null,
+    fingerprintSource: incomingApp?.fingerprintSource ?? prevApp.fingerprintSource ?? null,
+  };
 
   return {
     schemaVersion: 1,
@@ -356,14 +538,98 @@ export function buildPackagedAcceptanceReceipt({
     platform: process.platform,
     commitSha: normalizedSha,
     branch: branch ?? existingReceipt?.branch ?? null,
-    app: {
-      portablePath: portableApp,
-      buildVersion: appBuildVersion ?? existingReceipt?.app?.buildVersion ?? null,
-    },
+    app: resolvedApp,
     overallStatus,
     passed: overallStatus === 'PASS',
     counts,
     steps,
+  };
+}
+
+function normalizeSpecMatchKey(specPath) {
+  return String(specPath ?? '').replace(/\\/g, '/').replace(/^\/+/, '');
+}
+
+function testMatchesSpec(testCase, expectedSpec) {
+  const normExpected = normalizeSpecMatchKey(expectedSpec);
+  const baseExpected = path.posix.basename(normExpected);
+  const withoutE2ePrefix = normExpected.startsWith('tests/e2e/')
+    ? normExpected.slice('tests/e2e/'.length)
+    : normExpected;
+  let tuple = [];
+  try {
+    const parsed = JSON.parse(testCase.id);
+    if (Array.isArray(parsed)) tuple = parsed.map((v) => normalizeSpecMatchKey(v));
+  } catch {
+    tuple = [normalizeSpecMatchKey(testCase.id)];
+  }
+  const candidates = [tuple[0], tuple[2]].filter(Boolean);
+  return candidates.some((cand) => (
+    cand === normExpected
+    || cand === withoutE2ePrefix
+    || cand.endsWith(`/${normExpected}`)
+    || cand.endsWith(`/${withoutE2ePrefix}`)
+    || cand === baseExpected
+  ));
+}
+
+export function evaluateWebE2eSpecCoverage(expectedSpecs, parsedReports) {
+  const allTests = [];
+  let topLevelErrors = 0;
+  let flakyTotal = 0;
+  for (const report of parsedReports) {
+    if (!report) continue;
+    topLevelErrors += Number(report.topLevelErrors ?? 0);
+    flakyTotal += Number(report.flaky ?? 0);
+    if (Array.isArray(report.tests)) allTests.push(...report.tests);
+  }
+
+  const perSpec = [];
+  const missingSpecs = [];
+  const skippedSpecs = [];
+  const failedSpecs = [];
+  const flakySpecs = [];
+
+  for (const spec of expectedSpecs) {
+    const matched = allTests.filter((t) => testMatchesSpec(t, spec));
+    const passedCount = matched.filter((t) => t.isPassed && !t.isSkipped).length;
+    const failedCount = matched.filter((t) => t.status === 'unexpected').length;
+    const skippedCount = matched.filter((t) => t.isSkipped).length;
+    const flakyCount = matched.filter((t) => t.status === 'flaky').length;
+
+    if (matched.length === 0 || passedCount === 0) {
+      if (failedCount === 0 && skippedCount === 0) missingSpecs.push(spec);
+    }
+    if (skippedCount > 0) skippedSpecs.push(spec);
+    if (failedCount > 0) failedSpecs.push(spec);
+    if (flakyCount > 0) flakySpecs.push(spec);
+
+    perSpec.push({
+      spec,
+      executed: matched.length,
+      passed: passedCount,
+      failed: failedCount,
+      skipped: skippedCount,
+      flaky: flakyCount,
+    });
+  }
+
+  const complete = topLevelErrors === 0
+    && flakyTotal === 0
+    && failedSpecs.length === 0
+    && missingSpecs.length === 0
+    && skippedSpecs.length === 0
+    && flakySpecs.length === 0;
+
+  return {
+    topLevelErrors,
+    flakyTotal,
+    missingSpecs,
+    skippedSpecs,
+    failedSpecs,
+    flakySpecs,
+    perSpec,
+    complete,
   };
 }
 
@@ -515,6 +781,10 @@ export function computeUxMetrics({
       if (item.reopened || (earliestResolvedMs !== null && item.reportedMs >= earliestResolvedMs)) {
         recurredDefectIds.add(item.id);
         recurredFamilies.add(family);
+        if (item.reopened) {
+          // A reopened defect proves the family was previously closed before reopening.
+          closedFamilies.add(family);
+        }
       }
       if (item.status === 'resolved' && item.resolvedMs !== null) {
         closedFamilies.add(family);

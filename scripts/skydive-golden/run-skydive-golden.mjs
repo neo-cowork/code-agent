@@ -22,6 +22,8 @@ import {
   VALID_LOCALES,
   VALID_RUN_MODES,
   buildPackagedAcceptanceReceipt,
+  computeAppBundleIdentity,
+  evaluateWebE2eSpecCoverage,
   loadGoldenSuite,
   parseKeyValueBindings,
   parseStepStatusUpdates,
@@ -141,18 +143,7 @@ async function resolveGitMeta(cwd) {
   };
 }
 
-async function readAppBuildVersion(appPath) {
-  const plistPath = path.join(appPath, 'Contents', 'Info.plist');
-  try {
-    const plist = await fs.readFile(plistPath, 'utf8');
-    const match = /<key>CFBundleShortVersionString<\/key>\s*<string>([^<]+)<\/string>/i.exec(plist);
-    return match ? match[1].trim() : null;
-  } catch {
-    return null;
-  }
-}
-
-async function resolveEvidenceInputs(rawEvidenceList, validStepIds, stepUpdates, repoRoot) {
+async function resolveEvidenceInputs(rawEvidenceList, validStepIds, stepUpdates, repoRoot, acceptedExtensions) {
   const evidenceByStep = new Map();
   const singleTargetStep = stepUpdates.size === 1 ? [...stepUpdates.keys()][0] : null;
   for (const raw of rawEvidenceList) {
@@ -170,7 +161,7 @@ async function resolveEvidenceInputs(rawEvidenceList, validStepIds, stepUpdates,
         `Ambiguous --evidence "${path.basename(raw)}": specify --evidence <stepId>=<path> when recording 0 or multiple steps`,
       );
     }
-    const verified = await verifyEvidenceFile(filePath, repoRoot);
+    const verified = await verifyEvidenceFile(filePath, repoRoot, { acceptedExtensions });
     if (!evidenceByStep.has(stepId)) evidenceByStep.set(stepId, []);
     evidenceByStep.get(stepId).push(verified);
   }
@@ -247,6 +238,22 @@ function printPackagedChecklistSummary(receipt, packagedTask) {
   }
 }
 
+function groupSpecsByConfig(specs, suite, defaultConfigRel, defaultProj) {
+  const overrides = suite.specConfigs?.overrides ?? {};
+  const groups = new Map();
+  for (const spec of specs) {
+    const override = overrides[spec];
+    const config = override?.config ?? defaultConfigRel;
+    const project = override && 'project' in override ? override.project : defaultProj;
+    const key = `${config}::${project ?? ''}`;
+    if (!groups.has(key)) {
+      groups.set(key, { config, project, specs: [] });
+    }
+    groups.get(key).specs.push(spec);
+  }
+  return [...groups.values()];
+}
+
 async function runWebE2eMode({
   loaded,
   repoRoot,
@@ -268,76 +275,117 @@ async function runWebE2eMode({
   );
   await fs.mkdir(outDir, { recursive: true });
   const locales = localeArg === 'all' ? ['zh', 'en'] : [localeArg];
-  const uniqueSpecs = [...new Set([
-    ...loaded.suite.failureScenarios.flatMap((s) => s.specs ?? []),
-    ...loaded.suite.multiStateMatrices.flatMap((m) => m.specs ?? []),
-  ])].sort();
+  const allSpecItems = [
+    ...loaded.suite.failureScenarios.filter((s) => (s.specs ?? []).length > 0),
+    ...loaded.suite.multiStateMatrices.filter((m) => (m.specs ?? []).length > 0),
+  ];
+  const allUniqueSpecs = [...new Set(allSpecItems.flatMap((item) => item.specs))].sort();
 
   const pwBin = playwrightBin
     ? path.resolve(playwrightBin)
     : path.join(repoRoot, 'node_modules', '.bin', 'playwright');
 
+  const unverifiedLocales = [];
   const localeRuns = [];
   for (const locale of locales) {
-    const localeDir = path.join(outDir, `locale-${locale}`);
-    const reportPath = path.join(localeDir, 'playwright-report.json');
-    const artifactsDir = path.join(localeDir, 'artifacts');
-    await fs.mkdir(artifactsDir, { recursive: true });
-
-    const specFilters = uniqueSpecs.map((spec) => escapePlaywrightSpecFilter(spec));
-    const pwArgs = [
-      'test',
-      '--config',
-      configRel,
-      `--project=${project}`,
-      ...specFilters,
-      '--workers=1',
-      '--retries=0',
-      '--reporter=line,json',
-      '--output',
-      artifactsDir,
-    ];
-    const res = await runCommand(pwBin, pwArgs, {
-      cwd: repoRoot,
-      env: {
-        ...process.env,
-        CI: '1',
-        E2E_RECORD_VIDEO: '1',
-        E2E_DISABLE_VIDEO: '0',
-        E2E_LOCALE: locale,
-        PLAYWRIGHT_JSON_OUTPUT_NAME: reportPath,
-        PLAYWRIGHT_JSON_OUTPUT_FILE: reportPath,
-      },
-    });
-    await fs.writeFile(path.join(localeDir, 'playwright.log'), `${res.stdout}${res.stderr}`, 'utf8');
-
-    let stats = null;
-    try {
-      const rawReport = JSON.parse(await fs.readFile(reportPath, 'utf8'));
-      stats = parsePlaywrightJsonReport(rawReport);
-    } catch {
-      // Missing or invalid report leaves stats null.
+    const coveredItems = allSpecItems.filter((item) => (item.webE2eLocales ?? []).includes(locale));
+    const uncoveredItems = allSpecItems.filter((item) => !(item.webE2eLocales ?? []).includes(locale));
+    for (const item of uncoveredItems) {
+      unverifiedLocales.push({
+        itemId: item.id,
+        locale,
+        specs: item.specs,
+        reason: `Automated Web E2E spec does not declare "${locale}" assertions; requires packaged/manual or VLM verification`,
+      });
     }
 
-    const passed = res.code === 0
-      && stats !== null
-      && stats.topLevelErrors === 0
-      && stats.unexpected === 0
-      && stats.expected > 0;
+    const localeSpecs = [...new Set(coveredItems.flatMap((item) => item.specs))].sort();
+    const localeDir = path.join(outDir, `locale-${locale}`);
+    const e2eDataDir = path.join(localeDir, 'e2e-data');
+    await fs.mkdir(e2eDataDir, { recursive: true });
+    await fs.writeFile(
+      path.join(e2eDataDir, 'config.json'),
+      `${JSON.stringify({ ui: { language: locale } }, null, 2)}\n`,
+      'utf8',
+    );
+
+    const configGroups = groupSpecsByConfig(localeSpecs, loaded.suite, configRel, project);
+    const parsedReports = [];
+    const groupRuns = [];
+    let anyExitNonZero = false;
+
+    for (let groupIdx = 0; groupIdx < configGroups.length; groupIdx += 1) {
+      const group = configGroups[groupIdx];
+      const reportPath = path.join(localeDir, `playwright-report-${groupIdx}.json`);
+      const artifactsDir = path.join(localeDir, `artifacts-${groupIdx}`);
+      await fs.mkdir(artifactsDir, { recursive: true });
+
+      const specFilters = group.specs.map((spec) => escapePlaywrightSpecFilter(spec));
+      const pwArgs = [
+        'test',
+        '--config',
+        group.config,
+        ...(group.project ? [`--project=${group.project}`] : []),
+        ...specFilters,
+        '--workers=1',
+        '--retries=0',
+        '--reporter=line,json',
+        '--output',
+        artifactsDir,
+      ];
+      const res = await runCommand(pwBin, pwArgs, {
+        cwd: repoRoot,
+        env: {
+          ...process.env,
+          CI: '1',
+          E2E_RECORD_VIDEO: '1',
+          E2E_DISABLE_VIDEO: '0',
+          E2E_LOCALE: locale,
+          CODE_AGENT_E2E_LOCAL_AGENT_MODEL: '1',
+          CODE_AGENT_E2E_DATA_DIR: e2eDataDir,
+          CODE_AGENT_DATA_DIR: e2eDataDir,
+          PLAYWRIGHT_JSON_OUTPUT_NAME: reportPath,
+          PLAYWRIGHT_JSON_OUTPUT_FILE: reportPath,
+        },
+      });
+      await fs.writeFile(
+        path.join(localeDir, `playwright-${groupIdx}.log`),
+        `${res.stdout}${res.stderr}`,
+        'utf8',
+      );
+      if (res.code !== 0) anyExitNonZero = true;
+
+      let stats = null;
+      try {
+        const rawReport = JSON.parse(await fs.readFile(reportPath, 'utf8'));
+        stats = parsePlaywrightJsonReport(rawReport);
+      } catch {
+        // Missing or invalid report leaves stats null.
+      }
+      parsedReports.push(stats);
+      groupRuns.push({
+        config: group.config,
+        project: group.project,
+        specs: group.specs,
+        exitCode: res.code,
+      });
+    }
+
+    const coverage = evaluateWebE2eSpecCoverage(localeSpecs, parsedReports);
+    const hasFailure = anyExitNonZero || coverage.topLevelErrors > 0 || coverage.failedSpecs.length > 0;
+    const isCompleteForLocale = !hasFailure
+      && coverage.complete
+      && uncoveredItems.length === 0
+      && localeSpecs.length > 0;
+
     localeRuns.push({
       locale,
-      exitCode: res.code,
-      passed,
-      specCount: uniqueSpecs.length,
-      stats: stats
-        ? {
-          expected: stats.expected,
-          unexpected: stats.unexpected,
-          flaky: stats.flaky,
-          skipped: stats.skipped,
-          topLevelErrors: stats.topLevelErrors,
-        }
-        : null,
+      status: hasFailure ? 'FAIL' : (isCompleteForLocale ? 'PASS' : 'INCOMPLETE'),
+      passed: isCompleteForLocale,
+      expectedSpecCount: localeSpecs.length,
+      uncoveredItemCount: uncoveredItems.length,
+      groupRuns,
+      coverage,
     });
   }
 
@@ -378,9 +426,10 @@ async function runWebE2eMode({
     };
   }
 
-  const anyFailed = localeRuns.some((r) => !r.passed) || calibrationResult.status === 'fail';
+  const anyFailed = localeRuns.some((r) => r.status === 'FAIL') || calibrationResult.status === 'fail';
   const allComplete = localeRuns.length === 2
-    && localeRuns.every((r) => r.passed)
+    && localeRuns.every((r) => r.status === 'PASS')
+    && unverifiedLocales.length === 0
     && calibrationResult.status === 'pass';
 
   const overallStatus = anyFailed ? 'FAIL' : (allComplete ? 'PASS' : 'INCOMPLETE');
@@ -394,7 +443,8 @@ async function runWebE2eMode({
     branch,
     project,
     localesExecuted: locales,
-    specs: uniqueSpecs,
+    specs: allUniqueSpecs,
+    unverifiedLocales,
     overallStatus,
     passed: overallStatus === 'PASS',
     localeRuns,
@@ -506,22 +556,19 @@ async function main() {
   }
 
   const appPathArg = getSingleStringArg(args, 'app-path');
-  let resolvedAppPath = null;
-  let detectedAppVersion = getSingleStringArg(args, 'app-build-version');
-  if (appPathArg) {
-    resolvedAppPath = path.resolve(appPathArg);
-    await fs.lstat(resolvedAppPath);
-    if (!detectedAppVersion) {
-      detectedAppVersion = await readAppBuildVersion(resolvedAppPath);
-    }
-  }
+  const explicitAppVersion = getSingleStringArg(args, 'app-build-version');
+  const appIdentity = appPathArg
+    ? await computeAppBundleIdentity(appPathArg, repoRoot, explicitAppVersion)
+    : null;
 
+  const acceptedExtensions = loaded.packagedTask?.evidenceRequirements?.acceptedExtensions;
   const stepUpdates = parseStepStatusUpdates(asStringList(args['record-step']), validStepIds);
   const evidenceByStep = await resolveEvidenceInputs(
     asStringList(args.evidence),
     validStepIds,
     stepUpdates,
     repoRoot,
+    acceptedExtensions,
   );
   const rawNotesMap = parseKeyValueBindings(asStringList(args.note), validStepIds, '--note');
   const notesByStep = new Map(
@@ -542,8 +589,9 @@ async function main() {
   const receipt = buildPackagedAcceptanceReceipt({
     commitSha,
     branch,
-    appPath: resolvedAppPath,
-    appBuildVersion: detectedAppVersion,
+    appPath: appPathArg ? path.resolve(appPathArg) : null,
+    appBuildVersion: explicitAppVersion,
+    appIdentity,
     suiteVersion: loaded.suite.suiteVersion,
     packagedTask: loaded.packagedTask,
     existingReceipt,

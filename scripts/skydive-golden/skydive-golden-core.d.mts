@@ -7,6 +7,7 @@ export interface GoldenFailureScenario {
   name: string;
   defectFamily: string;
   locales: string[];
+  webE2eLocales: string[];
   videoRequired: boolean;
   specs: string[];
   unitTests: string[];
@@ -21,6 +22,7 @@ export interface GoldenMultiStateMatrix {
   name: string;
   viewport: { width: number; height: number } | null;
   locales: string[];
+  webE2eLocales: string[];
   videoRequired: boolean;
   specs: string[];
   calibrationManifest: string | null;
@@ -56,6 +58,11 @@ export interface GoldenSuiteManifest {
   description: string;
   locales: string[];
   videoRequired: boolean;
+  specConfigs?: {
+    defaultConfig: string;
+    defaultProject: string;
+    overrides?: Record<string, { config: string; project: string | null }>;
+  };
   gates: {
     deterministic: string[];
     vlm: {
@@ -87,7 +94,7 @@ export interface LoadedGoldenSuite {
 }
 
 export interface VerifiedEvidenceEntry {
-  kind: 'screenshot' | 'video' | 'other';
+  kind: 'screenshot' | 'video';
   ext: string;
   path: string;
   basename: string;
@@ -95,6 +102,32 @@ export interface VerifiedEvidenceEntry {
   bytes: number;
   width?: number;
   height?: number;
+}
+
+export interface AppBundleIdentity {
+  portablePath: string | null;
+  buildVersion: string | null;
+  pathFingerprint: string | null;
+  bundleFingerprint: string | null;
+  fingerprintSource: string | null;
+}
+
+export interface WebE2eSpecCoverageResult {
+  topLevelErrors: number;
+  flakyTotal: number;
+  missingSpecs: string[];
+  skippedSpecs: string[];
+  failedSpecs: string[];
+  flakySpecs: string[];
+  perSpec: Array<{
+    spec: string;
+    executed: number;
+    passed: number;
+    failed: number;
+    skipped: number;
+    flaky: number;
+  }>;
+  complete: boolean;
 }
 
 export interface PackagedStepReceipt {
@@ -117,10 +150,7 @@ export interface PackagedAcceptanceReceipt {
   platform: string;
   commitSha: string;
   branch: string | null;
-  app: {
-    portablePath: string | null;
-    buildVersion: string | null;
-  };
+  app: AppBundleIdentity;
   overallStatus: OverallReceiptStatus;
   passed: boolean;
   counts: {
@@ -198,6 +228,7 @@ export interface UxMetricsReport {
 export const VALID_STEP_STATUSES: readonly StepStatus[];
 export const VALID_RUN_MODES: readonly RunMode[];
 export const VALID_LOCALES: readonly string[];
+export const ACCEPTED_EVIDENCE_EXTENSIONS: readonly string[];
 
 export function loadGoldenSuite(
   suitePath: string,
@@ -207,7 +238,19 @@ export function loadGoldenSuite(
 export function verifyEvidenceFile(
   filePath: string,
   repoRoot?: string,
+  options?: { acceptedExtensions?: readonly string[] },
 ): Promise<VerifiedEvidenceEntry>;
+
+export function computeAppBundleIdentity(
+  appPath: string,
+  repoRoot?: string,
+  explicitBuildVersion?: string | null,
+): Promise<AppBundleIdentity>;
+
+export function evaluateWebE2eSpecCoverage(
+  expectedSpecs: string[],
+  parsedReports: Array<Record<string, unknown> | null>,
+): WebE2eSpecCoverageResult;
 
 export function parseKeyValueBindings(
   rawItems: string[],
@@ -225,6 +268,7 @@ export function buildPackagedAcceptanceReceipt(input: {
   branch?: string | null;
   appPath?: string | null;
   appBuildVersion?: string | null;
+  appIdentity?: AppBundleIdentity | null;
   suiteVersion: string;
   packagedTask: PackagedAcceptanceTask;
   existingReceipt?: PackagedAcceptanceReceipt | null;

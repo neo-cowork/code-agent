@@ -9,7 +9,9 @@ import { promisify } from 'node:util';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
   buildPackagedAcceptanceReceipt,
+  computeAppBundleIdentity,
   computeUxMetrics,
+  evaluateWebE2eSpecCoverage,
   loadGoldenSuite,
   parseDefectsJsonl,
   renderUxMetricsMarkdown,
@@ -192,7 +194,7 @@ describe('Packaged macOS real-device acceptance runner (zero fake green, SHA-256
     expect(noEvidenceRes.code).toBe(1);
     expect(noEvidenceRes.stderr).toContain('cannot be marked "pass" without at least one verified screenshot/video evidence file');
 
-    // 3. Marking pass with fake 12-byte WebM header is rejected
+    // 3. Marking pass with fake 12-byte WebM, unsupported .txt, or missing required video evidence is rejected
     const fakeWebmRes = await runCli(runScript, [
       '--mode', 'packaged-acceptance',
       '--resume', receiptPath,
@@ -201,6 +203,27 @@ describe('Packaged macOS real-device acceptance runner (zero fake green, SHA-256
     ]);
     expect(fakeWebmRes.code).toBe(1);
     expect(fakeWebmRes.stderr).toMatch(/Invalid empty or truncated video|Invalid WebM/);
+
+    const txtPath = path.join(dir, 'notes.txt');
+    await fs.writeFile(txtPath, 'looks good to me', 'utf8');
+    const txtEvidenceRes = await runCli(runScript, [
+      '--mode', 'packaged-acceptance',
+      '--resume', receiptPath,
+      '--record-step', 'pkg-01-tauri-min-window-960x640=pass',
+      '--evidence', `pkg-01-tauri-min-window-960x640=${txtPath}`,
+    ]);
+    expect(txtEvidenceRes.code).toBe(1);
+    expect(txtEvidenceRes.stderr).toContain('Unsupported evidence file extension ".txt"');
+
+    // pkg-01 requires BOTH video and screenshot: PNG alone MUST fail
+    const pngOnlyRes = await runCli(runScript, [
+      '--mode', 'packaged-acceptance',
+      '--resume', receiptPath,
+      '--record-step', 'pkg-01-tauri-min-window-960x640=pass',
+      '--evidence', `pkg-01-tauri-min-window-960x640=${pngPath}`,
+    ]);
+    expect(pngOnlyRes.code).toBe(1);
+    expect(pngOnlyRes.stderr).toContain('missing required evidence type(s): video');
 
     // 4. Recording 1 step with real PNG + WebM produces INCOMPLETE (1/9) with SHA-256 and portable paths
     const step1Res = await runCli(runScript, [
@@ -222,19 +245,24 @@ describe('Packaged macOS real-device acceptance runner (zero fake green, SHA-256
     ]);
     expect(partialReceipt.steps[0].evidence[0].path).toBe('step-shot.png');
 
-    // 5. Completing remaining 8 steps reaches PASS and exits 0 under --strict-pass
-    const remainingStepIds = [
+    // 5. Completing remaining 8 steps (with required video+screenshot on steps 2..6,9 and screenshot on 7..8) reaches PASS
+    const videoAndShotIds = [
       'pkg-02-unc-policy-a-same-id-replace-retract',
       'pkg-03-fu1-foreground-cross-session-banner-jump',
       'pkg-04-wkwebview-focus-residue-finder-switch',
       'pkg-05-os-notify-settings-deeplink-recovery',
       'pkg-06-photos-tcc-auth-card-retry-resume',
-      'pkg-07-eventkit-calendar-write-chinese-no-uid',
-      'pkg-08-feishu-mcp-connector-approval-bilingual',
       'pkg-09-lid-sleep-meeting-push-and-thinking-expand',
     ];
+    const shotOnlyIds = [
+      'pkg-07-eventkit-calendar-write-chinese-no-uid',
+      'pkg-08-feishu-mcp-connector-approval-bilingual',
+    ];
     const finishArgs = ['--mode', 'packaged-acceptance', '--resume', receiptPath, '--strict-pass'];
-    for (const id of remainingStepIds) {
+    for (const id of videoAndShotIds) {
+      finishArgs.push('--record-step', `${id}=pass`, '--evidence', `${id}=${pngPath}`, '--evidence', `${id}=${webmPath}`);
+    }
+    for (const id of shotOnlyIds) {
       finishArgs.push('--record-step', `${id}=pass`, '--evidence', `${id}=${pngPath}`);
     }
     const finishRes = await runCli(runScript, finishArgs);
@@ -243,6 +271,47 @@ describe('Packaged macOS real-device acceptance runner (zero fake green, SHA-256
     expect(passedReceipt.overallStatus).toBe('PASS');
     expect(passedReceipt.passed).toBe(true);
     expect(passedReceipt.counts).toMatchObject({ total: 9, pass: 9, fail: 0, skip: 0, pending: 0 });
+    expect(passedReceipt.app.bundleFingerprint).toMatch(/^[a-f0-9]{64}$/);
+
+    // 5b. Resuming with a DIFFERENT app bundle or modified app binary MUST be rejected
+    const fakeAppBDir = path.join(dir, 'Agent Neo Other.app');
+    await fs.mkdir(path.join(fakeAppBDir, 'Contents'), { recursive: true });
+    await fs.writeFile(
+      path.join(fakeAppBDir, 'Contents', 'Info.plist'),
+      '<plist><dict><key>CFBundleShortVersionString</key><string>1.2.3-dev</string></dict></plist>',
+      'utf8',
+    );
+    const swapAppRes = await runCli(runScript, [
+      '--mode', 'packaged-acceptance',
+      '--resume', receiptPath,
+      '--app-path', fakeAppBDir,
+      '--strict-pass',
+    ]);
+    expect(swapAppRes.code).toBe(1);
+    expect(swapAppRes.stderr).toContain('Cannot resume receipt across different app targets');
+
+    // Mutate Contents/MacOS binary inside same Agent Neo.app -> bundleFingerprint mismatch rejected
+    await fs.mkdir(path.join(fakeAppDir, 'Contents', 'MacOS'), { recursive: true });
+    await fs.writeFile(path.join(fakeAppDir, 'Contents', 'MacOS', 'AgentNeo'), Buffer.from('new-binary-bytes'));
+    const mutatedAppRes = await runCli(runScript, [
+      '--mode', 'packaged-acceptance',
+      '--resume', receiptPath,
+      '--app-path', fakeAppDir,
+      '--strict-pass',
+    ]);
+    expect(mutatedAppRes.code).toBe(1);
+    expect(mutatedAppRes.stderr).toContain('bundleFingerprint mismatch');
+
+    // Tampered receipt with kind='other' evidence MUST be rejected on resume
+    const loaded = await loadGoldenSuite(suitePath, repoRoot);
+    const tamperedReceipt = structuredClone(passedReceipt);
+    tamperedReceipt.steps[0].evidence = [{ kind: 'other', ext: '.txt', basename: 'notes.txt', path: 'notes.txt', sha256: sha256Hex(pngBuf), bytes: 10 }];
+    expect(() => buildPackagedAcceptanceReceipt({
+      commitSha: passedReceipt.commitSha,
+      suiteVersion: loaded.suite.suiteVersion,
+      packagedTask: loaded.packagedTask,
+      existingReceipt: tamperedReceipt,
+    })).toThrow(/Invalid or unsupported evidence entry/);
 
     // 6. Recording any FAIL immediately sets overallStatus=FAIL and exits 1
     const failRes = await runCli(runScript, [
@@ -256,7 +325,6 @@ describe('Packaged macOS real-device acceptance runner (zero fake green, SHA-256
     expect(failedReceipt.passed).toBe(false);
 
     // 7. Unit check: resuming across mismatched commit SHA is rejected
-    const loaded = await loadGoldenSuite(suitePath, repoRoot);
     expect(() => buildPackagedAcceptanceReceipt({
       commitSha: 'deadbeef1234',
       suiteVersion: loaded.suite.suiteVersion,
@@ -264,10 +332,103 @@ describe('Packaged macOS real-device acceptance runner (zero fake green, SHA-256
       existingReceipt: passedReceipt,
     })).toThrow(/Cannot resume receipt across different commits/);
 
-    // 8. Symlink evidence is rejected
+    // 8. Symlink evidence is rejected & computeAppBundleIdentity hashes MacOS binaries cleanly
     const linkPath = path.join(dir, 'ev-link.png');
     await fs.symlink(pngPath, linkPath);
     await expect(verifyEvidenceFile(linkPath, repoRoot)).rejects.toThrow(/must not be a symbolic link/);
+    const appId = await computeAppBundleIdentity(fakeAppDir, repoRoot);
+    expect(appId.fingerprintSource).toBe('macos-app-bundle');
+    expect(appId.bundleFingerprint).toMatch(/^[a-f0-9]{64}$/);
+  });
+
+  it('enforces honest webE2eLocales, per-config geometry routing, CODE_AGENT_E2E_LOCAL_AGENT_MODEL=1, and per-spec non-skip coverage in web-e2e mode', async () => {
+    const dir = await makeTempDir('skydive-web-e2e-');
+    const fakePw = path.join(dir, 'fake-pw.mjs');
+    const captureLog = path.join(dir, 'pw-calls.jsonl');
+    const script = `#!/usr/bin/env node
+import fs from 'node:fs';
+const args = process.argv.slice(2);
+const reportPath = process.env.PLAYWRIGHT_JSON_OUTPUT_FILE;
+fs.appendFileSync(${JSON.stringify(captureLog)}, JSON.stringify({
+  args,
+  locale: process.env.E2E_LOCALE,
+  localModel: process.env.CODE_AGENT_E2E_LOCAL_AGENT_MODEL,
+  dataDir: process.env.CODE_AGENT_E2E_DATA_DIR,
+}) + '\\n');
+const cfgIdx = args.indexOf('--config');
+const cfg = cfgIdx !== -1 ? args[cfgIdx + 1] : '';
+const isGeom = cfg.includes('playwright.geometry.config.ts');
+const specs = isGeom
+  ? ['tests/e2e/geometry-sensor.regressions.spec.ts']
+  : (process.env.E2E_LOCALE === 'en'
+    ? ['tests/e2e/permission-allowlist.spec.ts']
+    : [
+      'tests/e2e/folder-pdf-attachment.spec.ts',
+      'tests/e2e/geometry-guard.spec.ts',
+      'tests/e2e/meeting-sync.spec.ts',
+      'tests/e2e/member-input.spec.ts',
+      'tests/e2e/notification-triage.spec.ts',
+      'tests/e2e/permission-allowlist.spec.ts',
+      'tests/e2e/runtime-error-guard.spec.ts',
+      'tests/e2e/schedule-confirm-footer.spec.ts',
+      'tests/e2e/thinking-collapse.spec.ts',
+    ]);
+const report = {
+  errors: [],
+  stats: { expected: specs.length, unexpected: 0, flaky: 0, skipped: 0 },
+  suites: specs.map((s) => ({
+    title: s,
+    file: s,
+    specs: [{ title: 'passes', tests: [{ projectName: 'chromium', status: 'expected', results: [{ status: 'passed' }] }] }],
+  })),
+};
+fs.writeFileSync(reportPath, JSON.stringify(report), 'utf8');
+process.exit(0);
+`;
+    await fs.writeFile(fakePw, script, 'utf8');
+    await fs.chmod(fakePw, 0o755);
+
+    const outDir = path.join(dir, 'web-run');
+    const res = await runCli(runScript, [
+      '--mode', 'web-e2e',
+      '--locale', 'all',
+      '--out-dir', outDir,
+      '--playwright-bin', fakePw,
+      '--strict-pass',
+    ]);
+    // Because several specs only declare zh automated coverage (not en), --locale all MUST be INCOMPLETE (never fake PASS)
+    expect(res.code).toBe(1);
+    const receipt = JSON.parse(await fs.readFile(path.join(outDir, 'skydive-golden-receipt.json'), 'utf8'));
+    expect(receipt.overallStatus).toBe('INCOMPLETE');
+    expect(receipt.passed).toBe(false);
+    expect(receipt.unverifiedLocales.length).toBeGreaterThan(0);
+    expect(receipt.unverifiedLocales.every((u: { locale: string }) => u.locale === 'en')).toBe(true);
+
+    // Verify geometry-sensor.regressions.spec.ts was routed to playwright.geometry.config.ts without --project
+    // and CODE_AGENT_E2E_LOCAL_AGENT_MODEL=1 + isolated dataDir config.json were set
+    const calls = (await fs.readFile(captureLog, 'utf8'))
+      .trim()
+      .split('\n')
+      .map((line) => JSON.parse(line) as { args: string[]; locale: string; localModel: string; dataDir: string });
+    const geomCall = calls.find((c) => c.args.includes('tests/e2e/playwright.geometry.config.ts'));
+    expect(geomCall).toBeDefined();
+    expect(geomCall?.args.some((a) => a.startsWith('--project='))).toBe(false);
+    expect(calls.every((c) => c.localModel === '1')).toBe(true);
+
+    // Unit check: evaluateWebE2eSpecCoverage rejects skipped or missing spec
+    const covSkipped = evaluateWebE2eSpecCoverage(
+      ['tests/e2e/a.spec.ts', 'tests/e2e/b.spec.ts'],
+      [{
+        topLevelErrors: 0,
+        flaky: 0,
+        tests: [
+          { id: JSON.stringify(['tests/e2e/a.spec.ts', 'chromium', 'a', 't1']), status: 'expected', isPassed: true, isSkipped: false },
+          { id: JSON.stringify(['tests/e2e/b.spec.ts', 'chromium', 'b', 't2']), status: 'skipped', isPassed: false, isSkipped: true },
+        ],
+      }],
+    );
+    expect(covSkipped.complete).toBe(false);
+    expect(covSkipped.skippedSpecs).toEqual(['tests/e2e/b.spec.ts']);
   });
 });
 
@@ -451,5 +612,37 @@ describe('Real-device UX metrics dashboard (ux-metrics-report.mjs)', () => {
 
     const emptyMetrics = computeUxMetrics({ receipts: [], defects: [], nowIso: '2026-12-31T00:00:00Z' });
     expect(renderUxMetricsMarkdown(emptyMetrics)).toContain('N/A (no data)');
+
+    // Reopened family without an earlier resolved record in window MUST still count in closedFamilies (0 <= rate <= 1)
+    const reopenedOnlyDefects = parseDefectsJsonl([
+      JSON.stringify({
+        id: 'R-1',
+        owner: 'alice',
+        severity: 'P1',
+        status: 'resolved',
+        reportedAt: '2026-12-20T00:00:00Z',
+        resolvedAt: '2026-12-20T06:00:00Z',
+        defectFamily: 'fam-a',
+      }),
+      JSON.stringify({
+        id: 'R-2',
+        owner: 'bob',
+        severity: 'P0',
+        status: 'open',
+        reportedAt: '2026-12-29T00:00:00Z',
+        defectFamily: 'fam-b',
+        reopened: true,
+      }),
+    ].join('\n'));
+    const reopenedMetrics = computeUxMetrics({
+      receipts: [],
+      defects: reopenedOnlyDefects,
+      nowIso: '2026-12-31T00:00:00Z',
+    });
+    expect(reopenedMetrics.defectsSummary.recurrence).toMatchObject({
+      closedFamilies: 2,
+      recurredFamilies: 1,
+      familyRecurrenceRate: 0.5,
+    });
   });
 });

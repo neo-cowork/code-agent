@@ -35,6 +35,7 @@ node scripts/skydive-golden/run-skydive-golden.mjs \
   --resume ./skydive-golden-receipt.json \
   --record-step pkg-01-tauri-min-window-960x640=pass \
   --evidence pkg-01-tauri-min-window-960x640=./evidence/pkg01.webm \
+  --evidence pkg-01-tauri-min-window-960x640=./evidence/pkg01.png \
   --out ./skydive-golden-receipt.json
 ```
 
@@ -47,18 +48,20 @@ node scripts/skydive-golden/run-skydive-golden.mjs \
   --strict-pass
 ```
 
-> **防假绿契约**：任何 `pass` 步骤必须绑定至少 1 份非空且结构合法的 PNG / WebM / MP4 证据（记录 SHA-256）；存在任意 `pending` / `skip` 时 `overallStatus` 显式为 `INCOMPLETE`（`passed: false`）；存在任意 `fail` 时 `overallStatus` 为 `FAIL` 并直接非零退出；跨 commit SHA 续跑会被拒绝；所有落盘路径脱敏为相对路径或文件名，绝不写入本机绝对路径。
+> **防假绿契约**：任何 `pass` 步骤必须满足其声明的 `requiredEvidenceTypes`（如录像 `video` + 截图 `screenshot`）且每份证据均为非空合法的 PNG / WebM / MP4 文件（记录 SHA-256，拒绝 `.txt` 等伪造后缀）；存在任意 `pending` / `skip` 时 `overallStatus` 显式为 `INCOMPLETE`（`passed: false`）；存在任意 `fail` 时 `overallStatus` 为 `FAIL` 并直接非零退出；跨 commit SHA、跨 `--app-path` / `buildVersion` 或 `.app` 二进制/`Info.plist` 指纹变更时续跑会被拒绝；所有落盘路径脱敏为相对路径或文件名，绝不写入本机绝对路径。
 
 ---
 
 ## 二、每晚 / 发版前自动化调度（`mini` / `neo-worker`）
 
 ```bash
-# Headless 双语（zh + en）Web E2E（强制 E2E_RECORD_VIDEO=1 + runtimeErrorSensor + geometrySensor）
+# Headless Web E2E（强制 E2E_RECORD_VIDEO=1 + CODE_AGENT_E2E_LOCAL_AGENT_MODEL=1 + runtimeErrorSensor + geometrySensor）
+# 按 specConfigs 分流 playwright.e2e.config.ts 与 playwright.geometry.config.ts，按每条 spec 校验 0 skip / 0 fail；
+# 若 --locale all 包含未具备英文自动化 spec 的项，诚实标为 INCOMPLETE 并列出 unverifiedLocales（零假双语 PASS）
 # 并联动 11 张校准图 VR-01..VR-15 跨家族 VLM 盲测（禁 GLM）
 node scripts/skydive-golden/run-skydive-golden.mjs \
   --mode web-e2e \
-  --locale all \
+  --locale zh \
   --out-dir /tmp/skydive-golden-run \
   --model gpt-5.4 \
   --author-family google \
