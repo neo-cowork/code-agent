@@ -1067,6 +1067,19 @@ export function parsePlaywrightJsonReport(report) {
   let flaky = Number.isFinite(report.stats?.flaky) ? report.stats.flaky : 0;
   let skipped = Number.isFinite(report.stats?.skipped) ? report.stats.skipped : 0;
 
+  const projectBrowsers = {};
+  if (Array.isArray(report.config?.projects)) {
+    for (const proj of report.config.projects) {
+      const pName = typeof proj?.name === 'string' ? proj.name.trim() : '';
+      const rawBrowser = proj?.metadata?.redGreenBrowserName
+        ?? proj?.use?.browserName
+        ?? proj?.use?.defaultBrowserType;
+      if (pName && typeof rawBrowser === 'string' && rawBrowser.trim()) {
+        projectBrowsers[pName] = rawBrowser.trim().toLowerCase();
+      }
+    }
+  }
+
   const tests = [];
   if (Array.isArray(report.suites)) {
     const walkSuite = (suite, trail, inheritedFile) => {
@@ -1077,7 +1090,13 @@ export function parsePlaywrightJsonReport(report) {
           const specFile = typeof spec?.file === 'string' && spec.file ? spec.file : suiteFile;
           const specTitle = spec?.title ?? '';
           for (const test of spec?.tests ?? []) {
-            const projectName = test?.projectName ?? 'default';
+            const projectName = typeof test?.projectName === 'string' && test.projectName
+              ? test.projectName
+              : 'default';
+            const explicitBrowser = typeof test?.browserName === 'string' && test.browserName.trim()
+              ? test.browserName.trim().toLowerCase()
+              : null;
+            const browserName = projectBrowsers[projectName] ?? explicitBrowser;
             const id = JSON.stringify([specFile ?? '', projectName, ...nextTrail, specTitle]);
             const status = String(test?.status ?? '');
             const rawResults = Array.isArray(test?.results) ? test.results : [];
@@ -1137,6 +1156,7 @@ export function parsePlaywrightJsonReport(report) {
             tests.push({
               id,
               projectName,
+              browserName,
               status,
               resultStatuses,
               attachments,
@@ -1160,7 +1180,66 @@ export function parsePlaywrightJsonReport(report) {
     for (const suite of report.suites) walkSuite(suite, [], '');
   }
 
-  return { topLevelErrors, expected, unexpected, flaky, skipped, tests };
+  return { topLevelErrors, expected, unexpected, flaky, skipped, projectBrowsers, tests };
+}
+
+function isSafeRelativeReceiptPath(candidate) {
+  if (typeof candidate !== 'string') return false;
+  const trimmed = candidate.trim();
+  if (!trimmed) return false;
+  if (path.isAbsolute(trimmed) || /^[a-zA-Z]:[\\/]/.test(trimmed) || trimmed.startsWith('~')) {
+    return false;
+  }
+  const parts = trimmed.split(/[\\/]+/);
+  return !parts.includes('..');
+}
+
+export function sanitizeTestStatsForReceipt(testStats, archivedPathMap) {
+  if (!testStats || typeof testStats !== 'object') return testStats;
+  const mapLookup = (rawPath) => {
+    if (!archivedPathMap || typeof rawPath !== 'string' || !rawPath.trim()) return null;
+    return archivedPathMap.get(rawPath) ?? archivedPathMap.get(path.resolve(rawPath)) ?? null;
+  };
+  const sanitizedTests = Array.isArray(testStats.tests)
+    ? testStats.tests.map((test) => {
+        if (!Array.isArray(test?.attachments)) return { ...test };
+        const sanitizedAttachments = test.attachments.map((att) => {
+          const name = String(att?.name ?? '');
+          const contentType = String(att?.contentType ?? '');
+          const rawPath = typeof att?.path === 'string' ? att.path.trim() : '';
+          const archivedRel = mapLookup(rawPath);
+          if (typeof archivedRel === 'string' && archivedRel.trim()) {
+            return {
+              name,
+              contentType,
+              path: archivedRel.trim().replace(/\\/g, '/'),
+              archived: true,
+            };
+          }
+          if (rawPath && isSafeRelativeReceiptPath(rawPath)) {
+            return {
+              name,
+              contentType,
+              path: rawPath.replace(/\\/g, '/'),
+              archived: att?.archived !== false,
+            };
+          }
+          return {
+            name,
+            contentType,
+            archived: false,
+          };
+        });
+        return {
+          ...test,
+          attachments: sanitizedAttachments,
+        };
+      })
+    : [];
+  return {
+    ...testStats,
+    tests: sanitizedTests,
+  };
 }
 
 export function evaluateRedGreenContract({
@@ -1171,6 +1250,7 @@ export function evaluateRedGreenContract({
   spec,
   config,
   project = 'chromium',
+  browser = null,
   baseExitCode,
   headExitCode,
   baseTestStats,
@@ -1181,12 +1261,7 @@ export function evaluateRedGreenContract({
   platform = process.platform,
   formal = platform === 'linux',
 }) {
-  const normalizedProject = String(project || 'chromium').trim().toLowerCase();
-  if (formal && normalizedProject !== 'chromium') {
-    throw new Error(
-      `Red-green formal gate requires project="chromium" (got "${project}")`,
-    );
-  }
+  const expectedProject = String(project || 'chromium').trim();
   if (!baseSha || !headSha) {
     throw new Error('Red-green contract requires both baseSha and headSha');
   }
@@ -1219,14 +1294,14 @@ export function evaluateRedGreenContract({
     || !baseFailedTests.some((t) => t.isAssertionFailure)
   ) {
     throw new Error(
-      `Red-green gate rejected: base revision (${baseSha}) failed due to timeout, worker/infra crash, or missing assertion error detail rather than a real assertion failure`,
+      `Red-green gate rejected: base revision (${baseSha}) failed due to timeout, worker/infra crash, or non-assertion error rather than a deterministic assertion failure`,
     );
   }
   for (const failedBaseTest of baseFailedTests) {
-    const actualProject = String(failedBaseTest.projectName ?? '').trim().toLowerCase();
-    if (actualProject && actualProject !== normalizedProject) {
+    const actualProject = String(failedBaseTest.projectName ?? '').trim();
+    if (actualProject && actualProject !== expectedProject) {
       throw new Error(
-        `Red-green gate rejected: base failing test "${failedBaseTest.id}" ran under project "${failedBaseTest.projectName}" instead of required "${normalizedProject}"`,
+        `Red-green gate rejected: base failing test "${failedBaseTest.id}" ran under project "${failedBaseTest.projectName}" instead of required "${expectedProject}"`,
       );
     }
   }
@@ -1250,6 +1325,7 @@ export function evaluateRedGreenContract({
     );
   }
   const headById = new Map(headTests.map((t) => [t.id, t]));
+  const matchedHeadTests = [];
   for (const failedBaseTest of baseFailedTests) {
     const matchedHead = headById.get(failedBaseTest.id);
     if (!matchedHead) {
@@ -1262,12 +1338,56 @@ export function evaluateRedGreenContract({
         `Red-green gate rejected: base failing test "${failedBaseTest.id}" was skipped or did not pass on head revision (status=${matchedHead.status})`,
       );
     }
-    const actualHeadProject = String(matchedHead.projectName ?? '').trim().toLowerCase();
-    if (actualHeadProject && actualHeadProject !== normalizedProject) {
+    const actualHeadProject = String(matchedHead.projectName ?? '').trim();
+    if (actualHeadProject && actualHeadProject !== expectedProject) {
       throw new Error(
-        `Red-green gate rejected: head passing test "${matchedHead.id}" ran under project "${matchedHead.projectName}" instead of required "${normalizedProject}"`,
+        `Red-green gate rejected: head passing test "${matchedHead.id}" ran under project "${matchedHead.projectName}" instead of required "${expectedProject}"`,
       );
     }
+    matchedHeadTests.push(matchedHead);
+  }
+
+  const collectBrowsers = (testList, statsObj) => {
+    const set = new Set();
+    const mapped = statsObj?.projectBrowsers?.[expectedProject];
+    if (typeof mapped === 'string' && mapped.trim()) {
+      set.add(mapped.trim().toLowerCase());
+    }
+    for (const t of testList) {
+      if (typeof t?.browserName === 'string' && t.browserName.trim()) {
+        set.add(t.browserName.trim().toLowerCase());
+      }
+    }
+    return set;
+  };
+  const baseBrowsers = collectBrowsers(baseFailedTests, baseTestStats);
+  const headBrowsers = collectBrowsers(matchedHeadTests, headTestStats);
+  if (baseBrowsers.size > 1 || headBrowsers.size > 1) {
+    throw new Error(
+      `Red-green gate rejected: ambiguous multiple browser engines reported for project "${expectedProject}"`,
+    );
+  }
+  const baseBrowser = [...baseBrowsers][0] ?? null;
+  const headBrowser = [...headBrowsers][0] ?? null;
+  if (baseBrowser && headBrowser && baseBrowser !== headBrowser) {
+    throw new Error(
+      `Red-green gate rejected: base browser "${baseBrowser}" does not match head browser "${headBrowser}" for project "${expectedProject}"`,
+    );
+  }
+  const explicitBrowser = typeof browser === 'string' && browser.trim()
+    ? browser.trim().toLowerCase()
+    : null;
+  const observedBrowser = headBrowser ?? baseBrowser;
+  if (explicitBrowser && observedBrowser && explicitBrowser !== observedBrowser) {
+    throw new Error(
+      `Red-green gate rejected: project "${expectedProject}" reported browser "${observedBrowser}" instead of expected "${explicitBrowser}"`,
+    );
+  }
+  const resolvedBrowser = observedBrowser ?? explicitBrowser;
+  if (formal && resolvedBrowser !== 'chromium') {
+    throw new Error(
+      `Red-green formal gate requires actual browser="chromium" (project="${expectedProject}", browser="${resolvedBrowser ?? 'unverified'}")`,
+    );
   }
 
   const beforeShots = Array.isArray(before?.screenshots) ? before.screenshots : [];
@@ -1296,8 +1416,8 @@ export function evaluateRedGreenContract({
     formal: Boolean(formal),
     evidenceTier: formal ? 'ci-linux-formal' : 'local-preview',
     platform,
-    browser: normalizedProject,
-    project: normalizedProject,
+    browser: resolvedBrowser ?? 'unknown',
+    project: expectedProject,
     baseSha,
     headSha,
     baseRef: baseRef ?? baseSha,
@@ -1307,11 +1427,11 @@ export function evaluateRedGreenContract({
     baseExpected: 'FAIL',
     baseActual: 'FAIL',
     baseExitCode,
-    baseTestStats,
+    baseTestStats: sanitizeTestStatsForReceipt(baseTestStats),
     headExpected: 'PASS',
     headActual: 'PASS',
     headExitCode,
-    headTestStats,
+    headTestStats: sanitizeTestStatsForReceipt(headTestStats),
     before: {
       log: before?.log,
       screenshots: beforeShots,

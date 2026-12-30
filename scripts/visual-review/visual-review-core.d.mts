@@ -89,12 +89,14 @@ export interface RuntimeTranscriptCheckResult extends CodexTranscriptInspection 
 export interface PlaywrightAttachmentRef {
   name: string;
   contentType: string;
-  path: string;
+  path?: string;
+  archived?: boolean;
 }
 
 export interface PlaywrightTestCaseResult {
   id: string;
   projectName?: string;
+  browserName?: string | null;
   status: string;
   resultStatuses: string[];
   attachments?: PlaywrightAttachmentRef[];
@@ -111,6 +113,7 @@ export interface PlaywrightTestStats {
   unexpected: number;
   flaky: number;
   skipped: number;
+  projectBrowsers?: Record<string, string>;
   tests: PlaywrightTestCaseResult[];
 }
 
@@ -137,6 +140,7 @@ export interface RedGreenContractInput {
   spec: string;
   config: string;
   project?: string;
+  browser?: string | null;
   baseExitCode: number;
   headExitCode: number;
   baseTestStats: PlaywrightTestStats;
@@ -381,6 +385,11 @@ export function validateReviewDraft(
 ): ReviewDraft;
 
 export function parsePlaywrightJsonReport(report: unknown): PlaywrightTestStats;
+
+export function sanitizeTestStatsForReceipt(
+  testStats: PlaywrightTestStats,
+  archivedPathMap?: Map<string, string>,
+): PlaywrightTestStats;
 
 export function evaluateRedGreenContract(input: RedGreenContractInput): RedGreenReceipt;
 

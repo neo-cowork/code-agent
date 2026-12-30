@@ -17,6 +17,7 @@ import {
   getSingleStringArg,
   listPngFiles,
   parsePlaywrightJsonReport,
+  sanitizeTestStatsForReceipt,
   parseRepeatedArgs,
   sha256File,
   validatePngBuffer,
@@ -192,22 +193,85 @@ async function createRedGreenWrapperConfig(worktree, configRel) {
   const configDir = path.dirname(origConfigAbs);
   const origBase = path.basename(origConfigAbs);
   const ext = path.extname(origBase) || '.ts';
-  const importTarget = `./${origBase.replace(/\.(?:ts|mts|cts)$/, '')}`;
+  const importTarget = `./${origBase}`;
   const wrapperName = `.red-green-harness.config${ext}`;
   const wrapperAbs = path.join(configDir, wrapperName);
   const wrapperRel = path.relative(worktree, wrapperAbs).split(path.sep).join('/');
   await assertNoSymlinkEscape(worktree, wrapperRel);
   const wrapperSource = [
+    "import fs from 'node:fs';",
     `import baseConfig from ${JSON.stringify(importTarget)};`,
+    "const rawBase = baseConfig && typeof baseConfig === 'object' ? baseConfig : {};",
+    "const baseUse = rawBase.use && typeof rawBase.use === 'object' ? rawBase.use : {};",
+    'const resolveBrowserName = (projectUse) => {',
+    "  const merged = { ...baseUse, ...(projectUse && typeof projectUse === 'object' ? projectUse : {}) };",
+    "  const raw = merged.browserName ?? merged.defaultBrowserType ?? 'chromium';",
+    '  return String(raw).trim().toLowerCase();',
+    '};',
+    'const forcedUse = {',
+    "  screenshot: 'on',",
+    "  video: 'on',",
+    "  trace: 'retain-on-failure',",
+    '};',
+    'const rawProjects = Array.isArray(rawBase.projects) && rawBase.projects.length > 0 ? rawBase.projects : null;',
+    'const projects = rawProjects',
+    '  ? rawProjects.map((proj, idx) => {',
+    '      const browserName = resolveBrowserName(proj?.use);',
+    "      const origName = typeof proj?.name === 'string' ? proj.name.trim() : '';",
+    "      const effectiveName = origName || (rawProjects.length === 1 && browserName === 'chromium' ? 'chromium' : `default-${browserName}-${idx + 1}`);",
+    '      return {',
+    '        ...proj,',
+    '        name: effectiveName,',
+    '        retries: 0,',
+    '        use: {',
+    '          ...baseUse,',
+    "          ...(proj?.use && typeof proj.use === 'object' ? proj.use : {}),",
+    '          ...forcedUse,',
+    '        },',
+    '        metadata: {',
+    "          ...(rawBase.metadata && typeof rawBase.metadata === 'object' ? rawBase.metadata : {}),",
+    "          ...(proj?.metadata && typeof proj.metadata === 'object' ? proj.metadata : {}),",
+    '          redGreenBrowserName: browserName,',
+    '          redGreenConfiguredProjectName: origName,',
+    '        },',
+    '      };',
+    '    })',
+    '  : (() => {',
+    '      const browserName = resolveBrowserName();',
+    "      const effectiveName = browserName === 'chromium' ? 'chromium' : `default-${browserName}`;",
+    '      return [{',
+    '        name: effectiveName,',
+    '        retries: 0,',
+    '        use: {',
+    '          ...baseUse,',
+    '          ...forcedUse,',
+    '        },',
+    '        metadata: {',
+    "          ...(rawBase.metadata && typeof rawBase.metadata === 'object' ? rawBase.metadata : {}),",
+    '          redGreenBrowserName: browserName,',
+    "          redGreenConfiguredProjectName: '',",
+    '        },',
+    '      }];',
+    '    })();',
+    'if (process.env.RED_GREEN_RESOLVED_PROJECTS_FILE) {',
+    '  fs.writeFileSync(',
+    '    process.env.RED_GREEN_RESOLVED_PROJECTS_FILE,',
+    '    JSON.stringify(projects.map((p) => ({',
+    '      name: p.name,',
+    '      browserName: p.metadata.redGreenBrowserName,',
+    '      configuredName: p.metadata.redGreenConfiguredProjectName,',
+    '    }))),',
+    "    'utf8',",
+    '  );',
+    '}',
     'export default {',
-    '  ...baseConfig,',
+    '  ...rawBase,',
     '  retries: 0,',
     '  use: {',
-    '    ...(baseConfig.use ?? {}),',
-    "    screenshot: 'on',",
-    "    video: 'on',",
-    "    trace: 'retain-on-failure',",
+    '    ...baseUse,',
+    '    ...forcedUse,',
     '  },',
+    '  projects,',
     '};',
     '',
   ].join('\n');
@@ -249,6 +313,7 @@ async function stagePhaseArtifacts({ sourceDir, targetDir, outDir, prefix }) {
 
   const screenshots = [];
   const screenshotsBySource = new Map();
+  const artifactsBySource = new Map();
   const usedNames = new Set();
   for (let i = 0; i < pngSources.length; i += 1) {
     const src = pngSources[i];
@@ -271,9 +336,13 @@ async function stagePhaseArtifacts({ sourceDir, targetDir, outDir, prefix }) {
       height: dims.height,
     };
     screenshots.push(stagedEntry);
-    screenshotsBySource.set(path.resolve(src), stagedEntry);
+    const resolvedSrc = path.resolve(src);
+    screenshotsBySource.set(resolvedSrc, stagedEntry);
+    artifactsBySource.set(resolvedSrc, stagedEntry.file);
     try {
-      screenshotsBySource.set(await fs.realpath(src), stagedEntry);
+      const realSrc = await fs.realpath(src);
+      screenshotsBySource.set(realSrc, stagedEntry);
+      artifactsBySource.set(realSrc, stagedEntry.file);
     } catch {
       // Best-effort realpath alias.
     }
@@ -293,15 +362,24 @@ async function stagePhaseArtifacts({ sourceDir, targetDir, outDir, prefix }) {
     const dest = path.join(targetDir, name);
     await fs.writeFile(dest, buffer);
     const digest = await sha256File(dest);
-    videos.push({
+    const videoEntry = {
       file: path.relative(outDir, dest).split(path.sep).join('/'),
       basename: name,
       sha256: digest.sha256,
       bytes: digest.bytes,
-    });
+    };
+    videos.push(videoEntry);
+    const resolvedSrc = path.resolve(src);
+    artifactsBySource.set(resolvedSrc, videoEntry.file);
+    try {
+      const realSrc = await fs.realpath(src);
+      artifactsBySource.set(realSrc, videoEntry.file);
+    } catch {
+      // Best-effort realpath alias.
+    }
   }
 
-  return { screenshots, screenshotsBySource, videos };
+  return { screenshots, screenshotsBySource, artifactsBySource, videos };
 }
 
 async function recordRevisionSnapshot({ worktree, spec, config, output, nonLinuxProbe, playwrightBin }) {
@@ -358,7 +436,8 @@ async function runRedGreenPhase({
   outDir,
   tempArtifactsDir,
   reportJsonPath,
-  formal,
+  resolvedProjectsPath,
+  localProbeEnv,
   playwrightBin,
 }) {
   const logPath = path.join(outputDir, 'playwright.log');
@@ -387,9 +466,10 @@ async function runRedGreenPhase({
         CI: '1',
         E2E_RECORD_VIDEO: '1',
         E2E_DISABLE_VIDEO: '0',
-        E2E_VISUAL_LOCAL_PROBE: formal ? '0' : '1',
+        E2E_VISUAL_LOCAL_PROBE: localProbeEnv ? '1' : '0',
         PLAYWRIGHT_JSON_OUTPUT_NAME: reportJsonPath,
         PLAYWRIGHT_JSON_OUTPUT_FILE: reportJsonPath,
+        RED_GREEN_RESOLVED_PROJECTS_FILE: resolvedProjectsPath,
         RED_GREEN_PHASE: phase,
         RED_GREEN_ARTIFACT_DIR: tempArtifactsDir,
         RED_GREEN_SPEC: spec,
@@ -400,12 +480,36 @@ async function runRedGreenPhase({
   );
   await fs.writeFile(logPath, `${result.stdout}${result.stderr}`, 'utf8');
 
-  let testStats = null;
+  const resolvedProjectMap = new Map();
+  try {
+    const resolvedRaw = JSON.parse(await fs.readFile(resolvedProjectsPath, 'utf8'));
+    if (Array.isArray(resolvedRaw)) {
+      for (const item of resolvedRaw) {
+        if (typeof item?.name === 'string' && typeof item?.browserName === 'string') {
+          resolvedProjectMap.set(item.name.trim(), item.browserName.trim().toLowerCase());
+        }
+      }
+    }
+  } catch {
+    // Wrapper resolution file may be absent if config failed to load.
+  }
+
+  let rawTestStats = null;
   try {
     const rawReport = JSON.parse(await fs.readFile(reportJsonPath, 'utf8'));
-    testStats = parsePlaywrightJsonReport(rawReport);
+    rawTestStats = parsePlaywrightJsonReport(rawReport);
+    if (rawTestStats && resolvedProjectMap.size > 0) {
+      rawTestStats.projectBrowsers = {
+        ...Object.fromEntries(resolvedProjectMap.entries()),
+        ...(rawTestStats.projectBrowsers ?? {}),
+      };
+      rawTestStats.tests = rawTestStats.tests.map((t) => ({
+        ...t,
+        browserName: t.browserName ?? rawTestStats.projectBrowsers[t.projectName] ?? null,
+      }));
+    }
   } catch {
-    // Missing or invalid Playwright JSON report leaves testStats null for fail-closed handling.
+    // Missing or invalid Playwright JSON report leaves rawTestStats null for fail-closed handling.
   }
 
   const staged = await stagePhaseArtifacts({
@@ -415,12 +519,22 @@ async function runRedGreenPhase({
     prefix: phase,
   });
 
+  const resolvedBrowser = rawTestStats?.projectBrowsers?.[project]
+    ?? resolvedProjectMap.get(project)
+    ?? null;
+  const sanitizedTestStats = rawTestStats
+    ? sanitizeTestStatsForReceipt(rawTestStats, staged.artifactsBySource)
+    : null;
+
   return {
     exitCode: result.code,
-    testStats,
+    rawTestStats,
+    testStats: sanitizedTestStats,
+    resolvedBrowser,
     log: path.relative(outDir, logPath).split(path.sep).join('/'),
     screenshots: staged.screenshots,
     screenshotsBySource: staged.screenshotsBySource,
+    artifactsBySource: staged.artifactsBySource,
     videos: staged.videos,
   };
 }
@@ -449,16 +563,84 @@ async function generateDiffs(beforeDir, afterDir, diffDir, names) {
   return metrics;
 }
 
-function resolveAttachmentScreenshots(attachments, bySourceMap) {
-  if (!Array.isArray(attachments) || !bySourceMap) return [];
-  const matched = [];
+const SNAPSHOT_ASSERTION_ATTACHMENT_RE = /^(.+)-(expected|previous|actual|diff)(?:\.png)?$/i;
+const AUTO_SCREENSHOT_ORDINAL_RE = /(?:^|[/\\]|__)test-(?:failed|finished)-(\d+)\.png$/i;
+
+function classifyPngAttachments(attachments, bySourceMap) {
+  const auto = [];
+  const customByName = new Map();
+  const assertionDiagnostics = [];
+  if (!Array.isArray(attachments) || !bySourceMap) {
+    return { auto, customByName, assertionDiagnostics };
+  }
   for (const att of attachments) {
+    if (!att || typeof att.path !== 'string' || !att.path.trim()) continue;
     const isPng = att.contentType === 'image/png' || att.path.toLowerCase().endsWith('.png');
     if (!isPng) continue;
-    const found = bySourceMap.get(path.resolve(att.path));
-    if (found) matched.push(found);
+    const staged = bySourceMap.get(path.resolve(att.path));
+    if (!staged) continue;
+    const rawName = String(att.name ?? '').trim();
+    const baseFileName = path.basename(att.path);
+    if (rawName === 'screenshot') {
+      const ordMatch = AUTO_SCREENSHOT_ORDINAL_RE.exec(att.path)
+        ?? AUTO_SCREENSHOT_ORDINAL_RE.exec(staged.basename);
+      const ordinal = ordMatch ? Number.parseInt(ordMatch[1], 10) : null;
+      auto.push({ staged, ordinal });
+      continue;
+    }
+    if (
+      SNAPSHOT_ASSERTION_ATTACHMENT_RE.test(rawName)
+      || SNAPSHOT_ASSERTION_ATTACHMENT_RE.test(baseFileName)
+    ) {
+      assertionDiagnostics.push({ staged, name: rawName || baseFileName });
+      continue;
+    }
+    const key = rawName || baseFileName;
+    if (!customByName.has(key)) customByName.set(key, []);
+    customByName.get(key).push(staged);
   }
-  return matched;
+  return { auto, customByName, assertionDiagnostics };
+}
+
+function pairClassifiedTestScreenshots(baseClassified, headClassified, testId) {
+  const paired = [];
+  if (baseClassified.auto.length > 0 && headClassified.auto.length > 0) {
+    const baseHasUniqueOrdinals = baseClassified.auto.every((item) => item.ordinal != null)
+      && new Set(baseClassified.auto.map((item) => item.ordinal)).size === baseClassified.auto.length;
+    const headHasUniqueOrdinals = headClassified.auto.every((item) => item.ordinal != null)
+      && new Set(headClassified.auto.map((item) => item.ordinal)).size === headClassified.auto.length;
+
+    if (baseHasUniqueOrdinals && headHasUniqueOrdinals) {
+      const headByOrd = new Map(headClassified.auto.map((item) => [item.ordinal, item.staged]));
+      const sortedBase = [...baseClassified.auto].sort((a, b) => a.ordinal - b.ordinal);
+      for (const bItem of sortedBase) {
+        const matchedHead = headByOrd.get(bItem.ordinal);
+        if (matchedHead) {
+          paired.push({ testId, before: bItem.staged, after: matchedHead });
+        }
+      }
+    }
+    if (paired.length === 0) {
+      const count = Math.min(baseClassified.auto.length, headClassified.auto.length);
+      for (let i = 0; i < count; i += 1) {
+        paired.push({
+          testId,
+          before: baseClassified.auto[i].staged,
+          after: headClassified.auto[i].staged,
+        });
+      }
+    }
+  }
+
+  for (const [customName, baseList] of baseClassified.customByName.entries()) {
+    const headList = headClassified.customByName.get(customName) ?? [];
+    const count = Math.min(baseList.length, headList.length);
+    for (let i = 0; i < count; i += 1) {
+      paired.push({ testId, before: baseList[i], after: headList[i] });
+    }
+  }
+
+  return paired;
 }
 
 async function generateRedGreenDiffs({
@@ -484,18 +666,16 @@ async function generateRedGreenDiffs({
   if (hasAnyAttachments && baseFailedTests.length > 0) {
     for (const baseTest of baseFailedTests) {
       const headTest = headById.get(baseTest.id);
-      const bShots = resolveAttachmentScreenshots(baseTest.attachments, beforeBySource);
-      const aShots = resolveAttachmentScreenshots(headTest?.attachments, afterBySource);
-      if (bShots.length === 0 || aShots.length === 0) {
+      const baseClassified = classifyPngAttachments(baseTest.attachments, beforeBySource);
+      const headClassified = classifyPngAttachments(headTest?.attachments, afterBySource);
+      const testPairs = pairClassifiedTestScreenshots(baseClassified, headClassified, baseTest.id);
+      if (testPairs.length === 0) {
         throw new Error(
-          `Red-green gate rejected: red-to-green test "${baseTest.id}" is missing paired before/after PNG attachments `
-          + `(before=${bShots.length}, after=${aShots.length})`,
+          `Red-green gate rejected: red-to-green test "${baseTest.id}" is missing comparable paired automatic/named PNG screenshots `
+          + `(baseAuto=${baseClassified.auto.length}, headAuto=${headClassified.auto.length}, baseAssertionDiag=${baseClassified.assertionDiagnostics.length})`,
         );
       }
-      const pairCount = Math.min(bShots.length, aShots.length);
-      for (let i = 0; i < pairCount; i += 1) {
-        pairs.push({ testId: baseTest.id, before: bShots[i], after: aShots[i] });
-      }
+      pairs.push(...testPairs);
     }
   } else {
     const afterByName = new Map(afterShots.map((shot) => [shot.basename, shot]));
@@ -632,14 +812,17 @@ async function main() {
   if (!outDirArg) throw new Error('--out-dir is required');
 
   const requireFormal = getBooleanFlag(args, 'require-formal', false);
-  getBooleanFlag(args, 'allow-non-linux-probe', false);
-  const project = (getSingleStringArg(args, 'project') ?? defaultProject).toLowerCase();
-  const formal = process.platform === 'linux' && project === 'chromium';
-  if (requireFormal && !formal) {
+  const allowNonLinuxProbe = getBooleanFlag(args, 'allow-non-linux-probe', false);
+  const project = (getSingleStringArg(args, 'project') ?? defaultProject).trim();
+  if (!project) {
+    throw new Error('--project must be a non-empty Playwright project name');
+  }
+  if (requireFormal && (process.platform !== 'linux' || allowNonLinuxProbe)) {
     throw new Error(
       `--require-formal enforces Linux/Chromium CI gate; current platform=${process.platform}, project=${project}.`,
     );
   }
+  const localProbeEnv = process.platform !== 'linux' || allowNonLinuxProbe;
 
   const repoRoot = await resolveRepoRoot();
   const outDir = path.resolve(outDirArg);
@@ -743,10 +926,17 @@ async function main() {
         outDir,
         tempArtifactsDir: path.join(tempRoot, 'artifacts-before'),
         reportJsonPath: path.join(tempRoot, 'report-before.json'),
-        formal,
+        resolvedProjectsPath: path.join(tempRoot, 'projects-before.json'),
+        localProbeEnv,
         playwrightBin,
       });
       await cleanupWorktree(baseWorktree);
+
+      if (requireFormal && beforePhase.resolvedBrowser !== 'chromium') {
+        throw new Error(
+          `--require-formal enforces Linux/Chromium CI gate; current platform=${process.platform}, project=${project}, browser=${beforePhase.resolvedBrowser ?? 'unverified'}.`,
+        );
+      }
 
       // Fail fast if base unexpectedly passed, timed out, or crashed before a real assertion failure.
       const baseFailedTests = Array.isArray(beforePhase.testStats?.tests)
@@ -769,6 +959,7 @@ async function main() {
           spec,
           config,
           project,
+          browser: beforePhase.resolvedBrowser,
           baseExitCode: beforePhase.exitCode,
           headExitCode: 0,
           baseTestStats: beforePhase.testStats,
@@ -780,7 +971,7 @@ async function main() {
           },
           after: { screenshots: [], videos: [] },
           platform: process.platform,
-          formal,
+          formal: requireFormal || (!localProbeEnv && beforePhase.resolvedBrowser === 'chromium'),
         });
       }
 
@@ -802,12 +993,21 @@ async function main() {
         outDir,
         tempArtifactsDir: path.join(tempRoot, 'artifacts-after'),
         reportJsonPath: path.join(tempRoot, 'report-after.json'),
-        formal,
+        resolvedProjectsPath: path.join(tempRoot, 'projects-after.json'),
+        localProbeEnv,
         playwrightBin,
       });
       await cleanupWorktree(headWorktree);
 
-      // Validate full contract (exit codes, real test stats, project match, non-empty PNG + video on both sides) BEFORE diff/receipt.
+      const resolvedBrowser = afterPhase.resolvedBrowser ?? beforePhase.resolvedBrowser ?? null;
+      const formal = !localProbeEnv && resolvedBrowser === 'chromium';
+      if (requireFormal && !formal) {
+        throw new Error(
+          `--require-formal enforces Linux/Chromium CI gate; current platform=${process.platform}, project=${project}, browser=${resolvedBrowser ?? 'unverified'}.`,
+        );
+      }
+
+      // Validate full contract (exit codes, real test stats, project & actual browser match, non-empty PNG + video on both sides) BEFORE diff/receipt.
       const preDiffReceipt = evaluateRedGreenContract({
         baseSha,
         headSha,
@@ -816,6 +1016,7 @@ async function main() {
         spec,
         config,
         project,
+        browser: resolvedBrowser,
         baseExitCode: beforePhase.exitCode,
         headExitCode: afterPhase.exitCode,
         baseTestStats: beforePhase.testStats,
@@ -844,8 +1045,8 @@ async function main() {
         afterShots: afterPhase.screenshots,
         beforeBySource: beforePhase.screenshotsBySource,
         afterBySource: afterPhase.screenshotsBySource,
-        baseTestStats: beforePhase.testStats,
-        headTestStats: afterPhase.testStats,
+        baseTestStats: beforePhase.rawTestStats,
+        headTestStats: afterPhase.rawTestStats,
       });
 
       const receipt = {
@@ -866,6 +1067,12 @@ async function main() {
     }
 
     // Snapshot mode (backward compatible)
+    const formal = !localProbeEnv && project.toLowerCase() === 'chromium';
+    if (requireFormal && !formal) {
+      throw new Error(
+        `--require-formal enforces Linux/Chromium CI gate; current platform=${process.platform}, project=${project}.`,
+      );
+    }
     const baseWorktree = await prepareWorktree(
       repoRoot,
       tempRoot,

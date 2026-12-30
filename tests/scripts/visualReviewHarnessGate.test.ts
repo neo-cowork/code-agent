@@ -799,7 +799,10 @@ describe('review-images-with-codex.mjs CLI gate, sequence, compliance & failure 
 });
 
 describe('generate-triptych.mjs --mode red-green hardened contract & security proofs', () => {
-  async function createMiniGitRepo(dir: string, options: { specName?: string; binaryFixture?: Buffer } = {}): Promise<{
+  async function createMiniGitRepo(
+    dir: string,
+    options: { specName?: string; binaryFixture?: Buffer; configSource?: string } = {},
+  ): Promise<{
     repoDir: string;
     baseSha: string;
     headSha: string;
@@ -825,7 +828,7 @@ describe('generate-triptych.mjs --mode red-green hardened contract & security pr
     await fs.writeFile(path.join(repoDir, 'src/widget.ts'), 'export const fixed = false;\n', 'utf8');
     await fs.writeFile(
       path.join(repoDir, 'tests/e2e/playwright.e2e.config.ts'),
-      'export default { use: { video: "retain-on-failure" } };\n',
+      options.configSource ?? 'export default { use: { video: "retain-on-failure" } };\n',
       'utf8',
     );
     await git(['add', '.']);
@@ -861,7 +864,8 @@ describe('generate-triptych.mjs --mode red-green hardened contract & security pr
       | 'base-timeout'
       | 'head-skip-escape'
       | 'head-empty-results'
-      | 'multi-test-attachment-pairing',
+      | 'multi-test-attachment-pairing'
+      | 'snapshot-assertion-mixed-pngs',
     expectedBinaryFixtureSha?: string,
   ): Promise<string> {
     const binPath = path.join(dir, `fake-pw-${mode}.mjs`);
@@ -870,16 +874,20 @@ describe('generate-triptych.mjs --mode red-green hardened contract & security pr
     const beforeWebmB64 = makeValidWebm('before-video-stream').toString('base64');
     const afterWebmB64 = makeValidWebm('after-video-stream').toString('base64');
     const fake12ByteWebmB64 = Buffer.from([0x1a, 0x45, 0xdf, 0xa3, 0, 0, 0, 0, 0, 0, 0, 0]).toString('base64');
+    const badgePngB64 = makeSolidPng(2, 2, [30, 60, 220, 255]).toString('base64');
     const script = `#!/usr/bin/env node
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 
 const args = process.argv.slice(2);
 const outIdx = args.indexOf('--output');
 const outDir = outIdx !== -1 ? args[outIdx + 1] : process.env.RED_GREEN_ARTIFACT_DIR;
 const cfgIdx = args.indexOf('--config');
 const cfgPath = cfgIdx !== -1 ? args[cfgIdx + 1] : '';
+const projArg = args.find((a) => a.startsWith('--project='));
+const requestedProject = projArg ? projArg.slice('--project='.length) : '';
 const phase = process.env.RED_GREEN_PHASE;
 const specRel = process.env.RED_GREEN_SPEC;
 const reportPath = process.env.PLAYWRIGHT_JSON_OUTPUT_NAME;
@@ -890,22 +898,27 @@ if (!fs.existsSync(path.join(process.cwd(), specRel))) {
   process.exit(99);
 }
 
-// Verify wrapper config enabled screenshot:'on' and video:'on' without touching original config
+// Load real wrapper config in Node (just as Playwright's config loader does)
 const wrapperAbs = path.join(process.cwd(), cfgPath);
 if (!fs.existsSync(wrapperAbs) || !fs.readFileSync(wrapperAbs, 'utf8').includes("video: 'on'")) {
   console.error('Expected red-green wrapper config with video: on');
   process.exit(98);
 }
 const origCfg = fs.readFileSync(path.join(process.cwd(), 'tests/e2e/playwright.e2e.config.ts'), 'utf8');
-if (!origCfg.includes('retain-on-failure')) {
+if (!origCfg.includes('retain-on-failure') && !origCfg.includes('browserName')) {
   console.error('Original playwright.e2e.config.ts was mutated');
   process.exit(97);
 }
-
-// Verify --project=chromium and PLAYWRIGHT_JSON_OUTPUT_FILE override are both passed
-if (!args.includes('--project=chromium')) {
-  console.error('Missing --project=chromium in Playwright args: ' + args.join(' '));
+const loadedConfig = (await import(pathToFileURL(wrapperAbs).href)).default;
+const configProjects = Array.isArray(loadedConfig?.projects) ? loadedConfig.projects : [];
+if (!requestedProject) {
+  console.error('Missing --project=<name> in Playwright args: ' + args.join(' '));
   process.exit(96);
+}
+const matchedProjectConfig = configProjects.find((p) => p.name === requestedProject);
+if (!matchedProjectConfig) {
+  console.error('Project(s) "' + requestedProject + '" not found. Available projects: ' + configProjects.map((p) => '"' + p.name + '"').join(', '));
+  process.exit(1);
 }
 if (process.env.PLAYWRIGHT_JSON_OUTPUT_FILE !== reportPath) {
   console.error('PLAYWRIGHT_JSON_OUTPUT_FILE was not set to reportPath');
@@ -962,12 +975,24 @@ if (mode === 'corrupt-png' && phase === 'after') {
     phase === 'before' ? 'test-failed-1.png' : 'test-finished-2.png',
   );
   writeWebm(Buffer.from(phase === 'before' ? ${JSON.stringify(beforeWebmB64)} : ${JSON.stringify(afterWebmB64)}, 'base64'));
+} else if (mode === 'snapshot-assertion-mixed-pngs') {
+  pngPath = writePng(
+    Buffer.from(phase === 'before' ? ${JSON.stringify(beforePngB64)} : ${JSON.stringify(afterPngB64)}, 'base64'),
+    phase === 'before' ? 'test-failed-1.png' : 'test-finished-1.png',
+  );
+  writeWebm(Buffer.from(phase === 'before' ? ${JSON.stringify(beforeWebmB64)} : ${JSON.stringify(afterWebmB64)}, 'base64'));
 } else {
   pngPath = writePng(Buffer.from(phase === 'before' ? ${JSON.stringify(beforePngB64)} : ${JSON.stringify(afterPngB64)}, 'base64'));
   writeWebm(Buffer.from(phase === 'before' ? ${JSON.stringify(beforeWebmB64)} : ${JSON.stringify(afterWebmB64)}, 'base64'));
 }
 
 const makeReport = (specs, stats, errors = []) => ({
+  config: {
+    projects: configProjects.map((p) => ({
+      name: p.name,
+      metadata: p.metadata,
+    })),
+  },
   errors,
   stats,
   suites: [{ title: specRel, specs }],
@@ -975,28 +1000,63 @@ const makeReport = (specs, stats, errors = []) => ({
 
 const pngAttachment = pngPath ? [{ name: 'screenshot', contentType: 'image/png', path: pngPath }] : [];
 const greenAttachment = alwaysGreenPngPath ? [{ name: 'screenshot', contentType: 'image/png', path: alwaysGreenPngPath }] : [];
+const traceZipPath = path.join(outDir, 'trace.zip');
+fs.writeFileSync(traceZipPath, 'PK-stub-trace');
 
 let exitCode = isFixed ? 0 : 1;
 let report = isFixed
   ? makeReport(
-      [{ title: 'fixes widget regression', tests: [{ projectName: 'chromium', status: 'expected', results: [{ status: 'passed', attachments: pngAttachment }] }] }],
+      [{ title: 'fixes widget regression', tests: [{ projectName: requestedProject, status: 'expected', results: [{ status: 'passed', attachments: pngAttachment }] }] }],
       { expected: 1, unexpected: 0, flaky: 0, skipped: 0 },
     )
   : makeReport(
       [{
         title: 'fixes widget regression',
         tests: [{
-          projectName: 'chromium',
+          projectName: requestedProject,
           status: 'unexpected',
           results: [{
             status: 'failed',
-            attachments: pngAttachment,
+            attachments: [...pngAttachment, { name: 'trace', contentType: 'application/zip', path: traceZipPath }],
             error: { message: 'expect(received).toBe(true)', stack: 'Error: expect...\\n    at widget.spec.ts:10:5' },
           }],
         }],
       }],
       { expected: 0, unexpected: 1, flaky: 0, skipped: 0 },
     );
+
+if (mode === 'snapshot-assertion-mixed-pngs') {
+  const badgeExpected = writePng(Buffer.from(${JSON.stringify(badgePngB64)}, 'base64'), 'badge-expected.png');
+  const badgeActual = writePng(Buffer.from(${JSON.stringify(badgePngB64)}, 'base64'), 'badge-actual.png');
+  const badgeDiff = writePng(Buffer.from(${JSON.stringify(badgePngB64)}, 'base64'), 'badge-diff.png');
+  exitCode = isFixed ? 0 : 1;
+  report = isFixed
+    ? makeReport(
+        [{ title: 'fixes widget regression', tests: [{ projectName: requestedProject, status: 'expected', results: [{ status: 'passed', attachments: pngAttachment }] }] }],
+        { expected: 1, unexpected: 0, flaky: 0, skipped: 0 },
+      )
+    : makeReport(
+        [{
+          title: 'fixes widget regression',
+          tests: [{
+            projectName: requestedProject,
+            status: 'unexpected',
+            results: [{
+              status: 'failed',
+              attachments: [
+                { name: 'badge-expected.png', contentType: 'image/png', path: badgeExpected },
+                { name: 'badge-actual.png', contentType: 'image/png', path: badgeActual },
+                { name: 'badge-diff.png', contentType: 'image/png', path: badgeDiff },
+                ...pngAttachment,
+                { name: 'trace', contentType: 'application/zip', path: traceZipPath },
+              ],
+              error: { message: 'expect(locator).toHaveScreenshot(expected)', matcherResult: { pass: false } },
+            }],
+          }],
+        }],
+        { expected: 0, unexpected: 1, flaky: 0, skipped: 0 },
+      );
+}
 
 if (mode === 'multi-test-attachment-pairing') {
   exitCode = isFixed ? 0 : 1;
@@ -1285,6 +1345,102 @@ process.exit(exitCode);
       changedPixels: 16,
     });
     expect(multiReceipt.diffs[0].testId).toContain('fixes widget regression');
+
+    // No raw absolute attachment paths or temp directory prefixes may leak into red-green-receipt.json
+    const rawReceiptText = JSON.stringify(receipt);
+    expect(rawReceiptText).not.toContain(os.tmpdir());
+    expect(rawReceiptText).not.toContain('trace.zip');
+    const baseRecordedAttachments = receipt.baseTestStats.tests[0].attachments;
+    expect(baseRecordedAttachments).toEqual([
+      { name: 'screenshot', contentType: 'image/png', path: 'before/state.png', archived: true },
+      { name: 'trace', contentType: 'application/zip', archived: false },
+    ]);
+
+    // Same-test mixed PNGs: snapshot assertion failure (-expected/-actual/-diff 2x2) + auto screenshot (4x4)
+    const mixedPw = await createFakePlaywrightBinary(dir, 'snapshot-assertion-mixed-pngs');
+    const mixedOut = path.join(dir, 'evidence-mixed-pngs');
+    const mixedRes = await runCli(triptychScript, [
+      '--mode', 'red-green',
+      '--base', baseSha,
+      '--head', headSha,
+      '--spec', specRel,
+      '--out-dir', mixedOut,
+      '--playwright-bin', mixedPw,
+    ], { cwd: repoDir });
+    expect(mixedRes.code).toBe(0);
+    const mixedReceipt = JSON.parse(await fs.readFile(path.join(mixedOut, 'red-green-receipt.json'), 'utf8'));
+    expect(mixedReceipt.diffs).toHaveLength(1);
+    expect(mixedReceipt.diffs[0]).toMatchObject({
+      status: 'generated',
+      before: 'before/test-failed-1.png',
+      after: 'after/test-finished-1.png',
+      width: 4,
+      height: 4,
+      changedPixels: 16,
+    });
+
+    // Project name vs actual browser separation:
+    // 1) Spoofed project named "chromium" using browserName="webkit" records browser="webkit", formal=false, and fails formal gate
+    const spoofDir = path.join(dir, 'spoof-webkit');
+    const plainPw = await createFakePlaywrightBinary(dir, 'red-then-green');
+    const spoofRepo = await createMiniGitRepo(spoofDir, {
+      configSource: 'export default { projects: [{ name: "chromium", use: { browserName: "webkit" } }] };\n',
+    });
+    const spoofOut = path.join(dir, 'evidence-spoof-webkit');
+    const spoofRes = await runCli(triptychScript, [
+      '--mode', 'red-green',
+      '--base', spoofRepo.baseSha,
+      '--head', spoofRepo.headSha,
+      '--spec', spoofRepo.specRel,
+      '--out-dir', spoofOut,
+      '--playwright-bin', plainPw,
+    ], { cwd: spoofRepo.repoDir });
+    expect(spoofRes.code).toBe(0);
+    const spoofReceipt = JSON.parse(await fs.readFile(path.join(spoofOut, 'red-green-receipt.json'), 'utf8'));
+    expect(spoofReceipt).toMatchObject({
+      project: 'chromium',
+      browser: 'webkit',
+      formal: false,
+      evidenceTier: 'local-preview',
+    });
+    expect(() => evaluateRedGreenContract({
+      baseSha: spoofReceipt.baseSha,
+      headSha: spoofReceipt.headSha,
+      spec: spoofReceipt.spec,
+      config: spoofReceipt.config,
+      project: 'chromium',
+      baseExitCode: 1,
+      headExitCode: 0,
+      baseTestStats: spoofReceipt.baseTestStats,
+      headTestStats: spoofReceipt.headTestStats,
+      before: spoofReceipt.before,
+      after: spoofReceipt.after,
+      platform: 'linux',
+      formal: true,
+    })).toThrow(/requires actual browser="chromium".*browser="webkit"/);
+
+    // 2) Mixed-case custom project name using Chromium records project="Desktop-Chrome" and browser="chromium"
+    const customProjDir = path.join(dir, 'custom-chromium');
+    const customProjRepo = await createMiniGitRepo(customProjDir, {
+      configSource: 'export default { projects: [{ name: "Desktop-Chrome", use: { browserName: "chromium" } }] };\n',
+    });
+    const customProjOut = path.join(dir, 'evidence-custom-chromium');
+    const customProjRes = await runCli(triptychScript, [
+      '--mode', 'red-green',
+      '--project', 'Desktop-Chrome',
+      '--base', customProjRepo.baseSha,
+      '--head', customProjRepo.headSha,
+      '--spec', customProjRepo.specRel,
+      '--out-dir', customProjOut,
+      '--playwright-bin', plainPw,
+    ], { cwd: customProjRepo.repoDir });
+    expect(customProjRes.code).toBe(0);
+    const customProjReceipt = JSON.parse(await fs.readFile(path.join(customProjOut, 'red-green-receipt.json'), 'utf8'));
+    expect(customProjReceipt).toMatchObject({
+      project: 'Desktop-Chrome',
+      browser: 'chromium',
+      formal: process.platform === 'linux',
+    });
   });
 
   it('refuses receipt on missing PNG/video, corrupt PNG, infra crash, base PASS, head FAIL, and path traversal', async () => {
@@ -1562,6 +1718,43 @@ describe('run-calibration-suite.mjs mustRed accuracy, blind opaque paths & posit
     const badFileRes = await runCli(calibrationScript, ['--dry-run', '--manifest', badFileManifest]);
     expect(badFileRes.code).toBe(1);
     expect(badFileRes.stderr).toContain('escapes manifest directory');
+
+    const outsideSecretDir = await makeTempDir('vlm-calib-outside-secret-');
+    const outsideSecretPng = path.join(outsideSecretDir, 'secret.png');
+    await fs.writeFile(outsideSecretPng, img11);
+    const symlinkInsideManifestDir = path.join(dir, 'symlink-escape.png');
+    await fs.symlink(outsideSecretPng, symlinkInsideManifestDir);
+    const symlinkManifest = path.join(dir, 'symlink-escape.json');
+    await fs.writeFile(
+      symlinkManifest,
+      JSON.stringify({
+        version: '2026-12-29',
+        examples: [
+          { id: 'control-symlink', file: 'symlink-escape.png', kind: 'positive-control', expectedVerdict: 'PASS' },
+        ],
+      }),
+      'utf8',
+    );
+    const symlinkRes = await runCli(calibrationScript, ['--dry-run', '--manifest', symlinkManifest]);
+    expect(symlinkRes.code).toBe(1);
+    expect(symlinkRes.stderr).toContain('must not be a symbolic link');
+
+    const symlinkDirInsideManifest = path.join(dir, 'linked-subdir');
+    await fs.symlink(outsideSecretDir, symlinkDirInsideManifest);
+    const dirSymlinkManifest = path.join(dir, 'dir-symlink-escape.json');
+    await fs.writeFile(
+      dirSymlinkManifest,
+      JSON.stringify({
+        version: '2026-12-29',
+        examples: [
+          { id: 'control-dir-symlink', file: 'linked-subdir/secret.png', kind: 'positive-control', expectedVerdict: 'PASS' },
+        ],
+      }),
+      'utf8',
+    );
+    const dirSymlinkRes = await runCli(calibrationScript, ['--dry-run', '--manifest', dirSymlinkManifest]);
+    expect(dirSymlinkRes.code).toBe(1);
+    expect(dirSymlinkRes.stderr).toContain('resolves outside manifest directory');
 
     // Missing review result must report actualVerdict='ERROR' and MUST NOT count positive control as passed
     const missingResultSummary = summarizeCalibrationResults(manifest, new Map());
