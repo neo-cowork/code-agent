@@ -1,5 +1,10 @@
 import type { NativeConnectorDetailCode } from '../ipc/types';
 
+export const calendarDesktopQuery = {
+  zh: (date: string) => `只能在桌面应用中查看 ${date} 的日程。`,
+  en: (date: string) => `You can only check your calendar for ${date} in the desktop app.`,
+};
+
 export const CONNECTOR_ENTRY_ZH = '能力中心 > 连接器';
 export const CONNECTOR_ENTRY_EN = 'Capability Hub > Connectors';
 

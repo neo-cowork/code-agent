@@ -587,6 +587,18 @@
       "reason": "Session-scoped MeetingBar lifecycle, calendar end reconciliation, and multi-session isolation guard"
     },
     {
+      "path": "tests/e2e/runtime-error-guard.spec.ts",
+      "bucket": "pr-required",
+      "ciStatus": "wired",
+      "entry": {
+        "workflow": ".github/workflows/swarm-ci.yml",
+        "job": "full",
+        "npmScript": "test:swarm:e2e",
+        "config": "tests/e2e/playwright.e2e.config.ts"
+      },
+      "reason": "Automatic axeTest runtimeErrorSensor zero-error gate for pageerror, console.error, and /api/** 5xx with scoped negative-control proof and --sensor-json summary export"
+    },
+    {
       "path": "tests/e2e/permission-allowlist.spec.ts",
       "bucket": "pr-required",
       "ciStatus": "wired",
