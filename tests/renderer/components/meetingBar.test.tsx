@@ -417,11 +417,94 @@ describe('MeetingBar — Host push subscription, session isolation, and polling 
     remounted.unmount();
   });
 
-  it('ignores cross-origin configured API SSE pushes so foreign host epochs cannot pollute same-origin MeetingBar', () => {
+  it('prevents pre-gap in-flight idle refresh from clearing hidden-tab pendingRecoveryMinTicket', async () => {
+    mocks.nativeDesktopAvailable = false;
+    let resolvePreGapRefresh!: (s: MeetingSessionStatus | null) => void;
+    const preGapPromise = new Promise<MeetingSessionStatus | null>((resolve) => {
+      resolvePreGapRefresh = resolve;
+    });
+    const postGapRecording = makeStatus({
+      epoch: 'e-gap',
+      version: 2,
+      current: {
+        id: 'm-gap',
+        title: 'Gap Started Recording',
+        startedAtMs: Date.now() - 1_000,
+        endedAtMs: null,
+        state: 'recording',
+        endReason: null,
+      },
+    });
+
+    const mounted = render(<MeetingBar sessionId="sess-gap" />);
+    // Start an in-flight pre-gap refresh (ticket 1) before tab hides and gap occurs
+    mocks.getMeetingStatus.mockReturnValueOnce(preGapPromise);
+    let inFlight!: Promise<void>;
+    act(() => {
+      inFlight = useMeetingSessionStore.getState().refresh();
+    });
+    expect(mocks.getMeetingStatus).toHaveBeenCalledTimes(1);
+
+    // Tab enters background, then replay gap occurs -> locks pendingRecoveryMinTicket = 2
+    const streamGapCallbacks = mocks.listeners.get(IPC_CHANNELS.AGENT_STREAM_SNAPSHOT_REQUIRED);
+    act(() => {
+      setDocumentVisibility('hidden');
+      streamGapCallbacks?.forEach((cb) => cb({ reason: 'replay_gap' }));
+    });
+    // No new refresh while hidden
+    expect(mocks.getMeetingStatus).toHaveBeenCalledTimes(1);
+
+    // Pre-gap stale idle snapshot (ticket 1) arrives late while hidden -> must NOT clear pending recovery!
+    await act(async () => {
+      resolvePreGapRefresh(makeStatus({ epoch: 'e-gap', version: 1, current: null }));
+      await inFlight;
+    });
+
+    // Returning to foreground still triggers post-gap recovery refresh (ticket 2) and reveals recording
+    mocks.getMeetingStatus.mockResolvedValueOnce(postGapRecording);
+    await act(async () => {
+      setDocumentVisibility('visible');
+      await Promise.resolve();
+    });
+    expect(mocks.getMeetingStatus).toHaveBeenCalledTimes(2);
+    expect(screen.getByTestId('meeting-bar').textContent).toContain('Gap Started Recording');
+    mounted.unmount();
+  });
+
+  it('isolates foreign SSE pushes under cross-origin API config while discovering same-origin recording via fallback refresh', async () => {
+    mocks.nativeDesktopAvailable = false;
     localStorage.setItem('code-agent-api-url', 'http://127.0.0.1:19190/');
     try {
+      mocks.getMeetingStatus
+        .mockResolvedValueOnce(makeStatus({ epoch: 'host-a', version: 1, current: null }))
+        .mockResolvedValueOnce(makeStatus({
+          epoch: 'host-a',
+          version: 2,
+          current: {
+            id: 'm-host-a',
+            title: 'Same Origin Host A Call',
+            startedAtMs: Date.now(),
+            endedAtMs: null,
+            state: 'recording',
+            endReason: null,
+          },
+        }));
+
       const mounted = render(<MeetingBar sessionId="sess-same-origin" />);
+      // Foreign SSE push is NOT subscribed
       expect(mocks.listeners.get(IPC_CHANNELS.MEETING_STATUS_CHANGED)?.size ?? 0).toBe(0);
+      // Initial same-origin discovery runs immediately
+      await act(async () => {
+        await Promise.resolve();
+      });
+      expect(mocks.getMeetingStatus).toHaveBeenCalledTimes(1);
+
+      // 30s fallback poll discovers recording started in another window on Host A
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(RENDERER_POLLING.MAX_BACKOFF * 4);
+      });
+      expect(mocks.getMeetingStatus).toHaveBeenCalledTimes(2);
+      expect(screen.getByTestId('meeting-bar').textContent).toContain('Same Origin Host A Call');
       mounted.unmount();
     } finally {
       localStorage.removeItem('code-agent-api-url');
