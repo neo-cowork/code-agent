@@ -28,6 +28,7 @@ import {
 } from '../services/nativeDesktop';
 import ipcService from '../services/ipcService';
 import { useComposerNoticeStore } from './composerNoticeStore';
+import { getApiBaseUrl, hasNativeBridge } from '../api/transport';
 import { useServerConnectionStore } from './serverConnectionStore';
 
 type MeetingErrorCategory =
@@ -361,8 +362,33 @@ function clearSharedPollTimer(): void {
 
 let hasHydratedSnapshot = false;
 let hasTornDownOnce = false;
+let pendingRecoveryRefresh = false;
 let unsubscribeStreamGapPush: (() => void) | undefined;
 let unsubscribeServerReconnect: (() => void) | undefined;
+
+/**
+ * nativeDesktop 会议/桌面请求始终绑定当前页面同源宿主（避免跨源转发 __CODE_AGENT_TOKEN__ 或误操作其他宿主桌面资源）。
+ * 因此 HTTP 模式下仅当配置 API 地址与当前页面同源时才消费 ipcService 会议推送；跨源配置下拒绝异源推送污染本宿主状态或退役本宿主 epoch。
+ */
+function canUseSameHostMeetingPush(): boolean {
+  if (typeof window === 'undefined') return true;
+  if (hasNativeBridge()) return true;
+  const configured = getApiBaseUrl().trim();
+  if (!configured || configured === window.location?.origin) return true;
+  try {
+    return new URL(configured, window.location.href).origin === window.location.origin;
+  } catch {
+    return false;
+  }
+}
+
+function scheduleRecoveryRefresh(): void {
+  pendingRecoveryRefresh = true;
+  reconcileSharedPolling();
+  if (syncMountCount > 0 && isDocumentVisible()) {
+    void useMeetingSessionStore.getState().refresh();
+  }
+}
 
 function reconcileSharedPolling(): void {
   if (syncMountCount <= 0 || !isDocumentVisible()) {
@@ -372,10 +398,8 @@ function reconcileSharedPolling(): void {
   const active = Boolean(useMeetingSessionStore.getState().status?.current);
   const nativeDesktop = isNativeDesktopAvailable();
   let targetIntervalMs: number | null = null;
-  if (active) {
-    targetIntervalMs = RENDERER_POLLING.MEETING_STATUS;
-  } else if (nativeDesktop && !hasHydratedSnapshot) {
-    // 首次读取尚未成功（或返回 null）时按 5s 自动重试，一旦拿到首个快照或推送立即停回空闲零轮询
+  if (active || pendingRecoveryRefresh || (nativeDesktop && !hasHydratedSnapshot)) {
+    // 活跃录音、待恢复缺口（含后台重连返回后或首次/重连补拉暂时失败）按 5s 重试，拿到有效快照后立即停回空闲零轮询
     targetIntervalMs = RENDERER_POLLING.MEETING_STATUS;
   } else if (nativeDesktop && !hasSharedPushSubscription) {
     targetIntervalMs = IDLE_FALLBACK_POLL_MS;
@@ -412,39 +436,39 @@ export function retainMeetingSync(): () => void {
   syncMountCount += 1;
   if (syncMountCount === 1) {
     const isRemountAfterTeardown = hasTornDownOnce;
-    const unsub = ipcService.on(IPC_CHANNELS.MEETING_STATUS_CHANGED, (nextStatus) => {
-      useMeetingSessionStore.getState().applyPushedStatus(nextStatus);
-    });
-    unsubscribeHostPush = unsub;
-    hasSharedPushSubscription = typeof unsub === 'function';
+    if (canUseSameHostMeetingPush()) {
+      const unsub = ipcService.on(IPC_CHANNELS.MEETING_STATUS_CHANGED, (nextStatus) => {
+        useMeetingSessionStore.getState().applyPushedStatus(nextStatus);
+      });
+      unsubscribeHostPush = unsub;
+      hasSharedPushSubscription = typeof unsub === 'function';
 
-    // SSE 重放缺口 / 宿主 streamEpoch 变更（排除首连 initial_snapshot，维持纯 Web 首载零轮询）时主动补拉状态
-    unsubscribeStreamGapPush = ipcService.on(IPC_CHANNELS.AGENT_STREAM_SNAPSHOT_REQUIRED, (payload) => {
-      const reason = typeof payload === 'object' && payload !== null && 'reason' in payload
-        ? (payload as { reason?: unknown }).reason
-        : undefined;
-      if (reason !== 'initial_snapshot' && isDocumentVisible()) {
-        void useMeetingSessionStore.getState().refresh();
-      }
-    });
+      // SSE 重放缺口 / 宿主 streamEpoch 变更（排除首连 initial_snapshot，维持纯 Web 首载零轮询）：记录待恢复标记并在可见时立即补拉
+      unsubscribeStreamGapPush = ipcService.on(IPC_CHANNELS.AGENT_STREAM_SNAPSHOT_REQUIRED, (payload) => {
+        const reason = typeof payload === 'object' && payload !== null && 'reason' in payload
+          ? (payload as { reason?: unknown }).reason
+          : undefined;
+        if (reason !== 'initial_snapshot') {
+          scheduleRecoveryRefresh();
+        }
+      });
 
-    // SSE 断线重连（eventStreamRevision >= 2 且递增；首连为 0 -> 1）时主动补拉状态
-    unsubscribeServerReconnect = useServerConnectionStore.subscribe((state, prev) => {
-      if (
-        state.eventStreamRevision > prev.eventStreamRevision
-        && state.eventStreamRevision >= 2
-        && isDocumentVisible()
-      ) {
-        void useMeetingSessionStore.getState().refresh();
-      }
-    });
+      // SSE 断线重连（eventStreamRevision >= 2 且递增；首连为 0 -> 1）：即使当时页面处于隐藏态也记下 pendingRecoveryRefresh，回前台必补拉
+      unsubscribeServerReconnect = useServerConnectionStore.subscribe((state, prev) => {
+        if (state.eventStreamRevision > prev.eventStreamRevision && state.eventStreamRevision >= 2) {
+          scheduleRecoveryRefresh();
+        }
+      });
+    } else {
+      hasSharedPushSubscription = false;
+    }
 
     if (typeof document !== 'undefined') {
       const handleVisibilityChange = () => {
         reconcileSharedPolling();
         if (isDocumentVisible()) {
           const store = useMeetingSessionStore.getState();
-          if (isNativeDesktopAvailable() || store.status?.current) {
+          if (isNativeDesktopAvailable() || pendingRecoveryRefresh || store.status?.current) {
             void store.refresh();
           }
         }
@@ -462,7 +486,10 @@ export function retainMeetingSync(): () => void {
       }
     });
 
-    if ((isNativeDesktopAvailable() || isRemountAfterTeardown) && isDocumentVisible()) {
+    if (isRemountAfterTeardown) {
+      pendingRecoveryRefresh = true;
+    }
+    if ((isNativeDesktopAvailable() || pendingRecoveryRefresh) && isDocumentVisible()) {
       void useMeetingSessionStore.getState().refresh();
     }
     reconcileSharedPolling();
@@ -542,8 +569,9 @@ export const useMeetingSessionStore = create<MeetingSessionState>()((set, get) =
     }
 
     // 2. 全部准入校验通过，原子推进水位
-    const wasHydrated = hasHydratedSnapshot;
+    const needPollReconcile = !hasHydratedSnapshot || pendingRecoveryRefresh;
     hasHydratedSnapshot = true;
+    pendingRecoveryRefresh = false;
     if (incomingVersion !== null) {
       versionedProtocolSeen = true;
     }
@@ -642,7 +670,7 @@ export const useMeetingSessionStore = create<MeetingSessionState>()((set, get) =
         ...(dismissedChanged ? { dismissedEndedId: nextDismissedEndedId } : {}),
       };
     });
-    if (!wasHydrated) {
+    if (needPollReconcile) {
       reconcileSharedPolling();
     }
   };
@@ -793,6 +821,7 @@ export const useMeetingSessionStore = create<MeetingSessionState>()((set, get) =
       meetingOwnerById.clear();
       hasHydratedSnapshot = false;
       hasTornDownOnce = false;
+      pendingRecoveryRefresh = false;
       set({
         status: null,
         busy: false,

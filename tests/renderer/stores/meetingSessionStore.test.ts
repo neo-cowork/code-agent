@@ -549,25 +549,34 @@ describe('meetingSessionStore — monotonic sync, error classification, session 
     expect(listener).not.toHaveBeenCalled();
   });
 
-  it('routes nativeDesktop meeting queries and actions to configured API host when page origin differs', async () => {
+  it('keeps nativeDesktop getMeetingStatus and stopMeeting strictly same-origin even when code-agent-api-url is cross-origin', async () => {
     const actualNativeDesktop = await vi.importActual<typeof import('../../../src/renderer/services/nativeDesktop')>(
       '../../../src/renderer/services/nativeDesktop',
     );
-    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async () =>
       new Response(JSON.stringify({
         success: true,
-        data: makeStatus({ epoch: 'host-b', version: 1 }),
+        data: makeStatus({ epoch: 'host-same-origin', version: 1 }),
       }), { status: 200, headers: { 'Content-Type': 'application/json' } }),
     );
+    (window as unknown as Record<string, unknown>).__CODE_AGENT_TOKEN__ = 'page-host-secret';
     localStorage.setItem('code-agent-api-url', 'http://127.0.0.1:19190/');
     try {
       const status = await actualNativeDesktop.getMeetingStatus();
-      expect(status?.epoch).toBe('host-b');
-      expect(fetchSpy).toHaveBeenCalledWith(
-        'http://127.0.0.1:19190/api/domain/desktop/getMeetingStatus',
+      expect(status?.epoch).toBe('host-same-origin');
+      await actualNativeDesktop.stopMeeting();
+      expect(fetchSpy).toHaveBeenNthCalledWith(
+        1,
+        '/api/domain/desktop/getMeetingStatus',
+        expect.objectContaining({ method: 'POST' }),
+      );
+      expect(fetchSpy).toHaveBeenNthCalledWith(
+        2,
+        '/api/domain/desktop/stopMeeting',
         expect.objectContaining({ method: 'POST' }),
       );
     } finally {
+      delete (window as unknown as Record<string, unknown>).__CODE_AGENT_TOKEN__;
       localStorage.removeItem('code-agent-api-url');
       fetchSpy.mockRestore();
     }

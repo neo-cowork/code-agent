@@ -381,16 +381,50 @@ describe('MeetingBar — Host push subscription, session isolation, and polling 
     });
     expect(mocks.getMeetingStatus).toHaveBeenCalledTimes(4);
 
-    // 4. Full unmount + remount on pure Web refreshes once after teardown
+    // 4. Pure Web hidden-tab SSE reconnect records pendingRecoveryRefresh and recovers on visibility return (retrying if first attempt fails)
     mocks.nativeDesktopAvailable = false;
+    mocks.getMeetingStatus.mockClear();
+    act(() => {
+      setDocumentVisibility('hidden');
+      useServerConnectionStore.getState().markEventStreamConnected(); // 2 -> 3 while hidden
+    });
+    expect(mocks.getMeetingStatus).not.toHaveBeenCalled();
+
+    mocks.getMeetingStatus
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce(makeStatus({ ...activeStatus, version: 4 }));
+    await act(async () => {
+      setDocumentVisibility('visible');
+      await Promise.resolve();
+    });
+    expect(mocks.getMeetingStatus).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(RENDERER_POLLING.MEETING_STATUS);
+    });
+    expect(mocks.getMeetingStatus).toHaveBeenCalledTimes(2);
+    expect(screen.getByTestId('meeting-bar').textContent).toContain('Recovered Recording');
+
+    // 5. Full unmount + remount on pure Web refreshes with newer version (5) and restores recording bar
     mounted.unmount();
     mocks.getMeetingStatus.mockClear();
-    mocks.getMeetingStatus.mockResolvedValueOnce(activeStatus);
+    mocks.getMeetingStatus.mockResolvedValueOnce(makeStatus({ ...activeStatus, version: 5, current: { ...activeStatus.current!, title: 'Remounted Recording' } }));
     const remounted = render(<MeetingBar sessionId="sess-rec" />);
     await act(async () => {
       await Promise.resolve();
     });
     expect(mocks.getMeetingStatus).toHaveBeenCalledTimes(1);
+    expect(screen.getByTestId('meeting-bar').textContent).toContain('Remounted Recording');
     remounted.unmount();
+  });
+
+  it('ignores cross-origin configured API SSE pushes so foreign host epochs cannot pollute same-origin MeetingBar', () => {
+    localStorage.setItem('code-agent-api-url', 'http://127.0.0.1:19190/');
+    try {
+      const mounted = render(<MeetingBar sessionId="sess-same-origin" />);
+      expect(mocks.listeners.get(IPC_CHANNELS.MEETING_STATUS_CHANGED)?.size ?? 0).toBe(0);
+      mounted.unmount();
+    } finally {
+      localStorage.removeItem('code-agent-api-url');
+    }
   });
 });

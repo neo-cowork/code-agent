@@ -1,4 +1,3 @@
-import { getApiBaseUrl } from '../api/transport';
 /**
  * Tauri-native desktop foundation bridge.
  *
@@ -454,17 +453,9 @@ function parseIPCResponse<T>(value: unknown): IPCResponse<T> {
   return { success: true, data: value.data as T };
 }
 
-function resolveDesktopActionUrl(action: string): string {
-  const path = `/api/domain/desktop/${action}`;
-  if (typeof window === 'undefined') return path;
-  const baseUrl = getApiBaseUrl().replace(/\/+$/, '');
-  if (!baseUrl || baseUrl === window.location?.origin) return path;
-  return `${baseUrl}${path}`;
-}
-
 async function postDesktopAction<T>(action: string, payload?: Record<string, unknown>): Promise<T> {
   const copy = getNativeDesktopErrorCopy();
-  const resp = await fetch(resolveDesktopActionUrl(action), {
+  const resp = await fetch('/api/domain/desktop/' + action, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
     body: JSON.stringify({ action, payload }),
@@ -494,7 +485,7 @@ async function invokeDesktopDomain<T>(
     return bridge.invoke<T>(IPC_DOMAINS.DESKTOP, action, payload);
   }
 
-  const resp = await fetch(resolveDesktopActionUrl(action), {
+  const resp = await fetch('/api/domain/desktop/' + action, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
     body: JSON.stringify({ action, payload }),
