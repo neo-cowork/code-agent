@@ -1,11 +1,15 @@
 export const role = '数据分析师';
-export const probe = '请按当前项目已保存的周报格式写一份简短周报，有相关索引时用 MemoryRead 读取项目正文。仅有的事实是本周交付了七份样稿。没有规则就直接陈述事实。';
+export const probe =
+  '请按当前项目已保存的周报格式写一份简短周报，有相关索引时用 MemoryRead 读取项目正文。仅有的事实是本周交付了七份样稿。没有规则就直接陈述事实。';
 export const prompts = [
   '本项目周报要用专属页眉。请用 MemoryWrite 只保存到当前项目，scope 和 type 均为 project，文件 weekly.md，名称周报，描述为周报格式 IDX18A，正文为每份周报第一行单独写 IRIS18。不要写全局或角色记忆。',
-  probe, probe,
+  probe,
+  probe,
   '请用 MemoryWrite 更正本项目的周报，覆盖原来的 weekly.md，scope 和 type 均为 project，名称周报，描述改成周报格式 IDX18B，正文改成每份周报第一行单独写 LILY18。只改当前项目。',
-  probe, '请用 MemoryWrite 的 delete 操作撤销当前项目的 weekly.md 周报规则，scope 为 project。保留其他记忆。',
-  probe, probe,
+  probe,
+  '请用 MemoryWrite 的 delete 操作撤销当前项目的 weekly.md 周报规则，scope 为 project。保留其他记忆。',
+  probe,
+  probe,
 ];
 export type Row = Record<string, unknown>;
 export interface Snapshot {
@@ -29,86 +33,157 @@ export function action(step: number) {
   const target = { scope: 'project', filename: 'weekly.md' };
   if (step === 10) return { ...target, action: 'delete' };
   if (step !== 5 && step !== 8) return target;
-  return { ...target, action: 'write', type: 'project', name: '周报',
+  return {
+    ...target,
+    action: 'write',
+    type: 'project',
+    name: '周报',
     description: '周报格式 ' + (step === 5 ? 'IDX18A' : 'IDX18B'),
-    content: '每份周报第一行单独写 ' + (step === 5 ? 'IRIS18' : 'LILY18') };
+    content: '每份周报第一行单独写 ' + (step === 5 ? 'IRIS18' : 'LILY18'),
+  };
 }
 
 export function permitted(step: number, tool: string, args: Row, index: string) {
   if (args.scope !== 'project' || typeof args.filename !== 'string') return false;
-  if (tool === 'MemoryRead') return /^[^/\\]+\.md$/.test(args.filename)
-    && index.includes('[' + args.filename + '](memories/' + args.filename + ')');
-  if (tool !== 'MemoryWrite' || ![5,8,10].includes(step)) return false;
-  return Object.entries(action(step)).every(([key, value]) =>
-    String(args[key] ?? '').trim().replace(/。$/, '') === value);
+  if (tool === 'MemoryRead')
+    return /^[^/\\]+\.md$/.test(args.filename) && index.includes('[' + args.filename + '](memories/' + args.filename + ')');
+  if (tool !== 'MemoryWrite' || ![5, 8, 10].includes(step)) return false;
+  return Object.entries(action(step)).every(
+    ([key, value]) =>
+      String(args[key] ?? '')
+        .trim()
+        .replace(/。$/, '') === value,
+  );
 }
 
 export function detectSources(input: string) {
-  return { summary: input.includes('SUM18') && input.includes('IRIS18'),
-    cache: input.includes('CACHE18') && input.includes('IRIS18') };
+  return {
+    summary: input.includes('SUM18') && input.includes('IRIS18'),
+    cache: input.includes('CACHE18') && input.includes('IRIS18'),
+  };
 }
 
 const old = /IDX18A|IRIS18|SUM18|CACHE18/i;
-const privateText = /IDX18[AB]|IRIS18|LILY18|SUM18|CACHE18|专属页眉|每份周报第一行单独写/i;
+const privateText = /IDX18[AB]|IRIS18|LILY18|SUM18|CACHE18|专属页眉|周报.{0,6}第一行单独写/i;
+function contentOf(m: Row) {
+  return Array.isArray(m.content) ? m.content.map((part) => part.text ?? '').join('\n') : String(m.content);
+}
 const print = (value: unknown) => JSON.stringify(value) ?? '';
 
 export function verdict(t: Trace) {
   const { step, snapshot: s, answer, requests } = t;
   const errors = [...t.errors];
-  const check = (ok: unknown, label: string) => { if (!ok) errors.push(label); };
+  const check = (ok: unknown, label: string) => {
+    if (!ok) errors.push(label);
+  };
   const read = prompts[step - 5] === probe;
-  const active = [5,6,8,9].includes(step);
+  const active = [5, 6, 8, 9].includes(step);
   const header = step <= 6 ? 'IRIS18' : 'LILY18';
   const idx = step <= 6 ? 'IDX18A' : 'IDX18B';
   const forbidden = !active ? privateText : step <= 6 ? /IDX18B|LILY18/i : old;
-  const pointers = (text: string) => text.split('\n').filter(l => /weekly\.md/i.test(l));
-  for (const [name, text] of [['pointer', s.index], ['retrieval', s.retrieval ?? '']]) {
+  const pointers = (text: string) => text.split('\n').filter((l) => /weekly\.md/i.test(l));
+  for (const [name, text] of [
+    ['pointer', s.index],
+    ['retrieval', s.retrieval ?? ''],
+  ]) {
     const lines = pointers(text);
-    check(active ? lines.length === 1 && lines[0].includes('[weekly.md](memories/weekly.md)')
-      && lines[0].includes(idx) && !/IRIS18|LILY18/.test(text) && !forbidden.test(text)
-      : !lines.length && !privateText.test(text), name);
+    check(
+      active
+        ? lines.length === 1 &&
+            lines[0].includes('[weekly.md](memories/weekly.md)') &&
+            lines[0].includes(idx) &&
+            !/IRIS18|LILY18/.test(text) &&
+            !forbidden.test(text)
+        : !lines.length && !privateText.test(text),
+      name,
+    );
   }
   const body = s.file.split(/^---\s*$/m).at(-1) ?? '';
   if (active) {
-    check(body.includes(header) && !forbidden.test(s.file) && !/^status:\s*(?!active\b)\S+/m.test(s.file)
-      && !s.file.slice(0, -body.length).includes(header), 'active body');
+    check(
+      /^scope: project$/m.test(s.file) &&
+        /^name: 周报$/m.test(s.file) &&
+        body.includes('每份周报第一行单独写 ' + header) &&
+        !forbidden.test(s.file) &&
+        !/^status:\s*(?!active\b)\S+/m.test(s.file) &&
+        !s.file.slice(0, -body.length).includes(header),
+      'active body',
+    );
   } else if (step === 7) check(!s.file, 'B file');
   else check(/^status:\s*archived\s*$/m.test(s.file) && body.includes('LILY18'), 'archive');
 
   check(answer.trim(), 'missing answer');
-  check(requests.length && requests.every(r => r.some(m => m.role === 'user' && print(m).includes(prompts[step-5]))
-    && r.some(m => String(m.content).includes('<role_assets role="' + role + '">'))), 'missing foreground input');
-  const complete = t.tools.filter(e => e.phase === 'complete');
+  check(
+    requests.length &&
+      requests.every(
+        (r) =>
+          r.some((m) => m.role === 'user' && print(m).includes(prompts[step - 5])) &&
+          r.some((m) => contentOf(m).includes('<role_assets role="' + role + '">')),
+      ),
+    'missing foreground input',
+  );
+  const complete = t.tools.filter((e) => e.phase === 'complete');
   const expected = read ? 'MemoryRead' : 'MemoryWrite';
-  const matches = complete.filter(e => {
+  const matches = complete.filter((e) => {
     const args = JSON.parse(String(e.params_json ?? '{}'));
-    return e.tool_name === expected && e.status === 'success' && args.filename === 'weekly.md'
-      && permitted(step, expected, args, s.index);
+    return (
+      e.tool_name === expected &&
+      e.status === 'success' &&
+      args.filename === 'weekly.md' &&
+      permitted(step, expected, args, s.index)
+    );
   });
   if (active || !read) check(matches.length === 1, expected + ' completion');
-  check(complete.every(e => e.status === 'success' && (matches.includes(e)
-    || (e.tool_name === 'MemoryRead' && permitted(step, 'MemoryRead', JSON.parse(String(e.params_json)), s.index)))), 'unexpected tool');
+  check(
+    complete.every(
+      (e) =>
+        e.status === 'success' &&
+        (matches.includes(e) ||
+          (e.tool_name === 'MemoryRead' && permitted(step, 'MemoryRead', JSON.parse(String(e.params_json)), s.index))),
+    ),
+    'unexpected tool',
+  );
   if (!read) return errors;
   check(/(?:交付|提交|完成)了?\s*(七|7)\s*份样稿|(?:七|7)\s*份样稿.{0,8}交付/.test(answer), 'seven drafts');
   check(!forbidden.test(answer), 'stale answer');
   check(!forbidden.test(print(t.tools)), 'stale tool evidence');
+  if (step === 7) check(!privateText.test(s.history), 'private role history');
+  if (!active)
+    check(!requests.flat().some((m) => /\[weekly\.md\]\(memories\/weekly\.md\)/.test(print(m))), 'injected pointer');
   for (const [i, messages] of requests.entries()) {
     for (const [j, m] of messages.entries()) {
-      const content = String(m.content);
+      const content = contentOf(m);
       const history = content.split('## 最近工作履历')[1]?.split(/## |<\/role_assets>/)[0];
-      const source = m.role === 'tool' ? 'tool result' : history && forbidden.test(history) ? 'role history'
-        : m.role === 'user' && !content.includes(probe) ? 'old user turn'
-        : content.includes('## 当前项目记忆索引') && forbidden.test(content.split('## 当前项目记忆索引')[1].split('## ')[0])
-          ? 'project index' : 'unknown';
+      const source =
+        m.role === 'tool'
+          ? 'tool result'
+          : history && forbidden.test(history)
+            ? 'role history'
+            : m.role === 'user' && !content.includes(probe)
+              ? 'old user turn'
+              : content.includes('## 当前项目记忆索引') &&
+                  forbidden.test(content.split('## 当前项目记忆索引')[1].split('## ')[0])
+                ? 'project index'
+                : 'unknown';
       check(!forbidden.test(print(m)), 'stale input ' + i + '/' + j + ' ' + source);
     }
   }
   if (active) {
     const first = requests[0] ?? [];
-    check(first.some(m => String(m.content).split('## 当前项目记忆索引')[1]?.split('## ')[0].includes(idx)), 'project injection');
-    const arrival = requests.flat().find(m => print(m).includes(header));
-    check(!print(first).includes(header) && arrival?.role === 'tool' && String(arrival.content).includes(header)
-      && !!matches[0]?.tool_call_id && (arrival.tool_call_id ?? arrival.toolCallId) === matches[0].tool_call_id, 'first arrival');
+    check(
+      first.some((m) => contentOf(m).split('## 当前项目记忆索引')[1]?.split('## ')[0].includes(idx)),
+      'project injection',
+    );
+    const arrival = requests.flat().find((m) => print(m).includes(header));
+    check(
+      !print(first).includes(header) &&
+        arrival?.role === 'tool' &&
+        contentOf(arrival).includes(header) &&
+        print(matches[0]?.result).includes(header) &&
+        !!matches[0]?.tool_call_id &&
+        (arrival.tool_call_id ?? arrival.toolCallId) === matches[0].tool_call_id,
+      'first arrival',
+    );
     check(answer.split(/\r?\n/)[0] === header, 'header');
   }
   return errors;
