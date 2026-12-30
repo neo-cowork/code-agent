@@ -19,6 +19,11 @@ import { registerEnvAssistHandlers } from '../../../../src/host/ipc/envAssist.ip
 import { handlers } from '../../../../src/host/platform/ipcRegistry';
 import { ipcHost } from '../../../../src/host/platform';
 import { IPC_DOMAINS } from '../../../../src/shared/ipc';
+import { calendarConnector, isCalendarFailure, resetCalendarConnectorReadiness } from '../../../../src/host/connectors/native/calendar';
+import { createShellPromptingBridge } from '../../../../src/host/permissions/envAssist/grants/shellPromptingBridge';
+import { createShellPassiveBridge } from '../../../../src/host/permissions/envAssist/probes/shellPassiveBridge';
+import { getSessionCommandCenterBrainContextForPrompt, getTextForegroundToolNamesForPrompt } from '../../../../src/host/app/sessionCommandCenterBrain';
+import { createFakeCalendarBridge } from '../../connectors/fakeCalendarBridge';
 import type { Message } from '../../../../src/shared/contract';
 import type { EnvAssistNotice } from '../../../../src/shared/contract/envAssist';
 import {
@@ -192,6 +197,75 @@ const events = (ctx: RuntimeContext) => (ctx.onEvent as ReturnType<typeof vi.fn>
 beforeEach(() => { serviceMocks.messages.length = 0; vi.clearAllMocks(); vi.stubEnv('SSH_CONNECTION', ''); vi.stubEnv('SSH_CLIENT', ''); vi.stubEnv('SSH_TTY', ''); });
 
 describe('environment notices through the production tool_call_end path', () => {
+  it('re-reads the same chat after Calendar access is revoked and after the grant', async () => {
+    const firstPrompt = '看一下我日历里大后天的安排';
+    const agendaPrompt = '大后天我有什么安排？';
+    const startMs = Date.UTC(2026, 11, 28, 10);
+    const range = { from_ms: startMs - 3_600_000, to_ms: startMs + 3_600_000 };
+    const fake = createFakeCalendarBridge();
+    fake.state.items.push({ id: 'event', calendarId: 'c-work', calendar: 'Work', title: 'Old event', startMs, endMs: startMs + 1_800_000 });
+    const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
+    Object.defineProperty(process, 'platform', { value: 'darwin' });
+    const bridge = vi.spyOn(shellBridge, 'resolveShellBridgeClientFromEnv').mockReturnValue(fake.client);
+    const grantAvailable = vi.spyOn(shellBridge, 'canRequestEnvGrant').mockResolvedValue(true);
+    const handle = vi.spyOn(ipcHost, 'handle').mockImplementation((channel, handler) => { handlers.set(channel, handler); });
+    resetCalendarConnectorReadiness();
+    try {
+      const { ctx, engine } = makeEngine(async () => {
+        try {
+          const events = await calendarConnector.execute('list_events', range);
+          return { toolCallId: '', success: true, output: JSON.stringify(events.data) };
+        } catch (error) {
+          if (!isCalendarFailure(error)) throw error;
+          return { toolCallId: '', success: false, error: error.message, metadata: { code: error.code } };
+        }
+      });
+      const firstCall = { id: 'original-read', name: 'calendar', arguments: { action: 'list_events', ...range } };
+      const [first] = await engine.executeToolsWithHooks([firstCall]);
+      expect(first.output).toContain('Old event');
+      const history = [
+        { role: 'user' as const, content: firstPrompt },
+        { role: 'assistant' as const, content: 'Old event', toolCalls: [firstCall] },
+      ];
+
+      fake.state.status = 0;
+      expect(getTextForegroundToolNamesForPrompt(agendaPrompt, undefined, undefined, history)).toContain('calendar');
+      const rules = getSessionCommandCenterBrainContextForPrompt(agendaPrompt, history).join('\n');
+      expect(rules).toContain('<calendar_fresh_read>');
+      expect(rules).toContain('do not repeat earlier events');
+      const [revoked] = await engine.executeToolsWithHooks([{ ...firstCall, id: 'revoked-read' }]);
+      expect(revoked.success).toBe(false);
+      expect(JSON.stringify(revoked)).not.toMatch(/Old event|no events/i);
+      const notice = serviceMocks.messages.find((m) => m.id.startsWith('env-assist:'))?.metadata?.envAssist;
+      expect(notice).toMatchObject({ class: 'perm_calendars', action: { kind: 'request_grant' } });
+      expect(events(ctx)).toContainEqual(expect.objectContaining({ type: 'env_assist_notice', data: notice }));
+      expect(fake.state.grants).toBe(0);
+
+      fake.state.answer = 3;
+      registerEnvAssistHandlers({
+        available: () => true, open: vi.fn(async () => true), passiveBridge: createShellPassiveBridge(fake.client),
+        grantBridge: createShellPromptingBridge(fake.client),
+        calendarGranted: async () => undefined, sleep: async () => undefined, findNotice: async () => notice,
+      });
+      const invoke = handlers.get(IPC_DOMAINS.ENV_ASSIST)!;
+      expect(await invoke({} as never, { action: 'act', payload: { noticeId: notice!.id, actionKind: 'request_grant', payload: { pane: 'calendars' } } }))
+        .toMatchObject({ data: { outcome: { status: 'granted' } } });
+      expect(fake.state.grants).toBe(1);
+      fake.state.items[0].title = 'Current event';
+      const [fresh] = await engine.executeToolsWithHooks([{ ...firstCall, id: 'fresh-read' }]);
+      expect(fresh.success).toBe(true);
+      expect(fresh.output).toContain('Current event');
+      expect(fresh.output).not.toContain('Old event');
+      expect(fake.paths().filter((path) => path === '/v1/read/calendar-items')).toHaveLength(3);
+    } finally {
+      bridge.mockRestore();
+      grantAvailable.mockRestore();
+      handle.mockRestore();
+      Object.defineProperty(process, 'platform', platform);
+      resetCalendarConnectorReadiness();
+    }
+  });
+
   it('tells the main model that the permission card was shown without quotable error copy', async () => {
     const { ctx, engine } = makeEngine(vi.fn(async () => ({ ...failure(), output: 'osascript -1743 Apple events TCC' })));
     const results = await engine.executeToolsWithHooks([{ id: 'guidance', name: 'calendar', arguments: { action: 'list_events' } }]);

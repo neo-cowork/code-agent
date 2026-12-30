@@ -20,6 +20,7 @@ const USER_REQUEST_CLOSE = '</user_request>';
 export const TURN_SCAFFOLD_BLOCK_TAGS = [
   '<background_capability_stats>',
   '<background_task_hidden_wake>',
+  '<calendar_fresh_read>',
   '<design_acceptance_contract_json>',
   '<design_brief_json>',
   '<design_canvas>',
