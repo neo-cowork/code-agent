@@ -419,6 +419,7 @@ function resolveStopReasonCopy(reason: string | null | undefined, locale: 'zh' |
     case 'interrupted_by_restart': return copy.stopReasonInterrupted;
     case 'send_failed': return copy.stopReasonSendFailed;
     case 'step_unavailable': return copy.stopReasonUnavailable;
+    case 'stopped_midway': return copy.stopReasonStopped;
     default: return copy.stopReasonFailed;
   }
 }

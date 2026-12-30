@@ -22,6 +22,7 @@ interface CronDeniedReplayCopy {
   stateDeclined: string;
   unavailable: string;
   replaySectionTitle: string;
+  earlierReport: string;
   replayEmptyOutput: string;
   replayFailedGeneric: string;
   stepDoneRestUnfinished: string;
@@ -53,6 +54,7 @@ export const cronDeniedReplayZh: { cronDeniedReplay: CronDeniedReplayCopy } = {
     stateDeclined: '已放弃接着做',
     unavailable: '这一步已无法继续执行，你可以重新运行整个任务',
     replaySectionTitle: '继续执行结果',
+    earlierReport: '批准前的报告',
     replayEmptyOutput: '已完成，没有返回文字内容',
     replayFailedGeneric: '这一步没有成功，你可以重新运行整个任务',
     stepDoneRestUnfinished: '这一步已经执行，剩下的步骤没有做完',
@@ -85,6 +87,7 @@ export const cronDeniedReplayEn: { cronDeniedReplay: CronDeniedReplayCopy } = {
     stateDeclined: 'Declined',
     unavailable: 'This step can no longer be continued; you can run the whole task again',
     replaySectionTitle: 'Continuation results',
+    earlierReport: 'Report before approval',
     replayEmptyOutput: 'Completed with no text output',
     replayFailedGeneric: 'The step did not succeed; you can run the whole task again',
     stepDoneRestUnfinished: 'This step was done, but the remaining steps were not finished',

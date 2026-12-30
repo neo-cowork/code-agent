@@ -15,6 +15,7 @@ import {
   isReplayableUnattendedDenial,
   readDeniedApprovalReplays,
   readUnattendedApprovalDenials,
+  splitCronRunReports,
 } from '@shared/cronDeniedApprovalReplay';
 import { CRON_CLOUD_UNAVAILABLE_MESSAGE_EN, CRON_CLOUD_UNAVAILABLE_MESSAGE_ZH } from '@shared/utils/cronCloudUnavailable';
 import { classifyCronFailure, cronTimeLimitSeconds, type CronFailurePresentationKind } from '@shared/utils/cronFailureClassification';
@@ -48,6 +49,7 @@ import { awaitingApprovalLabel } from './awaitingApprovalLabel';
 import { CronRecordedActions } from './CronRecordedActions';
 import { useCronRecordedActions } from './useCronRecordedActions';
 import { cronRunResultView } from './cronRunResultView';
+import { CronRunText } from './CronRunText';
 import { DeniedApprovalReplaySection } from './DeniedApprovalReplaySection';
 import { localizeParkedApprovalClosureText } from '../../../utils/toolExecutionPresentation';
 import { getHumanToolLabel } from '../../../utils/toolHumanLabel';
@@ -163,6 +165,15 @@ export const CronExecutionDetail: React.FC<CronExecutionDetailProps> = ({
   const fallbackResultText = resultView.isAgentResult
     ? execution.sessionId ? cc.resultNoSummary : cc.resultNoSummaryNoSession
     : cc.resultNoText;
+  // Once an approved step has run, the report from before it is history: it must not read as the outcome.
+  const replays = readDeniedApprovalReplays(execution.result);
+  const reports = splitCronRunReports(execution.result);
+  const unreported = reports.current ? undefined
+    : replays.find((replay) => replay.output && !replay.error && (replay.continuationState === 'running' || replay.continuationState === 'stopped'));
+  const earlierReports = (reports.earlier.length > 0 ? reports.earlier.map((report) => displayCronResultText(report.text))
+    : unreported ? [resultView.summaryText ?? ''] : []).filter(Boolean);
+  const unreportedText = unreported
+    && (unreported.continuationState === 'running' ? t.cronDeniedReplay.stateRunning : t.cronDeniedReplay.stepDoneRestUnfinished);
   const urgencyLabel = resultView.urgency && {
     must_today: cc.inboxUrgencySectionMustToday,
     can_wait: cc.inboxUrgencySectionCanWait,
@@ -535,7 +546,7 @@ export const CronExecutionDetail: React.FC<CronExecutionDetailProps> = ({
         <div className="whitespace-pre-wrap break-words text-sm text-zinc-100" data-testid="cron-result-summary">
           {disposition ? <CronRecordedActions rows={recorded.rows} disposition={disposition} />
             : !recorded.loading && (memoryOutcome === 'saved' ? CRON_MEMORY_SAVED[language]
-              : resultView.summaryText ?? cloudSummaryText ?? fallbackResultText)}
+              : <CronRunText text={unreportedText ?? resultView.summaryText ?? cloudSummaryText ?? fallbackResultText} />)}
         </div>
         <CronMailboxDigestResultSection result={execution.result} />
         {memoryOutcome !== 'saved' && resultView.artifacts.length > 0 && (
@@ -556,13 +567,21 @@ export const CronExecutionDetail: React.FC<CronExecutionDetailProps> = ({
         <DeniedApprovalReplaySection
           executionId={execution.id}
           denials={unattendedDenials}
-          replays={readDeniedApprovalReplays(execution.result)}
+          replays={replays}
           onReplayed={() => {
             void useCronStore.getState().loadRecentExecutions();
             void useCronStore.getState().loadExecutions(execution.jobId);
             onDeniedReplayed?.();
           }}
         />
+        {!disposition && !recorded.loading && earlierReports.length > 0 && (
+          <details className="mt-3" data-testid="cron-result-earlier">
+            <summary className="cursor-pointer text-xs text-zinc-400">{t.cronDeniedReplay.earlierReport}</summary>
+            {earlierReports.map((report, index) => (
+              <div key={index} className="mt-2 whitespace-pre-wrap break-words text-xs text-zinc-300"><CronRunText text={report} /></div>
+            ))}
+          </details>
+        )}
         {!disposition && !recorded.loading && (
           <ResultDetails label={cc.failureTechnical} result={execution.result} />
         )}

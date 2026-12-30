@@ -30,6 +30,7 @@ import { canHydrateSessionContext } from '../../../src/host/task/sessionContextR
 import { mailSendSchema } from '../../../src/host/tools/modules/connectors/mailSend.schema';
 import { buildPermissionRequest } from '../../../src/host/tools/permissionRequestBuilder';
 import {
+  readCronRunReports,
   readDeniedApprovalReplays,
   readUnattendedApprovalDenials,
   UNATTENDED_APPROVAL_TIMEOUT_CODE,
@@ -93,7 +94,7 @@ const harness = vi.hoisted(() => ({
   tmListeners: new Map<string, Set<(ev: { sessionId?: string }) => void>>(),
   runIdleListeners: new Set<() => void>(),
   turnHandler: null as TurnHandler | null,
-  onEventsSettled: null as ((sessionId: string) => void) | null,
+  onEventsSettled: null as ((sessionId: string) => void | Promise<void>) | null,
   capturedTurns: [] as CapturedModelTurn[],
   orderLog: [] as string[],
   toolExecutions: [] as Array<{ name: string; args: Record<string, unknown> }>,
@@ -198,9 +199,7 @@ vi.mock('../../../src/host/services/core/databaseService', () => ({
     getSession: (sessionId: string) => {
       const dir = harness.workingDirectoryBySession.get(sessionId);
       const stored = harness.sessionRepo?.getSession(sessionId, { userId: null });
-      return stored
-        ? { ...stored, workingDirectory: dir ?? stored.workingDirectory }
-        : { id: sessionId, workingDirectory: dir ?? undefined };
+      return stored ? { ...stored, workingDirectory: dir ?? stored.workingDirectory } : null;
     },
   }),
 }));
@@ -288,7 +287,7 @@ vi.mock('../../../src/host/task', () => ({
       return true;
     },
     setWorkingDirectory: vi.fn(),
-    whenAgentEventsSettled: async (sessionId: string) => { harness.onEventsSettled?.(sessionId); },
+    whenAgentEventsSettled: async (sessionId: string) => { await harness.onEventsSettled?.(sessionId); },
     releaseSettledSession: (sessionId: string) => {
       harness.releasedSessions.push(sessionId);
       // Mirror TaskManager.cleanupSession: delete the in-memory orchestrator!
@@ -379,6 +378,7 @@ import { getCronService } from '../../../src/host/cron/cronService';
 import { replayDeniedApproval } from '../../../src/host/cron/replayDeniedApproval';
 import { recordScopedCost } from '../../../src/host/services/core/scopedCostLimit';
 import { recordCronNotDone } from '../../../src/host/task/cronTerminalVerdict';
+import { settlePrimaryRunSessionStatus } from '../../../src/host/task/backgroundTaskTerminal';
 import { AgentFailureCode } from '../../../src/shared/contract/agentFailure';
 import { getPermissionModeManager, resetPermissionModeManager } from '../../../src/host/permissions/modes';
 import { withOrchestratorTelemetryTurnSource } from '../../../src/host/agent/runtime/telemetryTurnSource';
@@ -1099,5 +1099,67 @@ describe('N-CRON-APPROVAL-PARK-RESUME-CONTINUE G1 — Persisted history hydratio
     expect(execution.cost).toBe(0.4);
     expect((execution.result as { continuationScope: { remainingBudgetUsd: number } }).continuationScope.remainingBudgetUsd).toBe(0.6);
     expect(readUnattendedApprovalDenials(execution.result).map((d) => d.approvalId)).toContain('perm-later-step');
+  });
+
+  it.each([
+    ['the user pressed Stop', 'agent_cancelled', 'stopped_midway', '剩下的步骤中途停止了，没有做完'],
+    ['the model call ended in an error', 'agent_complete', 'continuation_failed', '先读回摘要文件。'],
+  ] as const)('G2.3 a continuation cut short is never shown as finished: %s', async (_name, ending, reason, cardText) => {
+    // The turn itself returns normally: only its terminal event says it was cut short.
+    harness.onEventsSettled = async (sessionId) => {
+      if (harness.capturedTurns.length > 1) {
+        await settlePrimaryRunSessionStatus(sessionId, ending, new Map(ending === 'agent_complete' ? [[sessionId, { message: 'model error' }]] : []));
+      }
+    };
+    const { execution, claim, approvalId } = await approveAfterTimeout('cut', async ({ sessionId, orchestrator }) => {
+      appendAndPersist(sessionId, orchestrator, { id: 'cut-a-partial', role: 'assistant', content: '先读回摘要文件。', timestamp: 2003 });
+    });
+
+    expect(claim).toMatchObject({ state: 'stopped', reason });
+    expect(execution.status).toBe('incomplete');
+    expect(readDeniedApprovalReplays(execution.result)).toEqual([expect.objectContaining({ approvalId, status: 'failed', continuationState: 'stopped', continuationReason: reason })]);
+    await vi.waitFor(() => {
+      const card = JSON.stringify(harness.patchedCards.at(-1)?.card);
+      expect(card).toContain('未能接着做完');
+      expect(card).toContain(cardText);
+    });
+  });
+
+  it('G2.4 stores what the continuation spends while it runs, so a crash loses neither the cost nor the lower budget', async () => {
+    const stored = (sessionId: string) => {
+      const row = db.prepare('SELECT cost_usd, result FROM cron_executions WHERE session_id = ?').get(sessionId) as { cost_usd: number | null; result: string };
+      const result = JSON.parse(row.result) as { costUsd?: number; continuationScope: { remainingBudgetUsd: number } };
+      return [row.cost_usd, result.costUsd, result.continuationScope.remainingBudgetUsd];
+    };
+    const midway: unknown[] = [];
+    const { execution } = await approveAfterTimeout('live-cost', async ({ sessionId, orchestrator }) => {
+      recordScopedCost(0.4);
+      midway.push(stored(sessionId));
+      recordScopedCost(0.1);
+      midway.push(stored(sessionId));
+      appendAndPersist(sessionId, orchestrator, { id: 'cost-a-final', role: 'assistant', content: '剩下的步骤做完了。', timestamp: 2003 });
+    }, 1);
+
+    // Nothing is counted twice when the finished turn is merged.
+    expect({ midway, final: stored(execution.sessionId!) }).toEqual({
+      midway: [[0.4, 0.4, 0.6], [0.5, 0.5, 0.5]],
+      final: [0.5, 0.5, 0.5],
+    });
+  });
+
+  it('G2.5 the finished run reads as finished: the report from before the approval is kept apart with its own files', async () => {
+    const outcome = '摘要已写好并读回，通过数 18 已写入。';
+    const { execution } = await approveAfterTimeout('report', async ({ sessionId, orchestrator }) => {
+      appendAndPersist(sessionId, orchestrator, { id: 'report-a-final', role: 'assistant', content: outcome, timestamp: 2003 });
+    });
+
+    const result = execution.result as { digest: Record<string, unknown>; originalSummary: string };
+    expect(execution.status).toBe('completed');
+    expect(result.originalSummary).toBeTruthy();
+    expect(result.digest).toMatchObject({ summary: outcome, fullSummary: outcome });
+    expect(readCronRunReports(execution.result)).toEqual([
+      { text: result.originalSummary, artifacts: [] },
+      { text: outcome, artifacts: result.digest.artifacts },
+    ]);
   });
 });

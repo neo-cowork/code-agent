@@ -14,11 +14,10 @@ import type {
   UnattendedApprovalDenial,
 } from '../../shared/contract/cron';
 import type { Message } from '../../shared/contract/message';
-import type { CronPermissionDeniedMarker, CronUrgency } from '../../shared/contract/sessionAutomation';
+import type { CronUrgency } from '../../shared/contract/sessionAutomation';
 import { readDeniedApprovalReplays, readUnattendedApprovalDenials } from '../../shared/cronDeniedApprovalReplay';
-import { isIncompleteCronResult, parseCronRunDigest, readCronDigestReason } from '../../shared/cronRunDigest';
+import { parseCronRunDigest } from '../../shared/cronRunDigest';
 import { addCronRunCostUsd } from '../../shared/cronRunLedger';
-import { declaresCronUrgencyQuiet, isCronUrgency, parseUrgencyHeader } from '../../shared/cronUrgency';
 import { truncateSummaryAtBoundary } from '../../shared/truncateSummary';
 import { toolUserLabel } from '../../shared/utils/toolUserLabel';
 import { resolveAgent } from '../agent/agentRegistry';
@@ -44,12 +43,19 @@ import {
   resolveCronReplyLanguage,
 } from './cronAgentPrompt';
 import { runWithCronJobBudget } from './cronExecutionPolicy';
-import { readCronPermissionDenied } from './cronNormalizers';
+import {
+  bookContinuationCost,
+  mergeContinuationIntoExecutionResult,
+  mergeDenialList,
+  mergeReplayList,
+  readContinuationScope,
+  type CronApprovalContinuationScope,
+} from './cronApprovalContinuationResult';
 import { enterObserveModeForCronRun } from './cronObserveMode';
 import { deriveCronPermissionDenied } from './cronPermissionDenied';
-import { loadCronExecutionById, updateCronExecutionContinuation } from './cronPersistence';
+import { loadCronExecutionById, updateCronExecutionContinuation, updateCronExecutionResult } from './cronPersistence';
 import { filterReadOnlyCronArtifacts, type CronRunArtifactContext } from './cronRunArtifacts';
-import { createCronRunCostMeterForExecution } from './cronRunCostMeter';
+import { createCronRunCostMeter } from './cronRunCostMeter';
 
 function syncCronServiceCache(
   execution: CronJobExecution,
@@ -59,10 +65,13 @@ function syncCronServiceCache(
 ): void {
   void import('./cronService')
     .then(({ getCronService }) => getCronService().syncCachedExecutionResult(execution, nextResult, status, cost))
-    .catch(() => undefined);
+    .catch((error) => warnFailure('Failed to refresh the cached run after a continuation', { executionId: execution.id }, error));
 }
 
 const logger = createLogger('CronApprovalContinuation');
+function warnFailure(message: string, ids: Record<string, string>, error: unknown): void {
+  logger.warn(message, { ...ids, error: error instanceof Error ? error.message : String(error) });
+}
 const CONTINUATION_SUMMARY_MAX_CHARS = 300;
 const CONTINUATION_OUTPUT_MAX_CHARS = 4000;
 
@@ -73,17 +82,6 @@ export interface CronApprovalContinuationRow {
   approvalId: string; executionId: string | null; sessionId: string;
   answer: CronApprovalContinuationAnswer; state: CronApprovalContinuationState; source: CronApprovalContinuationSource;
   reason: string | null; summary: string | null; createdAt: number; updatedAt: number;
-}
-
-export interface CronApprovalContinuationScope {
-  jobId: string; jobName: string; prompt: string; roleId?: string;
-  workingDirectory?: string; taskFolder?: string;
-  optInPersonalSkillIds?: string[]; allowedConnectorIds?: string[];
-  allowedToolNames?: string[]; deniedToolNames?: string[];
-  observeMode?: { enabled: boolean; chatName?: string; accountName?: string };
-  eventReply?: { accountId: string; targets: Parameters<typeof bindEventReplySession>[2] };
-  timeZone?: string; timeoutMs?: number; maxRunBudget?: number; remainingBudgetUsd?: number;
-  sourceChatContextReadOnly?: boolean; isHeartbeat?: boolean; isMailForward?: boolean;
 }
 
 interface RawContinuationRow {
@@ -120,7 +118,12 @@ function ensureTable(db: Database.Database): void {
 }
 
 function tryGetDb(): Database.Database | null {
-  try { return getDatabase().getDb() ?? null; } catch { return null; }
+  try {
+    return getDatabase().getDb() ?? null;
+  } catch (error) {
+    warnFailure('Database unavailable for approval continuations', {}, error);
+    return null;
+  }
 }
 
 export function getApprovalContinuation(db: Database.Database, approvalId: string): CronApprovalContinuationRow | null {
@@ -246,7 +249,7 @@ function closeCutOffReplay(executionId: string, row: CronApprovalContinuationRow
 
 export function enqueueCronApprovalContinuation(sessionId: string, task: () => Promise<void>): Promise<void> {
   const prev = sessionQueues.get(sessionId) ?? Promise.resolve();
-  const next = prev.catch(() => undefined).then(task).finally(() => {
+  const next = prev.catch((error) => warnFailure('Earlier continuation in this session failed', { sessionId }, error)).then(task).finally(() => {
     if (sessionQueues.get(sessionId) === next) sessionQueues.delete(sessionId);
   });
   sessionQueues.set(sessionId, next);
@@ -326,31 +329,6 @@ export async function buildCronAgentTurnOptions(input: {
       ...(workingFolderNotice ? [workingFolderNotice] : []),
     ],
   };
-}
-
-export function readContinuationScope(result: unknown): CronApprovalContinuationScope | null {
-  if (!isRecord(result) || !isRecord(result.continuationScope)) return null;
-  const raw = result.continuationScope;
-  return typeof raw.jobId === 'string' && typeof raw.prompt === 'string'
-    ? (raw as unknown as CronApprovalContinuationScope)
-    : null;
-}
-
-const mergeReplayList = (existing: readonly DeniedApprovalReplayResult[], replay: DeniedApprovalReplayResult) => [
-  ...existing.filter((item) => item.approvalId !== replay.approvalId),
-  replay,
-];
-
-function mergeDenialList(existing: readonly UnattendedApprovalDenial[], added: readonly UnattendedApprovalDenial[]) {
-  if (added.length === 0) return [...existing];
-  const seen = new Set(existing.map((d) => d.approvalId).filter(Boolean));
-  const merged = [...existing];
-  for (const item of added) {
-    if (item.approvalId && seen.has(item.approvalId)) continue;
-    if (item.approvalId) seen.add(item.approvalId);
-    merged.push(item);
-  }
-  return merged;
 }
 
 function syncPendingReviewForExecution(
@@ -474,98 +452,6 @@ function buildObserveDefinitionStub(scope: CronApprovalContinuationScope): CronJ
   };
 }
 
-/** What the continuation spent counts for the run and against its budget, however the turn ended. */
-function bookContinuationCost(base: Record<string, unknown>, spentUsd: number): Record<string, unknown> {
-  const costUsd = addCronRunCostUsd(typeof base.costUsd === 'number' ? base.costUsd : undefined, spentUsd);
-  const scope = readContinuationScope(base);
-  const budgetUsd = scope?.maxRunBudget !== undefined && scope.maxRunBudget > 0
-    ? scope.remainingBudgetUsd ?? scope.maxRunBudget
-    : undefined;
-  return {
-    ...(costUsd !== undefined && costUsd > 0 ? { costUsd } : {}),
-    ...(scope && budgetUsd !== undefined
-      ? { continuationScope: { ...scope, remainingBudgetUsd: Math.max(0, Math.round((budgetUsd - spentUsd) * 1e6) / 1e6) } }
-      : {}),
-  };
-}
-
-function mergeContinuationIntoExecutionResult(input: {
-  existingResult: unknown;
-  replay: DeniedApprovalReplayResult;
-  finalAssistantText: string;
-  digest: ReturnType<typeof parseCronRunDigest>;
-  messages: Message[];
-  refusedSteps?: CronPermissionDeniedMarker;
-  newDenials: UnattendedApprovalDenial[];
-  addedCostUsd: number;
-  continuationFinished: boolean;
-}) {
-  const base: Record<string, unknown> = isRecord(input.existingResult)
-    ? { ...input.existingResult }
-    : { result: input.existingResult };
-  const existingDigest = isRecord(base.digest) ? base.digest : undefined;
-  const originalSummary = typeof base.originalSummary === 'string'
-    ? base.originalSummary
-    : (typeof existingDigest?.fullSummary === 'string' ? existingDigest.fullSummary
-      : typeof existingDigest?.summary === 'string' ? existingDigest.summary : undefined);
-
-  const contSummary = (input.digest.fullSummary ?? input.digest.summary ?? input.finalAssistantText).trim();
-  const existingArtifacts = Array.isArray(existingDigest?.artifacts)
-    ? existingDigest.artifacts.filter((a): a is string => typeof a === 'string')
-    : [];
-  const mergedArtifacts = [...new Set([...existingArtifacts, ...input.digest.artifacts])];
-  // Outcome first: the original report was written before the approval and still says the step was not done.
-  const combinedSummary = originalSummary && contSummary ? `${contSummary}\n\n---\n${originalSummary}` : (contSummary || originalSummary || '');
-  const continuationNotDone = !input.continuationFinished;
-  const stated = parseUrgencyHeader(contSummary).urgency;
-  const urgency: CronUrgency | undefined = stated !== 'fyi' || declaresCronUrgencyQuiet(contSummary) || !continuationNotDone
-    ? stated
-    : (isCronUrgency(base.urgency) ? base.urgency : undefined);
-
-  const nextDigest: Record<string, unknown> = {
-    ...(existingDigest ?? {}),
-    summary: contSummary || originalSummary || '',
-    fullSummary: combinedSummary,
-    artifacts: mergedArtifacts,
-    ...(continuationNotDone ? { notDone: true as const } : {}),
-  };
-  if (!continuationNotDone) delete nextDigest.notDone;
-
-  const nextReplays = mergeReplayList(readDeniedApprovalReplays(base), input.replay);
-  const nextDenials = mergeDenialList(readUnattendedApprovalDenials(base), input.newDenials);
-  const permissionDenied = input.newDenials.length > 0
-    ? (deriveCronPermissionDenied(input.messages, mergedArtifacts.length > 0) ?? readCronPermissionDenied(base))
-    : input.refusedSteps ?? (continuationNotDone ? readCronPermissionDenied(base) : undefined);
-
-  const nextResult: Record<string, unknown> = {
-    ...base,
-    ...(originalSummary ? { originalSummary } : {}),
-    ...(urgency ? { urgency } : {}),
-    digest: nextDigest,
-    deniedApprovalReplays: nextReplays,
-    ...(nextDenials.length > 0 ? { unattendedApprovalDenials: nextDenials } : {}),
-    ...bookContinuationCost(base, input.addedCostUsd),
-  };
-  if (permissionDenied) nextResult.permissionDenied = permissionDenied;
-  else delete nextResult.permissionDenied;
-
-  const nextStatus: 'completed' | 'incomplete' = !continuationNotDone && !isIncompleteCronResult(nextResult) ? 'completed' : 'incomplete';
-  const summaryText = readCronDigestReason(nextDigest);
-  const summaryLine = summaryText ? truncateSummaryAtBoundary(summaryText.split(/\r?\n/, 1)[0].trim(), 120) : undefined;
-  return {
-    nextResult,
-    nextStatus,
-    reviewDigest: {
-      artifactCount: mergedArtifacts.length,
-      ...(summaryLine ? { summaryLine } : {}),
-      ...(summaryText && summaryText !== summaryLine ? { summaryText } : {}),
-      ...(nextStatus === 'incomplete' ? { notDone: true as const } : {}),
-    },
-    clearPermissionDenied: !permissionDenied,
-    urgency,
-  };
-}
-
 type ContinuationOrchestratorLike = {
   setExecutionTopology: (topology: 'async_agent') => void;
   setMessages?: (messages: Message[]) => void;
@@ -588,7 +474,12 @@ type ContinuationTaskManagerLike = {
 };
 
 function loadPersistedSessionMessages(sessionId: string): Message[] | null {
-  try { return getDatabase().getMessages(sessionId); } catch { return null; }
+  try {
+    return getDatabase().getMessages(sessionId);
+  } catch (error) {
+    warnFailure('Failed to load the session history for a continuation', { sessionId }, error);
+    return null;
+  }
 }
 
 function isTaskManagerSessionBusy(tm: ContinuationTaskManagerLike, sessionId: string): boolean {
@@ -603,7 +494,10 @@ export async function isCronContinuationSessionBusy(sessionId: string): Promise<
   try {
     const { getTaskManager } = await import('../task');
     return isTaskManagerSessionBusy(getTaskManager() as unknown as ContinuationTaskManagerLike, sessionId);
-  } catch { return false; }
+  } catch (error) {
+    warnFailure('Failed to check whether the session is busy', { sessionId }, error);
+    return false;
+  }
 }
 
 export async function registerBusySessionContinuationRunner(sessionId: string, approvalId: string, runner: () => Promise<void>): Promise<void> {
@@ -683,6 +577,16 @@ export async function runCronApprovalContinuationTurn(input: {
   const nowFn = input.ports?.now ?? Date.now;
   const loadExec = input.ports?.loadExecution ?? loadCronExecutionById;
   let spentUsd = 0;
+  let bookedUsd = 0;
+  // The run record is already closed, so the live-run cost writer skips it. Booking each amount as it is
+  // spent keeps the cost and the lower budget through a crash; the final merge adds only what is left.
+  const bookWhileRunning = (totalUsd: number) => {
+    const latest = loadCronExecutionById(input.executionId);
+    if (!latest || !isRecord(latest.result)) return;
+    const deltaUsd = totalUsd - bookedUsd;
+    const booked = { ...latest.result, ...bookContinuationCost(latest.result, deltaUsd) };
+    if (updateCronExecutionResult(latest.id, booked, addCronRunCostUsd(latest.cost, deltaUsd))) bookedUsd = totalUsd;
+  };
   const finishStopped = (reason: CronApprovalContinuationStopReason) => {
     const stoppedAt = nowFn();
     const stoppedReplay: DeniedApprovalReplayResult = {
@@ -701,9 +605,9 @@ export async function runCronApprovalContinuationTurn(input: {
         ...stored,
         deniedApprovalReplays: nextReplays,
         ...(newDenials.length > 0 ? { unattendedApprovalDenials: mergeDenialList(readUnattendedApprovalDenials(stored), newDenials) } : {}),
-        ...bookContinuationCost(stored, spentUsd),
+        ...bookContinuationCost(stored, spentUsd - bookedUsd),
       };
-      const cost = addCronRunCostUsd(latest.cost, spentUsd);
+      const cost = addCronRunCostUsd(latest.cost, spentUsd - bookedUsd);
       if (input.ports?.saveContinuationExecution) {
         input.ports.saveContinuationExecution(latest, { status: 'incomplete', result: nextResult, cost });
       } else {
@@ -731,7 +635,10 @@ export async function runCronApprovalContinuationTurn(input: {
         if (!fs.existsSync(scope.workingDirectory) || !fs.statSync(scope.workingDirectory).isDirectory()) {
           return finishStopped('working_directory_unavailable');
         }
-      } catch { return finishStopped('working_directory_unavailable'); }
+      } catch (error) {
+        warnFailure('Failed to check the task folder', { executionId: input.executionId, approvalId: input.approvalId }, error);
+        return finishStopped('working_directory_unavailable');
+      }
     }
   }
   if (scope.roleId && !resolveAgent(scope.roleId)) return finishStopped('expert_unavailable');
@@ -765,6 +672,7 @@ export async function runCronApprovalContinuationTurn(input: {
     : undefined;
 
   let turnOutput: { finalAssistantText: string; messages: Message[]; newMessages: Message[]; notDone: boolean };
+  let stopReason: CronApprovalContinuationStopReason = 'continuation_failed';
   try {
     if (input.ports?.runContinuationTurn) {
       const custom = await input.ports.runContinuationTurn({
@@ -805,7 +713,7 @@ export async function runCronApprovalContinuationTurn(input: {
             chatName: scope.observeMode.chatName, accountName: scope.observeMode.accountName,
           })
         : () => {};
-      const costMeter = createCronRunCostMeterForExecution(remainingBudget, input.executionId);
+      const costMeter = createCronRunCostMeter(remainingBudget, { onCost: bookWhileRunning });
       const terminal = trackCronTerminalVerdict(input.sessionId);
       try {
         // The chat shows the short line; the instruction travels as turn context. Sent as the message
@@ -833,8 +741,14 @@ export async function runCronApprovalContinuationTurn(input: {
           terminal.release();
         }
       }
-      // The verdict lands while the turn's last events settle, so it is only final here.
-      turnOutput.notDone = terminal.verdict.notDone;
+      // The verdict lands while the turn's last events settle, so it is only final here. A stopped or
+      // failed turn also returns normally: only its terminal event tells.
+      turnOutput.notDone = terminal.verdict.notDone || terminal.verdict.cutShort !== undefined;
+      if (terminal.verdict.cutShort === 'interrupted') {
+        stopReason = 'stopped_midway';
+        // Whatever it was saying when it was stopped is no report.
+        turnOutput.finalAssistantText = '';
+      }
     }
   } catch (error) {
     logger.warn('Continuation turn failed', { executionId: input.executionId, approvalId: input.approvalId, error: error instanceof Error ? error.message : String(error) });
@@ -859,7 +773,7 @@ export async function runCronApprovalContinuationTurn(input: {
     status: continuationFinished ? 'succeeded' : 'failed',
     continuationState: continuationFinished ? 'finished' : 'stopped',
     ...(summaryText ? { continuationSummary: summaryText } : {}),
-    ...(!continuationFinished ? { continuationReason: 'continuation_failed' } : {}),
+    ...(!continuationFinished ? { continuationReason: stopReason } : {}),
   };
 
   const latestExecution = loadExec(input.executionId) ?? execution;
@@ -871,10 +785,10 @@ export async function runCronApprovalContinuationTurn(input: {
     messages: turnOutput.messages,
     refusedSteps,
     newDenials,
-    addedCostUsd: spentUsd,
+    addedCostUsd: spentUsd - bookedUsd,
     continuationFinished,
   });
-  const nextCost = addCronRunCostUsd(latestExecution.cost, spentUsd);
+  const nextCost = addCronRunCostUsd(latestExecution.cost, spentUsd - bookedUsd);
   const doneAt = nowFn();
 
   if (input.ports?.saveContinuationExecution) {
@@ -896,14 +810,14 @@ export async function runCronApprovalContinuationTurn(input: {
       state: continuationFinished ? 'finished' : 'stopped',
       executionId: input.executionId,
       summary: summaryText ?? null,
-      reason: continuationFinished ? null : 'continuation_failed',
+      reason: continuationFinished ? null : stopReason,
     }, doneAt);
   }
   return {
     state: continuationFinished ? 'finished' : 'stopped',
     replay: finishedReplay,
     ...(summaryText ? { summary: summaryText } : {}),
-    ...(!continuationFinished ? { reason: 'continuation_failed' as const } : {}),
+    ...(!continuationFinished ? { reason: stopReason } : {}),
   };
 }
 
@@ -917,7 +831,9 @@ export function resolveExecutionIdForSession(db: Database.Database | null, sessi
       const sessionRow = db.prepare('SELECT source_run_id FROM sessions WHERE id = ?').get(sessionId) as { source_run_id?: string | null } | undefined;
       if (sessionRow?.source_run_id) return sessionRow.source_run_id;
     }
-  } catch { /* ignore */ }
+  } catch (error) {
+    warnFailure('Failed to find the run of a session', { sessionId }, error);
+  }
   return null;
 }
 

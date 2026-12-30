@@ -7,6 +7,7 @@ import { isReplayableUnattendedDenial } from '@shared/cronDeniedApprovalReplay';
 import { useI18n } from '../../../hooks/useI18n';
 import { cronClient } from '../../../services/cronClient';
 import { Button } from '../../primitives/Button';
+import { CronRunText } from './CronRunText';
 import {
   cleanReplayOutput,
   deniedStepKind,
@@ -223,7 +224,7 @@ export const DeniedApprovalReplaySection: React.FC<DeniedApprovalReplaySectionPr
                   {isInProgress || isDeclined ? null : succeeded ? (
                     <div className="mt-1.5 text-xs text-zinc-200" data-testid="denied-approval-replay-output">
                       {replay.continuationSummary ? (
-                        <p className="whitespace-pre-wrap break-words">{replay.continuationSummary}</p>
+                        <p className="whitespace-pre-wrap break-words"><CronRunText text={replay.continuationSummary} /></p>
                       ) : (
                         <>
                           {view.kind === 'listing' && (
@@ -258,9 +259,10 @@ export const DeniedApprovalReplaySection: React.FC<DeniedApprovalReplaySectionPr
                     >
                       {/* The approved step may well have run: say what happened, not "this step failed". */}
                       {replay.continuationSummary?.trim()
-                        || (replay.continuationState === 'stopped' && replay.output && !replay.error
+                        ? <CronRunText text={replay.continuationSummary.trim()} />
+                        : replay.continuationState === 'stopped' && replay.output && !replay.error
                           ? copy.stepDoneRestUnfinished
-                          : copy.replayFailedGeneric)}
+                          : copy.replayFailedGeneric}
                     </p>
                   )}
                   {!isInProgress && !isDeclined && technical && (

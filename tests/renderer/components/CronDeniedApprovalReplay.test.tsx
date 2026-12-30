@@ -481,3 +481,56 @@ describe('unfinished continuation text', () => {
     );
   });
 });
+
+describe('report written before the approval', () => {
+  // Found in the live run: "all done" stood right above "no file was generated, run it again".
+  const EARLIER = '摘要文件没有生成，本次没有生成任何文件，请重新运行。';
+  const OUTCOME = '任务全部完成，**通过数 18** 已写入 `pass_count_a.txt`，清单见 __init__.py 和 out/**/*.md。';
+  const PLAIN_OUTCOME = '任务全部完成，通过数 18 已写入 pass_count_a.txt，清单见 __init__.py 和 out/**/*.md。';
+  const show = (replay: Record<string, unknown> | null, result: Record<string, unknown>) => {
+    render(<CronExecutionDetail execution={makeExecution({
+      result: {
+        agentType: 'default', prompt: '读周报', sessionId: 'sess-replay-1', originalSummary: EARLIER,
+        unattendedApprovalDenials: [BASH_DENIAL],
+        ...(replay ? { deniedApprovalReplays: [{ approvalId: BASH_DENIAL.approvalId, tool: 'Bash', executedAt: NOW, output: 'ok', ...replay }] } : {}),
+        ...result,
+      },
+    })} />);
+    return {
+      current: screen.getByTestId('cron-result-summary').textContent ?? '',
+      earlier: screen.queryByTestId('cron-result-earlier')?.textContent ?? null,
+    };
+  };
+
+  it.each([
+    ['zh', '批准前的报告'],
+    ['en', 'Report before approval'],
+  ] as const)('shows the outcome alone and keeps the earlier report readable under its own heading (%s)', (language, heading) => {
+    useAppStore.setState({ language });
+    const { current, earlier } = show({ status: 'succeeded', continuationState: 'finished', continuationSummary: OUTCOME }, {
+      digest: { summary: OUTCOME, fullSummary: OUTCOME, artifacts: ['pass_count_a.txt'] },
+      continuationReports: [{ text: EARLIER, artifacts: [] }, { text: OUTCOME, artifacts: ['pass_count_a.txt'] }],
+    });
+    expect(current).toBe(PLAIN_OUTCOME);
+    expect(earlier).toBe(`${heading}${EARLIER}`);
+    expect(screen.getByTestId('denied-approval-replay-output').textContent).toBe(PLAIN_OUTCOME);
+  });
+
+  it('marks the old report as earlier when the continuation stopped without a report of its own', () => {
+    const { current, earlier } = show({ status: 'failed', continuationState: 'stopped', continuationReason: 'stopped_midway' }, {
+      digest: { summary: EARLIER, artifacts: ['weekly-digest.md'], notDone: true },
+      continuationReports: [{ text: EARLIER, artifacts: [] }],
+    });
+    expect(current).toBe('这一步已经执行，剩下的步骤没有做完');
+    expect(earlier).toBe(`批准前的报告${EARLIER}`);
+  });
+
+  it.each([
+    ['not answered yet', null],
+    ['declined', { status: 'declined', continuationState: 'declined' }],
+  ])('leaves the only report of the run as it is: %s', (_name, replay) => {
+    const { current, earlier } = show(replay, { digest: { summary: EARLIER, artifacts: [], notDone: true } });
+    expect(current).toBe(EARLIER);
+    expect(earlier).toBeNull();
+  });
+});

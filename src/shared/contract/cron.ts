@@ -658,6 +658,7 @@ export type CronApprovalContinuationStopReason =
   | 'interrupted_by_restart'
   | 'send_failed'
   | 'step_unavailable'
+  | 'stopped_midway'
   | 'continuation_failed';
 
 type DeniedApprovalReplayStatus =

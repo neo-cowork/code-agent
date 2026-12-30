@@ -61,6 +61,7 @@ interface FeishuApprovalCardCopy {
   stopReasonInterrupted: string;
   stopReasonSendFailed: string;
   stopReasonUnavailable: string;
+  stopReasonStopped: string;
   stopReasonFailed: string;
 }
 
@@ -120,6 +121,7 @@ export const FEISHU_APPROVAL_CARD_TEXT: Record<'zh' | 'en', FeishuApprovalCardCo
     stopReasonInterrupted: 'Neo 重启打断了继续执行，未重复执行',
     stopReasonSendFailed: '邮件发送未成功，未继续执行',
     stopReasonUnavailable: '这一步已无法继续执行',
+    stopReasonStopped: '剩下的步骤中途停止了，没有做完',
     stopReasonFailed: '继续执行时出错，请在 Neo 中查看详情',
   },
   en: {
@@ -177,6 +179,7 @@ export const FEISHU_APPROVAL_CARD_TEXT: Record<'zh' | 'en', FeishuApprovalCardCo
     stopReasonInterrupted: 'Neo restarted while continuing; it was not repeated.',
     stopReasonSendFailed: 'The email could not be sent; continuation did not run.',
     stopReasonUnavailable: 'This step can no longer be continued.',
+    stopReasonStopped: 'The remaining steps were stopped partway.',
     stopReasonFailed: 'Continuation encountered an error; check details in Agent Neo.',
   },
 };

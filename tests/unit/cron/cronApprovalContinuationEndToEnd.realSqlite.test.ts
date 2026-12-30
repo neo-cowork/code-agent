@@ -68,7 +68,7 @@ vi.mock('../../../src/host/services/core/databaseService', () => ({
     getSession: (sessionId: string) => {
       const dir = harness.workingDirectoryBySession.get(sessionId);
       if (!harness.db) {
-        return dir !== undefined ? { id: sessionId, workingDirectory: dir ?? undefined } : { id: sessionId };
+        return dir !== undefined ? { id: sessionId, workingDirectory: dir ?? undefined } : null;
       }
       const row = harness.db.prepare('SELECT id, title, origin, source_run_id FROM sessions WHERE id = ?').get(sessionId) as {
         id: string;
@@ -76,11 +76,12 @@ vi.mock('../../../src/host/services/core/databaseService', () => ({
         origin?: string | null;
         source_run_id?: string | null;
       } | undefined;
+      if (!row) return null;
       return {
         id: sessionId,
-        title: row?.title,
-        origin: row?.origin ? JSON.parse(row.origin) : undefined,
-        sourceRunId: row?.source_run_id ?? undefined,
+        title: row.title,
+        origin: row.origin ? JSON.parse(row.origin) : undefined,
+        sourceRunId: row.source_run_id ?? undefined,
         workingDirectory: dir ?? undefined,
       };
     },

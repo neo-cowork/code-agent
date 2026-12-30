@@ -48,7 +48,7 @@ vi.mock('../../../src/host/services/core/databaseService', () => ({
     getMessages: (sessionId: string) => state.messagesBySession.get(sessionId) ?? [],
     getSession: (sessionId: string) => {
       const dir = state.workingDirectoryBySession.get(sessionId);
-      return dir !== undefined ? { id: sessionId, workingDirectory: dir ?? undefined } : { id: sessionId };
+      return dir !== undefined ? { id: sessionId, workingDirectory: dir ?? undefined } : null;
     },
   }),
 }));
@@ -139,6 +139,7 @@ import { INTERACTION_TIMEOUTS } from '../../../src/shared/constants/timeouts';
 import {
   readDeniedApprovalReplays,
   readUnattendedApprovalDenials,
+  splitCronRunReports,
   UNATTENDED_APPROVAL_TIMEOUT_CODE,
 } from '../../../src/shared/cronDeniedApprovalReplay';
 import { CronService } from '../../../src/host/cron/cronService';
@@ -152,8 +153,8 @@ import {
   claimApprovalContinuation,
   declineLateApprovalContinuation,
   getApprovalContinuation,
-  readContinuationScope,
 } from '../../../src/host/cron/cronApprovalContinuation';
+import { readContinuationScope } from '../../../src/host/cron/cronApprovalContinuationResult';
 import { replayDeniedApproval } from '../../../src/host/cron/replayDeniedApproval';
 import { OrchestratorPermissionIsland } from '../../../src/host/agent/orchestratorPermissions';
 import { computeLedgerArgsSurvival } from '../../../src/host/agent/parkedApprovalSurvival';
@@ -441,7 +442,8 @@ describe('N-CRON-APPROVAL-PARK-RESUME-CONTINUE ② ③ ④', () => {
     expect(updated?.error).toBeUndefined();
     expect(updated?.cost).toBeCloseTo(0.012, 6);
     const resultObj = updated?.result as Record<string, unknown>;
-    expect((resultObj.digest as { fullSummary?: string })?.fullSummary).toContain('原运行先整理了部分内容');
+    expect((resultObj.digest as { fullSummary?: string })?.fullSummary).not.toContain('原运行先整理了部分内容');
+    expect(splitCronRunReports(resultObj).earlier.map((report) => report.text).join()).toContain('原运行先整理了部分内容');
     expect((resultObj.digest as { fullSummary?: string })?.fullSummary).toContain('通过数为 18');
 
     const contRow = getApprovalContinuation(state.db!, seeded.approvalId);
@@ -495,15 +497,21 @@ describe('N-CRON-APPROVAL-PARK-RESUME-CONTINUE ② ③ ④', () => {
     });
 
     const result = loadCronExecutionById(seeded.execution.id)!.result as { urgency?: string; digest: { fullSummary: string } };
-    expect(result.digest.fullSummary.indexOf(firstLine)).toBeGreaterThanOrEqual(0);
-    expect(result.digest.fullSummary.indexOf(firstLine)).toBeLessThan(result.digest.fullSummary.indexOf('保存这一步没有通过'));
+    expect(result.digest.fullSummary).toContain(firstLine);
+    expect(result.digest.fullSummary).not.toContain('保存这一步没有通过');
+    // The old report stays readable, apart from the outcome.
+    expect(splitCronRunReports(result)).toEqual({
+      earlier: [{ text: oldReport, artifacts: [] }], current: { text: finalAssistantText, artifacts: [] },
+    });
     expect(result.urgency).toBe(urgency);
     const review = (JSON.parse((state.db!.prepare('SELECT config_json FROM session_automations WHERE id = ?').get(id) as { config_json: string }).config_json) as {
       pendingReview: { urgency?: string; digest: { summaryLine?: string; summaryText?: string } };
     }).pendingReview;
     expect(review.urgency).toBe(urgency);
     expect(review.digest.summaryLine).toBe(firstLine);
-    expect(review.digest.summaryText?.startsWith(firstLine)).toBe(true);
+    const reviewText = review.digest.summaryText ?? review.digest.summaryLine;
+    expect(reviewText?.startsWith(firstLine)).toBe(true);
+    expect(reviewText).not.toContain('保存这一步没有通过');
   });
 
   it('②.2 keeps original run scope even after the job is edited to a wider scope', async () => {

@@ -30,8 +30,8 @@ import {
   buildCronAgentTurnOptions,
   effectiveCronAgentTimeoutMs,
   runWithCronAgentTimeout,
-  type CronApprovalContinuationScope,
 } from './cronApprovalContinuation';
+import type { CronApprovalContinuationScope } from './cronApprovalContinuationResult';
 import {
   buildCronAgentPrompt,
   truncateUtf8Snapshot,

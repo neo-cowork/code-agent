@@ -73,6 +73,26 @@ export function readDeniedApprovalReplays(result: unknown): DeniedApprovalReplay
   return result.deniedApprovalReplays.filter(isDeniedApprovalReplayResult);
 }
 
+/** A run with a late approval has more than one report: what each one said and the files it could name. */
+export interface CronRunReport {
+  text: string;
+  artifacts: string[];
+}
+
+/** Oldest first: the report from before the approval, then one per continuation that wrote its own. */
+export function readCronRunReports(result: unknown): CronRunReport[] {
+  if (!isRecord(result) || !Array.isArray(result.continuationReports)) return [];
+  return result.continuationReports.filter((item): item is CronRunReport => isRecord(item)
+    && typeof item.text === 'string' && Array.isArray(item.artifacts)
+    && item.artifacts.every((artifact) => typeof artifact === 'string'));
+}
+
+/** Without a current report the last continuation ended before it could write one. */
+export function splitCronRunReports(result: unknown): { earlier: CronRunReport[]; current?: CronRunReport } {
+  const reports = readCronRunReports(result);
+  return reports.length > 1 ? { earlier: reports.slice(0, -1), current: reports.at(-1) } : { earlier: reports };
+}
+
 /** True once every step the user could still approve late has an answer (approved or declined). */
 export function areLateApprovalsAnswered(result: unknown): boolean {
   const replayable = readUnattendedApprovalDenials(result).filter(isReplayableUnattendedDenial);

@@ -478,13 +478,13 @@ export function loadCronExecutionForSession(jobId: string, sessionId: string): C
   }
 }
 
-/** 更新单条执行记录的 result JSON 列（仅改 result，不动状态/耗时/成本）。 */
-export function updateCronExecutionResult(executionId: string, result: unknown): boolean {
+/** 更新单条执行记录的 result JSON 列；给了 cost 就同一条语句一起写。不动状态/耗时，也不广播。 */
+export function updateCronExecutionResult(executionId: string, result: unknown, cost?: number): boolean {
   try {
     const db = getDatabase().getDb();
     if (!db) return false;
-    const info = db.prepare('UPDATE cron_executions SET result = ? WHERE id = ?')
-      .run(result === undefined ? null : JSON.stringify(result), executionId);
+    const info = db.prepare('UPDATE cron_executions SET result = ?, cost_usd = COALESCE(?, cost_usd) WHERE id = ?')
+      .run(result === undefined ? null : JSON.stringify(result), cost ?? null, executionId);
     return info.changes === 1;
   } catch (error) {
     console.error('[CronService] Failed to update execution result in database:', error);
