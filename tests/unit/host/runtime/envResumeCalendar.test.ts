@@ -208,7 +208,7 @@ describe('⑤ calendar refusal parks the run and the grant resumes it', () => {
     }
     store.bridge = null;
     expect(await envResumeProbeFactory({ class: 'perm_calendars', target: 'calendar', toolCallId: 'c' })()).toBe('unavailable');
-    expect(await envResumeProbeFactory({ class: 'perm_automation', target: 'photos', toolCallId: 'c' })()).toBe('unavailable');
+    expect(await envResumeProbeFactory({ class: 'perm_automation', target: 'notes', toolCallId: 'c' })()).toBe('unavailable');
     expect(warn).toHaveBeenCalledWith('Env resume probe unavailable', expect.objectContaining({ reason: 'unsupported_target' }));
   });
 

@@ -84,6 +84,44 @@ describe('EnvAssistCard', () => {
     expect(screen.getByTestId('env-assist-card').textContent).toBe(t.env.done.calendar + t.env.askAgain);
     expect(screen.queryByRole('button')).toBeNull();
   });
+  it.each(['zh', 'en'] as const)('renders Photos automation card across prompt, denied, and resolved states (%s)', async (language) => {
+    mocks.language = language;
+    const t = language === 'zh' ? zh : en;
+    const allow: EnvAssistNotice = {
+      ...notice,
+      id: 'run|perm_automation|photos',
+      class: 'perm_automation',
+      target: { id: 'photos', labelKey: 'env.target.photos' },
+      sentenceKey: 'env.sentence.photos',
+      action: { kind: 'request_grant', labelKey: 'env.allow.photos', payload: { pane: 'automation' } },
+    };
+    const denied: EnvAssistNotice = {
+      ...allow,
+      updatedAt: 2,
+      sentenceKey: 'env.sentence.photosDenied',
+      action: { kind: 'open_settings_pane', labelKey: 'env.allow.openSettings', payload: { pane: 'automation' } },
+    };
+    const granted: EnvAssistNotice = {
+      ...denied,
+      updatedAt: 3,
+      phase: 'resolved',
+      doneKey: 'env.done.photos',
+      action: undefined,
+    };
+    mocks.invoke.mockImplementation(async (_domain, action) => (action === 'getAvailability'
+      ? { available: true }
+      : action === 'act'
+        ? { status: 'checked', outcome: { status: 'denied' }, notice: denied }
+        : { status: 'checked' }));
+    render(<EnvAssistCard notice={allow} />);
+    expect(screen.getByTestId('env-assist-card').querySelector('p')?.textContent).toBe(t.env.sentence.photos);
+    fireEvent.click(await screen.findByRole('button', { name: t.env.allow.photos }));
+    expect((await screen.findByRole('button', { name: t.env.allow.openSettings }) as HTMLButtonElement).disabled).toBe(false);
+    expect(screen.getByTestId('env-assist-card').querySelector('p')?.textContent).toBe(t.env.sentence.photosDenied + t.env.askAgainAfterAllowing);
+    act(() => useEnvAssistStore.getState().report(granted));
+    expect(screen.getByTestId('env-assist-card').textContent).toBe(t.env.done.photos + t.env.askAgain);
+    expect(screen.queryByRole('button')).toBeNull();
+  });
   it('a card resolved elsewhere while the chat missed the broadcast (settings page open) turns done on remount, no button', async () => {
     const resolved: EnvAssistNotice = { ...notice, phase: 'resolved', doneKey: 'env.done.calendar', updatedAt: 2, action: undefined };
     mocks.invoke.mockImplementation(async (_domain, action) => action === 'getAvailability' ? { available: true }

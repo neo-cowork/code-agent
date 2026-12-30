@@ -1,7 +1,12 @@
 import { formatDateTime } from '../../../utils/formatDateTime';
 import { formatPathForDisplay } from '../../../utils/formatPathForDisplay';
 import { getDisplaySessionTitle } from '../../../utils/sessionPresentation';
-import React from 'react';
+import React, { useSyncExternalStore } from 'react';
+import { createPortal } from 'react-dom';
+
+const subscribeNoop = () => () => {};
+const useClientPortalReady = () => useSyncExternalStore(subscribeNoop, () => typeof document !== 'undefined', () => false);
+
 import {
   AlertTriangle,
   ArrowRight,
@@ -201,7 +206,7 @@ export const SidebarProjectDrawer: React.FC<SidebarProjectDrawerProps> = ({
     }
   };
 
-  return (
+  const tree = (
     <div className="fixed inset-0 flex justify-end bg-black/45" style={{ zIndex: Z_LAYERS.drawer }} role="dialog" aria-modal="true" aria-label={p.consoleAria.replace('{title}', title)}>
       <button /* ds-allow:button: 抽屉背景遮罩点击关闭，绝对铺满透明按钮，primitive 变体会渲染可见样式 */
         type="button"
@@ -559,6 +564,8 @@ export const SidebarProjectDrawer: React.FC<SidebarProjectDrawerProps> = ({
       </aside>
     </div>
   );
+
+  return useClientPortalReady() ? createPortal(tree, document.body) : tree;
 };
 
 export default SidebarProjectDrawer;
