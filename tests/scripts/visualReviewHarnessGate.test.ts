@@ -925,6 +925,7 @@ const specSourceText = fs.readFileSync(path.join(process.cwd(), specRel), 'utf8'
 const hasFileUseWebkit = specSourceText.includes('test.use({ browserName: "webkit" })');
 const hasExtendNonOptionWebkit = specSourceText.includes('base.extend({ browserName: "webkit" })');
 const hasExtendCustomBrowserFn = specSourceText.includes('base.extend({ browser: async');
+const hasRootEmptyFixtures = specSourceText.includes('// rootTestType-empty-fixtures');
 if (process.env.PLAYWRIGHT_JSON_OUTPUT_FILE !== reportPath) {
   console.error('PLAYWRIGHT_JSON_OUTPUT_FILE was not set to reportPath');
   process.exit(94);
@@ -1062,7 +1063,7 @@ const runRealGeneratedRuntimeReporter = async (expandedSpecs) => {
         id: sp.id,
         title: sp.title,
         _projectId: t.projectId,
-        _testType: { fixtures: baseTypeFixtures },
+        _testType: { fixtures: hasRootEmptyFixtures ? [] : baseTypeFixtures },
         location: { file: path.join(process.cwd(), specRel), line: 1, column: 1 },
         parent: fileSuite,
       });
@@ -1241,7 +1242,7 @@ if (mode === 'multi-test-attachment-pairing') {
   );
 } else if (mode === 'base-infra-crash' && phase === 'before') {
   exitCode = 1;
-  report = makeReport([], { expected: 0, unexpected: 0, flaky: 0, skipped: 0 }, [{ message: 'Cannot find module playwright' }]);
+  report = await makeReport([], { expected: 0, unexpected: 0, flaky: 0, skipped: 0 }, [{ message: 'Cannot find module playwright' }]);
 } else if (mode === 'base-page-crash' && phase === 'before') {
   exitCode = 1;
   report = await makeReport(
@@ -1703,6 +1704,40 @@ process.exit(exitCode);
       project: 'chromium',
       browser: 'chromium',
     });
+
+    // 10) Missing/empty _testType.fixtures (e.g. rootTestType) returns unverified via real generated reporter and is rejected by formal gate
+    const emptyFxDir = path.join(dir, 'empty-type-fixtures');
+    const emptyFxRepo = await createMiniGitRepo(emptyFxDir, {
+      configSource: 'export default { projects: [{ name: "chromium", use: { browserName: "chromium" } }] };\n',
+      specSource: '// rootTestType-empty-fixtures\n',
+    });
+    const emptyFxOut = path.join(dir, 'evidence-empty-fixtures');
+    const emptyFxRes = await runCli(triptychScript, [
+      '--mode', 'red-green',
+      '--base', emptyFxRepo.baseSha,
+      '--head', emptyFxRepo.headSha,
+      '--spec', emptyFxRepo.specRel,
+      '--out-dir', emptyFxOut,
+      '--playwright-bin', plainPw,
+    ], { cwd: emptyFxRepo.repoDir });
+    expect(emptyFxRes.code).toBe(0);
+    const emptyFxReceipt = JSON.parse(await fs.readFile(path.join(emptyFxOut, 'red-green-receipt.json'), 'utf8'));
+    expect(emptyFxReceipt.formal).toBe(false);
+    expect(() => evaluateRedGreenContract({
+      baseSha: emptyFxReceipt.baseSha,
+      headSha: emptyFxReceipt.headSha,
+      spec: emptyFxReceipt.spec,
+      config: emptyFxReceipt.config,
+      project: 'chromium',
+      baseExitCode: 1,
+      headExitCode: 0,
+      baseTestStats: emptyFxReceipt.baseTestStats,
+      headTestStats: emptyFxReceipt.headTestStats,
+      before: emptyFxReceipt.before,
+      after: emptyFxReceipt.after,
+      platform: 'linux',
+      formal: true,
+    })).toThrow(/requires verified runtime browser="chromium"/);
   });
 
   it('refuses receipt on missing PNG/video, corrupt PNG, infra crash, base PASS, head FAIL, and path traversal', async () => {
@@ -1743,7 +1778,7 @@ process.exit(exitCode);
       { mode: 'fake-12byte-webm', pattern: /Invalid empty or truncated video|Invalid WebM/ },
       { mode: 'missing-head-png', pattern: /head revision produced no valid non-empty PNG/ },
       { mode: 'corrupt-png', pattern: /Corrupt or undecodable PNG/ },
-      { mode: 'base-infra-crash', pattern: /infrastructure\/config crashes cannot masquerade as RED/ },
+      { mode: 'base-infra-crash', pattern: /topLevelErrors=1.*infrastructure\/config crashes cannot masquerade as RED/ },
       { mode: 'base-page-crash', pattern: /failed due to timeout, worker\/infra crash/ },
       { mode: 'base-click-with-expect-snippet', pattern: /failed due to timeout, worker\/infra crash/ },
       { mode: 'base-webkit-project-mismatch', pattern: /ran under project "webkit" instead of required "chromium"/ },
