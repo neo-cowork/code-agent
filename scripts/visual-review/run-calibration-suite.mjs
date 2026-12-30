@@ -8,14 +8,35 @@ import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import {
+  assertAllowedArgs,
   assertCompliantEnvironment,
   assertCompliantReviewerModel,
+  getBooleanFlag,
   getSingleStringArg,
   parseRepeatedArgs,
   readRubric,
   sha256File,
   summarizeCalibrationResults,
+  toPortablePath,
 } from './visual-review-core.mjs';
+
+const VALID_EXAMPLE_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
+const ALLOWED_ARGS = Object.freeze([
+  'help',
+  'manifest',
+  'rubric',
+  'schema',
+  'prompt',
+  'out-dir',
+  'model',
+  'author-family',
+  'binary',
+  'timeout-ms',
+  'min-recall',
+  'require-extension-hits',
+  'blind-copy',
+  'dry-run',
+]);
 
 const scriptDir = path.dirname(fileURLToPath(import.meta.url));
 const defaultManifestPath = path.join(scriptDir, 'calibration-examples', 'calibration-manifest.json');
@@ -131,16 +152,55 @@ function validateRubricAndSchemaAlignment(manifest, rubric, schema) {
   return { rubricIds };
 }
 
+async function resolveSafeContainedFile(rootDirReal, rootDir, relPath, label) {
+  if (typeof relPath !== 'string' || !relPath.trim() || relPath.includes('\0') || path.isAbsolute(relPath)) {
+    throw new Error(`Invalid calibration ${label}: "${String(relPath)}"`);
+  }
+  const normalized = path.posix.normalize(relPath.replace(/\\/g, '/'));
+  if (normalized === '.' || normalized === '..' || normalized.startsWith('../')) {
+    throw new Error(`Calibration ${label} escapes manifest directory: "${relPath}"`);
+  }
+  const candidate = path.resolve(rootDir, normalized);
+  const relBack = path.relative(rootDir, candidate);
+  if (!relBack || relBack === '..' || relBack.startsWith(`..${path.sep}`) || path.isAbsolute(relBack)) {
+    throw new Error(`Calibration ${label} escapes manifest directory: "${relPath}"`);
+  }
+  const stat = await fs.lstat(candidate);
+  if (stat.isSymbolicLink()) {
+    throw new Error(`Calibration ${label} must not be a symbolic link: "${relPath}"`);
+  }
+  const realCandidate = await fs.realpath(candidate);
+  const realRel = path.relative(rootDirReal, realCandidate);
+  if (!realRel || realRel === '..' || realRel.startsWith(`..${path.sep}`) || path.isAbsolute(realRel)) {
+    throw new Error(`Calibration ${label} resolves outside manifest directory: "${relPath}"`);
+  }
+  if (!stat.isFile()) {
+    throw new Error(`Calibration ${label} is not a regular file: "${relPath}"`);
+  }
+  return realCandidate;
+}
+
+function assertValidExampleId(id, seenIds) {
+  if (typeof id !== 'string' || !VALID_EXAMPLE_ID_PATTERN.test(id) || id.includes('..')) {
+    throw new Error(`Invalid calibration example id: "${String(id)}"`);
+  }
+  if (seenIds.has(id)) {
+    throw new Error(`Duplicate calibration example id: "${id}"`);
+  }
+  seenIds.add(id);
+}
+
 async function main() {
   const args = parseRepeatedArgs(process.argv.slice(2));
-  if (args.help) {
+  assertAllowedArgs(args, ALLOWED_ARGS);
+  if (getBooleanFlag(args, 'help', false)) {
     usage();
     return;
   }
 
-  const dryRun = args['dry-run'] === true;
-  const blindCopy = args['blind-copy'] !== false;
-  const requireExtensionHits = args['require-extension-hits'] !== false;
+  const dryRun = getBooleanFlag(args, 'dry-run', false);
+  const blindCopy = getBooleanFlag(args, 'blind-copy', true);
+  const requireExtensionHits = getBooleanFlag(args, 'require-extension-hits', true);
 
   const manifestPath = path.resolve(getSingleStringArg(args, 'manifest') ?? defaultManifestPath);
   const rubricPath = path.resolve(getSingleStringArg(args, 'rubric') ?? defaultRubricPath);
@@ -193,17 +253,27 @@ async function main() {
 
   const { rubricIds } = validateRubricAndSchemaAlignment(manifest, rubric, schema);
   const manifestDir = path.dirname(manifestPath);
+  const manifestDirReal = await fs.realpath(manifestDir);
+  const seenExampleIds = new Set();
   const verifiedExamples = [];
   for (const example of manifest.examples) {
-    const imagePath = path.resolve(manifestDir, example.file);
+    assertValidExampleId(example.id, seenExampleIds);
+    const imagePath = await resolveSafeContainedFile(
+      manifestDirReal,
+      manifestDir,
+      example.file,
+      `example.file (${example.id})`,
+    );
     const digest = await sha256File(imagePath);
     verifiedExamples.push({ example, imagePath, digest });
   }
 
+  const portableManifestPath = toPortablePath(manifestPath);
+
   if (dryRun) {
     const dryRunReport = {
       dryRun: true,
-      manifestPath,
+      manifestPath: portableManifestPath,
       manifestVersion: manifest.version ?? null,
       rubricVersion: rubric.version ?? null,
       rubricItemCount: rubricIds.length,
@@ -289,8 +359,11 @@ async function main() {
 
       const review = JSON.parse(await fs.readFile(childOut, 'utf8'));
       if (blindDir) {
-        const finalOut = path.join(outDir, `${example.id}.json`);
-        const finalRawOut = path.join(outDir, `${example.id}.raw.jsonl`);
+        const finalOut = path.resolve(outDir, `${example.id}.json`);
+        const finalRawOut = path.resolve(outDir, `${example.id}.raw.jsonl`);
+        if (path.dirname(finalOut) !== outDir || path.dirname(finalRawOut) !== outDir) {
+          throw new Error(`Refusing to write calibration output outside outDir for "${example.id}"`);
+        }
         await fs.writeFile(finalOut, `${JSON.stringify(review, null, 2)}\n`, 'utf8');
         await fs.copyFile(childRawOut, finalRawOut);
       }
@@ -313,7 +386,7 @@ async function main() {
   const report = {
     schemaVersion: 2,
     generatedAt: new Date().toISOString(),
-    manifestPath,
+    manifestPath: portableManifestPath,
     rubricVersion: rubric.version ?? null,
     rubricItemCount: rubricIds.length,
     blindCopy,

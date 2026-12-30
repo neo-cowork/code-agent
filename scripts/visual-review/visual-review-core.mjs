@@ -35,7 +35,19 @@ const INFRA_ERROR_PATTERNS = [
   /worker process exited/i,
   /syntaxerror:/i,
 ];
-const POSITIVE_ASSERTION_PATTERN = /\bexpect\s*\(|AssertionError|\b(?:toBe|toEqual|toContain|toHave|toMatch|toStrictEqual|toThrow|toBeVisible|toBeHidden|toBeEnabled|toBeDisabled)\b/i;
+const POSITIVE_ASSERTION_HEADER_PATTERN = /(?:^|\n)\s*(?:Error:\s*)?(?:expect\s*\(\s*received\s*\)|AssertionError\b|Timed out \d+ms waiting for expect\s*\(|expect\([^)\n]*\)\.(?:to[A-Z]|not\.))/i;
+const ANSI_ESCAPE_PATTERN = new RegExp(`${String.fromCharCode(27)}\\[[0-9;]*m`, 'g');
+const SOURCE_PREVIEW_OR_STACK_LINE = /^\s*(?:(?:>\s*)?\d+\s*\||at\s+|Call log:)/i;
+
+function extractErrorHeader(rawMessage) {
+  const cleaned = String(rawMessage ?? '').replace(ANSI_ESCAPE_PATTERN, '');
+  const headerLines = [];
+  for (const line of cleaned.split(/\r?\n/)) {
+    if (SOURCE_PREVIEW_OR_STACK_LINE.test(line)) break;
+    headerLines.push(line);
+  }
+  return headerLines.join('\n').trim();
+}
 
 export class DimensionMismatchError extends Error {
   constructor(message) {
@@ -46,28 +58,75 @@ export class DimensionMismatchError extends Error {
 
 export function parseRepeatedArgs(argv) {
   const result = { positional: [] };
+  const recordValue = (key, value) => {
+    if (result[key] === undefined) result[key] = value;
+    else if (Array.isArray(result[key])) result[key].push(value);
+    else result[key] = [result[key], value];
+  };
   for (let index = 0; index < argv.length; index += 1) {
     const token = argv[index];
     if (!token.startsWith('--')) {
       result.positional.push(token);
       continue;
     }
-    const key = token.slice(2);
-    if (key.startsWith('no-')) {
-      result[key.slice(3)] = false;
+    const rawKey = token.slice(2);
+    const eqIndex = rawKey.indexOf('=');
+    if (eqIndex !== -1) {
+      const key = rawKey.slice(0, eqIndex);
+      const value = rawKey.slice(eqIndex + 1);
+      recordValue(key, value);
+      continue;
+    }
+    if (rawKey.startsWith('no-')) {
+      result[rawKey.slice(3)] = false;
       continue;
     }
     const next = argv[index + 1];
     if (!next || next.startsWith('--')) {
-      result[key] = true;
+      result[rawKey] = true;
       continue;
     }
     index += 1;
-    if (result[key] === undefined) result[key] = next;
-    else if (Array.isArray(result[key])) result[key].push(next);
-    else result[key] = [result[key], next];
+    recordValue(rawKey, next);
   }
   return result;
+}
+
+export function getBooleanFlag(args, name, defaultValue = false) {
+  const value = args[name];
+  if (value === undefined) return defaultValue;
+  if (typeof value === 'boolean') return value;
+  if (typeof value === 'string') {
+    const lower = value.trim().toLowerCase();
+    if (lower === 'true') return true;
+    if (lower === 'false') return false;
+  }
+  throw new Error(
+    `Invalid boolean value for --${name}: expected flag without value or --${name}=true|false`,
+  );
+}
+
+export function assertAllowedArgs(args, allowedKeys, { allowPositional = false } = {}) {
+  const allowed = new Set(allowedKeys);
+  for (const key of Object.keys(args)) {
+    if (key === 'positional') continue;
+    if (!allowed.has(key)) {
+      throw new Error(`Unknown option: --${key}`);
+    }
+  }
+  if (!allowPositional && Array.isArray(args.positional) && args.positional.length > 0) {
+    throw new Error(`Unexpected positional argument(s): ${args.positional.join(', ')}`);
+  }
+}
+
+export function toPortablePath(targetPath, baseDir = process.cwd()) {
+  const resolvedTarget = path.resolve(targetPath);
+  const resolvedBase = path.resolve(baseDir);
+  const rel = path.relative(resolvedBase, resolvedTarget);
+  if (rel && rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel)) {
+    return rel.split(path.sep).join('/');
+  }
+  return path.basename(resolvedTarget);
 }
 
 export function getSingleStringArg(args, name) {
@@ -456,6 +515,12 @@ export function assertCompliantReviewerModel({
   const normalizedAuthor = normalizeAuthorFamily(authorFamily);
   const explicitModel = typeof model === 'string' && model.trim() ? model.trim() : null;
 
+  if (gate && normalizedAuthor === null) {
+    throw new Error(
+      '--author-family <google|openai|anthropic> is required in --gate mode to enforce cross-family independence',
+    );
+  }
+
   if (!explicitModel && requireExplicitModel) {
     throw new Error(
       'Explicit --model is required in --gate or --author-family mode so reviewer model family can be verified',
@@ -652,19 +717,19 @@ export function extractModelFromCodexJsonl(rawJsonl) {
   return inspection.models[0] ?? null;
 }
 
-export async function sha256File(filePath) {
+export async function sha256File(filePath, { baseDir = process.cwd() } = {}) {
   const resolved = path.resolve(filePath);
   const buffer = await fs.readFile(resolved);
   const sha256 = crypto.createHash('sha256').update(buffer).digest('hex');
   return {
-    path: resolved,
+    path: toPortablePath(resolved, baseDir),
     basename: path.basename(resolved),
     sha256,
     bytes: buffer.byteLength,
   };
 }
 
-export async function loadSensorContext(sensorJsonPath) {
+export async function loadSensorContext(sensorJsonPath, { baseDir = process.cwd() } = {}) {
   const resolved = path.resolve(sensorJsonPath);
   const raw = await fs.readFile(resolved, 'utf8');
   let parsed;
@@ -672,7 +737,7 @@ export async function loadSensorContext(sensorJsonPath) {
     parsed = JSON.parse(raw);
   } catch (error) {
     throw new Error(
-      `Invalid JSON in --sensor-json (${resolved}): ${error instanceof Error ? error.message : String(error)}`,
+      `Invalid JSON in --sensor-json (${toPortablePath(resolved, baseDir)}): ${error instanceof Error ? error.message : String(error)}`,
       { cause: error },
     );
   }
@@ -687,7 +752,7 @@ export async function loadSensorContext(sensorJsonPath) {
     summaryText,
     truncated,
     receipt: {
-      path: resolved,
+      path: toPortablePath(resolved, baseDir),
       basename: path.basename(resolved),
       sha256,
       bytes: Buffer.byteLength(raw, 'utf8'),
@@ -1020,6 +1085,7 @@ export function parsePlaywrightJsonReport(report) {
               .map((r) => String(r?.status ?? ''))
               .filter(Boolean);
             const errorTexts = [];
+            const attachments = [];
             for (const r of rawResults) {
               if (typeof r?.error?.message === 'string') errorTexts.push(r.error.message);
               if (typeof r?.error?.stack === 'string') errorTexts.push(r.error.stack);
@@ -1027,6 +1093,17 @@ export function parsePlaywrightJsonReport(report) {
                 for (const err of r.errors) {
                   if (typeof err?.message === 'string') errorTexts.push(err.message);
                   if (typeof err?.stack === 'string') errorTexts.push(err.stack);
+                }
+              }
+              if (Array.isArray(r?.attachments)) {
+                for (const att of r.attachments) {
+                  if (typeof att?.path === 'string' && att.path.trim()) {
+                    attachments.push({
+                      name: String(att.name ?? ''),
+                      contentType: String(att.contentType ?? ''),
+                      path: att.path.trim(),
+                    });
+                  }
                 }
               }
             }
@@ -1039,17 +1116,13 @@ export function parsePlaywrightJsonReport(report) {
               if (Array.isArray(r?.errors) && r.errors.some((e) => e?.matcherResult != null)) {
                 return true;
               }
-              const perResultText = [
-                typeof r?.error?.message === 'string' ? r.error.message : '',
-                typeof r?.error?.stack === 'string' ? r.error.stack : '',
+              const headers = [
+                typeof r?.error?.message === 'string' ? extractErrorHeader(r.error.message) : '',
                 ...(Array.isArray(r?.errors)
-                  ? r.errors.flatMap((e) => [
-                    typeof e?.message === 'string' ? e.message : '',
-                    typeof e?.stack === 'string' ? e.stack : '',
-                  ])
+                  ? r.errors.map((e) => (typeof e?.message === 'string' ? extractErrorHeader(e.message) : ''))
                   : []),
-              ].join('\n');
-              return POSITIVE_ASSERTION_PATTERN.test(perResultText);
+              ].filter(Boolean);
+              return headers.some((header) => POSITIVE_ASSERTION_HEADER_PATTERN.test(header));
             });
             const isAssertionFailure = status === 'unexpected'
               && resultStatuses.includes('failed')
@@ -1063,8 +1136,10 @@ export function parsePlaywrightJsonReport(report) {
               && rawResults.every((r) => r?.status === 'passed');
             tests.push({
               id,
+              projectName,
               status,
               resultStatuses,
+              attachments,
               isAssertionFailure,
               isTimeout,
               isInfraError,
@@ -1095,6 +1170,7 @@ export function evaluateRedGreenContract({
   headRef,
   spec,
   config,
+  project = 'chromium',
   baseExitCode,
   headExitCode,
   baseTestStats,
@@ -1105,6 +1181,12 @@ export function evaluateRedGreenContract({
   platform = process.platform,
   formal = platform === 'linux',
 }) {
+  const normalizedProject = String(project || 'chromium').trim().toLowerCase();
+  if (formal && normalizedProject !== 'chromium') {
+    throw new Error(
+      `Red-green formal gate requires project="chromium" (got "${project}")`,
+    );
+  }
   if (!baseSha || !headSha) {
     throw new Error('Red-green contract requires both baseSha and headSha');
   }
@@ -1140,6 +1222,14 @@ export function evaluateRedGreenContract({
       `Red-green gate rejected: base revision (${baseSha}) failed due to timeout, worker/infra crash, or missing assertion error detail rather than a real assertion failure`,
     );
   }
+  for (const failedBaseTest of baseFailedTests) {
+    const actualProject = String(failedBaseTest.projectName ?? '').trim().toLowerCase();
+    if (actualProject && actualProject !== normalizedProject) {
+      throw new Error(
+        `Red-green gate rejected: base failing test "${failedBaseTest.id}" ran under project "${failedBaseTest.projectName}" instead of required "${normalizedProject}"`,
+      );
+    }
+  }
 
   if (!Number.isInteger(headExitCode) || headExitCode !== 0) {
     throw new Error(
@@ -1172,6 +1262,12 @@ export function evaluateRedGreenContract({
         `Red-green gate rejected: base failing test "${failedBaseTest.id}" was skipped or did not pass on head revision (status=${matchedHead.status})`,
       );
     }
+    const actualHeadProject = String(matchedHead.projectName ?? '').trim().toLowerCase();
+    if (actualHeadProject && actualHeadProject !== normalizedProject) {
+      throw new Error(
+        `Red-green gate rejected: head passing test "${matchedHead.id}" ran under project "${matchedHead.projectName}" instead of required "${normalizedProject}"`,
+      );
+    }
   }
 
   const beforeShots = Array.isArray(before?.screenshots) ? before.screenshots : [];
@@ -1200,7 +1296,8 @@ export function evaluateRedGreenContract({
     formal: Boolean(formal),
     evidenceTier: formal ? 'ci-linux-formal' : 'local-preview',
     platform,
-    browser: 'chromium',
+    browser: normalizedProject,
+    project: normalizedProject,
     baseSha,
     headSha,
     baseRef: baseRef ?? baseSha,
@@ -1326,7 +1423,9 @@ export function summarizeCalibrationResults(manifest, resultsById) {
   let boundaryTotal = 0;
   let boundaryDetected = 0;
   let positiveTotal = 0;
+  let positivePassed = 0;
   let positiveFalsePositives = 0;
+  let positiveMissing = 0;
   let extensionTargeted = 0;
   let extensionHit = 0;
   let requiredExtensionTotal = 0;
@@ -1338,21 +1437,35 @@ export function summarizeCalibrationResults(manifest, resultsById) {
 
   for (const example of examples) {
     const review = resultsById.get(example.id);
+    const missingResult = review === undefined || review === null;
     const redRubricIds = Array.isArray(review?.items)
       ? review.items.filter((item) => item.status === 'RED').map((item) => item.rubricId)
       : [];
-    const flagged = review
-      ? (review.verdict === 'REJECT' || review.recommendHumanOpen === true || redRubricIds.length > 0)
-      : false;
+    const flagged = !missingResult
+      && (review.verdict === 'REJECT' || review.recommendHumanOpen === true || redRubricIds.length > 0);
     const suggestedExtensions = Array.isArray(example.suggestedExtensionRubricIds)
       ? example.suggestedExtensionRubricIds
       : [];
 
-    const evaluation = evaluateCalibrationEntry(example, redRubricIds, flagged);
+    const evaluation = missingResult
+      ? {
+        matchedExpectation: false,
+        mustRedPassed: false,
+        extensionRequired: (example.mustRedMode === 'extension-required') && suggestedExtensions.length > 0,
+        unanchoredExtension: (example.mustRedMode === 'extension-required')
+          && (!Array.isArray(example.mustRedRubricIds) || example.mustRedRubricIds.length === 0)
+          && suggestedExtensions.length === 0,
+        extensionPassed: false,
+        hitMustRed: [],
+        hitExtensions: [],
+      }
+      : evaluateCalibrationEntry(example, redRubricIds, flagged);
 
     if (example.kind === 'positive-control') {
       positiveTotal += 1;
-      if (flagged) positiveFalsePositives += 1;
+      if (missingResult) positiveMissing += 1;
+      else if (flagged) positiveFalsePositives += 1;
+      else positivePassed += 1;
     } else if (example.kind === 'boundary-anti-example') {
       boundaryTotal += 1;
       if (evaluation.matchedExpectation) boundaryDetected += 1;
@@ -1385,7 +1498,8 @@ export function summarizeCalibrationResults(manifest, resultsById) {
       id: example.id,
       kind: example.kind,
       expectedVerdict: example.expectedVerdict,
-      actualVerdict: review?.verdict ?? (flagged ? 'REJECT' : 'PASS'),
+      actualVerdict: missingResult ? 'ERROR' : (review.verdict ?? (flagged ? 'REJECT' : 'PASS')),
+      missingResult,
       flagged,
       redRubricIds,
       mustRedRubricIds: example.mustRedRubricIds ?? [],
@@ -1405,7 +1519,7 @@ export function summarizeCalibrationResults(manifest, resultsById) {
   const allAntiRecall = allAntiTotal === 0 ? 1 : allAntiDetected / allAntiTotal;
   const falsePositiveRate = positiveTotal === 0 ? 0 : positiveFalsePositives / positiveTotal;
   const positiveControlPresent = positiveTotal >= 1;
-  const zeroFalsePositivePassed = positiveControlPresent && positiveFalsePositives === 0;
+  const zeroFalsePositivePassed = positiveControlPresent && positiveFalsePositives === 0 && positiveMissing === 0;
   const requiredExtensionPassed = requiredExtensionHit === requiredExtensionTotal;
 
   return {
@@ -1434,8 +1548,9 @@ export function summarizeCalibrationResults(manifest, resultsById) {
     },
     positiveControls: {
       total: positiveTotal,
-      passed: positiveTotal - positiveFalsePositives,
+      passed: positivePassed,
       falsePositives: positiveFalsePositives,
+      missing: positiveMissing,
       falsePositiveRate,
       present: positiveControlPresent,
     },

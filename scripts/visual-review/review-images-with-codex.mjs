@@ -11,10 +11,12 @@ import {
   VALID_REVIEW_MODES,
   appendRubricToPrompt,
   asStringList,
+  assertAllowedArgs,
   assertCompliantEnvironment,
   assertCompliantReviewerModel,
   assertCompliantRuntimeTranscript,
   assertStandardRubricAlignment,
+  getBooleanFlag,
   getSingleStringArg,
   loadSensorContext,
   parseRepeatedArgs,
@@ -125,9 +127,29 @@ function resolveImageRoles(mode, count, customLabels) {
   return Array.from({ length: count }, (_, idx) => `frame-${idx + 1}`);
 }
 
+const ALLOWED_ARGS = Object.freeze([
+  'help',
+  'mode',
+  'image',
+  'frame-label',
+  'sensor-json',
+  'out',
+  'raw-out',
+  'rubric',
+  'prompt',
+  'schema',
+  'model',
+  'author-family',
+  'reasoning-effort',
+  'gate',
+  'binary',
+  'timeout-ms',
+]);
+
 async function main() {
   const args = parseRepeatedArgs(process.argv.slice(2));
-  if (args.help) {
+  assertAllowedArgs(args, ALLOWED_ARGS);
+  if (getBooleanFlag(args, 'help', false)) {
     usage();
     return;
   }
@@ -151,7 +173,7 @@ async function main() {
   const outArg = getSingleStringArg(args, 'out');
   if (!outArg) throw new Error('--out is required');
 
-  const gate = args.gate === true;
+  const gate = getBooleanFlag(args, 'gate', false);
   const reasoningArg = getSingleStringArg(args, 'reasoning-effort');
   const reasoningEffort = reasoningArg ? reasoningArg.toLowerCase() : DEFAULT_REASONING_EFFORT;
   if (gate && reasoningEffort !== DEFAULT_REASONING_EFFORT) {
@@ -166,6 +188,11 @@ async function main() {
   }
 
   const authorFamilyArg = getSingleStringArg(args, 'author-family');
+  if (gate && !authorFamilyArg) {
+    throw new Error(
+      '--author-family <google|openai|anthropic> is required in --gate mode to enforce cross-family independence',
+    );
+  }
   const modelArg = getSingleStringArg(args, 'model');
   const strictIdentity = gate || authorFamilyArg !== null;
 

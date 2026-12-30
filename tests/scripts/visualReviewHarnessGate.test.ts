@@ -14,17 +14,22 @@ import type {
 } from '../../scripts/visual-review/visual-review-core.mjs';
 import {
   appendRubricToPrompt,
+  assertAllowedArgs,
   assertCompliantEnvironment,
   assertCompliantReviewerModel,
   assertCompliantRuntimeTranscript,
   assertSafeRepoRelativePath,
   escapePlaywrightSpecFilter,
   evaluateRedGreenContract,
+  getBooleanFlag,
   inferModelFamily,
   isForbiddenGlmModel,
+  parsePlaywrightJsonReport,
+  parseRepeatedArgs,
   readRubric,
   redactCredentialsInText,
   summarizeCalibrationResults,
+  toPortablePath,
   validatePngBuffer,
   validateReviewAgainstSchema,
   validateReviewDraft,
@@ -551,10 +556,55 @@ describe('review-images-with-codex.mjs CLI gate, sequence, compliance & failure 
       rubricItemCount: 15,
     });
     expect(saved.audit.images[0].sha256).toBe(sha256Hex(imgBuf));
+    expect(saved.audit.images[0].path).toBe('shot.png');
+    expect(saved.audit.images[0].path).not.toContain(os.tmpdir());
 
     const captured = JSON.parse(await fs.readFile(path.join(captureDir, 'call-0.json'), 'utf8'));
     expect(captured.args).toContain('-c');
     expect(captured.args).toContain('model_reasoning_effort="high"');
+  });
+
+  it('rejects --gate without --author-family, invalid boolean flags, and unknown CLI options', async () => {
+    const dir = await makeTempDir('vlm-gate-flags-');
+    const imgPath = path.join(dir, 'shot.png');
+    await fs.writeFile(imgPath, makeSolidPng(2, 2, [0, 0, 0, 255]));
+
+    const missingAuthor = await runCli(reviewScript, [
+      '--mode', 'single',
+      '--image', imgPath,
+      '--out', path.join(dir, 'no-author.json'),
+      '--model', 'gpt-5.4',
+      '--gate',
+    ]);
+    expect(missingAuthor.code).toBe(1);
+    expect(missingAuthor.stderr).toContain('--author-family');
+
+    const badBool = await runCli(reviewScript, [
+      '--mode', 'single',
+      '--image', imgPath,
+      '--out', path.join(dir, 'bad-bool.json'),
+      '--model', 'gpt-5.4',
+      '--author-family', 'google',
+      '--gate', 'bogus',
+    ]);
+    expect(badBool.code).toBe(1);
+    expect(badBool.stderr).toContain('Invalid boolean value for --gate');
+
+    const unknownOpt = await runCli(reviewScript, [
+      '--mode', 'single',
+      '--image', imgPath,
+      '--out', path.join(dir, 'unknown.json'),
+      '--not-a-real-flag',
+    ]);
+    expect(unknownOpt.code).toBe(1);
+    expect(unknownOpt.stderr).toContain('Unknown option: --not-a-real-flag');
+
+    expect(getBooleanFlag(parseRepeatedArgs(['--gate=true']), 'gate')).toBe(true);
+    expect(getBooleanFlag(parseRepeatedArgs(['--gate=false']), 'gate')).toBe(false);
+    expect(() => assertAllowedArgs(parseRepeatedArgs(['--bogus']), ['gate'])).toThrow(/Unknown option/);
+    expect(toPortablePath(path.join(repoRoot, 'scripts/visual-review/rubric.json'), repoRoot))
+      .toBe('scripts/visual-review/rubric.json');
+    expect(toPortablePath('/Users/example/secret/shot.png', repoRoot)).toBe('shot.png');
   });
 
   it('rejects --gate when model returns draftOnly:true, reasoning_effort override, duplicate scalar args, or untrusted OPENAI_BASE_URL', async () => {
@@ -806,9 +856,12 @@ describe('generate-triptych.mjs --mode red-green hardened contract & security pr
       | 'corrupt-png'
       | 'base-infra-crash'
       | 'base-page-crash'
+      | 'base-click-with-expect-snippet'
+      | 'base-webkit-project-mismatch'
       | 'base-timeout'
       | 'head-skip-escape'
-      | 'head-empty-results',
+      | 'head-empty-results'
+      | 'multi-test-attachment-pairing',
     expectedBinaryFixtureSha?: string,
   ): Promise<string> {
     const binPath = path.join(dir, `fake-pw-${mode}.mjs`);
@@ -849,8 +902,16 @@ if (!origCfg.includes('retain-on-failure')) {
   process.exit(97);
 }
 
-// Verify spec filter arg is regex-escaped
-const specFilterArg = args[3];
+// Verify --project=chromium and PLAYWRIGHT_JSON_OUTPUT_FILE override are both passed
+if (!args.includes('--project=chromium')) {
+  console.error('Missing --project=chromium in Playwright args: ' + args.join(' '));
+  process.exit(96);
+}
+if (process.env.PLAYWRIGHT_JSON_OUTPUT_FILE !== reportPath) {
+  console.error('PLAYWRIGHT_JSON_OUTPUT_FILE was not set to reportPath');
+  process.exit(94);
+}
+const specFilterArg = args[4];
 if (!new RegExp(specFilterArg).test(path.join(process.cwd(), specRel))) {
   console.error('Escaped spec filter did not match spec path: ' + specFilterArg);
   process.exit(96);
@@ -871,21 +932,38 @@ fs.mkdirSync(outDir, { recursive: true });
 const mode = ${JSON.stringify(mode)};
 const isFixed = widgetSrc.includes('fixed = true');
 
-const writePng = (buf) => fs.writeFileSync(path.join(outDir, 'state.png'), buf);
-const writeWebm = (buf) => fs.writeFileSync(path.join(outDir, 'recording.webm'), buf);
+const writePng = (buf, name = 'state.png') => {
+  const dest = path.join(outDir, name);
+  fs.writeFileSync(dest, buf);
+  return dest;
+};
+const writeWebm = (buf) => {
+  const dest = path.join(outDir, 'recording.webm');
+  fs.writeFileSync(dest, buf);
+  return dest;
+};
 
+let pngPath = '';
+let alwaysGreenPngPath = '';
 if (mode === 'corrupt-png' && phase === 'after') {
-  writePng(Buffer.from('not-a-valid-png-at-all'));
+  pngPath = writePng(Buffer.from('not-a-valid-png-at-all'));
   writeWebm(Buffer.from(${JSON.stringify(afterWebmB64)}, 'base64'));
 } else if (mode === 'missing-head-png' && phase === 'after') {
   writeWebm(Buffer.from(${JSON.stringify(afterWebmB64)}, 'base64'));
 } else if (mode === 'missing-head-video' && phase === 'after') {
-  writePng(Buffer.from(${JSON.stringify(afterPngB64)}, 'base64'));
+  pngPath = writePng(Buffer.from(${JSON.stringify(afterPngB64)}, 'base64'));
 } else if (mode === 'fake-12byte-webm' && phase === 'after') {
-  writePng(Buffer.from(${JSON.stringify(afterPngB64)}, 'base64'));
+  pngPath = writePng(Buffer.from(${JSON.stringify(afterPngB64)}, 'base64'));
   writeWebm(Buffer.from(${JSON.stringify(fake12ByteWebmB64)}, 'base64'));
+} else if (mode === 'multi-test-attachment-pairing') {
+  alwaysGreenPngPath = writePng(Buffer.from(${JSON.stringify(beforePngB64)}, 'base64'), 'always-green-finished-1.png');
+  pngPath = writePng(
+    Buffer.from(phase === 'before' ? ${JSON.stringify(beforePngB64)} : ${JSON.stringify(afterPngB64)}, 'base64'),
+    phase === 'before' ? 'test-failed-1.png' : 'test-finished-2.png',
+  );
+  writeWebm(Buffer.from(phase === 'before' ? ${JSON.stringify(beforeWebmB64)} : ${JSON.stringify(afterWebmB64)}, 'base64'));
 } else {
-  writePng(Buffer.from(phase === 'before' ? ${JSON.stringify(beforePngB64)} : ${JSON.stringify(afterPngB64)}, 'base64'));
+  pngPath = writePng(Buffer.from(phase === 'before' ? ${JSON.stringify(beforePngB64)} : ${JSON.stringify(afterPngB64)}, 'base64'));
   writeWebm(Buffer.from(phase === 'before' ? ${JSON.stringify(beforeWebmB64)} : ${JSON.stringify(afterWebmB64)}, 'base64'));
 }
 
@@ -895,10 +973,13 @@ const makeReport = (specs, stats, errors = []) => ({
   suites: [{ title: specRel, specs }],
 });
 
+const pngAttachment = pngPath ? [{ name: 'screenshot', contentType: 'image/png', path: pngPath }] : [];
+const greenAttachment = alwaysGreenPngPath ? [{ name: 'screenshot', contentType: 'image/png', path: alwaysGreenPngPath }] : [];
+
 let exitCode = isFixed ? 0 : 1;
 let report = isFixed
   ? makeReport(
-      [{ title: 'fixes widget regression', tests: [{ projectName: 'chromium', status: 'expected', results: [{ status: 'passed' }] }] }],
+      [{ title: 'fixes widget regression', tests: [{ projectName: 'chromium', status: 'expected', results: [{ status: 'passed', attachments: pngAttachment }] }] }],
       { expected: 1, unexpected: 0, flaky: 0, skipped: 0 },
     )
   : makeReport(
@@ -909,6 +990,7 @@ let report = isFixed
           status: 'unexpected',
           results: [{
             status: 'failed',
+            attachments: pngAttachment,
             error: { message: 'expect(received).toBe(true)', stack: 'Error: expect...\\n    at widget.spec.ts:10:5' },
           }],
         }],
@@ -916,7 +998,77 @@ let report = isFixed
       { expected: 0, unexpected: 1, flaky: 0, skipped: 0 },
     );
 
-if (mode === 'base-unexpected-pass') {
+if (mode === 'multi-test-attachment-pairing') {
+  exitCode = isFixed ? 0 : 1;
+  report = isFixed
+    ? makeReport(
+        [
+          { title: 'always green smoke', tests: [{ projectName: 'chromium', status: 'expected', results: [{ status: 'passed', attachments: greenAttachment }] }] },
+          { title: 'fixes widget regression', tests: [{ projectName: 'chromium', status: 'expected', results: [{ status: 'passed', attachments: pngAttachment }] }] },
+        ],
+        { expected: 2, unexpected: 0, flaky: 0, skipped: 0 },
+      )
+    : makeReport(
+        [
+          { title: 'always green smoke', tests: [{ projectName: 'chromium', status: 'expected', results: [{ status: 'passed', attachments: greenAttachment }] }] },
+          {
+            title: 'fixes widget regression',
+            tests: [{
+              projectName: 'chromium',
+              status: 'unexpected',
+              results: [{
+                status: 'failed',
+                attachments: pngAttachment,
+                error: { message: 'expect(received).toBe(true)', matcherResult: { pass: false } },
+              }],
+            }],
+          },
+        ],
+        { expected: 1, unexpected: 1, flaky: 0, skipped: 0 },
+      );
+} else if (mode === 'base-click-with-expect-snippet' && phase === 'before') {
+  exitCode = 1;
+  report = makeReport(
+    [{
+      title: 'fixes widget regression',
+      tests: [{
+        projectName: 'chromium',
+        status: 'unexpected',
+        results: [{
+          status: 'failed',
+          attachments: pngAttachment,
+          error: {
+            message: [
+              'Error: locator.click: Element is not attached to the DOM',
+              '  10 | await btn.click();',
+              '> 11 | expect(status).toBe("ready");',
+              '    at widget.spec.ts:10:5',
+            ].join('\\n'),
+          },
+        }],
+      }],
+    }],
+    { expected: 0, unexpected: 1, flaky: 0, skipped: 0 },
+  );
+} else if (mode === 'base-webkit-project-mismatch') {
+  exitCode = isFixed ? 0 : 1;
+  report = isFixed
+    ? makeReport(
+        [{ title: 'fixes widget regression', tests: [{ projectName: 'webkit', status: 'expected', results: [{ status: 'passed', attachments: pngAttachment }] }] }],
+        { expected: 1, unexpected: 0, flaky: 0, skipped: 0 },
+      )
+    : makeReport(
+        [{
+          title: 'fixes widget regression',
+          tests: [{
+            projectName: 'webkit',
+            status: 'unexpected',
+            results: [{ status: 'failed', attachments: pngAttachment, error: { message: 'expect(received).toBe(true)' } }],
+          }],
+        }],
+        { expected: 0, unexpected: 1, flaky: 0, skipped: 0 },
+      );
+} else if (mode === 'base-unexpected-pass') {
   exitCode = 0;
   report = makeReport(
     [{ title: 'fixes widget regression', tests: [{ projectName: 'chromium', status: 'expected', results: [{ status: 'passed' }] }] }],
@@ -1043,6 +1195,28 @@ process.exit(exitCode);
     expect(new RegExp(escaped).test('/tmp/wt/tests/e2e/widget+fix[1].spec.ts')).toBe(true);
     expect(new RegExp(escaped).test('/tmp/wt/tests/e2e/widgetXfix1.spec.ts')).toBe(false);
 
+    const clickWithSnippet = parsePlaywrightJsonReport({
+      errors: [],
+      stats: { expected: 0, unexpected: 1, flaky: 0, skipped: 0 },
+      suites: [{
+        title: 'x.spec.ts',
+        specs: [{
+          title: 'click error with expect in snippet',
+          tests: [{
+            projectName: 'chromium',
+            status: 'unexpected',
+            results: [{
+              status: 'failed',
+              error: {
+                message: 'Error: locator.click: detached\n  10 | await btn.click();\n> 11 | expect(a).toBe(b);',
+              },
+            }],
+          }],
+        }],
+      }],
+    });
+    expect(clickWithSnippet.tests[0].isAssertionFailure).toBe(false);
+
     expect(() => evaluateRedGreenContract({
       baseSha: 'aaa',
       headSha: 'bbb',
@@ -1089,6 +1263,28 @@ process.exit(exitCode);
     expect(receipt.before.screenshots[0]).toMatchObject({ width: 4, height: 4 });
     expect(receipt.after.videos[0].sha256).toMatch(/^[a-f0-9]{64}$/);
     expect(receipt.diffs[0]).toMatchObject({ status: 'generated', changedPixels: 16 });
+
+    // Multi-test spec: pairs red-to-green test attachments (test-failed-1.png vs test-finished-2.png), NOT always-green test
+    const multiPw = await createFakePlaywrightBinary(dir, 'multi-test-attachment-pairing');
+    const multiOut = path.join(dir, 'evidence-multi');
+    const multiRes = await runCli(triptychScript, [
+      '--mode', 'red-green',
+      '--base', baseSha,
+      '--head', headSha,
+      '--spec', specRel,
+      '--out-dir', multiOut,
+      '--playwright-bin', multiPw,
+    ], { cwd: repoDir });
+    expect(multiRes.code).toBe(0);
+    const multiReceipt = JSON.parse(await fs.readFile(path.join(multiOut, 'red-green-receipt.json'), 'utf8'));
+    expect(multiReceipt.diffs).toHaveLength(1);
+    expect(multiReceipt.diffs[0]).toMatchObject({
+      status: 'generated',
+      before: 'before/test-failed-1.png',
+      after: 'after/test-finished-2.png',
+      changedPixels: 16,
+    });
+    expect(multiReceipt.diffs[0].testId).toContain('fixes widget regression');
   });
 
   it('refuses receipt on missing PNG/video, corrupt PNG, infra crash, base PASS, head FAIL, and path traversal', async () => {
@@ -1116,6 +1312,8 @@ process.exit(exitCode);
         | 'corrupt-png'
         | 'base-infra-crash'
         | 'base-page-crash'
+        | 'base-click-with-expect-snippet'
+        | 'base-webkit-project-mismatch'
         | 'base-timeout'
         | 'head-skip-escape'
         | 'head-empty-results';
@@ -1129,6 +1327,8 @@ process.exit(exitCode);
       { mode: 'corrupt-png', pattern: /Corrupt or undecodable PNG/ },
       { mode: 'base-infra-crash', pattern: /infrastructure\/config crashes cannot masquerade as RED/ },
       { mode: 'base-page-crash', pattern: /failed due to timeout, worker\/infra crash/ },
+      { mode: 'base-click-with-expect-snippet', pattern: /failed due to timeout, worker\/infra crash/ },
+      { mode: 'base-webkit-project-mismatch', pattern: /ran under project "webkit" instead of required "chromium"/ },
       { mode: 'base-timeout', pattern: /failed due to timeout, worker\/infra crash/ },
       { mode: 'head-skip-escape', pattern: /was skipped or did not pass on head revision/ },
       { mode: 'head-empty-results', pattern: /executed 0 passing test cases|was skipped or did not pass on head revision/ },
@@ -1267,6 +1467,8 @@ describe('run-calibration-suite.mjs mustRed accuracy, blind opaque paths & posit
     }
 
     const okSummary = JSON.parse(await fs.readFile(path.join(okOut, 'calibration-summary.json'), 'utf8'));
+    expect(okSummary.manifestPath).toBe('calibration-manifest.json');
+    expect(okSummary.manifestPath).not.toContain(os.tmpdir());
     expect(okSummary).toMatchObject({
       passed: true,
       zeroFalsePositivePassed: true,
@@ -1329,6 +1531,43 @@ describe('run-calibration-suite.mjs mustRed accuracy, blind opaque paths & posit
     const noControlRes = await runCli(calibrationScript, ['--dry-run', '--manifest', noControlManifest]);
     expect(noControlRes.code).toBe(1);
     expect(noControlRes.stderr).toContain('at least 1 positive-control');
+
+    // 4. Calibration manifest path boundary: bad example.id, escaping example.file, and symlink escape MUST fail
+    const badIdManifest = path.join(dir, 'bad-id.json');
+    await fs.writeFile(
+      badIdManifest,
+      JSON.stringify({
+        version: '2026-12-29',
+        examples: [
+          { id: '../escape', file: '11-control-clean-heic-svg-pass.png', kind: 'positive-control', expectedVerdict: 'PASS' },
+        ],
+      }),
+      'utf8',
+    );
+    const badIdRes = await runCli(calibrationScript, ['--dry-run', '--manifest', badIdManifest]);
+    expect(badIdRes.code).toBe(1);
+    expect(badIdRes.stderr).toContain('Invalid calibration example id');
+
+    const badFileManifest = path.join(dir, 'bad-file.json');
+    await fs.writeFile(
+      badFileManifest,
+      JSON.stringify({
+        version: '2026-12-29',
+        examples: [
+          { id: 'control-1', file: '../outside.png', kind: 'positive-control', expectedVerdict: 'PASS' },
+        ],
+      }),
+      'utf8',
+    );
+    const badFileRes = await runCli(calibrationScript, ['--dry-run', '--manifest', badFileManifest]);
+    expect(badFileRes.code).toBe(1);
+    expect(badFileRes.stderr).toContain('escapes manifest directory');
+
+    // Missing review result must report actualVerdict='ERROR' and MUST NOT count positive control as passed
+    const missingResultSummary = summarizeCalibrationResults(manifest, new Map());
+    expect(missingResultSummary.positiveControls).toMatchObject({ total: 1, passed: 0, missing: 1 });
+    expect(missingResultSummary.zeroFalsePositivePassed).toBe(false);
+    expect(missingResultSummary.entries.every((e) => e.actualVerdict === 'ERROR' && e.missingResult)).toBe(true);
 
     // Direct unit check on Sample 10 `any` mode: unrelated VR-14 alone MUST NOT satisfy mustRed=[VR-06,VR-07,VR-13]
     const sample10Manifest: CalibrationManifest = {

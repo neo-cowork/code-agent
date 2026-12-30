@@ -8,10 +8,12 @@ import { spawn } from 'node:child_process';
 import {
   DimensionMismatchError,
   asStringList,
+  assertAllowedArgs,
   assertSafeRepoRelativePath,
   createPixelDiff,
   escapePlaywrightSpecFilter,
   evaluateRedGreenContract,
+  getBooleanFlag,
   getSingleStringArg,
   listPngFiles,
   parsePlaywrightJsonReport,
@@ -23,6 +25,22 @@ import {
 
 const defaultSpec = 'tests/e2e/visual-shotbase.spec.ts';
 const defaultConfig = 'tests/e2e/playwright.e2e.config.ts';
+const defaultProject = 'chromium';
+const ALLOWED_ARGS = Object.freeze([
+  'help',
+  'mode',
+  'base',
+  'head',
+  'out-dir',
+  'spec',
+  'extra-spec-file',
+  'config',
+  'project',
+  'node-modules-dir',
+  'playwright-bin',
+  'require-formal',
+  'allow-non-linux-probe',
+]);
 
 function usage() {
   console.log(`Generate visual triptych or red-green regression evidence for a UI change
@@ -230,6 +248,7 @@ async function stagePhaseArtifacts({ sourceDir, targetDir, outDir, prefix }) {
   ]);
 
   const screenshots = [];
+  const screenshotsBySource = new Map();
   const usedNames = new Set();
   for (let i = 0; i < pngSources.length; i += 1) {
     const src = pngSources[i];
@@ -243,14 +262,21 @@ async function stagePhaseArtifacts({ sourceDir, targetDir, outDir, prefix }) {
     const dest = path.join(targetDir, name);
     await fs.writeFile(dest, buffer);
     const digest = await sha256File(dest);
-    screenshots.push({
+    const stagedEntry = {
       file: path.relative(outDir, dest).split(path.sep).join('/'),
       basename: name,
       sha256: digest.sha256,
       bytes: digest.bytes,
       width: dims.width,
       height: dims.height,
-    });
+    };
+    screenshots.push(stagedEntry);
+    screenshotsBySource.set(path.resolve(src), stagedEntry);
+    try {
+      screenshotsBySource.set(await fs.realpath(src), stagedEntry);
+    } catch {
+      // Best-effort realpath alias.
+    }
   }
 
   const videos = [];
@@ -275,7 +301,7 @@ async function stagePhaseArtifacts({ sourceDir, targetDir, outDir, prefix }) {
     });
   }
 
-  return { screenshots, videos };
+  return { screenshots, screenshotsBySource, videos };
 }
 
 async function recordRevisionSnapshot({ worktree, spec, config, output, nonLinuxProbe, playwrightBin }) {
@@ -327,6 +353,7 @@ async function runRedGreenPhase({
   worktree,
   spec,
   config,
+  project,
   outputDir,
   outDir,
   tempArtifactsDir,
@@ -344,6 +371,7 @@ async function runRedGreenPhase({
       'test',
       '--config',
       effectiveConfig,
+      `--project=${project}`,
       escapePlaywrightSpecFilter(spec),
       '--workers=1',
       '--retries=0',
@@ -361,9 +389,11 @@ async function runRedGreenPhase({
         E2E_DISABLE_VIDEO: '0',
         E2E_VISUAL_LOCAL_PROBE: formal ? '0' : '1',
         PLAYWRIGHT_JSON_OUTPUT_NAME: reportJsonPath,
+        PLAYWRIGHT_JSON_OUTPUT_FILE: reportJsonPath,
         RED_GREEN_PHASE: phase,
         RED_GREEN_ARTIFACT_DIR: tempArtifactsDir,
         RED_GREEN_SPEC: spec,
+        RED_GREEN_PROJECT: project,
       },
       allowFailure: true,
     },
@@ -390,6 +420,7 @@ async function runRedGreenPhase({
     testStats,
     log: path.relative(outDir, logPath).split(path.sep).join('/'),
     screenshots: staged.screenshots,
+    screenshotsBySource: staged.screenshotsBySource,
     videos: staged.videos,
   };
 }
@@ -418,26 +449,73 @@ async function generateDiffs(beforeDir, afterDir, diffDir, names) {
   return metrics;
 }
 
-async function generateRedGreenDiffs({ outDir, beforeDir, afterDir, diffDir, beforeShots, afterShots }) {
-  const pairs = [];
-  const afterByName = new Map(afterShots.map((shot) => [shot.basename, shot]));
-
-  for (const bShot of beforeShots) {
-    const exact = afterByName.get(bShot.basename);
-    if (exact) {
-      pairs.push([bShot, exact]);
-    }
+function resolveAttachmentScreenshots(attachments, bySourceMap) {
+  if (!Array.isArray(attachments) || !bySourceMap) return [];
+  const matched = [];
+  for (const att of attachments) {
+    const isPng = att.contentType === 'image/png' || att.path.toLowerCase().endsWith('.png');
+    if (!isPng) continue;
+    const found = bySourceMap.get(path.resolve(att.path));
+    if (found) matched.push(found);
   }
-  if (pairs.length === 0 && beforeShots.length > 0 && afterShots.length > 0) {
-    const pairCount = Math.min(beforeShots.length, afterShots.length);
-    for (let i = 0; i < pairCount; i += 1) {
-      pairs.push([beforeShots[i], afterShots[i]]);
+  return matched;
+}
+
+async function generateRedGreenDiffs({
+  outDir,
+  beforeDir,
+  afterDir,
+  diffDir,
+  beforeShots,
+  afterShots,
+  beforeBySource,
+  afterBySource,
+  baseTestStats,
+  headTestStats,
+}) {
+  const pairs = [];
+  const baseFailedTests = Array.isArray(baseTestStats?.tests)
+    ? baseTestStats.tests.filter((t) => t.status === 'unexpected')
+    : [];
+  const headById = new Map((headTestStats?.tests ?? []).map((t) => [t.id, t]));
+  const hasAnyAttachments = [...(baseTestStats?.tests ?? []), ...(headTestStats?.tests ?? [])]
+    .some((t) => Array.isArray(t.attachments) && t.attachments.length > 0);
+
+  if (hasAnyAttachments && baseFailedTests.length > 0) {
+    for (const baseTest of baseFailedTests) {
+      const headTest = headById.get(baseTest.id);
+      const bShots = resolveAttachmentScreenshots(baseTest.attachments, beforeBySource);
+      const aShots = resolveAttachmentScreenshots(headTest?.attachments, afterBySource);
+      if (bShots.length === 0 || aShots.length === 0) {
+        throw new Error(
+          `Red-green gate rejected: red-to-green test "${baseTest.id}" is missing paired before/after PNG attachments `
+          + `(before=${bShots.length}, after=${aShots.length})`,
+        );
+      }
+      const pairCount = Math.min(bShots.length, aShots.length);
+      for (let i = 0; i < pairCount; i += 1) {
+        pairs.push({ testId: baseTest.id, before: bShots[i], after: aShots[i] });
+      }
+    }
+  } else {
+    const afterByName = new Map(afterShots.map((shot) => [shot.basename, shot]));
+    for (const bShot of beforeShots) {
+      const exact = afterByName.get(bShot.basename);
+      if (exact) {
+        pairs.push({ testId: null, before: bShot, after: exact });
+      }
+    }
+    if (pairs.length === 0 && beforeShots.length > 0 && afterShots.length > 0) {
+      const pairCount = Math.min(beforeShots.length, afterShots.length);
+      for (let i = 0; i < pairCount; i += 1) {
+        pairs.push({ testId: null, before: beforeShots[i], after: afterShots[i] });
+      }
     }
   }
 
   const diffs = [];
   for (let i = 0; i < pairs.length; i += 1) {
-    const [bShot, aShot] = pairs[i];
+    const { testId, before: bShot, after: aShot } = pairs[i];
     const [beforeBuf, afterBuf] = await Promise.all([
       fs.readFile(path.join(beforeDir, bShot.basename)),
       fs.readFile(path.join(afterDir, aShot.basename)),
@@ -450,6 +528,7 @@ async function generateRedGreenDiffs({ outDir, beforeDir, afterDir, diffDir, bef
       const digest = await sha256File(diffPath);
       diffs.push({
         status: 'generated',
+        ...(testId ? { testId } : {}),
         before: bShot.file,
         after: aShot.file,
         diff: path.relative(outDir, diffPath).split(path.sep).join('/'),
@@ -466,6 +545,7 @@ async function generateRedGreenDiffs({ outDir, beforeDir, afterDir, diffDir, bef
       if (error instanceof DimensionMismatchError) {
         diffs.push({
           status: 'skipped-dimension-mismatch',
+          ...(testId ? { testId } : {}),
           before: bShot.file,
           after: aShot.file,
           error: error.message,
@@ -513,11 +593,6 @@ async function removeTempWorktree(repoRoot, worktree) {
     capture: true,
     allowFailure: true,
   });
-  await run('git', ['worktree', 'prune'], {
-    cwd: repoRoot,
-    capture: true,
-    allowFailure: true,
-  });
 
   let stillExists = false;
   try {
@@ -528,17 +603,18 @@ async function removeTempWorktree(repoRoot, worktree) {
   }
   const registered = await listRegisteredWorktrees(repoRoot);
   const stillRegistered = registered.some((wt) => wt === resolvedTarget || wt === realTarget);
-  if (stillExists || stillRegistered) {
+  if (result.code !== 0 || stillExists || stillRegistered) {
     throw new Error(
       `Failed to cleanly remove temporary worktree ${worktree} `
-      + `(stillExists=${stillExists}, stillRegistered=${stillRegistered}): ${result.stderr || result.stdout}`,
+      + `(code=${result.code}, stillExists=${stillExists}, stillRegistered=${stillRegistered}): ${result.stderr || result.stdout}`,
     );
   }
 }
 
 async function main() {
   const args = parseRepeatedArgs(process.argv.slice(2));
-  if (args.help) {
+  assertAllowedArgs(args, ALLOWED_ARGS);
+  if (getBooleanFlag(args, 'help', false)) {
     usage();
     return;
   }
@@ -555,10 +631,13 @@ async function main() {
   const outDirArg = getSingleStringArg(args, 'out-dir');
   if (!outDirArg) throw new Error('--out-dir is required');
 
-  const formal = process.platform === 'linux';
-  if (!formal && args['require-formal'] === true) {
+  const requireFormal = getBooleanFlag(args, 'require-formal', false);
+  getBooleanFlag(args, 'allow-non-linux-probe', false);
+  const project = (getSingleStringArg(args, 'project') ?? defaultProject).toLowerCase();
+  const formal = process.platform === 'linux' && project === 'chromium';
+  if (requireFormal && !formal) {
     throw new Error(
-      `--require-formal enforces Linux/Chromium CI gate; current platform is ${process.platform}.`,
+      `--require-formal enforces Linux/Chromium CI gate; current platform=${process.platform}, project=${project}.`,
     );
   }
 
@@ -659,6 +738,7 @@ async function main() {
         worktree: baseWorktree,
         spec,
         config,
+        project,
         outputDir: beforeDir,
         outDir,
         tempArtifactsDir: path.join(tempRoot, 'artifacts-before'),
@@ -688,6 +768,7 @@ async function main() {
           headRef,
           spec,
           config,
+          project,
           baseExitCode: beforePhase.exitCode,
           headExitCode: 0,
           baseTestStats: beforePhase.testStats,
@@ -716,6 +797,7 @@ async function main() {
         worktree: headWorktree,
         spec,
         config,
+        project,
         outputDir: afterDir,
         outDir,
         tempArtifactsDir: path.join(tempRoot, 'artifacts-after'),
@@ -725,7 +807,7 @@ async function main() {
       });
       await cleanupWorktree(headWorktree);
 
-      // Validate full contract (exit codes, real test stats, non-empty PNG + video on both sides) BEFORE diff/receipt.
+      // Validate full contract (exit codes, real test stats, project match, non-empty PNG + video on both sides) BEFORE diff/receipt.
       const preDiffReceipt = evaluateRedGreenContract({
         baseSha,
         headSha,
@@ -733,6 +815,7 @@ async function main() {
         headRef,
         spec,
         config,
+        project,
         baseExitCode: beforePhase.exitCode,
         headExitCode: afterPhase.exitCode,
         baseTestStats: beforePhase.testStats,
@@ -759,6 +842,10 @@ async function main() {
         diffDir,
         beforeShots: beforePhase.screenshots,
         afterShots: afterPhase.screenshots,
+        beforeBySource: beforePhase.screenshotsBySource,
+        afterBySource: afterPhase.screenshotsBySource,
+        baseTestStats: beforePhase.testStats,
+        headTestStats: afterPhase.testStats,
       });
 
       const receipt = {

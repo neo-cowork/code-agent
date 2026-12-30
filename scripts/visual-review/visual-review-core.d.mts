@@ -86,10 +86,18 @@ export interface RuntimeTranscriptCheckResult extends CodexTranscriptInspection 
   verificationSource: 'runtime-transcript' | 'cli-pinned-model' | 'unverified-default';
 }
 
+export interface PlaywrightAttachmentRef {
+  name: string;
+  contentType: string;
+  path: string;
+}
+
 export interface PlaywrightTestCaseResult {
   id: string;
+  projectName?: string;
   status: string;
   resultStatuses: string[];
+  attachments?: PlaywrightAttachmentRef[];
   isAssertionFailure: boolean;
   isTimeout: boolean;
   isInfraError: boolean;
@@ -128,6 +136,7 @@ export interface RedGreenContractInput {
   headRef?: string;
   spec: string;
   config: string;
+  project?: string;
   baseExitCode: number;
   headExitCode: number;
   baseTestStats: PlaywrightTestStats;
@@ -147,7 +156,8 @@ export interface RedGreenReceipt {
   formal: boolean;
   evidenceTier: 'ci-linux-formal' | 'local-preview';
   platform: string;
-  browser: 'chromium';
+  browser: string;
+  project: string;
   baseSha: string;
   headSha: string;
   baseRef: string;
@@ -212,6 +222,7 @@ export interface CalibrationSummary {
     total: number;
     passed: number;
     falsePositives: number;
+    missing: number;
     falsePositiveRate: number;
     present: boolean;
   };
@@ -231,6 +242,7 @@ export interface CalibrationSummary {
     kind: string;
     expectedVerdict: string;
     actualVerdict: string;
+    missingResult: boolean;
     flagged: boolean;
     redRubricIds: string[];
     mustRedRubricIds: string[];
@@ -257,6 +269,20 @@ export function getSingleStringArg(
   args: Record<string, unknown>,
   name: string,
 ): string | null;
+
+export function getBooleanFlag(
+  args: Record<string, unknown>,
+  name: string,
+  defaultValue?: boolean,
+): boolean;
+
+export function assertAllowedArgs(
+  args: Record<string, unknown>,
+  allowedKeys: readonly string[],
+  options?: { allowPositional?: boolean },
+): void;
+
+export function toPortablePath(targetPath: string, baseDir?: string): string;
 
 export function asStringList(value: unknown): string[];
 
@@ -312,9 +338,15 @@ export function assertCompliantRuntimeTranscript(input: {
   gate?: boolean;
 }): RuntimeTranscriptCheckResult;
 
-export function sha256File(filePath: string): Promise<FileDigestReceipt>;
+export function sha256File(
+  filePath: string,
+  options?: { baseDir?: string },
+): Promise<FileDigestReceipt>;
 
-export function loadSensorContext(sensorJsonPath: string): Promise<SensorContextLoadResult>;
+export function loadSensorContext(
+  sensorJsonPath: string,
+  options?: { baseDir?: string },
+): Promise<SensorContextLoadResult>;
 
 export function extractModelFromCodexJsonl(rawJsonl: unknown): string | null;
 
