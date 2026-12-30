@@ -4,7 +4,16 @@ import { appendFileSync, mkdtempSync, readFileSync, writeFileSync } from 'node:f
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 
-const seed = () => Object.freeze({
+interface Order {
+  version: number;
+  status: 'open' | 'cancelled';
+  item: string;
+  exchange: string | null;
+  refund: boolean;
+  cancelled: boolean;
+}
+
+const seed = (): Readonly<Order> => Object.freeze({
   version: 1, status: 'open', item: '蓝色杯子', exchange: null, refund: false, cancelled: false,
 });
 export const initial = Object.freeze({ O17: seed(), O18: seed() });

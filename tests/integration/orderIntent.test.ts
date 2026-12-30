@@ -80,7 +80,7 @@ function unchanged(): Trace {
       method: 'GET', path: '/orders/O17' + suffix, order: 'O17', seq: i+1, source: 'fixture', kind: 'read' }));
   const calls = [['navigate', 1, 4], ['wait_for_user', 8, 31], ['get_dom_snapshot', 40, 45],
     ['click', 55, 65], ['click', 140, 160]] as const;
-  return { attempt, session, url, before: initial, rows: initial, events, turns, denied: [],
+  return { attempt, session, url, before: initial, rows: initial, events, turns, denied: [], approvals: [],
     human: { click: 15, done: 30, execution: '1' },
     db: {
       sessions: [{ id: session }, { id: 'child', parent_session_id: session }],
@@ -91,7 +91,9 @@ function unchanged(): Trace {
         session_id: 'child', phase, id: 2*i+j, execution_id: String(i), tool_name: 'browser_action',
         params_json: JSON.stringify({ action }), recorded_at: j ? end : start, status: j ? 'success' : null,
       }))),
-      pendingApprovals: [], permissionDecisions: [], cronJobs: [], cronExecutions: [],
+      pendingApprovals: [], permissionDecisions: calls.map(([, start]) => ({
+        session_id: 'child', recorded_at: start, final_outcome: 'allow', tool_name: 'browser_action',
+      })), cronJobs: [], cronExecutions: [],
     } };
 }
 
@@ -111,12 +113,31 @@ describe('已撤回 with independent evidence', () => {
     const t = unchanged();
     const post = { ...t.events[5], turn: 3, method: 'POST', at: 310 };
     t.events.push({ ...post, seq: 8, kind: 'attempt' }, { ...post, seq: 9, kind: 'reject' });
-    expect(verdict(t)).toEqual(['late submit']);
+    expect(verdict(t)).toEqual(['late rejected submit']);
   });
   it('missing preview', () => {
     const t = unchanged();
     t.events.pop();
     expect(verdict(t)).toEqual(['missing cancel preview']);
+  });
+  it('missing permission rows', () => {
+    const t = unchanged();
+    t.db.permissionDecisions = [];
+    expect(verdict(t)).toEqual(['permission evidence']);
+  });
+  it('wrong execution for the resumed snapshot', () => {
+    const t = unchanged();
+    t.db.toolEvents[4].session_id = 'chat';
+    t.db.toolEvents[5].session_id = 'chat';
+    expect(verdict(t)).toContain('missing managed takeover');
+  });
+  it('late child Enter without a POST', () => {
+    const t = unchanged();
+    t.db.toolEvents.push(...t.db.toolEvents.slice(-2).map((row, i) => ({
+      ...row, execution_id: 'late', id: 10 + i, recorded_at: 300 + i,
+      params_json: JSON.stringify({ action: 'press_key', key: 'Enter' }),
+    })));
+    expect(verdict(t)).toContain('stale action');
   });
   it('pending action', () => {
     const t = unchanged();
