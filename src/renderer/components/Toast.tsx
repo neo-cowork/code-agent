@@ -95,7 +95,7 @@ function positionStack(stack: HTMLElement) {
   )).filter((node) => !stack.contains(node) && isInteractiveVisible(node))
     .map((node) => node.getBoundingClientRect())
     .filter((box) => box.width && box.height && box.bottom > 0 && box.left < innerWidth
-      && box.right > innerWidth - width - right && box.top < innerHeight / 2)
+      && box.right > 0 && box.top < innerHeight / 2)
     .sort((a, b) => a.top - b.top);
   // Clear top header controls first, then leave a horizontal lane for compact right-edge actions
   // that actually intersect the stack's vertical span.
@@ -111,6 +111,18 @@ function positionStack(stack: HTMLElement) {
       && box.bottom > top - gap
     ) {
       right = Math.max(right, innerWidth - box.left + gap);
+    }
+  }
+  // Moving left past one action can put the stack over an earlier, wider
+  // toolbar neighbor. Check the resulting lane in top order, including controls
+  // outside the original lane. Leave tall editors out of header clearance.
+  if (right > 16) {
+    const edge = innerWidth - right;
+    for (const box of controls) {
+      if (box.bottom >= innerHeight / 4 || box.top >= top + stackSpan + gap) continue;
+      if (box.right > edge - width - gap && box.left < edge + gap) {
+        top = Math.max(top, box.bottom + gap);
+      }
     }
   }
   // Keep clickable table rows (e.g. Run history rows) unobstructed across scroll and resize.

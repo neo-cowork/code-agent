@@ -124,6 +124,30 @@ describe('toast placement keeps page-header actions clear', () => {
     expect(screen.getByText('Meeting')).toBeTruthy();
   });
 
+  it.each([true, false])('clears both toolbar buttons after shifting left (refresh first: %s)', (refreshFirst) => {
+    vi.stubGlobal('innerWidth', 1440);
+    vi.stubGlobal('innerHeight', 900);
+    const boxes = [new DOMRect(1018.61, 121, 281.22, 28), new DOMRect(1307.83, 121, 116, 28)];
+    if (!refreshFirst) boxes.reverse();
+    render(<><button>First</button><button>Second</button><ToastContainer /></>);
+    screen.getAllByRole('button').forEach((button, i) => {
+      vi.spyOn(button, 'getBoundingClientRect').mockReturnValue(boxes[i]);
+    });
+    act(() => { useToastStore.getState().addToast('info', 'Meeting', 0); });
+    const stack = screen.getByRole('alert').parentElement!;
+    for (const height of [220, 152]) {
+      Object.defineProperty(stack, 'scrollHeight', { configurable: true, value: height });
+      fireEvent.resize(window);
+      const right = innerWidth - parseFloat(stack.style.right);
+      const top = parseFloat(stack.style.top);
+      expect(right - 384).toBeGreaterThanOrEqual(16);
+      expect(top + height).toBeLessThanOrEqual(innerHeight / 2);
+      for (const box of boxes) {
+        expect(right <= box.left - 8 || right - 384 >= box.right + 8 || top >= box.bottom + 8).toBe(true);
+      }
+    }
+  });
+
   it('keeps both meeting and denied warning unclipped when a wide textarea crosses y=150', () => {
     vi.stubGlobal('innerWidth', 1200);
     vi.stubGlobal('innerHeight', 800);
