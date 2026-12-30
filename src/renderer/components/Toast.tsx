@@ -187,18 +187,48 @@ function useFocusedPreviewClearance() {
     if (!focused) return;
     let toolbar: HTMLElement | null = null;
     let unregister: (() => void) | undefined;
-    const sync = () => {
+    let pane: HTMLElement | null = null;
+    let originalMargin = '';
+    const restorePane = () => {
+      if (pane) pane.style.marginLeft = originalMargin;
+      pane = null;
+    };
+    let slot: HTMLElement | null = null;
+    const sync = (resize = false) => {
       const next = document.querySelector<HTMLElement>('[data-testid="artifact-follow-complete"]');
-      if (toolbar === next) return;
-      unregister?.();
-      toolbar = next;
-      unregister = toolbar ? registerTopBanner(toolbar) : undefined;
+      if (toolbar !== next) {
+        unregister?.();
+        toolbar = next;
+        unregister = toolbar ? registerTopBanner(toolbar) : undefined;
+      }
+      // PreviewPanel places the scrollable source/editor/preview immediately
+      // after the mode strip. Keep its first column outside the collapsed slot.
+      const meeting = document.querySelector<HTMLElement>('[data-slot="meeting-reminder"][data-anchor="top-left"]');
+      const content = meeting && toolbar?.nextElementSibling;
+      if (!resize && pane === content && meeting === slot) return;
+      slot = meeting;
+      if (pane !== content) {
+        restorePane();
+        if (content instanceof HTMLElement) {
+          pane = content;
+          originalMargin = pane.style.marginLeft;
+        }
+      }
+      if (pane && meeting && toolbar) {
+        const edge = meeting.offsetLeft + meeting.offsetWidth;
+        const inset = Math.max(0, edge + 16 - toolbar.getBoundingClientRect().left);
+        pane.style.marginLeft = `${inset}px`;
+      }
     };
     sync();
-    const changes = new MutationObserver(sync);
-    changes.observe(document.body, { childList: true, subtree: true });
+    const changes = new MutationObserver(() => sync());
+    const resize = () => sync(true);
+    changes.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['data-anchor'] });
+    window.addEventListener('resize', resize);
     return () => {
       changes.disconnect();
+      window.removeEventListener('resize', resize);
+      restorePane();
       unregister?.();
     };
   }, [focused]);

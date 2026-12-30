@@ -148,16 +148,24 @@ describe('shared application feedback surface', () => {
         <button data-testid="preview-mode-preview">Preview</button>
         <button data-testid="preview-mode-source">Source</button>
         <button data-testid="preview-mode-edit">Edit</button>
-      </div></>);
+      </div><div data-testid="preview-body">First line</div></>);
       const toolbar = screen.getByTestId('artifact-follow-complete');
       const bounds = vi.spyOn(toolbar, 'getBoundingClientRect');
       bounds.mockReturnValue(new DOMRect(0, 86, 1000, 38));
+      const content = screen.getByTestId('preview-body');
+      vi.spyOn(meeting, 'offsetLeft', 'get').mockReturnValue(16);
+      vi.spyOn(meeting, 'offsetWidth', 'get').mockReturnValue(280);
       await act(async () => { await Promise.resolve(); });
       fireEvent.resize(window);
+      expect(content.style.marginLeft).toBe('312px');
       expect(meeting.style.top).toBe('132px');
       bounds.mockReturnValue(new DOMRect(0, 86, 1000, 52));
       fireEvent.resize(window);
       expect(meeting.style.top).toBe('146px');
+      await act(async () => { useAppStore.setState({ sidebarCollapsed: false }); });
+      expect(content.style.marginLeft).toBe('');
+      await act(async () => { useAppStore.setState({ sidebarCollapsed: true }); });
+      expect(content.style.marginLeft).toBe('312px');
       rerender(<>{shell}</>);
       await act(async () => { await Promise.resolve(); });
       expect(meeting.style.top).toBe('');
