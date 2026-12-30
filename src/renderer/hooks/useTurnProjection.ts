@@ -6,8 +6,10 @@ import { isOfflineSendFailureCode } from '../utils/offlineSend';
 // ============================================================================
 
 import { useMemo } from 'react';
+import { useShallow } from 'zustand/react/shallow';
 import { getLastConversationTurnIndex } from '../utils/conversationTurns';
 import type { Message, MessageMetadata } from '@shared/contract';
+import type { Task } from '@shared/contract/backgroundTask';
 import { isTurnOpeningMessage, parseGoalNoticeMessageId } from '@shared/contract/message';
 import {
   findRegisteredSystemEvent,
@@ -22,7 +24,8 @@ import { isModelFallbackNoticeContent } from '../components/features/chat/fallba
 import { dropEndedRecoveryNotices, isContextCompressionSignalContent } from '../components/features/chat/contextCompressionSignal';
 import { measureStreamingPerformanceTiming } from '../utils/streamingPerformanceMetrics';
 import { isToolResultEcho } from '@shared/toolResultEcho';
-import { isDelegationTool } from '../utils/agentActivity';
+import { isDelegationTool, isTaskTerminalStatus } from '../utils/agentActivity';
+import { useBackgroundTaskStore } from '../stores/backgroundTaskStore';
 import { projectStoppedDispatches } from '../utils/stoppedDispatches';
 import { settleStoppedPartialNotes } from '../utils/stoppedPartialNote';
 import { bareInterruptionNode, stoppedPartialText } from '../utils/bareInterruptionNode';
@@ -1078,6 +1081,19 @@ function markRecoveredFailures(turns: TraceTurn[]): void {
   }
 }
 
+/**
+ * Restored steps of background helpers with nothing left to run: the command was stopped at its time limit,
+ * or the helper ended. Their task row tells the outcome, while the unfinished step would read as a command
+ * still running. A step cut off by an app restart keeps its own notice.
+ */
+function endedHelperMessageIds(messages: Message[], tasks: Task[]): string[] {
+  return messages.flatMap(({ id, metadata }) => {
+    if (!metadata?.streamRecoveryRunId || metadata.streamInterruptionReason) return [];
+    const task = tasks.find((candidate) => candidate.id === metadata.streamRecoveryRunId);
+    return task && (task.metadata?.commandTimedOut === true || isTaskTerminalStatus(task.status)) ? [id] : [];
+  });
+}
+
 export function useTurnProjection(
   messages: Message[],
   sessionId: string | null,
@@ -1085,8 +1101,12 @@ export function useTurnProjection(
   launchRequests: SwarmLaunchRequest[] = [],
   neoWorkCards: NeoWorkCardDetail[] = [],
 ): TraceProjection {
+  const endedIds = useBackgroundTaskStore(useShallow((state) => endedHelperMessageIds(messages, state.tasks)));
   return useMemo(
-    () => projectTurns(messages, sessionId, isProcessing, launchRequests, neoWorkCards),
-    [messages, sessionId, isProcessing, launchRequests, neoWorkCards],
+    () => projectTurns(
+      endedIds.length ? messages.filter(({ id }) => !endedIds.includes(id)) : messages,
+      sessionId, isProcessing, launchRequests, neoWorkCards,
+    ),
+    [messages, endedIds, sessionId, isProcessing, launchRequests, neoWorkCards],
   );
 }
