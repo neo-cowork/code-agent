@@ -71,6 +71,14 @@ export async function projectVoiceTaskTerminalResult(
     const dispatchMessage = session?.messages.find((message) => (
       message.metadata?.voiceDispatch?.workItemId === item.id
     ));
+    // summary 会按口播上限截断；把全文那条的 id 一起交出去，聊天才不会拿截断版顶替它。
+    const conclusionMessage = status === 'done' || status === 'unverified'
+      ? session?.messages.findLast((message) => (
+          message.role === 'assistant'
+          && Boolean(message.content?.trim())
+          && (conclusion === undefined || message.content === conclusion)
+        ))
+      : undefined;
     if (!dispatchMessage) {
       logger.warn('voice work settlement projection target missing', {
         sessionId: neoSessionId,
@@ -92,6 +100,7 @@ export async function projectVoiceTaskTerminalResult(
           shortName: item.shortName ?? item.title,
           status: resultStatus,
           summary,
+          ...(conclusionMessage ? { conclusionMessageId: conclusionMessage.id } : {}),
           ...(artifacts.length ? { artifacts } : {}),
         },
         voiceWorkSettled: { workItemId: item.id, title: item.title, outcome: status },

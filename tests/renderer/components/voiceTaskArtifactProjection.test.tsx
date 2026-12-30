@@ -122,6 +122,35 @@ describe('语音派单产物投影', () => {
     expect(screen.getAllByText('12.md')).toHaveLength(1);
   });
 
+  it.each([
+    {
+      name: '中文',
+      answer: '周报已写入 summary.md，三个要点：\n\n1. 回归测试已通过 18/24 项。\n2. 还有六项待补测，补完前不能算测试收口。\n3. 上线前要先补完测试，并确认回滚说明。',
+      summary: '周报已写入 summary.md，三个要点： 1.回归测试已通过 18/24 项。 2.…剩下的在屏幕上。',
+      lastPoint: /并确认回滚说明/,
+    },
+    {
+      name: 'English',
+      answer: 'summary.md is saved. Three points:\n\n1. 18 of 24 regression checks passed.\n2. Six checks remain.\n3. Finish testing and confirm the rollback guidance before rollout.',
+      summary: 'summary.md is saved. Three points: 1.18 of 24 regression checks passed. 2.…剩下的在屏幕上。',
+      lastPoint: /confirm the rollback guidance before rollout/,
+    },
+  ])('$name 长答复只被口播截断，聊天里仍显示全文', ({ answer, summary, lastPoint }) => {
+    const conclusion: Message = { id: 'full-answer', role: 'assistant', content: answer, timestamp: 1_900 };
+    const result = resultMessage();
+    Object.assign(result.metadata!.backgroundTaskResult!, { summary, conclusionMessageId: 'full-answer' });
+    const projection = projectTurns([dispatchMessage, conclusion, result], 'session-1', false);
+    const nodes = projection.turns.flatMap((turn) => turn.nodes);
+
+    expect(nodes.filter((node) => node.id === 'voice-result-artifact-ownership')).toHaveLength(1);
+    render(<TurnCard turn={projection.turns.find((turn) => (
+      turn.nodes.some((node) => node.metadata?.voiceDispatch)
+    ))!} sessionId="session-1" />);
+    expect(screen.getByText(lastPoint)).toBeTruthy();
+    expect(screen.queryByText(/剩下的在屏幕上/)).toBeNull();
+    expect(screen.getAllByText('12.md')).toHaveLength(1);
+  });
+
   it('纯问答结果不投影空产物卡', () => {
     const projection = projectTurns([dispatchMessage, resultMessage(false)], 'session-1', false);
     expect(projection.turns.flatMap((turn) => turn.nodes)).not.toEqual(

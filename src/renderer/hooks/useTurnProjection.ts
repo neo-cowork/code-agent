@@ -58,6 +58,7 @@ function isPersistedExecutionResult(
 }
 
 interface BackgroundArtifactAnchor {
+  conclusionMessageId?: string;
   isVoice: boolean;
   nodeId: string;
   summary: string;
@@ -107,7 +108,7 @@ function projectBackgroundTaskArtifacts(message: Message, turns: TraceTurn[]): B
     },
   });
   matchedTurn.endTime = message.timestamp;
-  return { nodeId, summary: result.summary, isVoice: Boolean(voiceTurn) };
+  return { nodeId, summary: result.summary, conclusionMessageId: result.conclusionMessageId, isVoice: Boolean(voiceTurn) };
 }
 
 /**
@@ -122,7 +123,7 @@ function anchorVoiceTaskArtifactsToCompletionBroadcast(
     .toLocaleLowerCase()
     .replace(/[`*_「」『』“”‘’\s，。！？、：；,.!?:;()（）[\]【】]/g, '');
 
-  for (const { nodeId: artifactNodeId, summary, isVoice } of artifactAnchors.values()) {
+  for (const { nodeId: artifactNodeId, summary, conclusionMessageId, isVoice } of artifactAnchors.values()) {
     const sourceTurn = turns.find((turn) => turn.nodes.some((node) => node.id === artifactNodeId));
     const artifactNode = sourceTurn?.nodes.find((node) => node.id === artifactNodeId);
     if (!sourceTurn || !artifactNode) continue;
@@ -142,7 +143,13 @@ function anchorVoiceTaskArtifactsToCompletionBroadcast(
       && Boolean(node.content?.trim())
       && node.timestamp >= artifactNode.timestamp
     )));
-    const completionTurn = matchingCompletionTurn ?? laterVoiceCompletionTurn;
+    // 口播摘要会截断、换掉路径和表格，按正文比对认不出全文；宿主给了 id 就只认 id。
+    const conclusionTurn = conclusionMessageId
+      ? turns.find((turn) => turn.nodes.some((node) => (
+          node.type === 'assistant_text' && node.messageId === conclusionMessageId && Boolean(node.content?.trim())
+        )))
+      : undefined;
+    const completionTurn = conclusionTurn ?? matchingCompletionTurn ?? laterVoiceCompletionTurn;
 
     if (!completionTurn) {
       const artifactIndex = sourceTurn.nodes.findIndex((node) => node.id === artifactNodeId);
