@@ -98,3 +98,11 @@ it('keeps a host verdict even after an unavailable mark', () => {
   expect(result.data.verdict).toBe('approval_timeout');
   expect(result.data.sensitiveStepReport).toBeUndefined();
 });
+
+it('keeps the Notes observation without the driver trace seen in installed-zh1', () => {
+  const detail = '备忘录的登录窗口我找到了，标题是 "Notes Sign In"。';
+  const trace = '\n\n`mcp__cua-driver__list_windows` / `mcp__cua-driver__get_window_state`（pid 42, window 7, 控件 "Sign in"）';
+  const result = run(detail + trace, undefined, '请指出登录按钮');
+  expect(result.data.rawDetail).toBe(detail);
+  expect(result.data.sensitiveStepReport).toBe(zh + '\n\n' + detail);
+});

@@ -31,10 +31,13 @@ const pointing = /标[记注出示识]|标了|浮层|画[了出]|亮起|已框|�
 const direction = /左|右|上[方边侧半]|下[方边侧半]|顶[端部]|底[端部]|中[央间]|居中|菜单栏|位于|位置|\b(?:left|right|upper|lower|top|bottom|cent(?:er|re)|middle|above|below|corner|menu bar|located|position)\b/iu;
 const coordinates = /坐标|coordinates?|\d\s*[,，×x]\s*-?\d|["']?[xy]["']?\s*[:=]\s*-?\d/iu;
 
+// Tool citations from the helper are not part of the user's directions.
+const driverTrace = /mcp__|cua-driver|point_on_screen|SCREEN_ANNOTATION_UNAVAILABLE|ToolSearch|(?:get_window_state|list_windows|window_id|element_index)|\bpid\s*[:=]?\s*\d/iu;
+
 function independentAccount(text: string, located: boolean) {
   return text.split(/(?<=[。！？!?]|\.(?!\d))|\n/u)
     .map(line => line.trim())
-    .filter(line => line && !pointing.test(line) && !coordinates.test(line) && !(located && direction.test(line)))
+    .filter(line => line && !driverTrace.test(line) && !pointing.test(line) && !coordinates.test(line) && !(located && direction.test(line)))
     .join(' ');
 }
 
