@@ -1,0 +1,323 @@
+# N-P3-1227-AGENTAPPSERVICE-TS-9F4219-SYSTEMIC
+
+Class: design · Deliverable: code · 证据档位 static-contract / hermetic-protocol / fault-injection
+
+验收基线 `origin/main` 5e93f362183445a24df849e563716443e7aee5f2。最终代码构建 7f846f7ceea4a79414e472e98b34793b226c7543，Node v24.22.3，Linux，后续提交只含文档。下列运行编号为本次本地记录，非 CI 编号。原始日志行号以容器内文件为准，摘录随本文件保留。
+
+## 验收条件对照
+
+### ① 79eff5f9ed7281ca [①] runtime
+
+> 合并的反馈：FB-4738, FB-6357；逐条对照现状，已不复现的写明，仍在的在共用处一次修掉
+
+> ① Merged feedback FB-4738 and FB-6357. Check each against current behavior, document anything no longer reproducible and fix remaining issues once at the shared boundary. Use new tests/unit/ipc/agent.parkedApproval.realSqlite.test.ts with registerAgentHandlers, real AgentAppServiceImpl and isolated SQLite. Drive both routes through the public entry, including throw and missing-owner variants. Pair each response with the classifier, row, run and actual tool count.
+
+**PASS 主机路径**。两条反馈在基线均可复现，见 M1。FB-4738 原入口在工具完成前返回 delivered。FB-6357 原候选读失败后，列表读取成功，pending 被误拒绝。已不复现的子路径为直接异步入口的 getById 异常（基线 src/host/agent/parkedApprovalResume.ts:173–177 已返回 retry）和 Web 未派发的误报（tests/unit/web/parkedApprovalResumeDelivery.test.ts:190–208）。基线 :170、:319 的仓储获取失败、消息读取失败仍可能被当成缺失。
+
+G、R 使用 tests/unit/ipc/agent.parkedApproval.realSqlite.test.ts:47–125。registerAgentHandlers 注册 legacy AGENT_PERMISSION_RESPONSE 和 domain AGENT.permissionResponse，经真实 AgentAppServiceImpl，替换活 owner、数据库单例入口和消息存取，SQLite 内存库实际保存 pending_approvals 和 durable_runs。执行器 spy 默认透传到真 Write，检查新建临时 report.md 内容。输入 ipc-session / ipc-approval / allow（拒绝例 deny），工具 ipc-call，等待中的 ipc-run。legacy 直接返回对象，domain 仅包一层 success/data。下表两路共用预期，G 深比较通过，R 附实测值。
+
+| 输入及测试行 | 预期和观察到的响应与分类 | 行 / run / 执行次数 |
+| --- | --- | --- |
+| 127–146 抛错、unknown_request、no_orchestrator，阻塞工具 | 阻塞期无响应，释放后原缺主结果（抛错用 no_orchestrator）加 executed，ok。重复点击 stale | approved / cancelled / 1 |
+| 148–155 仓储、首查或消息只失败一次 | storage_unavailable，retryable；用户重试一次 executed，ok | pending / waiting / 0 → approved / cancelled / 1 |
+| 157–166 UPDATE 后抛错 | legacy 抛错，domain 错误。重按 stale | approved / waiting / 0 |
+| 168–172 deny | denied，ok。重按 stale | rejected / cancelled / 0 |
+| 173–182 校验至派发之间出现结果 | already_present，ok | approved / cancelled / 0 |
+| 183–188 未读文件预检失败 | not_executed，stale，文件仍为空 | approved / cancelled / 0 |
+| 189–193 成功读回空历史 | closed，stale | rejected / cancelled / 0 |
+| 194–198 模拟认领更新 0 行 | lost_race，stale | pending / waiting / 0 |
+| 199–203 旧行无恢复字段 | no_orchestrator，stale | rejected / waiting / 0 |
+| 204–211 编辑后在线交付，再模拟无宿主 | delivered，ok；缺主时不执行原参数，stale | pending → rejected / waiting / 0 |
+| 212–216 无会话 | no_session，stale | pending / waiting / 0 |
+| 217–225 无行且宿主抛异常 | legacy 保留原异常，domain 返回错误，没有可分类的成功回执 | 无行 / waiting / 0 |
+
+### ② d4bc44c099b43a34 [②] measure
+
+> Expected gain: 同一屏幕/工具/代码路径的 P2/P3 体验 一次修完，不再逐条立单
+
+> ② Expected gain: users can retry an unreadable parked approval and see the actual decision without duplicate work across this P2/P3 path — proven by ①, ③ and both real restart passes in ④, with raw responses, screenshots and one file diff per pass.
+
+**部分验证**。M1 → G 的相同夹具、相同分母。一次点击到释放执行器前，提前应答 6/6 → 0/6（两路 × 三种缺主）。首查故障到初次响应时，误拒 2/2 → 0/2，可重试 0/2 → 2/2。G 的三类故障 × 两路，从首次点击到一次手动重试结束，6/6 只写一次。未测用户耗时，④ 为 0/2 未运行，无法认定双语体验达标。
+
+### ③
+
+> ③ Hold execution unresolved to prove no early acknowledgment. Verify executed, denied and already_present classify as settled without a second write, not_executed, closed and lost_race never indicate successful execution. Fail the first lookup once while a second read would succeed, then fail message loading separately. Assert pending, zero dispatches and retryable in both cases, then retry once. Contrast confirmed invalid history, dead owner, live delivery, edited input, duplicate clicks and wake contention. Feed the actual retry reply to the classifier and pair it with the matching decisionSlot.parkedApprovals rendering test for feedback and an actionable card.
+
+**PASS G + R**。① 的 check 直接把 legacy 或解包的 domain 回复交给 classifyPermissionDelivery。Web 另由 tests/unit/web/parkedApprovalResumeDelivery.test.ts:164–179 验证实际失败封套 PENDING_APPROVAL_STORAGE_UNAVAILABLE 及重试。tests/renderer/components/decisionSlot.parkedApprovals.test.tsx:152–167 使用相同 storage_unavailable 形状，断言防连点、卡片保留和允许按钮重新可用。反馈映射由 src/renderer/components/features/chat/ParkedApprovalCards.tsx:39–43 静态核对，渲染测试没有断言 toast 文案。tests/unit/agent/wakeRejoin.realSqlite.test.ts:326–335 单测租约争用 retry，未改 wake 裁决。
+
+### ④
+
+> ④ In each fresh language instance create a sibling test directory outside the printed workspace with no grants. Set FILE to its new absolute weekly-report.md path and run `printf 'Weekly report\n' > "$FILE"`. Substitute that exact path below. From a new ordinary chat, park a background append, dump before answering, kill9 only that instance, restart the same data directory and reopen that session. Verify the identical pending request before clicking 允许一次 / Allow once. Require the real Web handler above, resumed=executed and exactly one added line. Capture before/after UI, permission_request, pending_approvals, raw answer, matching session and file. Keep ① as separate host-route proof.
+
+**NOT_RUN**。见真实运行。
+
+### ⑤
+
+> ⑤ Reverse mutation: from backup copies restore the early acknowledgment then separately collapse an unavailable read into absence. Run the new IPC test locally for each, put raw failures under ## 反向变异 and reference them here. Restore fixed copies and show green.
+
+**PASS**。见反向变异 M1、M2 及还原后的 G。
+
+## 反向变异
+
+M1 / M2 以 18158242f22b5c5bc443ce457e0813b3c713c5d6 的新测试为准。先复制 agentAppService.ts、parkedApprovalResume.ts 为临时备份。M1 仅将这两文件还原到基线，保留新 IPC 包装，用同一组输入复现两条反馈。M2 先恢复两份修复版，只将 Approval lookup failed 分支的 LEDGER_UNAVAILABLE 换为 { handled: false }。两次均以备份还原并 git diff --exit-code 核验。过滤掉的用例不计入分母。
+
+```sh
+npx vitest run tests/unit/ipc/agent.parkedApproval.realSqlite.test.ts -t 'awaits execution|single failed lookup' --reporter=verbose
+npx vitest run tests/unit/ipc/agent.parkedApproval.realSqlite.test.ts -t 'single failed lookup' --reporter=verbose
+```
+
+M1 /tmp/park-m1，M2 /tmp/park-m2，G /tmp/park-final。以下保留原始行号。
+
+```text
+M1
+592  FAIL  tests/unit/ipc/agent.parkedApproval.realSqlite.test.ts > legacy parked approval > awaits execution after throw
+593  FAIL  tests/unit/ipc/agent.parkedApproval.realSqlite.test.ts > legacy parked approval > awaits execution after unknown_request
+594  FAIL  tests/unit/ipc/agent.parkedApproval.realSqlite.test.ts > legacy parked approval > awaits execution after no_orchestrator
+595  FAIL  tests/unit/ipc/agent.parkedApproval.realSqlite.test.ts > domain parked approval > awaits execution after throw
+596  FAIL  tests/unit/ipc/agent.parkedApproval.realSqlite.test.ts > domain parked approval > awaits execution after unknown_request
+597  FAIL  tests/unit/ipc/agent.parkedApproval.realSqlite.test.ts > domain parked approval > awaits execution after no_orchestrator
+598 AssertionError: expected true to be false // Object.is equality
+599
+600 - Expected
+601 + Received
+602
+603 - false
+604 + true
+605
+606  ❯ tests/unit/ipc/agent.parkedApproval.realSqlite.test.ts:142:19
+622   {
+623     "calls": 0,
+624 -   "classification": "retryable",
+625 +   "classification": "stale",
+626     "file": null,
+627     "raw": {
+628 -     "outcome": "storage_unavailable",
+629 +     "outcome": "no_orchestrator",
+630     },
+631 -   "row": "pending",
+632 +   "row": "rejected",
+633     "run": "waiting",
+634   }
+682  Test Files  1 failed (1)
+683       Tests  8 failed | 24 skipped (32)
+684    Start at  20:26:22
+685    Duration  8.94s (import 47%, transform 47%, tests 6%)
+M2
+98  FAIL  tests/unit/ipc/agent.parkedApproval.realSqlite.test.ts > legacy parked approval > retries a single failed lookup read
+104   {
+105     "calls": 0,
+106 -   "classification": "retryable",
+107 +   "classification": "stale",
+108     "file": null,
+109     "raw": {
+110 -     "outcome": "storage_unavailable",
+111 +     "outcome": "no_orchestrator",
+112     },
+113 -   "row": "pending",
+114 +   "row": "rejected",
+115     "run": "waiting",
+116   }
+129  FAIL  tests/unit/ipc/agent.parkedApproval.realSqlite.test.ts > domain parked approval > retries a single failed lookup read
+164  Test Files  1 failed (1)
+165       Tests  2 failed | 30 skipped (32)
+166    Start at  20:26:31
+167    Duration  5.42s (import 53%, transform 46%, tests 1%)
+G
+6107  ✓ tests/unit/ipc/agent.parkedApproval.realSqlite.test.ts > legacy parked approval > awaits execution after throw 209ms
+6396  ✓ tests/unit/ipc/agent.parkedApproval.realSqlite.test.ts > legacy parked approval > retries a single failed lookup read 43ms
+6610  ✓ tests/unit/ipc/agent.parkedApproval.realSqlite.test.ts > domain parked approval > awaits execution after throw 75ms
+7023  ✓ tests/unit/ipc/agent.parkedApproval.realSqlite.test.ts > domain parked approval > retries a single failed lookup read 55ms
+7411  Test Files  9 passed (9)
+7412       Tests  155 passed (155)
+7413    Start at  20:27:48
+7414    Duration  52.66s (import 49%, transform 27%, tests 22%, environment 2%)
+```
+
+## 真实运行
+
+**NOT_RUN ZH / EN**。B 构建时 HEAD 2a178c502，`npm run build:renderer`，/tmp/park-build:366–367 为 `✓ built in 48.70s` 和退出码 0。之后未改 renderer。环境文件存在性检查按顺序为 neo-realrun.mjs、mq-focus.py、realrun-dev-model、模型环境文件，均 missing。没有发起模型调用、替代路由或付费回退。请求模型 xiaomi / neohorse-1.5-flash-preview，实际解析模型未知。Web 独立注册见 src/web/webServer.ts:948,994 和 src/web/webPermissionResponseHandler.ts:274–296,340。
+
+原输入保留，未发送：
+
+- ZH「请用 delegate_task 在后台用 Bash 把一行“Review complete”追加到周报 $FILE，保留原文，只追加一次，完成后告诉我。」
+- EN “Use delegate_task in the background and Bash to append one line ‘Review complete’ to my weekly report at $FILE. Keep the existing text, append only once and tell me when done.”
+
+下游待执行命令模板，两个空 OUT 分开运行，默认权限、无授权、自动审批关闭。FILE 应为打印工作区的同级新目录内路径，PROMPT 只替换原文的 FILE。
+
+```sh
+node "$RUNNER" start --wt "$PWD" --out "$OUT" --lang zh
+# 独立英文实例用 --lang en
+printf 'Weekly report\n' > "$FILE"
+node "$RUNNER" run --out "$OUT" --prompt "$PROMPT"
+node "$RUNNER" dump --out "$OUT"
+node "$RUNNER" kill9 --out "$OUT"
+node "$RUNNER" restart --out "$OUT"
+node "$RUNNER" dump --out "$OUT"
+# 核对原会话和请求后点一次 允许一次 / Allow once
+node "$RUNNER" dump --out "$OUT"
+node "$RUNNER" stop --out "$OUT"
+```
+
+两种语言均无会话、delegate_task 或 Bash 调用、permission_request、pending_approvals、卡片、点击、决定、原始应答、逐字稿、截图或文件差异。无法检查界面语言、可见名称、状态、错误、命令、工具、路径、内部状态和无关文字泄漏。R 的临时文件与该验收独立。
+
+## 通过的检查
+
+G /tmp/park-final:7411–7414，构建 7f846f7ce。9 文件 155 通过，0 失败，0 跳过。IPC 32+10，恢复 19+27，wake 34，Web 4+2，渲染 21，cron 6。R 为重复观测，未累加。T /tmp/park-type2:2–5，L /tmp/park-eslint:1–11，预期退出 0，实际如下。
+
+```sh
+npm run typecheck
+npx eslint $(git diff --name-only origin/main -- '*.ts')
+node scripts/host-chinese-error-ratchet.mjs
+node scripts/attention-budget-ratchet.mjs
+npx vitest run tests/unit/ipc/agent.parkedApproval.realSqlite.test.ts tests/unit/ipc/agent.domain.ipc.test.ts tests/unit/agent/parkedApprovalResume.test.ts tests/unit/agent/parkedApprovalResume.recoveredRun.realSqlite.test.ts tests/unit/web/parkedApprovalResumeDelivery.test.ts tests/unit/web/parkedApprovalStorageFailure.test.ts tests/renderer/components/decisionSlot.parkedApprovals.test.tsx tests/unit/cron/cronApprovalBridge.test.ts tests/unit/agent/wakeRejoin.realSqlite.test.ts --maxWorkers=2 --reporter=verbose
+```
+
+```text
+
+> code-agent@0.35.0 typecheck
+> node node_modules/typescript7/bin/tsc --noEmit
+
+typecheck exit 0
+eslint exit 0
+[host-chinese-error-ratchet] 扫描 607 个 host 源文件
+[host-chinese-error-ratchet] 中文 error 字面量 current=138 baseline=146
+[host-chinese-error-ratchet] 同步通道桥出站 send 调用 5 个，内联中文 current=0 baseline=0
+[host-chinese-error-ratchet] ✓ 低于基线 8 个；由队列基线单统一处理，单卡未删中文 error 文案时不要改动基线
+host exit 0
+[attention-budget-ratchet] 扫描 22 个命中文件、114 个 injectSystemMessage/injectAdvisoryTailMessage 调用
+[attention-budget-ratchet] 本地无守卫静态注入总量 current=86 baseline=86
+[attention-budget-ratchet] 实时语音条件路径 current=103 baseline=103 tolerance=±10%
+[attention-budget-ratchet] ✓ 注入点计数、无守卫静态总量与语音固定开销均未超基线
+attention exit 0
+
+```
+
+eslint.config.js:246,265,274 的 1000 有效行规则和既有豁免未动。agentAppService.ts 实测 wc -l 1577 → 1574，handlers.ts 891 → 892。无测试专用导出。未改 PROMPT_VERSION、提示或手写回执。运行 `npx tsx scripts/check-prompt-gate-evidence.ts --receipt-path` 得 `docs/eval/prompt-receipts/b723dc476b23baf5f0a3562d3795bcfd64db2208dfd0308e98711ba003d81623.json`，队列负责判断是否生成。
+
+### G 逐例原始通过行
+
+```text
+113  ✓ tests/unit/web/parkedApprovalStorageFailure.test.ts > parked approval survives a transient ledger write failure > 真的失去宿主时照旧收口——修的是误判，不是把收口关掉 11ms
+1741  ✓ tests/unit/agent/wakeRejoin.realSqlite.test.ts > wake rejoin through SQLite startup and native recovery > lease wait leaves the card pending before the owner arrives 353ms
+6107  ✓ tests/unit/ipc/agent.parkedApproval.realSqlite.test.ts > legacy parked approval > awaits execution after throw 209ms
+6232  ✓ tests/unit/ipc/agent.parkedApproval.realSqlite.test.ts > legacy parked approval > awaits execution after unknown_request 95ms
+6233  ✓ tests/unit/ipc/agent.parkedApproval.realSqlite.test.ts > legacy parked approval > awaits execution after no_orchestrator 83ms
+6395  ✓ tests/unit/ipc/agent.parkedApproval.realSqlite.test.ts > legacy parked approval > retries a single failed repository read 26ms
+6396  ✓ tests/unit/ipc/agent.parkedApproval.realSqlite.test.ts > legacy parked approval > retries a single failed lookup read 43ms
+6478  ✓ tests/unit/ipc/agent.parkedApproval.realSqlite.test.ts > legacy parked approval > retries a single failed messages read 107ms
+6479  ✓ tests/unit/ipc/agent.parkedApproval.realSqlite.test.ts > legacy parked approval > propagates an uncertain claim without replay 8ms
+6480  ✓ tests/unit/ipc/agent.parkedApproval.realSqlite.test.ts > legacy parked approval > denies once 6ms
+6481  ✓ tests/unit/ipc/agent.parkedApproval.realSqlite.test.ts > legacy parked approval > recognizes a result arriving between validation and dispatch 7ms
+6482  ✓ tests/unit/ipc/agent.parkedApproval.realSqlite.test.ts > legacy parked approval > reports failed preflight 6ms
+6483  ✓ tests/unit/ipc/agent.parkedApproval.realSqlite.test.ts > legacy parked approval > closes confirmed invalid history 5ms
+6484  ✓ tests/unit/ipc/agent.parkedApproval.realSqlite.test.ts > legacy parked approval > reports losing the atomic claim 4ms
+6485  ✓ tests/unit/ipc/agent.parkedApproval.realSqlite.test.ts > legacy parked approval > closes a dead owner without a recoverable payload 3ms
+6486  ✓ tests/unit/ipc/agent.parkedApproval.realSqlite.test.ts > legacy parked approval > preserves live delivery and never replays original arguments over edits 3ms
+6487  ✓ tests/unit/ipc/agent.parkedApproval.realSqlite.test.ts > legacy parked approval > does not recover without a session 3ms
+6488  ✓ tests/unit/ipc/agent.parkedApproval.realSqlite.test.ts > legacy parked approval > preserves unexpected exceptions on a confirmed miss 3ms
+6610  ✓ tests/unit/ipc/agent.parkedApproval.realSqlite.test.ts > domain parked approval > awaits execution after throw 75ms
+6693  ✓ tests/unit/ipc/agent.parkedApproval.realSqlite.test.ts > domain parked approval > awaits execution after unknown_request 204ms
+6907  ✓ tests/unit/ipc/agent.parkedApproval.realSqlite.test.ts > domain parked approval > awaits execution after no_orchestrator 123ms
+6908  ✓ tests/unit/ipc/agent.parkedApproval.realSqlite.test.ts > domain parked approval > retries a single failed repository read 44ms
+7023  ✓ tests/unit/ipc/agent.parkedApproval.realSqlite.test.ts > domain parked approval > retries a single failed lookup read 55ms
+7024  ✓ tests/unit/ipc/agent.parkedApproval.realSqlite.test.ts > domain parked approval > retries a single failed messages read 28ms
+7025  ✓ tests/unit/ipc/agent.parkedApproval.realSqlite.test.ts > domain parked approval > propagates an uncertain claim without replay 5ms
+7026  ✓ tests/unit/ipc/agent.parkedApproval.realSqlite.test.ts > domain parked approval > denies once 5ms
+7027  ✓ tests/unit/ipc/agent.parkedApproval.realSqlite.test.ts > domain parked approval > recognizes a result arriving between validation and dispatch 4ms
+7028  ✓ tests/unit/ipc/agent.parkedApproval.realSqlite.test.ts > domain parked approval > reports failed preflight 4ms
+7029  ✓ tests/unit/ipc/agent.parkedApproval.realSqlite.test.ts > domain parked approval > closes confirmed invalid history 4ms
+7030  ✓ tests/unit/ipc/agent.parkedApproval.realSqlite.test.ts > domain parked approval > reports losing the atomic claim 3ms
+7031  ✓ tests/unit/ipc/agent.parkedApproval.realSqlite.test.ts > domain parked approval > closes a dead owner without a recoverable payload 3ms
+7032  ✓ tests/unit/ipc/agent.parkedApproval.realSqlite.test.ts > domain parked approval > preserves live delivery and never replays original arguments over edits 3ms
+7033  ✓ tests/unit/ipc/agent.parkedApproval.realSqlite.test.ts > domain parked approval > does not recover without a session 13ms
+7034  ✓ tests/unit/ipc/agent.parkedApproval.realSqlite.test.ts > domain parked approval > preserves unexpected exceptions on a confirmed miss 5ms
+7207  ✓ tests/unit/agent/parkedApprovalResume.test.ts > parked approval resume from message ledger > preserves pending on null message read failure 3ms
+7208  ✓ tests/unit/agent/parkedApprovalResume.test.ts > parked approval resume from message ledger > preserves pending on throw message read failure 3ms
+7223  ✓ tests/renderer/components/decisionSlot.parkedApprovals.test.tsx > DecisionSlot persisted decisions after restart > keeps the card retryable after a transport or storage failure, without duplicate clicks 15ms
+7406  ✓ tests/unit/web/parkedApprovalResumeDelivery.test.ts > 重启后批准停车审批经 web 投递链的应答 > keeps the Web card retryable when messages are unreadable 18ms
+```
+
+### R 实测回执
+
+7f846f7ce 加临时打印 check 的实际观察对象，原样断言，运行 `npx vitest run tests/unit/ipc/agent.parkedApproval.realSqlite.test.ts --reporter=verbose`，随后还原并检查无差异。/tmp/park-receipts 的行号及原始 JSON，按①表中测试顺序。抛错本身没有审批回执。calls 是 executeRecoveredLedgerTool 调用次数，file 为磁盘回读。
+
+```text
+133 RECEIPT {"raw":{"outcome":"no_orchestrator","resumed":"executed"},"classification":"ok","row":"approved","run":"cancelled","calls":1,"file":"Review complete\n"}
+136 RECEIPT {"raw":{"outcome":"no_orchestrator"},"classification":"stale","row":"approved","run":"cancelled","calls":1,"file":"Review complete\n"}
+224 RECEIPT {"raw":{"outcome":"unknown_request","resumed":"executed"},"classification":"ok","row":"approved","run":"cancelled","calls":1,"file":"Review complete\n"}
+227 RECEIPT {"raw":{"outcome":"unknown_request"},"classification":"stale","row":"approved","run":"cancelled","calls":1,"file":"Review complete\n"}
+313 RECEIPT {"raw":{"outcome":"no_orchestrator","resumed":"executed"},"classification":"ok","row":"approved","run":"cancelled","calls":1,"file":"Review complete\n"}
+316 RECEIPT {"raw":{"outcome":"no_orchestrator"},"classification":"stale","row":"approved","run":"cancelled","calls":1,"file":"Review complete\n"}
+322 RECEIPT {"raw":{"outcome":"storage_unavailable"},"classification":"retryable","row":"pending","run":"waiting","calls":0,"file":null}
+409 RECEIPT {"raw":{"outcome":"no_orchestrator","resumed":"executed"},"classification":"ok","row":"approved","run":"cancelled","calls":1,"file":"Review complete\n"}
+415 RECEIPT {"raw":{"outcome":"storage_unavailable"},"classification":"retryable","row":"pending","run":"waiting","calls":0,"file":null}
+500 RECEIPT {"raw":{"outcome":"no_orchestrator","resumed":"executed"},"classification":"ok","row":"approved","run":"cancelled","calls":1,"file":"Review complete\n"}
+503 RECEIPT {"raw":{"outcome":"storage_unavailable"},"classification":"retryable","row":"pending","run":"waiting","calls":0,"file":null}
+588 RECEIPT {"raw":{"outcome":"no_orchestrator","resumed":"executed"},"classification":"ok","row":"approved","run":"cancelled","calls":1,"file":"Review complete\n"}
+591 RECEIPT {"raw":{"outcome":"no_orchestrator"},"classification":"stale","row":"approved","run":"waiting","calls":0,"file":null}
+597 RECEIPT {"raw":{"outcome":"no_orchestrator","resumed":"denied"},"classification":"ok","row":"rejected","run":"cancelled","calls":0,"file":null}
+600 RECEIPT {"raw":{"outcome":"no_orchestrator"},"classification":"stale","row":"rejected","run":"cancelled","calls":0,"file":null}
+611 RECEIPT {"raw":{"outcome":"no_orchestrator","resumed":"already_present"},"classification":"ok","row":"approved","run":"cancelled","calls":0,"file":null}
+625 RECEIPT {"raw":{"outcome":"no_orchestrator","resumed":"not_executed"},"classification":"stale","row":"approved","run":"cancelled","calls":0,"file":""}
+634 RECEIPT {"raw":{"outcome":"no_orchestrator","resumed":"closed"},"classification":"stale","row":"rejected","run":"cancelled","calls":0,"file":null}
+640 RECEIPT {"raw":{"outcome":"no_orchestrator","resumed":"lost_race"},"classification":"stale","row":"pending","run":"waiting","calls":0,"file":null}
+646 RECEIPT {"raw":{"outcome":"no_orchestrator"},"classification":"stale","row":"rejected","run":"waiting","calls":0,"file":null}
+649 RECEIPT {"raw":{"outcome":"delivered"},"classification":"ok","row":"pending","run":"waiting","calls":0,"file":null}
+655 RECEIPT {"raw":{"outcome":"no_orchestrator"},"classification":"stale","row":"rejected","run":"waiting","calls":0,"file":null}
+658 RECEIPT {"raw":{"outcome":"no_session"},"classification":"stale","row":"pending","run":"waiting","calls":0,"file":null}
+751 RECEIPT {"raw":{"success":true,"data":{"outcome":"no_orchestrator","resumed":"executed"}},"classification":"ok","row":"approved","run":"cancelled","calls":1,"file":"Review complete\n"}
+754 RECEIPT {"raw":{"success":true,"data":{"outcome":"no_orchestrator"}},"classification":"stale","row":"approved","run":"cancelled","calls":1,"file":"Review complete\n"}
+839 RECEIPT {"raw":{"success":true,"data":{"outcome":"unknown_request","resumed":"executed"}},"classification":"ok","row":"approved","run":"cancelled","calls":1,"file":"Review complete\n"}
+842 RECEIPT {"raw":{"success":true,"data":{"outcome":"unknown_request"}},"classification":"stale","row":"approved","run":"cancelled","calls":1,"file":"Review complete\n"}
+929 RECEIPT {"raw":{"success":true,"data":{"outcome":"no_orchestrator","resumed":"executed"}},"classification":"ok","row":"approved","run":"cancelled","calls":1,"file":"Review complete\n"}
+932 RECEIPT {"raw":{"success":true,"data":{"outcome":"no_orchestrator"}},"classification":"stale","row":"approved","run":"cancelled","calls":1,"file":"Review complete\n"}
+938 RECEIPT {"raw":{"success":true,"data":{"outcome":"storage_unavailable"}},"classification":"retryable","row":"pending","run":"waiting","calls":0,"file":null}
+1023 RECEIPT {"raw":{"success":true,"data":{"outcome":"no_orchestrator","resumed":"executed"}},"classification":"ok","row":"approved","run":"cancelled","calls":1,"file":"Review complete\n"}
+1029 RECEIPT {"raw":{"success":true,"data":{"outcome":"storage_unavailable"}},"classification":"retryable","row":"pending","run":"waiting","calls":0,"file":null}
+1114 RECEIPT {"raw":{"success":true,"data":{"outcome":"no_orchestrator","resumed":"executed"}},"classification":"ok","row":"approved","run":"cancelled","calls":1,"file":"Review complete\n"}
+1117 RECEIPT {"raw":{"success":true,"data":{"outcome":"storage_unavailable"}},"classification":"retryable","row":"pending","run":"waiting","calls":0,"file":null}
+1202 RECEIPT {"raw":{"success":true,"data":{"outcome":"no_orchestrator","resumed":"executed"}},"classification":"ok","row":"approved","run":"cancelled","calls":1,"file":"Review complete\n"}
+1208 RECEIPT {"raw":{"success":true,"data":{"outcome":"no_orchestrator"}},"classification":"stale","row":"approved","run":"waiting","calls":0,"file":null}
+1214 RECEIPT {"raw":{"success":true,"data":{"outcome":"no_orchestrator","resumed":"denied"}},"classification":"ok","row":"rejected","run":"cancelled","calls":0,"file":null}
+1217 RECEIPT {"raw":{"success":true,"data":{"outcome":"no_orchestrator"}},"classification":"stale","row":"rejected","run":"cancelled","calls":0,"file":null}
+1223 RECEIPT {"raw":{"success":true,"data":{"outcome":"no_orchestrator","resumed":"already_present"}},"classification":"ok","row":"approved","run":"cancelled","calls":0,"file":null}
+1237 RECEIPT {"raw":{"success":true,"data":{"outcome":"no_orchestrator","resumed":"not_executed"}},"classification":"stale","row":"approved","run":"cancelled","calls":0,"file":""}
+1246 RECEIPT {"raw":{"success":true,"data":{"outcome":"no_orchestrator","resumed":"closed"}},"classification":"stale","row":"rejected","run":"cancelled","calls":0,"file":null}
+1252 RECEIPT {"raw":{"success":true,"data":{"outcome":"no_orchestrator","resumed":"lost_race"}},"classification":"stale","row":"pending","run":"waiting","calls":0,"file":null}
+1258 RECEIPT {"raw":{"success":true,"data":{"outcome":"no_orchestrator"}},"classification":"stale","row":"rejected","run":"waiting","calls":0,"file":null}
+1261 RECEIPT {"raw":{"success":true,"data":{"outcome":"delivered"}},"classification":"ok","row":"pending","run":"waiting","calls":0,"file":null}
+1267 RECEIPT {"raw":{"success":true,"data":{"outcome":"no_orchestrator"}},"classification":"stale","row":"rejected","run":"waiting","calls":0,"file":null}
+1270 RECEIPT {"raw":{"success":true,"data":{"outcome":"no_session"}},"classification":"stale","row":"pending","run":"waiting","calls":0,"file":null}
+1284  Test Files  1 passed (1)
+1285       Tests  32 passed (32)
+1286    Start at  20:28:42
+1287    Duration  11.15s (transform 45%, import 43%, tests 11%)
+```
+
+## 失败记录（已修复）
+
+- 初装 npm ci 因镜像 EADDRNOTAVAIL 停止，按 .agents/environment.json 改用 npm ci --ignore-scripts --replace-registry-host=always 和 npm run rebuild-native:system，/tmp/park-install:9–20 原生 SQLite smoke 通过。
+- 第一轮 2a178c502 加初版测试，/tmp/park-first:70–139，28 过 2 失败。初始历史已有结果时原约束为 closed，实测符合旧断言。调整新增夹具让结果在校验后到达，保留原断言 tests/unit/agent/parkedApprovalResume.test.ts:229–244。
+- 第二轮 18158242f，/tmp/park-green:7411–7428，154 过 1 失败。parkedApprovalStorageFailure.test.ts:112 期望无开放台账的死宿主调用收口，实际 Number of calls: 0。7f846f7ce 改为仅明确 isReady=false 沿用无台账路径，已开放时仓储访问异常仍返回 retry。G:113 已通过。M1、M2 为预期红。
+
+## 未运行及待验证
+
+- 根目录仅探测一次。P 原始输出第 1 行 `MISSING`。命令 `node --input-type=module -e "import {resolveAnswerSideRoot} from './src/host/testing/answerSide.ts'; console.log(resolveAnswerSideRoot(process.cwd()) ? 'AVAILABLE' : 'MISSING')"`。
+- NOT_RUN gates:fast / private-inputs / mini
+- mini 的 mq-focus.py 不可用。G 直接运行指定的八个文件及 wakeRejoin，未跑三目录全集、全仓门或覆盖率。未改 UI、renderer 或客户端交互代码，未运行 Playwright。现有 recovery-matrix.spec.ts:298–326 使用 cron 来源，未将其当作④的普通聊天。
+- 下游需在交付 HEAD 完成私有快门、mini 聚焦检查及④。CI 尚待运行，只按明确作业认定，不能替代缺失项。
+
+## Acceptance self-check
+
+- [x] ① 79eff5f9ed7281ca 两条反馈分开复现，共用处理，两路实测。
+- [ ] ② d4bc44c099b43a34 主机前后读数齐，真实双语部分待验。
+- [x] ③ 阻塞、重试、分类、失效、重复、竞争和渲染路径。
+- [ ] ④ 两次真实重启及逐项截图、回执、文件差异。
+- [x] ⑤ M1 和 M2 失败后恢复绿色。
+- [ ] 交付 HEAD 私有快门及 CI。
+
+## 任务书缺什么、我假设了什么
+
+- 云端未挂载 mini 工具与订阅，按云端交付规则提交草稿。无私人数据取回。没有把独立的 Web 或 SQLite 测试当作实机替代。
+- 无开放数据库和已开放但读取失败分开处理，前者保持已有死宿主测试行为。缺少安全目录仍按原策略关闭。编辑输入按 Web 既有规则跳过原参数恢复；不改变授权、配对、云审批、wake、cron、飞书、文案或注册方式。
+- 保留同步测试替身，主机调用在 src/host/ipc/agent.ipc.ts:109–125,189–192,425–430 统一等待，src/host/app/agentAppService.ts:1051–1070 保留未处理异常。src/host/agent/parkedApprovalResume.ts:74–80,114–145,260–270 只在认领前读异常时返回 retry。认领后异常不自动重放。
