@@ -28,20 +28,34 @@ function isProgressPoll(command: string): boolean {
     !part.trim() || /^(?:sleep|ps|pgrep|ls|stat|du|df|pwd|wc|tail|head|cat|grep|date|test|echo)(?:\s+[^&><`$()]*)?$/.test(part.trim()));
 }
 
+// Longest path worth reading back from a mention. It also bounds the lookups below.
+const LONGEST_PATH = 1024;
+
 /**
  * Drafts often drop "./" or misremember the folder. A path to another script that really exists
  * is different work, and so is a bare word that could mean something else.
+ * Folder names can hold spaces and any alphabet, so the disk decides where a path starts, not a list of letters.
  */
 function namesScript(plan: string, root: string, command: string): boolean {
   const name = basename(command);
-  return plan.split(/[^\w./~-]+/u).some((part) => {
-    const path = part.replace(/\.+$/, '');
-    if (path.startsWith('//')) return false; // The rest of a web address.
-    if (path === name) return name.includes('.');
-    if (!path.endsWith(`/${name}`)) return false;
-    const full = resolve(root, path.replace(/^~(?=\/)/, homedir()));
-    return !existsSync(full) || realpathSync(dirname(full)) === realpathSync(root);
-  });
+  // record() keeps names of \w, "." and "-" only.
+  const mention = new RegExp(`${name.replaceAll('.', '\\.')}(?!\\.*[\\w/~-])`, 'g');
+  return plan.split('\n').some((line) => [...line.matchAll(mention)].some(({ index }) => {
+    const before = line.slice(Math.max(0, index - LONGEST_PATH), index);
+    if (/[\w.~-]$/.test(before)) return false; // The end of another file name.
+    if (/(?:^|[^\w./~-])\/\/[\w./~%?=&:#@+-]*$/.test(before)) return false; // The end of a web address.
+    if (!name.includes('.') && !/[/\\]$/.test(before)) return false;
+    for (let start = 0; start <= before.length; start += 1) {
+      if (start > 0 && /[\w./~\\-]/.test(before[start - 1])) continue;
+      const written = before.slice(start) + name;
+      // As written, then the way a shell reads it: quotes and escaped spaces.
+      for (const path of new Set([written, written.replace(/["'`]|\\(?=.)/g, '')])) {
+        const full = resolve(root, path.replace(/^~(?=[/\\])/, homedir()));
+        if (existsSync(full)) return basename(full) === name && realpathSync(dirname(full)) === realpathSync(root);
+      }
+    }
+    return true;
+  }));
 }
 
 /** Retain launch facts as long as the delegation, independently of the hold and shell history. */

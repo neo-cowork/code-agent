@@ -10,7 +10,7 @@ import { describeLastToolStep } from '../../../../src/renderer/utils/agentActivi
 import { resolveToolCallTerminalState } from '../../../../src/renderer/utils/toolCallTerminalState';
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { basename, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AgentEvent } from '../../../../src/shared/contract';
 import type { CanUseToolFn, ToolContext } from '../../../../src/host/protocol/tools';
@@ -255,6 +255,8 @@ describe('delegated shell time limit', () => {
     ['a shell prefix', '在后台用 sh weekly.sh 重新运行一次，跑完汇报。'],
     ['a wrong absolute path', 'Run /Volumes/none/Weekly/weekly.sh again.'],
     ['the right absolute path', 'WORKSPACE'],
+    ['a wrong folder with a space', 'Run "/Volumes/none/Old disk/weekly.sh" again.'],
+    ['a wrong folder in Chinese', '重新运行/Volumes/旧硬盘/备份/weekly.sh，跑完汇报。'],
   ])('one click launches the original tracked script when the draft gives it %s', async (_, draft) => {
     await expired(startScript());
     const id = first().id;
@@ -284,6 +286,29 @@ describe('delegated shell time limit', () => {
       expect(delegatedPlanText(sent)).toBe(plan);
       expect(sent).not.toContain('Use Bash once with command');
     });
+
+  // Folder names hold spaces and Chinese. Cut at those, the path looked like a misremembered one and the wrong script ran.
+  it.each([
+    ['a space', 'other dir', (path: string) => `Run ${path} again.`],
+    ['a quoted space', 'other dir', (path: string) => `Run "${path}" again.`],
+    ['a quoted folder', 'other dir', (path: string) => `Run "${dirname(path)}"/weekly.sh again.`],
+    ['an escaped space', 'other dir', (path: string) => `Run ${path.replaceAll(' ', '\\ ')} again.`],
+    ['Chinese', '归档 数据', (path: string) => `重新运行${path}，跑完汇报。`],
+    ['a relative Chinese path', '归档', () => '在后台运行归档/weekly.sh。'],
+    ['a longer Chinese file name', '.', () => '在后台运行 每周weekly.sh。'],
+  ])('leaves a script of the same name in another folder alone when its path has %s', async (_, folder, draft) => {
+    const other = join(workspace, folder);
+    mkdirSync(other, { recursive: true });
+    writeFileSync(join(other, folder === '.' ? '每周weekly.sh' : 'weekly.sh'), '#!/bin/sh\n');
+    await expired(startScript());
+    tool(first().id);
+    complete(first().id);
+    const plan = draft(join(other, 'weekly.sh'));
+    expect(await retryFromNotice('other', 'Next task', plan)).toMatchObject({ outcome: 'accepted' });
+    const sent = manager.startBackgroundTask.mock.calls[1][2];
+    expect(delegatedPlanText(sent)).toBe(plan);
+    expect(sent).not.toContain('Use Bash once with command');
+  });
 
   it('does not guess when a draft names two stopped scripts from other lanes', async () => {
     await expired(startScript());
