@@ -63,6 +63,7 @@ describe('timing and date limits taken from the sources', () => {
     expect(event).toContain('算来源写了时间，照原话写进“截止”');
     expect(event).toContain('不标待定，也不换算成来源没有的日期或时刻');
     expect(event).toContain('只缺具体时刻就只说缺具体时刻');
+    expect(event).toContain('"讨论中""未解决问题""待补充"和回复里提到它也一样，不说成没有时间');
     const limit = lineOf(block, '- 日期带的限定词');
     expect(limit).toContain('照抄');
     expect(limit).toContain('没有哪一天能同时满足两处说法，或者来源自相矛盾，才写成冲突');
@@ -71,6 +72,8 @@ describe('timing and date limits taken from the sources', () => {
     expect(lineOf(block, '- 没说截止')).toBe('- 没说截止、也没说跟在哪件事后面的标 "待定（来源未定）"');
     expect(lineOf(block, '- 来源没点名的负责人')).toContain('"待指定"');
     expect(lineOf(block, '纪要末尾加一行')).toContain('跟着一件事走的时间不算没写');
+    // 真没写的截止和真冲突，回复里也要说，不能只留在文件里。
+    expect(lineOf(block, '回复用用户的语言列出')).toMatch(/这一行的全部待定项，一件不少.*来源自相矛盾的地方也点明/);
     // 回复照搬文件里的截止：来源只说哪天做，不能说成“不晚于那天”。
     expect(lineOf(block, '回复里提到待办时间')).toContain('照搬"截止"一栏，不加来源没有的限定词');
   });
