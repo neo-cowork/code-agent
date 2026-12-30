@@ -304,7 +304,8 @@ describe('McpDiscoverTab unified grid cards', () => {
           expect(add.getAttribute('aria-describedby')).toBe(reason ? reasonId : null);
           if (reason) {
             expect(document.getElementById(reasonId)?.textContent).toBe(reason);
-            expect(within(detail).getByText(labels.requiredCredentialsPrefix + labels.grid.browserSignIn)).toBeTruthy();
+            const credential = source === 'localized' && language === 'en' ? 'OAuth authorization' : labels.grid.browserSignIn;
+            expect(within(detail).getByText(labels.requiredCredentialsPrefix + credential)).toBeTruthy();
             fireEvent.click(add);
             expect(props.onAdd).not.toHaveBeenCalled();
           } else {
