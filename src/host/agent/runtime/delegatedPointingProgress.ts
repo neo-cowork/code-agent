@@ -31,18 +31,12 @@ function isProgress(sentence: string) {
   const update = /(?:正在|仍在|还在|已开始|已交给|已派给|已经交给|稍后|结果一|完成后|找到后|标好后|出来后|等结果)/u;
   const pointing = /后台|屏幕|登录|窗口|控件|按钮|标注|指给|位置|标出|结果.*告诉你/u;
   if (status.test(sentence) && update.test(sentence) && pointing.test(sentence)) return true;
-  // A progress update may omit the subject ("Still waiting ..."). Require
-  // a pointing or delegation reference for these fragments.
-  const subject = /\b(?:background|helper|screen|window|sign[ -]in|button|pointer|pointing)\b/iu;
-  const ongoing = /^(?:i(?:['’]m| am) )?(?:still |currently |now )?(?:waiting|working)\b/iu;
-  if (ongoing.test(sentence) && subject.test(sentence)) return true;
-
-  const delegated = /^(?:i(?:['’]ve| have)? (?:handed|delegated|sent|started|asked)|(?:handed|delegated|sent|started|asked)(?= .*\b(?:background|helper)\b))\b/iu;
-  const active = /^(?:the |a )?(?:(?:background|pointer|on[ -]screen|screen|sign[ -]in|window|button|pointing) )?(?:task|check|helper|agent) is (?:still )?(?:looking|working|running|checking)\b/iu;
-  const promise = /^i(?:['’]ll| will) (?:report|let you know|tell you|show you|update you|work on|point out)\b/iu;
-  const handoff = delegated.test(sentence) || active.test(sentence) || promise.test(sentence)
-    || /^(?:still working|i(?:['’]m| am) (?:waiting|looking|checking|locating))\b/iu;
-  return handoff && (subject.test(sentence) || /\b(?:report back|result|finishes)\b/iu.test(sentence));
+  // A pending check may omit its subject. A bare wait for some other
+  // result is independent, even within a pointing turn.
+  const waiting = /^(?:i(?:['’]m| am) )?(?:still |currently |now )?waiting (?:on|for)\b/iu;
+  if (waiting.test(sentence) && /\b(?:screen|pointer|pointing|sign[ -]in|window|button)\b/iu.test(sentence)) return true;
+  const handoff = /^(?:i(?:['’]ve| have)? (?:handed|delegated|sent|started|asked)|(?:handed|delegated|sent|started|asked)(?= .*\b(?:background|helper)\b)|(?:the |a )?(?:(?:background|pointer|on[ -]screen|screen|sign[ -]in|window|button|pointing) )?(?:task|check|helper|agent) is (?:looking|working|running|checking)|still working|i(?:['’]ll| will) (?:report|let you know|tell you|show you|update you|work on|point out)|i(?:['’]m| am) (?:waiting|looking|checking|locating))\b/iu;
+  return handoff.test(sentence) && /\b(?:background|helper|screen|window|sign[ -]in|button|report back|result|finishes)\b/iu.test(sentence);
 }
 
 // The same object is passed to persistence and then to onEvent. Keep the decision
