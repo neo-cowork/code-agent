@@ -118,9 +118,9 @@ async function settleFontsAndFrames(page: Page): Promise<void> {
 }
 
 const NON_UPLOAD_IMAGE_PATH = '/Users/demo/Pictures/invoices/2026/receipt.png';
-const SHORTENED_IMAGE_PATH = '…/2026/receipt.png';
+const SHORTENED_IMAGE_PATH = '/Users/demo/…/2026/receipt.png';
 const LONG_PDF_OUTPUT_PATH = '/Users/demo/Documents/finance/quarterly-reports/archive-2026-section-alpha/final-deliverables-v2/2026/q4-revenue-summary-report.pdf';
-const SHORTENED_PDF_PATH = '…/2026/q4-revenue-summary-report.pdf';
+const SHORTENED_PDF_PATH = '/Users/demo/…/2026/q4-revenue-summary-report.pdf';
 const CALENDAR_UID = 'cal-uid-9f8e7d6c-opaque';
 
 for (const language of ['zh', 'en'] as const) {

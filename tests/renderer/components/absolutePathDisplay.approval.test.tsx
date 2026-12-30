@@ -88,56 +88,57 @@ afterEach(() => {
 });
 
 const REVIEW_TABLE_CASES: Array<[string, string]> = [
-  ['/etc/ssh/sshd_config', '…/ssh/sshd_config'],
-  ['/etc/sudoers.d/neo', '…/sudoers.d/neo'],
-  ['/Library/LaunchDaemons/com.x.plist', '…/LaunchDaemons/com.x.plist'],
-  ['/Users/Shared/drop/.ssh/authorized_keys', '…/.ssh/authorized_keys'],
-  ['/Volumes/Backup/Documents/report.docx', '…/Documents/report.docx'],
-  ['/tmp/evil/Documents/report.docx', '…/Documents/report.docx'],
-  ['/Users/bob/.ssh/authorized_keys', '…/.ssh/authorized_keys'],
+  ['/etc/ssh/sshd_config', '/etc/ssh/sshd_config'],
+  ['/etc/sudoers.d/neo', '/etc/sudoers.d/neo'],
+  ['/Library/LaunchDaemons/com.x.plist', '/Library/LaunchDaemons/com.x.plist'],
+  ['/Users/Shared/drop/.ssh/authorized_keys', '/Users/Shared/drop/.ssh/authorized_keys'],
+  ['/Volumes/Backup/Documents/report.docx', '/Volumes/Backup/Documents/report.docx'],
+  ['/tmp/evil/Documents/report.docx', '/tmp/evil/Documents/report.docx'],
+  ['/Users/bob/.ssh/authorized_keys', '/Users/bob/.ssh/authorized_keys'],
   ['.ssh/authorized_keys', '.ssh/authorized_keys'],
 ];
 
 const LONG_SYSTEM_PATH = '/Library/Application Support/com.example.vendor/LaunchDaemons/helpers/tools/com.example.helper.plist';
 
 describe.each(['zh', 'en'] as const)('审批卡路径口径 (%s)', (language) => {
-  it.each(REVIEW_TABLE_CASES)('工作区与真实家目录外默认走 humanizeToolPath 简写，同时保留完整路径 title 与点击展开双通道：%s -> %s', (inputPath, expectedShort) => {
+  it.each(REVIEW_TABLE_CASES)('工作区与真实家目录外保留完整位置：%s -> %s', (inputPath, expected) => {
     i18nState.language = language;
     const card = openCard(makeRequest({ id: `table-${language}-${inputPath}`, details: { path: inputPath } }));
-    const row = card.querySelector(`[title="${inputPath}"]`);
+    const row = card.querySelector(`[title="${expected}"]`);
     expect(row).not.toBeNull();
-    expect(row!.textContent).toBe(expectedShort);
+    expect(row!.textContent).toBe(expected);
     const titles = Array.from(card.querySelectorAll('[title]')).map((el) => el.getAttribute('title'));
     const { denyHint } = (language === 'en' ? decisionCardEn : decisionCardZh).decisionCard.permission;
-    expect(titles).toEqual([inputPath, denyHint]);
+    expect(titles).toEqual([expected, denyHint]);
     expect(row!.textContent).not.toMatch(/^~\//);
-    if (expectedShort !== inputPath) {
-      fireEvent.click(screen.getByTestId('permission-path-toggle'));
-      expect(screen.getByTestId('permission-path-full').textContent).toBe(inputPath);
-    }
   });
 
-  it('宿主真实家目录下路径折成 ~/…，且卡上不含 /Users/alice（点击展开可核实完整路径）', () => {
+
+  it('折叠为 ~/ 的家目录路径与 image_analyze 长外部路径均支持独立点击展开完整路径核实', () => {
+    i18nState.language = language;
+    const cardHome = openCard(makeRequest({ id: `expand-home-${language}`, details: { path: '/Users/alice/Documents/a.txt' } }));
+    expect(cardHome.textContent).toContain('~/Documents/a.txt');
+    fireEvent.click(screen.getByTestId('permission-path-toggle'));
+    expect(screen.getByTestId('permission-path-full').textContent).toBe('/Users/alice/Documents/a.txt');
+  });
+
+  it('宿主真实家目录下路径折成 ~/…，且卡上不含 /Users/alice', () => {
     i18nState.language = language;
     const card = openCard(makeRequest({ id: `home-${language}`, details: { path: '/Users/alice/Documents/a.txt' } }));
     expect(card.innerHTML).not.toContain('/Users/');
     const row = card.querySelector('[title="~/Documents/a.txt"]');
     expect(row).not.toBeNull();
     expect(row!.textContent).toBe('~/Documents/a.txt');
-    fireEvent.click(screen.getByTestId('permission-path-toggle'));
-    expect(screen.getByTestId('permission-path-full').textContent).toBe('/Users/alice/Documents/a.txt');
   });
 
-  it('真实家目录未知时绝不折 ~（默认简写且 title 与点击展开均保留完整路径）', () => {
+  it('真实家目录未知时绝不折 ~', () => {
     i18nState.language = language;
     appState.hostHomeDir = null;
     const card = openCard(makeRequest({ id: `home-unknown-${language}`, details: { path: '/Users/alice/Documents/a.txt' } }));
     const row = card.querySelector('[title="/Users/alice/Documents/a.txt"]');
     expect(row).not.toBeNull();
-    expect(row!.textContent).toBe('…/Documents/a.txt');
+    expect(row!.textContent).toBe('/Users/alice/Documents/a.txt');
     expect(row!.textContent).not.toContain('~/');
-    fireEvent.click(screen.getByTestId('permission-path-toggle'));
-    expect(screen.getByTestId('permission-path-full').textContent).toBe('/Users/alice/Documents/a.txt');
   });
 
   it('当前请求工作区内路径显示为 ./相对，文件行与后果句一致', () => {
@@ -155,7 +156,7 @@ describe.each(['zh', 'en'] as const)('审批卡路径口径 (%s)', (language) =>
     expect(screen.getByTestId('permission-consequence').textContent).toContain('./src/app.ts');
   });
 
-  it('Write /etc/ssh/sshd_config：后果句与 title 保留完整路径，文件行默认简写且点击可核实完整路径', () => {
+  it('Write /etc/ssh/sshd_config：同卡后果句、文件行文字与 title 三处一致保留完整路径', () => {
     i18nState.language = language;
     const card = openCard(makeRequest({
       id: `write-etc-${language}`,
@@ -168,12 +169,10 @@ describe.each(['zh', 'en'] as const)('审批卡路径口径 (%s)', (language) =>
     expect(consequence).toContain('/etc/ssh/sshd_config');
     const row = card.querySelector('[title="/etc/ssh/sshd_config"]');
     expect(row).not.toBeNull();
-    expect(row!.textContent).toBe('…/ssh/sshd_config');
-    fireEvent.click(screen.getByTestId('permission-path-toggle'));
-    expect(screen.getByTestId('permission-path-full').textContent).toBe('/etc/ssh/sshd_config');
+    expect(row!.textContent).toBe('/etc/ssh/sshd_config');
   });
 
-  it('Write 他人账户 /Users/bob/.ssh/authorized_keys：绝不折成 ~，title 与点击展开均保留完整路径', () => {
+  it('Write 他人账户 /Users/bob/.ssh/authorized_keys：后果句、文件行与 title 都不折成 ~', () => {
     i18nState.language = language;
     const card = openCard(makeRequest({
       id: `write-bob-${language}`,
@@ -187,23 +186,19 @@ describe.each(['zh', 'en'] as const)('审批卡路径口径 (%s)', (language) =>
     expect(consequence).not.toContain('~/.ssh/authorized_keys');
     const row = card.querySelector('[title="/Users/bob/.ssh/authorized_keys"]');
     expect(row).not.toBeNull();
-    expect(row!.textContent).toBe('…/.ssh/authorized_keys');
-    fireEvent.click(screen.getByTestId('permission-path-toggle'));
-    expect(screen.getByTestId('permission-path-full').textContent).toBe('/Users/bob/.ssh/authorized_keys');
+    expect(row!.textContent).toBe('/Users/bob/.ssh/authorized_keys');
   });
 
-  it('超过 60 字符的系统路径：文件行默认简写，title 与点击展开均保留未截断完整路径', () => {
+  it('超过 60 字符的系统路径：文件行可见文字与 title 均保留完整绝对路径，不截断也不退化', () => {
     i18nState.language = language;
     expect(LONG_SYSTEM_PATH.length).toBeGreaterThan(60);
     const card = openCard(makeRequest({ id: `long-sys-${language}`, details: { path: LONG_SYSTEM_PATH } }));
     const row = card.querySelector(`[title="${LONG_SYSTEM_PATH}"]`);
     expect(row).not.toBeNull();
-    expect(row!.textContent).toBe('…/tools/com.example.helper.plist');
-    fireEvent.click(screen.getByTestId('permission-path-toggle'));
-    expect(screen.getByTestId('permission-path-full').textContent).toBe(LONG_SYSTEM_PATH);
+    expect(row!.textContent).toBe(LONG_SYSTEM_PATH);
   });
 
-  it('工作区内写、工作目录未知、四段超长路径（Linux 临时目录形状）：文件行默认简写，title 与点击展开保留完整路径', () => {
+  it('工作区内写、工作目录未知、四段超长路径（Linux 临时目录形状）：后果句省掉中段，文件行仍给完整路径', () => {
     i18nState.language = language;
     appState.workingDirectory = null;
     sessionState.sessions = [];
@@ -221,9 +216,7 @@ describe.each(['zh', 'en'] as const)('审批卡路径口径 (%s)', (language) =>
     expect(consequence).not.toContain(dir);
     const row = card.querySelector(`[title="${target}"]`);
     expect(row).not.toBeNull();
-    expect(row!.textContent).toBe('…/quiet-new-file-CeZgRb/contract-notes.md');
-    fireEvent.click(screen.getByTestId('permission-path-toggle'));
-    expect(screen.getByTestId('permission-path-full').textContent).toBe(target);
+    expect(row!.textContent).toBe(target);
   });
 });
 

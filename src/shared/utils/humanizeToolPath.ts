@@ -63,8 +63,14 @@ function shortenNonSpecialPath(raw: string, options: HumanizeToolPathOptions): s
 
   if (!/^(?:\/|[A-Za-z]:[\\/]|\\\\)/u.test(trimmed)) return raw;
   const segments = trimmed.split(/[/\\]+/u).filter(Boolean);
-  if (segments.length <= 2) return raw;
-  return `…${sep}${segments.slice(-2).join(sep)}`;
+  if (segments.length <= 4) return raw;
+  if (trimmed.startsWith('\\\\')) {
+    return `\\\\${segments.slice(0, 2).join('\\')}\\…\\${segments.slice(-2).join('\\')}`;
+  }
+  if (/^[A-Za-z]:/u.test(trimmed)) {
+    return `${segments.slice(0, 2).join(sep)}${sep}…${sep}${segments.slice(-2).join(sep)}`;
+  }
+  return `/${segments.slice(0, 2).join(sep)}${sep}…${sep}${segments.slice(-2).join(sep)}`;
 }
 
 export function humanizeToolPath(

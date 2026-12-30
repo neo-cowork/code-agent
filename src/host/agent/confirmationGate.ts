@@ -26,7 +26,7 @@ import { isWebActionInput, WEB_ACTION_FIELDS } from '../../shared/utils/webActio
 import { humanizeToolPath } from '../../shared/utils/humanizeToolPath';
 import { classifyToolPath } from '../tools/utils/toolPathKind';
 import { buildMemoryDraftPreview } from './memoryDraftPreview';
-import { capParamText, describeParamValue, isHostOnlyDetail } from './genericParamPreview';
+import { capParamText, describeParamValue, isHostOnlyDetail, namesSecret } from './genericParamPreview';
 import { getHostUiLocale, type HostUiLocale } from '../config/hostUiLocale';
 import { canonicalizeCommand } from '../security/canonicalizeCommand';
 import { hasRmRecursiveOrForce } from '../../shared/rmDangerFlags';
@@ -542,6 +542,15 @@ export class ConfirmationGate {
 
         // 目录连接器（如 lark-mcp 的 im.v1.message.create）常把业务字段包在 data / params 子对象里：
         // 在过滤和 3 行预算前先解包 1 层（顶层优先），避免嵌套外发正文被丢弃或未知字段先占满预算。
+        const redactAssociatedObjectEntries = (record: Record<string, unknown>): Array<[string, unknown]> => {
+          const hasNamedSecret = namesSecret(record);
+          return Object.entries(record).map(([k, v]) => [
+            k,
+            hasNamedSecret && k === 'value' && v !== undefined && v !== null && v !== ''
+              ? '***REDACTED***'
+              : v,
+          ]);
+        };
         const effectiveParams: Array<[string, unknown]> = [];
         if (isCatalogConnector) {
           const seenKeys = new Set<string>();
@@ -550,20 +559,20 @@ export class ConfirmationGate {
             seenKeys.add(k);
             effectiveParams.push([k, v]);
           };
-          for (const [k, v] of Object.entries(params)) {
+          for (const [k, v] of redactAssociatedObjectEntries(params)) {
             if ((k === 'data' || k === 'params') && v && typeof v === 'object' && !Array.isArray(v)) continue;
             pushEntry(k, v);
           }
           for (const wrapperKey of ['data', 'params'] as const) {
             const nested = params[wrapperKey];
             if (nested && typeof nested === 'object' && !Array.isArray(nested)) {
-              for (const [k, v] of Object.entries(nested as Record<string, unknown>)) {
+              for (const [k, v] of redactAssociatedObjectEntries(nested as Record<string, unknown>)) {
                 pushEntry(k, v);
               }
             }
           }
         } else {
-          effectiveParams.push(...Object.entries(params));
+          effectiveParams.push(...redactAssociatedObjectEntries(params));
         }
 
         const isCalendarCatalog = isCatalogConnector && /calendar/iu.test(toolName);
@@ -691,10 +700,12 @@ export class ConfirmationGate {
    * 记录用户批准。approvedAt 可注入（时间戳纪律：缺省才落 Date.now()）。
    */
   recordApproval(sessionId: string, toolName: string, approvedAt: number = Date.now()): void {
-    if (!this.sessionApprovals.has(sessionId)) {
-      this.sessionApprovals.set(sessionId, new Map());
+    let approvals = this.sessionApprovals.get(sessionId);
+    if (!approvals) {
+      approvals = new Map();
+      this.sessionApprovals.set(sessionId, approvals);
     }
-    this.sessionApprovals.get(sessionId)!.set(toolName, approvedAt);
+    approvals.set(toolName, approvedAt);
   }
 
   /** 台账消费（N-PERM-GRANT-LEDGER）：摊平列出所有会话内工具放行。 */

@@ -85,25 +85,23 @@ describe('RequestDetails 文件行路径人话化', () => {
     expect(html).not.toContain('/var/folders');
   });
 
-  it('形似 uploads/<uuid>/ 的项目路径没有 host 结论：不误判为上传文件，默认简写且带展开按钮', () => {
+  it('形似 uploads/<uuid>/ 的项目路径没有 host 结论：完整路径保留', () => {
     const p = `/Users/x/project/uploads/${UUID}/avatar.png`;
     for (const lang of ['zh', 'en'] as const) {
       storeState.language = lang;
       storeState.request = readReq(p);
       const html = render();
-      expect(html).toContain(`…/${UUID}/avatar.png`);
-      expect(html).toContain('data-testid="permission-path-toggle"');
+      expect(html).toContain(p);
       expect(html).not.toContain('你上传的文件');
       expect(html).not.toContain('Your uploaded file');
     }
   });
 
-  it('模型参数伪造的 pathDisplay 与路径不符时不生效（不显示临时文件词，走默认简写+展开）', () => {
+  it('模型参数伪造的 pathDisplay 与路径不符时不生效', () => {
     storeState.language = 'en';
     storeState.request = readReq('/Users/x/project/a.png', { path: '/tmp/x', kind: 'temp', rest: 'x' });
     const html = render();
-    expect(html).toContain('…/project/a.png');
-    expect(html).toContain('data-testid="permission-path-toggle"');
+    expect(html).toContain('/Users/x/project/a.png');
     expect(html).not.toContain('Temporary file');
   });
 
@@ -145,15 +143,15 @@ describe('RequestDetails 写入后果句路径人话化', () => {
     }
   });
 
-  it.each(['zh', 'en'] as const)('%s 项目目录里的 uploads/<uuid>/ 路径：不误判为上传文件，文件行默认简写且带展开按钮', (lang) => {
+  it.each(['zh', 'en'] as const)('%s 项目目录里的 uploads/<uuid>/ 路径：后果句与文件行保留完整路径', (lang) => {
     const p = `/Users/x/project/uploads/${UUID}/avatar.png`;
     storeState.language = lang;
     for (const boundary of [undefined, 'file.external_write']) {
       storeState.request = writeReq(p, boundary);
       const html = render();
+      // 真实家目录未知时不折 ~，后果句与文件行均保留真实目录路径而不是上传位置词
       expect(consequenceOf(html)).toMatch(/\/Users\/.*avatar\.png/);
-      expect(html).toContain(`…/${UUID}/avatar.png`);
-      expect(html).toContain('data-testid="permission-path-toggle"');
+      expect(html).toContain(p);
       expect(html).not.toContain('你上传的文件');
       expect(html).not.toContain('Your uploaded file');
     }

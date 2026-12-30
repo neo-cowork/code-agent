@@ -120,11 +120,11 @@ function filterSubtaskPreviewText(diff: string, locale: 'zh' | 'en', summary?: s
   return renderedBlocks.join('\n\n');
 }
 
-function webActionLabel(field: WebActionField, labels: Record<`detailWeb${string}`, string>): string {
+function webActionLabel(field: WebActionField, labels: Record<`detailWeb${string}` | 'detailFile', string>): string {
   return {
     savedSecret: labels.detailWebText, text: labels.detailWebText, target: labels.detailWebTarget, dialogText: labels.detailWebDialogText,
     dialogAction: labels.detailWebDialogAction, task: labels.detailWebTask, key: labels.detailWebKey,
-    url: labels.detailWebUrl, destination: labels.detailWebDestination,
+    url: labels.detailWebUrl, destination: labels.detailWebDestination, file: labels.detailFile,
   }[field];
 }
 
@@ -294,14 +294,14 @@ export function RequestDetails({ request, hideConsequence = false, pathContext }
         </p>
       )}
 
-      {/* 文件路径：所有非上传/临时路径默认简写并支持点击展开完整路径核实 */}
+      {/* 文件路径：常规文件读写保留工作区外完整位置防同名混淆；图片识图与工具参数走保留根前缀的可展开简写 */}
       {filePath && type !== 'directory_access' && kind !== 'local_connector' && (
         <DetailItem
           key={`path-${request.id}`}
           label={kind === 'image_read' ? imageReadApproval[language].picture : labels.detailFile}
           value={filePath}
           isPath
-          abbreviatePath
+          abbreviatePath={kind === 'image_read'}
           pathDisplay={details.pathDisplay}
           pathContext={resolvedPathContext}
         />
@@ -433,6 +433,9 @@ export function RequestDetails({ request, hideConsequence = false, pathContext }
             .map((row, index) => (
               <DetailItem
                 key={`${index}-${row.key}`}
+                isPath={row.field === 'file'}
+                abbreviatePath={row.field === 'file'}
+                pathContext={resolvedPathContext}
                 preserveWhitespace={isWebActionInput(row.key)}
                 label={webActionLabel(row.field, labels)}
                 value={row.field === 'dialogAction' && (row.value === 'accept' || row.value === 'dismiss')

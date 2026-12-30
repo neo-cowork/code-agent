@@ -112,8 +112,8 @@ export async function decorateApprovalRequest(
     try {
       const enriched = await calendarApprovalDetails(executionToolName, params);
       Object.assign(permissionRequest.details, enriched);
-      // 补齐快照 title/calendar/时间后立即重建 preview（此时 toolExecutor 尚未挂旧 confirmationPreview），
-      // 并在 toolExecutor 中保留此处重建后的 preview，确保 calendar_delete_event / calendar_update_event 不残留旧 UID/Event ID。
+      // 补齐快照 title/calendar/时间后立即重建 preview，覆写 toolExecutor 在 decorateApprovalRequest 前预挂的初始 confirmationPreview，
+      // 确保 calendar_delete_event / calendar_update_event 不残留旧 UID/Event ID。
       if (Object.keys(enriched).length > 0) {
         const rebuilt = getConfirmationGate().buildPreview(
           executionToolName,

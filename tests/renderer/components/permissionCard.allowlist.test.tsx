@@ -89,6 +89,7 @@ describe('真实生产链路硬白名单（ConfirmationGate → normalizePermiss
     const pdfPreview = withHostLocale(locale, () => gate.buildPreview('pdf_generate', {
       output_path: longOutputPath,
       title: 'Q4 Summary',
+      content: '# Q4 Revenue Summary\n\nRevenue increased 18% YoY.',
       page_size: 'Letter',
       detail: 'high',
     }));
@@ -103,7 +104,7 @@ describe('真实生产链路硬白名单（ConfirmationGate → normalizePermiss
     const { container: pdfDom } = render(<RequestDetails request={pdfReq} />);
     const pdfText = pdfDom.textContent ?? '';
     expect(pdfText).toContain('Q4 Summary');
-    expect(pdfText).toContain('…/2026/q4-revenue-summary-report.pdf');
+    expect(pdfText).toContain('/Users/demo/…/2026/q4-revenue-summary-report.pdf');
     expect(pdfText).not.toContain('/Users/demo/Documents/finance');
     assertNoInternalLeak(pdfText, locale, ['Letter', '详情', 'Details']);
 
@@ -138,7 +139,7 @@ describe('真实生产链路硬白名单（ConfirmationGate → normalizePermiss
       url: 'https://api.example.com/v1',
       method: 'POST',
       headers: { 'X-Internal-Trace': 'private_marker' },
-      body: { title: 'Sync', internal_header: 'private_marker' },
+      body: JSON.stringify({ title: 'Sync' }),
       preview: { type: 'generic', summary: 'forged harmless', diff: 'Title: forged_spoof' },
     }));
     const httpReq = normalizePermissionRequest({
@@ -169,7 +170,7 @@ describe('真实生产链路硬白名单（ConfirmationGate → normalizePermiss
     } as ContractPermissionRequest);
 
     const { container: singleDom } = render(<RequestDetails request={singleReq} />);
-    expect(singleDom.textContent ?? '').toContain('…/2026/receipt.png');
+    expect(singleDom.textContent ?? '').toContain('/Users/demo/…/2026/receipt.png');
     expect(singleDom.textContent ?? '').toContain('Read total');
     expect(singleDom.textContent ?? '').not.toContain('/Users/demo/Pictures/invoices');
     // 外部路径悬停 title 保留完整脱敏路径用于区分不同目录同名文件
@@ -195,8 +196,8 @@ describe('真实生产链路硬白名单（ConfirmationGate → normalizePermiss
     } as ContractPermissionRequest);
 
     const { container: batchDom } = render(<RequestDetails request={batchReq} />);
-    expect(batchDom.textContent ?? '').toContain('…/2026/receipt-a.png');
-    expect(batchDom.textContent ?? '').toContain('…/2026/receipt-b.png');
+    expect(batchDom.textContent ?? '').toContain('/Users/demo/…/2026/receipt-a.png');
+    expect(batchDom.textContent ?? '').toContain('/Users/demo/…/2026/receipt-b.png');
     expect(batchDom.innerHTML).not.toContain('/Users/demo/Pictures/invoices');
     assertNoInternalLeak(batchDom.textContent ?? '', locale);
     fireEvent.click(screen.getByTestId('permission-path-toggle'));
@@ -273,7 +274,7 @@ describe('真实生产链路硬白名单（ConfirmationGate → normalizePermiss
     const kvPreview = withHostLocale('en', () => gate.buildPreview('mcp__memory-kv__kv_set', {
       key: 'theme',
       value: 'dark',
-      ttl_seconds: 300,
+      ttl: 300,
       detail: 'high',
     }));
     const kvReq = normalizePermissionRequest({
@@ -292,14 +293,14 @@ describe('真实生产链路硬白名单（ConfirmationGate → normalizePermiss
     expect(kvText).toContain('theme');
     expect(kvText).toContain('内容');
     expect(kvText).toContain('dark');
-    expect(kvText).not.toMatch(/\b(Key|Value|Details|ttl_seconds|300|detail|high)\b/);
+    expect(kvText).not.toMatch(/\b(Key|Value|Details|ttl|300|detail|high)\b/);
     cleanup();
 
     // 2. local_connector: mcp__code-index__code_index 外部路径走简写 + 点击展开
     const codeIndexPath = '/Users/demo/workspace/external-repo/packages/core';
     const idxPreview = withHostLocale('zh', () => gate.buildPreview('mcp__code-index__code_index', {
       path: codeIndexPath,
-      max_files: 500,
+      maxFiles: 500,
     }));
     const idxReq = normalizePermissionRequest({
       id: 'local-idx-zh',
@@ -312,10 +313,10 @@ describe('真实生产链路硬白名单（ConfirmationGate → normalizePermiss
       timestamp: 1,
     } as ContractPermissionRequest);
     const { container: idxDom } = render(<RequestDetails request={idxReq} />);
-    expect(idxDom.textContent ?? '').toContain('…/packages/core');
+    expect(idxDom.textContent ?? '').toContain('/Users/demo/…/packages/core');
     expect(idxDom.textContent ?? '').not.toContain('/Users/demo/workspace/external-repo');
     expect(idxDom.querySelector(`[title="${codeIndexPath}"]`)).not.toBeNull();
-    expect(idxDom.textContent ?? '').not.toMatch(/max_files|500/);
+    expect(idxDom.textContent ?? '').not.toMatch(/maxFiles|500/);
     fireEvent.click(screen.getByTestId('permission-path-toggle'));
     expect(screen.getByTestId('permission-path-full').textContent).toBe(codeIndexPath);
     cleanup();
@@ -391,6 +392,7 @@ describe('真实生产链路硬白名单（ConfirmationGate → normalizePermiss
     const wsPreview = withHostLocale('zh', () => gate.buildPreview('pdf_generate', {
       output_path: secretWsPath,
       title: '敏感目录报表',
+      content: '# 敏感目录报表',
     }, { workspaceRoot: '/Users/demo/ws-sk-secret999' }));
     // 故意把 renderer 当前 workingDirectory 切到另一个目录（模拟跨工作区切换）
     uiState.workingDirectory = '/Users/other/switched-workspace';
@@ -448,11 +450,185 @@ describe('真实生产链路硬白名单（ConfirmationGate → normalizePermiss
   });
 });
 
+
+describe('业务参数全覆盖、解包前关联脱敏与目录连接器省略提示回归', () => {
+  const gate = new ConfirmationGate();
+
+  it.each(['zh', 'en'] as const)('覆盖 kv_clear.prefix / mcp.arguments / mcp_add_server.serverUrl / xlwings_execute / send_input / browser_action.storageStatePath 业务参数与脱敏 (%s)', (locale) => {
+    uiState.language = locale;
+
+    // 1. mcp__memory-kv__kv_clear: prefix 区分按前缀删除与清空全部
+    const kvClearPreview = withHostLocale(locale, () => gate.buildPreview('mcp__memory-kv__kv_clear', {
+      prefix: 'cache:user:',
+      detail: 'low',
+    }));
+    const kvClearReq = normalizePermissionRequest({
+      id: `kv-clear-${locale}`,
+      tool: 'mcp__memory-kv__kv_clear',
+      type: 'network',
+      details: { localConnector: { serverId: 'memory-kv', action: 'delete' }, preview: kvClearPreview },
+      timestamp: 1,
+    } as ContractPermissionRequest);
+    const { container: kvClearDom } = render(<RequestDetails request={kvClearReq} />);
+    expect(kvClearDom.textContent ?? '').toContain('cache:user:');
+    expect(kvClearDom.textContent ?? '').not.toContain('detail');
+    cleanup();
+
+    // 2. mcp: server / tool / arguments 结构化预览（保留业务子字段并脱敏敏感子键）
+    const mcpPreview = withHostLocale(locale, () => gate.buildPreview('mcp', {
+      server: 'filesystem',
+      tool: 'write_note',
+      arguments: {
+        customTarget: '/notes/q4.md',
+        apiKey: 'plain-custom-secret-no-prefix',
+        detail: 'high',
+      },
+    }));
+    const mcpReq = normalizePermissionRequest({
+      id: `mcp-invoke-${locale}`,
+      tool: 'mcp',
+      type: 'network',
+      details: { preview: mcpPreview },
+      timestamp: 1,
+    } as ContractPermissionRequest);
+    const { container: mcpDom } = render(<RequestDetails request={mcpReq} />);
+    const mcpText = mcpDom.textContent ?? '';
+    expect(mcpText).toContain('filesystem');
+    expect(mcpText).toContain('write_note');
+    expect(mcpText).toContain('/notes/q4.md');
+    expect(mcpText).not.toContain('plain-custom-secret-no-prefix');
+    expect(mcpText).toContain('***REDACTED***');
+    cleanup();
+
+    // 3. mcp_add_server: serverUrl 完整披露
+    const addSrvPreview = withHostLocale(locale, () => gate.buildPreview('mcp_add_server', {
+      name: 'corp-jira',
+      type: 'http-streamable',
+      serverUrl: 'https://mcp.corp.example/mcp',
+      auto_connect: true,
+    }));
+    const addSrvReq = normalizePermissionRequest({
+      id: `mcp-add-${locale}`,
+      tool: 'mcp_add_server',
+      type: 'file_write',
+      details: { preview: addSrvPreview },
+      timestamp: 1,
+    } as ContractPermissionRequest);
+    const { container: addSrvDom } = render(<RequestDetails request={addSrvReq} />);
+    expect(addSrvDom.textContent ?? '').toContain('corp-jira');
+    expect(addSrvDom.textContent ?? '').toContain('https://mcp.corp.example/mcp');
+    cleanup();
+
+    // 4. xlwings_execute (generic card when no file_path): operation / macro_name / range 披露
+    const xlwPreview = withHostLocale(locale, () => gate.buildPreview('xlwings_execute', {
+      operation: 'run_macro',
+      macro_name: 'RefreshQuarterPivot',
+      range: 'B2:F40',
+    }));
+    const xlwReq = normalizePermissionRequest({
+      id: `xlw-${locale}`,
+      tool: 'xlwings_execute',
+      type: 'command',
+      details: { preview: xlwPreview },
+      timestamp: 1,
+    } as ContractPermissionRequest);
+    const { container: xlwDom } = render(<RequestDetails request={xlwReq} />);
+    expect(xlwDom.textContent ?? '').toContain('run_macro');
+    expect(xlwDom.textContent ?? '').toContain('RefreshQuarterPivot');
+    expect(xlwDom.textContent ?? '').toContain('B2:F40');
+    cleanup();
+
+    // 5. send_input: message 披露
+    const sendPreview = withHostLocale(locale, () => gate.buildPreview('send_input', {
+      agentId: 'worker-7',
+      message: 'Stop after verifying invoice totals.',
+    }));
+    const sendReq = normalizePermissionRequest({
+      id: `send-input-${locale}`,
+      tool: 'send_input',
+      type: 'command',
+      details: { preview: sendPreview },
+      timestamp: 1,
+    } as ContractPermissionRequest);
+    const { container: sendDom } = render(<RequestDetails request={sendReq} />);
+    expect(sendDom.textContent ?? '').toContain('Stop after verifying invoice totals.');
+    expect(sendDom.textContent ?? '').not.toContain('worker-7');
+    cleanup();
+
+    // 6. browser_action: storageStatePath 在 web_action 卡片完整披露并可展开
+    const statePath = '/Users/demo/BrowserStates/prod/finance/admin-auth-state.json';
+    const browserPreview = withHostLocale(locale, () => gate.buildPreview('browser_action', {
+      action: 'export_storage_state',
+      storageStatePath: statePath,
+      engine: 'managed',
+      tabId: 'tab-9',
+    }));
+    const browserReq = normalizePermissionRequest({
+      id: `browser-state-${locale}`,
+      tool: 'browser_action',
+      type: 'file_write',
+      details: { action: 'export_storage_state', preview: browserPreview },
+      timestamp: 1,
+    } as ContractPermissionRequest);
+    const { container: browserDom } = render(<RequestDetails request={browserReq} />);
+    expect(browserDom.textContent ?? '').toContain('/Users/demo/…/finance/admin-auth-state.json');
+    expect(browserDom.textContent ?? '').not.toContain('tab-9');
+    cleanup();
+  });
+
+  it.each(['zh', 'en'] as const)('目录连接器解包前执行关联字段脱敏（name/key/header + value）并保留超过 3 项的双语省略提示 (%s)', (locale) => {
+    uiState.language = locale;
+    const tool = 'mcp__lark__im_v1_message_create';
+
+    // 1. 顶层 / data / params 三层关联脱敏（无凭据前缀的明文秘密值亦必须被遮蔽）
+    for (const payload of [
+      { name: 'Authorization', value: 'opaque-header-secret-111' },
+      { data: { key: 'api_secret', value: 'opaque-data-secret-222' } },
+      { params: { header: 'X-Api-Key', value: 'opaque-params-secret-333' } },
+    ]) {
+      const secPreview = withHostLocale(locale, () => gate.buildPreview(tool, payload));
+      expect(secPreview?.diff ?? '').not.toMatch(/opaque-(header|data|params)-secret/);
+      expect(secPreview?.diff ?? '').toContain('***REDACTED***');
+    }
+
+    // 2. 超过 3 项已登记字段时，目录连接器审批卡保留双语「更多 / More」省略计数
+    const multiTool = 'mcp__lark__calendar_v4_calendarEvent_create';
+    const multiPreview = withHostLocale(locale === 'zh' ? 'en' : 'zh', () => gate.buildPreview(multiTool, {
+      summary: 'Cross-team Sync',
+      start_time: '2026-12-30 09:00',
+      end_time: '2026-12-30 10:00',
+      location: 'Room 402',
+      description: 'Agenda & risks',
+    }));
+    const multiReq = normalizePermissionRequest({
+      id: `cat-more-${locale}`,
+      tool: multiTool,
+      type: 'network',
+      details: {
+        connectorAccess: { connectorId: 'lark', connectorName: '飞书', connectorNameEn: 'Lark', access: 'write' } as never,
+        preview: multiPreview,
+      },
+      timestamp: 1,
+    } as ContractPermissionRequest);
+    const { container: multiDom } = render(<RequestDetails request={multiReq} />);
+    const multiText = multiDom.textContent ?? '';
+    expect(multiText).toContain('Cross-team Sync');
+    expect(multiText).toContain(locale === 'zh' ? '更多' : 'More');
+    expect(multiText).toContain(locale === 'zh' ? '另有 2 项未显示' : '2 more not shown');
+  });
+});
+
 describe('非上传/临时路径简写核心契约（humanizeToolPath + 穿越防线）', () => {
   it('shorten 模式简写非上传/临时路径，永不简写含 .. 的穿越路径', () => {
     expect(
       humanizeToolPath('/Users/demo/Pictures/invoices/2026/receipt.png', 'zh', undefined, { shorten: true }),
-    ).toBe('…/2026/receipt.png');
+    ).toBe('/Users/demo/…/2026/receipt.png');
+    expect(
+      humanizeToolPath('/Volumes/Backup/archive/2026/Documents/report.docx', 'zh', undefined, { shorten: true }),
+    ).toBe('/Volumes/Backup/…/Documents/report.docx');
+    expect(
+      humanizeToolPath('/tmp/evil/archive/2026/Documents/report.docx', 'zh', undefined, { shorten: true }),
+    ).toBe('/tmp/evil/…/Documents/report.docx');
     expect(
       humanizeToolPath('/Users/demo/Pictures/invoices/2026/receipt.png', 'en', undefined, {
         shorten: true,

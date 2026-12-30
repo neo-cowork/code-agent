@@ -99,3 +99,26 @@ export function connectorWriteTargetSummary(target: ConnectorWriteTarget, locale
     total > 1 ? copy.total(total) + changes : changes,
   ].join(' · ');
 }
+
+/**
+ * Parse a host-generated omission notice row ("更多: 另有 N 项未显示" / "More: N more not shown").
+ * Strictly validates both key and count pattern so untrusted parameters cannot smuggle arbitrary text.
+ */
+export function parseParamPreviewOmissionCount(rawKey: string, rawValue: string): number | null {
+  const key = rawKey.trim();
+  if (key !== PARAM_PREVIEW_COPY.zh.moreLabel && key.toLowerCase() !== PARAM_PREVIEW_COPY.en.moreLabel.toLowerCase()) {
+    return null;
+  }
+  const value = rawValue.trim();
+  const zhMatch = /^另有\s*(\d+)\s*项未显示$/u.exec(value);
+  if (zhMatch?.[1]) {
+    const count = Number(zhMatch[1]);
+    return Number.isInteger(count) && count > 0 ? count : null;
+  }
+  const enMatch = /^(\d+)\s+more\s+not\s+shown$/iu.exec(value);
+  if (enMatch?.[1]) {
+    const count = Number(enMatch[1]);
+    return Number.isInteger(count) && count > 0 ? count : null;
+  }
+  return null;
+}

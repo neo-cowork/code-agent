@@ -257,60 +257,37 @@ describe('calendar write round trip (EventKit)', () => {
     expect(Buffer.byteLength(JSON.stringify(fake.state.calls.at(-1)?.body), 'utf8')).toBeLessThan(64 * 1024);
   });
 
-  it('⑦ rebuilds calendar_delete_event details.preview in real production order (no pre-attached preview before decorateApprovalRequest), leaving zero UID/Event ID', async () => {
+  it('⑦ captures actual ToolExecutor calendar_delete_event approval request and verifies enriched preview overwrites initial host preview with zero UID/Event ID', async () => {
+    const { ToolExecutor } = await import('../../../../../src/host/tools/toolExecutor');
     fake.state.items.push({ id: 'cal-id-8012:EV9', calendarId: 'cal-id-8012', calendar: '工作', title: '年度复盘', startMs: HOUR, endMs: 2 * HOUR, location: '三楼' });
     const params = { calendar: '工作', event_uid: 'cal-id-8012:EV9' };
-    // Verify toolExecutor attaches/clears host preview BEFORE decorateApprovalRequest so model args.preview can never spoof or crash,
-    // and calendarApprovalDetails enrichment overwrites the host preview cleanly.
-    const toolExecutorSrc = readFileSync('src/host/tools/toolExecutor.ts', 'utf8');
-    const previewAttachIdx = toolExecutorSrc.indexOf('delete permissionRequest.details.preview;');
-    const decorateIdx = toolExecutorSrc.indexOf('const decorated = await decorateApprovalRequest(permissionRequest,');
-    expect(previewAttachIdx).toBeGreaterThan(0);
-    expect(decorateIdx).toBeGreaterThan(previewAttachIdx);
 
     for (const loc of ['zh', 'en'] as const) {
       vi.mocked(getHostUiLocale).mockReturnValue(loc);
-      const preEnrichHostPreview = getConfirmationGate().buildPreview('calendar_delete_event', params);
-      expect(preEnrichHostPreview?.diff).toContain('cal-id-8012:EV9');
-      // 真实生产顺序：toolExecutor 在 decorateApprovalRequest 前挂上宿主预览，随后 decorateApprovalRequest 补题并重建覆写
-      const decorated = await decorateApprovalRequest(
-        {
-          type: 'file_write',
-          tool: 'calendar_delete_event',
-          details: { ...params, preview: preEnrichHostPreview },
-        },
-        {
-          params,
-          executionToolName: 'calendar_delete_event',
-          policyToolName: 'calendar_delete_event',
-          requestedToolName: 'calendar_delete_event',
-          commandValidation: undefined,
-          scheduleWriteGrantRequired: false,
-          scheduledWrite: null,
-          pluginOrigin: undefined,
-          pluginId: undefined,
-          outboundMask: { redacted: false, params, hits: [] } as never,
-          deterministicAskReason: undefined,
-          bashWorkingDirectory: process.cwd(),
-          effectiveSessionId: 's',
-          effectiveRunId: undefined,
-          approvalQuoteMessageId: undefined,
-          options: { currentToolCallId: undefined, sourceMessageId: undefined, abortSignal: new AbortController().signal },
-          cuaSensitiveStep: null,
-          exactCommandTarget: undefined,
-          folderGrant: undefined,
-          standingGrantTarget: null,
-          preAskBlocked: false,
-          computerApp: null,
-          browserSessionGrant: undefined,
-          context: { requiresOsWriteFence: false },
-          executionCwd: () => process.cwd(),
-          runContext: undefined,
-        },
-      );
-      expect(decorated.kind).toBe('request');
-      if (decorated.kind !== 'request') continue;
-      const diff = (decorated.request.details.preview as { diff?: string } | undefined)?.diff ?? '';
+      const captured: Array<{ details?: Record<string, unknown> }> = [];
+      const executor = new ToolExecutor({
+        workingDirectory: process.cwd(),
+        forcePermissionHandler: true,
+        appToolDefinition: {
+          name: 'calendar_delete_event',
+          description: calendarDeleteEventModule.schema.description,
+          inputSchema: calendarDeleteEventModule.schema.inputSchema,
+          requiresPermission: true,
+          permissionLevel: 'write',
+        } as never,
+        dispatchTool: async () => ({ success: true, output: 'deleted' }),
+        requestPermission: (async (req: { details?: Record<string, unknown> }) => {
+          captured.push(req);
+          return false;
+        }) as never,
+      });
+      executor.setAuditEnabled(false);
+
+      await executor.execute('calendar_delete_event', params, {
+        sessionId: `cal-del-${loc}`,
+      });
+      expect(captured).toHaveLength(1);
+      const diff = (captured[0]?.details?.preview as { diff?: string } | undefined)?.diff ?? '';
       expect(diff).toContain(loc === 'zh' ? '标题: 年度复盘' : 'Title: 年度复盘');
       expect(diff).not.toContain('cal-id-8012:EV9');
       expect(diff).not.toMatch(/UID:|Event ID:|日程编号:/);

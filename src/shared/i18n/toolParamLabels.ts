@@ -2,6 +2,8 @@
 // 内部参数名与开关（detail=low/high/auto、output_path、sheet_name、dry_run…）绝不直接上卡，
 // 未知原始参数键也不再借「详情 / Details」兜底标签穿透到审批卡。
 
+import { PARAM_PREVIEW_COPY, parseParamPreviewOmissionCount } from './approvalPreview';
+
 export type ToolParamLocale = 'zh' | 'en';
 
 export interface CalendarPreviewLabels {
@@ -77,6 +79,27 @@ const LABELS: Record<string, { zh: string; en: string }> = {
   cc: { zh: '抄送', en: 'CC' },
   bcc: { zh: '密送', en: 'BCC' },
   attachments: { zh: '附件', en: 'Attachments' },
+  prefix: { zh: '前缀', en: 'Prefix' },
+  pattern: { zh: '匹配规则', en: 'Pattern' },
+  server: { zh: '服务', en: 'Server' },
+  tool: { zh: '调用工具', en: 'Tool' },
+  arguments: { zh: '调用参数', en: 'Arguments' },
+  name: { zh: '名称', en: 'Name' },
+  type: { zh: '类型', en: 'Type' },
+  serverUrl: { zh: '服务地址', en: 'Server URL' },
+  command: { zh: '启动命令', en: 'Command' },
+  args: { zh: '命令参数', en: 'Command arguments' },
+  operation: { zh: '操作', en: 'Operation' },
+  macro_name: { zh: '宏名称', en: 'Macro' },
+  macro_args: { zh: '宏参数', en: 'Macro arguments' },
+  range: { zh: '单元格区域', en: 'Cell range' },
+  sheet: { zh: '工作表', en: 'Sheet' },
+  chart_type: { zh: '图表类型', en: 'Chart type' },
+  chart_title: { zh: '图表标题', en: 'Chart title' },
+  chart_position: { zh: '图表位置', en: 'Chart position' },
+  message: { zh: '消息内容', en: 'Message' },
+  storageStatePath: { zh: '登录状态文件', en: 'Storage state file' },
+  uploadFilePath: { zh: '上传文件', en: 'Upload file' },
 };
 
 /** 明确屏蔽的内部开关 / 调试 / 精度参数键（含 image_analyze.detail = low/high/auto）。 */
@@ -181,6 +204,26 @@ const PREVIEW_FIELD_SPECS: readonly PreviewFieldSpec[] = [
   { canonicalKey: 'steps', label: { zh: '检查步骤', en: 'Steps' }, aliases: ['steps', '检查步骤'] },
   { canonicalKey: 'content', label: { zh: '内容', en: 'Content' }, aliases: ['content', 'text', '内容'] },
   { canonicalKey: 'more', label: { zh: '更多', en: 'More' }, aliases: ['more', '更多'] },
+  { canonicalKey: 'prefix', label: { zh: '前缀', en: 'Prefix' }, aliases: ['prefix', '前缀'] },
+  { canonicalKey: 'pattern', label: { zh: '匹配规则', en: 'Pattern' }, aliases: ['pattern', '匹配规则'] },
+  { canonicalKey: 'server', label: { zh: '服务', en: 'Server' }, aliases: ['server', '服务'] },
+  { canonicalKey: 'tool', label: { zh: '调用工具', en: 'Tool' }, aliases: ['tool', '调用工具'] },
+  { canonicalKey: 'arguments', label: { zh: '调用参数', en: 'Arguments' }, aliases: ['arguments', '调用参数'] },
+  { canonicalKey: 'name', label: { zh: '名称', en: 'Name' }, aliases: ['name', '名称'] },
+  { canonicalKey: 'type', label: { zh: '类型', en: 'Type' }, aliases: ['type', '类型'] },
+  { canonicalKey: 'serverUrl', label: { zh: '服务地址', en: 'Server URL' }, aliases: ['serverurl', 'server_url', 'server url', '服务地址'] },
+  { canonicalKey: 'command', label: { zh: '启动命令', en: 'Command' }, aliases: ['command', '启动命令'] },
+  { canonicalKey: 'args', label: { zh: '命令参数', en: 'Command arguments' }, aliases: ['args', '命令参数', 'command arguments'] },
+  { canonicalKey: 'operation', label: { zh: '操作', en: 'Operation' }, aliases: ['operation'] },
+  { canonicalKey: 'macro_name', label: { zh: '宏名称', en: 'Macro' }, aliases: ['macro_name', 'macro name', 'macroname', '宏名称', 'macro'] },
+  { canonicalKey: 'macro_args', label: { zh: '宏参数', en: 'Macro arguments' }, aliases: ['macro_args', 'macro args', 'macroargs', '宏参数', 'macro arguments'] },
+  { canonicalKey: 'range', label: { zh: '单元格区域', en: 'Cell range' }, aliases: ['range', '单元格区域', 'cell range'] },
+  { canonicalKey: 'chart_type', label: { zh: '图表类型', en: 'Chart type' }, aliases: ['chart_type', 'chart type', '图表类型'] },
+  { canonicalKey: 'chart_title', label: { zh: '图表标题', en: 'Chart title' }, aliases: ['chart_title', 'chart title', '图表标题'] },
+  { canonicalKey: 'chart_position', label: { zh: '图表位置', en: 'Chart position' }, aliases: ['chart_position', 'chart position', '图表位置'] },
+  { canonicalKey: 'message', label: { zh: '消息内容', en: 'Message' }, aliases: ['message', '消息内容'] },
+  { canonicalKey: 'storageStatePath', label: { zh: '登录状态文件', en: 'Storage state file' }, aliases: ['storagestatepath', 'storage_state_path', 'storage state path', '登录状态文件', 'storage state file'], isPath: true },
+  { canonicalKey: 'uploadFilePath', label: { zh: '上传文件', en: 'Upload file' }, aliases: ['uploadfilepath', 'upload_file_path', 'upload file path', '上传文件', 'upload file'], isPath: true },
 ];
 
 function normalizeAllowlistKey(rawKey: string): string {
@@ -260,6 +303,19 @@ export function filterAllowlistedGenericPreview(
     if (summary && entry === summary) continue;
     const kv = splitPreviewKeyValue(entry);
     if (!kv) continue;
+
+    const omissionCount = parseParamPreviewOmissionCount(kv.key, kv.value);
+    if (omissionCount !== null) {
+      const copy = PARAM_PREVIEW_COPY[locale];
+      rows.push({
+        canonicalKey: '__omitted__',
+        label: copy.moreLabel,
+        value: copy.moreItems(omissionCount),
+        isPath: false,
+        isUid: false,
+      });
+      continue;
+    }
 
     const normalizedKey = normalizeAllowlistKey(kv.key);
     const underscoredKey = normalizedKey.replace(/\s+/gu, '_');

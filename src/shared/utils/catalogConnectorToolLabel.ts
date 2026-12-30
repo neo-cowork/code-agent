@@ -7,6 +7,7 @@
 // ============================================================================
 
 import { connectorAccessZh, connectorActionZh, pastZh, progressZh } from '../i18n/toolProgress';
+import { PARAM_PREVIEW_COPY, parseParamPreviewOmissionCount } from '../i18n/approvalPreview';
 import { CALENDAR_PREVIEW_LABELS, findToolParamLabel, isHiddenParamEntry, isPathLikeParamKey } from '../i18n/toolParamLabels';
 import { RECOMMENDED_MCP_SERVERS } from '../constants/mcpCatalog';
 
@@ -172,6 +173,19 @@ export function catalogConnectorParamRows(
     const rawKey = line.slice(0, at).trim();
     const value = line.slice(at + 1).trim();
     if (!rawKey || !value) {
+      keepContinuation = false;
+      continue;
+    }
+    const omissionCount = parseParamPreviewOmissionCount(rawKey, value);
+    if (omissionCount !== null) {
+      const copy = PARAM_PREVIEW_COPY[language === 'en' ? 'en' : 'zh'];
+      rows.push({
+        canonicalKey: '__omitted__',
+        label: copy.moreLabel,
+        value: copy.moreItems(omissionCount),
+        isPath: false,
+        isUid: false,
+      });
       keepContinuation = false;
       continue;
     }
