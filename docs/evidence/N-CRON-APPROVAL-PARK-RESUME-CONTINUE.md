@@ -313,3 +313,72 @@ Received: "finished"
 - **Private inputs / fast gate**: `NOT_RUN gates:fast / private-inputs / mini` (probe: `MISSING`).
 - **CI status**: Pending on newly pushed HEAD of PR #5486.
 - **证据档位**：`static-contract` + `hermetic-protocol` + `fault-injection`（`real-runtime` 待授权 mini 真机验收，未运行）
+
+## Rework r2 (2026-12-30)
+
+- **Tested commit**: `ebe1b6e635d21c5c197abf53420efb780aff7c95` (`fix(feishu): drop dead export buildApprovalFinalCardText and clarify mocked history test scope`)
+- **Merged `origin/main`**: `b4ce7ef0` (clean merge of `origin/main` `804be35c` on top of Rework r1 tip `26f51e31`, no rebase / no force push)
+- **PR**: `https://github.com/neo-cowork/code-agent/pull/5486`
+- **Environment**: Linux cloud sandbox (`Node v24.15.0`, `npm 11.12.1`)
+
+### Changes & Resolved Blockers in Rework r2
+
+1. **Resolved `Swarm smoke (unit + integration)` `knip-ratchet` CI failure**:
+   - On PR #5486 commit `26f51e31`, `Swarm smoke` failed solely on `[knip-ratchet] ✗ 发现 1 个新增 dead export/type: src/host/channels/feishu/feishuApprovalCardBuilder.ts: buildApprovalFinalCardText (export)`.
+   - Removed the unused `export` modifier on internal helper `buildApprovalFinalCardText` (`src/host/channels/feishu/feishuApprovalCardBuilder.ts:382`, only called internally at line 493).
+   - Verified locally: `node scripts/knip-ratchet.mjs` → `[knip-ratchet] ✓ 未新增` (`594` files; current `1813` vs baseline `1954`).
+2. **Resolved `Gitleaks PR diff gate (blocking)` stale-base CI failure**:
+   - On PR #5486 commit `26f51e31`, `Gitleaks PR diff gate` diffed against pre-`#5494`/`#5496` base `3f98fd84`, causing unrelated `origin/main` file `docs/eval/prompt-receipts/b723dc476b23baf5f0a3562d3795bcfd64db2208dfd0308e98711ba003d81623.json` to appear in the PR diff.
+   - Merged `origin/main` (`804be35c`) cleanly (`b4ce7ef0`) and verified locally with pinned `gitleaks 8.30.1`: `node scripts/ci/gitleaks-gate.mjs --base origin/main --head HEAD --trusted-ref origin/main` exited `0`.
+3. **Explicit distinction between mocked history tests and actual `kill9` + `restart` in ⑥(d)**:
+   - Updated the header comment, `describe` block, and `G1.1` / `G1.2` / `G1.3` titles in `tests/unit/cron/cronApprovalContinuationHistory.realSqlite.test.ts` to explicitly state that `TaskManager` (`src/host/task`) is mocked via `vi.mock('../../../src/host/task', ...)` (its mocked `releaseSettledSession` deletes the in-memory mock orchestrator from `harness.activeOrchestrators`) and `simulateColdRestart()` clears in-process harness maps.
+   - That suite verifies SQLite message persistence (`SessionRepository`), `normalizePersistedSessionMessages`, `canHydrateSessionContext`, and `projectInferenceHistory` across App, Feishu SDK, and sent mail-draft continuation paths under mocked release / simulated restart, and does **not** substitute for the actual host process `kill9` + `restart` required by real-run `⑥(d)`.
+   - All prior reverse mutation evidence (`⑤(a)–(e)`, rework `(f1)`–`(f2)`, and Rework r1 `(g1-a)`–`(g1-b)`, 9/9 total) is retained intact above.
+
+### Gap G1 Status (`①` Expected Gain Real Run, `⑥(a)–(d)`, `⑦`) — UNRUN (`mini-only`)
+
+- Fresh capability probes executed in this Linux cloud container on `2026-12-30`:
+  - `node --input-type=module -e "import {resolveAnswerSideRoot} from './src/host/testing/answerSide.ts'; console.log(resolveAnswerSideRoot(process.cwd()) ? 'AVAILABLE' : 'MISSING')"` → `MISSING` → `NOT_RUN gates:fast / private-inputs / mini`
+  - `~/work/fleet-console/mini/fixtures/realrun/项目周报.md` → `FIXTURE:MISSING`
+  - `~/work/fleet-console/mini/bin/neo-realrun.mjs` → `REALRUN:MISSING`
+  - `~/.ship/creds/neo-test-feishu.env` → `FEISHU_ENV:MISSING`
+  - `~/.code-agent/.env` → `MODEL_ENV:MISSING`
+  - `~/.ship/grab/realrun-dev-model` → `DEV_MODEL:MISSING`
+  - `$XIAOMI_API_KEY` → `XIAOMI_KEY:UNSET`
+  - `which lark-cli` → `LARK_CLI:MISSING`
+  - `uname -s` → `Linux` (no macOS Feishu desktop client / accessibility tree)
+- Clause `866f8dd80456d484 [①]` real-run expected gain (`⑥(a)–(d)` zh 40-minute live Feishu private-chat wait + actual `kill9` + `restart`, `⑦` en repeats + bilingual screenshots and screenshot self-check) remains **UNRUN** in this cloud Linux container and requires execution on the authorized mini with `feishu-test-app` and the current dogfood model (`autoApprove=false`).
+
+### Rework r2 Verification Results (Commit `ebe1b6e6`)
+
+- **Local targeted tests (`npx vitest run --maxWorkers=2 ...`)**: **12/12 files passed, 272/272 tests passed, 0 failed, 0 skipped**:
+  - `tests/unit/cron/cronApprovalContinuationHistory.realSqlite.test.ts` (4/4)
+  - `tests/unit/cron/cronApprovalContinuationEndToEnd.realSqlite.test.ts` (3/3)
+  - `tests/unit/cron/cronApprovalContinuation.test.ts` (11/11)
+  - `tests/unit/cron/cronReplayDeniedApproval.test.ts` (8/8)
+  - `tests/unit/cron/cronApprovalBridge.test.ts` (6/6)
+  - `tests/unit/channels/approvalFeishuRelay.test.ts` (16/16)
+  - `tests/unit/channels/approvalFeishuUnattended.realSqlite.test.ts` (98/98)
+  - `tests/unit/permissions/unattendedOutboundDraft.test.ts` (7/7)
+  - `tests/unit/permissions/sessionOriginRestart.realSqlite.test.ts` (3/3)
+  - `tests/renderer/components/CronDeniedApprovalReplay.test.tsx` (14/14)
+  - `tests/renderer/components/cronUnattendedBashParkPresentation.test.tsx` (15/15)
+  - `tests/renderer/components/AutomationReviewInbox.test.tsx` (87/87)
+- **Static, typecheck & security gates**:
+  - `npm run typecheck`: **PASSED** (0 errors)
+  - `node scripts/tsc-tests-ratchet.mjs`: **PASSED** (`current=0 baseline=0 delta=0`)
+  - `node scripts/knip-ratchet.mjs`: **PASSED** (`594` files; `1813` vs baseline `1954`; `✓ 未新增`)
+  - `npx eslint src/host/channels/feishu/feishuApprovalCardBuilder.ts tests/unit/cron/cronApprovalContinuationHistory.realSqlite.test.ts`: **PASSED** (0 errors, 0 warnings)
+  - `node scripts/check-copy.mjs`: **PASSED** (`[check-copy] ✓ 文案门通过`)
+  - `node scripts/host-chinese-error-ratchet.mjs`: **PASSED** (`current=138 baseline=146`, sync bridge `0/0`)
+  - `node scripts/attention-budget-ratchet.mjs`: **PASSED** (`current=86 baseline=86`, realtime voice `103/103`)
+  - `node scripts/check-design-system.mjs`: **PASSED** (`✓ 设计系统门通过`)
+  - `npm run -s check:snapshot-replay-sync`: **PASSED** (`base=804be35c65`, `敏感变更 0 个，快照变更 0 个`)
+  - `node scripts/ci/agent-event-schema-gate.mjs`: **PASSED** (`committed schema matches AgentEventEnvelopeSchema`)
+  - `npx tsx scripts/internal-sdk-hash.ts --check`: **PASSED** (`host=888db8e6 renderer=44557f56`)
+  - `npx tsx scripts/check-prompt-gate-evidence.ts`: **PASSED** (`Prompt gate evidence gate passed.`, receipt `docs/eval/prompt-receipts/b723dc476b23baf5f0a3562d3795bcfd64db2208dfd0308e98711ba003d81623.json`)
+  - `node scripts/ci/gitleaks-gate.mjs --base origin/main --head HEAD --trusted-ref origin/main`: **PASSED** (`gitleaks 8.30.1`, exit 0)
+- **UI/Renderer**: Untouched in Rework r2.
+- **Private inputs / fast gate**: `NOT_RUN gates:fast / private-inputs / mini` (probe: `MISSING`).
+- **CI status**: Pending on newly pushed HEAD of PR #5486.
+- **证据档位**：`static-contract` + `hermetic-protocol` + `fault-injection`（`real-runtime` 未运行，待授权 mini 使用 `feishu-test-app` 与当前 dogfood 模型真机验收）
