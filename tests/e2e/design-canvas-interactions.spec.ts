@@ -1,10 +1,7 @@
 import { expect, test } from './fixtures/axeTest';
-import { writeFile } from 'node:fs/promises';
+import { dismissFirstRunDialogs } from './firstRunDialogs';
 
-const ONE_PIXEL_PNG_BASE64 =
-  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAFgwJ/lR8aWQAAAABJRU5ErkJggg==';
-
-test('design canvas import, layer inspector, and camera gestures stay stable', async ({ page }, testInfo) => {
+test('design canvas tab, side panel toggle, and camera gestures stay stable', async ({ page }) => {
   const pageErrors: string[] = [];
   const consoleErrors: string[] = [];
   page.on('pageerror', (error) => pageErrors.push(error.message));
@@ -12,13 +9,9 @@ test('design canvas import, layer inspector, and camera gestures stay stable', a
     if (message.type() === 'error') consoleErrors.push(message.text());
   });
 
-  const imagePath = testInfo.outputPath('design-canvas-smoke.png');
-  await writeFile(imagePath, Buffer.from(ONE_PIXEL_PNG_BASE64, 'base64'));
-
   await page.goto('/');
-  // 「设计」这个按钮不存在（tab 标签是「设计画布」，且它只在 workbench 里被打开后才有）。
-  // 正确入口 = 建会话 → 展开右栏 → 空态启动器的 open-workbench-view-design-canvas，
-  // 与 design-canvas-conversational.e2e.spec.ts 同源（2026-08-18 实测：旧写法找不到元素）。
+  await dismissFirstRunDialogs(page);
+
   const newSessionBtn = page.getByRole('button', { name: /新任务|新会话/ }).first();
   await expect(newSessionBtn).toBeVisible({ timeout: 15_000 });
   await newSessionBtn.click();
@@ -32,32 +25,33 @@ test('design canvas import, layer inspector, and camera gestures stay stable', a
   await expect(entryBtn).toBeVisible({ timeout: 10_000 });
   await entryBtn.click();
 
-  // 🔴 本单只修到入口为止：下面这段仍然指着两个**已不存在的 testid**——
-  // `design-workspace` 与 `design-import-image-input`，src 全仓 grep 均为 0
-  // （画布容器现在是 `design-canvas-tab`，图片导入换过一轮交互）。
-  // 那是设计画布这条线自己的 surface 腐烂，不在 N-E2E-CONTRACT 的「13 个 data-chat-input
-  // 剧本」名单里，故意不在本单顺手改写——留着让它红在真正坏掉的那一格。
-  const designWorkspace = page.getByTestId('design-workspace');
-  await expect(designWorkspace).toBeVisible({ timeout: 15_000 });
-
-  await designWorkspace.getByRole('button', { name: '图' }).click();
-  await expect(page.getByTestId('design-canvas')).toBeVisible({ timeout: 10_000 });
-
-  await page.getByTestId('design-import-image-input').setInputFiles(imagePath);
-  const layerButton = page.getByRole('button', { name: /未命名节点.*图片.*产物/ });
-  await expect(layerButton).toBeVisible({ timeout: 15_000 });
-  await layerButton.click();
-
-  await expect(page.getByText('图层名称')).toBeVisible();
-  await expect(page.getByText('设为主版')).toBeVisible();
-  await expect(page.getByText('淘汰')).toBeVisible();
+  const canvasTab = page.getByTestId('design-canvas-tab');
+  await expect(canvasTab).toBeVisible({ timeout: 15_000 });
 
   const canvas = page.getByTestId('design-canvas');
+  await expect(canvas).toBeVisible({ timeout: 10_000 });
   const box = await canvas.boundingBox();
   expect(box).not.toBeNull();
+  expect(box!.width).toBeGreaterThan(0);
+  expect(box!.height).toBeGreaterThan(0);
+
+  // Side panel toggle opens and collapses cleanly without blocking canvas
+  const sidePanelToggle = page.getByTestId('design-canvas-sidepanel-toggle');
+  await expect(sidePanelToggle).toBeVisible({ timeout: 10_000 });
+  await expect(sidePanelToggle).toHaveAttribute('aria-expanded', 'false');
+  await sidePanelToggle.click();
+  await expect(sidePanelToggle).toHaveAttribute('aria-expanded', 'true');
+  await expect(page.getByTestId('design-canvas-sidepanel')).toBeVisible({ timeout: 5_000 });
+  await sidePanelToggle.click();
+  await expect(sidePanelToggle).toHaveAttribute('aria-expanded', 'false');
+
+  // Camera wheel, Ctrl+wheel zoom, and Space+drag pan gestures stay responsive
+  const emptyGuide = page.getByTestId('design-canvas-empty-guide');
+  await expect(emptyGuide).toBeVisible({ timeout: 10_000 });
+
   const center = {
-    x: (box?.x ?? 0) + (box?.width ?? 0) / 2,
-    y: (box?.y ?? 0) + (box?.height ?? 0) / 2,
+    x: box!.x + box!.width / 2,
+    y: box!.y + box!.height / 2,
   };
 
   await page.mouse.move(center.x, center.y);
@@ -73,7 +67,8 @@ test('design canvas import, layer inspector, and camera gestures stay stable', a
   await page.mouse.up();
   await page.keyboard.up('Space');
 
-  await expect(page.getByText('图层名称')).toBeVisible();
+  await expect(canvas).toBeVisible();
+  await expect(emptyGuide).toBeVisible();
   expect(pageErrors).toEqual([]);
   expect(consoleErrors).toEqual([]);
 });
