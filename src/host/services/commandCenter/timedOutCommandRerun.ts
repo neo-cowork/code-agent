@@ -1,7 +1,7 @@
 import { existsSync, realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, dirname, resolve } from 'node:path';
-import { READ_ONLY_TOOLS, SESSION_PLANNING_STATE_TOOLS } from '../../tools/permissionClassifier';
+import { PROCESS_OBSERVATION_REASONS, READ_ONLY_TOOLS, SESSION_PLANNING_STATE_TOOLS } from '../../tools/permissionClassifier';
 import { isBashToolName } from '../../tools/toolNames';
 import { BASH } from '../../../shared/constants';
 import { buildDelegatedTaskPrompt, delegatedPlanText } from './delegationGuidance';
@@ -9,6 +9,7 @@ import { getConfiguredApplicationRunRegistry } from '../../app/applicationRunReg
 import { resolveRunUserRuleContext } from '../../permissions/runPolicySnapshot';
 import { getHeldBackgroundShellCopy, isTimeoutRerunRequest } from '../../../shared/i18n/heldBackgroundShell';
 import type { TaskManager } from '../../task/TaskManager';
+import type { ToolCall } from '../../../shared/contract/tool';
 import { getBackgroundTask, onBackgroundTaskLifecycleEvent } from '../../tools/modules/shell/backgroundTaskSources';
 import { findRunningSameDeliverable } from './sessionWorkHandoff';
 import type { SessionCommandTask, SpawnSessionTaskInput, SpawnSessionTaskResult } from './sessionCommandCenter';
@@ -31,10 +32,12 @@ function isProgressPoll(command: string): boolean {
     !part.trim() || /^(?:sleep|ps|pgrep|ls|stat|file|du|df|cd|pwd|wc|tail|head|cat|grep|date|test|echo)(?:\s+[^&><`$()]*)?$/.test(part.trim()));
 }
 
-// Used for a finished step and for one still in flight: both ask whether the helper did more than look.
-function onlyLooks(tool: string, command: string | undefined): boolean {
-  return READ_ONLY_TOOLS.has(tool) || SESSION_PLANNING_STATE_TOOLS.has(tool) || tool === 'Process'
-    || (command !== undefined && isProgressPoll(command));
+// Unknown tools may send, submit or change data. Only known observations and
+// a shell call with no foreground command are safe to ignore.
+function onlyLooks(tool: string, args: Record<string, unknown> = {}): boolean {
+  return READ_ONLY_TOOLS.has(tool) || SESSION_PLANNING_STATE_TOOLS.has(tool)
+    || (tool === 'Process' && PROCESS_OBSERVATION_REASONS.has(String(args.action)))
+    || (isBashToolName(tool) && (typeof args.command !== 'string' || isProgressPoll(args.command)));
 }
 
 // "./name", also with its output kept in a log.
@@ -76,6 +79,8 @@ export class DelegatedCommands {
   private readonly running = new Map<string, { launch: Launch; taskId: string; refresh?: () => void }>();
   private readonly retryPlans = new Map<string, { original: string; draft: string }>();
   private readonly foregroundWork = new Set<string>();
+  // Calls in flight that do more than look. Every answer about the task reads this one record.
+  private readonly working = new Map<string, Set<string>>();
   private readonly waitingForTurn = new Map<string, () => void>();
   private readonly retries = new Map<string, SessionCommandTask>();
   private readonly checks = new Map<string, Promise<boolean>>();
@@ -124,11 +129,16 @@ export class DelegatedCommands {
   // An expired supporting process must not turn an ordinary duplicate into a
   // request to redo delivered work or interrupt the helper between edits. This holds
   // for the whole assignment, also for work done before the command was launched.
-  noteForegroundWork(id: string, tool: string | undefined, command: string | undefined): void {
-    // Unknown tools may send, submit or change data. Only known observations
-    // and a shell result with no foreground command are safe to ignore.
-    if (!tool || onlyLooks(tool, command) || (!command && isBashToolName(tool))) return;
-    this.foregroundWork.add(id);
+  noteCallStart(id: string, call: Pick<ToolCall, 'id' | 'name'> & Partial<ToolCall>, refresh: () => void): void {
+    if (onlyLooks(call.name, call.arguments)) return;
+    this.working.set(id, (this.working.get(id) ?? new Set<string>()).add(call.id));
+    if (this.stoppedByLimit(id)) refresh();
+  }
+
+  noteCallEnd(id: string, callId: string, changed: boolean, refresh?: () => void): void {
+    if (!this.working.get(id)?.delete(callId)) return;
+    if (changed) this.foregroundWork.add(id);
+    if (this.stoppedByLimit(id)) refresh?.();
   }
 
   canRestart(task: SessionCommandTask | undefined, input: SpawnSessionTaskInput): boolean {
@@ -157,22 +167,20 @@ export class DelegatedCommands {
 
   // The launch history is independent of foreground activity. Protect actual work
   // in flight without turning a progress poll into a second live backup.
-  snapshot(task: SessionCommandTask, tools: ReadonlyMap<string, string>, commands: ReadonlyMap<string, string>): SessionCommandTask {
-    const commandLimitMs = this.stoppedByLimit(task.id);
-    if (!commandLimitMs) return { ...task };
-    if (task.status === 'running') {
-      for (const [id, tool] of tools) {
-        if (id.startsWith(task.id + ':') && !onlyLooks(tool, commands.get(id))) return { ...task };
-      }
-    }
-    return { ...task, commandLimitMs };
+  snapshot(task: SessionCommandTask): SessionCommandTask {
+    const commandLimitMs = this.idleLimit(task);
+    return { ...task, ...(commandLimitMs && { commandLimitMs }) };
+  }
+
+  private idleLimit(task: SessionCommandTask): number | undefined {
+    return task.status === 'running' && this.working.get(task.id)?.size ? undefined : this.stoppedByLimit(task.id);
   }
 
   // Only the helper is still active. Change what the row says, never the slot or its identity.
   // The limit travels with the row, so the chat step it answers for never reads as a running command.
   // Neither does the helper's own step: "running a command, waiting for the backup" was a poll.
   display(task: SessionCommandTask): SessionCommandTask {
-    const commandLimitMs = this.stoppedByLimit(task.id);
+    const commandLimitMs = this.idleLimit(task);
     if (!commandLimitMs) return task;
     if (task.status !== 'running' && task.status !== 'cancelling') return this.superseded.has(task) ? { ...task, commandLimitMs } : task;
     const title = getHeldBackgroundShellCopy(resolveSessionTaskResultLocale()).finishing;
@@ -316,6 +324,7 @@ export class DelegatedCommands {
     this.waitingForTurn.clear();
     this.retryPlans.clear();
     this.foregroundWork.clear();
+    this.working.clear();
     this.retries.clear();
     this.checks.clear();
   }

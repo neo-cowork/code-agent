@@ -56,6 +56,9 @@ repeated answers identify an outstanding approval alongside the command
 timeout. Cards use structured outcome flags to keep command details private.
 Reading a log with "wc -l < file", quoted text with a separator in it and a
 read-only tool still in flight count as looking, not as foreground work.
+Typing into another program or ending it through Process counts as work. The
+status answer and the task row read the same record of calls in flight, so
+they never disagree about whether only the wrap-up is left.
 
 The host compares a queued or running retry against the draft's original
 output targets, even when the displayed plan only contains the user's

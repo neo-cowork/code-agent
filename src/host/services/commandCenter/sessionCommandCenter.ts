@@ -337,7 +337,7 @@ export class SessionCommandCenter {
   list(sessionId: string): SessionCommandTask[] {
     return [...this.tasks(sessionId).values()]
       .sort((left, right) => left.createdAt - right.createdAt)
-      .map((task) => this.shellHold.commands.snapshot(task, this.toolNamesByCallId, this.shellCommandsByCallId));
+      .map((task) => this.shellHold.commands.snapshot(task));
   }
 
   heldShellStatusForModel(taskId: string): string | undefined {
@@ -776,6 +776,7 @@ export class SessionCommandCenter {
         this.toolNamesByCallId.set(`${taskId}:${call.id}`, call.name);
         this.executedActions.recordStart(taskId, call.id, call.name, call.arguments as Record<string, unknown> | undefined);
         trackScreenshotCall(task, call.name);
+        this.shellHold.commands.noteCallStart(taskId, { ...call, id: call.id, name: call.name }, () => this.projectProgress(task));
         const disclosure = call.guiTakeoverDisclosure;
         const guiDisclosures = task.progress?.guiDisclosures ?? [];
         if (disclosure?.code === 'gui_takeover' && !guiDisclosures.some((entry) => entry.callId === call.id)) {
@@ -879,10 +880,9 @@ export class SessionCommandCenter {
   private applyToolCallEnd(task: SessionCommandTask, result: ToolResult): void {
     const mapKey = `${task.id}:${result.toolCallId}`;
     const tool = this.toolNamesByCallId.get(mapKey) ?? task.progress?.lastToolStep?.tool;
-    const command = this.shellCommandsByCallId.get(mapKey);
     this.toolNamesByCallId.delete(mapKey);
     this.shellCommandsByCallId.delete(mapKey);
-    this.shellHold.noteToolCallEnd(task.id, result, () => this.projectProgress(task), tool, command);
+    this.shellHold.noteToolCallEnd(task.id, result, () => this.projectProgress(task));
 
     if (result.success) {
       const progress = withSuccessfulToolCall(task.progress, result, tool);

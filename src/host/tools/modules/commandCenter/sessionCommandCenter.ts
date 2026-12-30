@@ -582,7 +582,8 @@ async function clickedRerun(session: string, ctx: ToolContext): Promise<boolean>
   if (!ctx.sourceMessageId) return false;
   try {
     const source = (await getSessionManager().getMessages(session)).find((message) => message.id === ctx.sourceMessageId);
-    return source?.role === 'user' && isTimeoutRerunRequest(source.content);
+    return source?.role === 'user' && !source.isMeta && source.visibility !== 'rewound'
+      && isTimeoutRerunRequest(stripTelemetryRecoveryNoticeOrResidue(source.content));
   } catch (error) {
     ctx.logger?.warn('Status check could not read the original request', { reason: 'source-request-unavailable', error: String(error) });
     return false;

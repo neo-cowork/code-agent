@@ -220,6 +220,8 @@ describe('delegated shell time limit', () => {
     const messages = vi.spyOn(getSessionManager(), 'getMessages').mockResolvedValue([
       { id: 'question', role: 'user', content: 'Is the backup still running?', timestamp: 1 },
       { id: 'click', role: 'user', content: rerun, timestamp: 2 },
+      { id: 'injected', role: 'user', content: rerun, timestamp: 3, isMeta: true },
+      { id: 'withdrawn', role: 'user', content: rerun, timestamp: 4, visibility: 'rewound' },
     ]);
     const ask = async (sourceMessageId: string) => {
       const result = await executeTaskStatus({}, { ...context(), sourceMessageId }, allow);
@@ -234,6 +236,7 @@ describe('delegated shell time limit', () => {
       const question = await ask('question');
       expect(question).toContain(receipt);
       expect(question).not.toContain(waiting);
+      for (const other of ['injected', 'withdrawn']) expect(await ask(other)).toBe(question);
       const click = await ask('click');
       expect(click).toContain(waiting);
       expect(click).toContain(receipt);
@@ -278,8 +281,10 @@ describe('delegated shell time limit', () => {
     writeFileSync(join(workspace, 'weekly.sh'), '#!/bin/sh\nsleep 10\n', { mode: 0o700 });
     return launch(first().id, 200, 'sh ./weekly.sh', displayed);
   }
-  function inFlight(name: string, command?: string) {
-    manager.emit('agent', sessionId, { type: 'tool_call_start', data: { id: 'now', name, arguments: command ? { command } : {} } }, first().id);
+  function inFlight(name: string, command?: string, args: Record<string, unknown> = command ? { command } : {}) {
+    const id = first().id;
+    manager.emit('agent', sessionId, { type: 'tool_call_start', data: { id: 'now', name, arguments: args } }, id);
+    return (success = true) => manager.emit('agent', sessionId, { type: 'tool_call_end', data: { toolCallId: 'now', success, output: 'ok' } }, id);
   }
 
   // Real run: the helper kept the script's output in a log and read that log while it waited. The status said "in progress".
@@ -309,6 +314,46 @@ describe('delegated shell time limit', () => {
     inFlight('Bash', command);
     expect((await query()).output).not.toContain('Nothing is running');
     expect(manager.cancelBackgroundTask).not.toHaveBeenCalled();
+  });
+
+  // Process both watches and drives a running program. Typing into it or ending it is work, like an edit.
+  it.each(['write', 'submit', 'kill', undefined])('does not take the Process action %s for looking', async (action) => {
+    await expired(startLogged('./weekly.sh'));
+    const end = inFlight('Process', undefined, { action, session_id: 'other' });
+    expect((await query()).output).not.toContain('Nothing is running');
+    end();
+    expect((await query()).output).toContain('Nothing is running');
+    expect(await delegate()).toMatchObject({ outcome: 'reused' });
+    expect(manager.cancelBackgroundTask).not.toHaveBeenCalled();
+  });
+
+  it.each(['list', 'poll', 'log', 'output'])('takes the Process action %s for looking', async (action) => {
+    await expired(startLogged('./weekly.sh'));
+    const end = inFlight('Process', undefined, { action, session_id: 'other' });
+    expect((await query()).output).toContain('Nothing is running');
+    end();
+    expect(await delegate()).toMatchObject({ outcome: 'accepted' });
+  });
+
+  // The row and the status answer are read side by side, so they change at the same moment.
+  it.each(['zh', 'en'] as const)('drops the stopped wording from the row in %s only while the helper really works', async (locale) => {
+    language = locale;
+    const id = first().id;
+    const row = () => String(getBackgroundTaskLedger().getTask(id)?.title);
+    const label = locale === 'zh' ? '命令已超时停止' : 'command timed out';
+    await expired(startLogged('./weekly.sh'));
+    expect(row()).toContain(label);
+    const look = inFlight('Bash', 'sleep 570; tail -3 weekly.log');
+    expect(row()).toContain(label);
+    look();
+    for (const success of [true, false]) {
+      const end = inFlight('Edit', undefined, { file_path: 'summary.md' });
+      expect(row()).toBe('Weekly backup');
+      expect(center.list(sessionId)[0].commandLimitMs).toBeUndefined();
+      end(success);
+      expect(row()).toContain(label);
+      expect(center.list(sessionId)[0].commandLimitMs).toBeGreaterThan(0);
+    }
   });
 
   it.each(['Run report.sh again.', 'Run my-weekly.sh again.', 'Run weekly.sh.bak again.', 'Run archive/weekly.sh again.', 'Send the weekly report again.', 'Compare it with https://example.com/weekly.sh first.'])(

@@ -192,7 +192,7 @@ export const SESSION_PLANNING_STATE_TOOLS = new Set([
   'TaskManager',
 ]);
 
-const PROCESS_OBSERVATION_REASONS = new Map([
+export const PROCESS_OBSERVATION_REASONS = new Map([
   ['list', '自动放行：查看后台任务列表'],
   ['poll', '自动放行：查看后台任务进度'],
   ['log', '自动放行：查看后台任务日志'],
