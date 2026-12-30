@@ -37,15 +37,27 @@ it('keeps the mail confirmation actions outside the viewport-bounded body', asyn
     />,
   );
 
+  const card = container.querySelector('[data-schedule-confirm]');
   const body = container.querySelector('[data-schedule-confirm-body]');
+  const footer = container.querySelector('[data-schedule-confirm-footer]');
+  const toggle = container.querySelector('[role="switch"]');
   const submit = container.querySelector('[data-schedule-confirm-submit]');
   const cancel = container.querySelector('[data-schedule-confirm-cancel]');
   await waitFor(() => expect(body?.querySelector('#cron-event-mail-account')).not.toBeNull());
-  expect(Array.from(body?.classList ?? [])).toEqual(
-    expect.arrayContaining(['min-h-0', 'overflow-y-auto', 'max-h-[40dvh]']),
+  expect(Array.from(card?.classList ?? [])).toEqual(
+    expect.arrayContaining(['flex', 'flex-col', 'max-h-[calc(100dvh-280px)]']),
   );
+  expect(Array.from(body?.classList ?? [])).toEqual(
+    expect.arrayContaining(['flex-1', 'min-h-0', 'overflow-y-auto', 'max-h-[40dvh]']),
+  );
+  expect(footer).not.toBeNull();
+  expect(toggle).not.toBeNull();
   expect(submit).not.toBeNull();
   expect(cancel).not.toBeNull();
+  expect(body?.contains(toggle)).toBe(false);
   expect(body?.contains(submit)).toBe(false);
   expect(body?.contains(cancel)).toBe(false);
+  expect(footer?.contains(toggle)).toBe(true);
+  expect(footer?.contains(submit)).toBe(true);
+  expect(footer?.contains(cancel)).toBe(true);
 });

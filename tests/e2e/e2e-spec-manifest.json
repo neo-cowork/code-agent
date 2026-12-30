@@ -527,6 +527,18 @@
       "reason": "macOS seatbelt + Chrome free L4 internal plugin install/open/uninstall lifecycle"
     },
     {
+      "path": "tests/e2e/schedule-confirm-footer.spec.ts",
+      "bucket": "pr-required",
+      "ciStatus": "wired",
+      "entry": {
+        "workflow": ".github/workflows/swarm-ci.yml",
+        "job": "full",
+        "npmScript": "test:swarm:e2e",
+        "config": "tests/e2e/playwright.e2e.config.ts"
+      },
+      "reason": "ScheduleConfirmCard flex-col sticky action footer visibility and scroll containment across 960x640..1440x900 viewports"
+    },
+    {
       "path": "tests/e2e/cross-tab-same-session-live-turn.spec.ts",
       "bucket": "pr-local-model",
       "ciStatus": "planned",
