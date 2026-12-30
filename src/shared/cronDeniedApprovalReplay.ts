@@ -72,3 +72,11 @@ export function readDeniedApprovalReplays(result: unknown): DeniedApprovalReplay
   if (!isRecord(result) || !Array.isArray(result.deniedApprovalReplays)) return [];
   return result.deniedApprovalReplays.filter(isDeniedApprovalReplayResult);
 }
+
+/** True once every step the user could still approve late has an answer (approved or declined). */
+export function areLateApprovalsAnswered(result: unknown): boolean {
+  const replayable = readUnattendedApprovalDenials(result).filter(isReplayableUnattendedDenial);
+  if (replayable.length === 0) return false;
+  const answered = new Set(readDeniedApprovalReplays(result).map((replay) => replay.approvalId));
+  return replayable.every((denial) => answered.has(denial.approvalId));
+}

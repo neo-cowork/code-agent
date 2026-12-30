@@ -256,7 +256,8 @@ export const DeniedApprovalReplaySection: React.FC<DeniedApprovalReplaySectionPr
                       className="mt-1.5 whitespace-pre-wrap break-words text-xs text-badge-danger"
                       data-testid="denied-approval-replay-failed-text"
                     >
-                      {copy.replayFailedGeneric}
+                      {/* The approved step may well have run: say what happened, not "this step failed". */}
+                      {replay.continuationSummary?.trim() || copy.replayFailedGeneric}
                     </p>
                   )}
                   {!isInProgress && !isDeclined && technical && (

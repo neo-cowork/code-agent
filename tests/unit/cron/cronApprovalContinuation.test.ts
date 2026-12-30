@@ -436,6 +436,51 @@ describe('N-CRON-APPROVAL-PARK-RESUME-CONTINUE ② ③ ④', () => {
     );
   });
 
+  it.each([
+    ['finished', '<cron_summary>\nurgency: fyi\n摘要已保存，导入流程通过数为 18。\n</cron_summary>', false, 'fyi', '摘要已保存，导入流程通过数为 18。'],
+    ['finished without a stated urgency', '摘要已保存，导入流程通过数为 18。', false, 'fyi', '摘要已保存，导入流程通过数为 18。'],
+    ['stopped without a stated urgency', '通过数没有写入。', true, 'must_today', '通过数没有写入。'],
+  ] as const)('②.1b the run and its open review entry lead with the outcome, not the old report (%s)', async (_name, finalAssistantText, notDone, urgency, firstLine) => {
+    // Found in the live run: both still opened with "the file was not generated" / 今日必办 afterwards.
+    const dir = makeTempDir();
+    const seeded = await seedTimedOutRun({ service: new CronService(), workingDirectory: dir });
+    const oldReport = 'urgency: must_today\n保存这一步没有通过，文件没有生成。';
+    const stored = loadCronExecutionById(seeded.execution.id)!.result as Record<string, unknown>;
+    state.db!.prepare('UPDATE cron_executions SET result = ? WHERE id = ?').run(JSON.stringify({
+      ...stored, urgency: 'must_today', originalSummary: oldReport, digest: { artifacts: [], notDone: true, summary: oldReport, fullSummary: oldReport },
+    }), seeded.execution.id);
+    const id = 'cron:' + seeded.job.id;
+    const config = { pendingReview: {
+      resultSessionId: seeded.sessionId, executionId: seeded.execution.id, at: Date.now(), urgency: 'must_today',
+      digest: { artifactCount: 0, summaryLine: '保存这一步没有通过，文件没有生成。', notDone: true },
+    } };
+    state.db!.prepare('INSERT INTO session_automations (id, config_json, updated_at) VALUES (?, ?, ?)').run(id, JSON.stringify(config), Date.now());
+    state.pendingReviewRecords = [{ id, config }];
+
+    await replayDeniedApproval({
+      executionId: seeded.execution.id, approvalId: seeded.approvalId, source: 'app',
+      ports: {
+        db: state.db, repo: state.repo!, loadExecution: loadCronExecutionById, now: () => 1_764_000_000_000,
+        loadMessages: (sid) => state.messagesBySession.get(sid) ?? [], resolveWorkingDirectory: () => dir,
+        executeTool: vi.fn(async () => ({ success: true, output: 'wrote digest.md' })),
+        runContinuationTurn: vi.fn(async () => ({
+          finalAssistantText, notDone, costUsd: 0, messages: state.messagesBySession.get(seeded.sessionId) ?? [],
+        })),
+      },
+    });
+
+    const result = loadCronExecutionById(seeded.execution.id)!.result as { urgency?: string; digest: { fullSummary: string } };
+    expect(result.digest.fullSummary.indexOf(firstLine)).toBeGreaterThanOrEqual(0);
+    expect(result.digest.fullSummary.indexOf(firstLine)).toBeLessThan(result.digest.fullSummary.indexOf('保存这一步没有通过'));
+    expect(result.urgency).toBe(urgency);
+    const review = (JSON.parse((state.db!.prepare('SELECT config_json FROM session_automations WHERE id = ?').get(id) as { config_json: string }).config_json) as {
+      pendingReview: { urgency?: string; digest: { summaryLine?: string; summaryText?: string } };
+    }).pendingReview;
+    expect(review.urgency).toBe(urgency);
+    expect(review.digest.summaryLine).toBe(firstLine);
+    expect(review.digest.summaryText?.startsWith(firstLine)).toBe(true);
+  });
+
   it('②.2 keeps original run scope even after the job is edited to a wider scope', async () => {
     const dir = makeTempDir();
     const service = new CronService();

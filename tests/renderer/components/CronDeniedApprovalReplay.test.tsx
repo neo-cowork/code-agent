@@ -49,6 +49,7 @@ vi.mock('../../../src/renderer/stores/sessionStore', () => ({
 }));
 
 import { CronExecutionDetail } from '../../../src/renderer/components/features/cron/CronExecutionDetail';
+import { CronExecutionList } from '../../../src/renderer/components/features/cron/CronExecutionList';
 import { AutomationReviewInbox } from '../../../src/renderer/components/features/cron/AutomationReviewInbox';
 
 const NOW = new Date(2026, 10, 25, 8, 30).getTime();
@@ -414,5 +415,62 @@ describe('AutomationReviewInbox — denied approval replay', () => {
       expect(screen.getByTestId('automation-review-item')).toBeTruthy();
     });
     expect(screen.queryByTestId('denied-approval-replay-action')).toBeNull();
+  });
+});
+
+describe('run list line after the late approval is answered', () => {
+  // Found in the live run: after "No thanks" the row still told the user to approve it in the details.
+  const marker = { count: 1, partialReport: true, steps: [{ tool: 'Bash', summary: 'ls', reason: 'timeout' as const }] };
+  const answered = (status: 'declined' | 'continuing') => [{
+    approvalId: BASH_DENIAL.approvalId, tool: 'Bash', status, executedAt: NOW, continuationState: status === 'declined' ? 'declined' : 'running',
+  }];
+
+  it.each([
+    ['zh', '可在详情中批准后补跑', '已生成部分报告；有步骤未获批准（等批准超时，没有人处理）。'],
+    ['en', 'can be re-run after you approve it', 'Partial report ready; a step was not approved (nobody approved it in time).'],
+  ] as const)('offers approval only while a step is still unanswered (%s)', (language, offer, closed) => {
+    useAppStore.setState({ language });
+    const rowText = (result: Record<string, unknown>): string => {
+      cleanup();
+      return render(
+        <CronExecutionList
+          executions={[makeExecution({ result: { permissionDenied: marker, ...result } })]}
+          selectedExecutionId={null}
+          onSelectExecution={() => undefined}
+        />,
+      ).container.textContent ?? '';
+    };
+
+    expect(rowText({ unattendedApprovalDenials: [BASH_DENIAL] })).toContain(offer);
+    for (const status of ['declined', 'continuing'] as const) {
+      const text = rowText({ unattendedApprovalDenials: [BASH_DENIAL], deniedApprovalReplays: answered(status) });
+      expect(text).toContain(closed);
+      expect(text).not.toContain(offer);
+    }
+    // One of two steps answered: the other can still be approved, so the offer stays.
+    const second = { ...BASH_DENIAL, approvalId: 'perm-unattended-2' };
+    expect(rowText({ unattendedApprovalDenials: [BASH_DENIAL, second], deniedApprovalReplays: answered('declined') })).toContain(offer);
+  });
+});
+
+describe('unfinished continuation text', () => {
+  // Found in the live run: the approved step had run, a later step was declined, and the app said
+  // this step did not succeed and to run the whole task again.
+  it.each(['zh', 'en'] as const)('says what happened instead of calling the approved step failed (%s)', (language) => {
+    useAppStore.setState({ language });
+    const outcome = '摘要文件已经写好；你拒绝了写入 pass-count-d.txt，这个文件没有生成。';
+    const replay = {
+      approvalId: BASH_DENIAL.approvalId, tool: 'Bash', status: 'failed', output: 'Created file', executedAt: NOW,
+      continuationState: 'stopped', continuationReason: 'continuation_failed',
+    };
+    const shown = (extra: Record<string, unknown>): string => {
+      cleanup();
+      render(<CronExecutionDetail execution={makeExecution({
+        result: { unattendedApprovalDenials: [BASH_DENIAL], deniedApprovalReplays: [{ ...replay, ...extra }] },
+      })} />);
+      return screen.getByTestId('denied-approval-replay-failed-text').textContent ?? '';
+    };
+    expect(shown({ continuationSummary: outcome })).toBe(outcome);
+    expect(shown({})).not.toBe('');
   });
 });

@@ -185,6 +185,8 @@ vi.mock('../../../src/host/services/core/databaseService', () => ({
       return harness.repo;
     },
     getMessages: (sessionId: string) => harness.sessionRepo?.getMessages(sessionId) ?? [],
+    addMessage: (sessionId: string, msg: Message) => persistMessageToSqlite(sessionId, msg),
+    reconcileMessageProjectionOrder: () => undefined,
     getSession: (sessionId: string) => {
       const dir = harness.workingDirectoryBySession.get(sessionId);
       const stored = harness.sessionRepo?.getSession(sessionId, { userId: null });
@@ -367,6 +369,9 @@ import { loadCronExecutionById } from '../../../src/host/cron/cronPersistence';
 import { getCronService } from '../../../src/host/cron/cronService';
 import { replayDeniedApproval } from '../../../src/host/cron/replayDeniedApproval';
 import { getPermissionModeManager, resetPermissionModeManager } from '../../../src/host/permissions/modes';
+import { withOrchestratorTelemetryTurnSource } from '../../../src/host/agent/runtime/telemetryTurnSource';
+import { backfillMissingTelemetryUserPrompts } from '../../../src/host/services/infra/sessionManagerTelemetryBackfill';
+import { mailboxReplyTelemetryText } from '../../../src/host/services/mailboxWaitReply/replyContinuation';
 import { RoleReportDelivery } from '../../../src/host/services/roleAssets/roleReportDelivery';
 import { installReportDelivery } from '../../../src/host/services/roleAssets/roleReportRouting';
 
@@ -447,6 +452,29 @@ async function waitForImmediate(predicate: () => boolean, maxTicks = 200): Promi
     await new Promise<void>((resolve) => setImmediate(resolve));
   }
   throw new Error('Timed out waiting for condition');
+}
+
+/**
+ * Found in the live run: opening the conversation showed the model-facing instruction (with its
+ * <untrusted_step_output> block) as a message from the user. The turn was recorded as typed by the
+ * user, so the history repair "restored" it next to the short line that was really stored.
+ * Records each continuation turn the way the runtime does, then runs the real repair on it.
+ */
+function expectNoRawInstructionInConversation(): void {
+  const continuationTurns = harness.capturedTurns.filter((turn) => turn.options?.displayContent);
+  expect(continuationTurns.length).toBeGreaterThan(0);
+  for (const [index, turn] of continuationTurns.entries()) {
+    const recorded = withOrchestratorTelemetryTurnSource(turn.options, turn.modelPrompt, { memoryTainted: true }, undefined);
+    const at = Date.now();
+    harness.db!.prepare(`
+      INSERT INTO telemetry_turns(id, session_id, turn_number, start_time, end_time, duration_ms, user_prompt, turn_type, turn_source)
+      VALUES(?, ?, 1, ?, ?, 0, ?, 'user', ?)
+    `).run(`cont-turn-${index}`, turn.sessionId, at, at, mailboxReplyTelemetryText(turn.modelPrompt, turn.options), recorded.telemetryTurnSource ?? null);
+    expect(backfillMissingTelemetryUserPrompts(turn.sessionId)).toBe(0);
+    const userTexts = harness.sessionRepo!.getMessages(turn.sessionId).filter((m) => m.role === 'user' && !m.isMeta).map((m) => m.content);
+    expect(userTexts).toContain(turn.options!.displayContent);
+    expect(userTexts.join('\n')).not.toMatch(/untrusted_step_(output|error)/);
+  }
 }
 
 describe('N-CRON-APPROVAL-PARK-RESUME-CONTINUE G1 — Persisted history hydration after mocked TaskManager release & simulated restart', () => {
@@ -729,6 +757,7 @@ describe('N-CRON-APPROVAL-PARK-RESUME-CONTINUE G1 — Persisted history hydratio
     expect(finalExecution.sessionId).toBe(execution.sessionId);
     expect(finalExecution.status).toBe('completed');
     expect(fs.readFileSync(digestPath, 'utf8')).toContain('18');
+    expectNoRawInstructionInConversation();
   });
 
   it('G1.2 Feishu path: restores persisted inference history after mocked release and simulated restart without preloading mock', async () => {
@@ -789,6 +818,7 @@ describe('N-CRON-APPROVAL-PARK-RESUME-CONTINUE G1 — Persisted history hydratio
     expect(harness.capturedTurns[1].options?.toolScope?.optInPersonalSkillIds).toEqual(['skill-feishu-orig']);
     expect(loadCronExecutionById(execution.id)?.status).toBe('completed');
     expect(fs.readFileSync(digestPath, 'utf8')).toContain('18');
+    expectNoRawInstructionInConversation();
   });
 
   it('G1.3 Sent mail-draft path (app & Feishu): restores persisted inference history after mocked release and simulated restart', async () => {
@@ -899,6 +929,7 @@ describe('N-CRON-APPROVAL-PARK-RESUME-CONTINUE G1 — Persisted history hydratio
       expect(harness.capturedTurns[1].options?.toolScope?.optInPersonalSkillIds).toEqual([`skill-mail-${surface}`]);
       expect(loadCronExecutionById(execution.id)?.status).toBe('completed');
     }
+    expectNoRawInstructionInConversation();
   });
 
   it('G1.4 Busy session protection: defers approval when session is busy and refuses to clobber live history if busy mid-flight', async () => {

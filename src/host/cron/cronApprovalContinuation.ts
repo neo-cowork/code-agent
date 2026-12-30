@@ -14,8 +14,10 @@ import type {
   UnattendedApprovalDenial,
 } from '../../shared/contract/cron';
 import type { Message } from '../../shared/contract/message';
+import type { CronUrgency } from '../../shared/contract/sessionAutomation';
 import { readDeniedApprovalReplays, readUnattendedApprovalDenials } from '../../shared/cronDeniedApprovalReplay';
-import { isIncompleteCronResult, parseCronRunDigest } from '../../shared/cronRunDigest';
+import { isIncompleteCronResult, parseCronRunDigest, readCronDigestReason } from '../../shared/cronRunDigest';
+import { declaresCronUrgencyQuiet, isCronUrgency, parseUrgencyHeader } from '../../shared/cronUrgency';
 import { truncateSummaryAtBoundary } from '../../shared/truncateSummary';
 import { toolUserLabel } from '../../shared/utils/toolUserLabel';
 import { resolveAgent } from '../agent/agentRegistry';
@@ -322,6 +324,7 @@ function syncPendingReviewForExecution(
     newDenials?: readonly UnattendedApprovalDenial[];
     digest?: { artifactCount: number; summaryLine?: string; summaryText?: string; notDone?: true };
     clearPermissionDenied?: boolean;
+    urgency?: CronUrgency;
   },
   now: number,
 ): void {
@@ -336,6 +339,7 @@ function syncPendingReviewForExecution(
         ...(patch.replay ? { deniedApprovalReplays: mergeReplayList(Array.isArray(pr.deniedApprovalReplays) ? pr.deniedApprovalReplays : [], patch.replay) } : {}),
         ...(patch.newDenials?.length ? { unattendedApprovalDenials: mergeDenialList(Array.isArray(pr.unattendedApprovalDenials) ? pr.unattendedApprovalDenials : [], patch.newDenials) } : {}),
         ...(patch.digest ? { digest: patch.digest } : {}),
+        ...(patch.urgency ? { urgency: patch.urgency } : {}),
       };
       if (patch.clearPermissionDenied) delete nextPr.permissionDenied;
       db.prepare('UPDATE session_automations SET config_json = ?, updated_at = ? WHERE id = ?')
@@ -459,8 +463,13 @@ function mergeContinuationIntoExecutionResult(input: {
     ? existingDigest.artifacts.filter((a): a is string => typeof a === 'string')
     : [];
   const mergedArtifacts = [...new Set([...existingArtifacts, ...filteredCont.artifacts])];
-  const combinedSummary = originalSummary && contSummary ? `${originalSummary}\n\n---\n${contSummary}` : (contSummary || originalSummary || '');
+  // Outcome first: the original report was written before the approval and still says the step was not done.
+  const combinedSummary = originalSummary && contSummary ? `${contSummary}\n\n---\n${originalSummary}` : (contSummary || originalSummary || '');
   const continuationNotDone = !input.continuationFinished || Boolean(filteredCont.notDone) || input.newDenials.length > 0;
+  const stated = parseUrgencyHeader(contSummary).urgency;
+  const urgency: CronUrgency | undefined = stated !== 'fyi' || declaresCronUrgencyQuiet(contSummary) || !continuationNotDone
+    ? stated
+    : (isCronUrgency(base.urgency) ? base.urgency : undefined);
 
   const nextDigest: Record<string, unknown> = {
     ...(existingDigest ?? {}),
@@ -486,6 +495,7 @@ function mergeContinuationIntoExecutionResult(input: {
   const nextResult: Record<string, unknown> = {
     ...base,
     ...(originalSummary ? { originalSummary } : {}),
+    ...(urgency ? { urgency } : {}),
     digest: nextDigest,
     deniedApprovalReplays: nextReplays,
     ...(nextDenials.length > 0 ? { unattendedApprovalDenials: nextDenials } : {}),
@@ -496,17 +506,19 @@ function mergeContinuationIntoExecutionResult(input: {
   else delete nextResult.permissionDenied;
 
   const nextStatus: 'completed' | 'incomplete' = !continuationNotDone && !isIncompleteCronResult(nextResult) ? 'completed' : 'incomplete';
-  const summaryLine = contSummary ? truncateSummaryAtBoundary(contSummary.split(/\r?\n/, 1)[0].trim(), 120) : undefined;
+  const summaryText = readCronDigestReason(nextDigest);
+  const summaryLine = summaryText ? truncateSummaryAtBoundary(summaryText.split(/\r?\n/, 1)[0].trim(), 120) : undefined;
   return {
     nextResult,
     nextStatus,
     reviewDigest: {
       artifactCount: mergedArtifacts.length,
       ...(summaryLine ? { summaryLine } : {}),
-      ...(combinedSummary && combinedSummary !== summaryLine ? { summaryText: combinedSummary } : {}),
+      ...(summaryText && summaryText !== summaryLine ? { summaryText } : {}),
       ...(nextStatus === 'incomplete' ? { notDone: true as const } : {}),
     },
     clearPermissionDenied: !permissionDenied,
+    urgency,
   };
 }
 
@@ -740,8 +752,10 @@ export async function runCronApprovalContinuationTurn(input: {
       const costMeter = createCronRunCostMeterForExecution(remainingBudget, input.executionId);
       const terminal = trackCronTerminalVerdict(input.sessionId);
       try {
+        // Host-written turn, not typed by the user: recorded as 'user', the history repair would put
+        // the model-facing instruction into the conversation as a message from the user.
         const send = () => withScheduledPromptClock(scope.timeZone, () => orchestrator.sendMessage(
-          modelPrompt, undefined, { ...agentRunOptions, displayContent }, { memoryTainted: true },
+          modelPrompt, undefined, { ...agentRunOptions, displayContent, telemetryTurnSource: 'wake' }, { memoryTainted: true },
         ));
         await runWithCronJobBudget(remainingBudget, () => runWithCronAgentTimeout(
           scope.timeoutMs, () => orchestrator.cancel('time-limit'), () => costMeter.run(send),
@@ -815,6 +829,7 @@ export async function runCronApprovalContinuationTurn(input: {
     newDenials,
     digest: merged.reviewDigest,
     clearPermissionDenied: merged.clearPermissionDenied,
+    urgency: merged.urgency,
   }, doneAt);
   if (input.db) {
     updateApprovalContinuationState(input.db, input.approvalId, {

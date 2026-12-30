@@ -2,6 +2,7 @@ import React from 'react';
 import type { AwaitingApprovalRun } from '@shared/contract/sessionAutomation';
 import type { CronJobDefinition, CronJobExecution, CronPermissionDeniedMarker } from '@shared/contract';
 import { isIncompleteCronExecution, readCronDigestReason } from '@shared/cronRunDigest';
+import { areLateApprovalsAnswered } from '@shared/cronDeniedApprovalReplay';
 import { cronPermissionDeniedRunSentence } from '@shared/cronPermissionDenied';
 import { cronProjectTrustFailureReason } from '@shared/i18n/cronProjectTrustFailure';
 import { classifyCronFailure } from '@shared/utils/cronFailureClassification';
@@ -103,7 +104,9 @@ export const CronExecutionList: React.FC<CronExecutionListProps> = ({
             const deniedMarker = permissionDenied
               ? (execution.result as { permissionDenied: CronPermissionDeniedMarker }).permissionDenied
               : undefined;
-            const deniedSentence = deniedMarker ? cronPermissionDeniedRunSentence(deniedMarker, language) : undefined;
+            const deniedSentence = deniedMarker
+              ? cronPermissionDeniedRunSentence(deniedMarker, language, areLateApprovalsAnswered(execution.result))
+              : undefined;
             const incompleteReason = isIncompleteCronExecution(execution)
               ? readCronDigestReason((execution.result as { digest?: unknown } | null | undefined)?.digest)
               : undefined;

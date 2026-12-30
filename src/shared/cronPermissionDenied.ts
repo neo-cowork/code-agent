@@ -66,6 +66,12 @@ const PARTIAL_RUN_SENTENCE = {
   en: 'Partial report ready; a step was not approved ({reason}) and can be re-run after you approve it.',
 } as const;
 
+/** Every late approval of this run already has an answer (approved or "No thanks"): nothing left to offer. */
+const PARTIAL_RUN_ANSWERED_SENTENCE = {
+  zh: '已生成部分报告；有步骤未获批准（{reason}）。',
+  en: 'Partial report ready; a step was not approved ({reason}).',
+} as const;
+
 /**
  * 运行记录行与完成通知共用的一句话：每种被拒原因一句，不引用被拒步骤原文
  * （步骤摘要常是整条 shell 命令或路径，只在运行详情里给出）。
@@ -73,12 +79,13 @@ const PARTIAL_RUN_SENTENCE = {
 export function cronPermissionDeniedRunSentence(
   marker: CronPermissionDeniedMarker,
   language: 'zh' | 'en',
+  lateApprovalsAnswered = false,
 ): string {
   const reasons = [...new Set(marker.steps.map((step) => step.reason))];
   if (marker.partialReport) {
     if (reasons.length === 0) return '';
     const joined = reasons.map((reason) => cronPermissionDeniedReasonText(reason, language)).join(REASON_JOINER[language]);
-    return PARTIAL_RUN_SENTENCE[language].replace('{reason}', joined);
+    return (lateApprovalsAnswered ? PARTIAL_RUN_ANSWERED_SENTENCE : PARTIAL_RUN_SENTENCE)[language].replace('{reason}', joined);
   }
   return reasons
     .map((reason) => RUN_SENTENCE[language].replace('{reason}', cronPermissionDeniedReasonText(reason, language)))
