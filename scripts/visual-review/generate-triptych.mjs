@@ -183,6 +183,166 @@ async function copyFileFromRevision(repoRoot, sha, relativePath, targetWorktree)
   await fs.writeFile(destination, result.stdoutBuffer);
 }
 
+async function writeRedGreenRuntimeReporter(reporterPath) {
+  const source = [
+    "import fs from 'node:fs';",
+    "import path from 'node:path';",
+    '',
+    'function unwrapFixtureValue(val) {',
+    "  if (Array.isArray(val) && val.length >= 2 && val[1] && typeof val[1] === 'object') {",
+    '    return val[0];',
+    '  }',
+    '  return val;',
+    '}',
+    '',
+    'function resolveTestRuntimeBrowser(test) {',
+    "  let defaultBrowserType = 'chromium';",
+    "  let browserNameMode = 'inherit-default';",
+    "  let browserNameValue = 'chromium';",
+    '  let seenBuiltinBrowserFn = false;',
+    '',
+    '  const applyUseObject = (useObj) => {',
+    "    if (!useObj || typeof useObj !== 'object') return;",
+    "    if (Object.prototype.hasOwnProperty.call(useObj, 'defaultBrowserType')) {",
+    '      const raw = useObj.defaultBrowserType;',
+    '      if (raw !== undefined) {',
+    "        if (typeof raw === 'string' && raw.trim()) {",
+    '          defaultBrowserType = raw.trim().toLowerCase();',
+    '        } else {',
+    '          defaultBrowserType = null;',
+    '        }',
+    '      }',
+    '    }',
+    "    if (Object.prototype.hasOwnProperty.call(useObj, 'browserName')) {",
+    '      const raw = useObj.browserName;',
+    '      if (raw === undefined) {',
+    "        browserNameMode = 'inherit-default';",
+    "      } else if (typeof raw === 'string' && raw.trim()) {",
+    "        browserNameMode = 'literal';",
+    '        browserNameValue = raw.trim().toLowerCase();',
+    '      } else {',
+    "        browserNameMode = 'unverified';",
+    '      }',
+    '    }',
+    '  };',
+    '',
+    '  const typeFixtures = Array.isArray(test?._testType?.fixtures) ? test._testType.fixtures : [];',
+    '  for (const entry of typeFixtures) {',
+    '    const fx = entry?.fixtures;',
+    "    if (!fx || typeof fx !== 'object') continue;",
+    "    if (Object.prototype.hasOwnProperty.call(fx, 'defaultBrowserType')) {",
+    '      const raw = unwrapFixtureValue(fx.defaultBrowserType);',
+    '      if (raw !== undefined) {',
+    "        defaultBrowserType = typeof raw === 'string' && raw.trim() ? raw.trim().toLowerCase() : null;",
+    '      }',
+    '    }',
+    "    if (Object.prototype.hasOwnProperty.call(fx, 'browserName')) {",
+    '      const raw = unwrapFixtureValue(fx.browserName);',
+    '      if (raw === undefined) {',
+    "        browserNameMode = 'inherit-default';",
+    "      } else if (typeof raw === 'string' && raw.trim()) {",
+    "        browserNameMode = 'literal';",
+    '        browserNameValue = raw.trim().toLowerCase();',
+    "      } else if (typeof raw === 'function') {",
+    '        if (!seenBuiltinBrowserFn) {',
+    '          seenBuiltinBrowserFn = true;',
+    "          browserNameMode = 'inherit-default';",
+    '        } else {',
+    "          browserNameMode = 'unverified';",
+    '        }',
+    '      } else {',
+    "        browserNameMode = 'unverified';",
+    '      }',
+    '    }',
+    '  }',
+    '',
+    '  const parents = [];',
+    '  let projectSuite = null;',
+    '  for (let cur = test?.parent; cur; cur = cur.parent) {',
+    "    if (cur._type === 'project') projectSuite = cur;",
+    '    parents.push(cur);',
+    '  }',
+    '  parents.reverse();',
+    '',
+    '  const projectObj = projectSuite?._fullProject?.project ?? test?.parent?.project?.() ?? null;',
+    '  applyUseObject(projectObj?.use);',
+    '',
+    '  for (const suite of parents) {',
+    '    if (Array.isArray(suite?._use)) {',
+    '      for (const item of suite._use) {',
+    '        applyUseObject(item?.fixtures);',
+    '      }',
+    '    }',
+    '  }',
+    '',
+    "  if (browserNameMode === 'literal') return browserNameValue;",
+    "  if (browserNameMode === 'inherit-default' && defaultBrowserType) return defaultBrowserType;",
+    "  return 'unverified';",
+    '}',
+    '',
+    'export default class RedGreenRuntimeBrowserReporter {',
+    '  constructor() {',
+    '    this.rootDir = process.cwd();',
+    '    this.records = new Map();',
+    '  }',
+    '  onConfigure(config) {',
+    "    if (typeof config?.rootDir === 'string' && config.rootDir) {",
+    '      this.rootDir = config.rootDir;',
+    '    }',
+    '  }',
+    '  _recordTest(test) {',
+    '    if (!test) return;',
+    "    const specId = typeof test.id === 'string' ? test.id : '';",
+    '    let projectSuite = null;',
+    '    const suiteTitles = [];',
+    '    for (let cur = test.parent; cur; cur = cur.parent) {',
+    "      if (cur._type === 'project') {",
+    '        projectSuite = cur;',
+    "      } else if (cur._type === 'describe' && cur.title) {",
+    '        suiteTitles.unshift(cur.title);',
+    '      }',
+    '    }',
+    '    const proj = projectSuite?._fullProject?.project ?? test.parent?.project?.() ?? null;',
+    "    const projectName = typeof proj?.name === 'string' && proj.name ? proj.name : 'default';",
+    "    const projectId = typeof test._projectId === 'string' && test._projectId",
+    '      ? test._projectId',
+    "      : (typeof proj?.__projectId === 'string' && proj.__projectId ? proj.__projectId : projectName);",
+    "    const rawFile = typeof test.location?.file === 'string' ? test.location.file : '';",
+    '    const relFile = rawFile',
+    '      ? path.relative(this.rootDir, rawFile).split(path.sep).join(\x27/\x27)',
+    "      : '';",
+    '    const browserName = resolveTestRuntimeBrowser(test);',
+    '    const key = `${projectId}::${specId || JSON.stringify([relFile, ...suiteTitles, test.title ?? ""])}`;',
+    '    this.records.set(key, {',
+    '      specId,',
+    '      projectId,',
+    '      projectName,',
+    '      file: relFile,',
+    '      trail: [...suiteTitles, test.title ?? ""],',
+    '      browserName,',
+    '    });',
+    '  }',
+    '  onBegin(config, suite) {',
+    '    this.onConfigure(config);',
+    "    if (typeof suite?.allTests === 'function') {",
+    '      for (const t of suite.allTests()) this._recordTest(t);',
+    '    }',
+    '  }',
+    '  onTestEnd(test) {',
+    '    this._recordTest(test);',
+    '  }',
+    '  onEnd() {',
+    '    const outPath = process.env.RED_GREEN_RUNTIME_BROWSERS_FILE;',
+    '    if (outPath) {',
+    "      fs.writeFileSync(outPath, JSON.stringify([...this.records.values()]), 'utf8');",
+    '    }',
+    '  }',
+    '}',
+    '',
+  ].join('\n');
+  await fs.writeFile(reporterPath, source, 'utf8');
+}
+
 async function createRedGreenWrapperConfig(worktree, configRel) {
   const origConfigAbs = path.join(worktree, configRel);
   try {
@@ -203,22 +363,37 @@ async function createRedGreenWrapperConfig(worktree, configRel) {
     `import baseConfig from ${JSON.stringify(importTarget)};`,
     "const rawBase = baseConfig && typeof baseConfig === 'object' ? baseConfig : {};",
     "const baseUse = rawBase.use && typeof rawBase.use === 'object' ? rawBase.use : {};",
+    "const topLevelName = typeof rawBase.name === 'string' ? rawBase.name.trim() : '';",
     'const resolveBrowserName = (projectUse) => {',
     "  const merged = { ...baseUse, ...(projectUse && typeof projectUse === 'object' ? projectUse : {}) };",
     "  const raw = merged.browserName ?? merged.defaultBrowserType ?? 'chromium';",
-    '  return String(raw).trim().toLowerCase();',
+    "  return typeof raw === 'string' && raw.trim() ? raw.trim().toLowerCase() : 'unverified';",
     '};',
     'const forcedUse = {',
     "  screenshot: 'on',",
     "  video: 'on',",
     "  trace: 'retain-on-failure',",
     '};',
+    'const usedProjectIds = new Set();',
+    'const assignProjectId = (name, total) => {',
+    "  const base = name || '';",
+    '  for (let i = 0; i <= total; i += 1) {',
+    "    const candidate = base + (i ? String(i) : '');",
+    '    if (!usedProjectIds.has(candidate)) {',
+    '      usedProjectIds.add(candidate);',
+    '      return candidate;',
+    '    }',
+    '  }',
+    '  return `${base}-${usedProjectIds.size}`;',
+    '};',
     'const rawProjects = Array.isArray(rawBase.projects) && rawBase.projects.length > 0 ? rawBase.projects : null;',
     'const projects = rawProjects',
     '  ? rawProjects.map((proj, idx) => {',
     '      const browserName = resolveBrowserName(proj?.use);',
-    "      const origName = typeof proj?.name === 'string' ? proj.name.trim() : '';",
-    "      const effectiveName = origName || (rawProjects.length === 1 && browserName === 'chromium' ? 'chromium' : `default-${browserName}-${idx + 1}`);",
+    "      const explicitProjName = proj?.name !== undefined && proj?.name !== null ? String(proj.name).trim() : '';",
+    '      const inheritedName = explicitProjName || topLevelName;',
+    "      const effectiveName = inheritedName || (rawProjects.length === 1 && browserName === 'chromium' ? 'chromium' : `default-${browserName}-${idx + 1}`);",
+    '      const projectId = assignProjectId(effectiveName, rawProjects.length);',
     '      return {',
     '        ...proj,',
     '        name: effectiveName,',
@@ -231,14 +406,16 @@ async function createRedGreenWrapperConfig(worktree, configRel) {
     '        metadata: {',
     "          ...(rawBase.metadata && typeof rawBase.metadata === 'object' ? rawBase.metadata : {}),",
     "          ...(proj?.metadata && typeof proj.metadata === 'object' ? proj.metadata : {}),",
+    '          redGreenProjectId: projectId,',
     '          redGreenBrowserName: browserName,',
-    '          redGreenConfiguredProjectName: origName,',
+    '          redGreenConfiguredProjectName: inheritedName,',
     '        },',
     '      };',
     '    })',
     '  : (() => {',
     '      const browserName = resolveBrowserName();',
-    "      const effectiveName = browserName === 'chromium' ? 'chromium' : `default-${browserName}`;",
+    "      const effectiveName = topLevelName || (browserName === 'chromium' ? 'chromium' : `default-${browserName}`);",
+    '      const projectId = assignProjectId(effectiveName, 1);',
     '      return [{',
     '        name: effectiveName,',
     '        retries: 0,',
@@ -248,8 +425,9 @@ async function createRedGreenWrapperConfig(worktree, configRel) {
     '        },',
     '        metadata: {',
     "          ...(rawBase.metadata && typeof rawBase.metadata === 'object' ? rawBase.metadata : {}),",
+    '          redGreenProjectId: projectId,',
     '          redGreenBrowserName: browserName,',
-    "          redGreenConfiguredProjectName: '',",
+    '          redGreenConfiguredProjectName: topLevelName,',
     '        },',
     '      }];',
     '    })();',
@@ -257,6 +435,7 @@ async function createRedGreenWrapperConfig(worktree, configRel) {
     '  fs.writeFileSync(',
     '    process.env.RED_GREEN_RESOLVED_PROJECTS_FILE,',
     '    JSON.stringify(projects.map((p) => ({',
+    '      id: p.metadata.redGreenProjectId,',
     '      name: p.name,',
     '      browserName: p.metadata.redGreenBrowserName,',
     '      configuredName: p.metadata.redGreenConfiguredProjectName,',
@@ -264,9 +443,17 @@ async function createRedGreenWrapperConfig(worktree, configRel) {
     "    'utf8',",
     '  );',
     '}',
+    'const jsonOut = process.env.PLAYWRIGHT_JSON_OUTPUT_FILE || process.env.PLAYWRIGHT_JSON_OUTPUT_NAME;',
+    'const runtimeReporter = process.env.RED_GREEN_RUNTIME_REPORTER_PATH;',
+    'const reporter = [',
+    "  ['line'],",
+    "  jsonOut ? ['json', { outputFile: jsonOut }] : ['json'],",
+    '  ...(runtimeReporter ? [[runtimeReporter]] : []),',
+    '];',
     'export default {',
     '  ...rawBase,',
     '  retries: 0,',
+    '  reporter,',
     '  use: {',
     '    ...baseUse,',
     '    ...forcedUse,',
@@ -437,12 +624,15 @@ async function runRedGreenPhase({
   tempArtifactsDir,
   reportJsonPath,
   resolvedProjectsPath,
+  runtimeReporterPath,
+  runtimeBrowsersPath,
   localProbeEnv,
   playwrightBin,
 }) {
   const logPath = path.join(outputDir, 'playwright.log');
   const bin = playwrightBin ?? path.join(worktree, 'node_modules', '.bin', 'playwright');
   await fs.mkdir(tempArtifactsDir, { recursive: true });
+  await writeRedGreenRuntimeReporter(runtimeReporterPath);
   const effectiveConfig = await createRedGreenWrapperConfig(worktree, config);
   const result = await run(
     bin,
@@ -454,7 +644,6 @@ async function runRedGreenPhase({
       escapePlaywrightSpecFilter(spec),
       '--workers=1',
       '--retries=0',
-      '--reporter=line,json',
       '--output',
       tempArtifactsDir,
     ],
@@ -470,6 +659,8 @@ async function runRedGreenPhase({
         PLAYWRIGHT_JSON_OUTPUT_NAME: reportJsonPath,
         PLAYWRIGHT_JSON_OUTPUT_FILE: reportJsonPath,
         RED_GREEN_RESOLVED_PROJECTS_FILE: resolvedProjectsPath,
+        RED_GREEN_RUNTIME_REPORTER_PATH: runtimeReporterPath,
+        RED_GREEN_RUNTIME_BROWSERS_FILE: runtimeBrowsersPath,
         RED_GREEN_PHASE: phase,
         RED_GREEN_ARTIFACT_DIR: tempArtifactsDir,
         RED_GREEN_SPEC: spec,
@@ -480,13 +671,19 @@ async function runRedGreenPhase({
   );
   await fs.writeFile(logPath, `${result.stdout}${result.stderr}`, 'utf8');
 
-  const resolvedProjectMap = new Map();
+  const resolvedProjectsById = new Map();
+  const resolvedProjectIdsByName = new Map();
   try {
     const resolvedRaw = JSON.parse(await fs.readFile(resolvedProjectsPath, 'utf8'));
     if (Array.isArray(resolvedRaw)) {
       for (const item of resolvedRaw) {
-        if (typeof item?.name === 'string' && typeof item?.browserName === 'string') {
-          resolvedProjectMap.set(item.name.trim(), item.browserName.trim().toLowerCase());
+        const pName = typeof item?.name === 'string' ? item.name.trim() : '';
+        const pId = typeof item?.id === 'string' && item.id.trim() ? item.id.trim() : pName;
+        const bName = typeof item?.browserName === 'string' ? item.browserName.trim().toLowerCase() : '';
+        if (pId && bName) {
+          resolvedProjectsById.set(pId, bName);
+          if (!resolvedProjectIdsByName.has(pName)) resolvedProjectIdsByName.set(pName, []);
+          resolvedProjectIdsByName.get(pName).push(pId);
         }
       }
     }
@@ -494,19 +691,85 @@ async function runRedGreenPhase({
     // Wrapper resolution file may be absent if config failed to load.
   }
 
+  let runtimeRecords = [];
+  try {
+    const runtimeRaw = JSON.parse(await fs.readFile(runtimeBrowsersPath, 'utf8'));
+    if (Array.isArray(runtimeRaw)) runtimeRecords = runtimeRaw;
+  } catch {
+    // Runtime reporter output may be absent if Playwright crashed before reporter completion.
+  }
+
+  const runtimeBySpecAndProj = new Map();
+  const runtimeByTrailAndProj = new Map();
+  const addRuntimeEntry = (map, key, browserName) => {
+    if (!key) return;
+    const prev = map.get(key);
+    if (!prev) map.set(key, browserName);
+    else if (prev !== browserName) map.set(key, 'ambiguous');
+  };
+  for (const rec of runtimeRecords) {
+    const pId = typeof rec?.projectId === 'string' && rec.projectId ? rec.projectId : '';
+    const sId = typeof rec?.specId === 'string' && rec.specId ? rec.specId : '';
+    const bName = typeof rec?.browserName === 'string' && rec.browserName.trim()
+      ? rec.browserName.trim().toLowerCase()
+      : 'unverified';
+    if (pId && sId) {
+      addRuntimeEntry(runtimeBySpecAndProj, `${pId}::${sId}`, bName);
+    }
+    if (pId && Array.isArray(rec?.trail)) {
+      const fileRel = typeof rec?.file === 'string' ? rec.file : '';
+      addRuntimeEntry(runtimeByTrailAndProj, `${pId}::${JSON.stringify([fileRel, ...rec.trail])}`, bName);
+      addRuntimeEntry(runtimeByTrailAndProj, `${pId}::${JSON.stringify(['', ...rec.trail])}`, bName);
+    }
+  }
+
   let rawTestStats = null;
   try {
     const rawReport = JSON.parse(await fs.readFile(reportJsonPath, 'utf8'));
     rawTestStats = parsePlaywrightJsonReport(rawReport);
-    if (rawTestStats && resolvedProjectMap.size > 0) {
-      rawTestStats.projectBrowsers = {
-        ...Object.fromEntries(resolvedProjectMap.entries()),
-        ...(rawTestStats.projectBrowsers ?? {}),
+    if (rawTestStats) {
+      rawTestStats.projectBrowsersById = {
+        ...Object.fromEntries(resolvedProjectsById.entries()),
+        ...(rawTestStats.projectBrowsersById ?? {}),
       };
-      rawTestStats.tests = rawTestStats.tests.map((t) => ({
-        ...t,
-        browserName: t.browserName ?? rawTestStats.projectBrowsers[t.projectName] ?? null,
-      }));
+      for (const [pName, ids] of resolvedProjectIdsByName.entries()) {
+        const existing = rawTestStats.projectIdsByName?.[pName] ?? [];
+        rawTestStats.projectIdsByName = {
+          ...(rawTestStats.projectIdsByName ?? {}),
+          [pName]: [...new Set([...existing, ...ids])],
+        };
+      }
+      rawTestStats.tests = rawTestStats.tests.map((t) => {
+        const pId = t.projectId || t.projectName || 'default';
+        let parsedIdArr = null;
+        try {
+          parsedIdArr = JSON.parse(t.id);
+        } catch {
+          parsedIdArr = null;
+        }
+        const trailKeyFull = Array.isArray(parsedIdArr)
+          ? `${pId}::${JSON.stringify([parsedIdArr[0] ?? '', ...parsedIdArr.slice(2)])}`
+          : '';
+        const trailKeyNoFile = Array.isArray(parsedIdArr)
+          ? `${pId}::${JSON.stringify(['', ...parsedIdArr.slice(2)])}`
+          : '';
+        const runtimeBrowser = (t.specId ? runtimeBySpecAndProj.get(`${pId}::${t.specId}`) : undefined)
+          ?? (trailKeyFull ? runtimeByTrailAndProj.get(trailKeyFull) : undefined)
+          ?? (trailKeyNoFile ? runtimeByTrailAndProj.get(trailKeyNoFile) : undefined);
+        if (runtimeBrowser) {
+          return {
+            ...t,
+            browserName: runtimeBrowser,
+            browserVerifiedAtRuntime: runtimeBrowser !== 'unverified' && runtimeBrowser !== 'ambiguous',
+          };
+        }
+        const fallbackConfigBrowser = t.browserName ?? rawTestStats.projectBrowsersById?.[pId] ?? null;
+        return {
+          ...t,
+          browserName: fallbackConfigBrowser,
+          browserVerifiedAtRuntime: Boolean(t.browserVerifiedAtRuntime),
+        };
+      });
     }
   } catch {
     // Missing or invalid Playwright JSON report leaves rawTestStats null for fail-closed handling.
@@ -519,9 +782,26 @@ async function runRedGreenPhase({
     prefix: phase,
   });
 
-  const resolvedBrowser = rawTestStats?.projectBrowsers?.[project]
-    ?? resolvedProjectMap.get(project)
-    ?? null;
+  const matchingTests = (rawTestStats?.tests ?? []).filter((t) => t.projectName === project);
+  const executedPids = new Set(matchingTests.map((t) => t.projectId || t.projectName).filter(Boolean));
+  const phaseBrowsers = new Set();
+  for (const t of matchingTests) {
+    if (t.browserName) phaseBrowsers.add(t.browserName);
+  }
+  for (const pid of rawTestStats?.projectIdsByName?.[project] ?? resolvedProjectIdsByName.get(project) ?? []) {
+    if (executedPids.has(pid)) continue;
+    const mapped = rawTestStats?.projectBrowsersById?.[pid] ?? resolvedProjectsById.get(pid);
+    if (mapped) phaseBrowsers.add(mapped);
+  }
+  const activeTests = phase === 'before'
+    ? matchingTests.filter((t) => t.status === 'unexpected')
+    : matchingTests.filter((t) => t.isPassed && !t.isSkipped);
+  const allActiveRuntimeVerified = activeTests.length > 0
+    && activeTests.every((t) => t.browserVerifiedAtRuntime && t.browserName && t.browserName !== 'ambiguous' && t.browserName !== 'unverified');
+  const resolvedBrowser = phaseBrowsers.size === 1
+    ? [...phaseBrowsers][0]
+    : (phaseBrowsers.size > 1 ? 'ambiguous' : null);
+
   const sanitizedTestStats = rawTestStats
     ? sanitizeTestStatsForReceipt(rawTestStats, staged.artifactsBySource)
     : null;
@@ -531,6 +811,7 @@ async function runRedGreenPhase({
     rawTestStats,
     testStats: sanitizedTestStats,
     resolvedBrowser,
+    runtimeVerifiedChromium: allActiveRuntimeVerified && resolvedBrowser === 'chromium',
     log: path.relative(outDir, logPath).split(path.sep).join('/'),
     screenshots: staged.screenshots,
     screenshotsBySource: staged.screenshotsBySource,
@@ -927,16 +1208,12 @@ async function main() {
         tempArtifactsDir: path.join(tempRoot, 'artifacts-before'),
         reportJsonPath: path.join(tempRoot, 'report-before.json'),
         resolvedProjectsPath: path.join(tempRoot, 'projects-before.json'),
+        runtimeReporterPath: path.join(tempRoot, 'runtime-reporter-before.mjs'),
+        runtimeBrowsersPath: path.join(tempRoot, 'runtime-browsers-before.json'),
         localProbeEnv,
         playwrightBin,
       });
       await cleanupWorktree(baseWorktree);
-
-      if (requireFormal && beforePhase.resolvedBrowser !== 'chromium') {
-        throw new Error(
-          `--require-formal enforces Linux/Chromium CI gate; current platform=${process.platform}, project=${project}, browser=${beforePhase.resolvedBrowser ?? 'unverified'}.`,
-        );
-      }
 
       // Fail fast if base unexpectedly passed, timed out, or crashed before a real assertion failure.
       const baseFailedTests = Array.isArray(beforePhase.testStats?.tests)
@@ -971,8 +1248,14 @@ async function main() {
           },
           after: { screenshots: [], videos: [] },
           platform: process.platform,
-          formal: requireFormal || (!localProbeEnv && beforePhase.resolvedBrowser === 'chromium'),
+          formal: requireFormal || (!localProbeEnv && beforePhase.runtimeVerifiedChromium),
         });
+      }
+      if (requireFormal && !beforePhase.runtimeVerifiedChromium) {
+        throw new Error(
+          `--require-formal enforces Linux/Chromium CI gate; base phase runtime browser was not verified Chromium `
+          + `(platform=${process.platform}, project=${project}, baseBrowser=${beforePhase.resolvedBrowser ?? 'unverified'}).`,
+        );
       }
 
       const headWorktree = await prepareWorktree(
@@ -994,16 +1277,23 @@ async function main() {
         tempArtifactsDir: path.join(tempRoot, 'artifacts-after'),
         reportJsonPath: path.join(tempRoot, 'report-after.json'),
         resolvedProjectsPath: path.join(tempRoot, 'projects-after.json'),
+        runtimeReporterPath: path.join(tempRoot, 'runtime-reporter-after.mjs'),
+        runtimeBrowsersPath: path.join(tempRoot, 'runtime-browsers-after.json'),
         localProbeEnv,
         playwrightBin,
       });
       await cleanupWorktree(headWorktree);
 
-      const resolvedBrowser = afterPhase.resolvedBrowser ?? beforePhase.resolvedBrowser ?? null;
-      const formal = !localProbeEnv && resolvedBrowser === 'chromium';
+      const formal = !localProbeEnv
+        && beforePhase.runtimeVerifiedChromium
+        && afterPhase.runtimeVerifiedChromium;
+      const resolvedBrowser = (beforePhase.resolvedBrowser && beforePhase.resolvedBrowser === afterPhase.resolvedBrowser)
+        ? afterPhase.resolvedBrowser
+        : (afterPhase.resolvedBrowser ?? beforePhase.resolvedBrowser ?? null);
       if (requireFormal && !formal) {
         throw new Error(
-          `--require-formal enforces Linux/Chromium CI gate; current platform=${process.platform}, project=${project}, browser=${resolvedBrowser ?? 'unverified'}.`,
+          `--require-formal enforces Linux/Chromium CI gate; runtime browser verification failed `
+          + `(platform=${process.platform}, project=${project}, baseBrowser=${beforePhase.resolvedBrowser ?? 'unverified'}, headBrowser=${afterPhase.resolvedBrowser ?? 'unverified'}).`,
         );
       }
 

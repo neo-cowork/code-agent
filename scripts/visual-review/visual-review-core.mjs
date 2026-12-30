@@ -1067,16 +1067,52 @@ export function parsePlaywrightJsonReport(report) {
   let flaky = Number.isFinite(report.stats?.flaky) ? report.stats.flaky : 0;
   let skipped = Number.isFinite(report.stats?.skipped) ? report.stats.skipped : 0;
 
-  const projectBrowsers = {};
+  const projectBrowsersById = {};
+  const projectIdsByName = {};
   if (Array.isArray(report.config?.projects)) {
+    const usedFallbackIds = new Set();
+    const totalProjects = report.config.projects.length;
     for (const proj of report.config.projects) {
       const pName = typeof proj?.name === 'string' ? proj.name.trim() : '';
+      let pId = typeof proj?.id === 'string' && proj.id.trim()
+        ? proj.id.trim()
+        : (typeof proj?.metadata?.redGreenProjectId === 'string' && proj.metadata.redGreenProjectId.trim()
+            ? proj.metadata.redGreenProjectId.trim()
+            : '');
+      if (!pId) {
+        const base = pName || '';
+        for (let i = 0; i <= totalProjects; i += 1) {
+          const candidate = base + (i ? String(i) : '');
+          if (!usedFallbackIds.has(candidate)) {
+            usedFallbackIds.add(candidate);
+            pId = candidate || `project-${i}`;
+            break;
+          }
+        }
+      } else {
+        usedFallbackIds.add(pId);
+      }
+      const nameKey = pName || 'default';
+      if (!projectIdsByName[nameKey]) projectIdsByName[nameKey] = [];
+      if (!projectIdsByName[nameKey].includes(pId)) {
+        projectIdsByName[nameKey].push(pId);
+      }
       const rawBrowser = proj?.metadata?.redGreenBrowserName
         ?? proj?.use?.browserName
         ?? proj?.use?.defaultBrowserType;
-      if (pName && typeof rawBrowser === 'string' && rawBrowser.trim()) {
-        projectBrowsers[pName] = rawBrowser.trim().toLowerCase();
+      if (pId && typeof rawBrowser === 'string' && rawBrowser.trim()) {
+        projectBrowsersById[pId] = rawBrowser.trim().toLowerCase();
       }
+    }
+  }
+
+  const projectBrowsers = {};
+  for (const [pName, ids] of Object.entries(projectIdsByName)) {
+    const browsers = [...new Set(ids.map((id) => projectBrowsersById[id]).filter(Boolean))];
+    if (browsers.length === 1) {
+      projectBrowsers[pName] = browsers[0];
+    } else if (browsers.length > 1) {
+      projectBrowsers[pName] = 'ambiguous';
     }
   }
 
@@ -1089,15 +1125,34 @@ export function parsePlaywrightJsonReport(report) {
         for (const spec of suite.specs) {
           const specFile = typeof spec?.file === 'string' && spec.file ? spec.file : suiteFile;
           const specTitle = spec?.title ?? '';
+          const specId = typeof spec?.id === 'string' ? spec.id : '';
           for (const test of spec?.tests ?? []) {
             const projectName = typeof test?.projectName === 'string' && test.projectName
               ? test.projectName
               : 'default';
+            const rawProjectId = typeof test?.projectId === 'string' && test.projectId
+              ? test.projectId
+              : '';
+            const matchingIds = projectIdsByName[projectName] ?? [];
+            const projectId = rawProjectId || (matchingIds.length === 1 ? matchingIds[0] : projectName);
             const explicitBrowser = typeof test?.browserName === 'string' && test.browserName.trim()
               ? test.browserName.trim().toLowerCase()
               : null;
-            const browserName = projectBrowsers[projectName] ?? explicitBrowser;
-            const id = JSON.stringify([specFile ?? '', projectName, ...nextTrail, specTitle]);
+            let browserName = explicitBrowser;
+            if (!browserName) {
+              if (rawProjectId && projectBrowsersById[rawProjectId]) {
+                browserName = projectBrowsersById[rawProjectId];
+              } else if (matchingIds.length === 1 && projectBrowsersById[matchingIds[0]]) {
+                browserName = projectBrowsersById[matchingIds[0]];
+              } else if (matchingIds.length > 1) {
+                const candidateBrowsers = [...new Set(matchingIds.map((id) => projectBrowsersById[id]).filter(Boolean))];
+                browserName = candidateBrowsers.length > 1 ? 'ambiguous' : (candidateBrowsers[0] ?? null);
+              }
+            }
+            const idProjectToken = projectId && projectId !== projectName
+              ? `${projectName}#${projectId}`
+              : projectName;
+            const id = JSON.stringify([specFile ?? '', idProjectToken, ...nextTrail, specTitle]);
             const status = String(test?.status ?? '');
             const rawResults = Array.isArray(test?.results) ? test.results : [];
             const resultStatuses = rawResults
@@ -1155,8 +1210,11 @@ export function parsePlaywrightJsonReport(report) {
               && rawResults.every((r) => r?.status === 'passed');
             tests.push({
               id,
+              specId,
+              projectId,
               projectName,
               browserName,
+              browserVerifiedAtRuntime: Boolean(test?.browserVerifiedAtRuntime),
               status,
               resultStatuses,
               attachments,
@@ -1180,7 +1238,17 @@ export function parsePlaywrightJsonReport(report) {
     for (const suite of report.suites) walkSuite(suite, [], '');
   }
 
-  return { topLevelErrors, expected, unexpected, flaky, skipped, projectBrowsers, tests };
+  return {
+    topLevelErrors,
+    expected,
+    unexpected,
+    flaky,
+    skipped,
+    projectBrowsers,
+    projectBrowsersById,
+    projectIdsByName,
+    tests,
+  };
 }
 
 function isSafeRelativeReceiptPath(candidate) {
@@ -1196,8 +1264,9 @@ function isSafeRelativeReceiptPath(candidate) {
 
 export function sanitizeTestStatsForReceipt(testStats, archivedPathMap) {
   if (!testStats || typeof testStats !== 'object') return testStats;
+  const hasArchiveMap = archivedPathMap instanceof Map;
   const mapLookup = (rawPath) => {
-    if (!archivedPathMap || typeof rawPath !== 'string' || !rawPath.trim()) return null;
+    if (!hasArchiveMap || typeof rawPath !== 'string' || !rawPath.trim()) return null;
     return archivedPathMap.get(rawPath) ?? archivedPathMap.get(path.resolve(rawPath)) ?? null;
   };
   const sanitizedTests = Array.isArray(testStats.tests)
@@ -1207,21 +1276,28 @@ export function sanitizeTestStatsForReceipt(testStats, archivedPathMap) {
           const name = String(att?.name ?? '');
           const contentType = String(att?.contentType ?? '');
           const rawPath = typeof att?.path === 'string' ? att.path.trim() : '';
-          const archivedRel = mapLookup(rawPath);
-          if (typeof archivedRel === 'string' && archivedRel.trim()) {
+          if (hasArchiveMap) {
+            const archivedRel = mapLookup(rawPath);
+            if (typeof archivedRel === 'string' && archivedRel.trim() && isSafeRelativeReceiptPath(archivedRel)) {
+              return {
+                name,
+                contentType,
+                path: archivedRel.trim().replace(/\\/g, '/'),
+                archived: true,
+              };
+            }
             return {
               name,
               contentType,
-              path: archivedRel.trim().replace(/\\/g, '/'),
-              archived: true,
+              archived: false,
             };
           }
-          if (rawPath && isSafeRelativeReceiptPath(rawPath)) {
+          if (att?.archived === true && rawPath && isSafeRelativeReceiptPath(rawPath)) {
             return {
               name,
               contentType,
               path: rawPath.replace(/\\/g, '/'),
-              archived: att?.archived !== false,
+              archived: true,
             };
           }
           return {
@@ -1239,6 +1315,78 @@ export function sanitizeTestStatsForReceipt(testStats, archivedPathMap) {
   return {
     ...testStats,
     tests: sanitizedTests,
+  };
+}
+
+function summarizePhaseBrowserIdentity(requiredTests, allTests, statsObj, expectedProject) {
+  const browsers = new Set();
+  let hasMissingOrUnverified = requiredTests.length === 0;
+  let allVerifiedAtRuntime = requiredTests.length > 0;
+
+  const projectTests = allTests.filter((t) => String(t?.projectName ?? '').trim() === expectedProject);
+  const executedProjectIds = new Set(
+    projectTests.map((t) => String(t?.projectId || t?.projectName || '')).filter(Boolean),
+  );
+
+  for (const t of projectTests) {
+    if (typeof t?.browserName === 'string' && t.browserName.trim()) {
+      const norm = t.browserName.trim().toLowerCase();
+      if (norm === 'ambiguous' || norm === 'unverified') {
+        hasMissingOrUnverified = true;
+      } else {
+        browsers.add(norm);
+      }
+    }
+  }
+
+  // For any matching projectId that had 0 executed test entries (e.g. duplicate project filtered by testMatch),
+  // still include its configured browser so duplicate-project conflicts never slip through silently.
+  const projectIds = statsObj?.projectIdsByName?.[expectedProject] ?? [];
+  for (const pid of projectIds) {
+    if (executedProjectIds.has(pid)) continue;
+    const mapped = statsObj?.projectBrowsersById?.[pid];
+    if (typeof mapped === 'string' && mapped.trim()) {
+      const norm = mapped.trim().toLowerCase();
+      if (norm === 'ambiguous' || norm === 'unverified') {
+        hasMissingOrUnverified = true;
+      } else {
+        browsers.add(norm);
+      }
+    }
+  }
+
+  if (projectIds.length === 0 && projectTests.length === 0) {
+    const legacyMapped = statsObj?.projectBrowsers?.[expectedProject];
+    if (typeof legacyMapped === 'string' && legacyMapped.trim()) {
+      const norm = legacyMapped.trim().toLowerCase();
+      if (norm === 'ambiguous' || norm === 'unverified') {
+        hasMissingOrUnverified = true;
+      } else {
+        browsers.add(norm);
+      }
+    }
+  }
+
+  const requiredBrowsers = new Set();
+  for (const t of requiredTests) {
+    const raw = typeof t?.browserName === 'string' ? t.browserName.trim().toLowerCase() : '';
+    if (!raw || raw === 'unverified' || raw === 'ambiguous') {
+      hasMissingOrUnverified = true;
+      allVerifiedAtRuntime = false;
+    } else {
+      requiredBrowsers.add(raw);
+      browsers.add(raw);
+      if (!t?.browserVerifiedAtRuntime) {
+        allVerifiedAtRuntime = false;
+      }
+    }
+  }
+
+  return {
+    browsers,
+    requiredBrowsers,
+    hasMissingOrUnverified,
+    allVerifiedAtRuntime,
   };
 }
 
@@ -1347,28 +1495,17 @@ export function evaluateRedGreenContract({
     matchedHeadTests.push(matchedHead);
   }
 
-  const collectBrowsers = (testList, statsObj) => {
-    const set = new Set();
-    const mapped = statsObj?.projectBrowsers?.[expectedProject];
-    if (typeof mapped === 'string' && mapped.trim()) {
-      set.add(mapped.trim().toLowerCase());
-    }
-    for (const t of testList) {
-      if (typeof t?.browserName === 'string' && t.browserName.trim()) {
-        set.add(t.browserName.trim().toLowerCase());
-      }
-    }
-    return set;
-  };
-  const baseBrowsers = collectBrowsers(baseFailedTests, baseTestStats);
-  const headBrowsers = collectBrowsers(matchedHeadTests, headTestStats);
-  if (baseBrowsers.size > 1 || headBrowsers.size > 1) {
+  const baseSummary = summarizePhaseBrowserIdentity(baseFailedTests, baseTests, baseTestStats, expectedProject);
+  const headSummary = summarizePhaseBrowserIdentity(matchedHeadTests, headTests, headTestStats, expectedProject);
+
+  if (baseSummary.browsers.size > 1 || headSummary.browsers.size > 1) {
+    const union = [...new Set([...baseSummary.browsers, ...headSummary.browsers])];
     throw new Error(
-      `Red-green gate rejected: ambiguous multiple browser engines reported for project "${expectedProject}"`,
+      `Red-green gate rejected: ambiguous or conflicting browser engines (${union.join(', ')}) reported for project "${expectedProject}"`,
     );
   }
-  const baseBrowser = [...baseBrowsers][0] ?? null;
-  const headBrowser = [...headBrowsers][0] ?? null;
+  const baseBrowser = [...baseSummary.requiredBrowsers][0] ?? [...baseSummary.browsers][0] ?? null;
+  const headBrowser = [...headSummary.requiredBrowsers][0] ?? [...headSummary.browsers][0] ?? null;
   if (baseBrowser && headBrowser && baseBrowser !== headBrowser) {
     throw new Error(
       `Red-green gate rejected: base browser "${baseBrowser}" does not match head browser "${headBrowser}" for project "${expectedProject}"`,
@@ -1377,18 +1514,38 @@ export function evaluateRedGreenContract({
   const explicitBrowser = typeof browser === 'string' && browser.trim()
     ? browser.trim().toLowerCase()
     : null;
-  const observedBrowser = headBrowser ?? baseBrowser;
+  const observedBrowser = (baseBrowser && headBrowser && baseBrowser === headBrowser)
+    ? headBrowser
+    : (headBrowser ?? baseBrowser);
   if (explicitBrowser && observedBrowser && explicitBrowser !== observedBrowser) {
     throw new Error(
       `Red-green gate rejected: project "${expectedProject}" reported browser "${observedBrowser}" instead of expected "${explicitBrowser}"`,
     );
   }
-  const resolvedBrowser = observedBrowser ?? explicitBrowser;
-  if (formal && resolvedBrowser !== 'chromium') {
+
+  const bothPhasesVerifiedChromium = !baseSummary.hasMissingOrUnverified
+    && !headSummary.hasMissingOrUnverified
+    && baseSummary.allVerifiedAtRuntime
+    && headSummary.allVerifiedAtRuntime
+    && baseBrowser === 'chromium'
+    && headBrowser === 'chromium';
+
+  if (formal && !bothPhasesVerifiedChromium) {
+    const baseLabel = baseSummary.hasMissingOrUnverified || !baseSummary.allVerifiedAtRuntime
+      ? `${baseBrowser ?? 'unverified'}(runtimeVerified=${baseSummary.allVerifiedAtRuntime})`
+      : baseBrowser;
+    const headLabel = headSummary.hasMissingOrUnverified || !headSummary.allVerifiedAtRuntime
+      ? `${headBrowser ?? 'unverified'}(runtimeVerified=${headSummary.allVerifiedAtRuntime})`
+      : headBrowser;
     throw new Error(
-      `Red-green formal gate requires actual browser="chromium" (project="${expectedProject}", browser="${resolvedBrowser ?? 'unverified'}")`,
+      `Red-green formal gate requires verified runtime browser="chromium" on both base and head `
+      + `(project="${expectedProject}", baseBrowser="${baseLabel}", headBrowser="${headLabel}")`,
     );
   }
+
+  const resolvedBrowser = (!baseSummary.hasMissingOrUnverified && !headSummary.hasMissingOrUnverified && baseBrowser && baseBrowser === headBrowser)
+    ? headBrowser
+    : (observedBrowser ?? explicitBrowser);
 
   const beforeShots = Array.isArray(before?.screenshots) ? before.screenshots : [];
   const afterShots = Array.isArray(after?.screenshots) ? after.screenshots : [];

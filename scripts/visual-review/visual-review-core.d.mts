@@ -95,8 +95,11 @@ export interface PlaywrightAttachmentRef {
 
 export interface PlaywrightTestCaseResult {
   id: string;
+  specId?: string;
+  projectId?: string;
   projectName?: string;
   browserName?: string | null;
+  browserVerifiedAtRuntime?: boolean;
   status: string;
   resultStatuses: string[];
   attachments?: PlaywrightAttachmentRef[];
@@ -114,6 +117,8 @@ export interface PlaywrightTestStats {
   flaky: number;
   skipped: number;
   projectBrowsers?: Record<string, string>;
+  projectBrowsersById?: Record<string, string>;
+  projectIdsByName?: Record<string, string[]>;
   tests: PlaywrightTestCaseResult[];
 }
 

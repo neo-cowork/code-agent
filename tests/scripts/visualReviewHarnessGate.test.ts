@@ -21,6 +21,7 @@ import {
   assertSafeRepoRelativePath,
   escapePlaywrightSpecFilter,
   evaluateRedGreenContract,
+  sanitizeTestStatsForReceipt,
   getBooleanFlag,
   inferModelFamily,
   isForbiddenGlmModel,
@@ -801,7 +802,7 @@ describe('review-images-with-codex.mjs CLI gate, sequence, compliance & failure 
 describe('generate-triptych.mjs --mode red-green hardened contract & security proofs', () => {
   async function createMiniGitRepo(
     dir: string,
-    options: { specName?: string; binaryFixture?: Buffer; configSource?: string } = {},
+    options: { specName?: string; binaryFixture?: Buffer; configSource?: string; specSource?: string } = {},
   ): Promise<{
     repoDir: string;
     baseSha: string;
@@ -836,7 +837,7 @@ describe('generate-triptych.mjs --mode red-green hardened contract & security pr
     const baseSha = (await git(['rev-parse', 'HEAD'])).stdout.trim();
 
     await fs.writeFile(path.join(repoDir, 'src/widget.ts'), 'export const fixed = true;\n', 'utf8');
-    await fs.writeFile(path.join(repoDir, specRel), '// regression spec added in head\n', 'utf8');
+    await fs.writeFile(path.join(repoDir, specRel), options.specSource ?? '// regression spec added in head\n', 'utf8');
     if (options.binaryFixture) {
       await fs.writeFile(path.join(repoDir, 'tests/e2e/fixture.bin'), options.binaryFixture);
     }
@@ -915,11 +916,14 @@ if (!requestedProject) {
   console.error('Missing --project=<name> in Playwright args: ' + args.join(' '));
   process.exit(96);
 }
-const matchedProjectConfig = configProjects.find((p) => p.name === requestedProject);
-if (!matchedProjectConfig) {
+const matchedProjects = configProjects.filter((p) => p.name === requestedProject);
+if (matchedProjects.length === 0) {
   console.error('Project(s) "' + requestedProject + '" not found. Available projects: ' + configProjects.map((p) => '"' + p.name + '"').join(', '));
   process.exit(1);
 }
+const specSourceText = fs.readFileSync(path.join(process.cwd(), specRel), 'utf8');
+const testUseMatch = specSourceText.includes('browserName: "webkit"') ? [null, 'webkit'] : null;
+const fileLevelBrowserOverride = testUseMatch ? testUseMatch[1].toLowerCase() : null;
 if (process.env.PLAYWRIGHT_JSON_OUTPUT_FILE !== reportPath) {
   console.error('PLAYWRIGHT_JSON_OUTPUT_FILE was not set to reportPath');
   process.exit(94);
@@ -986,17 +990,66 @@ if (mode === 'corrupt-png' && phase === 'after') {
   writeWebm(Buffer.from(phase === 'before' ? ${JSON.stringify(beforeWebmB64)} : ${JSON.stringify(afterWebmB64)}, 'base64'));
 }
 
-const makeReport = (specs, stats, errors = []) => ({
-  config: {
-    projects: configProjects.map((p) => ({
-      name: p.name,
-      metadata: p.metadata,
-    })),
-  },
-  errors,
-  stats,
-  suites: [{ title: specRel, specs }],
+const expandSpecsAcrossMatchedProjects = (specs) => specs.map((sp, spIdx) => {
+  const specId = sp.id ?? ('spec-' + (spIdx + 1));
+  const expandedTests = [];
+  for (const origT of sp.tests ?? []) {
+    if (origT.projectName && origT.projectName !== requestedProject) {
+      expandedTests.push({
+        ...origT,
+        projectId: origT.projectId ?? origT.projectName,
+      });
+    } else {
+      for (const mp of matchedProjects) {
+        expandedTests.push({
+          ...origT,
+          projectName: mp.name,
+          projectId: mp.metadata?.redGreenProjectId ?? mp.name,
+        });
+      }
+    }
+  }
+  return { ...sp, id: specId, tests: expandedTests };
 });
+
+const writeRuntimeBrowsers = (expandedSpecs) => {
+  const rtOut = process.env.RED_GREEN_RUNTIME_BROWSERS_FILE;
+  if (!rtOut) return;
+  const records = [];
+  for (const sp of expandedSpecs) {
+    for (const t of sp.tests ?? []) {
+      const mp = configProjects.find((p) => (p.metadata?.redGreenProjectId ?? p.name) === t.projectId);
+      const cfgBrowser = mp?.metadata?.redGreenBrowserName ?? 'chromium';
+      const runtimeBrowser = fileLevelBrowserOverride ?? cfgBrowser;
+      records.push({
+        specId: sp.id,
+        projectId: t.projectId,
+        projectName: t.projectName,
+        file: specRel,
+        trail: [specRel, sp.title],
+        browserName: runtimeBrowser,
+      });
+    }
+  }
+  fs.writeFileSync(rtOut, JSON.stringify(records), 'utf8');
+};
+
+const makeReport = (specs, stats, errors = []) => {
+  const expandedSpecs = expandSpecsAcrossMatchedProjects(specs);
+  writeRuntimeBrowsers(expandedSpecs);
+  return {
+    config: {
+      projects: configProjects.map((p) => ({
+        id: p.metadata?.redGreenProjectId ?? p.name,
+        name: p.name,
+        metadata: p.metadata,
+      })),
+    },
+    errors,
+    stats,
+    suites: [{ title: specRel, file: specRel, specs: expandedSpecs }],
+  };
+};
 
 const pngAttachment = pngPath ? [{ name: 'screenshot', contentType: 'image/png', path: pngPath }] : [];
 const greenAttachment = alwaysGreenPngPath ? [{ name: 'screenshot', contentType: 'image/png', path: alwaysGreenPngPath }] : [];
@@ -1417,7 +1470,7 @@ process.exit(exitCode);
       after: spoofReceipt.after,
       platform: 'linux',
       formal: true,
-    })).toThrow(/requires actual browser="chromium".*browser="webkit"/);
+    })).toThrow(/requires verified runtime browser="chromium".*webkit/);
 
     // 2) Mixed-case custom project name using Chromium records project="Desktop-Chrome" and browser="chromium"
     const customProjDir = path.join(dir, 'custom-chromium');
@@ -1441,6 +1494,96 @@ process.exit(exitCode);
       browser: 'chromium',
       formal: process.platform === 'linux',
     });
+
+    // 3) Top-level config.name without projects array preserves top-level name (e.g. --project desktop)
+    const topNameDir = path.join(dir, 'top-level-name');
+    const topNameRepo = await createMiniGitRepo(topNameDir, {
+      configSource: 'export default { name: "desktop", use: { browserName: "chromium", video: "retain-on-failure" } };\n',
+    });
+    const topNameOut = path.join(dir, 'evidence-top-level-name');
+    const topNameRes = await runCli(triptychScript, [
+      '--mode', 'red-green',
+      '--project', 'desktop',
+      '--base', topNameRepo.baseSha,
+      '--head', topNameRepo.headSha,
+      '--spec', topNameRepo.specRel,
+      '--out-dir', topNameOut,
+      '--playwright-bin', plainPw,
+    ], { cwd: topNameRepo.repoDir });
+    expect(topNameRes.code).toBe(0);
+    const topNameReceipt = JSON.parse(await fs.readFile(path.join(topNameOut, 'red-green-receipt.json'), 'utf8'));
+    expect(topNameReceipt).toMatchObject({
+      project: 'desktop',
+      browser: 'chromium',
+      formal: process.platform === 'linux',
+    });
+
+    // 4) Runtime file-level test.use({ browserName: 'webkit' }) inside a Chromium project is detected at runtime (never granted formal Chromium identity)
+    const runtimeOverrideDir = path.join(dir, 'runtime-test-use-webkit');
+    const runtimeOverrideRepo = await createMiniGitRepo(runtimeOverrideDir, {
+      configSource: 'export default { projects: [{ name: "chromium", use: { browserName: "chromium" } }] };\n',
+      specSource: 'test.use({ browserName: "webkit" });\n',
+    });
+    const runtimeOverrideOut = path.join(dir, 'evidence-runtime-override');
+    const runtimeOverrideRes = await runCli(triptychScript, [
+      '--mode', 'red-green',
+      '--base', runtimeOverrideRepo.baseSha,
+      '--head', runtimeOverrideRepo.headSha,
+      '--spec', runtimeOverrideRepo.specRel,
+      '--out-dir', runtimeOverrideOut,
+      '--playwright-bin', plainPw,
+    ], { cwd: runtimeOverrideRepo.repoDir });
+    expect(runtimeOverrideRes.code).toBe(0);
+    const runtimeOverrideReceipt = JSON.parse(await fs.readFile(path.join(runtimeOverrideOut, 'red-green-receipt.json'), 'utf8'));
+    expect(runtimeOverrideReceipt).toMatchObject({
+      project: 'chromium',
+      browser: 'webkit',
+      formal: false,
+      evidenceTier: 'local-preview',
+    });
+
+    // 5) Duplicate-named projects with conflicting browsers (chromium->webkit + chromium->chromium) are rejected fail-closed
+    const dupProjDir = path.join(dir, 'dup-project-conflict');
+    const dupProjRepo = await createMiniGitRepo(dupProjDir, {
+      configSource: 'export default { projects: [{ name: "chromium", use: { browserName: "webkit" } }, { name: "chromium", use: { browserName: "chromium" } }] };\n',
+    });
+    const dupProjOut = path.join(dir, 'evidence-dup-project');
+    const dupProjRes = await runCli(triptychScript, [
+      '--mode', 'red-green',
+      '--base', dupProjRepo.baseSha,
+      '--head', dupProjRepo.headSha,
+      '--spec', dupProjRepo.specRel,
+      '--out-dir', dupProjOut,
+      '--playwright-bin', plainPw,
+    ], { cwd: dupProjRepo.repoDir });
+    expect(dupProjRes.code).toBe(1);
+    expect(dupProjRes.stderr).toMatch(/ambiguous or conflicting browser engines/);
+
+    // 6) Unmapped relative attachment paths are never falsely marked archived:true
+    const sanitizedUnmapped = sanitizeTestStatsForReceipt(
+      {
+        topLevelErrors: 0,
+        expected: 1,
+        unexpected: 0,
+        flaky: 0,
+        skipped: 0,
+        tests: [{
+          id: 't1',
+          status: 'expected',
+          resultStatuses: ['passed'],
+          attachments: [{ name: 'unarchived-rel', contentType: 'image/png', path: 'not-archived/ghost.png' }],
+          isAssertionFailure: false,
+          isTimeout: false,
+          isInfraError: false,
+          isPassed: true,
+          isSkipped: false,
+        }],
+      },
+      new Map(),
+    );
+    expect(sanitizedUnmapped.tests[0].attachments).toEqual([
+      { name: 'unarchived-rel', contentType: 'image/png', archived: false },
+    ]);
   });
 
   it('refuses receipt on missing PNG/video, corrupt PNG, infra crash, base PASS, head FAIL, and path traversal', async () => {
