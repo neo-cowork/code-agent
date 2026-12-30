@@ -193,4 +193,26 @@ describe('firstWakeSuggestionsFence — linear parser & stripper', () => {
     expect(noMatch.rawJson).toBeNull();
     expect(noMatch.strippedText).toBe(crlfWithSpaces);
   });
+
+  it('extracts and strips inline opening-line JSON containing single backticks closed on next line or same line', () => {
+    const multilineInlineBacktick = [
+      '介绍。',
+      '```first_wake_suggestions [{"title":"检查文件","prompt":"阅读 `README.md`"}]',
+      '```',
+    ].join('\n');
+    expect(extractFirstWakeSuggestionsBlock(multilineInlineBacktick)).toEqual({
+      rawJson: '[{"title":"检查文件","prompt":"阅读 `README.md`"}]',
+      strippedText: '介绍。',
+    });
+    expect(stripExplicitFirstWakeSuggestionsFences(multilineInlineBacktick)).toBe('介绍。');
+
+    const streamingInlineBacktick = '介绍。\n```first_wake_suggestions [{"title":"检查文件","prompt":"阅读 `README.md`"}]';
+    expect(stripExplicitFirstWakeSuggestionsFences(streamingInlineBacktick)).toBe('介绍。');
+
+    const singleLineInlineBacktick = '介绍。\n```first_wake_suggestions [{"title":"检查文件","prompt":"阅读 `README.md`"}]```';
+    expect(extractFirstWakeSuggestionsBlock(singleLineInlineBacktick)).toEqual({
+      rawJson: '[{"title":"检查文件","prompt":"阅读 `README.md`"}]',
+      strippedText: '介绍。',
+    });
+  });
 });

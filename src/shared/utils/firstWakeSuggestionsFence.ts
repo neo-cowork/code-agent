@@ -74,16 +74,13 @@ function parseOpeningFence(line: string): OpeningFence | null {
   const afterToken = trimmedStart.slice(tokenEnd);
 
   // Single-line closed fence for explicit/json tags, e.g. ```first_wake_suggestions [...]```
-  if (afterToken.includes('`')) {
-    if (!isSuggestionOrJsonToken(infoToken)) return null;
-    let end = afterToken.length;
-    while (end > 0 && isHorizontalSpace(afterToken[end - 1])) end -= 1;
-    let closeTicks = 0;
-    while (end - closeTicks > 0 && afterToken[end - closeTicks - 1] === '`') closeTicks += 1;
-    if (closeTicks < ticks) return null;
+  let end = afterToken.length;
+  while (end > 0 && isHorizontalSpace(afterToken[end - 1])) end -= 1;
+  let closeTicks = 0;
+  while (end - closeTicks > 0 && afterToken[end - closeTicks - 1] === '`') closeTicks += 1;
+  if (closeTicks >= ticks && isSuggestionOrJsonToken(infoToken)) {
     const inlineBody = afterToken.slice(0, end - closeTicks).trim();
-    if (!inlineBody) {
-      if (infoToken !== FIRST_WAKE_SUGGESTIONS_FENCE_TAG) return null;
+    if (!inlineBody && infoToken === FIRST_WAKE_SUGGESTIONS_FENCE_TAG) {
       return {
         fenceLen: ticks,
         info: infoToken,
@@ -92,16 +89,15 @@ function parseOpeningFence(line: string): OpeningFence | null {
         singleLineClosed: true,
       };
     }
-    if (infoToken !== FIRST_WAKE_SUGGESTIONS_FENCE_TAG && !inlineBody.startsWith('[')) {
-      return null;
+    if (inlineBody && (infoToken === FIRST_WAKE_SUGGESTIONS_FENCE_TAG || inlineBody.startsWith('['))) {
+      return {
+        fenceLen: ticks,
+        info: infoToken,
+        infoToken,
+        inlineBody,
+        singleLineClosed: true,
+      };
     }
-    return {
-      fenceLen: ticks,
-      info: infoToken,
-      infoToken,
-      inlineBody,
-      singleLineClosed: true,
-    };
   }
 
   const trimmedAfterToken = afterToken.trim();
@@ -109,6 +105,12 @@ function parseOpeningFence(line: string): OpeningFence | null {
     && trimmedAfterToken.length > 0
     && (trimmedAfterToken.startsWith('[')
       || (infoToken === FIRST_WAKE_SUGGESTIONS_FENCE_TAG && trimmedAfterToken.startsWith('{')));
+
+  // CommonMark §4.5: backtick code fence info strings cannot contain backticks
+  // unless `afterToken` is a recognized inline JSON suggestion payload.
+  if (!hasInlineJsonPayload && afterToken.includes('`')) {
+    return null;
+  }
 
   return {
     fenceLen: ticks,
