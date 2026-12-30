@@ -196,6 +196,7 @@ interface ThinkingDigestBannerProps {
   /** 来自 WORK_DETAIL_POLICY：simple/standard 显示真实步骤列表，advanced/expert 显示原始思考文本。 */
   contentMode?: 'steps' | 'raw';
   turnNodes?: readonly TraceNode[];
+  hasTurnToolCalls?: boolean;
   sessionId?: string;
   isStreamingTurn?: boolean;
 }
@@ -209,6 +210,7 @@ export const ThinkingDigestBanner: React.FC<ThinkingDigestBannerProps> = ({
   parkedSpans,
   contentMode = 'raw',
   turnNodes = EMPTY_TRACE_NODES,
+  hasTurnToolCalls = false,
   sessionId,
   isStreamingTurn = false,
 }) => {
@@ -339,7 +341,7 @@ export const ThinkingDigestBanner: React.FC<ThinkingDigestBannerProps> = ({
     );
   }
 
-  const hasAnyToolCalls = turnNodes.some((node) => node.type === 'tool_call' && Boolean(node.toolCall));
+  const hasAnyToolCalls = hasTurnToolCalls || turnNodes.some((node) => node.type === 'tool_call' && Boolean(node.toolCall));
   const isFilteredToolStepsEmpty = contentMode === 'steps' && hasAnyToolCalls;
   const isStepsFallback = contentMode === 'steps' && !hasAnyToolCalls;
   const displaySegments = isFilteredToolStepsEmpty

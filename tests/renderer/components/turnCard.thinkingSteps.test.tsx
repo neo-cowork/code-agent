@@ -346,6 +346,23 @@ describe('ThinkingDigestBanner — steps mode (Acceptance ①②③)', () => {
       expect(banner1.textContent).not.toContain('推理原文为英文');
       first.unmount();
 
+      // Also verify real projectTurns path where attempt_completion is dropped from turn.nodes during projection.
+      const projectedOnlyInternal = render(
+        <TurnCard
+          turn={projectStepTurn([{
+            name: 'attempt_completion',
+            arguments: {},
+            result: { success: true, output: 'ok' },
+          }])}
+          sessionId={SESSION_ID}
+        />,
+      );
+      const projectedBanner = screen.getByTestId('thinking-digest');
+      expect(projectedBanner.querySelector('button')).toBeNull();
+      expect(projectedBanner.querySelector('svg.lucide-chevron-right, svg.lucide-chevron-down')).toBeNull();
+      expect(projectedBanner.textContent).toMatch(language === 'zh' ? /^已思考 \d+ 秒$/ : /^Thought for \d+s$/);
+      projectedOnlyInternal.unmount();
+
       const noCalls = makeTurn(
         [
           { id: 'r-1', type: 'assistant_text', content: 'Hi!', timestamp: BASE_TIME, reasoning: LEAKY_REASONING } as TraceNode,
@@ -405,7 +422,8 @@ describe('ThinkingDigestBanner — steps mode (Acceptance ①②③)', () => {
       expect(bannerInternalOnly.textContent).toBe(language === 'zh' ? '已思考 3 秒' : 'Thought for 3s');
       internalOnly.unmount();
 
-      const adjacentAndIsolatedReasoning = [
+      // Full original isolatedPatternsReasoning fixture (in-string backticks, leading blank line inside unmarked JSON array, and unclosed ```json object)
+      const isolatedPatternsReasoning = [
         'I will open the summary and test - verify the wording carefully.',
         'Link format [report.pdf](!open:report.pdf) should not leak.',
         'Use `!open` for the report.',
@@ -419,24 +437,22 @@ describe('ThinkingDigestBanner — steps mode (Acceptance ①②③)', () => {
         'Track lane_key for this run.',
         'Assign short_name to the worker.',
         'Store submission_key in memory.',
-        '```text',
-        'Checking the report',
+        '```json',
+        '{',
+        '  "example": "```",',
+        '  "commands": ["ls report.pdf"]',
+        '}',
         '```',
-        '```',
-        '["wc -c report.pdf"]',
-        '```',
-        '```text',
-        'Checking second block',
+        'Reviewing next section.',
         '```',
         '',
+        '[',
+        '  "wc -c report.pdf"',
+        ']',
         '```',
-        '["du -sh report.pdf"]',
-        '```',
-        '~~~json',
-        '{"commands": ["ls report.pdf"]}',
-        '~~~',
-        '```',
-        '["unclosed -c tail_array_leak"]',
+        'Reviewing final section.',
+        '```json',
+        '{"unclosed_stream": "tail_leak_marker"',
       ].join('\n');
       const isolatedTurn = makeTurn(
         [
@@ -445,7 +461,7 @@ describe('ThinkingDigestBanner — steps mode (Acceptance ①②③)', () => {
             type: 'assistant_text',
             content: 'Summary ready.',
             timestamp: BASE_TIME,
-            reasoning: adjacentAndIsolatedReasoning,
+            reasoning: isolatedPatternsReasoning,
           } as TraceNode,
         ],
         { status: 'completed', endTime: BASE_TIME + 3_000 },
@@ -457,8 +473,6 @@ describe('ThinkingDigestBanner — steps mode (Acceptance ①②③)', () => {
       fireEvent.click(isolatedToggle);
       const isolatedContent = isolatedBanner.querySelector('.thinking-digest-content') as HTMLElement;
       expect(isolatedContent.textContent).toContain('I will open the summary and test - verify the wording carefully.');
-      expect(isolatedContent.textContent).toContain('Checking the report');
-      expect(isolatedContent.textContent).toContain('Checking second block');
       for (const leaked of [
         '!open',
         'test -s',
@@ -469,12 +483,62 @@ describe('ThinkingDigestBanner — steps mode (Acceptance ①②③)', () => {
         'submission_key',
         'ls report.pdf',
         'wc -c report.pdf',
-        'du -sh report.pdf',
-        'tail_array_leak',
+        'tail_leak_marker',
       ]) {
         expect(isolatedContent.textContent).not.toContain(leaked);
       }
       isolatedView.unmount();
+
+      // Separate dedicated fixture for adjacent fences, blank-separated fences, tilde fences, and unclosed unmarked JSON array
+      const adjacentFenceReasoning = [
+        '```text',
+        'Checking the report',
+        '```',
+        '```',
+        '["wc -c adjacent.pdf"]',
+        '```',
+        '```text',
+        'Checking second block',
+        '```',
+        '',
+        '```',
+        '["du -sh blank-sep.pdf"]',
+        '```',
+        '~~~json',
+        '{"commands": ["ls tilde.pdf"]}',
+        '~~~',
+        '```',
+        '["unclosed -c tail_array_leak"]',
+      ].join('\n');
+      const adjacentTurn = makeTurn(
+        [
+          {
+            id: 'r-adjacent',
+            type: 'assistant_text',
+            content: 'Summary ready.',
+            timestamp: BASE_TIME,
+            reasoning: adjacentFenceReasoning,
+          } as TraceNode,
+        ],
+        { status: 'completed', endTime: BASE_TIME + 3_000 },
+      );
+      const adjacentView = render(<TurnCard turn={adjacentTurn} />);
+      const adjacentBanner = screen.getByTestId('thinking-digest');
+      const adjacentToggle = adjacentBanner.querySelector('button') as HTMLButtonElement;
+      expect(adjacentToggle).not.toBeNull();
+      fireEvent.click(adjacentToggle);
+      const adjacentContent = adjacentBanner.querySelector('.thinking-digest-content') as HTMLElement;
+      expect(adjacentContent.textContent).toContain('Checking the report');
+      expect(adjacentContent.textContent).toContain('Checking second block');
+      for (const leaked of [
+        'wc -c adjacent.pdf',
+        'du -sh blank-sep.pdf',
+        'ls tilde.pdf',
+        'tail_array_leak',
+      ]) {
+        expect(adjacentContent.textContent).not.toContain(leaked);
+      }
+      adjacentView.unmount();
     },
   );
 
