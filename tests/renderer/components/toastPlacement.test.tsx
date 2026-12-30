@@ -130,6 +130,40 @@ describe('toast placement keeps page-header actions clear', () => {
 
 describe('shared application feedback surface', () => {
 
+  it('keeps the collapsed meeting clear of run summaries and welcome text until dismissed', async () => {
+    const { useAppStore } = await import('../../../src/renderer/stores/appStore');
+    const { useMeetingReminderNoticeStore: meetings } = await import('../../../src/renderer/stores/meetingReminderNoticeStore');
+    const { MeetingReminderSlot } = await import('../../../src/renderer/components/MeetingReminderSlot');
+    const previous = useAppStore.getState().sidebarCollapsed;
+    try {
+      useAppStore.setState({ sidebarCollapsed: true });
+      meetings.getState().show({ id: 'weekly', title: 'Weekly', body: 'Join' });
+      const shell = <><ToastContainer /><MeetingReminderSlot /></>;
+      const { rerender } = render(<>{shell}<div data-testid="cron-center-panel">Summary</div></>);
+      const meeting = screen.getByTestId('meeting-reminder-slot');
+      vi.spyOn(meeting, 'offsetLeft', 'get').mockReturnValue(16);
+      vi.spyOn(meeting, 'offsetWidth', 'get').mockReturnValue(280);
+      fireEvent.resize(window);
+      const runs = screen.getByTestId('cron-center-panel');
+      expect(runs.style.marginLeft).toBe('312px');
+      rerender(<>{shell}<section data-testid="chat-welcome">Introduction</section></>);
+      await act(async () => { await Promise.resolve(); });
+      const welcome = screen.getByTestId('chat-welcome');
+      expect(runs.style.marginLeft).toBe('');
+      expect(welcome.style.marginLeft).toBe('312px');
+      await act(async () => { useAppStore.setState({ sidebarCollapsed: false }); });
+      expect(welcome.style.marginLeft).toBe('');
+      await act(async () => { useAppStore.setState({ sidebarCollapsed: true }); });
+      expect(welcome.style.marginLeft).toBe('312px');
+      await act(async () => { meetings.getState().clear(); });
+      expect(welcome.style.marginLeft).toBe('');
+    } finally {
+      cleanup();
+      meetings.getState().clear();
+      useAppStore.setState({ sidebarCollapsed: previous });
+    }
+  });
+
   it('keeps the collapsed meeting below preview modes across navigation and resize', async () => {
     const { useAppStore } = await import('../../../src/renderer/stores/appStore');
     const { useWorkbenchFocusStore } = await import('../../../src/renderer/stores/workbenchFocusStore');

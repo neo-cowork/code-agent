@@ -13,6 +13,7 @@ import { HumanizedText } from './HumanizedText';
 // ============================================================================
 
 import React from 'react';
+import { useMeetingReminderNoticeStore } from '../stores/meetingReminderNoticeStore';
 import { useWorkbenchFocusStore } from '../stores/workbenchFocusStore';
 import { Check, X, Info, AlertTriangle } from 'lucide-react';
 import { useI18n } from '../hooks/useI18n';
@@ -181,10 +182,11 @@ function useSurfacePlacement(target: HTMLDivElement | null, topOffset: number) {
 
 // In focused preview the mode strip spans the window. Register it with the
 // shared clearance hook so both corners follow its height and unmount.
-function useFocusedPreviewClearance() {
+function useMeetingClearance() {
   const focused = useWorkbenchFocusStore(state => state.workbenchFocused);
+  const hasMeeting = useMeetingReminderNoticeStore(state => Boolean(state.notice));
   React.useLayoutEffect(() => {
-    if (!focused) return;
+    if (!focused && !hasMeeting) return;
     let toolbar: HTMLElement | null = null;
     let unregister: (() => void) | undefined;
     let pane: HTMLElement | null = null;
@@ -195,7 +197,7 @@ function useFocusedPreviewClearance() {
     };
     let slot: HTMLElement | null = null;
     const sync = (resize = false) => {
-      const next = document.querySelector<HTMLElement>('[data-testid="artifact-follow-complete"]');
+      const next = focused ? document.querySelector<HTMLElement>('[data-testid="artifact-follow-complete"]') : null;
       if (toolbar !== next) {
         unregister?.();
         toolbar = next;
@@ -204,7 +206,11 @@ function useFocusedPreviewClearance() {
       // PreviewPanel places the scrollable source/editor/preview immediately
       // after the mode strip. Keep its first column outside the collapsed slot.
       const meeting = document.querySelector<HTMLElement>('[data-slot="meeting-reminder"][data-anchor="top-left"]');
-      const content = meeting && toolbar?.nextElementSibling;
+      // Reserve the same lane for the whole scroll surface. Moving just the
+      // title would let the summary or the next row scroll under the card.
+      const content = meeting && (focused
+        ? toolbar?.nextElementSibling
+        : document.querySelector('[data-testid="cron-center-panel"], [data-testid="chat-welcome"]'));
       if (!resize && pane === content && meeting === slot) return;
       slot = meeting;
       if (pane !== content) {
@@ -214,9 +220,10 @@ function useFocusedPreviewClearance() {
           originalMargin = pane.style.marginLeft;
         }
       }
-      if (pane && meeting && toolbar) {
+      if (pane && meeting) {
         const edge = meeting.offsetLeft + meeting.offsetWidth;
-        const inset = Math.max(0, edge + 16 - toolbar.getBoundingClientRect().left);
+        const origin = (toolbar ?? pane.parentElement)?.getBoundingClientRect().left ?? 0;
+        const inset = Math.max(0, edge + 16 - origin);
         pane.style.marginLeft = `${inset}px`;
       }
     };
@@ -231,7 +238,7 @@ function useFocusedPreviewClearance() {
       restorePane();
       unregister?.();
     };
-  }, [focused]);
+  }, [focused, hasMeeting]);
 }
 
 const CORNER_ANCHOR_CLASS =
@@ -242,7 +249,7 @@ export const ToastContainer: React.FC = () => {
   const { t: copy } = useI18n();
   const target = useToastSurface(state => state.target);
   const topOffset = useTopBannerClearance(true);
-  useFocusedPreviewClearance();
+  useMeetingClearance();
   useSurfacePlacement(target, topOffset);
 
   // Toast 已迁移至右上角固定槽位，不再压在会话列表底缘；保持 --toast-reserve 契约归零，
