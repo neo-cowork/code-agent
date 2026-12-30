@@ -2,6 +2,7 @@
 import { mkdtempSync, realpathSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import Database from 'better-sqlite3';
 import { afterEach, expect, it, vi } from 'vitest';
 import { AUTOMATION_BUNDLE_IDS } from '../../../../../src/shared/constants/envAssist';
 import { ENV_RESUME_POLL_INTERVAL_MS } from '../../../../../src/shared/constants/envResume';
@@ -69,6 +70,8 @@ afterEach(async () => {
 });
 
 it('parks photo_archive write on denial, keeps replay forbidden (no blind write replay), syncs photosConnector cache to ready on grant, and completes resumed run', async () => {
+  // Preload native better-sqlite3 binding under the real host OS before stubbing process.platform on Linux CI.
+  new Database(':memory:').close();
   Object.defineProperty(process, 'platform', { value: 'darwin' });
   vi.useFakeTimers();
   workspace = realpathSync(mkdtempSync(path.join(tmpdir(), 'photos-parked-write-')));

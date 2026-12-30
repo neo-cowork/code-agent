@@ -254,11 +254,6 @@ async function runFreshPhotosProbe(options?: { signal?: AbortSignal }): Promise<
   return { status: buildPhotosStatus(photosConnector.capabilities), failure };
 }
 
-/** Clear cached failure state and force a fresh Photos probe (used only by explicit user/tool probe paths). */
-export async function reprobePhotosAccess(options?: { signal?: AbortSignal }): Promise<ConnectorStatus> {
-  return (await runFreshPhotosProbe(options)).status;
-}
-
 /**
  * Purely passive retry refresh for Photos (never launches Photos.app or prompts):
  * - granted -> ready

@@ -413,7 +413,7 @@ describe('S1-1 Photos permission card, bypass gate, IPC grant/resume, and cache-
     });
   });
 
-  it('bypasses stale cached failure on refreshDeniedNativeConnectors and reprobePhotosAccess once permission is granted', async () => {
+  it('bypasses stale cached failure on refreshDeniedNativeConnectors and probe_access once permission is granted', async () => {
     // Step 1: initial probe fails with -1743 and caches denial with errorCode: 'not_authorized'.
     seam.automation[AUTOMATION_BUNDLE_IDS.photos] = -1743;
     seam.execFile.mockImplementationOnce((_cmd, _args, _opts, cb) => {
@@ -489,7 +489,7 @@ describe('S1-1 Photos permission card, bypass gate, IPC grant/resume, and cache-
     // Step 5: refreshDeniedNativeConnectors is 100% passive (zero osascript for ANY prompt, including
     // "rank the best jazz albums", "Do not open Photos", bare "retry", or explicit Photos retry).
     // When Photos is not running (-600), retry clears stale failed cache back to unchecked so the tool call
-    // or explicit probe_access/reprobePhotosAccess runs a fresh probe without prematurely launching Photos.app.
+    // or explicit probe_access/probe_access runs a fresh probe without prematurely launching Photos.app.
     seam.automation[AUTOMATION_BUNDLE_IDS.photos] = -1743;
     seam.execFile.mockImplementationOnce((_cmd, _args, _opts, cb) => {
       cb(appleEventsDeniedError('Photos'), '', 'Not authorized to send Apple events to Photos. (-1743)');
@@ -533,13 +533,13 @@ describe('S1-1 Photos permission card, bypass gate, IPC grant/resume, and cache-
       detailCode: 'unchecked',
     });
 
-    // Explicit reprobePhotosAccess clears cache and runs a fresh osascript probe -> ready.
+    // Explicit probe_access clears cache and runs a fresh osascript probe -> ready.
     seam.execFile.mockImplementationOnce((_cmd, _args, _opts, cb) => {
       seam.automation[AUTOMATION_BUNDLE_IDS.photos] = 0;
       cb(null, { stdout: '5', stderr: '' });
       return {};
     });
-    const refreshed = await photosModule.reprobePhotosAccess();
+    const refreshed = (await photosModule.photosConnector.execute('probe_access', {})).data;
     expect(seam.execFile.mock.calls.length).toBe(callsBeforeChatRefresh + 1);
     expect(refreshed).toMatchObject({
       connected: true,
@@ -654,7 +654,7 @@ describe('S1-1 Photos permission card, bypass gate, IPC grant/resume, and cache-
       vi.useRealTimers();
     }
 
-    // Part B: in-flight reprobePhotosAccess osascript fails late after a newer grant already moved cache to ready.
+    // Part B: in-flight probe_access osascript fails late after a newer grant already moved cache to ready.
     photosModule.applyPhotosPassiveAutomationStatus('denied');
     seam.automation[AUTOMATION_BUNDLE_IDS.photos] = -600;
     let finishLateScript!: () => void;
@@ -663,7 +663,7 @@ describe('S1-1 Photos permission card, bypass gate, IPC grant/resume, and cache-
       return {};
     });
 
-    const inFlight = photosModule.reprobePhotosAccess();
+    const inFlight = photosModule.photosConnector.execute('probe_access', {});
     // Wait until osascript has been launched.
     await vi.waitFor(() => expect(finishLateScript).toBeTypeOf('function'));
     // Newer grant updates state to ready while the old probe is still running.
