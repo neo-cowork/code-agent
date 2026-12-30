@@ -558,3 +558,77 @@ NOT_RUN gates:fast / private-inputs / mini
 ~~~
 
 The mini focus runner was absent. Used the unchanged-tests Vitest command. No renderer or interaction edits trigger swarm E2E. The queue owns the prompt receipt and collector binding. Downstream fast gate and final CI remain pending on the delivered HEAD. CI proves only the checks its jobs execute.
+
+## Rework r4 (2026-12-30)
+
+Code HEAD for this section: `4e334085809020c4defe2774731f1d403fd70807` (this section is the only later commit). Merged `origin/main` at `ee3d03121e45826f59bed6e1abf5ac76845417d7`; no conflict. `src/host/services/roleAssets/**` hunks of this ticket are unchanged (same `git patch-id` as the tested `440f5126cc`); the three real runs were not repeated.
+
+### Result
+
+`scripts/ci/gitleaks-gate.mjs` is still red at the final HEAD: 1 finding, on the one receipt that matches the current prompt content. It cannot be made green on this branch within the r4 limits. The fix belongs on main (see "Smallest fix on main").
+
+### Step 1, classification: all three are digests, none is a credential
+
+| Receipt (first 8 of file name) | Field on line 3 | Length | Character class | Equals file name | Recomputed |
+|---|---|---|---|---|---|
+| `38ab1600` | `evaluationKey` | 64 | lowercase hex | yes | yes, from the tree of `f123d93387` |
+| `3d4ed2c6` | `evaluationKey` | 64 | lowercase hex | yes | yes, from the tree of `62c9fd0842` |
+| `7b31a1b9` | `evaluationKey` | 64 | lowercase hex | yes | yes, from the tree of `eda754d96b` and of the final HEAD |
+
+Producing code: `scripts/run-prompt-gate.ts` writes `evaluationKey: path.basename(initialReceipt, '.json')`; the file name comes from `promptReceipt()` in `scripts/lib/promptGateScope.ts`, a SHA-256 over the prompt-input hash and seven evaluation script files. `scripts/check-prompt-gate-evidence.ts` rejects a receipt whose `evaluationKey` differs from its file name. Recomputation: extracted the prompt inputs and scripts of each commit with `git archive` and called `promptReceipt()` on them; each result equals the file name and the stored field.
+
+### Step 2, sync and how the gate scans
+
+- The gate scans the lines added in `git diff <base>...<head>`, that is the final tree against the merge base, not each commit in the range. A file deleted again on the branch is not scanned.
+- `.gitleaks.toml` and `.gitleaksignore` are read from `--trusted-ref` (the base), never from the branch. A config change in this PR would have no effect on its own check.
+- After the merge, before any removal: exit 1, 3 findings (`generic-api-key`, line 3 of the three receipts above).
+
+### Step 3, superseded receipts removed
+
+Removed `38ab1600….json` and `3d4ed2c6….json` (both added on this branch only, neither on `origin/main`, neither matching the current prompt content). Kept `7b31a1b9….json`: `npx tsx scripts/check-prompt-gate-evidence.ts --receipt-path` resolves to it and `Prompt gate evidence gate passed.` No receipt was edited, renamed or generated.
+
+```
+$ node scripts/ci/gitleaks-gate.mjs --base ee3d03121e45826f59bed6e1abf5ac76845417d7 --head 22aefc1a5b577bd78111a70fb3b2c0cf38aacda4 --trusted-ref ee3d03121e45826f59bed6e1abf5ac76845417d7
+sensitive-scan-blocked: generic-api-key docs/eval/prompt-receipts/38ab1600….json:3; generic-api-key docs/eval/prompt-receipts/3d4ed2c6….json:3; generic-api-key docs/eval/prompt-receipts/7b31a1b9….json:3
+exit=1
+$ node scripts/ci/gitleaks-gate.mjs --base ee3d03121e45826f59bed6e1abf5ac76845417d7 --head de8284ad12f0adfc9c593bc05041f98e756160bd --trusted-ref ee3d03121e45826f59bed6e1abf5ac76845417d7
+sensitive-scan-blocked: generic-api-key docs/eval/prompt-receipts/7b31a1b9….json:3
+exit=1
+```
+
+File names are shortened here; the gate prints rule, file and line only.
+
+### Root cause
+
+- The remaining hit is from the current receipt in the final tree, not from an old commit in the range.
+- Field: `evaluationKey`. The default gitleaks rule `generic-api-key` matches a name containing "key" followed by a high-entropy value. All 84 receipts in the tree, 81 of them on main, are flagged the same way by `gitleaks dir` with the repository config.
+- The gate became blocking on main with #5494. `.gitleaks.toml` on main exempts `docs/acceptance/*.json` digests but has no entry for `docs/eval/prompt-receipts/`. The prompt gate requires every PR that changes prompt inputs to add one such receipt, so the two gates cannot both pass for any such PR. No receipt has landed on main since #5494; this PR is the first to meet it.
+- Control: the same gate over main's own commit #5496 (`8758cfd3f0`, which added a receipt before the gate existed) also exits 1 on line 3 of that receipt.
+- Everything else in this PR's diff: 0 findings.
+
+### Smallest fix on main (separate ticket)
+
+One allowlist entry in `.gitleaks.toml`:
+
+```toml
+[[allowlists]]
+description = "prompt-gate receipt evaluationKey sha256 digests"
+targetRules = ["generic-api-key"]
+condition = "AND"
+paths = ['''(?:^|/)docs/eval/prompt-receipts/[0-9a-f]{64}\.json$''']
+regexes = ['''^[0-9a-f]{64}$''']
+```
+
+Tried outside the repository with the gate's own gitleaks arguments and a copy of main's config: with the entry the current receipt is no longer reported, and a synthetic 40-character mixed-case value under the same field name is still reported. After that lands, this branch needs one more merge of main so that the base carries the entry; no other change.
+
+### Also changed in this round
+
+- `4e33408580` returns 42 request-replay fixture files to main's bytes. They had been re-recorded on this branch on 2026-12-29 and differed from main only in calendar dates and derived hashes. No fixture runs an expert wake. The README confirmation line stays.
+- The PR is now 13 files: the nine `.ts` files, the prompt-change note, one receipt, one README line and this evidence file.
+
+### Checks at `4e33408580`
+
+- `npx vitest run --maxWorkers=2` on the six files of the r4 note: 6 files, 272 passed, 0 failed, 0 skipped.
+- `npm run -s acceptance:snapshot-replay`: 8 sessions, 17 turns byte-identical. `npm run -s acceptance:request-replay`: passed. `npm run -s check:snapshot-replay-sync`: passed (1 sensitive change, 1 snapshot change).
+- `npx eslint` on the nine changed `.ts` files: exit 0. `host-chinese-error-ratchet` and `attention-budget-ratchet`: exit 0.
+- `npm run typecheck`: not run locally in this round (the queue allows one local run per ticket and r3 used it); CI runs it on the final HEAD.
