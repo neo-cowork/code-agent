@@ -617,3 +617,158 @@ P4
 ### Judgment calls
 
 Only T changed for G1. No runtime, UI behavior or model-visible change. Browser E2E was inapplicable to the test-only change. No substitute private inputs, provider or fixture. The first npm ci encountered HTTP 403 at the mirror. Cloud bootstrap succeeded with `npm ci --ignore-scripts --replace-registry-host=always` and `npm run rebuild-native:system`. The receipt path command resolved docs/eval/prompt-receipts/b723dc476b23baf5f0a3562d3795bcfd64db2208dfd0308e98711ba003d81623.json. Evaluation and receipt writing remain with the queue.
+
+## Rework r3 (2026-12-29)
+
+Execution date 2026-12-30 UTC. The heading retains the ticket date. PR 5498, tested branch tip c3cd0a2a9c39b1e5be1f5cb5da4a3abbc4ef333a for every r3 entry below, Linux x64, Node v24.22.3, Vitest 5.1.2. Only R5 temporarily removed C109. Local origin/main 8c6a6899006f91b47db3fccc775b1e4ba71115ff, merge base 08da4f214e87a4f11c653dff66c24c69e8a043c5. No merge or product changes. Original verbatim criteria, IDs and C/T/P aliases above apply. Numbered excerpts preserve raw file lines from /tmp/voice-r3. Exit lines come from the command wrapper.
+
+### 真实运行 — incomplete
+
+W5-ZH and W5-EN both failed preflight on the cloud worker. No mini execution environment was attached. The capability IDs headless-web-build and dev-slots are from the brief. Their manifest could not be read. W5 preflight transcript below uses ~ for the home directory. Lines 1–8 are ls errors, line 9 is `node -p "!!process.env.XIAOMI_API_KEY"`. Repository search also found no tracked driver, recipes or fixture.
+
+```text
+W5
+1:ls: cannot access '~/.ship/capabilities/WORKER-CAPS.md': No such file or directory
+2:ls: cannot access '~/.ship/grab/realrun-dev-model': No such file or directory
+3:ls: cannot access '~/work/fleet-console/mini/bin/neo-realrun.mjs': No such file or directory
+4:ls: cannot access '~/work/fleet-console/mini/bin/mq-focus.py': No such file or directory
+5:ls: cannot access '~/work/fleet-console/mini/fixtures/realrun/README.md': No such file or directory
+6:ls: cannot access '~/work/fleet-console/mini/fixtures/realrun/项目周报.md': No such file or directory
+7:ls: cannot access '~/work/fleet-console/mini/REALRUN-RECIPE.md': No such file or directory
+8:ls: cannot access '~/work/fleet-console/mini/WEB-SHOT-RECIPE.md': No such file or directory
+9:false
+```
+
+B5 headless-web-build, static-contract for builds and real-runtime only for standalone process health and Chromium launch. Ran `npm ci --ignore-scripts --replace-registry-host=always`, `npm run rebuild-native:system`, `npm run build:web`, `npm run build:renderer`. Renderer emitted chunk and dynamic import warnings. Playwright launched /usr/bin/chromium headless and checked a blank page's readyState. First `node dist/web/webServer.cjs` failed (first:1, captured prefix). `npm rebuild node-pty` repaired the missing dependency. Restarted that build with disposable HOME, CODE_AGENT_DATA_DIR and CODE_AGENT_WORKING_DIR, WEB_HOST=127.0.0.1 and a free WEB_PORT. Smoke lines 1–4 give time, PID, port, HTTP status, SHA-256 digests and shutdown. No authenticated renderer or ordinary model turn was exercised.
+
+```text
+web
+9:  ✓ Web Server → dist/web/webServer.bundle.cjs (2623ms)
+10:Done.
+11:exit=0
+renderer
+367:✓ built in 5.52s
+browser
+1:156.0.8078.79 complete
+2:exit=0
+first
+1:Error: Failed to load native module: pty.node, checked: build/Release, build/Debug, prebuilds/linux-x64: Error: Cannot find module './prebuilds/linux-x64//pty.n
+4:server stopped 1
+pty
+2:rebuilt dependencies successfully
+smoke
+1:2026-12-30T01:56:10.573112+00:00 2433 47983 GET /api/health 200
+2:dist/web/webServer.bundle.cjs e9717376683cf5a0bc9e5d13379ff571aafcda3a5266f0e2651f5503ee8bc872
+3:dist/renderer/index.html 3ddc37d67b436f4aaeaee7337abbe758e2092666de76195d428eb13fac866030
+4:server stopped 0
+```
+
+### Unrun
+
+- [ ] W5-ZH · 070d7d187c75ecd1 [⑤] and e24937bae1e1c8c9 [④]. Planned `node ~/work/fleet-console/mini/bin/neo-realrun.mjs start --wt "$PWD" --out "$OUT_ZH" --lang zh`. 帮我整理本周周报 → 排队 → 上午. Blocked at W5:1–9. Approvals none.
+- [ ] W5-EN · same SHA and clauses. Planned `node ~/work/fleet-console/mini/bin/neo-realrun.mjs start --wt "$PWD" --out "$OUT_EN" --lang en`. Help me prepare this week's report. → Queue → Morning. Blocked at W5:1–9. Approvals none.
+
+Both required the staged 项目周报.md and authorized xiaomi / neohorse-1.5-flash-preview. No resolved model, substitute executor, simulated voice peer, question answers or approvals. Neither run produced holder IDs, release events, socket frames, work IDs, state transitions, dispatch counts, DB messages, summary.md or queued/final screenshots. Expected one dispatch and a visible same-ID conclusion with 18 of 24 passed, six remaining, testing finished and rollback guidance confirmed before rollout. All unobserved. UI naming defects unassessed. 0/2 language runs started, so no measured live window or success rate. No new defect established.
+
+### Acceptance self-check — passed locally
+
+- [x] 1 · 03a598315264d9e5 [①] S5 suite:20–21, static-contract and hermetic-protocol. beginVoiceDispatch C106–110 and dispatchVoiceIntent C740. With four external holders and Queue, P129–130,255–271 reserves the released slot before notification. C343–350 passes the still-queued ID and stored request through launchAdmittedRun C866–914. T225–289 observed the expected single acquisition and manager invocation for that ID.
+- [x] 2 · fccd50b296a3044e [②] S5 suite:20–21 and R5/G5 below. T268–320, 排队 with job-0 cancelled and Queue with job-0 completed. Queued with zero starts → running once in session-1 with “Write the weekly report”. Pool 4 → 3 → 4, job-1/2/3 retained. Repeated settlement produced no duplicate.
+- [x] 3 · c2ea6d5e28bc5449 [③] S5 suite:22–27,32–35,44. T323–398,469–556,629–663. No launch after decline, cancellation or disposal. One waiter started per opening. Failed setup released capacity. Local settlement and timeout recovery each started one successor.
+- [x] 4 · e24937bae1e1c8c9 [④] coordinator only, S5 suite:20–21,28. T257–320,400–419. Duplicate completion yielded one narration and one projected message matching the queued ID and injected “已通过 18 项，还剩 6 项。” Hangup retained one ordinary start, one projection, one notice and no speech. Manager, assistant and history were simulated. Live chat remains unchecked above.
+- [x] 6 · R5/G5 fault-injection. Same one-second wait from external release, one trial per outcome. Exactly-once starts increased from 0/2 to 2/2 in the coordinator test only.
+
+### 反向变异 — expected failures and restored passes
+
+Copied C to /tmp/voice-r3/backup, removed only C109, ran R5, restored via cp and verified with cmp before G5. Both used `npx vitest run --maxWorkers=2 tests/unit/voiceMultiSlotCoordinator.test.ts -t "external session release starts queued voice work once"`. R5 red:14–20 failed after confirming three remaining holders. G5 green:5–10 passed. Each excluded 27 cases by name.
+
+```text
+red
+9:     × external session release starts queued voice work once (cancelled) 1026ms
+10:     × external session release starts queued voice work once (completed) 1003ms
+14: FAIL  tests/unit/voiceMultiSlotCoordinator.test.ts > voice multi-slot coordinator > external session release starts queued voice work once (cancelled)
+15: FAIL  tests/unit/voiceMultiSlotCoordinator.test.ts > voice multi-slot coordinator > external session release starts queued voice work once (completed)
+16:AssertionError: expected "vi.fn()" to be called once, but got 0 times
+17: ❯ tests/unit/voiceMultiSlotCoordinator.test.ts:277:66
+18:    275|       expect(pool.runningCount()).toBe(3);
+19:    276|       expect(holders[0].running()).toEqual([]);
+20:    277|       await vi.waitFor(() => expect(runtime.startBackgroundTask).toHav…
+28: Test Files  1 failed (1)
+29:      Tests  2 failed | 27 skipped (29)
+30:   Start at  01:56:34
+31:   Duration  4.93s (tests 43%, import 29%, transform 27%)
+33:exit=1
+green
+2: RUN  v5.1.2 /workspace/code-agent
+5: Test Files  1 passed (1)
+6:      Tests  2 passed | 27 skipped (29)
+7:   Start at  01:56:39
+8:   Duration  3.07s (import 47%, transform 44%, tests 8%, setup 1%)
+10:exit=0
+```
+
+### Public checks
+
+Q5 `npx vitest run --maxWorkers=2 tests/unit/voiceMultiSlotCoordinator.test.ts tests/unit/voiceTaskSlotLedger.test.ts tests/unit/voiceTaskResultProjector.test.ts tests/unit/services/commandCenter/crossSessionCapacity.test.ts` passed 46/46. S5 `npx vitest run --maxWorkers=2 tests/unit/services/voice tests/unit/services/commandCenter tests/unit/voiceMultiSlotCoordinator.test.ts tests/unit/services/commandCenter/crossSessionCapacity.test.ts tests/unit/voiceTaskSlotLedger.test.ts tests/unit/voiceDirectedSteerCancel.test.ts tests/unit/voiceSpeakerProtocol.test.ts tests/unit/voiceWorkEvidenceGate.test.ts tests/unit/voiceTaskResultProjector.test.ts --reporter=verbose` passed 412/412 including Q5, 37 files, zero failed or skipped in both runs. S5 directly ran the listed public suites because mq-focus.py was absent. L5 ran `npm run typecheck`, `npx eslint src/host/services/voice/voiceAgentCoordinator.ts tests/unit/voiceMultiSlotCoordinator.test.ts`, `node scripts/host-chinese-error-ratchet.mjs`, `node scripts/attention-budget-ratchet.mjs` and `npx tsx scripts/check-prompt-gate-evidence.ts --receipt-path`.
+
+```text
+targeted
+2: RUN  v5.1.2 /workspace/code-agent
+5: Test Files  4 passed (4)
+6:      Tests  46 passed (46)
+7:   Start at  01:55:00
+8:   Duration  13.21s (transform 74%, import 19%, tests 6%)
+10:exit=0
+suite
+20: ✓ tests/unit/voiceMultiSlotCoordinator.test.ts > voice multi-slot coordinator > external session release starts queued voice work once (cancelled) 116ms
+21: ✓ tests/unit/voiceMultiSlotCoordinator.test.ts > voice multi-slot coordinator > external session release starts queued voice work once (completed) 104ms
+22: ✓ tests/unit/voiceMultiSlotCoordinator.test.ts > voice multi-slot coordinator > ignores a late Queue answer after the original binding was disposed 1ms
+23: ✓ tests/unit/voiceMultiSlotCoordinator.test.ts > voice multi-slot coordinator > never launches a targeted queued cancellation on external release 1ms
+24: ✓ tests/unit/voiceMultiSlotCoordinator.test.ts > voice multi-slot coordinator > reserves one opening for only the first of two waiters 52ms
+25: ✓ tests/unit/voiceMultiSlotCoordinator.test.ts > voice multi-slot coordinator > reuses the reservation after manager setup fails 53ms
+26: ✓ tests/unit/voiceMultiSlotCoordinator.test.ts > voice multi-slot coordinator > drops a replaced binding during manager setup 1ms
+27: ✓ tests/unit/voiceMultiSlotCoordinator.test.ts > voice multi-slot coordinator > drops a replaced binding during payload setup 52ms
+28: ✓ tests/unit/voiceMultiSlotCoordinator.test.ts > voice multi-slot coordinator > keeps ordinary queued work after hangup and notifies once without speech 108ms
+32: ✓ tests/unit/voiceMultiSlotCoordinator.test.ts > voice multi-slot coordinator > creates and stops nothing after overflow answer 暂不创建 with 0 running tasks 1ms
+33: ✓ tests/unit/voiceMultiSlotCoordinator.test.ts > voice multi-slot coordinator > creates and stops nothing after overflow answer 暂不创建 with 1 running tasks 1ms
+34: ✓ tests/unit/voiceMultiSlotCoordinator.test.ts > voice multi-slot coordinator > creates and stops nothing after overflow answer timeout with 0 running tasks 0ms
+35: ✓ tests/unit/voiceMultiSlotCoordinator.test.ts > voice multi-slot coordinator > queues only after the Queue answer and starts when a slot frees 52ms
+44: ✓ tests/unit/voiceMultiSlotCoordinator.test.ts > voice multi-slot coordinator > fails loudly and starts the same-lane successor when a voice run stops reporting terminal events 4ms
+58513: Test Files  37 passed (37)
+58514:      Tests  412 passed (412)
+58515:   Start at  01:55:15
+58516:   Duration  76.09s (import 45%, transform 28%, tests 26%)
+type
+2:> code-agent@0.35.0 typecheck
+3:> node node_modules/typescript7/bin/tsc --noEmit
+5:exit=0
+lint
+1:exit=0
+host
+1:[host-chinese-error-ratchet] 扫描 602 个 host 源文件
+2:[host-chinese-error-ratchet] 中文 error 字面量 current=138 baseline=146
+3:[host-chinese-error-ratchet] 同步通道桥出站 send 调用 5 个，内联中文 current=0 baseline=0
+4:[host-chinese-error-ratchet] ✓ 低于基线 8 个；由队列基线单统一处理，单卡未删中文 error 文案时不要改动基线
+5:exit=0
+attention
+1:[attention-budget-ratchet] 扫描 22 个命中文件、114 个 injectSystemMessage/injectAdvisoryTailMessage 调用
+2:[attention-budget-ratchet] 本地无守卫静态注入总量 current=86 baseline=86
+3:[attention-budget-ratchet] 实时语音条件路径 current=103 baseline=103 tolerance=±10%
+4:[attention-budget-ratchet] ✓ 注入点计数、无守卫静态总量与语音固定开销均未超基线
+5:exit=0
+receipt
+1:docs/eval/prompt-receipts/b723dc476b23baf5f0a3562d3795bcfd64db2208dfd0308e98711ba003d81623.json
+2:exit=0
+```
+
+### Pending gates and judgment calls
+
+P5 ran once at the repository root with `node --input-type=module -e "import {resolveAnswerSideRoot} from './src/host/testing/answerSide.ts'; console.log(resolveAnswerSideRoot(process.cwd()) ? 'AVAILABLE' : 'MISSING')"`.
+
+```text
+P5 stdout
+1:MISSING
+NOT_RUN gates:fast / private-inputs / mini
+```
+
+Downstream full gate, mini focus wrapper and CI on the delivered commit pending. CI establishes only its explicit jobs. Evidence-only r3, no UI or model-visible change, so no affected browser E2E or new prompt receipt. Cloud delivery rules govern this update. The original mini-only acceptance remains open.
