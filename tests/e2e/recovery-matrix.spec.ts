@@ -4,7 +4,7 @@
 // Assertions are the hard invariants only (server returns, a ledger recovery
 // action is visible, lineage is not quarantined). The full visible list is
 // recorded; starter cards and expand toggles do not count as an exit.
-import { expect, test, type Page } from './fixtures/axeTest';
+import { allowExpectedRuntimeErrors, expect, test, type Page } from './fixtures/axeTest';
 import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { dismissFirstRunDialogs } from './firstRunDialogs';
@@ -56,17 +56,29 @@ let current: ServerHandle | null = null;
 test.beforeAll(async () => {
   await mkdir(SHOT_DIR, { recursive: true });
 });
-test.afterEach(async () => {
+const EXPECTED_SERVER_RESTART_SCOPE = {
+  reason: 'recovery-matrix intentionally SIGKILL-restarts the server while /api/events SSE is connected',
+  failedApiResponses: [/\/api\/(?:events|health|sessions|run|domain\/)/],
+  consoleErrors: [/EventSource|HttpTransport|ERR_CONNECTION|ERR_INCOMPLETE_CHUNKED_ENCODING|ERR_EMPTY_RESPONSE|ERR_NETWORK|Failed to fetch|Failed to load resource/i],
+} as const;
+
+test.afterEach(async ({ page }) => {
   if (!current) return;
+  if (!page.isClosed()) {
+    await page.goto('about:blank').catch(() => undefined);
+  }
   await stopServer(current).catch(() => undefined);
   current = null;
 });
 test('A-continue app restart then 继续', async ({ page }) => {
   const parked = await parkApproval(page, 'A-continue');
-  const restarted = await restartServer(requireServer('A-continue'));
-  current = restarted;
-  await installSettingsStub(page);
-  await preparePage(page, restarted.baseUrl);
+  const restarted = await allowExpectedRuntimeErrors(page, EXPECTED_SERVER_RESTART_SCOPE, async () => {
+    const next = await restartServer(requireServer('A-continue'));
+    current = next;
+    await installSettingsStub(page);
+    await preparePage(page, next.baseUrl);
+    return next;
+  });
   await openSession(page, parked.sessionId);
   const before = await revealApproval(page, parked.taskId);
   await page.screenshot({ path: shotPath('A-continue'), fullPage: false });
@@ -91,10 +103,13 @@ test('A-continue app restart then 继续', async ({ page }) => {
 });
 test('A-abandon app restart then 放弃', async ({ page }) => {
   const parked = await parkApproval(page, 'A-abandon');
-  const restarted = await restartServer(requireServer('A-abandon'));
-  current = restarted;
-  await installSettingsStub(page);
-  await preparePage(page, restarted.baseUrl);
+  const restarted = await allowExpectedRuntimeErrors(page, EXPECTED_SERVER_RESTART_SCOPE, async () => {
+    const next = await restartServer(requireServer('A-abandon'));
+    current = next;
+    await installSettingsStub(page);
+    await preparePage(page, next.baseUrl);
+    return next;
+  });
   await openSession(page, parked.sessionId);
   const before = await revealApproval(page, parked.taskId);
   await page.screenshot({ path: shotPath('A-abandon'), fullPage: false });
@@ -147,10 +162,13 @@ test('B1 provider failure exhausts stream-break retries', async ({ page }) => {
   } catch (error) {
     exhaustedError = error instanceof Error ? error.message : String(error);
   }
-  const restartedServer = await restartServer(requireServer('B1'), { extraEnv: { CODE_AGENT_E2E_STREAM_BREAK_FAILURES: '5' } });
-  current = restartedServer;
-  await installSettingsStub(page);
-  await preparePage(page, restartedServer.baseUrl);
+  const restartedServer = await allowExpectedRuntimeErrors(page, EXPECTED_SERVER_RESTART_SCOPE, async () => {
+    const next = await restartServer(requireServer('B1'), { extraEnv: { CODE_AGENT_E2E_STREAM_BREAK_FAILURES: '5' } });
+    current = next;
+    await installSettingsStub(page);
+    await preparePage(page, next.baseUrl);
+    return next;
+  });
   await openSession(page, sessionId);
   const restarted = await settleSurface(page);
   const clickedAgain = await clickMatching(page, /重试/);
@@ -327,10 +345,13 @@ test('G parked tool approval survives SIGKILL restart and runs exactly once', as
   };
   expect(payloadBefore.argsRef?.toolCallId, 'parked row must carry argsRef').toBeTruthy();
   // SIGKILL + 同数据目录重启（restartServer 内部 killServer = SIGKILL）。
-  const restarted = await restartServer(requireServer('G'));
-  current = restarted;
-  await installSettingsStub(page);
-  await preparePage(page, restarted.baseUrl);
+  const restarted = await allowExpectedRuntimeErrors(page, EXPECTED_SERVER_RESTART_SCOPE, async () => {
+    const next = await restartServer(requireServer('G'));
+    current = next;
+    await installSettingsStub(page);
+    await preparePage(page, next.baseUrl);
+    return next;
+  });
   const afterToken = await getAuthToken(page);
   // ① 幸存：仍 pending、标题带「重启前发起」。
   const rowsAfter = await readParkedApprovals(restarted.dirs.dataDir);

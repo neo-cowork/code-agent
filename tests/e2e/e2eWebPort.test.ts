@@ -66,7 +66,7 @@ describe('resolveE2eWebServerConfig', () => {
     files.includes(path.relative(repoRoot, target).split(path.sep).join('/'));
   const readHtml = (html: string) => () => html;
 
-  it('未显式传端口时保持 callerPinnedPort=false，修复 reuseExistingServer 恒 false 缺陷', () => {
+  it('默认禁止复用未经核验的已有服务（防端口抢占误删其他实例数据），仅显式 E2E_REUSE_EXISTING_SERVER=1 且非 CI/local-model 时启用', () => {
     const config = resolveE2eWebServerConfig({
       env: {},
       repoRoot,
@@ -76,15 +76,24 @@ describe('resolveE2eWebServerConfig', () => {
     });
 
     expect(config.callerPinnedPort).toBe(false);
-    expect(config.reuseExistingServer).toBe(true);
+    expect(config.reuseExistingServer).toBe(false);
     expect(config.webPort).toBeGreaterThanOrEqual(20_000);
     expect(config.video).toBe('retain-on-failure');
     expect(config.trace).toBe('retain-on-failure');
     expect(config.skipBuild).toBe(false);
     expect(config.command).toContain('npm run build:web && npm run build:renderer');
+
+    const optedIn = resolveE2eWebServerConfig({
+      env: { E2E_REUSE_EXISTING_SERVER: '1' },
+      repoRoot,
+      pid: 12_010,
+      isPortInUse: () => false,
+      existsSync: existing([]),
+    });
+    expect(optedIn.reuseExistingServer).toBe(true);
   });
 
-  it('worker 进程继承父进程派生的 E2E_WEB_PORT + E2E_WEB_PORT_DERIVED=1 时仍识别为派生端口', () => {
+  it('worker 进程继承父进程派生的 E2E_WEB_PORT + E2E_WEB_PORT_DERIVED=1 时仍识别为派生端口且默认不复用其他实例', () => {
     const config = resolveE2eWebServerConfig({
       env: { E2E_WEB_PORT: '24567', E2E_WEB_PORT_DERIVED: '1' },
       repoRoot,
@@ -95,10 +104,10 @@ describe('resolveE2eWebServerConfig', () => {
 
     expect(config.webPort).toBe(24_567);
     expect(config.callerPinnedPort).toBe(false);
-    expect(config.reuseExistingServer).toBe(true);
+    expect(config.reuseExistingServer).toBe(false);
   });
 
-  it('调用方显式固定 E2E_WEB_PORT 或在 CI / local-model 下禁用 reuseExistingServer', () => {
+  it('CI 或 local-model 下即使设置 E2E_REUSE_EXISTING_SERVER=1 也强制禁用 reuseExistingServer', () => {
     const explicit = resolveE2eWebServerConfig({
       env: { E2E_WEB_PORT: '18180' },
       repoRoot,
@@ -108,7 +117,7 @@ describe('resolveE2eWebServerConfig', () => {
     expect(explicit.reuseExistingServer).toBe(false);
 
     const ci = resolveE2eWebServerConfig({
-      env: { CI: '1' },
+      env: { CI: '1', E2E_REUSE_EXISTING_SERVER: '1' },
       repoRoot,
       pid: 12_011,
       isPortInUse: () => false,
@@ -117,7 +126,7 @@ describe('resolveE2eWebServerConfig', () => {
     expect(ci.reuseExistingServer).toBe(false);
 
     const localModel = resolveE2eWebServerConfig({
-      env: { CODE_AGENT_E2E_LOCAL_AGENT_MODEL: '1' },
+      env: { CODE_AGENT_E2E_LOCAL_AGENT_MODEL: '1', E2E_REUSE_EXISTING_SERVER: '1' },
       repoRoot,
       pid: 12_012,
       isPortInUse: () => false,

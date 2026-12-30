@@ -121,6 +121,7 @@ export interface RuntimeErrorSensor {
   collect(): RuntimeErrorSensorReport;
   assertClean(): RuntimeErrorSensorReport;
   allowExpected(scope: ExpectedRuntimeErrorScope): () => void;
+  attachPage(extraPage: Page): void;
   detach(): void;
 }
 
@@ -146,7 +147,7 @@ const IGNORED_ABORT_ERROR_TEXTS = new Set([
   'ns_binding_aborted',
 ]);
 const SENSITIVE_PARAM_KEY_PATTERN =
-  'token|access_token|refresh_token|id_token|api_key|apikey|key|secret|signature|sig|auth|password';
+  'token|access_token|refresh_token|id_token|auth_token|api_key|apikey|key|secret|credential|credentials|signature|sig|auth|password';
 const SENSITIVE_PARAM_KEY_RE = new RegExp(`^(?:${SENSITIVE_PARAM_KEY_PATTERN})$`, 'i');
 const TRAILING_CLOSER_TO_OPENER: Record<string, string> = {
   ')': '(',
@@ -359,6 +360,14 @@ function redactSensitiveUrlImpl(rawUrl: string, depth: number): string {
     const hasScheme = /^[a-z][a-z0-9+.-]*:\/\//i.test(rawUrl);
     const parsed = new URL(rawUrl, DUMMY_REDACT_ORIGIN);
     let mutated = false;
+    if (parsed.username) {
+      parsed.username = '[REDACTED]';
+      mutated = true;
+    }
+    if (parsed.password) {
+      parsed.password = '[REDACTED]';
+      mutated = true;
+    }
     const redactedPathname = redactPathMatrixParams(parsed.pathname);
     if (redactedPathname !== parsed.pathname) {
       parsed.pathname = redactedPathname;
@@ -908,12 +917,9 @@ export function installRuntimeErrorSensor(
     });
   };
 
-  page.on('console', onConsole);
-  page.on('pageerror', onPageError);
-  page.on('response', onResponse);
-  page.on('requestfailed', onRequestFailed);
-
   let detached = false;
+  const attachedPages = new Map<Page, () => void>();
+
   const currentMeta = (): RuntimeErrorMeta => ({
     ...(meta.runId ? { runId: meta.runId } : {}),
     ...(meta.testId ? { testId: meta.testId } : {}),
@@ -924,26 +930,50 @@ export function installRuntimeErrorSensor(
     pageUrl: page.isClosed() ? '' : page.url(),
   });
 
+  const attachOnePage = (targetPage: Page) => {
+    if (detached || attachedPages.has(targetPage)) return;
+    const onPageErrorForTarget = (error: Error) => {
+      collector.recordPageError({
+        name: error.name || 'Error',
+        message: error.message || String(error),
+        stack: error.stack,
+        url: targetPage.isClosed() ? '' : targetPage.url(),
+      });
+    };
+    targetPage.on('console', onConsole);
+    targetPage.on('pageerror', onPageErrorForTarget);
+    targetPage.on('response', onResponse);
+    targetPage.on('requestfailed', onRequestFailed);
+    attachedPages.set(targetPage, () => {
+      targetPage.off('console', onConsole);
+      targetPage.off('pageerror', onPageErrorForTarget);
+      targetPage.off('response', onResponse);
+      targetPage.off('requestfailed', onRequestFailed);
+      if (PAGE_SENSOR_REGISTRY.get(targetPage) === sensor) {
+        PAGE_SENSOR_REGISTRY.delete(targetPage);
+      }
+    });
+    if (meta.registerAsPrimary === true || (meta.registerAsPrimary !== false && !PAGE_SENSOR_REGISTRY.has(targetPage))) {
+      PAGE_SENSOR_REGISTRY.set(targetPage, sensor);
+    }
+  };
+
   const sensor: RuntimeErrorSensor = {
     collect: () => collector.collect(currentMeta()),
     assertClean: () => collector.assertClean(currentMeta()),
     allowExpected: (scope) => collector.pushExpectedScope(scope),
+    attachPage: (extraPage) => attachOnePage(extraPage),
     detach: () => {
       if (detached) return;
       detached = true;
-      page.off('console', onConsole);
-      page.off('pageerror', onPageError);
-      page.off('response', onResponse);
-      page.off('requestfailed', onRequestFailed);
-      if (PAGE_SENSOR_REGISTRY.get(page) === sensor) {
-        PAGE_SENSOR_REGISTRY.delete(page);
+      for (const cleanupPage of attachedPages.values()) {
+        cleanupPage();
       }
+      attachedPages.clear();
     },
   };
 
-  if (meta.registerAsPrimary === true || (meta.registerAsPrimary !== false && !PAGE_SENSOR_REGISTRY.has(page))) {
-    PAGE_SENSOR_REGISTRY.set(page, sensor);
-  }
+  attachOnePage(page);
   return sensor;
 }
 

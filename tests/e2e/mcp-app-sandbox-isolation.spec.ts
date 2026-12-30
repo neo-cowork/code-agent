@@ -1,5 +1,5 @@
 import { fileURLToPath } from 'node:url';
-import { expect, test, type APIRequestContext } from './fixtures/axeTest';
+import { allowExpectedRuntimeErrors, expect, test, type APIRequestContext } from './fixtures/axeTest';
 import type { Message } from '../../src/shared/contract';
 import type { McpAppResourceView } from '../../src/shared/contract/mcpApp';
 import { dismissFirstRunDialogs } from './firstRunDialogs';
@@ -127,16 +127,25 @@ test('敌意连接器界面拿不到凭据、本机文件和主窗口', async ({
     await sessionEntry.click();
     await expect(page.getByText('界面已经打开。').first()).toBeVisible({ timeout: 15_000 });
 
-    const frame = page.getByTestId('mcp-app-frame');
-    await expect(frame).toHaveAttribute('data-state', 'ready', { timeout: 30_000 });
-    const sandboxSrc = await frame.locator('iframe').getAttribute('src');
-    expect(new URL(sandboxSrc!).origin, 'sandbox must run on a different origin than Neo').not.toBe(neoOrigin);
-
-    const report = await page.waitForFunction(
-      () => (window as unknown as { __mcpAppProbe?: unknown }).__mcpAppProbe,
-      undefined,
-      { timeout: 20_000 },
-    ).then((handle) => handle.jsonValue()) as ProbeReport;
+    const { sandboxSrc, report } = await allowExpectedRuntimeErrors(
+      page,
+      {
+        reason: 'hostile MCP app fixture intentionally triggers CSP connect-src and cross-origin sandbox blocks',
+        consoleErrors: [/Content Security Policy|CSP|Refused to connect|Failed to fetch|Failed to load resource|Not allowed to load local resource|SecurityError/i],
+      },
+      async () => {
+        const frame = page.getByTestId('mcp-app-frame');
+        await expect(frame).toHaveAttribute('data-state', 'ready', { timeout: 30_000 });
+        const src = await frame.locator('iframe').getAttribute('src');
+        expect(new URL(src!).origin, 'sandbox must run on a different origin than Neo').not.toBe(neoOrigin);
+        const probeReport = await page.waitForFunction(
+          () => (window as unknown as { __mcpAppProbe?: unknown }).__mcpAppProbe,
+          undefined,
+          { timeout: 20_000 },
+        ).then((handle) => handle.jsonValue()) as ProbeReport;
+        return { sandboxSrc: src, report: probeReport };
+      },
+    );
     console.log(`[mcp-app-probe] neoOrigin=${neoOrigin} sandbox=${sandboxSrc}`);
     for (const result of report.results) {
       console.log(`[mcp-app-probe] ${result.blocked ? 'BLOCKED' : 'ESCAPED'} ${result.name} :: ${result.detail}`);

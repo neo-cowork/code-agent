@@ -191,11 +191,10 @@ export const test = base.extend<AxeFixtures>({
       throw new Error(`[geometry] ${JSON.stringify(report.violations)}`);
     }
   }, { auto: true }],
-  runtimeErrorSensor: [async ({ page }, use, testInfo) => {
+  runtimeErrorSensor: [async ({ page, context }, use, testInfo) => {
     const spec = path.relative(process.cwd(), testInfo.file).split(path.sep).join('/');
     const runId = process.env.E2E_SENSOR_RUN_ID?.trim()
-      || process.env.E2E_WEB_PORT?.trim()
-      || String(process.ppid);
+      || `run-${process.ppid}-${testInfo.workerIndex}`;
     const sensor = installRuntimeErrorSensor(page, {
       runId,
       testId: testInfo.testId,
@@ -204,12 +203,20 @@ export const test = base.extend<AxeFixtures>({
       spec,
       testTitle: testInfo.titlePath.join(' > '),
     });
+    const onContextPage = (extraPage: Page) => sensor.attachPage(extraPage);
+    for (const existingPage of context.pages()) {
+      sensor.attachPage(existingPage);
+    }
+    context.on('page', onContextPage);
     let report: ReturnType<RuntimeErrorSensor['collect']> | undefined;
     try {
       await use(sensor);
     } finally {
-      if (!page.isClosed()) {
-        await page.evaluate(() => new Promise<void>((resolve) => setTimeout(resolve, 0))).catch(() => {});
+      context.off('page', onContextPage);
+      for (const openPage of context.pages()) {
+        if (!openPage.isClosed()) {
+          await openPage.evaluate(() => new Promise<void>((resolve) => setTimeout(resolve, 0))).catch(() => {});
+        }
       }
       sensor.detach();
       report = sensor.collect();

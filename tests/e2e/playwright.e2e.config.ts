@@ -17,6 +17,9 @@ const webPort = resolved.webPort;
 // 否则各 worker 按自己的 PID 再派生一次端口，与 webServer 实际监听口错开（CI 实翻过车）。
 // 同时标记 E2E_WEB_PORT_DERIVED=1 区分调用方显式固定端口与主进程派生端口，避免污染 reuseExistingServer。
 process.env.E2E_WEB_PORT = String(webPort);
+if (!process.env.E2E_SENSOR_RUN_ID?.trim()) {
+  process.env.E2E_SENSOR_RUN_ID = `e2e-${Date.now()}-${process.pid}`;
+}
 if (!resolved.callerPinnedPort) {
   process.env.E2E_WEB_PORT_DERIVED = '1';
 }

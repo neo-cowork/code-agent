@@ -159,7 +159,7 @@ export function resolveE2eWebServerConfig({
     isPortInUse,
   });
 
-  const reuseExistingServer = !env.CI && !callerPinnedPort && !useLocalAgentModel;
+  const reuseExistingServer = env.E2E_REUSE_EXISTING_SERVER === '1' && !env.CI && !useLocalAgentModel;
   const video = resolveE2eVideoMode(env);
   const trace = resolveE2eTraceMode(env);
 

@@ -424,6 +424,20 @@ describe('runtimeErrorSensor core collector', () => {
     }
   });
 
+  it('redacts URL username:password userinfo as well as auth_token and credential parameters', () => {
+    const collector = createRuntimeErrorCollector();
+    collector.recordConsoleError({
+      text: 'Failed fetch https://alice:superSecretPass@api.example.com/v1/items?auth_token=at_123&credential=cred_456&safe=ok',
+    });
+    const report = collector.collect({ spec: 'tests/e2e/userinfo.spec.ts' });
+    const text = report.unexpected.consoleErrors[0]!.text;
+    expect(text).not.toContain('alice');
+    expect(text).not.toContain('superSecretPass');
+    expect(text).not.toContain('at_123');
+    expect(text).not.toContain('cred_456');
+    expect(text).toContain('safe=ok');
+  });
+
   it('prevents Chinese-title collisions in directory mode and accumulates multi-test failures in single .json mode', async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'runtime-sensor-out-'));
     tempDirs.push(tmpDir);

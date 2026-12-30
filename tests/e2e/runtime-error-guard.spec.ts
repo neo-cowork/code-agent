@@ -79,6 +79,7 @@ test('正常主界面与新建会话零运行期错误，且可写出 --sensor-j
 
 test('负面反例：注入 pageerror / console.error / /api/** 500 必须触发硬门阻断，作用域豁免退出后失效', async ({
   page,
+  browser,
   runtimeErrorSensor,
 }) => {
   await openCleanApp(page);
@@ -149,9 +150,32 @@ test('负面反例：注入 pageerror / console.error / /api/** 500 必须触发
   expect(scopedReport.totals.suppressedTotal).toBeGreaterThanOrEqual(4);
   expect(scopedReport.totals.unexpectedTotal).toBe(0);
 
-  // N1：在独立页面上直接验证 allowExpectedRuntimeErrors(page, scope, async () => ...) 回调形态
+  // 多标签页覆盖：同 BrowserContext 新开的 tab 自动接入宿主 runtimeErrorSensor 与豁免注册表
+  const extraTab = await page.context().newPage();
+  try {
+    const beforeSuppressed = runtimeErrorSensor.collect().totals.suppressedTotal;
+    await allowExpectedRuntimeErrors(
+      extraTab,
+      {
+        reason: 'multi-tab context auto-attach verification',
+        consoleErrors: [/multi-tab-auto-attached-error/],
+      },
+      async () => {
+        await extraTab.evaluate(() => {
+          console.error('multi-tab-auto-attached-error');
+        });
+      },
+    );
+    const afterTabReport = runtimeErrorSensor.assertClean();
+    expect(afterTabReport.totals.suppressedTotal).toBe(beforeSuppressed + 1);
+  } finally {
+    await extraTab.close();
+  }
+
+  // N1：在独立 BrowserContext 页面上直接验证 allowExpectedRuntimeErrors(page, scope, async () => ...) 回调形态
   // 在正常结束与中途抛错后均自动失效（无需手工 dispose），退出回调后再次触发同款错误必须直接报红
-  const isolatedPage = await page.context().newPage();
+  const isolatedContext = await browser.newContext();
+  const isolatedPage = await isolatedContext.newPage();
   const isolatedSensor = installRuntimeErrorSensor(isolatedPage, {
     spec: 'tests/e2e/runtime-error-guard.spec.ts',
     testTitle: 'negative-callback-auto-expiry',
@@ -212,6 +236,6 @@ test('负面反例：注入 pageerror / console.error / /api/** 500 必须触发
     ).toBe(true);
   } finally {
     isolatedSensor.detach();
-    await isolatedPage.close();
+    await isolatedContext.close();
   }
 });
