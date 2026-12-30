@@ -36,8 +36,8 @@ function renderDiscover(overrides: Partial<McpDiscoverTabProps> = {}) {
     onEnableBuiltin: vi.fn(),
     ...overrides,
   };
-  render(React.createElement(McpDiscoverTab, props));
-  return props;
+  const view = render(React.createElement(McpDiscoverTab, props));
+  return { ...props, rerender: () => view.rerender(React.createElement(McpDiscoverTab, props)) };
 }
 
 describe('McpDiscoverTab unified grid cards', () => {
@@ -272,6 +272,86 @@ describe('McpDiscoverTab unified grid cards', () => {
     expect(add.hasAttribute('aria-describedby')).toBe(false);
     expect(detail.queryByTestId('mcp-discover-add-disabled-reason-notion')).toBeNull();
     expect(detail.getByText(discoverText.grid.secretInNextStep)).toBeTruthy();
+  });
+
+  for (const language of ['zh', 'en'] as const) {
+    const labels = (language === 'en' ? en : zh).settings.mcp.discover;
+    const canonical = language === 'en' ? 'Read and write Notion pages and databases' : '读写 Notion 页面和数据库';
+
+    for (const source of ['raw', 'localized'] as const) {
+      it.each([
+        { mode: 'web', web: true, manage: true, reason: labels.grid.addDesktopOnly },
+        { mode: 'restricted', web: false, manage: false, reason: labels.grid.addRequiresAdmin },
+        { mode: 'enabled', web: false, manage: true, reason: undefined },
+      ])(`matches Notion descriptions in ${language} ${source} $mode`, ({ web, manage, reason }) => {
+        environment.language = language;
+        environment.isWebMode = web;
+        const raw = getBuiltinMcpCatalogPayload();
+        const base = source === 'raw' ? raw : localizeMcpCatalog(raw, language);
+        for (const custom of [undefined, 'Provider workspace · 自定义']) {
+          const entry = { ...findRecommendedMcpServer('notion', base.servers)! };
+          if (custom) entry.description = custom;
+          const original = entry.description;
+          const props = renderDiscover({ catalog: { ...base, servers: [entry] }, canManageMcp: manage });
+          const card = screen.getByTestId('mcp-discover-card-notion');
+          expect(card.querySelector('p')?.textContent).toBe(custom ?? canonical);
+          fireEvent.click(within(card).getByRole('button', { name: labels.grid.viewDetails + ' Notion' }));
+          const detail = screen.getByTestId('mcp-discover-detail-notion');
+          expect(detail.querySelector('p')?.textContent).toBe(custom ?? canonical);
+          const add = within(detail).getByRole<HTMLButtonElement>('button', { name: labels.add });
+          const reasonId = 'mcp-discover-add-disabled-reason-notion';
+          expect(add.disabled).toBe(Boolean(reason));
+          expect(add.getAttribute('aria-describedby')).toBe(reason ? reasonId : null);
+          if (reason) {
+            expect(document.getElementById(reasonId)?.textContent).toBe(reason);
+            expect(within(detail).getByText(labels.requiredCredentialsPrefix + labels.grid.browserSignIn)).toBeTruthy();
+            fireEvent.click(add);
+            expect(props.onAdd).not.toHaveBeenCalled();
+          } else {
+            expect(document.getElementById(reasonId)).toBeNull();
+            expect(within(detail).getByText(labels.grid.secretInNextStep)).toBeTruthy();
+            fireEvent.click(add);
+            expect(vi.mocked(props.onAdd).mock.calls[0][0]).toBe(entry);
+            expect(entry.description).toBe(original);
+          }
+          cleanup();
+        }
+      });
+
+      it(`counts one Fetch tool and switches lists in ${language} ${source}`, () => {
+        environment.language = language;
+        const raw = getBuiltinMcpCatalogPayload();
+        const base = source === 'raw' ? raw : localizeMcpCatalog(raw, language);
+        const servers = base.servers.map(entry => entry.id === 'task_master' ? { ...entry, tools: [] } : entry);
+        renderDiscover({ catalog: { ...base, servers } });
+        for (const [id, count, english, chinese] of [
+          ['fetch', 1, '1 tool', '1 个工具'],
+          ['firecrawl', 26, '26 tools', '26 个工具'],
+          ['notion', 0, 'Visible after install', '安装后可见'],
+          ['task_master', 0, 'Visible after install', '安装后可见'],
+        ] as const) {
+          fireEvent.click(screen.getByTestId(`mcp-discover-card-${id}`));
+          const tools = screen.getByTestId(`mcp-discover-tools-${id}`);
+          expect(within(tools).queryAllByRole('listitem')).toHaveLength(count);
+          expect(tools.firstElementChild?.textContent).toBe(language === 'en' ? english : chinese);
+          fireEvent.keyDown(document, { key: 'Escape' });
+        }
+      });
+    }
+  }
+
+  it('updates an open Fetch dialog when the language changes', () => {
+    const { rerender } = renderDiscover();
+    fireEvent.click(screen.getByTestId('mcp-discover-card-fetch'));
+    const tools = screen.getByTestId('mcp-discover-tools-fetch');
+    expect(tools.firstElementChild?.textContent).toBe('1 个工具');
+    environment.language = 'en';
+    rerender();
+    expect(tools.firstElementChild?.textContent).toBe('1 tool');
+    for (const view of ['card', 'detail']) {
+      expect(screen.getByTestId(`mcp-discover-${view}-fetch`).querySelector('p')?.textContent)
+        .toBe('Read web pages and extract their content');
+    }
   });
 
   it('renders the disabled Notion detail entirely in English', () => {
