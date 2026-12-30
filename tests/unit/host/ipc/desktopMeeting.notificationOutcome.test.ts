@@ -137,7 +137,8 @@ it.each([
   try {
     await advance();
     expect(native).not.toHaveBeenCalled();
-    expect(h.broadcast).toHaveBeenCalledTimes(1);
+    const notificationCalls = h.broadcast.mock.calls.filter(([channel]) => channel === IPC_CHANNELS.NOTIFICATION_SHOW);
+    expect(notificationCalls).toHaveLength(1);
     expect(h.broadcast).toHaveBeenCalledWith(IPC_CHANNELS.NOTIFICATION_SHOW, expect.objectContaining({
       title: '"Ultraviolet Finch Review" is starting soon',
       body: 'Want to record it? Open Neo and click "Record this meeting" above the input box. Ask attendees for consent first.',

@@ -265,6 +265,7 @@ export const IPC_CHANNELS = {
   STATUS_CONTEXT_UPDATE: 'status:context-update',
   STATUS_GIT_UPDATE: 'status:git-update',
   MANAGED_BROWSER_SESSION_CHANGED: 'desktop:managed-browser-session-changed',
+  MEETING_STATUS_CHANGED: 'desktop:meeting-status-changed',
   SURFACE_LIVE_FRAME: 'surface:live-frame',
   TERMINAL_OUTPUT: 'terminal:output',
   TERMINAL_REVEAL: 'terminal:reveal',
