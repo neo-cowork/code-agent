@@ -262,6 +262,7 @@ describe('prompt-gate receipt digests', () => {
 
   it.each([
     ['allows matching evaluationKey', receipt, 'evaluationKey', digest, null],
+    ['blocks matching evaluationKey in nested receipt path', `src/${receipt}`, 'evaluationKey', digest, 'generic-api-key'],
     ['blocks non-digest evaluationKey', receipt, 'evaluationKey', nonDigest, 'generic-api-key'],
     ['blocks hex apiKey in receipt', receipt, 'apiKey', digest, 'generic-api-key'],
     ['blocks evaluationKey in incorrectly named file', `${receipts}/other.json`, 'evaluationKey', digest, 'generic-api-key'],
