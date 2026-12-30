@@ -31,6 +31,7 @@
 
 7. **收尾检查交给模型的材料变准（`artifactRenderReview.ts`、`deliverablePlaceholderScan.ts`、`officeRaster.ts`、`sheetPageFrame.ts`、`xlsxCellView.ts`）**
    - openpyxl 写出的带图表、批注的工作簿以前读不开，模型会收到“xlsx 无法打开”的修复要求，用户会看到“视觉审查未通过”；现在去掉图表、图片、批注部件后只读单元格，仍读不开才报读不开。
+   - `read_xlsx` 走同一个读法：模型回读自己保存的带图表表格时拿到单元格内容，不再收到“Excel 读取失败”。原有的 pandas 兜底在产品自带的 Python 环境里没有 pandas，用不上。
    - 行列都不多的工作簿改为每张表整表一页出图并补白边，视觉审查不再把被打印分页切开的图表读成“图表被裁切”。大表仍按打印分页。
    - 审查提示词文字没有改，变的是随提示词送出的页图和读表结果。
 
@@ -39,5 +40,5 @@
 
 ## 关联回归与提示门回执
 
-- 单测覆盖：`tests/unit/services/skills/builtinSkillScratchGuidance.test.ts`、`tests/security/skillTempWriteRedirect.test.ts`、`tests/unit/tools/modules/network/excelGenerate.test.ts`、`tests/unit/tools/modules/network/readXlsx.test.ts`、`tests/unit/tools/modules/excel/excelAutomate.test.ts`、`tests/unit/tools/fullAccessOfficeSkillsPaths.hermetic.test.ts`；第 5–8 条另见 `tests/unit/services/skills/frontendSlidesMerge.test.ts`、`tests/unit/tools/modules/network/xlsxCellView.test.ts`、`tests/unit/agent/runtime/artifactRenderReview.sheetPages.test.ts`、`tests/unit/agent/runtime/deliverablePlaceholderContext.test.ts`、`tests/unit/agent/runtime/requestedOutputs.skillScratch.test.ts`。
+- 单测覆盖：`tests/unit/services/skills/builtinSkillScratchGuidance.test.ts`、`tests/security/skillTempWriteRedirect.test.ts`、`tests/unit/tools/modules/network/excelGenerate.test.ts`、`tests/unit/tools/modules/network/readXlsx.test.ts`、`tests/unit/tools/modules/excel/excelAutomate.test.ts`、`tests/unit/tools/fullAccessOfficeSkillsPaths.hermetic.test.ts`；第 5–8 条另见 `tests/unit/services/skills/frontendSlidesMerge.test.ts`、`tests/unit/tools/modules/network/xlsxCellView.test.ts`、`tests/unit/tools/modules/network/readXlsx.openpyxl.test.ts`、`tests/unit/agent/runtime/artifactRenderReview.sheetPages.test.ts`、`tests/unit/agent/runtime/deliverablePlaceholderContext.test.ts`、`tests/unit/agent/runtime/requestedOutputs.skillScratch.test.ts`。
 - 提示门回执路径（由 `npx tsx scripts/check-prompt-gate-evidence.ts --receipt-path` 解析，不手动编辑）：`docs/eval/prompt-receipts/b723dc476b23baf5f0a3562d3795bcfd64db2208dfd0308e98711ba003d81623.json`。

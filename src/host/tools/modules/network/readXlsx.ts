@@ -27,6 +27,7 @@ import { createFileArtifact } from '../../artifacts/artifactMeta';
 import { buildExpiredChatUploadResult, isChatUploadPath } from '../../file/pathUtils';
 import { resolveInputPath } from '../../utils/resolveInputPath';
 import { readXlsxSchema as schema } from './readXlsx.schema';
+import { loadXlsxCellView } from './xlsxCellView';
 import {
   isNsPrefixedRelationshipsError,
   normalizeXlsxRelationshipsNamespaces,
@@ -42,6 +43,8 @@ const ROW_NUMBER_LABEL = '行号';
  * 读取工作簿。ExcelJS 4.4.0 的 rels 解析器按节点全名匹配，遇到
  * `ns1:Relationships` 这类带命名空间前缀的部件直接抛错（#1995）——
  * 此时剥掉 zip 内 `.rels` 部件的前缀重打包，用 load(buffer) 重试一次。
+ * openpyxl 写的图表、批注它也读不了：这个工具只读单元格，去掉这些部件再读（xlsxCellView）；
+ * 仍读不开时按第一次的原因抛。
  */
 async function loadWorkbook(absPath: string, ctx: ToolContext): Promise<ExcelJS.Workbook> {
   const workbook = new ExcelJS.Workbook();
@@ -49,7 +52,14 @@ async function loadWorkbook(absPath: string, ctx: ToolContext): Promise<ExcelJS.
     await workbook.xlsx.readFile(absPath);
     return workbook;
   } catch (error: unknown) {
-    if (!isNsPrefixedRelationshipsError(error)) throw error;
+    if (!isNsPrefixedRelationshipsError(error)) {
+      const { workbook: cellView, firstError } = await loadXlsxCellView(absPath);
+      ctx.logger.warn('[ReadXlsx] read the workbook without its drawings, charts, pictures and cell notes', {
+        path: absPath,
+        reason: firstError,
+      });
+      return cellView;
+    }
     ctx.logger.warn('[ReadXlsx] rels carry a namespace prefix; retrying with normalized rels', {
       path: absPath,
     });
