@@ -1422,6 +1422,10 @@ export function createAgentRouter(deps: AgentRouterDeps): Router {
       if (!transport.connectedClient && transport.delegationOrigin) {
         config.delegationOrigin = { ...transport.delegationOrigin };
       }
+      const commandCenterBrain = isSessionCommandCenterTurn({ prompt, hasGoal: Boolean(body.goal) });
+      if (commandCenterBrain) {
+        await refreshDeniedNativeConnectors(prompt);
+      }
       config.toolScope = buildWorkbenchToolScope(body.context);
 
       // 自动模式标志透传：adaptiveRouter 简单任务路由 + vision capability fallback 的总闸门
@@ -1507,12 +1511,10 @@ export function createAgentRouter(deps: AgentRouterDeps): Router {
       const cachedHistory = await sessionStore.loadSessionHistoryForRun(sessionId);
       if (firstRunNoFolderSession) noteFirstModelRequestPhase('web_turn_config');
       const roleMailPermissionBlock = await buildSaveDraftRoleMailPermissionContext(prompt, preferredAgentId, 'web-save-draft');
-      const commandCenterBrain = isSessionCommandCenterTurn({ prompt, hasGoal: Boolean(body.goal) });
       const turnSignals = commandCenterBrain && config.originKind !== 'headless' && !config.delegationOrigin
         && !body.context?.memoryTainted && !body.context?.mcpAppSource
         ? await judgeChatTurn(prompt, cachedHistory) : undefined;
       if (commandCenterBrain) {
-        await refreshDeniedNativeConnectors(prompt);
         Object.assign(config, await resolveForegroundMcpToolScope(config.toolScope));
         // 文字前台由 web TaskManager 承载，免除 CLI 专用的任务工具禁用表。
         config.taskManagerToolsEnabled = true;

@@ -950,10 +950,10 @@ export class ParallelAgentCoordinator extends EventEmitter {
       && !this.completedTasks.has(taskId);
   }
 
-  async reviseScope(id: string, body: string, divisionOnly = false) {
-    if (divisionOnly && ![...this.taskDefinitions.values()].some(task => task.division)) return false;
+  async reviseScope(id: string, body: string, options: { assignees?: readonly string[]; divisionOnly?: boolean } = {}) {
+    if (options.divisionOnly && ![...this.taskDefinitions.values()].some(task => task.division)) return false;
     if (!this.executionActive || this.cancelled || !this.durableController?.revise) return;
-    const delivered = await this.durableController.revise(id, body);
+    const delivered = await this.durableController.revise(id, body, options.assignees);
     for (const mail of delivered) {
       const message = teamMessage(mail);
       this.messageQueues.get(mail.agentId)?.push(message);

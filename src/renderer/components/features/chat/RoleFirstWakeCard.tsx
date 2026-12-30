@@ -444,7 +444,7 @@ export function resolveBannerRoleId(
   return typeof roleId === 'string' && roleId ? roleId : undefined;
 }
 
-/** 当前会话是某专家的主 thread 时，把同一张卡放在对话顶部。 */
+/** 当前会话是某专家的主 thread 时，把同一张卡放在对话顶部。其他会话里正由某位专家作答时，只放它建议的新角色。 */
 export const RoleFirstWakeThreadBanner: React.FC<{
   /** 空会话欢迎页已承接同一批 wake proposals 时，不在顶部重复渲染。 */
   suppressWakeProposals?: boolean;
@@ -455,7 +455,12 @@ export const RoleFirstWakeThreadBanner: React.FC<{
   ));
   const [wakeState, setWakeState] = useState<RoleFirstWakeSnapshot['state']>();
   const roleId = resolveBannerRoleId(currentSession);
-  if (!currentSessionId || !roleId) return null;
+  const speakingRoleId = useAppStore((state) => state.activeAgentId);
+  if (!currentSessionId) return null;
+  if (!roleId) {
+    return speakingRoleId && !suppressWakeProposals
+      ? <RoleWakeProposalsCard roleId={speakingRoleId} framed newRolesOnly /> : null;
+  }
   return (
     <RoleFirstWakeStateContext.Provider value={wakeState}>
       <RoleFirstWakeCard roleId={roleId} framed onWakeStateChange={setWakeState} />

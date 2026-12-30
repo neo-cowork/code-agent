@@ -411,6 +411,11 @@ jobs:
         # 同时拒绝本机 -darwin 产物冒充 Swarm full 的 Linux/Chromium 基线。
         run: npm run check:visual-shotbase-baselines
 
+      - name: E2E spec routing & zero-orphan gate
+        # 递归对账 tests/**/*.spec.ts 与 tests/e2e/e2e-spec-manifest.json，禁止新增孤儿 spec、
+        # 校验 CI-wired spec 不被 testIgnore 排除、并强制 tests/e2e/** 接入 fixtures/axeTest。
+        run: node scripts/ci/check-e2e-spec-routing.mjs
+
       - name: Script gates (vitest tests/scripts)
         # tests/scripts 下的守门测试（designSystemGate / architectureDebtReport /
         # windowChromeContract / releaseMacosGates 等）此前不在任何 CI 套件里，

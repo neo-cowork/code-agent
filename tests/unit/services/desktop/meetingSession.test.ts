@@ -123,4 +123,41 @@ describe('记这场会：状态与自动结束', () => {
     expect((await session.start()).current).toBeNull();
     expect(t.saved).toHaveLength(0);
   });
+
+  it('状态跃迁与静音提醒变化会触发 onStatusChange 回调供宿主主动推送', async () => {
+    const t = setup();
+    const pushes: Array<{ state: string | null; silenceWarning: boolean; endReason: string | null }> = [];
+    let capturing = false;
+    const session = new MeetingSession(
+      t.store,
+      {
+        start: async () => { capturing = true; return true; },
+        stop: () => { capturing = false; },
+        isCapturing: () => capturing,
+      },
+      () => Date.now(),
+      () => {},
+      (st) => {
+        pushes.push({
+          state: st.current?.state ?? null,
+          silenceWarning: st.silenceWarning,
+          endReason: st.lastEnded?.endReason ?? null,
+        });
+      },
+    );
+
+    await session.start('推送验证会');
+    session.pause();
+    await session.resume();
+    t.advance(L.SILENCE_WARN_MS);
+    session.end('manual');
+
+    expect(pushes).toEqual([
+      { state: 'recording', silenceWarning: false, endReason: null },
+      { state: 'paused', silenceWarning: false, endReason: null },
+      { state: 'recording', silenceWarning: false, endReason: null },
+      { state: 'recording', silenceWarning: true, endReason: null },
+      { state: null, silenceWarning: false, endReason: 'manual' },
+    ]);
+  });
 });

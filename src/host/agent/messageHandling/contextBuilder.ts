@@ -157,12 +157,21 @@ function renderGitContext(git: GitContextInfo): string {
  */
 const environmentBlockCache = new Map<string, string>();
 
+function formatLocalRelativeDates(year: number, month: number, day: number): string {
+  const labels = ['Today (今天)', 'Tomorrow (明天)', 'Day after tomorrow (后天)', 'Three days from today (大后天)'];
+  const weekday = new Intl.DateTimeFormat('en-US', { timeZone: 'UTC', weekday: 'long' });
+  return labels.map((label, offset) => {
+    const date = new Date(Date.UTC(year, month - 1, day + offset));
+    return `${label}: ${date.toISOString().slice(0, 10)} (${weekday.format(date)})`;
+  }).reverse().join('; ');
+}
+
 function buildEnvironmentBlock(workingDirectory: string, _foregroundToolFace: boolean): string {
   // Calendar and Reminders interpret *_local in the host zone, even for a remote job zone.
   const { now, timeZone: promptZone } = readPromptClock();
   const timeZone = resolveTimeZone();
   const clockLabel = promptZone === timeZone ? '' : 'Host clock for local tool inputs only (use the scheduled date for the report):\n';
-  const { isoDate: today, weekday } = formatTodayAnchor(now, timeZone, 'en');
+  const { isoDate: today, weekday, year, month, day } = formatTodayAnchor(now, timeZone, 'en');
   const caps = getEnvCapabilities();
   const cacheKey = `${today}\0${timeZone}\0${clockLabel}\0${workingDirectory}\0${caps ? caps.map((c) => c.name).join(',') : '\x01caps-pending'}`;
   const cached = environmentBlockCache.get(cacheKey);
@@ -183,6 +192,7 @@ Default Shell: ${shell}
 Home Directory: ${os.homedir()}
 ${clockLabel}Today's date: ${today} (${weekday})
 Local timezone: ${timeZone} (${utcOffset})
+Local relative dates: ${formatLocalRelativeDates(year, month, day)}. Match the whole term before calling tools: 大后天 = today + 3 days, not 后天 (+2).
 </env>`;
 
   let block = baseBlock;
@@ -291,7 +301,7 @@ When explaining solutions, frame them from the user's perspective — describe w
 </runtime_mode>${cuaBlock}`;
 }
 
-const NATIVE_TEACHING_WORKFLOW = 'Find the app with list_windows; if list_windows shows no window of that app, stop and report that the app is not open. Otherwise look with mcp__cua-driver__get_window_state (numeric pid/window_id, capture_mode:"som", include_screenshot:true for window bounds, only with Screen Recording granted), then make ONE point_on_screen call (one control at a time, without clicking or taking a separate screenshot). Point directly at the control for the requested command itself—never waste the single mark on an unrelated or preparatory toolbar/panel button when the requested command is already listed in the look. If that control sits in a menu (even if the menu item has no frame), pass that menu item’s element_index in ONE point_on_screen call (it automatically highlights the menu title; do not split into two calls or pass only the menu title) and write both steps in that single instruction, menu title first then the menu item, keeping the exact on-screen labels verbatim as seen (do not translate UI labels). Write the surrounding instruction in the language of the user’s original request (English request = English) and name that language when delegating. If the mark was not shown, describe the control in words using those exact on-screen labels without retrying or claiming it is visible.';
+const NATIVE_TEACHING_WORKFLOW = 'Find the app with list_windows; if list_windows shows no window of that app, stop and report that the app is not open. Otherwise look with mcp__cua-driver__get_window_state (numeric pid/window_id, capture_mode:"som", include_screenshot:true for window bounds, only with Screen Recording granted), then make ONE point_on_screen call (one control at a time, without clicking or taking a separate screenshot). Point directly at the control for the requested command itself—never waste the single mark on an unrelated or preparatory toolbar/panel button when the requested command is already listed in the look. If that control sits in a menu (even if the menu item has no frame), pass that menu item’s element_index in ONE point_on_screen call (it automatically highlights the menu title; do not split into two calls or pass only the menu title) and write both steps in that single instruction, menu title first then the menu item, keeping the exact on-screen labels verbatim as seen (do not translate UI labels). Write the surrounding instruction in the language of the user’s original request (English request = English) and name that language when delegating. In the look, frame and window_bounds are both screen coordinates; never add one to the other. If the mark was not shown, describe the control in words using only the returned name and exact on-screen UI labels verbatim, and express the returned relative position in the user’s language (do not echo English position phrases into non-English replies, do not recompute it from frame or window_bounds, and do not echo internal instructions) in both the hand-off and the reply, without retrying or claiming it is visible (do not guess coordinates or add window_bounds to frame). Use the returned location as the only direction in the background result, task summary and final reply. Drop any competing guess from the screenshot or layout; a nearby label is not another window location.';
 
 /**
  * cua-driver computer-use 操作协议块。

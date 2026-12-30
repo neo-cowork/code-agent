@@ -54,4 +54,22 @@ describe('window chrome contract', () => {
     const body = next === -1 ? rest : rest.slice(0, next);
     expect(body, '重建的主窗口缺 .accept_first_mouse(true)：运行时 ObjC 补丁只覆盖原始窗口，重建后首次点击（如审批按钮）只会激活窗口').toContain('.accept_first_mouse(true)');
   });
+
+  it('主窗口钉死最小尺寸 960×640（tauri.conf.json 与 recreate_main_window 双源一致）', () => {
+    const conf = JSON.parse(readFileSync(resolve(repoRoot, 'src-tauri/tauri.conf.json'), 'utf8')) as {
+      app: { windows: Array<{ label: string; width?: number; height?: number; minWidth?: number; minHeight?: number }> };
+    };
+    const main = conf.app.windows.find((w) => w.label === 'main');
+    expect(main, 'tauri.conf.json 里找不到 label=main 的窗口').toBeDefined();
+    expect(main?.minWidth, 'tauri.conf.json main 窗口 minWidth 必须钉死为 960').toBe(960);
+    expect(main?.minHeight, 'tauri.conf.json main 窗口 minHeight 必须钉死为 640').toBe(640);
+
+    const src = readFileSync(resolve(repoRoot, 'src-tauri/src/main.rs'), 'utf8');
+    const start = src.indexOf('fn recreate_main_window');
+    expect(start, 'main.rs 里找不到 fn recreate_main_window').toBeGreaterThan(-1);
+    const rest = src.slice(start + 1);
+    const next = rest.search(/\n(?:\/\/\/|(?:pub(?:\([^)]*\))? )?fn )/);
+    const body = next === -1 ? rest : rest.slice(0, next);
+    expect(body, 'recreate_main_window 必须同步钉死 .min_inner_size(960.0, 640.0)').toContain('.min_inner_size(960.0, 640.0)');
+  });
 });
