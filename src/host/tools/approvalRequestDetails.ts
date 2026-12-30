@@ -16,6 +16,7 @@ import { resolveFileTargetKind } from '../permissions/fileTargetKind';
 import { computeDeleteImpact } from './deleteImpact';
 import { getSandboxManager } from '../sandbox';
 import { computeLedgerArgsSurvival } from '../agent/parkedApprovalSurvival';
+import { getConfirmationGate } from '../agent/confirmationGate';
 import {
   resolveOsSandboxDecision,
   type OsSandboxPermissionMode,
@@ -109,7 +110,17 @@ export async function decorateApprovalRequest(
     const noChangeError = executionToolName === 'calendar_update_event' ? calendarUpdateNoChangeError(params) : null;
     if (noChangeError) return { kind: 'early', result: { success: false, error: noChangeError, metadata: { code: 'INVALID_ARGS' } } };
     try {
-      Object.assign(permissionRequest.details, await calendarApprovalDetails(executionToolName, params));
+      const enriched = await calendarApprovalDetails(executionToolName, params);
+      Object.assign(permissionRequest.details, enriched);
+      // 补齐快照 title/calendar/时间后立即重建 preview（此时 toolExecutor 尚未挂旧 confirmationPreview），
+      // 并在 toolExecutor 中保留此处重建后的 preview，确保 calendar_delete_event / calendar_update_event 不残留旧 UID/Event ID。
+      if (Object.keys(enriched).length > 0) {
+        const rebuilt = getConfirmationGate().buildPreview(
+          executionToolName,
+          permissionRequest.details as Record<string, unknown>,
+        );
+        if (rebuilt) permissionRequest.details.preview = rebuilt;
+      }
     } catch (error) {
       // 要改 / 删的日程找不到：不弹一张说不清是哪条的卡，直接让模型重新 list_events
       return { kind: 'early', result: { success: false, error: error instanceof Error ? error.message : String(error), metadata: { code: 'CALENDAR_EVENT_NOT_FOUND' } } };

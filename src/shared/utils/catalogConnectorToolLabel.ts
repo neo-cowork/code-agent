@@ -7,6 +7,7 @@
 // ============================================================================
 
 import { connectorAccessZh, connectorActionZh, pastZh, progressZh } from '../i18n/toolProgress';
+import { CALENDAR_PREVIEW_LABELS, findToolParamLabel, isHiddenParamEntry, isPathLikeParamKey } from '../i18n/toolParamLabels';
 import { RECOMMENDED_MCP_SERVERS } from '../constants/mcpCatalog';
 
 type Language = 'zh' | 'en';
@@ -40,6 +41,7 @@ const PARAM_LABELS: Record<string, { zh: string; en: string }> = {
   title: { zh: '标题', en: 'Title' },
   description: { zh: '描述', en: 'Description' },
   attendees: { zh: '参与人', en: 'Attendees' },
+  receive_id: { zh: '接收方', en: 'Recipient' },
   location: { zh: '地点', en: 'Location' },
   content: { zh: '内容', en: 'Content' },
   text: { zh: '内容', en: 'Content' },
@@ -141,27 +143,65 @@ export function catalogConnectorToolPhrase(
   return tense === 'progressive' ? progressZh(base.slice(1)) : tense === 'past' ? pastZh(base) : base;
 }
 
-/** 审批卡预览的「参数名: 值」逐行 → [label | null, value]；认识的键给本地化标签，不认识的只留值。 */
+/**
+ * 目录连接器审批卡预览硬白名单：
+ * 只渲染已登记参数（PARAM_LABELS / toolParamLabels），未知或内部开关（含 detail=low/high/auto）一律屏蔽，
+ * 绝不以 `label: null` 透传原始内部值；有 title/summary 时隐藏 UID。
+ */
 export function catalogConnectorParamRows(
   diff: string | undefined,
   language: Language = 'zh',
-): Array<{ label: string | null; value: string }> {
-  const rows: Array<{ label: string | null; value: string }> = [];
+  options?: { hasTitleContext?: boolean; allowCalendarUidFallback?: boolean },
+): Array<{ label: string; value: string; isPath: boolean }> {
+  const rows: Array<{ canonicalKey: string; label: string; value: string; isPath: boolean; isUid: boolean }> = [];
+  let keepContinuation = false;
   for (const line of (diff ?? '').split('\n')) {
-    // host 把多行值的续行缩进两格；缩进行并回上一行的值，不当成新的「键: 值」
-    if (/^\s/.test(line) && rows.length > 0) {
-      const text = line.trim();
-      if (text) rows[rows.length - 1].value += `\n${text}`;
+    // host 把多行值的续行缩进两格；仅当上一行属于白名单字段时并回上一行的值，否则随未登记字段一起丢弃。
+    if (/^\s/u.test(line)) {
+      if (keepContinuation && rows.length > 0) {
+        const text = line.trim();
+        if (text) rows[rows.length - 1].value += `\n${text}`;
+      }
       continue;
     }
     const at = line.indexOf(':');
     if (at < 0) {
-      if (line.trim()) rows.push({ label: null, value: line.trim() });
+      keepContinuation = false;
       continue;
     }
-    rows.push({ label: catalogConnectorParamLabel(line.slice(0, at).trim(), language) ?? null, value: line.slice(at + 1).trim() });
+    const rawKey = line.slice(0, at).trim();
+    const value = line.slice(at + 1).trim();
+    if (!rawKey || !value) {
+      keepContinuation = false;
+      continue;
+    }
+    const lowerKey = rawKey.toLowerCase();
+    const isUid = options?.allowCalendarUidFallback === true
+      && (lowerKey === 'uid' || lowerKey === 'event_uid' || lowerKey === 'eventuid');
+    if (!isUid && isHiddenParamEntry(rawKey, value)) {
+      keepContinuation = false;
+      continue;
+    }
+    const label = isUid
+      ? CALENDAR_PREVIEW_LABELS[language].uid
+      : (catalogConnectorParamLabel(rawKey, language) ?? findToolParamLabel(rawKey, language));
+    if (!label) {
+      keepContinuation = false;
+      continue;
+    }
+    rows.push({
+      canonicalKey: lowerKey === 'summary' ? 'title' : lowerKey,
+      label,
+      value,
+      isPath: isPathLikeParamKey(rawKey),
+      isUid,
+    });
+    keepContinuation = true;
   }
-  return rows.filter((row) => row.value);
+  const hasTitle = options?.hasTitleContext === true || rows.some((row) => row.canonicalKey === 'title');
+  return rows
+    .filter((row) => row.value && !(hasTitle && row.isUid))
+    .map(({ label, value, isPath }) => ({ label, value, isPath }));
 }
 
 /** 目录连接器 id → 界面语言下的显示名；目录里没有则返回 fallback。 */

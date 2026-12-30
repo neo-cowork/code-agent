@@ -7,7 +7,7 @@
 
 import { parse, tokTypes } from 'acorn';
 import { commandEffects } from '../../shared/security/commandEffects';
-import { catalogConnectorToolPhrase } from '../../shared/utils/catalogConnectorToolLabel';
+import { catalogConnectorParamLabel, catalogConnectorToolPhrase } from '../../shared/utils/catalogConnectorToolLabel';
 import * as Diff from 'diff';
 import type {
   ConfirmationPreview,
@@ -19,7 +19,7 @@ import { aggregateEditArgsText } from '../../shared/utils/editToolArgs';
 import { getHostConnectorCopy } from '../../shared/i18n/hostConnectorCopy';
 import { getDelegateSessionPreviewMessages } from '../../shared/i18n/delegateSessionPreview';
 import { getSpawnAgentPreviewMessages } from '../../shared/i18n/spawnAgentPreview';
-import { getToolParamLabel, isHiddenParamEntry, isPathLikeParamKey } from '../../shared/i18n/toolParamLabels';
+import { CALENDAR_PREVIEW_LABELS, findToolParamLabel, isHiddenParamEntry, isPathLikeParamKey } from '../../shared/i18n/toolParamLabels';
 import { PARAM_PREVIEW } from '../../shared/constants';
 import { PARAM_PREVIEW_COPY } from '../../shared/i18n/approvalPreview';
 import { isWebActionInput, WEB_ACTION_FIELDS } from '../../shared/utils/webActionPreviewFields';
@@ -350,17 +350,18 @@ export class ConfirmationGate {
       case 'calendar_delete_event': {
         const locale = getHostUiLocale();
         const summary = getHostConnectorCopy(locale).approvals[toolName];
+        const fieldLabels = CALENDAR_PREVIEW_LABELS[locale];
         const details = [summary];
-        pushDetail(details, 'Calendar', normalizeString(params.calendar));
+        pushDetail(details, fieldLabels.calendar, normalizeString(params.calendar));
         const title = normalizeString(params.title);
-        pushDetail(details, 'Title', title);
+        pushDetail(details, fieldLabels.title, title);
         if (!title && toolName !== 'calendar_create_event') {
-          pushDetail(details, 'UID', normalizeString(params.event_uid));
+          pushDetail(details, fieldLabels.uid, normalizeString(params.event_uid));
         }
-        pushDetail(details, 'Start', formatTimestamp(params.start_ms, locale));
-        pushDetail(details, 'End', formatTimestamp(params.end_ms, locale));
-        pushDetail(details, 'Location', normalizeString(params.location));
-        pushDetail(details, 'Notes', normalizeString(params.notes));
+        pushDetail(details, fieldLabels.start, formatTimestamp(params.start_ms, locale));
+        pushDetail(details, fieldLabels.end, formatTimestamp(params.end_ms, locale));
+        pushDetail(details, fieldLabels.location, normalizeString(params.location));
+        pushDetail(details, fieldLabels.notes, normalizeString(params.notes));
         return {
           type: 'generic',
           summary,
@@ -405,7 +406,7 @@ export class ConfirmationGate {
         const text = toUserText(normalizeString(params.text));
         return {
           type: 'generic', summary,
-          ...(text ? { diff: messages.detail(text) } : {}),
+          ...(text ? { diff: messages.detail(text.replace(/\r?\n/g, '\n  ')) } : {}),
         };
       }
 
@@ -431,7 +432,7 @@ export class ConfirmationGate {
           const blocks = params.agents.map((agent: { name?: unknown; task?: unknown; role?: unknown }, index) => {
             const task = taskText(agent.task, `params.agents[${index}].task`);
             const label = toUserText(resolveSubagentUserLabel({ name: agent.name, task: agent.task })) || task;
-            return [label, messages.taskLine(task), messages.permissionLine(describeSpawnPermission(agent.role, messages))].join('\n');
+            return [label, messages.taskLine(task.replace(/\r?\n/g, '\n  ')), messages.permissionLine(describeSpawnPermission(agent.role, messages))].join('\n');
           });
           return {
             type: 'generic',
@@ -443,7 +444,7 @@ export class ConfirmationGate {
         const label = toUserText(resolveSubagentUserLabel(params)) || task;
         // 审批必须独立于名字披露真实任务与权限，且不打印内部角色 id。
         const details = [
-          messages.taskLine(task),
+          messages.taskLine(task.replace(/\r?\n/g, '\n  ')),
           messages.permissionLine(describeSpawnPermission(params.role, messages)),
         ];
         return {
@@ -536,37 +537,83 @@ export class ConfirmationGate {
         const locale = getHostUiLocale();
         // 浏览器网页操作卡与目录连接器卡的渲染端按原始键名解析逐行预览，保持原格式。
         const browser = /^browser(?:$|[_.])/iu.test(toolName);
-        const keepRawKeys = browser || catalogConnectorToolPhrase(toolName) !== undefined;
+        const isCatalogConnector = catalogConnectorToolPhrase(toolName) !== undefined;
+        const keepRawKeys = browser || isCatalogConnector;
+
+        // 目录连接器（如 lark-mcp 的 im.v1.message.create）常把业务字段包在 data / params 子对象里：
+        // 在过滤和 3 行预算前先解包 1 层（顶层优先），避免嵌套外发正文被丢弃或未知字段先占满预算。
+        const effectiveParams: Array<[string, unknown]> = [];
+        if (isCatalogConnector) {
+          const seenKeys = new Set<string>();
+          const pushEntry = (k: string, v: unknown) => {
+            if (seenKeys.has(k)) return;
+            seenKeys.add(k);
+            effectiveParams.push([k, v]);
+          };
+          for (const [k, v] of Object.entries(params)) {
+            if ((k === 'data' || k === 'params') && v && typeof v === 'object' && !Array.isArray(v)) continue;
+            pushEntry(k, v);
+          }
+          for (const wrapperKey of ['data', 'params'] as const) {
+            const nested = params[wrapperKey];
+            if (nested && typeof nested === 'object' && !Array.isArray(nested)) {
+              for (const [k, v] of Object.entries(nested as Record<string, unknown>)) {
+                pushEntry(k, v);
+              }
+            }
+          }
+        } else {
+          effectiveParams.push(...Object.entries(params));
+        }
+
+        const isCalendarCatalog = isCatalogConnector && /calendar/iu.test(toolName);
+        const hasCatalogTitle = isCatalogConnector && effectiveParams.some(
+          ([k, v]) => (k === 'title' || k === 'summary') && typeof v === 'string' && v.trim().length > 0,
+        );
+
         const entries: Array<{ key: string; rank: number; line: string }> = [];
-        for (const [key, rawValue] of Object.entries(params)) {
+        for (const [key, rawValue] of effectiveParams) {
           if (browser ? typeof rawValue !== 'string' || key === 'tabId' : rawValue === undefined || isHostOnlyDetail(key)) continue;
+          const lowerKey = key.toLowerCase();
+          const isUid = isCalendarCatalog && (lowerKey === 'uid' || lowerKey === 'event_uid' || lowerKey === 'eventuid');
+          if (isCatalogConnector) {
+            if (isUid && hasCatalogTitle) continue;
+            const hasCatalogLabel = isUid
+              || catalogConnectorParamLabel(key, locale) !== undefined
+              || findToolParamLabel(key, locale) !== undefined;
+            if (!hasCatalogLabel) continue;
+          }
+          // 通用工具默认分支硬白名单：原始 canonical key 未登记的不进通用预览，严禁靠兜底「详情 / Details」洗白上卡。
+          const registeredLabel = keepRawKeys ? key : findToolParamLabel(key, locale);
+          if (!registeredLabel) continue;
           if (typeof rawValue !== 'string') {
             const text = describeParamValue(key, rawValue, locale, options.workspaceRoot);
             if (!text) continue;
             entries.push({
               key, rank: typeof rawValue === 'object' ? 2 : 3,
-              line: `${keepRawKeys ? key : getToolParamLabel(key, locale)}: ${text}`,
+              line: `${registeredLabel}: ${text}`,
             });
             continue;
           }
           const literal = browser && isWebActionInput(key);
           const content = literal ? rawValue : rawValue.trim();
-          if (!content || (!literal && isHiddenParamEntry(key, content))) continue;
+          if (!content || (!literal && !isUid && isHiddenParamEntry(key, content))) continue;
           const pathLike = isPathLikeParamKey(key);
           let value = redactCommandSecrets(content);
           if (pathLike) {
             const display = value === content ? classifyToolPath(content) : undefined;
-            value = display
-              ? humanizeToolPath(content, locale, display)
-              : relativizeWorkspacePaths(value, options.workspaceRoot);
+            // 非上传/临时单路径保留已脱敏的权威完整路径，由渲染层按请求所属工作区简写并提供无失真点击展开。
+            value = display ? humanizeToolPath(content, locale, display) : value;
           }
+          // 路径参数不按 120 字符硬截断，保证渲染层简写后点击「查看完整路径」能核实完整文件名。
           const safeVal = isSensitiveLogKey(key) ? '***REDACTED***'
-            : browser ? value.slice(0, PARAM_PREVIEW.TEXT_MAX_CHARS)
-              : capParamText(value, PARAM_PREVIEW.TEXT_MAX_CHARS, locale);
+            : pathLike ? value.slice(0, 2048)
+              : browser ? value.slice(0, PARAM_PREVIEW.TEXT_MAX_CHARS)
+                : capParamText(value, PARAM_PREVIEW.TEXT_MAX_CHARS, locale);
           entries.push({
             key,
             rank: pathLike ? 0 : /^[{[]/.test(content) ? 2 : 1,
-            line: `${keepRawKeys ? key : getToolParamLabel(key, locale)}: ${safeVal.replace(/\r?\n/g, '\n  ')}`,
+            line: `${registeredLabel}: ${safeVal.replace(/\r?\n/g, '\n  ')}`,
           });
         }
         const lines = entries

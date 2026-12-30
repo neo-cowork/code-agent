@@ -67,7 +67,13 @@ export function describeParamValue(key: string, value: unknown, locale: HostUiLo
     }
     const isList = Array.isArray(node);
     const entries = (isList ? node.map((item): [string, unknown] => [name, item]) : Object.entries(node))
-      .filter(([childKey, child]) => isShown(childKey, child));
+      .filter(([childKey, child]) => {
+        if (!isShown(childKey, child)) return false;
+        if (!isList && !isSensitiveLogKey(childKey)) {
+          return Boolean(findToolParamLabel(childKey, locale) ?? catalogConnectorParamLabel(childKey, locale));
+        }
+        return true;
+      });
     if (entries.length === 0) return '';
     if (depth >= PARAM_PREVIEW.NESTED_MAX_DEPTH) return copy.moreItems(entries.length);
     const secretValue = !isList && namesSecret(node as Record<string, unknown>);
@@ -81,6 +87,7 @@ export function describeParamValue(key: string, value: unknown, locale: HostUiLo
       const text = render(childKey, child, depth + 1, secretValue && childKey === 'value', left);
       if (!text) continue;
       const label = isList ? undefined : findToolParamLabel(childKey, locale) ?? catalogConnectorParamLabel(childKey, locale);
+      if (!isList && !label) continue;
       const shown = !isList && typeof child === 'object' ? copy.group(text) : text;
       parts.push(label ? copy.labelled(label, shown) : shown);
       left -= shown.length;

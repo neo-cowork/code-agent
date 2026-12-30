@@ -2706,6 +2706,18 @@ export class ToolExecutor {
         permissionRequest.reasonCode = fullAccessReason;
         permissionRequest.reason = permissionReasonText(fullAccessReason);
       }
+      // E2: 先用宿主可信预览无条件覆盖（或删除模型参数夹带的伪造/布尔 details.preview，如 ppt_generate.preview=true），
+      // 随后再跑 decorateApprovalRequest，让日历快照补题在无标题变有标题时覆写该宿主预览。
+      if (executionToolName === 'terminal_write') {
+        if (typeof params.input !== 'string') delete permissionRequest.details.preview;
+      } else if (executionToolName === 'Process' && exactCommandTarget) {
+        permissionRequest.details.preview = { type: 'command', summary: exactCommandTarget };
+      } else if (confirmationPreview) {
+        permissionRequest.details.preview = confirmationPreview;
+        if (executionToolName === 'delegate_session') permissionRequest.reason = confirmationPreview.summary;
+      } else {
+        delete permissionRequest.details.preview;
+      }
       // 上传 / 临时路径的位置词只由 host 按真实根判定；details 含整份模型参数，先清掉同名键防伪造。
       const decorated = await decorateApprovalRequest(permissionRequest, {
         params,
@@ -2796,12 +2808,6 @@ export class ToolExecutor {
       };
       attachEnvBlockedToolBatchOrigin(permissionRequest, { runId: effectiveRunId, toolCallId: options.currentToolCallId, approvalArgs: params });
 
-      // E2: 确认门控 - 为高风险写操作附加预览并强制确认
-      if (executionToolName === 'Process' && exactCommandTarget) permissionRequest.details.preview = { type: 'command', summary: exactCommandTarget };
-      else if (confirmationPreview && executionToolName !== 'terminal_write') {
-        permissionRequest.details.preview = confirmationPreview;
-        if (executionToolName === 'delegate_session') permissionRequest.reason = confirmationPreview.summary;
-      }
       if (escalations.shouldForceConfirm) {
         permissionRequest.forceConfirm = true;
         // 确认门也是 forceConfirm 成因之一：boundary-only 标记必须摘掉（返修 r2）。
