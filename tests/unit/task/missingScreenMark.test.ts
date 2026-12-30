@@ -199,15 +199,30 @@ it('still drops outcome.reason and broad direction sentences on look-and-point-o
   expect(result.data).toEqual({ error: zh, outcome: { status: 'partial' }, sensitiveStepReport: zh });
 });
 
-it('preserves unrelated dates, CTR metrics, and prose verbs while stripping on-target visual claims in mixed runs', () => {
-  const body = 'Your next meeting is on December 5, 2026. 本周点击率上升 12%。The report outlines three risks. The button is outlined in red on your screen. The cursor is there.';
-  const result = run(body, [['Read', { success: true }], [point, unavailable]], 'Check my schedule and show me where to sign in.');
+it('preserves unrelated dates, CTR metrics, and prose verbs while stripping on-target and standalone visual claims in mixed runs', () => {
+  const body = 'Your next meeting is on December 5, 2026. 本周点击率上升 12%。The report outlines three risks. The mark is visible. 标记已显示。The button is outlined in red on your screen. The cursor is there.';
+  const result = run(
+    `__NEO_TASK_OUTCOME__{"status":"partial","reason":"The mark is visible. 标记已显示。"}\n` + body,
+    [['Read', { success: true }], [point, unavailable]],
+    'Check my schedule and show me where to sign in.',
+  );
   expect(result.data.rawDetail).toBe('Your next meeting is on December 5, 2026. 本周点击率上升 12%。The report outlines three risks.');
   expect(result.data.sensitiveStepReport).toBeUndefined();
 });
 
-it('omits the no-click guarantee when an MCP browser automation tool ran in a mixed task', () => {
-  const result = run('Done checking the page.', [['mcp__playwright__click', { success: true }], [point, unavailable]]);
-  expect(result.data.error).toBe(en.split(' Neo')[0]);
-  expect(result.data.sensitiveStepReport).toBeUndefined();
+it('keeps quoted menu paths even without a leading 请 or when the receipt names a menu bar title', () => {
+  const notFront = run('点击菜单栏的「文件」，再选择「导出为 PDF」。', [[point, { ...unavailable, error: 'That app is not in front.' }]], '请指出菜单项');
+  expect(notFront.data.rawDetail).toBe('「文件」 → 「导出为 PDF」');
+  const menuReceipt = 'The mark was not shown. Target (untrusted screen text): "Tools", in the menu bar at the top of the screen; the item is inside that menu.';
+  const menuResult = run('点击菜单栏的「工具」，再点击「裁剪」。', [[point, { ...unavailable, error: menuReceipt }]], '请指出菜单项');
+  expect(menuResult.data.rawDetail).toBe('「工具」 → 「裁剪」');
 });
+
+it.each(['mcp__playwright__click', 'mcp__chrome-devtools__click', 'mcp__computer-use__left_click', 'mcp__browser-use__click'])(
+  'omits the no-click guarantee when %s ran in a mixed task',
+  (toolName) => {
+    const result = run('Done checking the page.', [[toolName, { success: true }], [point, unavailable]]);
+    expect(result.data.error).toBe(en.split(' Neo')[0]);
+    expect(result.data.sensitiveStepReport).toBeUndefined();
+  },
+);
