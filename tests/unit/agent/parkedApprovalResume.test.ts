@@ -365,6 +365,20 @@ describe('parked approval resume from message ledger', () => {
     expect(executions).toBe(0);
   });
 
+  it.each(['null', 'throw'])('preserves pending on %s message read failure', async fault => {
+    seedSurvivorRow();
+    const loadMessages = () => {
+      if (fault === 'throw') throw new Error('SQLITE_BUSY');
+      return null;
+    };
+    expect(await resume('allow', { ...buildPorts(), loadMessages })).toEqual({ handled: true, status: 'retry' });
+    expect(repo.getById('resume-1')?.status).toBe('pending');
+    expect(persistedMessages).toHaveLength(0);
+    expect(executions).toBe(0);
+    expect(await resume('allow')).toMatchObject({ status: 'executed' });
+    expect(executions).toBe(1);
+  });
+
   it('台账开着却读失败（被锁）→ 请用户再点一次，不当成 run 已结束', async () => {
     seedSurvivorRow();
     const locked = { ...repo, getById: () => { throw new Error('database is locked'); } } as unknown as PendingApprovalRepository;
