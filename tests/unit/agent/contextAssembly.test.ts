@@ -3451,6 +3451,32 @@ describe('ContextAssembly 前缀稳定（request shape）', () => {
     expect(secondAll.slice(0, firstPrefix.length)).toEqual(firstPrefix);
   });
 
+  // 真跑 9 个 /xlsx 会话被收尾审查退回 25 次，16 次模型没有用任何工具，只重写回复。退回要求只作为系统消息写进
+  // 历史，发请求时会被提升到最前面，模型看到的最后一条仍是工具结果。
+  it('收尾检查退回的修复要求排在历史末尾；撤下后不再出现，system 前缀不变', async () => {
+    const ctx = buildRuntimeContext({
+      sessionId: 'session-delivery-repair',
+      messages: [
+        buildMessage('user-repair-1', 'user', '做一份区域汇总'),
+        { id: 'assistant-repair-1', role: 'assistant', content: '', timestamp: Date.now(), toolCalls: [{ id: 'tc-repair-1', name: 'Bash', arguments: { command: 'python build.py' } }] } as unknown as Message,
+        { id: 'tool-repair-1', role: 'tool', content: 'saved region-summary.xlsx', timestamp: Date.now(), toolCallId: 'tc-repair-1' } as unknown as Message,
+      ],
+    });
+    const assembly = new ContextAssembly(ctx as never);
+    const before = await assembly.buildModelMessages();
+
+    ctx.turn.setAdvisoryTailBlock('delivery-repair', '<artifact-render-review>说明被图表盖住</artifact-render-review>');
+    const repair = await assembly.buildModelMessages();
+    const last = repair[repair.length - 1];
+    expect(last.transient).toBe(true);
+    expect(last.content).toContain('<artifact-render-review>说明被图表盖住</artifact-render-review>');
+    expect(repair[0].content).toBe(before[0].content);
+
+    ctx.turn.setAdvisoryTailBlock('delivery-repair', undefined);
+    const after = await assembly.buildModelMessages();
+    expect(after.some((message) => JSON.stringify(message.content).includes('<artifact-render-review>'))).toBe(false);
+  });
+
   it('跨轮 repo map 变化不改含常驻 memory_index 的 system，只改尾巴', async () => {
     const actualIndexLoader = await vi.importActual<typeof import('../../../src/host/lightMemory/indexLoader')>('../../../src/host/lightMemory/indexLoader');
     const fsPromises = await import('fs/promises'); let indexContent = 'memory index stable';

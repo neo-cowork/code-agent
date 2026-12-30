@@ -3,6 +3,10 @@
 // ============================================================================
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { openpyxlWorkbook } from '../../../../helpers/openpyxlWorkbook';
 import type {
   ToolContext,
   CanUseToolFn,
@@ -552,6 +556,30 @@ describe('excelAutomateModule (native)', () => {
       } else {
         expect(r.output).toContain(expected);
         expect(r.output).toContain('在最后一行下面新增的行不会计入');
+      }
+    });
+
+    // 真跑 zh/r19-xlsx-1：文件里只有一张柱状图，回复却多说了一张占比饼图。重算和列工作表都报出文件里实际有的图表。
+    it.each([
+      ['validate_formulas', true, '保存后的文件里有 1 张图表: 区域汇总!G3 柱状图。'],
+      ['validate_formulas', false, '保存后的文件里没有图表，回复不要说有图表。'],
+      ['list_sheets', true, '保存后的文件里有 1 张图表: 区域汇总!G3 柱状图。'],
+      ['list_sheets', false, '保存后的文件里没有图表，回复不要说有图表。'],
+    ])('%s states the charts that are in the saved file (chart: %s)', async (action, chart, expected) => {
+      const dir = mkdtempSync(path.join(os.tmpdir(), 'excel-automate-charts-'));
+      try {
+        const file = path.join(dir, 'region-summary.xlsx');
+        writeFileSync(file, await openpyxlWorkbook({ sheetName: '区域汇总', cells: { A1: '区域' }, chart }));
+        executePythonScriptMock.mockResolvedValue({
+          success: true, total_formulas: 0, total_errors: 0, status: 'clean', recalc_requested: true, recalculated: true, error_summary: [], formula_values: [], omitted_formula_values: 0,
+        });
+        xlwingsExecuteMock.mockResolvedValue({ ok: false, error: 'no xlwings' });
+        executeReadXlsxMock.mockResolvedValue({ ok: true, output: 'first sheet', meta: { availableSheets: ['区域汇总'] } });
+        const r = await run({ action, file_path: file, ...(action === 'validate_formulas' ? { recalc: true } : {}) });
+        expect(r.ok).toBe(true);
+        if (r.ok) expect(r.output).toContain(expected);
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
       }
     });
 

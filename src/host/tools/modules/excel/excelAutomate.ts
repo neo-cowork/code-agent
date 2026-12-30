@@ -35,6 +35,7 @@ import { buildLegacyCtxFromProtocol, adaptLegacyResult } from '../_helpers/legac
 import { excelAutomateSchema as schema } from './excelAutomate.schema';
 import { createFileArtifact } from '../../artifacts/artifactMeta';
 import { materializeExcelGenerateOutput, resolveExcelWriteTargets } from './resolveExcelWriteTargets';
+import { describeWorkbookCharts } from './workbookCharts';
 import { resolveInputPath } from '../../utils/resolveInputPath';
 import { getResourceLockManager } from '../../../services/infra/resourceLockManager';
 import { getFileMutationActorId } from '../file/fileMutationIdentity';
@@ -353,6 +354,11 @@ export async function executeExcelAutomate(
           code: 'INVALID_ARGS',
         };
       }
+      const workbookPath = resolveInputPath(String(args.file_path), ctx.workingDir);
+      const chartFacts = async (): Promise<string> => {
+        const charts = await describeWorkbookCharts(workbookPath);
+        return charts && `\n\n${charts}`;
+      };
       const xlResult = await executeXlwingsExecute(
         { operation: 'list_sheets', file_path: args.file_path },
         ctx,
@@ -361,7 +367,7 @@ export async function executeExcelAutomate(
       if (xlResult.ok) {
         onProgress?.({ stage: 'completing', percent: 100 });
         ctx.logger.debug('ExcelAutomate done', { action, ok: true });
-        return xlResult;
+        return { ...xlResult, output: `${xlResult.output}${await chartFacts()}` };
       }
       // Fallback: use read_xlsx to derive sheet names from metadata
       const readResult = await executeReadXlsx(
@@ -375,7 +381,7 @@ export async function executeExcelAutomate(
         ctx.logger.debug('ExcelAutomate done', { action, ok: true });
         return {
           ok: true,
-          output: `📋 工作表列表 (${sheets.length}):\n${sheets.map((s, i) => `  ${i + 1}. ${s}`).join('\n')}`,
+          output: `📋 工作表列表 (${sheets.length}):\n${sheets.map((s, i) => `  ${i + 1}. ${s}`).join('\n')}${await chartFacts()}`,
           meta: { sheets },
         };
       }
@@ -479,6 +485,9 @@ export async function executeExcelAutomate(
           output += `\n公式引用的行是固定的: ${ranges.slice(0, MAX_DISPLAYED_RANGES).join('、')}${more}。改动这些行里的数会更新结果，在最后一行下面新增的行不会计入，回复不要说新增行会自动更新。\n`;
         }
       }
+
+      const charts = await describeWorkbookCharts(filePath);
+      if (charts) output += `\n${charts}\n`;
 
       if (errors.length > 0) {
         output += `\n错误详情:\n`;

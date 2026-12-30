@@ -12,15 +12,17 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import type ExcelJS from 'exceljs';
-import type JSZip from 'jszip';
 import { createLogger } from '../../services/infra/logger';
 import { loadXlsxCellView } from '../modules/network/xlsxCellView';
+import { columnName, worksheetParts } from '../modules/network/xlsxParts';
 
 const logger = createLogger('SheetSpillPage');
 
-/** 列宽单位是默认字体（11 号）一个数字的宽度；全角字约占两个多一点。宁可多算一点，多出来的只是空白。 */
-const FULL_WIDTH_UNITS = 2.2;
-const HALF_WIDTH_UNITS = 1.1;
+/** 列宽单位是默认字体（11 号）一个数字的宽度；这两个数按真实说明的出图宽度校过。 */
+const FULL_WIDTH_UNITS = 2;
+const HALF_WIDTH_UNITS = 0.95;
+/** 留页宽时宁可多算一点，多出来的只是空白。 */
+const PAGE_ROOM_MARGIN = 1.15;
 const DEFAULT_FONT_SIZE = 11;
 const DEFAULT_COLUMN_WIDTH = 8.43;
 const FULL_WIDTH = /[\u1100-\u115F\u2E80-\uA4CF\uAC00-\uD7A3\uF900-\uFAFF\uFE30-\uFE6F\uFF00-\uFF60\uFFE0-\uFFE6]/;
@@ -42,54 +44,42 @@ function textWidth(text: string, fontSize: number): number {
   return units * (fontSize / DEFAULT_FONT_SIZE);
 }
 
-/** 这张表要放下所有伸出去的文字需要到第几列；没有文字伸出已用列时返回 0。 */
-function columnNeeded(sheet: ExcelJS.Worksheet): number {
+export interface SpilledText {
+  row: number;
+  /** 文字所在的列和伸到的列，从 1 数。 */
+  from: number;
+  to: number;
+}
+
+/** 伸出自己那一列、落在右边空白格子上的文字；碰到有内容的格子就停在它前面。 */
+export function spilledTexts(sheet: ExcelJS.Worksheet, margin = 1): SpilledText[] {
   const lastColumn = sheet.columnCount;
   const widthOf = (column: number): number => sheet.getColumn(column).width ?? sheet.properties.defaultColWidth ?? DEFAULT_COLUMN_WIDTH;
-  let needed = 0;
+  const texts: SpilledText[] = [];
   sheet.eachRow((row) => row.eachCell((cell) => {
     const text = spillingText(cell);
     const align = cell.alignment?.horizontal;
     if (!text || align === 'right') return;
     const start = Number(cell.col);
     const own = widthOf(start);
-    const width = textWidth(text, cell.font?.size ?? DEFAULT_FONT_SIZE);
+    const width = textWidth(text, cell.font?.size ?? DEFAULT_FONT_SIZE) * margin;
     // 居中的文字向两边各伸一半。
     let left = (align === 'center' ? (width + own) / 2 : width) - own;
     let column = start;
     while (left > 0 && column < lastColumn + MAX_EXTRA_COLUMNS) {
-      column += 1;
       // 没有缓存值的公式读出来是空文字，但格子里有内容，照样会挡住。
-      if (column <= lastColumn && (row.getCell(column).value ?? null) !== null) return;
+      if (column < lastColumn && (row.getCell(column + 1).value ?? null) !== null) break;
+      column += 1;
       left -= widthOf(column);
     }
-    if (column > lastColumn) needed = Math.max(needed, column);
+    if (column > start) texts.push({ row: row.number, from: start, to: column });
   }));
-  return needed;
+  return texts;
 }
 
-function columnName(column: number): string {
-  let name = '';
-  for (let rest = column; rest > 0; rest = Math.floor((rest - 1) / 26)) name = String.fromCharCode(65 + ((rest - 1) % 26)) + name;
-  return name;
-}
-
-const XML_ENTITIES: Readonly<Record<string, string>> = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'" };
-
-function attribute(tag: string, name: string): string {
-  const raw = new RegExp(`(?:^|\\s)${name}=(["'])(.*?)\\1`).exec(tag)?.[2] ?? '';
-  return raw.replace(/&(?:#x([\da-f]+)|#(\d+)|(amp|lt|gt|quot|apos));/gi, (_, hex: string, dec: string, named: string) => (
-    named ? XML_ENTITIES[named.toLowerCase()] : String.fromCodePoint(hex ? parseInt(hex, 16) : Number(dec))
-  ));
-}
-
-/** 工作表名字 → 压缩包里的部件路径，按 workbook.xml 和它的关系文件对应。 */
-async function worksheetParts(zip: JSZip): Promise<Map<string, string>> {
-  const read = async (name: string): Promise<string> => (await zip.file(name)?.async('string')) ?? '';
-  const targets = new Map([...(await read('xl/_rels/workbook.xml.rels')).matchAll(/<Relationship\b[^>]*>/g)]
-    .map(([tag]) => [attribute(tag, 'Id'), path.posix.resolve('/xl', attribute(tag, 'Target')).slice(1)]));
-  return new Map([...(await read('xl/workbook.xml')).matchAll(/<(?:[\w.-]+:)?sheet\b[^>]*>/g)]
-    .map(([tag]) => [attribute(tag, 'name'), targets.get(attribute(tag, 'r:id')) ?? '']));
+/** 这张表要放下所有伸出去的文字需要到第几列；没有文字伸出已用列时返回 0。 */
+function columnNeeded(sheet: ExcelJS.Worksheet): number {
+  return Math.max(0, ...spilledTexts(sheet, PAGE_ROOM_MARGIN).map(({ to }) => to).filter((to) => to > sheet.columnCount));
 }
 
 /**

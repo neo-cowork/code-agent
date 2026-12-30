@@ -926,6 +926,12 @@ export type DeliverableCloseGateResult =
     items?: readonly DeliverableRepairLogItem[];
   };
 
+/** 退回时放在历史末尾的提醒；通过时撤下。 */
+export function deliveryRepairReminder(gate: DeliverableCloseGateResult): string | undefined {
+  if (gate.action !== 'repair') return undefined;
+  return `${gate.prompt}\n这是你上一次收尾时的检查结果。文件还没改就先动手改，改好并保存以后直接收尾，系统会重新检查。`;
+}
+
 /** 落盘核对之后接渲染审查。messageProcessor 只调这一处，避免两套补轮分叉。 */
 export async function applyDeliverableCloseGates(input: {
   workingDirectory: string;

@@ -175,4 +175,39 @@ describe('MessageProcessor artifact render review hook', () => {
     expect(contextAssembly.addAndPersistMessage).not.toHaveBeenCalled();
     expect(ctx.artifact.renderReview?.status).toBe('failed');
   });
+
+  // 退回要求要排在历史末尾，模型才会先改文件；通过以后撤下，不影响同一轮里后面的步骤。
+  it('the review findings stay at the end of the request until the next review passes', async () => {
+    const filePath = path.join(workRoot, 'overflow.docx');
+    await writeOverflowDocx(filePath);
+    const ctx = buildCtx(filePath);
+    const contextAssembly = {
+      stripInternalFormatMimicry: vi.fn((content: string) => content),
+      generateId: vi.fn().mockReturnValue('assistant-message-1'),
+      addAndPersistMessage: vi.fn(async () => undefined),
+      injectSystemMessage: vi.fn(),
+      updateContextHealth: vi.fn(),
+    };
+    const processor = createProcessor(
+      ctx as DeepPartial<RuntimeContext>,
+      contextAssembly as Partial<ContextAssembly>,
+      { emitTaskProgress: vi.fn(), emitTaskComplete: vi.fn(), tryParseTodosFromResponse: vi.fn() },
+    );
+    const close = () => processor.handleTextResponse(
+      { type: 'text', content: '已生成 `overflow.docx`，请查收。', finishReason: 'stop', usage: { inputTokens: 10, outputTokens: 8 } },
+      false, 2, false, { endSpan: vi.fn() },
+    );
+
+    expect(await close()).toBe('continue');
+    const [reminder, ...others] = ctx.turn.advisoryTailBlocks;
+    expect(others).toEqual([]);
+    expect(reminder).toContain('<artifact-render-review>');
+    expect(reminder).toContain('右侧表格被裁切');
+    expect(reminder).toContain('文件还没改就先动手改');
+
+    visionMock.analyzeImageWithVision.mockResolvedValueOnce('{"passed": true, "issues": []}');
+    await close();
+    expect(ctx.artifact.renderReview?.status).toBe('passed');
+    expect(ctx.turn.advisoryTailBlocks).toEqual([]);
+  });
 });
