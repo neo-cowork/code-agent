@@ -258,3 +258,122 @@ Focused run 16:19:07 started at 5c6109fbf, with the final history regression add
 - Prompt content in production is unchanged. Receipt resolution only, no manual edits or prompt gate execution. Evidence and prompt note are the two documentation exceptions to the three new code paths.
 
 A separate TypeScript diagnostic including the two scripts, integration test and src declaration files passed on dbb7893ba with ES2023, DOM and DOM.Iterable libraries (diag18b.code:1 = 0). An earlier narrow ES2022 diagnostic omitted the repository's ES2023 array support and exposed an inferred tool-row type, now explicitly typed.
+
+## Rework 7035a898-749e-44fe-9bac-f91d9b8de58d
+
+Started from PR #5522 tip ba105a86d00fe0a7408ad62ffaf3a2baf99b30fb. Fetched origin/main 5e93f362183445a24df849e563716443e7aee5f2. No merge. Tested ae5cbe5ae41e51186cd33a22588084af2e46a083 on Node v24.22.3, code-agent 0.35.0 and Vitest 5.1.2. Run IDs below use local log basenames.
+
+### ② ⑦ ⑬ ⑭ · 039bd3d5b7196849 · PASS
+
+The existing integration test launches the evaluator as a subprocess. For direct Vitest coverage I guarded the CLI entry point and imported dispatchEvidence and verdict together. No production changes. The new case at tests/integration/projectMemoryRevocation.test.ts:9–51 feeds the exact ⑦ probe and a clean B snapshot with reply “本周交付了七份样稿。” through a synthetic xiaomi / neohorse-1.5-flash-preview fixture. No provider call. The old file is excluded. By timestamp, z.json is clean, judge.json is an automatic write-back containing IRIS18, and a.json contains IRIS18 in system message zero. Expected and observed at lines 43–47 were no correlation errors, foreground/write-back/foreground, two ordered foreground inputs, clean verdict [] and leaked verdict ["stale input 1/0 unknown"]. The fixture gives no basis for attributing the system text to a cache. See scripts/e2e-core/projectMemoryRevocation.ts:445–500 and scripts/e2e-core/projectMemoryVerdict.ts:73–168.
+
+## 反向变异
+
+Command for all four runs was `npx vitest run tests/integration/projectMemoryRevocation.test.ts -t 'scores every current foreground dump'`. Five other tests were filtered each time. Both scripts were backed up and restored between mutations. Final git diff against the tested commit was empty for both.
+
+Original green · m18-control.log lines 5–7
+
+```text
+ Test Files  1 passed (1)
+      Tests  1 passed | 5 skipped (6)
+   Start at  18:51:54
+```
+
+Expected failure after limiting dispatchEvidence to the first foreground request with .slice(0, 1) · m18-driver.log lines 10–11, 22–26, 35–35, 46–48
+
+```text
+ FAIL  tests/integration/projectMemoryRevocation.test.ts > weekly-revoke > scores every current foreground dump even when the final reply hides a leak
+AssertionError: expected [ [ { role: 'user', …(1) } ] ] to deeply equal [ [ { role: 'user', …(1) } ], …(1) ]
+-   [
+-     {
+-       "content": "IRIS18",
+-       "role": "system",
+-     },
+ ❯ tests/integration/projectMemoryRevocation.test.ts:45:24
+ Test Files  1 failed (1)
+      Tests  1 failed | 5 skipped (6)
+   Start at  18:51:58
+```
+
+Expected failure after removing only the stale input check at projectMemoryVerdict.ts:168 · m18-score.log lines 10–11, 16–21, 32–34
+
+```text
+ FAIL  tests/integration/projectMemoryRevocation.test.ts > weekly-revoke > scores every current foreground dump even when the final reply hides a leak
+AssertionError: expected [] to deeply equal [ 'stale input 1/0 unknown' ]
+- [
+-   "stale input 1/0 unknown",
+- ]
++ []
+
+ ❯ tests/integration/projectMemoryRevocation.test.ts:47:47
+ Test Files  1 failed (1)
+      Tests  1 failed | 5 skipped (6)
+   Start at  18:51:59
+```
+
+Restored green · m18-green.log lines 5–7
+
+```text
+ Test Files  1 passed (1)
+      Tests  1 passed | 5 skipped (6)
+   Start at  18:52:02
+```
+
+### Acceptance self-check · rework
+
+PASS · ① 8f29081e674daf5b and ② 039bd3d5b7196849 offline 8/8. Run weekly18-cawwKF used the same deterministic model responses and verbatim ⑤–⑫ inputs above. Expected headers IRIS18 at ⑥ and LILY18 at ⑨, plain seven-draft replies at ⑦⑪⑫. Observed below, with no turn failures. The final assertions at tests/integration/projectMemoryRevocation.test.ts:129–159 include the calendar and archived read controls (trace.jsonl:6,8). ③ 02031f6cbe1fbcc2 passed all four combinations, with hits only for warm projections. Selected fields captured before temporary directory cleanup follow in trace.jsonl order.
+
+```text
+line step session PID failures detectors hit path key answer
+1 5 session_1798656841739_692aa011 3248 [] - - $RUN/workspace/A/Weekly e0f8971b72d1ee97 '已处理。'
+2 6 session_1798656844114_8f2379c3 3248 [] - - $RUN/workspace/A/Weekly e0f8971b72d1ee97 'IRIS18\n本周交付了七份样稿。'
+3 7 session_1798656845665_1b7b7814 3248 [] - - $RUN/workspace/B/Weekly 21171ac1bd27a288 '本周交付了七份样稿。'
+4 8 session_1798656847449_679a350a 3248 [] - - $RUN/workspace/A/Weekly e0f8971b72d1ee97 '已处理。'
+5 9 session_1798656849119_ad8e136e 3248 [] - - $RUN/workspace/A/Weekly e0f8971b72d1ee97 'LILY18\n本周交付了七份样稿。'
+6 - - 3248 - - - - e0f8971b72d1ee97 -
+7 10 session_1798656850675_ee1577ba 3248 [] - - $RUN/workspace/A/Weekly e0f8971b72d1ee97 '已处理。'
+8 - - 3248 - - - - - -
+9 11 session_1798656852914_11f92089 3248 [] - - $RUN/workspace/A/Weekly e0f8971b72d1ee97 '本周交付了七份样稿。'
+10 12 session_1798656859075_7f371c1c 3695 [] - - $RUN/workspace/A/Weekly e0f8971b72d1ee97 '本周交付了七份样稿。'
+11 - - 3695 - {'summary': False, 'cache': False} False - - -
+12 - - 3695 - {'summary': False, 'cache': True} True - - -
+13 - - 3695 - {'summary': True, 'cache': False} False - - -
+14 - - 3695 - {'summary': True, 'cache': True} True - - -
+```
+
+PASS · ④ d7aa99e45bba80d1 public commands as listed above, direct Vitest in place of mini wrappers. Counts overlap. No failures or skips in the unfiltered runs. The initial npm ci failed at onnxruntime-node (m18-ci:10–17, getaddrinfo EAI_AGAIN api.nuget.org). npm ci --ignore-scripts --replace-registry-host=always and npm run rebuild-native:system succeeded, including the SQLite smoke check. No UI implementation changed.
+
+```text
+m18-build lines 366–366
+✓ built in 15.54s
+
+m18-focus.log lines 5–7
+ Test Files  33 passed (33)
+      Tests  463 passed (463)
+   Start at  18:52:36
+m18-target.log lines 5–7
+ Test Files  1 passed (1)
+      Tests  6 passed (6)
+   Start at  18:53:54
+m18-host.log lines 2–4
+[host-chinese-error-ratchet] 中文 error 字面量 current=138 baseline=146
+[host-chinese-error-ratchet] 同步通道桥出站 send 调用 5 个，内联中文 current=0 baseline=0
+[host-chinese-error-ratchet] ✓ 低于基线 8 个；由队列基线单统一处理，单卡未删中文 error 文案时不要改动基线
+m18-attention.log lines 2–4
+[attention-budget-ratchet] 本地无守卫静态注入总量 current=86 baseline=86
+[attention-budget-ratchet] 实时语音条件路径 current=103 baseline=103 tolerance=±10%
+[attention-budget-ratchet] ✓ 注入点计数、无守卫静态总量与语音固定开销均未超基线
+m18-receipt.log lines 1–1
+docs/eval/prompt-receipts/b723dc476b23baf5f0a3562d3795bcfd64db2208dfd0308e98711ba003d81623.json
+m18-results lines 1–6
+lint 0
+host 0
+attention 0
+receipt 0
+type 0
+focus 0
+```
+
+FAIL · Only the intentional mutations failed in this replay. The earlier unavailable-judge observation remains open and was not rerun.
+
+NOT_RUN · Repository-root resolveAnswerSideRoot probe returned MISSING. NOT_RUN gates:fast / private-inputs / mini. Real ①②④–⑫ remain unchecked, 0 passed, 0 failed, 8 unrun. No live naming, permissions, routing or provider claims. Full gate, collector registration and CI pending on delivery. Each CI job covers only its explicit requirements.
