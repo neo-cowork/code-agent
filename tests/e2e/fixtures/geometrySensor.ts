@@ -19,9 +19,27 @@ export interface GeometryRightEdgeAlignment {
   maxOverhangPx?: number;
 }
 
+export interface GeometryCriticalControl {
+  /** Stable identifier for violation reporting and unit-test contracts. */
+  id: string;
+  /** CSS selector matching every critical control element to verify when present. */
+  selector: string;
+  /** Optional container selector: only inspect when this container is mounted and visible. */
+  whenContainerPresent?: string;
+  /** When true and whenContainerPresent is mounted, matching fewer than minCount elements is a violation. */
+  requiredWhenContainerPresent?: boolean;
+  /** Minimum matched rendered elements when requiredWhenContainerPresent is true (defaults to 1). */
+  minCount?: number;
+  region?: GeometryRegion;
+}
+
+export const MIN_WINDOW_VIEWPORT = { width: 960, height: 640 } as const;
+export const DEFAULT_WINDOW_VIEWPORT = { width: 1200, height: 800 } as const;
+
 export interface GeometrySensorOptions {
   scrollContainers?: GeometryScrollContainer[];
   mustBeVisible?: string[];
+  criticalControls?: GeometryCriticalControl[];
   stickyHeaders?: GeometryStickyHeader[];
   rightEdgeAlignments?: GeometryRightEdgeAlignment[];
 }
@@ -36,7 +54,7 @@ export interface LayoutShiftRecord {
 }
 
 export interface GeometryViolation {
-  kind: 'layout-shift' | 'overflow' | 'covered-scrollbar' | 'occlusion' | 'sticky-header' | 'right-overhang';
+  kind: 'layout-shift' | 'overflow' | 'covered-scrollbar' | 'occlusion' | 'viewport-bounds' | 'sticky-header' | 'right-overhang';
   selector?: string;
   region?: GeometryRegion;
   detail: string;
@@ -246,6 +264,144 @@ export async function installGeometrySensor(page: Page, options: GeometrySensorO
           if (hit instanceof Element && !isDescendantOrSelf(element, hit)) {
             violations.push({ kind: 'occlusion', selector, detail: `painted over at ${x.toFixed(1)},${y.toFixed(1)}` });
             break;
+          }
+        }
+      }
+
+      const isRendered = (node: Element): boolean => {
+        const selfStyle = getComputedStyle(node);
+        if (selfStyle.visibility === 'hidden' || selfStyle.visibility === 'collapse') return false;
+        let current: Element | null = node;
+        while (current) {
+          if (getComputedStyle(current).display === 'none') return false;
+          current = current.parentElement;
+        }
+        return true;
+      };
+      const describeElement = (node: Element): string => {
+        const testId = node.getAttribute('data-testid');
+        if (testId) return `${node.tagName.toLowerCase()}[data-testid="${testId}"]`;
+        for (const attr of ['data-schedule-confirm-submit', 'data-schedule-confirm-cancel', 'data-schedule-confirm-body', 'data-schedule-confirm']) {
+          if (node.hasAttribute(attr)) return `${node.tagName.toLowerCase()}[${attr}]`;
+        }
+        const role = node.getAttribute('role');
+        if (role) return `${node.tagName.toLowerCase()}[role="${role}"]`;
+        return node.id ? `${node.tagName.toLowerCase()}#${node.id}` : node.tagName.toLowerCase();
+      };
+
+      const activeTopLayerOverlays = Array.from(
+        document.querySelectorAll('[data-page-variant="overlay"], [role="dialog"][aria-modal="true"]'),
+      ).filter((el): el is HTMLElement => {
+        if (!(el instanceof HTMLElement) || !isRendered(el)) return false;
+        const r = el.getBoundingClientRect();
+        return r.width > 0 && r.height > 0;
+      });
+
+      for (const control of sensorOptions.criticalControls ?? []) {
+        if (control.whenContainerPresent) {
+          const containers = Array.from(document.querySelectorAll(control.whenContainerPresent))
+            .filter((el) => isRendered(el));
+          if (containers.length === 0) continue;
+        }
+
+        const elements = Array.from(document.querySelectorAll(control.selector))
+          .filter((el): el is HTMLElement => el instanceof HTMLElement && isRendered(el));
+        const requiredMin = control.minCount ?? 1;
+        if (control.whenContainerPresent && control.requiredWhenContainerPresent && elements.length < requiredMin) {
+          violations.push({
+            kind: 'occlusion',
+            selector: control.selector,
+            region: control.region,
+            detail: `[${control.id}] expected at least ${requiredMin} rendered critical control(s) while ${control.whenContainerPresent} is mounted, found ${elements.length}`,
+          });
+          if (elements.length === 0) continue;
+        }
+        if (elements.length === 0) continue;
+
+        for (const element of elements) {
+          // 当设置页（data-page-variant="overlay"）或模态框（aria-modal="true"）合法盖住底层主视图时，
+          // 跳过被其覆盖的底层控件，但模态/全屏页内部的控件以及非模态浮层（Toast/Banner/Popover）仍严格拦截。
+          const coveredByIntentionalModal = activeTopLayerOverlays.length > 0
+            && activeTopLayerOverlays.every((overlay) => !overlay.contains(element));
+          if (coveredByIntentionalModal) continue;
+
+          const rect = element.getBoundingClientRect();
+          if (
+            rect.width <= 0
+            || rect.height <= 0
+            || rect.top < 0
+            || rect.left < 0
+            || rect.right > window.innerWidth
+            || rect.bottom > window.innerHeight
+          ) {
+            violations.push({
+              kind: 'viewport-bounds',
+              selector: control.selector,
+              region: control.region ?? regionFor(element),
+              detail: `[${control.id}] ${describeElement(element)} outside viewport ${window.innerWidth}x${window.innerHeight}: rect=(${rect.left.toFixed(1)},${rect.top.toFixed(1)},${rect.right.toFixed(1)},${rect.bottom.toFixed(1)})`,
+            });
+            continue;
+          }
+
+          let clippedDetail: string | null = null;
+          let positionFixed = getComputedStyle(element).position === 'fixed';
+          let ancestor = element.parentElement;
+          while (!positionFixed && ancestor && ancestor !== document.documentElement && ancestor !== document.body) {
+            const aStyle = getComputedStyle(ancestor);
+            if (aStyle.display !== 'contents') {
+              const aRect = ancestor.getBoundingClientRect();
+              const clipLeft = aRect.left + ancestor.clientLeft;
+              const clipTop = aRect.top + ancestor.clientTop;
+              const clipRight = clipLeft + ancestor.clientWidth;
+              const clipBottom = clipTop + ancestor.clientHeight;
+              const clipsY = aStyle.overflowY === 'hidden' || aStyle.overflowY === 'clip'
+                || aStyle.overflowY === 'auto' || aStyle.overflowY === 'scroll' || aStyle.overflowY === 'overlay';
+              const clipsX = aStyle.overflowX === 'hidden' || aStyle.overflowX === 'clip'
+                || aStyle.overflowX === 'auto' || aStyle.overflowX === 'scroll' || aStyle.overflowX === 'overlay';
+              if (clipsY && (rect.top < clipTop - 0.5 || rect.bottom > clipBottom + 0.5)) {
+                clippedDetail = `[${control.id}] ${describeElement(element)} vertically clipped by ${describeElement(ancestor)} (el=${rect.top.toFixed(1)}..${rect.bottom.toFixed(1)}, clip=${clipTop.toFixed(1)}..${clipBottom.toFixed(1)})`;
+                break;
+              }
+              if (clipsX && (rect.left < clipLeft - 0.5 || rect.right > clipRight + 0.5)) {
+                clippedDetail = `[${control.id}] ${describeElement(element)} horizontally clipped by ${describeElement(ancestor)} (el=${rect.left.toFixed(1)}..${rect.right.toFixed(1)}, clip=${clipLeft.toFixed(1)}..${clipRight.toFixed(1)})`;
+                break;
+              }
+            }
+            if (aStyle.position === 'fixed') positionFixed = true;
+            ancestor = ancestor.parentElement;
+          }
+          if (clippedDetail) {
+            violations.push({
+              kind: 'viewport-bounds',
+              selector: control.selector,
+              region: control.region ?? regionFor(element),
+              detail: clippedDetail,
+            });
+            continue;
+          }
+
+          const insetX = Math.min(2, rect.width / 4);
+          const insetY = Math.min(2, rect.height / 4);
+          const cx = rect.left + rect.width / 2;
+          const cy = rect.top + rect.height / 2;
+          const samplePoints: Array<[number, number]> = [
+            [cx, cy],
+            [cx, rect.top + insetY],
+            [cx, rect.bottom - insetY],
+            [rect.left + insetX, cy],
+            [rect.right - insetX, cy],
+          ];
+          for (const [x, y] of samplePoints) {
+            const hit = document.elementFromPoint(x, y);
+            if (!(hit instanceof Element) || !isDescendantOrSelf(element, hit)) {
+              violations.push({
+                kind: 'occlusion',
+                selector: control.selector,
+                region: control.region ?? regionFor(element),
+                detail: `[${control.id}] ${describeElement(element)} occluded at (${x.toFixed(1)},${y.toFixed(1)}) by ${hit instanceof Element ? describeElement(hit) : 'null'}`,
+              });
+              break;
+            }
           }
         }
       }
