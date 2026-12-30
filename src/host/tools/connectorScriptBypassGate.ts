@@ -46,7 +46,7 @@ const MAX_LISTED_FILES = 1_000;
 const MAX_NAME = 300;
 const MAX_NAMES = 50;
 
-const TARGETS: readonly ScriptTarget[] = ['mail', 'calendar', 'reminders'];
+const TARGETS: readonly ScriptTarget[] = ['mail', 'calendar', 'reminders', 'photos'];
 const BUNDLE_IDS: Readonly<Record<ScriptTarget, string>> = { ...AUTOMATION_BUNDLE_IDS, calendar: 'com.apple.iCal' };
 const NAMES_BY_TARGET = TARGETS.map((target) => [target, [NATIVE_APP_NAMES[target].en, NATIVE_APP_NAMES[target].zh, BUNDLE_IDS[target]]] as const);
 const TARGET_BY_NAME = new Map(NAMES_BY_TARGET.flatMap(([target, names]) => names.map((name) => [name.toLowerCase(), target] as const)));
@@ -54,6 +54,7 @@ const TARGET_BY_TOOL = new Map<string, ScriptTarget>([
   ['mail', 'mail'], ['mail_draft', 'mail'], ['mail_send', 'mail'],
   ['reminders', 'reminders'], ['reminders_create', 'reminders'], ['reminders_update', 'reminders'], ['reminders_delete', 'reminders'],
   ['calendar', 'calendar'], ['calendar_create_event', 'calendar'], ['calendar_update_event', 'calendar'], ['calendar_delete_event', 'calendar'],
+  ['photo_archive', 'photos'],
 ]);
 
 // ---------------------------------------------------------------------------
