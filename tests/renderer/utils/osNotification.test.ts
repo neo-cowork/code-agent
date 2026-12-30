@@ -218,13 +218,18 @@ describe('osNotification', () => {
   });
 
   it('serializes legacy fallback so rapid pending count updates emit just one plugin notification', async () => {
-    const { postOsNotification, retractOsNotification } = await import('../../../src/renderer/utils/osNotification');
+    const { postOsNotification, retractOsNotification, syncPendingOsNotificationKeys } = await import('../../../src/renderer/utils/osNotification');
     const flags = { id: 'legacy-fold', urgent: true, pendingApproval: true };
     const posts = [4, 3, 2, 1].map((count) => postOsNotification({ title: 'Pending', body: String(count) }, flags));
     await Promise.all([...posts, retractOsNotification(flags.id)]);
     expect(notificationPlugin.sendNotification.mock.calls).toEqual([[{ title: 'Pending', body: '4' }]]);
     await postOsNotification({ title: 'New batch', body: '2' }, flags);
     expect(notificationPlugin.sendNotification).toHaveBeenCalledTimes(2);
+    // Cross-window newly added pending request via hasNewPendingItems=true while same bannerId is active MUST still deliver
+    await postOsNotification({ title: 'Cross-window addition', body: '3' }, { ...flags, hasNewPendingItems: true });
+    expect(notificationPlugin.sendNotification).toHaveBeenCalledTimes(3);
+    await retractOsNotification(flags.id);
+
     // In-flight 4->3->2->1 rapid settlements queued concurrently with pendingKeys MUST emit only 1 legacy plugin notification,
     // and once k1 is settled, re-using k1 while k4 remains pending MUST deliver again
     notificationPlugin.sendNotification.mockClear();
@@ -238,6 +243,10 @@ describe('osNotification', () => {
     expect(notificationPlugin.sendNotification).toHaveBeenCalledTimes(1);
     await postOsNotification({ title: 'Reused takeover', body: '2' }, { ...banner2, pendingKeys: ['k4', 'k1'] });
     expect(notificationPlugin.sendNotification).toHaveBeenCalledTimes(2);
+    // Foreground settlement prunes k1 via syncPendingOsNotificationKeys without posting; subsequent background reuse of k1 delivers
+    syncPendingOsNotificationKeys(banner2.id, ['k4']);
+    await postOsNotification({ title: 'Reused after foreground settle', body: '2' }, { ...banner2, pendingKeys: ['k4', 'k1'] });
+    expect(notificationPlugin.sendNotification).toHaveBeenCalledTimes(3);
     await retractOsNotification(banner2.id);
   });
 

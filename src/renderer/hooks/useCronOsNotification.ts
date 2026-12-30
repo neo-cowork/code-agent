@@ -35,6 +35,7 @@ import {
   reportNotificationHandled,
   retractNeedsInputFallbackToastsForSession,
   retractOsNotification,
+  syncPendingOsNotificationKeys,
   type PostDeliveryOutcome,
 } from '../utils/osNotification';
 import { notificationToastText } from '../utils/notificationToastText';
@@ -275,10 +276,12 @@ export function useCronOsNotification(
       }
       const anchor = cmd.events[0];
       if (!anchor) return;
+      const pendingKeys = cmd.events.map((item) => item.dedupeKey ?? item.id);
       const suppressedInForeground = isViewingSession(anchor) && windowAttended();
       if (suppressedInForeground) {
         // 前台正看该会话：保持未同步（deliveredCount=null、inFlightCount=null，切后台时自动用同 ID 重推），
-        // 且绝不释放旧点击去重锁。
+        // 同时将当前剩余未决键同步进旧插件已送达集合以释放前台刚结算的可复用键，且绝不释放旧点击去重锁。
+        syncPendingOsNotificationKeys(cmd.bannerId, pendingKeys);
         osPendingTracker.markDeliverySuppressed(cmd.bannerId, cmd.deliverySeq);
         if (cmd.reason === 'initial') {
           postBanner(anchor, formatPendingNotice(cmd.events), cmd.bannerId);
@@ -289,7 +292,6 @@ export function useCronOsNotification(
       // 并释放点击去重锁；若 suppressed / failed（error / denied / unavailable），
       // 保持 deliveredCount=null（允许下次 blur 重试）且保留旧点击去重锁防止双次路由。
       const { bannerId, count, deliverySeq } = cmd;
-      const pendingKeys = cmd.events.map((item) => item.dedupeKey ?? item.id);
       postBanner(anchor, formatPendingNotice(cmd.events), bannerId, (outcome) => {
         if (outcome === 'dispatched') {
           if (osPendingTracker.markDelivered(bannerId, count, deliverySeq)) {

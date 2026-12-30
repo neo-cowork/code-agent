@@ -258,6 +258,33 @@ export function retractNeedsInputFallbackToastsForSession(sessionId: string): vo
   }
 }
 
+/**
+ * 前台查看会话期间结算了某条可复用审批键（如 browser takeover）但因聚焦抑制未发横幅时，
+ * 仍按同 ID 串行队列顺序从已送达键集合中剔除已结算键，避免后续切后台复用同键时被旧插件误判为已送达。
+ */
+export function syncPendingOsNotificationKeys(id: string, pendingKeys: readonly string[]): void {
+  if (!id) return;
+  const keep = new Set(pendingKeys);
+  const applyPrune = () => {
+    const delivered = legacyDeliveredKeysById.get(id);
+    if (!delivered) return;
+    for (const oldKey of [...delivered]) {
+      if (!keep.has(oldKey)) delivered.delete(oldKey);
+    }
+    if (delivered.size === 0) legacyDeliveredKeysById.delete(id);
+  };
+  const inflight = inflightPostsById.get(id);
+  if (inflight) {
+    const next = inflight.then(applyPrune, applyPrune);
+    inflightPostsById.set(id, next);
+    void next.finally(() => {
+      if (inflightPostsById.get(id) === next) inflightPostsById.delete(id);
+    });
+    return;
+  }
+  applyPrune();
+}
+
 /** Wait for same-ID posts before retracting the latest Web or native banner. */
 export async function retractOsNotification(id: string): Promise<void> {
   if (!id) return;

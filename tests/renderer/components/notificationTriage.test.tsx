@@ -230,7 +230,7 @@ describe('meetingReminderNoticeStore cross-meeting snapshot ordering', () => {
         silenceMs: 0,
         silenceWarning: false,
         lastEnded: null,
-        upcoming: { id: 'meeting-a', title: '产品周会', startAtMs: now + 15_000 },
+        upcoming: { id: 'meeting-a', title: '产品周会 续会', startAtMs: now + 15_000 },
       },
     });
 
@@ -240,7 +240,7 @@ describe('meetingReminderNoticeStore cross-meeting snapshot ordering', () => {
         id: 'notif-b',
         meetingId: 'meeting-b',
         startAtMs: now + 90_000,
-        title: '「产品周会 续会」快开始了',
+        title: '「产品周会」快开始了',
         body: '要记这场会吗？',
       },
       true,
@@ -253,7 +253,7 @@ describe('meetingReminderNoticeStore cross-meeting snapshot ordering', () => {
         silenceMs: 0,
         silenceWarning: false,
         lastEnded: null,
-        upcoming: { id: 'meeting-b', title: '产品周会 续会', startAtMs: now + 90_000 },
+        upcoming: { id: 'meeting-b', title: '产品周会', startAtMs: now + 90_000 },
       },
     });
 
@@ -261,7 +261,7 @@ describe('meetingReminderNoticeStore cross-meeting snapshot ordering', () => {
     expect(useMeetingReminderNoticeStore.getState().notice).toMatchObject({
       id: 'notif-b',
       meetingId: 'meeting-b',
-      title: '「产品周会 续会」快开始了',
+      title: '「产品周会」快开始了',
     });
 
     // Calendar advancing past B -> C clears B reminder
