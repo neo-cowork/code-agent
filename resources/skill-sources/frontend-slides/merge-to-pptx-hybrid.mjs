@@ -265,13 +265,15 @@ function addTextContent(slide, data, isCover, theme, imageMode = false) {
 
   // 要点列表
   if (data.bullets && data.bullets.length > 0) {
-    const bulletTexts = data.bullets.map((text) => ({
+    // pptxgenjs 给每个编号段落都写 startAt="1"，PowerPoint 与 LibreOffice 照此把每条都排成「1.」；
+    // 逐条给出起始序号，列表才是 1、2、3……
+    const bulletTexts = data.bullets.map((text, index) => ({
       text: `  ${text}`,
       options: {
         fontSize: STYLE.bullets.fontSize,
         fontFace: font,
         color: colors.bullet,
-        bullet: { type: 'number' },
+        bullet: { type: 'number', numberStartAt: index + 1 },
         lineSpacing: STYLE.bullets.lineSpacing,
         paraSpaceBefore: 6,
       },
