@@ -62,7 +62,12 @@ export function dropSupersededProgress(ctx: RuntimeContext, message: Message): b
 }
 
 export function publishUnlessSuperseded(publish: (event: AgentEvent) => void) {
-  return (event: AgentEvent) => {
-    if (event.type !== 'message' || !superseded.has(event.data)) publish(event);
-  };
+  // Intercept calls only. Preserve the event sink's instrumentation and receiver.
+  return new Proxy(publish, {
+    apply(target, receiver, args: [AgentEvent]) {
+      const [event] = args;
+      if (event.type === 'message' && superseded.has(event.data)) return;
+      Reflect.apply(target, receiver, args);
+    },
+  });
 }
