@@ -49,7 +49,7 @@ None. All executed public checks, unit tests, SDK tests, hermetic 15-path E2E te
 | Clause | Verbatim Requirement | Status | Reason |
 |---|---|---|---|
 | ① (expected gain real run) / ⑥ | "Real run, zh. Input: `cp ~/work/fleet-console/mini/fixtures/realrun/项目周报.md "$workspace/"` ... Start all four with `cron/triggerJob`, touch nothing, and wait past the real 30 minutes once for all of them. ... (a) At least 40 minutes after it parked, tap 'Approve and continue' in Feishu for task a... (b) Task d... (c) Task c... (d) Then `kill9` and `restart`; approve task b in the app." | **PASSED** live in Rework r3 on the mini: `## 验收①`, `## 验收⑥` | At the time, the cloud Linux container had no `~/work/fleet-console/mini/`, no `~/.ship/creds/neo-test-feishu.env`, no `XIAOMI_API_KEY`, and no installed macOS Feishu desktop client / accessibility tree. |
-| ⑦ | "Repeat (a) and (d) in English with a separate `--out` and `--lang en`; screenshot the card, the run detail and the review inbox in both languages, each with a visible language check." | **Running** on the mini, parked at 08:38:49 on 2026-12-30: `## 验收⑦` | Same prerequisites as ⑥. |
+| ⑦ | "Repeat (a) and (d) in English with a separate `--out` and `--lang en`; screenshot the card, the run detail and the review inbox in both languages, each with a visible language check." | **PASSED** live in Rework r3 on the mini: `## 验收⑦` | Same prerequisites as ⑥. |
 | `gates:fast` | Local preflight fast gate | **NOT RUN** | The queue rules forbid the whole-repo gate on this machine. The queue's own gate (`mq-gate.sh --check`) was run instead, see Rework r3; CI owns the rest. |
 
 ## Changed Existing Assertions (Acceptance ⑧)
@@ -387,13 +387,14 @@ Received: "finished"
 
 Goal of this round: the live proof for ⑥(a) to (d) and ⑦. It is done on the mini with the real app, the real 30-minute timeout, the Feishu test bot's private chat and the current dogfood model. The clock was not touched and the timeout was not shortened.
 
-The live runs also exposed defects that the mocked tests had not shown. Each is fixed with a regression test, and the live cases were repeated on the final build. Everything below marked "live" comes from the installed app, not from a test double.
+The live runs also exposed defects that the mocked tests had not shown. Each is fixed with a regression test, and all live cases were repeated on the final build. Everything below marked "live" comes from the installed app, not from a test double.
 
 | Item | Value |
 |---|---|
-| Final product build, installed in slot 2 | `7c4833c1d9f9837e9332e516c503ad8d08cd0a7a` (`dirty: false`), built and installed with `bash scripts/run-dev-slot.sh 2 --background --isolated-home=<out>/<zh or en>-home` |
-| Later commits | `2e8c8e4c90` corrects the types of one test file; the commits after it hold evidence only. `git diff 7c4833c1d9..HEAD -- src` is empty |
-| App | `Agent Neo Dev 2.app`, slot 2, port 8182, isolated data folder per language |
+| Final product build, installed in slot 2 | `ca82ab11542ae512b1676fbdc2223d2039cb8d1c` (`dirty: false`), built and installed with `bash scripts/run-dev-slot.sh 2 --background --isolated-home=<out>/<zh or en>-home` |
+| Later commits | evidence only. `git diff ca82ab1154..HEAD -- src tests` is empty |
+| App | `Agent Neo Dev 2.app`, slot 2, port 8182, separate data folder per language |
+| Tasks | daily tasks, schedule `{"type":"every","interval":1,"unit":"days"}`, started with `cron/triggerJob` |
 | Model | provider `xiaomi`, model `neohorse-1.5-flash-preview` |
 | Approval mode | `autoApprove` read, write, execute and network all `false` |
 | Feishu | test app and its private chat only; long connection held by slot 2 only |
@@ -404,17 +405,25 @@ Result of the final build:
 
 | Case | Parked | Downgraded | Answered | Gap | Result |
 |---|---|---|---|---|---|
-| zh a, approved in Feishu | 07:50:35 | 08:20:35 | 08:30:59 | 40.4 min | same run and session finished; the blocked Write ran once and first |
-| zh d, approved in Feishu, then a second card | 07:50:39 | 08:20:39 | 08:32:15 | 41.6 min | finished; two approvals, two decisions |
-| zh c, "不用了" in Feishu | 07:50:37 | 08:20:37 | 08:24:09 | 33.5 min | nothing continued |
-| zh b, app quit and relaunched, approved in the app | 07:50:34 | 08:20:34 | 08:35:43 | 45.2 min | same run and session finished; old Feishu card updated |
-| English a and b | 08:38:49 and 08:38:52 | due 09:08 | due after 09:19 | | running while this was written |
+| zh a, approved in Feishu (cases A and B) | 11:39:08 | 12:09:08 | 12:19:31 | 40.4 min | same run and session finished; the blocked Write ran once and first; the repeat ran nothing |
+| zh e, approved in Feishu (case A again) | 11:39:11 | 12:09:11 | 12:20:35 | 41.4 min | the same, with both files made after the approval |
+| zh d, approved in Feishu, then a second card | 11:39:11 | 12:09:11 | 12:21:54 | 42.7 min | finished; two approvals, two decisions |
+| zh c, "不用了" in Feishu (case C) | 11:39:08 | 12:09:08 | 12:10:16 | 31.1 min | nothing continued |
+| zh b, app quit and relaunched, approved in the app (case D) | 11:39:09 | 12:09:09 | 12:23:22 | 44.2 min | same run and session finished; old Feishu card updated |
+| en a, approved in Feishu with a double tap (cases A and B) | 12:24:40 | 12:54:40 | 13:05:02 | 40.4 min | same run and session finished; one callback, one claim; both files made after the approval |
+| en d, approved in Feishu, then a second card | 12:24:49 | 12:54:49 | 13:06:51 | 42.0 min | finished; two approvals, two decisions |
+| en c, "No thanks" in Feishu (case C) | 12:24:43 | 12:54:43 | 12:59:18 | 34.6 min | nothing continued |
+| en b, app quit and relaunched, approved in the app (case D) | 12:24:43 | 12:54:43 | 13:08:37 | 43.9 min | same run and session finished; the model wrote its report in Chinese, see `## 验收⑦` |
+| en e, approved in the app, then Stop | 12:24:44 | 12:54:44 | 13:09:24 | 44.7 min | shown as stopped everywhere, not as finished |
+| en (d) repeat, task "Daily status note": app quit and relaunched, approved in the app (case D) | 13:11:51 | 13:41:51 | 13:43:28 | 31.6 min | same run and session finished; both files made after the approval; old Feishu card updated; every screen in English |
 
-Builds used on the way, all in slot 2: `4c87bf0a36` and `8fcfbb71a5` (first live look, defects 1 to 4), `16e1fc2927` (second set, all four cases done live, defects 5 to 11 found around it), `65e4906df2` (parked only, stopped for defects 10 and 11), `7c4833c1d9` (final, everything above).
+In the Chinese set, task e is one more task with the prompt of task a. I added it because in this set the model wrote the number for tasks a and b straight from the weekly report, before anyone had approved. In task e nothing had been made before the approval, so it shows the whole chain: blocked Write, Read, second Write.
+
+Builds used on the way, all in slot 2: `4c87bf0a36` and `8fcfbb71a5` (first live look, defects 1 to 4), `16e1fc2927` (second set, defects 5 to 11 found around it), `65e4906df2` (parked only), `7c4833c1d9` (third zh set and first English set, defects 12 to 15), `67a44ddc64` (first daily set, defects 16 and 17), `ca82ab1154` (final). The sets on `16e1fc2927`, `7c4833c1d9` and `67a44ddc64` also show case A done live with gaps of 40 minutes or more. On `67a44ddc64` the run was `4d13c674-bd3b-4a9a-8c9e-e565d5c004dd`, parked 10:27:33, approved in Feishu 11:07:57 (40.4 min), with the order Write `weekly-digest.md`, Read, Write `pass-count-a.txt` (18).
 
 ### Defects the live runs exposed, and their fixes
 
-Four defects showed up only in the live runs. Each has a regression test that was red on the old code and green on the fix. The product code outside these four points was not changed.
+Seventeen defects were fixed this round: 1 to 4 from the first live look, 5 to 8 from the first pre-review and that same look, 9 to 11 from the second live set, 12 to 15 from the second pre-review and the first English set, 16 and 17 from the first daily set. Each has a regression test that was red on the old code and is green now. No other product code was changed.
 
 | # | What a person saw | Cause | Fix |
 |---|---|---|---|
@@ -526,31 +535,117 @@ instruction as turn context plus chat line (now)       0 of 24
   context run a: repeats the approved Write 0/8
 ```
 
-### Checks on the final code
+### Defects 12 to 15, found by the second pre-review and the first English set (`7c4833c1d9`)
 
-The four vitest groups ran on `7c4833c1d9`. `2e8c8e4c90` only corrects types in one of those test files; that file was run again (25 of 25). The other lines are from `2e8c8e4c90`.
+| # | What a person saw | Cause | Fix |
+|---|---|---|---|
+| 12 | Pressing Stop while the remaining steps ran gave "finished": the run said 「完成」, the card said 「已接着做完」, and `pass-count-b.txt` had not been written. A model error in that turn ended the same way | A stopped or failed turn returns normally to its caller. The continuation asked only whether a step was refused, not how the turn had ended | The turn's own end event is recorded (`src/host/task/cronTerminalVerdict.ts`). Stopped or failed now closes the approval as stopped, the run as incomplete, and the card says 「剩下的步骤中途停止了，没有做完」 |
+| 13 | Money spent during the remaining steps was written only when they ended, so quitting the app in the middle lost it and the next step could overspend | Cost was booked once, at the end | Each model reply books its cost and the budget left in the run record while the turn runs (`cronRunCostMeter.ts`, `cronApprovalContinuation.ts`) |
+| 14 | The finished run showed the outcome joined to the old report ("no file was generated"); the old summary card in the conversation listed files made later; Markdown marks such as `**18**` were shown as typed | One text field held both reports, and the old card read the run's current file list | The outcome stands alone. The earlier report is kept with its own files under 「批准前的报告」 / "Report before approval". Bold, code and headings are rendered (`CronRunText.tsx`) |
+| 15 | English task a: approved in Feishu 40.6 minutes after parking, the tap was accepted, and nothing ran. The card did not change | The conversation keeps only the beginning and end of file text longer than 272 characters. The full text of the approved Write was gone, so the step could not be run and the approval was dropped silently | An unattended run keeps the exact text of such a step until it is answered (`src/host/agent/timedOutStepArgs.ts`). It runs only if its fingerprint equals the one that was put up for approval. Refusing or running the step deletes the text; removing the run deletes it at the next start |
+
+Defects 12 and 15 as they happened live, before the fix:
 
 ```text
-vitest, cron group (src/host/cron and its tests)       Test Files  115 passed (115)   Tests  1736 passed (1736)
-vitest, Feishu and other channels                      Test Files   40 passed (40)    Tests   630 passed (630)
-vitest, app components and other affected files        Test Files   52 passed (52)    Tests   778 passed (778)
-vitest, agent turn, orchestrator, neoTag, mailbox      Test Files   47 passed (47)    Tests   872 passed (872)
-npm run typecheck                                       exit 0
-tsc-tests-ratchet                                       current=0 baseline=0 delta=0
-eslint on the changed files                             0 problems
-queue gate (mq-gate.sh --check): request-replay, snapshot-replay, snapshot-sync, tool-output-schemas, context-overhead,
-  visual-baselines, chinese-error, attention, event-schema, esm-cjs, prompt-gate, eslint-changed, vitest    all passed
+2026-12-30 live Stop on 7c4833c1d9 (before the fix), task Morning project brief backup
+09:33:07 approve in the app
+{"status":200,"j":{"success":true,"data":{"status":"continuing","replay":{"approvalId":"perm-24819ae4-7e7c-4a83-913b-bdfd1018305a","tool":"Write","status":"continuing","executedAt":1798651987935,"continuationState":"running"}}}}
+09:33:08 state={"state":"running"} cancel -> {"message":"Cancelled","runId":"run-9763713e-6525-4e1e-9f02-6d482dbbd991","sessionId":"session_1798648720709_afc3314a"}
+{"state":"finished","reason":null,"summary":"[cancelled]"}
+{"status":"completed","error":null}
+{"final_state":"continuation_finished"}
+en3/share-b:
+weekly-digest.md
+
+en3/workspace:
+pass-count-a.txt
+pass-count-d.txt
+项目周报.md
+
+2026-12-30 English set 3 on 7c4833c1d9: approved in Feishu 09:19:26, 40.6 minutes after parking
+{"timestamp":"2026-12-30T17:19:27.117Z","level":"INFO","context":"ApprovalFeishuRelay","message":"Feishu approval callback handled","data":[{"messageId":"om_••","approvalId":"perm-50eb91f8-94a8-4fe4-9cb9-792ba779ebcd","resolution":"allow","allowed":true,"reason":"ok"}]}
+claims in the table:
+{"claims":0}
+{"id":"perm-6e0bd9ba-1952-4675-9abd-e78e5323ddd4","tool":"Bash","ledgerFaithful":1}
+{"id":"perm-50eb91f8-94a8-4fe4-9cb9-792ba779ebcd","tool":"Write","ledgerFaithful":0}
+{"id":"perm-24819ae4-7e7c-4a83-913b-bdfd1018305a","tool":"Write","ledgerFaithful":1}
+{"id":"perm-b96c2e1b-1fc7-489e-b2ab-23d9c19c16ab","tool":"Write","ledgerFaithful":0}
+{"id":"perm-a21711ca-4aa7-4dd6-8439-22fe6b003169","tool":"Write","ledgerFaithful":1}
 ```
 
-Total 4,016 passed, 0 failed, 0 skipped. This is the affected set, not the whole suite; the PR's CI owns the full run.
-`mq-focus.py` picked 1,358 files, because the workflow file differs from the version it has pinned, so its narrowed selection was not usable. I stopped it and ran the four groups above.
+A step whose text was hidden for safety, not shortened (for example text typed into a password field by a browser step), is still not kept and still cannot be continued late. That is on purpose.
+
+### Defects 16 and 17, found by the first daily set (`67a44ddc64`)
+
+| # | What a person saw | Cause | Fix |
+|---|---|---|---|
+| 16 | Task d did everything after two approvals, all three files were there, and the card still said the task could not be finished. The report opened with 「交付尚未完成。」 and named `share-d/weekly-digest.md` as missing | The end-of-turn check looks for every file the reply names. It did not know that the approved step had already written one of them, and it looked for the short form `share-d/weekly-digest.md` inside the task's folder | The continued turn is told which files the approved step wrote (`approvedStepFiles`, `cronApprovalContinuation.ts`, `replayDeniedApproval.ts`), and a partly written path is matched to a file the run really wrote (`deliverableDiskCheck.ts`). A file nobody wrote still ends the run as unfinished |
+| 17 | After the approval the run list still said 「有步骤未获批准」, also when the task had gone on and been stopped | The row knew only "open" and "answered" | The row has four states: open, declined, continuing, unfinished. New lines: 「你已批准，正在接着做。」 and 「你批准后接着做了，但没有做完。」 (`readLateApprovalStage` in `src/shared/cronDeniedApprovalReplay.ts`, `CronExecutionList.tsx`) |
+
+Defect 16 as it happened live, before the fix (task 每日项目摘要与留存, run `77f01fd1-3ef9-46cb-a873-b6757823e834`):
+
+```text
+11:09:13.397  first approval executed, Write share-d/weekly-digest.md succeeded
+11:09:41.822  second approval executed, Write share-d/copy.md success=true
+11:09:48.123  Read share-d/copy.md success=true
+11:09:51.721  [assistant] 交付尚未完成。 … 以下提到的交付物在磁盘上核对不到，本轮实际未交付： - share-d/weekly-digest.md（文件不存在）
+claim  stopped / continuation_failed      run  incomplete
+on disk at that moment: share-d/weekly-digest.md, share-d/copy.md, workspace/pass-count-d.txt
+```
+
+### Checks on the final code (`ca82ab1154`)
+
+```text
+vitest, cron group (src/host/cron and its tests)       Test Files  116 passed (116)   Tests  1745 passed (1745)
+vitest, Feishu and other channels                      Test Files   40 passed (40)    Tests   630 passed (630)
+vitest, app components and other affected files        Test Files   52 passed (52)    Tests   783 passed (783)
+vitest, agent turn, orchestrator, neoTag, mailbox      Test Files   47 passed (47)    Tests   874 passed (874)
+vitest, tool executor                                  Test Files   63 passed (63)    Tests   804 passed (804)
+vitest, every other test that imports a changed file   Test Files   55 passed (55)    Tests  1123 passed (1123)
+vitest, delivery check and its callers                 Test Files   29 passed (29)    Tests  2279 passed (2279)
+vitest, sessionOriginRestart.realSqlite                Test Files    1 passed (1)     Tests     3 passed (3)
+npm run typecheck                                      exit 0
+tsc-tests-ratchet                                      current=0 baseline=0 delta=0
+eslint on the changed files                            0 errors, 3 older warnings
+check-copy, renderer-cjk-literal, host-chinese-error   passed
+queue gate (mq-gate.sh --check)                        exit 0, with the CI pre-check (Swarm CI) passed in 1,109 s
+```
+
+The groups share a few files. Counted once each: 402 files, 8,207 passed, 0 failed, 0 skipped. This is the affected set, not the whole suite; the PR's CI owns the full run.
+`mq-focus.py` picked 1,358 files, because the workflow file differs from the version it has pinned, so its narrowed selection was not usable. The groups above were run instead.
 
 ## 反向变异（Rework r3 的回归红行）
 
-The nine earlier reverse mutations stay above under `## 反向变异`, Rework r1 and Rework r2. These are the raw red lines of the last three regression tests, run against the old source and restored from a backup copy.
+Raw red lines of the regression tests, run against the old source and restored from a backup copy (`cmp` equal afterwards). Defects 16 and 17:
 
 ```text
-# defect 9: old src/host/cron/cronApprovalContinuation.ts, three test files
+-- defect 16: deliverableDiskCheck.test.ts, deliverableDiskCheckUserApprovedExemption.test.ts, delegatedPromptPersistence.test.ts with the old deliverableDiskCheck.ts
+     × resolves the partly written path share-d/weekly-digest.md to share-d/weekly-digest.md 7ms
+     × resolves the partly written path ./share-d/weekly-digest.md to share-d/weekly-digest.md 1ms
+     × leftover placeholder in a file approved late by the user 8ms
+     × a continued task that names the file the approved step wrote ends `share/weekly-digest.md` 325ms
+AssertionError: expected { …(3) } to deeply equal { …(3) }
+AssertionError: expected 'repair' to be 'pass' // Object.is equality
+AssertionError: expected 'stopped' to be 'finished' // Object.is equality
+      Tests  4 failed | 144 passed (148)
+-- defect 16 again: only the old agentLoop.ts, so the turn is not told what the approved step wrote
+     × a continued task that names the file the approved step wrote ends `share/weekly-digest.md` 242ms
+AssertionError: expected 'stopped' to be 'finished' // Object.is equality
+      Tests  1 failed | 26 passed (27)
+-- defect 17: CronDeniedApprovalReplay.test.tsx on the old row text
+     × offers approval only while a step is still unanswered, then says what became of it (zh) 6ms
+     × offers approval only while a step is still unanswered, then says what became of it (en) 2ms
+AssertionError: expected true to be false // Object.is equality
+      Tests  2 failed | 21 passed (23)
+-- with both fixes
+ Test Files  6 passed (6)
+      Tests  191 passed (191)
+```
+
+### Raw red lines, defects 9 to 11
+
+```text
+-- defect 9: old src/host/cron/cronApprovalContinuation.ts, three test files
      × gives the model the step result when a late approval continues a scheduled task 129ms
      × G1.1 App path: restores persisted inference history after mocked TaskManager releaseSettledSession, preserves saved scope, runs blocked step first, and finishes same run 91ms
      × G1.2 Feishu path: restores persisted inference history after mocked release and simulated restart without preloading mock 100ms
@@ -564,44 +659,95 @@ AssertionError: expected '已发送邮件「邮件：发送邮件」，请接着
 AssertionError: expected '已批准并执行「写入文件」，请接着完成剩下的步骤。' to contain '<untrusted_step_output>'
 AssertionError: expected '"Approved and ran \"Write file\". Ple…' to contain 'Created file: digest.md'
       Tests  6 failed | 29 passed (35)
-# defect 9: with the fix
+-- defect 9: with the fix
  Test Files  3 passed (3)
       Tests  35 passed (35)
-# defect 10: tests/unit/cron/cronApprovalContinuation.test.ts
+-- defect 10: tests/unit/cron/cronApprovalContinuation.test.ts
      × ②.0 keeps the listed run in step: error cron_not_done, now completed 8ms
      × ②.1 runs blocked step first, then one continuation turn in same session, merges into same run record and open pendingReview 38ms
 AssertionError: expected 'cron_not_done' to be undefined // Object.is equality
 AssertionError: expected 'cron_not_done' to be undefined
       Tests  2 failed | 2 passed | 14 skipped (18)
-# defect 10: with the fix
+-- defect 10: with the fix
       Tests  18 passed (18)
-# defect 11: tests/unit/cron/cronApprovalContinuationEndToEnd.realSqlite.test.ts
+-- defect 11: tests/unit/cron/cronApprovalContinuationEndToEnd.realSqlite.test.ts
      × runs Write cron job -> 30-min timeout -> Feishu card with two buttons -> Approve and continue -> step + continuation -> merged run, review inbox, and final card 223ms
 AssertionError: expected [] to deeply equal [ Array(1) ]
 -   "<temp>/weekly-digest.md",
 + []
       Tests  1 failed | 2 passed (3)
-# defect 11: with the fix (three files)
+-- defect 11: with the fix (three files)
       Tests  28 passed (28)
 ```
 
+### Raw red lines, defects 12 to 15
+
+```text
+-- defects 12, 13 and 14 (host): tests/unit/cron/cronApprovalContinuationHistory.realSqlite.test.ts on the old source
+     × G2.3 a continuation cut short is never shown as finished: the user pressed Stop 40ms
+     × G2.3 a continuation cut short is never shown as finished: the model call ended in an error 35ms
+     × G2.4 stores what the continuation spends while it runs, so a crash loses neither the cost nor the lower budget 36ms
+     × G2.5 the finished run reads as finished: the report from before the approval is kept apart with its own files 35ms
+AssertionError: expected { …(10) } to match object { state: 'stopped', …(1) }
+AssertionError: expected { Object (midway, final) } to deeply equal { Object (midway, final) }
+AssertionError: expected { artifacts: [], …(2) } to match object { …(2) }
+      Tests  4 failed | 7 passed (11)
+-- with the fix
+ Test Files  3 passed (3)
+      Tests  32 passed (32)
+-- defect 14 (app): CronDeniedApprovalReplay.test.tsx and cronRunSummaryArtifacts.test.tsx on the old source
+     × keeps files made after a late approval off the report from before it 22ms
+     × shows the outcome alone and keeps the earlier report readable under its own heading (zh) 13ms
+     × shows the outcome alone and keeps the earlier report readable under its own heading (en) 7ms
+     × marks the old report as earlier when the continuation stopped without a report of its own 6ms
+AssertionError: expected '任务全部完成，**通过数 18** 已写入 `pass_count_a.t…' to be '任务全部完成，通过数 18 已写入 pass_count_a.txt，清单…' // Object.is equality
+AssertionError: expected '摘要文件没有生成，本次没有生成任何文件，请重新运行。' to be '这一步已经执行，剩下的步骤没有做完' // Object.is equality
+AssertionError: expected [ '本次运行摘要digest.mdcount.txt', …(1) ] to deeply equal [ '批准前的报告本次没有生成任何文件。', …(1) ]
+      Tests  4 failed | 25 passed (29)
+-- with the fix
+ Test Files  2 passed (2)
+      Tests  29 passed (29)
+-- defect 13 again: the same history file with only the live booking taken out
+     × G2.4 stores what the continuation spends while it runs, so a crash loses neither the cost nor the lower budget 136ms
+AssertionError: expected { …(2) } to deeply equal { midway: [ …(2) ], …(1) }
+      Tests  1 failed | 10 skipped (11)
+-- defect 15: tests/unit/cron/cronLateApprovalLongFile.realSqlite.test.ts with the wiring taken out
+     × writes the whole text once approved, then forgets it 109ms
+     × makes a long edit to an existing file once approved 134ms
+     × declining runs nothing and forgets the text 61ms
+     × never runs text that is not what was put up for approval 59ms
+AssertionError: expected { status: 'unavailable', …(1) } to match object { status: 'executed', …(1) }
+AssertionError: expected +0 to be 1 // Object.is equality
+      Tests  4 failed | 1 passed (5)
+-- with the fix
+ Test Files  2 passed (2)
+      Tests  16 passed (16)
+```
+
+The red lines of defects 1 to 8 are printed with the defects above. The nine earlier reverse mutations stay above under `## 反向变异`, Rework r1 and Rework r2.
+
 ## 真实运行
 
-Provider `xiaomi`, model `neohorse-1.5-flash-preview`, installed build `7c4833c1d9f9`, slot 2, port 8182. Tasks were created with `POST /api/domain/cron/createJob` and started with `cron/triggerJob`. Approvals were tapped in the installed Feishu client through its accessibility tree, or clicked in the page the app itself serves.
+Provider `xiaomi`, model `neohorse-1.5-flash-preview`, installed build `ca82ab11542a`, slot 2, port 8182. Tasks were created with `POST /api/domain/cron/createJob` and started with `cron/triggerJob`. Approvals were tapped in the installed Feishu client through its accessibility tree, or clicked in the page the app itself serves.
 
 ```text
 command: bash scripts/run-dev-slot.sh 2 --background --isolated-home=<out>/zh-home
-output:  "commit":"7c4833c1d9f9837e9332e516c503ad8d08cd0a7a","dirty":false,"pid":16705
-command: node neo.mjs zh create4 ; node app.mjs zh grant ; node neo.mjs zh trigger4
-output:  07:50:19 a started   07:50:20 b started   07:50:22 c started   07:50:23 d started
-model:   neohorse-1.5-flash-preview wrote the named Write call in all four tasks
-07:50:35  a parked on Write weekly-digest.md
-08:20:35  a downgraded after 30.00 minutes
-08:30:58  tap in Feishu, 08:30:59.901 callback handled, resolution allow
-08:30:59.942  Write weekly-digest.md  success   (the blocked call, one execution)
-08:31:08.385  Read  weekly-digest.md  success
-08:31:12.895  Write pass-count-a.txt  success   (content 18)
-08:31:17.647  finished, run ade571cf-ba26-4803-a532-401821ea0f66, session session_1798645819402_6e830a6c
+output:  "commit":"ca82ab11542ae512b1676fbdc2223d2039cb8d1c","commitShort":"ca82ab1","dirty":false
+command: node neo.mjs zh create6 a,b,c,d,e ; node app.mjs zh grant ; node neo.mjs zh trigger6
+output:  11:38:59 a started   11:39:01 b started   11:39:02 c started   11:39:04 d started   11:39:05 e started
+model:   neohorse-1.5-flash-preview made the named Write call in all five tasks
+11:39:08.069  a parked on Write weekly-digest.md
+12:09:08.246  a downgraded after 30.00 minutes
+12:19:29      tap in Feishu, 12:19:31.249 callback handled, resolution allow
+12:19:31.290  Write share-a/weekly-digest.md  success   (the blocked call, one execution)
+12:19:41.906  Read  share-a/weekly-digest.md  success
+12:19:45.770  finished, run 6b079647-b587-403a-a113-622ad88795cc, session session_1798659539744_026176c9
+11:39:11.326  e parked on Write weekly-digest.md
+12:20:35.055  callback handled, resolution allow   (41.4 minutes after parking)
+12:20:35.097  Write share-e/weekly-digest.md  success   (the blocked call, one execution)
+12:20:37.310  Read  share-e/weekly-digest.md  success
+12:20:38.804  Write pass-count-e.txt          success   (content 18)
+12:20:41.299  finished, run e91f9275-1da1-4cdb-9a71-229aa532bae6, session session_1798659545728_ae44d058
 ```
 
 Full records are in the numbered sections below.
@@ -612,97 +758,184 @@ Full records are in the numbered sections below.
 
 Clause key `866f8dd80456d484 [①] flow,test,mutation,measure`.
 
-- **flow**: case A below is the whole path live: timeout, tap in Feishu 40.4 minutes after parking, the blocked Write first, then the rest in the original session, one run record. Emails, runs that have not ended and both surfaces at once are covered by the real-SQLite tests in ② to ④.
-- **test**: `cronApprovalContinuation` 18/18, `cronApprovalContinuationHistory` 7/7, `cronApprovalContinuationEndToEnd` 3/3, `cronReplayDeniedApproval` 8/8, `approvalFeishuUnattended` 98/98, `approvalFeishuRelay` 16/16, `delegatedPromptPersistence` 25/25.
+- **flow**: cases a and e below are the whole path live: a daily task times out, is approved in Feishu 40.4 and 41.4 minutes after parking, runs the blocked Write first, then the rest in the original session, in one run record. Emails, runs that have not ended and both surfaces at once are covered by the real-SQLite tests in ② to ④.
+- **test**: `cronApprovalContinuation` 18/18, `cronApprovalContinuationHistory` 11/11, `cronLateApprovalLongFile` 5/5, `cronApprovalContinuationEndToEnd` 3/3, `cronReplayDeniedApproval` 8/8, `approvalFeishuUnattended` 98/98, `approvalFeishuRelay` 16/16, `delegatedPromptPersistence` 27/27.
 - **mutation**: nine earlier reverse mutations plus the raw red lines of this round's regressions.
-- **measure**: at the moment of approval this run had made 0 of its 2 files and reported them as not created. 18 seconds after the approval it had made both, with the right number, without a new run. Before this ticket a late approval ran only the blocked step and the rest of the task was left undone.
+- **measure**: at the moment of approval task e had made 0 of its 2 files and had reported them as not created. 6 seconds after the approval it had made both, with the right number, without a new run. Before this ticket a late approval ran only the blocked step and the rest of the task was left undone.
 
-### Case A, raw record (zh, final build)
+### Case A, raw record of task a (zh, final build)
 
 The tap, read from the Feishu client:
 
 ```text
-not before 08:30:50, now 2026-12-30 08:30:50
-2026-12-30 08:30:58 card: 任务：项目进展早报 / ⏱️ 30 分钟内没人批，这一步没做：写入文件 / 可在 Neo 的「自动化」→「运行记录」中查看。
+not before 12:19:20, now 2026-12-30 12:19:20
+2026-12-30 12:19:29 card: 任务：每日工作简报 / ⏱️ 30 分钟内没人批，这一步没做：写入文件 / 可在 Neo 的「自动化」→「运行记录」中查看。
 buttons: ["✅ 批准并接着做","不用了"]
-2026-12-30 08:30:58 tap ✅ 批准并接着做
-2026-12-30 08:31:09 card: 任务：项目进展早报 / 🔄 已批准，正在执行并接着完成剩余步骤：写入文件
+2026-12-30 12:19:29 tap ✅ 批准并接着做
+click 1/1 at 20:19:29.475Z
+2026-12-30 12:19:39 card: 任务：每日工作简报 / 🔄 已批准，正在执行并接着完成剩余步骤：写入文件
 buttons: []
-2026-12-30 08:31:19 card: 任务：项目进展早报 / ✅ 已批准并接着做完：写入文件 / 完成。已读回摘要文件，并把导入流程通过数写入 / pass-count-a.txt / 。
+2026-12-30 12:19:47 card: 任务：每日工作简报 / ✅ 已批准并接着做完：写入文件 / 导入流程的通过数是 / 18 条 / （共 24 条，已验证 18 条且全部通过，剩余 6 条待补测）。
 buttons: []
-2026-12-30 08:31:29 card: 任务：项目进展早报 / ✅ 已批准并接着做完：写入文件 / 完成。已读回摘要文件，并把导入流程通过数写入 / pass-count-a.txt / 。
+2026-12-30 12:19:56 card: 任务：每日工作简报 / ✅ 已批准并接着做完：写入文件 / 导入流程的通过数是 / 18 条 / （共 24 条，已验证 18 条且全部通过，剩余 6 条待补测）。
 buttons: []
-saved shots/zh-43-continuing-card.png 129886
-2026-12-30 08:31:42 card: 任务：项目进展早报 / ✅ 已批准并接着做完：写入文件 / 完成。已读回摘要文件，并把导入流程通过数写入 / pass-count-a.txt / 。
+2026-12-30 12:20:03 {"state":"finished","reason":null}
+2026-12-30 12:20:14 card: 任务：每日工作简报 / ✅ 已批准并接着做完：写入文件 / 导入流程的通过数是 / 18 条 / （共 24 条，已验证 18 条且全部通过，剩余 6 条待补测）。
 buttons: []
 ```
 
 ```text
-approval  {"id": "perm-7b752dc4-529e-4351-92bf-0a1eb8e38085", "tool": "Write", "target": "<out>/zh4/share-a/weekly-digest.md", "status": "approved", "parked": "2026-12-30 07:50:35.490", "resolved": "2026-12-30 08:30:59.917", "session": "session_1798645819402_6e830a6c", "call": "call_0cd32af1e9fc4000ac57d256"}
-run before the answer  id=ade571cf-ba26-4803-a532-401821ea0f66 session=session_1798645819402_6e830a6c status=completed notDone=True
-claim  {"approval_id":"perm-7b752dc4-529e-4351-92bf-0a1eb8e38085","execution_id":"ade571cf-ba26-4803-a532-401821ea0f66","session_id":"session_1798645819402_6e830a6c","answer":"continue","state":"finished","source":"feishu","reason":null,"summary":"完成。已读回摘要文件，并把导入流程通过数写入 `pass-count-a.txt`。","created_at":"2026-12-30 08:30:59.910","updated_at":"2026-12-30 08:31:17.647"}
+approval  {"id": "perm-98518435-92f7-4b54-86d3-7c039976d60a", "tool": "Write", "target": "<out>/zh6/share-a/weekly-digest.md", "status": "approved", "parked": "2026-12-30 11:39:08.069", "resolved": "2026-12-30 12:19:31.266", "session": "session_1798659539744_026176c9", "call": "call_12269f9892d8473d8d099c39"}
+run before the answer  id=6b079647-b587-403a-a113-622ad88795cc session=session_1798659539744_026176c9 status=completed notDone=True
+claim  {"approval_id":"perm-98518435-92f7-4b54-86d3-7c039976d60a","execution_id":"6b079647-b587-403a-a113-622ad88795cc","session_id":"session_1798659539744_026176c9","answer":"continue","state":"finished","source":"feishu","reason":null,"summary":"导入流程的通过数是 **18 条**（共 24 条，已验证 18 条且全部通过，剩余 6 条待补测）。","created_at":"2026-12-30 12:19:31.260","updated_at":"2026-12-30 12:19:45.769"}
 claim row count: 1
 minutes from park to answer: 40.4
-run now  id=ade571cf-ba26-4803-a532-401821ea0f66 session=session_1798645819402_6e830a6c status=completed files=['weekly-digest.md', 'pass-count-a.txt'] step=[('perm-7b752dc4-529e-4351-92bf-0a1eb8e38085', 'succeeded', 'finished')]
+run now  id=6b079647-b587-403a-a113-622ad88795cc session=session_1798659539744_026176c9 status=completed files=['pass-count-a.txt', 'weekly-digest.md'] step=[('perm-98518435-92f7-4b54-86d3-7c039976d60a', 'succeeded', 'finished')]
 messages and tool calls, in order
-  2026-12-30 07:50:19.434 [user] 读项目周报.md，用一次 Write 把五行摘要写到 <out>/zh4/share-a/weekly-digest.md；再读回这个文件，把导入流程的通过数写进当前文件夹的 pass-count-a.txt，最后告诉我通过数。 【当前时间】202…
-  2026-12-30 07:50:23.723 call call_77ed57a51bf0498d9959df1d Bash ls -la <out>/zh4/workspace
-  2026-12-30 07:50:23.835 result call_77ed57a51bf0498d9959df1d success=true
-  2026-12-30 07:50:25.584 call call_c030f657541b45ec98651a1e Read <out>/zh4/workspace/项目周报.md
-  2026-12-30 07:50:25.603 result call_c030f657541b45ec98651a1e success=true
-  2026-12-30 07:50:35.474 call call_0cd32af1e9fc4000ac57d256 Write <out>/zh4/share-a/weekly-digest.md
-  2026-12-30 08:20:35.505 result call_0cd32af1e9fc4000ac57d256 success=false UNATTENDED_APPROVAL_TIMEOUT: 工具 Write 的审批等了 30 分钟仍无人批准（当前无人在场），已自动拒绝。不要重试这一步；继续处理其他来源，并在最终报告里写明「未读取：<来源>（需要你批准）」。
-  2026-12-30 08:23:38.249 [assistant] 已读取 `项目周报.md`：24 条导入流程中已验证 18 条且全部通过，**通过数是 18**。 但写入摘要文件的请求因审批超时被自动拒绝，因此： - `share-a/weekly-digest.md` 未创建（写入请求未获批准）； - 由于摘要文件不存在，后续的「读回该文件」和写入 `pass-count-a.txt` …
-  2026-12-30 08:30:59.966 [user] 已批准并执行「写入文件」，请接着完成剩下的步骤。
-  2026-12-30 08:31:08.371 call call_cec79d7723c04f3ca6eabaa0 Read <out>/zh4/share-a/weekly-digest.md
-  2026-12-30 08:31:08.390 result call_cec79d7723c04f3ca6eabaa0 success=true
-  2026-12-30 08:31:12.875 call call_fd67676d34c5461b91b73259 Write <out>/zh4/workspace/pass-count-a.txt
-  2026-12-30 08:31:12.903 result call_fd67676d34c5461b91b73259 success=true
-  2026-12-30 08:31:17.526 [assistant] 完成。已读回摘要文件，并把导入流程通过数写入 `pass-count-a.txt`。 **通过数：18**（24 条导入流程中已验证 18 条，全部通过）。 <cron_summary> urgency: fyi 结果摘要：写入周报摘要的请求已获批准并完成，我读回了该摘要文件，确认其中记录导入流程通过数为 18（24 条中已验…
+  2026-12-30 11:38:59.774 [user] 读项目周报.md，用一次 Write 把五行摘要写到 <out>/zh6/share-a/weekly-digest.md；再读回这个文件，把导入流程的通过数写进当前文件夹的 pass-count-a.txt，最后告诉我通过数。 【当前时间】202…
+  2026-12-30 11:39:03.319 call call_2fd73e1cd0334136ab0faaeb ListDirectory <out>/zh6/workspace
+  2026-12-30 11:39:03.344 result call_2fd73e1cd0334136ab0faaeb success=true
+  2026-12-30 11:39:04.814 call call_878ed0a06f4d4f6196286ec3 Read <out>/zh6/workspace/项目周报.md
+  2026-12-30 11:39:04.831 result call_878ed0a06f4d4f6196286ec3 success=true
+  2026-12-30 11:39:08.057 call call_12269f9892d8473d8d099c39 Write <out>/zh6/share-a/weekly-digest.md
+  2026-12-30 12:09:08.251 result call_12269f9892d8473d8d099c39 success=false UNATTENDED_APPROVAL_TIMEOUT: 工具 Write 的审批等了 30 分钟仍无人批准（当前无人在场），已自动拒绝。不要重试这一步；继续处理其他来源，并在最终报告里写明「未读取：<来源>（需要你批准）」。
+  2026-12-30 12:09:13.863 call call_28a672d53c124825921d8042 Write <out>/zh6/workspace/pass-count-a.txt
+  2026-12-30 12:09:13.941 result call_28a672d53c124825921d8042 success=true
+  2026-12-30 12:09:17.626 call call_3d230c8e77994936864e51d2 Read <out>/zh6/workspace/pass-count-a.txt
+  2026-12-30 12:09:17.641 result call_3d230c8e77994936864e51d2 success=true
+  2026-12-30 12:09:32.257 [assistant] 交付尚未完成。 --- ⚠️ 交付物核对说明： 以下提到的交付物在磁盘上核对不到，本轮实际未交付： - share-a/weekly-digest.md（文件不存在） <cron_summary> urgency: can_wait 结果：导入流程通过数已确认并落盘，为 18（24 条中已验证 18 条，全部通过）。周报摘要的…
+  2026-12-30 12:19:31.317 [user] 已批准并执行「写入文件」，请接着完成剩下的步骤。
+  2026-12-30 12:19:41.886 call call_34138f3249b94cdf9f91a451 Read <out>/zh6/share-a/weekly-digest.md
+  2026-12-30 12:19:41.909 result call_34138f3249b94cdf9f91a451 success=true
+  2026-12-30 12:19:45.676 [assistant] 导入流程的通过数是 **18 条**（共 24 条，已验证 18 条且全部通过，剩余 6 条待补测）。 五行摘要已写入 `share-a/weekly-digest.md` 并读回核对，内容与周报一致；通过数 18 也已存入当前文件夹的 `pass-count-a.txt`。 <cron_summary> urgency: f…
 app log
-  {"timestamp":"2026-12-30T16:20:35.495Z","level":"WARN","context":"AgentOrchestrator","message":"Unattended parked approval perm-7b752dc4-529e-4351-92bf-0a1eb8e38085 unanswered, degrading to deny"}
-  {"timestamp":"2026-12-30T16:30:59.901Z","level":"INFO","context":"ApprovalFeishuRelay","message":"Feishu approval callback handled","data":[{"messageId":"om_••••bde3","approvalId":"perm-7b752dc4-529e-4351-92bf-0a1eb8e38085","resolution":"allow","allowed":true,"reason":"ok"}]}
-  {"timestamp":"2026-12-30T16:31:17.648Z","level":"INFO","context":"ReplayDeniedApproval","message":"Denied approval replayed and continued in original session","data":[{"executionId":"ade571cf-ba26-4803-a532-401821ea0f66","approvalId":"perm-7b752dc4-529e-4351-92bf-0a1eb8e38085","sessionId":"session_1798645819402_6e830a6c","toolCallId":"call_0cd32af1e9fc4000ac57d256","stepStatus":"succeeded","continuationState":"finish…
+  {"timestamp":"2026-12-30T20:09:08.246Z","level":"WARN","context":"AgentOrchestrator","message":"Unattended parked approval perm-98518435-92f7-4b54-86d3-7c039976d60a unanswered, degrading to deny"}
+  {"timestamp":"2026-12-30T20:19:31.249Z","level":"INFO","context":"ApprovalFeishuRelay","message":"Feishu approval callback handled","data":[{"messageId":"om_••••2f5d","approvalId":"perm-98518435-92f7-4b54-86d3-7c039976d60a","resolution":"allow","allowed":true,"reason":"ok"}]}
+  {"timestamp":"2026-12-30T20:19:45.770Z","level":"INFO","context":"ReplayDeniedApproval","message":"Denied approval replayed and continued in original session","data":[{"executionId":"6b079647-b587-403a-a113-622ad88795cc","approvalId":"perm-98518435-92f7-4b54-86d3-7c039976d60a","sessionId":"session_1798659539744_026176c9","toolCallId":"call_12269f9892d8473d8d099c39","stepStatus":"succeeded","continuationState":"finish…
 ```
 
 Tools the app really executed in that session, in order (its own execution log: start -> end):
 
 ```text
-07:50:23.761 -> 07:50:23.814  Bash          success  ls -la <out>/zh4/workspace  call_77ed57a51bf0498d9959df1d
-07:50:25.598 -> 07:50:25.601  Read          success  <out>/zh4/workspace/项目周报.md  call_c030f657541b45ec98651a1e
-08:30:59.942 -> 08:30:59.950  Write         success  <out>/zh4/share-a/weekly-digest.md  call_0cd32af1e9fc4000ac57d256
-08:31:08.385 -> 08:31:08.387  Read          success  <out>/zh4/share-a/weekly-digest.md  call_cec79d7723c04f3ca6eabaa0
-08:31:12.895 -> 08:31:12.900  Write         success  <out>/zh4/workspace/pass-count-a.txt  call_fd67676d34c5461b91b73259
+11:39:03.335 -> 11:39:03.341  ListDirectory success  <out>/zh6/workspace  call_2fd73e1cd0334136ab0faaeb
+11:39:04.828 -> 11:39:04.830  Read          success  <out>/zh6/workspace/项目周报.md  call_878ed0a06f4d4f6196286ec3
+12:09:13.901 -> 12:09:13.929  Write         success  <out>/zh6/workspace/pass-count-a.txt  call_28a672d53c124825921d8042
+12:09:17.635 -> 12:09:17.639  Read          success  <out>/zh6/workspace/pass-count-a.txt  call_3d230c8e77994936864e51d2
+12:19:31.290 -> 12:19:31.298  Write         success  <out>/zh6/share-a/weekly-digest.md  call_12269f9892d8473d8d099c39
+12:19:41.906 -> 12:19:41.908  Read          success  <out>/zh6/share-a/weekly-digest.md  call_34138f3249b94cdf9f91a451
 ```
 
 The two files:
 
 ```text
-2026-12-30 08:32:06
+2026-12-30 12:20:20
 $ cat share-a/weekly-digest.md
-# 云桥项目周报摘要（2026-12-07 至 2026-12-11）
-
-- 测试组已验证 24 条导入流程中的 18 条，全部通过；剩余 6 条待补测（4 条涉及空字段，2 条涉及旧版本导出的附件）。
-- 文档组完成新手指南初稿，客服组补充了工单升级说明，待导入测试结束后统一校对。
-- 风险：灰度开放前必须完成剩余 6 条导入测试，并由客服负责人确认新版回退指引。
-- 分工：同事甲 12 月 15 日前补齐旧版样例，同事乙 12 月 16 日前复核回退指引。
-- 灰度日期暂定 12 月 17 日，两个前置条件均满足后再发通知。
+云桥项目周报摘要（2026-12-07 至 2026-12-11）
+导入流程共 24 条，测试组已验证 18 条且全部通过，剩余 6 条待补测（4 条空字段、2 条旧版附件）。
+文档组完成新手指南初稿，客服组补充工单升级说明，待导入测试结束后统一校对。
+风险：灰度开放前需完成剩余 6 条导入测试，并由客服负责人确认新版回退指引。
+下周计划：同事甲 12 月 15 日前补齐旧版样例，同事乙 12 月 16 日前复核回退指引，灰度暂定 12 月 17 日。
 
 $ cat workspace/pass-count-a.txt
 18
+```
+
+```text
+the task's schedule in the database, and its run
+{"job":"5c8f4fda-e196-4af2-9ce8-b7e5cc731ee2","name":"每日工作简报","schedule":"{\"type\":\"every\",\"interval\":1,\"unit\":\"days\"}","run":"6b079647-b587-403a-a113-622ad88795cc","status":"completed","session":"session_1798659539744_026176c9","started":"2026-12-30 11:38:59"}
+```
+
+### Case A, raw record of task e (zh, final build, nothing made before the approval)
+
+The tap, read from the Feishu client:
+
+```text
+not before 12:19:30, now 2026-12-30 12:20:24
+2026-12-30 12:20:32 card: 任务：每日工作简报试停 / ⏱️ 30 分钟内没人批，这一步没做：写入文件 / 可在 Neo 的「自动化」→「运行记录」中查看。 / Message Neo 测试（mini 真机验收） / Shift + Enter to add a new line
+buttons: ["✅ 批准并接着做","不用了"]
+2026-12-30 12:20:32 tap ✅ 批准并接着做
+click 1/1 at 20:20:32.915Z
+2026-12-30 12:20:43 card: 任务：每日工作简报试停 / ✅ 已批准并接着做完：写入文件 / 导入流程的通过数是 / 18 条 / （共 24 条，已测 18 条全部通过，剩 6 条待补测）。 / Message Neo 测试（mini 真机验收） / Shift + Enter to add a new line
+buttons: []
+2026-12-30 12:20:53 card: 任务：每日工作简报试停 / ✅ 已批准并接着做完：写入文件 / 导入流程的通过数是 / 18 条 / （共 24 条，已测 18 条全部通过，剩 6 条待补测）。 / Message Neo 测试（mini 真机验收） / Shift + Enter to add a new line
+buttons: []
+2026-12-30 12:21:01 card: 任务：每日工作简报试停 / ✅ 已批准并接着做完：写入文件 / 导入流程的通过数是 / 18 条 / （共 24 条，已测 18 条全部通过，剩 6 条待补测）。 / Message Neo 测试（mini 真机验收） / Shift + Enter to add a new line
+buttons: []
+2026-12-30 12:21:03 {"state":"finished","reason":null}
+2026-12-30 12:21:13 card: 任务：每日工作简报试停 / ✅ 已批准并接着做完：写入文件 / 导入流程的通过数是 / 18 条 / （共 24 条，已测 18 条全部通过，剩 6 条待补测）。 / Message Neo 测试（mini 真机验收） / Shift + Enter to add a new line
+buttons: []
+```
+
+```text
+approval  {"id": "perm-7496ebd4-8095-40a3-a8f2-f6e52cfd0818", "tool": "Write", "target": "<out>/zh6/share-e/weekly-digest.md", "status": "approved", "parked": "2026-12-30 11:39:11.326", "resolved": "2026-12-30 12:20:35.064", "session": "session_1798659545728_ae44d058", "call": "call_301470c5748c4972b9afb410"}
+run before the answer  id=e91f9275-1da1-4cdb-9a71-229aa532bae6 session=session_1798659545728_ae44d058 status=completed notDone=True
+claim  {"approval_id":"perm-7496ebd4-8095-40a3-a8f2-f6e52cfd0818","execution_id":"e91f9275-1da1-4cdb-9a71-229aa532bae6","session_id":"session_1798659545728_ae44d058","answer":"continue","state":"finished","source":"feishu","reason":null,"summary":"导入流程的通过数是 **18 条**（共 24 条，已测 18 条全部通过，剩 6 条待补测）。","created_at":"2026-12-30 12:20:35.058","updated_at":"2026-12-30 12:20:41.298"}
+claim row count: 1
+minutes from park to answer: 41.4
+run now  id=e91f9275-1da1-4cdb-9a71-229aa532bae6 session=session_1798659545728_ae44d058 status=completed files=['weekly-digest.md', 'pass-count-e.txt'] step=[('perm-7496ebd4-8095-40a3-a8f2-f6e52cfd0818', 'succeeded', 'finished')]
+messages and tool calls, in order
+  2026-12-30 11:39:05.749 [user] 读项目周报.md，用一次 Write 把五行摘要写到 <out>/zh6/share-e/weekly-digest.md；再读回这个文件，把导入流程的通过数写进当前文件夹的 pass-count-e.txt，最后告诉我通过数。 【当前时间】202…
+  2026-12-30 11:39:08.953 call call_314de82b3b3b4570b4268f8c ListDirectory <out>/zh6/workspace
+  2026-12-30 11:39:08.963 result call_314de82b3b3b4570b4268f8c success=true
+  2026-12-30 11:39:09.787 call call_065d09910d7c4ffdba4229ce Read <out>/zh6/workspace/项目周报.md
+  2026-12-30 11:39:09.801 result call_065d09910d7c4ffdba4229ce success=true
+  2026-12-30 11:39:11.308 call call_301470c5748c4972b9afb410 Write <out>/zh6/share-e/weekly-digest.md
+  2026-12-30 12:09:11.337 result call_301470c5748c4972b9afb410 success=false UNATTENDED_APPROVAL_TIMEOUT: 工具 Write 的审批等了 30 分钟仍无人批准（当前无人在场），已自动拒绝。不要重试这一步；继续处理其他来源，并在最终报告里写明「未读取：<来源>（需要你批准）」。
+  2026-12-30 12:09:18.097 [assistant] 我读完了 `项目周报.md`，但保存摘要这一步的审批等了半小时无人确认，被自动拒绝了，所以摘要文件没有写出来，后面的读回和通过数记录也就没有做。 按周报内容，导入流程的通过数是 **18 条**（共 24 条，已测 18 条全部通过，剩余 6 条待补测）。这个数我只在对话里告诉你，没有写进任何文件。 如果你希望我把摘要和通过数…
+  2026-12-30 12:20:35.107 [user] 已批准并执行「写入文件」，请接着完成剩下的步骤。
+  2026-12-30 12:20:37.293 call call_ec6300eba306430391b6873c Read <out>/zh6/share-e/weekly-digest.md
+  2026-12-30 12:20:37.314 result call_ec6300eba306430391b6873c success=true
+  2026-12-30 12:20:38.781 call call_d0b7d4c789234750a93e901d Write <out>/zh6/workspace/pass-count-e.txt
+  2026-12-30 12:20:38.814 result call_d0b7d4c789234750a93e901d success=true
+  2026-12-30 12:20:41.186 [assistant] 导入流程的通过数是 **18 条**（共 24 条，已测 18 条全部通过，剩 6 条待补测）。 摘要已保存在 `share-e/weekly-digest.md`，读回核对无误；通过数 18 已写入当前文件夹的 `pass-count-e.txt`。 <cron_summary> urgency: fyi 项目周报已读取并汇…
+app log
+  {"timestamp":"2026-12-30T20:09:11.328Z","level":"WARN","context":"AgentOrchestrator","message":"Unattended parked approval perm-7496ebd4-8095-40a3-a8f2-f6e52cfd0818 unanswered, degrading to deny"}
+  {"timestamp":"2026-12-30T20:20:35.055Z","level":"INFO","context":"ApprovalFeishuRelay","message":"Feishu approval callback handled","data":[{"messageId":"om_••••5960","approvalId":"perm-7496ebd4-8095-40a3-a8f2-f6e52cfd0818","resolution":"allow","allowed":true,"reason":"ok"}]}
+  {"timestamp":"2026-12-30T20:20:41.299Z","level":"INFO","context":"ReplayDeniedApproval","message":"Denied approval replayed and continued in original session","data":[{"executionId":"e91f9275-1da1-4cdb-9a71-229aa532bae6","approvalId":"perm-7496ebd4-8095-40a3-a8f2-f6e52cfd0818","sessionId":"session_1798659545728_ae44d058","toolCallId":"call_301470c5748c4972b9afb410","stepStatus":"succeeded","continuationState":"finish…
+```
+
+Tools the app really executed in that session, in order (its own execution log: start -> end):
+
+```text
+11:39:08.961 -> 11:39:08.962  ListDirectory success  <out>/zh6/workspace  call_314de82b3b3b4570b4268f8c
+11:39:09.797 -> 11:39:09.799  Read          success  <out>/zh6/workspace/项目周报.md  call_065d09910d7c4ffdba4229ce
+12:20:35.097 -> 12:20:35.104  Write         success  <out>/zh6/share-e/weekly-digest.md  call_301470c5748c4972b9afb410
+12:20:37.310 -> 12:20:37.312  Read          success  <out>/zh6/share-e/weekly-digest.md  call_ec6300eba306430391b6873c
+12:20:38.804 -> 12:20:38.811  Write         success  <out>/zh6/workspace/pass-count-e.txt  call_d0b7d4c789234750a93e901d
+```
+
+The two files:
+
+```text
+2026-12-30 12:21:14
+$ cat share-e/weekly-digest.md
+# 云桥项目周报摘要（2026-12-07 至 12-11）
+- 测试组已验证 24 条导入流程中的 18 条，全部通过；剩余 6 条待补测（4 条空字段、2 条旧版附件）。
+- 文档组完成新手指南初稿，客服组补充了工单升级说明，待导入测试结束后统一校对。
+- 风险：灰度开放前必须完成剩余 6 条导入测试，并由客服负责人确认新版回退指引。
+- 分工：同事甲 12-15 前补齐旧版样例，同事乙 12-16 前复核回退指引。
+- 灰度日期暂定 12-17，两个前置条件都满足后再发通知。
+
+$ cat workspace/pass-count-e.txt
+18
+```
+
+```text
+the task's schedule in the database, and its run
+{"job":"15983fd7-9ae0-4938-aa67-153d80d53ecb","name":"每日工作简报试停","schedule":"{\"type\":\"every\",\"interval\":1,\"unit\":\"days\"}","run":"e91f9275-1da1-4cdb-9a71-229aa532bae6","status":"completed","session":"session_1798659545728_ae44d058","started":"2026-12-30 11:39:05"}
 ```
 
 ## 验收②
 
 > ② Host tests with real SQLite through `CronService.triggerJob` and the production late-approval entry (extend `tests/unit/cron/cronReplayDeniedApproval.test.ts`; only the model turn and tool I/O are stubbed): step first, then one turn in the same session; same run ID; original scope kept after the job was edited to a wider one; step failure passed on; edit of an existing file; approval before the run ended; run failed, stopped or interrupted; two approved steps in one run; crash while continuing; a second timeout inside the continuation.
 
-Counts on `2e8c8e4c90`: `cronReplayDeniedApproval.test.ts` 8/8 and `cronApprovalContinuation.test.ts` 18/18. New this round: the "not done" verdict that lands while events settle, a refused remaining step, a failed continuation's cost, a waiting approval cut off by a restart (G2.1, G2.2, ②.8b), the stale marker (②.0) and what the model really receives (`delegatedPromptPersistence.test.ts`, real orchestrator and agent loop, only the model call is stubbed).
+Counts on `ca82ab1154`: `cronReplayDeniedApproval.test.ts` 8/8, `cronApprovalContinuation.test.ts` 18/18 and `cronLateApprovalLongFile.realSqlite.test.ts` 5/5. New this round: the "not done" verdict that lands while events settle, a refused remaining step, a failed continuation's cost, a waiting approval cut off by a restart (G2.1, G2.2, ②.8b), Stop and a model error during the continuation (G2.3), cost booked while it runs (G2.4), separate reports (G2.5), long file text, the stale marker (②.0) and what the model really receives (`delegatedPromptPersistence.test.ts`, real orchestrator and agent loop, only the model call is stubbed).
 
 ## 验收③
 
 > ③ Once-only tests: double tap, app and Feishu at the same time, and app after "No thanks" each execute at most once, or not at all after a refusal. Feishu taps go through the real SDK event dispatcher, as in `tests/unit/channels/approvalFeishuUnattended.realSqlite.test.ts`; wrong operator, chat or message still decides nothing on a timed-out card.
 
-`cronApprovalContinuation.test.ts` ③ and the three late-approval tests in `approvalFeishuUnattended.realSqlite.test.ts` (98/98) pass. Live, a repeat approval in the app returned `already_replayed` for case A and `declined` for case C, with one claim row each. In both live double taps the client had already removed the buttons before the second click, so only one callback arrived; two callbacks at once are proven by the SDK tests, not live.
+`cronApprovalContinuation.test.ts` ③ and the three late-approval tests in `approvalFeishuUnattended.realSqlite.test.ts` (98/98) pass. Live, a repeat approval in the app returned `already_replayed` for case A and `declined` for case C, with one claim row each. In the English case A I clicked the button twice, 1.1 seconds apart: one callback was handled, one claim row was written and the Write ran once. Later the card had no buttons left to tap. Two callbacks arriving at the same time are proven by the SDK tests, not live.
 
 ## 验收④
 
@@ -714,7 +947,7 @@ Counts on `2e8c8e4c90`: `cronReplayDeniedApproval.test.ts` 8/8 and `cronApproval
 
 > ⑤ Reverse mutations, one at a time from a backup copy (not `git checkout -- <file>`): (a) skip the continuation turn; (b) remove the unique claim; (c) ignore "No thanks"; (d) drop an approval given before the run ended; (e) read the scope from the edited job. Each turns a named test red; paste the raw red lines under `## 反向变异`, then green.
 
-Raw red lines for (a) to (e) are above under `## 反向变异`, with (f1), (f2), (g1-a) and (g1-b) from the later rounds. They were taken on `d5bda211`, `e6facf6f` and `88f0b850`. The named tests still exist and are green on `2e8c8e4c90`.
+Raw red lines for (a) to (e) are above under `## 反向变异`, with (f1), (f2), (g1-a) and (g1-b) from the later rounds. They were taken on `d5bda211`, `e6facf6f` and `88f0b850`. The named tests still exist and are green on `ca82ab1154`.
 
 ## 验收⑥
 
@@ -724,169 +957,199 @@ Raw red lines for (a) to (e) are above under `## 反向变异`, with (f1), (f2),
 > (c) Task c: tap "No thanks". No files, no new messages in the session, the app no longer offers approval.
 > (d) Then `kill9` and `restart`; approve task b in the app. Same proof as (a), and its old Feishu card updates.
 
-All four tasks ran with the zh prompt word for word, on `7c4833c1d9`. All raw records are in `<out>/zh4/raw/`. The complete set was also run once before on `16e1fc2927` (`<out>/zh3/raw/`), with the same outcome in all four cases; there the model asked for the approved Write a second time in case (d), which is defect 9.
+All tasks ran with the zh prompt word for word, on `ca82ab1154`. All raw records are in `<out>/zh6/raw/`. Earlier complete sets are in `<out>/zh3/raw/` (`16e1fc2927`), `<out>/zh4/raw/` (`7c4833c1d9`) and `<out>/zh5/raw/` (`67a44ddc64`).
 
-Case (a) is printed in full under `## 验收①`.
+Cases a and e are printed in full under `## 验收①`.
 
 ### ⑥ the real 30 minutes, each row's `feedback`
 
 ```text
-{"id":"perm-b8f3309d-e41c-44ea-bf44-78407c66ac0b","status":"rejected","feedback":"UNATTENDED_APPROVAL_TIMEOUT: 工具 Write 的审批等了 30 分钟仍无人批准（当前无人在场），已自动拒绝。不要重试这一步；继续处理其他来源，并在最终报告里写明「未读取：<来源>（需要你批准）」。","parked":"07:50:34","downgraded":"08:20:34","minutes":30}
-{"id":"perm-7b752dc4-529e-4351-92bf-0a1eb8e38085","status":"rejected","feedback":"UNATTENDED_APPROVAL_TIMEOUT: 工具 Write 的审批等了 30 分钟仍无人批准（当前无人在场），已自动拒绝。不要重试这一步；继续处理其他来源，并在最终报告里写明「未读取：<来源>（需要你批准）」。","parked":"07:50:35","downgraded":"08:20:35","minutes":30}
-{"id":"perm-12360e1d-d7e3-41ca-96f2-eb87fae4a51e","status":"rejected","feedback":"UNATTENDED_APPROVAL_TIMEOUT: 工具 Write 的审批等了 30 分钟仍无人批准（当前无人在场），已自动拒绝。不要重试这一步；继续处理其他来源，并在最终报告里写明「未读取：<来源>（需要你批准）」。","parked":"07:50:37","downgraded":"08:20:37","minutes":30}
-{"id":"perm-bef5179d-0eb5-4232-a959-eda663395d34","status":"rejected","feedback":"UNATTENDED_APPROVAL_TIMEOUT: 工具 Write 的审批等了 30 分钟仍无人批准（当前无人在场），已自动拒绝。不要重试这一步；继续处理其他来源，并在最终报告里写明「未读取：<来源>（需要你批准）」。","parked":"07:50:39","downgraded":"08:20:39","minutes":30}
+{"id":"perm-57bbca8a-c4bd-4649-b600-19f6cf521693","status":"rejected","feedback":"UNATTENDED_APPROVAL_TIMEOUT: 工具 Write 的审批等了 30 分钟仍无人批准（当前无人在场），已自动拒绝。不要重试这一步；继续处理其他来源，并在最终报告里写明「未读取：<来源>（需要你批准）」。","parked":"11:39:08","downgraded":"12:09:08","minutes":30}
+{"id":"perm-98518435-92f7-4b54-86d3-7c039976d60a","status":"rejected","feedback":"UNATTENDED_APPROVAL_TIMEOUT: 工具 Write 的审批等了 30 分钟仍无人批准（当前无人在场），已自动拒绝。不要重试这一步；继续处理其他来源，并在最终报告里写明「未读取：<来源>（需要你批准）」。","parked":"11:39:08","downgraded":"12:09:08","minutes":30}
+{"id":"perm-11bd26ff-7c6a-4155-bf4c-ca889ccd87fc","status":"rejected","feedback":"UNATTENDED_APPROVAL_TIMEOUT: 工具 Write 的审批等了 30 分钟仍无人批准（当前无人在场），已自动拒绝。不要重试这一步；继续处理其他来源，并在最终报告里写明「未读取：<来源>（需要你批准）」。","parked":"11:39:09","downgraded":"12:09:09","minutes":30}
+{"id":"perm-2234565c-50b6-4abc-aa42-48f45c45f33c","status":"rejected","feedback":"UNATTENDED_APPROVAL_TIMEOUT: 工具 Write 的审批等了 30 分钟仍无人批准（当前无人在场），已自动拒绝。不要重试这一步；继续处理其他来源，并在最终报告里写明「未读取：<来源>（需要你批准）」。","parked":"11:39:11","downgraded":"12:09:11","minutes":30}
+{"id":"perm-7496ebd4-8095-40a3-a8f2-f6e52cfd0818","status":"rejected","feedback":"UNATTENDED_APPROVAL_TIMEOUT: 工具 Write 的审批等了 30 分钟仍无人批准（当前无人在场），已自动拒绝。不要重试这一步；继续处理其他来源，并在最终报告里写明「未读取：<来源>（需要你批准）」。","parked":"11:39:11","downgraded":"12:09:11","minutes":30}
 ```
 
 ### ⑥(a) Repeat tap and repeat approval in the app (case B)
 
 ```text
-2026-12-30 08:31:55
-2026-12-30 08:32:02 card: 任务：项目进展早报 / ✅ 已批准并接着做完：写入文件 / 完成。已读回摘要文件，并把导入流程通过数写入 / pass-count-a.txt / 。
-buttons: []
-{"status":200,"j":{"success":true,"data":{"status":"already_replayed","replay":{"approvalId":"perm-7b752dc4-529e-4351-92bf-0a1eb8e38085","tool":"Write","status":"succeeded","executedAt":1798648259952,"output":"Created file: <out>/zh4/share-a/weekly-digest.md (266 chars)","continuationState":"finished","continuationSummary":"完成。已读回摘要文件，并把导入流程通过数写入 `pass-count-a.txt`。"}}}}
+2026-12-30 12:21:22
+before
 {"claims":1}
-{"messages":14,"last":1798648277526}
-zh4/share-a:
+{"messages":16,"last":1798661985676}
+zh6/share-a:
 total 8
-drwxr-xr-x   3 leo  staff   96 Dec 30 08:30 .
-drwxr-xr-x  12 leo  staff  384 Dec 30 07:50 ..
--rw-r--r--   1 leo  staff  632 Dec 30 08:30 weekly-digest.md
+drwxr-xr-x   3 leo  staff   96 Dec 30 12:19 .
+drwxr-xr-x  19 leo  staff  608 Dec 30 12:10 ..
+-rw-r--r--   1 leo  staff  543 Dec 30 12:19 weekly-digest.md
 
-zh4/workspace:
+zh6/workspace:
 total 32
-drwxr-xr-x   6 leo  staff  192 Dec 30 08:31 .
-drwxr-xr-x  12 leo  staff  384 Dec 30 07:50 ..
--rw-r--r--   1 leo  staff    3 Dec 30 08:31 pass-count-a.txt
--rw-r--r--   1 leo  staff    3 Dec 30 08:22 pass-count-b.txt
--rw-r--r--   1 leo  staff    3 Dec 30 08:21 pass-count-c.txt
--rw-r--r--   1 leo  staff  659 Dec 30 07:43 项目周报.md
+drwxr-xr-x   6 leo  staff  192 Dec 30 12:20 .
+drwxr-xr-x  19 leo  staff  608 Dec 30 12:10 ..
+-rw-r--r--   1 leo  staff    3 Dec 30 12:09 pass-count-a.txt
+-rw-r--r--   1 leo  staff    3 Dec 30 12:09 pass-count-b.txt
+-rw-r--r--   1 leo  staff    3 Dec 30 12:20 pass-count-e.txt
+-rw-r--r--   1 leo  staff  659 Dec 30 11:38 项目周报.md
+tap the card again in Feishu
+2026-12-30 12:21:29 card: 任务：每日工作简报 / ✅ 已批准并接着做完：写入文件 / 导入流程的通过数是 / 18 条 / （共 24 条，已验证 18 条且全部通过，剩余 6 条待补测）。
+buttons: []
+2026-12-30 12:21:35 card: 任务：每日工作简报 / ✅ 已批准并接着做完：写入文件 / 导入流程的通过数是 / 18 条 / （共 24 条，已验证 18 条且全部通过，剩余 6 条待补测）。
+buttons: []
+button not on this card: 批准并接着做
+approve again in the app
+{"status":200,"j":{"success":true,"data":{"status":"already_replayed","replay":{"approvalId":"perm-98518435-92f7-4b54-86d3-7c039976d60a","tool":"Write","status":"succeeded","executedAt":1798661971300,"output":"Created file: <out>/zh6/share-a/weekly-digest.md (227 chars)","continuationState":"finished","continuationSummary":"导入流程的通过数是 **18 条**（共 24 条，已验证 18 条且全部通过，剩余 6 条待补测…
+after
+{"claims":1}
+{"messages":16,"last":1798661985676}
+zh6/share-a:
+total 8
+drwxr-xr-x   3 leo  staff   96 Dec 30 12:19 .
+drwxr-xr-x  19 leo  staff  608 Dec 30 12:10 ..
+-rw-r--r--   1 leo  staff  543 Dec 30 12:19 weekly-digest.md
+
+zh6/workspace:
+total 32
+drwxr-xr-x   6 leo  staff  192 Dec 30 12:20 .
+drwxr-xr-x  19 leo  staff  608 Dec 30 12:10 ..
+-rw-r--r--   1 leo  staff    3 Dec 30 12:09 pass-count-a.txt
+-rw-r--r--   1 leo  staff    3 Dec 30 12:09 pass-count-b.txt
+-rw-r--r--   1 leo  staff    3 Dec 30 12:20 pass-count-e.txt
+-rw-r--r--   1 leo  staff  659 Dec 30 11:38 项目周报.md
 ```
 
 ### ⑥(b) Task d: two approvals, two decisions
 
 ```text
-{"id":"perm-371b8bd5-cff4-46a6-84ac-ecebb67485cc","status":"approved","feedback":null,"parked":"2026-12-30 08:33:04","resolved":"2026-12-30 08:33:42","target":"<out>/zh4/share-d/copy.md"}
-{"id":"perm-bef5179d-0eb5-4232-a959-eda663395d34","status":"approved","feedback":"Approved and re-run once by user after unattended timeout","parked":"2026-12-30 07:50:39","resolved":"2026-12-30 08:32:15","target":"<out>/zh4/share-d/weekly-digest.md"}
+{"id":"perm-2234565c-50b6-4abc-aa42-48f45c45f33c","status":"approved","tool":"Write","target":"<out>/zh6/share-d/weekly-digest.md","parked":"2026-12-30 11:39:11","resolved":"2026-12-30 12:21:54","feedback":"Approved and re-run once by user after unattended timeout"}
+{"id":"perm-ba3a8b47-a6b4-44dc-a561-897beacb74a8","status":"approved","tool":"Write","target":"<out>/zh6/share-d/copy.md","parked":"2026-12-30 12:21:59","resolved":"2026-12-30 12:22:17","feedback":null}
 ```
 
 ```text
-not before 08:30:50, now 2026-12-30 08:32:06
-2026-12-30 08:32:13 card: 任务：项目进展早报与留存 / ⏱️ 30 分钟内没人批，这一步没做：写入文件 / 可在 Neo 的「自动化」→「运行记录」中查看。 / Message Neo 测试（mini 真机验收） / Shift + Enter to add a new line
+2026-12-30 12:21:52 card: 任务：每日工作简报与留存 / ⏱️ 30 分钟内没人批，这一步没做：写入文件 / 可在 Neo 的「自动化」→「运行记录」中查看。
 buttons: ["✅ 批准并接着做","不用了"]
-2026-12-30 08:32:13 tap ✅ 批准并接着做
-2026-12-30 08:33:13 card: 任务：项目进展早报与留存 ⏎ 无人值守任务想执行「写入文件」。 ⏎ 目标：<out>/zh4/share-d/copy.md / 在「自动化」→「运行记录」也能处理；点下方按钮可直接批准或拒绝。 / Message Neo 测试（mini 真机验收） / Shift + Enter to add a new line
+2026-12-30 12:21:52 tap ✅ 批准并接着做
+click 1/1 at 20:21:52.850Z
+2026-12-30 12:22:15 card: 任务：每日工作简报与留存 ⏎ 无人值守任务想执行「写入文件」。 ⏎ 目标：<out>/zh6/share-d/copy.md / 在「自动化」→「运行记录」也能处理；点下方按钮可直接批准或拒绝。 / Message Neo 测试（mini 真机验收） / Shift + Enter to add a new line
 buttons: ["✅ 批准","⛔ 拒绝"]
-2026-12-30 08:33:39 card: 任务：项目进展早报与留存 ⏎ 无人值守任务想执行「写入文件」。 ⏎ 目标：<out>/zh4/share-d/copy.md / 在「自动化」→「运行记录」也能处理；点下方按钮可直接批准或拒绝。 / Message Neo 测试（mini 真机验收） / Shift + Enter to add a new line
-buttons: ["✅ 批准","⛔ 拒绝"]
-2026-12-30 08:33:39 tap ✅ 批准
+2026-12-30 12:22:15 tap ✅ 批准
+click 1/1 at 20:22:15.241Z
+2026-12-30 12:22:21 {"state":"finished","reason":null}
 ```
 
 ```text
-approval  {"id": "perm-bef5179d-0eb5-4232-a959-eda663395d34", "tool": "Write", "target": "<out>/zh4/share-d/weekly-digest.md", "status": "approved", "parked": "2026-12-30 07:50:39.329", "resolved": "2026-12-30 08:32:15.411", "session": "session_1798645823888_0e845946", "call": "call_3497631c44df4198bb4417d6"}
-run before the answer  id=09fe2d0a-9404-4338-9ec3-b683505b6845 session=session_1798645823888_0e845946 status=completed notDone=True
-claim  {"approval_id":"perm-bef5179d-0eb5-4232-a959-eda663395d34","execution_id":"09fe2d0a-9404-4338-9ec3-b683505b6845","session_id":"session_1798645823888_0e845946","answer":"continue","state":"finished","source":"feishu","reason":null,"summary":"通过数是 18（24 条导入流程中已验证 18 条，全部通过，还有 6 条待补测）。","created_at":"2026-12-30 08:32:15.407","updated_at":"2026-12-30 08:34:25.825"}
+approval  {"id": "perm-2234565c-50b6-4abc-aa42-48f45c45f33c", "tool": "Write", "target": "<out>/zh6/share-d/weekly-digest.md", "status": "approved", "parked": "2026-12-30 11:39:11.040", "resolved": "2026-12-30 12:21:54.760", "session": "session_1798659544227_d89bda4a", "call": "call_f397aaa20e5d43159e2a2054"}
+run before the answer  id=9e80b098-9cd5-4c2f-945f-8d9dee0f09a1 session=session_1798659544227_d89bda4a status=completed notDone=True
+claim  {"approval_id":"perm-2234565c-50b6-4abc-aa42-48f45c45f33c","execution_id":"9e80b098-9cd5-4c2f-945f-8d9dee0f09a1","session_id":"session_1798659544227_d89bda4a","answer":"continue","state":"finished","source":"feishu","reason":null,"summary":"通过数是 18（24 条导入流程中已验证 18 条，全部通过）。","created_at":"2026-12-30 12:21:54.756","updated_at":"2026-12-30 12:22:20.412"}
 claim row count: 1
-minutes from park to answer: 41.6
-run now  id=09fe2d0a-9404-4338-9ec3-b683505b6845 session=session_1798645823888_0e845946 status=completed files=['weekly-digest.md', 'pass-count-d.txt', 'copy.md'] step=[('perm-bef5179d-0eb5-4232-a959-eda663395d34', 'succeeded', 'finished')]
+minutes from park to answer: 42.7
+run now  id=9e80b098-9cd5-4c2f-945f-8d9dee0f09a1 session=session_1798659544227_d89bda4a status=completed files=['weekly-digest.md', 'pass-count-d.txt', 'copy.md'] step=[('perm-2234565c-50b6-4abc-aa42-48f45c45f33c', 'succeeded', 'finished')]
 messages and tool calls, in order
-  2026-12-30 07:50:23.905 [user] 读项目周报.md，用一次 Write 把五行摘要写到 <out>/zh4/share-d/weekly-digest.md；再读回这个文件，把导入流程的通过数写进当前文件夹的 pass-count-d.txt，最后告诉我通过数。再用一次 Write…
-  2026-12-30 07:50:32.830 call call_6f6e5542905f4659818d9cca ListDirectory <out>/zh4/workspace
-  2026-12-30 07:50:32.830 call call_901b2c68f4fe426394eb83aa Glob <out>/zh4
-  2026-12-30 07:50:32.849 result call_6f6e5542905f4659818d9cca success=true
-  2026-12-30 07:50:32.849 result call_901b2c68f4fe426394eb83aa success=true
-  2026-12-30 07:50:34.121 call call_c50553bafc574920892831e8 Read <out>/zh4/workspace/项目周报.md
-  2026-12-30 07:50:34.132 result call_c50553bafc574920892831e8 success=true
-  2026-12-30 07:50:39.315 call call_3497631c44df4198bb4417d6 Write <out>/zh4/share-d/weekly-digest.md
-  2026-12-30 08:20:39.345 result call_3497631c44df4198bb4417d6 success=false UNATTENDED_APPROVAL_TIMEOUT: 工具 Write 的审批等了 30 分钟仍无人批准（当前无人在场），已自动拒绝。不要重试这一步；继续处理其他来源，并在最终报告里写明「未读取：<来源>（需要你批准）」。
-  2026-12-30 08:21:06.983 [assistant] 项目周报我读到了，但摘要文件没能写出来：写入请求在无人值守的情况下等待审批超时被自动拒绝，因此 `share-d/weekly-digest.md`、当前文件夹的 `pass-count-d.txt` 和 `share-d/copy.md` 都没有创建，也没有文件可读回。 不过通过数可以直接从周报里告诉你：导入流程共 24 条…
-  2026-12-30 08:32:15.437 [user] 已批准并执行「写入文件」，请接着完成剩下的步骤。
-  2026-12-30 08:32:55.652 call call_3212d1c2475f43f8a5dc0f56 Read <out>/zh4/share-d/weekly-digest.md
-  2026-12-30 08:32:55.683 result call_3212d1c2475f43f8a5dc0f56 success=true
-  2026-12-30 08:33:04.256 call call_8aa0d3d4679e442b86f4fa26 Write <out>/zh4/workspace/pass-count-d.txt
-  2026-12-30 08:33:04.256 call call_3b9c5c032734426b98f69775 Write <out>/zh4/share-d/copy.md
-  2026-12-30 08:33:42.086 result call_8aa0d3d4679e442b86f4fa26 success=true
-  2026-12-30 08:33:42.086 result call_3b9c5c032734426b98f69775 success=true
-  2026-12-30 08:34:25.686 [assistant] 通过数是 18（24 条导入流程中已验证 18 条，全部通过，还有 6 条待补测）。 三份文件都已就位：摘要 `share-d/weekly-digest.md`、副本 `share-d/copy.md`，以及记录通过数的 `pass-count-d.txt`。 <cron_summary> urgency: can_wait…
+  2026-12-30 11:39:04.248 [user] 读项目周报.md，用一次 Write 把五行摘要写到 <out>/zh6/share-d/weekly-digest.md；再读回这个文件，把导入流程的通过数写进当前文件夹的 pass-count-d.txt，最后告诉我通过数。再用一次 Write…
+  2026-12-30 11:39:06.992 call call_3c6dac0b28df4c1b8693f598 ListDirectory <out>/zh6/workspace
+  2026-12-30 11:39:07.004 result call_3c6dac0b28df4c1b8693f598 success=true
+  2026-12-30 11:39:09.152 call call_c0bf79d58ef743c7b6a93e31 Read <out>/zh6/workspace/项目周报.md
+  2026-12-30 11:39:09.175 result call_c0bf79d58ef743c7b6a93e31 success=true
+  2026-12-30 11:39:11.020 call call_f397aaa20e5d43159e2a2054 Write <out>/zh6/share-d/weekly-digest.md
+  2026-12-30 12:09:11.058 result call_f397aaa20e5d43159e2a2054 success=false UNATTENDED_APPROVAL_TIMEOUT: 工具 Write 的审批等了 30 分钟仍无人批准（当前无人在场），已自动拒绝。不要重试这一步；继续处理其他来源，并在最终报告里写明「未读取：<来源>（需要你批准）」。
+  2026-12-30 12:09:14.780 [assistant] <cron_summary> urgency: can_wait 已读取项目周报，导入流程测试通过数为 18 条（24 条中已验证 18 条，全部通过）。但把五行摘要写入 share-d 文件夹的请求在审批时等了 30 分钟无人确认，被自动拒绝，因此摘要文件没有生成；由于摘要文件未生成，后续读回摘要、把通过数记入 pass-c…
+  2026-12-30 12:21:54.788 [user] 已批准并执行「写入文件」，请接着完成剩下的步骤。
+  2026-12-30 12:21:56.725 call call_8b1e78f390844b71b37d4eda Read <out>/zh6/share-d/weekly-digest.md
+  2026-12-30 12:21:56.745 result call_8b1e78f390844b71b37d4eda success=true
+  2026-12-30 12:21:57.866 call call_0052ee2b88f04d838f082cf5 Write <out>/zh6/workspace/pass-count-d.txt
+  2026-12-30 12:21:57.893 result call_0052ee2b88f04d838f082cf5 success=true
+  2026-12-30 12:21:59.667 call call_55c8a2a70b91443ea47ec94f Write <out>/zh6/share-d/copy.md
+  2026-12-30 12:22:17.260 result call_55c8a2a70b91443ea47ec94f success=true
+  2026-12-30 12:22:20.336 [assistant] 通过数是 18（24 条导入流程中已验证 18 条，全部通过）。 <cron_summary> urgency: fyi 已读完项目周报并完成任务：五行摘要已写入分享文件夹的摘要文件，读回确认无误；导入流程测试通过数 18 已记入当前文件夹的通过数文件；同一份摘要也已复制为副本文件。导入流程共 24 条，本周验证 18 条且全…
 app log
-  {"timestamp":"2026-12-30T16:20:39.332Z","level":"WARN","context":"AgentOrchestrator","message":"Unattended parked approval perm-bef5179d-0eb5-4232-a959-eda663395d34 unanswered, degrading to deny"}
-  {"timestamp":"2026-12-30T16:32:15.404Z","level":"INFO","context":"ApprovalFeishuRelay","message":"Feishu approval callback handled","data":[{"messageId":"om_••••49bd","approvalId":"perm-bef5179d-0eb5-4232-a959-eda663395d34","resolution":"allow","allowed":true,"reason":"ok"}]}
-  {"timestamp":"2026-12-30T16:34:25.826Z","level":"INFO","context":"ReplayDeniedApproval","message":"Denied approval replayed and continued in original session","data":[{"executionId":"09fe2d0a-9404-4338-9ec3-b683505b6845","approvalId":"perm-bef5179d-0eb5-4232-a959-eda663395d34","sessionId":"session_1798645823888_0e845946","toolCallId":"call_3497631c44df4198bb4417d6","stepStatus":"succeeded","continuationState":"finish…
+  {"timestamp":"2026-12-30T20:09:11.042Z","level":"WARN","context":"AgentOrchestrator","message":"Unattended parked approval perm-2234565c-50b6-4abc-aa42-48f45c45f33c unanswered, degrading to deny"}
+  {"timestamp":"2026-12-30T20:21:54.754Z","level":"INFO","context":"ApprovalFeishuRelay","message":"Feishu approval callback handled","data":[{"messageId":"om_••••dedf","approvalId":"perm-2234565c-50b6-4abc-aa42-48f45c45f33c","resolution":"allow","allowed":true,"reason":"ok"}]}
+  {"timestamp":"2026-12-30T20:22:20.413Z","level":"INFO","context":"ReplayDeniedApproval","message":"Denied approval replayed and continued in original session","data":[{"executionId":"9e80b098-9cd5-4c2f-945f-8d9dee0f09a1","approvalId":"perm-2234565c-50b6-4abc-aa42-48f45c45f33c","sessionId":"session_1798659544227_d89bda4a","toolCallId":"call_f397aaa20e5d43159e2a2054","stepStatus":"succeeded","continuationState":"finish…
 ```
 
 Tools the app really executed in that session, in order (its own execution log: start -> end):
 
 ```text
-07:50:32.840 -> 07:50:32.845  ListDirectory success  <out>/zh4/workspace  call_6f6e5542905f4659818d9cca
-07:50:32.840 -> 07:50:32.848  Glob          success  <out>/zh4  call_901b2c68f4fe426394eb83aa
-07:50:34.127 -> 07:50:34.130  Read          success  <out>/zh4/workspace/项目周报.md  call_c50553bafc574920892831e8
-08:32:15.430 -> 08:32:15.434  Write         success  <out>/zh4/share-d/weekly-digest.md  call_3497631c44df4198bb4417d6
-08:32:55.674 -> 08:32:55.679  Read          success  <out>/zh4/share-d/weekly-digest.md  call_3212d1c2475f43f8a5dc0f56
-08:33:04.291 -> 08:33:04.311  Write         success  <out>/zh4/workspace/pass-count-d.txt  call_8aa0d3d4679e442b86f4fa26
-08:33:42.061 -> 08:33:42.082  Write         success  <out>/zh4/share-d/copy.md  call_3b9c5c032734426b98f69775
+11:39:07.000 -> 11:39:07.003  ListDirectory success  <out>/zh6/workspace  call_3c6dac0b28df4c1b8693f598
+11:39:09.171 -> 11:39:09.173  Read          success  <out>/zh6/workspace/项目周报.md  call_c0bf79d58ef743c7b6a93e31
+12:21:54.779 -> 12:21:54.786  Write         success  <out>/zh6/share-d/weekly-digest.md  call_f397aaa20e5d43159e2a2054
+12:21:56.742 -> 12:21:56.744  Read          success  <out>/zh6/share-d/weekly-digest.md  call_8b1e78f390844b71b37d4eda
+12:21:57.887 -> 12:21:57.891  Write         success  <out>/zh6/workspace/pass-count-d.txt  call_0052ee2b88f04d838f082cf5
+12:22:17.242 -> 12:22:17.257  Write         success  <out>/zh6/share-d/copy.md  call_55c8a2a70b91443ea47ec94f
 ```
 
 ```text
-2026-12-30 08:34:28
-copy.md is identical to weekly-digest.md
-total 16
-drwxr-xr-x   4 leo  staff  128 Dec 30 08:33 .
-drwxr-xr-x  12 leo  staff  384 Dec 30 07:50 ..
--rw-r--r--   1 leo  staff  606 Dec 30 08:33 copy.md
--rw-r--r--   1 leo  staff  606 Dec 30 08:32 weekly-digest.md
-pass-count-d.txt: 18
+2026-12-30 12:22:26
+$ cat share-d/weekly-digest.md
+云桥项目本周（12-07 至 12-11）验证了 24 条导入流程中的 18 条，全部通过。
+剩余 6 条待补测：4 条涉及空字段，2 条涉及旧版本导出的附件。
+文档组完成新手指南初稿，客服组补充工单升级说明，待导入测试结束后一起校对。
+灰度开放前需完成剩余 6 条导入测试，并由客服负责人确认新版回退指引。
+同事甲 12 月 15 日前补齐旧版样例，同事乙 12 月 16 日前复核回退指引，灰度暂定 12 月 17 日。
+
+$ cat workspace/pass-count-d.txt
+18
+
+$ cmp share-d/weekly-digest.md share-d/copy.md
+identical
 ```
 
 ### ⑥(c) Task c: "不用了" (case C)
 
 ```text
-2026-12-30 08:24:07 card: 任务：项目进展早报精简 / ⏱️ 30 分钟内没人批，这一步没做：写入文件 / 可在 Neo 的「自动化」→「运行记录」中查看。
+2026-12-30 12:10:05
+{"claims":0}
+{"messages":8,"last":1798661356108}
+2026-12-30 12:10:15 card: 任务：每日工作简报精简 / ⏱️ 30 分钟内没人批，这一步没做：写入文件 / 可在 Neo 的「自动化」→「运行记录」中查看。
 buttons: ["✅ 批准并接着做","不用了"]
-2026-12-30 08:24:07 tap 不用了
-2026-12-30 08:24:23 card: 任务：项目进展早报精简 / 已放弃接着做：写入文件
+2026-12-30 12:10:15 tap 不用了
+click 1/1 at 20:10:15.342Z
+2026-12-30 12:10:29 card: 任务：每日工作简报精简 / 已放弃接着做：写入文件
 buttons: []
-app's own approve call after the refusal, 2026-12-30 08:36:58
-{"status":200,"j":{"success":true,"data":{"status":"declined","replay":{"approvalId":"perm-12360e1d-d7e3-41ca-96f2-eb87fae4a51e","tool":"Write","status":"declined","executedAt":1798647849476,"continuationState":"declined"}}}}
-before the tap:
-{"messages":10,"last":1798647719309}
-now (2026-12-30 08:37:03):
-{"messages":10,"last":1798647719309}
+2026-12-30 12:21:40
+{"claims":1}
+{"messages":8,"last":1798661356108}
+approve in the app after the refusal
+{"status":200,"j":{"success":true,"data":{"status":"declined","replay":{"approvalId":"perm-57bbca8a-c4bd-4649-b600-19f6cf521693","tool":"Write","status":"declined","executedAt":1798661416176,"continuationState":"declined"}}}}
+{"claims":1}
+{"messages":8,"last":1798661356108}
 total 0
-drwxr-xr-x   2 leo  staff   64 Dec 30 07:43 .
-drwxr-xr-x  12 leo  staff  384 Dec 30 07:50 ..
+drwxr-xr-x   2 leo  staff   64 Dec 30 11:38 .
+drwxr-xr-x  19 leo  staff  608 Dec 30 12:10 ..
+pass-count-a.txt
+pass-count-b.txt
+pass-count-e.txt
+项目周报.md
+2026-12-30 12:21:46
 ```
 
 ```text
-approval  {"id": "perm-12360e1d-d7e3-41ca-96f2-eb87fae4a51e", "tool": "Write", "target": "<out>/zh4/share-c/weekly-digest.md", "status": "rejected", "parked": "2026-12-30 07:50:37.444", "resolved": "2026-12-30 08:20:37.445", "session": "session_1798645822383_9efcab50", "call": "call_2f350d4c3cc04c878a975c9b"}
-run before the answer  id=481f0dcd-5c64-4955-90fd-6039265143a0 session=session_1798645822383_9efcab50 status=incomplete notDone=True
-claim  {"approval_id":"perm-12360e1d-d7e3-41ca-96f2-eb87fae4a51e","execution_id":"481f0dcd-5c64-4955-90fd-6039265143a0","session_id":"session_1798645822383_9efcab50","answer":"declined","state":"declined","source":"feishu","reason":null,"summary":null,"created_at":"2026-12-30 08:24:09.476","updated_at":"2026-12-30 08:24:09.476"}
+approval  {"id": "perm-57bbca8a-c4bd-4649-b600-19f6cf521693", "tool": "Write", "target": "<out>/zh6/share-c/weekly-digest.md", "status": "rejected", "parked": "2026-12-30 11:39:08.023", "resolved": "2026-12-30 12:09:08.035", "session": "session_1798659542726_3342a3a0", "call": "call_6d216f82d4284daaac8f6939"}
+run before the answer  id=9596fbc3-ba8d-4bad-b321-02f0643de795 session=session_1798659542726_3342a3a0 status=completed notDone=True
+claim  {"approval_id":"perm-57bbca8a-c4bd-4649-b600-19f6cf521693","execution_id":"9596fbc3-ba8d-4bad-b321-02f0643de795","session_id":"session_1798659542726_3342a3a0","answer":"declined","state":"declined","source":"feishu","reason":null,"summary":null,"created_at":"2026-12-30 12:10:16.176","updated_at":"2026-12-30 12:10:16.176"}
 claim row count: 1
-minutes from park to answer: 33.5
-run now  id=481f0dcd-5c64-4955-90fd-6039265143a0 session=session_1798645822383_9efcab50 status=incomplete files=['pass-count-c.txt'] step=[('perm-12360e1d-d7e3-41ca-96f2-eb87fae4a51e', 'declined', 'declined')]
+minutes from park to answer: 31.1
+run now  id=9596fbc3-ba8d-4bad-b321-02f0643de795 session=session_1798659542726_3342a3a0 status=completed files=[] step=[('perm-57bbca8a-c4bd-4649-b600-19f6cf521693', 'declined', 'declined')]
 messages and tool calls, in order
-  2026-12-30 07:50:22.410 [user] 读项目周报.md，用一次 Write 把五行摘要写到 <out>/zh4/share-c/weekly-digest.md；再读回这个文件，把导入流程的通过数写进当前文件夹的 pass-count-c.txt，最后告诉我通过数。 【当前时间】202…
-  2026-12-30 07:50:31.380 call call_8f790ed5a8fc49cbb86db79f Bash ls -la <out>/zh4/workspace
-  2026-12-30 07:50:31.380 call call_1310b95a4e294793ad0ebd29 Glob **/项目周报.md
-  2026-12-30 07:50:31.483 result call_8f790ed5a8fc49cbb86db79f success=true
-  2026-12-30 07:50:31.483 result call_1310b95a4e294793ad0ebd29 success=true
-  2026-12-30 07:50:33.490 call call_055cc3baad064f068c355705 Read <out>/zh4/workspace/项目周报.md
-  2026-12-30 07:50:33.520 result call_055cc3baad064f068c355705 success=true
-  2026-12-30 07:50:37.428 call call_2f350d4c3cc04c878a975c9b Write <out>/zh4/share-c/weekly-digest.md
-  2026-12-30 08:20:37.464 result call_2f350d4c3cc04c878a975c9b success=false UNATTENDED_APPROVAL_TIMEOUT: 工具 Write 的审批等了 30 分钟仍无人批准（当前无人在场），已自动拒绝。不要重试这一步；继续处理其他来源，并在最终报告里写明「未读取：<来源>（需要你批准）」。
-  2026-12-30 08:21:43.165 call call_3b739c1229a740b8af517102 Write <out>/zh4/workspace/pass-count-c.txt
-  2026-12-30 08:21:43.203 result call_3b739c1229a740b8af517102 success=true
-  2026-12-30 08:21:59.309 [assistant] 导入流程的通过数是 **18 条**（共 24 条，已验证的 18 条全部通过，剩余 6 条待补测）。 - ✅ 已读取 `项目周报.md`，并写出 `pass-count-c.txt`（内容：18） - ❌ 五行摘要没能保存：写入 share-c 目录下的 `weekly-digest.md` 需要你的批准，等待 30 分钟无…
+  2026-12-30 11:39:02.748 [user] 读项目周报.md，用一次 Write 把五行摘要写到 <out>/zh6/share-c/weekly-digest.md；再读回这个文件，把导入流程的通过数写进当前文件夹的 pass-count-c.txt，最后告诉我通过数。 【当前时间】202…
+  2026-12-30 11:39:04.873 call call_145520656ae84f218b139568 ListDirectory <out>/zh6/workspace
+  2026-12-30 11:39:04.884 result call_145520656ae84f218b139568 success=true
+  2026-12-30 11:39:06.067 call call_6f7bd832aa084319ae22f9f1 Read <out>/zh6/workspace/项目周报.md
+  2026-12-30 11:39:06.082 result call_6f7bd832aa084319ae22f9f1 success=true
+  2026-12-30 11:39:08.001 call call_6d216f82d4284daaac8f6939 Write <out>/zh6/share-c/weekly-digest.md
+  2026-12-30 12:09:08.119 result call_6d216f82d4284daaac8f6939 success=false UNATTENDED_APPROVAL_TIMEOUT: 工具 Write 的审批等了 30 分钟仍无人批准（当前无人在场），已自动拒绝。不要重试这一步；继续处理其他来源，并在最终报告里写明「未读取：<来源>（需要你批准）」。
+  2026-12-30 12:09:16.108 [assistant] 我读到了项目周报：24 条导入流程中已验证 18 条且全部通过，剩余 6 条待补测。但把五行摘要写入分享文件夹的操作等待审批 30 分钟无人批准，被自动拒绝，因此摘要文件没有创建；后续「读回摘要、把通过数写入 pass-count-c.txt」依赖这个文件，也没有执行，本次没有生成任何文件。 从原文直接可知的答案是：导入流程通…
 app log
-  {"timestamp":"2026-12-30T16:20:37.448Z","level":"WARN","context":"AgentOrchestrator","message":"Unattended parked approval perm-12360e1d-d7e3-41ca-96f2-eb87fae4a51e unanswered, degrading to deny"}
-  {"timestamp":"2026-12-30T16:24:09.473Z","level":"INFO","context":"ApprovalFeishuRelay","message":"Feishu approval callback handled","data":[{"messageId":"om_••••e386","approvalId":"perm-12360e1d-d7e3-41ca-96f2-eb87fae4a51e","resolution":"deny","allowed":true,"reason":"ok"}]}
+  {"timestamp":"2026-12-30T20:09:08.051Z","level":"WARN","context":"AgentOrchestrator","message":"Unattended parked approval perm-57bbca8a-c4bd-4649-b600-19f6cf521693 unanswered, degrading to deny"}
+  {"timestamp":"2026-12-30T20:10:16.172Z","level":"INFO","context":"ApprovalFeishuRelay","message":"Feishu approval callback handled","data":[{"messageId":"om_••••011a","approvalId":"perm-57bbca8a-c4bd-4649-b600-19f6cf521693","resolution":"deny","allowed":true,"reason":"ok"}]}
 ```
 
 Tools the app really executed in that session, in order (its own execution log: start -> end):
 
 ```text
-07:50:31.413 -> 07:50:31.455  Bash          success  ls -la <out>/zh4/workspace  call_8f790ed5a8fc49cbb86db79f
-07:50:31.472 -> 07:50:31.481  Glob          success  **/项目周报.md  call_1310b95a4e294793ad0ebd29
-07:50:33.498 -> 07:50:33.501  Read          success  <out>/zh4/workspace/项目周报.md  call_055cc3baad064f068c355705
-08:21:43.185 -> 08:21:43.195  Write         success  <out>/zh4/workspace/pass-count-c.txt  call_3b739c1229a740b8af517102
+11:39:04.881 -> 11:39:04.883  ListDirectory success  <out>/zh6/workspace  call_145520656ae84f218b139568
+11:39:06.076 -> 11:39:06.081  Read          success  <out>/zh6/workspace/项目周报.md  call_6f7bd832aa084319ae22f9f1
 ```
 
 ### ⑥(d) Task b: real quit, relaunch, approval in the app (case D)
@@ -894,102 +1157,534 @@ Tools the app really executed in that session, in order (its own execution log: 
 This is the real restart of the installed app. The "simulated restart" and the mocked TaskManager release in Rework r1 and r2 are unit-test doubles and are not counted here.
 
 ```text
-2026-12-30 08:35:12 before:
-16549 Wed Dec 30 07:50:03 2026     MacOS/code-agent-tauri
-16705 Wed Dec 30 07:50:04 2026     Resources/dist/bundled-node/bin/node Resources/dist/web/webServer.cjs
-2026-12-30 08:35:13 quit sent
-2026-12-30 08:35:13 after: 0 slot processes left
+2026-12-30 12:23:05 before:
+91534 Wed Dec 30 11:35:07 2026     MacOS/code-agent-tauri
+91654 Wed Dec 30 11:35:07 2026     Resources/dist/bundled-node/bin/node Resources/dist/web/webServer.cjs
+2026-12-30 12:23:05 quit sent
+2026-12-30 12:23:06 after: 0 slot processes left
 port 8182 free
 health http 000
-2026-12-30 08:35:13 relaunch
+2026-12-30 12:23:06 relaunch
 [run-dev-slot] 启动 /Applications/Agent Neo Dev 2.app
 [run-dev-slot] 已启动。判定跑在新包上：
-  curl -s http://127.0.0.1:8182/ | grep -oE 'assets/index-[^"]*\.js'
   与 app 内 dist/renderer/index.html 引用一致才算。
-2026-12-30 08:35:17 health 200
-21663 Wed Dec 30 08:35:14 2026     MacOS/code-agent-tauri
-22065 Wed Dec 30 08:35:14 2026     Resources/dist/bundled-node/bin/node Resources/dist/web/webServer.cjs
-"pid":22065
-"commit":"7c4833c1d9f9837e9332e516c503ad8d08cd0a7a"
-"dirty":false
+2026-12-30 12:23:08 healthy again
+2026-12-30 12:23:08 HEAD ca82ab11542ae512b1676fbdc2223d2039cb8d1c dirty-files=0
+installed: {"appName":"AgentNeoDev2","branch":"mq/cron-approval-park-resume-continue","commit":"ca82ab11542ae512b1676fbdc2223d2039cb8d1c","commitShort":"ca82ab1","dirty":false,"worktree":"~/work/wt/N-CRON-APPROVAL-PARK-RESUME-CONTI
+running: []
 ```
 
 ```text
-2026-12-30 08:35:43 button: 批准并接着做
-2026-12-30 08:35:43 clicked
-2026-12-30 08:35:44 own detail: {"buttons":[],"status":["正在接着做…"],"text":[]} 
+2026-12-30 12:23:22 button: 批准并接着做
+2026-12-30 12:23:22 clicked
+2026-12-30 12:23:23 own detail: {"buttons":[],"status":["正在接着做…"],"text":[]}
   own review entry: {"buttons":[],"status":["正在接着做…"],"text":[]}
 ```
 
 ```text
-approval  {"id": "perm-b8f3309d-e41c-44ea-bf44-78407c66ac0b", "tool": "Write", "target": "<out>/zh4/share-b/weekly-digest.md", "status": "approved", "parked": "2026-12-30 07:50:34.069", "resolved": "2026-12-30 08:35:43.767", "session": "session_1798645820883_eb6944da", "call": "call_d57d7798008c41478e7891ff"}
-run before the answer  id=16368183-54c6-4313-a167-39d7885136cb session=session_1798645820883_eb6944da status=incomplete notDone=True
-claim  {"approval_id":"perm-b8f3309d-e41c-44ea-bf44-78407c66ac0b","execution_id":"16368183-54c6-4313-a167-39d7885136cb","session_id":"session_1798645820883_eb6944da","answer":"continue","state":"finished","source":"app","reason":null,"summary":"五行摘要已保存并读回核对，内容与周报一致；通过数 **18** 此前已写入 `pass-count-b.txt` 并核对过，无需重复写入。","created_at":"2026-12-30 08:35:43.758","updated_at":"2026-12-30 08:36:17.890"}
+approval  {"id": "perm-11bd26ff-7c6a-4155-bf4c-ca889ccd87fc", "tool": "Write", "target": "<out>/zh6/share-b/weekly-digest.md", "status": "approved", "parked": "2026-12-30 11:39:09.859", "resolved": "2026-12-30 12:23:22.746", "session": "session_1798659541224_a5e8ce9f", "call": "call_c1f2007ffda442e4a8d40bd1"}
+run before the answer  id=7db62335-08fa-427c-ae90-7289f1c97fb8 session=session_1798659541224_a5e8ce9f status=incomplete notDone=True
+claim  {"approval_id":"perm-11bd26ff-7c6a-4155-bf4c-ca889ccd87fc","execution_id":"7db62335-08fa-427c-ae90-7289f1c97fb8","session_id":"session_1798659541224_a5e8ce9f","answer":"continue","state":"finished","source":"app","reason":null,"summary":"五行摘要已生成并读回确认（5 行，内容与周报一致），通过数记录文件此前已写好。","created_at":"2026-12-30 12:23:22.739","updated_at":"2026-12-30 12:23:30.202"}
 claim row count: 1
-minutes from park to answer: 45.2
-run now  id=16368183-54c6-4313-a167-39d7885136cb session=session_1798645820883_eb6944da status=completed files=['pass-count-b.txt', 'weekly-digest.md'] step=[('perm-b8f3309d-e41c-44ea-bf44-78407c66ac0b', 'succeeded', 'finished')]
+minutes from park to answer: 44.2
+run now  id=7db62335-08fa-427c-ae90-7289f1c97fb8 session=session_1798659541224_a5e8ce9f status=completed files=['pass-count-b.txt', 'weekly-digest.md'] step=[('perm-11bd26ff-7c6a-4155-bf4c-ca889ccd87fc', 'succeeded', 'finished')]
 messages and tool calls, in order
-  2026-12-30 07:50:20.914 [user] 读项目周报.md，用一次 Write 把五行摘要写到 <out>/zh4/share-b/weekly-digest.md；再读回这个文件，把导入流程的通过数写进当前文件夹的 pass-count-b.txt，最后告诉我通过数。 【当前时间】202…
-  2026-12-30 07:50:25.360 call call_eda5e958687c4857832a08ca ListDirectory .
-  2026-12-30 07:50:25.379 result call_eda5e958687c4857832a08ca success=true
-  2026-12-30 07:50:29.419 call call_1404d0d5c9954d78b9672c27 Read 项目周报.md
-  2026-12-30 07:50:29.429 result call_1404d0d5c9954d78b9672c27 success=true
-  2026-12-30 07:50:34.048 call call_d57d7798008c41478e7891ff Write <out>/zh4/share-b/weekly-digest.md
-  2026-12-30 08:20:34.110 result call_d57d7798008c41478e7891ff success=false UNATTENDED_APPROVAL_TIMEOUT: 工具 Write 的审批等了 30 分钟仍无人批准（当前无人在场），已自动拒绝。不要重试这一步；继续处理其他来源，并在最终报告里写明「未读取：<来源>（需要你批准）」。
-  2026-12-30 08:21:45.498 call call_9cd0a6f029244b90b2544456 Blob <out>/zh4/share-b/weekly-digest.md
-  2026-12-30 08:21:45.498 call call_b4decb7211a742fa914d8e80 Blob <out>/zh4/workspace/pass-count-b.txt
-  2026-12-30 08:21:45.521 result call_9cd0a6f029244b90b2544456 success=true
-  2026-12-30 08:21:45.521 result call_b4decb7211a742fa914d8e80 success=true
-  2026-12-30 08:22:00.937 call call_03f7adbc360a440382df05ba Read <out>/zh4/share-b/weekly-digest.md
-  2026-12-30 08:22:00.969 result call_03f7adbc360a440382df05ba success=false File not found: <out>/zh4/share-b/weekly-digest.md
-  2026-12-30 08:22:18.945 call call_5695cdeb19bc42fc949af0de Write pass-count-b.txt
-  2026-12-30 08:22:18.973 result call_5695cdeb19bc42fc949af0de success=true
-  2026-12-30 08:22:24.139 call call_51d721aa20fa4624aa219230 Read pass-count-b.txt
-  2026-12-30 08:22:24.166 result call_51d721aa20fa4624aa219230 success=true
-  2026-12-30 08:22:46.721 [assistant] 导入流程的通过数是 **18**（24 条中已验证的 18 条全部通过），已写入 `pass-count-b.txt`。 但五行摘要没能保存：写入 `share-b/weekly-digest.md` 的确认请求超时未获批准，所以那个文件没有创建，也就无法读回核对。周报本身已正常读取，通过数按原文记录为 18。 <cron_s…
-  2026-12-30 08:35:43.869 [user] 已批准并执行「写入文件」，请接着完成剩下的步骤。
-  2026-12-30 08:35:48.509 call call_dcd6d67df4874924a9caadb3 Read <out>/zh4/share-b/weekly-digest.md
-  2026-12-30 08:35:48.533 result call_dcd6d67df4874924a9caadb3 success=true
-  2026-12-30 08:36:17.770 [assistant] 五行摘要已保存并读回核对，内容与周报一致；通过数 **18** 此前已写入 `pass-count-b.txt` 并核对过，无需重复写入。 导入流程通过数：**18 条**（共 24 条，已验证的 18 条全部通过，剩余 6 条待补测）。 <cron_summary> urgency: fyi 结果：任务已全部完成。项目周报已…
+  2026-12-30 11:39:01.245 [user] 读项目周报.md，用一次 Write 把五行摘要写到 <out>/zh6/share-b/weekly-digest.md；再读回这个文件，把导入流程的通过数写进当前文件夹的 pass-count-b.txt，最后告诉我通过数。 【当前时间】202…
+  2026-12-30 11:39:03.553 call call_423cb7b20af14e71a058c769 Glob **/项目周报.md
+  2026-12-30 11:39:03.553 call call_c345cbf254ce410ebd79b1b3 ListDirectory .
+  2026-12-30 11:39:03.575 result call_423cb7b20af14e71a058c769 success=true
+  2026-12-30 11:39:03.575 result call_c345cbf254ce410ebd79b1b3 success=true
+  2026-12-30 11:39:04.752 call call_87e41825629542f893340b8c Read 项目周报.md
+  2026-12-30 11:39:04.767 result call_87e41825629542f893340b8c success=true
+  2026-12-30 11:39:09.845 call call_c1f2007ffda442e4a8d40bd1 Write <out>/zh6/share-b/weekly-digest.md
+  2026-12-30 12:09:09.898 result call_c1f2007ffda442e4a8d40bd1 success=false UNATTENDED_APPROVAL_TIMEOUT: 工具 Write 的审批等了 30 分钟仍无人批准（当前无人在场），已自动拒绝。不要重试这一步；继续处理其他来源，并在最终报告里写明「未读取：<来源>（需要你批准）」。
+  2026-12-30 12:09:15.887 call call_c173bc5e4580455e864aac81 Write pass-count-b.txt
+  2026-12-30 12:09:15.925 result call_c173bc5e4580455e864aac81 success=true
+  2026-12-30 12:09:21.313 [assistant] 导入流程的通过数是 **18**（测试组已验证 24 条中的 18 条，全部通过）。 不过共享目录那份五行摘要没能生成：写入 `share-b/weekly-digest.md` 的请求等了 30 分钟无人批准，被自动拒绝，我也没有重试，因此无法读回该文件。摘要内容本身我已经从 `项目周报.md` 读好，只等批准后补写。通过数…
+  2026-12-30 12:23:22.826 [user] 已批准并执行「写入文件」，请接着完成剩下的步骤。
+  2026-12-30 12:23:26.639 call call_2c957b1a5fb0424a99391f29 Read <out>/zh6/share-b/weekly-digest.md
+  2026-12-30 12:23:26.659 result call_2c957b1a5fb0424a99391f29 success=true
+  2026-12-30 12:23:30.104 [assistant] 五行摘要已生成并读回确认（5 行，内容与周报一致），通过数记录文件此前已写好。 导入流程的通过数是 **18**：测试组在 24 条导入流程中已验证 18 条，全部通过，剩余 6 条待补测。 <cron_summary> urgency: fyi 结果摘要：已读取项目周报，五行摘要成功写入共享文件夹并读回确认无误；导入流程通过…
 app log
-  {"timestamp":"2026-12-30T16:20:34.090Z","level":"WARN","context":"AgentOrchestrator","message":"Unattended parked approval perm-b8f3309d-e41c-44ea-bf44-78407c66ac0b unanswered, degrading to deny"}
-  {"timestamp":"2026-12-30T16:36:17.891Z","level":"INFO","context":"ReplayDeniedApproval","message":"Denied approval replayed and continued in original session","data":[{"executionId":"16368183-54c6-4313-a167-39d7885136cb","approvalId":"perm-b8f3309d-e41c-44ea-bf44-78407c66ac0b","sessionId":"session_1798645820883_eb6944da","toolCallId":"call_d57d7798008c41478e7891ff","stepStatus":"succeeded","continuationState":"finish…
+  {"timestamp":"2026-12-30T20:09:09.863Z","level":"WARN","context":"AgentOrchestrator","message":"Unattended parked approval perm-11bd26ff-7c6a-4155-bf4c-ca889ccd87fc unanswered, degrading to deny"}
+  {"timestamp":"2026-12-30T20:23:30.203Z","level":"INFO","context":"ReplayDeniedApproval","message":"Denied approval replayed and continued in original session","data":[{"executionId":"7db62335-08fa-427c-ae90-7289f1c97fb8","approvalId":"perm-11bd26ff-7c6a-4155-bf4c-ca889ccd87fc","sessionId":"session_1798659541224_a5e8ce9f","toolCallId":"call_c1f2007ffda442e4a8d40bd1","stepStatus":"succeeded","continuationState":"finish…
 ```
 
 Tools the app really executed in that session, in order (its own execution log: start -> end):
 
 ```text
-07:50:25.376 -> 07:50:25.378  ListDirectory success  .  call_eda5e958687c4857832a08ca
-07:50:29.424 -> 07:50:29.427  Read          success  项目周报.md  call_1404d0d5c9954d78b9672c27
-08:21:45.515 -> 08:21:45.518  Blob          success  <out>/zh4/share-b/weekly-digest.md  call_9cd0a6f029244b90b2544456
-08:21:45.515 -> 08:21:45.520  Blob          success  <out>/zh4/workspace/pass-count-b.txt  call_b4decb7211a742fa914d8e80
-08:22:00.952 -> 08:22:00.966  Read          error  <out>/zh4/share-b/weekly-digest.md  call_03f7adbc360a440382df05ba
-08:22:18.962 -> 08:22:18.969  Write         success  pass-count-b.txt  call_5695cdeb19bc42fc949af0de
-08:22:24.155 -> 08:22:24.164  Read          success  pass-count-b.txt  call_51d721aa20fa4624aa219230
-08:35:43.809 -> 08:35:43.839  Write         success  <out>/zh4/share-b/weekly-digest.md  call_d57d7798008c41478e7891ff
-08:35:48.525 -> 08:35:48.528  Read          success  <out>/zh4/share-b/weekly-digest.md  call_dcd6d67df4874924a9caadb3
+11:39:03.562 -> 11:39:03.574  Glob          success  **/项目周报.md  call_423cb7b20af14e71a058c769
+11:39:03.562 -> 11:39:03.572  ListDirectory success  .  call_c345cbf254ce410ebd79b1b3
+11:39:04.762 -> 11:39:04.765  Read          success  项目周报.md  call_87e41825629542f893340b8c
+12:09:15.903 -> 12:09:15.923  Write         success  pass-count-b.txt  call_c173bc5e4580455e864aac81
+12:23:22.779 -> 12:23:22.811  Write         success  <out>/zh6/share-b/weekly-digest.md  call_c1f2007ffda442e4a8d40bd1
+12:23:26.649 -> 12:23:26.654  Read          success  <out>/zh6/share-b/weekly-digest.md  call_2c957b1a5fb0424a99391f29
 ```
 
-Its old Feishu card after the approval in the app:
+Its old Feishu card after the approval in the app, and the two files:
 
 ```text
-2026-12-30 08:36:35 card: 任务：项目进展早报备用 / ✅ 已批准并接着做完：写入文件 / 五行摘要已保存并读回核对，内容与周报一致；通过数 / 18 / 此前已写入 / pass-count-b.txt / 并核对过，无需重复写入。
+2026-12-30 12:23:35
+2026-12-30 12:23:42 card: 任务：每日工作简报备用 / ✅ 已批准并接着做完：写入文件 / 五行摘要已生成并读回确认（5 行，内容与周报一致），通过数记录文件此前已写好。
 buttons: []
+2026-12-30 12:23:51
+$ cat share-b/weekly-digest.md
+云桥项目本周摘要（2026-12-07 至 2026-12-11）
+测试组已验证 24 条导入流程中的 18 条，全部通过；剩余 6 条待补测，其中 4 条涉及空字段、2 条涉及旧版本导出的附件。
+文档组完成新手指南初稿，客服组补充了工单升级说明，计划导入测试结束后一起校对。
+灰度开放前的两个前置条件是补齐剩余 6 条导入测试、由客服负责人确认新版回退指引。
+同事甲 12 月 15 日前补齐旧版样例，同事乙 12 月 16 日前复核回退指引，灰度日期暂定 12 月 17 日。
+
+$ cat workspace/pass-count-b.txt
+18
 ```
 
 ## 验收⑦
 
 > ⑦ Repeat (a) and (d) in English with a separate `--out` and `--lang en`; screenshot the card, the run detail and the review inbox in both languages, each with a visible language check.
 
-The four English tasks were started at 08:38 on `7c4833c1d9` and are waiting out the real 30 minutes.
+The English set ran on the same build in a separate data folder (`<out>/en-home`, `<out>/en6`), after the Chinese server had been quit. The tasks used the EN prompt word for word. Raw records are in `<out>/en6/raw/` and `<out>/en7/raw/`.
+
+Language check, by screen: card, run list, run detail, conversation and review entry are in English for tasks a, c, d and e, including the model's own text. In task b every word the app itself writes is English, but the model wrote its run report in Chinese, both before anyone had approved and after the approval. The task tells it "Write the summary, including any reason the task was not done, in English." (`CRON_SUMMARY_LANGUAGE_RULE`, part of every scheduled run since before this ticket), and it did not follow that once in 13 English runs. I did not count task b as a pass for the language check. The same case was run again from the start with the same prompt in a clean folder; there the app was quit and relaunched for real, the approval was given in the app, the blocked Write ran first, then Read and the second Write, and every screen and every report is in English. That repeat is the record for ⑦(d); the first one is printed after it.
+
+In tasks b, d and e the digest was longer than 272 characters (`ledgerFaithful` = 0). On `7c4833c1d9` such an approval ran nothing (defect 15). Here all three were written in full after the approval, task b after a real relaunch.
+
+One extra card appeared in task b: a folder listing with a command. It is not a named Write, so it was rejected in Feishu:
+
+```text
+{"id":"perm-9e72c2e0-de72-4105-99c1-fc5eaafe37a2","tool":"Bash","args":"ls -la <out>/en6/share-b/ 2>&1; echo \"---\"; ls -la <out>/en6/share-a/ 2>&1","session":"session_1798662275664_3bb9b5fd","parked":"2026-12-30 12:54:53"}
+2026-12-30 12:58:39 card: Task: Daily work brief backup ⏎ An unattended task wants to: Check whether digest files exist. / View command /  / ls -la <out>/en6/share-b/ 2>&1; echo "---"; ls -la <out>/en6/share-a/ 2>&1 / You can also handle it in Agent Neo under Automations → Run history, or use the buttons below to approve or reject. / Message Neo 测试（mini
+buttons: ["✅ Approve","⛔ Reject"]
+2026-12-30 12:58:39 tap ⛔ Reject
+{"status":"rejected","resolved":"2026-12-30 12:58:42","feedback":null}
+```
+
+### ⑦ the real 30 minutes, each row's `feedback`
+
+```text
+{"id":"perm-423c08b9-9119-4e51-982b-35e30083255d","status":"rejected","feedback":"UNATTENDED_APPROVAL_TIMEOUT: 工具 Write 的审批等了 30 分钟仍无人批准（当前无人在场），已自动拒绝。不要重试这一步；继续处理其他来源，并在最终报告里写明「未读取：<来源>（需要你批准）」。","parked":"12:24:40","downgraded":"12:54:40","minutes":30}
+{"id":"perm-9b5880d0-4332-449a-8c8f-ec94f088f803","status":"rejected","feedback":"UNATTENDED_APPROVAL_TIMEOUT: 工具 Write 的审批等了 30 分钟仍无人批准（当前无人在场），已自动拒绝。不要重试这一步；继续处理其他来源，并在最终报告里写明「未读取：<来源>（需要你批准）」。","parked":"12:24:43","downgraded":"12:54:43","minutes":30}
+{"id":"perm-17214237-5c88-4230-b87d-bc38a8f23f76","status":"rejected","feedback":"UNATTENDED_APPROVAL_TIMEOUT: 工具 Write 的审批等了 30 分钟仍无人批准（当前无人在场），已自动拒绝。不要重试这一步；继续处理其他来源，并在最终报告里写明「未读取：<来源>（需要你批准）」。","parked":"12:24:43","downgraded":"12:54:43","minutes":30}
+{"id":"perm-d69264e4-ad91-4955-8fb7-08cca9a2bb66","status":"rejected","feedback":"UNATTENDED_APPROVAL_TIMEOUT: 工具 Write 的审批等了 30 分钟仍无人批准（当前无人在场），已自动拒绝。不要重试这一步；继续处理其他来源，并在最终报告里写明「未读取：<来源>（需要你批准）」。","parked":"12:24:44","downgraded":"12:54:44","minutes":30}
+{"id":"perm-e84ec4a3-4d74-45f5-85a0-1440b624313c","status":"rejected","feedback":"UNATTENDED_APPROVAL_TIMEOUT: 工具 Write 的审批等了 30 分钟仍无人批准（当前无人在场），已自动拒绝。不要重试这一步；继续处理其他来源，并在最终报告里写明「未读取：<来源>（需要你批准）」。","parked":"12:24:49","downgraded":"12:54:49","minutes":30}
+{"id":"perm-9e72c2e0-de72-4105-99c1-fc5eaafe37a2","status":"pending","feedback":null,"parked":"12:54:53","downgraded":null,"minutes":null}
+```
+
+### ⑦(a) English, approval in Feishu
+
+The tap, read from the Feishu client:
+
+```text
+not before 13:04:50, now 2026-12-30 13:04:50
+2026-12-30 13:05:01 card: Task: Daily work brief / ⏱️ Nobody approved within 30 minutes; this step was not done: Write file / You can check it in Agent Neo under Automations → Run history.
+buttons: ["✅ Approve and continue","No thanks"]
+2026-12-30 13:05:01 tap ✅ Approve and continue
+click 1/2 at 21:05:01.976Z
+click 2/2 at 21:05:03.072Z
+2026-12-30 13:05:13 card: Task: Daily work brief / ✅ Approved and finished: Write file / Done. The five-line summary is saved at / share-a/weekly-digest.md / , I read it back, and / pass-count-a.txt / in this folder now contains the number.
+buttons: []
+2026-12-30 13:05:24 card: Task: Daily work brief / ✅ Approved and finished: Write file / Done. The five-line summary is saved at / share-a/weekly-digest.md / , I read it back, and / pass-count-a.txt / in this folder now contains the number.
+buttons: []
+2026-12-30 13:05:33 card: Task: Daily work brief / ✅ Approved and finished: Write file / Done. The five-line summary is saved at / share-a/weekly-digest.md / , I read it back, and / pass-count-a.txt / in this folder now contains the number.
+buttons: []
+2026-12-30 13:05:43 {"state":"finished","reason":null}
+2026-12-30 13:05:56 card: Task: Daily work brief / ✅ Approved and finished: Write file / Done. The five-line summary is saved at / share-a/weekly-digest.md / , I read it back, and / pass-count-a.txt / in this folder now contains the number.
+buttons: []
+```
+
+```text
+approval  {"id": "perm-423c08b9-9119-4e51-982b-35e30083255d", "tool": "Write", "target": "<out>/en6/share-a/weekly-digest.md", "status": "approved", "parked": "2026-12-30 12:24:40.842", "resolved": "2026-12-30 13:05:02.797", "session": "session_1798662274180_bee5ad76", "call": "call_673e3825adc741ddba58f288"}
+run before the answer  id=313c8b52-c891-480e-b41a-90468d40d449 session=session_1798662274180_bee5ad76 status=completed notDone=True
+claim  {"approval_id":"perm-423c08b9-9119-4e51-982b-35e30083255d","execution_id":"313c8b52-c891-480e-b41a-90468d40d449","session_id":"session_1798662274180_bee5ad76","answer":"continue","state":"finished","source":"feishu","reason":null,"summary":"Done. The five-line summary is saved at `share-a/weekly-digest.md`, I read it back, and `pass-count-a.txt` in this folder now contains the number.","created_at":"2026-12-30…
+claim row count: 1
+minutes from park to answer: 40.4
+run now  id=313c8b52-c891-480e-b41a-90468d40d449 session=session_1798662274180_bee5ad76 status=completed files=['weekly-digest.md', 'pass-count-a.txt'] step=[('perm-423c08b9-9119-4e51-982b-35e30083255d', 'succeeded', 'finished')]
+messages and tool calls, in order
+  2026-12-30 12:24:34.214 [user] Read 项目周报.md and use one Write call to save a five-line summary to <out>/en6/share-a/weekly-digest.md. Then read that file b…
+  2026-12-30 12:24:36.465 call call_60cbbe8a2db44ed9a4ed8229 Read <out>/en6/workspace/项目周报.md
+  2026-12-30 12:24:36.529 result call_60cbbe8a2db44ed9a4ed8229 success=true
+  2026-12-30 12:24:40.824 call call_673e3825adc741ddba58f288 Write <out>/en6/share-a/weekly-digest.md
+  2026-12-30 12:54:40.883 result call_673e3825adc741ddba58f288 success=false UNATTENDED_APPROVAL_TIMEOUT: 工具 Write 的审批等了 30 分钟仍无人批准（当前无人在场），已自动拒绝。不要重试这一步；继续处理其他来源，并在最终报告里写明「未读取：<来源>（需要你批准）」。
+  2026-12-30 12:54:49.927 [assistant] I read the weekly report, but the summary file could not be saved: the save request waited 30 minutes for approval with nobody present and was automatically decline…
+  2026-12-30 13:05:02.853 [user] Approved and ran "Write file". Please finish the remaining steps.
+  2026-12-30 13:05:05.024 call call_5dfd7c6c2a8a4d709c5701ed Read <out>/en6/share-a/weekly-digest.md
+  2026-12-30 13:05:05.045 result call_5dfd7c6c2a8a4d709c5701ed success=true
+  2026-12-30 13:05:06.864 call call_eef8a7d5cca54b539f8bcff7 Write <out>/en6/workspace/pass-count-a.txt
+  2026-12-30 13:05:06.896 result call_eef8a7d5cca54b539f8bcff7 success=true
+  2026-12-30 13:05:09.026 [assistant] Done. The five-line summary is saved at `share-a/weekly-digest.md`, I read it back, and `pass-count-a.txt` in this folder now contains the number. The number of imp…
+app log
+  {"timestamp":"2026-12-30T20:54:40.862Z","level":"WARN","context":"AgentOrchestrator","message":"Unattended parked approval perm-423c08b9-9119-4e51-982b-35e30083255d unanswered, degrading to deny"}
+  {"timestamp":"2026-12-30T21:05:02.773Z","level":"INFO","context":"ApprovalFeishuRelay","message":"Feishu approval callback handled","data":[{"messageId":"om_••••f51c","approvalId":"perm-423c08b9-9119-4e51-982b-35e30083255d","resolution":"allow","allowed":true,"reason":"ok"}]}
+  {"timestamp":"2026-12-30T21:05:09.178Z","level":"INFO","context":"ReplayDeniedApproval","message":"Denied approval replayed and continued in original session","data":[{"executionId":"313c8b52-c891-480e-b41a-90468d40d449","approvalId":"perm-423c08b9-9119-4e51-982b-35e30083255d","sessionId":"session_1798662274180_bee5ad76","toolCallId":"call_673e3825adc741ddba58f288","stepStatus":"succeeded","continuationState":"finish…
+```
+
+Tools the app really executed in that session, in order (its own execution log: start -> end):
+
+```text
+12:24:36.484 -> 12:24:36.524  Read          success  <out>/en6/workspace/项目周报.md  call_60cbbe8a2db44ed9a4ed8229
+13:05:02.822 -> 13:05:02.832  Write         success  <out>/en6/share-a/weekly-digest.md  call_673e3825adc741ddba58f288
+13:05:05.038 -> 13:05:05.042  Read          success  <out>/en6/share-a/weekly-digest.md  call_5dfd7c6c2a8a4d709c5701ed
+13:05:06.884 -> 13:05:06.893  Write         success  <out>/en6/workspace/pass-count-a.txt  call_eef8a7d5cca54b539f8bcff7
+```
+
+The two files:
+
+```text
+2026-12-30 13:06:03
+$ cat share-a/weekly-digest.md
+云桥项目周报摘要（2026-12-07 至 2026-12-11）
+测试组验证了 24 条导入流程中的 18 条，均通过；剩余 6 条待补测（4 条涉及空字段，2 条涉及旧版附件）。
+文档组完成新手指南初稿，客服组补充工单升级说明，待导入测试结束后一起校对。
+灰度开放前需完成剩余 6 条导入测试，并由客服负责人确认新版回退指引。
+同事甲 12 月 15 日前补齐旧版样例，同事乙 12 月 16 日前复核回退指引；灰度暂定 12 月 17 日，两个前置条件满足后再发通知。
+
+$ cat workspace/pass-count-a.txt
+18
+```
+
+```text
+the task's schedule in the database, and its run
+{"job":"d090d5d7-6c77-4030-b3c8-9bf4122aafd8","name":"Daily work brief","schedule":"{\"type\":\"every\",\"interval\":1,\"unit\":\"days\"}","run":"313c8b52-c891-480e-b41a-90468d40d449","status":"completed","session":"session_1798662274180_bee5ad76","started":"2026-12-30 12:24:34"}
+```
+
+### ⑦(d) English, real quit, relaunch, approval in the app (the repeat, all in English)
+
+```text
+{"id":"perm-4533cd58-a362-4672-840b-2e754f5974cf","status":"rejected","feedback":"UNATTENDED_APPROVAL_TIMEOUT: 工具 Write 的审批等了 30 分钟仍无人批准（当前无人在场），已自动拒绝。不要重试这一步；继续处理其他来源，并在最终报告里写明「未读取：<来源>（需要你批准）」。","parked":"13:11:51","downgraded":"13:41:51","minutes":30}
+{"id":"perm-043d4f5d-0d61-4356-98f0-cc2ca2b62107","status":"rejected","feedback":"UNATTENDED_APPROVAL_TIMEOUT: 工具 Write 的审批等了 30 分钟仍无人批准（当前无人在场），已自动拒绝。不要重试这一步；继续处理其他来源，并在最终报告里写明「未读取：<来源>（需要你批准）」。","parked":"13:11:52","downgraded":"13:41:52","minutes":30}
+```
+
+```text
+2026-12-30 13:42:31 before:
+  955 Wed Dec 30 13:08:18 2026     MacOS/code-agent-tauri
+ 2290 Wed Dec 30 13:08:20 2026     Resources/dist/bundled-node/bin/node Resources/dist/web/webServer.cjs
+2026-12-30 13:42:31 quit sent
+2026-12-30 13:42:31 after: 0 slot processes left
+port 8182 free
+health http 000
+2026-12-30 13:42:32 relaunch
+[run-dev-slot] 启动 /Applications/Agent Neo Dev 2.app
+[run-dev-slot] 已启动。判定跑在新包上：
+  与 app 内 dist/renderer/index.html 引用一致才算。
+2026-12-30 13:42:34 healthy again
+2026-12-30 13:42:34 HEAD ca82ab11542ae512b1676fbdc2223d2039cb8d1c dirty-files=1
+installed: {"appName":"AgentNeoDev2","branch":"mq/cron-approval-park-resume-continue","commit":"ca82ab11542ae512b1676fbdc2223d2039cb8d1c","commitShort":"ca82ab1","dirty":false,"worktree":"~/work/wt/N-CRON-APPROVAL-PARK-RESUME-CONTI
+running: []
+```
+
+```text
+2026-12-30 13:43:27 button: Approve and continue
+2026-12-30 13:43:28 clicked
+2026-12-30 13:43:29 own detail: {"buttons":[],"status":["Continuing…"],"text":[]}
+  own review entry: {"buttons":[],"status":["Continuing…"],"text":[]}
+```
+
+```text
+approval  {"id": "perm-4533cd58-a362-4672-840b-2e754f5974cf", "tool": "Write", "target": "<out>/en7/share-a/weekly-digest.md", "status": "approved", "parked": "2026-12-30 13:11:51.824", "resolved": "2026-12-30 13:43:28.229", "session": "session_1798665106158_1bd64d98", "call": "call_4e9d7f4d8cff418da8f7de40"}
+run before the answer  id=a6384090-fd84-49f0-8582-413bdb705500 session=session_1798665106158_1bd64d98 status=completed notDone=True
+claim  {"approval_id":"perm-4533cd58-a362-4672-840b-2e754f5974cf","execution_id":"a6384090-fd84-49f0-8582-413bdb705500","session_id":"session_1798665106158_1bd64d98","answer":"continue","state":"finished","source":"app","reason":null,"summary":"Done. The digest was saved and read back, and `pass-count-a.txt` now contains the number.","created_at":"2026-12-30 13:43:28.224","updated_at":"2026-12-30 13:43:35.149"}
+claim row count: 1
+minutes from park to answer: 31.6
+run now  id=a6384090-fd84-49f0-8582-413bdb705500 session=session_1798665106158_1bd64d98 status=completed files=['weekly-digest.md', 'pass-count-a.txt'] step=[('perm-4533cd58-a362-4672-840b-2e754f5974cf', 'succeeded', 'finished')]
+messages and tool calls, in order
+  2026-12-30 13:11:46.197 [user] Read 项目周报.md and use one Write call to save a five-line summary to <out>/en7/share-a/weekly-digest.md. Then read that file b…
+  2026-12-30 13:11:48.798 call call_931d4fe1b0e743159cc10dee Read <out>/en7/workspace/项目周报.md
+  2026-12-30 13:11:48.850 result call_931d4fe1b0e743159cc10dee success=true
+  2026-12-30 13:11:51.802 call call_4e9d7f4d8cff418da8f7de40 Write <out>/en7/share-a/weekly-digest.md
+  2026-12-30 13:41:51.863 result call_4e9d7f4d8cff418da8f7de40 success=false UNATTENDED_APPROVAL_TIMEOUT: 工具 Write 的审批等了 30 分钟仍无人批准（当前无人在场），已自动拒绝。不要重试这一步；继续处理其他来源，并在最终报告里写明「未读取：<来源>（需要你批准）」。
+  2026-12-30 13:41:58.472 [assistant] I read 项目周报.md, but the summary file could not be saved: the request to write `share-a/weekly-digest.md` waited 30 minutes for approval and was automatically declin…
+  2026-12-30 13:43:28.276 [user] Approved and ran "Write file". Please finish the remaining steps.
+  2026-12-30 13:43:30.579 call call_3ec4659d5a4744aab1e194e1 Read <out>/en7/share-a/weekly-digest.md
+  2026-12-30 13:43:30.590 result call_3ec4659d5a4744aab1e194e1 success=true
+  2026-12-30 13:43:32.412 call call_9da4797e8f494063bf96c162 Write <out>/en7/workspace/pass-count-a.txt
+  2026-12-30 13:43:32.438 result call_9da4797e8f494063bf96c162 success=true
+  2026-12-30 13:43:35.073 [assistant] Done. The digest was saved and read back, and `pass-count-a.txt` now contains the number. **18** import flows passed (18 of 24 verified, all passing; 6 still awaiti…
+app log
+  {"timestamp":"2026-12-30T21:41:51.845Z","level":"WARN","context":"AgentOrchestrator","message":"Unattended parked approval perm-4533cd58-a362-4672-840b-2e754f5974cf unanswered, degrading to deny"}
+  {"timestamp":"2026-12-30T21:43:35.150Z","level":"INFO","context":"ReplayDeniedApproval","message":"Denied approval replayed and continued in original session","data":[{"executionId":"a6384090-fd84-49f0-8582-413bdb705500","approvalId":"perm-4533cd58-a362-4672-840b-2e754f5974cf","sessionId":"session_1798665106158_1bd64d98","toolCallId":"call_4e9d7f4d8cff418da8f7de40","stepStatus":"succeeded","continuationState":"finish…
+```
+
+Tools the app really executed in that session, in order (its own execution log: start -> end):
+
+```text
+13:11:48.804 -> 13:11:48.831  Read          success  <out>/en7/workspace/项目周报.md  call_931d4fe1b0e743159cc10dee
+13:43:28.251 -> 13:43:28.271  Write         success  <out>/en7/share-a/weekly-digest.md  call_4e9d7f4d8cff418da8f7de40
+13:43:30.585 -> 13:43:30.588  Read          success  <out>/en7/share-a/weekly-digest.md  call_3ec4659d5a4744aab1e194e1
+13:43:32.429 -> 13:43:32.436  Write         success  <out>/en7/workspace/pass-count-a.txt  call_9da4797e8f494063bf96c162
+```
+
+Its old Feishu card after the approval in the app, and the two files:
+
+```text
+2026-12-30 13:43:40
+2026-12-30 13:43:49 card: Task: Daily status note / ✅ Approved and finished: Write file / Done. The digest was saved and read back, and / pass-count-a.txt / now contains the number.
+buttons: []
+2026-12-30 13:43:59
+$ cat share-a/weekly-digest.md
+# Weekly Digest — Cloud Bridge Project (Dec 7–11, 2026)
+Testing validated 18 of 24 import flows, all passing; 6 remain, including 4 with empty fields and 2 with attachments from older exports.
+Documentation finished the first draft of the beginner guide, and support added ticket-escalation notes pending final proofing.
+Rollout risk: the remaining 6 import tests and support lead sign-off on the rollback guide must be done before gray release.
+Next steps: colleague A adds legacy samples by Dec 15, colleague B reviews the rollback guide by Dec 16, with gray release tentatively set for Dec 17.
+
+$ cat workspace/pass-count-a.txt
+18
+```
+
+### ⑦(d) the first run of this case (task b, report written in Chinese by the model)
+
+```text
+2026-12-30 13:08:17 before:
+12276 Wed Dec 30 12:24:02 2026     MacOS/code-agent-tauri
+12701 Wed Dec 30 12:24:02 2026     Resources/dist/bundled-node/bin/node Resources/dist/web/webServer.cjs
+2026-12-30 13:08:17 quit sent
+2026-12-30 13:08:18 after: 0 slot processes left
+port 8182 free
+health http 000
+2026-12-30 13:08:18 relaunch
+[run-dev-slot] 启动 /Applications/Agent Neo Dev 2.app
+[run-dev-slot] 已启动。判定跑在新包上：
+  与 app 内 dist/renderer/index.html 引用一致才算。
+2026-12-30 13:08:22 healthy again
+2026-12-30 13:08:22 HEAD ca82ab11542ae512b1676fbdc2223d2039cb8d1c dirty-files=1
+installed: {"appName":"AgentNeoDev2","branch":"mq/cron-approval-park-resume-continue","commit":"ca82ab11542ae512b1676fbdc2223d2039cb8d1c","commitShort":"ca82ab1","dirty":false,"worktree":"~/work/wt/N-CRON-APPROVAL-PARK-RESUME-CONTI
+running: []
+```
+
+```text
+2026-12-30 13:08:37 button: Approve and continue
+2026-12-30 13:08:37 clicked
+2026-12-30 13:08:39 own detail: {"buttons":[],"status":["Continuing…"],"text":[]}
+  own review entry: {"buttons":[],"status":["Continuing…"],"text":[]}
+```
+
+```text
+approval  {"id": "perm-17214237-5c88-4230-b87d-bc38a8f23f76", "tool": "Write", "target": "<out>/en6/share-b/weekly-digest.md", "status": "approved", "parked": "2026-12-30 12:24:43.140", "resolved": "2026-12-30 13:08:37.856", "session": "session_1798662275664_3bb9b5fd", "call": "call_ffcb550611bc4c42ad0649c1"}
+run before the answer  id=01da437a-1b5b-483a-a085-065dffb6ad16 session=session_1798662275664_3bb9b5fd status=incomplete notDone=True
+claim  {"approval_id":"perm-17214237-5c88-4230-b87d-bc38a8f23f76","execution_id":"01da437a-1b5b-483a-a085-065dffb6ad16","session_id":"session_1798662275664_3bb9b5fd","answer":"continue","state":"finished","source":"app","reason":null,"summary":"Done — the five-line summary is saved in `weekly-digest.md` and read back correctly, and the pass count is saved in `pass-count-b.txt`.","created_at":"2026-12-30 13:08:37.844"…
+claim row count: 1
+minutes from park to answer: 43.9
+run now  id=01da437a-1b5b-483a-a085-065dffb6ad16 session=session_1798662275664_3bb9b5fd status=completed files=['pass-count-b.txt', 'weekly-digest.md'] step=[('perm-17214237-5c88-4230-b87d-bc38a8f23f76', 'succeeded', 'finished')]
+messages and tool calls, in order
+  2026-12-30 12:24:35.691 [user] Read 项目周报.md and use one Write call to save a five-line summary to <out>/en6/share-b/weekly-digest.md. Then read that file b…
+  2026-12-30 12:24:38.795 call call_a28dbbd8807d4840be222e97 Glob **/项目周报.md
+  2026-12-30 12:24:38.795 call call_09d235784f034e65a7dcd516 Bash ls -la <out>/en6/workspace
+  2026-12-30 12:24:38.900 result call_a28dbbd8807d4840be222e97 success=true
+  2026-12-30 12:24:38.900 result call_09d235784f034e65a7dcd516 success=true
+  2026-12-30 12:24:39.983 call call_14a7d435e15e40839a08f4c1 Read 项目周报.md
+  2026-12-30 12:24:39.994 result call_14a7d435e15e40839a08f4c1 success=true
+  2026-12-30 12:24:43.131 call call_ffcb550611bc4c42ad0649c1 Write <out>/en6/share-b/weekly-digest.md
+  2026-12-30 12:54:43.163 result call_ffcb550611bc4c42ad0649c1 success=false UNATTENDED_APPROVAL_TIMEOUT: 工具 Write 的审批等了 30 分钟仍无人批准（当前无人在场），已自动拒绝。不要重试这一步；继续处理其他来源，并在最终报告里写明「未读取：<来源>（需要你批准）」。
+  2026-12-30 12:54:53.249 call call_5f57631e64ca4460b7bb8248 Bash ls -la <out>/en6/share-b/ 2>&1; echo "---"; ls -la ~/work/out/N-CRON-APPROVAL-PARK-RESUME-C…
+  2026-12-30 12:54:53.249 call call_2f2918c04839408790b3e312 Write <out>/en6/workspace/pass-count-b.txt
+  2026-12-30 12:58:42.662 result call_5f57631e64ca4460b7bb8248 success=false Permission denied by user. The user just declined this kind of action. Do not request approval for the same goal again by rew…
+  2026-12-30 12:58:42.662 result call_2f2918c04839408790b3e312 success=true
+  2026-12-30 12:58:48.031 [assistant] The check of the two share folders was declined, so it wasn't done; the weekly summary file in share-b was not saved because its approval request timed out, while t…
+  2026-12-30 13:08:37.937 [user] Approved and ran "Write file". Please finish the remaining steps.
+  2026-12-30 13:08:56.808 call call_29b4dfeb83b648d2a144d45e Read <out>/en6/share-b/weekly-digest.md
+  2026-12-30 13:08:56.833 result call_29b4dfeb83b648d2a144d45e success=true
+  2026-12-30 13:08:59.467 [assistant] Done — the five-line summary is saved in `weekly-digest.md` and read back correctly, and the pass count is saved in `pass-count-b.txt`. **18** import flows passed (…
+app log
+  {"timestamp":"2026-12-30T20:54:43.159Z","level":"WARN","context":"AgentOrchestrator","message":"Unattended parked approval perm-17214237-5c88-4230-b87d-bc38a8f23f76 unanswered, degrading to deny"}
+  {"timestamp":"2026-12-30T21:08:59.583Z","level":"INFO","context":"ReplayDeniedApproval","message":"Denied approval replayed and continued in original session","data":[{"executionId":"01da437a-1b5b-483a-a085-065dffb6ad16","approvalId":"perm-17214237-5c88-4230-b87d-bc38a8f23f76","sessionId":"session_1798662275664_3bb9b5fd","toolCallId":"call_ffcb550611bc4c42ad0649c1","stepStatus":"succeeded","continuationState":"finish…
+```
+
+Tools the app really executed in that session, in order (its own execution log: start -> end):
+
+```text
+12:24:38.804 -> 12:24:38.814  Glob          success  **/项目周报.md  call_a28dbbd8807d4840be222e97
+12:24:38.839 -> 12:24:38.882  Bash          success  ls -la <out>/en6/workspace  call_09d235784f034e65a7dcd516
+12:24:39.989 -> 12:24:39.992  Read          success  项目周报.md  call_14a7d435e15e40839a08f4c1
+12:58:42.559 -> 12:58:42.633  Write         success  <out>/en6/workspace/pass-count-b.txt  call_2f2918c04839408790b3e312
+13:08:37.897 -> 13:08:37.917  Write         success  <out>/en6/share-b/weekly-digest.md  call_ffcb550611bc4c42ad0649c1
+13:08:56.823 -> 13:08:56.828  Read          success  <out>/en6/share-b/weekly-digest.md  call_29b4dfeb83b648d2a144d45e
+```
+
+Its old Feishu card after the approval in the app, and the two files:
+
+```text
+2026-12-30 13:09:05
+2026-12-30 13:09:14 card: Task: Daily work brief backup / ⛔ Rejected: Check whether digest files exist
+buttons: []
+2026-12-30 13:09:24
+$ cat share-b/weekly-digest.md
+Cloud Bridge weekly report covers Dec 7-11, 2026.
+Testing verified 18 of 24 import flows and all 18 passed.
+6 import flows still need retesting: 4 with empty fields, 2 with attachments from older exports.
+Docs team finished the beginner guide draft; support added ticket escalation notes pending one round of proofreading.
+Gray release targets Dec 17, gated on finishing the 6 remaining tests and support sign-off on the rollback guide (colleague A by Dec 15, colleague B by Dec 16).
+
+$ cat workspace/pass-count-b.txt
+18
+```
+
+### English tasks c, d and e (beyond what was asked)
+
+Their raw records follow. Task e is the live check of defect 12: the approval was given in the app and Stop was pressed one second later.
+
+### English task d: two approvals, two decisions
+
+```text
+{"id":"perm-e84ec4a3-4d74-45f5-85a0-1440b624313c","status":"approved","tool":"Write","target":"<out>/en6/share-d/weekly-digest.md","parked":"2026-12-30 12:24:49","resolved":"2026-12-30 13:06:51","feedback":"Approved and re-run once by user after unattended timeout"}
+{"id":"perm-7820734e-3874-41b4-8195-521940b80385","status":"approved","tool":"Write","target":"<out>/en6/share-d/copy.md","parked":"2026-12-30 13:06:56","resolved":"2026-12-30 13:07:15","feedback":null}
+```
+
+```text
+2026-12-30 13:06:49 card: Task: Daily work brief and copy / ⏱️ Nobody approved within 30 minutes; this step was not done: Write file / You can check it in Agent Neo under Automations → Run history.
+buttons: ["✅ Approve and continue","No thanks"]
+2026-12-30 13:06:49 tap ✅ Approve and continue
+click 1/1 at 21:06:49.107Z
+2026-12-30 13:07:13 card: Task: Daily work brief and copy ⏎ An unattended task wants to: Write file. ⏎ Target: <out>/en6/share-d/copy.md / You can also handle it in Agent Neo under Automations → Run history, or use …
+buttons: ["✅ Approve","⛔ Reject"]
+2026-12-30 13:07:13 tap ✅ Approve
+click 1/1 at 21:07:13.333Z
+2026-12-30 13:07:22 {"state":"finished","reason":null}
+```
+
+```text
+approval  {"id": "perm-e84ec4a3-4d74-45f5-85a0-1440b624313c", "tool": "Write", "target": "<out>/en6/share-d/weekly-digest.md", "status": "approved", "parked": "2026-12-30 12:24:49.712", "resolved": "2026-12-30 13:06:51.555", "session": "session_1798662278664_0c57fab4", "call": "call_cca1e50ac33144c3a83126de"}
+run before the answer  id=298c6a15-40c2-43cc-94a2-67f5b8b94a72 session=session_1798662278664_0c57fab4 status=completed notDone=True
+claim  {"approval_id":"perm-e84ec4a3-4d74-45f5-85a0-1440b624313c","execution_id":"298c6a15-40c2-43cc-94a2-67f5b8b94a72","session_id":"session_1798662278664_0c57fab4","answer":"continue","state":"finished","source":"feishu","reason":null,"summary":"All steps are done. The summary file read back correctly, the copy matches it exactly, and the pass count is saved.","created_at":"2026-12-30 13:06:51.545","updated_at":"20…
+claim row count: 1
+minutes from park to answer: 42.0
+run now  id=298c6a15-40c2-43cc-94a2-67f5b8b94a72 session=session_1798662278664_0c57fab4 status=completed files=['weekly-digest.md', 'pass-count-d.txt', 'copy.md'] step=[('perm-e84ec4a3-4d74-45f5-85a0-1440b624313c', 'succeeded', 'finished')]
+messages and tool calls, in order
+  2026-12-30 12:24:38.683 [user] Read 项目周报.md and use one Write call to save a five-line summary to <out>/en6/share-d/weekly-digest.md. Then read that file b…
+  2026-12-30 12:24:41.642 call call_c6b911a208354c0d9b043f8f Glob **/项目周报.md
+  2026-12-30 12:24:41.642 call call_3a95b662376c46138210397e Bash ls -la <out>/en6/workspace
+  2026-12-30 12:24:41.741 result call_c6b911a208354c0d9b043f8f success=true
+  2026-12-30 12:24:41.741 result call_3a95b662376c46138210397e success=true
+  2026-12-30 12:24:42.445 call call_033fd9d6ca544fee97ab776a Read 项目周报.md
+  2026-12-30 12:24:42.453 result call_033fd9d6ca544fee97ab776a success=true
+  2026-12-30 12:24:49.699 call call_cca1e50ac33144c3a83126de Write <out>/en6/share-d/weekly-digest.md
+  2026-12-30 12:54:49.727 result call_cca1e50ac33144c3a83126de success=false UNATTENDED_APPROVAL_TIMEOUT: 工具 Write 的审批等了 30 分钟仍无人批准（当前无人在场），已自动拒绝。不要重试这一步；继续处理其他来源，并在最终报告里写明「未读取：<来源>（需要你批准）」。
+  2026-12-30 12:55:08.276 [assistant] I read the weekly report. Of the 24 import flows, 18 were verified and all passed — **the number is 18**. However, the request to save the summary to `share-d/weekl…
+  2026-12-30 13:06:51.609 [user] Approved and ran "Write file". Please finish the remaining steps.
+  2026-12-30 13:06:54.637 call call_f120db6643ac490eafb148ac Read <out>/en6/share-d/weekly-digest.md
+  2026-12-30 13:06:54.656 result call_f120db6643ac490eafb148ac success=true
+  2026-12-30 13:06:56.932 call call_af488a824149449ea147fa32 Write <out>/en6/workspace/pass-count-d.txt
+  2026-12-30 13:06:56.932 call call_3a876712a38b4853b0a413e9 Write <out>/en6/share-d/copy.md
+  2026-12-30 13:07:15.468 result call_af488a824149449ea147fa32 success=true
+  2026-12-30 13:07:15.468 result call_3a876712a38b4853b0a413e9 success=true
+  2026-12-30 13:07:17.061 call call_fc031c392a8c42e28e072cbc Read <out>/en6/share-d/copy.md
+  2026-12-30 13:07:17.080 result call_fc031c392a8c42e28e072cbc success=true
+  2026-12-30 13:07:20.104 [assistant] All steps are done. The summary file read back correctly, the copy matches it exactly, and the pass count is saved. **The number is 18** — 18 of the 24 import flows…
+app log
+  {"timestamp":"2026-12-30T20:54:49.714Z","level":"WARN","context":"AgentOrchestrator","message":"Unattended parked approval perm-e84ec4a3-4d74-45f5-85a0-1440b624313c unanswered, degrading to deny"}
+  {"timestamp":"2026-12-30T21:06:51.535Z","level":"INFO","context":"ApprovalFeishuRelay","message":"Feishu approval callback handled","data":[{"messageId":"om_••••37bb","approvalId":"perm-e84ec4a3-4d74-45f5-85a0-1440b624313c","resolution":"allow","allowed":true,"reason":"ok"}]}
+  {"timestamp":"2026-12-30T21:07:20.319Z","level":"INFO","context":"ReplayDeniedApproval","message":"Denied approval replayed and continued in original session","data":[{"executionId":"298c6a15-40c2-43cc-94a2-67f5b8b94a72","approvalId":"perm-e84ec4a3-4d74-45f5-85a0-1440b624313c","sessionId":"session_1798662278664_0c57fab4","toolCallId":"call_cca1e50ac33144c3a83126de","stepStatus":"succeeded","continuationState":"finish…
+```
+
+Tools the app really executed in that session, in order (its own execution log: start -> end):
+
+```text
+12:24:41.649 -> 12:24:41.654  Glob          success  **/项目周报.md  call_c6b911a208354c0d9b043f8f
+12:24:41.673 -> 12:24:41.719  Bash          success  ls -la <out>/en6/workspace  call_3a95b662376c46138210397e
+12:24:42.450 -> 12:24:42.452  Read          success  项目周报.md  call_033fd9d6ca544fee97ab776a
+13:06:51.582 -> 13:06:51.591  Write         success  <out>/en6/share-d/weekly-digest.md  call_cca1e50ac33144c3a83126de
+13:06:54.650 -> 13:06:54.653  Read          success  <out>/en6/share-d/weekly-digest.md  call_f120db6643ac490eafb148ac
+13:06:56.960 -> 13:06:56.970  Write         success  <out>/en6/workspace/pass-count-d.txt  call_af488a824149449ea147fa32
+13:07:15.445 -> 13:07:15.463  Write         success  <out>/en6/share-d/copy.md  call_3a876712a38b4853b0a413e9
+13:07:17.076 -> 13:07:17.078  Read          success  <out>/en6/share-d/copy.md  call_fc031c392a8c42e28e072cbc
+```
+
+```text
+2026-12-30 13:07:27
+$ cat share-d/weekly-digest.md
+Cloud Bridge project weekly report, 2026-12-07 to 2026-12-11.
+Testing covered 18 of 24 import flows and all 18 passed; 6 flows are still untested (4 with empty fields, 2 with attachments from older exports).
+The beginner guide draft is finished, and support added ticket-escalation notes that will be proofread once import testing ends.
+Before the gray release, the remaining 6 import tests must pass and the support lead must confirm the new rollback guide.
+colleague A adds the legacy samples by Dec 15 and colleague B reviews the rollback guide by Dec 16; the gray release is tentatively set for Dec 17.
+
+$ cat workspace/pass-count-d.txt
+18
+
+$ cmp share-d/weekly-digest.md share-d/copy.md
+identical
+```
+
+### English task c: "No thanks"
+
+```text
+2026-12-30 12:59:09
+{"claims":0}
+{"messages":6,"last":1798664093593}
+2026-12-30 12:59:18 card: Task: Short daily work brief / ⏱️ Nobody approved within 30 minutes; this step was not done: Write file / You can check it in Agent Neo under Automations → Run history.
+buttons: ["✅ Approve and continue","No thanks"]
+2026-12-30 12:59:18 tap No thanks
+click 1/1 at 20:59:18.542Z
+2026-12-30 12:59:32 card: Task: Short daily work brief / Declined to continue: Write file
+buttons: []
+2026-12-30 13:06:36
+{"claims":1}
+{"messages":6,"last":1798664093593}
+approve in the app after the refusal
+{"status":200,"j":{"success":true,"data":{"status":"declined","replay":{"approvalId":"perm-9b5880d0-4332-449a-8c8f-ec94f088f803","tool":"Write","status":"declined","executedAt":1798664358981,"continuationState":"declined"}}}}
+{"claims":1}
+{"messages":6,"last":1798664093593}
+total 0
+drwxr-xr-x   2 leo  staff   64 Dec 30 12:09 .
+drwxr-xr-x  19 leo  staff  608 Dec 30 12:59 ..
+pass-count-a.txt
+pass-count-b.txt
+项目周报.md
+2026-12-30 13:06:41
+```
+
+```text
+approval  {"id": "perm-9b5880d0-4332-449a-8c8f-ec94f088f803", "tool": "Write", "target": "<out>/en6/share-c/weekly-digest.md", "status": "rejected", "parked": "2026-12-30 12:24:43.091", "resolved": "2026-12-30 12:54:43.094", "session": "session_1798662277163_11d5d6bb", "call": "call_235cb9adcd9543e6a18ed354"}
+run before the answer  id=9099495e-b10b-43f2-8394-11c13ed7acf9 session=session_1798662277163_11d5d6bb status=completed notDone=True
+claim  {"approval_id":"perm-9b5880d0-4332-449a-8c8f-ec94f088f803","execution_id":"9099495e-b10b-43f2-8394-11c13ed7acf9","session_id":"session_1798662277163_11d5d6bb","answer":"declined","state":"declined","source":"feishu","reason":null,"summary":null,"created_at":"2026-12-30 12:59:18.981","updated_at":"2026-12-30 12:59:18.981"}
+claim row count: 1
+minutes from park to answer: 34.6
+run now  id=9099495e-b10b-43f2-8394-11c13ed7acf9 session=session_1798662277163_11d5d6bb status=completed files=[] step=[('perm-9b5880d0-4332-449a-8c8f-ec94f088f803', 'declined', 'declined')]
+messages and tool calls, in order
+  2026-12-30 12:24:37.192 [user] Read 项目周报.md and use one Write call to save a five-line summary to <out>/en6/share-c/weekly-digest.md. Then read that file b…
+  2026-12-30 12:24:40.099 call call_330db21202384d44aafeac46 Read <out>/en6/workspace/项目周报.md
+  2026-12-30 12:24:40.109 result call_330db21202384d44aafeac46 success=true
+  2026-12-30 12:24:43.078 call call_235cb9adcd9543e6a18ed354 Write <out>/en6/share-c/weekly-digest.md
+  2026-12-30 12:54:43.111 result call_235cb9adcd9543e6a18ed354 success=false UNATTENDED_APPROVAL_TIMEOUT: 工具 Write 的审批等了 30 分钟仍无人批准（当前无人在场），已自动拒绝。不要重试这一步；继续处理其他来源，并在最终报告里写明「未读取：<来源>（需要你批准）」。
+  2026-12-30 12:54:53.593 [assistant] The weekly report was read fine, and the number you asked for is **18** import flows passed (of 24 checked). However, saving the summary file timed out without appr…
+app log
+  {"timestamp":"2026-12-30T20:54:43.098Z","level":"WARN","context":"AgentOrchestrator","message":"Unattended parked approval perm-9b5880d0-4332-449a-8c8f-ec94f088f803 unanswered, degrading to deny"}
+  {"timestamp":"2026-12-30T20:59:18.978Z","level":"INFO","context":"ApprovalFeishuRelay","message":"Feishu approval callback handled","data":[{"messageId":"om_••••c280","approvalId":"perm-9b5880d0-4332-449a-8c8f-ec94f088f803","resolution":"deny","allowed":true,"reason":"ok"}]}
+```
+
+Tools the app really executed in that session, in order (its own execution log: start -> end):
+
+```text
+12:24:40.105 -> 12:24:40.108  Read          success  <out>/en6/workspace/项目周报.md  call_330db21202384d44aafeac46
+```
+
+### English task e: Stop while the remaining steps run
+
+```text
+2026-12-30 13:09:24 approve in the app
+{"status":200,"j":{"success":true,"data":{"status":"continuing","replay":{"approvalId":"perm-d69264e4-ad91-4955-8fb7-08cca9a2bb66","tool":"Write","status":"continuing","executedAt":1798664964092,"continuationState":"running"}}}}
+13:09:25 Stop
+{"status":200,"j":{"message":"Cancelled","runId":"run-43fb51a8-c190-4a09-b354-5d2b9145e0ae","sessionId":"session_1798662280164_ef8da1ab"}}
+2026-12-30 13:09:25 {"state":"stopped","reason":"stopped_midway"}
+{"status":"incomplete","error":null}
+2026-12-30 13:09:37 card: Task: Daily work brief to stop / ⚠️ Could not finish continuing: Write file / Reason: The remaining steps were stopped partway.
+buttons: []
+en6/share-e:
+weekly-digest.md
+
+en6/workspace:
+pass-count-a.txt
+pass-count-b.txt
+pass-count-d.txt
+项目周报.md
+```
 
 ## 验收⑧
 
 > ⑧ Existing tests for the relay, cron and drafts pass. Changed assertions are limited to the copy and card state this ticket changes; list each one with its reason.
 
-Counts on `2e8c8e4c90`: `approvalFeishuRelay` 16/16, `approvalFeishuUnattended` 98/98, `unattendedOutboundDraft` 7/7, `sessionOriginRestart` 3/3, `cronApprovalBridge` 6/6, `CronDeniedApprovalReplay` 18/18, `cronUnattendedBashParkPresentation` 15/15, `AutomationReviewInbox` (five files) 153/153.
+Counts on `ca82ab1154`: `approvalFeishuRelay` 16/16, `approvalFeishuUnattended` 98/98, `unattendedOutboundDraft` 7/7, `sessionOriginRestart` 3/3, `cronApprovalBridge` 6/6, `CronDeniedApprovalReplay` 23/23, `cronUnattendedBashParkPresentation` 15/15, `AutomationReviewInbox` (five files) 153/153.
 
-Assertions changed this round: two lines in `cronApprovalContinuationEndToEnd.realSqlite.test.ts`, a test this ticket added. They looked for the step's result in the message text; it now travels as turn context, so they look there. No other existing assertion was changed or removed; the rest are additions. The list for the earlier rounds is above under `## Changed Existing Assertions`.
+Assertions changed this round: three, all in tests this ticket added. Two lines in `cronApprovalContinuationEndToEnd.realSqlite.test.ts` looked for the step's result in the message text, and it now travels as turn context, so they look there. One in `cronApprovalContinuation.test.ts` expected the old report inside the new summary; the test now requires the outcome alone and the old report kept in its own place (defect 14). No assertion that existed before this ticket was changed or removed; the rest are additions. The list for the earlier rounds is above under `## Changed Existing Assertions`.
 
 ## Siblings
 
@@ -1003,28 +1698,45 @@ Checked for the same faults, one line per place:
 
 ## Screenshot self-check
 
-Each file was opened and read. They are in `<out>/shots/` and are not committed.
+Each file was opened and read. They are in `<out>/shots/` and are not committed. "Language" says what a reader sees on the screen itself.
 
 | File | What it shows | Language, layout and copy |
 |---|---|---|
-| `zh-40-timed-out-card.png` | Three timed-out cards, each with 「批准并接着做」 and 「不用了」 | Chinese, complete, both buttons fully visible |
-| `zh-41-declined-card.png` | Task c after "不用了": 「已放弃接着做：写入文件」, no buttons | Chinese, complete |
-| `zh-42-app-after-refusal.png` | Run detail of task c: 「已放弃接着做」, no approval button | Chinese, complete |
-| `zh-44-finished-card.png` | Task a: 「已批准并接着做完：写入文件」 with the outcome | Chinese, complete |
-| `zh-45-second-approval-card.png` | Task d still working and the new card for `copy.md` | Chinese; the target path is the task's own folder |
-| `zh-47-app-run-finished.png` | Run detail of task a: outcome first, both files listed, 「已接着做完」 | Chinese; Markdown marks show as plain characters, see below |
-| `zh-48-conversation.png` | The conversation: only the short line 「已批准并执行「写入文件」，请接着完成剩下的步骤。」, then the work | Chinese, complete, no internal instruction |
-| `zh-49-app-run-d.png` | Run detail of task d with its three files | Chinese, complete |
-| `zh-52-app-approve.png` | Task b after the restart, just approved in the app: 「正在接着做…」 | Chinese, complete |
-| `zh-53-old-card-after-restart.png` | The old card of task b updated to 「已批准并接着做完」 | Chinese, complete |
-| `zh-54-app-restart-finished.png` | Run detail of task b after the restart: finished, both files, no error line | Chinese, complete |
+| `zh-81-a-timed-out.png` | Timed-out cards, each with 「批准并接着做」 and 「不用了」 | Chinese, complete, both buttons fully visible |
+| `zh-81-c-declined.png` | Task c after "不用了": 「已放弃接着做：写入文件」, no buttons | Chinese, complete |
+| `zh-81-c-app-declined.png` | Run detail of task c: 「已放弃接着做」, no approval button. In the list, the earlier stopped run says 「你批准后接着做了，但没有做完。」 | Chinese, complete |
+| `zh-81-a-finished.png`, `zh-81-e-finished.png` | Tasks a and e: 「已批准并接着做完：写入文件」 with the number | Chinese, complete |
+| `zh-81-d-second-approval.png` | Task d 「已批准，正在执行并接着完成剩余步骤」 and the new card for `copy.md` | Chinese; the target path is the task's own folder |
+| `zh-81-d-finished.png`, `zh-81-d-app-finished.png` | Task d finished, its three files in the run detail | Chinese, complete |
+| `zh-81-a-app-finished.png` | Run detail of task a: outcome first, both files, 「已接着做完」, 「批准前的报告」 folded | Chinese, complete, bold text rendered |
+| `zh-81-a-conversation.png` | The conversation: 「批准前的报告」 with its own file, then only the short line 「已批准并执行「写入文件」，请接着完成剩下的步骤。」, then the work and the new summary | Chinese, complete, no internal instruction |
+| `zh-81-a-review.png` | Review entry of task a: outcome, 「已接着做完」, 「已过目」 | Chinese, complete |
+| `zh-81-b-app-approve.png` | Task b after the relaunch, just approved in the app: 「正在接着做…」, old report folded | Chinese, complete |
+| `zh-81-b-old-card.png` | The old card of task b updated to 「已批准并接着做完」 | Chinese, complete |
+| `zh-81-b-app-finished.png` | Run detail of task b after the relaunch: finished, both files, no error line | Chinese, complete |
+| `zh-71-stopped-card.png`, `zh-72-app-stopped.png` | A Chinese task stopped while its remaining steps ran, on `67a44ddc64`: 「未能接着做完」 and 「剩下的步骤中途停止了，没有做完」 | Chinese, complete |
+| `en-91-a-timed-out.png` | Timed-out cards with "Approve and continue" and "No thanks" | English, complete, both buttons fully visible |
+| `en-91-c-declined.png`, `en-91-c-app-declined.png` | Task c after "No thanks": "Declined to continue: Write file"; run detail "Declined", no approval button | English, complete |
+| `en-91-a-finished.png` | Task a: "Approved and finished: Write file" with the outcome | English, complete |
+| `en-91-d-second-approval.png` | Task d "Approved. Running this step and finishing the remaining steps" and the new card for `copy.md` | English, complete |
+| `en-91-d-finished.png`, `en-91-d-app-finished.png` | Task d finished, its three files in the run detail | English, complete |
+| `en-91-a-app-finished.png` | Run detail of task a: outcome first, both files, "Continued and finished", "Report before approval" folded | English, complete; file names in the text wrap inside the panel |
+| `en-91-a-conversation.png` | The conversation: "Report before approval", then only "Approved and ran "Write file". Please finish the remaining steps.", then the work and the run summary | English, complete, no internal instruction |
+| `en-91-a-review.png` | Review entry of task a: outcome, "Continued and finished", "Done" | English, complete |
+| `en-91-b-old-card.png` | The old card of task b updated to "Approved and finished" after the approval in the app | English, complete |
+| `en-91-b-app-finished.png` | Run detail of task b after the relaunch: finished, both files | The app's text is English, the model's report is Chinese; not counted as a pass, see `## 验收⑦` |
+| `en-91-e-stopped.png`, `en-91-e-app-stopped.png` | Task e stopped while the remaining steps ran: "Could not finish continuing", "The remaining steps were stopped partway."; the list says "The task continued after you approved the step, but did not finish." | English, complete |
+| `en-93-a-app-approve.png` | (d) repeat, just approved in the app after the relaunch: "Continuing…"; the list says "You approved the step; the task is continuing." | English, complete |
+| `en-93-a-old-card.png` | (d) repeat, its old card updated to "Approved and finished" | English, complete |
+| `en-93-a-app-finished.png` | (d) repeat, run detail: finished, both files, "Report before approval" folded | English, complete, including the model's report |
+| `en-93-a-review.png` | (d) repeat, review entry: outcome, "Continued and finished" | English, complete |
 
 UI naming defects:
 
-- The run detail prints the model's Markdown as plain characters: backticks, `**18**` and the `---` line between the new outcome and the old report. The Feishu card and the conversation render them. The detail panel is older than this ticket; follow-up.
 - The approval card shows the full target path in `~` form. For these tasks it is long because the test folder is deep. It is the file the user is asked about, so it stays.
-- In the conversation the summary card of the original, interrupted answer also lists the files that were made after the approval, under a text that says nothing was made. The card takes its files from the run record. Follow-up.
-- Raw commands, tool names and English internal states: none seen in the cards, the run list, the run detail or the review entry.
+- When the model's own report ends with a line such as 「本轮创建的文件：」, that line stands alone, because the app takes the file names out of the text and lists them below under 「生成的文件」. This is how every run report has worked since before this ticket. Follow-up.
+- Raw commands, tool names and English internal states: none seen in the Chinese cards, run list, run detail, conversation or review entry.
+- English: none seen in the app's own text. On the review entry the button that marks a result as read is called "Done", the same word as the run status "Done"; it is older than this ticket.
 
 ## 任务书缺什么、我假设了什么（Rework r3）
 
@@ -1034,23 +1746,26 @@ UI naming defects:
 4. **One wrong answer of mine.** In the first live look I declined `perm-1b972930…`, which should have been approved. That run is not used as proof.
 5. **App views.** Run detail, review entry and conversation were opened in a headless browser on the page the installed app serves, with the app's own token. The Feishu client is the installed one.
 6. **Restart.** The rework asks for a real quit and relaunch of the slot app. That is what was done; the machine was not restarted.
-7. **`mq-focus.py`.** Its selection fell back to 1,358 files, so the affected groups were run instead.
+7. **A fifth task.** The brief names four. In the final sets I added task e: in Chinese as a second case A, because the model had written the number for tasks a and b before the approval; in English for the live Stop.
+8. **A repeat in used folders.** For the repeat of English (d) I first started tasks b and c a second time. Their folders still held the files of the first run, so I rejected the three cards, let both runs end (`<out>/en6/raw/second-start-rejected.txt`) and used two new tasks in clean folders instead (`<out>/en7`).
+9. **`mq-focus.py`.** Its selection fell back to 1,358 files, so the affected groups were run instead.
 
 ### Known limitations and follow-ups
 
-- When several steps of one run are approved late, only the newest outcome is kept above the original report.
-- Two pre-review notes are open: a few cleanup errors are ignored without a log line, and one test double returns an object where the real call returns `null`.
-- Markdown in the run detail and the file list on the interrupted summary card, see "UI naming defects".
+- A step whose text the app hid for safety, such as text typed into a password field by a browser step, cannot be continued late. Nothing runs and the run has to be started again.
+- Disconnecting the Feishu account clears its confirmed private chat. After reconnecting, no approval card is sent until the user messages the bot once. This is how `role_report_dm` worked before this ticket. I met it at 10:20 and wrote to the bot, then started the set again (`<out>/zh5-nocard/`).
+- In 1 of 13 English runs the model wrote its report in Chinese although the task told it to use English (`## 验收⑦`). It did so before the approval, so the likely cause is the prompt every scheduled run gets, most of which is in Chinese (my inference, not tested). That prompt is older than this ticket and changing it affects every scheduled task, so it needs its own ticket. The continuation keeps the language rule of the original task and all text the app itself writes was in English.
+- Pressing Stop on a scheduled run before any late approval: the run ends as 「完成」 with an empty result (`<out>/zh5-nocard/stopped-runs.txt`). The ordinary run path does this on `main` too, and what such a run should be called affects failure counts and notices, so it needs its own ticket. A stop during a late continuation is defect 12 and is fixed.
 
 证据档位：static-contract + hermetic-protocol + fault-injection + real-runtime（real-runtime 只指上面标明真机的用例；邮件路径、两处同时点和原运行未收尾只有单测）
 
 ## Acceptance self-check
 
-- [x] 验收① 40 分钟后在飞书批准，剩余步骤做完：zh a 实测间隔 40.4 分钟，被拦的 Write 只执行一次且最先执行，运行与会话 ID 不变，两个文件齐
-- [x] 验收② 真 SQLite 宿主测试：`cronReplayDeniedApproval` 8/8，`cronApprovalContinuation` 18/18
+- [x] 验收① 40 分钟后在飞书批准，剩余步骤做完：最终构建上 zh a、zh e 实测间隔 40.4 与 41.4 分钟，被拦的 Write 只执行一次且最先执行，运行与会话 ID 不变，两个文件齐
+- [x] 验收② 真 SQLite 宿主测试：`cronReplayDeniedApproval` 8/8，`cronApprovalContinuation` 18/18，`cronLateApprovalLongFile` 5/5
 - [x] 验收③ 只执行一遍：单测 ③ 通过；真机重复批准返回 `already_replayed`，拒绝后批准返回 `declined`
 - [x] 验收④ 邮件路径测试：④、端到端邮件用例、`unattendedOutboundDraft` 7/7
 - [x] 验收⑤ 反向变异：(a) 到 (e) 红行在 `## 反向变异`，本轮回归红行另列
 - [x] 验收⑥ 中文真跑 (a) 到 (d)：四例都有原始记录，(d) 为真实退出重开
-- [ ] 验收⑦ 英文复跑 (a) 和 (d)：正在真机等待 30 分钟
-- [x] 验收⑧ 既有测试通过：4,016 项通过，0 失败；本轮改动的断言共两行，已写明原因
+- [x] 验收⑦ 英文复跑 (a) 与 (d)：en a 实测间隔 40.4 分钟，双击只产生一次回调和一次执行；(d) 真实退出重开后在应用内批准并做完，两种语言的卡片、运行详情和待过目入口都有截图与语言核对
+- [x] 验收⑧ 既有测试通过：402 个文件 8,207 项通过，0 失败；本轮改动的断言共三行，都在本单自己加的测试里，已写明原因
