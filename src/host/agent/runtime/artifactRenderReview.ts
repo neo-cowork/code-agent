@@ -190,6 +190,28 @@ severity: high（影响阅读或主体破损）| medium（明显难看）| low�
 kind 只能是 overflow | overlap | cramped | low_contrast | template_residue
 severity: high（严重影响观看）| medium（明显缺陷）| low（微调）`;
   }
+  if (kind === 'xlsx') {
+    return `你是表格版面审查员。请看这张「${kind}」第 ${pageNumber} 张工作表的渲染图。按这个顺序检查，只报告让人读不到或读错内容的问题：
+1. overflow：单元格里的字缺了一截、数字显示成 ####、长句被右边的单元格挡住后半句
+2. overlap：图表、图片或形状盖住了单元格里的文字或数字
+3. cramped：行高太小，字的上下被切掉
+4. low_contrast：文字与底色对比过低、难以阅读
+5. template_residue：占位框/示例水印/中文缺字方块(□)残留
+
+下面这些是表格的正常样子，passed 应为 true，不要写进 issues：
+- 右对齐的数字或日期紧挨着下一列左对齐的文字，而每个字都完整
+- 没有网格线、网格线很淡，或两列之间没有竖线
+- 表格或图表旁边有空白
+
+报告 overflow 或 overlap 前，先确认是哪个单元格、缺了或被盖住了哪些字。说不出具体缺了什么，就不要报告。
+
+只返回 JSON，不要其他文字：
+{"passed": true, "issues": []}
+或
+{"passed": false, "issues": [{"kind": "overlap", "description": "写出哪个单元格、哪些字看不到，不要照抄本说明", "severity": "high"}]}
+kind 只能是 overflow | overlap | cramped | low_contrast | template_residue
+severity: high（内容读不到）| medium（明显难看）| low（微调）`;
+  }
   return `你是文档版面审查员。请看这张「${kind}」第 ${pageNumber} 页的渲染图。按这个顺序检查，只报告看得到的问题：
 1. overflow：文字溢出或被截断、表格出页被裁切
 2. overlap：元素重叠、碰撞、互相遮挡（包括装饰图形遮住正文）
@@ -777,6 +799,7 @@ function buildVisualRepairPrompt(issues: readonly ArtifactRenderIssue[]): string
     '交付物视觉审查未通过。请按页修复下面的版面问题，然后重新收尾：',
     ...lines,
     '优先处理溢出/截断，再处理重叠、挤压、低对比、模板残留。',
+    '先用工具改动文件本身并重新保存，再收尾。只重写回复、没有改文件，不算修复。',
     '修完后不要在问题仍在的情况下再次声称已交付。',
     '</artifact-render-review>',
   ].join('\n');

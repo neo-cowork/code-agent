@@ -227,10 +227,40 @@ describe('applyDeliverableCloseGates：表格按整表一页出图', () => {
 
     expect(h.convertOfficeToPdf.mock.calls[0][3]).toEqual({ singlePageSheets: true });
     expect(result.action).toBe('repair');
+    // 真实跑出来的两次：三轮回喂都只换来重写的回复，文件一个字节没动。
+    expect(result.action === 'repair' && result.prompt).toContain('先用工具改动文件本身并重新保存，再收尾。只重写回复、没有改文件，不算修复。');
     expect(stamp?.status).toBe('failed');
     // 两张表各看了一次：每次看到的问题都带自己那张表的序号。
     expect(stamp?.issues).toEqual([1, 2].map((page) => expect.objectContaining({
       file: filePath, page, kind: 'overlap', description: '图表标题压在柱子上', severity: 'high',
     })));
+  });
+
+  // 真实跑出来的误报：日期列右对齐、区域列左对齐，两列的字挨着但都完整，看图的一方报「疑似文字溢出」，
+  // 连打三轮后用户看到「视觉审查未通过」。表格改用自己的审查说明，写清哪些是表格的正常样子。
+  it('表格用表格自己的审查说明：正常排版写明不报，真盖住、真截断仍要报；文档的说明不变', async () => {
+    mkdirSync(workRoot, { recursive: true });
+    const sheet = path.join(workRoot, 'region-summary.xlsx');
+    writeFileSync(sheet, await openpyxlWorkbook({ sheetName: '区域汇总', cells: REGION_SUMMARY, chart: true }));
+    const doc = path.join(workRoot, 'report.docx');
+    await writeCleanDocx(doc);
+    const prompts: string[] = [];
+
+    await runVisualCloseGate([sheet, doc], async (prompt) => {
+      prompts.push(prompt);
+      return JSON.stringify({ passed: true, issues: [] });
+    });
+
+    expect(prompts).toHaveLength(2);
+    const [sheetPrompt, docPrompt] = prompts;
+    expect(sheetPrompt).toContain('第 1 张工作表的渲染图');
+    const [toReport, normal] = sheetPrompt.split('下面这些是表格的正常样子，passed 应为 true，不要写进 issues：');
+    expect(toReport).toContain('数字显示成 ####');
+    expect(toReport).toContain('图表、图片或形状盖住了单元格里的文字或数字');
+    expect(normal).toContain('右对齐的数字或日期紧挨着下一列左对齐的文字，而每个字都完整');
+    expect(normal).toContain('两列之间没有竖线');
+    expect(normal).toContain('说不出具体缺了什么，就不要报告');
+    expect(docPrompt).toContain('你是文档版面审查员');
+    expect(docPrompt).not.toContain('表格的正常样子');
   });
 });

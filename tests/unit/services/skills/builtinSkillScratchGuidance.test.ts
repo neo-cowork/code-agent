@@ -100,6 +100,14 @@ describe('built-in skill shared ./.work/ scratch guidance', () => {
     expect(block).toMatch(/\n6\. 公式重算验证: 用 ExcelAutomate 的 validate_formulas（recalc: true）。没有这个工具时才用下面的脚本[^\n]*不要和建表命令连成一条/);
   });
 
+  it('the built-in xlsx skill puts the chart below the notes, so a long note is not covered by the chart', async () => {
+    const resolved = resolveSkillInvocationFromSkills('/xlsx summarize sales.xlsx', ALL_BUILTIN_SKILLS);
+    const { block } = await buildSkillInvocationContext(resolved!, '/tmp/skill-work');
+    const charts = block.slice(block.indexOf('## 图表'), block.indexOf('## openpyxl 注意事项'));
+    expect(charts).toContain('图表的锚点单元格从最后一行说明下面空一行开始');
+    expect(charts).toContain('不要把图表放在说明那几行的右边');
+  });
+
   describe('requested deliverable location', () => {
     const skillText = fs.readFileSync(
       fileURLToPath(new URL('../../../../resources/skills/frontend-slides/SKILL.md', import.meta.url)),
