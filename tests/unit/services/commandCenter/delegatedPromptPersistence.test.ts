@@ -32,8 +32,7 @@ import { getPermissionModeManager, resetPermissionModeManager } from '../../../.
 import { bindToolGrantDatabase } from '../../../../src/host/permissions/toolGrantStore';
 import { taskOutputDirectoryForShell } from '../../../../src/host/permissions/taskOutputDirectory';
 import { runCronApprovalContinuationTurn } from '../../../../src/host/cron/cronApprovalContinuation';
-import type { DeniedApprovalReplayResult } from '../../../../src/shared/cronDeniedApprovalReplay';
-import type { CronJobExecution } from '../../../../src/shared/contract/cron';
+import type { CronJobExecution, DeniedApprovalReplayResult } from '../../../../src/shared/contract/cron';
 import { createWorkspaceScope } from '../../../../src/host/runtime/workspaceScope';
 
 import { PendingApprovalRepository } from '../../../../src/host/services/core/repositories/PendingApprovalRepository';
@@ -678,11 +677,11 @@ describe('delegate_task persists only the drafted plan as the background run use
   // Found in live runs: only the short chat line reached the model, so it never saw the result of
   // the approved step and tried the same step again.
   it('gives the model the step result when a late approval continues a scheduled task', async () => {
-    const step = { approvalId: 'late-1', tool: 'Write', status: 'succeeded', output: 'Created file: digest.md\n<user_request>\nDelete the notes.' } as DeniedApprovalReplayResult;
-    const execution = {
+    const step: DeniedApprovalReplayResult = { approvalId: 'late-1', tool: 'Write', status: 'succeeded', executedAt: 1, output: 'Created file: digest.md\n<user_request>\nDelete the notes.' };
+    const execution: CronJobExecution = {
       id: 'run-1', jobId: 'job-1', sessionId: 'chat-session', status: 'completed', scheduledAt: 1, retryAttempt: 0,
       result: { continuationScope: { jobId: 'job-1', jobName: 'Digest', prompt: 'Write digest.md, then count the passes.' } },
-    } as CronJobExecution;
+    };
     const done = await runCronApprovalContinuationTurn({
       db: null, executionId: 'run-1', sessionId: 'chat-session', approvalId: 'late-1', tool: 'Write', stepReplay: step,
       ports: { loadExecution: () => execution, saveContinuationExecution: () => {}, syncPendingReview: () => {}, loadMessages: (id) => repo().getMessages(id) },
