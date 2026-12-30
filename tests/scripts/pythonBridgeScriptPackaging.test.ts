@@ -20,6 +20,7 @@ function callsIn({ file, text }: Input) {
   const source = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true);
   const calls: string[] = [];
   const bindings = new Set<string>();
+  const specifiers = new Set<string>();
   const namespaces = new Set<string>();
   const declarations = new Set<ts.Node>();
   const references: ts.Identifier[] = [];
@@ -30,6 +31,10 @@ function callsIn({ file, text }: Input) {
   }
 
   function collect(node: ts.Node) {
+    if (ts.isFunctionDeclaration(node) && resolve(file) === resolve(bridge + '.ts') && node.name?.text === entry) {
+      bindings.add(entry);
+      declarations.add(node.name);
+    }
     if (ts.isStringLiteralLike(node) && node.text.includes('pythonBridge') && isBridge(file, node.text)) {
       const parent = node.parent;
       if (ts.isImportDeclaration(parent) && parent.moduleSpecifier === node) {
@@ -46,9 +51,10 @@ function callsIn({ file, text }: Input) {
             }
           }
         }
-      } else if (ts.isExportDeclaration(parent) || ts.isExternalModuleReference(parent)
-        || (ts.isCallExpression(parent) && (parent.expression.kind === ts.SyntaxKind.ImportKeyword
-          || parent.expression.getText() === 'require'))) {
+      } else if (ts.isVariableDeclaration(parent) && parent.initializer === node && ts.isIdentifier(parent.name)) {
+        specifiers.add(parent.name.text);
+        declarations.add(parent.name);
+      } else if (!ts.isLiteralTypeNode(parent)) {
         fail(parent);
       }
     }
@@ -63,6 +69,8 @@ function callsIn({ file, text }: Input) {
     if (declarations.has(id)) return;
     const parent = id.parent;
     if (ts.isPropertyAccessExpression(parent) && parent.name === id) return;
+    // A stored module path must not hide an import(), require() or another escape.
+    if (specifiers.has(id.text)) fail(parent);
     if (bindings.has(id.text)) return id;
     if (namespaces.has(id.text)) {
       if (!ts.isPropertyAccessExpression(parent)) fail(parent);
@@ -201,6 +209,36 @@ describe('bridge scanner', () => {
   ])('rejects %s even alongside valid calls', expression => {
     expect(() => run(valid + expression)).toThrow(/example\.tsx:1: unsupported Python bridge use/);
   });
+  // A second valid caller keeps the zero-call guard from masking missed bindings.
+  function alongsideValid(other: Input) {
+    check(scan([{ file, text: valid }, other]), mapped);
+  }
+
+  it.each(['import', 'require'])('rejects %s via a bridge path constant only', load => {
+    const module = (specifier: string) => ({
+      file: 'src/host/loader.ts',
+      text: `async function load(name: string) {
+        const path = '${specifier}';
+        const { executePythonScript: run } = await ${load}(path);
+        await run(name, []);
+      }`,
+    });
+    expect(() => alongsideValid(module('unrelated'))).not.toThrow();
+    expect(() => alongsideValid(module('@host/tools/utils/pythonBridge'))).toThrow(load + '(path)');
+  });
+
+  it.each(['executePythonScript', 'alias'])('checks bridge-local %s calls', callee => {
+    const local = (arg: string) => ({
+      file: bridge + '.ts',
+      text: `export function executePythonScript(name: string) {}
+        const alias = executePythonScript;
+        ${callee}(${arg});`,
+    });
+    expect(() => alongsideValid(local('"pdf_tools.py"'))).not.toThrow();
+    expect(() => alongsideValid(local('"demo-meeting-asr.py"'))).toThrow('demo-meeting-asr.py');
+    expect(() => alongsideValid(local('name'))).toThrow(callee + '(name)');
+  });
+
   it('rejects a wrong destination', () => {
     expect(() => run(valid, { '../scripts/pdf_tools.py': 'pdf_tools.py' })).toThrow('expected scripts/pdf_tools.py');
   });
