@@ -34,6 +34,15 @@ const BUILTIN_TRUTHFUL_REPLY_GUIDANCE =
   + 'state any condition, date or owner they give, and call only the detail that is really absent missing. '
   + 'When the file lists several open items, name them all or say how many there are; never present one of them as the only one.';
 
+// 真实跑出来的两份英文成品：纪要把“某天验证完再做”的待办截止标成来源未定；brief 把“某日前”当成“某日当天”，误报日期冲突。
+const BUILTIN_SOURCE_TIMING_GUIDANCE =
+  '\n\nTiming from the sources, in the file and in the reply: timing tied to an event ("after the check passes", "once the draft is signed") is stated timing. '
+  + 'Write it in the source\'s own terms, never as missing, and never as a date or clock time the source does not give; if only the exact time is open, say only that. '
+  + 'Keep the qualifier of every date or day (before, by, on, after, no later than): "before the 8th" is a limit, not "on the 8th". '
+  + 'Report a date conflict only when no date can satisfy both statements, or when a source contradicts itself; a planned day that falls before a deadline agrees with that deadline, and a planned day agrees with "after X" as long as X can be done by then. '
+  + 'Owners and deadlines the sources really do not give are still marked as pending, real conflicts are still reported, '
+  + 'and when the sources do not say whether two events are the same one, say that instead of calling it a conflict.';
+
 /** 技能的 allowed-tools 里两种写法都有。 */
 const FILE_WRITE_TOOLS: ReadonlySet<string> = new Set(['Write', 'write_file']);
 
@@ -459,7 +468,7 @@ export async function buildSkillInvocationContext(
     promptContent += BUILTIN_BASH_SCRATCH_GUIDANCE;
   }
   if (skill.source === 'builtin' && allowedTools.some((name) => isBashToolName(name) || FILE_WRITE_TOOLS.has(name))) {
-    promptContent += BUILTIN_USER_LANGUAGE_GUIDANCE + BUILTIN_TRUTHFUL_REPLY_GUIDANCE;
+    promptContent += BUILTIN_USER_LANGUAGE_GUIDANCE + BUILTIN_TRUTHFUL_REPLY_GUIDANCE + BUILTIN_SOURCE_TIMING_GUIDANCE;
   }
 
   const contextModifier: SkillContextModifier = {};
