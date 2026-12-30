@@ -222,7 +222,7 @@ describe('Toast short-feedback slot vs MeetingReminderSlot separation', () => {
 });
 
 describe('meetingReminderNoticeStore cross-meeting snapshot ordering', () => {
-  it('preserves meeting B reminder when A snapshot is cached first, B notification arrives, and B snapshot refreshes', () => {
+  it('preserves meeting B reminder when A snapshot shares title prefix, B notification arrives with meetingId before status refresh, and B snapshot arrives within 2m lead', () => {
     const now = Date.now();
     useMeetingSessionStore.setState({
       status: {
@@ -230,42 +230,48 @@ describe('meetingReminderNoticeStore cross-meeting snapshot ordering', () => {
         silenceMs: 0,
         silenceWarning: false,
         lastEnded: null,
-        upcoming: { id: 'meeting-a', title: '架构评审', startAtMs: now + 60_000 },
+        upcoming: { id: 'meeting-a', title: '产品周会', startAtMs: now + 15_000 },
       },
     });
 
-    // B notification arrives in background BEFORE status poll switches from A -> B
+    // B shares title prefix with A ("产品周会" vs "产品周会 续会") and arrives with meetingId before status poll switches A -> B
     useMeetingReminderNoticeStore.getState().prepare(
-      { id: 'notif-b', title: '「产品周会」快开始了', body: '要记这场会吗？' },
+      {
+        id: 'notif-b',
+        meetingId: 'meeting-b',
+        startAtMs: now + 90_000,
+        title: '「产品周会 续会」快开始了',
+        body: '要记这场会吗？',
+      },
       true,
     );
 
-    // Status poll now switches upcoming from A -> B
+    // Status poll switches upcoming from A -> B (within 2-minute lead window)
     useMeetingSessionStore.setState({
       status: {
         current: null,
         silenceMs: 0,
         silenceWarning: false,
         lastEnded: null,
-        upcoming: { id: 'meeting-b', title: '产品周会', startAtMs: now + 300_000 },
+        upcoming: { id: 'meeting-b', title: '产品周会 续会', startAtMs: now + 90_000 },
       },
     });
 
-    // User returns to foreground -> B reminder must still be revealed, not cleared by A -> B transition
     useMeetingReminderNoticeStore.getState().onReturn();
     expect(useMeetingReminderNoticeStore.getState().notice).toMatchObject({
       id: 'notif-b',
-      title: '「产品周会」快开始了',
+      meetingId: 'meeting-b',
+      title: '「产品周会 续会」快开始了',
     });
 
-    // Later when calendar advances past B -> C, B reminder is cleared
+    // Calendar advancing past B -> C clears B reminder
     useMeetingSessionStore.setState({
       status: {
         current: null,
         silenceMs: 0,
         silenceWarning: false,
         lastEnded: null,
-        upcoming: { id: 'meeting-c', title: '复盘会', startAtMs: now + 900_000 },
+        upcoming: { id: 'meeting-c', title: '产品周会 终场', startAtMs: now + 115_000 },
       },
     });
     expect(useMeetingReminderNoticeStore.getState().notice).toBeNull();

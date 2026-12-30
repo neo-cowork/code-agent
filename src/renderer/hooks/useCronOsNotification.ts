@@ -65,6 +65,7 @@ function extractResolvedRequestId(request: unknown): string | undefined {
 }
 
 function isMeetingReminderEvent(event: NotificationShowEvent): boolean {
+  if (event.meetingReminder) return true;
   if (event.failure === true || event.sessionId || event.jobId || event.urgent !== true) return false;
   return isMeetingReminderNotificationTitle(event.title);
 }
@@ -207,7 +208,7 @@ export function useCronOsNotification(
       notice: { title: string; body: string },
       overrideId?: string,
       onDeliveryOutcome?: (outcome: PostDeliveryOutcome) => void,
-      hasNewPendingItems?: boolean,
+      pendingKeys?: readonly string[],
     ) => {
       const effectiveId = overrideId ?? event.id;
       void postOsNotification(notice, {
@@ -217,7 +218,14 @@ export function useCronOsNotification(
         urgent: event.urgent === true,
         failure: event.failure === true,
         viewingSession: isViewingSession(event),
-        ...(onDeliveryOutcome ? { onDeliveryOutcome, pendingApproval: true, hasNewPendingItems } : {}),
+        ...(event.meetingReminder
+          ? {
+              meetingReminder: true,
+              meetingId: event.meetingReminder.id,
+              ...(event.meetingReminder.startAtMs !== undefined ? { meetingStartAtMs: event.meetingReminder.startAtMs } : {}),
+            }
+          : {}),
+        ...(onDeliveryOutcome ? { onDeliveryOutcome, pendingApproval: true, ...(pendingKeys ? { pendingKeys } : {}) } : {}),
         ...(event.chatNotice ? {
           chatNotice: true,
           onForeground: () => {
@@ -280,7 +288,8 @@ export function useCronOsNotification(
       // 仅在原生通知实际投递成功（outcome === 'dispatched'）时才更新 deliveredCount
       // 并释放点击去重锁；若 suppressed / failed（error / denied / unavailable），
       // 保持 deliveredCount=null（允许下次 blur 重试）且保留旧点击去重锁防止双次路由。
-      const { bannerId, count, deliverySeq, hasNewItems } = cmd;
+      const { bannerId, count, deliverySeq } = cmd;
+      const pendingKeys = cmd.events.map((item) => item.dedupeKey ?? item.id);
       postBanner(anchor, formatPendingNotice(cmd.events), bannerId, (outcome) => {
         if (outcome === 'dispatched') {
           if (osPendingTracker.markDelivered(bannerId, count, deliverySeq)) {
@@ -289,7 +298,7 @@ export function useCronOsNotification(
         } else {
           osPendingTracker.markDeliverySuppressed(bannerId, deliverySeq);
         }
-      }, hasNewItems);
+      }, pendingKeys);
     };
 
     const openFromNotification = () => {

@@ -19,6 +19,8 @@ interface MeetingReminderNotice {
   id: string;
   title: string;
   body: string;
+  meetingId?: string;
+  startAtMs?: number;
   action?: MeetingReminderAction;
 }
 
@@ -55,7 +57,7 @@ function parseReminderSubject(title: string): ParsedReminderSubject {
   return null;
 }
 
-function matchesUpcomingMeeting(parsed: ParsedReminderSubject, upcoming: MeetingUpcoming): boolean {
+function matchesUpcomingFallbackTitle(parsed: ParsedReminderSubject, upcoming: MeetingUpcoming): boolean {
   if (!parsed) return true;
   const upcomingTitle = upcoming.title.trim();
   if (parsed.kind === 'untitled') {
@@ -65,7 +67,7 @@ function matchesUpcomingMeeting(parsed: ParsedReminderSubject, upcoming: Meeting
       || upcomingTitle.toLowerCase() === 'a meeting on your calendar'
     );
   }
-  return upcomingTitle === parsed.subject || upcomingTitle.startsWith(parsed.subject);
+  return upcomingTitle === parsed.subject;
 }
 
 // 前台回落与后台待展示共用一次有效期。宿主最早在开始前 LEAD 提醒，开始后 LEAD 撤下。
@@ -74,6 +76,7 @@ export const useMeetingReminderNoticeStore = create<MeetingReminderNoticeState>(
   let revealOnReturn = false;
   let expiresAt = 0;
   let matchedMeetingId: string | null = null;
+  let seenMatchedSnapshot = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let unsubscribe: (() => void) | undefined;
 
@@ -84,6 +87,7 @@ export const useMeetingReminderNoticeStore = create<MeetingReminderNoticeState>(
     pending = null;
     revealOnReturn = false;
     matchedMeetingId = null;
+    seenMatchedSnapshot = false;
     if (get().notice) set({ notice: null });
   };
   const reveal = () => {
@@ -91,7 +95,7 @@ export const useMeetingReminderNoticeStore = create<MeetingReminderNoticeState>(
     if (
       status?.current
       || Date.now() >= expiresAt
-      || (matchedMeetingId !== null && status?.upcoming?.id !== matchedMeetingId)
+      || (seenMatchedSnapshot && matchedMeetingId !== null && status?.upcoming?.id !== matchedMeetingId)
     ) {
       clear();
       return false;
@@ -108,7 +112,8 @@ export const useMeetingReminderNoticeStore = create<MeetingReminderNoticeState>(
     const initial = useMeetingSessionStore.getState().status;
     const receivedAt = Date.now();
     const lead = MEETING_SESSION_LIMITS.CALENDAR_LEAD_MS;
-    const parsed = parseReminderSubject(notice.title);
+    const explicitMeetingId = notice.meetingId?.trim() || null;
+    const parsed = explicitMeetingId ? null : parseReminderSubject(notice.title);
     expiresAt = receivedAt + 2 * lead;
     const scheduleExpiry = (startAtMs?: number) => {
       if (startAtMs !== undefined) expiresAt = Math.min(expiresAt, startAtMs + lead);
@@ -118,13 +123,25 @@ export const useMeetingReminderNoticeStore = create<MeetingReminderNoticeState>(
     if (initial?.current) return () => false;
     pending = notice;
     revealOnReturn = onReturn;
-    if (initial?.upcoming && matchesUpcomingMeeting(parsed, initial.upcoming)) {
+
+    if (explicitMeetingId !== null) {
+      matchedMeetingId = explicitMeetingId;
+      if (initial?.upcoming?.id === explicitMeetingId) {
+        seenMatchedSnapshot = true;
+        scheduleExpiry(notice.startAtMs ?? initial.upcoming.startAtMs);
+      } else {
+        scheduleExpiry(notice.startAtMs);
+      }
+    } else if (initial?.upcoming && matchesUpcomingFallbackTitle(parsed, initial.upcoming)) {
       matchedMeetingId = initial.upcoming.id;
-      scheduleExpiry(initial.upcoming.startAtMs);
+      seenMatchedSnapshot = true;
+      scheduleExpiry(notice.startAtMs ?? initial.upcoming.startAtMs);
     } else {
-      scheduleExpiry(undefined);
+      scheduleExpiry(notice.startAtMs);
     }
-    // 按会议身份关联日历快照：上一场会议 A 的缓存快照不得污染或误清抢先到达的下一场会议 B 提醒。
+
+    // 优先按宿主传入的 EventKit meetingId 与 startAtMs 精确关联：即使前后两场会议同名或标题互为前缀，
+    // 上一场会议 A 的缓存快照也不会污染或误清抢先到达的下一场会议 B 提醒。
     unsubscribe = useMeetingSessionStore.subscribe(({ status }, previous) => {
       if (!status || status === previous.status) return;
       const endedAt = status.lastEnded?.endedAtMs;
@@ -134,6 +151,21 @@ export const useMeetingReminderNoticeStore = create<MeetingReminderNoticeState>(
       }
       const upcoming = status.upcoming;
       if (!upcoming) return;
+
+      if (explicitMeetingId !== null) {
+        if (upcoming.id === explicitMeetingId) {
+          seenMatchedSnapshot = true;
+          scheduleExpiry(upcoming.startAtMs);
+        } else if (
+          seenMatchedSnapshot
+          || (notice.startAtMs !== undefined && upcoming.startAtMs > notice.startAtMs)
+          || (previous.status?.upcoming && previous.status.upcoming.id !== upcoming.id)
+        ) {
+          clear();
+        }
+        return;
+      }
+
       if (matchedMeetingId !== null) {
         if (upcoming.id !== matchedMeetingId) {
           clear();
@@ -142,8 +174,9 @@ export const useMeetingReminderNoticeStore = create<MeetingReminderNoticeState>(
         }
         return;
       }
-      if (matchesUpcomingMeeting(parsed, upcoming)) {
+      if (matchesUpcomingFallbackTitle(parsed, upcoming)) {
         matchedMeetingId = upcoming.id;
+        seenMatchedSnapshot = true;
         scheduleExpiry(upcoming.startAtMs);
       } else if (previous.status?.upcoming && previous.status.upcoming.id !== upcoming.id) {
         clear();

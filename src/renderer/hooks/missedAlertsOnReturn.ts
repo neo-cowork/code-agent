@@ -171,6 +171,7 @@ export function createOsPendingNotificationTracker() {
   ): OsPendingBannerCommand | null => {
     const remaining = group.events.filter((event) => {
       if (keep(event)) return true;
+      group.deliveredKeys.delete(eventPendingKey(event));
       if (event.dedupeKey) rememberCapped(settledKeys, event.dedupeKey);
       return false;
     });

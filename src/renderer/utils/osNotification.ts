@@ -42,12 +42,9 @@ let deniedNoticeRecheckInFlight: Promise<void> | null = null;
 /** In-flight postOsNotification promises keyed by notification id so same-ID upserts & retracts run in strict order. */
 const inflightPostsById = new Map<string, Promise<void>>();
 const browserNotifications = new Map<string, Notification>();
-// 仅成功发到旧插件的待审批横幅无法按 ID 更新。按实际投递结果判断，不能只看 Tauri 模式。
-const legacyPendingIds = new Set<string>();
-
-function supportsInPlaceOsNotificationUpdate(id: string): boolean {
-  return !legacyPendingIds.has(id);
-}
+// 仅成功发到旧插件的待审批横幅无法按 ID 原地替换：按 bannerId 记录当前已送达的未决请求键集合，
+// 在同 ID 串行队列真正执行时动态判定是否存在新请求键，并及时释放已结算的可复用 dedupeKey。
+const legacyDeliveredKeysById = new Map<string, Set<string>>();
 
 /** UNC 授权被拒（macOS 侧关了通知，或包未被系统授权）。超时等其它失败不算：
  *  那不是用户能在系统设置里打开的，引导过去也白去。 */
@@ -275,7 +272,7 @@ export async function retractOsNotification(id: string): Promise<void> {
     browserNotifications.delete(id);
     browserNotification.close();
   }
-  legacyPendingIds.delete(id);
+  legacyDeliveredKeysById.delete(id);
   if (!isTauriMode()) return;
   let result: NativeSystemNotificationResult;
   try {
@@ -312,7 +309,10 @@ export type PostFlags = {
   failure?: boolean;
   viewingSession?: boolean;
   meetingReminder?: boolean;
+  meetingId?: string;
+  meetingStartAtMs?: number;
   pendingApproval?: boolean;
+  pendingKeys?: readonly string[];
   hasNewPendingItems?: boolean;
   onDeliveryOutcome?: (outcome: PostDeliveryOutcome) => void;
   onOpen?: () => void;
@@ -343,11 +343,28 @@ async function postOsNotificationInner(
   flags: PostFlags,
   reportDelivery: (r: Record<string, unknown>) => void,
 ): Promise<void> {
-  // 同 ID 队列内判断：旧插件仅抑制无新增请求的纯计数同步（3→2→1 或切后台重推已通知项），跨窗口新增请求仍正常投递。
-  if (flags.pendingApproval && flags.hasNewPendingItems !== true && flags.id && !supportsInPlaceOsNotificationUpdate(flags.id)) {
-    flags.onDeliveryOutcome?.('suppressed');
-    reportDelivery({ mode: 'tauri', backend: 'legacy', dispatched: false, reason: 'unsupported-update' });
-    return;
+  // 同 ID 串行队列内实时判定：根据前序实际成功发到旧插件的请求键集合区分「新增/复用新请求」与「纯减项/重推」，并保留首条失败时的重试能力。
+  const effectivePendingKeys = flags.pendingApproval && flags.id
+    ? (flags.pendingKeys && flags.pendingKeys.length > 0
+      ? flags.pendingKeys
+      : flags.hasNewPendingItems === true
+        ? [`${flags.id}:add:${Date.now()}:${Math.random()}`]
+        : [flags.id])
+    : undefined;
+  if (effectivePendingKeys && flags.id) {
+    const deliveredKeys = legacyDeliveredKeysById.get(flags.id);
+    if (deliveredKeys) {
+      const currentKeySet = new Set(effectivePendingKeys);
+      const hasUndeliveredKey = effectivePendingKeys.some((key) => !deliveredKeys.has(key));
+      for (const oldKey of [...deliveredKeys]) {
+        if (!currentKeySet.has(oldKey)) deliveredKeys.delete(oldKey);
+      }
+      if (!hasUndeliveredKey) {
+        flags.onDeliveryOutcome?.('suppressed');
+        reportDelivery({ mode: 'tauri', backend: 'legacy', dispatched: false, reason: 'unsupported-update' });
+        return;
+      }
+    }
   }
   const urgent = flags.urgent === true;
   const nativeFocus = (!urgent || (flags.chatNotice && flags.failure)) && isTauriMode() && getCurrentKeybindingPlatform() === 'darwin'
@@ -377,6 +394,8 @@ async function postOsNotificationInner(
       id: flags.id ?? `meeting-${Date.now()}`,
       title: opts.title,
       body: opts.body,
+      ...(flags.meetingId ? { meetingId: flags.meetingId } : {}),
+      ...(flags.meetingStartAtMs !== undefined ? { startAtMs: flags.meetingStartAtMs } : {}),
       ...(flags.onOpen && flags.openLabel ? { action: { label: flags.openLabel, onClick: flags.onOpen } } : {}),
     }, !hasFocus || !visible)
     : undefined;
@@ -425,7 +444,14 @@ async function postOsNotificationInner(
         }
         const mod = await loadModule();
         mod.sendNotification({ title: opts.title, body: opts.body });
-        if (flags.pendingApproval && flags.id) legacyPendingIds.add(flags.id);
+        if (effectivePendingKeys && flags.id) {
+          const prev = legacyDeliveredKeysById.get(flags.id);
+          const next = new Set(effectivePendingKeys);
+          if (prev && flags.hasNewPendingItems === true && (!flags.pendingKeys || flags.pendingKeys.length === 0)) {
+            for (const k of prev) next.add(k);
+          }
+          legacyDeliveredKeysById.set(flags.id, next);
+        }
         flags.onDeliveryOutcome?.('dispatched');
         reportDelivery({
           mode: 'tauri',

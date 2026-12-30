@@ -362,5 +362,11 @@ describe('createOsPendingNotificationTracker hasNewItems distinction for legacy 
     // Settling A (2 -> 1) -> pure count decrement, hasNewItems MUST be false
     const settled = tracker.resolve('perm:a');
     expect(settled.command).toMatchObject({ kind: 'upsert', bannerId: 'req-a', count: 1, hasNewItems: false });
+
+    // Re-appearing reusable dedupeKey perm:a while perm:b is still unresolved MUST be recognized as hasNewItems=true
+    const reused = tracker.registerBatch([
+      { id: 'req-a-2', dedupeKey: 'perm:a', sessionId: 's1', title: 'A again', body: 'takeover again', urgent: true },
+    ]);
+    expect(reused).toMatchObject({ kind: 'upsert', bannerId: 'req-a', count: 2, hasNewItems: true });
   });
 });

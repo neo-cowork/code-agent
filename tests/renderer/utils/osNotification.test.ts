@@ -225,9 +225,20 @@ describe('osNotification', () => {
     expect(notificationPlugin.sendNotification.mock.calls).toEqual([[{ title: 'Pending', body: '4' }]]);
     await postOsNotification({ title: 'New batch', body: '2' }, flags);
     expect(notificationPlugin.sendNotification).toHaveBeenCalledTimes(2);
-    // Cross-window newly added pending request while same bannerId is active on legacy plugin MUST still deliver
-    await postOsNotification({ title: 'Cross-window addition', body: '3' }, { ...flags, hasNewPendingItems: true });
-    expect(notificationPlugin.sendNotification).toHaveBeenCalledTimes(3);
+    // In-flight 4->3->2->1 rapid settlements queued concurrently with pendingKeys MUST emit only 1 legacy plugin notification,
+    // and once k1 is settled, re-using k1 while k4 remains pending MUST deliver again
+    notificationPlugin.sendNotification.mockClear();
+    const banner2 = { ...flags, id: 'pending-keys-race' };
+    await Promise.all([
+      postOsNotification({ title: 'Pending', body: '4' }, { ...banner2, pendingKeys: ['k1', 'k2', 'k3', 'k4'] }),
+      postOsNotification({ title: 'Pending', body: '3' }, { ...banner2, pendingKeys: ['k2', 'k3', 'k4'] }),
+      postOsNotification({ title: 'Pending', body: '2' }, { ...banner2, pendingKeys: ['k3', 'k4'] }),
+      postOsNotification({ title: 'Pending', body: '1' }, { ...banner2, pendingKeys: ['k4'] }),
+    ]);
+    expect(notificationPlugin.sendNotification).toHaveBeenCalledTimes(1);
+    await postOsNotification({ title: 'Reused takeover', body: '2' }, { ...banner2, pendingKeys: ['k4', 'k1'] });
+    expect(notificationPlugin.sendNotification).toHaveBeenCalledTimes(2);
+    await retractOsNotification(banner2.id);
   });
 
   it('sends task notifications through the Tauri notification plugin', async () => {
