@@ -13,7 +13,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import os
 from pathlib import Path
 from PIL import Image, ImageDraw
 
@@ -21,13 +20,28 @@ MASK_RGB = (255, 0, 255)
 MASK_PALETTE_INDEX = 255
 
 
-def process_image(
-    src_path: Path,
-    dst_path: Path,
-    crop: dict[str, int],
-    masks: list[dict[str, int]],
-    colors: int = 255,
-) -> int:
+def validate_output_filename(file_name: str, out_dir_real: Path, src_real: Path) -> Path:
+    if (
+        not isinstance(file_name, str)
+        or not file_name.endswith(".png")
+        or "/" in file_name
+        or "\\" in file_name
+        or ".." in file_name
+        or Path(file_name).name != file_name
+    ):
+        raise ValueError(f"Invalid manifest output filename (must be single-level .png): {file_name!r}")
+    dst_candidate = out_dir_real / file_name
+    if dst_candidate.exists() and dst_candidate.is_symlink():
+        raise ValueError(f"Refusing to write through symlink destination: {dst_candidate}")
+    dst_real = dst_candidate.resolve()
+    if dst_real.parent != out_dir_real:
+        raise ValueError(f"Output path escapes output directory: {dst_real} vs {out_dir_real}")
+    if dst_real == src_real:
+        raise ValueError(f"Refusing to overwrite source image in-place: {src_real}")
+    return dst_real
+
+
+def crop_source_image(src_path: Path, crop: dict[str, int]) -> Image.Image:
     with Image.open(src_path) as raw:
         rgb = raw.convert("RGB")
         box = (
@@ -36,8 +50,15 @@ def process_image(
             crop["x"] + crop["width"],
             crop["y"] + crop["height"],
         )
-        cropped = rgb.crop(box)
+        return rgb.crop(box)
 
+
+def quantize_and_save(
+    cropped: Image.Image,
+    dst_path: Path,
+    masks: list[dict[str, int]],
+    colors: int = 255,
+) -> int:
     # Quantize UI pixels into at most 255 colors (indices 0..254), reserving
     # palette slot 255 strictly for exact #FF00FF so quantization never shifts
     # the mask color away from visual-review-core.mjs's isMaskPixel().
@@ -88,29 +109,33 @@ def main() -> int:
     max_file_bytes = manifest["limits"]["maxFileBytes"]
     max_total_bytes = manifest["limits"]["maxTotalBytes"]
     args.out_dir.mkdir(parents=True, exist_ok=True)
+    out_dir_real = args.out_dir.resolve()
+    source_dir_real = args.source_dir.resolve()
 
     total_bytes = 0
     over_limit_files: list[str] = []
     for item in manifest["examples"]:
-        rel_candidate = args.source_dir / item["sourceRelPath"]
-        flat_candidate = args.source_dir / item["file"]
+        file_name = item["file"]
+        rel_candidate = source_dir_real / item["sourceRelPath"]
+        flat_candidate = source_dir_real / file_name
         src_path = rel_candidate if rel_candidate.exists() else flat_candidate
         if not src_path.exists():
             raise FileNotFoundError(f"Missing source image for {item['id']}: tried {rel_candidate} and {flat_candidate}")
+        src_real = src_path.resolve()
+        dst_path = validate_output_filename(file_name, out_dir_real, src_real)
 
-        dst_path = args.out_dir / item["file"]
-        size = process_image(src_path, dst_path, item["crop"], item["masks"], colors=255)
+        cropped = crop_source_image(src_real, item["crop"])
+        size = quantize_and_save(cropped, dst_path, item["masks"], colors=255)
         if size > max_file_bytes:
-            # Retry with tighter palette if a wide image (e.g. notification center) exceeds budget
             for palette_size in (192, 128, 96, 64):
-                size = process_image(src_path, dst_path, item["crop"], item["masks"], colors=palette_size)
+                size = quantize_and_save(cropped, dst_path, item["masks"], colors=palette_size)
                 if size <= max_file_bytes:
                     break
         total_bytes += size
         status = "OK" if size <= max_file_bytes else "OVER_LIMIT"
         if size > max_file_bytes:
-            over_limit_files.append(f"{item['file']} ({size} > {max_file_bytes})")
-        print(f"{item['file']:46s} {size:8,d} bytes ({size / 1024:6.1f} KB) [{status}]")
+            over_limit_files.append(f"{file_name} ({size} > {max_file_bytes})")
+        print(f"{file_name:46s} {size:8,d} bytes ({size / 1024:6.1f} KB) [{status}]")
 
     print(f"TOTAL: {total_bytes:,d} bytes ({total_bytes / 1024:.1f} KB / {total_bytes / (1024 * 1024):.2f} MB)")
     if over_limit_files:

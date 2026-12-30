@@ -169,7 +169,12 @@ export async function validateCalibrationGallery({
     } else {
       for (const rect of example.masks) {
         if (
-          rect.x < 0 || rect.y < 0 || rect.width <= 0 || rect.height <= 0
+          !rect
+          || !Number.isInteger(rect.x)
+          || !Number.isInteger(rect.y)
+          || !Number.isInteger(rect.width)
+          || !Number.isInteger(rect.height)
+          || rect.x < 0 || rect.y < 0 || rect.width <= 0 || rect.height <= 0
           || rect.x + rect.width > png.width || rect.y + rect.height > png.height
         ) {
           errors.push(`${example.file}: mask rect out of bounds ${JSON.stringify(rect)}`);
