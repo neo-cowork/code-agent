@@ -922,14 +922,32 @@ export type DeliverableCloseGateResult =
     prompt: string;
     tag: ContextInjectionSource;
     logMessage: string;
+    /** 被点名的文件（绝对路径）。 */
+    files: string[];
     missing?: string[];
     items?: readonly DeliverableRepairLogItem[];
   };
 
-/** 退回时放在历史末尾的提醒；通过时撤下。 */
-export function deliveryRepairReminder(gate: DeliverableCloseGateResult): string | undefined {
+function savedVersion(file: string): string {
+  const stat = fs.statSync(file, { throwIfNoEntry: false });
+  return stat ? `${stat.mtimeMs}:${stat.size}` : 'absent';
+}
+
+/**
+ * 退回时放在历史末尾的提醒，每次请求重新取；通过时撤下。
+ * 被点名的文件都重新保存过以后，检查结果说的就是旧文件：再原样重复，模型会以为没有修好，反复改同一处。
+ */
+export function deliveryRepairReminder(gate: DeliverableCloseGateResult): (() => string) | undefined {
   if (gate.action !== 'repair') return undefined;
-  return `${gate.prompt}\n这是你上一次收尾时的检查结果，那次回复已经撤下，用户没有看到。文件还没改就先动手改。改好并保存以后重新写完整的交付说明（做了什么、关键结果、文件在哪），不要只写修了什么；系统会重新检查。`;
+  const { prompt } = gate;
+  const checked = gate.files.map((file) => ({ file, version: savedVersion(file) }));
+  return () => {
+    if (checked.length > 0 && checked.every(({ file, version }) => savedVersion(file) !== version)) {
+      const names = checked.map(({ file }) => `\`${path.basename(file)}\``).join('、');
+      return `上一次收尾时的检查结果说的是当时的文件。${names} 在那之后已经重新保存过，那份结果没有跟着更新，不能用来判断现在的文件。提到的几条都改过了，就现在重新写完整的交付说明（做了什么、关键结果、文件在哪）收尾，系统会重新检查；还有没改的，先改完再收尾。那次回复已经撤下，用户没有看到，不要只写修了什么。`;
+    }
+    return `${prompt}\n这是你上一次收尾时的检查结果，那次回复已经撤下，用户没有看到。文件还没改就先动手改。改好并保存以后重新写完整的交付说明（做了什么、关键结果、文件在哪），不要只写修了什么；系统会重新检查。`;
+  };
 }
 
 /** 落盘核对之后接渲染审查。messageProcessor 只调这一处，避免两套补轮分叉。 */
@@ -983,6 +1001,7 @@ export async function applyDeliverableCloseGates(input: {
       prompt: disk.prompt,
       tag: 'deliverable-disk-check',
       logMessage: `[DeliverableDiskCheck] deliverables ${hasMissingFile ? 'not on disk' : 'need repair'}, bounded repair round fed back`,
+      files: uniquePaths(disk.missing.map((item) => item.claim.resolved)),
       missing: disk.missing.map((item) => item.requestedFormat ?? item.claim.resolved),
       items,
     };
@@ -1008,6 +1027,7 @@ export async function applyDeliverableCloseGates(input: {
       prompt: visual.prompt,
       tag: 'artifact-render-review',
       logMessage: '[ArtifactRenderReview] visual issues, bounded repair round fed back',
+      files: uniquePaths(visual.stamp.issues.filter((issue) => needsRevision([issue])).map((issue) => issue.file)),
     };
   }
   const exhausted = disk.exhaustedContentFindings;

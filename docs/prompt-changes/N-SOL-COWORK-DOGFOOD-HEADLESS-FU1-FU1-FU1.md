@@ -56,6 +56,11 @@
    - 不改提示词文字的两处：`patch` 收到没带编号但标题相同的步骤时更新原来那一条（`taskManager.ts`），中文标题不再被加上 ing（`taskStore.ts`）；内置预览给没有存结果的公式补上重算值（`workbookDisplay.ts`），第一行是大标题时也显示全部列（`excelSheetPreview.ts`）。
    - 合成脚本（`merge-to-pptx-hybrid.mjs`）按字宽估算行数，长标题、长要点缩到放得进自己的位置，短文字字号不变；不改技能说明。原因：标题要求写成结论句，经常超过一行，r13 中文和 r23 英文 `/ppt` 的成品里第二行标题压在副标题上。
 
+10. **r23 一轮之后的口径（`artifactRenderReview.ts`、`turnState.ts`、`skillInvocationResolver.ts`、`builtinSkillsData.ts`）**
+   - 收尾检查退回的要求仍放在请求末尾，但只在点名的文件还没有重新保存时原样重复。文件都重新保存过以后，换成一句“那份结果说的是当时的文件，改完就重新收尾，没改完先改完”。原因：r23 中文第 3 次 `/xlsx` 会话第一次改列宽就修好了，末尾的旧要求仍说日期列是 `####`，模型又改了 5 次同一列，二十多分钟没有收尾。
+   - 会写文件的内置技能末尾再共用一句：收尾回复写文件现在保存着的内容，发现要改就先用工具保存再回复，没有保存过的改动不能说改过。`/research-brief-and-split` 第 6 步同样写明先重新保存再收尾。原因：r23 中文 brief 的回复写“三处已修正后保存”，实际只保存过一次，文件里三处都没有改。
+   - `/xlsx` 数字格式加一条日期：单元格写明日期格式，列宽按格式留够。原因：同一次会话把日期复制过去时没有写格式，按“日期加时间”显示，窄列整列是 `####`。
+
 ## 关联回归与提示门回执
 
 - 单测覆盖：`tests/unit/services/skills/builtinSkillScratchGuidance.test.ts`、`tests/security/skillTempWriteRedirect.test.ts`、`tests/unit/tools/modules/network/excelGenerate.test.ts`、`tests/unit/tools/modules/network/readXlsx.test.ts`、`tests/unit/tools/modules/excel/excelAutomate.test.ts`、`tests/unit/tools/modules/excel/workbookCharts.test.ts`、`tests/unit/tools/fullAccessOfficeSkillsPaths.hermetic.test.ts`；第 5–8 条另见 `tests/unit/services/skills/frontendSlidesMerge.test.ts`、`tests/unit/tools/modules/network/xlsxCellView.test.ts`、`tests/unit/tools/modules/network/readXlsx.openpyxl.test.ts`、`tests/unit/agent/runtime/artifactRenderReview.sheetPages.test.ts`、`tests/unit/agent/runtime/deliverablePlaceholderContext.test.ts`、`tests/unit/agent/runtime/requestedOutputs.skillScratch.test.ts`；第 9 条见 `tests/unit/tools/modules/planning/taskManager.test.ts`、`tests/unit/services/planningTaskStore.tree.test.ts`、`tests/unit/tools/modules/excel/workbookHeaders.test.ts`、`tests/unit/tools/excel/excelEdit.test.ts`、`tests/unit/ipc/settings.excelJson.ipc.test.ts`。

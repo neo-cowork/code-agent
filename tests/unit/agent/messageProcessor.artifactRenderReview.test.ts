@@ -6,7 +6,7 @@
 
 import { ArtifactState } from '../../../src/host/agent/runtime/artifactState';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import type { RuntimeContext } from '../../../src/host/agent/runtime/runtimeContext';
@@ -211,5 +211,41 @@ describe('MessageProcessor artifact render review hook', () => {
     await close();
     expect(ctx.artifact.renderReview?.status).toBe('passed');
     expect(ctx.turn.advisoryTailBlocks).toEqual([]);
+  });
+
+  // 真跑 zh/r23-xlsx-3：第一次改列宽就修好了，可退回要求还原样挂在每次请求末尾，模型又改了 5 次同一列。
+  it('once the file is saved again the reminder stops repeating the old findings and asks for the closing reply', async () => {
+    const filePath = path.join(workRoot, 'overflow.docx');
+    await writeOverflowDocx(filePath);
+    const ctx = buildCtx(filePath);
+    const processor = createProcessor(
+      ctx as DeepPartial<RuntimeContext>,
+      {
+        stripInternalFormatMimicry: vi.fn((content: string) => content),
+        generateId: vi.fn().mockReturnValue('assistant-message-1'),
+        addAndPersistMessage: vi.fn(async () => undefined),
+        injectSystemMessage: vi.fn(),
+        updateContextHealth: vi.fn(),
+      } as Partial<ContextAssembly>,
+      { emitTaskProgress: vi.fn(), emitTaskComplete: vi.fn(), tryParseTodosFromResponse: vi.fn() },
+    );
+    expect(await processor.handleTextResponse(
+      { type: 'text', content: '已生成 `overflow.docx`，请查收。', finishReason: 'stop', usage: { inputTokens: 10, outputTokens: 8 } },
+      false, 2, false, { endSpan: vi.fn() },
+    )).toBe('continue');
+    expect(ctx.turn.advisoryTailBlocks[0]).toContain('右侧表格被裁切');
+
+    // 只写了修复脚本，成品还没动：要求照旧。
+    writeFileSync(path.join(workRoot, 'fix.py'), 'print(1)\n');
+    expect(ctx.turn.advisoryTailBlocks[0]).toContain('右侧表格被裁切');
+
+    const later = new Date(Date.now() + 5_000);
+    utimesSync(filePath, later, later);
+    const [reminder, ...others] = ctx.turn.advisoryTailBlocks;
+    expect(others).toEqual([]);
+    expect(reminder).not.toContain('右侧表格被裁切');
+    expect(reminder).toContain('`overflow.docx` 在那之后已经重新保存过');
+    expect(reminder).toContain('重新写完整的交付说明');
+    expect(reminder).toContain('还有没改的，先改完再收尾');
   });
 });

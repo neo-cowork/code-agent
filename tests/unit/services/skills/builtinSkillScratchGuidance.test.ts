@@ -79,13 +79,24 @@ describe('built-in skill shared ./.work/ scratch guidance', () => {
     },
   );
 
+  // 真跑 zh/r23-research：回复写“三处已修正后保存”，实际只保存过一次，文件里三处都没有改。
+  it.each(['/xlsx summarize sales.xlsx', '/ppt make a deck', '/meeting-summary turn transcript.txt into minutes.md', '/research-brief-and-split split open questions into brief.md'])(
+    'asks the closing reply to describe the saved file and to claim only corrections that were saved: %s',
+    async (prompt) => {
+      const { block } = await buildSkillInvocationContext(resolveSkillInvocationFromSkills(prompt, ALL_BUILTIN_SKILLS)!, '/tmp/skill-work');
+      expect(block).toContain('describe the file as it is saved now');
+      expect(block).toContain('save the correction with a tool before you reply');
+      expect(block).toContain('never write that something was corrected when no tool call saved that change');
+    },
+  );
+
   // 真跑 zh/r21-research：逐字稿和第 10 行都写“周一补齐六份样例”，同一份 brief 的第 12 行写成了“周日”。
   it('asks the built-in research skill to check a saved brief against the lines it quotes', async () => {
     const resolved = resolveSkillInvocationFromSkills('/research-brief-and-split split open questions into brief.md', ALL_BUILTIN_SKILLS);
     const { block } = await buildSkillInvocationContext(resolved!, '/tmp/skill-work');
     expect(block).toContain('保存后重读一遍');
     expect(block).toMatch(/每个日期、星期、人名和数字逐个对照它引用的那一行原文/);
-    expect(block).toContain('对不上就改文件再保存');
+    expect(block).toContain('有一处对不上，就先不写收尾回复，直接用 Write 把改好的全文重新保存；全部对上才收尾');
   });
 
   it('includes recalculated-value and source-row-coverage guidance in the built-in xlsx skill', async () => {
@@ -111,6 +122,13 @@ describe('built-in skill shared ./.work/ scratch guidance', () => {
     expect(block).not.toContain('- 货币: $#,##0 格式');
     expect(block).toMatch(/\n8\. 收尾前重新打开保存后的文件[^\n]*图表种类和位置[^\n]*金额单位[^\n]*公式实际覆盖的行/);
     expect(block).toContain('范围固定时不要写“新增行会自动计入”');
+  });
+
+  // 真跑 zh/r23-xlsx-3：明细表的日期没有写格式，按“日期加时间”显示，12 宽的列整列都是 ####。
+  it('the built-in xlsx skill gives copied dates a date format and a column wide enough for it', async () => {
+    const resolved = resolveSkillInvocationFromSkills('/xlsx summarize sales.xlsx', ALL_BUILTIN_SKILLS);
+    const { block } = await buildSkillInvocationContext(resolved!, '/tmp/skill-work');
+    expect(block).toMatch(/\n- 日期: 单元格写明日期格式（如 yyyy-mm-dd），列宽按这个格式留够/);
   });
 
   it('the built-in xlsx skill recalculates with the tool that is always there; the script path is only the fallback', async () => {

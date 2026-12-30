@@ -110,7 +110,7 @@ export class TurnState {
   private _skillToolBoundary?: SkillToolBoundary;
 
   // --- 逐轮 advisory 注记槽（latest-wins；由 messageBuild 渲染进 transient 尾巴） ---
-  private _advisoryTailBlocks = new Map<AdvisoryTailKey, string>();
+  private _advisoryTailBlocks = new Map<AdvisoryTailKey, string | (() => string)>();
 
   constructor(seed?: { searchEnabled?: boolean; thinkingEnabled?: boolean; effortLevel?: EffortLevel }) {
     if (seed?.searchEnabled !== undefined) this._searchEnabled = seed.searchEnabled;
@@ -148,6 +148,7 @@ export class TurnState {
   get advisoryTailBlocks(): string[] {
     return ADVISORY_TAIL_ORDER
       .map((key) => this._advisoryTailBlocks.get(key))
+      .map((block) => (typeof block === 'function' ? block() : block))
       .filter((block): block is string => block !== undefined);
   }
 
@@ -174,8 +175,8 @@ export class TurnState {
     return this._browserBusyResults >= BROWSER_CAPACITY_GUARD.MAX_BUSY_RESULTS;
   }
 
-  /** content 为 undefined 时撤下这一条。 */
-  setAdvisoryTailBlock(key: AdvisoryTailKey, content: string | undefined): void {
+  /** content 为 undefined 时撤下这一条；传函数则每次请求重新取内容。 */
+  setAdvisoryTailBlock(key: AdvisoryTailKey, content: string | (() => string) | undefined): void {
     if (content === undefined) this._advisoryTailBlocks.delete(key);
     else this._advisoryTailBlocks.set(key, content);
   }

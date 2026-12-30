@@ -25,6 +25,11 @@ const BUILTIN_USER_LANGUAGE_GUIDANCE =
   '\n\nLanguage: write the closing reply, the label of a file link and every step title in the language of the user\'s request '
   + '(for an English request `[Open report.xlsx](!open:report.xlsx)`), and leave tool names and script output out of them.';
 
+// 真实跑出来的中文 /research-brief-and-split 会话：回复写“三处已修正后保存”，实际只保存过一次，文件里三处都没有改。
+const BUILTIN_TRUTHFUL_REPLY_GUIDANCE =
+  '\n\nClosing reply: describe the file as it is saved now. If you find something to correct, save the correction with a tool before you reply; '
+  + 'never write that something was corrected when no tool call saved that change.';
+
 /** 技能的 allowed-tools 里两种写法都有。 */
 const FILE_WRITE_TOOLS: ReadonlySet<string> = new Set(['Write', 'write_file']);
 
@@ -450,7 +455,7 @@ export async function buildSkillInvocationContext(
     promptContent += BUILTIN_BASH_SCRATCH_GUIDANCE;
   }
   if (skill.source === 'builtin' && allowedTools.some((name) => isBashToolName(name) || FILE_WRITE_TOOLS.has(name))) {
-    promptContent += BUILTIN_USER_LANGUAGE_GUIDANCE;
+    promptContent += BUILTIN_USER_LANGUAGE_GUIDANCE + BUILTIN_TRUTHFUL_REPLY_GUIDANCE;
   }
 
   const contextModifier: SkillContextModifier = {};
