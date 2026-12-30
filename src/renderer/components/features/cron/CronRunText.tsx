@@ -9,7 +9,7 @@ export const CronRunText: React.FC<{ text: string }> = ({ text }) => (
     {text.split(MARKED_TEXT).map((part, index) => {
       if (index % 2 === 0) return part;
       if (part.startsWith('`')) {
-        return <code key={index} className="rounded bg-zinc-800 px-1 text-xs">{part.slice(1, -1)}</code>;
+        return <code key={index} className="font-mono text-zinc-200">{part.slice(1, -1)}</code>;
       }
       const inner = part.startsWith('#') ? part.replace(/^#+ +/, '') : part.slice(2, -2);
       return <strong key={index} className="font-medium"><CronRunText text={inner} /></strong>;
