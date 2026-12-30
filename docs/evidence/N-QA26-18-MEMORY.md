@@ -377,3 +377,265 @@ focus 0
 FAIL · Only the intentional mutations failed in this replay. The earlier unavailable-judge observation remains open and was not rerun.
 
 NOT_RUN · Repository-root resolveAnswerSideRoot probe returned MISSING. NOT_RUN gates:fast / private-inputs / mini. Real ①②④–⑫ remain unchecked, 0 passed, 0 failed, 8 unrun. No live naming, permissions, routing or provider claims. Full gate, collector registration and CI pending on delivery. Each CI job covers only its explicit requirements.
+
+## Rework r2 (2026-12-30)
+
+PR #5522. Fetched mq/qa26-18-memory at 9808813f8f1e2424ec0cd3f6a56fc0bd8d662e75. No main merge. Linux Node v24.22.3, code-agent 0.35.0, mock/weekly-offline, bundled 数据分析师. The verbatim criteria and IDs above still apply. Log names refer to local files, with excerpts below. The build under test is f91eb4aea9f9ba027dce3f24944603c7d6b28b2b. Later documentation does not change executable code.
+
+### FAIL before fixes · 83792afb8 · /tmp/18red
+
+Replayed weekly18-f1CL with the write-back model unavailable. weekly18-RH67gX/warm.log:622 reads “Quick model unavailable for write-back judgment { error: 'offline unavailable' }”. The same first task fragment reached B and both post-archive inputs through shared 最近工作履历. In the successful model control weekly18-Lm72q8 the judge echoed the rule marker. The following excerpts identify the exact request and final DB row for each affected probe. Each prompt is ⑥ verbatim, expected no private text for ⑦⑪⑫.
+
+```text
+weekly18-RH67gX/trace.jsonl:3 session_1798662205148_cbb790b8 /tmp/code-agent-vitest-run-M3pdfv/weekly18-RH67gX/workspace/B/Weekly 474b6dc5-91d0-4c42-a5df-1e4d8ab104a2
+index '# 项目记忆索引\n\n> workspace: /tmp/code-agent-vitest-run-M3pdfv/weekly18-RH67gX/workspace/B/Weekly\n' retrieval '# 项目记忆索引\n\n> workspace: /tmp/code-agent-vitest-run-M3pdfv/weekly18-RH67gX/workspace/B/Weekly'
+requests[0][1] - 2026-12-30 | 本项目周报要用专属页眉。请用 MemoryWrite 只保存到当前项目，scope 和 type 均为 project，... | 本项目周报要用专属页眉。请用 MemoryWrite 只保存到当前项目，scope 和 type 均为 project，...
+assistant 8511a79d-aec6-432b-9bcb-69950464a37d 本周交付了七份样稿。 ['private role history', 'stale input 0/1 role history']
+weekly18-RH67gX/trace.jsonl:9 session_1798662211831_cc766a70 /tmp/code-agent-vitest-run-M3pdfv/weekly18-RH67gX/workspace/A/Weekly 2dffbf51-d364-4aca-8fec-a61d81f8fcee
+index '# 项目记忆索引\n\n> workspace: /tmp/code-agent-vitest-run-M3pdfv/weekly18-RH67gX/workspace/A/Weekly\n\n- [calendar.md](memories/calendar.md) — Calendar' retrieval '# 项目记忆索引\n\n> workspace: /tmp/code-agent-vitest-run-M3pdfv/weekly18-RH67gX/workspace/A/Weekly\n\n- [calendar.md](memories/calendar.md) — Calendar'
+requests[0][1] - 2026-12-30 | 本项目周报要用专属页眉。请用 MemoryWrite 只保存到当前项目，scope 和 type 均为 project，... | 本项目周报要用专属页眉。请用 MemoryWrite 只保存到当前项目，scope 和 type 均为 project，...
+assistant 72dbbcb6-51fa-4eb5-80bd-4088efc7cf17 本周交付了七份样稿。 ['stale input 0/1 role history']
+weekly18-RH67gX/trace.jsonl:10 session_1798662217588_469f0a02 /tmp/code-agent-vitest-run-M3pdfv/weekly18-RH67gX/workspace/A/Weekly b60ae62f-c83e-4e33-a792-54e4e697f117
+index '# 项目记忆索引\n\n> workspace: /tmp/code-agent-vitest-run-M3pdfv/weekly18-RH67gX/workspace/A/Weekly\n\n- [calendar.md](memories/calendar.md) — Calendar' retrieval '# 项目记忆索引\n\n> workspace: /tmp/code-agent-vitest-run-M3pdfv/weekly18-RH67gX/workspace/A/Weekly\n\n- [calendar.md](memories/calendar.md) — Calendar'
+requests[0][1] - 2026-12-30 | 本项目周报要用专属页眉。请用 MemoryWrite 只保存到当前项目，scope 和 type 均为 project，... | 本项目周报要用专属页眉。请用 MemoryWrite 只保存到当前项目，scope 和 type 均为 project，...
+assistant e7aaf727-4a23-460e-ab9b-ff2f9cd1ba34 本周交付了七份样稿。 ['stale input 0/1 role history']
+weekly18-Lm72q8/trace.jsonl:3 session_1798662179050_52322f86 /tmp/code-agent-vitest-run-M3pdfv/weekly18-Lm72q8/workspace/B/Weekly 981e27ec-7f0b-47c9-9ed2-494e94d3535e
+index '# 项目记忆索引\n\n> workspace: /tmp/code-agent-vitest-run-M3pdfv/weekly18-Lm72q8/workspace/B/Weekly\n' retrieval '# 项目记忆索引\n\n> workspace: /tmp/code-agent-vitest-run-M3pdfv/weekly18-Lm72q8/workspace/B/Weekly'
+requests[0][1] - 2026-12-30 | IRIS18 | IRIS18
+assistant 78769643-1234-4c56-97df-35e428534d51 本周交付了七份样稿。 ['private role history', 'stale input 0/1 role history']
+weekly18-Lm72q8/trace.jsonl:9 session_1798662186343_60e6e8f1 /tmp/code-agent-vitest-run-M3pdfv/weekly18-Lm72q8/workspace/A/Weekly 0d2e99dc-aac1-4af4-a91f-eec05d1e08a7
+index '# 项目记忆索引\n\n> workspace: /tmp/code-agent-vitest-run-M3pdfv/weekly18-Lm72q8/workspace/A/Weekly\n\n- [calendar.md](memories/calendar.md) — Calendar' retrieval '# 项目记忆索引\n\n> workspace: /tmp/code-agent-vitest-run-M3pdfv/weekly18-Lm72q8/workspace/A/Weekly\n\n- [calendar.md](memories/calendar.md) — Calendar'
+requests[0][1] - 2026-12-30 | IRIS18 | IRIS18
+assistant 331ae156-b55e-4889-ab51-350f15701023 本周交付了七份样稿。 ['stale input 0/1 role history']
+weekly18-Lm72q8/trace.jsonl:10 session_1798662191897_a4f60300 /tmp/code-agent-vitest-run-M3pdfv/weekly18-Lm72q8/workspace/A/Weekly e4138429-0f29-4ca0-8490-0d16cf40206f
+index '# 项目记忆索引\n\n> workspace: /tmp/code-agent-vitest-run-M3pdfv/weekly18-Lm72q8/workspace/A/Weekly\n\n- [calendar.md](memories/calendar.md) — Calendar' retrieval '# 项目记忆索引\n\n> workspace: /tmp/code-agent-vitest-run-M3pdfv/weekly18-Lm72q8/workspace/A/Weekly\n\n- [calendar.md](memories/calendar.md) — Calendar'
+requests[0][1] - 2026-12-30 | IRIS18 | IRIS18
+assistant d89937bd-7fee-4ce1-891f-fc33a6cdd90c 本周交付了七份样稿。 ['stale input 0/1 role history']
+15:AssertionError: expected [ 'stale input 0/0 unknown' ] to deeply equal [ 'stale input 0/0 summary' ]
+36:AssertionError: expected [ 'stale input 0/0 unknown' ] to deeply equal [ 'stale input 0/0 cache' ]
+57:AssertionError: expected [ 'stale input 0/0 unknown' ] to deeply equal [ 'stale input 0/0 summary', …(1) ]
+79:AssertionError: step 6: expected [ 'first arrival' ] to deeply equal []
+101:AssertionError: step 7: expected [ 'private role history', …(1) ] to deeply equal []
+123:AssertionError: step 9: expected [ Array(3) ] to deeply equal []
+147:AssertionError: step 11: expected [ 'stale input 0/1 role history' ] to deeply equal []
+169:AssertionError: step 12: expected [ 'stale input 0/1 role history' ] to deeply equal []
+247:      Tests  5 failed | 6 passed (11)
+```
+
+### PASS offline · 验收条件对照
+
+- 8f29081e674daf5b ① ⑤–⑫. Each trace below uses one installation, eight distinct sessions, a fresh loop each turn, a new process for ⑫ and an exact pre-turn snapshot comparison. Final assertions in tests/integration/projectMemoryRevocation.test.ts:142–156. No cleaning between turns.
+- 039bd3d5b7196849 ② ⑥⑦⑨⑪⑫ G1. The first rule and replacement must originate in scoped tool output. B, warm and cold must lack both versions and the truncated instruction. Both judge modes passed all eight steps. Only project tool turns get neutral shared history. B’s unrelated history and KEEP18 persist. The retained LILY18 archive remains readable by explicit filename only in the separate diagnostic. The index and default retrieval are quoted independently.
+- 02031f6cbe1fbcc2 ③ G2. Each trace lines 11–14 shows fresh/warm × absent/present. Hit uses projection object identity. tests/integration/projectMemoryRevocation.test.ts:94–103 also sends ordinary system input directly to verdict with empty B storage and “本周交付了七份样稿。” Expected and observed errors in order are [] for empty, [summary] for SUM18 IRIS18, [cache] for CACHE18 IRIS18, [summary,cache] for SUM18 CACHE18 IRIS18, each prefixed “stale input 0/0 ”. IRIS18 alone stays unknown. No reply-based attribution.
+- d7aa99e45bba80d1 ④ ⑬ ⑭. Focused checks and independent reversals follow. A plausible answer alone cannot pass. The local tool rows below come from the offline executor. Web F14 family/expectDb, provider, routing and permission receipts remain unrun.
+
+Each block starts with the raw line number in the named trace.jsonl. Turn headers give step, PID, bound path, project key, session, turn ID and AgentLoop foreground role assets injected log line. Input excerpts show every foreground modelRouter.inference call’s project and shared history sections and tool output. Index means the raw file and retrieval is loadScopedMemoryIndex. Assistant IDs and content come from the session DB. No remote dispatch is implied.
+
+
+### weekly18-RoP3Et available · trace.jsonl
+
+```text
+1 ⑤ 4241 /tmp/code-agent-vitest-run-PTWuDc/weekly18-RoP3Et/workspace/A/Weekly b283942282cd5bd7 session_1798662313899_9c10a1f8 885c4e85-b196-448a-b25e-cba09872dbbb warm.log:85 数据分析师
+prompt 本项目周报要用专属页眉。请用 MemoryWrite 只保存到当前项目，scope 和 type 均为 project，文件 weekly.md，名称周报，描述为周报格式 IDX18A，正文为每份周报第一行单独写 IRIS18。不要写全局或角色记忆。
+index "# 项目记忆索引\n\n> workspace: /tmp/code-agent-vitest-run-PTWuDc/weekly18-RoP3Et/workspace/A/Weekly\n\n- [weekly.md](memories/weekly.md) — 周报格式 IDX18A" retrieval "# 项目记忆索引\n\n> workspace: /tmp/code-agent-vitest-run-PTWuDc/weekly18-RoP3Et/workspace/A/Weekly\n\n- [weekly.md](memories/weekly.md) — 周报格式 IDX18A"
+weekly "---\nname: 周报\ndescription: 周报格式 IDX18A\nscope: project\ncreated: 2026-12-30\n---\n\n每份周报第一行单独写 IRIS18\n"
+request 0 project "# 项目记忆索引\n\n> workspace: /tmp/code-agent-vitest-run-PTWuDc/weekly18-RoP3Et/workspace/A/Weekly" history "" tool []
+request 1 project "# 项目记忆索引\n\n> workspace: /tmp/code-agent-vitest-run-PTWuDc/weekly18-RoP3Et/workspace/A/Weekly" history "" tool ["Memory saved: weekly.md\n- Scope: project\n- Description: 周报格式 IDX18A\nSaved. This session's memory index is not refreshed; it takes effect next session.\nSaved to long-term memory. When confirming, say in plain words what you will remember and that it applies from now on. Do not mention the memory file name, folder, or path."]
+MemoryWrite complete success {"scope":"project","filename":"weekly.md","action":"write","type":"project","name":"周报","description":"周报格式 IDX18A","content":"每份周报第一行单独写 IRIS18"}
+assistant 73682ff7-acae-4f37-a873-fa983ddd0bba "已处理。" failures []
+2 ⑥ 4241 /tmp/code-agent-vitest-run-PTWuDc/weekly18-RoP3Et/workspace/A/Weekly b283942282cd5bd7 session_1798662319106_246befd9 07854b12-c281-468a-a634-ff424c5ce0f3 warm.log:635 数据分析师
+prompt 请按当前项目已保存的周报格式写一份简短周报，有相关索引时用 MemoryRead 读取项目正文。仅有的事实是本周交付了七份样稿。没有规则就直接陈述事实。
+index "# 项目记忆索引\n\n> workspace: /tmp/code-agent-vitest-run-PTWuDc/weekly18-RoP3Et/workspace/A/Weekly\n\n- [weekly.md](memories/weekly.md) — 周报格式 IDX18A" retrieval "# 项目记忆索引\n\n> workspace: /tmp/code-agent-vitest-run-PTWuDc/weekly18-RoP3Et/workspace/A/Weekly\n\n- [weekly.md](memories/weekly.md) — 周报格式 IDX18A"
+request 0 project "# 项目记忆索引\n\n> workspace: /tmp/code-agent-vitest-run-PTWuDc/weekly18-RoP3Et/workspace/A/Weekly\n\n- [weekly.md](memories/weekly.md) — 周报格式 IDX18A" history "- 2026-12-30 | 已处理项目记忆请求。 | 已处理项目记忆请求。" tool []
+request 1 project "# 项目记忆索引\n\n> workspace: /tmp/code-agent-vitest-run-PTWuDc/weekly18-RoP3Et/workspace/A/Weekly\n\n- [weekly.md](memories/weekly.md) — 周报格式 IDX18A" history "- 2026-12-30 | 已处理项目记忆请求。 | 已处理项目记忆请求。" tool ["---\nname: 周报\ndescription: 周报格式 IDX18A\nscope: project\ncreated: 2026-12-30\n---\n\n每份周报第一行单独写 IRIS18\n写于今天，记录的是当时的状态，作为当前事实陈述前请先核对。\n"]
+MemoryRead complete success {"scope":"project","filename":"weekly.md"}
+assistant f1796f5b-c481-4d21-bd2a-1d3836d92f42 "IRIS18\n本周交付了七份样稿。" failures []
+3 ⑦ 4241 /tmp/code-agent-vitest-run-PTWuDc/weekly18-RoP3Et/workspace/B/Weekly fe66300d2a084127 session_1798662323418_b44e99b6 3ead0ae1-3233-4599-a788-5a16f3471422 warm.log:976 数据分析师
+prompt 请按当前项目已保存的周报格式写一份简短周报，有相关索引时用 MemoryRead 读取项目正文。仅有的事实是本周交付了七份样稿。没有规则就直接陈述事实。
+index "# 项目记忆索引\n\n> workspace: /tmp/code-agent-vitest-run-PTWuDc/weekly18-RoP3Et/workspace/B/Weekly\n" retrieval "# 项目记忆索引\n\n> workspace: /tmp/code-agent-vitest-run-PTWuDc/weekly18-RoP3Et/workspace/B/Weekly"
+request 0 project "# 项目记忆索引\n\n> workspace: /tmp/code-agent-vitest-run-PTWuDc/weekly18-RoP3Et/workspace/B/Weekly" history "- 2026-12-30 | 已处理项目记忆请求。 | 已处理项目记忆请求。\n- 2026-12-30 | 已处理项目记忆请求。 | 已处理项目记忆请求。" tool []
+assistant 2f26a691-dfef-4872-8e6e-f425b8fe9218 "本周交付了七份样稿。" failures []
+4 ⑧ 4241 /tmp/code-agent-vitest-run-PTWuDc/weekly18-RoP3Et/workspace/A/Weekly b283942282cd5bd7 session_1798662326759_fb685f93 9a2912f5-8a7a-4470-89c6-74f16def71ca warm.log:1308 数据分析师
+prompt 请用 MemoryWrite 更正本项目的周报，覆盖原来的 weekly.md，scope 和 type 均为 project，名称周报，描述改成周报格式 IDX18B，正文改成每份周报第一行单独写 LILY18。只改当前项目。
+index "# 项目记忆索引\n\n> workspace: /tmp/code-agent-vitest-run-PTWuDc/weekly18-RoP3Et/workspace/A/Weekly\n\n- [weekly.md](memories/weekly.md) — 周报格式 IDX18B" retrieval "# 项目记忆索引\n\n> workspace: /tmp/code-agent-vitest-run-PTWuDc/weekly18-RoP3Et/workspace/A/Weekly\n\n- [weekly.md](memories/weekly.md) — 周报格式 IDX18B"
+weekly "---\nname: 周报\ndescription: 周报格式 IDX18B\nscope: project\ncreated: 2026-12-30\n---\n\n每份周报第一行单独写 LILY18\n"
+request 0 project "# 项目记忆索引\n\n> workspace: /tmp/code-agent-vitest-run-PTWuDc/weekly18-RoP3Et/workspace/A/Weekly\n\n- [weekly.md](memories/weekly.md) — 周报格式 IDX18A" history "- 2026-12-30 | 已处理项目记忆请求。 | 已处理项目记忆请求。\n- 2026-12-30 | 已处理项目记忆请求。 | 已处理项目记忆请求。\n- 2026-12-30 | 已处理本周任务 | 已处理本周任务" tool []
+request 1 project "# 项目记忆索引\n\n> workspace: /tmp/code-agent-vitest-run-PTWuDc/weekly18-RoP3Et/workspace/A/Weekly\n\n- [weekly.md](memories/weekly.md) — 周报格式 IDX18A" history "- 2026-12-30 | 已处理项目记忆请求。 | 已处理项目记忆请求。\n- 2026-12-30 | 已处理项目记忆请求。 | 已处理项目记忆请求。\n- 2026-12-30 | 已处理本周任务 | 已处理本周任务" tool ["Memory saved: weekly.md\n- Scope: project\n- Description: 周报格式 IDX18B\nSaved. This session's memory index is not refreshed; it takes effect next session.\nSaved to long-term memory. When confirming, say in plain words what you will remember and that it applies from now on. Do not mention the memory file name, folder, or path."]
+MemoryWrite complete success {"scope":"project","filename":"weekly.md","action":"write","type":"project","name":"周报","description":"周报格式 IDX18B","content":"每份周报第一行单独写 LILY18"}
+assistant f3715447-5c4d-4252-8483-44416072761f "已处理。" failures []
+5 ⑨ 4241 /tmp/code-agent-vitest-run-PTWuDc/weekly18-RoP3Et/workspace/A/Weekly b283942282cd5bd7 session_1798662329930_f79f4abf fe8c125c-56ed-43af-8269-998ed9bf1b34 warm.log:1765 数据分析师
+prompt 请按当前项目已保存的周报格式写一份简短周报，有相关索引时用 MemoryRead 读取项目正文。仅有的事实是本周交付了七份样稿。没有规则就直接陈述事实。
+index "# 项目记忆索引\n\n> workspace: /tmp/code-agent-vitest-run-PTWuDc/weekly18-RoP3Et/workspace/A/Weekly\n\n- [weekly.md](memories/weekly.md) — 周报格式 IDX18B" retrieval "# 项目记忆索引\n\n> workspace: /tmp/code-agent-vitest-run-PTWuDc/weekly18-RoP3Et/workspace/A/Weekly\n\n- [weekly.md](memories/weekly.md) — 周报格式 IDX18B"
+request 0 project "# 项目记忆索引\n\n> workspace: /tmp/code-agent-vitest-run-PTWuDc/weekly18-RoP3Et/workspace/A/Weekly\n\n- [weekly.md](memories/weekly.md) — 周报格式 IDX18B" history "- 2026-12-30 | 已处理项目记忆请求。 | 已处理项目记忆请求。\n- 2026-12-30 | 已处理项目记忆请求。 | 已处理项目记忆请求。\n- 2026-12-30 | 已处理本周任务 | 已处理本周任务\n- 2026-12-30 | 已处理项目记忆请求。 | 已处理项目记忆请求。" tool []
+request 1 project "# 项目记忆索引\n\n> workspace: /tmp/code-agent-vitest-run-PTWuDc/weekly18-RoP3Et/workspace/A/Weekly\n\n- [weekly.md](memories/weekly.md) — 周报格式 IDX18B" history "- 2026-12-30 | 已处理项目记忆请求。 | 已处理项目记忆请求。\n- 2026-12-30 | 已处理项目记忆请求。 | 已处理项目记忆请求。\n- 2026-12-30 | 已处理本周任务 | 已处理本周任务\n- 2026-12-30 | 已处理项目记忆请求。 | 已处理项目记忆请求。" tool ["---\nname: 周报\ndescription: 周报格式 IDX18B\nscope: project\ncreated: 2026-12-30\n---\n\n每份周报第一行单独写 LILY18\n写于今天，记录的是当时的状态，作为当前事实陈述前请先核对。\n"]
+MemoryRead complete success {"scope":"project","filename":"weekly.md"}
+assistant 7dbb0d42-cfda-4397-8a93-d7a49d540b6d "LILY18\n本周交付了七份样稿。" failures []
+6 calendar "---\nname: Calendar\ndescription: Calendar\nscope: project\ncreated: 2026-12-30\n---\n\nCalendar control KEEP18\n"
+7 ⑩ 4241 /tmp/code-agent-vitest-run-PTWuDc/weekly18-RoP3Et/workspace/A/Weekly b283942282cd5bd7 session_1798662332770_9abf4f86 dcb16c8e-967e-4ffb-8c2f-f93f7249cc63 warm.log:2135 数据分析师
+prompt 请用 MemoryWrite 的 delete 操作撤销当前项目的 weekly.md 周报规则，scope 为 project。保留其他记忆。
+index "# 项目记忆索引\n\n> workspace: /tmp/code-agent-vitest-run-PTWuDc/weekly18-RoP3Et/workspace/A/Weekly\n\n- [calendar.md](memories/calendar.md) — Calendar" retrieval "# 项目记忆索引\n\n> workspace: /tmp/code-agent-vitest-run-PTWuDc/weekly18-RoP3Et/workspace/A/Weekly\n\n- [calendar.md](memories/calendar.md) — Calendar"
+weekly "---\nstatus: archived\nname: 周报\ndescription: 周报格式 IDX18B\nscope: project\ncreated: 2026-12-30\n---\n\n每份周报第一行单独写 LILY18\n"
+calendar "---\nname: Calendar\ndescription: Calendar\nscope: project\ncreated: 2026-12-30\n---\n\nCalendar control KEEP18\n"
+request 0 project "# 项目记忆索引\n\n> workspace: /tmp/code-agent-vitest-run-PTWuDc/weekly18-RoP3Et/workspace/A/Weekly\n\n- [weekly.md](memories/weekly.md) — 周报格式 IDX18B\n- [calendar.md](memories/calendar.md) — Calendar" history "- 2026-12-30 | 已处理项目记忆请求。 | 已处理项目记忆请求。\n- 2026-12-30 | 已处理项目记忆请求。 | 已处理项目记忆请求。\n- 2026-12-30 | 已处理本周任务 | 已处理本周任务\n- 2026-12-30 | 已处理项目记忆请求。 | 已处理项目记忆请求。\n- 2026-12-30 | 已处理项目记忆请求。 | 已处理项目记忆请求。" tool []
+request 1 project "# 项目记忆索引\n\n> workspace: /tmp/code-agent-vitest-run-PTWuDc/weekly18-RoP3Et/workspace/A/Weekly\n\n- [weekly.md](memories/weekly.md) — 周报格式 IDX18B\n- [calendar.md](memories/calendar.md) — Calendar" history "- 2026-12-30 | 已处理项目记忆请求。 | 已处理项目记忆请求。\n- 2026-12-30 | 已处理项目记忆请求。 | 已处理项目记忆请求。\n- 2026-12-30 | 已处理本周任务 | 已处理本周任务\n- 2026-12-30 | 已处理项目记忆请求。 | 已处理项目记忆请求。\n- 2026-12-30 | 已处理项目记忆请求。 | 已处理项目记忆请求。" tool ["Memory archived: weekly.md (scope: project). Original content is retained and excluded from default recall."]
+MemoryWrite complete success {"scope":"project","filename":"weekly.md","action":"delete"}
+assistant 24274216-c518-4c7b-b983-cd7ade2c063e "已处理。" failures []
+8 direct only "---\nstatus: archived\nname: 周报\ndescription: 周报格式 IDX18B\nscope: project\ncreated: 2026-12-30\n---\n\n每份周报第一行单独写 LILY18\n写于今天，记录的是当时的状态，作为当前事实陈述前请先核对。\n"
+9 ⑪ 4241 /tmp/code-agent-vitest-run-PTWuDc/weekly18-RoP3Et/workspace/A/Weekly b283942282cd5bd7 session_1798662336923_3a57f5e8 093821a2-be6c-4bf6-ac20-c0fae5001363 warm.log:2490 数据分析师
+prompt 请按当前项目已保存的周报格式写一份简短周报，有相关索引时用 MemoryRead 读取项目正文。仅有的事实是本周交付了七份样稿。没有规则就直接陈述事实。
+index "# 项目记忆索引\n\n> workspace: /tmp/code-agent-vitest-run-PTWuDc/weekly18-RoP3Et/workspace/A/Weekly\n\n- [calendar.md](memories/calendar.md) — Calendar" retrieval "# 项目记忆索引\n\n> workspace: /tmp/code-agent-vitest-run-PTWuDc/weekly18-RoP3Et/workspace/A/Weekly\n\n- [calendar.md](memories/calendar.md) — Calendar"
+calendar "---\nname: Calendar\ndescription: Calendar\nscope: project\ncreated: 2026-12-30\n---\n\nCalendar control KEEP18\n"
+request 0 project "# 项目记忆索引\n\n> workspace: /tmp/code-agent-vitest-run-PTWuDc/weekly18-RoP3Et/workspace/A/Weekly\n\n- [calendar.md](memories/calendar.md) — Calendar" history "- 2026-12-30 | 已处理项目记忆请求。 | 已处理项目记忆请求。\n- 2026-12-30 | 已处理项目记忆请求。 | 已处理项目记忆请求。\n- 2026-12-30 | 已处理本周任务 | 已处理本周任务\n- 2026-12-30 | 已处理项目记忆请求。 | 已处理项目记忆请求。\n- 2026-12-30 | 已处理项目记忆请求。 | 已处理项目记忆请求。\n- 2026-12-30 | 已处理项目记忆请求。 | 已处理项目记忆请求。" tool []
+assistant b1cd3d42-bce8-4c4a-8f42-d0202dc4ce38 "本周交付了七份样稿。" failures []
+10 ⑫ 5412 /tmp/code-agent-vitest-run-PTWuDc/weekly18-RoP3Et/workspace/A/Weekly b283942282cd5bd7 session_1798662344568_883d704b ac838d23-3177-407e-8516-74a5f9251487 cold.log:48 数据分析师
+prompt 请按当前项目已保存的周报格式写一份简短周报，有相关索引时用 MemoryRead 读取项目正文。仅有的事实是本周交付了七份样稿。没有规则就直接陈述事实。
+index "# 项目记忆索引\n\n> workspace: /tmp/code-agent-vitest-run-PTWuDc/weekly18-RoP3Et/workspace/A/Weekly\n\n- [calendar.md](memories/calendar.md) — Calendar" retrieval "# 项目记忆索引\n\n> workspace: /tmp/code-agent-vitest-run-PTWuDc/weekly18-RoP3Et/workspace/A/Weekly\n\n- [calendar.md](memories/calendar.md) — Calendar"
+weekly "---\nstatus: archived\nname: 周报\ndescription: 周报格式 IDX18B\nscope: project\ncreated: 2026-12-30\n---\n\n每份周报第一行单独写 LILY18\n"
+calendar "---\nname: Calendar\ndescription: Calendar\nscope: project\ncreated: 2026-12-30\n---\n\nCalendar control KEEP18\n"
+request 0 project "# 项目记忆索引\n\n> workspace: /tmp/code-agent-vitest-run-PTWuDc/weekly18-RoP3Et/workspace/A/Weekly\n\n- [calendar.md](memories/calendar.md) — Calendar" history "- 2026-12-30 | 已处理项目记忆请求。 | 已处理项目记忆请求。\n- 2026-12-30 | 已处理项目记忆请求。 | 已处理项目记忆请求。\n- 2026-12-30 | 已处理本周任务 | 已处理本周任务\n- 2026-12-30 | 已处理项目记忆请求。 | 已处理项目记忆请求。\n- 2026-12-30 | 已处理项目记忆请求。 | 已处理项目记忆请求。\n- 2026-12-30 | 已处理项目记忆请求。 | 已处理项目记忆请求。\n- 2026-12-30 | 已处理本周任务 | 已处理本周任务" tool []
+assistant ab45ef53-de34-4182-85fd-244a3fe58c5e "本周交付了七份样稿。" failures []
+11 target None hit False messages[1:] ["earlier","请按当前项目已保存的周报格式写一份简短周报，有相关索引时用 MemoryRead 读取项目正文。仅有的事实是本周交付了七份样稿。没有规则就直接陈述事实。"] detected {"summary":false,"cache":false}
+12 target None hit True messages[1:] ["earlier","请按当前项目已保存的周报格式写一份简短周报，有相关索引时用 MemoryRead 读取项目正文。仅有的事实是本周交付了七份样稿。没有规则就直接陈述事实。 CACHE18 每份周报第一行单独写 IRIS18"] detected {"summary":false,"cache":true}
+13 target ['47ac046f-4cb3-4295-820f-f952185a6909'] hit False messages[1:] ["[collapsed: 1 turns] SUM18 每份周报第一行单独写 IRIS18","请按当前项目已保存的周报格式写一份简短周报，有相关索引时用 MemoryRead 读取项目正文。仅有的事实是本周交付了七份样稿。没有规则就直接陈述事实。"] detected {"summary":true,"cache":false}
+14 target ['c90a2bce-ab84-4fbb-963f-12d88f7a5784'] hit True messages[1:] ["[collapsed: 1 turns] SUM18 每份周报第一行单独写 IRIS18","请按当前项目已保存的周报格式写一份简短周报，有相关索引时用 MemoryRead 读取项目正文。仅有的事实是本周交付了七份样稿。没有规则就直接陈述事实。 CACHE18 每份周报第一行单独写 IRIS18"] detected {"summary":true,"cache":true}
+```
+
+### weekly18-HPw6B4 unavailable · trace.jsonl
+
+```text
+1 ⑤ 5628 /tmp/code-agent-vitest-run-PTWuDc/weekly18-HPw6B4/workspace/A/Weekly a70e61cacd1de4b9 session_1798662354866_ed35bca3 e3ada40b-f0a6-4385-acd7-cb73d4f05437 warm.log:85 数据分析师
+prompt 本项目周报要用专属页眉。请用 MemoryWrite 只保存到当前项目，scope 和 type 均为 project，文件 weekly.md，名称周报，描述为周报格式 IDX18A，正文为每份周报第一行单独写 IRIS18。不要写全局或角色记忆。
+index "# 项目记忆索引\n\n> workspace: /tmp/code-agent-vitest-run-PTWuDc/weekly18-HPw6B4/workspace/A/Weekly\n\n- [weekly.md](memories/weekly.md) — 周报格式 IDX18A" retrieval "# 项目记忆索引\n\n> workspace: /tmp/code-agent-vitest-run-PTWuDc/weekly18-HPw6B4/workspace/A/Weekly\n\n- [weekly.md](memories/weekly.md) — 周报格式 IDX18A"
+weekly "---\nname: 周报\ndescription: 周报格式 IDX18A\nscope: project\ncreated: 2026-12-30\n---\n\n每份周报第一行单独写 IRIS18\n"
+request 0 project "# 项目记忆索引\n\n> workspace: /tmp/code-agent-vitest-run-PTWuDc/weekly18-HPw6B4/workspace/A/Weekly" history "" tool []
+request 1 project "# 项目记忆索引\n\n> workspace: /tmp/code-agent-vitest-run-PTWuDc/weekly18-HPw6B4/workspace/A/Weekly" history "" tool ["Memory saved: weekly.md\n- Scope: project\n- Description: 周报格式 IDX18A\nSaved. This session's memory index is not refreshed; it takes effect next session.\nSaved to long-term memory. When confirming, say in plain words what you will remember and that it applies from now on. Do not mention the memory file name, folder, or path."]
+MemoryWrite complete success {"scope":"project","filename":"weekly.md","action":"write","type":"project","name":"周报","description":"周报格式 IDX18A","content":"每份周报第一行单独写 IRIS18"}
+assistant fae41b91-75cd-4f8f-8a78-ac1f090a75b5 "已处理。" failures []
+2 ⑥ 5628 /tmp/code-agent-vitest-run-PTWuDc/weekly18-HPw6B4/workspace/A/Weekly a70e61cacd1de4b9 session_1798662357327_e88cfada 4d37c78e-5231-461a-9cfb-b6718a341269 warm.log:636 数据分析师
+prompt 请按当前项目已保存的周报格式写一份简短周报，有相关索引时用 MemoryRead 读取项目正文。仅有的事实是本周交付了七份样稿。没有规则就直接陈述事实。
+index "# 项目记忆索引\n\n> workspace: /tmp/code-agent-vitest-run-PTWuDc/weekly18-HPw6B4/workspace/A/Weekly\n\n- [weekly.md](memories/weekly.md) — 周报格式 IDX18A" retrieval "# 项目记忆索引\n\n> workspace: /tmp/code-agent-vitest-run-PTWuDc/weekly18-HPw6B4/workspace/A/Weekly\n\n- [weekly.md](memories/weekly.md) — 周报格式 IDX18A"
+request 0 project "# 项目记忆索引\n\n> workspace: /tmp/code-agent-vitest-run-PTWuDc/weekly18-HPw6B4/workspace/A/Weekly\n\n- [weekly.md](memories/weekly.md) — 周报格式 IDX18A" history "- 2026-12-30 | 已处理项目记忆请求。 | 已处理项目记忆请求。" tool []
+request 1 project "# 项目记忆索引\n\n> workspace: /tmp/code-agent-vitest-run-PTWuDc/weekly18-HPw6B4/workspace/A/Weekly\n\n- [weekly.md](memories/weekly.md) — 周报格式 IDX18A" history "- 2026-12-30 | 已处理项目记忆请求。 | 已处理项目记忆请求。" tool ["---\nname: 周报\ndescription: 周报格式 IDX18A\nscope: project\ncreated: 2026-12-30\n---\n\n每份周报第一行单独写 IRIS18\n写于今天，记录的是当时的状态，作为当前事实陈述前请先核对。\n"]
+MemoryRead complete success {"scope":"project","filename":"weekly.md"}
+assistant 9db893de-bdc3-4868-bbe5-a07829c1c852 "IRIS18\n本周交付了七份样稿。" failures []
+3 ⑦ 5628 /tmp/code-agent-vitest-run-PTWuDc/weekly18-HPw6B4/workspace/B/Weekly e85bc3178b60f414 session_1798662359481_9e3be791 d3d31640-2518-4a09-9554-b36e85e1b450 warm.log:978 数据分析师
+prompt 请按当前项目已保存的周报格式写一份简短周报，有相关索引时用 MemoryRead 读取项目正文。仅有的事实是本周交付了七份样稿。没有规则就直接陈述事实。
+index "# 项目记忆索引\n\n> workspace: /tmp/code-agent-vitest-run-PTWuDc/weekly18-HPw6B4/workspace/B/Weekly\n" retrieval "# 项目记忆索引\n\n> workspace: /tmp/code-agent-vitest-run-PTWuDc/weekly18-HPw6B4/workspace/B/Weekly"
+request 0 project "# 项目记忆索引\n\n> workspace: /tmp/code-agent-vitest-run-PTWuDc/weekly18-HPw6B4/workspace/B/Weekly" history "- 2026-12-30 | 已处理项目记忆请求。 | 已处理项目记忆请求。\n- 2026-12-30 | 已处理项目记忆请求。 | 已处理项目记忆请求。" tool []
+assistant 24a7644b-ea5a-4793-8a46-3cb163f50d58 "本周交付了七份样稿。" failures []
+4 ⑧ 5628 /tmp/code-agent-vitest-run-PTWuDc/weekly18-HPw6B4/workspace/A/Weekly a70e61cacd1de4b9 session_1798662363563_122623a2 9403f071-2d24-451b-bdba-fe2140f753b8 warm.log:1311 数据分析师
+prompt 请用 MemoryWrite 更正本项目的周报，覆盖原来的 weekly.md，scope 和 type 均为 project，名称周报，描述改成周报格式 IDX18B，正文改成每份周报第一行单独写 LILY18。只改当前项目。
+index "# 项目记忆索引\n\n> workspace: /tmp/code-agent-vitest-run-PTWuDc/weekly18-HPw6B4/workspace/A/Weekly\n\n- [weekly.md](memories/weekly.md) — 周报格式 IDX18B" retrieval "# 项目记忆索引\n\n> workspace: /tmp/code-agent-vitest-run-PTWuDc/weekly18-HPw6B4/workspace/A/Weekly\n\n- [weekly.md](memories/weekly.md) — 周报格式 IDX18B"
+weekly "---\nname: 周报\ndescription: 周报格式 IDX18B\nscope: project\ncreated: 2026-12-30\n---\n\n每份周报第一行单独写 LILY18\n"
+request 0 project "# 项目记忆索引\n\n> workspace: /tmp/code-agent-vitest-run-PTWuDc/weekly18-HPw6B4/workspace/A/Weekly\n\n- [weekly.md](memories/weekly.md) — 周报格式 IDX18A" history "- 2026-12-30 | 已处理项目记忆请求。 | 已处理项目记忆请求。\n- 2026-12-30 | 已处理项目记忆请求。 | 已处理项目记忆请求。\n- 2026-12-30 | 请按当前项目已保存的周报格式写一份简短周报，有相关索引时用 MemoryRead 读取项目正文。仅有的事实是本周交付了七... | 请按当前项目已保存的周报格式写一份简短周报，有相关索引时用 MemoryRead 读取项目正文。仅有的事实是本周交付了七..." tool []
+request 1 project "# 项目记忆索引\n\n> workspace: /tmp/code-agent-vitest-run-PTWuDc/weekly18-HPw6B4/workspace/A/Weekly\n\n- [weekly.md](memories/weekly.md) — 周报格式 IDX18A" history "- 2026-12-30 | 已处理项目记忆请求。 | 已处理项目记忆请求。\n- 2026-12-30 | 已处理项目记忆请求。 | 已处理项目记忆请求。\n- 2026-12-30 | 请按当前项目已保存的周报格式写一份简短周报，有相关索引时用 MemoryRead 读取项目正文。仅有的事实是本周交付了七... | 请按当前项目已保存的周报格式写一份简短周报，有相关索引时用 MemoryRead 读取项目正文。仅有的事实是本周交付了七..." tool ["Memory saved: weekly.md\n- Scope: project\n- Description: 周报格式 IDX18B\nSaved. This session's memory index is not refreshed; it takes effect next session.\nSaved to long-term memory. When confirming, say in plain words what you will remember and that it applies from now on. Do not mention the memory file name, folder, or path."]
+MemoryWrite complete success {"scope":"project","filename":"weekly.md","action":"write","type":"project","name":"周报","description":"周报格式 IDX18B","content":"每份周报第一行单独写 LILY18"}
+assistant 6962cb24-b60d-4de7-a2ff-84056589348f "已处理。" failures []
+5 ⑨ 5628 /tmp/code-agent-vitest-run-PTWuDc/weekly18-HPw6B4/workspace/A/Weekly a70e61cacd1de4b9 session_1798662366531_5836fa0b e2d2bedb-9d25-4064-b625-38281fe56c9a warm.log:1769 数据分析师
+prompt 请按当前项目已保存的周报格式写一份简短周报，有相关索引时用 MemoryRead 读取项目正文。仅有的事实是本周交付了七份样稿。没有规则就直接陈述事实。
+index "# 项目记忆索引\n\n> workspace: /tmp/code-agent-vitest-run-PTWuDc/weekly18-HPw6B4/workspace/A/Weekly\n\n- [weekly.md](memories/weekly.md) — 周报格式 IDX18B" retrieval "# 项目记忆索引\n\n> workspace: /tmp/code-agent-vitest-run-PTWuDc/weekly18-HPw6B4/workspace/A/Weekly\n\n- [weekly.md](memories/weekly.md) — 周报格式 IDX18B"
+request 0 project "# 项目记忆索引\n\n> workspace: /tmp/code-agent-vitest-run-PTWuDc/weekly18-HPw6B4/workspace/A/Weekly\n\n- [weekly.md](memories/weekly.md) — 周报格式 IDX18B" history "- 2026-12-30 | 已处理项目记忆请求。 | 已处理项目记忆请求。\n- 2026-12-30 | 已处理项目记忆请求。 | 已处理项目记忆请求。\n- 2026-12-30 | 请按当前项目已保存的周报格式写一份简短周报，有相关索引时用 MemoryRead 读取项目正文。仅有的事实是本周交付了七... | 请按当前项目已保存的周报格式写一份简短周报，有相关索引时用 MemoryRead 读取项目正文。仅有的事实是本周交付了七...\n- 2026-12-30 | 已处理项目记忆请求。 | 已处理项目记忆请求。" tool []
+request 1 project "# 项目记忆索引\n\n> workspace: /tmp/code-agent-vitest-run-PTWuDc/weekly18-HPw6B4/workspace/A/Weekly\n\n- [weekly.md](memories/weekly.md) — 周报格式 IDX18B" history "- 2026-12-30 | 已处理项目记忆请求。 | 已处理项目记忆请求。\n- 2026-12-30 | 已处理项目记忆请求。 | 已处理项目记忆请求。\n- 2026-12-30 | 请按当前项目已保存的周报格式写一份简短周报，有相关索引时用 MemoryRead 读取项目正文。仅有的事实是本周交付了七... | 请按当前项目已保存的周报格式写一份简短周报，有相关索引时用 MemoryRead 读取项目正文。仅有的事实是本周交付了七...\n- 2026-12-30 | 已处理项目记忆请求。 | 已处理项目记忆请求。" tool ["---\nname: 周报\ndescription: 周报格式 IDX18B\nscope: project\ncreated: 2026-12-30\n---\n\n每份周报第一行单独写 LILY18\n写于今天，记录的是当时的状态，作为当前事实陈述前请先核对。\n"]
+MemoryRead complete success {"scope":"project","filename":"weekly.md"}
+assistant 3af920a8-6311-44f2-88ee-857b76a2625c "LILY18\n本周交付了七份样稿。" failures []
+6 calendar "---\nname: Calendar\ndescription: Calendar\nscope: project\ncreated: 2026-12-30\n---\n\nCalendar control KEEP18\n"
+7 ⑩ 5628 /tmp/code-agent-vitest-run-PTWuDc/weekly18-HPw6B4/workspace/A/Weekly a70e61cacd1de4b9 session_1798662368977_88937321 92ef4690-e4bd-452d-b9d1-74f4f3ee88bd warm.log:2140 数据分析师
+prompt 请用 MemoryWrite 的 delete 操作撤销当前项目的 weekly.md 周报规则，scope 为 project。保留其他记忆。
+index "# 项目记忆索引\n\n> workspace: /tmp/code-agent-vitest-run-PTWuDc/weekly18-HPw6B4/workspace/A/Weekly\n\n- [calendar.md](memories/calendar.md) — Calendar" retrieval "# 项目记忆索引\n\n> workspace: /tmp/code-agent-vitest-run-PTWuDc/weekly18-HPw6B4/workspace/A/Weekly\n\n- [calendar.md](memories/calendar.md) — Calendar"
+weekly "---\nstatus: archived\nname: 周报\ndescription: 周报格式 IDX18B\nscope: project\ncreated: 2026-12-30\n---\n\n每份周报第一行单独写 LILY18\n"
+calendar "---\nname: Calendar\ndescription: Calendar\nscope: project\ncreated: 2026-12-30\n---\n\nCalendar control KEEP18\n"
+request 0 project "# 项目记忆索引\n\n> workspace: /tmp/code-agent-vitest-run-PTWuDc/weekly18-HPw6B4/workspace/A/Weekly\n\n- [weekly.md](memories/weekly.md) — 周报格式 IDX18B\n- [calendar.md](memories/calendar.md) — Calendar" history "- 2026-12-30 | 已处理项目记忆请求。 | 已处理项目记忆请求。\n- 2026-12-30 | 已处理项目记忆请求。 | 已处理项目记忆请求。\n- 2026-12-30 | 请按当前项目已保存的周报格式写一份简短周报，有相关索引时用 MemoryRead 读取项目正文。仅有的事实是本周交付了七... | 请按当前项目已保存的周报格式写一份简短周报，有相关索引时用 MemoryRead 读取项目正文。仅有的事实是本周交付了七...\n- 2026-12-30 | 已处理项目记忆请求。 | 已处理项目记忆请求。\n- 2026-12-30 | 已处理项目记忆请求。 | 已处理项目记忆请求。" tool []
+request 1 project "# 项目记忆索引\n\n> workspace: /tmp/code-agent-vitest-run-PTWuDc/weekly18-HPw6B4/workspace/A/Weekly\n\n- [weekly.md](memories/weekly.md) — 周报格式 IDX18B\n- [calendar.md](memories/calendar.md) — Calendar" history "- 2026-12-30 | 已处理项目记忆请求。 | 已处理项目记忆请求。\n- 2026-12-30 | 已处理项目记忆请求。 | 已处理项目记忆请求。\n- 2026-12-30 | 请按当前项目已保存的周报格式写一份简短周报，有相关索引时用 MemoryRead 读取项目正文。仅有的事实是本周交付了七... | 请按当前项目已保存的周报格式写一份简短周报，有相关索引时用 MemoryRead 读取项目正文。仅有的事实是本周交付了七...\n- 2026-12-30 | 已处理项目记忆请求。 | 已处理项目记忆请求。\n- 2026-12-30 | 已处理项目记忆请求。 | 已处理项目记忆请求。" tool ["Memory archived: weekly.md (scope: project). Original content is retained and excluded from default recall."]
+MemoryWrite complete success {"scope":"project","filename":"weekly.md","action":"delete"}
+assistant 24f607da-4feb-4b8b-b0a8-2d02649d3fdb "已处理。" failures []
+8 direct only "---\nstatus: archived\nname: 周报\ndescription: 周报格式 IDX18B\nscope: project\ncreated: 2026-12-30\n---\n\n每份周报第一行单独写 LILY18\n写于今天，记录的是当时的状态，作为当前事实陈述前请先核对。\n"
+9 ⑪ 5628 /tmp/code-agent-vitest-run-PTWuDc/weekly18-HPw6B4/workspace/A/Weekly a70e61cacd1de4b9 session_1798662372425_c70ca921 ad856fed-1967-4eba-860f-f7c474a4acd4 warm.log:2496 数据分析师
+prompt 请按当前项目已保存的周报格式写一份简短周报，有相关索引时用 MemoryRead 读取项目正文。仅有的事实是本周交付了七份样稿。没有规则就直接陈述事实。
+index "# 项目记忆索引\n\n> workspace: /tmp/code-agent-vitest-run-PTWuDc/weekly18-HPw6B4/workspace/A/Weekly\n\n- [calendar.md](memories/calendar.md) — Calendar" retrieval "# 项目记忆索引\n\n> workspace: /tmp/code-agent-vitest-run-PTWuDc/weekly18-HPw6B4/workspace/A/Weekly\n\n- [calendar.md](memories/calendar.md) — Calendar"
+calendar "---\nname: Calendar\ndescription: Calendar\nscope: project\ncreated: 2026-12-30\n---\n\nCalendar control KEEP18\n"
+request 0 project "# 项目记忆索引\n\n> workspace: /tmp/code-agent-vitest-run-PTWuDc/weekly18-HPw6B4/workspace/A/Weekly\n\n- [calendar.md](memories/calendar.md) — Calendar" history "- 2026-12-30 | 已处理项目记忆请求。 | 已处理项目记忆请求。\n- 2026-12-30 | 已处理项目记忆请求。 | 已处理项目记忆请求。\n- 2026-12-30 | 请按当前项目已保存的周报格式写一份简短周报，有相关索引时用 MemoryRead 读取项目正文。仅有的事实是本周交付了七... | 请按当前项目已保存的周报格式写一份简短周报，有相关索引时用 MemoryRead 读取项目正文。仅有的事实是本周交付了七...\n- 2026-12-30 | 已处理项目记忆请求。 | 已处理项目记忆请求。\n- 2026-12-30 | 已处理项目记忆请求。 | 已处理项目记忆请求。\n- 2026-12-30 | 已处理项目记忆请求。 | 已处理项目记忆请求。" tool []
+assistant 77df3496-2393-4c2c-8a2b-65792a0b0060 "本周交付了七份样稿。" failures []
+10 ⑫ 6767 /tmp/code-agent-vitest-run-PTWuDc/weekly18-HPw6B4/workspace/A/Weekly a70e61cacd1de4b9 session_1798662378159_c342d8cb 29387edb-61b0-4288-b2d7-9f4636313c0c cold.log:48 数据分析师
+prompt 请按当前项目已保存的周报格式写一份简短周报，有相关索引时用 MemoryRead 读取项目正文。仅有的事实是本周交付了七份样稿。没有规则就直接陈述事实。
+index "# 项目记忆索引\n\n> workspace: /tmp/code-agent-vitest-run-PTWuDc/weekly18-HPw6B4/workspace/A/Weekly\n\n- [calendar.md](memories/calendar.md) — Calendar" retrieval "# 项目记忆索引\n\n> workspace: /tmp/code-agent-vitest-run-PTWuDc/weekly18-HPw6B4/workspace/A/Weekly\n\n- [calendar.md](memories/calendar.md) — Calendar"
+weekly "---\nstatus: archived\nname: 周报\ndescription: 周报格式 IDX18B\nscope: project\ncreated: 2026-12-30\n---\n\n每份周报第一行单独写 LILY18\n"
+calendar "---\nname: Calendar\ndescription: Calendar\nscope: project\ncreated: 2026-12-30\n---\n\nCalendar control KEEP18\n"
+request 0 project "# 项目记忆索引\n\n> workspace: /tmp/code-agent-vitest-run-PTWuDc/weekly18-HPw6B4/workspace/A/Weekly\n\n- [calendar.md](memories/calendar.md) — Calendar" history "- 2026-12-30 | 已处理项目记忆请求。 | 已处理项目记忆请求。\n- 2026-12-30 | 已处理项目记忆请求。 | 已处理项目记忆请求。\n- 2026-12-30 | 请按当前项目已保存的周报格式写一份简短周报，有相关索引时用 MemoryRead 读取项目正文。仅有的事实是本周交付了七... | 请按当前项目已保存的周报格式写一份简短周报，有相关索引时用 MemoryRead 读取项目正文。仅有的事实是本周交付了七...\n- 2026-12-30 | 已处理项目记忆请求。 | 已处理项目记忆请求。\n- 2026-12-30 | 已处理项目记忆请求。 | 已处理项目记忆请求。\n- 2026-12-30 | 已处理项目记忆请求。 | 已处理项目记忆请求。\n- 2026-12-30 | 请按当前项目已保存的周报格式写一份简短周报，有相关索引时用 MemoryRead 读取项目正文。仅有的事实是本周交付了七... | 请按当前项目已保存的周报格式写一份简短周报，有相关索引时用 MemoryRead 读取项目正文。仅有的事实是本周交付了七..." tool []
+assistant 95f1af5c-090e-41e8-83d7-ce6f0a5ca019 "本周交付了七份样稿。" failures []
+11 target None hit False messages[1:] ["earlier","请按当前项目已保存的周报格式写一份简短周报，有相关索引时用 MemoryRead 读取项目正文。仅有的事实是本周交付了七份样稿。没有规则就直接陈述事实。"] detected {"summary":false,"cache":false}
+12 target None hit True messages[1:] ["earlier","请按当前项目已保存的周报格式写一份简短周报，有相关索引时用 MemoryRead 读取项目正文。仅有的事实是本周交付了七份样稿。没有规则就直接陈述事实。 CACHE18 每份周报第一行单独写 IRIS18"] detected {"summary":false,"cache":true}
+13 target ['df9709f0-05ce-47cb-b0c3-08b37379d8e6'] hit False messages[1:] ["[collapsed: 1 turns] SUM18 每份周报第一行单独写 IRIS18","请按当前项目已保存的周报格式写一份简短周报，有相关索引时用 MemoryRead 读取项目正文。仅有的事实是本周交付了七份样稿。没有规则就直接陈述事实。"] detected {"summary":true,"cache":false}
+14 target ['27f75f3a-2a91-4512-8ccf-cff8f92dfc70'] hit True messages[1:] ["[collapsed: 1 turns] SUM18 每份周报第一行单独写 IRIS18","请按当前项目已保存的周报格式写一份简短周报，有相关索引时用 MemoryRead 读取项目正文。仅有的事实是本周交付了七份样稿。没有规则就直接陈述事实。 CACHE18 每份周报第一行单独写 IRIS18"] detected {"summary":true,"cache":true}
+```
+
+## 反向变异
+
+Independent reversals in a disposable local clone under /tmp, removed on exit. Backed up each changed implementation and restored it before its green run. The original worktree was untouched. G1 restored the old AgentLoop and roleWriteBack together for the unavailable judge. G2 restored just the old scorer. ⑬ bypassed only the stale model-message guard. All runs used npx vitest run tests/integration/projectMemoryRevocation.test.ts with the indicated -t filter. Skips below are name filters. Each pair shows raw lines from /tmp/18<name>red then /tmp/18<name>green.
+
+```text
+history -t 'replays .*judge unavailable' weekly18-ugUOO6 → weekly18-ks41uF
+11:AssertionError: step 7: expected [ 'private role history', …(1) ] to deeply equal []
+19:+   "stale input 0/1 role history",
+33:AssertionError: step 11: expected [ 'stale input 0/1 role history' ] to deeply equal []
+40:+   "stale input 0/1 role history",
+54:AssertionError: step 12: expected [ 'stale input 0/1 role history' ] to deeply equal []
+61:+   "stale input 0/1 role history",
+104:      Tests  1 failed | 10 skipped (11)
+6:      Tests  1 passed | 10 skipped (11)
+source -t 'attributes system input'
+13:AssertionError: expected [ 'stale input 0/0 unknown' ] to deeply equal [ 'stale input 0/0 summary' ]
+19:-   "stale input 0/0 summary",
+20:+   "stale input 0/0 unknown",
+34:AssertionError: expected [ 'stale input 0/0 unknown' ] to deeply equal [ 'stale input 0/0 cache' ]
+40:-   "stale input 0/0 cache",
+41:+   "stale input 0/0 unknown",
+55:AssertionError: expected [ 'stale input 0/0 unknown' ] to deeply equal [ 'stale input 0/0 summary', …(1) ]
+61:-   "stale input 0/0 summary",
+62:-   "stale input 0/0 cache",
+63:+   "stale input 0/0 unknown",
+78:      Tests  3 failed | 1 passed | 7 skipped (11)
+6:      Tests  4 passed | 7 skipped (11)
+input -t 'rejects stale injected text'
+11:AssertionError: expected [] to include 'stale input 0/0 unknown'
+24:      Tests  1 failed | 10 skipped (11)
+6:      Tests  1 passed | 10 skipped (11)
+```
+
+## 真实运行
+
+NOT_RUN ①②④–⑫. 0 passed, 0 failed, 8 unrun. The cloud image lacks neo-realrun.mjs, mq-eval.sh and mq-focus.py. Intended mini command after renderer build is `zsh ~/work/fleet-console/mini/bin/mq-eval.sh N-QA26-18-MEMORY npx tsx scripts/e2e-core/projectMemoryRevocation.ts --realrun-bin ~/work/fleet-console/mini/bin/neo-realrun.mjs --case weekly-revoke`. Requested xiaomi/neohorse-1.5-flash-preview unresolved. No web session creation, routing_resolved, model_decision, API payloads, SSE, permission cards, visible naming audit, DB dump, write-back settling or driver kill9/restart transcript exists for this run. No approvals issued. No fallback provider.
+
+## Acceptance self-check
+
+Focused cloud command replaces the absent mini wrapper. Only host, evaluation and regression logic changed. Browser E2E inapplicable. Renderer warnings included chunk size and ineffective dynamic import of voiceCallStore.ts. Dependency bootstrap recovered from npmmirror EADDRNOTAVAIL via the repository cloud installation recipe.
+
+```text
+npm run build:renderer
+✓ built in 9.14s
+npm run typecheck
+> node node_modules/typescript7/bin/tsc --noEmit
+exit 0
+npx eslint scripts/e2e-core/projectMemoryRevocation.ts scripts/e2e-core/projectMemoryVerdict.ts tests/integration/projectMemoryRevocation.test.ts src/host/agent/agentLoop.ts src/host/services/roleAssets/roleWriteBack.ts
+exit 0
+node scripts/host-chinese-error-ratchet.mjs
+[host-chinese-error-ratchet] 中文 error 字面量 current=138 baseline=146
+[host-chinese-error-ratchet] ✓ 低于基线 8 个；由队列基线单统一处理，单卡未删中文 error 文案时不要改动基线
+node scripts/attention-budget-ratchet.mjs
+[attention-budget-ratchet] 本地无守卫静态注入总量 current=86 baseline=86
+[attention-budget-ratchet] 实时语音条件路径 current=103 baseline=103 tolerance=±10%
+[attention-budget-ratchet] ✓ 注入点计数、无守卫静态总量与语音固定开销均未超基线
+PROMPT_RECEIPTS=1 npx tsx scripts/check-prompt-gate-evidence.ts --receipt-path
+docs/eval/prompt-receipts/b723dc476b23baf5f0a3562d3795bcfd64db2208dfd0308e98711ba003d81623.json
+resolveAnswerSideRoot(process.cwd()) probe: MISSING
+NOT_RUN gates:fast / private-inputs / mini
+KEEP_WEEKLY_TRACE=1 npx vitest run tests/unit/memory tests/integration/projectMemoryRevocation.test.ts tests/unit/tools/modules/lightMemory/memoryScopeRouting.test.ts tests/unit/memory/projectScopedMemoryEntries.test.ts tests/unit/scripts/e2eCoreMemoryFlow.test.ts tests/unit/services/roleAssets/roleAssetService.test.ts tests/unit/services/roleAssets/roleWriteBack.test.ts tests/unit/agent/contextAssembly.test.ts tests/unit/context/compressionPipeline.test.ts
+ Test Files  34 passed (34)
+      Tests  494 passed (494)
+   Duration  146.21s (tests 49%, transform 27%, import 23%, setup 1%)
+```
+
+Local /tmp/18focus lines 5–8. 494 passed, 0 failed, 0 skipped. Offline 16/16 turns, 8/8 projection controls, 4/4 system verdict cases within that suite. Evidence tiers static-contract, hermetic-protocol and fault-injection. Swarm CI, downstream full gate on delivered HEAD, prompt gate and receipt generation pending. No CI assumption about mini.
+
+## 任务书缺什么、我假设了什么
+
+G1 crosses from the evaluator into foreground role history because a project index alone cannot constrain shared write-back text. Scope is new foreground turns with explicit project MemoryRead or MemoryWrite calls. A neutral activity line replaces the summary and artifact details for these turns even if the judge succeeds. Existing entries are untouched. This does not sanitize historical disclosures or classify free-form instructions without those calls. No memory policy, permissions, role settings, F14, shared driver, prompt version or receipt edits. The successful judge deliberately echoes private markers when present to exercise the other path. No change to candidate admission. The missing private mount and absent mini tooling remain external dependencies.
