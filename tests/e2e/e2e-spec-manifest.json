@@ -548,7 +548,7 @@
         "npmScript": "test:swarm:e2e",
         "config": "tests/e2e/playwright.e2e.config.ts"
       },
-      "reason": "Cross-viewport UI geometry sensor guard (960x640, 1280x800, 1440x900) with zero-exemption ScheduleConfirmCard footer check and red-flag fault injections"
+      "reason": "Cross-viewport UI geometry sensor guard (960x640, 1200x800) with zero-exemption ScheduleConfirmCard footer check and red-flag fault injections"
     },
     {
       "path": "tests/e2e/cross-tab-same-session-live-turn.spec.ts",

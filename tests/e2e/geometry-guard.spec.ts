@@ -92,14 +92,13 @@ async function switchUiLanguage(
   token: string,
   language: 'zh' | 'en',
 ): Promise<void> {
-  const current = await request.get('/api/settings', { headers: { Authorization: `Bearer ${token}` } });
-  expect(current.ok(), `GET /api/settings failed: ${current.status()}`).toBe(true);
-  const settings = (await current.json()) as { ui?: Record<string, unknown> };
   const updated = await request.put('/api/settings', {
-    data: { ...settings, ui: { ...(settings.ui ?? {}), language } },
+    data: { ui: { language } },
     headers: { Authorization: `Bearer ${token}` },
   });
   expect(updated.ok(), `PUT /api/settings failed: ${updated.status()}`).toBe(true);
+  const body = (await updated.json()) as { success?: boolean; error?: unknown };
+  expect(body.success, `PUT /api/settings business failure: ${JSON.stringify(body)}`).toBe(true);
 }
 
 async function openCleanChatSession(
