@@ -195,7 +195,9 @@ describe('F4 切回重水化：streamSnapshot partial 合入与流式续接', ()
     const report = (status: string, commandTimedOut?: true) => act(() => useBackgroundTaskStore.setState({
       tasks: [{ id: 'session-work-backup', sessionId: 'session-1', status, metadata: { commandTimedOut } }] as never,
     }));
-    const page = renderHook(() => useTurnProjection(useSessionStore((state) => state.messages), 'session-1', true));
+    // The other inputs stay the same, as on the page, so only the task report can bring the change.
+    const none: never[] = [];
+    const page = renderHook(() => useTurnProjection(useSessionStore((state) => state.messages), 'session-1', true, none, none));
     const steps = () => page.result.current.turns.flatMap((turn) => turn.nodes.flatMap((node) => node.toolCall?.id ?? []));
     const reload = () => act(() => useSessionStore.getState().switchSession('session-1', { force: true }));
     const reopen = () => {

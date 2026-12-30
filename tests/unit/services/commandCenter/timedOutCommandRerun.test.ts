@@ -889,4 +889,13 @@ describe('delegated shell time limit', () => {
     expect(center.active(sessionId).filter((task) => task.status === 'running')).toHaveLength(2);
     expect(manager.startBackgroundTask).toHaveBeenCalledTimes(3);
   });
+
+  it.each([
+    ['files', 'queued'], ['new-lane', 'accepted'],
+  ])('a delegation nobody clicked for leaves the helper alone on lane %s', async (lane, outcome) => {
+    await expired(startScript());
+    expect(await delegate('next', 'Run the archive again', lane, 'Run ./weekly.sh again.')).toMatchObject({ outcome });
+    expect(manager.cancelBackgroundTask).not.toHaveBeenCalled();
+    expect(first()).toMatchObject({ status: 'running' });
+  });
 });
