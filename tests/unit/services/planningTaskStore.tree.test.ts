@@ -48,6 +48,17 @@ describe('taskStore — tree ids / owner / events (roadmap 2.6)', () => {
     delete (dbState.db as Record<string, unknown>).getMaxTopLevelTaskIdFromEvents;
   });
 
+  // 真跑 en/r21-ppt：“用 skill 脚本合成 progress.pptx” 在步骤清单里显示成“用ing skill 脚本合成 progress.pptx”。
+  it.each([
+    ['用 skill 脚本合成 progress.pptx', '用 skill 脚本合成 progress.pptx'],
+    ['写大纲', '写大纲'],
+    ['Write the outline', 'Writing the outline'],
+    ['Build the deck', 'Building the deck'],
+  ])('in-progress wording of %s', async (subject, activeForm) => {
+    const store = await import('../../../src/host/services/planning/taskStore');
+    expect(store.createTask('session-active', { subject, description: subject }).activeForm).toBe(activeForm);
+  });
+
   it('creates hierarchical child ids without consuming the top-level counter', async () => {
     const taskStore = await import('../../../src/host/services/planning/taskStore');
     const s = 'tree-session';

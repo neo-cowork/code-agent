@@ -24,7 +24,7 @@ import { executeTaskGet } from './taskGet';
 import { executeTaskList } from './taskList';
 import { executeTaskUpdate } from './taskUpdate';
 import type { SessionTask, SessionTaskPriority, SessionTaskStatus, UpdateTaskInput } from '../../../../shared/contract/planning';
-import { clearTasks, createTask, listTasks, updateTask } from '../../../services/planning/taskStore';
+import { clearTasks, createTask, isClosedTaskStatus, listTasks, updateTask } from '../../../services/planning/taskStore';
 import { buildTaskEvidenceUpdates } from '../../../services/planning/taskEvidenceGate';
 
 type BatchAction = 'replace' | 'patch';
@@ -276,6 +276,20 @@ async function executeTaskPlanReplace(
   };
 }
 
+/**
+ * patch 里没写编号、标题却和清单里某一条一字不差：说的就是那一条。
+ * 模型常把整份清单连同新状态重发一遍而不带编号，照新任务收下，用户会看到同样的步骤列两遍、
+ * 做完的活还挂着“未完成”。标题相同但旧的那条已经结束、这次又要开工的，是再做一次，仍算新任务。
+ */
+function listedTaskId(existing: readonly SessionTask[], item: BatchTaskInput): string | undefined {
+  const subject = readString(item.subject) ?? readString(item.content);
+  const sameTitle = subject ? existing.filter((task) => task.subject === subject) : [];
+  const open = sameTitle.find((task) => !isClosedTaskStatus(task.status));
+  if (open) return open.id;
+  const wanted = normalizeStatus(item.status);
+  return sameTitle.find((task) => task.status === wanted)?.id;
+}
+
 async function executeTaskPlanPatch(
   args: Record<string, unknown>,
   ctx: ToolContext,
@@ -294,7 +308,7 @@ async function executeTaskPlanPatch(
 
   for (let index = 0; index < batch.length; index += 1) {
     const item = batch[index];
-    const id = readString(item.taskId) ?? readString(item.id);
+    const id = readString(item.taskId) ?? readString(item.id) ?? listedTaskId(existingTasks, item);
     if (!id) {
       const projected = projectedFromInput(item, index);
       if (typeof projected === 'string') {
