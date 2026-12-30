@@ -15,7 +15,9 @@ import { isBashToolName } from '../../tools/toolNames';
 const logger = createLogger('SkillInvocationResolver');
 
 const BUILTIN_BASH_SCRATCH_GUIDANCE =
-  '\n\nScratch files: put helper scripts and intermediate files in `./.work/` under the working folder, never in `/tmp` or `$TMPDIR`; save only the requested file outside `./.work/`.';
+  '\n\nScratch files: put helper scripts and intermediate files in `./.work/` under the working folder, never in `/tmp` or `$TMPDIR`; save only the requested file outside `./.work/`, at the path the request gives: a bare file name means directly in the working folder. '
+  + 'A folder the skill names for its own working files (for example `slide-deck/<topic>/`) holds intermediate files only. '
+  + 'If you hand the work to another agent, pass these rules on and check the requested file at that path yourself before reporting completion.';
 
 const NAME_PATTERN = /^[a-z]([a-z0-9-]*[a-z0-9])?$/;
 const DIRECT_SLASH_PATTERN = /^\s*\/([a-z][a-z0-9-]*)(?:\s+([\s\S]*))?\s*$/i;
