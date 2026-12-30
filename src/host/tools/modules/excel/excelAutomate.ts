@@ -66,6 +66,8 @@ interface FormulaValueRow {
   cell: string;
   formula: string;
   value: unknown;
+  /** 这一行公式左侧的文字（如“华北”），模型据此把数值和名称对上。 */
+  row_label?: string | null;
 }
 
 interface FormulaValidateResult {
@@ -453,7 +455,8 @@ export async function executeExcelAutomate(
           const displayVal = item.value === null || item.value === undefined
             ? '(not calculated yet)'
             : String(item.value);
-          output += `  - ${item.sheet}!${item.cell}: ${displayVal} (${item.formula})\n`;
+          const label = item.row_label ? ` [本行: ${item.row_label}]` : '';
+          output += `  - ${item.sheet}!${item.cell}: ${displayVal} (${item.formula})${label}\n`;
         }
         if (omittedCount > 0) {
           output += `  ... (${omittedCount} more omitted)\n`;

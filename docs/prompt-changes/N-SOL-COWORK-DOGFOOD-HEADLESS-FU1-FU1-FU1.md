@@ -17,6 +17,7 @@
 4. **表格工具返回模型可见字段补齐（`excelGenerate.ts`、`readXlsx.ts`、`excelAutomate.ts`、`scripts/excel_recalc.py`）**
    - `excel_generate` 返回实际写入的工作表名、表头行号（第 3 行）、数据起止行号（第 4–N 行）及每列字母与数据范围（如 `C (销售额): C4:C15`），不改动既有表格布局，避免公式行号偏移（如误写 2–13 漏行）。
    - `ExcelAutomate` `validate_formulas`（`recalc: true`）返回有界的重算公式值列表（上限 50 条，超限附 `... (N more omitted)`）；未实际执行 LibreOffice 重算时显式标注未重算与原因，不再误报 `✅ 无错误`。
+   - `validate_formulas` 的每个公式值后面带上所在行的名称（`[本行: 华北]`，取公式左侧第一个文字单元格）。原因：r14 中文第 3 次 `/xlsx` 会话只拿到 `C3: 101500` 这样的格子号，回复把华北和华南的数写反了。
    - `read_xlsx` 遇到无缓存结果的公式单元格时输出 `=FORMULA (not calculated yet)`，不再输出 `[object Object]`。
 
 5. **成品位置写进共用指引（`src/host/services/skills/skillInvocationResolver.ts`、`resources/skills/frontend-slides/SKILL.md`）**
@@ -38,7 +39,6 @@
 
 8. **过程文件口径（`requestedOutputs.ts`、`commandProducedFiles.ts`、`newOfficeFiles.ts`、`deliverableClassification.ts`）**
    - `./.work/` 和 `prompts/` 里的文件按过程文件处理，不作为成品挂卡，也不算“请求的文件已写出”；用户按路径点名的文件除外。这一条不改提示词文字，影响的是收尾时哪些文件参与核对。
-   - 前台命令失败（不含超时和中断）但失败前已经写出办公文件时，工具结果照样带上这些文件的产物信息（`src/host/tools/modules/shell/bash.ts`）。错误文字不变。
 
 ## 关联回归与提示门回执
 

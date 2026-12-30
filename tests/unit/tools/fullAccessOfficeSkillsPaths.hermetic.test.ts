@@ -528,6 +528,9 @@ describe('N-SOL-COWORK-DOGFOOD-HEADLESS-FU1-FU1-FU1 hermetic 9-path integration'
     expect(recalcedRes.output).toContain('✅ 无错误');
     expect(recalcedRes.output).toContain('Summary!B2: 169000 (=SUMIF(Sales!B4:B15,"华东",Sales!C4:C15))');
     expect(recalcedRes.output).toContain('Summary!B3: 400000 (=SUM(Sales!C4:C15))');
+    // 每个值带上所在行的名称（取自公式左侧的文字单元格）。
+    expect(recalcedRes.output).toContain('Sales!C4:C15)) [本行: 华东]');
+    expect(recalcedRes.output).toContain('(=SUM(Sales!C4:C15)) [本行: 总计]');
 
     // 3) Bounded formula values (> 50): scripts/excel_recalc.py caps at 50 and excelAutomate prints "more omitted".
     const manyPath = path.join(workspace, 'many-formulas.xlsx');

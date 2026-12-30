@@ -56,7 +56,7 @@ export interface AssistantMessagePayload extends TurnIdPayload {
   contentParts?: Message['contentParts'];
   artifacts?: Message['artifacts'];
   modelDecision?: ModelDecisionEventData;
-  metadata?: Pick<NonNullable<Message['metadata']>, 'correlation' | 'backgroundTaskPreannounce' | 'turnQuality' | 'subagentImages'>;
+  metadata?: Pick<NonNullable<Message['metadata']>, 'correlation' | 'backgroundTaskPreannounce' | 'turnQuality' | 'subagentImages' | 'replyFileArtifacts'>;
 }
 
 export interface RoutingResolvedPayload {

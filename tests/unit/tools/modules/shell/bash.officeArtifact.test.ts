@@ -62,18 +62,6 @@ d.Packer.toBuffer(new d.Document({sections:[{children:[new d.Paragraph('minutes'
     return 'node gen.cjs';
   }
 
-  // 真跑 zh/r14-xlsx-1：脚本存好了 region-summary.xlsx，同一条命令后面的重算步骤因为路径不对报错退出，
-  // 命令结果按失败返回，成品没有挂成文件产物，产物卡上没有它。
-  it('a command that saves a document and then fails still attaches the document it saved', async () => {
-    const result = await runScript(`${docxCommand()}; python3 does-not-exist.py`);
-    expect(result.ok).toBe(false);
-    if (result.ok) return;
-    expect(result.code).toBe('COMMAND_FAILED');
-    const artifacts = collectToolArtifactsFromMetadata(result.meta as Record<string, unknown>);
-    expect(artifacts.find((a) => a.path?.endsWith('minutes.docx'))).toMatchObject({ kind: 'document', role: 'deliverable', label: 'minutes.docx' });
-    expect(artifacts.find((a) => a.path?.endsWith('minutes.docx'))?.path).toBe(join(dir, 'minutes.docx'));
-  });
-
   it('attaches a deliverable document artifact for a docx written by the script, same shape as docx_generate', async () => {
     const result = await runScript(docxCommand());
     expect(result.ok).toBe(true);

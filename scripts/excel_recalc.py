@@ -26,6 +26,7 @@ LIBREOFFICE_PATHS = [
 
 
 MAX_FORMULA_VALUES = 50
+MAX_ROW_LABEL_CHARS = 40
 
 
 def find_libreoffice():
@@ -90,6 +91,16 @@ def serialize_cell_value(val):
     return str(val)
 
 
+def row_label(row, coordinate):
+    """公式左侧第一个文字单元格（如 A3 的“华北”）：把计算值和它说的那一行对上，不用猜行序。"""
+    for cell in row:
+        if cell.coordinate == coordinate:
+            return None
+        if isinstance(cell.value, str) and cell.value.strip() and not cell.value.startswith('='):
+            return cell.value.strip()[:MAX_ROW_LABEL_CHARS]
+    return None
+
+
 def scan_formulas(file_path, max_values=MAX_FORMULA_VALUES):
     """扫描 Excel 文件中的公式、计算值与错误"""
     try:
@@ -129,6 +140,7 @@ def scan_formulas(file_path, max_values=MAX_FORMULA_VALUES):
                             'cell': cell.coordinate,
                             'formula': str(cell.value),
                             'value': serialize_cell_value(val),
+                            'row_label': row_label(row, cell.coordinate),
                         })
                     else:
                         omitted_formula_values += 1

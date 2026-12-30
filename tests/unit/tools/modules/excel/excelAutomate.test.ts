@@ -504,6 +504,29 @@ describe('excelAutomateModule (native)', () => {
       expect(r.output).toContain('Summary!B6: 400000 (=SUM(B2:B5))');
     });
 
+    // 真跑 zh/r14-xlsx-3：结果里只有 C3: 101500 这样的格子号，回复把华北和华南的数写反了。
+    it('names the row each value belongs to, so region totals are not matched by guessing the row order', async () => {
+      executePythonScriptMock.mockResolvedValue({
+        success: true,
+        total_formulas: 2,
+        total_errors: 0,
+        status: 'clean',
+        recalc_requested: true,
+        recalculated: true,
+        error_summary: [],
+        formula_values: [
+          { sheet: '区域汇总', cell: 'C3', formula: '=SUMIF(C2:C13,A3,F2:F13)', value: 101500, row_label: '华北' },
+          { sheet: '区域汇总', cell: 'C4', formula: '=SUM(F2:F13)', value: 129500, row_label: null },
+        ],
+        omitted_formula_values: 0,
+      });
+      const r = await run({ action: 'validate_formulas', file_path: '/tmp/region-summary.xlsx', recalc: true });
+      expect(r.ok).toBe(true);
+      if (!r.ok) return;
+      expect(r.output).toContain('区域汇总!C3: 101500 (=SUMIF(C2:C13,A3,F2:F13)) [本行: 华北]\n');
+      expect(r.output).toContain('区域汇总!C4: 129500 (=SUM(F2:F13))\n');
+    });
+
     it('bounds returned formula values and prints a clear more omitted note', async () => {
       const manyValues = Array.from({ length: 55 }, (_, i) => ({
         sheet: 'Summary',
