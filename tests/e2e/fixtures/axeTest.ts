@@ -15,13 +15,19 @@ import {
   type GeometrySensor,
 } from './geometrySensor';
 import {
+  allowExpectedRuntimeErrors,
+  installRuntimeErrorSensor,
+  writeRuntimeErrorSensorReport,
+  type RuntimeErrorSensor,
+} from './runtimeErrorSensor';
+import {
   AXE_ATTACHMENT_NAME,
   AXE_WCAG_TAGS,
   type AxeRoot,
   type AxeScanRecord,
 } from './axeReport';
 
-export { expect };
+export { allowExpectedRuntimeErrors, expect };
 export type { APIRequestContext, Locator, Page, Route };
 
 interface ScanA11yOptions {
@@ -166,6 +172,7 @@ export const DEFAULT_CRITICAL_CONTROLS: readonly GeometryCriticalControl[] = [
 type AxeFixtures = {
   axeAutoScan: void;
   geometrySensor: GeometrySensor;
+  runtimeErrorSensor: RuntimeErrorSensor;
 };
 
 export const test = base.extend<AxeFixtures>({
@@ -182,6 +189,37 @@ export const test = base.extend<AxeFixtures>({
     const report = await sensor.collect();
     if (report.violations.length > 0) {
       throw new Error(`[geometry] ${JSON.stringify(report.violations)}`);
+    }
+  }, { auto: true }],
+  runtimeErrorSensor: [async ({ page }, use, testInfo) => {
+    const spec = path.relative(process.cwd(), testInfo.file).split(path.sep).join('/');
+    const runId = process.env.E2E_SENSOR_RUN_ID?.trim()
+      || process.env.E2E_WEB_PORT?.trim()
+      || String(process.ppid);
+    const sensor = installRuntimeErrorSensor(page, {
+      runId,
+      testId: testInfo.testId,
+      retry: testInfo.retry,
+      projectName: testInfo.project.name,
+      spec,
+      testTitle: testInfo.titlePath.join(' > '),
+    });
+    let report: ReturnType<RuntimeErrorSensor['collect']> | undefined;
+    try {
+      await use(sensor);
+    } finally {
+      if (!page.isClosed()) {
+        await page.evaluate(() => new Promise<void>((resolve) => setTimeout(resolve, 0))).catch(() => {});
+      }
+      sensor.detach();
+      report = sensor.collect();
+      const sensorOut = process.env.E2E_SENSOR_OUT?.trim();
+      if (sensorOut) {
+        writeRuntimeErrorSensorReport(sensorOut, report);
+      }
+    }
+    if (report.totals.unexpectedTotal > 0) {
+      sensor.assertClean();
     }
   }, { auto: true }],
 });
