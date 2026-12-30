@@ -1,37 +1,61 @@
 #!/usr/bin/env node
 
+import { Buffer } from 'node:buffer';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import {
+  DimensionMismatchError,
+  asStringList,
+  assertSafeRepoRelativePath,
   createPixelDiff,
+  escapePlaywrightSpecFilter,
+  evaluateRedGreenContract,
+  getSingleStringArg,
   listPngFiles,
+  parsePlaywrightJsonReport,
   parseRepeatedArgs,
+  sha256File,
+  validatePngBuffer,
+  validateVideoBuffer,
 } from './visual-review-core.mjs';
 
 const defaultSpec = 'tests/e2e/visual-shotbase.spec.ts';
 const defaultConfig = 'tests/e2e/playwright.e2e.config.ts';
 
 function usage() {
-  console.log(`Generate before / after / diff screenshots for a renderer change
+  console.log(`Generate visual triptych or red-green regression evidence for a UI change
 
 Usage:
+  # Snapshot triptych mode (default, backward compatible):
   node scripts/visual-review/generate-triptych.mjs \\
     --base <git-ref> --head <git-ref> --out-dir <directory>
 
-Options:
-  --base <ref>               Required base revision.
-  --head <ref>               Required head revision.
-  --out-dir <directory>      Required fresh output directory.
-  --spec <path>              Default: ${defaultSpec}.
-  --config <path>            Default: ${defaultConfig}.
-  --node-modules-dir <path>  Optional complete dependency install for shared-worktree probes.
-  --allow-non-linux-probe    Allow a local probe; manifest is marked formal=false.
-  --help                     Show help.
+  # Red-green regression evidence mode (base MUST FAIL -> head MUST PASS):
+  node scripts/visual-review/generate-triptych.mjs \\
+    --mode red-green --base <git-ref> --head <git-ref> \\
+    --spec tests/e2e/<regression>.spec.ts --out-dir <directory>
 
-Formal artifacts are accepted only on Linux/Chromium. The command checks out both
-revisions into temporary detached worktrees and never edits the caller worktree.`);
+Options:
+  --mode <snapshot|red-green>  Default: snapshot.
+  --base <ref>                 Required base revision.
+  --head <ref>                 Required head revision.
+  --out-dir <directory>        Required fresh output directory.
+  --spec <path>                Repo-relative spec path (required in red-green mode;
+                               default in snapshot mode: ${defaultSpec}).
+  --extra-spec-file <path>     Repeatable repo-relative file copied from --head into --base
+                               in red-green mode (raw bytes preserved).
+  --config <path>              Default: ${defaultConfig}.
+  --node-modules-dir <path>    Optional complete dependency install for worktree runs.
+  --playwright-bin <path>      Optional Playwright CLI binary override.
+  --require-formal             Fail unless running on Linux/Chromium CI formal gate.
+  --allow-non-linux-probe      Backward-compatible flag; non-Linux defaults to local-preview.
+  --help                       Show help.
+
+Linux/Chromium outputs are marked formal=true (evidenceTier="ci-linux-formal").
+macOS/Windows local runs succeed as local preview (formal=false, evidenceTier="local-preview")
+unless --require-formal is passed.`);
 }
 
 function run(command, args, options = {}) {
@@ -49,10 +73,13 @@ function run(command, args, options = {}) {
     }
     child.once('error', reject);
     child.once('close', (code) => {
+      const stdoutBuffer = Buffer.concat(stdout);
+      const stderrBuffer = Buffer.concat(stderr);
       const result = {
         code,
-        stdout: Buffer.concat(stdout).toString('utf8'),
-        stderr: Buffer.concat(stderr).toString('utf8'),
+        stdoutBuffer,
+        stdout: options.binaryStdout ? '' : stdoutBuffer.toString('utf8'),
+        stderr: stderrBuffer.toString('utf8'),
       };
       if (code !== 0 && !options.allowFailure) {
         reject(new Error(
@@ -96,22 +123,171 @@ async function ensureFreshOutput(outDir) {
   }
 }
 
-async function prepareWorktree(repoRoot, tempRoot, name, sha, nodeModulesDir) {
+async function prepareWorktree(repoRoot, tempRoot, name, sha, nodeModulesDir, registerCleanup) {
   const worktree = path.join(tempRoot, name);
   await run('git', ['worktree', 'add', '--detach', worktree, sha], { cwd: repoRoot });
-  await fs.symlink(nodeModulesDir, path.join(worktree, 'node_modules'), 'dir');
+  // Register immediately after git worktree add succeeds so cleanup runs even if symlink fails.
+  registerCleanup(worktree);
+  if (nodeModulesDir) {
+    await fs.symlink(nodeModulesDir, path.join(worktree, 'node_modules'), 'dir');
+  }
   return worktree;
 }
 
-async function recordRevision({ worktree, spec, config, output, nonLinuxProbe }) {
+async function assertNoSymlinkEscape(rootDir, relativePath) {
+  const parts = relativePath.split('/').filter(Boolean);
+  let cursor = path.resolve(rootDir);
+  for (const part of parts) {
+    cursor = path.join(cursor, part);
+    try {
+      const stat = await fs.lstat(cursor);
+      if (stat.isSymbolicLink()) {
+        throw new Error(`Refusing to write through symbolic link inside worktree: ${relativePath}`);
+      }
+    } catch (error) {
+      if (error && error.code === 'ENOENT') break;
+      throw error;
+    }
+  }
+}
+
+async function copyFileFromRevision(repoRoot, sha, relativePath, targetWorktree) {
+  const safeRel = assertSafeRepoRelativePath(repoRoot, relativePath, '--spec/--extra-spec-file');
+  await assertNoSymlinkEscape(targetWorktree, safeRel);
+  const result = await run('git', ['show', `${sha}:${safeRel}`], {
+    cwd: repoRoot,
+    capture: true,
+    binaryStdout: true,
+  });
+  const destination = path.join(targetWorktree, safeRel);
+  await fs.mkdir(path.dirname(destination), { recursive: true });
+  await fs.writeFile(destination, result.stdoutBuffer);
+}
+
+async function createRedGreenWrapperConfig(worktree, configRel) {
+  const origConfigAbs = path.join(worktree, configRel);
+  try {
+    await fs.access(origConfigAbs);
+  } catch {
+    return configRel;
+  }
+  const configDir = path.dirname(origConfigAbs);
+  const origBase = path.basename(origConfigAbs);
+  const ext = path.extname(origBase) || '.ts';
+  const importTarget = `./${origBase.replace(/\.(?:ts|mts|cts)$/, '')}`;
+  const wrapperName = `.red-green-harness.config${ext}`;
+  const wrapperAbs = path.join(configDir, wrapperName);
+  const wrapperRel = path.relative(worktree, wrapperAbs).split(path.sep).join('/');
+  await assertNoSymlinkEscape(worktree, wrapperRel);
+  const wrapperSource = [
+    `import baseConfig from ${JSON.stringify(importTarget)};`,
+    'export default {',
+    '  ...baseConfig,',
+    '  retries: 0,',
+    '  use: {',
+    '    ...(baseConfig.use ?? {}),',
+    "    screenshot: 'on',",
+    "    video: 'on',",
+    "    trace: 'retain-on-failure',",
+    '  },',
+    '};',
+    '',
+  ].join('\n');
+  await fs.writeFile(wrapperAbs, wrapperSource, 'utf8');
+  return wrapperRel;
+}
+
+async function collectFilesRecursive(rootDir, extensions) {
+  const results = [];
+  let entries;
+  try {
+    entries = await fs.readdir(rootDir, { withFileTypes: true });
+  } catch (error) {
+    if (error && error.code === 'ENOENT') return results;
+    throw error;
+  }
+  for (const entry of entries) {
+    const fullPath = path.join(rootDir, entry.name);
+    if (entry.isDirectory()) {
+      results.push(...(await collectFilesRecursive(fullPath, extensions)));
+    } else if (entry.isFile() && extensions.some((ext) => entry.name.endsWith(ext))) {
+      results.push(fullPath);
+    }
+  }
+  return results.sort();
+}
+
+function sanitizeFlatArtifactName(rootDir, fullPath, fallbackPrefix, index) {
+  const rel = path.relative(rootDir, fullPath).replace(/[/\\]+/g, '__');
+  const cleaned = rel.replace(/[^a-zA-Z0-9._-]/g, '_');
+  return cleaned || `${fallbackPrefix}-${index + 1}${path.extname(fullPath)}`;
+}
+
+async function stagePhaseArtifacts({ sourceDir, targetDir, outDir, prefix }) {
+  const [pngSources, videoSources] = await Promise.all([
+    collectFilesRecursive(sourceDir, ['.png']),
+    collectFilesRecursive(sourceDir, ['.webm', '.mp4']),
+  ]);
+
+  const screenshots = [];
+  const usedNames = new Set();
+  for (let i = 0; i < pngSources.length; i += 1) {
+    const src = pngSources[i];
+    const buffer = await fs.readFile(src);
+    const dims = validatePngBuffer(buffer, `${prefix}:${path.basename(src)}`);
+    let name = sanitizeFlatArtifactName(sourceDir, src, `${prefix}-shot`, i);
+    while (usedNames.has(name)) {
+      name = `${i + 1}-${name}`;
+    }
+    usedNames.add(name);
+    const dest = path.join(targetDir, name);
+    await fs.writeFile(dest, buffer);
+    const digest = await sha256File(dest);
+    screenshots.push({
+      file: path.relative(outDir, dest).split(path.sep).join('/'),
+      basename: name,
+      sha256: digest.sha256,
+      bytes: digest.bytes,
+      width: dims.width,
+      height: dims.height,
+    });
+  }
+
+  const videos = [];
+  for (let i = 0; i < videoSources.length; i += 1) {
+    const src = videoSources[i];
+    const buffer = await fs.readFile(src);
+    const ext = path.extname(src);
+    validateVideoBuffer(buffer, ext, `${prefix}:${path.basename(src)}`);
+    let name = sanitizeFlatArtifactName(sourceDir, src, `${prefix}-video`, i);
+    while (usedNames.has(name)) {
+      name = `${i + 1}-${name}`;
+    }
+    usedNames.add(name);
+    const dest = path.join(targetDir, name);
+    await fs.writeFile(dest, buffer);
+    const digest = await sha256File(dest);
+    videos.push({
+      file: path.relative(outDir, dest).split(path.sep).join('/'),
+      basename: name,
+      sha256: digest.sha256,
+      bytes: digest.bytes,
+    });
+  }
+
+  return { screenshots, videos };
+}
+
+async function recordRevisionSnapshot({ worktree, spec, config, output, nonLinuxProbe, playwrightBin }) {
   const logPath = path.join(output, 'playwright.log');
+  const bin = playwrightBin ?? path.join(worktree, 'node_modules', '.bin', 'playwright');
   const result = await run(
-    path.join(worktree, 'node_modules', '.bin', 'playwright'),
+    bin,
     [
       'test',
       '--config',
       config,
-      spec,
+      escapePlaywrightSpecFilter(spec),
       '--workers=1',
       '--update-snapshots',
     ],
@@ -146,6 +322,78 @@ async function recordRevision({ worktree, spec, config, output, nonLinuxProbe })
   return screenshots.map((screenshot) => path.basename(screenshot));
 }
 
+async function runRedGreenPhase({
+  phase,
+  worktree,
+  spec,
+  config,
+  outputDir,
+  outDir,
+  tempArtifactsDir,
+  reportJsonPath,
+  formal,
+  playwrightBin,
+}) {
+  const logPath = path.join(outputDir, 'playwright.log');
+  const bin = playwrightBin ?? path.join(worktree, 'node_modules', '.bin', 'playwright');
+  await fs.mkdir(tempArtifactsDir, { recursive: true });
+  const effectiveConfig = await createRedGreenWrapperConfig(worktree, config);
+  const result = await run(
+    bin,
+    [
+      'test',
+      '--config',
+      effectiveConfig,
+      escapePlaywrightSpecFilter(spec),
+      '--workers=1',
+      '--retries=0',
+      '--reporter=line,json',
+      '--output',
+      tempArtifactsDir,
+    ],
+    {
+      cwd: worktree,
+      capture: true,
+      env: {
+        ...process.env,
+        CI: '1',
+        E2E_RECORD_VIDEO: '1',
+        E2E_DISABLE_VIDEO: '0',
+        E2E_VISUAL_LOCAL_PROBE: formal ? '0' : '1',
+        PLAYWRIGHT_JSON_OUTPUT_NAME: reportJsonPath,
+        RED_GREEN_PHASE: phase,
+        RED_GREEN_ARTIFACT_DIR: tempArtifactsDir,
+        RED_GREEN_SPEC: spec,
+      },
+      allowFailure: true,
+    },
+  );
+  await fs.writeFile(logPath, `${result.stdout}${result.stderr}`, 'utf8');
+
+  let testStats = null;
+  try {
+    const rawReport = JSON.parse(await fs.readFile(reportJsonPath, 'utf8'));
+    testStats = parsePlaywrightJsonReport(rawReport);
+  } catch {
+    // Missing or invalid Playwright JSON report leaves testStats null for fail-closed handling.
+  }
+
+  const staged = await stagePhaseArtifacts({
+    sourceDir: tempArtifactsDir,
+    targetDir: outputDir,
+    outDir,
+    prefix: phase,
+  });
+
+  return {
+    exitCode: result.code,
+    testStats,
+    log: path.relative(outDir, logPath).split(path.sep).join('/'),
+    screenshots: staged.screenshots,
+    videos: staged.videos,
+  };
+}
+
 async function generateDiffs(beforeDir, afterDir, diffDir, names) {
   const metrics = [];
   for (const name of names) {
@@ -170,12 +418,122 @@ async function generateDiffs(beforeDir, afterDir, diffDir, names) {
   return metrics;
 }
 
-async function removeTempWorktree(repoRoot, worktree) {
-  if (!worktree) return;
-  await run('git', ['worktree', 'remove', '--force', worktree], {
+async function generateRedGreenDiffs({ outDir, beforeDir, afterDir, diffDir, beforeShots, afterShots }) {
+  const pairs = [];
+  const afterByName = new Map(afterShots.map((shot) => [shot.basename, shot]));
+
+  for (const bShot of beforeShots) {
+    const exact = afterByName.get(bShot.basename);
+    if (exact) {
+      pairs.push([bShot, exact]);
+    }
+  }
+  if (pairs.length === 0 && beforeShots.length > 0 && afterShots.length > 0) {
+    const pairCount = Math.min(beforeShots.length, afterShots.length);
+    for (let i = 0; i < pairCount; i += 1) {
+      pairs.push([beforeShots[i], afterShots[i]]);
+    }
+  }
+
+  const diffs = [];
+  for (let i = 0; i < pairs.length; i += 1) {
+    const [bShot, aShot] = pairs[i];
+    const [beforeBuf, afterBuf] = await Promise.all([
+      fs.readFile(path.join(beforeDir, bShot.basename)),
+      fs.readFile(path.join(afterDir, aShot.basename)),
+    ]);
+    try {
+      const result = createPixelDiff(beforeBuf, afterBuf);
+      const diffName = `pair-${i + 1}-diff.png`;
+      const diffPath = path.join(diffDir, diffName);
+      await fs.writeFile(diffPath, result.buffer);
+      const digest = await sha256File(diffPath);
+      diffs.push({
+        status: 'generated',
+        before: bShot.file,
+        after: aShot.file,
+        diff: path.relative(outDir, diffPath).split(path.sep).join('/'),
+        sha256: digest.sha256,
+        bytes: digest.bytes,
+        width: result.width,
+        height: result.height,
+        changedPixels: result.changedPixels,
+        maskedPixels: result.maskedPixels,
+        scoredPixels: result.scoredPixels,
+        changedRatio: result.changedRatio,
+      });
+    } catch (error) {
+      if (error instanceof DimensionMismatchError) {
+        diffs.push({
+          status: 'skipped-dimension-mismatch',
+          before: bShot.file,
+          after: aShot.file,
+          error: error.message,
+        });
+      } else {
+        throw error;
+      }
+    }
+  }
+  return diffs;
+}
+
+async function listRegisteredWorktrees(repoRoot) {
+  const result = await run('git', ['worktree', 'list', '--porcelain'], {
     cwd: repoRoot,
     capture: true,
+    allowFailure: true,
   });
+  if (result.code !== 0) {
+    throw new Error(
+      `git worktree list --porcelain failed (${result.code}): ${result.stderr || result.stdout}`,
+    );
+  }
+  const paths = [];
+  for (const line of result.stdout.split(/\r?\n/)) {
+    if (line.startsWith('worktree ')) {
+      paths.push(path.resolve(line.slice('worktree '.length).trim()));
+    }
+  }
+  return paths;
+}
+
+async function removeTempWorktree(repoRoot, worktree) {
+  if (!worktree) return;
+  const resolvedTarget = path.resolve(worktree);
+  let realTarget = resolvedTarget;
+  try {
+    realTarget = await fs.realpath(resolvedTarget);
+  } catch {
+    // Directory may already be absent.
+  }
+
+  const result = await run('git', ['worktree', 'remove', '--force', worktree], {
+    cwd: repoRoot,
+    capture: true,
+    allowFailure: true,
+  });
+  await run('git', ['worktree', 'prune'], {
+    cwd: repoRoot,
+    capture: true,
+    allowFailure: true,
+  });
+
+  let stillExists = false;
+  try {
+    await fs.access(worktree);
+    stillExists = true;
+  } catch {
+    // Directory no longer exists after worktree removal.
+  }
+  const registered = await listRegisteredWorktrees(repoRoot);
+  const stillRegistered = registered.some((wt) => wt === resolvedTarget || wt === realTarget);
+  if (stillExists || stillRegistered) {
+    throw new Error(
+      `Failed to cleanly remove temporary worktree ${worktree} `
+      + `(stillExists=${stillExists}, stillRegistered=${stillRegistered}): ${result.stderr || result.stdout}`,
+    );
+  }
 }
 
 async function main() {
@@ -184,38 +542,84 @@ async function main() {
     usage();
     return;
   }
-  if (typeof args.base !== 'string' || typeof args.head !== 'string') {
+
+  const mode = getSingleStringArg(args, 'mode') ?? 'snapshot';
+  if (mode !== 'snapshot' && mode !== 'red-green') {
+    throw new Error('--mode must be snapshot or red-green');
+  }
+  const baseRef = getSingleStringArg(args, 'base');
+  const headRef = getSingleStringArg(args, 'head');
+  if (!baseRef || !headRef) {
     throw new Error('--base and --head are required');
   }
-  if (typeof args['out-dir'] !== 'string') throw new Error('--out-dir is required');
+  const outDirArg = getSingleStringArg(args, 'out-dir');
+  if (!outDirArg) throw new Error('--out-dir is required');
 
   const formal = process.platform === 'linux';
-  if (!formal && args['allow-non-linux-probe'] !== true) {
+  if (!formal && args['require-formal'] === true) {
     throw new Error(
-      `Formal visual artifacts require Linux/Chromium; current platform is ${process.platform}. `
-      + 'Use --allow-non-linux-probe only for local tooling probes.',
+      `--require-formal enforces Linux/Chromium CI gate; current platform is ${process.platform}.`,
     );
   }
 
   const repoRoot = await resolveRepoRoot();
-  const outDir = path.resolve(args['out-dir']);
-  const nodeModulesDir = path.resolve(
-    typeof args['node-modules-dir'] === 'string'
-      ? args['node-modules-dir']
-      : path.join(repoRoot, 'node_modules'),
-  );
-  await fs.access(nodeModulesDir);
-  const spec = typeof args.spec === 'string' ? args.spec : defaultSpec;
-  const config = typeof args.config === 'string' ? args.config : defaultConfig;
-  if (path.isAbsolute(spec) || path.isAbsolute(config)) {
-    throw new Error('--spec and --config must be repository-relative paths');
+  const outDir = path.resolve(outDirArg);
+  const specArg = getSingleStringArg(args, 'spec');
+  const rawSpec = specArg ?? (mode === 'snapshot' ? defaultSpec : '');
+  if (!rawSpec) {
+    throw new Error('--spec is required in red-green mode');
   }
-  await ensureFreshOutput(outDir);
+  const rawConfig = getSingleStringArg(args, 'config') ?? defaultConfig;
+  const rawExtraSpecFiles = asStringList(args['extra-spec-file']);
+
+  const spec = assertSafeRepoRelativePath(repoRoot, rawSpec, '--spec');
+  const config = assertSafeRepoRelativePath(repoRoot, rawConfig, '--config');
+  const extraSpecFiles = rawExtraSpecFiles.map((file) => (
+    assertSafeRepoRelativePath(repoRoot, file, '--extra-spec-file')
+  ));
+
+  const playwrightBinArg = getSingleStringArg(args, 'playwright-bin');
+  const playwrightBin = playwrightBinArg ? path.resolve(playwrightBinArg) : null;
+  const nodeModulesArg = getSingleStringArg(args, 'node-modules-dir');
+  const requestedNodeModules = nodeModulesArg
+    ? path.resolve(nodeModulesArg)
+    : path.join(repoRoot, 'node_modules');
+
+  let nodeModulesDir = requestedNodeModules;
+  try {
+    await fs.access(nodeModulesDir);
+  } catch (error) {
+    if (playwrightBin && !nodeModulesArg) {
+      nodeModulesDir = null;
+    } else {
+      throw error;
+    }
+  }
 
   const [baseSha, headSha] = await Promise.all([
-    resolveRef(repoRoot, args.base),
-    resolveRef(repoRoot, args.head),
+    resolveRef(repoRoot, baseRef),
+    resolveRef(repoRoot, headRef),
   ]);
+  if (mode === 'red-green' && baseSha === headSha) {
+    throw new Error(
+      `Red-green gate rejected: --base and --head resolve to the same commit (${baseSha})`,
+    );
+  }
+  if (mode === 'red-green') {
+    await run('git', ['cat-file', '-e', `${headSha}:${spec}`], {
+      cwd: repoRoot,
+      capture: true,
+    });
+    for (const extra of extraSpecFiles) {
+      await run('git', ['cat-file', '-e', `${headSha}:${extra}`], {
+        cwd: repoRoot,
+        capture: true,
+      });
+    }
+  }
+
+  await ensureFreshOutput(outDir);
+
   const beforeDir = path.join(outDir, 'before');
   const afterDir = path.join(outDir, 'after');
   const diffDir = path.join(outDir, 'diff');
@@ -226,29 +630,191 @@ async function main() {
   ]);
 
   const tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'code-agent-vlm-triptych-'));
-  let baseWorktree;
-  let headWorktree;
+  const activeWorktrees = new Set();
+  const registerWorktree = (wt) => activeWorktrees.add(wt);
+  const cleanupWorktree = async (wt) => {
+    if (!wt) return;
+    await removeTempWorktree(repoRoot, wt);
+    activeWorktrees.delete(wt);
+  };
+
+  let primaryError = null;
+  const cleanupErrors = [];
   try {
-    baseWorktree = await prepareWorktree(repoRoot, tempRoot, 'base', baseSha, nodeModulesDir);
-    const beforeNames = await recordRevision({
+    if (mode === 'red-green') {
+      const baseWorktree = await prepareWorktree(
+        repoRoot,
+        tempRoot,
+        'base',
+        baseSha,
+        nodeModulesDir,
+        registerWorktree,
+      );
+      await copyFileFromRevision(repoRoot, headSha, spec, baseWorktree);
+      for (const extra of extraSpecFiles) {
+        await copyFileFromRevision(repoRoot, headSha, extra, baseWorktree);
+      }
+      const beforePhase = await runRedGreenPhase({
+        phase: 'before',
+        worktree: baseWorktree,
+        spec,
+        config,
+        outputDir: beforeDir,
+        outDir,
+        tempArtifactsDir: path.join(tempRoot, 'artifacts-before'),
+        reportJsonPath: path.join(tempRoot, 'report-before.json'),
+        formal,
+        playwrightBin,
+      });
+      await cleanupWorktree(baseWorktree);
+
+      // Fail fast if base unexpectedly passed, timed out, or crashed before a real assertion failure.
+      const baseFailedTests = Array.isArray(beforePhase.testStats?.tests)
+        ? beforePhase.testStats.tests.filter((t) => t.status === 'unexpected')
+        : [];
+      const baseHasValidAssertionFailure = beforePhase.exitCode !== 0
+        && beforePhase.testStats
+        && beforePhase.testStats.topLevelErrors === 0
+        && beforePhase.testStats.unexpected >= 1
+        && baseFailedTests.length >= 1
+        && !baseFailedTests.some((t) => t.isTimeout || t.isInfraError)
+        && baseFailedTests.some((t) => t.isAssertionFailure);
+
+      if (!baseHasValidAssertionFailure) {
+        evaluateRedGreenContract({
+          baseSha,
+          headSha,
+          baseRef,
+          headRef,
+          spec,
+          config,
+          baseExitCode: beforePhase.exitCode,
+          headExitCode: 0,
+          baseTestStats: beforePhase.testStats,
+          headTestStats: { topLevelErrors: 0, expected: 1, unexpected: 0, flaky: 0, skipped: 0, tests: [] },
+          before: {
+            log: beforePhase.log,
+            screenshots: beforePhase.screenshots,
+            videos: beforePhase.videos,
+          },
+          after: { screenshots: [], videos: [] },
+          platform: process.platform,
+          formal,
+        });
+      }
+
+      const headWorktree = await prepareWorktree(
+        repoRoot,
+        tempRoot,
+        'head',
+        headSha,
+        nodeModulesDir,
+        registerWorktree,
+      );
+      const afterPhase = await runRedGreenPhase({
+        phase: 'after',
+        worktree: headWorktree,
+        spec,
+        config,
+        outputDir: afterDir,
+        outDir,
+        tempArtifactsDir: path.join(tempRoot, 'artifacts-after'),
+        reportJsonPath: path.join(tempRoot, 'report-after.json'),
+        formal,
+        playwrightBin,
+      });
+      await cleanupWorktree(headWorktree);
+
+      // Validate full contract (exit codes, real test stats, non-empty PNG + video on both sides) BEFORE diff/receipt.
+      const preDiffReceipt = evaluateRedGreenContract({
+        baseSha,
+        headSha,
+        baseRef,
+        headRef,
+        spec,
+        config,
+        baseExitCode: beforePhase.exitCode,
+        headExitCode: afterPhase.exitCode,
+        baseTestStats: beforePhase.testStats,
+        headTestStats: afterPhase.testStats,
+        before: {
+          log: beforePhase.log,
+          screenshots: beforePhase.screenshots,
+          videos: beforePhase.videos,
+        },
+        after: {
+          log: afterPhase.log,
+          screenshots: afterPhase.screenshots,
+          videos: afterPhase.videos,
+        },
+        diffs: [],
+        platform: process.platform,
+        formal,
+      });
+
+      const diffs = await generateRedGreenDiffs({
+        outDir,
+        beforeDir,
+        afterDir,
+        diffDir,
+        beforeShots: beforePhase.screenshots,
+        afterShots: afterPhase.screenshots,
+      });
+
+      const receipt = {
+        ...preDiffReceipt,
+        diffs,
+      };
+      const receiptPath = path.join(outDir, 'red-green-receipt.json');
+      await fs.writeFile(receiptPath, `${JSON.stringify(receipt, null, 2)}\n`, 'utf8');
+      console.log(`Red-green receipt: ${receiptPath}`);
+      console.log(
+        `Contract: base=${baseSha.slice(0, 10)} FAIL (exit=${beforePhase.exitCode}, unexpected=${beforePhase.testStats.unexpected}) -> `
+        + `head=${headSha.slice(0, 10)} PASS (exit=${afterPhase.exitCode}, expected=${afterPhase.testStats.expected})`,
+      );
+      console.log(
+        `Evidence tier: ${receipt.evidenceTier} (platform=${receipt.platform}, formal=${receipt.formal})`,
+      );
+      return;
+    }
+
+    // Snapshot mode (backward compatible)
+    const baseWorktree = await prepareWorktree(
+      repoRoot,
+      tempRoot,
+      'base',
+      baseSha,
+      nodeModulesDir,
+      registerWorktree,
+    );
+    const beforeNames = await recordRevisionSnapshot({
       worktree: baseWorktree,
       spec,
       config,
       output: beforeDir,
       nonLinuxProbe: !formal,
+      playwrightBin,
     });
-    await removeTempWorktree(repoRoot, baseWorktree);
-    baseWorktree = undefined;
+    await cleanupWorktree(baseWorktree);
 
-    headWorktree = await prepareWorktree(repoRoot, tempRoot, 'head', headSha, nodeModulesDir);
-    const afterNames = await recordRevision({
+    const headWorktree = await prepareWorktree(
+      repoRoot,
+      tempRoot,
+      'head',
+      headSha,
+      nodeModulesDir,
+      registerWorktree,
+    );
+    const afterNames = await recordRevisionSnapshot({
       worktree: headWorktree,
       spec,
       config,
-      nodeModulesDir,
       output: afterDir,
       nonLinuxProbe: !formal,
+      playwrightBin,
     });
+    await cleanupWorktree(headWorktree);
+
     if (JSON.stringify(beforeNames) !== JSON.stringify(afterNames)) {
       throw new Error(
         `Base/head screenshot sets differ: before=${beforeNames.join(',')} after=${afterNames.join(',')}`,
@@ -257,13 +823,15 @@ async function main() {
     const metrics = await generateDiffs(beforeDir, afterDir, diffDir, beforeNames);
     const manifest = {
       schemaVersion: 1,
+      mode: 'snapshot',
       generatedAt: new Date().toISOString(),
       draftInputOnly: true,
       formal,
+      evidenceTier: formal ? 'ci-linux-formal' : 'local-preview',
       platform: process.platform,
       browser: 'chromium',
-      base: { ref: args.base, sha: baseSha },
-      head: { ref: args.head, sha: headSha },
+      base: { ref: baseRef, sha: baseSha },
+      head: { ref: headRef, sha: headSha },
       spec,
       config,
       snapshotPathTemplate: '{testDir}/{testFilePath}-snapshots/{arg}-chromium-{platform}{ext}',
@@ -276,11 +844,27 @@ async function main() {
       'utf8',
     );
     console.log(`Triptych artifacts: ${outDir}`);
-    console.log(`Formal Linux/Chromium evidence: ${formal ? 'yes' : 'no (local probe only)'}`);
+    console.log(`Formal Linux/Chromium evidence: ${formal ? 'yes' : 'no (local preview only)'}`);
+  } catch (error) {
+    primaryError = error;
+    throw error;
   } finally {
-    await removeTempWorktree(repoRoot, baseWorktree);
-    await removeTempWorktree(repoRoot, headWorktree);
+    for (const wt of [...activeWorktrees]) {
+      try {
+        await cleanupWorktree(wt);
+      } catch (err) {
+        cleanupErrors.push(err);
+      }
+    }
     await fs.rm(tempRoot, { recursive: true, force: true });
+    if (primaryError && cleanupErrors.length > 0) {
+      for (const err of cleanupErrors) {
+        console.error(err instanceof Error ? err.message : String(err));
+      }
+    }
+  }
+  if (!primaryError && cleanupErrors.length > 0) {
+    throw cleanupErrors[0];
   }
 }
 
