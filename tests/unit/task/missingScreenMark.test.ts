@@ -158,3 +158,43 @@ it('preserves independent indicators and key points in mixed results', () => {
   const detail = '三项指标明显上升。three key points: revenue rose 12%.';
   expect(run(detail, [['read_file', { success: true }], [point, unavailable]]).data).toMatchObject({ rawDetail: detail });
 });
+
+it.each([
+  ['请保存报告并指给我看。', '报告没有保存，磁盘已满', '报告没有保存，磁盘已满', zh],
+  ['Save the report and show me where to sign in.', 'Report could not be saved because the disk is full.', 'Report could not be saved because the disk is full.', en],
+])('preserves an independent failure present only in outcome.reason on mixed runs (%s)', (prompt, reason, expectedDetail, expectedError) => {
+  const result = run(`__NEO_TASK_OUTCOME__{"status":"failed","reason":${JSON.stringify(reason)}}\n`, [
+    ['Write', { success: false, error: 'ENOSPC' }], [point, unavailable],
+  ], prompt);
+  expect(result.type).toBe('task_error');
+  expect(result.data).toMatchObject({ error: expectedError, outcome: { status: 'partial' }, rawDetail: expectedDetail });
+  expect(result.data.sensitiveStepReport).toBeUndefined();
+});
+
+it.each([
+  [
+    '请处理邮件并指给我看。',
+    '已标记 3 封邮件为已读。报告汇总了左侧目录和 top 10 客户。登录按钮在窗口右下方。我已经标好了。',
+    '已标记 3 封邮件为已读。报告汇总了左侧目录和 top 10 客户。',
+    '标记已经显示在屏幕上。',
+  ],
+  [
+    'Process the inbox and show me where to sign in.',
+    'Marked 3 emails as read. Top 3 items saved to report.csv. Sign in is in the lower right of the window. I clicked it and placed a marker.',
+    'Marked 3 emails as read. Top 3 items saved to report.csv.',
+    'I highlighted the button and clicked it.',
+  ],
+])('keeps unrelated domain text and strips mark/click/pointed-control claims in mixed runs (%s)', (prompt, body, expectedDetail, visualReason) => {
+  const result = run(`__NEO_TASK_OUTCOME__{"status":"partial","reason":${JSON.stringify(visualReason)}}\n` + body, [
+    ['Read', { success: true }], [point, unavailable],
+  ], prompt);
+  expect(result.data.rawDetail).toBe(expectedDetail);
+  expect(result.data.sensitiveStepReport).toBeUndefined();
+});
+
+it('still drops outcome.reason and broad direction sentences on look-and-point-only runs', () => {
+  const result = run('__NEO_TASK_OUTCOME__{"status":"failed","reason":"报告没有保存，磁盘已满"}\n左侧目录。', [
+    [look, { success: true }], [point, unavailable],
+  ], '请指给我看。');
+  expect(result.data).toEqual({ error: zh, outcome: { status: 'partial' }, sensitiveStepReport: zh });
+});

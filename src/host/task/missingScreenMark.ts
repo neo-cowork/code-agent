@@ -29,10 +29,23 @@ function readTarget(error: string) {
 }
 
 const visualCue = /标[记注出示识好上线了明定绘]|[画框圈][出上好了]|[红黄蓝绿白黑橙紫色亮小圆光]点|浮层|亮起|已框|已指|指给|高亮|圈|箭头|指[向到针示]|光标|鼠标|框出|移到|\b(?:mark(?:ed|ing|s|ers?)?|highlight\w*|circl\w*|arrow\w*|point(?:s|ers?|ing|ed)?|cursor\w*|mouse|overlay|indicator|dots?|crosshairs?|outline[ds]?|spotlight\w*)\b/iu;
+const nonOverlayMark = /标记(?:(?!按钮|控件|窗口|屏幕|菜单|高亮|[红黄蓝绿白黑橙紫色亮小圆光]点|框|圈|箭|光标|鼠标)[^。！？!?\n，,]){0,24}为(?!高亮|[红黄蓝绿白黑橙紫色亮小圆光]点|框|圈|箭)|\bmark(?:ed|ing|s)?\b(?![^.!?\n]{0,40}\b(?:button|control|window|screen|menu|overlay|highlight|circle|arrow|cursor|mouse)\b)[^.!?\n,;]{0,40}\bas\s+(?:read|unread|done|complete(?:d)?|resolved|closed|open|important|starred|spam|archived|pending|reviewed|approved)\b/giu;
 const click = /点击|点[了按它一下过选]|单击|双击|替你点|自己点|帮你点|\b(?:click\w*|tapped|tap)\b/iu;
 const direction = /左|右|上[方边侧半]|下[方边侧半]|顶[端部]|底[端部]|中[央间]|居中|菜单栏|位于|位置|\b(?:left|right|upper|lower|top|bottom|cent(?:er|re)|middle|above|below|corner|menu bar|located|position)\b/iu;
+const pointingRef = /窗口|菜单栏|按钮|控件|屏幕|界面|弹[窗框]|登录|\b(?:window|menu bar|button|control|screen|dialog|modal|panel|toolbar|sign in|log in|login)\b/iu;
 const coordinates = /坐标|coordinates?|(?:[(（]|\[)\s*-?\d+\s*[,，]|[xy]["']?\s*[:=]\s*-?\d|\d\s*[,，×x]\s*-?(?!\d{3}(?!\d))\d/iu;
 const driverTrace = /mcp__|cua-driver|point_on_screen|SCREEN_ANNOTATION_UNAVAILABLE|ToolSearch|get_window_state|list_windows|window_id|element_index|\bpid\s*[:=]?\s*\d/iu;
+
+type PointedTarget = { position: string; name?: string };
+
+function refersToPointedControl(part: string, target: PointedTarget): boolean {
+  if (pointingRef.test(part)) return true;
+  if (!target.name) return false;
+  const escaped = target.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const start = /^[a-z0-9]/i.test(target.name) ? '\\b' : '';
+  const end = /[a-z0-9]$/i.test(target.name) ? '\\b' : '';
+  return new RegExp(`${start}${escaped}${end}`, 'iu').test(part);
+}
 
 // With no target in the receipt, retain a quoted menu path as labels only.
 // Never carry over the helper's assertion that anyone clicked or marked it.
@@ -46,12 +59,15 @@ function instructionTarget(sentence: string) {
   return labels.length > 1 ? labels.join(' → ') : '';
 }
 
-function independentAccount(text: string, located: boolean) {
+function independentAccount(text: string, target: PointedTarget | undefined, mixed = false) {
+  const located = !!target;
   return text.split('\n').map(line => line.split(/(?<=[。！？!?][）」』”"]?)|(?<=\.[)”"]?)(?=\s)/u).map(part => {
-    const description = part.replace(/指标|\bkey points\b/giu, '');
+    let description = part.replace(/指标|\bkey points\b/giu, '');
+    if (mixed) description = description.replace(nonOverlayMark, '');
     if (driverTrace.test(part) || visualCue.test(description) || coordinates.test(part)) return '';
     if (click.test(part)) return located ? '' : instructionTarget(part.trim());
-    return located && direction.test(part) ? '' : part;
+    if (located && direction.test(part)) return mixed && !refersToPointedControl(part, target) ? part : '';
+    return part;
   }).join('').trim()).filter(line => !line || /[\p{L}\p{N}]/u.test(line)).join('\n').trim();
 }
 
@@ -102,12 +118,18 @@ export function settleMissingScreenMark(terminal: Terminal, messages: readonly M
   // The first paragraph of an existing hand-back is host copy, including its
   // own "Neo did not click" guarantee. Filter only the independent account.
   const [receipt, ...rest] = withoutReason.split('\n\n');
+  const mixed = !onlyPointing;
   const filtered = priorReport
-    ? [receipt, independentAccount(rest.join('\n\n'), !!target)].filter(Boolean).join('\n\n')
-    : independentAccount(withoutReason, !!target);
+    ? [receipt, independentAccount(rest.join('\n\n'), target, mixed)].filter(Boolean).join('\n\n')
+    : independentAccount(withoutReason, target, mixed);
   const denial = denied && terminal.type === 'task_error' && !priorReport
-    ? independentAccount(terminal.data.error, !!target) : '';
-  const rawDetail = [denial, filtered].filter(Boolean).join('\n\n');
+    ? independentAccount(terminal.data.error, target, mixed) : '';
+  const parts = [denial, filtered].filter(Boolean);
+  if (mixed && !priorReport && reason) {
+    const independentReason = independentAccount(reason, target, true);
+    if (independentReason && !parts.some(part => part.includes(independentReason))) parts.push(independentReason);
+  }
+  const rawDetail = parts.join('\n\n');
   return {
     type: 'task_error',
     data: {
