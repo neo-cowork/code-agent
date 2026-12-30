@@ -1,3 +1,4 @@
+import { dropSupersededProgress } from '../delegatedPointingProgress';
 import { isBackgroundWakeRun } from '../backgroundWakeMessage';
 // ContextAssembly - Persistent system context stack and context event ledger.
 import type { Message } from '../../../../shared/contract';
@@ -334,6 +335,7 @@ export async function addAndPersistMessage(ctx: ContextAssemblyCtx, message: Mes
     }
   }
 
+  if (dropSupersededProgress(ctx.runtime, message)) return;
   ctx.runtime.messages.push(message);
   ctx.recordContextEventsForMessage(message);
 

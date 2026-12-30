@@ -1,3 +1,10 @@
+import { publishUnlessSuperseded } from '../../../../src/host/agent/runtime/delegatedPointingProgress';
+import type { AgentEvent } from '../../../../src/shared/contract';
+import { TurnState } from '../../../../src/host/agent/runtime/turnState';
+import type { ContextAssemblyCtx } from '../../../../src/host/agent/runtime/contextAssembly/shared';
+import { createInferenceStream } from '../../../../src/host/agent/runtime/contextAssembly/inferenceStream';
+import { addAndPersistMessage } from '../../../../src/host/agent/runtime/contextAssembly/systemContextStack';
+import * as databaseService from '../../../../src/host/services/core/databaseService';
 import { EventEmitter } from 'node:events';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -84,5 +91,76 @@ it.each([
     center.dispose();
     vi.unstubAllEnvs();
     rmSync(root, { recursive: true, force: true });
+  }
+});
+
+const progress = '正在屏幕上定位登录控件，稍后把结果告诉你。';
+const handedOff = "The background helper is looking at your Notes window now — I'll report back as soon as it finishes.";
+
+it.each([
+  ['installed-zh2-final report first', progress, zh, 'notes', [zh]],
+  ['English report first', handedOff, en, 'notes', [en]],
+  ['report during stream', progress, zh, 'notes', [zh]],
+  ['progress first', progress, '', 'notes', [progress, zh]],
+  ['shown control', progress, 'The mark was shown.', 'notes', ['The mark was shown.', progress]],
+  ['other task', progress, zh, 'other', [zh, progress]],
+  ['unrelated progress', '正在上传文档。', zh, 'notes', [zh, '正在上传文档。']],
+  ['separate fact', '我正在查看窗口。另一个文件已保存。', zh, 'notes', [zh, '我正在查看窗口。另一个文件已保存。']],
+  ['independent reply', 'Notes is also available on the web.', en, 'notes', [en, 'Notes is also available on the web.']],
+] satisfies [string, string, string, string, string[]][])('foreground order: %s', async (label, text, first, taskId, expected) => {
+  const turn = new TurnState();
+  turn.beginTurn('continuation', 'span');
+  const rows: Message[] = [];
+  const events: string[] = [];
+  const deltas: string[] = [];
+  const messages: Message[] = [
+    { role: 'user', id: 'request', content: 'Point on my screen', timestamp: 1 },
+    { role: 'assistant', id: 'submit', content: '', timestamp: 2,
+      metadata: { correlation: { turnId: 'parent' } },
+      toolCalls: [{ name: 'delegate_task', id: 'call', arguments: { prompt: 'Use point_on_screen' } }] },
+    { role: 'tool', id: 'receipt', content: '', timestamp: 3, toolResults: [{
+      toolCallId: 'call', success: true, metadata: { sessionTask: { outcome: 'accepted', tasks: [{ taskId }] } },
+    }] },
+  ];
+  const sessionId = 'foreground';
+  const runtime = {
+    messages, sessionId, turn, control: {},
+    persistMessage: async (m: Message) => { rows.push(m); },
+    onEvent: publishUnlessSuperseded((e: AgentEvent) => {
+      if (e.type === 'message_delta' && e.data.path === 'content') deltas.push(e.data.text);
+      if (e.type === 'message') events.push(e.data.content);
+    }),
+  };
+  const ctx = { runtime, recordContextEventsForMessage: vi.fn() } as unknown as ContextAssemblyCtx;
+  const deliver = (content: string) => {
+    const report: Message = { role: 'assistant', id: 'session-task-sensitive-step-notes', content, timestamp: 4,
+      metadata: { correlation: { turnId: 'parent' } } };
+    rows.push(report);
+    runtime.onEvent({ type: 'message', data: report });
+  };
+  const database = vi.spyOn(databaseService, 'getDatabase').mockReturnValue({
+    getMessageById: (session: string, id: string) => session === sessionId && rows.find(row => row.id === id),
+  } as unknown as ReturnType<typeof databaseService.getDatabase>);
+  try {
+    const stream = createInferenceStream(ctx, [], new AbortController());
+    if (first && label !== 'report during stream') deliver(first);
+    await stream.streamCallback(text.slice(0, 3));
+    if (label === 'report during stream') deliver(first);
+    await stream.streamCallback({ type: 'text', content: text.slice(3) });
+    const reply = await stream.finish({ type: 'text', content: text });
+    stream.settle(true);
+    const message: Message = { role: 'assistant', id: 'progress', timestamp: 5, content: reply.content ?? '' };
+    await addAndPersistMessage(ctx, message);
+    runtime.onEvent({ type: 'message', data: message });
+    if (!first) deliver(zh);
+    expect(rows.map(row => row.content)).toEqual(expected);
+    expect(events).toEqual(expected);
+    if (expected.length === 1) {
+      expect(deltas).toEqual([]);
+      expect(turn.lastStreamedContent).toBe('');
+      expect(messages).not.toContain(message);
+    }
+  } finally {
+    database.mockRestore();
   }
 });
