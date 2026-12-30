@@ -437,6 +437,7 @@ async function executeClaimedStepAndContinue(input: {
     approvalId,
     tool,
     stepReplay,
+    stepToolCallId: argsRef.toolCallId,
     ports,
   });
 

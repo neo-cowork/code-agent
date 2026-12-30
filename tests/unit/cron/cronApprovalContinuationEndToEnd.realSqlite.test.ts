@@ -578,12 +578,29 @@ describe('N-CRON-APPROVAL-PARK-RESUME-CONTINUE hermetic cross-module flow (all 1
 
         // Second turn = production continuation turn in the original session.
         const msgs = harness.messagesBySession.get(activeSessionId) ?? [];
-        msgs.push({
-          id: 'msg-cont-final',
-          role: 'assistant',
-          content: '已读回 weekly-digest.md 并完成剩余步骤，导入流程通过数为 18。',
-          timestamp: Date.now(),
-        });
+        const sourcePath = path.join(dir, '项目周报.md');
+        msgs.push(
+          {
+            id: 'msg-cont-read',
+            role: 'assistant',
+            content: '',
+            timestamp: Date.now(),
+            toolCalls: [digestPath, sourcePath].map((file, i) => ({ id: `tc-cont-read-${i}`, name: 'Read', arguments: { file_path: file } })),
+          },
+          {
+            id: 'msg-cont-read-result',
+            role: 'tool',
+            content: '',
+            timestamp: Date.now(),
+            toolResults: [0, 1].map((i) => ({ toolCallId: `tc-cont-read-${i}`, success: true, output: '导入流程通过数：18' })),
+          },
+          {
+            id: 'msg-cont-final',
+            role: 'assistant',
+            content: `已读回 weekly-digest.md 并完成剩余步骤，导入流程通过数为 18。\n<cron_summary>\n剩余步骤已完成。\nartifact: ${digestPath}\nartifact: ${sourcePath}\n</cron_summary>`,
+            timestamp: Date.now(),
+          },
+        );
         harness.messagesBySession.set(activeSessionId, msgs);
       }),
     };
@@ -667,6 +684,10 @@ describe('N-CRON-APPROVAL-PARK-RESUME-CONTINUE hermetic cross-module flow (all 1
         continuationState: 'finished',
       }),
     ]);
+
+    // Found in the live run: the file written by the approved step was dropped as "only read".
+    // The source file, which really was only read, stays out.
+    expect((finalExecution.result as { digest: { artifacts: string[] } }).digest.artifacts).toEqual([digestPath]);
 
     // CronService cached history synced via syncCachedExecutionResult.
     const cachedHistory = cronService.getJobExecutions(job.id);

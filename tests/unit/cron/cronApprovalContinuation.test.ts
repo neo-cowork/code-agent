@@ -145,6 +145,7 @@ import { CronService } from '../../../src/host/cron/cronService';
 import {
   loadCronExecutionById,
   markInterruptedCronExecutions,
+  patchCachedCronExecutionResult,
   saveCronExecution,
 } from '../../../src/host/cron/cronPersistence';
 import {
@@ -343,10 +344,23 @@ describe('N-CRON-APPROVAL-PARK-RESUME-CONTINUE ② ③ ④', () => {
     tempDirs = [];
   });
 
+  it.each([
+    ['cron_not_done', 'completed', undefined],
+    ['cron_not_done', 'incomplete', 'cron_not_done'],
+    ['result_push_failed: offline', 'completed', 'result_push_failed: offline'],
+  ] as const)('②.0 keeps the listed run in step: error %s, now %s', (error, status, expected) => {
+    const listed = { id: 'run-1', jobId: 'job-1', status: 'incomplete', error, scheduledAt: 1, retryAttempt: 0 } as CronJobExecution;
+    patchCachedCronExecutionResult(new Map([['job-1', [listed]]]), listed, {}, status);
+    expect(listed.error).toBe(expected);
+  });
+
   it('②.1 runs blocked step first, then one continuation turn in same session, merges into same run record and open pendingReview', async () => {
     const dir = makeTempDir();
     const service = new CronService();
     const seeded = await seedTimedOutRun({ service, workingDirectory: dir });
+
+    // The original run ended unfinished, as a live run does.
+    state.db!.prepare("UPDATE cron_executions SET status = 'incomplete', error = 'cron_not_done' WHERE id = ?").run(seeded.execution.id);
 
     // Seed an open pendingReview row in SQLite.
     state.db!.prepare('INSERT INTO session_automations (id, config_json, updated_at) VALUES (?, ?, ?)')
@@ -423,6 +437,8 @@ describe('N-CRON-APPROVAL-PARK-RESUME-CONTINUE ② ③ ④', () => {
     const updated = loadCronExecutionById(seeded.execution.id);
     expect(updated?.id).toBe(seeded.execution.id);
     expect(updated?.status).toBe('completed');
+    // Found in the live run: the completed run still showed "Error: the run failed".
+    expect(updated?.error).toBeUndefined();
     expect(updated?.cost).toBeCloseTo(0.012, 6);
     const resultObj = updated?.result as Record<string, unknown>;
     expect((resultObj.digest as { fullSummary?: string })?.fullSummary).toContain('原运行先整理了部分内容');

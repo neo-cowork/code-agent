@@ -676,6 +676,7 @@ export async function runCronApprovalContinuationTurn(input: {
   approvalId: string;
   tool: string;
   stepReplay: DeniedApprovalReplayResult;
+  stepToolCallId?: string;
   isMailDraft?: boolean;
   ports?: RunContinuationTurnPorts;
 }): Promise<{ state: 'finished' | 'stopped'; replay: DeniedApprovalReplayResult; reason?: CronApprovalContinuationStopReason; summary?: string }> {
@@ -844,7 +845,11 @@ export async function runCronApprovalContinuationTurn(input: {
   const summaryText = turnOutput.finalAssistantText
     ? truncateSummaryAtBoundary(turnOutput.finalAssistantText.split(/\r?\n/, 1)[0].trim(), CONTINUATION_SUMMARY_MAX_CHARS)
     : undefined;
-  const artifactContext: CronRunArtifactContext = { messages: turnOutput.messages, workingDirectory: scope.workingDirectory };
+  // The conversation only holds the refused call, so the file the approved step wrote would count as merely read.
+  const stepDone: CronRunArtifactContext['messages'] = input.stepToolCallId && input.stepReplay.status !== 'failed'
+    ? [{ role: 'tool', toolResults: [{ toolCallId: input.stepToolCallId, success: true }] }]
+    : [];
+  const artifactContext: CronRunArtifactContext = { messages: [...turnOutput.messages, ...stepDone], workingDirectory: scope.workingDirectory };
   const digest = filterReadOnlyCronArtifacts(parseCronRunDigest(turnOutput.finalAssistantText), artifactContext);
   // Same rule as a live run: a refused step with nothing produced is not a finished one.
   const refusedSteps = deriveCronPermissionDenied(turnOutput.newMessages, digest.artifacts.length > 0);

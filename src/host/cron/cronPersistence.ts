@@ -45,6 +45,8 @@ export function patchCachedCronExecutionResult(
   if (!cached) return;
   cached.result = result;
   if (status !== undefined) cached.status = status;
+  // A run that a late approval completed drops the unfinished marker; other notes (a failed push) stay.
+  if (status === 'completed' && cached.error === 'cron_not_done') cached.error = undefined;
   if (cost !== undefined) cached.cost = cost;
 }
 
@@ -503,6 +505,7 @@ export function updateCronExecutionContinuation(
     if (patch.status !== undefined) {
       fields.push('status = ?');
       params.push(patch.status);
+      if (patch.status === 'completed') fields.push("error = NULLIF(error, 'cron_not_done')");
     }
     if (patch.cost !== undefined) {
       fields.push('cost_usd = ?');
