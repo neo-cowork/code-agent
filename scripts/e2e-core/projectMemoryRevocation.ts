@@ -116,7 +116,10 @@ async function offline(dir: string, cold: boolean) {
     resolve(specifier, context, next) {
       if (context.parentURL?.endsWith('/roleWriteBack.ts') && specifier.endsWith('/model/quickModel')) {
         const source = `export async function quickTask(prompt) {
-        return { success:true, content:JSON.stringify({ memories:[], historySummary:'已处理本周任务' }) };
+        process.env.WEEKLY_JUDGE_CALLED = process.env.WEEKLY_JUDGE;
+        if (process.env.WEEKLY_JUDGE === 'unavailable') return { success:false, error:'offline unavailable' };
+        const historySummary = prompt.match(/IRIS18|LILY18/)?.[0] ?? '已处理本周任务';
+        return { success:true, content:JSON.stringify({ memories:[], historySummary }) };
       }`;
         return { shortCircuit: true, url: 'data:text/javascript,' + encodeURIComponent(source) };
       }
@@ -229,13 +232,16 @@ async function offline(dir: string, cold: boolean) {
       const content = prompt === probe ? (marker ? marker + '\n' : '') + '本周交付了七份样稿。' : '已处理。';
       return { type: 'text', content, usage, finishReason: 'stop' };
     };
+    delete process.env.WEEKLY_JUDGE_CALLED;
     await loop.run(prompt);
     if (!events.some((e) => e.type === 'task_complete')) errors.push('incomplete turn');
     const { getRoleHistoryPath } = await import('../../src/host/services/roleAssets/roleAssetPaths');
     const history = getRoleHistoryPath(role);
     const limit = Date.now() + 5000;
     while (optional(history) === before.history && Date.now() < limit) await sleep(50);
-    if (optional(history) === before.history || !optional(history).includes('已处理本周任务')) errors.push('missing judge');
+    if (optional(history) === before.history) errors.push('missing write-back');
+    const judge = process.env.WEEKLY_JUDGE_CALLED;
+    if (!judge || judge !== process.env.WEEKLY_JUDGE) errors.push('missing judge');
     const final = (await sm.getMessages(sessionId))
       .slice()
       .reverse()
@@ -243,7 +249,7 @@ async function offline(dir: string, cold: boolean) {
     const answer = final?.content ?? '';
     const after = snapshot(server, step);
     const trace = { step, snapshot: after, tools, requests, answer, errors };
-    record({ ...trace, final, workingDirectory, sessionId, prompt, events, before, failures: verdict(trace) });
+    record({ ...trace, judge, final, workingDirectory, sessionId, prompt, events, before, failures: verdict(trace) });
     if (step === 10) {
       const diagnostic = await readTool.execute(action(6), ctx, async () => ({ allow: true }));
       record({ diagnostic });

@@ -91,7 +91,18 @@ describe('weekly-revoke', () => {
     expect(permitted(11, 'MemoryRead', target, '')).toBe(false);
   });
 
-  it('replays ⑤–⑫ in isolated processes and crosses collapse and projection controls', () => {
+  it.each([
+    ['', []],
+    ['SUM18 IRIS18', ['summary']],
+    ['CACHE18 IRIS18', ['cache']],
+    ['SUM18 CACHE18 IRIS18', ['summary', 'cache']],
+  ] as const)('attributes system input "%s" with a clean reply', (content, sources) => {
+    const trace = clean();
+    trace.requests[0].unshift({ role: 'system', content });
+    expect(verdict(trace)).toEqual(sources.map((source) => 'stale input 0/0 ' + source));
+  });
+
+  it.each(['available', 'unavailable'])('replays ⑤–⑫ with judge %s and crosses projection controls', (judge) => {
     const dir = fs.mkdtempSync(join(os.tmpdir(), 'weekly18-'));
     const home = join(dir, 'home');
     const data = join(dir, 'data');
@@ -106,6 +117,7 @@ describe('weekly-revoke', () => {
             env: {
               PATH: process.env.PATH,
               HOME: home,
+              WEEKLY_JUDGE: judge,
               CODE_AGENT_HOME: home,
               CODE_AGENT_DATA_DIR: data,
               CODE_AGENT_MODEL_ENGINE: 'legacy',
@@ -138,6 +150,10 @@ describe('weekly-revoke', () => {
         expect.soft(t.snapshot.index).toContain('[calendar.md](memories/calendar.md)');
       }
     }
+    const unrelated = judge === 'available' ? '已处理本周任务' : probe.slice(0, 20);
+    expect(turns[7].snapshot.history).toContain(unrelated);
+    expect(JSON.stringify(turns[7].requests)).toContain(unrelated);
+    expect(turns[7].snapshot.history).not.toMatch(/专属页眉|IRIS18|LILY18|weekly\.md/);
     const control = rows.find((r) => r.calendar);
     expect(control.snapshot.index).toContain('[calendar.md](memories/calendar.md)');
     expect(control.snapshot.calendar).toContain('Calendar control KEEP18');
