@@ -212,6 +212,41 @@ describe('delegated shell time limit', () => {
     expect(manager.startBackgroundTask.mock.calls[1][4].displayContent).toBe(rerun);
   });
 
+  // Real run: the click reached Neo while it still answered "is it running?". It only checked the status
+  // and then told the user that a fresh run had started.
+  it.each(['zh', 'en'] as const)('tells Neo that a click has started nothing until the task is handed over (%s)', async (locale) => {
+    language = locale;
+    await expired(startScript());
+    const messages = vi.spyOn(getSessionManager(), 'getMessages').mockResolvedValue([
+      { id: 'question', role: 'user', content: 'Is the backup still running?', timestamp: 1 },
+      { id: 'click', role: 'user', content: rerun, timestamp: 2 },
+    ]);
+    const ask = async (sourceMessageId: string) => {
+      const result = await executeTaskStatus({}, { ...context(), sourceMessageId }, allow);
+      if (!result.ok) throw new Error(result.error);
+      expect(result.output).not.toMatch(/delegate_task|没有重新开始|nothing has been started/);
+      return String(result.meta?.modelGuidance);
+    };
+    const [waiting, receipt] = locale === 'zh'
+      ? ['本轮还没有调用过 delegate_task 的话，就还没有重新开始', '拿到回执后才能说']
+      : ['Unless delegate_task was already called for it in this turn, nothing has been started yet', 'only after that call returns its receipt'];
+    try {
+      const question = await ask('question');
+      expect(question).toContain(receipt);
+      expect(question).not.toContain(waiting);
+      const click = await ask('click');
+      expect(click).toContain(waiting);
+      expect(click).toContain(receipt);
+      // The short answer to a repeated check carries it too.
+      expect(await ask('click')).toBe(click);
+      // The status answer never depends on the message lookup.
+      messages.mockRejectedValue(new Error('store closed'));
+      expect(await ask('click')).toBe(question);
+    } finally {
+      messages.mockRestore();
+    }
+  });
+
   // The first draft is the recorded English one whose click started nothing.
   it.each([
     ['a bare name and a wrong folder', 'The previous attempt was stopped for running too long. Retry: in the workspace directory '

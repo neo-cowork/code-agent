@@ -577,6 +577,18 @@ export async function executeCancelTask(
   return { ok: true, output: `${verb}「${result.task.shortName}」；只有后台结果回来后才能说它已经停下。` };
 }
 
+/** Whether this turn answers a click on the notice. A status check alone does not run anything again. */
+async function clickedRerun(session: string, ctx: ToolContext): Promise<boolean> {
+  if (!ctx.sourceMessageId) return false;
+  try {
+    const source = (await getSessionManager().getMessages(session)).find((message) => message.id === ctx.sourceMessageId);
+    return source?.role === 'user' && isTimeoutRerunRequest(source.content);
+  } catch (error) {
+    ctx.logger?.warn('Status check could not read the original request', { reason: 'source-request-unavailable', error: String(error) });
+    return false;
+  }
+}
+
 export async function executeTaskStatus(
   args: Record<string, unknown>,
   ctx: ToolContext,
@@ -621,7 +633,7 @@ export async function executeTaskStatus(
     return `${label} ${task.shortName}：${sessionTaskStatusLabel(awaitingApproval.has(task.id) ? 'awaiting_approval' : task.status)}${resultText ? `：${resultText}` : ''}`;
   });
   const roots = tasks.filter((task) => !task.commandLimitMs).map((task) => task.workspaceScope.primaryRoot);
-  const modelGuidance = commandTimeoutGuidance(tasks);
+  const modelGuidance = commandTimeoutGuidance(tasks, tasks.some((task) => task.commandLimitMs) && await clickedRerun(session, ctx));
   const result: ToolResult<string> = {
     ok: true,
     output: [...taskRows, ...formatBackgroundSubagentRows(backgroundSubagents, snapshot.generatedAt, tasks.some((task) => task.status === 'running'), awaitingApproval)].join('\n'),

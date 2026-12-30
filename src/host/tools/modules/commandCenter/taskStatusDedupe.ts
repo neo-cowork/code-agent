@@ -73,9 +73,10 @@ export function commandTimeoutRow(task: SessionCommandTask, locale = resolveSess
 }
 
 /** For meta.modelGuidance only. The CLI prints output as is, so the row states facts and the instruction stays here. */
-export function commandTimeoutGuidance(tasks: SessionCommandTask[]): string | undefined {
+export function commandTimeoutGuidance(tasks: SessionCommandTask[], rerunRequested = false): string | undefined {
   if (!tasks.some((task) => task.commandLimitMs)) return;
-  return getHeldBackgroundShellCopy(resolveSessionTaskResultLocale()).timeoutGuidance(delegateTaskSchema.name);
+  const copy = getHeldBackgroundShellCopy(resolveSessionTaskResultLocale());
+  return (rerunRequested ? copy.rerunRequested(delegateTaskSchema.name) : '') + copy.timeoutGuidance(delegateTaskSchema.name);
 }
 
 /** 同一用户请求、签名未变且仍有活跃项时才允许用短提示替代全量回答。 */

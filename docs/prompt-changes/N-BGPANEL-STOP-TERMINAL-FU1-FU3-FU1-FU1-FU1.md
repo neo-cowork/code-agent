@@ -15,6 +15,14 @@ The button sends the existing localized user request. Only the dynamic tool
 results and the matched retry prompt change. The tool schema, permission
 checks and runtime limit are unchanged.
 
+Two sentences were added after a real run. Neo was still answering "is it
+running?" when the click arrived. It checked the status, started nothing and
+said that a fresh run had begun. The guidance now adds that Neo may say it has
+started only after the delegate_task receipt. When the current request is the
+click itself, the status result also says that nothing has been started yet
+unless delegate_task was already called in this turn. Other questions do not
+get that sentence.
+
 For the ordinary re-run request, a new draft may repeat an inaccurate absolute
 workspace prefix. If it names the same simple relative executable recorded in
 the current project, the helper receives the project-relative plan and a scope
