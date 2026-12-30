@@ -947,4 +947,68 @@ describe('needs-input banner fold on the renderer delivery path', () => {
       platformSpy.mockRestore();
     }
   });
+
+  it('bounds native focus checks without infinite mutual retry when two sessions have pending approvals and rapid double blur fires while focused', async () => {
+    const platformSpy = vi.spyOn(window.navigator, 'platform', 'get').mockReturnValue('MacIntel');
+    const origImpl = invoke.getMockImplementation();
+    const pendingFocusResolvers: Array<(focused: boolean) => void> = [];
+    let focusCheckCount = 0;
+    let autoResolveFocused = false;
+    invoke.mockImplementation(async (command: string, args?: Record<string, unknown>, options?: unknown): Promise<NativeInvokeResult> => {
+      if (command === 'plugin:window|is_focused') {
+        focusCheckCount += 1;
+        if (autoResolveFocused) return true;
+        return await new Promise<boolean>((resolve) => {
+          pendingFocusResolvers.push(resolve);
+        });
+      }
+      return origImpl!(command, args, options);
+    });
+
+    try {
+      await mount();
+      vi.mocked(document.hasFocus).mockReturnValue(true);
+
+      // Session SA: suppressed while viewing SA
+      useSessionStore.setState({ currentSessionId: 'SA' });
+      autoResolveFocused = true;
+      await emit(needsInput('dual-a1', 'SA', 'Write'));
+      await advance(NEEDS_INPUT_NATIVE_FALLBACK.FOLD_WINDOW_MS + 20);
+
+      // Session SB: suppressed while viewing SB
+      useSessionStore.setState({ currentSessionId: 'SB' });
+      await emit(needsInput('dual-b1', 'SB', 'Bash'));
+      await advance(NEEDS_INPUT_NATIVE_FALLBACK.FOLD_WINDOW_MS + 20);
+      expect(nativePosts()).toHaveLength(0);
+
+      // Switch to manual focus resolution and fire TWO rapid spurious blurs before readWindowFocus() completes
+      focusCheckCount = 0;
+      autoResolveFocused = false;
+      act(() => {
+        window.dispatchEvent(new Event('blur'));
+        window.dispatchEvent(new Event('blur'));
+      });
+      await waitFor(() => expect(pendingFocusResolvers).toHaveLength(2));
+
+      // Switch subsequent focus reads to auto-resolve true, then resolve the two in-flight checks one by one (interleaved!)
+      autoResolveFocused = true;
+      const [resA, resB] = pendingFocusResolvers.splice(0, 2);
+      await act(async () => {
+        resA(true);
+        await Promise.resolve();
+      });
+      await act(async () => {
+        resB(true);
+        await Promise.resolve();
+      });
+      await advance(100);
+
+      // Bounded: initial 2 checks + at most 1 retry per banner = 4 total checks (never an infinite ping-pong loop!)
+      expect(focusCheckCount).toBe(4);
+      expect(nativePosts()).toHaveLength(0);
+    } finally {
+      if (origImpl) invoke.mockImplementation(origImpl);
+      platformSpy.mockRestore();
+    }
+  });
 });

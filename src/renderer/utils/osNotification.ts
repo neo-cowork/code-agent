@@ -210,6 +210,7 @@ export async function postOsNotification(
   let reported = false;
   let outcomeReported = false;
   const report = (r: Record<string, unknown>): void => {
+    if (reported) return;
     reported = true;
     reportDelivery(r);
   };
@@ -599,12 +600,6 @@ async function postOsNotificationInner(
       await Notification.requestPermission();
       if (abortIfStale()) return;
     }
-    reportDelivery({
-      mode: 'web',
-      perm: Notification.permission,
-      ...(urgent ? { urgent } : {}),
-      ...toastFlag,
-    });
     if (Notification.permission === 'granted') {
       const id = flags.id;
       const notification = new Notification(opts.title, { body: opts.body, ...(id ? { tag: id } : {}) });
@@ -616,8 +611,20 @@ async function postOsNotificationInner(
         });
       }
       if (flags.onOpen) notification.addEventListener('click', flags.onOpen);
+      reportDelivery({
+        mode: 'web',
+        perm: Notification.permission,
+        ...(urgent ? { urgent } : {}),
+        ...toastFlag,
+      });
       flags.onDeliveryOutcome?.('dispatched');
     } else {
+      reportDelivery({
+        mode: 'web',
+        perm: Notification.permission,
+        ...(urgent ? { urgent } : {}),
+        ...toastFlag,
+      });
       flags.onDeliveryOutcome?.('failed');
     }
   } catch (err) {

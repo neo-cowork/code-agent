@@ -293,7 +293,7 @@ describe('osNotification', () => {
     // BEFORE a concurrently queued background reuse of k1 evaluates legacyDeliveredKeysById.
     vi.stubGlobal('navigator', { platform: 'MacIntel' });
     vi.stubGlobal('document', { hasFocus: () => true, hidden: false });
-    let resolveFocus!: (focused: boolean) => void;
+    let resolveFocus: ((focused: boolean) => void) | undefined;
     tauriInvoke.mockImplementation(async (cmd: string) => {
       if (cmd === 'plugin:window|is_focused') {
         return await new Promise<boolean>((resolve) => { resolveFocus = resolve; });
@@ -309,12 +309,12 @@ describe('osNotification', () => {
       { ...banner2, viewingSession: false, pendingKeys: ['k4', 'k1'] },
     );
     await vi.waitFor(() => expect(resolveFocus).toBeTypeOf('function'));
-    resolveFocus(true);
+    resolveFocus!(true);
     await Promise.all([fgSettle, bgReuse]);
     expect(notificationPlugin.sendNotification).toHaveBeenCalledTimes(3);
 
-    // Nit: When an in-flight command becomes stale (isStale() === true) during readWindowFocus(),
-    // abortIfStale() also prunes settled keys in-slot so a subsequent reuse of k1 still delivers.
+    // Nit: Reset resolveFocus first so waitFor genuinely waits for the second readWindowFocus() invocation.
+    resolveFocus = undefined;
     let staleFlag = false;
     const staleSettle = postOsNotification(
       { title: 'Pending', body: '1' },
@@ -326,7 +326,7 @@ describe('osNotification', () => {
     );
     await vi.waitFor(() => expect(resolveFocus).toBeTypeOf('function'));
     staleFlag = true;
-    resolveFocus(false);
+    resolveFocus!(false);
     await Promise.all([staleSettle, bgReuseAfterStale]);
     expect(notificationPlugin.sendNotification).toHaveBeenCalledTimes(4);
     await retractOsNotification(banner2.id);
@@ -687,6 +687,31 @@ describe('osNotification', () => {
       await postOsNotification({ title: 't', body: 'b' });
       expect(reports()).toHaveLength(1);
       expect(reports()[0][2]).toMatchObject({ backend: 'legacy', permission: 'unknown', dispatched: true });
+    });
+
+    it('web Notification constructor throwing when permission=granted -> exactly one error report (no duplicate perm report)', async () => {
+      (globalThis as Record<string, unknown>).window = { domainAPI: { invoke: domainInvoke } };
+      (globalThis as Record<string, unknown>).document = { hasFocus: () => false, hidden: true };
+      const origNotif = (globalThis as Record<string, unknown>).Notification;
+      function ThrowingNotification(): never {
+        throw new Error('Notification constructor blocked');
+      }
+      ThrowingNotification.permission = 'granted';
+      (globalThis as Record<string, unknown>).Notification = ThrowingNotification;
+      const outcomeSpy = vi.fn();
+      try {
+        const { postOsNotification } = await import('../../../src/renderer/utils/osNotification');
+        await postOsNotification({ title: 't', body: 'b' }, { urgent: true, onDeliveryOutcome: outcomeSpy });
+        expect(outcomeSpy).toHaveBeenCalledWith('failed');
+        expect(reports()).toHaveLength(1);
+        expect(reports()[0][2]).toEqual({ mode: 'web', error: 'Notification constructor blocked', urgent: true });
+      } finally {
+        if (origNotif !== undefined) {
+          (globalThis as Record<string, unknown>).Notification = origNotif;
+        } else {
+          delete (globalThis as Record<string, unknown>).Notification;
+        }
+      }
     });
 
     it('web Notification.requestPermission rejection -> exactly one report with error', async () => {

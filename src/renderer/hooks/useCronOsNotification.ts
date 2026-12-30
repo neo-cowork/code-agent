@@ -254,7 +254,7 @@ export function useCronOsNotification(
     const osPendingTracker = createOsPendingNotificationTracker();
     const inFlightBannerSeq = new Map<string, number>();
     const backgroundSyncWhileInFlight = new Set<string>();
-    let syncPendingOnBackgroundRef: ((forceCheckFocus?: boolean) => void) | null = null;
+    let syncPendingOnBackgroundRef: ((forceCheckFocus?: boolean, onlyBannerId?: string) => void) | null = null;
     let disposed = false;
 
     const formatPendingNotice = (events: readonly NotificationShowEvent[]): { title: string; body: string } => {
@@ -315,7 +315,7 @@ export function useCronOsNotification(
         // 等待原生焦点核验期间若收到 blur/hidden，立刻补发一次后台重推（交由原生 readWindowFocus 裁决，
         // 避免 WKWebView 残留 document.hasFocus()=true 拦死补推；retryBackground 为一次性标记不会循环）。
         if (outcome === 'suppressed' && retryBackground) {
-          syncPendingOnBackgroundRef?.(true);
+          syncPendingOnBackgroundRef?.(true, bannerId);
         }
       }, pendingKeys, isCommandStale, cmd.reason === 'repush-on-background');
     };
@@ -531,12 +531,16 @@ export function useCronOsNotification(
       if (spec.type === 'error') toast.error(message, action, MISSED_ALERT_TOAST_MS);
       else toast.warning(message, action, MISSED_ALERT_TOAST_MS);
     };
-    const syncPendingOnBackground = (forceCheckFocus = false) => {
+    const syncPendingOnBackground = (forceCheckFocus = false, onlyBannerId?: string) => {
       if (!forceCheckFocus && windowAttended()) return;
-      for (const bannerId of inFlightBannerSeq.keys()) {
-        backgroundSyncWhileInFlight.add(bannerId);
+      // 仅真实窗口 blur / visibilitychange 事件（onlyBannerId 未指定）才标记当前在途横幅待补查；
+      // 单个横幅的内部补查（onlyBannerId 指定）绝不重标其他在途横幅，防止多会话并发假 blur 互相续命循环。
+      if (onlyBannerId === undefined) {
+        for (const bannerId of inFlightBannerSeq.keys()) {
+          backgroundSyncWhileInFlight.add(bannerId);
+        }
       }
-      for (const cmd of osPendingTracker.onAppBackground()) {
+      for (const cmd of osPendingTracker.onAppBackground(onlyBannerId)) {
         backgroundSyncWhileInFlight.delete(cmd.bannerId);
         executePendingCommand(cmd);
       }
