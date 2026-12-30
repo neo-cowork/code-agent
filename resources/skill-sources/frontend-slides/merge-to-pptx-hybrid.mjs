@@ -127,14 +127,15 @@ const STYLE = {
   },
   titleShadow: true,
   // 文字区域（百分比转为英寸，基于 10x5.625 英寸的 16:9 画布）
-  title: { x: 0.6, y: 0.4, w: 8.8, fontSize: 32, bold: true },
-  subtitle: { x: 0.6, y: 1.1, w: 8.8, fontSize: 18 },
-  bullets: { x: 0.6, y: 1.8, w: 8.8, h: 3.2, fontSize: 16, lineSpacing: 28 },
+  // textHeight：这段文字最多能占多高，再高就碰到下面那一块；没有副标题时标题可以占到 textHeightAlone
+  title: { x: 0.6, y: 0.4, w: 8.8, fontSize: 32, bold: true, textHeight: 0.8, textHeightAlone: 1.25 },
+  subtitle: { x: 0.6, y: 1.1, w: 8.8, fontSize: 18, textHeight: 0.6 },
+  bullets: { x: 0.6, y: 1.8, w: 8.8, h: 3.2, fontSize: 16, lineSpacing: 28, paraSpaceBefore: 6 },
   footnote: { x: 0.6, y: 5.0, w: 8.8, fontSize: 11 },
   // Cover 页特殊布局
   cover: {
-    title: { x: 0.8, y: 1.5, w: 8.4, fontSize: 40, bold: true },
-    subtitle: { x: 0.8, y: 2.6, w: 8.4, fontSize: 20 },
+    title: { x: 0.8, y: 1.5, w: 8.4, fontSize: 40, bold: true, textHeight: 1.2, textHeightAlone: 1.6 },
+    subtitle: { x: 0.8, y: 2.6, w: 8.4, fontSize: 20, textHeight: 0.6 },
   },
 };
 
@@ -229,6 +230,26 @@ function addBackgroundImage(slide, imagePath) {
   });
 }
 
+// 标题要求写成结论句，经常超过一行；文字框的位置和字号固定时，折出来的第二行会压到下面的副标题上，
+// 太长的要点会排到页脚外面。按字宽估算行数，从设计字号往下找第一个放得进的字号，放得下的文字字号不变。
+const MIN_FONT_SIZE = 10;
+const LINE_HEIGHT = 1.4; // PingFang SC 的单倍行距
+
+function textWidthInEms(text) {
+  return [...String(text)].reduce((sum, char) => sum + (char.codePointAt(0) >= 0x2000 ? 1 : 0.6), 0);
+}
+
+function fitFontSize(texts, { w, fontSize, textHeight }, { lineHeight = LINE_HEIGHT, indent = 0, gap = 0 } = {}) {
+  // 文字框左右各有 0.1 英寸内边距；再留 5%，各家排版对中英文之间的间距算法不同
+  const lineWidth = (w - 0.2 - indent) * 72 * 0.95;
+  const room = textHeight * 72 - gap * texts.length;
+  for (let size = fontSize; size > MIN_FONT_SIZE; size -= 1) {
+    const lines = texts.reduce((sum, text) => sum + Math.max(1, Math.ceil((textWidthInEms(text) * size) / lineWidth)), 0);
+    if (lines * size * lineHeight <= room) return size;
+  }
+  return MIN_FONT_SIZE;
+}
+
 function addTextContent(slide, data, isCover, theme, imageMode = false) {
   const font = theme.fontFace;
   const colors = imageMode ? STYLE.colors : theme.colors;
@@ -240,7 +261,7 @@ function addTextContent(slide, data, isCover, theme, imageMode = false) {
     const cfg = isCover ? layout.title : layout.title;
     slide.addText(data.title, {
       x: cfg.x, y: cfg.y, w: cfg.w, h: 0.8,
-      fontSize: cfg.fontSize,
+      fontSize: fitFontSize([data.title], data.subtitle ? cfg : { ...cfg, textHeight: cfg.textHeightAlone }),
       fontFace: font,
       bold: cfg.bold || false,
       color: colors.title,
@@ -255,7 +276,7 @@ function addTextContent(slide, data, isCover, theme, imageMode = false) {
     const cfg = isCover ? layout.subtitle : STYLE.subtitle;
     slide.addText(data.subtitle, {
       x: cfg.x, y: cfg.y, w: cfg.w, h: 0.6,
-      fontSize: cfg.fontSize,
+      fontSize: fitFontSize([data.subtitle], cfg),
       fontFace: font,
       color: colors.subtitle,
       align: isCover ? 'center' : 'left',
@@ -267,15 +288,18 @@ function addTextContent(slide, data, isCover, theme, imageMode = false) {
   if (data.bullets && data.bullets.length > 0) {
     // pptxgenjs 给每个编号段落都写 startAt="1"，PowerPoint 与 LibreOffice 照此把每条都排成「1.」；
     // 逐条给出起始序号，列表才是 1、2、3……
+    const { fontSize, lineSpacing, paraSpaceBefore, h } = STYLE.bullets;
+    const bulletFontSize = fitFontSize(data.bullets, { ...STYLE.bullets, textHeight: h },
+      { lineHeight: lineSpacing / fontSize, indent: 0.4, gap: paraSpaceBefore });
     const bulletTexts = data.bullets.map((text, index) => ({
       text: `  ${text}`,
       options: {
-        fontSize: STYLE.bullets.fontSize,
+        fontSize: bulletFontSize,
         fontFace: font,
         color: colors.bullet,
         bullet: { type: 'number', numberStartAt: index + 1 },
-        lineSpacing: STYLE.bullets.lineSpacing,
-        paraSpaceBefore: 6,
+        lineSpacing: Math.round((lineSpacing / fontSize) * bulletFontSize),
+        paraSpaceBefore,
       },
     }));
 

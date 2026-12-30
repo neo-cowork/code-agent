@@ -249,6 +249,74 @@ describe('frontend-slides packaged merge scripts', () => {
     expect(slideXml(path.join(deckDir, 'deck.pptx'), 1)).not.toContain('<a:buAutoNum');
   });
 
+  // 一段文字在给定宽度里占多高：汉字一个字宽，拉丁字母和数字按 0.6 个字宽，PingFang SC 单倍行距 1.4
+  function textBlocks(xml: string): Array<{ text: string; top: number; bottom: number; size: number }> {
+    return [...xml.matchAll(/<p:sp>.*?<\/p:sp>/gs)].flatMap(([shape]) => {
+      const paragraphs = [...shape.matchAll(/<a:p>.*?<\/a:p>/gs)]
+        .map(([paragraph]) => [...paragraph.matchAll(/<a:t>([^<]*)<\/a:t>/g)].map((match) => match[1]).join(''));
+      if (!paragraphs.some((text) => text.trim())) return [];
+      const [, y, w, h] = shape.match(/<a:off x="\d+" y="(\d+)"\/><a:ext cx="(\d+)" cy="(\d+)"\/>/)!.map((value) => Number(value) / 914_400);
+      const size = Number(shape.match(/ sz="(\d+)"/)![1]) / 100;
+      const exact = shape.match(/<a:spcPts val="(\d+)"\/><\/a:lnSpc>/);
+      const lineHeight = exact ? Number(exact[1]) / 100 : size * 1.4;
+      const width = (w - 0.2 - (shape.includes('<a:buAutoNum') ? 0.375 : 0)) * 72;
+      const lines = paragraphs.reduce((sum, text) => {
+        const ems = [...text.trim()].reduce((total, char) => total + (char.codePointAt(0)! >= 0x2000 ? 1 : 0.6), 0);
+        return sum + Math.max(1, Math.ceil((ems * size) / width));
+      }, 0);
+      const height = (lines * lineHeight + (exact ? paragraphs.length * 6 : 0)) / 72;
+      const top = shape.includes('anchor="ctr"') ? y + (h - height) / 2 : y + 0.05;
+      return [{ text: paragraphs.join(' / ').trim(), top, bottom: top + height, size }];
+    });
+  }
+
+  it.each([
+    // 真实会话里写出来的标题：32 号字放不下一行，第二行压在副标题上
+    ['导入测试完成 18/24 且全部通过，新手指南初稿已就绪', '本周进展', ['剩余 6 条待补测：4 条空字段、2 条旧版本导出附件']],
+    ['灰度暂定 12 月 17 日，两个前置条件需先闭环', '风险与下周计划', ['完成剩余 6 条导入测试']],
+    ['Import testing is 18 of 24 flows passed; docs and support notes are drafted', 'This week', ['6 flows remain: 4 involve empty fields, 2 involve legacy-export attachments']],
+    ['下周计划', '前置条件', Array.from({ length: 6 }, (_, index) => `第 ${index + 1} 项：文档组完成新手指南初稿；客服组补充工单升级说明，等导入测试结束以后再一起校对一遍`)],
+  ])('keeps a long title, its subtitle and the bullets apart: %s', (title, subtitle, bullets) => {
+    const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'frontend-slides-long-title-'));
+    const scriptDir = copyPackagedScripts(outside);
+    const deckDir = path.join(outside, 'deck');
+    fs.mkdirSync(deckDir);
+    const pages = JSON.parse(slides(2));
+    pages[0] = { ...pages[0], title: `云桥项目进展汇报：${title}`, subtitle };
+    pages[1] = { ...pages[1], title, subtitle, bullets, footnote: '来源：weekly.md' };
+    fs.writeFileSync(path.join(deckDir, 'slides.json'), JSON.stringify(pages, null, 2), 'utf8');
+
+    const result = runNode(path.join(scriptDir, 'merge-to-pptx-hybrid.mjs'), [deckDir, '--text-only'], scriptDir);
+    expect(result.status, `${result.stdout}\n${result.stderr}`).toBe(0);
+    for (const page of [1, 2]) {
+      const blocks = textBlocks(slideXml(path.join(deckDir, 'deck.pptx'), page));
+      expect(blocks).toHaveLength(page === 1 ? 2 : 4);
+      for (const [index, block] of blocks.entries()) {
+        expect(block.size).toBeGreaterThan(10);
+        const next = blocks[index + 1];
+        if (next) expect(block.bottom, `${block.text} runs into ${next.text}`).toBeLessThanOrEqual(next.top);
+      }
+    }
+  });
+
+  it('keeps the designed title size when nothing sits right below the title', () => {
+    const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'frontend-slides-title-alone-'));
+    const scriptDir = copyPackagedScripts(outside);
+    const deckDir = path.join(outside, 'deck');
+    fs.mkdirSync(deckDir);
+    const pages = JSON.parse(slides(3));
+    pages[1].title = '灰度暂定 12 月 17 日，两个前置条件需先闭环';
+    pages[2] = { ...pages[2], title: '导入测试完成 18/24', subtitle: '本周进展' };
+    fs.writeFileSync(path.join(deckDir, 'slides.json'), JSON.stringify(pages, null, 2), 'utf8');
+
+    const result = runNode(path.join(scriptDir, 'merge-to-pptx-hybrid.mjs'), [deckDir, '--text-only'], scriptDir);
+    expect(result.status, `${result.stdout}\n${result.stderr}`).toBe(0);
+    const [title, bullets] = textBlocks(slideXml(path.join(deckDir, 'deck.pptx'), 2));
+    expect(title.size).toBe(32);
+    expect(title.bottom).toBeLessThanOrEqual(bullets.top);
+    expect(textBlocks(slideXml(path.join(deckDir, 'deck.pptx'), 3)).map((block) => block.size)).toEqual([32, 18, 16]);
+  });
+
   it('writes the deck to the path given with --output and leaves no copy in the deck folder', () => {
     const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'frontend-slides-named-output-'));
     const scriptDir = copyPackagedScripts(outside);
