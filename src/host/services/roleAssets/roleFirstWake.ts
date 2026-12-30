@@ -39,12 +39,15 @@ import { resolveWakeRunToolScope } from './roleProactivity';
 import { probeUncheckedNativeConnectors } from './nativeSourceProbe';
 import { roleWakeAutomationId } from '../../../shared/unattendedRunIdentity';
 import { localizeBuiltinRole } from '../../../shared/localizeBuiltinRole';
+import {
+  extractFirstWakeSuggestionsBlock,
+  FIRST_WAKE_SUGGESTIONS_FENCE_TAG,
+} from '../../../shared/utils/firstWakeSuggestionsFence';
 
 const logger = createLogger('RoleFirstWake');
 
 /** 建议块的 fenced 语言标记（提示词与解析共用同一拼写） */
-const SUGGESTIONS_BLOCK_TAG = 'first_wake_suggestions';
-const SUGGESTIONS_BLOCK_PATTERN = /```first_wake_suggestions\s*([\s\S]*?)```/i;
+const SUGGESTIONS_BLOCK_TAG = FIRST_WAKE_SUGGESTIONS_FENCE_TAG;
 // First meeting starts after confirmation; creation-card instructions are already handled.
 const STALE_FIRST_WAKE_CARD_PATTERNS = [
   /\b(?:pending[\s-]+(?:(?:confirmation|approval)[\s-]+)?(?:card|draft)|(?:confirmation|approval)[\s-]+card)\b/i,
@@ -87,13 +90,9 @@ function boundedText(value: unknown, max: number): string | undefined {
   return trimmed.length <= max ? trimmed : trimmed.slice(0, max).trim() || undefined;
 }
 
-/** 去掉 ```first_wake_suggestions 围栏（以及模型用 ```json 包裹的建议数组）。解析用的正则不带 g，避免 lastIndex 串味。 */
+/** 去掉被解析器认可的建议块（与 parseFirstWakeSuggestions 同源，线性扫描无回溯）。 */
 function stripSuggestionsBlock(text: string): string {
-  return text
-    .replace(/```first_wake_suggestions\s*[\s\S]*?```/gi, '')
-    .replace(/```(?:json)?\s*\[\s*\{\s*"title"\s*:[\s\S]*?\}\s*\]\s*```/gi, '')
-    .replace(/\n*\[\s*\{\s*"title"\s*:\s*"[^"]+"\s*,\s*"prompt"\s*:\s*"[^"]+"\s*\}[\s\S]*?\]\s*$/i, '')
-    .trim();
+  return extractFirstWakeSuggestionsBlock(text).strippedText;
 }
 
 // ----------------------------------------------------------------------------
@@ -316,9 +315,7 @@ function parseFirstWakeSuggestions(
 ): RoleFirstWakeSuggestion[] {
   // none 模式的 host 侧硬闸：无源时模型给什么都不采纳，杜绝编造。
   if (mode === 'none') return [];
-  const block = finalOutput.match(SUGGESTIONS_BLOCK_PATTERN)?.[1]
-    ?? finalOutput.match(/```(?:json)?\s*(\[\s*\{\s*"title"\s*:[\s\S]*?\}\s*\])\s*```/i)?.[1]
-    ?? finalOutput.match(/(\[\s*\{\s*"title"\s*:\s*"[^"]+"\s*,\s*"prompt"\s*:\s*"[^"]+"\s*\}[\s\S]*?\])\s*$/i)?.[1];
+  const block = extractFirstWakeSuggestionsBlock(finalOutput).rawJson;
   if (!block?.trim()) return [];
   let parsed: unknown;
   try {
@@ -751,10 +748,9 @@ async function stripPersistedSuggestions(sessionId: string): Promise<void> {
     const messages = stored?.messages ?? [];
     for (let index = messages.length - 1; index >= 0; index -= 1) {
       const message = messages[index];
-      if (message?.role !== 'assistant' || typeof message.content !== 'string') continue;
-      if (!message.content.includes('```first_wake_suggestions') || !message.id) break;
+      if (message?.role !== 'assistant' || typeof message.content !== 'string' || !message.id) continue;
       const content = stripSuggestionsBlock(message.content);
-      if (content === message.content) break;
+      if (content === message.content) continue;
       await sessionManager.updateMessage(message.id, { content });
       break;
     }
