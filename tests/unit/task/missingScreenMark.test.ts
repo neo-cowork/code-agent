@@ -145,3 +145,16 @@ it('does not leave a closing parenthesis from a discarded mark sentence', () => 
   expect(result.data.rawDetail).toBe('备忘录已打开。');
   expect(result.data.sensitiveStepReport).toBe(zh + '\n\n备忘录已打开。');
 });
+
+it.each([
+  ['请点击窗口右上角的「导出」按钮。', '窗口右上角的「导出」按钮。'],
+  ['Click the “Export” button at the upper right.', 'the “Export” button at the upper right.'],
+])('keeps the sole direction without a click claim: %s', (instruction, direction) => {
+  const result = run(instruction, [[point, { ...unavailable, error: 'The screen changed.' }]]);
+  expect(result.data.sensitiveStepReport).toBe('The mark did not appear on your screen.\n\n' + direction);
+});
+
+it('preserves independent indicators and key points in mixed results', () => {
+  const detail = '三项指标明显上升。three key points: revenue rose 12%.';
+  expect(run(detail, [['read_file', { success: true }], [point, unavailable]]).data).toMatchObject({ rawDetail: detail });
+});

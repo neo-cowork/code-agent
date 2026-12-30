@@ -36,7 +36,11 @@ const driverTrace = /mcp__|cua-driver|point_on_screen|SCREEN_ANNOTATION_UNAVAILA
 
 // With no target in the receipt, retain a quoted menu path as labels only.
 // Never carry over the helper's assertion that anyone clicked or marked it.
-function menuPath(sentence: string) {
+function instructionTarget(sentence: string) {
+  // Keep a lone control description when the tool could not return a position.
+  const target = sentence.replace(/^(?:请?点击|(?:please )?click (?:on )?)/iu, '').trim();
+  if (target !== sentence && !click.test(target) && direction.test(target)
+    && /窗口|按钮|控件|\b(?:window|button|control)\b/iu.test(target)) return target;
   if (!/^(?:请点击菜单栏|(?:please )?click .*\bmenu\b)/iu.test(sentence)) return '';
   const labels = Array.from(sentence.matchAll(/[「『“"]([^」』”"\n]+)[」』”"]/gu), match => match[0]);
   return labels.length > 1 ? labels.join(' → ') : '';
@@ -44,8 +48,9 @@ function menuPath(sentence: string) {
 
 function independentAccount(text: string, located: boolean) {
   return text.split('\n').map(line => line.split(/(?<=[。！？!?][）」』”"]?)|(?<=\.[)”"]?)(?=\s)/u).map(part => {
-    if (driverTrace.test(part) || visualCue.test(part) || coordinates.test(part)) return '';
-    if (click.test(part)) return located ? '' : menuPath(part.trim());
+    const description = part.replace(/指标|\bkey points\b/giu, '');
+    if (driverTrace.test(part) || visualCue.test(description) || coordinates.test(part)) return '';
+    if (click.test(part)) return located ? '' : instructionTarget(part.trim());
     return located && direction.test(part) ? '' : part;
   }).join('').trim()).filter(line => !line || /[\p{L}\p{N}]/u.test(line)).join('\n').trim();
 }

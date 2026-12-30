@@ -5,3 +5,5 @@ When the last pointing receipt says the mark was unavailable, the background tas
 Screen marker claims and internal driver citations are excluded from the written account. Independent observations, prior host hand-backs and file references remain available.
 
 After a pointing delegation, hold the foreground follow-up until it can be checked against the stored reply for that task. A progress-only update that loses the race to a missing-mark report no longer enters the conversation or later model history. A progress update that arrives first, a separate answer and a shown mark still go through.
+
+The foreground guard also covers subjectless background updates such as “Started a background check …” after the matching report. Held text stays available to interrupted-answer recovery. When the tool supplies no location, the helper's separate control description can survive without a click instruction. Independent metrics and key points remain in the account. This affects conversation history only.

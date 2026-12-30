@@ -95,10 +95,18 @@ it.each([
 });
 
 const progress = '正在屏幕上定位登录控件，稍后把结果告诉你。';
+const started = "Started a background check of your Notes window; I'll point out the exact sign-in control on your screen as soon as it reports back.";
+const englishReport = en + '\n\nThe full request is still unfinished.';
 const handedOff = "The background helper is looking at your Notes window now — I'll report back as soon as it finishes.";
 
 it.each([
   ['installed-zh2-final report first', progress, zh, 'notes', [zh]],
+  ['installed-en report first', started, englishReport, 'notes', [englishReport]],
+  ['installed-en during stream', started, englishReport, 'notes', [englishReport]],
+  ['installed-en progress first', started, '', 'notes', [started, englishReport]],
+  ['stream break', 'Notes is open.', '', 'notes', []],
+  ['independent action', 'Started the window manager.', en, 'notes', [en, 'Started the window manager.']],
+  ['interrupted independent answer', 'Notes is open.', '', 'notes', []],
   ['English report first', handedOff, en, 'notes', [en]],
   ['report during stream', progress, zh, 'notes', [zh]],
   ['progress first', progress, '', 'notes', [progress, zh]],
@@ -119,7 +127,9 @@ it.each([
       metadata: { correlation: { turnId: 'parent' } },
       toolCalls: [{ name: 'delegate_task', id: 'call', arguments: { prompt: 'Use point_on_screen' } }] },
     { role: 'tool', id: 'receipt', content: '', timestamp: 3, toolResults: [{
-      toolCallId: 'call', success: true, metadata: { sessionTask: { outcome: 'accepted', tasks: [{ taskId }] } },
+      toolCallId: 'call', success: true,
+      output: 'Background task "Sign In" has started and is not finished yet; I will report the result here when it is done.',
+      metadata: { sessionTask: { outcome: 'accepted', tasks: [{ taskId, shortName: 'Sign In', status: 'running' }] } },
     }] },
   ];
   const sessionId = 'foreground';
@@ -131,7 +141,7 @@ it.each([
       if (e.type === 'message') events.push(e.data.content);
     }),
   };
-  const ctx = { runtime, recordContextEventsForMessage: vi.fn() } as unknown as ContextAssemblyCtx;
+  const ctx = { runtime, generateId: () => 'partial', recordContextEventsForMessage: vi.fn() } as unknown as ContextAssemblyCtx;
   const deliver = (content: string) => {
     const report: Message = { role: 'assistant', id: 'session-task-sensitive-step-notes', content, timestamp: 4,
       metadata: { correlation: { turnId: 'parent' } } };
@@ -143,16 +153,29 @@ it.each([
   } as unknown as ReturnType<typeof databaseService.getDatabase>);
   try {
     const stream = createInferenceStream(ctx, [], new AbortController());
-    if (first && label !== 'report during stream') deliver(first);
+    if (first && !label.includes('during stream')) deliver(first);
     await stream.streamCallback(text.slice(0, 3));
-    if (label === 'report during stream') deliver(first);
+    if (label.includes('during stream')) deliver(first);
     await stream.streamCallback({ type: 'text', content: text.slice(3) });
+    if (label === 'stream break') {
+      await stream.streamCallback({ type: 'stream_break' });
+      expect(rows).toEqual([expect.objectContaining({ id: 'partial', content: expect.stringContaining(text) })]);
+      expect(turn.lastStreamedContent).toBe('');
+      stream.settle(false);
+      return;
+    }
+    if (label === 'interrupted independent answer') {
+      stream.settle(false);
+      expect(turn.lastStreamedContent).toBe(text);
+      expect(deltas).toEqual([]);
+      return;
+    }
     const reply = await stream.finish({ type: 'text', content: text });
     stream.settle(true);
     const message: Message = { role: 'assistant', id: 'progress', timestamp: 5, content: reply.content ?? '' };
     await addAndPersistMessage(ctx, message);
     runtime.onEvent({ type: 'message', data: message });
-    if (!first) deliver(zh);
+    if (!first) deliver(text === started ? englishReport : zh);
     expect(rows.map(row => row.content)).toEqual(expected);
     expect(events).toEqual(expected);
     if (expected.length === 1) {
