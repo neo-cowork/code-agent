@@ -24,6 +24,7 @@ interface CronDeniedReplayCopy {
   replaySectionTitle: string;
   replayEmptyOutput: string;
   replayFailedGeneric: string;
+  stepDoneRestUnfinished: string;
   resultListingOne: string;
   resultListingOther: string;
   resultListingEmpty: string;
@@ -54,6 +55,7 @@ export const cronDeniedReplayZh: { cronDeniedReplay: CronDeniedReplayCopy } = {
     replaySectionTitle: '继续执行结果',
     replayEmptyOutput: '已完成，没有返回文字内容',
     replayFailedGeneric: '这一步没有成功，你可以重新运行整个任务',
+    stepDoneRestUnfinished: '这一步已经执行，剩下的步骤没有做完',
     resultListingOne: '文件夹里有 1 项：',
     resultListingOther: '文件夹里有 {count} 项：',
     resultListingEmpty: '这个文件夹是空的',
@@ -85,6 +87,7 @@ export const cronDeniedReplayEn: { cronDeniedReplay: CronDeniedReplayCopy } = {
     replaySectionTitle: 'Continuation results',
     replayEmptyOutput: 'Completed with no text output',
     replayFailedGeneric: 'The step did not succeed; you can run the whole task again',
+    stepDoneRestUnfinished: 'This step was done, but the remaining steps were not finished',
     resultListingOne: 'The folder has 1 item:',
     resultListingOther: 'The folder has {count} items:',
     resultListingEmpty: 'This folder is empty',

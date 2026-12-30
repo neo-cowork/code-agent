@@ -257,7 +257,10 @@ export const DeniedApprovalReplaySection: React.FC<DeniedApprovalReplaySectionPr
                       data-testid="denied-approval-replay-failed-text"
                     >
                       {/* The approved step may well have run: say what happened, not "this step failed". */}
-                      {replay.continuationSummary?.trim() || copy.replayFailedGeneric}
+                      {replay.continuationSummary?.trim()
+                        || (replay.continuationState === 'stopped' && replay.output && !replay.error
+                          ? copy.stepDoneRestUnfinished
+                          : copy.replayFailedGeneric)}
                     </p>
                   )}
                   {!isInProgress && !isDeclined && technical && (

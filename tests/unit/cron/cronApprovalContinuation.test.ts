@@ -371,6 +371,7 @@ describe('N-CRON-APPROVAL-PARK-RESUME-CONTINUE ② ③ ④', () => {
     }];
 
     const callOrder: string[] = [];
+    let shownWhileRunning: unknown;
     const executeTool = vi.fn(async () => {
       callOrder.push('step');
       return { success: true, output: 'wrote digest.md' };
@@ -382,6 +383,7 @@ describe('N-CRON-APPROVAL-PARK-RESUME-CONTINUE ② ③ ④', () => {
       expect(input.modelPrompt).toContain('<untrusted_step_output>');
       expect(input.modelPrompt).toContain('wrote digest.md');
       expect(input.displayContent).not.toContain('<untrusted_step_output>');
+      shownWhileRunning = readDeniedApprovalReplays(loadCronExecutionById(seeded.execution.id)?.result);
       return {
         finalAssistantText: '已完成剩余步骤，导入流程通过数为 18。',
         messages: state.messagesBySession.get(seeded.sessionId) ?? [],
@@ -410,6 +412,10 @@ describe('N-CRON-APPROVAL-PARK-RESUME-CONTINUE ② ③ ④', () => {
     });
 
     expect(callOrder).toEqual(['step', 'continuation']);
+    // Found in the live run: the app said "continued and finished" while the turn was still running.
+    expect(shownWhileRunning).toEqual([
+      expect.objectContaining({ approvalId: seeded.approvalId, status: 'continuing', continuationState: 'running', output: 'wrote digest.md' }),
+    ]);
     expect(outcome.status).toBe('executed');
     expect(executeTool).toHaveBeenCalledTimes(1);
     expect(runContinuationTurn).toHaveBeenCalledTimes(1);
@@ -840,11 +846,28 @@ describe('N-CRON-APPROVAL-PARK-RESUME-CONTINUE ② ③ ④', () => {
       source: 'app',
     }, 1_764_000_000_000);
 
+    // What the run record holds while the turn is running: the approved step has already been done.
+    const stored = loadCronExecutionById(seeded.execution.id)!.result as Record<string, unknown>;
+    state.db!.prepare('UPDATE cron_executions SET result = ? WHERE id = ?').run(JSON.stringify({
+      ...stored,
+      deniedApprovalReplays: [{
+        approvalId: seeded.approvalId, tool: 'Write', status: 'continuing', continuationState: 'running',
+        output: 'wrote digest.md', executedAt: 1_764_000_000_000,
+      }],
+    }), seeded.execution.id);
+
     await markInterruptedCronExecutions();
 
     const row = getApprovalContinuation(state.db!, seeded.approvalId);
     expect(row?.state).toBe('stopped');
     expect(row?.reason).toBe('interrupted_by_restart');
+    // The app reads the run record: it must say unfinished too, not "continuing" or "finished".
+    const cutOff = loadCronExecutionById(seeded.execution.id)!;
+    expect(readDeniedApprovalReplays(cutOff.result)).toEqual([expect.objectContaining({
+      approvalId: seeded.approvalId, status: 'failed', continuationState: 'stopped',
+      continuationReason: 'interrupted_by_restart', output: 'wrote digest.md',
+    })]);
+    expect(cutOff.status).toBe('incomplete');
 
     // Trying to approve again must not re-run it.
     const executeTool = vi.fn();

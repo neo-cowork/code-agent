@@ -190,6 +190,9 @@ export function updateApprovalContinuationState(
 /** Mark continuations cut off by a crash as stopped(interrupted_by_restart) so they never repeat. */
 export function recoverInterruptedApprovalContinuations(db: Database.Database, now: number = Date.now()): number {
   ensureTable(db);
+  const openRows = db.prepare(`
+    SELECT * FROM cron_approval_continuations WHERE state IN ('running', 'waiting_for_run')
+  `).all() as RawContinuationRow[];
   const runningResult = db.prepare(`
     UPDATE cron_approval_continuations
        SET state = 'stopped', reason = 'interrupted_by_restart', updated_at = ?
@@ -205,7 +208,35 @@ export function recoverInterruptedApprovalContinuations(db: Database.Database, n
          AND execution_id IN (SELECT id FROM cron_executions WHERE status IN ('failed', 'cancelled', 'interrupted'))
     `).run(now).changes;
   }
+  for (const { approval_id: approvalId } of openRows) {
+    const row = getApprovalContinuation(db, approvalId);
+    if (row?.state === 'stopped' && row.executionId) closeCutOffReplay(row.executionId, row, now);
+  }
   return runningResult.changes + waitingClosed;
+}
+
+/** The app reads the run record, so a cut-off continuation has to be marked unfinished there as well. */
+function closeCutOffReplay(executionId: string, row: CronApprovalContinuationRow, now: number): void {
+  try {
+    const execution = loadCronExecutionById(executionId);
+    if (!execution) return;
+    const stored = readDeniedApprovalReplays(execution.result).find((item) => item.approvalId === row.approvalId);
+    const denial = readUnattendedApprovalDenials(execution.result).find((item) => item.approvalId === row.approvalId);
+    persistReplayStateOnExecution(executionId, {
+      ...(stored ?? { approvalId: row.approvalId, tool: denial?.tool ?? 'tool', executedAt: now }),
+      status: 'failed',
+      continuationState: 'stopped',
+      ...(row.reason ? { continuationReason: row.reason as CronApprovalContinuationStopReason } : {}),
+    }, now);
+    if (execution.status !== 'completed') return;
+    const result = loadCronExecutionById(executionId)?.result;
+    updateCronExecutionContinuation(executionId, { status: 'incomplete', result });
+    syncCronServiceCache(execution, result, 'incomplete');
+  } catch (error) {
+    logger.warn('Failed to mark a cut-off continuation on its run record', {
+      executionId, approvalId: row.approvalId, error: error instanceof Error ? error.message : String(error),
+    });
+  }
 }
 
 export function enqueueCronApprovalContinuation(sessionId: string, task: () => Promise<void>): Promise<void> {
@@ -621,6 +652,7 @@ export interface RunContinuationTurnPorts {
     execution: CronJobExecution,
     patch: { status: 'completed' | 'incomplete'; result: Record<string, unknown>; cost?: number },
   ) => void;
+  syncPendingReview?: (executionId: string, replay: DeniedApprovalReplayResult, now: number) => void;
   now?: () => number;
 }
 
@@ -656,7 +688,8 @@ export async function runCronApprovalContinuationTurn(input: {
         updateCronExecutionContinuation(latest.id, { status: 'incomplete', result: nextResult });
         syncCronServiceCache(latest, nextResult, 'incomplete');
       }
-      syncPendingReviewForExecution(input.executionId, { replay: stoppedReplay }, stoppedAt);
+      if (input.ports?.syncPendingReview) input.ports.syncPendingReview(input.executionId, stoppedReplay, stoppedAt);
+      else syncPendingReviewForExecution(input.executionId, { replay: stoppedReplay }, stoppedAt);
     }
     if (input.db) updateApprovalContinuationState(input.db, input.approvalId, { state: 'stopped', executionId: input.executionId, reason }, stoppedAt);
     return { state: 'stopped' as const, replay: stoppedReplay, reason };
@@ -831,6 +864,7 @@ export async function runCronApprovalContinuationTurn(input: {
     clearPermissionDenied: merged.clearPermissionDenied,
     urgency: merged.urgency,
   }, doneAt);
+  input.ports?.syncPendingReview?.(input.executionId, finishedReplay, doneAt);
   if (input.db) {
     updateApprovalContinuationState(input.db, input.approvalId, {
       state: continuationFinished ? 'finished' : 'stopped',

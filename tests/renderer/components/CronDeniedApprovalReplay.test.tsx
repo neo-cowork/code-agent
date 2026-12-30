@@ -471,6 +471,13 @@ describe('unfinished continuation text', () => {
       return screen.getByTestId('denied-approval-replay-failed-text').textContent ?? '';
     };
     expect(shown({ continuationSummary: outcome })).toBe(outcome);
-    expect(shown({})).not.toBe('');
+    // Cut off by a restart: the step ran, so neither "this step failed" nor "run it all again".
+    expect(shown({ continuationReason: 'interrupted_by_restart' })).toBe(
+      language === 'zh' ? '这一步已经执行，剩下的步骤没有做完' : 'This step was done, but the remaining steps were not finished',
+    );
+    // The step itself failed: the existing text stays.
+    expect(shown({ output: undefined, error: 'EACCES' })).toBe(
+      language === 'zh' ? '这一步没有成功，你可以重新运行整个任务' : 'The step did not succeed; you can run the whole task again',
+    );
   });
 });

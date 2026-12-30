@@ -410,10 +410,16 @@ async function executeClaimedStepAndContinue(input: {
     };
   }
 
-  persistReplayStateOnExecution(executionId, stepReplay, stepReplay.executedAt, ports);
-
-  const hasContinuationScope = Boolean(readContinuationScope(ports.loadExecution(executionId)?.result));
-  if (!hasContinuationScope && !ports.runContinuationTurn) {
+  const willContinue = Boolean(ports.runContinuationTurn)
+    || Boolean(readContinuationScope(ports.loadExecution(executionId)?.result));
+  // The step is done but the remaining steps are not: until they are, the app must say "continuing".
+  persistReplayStateOnExecution(
+    executionId,
+    willContinue ? { ...stepReplay, status: 'continuing', continuationState: 'running' } : stepReplay,
+    stepReplay.executedAt,
+    ports,
+  );
+  if (!willContinue) {
     if (db) {
       updateApprovalContinuationState(db, approvalId, {
         state: 'finished',
