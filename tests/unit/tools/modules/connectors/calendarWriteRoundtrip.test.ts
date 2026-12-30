@@ -254,4 +254,41 @@ describe('calendar write round trip (EventKit)', () => {
     expect(await undoCalendarDelete('s', 'tc-ctl')).toMatchObject({ ok: true });
     expect(Buffer.byteLength(JSON.stringify(fake.state.calls.at(-1)?.body), 'utf8')).toBeLessThan(64 * 1024);
   });
+
+  it('⑦ captures actual ToolExecutor calendar_delete_event approval request and verifies enriched preview overwrites initial host preview with zero UID/Event ID', async () => {
+    const { ToolExecutor } = await import('../../../../../src/host/tools/toolExecutor');
+    fake.state.items.push({ id: 'cal-id-8012:EV9', calendarId: 'cal-id-8012', calendar: '工作', title: '年度复盘', startMs: HOUR, endMs: 2 * HOUR, location: '三楼' });
+    const params = { calendar: '工作', event_uid: 'cal-id-8012:EV9' };
+
+    for (const loc of ['zh', 'en'] as const) {
+      vi.mocked(getHostUiLocale).mockReturnValue(loc);
+      const captured: Array<{ details?: Record<string, unknown> }> = [];
+      const executor = new ToolExecutor({
+        workingDirectory: process.cwd(),
+        forcePermissionHandler: true,
+        appToolDefinition: {
+          name: 'calendar_delete_event',
+          description: calendarDeleteEventModule.schema.description,
+          inputSchema: calendarDeleteEventModule.schema.inputSchema,
+          requiresPermission: true,
+          permissionLevel: 'write',
+        } as never,
+        dispatchTool: async () => ({ success: true, output: 'deleted' }),
+        requestPermission: (async (req: { details?: Record<string, unknown> }) => {
+          captured.push(req);
+          return false;
+        }) as never,
+      });
+      executor.setAuditEnabled(false);
+
+      await executor.execute('calendar_delete_event', params, {
+        sessionId: `cal-del-${loc}`,
+      });
+      expect(captured).toHaveLength(1);
+      const diff = (captured[0]?.details?.preview as { diff?: string } | undefined)?.diff ?? '';
+      expect(diff).toContain(loc === 'zh' ? '标题: 年度复盘' : 'Title: 年度复盘');
+      expect(diff).not.toContain('cal-id-8012:EV9');
+      expect(diff).not.toMatch(/UID:|Event ID:|日程编号:/);
+    }
+  });
 });
