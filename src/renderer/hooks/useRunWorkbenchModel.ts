@@ -15,7 +15,7 @@ import { formatSessionTaskUserDenied, isSessionTaskUserDeniedDetail } from '@sha
 import { useMemo } from 'react';
 import { runningWorkflowPhase, workflowMemberCountLabels } from '@shared/i18n/longTaskStatus';
 import { languages, type Language, type Translations } from '../i18n';
-import { duplicateManagedProcessRows, hasPendingActivityApproval, taskActivityIds } from '../utils/agentActivity';
+import { duplicateManagedProcessRows, hasPendingActivityApproval, progressAfterTimeLimit, taskActivityIds } from '../utils/agentActivity';
 import type { SessionPermissionNeedsInputState } from '../utils/sessionNeedsInput';
 import { backgroundTaskLabels, unnamedMemberLabel } from '../utils/agentRoleLabel';
 import { withAutomationPromptTimeoutHint } from '@shared/i18n/sessionTaskSlot';
@@ -520,7 +520,7 @@ export function useRunWorkbenchModel(): RunWorkbenchModel {
   const sessionTasks = useSessionStore((state) => state.sessionTasks);
   const durableSwarmDetail = useDurableSwarmRunDetail(currentSessionId);
 
-  const taskProgress = currentSessionId ? sessionTaskProgress[currentSessionId] ?? null : null;
+  const sessionProgress = currentSessionId ? sessionTaskProgress[currentSessionId] ?? null : null;
   const sessionStatus = currentSessionId ? sessionStates[currentSessionId]?.status ?? null : null;
   const pendingApprovalId = pendingPermissionSessionId === currentSessionId
     ? pendingPermissionRequest?.id ?? null
@@ -528,6 +528,7 @@ export function useRunWorkbenchModel(): RunWorkbenchModel {
 
   return useMemo(() => {
     const uiLang = language === 'en' ? 'en' : 'zh';
+    const taskProgress = progressAfterTimeLimit(sessionProgress, currentSessionId, backgroundTasks);
     const run = buildRunUiState({
       projection,
       sessionId: currentSessionId,
@@ -588,7 +589,7 @@ export function useRunWorkbenchModel(): RunWorkbenchModel {
     sessionStatus,
     sessionTasks,
     statusRail.todos.items,
-    taskProgress,
+    sessionProgress,
     workflowSnapshot,
   ]);
 }

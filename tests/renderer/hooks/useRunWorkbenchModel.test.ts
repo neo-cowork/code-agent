@@ -750,3 +750,43 @@ describe('useRunWorkbenchModel project-folder failure', () => {
     }
   });
 });
+
+describe('useRunWorkbenchModel progress line after the time limit', () => {
+  const helper = (overrides: Partial<Task> = {}): Partial<Task> & Pick<Task, 'id'> => ({
+    id: 'helper', source: 'session_command_center', sessionId: 'backup-session', status: 'running',
+    progress: { bashSteps: [{ command: './backup.sh', callId: 'start' }, { command: 'sleep 330', callId: 'poll' }] },
+    ...overrides,
+  });
+  const phaseWith = (language: 'zh' | 'en', step: string, toolCallId: string, task: Partial<Task> & Pick<Task, 'id'>) => {
+    const app = useAppStore.getState();
+    const { tasks } = useBackgroundTaskStore.getState();
+    const { currentSessionId } = useSessionStore.getState();
+    useAppStore.setState({ language, sessionTaskProgress: {
+      'backup-session': { turnId: 'turn', phase: 'tool_running', step, tool: 'Bash', toolCallId },
+    } });
+    useSessionStore.setState({ currentSessionId: 'backup-session' });
+    useBackgroundTaskStore.setState({ tasks: [makeLedgerTask(task)] });
+    const { result, unmount } = renderHook(() => useRunWorkbenchModel());
+    try {
+      return result.current.run.phase;
+    } finally {
+      unmount();
+      useAppStore.setState({ language: app.language, sessionTaskProgress: app.sessionTaskProgress });
+      useBackgroundTaskStore.setState({ tasks });
+      useSessionStore.setState({ currentSessionId });
+    }
+  };
+
+  it.each([
+    ['zh', '正在运行命令', '助手收尾（命令已超时停止）'],
+    ['en', 'Running a command', 'Helper wrap-up (command timed out)'],
+  ] as const)('names the helper instead of a running command in %s, and only for its own step', (language, step, title) => {
+    const timedOut = helper({ title, metadata: { commandTimedOut: true } });
+    expect(phaseWith(language, step, 'poll', timedOut)).toBe(title);
+    // A command Neo runs itself, a helper whose command is still going and another session's helper keep the step.
+    expect(phaseWith(language, step, 'foreground', timedOut)).toBe(step);
+    expect(phaseWith(language, step, 'poll', helper({ title: 'Backup' }))).toBe(step);
+    expect(phaseWith(language, step, 'poll', { ...timedOut, sessionId: 'other-session' })).toBe(step);
+    expect(phaseWith(language, step, 'poll', { ...timedOut, status: 'cancelled' })).toBe(step);
+  });
+});

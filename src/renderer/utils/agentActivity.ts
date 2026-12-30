@@ -1,7 +1,7 @@
 import type { AgentTreeNodeStatus } from '@shared/contract/agentTree';
 import { resolveAgentNodeOutcomeKey } from '../i18n/outcomeWords';
 import type { LastToolFailure, LastToolStep, Task } from '@shared/contract/backgroundTask';
-import type { ToolStepStatus } from '@shared/contract';
+import type { TaskProgressData, ToolStepStatus } from '@shared/contract';
 import type { PermissionRequest } from '@shared/contract/permission';
 import { findConnectorToolMetadata } from '@shared/contract/workbenchTools';
 import type { Translations } from '../i18n';
@@ -54,6 +54,22 @@ export function duplicateManagedProcessRows(tasks: readonly Task[]): Set<Task> {
     }
   }
   return duplicates;
+}
+
+/**
+ * A background helper reports its steps on the session's own progress line. After its command was stopped at the
+ * time limit, "running a command" there reads as that command still running, so the line names the helper instead.
+ */
+export function progressAfterTimeLimit(
+  progress: TaskProgressData | null,
+  sessionId: string | null,
+  tasks: readonly Task[],
+): TaskProgressData | null {
+  const callId = progress?.toolCallId;
+  if (!callId) return progress;
+  const helper = tasks.find((task) => task.sessionId === sessionId && task.metadata?.commandTimedOut === true
+    && !isTaskTerminalStatus(task.status) && task.progress?.bashSteps?.some((step) => step.callId === callId));
+  return helper ? { ...progress, step: helper.title } : progress;
 }
 
 export function isLastToolFailureVisible(status: string | undefined): boolean {
