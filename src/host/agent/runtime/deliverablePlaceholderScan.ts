@@ -145,6 +145,13 @@ type ScannableContent =
 const PROGRESS_PENDING_PHRASE_RE =
   /^待补(?:测|录|发|交|签|考|办|缴|报|寄|贴|偿|课|修|焊|漆|种|苗|货|仓|单|票|卡|领|打|印|拍|扫|传|核|审|查|验)/;
 
+/**
+ * 说清楚了要补什么的句子（真跑 zh/r25-research：「周报里待补的是「6 条流程」」）同样是业务文本。
+ * 后面没有具体内容的「待补的是：」「待补的内容」仍按占位处理。
+ */
+const NAMED_PENDING_PHRASE_RE =
+  /^待补的(?:是[ \t]*[：:]?[ \t]*[^\s，,。.；;、：:!！?？…）)\]】}—-]|[ \t]*\d+[ \t]*\p{Script=Han})/u;
+
 const PENDING_SECTION_HEADING_RE =
   /^(?:(?:待办|待补齐|待补充|待确认|待定|后续待办|未决事项|开放事项|TODO|TBD|Open\s+Items|Next\s+Steps)(?:事项|清单)?(?:\s*[/／·|、&与和]\s*(?:待办|待补齐|待补充|待确认|待定|后续待办|未决事项|开放事项|事项|清单|TODO|TBD|Open\s+Items))?)$/i;
 
@@ -164,7 +171,7 @@ function isPendingSectionHeadingText(raw: string): boolean {
 }
 
 /**
- * 扫描文本中首个真正的占位命中：遇到「待补」后紧跟真实进度动词（待补测等）时
+ * 扫描文本中首个真正的占位命中：遇到「待补」后紧跟真实进度动词（待补测等）或写明了补什么时
  * 仅跳过这一处匹配，继续扫描同行/同页的后续文本。
  */
 function findPlaceholderMatchIndex(text: string, patternSource: string): number {
@@ -172,8 +179,9 @@ function findPlaceholderMatchIndex(text: string, patternSource: string): number 
   for (const match of text.matchAll(globalPattern)) {
     const index = match.index ?? -1;
     if (index < 0) continue;
-    if (match[0].startsWith('待补') && PROGRESS_PENDING_PHRASE_RE.test(text.slice(index))) {
-      continue;
+    if (match[0].startsWith('待补')) {
+      const rest = text.slice(index);
+      if (PROGRESS_PENDING_PHRASE_RE.test(rest) || NAMED_PENDING_PHRASE_RE.test(rest)) continue;
     }
     return index;
   }

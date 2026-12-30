@@ -90,6 +90,28 @@ describe('built-in skill shared ./.work/ scratch guidance', () => {
     },
   );
 
+  // 真跑 zh/r25-research：brief 引了逐字稿“如果旧表还有失败……扩大试用先往后推”，回复却写“后推触发条件两份材料都没有”。
+  // 真没写的（复评时间、名单）仍然要说缺，所以要求的是“给了的照写，只把没写的细节算缺口”，不是不许说缺。
+  it.each(['/xlsx summarize sales.xlsx', '/ppt make a deck', '/meeting-summary turn transcript.txt into minutes.md', '/research-brief-and-split split open questions into brief.md'])(
+    'asks for a look at the saved file and its sources before the closing reply calls something missing: %s',
+    async (prompt) => {
+      const { block } = await buildSkillInvocationContext(resolveSkillInvocationFromSkills(prompt, ALL_BUILTIN_SKILLS)!, '/tmp/skill-work');
+      expect(block).toContain('Before you write that something is missing or undecided, look it up in the saved file and its sources');
+      expect(block).toContain('state any condition, date or owner they give, and call only the detail that is really absent missing');
+      expect(block).toContain('When the file lists several open items, name them all or say how many there are');
+    },
+  );
+
+  it('the built-in research skill takes the closing reply from the saved brief and keeps a known condition apart from a missing detail', async () => {
+    const resolved = resolveSkillInvocationFromSkills('/research-brief-and-split split open questions into brief.md', ALL_BUILTIN_SKILLS);
+    const { block } = await buildSkillInvocationContext(resolved!, '/tmp/skill-work');
+    const step = block.split('\n').find((line) => line.startsWith('7. 收尾回复')) ?? '';
+    expect(step).toContain('每个方向的结论、状态和待定事项用 brief 的原话，不加 brief 里没有的判断');
+    expect(step).toContain('brief 列了几件待定就说几件。写“没有”“没写”之前，先在 brief 和材料里找这件事');
+    expect(step).toContain('已经给出的条件、日期、负责人照样写出，只把真正没写的细节算作缺口');
+    expect(step).toContain('brief 里也这样分开写');
+  });
+
   // 真跑 zh/r21-research：逐字稿和第 10 行都写“周一补齐六份样例”，同一份 brief 的第 12 行写成了“周日”。
   it('asks the built-in research skill to check a saved brief against the lines it quotes', async () => {
     const resolved = resolveSkillInvocationFromSkills('/research-brief-and-split split open questions into brief.md', ALL_BUILTIN_SKILLS);

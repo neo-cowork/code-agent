@@ -148,10 +148,27 @@ describe('deliverablePlaceholderScan context rules (md, docx, pptx)', () => {
       const gate = await runGate(workRoot, 'progress.pptx');
       expect(gate.action).toBe('pass');
     });
+
+    // 真跑 zh/r25-research：这一句被当成占位，写好的简报被退回一次。
+    it.each([
+      '周然补的是「六份样例」，周报里待补的是「6 条流程」，两者是否一一对应没有材料说明。',
+      '本周待补的 6 条都涉及旧版附件。',
+    ])('passes a sentence that names what is still to be added in md, docx and pptx: %s', async (sentence) => {
+      await fs.writeFile(path.join(workRoot, 'brief.md'), `# 研究拆题\n\n- ${sentence}\n`);
+      await writeDocx(path.join(workRoot, 'brief.docx'), [{ text: '研究拆题', heading: HeadingLevel.HEADING_1 }, { text: sentence }]);
+      await writePptx(path.join(workRoot, 'brief.pptx'), [['研究拆题', sentence]]);
+      for (const name of ['brief.md', 'brief.docx', 'brief.pptx']) {
+        expect(await scanDeliverablesForPlaceholders([await makeScanInput(path.join(workRoot, name))]), name).toEqual([]);
+        expect((await runGate(workRoot, name)).action, name).toBe('pass');
+      }
+    });
   });
 
   describe('FAIL: real unfilled placeholders still caught across md, docx, and pptx', () => {
     it.each([
+      ['【待补的内容】', '【待补的内容】'],
+      ['还待补的是：', '待补的是'],
+      ['待补的是「6 条流程」，负责人【待补】', '【待补】'],
       ['结论：待补充', '结论：待补充'],
       ['待补', '待补'],
       ['待补全', '待补全'],

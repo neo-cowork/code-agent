@@ -28,7 +28,11 @@ const BUILTIN_USER_LANGUAGE_GUIDANCE =
 // 真实跑出来的中文 /research-brief-and-split 会话：回复写“三处已修正后保存”，实际只保存过一次，文件里三处都没有改。
 const BUILTIN_TRUTHFUL_REPLY_GUIDANCE =
   '\n\nClosing reply: describe the file as it is saved now. If you find something to correct, save the correction with a tool before you reply; '
-  + 'never write that something was corrected when no tool call saved that change.';
+  + 'never write that something was corrected when no tool call saved that change. '
+  // 同一个技能的另一次会话：brief 引了“旧表还有失败就往后推”，回复却写后推的条件“两份材料都没有”。
+  + 'Before you write that something is missing or undecided, look it up in the saved file and its sources: '
+  + 'state any condition, date or owner they give, and call only the detail that is really absent missing. '
+  + 'When the file lists several open items, name them all or say how many there are; never present one of them as the only one.';
 
 /** 技能的 allowed-tools 里两种写法都有。 */
 const FILE_WRITE_TOOLS: ReadonlySet<string> = new Set(['Write', 'write_file']);
