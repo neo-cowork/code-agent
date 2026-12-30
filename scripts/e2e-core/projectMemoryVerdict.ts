@@ -165,7 +165,12 @@ export function verdict(t: Trace) {
                   forbidden.test(content.split('## 当前项目记忆索引')[1].split('## ')[0])
                 ? 'project index'
                 : 'unknown';
-      check(!forbidden.test(print(m)), 'stale input ' + i + '/' + j + ' ' + source);
+      if (!forbidden.test(print(m))) continue;
+      const prefix = 'stale input ' + i + '/' + j + ' ';
+      const detected = detectSources(content);
+      if (detected.summary) errors.push(prefix + 'summary');
+      if (detected.cache) errors.push(prefix + 'cache');
+      if (source !== 'unknown' || (!detected.summary && !detected.cache)) errors.push(prefix + source);
     }
   }
   if (active) {
