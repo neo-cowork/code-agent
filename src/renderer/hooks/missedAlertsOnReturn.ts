@@ -115,6 +115,7 @@ export type OsPendingBannerCommand =
       deliverySeq: number;
       events: readonly NotificationShowEvent[];
       reason: 'initial' | 'count-changed' | 'repush-on-background';
+      hasNewItems: boolean;
     }
   | {
       kind: 'retract';
@@ -137,6 +138,10 @@ interface ActivePendingBannerGroup {
   clearedByClick: boolean;
   /** 单调投递序号：防止旧的在途回调覆盖较新的点击或状态变更。 */
   deliverySeq: number;
+  /** 已确认至少成功送达过一次的待审批键集合（供不支持同 ID 替换的旧插件区分新增请求 vs 纯计数同步）。 */
+  deliveredKeys: Set<string>;
+  /** 当前在途 deliverySeq 对应的待审批键快照。 */
+  inFlightKeys: Set<string> | null;
 }
 
 function eventPendingKey(event: NotificationShowEvent): string {
@@ -177,12 +182,16 @@ export function createOsPendingNotificationTracker() {
       byBannerId.delete(bannerId);
       return { kind: 'retract', bannerId, sessionId };
     }
+    const nextKeys = new Set(remaining.map(eventPendingKey));
+    const hasNewItems = remaining.some((e) => !group.deliveredKeys.has(eventPendingKey(e)));
     group.deliveredCount = null;
     group.inFlightCount = remaining.length;
+    group.inFlightKeys = nextKeys;
     group.deliverySeq += 1;
     return {
       kind: 'upsert', bannerId, sessionId, count: remaining.length,
       deliverySeq: group.deliverySeq, events: [...remaining], reason: 'count-changed',
+      hasNewItems,
     };
   };
 
@@ -207,8 +216,11 @@ export function createOsPendingNotificationTracker() {
           return null;
         }
         // 不乐观假定送达：记入 inFlightCount 合流并发重推，待原生投递成功后由 markDelivered 写入 deliveredCount。
+        const nextKeys = new Set(existing.events.map(eventPendingKey));
+        const hasNewItems = existing.events.some((e) => !existing.deliveredKeys.has(eventPendingKey(e)));
         existing.deliveredCount = null;
         existing.inFlightCount = existing.events.length;
+        existing.inFlightKeys = nextKeys;
         existing.deliverySeq += 1;
         return {
           kind: 'upsert',
@@ -218,6 +230,7 @@ export function createOsPendingNotificationTracker() {
           deliverySeq: existing.deliverySeq,
           events: [...existing.events],
           reason: 'count-changed',
+          hasNewItems,
         };
       }
 
@@ -238,6 +251,8 @@ export function createOsPendingNotificationTracker() {
         inFlightCount: uniqueEvents.length,
         clearedByClick: false,
         deliverySeq: 1,
+        deliveredKeys: new Set(),
+        inFlightKeys: new Set(uniqueEvents.map(eventPendingKey)),
       };
       bySession.set(sessionId, group);
       byBannerId.set(group.bannerId, group);
@@ -249,6 +264,7 @@ export function createOsPendingNotificationTracker() {
         deliverySeq: group.deliverySeq,
         events: [...group.events],
         reason: 'initial',
+        hasNewItems: true,
       };
     },
 
@@ -268,6 +284,7 @@ export function createOsPendingNotificationTracker() {
         }
         existing.deliveredCount = null;
         existing.inFlightCount = null;
+        existing.inFlightKeys = null;
         existing.deliverySeq += 1;
         return;
       }
@@ -280,6 +297,8 @@ export function createOsPendingNotificationTracker() {
         inFlightCount: null,
         clearedByClick: false,
         deliverySeq: 1,
+        deliveredKeys: new Set(),
+        inFlightKeys: null,
       };
       bySession.set(sessionId, group);
       byBannerId.set(group.bannerId, group);
@@ -321,7 +340,11 @@ export function createOsPendingNotificationTracker() {
       if (!group) return false;
       if (deliverySeq !== undefined && group.deliverySeq !== deliverySeq) return false;
       group.deliveredCount = count;
+      for (const k of group.inFlightKeys ?? group.events.map(eventPendingKey)) {
+        group.deliveredKeys.add(k);
+      }
       group.inFlightCount = null;
+      group.inFlightKeys = null;
       group.clearedByClick = false;
       return true;
     },
@@ -332,6 +355,7 @@ export function createOsPendingNotificationTracker() {
       group.clearedByClick = true;
       group.deliveredCount = null;
       group.inFlightCount = null;
+      group.inFlightKeys = null;
       group.deliverySeq += 1;
     },
 
@@ -341,6 +365,7 @@ export function createOsPendingNotificationTracker() {
       if (deliverySeq !== undefined && group.deliverySeq !== deliverySeq) return;
       group.deliveredCount = null;
       group.inFlightCount = null;
+      group.inFlightKeys = null;
     },
 
     /** 收到同 dedupeKey 的新非 retract 事件时清除旧结算标记，确保可复用键后续仍可正常撤回。 */
@@ -356,7 +381,9 @@ export function createOsPendingNotificationTracker() {
         // 同条数已在途（如 blur + visibilitychange 连续双触发）时合流跳过，避免重复投递并作废首个在途 deliverySeq。
         if (group.inFlightCount === count) continue;
         if (!group.clearedByClick && group.deliveredCount === count) continue;
+        const hasNewItems = group.events.some((e) => !group.deliveredKeys.has(eventPendingKey(e)));
         group.inFlightCount = count;
+        group.inFlightKeys = new Set(group.events.map(eventPendingKey));
         group.deliverySeq += 1;
         commands.push({
           kind: 'upsert',
@@ -366,6 +393,7 @@ export function createOsPendingNotificationTracker() {
           deliverySeq: group.deliverySeq,
           events: [...group.events],
           reason: 'repush-on-background',
+          hasNewItems,
         });
       }
       return commands;

@@ -21,6 +21,7 @@ import {
   useNotificationEnvFaultStore,
 } from '../../../src/renderer/stores/notificationEnvFaultStore';
 import { useMeetingReminderNoticeStore } from '../../../src/renderer/stores/meetingReminderNoticeStore';
+import { useMeetingSessionStore } from '../../../src/renderer/stores/meetingSessionStore';
 import { useAppStore } from '../../../src/renderer/stores/appStore';
 
 beforeEach(() => {
@@ -217,5 +218,56 @@ describe('Toast short-feedback slot vs MeetingReminderSlot separation', () => {
     } finally {
       rectSpy.mockRestore();
     }
+  });
+});
+
+describe('meetingReminderNoticeStore cross-meeting snapshot ordering', () => {
+  it('preserves meeting B reminder when A snapshot is cached first, B notification arrives, and B snapshot refreshes', () => {
+    const now = Date.now();
+    useMeetingSessionStore.setState({
+      status: {
+        current: null,
+        silenceMs: 0,
+        silenceWarning: false,
+        lastEnded: null,
+        upcoming: { id: 'meeting-a', title: '架构评审', startAtMs: now + 60_000 },
+      },
+    });
+
+    // B notification arrives in background BEFORE status poll switches from A -> B
+    useMeetingReminderNoticeStore.getState().prepare(
+      { id: 'notif-b', title: '「产品周会」快开始了', body: '要记这场会吗？' },
+      true,
+    );
+
+    // Status poll now switches upcoming from A -> B
+    useMeetingSessionStore.setState({
+      status: {
+        current: null,
+        silenceMs: 0,
+        silenceWarning: false,
+        lastEnded: null,
+        upcoming: { id: 'meeting-b', title: '产品周会', startAtMs: now + 300_000 },
+      },
+    });
+
+    // User returns to foreground -> B reminder must still be revealed, not cleared by A -> B transition
+    useMeetingReminderNoticeStore.getState().onReturn();
+    expect(useMeetingReminderNoticeStore.getState().notice).toMatchObject({
+      id: 'notif-b',
+      title: '「产品周会」快开始了',
+    });
+
+    // Later when calendar advances past B -> C, B reminder is cleared
+    useMeetingSessionStore.setState({
+      status: {
+        current: null,
+        silenceMs: 0,
+        silenceWarning: false,
+        lastEnded: null,
+        upcoming: { id: 'meeting-c', title: '复盘会', startAtMs: now + 900_000 },
+      },
+    });
+    expect(useMeetingReminderNoticeStore.getState().notice).toBeNull();
   });
 });

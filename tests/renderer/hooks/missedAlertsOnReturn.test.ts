@@ -340,3 +340,27 @@ describe('Policy A — createOsPendingNotificationTracker (macOS 系统通知中
     expect(tracker.eventForClick('b1')?.sessionId).toBe('S3');
   });
 });
+
+describe('createOsPendingNotificationTracker hasNewItems distinction for legacy plugin', () => {
+  it('marks cross-window added approval as hasNewItems=true while decreasing count updates are hasNewItems=false', () => {
+    const tracker = createOsPendingNotificationTracker();
+    const first = tracker.registerBatch([
+      { id: 'req-a', dedupeKey: 'perm:a', sessionId: 's1', title: 'A', body: 'approve A', urgent: true },
+    ]);
+    expect(first).toMatchObject({ kind: 'upsert', bannerId: 'req-a', count: 1, hasNewItems: true });
+    if (!first || first.kind !== 'upsert') throw new Error('expected upsert');
+    expect(tracker.markDelivered('req-a', 1, first.deliverySeq)).toBe(true);
+
+    // Cross-window new approval B while A is still unresolved -> hasNewItems MUST be true
+    const second = tracker.registerBatch([
+      { id: 'req-b', dedupeKey: 'perm:b', sessionId: 's1', title: 'B', body: 'approve B', urgent: true },
+    ]);
+    expect(second).toMatchObject({ kind: 'upsert', bannerId: 'req-a', count: 2, hasNewItems: true });
+    if (!second || second.kind !== 'upsert') throw new Error('expected upsert');
+    expect(tracker.markDelivered('req-a', 2, second.deliverySeq)).toBe(true);
+
+    // Settling A (2 -> 1) -> pure count decrement, hasNewItems MUST be false
+    const settled = tracker.resolve('perm:a');
+    expect(settled.command).toMatchObject({ kind: 'upsert', bannerId: 'req-a', count: 1, hasNewItems: false });
+  });
+});

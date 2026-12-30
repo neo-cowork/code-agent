@@ -225,6 +225,9 @@ describe('osNotification', () => {
     expect(notificationPlugin.sendNotification.mock.calls).toEqual([[{ title: 'Pending', body: '4' }]]);
     await postOsNotification({ title: 'New batch', body: '2' }, flags);
     expect(notificationPlugin.sendNotification).toHaveBeenCalledTimes(2);
+    // Cross-window newly added pending request while same bannerId is active on legacy plugin MUST still deliver
+    await postOsNotification({ title: 'Cross-window addition', body: '3' }, { ...flags, hasNewPendingItems: true });
+    expect(notificationPlugin.sendNotification).toHaveBeenCalledTimes(3);
   });
 
   it('sends task notifications through the Tauri notification plugin', async () => {

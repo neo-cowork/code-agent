@@ -21,6 +21,7 @@ export function registerTopBanner(banner: HTMLElement | null) {
 function measureTopBannerClearance(): number {
   let bottom = BASE_CORNER_TOP_OFFSET_PX - TOP_BANNER_GAP_PX;
   for (const el of banners) {
+    if (!el.isConnected) continue;
     const rect = el.getBoundingClientRect();
     if (rect.height > 0 && rect.top >= 0 && rect.bottom > bottom) bottom = rect.bottom;
   }
@@ -32,18 +33,28 @@ export function useTopBannerClearance(active: boolean): number {
 
   useLayoutEffect(() => {
     if (!active) return;
+    let rafId = 0;
     const sync = () => setTopOffset(measureTopBannerClearance());
     const observer = typeof ResizeObserver === 'undefined' ? undefined : new ResizeObserver(sync);
     const onBannerChange = (banner: HTMLElement, mounted: boolean) => {
-      if (mounted) observer?.observe(banner);
-      else observer?.unobserve(banner);
-      sync();
+      if (mounted) {
+        observer?.observe(banner);
+        sync();
+      } else {
+        observer?.unobserve(banner);
+        sync();
+        if (typeof requestAnimationFrame === 'function') {
+          cancelAnimationFrame(rafId);
+          rafId = requestAnimationFrame(sync);
+        }
+      }
     };
     for (const banner of banners) observer?.observe(banner);
     listeners.add(onBannerChange);
     window.addEventListener('resize', sync);
     sync();
     return () => {
+      if (typeof cancelAnimationFrame === 'function') cancelAnimationFrame(rafId);
       window.removeEventListener('resize', sync);
       listeners.delete(onBannerChange);
       observer?.disconnect();

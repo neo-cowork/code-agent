@@ -207,6 +207,7 @@ export function useCronOsNotification(
       notice: { title: string; body: string },
       overrideId?: string,
       onDeliveryOutcome?: (outcome: PostDeliveryOutcome) => void,
+      hasNewPendingItems?: boolean,
     ) => {
       const effectiveId = overrideId ?? event.id;
       void postOsNotification(notice, {
@@ -216,7 +217,7 @@ export function useCronOsNotification(
         urgent: event.urgent === true,
         failure: event.failure === true,
         viewingSession: isViewingSession(event),
-        ...(onDeliveryOutcome ? { onDeliveryOutcome, pendingApproval: true } : {}),
+        ...(onDeliveryOutcome ? { onDeliveryOutcome, pendingApproval: true, hasNewPendingItems } : {}),
         ...(event.chatNotice ? {
           chatNotice: true,
           onForeground: () => {
@@ -279,7 +280,7 @@ export function useCronOsNotification(
       // 仅在原生通知实际投递成功（outcome === 'dispatched'）时才更新 deliveredCount
       // 并释放点击去重锁；若 suppressed / failed（error / denied / unavailable），
       // 保持 deliveredCount=null（允许下次 blur 重试）且保留旧点击去重锁防止双次路由。
-      const { bannerId, count, deliverySeq } = cmd;
+      const { bannerId, count, deliverySeq, hasNewItems } = cmd;
       postBanner(anchor, formatPendingNotice(cmd.events), bannerId, (outcome) => {
         if (outcome === 'dispatched') {
           if (osPendingTracker.markDelivered(bannerId, count, deliverySeq)) {
@@ -288,7 +289,7 @@ export function useCronOsNotification(
         } else {
           osPendingTracker.markDeliverySuppressed(bannerId, deliverySeq);
         }
-      });
+      }, hasNewItems);
     };
 
     const openFromNotification = () => {

@@ -313,6 +313,7 @@ export type PostFlags = {
   viewingSession?: boolean;
   meetingReminder?: boolean;
   pendingApproval?: boolean;
+  hasNewPendingItems?: boolean;
   onDeliveryOutcome?: (outcome: PostDeliveryOutcome) => void;
   onOpen?: () => void;
   openLabel?: string;
@@ -342,8 +343,8 @@ async function postOsNotificationInner(
   flags: PostFlags,
   reportDelivery: (r: Record<string, unknown>) => void,
 ): Promise<void> {
-  // 同 ID 队列内判断，避免首条还在等权限时，后续 3→2→1 也排队发到旧插件。
-  if (flags.pendingApproval && flags.id && !supportsInPlaceOsNotificationUpdate(flags.id)) {
+  // 同 ID 队列内判断：旧插件仅抑制无新增请求的纯计数同步（3→2→1 或切后台重推已通知项），跨窗口新增请求仍正常投递。
+  if (flags.pendingApproval && flags.hasNewPendingItems !== true && flags.id && !supportsInPlaceOsNotificationUpdate(flags.id)) {
     flags.onDeliveryOutcome?.('suppressed');
     reportDelivery({ mode: 'tauri', backend: 'legacy', dispatched: false, reason: 'unsupported-update' });
     return;
