@@ -253,3 +253,41 @@ describe('scripts/ci/gitleaks-gate.mjs', () => {
     }
   });
 });
+
+describe('prompt-gate receipt digests', () => {
+  const digest = 'a8c7925bc1e0d6f4' + 'fd59d423a870eb61' + '2c96f47b1e58d30a' + '75e29bd340fc16a8';
+  const receipts = 'docs/eval/prompt-receipts';
+  const receipt = `${receipts}/${digest}.json`;
+  const nonDigest = 'Q7m4Bp3Tv9zX' + 'w8J6cN5kR2aF' + 's1Ht0dY4V7uG';
+
+  it.each([
+    ['allows matching evaluationKey', receipt, 'evaluationKey', digest, null],
+    ['blocks non-digest evaluationKey', receipt, 'evaluationKey', nonDigest, 'generic-api-key'],
+    ['blocks hex apiKey in receipt', receipt, 'apiKey', digest, 'generic-api-key'],
+    ['blocks evaluationKey in incorrectly named file', `${receipts}/other.json`, 'evaluationKey', digest, 'generic-api-key'],
+    ['blocks hex apiKey in src', 'src/config.json', 'apiKey', digest, 'generic-api-key'],
+    ['blocks GitHub PAT in receipt', receipt, 'token', FAKE_PAT, 'github-pat'],
+  ] as const)('%s in staged and PR diffs', (_name, file, field, value, rule) => {
+    const { dir, git, cleanup } = initRepo();
+    try {
+      fs.copyFileSync(path.join(REPO_ROOT, '.gitleaks.toml'), path.join(dir, '.gitleaks.toml'));
+      git('add', '.gitleaks.toml');
+      git('commit', '-qm', 'trusted repository config');
+      const base = git('rev-parse', 'HEAD');
+      git('update-ref', 'refs/remotes/origin/main', base);
+
+      fs.mkdirSync(path.dirname(path.join(dir, file)), { recursive: true });
+      fs.writeFileSync(path.join(dir, file), JSON.stringify({ [field]: value }, null, 2) + '\n');
+      git('add', file);
+      const staged = runGate(dir, ['--staged']);
+      git('commit', '-qm', 'add fixture');
+      const pr = runGate(dir, ['--base', base, '--head', 'HEAD', '--trusted-ref', base]);
+      for (const result of [staged, pr]) {
+        expect(result.status, result.stderr).toBe(rule ? 1 : 0);
+        if (rule) expect(result.stderr).toContain(`${rule} ${file}:2`);
+      }
+    } finally {
+      cleanup();
+    }
+  });
+});

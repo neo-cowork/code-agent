@@ -83,6 +83,16 @@ paths = [
 description = "acceptance proof JSON metadata names and sha256 digests"
 paths = ['''(?:^|/)docs/acceptance/.+\.json$''']
 
+# Exemption: prompt-gate receipts use the SHA-256 filename as evaluationKey.
+# Match the whole field line so other keys in the same receipt stay scanned.
+[[allowlists]]
+description = "prompt-gate receipt evaluationKey sha256 digests"
+targetRules = ["generic-api-key"]
+condition = "AND"
+regexTarget = "line"
+paths = ['''(?:^|/)docs/eval/prompt-receipts/[0-9a-f]{64}\.json$''']
+regexes = ['''^\s*"evaluationKey": "[0-9a-f]{64}",?\s*$''']
+
 # Exemption: docs/DEPLOYMENT.md placeholder X-Init-Key: YOUR_*.
 # The checked-in example is YOUR_AUTH_SECRET. Regex covers YOUR_INIT_SECRET too.
 [[allowlists]]
