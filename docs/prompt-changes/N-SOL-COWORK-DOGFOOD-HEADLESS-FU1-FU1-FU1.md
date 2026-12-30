@@ -19,7 +19,25 @@
    - `ExcelAutomate` `validate_formulas`（`recalc: true`）返回有界的重算公式值列表（上限 50 条，超限附 `... (N more omitted)`）；未实际执行 LibreOffice 重算时显式标注未重算与原因，不再误报 `✅ 无错误`。
    - `read_xlsx` 遇到无缓存结果的公式单元格时输出 `=FORMULA (not calculated yet)`，不再输出 `[object Object]`。
 
+5. **成品位置写进共用指引（`src/host/services/skills/skillInvocationResolver.ts`、`resources/skills/frontend-slides/SKILL.md`）**
+   - 共用的一句临时目录指引补三点：成品写到请求给出的路径（只给文件名就是工作目录根下）；技能自己的工作文件夹（如 `slide-deck/<topic>/`）只放中间文件；把活交给另一个 agent 时要把这几条带过去，并在报完成前自己核对那个位置上的文件。
+   - `/ppt` 的硬规则同步：请求点名了文件名或位置时合成命令带 `--output <该路径>`，没有点名才用 `slide-deck/<topic-slug>/<topic-slug>.pptx`。
+   - 原因：r13 基线轮（4dccabc3a4）的英文 `/ppt` 会话写出两份同名成品，一份在请求的位置，一份留在 `slide-deck/progress/`。
+
+6. **xlsx 技能的货币格式跟随表头单位，并增加第 8 步收尾核对（`src/host/services/skills/builtinSkillsData.ts`）**
+   - 货币两行不再一律给美元格式：人民币用 `¥#,##0`（表头已写“元”时用 `#,##0`），美元才用 `$#,##0`；零值格式串同口径。
+   - 第 8 步：收尾前重新打开保存后的文件，回复只写核对到的内容（图表种类和位置、金额单位、公式实际覆盖的行），范围固定时不写“新增行会自动计入”。
+   - 原因：r13 基线轮英文 `/xlsx` 会话的公式范围固定在第 2–13 行，回复却说新增行会自动计入汇总。
+
+7. **收尾检查交给模型的材料变准（`artifactRenderReview.ts`、`deliverablePlaceholderScan.ts`、`officeRaster.ts`、`sheetPageFrame.ts`、`xlsxCellView.ts`）**
+   - openpyxl 写出的带图表、批注的工作簿以前读不开，模型会收到“xlsx 无法打开”的修复要求，用户会看到“视觉审查未通过”；现在去掉图表、图片、批注部件后只读单元格，仍读不开才报读不开。
+   - 行列都不多的工作簿改为每张表整表一页出图并补白边，视觉审查不再把被打印分页切开的图表读成“图表被裁切”。大表仍按打印分页。
+   - 审查提示词文字没有改，变的是随提示词送出的页图和读表结果。
+
+8. **过程文件口径（`requestedOutputs.ts`、`commandProducedFiles.ts`、`newOfficeFiles.ts`、`deliverableClassification.ts`）**
+   - `./.work/` 和 `prompts/` 里的文件按过程文件处理，不作为成品挂卡，也不算“请求的文件已写出”；用户按路径点名的文件除外。这一条不改提示词文字，影响的是收尾时哪些文件参与核对。
+
 ## 关联回归与提示门回执
 
-- 单测覆盖：`tests/unit/services/skills/builtinSkillScratchGuidance.test.ts`、`tests/security/skillTempWriteRedirect.test.ts`、`tests/unit/tools/modules/network/excelGenerate.test.ts`、`tests/unit/tools/modules/network/readXlsx.test.ts`、`tests/unit/tools/modules/excel/excelAutomate.test.ts`、`tests/unit/tools/fullAccessOfficeSkillsPaths.hermetic.test.ts`。
+- 单测覆盖：`tests/unit/services/skills/builtinSkillScratchGuidance.test.ts`、`tests/security/skillTempWriteRedirect.test.ts`、`tests/unit/tools/modules/network/excelGenerate.test.ts`、`tests/unit/tools/modules/network/readXlsx.test.ts`、`tests/unit/tools/modules/excel/excelAutomate.test.ts`、`tests/unit/tools/fullAccessOfficeSkillsPaths.hermetic.test.ts`；第 5–8 条另见 `tests/unit/services/skills/frontendSlidesMerge.test.ts`、`tests/unit/tools/modules/network/xlsxCellView.test.ts`、`tests/unit/agent/runtime/artifactRenderReview.sheetPages.test.ts`、`tests/unit/agent/runtime/deliverablePlaceholderContext.test.ts`、`tests/unit/agent/runtime/requestedOutputs.skillScratch.test.ts`。
 - 提示门回执路径（由 `npx tsx scripts/check-prompt-gate-evidence.ts --receipt-path` 解析，不手动编辑）：`docs/eval/prompt-receipts/b723dc476b23baf5f0a3562d3795bcfd64db2208dfd0308e98711ba003d81623.json`。
