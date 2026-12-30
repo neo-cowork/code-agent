@@ -744,6 +744,7 @@ export const App: React.FC = () => {
               sidebarCollapsed ? 'w-0' : 'w-60'
             }`}
             aria-hidden={sidebarCollapsed}
+            inert={sidebarCollapsed}
           >
             <div className="w-60 h-full flex flex-col">
               <Sidebar newChatRef={newChatRef} />
