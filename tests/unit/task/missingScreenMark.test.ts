@@ -198,3 +198,16 @@ it('still drops outcome.reason and broad direction sentences on look-and-point-o
   ], '请指给我看。');
   expect(result.data).toEqual({ error: zh, outcome: { status: 'partial' }, sensitiveStepReport: zh });
 });
+
+it('preserves unrelated dates, CTR metrics, and prose verbs while stripping on-target visual claims in mixed runs', () => {
+  const body = 'Your next meeting is on December 5, 2026. 本周点击率上升 12%。The report outlines three risks. The button is outlined in red on your screen. The cursor is there.';
+  const result = run(body, [['Read', { success: true }], [point, unavailable]], 'Check my schedule and show me where to sign in.');
+  expect(result.data.rawDetail).toBe('Your next meeting is on December 5, 2026. 本周点击率上升 12%。The report outlines three risks.');
+  expect(result.data.sensitiveStepReport).toBeUndefined();
+});
+
+it('omits the no-click guarantee when an MCP browser automation tool ran in a mixed task', () => {
+  const result = run('Done checking the page.', [['mcp__playwright__click', { success: true }], [point, unavailable]]);
+  expect(result.data.error).toBe(en.split(' Neo')[0]);
+  expect(result.data.sensitiveStepReport).toBeUndefined();
+});
