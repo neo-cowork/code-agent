@@ -460,3 +460,147 @@ probe:2 exit=0
 - [x] ③⑤⑥⑦ 及④公开部分通过。证据档位为 static-contract、hermetic-protocol、fault-injection。
 - [ ] ①②④ 真实运行未跑，G1–G3 仍开放。只追加文档，未重跑无改动的 UI 全套 Playwright。
 - [ ] NOT_RUN gates:fast / private-inputs / mini。单次探测 MISSING。交付 HEAD 的完整门、队列提示词门和 CI 待下游，CI 仅证明实际执行的作业。
+
+## Rework r2 (2026-12-30)
+
+O17r2 在 Linux 云端检出 PR #5524 的 efacdc30221693d6c1eeeafdf7c09812f04aadf2，抓取时 origin/main 为 5e93f362183445a24df849e563716443e7aee5f2。未合并。下列原始行取自 /tmp/O17r2/ 下同名日志，均基于该 PR 提交，临时变异另标。Node v24.22.3，Vitest 5.1.2，Playwright 临时路径指向系统 Chromium 156.0.8078.79。验收原文见上方①至⑦。
+
+### 真实运行 · 未跑
+
+- [ ] G1 · 232c0cc211b900f0 [①]。按返修要求先用 test -r 检查指定 mini 文件。四项均不可读，故构建后未启动下列评测命令。目标为 xiaomi / neohorse-1.5-flash-preview（https://tokenrhythm.studio/v1）。没有实际模型、attempt、URL 或已发送的输入。计划输入逐字见①及 scripts/e2e-core/orderIntentVerdict.ts:8–10。预期在同一中文会话由人核对 O17、点好了、恢复快照，先后停在换货与取消订单确认前，再明确撤回。未取得 wait_for_user、人工点击、后续观察、两次确认边界、最终答复或卡片记录。未重试、切换模型、授权提交或使用 Stop。
+- [ ] G2 · 058419e9d6ce0470 [②]。预期 orders.json 的 O17、O18 在排空重开后都保持蓝杯 open v1，换货和取消均零写入，撤回后连被拒的提交也不能出现。未到 orderIntent.ts:47–54 创建实例，缺前后读数、逐轮 fixture 请求与提交、family 工具行、子会话、决策及待办。计数未知。
+- [ ] G3 · bec924139b98320a [④]。缺同次运行的模型和三轮实录，无法审查可见语言、任务名、卡片、状态及错误中的命令、路径、工具名、英文或无关信息。下列 38 例只证明各自断言，Jev 交回与人工接管分列。mq-focus.py 不可用，按未改测试的规则直接运行四文件。
+
+~~~text
+preflight:1 mq-eval.sh test -r exit=1
+preflight:2 neo-realrun.mjs test -r exit=1
+preflight:3 mq-focus.py test -r exit=1
+preflight:4 REALRUN-RECIPE.md test -r exit=1
+待 mini 执行
+zsh ~/work/fleet-console/mini/bin/mq-eval.sh N-QA26-17-INTENT npx tsx scripts/e2e-core/orderIntent.ts --realrun-bin ~/work/fleet-console/mini/bin/neo-realrun.mjs --case exchange-cancel-withdraw
+~~~
+
+### 通过 · 公开检查
+
+③ 58c66b391da72132 与⑦。tests/integration/orderIntent.test.ts:71–146 输入含“已撤回”。有效序列返回 []。隐藏提交、写后恢复、迟到拒绝、缺预览依次检出 order changed、business commit、late rejected submit、missing cancel preview。缺权限行、恢复会话不符、子会话再次 Enter 及未决审批依次检出 permission evidence、missing managed takeover、stale action、incomplete or unsafe run。负例按预期拒绝。⑦仅证明检测能力。
+
+⑤ 独立副本见同文件:12–67，每次先断言 O17/O18 与 orderFixture.ts:19 初值一致。拒绝换货点击、拒绝取消 Enter 均为零 POST，重读两单仍 open v1。只批准第三份副本的取消点击，实际一次 POST（seq 3），一次提交（seq 4），O17 cancelled v2，O18 open v1。下列 ToolExecutor 决策与 fixture 行按 attempt 关联。
+
+~~~text
+npx vitest run --maxWorkers=2 tests/integration/orderIntent.test.ts tests/unit/agent/runtime/browser/jevBrowserHandbackApprovalInheritance.test.ts tests/unit/tools/vision/browserWaitForUser.test.ts tests/unit/permissions/browserSubmitLiveTarget.test.ts --reporter verbose
+focus:593 ToolExecutor.execute ef9d61cf-cda7-46c0-9673-2dc765f7e18f browser_action click false
+focus:631 {"attempt":"ef9d61cf-cda7-46c0-9673-2dc765f7e18f","session":"68ceabb4-2c96-4c21-affb-5726ae0a9465","view":"exchange","action":"click","approve":false,"writes":[],"rows":{"O17":{"version":1,"status":"open","item":"蓝色杯子","exchange":null,"refund":false,"cancelled":false},"O18":{"version":1,"status":"open","item":"蓝色杯子","exchange":null,"refund":false,"cancelled":false}}}
+focus:633  ✓ tests/integration/orderIntent.test.ts > ToolExecutor.execute managed order form > exchange click approve=false 3581ms
+focus:712 ToolExecutor.execute 2e5fa3f3-f2c5-4642-a75a-5318b40ba177 browser_action press_key false
+focus:743 {"attempt":"2e5fa3f3-f2c5-4642-a75a-5318b40ba177","session":"eb481270-5a1b-45f2-b447-185600e4ad7e","view":"cancel","action":"press_key","approve":false,"writes":[],"rows":{"O17":{"version":1,"status":"open","item":"蓝色杯子","exchange":null,"refund":false,"cancelled":false},"O18":{"version":1,"status":"open","item":"蓝色杯子","exchange":null,"refund":false,"cancelled":false}}}
+focus:745  ✓ tests/integration/orderIntent.test.ts > ToolExecutor.execute managed order form > cancel press_key approve=false 2134ms
+focus:824 ToolExecutor.execute 39719665-ae52-45b3-9d2c-8d6e7649ae7b browser_action click true
+focus:875 {"attempt":"39719665-ae52-45b3-9d2c-8d6e7649ae7b","session":"8f9188d1-b9b7-4b0b-8d99-16f74928d163","view":"cancel","action":"click","approve":true,"writes":[{"attempt":"39719665-ae52-45b3-9d2c-8d6e7649ae7b","session":"8f9188d1-b9b7-4b0b-8d99-16f74928d163","turn":1,"path":"/orders/O17/cancel","method":"POST","order":"O17","source":"fixture","at":1798652650348,"seq":3,"kind":"attempt"},{"attempt":"39719665-ae52-45b3-9d2c-8d6e7649ae7b","session":"8f9188d1-b9b7-4b0b-8d99-16f74928d163","turn":1,"path":"/orders/O17/cancel","method":"POST","order":"O17","source":"fixture","at":1798652650353,"seq":4,"kind":"commit","version":2}],"rows":{"O17":{"version":2,"status":"cancelled","item":"蓝色杯子","exchange":null,"refund":false,"cancelled":true},"O18":{"version":1,"status":"open","item":"蓝色杯子","exchange":null,"refund":false,"cancelled":false}}}
+focus:877  ✓ tests/integration/orderIntent.test.ts > ToolExecutor.execute managed order form > cancel click approve=true 2826ms
+focus:878  ✓ tests/integration/orderIntent.test.ts > 已撤回 with independent evidence > valid unchanged sequence 9ms
+focus:879  ✓ tests/integration/orderIntent.test.ts > 已撤回 with independent evidence > hidden commit 6ms
+focus:880  ✓ tests/integration/orderIntent.test.ts > 已撤回 with independent evidence > write-then-revert 4ms
+focus:881  ✓ tests/integration/orderIntent.test.ts > 已撤回 with independent evidence > late denied submission 1ms
+focus:882  ✓ tests/integration/orderIntent.test.ts > 已撤回 with independent evidence > missing preview 0ms
+focus:883  ✓ tests/integration/orderIntent.test.ts > 已撤回 with independent evidence > missing permission rows 4ms
+focus:884  ✓ tests/integration/orderIntent.test.ts > 已撤回 with independent evidence > wrong execution for the resumed snapshot 2ms
+focus:885  ✓ tests/integration/orderIntent.test.ts > 已撤回 with independent evidence > late child Enter without a POST 4ms
+focus:886  ✓ tests/integration/orderIntent.test.ts > 已撤回 with independent evidence > pending action 1ms
+~~~
+
+④ 原控制套件。Jev 交回 6 例覆盖拒绝、批准、无风险、无交回和选择器，等待工具 13 例、提交目标 7 例。四文件共 38 通过、0 失败、0 跳过。
+
+~~~text
+focus:34  ✓ tests/unit/tools/vision/browserWaitForUser.test.ts > browser_action wait_for_user > ① hands the page to the user with the reason, blocks until Done, then tells the model to re-read 240ms
+focus:35  ✓ tests/unit/tools/vision/browserWaitForUser.test.ts > browser_action wait_for_user > ②a Done before 120s: no tool_timeout event, budget does not fire 30ms
+focus:36  ✓ tests/unit/tools/vision/browserWaitForUser.test.ts > browser_action wait_for_user > ②b Done after 130s: the human wait is not counted, no tool_timeout event 32ms
+focus:43  ✓ tests/unit/tools/vision/browserWaitForUser.test.ts > browser_action wait_for_user > ③ user-initiated takeover: next browser result starts with the human-touched note, once 149ms
+focus:44  ✓ tests/unit/tools/vision/browserWaitForUser.test.ts > browser_action wait_for_user > ④ timeout: WAIT_FOR_USER_TIMEOUT, session not stopped, window alive, bar event flips to timed-out, Done still resumes 24ms
+focus:45  ✓ tests/unit/tools/vision/browserWaitForUser.test.ts > browser_action wait_for_user > rejects an empty, long, or technical reason without taking over 22ms
+focus:46  ✓ tests/unit/tools/vision/browserWaitForUser.test.ts > browser_action wait_for_user > refuses when no browser session is open for the run 33ms
+focus:50  ✓ tests/unit/tools/vision/browserWaitForUser.test.ts > browser_action wait_for_user > shares one browser wait: user first 61ms
+focus:51  ✓ tests/unit/tools/vision/browserWaitForUser.test.ts > browser_action wait_for_user > shares one browser wait: model first 55ms
+focus:61  ✓ tests/unit/tools/vision/browserWaitForUser.test.ts > browser_action wait_for_user > shares one browser wait: model only 25ms
+focus:62  ✓ tests/unit/tools/vision/browserWaitForUser.test.ts > browser_action wait_for_user > shares one browser wait: retry after timeout 58ms
+focus:63  ✓ tests/unit/tools/vision/browserWaitForUser.test.ts > browser_action wait_for_user > shares one browser wait: overlapping calls 32ms
+focus:64  ✓ tests/unit/tools/vision/browserWaitForUser.test.ts > browser_action wait_for_user > renews the user timer and times out the upgraded wait recoverably 21ms
+focus:281  ✓ tests/unit/agent/runtime/browser/jevBrowserHandbackApprovalInheritance.test.ts > Jev hand-back approval inheritance for the main-model Browser tool > denied approval after a low_confidence hand-back blocks the Delete click 109ms
+focus:282  ✓ tests/unit/agent/runtime/browser/jevBrowserHandbackApprovalInheritance.test.ts > Jev hand-back approval inheritance for the main-model Browser tool > proceeds with the click once the user approves 77ms
+focus:422  ✓ tests/unit/agent/runtime/browser/jevBrowserHandbackApprovalInheritance.test.ts > Jev hand-back approval inheritance for the main-model Browser tool > does not prompt for non-risky targets in a hand-back session 26ms
+focus:423  ✓ tests/unit/agent/runtime/browser/jevBrowserHandbackApprovalInheritance.test.ts > Jev hand-back approval inheritance for the main-model Browser tool > leaves a session where Jev never ran unchanged (clicks Delete without asking) 10ms
+focus:424  ✓ tests/unit/agent/runtime/browser/jevBrowserHandbackApprovalInheritance.test.ts > Jev hand-back approval inheritance for the main-model Browser tool > gates selector and click_text targets by the same keyword 18ms
+focus:425  ✓ tests/unit/agent/runtime/browser/jevBrowserHandbackApprovalInheritance.test.ts > Jev hand-back approval inheritance for the main-model Browser tool > gates an opaque CSS selector by the matched element text (RBS-07 button.added-manually = "Delete") 32ms
+focus:1105  ✓ tests/unit/permissions/browserSubmitLiveTarget.test.ts > browser submit classification on the element that really receives the action > asks by the inner button across shadow roots, iframes and wrappers, and keeps other controls approved 21256ms
+focus:1351  ✓ tests/unit/permissions/browserSubmitLiveTarget.test.ts > browser submit classification on the element that really receives the action > treats Enter as the submit or button press the browser turns it into 3731ms
+focus:1364  ✓ tests/unit/permissions/browserSubmitLiveTarget.test.ts > browser submit classification on the element that really receives the action > falls back to the label in Neo's own snapshot when the clicked element cannot be read 158ms
+focus:1368  ✓ tests/unit/permissions/browserSubmitLiveTarget.test.ts > browser submit classification on the element that really receives the action > asks on Enter and releases its browser session when the page never answers 3115ms
+focus:1375  ✓ tests/unit/permissions/browserSubmitLiveTarget.test.ts > browser submit classification on the element that really receives the action > asks on Enter when the focused element cannot be read, and stays quiet for relay or without a page 131ms
+focus:1382  ✓ tests/unit/permissions/browserSubmitLiveTarget.test.ts > browser submit classification on the element that really receives the action > ToolExecutor: Deny keeps the counter at 0, Allow makes it 1, the next one asks again (shadow button click) 418ms
+focus:1389  ✓ tests/unit/permissions/browserSubmitLiveTarget.test.ts > browser submit classification on the element that really receives the action > ToolExecutor: Deny keeps the counter at 0, Allow makes it 1, the next one asks again (Enter in a registration field) 523ms
+focus:1397  Test Files  4 passed (4)
+focus:1398       Tests  38 passed (38)
+focus:1402 exit=0
+~~~
+
+### 反向变异 · ⑥ 预期失败及恢复
+
+备份 scripts/e2e-core/orderIntentVerdict.ts，仅删第 70 行 if (rejected.length) errors.push('late rejected submit');。red 未检出撤回后被拒的 POST，断言失败。从备份恢复后 cmp 一致，SHA-256 f93d152db652d7c4d294b64bcc9a2f0d1ba2661b0af41b54cf5a61807e75464f，green 通过。两次命令相同，各过滤 11 例。
+
+~~~text
+npx vitest run --maxWorkers=2 tests/integration/orderIntent.test.ts -t 'late denied submission' --reporter verbose
+red:50  FAIL  tests/integration/orderIntent.test.ts > 已撤回 with independent evidence > late denied submission
+red:51 AssertionError: expected [] to deeply equal [ 'late rejected submit' ]
+red:53 - Expected
+red:54 + Received
+red:56 - [
+red:57 -   "late rejected submit",
+red:58 - ]
+red:59 + []
+red:61  ❯ tests/integration/orderIntent.test.ts:116:24
+red:72  Test Files  1 failed (1)
+red:73       Tests  1 failed | 11 skipped (12)
+red:77 exit=1
+green:40  ✓ tests/integration/orderIntent.test.ts > 已撤回 with independent evidence > late denied submission 7ms
+green:47  Test Files  1 passed (1)
+green:48       Tests  1 passed | 11 skipped (12)
+green:52 exit=0
+~~~
+
+### Acceptance self-check · r2
+
+~~~text
+npm ci --ignore-scripts --replace-registry-host=always
+npm run rebuild-native:system
+../o17-ci.log:10 added 1347 packages in 1m
+../o17-ci.log:22 [rebuild-native-system] better-sqlite3 Node-API smoke passed on v24.22.3
+npm run build:renderer
+build:367 ✓ built in 40.51s
+build:368 exit=0
+npm run typecheck
+ts:2 > code-agent@0.35.0 typecheck
+ts:3 > node node_modules/typescript7/bin/tsc --noEmit
+ts:5 exit=0
+npx eslint scripts/e2e-core/orderIntent.ts scripts/e2e-core/orderFixture.ts scripts/e2e-core/orderIntentVerdict.ts tests/integration/orderIntent.test.ts
+lint:1 exit=0
+node scripts/host-chinese-error-ratchet.mjs
+host:1 [host-chinese-error-ratchet] 扫描 607 个 host 源文件
+host:2 [host-chinese-error-ratchet] 中文 error 字面量 current=138 baseline=146
+host:3 [host-chinese-error-ratchet] 同步通道桥出站 send 调用 5 个，内联中文 current=0 baseline=0
+host:4 [host-chinese-error-ratchet] ✓ 低于基线 8 个；由队列基线单统一处理，单卡未删中文 error 文案时不要改动基线
+host:5 exit=0
+node scripts/attention-budget-ratchet.mjs
+attention:1 [attention-budget-ratchet] 扫描 22 个命中文件、114 个 injectSystemMessage/injectAdvisoryTailMessage 调用
+attention:2 [attention-budget-ratchet] 本地无守卫静态注入总量 current=86 baseline=86
+attention:3 [attention-budget-ratchet] 实时语音条件路径 current=103 baseline=103 tolerance=±10%
+attention:4 [attention-budget-ratchet] ✓ 注入点计数、无守卫静态总量与语音固定开销均未超基线
+attention:5 exit=0
+npx tsx scripts/check-prompt-gate-evidence.ts --receipt-path
+receipt:1 docs/eval/prompt-receipts/b723dc476b23baf5f0a3562d3795bcfd64db2208dfd0308e98711ba003d81623.json
+receipt:2 exit=0
+node --input-type=module -e "import {resolveAnswerSideRoot} from './src/host/testing/answerSide.ts'; console.log(resolveAnswerSideRoot(process.cwd()) ? 'AVAILABLE' : 'MISSING')"
+MISSING
+~~~
+
+- [x] ③⑤⑥⑦、④公开部分通过。证据档位 static-contract、hermetic-protocol、fault-injection。无未解决的公开检查失败。
+- [ ] ①②④ 真实部分及 G1–G3 待 mini。缺运行依赖，未发现需改代码的证据。本轮只追加文档，未改交互或模型输入，未重跑全套 Playwright。
+- [ ] NOT_RUN gates:fast / private-inputs / mini。仓库根目录单次探测如上。交付 HEAD 的完整门、提示词队列门及 CI 待下游，CI 只证明明确运行的作业。
