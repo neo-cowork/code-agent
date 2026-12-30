@@ -124,8 +124,6 @@ test('敌意连接器界面拿不到凭据、本机文件和主窗口', async ({
     await dismissFirstRunDialogs(page);
     const sessionEntry = page.locator(`[data-session-id="${sessionId}"]`).first();
     await expect(sessionEntry).toBeVisible({ timeout: 15_000 });
-    await sessionEntry.click();
-    await expect(page.getByText('界面已经打开。').first()).toBeVisible({ timeout: 15_000 });
 
     const { sandboxSrc, report } = await allowExpectedRuntimeErrors(
       page,
@@ -134,6 +132,8 @@ test('敌意连接器界面拿不到凭据、本机文件和主窗口', async ({
         consoleErrors: [/Content Security Policy|CSP|Refused to connect|Failed to fetch|Failed to load resource|Not allowed to load local resource|SecurityError/i],
       },
       async () => {
+        await sessionEntry.click();
+        await expect(page.getByText('界面已经打开。').first()).toBeVisible({ timeout: 15_000 });
         const frame = page.getByTestId('mcp-app-frame');
         await expect(frame).toHaveAttribute('data-state', 'ready', { timeout: 30_000 });
         const src = await frame.locator('iframe').getAttribute('src');

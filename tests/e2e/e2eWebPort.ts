@@ -135,6 +135,20 @@ export function resolveE2eTraceMode(env: Record<string, string | undefined>): E2
   return 'retain-on-failure';
 }
 
+/** Ensure a single sticky runId across all worker spawns and retries in one Playwright run. */
+export function ensureE2eSensorRunId(
+  env: Record<string, string | undefined> = process.env,
+  pid = process.pid,
+): string {
+  const existing = env.E2E_SENSOR_RUN_ID?.trim();
+  if (existing) return existing;
+  const generated = `e2e-${Date.now()}-${pid}`;
+  env.E2E_SENSOR_RUN_ID = generated;
+  return generated;
+}
+
+ensureE2eSensorRunId();
+
 /**
  * Resolve worktree-isolated webServer settings before sticky-writing E2E_WEB_PORT into process.env.
  * Fixes the bug where overwriting process.env.E2E_WEB_PORT forced `!process.env.E2E_WEB_PORT`

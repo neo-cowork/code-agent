@@ -11,6 +11,8 @@ export interface ExpectedRuntimeErrorScope {
   consoleErrors?: readonly RuntimeErrorMatcher[];
   pageErrors?: readonly RuntimeErrorMatcher[];
   failedApiResponses?: readonly RuntimeErrorMatcher[];
+  /** Optional page token restricting this exemption strictly to events from one tab/page. */
+  page?: unknown;
 }
 
 interface RuntimeConsoleErrorRecord {
@@ -91,6 +93,7 @@ interface RuntimeErrorCollector {
     text: string;
     location?: RuntimeConsoleErrorRecord['location'];
     timestamp?: string;
+    page?: unknown;
   }): void;
   recordPageError(entry: {
     name?: string;
@@ -98,6 +101,7 @@ interface RuntimeErrorCollector {
     stack?: string;
     url: string;
     timestamp?: string;
+    page?: unknown;
   }): void;
   recordApiResponse(entry: {
     url: string;
@@ -105,12 +109,14 @@ interface RuntimeErrorCollector {
     status: number;
     statusText: string;
     timestamp?: string;
+    page?: unknown;
   }): void;
   recordApiRequestFailure(entry: {
     url: string;
     method: string;
     errorText: string;
     timestamp?: string;
+    page?: unknown;
   }): void;
   pushExpectedScope(scope: ExpectedRuntimeErrorScope): () => void;
   collect(meta?: RuntimeErrorMeta): RuntimeErrorSensorReport;
@@ -128,6 +134,7 @@ export interface RuntimeErrorSensor {
 interface ActiveScope {
   id: number;
   reason: string;
+  page?: unknown;
   consoleErrors: readonly RuntimeErrorMatcher[];
   pageErrors: readonly RuntimeErrorMatcher[];
   failedApiResponses: readonly RuntimeErrorMatcher[];
@@ -505,13 +512,20 @@ export function extractApiPathname(rawUrl: string): string | null {
   }
 }
 
+function scopeMatchesPage(scope: ActiveScope, eventPage: unknown): boolean {
+  if (scope.page === undefined || eventPage === undefined) return true;
+  return scope.page === eventPage;
+}
+
 function findMatchingScope(
   scopes: readonly ActiveScope[],
   channel: 'consoleErrors' | 'pageErrors' | 'failedApiResponses',
   candidates: readonly string[],
+  eventPage?: unknown,
 ): ActiveScope | null {
   for (let i = scopes.length - 1; i >= 0; i -= 1) {
     const scope = scopes[i];
+    if (!scopeMatchesPage(scope, eventPage)) continue;
     const matchers = scope[channel];
     for (const matcher of matchers) {
       if (candidates.some((value) => matchesRuntimeErrorPattern(value, matcher))) {
@@ -579,15 +593,17 @@ export function createRuntimeErrorCollector(): RuntimeErrorCollector {
   const consumeScopedSuppressedApiFailure = (
     rawUrl: string,
     preferredScope?: ActiveScope | null,
+    eventPage?: unknown,
   ): string | null => {
     const pairingKey = canonicalizePairingUrl(rawUrl);
     if (!pairingKey) return null;
-    if (preferredScope && decrementScopeQuota(preferredScope, pairingKey)) {
+    if (preferredScope && scopeMatchesPage(preferredScope, eventPage) && decrementScopeQuota(preferredScope, pairingKey)) {
       return preferredScope.reason;
     }
     for (let i = activeScopes.length - 1; i >= 0; i -= 1) {
       const scope = activeScopes[i];
       if (scope === preferredScope) continue;
+      if (!scopeMatchesPage(scope, eventPage)) continue;
       if (decrementScopeQuota(scope, pairingKey)) {
         return scope.reason;
       }
@@ -627,14 +643,14 @@ export function createRuntimeErrorCollector(): RuntimeErrorCollector {
           }
         : undefined;
       const candidates = redactedLocUrl ? [redactedText, redactedLocUrl] : [redactedText];
-      const matchedConsoleScope = findMatchingScope(activeScopes, 'consoleErrors', candidates);
+      const matchedConsoleScope = findMatchingScope(activeScopes, 'consoleErrors', candidates, entry.page);
 
       // Consume the paired 1:1 network console-error quota whenever a matching Chromium network
       // failure console error arrives — even if an explicit consoleErrors matcher also matched —
       // so unused quota can never leak to a subsequent unrelated error.
       const pairedReason =
         rawLocUrl && CHROMIUM_NETWORK_FAILURE_CONSOLE_RE.test(redactedText)
-          ? consumeScopedSuppressedApiFailure(rawLocUrl, matchedConsoleScope)
+          ? consumeScopedSuppressedApiFailure(rawLocUrl, matchedConsoleScope, entry.page)
           : null;
       const suppressionReason = matchedConsoleScope?.reason ?? pairedReason;
 
@@ -652,7 +668,7 @@ export function createRuntimeErrorCollector(): RuntimeErrorCollector {
       const stack = entry.stack ? redactSensitiveRuntimeText(entry.stack) : undefined;
       const url = redactSensitiveUrl(entry.url);
       const candidates = [message, `${name}: ${message}`, stack ?? ''];
-      const matchedScope = findMatchingScope(activeScopes, 'pageErrors', candidates);
+      const matchedScope = findMatchingScope(activeScopes, 'pageErrors', candidates, entry.page);
       const suppressionReason = matchedScope?.reason ?? null;
       pageErrors.push({
         name,
@@ -677,6 +693,7 @@ export function createRuntimeErrorCollector(): RuntimeErrorCollector {
         activeScopes,
         'failedApiResponses',
         [redactedUrl, pathname, summary],
+        entry.page,
       );
       if (matchedScope) {
         trackScopedSuppressedApiFailure(matchedScope, entry.url);
@@ -708,6 +725,7 @@ export function createRuntimeErrorCollector(): RuntimeErrorCollector {
         activeScopes,
         'failedApiResponses',
         [redactedUrl, pathname, summary, redactedErrorText],
+        entry.page,
       );
       if (matchedScope) {
         trackScopedSuppressedApiFailure(matchedScope, entry.url);
@@ -731,6 +749,7 @@ export function createRuntimeErrorCollector(): RuntimeErrorCollector {
       const activeScope: ActiveScope = {
         id,
         reason: redactSensitiveRuntimeText(scope.reason.trim()),
+        ...(scope.page !== undefined ? { page: scope.page } : {}),
         consoleErrors: [...(scope.consoleErrors ?? [])],
         pageErrors: [...(scope.pageErrors ?? [])],
         failedApiResponses: [...(scope.failedApiResponses ?? [])],
@@ -878,45 +897,6 @@ export function installRuntimeErrorSensor(
 ): RuntimeErrorSensor {
   const collector = createRuntimeErrorCollector();
 
-  const onConsole = (message: ConsoleMessage) => {
-    if (message.type() !== 'error') return;
-    const loc = message.location();
-    collector.recordConsoleError({
-      text: message.text(),
-      location: loc.url
-        ? { url: loc.url, lineNumber: loc.lineNumber, columnNumber: loc.columnNumber }
-        : undefined,
-    });
-  };
-
-  const onPageError = (error: Error) => {
-    collector.recordPageError({
-      name: error.name || 'Error',
-      message: error.message || String(error),
-      stack: error.stack,
-      url: page.isClosed() ? '' : page.url(),
-    });
-  };
-
-  const onResponse = (response: Response) => {
-    collector.recordApiResponse({
-      url: response.url(),
-      method: response.request().method(),
-      status: response.status(),
-      statusText: response.statusText(),
-    });
-  };
-
-  const onRequestFailed = (request: Request) => {
-    const failure = request.failure();
-    if (!failure?.errorText) return;
-    collector.recordApiRequestFailure({
-      url: request.url(),
-      method: request.method(),
-      errorText: failure.errorText,
-    });
-  };
-
   let detached = false;
   const attachedPages = new Map<Page, () => void>();
 
@@ -932,23 +912,54 @@ export function installRuntimeErrorSensor(
 
   const attachOnePage = (targetPage: Page) => {
     if (detached || attachedPages.has(targetPage)) return;
+    const onConsoleForTarget = (message: ConsoleMessage) => {
+      if (message.type() !== 'error') return;
+      const loc = message.location();
+      collector.recordConsoleError({
+        text: message.text(),
+        location: loc.url
+          ? { url: loc.url, lineNumber: loc.lineNumber, columnNumber: loc.columnNumber }
+          : undefined,
+        page: targetPage,
+      });
+    };
     const onPageErrorForTarget = (error: Error) => {
       collector.recordPageError({
         name: error.name || 'Error',
         message: error.message || String(error),
         stack: error.stack,
         url: targetPage.isClosed() ? '' : targetPage.url(),
+        page: targetPage,
       });
     };
-    targetPage.on('console', onConsole);
+    const onResponseForTarget = (response: Response) => {
+      collector.recordApiResponse({
+        url: response.url(),
+        method: response.request().method(),
+        status: response.status(),
+        statusText: response.statusText(),
+        page: targetPage,
+      });
+    };
+    const onRequestFailedForTarget = (request: Request) => {
+      const failure = request.failure();
+      if (!failure?.errorText) return;
+      collector.recordApiRequestFailure({
+        url: request.url(),
+        method: request.method(),
+        errorText: failure.errorText,
+        page: targetPage,
+      });
+    };
+    targetPage.on('console', onConsoleForTarget);
     targetPage.on('pageerror', onPageErrorForTarget);
-    targetPage.on('response', onResponse);
-    targetPage.on('requestfailed', onRequestFailed);
+    targetPage.on('response', onResponseForTarget);
+    targetPage.on('requestfailed', onRequestFailedForTarget);
     attachedPages.set(targetPage, () => {
-      targetPage.off('console', onConsole);
+      targetPage.off('console', onConsoleForTarget);
       targetPage.off('pageerror', onPageErrorForTarget);
-      targetPage.off('response', onResponse);
-      targetPage.off('requestfailed', onRequestFailed);
+      targetPage.off('response', onResponseForTarget);
+      targetPage.off('requestfailed', onRequestFailedForTarget);
       if (PAGE_SENSOR_REGISTRY.get(targetPage) === sensor) {
         PAGE_SENSOR_REGISTRY.delete(targetPage);
       }
@@ -999,7 +1010,7 @@ export function allowExpectedRuntimeErrors<T>(
   if (!sensor) {
     throw new Error('[runtime-error] No runtimeErrorSensor installed on this page (import test from ./fixtures/axeTest)');
   }
-  const dispose = sensor.allowExpected(scope);
+  const dispose = sensor.allowExpected({ ...scope, page });
   if (!fn) return dispose;
   return (async () => {
     try {

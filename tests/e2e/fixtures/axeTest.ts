@@ -194,7 +194,7 @@ export const test = base.extend<AxeFixtures>({
   runtimeErrorSensor: [async ({ page, context }, use, testInfo) => {
     const spec = path.relative(process.cwd(), testInfo.file).split(path.sep).join('/');
     const runId = process.env.E2E_SENSOR_RUN_ID?.trim()
-      || `run-${process.ppid}-${testInfo.workerIndex}`;
+      || `run-${process.ppid}`;
     const sensor = installRuntimeErrorSensor(page, {
       runId,
       testId: testInfo.testId,

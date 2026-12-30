@@ -501,4 +501,23 @@ describe('runtimeErrorSensor core collector', () => {
     expect(afterRetry.tests).toHaveLength(2);
     expect(afterRetry.totals.unexpectedTotal).toBe(0);
   });
+
+  it('isolates page-bound scopes across multiple tabs sharing one collector', () => {
+    const collector = createRuntimeErrorCollector();
+    const tabA = { id: 'tab-a' };
+    const tabB = { id: 'tab-b' };
+    const dispose = collector.pushExpectedScope({
+      reason: 'tabA-only expected error',
+      page: tabA,
+      consoleErrors: [/shared-tab-boom/],
+    });
+    collector.recordConsoleError({ text: 'shared-tab-boom', page: tabA });
+    collector.recordConsoleError({ text: 'shared-tab-boom', page: tabB });
+    dispose();
+
+    const report = collector.collect();
+    expect(report.totals.suppressedTotal).toBe(1);
+    expect(report.totals.unexpectedTotal).toBe(1);
+    expect(report.unexpected.consoleErrors).toHaveLength(1);
+  });
 });

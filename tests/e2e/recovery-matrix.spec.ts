@@ -56,29 +56,39 @@ let current: ServerHandle | null = null;
 test.beforeAll(async () => {
   await mkdir(SHOT_DIR, { recursive: true });
 });
-const EXPECTED_SERVER_RESTART_SCOPE = {
-  reason: 'recovery-matrix intentionally SIGKILL-restarts the server while /api/events SSE is connected',
-  failedApiResponses: [/\/api\/(?:events|health|sessions|run|domain\/)/],
-  consoleErrors: [/EventSource|HttpTransport|ERR_CONNECTION|ERR_INCOMPLETE_CHUNKED_ENCODING|ERR_EMPTY_RESPONSE|ERR_NETWORK|Failed to fetch|Failed to load resource/i],
+const EXPECTED_SERVER_DISCONNECT_SCOPE = {
+  reason: 'recovery-matrix intentionally stops or SIGKILL-restarts the server while /api/events SSE is open',
+  failedApiResponses: [/^(?:GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\s+\/api\/\S*\s+0\s+/i],
+  consoleErrors: [/(?:ERR_CONNECTION_(?:REFUSED|RESET|CLOSED|ABORTED)|ERR_INCOMPLETE_CHUNKED_ENCODING|ERR_EMPTY_RESPONSE|ERR_SOCKET_NOT_CONNECTED|ERR_NETWORK_CHANGED|Socket closed|Could not connect to the server|Failed to fetch|NetworkError when attempting to fetch resource|EventSource)/i],
 } as const;
+
+async function restartServerAndPreparePage(
+  page: Page,
+  oldServer: ServerHandle,
+  options?: Parameters<typeof restartServer>[1],
+): Promise<ServerHandle> {
+  const next = await allowExpectedRuntimeErrors(page, EXPECTED_SERVER_DISCONNECT_SCOPE, async () => {
+    const restarted = await restartServer(oldServer, options);
+    current = restarted;
+    await installSettingsStub(page);
+    await page.goto('about:blank');
+    return restarted;
+  });
+  await preparePage(page, next.baseUrl);
+  return next;
+}
 
 test.afterEach(async ({ page }) => {
   if (!current) return;
   if (!page.isClosed()) {
-    await page.goto('about:blank').catch(() => undefined);
+    allowExpectedRuntimeErrors(page, EXPECTED_SERVER_DISCONNECT_SCOPE);
   }
   await stopServer(current).catch(() => undefined);
   current = null;
 });
 test('A-continue app restart then 继续', async ({ page }) => {
   const parked = await parkApproval(page, 'A-continue');
-  const restarted = await allowExpectedRuntimeErrors(page, EXPECTED_SERVER_RESTART_SCOPE, async () => {
-    const next = await restartServer(requireServer('A-continue'));
-    current = next;
-    await installSettingsStub(page);
-    await preparePage(page, next.baseUrl);
-    return next;
-  });
+  const restarted = await restartServerAndPreparePage(page, requireServer('A-continue'));
   await openSession(page, parked.sessionId);
   const before = await revealApproval(page, parked.taskId);
   await page.screenshot({ path: shotPath('A-continue'), fullPage: false });
@@ -86,7 +96,7 @@ test('A-continue app restart then 继续', async ({ page }) => {
   await page.waitForTimeout(2_000);
   const after = await captureSurface(page);
   const apiIds = await messageIds(page, restarted, parked.sessionId);
-  const finished = await finishReadback(restarted, parked.sessionId, apiIds);
+  const finished = await finishReadback(page, restarted, parked.sessionId, apiIds);
   current = null;
   await publish({
     cell: 'A-continue',
@@ -103,13 +113,7 @@ test('A-continue app restart then 继续', async ({ page }) => {
 });
 test('A-abandon app restart then 放弃', async ({ page }) => {
   const parked = await parkApproval(page, 'A-abandon');
-  const restarted = await allowExpectedRuntimeErrors(page, EXPECTED_SERVER_RESTART_SCOPE, async () => {
-    const next = await restartServer(requireServer('A-abandon'));
-    current = next;
-    await installSettingsStub(page);
-    await preparePage(page, next.baseUrl);
-    return next;
-  });
+  const restarted = await restartServerAndPreparePage(page, requireServer('A-abandon'));
   await openSession(page, parked.sessionId);
   const before = await revealApproval(page, parked.taskId);
   await page.screenshot({ path: shotPath('A-abandon'), fullPage: false });
@@ -117,7 +121,7 @@ test('A-abandon app restart then 放弃', async ({ page }) => {
   await page.waitForTimeout(2_000);
   const after = await captureSurface(page);
   const apiIds = await messageIds(page, restarted, parked.sessionId);
-  const finished = await finishReadback(restarted, parked.sessionId, apiIds);
+  const finished = await finishReadback(page, restarted, parked.sessionId, apiIds);
   current = null;
   await publish({
     cell: 'A-abandon',
@@ -162,13 +166,11 @@ test('B1 provider failure exhausts stream-break retries', async ({ page }) => {
   } catch (error) {
     exhaustedError = error instanceof Error ? error.message : String(error);
   }
-  const restartedServer = await allowExpectedRuntimeErrors(page, EXPECTED_SERVER_RESTART_SCOPE, async () => {
-    const next = await restartServer(requireServer('B1'), { extraEnv: { CODE_AGENT_E2E_STREAM_BREAK_FAILURES: '5' } });
-    current = next;
-    await installSettingsStub(page);
-    await preparePage(page, next.baseUrl);
-    return next;
-  });
+  const restartedServer = await restartServerAndPreparePage(
+    page,
+    requireServer('B1'),
+    { extraEnv: { CODE_AGENT_E2E_STREAM_BREAK_FAILURES: '5' } },
+  );
   await openSession(page, sessionId);
   const restarted = await settleSurface(page);
   const clickedAgain = await clickMatching(page, /重试/);
@@ -176,7 +178,7 @@ test('B1 provider failure exhausts stream-break retries', async ({ page }) => {
   const afterRestart = await captureSurface(page);
   await page.screenshot({ path: shotPath('B1-restart'), fullPage: false });
   const apiIds = await messageIds(page, restartedServer, sessionId);
-  const finished = await finishReadback(restartedServer, sessionId, apiIds);
+  const finished = await finishReadback(page, restartedServer, sessionId, apiIds);
   current = null;
   let restartError: string | null = null;
   try {
@@ -345,13 +347,7 @@ test('G parked tool approval survives SIGKILL restart and runs exactly once', as
   };
   expect(payloadBefore.argsRef?.toolCallId, 'parked row must carry argsRef').toBeTruthy();
   // SIGKILL + 同数据目录重启（restartServer 内部 killServer = SIGKILL）。
-  const restarted = await allowExpectedRuntimeErrors(page, EXPECTED_SERVER_RESTART_SCOPE, async () => {
-    const next = await restartServer(requireServer('G'));
-    current = next;
-    await installSettingsStub(page);
-    await preparePage(page, next.baseUrl);
-    return next;
-  });
+  const restarted = await restartServerAndPreparePage(page, requireServer('G'));
   const afterToken = await getAuthToken(page);
   // ① 幸存：仍 pending、标题带「重启前发起」。
   const rowsAfter = await readParkedApprovals(restarted.dirs.dataDir);
@@ -416,7 +412,7 @@ test('G parked tool approval survives SIGKILL restart and runs exactly once', as
   const rowsFinal = await readParkedApprovals(restarted.dirs.dataDir);
   const finalRow = rowsFinal.find((row) => row.id === parkedBefore.id);
   const apiIds = await messageIds(page, restarted, parkedSessionId);
-  const finished = await finishReadback(restarted, parkedSessionId, apiIds);
+  const finished = await finishReadback(page, restarted, parkedSessionId, apiIds);
   current = null;
   const resultLine = [
     `pendingAfterRestart=${survivor?.status}`,
@@ -629,7 +625,7 @@ async function runOrphanCell(page: Page, variant: 'D1' | 'D2', cell: string): Pr
   const after = await captureSurface(page);
   await page.screenshot({ path: shotPath(cell), fullPage: false });
   const apiIds = await messageIds(page, restarted, seeded.sessionId);
-  const finished = await finishReadback(restarted, seeded.sessionId, apiIds);
+  const finished = await finishReadback(page, restarted, seeded.sessionId, apiIds);
   current = null;
   const expected = variant === 'D1' ? 'NOT_STARTED' : 'OUTCOME_UNKNOWN';
   await publish({
@@ -860,10 +856,14 @@ function redactHome(text: string): string {
 }
 
 async function finishReadback(
+  page: Page,
   server: ServerHandle,
   sessionId: string,
   apiIds: string[],
 ): Promise<{ dbReadback: DbReadback; consistency: string; gap: string | null }> {
+  if (!page.isClosed()) {
+    allowExpectedRuntimeErrors(page, EXPECTED_SERVER_DISCONNECT_SCOPE);
+  }
   await stopServer(server);
   try {
     const dbReadback = await readSessionDb(server.dirs.dataDir, sessionId);
