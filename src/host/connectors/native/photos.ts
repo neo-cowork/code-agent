@@ -501,7 +501,9 @@ export const photosConnector: Connector = {
         const { status, failure } = await runFreshPhotosProbe();
         return {
           data: status,
-          summary: failure ?? (action === 'probe_access' ? 'Photos 自动化权限可用' : 'Photos 权限修复检查通过'),
+          summary: failure ?? (status.readiness === 'ready'
+            ? (action === 'probe_access' ? 'Photos 自动化权限可用' : 'Photos 权限修复检查通过')
+            : 'Photos 权限检查状态已更新，请重新确认'),
         };
       }
       case 'disconnect':

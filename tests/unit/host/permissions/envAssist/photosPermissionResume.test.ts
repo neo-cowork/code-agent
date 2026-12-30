@@ -1,5 +1,5 @@
 // Evidence class: hermetic-protocol (production envAssist, bypass gate, photos connector, and refresh logic; stubbed native boundaries).
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -81,6 +81,7 @@ vi.mock('../../../../../src/host/app/applicationRunRegistry', () => ({
 }));
 
 import { envBlockForToolFailure } from '../../../../../src/host/agent/runtime/envBlockedTurn';
+import { buildWorkbenchToolScope, resolveConnectorRequiredForTurn } from '../../../../../src/host/app/workbenchTurnContext';
 import { NATIVE_RECOVERY_SCHEMA_VERSION } from '../../../../../src/host/runtime/nativeRecoveryHost';
 import * as photosModule from '../../../../../src/host/connectors/native/photos';
 import { mailConnector, resetMailConnectorReadiness } from '../../../../../src/host/connectors/native/mail';
@@ -796,7 +797,16 @@ describe('S1-1 Photos permission card, bypass gate, IPC grant/resume, and cache-
     const staleRecheckResult = await pendingRecheck;
     expect(staleRecheckResult.success).toBe(true);
     expect(staleRecheckResult.data.outcome).toEqual({ status: 'denied' });
-    expect(seam.notices.get(staleNotice.id)?.phase).toBe('needs_user');
+    expect(staleRecheckResult.data.notice).toMatchObject({
+      phase: 'needs_user',
+      sentenceKey: 'env.sentence.photosDenied',
+      action: { kind: 'open_settings_pane', labelKey: 'env.allow.openSettings', payload: { pane: 'automation' } },
+    });
+    expect(seam.notices.get(staleNotice.id)).toMatchObject({
+      phase: 'needs_user',
+      sentenceKey: 'env.sentence.photosDenied',
+      action: { kind: 'open_settings_pane', payload: { pane: 'automation' } },
+    });
     expect(photosModule.photosConnector.getCachedStatus?.()).toMatchObject({
       connected: false,
       readiness: 'failed',
@@ -880,8 +890,50 @@ describe('S1-1 Photos permission card, bypass gate, IPC grant/resume, and cache-
     }) as { success: boolean; data: EnvAssistActResult };
     expect(openRaceRes.success).toBe(true);
     expect(openRaceRes.data.outcome).toEqual({ status: 'granted' });
-    expect(seam.notices.get(raceNotice.id)?.sentenceKey).toBe('env.sentence.photos');
+    expect(openRaceRes.data.notice).toMatchObject({
+      phase: 'resolved',
+      doneKey: 'env.done.photos',
+    });
+    expect(seam.notices.get(raceNotice.id)).toMatchObject({
+      phase: 'resolved',
+      doneKey: 'env.done.photos',
+    });
     expect(continueAfterSkipSpy).not.toHaveBeenCalled();
+  });
+
+  it('refreshes denied Photos before connector_required and toolScope evaluation in foreground chat entrypoints', async () => {
+    // Behavior check: after user enables Photos and retries, refreshing before workbench turn context
+    // clears connector_required and keeps photos inside allowedConnectorIds.
+    photosModule.applyPhotosPassiveAutomationStatus('denied');
+    expect(await resolveConnectorRequiredForTurn(undefined, { selectedConnectorIds: ['photos'] }))
+      .toEqual([expect.objectContaining({ id: 'photos' })]);
+
+    seam.automation[AUTOMATION_BUNDLE_IDS.photos] = 0;
+    await refreshDeniedNativeConnectors('重试');
+
+    expect(await resolveConnectorRequiredForTurn(undefined, { selectedConnectorIds: ['photos'] })).toEqual([]);
+    expect(buildWorkbenchToolScope({ selectedConnectorIds: ['photos'] })?.allowedConnectorIds).toContain('photos');
+
+    // Static ordering contract across all three foreground entrypoints (agentAppService sendMessage &
+    // interruptAndContinue, and web routes/agent): refreshDeniedNativeConnectors runs before connector checks.
+    const appServiceSrc = readFileSync(join(process.cwd(), 'src/host/app/agentAppService.ts'), 'utf8');
+    const firstRefresh = appServiceSrc.indexOf('await refreshDeniedNativeConnectors(envelope.content)');
+    const firstEmit = appServiceSrc.indexOf('await this.emitConnectorRequired(');
+    expect(firstRefresh).toBeGreaterThan(-1);
+    expect(firstRefresh).toBeLessThan(firstEmit);
+
+    const secondRefresh = appServiceSrc.indexOf('await refreshDeniedNativeConnectors(envelope.content)', firstRefresh + 1);
+    const secondEmit = appServiceSrc.indexOf('await this.emitConnectorRequired(', firstEmit + 1);
+    expect(secondRefresh).toBeGreaterThan(firstEmit);
+    expect(secondRefresh).toBeLessThan(secondEmit);
+
+    const webAgentSrc = readFileSync(join(process.cwd(), 'src/web/routes/agent.ts'), 'utf8');
+    const webRefresh = webAgentSrc.indexOf('await refreshDeniedNativeConnectors(prompt)');
+    const webScope = webAgentSrc.indexOf('config.toolScope = buildWorkbenchToolScope(body.context)');
+    const webConnectorRequired = webAgentSrc.indexOf('const connectorRequired = await resolveConnectorRequiredForTurn(');
+    expect(webRefresh).toBeGreaterThan(-1);
+    expect(webRefresh).toBeLessThan(webScope);
+    expect(webRefresh).toBeLessThan(webConnectorRequired);
   });
 
   it('isolates Photos readiness reset and probe from Reminders EventKit data refusal and Mail passive state', async () => {

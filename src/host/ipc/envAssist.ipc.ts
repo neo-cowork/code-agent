@@ -213,13 +213,46 @@ function continueAfterSkip(deps: EnvAssistDependencies, notice: EnvAssistNotice)
   });
 }
 
+async function reconcileStalePhotosNotice<T extends EnvAssistActResult>(
+  deps: EnvAssistDependencies,
+  notice: EnvAssistNotice,
+  result: T,
+): Promise<T> {
+  const latestNotice = await deps.findNotice(notice.id).catch(() => undefined) ?? notice;
+  const authoritative = cachedPhotosProbeOutcome();
+  const base: T = { ...result, outcome: authoritative };
+  if (latestNotice.phase === 'resolved') {
+    return { ...base, notice: latestNotice };
+  }
+  if (authoritative.status === 'granted') {
+    return settle(deps, latestNotice, base, { photosEpoch: getPhotosStateEpoch(), reconciled: true });
+  }
+  if (authoritative.status === 'denied' && nativePermissionPane(latestNotice) && latestNotice.target) {
+    try {
+      const updated = await updateNativePermissionNotice(latestNotice, { denied: true, skipped: false }, deps.now?.());
+      return { ...base, notice: updated ?? latestNotice };
+    } catch (error) {
+      logger.warn('Env-assist stale Photos notice sync failed', {
+        noticeId: latestNotice.id,
+        error: error instanceof Error ? error.message : String(error),
+      });
+      return { ...base, notice: latestNotice };
+    }
+  }
+  return { ...base, notice: latestNotice };
+}
+
 async function settle<T extends EnvAssistActResult>(
   deps: EnvAssistDependencies, notice: EnvAssistNotice, result: T,
-  options?: { fresh?: boolean; calendarAccess?: CalendarAccess; photosEpoch?: number },
+  options?: { fresh?: boolean; calendarAccess?: CalendarAccess; photosEpoch?: number; reconciled?: boolean },
 ): Promise<T> {
   if (notice.class === 'perm_automation' && notice.target?.id === 'photos'
     && options?.photosEpoch !== undefined && getPhotosStateEpoch() !== options.photosEpoch) {
-    return { ...result, outcome: cachedPhotosProbeOutcome() };
+    if (options.reconciled) {
+      const latestNotice = await deps.findNotice(notice.id).catch(() => undefined) ?? notice;
+      return { ...result, outcome: cachedPhotosProbeOutcome(), notice: latestNotice };
+    }
+    return reconcileStalePhotosNotice(deps, notice, result);
   }
   if (result.outcome?.status === 'denied' && nativePermissionPane(notice) && notice.target) {
     const access = options?.calendarAccess;
@@ -240,14 +273,22 @@ async function settle<T extends EnvAssistActResult>(
   if (result.outcome?.status !== 'granted') return result;
   if (notice.class === 'perm_automation' && notice.target?.id === 'photos') {
     if (options?.photosEpoch !== undefined && getPhotosStateEpoch() !== options.photosEpoch) {
-      return { ...result, outcome: cachedPhotosProbeOutcome() };
+      if (options.reconciled) {
+        const latestNotice = await deps.findNotice(notice.id).catch(() => undefined) ?? notice;
+        return { ...result, outcome: cachedPhotosProbeOutcome(), notice: latestNotice };
+      }
+      return reconcileStalePhotosNotice(deps, notice, result);
     }
     const accepted = applyPhotosPassiveAutomationStatus('granted', {
       promoteUnchecked: true,
       expectedEpoch: options?.photosEpoch,
     });
     if (!accepted) {
-      return { ...result, outcome: cachedPhotosProbeOutcome() };
+      if (options?.reconciled) {
+        const latestNotice = await deps.findNotice(notice.id).catch(() => undefined) ?? notice;
+        return { ...result, outcome: cachedPhotosProbeOutcome(), notice: latestNotice };
+      }
+      return reconcileStalePhotosNotice(deps, notice, result);
     }
   }
   if (isHelperNotice(notice)) void deps.guide?.hide(helperPane(notice.target?.id));
@@ -316,7 +357,7 @@ const routes = defineDomainRoutes(EnvAssistSchemas.REQUEST, {
     }
     if (actionPayload.pane === 'automation' && notice.target?.id === 'photos') {
       const synced = await readAndSyncPhotosAutomation(deps.passiveBridge, { promoteUnchecked: true });
-      if (!synced.applied) return { status: 'checked', outcome: synced.outcome };
+      if (!synced.applied) return reconcileStalePhotosNotice(deps, notice, { status: 'checked', outcome: synced.outcome });
       return settle(deps, notice, { status: 'checked', outcome: synced.outcome }, { photosEpoch: synced.syncedEpoch });
     }
     const probe = noticeProbe(deps, notice, actionPayload.pane);
@@ -492,7 +533,7 @@ const routes = defineDomainRoutes(EnvAssistSchemas.REQUEST, {
           if (target === 'photos') {
             const synced = await readAndSyncPhotosAutomation(deps.passiveBridge, { promoteUnchecked: true });
             if (!synced.applied) {
-              return answer({ status: 'checked', outcome: synced.outcome }, 'grant');
+              return answer(await reconcileStalePhotosNotice(deps, notice, { status: 'checked', outcome: synced.outcome }), 'grant');
             }
             before = synced.outcome;
             beforePhotosEpoch = synced.syncedEpoch;
@@ -524,7 +565,7 @@ const routes = defineDomainRoutes(EnvAssistSchemas.REQUEST, {
           const afterSynced = await readAndSyncPhotosAutomation(deps.passiveBridge, { promoteUnchecked: true });
           const status = grant === 'requested' ? 'checked' : grant;
           if (!afterSynced.applied) {
-            return answer({ status, outcome: afterSynced.outcome }, 'grant');
+            return answer(await reconcileStalePhotosNotice(deps, notice, { status, outcome: afterSynced.outcome }), 'grant');
           }
           const settled = await settle(deps, notice, { status, outcome: afterSynced.outcome },
             { fresh: before?.status === 'undecided' && grant === 'requested', photosEpoch: afterSynced.syncedEpoch });

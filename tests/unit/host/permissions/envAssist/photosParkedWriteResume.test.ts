@@ -118,7 +118,7 @@ it('parks photo_archive write on denial, keeps replay forbidden (no blind write 
     false,
     undefined,
     undefined,
-    { automation: { tool: 'photo_archive', code: 'not_authorized', write: true } },
+    { automation: { tool: 'photo_archive', code: 'not_authorized', write: true, args: { album: 'Fixture' } } },
   );
   host.db = databasePorts.current;
   f.wireFactory(envResumeProbeFactory);
