@@ -24,3 +24,14 @@ export function getMeetingReminderNotificationText(
   const m = messages[locale];
   return { title: m.title(meetingTitle.trim() || m.untitled), body: m.body };
 }
+
+/** 识别会前提醒标题（中英两套真源 + 历史「会议即将开始」形态），供渲染端分槽使用。 */
+export function isMeetingReminderNotificationTitle(title: string): boolean {
+  const trimmed = title.trim();
+  return (
+    trimmed.includes('会议即将开始')
+    || trimmed.endsWith('快开始了')
+    || /is starting soon$/i.test(trimmed)
+    || /meeting starting soon/i.test(trimmed)
+  );
+}

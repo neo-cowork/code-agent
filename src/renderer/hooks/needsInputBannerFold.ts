@@ -77,6 +77,21 @@ export function createNeedsInputBannerFold(deliver: (events: readonly Notificati
       }
       return { ids, folded };
     },
+    /** 会话结束/取消/异常时取消挂起的折叠定时器并清理该会话历史折叠引用（NEO-033）。 */
+    clearSession(sessionId: string | undefined): void {
+      if (!sessionId) return;
+      const batch = batches.get(sessionId);
+      if (batch) {
+        clearTimeout(batch.timer);
+        for (const event of batch.events) absorbedEvents.add(event);
+        batches.delete(sessionId);
+      }
+      for (const [bannerId, entry] of delivered) {
+        if (entry.first.sessionId === sessionId) {
+          delivered.delete(bannerId);
+        }
+      }
+    },
     dispose(): void {
       for (const batch of batches.values()) clearTimeout(batch.timer);
       batches.clear();

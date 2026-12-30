@@ -3,6 +3,7 @@ import { IPC_CHANNELS, IPC_DOMAINS, type NotificationShowEvent } from '@shared/i
 import { CRON_CONNECTOR_LOST } from '@shared/constants/cronErrors';
 import type { ParkedApprovalInboxItem } from '@shared/contract/pendingApproval';
 import { resolveUnattendedRunIdentity } from '@shared/unattendedRunIdentity';
+import { isMeetingReminderNotificationTitle } from '@shared/i18n/meetingReminderNotification';
 import { useAppStore } from '../stores/appStore';
 import { useSessionStore } from '../stores/sessionStore';
 import { isSecondaryPageActive } from '../utils/secondaryPageActive';
@@ -10,9 +11,14 @@ import { useWorkbenchFocusStore } from '../stores/workbenchFocusStore';
 import { useCronStore } from '../stores/cronStore';
 import { useTaskNoticeStore } from '../stores/taskNoticeStore';
 import { useBackgroundTaskStore } from '../stores/backgroundTaskStore';
+import { useMeetingReminderNoticeStore } from '../stores/meetingReminderNoticeStore';
 import { isTaskTerminalStatus } from '../utils/agentActivity';
-import { toast } from './useToast';
-import { createMissedAlertQueue } from './missedAlertsOnReturn';
+import { SHORT_FEEDBACK_TOAST_MS, toast } from './useToast';
+import {
+  createMissedAlertQueue,
+  createOsPendingNotificationTracker,
+  type OsPendingBannerCommand,
+} from './missedAlertsOnReturn';
 import ipcService from '../services/ipcService';
 import {
   cronFailureCloudDownJobId,
@@ -28,6 +34,7 @@ import {
   reportNotificationHandled,
   retractNeedsInputFallbackToastsForSession,
   retractOsNotification,
+  type PostDeliveryOutcome,
 } from '../utils/osNotification';
 import { notificationToastText } from '../utils/notificationToastText';
 import { sessionAutomationClient } from '../services/sessionAutomationClient';
@@ -39,7 +46,7 @@ import { getNeedsInputNativeFallbackText } from '@shared/i18n/needsInputNativeFa
 import { resolveToolUserLabel } from '@shared/utils/toolUserLabel';
 import { createNeedsInputBannerFold } from './needsInputBannerFold';
 
-const MISSED_ALERT_TOAST_MS = 10_000;
+const MISSED_ALERT_TOAST_MS = SHORT_FEEDBACK_TOAST_MS;
 const RECENT_EVENT_LIMIT = 50;
 
 type ColdClickRoute = { sessionId?: string; jobId?: string; failure?: boolean };
@@ -48,8 +55,19 @@ function presentId(value: string | undefined): string | undefined {
   return value ? value : undefined;
 }
 
-// 重启后内存里没有这条通知。壳只能带回写进系统通知的会话、任务和失败标记。
-// 失败不能标成 urgent：那条路是待审批，会把失败会话送去「运行记录」。
+function extractResolvedRequestId(request: unknown): string | undefined {
+  if (!request || typeof request !== 'object') return undefined;
+  const candidate = request as { id?: unknown; requestId?: unknown };
+  if (typeof candidate.id === 'string' && candidate.id.trim()) return candidate.id;
+  if (typeof candidate.requestId === 'string' && candidate.requestId.trim()) return candidate.requestId;
+  return undefined;
+}
+
+function isMeetingReminderEvent(event: NotificationShowEvent): boolean {
+  if (event.failure === true || event.sessionId || event.jobId || event.urgent !== true) return false;
+  return isMeetingReminderNotificationTitle(event.title);
+}
+
 function coldClickEvent(id: string, route: ColdClickRoute | undefined): NotificationShowEvent | undefined {
   const sessionId = presentId(route?.sessionId);
   const jobId = presentId(route?.jobId);
@@ -84,11 +102,12 @@ export function useCronOsNotification(
   const lastEventRef = useRef<NotificationShowEvent | null>(null);
   const recentEventsRef = useRef(new Map<string, NotificationShowEvent>());
   const handledClicksRef = useRef(new Set<string>());
+  /** 后台到达的会议提醒待回前台一次性呈现在独立 MeetingReminderSlot（绝不进普通短反馈 Toast）。 */
+  const pendingMeetingOnReturnRef = useRef<NotificationShowEvent | null>(null);
 
   const missedRef = useRef(createMissedAlertQueue());
 
   useEffect(() => {
-    // 原生点击读「最近一条」事件；toast 动作必须绑定自己那条，否则连续两条失败时点 A 会开 B。
     const openForEvent = (event: NotificationShowEvent | null) => {
       if (event?.sessionIds) {
         const sessionIds = [...new Set(event.sessionIds.filter(Boolean))];
@@ -120,16 +139,10 @@ export function useCronOsNotification(
         useAppStore.getState().openCronCenterJobDetail(event.jobId, event.sessionId);
         return;
       }
-      // The native notification is a consent boundary only for login-wall stops;
-      // other cron notifications must never grant browser pass-through.
       const siteOrigin = event && cronLoginWallSiteOriginFromNotification(event);
       if (siteOrigin) openCronLoginWallSite(siteOrigin, event?.jobId);
       const sessionId = event?.sessionId;
       if (sessionId) onOpenSessionRef.current(sessionId);
-      // 无会话失败没有本地会话可跳：点击落 Cron Center 并选中该任务，详情里就是
-      // 这句人话和「立即重跑/重新启用」——不然这次点击只是把 app 带到前台。
-      // 两类：云端调度器不可用（报文分类 cloud_unavailable）与最终停用（jobId、无 code，
-      // 停用执行可能根本没有 session，如云端 run）；登录墙走上面的同意路径，不落这里。
       const cronCenterJobId = sessionId || siteOrigin
         ? undefined
         : cronFailureCloudDownJobId(event) ?? event?.jobId;
@@ -138,15 +151,9 @@ export function useCronOsNotification(
         useAppStore.getState().setShowCronCenter(true);
       }
     };
-    // 点击路由：接收端契约是壳发 `notification-clicked {id}`（id = NotificationShowEvent.id）。
-    // macOS app bundle 的 UNC 委托发该事件；旧 onAction 仍供 legacy 路径使用。
-    // 按通知类型落点，且每个 id 只处理一次。会话/jobId/登录墙落点全在 openForEvent
-    // （含「无会话仅 jobId → Center」）；这里只补本单独有的一步：needs-input 且有待审批
-    // 卡时落「自动化」→「运行记录」。
     const routeClick = async (event: NotificationShowEvent) => {
       const needsInput = event.urgent === true && event.failure !== true;
       if (needsInput && event.sessionId) {
-        // 用户发起的会话、专家首次见面、以及专家主动巡检唤醒的审批都可在原对话处理，点击直接回该对话。
         const session = useSessionStore.getState().sessions?.find((s) => s.id === event.sessionId);
         const kind = session?.origin?.kind;
         if (session && (
@@ -157,7 +164,6 @@ export function useCronOsNotification(
           onOpenSessionRef.current(event.sessionId);
           return;
         }
-        // 定时/后台运行的待审批卡在「自动化」→「运行记录」；有 pending 项就打开该页。
         let parked: ParkedApprovalInboxItem | undefined;
         try {
           const items = await sessionAutomationClient.listParkedApprovals();
@@ -165,7 +171,6 @@ export function useCronOsNotification(
         } catch (err) {
           console.warn('[useCronOsNotification] listParkedApprovals failed, falling back to session', err);
         }
-        // A cold notification click can arrive before the session list has loaded.
         if (parked && !parked.startedByFirstWake && !parked.startedByRoleWake) useAppStore.getState().openCronCenterRuns();
         else onOpenSessionRef.current(event.sessionId);
         return;
@@ -179,18 +184,13 @@ export function useCronOsNotification(
       if (handled.size > RECENT_EVENT_LIMIT * 2) handled.delete(handled.values().next().value as string);
       return true;
     };
-    // 旧 onAction 路径：优先用最近事件的 id 过同一道去重，没有就退回最近事件。
-    const openFromNotification = () => {
-      const last = lastEventRef.current;
-      if (last && !claimClick(last.id)) return;
-      void (last ? routeClick(last) : Promise.resolve(openForEvent(null)));
+    const releaseClickForRepush = (id: string): void => {
+      handledClicksRef.current.delete(id);
     };
     const isViewingSession = (event: NotificationShowEvent): boolean => event.urgent === true
       && event.failure !== true
       && !!event.sessionId
       && !isSecondaryPageActive(useAppStore.getState())
-      // 专注模式收起聊天列，审批卡不在屏幕上（App.tsx 只在 !workbenchFocusActive
-      // 时渲染聊天列，且右栏不可见时 store 会被复位）——不能算「正看着该会话」。
       && !useWorkbenchFocusStore.getState().workbenchFocused
       && useSessionStore.getState().currentSessionId === event.sessionId;
     const hasLiveBackgroundTasks = (sessionId: string | undefined): boolean => Boolean(
@@ -199,14 +199,26 @@ export function useCronOsNotification(
         (task) => task.sessionId === sessionId && !isTaskTerminalStatus(task.status),
       ),
     );
-    const postBanner = (event: NotificationShowEvent, notice: { title: string; body: string }) => {
+    const translate = (event: NotificationShowEvent) => translateCronOsNotification(
+      event,
+      copyRef.current,
+      useAppStore.getState().language,
+    );
+    const postBanner = (
+      event: NotificationShowEvent,
+      notice: { title: string; body: string },
+      overrideId?: string,
+      onDeliveryOutcome?: (outcome: PostDeliveryOutcome) => void,
+    ) => {
+      const effectiveId = overrideId ?? event.id;
       void postOsNotification(notice, {
-        id: event.id,
+        id: effectiveId,
         ...(event.sessionId ? { sessionId: event.sessionId } : {}),
         ...(event.jobId ? { jobId: event.jobId } : {}),
         urgent: event.urgent === true,
         failure: event.failure === true,
         viewingSession: isViewingSession(event),
+        ...(onDeliveryOutcome ? { onDeliveryOutcome } : {}),
         ...(event.chatNotice ? {
           chatNotice: true,
           onForeground: () => {
@@ -217,7 +229,7 @@ export function useCronOsNotification(
               || useSessionStore.getState().currentSessionId === event.sessionId
               || hasLiveBackgroundTasks(event.sessionId)) return;
             useTaskNoticeStore.getState().complete({
-              id: event.id, sessionId: event.sessionId, title: task.title, duration: task.duration,
+              id: effectiveId, sessionId: event.sessionId, title: task.title, duration: task.duration,
               open: () => onOpenSessionRef.current(event.sessionId),
             });
           },
@@ -226,18 +238,13 @@ export function useCronOsNotification(
         openLabel: copyRef.current.failureToastView,
       });
     };
-    const translate = (event: NotificationShowEvent) => translateCronOsNotification(
-      event,
-      copyRef.current,
-      useAppStore.getState().language,
-    );
-    // 同会话一阵审批折成一条：标题显示总数，正文「等你确认：A、B、C，还有 N 项」；
-    // id 与点击落点沿用第一条，撤回等所有折进来的键都撤完才撤这条横幅。
-    const needsInputFold = createNeedsInputBannerFold((events) => {
+
+    const osPendingTracker = createOsPendingNotificationTracker();
+
+    const formatPendingNotice = (events: readonly NotificationShowEvent[]): { title: string; body: string } => {
       const [first] = events;
       if (events.length === 1) {
-        postBanner(first, translate(first));
-        return;
+        return translate(first);
       }
       const language = useAppStore.getState().language;
       const actions = new Set<string>();
@@ -247,13 +254,64 @@ export function useCronOsNotification(
         if (actions.size === 3) break;
       }
       const text = getNeedsInputNativeFallbackText(language);
-      postBanner(first, {
+      return {
         title: text.groupedTitle(events.length),
         body: text.multiple(events.length, [...actions]),
+      };
+    };
+
+    const executePendingCommand = (cmd: OsPendingBannerCommand | null): void => {
+      if (!cmd) return;
+      if (cmd.kind === 'retract') {
+        void retractOsNotification(cmd.bannerId);
+        return;
+      }
+      const anchor = cmd.events[0];
+      if (!anchor) return;
+      const suppressedInForeground = isViewingSession(anchor) && windowAttended();
+      if (suppressedInForeground) {
+        // 前台正看该会话：保持未同步（deliveredCount=null、inFlightCount=null，切后台时自动用同 ID 重推），
+        // 且绝不释放旧点击去重锁。
+        osPendingTracker.markDeliverySuppressed(cmd.bannerId, cmd.deliverySeq);
+        if (cmd.reason === 'initial') {
+          postBanner(anchor, formatPendingNotice(cmd.events), cmd.bannerId);
+        }
+        return;
+      }
+      // 仅在原生通知实际投递成功（outcome === 'dispatched'）时才更新 deliveredCount
+      // 并释放点击去重锁；若 suppressed / failed（error / denied / unavailable），
+      // 保持 deliveredCount=null（允许下次 blur 重试）且保留旧点击去重锁防止双次路由。
+      const { bannerId, count, deliverySeq } = cmd;
+      postBanner(anchor, formatPendingNotice(cmd.events), bannerId, (outcome) => {
+        if (outcome === 'dispatched') {
+          if (osPendingTracker.markDelivered(bannerId, count, deliverySeq)) {
+            releaseClickForRepush(bannerId);
+          }
+        } else {
+          osPendingTracker.markDeliverySuppressed(bannerId, deliverySeq);
+        }
       });
+    };
+
+    const openFromNotification = () => {
+      const last = lastEventRef.current;
+      if (last) {
+        osPendingTracker.onBannerClicked(last.id);
+        if (!claimClick(last.id)) return;
+      }
+      void (last ? routeClick(last) : Promise.resolve(openForEvent(null)));
+    };
+
+    const needsInputFold = createNeedsInputBannerFold((events) => {
+      const cmd = osPendingTracker.registerBatch(events);
+      executePendingCommand(cmd);
     });
+
     const clickById = async (id: string, route?: ColdClickRoute) => {
-      const remembered = needsInputFold.eventForClick(id) ?? recentEventsRef.current.get(id);
+      osPendingTracker.onBannerClicked(id);
+      const remembered = osPendingTracker.eventForClick(id)
+        ?? needsInputFold.eventForClick(id)
+        ?? recentEventsRef.current.get(id);
       const event = remembered ?? coldClickEvent(id, route);
       if (!event) {
         console.warn('[useCronOsNotification] notification-clicked: unknown notification id', id);
@@ -261,13 +319,11 @@ export function useCronOsNotification(
       }
       if (!claimClick(id)) return;
       if (!remembered && event.failure) {
-        // A deleted session would otherwise open an empty chat.
         if (event.sessionId) {
           try {
             const session = await ipcService.invokeDomain(IPC_DOMAINS.SESSION, 'load', { sessionId: event.sessionId });
             if (session === null) event.sessionId = '';
           } catch (err) {
-            // Desktop loadSession throws for a missing session where web returns null.
             if (err instanceof Error && err.message === `Session ${event.sessionId} not found`) {
               event.sessionId = '';
             } else {
@@ -283,37 +339,90 @@ export function useCronOsNotification(
       }
       await routeClick(event);
     };
-    // NEO-033：任务结束/取消/失败或审批已裁决时，撤下该会话残留的待审批兜底通知与离线提醒队列，
-    // 防止切到其他会话后仍显示已结束任务的「需要授权」浮层。
+
+    const clearSessionPendingNeedsInput = (eventSessionId: string) => {
+      missedRef.current.removeNeedsInputForSession(eventSessionId);
+      needsInputFold.clearSession(eventSessionId);
+      retractNeedsInputFallbackToastsForSession?.(eventSessionId);
+      const cmd = osPendingTracker.resolveSession(eventSessionId);
+      executePendingCommand(cmd);
+    };
+
+    /** 单条审批已裁决（带具体 requestId）：只扣减这一条，保留同会话其余未决项（4→3→2→1→0）。 */
+    const resolveSinglePendingNeedsInput = (eventSessionId: string, requestId: string) => {
+      missedRef.current.remove(requestId);
+      needsInputFold.retract(requestId, []);
+      const { command } = osPendingTracker.resolve(requestId);
+      if (command) executePendingCommand(command);
+      if (osPendingTracker.getPendingCount(eventSessionId) === 0) {
+        retractNeedsInputFallbackToastsForSession?.(eventSessionId);
+      }
+    };
+
     const unsubscribeAgentTerminal = ipcService.on('agent:event', (event: { type?: string; sessionId?: string; data?: unknown }) => {
       const eventSessionId = event?.sessionId;
       if (!eventSessionId) return;
       if (event.type === 'agent_complete' || event.type === 'agent_cancelled' || event.type === 'error') {
-        missedRef.current.removeNeedsInputForSession(eventSessionId);
-        retractNeedsInputFallbackToastsForSession?.(eventSessionId);
+        clearSessionPendingNeedsInput(eventSessionId);
         return;
       }
       if (event.type === 'permission_request' && event.data && typeof event.data === 'object' && (event.data as { resolved?: boolean }).resolved === true) {
-        missedRef.current.removeNeedsInputForSession(eventSessionId);
-        retractNeedsInputFallbackToastsForSession?.(eventSessionId);
+        const requestId = extractResolvedRequestId(event.data);
+        if (requestId) resolveSinglePendingNeedsInput(eventSessionId, requestId);
+        else clearSessionPendingNeedsInput(eventSessionId);
       }
     });
     const unsubscribePermissionSync = ipcService.on(
       IPC_CHANNELS.PERMISSION_SYNC,
-      (payload: { sessionId?: string; request?: { resolved?: boolean } }) => {
+      (payload: { sessionId?: string; request?: { id?: string; requestId?: string; resolved?: boolean } }) => {
         if (payload?.sessionId && payload.request?.resolved === true) {
-          missedRef.current.removeNeedsInputForSession(payload.sessionId);
-          retractNeedsInputFallbackToastsForSession?.(payload.sessionId);
+          const requestId = extractResolvedRequestId(payload.request);
+          if (requestId) resolveSinglePendingNeedsInput(payload.sessionId, requestId);
+          else clearSessionPendingNeedsInput(payload.sessionId);
         }
       },
     );
     const unsubscribe = ipcService.on(
       IPC_CHANNELS.NOTIFICATION_SHOW,
       (event: NotificationShowEvent) => {
-        // 审批已裁决的撤回：从「离开期间的提醒」队列移掉对应条目，并通知桌面壳撤下已送达横幅；
-        // 不弹 OS 通知、不作点击目标（retract 本身没有任何用户可见动作）。
         if (event.retract) {
           missedRef.current.remove(event.dedupeKey);
+          const pendingResult = osPendingTracker.resolve(event.dedupeKey);
+          if (pendingResult.command) {
+            // 同步清理折叠器中的旧键引用，防止残留。
+            needsInputFold.retract(event.dedupeKey, []);
+            executePendingCommand(pendingResult.command);
+            if (pendingResult.command.kind === 'retract') {
+              reportNotificationHandled({
+                mode: 'renderer-early-return',
+                reason: 'retract',
+                dispatched: false,
+                dedupeKey: event.dedupeKey,
+                retractedIds: [pendingResult.command.bannerId],
+              });
+            } else {
+              reportNotificationHandled({
+                mode: 'renderer-early-return',
+                reason: 'retract',
+                dispatched: false,
+                dedupeKey: event.dedupeKey,
+                retractFolded: true,
+              });
+            }
+            return;
+          }
+          if (pendingResult.tracked) {
+            needsInputFold.retract(event.dedupeKey, []);
+            reportNotificationHandled({
+              mode: 'renderer-early-return',
+              reason: 'retract',
+              dispatched: false,
+              dedupeKey: event.dedupeKey,
+              retractFolded: true,
+            });
+            return;
+          }
+
           const recentMatches: NotificationShowEvent[] = [];
           if (event.dedupeKey) {
             for (const recentEvent of recentEventsRef.current.values()) {
@@ -323,7 +432,10 @@ export function useCronOsNotification(
             }
           }
           const { ids: retractIds, folded } = needsInputFold.retract(event.dedupeKey, recentMatches);
-          for (const id of retractIds) {
+          // 兜底拦截：绝不允许撤回任何仍对应 pendingCount > 0 的活跃合并横幅 bannerId。
+          const safeRetractIds = retractIds.filter((id) => !osPendingTracker.hasActiveBannerId(id));
+          const blockedActiveBanner = safeRetractIds.length < retractIds.length;
+          for (const id of safeRetractIds) {
             void retractOsNotification(id);
           }
           reportNotificationHandled({
@@ -331,11 +443,15 @@ export function useCronOsNotification(
             reason: 'retract',
             dispatched: false,
             dedupeKey: event.dedupeKey,
-            ...(retractIds.length > 0 ? { retractedIds: retractIds } : folded ? { retractFolded: true } : { retractIdNotFound: true }),
+            ...(safeRetractIds.length > 0
+              ? { retractedIds: safeRetractIds }
+              : (folded || blockedActiveBanner)
+                ? { retractFolded: true }
+                : { retractIdNotFound: true }),
           });
           return;
         }
-        // 预算窗口折起弹窗时单独送达的未读标记：只供侧栏圆点，不弹 OS 通知、不作点击目标。
+        if (event.dedupeKey) osPendingTracker.unmarkSettled(event.dedupeKey);
         if (event.attentionOnly) {
           reportNotificationHandled({ mode: 'renderer-early-return', reason: 'attention-only', dispatched: false });
           return;
@@ -349,22 +465,46 @@ export function useCronOsNotification(
         recent.delete(event.id);
         recent.set(event.id, event);
         if (recent.size > RECENT_EVENT_LIMIT) recent.delete(recent.keys().next().value as string);
-        // A pending decision in a different session still needs attention on return.
-        // The queue removes retracted requests and filters the visible session on flush.
-        if (event.chatNotice?.kind !== 'failed') missedRef.current.record(event, windowAttended());
-        // 带 dedupeKey 的审批且此刻横幅不会被「正看着该会话」压掉：按会话攒一个折叠窗再发。
-        // 无键的 urgent（设计/画布确认、提问等）不是审批、也撤不回，照旧立刻单发。
+        const attended = windowAttended();
+        // 会议提醒无论前台回落还是后台回归均走独立 MeetingReminderSlot，绝不进普通短反馈 Toast 队列。
+        if (isMeetingReminderEvent(event)) {
+          if (!attended) pendingMeetingOnReturnRef.current = event;
+          postBanner(event, translate(event));
+          return;
+        }
+        if (event.chatNotice?.kind !== 'failed') missedRef.current.record(event, attended);
         const needsInput = event.urgent === true && event.failure !== true && !!event.dedupeKey;
-        if (needsInput && event.sessionId && !(isViewingSession(event) && windowAttended())) {
+        if (needsInput && event.sessionId) {
+          if (isViewingSession(event) && attended) {
+            // 前台查看该会话期间到达的新未决项：仍记入真实未决计数（deliveredCount=null），
+            // 不当场弹横幅，切后台时自动用同 ID 重推最新总数（如 4→5）。
+            osPendingTracker.recordSuppressedPending(event);
+            postBanner(event, translate(event));
+            return;
+          }
+          if (osPendingTracker.hasActiveBannerForSession(event.sessionId)) {
+            executePendingCommand(osPendingTracker.registerBatch([event]));
+            return;
+          }
           needsInputFold.add(event);
           return;
         }
         postBanner(event, translate(event));
       },
     );
-    // 回到前台：把离开期间攒下的 urgent 提醒合成一条可点的 toast（侧栏红点由 Sidebar 另管）。
     const flushMissed = () => {
       if (!windowAttended()) return;
+      const pendingMeeting = pendingMeetingOnReturnRef.current;
+      if (pendingMeeting) {
+        pendingMeetingOnReturnRef.current = null;
+        const notice = translate(pendingMeeting);
+        useMeetingReminderNoticeStore.getState().show({
+          id: pendingMeeting.id,
+          title: notice.title,
+          body: notice.body,
+          action: { label: copyRef.current.failureToastView, onClick: () => { void routeClick(pendingMeeting); } },
+        });
+      }
       const spec = missedRef.current.flush(useSessionStore.getState().currentSessionId);
       if (!spec) return;
       const c = copyRef.current;
@@ -376,8 +516,19 @@ export function useCronOsNotification(
       if (spec.type === 'error') toast.error(message, action, MISSED_ALERT_TOAST_MS);
       else toast.warning(message, action, MISSED_ALERT_TOAST_MS);
     };
+    const syncPendingOnBackground = () => {
+      if (windowAttended()) return;
+      for (const cmd of osPendingTracker.onAppBackground()) {
+        executePendingCommand(cmd);
+      }
+    };
+    const handleVisibilityChange = () => {
+      if (windowAttended()) flushMissed();
+      else syncPendingOnBackground();
+    };
     window.addEventListener('focus', flushMissed);
-    document.addEventListener('visibilitychange', flushMissed);
+    window.addEventListener('blur', syncPendingOnBackground);
+    document.addEventListener('visibilitychange', handleVisibilityChange);
     let disposed = false;
     let unregister: (() => Promise<void>) | undefined;
     void registerNotificationClick(openFromNotification).then((cleanup) => {
@@ -410,11 +561,14 @@ export function useCronOsNotification(
       disposed = true;
       unlistenClick?.();
       window.removeEventListener('focus', flushMissed);
-      document.removeEventListener('visibilitychange', flushMissed);
+      window.removeEventListener('blur', syncPendingOnBackground);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
       unsubscribe?.();
       unsubscribeAgentTerminal?.();
       unsubscribePermissionSync?.();
       needsInputFold.dispose();
+      osPendingTracker.clear();
+      pendingMeetingOnReturnRef.current = null;
       void unregister?.();
     };
   }, []);
