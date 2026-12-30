@@ -80,3 +80,24 @@ export async function loadXlsxCellView(
     };
   }
 }
+
+/**
+ * 工作簿每张表的行列数都不超过 limits。收尾渲染据此决定表格是否按整表一页出图：超出上限的大表
+ * 整表一页会出一张过大的图，仍按打印分页。读不开的文件按「超出」算。
+ */
+export async function workbookWithinSheetLimits(
+  filePath: string,
+  limits: { rows: number; columns: number },
+): Promise<boolean> {
+  let workbook: ExcelJS.Workbook;
+  try {
+    ({ workbook } = await loadXlsxCellView(filePath));
+  } catch {
+    return false;
+  }
+  return workbook.worksheets.every((sheet) => {
+    const rows = sheet.actualRowCount || sheet.rowCount || 0;
+    const columns = sheet.actualColumnCount || sheet.columnCount || 0;
+    return rows <= limits.rows && columns <= limits.columns;
+  });
+}

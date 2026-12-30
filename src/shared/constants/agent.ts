@@ -245,6 +245,15 @@ export const ARTIFACT_RENDER_REVIEW = {
   MAX_REPAIR_ROUNDS: 3,
   /** 会走渲染审查的交付物扩展名（PPT 仍走 visualReview，不在此列） */
   RENDERABLE_EXTENSIONS: ['docx', 'pdf', 'xlsx'] as const,
+  /** 表格每张表都不超过这些行列数时，收尾渲染按整表一页出图；更大的表仍按打印分页 */
+  SINGLE_PAGE_SHEET_MAX_ROWS: 60,
+  SINGLE_PAGE_SHEET_MAX_COLUMNS: 20,
+  /** 整表一页的页图长边不到这个像素数时按更高分辨率重出（小表裁边后只有七八百像素宽，字看不清） */
+  SHEET_PAGE_MIN_LONG_SIDE_PX: 1400,
+  /** 重出的分辨率至多是首轮（150 DPI）的这个倍数 */
+  SHEET_PAGE_MAX_RENDER_SCALE: 3,
+  /** 整表一页的页图四周留白占长边的比例（裁边的图里内容贴着图边，读起来像被截断） */
+  SHEET_PAGE_PADDING_RATIO: 0.03,
 } as const;
 
 /** System prompt 预算配置（GAP-023 动态化） */

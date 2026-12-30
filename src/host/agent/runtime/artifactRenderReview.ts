@@ -22,6 +22,7 @@ import {
   rasterizePdfToImages,
 } from '../../tools/media/officeRaster';
 import { inspectPptxQuality } from '../../tools/media/ppt/ooxmlInspector';
+import { frameSheetPages } from '../../tools/media/sheetPageFrame';
 import { inspectHtmlQuality, type HtmlQualityCheckResult } from '../../tools/media/htmlQualityCheck';
 import {
   inspectVideoQuality,
@@ -33,7 +34,10 @@ import {
   type ImageQualityCheckOptions,
   type ImageQualityCheckResult,
 } from '../../tools/media/imageQualityCheck';
-import { loadXlsxCellView } from '../../tools/modules/network/xlsxCellView';
+import {
+  loadXlsxCellView,
+  workbookWithinSheetLimits,
+} from '../../tools/modules/network/xlsxCellView';
 import {
   collectDeliverableClaims,
   normalizeDeliverablePath,
@@ -417,13 +421,28 @@ async function rasterizeDeliverable(
   const canonicalInput = fs.realpathSync(filePath);
   const ext = extensionOf(canonicalInput);
   const baseName = path.basename(canonicalInput, path.extname(canonicalInput));
+  // 表格按打印分页出图时，放在表右侧的图表会被页边切成两半，逐页看图读到的是「图表被裁切」；
+  // 行列都不多的工作簿改成每张表整表一页，看图的一方看到的就是表格应用里那张表。
+  const singlePageSheets = ext === 'xlsx'
+    && await workbookWithinSheetLimits(canonicalInput, {
+      rows: ARTIFACT_RENDER_REVIEW.SINGLE_PAGE_SHEET_MAX_ROWS,
+      columns: ARTIFACT_RENDER_REVIEW.SINGLE_PAGE_SHEET_MAX_COLUMNS,
+    });
   const pdfPath = ext === 'pdf'
     ? canonicalInput
-    : await convertOfficeToPdf(canonicalInput, path.join(screenshotDir, '_pdf'), signal);
-  return rasterizePdfToImages(pdfPath, screenshotDir, baseName, {
+    : await convertOfficeToPdf(canonicalInput, path.join(screenshotDir, '_pdf'), signal, { singlePageSheets });
+  const pages = await rasterizePdfToImages(pdfPath, screenshotDir, baseName, {
     maxPages: ARTIFACT_RENDER_REVIEW.MAX_PAGES,
     signal,
   });
+  // 整表一页按内容裁边：补上白边、把太小的页重出清楚，看图的一方不会再把贴着图边的数字读成被截断。
+  if (!singlePageSheets || pages.length === 0) return pages;
+  return [...await frameSheetPages({
+    pages, pdfPath, outputDir: screenshotDir, baseName, signal,
+    minLongSide: ARTIFACT_RENDER_REVIEW.SHEET_PAGE_MIN_LONG_SIDE_PX,
+    maxRenderScale: ARTIFACT_RENDER_REVIEW.SHEET_PAGE_MAX_RENDER_SCALE,
+    paddingRatio: ARTIFACT_RENDER_REVIEW.SHEET_PAGE_PADDING_RATIO,
+  })];
 }
 
 export type ArtifactRenderReviewDeps = {
