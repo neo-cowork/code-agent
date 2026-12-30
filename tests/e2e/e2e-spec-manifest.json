@@ -563,6 +563,18 @@
       "reason": "Three-lane notification triage (in-app toast/slot/env-bar + OS notification routing + single-fire return summary) E2E guard"
     },
     {
+      "path": "tests/e2e/thinking-collapse.spec.ts",
+      "bucket": "pr-required",
+      "ciStatus": "wired",
+      "entry": {
+        "workflow": ".github/workflows/swarm-ci.yml",
+        "job": "full",
+        "npmScript": "test:swarm:e2e",
+        "config": "tests/e2e/playwright.e2e.config.ts"
+      },
+      "reason": "ThinkingDigestBanner post-completion auto-collapse and interactive expand/re-collapse regression guard"
+    },
+    {
       "path": "tests/e2e/cross-tab-same-session-live-turn.spec.ts",
       "bucket": "pr-local-model",
       "ciStatus": "planned",

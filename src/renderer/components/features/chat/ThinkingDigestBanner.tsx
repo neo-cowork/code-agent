@@ -13,6 +13,61 @@ import { sanitizeThinkingForDisplay } from '../../../utils/toolGrouping';
 import { useTurnThinkingSteps } from '../../../utils/thinkingStepsPresentation';
 
 const EMPTY_TRACE_NODES: readonly TraceNode[] = [];
+const OPEN_FENCE_RE = /^[ \t]*(`{3,})[ \t]*([^`\r\n]*)$/;
+const STEPS_FALLBACK_INTERNAL_LINE_RE = new RegExp(
+  [
+    '\\b(?:lane_key|short_name|submission_key|attempt_completion)\\b',
+    '\\bevidence\\.commands\\b',
+    '(?<![A-Za-z0-9_])!(?:open|read|write|run)\\b',
+    '\\btest\\s+-[a-zA-Z](?=$|\\s|[`\'"),.;:!?\\]])',
+  ].join('|'),
+  'i',
+);
+
+function stripJsonCodeFences(text: string): string {
+  const lines = text.split(/\r?\n/);
+  const kept: string[] = [];
+  let index = 0;
+  while (index < lines.length) {
+    const openMatch = OPEN_FENCE_RE.exec(lines[index]);
+    if (!openMatch) {
+      kept.push(lines[index]);
+      index += 1;
+      continue;
+    }
+    const fenceLen = openMatch[1].length;
+    const info = openMatch[2].trim().toLowerCase();
+    const infoToken = info.split(/\s+/)[0] ?? '';
+    const closeRe = new RegExp(`^[ \\t]*\`{${fenceLen},}[ \\t]*$`);
+    let end = index + 1;
+    while (end < lines.length && !closeRe.test(lines[end])) {
+      end += 1;
+    }
+    const bodyLines = lines.slice(index + 1, end);
+    const firstNonEmpty = bodyLines.find((line) => line.trim().length > 0)?.trim() ?? '';
+    const isJsonFence = infoToken === 'json' || infoToken === 'jsonc'
+      || (info === '' && (firstNonEmpty.startsWith('{') || firstNonEmpty.startsWith('[')));
+    if (!isJsonFence) {
+      kept.push(...lines.slice(index, Math.min(end + 1, lines.length)));
+    }
+    index = end < lines.length ? end + 1 : lines.length;
+  }
+  return kept.join('\n');
+}
+
+function formatThinkingSegmentText(
+  text: string,
+  language: 'zh' | 'en',
+  stripInternalLines: boolean,
+): string {
+  const withoutJsonFences = stripInternalLines ? stripJsonCodeFences(text) : text;
+  const humanized = humanizeInternalText(withoutJsonFences, language).text;
+  const filtered = stripInternalLines
+    ? humanized.split('\n').filter((line) => !STEPS_FALLBACK_INTERNAL_LINE_RE.test(line)).join('\n')
+    : humanized;
+  // 思考是高速流式日志：连续空行压成单换行，否则 pre-line 保留的段落断让阅读割裂（爸 08-17 点名）
+  return filtered.replace(/\n{2,}/g, '\n').trim();
+}
 
 export interface TurnThinkingSegment {
   id: string;
@@ -183,13 +238,14 @@ export const ThinkingDigestBanner: React.FC<ThinkingDigestBannerProps> = ({
     return () => window.clearInterval(interval);
   }, [activeSegmentId]);
 
+  const showingStepsList = contentMode === 'steps' && steps.length > 0;
   const reasoningTextRevision = segments.map((segment) => segment.text).join('\u0000');
   useLayoutEffect(() => {
-    if (contentMode !== 'raw') return;
+    if (showingStepsList) return;
     const scroller = scrollerRef.current;
     if (!expanded || !scroller || !shouldFollowBottomRef.current) return;
     scroller.scrollTop = scroller.scrollHeight;
-  }, [contentMode, expanded, reasoningTextRevision]);
+  }, [showingStepsList, expanded, reasoningTextRevision]);
 
   if (segments.length === 0) {
     return pendingSinceMs === undefined
@@ -208,27 +264,7 @@ export const ThinkingDigestBanner: React.FC<ThinkingDigestBannerProps> = ({
   const seconds = Math.max(1, Math.ceil(durationMs / 1000));
   const duration = t.chat.thinkingDurationSeconds.replace('{seconds}', String(seconds));
 
-  if (contentMode === 'steps') {
-    if (steps.length === 0) {
-      const staticLabel = activeSegmentId
-        ? t.chat.thinkingActiveWithDuration.replace('{duration}', duration)
-        : t.thinkingSteps.thoughtWithoutSteps.replace('{seconds}', String(seconds));
-      return (
-        <div
-          className="py-0.5 text-xs leading-5 text-zinc-500"
-          data-testid="thinking-digest"
-          data-thinking-mode="steps"
-        >
-          <div className="flex min-w-0 items-center gap-2 py-0.5 text-zinc-500">
-            <Brain className="h-3.5 w-3.5 shrink-0" />
-            <span className={`min-w-0 truncate font-medium ${activeSegmentId ? 'streaming-thinking-shimmer' : ''}`}>
-              {staticLabel}
-            </span>
-          </div>
-        </div>
-      );
-    }
-
+  if (showingStepsList) {
     const activeStep = [...steps].reverse().find(
       (step) => step.state === 'running' || step.state === 'waiting-approval',
     );
@@ -287,19 +323,50 @@ export const ThinkingDigestBanner: React.FC<ThinkingDigestBannerProps> = ({
     );
   }
 
-  const showEnglishNote = !activeSegmentId && language === 'zh' && isMostlyEnglish(
-    segments.map((segment) => humanizeInternalText(segment.text, 'zh').text).join('\n'),
+  const isStepsFallback = contentMode === 'steps';
+  const displaySegments = segments
+    .map((segment) => ({
+      id: segment.id,
+      text: formatThinkingSegmentText(segment.text, uiLanguage, isStepsFallback),
+    }))
+    .filter((segment) => segment.text.length > 0);
+
+  if (isStepsFallback && displaySegments.length === 0) {
+    const staticLabel = activeSegmentId
+      ? t.chat.thinkingActiveWithDuration.replace('{duration}', duration)
+      : t.thinkingSteps.thoughtWithoutSteps.replace('{seconds}', String(seconds));
+    return (
+      <div
+        className="py-0.5 text-xs leading-5 text-zinc-500"
+        data-testid="thinking-digest"
+        data-thinking-mode="steps"
+      >
+        <div className="flex min-w-0 items-center gap-2 py-0.5 text-zinc-500">
+          <Brain className="h-3.5 w-3.5 shrink-0" />
+          <span className={`min-w-0 truncate font-medium ${activeSegmentId ? 'streaming-thinking-shimmer' : ''}`}>
+            {staticLabel}
+          </span>
+        </div>
+      </div>
+    );
+  }
+
+  const showEnglishNote = !isStepsFallback && !activeSegmentId && language === 'zh' && isMostlyEnglish(
+    displaySegments.map((segment) => segment.text).join('\n'),
   );
   const digestLabel = activeSegmentId
     ? t.chat.thinkingActiveWithDuration.replace('{duration}', duration)
-    : showEnglishNote
-      ? interpolate(t.chat.thinkingDigestEnglishNote, { duration })
-      : interpolatePlural(t.chat.thinkingDigestWithDuration, segments.length, { duration });
+    : isStepsFallback
+      ? t.thinkingSteps.thoughtWithoutSteps.replace('{seconds}', String(seconds))
+      : showEnglishNote
+        ? interpolate(t.chat.thinkingDigestEnglishNote, { duration })
+        : interpolatePlural(t.chat.thinkingDigestWithDuration, displaySegments.length, { duration });
 
   return (
     <div
       className="py-0.5 text-xs leading-5 text-zinc-500"
       data-testid="thinking-digest"
+      data-thinking-mode={isStepsFallback ? 'steps' : undefined}
       data-user-interacted={userInteracted ? 'true' : 'false'}
     >
       <button
@@ -336,11 +403,10 @@ export const ThinkingDigestBanner: React.FC<ThinkingDigestBannerProps> = ({
           }}
           style={{ scrollBehavior: prefersReducedMotion() ? 'auto' : 'smooth' }}
         >
-          {segments.map((segment, index) => (
+          {displaySegments.map((segment, index) => (
             <p key={segment.id} className="whitespace-pre-line font-mono">
-              {segments.length > 1 ? `${index + 1}. ` : ''}
-              {/* 思考是高速流式日志：连续空行压成单换行，否则 pre-line 保留的段落断让阅读割裂（爸 08-17 点名） */}
-              {humanizeInternalText(segment.text, uiLanguage).text.replace(/\n{2,}/g, '\n')}
+              {displaySegments.length > 1 ? `${index + 1}. ` : ''}
+              {segment.text}
             </p>
           ))}
         </div>
