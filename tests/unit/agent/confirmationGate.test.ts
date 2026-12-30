@@ -460,12 +460,14 @@ describe('ConfirmationGate', () => {
       } finally { locale.mockRestore(); }
     });
 
-    it('shows three redacted lines for default tools and says how much is left out', () => {
+    it('keeps only allowlisted fields in default previews, redacts secrets, caps long text, and reports remaining allowlisted items', () => {
       const preview = gate.buildPreview('custom_tool', {
         query: 'search term',
-        apiKey: 'plain-secret-with-no-recognizable-token-shape',
-        longText: 'a'.repeat(150),
-        fourthParam: 'should not appear',
+        title: 'API_KEY=plain-secret-with-no-recognizable-token-shape',
+        description: 'a'.repeat(150),
+        subject: 'fourth allowlisted param',
+        fourthParam: 'unregistered should be dropped',
+        apiKey: 'unregistered-secret-should-be-dropped',
         count: 42,
       });
       expect(preview).toBeDefined();
@@ -475,11 +477,12 @@ describe('ConfirmationGate', () => {
       const lines = preview!.diff!.split('\n');
       expect(lines).toHaveLength(4);
       expect(lines[0]).toBe('搜索内容: search term');
-      expect(lines[1]).toBe('详情: ***REDACTED***');
       expect(lines[1]).not.toContain('plain-secret-with-no-recognizable-token-shape');
-      expect(lines[2]).toBe(`详情: ${'a'.repeat(120)}…（另有 30 个字符未显示）`);
-      expect(lines[3]).toBe('更多: 另有 2 项未显示');
+      expect(lines[2]).toBe(`说明: ${'a'.repeat(120)}…（另有 30 个字符未显示）`);
+      expect(lines[3]).toBe('更多: 另有 1 项未显示');
       expect(preview!.diff).not.toContain('fourthParam');
+      expect(preview!.diff).not.toContain('unregistered');
+      expect(preview!.diff).not.toContain('详情:');
     });
 
     it('should return generic preview for non-write tools', () => {
@@ -490,15 +493,12 @@ describe('ConfirmationGate', () => {
       }
     });
 
-    it('reminder previews hide Reminder ID, and calendar previews show UID only when a title is unavailable', () => {
+    it('reminder previews hide Reminder ID, and calendar previews localize all fields and hide UID whenever title is present', () => {
       const update = gate.buildPreview('reminders_update', {
         list: 'Personal', reminder_id: 'x-apple-reminder://opaque-9f3c2a', title: 'pay electricity', remind_at_ms: 1_763_337_600_000,
       });
       const deleted = gate.buildPreview('reminders_delete', {
         list: 'Personal', reminder_id: 'x-apple-reminder://opaque-9f3c2a', title: 'wrong', remind_at_ms: 1,
-      });
-      const calendar = gate.buildPreview('calendar_delete_event', {
-        calendar: 'Work', event_uid: 'cal-opaque', title: 'Review',
       });
       expect(update?.diff).not.toContain('Reminder ID');
       expect(update?.diff).toContain('Title: pay electricity');
@@ -506,12 +506,84 @@ describe('ConfirmationGate', () => {
       expect(deleted?.diff).not.toContain('wrong');
       expect(deleted?.diff).not.toContain('Title:');
       expect(deleted?.diff).not.toContain('Remind At:');
-      expect(calendar?.diff).toContain('Title: Review');
-      expect(calendar?.diff).not.toContain('cal-opaque');
-      const calendarWithoutTitle = gate.buildPreview('calendar_delete_event', {
-        calendar: 'Work', event_uid: 'cal-opaque',
-      });
-      expect(calendarWithoutTitle?.diff).toContain('UID: cal-opaque');
+
+      const startMs = 1_763_337_600_000;
+      const endMs = 1_763_341_200_000;
+      const zhSpy = vi.spyOn(hostUiLocale, 'getHostUiLocale').mockReturnValue('zh');
+      try {
+        const calendarZh = gate.buildPreview('calendar_update_event', {
+          calendar: '工作',
+          event_uid: 'cal-opaque',
+          title: '季度评审',
+          start_ms: startMs,
+          end_ms: endMs,
+          location: '3F 会议室',
+          notes: '带上财报',
+        });
+        expect(calendarZh?.diff).toContain('日历: 工作');
+        expect(calendarZh?.diff).toContain('标题: 季度评审');
+        expect(calendarZh?.diff).toContain('开始: ');
+        expect(calendarZh?.diff).toContain('结束: ');
+        expect(calendarZh?.diff).toContain('地点: 3F 会议室');
+        expect(calendarZh?.diff).toContain('备注: 带上财报');
+        expect(calendarZh?.diff).not.toMatch(/\b(Calendar|Title|Start|End|Location|Notes|UID)\b/);
+        expect(calendarZh?.diff).not.toContain('cal-opaque');
+
+        const calendarWithoutTitleZh = gate.buildPreview('calendar_delete_event', {
+          calendar: '工作', event_uid: 'cal-opaque',
+        });
+        expect(calendarWithoutTitleZh?.diff).toContain('日程编号: cal-opaque');
+        expect(calendarWithoutTitleZh?.diff).not.toContain('UID:');
+      } finally {
+        zhSpy.mockRestore();
+      }
+
+      const enSpy = vi.spyOn(hostUiLocale, 'getHostUiLocale').mockReturnValue('en');
+      try {
+        const calendarEn = gate.buildPreview('calendar_update_event', {
+          calendar: 'Work',
+          event_uid: 'cal-opaque',
+          title: 'Quarterly Review',
+          start_ms: startMs,
+          end_ms: endMs,
+          location: 'Room 3F',
+          notes: 'Bring deck',
+        });
+        expect(calendarEn?.diff).toContain('Calendar: Work');
+        expect(calendarEn?.diff).toContain('Title: Quarterly Review');
+        expect(calendarEn?.diff).toContain('Start: ');
+        expect(calendarEn?.diff).toContain('End: ');
+        expect(calendarEn?.diff).toContain('Location: Room 3F');
+        expect(calendarEn?.diff).toContain('Notes: Bring deck');
+        expect(calendarEn?.diff).not.toContain('cal-opaque');
+        expect(calendarEn?.diff).not.toContain('UID:');
+
+        const calendarWithoutTitleEn = gate.buildPreview('calendar_delete_event', {
+          calendar: 'Work', event_uid: 'cal-opaque',
+        });
+        expect(calendarWithoutTitleEn?.diff).toContain('Event ID: cal-opaque');
+      } finally {
+        enSpy.mockRestore();
+      }
+    });
+
+    it('blocks image_analyze.detail (low/high/auto) in generic host preview', () => {
+      for (const detail of ['low', 'high', 'auto']) {
+        for (const loc of ['zh', 'en'] as const) {
+          const spy = vi.spyOn(hostUiLocale, 'getHostUiLocale').mockReturnValue(loc);
+          try {
+            const preview = gate.buildPreview('image_analyze', {
+              path: '/Users/demo/Pictures/receipt.png',
+              prompt: 'Read total',
+              detail,
+            });
+            expect(preview?.diff).toContain('Read total');
+            expect(preview?.diff).not.toMatch(/\b(detail|low|high|auto)\b/iu);
+          } finally {
+            spy.mockRestore();
+          }
+        }
+      }
     });
   });
 
@@ -544,35 +616,40 @@ describe('ConfirmationGate', () => {
       data: '[["a",1],["b",2]]', output_path: 'exports/sales.xlsx',
     };
 
-    it('excel_generate (model order): save location kept, no raw keys, zh', () => {
+    it('excel_generate (model order): save location kept, unregistered data dropped, no raw keys, zh', () => {
       withLocale('zh', () => {
         const diff = getConfirmationGate().buildPreview('excel_generate', excelArgs)?.diff ?? '';
-        expect(diff).toBe('保存到: exports/sales.xlsx\n标题: Sales\n工作表: Sales\n更多: 另有 2 项未显示');
-        expect(diff).not.toMatch(/output_path|sheet_name|theme|dry_run|dry run/);
+        expect(diff).toBe('保存到: exports/sales.xlsx\n标题: Sales\n工作表: Sales\n更多: 另有 1 项未显示');
+        expect(diff).not.toMatch(/output_path|sheet_name|theme|dry_run|dry run|详情/);
       });
     });
 
     it('excel_generate: en labels', () => {
       withLocale('en', () => {
         const diff = getConfirmationGate().buildPreview('excel_generate', excelArgs)?.diff ?? '';
-        expect(diff).toBe('Save to: exports/sales.xlsx\nTitle: Sales\nSheet: Sales\nMore: 2 more not shown');
+        expect(diff).toBe('Save to: exports/sales.xlsx\nTitle: Sales\nSheet: Sales\nMore: 1 more not shown');
       });
     });
 
-    it('unknown key uses generic label and keeps value; *_id hidden; true/false hidden', () => {
+    it('unregistered keys (flavor/page_size/chart_mode) are strictly dropped instead of washed through Details/详情', () => {
       withLocale('en', () => {
-        const diff = getConfirmationGate().buildPreview('some_tool', { dry_run: 'false', task_id: 'abc', flavor: 'mint' })?.diff;
-        expect(diff).toBe('Details: mint');
+        expect(getConfirmationGate().buildPreview('some_tool', { dry_run: 'false', task_id: 'abc', flavor: 'mint' })?.diff).toBeUndefined();
+      });
+      withLocale('zh', () => {
+        expect(getConfirmationGate().buildPreview('pdf_generate', { output_path: 'a.pdf', page_size: 'Letter' })?.diff).toBe('保存到: a.pdf');
+        expect(getConfirmationGate().buildPreview('ppt_generate', { title: 'Deck', chart_mode: 'auto' })?.diff).toBe('标题: Deck');
       });
     });
 
-    it('numbers, lists and objects are shown instead of dropped; switches and ids stay hidden at every depth', () => {
+    it('registered nested objects keep only allowlisted child keys and hide switches/ids at every depth', () => {
       withLocale('zh', () => {
         const preview = (params: Record<string, unknown>) => getConfirmationGate().buildPreview('some_tool', params)?.diff;
-        expect(preview({ count: 42 })).toBe('详情: 42');
-        expect(preview({ data: { title: '周会', seats: 8, room: { floor: 3, room_id: 'r-1', open: true } } })).toBe('详情: 标题：周会，8，（3）');
+        expect(preview({ count: 42 })).toBeUndefined();
+        expect(preview({
+          body: { title: '周会', seats: 8, description: '复盘', content: { subject: '议题', room_id: 'r-1', open: true, internal_header: 'private_marker' } },
+        })).toBe('请求内容: 标题：周会，说明：复盘，内容：（主题：议题）');
         expect(preview({ worksheet_id: 7, dry_run: true, options: { taskId: 't-1', force: false }, nothing: null, list: [] })).toBeUndefined();
-        expect(preview({ a: { b: { c: { d: { e: { f: 'deep' } } } } } })).toBe('详情: （（（（另有 1 项未显示））））');
+        expect(preview({ body: { content: { body: { content: { body: { title: 'deep' } } } } } })).toBe('请求内容: 内容：（请求内容：（内容：（请求内容：（另有 1 项未显示））））');
       });
     });
 
@@ -601,23 +678,23 @@ describe('ConfirmationGate', () => {
       });
     });
 
-    it('counts list items that do not fit, even when the first one is oversized', () => {
+    it('counts list items that do not fit on allowlisted list keys, even when the first one is oversized', () => {
       withLocale('en', () => {
-        const preview = (rows: unknown[]) => getConfirmationGate().buildPreview('some_tool', { rows })?.diff;
-        expect(preview(Array.from({ length: 50 }, (_, i) => i))).toBe('Details: 0; 1; 2; 3; 4; 45 more not shown');
-        expect(preview(['x'.repeat(300), 'y', 'z'])).toBe(`Details: ${'x'.repeat(240)}… (60 more characters not shown); 2 more not shown`);
+        const preview = (notes: unknown[]) => getConfirmationGate().buildPreview('some_tool', { notes })?.diff;
+        expect(preview(Array.from({ length: 50 }, (_, i) => i))).toBe('Notes: 0; 1; 2; 3; 4; 45 more not shown');
+        expect(preview(['x'.repeat(300), 'y', 'z'])).toBe(`Notes: ${'x'.repeat(240)}… (60 more characters not shown); 2 more not shown`);
       });
     });
 
-    it('redacts secret-like values at every depth', () => {
+    it('redacts secret-like values at every depth inside allowlisted fields and drops unregistered secret keys', () => {
       withLocale('en', () => {
         const diff = getConfirmationGate().buildPreview('some_tool', {
-          config: { user: { api_key: 'plain-one', password: ['plain-two'] }, headers: [{ name: 'Authorization', value: 'plain-three' }] },
+          body: { content: { api_key: 'plain-one', password: ['plain-two'] }, notes: [{ name: 'Authorization', value: 'plain-three' }] },
           token: { inner: 'plain-four' },
           notes: ['password=plain-five', 'api_token: plain-six'],
         })?.diff ?? '';
         expect(diff).not.toMatch(/plain-(one|two|three|four|five|six)/);
-        expect(diff.match(/REDACTED/g)).toHaveLength(6);
+        expect(diff.match(/REDACTED/g)).toHaveLength(3);
       });
     });
 
@@ -638,11 +715,14 @@ describe('ConfirmationGate', () => {
       });
     });
 
-    it('keeps secret redaction', () => {
+    it('keeps secret redaction for allowlisted fields and drops unregistered api_key', () => {
       withLocale('en', () => {
-        const diff = getConfirmationGate().buildPreview('some_tool', { api_key: 'sk-secret' })?.diff ?? '';
-        expect(diff).not.toContain('sk-secret');
-        expect(diff).toContain('REDACTED');
+        const dropped = getConfirmationGate().buildPreview('some_tool', { api_key: 'sk-secret' })?.diff ?? '';
+        expect(dropped).not.toContain('sk-secret');
+        expect(dropped).toBe('');
+        const redacted = getConfirmationGate().buildPreview('some_tool', { description: 'api_key=sk-secret' })?.diff ?? '';
+        expect(redacted).not.toContain('sk-secret');
+        expect(redacted).toContain('REDACTED');
       });
     });
 
@@ -704,11 +784,11 @@ describe('ConfirmationGate', () => {
       withDataDir(() => {
         withLocale('zh', () => {
           expect(getConfirmationGate().buildPreview('excel_generate', params)?.diff)
-            .toBe('保存到: 你上传的文件：合同金额整理.xlsx\n标题: 合同金额整理\n工作表: 金额明细\n更多: 另有 2 项未显示');
+            .toBe('保存到: 你上传的文件：合同金额整理.xlsx\n标题: 合同金额整理\n工作表: 金额明细\n更多: 另有 1 项未显示');
         });
         withLocale('en', () => {
           expect(getConfirmationGate().buildPreview('excel_generate', params)?.diff)
-            .toBe('Save to: Your uploaded file: 合同金额整理.xlsx\nTitle: 合同金额整理\nSheet: 金额明细\nMore: 2 more not shown');
+            .toBe('Save to: Your uploaded file: 合同金额整理.xlsx\nTitle: 合同金额整理\nSheet: 金额明细\nMore: 1 more not shown');
         });
       });
     });
