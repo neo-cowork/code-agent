@@ -186,7 +186,7 @@ const DELEGATION_TOOLS = new Set([
 // 会话内部任务清单状态跟踪工具（resource(session, tasks)）— 无磁盘文件写入、无命令执行、无外发副作用。
 // 放在分类器规则层而非 requiresPermission=false，使显式用户 deny/ask 规则、readOnly 探索档、
 // peer-origin 与 skill 边界仍照常生效。
-const SESSION_PLANNING_STATE_TOOLS = new Set([
+export const SESSION_PLANNING_STATE_TOOLS = new Set([
   'task_create',
   'task_update',
   'TaskManager',

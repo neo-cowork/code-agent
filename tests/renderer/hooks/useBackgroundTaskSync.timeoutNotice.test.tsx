@@ -14,7 +14,7 @@ const background = vi.hoisted(() => ({
   drainNotifications: vi.fn<() => Promise<TaskNotification[]>>(async () => []),
 }));
 const warn = vi.hoisted(() => vi.fn());
-vi.mock('../../../src/renderer/utils/logger', () => ({ createLogger: () => ({ warn, info: vi.fn(), debug: vi.fn() }) }));
+vi.mock('../../../src/renderer/utils/logger', () => ({ createLogger: () => ({ warn, info: vi.fn(), debug: vi.fn(), error: vi.fn() }) }));
 vi.mock('../../../src/renderer/stores/backgroundTaskStore', () => ({
   useBackgroundTaskStore: (select: (state: typeof background) => unknown) => select(background),
 }));

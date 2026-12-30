@@ -266,25 +266,29 @@ export class SessionCommandCenter {
     const previous = tasks.findLast((task) => task.submissionKey === input.submissionKey);
     const match = alreadyRunning ?? previous;
     const ledger = this.ledger(input.sessionId);
-    if (match && !TERMINAL.has(match.status) && this.shellHold.commands.canRestart(match, input)) {
-      const live = this.tasks(input.sessionId).get(match.id);
+    // The helper is gone by the time its slot is taken again, so a full pool can only mean "wait", never "ask".
+    const restart = (id: string) => {
+      const live = this.tasks(input.sessionId).get(id);
       if (!live) throw new Error('TASK_SETTLEMENT_UNAVAILABLE');
       return this.shellHold.commands.restart(live, ledger, (detail) => this.settle(live, 'cancelled', detail),
-        this.manager, () => this.spawn(input, true), (id) => this.launchIfPresent(input.sessionId, id));
-    }
+        this.manager, () => this.spawn({ ...input, queueWhenFull: true }, true), (next) => this.launchIfPresent(input.sessionId, next));
+    };
+    if (match && !TERMINAL.has(match.status) && this.shellHold.commands.canRestart(match, input)) return restart(match.id);
     if (alreadyRunning) {
       this.linkPlanningRow(alreadyRunning);
       return { outcome: 'already_running', task: { ...alreadyRunning } };
     }
     const id = taskId();
+    // The stopped command's own helper must not be what keeps its re-run out.
+    const helperId = this.shellHold.commands.leftoverHelper(input, tasks);
     const admission = ledger.admit({
       workItemId: id,
       sessionId: input.sessionId,
       laneKey: input.laneKey,
       submissionKey: input.submissionKey,
-    }, { queueWhenFull: input.queueWhenFull, priority, timedOutId: this.shellHold.commands.canRestart(previous, input) ? previous?.id : undefined });
+    }, { queueWhenFull: input.queueWhenFull && !helperId, priority, timedOutId: this.shellHold.commands.canRestart(previous, input) ? previous?.id : undefined });
 
-    if (admission.outcome === 'requires_choice') return { outcome: 'requires_choice', active: this.active(input.sessionId) };
+    if (admission.outcome === 'requires_choice') return helperId ? restart(helperId) : { outcome: 'requires_choice', active: this.active(input.sessionId) };
     if (admission.outcome === 'reused') {
       const reused = tasks.find((task) => task.id === admission.slot.workItemId);
       if (!reused) throw new Error(`Reused task ${admission.slot.workItemId} is missing from the session ledger`);
@@ -657,7 +661,7 @@ export class SessionCommandCenter {
   }
 
   private projectProgress(task: SessionCommandTask): void {
-    if (!TERMINAL.has(task.status)) projectSessionCommandTask(this.shellHold.commands.display(task), false, this.userRuleContexts.get(task)?.roleId);
+    if (!TERMINAL.has(task.status)) this.projectTask(task);
   }
 
   private async handleTaskEvent(event: TaskManagerEvent): Promise<void> {
@@ -875,10 +879,10 @@ export class SessionCommandCenter {
   private applyToolCallEnd(task: SessionCommandTask, result: ToolResult): void {
     const mapKey = `${task.id}:${result.toolCallId}`;
     const tool = this.toolNamesByCallId.get(mapKey) ?? task.progress?.lastToolStep?.tool;
-    if (wasActionExecuted(result)) this.shellHold.commands.noteForegroundWork(task.id, tool, this.shellCommandsByCallId.get(mapKey));
+    const command = this.shellCommandsByCallId.get(mapKey);
     this.toolNamesByCallId.delete(mapKey);
     this.shellCommandsByCallId.delete(mapKey);
-    this.shellHold.noteToolCallEnd(task.id, result, () => this.projectProgress(task));
+    this.shellHold.noteToolCallEnd(task.id, result, () => this.projectProgress(task), tool, command);
 
     if (result.success) {
       const progress = withSuccessfulToolCall(task.progress, result, tool);
@@ -1118,7 +1122,7 @@ export class SessionCommandCenter {
   }
 
   private projectTask(task: SessionCommandTask): void {
-    projectSessionCommandTask(task, TERMINAL.has(task.status), this.userRuleContexts.get(task)?.roleId);
+    projectSessionCommandTask(this.shellHold.commands.display(task), TERMINAL.has(task.status), this.userRuleContexts.get(task)?.roleId);
   }
 }
 

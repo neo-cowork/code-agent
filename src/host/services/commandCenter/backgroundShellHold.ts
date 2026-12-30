@@ -1,4 +1,5 @@
 import { DelegatedCommands } from './timedOutCommandRerun';
+import { wasActionExecuted } from './executedTaskActions';
 import type { ToolResult } from '../../../shared/contract/tool';
 import { MCP_TIMEOUTS, SUBAGENT_COMPLETION_NOTIFICATIONS } from '../../../shared/constants/timeouts';
 import { getHeldBackgroundShellCopy } from '../../../shared/i18n/heldBackgroundShell';
@@ -78,12 +79,15 @@ export class BackgroundShellHold {
   private readonly trailingLaunchByTask = new Map<string, string>();
   private readonly pendingByTask = new Map<string, Pending>();
 
-  noteToolCallEnd(taskId: string, result: ToolResult, refresh?: () => void): void {
+  noteToolCallEnd(taskId: string, result: ToolResult, refresh?: () => void, tool?: string, command?: string): void {
     const shellId = readLaunchedShellId(result);
     if (shellId) {
       this.commands.record(taskId, shellId, refresh);
       this.trailingLaunchByTask.set(taskId, shellId);
-    } else this.trailingLaunchByTask.delete(taskId);
+    } else {
+      this.trailingLaunchByTask.delete(taskId);
+      if (wasActionExecuted(result)) this.commands.noteForegroundWork(taskId, tool, command);
+    }
   }
 
   isHeld(taskId: string): boolean {

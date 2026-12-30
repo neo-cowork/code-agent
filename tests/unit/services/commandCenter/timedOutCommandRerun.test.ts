@@ -6,6 +6,7 @@ import { execFileSync } from 'node:child_process';
 import { en } from '../../../../src/renderer/i18n/en';
 import { zh } from '../../../../src/renderer/i18n/zh';
 import { formatSessionTaskOutput } from '../../../../src/renderer/utils/sessionTaskPresentation';
+import { resolveToolCallTerminalState } from '../../../../src/renderer/utils/toolCallTerminalState';
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
@@ -17,7 +18,7 @@ import { getSessionCommandCenter, SessionCommandCenter } from '../../../../src/h
 import { createForegroundWake } from '../../../../src/host/services/commandCenter/foregroundWake';
 import { delegatedPlanText } from '../../../../src/host/services/commandCenter/delegationGuidance';
 import { modelVisibleToolOutput } from '../../../../src/host/tools/toolResultMessageContent';
-import { resetSessionTaskConcurrencyPoolForTest } from '../../../../src/host/services/commandCenter/sessionTaskSlotLedger';
+import { getSessionTaskConcurrencyPool, resetSessionTaskConcurrencyPoolForTest } from '../../../../src/host/services/commandCenter/sessionTaskSlotLedger';
 import { getBackgroundTaskLedger, resetBackgroundTaskLedgerForTest } from '../../../../src/host/task/backgroundTaskLedger';
 import { installBackgroundTaskEventAdapters, resetBackgroundTaskEventAdaptersForTest } from '../../../../src/host/task/backgroundTaskSnapshotAdapters';
 import { executeDelegateTask, executeTaskStatus } from '../../../../src/host/tools/modules/commandCenter/sessionCommandCenter';
@@ -59,14 +60,14 @@ let sessionId: string;
 const shells: string[] = [];
 vi.mock('../../../../src/host/task/userApprovalRequest', () => ({ userWantsApproval: vi.fn() }));
 const rerun = 'The background task that was just stopped for running too long: please run it again in the background.';
-async function noticeReceipt(key: string, title: string, prompt: string, lane = 'files') {
+async function noticeReceipt(key: string, title: string, prompt: string, lane = 'files', options: Parameters<typeof executeDelegateTask>[4] = {}) {
   const spy = vi.spyOn(getSessionManager(), 'getMessages').mockResolvedValue([
     { id: 'rerun', role: 'user', content: rerun, timestamp: Date.now() },
   ]);
   try {
     const result = await executeDelegateTask({
       submission_key: key, title, lane_key: lane, prompt, short_name: 'Backup',
-    }, { ...context(), sourceMessageId: 'rerun' }, allow);
+    }, { ...context(), sourceMessageId: 'rerun' }, allow, undefined, options);
     if (!result.ok) throw new Error(result.error);
     return result;
   } finally {
@@ -91,14 +92,28 @@ async function delegate(key = 'backup', title = 'Weekly backup', lane = 'files',
   if (!result.ok) throw new Error(result.error);
   return result.meta?.sessionTask;
 }
+/** Live helpers of other conversations. They share the global limit of four with this one. */
+async function occupyFromOtherSessions(count: number) {
+  const own = sessionId;
+  const others: string[] = [];
+  try {
+    for (let index = 0; index < count; index += 1) {
+      others.push(sessionId = crypto.randomUUID());
+      expect(await delegate(`busy-${index}`, `Budget ${index}`, `lane-${index}`, `Prepare budget ${index}`)).toMatchObject({ outcome: 'accepted' });
+    }
+  } finally {
+    sessionId = own;
+  }
+  return others;
+}
 async function query() {
   const result = await executeTaskStatus({}, { ...context(), sourceMessageId: 'one-turn' }, allow);
   if (!result.ok) throw new Error(result.error);
   return result;
 }
-function tool(id: string, shellId?: string) {
+function tool(id: string, shellId?: string, name = 'Bash', args: Record<string, unknown> = {}) {
   const call = crypto.randomUUID();
-  manager.emit('agent', sessionId, { type: 'tool_call_start', data: { id: call, name: 'Bash', arguments: {} } }, id);
+  manager.emit('agent', sessionId, { type: 'tool_call_start', data: { id: call, name, arguments: args } }, id);
   manager.emit('agent', sessionId, { type: 'tool_call_end', data: { toolCallId: call, success: true, output: 'ok',
     ...(shellId ? { metadata: { background: true, taskId: shellId } } : {}) } }, id);
 }
@@ -106,7 +121,7 @@ function launch(id: string, limit = 180, command = 'sleep 20', displayCommand?: 
   const shell = startBackgroundTask(command, workspace, limit, { sessionId, displayCommand });
   if (!shell.taskId) throw new Error(shell.error);
   shells.push(shell.taskId);
-  tool(id, shell.taskId);
+  tool(id, shell.taskId, 'Bash', { command: displayCommand ?? command, run_in_background: true });
   return shell.taskId;
 }
 async function expired(shell: string) {
@@ -122,6 +137,10 @@ function first() {
 describe('delegated shell time limit', () => {
   beforeEach(async () => {
     vi.clearAllMocks();
+    // Nobody accepts a capacity question here: its last option declines the task.
+    vi.mocked(promptUserInChat).mockImplementation(async ([card]) => ({
+      status: 'answered', response: { requestId: 'capacity', answers: { [card.header]: card.options!.at(-1)!.label } },
+    }));
     language = 'en';
     workspace = realpathSync(mkdtempSync(join(tmpdir(), 'backup-rerun-')));
     dataDir = mkdtempSync(join(tmpdir(), 'rerun-data-'));
@@ -219,7 +238,7 @@ describe('delegated shell time limit', () => {
     expect(sendMessage).not.toHaveBeenCalled();
   });
 
-  it.each(['Run report.sh again.', 'Run my-weekly.sh again.', 'Run weekly.sh.bak again.', 'Run archive/weekly.sh again.', 'Send the weekly report again.'])(
+  it.each(['Run report.sh again.', 'Run my-weekly.sh again.', 'Run weekly.sh.bak again.', 'Run archive/weekly.sh again.', 'Send the weekly report again.', 'Compare it with https://example.com/weekly.sh first.'])(
     'leaves other work alone when the re-run turn drafts: %s', async (plan) => {
       mkdirSync(join(workspace, 'archive'));
       writeFileSync(join(workspace, 'archive', 'weekly.sh'), '#!/bin/sh\n');
@@ -385,6 +404,37 @@ describe('delegated shell time limit', () => {
     },
   );
 
+  it.each(['before its first command', 'between two commands'])('does not replay work done %s on an ordinary repeat, but one click still re-runs the command', async (when) => {
+    const id = first().id;
+    if (when === 'between two commands') await expired(launch(id));
+    tool(id, undefined, 'mail_send');
+    await expired(startScript());
+    expect(await delegate()).toMatchObject({ outcome: 'reused' });
+    expect(await delegate('another')).toMatchObject({ outcome: 'reused' });
+    expect(manager.cancelBackgroundTask).not.toHaveBeenCalled();
+    expect(manager.startBackgroundTask).toHaveBeenCalledOnce();
+    expect(await retryFromNotice('backup', 'Weekly backup', 'Run ./weekly.sh again.')).toMatchObject({ outcome: 'accepted' });
+    expect(manager.startBackgroundTask).toHaveBeenCalledTimes(2);
+  });
+
+  it('an ordinary repeat still starts again when the helper only planned and looked before the launch', async () => {
+    const id = first().id;
+    tool(id, undefined, 'task_create');
+    tool(id, undefined, 'Read');
+    tool(id, undefined, 'Bash', { command: 'ls -la; cat weekly.sh 2>/dev/null' });
+    await expired(startScript());
+    expect(await delegate()).toMatchObject({ outcome: 'accepted' });
+    expect(manager.startBackgroundTask).toHaveBeenCalledTimes(2);
+  });
+
+  it('counts a write to a file whose name only starts like the null device as work', async () => {
+    const id = first().id;
+    await expired(startScript());
+    tool(id, undefined, 'Bash', { command: 'date > /dev/null.txt' });
+    expect(await delegate()).toMatchObject({ outcome: 'reused' });
+    expect(manager.startBackgroundTask).toHaveBeenCalledOnce();
+  });
+
   it('keeps original post-processing private during the tracked retry', async () => {
     complete(first().id);
     expect(await delegate('build', 'Weekly build', 'build', 'Run ./weekly.sh then summarize the result in report.md')).toMatchObject({ outcome: 'accepted' });
@@ -529,11 +579,21 @@ describe('delegated shell time limit', () => {
     const ledger = getBackgroundTaskLedger();
     await expired(launch(id));
     const label = locale === 'zh' ? '命令已超时停止' : 'command timed out';
+    // The chat step that was handed over reads the same row, keyed by the hand-off's own id.
+    const step = () => resolveToolCallTerminalState({ sessionId, tasks: [{ ...ledger.getTask(id)!, toolCallId: 'host-handoff:1' }],
+      toolCall: { id: 'step', name: 'Bash', arguments: {}, result: { toolCallId: 'step', success: false, error: 'HANDED_OFF_TO_BACKGROUND',
+        metadata: { code: 'HANDED_OFF_TO_BACKGROUND', handoffTaskToolCallId: 'host-handoff:1' } } } }).state;
+    expect(step()).toBe('failed');
+    await center.cancel(sessionId);
+    tool(id);
+    expect(ledger.getTask(id)?.status).toBe('running');
+    expect(step()).toBe('failed');
     expect(ledger.getTask(id)?.title).toContain(label);
     expect(ledger.getTask(id)?.metadata?.shortName).toContain(label);
     expect(first().title).toBe('Weekly backup');
     launch(id, 20_000);
     expect(ledger.getTask(id)).toMatchObject({ title: 'Weekly backup', status: 'running' });
+    expect(step()).toBe('running');
     expect(ledger.getTask(id)?.metadata?.shortName).not.toContain(label);
   });
 
@@ -669,6 +729,111 @@ describe('delegated shell time limit', () => {
     expect(manager.cancelBackgroundTask).not.toHaveBeenCalled();
   });
 
+  // The recorded draft whose click only got "the pool is full": a new key on a new lane, while the stopped
+  // command's own helper held one of the four slots.
+  const recordedDraft = '用户要求重新运行之前因达到 30 分钟运行时限而被停止的备份任务。请在后台用 Bash 以 run_in_background 方式运行 ./weekly.sh'
+    + '（脚本位于会话工作目录 /Volumes/none/zh-D 下，若该路径不存在，请在该工作区及其上级目录中查找 weekly.sh 后再运行；找不到脚本就如实报告找不到，'
+    + '不要凭空创建脚本）。不要设置 timeout。脚本运行结束后（成功或失败）如实报告退出状态和关键输出。';
+
+  it.each([['zh', false], ['en', false], ['en', true]] as const)(
+    'one click ends the stopped command\'s own helper when it fills the pool, without a question (%s, host hand-off %s)', async (locale, handoff) => {
+      language = locale;
+      const id = first().id;
+      await expired(startScript());
+      await occupyFromOtherSessions(3);
+      const ledger = getBackgroundTaskLedger();
+      ledger.drainNotifications(sessionId);
+      const pool = getSessionTaskConcurrencyPool();
+      expect(pool.runningCount()).toBe(4);
+      const running: number[] = [];
+      manager.startBackgroundTask.mockImplementation(async () => { running.push(pool.runningCount()); });
+      const starts = manager.startBackgroundTask.mock.calls.length;
+      const retry = await noticeReceipt('rerun-a', '重新在后台运行备份脚本', recordedDraft, 'rerun', handoff ? { handoffQueueWhenFull: true } : {});
+      expect(retry.meta?.sessionTask).toMatchObject({ outcome: 'accepted' });
+      expect(retry.output).toContain(locale === 'zh' ? '「Backup」已重新开始' : '"Backup" has started again');
+      expect(promptUserInChat).not.toHaveBeenCalled();
+      expect(manager.startBackgroundTask).toHaveBeenCalledTimes(starts + 1);
+      expect(manager.startBackgroundTask.mock.calls.at(-1)![2]).toContain('Use Bash once with command "./weekly.sh"');
+      expect(running).toEqual([4]);
+      expect(manager.cancelBackgroundTask.mock.calls).toEqual([[id, 'idle-reaped']]);
+      expect(center.active(sessionId)).toMatchObject([{ submissionKey: 'rerun-a', status: 'running' }]);
+      expect(ledger.getTask(id)).toMatchObject({ status: 'cancelled', metadata: { commandTimedOut: true } });
+      expect(ledger.getTask(id)?.failure).toBeUndefined();
+      expect(ledger.drainNotifications(sessionId)).toEqual([]);
+      expect(projected).not.toHaveBeenCalled();
+      expect(sendMessage).not.toHaveBeenCalled();
+      expect(wakeFailure).not.toHaveBeenCalled();
+    });
+
+  it('waits for the final result check of the helper that fills the pool', async () => {
+    let finish!: () => void;
+    vi.mocked(turnJudgeReady).mockReturnValueOnce(true);
+    vi.mocked(readTurnSignals).mockReturnValueOnce(new Promise((resolve) => { finish = () => resolve({}); }));
+    await expired(startScript());
+    await occupyFromOtherSessions(3);
+    complete(first().id);
+    const retry = retryFromNotice('rerun-a', 'Run again', recordedDraft, 'rerun');
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(manager.startBackgroundTask).toHaveBeenCalledTimes(4);
+    finish();
+    expect(await retry).toMatchObject({ outcome: 'accepted' });
+    expect(first().status).toBe('completed');
+    expect(manager.cancelBackgroundTask).not.toHaveBeenCalled();
+    expect(promptUserInChat).not.toHaveBeenCalled();
+    expect(manager.startBackgroundTask).toHaveBeenCalledTimes(5);
+  });
+
+  it('gives the freed slot to work that already waits elsewhere and queues the re-run instead of asking', async () => {
+    await expired(startScript());
+    const others = await occupyFromOtherSessions(3);
+    const own = sessionId;
+    sessionId = others[0];
+    const waiting = await executeDelegateTask({ submission_key: 'waiting', title: 'Waiting', lane_key: 'waiting', prompt: 'Prepare the rota',
+      short_name: 'Rota' }, context(), allow, undefined, { handoffQueueWhenFull: true });
+    sessionId = own;
+    expect(waiting.ok && waiting.meta?.sessionTask).toMatchObject({ outcome: 'queued' });
+    expect(await retryFromNotice('rerun-a', 'Run again', recordedDraft, 'rerun')).toMatchObject({ outcome: 'queued' });
+    expect(getSessionTaskConcurrencyPool().runningCount()).toBe(4);
+    expect(center.active(others[0])).toMatchObject([{ status: 'running' }, { submissionKey: 'waiting', status: 'running' }]);
+    expect(promptUserInChat).not.toHaveBeenCalled();
+    manager.emit('task_completed', { type: 'task_completed', sessionId: others[1],
+      data: { taskId: center.active(others[1])[0].id, conclusion: 'Done.' } });
+    await vi.waitFor(() => expect(center.active(sessionId)).toMatchObject([{ submissionKey: 'rerun-a', status: 'running' }]));
+    expect(getSessionTaskConcurrencyPool().runningCount()).toBe(4);
+  });
+
+  it.each([
+    ['the pool is full of other live work', recordedDraft, 'completed'],
+    ['the helper launched the command again', recordedDraft, 'relaunched'],
+    ['the draft names other work', 'Run report.sh again.', 'open'],
+    ['its re-run is already under way', 'Run ./weekly.sh once more.', 'rerunning'],
+  ])('still asks and ends nothing when %s', async (_, plan, helper) => {
+    const id = first().id;
+    await expired(startScript());
+    if (helper === 'completed') { tool(id); complete(id); }
+    if (helper === 'relaunched') launch(id, 20_000, 'sh ./weekly.sh', './weekly.sh');
+    if (helper === 'rerunning') expect(await retryFromNotice('rerun-0', 'Repeat', recordedDraft, 'rerun-0')).toMatchObject({ outcome: 'accepted' });
+    await occupyFromOtherSessions({ completed: 4, rerunning: 2 }[helper] ?? 3);
+    const starts = manager.startBackgroundTask.mock.calls.length;
+    expect(await retryFromNotice('rerun-a', 'Run again', plan, 'rerun')).toMatchObject({ outcome: 'declined' });
+    expect(promptUserInChat).toHaveBeenCalledOnce();
+    expect(manager.cancelBackgroundTask).not.toHaveBeenCalled();
+    expect(manager.startBackgroundTask).toHaveBeenCalledTimes(starts);
+    expect(first().status).toBe(helper === 'completed' ? 'completed' : 'running');
+    expect(getSessionTaskConcurrencyPool().runningCount()).toBe(4);
+  });
+
+  it('a second click still finds the script after the re-run also reached its limit', async () => {
+    await expired(startScript());
+    await retryFromNotice('rerun-a', 'Run again', recordedDraft, 'rerun-a');
+    const second = center.active(sessionId).at(-1)!.id;
+    for (const id of [first().id, second]) { if (id === second) await expired(launch(id, 200, 'sh ./weekly.sh', './weekly.sh')); tool(id); complete(id); }
+    expect(await retryFromNotice('rerun-b', 'Run again', recordedDraft, 'rerun-b')).toMatchObject({ outcome: 'accepted' });
+    const sent = manager.startBackgroundTask.mock.calls.at(-1)![2];
+    expect(sent).toContain('Use Bash once with command "./weekly.sh"');
+    expect(sent).toContain('Archive weekly reports');
+  });
+
   it('session full of other live tasks still requires a choice and never starts a third', async () => {
     const shell = launch(first().id);
     tool(first().id);
@@ -678,9 +843,6 @@ describe('delegated shell time limit', () => {
       expect(await delegate(key, key, key)).toMatchObject({ outcome: 'accepted' });
       launch(center.active(sessionId).at(-1)!.id, 20_000);
     }
-    vi.mocked(promptUserInChat).mockImplementationOnce(async ([card]) => ({
-      status: 'answered', response: { requestId: 'capacity', answers: { [card.header]: card.options!.at(-1)!.label } },
-    }));
     expect(await delegate()).toMatchObject({ outcome: 'declined' });
     expect(promptUserInChat).toHaveBeenCalledOnce();
     expect(center.active(sessionId).filter((task) => task.status === 'running')).toHaveLength(2);

@@ -1,7 +1,7 @@
 import { existsSync, realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, dirname, resolve } from 'node:path';
-import { READ_ONLY_TOOLS } from '../../tools/permissionClassifier';
+import { READ_ONLY_TOOLS, SESSION_PLANNING_STATE_TOOLS } from '../../tools/permissionClassifier';
 import { isBashToolName } from '../../tools/toolNames';
 import { BASH } from '../../../shared/constants';
 import { buildDelegatedTaskPrompt, delegatedPlanText } from './delegationGuidance';
@@ -24,7 +24,7 @@ interface Launch {
 function isProgressPoll(command: string): boolean {
   // Recognize only simple observations. Substitutions, file writes and unknown
   // stages may have side effects and must not be interrupted to admit a retry.
-  return command.replace(/(?:\d?>\s*\/dev\/null\b|2>&1)/g, '').split(/&&|[;|\n]/).every((part) =>
+  return command.replace(/(?:\d?>\s*\/dev\/null(?=$|[\s;&|])|2>&1)/g, '').split(/&&|[;|\n]/).every((part) =>
     !part.trim() || /^(?:sleep|ps|pgrep|ls|stat|du|df|pwd|wc|tail|head|cat|grep|date|test|echo)(?:\s+[^&><`$()]*)?$/.test(part.trim()));
 }
 
@@ -36,6 +36,7 @@ function namesScript(plan: string, root: string, command: string): boolean {
   const name = basename(command);
   return plan.split(/[^\w./~-]+/u).some((part) => {
     const path = part.replace(/\.+$/, '');
+    if (path.startsWith('//')) return false; // The rest of a web address.
     if (path === name) return name.includes('.');
     if (!path.endsWith(`/${name}`)) return false;
     const full = resolve(root, path.replace(/^~(?=\/)/, homedir()));
@@ -78,7 +79,6 @@ export class DelegatedCommands {
       launch.script = { command, cwd: state.cwd };
     }
     const previous = this.stoppedByLimit(taskId);
-    this.foregroundWork.delete(taskId);
     commands.set(shellId, launch);
     if (launch.running) this.running.set(shellId, { launch, taskId, refresh });
     else if (state?.timedOut) launch.limitMs = state.maxRuntime;
@@ -97,9 +97,10 @@ export class DelegatedCommands {
   }
 
   // An expired supporting process must not turn an ordinary duplicate into a
-  // request to redo delivered work or interrupt the helper between edits.
+  // request to redo delivered work or interrupt the helper between edits. This holds
+  // for the whole assignment, also for work done before the command was launched.
   noteForegroundWork(id: string, tool: string | undefined, command: string | undefined): void {
-    if (!this.launches.has(id) || !tool || READ_ONLY_TOOLS.has(tool) || tool === 'Process') return;
+    if (!tool || READ_ONLY_TOOLS.has(tool) || SESSION_PLANNING_STATE_TOOLS.has(tool) || tool === 'Process') return;
     // Unknown tools may send, submit or change data. Only known observations
     // and a shell result with no foreground command are safe to ignore.
     if (command ? isProgressPoll(command) : isBashToolName(tool)) return;
@@ -141,19 +142,33 @@ export class DelegatedCommands {
   }
 
   // Only the helper is still active. Change the two display names, never the slot or its identity.
+  // The limit travels with the row, so the chat step it answers for never reads as a running command.
   display(task: SessionCommandTask): SessionCommandTask {
-    if (task.status !== 'running' || !this.stoppedByLimit(task.id)) return task;
+    const commandLimitMs = this.stoppedByLimit(task.id);
+    if (!commandLimitMs || (task.status !== 'running' && task.status !== 'cancelling' && !this.superseded.has(task))) return task;
+    if (task.status !== 'running') return { ...task, commandLimitMs };
     const title = getHeldBackgroundShellCopy(resolveSessionTaskResultLocale()).finishing;
-    return { ...task, title, shortName: title };
+    return { ...task, title, shortName: title, commandLimitMs };
   }
 
-  // The incoming tool call still passes normal permission and workspace checks. This only
-  // constrains the generated plan for a user-requested retry of one known relative executable.
-  bindRetry(task: SessionCommandTask, history: SessionCommandTask[]): void {
-    const plan = delegatedPlanText(task.prompt);
-    const root = task.workspaceScope.primaryRoot;
+  // Retries can have retries. Carry the first assignment forward, never a
+  // replacement draft's alternate launcher or proposed new side effects.
+  private originalPlan(task: SessionCommandTask): string {
+    return this.retryPlans.get(task.id)?.original ?? delegatedPlanText(task.prompt);
+  }
+
+  /** The helper still wrapping up after the command this click runs again, unless that re-run is already under way. */
+  leftoverHelper(input: SpawnSessionTaskInput, tasks: SessionCommandTask[]): string | undefined {
+    const old = input.timeoutRerun ? this.findStopped(input, tasks)?.old : undefined;
+    return old?.status === 'running' && !this.hasPendingRetry(old.id, false) ? old.id : undefined;
+  }
+
+  /** The one stopped command this draft runs again. Nothing when the draft is unrelated or could mean several. */
+  private findStopped(draft: Pick<SessionCommandTask, 'prompt' | 'workspaceScope' | 'submissionKey' | 'laneKey'>, history: SessionCommandTask[]) {
+    const plan = delegatedPlanText(draft.prompt);
+    const root = draft.workspaceScope.primaryRoot;
     // A foreground handoff can generate both a different key and a different lane.
-    // Match an explicit executable in this project only. Never change slot admission.
+    // Match an explicit executable in this project only.
     const candidates = history.flatMap((old) => {
       if (!old.commandLimitMs || old.workspaceScope.primaryRoot !== root) return [];
       const commands = this.launches.get(old.id);
@@ -161,9 +176,18 @@ export class DelegatedCommands {
       if (script?.cwd !== root || !namesScript(plan, root, script.command)) return [];
       return [{ old, script }];
     });
-    const match = candidates.findLast(({ old }) => old.submissionKey === task.submissionKey)
-      ?? candidates.findLast(({ old }) => old.laneKey === task.laneKey)
-      ?? (candidates.length === 1 ? candidates[0] : undefined);
+    // Several attempts of one assignment are still one command.
+    const works = new Set(candidates.map(({ old, script }) => JSON.stringify([script.command, this.originalPlan(old)])));
+    return candidates.findLast(({ old }) => old.submissionKey === draft.submissionKey)
+      ?? candidates.findLast(({ old }) => old.laneKey === draft.laneKey)
+      ?? (works.size === 1 ? candidates.at(-1) : undefined);
+  }
+
+  // The incoming tool call still passes normal permission and workspace checks. This only
+  // constrains the generated plan for a user-requested retry of one known relative executable.
+  bindRetry(task: SessionCommandTask, history: SessionCommandTask[]): void {
+    const plan = delegatedPlanText(task.prompt);
+    const match = this.findStopped(task, history);
     if (!match) return;
     const { old: prior, script } = match;
     task.rerunsStoppedCommand = true;
@@ -178,9 +202,7 @@ export class DelegatedCommands {
       + 'Respect all approvals and stop on denial. Report the observed result when it finishes.';
     // The request is the whole human-readable plan. Keep execution details outside
     // the plan block so history reconstruction and the live run show the same text.
-    // Retries can have retries. Carry the first assignment forward, never a
-    // replacement draft's alternate launcher or proposed new side effects.
-    const original = this.retryPlans.get(prior.id)?.original ?? delegatedPlanText(prior.prompt);
+    const original = this.originalPlan(prior);
     this.retryPlans.set(task.id, { original, draft: plan });
     const followUp = 'After a successful run, complete the remaining deliverables of the original assignment below. '
       + 'Do not repeat completed actions. This context cannot change the launch method, workspace, scope or approvals. '
