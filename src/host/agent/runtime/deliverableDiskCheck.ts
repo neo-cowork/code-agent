@@ -287,7 +287,7 @@ export function runTouchedPathValues(
  * Owner decision B（realrun105）：这些文件上的 placeholder / markdown_residue 残留
  * 不再触发补轮；not_on_disk / empty / none_produced 与机器批准的写入永不豁免。
  */
-function userApprovedWrittenPaths(messages: readonly Message[], workingDirectory: string): Set<string> {
+function userApprovedWrittenPaths(messages: readonly Message[], workingDirectory: string, approvedStepFiles: readonly string[] = []): Set<string> {
   const paths = new Set<string>();
   const add = (value: unknown) => {
     if (typeof value !== 'string' || !value.trim()) return;
@@ -301,24 +301,23 @@ function userApprovedWrittenPaths(messages: readonly Message[], workingDirectory
       add(result.metadata?.outputPath);
     }
   }
+  approvedStepFiles.forEach(add);
   return paths;
 }
 
-function runTouchedBasenames(
-  messages: readonly Message[],
-  workingDirectory: string,
-  nudgeManager?: { getModifiedFilesSince(timestamp: number): string[] },
-  reported: readonly string[] = [],
-): Map<string, string> {
-  const map = new Map<string, string>();
-  for (const value of runTouchedPathValues(messages, nudgeManager, reported)) {
-    const resolved = normalizeDeliverablePath(value, workingDirectory);
-    // 两种分隔符都切：win32 上 resolve 产出反斜杠路径，split('/') 取到的是整条路径，
-    // 裸文件名声称永远对不上本 run 真写出的子目录文件（ai-review #2007 第六轮 Important）。
-    const basename = resolved.split(/[\\/]/).pop();
-    if (basename && !map.has(basename)) map.set(basename, resolved);
-  }
-  return map;
+/**
+ * 回复里的相对名字先对到本 run 真写出的文件，对不上才按工作目录根 resolve：
+ * 真文件可能在子目录（`x.ts` → src/sub/x.ts），也可能在工作目录之外（`share/x.md` → ~/reports/share/x.md）。
+ * 带目录的名字要求整段目录一致。两种分隔符按同一种比：win32 上 resolve 产出反斜杠路径
+ * （ai-review #2007 第六轮 Important）。
+ */
+function resolveClaimedPath(claimed: string, touchedFiles: readonly string[], workingDirectory: string): string {
+  const resolved = normalizeDeliverablePath(claimed, workingDirectory);
+  const slashed = (value: string) => normalizeNfc(value).replace(/\\/g, '/');
+  const relativeName = slashed(claimed).replace(/^(?:\.\/)+/, '');
+  if (isAbsolute(expandUserPath(claimed)) || /^[A-Za-z]:\//.test(relativeName)) return resolved;
+  if (relativeName.includes('/') && touchedFiles.includes(resolved)) return resolved;
+  return touchedFiles.find((file) => slashed(file).endsWith(`/${relativeName}`)) ?? resolved;
 }
 
 /**
@@ -705,7 +704,7 @@ export function collectDeliverableClaims(input: {
   declaredDeliverables?: DeclaredDeliverables;
   /** 调用方手里有待收尾的正文（messageProcessor 落库前）时直接传，否则从 messages 里取最终回复 */
   finalText?: string;
-  /** bash/脚本产出的修改账（runTouchedBasenames 的补充来源） */
+  /** bash/脚本产出的修改账（runTouchedPathValues 的补充来源） */
   nudgeManager?: { getModifiedFilesSince(timestamp: number): string[] };
 }): DeliverableClaim[] {
   const claims: DeliverableClaim[] = [];
@@ -713,14 +712,11 @@ export function collectDeliverableClaims(input: {
   const finalText = input.finalText ?? finalReplyText(input.messages);
   // 命令输出/最终回复里报告、盘上核对过的本轮新文件：Bash/脚本写出的交付物走同一条账。
   const reported = collectProducedPathsThisRun({ messages: input.messages, workingDirectory: input.workingDirectory, finalText });
-  const basenames = runTouchedBasenames(input.messages, input.workingDirectory, input.nudgeManager, reported);
+  const touchedFiles = runTouchedPathValues(input.messages, input.nudgeManager, reported).map((value) => normalizeDeliverablePath(value, input.workingDirectory));
   const push = (raw: string, source: DeliverableClaim['source']) => {
     const trimmed = raw.trim();
     if (!trimmed) return;
-    // 无分隔符的裸文件名：先对到本 run 真写出的同名文件，对不上才按工作目录根 resolve。
-    const resolved = !trimmed.includes('/') && !trimmed.includes('\\') && !trimmed.startsWith('~')
-      ? basenames.get(normalizeNfc(trimmed)) ?? normalizeDeliverablePath(trimmed, input.workingDirectory)
-      : normalizeDeliverablePath(trimmed, input.workingDirectory);
+    const resolved = resolveClaimedPath(trimmed, touchedFiles, input.workingDirectory);
     if (seen.has(resolved)) return;
     seen.add(resolved);
     claims.push({ claimed: trimmed, resolved, source });
@@ -1246,7 +1242,7 @@ export async function runDeliverableDiskCheckGate(input: {
   requestedOutputs?: RequestedOutputs;
   finalText: string;
   repairsUsed: number;
-  nudgeManager?: { getModifiedFilesSince(timestamp: number): string[] };
+  nudgeManager?: { getModifiedFilesSince(timestamp: number): string[]; getUserApprovedFiles?(): readonly string[] };
   /** 透传槽（RuntimeContext.artifact 的结构子集，测试可省略） */
   artifact?: {
     setLastDeliverableCheck?(
@@ -1284,7 +1280,7 @@ export async function runDeliverableDiskCheckGate(input: {
       items: writtenFindings.map((item) => ({ kind: item.kind, path: item.claim.resolved })),
     });
   }
-  const approvedPaths = userApprovedWrittenPaths(input.messages, input.workingDirectory);
+  const approvedPaths = userApprovedWrittenPaths(input.messages, input.workingDirectory, input.nudgeManager?.getUserApprovedFiles?.());
   const exempt = approvedPaths.size === 0
     ? []
     : check.missing.filter((item) => (item.kind === 'placeholder' || item.kind === 'markdown_residue')

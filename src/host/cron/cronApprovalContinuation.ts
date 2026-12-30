@@ -572,6 +572,8 @@ export async function runCronApprovalContinuationTurn(input: {
   tool: string;
   stepReplay: DeniedApprovalReplayResult;
   stepToolCallId?: string;
+  /** Files the approved step wrote: the turn's delivery check would otherwise report them as missing. */
+  stepFiles?: readonly string[];
   isMailDraft?: boolean;
   ports?: RunContinuationTurnPorts;
 }): Promise<{ state: 'finished' | 'stopped'; replay: DeniedApprovalReplayResult; reason?: CronApprovalContinuationStopReason; summary?: string }> {
@@ -722,7 +724,7 @@ export async function runCronApprovalContinuationTurn(input: {
         // as typed by the user: the history repair would show it as the user's message.
         const turnSystemContext = [...(agentRunOptions.turnSystemContext ?? []), modelPrompt];
         const send = () => withScheduledPromptClock(scope.timeZone, () => orchestrator.sendMessage(
-          displayContent, undefined, { ...agentRunOptions, turnSystemContext, telemetryTurnSource: 'wake' }, { memoryTainted: true },
+          displayContent, undefined, { ...agentRunOptions, turnSystemContext, approvedStepFiles: input.stepFiles, telemetryTurnSource: 'wake' }, { memoryTainted: true },
         ));
         await runWithCronJobBudget(remainingBudget, () => runWithCronAgentTimeout(
           scope.timeoutMs, () => orchestrator.cancel('time-limit'), () => costMeter.run(send),

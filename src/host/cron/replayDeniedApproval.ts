@@ -121,6 +121,13 @@ function extractReplayOutputText(result: ToolExecutionResult): string | undefine
   return undefined;
 }
 
+function writtenFilesOf(result: ToolExecutionResult): string[] {
+  if (!result.success) return [];
+  const changed = result.metadata?.changedFiles;
+  return [result.outputPath, result.metadata?.outputPath, ...(Array.isArray(changed) ? changed as unknown[] : [])]
+    .filter((file): file is string => typeof file === 'string' && file.trim().length > 0);
+}
+
 function sanitizeLedgerArgsForFingerprint(
   toolName: string,
   args: Record<string, unknown>,
@@ -371,6 +378,7 @@ async function executeClaimedStepAndContinue(input: {
   }
 
   let stepReplay: DeniedApprovalReplayResult;
+  let stepFiles: string[] = [];
   if (db) dropAnsweredStepArgs(db, approvalId);
   try {
     const readFailure = await restoreParkedFileRead(
@@ -388,6 +396,7 @@ async function executeClaimedStepAndContinue(input: {
       toolCallId: persisted.toolCall.id,
       workingDirectory,
     });
+    stepFiles = writtenFilesOf(result);
     const output = extractReplayOutputText(result);
     stepReplay = {
       approvalId,
@@ -441,6 +450,7 @@ async function executeClaimedStepAndContinue(input: {
     tool,
     stepReplay,
     stepToolCallId: argsRef.toolCallId,
+    stepFiles,
     ports,
   });
 
