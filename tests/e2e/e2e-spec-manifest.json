@@ -539,6 +539,18 @@
       "reason": "ScheduleConfirmCard flex-col sticky action footer visibility and short-window scroll fallback across 1024x420, 960x640, 1200x800, and 1440x900 viewports"
     },
     {
+      "path": "tests/e2e/geometry-guard.spec.ts",
+      "bucket": "pr-required",
+      "ciStatus": "wired",
+      "entry": {
+        "workflow": ".github/workflows/swarm-ci.yml",
+        "job": "full",
+        "npmScript": "test:swarm:e2e",
+        "config": "tests/e2e/playwright.e2e.config.ts"
+      },
+      "reason": "Cross-viewport UI geometry sensor guard (960x640, 1200x800) with zero-exemption ScheduleConfirmCard footer check and red-flag fault injections"
+    },
+    {
       "path": "tests/e2e/cross-tab-same-session-live-turn.spec.ts",
       "bucket": "pr-local-model",
       "ciStatus": "planned",
