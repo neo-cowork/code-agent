@@ -51,6 +51,7 @@ vi.mock('../../../src/renderer/services/ipcService', () => ({
 
 import { MeetingBar } from '../../../src/renderer/components/features/chat/ChatInput/MeetingBar';
 import { useMeetingSessionStore } from '../../../src/renderer/stores/meetingSessionStore';
+import { useServerConnectionStore } from '../../../src/renderer/stores/serverConnectionStore';
 import { selectComposerStatusBarActive, useComposerNoticeStore } from '../../../src/renderer/stores/composerNoticeStore';
 
 function emitHostPush(status: MeetingSessionStatus): void {
@@ -87,6 +88,7 @@ describe('MeetingBar — Host push subscription, session isolation, and polling 
     mocks.unsubscribeSpies = [];
     mocks.getMeetingStatus.mockResolvedValue(makeStatus());
     setDocumentVisibility('visible');
+    useServerConnectionStore.setState({ eventStreamRevision: 0 });
     useMeetingSessionStore.getState().reset();
     useComposerNoticeStore.setState({ notices: {}, inProgress: {}, slotActive: {} });
   });
@@ -316,5 +318,79 @@ describe('MeetingBar — Host push subscription, session isolation, and polling 
     first.unmount();
     expect(mocks.listeners.get(IPC_CHANNELS.MEETING_STATUS_CHANGED)?.size).toBe(0);
     expect(selectComposerStatusBarActive(useComposerNoticeStore.getState())).toBe(false);
+  });
+
+  it('recovers from initial getMeetingStatus failure on Desktop, SSE reconnect/replay gap, and full remount', async () => {
+    mocks.nativeDesktopAvailable = true;
+    const activeStatus = makeStatus({
+      epoch: 'e-rec',
+      version: 2,
+      current: {
+        id: 'm-recovered',
+        title: 'Recovered Recording',
+        startedAtMs: Date.now() - 2_000,
+        endedAtMs: null,
+        state: 'recording',
+        endReason: null,
+      },
+    });
+    // 1. Initial read fails with null -> 5s retry automatically recovers snapshot
+    mocks.getMeetingStatus.mockResolvedValueOnce(null).mockResolvedValueOnce(makeStatus({ epoch: 'e-rec', version: 1 }));
+    const mounted = render(<MeetingBar sessionId="sess-rec" />);
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(mocks.getMeetingStatus).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(RENDERER_POLLING.MEETING_STATUS);
+    });
+    expect(mocks.getMeetingStatus).toHaveBeenCalledTimes(2);
+
+    // Once hydrated and idle, periodic polling stops again
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2 * 60_000);
+    });
+    expect(mocks.getMeetingStatus).toHaveBeenCalledTimes(2);
+
+    // 2. SSE reconnect (eventStreamRevision 0 -> 1 is initial open, 1 -> 2 is reconnect) triggers refresh
+    act(() => {
+      useServerConnectionStore.getState().markEventStreamConnected(); // 0 -> 1 (initial)
+    });
+    expect(mocks.getMeetingStatus).toHaveBeenCalledTimes(2);
+
+    mocks.getMeetingStatus.mockResolvedValueOnce(activeStatus);
+    await act(async () => {
+      useServerConnectionStore.getState().markEventStreamConnected(); // 1 -> 2 (reconnect)
+      await Promise.resolve();
+    });
+    expect(mocks.getMeetingStatus).toHaveBeenCalledTimes(3);
+    expect(screen.getByTestId('meeting-bar').textContent).toContain('Recovered Recording');
+
+    // 3. SSE replay gap (AGENT_STREAM_SNAPSHOT_REQUIRED with reason !== initial_snapshot) triggers refresh
+    const streamGapCallbacks = mocks.listeners.get(IPC_CHANNELS.AGENT_STREAM_SNAPSHOT_REQUIRED);
+    act(() => {
+      streamGapCallbacks?.forEach((cb) => cb({ reason: 'initial_snapshot' }));
+    });
+    expect(mocks.getMeetingStatus).toHaveBeenCalledTimes(3);
+
+    mocks.getMeetingStatus.mockResolvedValueOnce(makeStatus({ epoch: 'e-rec', version: 3 }));
+    await act(async () => {
+      streamGapCallbacks?.forEach((cb) => cb({ reason: 'epoch_changed' }));
+      await Promise.resolve();
+    });
+    expect(mocks.getMeetingStatus).toHaveBeenCalledTimes(4);
+
+    // 4. Full unmount + remount on pure Web refreshes once after teardown
+    mocks.nativeDesktopAvailable = false;
+    mounted.unmount();
+    mocks.getMeetingStatus.mockClear();
+    mocks.getMeetingStatus.mockResolvedValueOnce(activeStatus);
+    const remounted = render(<MeetingBar sessionId="sess-rec" />);
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(mocks.getMeetingStatus).toHaveBeenCalledTimes(1);
+    remounted.unmount();
   });
 });

@@ -111,6 +111,7 @@ test('Host SSE push enforces monotonic version and isolates ended banner by sess
       silenceWarning: false,
       lastEnded: null,
       upcoming: null,
+      epoch: 'e2e-meeting-epoch-1',
       version: 2,
     });
   });
@@ -128,6 +129,7 @@ test('Host SSE push enforces monotonic version and isolates ended banner by sess
       silenceWarning: false,
       lastEnded: null,
       upcoming: null,
+      epoch: 'e2e-meeting-epoch-1',
       version: 1,
     });
   });
@@ -149,6 +151,7 @@ test('Host SSE push enforces monotonic version and isolates ended banner by sess
         endReason: 'silence',
       },
       upcoming: null,
+      epoch: 'e2e-meeting-epoch-1',
       version: 3,
     });
   });

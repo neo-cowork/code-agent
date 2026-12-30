@@ -548,4 +548,28 @@ describe('meetingSessionStore — monotonic sync, error classification, session 
     expect(useMeetingSessionStore.getState().status).toBe(firstRef);
     expect(listener).not.toHaveBeenCalled();
   });
+
+  it('routes nativeDesktop meeting queries and actions to configured API host when page origin differs', async () => {
+    const actualNativeDesktop = await vi.importActual<typeof import('../../../src/renderer/services/nativeDesktop')>(
+      '../../../src/renderer/services/nativeDesktop',
+    );
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+      new Response(JSON.stringify({
+        success: true,
+        data: makeStatus({ epoch: 'host-b', version: 1 }),
+      }), { status: 200, headers: { 'Content-Type': 'application/json' } }),
+    );
+    localStorage.setItem('code-agent-api-url', 'http://127.0.0.1:19190/');
+    try {
+      const status = await actualNativeDesktop.getMeetingStatus();
+      expect(status?.epoch).toBe('host-b');
+      expect(fetchSpy).toHaveBeenCalledWith(
+        'http://127.0.0.1:19190/api/domain/desktop/getMeetingStatus',
+        expect.objectContaining({ method: 'POST' }),
+      );
+    } finally {
+      localStorage.removeItem('code-agent-api-url');
+      fetchSpy.mockRestore();
+    }
+  });
 });

@@ -28,6 +28,7 @@ import {
 } from '../services/nativeDesktop';
 import ipcService from '../services/ipcService';
 import { useComposerNoticeStore } from './composerNoticeStore';
+import { useServerConnectionStore } from './serverConnectionStore';
 
 type MeetingErrorCategory =
   | 'prerequisite'
@@ -358,6 +359,11 @@ function clearSharedPollTimer(): void {
   }
 }
 
+let hasHydratedSnapshot = false;
+let hasTornDownOnce = false;
+let unsubscribeStreamGapPush: (() => void) | undefined;
+let unsubscribeServerReconnect: (() => void) | undefined;
+
 function reconcileSharedPolling(): void {
   if (syncMountCount <= 0 || !isDocumentVisible()) {
     clearSharedPollTimer();
@@ -367,6 +373,9 @@ function reconcileSharedPolling(): void {
   const nativeDesktop = isNativeDesktopAvailable();
   let targetIntervalMs: number | null = null;
   if (active) {
+    targetIntervalMs = RENDERER_POLLING.MEETING_STATUS;
+  } else if (nativeDesktop && !hasHydratedSnapshot) {
+    // 首次读取尚未成功（或返回 null）时按 5s 自动重试，一旦拿到首个快照或推送立即停回空闲零轮询
     targetIntervalMs = RENDERER_POLLING.MEETING_STATUS;
   } else if (nativeDesktop && !hasSharedPushSubscription) {
     targetIntervalMs = IDLE_FALLBACK_POLL_MS;
@@ -386,6 +395,10 @@ function teardownSharedSync(): void {
   clearSharedPollTimer();
   unsubscribeHostPush?.();
   unsubscribeHostPush = undefined;
+  unsubscribeStreamGapPush?.();
+  unsubscribeStreamGapPush = undefined;
+  unsubscribeServerReconnect?.();
+  unsubscribeServerReconnect = undefined;
   hasSharedPushSubscription = false;
   removeVisibilityListener?.();
   removeVisibilityListener = null;
@@ -398,11 +411,33 @@ export function retainMeetingSync(): () => void {
   const mySyncGeneration = syncGeneration;
   syncMountCount += 1;
   if (syncMountCount === 1) {
+    const isRemountAfterTeardown = hasTornDownOnce;
     const unsub = ipcService.on(IPC_CHANNELS.MEETING_STATUS_CHANGED, (nextStatus) => {
       useMeetingSessionStore.getState().applyPushedStatus(nextStatus);
     });
     unsubscribeHostPush = unsub;
     hasSharedPushSubscription = typeof unsub === 'function';
+
+    // SSE 重放缺口 / 宿主 streamEpoch 变更（排除首连 initial_snapshot，维持纯 Web 首载零轮询）时主动补拉状态
+    unsubscribeStreamGapPush = ipcService.on(IPC_CHANNELS.AGENT_STREAM_SNAPSHOT_REQUIRED, (payload) => {
+      const reason = typeof payload === 'object' && payload !== null && 'reason' in payload
+        ? (payload as { reason?: unknown }).reason
+        : undefined;
+      if (reason !== 'initial_snapshot' && isDocumentVisible()) {
+        void useMeetingSessionStore.getState().refresh();
+      }
+    });
+
+    // SSE 断线重连（eventStreamRevision >= 2 且递增；首连为 0 -> 1）时主动补拉状态
+    unsubscribeServerReconnect = useServerConnectionStore.subscribe((state, prev) => {
+      if (
+        state.eventStreamRevision > prev.eventStreamRevision
+        && state.eventStreamRevision >= 2
+        && isDocumentVisible()
+      ) {
+        void useMeetingSessionStore.getState().refresh();
+      }
+    });
 
     if (typeof document !== 'undefined') {
       const handleVisibilityChange = () => {
@@ -427,7 +462,7 @@ export function retainMeetingSync(): () => void {
       }
     });
 
-    if (isNativeDesktopAvailable() && isDocumentVisible()) {
+    if ((isNativeDesktopAvailable() || isRemountAfterTeardown) && isDocumentVisible()) {
       void useMeetingSessionStore.getState().refresh();
     }
     reconcileSharedPolling();
@@ -439,6 +474,7 @@ export function retainMeetingSync(): () => void {
     released = true;
     syncMountCount = Math.max(0, syncMountCount - 1);
     if (syncMountCount === 0) {
+      hasTornDownOnce = true;
       teardownSharedSync();
     }
   };
@@ -506,6 +542,8 @@ export const useMeetingSessionStore = create<MeetingSessionState>()((set, get) =
     }
 
     // 2. 全部准入校验通过，原子推进水位
+    const wasHydrated = hasHydratedSnapshot;
+    hasHydratedSnapshot = true;
     if (incomingVersion !== null) {
       versionedProtocolSeen = true;
     }
@@ -604,6 +642,9 @@ export const useMeetingSessionStore = create<MeetingSessionState>()((set, get) =
         ...(dismissedChanged ? { dismissedEndedId: nextDismissedEndedId } : {}),
       };
     });
+    if (!wasHydrated) {
+      reconcileSharedPolling();
+    }
   };
 
   const run = async (
@@ -750,6 +791,8 @@ export const useMeetingSessionStore = create<MeetingSessionState>()((set, get) =
       pendingStartPreEndedId = null;
       retiredEpochs.clear();
       meetingOwnerById.clear();
+      hasHydratedSnapshot = false;
+      hasTornDownOnce = false;
       set({
         status: null,
         busy: false,

@@ -51,7 +51,19 @@ vi.mock('../../../../src/host/permissions/envAssist/shellBridge/client', () => (
   } : null),
 }));
 vi.mock('../../../../src/host/services/desktop/desktopAudioCapture', () => ({
-  getAudioCaptureStatus: () => ({ capturing: h.capturing }), getSqlitePath: () => '/dev/null',
+  getAudioCaptureStatus: (): import('../../../../src/shared/contract/audioCapture').AudioCaptureStatus => ({
+    capturing: h.capturing,
+    captureMode: 'microphone',
+    vadReady: true,
+    soxAvailable: true,
+    systemAudioAvailable: false,
+    asrEngine: 'local',
+    powerMode: 'normal',
+    totalSegments: 0,
+    audioDir: '/tmp/mock-audio',
+    queueLength: 0,
+  }),
+  getSqlitePath: () => '/dev/null',
 }));
 vi.mock('../../../../src/host/services/desktop/meetingSession', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../../../../src/host/services/desktop/meetingSession')>();
