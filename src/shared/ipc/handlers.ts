@@ -661,6 +661,8 @@ export interface NotificationShowEvent {
   tool?: string;
   /** 撤回事件：按 dedupeKey 撤掉 renderer 侧「离开期间的提醒」队列里那条 needs-input；不弹任何 OS 通知。 */
   retract?: boolean;
+  /** 会前日历提醒关联的日历事件身份与开始时间（仅走渲染端消息，不落日志）。 */
+  meetingReminder?: { id: string; startAtMs?: number };
 }
 
 export type MCPEventType = 'connection_errors' | 'server_connected' | 'server_disconnected' | 'capabilities_changed';

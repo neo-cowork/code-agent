@@ -45,7 +45,7 @@ function createReminder(isMeetingActive: () => boolean): MeetingCalendarReminder
     // 只提醒，绝不自动开录（会被标成屏幕共享）
     notify: (event) =>
       import('../services/infra/notificationService').then(({ notificationService }) =>
-        notificationService.notifyMeetingStarting({ meetingTitle: event.title }),
+        notificationService.notifyMeetingStarting({ meetingId: event.id, meetingTitle: event.title, meetingStartAtMs: event.startAtMs }),
       ),
   });
 }

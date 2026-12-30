@@ -7,6 +7,7 @@
 // 一次，不谎报恢复。状态真源在 utils/serverConnectionMonitor.ts，这里只呈现。
 // ============================================================================
 
+import { registerTopBanner } from '../hooks/useTopBannerClearance';
 import React from 'react';
 import { useI18n } from '../hooks/useI18n';
 import { useServerConnectionStore } from '../stores/serverConnectionStore';
@@ -28,6 +29,7 @@ export const ServerConnectionBanner: React.FC = () => {
 
   return (
     <div
+      ref={registerTopBanner}
       role="status"
       data-testid="server-connection-banner"
       data-tauri-drag-region={tauriMode ? 'deep' : undefined}
