@@ -4,6 +4,8 @@ const copy = {
     previousAttempt: '上一次运行（已超时停止）',
     finishing: '助手收尾（命令已超时停止）',
     limitReached: '后台命令已达到运行时限，已停止。',
+    rerun: (name: string, queued: boolean) => (queued ? `已安排「${name}」重新运行，会自动开始。` : `「${name}」已重新开始，尚未完成；完成后会在这里告诉你结果。`)
+      + '上一次的命令已达到运行时限并停止，没有在运行。',
     unchanged: '状态没有变化。',
     timeout: (minutes: number) => `命令已达到运行时限（${minutes < 1 ? '不到 1' : Number(minutes.toFixed(2))} 分钟），已停止。此任务没有命令在运行。`,
     timeoutGuidance: (tool: string) => `用户要求重跑已达时限的命令时，请调用 ${tool} 重新委派。不要在回复中提及工具名、命令、路径或运行标识。`,
@@ -18,6 +20,9 @@ const copy = {
     previousAttempt: 'Previous attempt (timed out)',
     finishing: 'Helper wrap-up (command timed out)',
     limitReached: 'The background command stopped at its time limit.',
+    rerun: (name: string, queued: boolean) => (queued ? `"${name}" is set to run again and will start automatically.`
+      : `"${name}" has started again and is not finished yet; I will report the result here when it is done.`)
+      + ' The previous command stopped at its time limit and is not running.',
     unchanged: 'Status unchanged.',
     timeout: (minutes: number) => `The command stopped at the time limit (${minutes < 1 ? 'under 1 minute' : minutes === 1 ? '1 minute' : `${Number(minutes.toFixed(2))} minutes`}). Nothing is running in the background for this command.`,
     timeoutGuidance: (tool: string) => `If the user requests a re-run of a command that reached its limit, call ${tool} again. Keep tool names, commands, paths and run identifiers out of the reply.`,

@@ -166,6 +166,7 @@ export class DelegatedCommands {
       ?? (candidates.length === 1 ? candidates[0] : undefined);
     if (!match) return;
     const { old: prior, script } = match;
+    task.rerunsStoppedCommand = true;
     // A new draft can suggest a detached launcher to bypass the limit. The original
     // managed command defines this retry, not the draft or a pasted workspace path.
     const request = task.options?.browserShellDetourUserPrompt || getHeldBackgroundShellCopy(resolveSessionTaskResultLocale()).rerunRequest;

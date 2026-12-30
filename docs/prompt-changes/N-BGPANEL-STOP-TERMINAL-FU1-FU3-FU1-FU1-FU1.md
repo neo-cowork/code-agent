@@ -76,3 +76,9 @@ gets the recorded command instead of the draft's spelling. A path to another
 existing script, a longer file name or an extensionless bare word does not
 match. Two stopped scripts in one draft are not resolved by guessing.
 Approval of the recorded command and denial work as before.
+
+The receipt for a matched re-run says that it has started again or is set to
+run again, and that the previous command stopped and is not running. The
+ordinary receipt was relayed as "will start once the earlier task finishes"
+and "still running", although only the old helper was wrapping up. Receipts for
+other queued or started work are unchanged.

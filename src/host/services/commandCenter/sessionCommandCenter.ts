@@ -83,7 +83,7 @@ export interface SessionCommandTask extends ScreenshotTaskState, Pick<Task, 'lef
   resultText?: string;
   resultDisplayText?: string; // Public result when the model result carries private execution details.
   desktopVerification?: 'unverified';
-  commandLimitMs?: number;
+  commandLimitMs?: number; rerunsStoppedCommand?: true; // 第二项：这件任务是超时命令的重跑
   sensitiveStepReport?: string;
   browserTakeoverWaiting?: true;
   browserTakeoverServiceKey?: string;

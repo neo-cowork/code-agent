@@ -59,7 +59,7 @@ let sessionId: string;
 const shells: string[] = [];
 vi.mock('../../../../src/host/task/userApprovalRequest', () => ({ userWantsApproval: vi.fn() }));
 const rerun = 'The background task that was just stopped for running too long: please run it again in the background.';
-async function retryFromNotice(key: string, title: string, prompt: string, lane = 'files') {
+async function noticeReceipt(key: string, title: string, prompt: string, lane = 'files') {
   const spy = vi.spyOn(getSessionManager(), 'getMessages').mockResolvedValue([
     { id: 'rerun', role: 'user', content: rerun, timestamp: Date.now() },
   ]);
@@ -68,10 +68,13 @@ async function retryFromNotice(key: string, title: string, prompt: string, lane 
       submission_key: key, title, lane_key: lane, prompt, short_name: 'Backup',
     }, { ...context(), sourceMessageId: 'rerun' }, allow);
     if (!result.ok) throw new Error(result.error);
-    return result.meta?.sessionTask;
+    return result;
   } finally {
     spy.mockRestore();
   }
+}
+async function retryFromNotice(...args: Parameters<typeof noticeReceipt>) {
+  return (await noticeReceipt(...args)).meta?.sessionTask;
 }
 function startScript() {
   writeFileSync(join(workspace, 'weekly.sh'), '#!/bin/sh\nsleep 10\n', { mode: 0o700 });
@@ -238,6 +241,27 @@ describe('delegated shell time limit', () => {
     const plan = 'Run weekly.sh or monthly.sh again.';
     expect(await retryFromNotice('third', 'Next task', plan, 'new-lane')).toMatchObject({ outcome: 'accepted' });
     expect(delegatedPlanText(manager.startBackgroundTask.mock.calls[2][2])).toBe(plan);
+  });
+
+  // Recorded replies: "will start once the earlier task finishes" and "still running", though only the helper was wrapping up.
+  it.each([
+    ['zh', 'queued', 'files', '已安排「Backup」重新运行，会自动开始。'],
+    ['zh', 'accepted', 'other', '「Backup」已重新开始，尚未完成'],
+    ['en', 'queued', 'files', '"Backup" is set to run again and will start automatically.'],
+    ['en', 'accepted', 'other', '"Backup" has started again and is not finished yet'],
+  ] as const)('a re-run says in %s, when %s, that the old command stopped, and other queued work keeps its wording', async (locale, outcome, lane, state) => {
+    language = locale;
+    await expired(startScript());
+    const retry = await noticeReceipt('again', 'Backup again', 'Run ./weekly.sh again.', lane);
+    expect(retry.meta?.sessionTask).toMatchObject({ outcome });
+    expect(retry.output).toContain(state);
+    expect(retry.output).toContain(locale === 'zh' ? '上一次的命令已达到运行时限并停止，没有在运行。'
+      : 'The previous command stopped at its time limit and is not running.');
+    expect(retry.output).not.toMatch(/weekly\.sh|delegate_task/);
+    expect(await executeDelegateTask({
+      submission_key: 'report', title: 'Monthly report', lane_key: 'files', prompt: 'Build the monthly report', short_name: 'Report',
+    }, context(), allow)).toMatchObject({ meta: { sessionTask: { outcome: 'queued' } },
+      output: locale === 'zh' ? '已把「Report」加入排队，空闲后自动开始。' : '"Report" is queued and will start automatically when an earlier task finishes.' });
   });
 
   it('keeps the tracked launch when a changed key queues a detached draft on the same lane', async () => {

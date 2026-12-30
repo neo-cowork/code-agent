@@ -147,6 +147,10 @@ export function describeDelegateTaskResult(
     const helper = task.status === 'running' ? getHeldBackgroundShellCopy(locale).finishing + ' · ' : '';
     return helper + timeout;
   }
+  // The ordinary wording ("when an earlier task finishes", "not finished yet") was relayed as if the old command still ran.
+  if (task.rerunsStoppedCommand && (result.outcome === 'queued' || result.outcome === 'started')) {
+    return getHeldBackgroundShellCopy(locale).rerun(task.shortName, result.outcome === 'queued') + approvalReceipt(task.options, locale);
+  }
   return formatDelegateTaskReceipt(locale, {
     outcome: result.outcome,
     shortName: task.shortName,
