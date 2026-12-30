@@ -671,6 +671,243 @@ jobs:
           path: node_modules/node-pty/build/Release/pty.node
           if-no-files-found: error
 
+  stream-resume:
+    name: 断流续接（本地假模型）
+    if: github.event_name == 'pull_request'
+    permissions:
+      contents: read
+    needs: [container-tools, node-pty-binding]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    container:
+      image: mcr.microsoft.com/playwright:v1.60.0-noble
+      # 非 root：测试里的 EACCES / chmod / 只读目录断言在 root 下不成立；
+      # --init：PID 1 回收僵尸，否则 killProcessTree 整树退出证明会把僵尸当存活。
+      options: >-
+        --user 1001 --init
+        --add-host=agentneo.vercel.app:127.0.0.1
+        --add-host=code-agent-beta.vercel.app:127.0.0.1
+        --add-host=xepbunahzbmexsmmiqyq.supabase.co:127.0.0.1
+      volumes:
+        - /home/runner:/home/runner
+    env:
+      HOME: /home/runner
+      CODE_AGENT_REAL_EVAL_E2E: '0'
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+
+      - name: Trust workspace for git
+        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+
+      - name: Check stream-resume paths
+        id: scope
+        shell: bash
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          paths=(
+            tests/e2e/stream-resume.spec.ts
+            tests/e2e/playwright.e2e.config.ts
+            tests/e2e/e2eWebPort.ts
+            tests/e2e/fixtures/axeTest.ts
+            src/host/testing/e2e/e2eLocalAgentModel.ts
+            src/host/agent/runtime/contextAssembly/inferenceArtifactRepair.ts
+            src/host/agent/runtime/contextAssembly/systemContextStack.ts
+            src/renderer/hooks/agent/effects/useConversationStreamEffects.ts
+            src/renderer/stores/streamResumeStore.ts
+            src/renderer/hooks/useTurnProjection.ts
+            src/renderer/components/features/chat/TraceNodeRenderer.tsx
+            src/renderer/components/features/chat/ChatInput/SendButton.tsx
+            .github/workflows/swarm-ci.yml
+          )
+          # 仅在确定无关时跳过。禁用重命名检测，让移出列表的旧路径也算变更。
+          if git diff --quiet --no-renames "$BASE...$HEAD_SHA" -- "${paths[@]}"; then
+            echo "run=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Host tools (lsof / ps) for container
+        if: steps.scope.outputs.run == 'true'
+        uses: ./.github/actions/container-tools
+
+      - name: Setup Node.js
+        if: steps.scope.outputs.run == 'true'
+        uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          cache: 'npm'
+
+      - name: Isolate Neo cloud
+        if: steps.scope.outputs.run == 'true'
+        uses: ./.github/actions/isolate-neo-cloud
+
+      - name: Install dependencies
+        if: steps.scope.outputs.run == 'true'
+        run: |
+          npm ci --ignore-scripts
+
+      - name: Verify better-sqlite3 Node-API binding
+        if: steps.scope.outputs.run == 'true'
+        run: |
+          test -f node_modules/better-sqlite3/prebuilds/linux-x64.node
+          node -e "const Database=require('better-sqlite3'); const db=new Database(':memory:'); db.prepare('SELECT 1').get(); db.close()"
+
+      - name: Fetch node-pty native binding
+        if: steps.scope.outputs.run == 'true'
+        uses: actions/download-artifact@v4
+        with:
+          name: node-pty-binding
+          path: node_modules/node-pty/build/Release
+
+      - name: Assert node-pty binding
+        if: steps.scope.outputs.run == 'true'
+        run: test -f node_modules/node-pty/build/Release/pty.node
+
+      - name: Run the stream-resume case
+        if: steps.scope.outputs.run == 'true'
+        env:
+          # 报告与用例现场原件先落这里，脱敏后才上传。只能写在步骤级：作业级 env 里拿不到 runner
+          # 上下文，写在那儿整个 workflow 会在启动阶段判无效、一个作业都不跑（2026-12-29 实录）。
+          STREAM_RESUME_RESULTS: ${{ runner.temp }}/stream-resume-results
+          # 本地假模型开关：去掉这一行，用例会被 test.skip 整条跳过，下一步随之判失败。
+          CODE_AGENT_E2E_LOCAL_AGENT_MODEL: '1'
+          E2E_DISABLE_VIDEO: '1'
+        # --reporter 覆盖掉配置里的 reporter 集合：JSON 报告喂给下一步的「一次通过」判定。
+        # 无障碍棘轮仍由共享 e2e 批负责，这条单用例的 job 不重复跑。
+        run: |
+          export PLAYWRIGHT_JSON_OUTPUT_NAME="$STREAM_RESUME_RESULTS/report.json"
+          export CODE_AGENT_E2E_HOME="$(mktemp -d)" CODE_AGENT_E2E_DATA_DIR="$(mktemp -d)"
+          npx playwright test --config tests/e2e/playwright.e2e.config.ts tests/e2e/stream-resume.spec.ts --workers=1 --retries=0 --reporter=list,json
+
+      - name: Require one executed pass
+        # Playwright 对「整条跳过」退出码是 0，所以判决不能只看上一步的红绿。
+        if: always() && steps.scope.outputs.run == 'true'
+        env:
+          STREAM_RESUME_RESULTS: ${{ runner.temp }}/stream-resume-results
+        run: |
+          node <<'NODE'
+          const fs = require('node:fs');
+          const path = require('node:path');
+          const SPEC = 'tests/e2e/stream-resume.spec.ts';
+          const resultsDir = process.env.STREAM_RESUME_RESULTS;
+          const reportPath = path.join(resultsDir, 'report.json');
+          const lines = [];
+          let failed = false;
+          const fail = (problem) => { failed = true; lines.push(`FAIL ${problem}`); };
+          if (!fs.existsSync(reportPath)) {
+            fail(`no Playwright JSON report at ${reportPath}: no test result was produced`);
+          } else {
+            const report = JSON.parse(fs.readFileSync(reportPath, 'utf8'));
+            const specs = [];
+            const walk = (suite) => {
+              for (const spec of suite.specs ?? []) specs.push(spec);
+              for (const child of suite.suites ?? []) walk(child);
+            };
+            for (const suite of report.suites ?? []) walk(suite);
+            if (specs.length === 0) fail('no tests ran: the report holds no spec');
+            if (specs.length > 1) fail(`expected exactly one test, found ${specs.length}`);
+            if ((report.stats?.skipped ?? 0) > 0) fail(`report counts ${report.stats.skipped} skipped test(s)`);
+            for (const error of report.errors ?? []) fail(`run-level error: ${String(error.message ?? error).slice(0, 400)}`);
+            // 报告里的 spec.file 相对 Playwright 的 rootDir（tests/e2e），换回仓库路径再认人。
+            specs.forEach((spec) => {
+              const specPath = path.relative(process.cwd(), path.resolve(report.config.rootDir, spec.file));
+              const label = `${specPath}:${spec.line} › ${spec.title}`;
+              if (specPath !== SPEC) fail(`${label}: not from ${SPEC}`);
+              const tests = spec.tests ?? [];
+              if (tests.length !== 1) fail(`${label}: expected one test entry, found ${tests.length}`);
+              for (const test of tests) {
+                const name = `${label} [${test.projectName}]`;
+                for (const annotation of test.annotations ?? []) {
+                  if (annotation.type === 'skip' || annotation.type === 'fixme') {
+                    fail(`${name}: skipped by test.${annotation.type}() ${annotation.description ?? ''}`);
+                  }
+                }
+                if (test.status !== 'expected') fail(`${name}: status "${test.status}" (need "expected": one executed pass)`);
+                const results = test.results ?? [];
+                if (results.length !== 1) fail(`${name}: ${results.length} results (need exactly one: no retry, no repeat)`);
+                results.forEach((result) => {
+                  if (result.status !== 'passed') fail(`${name}: result status "${result.status}" (retry ${result.retry})`);
+                });
+              }
+            });
+            if (!failed) {
+              const [spec] = specs;
+              const specPath = path.relative(process.cwd(), path.resolve(report.config.rootDir, spec.file));
+              lines.push(`PASS ${specPath}:${spec.line} › ${spec.title} [${spec.tests[0].projectName}]: status=expected, results=1, passed on the first attempt`);
+            }
+          }
+          if (failed) lines.push('need: exactly one executed pass of the stream-resume case (no skip, no retry, no failure)');
+          fs.mkdirSync(resultsDir, { recursive: true });
+          fs.writeFileSync(path.join(resultsDir, 'one-pass.txt'), `${lines.join('\n')}\n`);
+          console.log(lines.join('\n'));
+          process.exit(failed ? 1 : 0);
+          NODE
+
+      - name: Collect sanitized results
+        # 留下：JSON 报告、一次通过判决、用例自己的现场原件（截图、checkpoint、响应流原文）、失败时的
+        # 现场图与页面快照。文本里的家目录路径、Bearer 令牌、token / api key 字段一律打码。
+        # trace 与 html 报告带一次性服务令牌，整份不带。
+        if: always() && steps.scope.outputs.run == 'true'
+        env:
+          STREAM_RESUME_RESULTS: ${{ runner.temp }}/stream-resume-results
+        run: |
+          node <<'NODE'
+          const fs = require('node:fs');
+          const path = require('node:path');
+          const resultsDir = process.env.STREAM_RESUME_RESULTS;
+          const outDir = path.join(resultsDir, 'sanitized');
+          fs.mkdirSync(outDir, { recursive: true });
+          const homes = Object.entries({ HOME: '~', RUNNER_TEMP: '$RUNNER_TEMP', RUNNER_WORKSPACE: '$RUNNER_WORKSPACE' })
+            .map(([name, mark]) => [process.env[name], mark])
+            .filter(([dir]) => dir);
+          const scrub = (text) => homes
+            .reduce((acc, [dir, mark]) => acc.split(dir).join(mark), text)
+            .replace(/(\/Users\/|\/home\/)[^/\s"'`<>]+(?=\/)/g, '~')
+            .replace(/(Bearer\s+)[A-Za-z0-9._~+/=-]{8,}/g, '$1[redacted]')
+            .replace(/([?&]token=)[^\s&"'`]+/gi, '$1[redacted]')
+            .replace(/("(?:token|api_?key|apiKey)"\s*:\s*")[^"]+/gi, '$1[redacted]');
+          const keep = (file, relative) => {
+            const target = path.join(outDir, relative);
+            fs.mkdirSync(path.dirname(target), { recursive: true });
+            if (/\.png$/i.test(file)) fs.copyFileSync(file, target);
+            else fs.writeFileSync(target, scrub(fs.readFileSync(file, 'utf8')));
+          };
+          for (const name of fs.existsSync(resultsDir) ? fs.readdirSync(resultsDir) : []) {
+            const file = path.join(resultsDir, name);
+            if (fs.statSync(file).isFile()) keep(file, name);
+          }
+          const walk = (dir, onFile) => {
+            if (!fs.existsSync(dir)) return;
+            for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+              const file = path.join(dir, entry.name);
+              if (entry.isDirectory()) walk(file, onFile);
+              else if (entry.isFile()) onFile(file);
+            }
+          };
+          walk('test-results/stream-resume-evidence', (file) => keep(file, path.join('stream-resume-evidence', path.basename(file))));
+          walk('test-results', (file) => {
+            if (/test-failed-\d+\.png$/.test(file)) keep(file, path.join('failure', path.basename(file)));
+            if (/error-context\.md$/.test(file)) keep(file, path.join('failure', 'error-context.md'));
+          });
+          const kept = [];
+          walk(outDir, (file) => kept.push(path.relative(outDir, file)));
+          console.log(`kept ${kept.length} sanitized file(s):\n${kept.sort().join('\n')}`);
+          NODE
+
+      - name: Upload sanitized results
+        if: always() && steps.scope.outputs.run == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: stream-resume-results-${{ github.run_id }}
+          path: ${{ runner.temp }}/stream-resume-results/sanitized
+          if-no-files-found: warn
+          retention-days: 14
+
   full:
     name: Swarm full (smoke + e2e)
     # full/e2e 现在 PR 也跑（删掉了原来限定 push/workflow_dispatch 的 if）：merge gate 只在合并后

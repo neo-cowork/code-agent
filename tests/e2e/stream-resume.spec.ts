@@ -5,7 +5,7 @@
 // → B2 分段续接（断点段定格 + 续答段带一次性续接说明，不拼缝）→ 信号消除；重载后裸协议
 // 标记不上屏、断点段/续答段两段正文都在、一次性说明不复现。
 //
-// 跑法（不进默认 e2e 批；CI 入口是按路径触发的 .github/workflows/stream-resume.yml）。每次
+// 跑法（不进默认 e2e 批；CI 入口是按路径触发的 .github/workflows/swarm-ci.yml 的 stream-resume 作业）。每次
 // 执行都新建 home 与数据目录：断流注入是 webServer 进程内一剂，本 spec 还要读这个目录里的库。
 //   export CODE_AGENT_E2E_LOCAL_AGENT_MODEL=1 E2E_BROWSER_CHANNEL=chrome E2E_DISABLE_VIDEO=1 \
 //     CODE_AGENT_E2E_HOME="$(mktemp -d)" CODE_AGENT_E2E_DATA_DIR="$(mktemp -d)"
