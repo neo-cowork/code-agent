@@ -586,6 +586,13 @@ export class AgentLoop {
     if (!finalMessage) return;
 
     if (!skipRunAutomaticMemory(this.ctx, 'role_memory')) {
+      // History is shared across workspaces. Only consider calls made by this turn.
+      const usedProjectMemory = this.ctx.messages.some((message) =>
+        message.role === 'assistant' && !assistantMessageIdsBeforeRun.has(message.id)
+        && message.toolCalls?.some((call) =>
+          (call.name === 'MemoryWrite' || call.name === 'MemoryRead') && call.arguments.scope === 'project',
+        ),
+      );
       const artifacts = (finalMessage.artifacts ?? []).map((artifact) => ({
         label: artifact.title || artifact.id,
         ref: artifact.id,
@@ -596,6 +603,7 @@ export class AgentLoop {
           workspacePath: this.ctx.workingDirectory,
           taskPrompt,
           finalOutput: finalMessage.content,
+          usedProjectMemory,
           artifacts,
           sessionId: this.ctx.sessionId,
         }))
