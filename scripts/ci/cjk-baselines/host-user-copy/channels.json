@@ -1,0 +1,9 @@
+{
+  "files": {
+    "src/host/channels/api/apiChannel.ts": 1,
+    "src/host/channels/channelErrorSummary.ts": 6,
+    "src/host/channels/channelManager.ts": 4,
+    "src/host/channels/outboundAllowlist.ts": 3,
+    "src/host/channels/telegram/telegramChannel.ts": 4
+  }
+}

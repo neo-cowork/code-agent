@@ -2487,12 +2487,37 @@ describe('createAgentRouter', () => {
         ]]));
       }
 
-      async function runSaveDraft(preferredAgentId?: string): Promise<string[] | undefined> {
+      it('web restores reminders_create after a grant', async () => {
+        const { getConnectorRegistry } = await import('../../../src/host/connectors/registry');
+        const registry = getConnectorRegistry();
+        let denied = true;
+        const status = () => denied
+          ? { connected: false, readiness: 'failed' as const, errorCode: 'not_authorized' as const, capabilities: [] }
+          : { connected: false, readiness: 'unchecked' as const, capabilities: [] };
+        const getStatus = vi.fn(async () => {
+          await Promise.resolve();
+          denied = false;
+          return status();
+        });
+        registry.register({
+          id: 'reminders', label: 'Reminders', capabilities: ['create_reminder'],
+          getCachedStatus: status, getStatus, execute: async () => ({ data: null }),
+        });
+        try {
+          configServiceMocks.getSettings.mockReturnValue({ ...baseSettings, connectors: { enabledNative: ['reminders'] } } as never);
+          expect(await runSaveDraft(undefined, 'Create a reminder for tomorrow')).toContain('reminders_create');
+          expect(getStatus).toHaveBeenCalledOnce();
+        } finally {
+          registry.unregister('reminders');
+        }
+      });
+
+      async function runSaveDraft(preferredAgentId?: string, prompt = '存草稿 1'): Promise<string[] | undefined> {
         const controller = new AbortController();
         const response = await fetch(`${baseUrl}/api/run`, {
           method: 'POST', headers: { 'content-type': 'application/json' },
           body: JSON.stringify({
-            prompt: '存草稿 1',
+            prompt,
             sessionId: 'session-save-draft-role-tools',
             ...(preferredAgentId ? { context: { preferredAgentId } } : {}),
           }),

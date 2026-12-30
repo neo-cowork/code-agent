@@ -166,6 +166,7 @@ export function catalogConnectorParamRows(
 
 /** 目录连接器 id → 界面语言下的显示名；目录里没有则返回 fallback。 */
 export function catalogConnectorDisplayName(connectorId: string, language: Language, fallback: string): string {
-  const entry = CONNECTORS.get(connectorId);
+  // Display names also cover services without tool access metadata.
+  const entry = RECOMMENDED_MCP_SERVERS.find(server => server.id === connectorId);
   return entry ? (language === 'en' ? entry.displayNameEn ?? entry.name : entry.name) : fallback;
 }

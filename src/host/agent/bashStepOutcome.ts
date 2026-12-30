@@ -1,4 +1,4 @@
-// 委派任务工具步骤的结局落标：Bash 步骤记「未执行 / 执行了但失败」，最近一步记「执行但失败」；
+// 委派任务工具步骤的结局落标：最近一步和 Bash 历史均记未执行、失败或成功；
 // 身份在源头（toolCallId），结果到达时按同一个 id 精确标记。
 // 没有该 callId 的步骤 → 什么都不做；绝不回退到命令文本/位置匹配（命令文本相同的两次调用只有一次被拒时会标错）。
 import type { BashStep, LastToolStep, TaskProgress } from '../../shared/contract/backgroundTask';
@@ -66,10 +66,10 @@ function markLastToolStepOutcome(
 ): LastToolStep | undefined {
   if (step?.callId !== callId) return step;
   if (toolResultNeverRan(result)) {
-    return isBashTool(step.tool) ? { ...step, notRun: true } : step;
+    return { ...step, notRun: true };
   }
   if (result.success === false) return { ...step, failed: true };
-  if (result.success === true && isBashTool(step.tool)) return { ...step, succeeded: true };
+  if (result.success === true) return { ...step, succeeded: true };
   return step;
 }
 
@@ -149,9 +149,11 @@ export function markSubagentToolOutcome(steps: SubagentToolSteps, callId: string
 export function toolNotRunCallIds(
   messages: readonly Pick<Message, 'toolResults'>[],
   snapshotSteps?: readonly BashStep[],
+  toolSteps?: readonly SwarmAgentToolStep[],
 ): Set<string> {
   const ids = new Set<string>();
   for (const step of snapshotSteps ?? []) if (step.notRun && step.callId) ids.add(step.callId);
+  for (const step of toolSteps ?? []) if (step.status === 'notRun' && step.callId) ids.add(step.callId);
   for (const message of messages) {
     for (const result of message.toolResults ?? []) if (toolResultNeverRan(result)) ids.add(result.toolCallId);
   }
@@ -165,9 +167,11 @@ export function toolNotRunCallIds(
 export function toolRanFailedCallIds(
   messages: readonly Pick<Message, 'toolResults'>[],
   snapshotSteps?: readonly BashStep[],
+  toolSteps?: readonly SwarmAgentToolStep[],
 ): Set<string> {
   const ids = new Set<string>();
   for (const step of snapshotSteps ?? []) if (step.failed && step.callId) ids.add(step.callId);
+  for (const step of toolSteps ?? []) if (step.status === 'failed' && step.callId) ids.add(step.callId);
   for (const message of messages) {
     for (const result of message.toolResults ?? []) {
       if (result.success === false && !toolResultNeverRan(result)) ids.add(result.toolCallId);

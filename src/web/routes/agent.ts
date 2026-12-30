@@ -35,6 +35,7 @@ import {
   buildWorkbenchToolScope,
 } from '../../host/app/workbenchTurnContext';
 import { withMissingAttachmentTurnSystemContext } from '../../host/app/missingAttachmentTurnContext';
+import { refreshDeniedNativeConnectors } from '../../host/connectors/refreshDeniedNativeConnectors';
 import { resolveForegroundMcpToolScope } from '../../host/mcp/foregroundMcpServers';
 import { getSessionCommandCenterBrainContextForPrompt, getSessionCommandCenterTurnRulesForPrompt, getTextForegroundToolNamesForPrompt, resolveForegroundBrainTurnBudget } from '../../host/app/sessionCommandCenterBrain';
 import { resolveRoleChatToolFace } from '../../host/app/morningBriefSaveDraftTools';
@@ -1421,6 +1422,10 @@ export function createAgentRouter(deps: AgentRouterDeps): Router {
       if (!transport.connectedClient && transport.delegationOrigin) {
         config.delegationOrigin = { ...transport.delegationOrigin };
       }
+      const commandCenterBrain = isSessionCommandCenterTurn({ prompt, hasGoal: Boolean(body.goal) });
+      if (commandCenterBrain) {
+        await refreshDeniedNativeConnectors(prompt);
+      }
       config.toolScope = buildWorkbenchToolScope(body.context);
 
       // 自动模式标志透传：adaptiveRouter 简单任务路由 + vision capability fallback 的总闸门
@@ -1506,7 +1511,6 @@ export function createAgentRouter(deps: AgentRouterDeps): Router {
       const cachedHistory = await sessionStore.loadSessionHistoryForRun(sessionId);
       if (firstRunNoFolderSession) noteFirstModelRequestPhase('web_turn_config');
       const roleMailPermissionBlock = await buildSaveDraftRoleMailPermissionContext(prompt, preferredAgentId, 'web-save-draft');
-      const commandCenterBrain = isSessionCommandCenterTurn({ prompt, hasGoal: Boolean(body.goal) });
       const turnSignals = commandCenterBrain && config.originKind !== 'headless' && !config.delegationOrigin
         && !body.context?.memoryTainted && !body.context?.mcpAppSource
         ? await judgeChatTurn(prompt, cachedHistory) : undefined;

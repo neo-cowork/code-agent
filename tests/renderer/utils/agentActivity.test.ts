@@ -386,3 +386,16 @@ describe('agent lifecycle activity guard', () => {
     expect(isAgentNodeTerminalStatus(status)).toBe(true);
   });
 });
+
+it.each([
+  ['Append', undefined, 'running'],
+  ['DocEdit', undefined, 'running'],
+  ['docx_generate', undefined, 'running'],
+  ['ExcelAutomate', 'generate', 'running'],
+  ['ExcelAutomate', 'read', 'completed'],
+  ['Read', undefined, 'completed'],
+] as const)('classifies unresolved %s (%s) by action', (tool, action, expected) => {
+  const input = { step: { tool, action, at: 1 }, working: true, activityIds: [] };
+  expect(resolveAgentActivityStepStatus(input)).toBe(expected);
+  expect(resolveAgentActivityStepStatus({ ...input, step: { ...input.step, notRun: true } })).toBe('completed');
+});

@@ -4,6 +4,7 @@ import React, { useEffect, useState } from 'react';
 import { ArrowRight, CalendarCheck, ClipboardList, FileSpreadsheet, Radar } from 'lucide-react';
 import { UNSORTED_PROJECT_ID } from '@shared/contract/project';
 import { getProjectDetail } from '../../../services/projectClient';
+import type { RoleWakeProposal } from '@shared/contract/roleAssets';
 import type { SessionWorkbenchSnapshot } from '@shared/contract/sessionWorkspace';
 import { isPlainChatSummary } from '@shared/i18n/sessionWorkbenchLabels';
 import { useI18n } from '../../../hooks/useI18n';
@@ -13,11 +14,13 @@ import { formatRelativeTime } from '../../../utils/i18nTime';
 import { useProjectNameStore } from '../../../stores/projectNameStore';
 import { isBlankNewSession, type SessionWithMeta } from '../../../stores/sessionStore';
 import { DomainInvokeError } from '../../../services/ipcService';
-import { acceptWakeProposal, listRoles, listWakeProposals } from '../../../services/rolesClient';
+import { acceptWakeProposal, listRoles } from '../../../services/rolesClient';
 import { PlanetSphere } from '../../brand/PlanetSphere';
 import { resolveRoleIcon } from '../shared/RoleIcon';
 import { usePinnedLibraryItems } from './ChatInput/PinnedLibraryChips';
 import { resolveBannerRoleId } from './RoleFirstWakeCard';
+import { RoleWakeProposalList } from './RoleWakeProposalsCard';
+import { useWakeProposals } from './useWakeProposals';
 
 type ResumableSession = Pick<
   SessionWithMeta,
@@ -79,17 +82,20 @@ export function buildDefaultSuggestions(t: Translations): SuggestionItem[] {
 interface ExpertRoleInfo {
   /** 展示名（RolePanelEntry.displayName；缺省回退 roleId，同 RoleFirstWakeCard 的兜底） */
   name: string;
-  cards: SuggestionItem[];
+  roleId: string;
+  icon?: string;
+  quickPrompts: readonly string[];
 }
 
 function buildExpertRoleCards(
   entryIcon: string | undefined,
   quickPrompts: readonly string[],
-  proposals: ReadonlyArray<{ title: string; prompt: string }>,
+  proposals: readonly RoleWakeProposal[],
+  cardLimit: number,
 ): SuggestionItem[] {
   const icon = resolveRoleIcon(entryIcon);
   const cards: SuggestionItem[] = [
-    ...proposals.map((proposal) => ({
+    ...proposals.filter((proposal) => proposal.kind !== 'create_role').map((proposal) => ({
       icon,
       title: proposal.title,
       description: '',
@@ -109,7 +115,7 @@ function buildExpertRoleCards(
   ];
   return cards
     .filter((card) => card.title.trim().length > 0 && card.prompt.trim().length > 0)
-    .slice(0, 4);
+    .slice(0, cardLimit);
 }
 
 // 新会话欢迎页（示例建议 + 工作区上下文标签）——不是通用空态，别并进 primitives/EmptyState
@@ -156,7 +162,11 @@ export const NewSessionWelcome: React.FC<{
   // 分支接住，显示「继续上次的会话：{角色名}」+「这条会话还没有内容」，对刚建好的
   // 专家 thread 自相矛盾（2026-11-05 owner 返修）。专家分支优先于 resumed 分支。
   const expertRoleId = resolveBannerRoleId(session ?? undefined);
-  const [expert, setExpert] = useState<ExpertRoleInfo | null>(null);
+  const [info, setExpert] = useState<ExpertRoleInfo | null>(null);
+  const expert = info?.roleId === expertRoleId ? info : null;
+  const { proposals, remove: removeWakeProposalCard } = useWakeProposals(expertRoleId);
+  const roleDrafts = proposals.filter((proposal) => proposal.kind === 'create_role');
+  const cards = expert ? buildExpertRoleCards(expert.icon, expert.quickPrompts, proposals, 4 - roleDrafts.length) : [];
 
   useEffect(() => {
     if (!expertRoleId) {
@@ -165,18 +175,20 @@ export const NewSessionWelcome: React.FC<{
     }
     let cancelled = false;
     // 卡片数据只取角色既有数据（醒来提议 + 快捷开场 prompt），不加模型调用、不编造。
-    void Promise.all([listRoles(), listWakeProposals(expertRoleId)])
-      .then(([entries, proposals]) => {
+    void listRoles()
+      .then((entries) => {
         if (cancelled) return;
         const entry = entries.find((candidate) => candidate.roleId === expertRoleId);
         setExpert({
+          roleId: expertRoleId,
+          icon: entry?.icon,
           name: (entry?.displayName?.trim() ? localizeBuiltinRole(expertRoleId, { name: entry.displayName.trim() }, language).name : '') || expertRoleId,
-          cards: buildExpertRoleCards(entry?.icon, localizeBuiltinRoleCopy(expertRoleId, { quickPrompts: entry?.quickPrompts ?? [] }, language).quickPrompts, proposals),
+          quickPrompts: localizeBuiltinRoleCopy(expertRoleId, { quickPrompts: entry?.quickPrompts ?? [] }, language).quickPrompts,
         });
       })
       .catch(() => {
         // roles IPC 不可用：保底用 roleId 命名、不摆卡（展示名兜底与 RoleFirstWakeCard 一致）
-        if (!cancelled) setExpert({ name: expertRoleId, cards: [] });
+        if (!cancelled) setExpert(null);
       });
     return () => { cancelled = true; };
   }, [expertRoleId, language]);
@@ -204,12 +216,6 @@ export const NewSessionWelcome: React.FC<{
       return;
     }
     onSend(prompt);
-  };
-  const removeWakeProposalCard = (title: string) => {
-    setExpert((current) => current ? {
-      ...current,
-      cards: current.cards.filter((card) => card.wakeProposalTitle !== title),
-    } : current);
   };
   const handleSuggestionActivate = (prompt: string, wakeProposalTitle?: string) => {
     if (!expertRoleId) {
@@ -280,13 +286,16 @@ export const NewSessionWelcome: React.FC<{
           </div>
         )}
 
+        {expertRoleId && expert && roleDrafts.length > 0 && (
+          <RoleWakeProposalList roleId={expertRoleId} proposals={roleDrafts} remove={removeWakeProposalCard} />
+        )}
         {expertRoleId ? (
           // 专家空态：只摆角色自己的建议（醒来提议 + 快捷开场 prompt，≤4 张，同一
           // 一键直发 / 填草稿行为），不受工作区或 pin 材料影响；角色没有建议时不摆，绝不回退到
           // 与专家无关的通用职场模板卡。
-          expert !== null && expert.cards.length > 0 && (
+          cards.length > 0 && (
             <div className="grid grid-cols-2 gap-3 short-home:gap-2">
-              {expert.cards.map((card, index) => (
+              {cards.map((card, index) => (
                 <SuggestionCard
                   key={`${card.prompt}-${index}`}
                   {...card}

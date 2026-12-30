@@ -98,6 +98,8 @@ export function formatBackgroundWakeDeferredNote(
  */
 export const MAX_CONSECUTIVE_WAKES = 3;
 
+export const SESSION_COMMAND_TASK_INTERRUPTED_REASON = 'session_command_task_interrupted_by_restart';
+
 /**
  * How long a background session-command run may go without an agent event
  * before the slot is failed. Voice does not use this clock.

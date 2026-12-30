@@ -2,6 +2,7 @@ import {
   getStrictBrowserComputerActionCatalogEntry,
   normalizeBrowserComputerCatalogToolName,
 } from '../../../shared/utils/browserComputerActionCatalog';
+import type { ToolExecutionResult } from '../../tools/types';
 import type { ToolDefinition } from '../../../shared/contract';
 import { parseCuaToolName } from '../../permissions/cuaAppTarget';
 import {
@@ -295,6 +296,25 @@ export function resolveProductionEarlyFirstStepToolCall(
   };
 }
 
+export const EARLY_FRONT_TOOL = `${CUA_TOOL_PREFIX}bring_to_front`;
+
+// Copy the driver's structured receipt, never the human-readable output or
+// proposed arguments. Keep a separate snapshot for the post-approval check.
+export function earlyLaunchTarget(action: EarlyFirstStepAction, result: ToolExecutionResult) {
+  const raw = result.metadata?.mcpStructuredContent;
+  if (action.kind !== 'open_application' || !result.success || result.metadata?.executionStarted !== true
+    || result.metadata.cancelled || !raw || typeof raw !== 'object' || Array.isArray(raw)) return;
+  const data = raw as Record<string, unknown>;
+  const pid = data.pid;
+  if (typeof pid !== 'number' || !Number.isSafeInteger(pid) || pid <= 0) return;
+  const first = Array.isArray(data.windows) ? data.windows[0] as Record<string, unknown> | undefined : undefined;
+  if (first?.pid !== undefined && first.pid !== pid) return;
+  const windowId = data.window_id ?? first?.window_id;
+  if (first?.window_id !== undefined && first.window_id !== windowId) return;
+  if (windowId !== undefined && (typeof windowId !== 'number' || !Number.isSafeInteger(windowId))) return;
+  return { action, pid, windowId };
+}
+
 /**
  * Hard executor-level boundary for bounded early first-step execution.
  * Rejects clicks, typing, submissions, hotkeys, and any tool/action outside
@@ -304,7 +324,24 @@ export function assertAllowedBoundedEarlyToolCall(
   toolName: string,
   params: Record<string, unknown>,
   workbenchPolicy?: { allowedHosts: string[]; blockedHosts: string[] },
+  launch?: ReturnType<typeof earlyLaunchTarget>,
 ): EarlyFirstStepValidationResult {
+  if (launch || toolName === EARLY_FRONT_TOOL) {
+    if (launch && toolName === EARLY_FRONT_TOOL
+      && Object.hasOwn(params, 'pid') && params.pid === launch.pid
+      && Number.isSafeInteger(launch.pid) && launch.pid > 0
+      && params.window_id === launch.windowId
+      && (launch.windowId === undefined ? !Object.hasOwn(params, 'window_id')
+        : Object.hasOwn(params, 'window_id') && Number.isSafeInteger(launch.windowId))
+      && Reflect.ownKeys(params).every(key => key === 'pid' || key === 'window_id')) {
+      return validateEarlyFirstStepAction(launch.action, workbenchPolicy);
+    }
+    return {
+      ok: false,
+      code: 'EARLY_FIRST_STEP_ACTION_NOT_PERMITTED',
+      reason: 'Foreground action does not match the successful early launch.',
+    };
+  }
   const cuaBare = parseCuaToolName(toolName);
   if (cuaBare !== null) {
     if (cuaBare !== 'launch_app') {

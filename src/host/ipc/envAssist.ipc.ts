@@ -39,7 +39,8 @@ import {
 } from '../permissions/envAssist/loginRecovery';
 import { isRuntimeNotice, libreOfficeResumeProbe, recheckRuntimeNotice, retryRuntimeInstall } from '../permissions/envAssist/runtimeNotice';
 import { createLogger } from '../services/infra/logger';
-import { hasFreshNativeRefusal, nativePermissionPane, readNativeAutomation, recordFreshNativeRefusal } from '../permissions/envAssist/nativeToolPermission';
+import { applyPhotosPassiveAutomationStatus, getPhotosStateEpoch, photosConnector } from '../connectors/native/photos';
+import { hasFreshNativeRefusal, isNativeAutomationTarget, nativePermissionPane, readNativeAutomation, readNativeAutomationReadiness, recordFreshNativeRefusal } from '../permissions/envAssist/nativeToolPermission';
 import { armEnvResumeOnSessionReturn, clearEnvResumeWaiter, continueParkedEnvRun, isRunParkedOnCall, recheckOfflineRun, type EnvResumeProbeFactory } from '../runtime/envResumeWaiter';
 import { probeOfflineNetwork } from '../permissions/envAssist/probes/offlineProbe';
 import { getApplicationRunRegistry } from '../app/applicationRunRegistry';
@@ -127,10 +128,8 @@ function calendarOutcome(access: CalendarAccess): ProbeResult {
   return access === 'unavailable' ? { status: 'unavailable', reason: 'calendar_probe_unavailable' } : { status: 'denied' };
 }
 
-// Automation cards and parked runs support only Mail and Reminders. The shared bundle IDs also
-// include Photos for the connector's script wait, not for granting or resuming from a card.
 const automationBundleId = (targetId: string | undefined): string | undefined =>
-  targetId === 'mail' || targetId === 'reminders' ? AUTOMATION_BUNDLE_IDS[targetId] : undefined;
+  isNativeAutomationTarget(targetId) ? AUTOMATION_BUNDLE_IDS[targetId] : undefined;
 
 function resolveGrantProbe(
   pane: string,
@@ -147,14 +146,43 @@ function resolveGrantProbe(
   }
 }
 
+/** The bridge gave up waiting on a system dialog; the dialog itself stays up for the user. */
+const bridgeWaitTimedOut = (error: unknown): boolean => (error as { bridgeFailure?: unknown } | null)?.bridgeFailure === 'timeout';
+
+function cachedPhotosProbeOutcome(): ProbeResult {
+  const cached = photosConnector.getCachedStatus?.();
+  if (cached?.connected && cached.readiness === 'ready') return { status: 'granted' };
+  if (cached?.readiness === 'failed' && cached.errorCode === 'not_authorized') return { status: 'denied' };
+  return { status: 'undecided' };
+}
+
+async function readAndSyncPhotosAutomation(
+  bridge: EnvAssistDependencies['passiveBridge'],
+  options?: { promoteUnchecked?: boolean },
+): Promise<{ outcome: ProbeResult; applied: boolean; syncedEpoch: number }> {
+  const startEpoch = getPhotosStateEpoch();
+  const outcome = await readNativeAutomationReadiness(bridge ?? null, 'photos');
+  const applied = applyPhotosPassiveAutomationStatus(outcome.status, {
+    promoteUnchecked: options?.promoteUnchecked === true && outcome.status === 'granted',
+    expectedEpoch: startEpoch,
+  });
+  if (!applied) {
+    return { outcome: cachedPhotosProbeOutcome(), applied: false, syncedEpoch: getPhotosStateEpoch() };
+  }
+  return { outcome, applied: true, syncedEpoch: getPhotosStateEpoch() };
+}
+
 /** Passive (never-prompting) probe for the permission a notice is waiting on. */
 function noticeProbe(deps: EnvAssistDependencies, notice: EnvAssistNotice, pane: string): ReadOnlyProbe | null {
   if (isHelperNotice(notice)) {
     return pane === 'accessibility' || pane === 'screenCapture' ? cuaHelperProbe(deps.cuaHelperState ?? readCuaHelperPermissionState, pane) : null;
   }
   const targetId = notice.target?.id;
-  if (pane === 'automation' && (targetId === 'mail' || targetId === 'reminders')) {
-    return () => readNativeAutomation(deps.passiveBridge ?? null, targetId);
+  if (pane === 'automation' && isNativeAutomationTarget(targetId)) {
+    if (targetId === 'photos') {
+      return async () => (await readAndSyncPhotosAutomation(deps.passiveBridge, { promoteUnchecked: true })).outcome;
+    }
+    return () => readNativeAutomationReadiness(deps.passiveBridge ?? null, targetId);
   }
   return resolveGrantProbe(pane, deps.passiveBridge, automationBundleId(targetId));
 }
@@ -185,10 +213,47 @@ function continueAfterSkip(deps: EnvAssistDependencies, notice: EnvAssistNotice)
   });
 }
 
+async function reconcileStalePhotosNotice<T extends EnvAssistActResult>(
+  deps: EnvAssistDependencies,
+  notice: EnvAssistNotice,
+  result: T,
+): Promise<T> {
+  const latestNotice = await deps.findNotice(notice.id).catch(() => undefined) ?? notice;
+  const authoritative = cachedPhotosProbeOutcome();
+  const base: T = { ...result, outcome: authoritative };
+  if (latestNotice.phase === 'resolved') {
+    return { ...base, notice: latestNotice };
+  }
+  if (authoritative.status === 'granted') {
+    return settle(deps, latestNotice, base, { photosEpoch: getPhotosStateEpoch(), reconciled: true });
+  }
+  if (authoritative.status === 'denied' && nativePermissionPane(latestNotice) && latestNotice.target) {
+    try {
+      const updated = await updateNativePermissionNotice(latestNotice, { denied: true, skipped: false }, deps.now?.());
+      return { ...base, notice: updated ?? latestNotice };
+    } catch (error) {
+      logger.warn('Env-assist stale Photos notice sync failed', {
+        noticeId: latestNotice.id,
+        error: error instanceof Error ? error.message : String(error),
+      });
+      return { ...base, notice: latestNotice };
+    }
+  }
+  return { ...base, notice: latestNotice };
+}
+
 async function settle<T extends EnvAssistActResult>(
   deps: EnvAssistDependencies, notice: EnvAssistNotice, result: T,
-  options?: { fresh?: boolean; calendarAccess?: CalendarAccess },
+  options?: { fresh?: boolean; calendarAccess?: CalendarAccess; photosEpoch?: number; reconciled?: boolean },
 ): Promise<T> {
+  if (notice.class === 'perm_automation' && notice.target?.id === 'photos'
+    && options?.photosEpoch !== undefined && getPhotosStateEpoch() !== options.photosEpoch) {
+    if (options.reconciled) {
+      const latestNotice = await deps.findNotice(notice.id).catch(() => undefined) ?? notice;
+      return { ...result, outcome: cachedPhotosProbeOutcome(), notice: latestNotice };
+    }
+    return reconcileStalePhotosNotice(deps, notice, result);
+  }
   if (result.outcome?.status === 'denied' && nativePermissionPane(notice) && notice.target) {
     const access = options?.calendarAccess;
     if (access === 'restricted') return result;
@@ -206,6 +271,26 @@ async function settle<T extends EnvAssistActResult>(
     }
   }
   if (result.outcome?.status !== 'granted') return result;
+  if (notice.class === 'perm_automation' && notice.target?.id === 'photos') {
+    if (options?.photosEpoch !== undefined && getPhotosStateEpoch() !== options.photosEpoch) {
+      if (options.reconciled) {
+        const latestNotice = await deps.findNotice(notice.id).catch(() => undefined) ?? notice;
+        return { ...result, outcome: cachedPhotosProbeOutcome(), notice: latestNotice };
+      }
+      return reconcileStalePhotosNotice(deps, notice, result);
+    }
+    const accepted = applyPhotosPassiveAutomationStatus('granted', {
+      promoteUnchecked: true,
+      expectedEpoch: options?.photosEpoch,
+    });
+    if (!accepted) {
+      if (options?.reconciled) {
+        const latestNotice = await deps.findNotice(notice.id).catch(() => undefined) ?? notice;
+        return { ...result, outcome: cachedPhotosProbeOutcome(), notice: latestNotice };
+      }
+      return reconcileStalePhotosNotice(deps, notice, result);
+    }
+  }
   if (isHelperNotice(notice)) void deps.guide?.hide(helperPane(notice.target?.id));
   // The grant itself already happened; a failed write-back must not turn the click into an error.
   try { await (deps.resolve ?? resolveEnvAssistNotice)(notice); } catch (error) {
@@ -269,6 +354,11 @@ const routes = defineDomainRoutes(EnvAssistSchemas.REQUEST, {
     if (isCalendarNotice(notice)) {
       const access = await calendarAccess(deps.passiveBridge ?? null);
       return settle(deps, notice, { status: 'checked', outcome: calendarOutcome(access) }, { calendarAccess: access });
+    }
+    if (actionPayload.pane === 'automation' && notice.target?.id === 'photos') {
+      const synced = await readAndSyncPhotosAutomation(deps.passiveBridge, { promoteUnchecked: true });
+      if (!synced.applied) return reconcileStalePhotosNotice(deps, notice, { status: 'checked', outcome: synced.outcome });
+      return settle(deps, notice, { status: 'checked', outcome: synced.outcome }, { photosEpoch: synced.syncedEpoch });
     }
     const probe = noticeProbe(deps, notice, actionPayload.pane);
     if (!probe) return { status: 'rejected' };
@@ -436,15 +526,64 @@ const routes = defineDomainRoutes(EnvAssistSchemas.REQUEST, {
         // Only "undecided" can show the system dialog. Refused (-1743) never prompts again and a target that isn't running (-600)
         // can't be asked, so both go straight to Settings instead of a click that does nothing (ADR-090 §3 row 1).
         // ponytail: not_running opens Settings rather than launching the target first; launch-then-ask when S4 owns Apple events.
-        const before = request.payload.pane === 'automation' ? await probe() : undefined;
+        const target = notice.target?.id;
+        let before: ProbeResult | undefined;
+        let beforePhotosEpoch: number | undefined;
+        if (request.payload.pane === 'automation') {
+          if (target === 'photos') {
+            const synced = await readAndSyncPhotosAutomation(deps.passiveBridge, { promoteUnchecked: true });
+            if (!synced.applied) {
+              return answer(await reconcileStalePhotosNotice(deps, notice, { status: 'checked', outcome: synced.outcome }), 'grant');
+            }
+            before = synced.outcome;
+            beforePhotosEpoch = synced.syncedEpoch;
+            if (before.status === 'granted') {
+              return answer(await settle(deps, notice, { status: 'checked', outcome: before }, { photosEpoch: beforePhotosEpoch }), 'grant');
+            }
+          } else {
+            before = await (isNativeAutomationTarget(target) ? readNativeAutomation(deps.passiveBridge ?? null, target) : probe());
+          }
+        }
+        if (target === 'reminders' && before?.status === 'granted') {
+          return answer(await settle(deps, notice, { status: 'checked', outcome: await probe() }), 'grant');
+        }
         if (before?.status === 'denied' || before?.status === 'not_running') {
           const opened = deps.available() && await deps.open('automation');
-          return answer(await settle(deps, notice, { status: opened ? 'opened' : 'not_available', outcome: before }), 'grant');
+          return answer(await settle(deps, notice, { status: opened ? 'opened' : 'not_available', outcome: before }, { photosEpoch: beforePhotosEpoch }), 'grant');
         }
         const token = mintClickToken(notice.id, deps.now);
-        const grant = await requestGrant(token, { pane: request.payload.pane, targetBundleId }, deps.grantBridge ?? null, deps.now);
-        return answer(await settle(deps, notice, { status: grant === 'requested' ? 'checked' : grant, outcome: await probe() },
-          { fresh: before?.status === 'undecided' && grant === 'requested' }), 'grant');
+        let grant: Awaited<ReturnType<typeof requestGrant>>;
+        try {
+          grant = await requestGrant(token, { pane: request.payload.pane, targetBundleId }, deps.grantBridge ?? null, deps.now);
+        } catch (error) {
+          // The call waits with the system dialog this click raised. A user who needs longer than the bridge waits
+          // leaves that dialog open with the answer only not in yet: that is still a requested dialog, not a failed click.
+          if (!bridgeWaitTimedOut(error)) throw error;
+          grant = 'requested';
+        }
+        if (request.payload.pane === 'automation' && target === 'photos') {
+          const afterSynced = await readAndSyncPhotosAutomation(deps.passiveBridge, { promoteUnchecked: true });
+          const status = grant === 'requested' ? 'checked' : grant;
+          if (!afterSynced.applied) {
+            return answer(await reconcileStalePhotosNotice(deps, notice, { status, outcome: afterSynced.outcome }), 'grant');
+          }
+          const settled = await settle(deps, notice, { status, outcome: afterSynced.outcome },
+            { fresh: before?.status === 'undecided' && grant === 'requested', photosEpoch: afterSynced.syncedEpoch });
+          if (grant === 'requested' && settled.outcome?.status !== 'granted' && settled.outcome?.status !== 'denied') {
+            clearEnvResumeWaiter(notice.runId);
+            armEnvResumeOnSessionReturn(notice.sessionId, getApplicationRunRegistry(), 'env_assist_grant_requested', undefined, { tolerateUnavailableProbe: true });
+          }
+          return answer(settled, 'grant');
+        }
+        const settled = await settle(deps, notice, { status: grant === 'requested' ? 'checked' : grant, outcome: await probe() },
+          { fresh: before?.status === 'undecided' && grant === 'requested' });
+        // No answer yet: the dialog is still up, and the shell answers nothing else while it is. Wait for the answer
+        // from this click on, also when the window that started at parking has ended by now.
+        if (grant === 'requested' && settled.outcome?.status !== 'granted' && settled.outcome?.status !== 'denied') {
+          clearEnvResumeWaiter(notice.runId);
+          armEnvResumeOnSessionReturn(notice.sessionId, getApplicationRunRegistry(), 'env_assist_grant_requested', undefined, { tolerateUnavailableProbe: true });
+        }
+        return answer(settled, 'grant');
       }
       if (!deps.available()) return answer({ status: 'not_available' }, 'open_settings');
       const pane = nativePermissionPane(notice);
@@ -578,15 +717,38 @@ export const envResumeProbeFactory: EnvResumeProbeFactory = (block, scope) => {
       return access === 'granted' ? 'green' : access === 'unavailable' ? 'unavailable' : 'red';
     };
   }
-  const bundleId = block.class === 'perm_automation' ? automationBundleId(block.target) : undefined;
-  if (!bundleId) logger.warn('Env resume probe unavailable', { reason: 'unsupported_target', class: block.class, target: block.target });
-  const client = bundleId ? resolveShellBridgeClientFromEnv() : null; // logs env_assist_bridge:no_shell itself
-  const probe = bundleId && client ? automationProbe(createShellPassiveBridge(client), bundleId) : null;
-  return async () => {
-    if (!probe) return 'unavailable';
-    const { status } = await probe();
-    return status === 'granted' ? 'green' : status === 'unavailable' ? 'unavailable' : 'red';
-  };
+  const target = block.target;
+  if (block.class === 'perm_automation' && isNativeAutomationTarget(target)) {
+    const client = resolveShellBridgeClientFromEnv(); // logs env_assist_bridge:no_shell itself
+    const passive = client ? createShellPassiveBridge(client) : null;
+    let awaiting = block.permissionCode === 'awaiting_permission';
+    return async () => {
+      const startEpoch = target === 'photos' ? getPhotosStateEpoch() : undefined;
+      const outcome = await readNativeAutomationReadiness(passive, target);
+      const { status } = outcome;
+      if (target === 'photos') {
+        const applied = applyPhotosPassiveAutomationStatus(status, {
+          promoteUnchecked: status === 'granted',
+          expectedEpoch: startEpoch,
+        });
+        if (!applied) {
+          const cached = photosConnector.getCachedStatus?.();
+          if (cached?.connected && cached.readiness === 'ready') {
+            return scope ? { status: 'green', settleAutomationNotice: true } : 'green';
+          }
+          return 'red';
+        }
+      }
+      if (status === 'unavailable' && outcome.reason === 'reminders_data_blocked') return 'red';
+      if (status === 'granted') return scope ? { status: 'green', settleAutomationNotice: true } : 'green';
+      if (status === 'denied' && awaiting && scope) return 'declined';
+      if (status === 'undecided') awaiting = true;
+      // The open system dialog can keep the bridge busy until the user answers.
+      return status === 'unavailable' && !awaiting ? 'unavailable' : 'red';
+    };
+  }
+  logger.warn('Env resume probe unavailable', { reason: 'unsupported_target', class: block.class, target });
+  return async () => 'unavailable';
 };
 
 // Only reached from the explicit Allow button. Passive discovery never opens a guide.

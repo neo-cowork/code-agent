@@ -161,7 +161,9 @@ function PermissionEnvAssistCard({ notice }: { notice: EnvAssistNotice }): React
               : notice.sentenceKey === 'env.sentence.loginExpiredRetry' ? interpolate(t.env.login.expiredRetry, { name: loginName }) : ''
     : rawSentence.includes('{percent}') ? rawSentence.replace('{percent}', formatPercent(notice)) : rawSentence);
   const deniedNative = notice.sentenceKey === 'env.sentence.calendarDenied'
-    || notice.sentenceKey === 'env.sentence.mailDenied' || notice.sentenceKey === 'env.sentence.remindersDenied';
+    || notice.sentenceKey === 'env.sentence.mailDenied'
+    || notice.sentenceKey === 'env.sentence.remindersDenied'
+    || notice.sentenceKey === 'env.sentence.photosDenied';
   const parked = useEnvCardResumesAutomatically(notice) && !isLogin && !modelCopy && Boolean(sentence)
     && !(deniedNative && !notice.parkedToolCallId);
   const autoResumeSuffix = !parked
@@ -192,7 +194,10 @@ function PermissionEnvAssistCard({ notice }: { notice: EnvAssistNotice }): React
       if (result.notice) useEnvAssistStore.getState().report(result.notice);
       if (request.actionKind === 'open_app_settings' && result.status === 'opened') {
         useAppStore.getState().openSettingsTab('model');
-      } else if (!isLogin && !isRuntime && !modelCopy && result.status !== 'opened' && !result.notice?.action) setAvailable(false);
+      } else if (!isLogin && !isRuntime && !modelCopy && result.status !== 'opened' && !result.notice?.action
+        // A request the shell accepted whose system dialog has no answer yet (still open, so nothing reads through,
+        // or simply not answered) leaves the card as it is: the host's waiter or the next recheck picks the answer up.
+        && !(result.status === 'checked' && (result.outcome?.status === 'unavailable' || result.outcome?.status === 'undecided'))) setAvailable(false);
     } catch { if (!isLogin && !isRuntime && !modelCopy) setAvailable(false); }
     finally { setBusy(false); }
   };

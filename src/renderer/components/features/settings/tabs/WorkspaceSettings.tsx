@@ -597,8 +597,8 @@ export const WorkspaceSettings: React.FC = () => {
         )}
       >
         <div className="rounded-lg border border-zinc-700/70 bg-zinc-900/60">
-          <div className="overflow-x-auto">
-            <table className="w-full min-w-[640px] text-left text-xs">
+          <div className="@container overflow-x-auto">
+            <table className="w-full break-words text-left text-xs">
               <thead className="border-b border-zinc-700/60 bg-zinc-900/80 text-[11px] uppercase tracking-[0.08em] text-zinc-500">
                 <tr>
                   <th className="px-3 py-2 font-medium">{workspaceText.recentDirectories.columns.directory}</th>
@@ -640,7 +640,7 @@ export const WorkspaceSettings: React.FC = () => {
                           </span>
                           <div className="min-w-0">
                             <div className="text-sm font-medium text-zinc-200">{row.label}</div>
-                            <div className="mt-0.5 truncate font-mono text-[11px] text-zinc-500" title={formatPathForDisplay(row.path)}>
+                            <div className="mt-0.5 [overflow-wrap:anywhere] font-mono text-[11px] text-zinc-500" title={formatPathForDisplay(row.path)}>
                               {formatPathForDisplay(row.path)}
                             </div>
                           </div>
@@ -658,7 +658,7 @@ export const WorkspaceSettings: React.FC = () => {
                         </span>
                       </td>
                       <td className="px-3 py-3 align-middle">
-                        <div className="flex justify-end gap-2">
+                        <div className="flex flex-wrap justify-end gap-2">
                           <Button
                             size="sm"
                             variant="ghost"

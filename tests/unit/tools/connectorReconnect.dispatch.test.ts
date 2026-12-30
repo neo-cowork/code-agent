@@ -11,6 +11,10 @@ import { calendarSchema } from '../../../src/host/tools/modules/connectors/calen
 import { remindersSchema } from '../../../src/host/tools/modules/connectors/reminders.schema';
 import { publishEnvAssistToolNotice } from '../../../src/host/permissions/envAssist/toolNotice';
 
+vi.mock('../../../src/host/services/infra/sessionManager', () => ({
+  getSessionManager: () => ({ getMessages: async () => [], addMessageToSession: async () => undefined }),
+}));
+
 const warn = vi.hoisted(() => vi.fn());
 vi.mock('../../../src/host/services/infra/logger', async (importOriginal) => {
   const original = await importOriginal<typeof import('../../../src/host/services/infra/logger')>();
@@ -142,10 +146,10 @@ describe('connector reconnect guidance through real protocol dispatch', () => {
     });
 
     it.each([
-      ['probe_access', 'Not authorized to send Apple events to Reminders. (-1743)'],
-      ['list_reminders', 'Not authorized to send Apple events to Reminders. (-1743)'],
-      ['probe_access', 'Not authorized to access reminders.'],
-    ])('keeps Check guidance and skips the card when %s fails with %s', async (failedAction, stderr) => {
+      ['probe_access', 'Not authorized to send Apple events to Reminders. (-1743)', false],
+      ['list_reminders', 'Not authorized to send Apple events to Reminders. (-1743)', false],
+      ['probe_access', 'Not authorized to access reminders.', true],
+    ] as const)('chooses the correct permission exit when %s fails with %s', async (failedAction, stderr, dataDenied) => {
       const status = failedAction === 'probe_access' ? unchecked : { ...unchecked, connected: true, readiness: 'ready' } as const;
       const { exec } = registerReminders(status);
       exec.mockRejectedValueOnce(Object.assign(new Error('Command failed: osascript'), { stderr }));
@@ -153,19 +157,26 @@ describe('connector reconnect guidance through real protocol dispatch', () => {
       const onEvent = vi.fn();
       const guidance = result.error;
       expect(result.success).toBe(false);
-      expect(result.metadata?.code).toBe('not_authorized');
-      expect(result.metadata?.accessProbeDenied).toBe(true);
+      expect(result.metadata?.code).toBe(dataDenied ? 'reminders_data_refused' : 'not_authorized');
+      if (!dataDenied) expect(result.metadata?.accessProbeDenied).toBe(true);
       expect(result.metadata).not.toHaveProperty('notAppleEvents');
       expect(exec).toHaveBeenCalledExactlyOnceWith(
         failedAction, failedAction === 'probe_access' ? {} : { action: 'list_reminders' },
       );
-      expect(guidance).toContain('还没有授权 Neo 访问提醒事项，请在能力中心 > 连接器点‘检查’并按提示授权。');
+      if (dataDenied) expect(guidance).toContain('隐私与安全性 > 提醒事项');
+      else expect(guidance).toContain('还没有授权 Neo 访问提醒事项，请在能力中心 > 连接器点‘检查’并按提示授权。');
       await publishEnvAssistToolNotice({
         toolName: 'reminders', result, sessionId: 'reminders-denial', runId: 'read-denied', onEvent,
       });
-      expect(onEvent).not.toHaveBeenCalled();
-      expect(result.metadata?.envAssist).toBeUndefined();
-      expect(result.error).toBe(guidance);
+      if (dataDenied) {
+        expect(onEvent).not.toHaveBeenCalled();
+        expect(result.metadata?.envAssist).toBeUndefined();
+        expect(result.error).toBe(guidance);
+      } else {
+        expect(onEvent).toHaveBeenCalledWith({ type: 'env_assist_notice', data: expect.objectContaining({ class: 'perm_automation', target: { id: 'reminders', labelKey: 'env.target.reminders' } }) });
+        expect(result.metadata?.envAssist).toBeDefined();
+        expect(result.error).not.toMatch(/-1743|osascript/i);
+      }
     });
 
     it('keeps the authorization error code and stops the read if the probe is denied', async () => {

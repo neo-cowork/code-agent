@@ -1,3 +1,4 @@
+import type { SkillDraftBackupConfirmation, SkillDraftConfirmResult } from '../skillDraftConflict';
 // ============================================================================
 // IPC Handlers - Invoke + Event handler 接口定义
 // ============================================================================
@@ -366,13 +367,11 @@ export interface IpcInvokeHandlers {
     sessionId: string;
     createdAt: number;
     status: 'pending';
+    nameConflict?: boolean;
+    backupRevision?: string;
   }>>;
   [SKILL_CHANNELS.DRAFT_READ]: (draftId: string) => Promise<string | null>;
-  [SKILL_CHANNELS.DRAFT_CONFIRM]: (draftId: string, workingDirectory?: string) => Promise<{
-    success: boolean;
-    skillPath?: string;
-    error?: string;
-  }>;
+  [SKILL_CHANNELS.DRAFT_CONFIRM]: (draftId: string, workingDirectory?: string, backup?: SkillDraftBackupConfirmation) => Promise<SkillDraftConfirmResult>;
   [SKILL_CHANNELS.DRAFT_REJECT]: (draftId: string) => Promise<{ success: boolean; error?: string }>;
 
   // Session status (multi-session parallel support)
@@ -757,6 +756,7 @@ export interface IpcEventHandlers {
   [IPC_CHANNELS.NOTIFICATION_SHOW]: (event: NotificationShowEvent) => void;
   [IPC_CHANNELS.CRON_EXECUTION_STARTED]: (event: { executionId: string; jobId: string }) => void;
   [IPC_CHANNELS.CRON_EXECUTION_SETTLED]: (event: { sessionId: string; executionId: string; status: Exclude<import('../contract/cron').CronJobStatus, 'running' | 'pending'> }) => void;
+  [IPC_CHANNELS.ROLE_PROPOSALS_CHANGED]: (event: { roleId: string }) => void;
   [IPC_CHANNELS.SESSION_AUTOMATION_MESSAGE]: (event: { sessionId: string; message: Message }) => void;
   [IPC_CHANNELS.PERMISSION_MODE_CHANGED]: (event: { scope: 'default' | 'session'; sessionId?: string; mode: string }) => void;
   [IPC_CHANNELS.MCP_EVENT]: (event: MCPEvent) => void;

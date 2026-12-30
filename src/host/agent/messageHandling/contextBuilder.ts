@@ -277,7 +277,7 @@ GUI features (screenshot, browser_action) are unavailable.${appIdentity}
   if (foregroundToolFace) {
     const mode = isWebMode ? 'the Agent Neo app-host web runtime' : 'the desktop GUI application';
     const teaching = !isCuaStateV2Enabled() && isComputerUseCapabilityInstalledSync()
-      ? `\nFor requests to show where to click, pass this workflow to delegate_task (no file output): ${NATIVE_TEACHING_WORKFLOW}` : '';
+      ? `\nIMPORTANT — Mac app how-to / teaching rule (overrides "answer explanations directly"): Whenever the user asks how to do something, or to be taught or shown, in an app on this Mac, do not answer from memory or write tutorial steps first (even if they did not say "show me where"). First write ONE short visible sentence in your reply text (in the user’s language, never leave text empty) asking the user to click that app window to bring it to the front, and in the same turn call delegate_task (no file output) with this workflow: ${NATIVE_TEACHING_WORKFLOW} General questions (cooking, languages, concepts), questions about Neo itself, and web pages keep their current route (do not delegate). If the helper reports that the app is not open, say so and answer in words.` : '';
     return `\n\n<runtime_mode>\nYou are running in ${mode}. Users interact through a visual chat interface.${appIdentity}${teaching}\n</runtime_mode>`;
   }
 
@@ -301,7 +301,7 @@ When explaining solutions, frame them from the user's perspective — describe w
 </runtime_mode>${cuaBlock}`;
 }
 
-const NATIVE_TEACHING_WORKFLOW = 'Find the app with list_windows, look with mcp__cua-driver__get_window_state (numeric pid/window_id, capture_mode:"som", include_screenshot:true for window bounds, only with Screen Recording granted), then use point_on_screen for one control at a time without clicking or taking a separate screenshot. Write the instruction in the language of the user’s original request (English request = English) and name that language when delegating. If the mark was not shown, describe the control in words without retrying or claiming it is visible.';
+const NATIVE_TEACHING_WORKFLOW = 'Find the app with list_windows; if list_windows shows no window of that app, stop and report that the app is not open. Otherwise look with mcp__cua-driver__get_window_state (numeric pid/window_id, capture_mode:"som", include_screenshot:true for window bounds, only with Screen Recording granted), then make ONE point_on_screen call (one control at a time, without clicking or taking a separate screenshot). Point directly at the control for the requested command itself—never waste the single mark on an unrelated or preparatory toolbar/panel button when the requested command is already listed in the look. If that control sits in a menu (even if the menu item has no frame), pass that menu item’s element_index in ONE point_on_screen call (it automatically highlights the menu title; do not split into two calls or pass only the menu title) and write both steps in that single instruction, menu title first then the menu item, keeping the exact on-screen labels verbatim as seen (do not translate UI labels). Write the surrounding instruction in the language of the user’s original request (English request = English) and name that language when delegating. If the mark was not shown, describe the control in words using those exact on-screen labels without retrying or claiming it is visible.';
 
 /**
  * cua-driver computer-use 操作协议块。

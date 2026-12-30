@@ -52,9 +52,8 @@ function printDaemonStayStatus(dataDir: string, record: { pid: number }): void {
 }
 
 function printDaemonPidState(): void {
-  // win32：锁整个不生效（无进程身份源），别对着永远 unknown 的 pid 文件谎称 not running。
   if (!isDaemonLockSupported()) {
-    write('Daemon: daemon lock is not supported on this platform (macOS/Linux only); no pid file is kept.');
+    write('Daemon: daemon lock is not supported on this platform; no pid file is kept.');
     return;
   }
   const dataDir = getUserConfigDir();
@@ -105,6 +104,11 @@ async function runStatus(): Promise<void> {
 }
 
 async function runStop(): Promise<void> {
+  // Node terminates immediately on Windows SIGTERM, bypassing the daemon drain.
+  if (process.platform === 'win32') {
+    write('Daemon: stop is not supported on this platform — no signal sent.');
+    return;
+  }
   if (!isDaemonLockSupported()) {
     write('Daemon: daemon lock is not supported on this platform (macOS/Linux only) — nothing to stop.');
     return;

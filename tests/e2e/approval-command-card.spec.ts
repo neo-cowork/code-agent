@@ -1,3 +1,4 @@
+import { l1WebHost, type L1Reply } from './fixtures/l1WebHost';
 import { expect, test, type APIRequestContext, type Page } from './fixtures/axeTest';
 import type { AgentEvent } from '../../src/shared/contract';
 
@@ -264,5 +265,75 @@ test('42 行长脚本审批卡：默认折叠前 8 行并提供展开全部按�
     path: testInfo.outputPath('approval-card-long-script.png'),
     animations: 'disabled',
     fullPage: true,
+  });
+});
+
+test.describe('L1 command decisions', () => {
+  const write = 'git config --file l1.ini alias.inspect status';
+  const remote = 'git config --file l1.ini remote.sample.url ./offline';
+  // Both operations target a disposable file, never the repository's Git config.
+  test.use({ baseURL: l1WebHost(({ tools, results }): L1Reply => {
+    if (tools.includes('delegate_task') && !results.length) {
+      return { name: 'delegate_task', args: {
+        title: '检查交付', short_name: '检查交付', lane_key: 'l1', submission_key: 'l1', prompt: '请检查本次交付。',
+      } };
+    }
+    if (tools.includes('Bash') && results.length < 2 && !results.some(result => /denied by user/i.test(result))) {
+      return { name: 'Bash', args: { command: results.length ? remote : write } };
+    }
+    return '本轮检查已结束。';
+  }) });
+
+  async function decide(page: Page, command: string, decision: 'allow' | 'deny', sessionId: string) {
+    const card = page.getByTestId('permission-card');
+    await expect(card).toContainText(command, { timeout: 20_000 });
+    await expectTwoButtonCard(page);
+    const headers = { Authorization: `Bearer ${await acquireToken(page.request)}` };
+    const pending = async () => {
+      const snapshot = await page.request.get('/api/agent/list-pending-permissions', { headers });
+      expect(snapshot.ok()).toBe(true);
+      return await snapshot.json() as { id: string; sessionId: string; details: { command?: string } }[];
+    };
+    const active = (await pending()).find(item => item.sessionId === sessionId && item.details.command === command);
+    expect(active?.id).toBeTruthy();
+    const reply = page.waitForResponse((response) =>
+      response.request().method() === 'POST' && new URL(response.url()).pathname === '/api/agent/permission-response');
+    await card.getByRole('button', { name: decision === 'allow' ? '允许' : '不允许', exact: true }).click();
+    const response = await reply;
+    expect(response.ok()).toBe(true);
+    const payload = response.request().postDataJSON();
+    // 'allow' is single-request. Reject session/run/standing grants or extra rule arguments.
+    expect(payload).toEqual([active?.id, decision, sessionId]);
+    const body = await response.json();
+    expect(body).toMatchObject({ success: true, data: { requestId: payload[0], sessionId } });
+    expect((await pending()).map(item => item.id)).not.toContain(payload[0]);
+    await expect(card.filter({ hasText: command })).toHaveCount(0);
+    await expect(page.locator('body')).not.toContainText(/已在其他设备处理|Error:|\bat \S+ \(.*:\d+:\d+\)|UNKNOWN_REQUEST/);
+    return payload[0] as string;
+  }
+
+  async function startTurn(page: Page, request: APIRequestContext) {
+    const token = await acquireToken(request);
+    await switchUiLanguage(request, token, 'zh');
+    await page.goto('/');
+    const sessionId = await createCleanSession(page);
+    const composer = page.locator('[data-chat-input]');
+    await composer.fill('请检查本次交付。');
+    await composer.press('Enter');
+    return sessionId;
+  }
+
+  test('F06 deny roundtrip clears the active permission request', async ({ page, request }) => {
+    const sessionId = await startTurn(page, request);
+    await decide(page, write, 'deny', sessionId);
+    await expect(page.getByTestId('permission-card')).toBeHidden();
+  });
+
+  test('F07 command-scoped allow leaves a different Bash command gated', async ({ page, request }) => {
+    const sessionId = await startTurn(page, request);
+    const allowed = await decide(page, write, 'allow', sessionId);
+    const denied = await decide(page, remote, 'deny', sessionId);
+    expect(denied).not.toEqual(allowed);
+    await expect(page.getByTestId('permission-card')).toBeHidden();
   });
 });
