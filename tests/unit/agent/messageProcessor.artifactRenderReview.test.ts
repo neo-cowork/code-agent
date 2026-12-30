@@ -204,6 +204,8 @@ describe('MessageProcessor artifact render review hook', () => {
     expect(reminder).toContain('<artifact-render-review>');
     expect(reminder).toContain('右侧表格被裁切');
     expect(reminder).toContain('文件还没改就先动手改');
+    // 真跑 zh/r20-ppt：文件改了，最后的回复却只写“已修复，第 3 页标题缩短为……”。被撤下的那次回复用户没有看到。
+    expect(reminder).toContain('重新写完整的交付说明');
 
     visionMock.analyzeImageWithVision.mockResolvedValueOnce('{"passed": true, "issues": []}');
     await close();

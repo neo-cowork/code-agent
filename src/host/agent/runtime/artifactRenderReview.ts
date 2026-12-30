@@ -929,7 +929,7 @@ export type DeliverableCloseGateResult =
 /** 退回时放在历史末尾的提醒；通过时撤下。 */
 export function deliveryRepairReminder(gate: DeliverableCloseGateResult): string | undefined {
   if (gate.action !== 'repair') return undefined;
-  return `${gate.prompt}\n这是你上一次收尾时的检查结果。文件还没改就先动手改，改好并保存以后直接收尾，系统会重新检查。`;
+  return `${gate.prompt}\n这是你上一次收尾时的检查结果，那次回复已经撤下，用户没有看到。文件还没改就先动手改。改好并保存以后重新写完整的交付说明（做了什么、关键结果、文件在哪），不要只写修了什么；系统会重新检查。`;
 }
 
 /** 落盘核对之后接渲染审查。messageProcessor 只调这一处，避免两套补轮分叉。 */

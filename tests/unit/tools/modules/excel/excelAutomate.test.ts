@@ -556,6 +556,8 @@ describe('excelAutomateModule (native)', () => {
       } else {
         expect(r.output).toContain(expected);
         expect(r.output).toContain('在最后一行下面新增的行不会计入');
+        // 真跑 en/r20-xlsx-2：回复写对了，工作表里的说明还留着“新增数据后会自动更新”。
+        expect(r.output).toContain('回复和工作表里的说明都要这样写');
       }
     });
 

@@ -482,7 +482,7 @@ export async function executeExcelAutomate(
         const ranges = fixedRowRanges(allValues);
         if (ranges.length > 0) {
           const more = ranges.length > MAX_DISPLAYED_RANGES ? ` 等 ${ranges.length} 处` : '';
-          output += `\n公式引用的行是固定的: ${ranges.slice(0, MAX_DISPLAYED_RANGES).join('、')}${more}。改动这些行里的数会更新结果，在最后一行下面新增的行不会计入，回复不要说新增行会自动更新。\n`;
+          output += `\n公式引用的行是固定的: ${ranges.slice(0, MAX_DISPLAYED_RANGES).join('、')}${more}。改动这些行里的数会更新结果，在最后一行下面新增的行不会计入。回复和工作表里的说明都要这样写；工作表里已经写了“新增会自动更新”或别的范围的，改掉再保存。\n`;
         }
       }
 

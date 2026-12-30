@@ -291,7 +291,7 @@ describe('Continue rerun after Stop: forced reloads never re-append streamed tex
     const events: Array<{ type: string; data: unknown }> = [];
     const ctx = {
       messages: [USER, PARKED], sessionId: SESSION_ID, stoppedListPrefix: prefix,
-      turn: { currentTurnId: TURN_ID, toolsUsedInTurn: [] }, control: {}, stats: { totalToolCallCount: 0 },
+      turn: { currentTurnId: TURN_ID, toolsUsedInTurn: [], setAdvisoryTailBlock: vi.fn() }, control: {}, stats: { totalToolCallCount: 0 },
       artifact: ArtifactState.forTest(), turnQualityState: {}, contextHealth: {}, modelConfig: SESSION.modelConfig,
       nudgeManager: { runNudgeChecks: vi.fn(), runOutputValidation: vi.fn(), getModifiedFiles: () => new Set() },
       onEvent: (event: typeof events[number]) => events.push(event),
