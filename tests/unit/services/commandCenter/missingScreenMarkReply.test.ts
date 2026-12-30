@@ -98,6 +98,7 @@ const progress = '正在屏幕上定位登录控件，稍后把结果告诉你�
 const started = "Started a background check of your Notes window; I'll point out the exact sign-in control on your screen as soon as it reports back.";
 const englishReport = en + '\n\nThe full request is still unfinished.';
 const running = "The pointer check is running in the background; I'll report where to click as soon as it finishes.";
+const waiting = "Still waiting on the screen check to finish; I'll tell you where to click once the result comes back.";
 const handedOff = "The background helper is looking at your Notes window now — I'll report back as soon as it finishes.";
 
 it.each([
@@ -108,6 +109,10 @@ it.each([
   ['named check report first', running, englishReport, 'notes', [englishReport]],
   ['named check progress first', running, '', 'notes', [running, zh]],
   ['unrelated check', 'The backup check is running in the background.', en, 'notes', [en, 'The backup check is running in the background.']],
+  ['waiting report first', waiting, englishReport, 'notes', [englishReport]],
+  ['waiting during stream', waiting, englishReport, 'notes', [englishReport]],
+  ['waiting progress first', waiting, '', 'notes', [waiting, zh]],
+  ['unrelated wait', 'Still waiting for the backup result.', en, 'notes', [en, 'Still waiting for the backup result.']],
   ['stream break', 'Notes is open.', '', 'notes', []],
   ['independent action', 'Started the window manager.', en, 'notes', [en, 'Started the window manager.']],
   ['interrupted independent answer', 'Notes is open.', '', 'notes', []],
