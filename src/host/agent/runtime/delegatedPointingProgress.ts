@@ -31,7 +31,7 @@ function isProgress(sentence: string) {
   const update = /(?:正在|仍在|还在|已开始|已交给|已派给|已经交给|稍后|结果一|完成后|找到后|标好后|出来后|等结果)/u;
   const pointing = /后台|屏幕|登录|窗口|控件|按钮|标注|指给|位置|标出|结果.*告诉你/u;
   if (status.test(sentence) && update.test(sentence) && pointing.test(sentence)) return true;
-  const handoff = /^(?:i(?:['’]ve| have)? (?:handed|delegated|sent|started|asked)|(?:handed|delegated|sent|started|asked)(?= .*\b(?:background|helper)\b)|(?:the |a )?(?:background )?(?:task|check|helper|agent) is (?:looking|working|running|checking)|still working|i(?:['’]ll| will) (?:report|let you know|tell you|show you|update you|work on|point out)|i(?:['’]m| am) (?:waiting|looking|checking|locating))\b/iu;
+  const handoff = /^(?:i(?:['’]ve| have)? (?:handed|delegated|sent|started|asked)|(?:handed|delegated|sent|started|asked)(?= .*\b(?:background|helper)\b)|(?:the |a )?(?:(?:background|pointer|on[ -]screen|screen|sign[ -]in|window|button|pointing) )?(?:task|check|helper|agent) is (?:looking|working|running|checking)|still working|i(?:['’]ll| will) (?:report|let you know|tell you|show you|update you|work on|point out)|i(?:['’]m| am) (?:waiting|looking|checking|locating))\b/iu;
   return handoff.test(sentence) && /\b(?:background|helper|screen|window|sign[ -]in|button|report back|result|finishes)\b/iu.test(sentence);
 }
 
