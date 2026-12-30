@@ -224,7 +224,7 @@ const PROCESS_SCRIPT_EXTRA_EXTENSIONS: ReadonlySet<string> = new Set([
 const PROCESS_DIRECTORY_SEGMENTS: ReadonlySet<string> = new Set([
   'inspection', 'inspections', 'frames', 'keyframes', 'renders', 'render',
   'preview', 'previews', 'check', 'checks', 'debug', 'scratch', 'tmp', 'temp',
-  'slides_preview', 'theme-samples', 'contact-sheets', 'ocr', 'ocr-up',
+  'slides_preview', 'theme-samples', 'contact-sheets', 'ocr', 'ocr-up', 'prompts',
 ]);
 const PROCESS_BASENAME_RE = /^(?:outline\.md|slides\.json|prompts\.json|.*contact[-_]?sheet.*\.(?:png|jpe?g|webp))$/i;
 
@@ -675,6 +675,10 @@ export function isSubstituteOrProcessFileForRequest(
     : request
       ? namedDeliverableFiles(request)
       : [];
+  // 技能临时目录（./.work/）里的是过程文件（如同名重算副本）；请求按路径点到它才算请求要的文件，只对上文件名不算。
+  const dirSegments = workspaceRelativeDirSegments(normalized, workingDirectory);
+  const inSkillScratch = dirSegments.some((segment) => TURN_OUTCOME.SKILL_SCRATCH_DIR_NAMES.includes(segment));
+  if (inSkillScratch && !request?.toLowerCase().includes(`${dirSegments.join('/')}/${lowerName}`)) return true;
   const requestedLower = new Set(requestedNames.map((name) => name.toLowerCase()));
   // 用户明确点名要这个文件本身时，绝不降级
   for (const req of requestedLower) {
@@ -689,7 +693,6 @@ export function isSubstituteOrProcessFileForRequest(
   if (SCRIPT_EXTENSIONS.has(ext) || PROCESS_SCRIPT_EXTRA_EXTENSIONS.has(ext)) return true;
 
   // 2. 位于检查/帧/渲染预览/草稿等中间目录下的文件（未点名；只看工作区相对子目录，不误伤 /tmp 下的工作区根）
-  const dirSegments = workspaceRelativeDirSegments(normalized, workingDirectory);
   if (dirSegments.some((segment) => PROCESS_DIRECTORY_SEGMENTS.has(segment))) return true;
 
   // 3. 常见过程提纲 / 联系表 / 诊断报告文件（未点名）

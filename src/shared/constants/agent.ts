@@ -214,6 +214,12 @@ export const TURN_OUTCOME = {
    */
   INPUT_MATERIALS_DIR_NAMES: inputMaterialsNames.zh.INPUT_MATERIALS_DIR_NAMES,
   /**
+   * 内置技能的临时目录名（工作目录下，辅助脚本和中间文件放这里，见带 Bash 的内置技能的指引行）：
+   * 路径里带这些段的文件是过程文件，不是交付物——不进产物列表，也不按「请求的文件已写出」算；
+   * 用户点名的文件除外。
+   */
+  SKILL_SCRATCH_DIR_NAMES: ['.work'] as readonly string[],
+  /**
    * 单次落盘核对处理的声称路径上限。declare_deliverables 没有数量上限，
    * 超出的声称不核对、不参与 verified 提升——收尾同步 IO 必须有界（ai-review #2007）。
    */

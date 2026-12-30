@@ -2,9 +2,11 @@
 // directory while a foreground Bash call ran, so scripted deliverables get a file card.
 import * as fsp from 'fs/promises';
 import * as path from 'path';
+import { TURN_OUTCOME } from '../../../../shared/constants/agent';
 
 const OFFICE_EXTENSIONS = new Set(['.docx', '.xlsx', '.pptx']);
-const SKIP_DIRS = new Set(['node_modules', '.git', 'site-packages', 'venv', '.venv']);
+// 内置技能的临时目录（./.work/）里是辅助脚本和中间文件：那里新写出的表格不是交付物，不挂产物卡。
+const SKIP_DIRS = new Set(['node_modules', '.git', 'site-packages', 'venv', '.venv', ...TURN_OUTCOME.SKILL_SCRATCH_DIR_NAMES]);
 const MAX_DEPTH = 3;
 const MAX_FILES = 20;
 

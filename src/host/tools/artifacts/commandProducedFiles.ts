@@ -15,6 +15,7 @@
 import { existsSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, extname, join, resolve } from 'node:path';
+import { TURN_OUTCOME } from '../../../shared/constants/agent';
 import { NON_DELIVERABLE_DIRECTORY_NAMES, SCRIPT_EXTENSIONS } from '../../../shared/contract/artifactRoleRegistry';
 import type { ToolArtifact } from '../../../shared/contract/artifactBlob';
 import type { ToolContext } from '../../protocol/tools';
@@ -169,10 +170,13 @@ export function collectReportedFilesOnDisk(
     const resolved = resolveReportedPath(raw, options.cwd).normalize('NFC');
     if (seen.has(resolved)) continue;
     seen.add(resolved);
-    const inDependencyDirectory = resolved.split(/[\\/]+/).some(
-      (segment) => NON_DELIVERABLE_DIRECTORY_NAMES.has(segment.toLowerCase()),
-    );
+    const segments = resolved.split(/[\\/]+/).map((segment) => segment.toLowerCase());
+    const inDependencyDirectory = segments.some((segment) => NON_DELIVERABLE_DIRECTORY_NAMES.has(segment));
+    // 内置技能的临时目录（./.work/ 下的重算副本、中间稿）：命令输出里报了也不做成产物，
+    // 用户点名的文件走回复挂卡那一条，照样留得住。
+    const inSkillScratchDirectory = segments.some((segment) => TURN_OUTCOME.SKILL_SCRATCH_DIR_NAMES.includes(segment));
     if (inDependencyDirectory ? !forReplyArtifacts : isPythonPackageFile(resolved)) continue;
+    if (inSkillScratchDirectory && !forReplyArtifacts) continue;
     const info = statFreshNonEmptyFile(resolved, options.sinceMs);
     if (!info) continue;
     // A reply is not authorization to open a newly supported path outside the workspace.

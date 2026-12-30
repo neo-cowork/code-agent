@@ -1,7 +1,14 @@
+import { TURN_OUTCOME } from '@shared/constants';
 import type { TurnArtifactOwnershipItem } from '@shared/contract/turnTimeline';
 import { getFileExtension } from './previewable';
 
-const PROCESS_SUBDIRECTORY_RE = /^(?:source|sources|tmp|temp|_tmp|_work|inspection|inspect|frames|captures|debug|checks|verify|verification|scratch|intermediates?)$/i;
+// 过程目录：里面的文件是过程/参考文件，不进正式交付区。内置技能的临时目录（./.work/，辅助脚本和中间文件，
+// 例如为核对公式重算出来的表格副本）也在其中；演示稿技能的 prompts（slide-deck/<主题>/prompts/，配图提示词）
+// 和它的 theme-samples、slides_preview 一样是过程目录——用户请求点名的文件仍然优先算正式交付物（见下方判断顺序）。
+const PROCESS_SUBDIRECTORY_RE = new RegExp(
+  String.raw`^(?:source|sources|tmp|temp|_tmp|_work|inspection|inspect|frames|captures|debug|checks|verify|verification|scratch|intermediates?|prompts|${TURN_OUTCOME.SKILL_SCRATCH_DIR_NAMES.map(escapeRegExp).join('|')})$`,
+  'i',
+);
 
 const SCRIPT_EXTENSIONS = new Set([
   'py', 'mjs', 'cjs', 'sh', 'bash', 'zsh', 'rb', 'pl', 'swift', 'ps1', 'bat', 'cmd',
@@ -103,22 +110,38 @@ function escapeRegExp(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
+/** 文件在工作目录内时的工作区相对路径（.work/recalc/x.xlsx、reports/x.xlsx）；不在工作目录内返回 undefined。 */
+function workspaceRelativePath(filePath: string, workingDirectory?: string | null): string | undefined {
+  if (!workingDirectory?.trim()) return undefined;
+  const normPath = canonicalizeMacSystemPrefix(filePath.replace(/\\/g, '/').trim());
+  const normWorkDir = canonicalizeMacSystemPrefix(workingDirectory.replace(/\\/g, '/').trim().replace(/\/+$/, ''));
+  if (!normPath.toLowerCase().startsWith(`${normWorkDir.toLowerCase()}/`)) return undefined;
+  return normPath.slice(normWorkDir.length + 1);
+}
+
 function isExplicitlyRequestedByUser(
   filePath: string,
   base: string,
   ext: string,
-  userPrompt?: string,
+  options: { workingDirectory?: string | null; userPrompt?: string },
+  insideProcessFolder: boolean,
 ): boolean {
-  const prompt = userPrompt?.trim();
+  const prompt = options.userPrompt?.trim();
   if (!prompt) return false;
   const lowerPrompt = prompt.toLowerCase();
   const lowerBase = base.toLowerCase();
-  if (lowerBase) {
+  // 过程目录里的文件要按路径点到才算（「保存到 .work/out.xlsx」）：只对上文件名不算，否则和成品同名的
+  // 临时副本（.work/recalc/region-summary.xlsx）也会被当成用户要的成品。
+  if (lowerBase && !insideProcessFolder) {
     const filePattern = new RegExp(`(?:^|[^a-z0-9_.-])${escapeRegExp(lowerBase)}(?:$|[^a-z0-9_.-])`, 'i');
     if (filePattern.test(lowerPrompt)) return true;
   }
   const cleanRel = filePath.replace(/\\/g, '/').replace(/^\/+/, '').toLowerCase();
   if (cleanRel && cleanRel !== lowerBase && lowerPrompt.includes(cleanRel)) {
+    return true;
+  }
+  const relativeToWorkDir = workspaceRelativePath(filePath, options.workingDirectory)?.toLowerCase();
+  if (relativeToWorkDir && lowerPrompt.includes(relativeToWorkDir)) {
     return true;
   }
   if (ext === 'pdf' && /(?:^|[^a-z0-9])pdf(?:$|[^a-z0-9])/i.test(lowerPrompt)) {
@@ -141,10 +164,10 @@ function isDefinitelySupporting(
 
   if (item.role === 'material') return true;
 
-  const userRequested = isExplicitlyRequestedByUser(path, base, ext, options.userPrompt);
-  if (userRequested) return false;
+  const insideProcessFolder = isInProcessSubdirectory(path, options.workingDirectory);
+  if (isExplicitlyRequestedByUser(path, base, ext, options, insideProcessFolder)) return false;
 
-  if (isInProcessSubdirectory(path, options.workingDirectory)) return true;
+  if (insideProcessFolder) return true;
   if (SCRIPT_EXTENSIONS.has(ext)) return true;
   if (PROCESS_FRAME_SEQUENCE_RE.test(base)) return true;
 

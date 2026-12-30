@@ -573,4 +573,40 @@ describe('collectReplyFileArtifacts', () => {
     }
   });
 
+  it('a recalculated copy under the skill scratch folder, linked in the reply, is material; the workbook at the root stays a deliverable', async () => {
+    const workingDirectory = mkdtempSync(path.join(os.tmpdir(), 'scratch-copy-roles-'));
+    try {
+      const rootWorkbook = path.join(workingDirectory, 'region-summary.xlsx');
+      const recalcCopy = path.join(workingDirectory, '.work', 'recalc', 'region-summary.xlsx');
+      const namedCopy = path.join(workingDirectory, '.work', 'out.xlsx');
+      mkdirSync(path.dirname(recalcCopy), { recursive: true });
+      const afterRequest = new Date(turnStart + 5_000);
+      for (const file of [rootWorkbook, recalcCopy, namedCopy]) {
+        writeFileSync(file, 'non-empty-content');
+        utimesSync(file, afterRequest, afterRequest);
+      }
+
+      const request = '按区域汇总销售明细，保存为 region-summary.xlsx。';
+      const artifacts = await collectReplyFileArtifacts({
+        finalText: '已完成：[region-summary.xlsx](region-summary.xlsx)。重算校验用的副本在 [.work/recalc/region-summary.xlsx](.work/recalc/region-summary.xlsx)。',
+        messages: [userMessage(request, false)],
+        workingDirectory,
+      });
+      const byPath = new Map((artifacts ?? []).map((item) => [item.path, item.role]));
+      // 请求只点了成品的文件名：临时目录里的同名副本是过程文件，不占交付位。
+      expect(byPath.get(rootWorkbook)).toBe('deliverable');
+      expect(byPath.get(recalcCopy)).toBe('material');
+
+      // 请求按路径点到临时目录里的文件时，它就是请求要的文件。
+      const named = await collectReplyFileArtifacts({
+        finalText: '已保存到 [.work/out.xlsx](.work/out.xlsx)。',
+        messages: [userMessage('把核对结果另存为 .work/out.xlsx。', false)],
+        workingDirectory,
+      });
+      expect(named).toEqual([expect.objectContaining({ path: namedCopy, role: 'deliverable', sourceTool: 'assistant' })]);
+    } finally {
+      rmSync(workingDirectory, { recursive: true, force: true });
+    }
+  });
+
 });
