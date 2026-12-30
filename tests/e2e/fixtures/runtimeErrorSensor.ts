@@ -153,10 +153,65 @@ const IGNORED_ABORT_ERROR_TEXTS = new Set([
   'canceled',
   'ns_binding_aborted',
 ]);
+const NON_API_FETCH_CONSOLE_ERROR_RE =
+  /dynamically imported module|Importing a module script failed|ChunkLoadError|Failed to load module script/i;
+// Covers both raw browser fetch abort rejections (e.g. res.json() aborted mid-body) and
+// httpTransport.ts + serverConnection.ts localized reconnect errors when domain fetch()
+// is aborted before response headers (zh/en sendRetryHint).
 const FETCH_ABORT_CONSOLE_ERROR_RE =
-  /(?:TypeError:\s*(?:Failed to fetch|Load failed|NetworkError when attempting to fetch resource)|errorMessage:\s*(?:Failed to fetch|Load failed|NetworkError when attempting to fetch resource)|\bAbortError\b|The user aborted a request|The operation was aborted|net::ERR_ABORTED)/i;
+  /(?:(?:TypeError|errorMessage):\s*(?:Failed to fetch\b(?!\s+dynamically\s+imported\s+module)|Load failed\b|NetworkError when attempting to fetch resource\b)|\bAbortError\b|The user aborted a request|The operation was aborted|net::ERR_ABORTED|正在重新连接后台服务，请稍后再试|Reconnecting to the background service\s*[—-]\s*please try again in a moment)/i;
 const ABORT_PAIRING_WINDOW_MS = 1_000;
 const PAIRED_ABORT_SUPPRESSION_REASON = 'paired /api/** navigation or request abort';
+
+function isCandidateAbortedApiConsoleError(text: string): boolean {
+  if (NON_API_FETCH_CONSOLE_ERROR_RE.test(text)) return false;
+  return FETCH_ABORT_CONSOLE_ERROR_RE.test(text);
+}
+
+function extractApiCorrelationDomain(apiPathname: string): string | null {
+  const domainMatch = /^\/api\/domain\/([^/?#]+)/i.exec(apiPathname);
+  if (domainMatch?.[1]) {
+    return domainMatch[1].toLowerCase().replace(/[-_]/g, '').replace(/s$/, '');
+  }
+  const restMatch = /^\/api\/([^/?#]+)/i.exec(apiPathname);
+  if (restMatch?.[1]) {
+    return restMatch[1].toLowerCase().replace(/[-_]/g, '').replace(/s$/, '');
+  }
+  return null;
+}
+
+function abortedApiCorrelatesWithConsole(
+  apiPathname: string,
+  apiCanonicalUrl: string,
+  consoleText: string,
+  consoleRawLocUrl: string,
+): boolean {
+  // Browser-emitted network console log carries the request URL directly in location.url.
+  if (consoleRawLocUrl && extractApiPathname(consoleRawLocUrl) !== null) {
+    return canonicalizePairingUrl(consoleRawLocUrl) === apiCanonicalUrl;
+  }
+  const lowerText = consoleText.toLowerCase();
+  if (lowerText.includes(apiPathname.toLowerCase())) return true;
+
+  const domainKey = extractApiCorrelationDomain(apiPathname);
+  if (!domainKey) return false;
+  const compactText = lowerText.replace(/[-_]/g, '');
+
+  // If the logger line carries a bracketed module tag (e.g. "ERROR [SessionListPagination] ..."),
+  // require either [HttpTransport] + matching domain text or a tag/message matching the aborted API domain.
+  const loggerTagMatch = /\b(?:ERROR|WARN)\s+\[([A-Za-z0-9_-]+)\]/.exec(consoleText);
+  if (loggerTagMatch?.[1]) {
+    const compactTag = loggerTagMatch[1].toLowerCase().replace(/[-_]/g, '');
+    if (compactTag === 'httptransport') {
+      return compactText.includes(domainKey);
+    }
+    return compactTag.includes(domainKey) || compactText.includes(domainKey);
+  }
+
+  if (compactText.includes(domainKey)) return true;
+  if (domainKey === 'session' && /\bmessages?\b/i.test(consoleText)) return true;
+  return false;
+}
 const SENSITIVE_PARAM_KEY_PATTERN =
   'token|access_token|refresh_token|id_token|auth_token|api_key|apikey|key|secret|credential|credentials|signature|sig|auth|password';
 const SENSITIVE_PARAM_KEY_RE = new RegExp(`^(?:${SENSITIVE_PARAM_KEY_PATTERN})$`, 'i');
@@ -574,9 +629,15 @@ export function createRuntimeErrorCollector(): RuntimeErrorCollector {
   const pageErrors: RuntimePageErrorRecord[] = [];
   const failedApiResponses: RuntimeFailedApiResponseRecord[] = [];
   const activeScopes: ActiveScope[] = [];
-  const pendingAbortedApiTokens: Array<{ page?: unknown; timestampMs: number }> = [];
+  const pendingAbortedApiTokens: Array<{
+    page?: unknown;
+    timestampMs: number;
+    pathname: string;
+    canonicalUrl: string;
+  }> = [];
   const recentUnsuppressedAbortConsoles: Array<{
     record: RuntimeConsoleErrorRecord;
+    rawLocUrl: string;
     page?: unknown;
     timestampMs: number;
   }> = [];
@@ -645,8 +706,18 @@ export function createRuntimeErrorCollector(): RuntimeErrorCollector {
     return null;
   };
 
+  const cloneConsoleRecord = (item: RuntimeConsoleErrorRecord): RuntimeConsoleErrorRecord => ({
+    ...item,
+    ...(item.location ? { location: { ...item.location } } : {}),
+  });
+  const clonePageRecord = (item: RuntimePageErrorRecord): RuntimePageErrorRecord => ({ ...item });
+  const cloneApiRecord = (item: RuntimeFailedApiResponseRecord): RuntimeFailedApiResponseRecord => ({ ...item });
+
   const collect = (meta: RuntimeErrorMeta = {}): RuntimeErrorSensorReport => {
-    const { totals, unexpected } = computeTotals(consoleErrors, pageErrors, failedApiResponses);
+    const clonedConsole = consoleErrors.map(cloneConsoleRecord);
+    const clonedPage = pageErrors.map(clonePageRecord);
+    const clonedApi = failedApiResponses.map(cloneApiRecord);
+    const { totals, unexpected } = computeTotals(clonedConsole, clonedPage, clonedApi);
     return {
       schemaVersion: 1,
       ...(meta.runId ? { runId: meta.runId } : {}),
@@ -658,9 +729,9 @@ export function createRuntimeErrorCollector(): RuntimeErrorCollector {
       pageUrl: redactSensitiveUrl(meta.pageUrl ?? ''),
       recordedAt: new Date().toISOString(),
       totals,
-      consoleErrors: [...consoleErrors],
-      pageErrors: [...pageErrors],
-      failedApiResponses: [...failedApiResponses],
+      consoleErrors: clonedConsole,
+      pageErrors: clonedPage,
+      failedApiResponses: clonedApi,
       unexpected,
     };
   };
@@ -692,12 +763,13 @@ export function createRuntimeErrorCollector(): RuntimeErrorCollector {
           : null;
 
       let abortPairedReason: string | null = null;
-      const isFetchAbortConsole = FETCH_ABORT_CONSOLE_ERROR_RE.test(redactedText);
+      const isFetchAbortConsole = isCandidateAbortedApiConsoleError(redactedText);
       if (!matchedConsoleScope && !pairedReason && isFetchAbortConsole) {
         const tokenIdx = pendingAbortedApiTokens.findIndex(
           (token) =>
             pagesMatchForAbortPairing(token.page, entry.page)
-            && Math.abs(eventMs - token.timestampMs) <= ABORT_PAIRING_WINDOW_MS,
+            && Math.abs(eventMs - token.timestampMs) <= ABORT_PAIRING_WINDOW_MS
+            && abortedApiCorrelatesWithConsole(token.pathname, token.canonicalUrl, redactedText, rawLocUrl),
         );
         if (tokenIdx !== -1) {
           pendingAbortedApiTokens.splice(tokenIdx, 1);
@@ -717,6 +789,7 @@ export function createRuntimeErrorCollector(): RuntimeErrorCollector {
       if (!suppressionReason && isFetchAbortConsole) {
         recentUnsuppressedAbortConsoles.push({
           record,
+          rawLocUrl,
           page: entry.page,
           timestampMs: eventMs,
         });
@@ -781,19 +854,26 @@ export function createRuntimeErrorCollector(): RuntimeErrorCollector {
       if (IGNORED_ABORT_ERROR_TEXTS.has(normalizedError)) {
         const timestamp = entry.timestamp ?? new Date().toISOString();
         const eventMs = parseEventTimestampMs(timestamp);
+        const canonicalUrl = canonicalizePairingUrl(entry.url);
         pruneAbortPairingQueues(eventMs);
         const waitingIdx = recentUnsuppressedAbortConsoles.findIndex(
           (item) =>
             !item.record.suppressed
             && pagesMatchForAbortPairing(item.page, entry.page)
-            && Math.abs(eventMs - item.timestampMs) <= ABORT_PAIRING_WINDOW_MS,
+            && Math.abs(eventMs - item.timestampMs) <= ABORT_PAIRING_WINDOW_MS
+            && abortedApiCorrelatesWithConsole(rawPathname, canonicalUrl, item.record.text, item.rawLocUrl),
         );
         if (waitingIdx !== -1) {
           const [matched] = recentUnsuppressedAbortConsoles.splice(waitingIdx, 1);
           matched.record.suppressed = true;
           matched.record.suppressionReason = PAIRED_ABORT_SUPPRESSION_REASON;
         } else {
-          pendingAbortedApiTokens.push({ page: entry.page, timestampMs: eventMs });
+          pendingAbortedApiTokens.push({
+            page: entry.page,
+            timestampMs: eventMs,
+            pathname: rawPathname,
+            canonicalUrl,
+          });
         }
         return;
       }

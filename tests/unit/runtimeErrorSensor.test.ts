@@ -521,12 +521,12 @@ describe('runtimeErrorSensor core collector', () => {
     expect(report.unexpected.consoleErrors).toHaveLength(1);
   });
 
-  it('pairs 1:1 aborted /api/** requestfailed with unloading fetch console error in either CDP arrival order', () => {
+  it('pairs 1:1 aborted /api/** requestfailed with real zh/en domain reconnect and raw fetch console errors in either CDP order', () => {
     const collector = createRuntimeErrorCollector();
     const tabA = { id: 'tab-a' };
     const tabB = { id: 'tab-b' };
 
-    // Order A: requestfailed(net::ERR_ABORTED) arrives slightly before console.error
+    // 1. Pre-header abort through httpTransport.ts + sessionCommands.ts (zh localized sendRetryHint)
     collector.recordApiRequestFailure({
       url: 'http://127.0.0.1:20445/api/domain/session/list',
       method: 'POST',
@@ -535,49 +535,86 @@ describe('runtimeErrorSensor core collector', () => {
       page: tabA,
     });
     collector.recordConsoleError({
-      text: '2026-12-30T10:53:44.500Z ERROR [SessionListPagination] Failed to load sessions {errorMessage: Failed to fetch, stack: TypeError: Failed to fetch}',
+      text: '2026-12-30T10:53:44.500Z ERROR [SessionListPagination] Failed to load sessions {errorMessage: 正在重新连接后台服务，请稍后再试, code: NETWORK_ERROR, stack: Error: 正在重新连接后台服务，请稍后再试}',
       timestamp: '2026-12-30T10:53:44.500Z',
       page: tabA,
     });
 
-    // Order B: console.error arrives over CDP slightly before requestfailed(net::ERR_ABORTED)
+    // 2. Reverse CDP order + English localized sendRetryHint + immutable intermediate collect() snapshot
     collector.recordConsoleError({
-      text: 'ERROR [SessionListPagination] Failed to load sessions {errorMessage: Failed to fetch, stack: TypeError: Failed to fetch}',
-      timestamp: '2026-12-30T10:53:46.100Z',
+      text: '2026-12-30T10:53:45.100Z ERROR [SessionListPagination] Failed to load sessions {errorMessage: Reconnecting to the background service — please try again in a moment, code: NETWORK_ERROR, stack: Error: Reconnecting to the background service — please try again in a moment}',
+      timestamp: '2026-12-30T10:53:45.100Z',
       page: tabA,
     });
+    const intermediateSnapshot = collector.collect();
+    expect(intermediateSnapshot.totals.unexpectedTotal).toBe(1);
+    expect(intermediateSnapshot.consoleErrors[1]?.suppressed).toBeUndefined();
+
+    collector.recordApiRequestFailure({
+      url: 'http://127.0.0.1:20445/api/domain/session/list',
+      method: 'POST',
+      errorText: 'net::ERR_ABORTED',
+      timestamp: '2026-12-30T10:53:45.120Z',
+      page: tabA,
+    });
+
+    // Prior snapshot must remain immutable and self-consistent after reverse pairing settles
+    expect(intermediateSnapshot.totals.unexpectedTotal).toBe(1);
+    expect(intermediateSnapshot.consoleErrors[1]?.suppressed).toBeUndefined();
+
+    // 3. Mid-body abort (readJsonResponse after response headers -> raw TypeError: Failed to fetch)
     collector.recordApiRequestFailure({
       url: 'http://127.0.0.1:20445/api/sessions',
       method: 'GET',
       errorText: 'net::ERR_ABORTED',
-      timestamp: '2026-12-30T10:53:46.120Z',
+      timestamp: '2026-12-30T10:53:46.100Z',
+      page: tabA,
+    });
+    collector.recordConsoleError({
+      text: '2026-12-30T10:53:46.115Z ERROR [SessionListPagination] Failed to load sessions {errorMessage: Failed to fetch, stack: TypeError: Failed to fetch}',
+      timestamp: '2026-12-30T10:53:46.115Z',
       page: tabA,
     });
 
-    expect(collector.collect().totals.unexpectedTotal).toBe(0);
-    expect(collector.collect().totals.suppressedTotal).toBe(2);
+    const cleanReport = collector.assertClean();
+    expect(cleanReport.totals.unexpectedTotal).toBe(0);
+    expect(cleanReport.totals.suppressedTotal).toBe(3);
 
-    // Unpaired or cross-tab or expired fetch errors must still fail assertClean()
+    // 4. Negative controls on the SAME page within <=1s of a real /api/domain/session/list abort:
+    //    - dynamic ES module import failure ("TypeError: Failed to fetch dynamically imported module")
+    //    - unrelated domain failure ("[SkillStore] Failed to fetch available skills")
+    //    - cross-tab error on tabB
+    //    - expired (>1s) error on tabA
     collector.recordApiRequestFailure({
-      url: 'http://127.0.0.1:20445/api/sessions',
-      method: 'GET',
+      url: 'http://127.0.0.1:20445/api/domain/session/list',
+      method: 'POST',
       errorText: 'net::ERR_ABORTED',
       timestamp: '2026-12-30T10:53:50.000Z',
       page: tabA,
     });
     collector.recordConsoleError({
-      text: 'TypeError: Failed to fetch',
-      timestamp: '2026-12-30T10:53:50.050Z',
+      text: 'TypeError: Failed to fetch dynamically imported module: http://127.0.0.1:20445/assets/View-abc.js',
+      timestamp: '2026-12-30T10:53:50.010Z',
+      page: tabA,
+    });
+    collector.recordConsoleError({
+      text: 'ERROR [SkillStore] Failed to fetch available skills {errorMessage: Reconnecting to the background service — please try again in a moment}',
+      timestamp: '2026-12-30T10:53:50.020Z',
+      page: tabA,
+    });
+    collector.recordConsoleError({
+      text: 'ERROR [SessionListPagination] Failed to load sessions {errorMessage: 正在重新连接后台服务，请稍后再试}',
+      timestamp: '2026-12-30T10:53:50.030Z',
       page: tabB,
     });
     collector.recordConsoleError({
-      text: 'TypeError: Failed to fetch',
+      text: 'ERROR [SessionListPagination] Failed to load sessions {errorMessage: 正在重新连接后台服务，请稍后再试}',
       timestamp: '2026-12-30T10:53:52.500Z',
       page: tabA,
     });
 
     const after = collector.collect();
-    expect(after.totals.unexpectedTotal).toBe(2);
+    expect(after.totals.unexpectedTotal).toBe(4);
     expect(() => collector.assertClean()).toThrow(/\[runtime-error\]/);
   });
 });
