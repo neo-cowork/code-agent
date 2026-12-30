@@ -19,6 +19,10 @@ vi.mock('../../../../src/host/services/serviceRegistry', () => ({
 vi.mock('../../../../src/host/services/infra/logger', () => ({
   createLogger: () => ({ debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() }),
 }));
+// These runs have no observe-mode action in the decision ledger.
+vi.mock('../../../../src/host/services/core/databaseService', () => ({
+  getDatabase: () => ({ getDb: () => ({ prepare: () => ({ get: () => undefined }) }) }),
+}));
 vi.mock('../../../../src/host/services/core/configService', () => ({
   getConfigService: () => ({ getSettings: () => ({ ui: { language: language.value } }) }),
 }));
