@@ -1,12 +1,17 @@
-export const DENIED_NOTICE_KEY = 'notification-denied';
+import { create } from 'zustand';
 
-// 全局 toast 底部让位契约与拒绝提示可见性契约：
-// ToastContainer 已迁至右上安全区，发布 --toast-reserve: 0px；保留通道以便既有订阅方
-// （features/chat/useSessionEntryScroll.ts 与单测）保持稳定零占位。
+export const useToastSurface = create<{ target: HTMLDivElement | null }>(() => ({ target: null }));
+
+export const SHORT_FEEDBACK_TOAST_MS = 3_000;
+
+// 全局 toast 让位机制的中枢契约：发布方是 ToastContainer（components/Toast.tsx），
+// 消费方是会话列表（features/chat/useSessionEntryScroll.ts 的钉底钩子）。变量挂在
+// 根节点上由 CSS 消费（列表 Footer 高度）；事件与变量同步发出，让消费方在同一帧
+// 内按新几何行动（读 scroller.scrollHeight 会触发同步重排，拿到的已是新 Footer 高）。
 const TOAST_RESERVE_VAR = '--toast-reserve';
 const TOAST_RESERVE_CHANGE_EVENT = 'toast-reserve-change';
 
-/** 把当前 toast 占位（px）发布到根节点，并同步广播给订阅方；0 表示底部无需占位。 */
+/** 把当前 toast 占位（px）发布到根节点，并同步广播给订阅方；0 表示无 toast。 */
 export function setToastReserve(reserve: number): void {
   document.documentElement.style.setProperty(TOAST_RESERVE_VAR, `${reserve}px`);
   window.dispatchEvent(new CustomEvent(TOAST_RESERVE_CHANGE_EVENT, { detail: { reserve } }));
@@ -31,47 +36,8 @@ export function subscribeToastReserveChange(listener: (reserve: number) => void)
 // 底部决策卡（审批/提问/计划确认）展开时，通知全局 toast 暂时避让到顶部安全区，
 // 防止浮动提示盖住提问输入框或审批按钮（NEO-026）。
 const activeBottomObstructions = new Set<string>();
-const obstructionListeners = new Set<() => void>();
 
 export function setToastBottomObstruction(id: string, active: boolean): void {
-  const prev = activeBottomObstructions.size > 0;
   if (active) activeBottomObstructions.add(id);
   else activeBottomObstructions.delete(id);
-  if ((activeBottomObstructions.size > 0) !== prev) {
-    obstructionListeners.forEach((listener) => listener());
-  }
-}
-
-export function hasToastBottomObstruction(): boolean {
-  return activeBottomObstructions.size > 0;
-}
-
-export function subscribeToastBottomObstruction(listener: () => void): () => void {
-  obstructionListeners.add(listener);
-  return () => {
-    obstructionListeners.delete(listener);
-  };
-}
-
-let deniedNoticeExposed: boolean | null = null;
-const deniedExposureListeners = new Set<(exposed: boolean) => void>();
-
-/** ToastContainer 上报拒绝提示卡在当前视口与栈裁切区内的实际可见性；null 表示无挂载/无布局。 */
-export function reportDeniedNoticeExposure(exposed: boolean | null): void {
-  const prev = deniedNoticeExposed;
-  deniedNoticeExposed = exposed;
-  if (exposed !== null && exposed !== prev) {
-    deniedExposureListeners.forEach((listener) => listener(exposed));
-  }
-}
-
-export function isDeniedNoticeExposed(): boolean {
-  return deniedNoticeExposed !== false;
-}
-
-export function subscribeDeniedNoticeExposure(listener: (exposed: boolean) => void): () => void {
-  deniedExposureListeners.add(listener);
-  return () => {
-    deniedExposureListeners.delete(listener);
-  };
 }

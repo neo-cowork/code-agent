@@ -9,7 +9,11 @@ import {
   type TestInfo,
 } from '@playwright/test';
 import path from 'node:path';
-import { installGeometrySensor, type GeometrySensor } from './geometrySensor';
+import {
+  installGeometrySensor,
+  type GeometryCriticalControl,
+  type GeometrySensor,
+} from './geometrySensor';
 import {
   AXE_ATTACHMENT_NAME,
   AXE_WCAG_TAGS,
@@ -58,6 +62,107 @@ export async function scanA11y(
   return record;
 }
 
+/**
+ * 默认登记的 4 类关键交互控件几何守卫（挂在所有 E2E 自动 teardown 传感器上）：
+ * 1. 确认卡底部开关与操作区（ScheduleConfirmCard：底部开关 + 取消 + 确认独立必选）
+ * 2. 审批卡允许/拒绝按钮（PermissionCard 标准卡 + demo-send 外发卡 + SensitiveStepHandbackCard 交回卡）
+ * 3. 聊天输入框（ChatInput / InputArea，.composer-elevated 挂载时必选）
+ * 4. 发送/停止/语音/口述录音操作按钮（ComposerCoreActions 含 Send/Stop/Stopping/Interrupting/Continue/LiveVoice + DictationRecordingBar）
+ *
+ * 硬断言：命中时必须 100% 在视口边界与非裁切流内，且 elementFromPoint 命中自身或其子元素。
+ */
+export const DEFAULT_CRITICAL_CONTROLS: readonly GeometryCriticalControl[] = [
+  {
+    id: 'schedule-confirm-toggle',
+    selector: '[data-schedule-confirm] [role="switch"]',
+    whenContainerPresent: '[data-schedule-confirm]',
+    region: 'composer',
+  },
+  {
+    id: 'schedule-confirm-cancel',
+    selector: '[data-schedule-confirm] [data-schedule-confirm-cancel]',
+    whenContainerPresent: '[data-schedule-confirm]',
+    requiredWhenContainerPresent: true,
+    region: 'composer',
+  },
+  {
+    id: 'schedule-confirm-submit',
+    selector: '[data-schedule-confirm] [data-schedule-confirm-submit]',
+    whenContainerPresent: '[data-schedule-confirm]',
+    requiredWhenContainerPresent: true,
+    region: 'composer',
+  },
+  {
+    id: 'permission-card-actions',
+    selector: [
+      '[data-testid="permission-card-pinned-options"] button',
+      '[data-testid="permission-card-actions"] button',
+      '[data-testid="permission-card"] [data-testid="permission-card-details-scroll"] + div > button',
+    ].join(', '),
+    whenContainerPresent: '[data-testid="permission-card"]',
+    requiredWhenContainerPresent: true,
+    minCount: 2,
+    region: 'composer',
+  },
+  {
+    id: 'permission-demo-send-actions',
+    selector: '[data-testid="demo-send"] button',
+    whenContainerPresent: '[data-testid="demo-send"]',
+    requiredWhenContainerPresent: true,
+    minCount: 2,
+    region: 'composer',
+  },
+  {
+    id: 'sensitive-step-handback-actions',
+    selector: [
+      '[data-testid="sensitive-step-handback-card-pinned-options"] button',
+      '[data-testid="sensitive-step-handback-card-actions"] button',
+    ].join(', '),
+    whenContainerPresent: '[data-testid="sensitive-step-handback-card-pinned-options"]',
+    requiredWhenContainerPresent: true,
+    minCount: 2,
+    region: 'composer',
+  },
+  {
+    id: 'chat-composer-input',
+    selector: '[data-testid="chat-composer-textarea"], [data-testid="member-input"]',
+    whenContainerPresent: '.composer-elevated',
+    requiredWhenContainerPresent: true,
+    region: 'composer',
+  },
+  {
+    id: 'member-composer-send',
+    selector: '[data-testid="member-input-send"]',
+    whenContainerPresent: '[data-testid="member-input"]',
+    requiredWhenContainerPresent: true,
+    region: 'composer',
+  },
+  {
+    id: 'chat-composer-submit-or-stop',
+    selector: [
+      '[data-testid="composer-core-actions"] button[type="submit"]',
+      '[data-testid="composer-core-actions"] > button',
+      '[data-testid="composer-stop-button"]',
+      '[data-testid="composer-stop-stopping"]',
+      '[data-testid="composer-stop-while-drafting"]',
+      '[data-testid="continue-run-button"]',
+      '[data-testid="live-voice-button"]',
+      '[data-testid="live-voice-button-unconfigured"]',
+    ].join(', '),
+    whenContainerPresent: '[data-testid="composer-core-actions"]',
+    requiredWhenContainerPresent: true,
+    region: 'composer',
+  },
+  {
+    id: 'dictation-recording-actions',
+    selector: '[data-testid="dictation-recording-bar"] button',
+    whenContainerPresent: '[data-testid="dictation-recording-bar"]',
+    requiredWhenContainerPresent: true,
+    minCount: 2,
+    region: 'composer',
+  },
+];
+
 type AxeFixtures = {
   axeAutoScan: void;
   geometrySensor: GeometrySensor;
@@ -70,7 +175,9 @@ export const test = base.extend<AxeFixtures>({
     if (!alreadyScanned) await scanA11y(page, testInfo, { scanName: 'automatic' });
   }, { auto: true }],
   geometrySensor: [async ({ page }, use) => {
-    const sensor = await installGeometrySensor(page);
+    const sensor = await installGeometrySensor(page, {
+      criticalControls: [...DEFAULT_CRITICAL_CONTROLS],
+    });
     await use(sensor);
     const report = await sensor.collect();
     if (report.violations.length > 0) {

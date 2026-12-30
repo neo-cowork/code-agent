@@ -1,8 +1,11 @@
+import fs from 'node:fs/promises';
+import path from 'node:path';
 import { createRequire } from 'node:module';
 import {
   appendRubricToPrompt,
   createPixelDiff,
   parseRepeatedArgs,
+  readRubric,
   validateReviewDraft,
 } from '../../scripts/visual-review/visual-review-core.mjs';
 import { describe, expect, it } from 'vitest';
@@ -92,5 +95,33 @@ describe('visual review tooling', () => {
       .toThrow('recommendHumanOpen');
     expect(() => validateReviewDraft({ ...draft, items: [...draft.items].reverse() }, tinyRubric, 'single'))
       .toThrow('Rubric IDs/order mismatch');
+  });
+
+  it('keeps rubric.json (15 items including VR-14/VR-15) aligned with vlm-review-output.schema.json', async () => {
+    const visualReviewDir = path.resolve(process.cwd(), 'scripts/visual-review');
+    const [rubric, schemaRaw] = await Promise.all([
+      readRubric(path.join(visualReviewDir, 'rubric.json')),
+      fs.readFile(path.join(visualReviewDir, 'vlm-review-output.schema.json'), 'utf8'),
+    ]);
+    const schema = JSON.parse(schemaRaw);
+
+    expect(rubric.items).toHaveLength(15);
+    expect(rubric.items[13]).toMatchObject({
+      id: 'VR-14',
+      name: '浮层槽位与跨会话残留',
+    });
+    expect(rubric.items[14]).toMatchObject({
+      id: 'VR-15',
+      name: '待决审批与同框系统通知一致性',
+    });
+
+    expect(schema.properties.draftOnly).toEqual({ type: 'boolean' });
+    expect(schema.properties.verdict).toEqual({ type: 'string', enum: ['PASS', 'REJECT'] });
+    expect(schema.properties.mode.enum).toEqual(['single', 'triptych', 'sequence']);
+    expect(schema.properties.items.minItems).toBe(15);
+    expect(schema.properties.items.maxItems).toBe(15);
+    expect(schema.properties.items.items.properties.rubricId.enum).toEqual(
+      rubric.items.map((item) => item.id),
+    );
   });
 });

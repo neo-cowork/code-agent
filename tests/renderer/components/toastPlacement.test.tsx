@@ -5,7 +5,7 @@
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ToastContainer } from '../../../src/renderer/components/Toast';
-import { isDeniedNoticeExposed, setToastReserve } from '../../../src/renderer/components/toastReserve';
+import { setToastReserve } from '../../../src/renderer/components/toastReserve';
 import { SaaSConnectorFeedback } from '../../../src/renderer/components/features/settings/sections/SaaSConnectorFeedback';
 import { useToastStore } from '../../../src/renderer/hooks/useToast';
 import { Z_LAYERS } from '../../../src/renderer/styles/zLayers';
@@ -66,13 +66,25 @@ import { projectTurns } from '../../../src/renderer/hooks/useTurnProjection';
 
 const RESERVE = '--toast-reserve';
 
-function expectCorner(element: HTMLElement) {
+function expectTopRightCorner(element: HTMLElement) {
   expect(element.classList.contains('fixed')).toBe(true);
   expect(element.classList.contains('top-14')).toBe(true);
   expect(element.classList.contains('right-4')).toBe(true);
-  expect(element.classList.contains('overflow-y-auto')).toBe(true);
   expect(element.classList.contains('max-w-sm')).toBe(true);
-  expect([...element.classList].filter((name) => /^(bottom|left)-/.test(name))).toEqual([]);
+  expect(element.classList.contains('left-1/2')).toBe(false);
+  expect(element.classList.contains('-translate-x-1/2')).toBe(false);
+  expect(element.classList.contains('bottom-32')).toBe(false);
+  expect(element.getAttribute('data-toast-slot')).toBe('corner');
+  expect(element.style.zIndex).toBe(String(Z_LAYERS.toast));
+}
+
+function expectBottomCenter(element: HTMLElement) {
+  expect(element.classList.contains('fixed')).toBe(true);
+  expect(element.classList.contains('bottom-32')).toBe(true);
+  expect(element.classList.contains('left-1/2')).toBe(true);
+  expect(element.classList.contains('-translate-x-1/2')).toBe(true);
+  expect(element.classList.contains('max-w-sm')).toBe(true);
+  expect([...element.classList].filter((name) => /^(top|right)-/.test(name))).toEqual([]);
   expect(element.style.zIndex).toBe(String(Z_LAYERS.toast));
 }
 
@@ -95,7 +107,7 @@ describe('toast placement keeps page-header actions clear', () => {
 
     const cards = screen.getAllByRole('alert');
     const container = cards[0].parentElement!;
-    expectCorner(container);
+    expectTopRightCorner(container);
     expect(container.classList.contains('pointer-events-none')).toBe(true);
     expect(cards.map((card) => card.textContent)).toEqual(['Expert deletedUndo', 'Could not save changes']);
     for (const card of cards) {
@@ -110,12 +122,19 @@ describe('toast placement keeps page-header actions clear', () => {
   });
 
   it.each(['info', 'success'] as const)('anchors connector %s feedback in the same position', (kind) => {
+    render(<SaaSConnectorFeedback receipt={{ kind, text: 'Connection updated' }} error={null} />);
+    expectBottomCenter(screen.getByTestId('saas-connector-toast'));
+  });
+});
+
+describe('shared application feedback surface', () => {
+  it.each(['info', 'success'] as const)('shares the app corner with connector %s feedback', (kind) => {
     useToastStore.getState().addToast('info', 'Meeting', 0);
     const { rerender } = render(<><ToastContainer /><SaaSConnectorFeedback
       receipt={{ kind, text: 'Connection updated' }} error="Offline" /></>);
     const status = screen.getByRole('status');
     const stack = screen.getByText('Meeting').closest('[role=alert]')!.parentElement!;
-    expectCorner(stack);
+    expectTopRightCorner(stack);
     expect(status.parentElement).toBe(stack);
     expect(Boolean(status.querySelector('.animate-spin'))).toBe(kind === 'info');
     expect(stack.contains(screen.getByText('Offline'))).toBe(false);
@@ -150,39 +169,6 @@ describe('toast placement keeps page-header actions clear', () => {
     }
   });
 
-  it('keeps both meeting and denied warning unclipped when a wide textarea crosses y=150', () => {
-    vi.stubGlobal('innerWidth', 1200);
-    vi.stubGlobal('innerHeight', 800);
-    render(
-      <>
-        <textarea aria-label="Rule editor" />
-        <ToastContainer />
-      </>,
-    );
-    const editor = screen.getByRole('textbox', { name: 'Rule editor' });
-    vi.spyOn(editor, 'getBoundingClientRect').mockReturnValue(new DOMRect(120, 150, 1020, 180));
-    act(() => {
-      useToastStore.getState().addToast('info', 'Meeting reminder', 0);
-      useToastStore.getState().addToast('error', 'Notifications off', 10_000, undefined, 'notification-denied');
-    });
-    const stack = screen.getAllByRole('alert')[0].parentElement!;
-    Object.defineProperty(stack, 'offsetWidth', { value: 384 });
-    fireEvent.resize(window);
-    expect(parseFloat(stack.style.top)).toBe(56);
-    // Meeting (82px) + 8px gap + deniedNotice (62px) = 152px; must never collapse to 86px / 48px.
-    expect(parseFloat(stack.style.maxHeight)).toBeGreaterThanOrEqual(200);
-    // Verify exposure reporter accurately detects clipped vs exposed deniedNotice cards.
-    const deniedCard = stack.querySelector<HTMLElement>('[data-toast-key="notification-denied"]')!;
-    vi.spyOn(stack, 'getBoundingClientRect').mockReturnValue(new DOMRect(800, 56, 384, 90));
-    const cardRect = vi.spyOn(deniedCard, 'getBoundingClientRect');
-    cardRect.mockReturnValue(new DOMRect(800, 150, 384, 62));
-    fireEvent.resize(window);
-    expect(isDeniedNoticeExposed()).toBe(false);
-    vi.spyOn(stack, 'getBoundingClientRect').mockReturnValue(new DOMRect(800, 56, 384, 344));
-    fireEvent.resize(window);
-    expect(isDeniedNoticeExposed()).toBe(true);
-  });
-
   it('narrows into the right lane at 1000x670 so clickable Run history rows stay unobstructed', () => {
     vi.stubGlobal('innerWidth', 1000);
     vi.stubGlobal('innerHeight', 670);
@@ -195,8 +181,8 @@ describe('toast placement keeps page-header actions clear', () => {
     const row = screen.getByRole('row');
     vi.spyOn(row, 'getBoundingClientRect').mockReturnValue(new DOMRect(25, 220, 622, 43));
     act(() => {
-      useToastStore.getState().addToast('info', 'Weekly team meeting', 0);
-      useToastStore.getState().addToast('error', 'Notifications off', 10_000, undefined, 'notification-denied');
+      useToastStore.getState().addToast('info', 'Weekly report', 0);
+      useToastStore.getState().addToast('error', 'Upload interrupted', 3000);
     });
     const stack = screen.getAllByRole('alert')[0].parentElement!;
     Object.defineProperty(stack, 'offsetWidth', { value: 384, configurable: true });
@@ -208,90 +194,6 @@ describe('toast placement keeps page-header actions clear', () => {
     expect(1000 - rightPx - maxWidthPx).toBeGreaterThanOrEqual(647 + 8);
   });
 
-  it('restores a clipped warning through mounted ToastContainer when space frees without a focus event', async () => {
-    vi.useFakeTimers();
-    vi.resetModules();
-    const values = new Map<string, string>();
-    const storage = {
-      getItem: (k: string) => values.get(k) ?? null,
-      setItem: (k: string, v: string) => values.set(k, v),
-      removeItem: (k: string) => values.delete(k),
-    };
-    vi.stubGlobal('localStorage', storage);
-    vi.spyOn(document, 'hasFocus').mockReturnValue(true);
-    vi.spyOn(document, 'hidden', 'get').mockReturnValue(false);
-    const invoke = vi.fn(async (cmd: string) => {
-      if (cmd === 'plugin:window|is_focused') return true;
-      if (cmd === 'post_system_notification') {
-        return { backend: 'unc', ok: false, reason: 'UNUserNotificationCenter authorization denied' };
-      }
-      if (cmd === 'desktop_get_permission_status') {
-        return { platform: 'macos', permissions: [{ kind: 'notifications', status: 'denied' }] };
-      }
-      return null;
-    });
-    Object.assign(window, {
-      __TAURI_INTERNALS__: { invoke, metadata: { currentWindow: { label: 'main' } } },
-      domainAPI: { invoke: vi.fn(async () => ({ success: true, data: null })) },
-    });
-    try {
-      const { ToastContainer: MountedToast } = await import('../../../src/renderer/components/Toast');
-      const { postOsNotification } = await import('../../../src/renderer/utils/osNotification');
-      const { useToastStore: liveStore } = await import('../../../src/renderer/hooks/useToast');
-      render(<MountedToast />);
-      await act(async () => {
-        await postOsNotification({ title: 'Calendar', body: 'Weekly team meeting' }, { urgent: true });
-      });
-      const alerts = screen.getAllByRole('alert');
-      expect(alerts).toHaveLength(2);
-      const stack = alerts[0].parentElement!;
-      const deniedCard = stack.querySelector<HTMLElement>('[data-toast-key="notification-denied"]')!;
-      vi.stubGlobal('innerHeight', 472);
-      let clipped = true;
-      const contentHeight = () => (clipped ? 180 : 82)
-        + (stack.querySelector('[data-toast-key="notification-denied"]') ? 70 : 0);
-      vi.spyOn(stack, 'getBoundingClientRect').mockImplementation(() => new DOMRect(800, 56, 384, Math.min(contentHeight(), parseFloat(stack.style.maxHeight))));
-      Object.defineProperty(stack, 'scrollHeight', { get: contentHeight, configurable: true });
-      vi.spyOn(deniedCard, 'getBoundingClientRect').mockImplementation(() => new DOMRect(800, clipped ? 244 : 146, 384, 62));
-      // Trigger layout measurement while clipped.
-      fireEvent.resize(window);
-      // Let 10s elapse while continuously focused and clipped -> card expires, MUST NOT persist mute.
-      await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
-      expect(storage.getItem('neo.notifications.deniedMuted')).toBeNull();
-      expect(liveStore.getState().toasts.some((t) => t.type === 'error')).toBe(false);
-      fireEvent.resize(window);
-      expect(screen.getAllByRole('alert')).toEqual([alerts[0]]);
-      expect(stack.getBoundingClientRect().height).toBe(stack.scrollHeight);
-      expect(storage.getItem('neo.notifications.deniedMuted')).toBeNull();
-      // Now free space (resize / stack height grows) WITHOUT any focus or blur event.
-      clipped = false;
-      vi.stubGlobal('innerHeight', 800);
-      expect(stack.getBoundingClientRect().height).toBe(82);
-      expect(stack.scrollHeight).toBe(82);
-      fireEvent.resize(window);
-      expect(parseFloat(stack.style.maxHeight)).toBe(344);
-      // Production flow must restore ONE actionable warning card automatically.
-      const restored = liveStore.getState().toasts.filter((t) => t.type === 'error');
-      expect(restored).toHaveLength(1);
-      // Give the newly mounted restored card its unclipped box in the freed stack and re-measure.
-      const restoredCard = stack.querySelector<HTMLElement>('[data-toast-key="notification-denied"]')!;
-      expect(screen.getAllByRole('alert')).toEqual([alerts[0], restoredCard]);
-      expect(restoredCard.querySelectorAll('button:enabled')).toHaveLength(2);
-      vi.spyOn(restoredCard, 'getBoundingClientRect').mockReturnValue(new DOMRect(800, 146, 384, 62));
-      fireEvent.resize(window);
-      // Once exposed in the freed space, a full 10s visible window expires into persisted mute.
-      await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
-      await vi.waitFor(() => expect(storage.getItem('neo.notifications.deniedMuted')).toBe('1'));
-      expect(liveStore.getState().toasts.some((t) => t.type === 'error')).toBe(false);
-    } finally {
-      vi.useRealTimers();
-      Reflect.deleteProperty(window, '__TAURI_INTERNALS__');
-      Reflect.deleteProperty(window, 'domainAPI');
-    }
-  });
-});
-
-describe('toast reserve contract (toast yields to the chat list)', () => {
   it('remeasures header clearance on resize without moving the footer or leaking the stack', () => {
     vi.stubGlobal('innerHeight', 768);
     vi.stubGlobal('innerWidth', 1000);
@@ -307,14 +209,38 @@ describe('toast reserve contract (toast yields to the chat list)', () => {
     expect(stack.style.maxHeight).toBe('280px');
     box.mockReturnValue(new DOMRect(900, 24, 80, 24));
     fireEvent.resize(window);
-    expect(stack.style.top).toBe('56px');
+    expect(stack.style.top).toBe('');
     expect(document.documentElement.style.getPropertyValue(RESERVE)).toBe('0px');
     act(() => { useToastStore.setState({ toasts: [] }); });
-    expect(stack.isConnected).toBe(false);
+    expect(stack.childElementCount).toBe(0);
     expect(document.documentElement.style.getPropertyValue(RESERVE)).toBe('0px');
     act(() => { useToastStore.getState().addToast('info', 'Still here', 0); });
     cleanup();
+    expect(stack.isConnected).toBe(false);
     expect(screen.queryByRole('alert')).toBeNull();
+    expect(document.documentElement.style.getPropertyValue(RESERVE)).toBe('0px');
+  });
+
+});
+
+describe('toast reserve contract (corner toast keeps --toast-reserve at 0 while chat list consumer remains compatible)', () => {
+  it('keeps --toast-reserve at 0px when corner toasts show, update, or unmount', () => {
+    vi.stubGlobal('innerHeight', 768);
+    render(<ToastContainer />);
+    expect(document.documentElement.style.getPropertyValue(RESERVE)).toBe('0px');
+
+    act(() => {
+      useToastStore.getState().addToast('warning', 'Upload slowed down', 0);
+      useToastStore.getState().addToast('error', 'Could not save changes', 0);
+    });
+    expect(document.documentElement.style.getPropertyValue(RESERVE)).toBe('0px');
+
+    act(() => {
+      for (const t of useToastStore.getState().toasts) useToastStore.getState().removeToast(t.id);
+    });
+    expect(document.documentElement.style.getPropertyValue(RESERVE)).toBe('0px');
+
+    cleanup();
     expect(document.documentElement.style.getPropertyValue(RESERVE)).toBe('0px');
   });
 

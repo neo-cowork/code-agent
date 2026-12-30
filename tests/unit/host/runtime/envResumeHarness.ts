@@ -47,7 +47,7 @@ export interface CuaHarnessOptions {
 
 /** Kill-timing options. The 1339ms first chunk is the measured cold model delay, owned by the kill test. */
 export interface EnvResumeHarnessOptions {
-  automation?: { tool: string; code: string; write: boolean; blockLookup?: boolean };
+  automation?: { tool: string; code: string; write: boolean; blockLookup?: boolean; args?: Record<string, unknown> };
   leaseDurationMs?: number;
   modelFirstChunkMs?: number;
   killAfterModelStartMs?: number;
@@ -86,8 +86,8 @@ export async function harness(
   let blocked = true, executions = 0, resumes = 0;
   const seenCalls: string[] = [], seenRuns: string[] = [];
   const callArgs: Record<string, unknown> = automation
-    ? (automation.write ? name.startsWith('mail') ? MAIL_DRAFT_ARGS : { title: 'Fixture', list: 'Fixture', reminder_id: '1', completed: true }
-      : { action: name === 'mail' ? 'list_messages' : 'list_reminders' })
+    ? (automation.args ?? (automation.write ? name.startsWith('mail') ? MAIL_DRAFT_ARGS : { title: 'Fixture', list: 'Fixture', reminder_id: '1', completed: true }
+      : { action: name === 'mail' ? 'list_messages' : 'list_reminders' }))
     : cua ? (cua.args ?? {}) : mail ? MAIL_DRAFT_ARGS : {};
   const resumedEvents: AgentEvent[] = [];
   const resumedResults: Array<{ toolCallId: string; success: boolean; output?: string; error?: string }> = [];

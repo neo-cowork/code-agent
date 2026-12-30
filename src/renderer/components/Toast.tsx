@@ -1,6 +1,15 @@
 import { HumanizedText } from './HumanizedText';
 // ============================================================================
-// Toast - Global toast notification component
+// Toast - Global short-feedback toast notification component
+//
+// 语义分流规范（Wave 1 #9）：
+//   - 仅承载 3 秒短反馈，永久锚定右上角安全区（top-14 right-4），绝不再飘在正中
+//     （left-1/2 -translate-x-1/2 / bottom-32），不遮挡聊天内容、输入发送区、底部决策卡，
+//     并与输入框上方的 MeetingBar 及独立 MeetingReminderSlot 彻底分槽不堆叠。
+//   - 通过 useTopBannerClearance 实时响应顶部 0/1/2 条状态条的异步挂载/卸载/缩放，
+//     绝不压住顶部状态条的「去开启」「去接入」「×」按钮。
+//   - 环境故障（如系统通知被关闭）由 NotificationEnvStatusBar + NotificationSettingsDot 承载，
+//     不进入本组件。
 // ============================================================================
 
 import React from 'react';
@@ -8,16 +17,9 @@ import { createPortal } from 'react-dom';
 import { Check, X, Info, AlertTriangle } from 'lucide-react';
 import { useI18n } from '../hooks/useI18n';
 import { useToastStore, type ToastType } from '../hooks/useToast';
+import { BASE_CORNER_TOP_OFFSET_PX, useTopBannerClearance } from '../hooks/useTopBannerClearance';
 import { Z_LAYERS } from '../styles/zLayers';
-import {
-  DENIED_NOTICE_KEY,
-  hasToastBottomObstruction,
-  isDeniedNoticeExposed,
-  reportDeniedNoticeExposure,
-  setToastReserve,
-  subscribeToastBottomObstruction,
-} from './toastReserve';
-import { useWorkbenchFocusStore } from '../stores/workbenchFocusStore';
+import { setToastReserve, useToastSurface } from './toastReserve';
 
 const ICON_MAP: Record<ToastType, React.ReactNode> = {
   success: <Check className="h-3.5 w-3.5" />,
@@ -33,11 +35,6 @@ const COLOR_MAP: Record<ToastType, string> = {
   warning: 'border-badge-warning/40 text-badge-warning',
 };
 
-// Both producers can mount independently (including inside transformed settings panels).
-// One body portal lets flex layout measure wrapped cards and maintain the gap.
-let host: HTMLDivElement | undefined;
-let owners = 0;
-
 function isInteractiveVisible(node: Element): boolean {
   if (typeof window === 'undefined' || typeof window.getComputedStyle !== 'function') return true;
   const style = window.getComputedStyle(node);
@@ -48,47 +45,11 @@ function isInteractiveVisible(node: Element): boolean {
   return !Number.isFinite(opacity) || opacity > 0;
 }
 
-function measureDeniedExposure(stack: HTMLElement): void {
-  const card = stack.querySelector<HTMLElement>(`[data-toast-key="${DENIED_NOTICE_KEY}"]`);
-  const stackRect = stack.getBoundingClientRect();
-  if (!card) {
-    // If a denied warning timed out while clipped, emit true once space frees up so
-    // osNotification can restore it without waiting for a focus/blur event.
-    if (!isDeniedNoticeExposed()) {
-      // An auto-height stack shrinks to its remaining cards. Only the applied
-      // max-height tells us whether another row (including its gap) can fit.
-      const limit = Number.parseFloat(stack.style.maxHeight);
-      const gap = Number.parseFloat(window.getComputedStyle(stack).rowGap) || 8;
-      const minActionRowHeight = 44;
-      if (limit - stack.scrollHeight >= gap + minActionRowHeight) {
-        reportDeniedNoticeExposure(true);
-      }
-    } else {
-      reportDeniedNoticeExposure(null);
-    }
-    return;
-  }
-  const cardRect = card.getBoundingClientRect();
-  // Headless jsdom without mocked layout yields zero boxes; do not treat that as clipped.
-  if (cardRect.height <= 0 && stackRect.height <= 0) {
-    reportDeniedNoticeExposure(null);
-    return;
-  }
-  const visibleTop = Math.max(cardRect.top, stackRect.top, 0);
-  const visibleBottom = Math.min(cardRect.bottom, stackRect.bottom, innerHeight);
-  const visibleLeft = Math.max(cardRect.left, stackRect.left, 0);
-  const visibleRight = Math.min(cardRect.right, stackRect.right, innerWidth);
-  const exposed =
-    visibleBottom - visibleTop >= Math.min(cardRect.height, 24)
-    && visibleRight - visibleLeft >= Math.min(cardRect.width, 48);
-  reportDeniedNoticeExposure(exposed);
-}
-
-function positionStack(stack: HTMLElement) {
+function positionStack(stack: HTMLElement, topOffset: number) {
   const gap = 8;
   stack.style.maxWidth = '';
   const width = stack.offsetWidth || 384;
-  let top = 56;
+  let top = topOffset;
   let right = 16;
   const modals = Array.from(document.querySelectorAll('[aria-modal="true"]'))
     .filter((node) => !stack.contains(node) && isInteractiveVisible(node));
@@ -155,47 +116,37 @@ function positionStack(stack: HTMLElement) {
   for (const blocker of bottomBlockers) {
     bottom = Math.min(bottom, blocker.top - gap);
   }
-  stack.style.top = top + 'px';
+  stack.style.top = top > BASE_CORNER_TOP_OFFSET_PX ? top + 'px' : '';
   stack.style.right = right + 'px';
   stack.style.maxHeight = Math.max(160, bottom - top) + 'px';
-  measureDeniedExposure(stack);
 }
 
-export function ToastStack({ children }: React.PropsWithChildren) {
-  const [target, setTarget] = React.useState<HTMLDivElement>();
-  React.useLayoutEffect(() => {
-    if (!host) {
-      host = document.createElement('div');
-      host.className = 'pointer-events-none fixed top-14 right-4 flex flex-col gap-2 max-w-sm w-[calc(100vw-2rem)] overflow-y-auto overscroll-contain';
-      host.style.zIndex = String(Z_LAYERS.toast);
-      document.body.appendChild(host);
-    }
-    ++owners;
-    setTarget(host);
-    return () => {
-      if (--owners === 0) {
-        host?.remove();
-        host = undefined;
-      }
-    };
-  }, []);
+// The app owns one corner. Independently mounted settings panels can portal
+// their feedback here without inheriting a transformed ancestor's coordinates.
+function attachSurface(target: HTMLDivElement | null) {
+  useToastSurface.setState({ target });
+}
+
+function useSurfacePlacement(target: HTMLDivElement | null, topOffset: number) {
   React.useLayoutEffect(() => {
     if (!target) return;
-    const update = () => positionStack(target);
-    update();
+    const update = () => {
+      if (target.childElementCount) positionStack(target, topOffset);
+    };
     const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(update);
     observer?.observe(target);
     // A sticky fallback can outlive the page that produced it.
     let frame = 0;
     const scheduleUpdate = () => {
-      if (frame) return;
+      if (frame || !target.childElementCount) return;
       frame = requestAnimationFrame(() => {
         frame = 0;
         update();
       });
     };
     const changes = new MutationObserver(records => {
-      if (frame || records.every(record => target.contains(record.target))) return;
+      if (frame || !target.childElementCount) return;
+      if (records.every(record => target.contains(record.target))) return;
       if (!records.some(record => [...record.addedNodes, ...record.removedNodes].some(node =>
         node instanceof Element && (
           node.matches('header, button, tr, [data-testid="decision-slot"], [data-chat-input]')
@@ -204,56 +155,64 @@ export function ToastStack({ children }: React.PropsWithChildren) {
       ))) return;
       scheduleUpdate();
     });
-    changes.observe(document.body, { childList: true, subtree: true });
-    const onScroll = () => measureDeniedExposure(target);
-    target.addEventListener('scroll', onScroll, { passive: true });
+    // Do not observe the whole page while the surface is empty.
+    const syncContent = () => {
+      changes.disconnect();
+      if (target.childElementCount) {
+        changes.observe(document.body, { childList: true, subtree: true });
+        update();
+      }
+    };
+    const content = new MutationObserver(syncContent);
+    content.observe(target, { childList: true });
+    syncContent();
     window.addEventListener('scroll', scheduleUpdate, { capture: true, passive: true });
     window.addEventListener('resize', update);
     return () => {
       observer?.disconnect();
       changes.disconnect();
+      content.disconnect();
       cancelAnimationFrame(frame);
-      target.removeEventListener('scroll', onScroll);
       window.removeEventListener('scroll', scheduleUpdate, { capture: true });
       window.removeEventListener('resize', update);
     };
-  }, [target, children]);
-  return target ? createPortal(children, target) : null;
+  }, [target, topOffset]);
 }
+
+const CORNER_ANCHOR_CLASS =
+  'pointer-events-none fixed top-14 right-4 flex flex-col gap-2 max-w-sm w-[calc(100vw-2rem)] overflow-y-auto overscroll-contain';
 
 export const ToastContainer: React.FC = () => {
   const { toasts, removeToast } = useToastStore();
   const { t: copy } = useI18n();
-  // Re-measure when the preview or decision controls change.
-  useWorkbenchFocusStore((s) => s.workbenchFocused);
-  React.useSyncExternalStore(
-    subscribeToastBottomObstruction, hasToastBottomObstruction, () => false,
-  );
-  // An upper stack never occupies chat footer space.
+  const target = useToastSurface(state => state.target);
+  const topOffset = useTopBannerClearance(true);
+  useSurfacePlacement(target, topOffset);
+
+  // Toast 已迁移至右上角固定槽位，不再压在会话列表底缘；保持 --toast-reserve 契约归零，
+  // 避免历史消费方（TurnBasedTraceView Footer）无故留白。
   React.useLayoutEffect(() => {
     setToastReserve(0);
-    return () => {
-      setToastReserve(0);
-      reportDeniedNoticeExposure(null);
-    };
-  }, []);
-  React.useLayoutEffect(() => {
-    if (toasts.length === 0 && !isDeniedNoticeExposed()) {
-      reportDeniedNoticeExposure(true);
-    }
   }, [toasts.length]);
-  if (!toasts.length) return null;
 
-  const ordered = [...toasts].sort((a, b) =>
-    Number(a.dedupeKey === DENIED_NOTICE_KEY) - Number(b.dedupeKey === DENIED_NOTICE_KEY));
-  return (
-    <ToastStack>
-      {ordered.map((t) => {
-        const { action } = t;
-        return (
+  React.useEffect(() => () => {
+    setToastReserve(0);
+  }, []);
+
+  return createPortal(
+    <div
+      ref={attachSurface}
+      data-testid={toasts.length ? 'toast-container' : undefined}
+      data-toast-slot="corner"
+      className={CORNER_ANCHOR_CLASS}
+      style={{
+        zIndex: Z_LAYERS.toast,
+        ...(topOffset > BASE_CORNER_TOP_OFFSET_PX ? { top: `${topOffset}px` } : {}),
+      }}
+    >
+      {toasts.map((t) => (
         <div
           key={t.id}
-          data-toast-key={t.dedupeKey}
           className={`pointer-events-auto shrink-0 flex items-start gap-2 px-3 py-2.5 elevation-l3 popover-enter rounded-2xl ${COLOR_MAP[t.type]}`}
           role="alert"
         >
@@ -261,15 +220,15 @@ export const ToastContainer: React.FC = () => {
           {/* 高度上限（现象 11）：超长错误原文（如几十条 lineage findings）超出滚动，
               不许一条 toast 占满半个屏幕。 */}
           <span className="text-sm text-zinc-200 break-words max-h-40 overflow-y-auto"><HumanizedText text={t.message} /></span>
-          {action && (
+          {t.action && (
             <button /* ds-allow:button: toast 内的描边小动作钮（不再提示），Button primitive 的主按钮语义不符 */
               onClick={() => {
-                action.onClick();
+                t.action?.onClick();
                 removeToast(t.id);
               }}
               className="shrink-0 rounded border border-zinc-600 px-2 py-0.5 text-xs text-zinc-300 hover:border-zinc-400 hover:text-zinc-100"
             >
-              <HumanizedText text={action.label} />
+              <HumanizedText text={t.action.label} />
             </button>
           )}
           <button
@@ -280,8 +239,8 @@ export const ToastContainer: React.FC = () => {
             <X className="h-3.5 w-3.5" />
           </button>
         </div>
-        );
-      })}
-    </ToastStack>
+      ))}
+    </div>,
+    document.body,
   );
 };

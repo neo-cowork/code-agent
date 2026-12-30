@@ -113,38 +113,6 @@ describe('osNotification', () => {
       expect(domainInvoke.mock.calls).toEqual([[IPC_DOMAINS.NOTIFICATION, 'reportClientDelivery', suppressed]]);
     });
 
-    it('keeps denied warning unmuted through expiry on stale DOM focus and expires once visible on return', async () => {
-      vi.useFakeTimers();
-      const values = new Map<string, string>();
-      const focusListeners = new Set<() => void>();
-      const storage = { getItem: (k: string) => values.get(k) ?? null, setItem: (k: string, v: string) => values.set(k, v), removeItem: (k: string) => values.delete(k) };
-      vi.stubGlobal('document', { hasFocus: () => true, hidden: false, addEventListener: vi.fn(), removeEventListener: vi.fn() });
-      Object.assign(window, {
-        localStorage: storage,
-        addEventListener: (ev: string, cb: () => void) => { if (ev === 'focus') focusListeners.add(cb); },
-        removeEventListener: (ev: string, cb: () => void) => { if (ev === 'focus') focusListeners.delete(cb); },
-      });
-      let nativeFocused = false;
-      tauriInvoke.mockImplementation(async (cmd: string) => (
-        cmd === 'plugin:window|is_focused' ? nativeFocused
-          : cmd === 'post_system_notification' ? { backend: 'unc', ok: false, reason: 'UNUserNotificationCenter authorization denied' } : null
-      ));
-      getNativeDesktopPermissionStatus.mockResolvedValue({ platform: 'macos', permissions: [{ kind: 'notifications', status: 'denied' }] });
-      const { postOsNotification } = await import('../../../src/renderer/utils/osNotification');
-      const { useToastStore } = await import('../../../src/renderer/hooks/useToast');
-      await postOsNotification(notice, flags);
-      expect(useToastStore.getState().toasts.filter((t) => t.type === 'error')).toHaveLength(1);
-      await vi.advanceTimersByTimeAsync(10_000);
-      expect(storage.getItem('neo.notifications.deniedMuted')).toBeNull();
-      expect(useToastStore.getState().toasts.some((t) => t.type === 'error')).toBe(false);
-      nativeFocused = true;
-      for (const cb of [...focusListeners]) cb();
-      await vi.waitFor(() => expect(useToastStore.getState().toasts.filter((t) => t.type === 'error')).toHaveLength(1));
-      await vi.advanceTimersByTimeAsync(10_000);
-      await vi.waitFor(() => expect(storage.getItem('neo.notifications.deniedMuted')).toBe('1'));
-      expect(useToastStore.getState().toasts.some((t) => t.type === 'error')).toBe(false);
-    });
-
     it('checks focus again at delivery and retains the visibility guard', async () => {
       const { postOsNotification } = await import('../../../src/renderer/utils/osNotification');
       tauriInvoke.mockResolvedValueOnce(true).mockResolvedValueOnce(true);
@@ -219,6 +187,67 @@ describe('osNotification', () => {
       expect(domainInvoke).toHaveBeenCalledWith(
         IPC_DOMAINS.NOTIFICATION, 'reportClientDelivery', { mode: 'suppressed-focused', dispatched: false });
     });
+  });
+
+  it('tags Web replacements and closes only the latest live instance on withdrawal', async () => {
+    vi.stubGlobal('window', { domainAPI: { invoke: domainInvoke } });
+    const instances: BrowserNotification[] = [];
+    class BrowserNotification extends EventTarget {
+      static permission = 'granted';
+      close = vi.fn();
+      constructor(readonly title: string, readonly options: NotificationOptions) {
+        super();
+        instances.push(this);
+      }
+    }
+    vi.stubGlobal('Notification', BrowserNotification);
+    const { postOsNotification, retractOsNotification } = await import('../../../src/renderer/utils/osNotification');
+    const flags = { id: 'web-fold', urgent: true, pendingApproval: true };
+    await postOsNotification({ title: 'Four', body: '4' }, flags);
+    await postOsNotification({ title: 'Three', body: '3' }, flags);
+    expect(instances.map((n) => n.options)).toEqual([{ tag: flags.id, body: '4' }, { tag: flags.id, body: '3' }]);
+    instances[0].dispatchEvent(new Event('close'));
+    await retractOsNotification(flags.id);
+    await retractOsNotification(flags.id);
+    expect(instances[1].close).toHaveBeenCalledTimes(1);
+    await postOsNotification({ title: 'Two', body: '2' }, flags);
+    instances[2].dispatchEvent(new Event('close'));
+    await retractOsNotification(flags.id);
+    expect(instances[2].close).not.toHaveBeenCalled();
+    expect(tauriInvoke).not.toHaveBeenCalled();
+  });
+
+  it('serializes legacy fallback so rapid pending count updates emit just one plugin notification', async () => {
+    const { postOsNotification, retractOsNotification, syncPendingOsNotificationKeys } = await import('../../../src/renderer/utils/osNotification');
+    const flags = { id: 'legacy-fold', urgent: true, pendingApproval: true };
+    const posts = [4, 3, 2, 1].map((count) => postOsNotification({ title: 'Pending', body: String(count) }, flags));
+    await Promise.all([...posts, retractOsNotification(flags.id)]);
+    expect(notificationPlugin.sendNotification.mock.calls).toEqual([[{ title: 'Pending', body: '4' }]]);
+    await postOsNotification({ title: 'New batch', body: '2' }, flags);
+    expect(notificationPlugin.sendNotification).toHaveBeenCalledTimes(2);
+    // Cross-window newly added pending request via hasNewPendingItems=true while same bannerId is active MUST still deliver
+    await postOsNotification({ title: 'Cross-window addition', body: '3' }, { ...flags, hasNewPendingItems: true });
+    expect(notificationPlugin.sendNotification).toHaveBeenCalledTimes(3);
+    await retractOsNotification(flags.id);
+
+    // In-flight 4->3->2->1 rapid settlements queued concurrently with pendingKeys MUST emit only 1 legacy plugin notification,
+    // and once k1 is settled, re-using k1 while k4 remains pending MUST deliver again
+    notificationPlugin.sendNotification.mockClear();
+    const banner2 = { ...flags, id: 'pending-keys-race' };
+    await Promise.all([
+      postOsNotification({ title: 'Pending', body: '4' }, { ...banner2, pendingKeys: ['k1', 'k2', 'k3', 'k4'] }),
+      postOsNotification({ title: 'Pending', body: '3' }, { ...banner2, pendingKeys: ['k2', 'k3', 'k4'] }),
+      postOsNotification({ title: 'Pending', body: '2' }, { ...banner2, pendingKeys: ['k3', 'k4'] }),
+      postOsNotification({ title: 'Pending', body: '1' }, { ...banner2, pendingKeys: ['k4'] }),
+    ]);
+    expect(notificationPlugin.sendNotification).toHaveBeenCalledTimes(1);
+    await postOsNotification({ title: 'Reused takeover', body: '2' }, { ...banner2, pendingKeys: ['k4', 'k1'] });
+    expect(notificationPlugin.sendNotification).toHaveBeenCalledTimes(2);
+    // Foreground settlement prunes k1 via syncPendingOsNotificationKeys without posting; subsequent background reuse of k1 delivers
+    syncPendingOsNotificationKeys(banner2.id, ['k4']);
+    await postOsNotification({ title: 'Reused after foreground settle', body: '2' }, { ...banner2, pendingKeys: ['k4', 'k1'] });
+    expect(notificationPlugin.sendNotification).toHaveBeenCalledTimes(3);
+    await retractOsNotification(banner2.id);
   });
 
   it('sends task notifications through the Tauri notification plugin', async () => {
@@ -504,7 +533,7 @@ describe('osNotification', () => {
     const toasts = useToastStore.getState().toasts;
     expect(toasts).toHaveLength(urgent && focused ? 1 : 0);
     if (urgent && focused) {
-      expect(toasts[0]).toMatchObject({ type: 'error', message: 't: b', duration: 10000, action: { label: '查看' } });
+      expect(toasts[0]).toMatchObject({ type: 'error', message: 't: b', duration: 3000, action: { label: '查看' } });
       toasts[0].action!.onClick();
       expect(onOpen).toHaveBeenCalledTimes(1);
     }
@@ -652,7 +681,7 @@ describe('osNotification', () => {
     expect(sendCalls).toHaveLength(1);
   });
 
-  describe('finite deniedNotice recovery on permission grant', () => {
+  describe('env-fault deniedNotice recovery on permission grant (status bar + Settings red dot, never Toast)', () => {
     const uncDenialReason =
       'UNUserNotificationCenter authorization request failed: UNErrorDomain 1 Notifications are not allowed for this application';
 
@@ -700,86 +729,7 @@ describe('osNotification', () => {
       };
     }
 
-    const key = 'neo.notifications.deniedMuted';
-    const denied = { backend: 'unc', ok: false, reason: uncDenialReason };
-    const snapshot = (status: string) => ({ permissions: [{ kind: 'notifications', status }] });
-    const message = { title: 'Calendar', body: 'Weekly meeting' };
-
-    it('restores mute on reload, keeps fallback and rearms once after a fresh focus grant', async () => {
-      const values = new Map<string, string>();
-      const storage = {
-        getItem: (k: string) => values.get(k) ?? null,
-        setItem: (k: string, v: string) => values.set(k, v),
-        removeItem: (k: string) => values.delete(k),
-      };
-      async function load() {
-        vi.resetModules();
-        const dom = installInteractiveDom();
-        Object.assign(window, { localStorage: storage });
-        const { postOsNotification } = await import('../../../src/renderer/utils/osNotification');
-        const { useToastStore } = await import('../../../src/renderer/hooks/useToast');
-        return { dom, post: () => postOsNotification(message), store: useToastStore.getState };
-      }
-      tauriInvoke.mockResolvedValue(denied);
-      getNativeDesktopPermissionStatus.mockResolvedValue(snapshot('denied'));
-      const first = await load();
-      await first.post();
-      first.store().removeToast(first.store().toasts.find(t => t.type === 'error')!.id);
-      expect(storage.getItem(key)).toBe('1');
-      const next = await load();
-      await next.post();
-      expect(next.store().toasts.map(t => t.type)).toEqual(['info']);
-      expect(getNativeDesktopPermissionStatus).toHaveBeenCalledOnce();
-      expect(next.dom.windowListenerCount('focus')).toBe(1);
-      getNativeDesktopPermissionStatus.mockResolvedValue(snapshot('granted'));
-      next.dom.fireWindowFocus();
-      await vi.waitFor(() => expect(storage.getItem(key)).toBeNull());
-      expect(next.dom.documentListenerCount('visibilitychange')).toBe(0);
-      await Promise.all([next.post(), next.post()]);
-      expect(next.store().toasts.filter(t => t.type === 'error')).toHaveLength(1);
-    });
-
-    it('clears a restored mute at startup only when the snapshot grants permission', async () => {
-      const dom = installInteractiveDom();
-      const removeItem = vi.fn();
-      Object.assign(window, { localStorage: { getItem: (k: string) => k === key ? '1' : null, removeItem } });
-      await import('../../../src/renderer/utils/osNotification');
-      await vi.waitFor(() => expect(removeItem).toHaveBeenCalledWith(key));
-      expect(dom.windowListenerCount('focus')).toBe(0);
-    });
-
-    it('keeps in-memory mute on blocked storage, stale grant, timeout and unconfirmed success', async () => {
-      vi.useFakeTimers();
-      try {
-        const dom = installInteractiveDom();
-        Object.defineProperty(window, 'localStorage', { get() { throw new Error('blocked'); } });
-        tauriInvoke.mockResolvedValue(denied);
-        const { postOsNotification, getOsNotificationPermissionSnapshot } = await import('../../../src/renderer/utils/osNotification');
-        const { useToastStore } = await import('../../../src/renderer/hooks/useToast');
-        await postOsNotification(message);
-        const store = useToastStore.getState;
-        store().removeToast(store().toasts.find(t => t.type === 'error')!.id);
-        let resolve!: (value: ReturnType<typeof snapshot>) => void;
-        getNativeDesktopPermissionStatus.mockReturnValueOnce(new Promise(done => { resolve = done; }));
-        const stale = getOsNotificationPermissionSnapshot();
-        await postOsNotification(message);
-        resolve(snapshot('granted'));
-        await stale;
-        getNativeDesktopPermissionStatus.mockReturnValueOnce(new Promise(() => {}));
-        dom.fireWindowFocus();
-        await vi.advanceTimersByTimeAsync(OS_NOTIFICATION_TIMEOUTS.PERMISSION_READ_MS);
-        getNativeDesktopPermissionStatus.mockResolvedValue(snapshot('unknown'));
-        tauriInvoke.mockResolvedValueOnce({ backend: 'unc', ok: true });
-        await postOsNotification(message);
-        await postOsNotification(message);
-        expect(store().toasts.map(t => t.type)).toEqual(['info']);
-        expect(dom.windowListenerCount('focus')).toBe(1);
-      } finally {
-        vi.useRealTimers();
-      }
-    });
-
-    it('dismisses the finite deniedNotice toast on window focus once permission becomes granted, coalesces simultaneous events, unbinds listeners, and allows re-raising on a subsequent denial', async () => {
+    it('clears env-fault status bar and settings dot on window focus once permission becomes granted, coalesces simultaneous events, unbinds listeners, and allows re-raising on a subsequent denial', async () => {
       const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
       try {
         const dom = installInteractiveDom(false);
@@ -790,11 +740,18 @@ describe('osNotification', () => {
         });
         const { postOsNotification } = await import('../../../src/renderer/utils/osNotification');
         const { useToastStore } = await import('../../../src/renderer/hooks/useToast');
+        const {
+          selectShowNotificationDeniedBanner,
+          selectShowNotificationSettingsDot,
+          useNotificationEnvFaultStore,
+        } = await import('../../../src/renderer/stores/notificationEnvFaultStore');
+        useNotificationEnvFaultStore.getState().resetForTest();
 
         await postOsNotification({ title: '任务完成', body: '周报已生成' });
 
-        const firstDenied = useToastStore.getState().toasts.find((t) => t.type === 'error');
-        expect(firstDenied).toMatchObject({ type: 'error', duration: 10_000 });
+        expect(useToastStore.getState().toasts.some((t) => t.type === 'error')).toBe(false);
+        expect(selectShowNotificationDeniedBanner(useNotificationEnvFaultStore.getState())).toBe(true);
+        expect(selectShowNotificationSettingsDot(useNotificationEnvFaultStore.getState())).toBe(true);
         expect(dom.windowListenerCount('focus')).toBe(1);
         expect(dom.documentListenerCount('visibilitychange')).toBe(1);
 
@@ -804,13 +761,13 @@ describe('osNotification', () => {
           permissions: [{ kind: 'notifications', status: 'granted' }],
         });
 
-        // Simultaneous focus + visibilitychange on return should coalesce into a single native permission check.
         dom.fireWindowFocus();
         dom.fireVisibilityChange(false);
 
         await vi.waitFor(() => {
-          expect(useToastStore.getState().toasts.some((t) => t.type === 'error')).toBe(false);
+          expect(selectShowNotificationSettingsDot(useNotificationEnvFaultStore.getState())).toBe(false);
         });
+        expect(selectShowNotificationDeniedBanner(useNotificationEnvFaultStore.getState())).toBe(false);
         expect(getNativeDesktopPermissionStatus).toHaveBeenCalledTimes(1);
         expect(useToastStore.getState().toasts).toEqual([
           expect.objectContaining({ type: 'info', message: '任务完成: 周报已生成' }),
@@ -818,17 +775,15 @@ describe('osNotification', () => {
         expect(dom.windowListenerCount('focus')).toBe(0);
         expect(dom.documentListenerCount('visibilitychange')).toBe(0);
 
-        // Listeners are unbound: subsequent focus/visibilitychange events do not poll native permissions.
         dom.fireWindowFocus();
         dom.fireVisibilityChange(false);
         await Promise.resolve();
         expect(getNativeDesktopPermissionStatus).toHaveBeenCalledTimes(1);
 
-        // Subsequent UNC denial raises the finite deniedNotice toast again.
         await postOsNotification({ title: '任务完成', body: '第二份周报' });
-        const secondDenied = useToastStore.getState().toasts.find((t) => t.type === 'error');
-        expect(secondDenied).toMatchObject({ type: 'error', duration: 10_000 });
-        expect(secondDenied?.id).not.toBe(firstDenied?.id);
+        expect(useToastStore.getState().toasts.some((t) => t.type === 'error')).toBe(false);
+        expect(selectShowNotificationDeniedBanner(useNotificationEnvFaultStore.getState())).toBe(true);
+        expect(selectShowNotificationSettingsDot(useNotificationEnvFaultStore.getState())).toBe(true);
         expect(dom.windowListenerCount('focus')).toBe(1);
         expect(dom.documentListenerCount('visibilitychange')).toBe(1);
       } finally {
@@ -836,7 +791,7 @@ describe('osNotification', () => {
       }
     });
 
-    it('dismisses the finite deniedNotice toast on document visibilitychange to visible (ignoring hidden), unbinds listeners, and allows a subsequent denial to raise it again', async () => {
+    it('clears env-fault state on document visibilitychange to visible (ignoring hidden), unbinds listeners, and allows a subsequent denial to raise it again', async () => {
       const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
       try {
         const dom = installInteractiveDom(true);
@@ -846,35 +801,38 @@ describe('osNotification', () => {
           permissions: [{ kind: 'notifications', status: 'granted' }],
         });
         const { postOsNotification } = await import('../../../src/renderer/utils/osNotification');
-        const { useToastStore } = await import('../../../src/renderer/hooks/useToast');
+        const {
+          selectShowNotificationDeniedBanner,
+          selectShowNotificationSettingsDot,
+          useNotificationEnvFaultStore,
+        } = await import('../../../src/renderer/stores/notificationEnvFaultStore');
+        useNotificationEnvFaultStore.getState().resetForTest();
 
         await postOsNotification({ title: '任务完成', body: '周报已生成' });
-        expect(useToastStore.getState().toasts.some((t) => t.type === 'error')).toBe(true);
+        expect(selectShowNotificationDeniedBanner(useNotificationEnvFaultStore.getState())).toBe(true);
 
         getNativeDesktopPermissionStatus.mockClear();
-        // Transition remaining hidden must not query permissions or clear the toast.
         dom.fireVisibilityChange(true);
         await Promise.resolve();
         expect(getNativeDesktopPermissionStatus).not.toHaveBeenCalled();
-        expect(useToastStore.getState().toasts.some((t) => t.type === 'error')).toBe(true);
+        expect(selectShowNotificationSettingsDot(useNotificationEnvFaultStore.getState())).toBe(true);
 
-        // Becoming visible rechecks permission and dismisses the finite toast.
         dom.fireVisibilityChange(false);
         await vi.waitFor(() => {
-          expect(useToastStore.getState().toasts.some((t) => t.type === 'error')).toBe(false);
+          expect(selectShowNotificationSettingsDot(useNotificationEnvFaultStore.getState())).toBe(false);
         });
         expect(getNativeDesktopPermissionStatus).toHaveBeenCalledTimes(1);
         expect(dom.windowListenerCount('focus')).toBe(0);
         expect(dom.documentListenerCount('visibilitychange')).toBe(0);
 
         await postOsNotification({ title: '任务完成', body: '新一轮周报' });
-        expect(useToastStore.getState().toasts.some((t) => t.type === 'error')).toBe(true);
+        expect(selectShowNotificationDeniedBanner(useNotificationEnvFaultStore.getState())).toBe(true);
       } finally {
         warn.mockRestore();
       }
     });
 
-    it('dismisses the finite deniedNotice toast and unbinds listeners when getOsNotificationPermissionSnapshot reads granted directly', async () => {
+    it('clears env-fault state and unbinds listeners when getOsNotificationPermissionSnapshot reads granted directly', async () => {
       const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
       try {
         const dom = installInteractiveDom(false);
@@ -886,26 +844,32 @@ describe('osNotification', () => {
         const { getOsNotificationPermissionSnapshot, postOsNotification } = await import(
           '../../../src/renderer/utils/osNotification'
         );
-        const { useToastStore } = await import('../../../src/renderer/hooks/useToast');
+        const {
+          selectShowNotificationDeniedBanner,
+          selectShowNotificationSettingsDot,
+          useNotificationEnvFaultStore,
+        } = await import('../../../src/renderer/stores/notificationEnvFaultStore');
+        useNotificationEnvFaultStore.getState().resetForTest();
 
         await postOsNotification({ title: '任务完成', body: '周报已生成' });
-        expect(useToastStore.getState().toasts.some((t) => t.type === 'error')).toBe(true);
+        expect(selectShowNotificationSettingsDot(useNotificationEnvFaultStore.getState())).toBe(true);
         expect(dom.windowListenerCount('focus')).toBe(1);
 
         const snapshot = await getOsNotificationPermissionSnapshot();
         expect(snapshot).toEqual({ permission: 'granted', platform: 'macos' });
-        expect(useToastStore.getState().toasts.some((t) => t.type === 'error')).toBe(false);
+        expect(selectShowNotificationSettingsDot(useNotificationEnvFaultStore.getState())).toBe(false);
+        expect(selectShowNotificationDeniedBanner(useNotificationEnvFaultStore.getState())).toBe(false);
         expect(dom.windowListenerCount('focus')).toBe(0);
         expect(dom.documentListenerCount('visibilitychange')).toBe(0);
 
         await postOsNotification({ title: '任务完成', body: '再次被拒' });
-        expect(useToastStore.getState().toasts.some((t) => t.type === 'error')).toBe(true);
+        expect(selectShowNotificationDeniedBanner(useNotificationEnvFaultStore.getState())).toBe(true);
       } finally {
         warn.mockRestore();
       }
     });
 
-    it('keeps the finite toast while permission stays denied or unknown and preserves anti-nag after manual close or Turn on click', async () => {
+    it('keeps Settings red dot while permission stays denied or unknown and preserves anti-nag after dismissing status bar once', async () => {
       const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
       const flushAsync = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
       try {
@@ -917,20 +881,25 @@ describe('osNotification', () => {
         });
         const { postOsNotification } = await import('../../../src/renderer/utils/osNotification');
         const { useToastStore } = await import('../../../src/renderer/hooks/useToast');
+        const {
+          selectShowNotificationDeniedBanner,
+          selectShowNotificationSettingsDot,
+          useNotificationEnvFaultStore,
+        } = await import('../../../src/renderer/stores/notificationEnvFaultStore');
+        useNotificationEnvFaultStore.getState().resetForTest();
 
         await postOsNotification({ title: '任务完成', body: '第一轮' });
-        const initialDenied = useToastStore.getState().toasts.find((t) => t.type === 'error')!;
-        expect(initialDenied).toBeTruthy();
+        expect(useToastStore.getState().toasts.some((t) => t.type === 'error')).toBe(false);
+        expect(selectShowNotificationDeniedBanner(useNotificationEnvFaultStore.getState())).toBe(true);
+        expect(selectShowNotificationSettingsDot(useNotificationEnvFaultStore.getState())).toBe(true);
 
-        // Still denied on focus -> toast remains, listeners stay active.
         getNativeDesktopPermissionStatus.mockClear();
         dom.fireWindowFocus();
         await flushAsync();
         expect(getNativeDesktopPermissionStatus).toHaveBeenCalledTimes(1);
-        expect(useToastStore.getState().toasts.some((t) => t.id === initialDenied.id)).toBe(true);
+        expect(selectShowNotificationDeniedBanner(useNotificationEnvFaultStore.getState())).toBe(true);
         expect(dom.windowListenerCount('focus')).toBe(1);
 
-        // Unknown on visibilitychange -> toast remains, listeners stay active.
         getNativeDesktopPermissionStatus.mockResolvedValueOnce({
           platform: 'macos',
           permissions: [{ kind: 'notifications', status: 'unknown' }],
@@ -938,45 +907,139 @@ describe('osNotification', () => {
         dom.fireVisibilityChange(false);
         await flushAsync();
         expect(getNativeDesktopPermissionStatus).toHaveBeenCalledTimes(2);
-        expect(useToastStore.getState().toasts.some((t) => t.id === initialDenied.id)).toBe(true);
+        expect(selectShowNotificationDeniedBanner(useNotificationEnvFaultStore.getState())).toBe(true);
         expect(dom.documentListenerCount('visibilitychange')).toBe(1);
 
-        // Manual close while still denied suppresses duplicate nagging across focus + subsequent denials.
-        useToastStore.getState().removeToast(initialDenied.id);
+        useNotificationEnvFaultStore.getState().dismissBanner();
         dom.fireWindowFocus();
         await flushAsync();
         expect(getNativeDesktopPermissionStatus).toHaveBeenCalledTimes(3);
         await postOsNotification({ title: '任务完成', body: '第二轮' });
-        expect(useToastStore.getState().toasts.some((t) => t.type === 'error')).toBe(false);
+        expect(selectShowNotificationDeniedBanner(useNotificationEnvFaultStore.getState())).toBe(false);
+        expect(selectShowNotificationSettingsDot(useNotificationEnvFaultStore.getState())).toBe(true);
 
-        // Once granted on return, anti-nag state resets and listeners detach; a later denial shows the toast again.
         getNativeDesktopPermissionStatus.mockResolvedValueOnce({
           platform: 'macos',
           permissions: [{ kind: 'notifications', status: 'granted' }],
         });
         dom.fireWindowFocus();
         await vi.waitFor(() => expect(dom.windowListenerCount('focus')).toBe(0));
+        expect(selectShowNotificationSettingsDot(useNotificationEnvFaultStore.getState())).toBe(false);
 
         getNativeDesktopPermissionStatus.mockResolvedValue({
           platform: 'macos',
           permissions: [{ kind: 'notifications', status: 'denied' }],
         });
         await postOsNotification({ title: '任务完成', body: '第三轮' });
-        const reRaised = useToastStore.getState().toasts.find((t) => t.type === 'error')!;
-        expect(reRaised).toBeTruthy();
-
-        // Clicking "Turn on / 去开启" opens system settings, removes the toast, and still suppresses nagging while denied.
-        reRaised.action!.onClick();
-        expect(openNativeDesktopSystemSettings).toHaveBeenCalledWith('notifications');
-        expect(useToastStore.getState().toasts.some((t) => t.id === reRaised.id)).toBe(false);
-        dom.fireVisibilityChange(false);
-        await flushAsync();
-        expect(getNativeDesktopPermissionStatus).toHaveBeenCalledTimes(5);
-        await postOsNotification({ title: '任务完成', body: '第四轮' });
-        expect(useToastStore.getState().toasts.some((t) => t.type === 'error')).toBe(false);
+        expect(selectShowNotificationDeniedBanner(useNotificationEnvFaultStore.getState())).toBe(true);
+        expect(selectShowNotificationSettingsDot(useNotificationEnvFaultStore.getState())).toBe(true);
       } finally {
         warn.mockRestore();
       }
+    });
+
+    it('opening settings keeps repeated denied returns quiet and clears the fault when granted', async () => {
+      const dom = installInteractiveDom();
+      tauriInvoke.mockResolvedValue({ backend: 'unc', ok: false, reason: uncDenialReason });
+      const snapshot = (status: string) => ({ platform: 'macos', permissions: [{ kind: 'notifications', status }] });
+      getNativeDesktopPermissionStatus.mockResolvedValue(snapshot('denied'));
+      const { openNotificationSettings, postOsNotification } = await import('../../../src/renderer/utils/osNotification');
+      const { useNotificationEnvFaultStore, selectShowNotificationDeniedBanner, selectShowNotificationSettingsDot } =
+        await import('../../../src/renderer/stores/notificationEnvFaultStore');
+      const state = useNotificationEnvFaultStore.getState;
+      state().resetForTest();
+      await postOsNotification({ title: 'Done', body: 'Report' });
+      expect(selectShowNotificationDeniedBanner(state())).toBe(true);
+      openNotificationSettings();
+      expect(openNativeDesktopSystemSettings.mock.calls).toEqual([['notifications']]);
+      expect(selectShowNotificationDeniedBanner(state())).toBe(false);
+      for (let check = 1; check <= 2; check++) {
+        dom.fireWindowFocus();
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        expect(getNativeDesktopPermissionStatus).toHaveBeenCalledTimes(check);
+        expect(selectShowNotificationDeniedBanner(state())).toBe(false);
+        expect(selectShowNotificationSettingsDot(state())).toBe(true);
+      }
+      await postOsNotification({ title: 'Done again', body: 'Report' });
+      expect(selectShowNotificationDeniedBanner(state())).toBe(false);
+      expect(openNativeDesktopSystemSettings).toHaveBeenCalledTimes(1);
+      getNativeDesktopPermissionStatus.mockResolvedValue(snapshot('granted'));
+      dom.fireVisibilityChange(false);
+      await vi.waitFor(() => expect(selectShowNotificationSettingsDot(state())).toBe(false));
+      expect(state().bannerDismissed).toBe(false);
+      expect(dom.windowListenerCount('focus')).toBe(0);
+    });
+
+    it('serializes rapid same-ID Policy A upserts and trailing retract in strict order (4→3→2→1→0)', async () => {
+      const order: string[] = [];
+      let releaseFirst!: () => void;
+      tauriInvoke.mockImplementation(async (command: string, args?: Record<string, unknown>) => {
+        if (command === 'post_system_notification') {
+          const title = String(args?.title ?? '');
+          order.push(`post:${args?.id}:${title}`);
+          if (title === '4 approvals needed') {
+            await new Promise<void>((resolve) => { releaseFirst = resolve; });
+          }
+          return { backend: 'unc', ok: true };
+        }
+        if (command === 'retract_system_notification') {
+          order.push(`retract:${args?.id}`);
+          return { backend: 'unc', ok: true };
+        }
+        return { backend: 'unc', ok: true };
+      });
+      const { postOsNotification, retractOsNotification } = await import('../../../src/renderer/utils/osNotification');
+
+      const p4 = postOsNotification({ title: '4 approvals needed', body: '4' }, { id: 'banner-1', urgent: true });
+      const p3 = postOsNotification({ title: '3 approvals needed', body: '3' }, { id: 'banner-1', urgent: true });
+      const p2 = postOsNotification({ title: '2 approvals needed', body: '2' }, { id: 'banner-1', urgent: true });
+      const p1 = postOsNotification({ title: '1 approval needed', body: '1' }, { id: 'banner-1', urgent: true });
+      const p0 = retractOsNotification('banner-1');
+
+      await vi.waitFor(() => expect(order).toEqual(['post:banner-1:4 approvals needed']));
+      releaseFirst();
+      await Promise.all([p4, p3, p2, p1, p0]);
+
+      expect(order).toEqual([
+        'post:banner-1:4 approvals needed',
+        'post:banner-1:3 approvals needed',
+        'post:banner-1:2 approvals needed',
+        'post:banner-1:1 approval needed',
+        'retract:banner-1',
+      ]);
+    });
+
+    it('P2-1: clears persisted bannerDismissed when startup permission snapshot reads granted even while in-memory denied is false', async () => {
+      const storage = new Map<string, string>();
+      vi.stubGlobal('localStorage', {
+        getItem: (k: string) => storage.get(k) ?? null,
+        setItem: (k: string, v: string) => { storage.set(k, v); },
+        removeItem: (k: string) => { storage.delete(k); },
+      });
+      storage.set('neo.notificationDeniedBannerDismissed.v1', '1');
+      getNativeDesktopPermissionStatus.mockResolvedValue({
+        platform: 'macos',
+        permissions: [{ kind: 'notifications', status: 'granted' }],
+      });
+
+      const { getOsNotificationPermissionSnapshot } = await import('../../../src/renderer/utils/osNotification');
+      const {
+        selectShowNotificationDeniedBanner,
+        useNotificationEnvFaultStore,
+      } = await import('../../../src/renderer/stores/notificationEnvFaultStore');
+
+      // Initial state after reload: denied=false, bannerDismissed=true from localStorage
+      expect(useNotificationEnvFaultStore.getState().denied).toBe(false);
+      expect(useNotificationEnvFaultStore.getState().bannerDismissed).toBe(true);
+
+      const snapshot = await getOsNotificationPermissionSnapshot();
+      expect(snapshot).toEqual({ permission: 'granted', platform: 'macos' });
+      expect(useNotificationEnvFaultStore.getState().bannerDismissed).toBe(false);
+      expect(storage.has(useNotificationEnvFaultStore.getState().dismissedStorageKey)).toBe(false);
+
+      // Next denial can now show the one-time status bar again
+      useNotificationEnvFaultStore.getState().markDenied();
+      expect(selectShowNotificationDeniedBanner(useNotificationEnvFaultStore.getState())).toBe(true);
     });
   });
 });

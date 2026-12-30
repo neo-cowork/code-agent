@@ -4,6 +4,7 @@ import { useAuthStore } from '../../../stores/authStore';
 import { useAppStore } from '../../../stores/appStore';
 import { useI18n } from '../../../hooks/useI18n';
 import { Button } from '../../primitives/Button';
+import { NotificationSettingsDot } from '../../NotificationSettingsDot';
 
 export function SidebarSignedOutFooter() {
   const { t } = useI18n();
@@ -18,7 +19,10 @@ export function SidebarSignedOutFooter() {
         setShowAuthModal(false);
         setShowSettings(true);
       }}>
-        {t.sidebar.signedOutSettings}
+        <span className="inline-flex items-center gap-1.5">
+          {t.sidebar.signedOutSettings}
+          <NotificationSettingsDot testId="sidebar-settings-denied-dot" />
+        </span>
       </Button>
     </div>
   );

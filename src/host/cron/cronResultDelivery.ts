@@ -27,13 +27,13 @@ import { isCronObserveMode, recordObservedChannelReply } from './cronObserveMode
 
 interface CronResultDeliveryOutcome {
   delivered: boolean;
-  /** 没有配置推送目标或内容重复时为 undefined——那不是失败，是没东西要发。 */
+  /** 仅记录实际推送失败的原因。 */
   reason?: string;
   /** 真推成功时回传用于写回 lastPushed 的去重键（按 CRON_AGENT_SNAPSHOT.MAX_BYTES 截断；≤8KB 时与发出正文一字不差）。 */
   pushedBody?: string;
   /** 观察档（N-TRIGGER-OBSERVE-MODE）：本会推送，已拦下记 would_act，什么都没发。 */
   observed?: boolean;
-  /** 配置了推送目标时的去向码（含「没推」的原因）；没配目标为 undefined。不是失败，不进 error。 */
+  /** 推送去向码（含「没推」的原因）。不是失败，不进 error。 */
   note?: CronPushNote;
 }
 
@@ -487,7 +487,7 @@ async function pushCronResult(
   executionSessionId: string | undefined,
   beforeSend?: () => CronResultDeliveryOutcome | undefined,
 ): Promise<CronResultDeliveryOutcome & { longBody?: string }> {
-  if (!targetChannel) return { delivered: false };
+  if (!targetChannel) return { delivered: false, note: 'no_delivery_channel' };
   if (!result) return { delivered: false, note: 'empty-result' };
 
   const { action } = definition;
@@ -606,15 +606,20 @@ export async function deliverCronResultToChannel(
     ? executions.get(definition.id)?.find((candidate) => candidate.id === executionId)
       ?? loadCronExecutionById(executionId)
     : undefined;
-  const readPreviousAttempt = (): CronResultDeliveryOutcome | undefined => {
-    if (!targetChannel || !executionId) return undefined;
+  const readAttemptNote = (): 'pushed' | 'delivery-unconfirmed' | undefined => {
+    if (!executionId) return undefined;
     const persisted = loadCronExecutionById(executionId);
     const note = persisted?.jobId === definition.id ? persisted.pushNote : execution?.pushNote;
-    if (note === 'pushed' || note === 'delivery-unconfirmed') return { delivered: false, note };
-    return undefined;
+    return note === 'pushed' || note === 'delivery-unconfirmed' ? note : undefined;
+  };
+  const readPreviousAttempt = (): CronResultDeliveryOutcome | undefined => {
+    const note = targetChannel ? readAttemptNote() : undefined;
+    return note ? { delivered: false, note } : undefined;
   };
   const previous = readPreviousAttempt();
   if (previous) return previous;
+  // A send already on record stays there when the destination has since been removed.
+  if (!targetChannel && readAttemptNote()) return { delivered: false };
 
   let attempted = false;
   const beforeSend = executionId ? () => {

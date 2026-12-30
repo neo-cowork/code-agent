@@ -29,7 +29,11 @@ describe('Telegram command menu', () => {
     const calls = api.setMyCommands.mock.calls as unknown as Array<[Array<{ command: string; description: string }>, { language_code?: string }?]>;
     expect(calls).toHaveLength(2);
     for (const [commands] of calls) expect(commands.map(c => c.command)).toEqual(['stop', 'new', 'status']);
-    expect(calls.find(([, opts]) => opts?.language_code === 'zh')?.[0][0]?.description).toBe('停止正在运行的任务');
+    expect(calls.find(([, opts]) => opts?.language_code === 'zh')?.[0]).toEqual([
+      { command: 'stop', description: '停止正在运行的任务' },
+      { command: 'new', description: '开始新的对话' },
+      { command: 'status', description: '查看当前状态' },
+    ]);
   });
 
   it('still connects when the command menu cannot be registered', async () => {
