@@ -36,7 +36,6 @@ import {
   reportNotificationHandled,
   retractNeedsInputFallbackToastsForSession,
   retractOsNotification,
-  syncPendingOsNotificationKeys,
   type PostDeliveryOutcome,
 } from '../utils/osNotification';
 import { notificationToastText } from '../utils/notificationToastText';
@@ -211,6 +210,8 @@ export function useCronOsNotification(
       overrideId?: string,
       onDeliveryOutcome?: (outcome: PostDeliveryOutcome) => void,
       pendingKeys?: readonly string[],
+      isStale?: () => boolean,
+      requireBackground?: boolean,
     ) => {
       const effectiveId = overrideId ?? event.id;
       void postOsNotification(notice, {
@@ -220,6 +221,8 @@ export function useCronOsNotification(
         urgent: event.urgent === true,
         failure: event.failure === true,
         viewingSession: isViewingSession(event),
+        ...(requireBackground ? { requireBackground: true } : {}),
+        isStale: isStale ?? (() => disposed),
         ...(event.meetingReminder
           ? {
               meetingReminder: true,
@@ -249,6 +252,10 @@ export function useCronOsNotification(
     };
 
     const osPendingTracker = createOsPendingNotificationTracker();
+    const inFlightBannerSeq = new Map<string, number>();
+    const backgroundSyncWhileInFlight = new Set<string>();
+    let syncPendingOnBackgroundRef: ((forceCheckFocus?: boolean, onlyBannerId?: string) => void) | null = null;
+    let disposed = false;
 
     const formatPendingNotice = (events: readonly NotificationShowEvent[]): { title: string; body: string } => {
       const [first] = events;
@@ -272,36 +279,45 @@ export function useCronOsNotification(
     const executePendingCommand = (cmd: OsPendingBannerCommand | null): void => {
       if (!cmd) return;
       if (cmd.kind === 'retract') {
+        inFlightBannerSeq.delete(cmd.bannerId);
+        backgroundSyncWhileInFlight.delete(cmd.bannerId);
         void retractOsNotification(cmd.bannerId);
         return;
       }
       const anchor = cmd.events[0];
       if (!anchor) return;
       const pendingKeys = cmd.events.map((item) => item.dedupeKey ?? item.id);
-      const suppressedInForeground = isViewingSession(anchor) && windowAttended();
-      if (suppressedInForeground) {
-        // 前台正看该会话：保持未同步（deliveredCount=null、inFlightCount=null，切后台时自动用同 ID 重推），
-        // 同时将当前剩余未决键同步进旧插件已送达集合以释放前台刚结算的可复用键，且绝不释放旧点击去重锁。
-        syncPendingOsNotificationKeys(cmd.bannerId, pendingKeys);
-        osPendingTracker.markDeliverySuppressed(cmd.bannerId, cmd.deliverySeq);
-        if (cmd.reason === 'initial') {
-          postBanner(anchor, formatPendingNotice(cmd.events), cmd.bannerId);
-        }
-        return;
-      }
-      // 仅在原生通知实际投递成功（outcome === 'dispatched'）时才更新 deliveredCount
-      // 并释放点击去重锁；若 suppressed / failed（error / denied / unavailable），
-      // 保持 deliveredCount=null（允许下次 blur 重试）且保留旧点击去重锁防止双次路由。
+      // 交由 postOsNotification 作为焦点单一真源（macOS Tauri 经 readWindowFocus() 核验原生窗口焦点，
+      // 避免 WKWebView document.hasFocus() 假聚焦残留导致切去 Finder 时误压制或跳过合并/重推）。
+      // 仅在原生通知实际投递成功（outcome === 'dispatched'）时才更新 deliveredCount 并释放点击去重锁；
+      // 若 suppressed / unsupported-update / failed，保持 deliveredCount=null（允许下次 blur 重试）并保留旧点击去重锁。
       const { bannerId, count, deliverySeq } = cmd;
+      inFlightBannerSeq.set(bannerId, deliverySeq);
+      backgroundSyncWhileInFlight.delete(bannerId);
+      const isCommandStale = () => (
+        disposed
+        || inFlightBannerSeq.get(bannerId) !== deliverySeq
+        || !osPendingTracker.hasActiveBannerId(bannerId)
+      );
       postBanner(anchor, formatPendingNotice(cmd.events), bannerId, (outcome) => {
+        if (disposed) return;
+        const isLatestInFlight = inFlightBannerSeq.get(bannerId) === deliverySeq;
+        if (isLatestInFlight) inFlightBannerSeq.delete(bannerId);
+        const retryBackground = isLatestInFlight && backgroundSyncWhileInFlight.delete(bannerId);
+        if (outcome === 'stale') return;
         if (outcome === 'dispatched') {
           if (osPendingTracker.markDelivered(bannerId, count, deliverySeq)) {
             releaseClickForRepush(bannerId);
           }
-        } else {
-          osPendingTracker.markDeliverySuppressed(bannerId, deliverySeq);
+          return;
         }
-      }, pendingKeys);
+        osPendingTracker.markDeliverySuppressed(bannerId, deliverySeq);
+        // 等待原生焦点核验期间若收到 blur/hidden，立刻补发一次后台重推（交由原生 readWindowFocus 裁决，
+        // 避免 WKWebView 残留 document.hasFocus()=true 拦死补推；retryBackground 为一次性标记不会循环）。
+        if (outcome === 'suppressed' && retryBackground) {
+          syncPendingOnBackgroundRef?.(true, bannerId);
+        }
+      }, pendingKeys, isCommandStale, cmd.reason === 'repush-on-background');
     };
 
     const openFromNotification = () => {
@@ -491,13 +507,6 @@ export function useCronOsNotification(
         if (event.chatNotice?.kind !== 'failed') missedRef.current.record(event, attended);
         const needsInput = event.urgent === true && event.failure !== true && !!event.dedupeKey;
         if (needsInput && event.sessionId) {
-          if (isViewingSession(event) && attended) {
-            // 前台查看该会话期间到达的新未决项：仍记入真实未决计数（deliveredCount=null），
-            // 不当场弹横幅，切后台时自动用同 ID 重推最新总数（如 4→5）。
-            osPendingTracker.recordSuppressedPending(event);
-            postBanner(event, translate(event));
-            return;
-          }
           if (osPendingTracker.hasActiveBannerForSession(event.sessionId)) {
             executePendingCommand(osPendingTracker.registerBatch([event]));
             return;
@@ -522,20 +531,34 @@ export function useCronOsNotification(
       if (spec.type === 'error') toast.error(message, action, MISSED_ALERT_TOAST_MS);
       else toast.warning(message, action, MISSED_ALERT_TOAST_MS);
     };
-    const syncPendingOnBackground = () => {
-      if (windowAttended()) return;
-      for (const cmd of osPendingTracker.onAppBackground()) {
+    const syncPendingOnBackground = (forceCheckFocus = false, onlyBannerId?: string) => {
+      if (!forceCheckFocus && windowAttended()) return;
+      // 仅真实窗口 blur / visibilitychange 事件（onlyBannerId 未指定）才标记当前在途横幅待补查；
+      // 单个横幅的内部补查（onlyBannerId 指定）绝不重标其他在途横幅，防止多会话并发假 blur 互相续命循环。
+      if (onlyBannerId === undefined) {
+        for (const bannerId of inFlightBannerSeq.keys()) {
+          backgroundSyncWhileInFlight.add(bannerId);
+        }
+      }
+      for (const cmd of osPendingTracker.onAppBackground(onlyBannerId)) {
+        backgroundSyncWhileInFlight.delete(cmd.bannerId);
         executePendingCommand(cmd);
       }
     };
+    syncPendingOnBackgroundRef = syncPendingOnBackground;
+    const handleWindowBlur = () => {
+      // macOS WKWebView 切去 Finder 触发 blur 时 document.hasFocus() 可能仍残留 true，
+      // 必须交由 postOsNotification 内的原生 readWindowFocus() 裁决，不能同步短路。
+      syncPendingOnBackground(true);
+    };
     const handleVisibilityChange = () => {
-      if (windowAttended()) flushMissed();
-      else syncPendingOnBackground();
+      if (document.hidden) syncPendingOnBackground(true);
+      else if (windowAttended()) flushMissed();
+      else syncPendingOnBackground(true);
     };
     window.addEventListener('focus', flushMissed);
-    window.addEventListener('blur', syncPendingOnBackground);
+    window.addEventListener('blur', handleWindowBlur);
     document.addEventListener('visibilitychange', handleVisibilityChange);
-    let disposed = false;
     let unregister: (() => Promise<void>) | undefined;
     void registerNotificationClick(openFromNotification).then((cleanup) => {
       if (disposed) {
@@ -567,7 +590,7 @@ export function useCronOsNotification(
       disposed = true;
       unlistenClick?.();
       window.removeEventListener('focus', flushMissed);
-      window.removeEventListener('blur', syncPendingOnBackground);
+      window.removeEventListener('blur', handleWindowBlur);
       document.removeEventListener('visibilitychange', handleVisibilityChange);
       unsubscribe?.();
       unsubscribeAgentTerminal?.();

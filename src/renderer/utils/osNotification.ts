@@ -216,10 +216,21 @@ export async function postOsNotification(
   flags: PostFlags = {},
 ): Promise<void> {
   let reported = false;
+  let outcomeReported = false;
   const report = (r: Record<string, unknown>): void => {
+    if (reported) return;
     reported = true;
     reportDelivery(r);
   };
+  const trackedFlags: PostFlags = flags.onDeliveryOutcome
+    ? {
+        ...flags,
+        onDeliveryOutcome: (outcome) => {
+          outcomeReported = true;
+          flags.onDeliveryOutcome?.(outcome);
+        },
+      }
+    : flags;
   const postId = flags.id;
   const previousForId = postId ? inflightPostsById.get(postId) : undefined;
   const task = (async () => {
@@ -227,9 +238,12 @@ export async function postOsNotification(
       await previousForId.catch(() => {});
     }
     try {
-      await postOsNotificationInner(opts, flags, report);
+      await postOsNotificationInner(opts, trackedFlags, report);
     } catch (err) {
       console.warn('[osNotification] postOsNotification 异常', err);
+      if (!outcomeReported) {
+        trackedFlags.onDeliveryOutcome?.('failed');
+      }
       if (!reported) {
         report({ mode: isTauriMode() ? 'tauri' : 'web', error: err instanceof Error ? err.message : String(err) });
       }
@@ -268,30 +282,18 @@ export function retractNeedsInputFallbackToastsForSession(sessionId: string): vo
 }
 
 /**
- * 前台查看会话期间结算了某条可复用审批键（如 browser takeover）但因聚焦抑制未发横幅时，
- * 仍按同 ID 串行队列顺序从已送达键集合中剔除已结算键，避免后续切后台复用同键时被旧插件误判为已送达。
+ * 从旧插件已送达请求键集合中剔除不在当前 pendingKeys 内的已结算键，
+ * 避免后续切后台复用同键（如 browser takeover）时被误判为已送达。
  */
-export function syncPendingOsNotificationKeys(id: string, pendingKeys: readonly string[]): void {
+function pruneLegacyDeliveredKeys(id: string, pendingKeys: readonly string[]): void {
   if (!id) return;
+  const delivered = legacyDeliveredKeysById.get(id);
+  if (!delivered) return;
   const keep = new Set(pendingKeys);
-  const applyPrune = () => {
-    const delivered = legacyDeliveredKeysById.get(id);
-    if (!delivered) return;
-    for (const oldKey of [...delivered]) {
-      if (!keep.has(oldKey)) delivered.delete(oldKey);
-    }
-    if (delivered.size === 0) legacyDeliveredKeysById.delete(id);
-  };
-  const inflight = inflightPostsById.get(id);
-  if (inflight) {
-    const next = inflight.then(applyPrune, applyPrune);
-    inflightPostsById.set(id, next);
-    void next.finally(() => {
-      if (inflightPostsById.get(id) === next) inflightPostsById.delete(id);
-    });
-    return;
+  for (const oldKey of [...delivered]) {
+    if (!keep.has(oldKey)) delivered.delete(oldKey);
   }
-  applyPrune();
+  if (delivered.size === 0) legacyDeliveredKeysById.delete(id);
 }
 
 /** Wait for same-ID posts before retracting the latest Web or native banner. */
@@ -333,7 +335,7 @@ export async function retractOsNotification(id: string): Promise<void> {
   }
 }
 
-export type PostDeliveryOutcome = 'dispatched' | 'suppressed' | 'failed';
+export type PostDeliveryOutcome = 'dispatched' | 'suppressed' | 'unsupported-update' | 'stale' | 'failed';
 
 export type PostFlags = {
   chatNotice?: boolean;
@@ -344,12 +346,16 @@ export type PostFlags = {
   urgent?: boolean;
   failure?: boolean;
   viewingSession?: boolean;
+  /** True for repush-on-background commands: must confirm window is actually in background before repushing. */
+  requireBackground?: boolean;
   meetingReminder?: boolean;
   meetingId?: string;
   meetingStartAtMs?: number;
   pendingApproval?: boolean;
   pendingKeys?: readonly string[];
   hasNewPendingItems?: boolean;
+  /** 异步等待（如 readWindowFocus / 权限读取）完成后、执行投递副作用前复检：返回 true 时放弃发送以防幽灵横幅。 */
+  isStale?: () => boolean;
   onDeliveryOutcome?: (outcome: PostDeliveryOutcome) => void;
   onOpen?: () => void;
   openLabel?: string;
@@ -379,7 +385,6 @@ async function postOsNotificationInner(
   flags: PostFlags,
   reportDelivery: (r: Record<string, unknown>) => void,
 ): Promise<void> {
-  // 同 ID 串行队列内实时判定：根据前序实际成功发到旧插件的请求键集合区分「新增/复用新请求」与「纯减项/重推」，并保留首条失败时的重试能力。
   const effectivePendingKeys = flags.pendingApproval && flags.id
     ? (flags.pendingKeys && flags.pendingKeys.length > 0
       ? flags.pendingKeys
@@ -387,25 +392,30 @@ async function postOsNotificationInner(
         ? [`${flags.id}:add:${Date.now()}:${Math.random()}`]
         : [flags.id])
     : undefined;
-  if (effectivePendingKeys && flags.id) {
-    const deliveredKeys = legacyDeliveredKeysById.get(flags.id);
-    if (deliveredKeys) {
-      const currentKeySet = new Set(effectivePendingKeys);
-      const hasUndeliveredKey = effectivePendingKeys.some((key) => !deliveredKeys.has(key));
-      for (const oldKey of [...deliveredKeys]) {
-        if (!currentKeySet.has(oldKey)) deliveredKeys.delete(oldKey);
-      }
-      if (!hasUndeliveredKey) {
-        flags.onDeliveryOutcome?.('suppressed');
-        reportDelivery({ mode: 'tauri', backend: 'legacy', dispatched: false, reason: 'unsupported-update' });
-        return;
-      }
+  const abortIfStale = (): boolean => {
+    if (!flags.isStale?.()) return false;
+    // 在当前串行槽位同步修剪旧插件已结算键，防止后续同键复用被旧集合误判为 unsupported-update。
+    if (effectivePendingKeys && flags.id) {
+      pruneLegacyDeliveredKeys(flags.id, effectivePendingKeys);
     }
-  }
+    flags.onDeliveryOutcome?.('stale');
+    reportDelivery({ mode: 'suppressed-stale', dispatched: false });
+    return true;
+  };
+  if (abortIfStale()) return;
+
   const urgent = flags.urgent === true;
-  const nativeFocus = (!urgent || (flags.chatNotice && flags.failure)) && isTauriMode() && getCurrentKeybindingPlatform() === 'darwin'
+  // 凡是会依据窗口焦点触发抑制的分支（普通非 urgent、失败聊天通知、以及正看同一会话的 needs-input），
+  // 在 macOS Tauri 下统一走原生 readWindowFocus()，避免 WKWebView 切去 Finder 后残留 document.hasFocus()=true 误压制。
+  const needsFocusCheck = !urgent
+    || flags.requireBackground === true
+    || (flags.chatNotice === true && flags.failure === true)
+    || (flags.failure !== true && flags.viewingSession === true);
+  const nativeFocus = needsFocusCheck && isTauriMode() && getCurrentKeybindingPlatform() === 'darwin'
     ? await readWindowFocus()
     : undefined;
+  if (abortIfStale()) return;
+
   const hasFocus = nativeFocus ?? (typeof document !== 'undefined' && document.hasFocus());
   const visible = typeof document !== 'undefined' && !document.hidden;
   if (flags.chatNotice && (!urgent || flags.failure) && shouldSuppressOsNotification(hasFocus, visible)) {
@@ -419,10 +429,39 @@ async function postOsNotificationInner(
     reportDelivery({ mode: 'suppressed-focused', dispatched: false });
     return;
   }
+  if (flags.requireBackground === true && shouldSuppressOsNotification(hasFocus, visible)) {
+    // 后台重推（repush-on-background）在窗口仍真聚焦时命中假 blur：抑制重推且保留未送达状态，待真正切后台时再重推。
+    if (effectivePendingKeys && flags.id) {
+      pruneLegacyDeliveredKeys(flags.id, effectivePendingKeys);
+    }
+    flags.onDeliveryOutcome?.('suppressed');
+    reportDelivery({ mode: 'suppressed-focused', dispatched: false });
+    return;
+  }
   if (urgent && flags.failure !== true && flags.viewingSession === true && shouldSuppressOsNotification(hasFocus, visible)) {
+    // 命中前台聚焦抑制时立即在当前串行槽位同步修剪 legacyDeliveredKeysById，确保紧随其后的可复用键不被误吞。
+    if (effectivePendingKeys && flags.id) {
+      pruneLegacyDeliveredKeys(flags.id, effectivePendingKeys);
+    }
     flags.onDeliveryOutcome?.('suppressed');
     reportDelivery({ mode: 'suppressed-viewing', dispatched: false });
     return;
+  }
+  // 同 ID 串行队列内实时判定：根据前序实际成功发到旧插件的请求键集合区分「新增/复用新请求」与「纯减项/重推」，并保留首条失败时的重试能力。
+  if (effectivePendingKeys && flags.id) {
+    const deliveredKeys = legacyDeliveredKeysById.get(flags.id);
+    if (deliveredKeys) {
+      const currentKeySet = new Set(effectivePendingKeys);
+      const hasUndeliveredKey = effectivePendingKeys.some((key) => !deliveredKeys.has(key));
+      for (const oldKey of [...deliveredKeys]) {
+        if (!currentKeySet.has(oldKey)) deliveredKeys.delete(oldKey);
+      }
+      if (!hasUndeliveredKey) {
+        flags.onDeliveryOutcome?.('unsupported-update');
+        reportDelivery({ mode: 'tauri', backend: 'legacy', dispatched: false, reason: 'unsupported-update' });
+        return;
+      }
+    }
   }
   const meetingReminder = isMeetingReminderNotification(opts, flags);
   const showMeetingFallback = meetingReminder
@@ -479,6 +518,7 @@ async function postOsNotificationInner(
           return;
         }
         const mod = await loadModule();
+        if (abortIfStale()) return;
         mod.sendNotification({ title: opts.title, body: opts.body });
         if (effectivePendingKeys && flags.id) {
           const prev = legacyDeliveredKeysById.get(flags.id);
@@ -520,7 +560,7 @@ async function postOsNotificationInner(
       flags.onDeliveryOutcome?.('failed');
       const reason = result.reason ?? 'UNUserNotificationCenter notification failed';
       console.warn('[osNotification] UNUserNotificationCenter 发送失败', reason);
-      const needsFallback = !flags.chatNotice && !toastShown && (!urgent || (hasFocus && visible));
+      const needsFallback = !flags.isStale?.() && !flags.chatNotice && !toastShown && (!urgent || (hasFocus && visible));
       let fallbackToast = false;
       if (needsFallback && showMeetingFallback) {
         fallbackToast = showMeetingFallback();
@@ -553,19 +593,20 @@ async function postOsNotificationInner(
     }
     return;
   }
-  reportDelivery({
-    mode: 'web',
-    perm: typeof Notification !== 'undefined' ? Notification.permission : 'unavailable',
-    ...(urgent ? { urgent } : {}),
-    ...toastFlag,
-  });
   try {
     if (typeof Notification === 'undefined') {
+      reportDelivery({
+        mode: 'web',
+        perm: 'unavailable',
+        ...(urgent ? { urgent } : {}),
+        ...toastFlag,
+      });
       flags.onDeliveryOutcome?.('failed');
       return;
     }
     if (Notification.permission === 'default') {
       await Notification.requestPermission();
+      if (abortIfStale()) return;
     }
     if (Notification.permission === 'granted') {
       const id = flags.id;
@@ -578,11 +619,29 @@ async function postOsNotificationInner(
         });
       }
       if (flags.onOpen) notification.addEventListener('click', flags.onOpen);
+      reportDelivery({
+        mode: 'web',
+        perm: Notification.permission,
+        ...(urgent ? { urgent } : {}),
+        ...toastFlag,
+      });
       flags.onDeliveryOutcome?.('dispatched');
     } else {
+      reportDelivery({
+        mode: 'web',
+        perm: Notification.permission,
+        ...(urgent ? { urgent } : {}),
+        ...toastFlag,
+      });
       flags.onDeliveryOutcome?.('failed');
     }
-  } catch {
+  } catch (err) {
+    reportDelivery({
+      mode: 'web',
+      error: err instanceof Error ? err.message : String(err),
+      ...(urgent ? { urgent } : {}),
+      ...toastFlag,
+    });
     flags.onDeliveryOutcome?.('failed');
   }
 }

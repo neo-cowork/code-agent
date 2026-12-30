@@ -28,7 +28,8 @@ const callbacks = new Map<number, (event: unknown) => void>();
 let show: ((event: NotificationShowEvent) => void) | undefined;
 let agentEvent: ((event: { type?: string; sessionId?: string; streamEpoch?: string; seq?: number; data?: unknown }) => void) | undefined;
 let permissionSync: ((payload: { sessionId?: string; request?: { id?: string; requestId?: string; resolved?: boolean } }) => void) | undefined;
-const invoke = vi.fn(async (command: string, args?: Record<string, unknown>, _options?: unknown) => {
+type NativeInvokeResult = { backend: string; ok: boolean; reason?: string } | number | boolean | void;
+const invoke = vi.fn(async (command: string, args?: Record<string, unknown>, _options?: unknown): Promise<NativeInvokeResult> => {
   if (command === 'post_system_notification' || command === 'retract_system_notification') return { backend: 'unc', ok: true };
   if (command === 'plugin:event|listen') return 1;
   if (command === 'plugin:event|unlisten' || command === 'plugin:notification|register_listener'
@@ -52,6 +53,7 @@ beforeEach(() => {
   Object.assign(window, {
     __TAURI_INTERNALS__: {
       invoke,
+      metadata: { currentWindow: { label: 'main' } },
       transformCallback: (callback: (event: unknown) => void) => {
         const id = callbacks.size + 1;
         callbacks.set(id, callback);
@@ -666,6 +668,347 @@ describe('needs-input banner fold on the renderer delivery path', () => {
     } finally {
       Object.defineProperty(document, 'hidden', { value: false, configurable: true });
       warn.mockRestore();
+    }
+  });
+
+  it('FU1-RED2: macOS WKWebView stale DOM focus (native is_focused=false) still folds 4 parallel approvals, posts merged banner, updates 4→3, and routes click', async () => {
+    const platformSpy = vi.spyOn(window.navigator, 'platform', 'get').mockReturnValue('MacIntel');
+    let nativeFocused = false;
+    const origImpl = invoke.getMockImplementation();
+    invoke.mockImplementation(async (command: string, args?: Record<string, unknown>, options?: unknown) => {
+      if (command === 'plugin:window|is_focused') return nativeFocused;
+      return origImpl!(command, args, options);
+    });
+    try {
+      const onOpenSession = await mount();
+      // User is on session S2, switched to Finder: WKWebView reports stale document.hasFocus()=true,
+      // while native macOS window focus is false.
+      useSessionStore.setState({ currentSessionId: 'S2' });
+      vi.mocked(document.hasFocus).mockReturnValue(true);
+
+      for (const id of ['fu1-a', 'fu1-b', 'fu1-c', 'fu1-d']) {
+        await emit(needsInput(id, 'S2', 'Write'));
+      }
+      await advance(NEEDS_INPUT_NATIVE_FALLBACK.FOLD_WINDOW_MS);
+
+      // Must fold into ONE merged banner (NOT 0 suppressed and NOT 4 unfolded banners)
+      await waitFor(() => expect(nativePosts()).toHaveLength(1));
+      expect(nativePosts()[0][1]).toMatchObject({ id: 'fu1-a', sessionId: 'S2', title: '4 approvals needed' });
+
+      // Resolving 1 approval while WKWebView STILL has stale DOM focus (native focus still false)
+      // must update the same-ID banner 4→3 rather than short-circuiting on DOM windowAttended()
+      act(() => {
+        permissionSync!({ sessionId: 'S2', request: { id: 'approval-fu1-a', resolved: true } });
+      });
+      await waitFor(() => expect(nativePosts()).toHaveLength(2));
+      expect(nativePosts()[1][1]).toMatchObject({ id: 'fu1-a', sessionId: 'S2', title: '3 approvals needed' });
+
+      // Clicking banner routes to S2
+      await click('fu1-a');
+      await waitFor(() => expect(onOpenSession).toHaveBeenCalledWith('S2'));
+
+      // Switching back to truly focused Neo viewing S2 keeps suppressed-viewing intact
+      nativeFocused = true;
+      act(() => {
+        permissionSync!({ sessionId: 'S2', request: { id: 'approval-fu1-b', resolved: true } });
+      });
+      await advance(50);
+      expect(nativePosts()).toHaveLength(2);
+    } finally {
+      if (origImpl) invoke.mockImplementation(origImpl);
+      platformSpy.mockRestore();
+    }
+  });
+
+  it('FU1-RED3: if window blurs while macOS readWindowFocus is in-flight and returns stale true, retries background repush automatically once', async () => {
+    const platformSpy = vi.spyOn(window.navigator, 'platform', 'get').mockReturnValue('MacIntel');
+    let resolveFirstFocus!: (focused: boolean) => void;
+    let focusCalls = 0;
+    const origImpl = invoke.getMockImplementation();
+    invoke.mockImplementation(async (command: string, args?: Record<string, unknown>, options?: unknown) => {
+      if (command === 'plugin:window|is_focused') {
+        focusCalls += 1;
+        if (focusCalls === 1) {
+          return await new Promise<boolean>((resolve) => { resolveFirstFocus = resolve; });
+        }
+        return false;
+      }
+      return origImpl!(command, args, options);
+    });
+    try {
+      await mount();
+      useSessionStore.setState({ currentSessionId: 'S2' });
+      vi.mocked(document.hasFocus).mockReturnValue(true);
+
+      await emit(needsInput('race-1', 'S2', 'Write'));
+      await advance(NEEDS_INPUT_NATIVE_FALLBACK.FOLD_WINDOW_MS);
+      await waitFor(() => expect(focusCalls).toBe(1));
+
+      // Window blurs BEFORE the first readWindowFocus() promise resolves
+      vi.mocked(document.hasFocus).mockReturnValue(false);
+      act(() => { window.dispatchEvent(new Event('blur')); });
+
+      // First read resolves with stale pre-blur true -> suppressed-viewing -> hook must auto-retry background sync!
+      await act(async () => {
+        resolveFirstFocus(true);
+        await Promise.resolve();
+      });
+
+      await waitFor(() => expect(nativePosts()).toHaveLength(1));
+      expect(nativePosts()[0][1]).toMatchObject({ id: 'race-1', sessionId: 'S2' });
+      expect(focusCalls).toBe(2);
+    } finally {
+      if (origImpl) invoke.mockImplementation(origImpl);
+      platformSpy.mockRestore();
+    }
+  });
+
+  it('FU1 contract: foreground viewing session A shows banner for session B approval (click routes to B), suppresses normal completion, and suppresses same-session A approval until blur', async () => {
+    const platformSpy = vi.spyOn(window.navigator, 'platform', 'get').mockReturnValue('MacIntel');
+    let nativeFocused = true;
+    const origImpl = invoke.getMockImplementation();
+    invoke.mockImplementation(async (command: string, args?: Record<string, unknown>, options?: unknown) => {
+      if (command === 'plugin:window|is_focused') return nativeFocused;
+      return origImpl!(command, args, options);
+    });
+    try {
+      const onOpenSession = await mount();
+      useSessionStore.setState({ currentSessionId: 'S1' });
+      vi.mocked(document.hasFocus).mockReturnValue(true);
+
+      // 1) Viewing S1, approval arrives in S2 -> MUST post OS banner, click routes to S2, then user approves S2
+      await emit(needsInput('sb-1', 'S2', 'Write'));
+      await advance(NEEDS_INPUT_NATIVE_FALLBACK.FOLD_WINDOW_MS);
+      await waitFor(() => expect(nativePosts()).toHaveLength(1));
+      expect(nativePosts()[0][1]).toMatchObject({ id: 'sb-1', sessionId: 'S2' });
+      await click('sb-1');
+      await waitFor(() => expect(onOpenSession).toHaveBeenCalledWith('S2'));
+      act(() => {
+        permissionSync!({ sessionId: 'S2', request: { id: 'approval-sb-1', resolved: true } });
+      });
+      await waitFor(() => expect(nativeRetracts()).toEqual([['retract_system_notification', { id: 'sb-1' }]]));
+
+      // 2) Normal task completion while focused -> suppressed-focused (no OS banner)
+      await emit({
+        id: 'done-1',
+        title: 'Task completed',
+        body: 'Done',
+        sessionId: 'S2',
+        urgent: false,
+      });
+      await advance(50);
+      expect(nativePosts()).toHaveLength(1);
+
+      // 3) Viewing S1, approval arrives in S1 while genuinely focused -> suppressed-viewing (no OS banner)
+      useSessionStore.setState({ currentSessionId: 'S1' });
+      await emit(needsInput('sa-1', 'S1', 'Write'));
+      await advance(NEEDS_INPUT_NATIVE_FALLBACK.FOLD_WINDOW_MS);
+      expect(nativePosts()).toHaveLength(1);
+
+      // 4) Switching away to background pushes S1's pending approval immediately
+      nativeFocused = false;
+      vi.mocked(document.hasFocus).mockReturnValue(false);
+      act(() => { window.dispatchEvent(new Event('blur')); });
+      await waitFor(() => expect(nativePosts()).toHaveLength(2));
+      expect(nativePosts()[1][1]).toMatchObject({ id: 'sa-1', sessionId: 'S1' });
+    } finally {
+      if (origImpl) invoke.mockImplementation(origImpl);
+      platformSpy.mockRestore();
+    }
+  });
+
+  it('FU1-R2-I2: after true-focus suppression, blur to Finder with stale WKWebView document.hasFocus()=true still repushes via native readWindowFocus', async () => {
+    const platformSpy = vi.spyOn(window.navigator, 'platform', 'get').mockReturnValue('MacIntel');
+    let nativeFocused = true;
+    const origImpl = invoke.getMockImplementation();
+    invoke.mockImplementation(async (command: string, args?: Record<string, unknown>, options?: unknown) => {
+      if (command === 'plugin:window|is_focused') return nativeFocused;
+      return origImpl!(command, args, options);
+    });
+    try {
+      await mount();
+      useSessionStore.setState({ currentSessionId: 'S2' });
+      vi.mocked(document.hasFocus).mockReturnValue(true);
+
+      // 1) Truly focused on S2 -> suppressed-viewing (0 native posts)
+      await emit(needsInput('stale-blur-1', 'S2', 'Write'));
+      await advance(NEEDS_INPUT_NATIVE_FALLBACK.FOLD_WINDOW_MS);
+      expect(nativePosts()).toHaveLength(0);
+
+      // 2) Spurious blur while native window is STILL focused -> remains suppressed (0 native posts)
+      act(() => { window.dispatchEvent(new Event('blur')); });
+      await advance(20);
+      expect(nativePosts()).toHaveLength(0);
+
+      // 3) User switches to Finder: native is_focused becomes false and blur fires,
+      //    while WKWebView STILL leaves document.hasFocus() === true & document.hidden === false!
+      nativeFocused = false;
+      act(() => { window.dispatchEvent(new Event('blur')); });
+      await waitFor(() => expect(nativePosts()).toHaveLength(1));
+      expect(nativePosts()[0][1]).toMatchObject({ id: 'stale-blur-1', sessionId: 'S2' });
+    } finally {
+      if (origImpl) invoke.mockImplementation(origImpl);
+      platformSpy.mockRestore();
+    }
+  });
+
+  it('FU1-R2-I3: aborts ghost banner if approval settles or hook unmounts while macOS readWindowFocus is in-flight', async () => {
+    const platformSpy = vi.spyOn(window.navigator, 'platform', 'get').mockReturnValue('MacIntel');
+    let resolveFocus: ((focused: boolean) => void) | undefined;
+    const origImpl = invoke.getMockImplementation();
+    invoke.mockImplementation(async (command: string, args?: Record<string, unknown>, options?: unknown) => {
+      if (command === 'plugin:window|is_focused') {
+        return await new Promise<boolean>((resolve) => { resolveFocus = resolve; });
+      }
+      return origImpl!(command, args, options);
+    });
+    try {
+      // Part A: Last approval settles while readWindowFocus() is pending -> must NOT post ghost banner
+      await mount();
+      useSessionStore.setState({ currentSessionId: 'S2' });
+      vi.mocked(document.hasFocus).mockReturnValue(true);
+
+      await emit(needsInput('ghost-settle-1', 'S2', 'Write'));
+      await advance(NEEDS_INPUT_NATIVE_FALLBACK.FOLD_WINDOW_MS);
+      await waitFor(() => expect(resolveFocus).toBeTypeOf('function'));
+
+      act(() => {
+        permissionSync!({ sessionId: 'S2', request: { id: 'approval-ghost-settle-1', resolved: true } });
+      });
+      await act(async () => {
+        resolveFocus?.(false);
+        await Promise.resolve();
+      });
+      await advance(20);
+      expect(nativePosts()).toHaveLength(0);
+
+      // Part B: Hook unmounts while readWindowFocus() is pending -> must NOT post ghost banner
+      resolveFocus = undefined;
+      await emit(needsInput('ghost-unmount-1', 'S2', 'Write'));
+      await advance(NEEDS_INPUT_NATIVE_FALLBACK.FOLD_WINDOW_MS);
+      await waitFor(() => expect(resolveFocus).toBeTypeOf('function'));
+
+      cleanup();
+      await act(async () => {
+        resolveFocus?.(false);
+        await Promise.resolve();
+      });
+      await advance(20);
+      expect(nativePosts()).toHaveLength(0);
+    } finally {
+      if (origImpl) invoke.mockImplementation(origImpl);
+      platformSpy.mockRestore();
+    }
+  });
+
+  it('does not repush another session cleared-by-click approval on spurious blur while natively focused, then repushes on real background', async () => {
+    const platformSpy = vi.spyOn(window.navigator, 'platform', 'get').mockReturnValue('MacIntel');
+    const origImpl = invoke.getMockImplementation();
+    let nativeFocused = true;
+    invoke.mockImplementation(async (command: string, args?: Record<string, unknown>, options?: unknown): Promise<NativeInvokeResult> => {
+      if (command === 'plugin:window|is_focused') return nativeFocused;
+      return origImpl!(command, args, options);
+    });
+
+    try {
+      // Viewing session B while session A triggers an approval -> initial cross-session banner posts once
+      await mount();
+      useSessionStore.setState({ currentSessionId: 'SB' });
+      vi.mocked(document.hasFocus).mockReturnValue(true);
+
+      await emit(needsInput('cross-a1', 'SA', 'Write'));
+      await advance(NEEDS_INPUT_NATIVE_FALLBACK.FOLD_WINDOW_MS + 20);
+      expect(nativePosts()).toHaveLength(1);
+
+      // User clicks session A banner (marks clearedByClick) and switches back to viewing session B without resolving A
+      await click('cross-a1');
+      act(() => {
+        useSessionStore.setState({ currentSessionId: 'SB' });
+      });
+
+      // Spurious window blur while native window is STILL focused -> must NOT repush A or consume background repush!
+      await act(async () => {
+        window.dispatchEvent(new Event('blur'));
+        await Promise.resolve();
+      });
+      await advance(20);
+      expect(nativePosts()).toHaveLength(1);
+
+      // Now user genuinely switches to Finder (nativeFocused = false, even if WKWebView document.hasFocus() stays true) -> repushes A!
+      nativeFocused = false;
+      await act(async () => {
+        window.dispatchEvent(new Event('blur'));
+        await Promise.resolve();
+      });
+      await advance(20);
+      expect(nativePosts()).toHaveLength(2);
+    } finally {
+      if (origImpl) invoke.mockImplementation(origImpl);
+      platformSpy.mockRestore();
+    }
+  });
+
+  it('bounds native focus checks without infinite mutual retry when two sessions have pending approvals and rapid double blur fires while focused', async () => {
+    const platformSpy = vi.spyOn(window.navigator, 'platform', 'get').mockReturnValue('MacIntel');
+    const origImpl = invoke.getMockImplementation();
+    const pendingFocusResolvers: Array<(focused: boolean) => void> = [];
+    let focusCheckCount = 0;
+    let autoResolveFocused = false;
+    invoke.mockImplementation(async (command: string, args?: Record<string, unknown>, options?: unknown): Promise<NativeInvokeResult> => {
+      if (command === 'plugin:window|is_focused') {
+        focusCheckCount += 1;
+        if (autoResolveFocused) return true;
+        return await new Promise<boolean>((resolve) => {
+          pendingFocusResolvers.push(resolve);
+        });
+      }
+      return origImpl!(command, args, options);
+    });
+
+    try {
+      await mount();
+      vi.mocked(document.hasFocus).mockReturnValue(true);
+
+      // Session SA: suppressed while viewing SA
+      useSessionStore.setState({ currentSessionId: 'SA' });
+      autoResolveFocused = true;
+      await emit(needsInput('dual-a1', 'SA', 'Write'));
+      await advance(NEEDS_INPUT_NATIVE_FALLBACK.FOLD_WINDOW_MS + 20);
+
+      // Session SB: suppressed while viewing SB
+      useSessionStore.setState({ currentSessionId: 'SB' });
+      await emit(needsInput('dual-b1', 'SB', 'Bash'));
+      await advance(NEEDS_INPUT_NATIVE_FALLBACK.FOLD_WINDOW_MS + 20);
+      expect(nativePosts()).toHaveLength(0);
+
+      // Switch to manual focus resolution and fire TWO rapid spurious blurs before readWindowFocus() completes
+      focusCheckCount = 0;
+      autoResolveFocused = false;
+      act(() => {
+        window.dispatchEvent(new Event('blur'));
+        window.dispatchEvent(new Event('blur'));
+      });
+      await waitFor(() => expect(pendingFocusResolvers).toHaveLength(2));
+
+      // Switch subsequent focus reads to auto-resolve true, then resolve the two in-flight checks one by one (interleaved!)
+      autoResolveFocused = true;
+      const [resA, resB] = pendingFocusResolvers.splice(0, 2);
+      await act(async () => {
+        resA(true);
+        await Promise.resolve();
+      });
+      await act(async () => {
+        resB(true);
+        await Promise.resolve();
+      });
+      await advance(100);
+
+      // Bounded: initial 2 checks + at most 1 retry per banner = 4 total checks (never an infinite ping-pong loop!)
+      expect(focusCheckCount).toBe(4);
+      expect(nativePosts()).toHaveLength(0);
+    } finally {
+      if (origImpl) invoke.mockImplementation(origImpl);
+      platformSpy.mockRestore();
     }
   });
 });
