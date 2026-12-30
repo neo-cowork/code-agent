@@ -10,12 +10,13 @@ import { createShellPassiveBridge } from './probes/shellPassiveBridge';
 import type { PassiveBridge, ProbeResult, RemindersDataBridge } from './probes/types';
 import { resolveShellBridgeClientFromEnv } from './shellBridge/client';
 
-type AutomationTarget = 'mail' | 'reminders';
+type AutomationTarget = 'mail' | 'reminders' | 'photos';
 type NativeTarget = 'calendar' | AutomationTarget;
 const toolTargets = new Map<string, NativeTarget>([
   ['calendar', 'calendar'], ['calendar_create_event', 'calendar'], ['calendar_update_event', 'calendar'], ['calendar_delete_event', 'calendar'],
   ['mail', 'mail'], ['mail_draft', 'mail'], ['mail_send', 'mail'],
   ['reminders', 'reminders'], ['reminders_create', 'reminders'], ['reminders_update', 'reminders'], ['reminders_delete', 'reminders'],
+  ['photo_archive', 'photos'],
 ]);
 
 export function nativeToolPermissionTarget(toolName: string): NativeTarget | undefined {
@@ -23,7 +24,7 @@ export function nativeToolPermissionTarget(toolName: string): NativeTarget | und
 }
 
 export function isNativeAutomationTarget(target: string | undefined): target is AutomationTarget {
-  return target === 'mail' || target === 'reminders';
+  return target === 'mail' || target === 'reminders' || target === 'photos';
 }
 
 export function isNativeAutomationRead(tool: string): boolean {
@@ -40,7 +41,7 @@ export function isNativeAutomationFailure(target: AutomationTarget, code: unknow
 export function nativePermissionPane(notice: EnvAssistNotice): 'calendars' | 'automation' | undefined {
   const { target, class: kind } = notice;
   if (target?.id === 'calendar' && (kind === 'perm_calendars' || kind === 'perm_automation')) return 'calendars';
-  if (kind === 'perm_automation' && (target?.id === 'mail' || target?.id === 'reminders')) return 'automation';
+  if (kind === 'perm_automation' && isNativeAutomationTarget(target?.id)) return 'automation';
 }
 
 export function nativeDeniedSentence(notice: EnvAssistNotice): string | undefined {

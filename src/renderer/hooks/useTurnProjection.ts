@@ -616,6 +616,9 @@ export function projectTurns(
       // Skip empty assistant messages
       if (!hasContent && !hasReasoning && !hasToolCalls && !hasAgentError) continue;
       const turn = currentTurn;
+      if (hasToolCalls) {
+        turn.hasRawToolCalls = true;
+      }
       const recoveryMessage = isStreamRecoveryMessage(msg);
       const streamInterruptionReason = msg.metadata?.streamInterruptionReason
         ?? streamInterruptionReasonFromContent(msg.content);

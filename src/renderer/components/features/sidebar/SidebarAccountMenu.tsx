@@ -30,6 +30,7 @@ import { canAccessFeature } from '../../../utils/accessControl';
 import { AccountMenuItem, AccountMenuLabel } from './sidebarPresentation';
 import { useInternalFeatureStore } from '../../../internalFeatures/internalFeatureStore';
 import { NavAccountItemSlotHost } from '../../../slots/productSlotHosts';
+import { NotificationSettingsDot } from '../../NotificationSettingsDot';
 
 interface SidebarAccountMenuProps {
   onClose: () => void;
@@ -150,8 +151,14 @@ export const SidebarAccountMenu: React.FC<SidebarAccountMenuProps> = ({
       <div className="border-t border-zinc-800" />
       <AccountMenuItem
         onClick={() => { setShowSettings(true); onClose(); }}
-        icon={<Settings className="w-4 h-4" />}
+        icon={
+          <span className="relative inline-flex shrink-0">
+            <Settings className="w-4 h-4" />
+            <NotificationSettingsDot testId="settings-menu-denied-dot" className="absolute -right-0.5 -top-0.5" />
+          </span>
+        }
         label={sb.menuSettings}
+        testId="user-menu-settings-item"
       />
       <AccountMenuItem
         onClick={() => { signOut(); onClose(); }}
