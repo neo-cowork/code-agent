@@ -645,8 +645,6 @@ export interface MessageMetadata {
     shortName: string;
     status: 'completed' | 'failed' | 'cancelled' | 'unverified';
     summary: string;
-    /** 会话里那条完整答复的 id。语音的 summary 是念给耳朵听的截断版，聊天按它认出全文；旧记录缺失。 */
-    conclusionMessageId?: string;
     /** 助手自报的结构化结局；缺省 = 它没写标记（判决照旧，不猜）。 */
     outcome?: { status: 'done' | 'partial' | 'failed'; reason?: string };
     /** 该后台 run 的工具结果账本中已确认产生的文件产物。 */

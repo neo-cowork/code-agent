@@ -320,6 +320,39 @@ describe('voice multi-slot coordinator', () => {
     },
   );
 
+  it.each([
+    ['zh', '周报已写入 summary.md，三点如下：\n\n**1. 本周进展**\n- 24 条导入流程已验证 18 条，全部通过\n- 文档组完成新手指南初稿\n- 客服组补充了工单升级说明，等导入测试结束后一起校对\n\n**2. 待测数量**\n- 剩余 6 条\n\n**3. 灰度前提**\n- 做完剩余测试，并确认新版回退指引'],
+    ['en', 'Saved summary.md. Three points:\n\n**1. Progress**\n- 18 of 24 import flows were checked and all passed\n- The beginner guide draft is finished\n\n**2. Remaining**\n- 6 import flows\n\n**3. Before rollout**\n- Finish testing and confirm the rollback guidance'],
+  ] as const)('shows the whole report in chat while speech gets the short version (%s)', async (language, report) => {
+    runtime.uiLanguage = language;
+    occupyPool();
+    const id = await queueReport();
+    holders[0].settle('job-0', 'completed');
+    await vi.waitFor(() => expect(runtime.startBackgroundTask).toHaveBeenCalledOnce());
+    const call = runtime.startBackgroundTask.mock.calls[0];
+    // A background run stores its prompt and its answer as isMeta rows; only the result row is visible.
+    runtime.messages.push({ id: 'dispatch', role: 'user', isMeta: true, content: call[2], metadata: call[5], timestamp: Date.now() });
+    const answer: Message = { id: 'answer', role: 'assistant', isMeta: true, content: report, timestamp: Date.now() };
+    runtime.messages.push(answer);
+    for (const observe of runtime.observers) {
+      observe('session-1', { type: 'tool_call_end', data: { toolCallId: 'write', success: true, metadata: { artifacts: [{
+        artifactId: 'summary', kind: 'document', role: 'deliverable', sourceTool: 'Write',
+        createdAt: '2026-12-30T00:00:00.000Z', path: '/repo/summary.md', name: 'summary.md',
+      }] } } }, id);
+      observe('session-1', { type: 'message', data: answer }, id);
+    }
+    runtime.emit('task_completed', id);
+    await vi.waitFor(() => expect(runtime.addMessageToSession).toHaveBeenCalledOnce());
+
+    const { turns } = projectTurns(runtime.messages, 'session-1', false);
+    const turn = turns.find((item) => item.nodes.some((node) => node.metadata?.voiceDispatch?.workItemId === id));
+    assert.isDefined(turn);
+    expect(getFoldAnchors(turn, true, false).finalTextNode?.content).toBe(report);
+    expect(turn.nodes.filter((node) => node.turnTimeline?.kind === 'artifact_ownership')).toHaveLength(1);
+    expect(narrations).toHaveLength(1);
+    expect(narrations[0].summary.length).toBeLessThan(report.length);
+  });
+
   it('ignores a late Queue answer after the original binding was disposed', async () => {
     const pool = occupyPool();
     const answer = Promise.withResolvers<Awaited<ReturnType<typeof runtime.promptUserInChat>>>();

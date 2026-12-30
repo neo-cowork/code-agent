@@ -168,25 +168,6 @@ describe('voice task result projector', () => {
     },
   );
 
-  it.each([
-    ['done', 'assistant-1'],
-    ['unverified', 'assistant-1'],
-    ['failed', undefined],
-    ['cancelled', undefined],
-  ] as const)('%s 终态交给聊天的完整答复 id 是 %s', async (status, expected) => {
-    await projectVoiceTaskTerminalResult('session-1', item(), status, undefined, '报告已写入 docs/q3.md。');
-
-    const message = sessionManager.addMessageToSession.mock.calls[0]?.[1];
-    expect(message?.metadata?.backgroundTaskResult?.conclusionMessageId).toBe(expected);
-  });
-
-  it('本次结论不在会话里时不拿别的答复顶替', async () => {
-    await projectVoiceTaskTerminalResult('session-1', item(), 'done', undefined, '另一条没有落库的结论');
-
-    const message = sessionManager.addMessageToSession.mock.calls[0]?.[1];
-    expect(message?.metadata?.backgroundTaskResult).not.toHaveProperty('conclusionMessageId');
-  });
-
   it('无工具账本产物时不写空 artifacts', async () => {
     await projectVoiceTaskTerminalResult('session-1', item(), 'done', undefined, '纯问答完成', []);
 

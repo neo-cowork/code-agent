@@ -10,6 +10,7 @@ import { formatSessionTaskResultLine, formatSessionTaskResultStatusWord } from '
 import { resolveSessionTaskResultLocale } from '../commandCenter/sessionTaskResultLocale';
 import { VOICE_CONCLUSION_LOOKBACK_MESSAGES } from '../../../shared/constants/voice';
 import { normalizeBackgroundTaskReportText } from '../commandCenter/backgroundTaskReportCleanup';
+import { clampTaskResultCardSummary } from '../commandCenter/taskResultHandback';
 
 const logger = createLogger('VoiceTaskResultProjector');
 
@@ -43,8 +44,9 @@ async function resolveSummary(
 ): Promise<string> {
   if (status === 'failed') return describeWorkFailure(item.detail, failure).screen;
   if (status === 'cancelled') return toSpokenSummary(item.detail ?? '') || '任务已取消。';
-  const projectedConclusion = toSpokenSummary(conclusion ?? await readRunConclusion(neoSessionId));
-  if (projectedConclusion) return projectedConclusion;
+  // 后台 run 的答复以 isMeta 落库，聊天只显示这一行。这里给全文；口播的截断由 buildWorkNarration 自己做。
+  const report = (conclusion ?? await readRunConclusion(neoSessionId)).trim();
+  if (report) return report;
   return status === 'done' ? '任务已完成。' : '任务已结束，但结果尚未核验。';
 }
 
@@ -63,7 +65,9 @@ export async function projectVoiceTaskTerminalResult(
   try {
     const session = await getSessionManager().getSession(neoSessionId, Number.MAX_SAFE_INTEGER);
     const rawSummary = await resolveSummary(neoSessionId, item, status, failure, conclusion);
-    const summary = normalizeBackgroundTaskReportText(rawSummary, session?.workingDirectory) ?? rawSummary;
+    const summary = clampTaskResultCardSummary(
+      normalizeBackgroundTaskReportText(rawSummary, session?.workingDirectory) ?? rawSummary,
+    );
     const resultStatus = projectedStatus(status);
     const locale = resolveSessionTaskResultLocale();
     const artifacts = collectDeliverableFileArtifacts(toolResults);
@@ -71,14 +75,6 @@ export async function projectVoiceTaskTerminalResult(
     const dispatchMessage = session?.messages.find((message) => (
       message.metadata?.voiceDispatch?.workItemId === item.id
     ));
-    // summary 会按口播上限截断；把全文那条的 id 一起交出去，聊天才不会拿截断版顶替它。
-    const conclusionMessage = status === 'done' || status === 'unverified'
-      ? session?.messages.findLast((message) => (
-          message.role === 'assistant'
-          && Boolean(message.content?.trim())
-          && (conclusion === undefined || message.content === conclusion)
-        ))
-      : undefined;
     if (!dispatchMessage) {
       logger.warn('voice work settlement projection target missing', {
         sessionId: neoSessionId,
@@ -100,7 +96,6 @@ export async function projectVoiceTaskTerminalResult(
           shortName: item.shortName ?? item.title,
           status: resultStatus,
           summary,
-          ...(conclusionMessage ? { conclusionMessageId: conclusionMessage.id } : {}),
           ...(artifacts.length ? { artifacts } : {}),
         },
         voiceWorkSettled: { workItemId: item.id, title: item.title, outcome: status },
