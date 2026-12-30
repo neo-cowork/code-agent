@@ -849,6 +849,82 @@ describe('RoleFirstWakeCard 返修 r2', () => {
   });
 });
 
+describe('对话中建议的新角色', () => {
+  const NEW_ROLE = {
+    kind: 'create_role', title: '安排专人跟进供应商', createdAt: '2026-12-28T01:00:00.000Z',
+    draft: { name: '供应商联络员', responsibilities: '追踪报价和交期', initialRoutine: '每周核对待回复的报价' },
+  };
+  const WORK = { title: '整理本周会议纪要', prompt: 'p', createdAt: '2026-12-28T01:00:00.000Z' };
+  const openChat = (metadata: Record<string, unknown>, speaking: string | null) => {
+    useSessionStore.setState({ currentSessionId: 'chat-1', sessions: [{ id: 'chat-1', metadata }] as never });
+    useAppStore.setState({ activeAgentId: speaking });
+  };
+
+  beforeEach(() => {
+    getFirstWake.mockReset().mockResolvedValue(null);
+    listRoles.mockReset().mockResolvedValue([ROLE]);
+    listWakeProposals.mockReset().mockResolvedValue([]);
+    useAppStore.setState({ firstWakeCardRoleId: null, developerMode: false });
+  });
+  afterEach(() => {
+    cleanup();
+    useAppStore.setState({ activeAgentId: null });
+    listWakeProposals.mockReset().mockResolvedValue([]);
+  });
+
+  it('shows up in the open chat as soon as the host has stored it for this role', async () => {
+    openChat({ expertThread: { roleId: 'role-1', setAt: 1 } }, 'role-1');
+    render(<RoleFirstWakeThreadBanner />);
+    await waitFor(() => expect(listWakeProposals).toHaveBeenCalledTimes(1));
+    listWakeProposals.mockResolvedValue([NEW_ROLE]);
+
+    await act(async () => { listeners.get(IPC_CHANNELS.ROLE_PROPOSALS_CHANGED)?.({ roleId: 'role-2' }); });
+    expect(listWakeProposals).toHaveBeenCalledTimes(1);
+    expect(screen.queryByTestId('role-wake-proposals-card')).toBeNull();
+
+    await act(async () => { listeners.get(IPC_CHANNELS.ROLE_PROPOSALS_CHANGED)?.({ roleId: 'role-1' }); });
+    expect((await screen.findByTestId('role-wake-proposals-card')).textContent).toContain('供应商联络员');
+  });
+
+  it('shows up in any chat the role is answering in, without its daily work', async () => {
+    listWakeProposals.mockResolvedValue([WORK, NEW_ROLE]);
+    openChat({}, 'role-1');
+    render(<RoleFirstWakeThreadBanner />);
+    const card = await screen.findByTestId('role-wake-proposals-card');
+    expect(card.textContent).toContain('供应商联络员');
+    expect(card.textContent).not.toContain(WORK.title);
+    expect(screen.queryByTestId('role-first-wake-card')).toBeNull();
+  });
+
+  it.each([
+    ['no role is answering', null, false],
+    ['the welcome page already carries the cards', 'role-1', true],
+  ] as const)('adds nothing to a chat when %s', async (_label, speaking, suppressWakeProposals) => {
+    listWakeProposals.mockResolvedValue([NEW_ROLE]);
+    openChat({}, speaking);
+    const { container } = render(<RoleFirstWakeThreadBanner suppressWakeProposals={suppressWakeProposals} />);
+    await act(async () => {});
+    expect(container.textContent).toBe('');
+    expect(listWakeProposals).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['running', { state: 'running' as const, sourcesMode: 'connected' as const, suggestions: [] }, false],
+    ['completed', COMPLETED, true],
+    ['failed', { state: 'failed' as const, sourcesMode: 'none' as const, suggestions: [], failureReason: 'err' }, true],
+  ])('next to a first wake that is %s, daily work stays hidden', async (_state, wake, shown) => {
+    getFirstWake.mockResolvedValue(wake);
+    listWakeProposals.mockResolvedValue([WORK, NEW_ROLE]);
+    openChat({ expertThread: { roleId: 'role-1', setAt: 1 } }, 'role-1');
+    render(<RoleFirstWakeThreadBanner />);
+    await waitFor(() => expect(screen.getByTestId('role-first-wake-card').getAttribute('data-state')).toBe(wake.state));
+    await act(async () => {});
+    const card = screen.queryByTestId('role-wake-proposals-card');
+    expect(Boolean(card?.textContent?.includes('供应商联络员'))).toBe(shown);
+    expect(card?.textContent ?? '').not.toContain(WORK.title);
+  });
+});
+
 describe('RoleWakeProposalsCard 返修 A（首次醒来卡可见时不出现，收起后照常出现）', () => {
   beforeEach(() => {
     getFirstWake.mockReset();

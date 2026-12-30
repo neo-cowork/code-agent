@@ -6,7 +6,7 @@
 
 import type { ModelConfig } from '../../shared/contract';
 import type { AgentMessage, AgentMessageOrigin } from './messageOrigin';
-import { resolveMessageOrigin } from './messageOrigin';
+import { isTeamAssignment, resolveMessageOrigin } from './messageOrigin';
 import type { ModelMessage as ProviderModelMessage } from '../model/types';
 import type { ModelRouter } from '../model/modelRouter';
 import type { TelemetryModelCall } from '../../shared/contract/telemetry';
@@ -242,6 +242,12 @@ function injectedMessagePrefix(msg: AgentMessage): string {
   return `Agent message (${msg.type})`;
 }
 
+/** The member's own task may say to wait for the lead. Only the host knows that this message ends the wait. */
+const TEAM_ASSIGNMENT_STATEMENT = '[Team assignment from the host]: The user named you to take over the work in the message above. '
+  + 'This is the assignment or handoff you were told to wait for, so the wait is over: start now. '
+  + 'That message is your new scope and overrides your earlier task where they differ. '
+  + 'Reply with the finished work, not a status update.';
+
 /**
  * 排空结构化消息队列并注入会话（mid-loop injection）。按引用 push 到 messages，
  * 返回注入条数（>0 时调用方负责发快照）。shutdown_request 仅记录并停止本轮排空。
@@ -285,7 +291,7 @@ export function drainSubagentMessages(params: {
       });
       continue;
     }
-    const content = `[${prefix}]: ${guarded.content}`;
+    const content = `[${prefix}]: ${guarded.content}${isTeamAssignment(msg) ? `\n\n${TEAM_ASSIGNMENT_STATEMENT}` : ''}`;
     messages.push(createRuntimeMessage({
       role: 'user',
       content,
