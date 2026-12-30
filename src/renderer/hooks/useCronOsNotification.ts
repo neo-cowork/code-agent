@@ -211,6 +211,7 @@ export function useCronOsNotification(
       onDeliveryOutcome?: (outcome: PostDeliveryOutcome) => void,
       pendingKeys?: readonly string[],
       isStale?: () => boolean,
+      requireBackground?: boolean,
     ) => {
       const effectiveId = overrideId ?? event.id;
       void postOsNotification(notice, {
@@ -220,6 +221,7 @@ export function useCronOsNotification(
         urgent: event.urgent === true,
         failure: event.failure === true,
         viewingSession: isViewingSession(event),
+        ...(requireBackground ? { requireBackground: true } : {}),
         isStale: isStale ?? (() => disposed),
         ...(event.meetingReminder
           ? {
@@ -315,7 +317,7 @@ export function useCronOsNotification(
         if (outcome === 'suppressed' && retryBackground) {
           syncPendingOnBackgroundRef?.(true);
         }
-      }, pendingKeys, isCommandStale);
+      }, pendingKeys, isCommandStale, cmd.reason === 'repush-on-background');
     };
 
     const openFromNotification = () => {

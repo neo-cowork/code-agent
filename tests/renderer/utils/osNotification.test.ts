@@ -312,6 +312,23 @@ describe('osNotification', () => {
     resolveFocus(true);
     await Promise.all([fgSettle, bgReuse]);
     expect(notificationPlugin.sendNotification).toHaveBeenCalledTimes(3);
+
+    // Nit: When an in-flight command becomes stale (isStale() === true) during readWindowFocus(),
+    // abortIfStale() also prunes settled keys in-slot so a subsequent reuse of k1 still delivers.
+    let staleFlag = false;
+    const staleSettle = postOsNotification(
+      { title: 'Pending', body: '1' },
+      { ...banner2, viewingSession: true, pendingKeys: ['k4'], isStale: () => staleFlag },
+    );
+    const bgReuseAfterStale = postOsNotification(
+      { title: 'Reused after stale abort', body: '2' },
+      { ...banner2, viewingSession: false, pendingKeys: ['k4', 'k1'] },
+    );
+    await vi.waitFor(() => expect(resolveFocus).toBeTypeOf('function'));
+    staleFlag = true;
+    resolveFocus(false);
+    await Promise.all([staleSettle, bgReuseAfterStale]);
+    expect(notificationPlugin.sendNotification).toHaveBeenCalledTimes(4);
     await retractOsNotification(banner2.id);
   });
 
@@ -670,6 +687,30 @@ describe('osNotification', () => {
       await postOsNotification({ title: 't', body: 'b' });
       expect(reports()).toHaveLength(1);
       expect(reports()[0][2]).toMatchObject({ backend: 'legacy', permission: 'unknown', dispatched: true });
+    });
+
+    it('web Notification.requestPermission rejection -> exactly one report with error', async () => {
+      (globalThis as Record<string, unknown>).window = { domainAPI: { invoke: domainInvoke } };
+      (globalThis as Record<string, unknown>).document = { hasFocus: () => false, hidden: true };
+      const origNotif = (globalThis as Record<string, unknown>).Notification;
+      (globalThis as Record<string, unknown>).Notification = {
+        permission: 'default',
+        requestPermission: vi.fn().mockRejectedValue(new Error('permission prompt exploded')),
+      };
+      const outcomeSpy = vi.fn();
+      try {
+        const { postOsNotification } = await import('../../../src/renderer/utils/osNotification');
+        await postOsNotification({ title: 't', body: 'b' }, { urgent: true, onDeliveryOutcome: outcomeSpy });
+        expect(outcomeSpy).toHaveBeenCalledWith('failed');
+        expect(reports()).toHaveLength(1);
+        expect(reports()[0][2]).toEqual({ mode: 'web', error: 'permission prompt exploded', urgent: true });
+      } finally {
+        if (origNotif !== undefined) {
+          (globalThis as Record<string, unknown>).Notification = origNotif;
+        } else {
+          delete (globalThis as Record<string, unknown>).Notification;
+        }
+      }
     });
 
     it('suppressed-focused / suppressed-viewing -> one report each', async () => {

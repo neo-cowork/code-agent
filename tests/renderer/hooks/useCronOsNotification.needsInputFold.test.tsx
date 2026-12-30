@@ -900,4 +900,51 @@ describe('needs-input banner fold on the renderer delivery path', () => {
       platformSpy.mockRestore();
     }
   });
+
+  it('does not repush another session cleared-by-click approval on spurious blur while natively focused, then repushes on real background', async () => {
+    const platformSpy = vi.spyOn(window.navigator, 'platform', 'get').mockReturnValue('MacIntel');
+    const origImpl = invoke.getMockImplementation();
+    let nativeFocused = true;
+    invoke.mockImplementation(async (command: string, args?: Record<string, unknown>, options?: unknown): Promise<NativeInvokeResult> => {
+      if (command === 'plugin:window|is_focused') return nativeFocused;
+      return origImpl!(command, args, options);
+    });
+
+    try {
+      // Viewing session B while session A triggers an approval -> initial cross-session banner posts once
+      await mount();
+      useSessionStore.setState({ currentSessionId: 'SB' });
+      vi.mocked(document.hasFocus).mockReturnValue(true);
+
+      await emit(needsInput('cross-a1', 'SA', 'Write'));
+      await advance(NEEDS_INPUT_NATIVE_FALLBACK.FOLD_WINDOW_MS + 20);
+      expect(nativePosts()).toHaveLength(1);
+
+      // User clicks session A banner (marks clearedByClick) and switches back to viewing session B without resolving A
+      await click('cross-a1');
+      act(() => {
+        useSessionStore.setState({ currentSessionId: 'SB' });
+      });
+
+      // Spurious window blur while native window is STILL focused -> must NOT repush A or consume background repush!
+      await act(async () => {
+        window.dispatchEvent(new Event('blur'));
+        await Promise.resolve();
+      });
+      await advance(20);
+      expect(nativePosts()).toHaveLength(1);
+
+      // Now user genuinely switches to Finder (nativeFocused = false, even if WKWebView document.hasFocus() stays true) -> repushes A!
+      nativeFocused = false;
+      await act(async () => {
+        window.dispatchEvent(new Event('blur'));
+        await Promise.resolve();
+      });
+      await advance(20);
+      expect(nativePosts()).toHaveLength(2);
+    } finally {
+      if (origImpl) invoke.mockImplementation(origImpl);
+      platformSpy.mockRestore();
+    }
+  });
 });

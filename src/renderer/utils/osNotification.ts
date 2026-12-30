@@ -337,6 +337,8 @@ export type PostFlags = {
   urgent?: boolean;
   failure?: boolean;
   viewingSession?: boolean;
+  /** True for repush-on-background commands: must confirm window is actually in background before repushing. */
+  requireBackground?: boolean;
   meetingReminder?: boolean;
   meetingId?: string;
   meetingStartAtMs?: number;
@@ -397,6 +399,7 @@ async function postOsNotificationInner(
   // 凡是会依据窗口焦点触发抑制的分支（普通非 urgent、失败聊天通知、以及正看同一会话的 needs-input），
   // 在 macOS Tauri 下统一走原生 readWindowFocus()，避免 WKWebView 切去 Finder 后残留 document.hasFocus()=true 误压制。
   const needsFocusCheck = !urgent
+    || flags.requireBackground === true
     || (flags.chatNotice === true && flags.failure === true)
     || (flags.failure !== true && flags.viewingSession === true);
   const nativeFocus = needsFocusCheck && isTauriMode() && getCurrentKeybindingPlatform() === 'darwin'
@@ -413,6 +416,15 @@ async function postOsNotificationInner(
     return;
   }
   if (!urgent && shouldSuppressOsNotification(hasFocus, visible)) {
+    flags.onDeliveryOutcome?.('suppressed');
+    reportDelivery({ mode: 'suppressed-focused', dispatched: false });
+    return;
+  }
+  if (flags.requireBackground === true && shouldSuppressOsNotification(hasFocus, visible)) {
+    // 后台重推（repush-on-background）在窗口仍真聚焦时命中假 blur：抑制重推且保留未送达状态，待真正切后台时再重推。
+    if (effectivePendingKeys && flags.id) {
+      pruneLegacyDeliveredKeys(flags.id, effectivePendingKeys);
+    }
     flags.onDeliveryOutcome?.('suppressed');
     reportDelivery({ mode: 'suppressed-focused', dispatched: false });
     return;
@@ -608,7 +620,13 @@ async function postOsNotificationInner(
     } else {
       flags.onDeliveryOutcome?.('failed');
     }
-  } catch {
+  } catch (err) {
+    reportDelivery({
+      mode: 'web',
+      error: err instanceof Error ? err.message : String(err),
+      ...(urgent ? { urgent } : {}),
+      ...toastFlag,
+    });
     flags.onDeliveryOutcome?.('failed');
   }
 }
