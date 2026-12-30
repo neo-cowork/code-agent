@@ -13,7 +13,8 @@ import { sanitizeThinkingForDisplay } from '../../../utils/toolGrouping';
 import { useTurnThinkingSteps } from '../../../utils/thinkingStepsPresentation';
 
 const EMPTY_TRACE_NODES: readonly TraceNode[] = [];
-const OPEN_FENCE_RE = /^[ \t]*(`{3,})[ \t]*([^`\r\n]*)$/;
+const OPEN_BACKTICK_FENCE_RE = /^[ \t]*(`{3,})[ \t]*([^`\r\n]*)$/;
+const OPEN_TILDE_FENCE_RE = /^[ \t]*(~{3,})[ \t]*([^\r\n]*)$/;
 const STEPS_FALLBACK_INTERNAL_LINE_RE = new RegExp(
   [
     '\\b(?:lane_key|short_name|submission_key|attempt_completion)\\b',
@@ -29,16 +30,17 @@ function stripJsonCodeFences(text: string): string {
   const kept: string[] = [];
   let index = 0;
   while (index < lines.length) {
-    const openMatch = OPEN_FENCE_RE.exec(lines[index]);
+    const openMatch = OPEN_BACKTICK_FENCE_RE.exec(lines[index]) ?? OPEN_TILDE_FENCE_RE.exec(lines[index]);
     if (!openMatch) {
       kept.push(lines[index]);
       index += 1;
       continue;
     }
+    const fenceChar = openMatch[1][0];
     const fenceLen = openMatch[1].length;
     const info = openMatch[2].trim().toLowerCase();
     const infoToken = info.split(/\s+/)[0] ?? '';
-    const closeRe = new RegExp(`^[ \\t]*\`{${fenceLen},}[ \\t]*$`);
+    const closeRe = new RegExp(`^[ \\t]*\\${fenceChar}{${fenceLen},}[ \\t]*$`);
     let end = index + 1;
     while (end < lines.length && !closeRe.test(lines[end])) {
       end += 1;
@@ -56,22 +58,34 @@ function stripJsonCodeFences(text: string): string {
 }
 
 function formatThinkingSegmentText(
-  text: string,
+  segment: Pick<TurnThinkingSegment, 'text' | 'rawText'>,
   language: 'zh' | 'en',
   stripInternalLines: boolean,
 ): string {
-  const withoutJsonFences = stripInternalLines ? stripJsonCodeFences(text) : text;
-  const humanized = humanizeInternalText(withoutJsonFences, language).text;
-  const filtered = stripInternalLines
-    ? humanized.split('\n').filter((line) => !STEPS_FALLBACK_INTERNAL_LINE_RE.test(line)).join('\n')
-    : humanized;
-  // 思考是高速流式日志：连续空行压成单换行，否则 pre-line 保留的段落断让阅读割裂（爸 08-17 点名）
+  if (!stripInternalLines) {
+    // 思考是高速流式日志：连续空行压成单换行，否则 pre-line 保留的段落断让阅读割裂（爸 08-17 点名）
+    return humanizeInternalText(segment.text, language).text.replace(/\n{2,}/g, '\n').trim();
+  }
+  // 必须在 sanitizeThinkingForDisplay（合并相邻重复行，含相邻 ``` 围栏）之前剥离 JSON 围栏，
+  // 否则前一块的闭合 ``` 与后一块无标记 JSON 数组的起始 ``` 合并后会导致 JSON 数组逃逸为普通文本。
+  const withoutJsonFences = stripJsonCodeFences(segment.rawText ?? segment.text);
+  const sanitized = sanitizeThinkingForDisplay(
+    withoutJsonFences,
+    (line) => humanizeInternalText(line, language).text,
+  );
+  if (!sanitized) return '';
+  const humanized = humanizeInternalText(sanitized, language).text;
+  const filtered = humanized
+    .split('\n')
+    .filter((line) => !STEPS_FALLBACK_INTERNAL_LINE_RE.test(line))
+    .join('\n');
   return filtered.replace(/\n{2,}/g, '\n').trim();
 }
 
 export interface TurnThinkingSegment {
   id: string;
   text: string;
+  rawText?: string;
   startedAt: number;
   estimatedEndedAt?: number;
 }
@@ -90,7 +104,8 @@ export function getTurnThinkingSegments(
       missedQuestion = true;
     }
     if (node.type !== 'assistant_text') continue;
-    const text = sanitizeThinkingForDisplay(node.thinking || node.reasoning, displayLine)?.trim();
+    const rawReasoning = node.thinking || node.reasoning;
+    const text = sanitizeThinkingForDisplay(rawReasoning, displayLine)?.trim();
     if (!text) continue;
 
     const followingNode = turn.nodes.slice(index + 1).find((candidate) => (
@@ -102,6 +117,7 @@ export function getTurnThinkingSegments(
       text: missedQuestion && questionUnavailable
         ? localizeQuestionReasoning(text, questionUnavailable, decisionTimeout, denied)
         : text,
+      rawText: rawReasoning,
       startedAt: node.timestamp,
       estimatedEndedAt: followingNode?.timestamp
         ?? (turn.status === 'completed' ? turn.endTime : undefined),
@@ -323,15 +339,19 @@ export const ThinkingDigestBanner: React.FC<ThinkingDigestBannerProps> = ({
     );
   }
 
-  const isStepsFallback = contentMode === 'steps';
-  const displaySegments = segments
-    .map((segment) => ({
-      id: segment.id,
-      text: formatThinkingSegmentText(segment.text, uiLanguage, isStepsFallback),
-    }))
-    .filter((segment) => segment.text.length > 0);
+  const hasAnyToolCalls = turnNodes.some((node) => node.type === 'tool_call' && Boolean(node.toolCall));
+  const isFilteredToolStepsEmpty = contentMode === 'steps' && hasAnyToolCalls;
+  const isStepsFallback = contentMode === 'steps' && !hasAnyToolCalls;
+  const displaySegments = isFilteredToolStepsEmpty
+    ? []
+    : segments
+      .map((segment) => ({
+        id: segment.id,
+        text: formatThinkingSegmentText(segment, uiLanguage, isStepsFallback),
+      }))
+      .filter((segment) => segment.text.length > 0);
 
-  if (isStepsFallback && displaySegments.length === 0) {
+  if (isFilteredToolStepsEmpty || (isStepsFallback && displaySegments.length === 0)) {
     const staticLabel = activeSegmentId
       ? t.chat.thinkingActiveWithDuration.replace('{duration}', duration)
       : t.thinkingSteps.thoughtWithoutSteps.replace('{seconds}', String(seconds));
