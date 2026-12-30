@@ -13,11 +13,11 @@ import { HumanizedText } from './HumanizedText';
 // ============================================================================
 
 import React from 'react';
-import { createPortal } from 'react-dom';
+import { useWorkbenchFocusStore } from '../stores/workbenchFocusStore';
 import { Check, X, Info, AlertTriangle } from 'lucide-react';
 import { useI18n } from '../hooks/useI18n';
 import { useToastStore, type ToastType } from '../hooks/useToast';
-import { BASE_CORNER_TOP_OFFSET_PX, useTopBannerClearance } from '../hooks/useTopBannerClearance';
+import { BASE_CORNER_TOP_OFFSET_PX, registerTopBanner, useTopBannerClearance } from '../hooks/useTopBannerClearance';
 import { Z_LAYERS } from '../styles/zLayers';
 import { setToastReserve, useToastSurface } from './toastReserve';
 
@@ -179,6 +179,31 @@ function useSurfacePlacement(target: HTMLDivElement | null, topOffset: number) {
   }, [target, topOffset]);
 }
 
+// In focused preview the mode strip spans the window. Register it with the
+// shared clearance hook so both corners follow its height and unmount.
+function useFocusedPreviewClearance() {
+  const focused = useWorkbenchFocusStore(state => state.workbenchFocused);
+  React.useLayoutEffect(() => {
+    if (!focused) return;
+    let toolbar: HTMLElement | null = null;
+    let unregister: (() => void) | undefined;
+    const sync = () => {
+      const next = document.querySelector<HTMLElement>('[data-testid="artifact-follow-complete"]');
+      if (toolbar === next) return;
+      unregister?.();
+      toolbar = next;
+      unregister = toolbar ? registerTopBanner(toolbar) : undefined;
+    };
+    sync();
+    const changes = new MutationObserver(sync);
+    changes.observe(document.body, { childList: true, subtree: true });
+    return () => {
+      changes.disconnect();
+      unregister?.();
+    };
+  }, [focused]);
+}
+
 const CORNER_ANCHOR_CLASS =
   'pointer-events-none fixed top-14 right-4 flex flex-col gap-2 max-w-sm w-[calc(100vw-2rem)] overflow-y-auto overscroll-contain';
 
@@ -187,6 +212,7 @@ export const ToastContainer: React.FC = () => {
   const { t: copy } = useI18n();
   const target = useToastSurface(state => state.target);
   const topOffset = useTopBannerClearance(true);
+  useFocusedPreviewClearance();
   useSurfacePlacement(target, topOffset);
 
   // Toast 已迁移至右上角固定槽位，不再压在会话列表底缘；保持 --toast-reserve 契约归零，
@@ -199,7 +225,7 @@ export const ToastContainer: React.FC = () => {
     setToastReserve(0);
   }, []);
 
-  return createPortal(
+  return (
     <div
       ref={attachSurface}
       data-testid={toasts.length ? 'toast-container' : undefined}
@@ -240,7 +266,6 @@ export const ToastContainer: React.FC = () => {
           </button>
         </div>
       ))}
-    </div>,
-    document.body,
+    </div>
   );
 };

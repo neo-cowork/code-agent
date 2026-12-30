@@ -99,7 +99,7 @@ afterEach(() => {
 describe('toast placement keeps page-header actions clear', () => {
   it('anchors the global stack below headers and lets clicks pass through gaps', () => {
     const undo = vi.fn();
-    render(<ToastContainer />);
+    const { container: app } = render(<ToastContainer />);
     act(() => {
       useToastStore.getState().addToast('success', 'Expert deleted', 0, { label: 'Undo', onClick: undo });
       useToastStore.getState().addToast('error', 'Could not save changes', 0);
@@ -108,6 +108,7 @@ describe('toast placement keeps page-header actions clear', () => {
     const cards = screen.getAllByRole('alert');
     const container = cards[0].parentElement!;
     expectTopRightCorner(container);
+    expect(app.querySelectorAll('[role="alert"]')).toHaveLength(2);
     expect(container.classList.contains('pointer-events-none')).toBe(true);
     expect(cards.map((card) => card.textContent)).toEqual(['Expert deletedUndo', 'Could not save changes']);
     for (const card of cards) {
@@ -128,6 +129,46 @@ describe('toast placement keeps page-header actions clear', () => {
 });
 
 describe('shared application feedback surface', () => {
+
+  it('keeps the collapsed meeting below preview modes across navigation and resize', async () => {
+    const { useAppStore } = await import('../../../src/renderer/stores/appStore');
+    const { useWorkbenchFocusStore } = await import('../../../src/renderer/stores/workbenchFocusStore');
+    const { useMeetingReminderNoticeStore } = await import('../../../src/renderer/stores/meetingReminderNoticeStore');
+    const { MeetingReminderSlot } = await import('../../../src/renderer/components/MeetingReminderSlot');
+    const previous = useAppStore.getState().sidebarCollapsed;
+    try {
+      useAppStore.setState({ sidebarCollapsed: true });
+      useWorkbenchFocusStore.setState({ workbenchFocused: true });
+      useMeetingReminderNoticeStore.getState().show({ id: 'review', title: 'Review', body: 'Join' });
+      const shell = <><ToastContainer /><MeetingReminderSlot /></>;
+      const { rerender } = render(<>{shell}</>);
+      const meeting = screen.getByTestId('meeting-reminder-slot');
+      expect(meeting.style.top).toBe('');
+      rerender(<>{shell}<div data-testid="artifact-follow-complete">
+        <button data-testid="preview-mode-preview">Preview</button>
+        <button data-testid="preview-mode-source">Source</button>
+        <button data-testid="preview-mode-edit">Edit</button>
+      </div></>);
+      const toolbar = screen.getByTestId('artifact-follow-complete');
+      const bounds = vi.spyOn(toolbar, 'getBoundingClientRect');
+      bounds.mockReturnValue(new DOMRect(0, 86, 1000, 38));
+      await act(async () => { await Promise.resolve(); });
+      fireEvent.resize(window);
+      expect(meeting.style.top).toBe('132px');
+      bounds.mockReturnValue(new DOMRect(0, 86, 1000, 52));
+      fireEvent.resize(window);
+      expect(meeting.style.top).toBe('146px');
+      rerender(<>{shell}</>);
+      await act(async () => { await Promise.resolve(); });
+      expect(meeting.style.top).toBe('');
+    } finally {
+      cleanup();
+      useAppStore.setState({ sidebarCollapsed: previous });
+      useWorkbenchFocusStore.setState({ workbenchFocused: false });
+      useMeetingReminderNoticeStore.getState().clear();
+    }
+  });
+
   it.each(['info', 'success'] as const)('shares the app corner with connector %s feedback', (kind) => {
     useToastStore.getState().addToast('info', 'Meeting', 0);
     const { rerender } = render(<><ToastContainer /><SaaSConnectorFeedback
