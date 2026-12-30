@@ -68,6 +68,17 @@ describe('built-in skill shared ./.work/ scratch guidance', () => {
     }
   });
 
+  // 真跑 en/r21-ppt、en/r22-xlsx-1：英文回复里的文件链接写成“打开 region-summary.xlsx”，步骤清单是中文还夹着工具名。
+  it.each(['/xlsx summarize sales.xlsx', '/ppt make a deck', '/meeting-summary turn transcript.txt into minutes.md', '/research-brief-and-split split open questions into brief.md'])(
+    'asks for the closing reply, link labels and step titles in the language of the request: %s',
+    async (prompt) => {
+      const { block } = await buildSkillInvocationContext(resolveSkillInvocationFromSkills(prompt, ALL_BUILTIN_SKILLS)!, '/tmp/skill-work');
+      expect(block).toContain('write the closing reply, the label of a file link and every step title in the language of the user\'s request');
+      expect(block).toContain('[Open report.xlsx](!open:report.xlsx)');
+      expect(block).toContain('leave tool names and script output out of them');
+    },
+  );
+
   // 真跑 zh/r21-research：逐字稿和第 10 行都写“周一补齐六份样例”，同一份 brief 的第 12 行写成了“周日”。
   it('asks the built-in research skill to check a saved brief against the lines it quotes', async () => {
     const resolved = resolveSkillInvocationFromSkills('/research-brief-and-split split open questions into brief.md', ALL_BUILTIN_SKILLS);

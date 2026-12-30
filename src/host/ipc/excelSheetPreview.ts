@@ -10,9 +10,12 @@ export function buildExcelSheetPreview(
 ): ExcelSheetPreview {
   const firstRow = trimmed[0] ?? [];
   const headerless = trimmed.length === 1;
+  // 预览按表头画列。第一行是横跨整张表的大标题时只有一格有字，列数按最宽的那一行算，
+  // 否则下面几列的数字整列不显示。
+  const columns = trimmed.reduce((widest, row) => Math.max(widest, row.length), 0);
   const headers = headerless
     ? Array.from({ length: firstRow.length }, (_, index) => columnLetter(rangeStart.column + index))
-    : Array.from(firstRow, (cell) => String(cell ?? ''));
+    : Array.from({ length: columns }, (_, index) => String(firstRow[index] ?? ''));
 
   return {
     name,

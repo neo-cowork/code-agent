@@ -147,6 +147,16 @@ describe('extract-excel-json preview headers', () => {
     });
   });
 
+  // 真跑 zh/r21-xlsx-2、en/r22-xlsx-1：第一行是横跨整张表的大标题，预览只画出“区域”一列，金额整列不显示。
+  it('shows every column when the first row is a title that fills one cell', async () => {
+    const filePath = await writeWorkbook('title-row.xlsx', {
+      Sheet1: [['各区域销售汇总'], ['区域', '销售额', '占比'], ['华东', 169000, 0.4225]],
+    });
+    const { sheets: [sheet] } = await extract(filePath);
+    expect(sheet.headers).toEqual(['各区域销售汇总', '', '']);
+    expect(sheet.rows).toEqual([['区域', '销售额', '占比'], ['华东', 169000, 0.4225]]);
+  });
+
   it('preserves an empty sheet and uses the real columns on an offset headerless sheet', async () => {
     const empty = await writeWorkbook('empty.xlsx', { Sheet1: [] });
     await expect(extract(empty)).resolves.toEqual({

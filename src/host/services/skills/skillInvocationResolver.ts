@@ -19,6 +19,15 @@ const BUILTIN_BASH_SCRATCH_GUIDANCE =
   + 'A folder the skill names for its own working files (for example `slide-deck/<topic>/`) holds intermediate files only. '
   + 'If you hand the work to another agent, pass these rules on and check the requested file at that path yourself before reporting completion.';
 
+// 真实跑出来的英文会话：正文是英文，文件链接写成“打开 region-summary.xlsx”，步骤清单是中文还夹着工具名。
+// 技能正文是中文，这一句用英文写在最后。
+const BUILTIN_USER_LANGUAGE_GUIDANCE =
+  '\n\nLanguage: write the closing reply, the label of a file link and every step title in the language of the user\'s request '
+  + '(for an English request `[Open report.xlsx](!open:report.xlsx)`), and leave tool names and script output out of them.';
+
+/** 技能的 allowed-tools 里两种写法都有。 */
+const FILE_WRITE_TOOLS: ReadonlySet<string> = new Set(['Write', 'write_file']);
+
 const NAME_PATTERN = /^[a-z]([a-z0-9-]*[a-z0-9])?$/;
 const DIRECT_SLASH_PATTERN = /^\s*\/([a-z][a-z0-9-]*)(?:\s+([\s\S]*))?\s*$/i;
 const URL_LIKE_SLASH_PATTERN = /https?:\/\/|\b[\w.-]+\.[a-z]{2,}\//i;
@@ -439,6 +448,9 @@ export async function buildSkillInvocationContext(
 
   if (skill.source === 'builtin' && allowedTools.some(isBashToolName)) {
     promptContent += BUILTIN_BASH_SCRATCH_GUIDANCE;
+  }
+  if (skill.source === 'builtin' && allowedTools.some((name) => isBashToolName(name) || FILE_WRITE_TOOLS.has(name))) {
+    promptContent += BUILTIN_USER_LANGUAGE_GUIDANCE;
   }
 
   const contextModifier: SkillContextModifier = {};
