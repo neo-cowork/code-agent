@@ -76,7 +76,9 @@ function notShown(target: Extract<AnnotationTarget | NativeAnnotationTarget, { o
   const y = (frame.y + frame.height / 2 - bounds.y) / bounds.height;
   const horizontal = x < 1 / 3 ? 'left' : x < 2 / 3 ? 'center' : 'right';
   const vertical = y < 1 / 3 ? 'upper ' : y < 2 / 3 ? '' : 'lower ';
-  return `${prefix}${vertical}${horizontal} of the window. ${coords}`;
+  const location = `${vertical}${horizontal} of the window`;
+  return `${prefix}${location}. ${coords} Give only this location in the task result and reply: ${location}. `
+    + 'Do not infer another direction from the screenshot, nearby text or element order.';
 }
 
 class ScreenAnnotationHandler implements ToolHandler<Record<string, unknown>, string> {

@@ -187,6 +187,7 @@ describe('buildComputerUseBlock — 验证信号独立性', () => {
         expect(block).toContain('do not echo English position phrases into non-English replies');
         expect(block).toContain('do not recompute it from frame or window_bounds');
         expect(block).toContain('in both the hand-off and the reply');
+        expect(block).toContain('Use the returned location as the only direction in the background result, task summary and final reply');
       }
     } finally {
       vi.unstubAllEnvs();

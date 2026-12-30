@@ -140,6 +140,7 @@ describe('native point_on_screen through ToolExecutor and stdio', () => {
     expect(result.error).toContain('untrusted screen text');
     expect(result.error).toContain('"Sign in"');
     expect(result.error).toContain('upper left of the window');
+    expect(result.error).toContain('Give only this location in the task result and reply: upper left of the window.');
     expect(result.error).toContain(`Screen coordinates: ${JSON.stringify(signIn)}`);
     expect(result.error).toMatch(/do not add the window origin/i);
     // The window origin must not be added to the frame a second time.
