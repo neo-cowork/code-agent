@@ -8,6 +8,13 @@ type RendererAgentEvent = AgentEvent & { sessionId?: string };
 test.setTimeout(150_000);
 test.use({ viewport: { width: 1280, height: 800 } });
 
+// Restore shared E2E webServer UI language to default 'zh' after every test so subsequent
+// specs in the shared test:swarm:e2e run never inherit persisted English UI state.
+test.afterEach(async ({ request }) => {
+  const token = await acquireToken(request);
+  await switchUiLanguage(request, token, 'zh');
+});
+
 async function acquireToken(request: APIRequestContext): Promise<string> {
   const index = await request.get('/');
   expect(index.ok(), `GET / failed: ${index.status()}`).toBe(true);
