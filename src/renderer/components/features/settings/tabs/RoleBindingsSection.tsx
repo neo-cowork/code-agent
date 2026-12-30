@@ -157,6 +157,7 @@ export const RoleBindingsSection: React.FC<{ roleId: string }> = ({ roleId }) =>
             value={mode}
             onChange={(e) => setMode(e.target.value as ExpertBindingMode)}
             data-testid="role-binding-mode"
+            aria-label={text.modeLabel}
             className="h-7 rounded-md border border-zinc-700 bg-zinc-900 px-1.5 text-xs text-zinc-300 outline-none focus:border-zinc-600"
           >
             <option value="always">{text.modeAlways}</option>
@@ -168,6 +169,7 @@ export const RoleBindingsSection: React.FC<{ roleId: string }> = ({ roleId }) =>
             value={selectedItemId}
             onChange={(e) => setSelectedItemId(e.target.value)}
             data-testid="role-binding-library-select"
+            aria-label={text.librarySelectLabel}
             className="h-7 min-w-0 flex-1 rounded-md border border-zinc-700 bg-zinc-900 px-1.5 text-xs text-zinc-300 outline-none focus:border-zinc-600"
           >
             <option value="">{text.librarySelectPlaceholder}</option>
