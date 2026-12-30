@@ -1,4 +1,5 @@
 import type { Message, ToolResult } from '../../shared/contract';
+import { HostReasonCode } from '../../shared/contract/permission';
 import { missingScreenMarkText } from '../../shared/i18n/missingScreenMark';
 import { detectMessageLanguage } from '../../shared/sessionTitlePrompt';
 import { CUA_READONLY_TOOLS } from '../mcp/cuaSessionLock';
@@ -27,18 +28,26 @@ function readTarget(error: string) {
   return { position };
 }
 
-const pointing = /标[记注出示识]|标了|浮层|画[了出]|亮起|已框|已指|指给|高亮|圈|箭头|指[向到针示]|光标|鼠标|点击|点[了按它一下过]|单击|双击|替你点|自己点|帮你点|框出|移到|\b(?:mark(?:ed|ing|s)?|highlight\w*|circl\w*|arrow\w*|point(?:s|er|ers|ing|ed)?|cursor\w*|mouse|click\w*|overlay|indicator|tapped|tap)\b/iu;
+const visualCue = /标[记注出示识好上线了明定绘]|[画框圈][出上好了]|[红黄蓝绿白黑橙紫色亮小圆光]点|浮层|亮起|已框|已指|指给|高亮|圈|箭头|指[向到针示]|光标|鼠标|框出|移到|\b(?:mark(?:ed|ing|s|ers?)?|highlight\w*|circl\w*|arrow\w*|point(?:s|ers?|ing|ed)?|cursor\w*|mouse|overlay|indicator|dots?|crosshairs?|outline[ds]?|spotlight\w*)\b/iu;
+const click = /点击|点[了按它一下过选]|单击|双击|替你点|自己点|帮你点|\b(?:click\w*|tapped|tap)\b/iu;
 const direction = /左|右|上[方边侧半]|下[方边侧半]|顶[端部]|底[端部]|中[央间]|居中|菜单栏|位于|位置|\b(?:left|right|upper|lower|top|bottom|cent(?:er|re)|middle|above|below|corner|menu bar|located|position)\b/iu;
-const coordinates = /坐标|coordinates?|\d\s*[,，×x]\s*-?\d|["']?[xy]["']?\s*[:=]\s*-?\d/iu;
+const coordinates = /坐标|coordinates?|(?:[(（]|\[)\s*-?\d+\s*[,，]|[xy]["']?\s*[:=]\s*-?\d|\d\s*[,，×x]\s*-?(?!\d{3}(?!\d))\d/iu;
+const driverTrace = /mcp__|cua-driver|point_on_screen|SCREEN_ANNOTATION_UNAVAILABLE|ToolSearch|get_window_state|list_windows|window_id|element_index|\bpid\s*[:=]?\s*\d/iu;
 
-// Tool citations from the helper are not part of the user's directions.
-const driverTrace = /mcp__|cua-driver|point_on_screen|SCREEN_ANNOTATION_UNAVAILABLE|ToolSearch|(?:get_window_state|list_windows|window_id|element_index)|\bpid\s*[:=]?\s*\d/iu;
+// With no target in the receipt, retain a quoted menu path as labels only.
+// Never carry over the helper's assertion that anyone clicked or marked it.
+function menuPath(sentence: string) {
+  if (!/^(?:请点击菜单栏|(?:please )?click .*\bmenu\b)/iu.test(sentence)) return '';
+  const labels = Array.from(sentence.matchAll(/[「『“"]([^」』”"\n]+)[」』”"]/gu), match => match[0]);
+  return labels.length > 1 ? labels.join(' → ') : '';
+}
 
 function independentAccount(text: string, located: boolean) {
-  return text.split(/(?<=[。！？!?]|\.(?!\d))|\n/u)
-    .map(line => line.trim())
-    .filter(line => line && !driverTrace.test(line) && !pointing.test(line) && !coordinates.test(line) && !(located && direction.test(line)))
-    .join(' ');
+  return text.split('\n').map(line => line.split(/(?<=[。！？!?])|(?<=\.)(?=\s)/u).map(part => {
+    if (driverTrace.test(part) || visualCue.test(part) || coordinates.test(part)) return '';
+    if (click.test(part)) return located ? '' : menuPath(part.trim());
+    return located && direction.test(part) ? '' : part;
+  }).join('').trim()).join('\n').trim();
 }
 
 export function settleMissingScreenMark(terminal: Terminal, messages: readonly Message[], ui: 'zh' | 'en'): Terminal {
@@ -66,7 +75,7 @@ export function settleMissingScreenMark(terminal: Terminal, messages: readonly M
     const desktop = parseCuaToolName(call.name);
     if (desktop && CUA_READONLY_TOOLS.has(desktop)) continue;
     onlyPointing = false;
-    if (desktop || /^(computer|computer_use)$/i.test(call.name)) noInput = false;
+    if (desktop || /^(computer|computer_use|browser|browser_action|bash)$/i.test(call.name)) noInput = false;
   }
 
   const prompt = messages.find(message => message.role === 'user')?.content ?? '';
@@ -74,14 +83,33 @@ export function settleMissingScreenMark(terminal: Terminal, messages: readonly M
   const target = readTarget(last.error ?? '');
   const error = missingScreenMarkText(detectMessageLanguage(request) ?? ui, noInput, target?.position, target?.name);
   const final = messages.findLast(message => message.role === 'assistant' && message.content?.trim());
-  const rawDetail = independentAccount(extractTaskOutcome(final?.content).text, !!target);
+  const { text, outcome } = extractTaskOutcome(final?.content);
+  // Prefer the terminal's verified account. Going back to the model after a
+  // denial or a sensitive hand-back would discard the host's corrections.
+  const priorReport = terminal.data.sensitiveStepReport;
+  const denied = messages.some(message => message.toolResults?.some(result =>
+    !result.success && result.metadata?.executionStarted === false && result.metadata.denialSource === 'user'
+    && (result.metadata.hostReason as { code?: unknown } | undefined)?.code === HostReasonCode.PermissionDeniedByUser));
+  const detail = terminal.type === 'task_completed' ? terminal.data.conclusion : terminal.data.rawDetail;
+  const account = priorReport ?? (onlyPointing ? text : detail ?? (denied ? '' : text));
+  const reason = outcome?.reason;
+  const withoutReason = reason ? account.split('\n\n').filter(part => part !== reason).join('\n\n') : account;
+  // The first paragraph of an existing hand-back is host copy, including its
+  // own "Neo did not click" guarantee. Filter only the independent account.
+  const [receipt, ...rest] = withoutReason.split('\n\n');
+  const filtered = priorReport
+    ? [receipt, independentAccount(rest.join('\n\n'), !!target)].filter(Boolean).join('\n\n')
+    : independentAccount(withoutReason, !!target);
+  const denial = denied && terminal.type === 'task_error' && !priorReport
+    ? independentAccount(terminal.data.error, !!target) : '';
+  const rawDetail = [denial, filtered].filter(Boolean).join('\n\n');
   return {
     type: 'task_error',
     data: {
       error, outcome: { status: 'partial' },
       ...(terminal.data.desktopVerification && { desktopVerification: terminal.data.desktopVerification }),
       ...(rawDetail && { rawDetail }),
-      ...(onlyPointing && { sensitiveStepReport: [error, rawDetail].filter(Boolean).join('\n\n') }),
+      ...((onlyPointing || priorReport) && { sensitiveStepReport: [error, rawDetail].filter(Boolean).join('\n\n') }),
     },
   };
 }

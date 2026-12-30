@@ -106,3 +106,36 @@ it('keeps the Notes observation without the driver trace seen in installed-zh1',
   expect(result.data.rawDetail).toBe(detail);
   expect(result.data.sensitiveStepReport).toBe(zh + '\n\n' + detail);
 });
+
+it.each([
+  ['请指给我看。', '备忘录已打开。', '我已经帮你标好了。请看屏幕上的红点。', zh],
+  ['Show me where to sign in.', 'Notes is open.', 'I placed a marker on the button.', en],
+])('discards invented visual directions while keeping independent observations for %s', (prompt, note, claims, expected) => {
+  const ok = { success: true, output: 'ok' };
+  const result = run('__NEO_TASK_OUTCOME__{"status":"done"}\n' + note + '\n' + claims, [
+    ['ToolSearch', ok], ['mcp__cua-driver__list_windows', ok], ['ToolSearch', ok], [look, ok], ['ToolSearch', ok], [point, unavailable],
+  ], prompt);
+  expect(result.data.rawDetail).toBe(note);
+  expect(result.data.sensitiveStepReport).toBe(expected + '\n\n' + note);
+});
+
+it('preserves file names, links, amounts and line breaks in a mixed account', () => {
+  const detail = 'report.pdf\nhttps://example.com/a\n合计 12,500 元。';
+  expect(run(detail + '\n标好了。', [['Read', { success: true }], [point, unavailable]]).data.rawDetail).toBe(detail);
+});
+
+it('keeps a usable menu path without click claims when the receipt lacks location', () => {
+  const error = 'That app is not in front.';
+  const result = run('请点击菜单栏的「工具」，再点击「裁剪」。我已经点击了。', [[point, { ...unavailable, error }]], '请指出菜单项');
+  expect(result.data.rawDetail).toBe('「工具」 → 「裁剪」');
+});
+
+it('keeps an existing sensitive receipt instead of reintroducing the helper’s payment claim', () => {
+  const payment = { success: true, metadata: {
+    code: 'SENSITIVE_STEP_HANDBACK', outcome: 'done_by_user', executionStarted: false, sensitiveStepKind: 'payment',
+  } };
+  const result = run('I made the payment. I placed a marker there.', [['mcp__cua-driver__click', payment], [point, unavailable]]);
+  expect(result.data.sensitiveStepReport).toEqual(expect.stringContaining(en.split(' Neo')[0]));
+  expect(result.data.sensitiveStepReport).toMatch(/亲手完成了付款|completed the payment yourself/);
+  expect(JSON.stringify(result.data)).not.toMatch(/I made|marker there/);
+});
