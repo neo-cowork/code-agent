@@ -93,10 +93,12 @@ export function splitCronRunReports(result: unknown): { earlier: CronRunReport[]
   return reports.length > 1 ? { earlier: reports.slice(0, -1), current: reports.at(-1) } : { earlier: reports };
 }
 
-/** True once every step the user could still approve late has an answer (approved or declined). */
-export function areLateApprovalsAnswered(result: unknown): boolean {
+/** Where the steps that timed out stand: 'open' while the user can still approve one of them. */
+export function readLateApprovalStage(result: unknown): 'open' | 'declined' | 'continuing' | 'unfinished' {
   const replayable = readUnattendedApprovalDenials(result).filter(isReplayableUnattendedDenial);
-  if (replayable.length === 0) return false;
-  const answered = new Set(readDeniedApprovalReplays(result).map((replay) => replay.approvalId));
-  return replayable.every((denial) => answered.has(denial.approvalId));
+  const replays = readDeniedApprovalReplays(result);
+  const answers = replayable.map((denial) => replays.find((replay) => replay.approvalId === denial.approvalId));
+  if (answers.length === 0 || answers.includes(undefined)) return 'open';
+  if (answers.some((answer) => answer?.status === 'continuing' || answer?.status === 'waiting_for_run')) return 'continuing';
+  return answers.some((answer) => answer?.status === 'declined') ? 'declined' : 'unfinished';
 }

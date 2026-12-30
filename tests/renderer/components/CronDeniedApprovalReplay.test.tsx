@@ -421,14 +421,21 @@ describe('AutomationReviewInbox — denied approval replay', () => {
 describe('run list line after the late approval is answered', () => {
   // Found in the live run: after "No thanks" the row still told the user to approve it in the details.
   const marker = { count: 1, partialReport: true, steps: [{ tool: 'Bash', summary: 'ls', reason: 'timeout' as const }] };
-  const answered = (status: 'declined' | 'continuing') => [{
-    approvalId: BASH_DENIAL.approvalId, tool: 'Bash', status, executedAt: NOW, continuationState: status === 'declined' ? 'declined' : 'running',
+  const answered = (status: 'declined' | 'continuing' | 'failed') => [{
+    approvalId: BASH_DENIAL.approvalId, tool: 'Bash', status, executedAt: NOW,
+    continuationState: status === 'declined' ? 'declined' : status === 'failed' ? 'stopped' : 'running',
   }];
 
   it.each([
-    ['zh', '可在详情中批准后补跑', '已生成部分报告；有步骤未获批准（等批准超时，没有人处理）。'],
-    ['en', 'can be re-run after you approve it', 'Partial report ready; a step was not approved (nobody approved it in time).'],
-  ] as const)('offers approval only while a step is still unanswered (%s)', (language, offer, closed) => {
+    ['zh', '可在详情中批准后补跑', {
+      declined: '已生成部分报告；有步骤未获批准（等批准超时，没有人处理）。',
+      continuing: '你已批准，正在接着做。', failed: '你批准后接着做了，但没有做完。',
+    }],
+    ['en', 'can be re-run after you approve it', {
+      declined: 'Partial report ready; a step was not approved (nobody approved it in time).',
+      continuing: 'You approved the step; the task is continuing.', failed: 'The task continued after you approved the step, but did not finish.',
+    }],
+  ] as const)('offers approval only while a step is still unanswered, then says what became of it (%s)', (language, offer, closed) => {
     useAppStore.setState({ language });
     const rowText = (result: Record<string, unknown>): string => {
       cleanup();
@@ -442,9 +449,9 @@ describe('run list line after the late approval is answered', () => {
     };
 
     expect(rowText({ unattendedApprovalDenials: [BASH_DENIAL] })).toContain(offer);
-    for (const status of ['declined', 'continuing'] as const) {
+    for (const status of ['declined', 'continuing', 'failed'] as const) {
       const text = rowText({ unattendedApprovalDenials: [BASH_DENIAL], deniedApprovalReplays: answered(status) });
-      expect(text).toContain(closed);
+      for (const [other, sentence] of Object.entries(closed)) expect(text.includes(sentence)).toBe(other === status);
       expect(text).not.toContain(offer);
     }
     // One of two steps answered: the other can still be approved, so the offer stays.

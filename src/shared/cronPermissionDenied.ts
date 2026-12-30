@@ -66,10 +66,16 @@ const PARTIAL_RUN_SENTENCE = {
   en: 'Partial report ready; a step was not approved ({reason}) and can be re-run after you approve it.',
 } as const;
 
-/** Every late approval of this run already has an answer (approved or "No thanks"): nothing left to offer. */
-const PARTIAL_RUN_ANSWERED_SENTENCE = {
+/** The user said "No thanks": nothing left to offer. */
+const PARTIAL_RUN_DECLINED_SENTENCE = {
   zh: '已生成部分报告；有步骤未获批准（{reason}）。',
   en: 'Partial report ready; a step was not approved ({reason}).',
+} as const;
+
+/** The step was approved after the timeout, so "not approved" is no longer true. */
+const LATE_APPROVED_SENTENCE = {
+  continuing: { zh: '你已批准，正在接着做。', en: 'You approved the step; the task is continuing.' },
+  unfinished: { zh: '你批准后接着做了，但没有做完。', en: 'The task continued after you approved the step, but did not finish.' },
 } as const;
 
 /**
@@ -79,13 +85,14 @@ const PARTIAL_RUN_ANSWERED_SENTENCE = {
 export function cronPermissionDeniedRunSentence(
   marker: CronPermissionDeniedMarker,
   language: 'zh' | 'en',
-  lateApprovalsAnswered = false,
+  lateApprovals: 'open' | 'declined' | keyof typeof LATE_APPROVED_SENTENCE = 'open',
 ): string {
+  if (lateApprovals === 'continuing' || lateApprovals === 'unfinished') return LATE_APPROVED_SENTENCE[lateApprovals][language];
   const reasons = [...new Set(marker.steps.map((step) => step.reason))];
   if (marker.partialReport) {
     if (reasons.length === 0) return '';
     const joined = reasons.map((reason) => cronPermissionDeniedReasonText(reason, language)).join(REASON_JOINER[language]);
-    return (lateApprovalsAnswered ? PARTIAL_RUN_ANSWERED_SENTENCE : PARTIAL_RUN_SENTENCE)[language].replace('{reason}', joined);
+    return (lateApprovals === 'declined' ? PARTIAL_RUN_DECLINED_SENTENCE : PARTIAL_RUN_SENTENCE)[language].replace('{reason}', joined);
   }
   return reasons
     .map((reason) => RUN_SENTENCE[language].replace('{reason}', cronPermissionDeniedReasonText(reason, language)))
