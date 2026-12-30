@@ -36,6 +36,7 @@ import { excelAutomateSchema as schema } from './excelAutomate.schema';
 import { createFileArtifact } from '../../artifacts/artifactMeta';
 import { materializeExcelGenerateOutput, resolveExcelWriteTargets } from './resolveExcelWriteTargets';
 import { describeWorkbookCharts } from './workbookCharts';
+import { describeEmptyHeaders } from './workbookHeaders';
 import { resolveInputPath } from '../../utils/resolveInputPath';
 import { getResourceLockManager } from '../../../services/infra/resourceLockManager';
 import { getFileMutationActorId } from '../file/fileMutationIdentity';
@@ -488,6 +489,8 @@ export async function executeExcelAutomate(
 
       const charts = await describeWorkbookCharts(filePath);
       if (charts) output += `\n${charts}\n`;
+      const emptyHeaders = await describeEmptyHeaders(filePath);
+      if (emptyHeaders) output += `\n${emptyHeaders}\n`;
 
       if (errors.length > 0) {
         output += `\n错误详情:\n`;

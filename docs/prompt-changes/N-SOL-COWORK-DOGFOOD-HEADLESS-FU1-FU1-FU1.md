@@ -47,7 +47,15 @@
 8. **过程文件口径（`requestedOutputs.ts`、`commandProducedFiles.ts`、`newOfficeFiles.ts`、`deliverableClassification.ts`）**
    - `./.work/` 和 `prompts/` 里的文件按过程文件处理，不作为成品挂卡，也不算“请求的文件已写出”；用户按路径点名的文件除外。这一条不改提示词文字，影响的是收尾时哪些文件参与核对。
 
+9. **r21 验收轮之后的口径（`taskManager.schema.ts`、`builtinSkillsData.ts`、`frontend-slides/SKILL.md`、`workbookHeaders.ts`、`excelEdit.ts`）**
+   - 任务清单的标题写法：用用户的语言写结果，不写工具名。原因：r21 英文 `/ppt` 会话的步骤清单是中文，还夹着工具名。两句是改写原句，默认工具表总量没有增加（5683 / 上限 5712）。
+   - `/ppt`：没有背景图时用用户的语言写“纯文字版，没有背景图”，脚本输出里的 `backgrounds were skipped` 不抄进回复；文件链接上的字也用用户的语言。原因：r21 中文回复照抄了这句英文，英文回复的链接写成“打开 progress.pptx”。
+   - `/research-brief-and-split` 加第 6 步：brief 保存后重读一遍，日期、星期、人名、数字逐个对照引用的那一行。原因：r21 中文 brief 同一件事一处写“周一”、一处写“周日”。
+   - `validate_formulas` 点名“下面有数、标题却空着”的表头格。原因：r21 英文第 3 次 `/xlsx` 会话的占比列没有标题，回复里却写着 Share。
+   - 带图表或批注的工作簿用 `ExcelAutomate` 编辑失败时，返回里直接写文件没有改动、改用生成它的脚本重新保存、对用户只说表格改了什么。原因：r21 中文第 1 次会话把内部工具名和报错说给了用户。
+   - 不改提示词文字的两处：`patch` 收到没带编号但标题相同的步骤时更新原来那一条（`taskManager.ts`），中文标题不再被加上 ing（`taskStore.ts`）；内置预览给没有存结果的公式补上重算值（`workbookDisplay.ts`）。
+
 ## 关联回归与提示门回执
 
-- 单测覆盖：`tests/unit/services/skills/builtinSkillScratchGuidance.test.ts`、`tests/security/skillTempWriteRedirect.test.ts`、`tests/unit/tools/modules/network/excelGenerate.test.ts`、`tests/unit/tools/modules/network/readXlsx.test.ts`、`tests/unit/tools/modules/excel/excelAutomate.test.ts`、`tests/unit/tools/modules/excel/workbookCharts.test.ts`、`tests/unit/tools/fullAccessOfficeSkillsPaths.hermetic.test.ts`；第 5–8 条另见 `tests/unit/services/skills/frontendSlidesMerge.test.ts`、`tests/unit/tools/modules/network/xlsxCellView.test.ts`、`tests/unit/tools/modules/network/readXlsx.openpyxl.test.ts`、`tests/unit/agent/runtime/artifactRenderReview.sheetPages.test.ts`、`tests/unit/agent/runtime/deliverablePlaceholderContext.test.ts`、`tests/unit/agent/runtime/requestedOutputs.skillScratch.test.ts`。
+- 单测覆盖：`tests/unit/services/skills/builtinSkillScratchGuidance.test.ts`、`tests/security/skillTempWriteRedirect.test.ts`、`tests/unit/tools/modules/network/excelGenerate.test.ts`、`tests/unit/tools/modules/network/readXlsx.test.ts`、`tests/unit/tools/modules/excel/excelAutomate.test.ts`、`tests/unit/tools/modules/excel/workbookCharts.test.ts`、`tests/unit/tools/fullAccessOfficeSkillsPaths.hermetic.test.ts`；第 5–8 条另见 `tests/unit/services/skills/frontendSlidesMerge.test.ts`、`tests/unit/tools/modules/network/xlsxCellView.test.ts`、`tests/unit/tools/modules/network/readXlsx.openpyxl.test.ts`、`tests/unit/agent/runtime/artifactRenderReview.sheetPages.test.ts`、`tests/unit/agent/runtime/deliverablePlaceholderContext.test.ts`、`tests/unit/agent/runtime/requestedOutputs.skillScratch.test.ts`；第 9 条见 `tests/unit/tools/modules/planning/taskManager.test.ts`、`tests/unit/services/planningTaskStore.tree.test.ts`、`tests/unit/tools/modules/excel/workbookHeaders.test.ts`、`tests/unit/tools/excel/excelEdit.test.ts`、`tests/unit/ipc/settings.excelJson.ipc.test.ts`。
 - 提示门回执路径（由 `npx tsx scripts/check-prompt-gate-evidence.ts --receipt-path` 解析，不手动编辑）：`docs/eval/prompt-receipts/b723dc476b23baf5f0a3562d3795bcfd64db2208dfd0308e98711ba003d81623.json`。

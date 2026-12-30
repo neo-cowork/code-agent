@@ -6,6 +6,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import ExcelJS from 'exceljs';
 import { openpyxlWorkbook } from '../../../../helpers/openpyxlWorkbook';
 import type {
   ToolContext,
@@ -580,6 +581,26 @@ describe('excelAutomateModule (native)', () => {
         const r = await run({ action, file_path: file, ...(action === 'validate_formulas' ? { recalc: true } : {}) });
         expect(r.ok).toBe(true);
         if (r.ok) expect(r.output).toContain(expected);
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    });
+
+    // 真跑 en/r21-xlsx-3：占比列有公式、标题格 E3 是空的，回复里却写着 Share。
+    it('names a column whose header cell is empty', async () => {
+      const dir = mkdtempSync(path.join(os.tmpdir(), 'excel-automate-headers-'));
+      try {
+        const file = path.join(dir, 'region-summary.xlsx');
+        const workbook = new ExcelJS.Workbook();
+        const sheet = workbook.addWorksheet('区域汇总');
+        sheet.addRows([['区域', '销售额'], ['华东', 169000, { formula: 'B2/400000' }]]);
+        await workbook.xlsx.writeFile(file);
+        executePythonScriptMock.mockResolvedValue({
+          success: true, total_formulas: 1, total_errors: 0, status: 'clean', recalc_requested: true, recalculated: true, error_summary: [], formula_values: [], omitted_formula_values: 0,
+        });
+        const r = await run({ action: 'validate_formulas', file_path: file, recalc: true });
+        expect(r.ok).toBe(true);
+        if (r.ok) expect(r.output).toContain('列标题空着，下面却有数: 区域汇总!C1。补上标题再重新保存。');
       } finally {
         rmSync(dir, { recursive: true, force: true });
       }

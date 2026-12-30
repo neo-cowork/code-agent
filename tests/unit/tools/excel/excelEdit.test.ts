@@ -5,6 +5,7 @@ import * as path from 'path';
 import ExcelJS from 'exceljs';
 import { executeExcelEdit } from '../../../../src/host/tools/excel/excelEdit';
 import type { ToolContext } from '../../../../src/host/tools/types';
+import { openpyxlWorkbook } from '../../../helpers/openpyxlWorkbook';
 
 // executeExcelEdit 不读 context；按 excelAutomate.test.ts 的夹具惯例给最小形状。
 function makeCtx(workingDirectory: string): ToolContext {
@@ -217,6 +218,26 @@ describe('executeExcelEdit delete_columns missing from', () => {
       const reread = new ExcelJS.Workbook();
       await reread.xlsx.readFile(file);
       expect(reread.getWorksheet('原始数据')!.getCell('A1').value).toBe('单价');
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+// 真跑 zh/r21-xlsx-1：表格带图表时编辑失败，返回的是英文内部报错，模型转头对用户说“ExcelAutomate 的编辑通道会报错”。
+describe('executeExcelEdit 带图表或批注的工作簿', () => {
+  it.each([['chart', { chart: true }], ['comment', { cellNote: true }]])('leaves the file alone and says how to go on (%s)', async (_name, parts) => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'excel-edit-chart-'));
+    try {
+      const file = path.join(dir, 'region-summary.xlsx');
+      const bytes = await openpyxlWorkbook({ sheetName: '区域汇总', cells: { A1: '区域', B1: '销售额' }, ...parts });
+      await fs.writeFile(file, bytes);
+      const result = await executeExcelEdit({ file_path: file, operations: [{ action: 'set_cell', cell: 'A9', value: '说明' }] }, makeCtx(dir));
+      expect(result.success).toBe(false);
+      expect(result.error).toContain('The workbook was not changed');
+      expect(result.error).toContain('Change the script that built the workbook');
+      expect(result.error).not.toMatch(/undefined|snapshot|ExcelAutomate/);
+      expect((await fs.readFile(file)).equals(bytes)).toBe(true);
     } finally {
       await fs.rm(dir, { recursive: true, force: true });
     }

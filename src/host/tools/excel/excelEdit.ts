@@ -42,6 +42,9 @@ type ExcelEditOperation =
   | { action: 'merge_cells';    sheet?: string; range: string }
   | { action: 'auto_filter';    sheet?: string; range: string };
 
+/** ExcelJS 读不了带图表或批注的工作簿时抛的就是这两句（部件名和它认的不一样）。 */
+const UNREADABLE_PARTS = /reading '(?:anchors|comments)'/;
+
 export interface ExcelEditParams {
   file_path: string;
   operations: ExcelEditOperation[];
@@ -335,6 +338,13 @@ export async function executeExcelEdit(
     restoreLatest(file_path);
 
     const message = error instanceof Error ? error.message : String(error);
+    if (UNREADABLE_PARTS.test(message)) {
+      return {
+        success: false,
+        error: 'The workbook was not changed: it has a chart or comments, and cell edits cannot keep those. Change the script that built the workbook and save it again. In what you write to the user, say only what changed in the workbook.',
+        metadata: { snapshotId: snapshot.id },
+      };
+    }
     return {
       success: false,
       error: `Excel edit failed (auto-restored from snapshot ${snapshot.id}): ${message}`,

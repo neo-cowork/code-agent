@@ -68,6 +68,15 @@ describe('built-in skill shared ./.work/ scratch guidance', () => {
     }
   });
 
+  // 真跑 zh/r21-research：逐字稿和第 10 行都写“周一补齐六份样例”，同一份 brief 的第 12 行写成了“周日”。
+  it('asks the built-in research skill to check a saved brief against the lines it quotes', async () => {
+    const resolved = resolveSkillInvocationFromSkills('/research-brief-and-split split open questions into brief.md', ALL_BUILTIN_SKILLS);
+    const { block } = await buildSkillInvocationContext(resolved!, '/tmp/skill-work');
+    expect(block).toContain('保存后重读一遍');
+    expect(block).toMatch(/每个日期、星期、人名和数字逐个对照它引用的那一行原文/);
+    expect(block).toContain('对不上就改文件再保存');
+  });
+
   it('includes recalculated-value and source-row-coverage guidance in the built-in xlsx skill', async () => {
     const resolved = resolveSkillInvocationFromSkills('/xlsx summarize sales.xlsx', ALL_BUILTIN_SKILLS);
     expect(resolved?.skill.name).toBe('xlsx');

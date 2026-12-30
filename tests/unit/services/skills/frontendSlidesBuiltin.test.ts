@@ -138,6 +138,11 @@ describe('packaged frontend-slides builtin', () => {
       expect(skill.promptContent).not.toContain('.Codex');
     }
     expect(ppt!.promptContent).toBe(slides!.promptContent);
+    // 真跑 zh/r21-ppt、en/r21-ppt：中文回复照抄了脚本输出 backgrounds were skipped，英文回复的链接写成“打开 progress.pptx”。
+    expect(ppt!.promptContent).not.toMatch(/(?:必须包含|原样写进最终回复|并包含)[^。\n]*backgrounds were skipped|backgrounds were skipped`。把这句原样/);
+    expect(ppt!.promptContent).toContain('不要抄进回复');
+    expect(ppt!.promptContent).toContain('最终回复用用户的语言写明这是纯文字版、没有背景图');
+    expect(ppt!.promptContent).toContain('文件链接上的字也用用户的语言');
     expect(service.getSkillsForContext().map((skill) => skill.name)).toEqual(
       expect.arrayContaining(['frontend-slides', 'ppt']),
     );

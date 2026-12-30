@@ -44,7 +44,7 @@ user-invocable: true
    - `<topic-slug>.pdf`（仅在有背景图时；请求点名了位置时同样写到那里）
 4. 素材不足时，最多只做 **1 轮澄清**（第 3.5 步的风格选择是独立的一问，不计入）；如果用户目标已经足够明确，就直接继续，不要反复确认。
 5. **图片 prompt 绝对不要包含任何文字内容**。AI 生成的图片只作为视觉背景/装饰。所有标题、要点等文字由 pptxgenjs 在合成阶段叠加。
-6. **`image_generate` 不可用或失败时禁止重试。** 立刻用 `--text-only` 出纯文字 deck，最终回复必须包含 `backgrounds were skipped`。不要换提示词、不要对同一页或后续页再调图片。
+6. **`image_generate` 不可用或失败时禁止重试。** 立刻用 `--text-only` 出纯文字 deck，最终回复用用户的语言写明这是纯文字版、没有背景图（中文如「纯文字版，没有背景图」，英文如 "text-only, no background images"）。不要换提示词、不要对同一页或后续页再调图片。
 7. **把 deck 交给另一个 agent 做**（子任务、后台任务）时，任务说明里写明成品的文件名和位置，并要求它按硬规则 2 交付；汇报完成前自己核对那个位置上的 PPTX 存在且非空。
 
 ## 参数理解
@@ -181,17 +181,17 @@ node "$SKILL_DIR/scripts/merge-to-pptx-hybrid.mjs" <slide-deck-dir> --text-only 
 node "$SKILL_DIR/scripts/merge-to-pdf.mjs" <slide-deck-dir> [--output <pdf-path>]
 ```
 
-没有图片时不要跑 PDF 脚本。`--text-only` 不读背景图；stdout 会出现 `backgrounds were skipped`。把这句原样写进最终回复，然后结束，不要再试图片。
+没有图片时不要跑 PDF 脚本。`--text-only` 不读背景图；stdout 会出现 `backgrounds were skipped`，这是给你看的脚本输出，不要抄进回复。按硬规则 6 用用户的语言说明没有背景图，然后结束，不要再试图片。
 
 如果 `node` 或脚本本身报错，告诉用户缺少哪一项，并保留已生成的 `outline.md` 和 `slides.json`。
 
 ### 6. 交付
 
-完成后用用户语言汇报：
+完成后用用户语言汇报，文件链接上的字也用用户的语言（英文回复写 `[Open progress.pptx](!open:progress.pptx)`，不写「打开」）：
 - 主题
 - 风格
 - 产出目录
-- 图片数量；若走了纯文字路径，图片数量写 0，并包含 `backgrounds were skipped`
+- 图片数量；若走了纯文字路径，写明是纯文字版、没有背景图（硬规则 6）
 - PPTX / PDF 路径（请求点名了成品位置时，就是那个位置）
 
 交付前必须验证：
