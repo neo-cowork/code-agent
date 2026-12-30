@@ -159,8 +159,13 @@ describe('shared application feedback surface', () => {
       expect(welcome.style.marginLeft).toBe('');
       await act(async () => { useAppStore.setState({ sidebarCollapsed: true }); });
       expect(welcome.style.marginLeft).toBe('312px');
-      await act(async () => { meetings.getState().clear(); });
+      rerender(<>{shell}<div data-virtuoso-first-item-index="0"><div role="log">Conversation</div></div></>);
+      await act(async () => { await Promise.resolve(); });
+      const conversation = screen.getByRole('log').parentElement!;
       expect(welcome.style.marginLeft).toBe('');
+      expect(conversation.style.marginLeft).toBe('312px');
+      await act(async () => { meetings.getState().clear(); });
+      expect(conversation.style.marginLeft).toBe('');
     } finally {
       cleanup();
       meetings.getState().clear();

@@ -216,7 +216,7 @@ function useMeetingClearance() {
       // title would let the summary or the next row scroll under the card.
       const content = meeting && (focused
         ? toolbar?.nextElementSibling
-        : document.querySelector('[data-testid="cron-center-panel"], [data-testid="chat-welcome"]'));
+        : document.querySelector('[data-testid="cron-center-panel"], [data-testid="chat-welcome"], [data-virtuoso-first-item-index]'));
       if (!resize && pane === content && meeting === slot) return;
       slot = meeting;
       if (pane !== content) {
