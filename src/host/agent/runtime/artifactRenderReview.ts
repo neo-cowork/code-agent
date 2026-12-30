@@ -33,6 +33,7 @@ import {
   type ImageQualityCheckOptions,
   type ImageQualityCheckResult,
 } from '../../tools/media/imageQualityCheck';
+import { loadXlsxCellView } from '../../tools/modules/network/xlsxCellView';
 import {
   collectDeliverableClaims,
   normalizeDeliverablePath,
@@ -373,8 +374,13 @@ async function sheetHasDrawingOrChart(filePath: string, worksheet: ExcelJS.Works
 
 async function checkXlsxStructure(filePath: string): Promise<ArtifactRenderIssue[]> {
   try {
-    const workbook = new ExcelJS.Workbook();
-    await workbook.xlsx.readFile(filePath);
+    // openpyxl 写的批注、图表内置读取器读不了：这里只看单元格，空表豁免另读原文件里的关系。
+    const { workbook, withoutVisualParts, firstError } = await loadXlsxCellView(filePath);
+    if (withoutVisualParts) {
+      logger.warn('xlsx read without its drawings, charts, pictures and cell notes; the sheet check covers cells only', {
+        reason: firstError,
+      });
+    }
     if (workbook.worksheets.length === 0) {
       return [{ file: filePath, page: 1, kind: 'overflow', description: '工作簿没有工作表', severity: 'high' }];
     }

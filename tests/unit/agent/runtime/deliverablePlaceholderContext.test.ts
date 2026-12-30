@@ -9,6 +9,7 @@ import {
   type PlaceholderScanInput,
 } from '../../../../src/host/agent/runtime/deliverablePlaceholderScan';
 import { runDeliverableDiskCheckGate } from '../../../../src/host/agent/runtime/deliverableDiskCheck';
+import { openpyxlWorkbook } from '../../../helpers/openpyxlWorkbook';
 
 async function makeScanInput(filePath: string): Promise<PlaceholderScanInput> {
   const stats = await fs.stat(filePath);
@@ -235,6 +236,35 @@ describe('deliverablePlaceholderScan context rules (md, docx, pptx)', () => {
       await writePptx(markersOnlySlide, [['待补充', '【待补内容】']]);
       expect(await scanDeliverablesForPlaceholders([await makeScanInput(markersOnlySlide)])).toHaveLength(1);
       expect((await runGate(workRoot, 'markers-only.pptx')).action).toBe('repair');
+    });
+  });
+
+  // 模型用 openpyxl 写出的工作簿：批注、图表的部件名与 Excel 存的不同，内置读取器原本读不开，整份文件被跳过。
+  describe.each([
+    ['a cell note and a chart', { cellNote: true, chart: true }],
+    ['a chart', { chart: true }],
+    ['a cell note', { cellNote: true }],
+  ] as const)('xlsx: a workbook written by openpyxl with %s is still scanned', (_title, visual) => {
+    it('passes finished numbers and real progress in a cell', async () => {
+      const file = path.join(workRoot, 'summary.xlsx');
+      await fs.writeFile(file, await openpyxlWorkbook({
+        sheetName: '区域汇总',
+        cells: { A1: '区域', B1: '销售额', A2: '华东', B2: '169000', A3: '合计', B3: '400000', A4: '备注', B4: '剩余 6 条待补测，计划下周一补完。' },
+        ...visual,
+      }));
+      expect(await scanDeliverablesForPlaceholders([await makeScanInput(file)])).toEqual([]);
+      expect((await runGate(workRoot, 'summary.xlsx')).action).toBe('pass');
+    });
+
+    it('reports a placeholder sitting in a cell with its sheet and row', async () => {
+      const file = path.join(workRoot, 'summary.xlsx');
+      await fs.writeFile(file, await openpyxlWorkbook({
+        sheetName: '区域汇总', cells: { A1: '区域', B1: '销售额', A2: '华东', B2: '结论：待补充' }, ...visual,
+      }));
+      const findings = await scanDeliverablesForPlaceholders([await makeScanInput(file)]);
+      expect(findings).toHaveLength(1);
+      expect(findings[0].hits).toEqual([expect.objectContaining({ location: '区域汇总 第 2 行', fragment: '华东 | 结论：待补充' })]);
+      expect((await runGate(workRoot, 'summary.xlsx')).action).toBe('repair');
     });
   });
 });

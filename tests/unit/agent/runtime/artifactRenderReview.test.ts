@@ -48,6 +48,7 @@ import { readbackFileEvidence } from '../../../../src/host/agent/runtime/fileEvi
 import { rasterizePdfToImages } from '../../../../src/host/tools/media/officeRaster';
 import { ARTIFACT_RENDER_REVIEW, TURN_OUTCOME } from '../../../../src/shared/constants/agent';
 import type { Message } from '../../../../src/shared/contract';
+import { openpyxlWorkbook } from '../../../helpers/openpyxlWorkbook';
 import { writeCleanDocx, writeMarkdownResidueDocx, writeOverflowDocx } from './artifactRenderReview.fixtures';
 
 const workRoot = path.join(os.tmpdir(), `artifact-render-review-${process.pid}-${Date.now()}`);
@@ -455,6 +456,33 @@ describe('xlsx structure check', () => {
     );
     zip.file('xl/drawings/drawing1.xml', '<xdr:wsDr xmlns:xdr="http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing"/>');
     writeFileSync(filePath, await zip.generateAsync({ type: 'nodebuffer' }));
+    const { result, stamp } = await runVisualCloseGate([filePath], xlsxVisualDeps());
+    expect(stamp?.issues).toEqual([]);
+    expect(result.action).toBe('pass');
+  });
+
+  it.each([
+    ['批注', { cellNote: true, chart: false }],
+    ['图表', { cellNote: false, chart: true }],
+    ['批注和图表', { cellNote: true, chart: true }],
+  ] as const)('模型用 openpyxl 写的表格（带%s）不报「xlsx 无法打开」', async (_title, visual) => {
+    mkdirSync(workRoot, { recursive: true });
+    const filePath = path.join(workRoot, 'openpyxl-summary.xlsx');
+    writeFileSync(filePath, await openpyxlWorkbook({
+      sheetName: '区域汇总',
+      cells: { A1: '区域', B1: '销售额', A2: '华东', B2: '169000', A3: '合计', B3: '400000' },
+      ...visual,
+    }));
+    const { result, stamp } = await runVisualCloseGate([filePath], xlsxVisualDeps());
+    expect(stamp?.issues).toEqual([]);
+    expect(stamp?.status).toBe('passed');
+    expect(result.action).toBe('pass');
+  });
+
+  it('openpyxl 写的图表页（没有单元格）不报空表', async () => {
+    mkdirSync(workRoot, { recursive: true });
+    const filePath = path.join(workRoot, 'openpyxl-chart-only.xlsx');
+    writeFileSync(filePath, await openpyxlWorkbook({ sheetName: '图', cells: {}, chart: true }));
     const { result, stamp } = await runVisualCloseGate([filePath], xlsxVisualDeps());
     expect(stamp?.issues).toEqual([]);
     expect(result.action).toBe('pass');

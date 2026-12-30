@@ -32,6 +32,7 @@ import { readFile, stat } from 'node:fs/promises';
 import { dirname, relative } from 'node:path';
 import { TURN_OUTCOME } from '../../../shared/constants/agent';
 import { createLogger } from '../../services/infra/logger';
+import { loadXlsxCellView } from '../../tools/modules/network/xlsxCellView';
 import {
   PLACEHOLDER_BARE_WORD_SOURCE,
   PLACEHOLDER_TEXT_PATTERN_SOURCE,
@@ -512,9 +513,14 @@ async function extractDocxSegments(buffer: Buffer): Promise<TextSegment[]> {
 }
 
 async function extractXlsxSegments(path: string): Promise<TextSegment[]> {
-  const { default: ExcelJS } = await import('exceljs');
-  const workbook = new ExcelJS.Workbook();
-  await workbook.xlsx.readFile(path);
+  // openpyxl 写的批注、图表内置读取器读不了：占位符只看单元格，读不开时去掉这些部件再读（xlsxCellView）。
+  const { workbook, withoutVisualParts, firstError } = await loadXlsxCellView(path);
+  if (withoutVisualParts) {
+    logger.warn('deliverable placeholder scan read the workbook without its drawings, charts, pictures and cell notes', {
+      path,
+      reason: firstError,
+    });
+  }
   const segments: TextSegment[] = [];
   for (const sheet of workbook.worksheets) {
     // eachRow 的第二参就是 xlsx 真实行号（read_xlsx 同口径），跳空行的行号语义一致。
