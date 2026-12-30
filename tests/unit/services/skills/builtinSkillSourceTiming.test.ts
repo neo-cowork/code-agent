@@ -38,7 +38,7 @@ describe('timing and date limits taken from the sources', () => {
     'qualifier rule: a limit stays a limit, and a day inside it is no conflict: %s',
     async (prompt) => {
       const block = await delivered(prompt);
-      expect(block).toContain('Keep the qualifier of every date or day (before, by, on, after, no later than)');
+      expect(block).toContain('Keep the qualifier of every date or day (before, by, on, after, no later than, tentatively)');
       expect(block).toContain('Add no qualifier the source does not have');
       expect(block).toContain('writing "by Friday" is an error');
       expect(block).toContain('Report a date conflict only when no date can satisfy both statements, or when a source contradicts itself');
@@ -52,7 +52,7 @@ describe('timing and date limits taken from the sources', () => {
     async (prompt) => {
       const block = await delivered(prompt);
       expect(block).toContain('Owners and deadlines the sources really do not give are still marked as pending, real conflicts are still reported');
-      expect(block).toContain('when the sources do not say whether two events are the same one, say that instead of calling it a conflict');
+      expect(block).toContain('when the sources do not say whether two events are the same one, say that instead of calling it a conflict or an inconsistency');
     },
   );
 
@@ -70,6 +70,7 @@ describe('timing and date limits taken from the sources', () => {
   it('the deck skill reports the dates and prerequisites of a page in the words of that page', async () => {
     const report = lineOf(await delivered('/ppt make a deck'), '汇报里提到某一页的日期');
     expect(report).toContain('照那一页的原话');
+    expect(report).toContain('日期带“前”“之后”“暂定”这类限定词的一起写');
     expect(report).toContain('放进括号或缩写成数字也不省');
     expect(report).toContain('前置条件只写页面上列为前置条件的那几个');
   });
@@ -99,13 +100,16 @@ describe('timing and date limits taken from the sources', () => {
 
   it('the research skill checks the limit words of each date and compares two dates before calling them a conflict', async () => {
     const block = await delivered(RESEARCH);
-    expect(lineOf(block, '6. 写成文件的 brief')).toContain('日期带的限定词（前、当天、之后、最晚）和它出自哪份材料也要对上');
+    expect(lineOf(block, '6. 写成文件的 brief')).toContain('日期带的限定词（前、当天、之后、最晚、暂定）和它出自哪份材料也要对上');
     const compare = lineOf(block, '两处时间说法不同');
     expect(compare).toContain('先看有没有一天能同时满足');
     expect(compare).toContain('有就是一致，两处都照原话写，不列为冲突或待定');
     expect(compare).toContain('一处写“条件满足后再做”，另一处写了计划哪天做，而条件可以在那天之前满足');
     expect(compare).toContain('没有，或者同一份材料自相矛盾，才写成冲突');
     expect(compare).toContain('两件事是不是同一件，材料没写就写“材料没写明是不是同一件”');
+    // 真跑出来的第四处：没写明是不是同一件，brief 的风险一栏却写“时点不一致”。
+    expect(compare).toContain('不写成“时点不一致”“以哪份为准”');
+    expect(compare).toContain('没有哪一天能同时满足两处时，才补一句“如果是同一件，日期对不上”');
     // 真没写的照旧算缺口。
     expect(lineOf(block, '7. 收尾回复')).toContain('只把真正没写的细节算作缺口');
   });
