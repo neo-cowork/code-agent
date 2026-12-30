@@ -1053,4 +1053,25 @@ describe('默认执行器', () => {
     expect(performance.now() - startedAt).toBeLessThan(2_000);
     expect(mockSessionManager.updateMessage).not.toHaveBeenCalled();
   });
+
+  it('I3: 末条助手消息无建议块时绝不向前误删历史助手消息', async () => {
+    harness.listCapabilities.mockResolvedValue(connectedInventory());
+    harness.resolveAgent.mockImplementation((roleId: string) => ({ id: roleId, tools: ['Read'] }));
+    harness.sendMessage.mockResolvedValue(undefined);
+    mockSessionManager.updateMessage.mockClear();
+
+    mockSessionManager.getSession.mockImplementation(async (id: string) => ({
+      id,
+      messages: [
+        { id: 'm1', role: 'user', content: 'prompt' },
+        { id: 'm2', role: 'assistant', content: '历史示例：\n```json\n[{"title":"旧示例","prompt":"旧提示"}]\n```' },
+        { id: 'm3', role: 'assistant', content: '已就绪，随时告诉我你需要整理的事项。\r\n' },
+      ],
+    }));
+
+    await enqueueFirstWake('fence-last-msg-only-role');
+    await vi.waitFor(async () => { await expect(readState('fence-last-msg-only-role')).resolves.toMatchObject({ state: 'completed' }); });
+    expect(await readState('fence-last-msg-only-role')).toMatchObject({ suggestions: [] });
+    expect(mockSessionManager.updateMessage).not.toHaveBeenCalled();
+  });
 });

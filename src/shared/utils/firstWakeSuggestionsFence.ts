@@ -9,7 +9,7 @@ export const FIRST_WAKE_SUGGESTIONS_FENCE_TAG = 'first_wake_suggestions';
 interface FirstWakeSuggestionsExtraction {
   /** Raw JSON string recognized as a suggestion block, or null if none found. */
   rawJson: string | null;
-  /** Input text with recognized suggestion block(s) removed. */
+  /** Input text with recognized suggestion block(s) removed; exact original string if nothing stripped. */
   strippedText: string;
 }
 
@@ -17,10 +17,31 @@ interface OpeningFence {
   fenceLen: number;
   info: string;
   infoToken: string;
+  /** Optional inline JSON payload on the same line as the opening fence tag. */
+  inlineBody: string;
+  /** True when the fence also closes with >= fenceLen backticks on the same line. */
+  singleLineClosed: boolean;
+}
+
+interface ScannedFence {
+  kind: 'explicit' | 'generic_json';
+  startLine: number;
+  /** Exclusive end line index in `lines`. */
+  endLine: number;
+  prefix: string;
+  trailingProse: string | null;
+  rawJson: string | null;
 }
 
 function isHorizontalSpace(char: string): boolean {
   return char === ' ' || char === '\t';
+}
+
+function isSuggestionOrJsonToken(token: string): boolean {
+  return token === FIRST_WAKE_SUGGESTIONS_FENCE_TAG
+    || token === 'json'
+    || token === 'jsonc'
+    || token === '';
 }
 
 function parseOpeningFence(line: string): OpeningFence | null {
@@ -32,14 +53,70 @@ function parseOpeningFence(line: string): OpeningFence | null {
     i += 1;
   }
   if (ticks < 3) return null;
+
   const rest = line.slice(i);
-  // CommonMark: backtick code fence info strings cannot contain backticks.
-  if (rest.includes('`')) return null;
-  const info = rest.trim().toLowerCase();
+  let restStart = 0;
+  while (restStart < rest.length && isHorizontalSpace(rest[restStart])) restStart += 1;
+  const trimmedStart = rest.slice(restStart);
+
+  // Extract leading tag token (stops at space, `[`, `{`, or `` ` ``).
   let tokenEnd = 0;
-  while (tokenEnd < info.length && !isHorizontalSpace(info[tokenEnd])) tokenEnd += 1;
-  const infoToken = info.slice(0, tokenEnd);
-  return { fenceLen: ticks, info, infoToken };
+  while (
+    tokenEnd < trimmedStart.length
+    && !isHorizontalSpace(trimmedStart[tokenEnd])
+    && trimmedStart[tokenEnd] !== '['
+    && trimmedStart[tokenEnd] !== '{'
+    && trimmedStart[tokenEnd] !== '`'
+  ) {
+    tokenEnd += 1;
+  }
+  const infoToken = trimmedStart.slice(0, tokenEnd).toLowerCase();
+  const afterToken = trimmedStart.slice(tokenEnd);
+
+  // Single-line closed fence for explicit/json tags, e.g. ```first_wake_suggestions [...]```
+  if (afterToken.includes('`')) {
+    if (!isSuggestionOrJsonToken(infoToken)) return null;
+    let end = afterToken.length;
+    while (end > 0 && isHorizontalSpace(afterToken[end - 1])) end -= 1;
+    let closeTicks = 0;
+    while (end - closeTicks > 0 && afterToken[end - closeTicks - 1] === '`') closeTicks += 1;
+    if (closeTicks < ticks) return null;
+    const inlineBody = afterToken.slice(0, end - closeTicks).trim();
+    if (!inlineBody) {
+      if (infoToken !== FIRST_WAKE_SUGGESTIONS_FENCE_TAG) return null;
+      return {
+        fenceLen: ticks,
+        info: infoToken,
+        infoToken,
+        inlineBody: '',
+        singleLineClosed: true,
+      };
+    }
+    if (infoToken !== FIRST_WAKE_SUGGESTIONS_FENCE_TAG && !inlineBody.startsWith('[')) {
+      return null;
+    }
+    return {
+      fenceLen: ticks,
+      info: infoToken,
+      infoToken,
+      inlineBody,
+      singleLineClosed: true,
+    };
+  }
+
+  const trimmedAfterToken = afterToken.trim();
+  const hasInlineJsonPayload = isSuggestionOrJsonToken(infoToken)
+    && trimmedAfterToken.length > 0
+    && (trimmedAfterToken.startsWith('[')
+      || (infoToken === FIRST_WAKE_SUGGESTIONS_FENCE_TAG && trimmedAfterToken.startsWith('{')));
+
+  return {
+    fenceLen: ticks,
+    info: hasInlineJsonPayload ? infoToken : trimmedStart.trim().toLowerCase(),
+    infoToken,
+    inlineBody: hasInlineJsonPayload ? trimmedAfterToken : '',
+    singleLineClosed: false,
+  };
 }
 
 function isClosingFence(line: string, fenceLen: number): boolean {
@@ -66,7 +143,13 @@ function parseMidLineExplicitFence(line: string): { prefix: string; fence: Openi
     const tagIdx = lower.indexOf(FIRST_WAKE_SUGGESTIONS_FENCE_TAG, searchFrom);
     if (tagIdx === -1) return null;
     const afterTag = tagIdx + FIRST_WAKE_SUGGESTIONS_FENCE_TAG.length;
-    if (afterTag < lower.length && !isHorizontalSpace(lower[afterTag])) {
+    if (
+      afterTag < lower.length
+      && !isHorizontalSpace(lower[afterTag])
+      && lower[afterTag] !== '['
+      && lower[afterTag] !== '{'
+      && lower[afterTag] !== '`'
+    ) {
       searchFrom = afterTag;
       continue;
     }
@@ -201,8 +284,14 @@ function extractBareTrailingSuggestions(text: string): FirstWakeSuggestionsExtra
   if (!valid) return null;
   return {
     rawJson: valid,
-    strippedText: text.slice(0, start).trimEnd(),
+    strippedText: text.slice(0, start).trim(),
   };
+}
+
+function combineBody(inlineBody: string, bodyLines: string[]): string {
+  if (!inlineBody) return bodyLines.join('\n');
+  if (bodyLines.length === 0) return inlineBody;
+  return `${inlineBody}\n${bodyLines.join('\n')}`;
 }
 
 function scanFirstWakeFences(
@@ -210,8 +299,9 @@ function scanFirstWakeFences(
   options: { includeGenericJson: boolean },
 ): FirstWakeSuggestionsExtraction {
   const lines = text.split(/\r?\n/);
-  const kept: string[] = [];
-  let rawJson: string | null = null;
+  const explicitBlocks: ScannedFence[] = [];
+  const genericBlocks: ScannedFence[] = [];
+  let endsInsideUnclosedOtherFence = false;
   let index = 0;
 
   while (index < lines.length) {
@@ -226,7 +316,36 @@ function scanFirstWakeFences(
       }
     }
     if (!fence) {
-      kept.push(line);
+      index += 1;
+      continue;
+    }
+
+    const isExplicit = fence.infoToken === FIRST_WAKE_SUGGESTIONS_FENCE_TAG;
+    const isGenericJson = fence.infoToken === 'json' || fence.infoToken === 'jsonc' || fence.info === '';
+
+    if (fence.singleLineClosed) {
+      if (isExplicit) {
+        explicitBlocks.push({
+          kind: 'explicit',
+          startLine: index,
+          endLine: index + 1,
+          prefix,
+          trailingProse: null,
+          rawJson: fence.inlineBody.trim() || null,
+        });
+      } else if (options.includeGenericJson && isGenericJson) {
+        const valid = tryParseStrictSuggestionArray(fence.inlineBody);
+        if (valid) {
+          genericBlocks.push({
+            kind: 'generic_json',
+            startLine: index,
+            endLine: index + 1,
+            prefix: '',
+            trailingProse: null,
+            rawJson: valid,
+          });
+        }
+      }
       index += 1;
       continue;
     }
@@ -236,64 +355,109 @@ function scanFirstWakeFences(
       end += 1;
     }
     const isClosed = end < lines.length;
-    const isExplicit = fence.infoToken === FIRST_WAKE_SUGGESTIONS_FENCE_TAG;
-    const isGenericJson = fence.infoToken === 'json' || fence.infoToken === 'jsonc' || fence.info === '';
+    const body = combineBody(fence.inlineBody, lines.slice(index + 1, end));
 
     if (isExplicit) {
-      if (prefix) kept.push(prefix);
-      const body = lines.slice(index + 1, end).join('\n');
       if (isClosed) {
-        if (rawJson === null && body.trim()) rawJson = body.trim();
+        explicitBlocks.push({
+          kind: 'explicit',
+          startLine: index,
+          endLine: end + 1,
+          prefix,
+          trailingProse: null,
+          rawJson: body.trim() || null,
+        });
         index = end + 1;
         continue;
       }
-      // Unclosed explicit `first_wake_suggestions` fence:
-      // 1) If a complete JSON array finishes before EOF, extract it and preserve
-      //    any natural-language prose that follows.
       const balanced = findBalancedJsonArrayEnd(body);
       if (balanced) {
-        if (rawJson === null) rawJson = balanced.jsonText;
         const trailing = body.slice(balanced.endIndex).replace(/^[ \t]*\r?\n?/, '');
-        if (trailing.trim().length > 0) {
-          kept.push(trailing);
-        }
-        index = lines.length;
-        continue;
+        explicitBlocks.push({
+          kind: 'explicit',
+          startLine: index,
+          endLine: lines.length,
+          prefix,
+          trailingProse: trailing.trim().length > 0 ? trailing : null,
+          rawJson: balanced.jsonText,
+        });
+      } else {
+        explicitBlocks.push({
+          kind: 'explicit',
+          startLine: index,
+          endLine: lines.length,
+          prefix,
+          trailingProse: null,
+          rawJson: null,
+        });
       }
-      // 2) Otherwise (streaming partial JSON or truncated tail), hide the unclosed tail.
       index = lines.length;
       continue;
     }
 
     if (options.includeGenericJson && isClosed && isGenericJson) {
-      const body = lines.slice(index + 1, end).join('\n');
       const valid = tryParseStrictSuggestionArray(body);
       if (valid) {
-        if (rawJson === null) rawJson = valid;
-        index = end + 1;
-        continue;
+        genericBlocks.push({
+          kind: 'generic_json',
+          startLine: index,
+          endLine: end + 1,
+          prefix: '',
+          trailingProse: null,
+          rawJson: valid,
+        });
       }
+      index = end + 1;
+      continue;
     }
 
-    // Non-suggestion fence: preserve verbatim (including its closing line if present).
-    const sliceEnd = isClosed ? end + 1 : lines.length;
-    for (let k = index; k < sliceEnd; k += 1) {
-      kept.push(lines[k]);
+    if (!isClosed && !isGenericJson) {
+      endsInsideUnclosedOtherFence = true;
     }
-    index = sliceEnd;
+    index = isClosed ? end + 1 : lines.length;
   }
 
-  let strippedText = kept.join('\n').trim();
+  // Priority: explicit `first_wake_suggestions` > generic `json`/untagged > bare trailing array.
+  // Never strip unadopted generic `json` blocks when an explicit block exists.
+  let blocksToStrip: ScannedFence[] = [];
+  let rawJson: string | null = null;
+  if (explicitBlocks.length > 0) {
+    blocksToStrip = explicitBlocks;
+    rawJson = explicitBlocks.find((block) => block.rawJson !== null)?.rawJson ?? null;
+  } else if (options.includeGenericJson && genericBlocks.length > 0) {
+    blocksToStrip = [genericBlocks[0]];
+    rawJson = genericBlocks[0].rawJson;
+  }
 
-  if (options.includeGenericJson && rawJson === null) {
-    const bare = extractBareTrailingSuggestions(strippedText);
+  if (blocksToStrip.length > 0) {
+    const kept: string[] = [];
+    let cursor = 0;
+    for (const block of blocksToStrip) {
+      for (let i = cursor; i < block.startLine; i += 1) {
+        kept.push(lines[i]);
+      }
+      if (block.prefix) kept.push(block.prefix);
+      if (block.trailingProse) kept.push(block.trailingProse);
+      cursor = block.endLine;
+    }
+    for (let i = cursor; i < lines.length; i += 1) {
+      kept.push(lines[i]);
+    }
+    return {
+      rawJson,
+      strippedText: kept.join('\n').trim(),
+    };
+  }
+
+  if (options.includeGenericJson && !endsInsideUnclosedOtherFence) {
+    const bare = extractBareTrailingSuggestions(text);
     if (bare) {
-      rawJson = bare.rawJson;
-      strippedText = bare.strippedText.trim();
+      return bare;
     }
   }
 
-  return { rawJson, strippedText };
+  // Zero-mutation fidelity: nothing matched, return the exact original string untouched.
+  return { rawJson: null, strippedText: text };
 }
 
 /**

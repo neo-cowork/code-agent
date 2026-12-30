@@ -748,10 +748,12 @@ async function stripPersistedSuggestions(sessionId: string): Promise<void> {
     const messages = stored?.messages ?? [];
     for (let index = messages.length - 1; index >= 0; index -= 1) {
       const message = messages[index];
-      if (message?.role !== 'assistant' || typeof message.content !== 'string' || !message.id) continue;
+      if (message?.role !== 'assistant' || typeof message.content !== 'string') continue;
+      if (!message.id) break;
       const content = stripSuggestionsBlock(message.content);
-      if (content === message.content) continue;
-      await sessionManager.updateMessage(message.id, { content });
+      if (content !== message.content) {
+        await sessionManager.updateMessage(message.id, { content });
+      }
       break;
     }
   } catch (error) {

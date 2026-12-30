@@ -138,4 +138,59 @@ describe('firstWakeSuggestionsFence — linear parser & stripper', () => {
     const normalJson = '结果：\n```json\n[{"title":"t","prompt":"p"}]\n```';
     expect(stripExplicitFirstWakeSuggestionsFences(normalJson)).toBe(normalJson);
   });
+
+  it('I1: extracts and strips same-line JSON after opening fence tag and single-line closed fences', () => {
+    const sameLineMultiline = '介绍。\n```first_wake_suggestions [{"title":"看日程","prompt":"查今天"}]\n```';
+    expect(extractFirstWakeSuggestionsBlock(sameLineMultiline)).toEqual({
+      rawJson: '[{"title":"看日程","prompt":"查今天"}]',
+      strippedText: '介绍。',
+    });
+
+    const singleLineClosed = '介绍。\n```first_wake_suggestions [{"title":"看日程","prompt":"查今天"}]```';
+    expect(extractFirstWakeSuggestionsBlock(singleLineClosed)).toEqual({
+      rawJson: '[{"title":"看日程","prompt":"查今天"}]',
+      strippedText: '介绍。',
+    });
+    expect(stripExplicitFirstWakeSuggestionsFences(singleLineClosed)).toBe('介绍。');
+
+    const sameLineUnclosedWithProse = '介绍。\n```first_wake_suggestions [{"title":"看日程","prompt":"查今天"}]\n后续正文。';
+    expect(extractFirstWakeSuggestionsBlock(sameLineUnclosedWithProse)).toEqual({
+      rawJson: '[{"title":"看日程","prompt":"查今天"}]',
+      strippedText: '介绍。\n后续正文。',
+    });
+  });
+
+  it('I2: prefers explicit first_wake_suggestions over earlier generic json block and preserves the generic block', () => {
+    const input = [
+      '示例 JSON：',
+      '```json',
+      '[{"title":"示例","prompt":"示例提示"}]',
+      '```',
+      '```first_wake_suggestions',
+      '[{"title":"真实建议","prompt":"真实提示"}]',
+      '```',
+    ].join('\n');
+    expect(extractFirstWakeSuggestionsBlock(input)).toEqual({
+      rawJson: '[{"title":"真实建议","prompt":"真实提示"}]',
+      strippedText: [
+        '示例 JSON：',
+        '```json',
+        '[{"title":"示例","prompt":"示例提示"}]',
+        '```',
+      ].join('\n'),
+    });
+  });
+
+  it('I4 + N2: skips bare trailing array inside unclosed non-suggestion code fence and returns exact original text on no match', () => {
+    const unclosedTs = '代码：\n```ts\nconst prompts = [{"title":"查今天","prompt":"查日程"}]';
+    expect(extractFirstWakeSuggestionsBlock(unclosedTs)).toEqual({
+      rawJson: null,
+      strippedText: unclosedTs,
+    });
+
+    const crlfWithSpaces = '  普通正文\r\n第二行  \r\n';
+    const noMatch = extractFirstWakeSuggestionsBlock(crlfWithSpaces);
+    expect(noMatch.rawJson).toBeNull();
+    expect(noMatch.strippedText).toBe(crlfWithSpaces);
+  });
 });
