@@ -535,3 +535,155 @@ All four screenshots were captured at `1440×1180` against freshly built `dist/w
 - Pending GitHub Actions PR CI (`swarm-ci.yml`, `provider-symmetry`, `repository-structure`, `ai-review`) on the pushed Rework r1 HEAD.
 
 证据档位：`static-contract` + `hermetic-protocol` + `fault-injection` + `real-runtime`
+
+## Rework r2 (2026-12-29)
+
+- **Branch & starting tip**: `mq/cloud-cron-approval-deny-status-ui` starting at `35f50862396512e08371e2c50c32290aeae50b9e` (PR #5482, ai-review comment `8200189058`).
+- **Scope addressed**:
+  - **I1 (Upheld & fixed)** — `src/shared/cronPermissionDenied.ts` (`splitDeniedStep`, `formatCloudPermissionDeniedSummary`) & `src/renderer/i18n/cronCloud.ts`:
+    1. Only treat text before a denied command as the step subject when it matches `isPureStepName` (strict concise step-label guard that rejects connectors, filler/adverb prefixes, digits/punctuation, and completed-action/past-tense clauses). Split inline results joined by ZH/EN coordination/sequence connectors (`并` excluding `合并`/`并行`/`并发`/`并列`/`并非`/`并不`, `并且`, `然后`, `接着`, `随后`, `且`, `而且`, `同时`, `以及`, `但`/`但是`, `不过`, `然而`, `之后`/`以后`/`后`, `and`, `and then`, `but`, `then`, `while`, `when`, `before`, `after`, `yet`, `however`) or completed phrasing without a connector, keeping the completed work intact and falling back to `copy.timestamp` / `copy.action` for the denied step.
+    2. Replace `allow-once` (`单次授权` / `one-time approval`) and `completionStatus` (`完成状态` / `completion status`) in place via `replaceCommandsAndWireTokens` instead of dropping the entire clause (`if (!OTHER_WIRE_TOKEN.test(safe))` removed).
+  - **Review Nits (Fixed alongside root cause)**:
+    1. `AFTER_COMMAND_DENIAL_GLUE` now accepts `step was` / `call was` / `command was` / `action was` and ZH `步骤被`/`命令时收到`, while `replaceCommandsAndWireTokens` collapses leading `the ` before EN `copy.command` (`the command`), preventing broken residual phrases like `but the the command step was  so no chart is attached`.
+    2. `PURE_FILLER_ACTION` filters standalone prefixes like `尝试` / `随后` so they are never promoted to the declined step subject (`尝试已被拒绝` / `随后已被拒绝`).
+- **Sibling audit**: `rg -n "formatCloudPermissionDeniedSummary|cloudDeniedSummary|OTHER_WIRE_TOKEN|DENIAL_TOKEN" src tests` confirmed `src/renderer/components/features/cron/CronExecutionDetail.tsx:171` is the sole caller of `formatCloudPermissionDeniedSummary` and `src/renderer/i18n/cronCloud.ts:30,69` are the sole ZH/EN copy definitions.
+
+### Rework r2 Clause Mapping
+- `deb05a002640d6e0` [①] runtime: Preserved from prior reproduction; host/runtime mapping unchanged since `35f50862396512e08371e2c50c32290aeae50b9e` and re-verified via reverse mutation below (`task-61`).
+- `80768f2c470de5c9` [②] runtime: Fixed `formatCloudPermissionDeniedSummary` in `src/shared/cronPermissionDenied.ts` and `src/renderer/i18n/cronCloud.ts` so mixed completed-work + denied-step clauses and `allow-once`/`completionStatus` clauses keep the completed result while showing amber `已拒绝`/`Declined` or `审批未通过`/`Not approved` and hiding raw commands/wire tokens. Verified in `tests/renderer/components/cronPermissionDeniedBadge.test.tsx` (50/50 passed) and Playwright cron E2E (`task-76`, 5/5 passed).
+- `3ee83a7dabe2acfa` [③] test: `tests/unit/cron/cronApprovalBridge.test.ts` (16/16), `tests/unit/cron/cronAutomationBridge.test.ts`, `tests/unit/cron/cronStatsSuccessRateWindow.test.ts`, and `tests/renderer/components/cronPermissionDeniedBadge.test.tsx` (50/50 including 12 new r2 regression cases) all passed (`task-51`: 4 files, 131 passed, 0 failed, 0 skipped; `task-68`: 118 files, 1851 passed, 0 failed, 0 skipped).
+
+### Rework r2 Regression Proof (Red Before Fix → Green After Fix)
+- Test file: `tests/renderer/components/cronPermissionDeniedBadge.test.tsx:630-744` (added before editing `src/shared/cronPermissionDenied.ts` or `src/renderer/i18n/cronCloud.ts`).
+
+#### Raw red output (pre-fix on `35f50862396512e08371e2c50c32290aeae50b9e`, exit code `1`)
+```text
+⎯⎯⎯⎯⎯⎯ Failed Tests 12 ⎯⎯⎯⎯⎯⎯⎯
+ FAIL  tests/renderer/components/cronPermissionDeniedBadge.test.tsx > cloud permission-denied runs in CronExecutionList and CronExecutionDetail > keeps completed work when joined to a denied command in the same clause (zh: 已整理今天的交接事项并执行 date -u 时收到 user-denied，命令未运行。)
+AssertionError: expected '已整理今天的交接事项并已被拒绝，因此未执行。' to be '已整理今天的交接事项；标注当前时间的步骤已被拒绝，因此未执行。' // Object.is equality
+Expected: "已整理今天的交接事项；标注当前时间的步骤已被拒绝，因此未执行。"
+Received: "已整理今天的交接事项并已被拒绝，因此未执行。"
+ FAIL  tests/renderer/components/cronPermissionDeniedBadge.test.tsx > cloud permission-denied runs in CronExecutionList and CronExecutionDetail > keeps completed work when joined to a denied command in the same clause (zh: 已整理今天的交接事项然后执行 curl -X 时收到 user-denied，命令未运行。)
+AssertionError: expected '已整理今天的交接事项然后已被拒绝，因此未执行。' to be '已整理今天的交接事项；需要批准的操作已被拒绝，因此未执行。' // Object.is equality
+Expected: "已整理今天的交接事项；需要批准的操作已被拒绝，因此未执行。"
+Received: "已整理今天的交接事项然后已被拒绝，因此未执行。"
+ FAIL  tests/renderer/components/cronPermissionDeniedBadge.test.tsx > cloud permission-denied runs in CronExecutionList and CronExecutionDetail > keeps completed work when joined to a denied command in the same clause (zh: 已整理今天的交接事项执行 date -u 时收到 user-denied，命令未运行。)
+AssertionError: expected '已整理今天的交接事项已被拒绝，因此未执行。' to be '已整理今天的交接事项；标注当前时间的步骤已被拒绝，因此未执行。' // Object.is equality
+Expected: "已整理今天的交接事项；标注当前时间的步骤已被拒绝，因此未执行。"
+Received: "已整理今天的交接事项已被拒绝，因此未执行。"
+ FAIL  tests/renderer/components/cronPermissionDeniedBadge.test.tsx > cloud permission-denied runs in CronExecutionList and CronExecutionDetail > keeps completed work when joined to a denied command in the same clause (en: Saved the report and stamped the time with date -u: user-denied)
+AssertionError: expected 'Saved the report and stamped the time…' to be 'Saved the report. The timestamp step …' // Object.is equality
+Expected: "Saved the report. The timestamp step was declined and did not run."
+Received: "Saved the report and stamped the time was declined and did not run."
+ FAIL  tests/renderer/components/cronPermissionDeniedBadge.test.tsx > cloud permission-denied runs in CronExecutionList and CronExecutionDetail > keeps completed work when joined to a denied command in the same clause (en: Saved the report and uploaded it with curl -X: user-denied)
+AssertionError: expected 'Saved the report and uploaded it was …' to be 'Saved the report. The requested actio…' // Object.is equality
+Expected: "Saved the report. The requested action was declined and did not run."
+Received: "Saved the report and uploaded it was declined and did not run."
+ FAIL  tests/renderer/components/cronPermissionDeniedBadge.test.tsx > cloud permission-denied runs in CronExecutionList and CronExecutionDetail > replaces allow-once and completionStatus tokens without dropping the result clause (zh: 上传经 allow-once 批准并生成 12 行报表；执行 date -u 时收到 user-denied。)
+AssertionError: expected '标注当前时间的步骤已被拒绝，因此未执行。' to contain '生成 12 行报表'
+Expected: "生成 12 行报表"
+Received: "标注当前时间的步骤已被拒绝，因此未执行。"
+ FAIL  tests/renderer/components/cronPermissionDeniedBadge.test.tsx > cloud permission-denied runs in CronExecutionList and CronExecutionDetail > replaces allow-once and completionStatus tokens without dropping the result clause (en: Upload ran with allow-once and generated a 12-row report; date -u was user-denied.)
+AssertionError: expected 'The timestamp step was declined and d…' to contain 'generated a 12-row report'
+Expected: "generated a 12-row report"
+Received: "The timestamp step was declined and did not run."
+ FAIL  tests/renderer/components/cronPermissionDeniedBadge.test.tsx > cloud permission-denied runs in CronExecutionList and CronExecutionDetail > replaces allow-once and completionStatus tokens without dropping the result clause (zh: 已生成 12 行报表（completionStatus: succeeded）；执行 date -u 时收到 user-denied。)
+AssertionError: expected '标注当前时间的步骤已被拒绝，因此未执行。' to contain '已生成 12 行报表'
+Expected: "已生成 12 行报表"
+Received: "标注当前时间的步骤已被拒绝，因此未执行。"
+ FAIL  tests/renderer/components/cronPermissionDeniedBadge.test.tsx > cloud permission-denied runs in CronExecutionList and CronExecutionDetail > replaces allow-once and completionStatus tokens without dropping the result clause (en: Generated 12 rows (completionStatus: succeeded); date -u was user-denied.)
+AssertionError: expected 'The timestamp step was declined and d…' to contain 'Generated 12 rows'
+Expected: "Generated 12 rows"
+Received: "The timestamp step was declined and did not run."
+ FAIL  tests/renderer/components/cronPermissionDeniedBadge.test.tsx > cloud permission-denied runs in CronExecutionList and CronExecutionDetail > cleans step-was glue and ignores filler prefixes before denied commands (en: Saved the summary, but the `python3 chart.py` step was user-denied, so no chart is attached.)
+AssertionError: expected 'Saved the summary, but the the comman…' to be 'Saved the summary, so no chart is att…' // Object.is equality
+Expected: "Saved the summary, so no chart is attached. The requested action was declined and did not run."
+Received: "Saved the summary, but the the command step was  so no chart is attached. The requested action was declined and did not run."
+ FAIL  tests/renderer/components/cronPermissionDeniedBadge.test.tsx > cloud permission-denied runs in CronExecutionList and CronExecutionDetail > cleans step-was glue and ignores filler prefixes before denied commands (zh: 尝试执行 date -u 时收到 user-denied。)
+AssertionError: expected '尝试已被拒绝，因此未执行。' to be '标注当前时间的步骤已被拒绝，因此未执行。' // Object.is equality
+Expected: "标注当前时间的步骤已被拒绝，因此未执行。"
+Received: "尝试已被拒绝，因此未执行。"
+ FAIL  tests/renderer/components/cronPermissionDeniedBadge.test.tsx > cloud permission-denied runs in CronExecutionList and CronExecutionDetail > cleans step-was glue and ignores filler prefixes before denied commands (zh: 随后执行 ls -la 时收到 user-denied。)
+AssertionError: expected '随后已被拒绝，因此未执行。' to be '需要批准的操作已被拒绝，因此未执行。' // Object.is equality
+Expected: "需要批准的操作已被拒绝，因此未执行。"
+Received: "随后已被拒绝，因此未执行。"
+ Test Files  1 failed (1)
+      Tests  12 failed | 38 skipped (50)
+```
+
+#### Raw green output (post-fix, exit code `0`)
+```text
+ ✓ tests/renderer/components/cronPermissionDeniedBadge.test.tsx (50 tests) 374ms
+
+ Test Files  1 passed (1)
+      Tests  50 passed (50)
+```
+
+### Rework r2 Acceptance ⑨ Reverse Mutation (backup copy, no `git checkout`)
+- Command (run ID `task-61`): backed up `src/host/cron/cronCloudRuntime.ts` to `/tmp/cronCloudRuntime.ts.r2.bak`, removed the `if (run.action === 'finished' && execution.status === 'completed' && run.sessionId) { ... }` marker-attachment block, ran `npx vitest run tests/unit/cron/cronApprovalBridge.test.ts -t "attaches permissionDenied marker with reason user when a cloud exec approval is declined"`, restored via `cp /tmp/cronCloudRuntime.ts.r2.bak src/host/cron/cronCloudRuntime.ts && rm -f /tmp/cronCloudRuntime.ts.r2.bak`, and re-ran the test.
+
+#### Raw red output (mutated, `MUTATED_EXIT=1`)
+```text
+ ❯ tests/unit/cron/cronApprovalBridge.test.ts (16 tests | 1 failed | 15 skipped) 238ms
+     × attaches permissionDenied marker with reason user when a cloud exec approval is declined 236ms
+
+ FAIL  tests/unit/cron/cronApprovalBridge.test.ts > cloud cron approval over HTTP SSE > attaches permissionDenied marker with reason user when a cloud exec approval is declined
+AssertionError: expected { Object (summary) } to deeply equal { …(2) }
+
+- Expected
++ Received
+
+  {
+-   "permissionDenied": {
+-     "count": 1,
+-     "steps": [
+-       {
+-         "reason": "user",
+-         "summary": "Bash",
+-         "tool": "Bash",
+-       },
+-     ],
+-   },
+    "summary": "Command execution was user-denied; date -u did not run.",
+  }
+
+ ❯ tests/unit/cron/cronApprovalBridge.test.ts:421:24
+
+ Test Files  1 failed (1)
+      Tests  1 failed | 15 skipped (16)
+MUTATED_EXIT=1
+```
+
+#### Raw green output (restored from backup copy, exit code `0`)
+```text
+ ✓ tests/unit/cron/cronApprovalBridge.test.ts (16 tests | 15 skipped) 226ms
+
+ Test Files  1 passed (1)
+      Tests  1 passed | 15 skipped (16)
+```
+
+### Rework r2 Verification Summary
+
+#### Passed checks
+- `npm run typecheck` (`task-50`): **PASSED** (0 errors)
+- `npx eslint <all 14 changed files>` (`task-52`): **PASSED** (0 errors, 0 warnings)
+- `node scripts/host-chinese-error-ratchet.mjs` (`task-52`): **PASSED** (`current=138 baseline=146`, outbound send inline ZH `0/0`)
+- `node scripts/attention-budget-ratchet.mjs` (`task-52`): **PASSED** (`local=86/86`, `voice=103/103`)
+- `node scripts/check-copy.mjs` (`task-52`): **PASSED** (`pressure-word=0`, `ellipsis=0`, `jargon=0/4`)
+- `node scripts/check-design-system.mjs` (`task-52`): **PASSED** (`hardcoded-hex=0`, `bare-button=643 < 695`)
+- `bash scripts/check-hardcoded-models.sh` (`task-52`): **PASSED**
+- Line counts (`wc -l`, max-lines=1000, `task-52`): `types.ts` 799, `cronApiClient.ts` 669, `CronExecutionDetail.tsx` 602, `cronAutomationBridge.ts` 500, `cronCloudRuntime.ts` 377, `cronPermissionDenied.ts` 257, `cronApprovalBridge.ts` 255, `CronExecutionList.tsx` 210, `cronCloud.ts` 81, `cronServiceStats.ts` 54 (all ≤ 1000)
+- Targeted unit & renderer tests (`task-51`): `npx vitest run --maxWorkers=2 tests/unit/cron/cronApprovalBridge.test.ts tests/unit/cron/cronAutomationBridge.test.ts tests/unit/cron/cronStatsSuccessRateWindow.test.ts tests/renderer/components/cronPermissionDeniedBadge.test.tsx` — **PASSED** (4 files, **131 passed**, 0 failed, 0 skipped)
+- Broader cron unit & renderer suites (`task-68`): `npx vitest run --maxWorkers=2 tests/unit/cron tests/renderer/cron tests/renderer/components/cronPermissionDeniedBadge.test.tsx tests/renderer/components/cronUnattendedBashParkPresentation.test.tsx tests/renderer/components/cronFailurePlain.test.tsx` — **PASSED** (118 files, **1851 passed**, 0 failed, 0 skipped)
+- Playwright browser runtime & cron E2E (`task-76`, after `npm rebuild node-pty` for Linux x64): `node scripts/verify-browser-runtime.mjs --config tests/e2e/playwright.e2e.config.ts && npx playwright test --config tests/e2e/playwright.e2e.config.ts tests/e2e/cronBudgetEditorFields.spec.ts tests/e2e/cronDetailHeaderScroll.spec.ts` — **PASSED** (**5 passed**, 0 failed)
+
+#### Failed checks
+- None (0 failed on final code).
+
+#### Unrun / pending downstream checks
+- Private-input probe (`node --input-type=module -e "import {resolveAnswerSideRoot} from './src/host/testing/answerSide.ts'; console.log(resolveAnswerSideRoot(process.cwd()) ? 'AVAILABLE' : 'MISSING')"`): returned `MISSING`.
+- `NOT_RUN gates:fast / private-inputs / mini` — private inputs are not mounted in this Linux cloud sandbox; requires downstream verification on the delivered HEAD.
+- `NOT_RUN ~/work/fleet-console/mini/bin/mq-focus.py`, `~/work/fleet-console/mini/bin/mq-gate.sh`, and `~/work/fleet-console/mini/bin/neo-realrun.mjs` — Mac-mini-only wrapper paths absent in Linux cloud container.
+- Pending GitHub Actions PR CI (`swarm-ci.yml`, `provider-symmetry`, `repository-structure`, `ai-review`) on the pushed Rework r2 HEAD.
+
+证据档位：`static-contract` + `hermetic-protocol` + `fault-injection` + `real-runtime`

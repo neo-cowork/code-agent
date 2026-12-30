@@ -626,4 +626,119 @@ describe('cloud permission-denied runs in CronExecutionList and CronExecutionDet
     expect(approvedBadgeEl.className).not.toContain('text-badge-warning');
     expect(approvedBadgeEl.className).not.toContain('bg-amber-500/10');
   });
+
+  it.each([
+    [
+      'zh',
+      '已整理今天的交接事项并执行 date -u 时收到 user-denied，命令未运行。',
+      '已整理今天的交接事项；标注当前时间的步骤已被拒绝，因此未执行。',
+    ],
+    [
+      'zh',
+      '已整理今天的交接事项然后执行 curl -X 时收到 user-denied，命令未运行。',
+      '已整理今天的交接事项；需要批准的操作已被拒绝，因此未执行。',
+    ],
+    [
+      'zh',
+      '已整理今天的交接事项执行 date -u 时收到 user-denied，命令未运行。',
+      '已整理今天的交接事项；标注当前时间的步骤已被拒绝，因此未执行。',
+    ],
+    [
+      'en',
+      'Saved the report and stamped the time with date -u: user-denied',
+      'Saved the report. The timestamp step was declined and did not run.',
+    ],
+    [
+      'en',
+      'Saved the report and uploaded it with curl -X: user-denied',
+      'Saved the report. The requested action was declined and did not run.',
+    ],
+  ] as const)('keeps completed work when joined to a denied command in the same clause (%s: %s)', (language, summary, expected) => {
+    useAppStore.setState({ language });
+    const run = execution({
+      runsOn: 'cloud',
+      result: {
+        summary,
+        permissionDenied: { count: 1, steps: [{ tool: 'Bash', summary: 'Bash', reason: 'user' }] },
+      },
+    });
+    render(<CronExecutionDetail execution={run} runsOn="cloud" />);
+    const text = screen.getByTestId('cron-result-summary').textContent;
+    expect(text).toBe(expected);
+    expect(text).not.toMatch(/date -u|curl -X|user-denied/);
+    expect(run.result).toMatchObject({ summary });
+  });
+
+  it.each([
+    [
+      'zh',
+      '上传经 allow-once 批准并生成 12 行报表；执行 date -u 时收到 user-denied。',
+      '生成 12 行报表',
+      '标注当前时间的步骤已被拒绝，因此未执行。',
+    ],
+    [
+      'en',
+      'Upload ran with allow-once and generated a 12-row report; date -u was user-denied.',
+      'generated a 12-row report',
+      'The timestamp step was declined and did not run.',
+    ],
+    [
+      'zh',
+      '已生成 12 行报表（completionStatus: succeeded）；执行 date -u 时收到 user-denied。',
+      '已生成 12 行报表',
+      '标注当前时间的步骤已被拒绝，因此未执行。',
+    ],
+    [
+      'en',
+      'Generated 12 rows (completionStatus: succeeded); date -u was user-denied.',
+      'Generated 12 rows',
+      'The timestamp step was declined and did not run.',
+    ],
+  ] as const)('replaces allow-once and completionStatus tokens without dropping the result clause (%s: %s)', (language, summary, keptResult, deniedSentence) => {
+    useAppStore.setState({ language });
+    const run = execution({
+      runsOn: 'cloud',
+      result: {
+        summary,
+        permissionDenied: { count: 1, steps: [{ tool: 'Bash', summary: 'Bash', reason: 'user' }] },
+      },
+    });
+    render(<CronExecutionDetail execution={run} runsOn="cloud" />);
+    const text = screen.getByTestId('cron-result-summary').textContent;
+    expect(text).toContain(keptResult);
+    expect(text).toContain(deniedSentence);
+    expect(text).not.toMatch(/allow[-_]once|completionStatus|date -u|user-denied/i);
+    expect(run.result).toMatchObject({ summary });
+  });
+
+  it.each([
+    [
+      'en',
+      'Saved the summary, but the `python3 chart.py` step was user-denied, so no chart is attached.',
+      'Saved the summary, so no chart is attached. The requested action was declined and did not run.',
+    ],
+    [
+      'zh',
+      '尝试执行 date -u 时收到 user-denied。',
+      '标注当前时间的步骤已被拒绝，因此未执行。',
+    ],
+    [
+      'zh',
+      '随后执行 ls -la 时收到 user-denied。',
+      '需要批准的操作已被拒绝，因此未执行。',
+    ],
+  ] as const)('cleans step-was glue and ignores filler prefixes before denied commands (%s: %s)', (language, summary, expected) => {
+    useAppStore.setState({ language });
+    const run = execution({
+      runsOn: 'cloud',
+      result: {
+        summary,
+        permissionDenied: { count: 1, steps: [{ tool: 'Bash', summary: 'Bash', reason: 'user' }] },
+      },
+    });
+    render(<CronExecutionDetail execution={run} runsOn="cloud" />);
+    const text = screen.getByTestId('cron-result-summary').textContent;
+    expect(text).toBe(expected);
+    expect(text).not.toMatch(/the the command|python3 chart\.py|date -u|ls -la|user-denied/i);
+  });
 });

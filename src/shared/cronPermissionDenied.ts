@@ -104,11 +104,31 @@ const RAW_SHELL_COMMAND_PATTERN =
 
 const DENIAL_TOKEN =
   /\b(?:user[-_]denied|approval[-_](?:denied|rejected|timeout|expired)|permission[-_]?denied|CLOUD_CRON_APPROVAL_EXPIRED)\b/i;
+const ALLOW_ONCE_TOKEN = /\ballow[-_]once\b/gi;
+const COMPLETION_STATUS_TOKEN = /\bcompletionStatus\b/gi;
 const OTHER_WIRE_TOKEN = /\b(?:allow[-_]once|completionStatus)\b|`exec`/i;
 const COMMANDS = new RegExp(TIMESTAMP_COMMAND_PATTERN.source + '|' + RAW_SHELL_COMMAND_PATTERN.source, 'gi');
 
 const TRAILING_DENIAL_STUB_PATTERN =
   /^(?:(?:该|此|上述)?(?:命令|指令|步骤|操作)?(?:已?被拒绝|未获批准|未能?运行|未能?执行|已跳过|被跳过|没有运行|没有执行)|(?:and\s+)?(?:the\s+)?(?:command|step|action)?\s*(?:was\s+)?(?:not\s+run|did\s+not\s+run|was\s+skipped|skipped|not\s+executed))$/i;
+
+const AFTER_COMMAND_DENIAL_GLUE =
+  /^\s*(?:(?:(?:的)?(?:步骤|命令|操作))?\s*(?:时)?(?:收到|被|返回|遇到|触发)?|(?:(?:step|call|command|action)\s+)?(?:was|got|returned|received)|[:：])?\s*$/i;
+
+const CLAUSE_CONNECTORS =
+  /\b(?:and\s+then|but|and|then|while|when|before|after|yet|however)\b|但是?|不过|然而|并且|(?<!合)并(?![行发列非不])|然后|接着|随后|而且|(?<![尚暂])且|同时|以及|之后|以后|(?<![之以最随])后(?=(?:尝试|试图|准备)?(?:执行|运行|调用|使用|用))/gi;
+
+const ACTION_INTRODUCER =
+  /(?:(?:尝试|试图|准备|打算|继续|开始)?(?:执行|运行|调用|使用|用|通过)|\s+(?:using|via|with|running|executing|calling))\s*$/i;
+
+const PURE_FILLER_ACTION =
+  /^(?:(?:尝试|试图|准备|打算|开始|继续|再次|重新|随后|接着|然后|另外|同时|顺便|并|再|又|在|去|想|要|用|通过|使用|执行|运行|调用)+|(?:the|a|an|this|that|it|then|also|next|later|trying|attempting|running|executing|calling|using|via|with|to|in|on|at|for|of|by)(?:\s+(?:to|the|a|an|run|execute|call|use|step|command|action))*)$/i;
+
+const COMPLETED_OR_CLAUSE_PHRASE =
+  /(?:^|[\s，,])(?:已|已经|完成|完毕|整理|汇总|生成|保存|写入|导出|发送|更新|创建|处理|统计|记录|读取|获取|收到|通过|标注|发现|列出)|[了过完]|\b(?:[a-z]{3,}ed|wrote|built|sent|ran|found|read|done|ready|has|have|had|was|were|is|are|it|them|this|that|today'?s)\b/i;
+
+const PURE_STEP_NAME_ZH = /^[\u4e00-\u9fff]{2,8}$/;
+const PURE_STEP_NAME_EN = /^[A-Z][a-zA-Z0-9-]*(?:\s+[a-zA-Z0-9-]+){0,2}$/;
 
 function hasRawCommandOrWireState(text: string): boolean {
   return TIMESTAMP_COMMAND_PATTERN.test(text)
@@ -122,10 +142,20 @@ function isTrailingDenialStub(text: string): boolean {
   return normalized.length === 0 || TRAILING_DENIAL_STUB_PATTERN.test(normalized);
 }
 
+function isPureStepName(name: string): boolean {
+  if (!name || hasRawCommandOrWireState(name)) return false;
+  if (PURE_FILLER_ACTION.test(name)) return false;
+  if (COMPLETED_OR_CLAUSE_PHRASE.test(name)) return false;
+  if (/[0-9，,；;。！？!?:：()（）]/.test(name)) return false;
+  return PURE_STEP_NAME_ZH.test(name) || PURE_STEP_NAME_EN.test(name);
+}
+
 interface CloudDeniedSummaryCopy {
   timestamp: string;
   action: string;
   command: string;
+  allowOnce: string;
+  completionStatus: string;
   user: string;
   timeout: string;
   other: string;
@@ -133,23 +163,42 @@ interface CloudDeniedSummaryCopy {
   afterSentence: string;
 }
 
+function replaceCommandsAndWireTokens(text: string, copy: CloudDeniedSummaryCopy): string {
+  let replaced: string;
+  if (/^the\s+/i.test(copy.command)) {
+    const pattern = new RegExp(`(?:\\bthe\\s+)?(?:${COMMANDS.source})`, 'gi');
+    replaced = text.replace(pattern, (match) =>
+      /^The\s+/.test(match) ? copy.command[0].toUpperCase() + copy.command.slice(1) : copy.command,
+    );
+  } else {
+    replaced = text.replace(COMMANDS, copy.command);
+  }
+  return replaced
+    .replace(ALLOW_ONCE_TOKEN, copy.allowOnce)
+    .replace(COMPLETION_STATUS_TOKEN, copy.completionStatus);
+}
+
 // A marker identifies a run, not a specific command. Only name a step when
-// its own clause associates it directly with the denial.
+// its own clause associates an unambiguous step label directly with the denial.
 function splitDeniedStep(before: string, copy: CloudDeniedSummaryCopy) {
   const command = [...before.matchAll(COMMANDS)].at(-1);
-  if (!command || !/^\s*(?:时收到|was|:|：)?\s*$/i.test(before.slice(command.index + command[0].length))) {
+  if (!command || !AFTER_COMMAND_DENIAL_GLUE.test(before.slice(command.index + command[0].length))) {
     return { subject: copy.action, kept: before };
   }
-  // Keep any preceding result, including one in the same sentence.
+  const defaultSubject = TIMESTAMP_COMMAND_PATTERN.test(command[0]) ? copy.timestamp : copy.action;
+  // Keep any preceding result, including one joined in the same clause.
   const lead = before.slice(0, command.index);
-  const connector = [...lead.matchAll(/\bbut\b|但是?/gi)].at(-1);
-  const result = connector ? lead.slice(0, connector.index) : '';
-  const action = connector ? lead.slice(connector.index + connector[0].length) : lead;
-  const name = action.trim().match(/^(.+?)(?:执行|\s+(?:using|via|with))$/i)?.[1]?.trim();
-  if (name && !hasRawCommandOrWireState(name)) return { subject: name, kept: result };
+  const connector = [...lead.matchAll(CLAUSE_CONNECTORS)].at(-1);
+  const rawResult = connector ? lead.slice(0, connector.index) : '';
+  const result = rawResult.trim() ? rawResult : '';
+  const action = (connector ? lead.slice(connector.index + connector[0].length) : lead).trim();
+  const name = action.match(/^(.+?)(?:执行|运行|调用|\s+(?:using|via|with))$/i)?.[1]?.trim();
+  if (name && isPureStepName(name)) return { subject: name, kept: result };
+  if (connector) return { subject: defaultSubject, kept: result };
+  if (!action || PURE_FILLER_ACTION.test(action)) return { subject: defaultSubject, kept: '' };
   return {
-    subject: TIMESTAMP_COMMAND_PATTERN.test(command[0]) ? copy.timestamp : copy.action,
-    kept: result + action.replace(/执行\s*$/, ''),
+    subject: defaultSubject,
+    kept: action.replace(ACTION_INTRODUCER, '').trim(),
   };
 }
 
@@ -186,12 +235,15 @@ export function formatCloudPermissionDeniedSummary(
         const { subject, kept: prefix } = splitDeniedStep(clause.slice(0, denial.index), copy);
         subjects.add(subject);
         const tail = clause.slice(denial.index + denial[0].length);
-        content = prefix + (isTrailingDenialStub(tail) ? '' : tail);
+        const purePunct = /^[，,；;。！？!?]+$/.test(tail.trim());
+        content = isTrailingDenialStub(tail)
+          ? (prefix.trim() && purePunct ? prefix.trimEnd() + tail.trim() : prefix)
+          : prefix + tail;
         afterDenial = true;
       } else if (afterDenial && isTrailingDenialStub(clause)) continue;
-      // A different step may have succeeded. Hide command syntax, keep its result.
-      const safe = content.replace(COMMANDS, copy.command);
-      if (!OTHER_WIRE_TOKEN.test(safe)) kept.push(safe);
+      // A different step may have succeeded. Hide command syntax and wire tokens, keep its result.
+      const safe = replaceCommandsAndWireTokens(content, copy);
+      if (safe) kept.push(safe);
     }
     const cleaned = kept.join('').replace(/[；;，,\s]+$/g, '');
     if (cleaned) keptLines.push(cleaned);
