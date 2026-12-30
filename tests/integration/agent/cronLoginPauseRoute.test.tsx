@@ -163,7 +163,7 @@ describe('N-QA26-21-CRON-STALE login-wall pause threshold, idempotency, and noti
   let dbPath: string;
   let activeService: CronService | null = null;
   let sessionSeq = 0;
-  let notifySpy: ReturnType<typeof vi.spyOn<typeof notificationService, 'notifyTaskComplete'>>;
+  let notifySpy: Mock<typeof notificationService.notifyTaskComplete>;
   let openSession: Mock<(sessionId: string) => void>;
   let prevAppState: ReturnType<typeof useAppStore.getState>;
   let prevCronState: ReturnType<typeof useCronStore.getState>;
