@@ -28,6 +28,7 @@
    - 货币两行不再一律给美元格式：人民币用 `¥#,##0`（表头已写“元”时用 `#,##0`），美元才用 `$#,##0`；零值格式串同口径。
    - 第 8 步：收尾前重新打开保存后的文件，回复只写核对到的内容（图表种类和位置、金额单位、公式实际覆盖的行），范围固定时不写“新增行会自动计入”。
    - 原因：r13 基线轮英文 `/xlsx` 会话的公式范围固定在第 2–13 行，回复却说新增行会自动计入汇总。
+   - 第 6 步改为先用 `ExcelAutomate` 的 `validate_formulas`（`recalc: true`）重算，原来的脚本路径只作后备，并说明不要和建表命令连成一条。原因：那条路径属于没有预装的技能包，r14 两种语言的首个 `/xlsx` 会话都先失败一步；中文会话把它和建表命令连成一条，整条命令按失败返回。
 
 7. **收尾检查交给模型的材料变准（`artifactRenderReview.ts`、`deliverablePlaceholderScan.ts`、`officeRaster.ts`、`sheetPageFrame.ts`、`xlsxCellView.ts`）**
    - openpyxl 写出的带图表、批注的工作簿以前读不开，模型会收到“xlsx 无法打开”的修复要求，用户会看到“视觉审查未通过”；现在去掉图表、图片、批注部件后只读单元格，仍读不开才报读不开。
@@ -37,6 +38,7 @@
 
 8. **过程文件口径（`requestedOutputs.ts`、`commandProducedFiles.ts`、`newOfficeFiles.ts`、`deliverableClassification.ts`）**
    - `./.work/` 和 `prompts/` 里的文件按过程文件处理，不作为成品挂卡，也不算“请求的文件已写出”；用户按路径点名的文件除外。这一条不改提示词文字，影响的是收尾时哪些文件参与核对。
+   - 前台命令失败（不含超时和中断）但失败前已经写出办公文件时，工具结果照样带上这些文件的产物信息（`src/host/tools/modules/shell/bash.ts`）。错误文字不变。
 
 ## 关联回归与提示门回执
 

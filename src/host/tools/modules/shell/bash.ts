@@ -1090,6 +1090,16 @@ Use Process tool with action="kill", task_id="${result.taskId}" to terminate if 
       });
       const withDiagnostics = (msg: string) => appendFailureDiagnostics(msg, diagnostics);
 
+      // 命令失败了，失败前写出的文件还在盘上（脚本存好了表，后面的重算步骤才报错退出）：这些文件照样挂成产物，
+      // Outputs 卡才列得出它。被中断和超时的命令不挂：那时的文件可能只写了一半。
+      const failedOffice = officeBefore
+        ? await findChangedOfficeFiles(workingDirectory, officeBefore).catch(() => [])
+        : [];
+      const failedArtifacts = await Promise.all(
+        failedOffice.map((file) => createFileArtifact(file, schema.name, ctx, { role: 'deliverable' })),
+      );
+      const failedArtifactsMeta = failedArtifacts.length > 0 ? { artifacts: failedArtifacts } : {};
+
       // 超时：child_process 超时会 killed + SIGTERM
       // 扩权被拒后原始沙盒错误原样返回；批准后的重跑被中断仍是 ABORTED。
       if (sandboxEscalationMeta?.decision !== 'declined' && (
@@ -1121,7 +1131,7 @@ Use Process tool with action="kill", task_id="${result.taskId}" to terminate if 
         ok: false,
         error: withEscalation(withDiagnostics(withOutput(errMsg || 'Command execution failed'))),
         code: 'COMMAND_FAILED',
-        meta: { ...buildSandboxMeta(sandboxDecision), ...(ctx.approvedSandboxWriteFile && sandboxDecision.sandboxed && sandboxDeniedWritePathAfterApprovedRm(ctx.sessionId, [errMsg, errObj.stdout, errObj.stderr].join('\n')) ? { failureCode: SANDBOX_APPROVED_RM_STILL_DENIED_FAILURE_CODE } : {}), ...(sandboxEscalationMeta ? { sandboxEscalation: sandboxEscalationMeta } : {}), ...(errorOutput ? { output: errorOutput } : {}), shellPath: shellPathMeta },
+        meta: { ...buildSandboxMeta(sandboxDecision), ...failedArtifactsMeta, ...(ctx.approvedSandboxWriteFile && sandboxDecision.sandboxed && sandboxDeniedWritePathAfterApprovedRm(ctx.sessionId, [errMsg, errObj.stdout, errObj.stderr].join('\n')) ? { failureCode: SANDBOX_APPROVED_RM_STILL_DENIED_FAILURE_CODE } : {}), ...(sandboxEscalationMeta ? { sandboxEscalation: sandboxEscalationMeta } : {}), ...(errorOutput ? { output: errorOutput } : {}), shellPath: shellPathMeta },
       };
     } finally {
       // PTY/后台路径把 cleanup 交给执行器的退出回调；这里只收前台路径。

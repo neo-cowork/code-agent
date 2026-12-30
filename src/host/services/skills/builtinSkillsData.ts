@@ -531,7 +531,7 @@ sheet['D20'] = '=AVERAGE(D2:D19)'
 3. 写入数据和公式
 4. 应用格式和样式
 5. 保存文件
-6. 公式重算验证（如果系统有 LibreOffice）:
+6. 公式重算验证: 用 ExcelAutomate 的 validate_formulas（recalc: true）。没有这个工具时才用下面的脚本（需要 LibreOffice，单独运行，不要和建表命令连成一条）:
    \`\`\`bash
    "$NEO_PYTHON" ~/.code-agent/skills/anthropic-skills/skills/skills/xlsx/recalc.py output.xlsx
    \`\`\`

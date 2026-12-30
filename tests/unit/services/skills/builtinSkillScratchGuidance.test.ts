@@ -93,6 +93,13 @@ describe('built-in skill shared ./.work/ scratch guidance', () => {
     expect(block).toContain('范围固定时不要写“新增行会自动计入”');
   });
 
+  it('the built-in xlsx skill recalculates with the tool that is always there; the script path is only the fallback', async () => {
+    const resolved = resolveSkillInvocationFromSkills('/xlsx summarize sales.xlsx', ALL_BUILTIN_SKILLS);
+    expect(resolved?.skill.allowedTools).toContain('ExcelAutomate');
+    const { block } = await buildSkillInvocationContext(resolved!, '/tmp/skill-work');
+    expect(block).toMatch(/\n6\. 公式重算验证: 用 ExcelAutomate 的 validate_formulas（recalc: true）。没有这个工具时才用下面的脚本[^\n]*不要和建表命令连成一条/);
+  });
+
   describe('requested deliverable location', () => {
     const skillText = fs.readFileSync(
       fileURLToPath(new URL('../../../../resources/skills/frontend-slides/SKILL.md', import.meta.url)),
