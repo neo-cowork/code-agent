@@ -687,3 +687,171 @@ MUTATED_EXIT=1
 - Pending GitHub Actions PR CI (`swarm-ci.yml`, `provider-symmetry`, `repository-structure`, `ai-review`) on the pushed Rework r2 HEAD.
 
 证据档位：`static-contract` + `hermetic-protocol` + `fault-injection` + `real-runtime`
+
+---
+
+## Rework r4 (2026-12-29)
+
+- **Branch & starting tip**: `mq/cloud-cron-approval-deny-status-ui` starting at `734983f223627aa324d93c2d0714d7280eee138a` (PR #5482; no rebase, no force-push).
+- **Gap addressed (`80768f2c470de5c9` [②] runtime)**:
+  - On `734983f223627aa324d93c2d0714d7280eee138a`, `formatCloudPermissionDeniedSummary` (`src/shared/cronPermissionDenied.ts:108,178`) only replaced the key `completionStatus` with `完成状态` / `completion status`, leaving the raw value (e.g. `完成状态: succeeded` / `completion status: succeeded`) visible in the denied run's detail view.
+  - **Fix (`src/shared/cronPermissionDenied.ts:105-234`, `src/renderer/i18n/cronCloud.ts:30-79`)**:
+    1. Added `stripWireAnnotations` + `removeSpanCleanly` in `src/shared/cronPermissionDenied.ts` to treat `completionStatus` (and `completion_status` / `completion-status`) as one unit: key + separator (`:`, `：`, `=`, optional spaces) + any value (quoted or unquoted, known or unknown word) + wrapping quotes/backticks/brackets (`()`, `（）`, `[]`, `【】`, `{}`, `` ` ``, `""`, `''`) that wrap only the annotation, cleaning up leftover separator punctuation and empty brackets **only at the removal site**.
+    2. Removed the `completionStatus` translation key from `CloudDeniedSummaryCopy` (`src/shared/cronPermissionDenied.ts:264-275`) and `cronCloudZh`/`cronCloudEn` (`src/renderer/i18n/cronCloud.ts:30-40,68-78`) so the annotation is stripped cleanly instead of translated.
+    3. Never drops or rewrites the rest of the clause containing the annotation, never globally replaces `succeeded` (legitimate business prose like `The upload succeeded` and `The backup succeeded` stays intact), and never modifies unrelated empty brackets elsewhere in the text (`(notes: ())`).
+    4. Audited and fixed sibling wire tokens handled by `formatCloudPermissionDeniedSummary` for the same half-translated/half-stripped key/value shape (detailed under `## Siblings` below).
+- **Model-visible / prompt-gate check**: Zero prompt files were modified. `npx tsx scripts/check-prompt-gate-evidence.ts --receipt-path` resolved `docs/eval/prompt-receipts/b723dc476b23baf5f0a3562d3795bcfd64db2208dfd0308e98711ba003d81623.json` (unchanged); `docs/prompt-changes/N-CLOUD-CRON-APPROVAL-DENY-STATUS-UI.md` is not applicable.
+- **Private inputs probe**:
+  ```text
+  $ node --input-type=module -e "import {resolveAnswerSideRoot} from './src/host/testing/answerSide.ts'; console.log('PRIVATE_INPUTS=' + (resolveAnswerSideRoot(process.cwd()) ? 'AVAILABLE' : 'MISSING'))"
+  PRIVATE_INPUTS=MISSING
+  ```
+  Result: `NOT_RUN gates:fast / private-inputs / mini`
+
+## Siblings
+
+Internal tokens already handled by `formatCloudPermissionDeniedSummary` (`src/shared/cronPermissionDenied.ts:105-145`) audited for the same half-translated / half-stripped key/value shape:
+
+| Internal token | Before (on `734983f22362`) | Finding & Fix (Rework r4) |
+|---|---|---|
+| `completionStatus` (`completion_status` / `completion-status`) | Replaced only the key with `完成状态` / `completion status`, leaving `: succeeded`, `=failed`, `：unknown_state`, `": "partial_ok"` exposed | **Fixed** — removed whole key/separator/value unit (plus wrapping quotes/brackets and local separator cleanup only at the removal site) and deleted unused `completionStatus` i18n keys. |
+| `allow-once` (`allow_once`) | Prose form (`经 allow-once 批准` / `with allow-once`) translated cleanly; key/value forms (`（decision: allow-once）`, `(allow-once: true)`) rendered half-translated `（decision: 单次授权）` / `(one-time approval: true)` | **Fixed** — prose `allow-once` stays translated to `单次授权` / `one-time approval`, while wire key/value forms (`<wireMetaKey>[:：=]allow-once` and `allow-once[:：=]<value>`) are stripped as one unit. |
+| `user-denied` & other `DENIAL_TOKEN` values (`user_denied`, `approval-denied`, `approval-rejected`, `approval-timeout`, `approval-expired`, `permission-denied`, `permissionDenied`, `CLOUD_CRON_APPROVAL_EXPIRED`) | Prose/command denial forms (`执行 date -u 时收到 user-denied`, `date -u: user-denied`) worked via `splitDeniedStep`; wire key/value forms (`（status: user-denied）`, `{"reason": "user-denied"}`, `(permissionDenied: true)`) left broken fragments `（status: ）`, `{"reason": ""}`, `(: true)` | **Fixed** — prose/command denial forms still route through `splitDeniedStep` (preserving `标注当前时间的步骤` / `The timestamp step`), while wire key/value forms (`<wireMetaKey>[:：=]<denialToken>` and `<denialToken>[:：=]<value>`) are stripped cleanly as one unit and the refusal sentence is still emitted. |
+| `` `exec` `` (in `OTHER_WIRE_TOKEN` / `RAW_SHELL_COMMAND_PATTERN`) | Standalone `` `exec` `` mapped to `命令` / `the command`; key/value form (``（tool: `exec`）``) rendered half-translated `（tool: 命令）` | **Fixed** — ``tool[:：=]`exec` `` (and quoted `"exec"` / `'exec'`) stripped as one unit; prose `` `exec` `` unchanged. |
+| Unrelated keys / legitimate prose (`succeeded` outside annotation, unrelated `()`) | N/A | **Verified safe (not touched)** — `succeeded` in prose (`The upload succeeded`, `The backup succeeded`) and pre-existing `(notes: ())` are preserved verbatim. |
+
+### Rendered ZH and EN Detail Text (Before vs After)
+
+Fixture inputs (`tests/renderer/components/cronPermissionDeniedBadge.test.tsx:685-735`, `runsOn: 'cloud'`, `permissionDenied: { count: 1, steps: [{ tool: 'Bash', summary: 'Bash', reason: 'user' }] }`):
+- **ZH stored summary** (never mutated): `已生成 12 行报表（completionStatus: succeeded）；执行 date -u 时收到 user-denied。`
+  - **Before (`734983f22362`)**:
+    - Header badge: `已拒绝` (amber)
+    - Refusal reason (`cron-permission-denied-sentence`): `有操作没有获批准（你当时拒绝了它），云端没有执行这一步。`
+    - Result summary (`cron-result-summary`): `已生成 12 行报表（完成状态: succeeded）；标注当前时间的步骤已被拒绝，因此未执行。` ← leaked `完成状态: succeeded`
+  - **After (Rework r4)**:
+    - Header badge: `已拒绝` (amber)
+    - Refusal reason (`cron-permission-denied-sentence`): `有操作没有获批准（你当时拒绝了它），云端没有执行这一步。`
+    - Result summary (`cron-result-summary`): `已生成 12 行报表；标注当前时间的步骤已被拒绝，因此未执行。` ← zero `completionStatus`, `完成状态`, or `succeeded`; 12-row report and refusal reason preserved
+- **EN stored summary** (never mutated): `Generated 12 rows (completionStatus: succeeded); date -u was user-denied.`
+  - **Before (`734983f22362`)**:
+    - Header badge: `Declined` (amber)
+    - Refusal reason (`cron-permission-denied-sentence`): `An action was not approved (you declined it), so it did not run in the cloud.`
+    - Result summary (`cron-result-summary`): `Generated 12 rows (completion status: succeeded). The timestamp step was declined and did not run.` ← leaked `completion status: succeeded`
+  - **After (Rework r4)**:
+    - Header badge: `Declined` (amber)
+    - Refusal reason (`cron-permission-denied-sentence`): `An action was not approved (you declined it), so it did not run in the cloud.`
+    - Result summary (`cron-result-summary`): `Generated 12 rows. The timestamp step was declined and did not run.` ← zero `completionStatus`, `completion status`, or `succeeded`; 12-row report and refusal reason preserved
+
+### Rework r4 Red → Green Proof (Backup-Copy Negative Control, no `git checkout --`)
+
+- Procedure (`task-55`): backed up fixed `src/shared/cronPermissionDenied.ts` and `src/renderer/i18n/cronCloud.ts` to `/tmp/r4-fixed-bak/`, loaded the `734983f223627aa324d93c2d0714d7280eee138a` versions via `git show`, ran `npx vitest run tests/renderer/components/cronPermissionDeniedBadge.test.tsx`, restored both files from `/tmp/r4-fixed-bak/` (`cp`), removed `/tmp/r4-fixed-bak/`, and re-ran the full test file.
+
+#### Raw red lines against old formatter (`task-55`, `OLD_FORMATTER_EXIT=1`)
+```text
+ ⎯⎯⎯⎯⎯⎯ Failed Tests 14 ⎯⎯⎯⎯⎯⎯⎯
+
+ FAIL  tests/renderer/components/cronPermissionDeniedBadge.test.tsx > cloud permission-denied runs in CronExecutionList and CronExecutionDetail > replaces allow-once and strips completionStatus annotation without dropping the result clause (zh: 已生成 12 行报表（completionStatus: succeeded）；执行 date -u 时收到 user-denied。)
+AssertionError: expected '已生成 12 行报表（完成状态: succeeded）；标注当前时间的步骤…' to be '已生成 12 行报表；标注当前时间的步骤已被拒绝，因此未执行。' // Object.is equality
+Expected: "已生成 12 行报表；标注当前时间的步骤已被拒绝，因此未执行。"
+Received: "已生成 12 行报表（完成状态: succeeded）；标注当前时间的步骤已被拒绝，因此未执行。"
+ ❯ tests/renderer/components/cronPermissionDeniedBadge.test.tsx:725:18
+
+ FAIL  tests/renderer/components/cronPermissionDeniedBadge.test.tsx > cloud permission-denied runs in CronExecutionList and CronExecutionDetail > replaces allow-once and strips completionStatus annotation without dropping the result clause (en: Generated 12 rows (completionStatus: succeeded); date -u was user-denied.)
+AssertionError: expected 'Generated 12 rows (completion status:…' to be 'Generated 12 rows. The timestamp step…' // Object.is equality
+Expected: "Generated 12 rows. The timestamp step was declined and did not run."
+Received: "Generated 12 rows (completion status: succeeded). The timestamp step was declined and did not run."
+ ❯ tests/renderer/components/cronPermissionDeniedBadge.test.tsx:725:18
+
+ FAIL  tests/renderer/components/cronPermissionDeniedBadge.test.tsx > cloud permission-denied runs in CronExecutionList and CronExecutionDetail > strips completionStatus annotation across values, separators, quotes, and brackets (zh: 已生成 12 行报表，completionStatus=failed；执行 date -u 时收到 user-denied。)
+Expected: "已生成 12 行报表；标注当前时间的步骤已被拒绝，因此未执行。"
+Received: "已生成 12 行报表，完成状态=failed；标注当前时间的步骤已被拒绝，因此未执行。"
+
+ FAIL  tests/renderer/components/cronPermissionDeniedBadge.test.tsx > cloud permission-denied runs in CronExecutionList and CronExecutionDetail > strips completionStatus annotation across values, separators, quotes, and brackets (zh: 已生成 12 行报表【completionStatus：unknown_state】；执行 date -u 时收到 user-denied。)
+Expected: "已生成 12 行报表；标注当前时间的步骤已被拒绝，因此未执行。"
+Received: "已生成 12 行报表【完成状态：unknown_state】；标注当前时间的步骤已被拒绝，因此未执行。"
+
+ FAIL  tests/renderer/components/cronPermissionDeniedBadge.test.tsx > cloud permission-denied runs in CronExecutionList and CronExecutionDetail > strips completionStatus annotation across values, separators, quotes, and brackets (en: Generated 12 rows {"completionStatus": "partial_ok"}; date -u was user-denied.)
+Expected: "Generated 12 rows. The timestamp step was declined and did not run."
+Received: "Generated 12 rows {"completion status": "partial_ok"}. The timestamp step was declined and did not run."
+
+ FAIL  tests/renderer/components/cronPermissionDeniedBadge.test.tsx > cloud permission-denied runs in CronExecutionList and CronExecutionDetail > strips completionStatus annotation across values, separators, quotes, and brackets (en: Generated 12 rows (upload ok, completionStatus: failed); date -u was user-denied.)
+Expected: "Generated 12 rows (upload ok). The timestamp step was declined and did not run."
+Received: "Generated 12 rows (upload ok, completion status: failed). The timestamp step was declined and did not run."
+
+ FAIL  tests/renderer/components/cronPermissionDeniedBadge.test.tsx > cloud permission-denied runs in CronExecutionList and CronExecutionDetail > strips completionStatus annotation across values, separators, quotes, and brackets (en: Generated 12 rows (notes: ()) (completionStatus: failed); date -u was user-denied.)
+Expected: "Generated 12 rows (notes: ()). The timestamp step was declined and did not run."
+Received: "Generated 12 rows (notes: ()) (completion status: failed). The timestamp step was declined and did not run."
+
+ FAIL  tests/renderer/components/cronPermissionDeniedBadge.test.tsx > cloud permission-denied runs in CronExecutionList and CronExecutionDetail > keeps legitimate business text containing succeeded outside completionStatus annotation (en: The upload succeeded (completionStatus: succeeded); date -u was user-denied.)
+Expected: "The upload succeeded. The timestamp step was declined and did not run."
+Received: "The upload succeeded (completion status: succeeded). The timestamp step was declined and did not run."
+
+ FAIL  tests/renderer/components/cronPermissionDeniedBadge.test.tsx > cloud permission-denied runs in CronExecutionList and CronExecutionDetail > strips sibling wire key/value annotations without half-translating them (zh: 已生成 12 行报表（decision: allow-once）；执行 date -u 时收到 user-denied。)
+Expected: "已生成 12 行报表；标注当前时间的步骤已被拒绝，因此未执行。"
+Received: "已生成 12 行报表（decision: 单次授权）；标注当前时间的步骤已被拒绝，因此未执行。"
+
+ FAIL  tests/renderer/components/cronPermissionDeniedBadge.test.tsx > cloud permission-denied runs in CronExecutionList and CronExecutionDetail > strips sibling wire key/value annotations without half-translating them (en: Generated 12 rows (allow-once: true); date -u was user-denied.)
+Expected: "Generated 12 rows. The timestamp step was declined and did not run."
+Received: "Generated 12 rows (one-time approval: true). The timestamp step was declined and did not run."
+
+ FAIL  tests/renderer/components/cronPermissionDeniedBadge.test.tsx > cloud permission-denied runs in CronExecutionList and CronExecutionDetail > strips sibling wire key/value annotations without half-translating them (zh: 已生成 12 行报表（status: user-denied）。)
+Expected: "已生成 12 行报表。需要批准的操作已被拒绝，因此未执行。"
+Received: "已生成 12 行报表（status: ）。需要批准的操作已被拒绝，因此未执行。"
+
+ FAIL  tests/renderer/components/cronPermissionDeniedBadge.test.tsx > cloud permission-denied runs in CronExecutionList and CronExecutionDetail > strips sibling wire key/value annotations without half-translating them (en: Generated 12 rows {"reason": "user-denied"}.)
+Expected: "Generated 12 rows. The requested action was declined and did not run."
+Received: "Generated 12 rows {"reason": ""}. The requested action was declined and did not run."
+
+ FAIL  tests/renderer/components/cronPermissionDeniedBadge.test.tsx > cloud permission-denied runs in CronExecutionList and CronExecutionDetail > strips sibling wire key/value annotations without half-translating them (en: Generated 12 rows (permissionDenied: true).)
+Expected: "Generated 12 rows. The requested action was declined and did not run."
+Received: "Generated 12 rows (: true). The requested action was declined and did not run."
+
+ FAIL  tests/renderer/components/cronPermissionDeniedBadge.test.tsx > cloud permission-denied runs in CronExecutionList and CronExecutionDetail > strips sibling wire key/value annotations without half-translating them (zh: 已生成 12 行报表（tool: `exec`）；执行 date -u 时收到 user-denied。)
+Expected: "已生成 12 行报表；标注当前时间的步骤已被拒绝，因此未执行。"
+Received: "已生成 12 行报表（tool: 命令）；标注当前时间的步骤已被拒绝，因此未执行。"
+
+ Test Files  1 failed (1)
+      Tests  14 failed | 49 passed (63)
+OLD_FORMATTER_EXIT=1
+```
+
+#### Raw green lines after restoring fix from backup copy (`task-55`, exit code `0`)
+```text
+ ✓ tests/renderer/components/cronPermissionDeniedBadge.test.tsx (63 tests) 751ms
+
+ Test Files  1 passed (1)
+      Tests  63 passed (63)
+```
+
+### Updated Acceptance 2 Self-Check (`80768f2c470de5c9` [②])
+- [x] ZH 12-row report denied run renders `已生成 12 行报表；标注当前时间的步骤已被拒绝，因此未执行。` with amber `已拒绝` badge and refusal reason `有操作没有获批准（你当时拒绝了它），云端没有执行这一步。`; full visible detail text contains none of `completionStatus`, `完成状态`, `completion status`, or `succeeded`.
+- [x] EN 12-row report denied run renders `Generated 12 rows. The timestamp step was declined and did not run.` with amber `Declined` badge and refusal reason `An action was not approved (you declined it), so it did not run in the cloud.`; full visible detail text contains none of `completionStatus`, `完成状态`, `completion status`, or `succeeded`.
+- [x] Different values (`failed`, `unknown_state`, `partial_ok`), separators (`=`, `：`, `:`), JSON quotes (`{"completionStatus": "partial_ok"}`), bracketed sibling text (`(upload ok, completionStatus: failed)`), and unrelated empty brackets (`(notes: ())`) all behave cleanly.
+- [x] Legitimate business prose containing `succeeded` outside `completionStatus` (`The upload succeeded`, `The backup succeeded`) stays intact.
+- [x] Sibling wire key/value annotations (`decision: allow-once`, `allow-once: true`, `status: user-denied`, `{"reason": "user-denied"}`, `permissionDenied: true`, ``tool: `exec` ``) are stripped cleanly without half-translation, while prose `allow-once` (`上传经 单次授权 批准并生成 12 行报表`) and joined completed work (`已整理今天的交接事项并执行 date -u 时收到 user-denied，命令未运行。`) stay intact.
+- [x] Stored `execution.result.summary` is never modified, denial is still decided strictly from structured `permissionDenied` approval data, and normal approved runs / clean summaries render unchanged.
+
+### Rework r4 Verification Summary
+
+#### Passed checks
+- `npm run typecheck` (`task-60`): **PASSED** (0 errors)
+- `npx eslint` on all 14 PR-changed files (`task-86`, including `src/shared/cronPermissionDenied.ts`, `src/renderer/i18n/cronCloud.ts`, `tests/renderer/components/cronPermissionDeniedBadge.test.tsx`): **PASSED** (0 errors, 0 warnings)
+- `bash scripts/check-hardcoded-models.sh` (`task-61`): **PASSED**
+- `node scripts/host-chinese-error-ratchet.mjs` (`task-61`): **PASSED** (`current=138 baseline=146`, outbound send inline ZH `0/0`)
+- `node scripts/attention-budget-ratchet.mjs` (`task-61`): **PASSED** (`local=86/86`, `voice=103/103`)
+- `node scripts/check-copy.mjs` (`task-61`): **PASSED** (`pressure-word=0`, `ellipsis=0`, `jargon=0/4`)
+- `node scripts/check-design-system.mjs` (`task-61`): **PASSED** (`hardcoded-hex=0`, `bare-button=643 < 695`)
+- Line counts (`wc -l`, max-lines=1000, `task-61`): `src/shared/cronPermissionDenied.ts` 370, `src/renderer/i18n/cronCloud.ts` 79, `tests/renderer/components/cronPermissionDeniedBadge.test.tsx` 890 (all ≤ 1000)
+- Targeted unit & renderer tests (`task-86`): `npx vitest run --maxWorkers=2 tests/unit/cron/cronApprovalBridge.test.ts tests/unit/cron/cronAutomationBridge.test.ts tests/unit/cron/cronStatsSuccessRateWindow.test.ts tests/renderer/components/cronPermissionDeniedBadge.test.tsx` — **PASSED** (**4 files, 144 passed, 0 failed, 0 skipped**)
+- Full cron focus suites (direct Vitest equivalent of `mq-focus.py` targets, `task-62`): `npx vitest run --maxWorkers=2 tests/unit/cron tests/renderer/cron tests/renderer/components/cronPermissionDeniedBadge.test.tsx tests/renderer/components/cronUnattendedBashParkPresentation.test.tsx tests/renderer/components/cronFailurePlain.test.tsx` — **PASSED** (**118 files, 1864 passed, 0 failed, 0 skipped**)
+- Playwright browser runtime & cron E2E (`task-74`, after `npm rebuild node-pty` for Linux x64): `node scripts/verify-browser-runtime.mjs --config tests/e2e/playwright.e2e.config.ts && npx playwright test --config tests/e2e/playwright.e2e.config.ts tests/e2e/cronBudgetEditorFields.spec.ts tests/e2e/cronDetailHeaderScroll.spec.ts` — **PASSED** (**5 passed, 0 failed**)
+
+#### Failed checks
+- None (0 failed on final code).
+
+#### Unrun / pending downstream checks
+- `NOT_RUN gates:fast / private-inputs / mini` — private-input probe (`resolveAnswerSideRoot(process.cwd())`) returned `MISSING` in this cloud sandbox; requires downstream verification on the delivered HEAD where private inputs are mounted.
+- `NOT_RUN ~/work/fleet-console/mini/bin/mq-focus.py` and `NOT_RUN ~/work/fleet-console/mini/bin/mq-gate.sh` — Mac-mini-only wrapper paths absent in Linux cloud container; exact Vitest focus targets were run directly (`task-62`: 118 files, 1864 passed).
+- Pending GitHub Actions PR CI (`swarm-ci.yml`, `provider-symmetry`, `repository-structure`, `ai-review`) on the pushed Rework r4 HEAD.
+
+证据档位：`static-contract` + `hermetic-protocol` + `fault-injection` + `real-runtime`

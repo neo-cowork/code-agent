@@ -102,12 +102,126 @@ const TIMESTAMP_COMMAND_PATTERN =
 const RAW_SHELL_COMMAND_PATTERN =
   /`(?:date|bash|sh|zsh|ls|cat|curl|wget|git|python3?|node|npm|rg|grep|find|rm|mv|cp|mkdir|chmod|chown|sed|awk|echo|uname|env|pwd|touch|exec)(?:\s+[^`\r\n]*)?`|\b(?:date|bash|sh|zsh|ls|cat|curl|wget|git|python3?|node|npm|rg|grep|find|rm|mv|cp|mkdir|chmod|chown|sed|awk|echo|uname|env|pwd|touch|exec)\s+(?:-[a-zA-Z0-9]+|--[a-zA-Z0-9-]+|\+[^\s，。；;,.!！?？]+|\/[^\s，。；;,.!！?？]+)/i;
 
-const DENIAL_TOKEN =
-  /\b(?:user[-_]denied|approval[-_](?:denied|rejected|timeout|expired)|permission[-_]?denied|CLOUD_CRON_APPROVAL_EXPIRED)\b/i;
-const ALLOW_ONCE_TOKEN = /\ballow[-_]once\b/gi;
-const COMPLETION_STATUS_TOKEN = /\bcompletionStatus\b/gi;
-const OTHER_WIRE_TOKEN = /\b(?:allow[-_]once|completionStatus)\b|`exec`/i;
+const DENIAL_VALUE_SOURCE =
+  '(?:user[-_]denied|approval[-_](?:denied|rejected|timeout|expired)|permission[-_]?denied|CLOUD_CRON_APPROVAL_EXPIRED)';
+const DENIAL_TOKEN = new RegExp(`\\b${DENIAL_VALUE_SOURCE}\\b`, 'i');
+const ALLOW_ONCE_SOURCE = 'allow[-_]once';
+const ALLOW_ONCE_TOKEN = new RegExp(`\\b${ALLOW_ONCE_SOURCE}\\b`, 'gi');
+const COMPLETION_STATUS_SOURCE = 'completion[-_]?status';
+const OTHER_WIRE_TOKEN = new RegExp(`\\b(?:${ALLOW_ONCE_SOURCE}|${COMPLETION_STATUS_SOURCE})\\b|\`exec\``, 'i');
 const COMMANDS = new RegExp(TIMESTAMP_COMMAND_PATTERN.source + '|' + RAW_SHELL_COMMAND_PATTERN.source, 'gi');
+
+function quotedOrBare(source: string): string {
+  return `(?:"${source}"|'${source}'|\`${source}\`|\\b${source}\\b)`;
+}
+
+const ANNOTATION_SEP = '\\s*[:：=]\\s*';
+const ANNOTATION_VALUE =
+  '(?:"[^"\\r\\n]{1,64}"|\'[^\'\\r\\n]{1,64}\'|`[^`\\r\\n]{1,64}`|[a-zA-Z0-9_-]+(?:\\.[a-zA-Z0-9_-]+)*|[^\\s，,；;。\\.!！?？)）\\]】}"\'`—–:：=]+)';
+const WIRE_META_KEY =
+  '(?:decision|approval(?:[-_]?(?:decision|status|result|outcome))?|status|reason|error|feedback|outcome|result)';
+
+const WIRE_ANNOTATION_PATTERN = new RegExp(
+  [
+    `${quotedOrBare(COMPLETION_STATUS_SOURCE)}(?:${ANNOTATION_SEP}${ANNOTATION_VALUE})?`,
+    `${quotedOrBare(WIRE_META_KEY)}${ANNOTATION_SEP}${quotedOrBare(ALLOW_ONCE_SOURCE)}`,
+    `${quotedOrBare(ALLOW_ONCE_SOURCE)}${ANNOTATION_SEP}${ANNOTATION_VALUE}`,
+    `${quotedOrBare(WIRE_META_KEY)}${ANNOTATION_SEP}${quotedOrBare(DENIAL_VALUE_SOURCE)}`,
+    `${quotedOrBare(DENIAL_VALUE_SOURCE)}${ANNOTATION_SEP}${ANNOTATION_VALUE}`,
+    `${quotedOrBare('tool')}${ANNOTATION_SEP}(?:\`exec\`|"exec"|'exec')`,
+  ].join('|'),
+  'i',
+);
+
+const WRAPPER_PAIRS: ReadonlyArray<readonly [string, string]> = [
+  ['(', ')'],
+  ['（', '）'],
+  ['[', ']'],
+  ['【', '】'],
+  ['{', '}'],
+  ['`', '`'],
+  ['"', '"'],
+  ["'", "'"],
+];
+
+const OPENING_BRACKET_RE = /[（([【{][ \t]*$/;
+const CLOSING_BRACKET_RE = /^[ \t]*[）)\]】}]/;
+const TRAILING_SEP_RE = /(?:[ \t]*[，,；;、—–|/]|[ \t]+-)[ \t]*$/;
+const LEADING_SEP_RE = /^[ \t]*(?:[，,；;、—–|/]|-[ \t]+)[ \t]*/;
+const TERMINAL_PUNCT_RE = /^[ \t]*[。.!！?？]/;
+const TRAILING_TERMINAL_PUNCT_RE = /[。.!！?？][ \t]*$/;
+
+function removeSpanCleanly(text: string, start: number, end: number): string {
+  let before = text.slice(0, start);
+  let after = text.slice(end);
+
+  let unwrapped = true;
+  while (unwrapped) {
+    unwrapped = false;
+    const beforeTrim = before.replace(/[ \t]+$/, '');
+    const afterTrim = after.replace(/^[ \t]+/, '');
+    for (const [open, close] of WRAPPER_PAIRS) {
+      if (beforeTrim.endsWith(open) && afterTrim.startsWith(close)) {
+        before = beforeTrim.slice(0, -open.length);
+        after = afterTrim.slice(close.length);
+        unwrapped = true;
+        break;
+      }
+    }
+  }
+
+  const beforeEmpty = before.trim().length === 0;
+  const afterEmpty = after.trim().length === 0;
+  const beforeOpens = OPENING_BRACKET_RE.test(before);
+  const afterCloses = CLOSING_BRACKET_RE.test(after);
+  const beforeHasSep = TRAILING_SEP_RE.test(before);
+  const afterHasSep = LEADING_SEP_RE.test(after);
+
+  if (beforeEmpty || beforeOpens) {
+    before = before.replace(/[ \t]+$/, '');
+    if (afterHasSep) {
+      after = after.replace(LEADING_SEP_RE, '');
+    } else if (beforeEmpty) {
+      after = after.replace(/^[ \t]*[。.!！?？]+/, '').replace(/^[ \t]+/, '');
+    } else {
+      after = after.replace(/^[ \t]+/, '');
+    }
+  } else if (afterEmpty || afterCloses || TERMINAL_PUNCT_RE.test(after)) {
+    if (beforeHasSep) {
+      before = before.replace(TRAILING_SEP_RE, '');
+    } else if (TRAILING_TERMINAL_PUNCT_RE.test(before) && TERMINAL_PUNCT_RE.test(after)) {
+      after = after.replace(/^[ \t]*[。.!！?？]+/, '');
+    }
+    before = before.replace(/[ \t]+$/, '');
+    after = after.replace(/^[ \t]+/, '');
+  } else if (beforeHasSep && afterHasSep) {
+    const beforeIsSemicolon = /[；;][ \t]*$/.test(before);
+    const afterIsSemicolon = /^[ \t]*[；;]/.test(after);
+    if (beforeIsSemicolon && !afterIsSemicolon) {
+      after = after.replace(LEADING_SEP_RE, '');
+    } else {
+      before = before.replace(TRAILING_SEP_RE, '');
+      after = after.replace(/^[ \t]+/, '');
+    }
+  } else if (afterHasSep && /^[ \t]*[，,；;、]/.test(after)) {
+    before = before.replace(/[ \t]+$/, '');
+    after = after.replace(/^[ \t]+/, '');
+  } else if (/[ \t]+$/.test(before) && /^[ \t]+/.test(after)) {
+    before = before.replace(/[ \t]+$/, '');
+    after = ' ' + after.replace(/^[ \t]+/, '');
+  }
+
+  return before + after;
+}
+
+function stripWireAnnotations(text: string): string {
+  let current = text;
+  for (;;) {
+    const match = WIRE_ANNOTATION_PATTERN.exec(current);
+    if (!match || match[0].length === 0) return current;
+    current = removeSpanCleanly(current, match.index, match.index + match[0].length);
+  }
+}
 
 const TRAILING_DENIAL_STUB_PATTERN =
   /^(?:(?:该|此|上述)?(?:命令|指令|步骤|操作)?(?:已?被拒绝|未获批准|未能?运行|未能?执行|已跳过|被跳过|没有运行|没有执行)|(?:and\s+)?(?:the\s+)?(?:command|step|action)?\s*(?:was\s+)?(?:not\s+run|did\s+not\s+run|was\s+skipped|skipped|not\s+executed))$/i;
@@ -155,7 +269,6 @@ interface CloudDeniedSummaryCopy {
   action: string;
   command: string;
   allowOnce: string;
-  completionStatus: string;
   user: string;
   timeout: string;
   other: string;
@@ -173,9 +286,7 @@ function replaceCommandsAndWireTokens(text: string, copy: CloudDeniedSummaryCopy
   } else {
     replaced = text.replace(COMMANDS, copy.command);
   }
-  return replaced
-    .replace(ALLOW_ONCE_TOKEN, copy.allowOnce)
-    .replace(COMPLETION_STATUS_TOKEN, copy.completionStatus);
+  return replaced.replace(ALLOW_ONCE_TOKEN, copy.allowOnce);
 }
 
 // A marker identifies a run, not a specific command. Only name a step when
@@ -224,11 +335,13 @@ export function formatCloudPermissionDeniedSummary(
       keptLines.push(line);
       continue;
     }
+    const sanitizedLine = stripWireAnnotations(line);
+    if (!sanitizedLine.trim()) continue;
     const kept: string[] = [];
     let afterDenial = false;
     // Use zero-width boundaries. Punctuation and spaces in numbers, URLs and
     // ordinary prose must survive exactly as received.
-    for (const clause of line.split(/(?<=[，,；;。！？!?])|(?<=\.)(?=\s)/)) {
+    for (const clause of sanitizedLine.split(/(?<=[，,；;。！？!?])|(?<=\.)(?=\s)/)) {
       const denial = DENIAL_TOKEN.exec(clause);
       let content = clause;
       if (denial) {

@@ -669,32 +669,131 @@ describe('cloud permission-denied runs in CronExecutionList and CronExecutionDet
     expect(run.result).toMatchObject({ summary });
   });
 
+  function readVisibleText(root: HTMLElement): string {
+    const parts: string[] = [];
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      const parent = node.parentElement;
+      if (parent?.closest('[hidden]')) continue;
+      parts.push(node.textContent ?? '');
+    }
+    return parts.join('');
+  }
+
   it.each([
     [
       'zh',
       '上传经 allow-once 批准并生成 12 行报表；执行 date -u 时收到 user-denied。',
       '生成 12 行报表',
       '标注当前时间的步骤已被拒绝，因此未执行。',
+      '上传经 单次授权 批准并生成 12 行报表；标注当前时间的步骤已被拒绝，因此未执行。',
     ],
     [
       'en',
       'Upload ran with allow-once and generated a 12-row report; date -u was user-denied.',
       'generated a 12-row report',
       'The timestamp step was declined and did not run.',
+      'Upload ran with one-time approval and generated a 12-row report. The timestamp step was declined and did not run.',
     ],
     [
       'zh',
       '已生成 12 行报表（completionStatus: succeeded）；执行 date -u 时收到 user-denied。',
       '已生成 12 行报表',
       '标注当前时间的步骤已被拒绝，因此未执行。',
+      '已生成 12 行报表；标注当前时间的步骤已被拒绝，因此未执行。',
     ],
     [
       'en',
       'Generated 12 rows (completionStatus: succeeded); date -u was user-denied.',
       'Generated 12 rows',
       'The timestamp step was declined and did not run.',
+      'Generated 12 rows. The timestamp step was declined and did not run.',
     ],
-  ] as const)('replaces allow-once and completionStatus tokens without dropping the result clause (%s: %s)', (language, summary, keptResult, deniedSentence) => {
+  ] as const)('replaces allow-once and strips completionStatus annotation without dropping the result clause (%s: %s)', (language, summary, keptResult, deniedSentence, expectedSummary) => {
+    useAppStore.setState({ language });
+    const run = execution({
+      runsOn: 'cloud',
+      result: {
+        summary,
+        permissionDenied: { count: 1, steps: [{ tool: 'Bash', summary: 'Bash', reason: 'user' }] },
+      },
+    });
+    const { container } = render(<CronExecutionDetail execution={run} runsOn="cloud" />);
+    const text = screen.getByTestId('cron-result-summary').textContent;
+    const reasonSentence = screen.getByTestId('cron-permission-denied-sentence').textContent;
+    const visibleDetailText = readVisibleText(container);
+    expect(text).toBe(expectedSummary);
+    expect(text).toContain(keptResult);
+    expect(text).toContain(deniedSentence);
+    expect(text).not.toMatch(/allow[-_]once|completionStatus|完成状态|completion\s+status|\bsucceeded\b|date -u|user-denied/i);
+    expect(reasonSentence).toBe(language === 'zh'
+      ? '有操作没有获批准（你当时拒绝了它），云端没有执行这一步。'
+      : 'An action was not approved (you declined it), so it did not run in the cloud.');
+    expect(visibleDetailText).toContain(keptResult);
+    expect(visibleDetailText).toContain(reasonSentence!);
+    expect(visibleDetailText).not.toMatch(/completionStatus|完成状态|completion\s+status|\bsucceeded\b/i);
+    expect(run.result).toMatchObject({ summary });
+  });
+
+  it.each([
+    [
+      'zh',
+      '已生成 12 行报表，completionStatus=failed；执行 date -u 时收到 user-denied。',
+      '已生成 12 行报表；标注当前时间的步骤已被拒绝，因此未执行。',
+      /completionStatus|完成状态|failed|date -u|user-denied/i,
+    ],
+    [
+      'zh',
+      '已生成 12 行报表【completionStatus：unknown_state】；执行 date -u 时收到 user-denied。',
+      '已生成 12 行报表；标注当前时间的步骤已被拒绝，因此未执行。',
+      /completionStatus|完成状态|unknown_state|date -u|user-denied/i,
+    ],
+    [
+      'en',
+      'Generated 12 rows {"completionStatus": "partial_ok"}; date -u was user-denied.',
+      'Generated 12 rows. The timestamp step was declined and did not run.',
+      /completionStatus|completion\s+status|partial_ok|date -u|user-denied/i,
+    ],
+    [
+      'en',
+      'Generated 12 rows (upload ok, completionStatus: failed); date -u was user-denied.',
+      'Generated 12 rows (upload ok). The timestamp step was declined and did not run.',
+      /completionStatus|completion\s+status|failed|date -u|user-denied/i,
+    ],
+    [
+      'en',
+      'Generated 12 rows (notes: ()) (completionStatus: failed); date -u was user-denied.',
+      'Generated 12 rows (notes: ()). The timestamp step was declined and did not run.',
+      /completionStatus|completion\s+status|failed|date -u|user-denied/i,
+    ],
+  ] as const)('strips completionStatus annotation across values, separators, quotes, and brackets (%s: %s)', (language, summary, expectedSummary, forbidden) => {
+    useAppStore.setState({ language });
+    const run = execution({
+      runsOn: 'cloud',
+      result: {
+        summary,
+        permissionDenied: { count: 1, steps: [{ tool: 'Bash', summary: 'Bash', reason: 'user' }] },
+      },
+    });
+    const { container } = render(<CronExecutionDetail execution={run} runsOn="cloud" />);
+    const text = screen.getByTestId('cron-result-summary').textContent;
+    expect(text).toBe(expectedSummary);
+    expect(readVisibleText(container)).not.toMatch(forbidden);
+    expect(run.result).toMatchObject({ summary });
+  });
+
+  it.each([
+    [
+      'en',
+      'The upload succeeded (completionStatus: succeeded); date -u was user-denied.',
+      'The upload succeeded. The timestamp step was declined and did not run.',
+    ],
+    [
+      'en',
+      'The backup succeeded; date -u was user-denied.',
+      'The backup succeeded. The timestamp step was declined and did not run.',
+    ],
+  ] as const)('keeps legitimate business text containing succeeded outside completionStatus annotation (%s: %s)', (language, summary, expectedSummary) => {
     useAppStore.setState({ language });
     const run = execution({
       runsOn: 'cloud',
@@ -705,9 +804,56 @@ describe('cloud permission-denied runs in CronExecutionList and CronExecutionDet
     });
     render(<CronExecutionDetail execution={run} runsOn="cloud" />);
     const text = screen.getByTestId('cron-result-summary').textContent;
-    expect(text).toContain(keptResult);
-    expect(text).toContain(deniedSentence);
-    expect(text).not.toMatch(/allow[-_]once|completionStatus|date -u|user-denied/i);
+    expect(text).toBe(expectedSummary);
+    expect(text).toContain('succeeded');
+    expect(text).not.toMatch(/completionStatus|completion\s+status|date -u|user-denied/i);
+    expect(run.result).toMatchObject({ summary });
+  });
+
+  it.each([
+    [
+      'zh',
+      '已生成 12 行报表（decision: allow-once）；执行 date -u 时收到 user-denied。',
+      '已生成 12 行报表；标注当前时间的步骤已被拒绝，因此未执行。',
+    ],
+    [
+      'en',
+      'Generated 12 rows (allow-once: true); date -u was user-denied.',
+      'Generated 12 rows. The timestamp step was declined and did not run.',
+    ],
+    [
+      'zh',
+      '已生成 12 行报表（status: user-denied）。',
+      '已生成 12 行报表。需要批准的操作已被拒绝，因此未执行。',
+    ],
+    [
+      'en',
+      'Generated 12 rows {"reason": "user-denied"}.',
+      'Generated 12 rows. The requested action was declined and did not run.',
+    ],
+    [
+      'en',
+      'Generated 12 rows (permissionDenied: true).',
+      'Generated 12 rows. The requested action was declined and did not run.',
+    ],
+    [
+      'zh',
+      '已生成 12 行报表（tool: `exec`）；执行 date -u 时收到 user-denied。',
+      '已生成 12 行报表；标注当前时间的步骤已被拒绝，因此未执行。',
+    ],
+  ] as const)('strips sibling wire key/value annotations without half-translating them (%s: %s)', (language, summary, expectedSummary) => {
+    useAppStore.setState({ language });
+    const run = execution({
+      runsOn: 'cloud',
+      result: {
+        summary,
+        permissionDenied: { count: 1, steps: [{ tool: 'Bash', summary: 'Bash', reason: 'user' }] },
+      },
+    });
+    render(<CronExecutionDetail execution={run} runsOn="cloud" />);
+    const text = screen.getByTestId('cron-result-summary').textContent;
+    expect(text).toBe(expectedSummary);
+    expect(text).not.toMatch(/decision|allow[-_]once|user-denied|permissionDenied|tool:|单次授权|one-time approval/i);
     expect(run.result).toMatchObject({ summary });
   });
 
