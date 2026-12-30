@@ -83,6 +83,18 @@ interface FormulaValidateResult {
 }
 
 const MAX_DISPLAYED_FORMULA_VALUES = 50;
+const MAX_DISPLAYED_RANGES = 6;
+
+/** 公式里行号写死的多行区域（`销售明细!$F$2:$F$13`）；整列引用 `F:F` 和单行区域不算。 */
+function fixedRowRanges(values: readonly FormulaValueRow[]): string[] {
+  const ranges = new Set<string>();
+  for (const { formula } of values) {
+    for (const match of String(formula).matchAll(/(?:(?:'[^']+'|[^\s'"(),;:=+\-*/&<>^]+)!)?\$?[A-Z]{1,3}\$?(\d+):\$?[A-Z]{1,3}\$?(\d+)/g)) {
+      if (match[1] !== match[2]) ranges.add(match[0].replaceAll('$', ''));
+    }
+  }
+  return [...ranges];
+}
 
 const allowAllChild: CanUseToolFn = async () => ({ allow: true });
 
@@ -460,6 +472,11 @@ export async function executeExcelAutomate(
         }
         if (omittedCount > 0) {
           output += `  ... (${omittedCount} more omitted)\n`;
+        }
+        const ranges = fixedRowRanges(allValues);
+        if (ranges.length > 0) {
+          const more = ranges.length > MAX_DISPLAYED_RANGES ? ` 等 ${ranges.length} 处` : '';
+          output += `\n公式引用的行是固定的: ${ranges.slice(0, MAX_DISPLAYED_RANGES).join('、')}${more}。改动这些行里的数会更新结果，在最后一行下面新增的行不会计入，回复不要说新增行会自动更新。\n`;
         }
       }
 

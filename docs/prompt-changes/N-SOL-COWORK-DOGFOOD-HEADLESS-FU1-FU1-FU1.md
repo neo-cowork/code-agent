@@ -18,6 +18,7 @@
    - `excel_generate` 返回实际写入的工作表名、表头行号（第 3 行）、数据起止行号（第 4–N 行）及每列字母与数据范围（如 `C (销售额): C4:C15`），不改动既有表格布局，避免公式行号偏移（如误写 2–13 漏行）。
    - `ExcelAutomate` `validate_formulas`（`recalc: true`）返回有界的重算公式值列表（上限 50 条，超限附 `... (N more omitted)`）；未实际执行 LibreOffice 重算时显式标注未重算与原因，不再误报 `✅ 无错误`。
    - `validate_formulas` 的每个公式值后面带上所在行的名称（`[本行: 华北]`，取公式左侧第一个文字单元格）。原因：r14 中文第 3 次 `/xlsx` 会话只拿到 `C3: 101500` 这样的格子号，回复把华北和华南的数写反了。
+   - `validate_formulas` 在公式值后面写明公式引用了哪些固定行，并提醒在最后一行下面新增的行不会计入；整列引用和单行区域不写。原因：r13 和 r17 的英文 `/xlsx` 会话共 3 次把固定在第 2–13 行的公式说成“新增行会自动更新”，技能第 8 步的那句提醒没有拦住。
    - `read_xlsx` 遇到无缓存结果的公式单元格时输出 `=FORMULA (not calculated yet)`，不再输出 `[object Object]`。
 
 5. **成品位置写进共用指引（`src/host/services/skills/skillInvocationResolver.ts`、`resources/skills/frontend-slides/SKILL.md`）**

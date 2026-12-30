@@ -527,6 +527,34 @@ describe('excelAutomateModule (native)', () => {
       expect(r.output).toContain('区域汇总!C4: 129500 (=SUM(F2:F13))\n');
     });
 
+    // 真跑 en/r13-xlsx-1、en/r13-xlsx-2、en/r17-xlsx-1：公式只引用第 2–13 行，回复却说新增行会自动更新。
+    it.each([
+      ['fixed rows on another sheet and on the same sheet', ["=SUMIF(销售明细!$C$2:$C$13,A4,销售明细!$F$2:$F$13)", "=SUMIF('Q4 orders'!C2:C13,A4,'Q4 orders'!F2:F13)", '=SUM(B4:B6)'],
+        "公式引用的行是固定的: 销售明细!C2:C13、销售明细!F2:F13、'Q4 orders'!C2:C13、'Q4 orders'!F2:F13、B4:B6。"],
+      ['whole-column references and single rows', ['=SUMIF(销售明细!C:C,A4,销售明细!F:F)', '=SUM(B4:D4)', '=B4/B7'], null],
+    ])('says which rows the formulas cover, so the reply does not promise that added rows are counted: %s', async (_name, formulas, expected) => {
+      executePythonScriptMock.mockResolvedValue({
+        success: true,
+        total_formulas: formulas.length,
+        total_errors: 0,
+        status: 'clean',
+        recalc_requested: true,
+        recalculated: true,
+        error_summary: [],
+        formula_values: formulas.map((formula, index) => ({ sheet: '区域汇总', cell: `B${index + 4}`, formula, value: 1, row_label: null })),
+        omitted_formula_values: 0,
+      });
+      const r = await run({ action: 'validate_formulas', file_path: '/tmp/region-summary.xlsx', recalc: true });
+      expect(r.ok).toBe(true);
+      if (!r.ok) return;
+      if (expected === null) {
+        expect(r.output).not.toContain('公式引用的行是固定的');
+      } else {
+        expect(r.output).toContain(expected);
+        expect(r.output).toContain('在最后一行下面新增的行不会计入');
+      }
+    });
+
     it('bounds returned formula values and prints a clear more omitted note', async () => {
       const manyValues = Array.from({ length: 55 }, (_, i) => ({
         sheet: 'Summary',
