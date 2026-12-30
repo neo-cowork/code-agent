@@ -379,7 +379,7 @@ export function buildApprovalParkedCard(input: {
 }
 
 /** Build sanitized localized final card text for any terminal ledger outcome. */
-export function buildApprovalFinalCardText(input: {
+function buildApprovalFinalCardText(input: {
   locale: 'zh' | 'en';
   outcome: FeishuApprovalTerminalKind;
   tool: string;

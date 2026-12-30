@@ -1,9 +1,11 @@
 // ============================================================================
-// N-CRON-APPROVAL-PARK-RESUME-CONTINUE (Rework G1) — Real Release & Cold Restart
+// N-CRON-APPROVAL-PARK-RESUME-CONTINUE (Rework G1) — Mocked Release & Simulated Restart
 // ============================================================================
-// Proves that after CronAgentAction calls tm.releaseSettledSession(sessionId)
-// (deleting the in-memory orchestrator) or after a full cold restart, the
-// shared continuation path restores persisted inference history from SQLite
+// Proves that after CronAgentAction invokes the mocked TaskManager's
+// releaseSettledSession(sessionId) (deleting the in-memory mock orchestrator)
+// or after an in-process simulated restart (clearing harness state, distinct
+// from an actual process kill9 + restart in real-run ⑥(d)), the shared
+// continuation path restores persisted inference history from real SQLite
 // before sending, respects busy sessions and saved tool scope, runs the
 // blocked step strictly before the continuation turn, includes the original
 // request and prior tool exchange in model input exactly once, and finishes
@@ -447,7 +449,7 @@ async function waitForImmediate(predicate: () => boolean, maxTicks = 200): Promi
   throw new Error('Timed out waiting for condition');
 }
 
-describe('N-CRON-APPROVAL-PARK-RESUME-CONTINUE G1 — Persisted history hydration after release & cold restart', () => {
+describe('N-CRON-APPROVAL-PARK-RESUME-CONTINUE G1 — Persisted history hydration after mocked TaskManager release & simulated restart', () => {
   let db: Database.Database;
   let repo: PendingApprovalRepository;
   let manager: ChannelManager;
@@ -667,7 +669,7 @@ describe('N-CRON-APPROVAL-PARK-RESUME-CONTINUE G1 — Persisted history hydratio
     };
   }
 
-  it('G1.1 App path: restores persisted inference history after actual releaseSettledSession, preserves saved scope, runs blocked step first, and finishes same run', async () => {
+  it('G1.1 App path: restores persisted inference history after mocked TaskManager releaseSettledSession, preserves saved scope, runs blocked step first, and finishes same run', async () => {
     const dir = makeTempDir();
     const shareDir = makeTempDir();
     const digestPath = path.join(shareDir, 'weekly-digest.md');
@@ -729,7 +731,7 @@ describe('N-CRON-APPROVAL-PARK-RESUME-CONTINUE G1 — Persisted history hydratio
     expect(fs.readFileSync(digestPath, 'utf8')).toContain('18');
   });
 
-  it('G1.2 Feishu path: restores persisted inference history after release and cold restart without preloading mock', async () => {
+  it('G1.2 Feishu path: restores persisted inference history after mocked release and simulated restart without preloading mock', async () => {
     await setupFeishuAccount();
     const dir = makeTempDir();
     const shareDir = makeTempDir();
@@ -789,7 +791,7 @@ describe('N-CRON-APPROVAL-PARK-RESUME-CONTINUE G1 — Persisted history hydratio
     expect(fs.readFileSync(digestPath, 'utf8')).toContain('18');
   });
 
-  it('G1.3 Sent mail-draft path (app & Feishu): restores persisted inference history after release and cold restart', async () => {
+  it('G1.3 Sent mail-draft path (app & Feishu): restores persisted inference history after mocked release and simulated restart', async () => {
     await setupFeishuAccount();
     for (const surface of ['app', 'feishu'] as const) {
       harness.orderLog.length = 0;
