@@ -20,7 +20,7 @@ import { isNativeWindowFocused } from '../services/tauriPluginFacade';
 import { isTauriMode } from './platform';
 import { IPC_DOMAINS } from '@shared/ipc';
 import ipcService from '../services/ipcService';
-import { getNativeDesktopPermissionStatus, isNativeDesktopAvailable } from '../services/nativeDesktop';
+import { getNativeDesktopPermissionStatus, isNativeDesktopAvailable, openNativeDesktopSystemSettings } from '../services/nativeDesktop';
 import { invokeNativeCommandAction, type NativeSystemNotificationResult } from '../services/nativeCommandFacade';
 import { SHORT_FEEDBACK_TOAST_MS, toast, useToastStore } from '../hooks/useToast';
 import { notificationToastText } from './notificationToastText';
@@ -41,6 +41,13 @@ let detachDeniedNoticeRecoveryListeners: (() => void) | undefined;
 let deniedNoticeRecheckInFlight: Promise<void> | null = null;
 /** In-flight postOsNotification promises keyed by notification id so same-ID upserts & retracts run in strict order. */
 const inflightPostsById = new Map<string, Promise<void>>();
+const browserNotifications = new Map<string, Notification>();
+// 仅成功发到旧插件的待审批横幅无法按 ID 更新。按实际投递结果判断，不能只看 Tauri 模式。
+const legacyPendingIds = new Set<string>();
+
+function supportsInPlaceOsNotificationUpdate(id: string): boolean {
+  return !legacyPendingIds.has(id);
+}
 
 /** UNC 授权被拒（macOS 侧关了通知，或包未被系统授权）。超时等其它失败不算：
  *  那不是用户能在系统设置里打开的，引导过去也白去。 */
@@ -80,6 +87,13 @@ function clearDeniedNotificationFault(): void {
 function markDeniedNotificationFault(): void {
   useNotificationEnvFaultStore.getState().markDenied();
   registerDeniedNotificationRecoveryListeners();
+}
+
+export function openNotificationSettings(): void {
+  openNativeDesktopSystemSettings('notifications').catch((err) => {
+    console.warn('[osNotification] failed to open system notification settings', err);
+  });
+  useNotificationEnvFaultStore.getState().dismissBanner();
 }
 
 function recheckDeniedNotificationPermission(): void {
@@ -247,16 +261,22 @@ export function retractNeedsInputFallbackToastsForSession(sessionId: string): vo
   }
 }
 
-/** Retract a delivered native OS notification by its notification id (no-op in web mode). */
+/** Wait for same-ID posts before retracting the latest Web or native banner. */
 export async function retractOsNotification(id: string): Promise<void> {
   if (!id) return;
   dismissFallbackToastByNotificationId(id);
-  if (!isTauriMode()) return;
   const inflight = inflightPostsById.get(id);
   if (inflight) {
     await inflight;
     dismissFallbackToastByNotificationId(id);
   }
+  const browserNotification = browserNotifications.get(id);
+  if (browserNotification) {
+    browserNotifications.delete(id);
+    browserNotification.close();
+  }
+  legacyPendingIds.delete(id);
+  if (!isTauriMode()) return;
   let result: NativeSystemNotificationResult;
   try {
     result = await invokeNativeCommandAction('retractSystemNotification', { id });
@@ -292,6 +312,7 @@ export type PostFlags = {
   failure?: boolean;
   viewingSession?: boolean;
   meetingReminder?: boolean;
+  pendingApproval?: boolean;
   onDeliveryOutcome?: (outcome: PostDeliveryOutcome) => void;
   onOpen?: () => void;
   openLabel?: string;
@@ -321,6 +342,12 @@ async function postOsNotificationInner(
   flags: PostFlags,
   reportDelivery: (r: Record<string, unknown>) => void,
 ): Promise<void> {
+  // 同 ID 队列内判断，避免首条还在等权限时，后续 3→2→1 也排队发到旧插件。
+  if (flags.pendingApproval && flags.id && !supportsInPlaceOsNotificationUpdate(flags.id)) {
+    flags.onDeliveryOutcome?.('suppressed');
+    reportDelivery({ mode: 'tauri', backend: 'legacy', dispatched: false, reason: 'unsupported-update' });
+    return;
+  }
   const urgent = flags.urgent === true;
   const nativeFocus = (!urgent || (flags.chatNotice && flags.failure)) && isTauriMode() && getCurrentKeybindingPlatform() === 'darwin'
     ? await readWindowFocus()
@@ -343,6 +370,15 @@ async function postOsNotificationInner(
     reportDelivery({ mode: 'suppressed-viewing', dispatched: false });
     return;
   }
+  const meetingReminder = isMeetingReminderNotification(opts, flags);
+  const showMeetingFallback = meetingReminder
+    ? useMeetingReminderNoticeStore.getState().prepare({
+      id: flags.id ?? `meeting-${Date.now()}`,
+      title: opts.title,
+      body: opts.body,
+      ...(flags.onOpen && flags.openLabel ? { action: { label: flags.openLabel, onClick: flags.onOpen } } : {}),
+    }, !hasFocus || !visible)
+    : undefined;
   const toastShown = urgent && flags.failure === true && hasFocus && visible;
   if (toastShown) {
     const { onOpen, openLabel } = flags;
@@ -388,6 +424,7 @@ async function postOsNotificationInner(
         }
         const mod = await loadModule();
         mod.sendNotification({ title: opts.title, body: opts.body });
+        if (flags.pendingApproval && flags.id) legacyPendingIds.add(flags.id);
         flags.onDeliveryOutcome?.('dispatched');
         reportDelivery({
           mode: 'tauri',
@@ -420,18 +457,10 @@ async function postOsNotificationInner(
       flags.onDeliveryOutcome?.('failed');
       const reason = result.reason ?? 'UNUserNotificationCenter notification failed';
       console.warn('[osNotification] UNUserNotificationCenter 发送失败', reason);
-      const meetingReminder = isMeetingReminderNotification(opts, flags);
       const needsFallback = !flags.chatNotice && !toastShown && (!urgent || (hasFocus && visible));
       let fallbackToast = false;
-      if (needsFallback && meetingReminder) {
-        const { onOpen, openLabel } = flags;
-        useMeetingReminderNoticeStore.getState().show({
-          id: flags.id ?? `meeting-${Date.now()}`,
-          title: opts.title,
-          body: opts.body,
-          ...(onOpen && openLabel ? { action: { label: openLabel, onClick: onOpen } } : {}),
-        });
-        fallbackToast = true;
+      if (needsFallback && showMeetingFallback) {
+        fallbackToast = showMeetingFallback();
       } else if (needsFallback) {
         const { onOpen, openLabel } = flags;
         const action = onOpen && openLabel ? { label: openLabel, onClick: onOpen } : undefined;
@@ -476,7 +505,15 @@ async function postOsNotificationInner(
       await Notification.requestPermission();
     }
     if (Notification.permission === 'granted') {
-      const notification = new Notification(opts.title, { body: opts.body });
+      const id = flags.id;
+      const notification = new Notification(opts.title, { body: opts.body, ...(id ? { tag: id } : {}) });
+      if (id) {
+        browserNotifications.set(id, notification);
+        notification.addEventListener('close', () => {
+          // 被 tag 替换的旧实例可能晚于新实例触发 close。
+          if (browserNotifications.get(id) === notification) browserNotifications.delete(id);
+        });
+      }
       if (flags.onOpen) notification.addEventListener('click', flags.onOpen);
       flags.onDeliveryOutcome?.('dispatched');
     } else {

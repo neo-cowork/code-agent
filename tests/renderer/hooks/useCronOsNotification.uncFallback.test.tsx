@@ -1,5 +1,9 @@
 // @vitest-environment jsdom
-import { act, cleanup, renderHook, waitFor } from '@testing-library/react';
+import React from 'react';
+import { NotificationEnvStatusBar } from '../../../src/renderer/components/NotificationEnvStatusBar';
+import { useMeetingSessionStore } from '../../../src/renderer/stores/meetingSessionStore';
+import { MEETING_SESSION_LIMITS } from '../../../src/shared/constants';
+import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { IPC_CHANNELS, IPC_DOMAINS, type NotificationShowEvent } from '../../../src/shared/ipc';
 import { useCronOsNotification } from '../../../src/renderer/hooks/useCronOsNotification';
@@ -26,6 +30,11 @@ let show: ((event: NotificationShowEvent) => void) | undefined;
 
 const invoke = vi.fn(async (command: string, _args?: Record<string, unknown>, _options?: unknown) => {
   if (command === 'post_system_notification') return uncResult;
+  if (command === 'desktop_get_permission_status') return {
+    schemaVersion: 1, checkedAtMs: Date.now(), platform: 'macos',
+    permissions: [{ kind: 'notifications', label: 'Notifications', status: 'denied', required: false }],
+    summary: { granted: 0, denied: 1, unknown: 0, unsupported: 0, wrongBundleId: 0, needsRestart: 0 },
+  };
   if (command === 'desktop_open_system_settings') return true;
   if (command === 'plugin:event|listen') return 1;
   if (command === 'plugin:event|unlisten' || command === 'plugin:notification|register_listener'
@@ -53,6 +62,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   uncResult = denial;
   show = undefined;
+  useMeetingSessionStore.setState({ status: null });
   useToastStore.setState({ toasts: [] });
   useMeetingReminderNoticeStore.getState().clear();
   useNotificationEnvFaultStore.getState().resetForTest();
@@ -138,6 +148,17 @@ describe('UNC authorization denial through useCronOsNotification', () => {
     expect(selectShowNotificationSettingsDot(useNotificationEnvFaultStore.getState())).toBe(true);
   });
 
+  it('routes a real denial through the status bar action to the native notifications pane', async () => {
+    await mount();
+    await deliver(completion, { ...denialReport, fallbackToast: true });
+    expect(selectShowNotificationDeniedBanner(useNotificationEnvFaultStore.getState())).toBe(true);
+    await act(async () => { render(<NotificationEnvStatusBar />); });
+    fireEvent.click(screen.getByRole('button', { name: '去开启' }));
+    expect(invoke).toHaveBeenCalledWith('desktop_open_system_settings', { request: { kind: 'notifications' } });
+    expect(screen.queryByTestId('notification-env-status-bar')).toBeNull();
+    expect(selectShowNotificationSettingsDot(useNotificationEnvFaultStore.getState())).toBe(true);
+  });
+
   it('(b) routes focused, visible meeting reminder into MeetingReminderSlot (separate from Toast)', async () => {
     vi.mocked(document.hasFocus).mockReturnValue(true);
     await mount();
@@ -168,6 +189,63 @@ describe('UNC authorization denial through useCronOsNotification', () => {
       body: '项目周会',
       action: viewAction,
     });
+  });
+
+  it('discards a background reminder after sleep even before suspended timers resume', async () => {
+    await mount();
+    await deliver(meeting, denialReport);
+    vi.setSystemTime(Date.now() + 3 * 60 * 60 * 1000);
+    focusWindow();
+    expect(useMeetingReminderNoticeStore.getState().notice).toBeNull();
+    expect(useToastStore.getState().toasts).toEqual([]);
+  });
+
+  it('accepts a new reminder after an old empty snapshot, then honors a fresh empty snapshot', async () => {
+    await mount();
+    const empty = { current: null, silenceMs: 0, silenceWarning: false, lastEnded: null, upcoming: null };
+    useMeetingSessionStore.setState({ status: empty });
+    await deliver(meeting, denialReport);
+    focusWindow();
+    expect(useMeetingReminderNoticeStore.getState().notice?.id).toBe(meeting.id);
+    useMeetingSessionStore.setState({ status: { ...empty } });
+    expect(useMeetingReminderNoticeStore.getState().notice).toBeNull();
+  });
+
+  it('expires the visible reminder by the host calendar deadline', async () => {
+    await mount();
+    useMeetingSessionStore.setState({ status: {
+      current: null, silenceMs: 0, silenceWarning: false, lastEnded: null,
+      upcoming: { id: 'weekly', title: meeting.body, startAtMs: Date.now() + 1000 },
+    } });
+    await deliver(meeting, denialReport);
+    vi.advanceTimersByTime(1000);
+    focusWindow();
+    expect(useMeetingReminderNoticeStore.getState().notice?.id).toBe(meeting.id);
+    vi.advanceTimersByTime(MEETING_SESSION_LIMITS.CALENDAR_LEAD_MS);
+    expect(useMeetingReminderNoticeStore.getState().notice).toBeNull();
+  });
+
+  it.each(['start', 'dismiss'])('clears visible and queued reminders on meeting %s', async (action) => {
+    await mount();
+    const status = {
+      current: null, silenceMs: 0, silenceWarning: false, lastEnded: null,
+      upcoming: { id: 'weekly', title: meeting.body, startAtMs: Date.now() + 60_000 },
+    };
+    const next = action === 'dismiss' ? { ...status, upcoming: null } : {
+      ...status,
+      current: { id: 'recording', title: meeting.body, state: 'recording' as const, startedAtMs: Date.now(), endedAtMs: null, endReason: null },
+    };
+    useMeetingSessionStore.setState({ status });
+    await deliver(meeting, denialReport);
+    useMeetingSessionStore.setState({ status: next });
+    focusWindow();
+    expect(useMeetingReminderNoticeStore.getState().notice).toBeNull();
+
+    useMeetingSessionStore.setState({ status });
+    await deliver(meeting, { ...denialReport, fallbackToast: true });
+    expect(useMeetingReminderNoticeStore.getState().notice?.id).toBe(meeting.id);
+    useMeetingSessionStore.setState({ status: next });
+    expect(useMeetingReminderNoticeStore.getState().notice).toBeNull();
   });
 
   it('(d) shows a 3-second error toast immediately for a focused, visible task failure and marks env fault separately', async () => {

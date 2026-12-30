@@ -11,6 +11,8 @@
 // ============================================================================
 
 import path from 'node:path';
+import type { NativePermissionSnapshot } from '../../src/shared/contract/nativeDesktop';
+import type { MeetingSessionStatus } from '../../src/shared/contract/audioCapture';
 import { test, expect, type APIRequestContext, type Page } from './fixtures/axeTest';
 
 test.setTimeout(120_000);
@@ -94,9 +96,15 @@ async function installSimulatedTauriUncDenied(page: Page): Promise<void> {
         if (command === 'desktop_get_permission_status') {
           const denied = Boolean((window as unknown as Record<string, unknown>).__E2E_SIM_DENIED__);
           return {
+            schemaVersion: 1,
+            checkedAtMs: Date.now(),
             platform: 'macos',
-            permissions: [{ kind: 'notifications', status: denied ? 'denied' : 'granted' }],
-          };
+            permissions: [{ kind: 'notifications', label: 'Notifications', required: false, status: denied ? 'denied' : 'granted' }],
+            summary: {
+              granted: denied ? 0 : 1, denied: denied ? 1 : 0,
+              needsRestart: 0, wrongBundleId: 0, unknown: 0, unsupported: 0,
+            },
+          } satisfies NativePermissionSnapshot;
         }
         if (command === 'desktop_open_system_settings') {
           return true;
@@ -121,7 +129,14 @@ async function installSimulatedTauriUncDenied(page: Page): Promise<void> {
 }
 
 async function routeUpcomingMeeting(page: Page, title = '产品周会同步'): Promise<void> {
-  await page.addInitScript((upcomingTitle: string) => {
+  const status = {
+    current: null,
+    silenceMs: 0,
+    silenceWarning: false,
+    lastEnded: null,
+    upcoming: { id: 'calendar-triage', title, startAtMs: Date.now() + 90_000 },
+  } satisfies MeetingSessionStatus;
+  await page.addInitScript((meetingStatus: MeetingSessionStatus) => {
     const NativeEventSource = window.EventSource;
     if (!NativeEventSource || (window as unknown as Record<string, unknown>).__upcomingMeetingSseTapInstalled) return;
     (window as unknown as Record<string, unknown>).__upcomingMeetingSseTapInstalled = true;
@@ -134,14 +149,7 @@ async function routeUpcomingMeeting(page: Page, title = '产品周会同步'): P
               new MessageEvent('message', {
                 data: JSON.stringify({
                   channel: 'desktop:meeting-status-changed',
-                  args: {
-                    current: null,
-                    silenceMs: 0,
-                    silenceWarning: false,
-                    lastEnded: null,
-                    upcoming: { title: upcomingTitle, startsAtMs: Date.now() + 180_000 },
-                    version: 1,
-                  },
+                  args: meetingStatus,
                 }),
               }),
             );
@@ -152,7 +160,7 @@ async function routeUpcomingMeeting(page: Page, title = '产品周会同步'): P
       }
     }
     window.EventSource = TappedEventSource as unknown as typeof EventSource;
-  }, title);
+  }, status);
 
   await page.route('**/api/domain/desktop/getMeetingStatus', async (route) => {
     await route.fulfill({
@@ -160,10 +168,7 @@ async function routeUpcomingMeeting(page: Page, title = '产品周会同步'): P
       contentType: 'application/json',
       body: JSON.stringify({
         success: true,
-        data: {
-          current: null,
-          upcoming: { title, startsAtMs: Date.now() + 180_000 },
-        },
+        data: status,
       }),
     });
   });

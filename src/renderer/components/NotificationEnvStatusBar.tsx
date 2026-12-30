@@ -7,11 +7,12 @@
 //   - 侧栏设置入口红点由 NotificationSettingsDot 持续提示，直到系统权限恢复为 granted
 // ============================================================================
 
+import { registerTopBanner } from '../hooks/useTopBannerClearance';
 import React, { useEffect } from 'react';
 import { BellOff, X } from 'lucide-react';
 import { useI18n } from '../hooks/useI18n';
-import { isNativeDesktopAvailable, openNativeDesktopSystemSettings } from '../services/nativeDesktop';
-import { getOsNotificationPermissionSnapshot } from '../utils/osNotification';
+import { isNativeDesktopAvailable } from '../services/nativeDesktop';
+import { getOsNotificationPermissionSnapshot, openNotificationSettings } from '../utils/osNotification';
 import {
   selectShowNotificationDeniedBanner,
   useNotificationEnvFaultStore,
@@ -34,22 +35,16 @@ export const NotificationEnvStatusBar: React.FC = () => {
 
   const copy = t.settings.general.notifications;
 
-  const handleOpenSettings = () => {
-    openNativeDesktopSystemSettings('notifications').catch((err) => {
-      console.warn('[NotificationEnvStatusBar] failed to open system notification settings', err);
-    });
-    dismissBanner();
-  };
-
   return (
     <div
+      ref={registerTopBanner}
       role="status"
       data-testid="notification-env-status-bar"
       className="flex items-center gap-2 border-b border-amber-500/30 bg-amber-500/10 px-3 py-1.5 text-xs text-zinc-300"
     >
       <BellOff className="h-3.5 w-3.5 shrink-0 text-badge-warning" aria-hidden="true" />
       <span className="min-w-0 flex-1 truncate">{copy.deniedNotice}</span>
-      <Button size="sm" variant="ghost" onClick={handleOpenSettings}>
+      <Button size="sm" variant="ghost" onClick={openNotificationSettings}>
         {copy.deniedNoticeAction}
       </Button>
       <button

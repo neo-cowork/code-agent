@@ -22,6 +22,17 @@ describe('Policy B — missedAlertsOnReturn queue (App 内回前台短提示：�
     expect(q.flush(null)).toBeNull();
   });
 
+  it('dedupes identical ids without a dedupeKey before and after flush', () => {
+    const q = createMissedAlertQueue();
+    q.record(ev('same', 's1', { dedupeKey: undefined }), false);
+    q.record(ev('same', 's1', { dedupeKey: undefined }), false);
+    expect(q.flush(null)?.count).toBe(1);
+    q.record(ev('same', 's1', { dedupeKey: undefined }), false);
+    expect(q.flush(null)).toBeNull();
+    q.record(ev('new', 's1', { dedupeKey: undefined }), false);
+    expect(q.flush(null)?.latest.id).toBe('new');
+  });
+
   it('dedupes by id and dedupeKey', () => {
     const q = createMissedAlertQueue();
     q.record(ev('1', 's1', { dedupeKey: 'k1' }), false);

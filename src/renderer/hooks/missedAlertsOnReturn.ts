@@ -65,16 +65,17 @@ export function createMissedAlertQueue() {
       }
     },
     /** 会话结束/取消/失败时清理该会话残留的待审批/待输入提醒并释放其 dedupeKey（NEO-033）。 */
-    removeNeedsInputForSession(sessionId: string | undefined): void {
+    removeNeedsInputForSession(sessionId: string | undefined, keep?: ReadonlySet<string>): void {
       if (!sessionId) return;
       for (const [key, ownerSession] of seenDedupeKeySession) {
-        if (ownerSession === sessionId) {
+        if (ownerSession === sessionId && !keep?.has(key)) {
           seenDedupeKeys.delete(key);
           seenDedupeKeySession.delete(key);
         }
       }
       for (let i = queue.length - 1; i >= 0; i -= 1) {
         const entry = queue[i];
+        if (entry.dedupeKey && keep?.has(entry.dedupeKey)) continue;
         if (entry.sessionId === sessionId && entry.urgent === true && entry.failure !== true) {
           queue.splice(i, 1);
         }
@@ -158,12 +159,31 @@ export function createOsPendingNotificationTracker() {
   /** 已通过单条解决/撤回结算过的 dedupeKey：拦截同键尾随 retract，收到新非 retract 同键事件时清掉。 */
   const settledKeys = new Set<string>();
 
-  const removeGroup = (group: ActivePendingBannerGroup): void => {
-    for (const item of group.events) {
-      if (item.dedupeKey) rememberCapped(settledKeys, item.dedupeKey);
+  // 一次终态可能结算多条请求，只投递一次最终计数。
+  const settle = (
+    group: ActivePendingBannerGroup,
+    keep: (event: NotificationShowEvent) => boolean,
+  ): OsPendingBannerCommand | null => {
+    const remaining = group.events.filter((event) => {
+      if (keep(event)) return true;
+      if (event.dedupeKey) rememberCapped(settledKeys, event.dedupeKey);
+      return false;
+    });
+    if (remaining.length === group.events.length) return null;
+    group.events = remaining;
+    const { bannerId, sessionId } = group;
+    if (!remaining.length) {
+      bySession.delete(sessionId);
+      byBannerId.delete(bannerId);
+      return { kind: 'retract', bannerId, sessionId };
     }
-    bySession.delete(group.sessionId);
-    byBannerId.delete(group.bannerId);
+    group.deliveredCount = null;
+    group.inFlightCount = remaining.length;
+    group.deliverySeq += 1;
+    return {
+      kind: 'upsert', bannerId, sessionId, count: remaining.length,
+      deliverySeq: group.deliverySeq, events: [...remaining], reason: 'count-changed',
+    };
   };
 
   return {
@@ -277,34 +297,8 @@ export function createOsPendingNotificationTracker() {
     resolve(dedupeKey: string | undefined): { command: OsPendingBannerCommand | null; tracked: boolean } {
       if (!dedupeKey) return { command: null, tracked: false };
       for (const group of bySession.values()) {
-        const idx = group.events.findIndex((e) => e.dedupeKey === dedupeKey);
-        if (idx < 0) continue;
-        group.events.splice(idx, 1);
-        rememberCapped(settledKeys, dedupeKey);
-        if (group.events.length === 0) {
-          removeGroup(group);
-          return {
-            command: { kind: 'retract', bannerId: group.bannerId, sessionId: group.sessionId },
-            tracked: true,
-          };
-        }
-        // 不提前写入 deliveredCount：记入 inFlightCount，待原生投递成功后由 markDelivered 确认；
-        // 若投递失败或被前台抑制，markDeliverySuppressed 清空 inFlightCount 后，下次 blur 可重试。
-        group.deliveredCount = null;
-        group.inFlightCount = group.events.length;
-        group.deliverySeq += 1;
-        return {
-          command: {
-            kind: 'upsert',
-            bannerId: group.bannerId,
-            sessionId: group.sessionId,
-            count: group.events.length,
-            deliverySeq: group.deliverySeq,
-            events: [...group.events],
-            reason: 'count-changed',
-          },
-          tracked: true,
-        };
+        const command = settle(group, (e) => e.dedupeKey !== dedupeKey);
+        if (command) return { command, tracked: true };
       }
       // 已被单条结算（如先到 PERMISSION_SYNC 后到尾随 NOTIFICATION_SHOW retract）：
       // 返回 tracked=true 阻断穿透到 recentEventsRef 误撤仍在活跃的合并 bannerId。
@@ -314,12 +308,11 @@ export function createOsPendingNotificationTracker() {
       return { command: null, tracked: false };
     },
 
-    resolveSession(sessionId: string | undefined): OsPendingBannerCommand | null {
+    resolveSession(sessionId: string | undefined, keep?: ReadonlySet<string>): OsPendingBannerCommand | null {
       if (!sessionId) return null;
       const group = bySession.get(sessionId);
       if (!group) return null;
-      removeGroup(group);
-      return { kind: 'retract', bannerId: group.bannerId, sessionId };
+      return settle(group, (e) => keep?.has(eventPendingKey(e)) === true);
     },
 
     /** 仅在原生通知实际送达成功（outcome === 'dispatched'）时调用，同步已送达计数。返回是否生效（防陈旧回调）。 */

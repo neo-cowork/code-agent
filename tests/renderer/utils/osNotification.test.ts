@@ -189,6 +189,44 @@ describe('osNotification', () => {
     });
   });
 
+  it('tags Web replacements and closes only the latest live instance on withdrawal', async () => {
+    vi.stubGlobal('window', { domainAPI: { invoke: domainInvoke } });
+    const instances: BrowserNotification[] = [];
+    class BrowserNotification extends EventTarget {
+      static permission = 'granted';
+      close = vi.fn();
+      constructor(readonly title: string, readonly options: NotificationOptions) {
+        super();
+        instances.push(this);
+      }
+    }
+    vi.stubGlobal('Notification', BrowserNotification);
+    const { postOsNotification, retractOsNotification } = await import('../../../src/renderer/utils/osNotification');
+    const flags = { id: 'web-fold', urgent: true, pendingApproval: true };
+    await postOsNotification({ title: 'Four', body: '4' }, flags);
+    await postOsNotification({ title: 'Three', body: '3' }, flags);
+    expect(instances.map((n) => n.options)).toEqual([{ tag: flags.id, body: '4' }, { tag: flags.id, body: '3' }]);
+    instances[0].dispatchEvent(new Event('close'));
+    await retractOsNotification(flags.id);
+    await retractOsNotification(flags.id);
+    expect(instances[1].close).toHaveBeenCalledTimes(1);
+    await postOsNotification({ title: 'Two', body: '2' }, flags);
+    instances[2].dispatchEvent(new Event('close'));
+    await retractOsNotification(flags.id);
+    expect(instances[2].close).not.toHaveBeenCalled();
+    expect(tauriInvoke).not.toHaveBeenCalled();
+  });
+
+  it('serializes legacy fallback so rapid pending count updates emit just one plugin notification', async () => {
+    const { postOsNotification, retractOsNotification } = await import('../../../src/renderer/utils/osNotification');
+    const flags = { id: 'legacy-fold', urgent: true, pendingApproval: true };
+    const posts = [4, 3, 2, 1].map((count) => postOsNotification({ title: 'Pending', body: String(count) }, flags));
+    await Promise.all([...posts, retractOsNotification(flags.id)]);
+    expect(notificationPlugin.sendNotification.mock.calls).toEqual([[{ title: 'Pending', body: '4' }]]);
+    await postOsNotification({ title: 'New batch', body: '2' }, flags);
+    expect(notificationPlugin.sendNotification).toHaveBeenCalledTimes(2);
+  });
+
   it('sends task notifications through the Tauri notification plugin', async () => {
     const { postOsNotification } = await import('../../../src/renderer/utils/osNotification');
 
@@ -875,6 +913,38 @@ describe('osNotification', () => {
       } finally {
         warn.mockRestore();
       }
+    });
+
+    it('opening settings keeps repeated denied returns quiet and clears the fault when granted', async () => {
+      const dom = installInteractiveDom();
+      tauriInvoke.mockResolvedValue({ backend: 'unc', ok: false, reason: uncDenialReason });
+      const snapshot = (status: string) => ({ platform: 'macos', permissions: [{ kind: 'notifications', status }] });
+      getNativeDesktopPermissionStatus.mockResolvedValue(snapshot('denied'));
+      const { openNotificationSettings, postOsNotification } = await import('../../../src/renderer/utils/osNotification');
+      const { useNotificationEnvFaultStore, selectShowNotificationDeniedBanner, selectShowNotificationSettingsDot } =
+        await import('../../../src/renderer/stores/notificationEnvFaultStore');
+      const state = useNotificationEnvFaultStore.getState;
+      state().resetForTest();
+      await postOsNotification({ title: 'Done', body: 'Report' });
+      expect(selectShowNotificationDeniedBanner(state())).toBe(true);
+      openNotificationSettings();
+      expect(openNativeDesktopSystemSettings.mock.calls).toEqual([['notifications']]);
+      expect(selectShowNotificationDeniedBanner(state())).toBe(false);
+      for (let check = 1; check <= 2; check++) {
+        dom.fireWindowFocus();
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        expect(getNativeDesktopPermissionStatus).toHaveBeenCalledTimes(check);
+        expect(selectShowNotificationDeniedBanner(state())).toBe(false);
+        expect(selectShowNotificationSettingsDot(state())).toBe(true);
+      }
+      await postOsNotification({ title: 'Done again', body: 'Report' });
+      expect(selectShowNotificationDeniedBanner(state())).toBe(false);
+      expect(openNativeDesktopSystemSettings).toHaveBeenCalledTimes(1);
+      getNativeDesktopPermissionStatus.mockResolvedValue(snapshot('granted'));
+      dom.fireVisibilityChange(false);
+      await vi.waitFor(() => expect(selectShowNotificationSettingsDot(state())).toBe(false));
+      expect(state().bannerDismissed).toBe(false);
+      expect(dom.windowListenerCount('focus')).toBe(0);
     });
 
     it('serializes rapid same-ID Policy A upserts and trailing retract in strict order (4→3→2→1→0)', async () => {

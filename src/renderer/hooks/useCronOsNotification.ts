@@ -4,7 +4,8 @@ import { CRON_CONNECTOR_LOST } from '@shared/constants/cronErrors';
 import type { ParkedApprovalInboxItem } from '@shared/contract/pendingApproval';
 import { resolveUnattendedRunIdentity } from '@shared/unattendedRunIdentity';
 import { isMeetingReminderNotificationTitle } from '@shared/i18n/meetingReminderNotification';
-import { useAppStore } from '../stores/appStore';
+import { isTerminalAgentError } from '@shared/utils/agentErrorClassification';
+import { selectPermissionsAfterForegroundEnd, useAppStore } from '../stores/appStore';
 import { useSessionStore } from '../stores/sessionStore';
 import { isSecondaryPageActive } from '../utils/secondaryPageActive';
 import { useWorkbenchFocusStore } from '../stores/workbenchFocusStore';
@@ -102,9 +103,6 @@ export function useCronOsNotification(
   const lastEventRef = useRef<NotificationShowEvent | null>(null);
   const recentEventsRef = useRef(new Map<string, NotificationShowEvent>());
   const handledClicksRef = useRef(new Set<string>());
-  /** 后台到达的会议提醒待回前台一次性呈现在独立 MeetingReminderSlot（绝不进普通短反馈 Toast）。 */
-  const pendingMeetingOnReturnRef = useRef<NotificationShowEvent | null>(null);
-
   const missedRef = useRef(createMissedAlertQueue());
 
   useEffect(() => {
@@ -218,7 +216,7 @@ export function useCronOsNotification(
         urgent: event.urgent === true,
         failure: event.failure === true,
         viewingSession: isViewingSession(event),
-        ...(onDeliveryOutcome ? { onDeliveryOutcome } : {}),
+        ...(onDeliveryOutcome ? { onDeliveryOutcome, pendingApproval: true } : {}),
         ...(event.chatNotice ? {
           chatNotice: true,
           onForeground: () => {
@@ -341,10 +339,15 @@ export function useCronOsNotification(
     };
 
     const clearSessionPendingNeedsInput = (eventSessionId: string) => {
-      missedRef.current.removeNeedsInputForSession(eventSessionId);
-      needsInputFold.clearSession(eventSessionId);
-      retractNeedsInputFallbackToastsForSession?.(eventSessionId);
-      const cmd = osPendingTracker.resolveSession(eventSessionId);
+      const remaining = selectPermissionsAfterForegroundEnd(useAppStore.getState(), eventSessionId);
+      const keep = new Set((remaining.queuedPermissionRequests[eventSessionId] ?? []).map((request) => request.id));
+      if (remaining.pendingPermissionRequest && (remaining.pendingPermissionSessionId ?? 'global') === eventSessionId) {
+        keep.add(remaining.pendingPermissionRequest.id);
+      }
+      missedRef.current.removeNeedsInputForSession(eventSessionId, keep);
+      needsInputFold.clearSession(eventSessionId, keep);
+      if (!keep.size) retractNeedsInputFallbackToastsForSession?.(eventSessionId);
+      const cmd = osPendingTracker.resolveSession(eventSessionId, keep);
       executePendingCommand(cmd);
     };
 
@@ -362,6 +365,7 @@ export function useCronOsNotification(
     const unsubscribeAgentTerminal = ipcService.on('agent:event', (event: { type?: string; sessionId?: string; data?: unknown }) => {
       const eventSessionId = event?.sessionId;
       if (!eventSessionId) return;
+      if (event.type === 'error' && !isTerminalAgentError(event.data)) return;
       if (event.type === 'agent_complete' || event.type === 'agent_cancelled' || event.type === 'error') {
         clearSessionPendingNeedsInput(eventSessionId);
         return;
@@ -468,7 +472,6 @@ export function useCronOsNotification(
         const attended = windowAttended();
         // 会议提醒无论前台回落还是后台回归均走独立 MeetingReminderSlot，绝不进普通短反馈 Toast 队列。
         if (isMeetingReminderEvent(event)) {
-          if (!attended) pendingMeetingOnReturnRef.current = event;
           postBanner(event, translate(event));
           return;
         }
@@ -494,17 +497,7 @@ export function useCronOsNotification(
     );
     const flushMissed = () => {
       if (!windowAttended()) return;
-      const pendingMeeting = pendingMeetingOnReturnRef.current;
-      if (pendingMeeting) {
-        pendingMeetingOnReturnRef.current = null;
-        const notice = translate(pendingMeeting);
-        useMeetingReminderNoticeStore.getState().show({
-          id: pendingMeeting.id,
-          title: notice.title,
-          body: notice.body,
-          action: { label: copyRef.current.failureToastView, onClick: () => { void routeClick(pendingMeeting); } },
-        });
-      }
+      useMeetingReminderNoticeStore.getState().onReturn();
       const spec = missedRef.current.flush(useSessionStore.getState().currentSessionId);
       if (!spec) return;
       const c = copyRef.current;
@@ -568,7 +561,7 @@ export function useCronOsNotification(
       unsubscribePermissionSync?.();
       needsInputFold.dispose();
       osPendingTracker.clear();
-      pendingMeetingOnReturnRef.current = null;
+      useMeetingReminderNoticeStore.getState().clear();
       void unregister?.();
     };
   }, []);

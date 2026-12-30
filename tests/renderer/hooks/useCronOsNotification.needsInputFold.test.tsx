@@ -72,6 +72,7 @@ beforeEach(() => {
   useAppStore.setState({
     language: 'en', showSettings: false, showCronCenter: false, showCapabilityHub: false,
     cronCenterRunsRequested: false,
+    queuedPermissionRequests: {}, pendingPermissionRequest: null, pendingPermissionSessionId: null,
   });
   // The user asked in "Friday review" and then switched to another app.
   useSessionStore.setState({ currentSessionId: 'S1', sessions: [] });
@@ -437,6 +438,71 @@ describe('needs-input banner fold on the renderer delivery path', () => {
     act(() => { window.dispatchEvent(new Event('blur')); });
     await waitFor(() => expect(nativePosts()).toHaveLength(3));
     expect(nativePosts()[2][1]).toMatchObject({ id: 's3-1', sessionId: 'S3' });
+  });
+
+  it('keeps both buffered and delivered approvals through recoverable errors', async () => {
+    await mount();
+    await emit(needsInput('recover', 'S2', 'Write'));
+    const recoverable = { type: 'error', sessionId: 'S2', streamEpoch: 'test-epoch', data: { terminal: false } };
+    act(() => agentEvent!({ ...recoverable, seq: 1 }));
+    await advance(NEEDS_INPUT_NATIVE_FALLBACK.FOLD_WINDOW_MS);
+    expect(nativePosts()).toHaveLength(1);
+    act(() => agentEvent!({ ...recoverable, seq: 2 }));
+    expect(nativeRetracts()).toHaveLength(0);
+    await emit(needsInput('second', 'S2', 'Edit'));
+    expect(nativePosts().at(-1)?.[1]).toMatchObject({ id: 'recover', title: '2 approvals needed' });
+    act(() => agentEvent!({ ...recoverable, seq: 3, data: { terminal: true } }));
+    await advance(1);
+    expect(nativeRetracts()).toEqual([['retract_system_notification', { id: 'recover' }]]);
+  });
+
+  it.each(['buffered', 'delivered'])('agent_complete keeps the %s background approval on the same session', async (phase) => {
+    await mount();
+    const fg = needsInput('fg', 'S2', 'Write');
+    const bg = needsInput('bg', 'S2', 'Bash');
+    const request = { id: bg.dedupeKey!, type: 'command' as const, tool: 'Bash', details: {}, timestamp: Date.now(), runId: 'child' };
+    if (phase === 'buffered') useAppStore.getState().enqueuePermissionRequest('S2', request);
+    else useAppStore.getState().setPendingPermissionRequest(request, 'S2');
+    await emit(fg);
+    await emit(bg);
+    if (phase === 'delivered') {
+      await advance(NEEDS_INPUT_NATIVE_FALLBACK.FOLD_WINDOW_MS);
+      expect(nativePosts()[0][1]).toMatchObject({ id: fg.id, title: '2 approvals needed' });
+    }
+    act(() => agentEvent!({ type: 'agent_complete', sessionId: 'S2', streamEpoch: 'test-epoch', seq: 1 }));
+    await advance(NEEDS_INPUT_NATIVE_FALLBACK.FOLD_WINDOW_MS);
+    const bannerId = phase === 'delivered' ? fg.id : bg.id;
+    expect(nativePosts()).toHaveLength(phase === 'delivered' ? 2 : 1);
+    expect(nativePosts().at(-1)?.[1]).toMatchObject({ id: bannerId, title: bg.title, body: bg.body });
+    expect(nativeRetracts()).toHaveLength(0);
+
+    vi.mocked(document.hasFocus).mockReturnValue(true);
+    act(() => { window.dispatchEvent(new Event('focus')); });
+    expect(useToastStore.getState().toasts).toHaveLength(1);
+    expect(useToastStore.getState().toasts[0].message).toContain(bg.body);
+    await emit(retractEvent(bg.dedupeKey!));
+    expect(nativeRetracts()).toEqual([['retract_system_notification', { id: bannerId }]]);
+  });
+
+  it('sends just one legacy plugin banner through 4→3→2→1→0 and repeated background sync', async () => {
+    await mount();
+    const plugin = vi.fn();
+    vi.stubGlobal('Notification', class { constructor(title: string) { plugin(title); } });
+    try {
+      for (const id of ['l1', 'l2', 'l3', 'l4']) await emit(needsInput(id, 'S2', 'Write'));
+      invoke.mockResolvedValueOnce({ backend: 'legacy-needed', ok: false });
+      await advance(NEEDS_INPUT_NATIVE_FALLBACK.FOLD_WINDOW_MS);
+      expect(plugin.mock.calls).toEqual([['4 approvals needed']]);
+      for (const id of ['l1', 'l2', 'l3', 'l4']) {
+        await emit(retractEvent('approval-' + id));
+        act(() => { window.dispatchEvent(new Event('blur')); });
+      }
+      expect(nativePosts()).toHaveLength(1);
+      expect(plugin).toHaveBeenCalledTimes(1);
+      expect(nativeRetracts()).toHaveLength(1);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it('P2-4: agent_complete cancels a pending fold timer so no ghost banner fires later', async () => {
