@@ -39,6 +39,8 @@ describe('timing and date limits taken from the sources', () => {
     async (prompt) => {
       const block = await delivered(prompt);
       expect(block).toContain('Keep the qualifier of every date or day (before, by, on, after, no later than)');
+      expect(block).toContain('Add no qualifier the source does not have');
+      expect(block).toContain('writing "by Friday" is an error');
       expect(block).toContain('Report a date conflict only when no date can satisfy both statements, or when a source contradicts itself');
       expect(block).toContain('a planned day that falls before a deadline agrees with that deadline');
       expect(block).toContain('a planned day agrees with "after X" as long as X can be done by then');
@@ -69,11 +71,13 @@ describe('timing and date limits taken from the sources', () => {
     expect(lineOf(block, '- 没说截止')).toBe('- 没说截止、也没说跟在哪件事后面的标 "待定（来源未定）"');
     expect(lineOf(block, '- 来源没点名的负责人')).toContain('"待指定"');
     expect(lineOf(block, '纪要末尾加一行')).toContain('跟着一件事走的时间不算没写');
+    // 回复照搬文件里的截止：来源只说哪天做，不能说成“不晚于那天”。
+    expect(lineOf(block, '回复里提到待办时间')).toContain('照搬"截止"一栏，不加来源没有的限定词');
   });
 
   it('the research skill checks the limit words of each date and compares two dates before calling them a conflict', async () => {
     const block = await delivered(RESEARCH);
-    expect(lineOf(block, '6. 写成文件的 brief')).toContain('日期带的限定词（前、当天、之后、最晚）也要对上');
+    expect(lineOf(block, '6. 写成文件的 brief')).toContain('日期带的限定词（前、当天、之后、最晚）和它出自哪份材料也要对上');
     const compare = lineOf(block, '两处时间说法不同');
     expect(compare).toContain('先看有没有一天能同时满足');
     expect(compare).toContain('有就是一致，两处都照原话写，不列为冲突或待定');
