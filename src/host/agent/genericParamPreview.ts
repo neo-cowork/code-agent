@@ -38,7 +38,7 @@ export function capParamText(text: string, max: number, locale: HostUiLocale): s
 }
 
 /** `{ name: 'Authorization', value: '…' }` hides its secret under a neutral key. */
-function namesSecret(entry: Record<string, unknown>): boolean {
+export function namesSecret(entry: Record<string, unknown>): boolean {
   return [entry.name, entry.key, entry.header].some((name) => typeof name === 'string' && isSensitiveLogKey(name));
 }
 
@@ -65,9 +65,17 @@ export function describeParamValue(key: string, value: unknown, locale: HostUiLo
         : sheetOperationLabel(name, raw, locale) ?? cleanPreviewText(raw);
       return capParamText(text, budget, locale);
     }
+    const allowStructuredArgumentKeys = key === 'arguments';
     const isList = Array.isArray(node);
     const entries = (isList ? node.map((item): [string, unknown] => [name, item]) : Object.entries(node))
-      .filter(([childKey, child]) => isShown(childKey, child));
+      .filter(([childKey, child]) => {
+        if (!isShown(childKey, child)) return false;
+        const hasSheetOp = typeof child === 'string' && Boolean(sheetOperationLabel(childKey, child, locale));
+        if (!isList && !allowStructuredArgumentKeys && !isSensitiveLogKey(childKey) && !hasSheetOp) {
+          return Boolean(findToolParamLabel(childKey, locale) ?? catalogConnectorParamLabel(childKey, locale));
+        }
+        return true;
+      });
     if (entries.length === 0) return '';
     if (depth >= PARAM_PREVIEW.NESTED_MAX_DEPTH) return copy.moreItems(entries.length);
     const secretValue = !isList && namesSecret(node as Record<string, unknown>);
@@ -80,7 +88,12 @@ export function describeParamValue(key: string, value: unknown, locale: HostUiLo
       }
       const text = render(childKey, child, depth + 1, secretValue && childKey === 'value', left);
       if (!text) continue;
-      const label = isList ? undefined : findToolParamLabel(childKey, locale) ?? catalogConnectorParamLabel(childKey, locale);
+      const hasSheetOp = typeof child === 'string' && Boolean(sheetOperationLabel(childKey, child, locale));
+      const registeredChildLabel = findToolParamLabel(childKey, locale) ?? catalogConnectorParamLabel(childKey, locale);
+      const label = isList
+        ? undefined
+        : registeredChildLabel ?? (allowStructuredArgumentKeys ? cleanPreviewText(childKey) : undefined);
+      if (!isList && !label && !hasSheetOp) continue;
       const shown = !isList && typeof child === 'object' ? copy.group(text) : text;
       parts.push(label ? copy.labelled(label, shown) : shown);
       left -= shown.length;
