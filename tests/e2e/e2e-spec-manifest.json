@@ -575,6 +575,18 @@
       "reason": "Pure-thinking tool-free ThinkingDigestBanner collapsed default and interactive expand/re-collapse regression guard"
     },
     {
+      "path": "tests/e2e/meeting-sync.spec.ts",
+      "bucket": "pr-required",
+      "ciStatus": "wired",
+      "entry": {
+        "workflow": ".github/workflows/swarm-ci.yml",
+        "job": "full",
+        "npmScript": "test:swarm:e2e",
+        "config": "tests/e2e/playwright.e2e.config.ts"
+      },
+      "reason": "Session-scoped MeetingBar lifecycle, calendar end reconciliation, and multi-session isolation guard"
+    },
+    {
       "path": "tests/e2e/cross-tab-same-session-live-turn.spec.ts",
       "bucket": "pr-local-model",
       "ciStatus": "planned",

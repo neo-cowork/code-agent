@@ -167,6 +167,10 @@ export interface MeetingSessionStatus {
   lastEnded: MeetingRecord | null;
   /** 日历上快开始的会（会前提醒开着才有）：录制条显示「XX 快开始了 · 记这场会」 */
   upcoming?: MeetingUpcoming | null;
+  /** 宿主单调状态版本号（推送与轮询共用，前端用于丢弃迟到旧响应） */
+  version?: number;
+  /** 宿主会议控制器实例标识（宿主重建后变化，用于重置前端版本号水位） */
+  epoch?: string;
 }
 
 export interface MeetingUpcoming {
