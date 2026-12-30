@@ -55,9 +55,12 @@ function measureDeniedExposure(stack: HTMLElement): void {
     // If a denied warning timed out while clipped, emit true once space frees up so
     // osNotification can restore it without waiting for a focus/blur event.
     if (!isDeniedNoticeExposed()) {
-      const limit = stackRect.height > 0 ? stackRect.height : Number.parseFloat(stack.style.maxHeight) || 0;
-      const used = stack.scrollHeight;
-      if (limit === 0 || limit - used >= 48) {
+      // An auto-height stack shrinks to its remaining cards. Only the applied
+      // max-height tells us whether another row (including its gap) can fit.
+      const limit = Number.parseFloat(stack.style.maxHeight);
+      const gap = Number.parseFloat(window.getComputedStyle(stack).rowGap) || 8;
+      const minActionRowHeight = 44;
+      if (limit - stack.scrollHeight >= gap + minActionRowHeight) {
         reportDeniedNoticeExposure(true);
       }
     } else {
