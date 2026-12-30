@@ -520,14 +520,14 @@ describe('N-CRON-APPROVAL-PARK-RESUME-CONTINUE hermetic cross-module flow (all 1
       continuationEvents.push({ approvalId: ev.approvalId, state: ev.state });
     });
 
-    const sendCalls: Array<{ prompt: string; displayContent?: string }> = [];
+    const sendCalls: Array<{ message: string; turnContext?: string }> = [];
     let activeSessionId = '';
     harness.orchestrator = {
       setExecutionTopology: vi.fn(),
       cancel: vi.fn(async () => undefined),
       getMessages: vi.fn(() => harness.messagesBySession.get(activeSessionId) ?? []),
-      sendMessage: vi.fn(async (prompt: string, _attachments?: unknown, opts?: { displayContent?: string }) => {
-        sendCalls.push({ prompt, displayContent: opts?.displayContent });
+      sendMessage: vi.fn(async (message: string, _attachments?: unknown, opts?: { turnSystemContext?: string[] }) => {
+        sendCalls.push({ message, turnContext: opts?.turnSystemContext?.join('\n') });
         if (sendCalls.length === 1) {
           activeSessionId = `cron-e2e-session-${harness.sessionSeq}`;
           getPermissionModeManager().markUnattendedSession(activeSessionId);
@@ -651,8 +651,8 @@ describe('N-CRON-APPROVAL-PARK-RESUME-CONTINUE hermetic cross-module flow (all 1
     expect(harness.toolExecutions[0].name).toBe('Write');
     expect(fs.readFileSync(digestPath, 'utf8')).toContain('导入流程通过数：18');
     expect(sendCalls).toHaveLength(2);
-    expect(sendCalls[1].prompt).toContain('<untrusted_step_output>');
-    expect(sendCalls[1].displayContent).not.toContain('<untrusted_step_output>');
+    expect(sendCalls[1].turnContext).toContain('<untrusted_step_output>');
+    expect(sendCalls[1].message).not.toContain('<untrusted_step_output>');
 
     // Same execution record merged to 'completed' in SQLite and in CronService cache.
     const finalExecution = loadCronExecutionById(execution.id)!;

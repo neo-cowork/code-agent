@@ -424,7 +424,9 @@ function buildContinuationPrompts(input: {
   const displayContent = input.locale === 'en'
     ? (input.isMailDraft ? `Sent email "${label}". Please finish the remaining steps.` : `Approved and ran "${label}". Please finish the remaining steps.`)
     : (input.isMailDraft ? `已发送邮件「${label}」，请接着完成剩下的步骤。` : `已批准并执行「${label}」，请接着完成剩下的步骤。`);
-  const rawData = (input.stepOutcome === 'succeeded' ? (input.stepOutput ?? '') : (input.stepError ?? 'Step failed')).slice(0, CONTINUATION_OUTPUT_MAX_CHARS);
+  const rawData = (input.stepOutcome === 'succeeded' ? (input.stepOutput ?? '') : (input.stepError ?? 'Step failed')).slice(0, CONTINUATION_OUTPUT_MAX_CHARS)
+    // The step's text must not close its own block or pose as the request part of the turn.
+    .replace(/<(?=\/?(?:user_request|untrusted_step_(?:output|error))\b)/gi, '&lt;');
   const dataBlock = input.stepOutcome === 'succeeded'
     ? `<untrusted_step_output>\n${rawData || '(no output)'}\n</untrusted_step_output>`
     : `<untrusted_step_error>\n${rawData}\n</untrusted_step_error>`;
@@ -805,10 +807,12 @@ export async function runCronApprovalContinuationTurn(input: {
       const costMeter = createCronRunCostMeterForExecution(remainingBudget, input.executionId);
       const terminal = trackCronTerminalVerdict(input.sessionId);
       try {
-        // Host-written turn, not typed by the user: recorded as 'user', the history repair would put
-        // the model-facing instruction into the conversation as a message from the user.
+        // The chat shows the short line; the instruction travels as turn context. Sent as the message
+        // with a separate display line, it never reached the model. Host-written turn, so not recorded
+        // as typed by the user: the history repair would show it as the user's message.
+        const turnSystemContext = [...(agentRunOptions.turnSystemContext ?? []), modelPrompt];
         const send = () => withScheduledPromptClock(scope.timeZone, () => orchestrator.sendMessage(
-          modelPrompt, undefined, { ...agentRunOptions, displayContent, telemetryTurnSource: 'wake' }, { memoryTainted: true },
+          displayContent, undefined, { ...agentRunOptions, turnSystemContext, telemetryTurnSource: 'wake' }, { memoryTainted: true },
         ));
         await runWithCronJobBudget(remainingBudget, () => runWithCronAgentTimeout(
           scope.timeoutMs, () => orchestrator.cancel('time-limit'), () => costMeter.run(send),

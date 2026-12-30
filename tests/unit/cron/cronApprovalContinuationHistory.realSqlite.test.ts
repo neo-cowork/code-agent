@@ -44,6 +44,8 @@ interface CapturedModelTurn {
   orchestratorInstanceId: number;
   modelInput: Message[];
   modelPrompt: string;
+  shownText: string;
+  recordedText: string;
   options?: AgentRunOptions;
 }
 
@@ -132,17 +134,21 @@ function createFreshEmptyOrchestrator(sessionId: string): MockSessionOrchestrato
         timestamp: Date.now(),
         ...(metadata ? { metadata: metadata as Message['metadata'] } : {}),
       };
-      // Mirror AgentOrchestrator.sendMessage + AgentLoop: model sees the orchestrator's
-      // in-memory message history PLUS the current user prompt (modelPrompt).
+      // Mirror AgentOrchestrator.sendMessage + AgentLoop: the model sees the in-memory history plus
+      // the stored line, which the loop swaps for the prompt only when the two texts differ.
+      const prompt = wrapWithTurnSystemContext(options?.turnSystemContext ?? [], content);
+      const swapped = mailboxReplyTelemetryText(content, options) !== prompt;
       const modelInput: Message[] = [
         ...orch.messages.map((m) => ({ ...m })),
-        { ...displayUserMsg, content },
+        { ...displayUserMsg, content: swapped ? prompt : displayUserMsg.content },
       ];
       harness.capturedTurns.push({
         sessionId,
         orchestratorInstanceId: orch.instanceId,
         modelInput,
-        modelPrompt: content,
+        modelPrompt: prompt,
+        shownText: displayUserMsg.content,
+        recordedText: mailboxReplyTelemetryText(content, options),
         options,
       });
       orch.messages.push(displayUserMsg);
@@ -377,6 +383,7 @@ import { AgentFailureCode } from '../../../src/shared/contract/agentFailure';
 import { getPermissionModeManager, resetPermissionModeManager } from '../../../src/host/permissions/modes';
 import { withOrchestratorTelemetryTurnSource } from '../../../src/host/agent/runtime/telemetryTurnSource';
 import { backfillMissingTelemetryUserPrompts } from '../../../src/host/services/infra/sessionManagerTelemetryBackfill';
+import { wrapWithTurnSystemContext } from '../../../src/shared/utils/turnScaffold';
 import { mailboxReplyTelemetryText } from '../../../src/host/services/mailboxWaitReply/replyContinuation';
 import { RoleReportDelivery } from '../../../src/host/services/roleAssets/roleReportDelivery';
 import { installReportDelivery } from '../../../src/host/services/roleAssets/roleReportRouting';
@@ -467,7 +474,7 @@ async function waitForImmediate(predicate: () => boolean, maxTicks = 200): Promi
  * Records each continuation turn the way the runtime does, then runs the real repair on it.
  */
 function expectNoRawInstructionInConversation(): void {
-  const continuationTurns = harness.capturedTurns.filter((turn) => turn.options?.displayContent);
+  const continuationTurns = harness.capturedTurns.filter((turn) => turn.modelPrompt.includes('<untrusted_step_'));
   expect(continuationTurns.length).toBeGreaterThan(0);
   for (const [index, turn] of continuationTurns.entries()) {
     const recorded = withOrchestratorTelemetryTurnSource(turn.options, turn.modelPrompt, { memoryTainted: true }, undefined);
@@ -475,10 +482,10 @@ function expectNoRawInstructionInConversation(): void {
     harness.db!.prepare(`
       INSERT INTO telemetry_turns(id, session_id, turn_number, start_time, end_time, duration_ms, user_prompt, turn_type, turn_source)
       VALUES(?, ?, 1, ?, ?, 0, ?, 'user', ?)
-    `).run(`cont-turn-${index}`, turn.sessionId, at, at, mailboxReplyTelemetryText(turn.modelPrompt, turn.options), recorded.telemetryTurnSource ?? null);
+    `).run(`cont-turn-${index}`, turn.sessionId, at, at, turn.recordedText, recorded.telemetryTurnSource ?? null);
     expect(backfillMissingTelemetryUserPrompts(turn.sessionId)).toBe(0);
     const userTexts = harness.sessionRepo!.getMessages(turn.sessionId).filter((m) => m.role === 'user' && !m.isMeta).map((m) => m.content);
-    expect(userTexts).toContain(turn.options!.displayContent);
+    expect(userTexts).toContain(turn.shownText);
     expect(userTexts.join('\n')).not.toMatch(/untrusted_step_(output|error)/);
   }
 }
@@ -626,6 +633,9 @@ describe('N-CRON-APPROVAL-PARK-RESUME-CONTINUE G1 — Persisted history hydratio
       (m) => m.role === 'tool' && m.toolResults?.some((tr) => tr.toolCallId === expected.blockedCallId && !tr.success),
     );
     expect(blockedDenials).toHaveLength(1);
+
+    // The step's own result has to reach the model, or it tries the approved step again.
+    expect(modelInput.at(-1)!.content).toContain('<untrusted_step_output>');
 
     const originalAssistants = modelInput.filter((m) => m.id === expected.originalAssistantId);
     expect(originalAssistants).toHaveLength(1);
