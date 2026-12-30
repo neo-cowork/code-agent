@@ -28,6 +28,7 @@ import { bindToolGrantDatabase } from '../permissions/toolGrantStore';
 import { listGrants as listLedgerGrants, revokeGrant as revokeLedgerGrant } from '../permissions/grantLedger';
 import { extractDocxParagraphsFromBuffer } from '../tools/artifacts/docxParagraphLocator';
 import { buildExcelSheetPreview } from './excelSheetPreview';
+import { readWorkbookForDisplay } from './workbookDisplay';
 import {
   resolveSheetCoordinate,
   type SheetRangeStart,
@@ -815,7 +816,7 @@ export function registerSettingsHandlers(
       if (expectsWorkbookBytes(filePath) && !looksLikeWorkbookBuffer(buffer)) {
         throw new Error('file is not an Excel workbook (missing zip/CFB/XML signature)');
       }
-      const workbook = XLSX.read(buffer, { type: 'buffer' });
+      const workbook = await readWorkbookForDisplay(XLSX, filePath, buffer);
 
       const sheets: string[] = [];
       let totalRows = 0;
@@ -867,7 +868,7 @@ export function registerSettingsHandlers(
       if (expectsWorkbookBytes(filePath) && !looksLikeWorkbookBuffer(buffer)) {
         throw new Error('file is not an Excel workbook (missing zip/CFB/XML signature)');
       }
-      const workbook = XLSX.read(buffer, { type: 'buffer' });
+      const workbook = await readWorkbookForDisplay(XLSX, filePath, buffer);
 
       const sheets = workbook.SheetNames.map((sheetName: string) => {
         // 行号谓词与 extract-excel-text 共用（见 sheetRowsWithRealNumbers）：预览里的

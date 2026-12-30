@@ -131,6 +131,50 @@ export interface OfficeToPdfOptions {
 /** calc_pdf_Export 的 SinglePageSheets 过滤选项（LibreOffice 7.2 起）。 */
 const SINGLE_PAGE_SHEETS_PDF = 'pdf:calc_pdf_Export:{"SinglePageSheets":{"type":"boolean","value":"true"}}';
 
+async function runLibreOfficeConversion(
+  soffice: string,
+  inputPath: string,
+  target: string,
+  outputDir: string,
+  timeout: number,
+  signal?: AbortSignal,
+): Promise<void> {
+  const fontConfig = resolveOfficeFontConfig(process.env);
+  // A running GUI instance would handle the conversion with its own font environment.
+  const profile = await fs.promises.mkdtemp(path.join(tmpdir(), 'neo-office-'));
+  try {
+    await execFileAsync(
+      soffice,
+      [`-env:UserInstallation=${pathToFileURL(profile).href}`, '--headless', '--convert-to', target, '--outdir', outputDir, inputPath],
+      {
+        timeout, encoding: 'utf8', signal,
+        env: fontConfig ? { ...process.env, FONTCONFIG_FILE: fontConfig } : process.env,
+      },
+    );
+  } finally {
+    await fs.promises.rm(profile, { recursive: true, force: true });
+  }
+}
+
+/**
+ * 把工作簿的一份副本交给 LibreOffice 重新保存，返回带有公式结果的 xlsx 内容。
+ * 全程在临时目录里做，用户的文件不动；没有 LibreOffice 时抛 LibreOfficeNotReadyError。
+ */
+export async function recalculateWorkbookCopy(workbook: Buffer): Promise<Buffer> {
+  const soffice = getLibreOfficePath();
+  const dir = await fs.promises.mkdtemp(path.join(tmpdir(), 'neo-recalc-'));
+  try {
+    const input = path.join(dir, 'workbook.xlsx');
+    const outputDir = path.join(dir, 'out');
+    await fs.promises.mkdir(outputDir);
+    await fs.promises.writeFile(input, workbook);
+    await runLibreOfficeConversion(soffice, input, 'xlsx', outputDir, CONVERT_TIMEOUTS.WORKBOOK_RECALC);
+    return await fs.promises.readFile(path.join(outputDir, 'workbook.xlsx'));
+  } finally {
+    await fs.promises.rm(dir, { recursive: true, force: true });
+  }
+}
+
 export async function convertOfficeToPdf(
   inputPath: string,
   pdfDir: string,
@@ -142,26 +186,11 @@ export async function convertOfficeToPdf(
     fs.mkdirSync(pdfDir, { recursive: true });
   }
   const soffice = getLibreOfficePath();
-  const fontConfig = resolveOfficeFontConfig(process.env);
   const baseName = path.basename(inputPath, path.extname(inputPath));
   const pdfPath = path.join(pdfDir, `${baseName}.pdf`);
-
-  const convert = async (target: string): Promise<void> => {
-    // A running GUI instance would handle the conversion with its own font environment.
-    const profile = await fs.promises.mkdtemp(path.join(tmpdir(), 'neo-office-'));
-    try {
-      await execFileAsync(
-        soffice,
-        [`-env:UserInstallation=${pathToFileURL(profile).href}`, '--headless', '--convert-to', target, '--outdir', pdfDir, inputPath],
-        {
-          timeout: CONVERT_TIMEOUTS.PDF_CONVERT, encoding: 'utf8', signal,
-          env: fontConfig ? { ...process.env, FONTCONFIG_FILE: fontConfig } : process.env,
-        },
-      );
-    } finally {
-      await fs.promises.rm(profile, { recursive: true, force: true });
-    }
-  };
+  const convert = (target: string): Promise<void> => (
+    runLibreOfficeConversion(soffice, inputPath, target, pdfDir, CONVERT_TIMEOUTS.PDF_CONVERT, signal)
+  );
 
   if (options.singlePageSheets) {
     try {

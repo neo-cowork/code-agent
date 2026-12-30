@@ -135,6 +135,8 @@ export const DESIGN_MODE = {
 export const CONVERT_TIMEOUTS = {
   /** LibreOffice PPTX→PDF */
   PDF_CONVERT: 60_000,
+  /** LibreOffice 重算一份工作簿副本（内置预览等着看，超时就退回显示公式） */
+  WORKBOOK_RECALC: 20_000,
   /** poppler pdftoppm */
   PDFTOPPM: 60_000,
   /** ImageMagick convert/magick */
