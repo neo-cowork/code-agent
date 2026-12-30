@@ -56,6 +56,24 @@ describe('timing and date limits taken from the sources', () => {
     },
   );
 
+  // 真跑出来的第三处：演示稿页面写“某日前”，回复缩成“某人 12/8”，还把两个人的待办写成了两个前置条件。
+  it.each([MINUTES, RESEARCH, '/ppt make a deck', '/xlsx summarize sales.xlsx'])(
+    'a shortened date keeps its limit, and prerequisites are the ones the source gives: %s',
+    async (prompt) => {
+      const block = await delivered(prompt);
+      expect(block).toContain('Shortening keeps it too: in parentheses, a heading or a one-line summary');
+      expect(block).toContain('name the ones the source gives');
+      expect(block).toContain('an owner\'s task goes in its own sentence');
+    },
+  );
+
+  it('the deck skill reports the dates and prerequisites of a page in the words of that page', async () => {
+    const report = lineOf(await delivered('/ppt make a deck'), '汇报里提到某一页的日期');
+    expect(report).toContain('照那一页的原话');
+    expect(report).toContain('放进括号或缩写成数字也不省');
+    expect(report).toContain('前置条件只写页面上列为前置条件的那几个');
+  });
+
   it('the minutes skill files event-relative timing under the deadline and marks only what is absent as pending', async () => {
     const block = await delivered(MINUTES);
     expect(lineOf(block, '| A1 |')).toContain('{来源写的时间，含“某事完成后”这类 / 待定（来源未定）}');
@@ -72,6 +90,7 @@ describe('timing and date limits taken from the sources', () => {
     expect(lineOf(block, '- 没说截止')).toBe('- 没说截止、也没说跟在哪件事后面的标 "待定（来源未定）"');
     expect(lineOf(block, '- 来源没点名的负责人')).toContain('"待指定"');
     expect(lineOf(block, '纪要末尾加一行')).toContain('跟着一件事走的时间不算没写');
+    expect(lineOf(block, '纪要末尾加一行')).toContain('"讨论中""未解决问题"里没给的时间、没点名的跟进人也算');
     // 真没写的截止和真冲突，回复里也要说，不能只留在文件里。
     expect(lineOf(block, '回复用用户的语言列出')).toMatch(/这一行的全部待定项，一件不少.*来源自相矛盾的地方也点明/);
     // 回复照搬文件里的截止：来源只说哪天做，不能说成“不晚于那天”。
@@ -92,10 +111,10 @@ describe('timing and date limits taken from the sources', () => {
   });
 
   it('the rules carry no concrete calendar date', async () => {
-    for (const prompt of [MINUTES, RESEARCH]) {
+    for (const prompt of [MINUTES, RESEARCH, '/ppt make a deck']) {
       const block = await delivered(prompt);
       expect(block).toContain('Timing from the sources');
-      const rules = [block.slice(block.indexOf('Timing from the sources')), lineOf(block, '- 时间跟着一件事走的'), lineOf(block, '- 日期带的限定词'), lineOf(block, '两处时间说法不同')].join('\n');
+      const rules = [block.slice(block.indexOf('Timing from the sources')), lineOf(block, '- 时间跟着一件事走的'), lineOf(block, '- 日期带的限定词'), lineOf(block, '两处时间说法不同'), lineOf(block, '汇报里提到某一页的日期')].join('\n');
       expect(rules).not.toMatch(/\d{4}-\d{2}-\d{2}|\d+\s*月\s*\d+\s*日|\b(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\.?\s+\d/);
     }
   });

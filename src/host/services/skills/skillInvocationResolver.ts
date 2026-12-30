@@ -39,6 +39,9 @@ const BUILTIN_SOURCE_TIMING_GUIDANCE =
   '\n\nTiming from the sources, in the file and in the reply: timing tied to an event ("after the check passes", "once the draft is signed") is stated timing. '
   + 'Write it in the source\'s own terms, never as missing, and never as a date or clock time the source does not give; if only the exact time is open, say only that. '
   + 'Keep the qualifier of every date or day (before, by, on, after, no later than): "before the 8th" is a limit, not "on the 8th". '
+  // 演示稿页面写的是“某日前”，回复缩成“某人 12/8”，还把两个人的待办说成了两个前置条件。
+  + 'Shortening keeps it too: in parentheses, a heading or a one-line summary write "Lee: by the 8th", never "Lee (the 8th)" or "Lee 12/8". '
+  + 'When you mention conditions or prerequisites, name the ones the source gives; what follows "two prerequisites" is those two, and an owner\'s task goes in its own sentence. '
   + 'Add no qualifier the source does not have: a task the source puts on a day, with no limit word, is written "Friday: send the draft" or "send the draft on Friday", and writing "by Friday" is an error. '
   + 'Report a date conflict only when no date can satisfy both statements, or when a source contradicts itself; a planned day that falls before a deadline agrees with that deadline, and a planned day agrees with "after X" as long as X can be done by then. '
   + 'Owners and deadlines the sources really do not give are still marked as pending, real conflicts are still reported, '
