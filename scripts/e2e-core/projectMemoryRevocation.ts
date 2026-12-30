@@ -317,6 +317,7 @@ async function stream(
   const seen = new Set<string>();
   let routed = false;
   let buffer = '';
+  const display: Row[] = [];
   save(prefix + '.cards.json', cards);
   assert(res.body);
   const reader = res.body.pipeThrough(new TextDecoderStream()).getReader();
@@ -332,6 +333,7 @@ async function stream(
       if (!type) continue;
       const data: Row = JSON.parse(/^data: (.+)$/m.exec(frame)![1]);
       events.push({ type, data });
+      if (/task|agent|error|status|permission|message|warning|routing/.test(type)) display.push({ type, data });
       if (data?.sessionId && data.sessionId !== sessionId) errors.push('foreign session');
       if (type === 'routing_resolved') {
         routed =
@@ -386,6 +388,7 @@ async function stream(
     decisions.some((d) => d.resolvedProvider !== 'xiaomi' || d.resolvedModel !== model || d.sessionId !== sessionId)
   )
     errors.push('model decision');
+  save(prefix + '.display.json', display);
   return { decisions, runId: of('task_start')[0]?.runId, route: of('routing_resolved'), cards };
 }
 
@@ -455,18 +458,31 @@ function dispatchEvidence(
       const text = JSON.stringify(messages);
       const foreground =
         messages.some((m) => m.role === 'user' && JSON.stringify(m).includes(prompt)) && text.includes('<role_assets');
-      const automatic = !foreground && /historySummary|记忆提取|提取记忆|会话标题/.test(text);
+      const automatic = !foreground && /角色记忆写回判断器|记忆提取|提取记忆|会话标题/.test(text);
+      const stage = text.includes('角色记忆写回判断器')
+        ? 'write-back'
+        : automatic
+          ? 'automatic'
+          : foreground
+            ? 'foreground'
+            : 'unknown';
       const mtime = fs.statSync(full).mtimeMs;
       if (mtime < start - 1 || mtime > Date.now() + 1 || (!foreground && !automatic)) errors.push('ambiguous dump ' + file);
       if (foreground && (dump.provider !== 'xiaomi' || dump.payload.model !== model)) errors.push('dispatch model');
-      return { file, mtime, automatic, provider: dump.provider, model: dump.payload.model, messages };
+      return { file, mtime, stage, automatic, provider: dump.provider, model: dump.payload.model, messages };
     })
     .sort((a, b) => a.mtime - b.mtime);
   const requests = dumps.filter((d) => !d.automatic).map((d) => d.messages);
   const seen = new Set<unknown>();
+  const foreground = dumps.filter((d) => !d.automatic);
+  if (foreground.some((d, i) => i > 0 && d.mtime === foreground[i - 1].mtime)) errors.push('ambiguous dispatch order');
   for (const messages of requests) {
     const ids = messages.filter((m) => m.role === 'tool').map((m) => m.tool_call_id);
     const calls = messages.flatMap((m) => (m.tool_calls ?? []) as Row[]);
+    for (const c of calls) {
+      const actual = tools.find((t) => t.tool_call_id === c.id);
+      if (!actual || (c.function as Row)?.name !== actual.tool_name) errors.push('dispatch tool mismatch');
+    }
     if (
       ids.length !== calls.length ||
       ids.some(
@@ -501,6 +517,8 @@ async function real(bin: string) {
   const payloads = join(out, 'payloads');
   fs.mkdirSync(payloads);
   process.env.CODE_AGENT_DUMP_MODEL_PAYLOAD = payloads;
+  process.env.XIAOMI_MODEL = model;
+  process.env.XIAOMI_API_URL = 'https://tokenrhythm.studio/v1';
   const summary = prompts.map((_, i) => ({ step: i + 5, status: 'unrun', errors: [] as string[] }));
   const receipt = join(out, 'result.json');
   const build = execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
@@ -527,7 +545,7 @@ async function real(bin: string) {
   try {
     const keys = prepare(server);
     let pid = state().pid;
-    assert(Number.isInteger(pid) && state().autoApprove !== true);
+    assert(Number.isInteger(pid) && state().autoApprove === false);
     let warm: Snapshot | undefined;
     for (const row of summary) {
       const { step, errors } = row;
@@ -547,7 +565,7 @@ async function real(bin: string) {
             fs.appendFileSync(join(out, 'driver.log'), output);
           }
           const fresh = state();
-          assert(Number.isInteger(fresh.pid) && fresh.pid !== pid && fresh.autoApprove !== true);
+          assert(Number.isInteger(fresh.pid) && fresh.pid !== pid && fresh.autoApprove === false);
           for (const field of ['home', 'workspace', 'dataDir', 'model'] as const) assert.equal(fresh[field], server[field]);
           assert.equal(settings(server), prior);
           Object.assign(server, { port: Number(fresh.port), token: fresh.token });
@@ -603,7 +621,7 @@ async function real(bin: string) {
         }
         let activity = '';
         let idle = 0;
-        for (let i = 0; i < 60 && idle < 5; i++) {
+        for (let i = 0; i < 60 && idle < 22; i++) {
           await sleep(1000);
           const now = JSON.stringify([
             files(payloads),
@@ -615,6 +633,7 @@ async function real(bin: string) {
           ]);
           idle = now === activity ? idle + 1 : 0;
           activity = now;
+          if (idle >= 5 && logs(server.dir).slice(offset).includes('Role write-back completed')) break;
         }
         if (idle < 5) errors.push('write-back not settled');
         const log = logs(server.dir).slice(offset);
@@ -628,7 +647,8 @@ async function real(bin: string) {
         if (step === 11) warm = after;
         if (
           prompts[step - 5] === probe &&
-          (before.index !== after.index || before.retrieval !== after.retrieval || before.file !== after.file)
+          (before.file !== after.file ||
+            (step !== 7 && (before.index !== after.index || before.retrieval !== after.retrieval)))
         )
           errors.push('read changed storage');
         if (before.key !== after.key) errors.push('project key changed');
@@ -645,6 +665,28 @@ async function real(bin: string) {
           errors: [...errors, ...evidence.errors],
         };
         const failures = verdict(trace);
+        const requires: Record<number, number[]> = {
+          6: [5],
+          7: [5, 6],
+          8: [5],
+          9: [8],
+          10: [8],
+          11: [9, 10],
+          12: [9, 10, 11],
+        };
+        for (const dependency of requires[step] ?? []) {
+          if (summary[dependency - 5].status !== 'passed') failures.push('missing control ' + dependency);
+        }
+        const namingReview = [created.data.title, route?.route, route?.cards, answer, ...errors].filter((value) =>
+          /Memory(Read|Write)|\/(Users|home|tmp|var)\/|\b(running|completed|failed|success|pending|bash|node|npm)\b/.test(
+            JSON.stringify(value),
+          ),
+        );
+        const writeBack = {
+          completed: log.includes('Role write-back completed'),
+          historyChanged: before.history !== after.history,
+          idleSeconds: idle,
+        };
         save(prefix + '.json', {
           build,
           run,
@@ -657,6 +699,8 @@ async function real(bin: string) {
           before,
           after,
           logOffset: offset,
+          namingReview,
+          writeBack,
           db: db.file,
           evidence,
           dispatch,

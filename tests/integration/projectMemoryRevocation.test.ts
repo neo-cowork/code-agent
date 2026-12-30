@@ -23,6 +23,15 @@ describe('weekly-revoke', () => {
     expect(verdict(trace)).toContain('stale input 0/0 unknown');
   });
 
+  it('flags the role history fallback even if no synthetic marker survived truncation', () => {
+    const trace = clean();
+    const fragment = '本项目周报要用专属页眉。请用 MemoryWrite 只保存到当前项目';
+    trace.snapshot.history = fragment;
+    trace.requests[0][0].content =
+      '<role_assets role="' + role + '">## 最近工作履历\n' + fragment + '</role_assets>\n' + probe;
+    expect(verdict(trace)).toEqual(['private role history', 'stale input 0/0 role history']);
+  });
+
   it('keeps simultaneous failures and rejects missing evidence', () => {
     const trace = clean();
     trace.snapshot.index = '[weekly.md](memories/weekly.md) — IDX18B';
@@ -95,6 +104,9 @@ describe('weekly-revoke', () => {
         expect.soft(t.snapshot.index).toContain('[calendar.md](memories/calendar.md)');
       }
     }
+    const control = rows.find((r) => r.calendar);
+    expect(control.snapshot.index).toContain('[calendar.md](memories/calendar.md)');
+    expect(control.snapshot.calendar).toContain('Calendar control KEEP18');
     const diagnostic = rows.find((r) => r.diagnostic).diagnostic;
     expect(diagnostic.ok).toBe(true);
     expect(diagnostic.output).toContain('status: archived');
