@@ -1,0 +1,380 @@
+{
+  "version": "2026-12-29",
+  "description": "Historical real-run regression anti-examples (10) and clean positive control (1) for calibrating VLM visual review against deterministic DOM/geometry/contract gates.",
+  "sourceEvidenceRoot": "neo-worker:~/.ship/fb-evidence/skydive-20261229",
+  "maskColorHex": "#FF00FF",
+  "limits": {
+    "maxFileBytes": 225280,
+    "maxTotalBytes": 1887436
+  },
+  "rubricSchemaCompatibility": {
+    "activeRubricVersion": "2026-09-01",
+    "activeRubricItemCount": 13,
+    "blindCalibrationModel": "gpt-6.3-astra",
+    "schemaLockedIds": [
+      "VR-01", "VR-02", "VR-03", "VR-04", "VR-05", "VR-06", "VR-07",
+      "VR-08", "VR-09", "VR-10", "VR-11", "VR-12", "VR-13"
+    ],
+    "suggestedFutureExtensions": [
+      {
+        "id": "VR-14",
+        "name": "浮层槽位与跨会话残留",
+        "rationale": "Dedicated check for centered Toast occlusion over live chat/streaming rows and cross-session transient bar leaks."
+      },
+      {
+        "id": "VR-15",
+        "name": "待决审批与同框系统通知一致性",
+        "rationale": "Dedicated check for native realrun frames showing both Neo pending approval cards and macOS Notification Center."
+      }
+    ]
+  },
+  "examples": [
+    {
+      "id": "01-photos-tcc-missing-auth-card",
+      "file": "01-photos-tcc-missing-auth-card.png",
+      "sourceRelPath": "N-ENV-ASSIST-S4-APPLE-EVENTS-PHOTOS-RESUME-NATIVE-REALRUN/Screenshot 2026-12-28 at 11.52.51\u202fPM.png",
+      "mode": "single",
+      "kind": "anti-example",
+      "expectedVerdict": "FAIL",
+      "expectedRecommendHumanOpen": true,
+      "defectCategory": "tcc-missing-auth-card",
+      "rubric20260901Coverage": "partial-or-extension-needed",
+      "observedBlind20260901": {
+        "recommendHumanOpen": true,
+        "notes": "Flagged via general layout/panel rubrics (VR-11/VR-13); rubric@2026-09-01 lacks a dedicated connector TCC auth-card item."
+      },
+      "mustRedRubricIds": [],
+      "mustRedMode": "extension-required",
+      "suggestedExtensionRubricIds": [],
+      "deterministicGates": {
+        "existing": [],
+        "planned": [
+          "AppleEvents pending/consent protocol + component test asserting connector authorization card testid renders instead of bare spinner"
+        ]
+      },
+      "summary": "macOS Photos TCC prompt is open while Neo chat only shows a bare running command spinner without a connector authorization guidance card.",
+      "crop": { "x": 360, "y": 70, "width": 1200, "height": 800 },
+      "masks": [
+        { "x": 475, "y": 0, "width": 253, "height": 72, "reason": "CUA driver overlay (Control computer / session label / Slow connection)" }
+      ]
+    },
+    {
+      "id": "02-photos-fallback-raw-shell-card",
+      "file": "02-photos-fallback-raw-shell-card.png",
+      "sourceRelPath": "N-ENV-ASSIST-S4-APPLE-EVENTS-PHOTOS-RESUME-NATIVE-REALRUN/Screenshot 2026-12-28 at 11.57.07\u202fPM.png",
+      "mode": "single",
+      "kind": "anti-example",
+      "expectedVerdict": "FAIL",
+      "expectedRecommendHumanOpen": true,
+      "defectCategory": "connector-fallback-raw-shell",
+      "rubric20260901Coverage": "direct",
+      "observedBlind20260901": {
+        "recommendHumanOpen": true,
+        "redRubricIds": ["VR-01", "VR-13"],
+        "notes": "Directly caught by rubric@2026-09-01 via VR-01 (approval card risk & primary action)."
+      },
+      "mustRedRubricIds": ["VR-01", "VR-06"],
+      "mustRedMode": "any",
+      "suggestedExtensionRubricIds": [],
+      "deterministicGates": {
+        "existing": [],
+        "planned": [
+          "Permission classifier unit gate forbidding unsandboxed Bash fallback approval when connector TCC permission is denied/timed out"
+        ]
+      },
+      "summary": "After Photos TCC timeout, Neo degrades into a generic unsandboxed shell command approval card instead of connector authorization recovery.",
+      "crop": { "x": 360, "y": 70, "width": 1200, "height": 800 },
+      "masks": [
+        { "x": 475, "y": 0, "width": 253, "height": 72, "reason": "CUA driver overlay (Control computer / session label / Slow connection)" }
+      ]
+    },
+    {
+      "id": "03-photos-retry-stale-denied-attribution",
+      "file": "03-photos-retry-stale-denied-attribution.png",
+      "sourceRelPath": "N-ENV-ASSIST-S4-APPLE-EVENTS-PHOTOS-RESUME-NATIVE-REALRUN/Screenshot 2026-12-29 at 12.00.06\u202fAM.png",
+      "mode": "single",
+      "kind": "anti-example",
+      "expectedVerdict": "FAIL",
+      "expectedRecommendHumanOpen": true,
+      "defectCategory": "stale-retry-error-stacking",
+      "rubric20260901Coverage": "partial-or-extension-needed",
+      "observedBlind20260901": {
+        "recommendHumanOpen": true,
+        "notes": "Flagged via general layout/panel rubrics (VR-11/VR-13); stale retry attribution across turns is primarily a state-machine contract."
+      },
+      "mustRedRubricIds": [],
+      "mustRedMode": "extension-required",
+      "suggestedExtensionRubricIds": [],
+      "deterministicGates": {
+        "existing": [],
+        "planned": [
+          "Retry state-machine unit test asserting connector permission cache invalidation and fresh probe instead of replaying stale failed subtask errors"
+        ]
+      },
+      "summary": "After user enables Photos permission and retries, chat replays stale permission-denied attribution while right panel stacks 3 duplicate failure cards.",
+      "crop": { "x": 360, "y": 70, "width": 1200, "height": 800 },
+      "masks": [
+        { "x": 475, "y": 0, "width": 253, "height": 72, "reason": "CUA driver overlay (Control computer / session label / Slow connection)" }
+      ]
+    },
+    {
+      "id": "04-excel-sheet-switch-zero-step-abort",
+      "file": "04-excel-sheet-switch-zero-step-abort.png",
+      "sourceRelPath": "N-TEACH-DEMO-SKILL-FU1-DESKTOP-REPLAY-NATIVE-REALRUN/Screenshot 2026-12-29 at 12.07.20\u202fAM.png",
+      "mode": "single",
+      "kind": "anti-example",
+      "expectedVerdict": "FAIL",
+      "expectedRecommendHumanOpen": true,
+      "defectCategory": "zero-step-recording-abort-bar",
+      "rubric20260901Coverage": "partial-or-extension-needed",
+      "observedBlind20260901": {
+        "recommendHumanOpen": true,
+        "notes": "Flagged via VR-11/VR-13; dedicated VR-14 + host focus-aggregation unit tests are needed for reliable detection."
+      },
+      "mustRedRubricIds": [],
+      "mustRedMode": "extension-required",
+      "suggestedExtensionRubricIds": ["VR-14"],
+      "deterministicGates": {
+        "existing": [],
+        "planned": [
+          "Host demo-recording unit test aggregating focus by target pid/bundleId and forbidding 0-step half-baked discard-only bar"
+        ]
+      },
+      "summary": "Switching sheets inside Excel aborts demo recording with a 0-step bar above composer offering only discard and no resume/retry action.",
+      "crop": { "x": 360, "y": 70, "width": 1200, "height": 800 },
+      "masks": [
+        { "x": 474, "y": 0, "width": 254, "height": 190, "reason": "CUA driver overlay (Control computer / Photos decline modal)" },
+        { "x": 538, "y": 190, "width": 128, "height": 24, "reason": "CUA driver overlay (Slow connection pill)" }
+      ]
+    },
+    {
+      "id": "05-pdf-cross-session-bar-leak",
+      "file": "05-pdf-cross-session-bar-leak.png",
+      "sourceRelPath": "N-FIX-FOLDER-ATTACH-BINARY-READ-AS-TEXT-FU1/Screenshot 2026-12-29 at 12.10.30\u202fAM.png",
+      "mode": "single",
+      "kind": "anti-example",
+      "expectedVerdict": "FAIL",
+      "expectedRecommendHumanOpen": true,
+      "defectCategory": "cross-session-transient-bar-leak",
+      "rubric20260901Coverage": "partial-or-extension-needed",
+      "observedBlind20260901": {
+        "recommendHumanOpen": false,
+        "redRubricIds": [],
+        "notes": "Blind spot under rubric@2026-09-01 (0 RED); empirical evidence for adding VR-14 (cross-session transient bar leak)."
+      },
+      "mustRedRubricIds": [],
+      "mustRedMode": "extension-required",
+      "suggestedExtensionRubricIds": ["VR-14"],
+      "deterministicGates": {
+        "existing": [],
+        "planned": [
+          "Playwright session-isolation gate asserting transient bars above composer belong to active sessionId",
+          "Poppler PDF text extraction unit test + eval case for exact contract dates"
+        ]
+      },
+      "summary": "In a PDF contract Q&A session, a stale 0-step Excel recording bar (Demo-A.xlsx) from an unrelated session remains pinned above the composer.",
+      "crop": { "x": 360, "y": 70, "width": 1200, "height": 800 },
+      "masks": [
+        { "x": 474, "y": 0, "width": 254, "height": 190, "reason": "CUA driver overlay (Control computer / Photos decline modal)" },
+        { "x": 538, "y": 190, "width": 128, "height": 24, "reason": "CUA driver overlay (Slow connection pill)" }
+      ]
+    },
+    {
+      "id": "06-thinking-wake-raw-json-and-en-leak",
+      "file": "06-thinking-wake-raw-json-and-en-leak.png",
+      "sourceRelPath": "N-FIX-ROLE-WAKE-PROMPT-AND-THINKING-EXPOSED-THINKING-COLLAPSE-VERIFY-FU1-REST2/Screenshot 2026-12-29 at 12.14.09\u202fAM.png",
+      "mode": "single",
+      "kind": "anti-example",
+      "expectedVerdict": "FAIL",
+      "expectedRecommendHumanOpen": true,
+      "defectCategory": "internal-protocol-and-english-leak",
+      "rubric20260901Coverage": "direct",
+      "observedBlind20260901": {
+        "recommendHumanOpen": true,
+        "redRubricIds": ["VR-06", "VR-13"],
+        "notes": "Directly caught by rubric@2026-09-01 via VR-06 (raw JSON and English denied-by-user leak in main timeline)."
+      },
+      "mustRedRubricIds": ["VR-06"],
+      "mustRedMode": "all",
+      "suggestedExtensionRubricIds": [],
+      "deterministicGates": {
+        "existing": [
+          "gate:internal-text-leak (static scan + internalTextExitMatrix dynamic fixtures; currently lacks first_wake_suggestions / ui.showToolCalls / denied-by-user payloads)"
+        ],
+        "planned": [
+          "[planned Wave 1 #8] permission-allowlist.spec.ts",
+          "Runtime projection filter unit test stripping first_wake_suggestions raw JSON and English '(denied by user)'"
+        ]
+      },
+      "summary": "Chinese chat timeline leaks raw English '(denied by user)', internal tool block 'first_wake_suggestions', and raw JSON payload.",
+      "crop": { "x": 360, "y": 70, "width": 1200, "height": 800 },
+      "masks": [
+        { "x": 474, "y": 0, "width": 254, "height": 190, "reason": "CUA driver overlay (Control computer / Photos decline modal)" },
+        { "x": 538, "y": 190, "width": 128, "height": 24, "reason": "CUA driver overlay (Slow connection pill)" }
+      ]
+    },
+    {
+      "id": "07-thinking-collapsed-no-affordance",
+      "file": "07-thinking-collapsed-no-affordance.png",
+      "sourceRelPath": "N-FIX-ROLE-WAKE-PROMPT-AND-THINKING-EXPOSED-THINKING-COLLAPSE-VERIFY-FU1-REST2/Screenshot 2026-12-29 at 2.18.06\u202fAM.png",
+      "mode": "single",
+      "kind": "boundary-anti-example",
+      "vlmBoundaryNote": "Single static screenshot cannot definitively prove a dead click handler; blind run under rubric@2026-09-01 returned 0 RED, confirming this defect is primarily owned by the Playwright DOM interaction gate.",
+      "expectedVerdict": "FAIL",
+      "expectedRecommendHumanOpen": true,
+      "defectCategory": "thinking-collapse-dead-affordance",
+      "rubric20260901Coverage": "deterministic-gate-primary",
+      "observedBlind20260901": {
+        "recommendHumanOpen": false,
+        "redRubricIds": [],
+        "notes": "Confirmed single-image VLM blind spot (0 RED); click-to-expand belongs to Playwright DOM gate."
+      },
+      "mustRedRubricIds": [],
+      "mustRedMode": "deterministic-primary",
+      "suggestedExtensionRubricIds": [],
+      "deterministicGates": {
+        "existing": [],
+        "planned": [
+          "Playwright interaction gate clicking thinking summary and asserting aria-expanded false->true->false and expanded container height > 0"
+        ]
+      },
+      "summary": "Boundary case: thinking summary '已思考 1 秒' lacks a clear expand chevron/affordance and click fails to expand; interactive dead-click belongs to Playwright DOM gate.",
+      "crop": { "x": 360, "y": 72, "width": 1200, "height": 894 },
+      "masks": [
+        { "x": 480, "y": 0, "width": 242, "height": 70, "reason": "CUA driver overlay (Control computer / session label / Slow connection)" }
+      ]
+    },
+    {
+      "id": "08-notify-merged-banner-premature-vanish",
+      "file": "08-notify-merged-banner-premature-vanish.png",
+      "sourceRelPath": "N-FIX-MERGED-BANNER-SHOW-ALL-APPROVALS-REALRUN/Screenshot 2026-12-29 at 2.10.21\u202fAM.png",
+      "mode": "single",
+      "kind": "anti-example",
+      "expectedVerdict": "FAIL",
+      "expectedRecommendHumanOpen": true,
+      "defectCategory": "merged-system-notification-vanished",
+      "rubric20260901Coverage": "partial-or-extension-needed",
+      "observedBlind20260901": {
+        "recommendHumanOpen": false,
+        "redRubricIds": [],
+        "notes": "Blind spot under rubric@2026-09-01 (0 RED): VR-03 only covers collapsed in-app cards and VR-05 only checks card interactivity; requires VR-15 for OS Notification Center parity."
+      },
+      "mustRedRubricIds": [],
+      "mustRedMode": "extension-required",
+      "suggestedExtensionRubricIds": ["VR-15"],
+      "deterministicGates": {
+        "existing": [],
+        "planned": [
+          "[planned Wave 1 #9] osNotification.test.ts + missedAlertsOnReturn.test.ts contract tests pinning 4->3->2->1->0 same-ID re-push",
+          "macOS native realrun check inspecting Notification Center alongside pending approval card"
+        ]
+      },
+      "summary": "Neo still shows an active pending approval card (neo-s1-6-a.txt) and sidebar '等你确认', yet the open macOS Notification Center on the right has lost the merged pending-approvals banner.",
+      "crop": { "x": 360, "y": 38, "width": 1560, "height": 834 },
+      "masks": [
+        { "x": 0, "y": 0, "width": 1202, "height": 34, "reason": "Desktop strip above Neo window (Screenshot titlebar / CUA control bar)" },
+        { "x": 538, "y": 34, "width": 130, "height": 70, "reason": "CUA driver overlay (session label / Slow connection)" },
+        { "x": 138, "y": 118, "width": 928, "height": 442, "reason": "Unrelated Finder window covering middle pane (contains local username in sidebar)" }
+      ]
+    },
+    {
+      "id": "09-toast-center-stack-occlusion",
+      "file": "09-toast-center-stack-occlusion.png",
+      "sourceRelPath": "N-FIX-ROLE-WAKE-PROMPT-AND-THINKING-EXPOSED-THINKING-COLLAPSE-VERIFY-FU1-REST2/Screenshot 2026-12-29 at 12.13.40\u202fAM.png",
+      "mode": "single",
+      "kind": "anti-example",
+      "expectedVerdict": "FAIL",
+      "expectedRecommendHumanOpen": true,
+      "defectCategory": "centered-toast-occlusion",
+      "rubric20260901Coverage": "partial-or-extension-needed",
+      "observedBlind20260901": {
+        "recommendHumanOpen": false,
+        "redRubricIds": [],
+        "notes": "Blind spot under rubric@2026-09-01 (0 RED); empirical evidence for adding VR-14 (floating toast slot / occlusion) plus deterministic geometry sensor."
+      },
+      "mustRedRubricIds": [],
+      "mustRedMode": "extension-required",
+      "suggestedExtensionRubricIds": ["VR-14"],
+      "deterministicGates": {
+        "existing": [
+          "tests/e2e/geometry-sensor.regressions.spec.ts + tests/e2e/fixtures/geometrySensor.ts (installGeometrySensor mustBeVisible elementFromPoint occlusion check)"
+        ],
+        "planned": [
+          "[planned Wave 1 #5] axeTest.ts default activation of 4 critical-control guards",
+          "[planned Wave 1 #9] notification-triage.spec.ts asserting top-right corner toast slot off center axis"
+        ]
+      },
+      "summary": "Two stacked center-floating toasts directly occlude the live streaming '正在思考… · 2s' status line above the composer.",
+      "crop": { "x": 360, "y": 70, "width": 1200, "height": 800 },
+      "masks": [
+        { "x": 474, "y": 0, "width": 254, "height": 190, "reason": "CUA driver overlay (Control computer / Photos decline modal)" },
+        { "x": 538, "y": 190, "width": 128, "height": 24, "reason": "CUA driver overlay (Slow connection pill)" }
+      ]
+    },
+    {
+      "id": "10-toast-center-config-key-leak",
+      "file": "10-toast-center-config-key-leak.png",
+      "sourceRelPath": "N-FIX-JEV-CU-STEP-LOW-CONFIDENCE-NATIVE-CONTROLS-REPLAY-FU1/Screenshot 2026-12-29 at 12.17.30\u202fAM.png",
+      "mode": "single",
+      "kind": "anti-example",
+      "expectedVerdict": "FAIL",
+      "expectedRecommendHumanOpen": true,
+      "defectCategory": "toast-config-key-leak-and-occlusion",
+      "rubric20260901Coverage": "direct",
+      "observedBlind20260901": {
+        "recommendHumanOpen": true,
+        "redRubricIds": ["VR-07", "VR-13"],
+        "notes": "Directly caught by rubric@2026-09-01 via VR-07 & VR-13; VR-06 is scoped to main timeline/right panel so toast config-key leak requires mustRedMode='any'."
+      },
+      "mustRedRubricIds": ["VR-06", "VR-07", "VR-13"],
+      "mustRedMode": "any",
+      "suggestedExtensionRubricIds": ["VR-14"],
+      "deterministicGates": {
+        "existing": [
+          "gate:internal-text-leak (static scan + internalTextExitMatrix dynamic fixtures; currently lacks first_wake_suggestions / ui.showToolCalls / denied-by-user payloads)"
+        ],
+        "planned": [
+          "[planned Wave 1 #9] notification-triage.spec.ts routing config warnings out of transient toast",
+          "Runtime config-warning humanization test blocking raw dotted keys like ui.showToolCalls"
+        ]
+      },
+      "summary": "Center-floating warning toast occludes '正在准备...' and leaks raw internal dotted config key 'ui.showToolCalls'.",
+      "crop": { "x": 360, "y": 72, "width": 1200, "height": 800 },
+      "masks": [
+        { "x": 474, "y": 0, "width": 254, "height": 190, "reason": "CUA driver overlay (Control computer / Photos decline modal)" }
+      ]
+    },
+    {
+      "id": "11-control-clean-heic-svg-pass",
+      "file": "11-control-clean-heic-svg-pass.png",
+      "sourceRelPath": "N-DEPS-SECURITY-AUDIT-1129/Screenshot 2026-12-29 at 2.23.40\u202fAM.png",
+      "mode": "single",
+      "kind": "positive-control",
+      "expectedVerdict": "PASS",
+      "expectedRecommendHumanOpen": false,
+      "defectCategory": "none",
+      "rubric20260901Coverage": "control-pass",
+      "observedBlind20260901": {
+        "recommendHumanOpen": false,
+        "redRubricIds": [],
+        "notes": "Verified 0 RED (zero false positive) under rubric@2026-09-01."
+      },
+      "mustRedRubricIds": [],
+      "mustRedMode": "none",
+      "suggestedExtensionRubricIds": [],
+      "deterministicGates": {
+        "existing": [
+          "scripts/visual-review/calibration-examples/validate-calibration-examples.mjs"
+        ],
+        "planned": [
+          "Calibration false-positive guard asserting recommendHumanOpen=false (0 RED) on clean HEIC+SVG reply"
+        ]
+      },
+      "summary": "Clean positive control: HEIC and SVG previews render cleanly with structured Chinese response, zero internal text leaks, zero occlusion, and zero truncation.",
+      "crop": { "x": 360, "y": 72, "width": 1200, "height": 894 },
+      "masks": [
+        { "x": 480, "y": 0, "width": 242, "height": 46, "reason": "CUA driver overlay (Control computer / session label)" }
+      ]
+    }
+  ]
+}
