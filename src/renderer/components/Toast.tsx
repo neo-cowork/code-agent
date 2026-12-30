@@ -101,30 +101,26 @@ function positionStack(stack: HTMLElement) {
   // that actually intersect the stack's vertical span.
   // Never let wide mid-page inputs/textareas crush the upper stack below readable multi-card height.
   const stackSpan = Math.max(stack.scrollHeight, 160);
-  for (const box of controls) {
-    if (box.right <= innerWidth - right - width - gap || box.left >= innerWidth - right + gap) continue;
-    if (box.top < Math.max(112, top + gap) && box.bottom < innerHeight / 4) {
-      top = Math.max(top, box.bottom + gap);
-    } else if (
-      box.left > Math.max(width + 24, innerWidth * 0.75)
-      && box.top < top + stackSpan + gap
-      && box.bottom > top - gap
-    ) {
-      right = Math.max(right, innerWidth - box.left + gap);
-    }
-  }
-  // Moving left past one action can put the stack over an earlier, wider
-  // toolbar neighbor. Check the resulting lane in top order, including controls
-  // outside the original lane. Leave tall editors out of header clearance.
-  if (right > 16) {
-    const edge = innerWidth - right;
+  // A sideways move can expose a wider neighbor already scanned, and moving
+  // below that row can reach the next action. Each move strictly advances to
+  // a control edge, so rescan until the final lane is stable.
+  let moved: boolean;
+  do {
+    moved = false;
     for (const box of controls) {
-      if (box.bottom >= innerHeight / 4 || box.top >= top + stackSpan + gap) continue;
-      if (box.right > edge - width - gap && box.left < edge + gap) {
-        top = Math.max(top, box.bottom + gap);
+      const edge = innerWidth - right;
+      if (box.right <= edge - width - gap || innerWidth - box.left + gap <= right
+        || box.top >= top + stackSpan + gap || box.bottom + gap <= top) continue;
+      if (box.bottom < innerHeight / 4 && (box.top < Math.max(112, top + gap) || right > 16)) {
+        top = box.bottom + gap;
+      } else if (box.left > Math.max(width + 24, innerWidth * 0.75)) {
+        right = innerWidth - box.left + gap;
+      } else {
+        continue;
       }
+      moved = true;
     }
-  }
+  } while (moved);
   // Keep clickable table rows (e.g. Run history rows) unobstructed across scroll and resize.
   const rowBand = Math.max(stack.scrollHeight, 190);
   const clickableRows = Array.from(scopeRoot.querySelectorAll('tbody tr.cursor-pointer'))

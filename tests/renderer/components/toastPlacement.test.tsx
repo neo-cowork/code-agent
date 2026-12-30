@@ -128,8 +128,9 @@ describe('toast placement keeps page-header actions clear', () => {
     vi.stubGlobal('innerWidth', 1440);
     vi.stubGlobal('innerHeight', 900);
     const boxes = [new DOMRect(1018.61, 121, 281.22, 28), new DOMRect(1307.83, 121, 116, 28)];
+    boxes.push(new DOMRect(1272, 288, 128, 28));
     if (!refreshFirst) boxes.reverse();
-    render(<><button>First</button><button>Second</button><ToastContainer /></>);
+    render(<><button>First</button><button>Second</button><button>Next row</button><ToastContainer /></>);
     screen.getAllByRole('button').forEach((button, i) => {
       vi.spyOn(button, 'getBoundingClientRect').mockReturnValue(boxes[i]);
     });
@@ -143,7 +144,8 @@ describe('toast placement keeps page-header actions clear', () => {
       expect(right - 384).toBeGreaterThanOrEqual(16);
       expect(top + height).toBeLessThanOrEqual(innerHeight / 2);
       for (const box of boxes) {
-        expect(right <= box.left - 8 || right - 384 >= box.right + 8 || top >= box.bottom + 8).toBe(true);
+        expect(right <= box.left - 8 || right - 384 >= box.right + 8 || top >= box.bottom + 8
+          || top + height + 8 <= box.top).toBe(true);
       }
     }
   });
