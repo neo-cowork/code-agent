@@ -364,6 +364,7 @@ let hasHydratedSnapshot = false;
 let hasTornDownOnce = false;
 let sameHostPushAllowed = true;
 let refreshSeq = 0;
+let recoveryGeneration = 0;
 let pendingRecoveryMinTicket: number | null = null;
 let unsubscribeStreamGapPush: (() => void) | undefined;
 let unsubscribeServerReconnect: (() => void) | undefined;
@@ -385,6 +386,7 @@ function canUseSameHostMeetingPush(): boolean {
 }
 
 function markRecoveryPending(): void {
+  recoveryGeneration += 1;
   pendingRecoveryMinTicket = refreshSeq + 1;
 }
 
@@ -408,7 +410,7 @@ function reconcileSharedPolling(): void {
     // 活跃录音、待恢复缺口（序号受 pendingRecoveryMinTicket 保护，防缺口前在途旧响应提前清除）按 5s 重试
     targetIntervalMs = RENDERER_POLLING.MEETING_STATUS;
   } else if ((nativeDesktop || !sameHostPushAllowed) && !hasSharedPushSubscription) {
-    // 原生桌面无推送，或跨源配置下纯 Web 隔离异源 SSE 后，按 30s 同源低频发现本宿主会议状态
+    // 原生桌面无推送，或跨源配置下纯 Web 隔离异源 SSE 后，按 120s（MAX_BACKOFF * 4）同源低频发现本宿主会议状态
     targetIntervalMs = IDLE_FALLBACK_POLL_MS;
   }
   if (targetIntervalMs === lastPollIntervalMs) return;
@@ -549,6 +551,7 @@ export const useMeetingSessionStore = create<MeetingSessionState>()((set, get) =
     options: {
       source: 'refresh' | 'push' | 'mutation';
       refreshTicket?: number;
+      mutationRecoveryGen?: number;
       dismissEndedId?: string | null;
       ownerHint?: string | null;
       preStartLastEndedId?: string | null;
@@ -589,9 +592,11 @@ export const useMeetingSessionStore = create<MeetingSessionState>()((set, get) =
     }
 
     // 2. 全部准入校验通过，原子推进水位
-    const needPollReconcile = !hasHydratedSnapshot || pendingRecoveryMinTicket !== null;
+    const canClearPendingRecovery =
+      options.source !== 'mutation' || options.mutationRecoveryGen === recoveryGeneration;
+    const needPollReconcile =
+      !hasHydratedSnapshot || (canClearPendingRecovery && pendingRecoveryMinTicket !== null);
     hasHydratedSnapshot = true;
-    pendingRecoveryMinTicket = null;
     if (incomingVersion !== null) {
       versionedProtocolSeen = true;
     }
@@ -613,6 +618,12 @@ export const useMeetingSessionStore = create<MeetingSessionState>()((set, get) =
     } else {
       // 变更成功或宿主推送落地后，推进读取水位严格大于所有已发起的在途 refresh（避免 ticket === appliedRefreshSeq 穿透）
       appliedRefreshSeq = Math.max(appliedRefreshSeq, ++refreshSeq);
+    }
+    if (canClearPendingRecovery) {
+      pendingRecoveryMinTicket = null;
+    } else if (pendingRecoveryMinTicket !== null) {
+      // 缺口前发起的旧 mutation 迟到：保留待恢复状态并同步抬高序号下限，确保后续补拉能通过准入
+      pendingRecoveryMinTicket = refreshSeq + 1;
     }
 
     if (incomingVersion !== null && incomingVersion > hostVersion) {
@@ -706,6 +717,7 @@ export const useMeetingSessionStore = create<MeetingSessionState>()((set, get) =
   ) => {
     if (get().busy) return;
     const gen = storeGeneration;
+    const startedAtRecoveryGen = recoveryGeneration;
     mutationEpoch += 1;
     const myEpoch = mutationEpoch;
     inFlightMutation = true;
@@ -732,6 +744,7 @@ export const useMeetingSessionStore = create<MeetingSessionState>()((set, get) =
       }
       commitStatus(nextStatus, {
         source: 'mutation',
+        mutationRecoveryGen: startedAtRecoveryGen,
         dismissEndedId: dismissId,
         ownerHint: options?.isStart ? originSessionId : undefined,
         preStartLastEndedId,
@@ -754,6 +767,9 @@ export const useMeetingSessionStore = create<MeetingSessionState>()((set, get) =
         }
         inFlightMutation = false;
         set({ busy: false });
+        if (pendingRecoveryMinTicket !== null && syncMountCount > 0 && isDocumentVisible()) {
+          void get().refresh();
+        }
       }
     }
   };
@@ -841,6 +857,8 @@ export const useMeetingSessionStore = create<MeetingSessionState>()((set, get) =
       meetingOwnerById.clear();
       hasHydratedSnapshot = false;
       hasTornDownOnce = false;
+      refreshSeq = 0;
+      recoveryGeneration = 0;
       pendingRecoveryMinTicket = null;
       set({
         status: null,

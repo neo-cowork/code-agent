@@ -499,7 +499,7 @@ describe('MeetingBar — Host push subscription, session isolation, and polling 
       });
       expect(mocks.getMeetingStatus).toHaveBeenCalledTimes(1);
 
-      // 30s fallback poll discovers recording started in another window on Host A
+      // 120s (IDLE_FALLBACK_POLL_MS = MAX_BACKOFF * 4) fallback poll discovers recording started in another window on Host A
       await act(async () => {
         await vi.advanceTimersByTimeAsync(RENDERER_POLLING.MAX_BACKOFF * 4);
       });
@@ -509,5 +509,82 @@ describe('MeetingBar — Host push subscription, session isolation, and polling 
     } finally {
       localStorage.removeItem('code-agent-api-url');
     }
+  });
+
+  it('prevents pre-gap delayed stopMeeting mutation response from clearing hidden-tab pending recovery', async () => {
+    mocks.nativeDesktopAvailable = false;
+    let resolveStop!: (s: MeetingSessionStatus) => void;
+    mocks.stopMeeting.mockReturnValueOnce(new Promise<MeetingSessionStatus>((resolve) => {
+      resolveStop = resolve;
+    }));
+
+    const mounted = render(<MeetingBar sessionId="sess-stop-gap" />);
+    act(() => {
+      emitHostPush(makeStatus({
+        epoch: 'e-mut-gap',
+        version: 1,
+        current: {
+          id: 'm-old',
+          title: 'Old Call',
+          startedAtMs: Date.now() - 5_000,
+          endedAtMs: null,
+          state: 'recording',
+          endReason: null,
+        },
+      }));
+    });
+
+    // User initiates stopMeeting BEFORE replay gap
+    let stopPromise!: Promise<void>;
+    act(() => {
+      stopPromise = useMeetingSessionStore.getState().stop('sess-stop-gap');
+    });
+
+    // Page goes to background and replay gap occurs (another window starts a new recording v3)
+    const streamGapCallbacks = mocks.listeners.get(IPC_CHANNELS.AGENT_STREAM_SNAPSHOT_REQUIRED);
+    act(() => {
+      setDocumentVisibility('hidden');
+      streamGapCallbacks?.forEach((cb) => cb({ reason: 'replay_gap' }));
+    });
+    expect(mocks.getMeetingStatus).not.toHaveBeenCalled();
+
+    // Delayed pre-gap stopMeeting response (v2, idle) resolves while hidden -> must NOT clear pending recovery!
+    await act(async () => {
+      resolveStop(makeStatus({
+        epoch: 'e-mut-gap',
+        version: 2,
+        current: null,
+        lastEnded: {
+          id: 'm-old',
+          title: 'Old Call',
+          startedAtMs: Date.now() - 5_000,
+          endedAtMs: Date.now() - 1_000,
+          state: 'ended',
+          endReason: 'manual',
+        },
+      }));
+      await stopPromise;
+    });
+
+    // Returning to foreground still triggers post-gap refresh and discovers the new recording (v3)
+    mocks.getMeetingStatus.mockResolvedValueOnce(makeStatus({
+      epoch: 'e-mut-gap',
+      version: 3,
+      current: {
+        id: 'm-new',
+        title: 'New Window Call',
+        startedAtMs: Date.now(),
+        endedAtMs: null,
+        state: 'recording',
+        endReason: null,
+      },
+    }));
+    await act(async () => {
+      setDocumentVisibility('visible');
+      await Promise.resolve();
+    });
+    expect(mocks.getMeetingStatus).toHaveBeenCalledTimes(1);
+    expect(screen.getByTestId('meeting-bar').textContent).toContain('New Window Call');
+    mounted.unmount();
   });
 });
