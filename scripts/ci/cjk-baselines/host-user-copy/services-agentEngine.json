@@ -1,0 +1,8 @@
+{
+  "files": {
+    "src/host/services/agentEngine/acpClientHostBridge.ts": 1,
+    "src/host/services/agentEngine/agentEngineGuards.ts": 2,
+    "src/host/services/agentEngine/agentEngineModelDiscovery.ts": 1,
+    "src/host/services/agentEngine/dshCliAdapter.ts": 4
+  }
+}

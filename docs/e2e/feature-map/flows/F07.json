@@ -1,0 +1,19 @@
+{
+  "id": "F07",
+  "title": "审批卡：允许命令不放行整类工具",
+  "index": {
+    "prompt": "审批卡：允许命令不放行整类工具",
+    "surface": "web",
+    "automation": "none",
+    "evidence": "暂无（尚无真跑样本）"
+  },
+  "card": {
+    "preconditions": "同 F05，且任务会连续多次调用同类工具。",
+    "steps": "1. 触发审批卡。2. 点「允许」。3. 任务继续，再弹卡照常点「允许」。",
+    "selectors": "`testid:permission-card` @ `src/renderer/components/PermissionDialog/PermissionCard.tsx`；按钮文案「允许」见 `src/renderer/i18n/decisionCard.ts`（`allow`）。",
+    "expectedUi": "命令执行；另一条命令可能再问一次（同前缀的命令会被 exec-policy 记住）。",
+    "observable": "`permission_decisions` 首行 `ask-approved`，全部 Bash 行为 allow，且没有 `reason` 带 `tool_grant:` 的行。",
+    "failureLooksLike": "点一次「允许」后整个任务的命令都不再问（`tool_grant:run`）。",
+    "proof": "尚无真跑样本（本单用 auto-approve 直接放行，只覆盖 F05）。"
+  }
+}

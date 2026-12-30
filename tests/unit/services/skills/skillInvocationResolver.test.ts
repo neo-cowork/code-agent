@@ -87,6 +87,8 @@ describe('skillInvocationResolver', () => {
     expect(context.contextModifier.preApprovedTools).toContain('propose_role');
     expect(context.block).toContain(draft);
     expect(context.block).toContain('The user must confirm creation on the confirmation card.');
+    // The skill text is Chinese, and half of the accepted English drafts came back in Chinese without this.
+    expect(context.block).toContain('Write description, userExpectation and systemPrompt in the language of the draft');
   });
 
   it('/dream 确定性命中 dream 内置 skill，并收缩到 History + Memory 工具', async () => {

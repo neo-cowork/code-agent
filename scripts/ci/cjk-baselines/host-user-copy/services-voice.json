@@ -1,0 +1,12 @@
+{
+  "files": {
+    "src/host/services/voice/customRealtimeVoiceProviders.ts": 6,
+    "src/host/services/voice/realtimeTransport.ts": 3,
+    "src/host/services/voice/realtimeUpstreamSocket.ts": 1,
+    "src/host/services/voice/voiceLiveCapability.ts": 1,
+    "src/host/services/voice/voiceQuestionBridge.ts": 1,
+    "src/host/services/voice/voiceSayDoGuard.ts": 1,
+    "src/host/services/voice/voiceSessionService.ts": 2,
+    "src/host/services/voice/voiceTools.ts": 8
+  }
+}
