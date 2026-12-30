@@ -442,7 +442,7 @@ describe('check-e2e-spec-routing gate', () => {
         '  full:',
         '    steps:',
         '      - name: npm run test:swarm:e2e',
-        '        run: echo "npm run test:swarm:e2e"',
+        '        run: echo "placeholder && npm run test:swarm:e2e --"',
       ].join('\n'),
     });
     const failed = runGate(root);
@@ -488,5 +488,15 @@ describe('check-e2e-spec-routing gate', () => {
     rmSync(outsideCfg, { force: true });
     expect(symFailed.status).toBe(1);
     expect(symFailed.stderr).toContain('not a symlink');
+  });
+  it('反向变异：未授权的 quarantine-fix / axeExempt spec 混入 wired 脚本 test:swarm:e2e 时门禁变红', () => {
+    const root = createFixtureRepo({
+      packageScripts: {
+        'test:swarm:e2e': 'playwright test --config tests/e2e/playwright.e2e.config.ts tests/e2e/core.spec.ts tests/e2e/broken.spec.ts',
+      },
+    });
+    const failed = runGate(root);
+    expect(failed.status).toBe(1);
+    expect(failed.stderr).toContain('tests/e2e/broken.spec.ts: executed by wired package.json script "test:swarm:e2e" without matching manifest authorization');
   });
 });

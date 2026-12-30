@@ -205,10 +205,12 @@ export function parsePlaywrightConfigScopes(configSource) {
       const objText = arrayBody.slice(objStart, objEnd + 1);
       const nameMatch = objText.match(/\bname\s*:\s*['"]([^'"]+)['"]/);
       if (nameMatch) {
+        const projDirMatch = objText.match(/\btestDir\s*:\s*['"]([^'"]+)['"]/);
         projects.push({
           name: nameMatch[1],
+          testDir: projDirMatch ? projDirMatch[1] : null,
           testMatch: extractRawStringList(objText, 'testMatch'),
-          testIgnore: extractRawStringList(objText, 'testIgnore') ?? [],
+          testIgnore: extractRawStringList(objText, 'testIgnore'),
         });
       }
       cursor = objEnd + 1;
@@ -339,27 +341,33 @@ export function validateConfigCoverage(repoRoot, configRelPath, specRelPath, con
   const specAbs = path.join(repoRoot, specRelPath);
   const relFromTestDir = normalizePosix(path.relative(effectiveTestDir, specAbs));
 
-  if (relFromTestDir.startsWith('..') || path.isAbsolute(relFromTestDir)) {
-    issues.push(`${specRelPath}: lies outside ${configRelPath} testDir ("${testDirRel}")`);
-    return issues;
-  }
-
   const { topLevelSource, projects } = parsePlaywrightConfigScopes(configSource);
   const topIgnorePatterns = extractRawStringList(topLevelSource, 'testIgnore') ?? [];
   const topMatchPatterns = extractRawStringList(topLevelSource, 'testMatch');
 
-  const checkAgainstScope = (ignoreList, matchList) => {
+  const computeRelFromDir = (dirRel) => {
+    const effDir = path.resolve(configDir, dirRel);
+    return normalizePosix(path.relative(effDir, specAbs));
+  };
+  const checkAgainstScope = (ignoreList, matchList, scopedRel = relFromTestDir) => {
+    if (scopedRel.startsWith('..') || path.isAbsolute(scopedRel)) {
+      return { ok: false, reason: 'outside project testDir' };
+    }
     const ignored = ignoreList.find((pattern) => (
-      matchesGlobPattern(relFromTestDir, pattern) || matchesGlobPattern(specRelPath, pattern)
+      matchesGlobPattern(scopedRel, pattern) || matchesGlobPattern(specRelPath, pattern)
     ));
     if (ignored) return { ok: false, reason: `ignored by pattern "${ignored}"` };
-    if (matchList !== null && !matchesPatternList(relFromTestDir, specRelPath, matchList)) {
+    if (matchList !== null && !matchesPatternList(scopedRel, specRelPath, matchList)) {
       return { ok: false, reason: `not matched by testMatch (${JSON.stringify(matchList)})` };
     }
     return { ok: true, reason: null };
   };
 
-  if (projects.length === 0 || selectedProjects.length === 0) {
+  if (projects.length === 0) {
+    if (relFromTestDir.startsWith('..') || path.isAbsolute(relFromTestDir)) {
+      issues.push(`${specRelPath}: lies outside ${configRelPath} testDir ("${testDirRel}")`);
+      return issues;
+    }
     for (const pattern of topIgnorePatterns) {
       if (matchesGlobPattern(relFromTestDir, pattern) || matchesGlobPattern(specRelPath, pattern)) {
         issues.push(`${specRelPath}: silently ignored by ${configRelPath} testIgnore pattern "${pattern}"`);
@@ -368,14 +376,31 @@ export function validateConfigCoverage(repoRoot, configRelPath, specRelPath, con
     if (topMatchPatterns !== null && !matchesPatternList(relFromTestDir, specRelPath, topMatchPatterns)) {
       issues.push(`${specRelPath}: not matched by ${configRelPath} testMatch (${JSON.stringify(topMatchPatterns)})`);
     }
-    if (projects.length > 0 && issues.length === 0) {
-      const anyEligible = projects.some((proj) => {
-        const effIgnore = proj.testIgnore.length > 0 ? proj.testIgnore : topIgnorePatterns;
-        const effMatch = proj.testMatch ?? topMatchPatterns;
-        return checkAgainstScope(effIgnore, effMatch).ok;
-      });
-      if (!anyEligible) {
-        issues.push(`${specRelPath}: excluded by every project in ${configRelPath}`);
+    return issues;
+  }
+
+  if (selectedProjects.length === 0) {
+    const anyEligible = projects.some((proj) => {
+      const scopedRel = computeRelFromDir(proj.testDir ?? testDirRel);
+      const effIgnore = proj.testIgnore ?? topIgnorePatterns;
+      const effMatch = proj.testMatch ?? topMatchPatterns;
+      return checkAgainstScope(effIgnore, effMatch, scopedRel).ok;
+    });
+    if (!anyEligible) {
+      if (relFromTestDir.startsWith('..') || path.isAbsolute(relFromTestDir)) {
+        issues.push(`${specRelPath}: lies outside ${configRelPath} testDir ("${testDirRel}")`);
+      } else {
+        for (const pattern of topIgnorePatterns) {
+          if (matchesGlobPattern(relFromTestDir, pattern) || matchesGlobPattern(specRelPath, pattern)) {
+            issues.push(`${specRelPath}: silently ignored by ${configRelPath} testIgnore pattern "${pattern}"`);
+          }
+        }
+        if (topMatchPatterns !== null && !matchesPatternList(relFromTestDir, specRelPath, topMatchPatterns)) {
+          issues.push(`${specRelPath}: not matched by ${configRelPath} testMatch (${JSON.stringify(topMatchPatterns)})`);
+        }
+        if (issues.length === 0) {
+          issues.push(`${specRelPath}: excluded by every project in ${configRelPath}`);
+        }
       }
     }
     return issues;
@@ -394,9 +419,10 @@ export function validateConfigCoverage(repoRoot, configRelPath, specRelPath, con
 
   if (targetProjects.length > 0) {
     const results = targetProjects.map((proj) => {
-      const effIgnore = proj.testIgnore.length > 0 ? proj.testIgnore : topIgnorePatterns;
+      const scopedRel = computeRelFromDir(proj.testDir ?? testDirRel);
+      const effIgnore = proj.testIgnore ?? topIgnorePatterns;
       const effMatch = proj.testMatch ?? topMatchPatterns;
-      return { name: proj.name, ...checkAgainstScope(effIgnore, effMatch) };
+      return { name: proj.name, ...checkAgainstScope(effIgnore, effMatch, scopedRel) };
     });
     if (!results.some((r) => r.ok)) {
       const detail = results.map((r) => `${r.name}: ${r.reason}`).join('; ');
@@ -543,10 +569,58 @@ export function extractWorkflowRunSubcommands(jobText) {
     runBlocks.push(currentBlock.join('\n'));
   }
 
+  function splitShellStatementsOutsideQuotes(text) {
+    const parts = [];
+    let cur = '';
+    let quote = null;
+    for (let i = 0; i < text.length; i += 1) {
+      const ch = text[i];
+      if (quote) {
+        cur += ch;
+        if (ch === '\\' && quote === '"' && i + 1 < text.length) {
+          cur += text[++i];
+        } else if (ch === quote) {
+          quote = null;
+        }
+        continue;
+      }
+      if (ch === '"' || ch === "'") {
+        quote = ch;
+        cur += ch;
+        continue;
+      }
+      if (ch === '#') {
+        while (i < text.length && text[i] !== '\n') i += 1;
+        parts.push(cur);
+        cur = '';
+        continue;
+      }
+      if (ch === '\n' || ch === ';') {
+        parts.push(cur);
+        cur = '';
+        continue;
+      }
+      if ((ch === '&' && text[i + 1] === '&') || (ch === '|' && text[i + 1] === '|')) {
+        parts.push(cur);
+        cur = '';
+        i += 1;
+        continue;
+      }
+      if (ch === '|') {
+        parts.push(cur);
+        cur = '';
+        continue;
+      }
+      cur += ch;
+    }
+    if (cur) parts.push(cur);
+    return parts;
+  }
+
   const subcommands = [];
   for (const block of runBlocks) {
     const normalized = block.replace(/\\\n/g, ' ');
-    for (const stmt of normalized.split(/\n|&&|\|\||;|\|/)) {
+    for (const stmt of splitShellStatementsOutsideQuotes(normalized)) {
       const trimmed = stmt.trim();
       if (!trimmed || trimmed.startsWith('#')) continue;
       if (/^(?:echo|printf)\b/.test(trimmed)) continue;
@@ -875,6 +949,33 @@ export function validateE2eSpecRouting(repoRoot, options = {}) {
             axeCoveredE2eCount += 1;
           }
         }
+      }
+    }
+  }
+
+  // 4b. Reverse parity check for wired npmScripts: no quarantined, planned, or axeExempt spec may sneak into a wired CI script
+  const wiredScripts = new Set(
+    [...manifestByPath.values()]
+      .filter((it) => it.ciStatus === 'wired' && it.entry?.npmScript)
+      .map((it) => it.entry.npmScript),
+  );
+  for (const scriptName of wiredScripts) {
+    const scriptCmd = pkgScripts[scriptName];
+    if (!scriptCmd) continue;
+    const segments = scriptCmd.split(/&&|\|\||;/).map((s) => s.trim()).filter(Boolean);
+    const pwSegment = segments.find((seg) => /(?:^|\s)(?:npx\s+)?playwright\s+test(?:\s|$)/.test(seg));
+    if (!pwSegment) continue;
+    const explicitSpecs = pwSegment.match(/tests\/[^\s'"]+\.spec\.ts/g) ?? [];
+    for (const listedSpec of explicitSpecs) {
+      const entry = manifestByPath.get(listedSpec);
+      if (!entry) {
+        errors.push(`${listedSpec}: executed by wired package.json script "${scriptName}" but missing from manifest`);
+      } else if (entry.ciStatus !== 'wired' || entry.entry?.npmScript !== scriptName) {
+        errors.push(
+          `${listedSpec}: executed by wired package.json script "${scriptName}" without matching manifest authorization (ciStatus="${entry.ciStatus}", entry.npmScript="${entry.entry?.npmScript ?? ''}")`,
+        );
+      } else if (entry.axeExempt) {
+        errors.push(`${listedSpec}: axeExempt spec must not be wired into required CI script "${scriptName}"`);
       }
     }
   }

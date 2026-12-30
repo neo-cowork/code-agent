@@ -53,9 +53,16 @@ describe('L1 Playwright discovery', () => {
     }
   });
 
-  it('keeps all swarm files (at least baseline five) on Chromium', () => {
+  it('keeps all swarm files on Chromium in exact 1:1 parity with wired manifest entries', () => {
     const files = scripts['test:swarm:e2e'].split(' ').filter(arg => arg.endsWith('.spec.ts'));
-    expect(files.length).toBeGreaterThanOrEqual(5);
+    const manifest = JSON.parse(readFileSync('tests/e2e/e2e-spec-manifest.json', 'utf8')) as {
+      specs: Array<{ path: string; bucket: string; ciStatus: string; axeExempt?: boolean; entry?: { npmScript?: string } }>;
+    };
+    const PR_SWARM_BUCKETS = new Set(['pr-required', 'pr-ui-tiered', 'pr-local-model']);
+    const authorizedSwarmSpecs = manifest.specs
+      .filter(s => s.ciStatus === 'wired' && s.entry?.npmScript === 'test:swarm:e2e' && !s.axeExempt && PR_SWARM_BUCKETS.has(s.bucket))
+      .map(s => s.path)
+      .sort();
     expect(files).toEqual(expect.arrayContaining([
       'tests/e2e/swarm-chain.spec.ts',
       'tests/e2e/design-canvas-conversational.e2e.spec.ts',
@@ -63,6 +70,7 @@ describe('L1 Playwright discovery', () => {
       'tests/e2e/visual-shotbase.spec.ts',
       'tests/e2e/chat-long-session-entry-wheel.spec.ts',
     ]));
+    expect([...files].sort()).toEqual(authorizedSwarmSpecs);
     const tests = list('e2e', ...files);
     expect([...new Set(tests.map(t => t.file))].sort()).toEqual(files.map(file => basename(file)).sort());
     expect([...new Set(tests.map(t => t.project))]).toEqual(['chromium']);
