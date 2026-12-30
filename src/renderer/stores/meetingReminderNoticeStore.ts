@@ -7,7 +7,10 @@
 
 import { create } from 'zustand';
 import { MEETING_SESSION_LIMITS } from '@shared/constants';
-import type { MeetingUpcoming } from '@shared/contract/audioCapture';
+import {
+  matchesMeetingReminderFallbackTitle,
+  parseMeetingReminderSubject,
+} from '@shared/i18n/meetingReminderNotification';
 import { useMeetingSessionStore } from './meetingSessionStore';
 
 interface MeetingReminderAction {
@@ -33,42 +36,6 @@ interface MeetingReminderNoticeState {
   clear: () => void;
 }
 
-type ParsedReminderSubject =
-  | { kind: 'titled'; subject: string }
-  | { kind: 'untitled' }
-  | null;
-
-function parseReminderSubject(title: string): ParsedReminderSubject {
-  const trimmed = title.trim();
-  if (
-    trimmed === '「日历上的会」快开始了'
-    || /^"A meeting on your calendar" is starting soon$/i.test(trimmed)
-  ) {
-    return { kind: 'untitled' };
-  }
-  const zhMatch = /^「(.+)」快开始了$/u.exec(trimmed);
-  if (zhMatch?.[1]) {
-    return { kind: 'titled', subject: zhMatch[1].trim() };
-  }
-  const enMatch = /^"(.+)" is starting soon$/iu.exec(trimmed);
-  if (enMatch?.[1]) {
-    return { kind: 'titled', subject: enMatch[1].trim() };
-  }
-  return null;
-}
-
-function matchesUpcomingFallbackTitle(parsed: ParsedReminderSubject, upcoming: MeetingUpcoming): boolean {
-  if (!parsed) return true;
-  const upcomingTitle = upcoming.title.trim();
-  if (parsed.kind === 'untitled') {
-    return (
-      upcomingTitle.length === 0
-      || upcomingTitle === '日历上的会'
-      || upcomingTitle.toLowerCase() === 'a meeting on your calendar'
-    );
-  }
-  return upcomingTitle === parsed.subject;
-}
 
 // 前台回落与后台待展示共用一次有效期。宿主最早在开始前 LEAD 提醒，开始后 LEAD 撤下。
 export const useMeetingReminderNoticeStore = create<MeetingReminderNoticeState>((set, get) => {
@@ -113,7 +80,7 @@ export const useMeetingReminderNoticeStore = create<MeetingReminderNoticeState>(
     const receivedAt = Date.now();
     const lead = MEETING_SESSION_LIMITS.CALENDAR_LEAD_MS;
     const explicitMeetingId = notice.meetingId?.trim() || null;
-    const parsed = explicitMeetingId ? null : parseReminderSubject(notice.title);
+    const parsed = explicitMeetingId ? null : parseMeetingReminderSubject(notice.title);
     expiresAt = receivedAt + 2 * lead;
     const scheduleExpiry = (startAtMs?: number) => {
       if (startAtMs !== undefined) expiresAt = Math.min(expiresAt, startAtMs + lead);
@@ -132,7 +99,7 @@ export const useMeetingReminderNoticeStore = create<MeetingReminderNoticeState>(
       } else {
         scheduleExpiry(notice.startAtMs);
       }
-    } else if (initial?.upcoming && matchesUpcomingFallbackTitle(parsed, initial.upcoming)) {
+    } else if (initial?.upcoming && matchesMeetingReminderFallbackTitle(parsed, initial.upcoming.title)) {
       matchedMeetingId = initial.upcoming.id;
       seenMatchedSnapshot = true;
       scheduleExpiry(notice.startAtMs ?? initial.upcoming.startAtMs);
@@ -174,7 +141,7 @@ export const useMeetingReminderNoticeStore = create<MeetingReminderNoticeState>(
         }
         return;
       }
-      if (matchesUpcomingFallbackTitle(parsed, upcoming)) {
+      if (matchesMeetingReminderFallbackTitle(parsed, upcoming.title)) {
         matchedMeetingId = upcoming.id;
         seenMatchedSnapshot = true;
         scheduleExpiry(upcoming.startAtMs);

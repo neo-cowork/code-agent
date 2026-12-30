@@ -35,3 +35,43 @@ export function isMeetingReminderNotificationTitle(title: string): boolean {
     || /meeting starting soon/i.test(trimmed)
   );
 }
+
+export type ParsedMeetingReminderSubject =
+  | { kind: 'titled'; subject: string }
+  | { kind: 'untitled' }
+  | null;
+
+export function parseMeetingReminderSubject(title: string): ParsedMeetingReminderSubject {
+  const trimmed = title.trim();
+  if (
+    trimmed === messages.zh.title(messages.zh.untitled)
+    || trimmed.toLowerCase() === messages.en.title(messages.en.untitled).toLowerCase()
+  ) {
+    return { kind: 'untitled' };
+  }
+  const zhMatch = /^「(.+)」快开始了$/u.exec(trimmed);
+  if (zhMatch?.[1]) {
+    return { kind: 'titled', subject: zhMatch[1].trim() };
+  }
+  const enMatch = /^"(.+)" is starting soon$/iu.exec(trimmed);
+  if (enMatch?.[1]) {
+    return { kind: 'titled', subject: enMatch[1].trim() };
+  }
+  return null;
+}
+
+export function matchesMeetingReminderFallbackTitle(
+  parsed: ParsedMeetingReminderSubject,
+  upcomingTitle: string,
+): boolean {
+  if (!parsed) return true;
+  const trimmed = upcomingTitle.trim();
+  if (parsed.kind === 'untitled') {
+    return (
+      trimmed.length === 0
+      || trimmed === messages.zh.untitled
+      || trimmed.toLowerCase() === messages.en.untitled.toLowerCase()
+    );
+  }
+  return trimmed === parsed.subject;
+}
