@@ -153,6 +153,10 @@ const IGNORED_ABORT_ERROR_TEXTS = new Set([
   'canceled',
   'ns_binding_aborted',
 ]);
+const FETCH_ABORT_CONSOLE_ERROR_RE =
+  /(?:TypeError:\s*(?:Failed to fetch|Load failed|NetworkError when attempting to fetch resource)|errorMessage:\s*(?:Failed to fetch|Load failed|NetworkError when attempting to fetch resource)|\bAbortError\b|The user aborted a request|The operation was aborted|net::ERR_ABORTED)/i;
+const ABORT_PAIRING_WINDOW_MS = 1_000;
+const PAIRED_ABORT_SUPPRESSION_REASON = 'paired /api/** navigation or request abort';
 const SENSITIVE_PARAM_KEY_PATTERN =
   'token|access_token|refresh_token|id_token|auth_token|api_key|apikey|key|secret|credential|credentials|signature|sig|auth|password';
 const SENSITIVE_PARAM_KEY_RE = new RegExp(`^(?:${SENSITIVE_PARAM_KEY_PATTERN})$`, 'i');
@@ -570,7 +574,37 @@ export function createRuntimeErrorCollector(): RuntimeErrorCollector {
   const pageErrors: RuntimePageErrorRecord[] = [];
   const failedApiResponses: RuntimeFailedApiResponseRecord[] = [];
   const activeScopes: ActiveScope[] = [];
+  const pendingAbortedApiTokens: Array<{ page?: unknown; timestampMs: number }> = [];
+  const recentUnsuppressedAbortConsoles: Array<{
+    record: RuntimeConsoleErrorRecord;
+    page?: unknown;
+    timestampMs: number;
+  }> = [];
   let nextScopeId = 1;
+
+  const parseEventTimestampMs = (isoTimestamp: string): number => {
+    const parsed = Date.parse(isoTimestamp);
+    return Number.isFinite(parsed) ? parsed : Date.now();
+  };
+
+  const pagesMatchForAbortPairing = (a: unknown, b: unknown): boolean => {
+    if (a === undefined || b === undefined) return true;
+    return a === b;
+  };
+
+  const pruneAbortPairingQueues = (nowMs: number) => {
+    for (let i = pendingAbortedApiTokens.length - 1; i >= 0; i -= 1) {
+      if (Math.abs(nowMs - pendingAbortedApiTokens[i].timestampMs) > ABORT_PAIRING_WINDOW_MS) {
+        pendingAbortedApiTokens.splice(i, 1);
+      }
+    }
+    for (let i = recentUnsuppressedAbortConsoles.length - 1; i >= 0; i -= 1) {
+      const candidate = recentUnsuppressedAbortConsoles[i];
+      if (candidate.record.suppressed || Math.abs(nowMs - candidate.timestampMs) > ABORT_PAIRING_WINDOW_MS) {
+        recentUnsuppressedAbortConsoles.splice(i, 1);
+      }
+    }
+  };
 
   const trackScopedSuppressedApiFailure = (scope: ActiveScope, rawUrl: string) => {
     const pairingKey = canonicalizePairingUrl(rawUrl);
@@ -648,18 +682,45 @@ export function createRuntimeErrorCollector(): RuntimeErrorCollector {
       // Consume the paired 1:1 network console-error quota whenever a matching Chromium network
       // failure console error arrives — even if an explicit consoleErrors matcher also matched —
       // so unused quota can never leak to a subsequent unrelated error.
+      const timestamp = entry.timestamp ?? new Date().toISOString();
+      const eventMs = parseEventTimestampMs(timestamp);
+      pruneAbortPairingQueues(eventMs);
+
       const pairedReason =
         rawLocUrl && CHROMIUM_NETWORK_FAILURE_CONSOLE_RE.test(redactedText)
           ? consumeScopedSuppressedApiFailure(rawLocUrl, matchedConsoleScope, entry.page)
           : null;
-      const suppressionReason = matchedConsoleScope?.reason ?? pairedReason;
 
-      consoleErrors.push({
+      let abortPairedReason: string | null = null;
+      const isFetchAbortConsole = FETCH_ABORT_CONSOLE_ERROR_RE.test(redactedText);
+      if (!matchedConsoleScope && !pairedReason && isFetchAbortConsole) {
+        const tokenIdx = pendingAbortedApiTokens.findIndex(
+          (token) =>
+            pagesMatchForAbortPairing(token.page, entry.page)
+            && Math.abs(eventMs - token.timestampMs) <= ABORT_PAIRING_WINDOW_MS,
+        );
+        if (tokenIdx !== -1) {
+          pendingAbortedApiTokens.splice(tokenIdx, 1);
+          abortPairedReason = PAIRED_ABORT_SUPPRESSION_REASON;
+        }
+      }
+
+      const suppressionReason = matchedConsoleScope?.reason ?? pairedReason ?? abortPairedReason;
+      const record: RuntimeConsoleErrorRecord = {
         text: redactedText,
         ...(location ? { location } : {}),
-        timestamp: entry.timestamp ?? new Date().toISOString(),
+        timestamp,
         ...(suppressionReason ? { suppressed: true, suppressionReason } : {}),
-      });
+      };
+      consoleErrors.push(record);
+
+      if (!suppressionReason && isFetchAbortConsole) {
+        recentUnsuppressedAbortConsoles.push({
+          record,
+          page: entry.page,
+          timestampMs: eventMs,
+        });
+      }
     },
 
     recordPageError(entry) {
@@ -711,11 +772,31 @@ export function createRuntimeErrorCollector(): RuntimeErrorCollector {
     },
 
     recordApiRequestFailure(entry) {
-      // Navigation reloads, AbortController.abort(), and page teardown emit browser-specific cancel codes.
-      const normalizedError = entry.errorText.trim().toLowerCase();
-      if (IGNORED_ABORT_ERROR_TEXTS.has(normalizedError)) return;
       const rawPathname = extractApiPathname(entry.url);
       if (!rawPathname) return;
+      // Navigation reloads, AbortController.abort(), and page teardown emit browser-specific cancel codes.
+      // Pair each aborted /api/** request 1:1 (same page, <=1s window) with its corresponding JS fetch()
+      // rejection console error (e.g. unloading page logging TypeError: Failed to fetch on page.reload()).
+      const normalizedError = entry.errorText.trim().toLowerCase();
+      if (IGNORED_ABORT_ERROR_TEXTS.has(normalizedError)) {
+        const timestamp = entry.timestamp ?? new Date().toISOString();
+        const eventMs = parseEventTimestampMs(timestamp);
+        pruneAbortPairingQueues(eventMs);
+        const waitingIdx = recentUnsuppressedAbortConsoles.findIndex(
+          (item) =>
+            !item.record.suppressed
+            && pagesMatchForAbortPairing(item.page, entry.page)
+            && Math.abs(eventMs - item.timestampMs) <= ABORT_PAIRING_WINDOW_MS,
+        );
+        if (waitingIdx !== -1) {
+          const [matched] = recentUnsuppressedAbortConsoles.splice(waitingIdx, 1);
+          matched.record.suppressed = true;
+          matched.record.suppressionReason = PAIRED_ABORT_SUPPRESSION_REASON;
+        } else {
+          pendingAbortedApiTokens.push({ page: entry.page, timestampMs: eventMs });
+        }
+        return;
+      }
 
       const pathname = redactPathMatrixParams(rawPathname);
       const redactedUrl = redactSensitiveUrl(entry.url);

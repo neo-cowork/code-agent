@@ -520,4 +520,64 @@ describe('runtimeErrorSensor core collector', () => {
     expect(report.totals.unexpectedTotal).toBe(1);
     expect(report.unexpected.consoleErrors).toHaveLength(1);
   });
+
+  it('pairs 1:1 aborted /api/** requestfailed with unloading fetch console error in either CDP arrival order', () => {
+    const collector = createRuntimeErrorCollector();
+    const tabA = { id: 'tab-a' };
+    const tabB = { id: 'tab-b' };
+
+    // Order A: requestfailed(net::ERR_ABORTED) arrives slightly before console.error
+    collector.recordApiRequestFailure({
+      url: 'http://127.0.0.1:20445/api/domain/session/list',
+      method: 'POST',
+      errorText: 'net::ERR_ABORTED',
+      timestamp: '2026-12-30T10:53:44.490Z',
+      page: tabA,
+    });
+    collector.recordConsoleError({
+      text: '2026-12-30T10:53:44.500Z ERROR [SessionListPagination] Failed to load sessions {errorMessage: Failed to fetch, stack: TypeError: Failed to fetch}',
+      timestamp: '2026-12-30T10:53:44.500Z',
+      page: tabA,
+    });
+
+    // Order B: console.error arrives over CDP slightly before requestfailed(net::ERR_ABORTED)
+    collector.recordConsoleError({
+      text: 'ERROR [SessionListPagination] Failed to load sessions {errorMessage: Failed to fetch, stack: TypeError: Failed to fetch}',
+      timestamp: '2026-12-30T10:53:46.100Z',
+      page: tabA,
+    });
+    collector.recordApiRequestFailure({
+      url: 'http://127.0.0.1:20445/api/sessions',
+      method: 'GET',
+      errorText: 'net::ERR_ABORTED',
+      timestamp: '2026-12-30T10:53:46.120Z',
+      page: tabA,
+    });
+
+    expect(collector.collect().totals.unexpectedTotal).toBe(0);
+    expect(collector.collect().totals.suppressedTotal).toBe(2);
+
+    // Unpaired or cross-tab or expired fetch errors must still fail assertClean()
+    collector.recordApiRequestFailure({
+      url: 'http://127.0.0.1:20445/api/sessions',
+      method: 'GET',
+      errorText: 'net::ERR_ABORTED',
+      timestamp: '2026-12-30T10:53:50.000Z',
+      page: tabA,
+    });
+    collector.recordConsoleError({
+      text: 'TypeError: Failed to fetch',
+      timestamp: '2026-12-30T10:53:50.050Z',
+      page: tabB,
+    });
+    collector.recordConsoleError({
+      text: 'TypeError: Failed to fetch',
+      timestamp: '2026-12-30T10:53:52.500Z',
+      page: tabA,
+    });
+
+    const after = collector.collect();
+    expect(after.totals.unexpectedTotal).toBe(2);
+    expect(() => collector.assertClean()).toThrow(/\[runtime-error\]/);
+  });
 });
