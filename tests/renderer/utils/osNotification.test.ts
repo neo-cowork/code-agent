@@ -140,14 +140,59 @@ describe('osNotification', () => {
       expect(domainInvoke.mock.calls).toEqual([[IPC_DOMAINS.NOTIFICATION, 'reportClientDelivery', suppressed]]);
     });
 
-    it.each(['web', 'Windows', 'urgent'])('skips native focus for %s', async (platform) => {
+    it.each(['web', 'Windows', 'urgent-other-session'])('skips native focus for %s', async (platform) => {
       if (platform === 'web') vi.stubGlobal('window', { domainAPI: { invoke: domainInvoke } });
       if (platform === 'Windows') vi.stubGlobal('navigator', { platform: 'Win32' });
       const { postOsNotification } = await import('../../../src/renderer/utils/osNotification');
-      await postOsNotification(notice, { ...flags, urgent: platform === 'urgent', viewingSession: true });
-      expect(tauriInvoke).not.toHaveBeenCalled();
+      const isUrgentOtherSession = platform === 'urgent-other-session';
+      await postOsNotification(notice, {
+        ...flags,
+        urgent: isUrgentOtherSession,
+        viewingSession: !isUrgentOtherSession,
+      });
+      if (isUrgentOtherSession) {
+        expect(tauriInvoke.mock.calls).toEqual([['post_system_notification', { ...notice, ...flags }]]);
+        expect(domainInvoke.mock.calls).toEqual([[IPC_DOMAINS.NOTIFICATION, 'reportClientDelivery',
+          { mode: 'tauri', backend: 'unc', dispatched: true, urgent: true }]]);
+      } else {
+        expect(tauriInvoke).not.toHaveBeenCalled();
+        expect(domainInvoke.mock.calls).toEqual([[IPC_DOMAINS.NOTIFICATION, 'reportClientDelivery', suppressed]]);
+      }
+    });
+
+    it('FU1-RED1: reads native macOS window focus for urgent viewingSession needs-input so stale WKWebView DOM focus does not suppress Finder banner', async () => {
+      // User is on the active session, switched to Finder (native focus = false),
+      // while WKWebView still reports stale document.hasFocus() === true.
+      tauriInvoke.mockResolvedValueOnce(false);
+      const { postOsNotification } = await import('../../../src/renderer/utils/osNotification');
+      const onDeliveryOutcome = vi.fn();
+      await postOsNotification(
+        { title: '需要授权', body: 'Write' },
+        { id: 'fu1-stale-focus', sessionId: 'S2', urgent: true, viewingSession: true, onDeliveryOutcome },
+      );
+
+      expect(tauriInvoke.mock.calls).toEqual([
+        focusRead,
+        ['post_system_notification', { title: '需要授权', body: 'Write', id: 'fu1-stale-focus', sessionId: 'S2' }],
+      ]);
+      expect(onDeliveryOutcome).toHaveBeenCalledWith('dispatched');
       expect(domainInvoke.mock.calls).toEqual([[IPC_DOMAINS.NOTIFICATION, 'reportClientDelivery',
-        platform === 'urgent' ? { mode: 'suppressed-viewing', dispatched: false } : suppressed]]);
+        { mode: 'tauri', backend: 'unc', dispatched: true, urgent: true }]]);
+    });
+
+    it('FU1: keeps suppressed-viewing for urgent viewingSession needs-input when native macOS window is truly focused', async () => {
+      tauriInvoke.mockResolvedValueOnce(true);
+      const { postOsNotification } = await import('../../../src/renderer/utils/osNotification');
+      const onDeliveryOutcome = vi.fn();
+      await postOsNotification(
+        { title: '需要授权', body: 'Write' },
+        { id: 'fu1-true-focus', sessionId: 'S2', urgent: true, viewingSession: true, onDeliveryOutcome },
+      );
+
+      expect(tauriInvoke.mock.calls).toEqual([focusRead]);
+      expect(onDeliveryOutcome).toHaveBeenCalledWith('suppressed');
+      expect(domainInvoke.mock.calls).toEqual([[IPC_DOMAINS.NOTIFICATION, 'reportClientDelivery',
+        { mode: 'suppressed-viewing', dispatched: false }]]);
     });
   });
 
@@ -218,7 +263,7 @@ describe('osNotification', () => {
   });
 
   it('serializes legacy fallback so rapid pending count updates emit just one plugin notification', async () => {
-    const { postOsNotification, retractOsNotification, syncPendingOsNotificationKeys } = await import('../../../src/renderer/utils/osNotification');
+    const { postOsNotification, retractOsNotification } = await import('../../../src/renderer/utils/osNotification');
     const flags = { id: 'legacy-fold', urgent: true, pendingApproval: true };
     const posts = [4, 3, 2, 1].map((count) => postOsNotification({ title: 'Pending', body: String(count) }, flags));
     await Promise.all([...posts, retractOsNotification(flags.id)]);
@@ -243,9 +288,29 @@ describe('osNotification', () => {
     expect(notificationPlugin.sendNotification).toHaveBeenCalledTimes(1);
     await postOsNotification({ title: 'Reused takeover', body: '2' }, { ...banner2, pendingKeys: ['k4', 'k1'] });
     expect(notificationPlugin.sendNotification).toHaveBeenCalledTimes(2);
-    // Foreground settlement prunes k1 via syncPendingOsNotificationKeys without posting; subsequent background reuse of k1 delivers
-    syncPendingOsNotificationKeys(banner2.id, ['k4']);
-    await postOsNotification({ title: 'Reused after foreground settle', body: '2' }, { ...banner2, pendingKeys: ['k4', 'k1'] });
+
+    // I1: Foreground settlement while macOS readWindowFocus() is in-flight must prune k1 synchronously in-slot
+    // BEFORE a concurrently queued background reuse of k1 evaluates legacyDeliveredKeysById.
+    vi.stubGlobal('navigator', { platform: 'MacIntel' });
+    vi.stubGlobal('document', { hasFocus: () => true, hidden: false });
+    let resolveFocus!: (focused: boolean) => void;
+    tauriInvoke.mockImplementation(async (cmd: string) => {
+      if (cmd === 'plugin:window|is_focused') {
+        return await new Promise<boolean>((resolve) => { resolveFocus = resolve; });
+      }
+      return { backend: 'legacy-needed', ok: false, reason: 'test fallback' };
+    });
+    const fgSettle = postOsNotification(
+      { title: 'Pending', body: '1' },
+      { ...banner2, viewingSession: true, pendingKeys: ['k4'] },
+    );
+    const bgReuse = postOsNotification(
+      { title: 'Reused after foreground settle', body: '2' },
+      { ...banner2, viewingSession: false, pendingKeys: ['k4', 'k1'] },
+    );
+    await vi.waitFor(() => expect(resolveFocus).toBeTypeOf('function'));
+    resolveFocus(true);
+    await Promise.all([fgSettle, bgReuse]);
     expect(notificationPlugin.sendNotification).toHaveBeenCalledTimes(3);
     await retractOsNotification(banner2.id);
   });
