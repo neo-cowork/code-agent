@@ -2,16 +2,17 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "type": "object",
   "additionalProperties": false,
-  "required": ["draftOnly", "mode", "recommendHumanOpen", "summary", "items"],
+  "required": ["draftOnly", "verdict", "mode", "recommendHumanOpen", "summary", "items"],
   "properties": {
-    "draftOnly": { "type": "boolean", "const": true },
-    "mode": { "type": "string", "enum": ["single", "triptych"] },
+    "draftOnly": { "type": "boolean" },
+    "verdict": { "type": "string", "enum": ["PASS", "REJECT"] },
+    "mode": { "type": "string", "enum": ["single", "triptych", "sequence"] },
     "recommendHumanOpen": { "type": "boolean" },
     "summary": { "type": "string", "minLength": 1, "maxLength": 300 },
     "items": {
       "type": "array",
-      "minItems": 13,
-      "maxItems": 13,
+      "minItems": 15,
+      "maxItems": 15,
       "items": {
         "type": "object",
         "additionalProperties": false,
@@ -21,7 +22,8 @@
             "type": "string",
             "enum": [
               "VR-01", "VR-02", "VR-03", "VR-04", "VR-05", "VR-06", "VR-07",
-              "VR-08", "VR-09", "VR-10", "VR-11", "VR-12", "VR-13"
+              "VR-08", "VR-09", "VR-10", "VR-11", "VR-12", "VR-13", "VR-14",
+              "VR-15"
             ]
           },
           "status": { "type": "string", "enum": ["PASS", "RED", "NA"] },
