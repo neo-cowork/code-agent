@@ -66,6 +66,14 @@ async function readDataAccess(bridge: RemindersDataBridge | null, targetBundleId
   return access;
 }
 
+export function resetPassiveAutomationTarget(targetBundleId: string): void {
+  openChecks.delete(targetBundleId);
+  answeredTargets.delete(targetBundleId);
+  provenTargets.delete(targetBundleId);
+  notStartedUntil.delete(targetBundleId);
+  dataAccess.delete(targetBundleId);
+}
+
 export function resetPassiveAutomationBridge(): void {
   passiveBridge = undefined;
   openChecks.clear();

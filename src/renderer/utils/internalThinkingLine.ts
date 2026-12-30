@@ -12,6 +12,26 @@ export function stripValidationReceipts(text: string): string {
   return text.replace(VALIDATION_BLOCK, '');
 }
 
+// Thinking may draft the block that becomes a suggestion card. Show what the card shows, not the JSON.
+// A block that is still streaming in stays hidden until it can be read.
+const SUGGESTION_BLOCK = /\x60{3}wake_proposals\s*(?=\[)[\s\S]*?(?:\x60{3}|$)|\x60{3}wake\w*\s*$|\[\s*\{\s*"kind"\s*:\s*"create_role"[\s\S]*?\}\s*\]/gi;
+
+// The tag of the prompt section, when a draft is wrapped in it. Inside a sentence it is named in plain words instead.
+const SUGGESTION_TAG = /<\/new_role_suggestion>|^[ \t]*<new_role_suggestion>[ \t]*$/gm;
+
+export function showDraftedSuggestions(text: string): string {
+  return text.replace(SUGGESTION_TAG, '').replace(SUGGESTION_BLOCK, (block) => {
+    try {
+      const items = JSON.parse(block.replace(/^\x60{3}\w*\s*|\x60{3}$/g, '')) as Array<{ title?: unknown; draft?: Record<string, unknown> }>;
+      return items.flatMap(({ title, draft }) => (
+        draft ? [draft.name, draft.responsibilities, draft.initialRoutine] : [title]
+      )).filter((value) => typeof value === 'string').join('\n');
+    } catch {
+      return '';
+    }
+  });
+}
+
 // Arguments of the background task tools, plus the path argument named in the
 // folder attachment note. Generic keys such as event_id may be a user's own column.
 const TOOL_ARGUMENT = /\b(?:short_name|lane_key|submission_key|read_only|confirm_before_run|queue_when_full|file_path)\b/;

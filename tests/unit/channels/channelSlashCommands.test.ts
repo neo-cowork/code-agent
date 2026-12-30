@@ -602,6 +602,12 @@ describe('channel slash commands', () => {
     expect(texts().at(-1)).toBe('空闲 · 上下文已用 15%');
     expect(orchestrator.sendMessage.mock.calls.length).toBe(sends);
 
+    orchestrator.state.processing = true;
+    await deliver('feishu-1', message({ id: 'status-running-usage', content: '/status' }));
+    expect(texts().at(-1)).toBe('正在运行 · 上下文已用 15%');
+    expect(orchestrator.sendMessage.mock.calls.length).toBe(sends);
+    orchestrator.state.processing = false;
+
     healthBySession.delete('session-1');
     await deliver('feishu-1', message({ id: 'status-empty', content: '/status' }));
     expect(texts().at(-1)).toBe('空闲 · 还没有上下文数据');
