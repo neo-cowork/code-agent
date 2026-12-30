@@ -693,4 +693,44 @@ describe('native point_on_screen through ToolExecutor and stdio', () => {
       vi.useRealTimers();
     }
   });
+
+  const r7OverlongCases = [
+    { scene: 'realrun:1468', pid: 42, window_id: 7, element_index: 2, instruction: 'Click the "Sign in" button in the Notes "Notes Sign In" window to sign in to iCloud.' },
+    { scene: 'realrun:1999', pid: 42, window_id: 7, element_index: 2, instruction: 'Click the "Continue after login" button at the bottom of the Notes window to sign in.' },
+    { scene: 'control-en:1456', pid: 42, window_id: 7, element_index: 2, instruction: 'Click the "Sign in" button in the Notes "Notes Sign In" window to sign in to iCloud.' },
+    { scene: 'control-en:2095', pid: 42, window_id: 7, element_index: 2, instruction: 'Click the "Continue after login" button in the "Notes Sign In" window to sign in.' },
+  ] as const;
+
+  it.each(r7OverlongCases)('shortens r7 over-long instruction on a valid first look when not shown ($scene)', async (args) => {
+    await install();
+    expect([...args.instruction].length).toBeGreaterThan(80);
+    await look();
+    const notShownRes = await point(args.element_index, options, args.instruction, undefined, false);
+    expect(notShownRes).toMatchObject({
+      success: false,
+      metadata: { code: 'SCREEN_ANNOTATION_UNAVAILABLE' },
+    });
+    expect(notShownRes.error).toContain('"Sign in"');
+    expect(notShownRes.error).toContain('upper left of the window');
+    const notShownCaption = (annotations.at(-1) as { caption: string }).caption;
+    expect([...notShownCaption].length).toBeLessThanOrEqual(80);
+    expect(notShownCaption.endsWith('…')).toBe(true);
+    expect(finish(notShownRes).data.sensitiveStepReport).toBe(
+      'The mark did not appear on your screen. Find “Sign in” in the upper left of the window and click it yourself. Neo did not click or move the mouse.',
+    );
+  });
+
+  it.each(r7OverlongCases)('shortens r7 over-long instruction on a valid first look when shown ($scene)', async (args) => {
+    await install();
+    expect([...args.instruction].length).toBeGreaterThan(80);
+    await look();
+    const shownRes = await point(args.element_index, options, args.instruction, undefined, true);
+    expect(shownRes).toMatchObject({ success: true });
+    const shownCaption = (annotations.at(-1) as { caption: string }).caption;
+    expect([...shownCaption].length).toBeLessThanOrEqual(80);
+    expect(shownCaption.endsWith('…')).toBe(true);
+    const completion = finish(shownRes);
+    expect(completion.type).toBe('task_completed');
+    expect(completion.data.sensitiveStepReport).toBeUndefined();
+  });
 });

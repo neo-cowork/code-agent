@@ -361,4 +361,100 @@ describe('point_on_screen through ToolExecutor', () => {
     expect(dispatched.every((name) => name === 'point_on_screen')).toBe(true);
     expect(driver.calls.some((call) => INPUT_TOOLS.includes(call.toolName) && call.toolName !== 'get_window_state')).toBe(false);
   });
+
+  it('passes an 80-code-point instruction unchanged and shortens 81/84/85-char English instructions', async () => {
+    const exact80 = 'a'.repeat(80);
+    expect([...exact80].length).toBe(80);
+    const state80 = await observe();
+    const res80 = await point(state80.stateId, 3, exact80);
+    expect(res80.result.success).toBe(true);
+    expect(bridge.payloads.at(-1)).toMatchObject({ x: 120, y: 40, width: 88, height: 28, caption: exact80 });
+
+    const cases = [
+      'Click the "Continue after login" button in the "Notes Sign In" window to sign in.',
+      'Click the "Sign in" button in the Notes "Notes Sign In" window to sign in to iCloud.',
+      'Click the "Continue after login" button at the bottom of the Notes window to sign in.',
+    ];
+    expect(cases.map((text) => [...text].length)).toEqual([81, 84, 85]);
+    for (const instruction of cases) {
+      const before = bridge.payloads.length;
+      const state = await observe();
+      const res = await point(state.stateId, 3, instruction);
+      expect(res.result.success).toBe(true);
+      expect(bridge.payloads).toHaveLength(before + 1);
+      const emitted = bridge.payloads.at(-1)!;
+      expect(emitted).toMatchObject({ x: 120, y: 40, width: 88, height: 28 });
+      expect([...emitted.caption].length).toBeLessThanOrEqual(80);
+      expect(emitted.caption.endsWith('…')).toBe(true);
+      expect(emitted.caption.startsWith('Click the "')).toBe(true);
+    }
+  });
+
+  it('shortens long Chinese and emoji instructions without splitting surrogate pairs', async () => {
+    const longZh = '请点击备忘录登录窗口左上方的登录按钮完成账号验证并继续使用云同步功能不要跳过此步骤请仔细确认当前窗口标题以及界面上的按钮位置后再进行操作完成全部登录流程测试文本附加说明内容';
+    expect([...longZh].length).toBeGreaterThan(80);
+    const zhState = await observe();
+    const zhRes = await point(zhState.stateId, 3, longZh);
+    expect(zhRes.result.success).toBe(true);
+    const zhCaption = bridge.payloads.at(-1)!.caption;
+    expect([...zhCaption].length).toBe(80);
+    expect(zhCaption.endsWith('…')).toBe(true);
+
+    const longEmoji = '👉'.repeat(85);
+    expect([...longEmoji].length).toBe(85);
+    const emojiState = await observe();
+    const emojiRes = await point(emojiState.stateId, 3, longEmoji);
+    expect(emojiRes.result.success).toBe(true);
+    const emojiCaption = bridge.payloads.at(-1)!.caption;
+    expect([...emojiCaption].length).toBe(80);
+    expect(emojiCaption).toBe(`${'👉'.repeat(79)}…`);
+    // Ensure no unpaired UTF-16 surrogates remain.
+    expect(emojiCaption.isWellFormed()).toBe(true);
+  });
+
+  it('still rejects empty, whitespace-only, and non-string instructions with INVALID_ARGS and no bridge call', async () => {
+    const state = await observe();
+    for (const bad of ['', '   \t\n  ']) {
+      const res = await executor.execute('point_on_screen', {
+        stateId: state.stateId,
+        elementIndex: 3,
+        instruction: bad,
+      }, { sessionId: 'session-1' });
+      expect(res).toMatchObject({ success: false, metadata: { code: 'INVALID_ARGS' } });
+    }
+    for (const bad of [123, null, undefined]) {
+      const direct = await resolverState.execute('point_on_screen', {
+        stateId: state.stateId,
+        elementIndex: 3,
+        instruction: bad,
+      }, { sessionId: 'session-1' });
+      expect(direct).toMatchObject({ success: false, metadata: { code: 'INVALID_ARGS' } });
+      const res = await executor.execute('point_on_screen', {
+        stateId: state.stateId,
+        elementIndex: 3,
+        instruction: bad,
+      }, { sessionId: 'session-1' });
+      expect(res.success).toBe(false);
+    }
+    expect(bridge.payloads).toEqual([]);
+  });
+
+  it('still refuses an over-long instruction on a stale look, wrong window, or missing control without calling bridge', async () => {
+    const overlong = 'Click the "Sign in" button in the Notes "Notes Sign In" window to sign in to iCloud.';
+    expect([...overlong].length).toBe(84);
+
+    const state = await observe();
+    const missing = await point(state.stateId, 2, overlong);
+    expect(missing.result.error).toBe('That control is not in the current view. Look again, then point at a listed control.');
+
+    driver.appName = 'Notes';
+    const wrongWindow = await point(state.stateId, 3, overlong);
+    expect(wrongWindow.result.error).toBe('That window is not the one on screen. Look again before pointing.');
+    driver.appName = 'Preview';
+
+    driver.generation = 'cua-driver:2';
+    const stale = await point(state.stateId, 3, overlong);
+    expect(stale.result.error).toBe('The screen changed. Look at the window again before pointing.');
+    expect(bridge.payloads).toEqual([]);
+  });
 });
