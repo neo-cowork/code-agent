@@ -893,6 +893,25 @@ describe('N-CRON-APPROVAL-PARK-RESUME-CONTINUE ② ③ ④', () => {
     expect(executeTool).not.toHaveBeenCalled();
   });
 
+  it('②.8b closes an approval that was still waiting for a busy session when Neo restarted', async () => {
+    const dir = makeTempDir();
+    const service = new CronService();
+    const seeded = await seedTimedOutRun({ service, workingDirectory: dir });
+    claimApprovalContinuation(state.db!, {
+      approvalId: seeded.approvalId, executionId: seeded.execution.id, sessionId: seeded.sessionId,
+      answer: 'continue', state: 'waiting_for_run', source: 'feishu',
+    }, 1_764_000_000_000);
+
+    await markInterruptedCronExecutions();
+
+    expect(getApprovalContinuation(state.db!, seeded.approvalId)).toMatchObject({ state: 'stopped', reason: 'interrupted_by_restart' });
+    const closed = loadCronExecutionById(seeded.execution.id)!;
+    expect(closed.status).toBe('incomplete');
+    expect(readDeniedApprovalReplays(closed.result)).toEqual([expect.objectContaining({
+      approvalId: seeded.approvalId, status: 'failed', continuationState: 'stopped', continuationReason: 'interrupted_by_restart',
+    })]);
+  });
+
   it('②.9 appends a second timeout inside the continuation to the same run denial list', async () => {
     const dir = makeTempDir();
     const service = new CronService();

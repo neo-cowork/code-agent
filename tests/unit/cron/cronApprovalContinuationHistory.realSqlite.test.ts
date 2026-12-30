@@ -30,6 +30,7 @@ import { canHydrateSessionContext } from '../../../src/host/task/sessionContextR
 import { mailSendSchema } from '../../../src/host/tools/modules/connectors/mailSend.schema';
 import { buildPermissionRequest } from '../../../src/host/tools/permissionRequestBuilder';
 import {
+  readDeniedApprovalReplays,
   readUnattendedApprovalDenials,
   UNATTENDED_APPROVAL_TIMEOUT_CODE,
 } from '../../../src/shared/cronDeniedApprovalReplay';
@@ -90,6 +91,7 @@ const harness = vi.hoisted(() => ({
   tmListeners: new Map<string, Set<(ev: { sessionId?: string }) => void>>(),
   runIdleListeners: new Set<() => void>(),
   turnHandler: null as TurnHandler | null,
+  onEventsSettled: null as ((sessionId: string) => void) | null,
   capturedTurns: [] as CapturedModelTurn[],
   orderLog: [] as string[],
   toolExecutions: [] as Array<{ name: string; args: Record<string, unknown> }>,
@@ -280,7 +282,7 @@ vi.mock('../../../src/host/task', () => ({
       return true;
     },
     setWorkingDirectory: vi.fn(),
-    whenAgentEventsSettled: async () => undefined,
+    whenAgentEventsSettled: async (sessionId: string) => { harness.onEventsSettled?.(sessionId); },
     releaseSettledSession: (sessionId: string) => {
       harness.releasedSessions.push(sessionId);
       // Mirror TaskManager.cleanupSession: delete the in-memory orchestrator!
@@ -357,6 +359,7 @@ import { approvalParkEvents } from '../../../src/host/agent/approvalParkEvents';
 import { findPendingOutboundDraftByApprovalId, resolveOutboundDraft } from '../../../src/host/agent/outboundDraft';
 import { OrchestratorPermissionIsland } from '../../../src/host/agent/orchestratorPermissions';
 import { computeLedgerArgsSurvival } from '../../../src/host/agent/parkedApprovalSurvival';
+import { noteUnattendedApprovalDenial } from '../../../src/host/agent/unattendedApprovalTerminal';
 import { ChannelManager } from '../../../src/host/channels/channelManager';
 import { ApprovalFeishuRelay } from '../../../src/host/channels/feishu/approvalFeishuRelay';
 import { getFeishuApprovalCard } from '../../../src/host/channels/feishu/feishuApprovalCardStore';
@@ -368,6 +371,9 @@ import {
 import { loadCronExecutionById } from '../../../src/host/cron/cronPersistence';
 import { getCronService } from '../../../src/host/cron/cronService';
 import { replayDeniedApproval } from '../../../src/host/cron/replayDeniedApproval';
+import { recordScopedCost } from '../../../src/host/services/core/scopedCostLimit';
+import { recordCronNotDone } from '../../../src/host/task/cronTerminalVerdict';
+import { AgentFailureCode } from '../../../src/shared/contract/agentFailure';
 import { getPermissionModeManager, resetPermissionModeManager } from '../../../src/host/permissions/modes';
 import { withOrchestratorTelemetryTurnSource } from '../../../src/host/agent/runtime/telemetryTurnSource';
 import { backfillMissingTelemetryUserPrompts } from '../../../src/host/services/infra/sessionManagerTelemetryBackfill';
@@ -537,6 +543,7 @@ describe('N-CRON-APPROVAL-PARK-RESUME-CONTINUE G1 — Persisted history hydratio
     harness.tmListeners.clear();
     harness.runIdleListeners.clear();
     harness.turnHandler = null;
+    harness.onEventsSettled = null;
     harness.capturedTurns.length = 0;
     harness.orderLog.length = 0;
     harness.toolExecutions.length = 0;
@@ -1007,5 +1014,80 @@ describe('N-CRON-APPROVAL-PARK-RESUME-CONTINUE G1 — Persisted history hydratio
       blockedToolName: 'Write', blockedCallId: writeCallId, originalAssistantId: 'busy-a-timeout-final',
     });
     expect(loadCronExecutionById(execution.id)?.status).toBe('completed');
+  });
+
+  /** Parks the summary Write for the real 30 minutes, then approves it late in the app. */
+  async function approveAfterTimeout(prefix: string, continueTurn: TurnHandler, maxRunBudget?: number) {
+    await setupFeishuAccount();
+    const dir = makeTempDir();
+    const digestPath = path.join(makeTempDir(), 'weekly-digest.md');
+    installWriteTurnHandler({
+      prefix, dir, digestPath, writeArgs: { file_path: digestPath, content: '导入流程通过数：18' },
+      readCallId: `tc-${prefix}-read`, writeCallId: `tc-${prefix}-write`, continuationReply: '',
+    });
+    const firstTurn = harness.turnHandler!;
+    harness.turnHandler = (ctx) => (ctx.turnIndex === 1 ? firstTurn(ctx) : continueTurn(ctx));
+    const cronService = getCronService();
+    const job = await cronService.createJob({
+      name: '项目周报晨读', enabled: true, runsOn: 'local', maxRunBudget,
+      scheduleType: 'every', schedule: { type: 'every', interval: 1, unit: 'days' },
+      action: { type: 'agent', agentType: 'default', prompt: '读周报，写摘要，再写 pass-count-a.txt。' },
+      metadata: { workingDirectory: dir },
+    });
+    createdJobIds.push(job.id);
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const settled = cronService.triggerJob(job.id);
+    await vi.advanceTimersByTimeAsync(INTERACTION_TIMEOUTS.UNATTENDED_PARKED_APPROVAL_DEGRADE);
+    vi.useRealTimers();
+    const executionId = (await settled)!.id;
+    const approvalId = readUnattendedApprovalDenials(loadCronExecutionById(executionId)!.result)[0]?.approvalId ?? '';
+    await replayDeniedApproval({ executionId, approvalId, source: 'app' });
+    return { execution: loadCronExecutionById(executionId)!, claim: getApprovalContinuation(db, approvalId)!, approvalId };
+  }
+
+  it.each([
+    ['the not-done verdict arrives while events settle', false],
+    ['the user refuses the remaining step', true],
+  ])('G2.1 run, claim and card agree that the rest was not done: %s', async (_name, refused) => {
+    const reply = '没有写成 pass-count-a.txt，这一步还没做。';
+    if (!refused) harness.onEventsSettled = (sessionId) => { if (harness.capturedTurns.length > 1) recordCronNotDone(sessionId); };
+    const { execution, claim, approvalId } = await approveAfterTimeout('late', async ({ sessionId, orchestrator }) => {
+      if (refused) {
+        appendAndPersist(sessionId, orchestrator, {
+          id: 'late-a-count', role: 'assistant', content: '', timestamp: 2001,
+          toolCalls: [{ id: 'tc-late-count', name: 'Write', arguments: { file_path: 'pass-count-a.txt', content: '18' } }],
+        });
+        appendAndPersist(sessionId, orchestrator, {
+          id: 'late-t-count', role: 'tool', content: '', timestamp: 2002,
+          toolResults: [{ toolCallId: 'tc-late-count', success: false, error: 'Permission denied by user.', metadata: { failureCode: AgentFailureCode.PermissionDenied } }],
+        });
+      }
+      appendAndPersist(sessionId, orchestrator, { id: 'late-a-final', role: 'assistant', content: reply, timestamp: 2003 });
+    });
+
+    expect(claim.state).toBe('stopped');
+    expect(execution.status).toBe('incomplete');
+    expect(readDeniedApprovalReplays(execution.result)).toEqual([expect.objectContaining({
+      approvalId, status: 'failed', continuationState: 'stopped', continuationSummary: reply,
+    })]);
+    await vi.waitFor(() => {
+      const card = JSON.stringify(harness.patchedCards.at(-1)?.card);
+      expect(card).toContain('未能接着做完');
+      expect(card).toContain(reply);
+    });
+  });
+
+  it('G2.2 a continuation that fails still books what it spent, lowers the budget left and lists the step that timed out in it', async () => {
+    const { execution, claim } = await approveAfterTimeout('spent', async ({ sessionId }) => {
+      recordScopedCost(0.4);
+      noteUnattendedApprovalDenial(sessionId, { approvalId: 'perm-later-step', tool: 'Write', requestedAt: 2001, code: UNATTENDED_APPROVAL_TIMEOUT_CODE });
+      throw new Error('connection lost');
+    }, 1);
+
+    expect(claim).toMatchObject({ state: 'stopped', reason: 'continuation_failed' });
+    expect(execution.status).toBe('incomplete');
+    expect(execution.cost).toBe(0.4);
+    expect((execution.result as { continuationScope: { remainingBudgetUsd: number } }).continuationScope.remainingBudgetUsd).toBe(0.6);
+    expect(readUnattendedApprovalDenials(execution.result).map((d) => d.approvalId)).toContain('perm-later-step');
   });
 });

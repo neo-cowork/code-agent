@@ -14,9 +14,10 @@ import type {
   UnattendedApprovalDenial,
 } from '../../shared/contract/cron';
 import type { Message } from '../../shared/contract/message';
-import type { CronUrgency } from '../../shared/contract/sessionAutomation';
+import type { CronPermissionDeniedMarker, CronUrgency } from '../../shared/contract/sessionAutomation';
 import { readDeniedApprovalReplays, readUnattendedApprovalDenials } from '../../shared/cronDeniedApprovalReplay';
 import { isIncompleteCronResult, parseCronRunDigest, readCronDigestReason } from '../../shared/cronRunDigest';
+import { addCronRunCostUsd } from '../../shared/cronRunLedger';
 import { declaresCronUrgencyQuiet, isCronUrgency, parseUrgencyHeader } from '../../shared/cronUrgency';
 import { truncateSummaryAtBoundary } from '../../shared/truncateSummary';
 import { toolUserLabel } from '../../shared/utils/toolUserLabel';
@@ -187,7 +188,10 @@ export function updateApprovalContinuationState(
   return updated;
 }
 
-/** Mark continuations cut off by a crash as stopped(interrupted_by_restart) so they never repeat. */
+/**
+ * Mark continuations cut off by a crash as stopped(interrupted_by_restart) so they never repeat.
+ * Approvals still waiting for their turn are closed too: what would have started them lived in memory.
+ */
 export function recoverInterruptedApprovalContinuations(db: Database.Database, now: number = Date.now()): number {
   ensureTable(db);
   const openRows = db.prepare(`
@@ -202,10 +206,11 @@ export function recoverInterruptedApprovalContinuations(db: Database.Database, n
   if (db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='cron_executions'").get()) {
     waitingClosed = db.prepare(`
       UPDATE cron_approval_continuations
-         SET state = 'stopped', reason = 'run_ended', updated_at = ?
+         SET state = 'stopped', updated_at = ?, reason = CASE
+         WHEN execution_id IN (SELECT id FROM cron_executions WHERE status IN ('failed', 'cancelled', 'interrupted'))
+         THEN 'run_ended' ELSE 'interrupted_by_restart' END
        WHERE state = 'waiting_for_run'
-         AND execution_id IS NOT NULL
-         AND execution_id IN (SELECT id FROM cron_executions WHERE status IN ('failed', 'cancelled', 'interrupted'))
+         AND (execution_id IS NULL OR execution_id NOT IN (SELECT id FROM cron_executions WHERE status = 'running'))
     `).run(now).changes;
   }
   for (const { approval_id: approvalId } of openRows) {
@@ -467,16 +472,31 @@ function buildObserveDefinitionStub(scope: CronApprovalContinuationScope): CronJ
   };
 }
 
+/** What the continuation spent counts for the run and against its budget, however the turn ended. */
+function bookContinuationCost(base: Record<string, unknown>, spentUsd: number): Record<string, unknown> {
+  const costUsd = addCronRunCostUsd(typeof base.costUsd === 'number' ? base.costUsd : undefined, spentUsd);
+  const scope = readContinuationScope(base);
+  const budgetUsd = scope?.maxRunBudget !== undefined && scope.maxRunBudget > 0
+    ? scope.remainingBudgetUsd ?? scope.maxRunBudget
+    : undefined;
+  return {
+    ...(costUsd !== undefined && costUsd > 0 ? { costUsd } : {}),
+    ...(scope && budgetUsd !== undefined
+      ? { continuationScope: { ...scope, remainingBudgetUsd: Math.max(0, Math.round((budgetUsd - spentUsd) * 1e6) / 1e6) } }
+      : {}),
+  };
+}
+
 function mergeContinuationIntoExecutionResult(input: {
   existingResult: unknown;
   replay: DeniedApprovalReplayResult;
   finalAssistantText: string;
+  digest: ReturnType<typeof parseCronRunDigest>;
   messages: Message[];
-  workingDirectory?: string;
+  refusedSteps?: CronPermissionDeniedMarker;
   newDenials: UnattendedApprovalDenial[];
   addedCostUsd: number;
   continuationFinished: boolean;
-  remainingBudgetUsd?: number;
 }) {
   const base: Record<string, unknown> = isRecord(input.existingResult)
     ? { ...input.existingResult }
@@ -487,16 +507,14 @@ function mergeContinuationIntoExecutionResult(input: {
     : (typeof existingDigest?.fullSummary === 'string' ? existingDigest.fullSummary
       : typeof existingDigest?.summary === 'string' ? existingDigest.summary : undefined);
 
-  const artifactContext: CronRunArtifactContext = { messages: input.messages, workingDirectory: input.workingDirectory };
-  const filteredCont = filterReadOnlyCronArtifacts(parseCronRunDigest(input.finalAssistantText), artifactContext);
-  const contSummary = (filteredCont.fullSummary ?? filteredCont.summary ?? input.finalAssistantText).trim();
+  const contSummary = (input.digest.fullSummary ?? input.digest.summary ?? input.finalAssistantText).trim();
   const existingArtifacts = Array.isArray(existingDigest?.artifacts)
     ? existingDigest.artifacts.filter((a): a is string => typeof a === 'string')
     : [];
-  const mergedArtifacts = [...new Set([...existingArtifacts, ...filteredCont.artifacts])];
+  const mergedArtifacts = [...new Set([...existingArtifacts, ...input.digest.artifacts])];
   // Outcome first: the original report was written before the approval and still says the step was not done.
   const combinedSummary = originalSummary && contSummary ? `${contSummary}\n\n---\n${originalSummary}` : (contSummary || originalSummary || '');
-  const continuationNotDone = !input.continuationFinished || Boolean(filteredCont.notDone) || input.newDenials.length > 0;
+  const continuationNotDone = !input.continuationFinished;
   const stated = parseUrgencyHeader(contSummary).urgency;
   const urgency: CronUrgency | undefined = stated !== 'fyi' || declaresCronUrgencyQuiet(contSummary) || !continuationNotDone
     ? stated
@@ -513,15 +531,9 @@ function mergeContinuationIntoExecutionResult(input: {
 
   const nextReplays = mergeReplayList(readDeniedApprovalReplays(base), input.replay);
   const nextDenials = mergeDenialList(readUnattendedApprovalDenials(base), input.newDenials);
-  const prevCost = typeof base.costUsd === 'number' && Number.isFinite(base.costUsd) ? base.costUsd : 0;
-  const nextCostUsd = Math.round((prevCost + input.addedCostUsd) * 1e6) / 1e6;
-  const nextScope = readContinuationScope(base);
-  const updatedScope = nextScope && input.remainingBudgetUsd !== undefined
-    ? { ...nextScope, remainingBudgetUsd: input.remainingBudgetUsd }
-    : nextScope;
   const permissionDenied = input.newDenials.length > 0
     ? (deriveCronPermissionDenied(input.messages, mergedArtifacts.length > 0) ?? readCronPermissionDenied(base))
-    : (continuationNotDone ? readCronPermissionDenied(base) : undefined);
+    : input.refusedSteps ?? (continuationNotDone ? readCronPermissionDenied(base) : undefined);
 
   const nextResult: Record<string, unknown> = {
     ...base,
@@ -530,8 +542,7 @@ function mergeContinuationIntoExecutionResult(input: {
     digest: nextDigest,
     deniedApprovalReplays: nextReplays,
     ...(nextDenials.length > 0 ? { unattendedApprovalDenials: nextDenials } : {}),
-    ...(updatedScope ? { continuationScope: updatedScope } : {}),
-    ...(nextCostUsd > 0 ? { costUsd: nextCostUsd } : {}),
+    ...bookContinuationCost(base, input.addedCostUsd),
   };
   if (permissionDenied) nextResult.permissionDenied = permissionDenied;
   else delete nextResult.permissionDenied;
@@ -668,6 +679,7 @@ export async function runCronApprovalContinuationTurn(input: {
 }): Promise<{ state: 'finished' | 'stopped'; replay: DeniedApprovalReplayResult; reason?: CronApprovalContinuationStopReason; summary?: string }> {
   const nowFn = input.ports?.now ?? Date.now;
   const loadExec = input.ports?.loadExecution ?? loadCronExecutionById;
+  let spentUsd = 0;
   const finishStopped = (reason: CronApprovalContinuationStopReason) => {
     const stoppedAt = nowFn();
     const stoppedReplay: DeniedApprovalReplayResult = {
@@ -679,17 +691,24 @@ export async function runCronApprovalContinuationTurn(input: {
     const latest = loadExec(input.executionId);
     if (latest) {
       const nextReplays = mergeReplayList(readDeniedApprovalReplays(latest.result), stoppedReplay);
-      const nextResult = isRecord(latest.result)
-        ? { ...latest.result, deniedApprovalReplays: nextReplays }
-        : { result: latest.result, deniedApprovalReplays: nextReplays };
+      const stored = isRecord(latest.result) ? latest.result : { result: latest.result };
+      // A step that timed out before the turn broke off keeps its card, so the run has to list it.
+      const newDenials = takeUnattendedApprovalDenials(input.sessionId);
+      const nextResult = {
+        ...stored,
+        deniedApprovalReplays: nextReplays,
+        ...(newDenials.length > 0 ? { unattendedApprovalDenials: mergeDenialList(readUnattendedApprovalDenials(stored), newDenials) } : {}),
+        ...bookContinuationCost(stored, spentUsd),
+      };
+      const cost = addCronRunCostUsd(latest.cost, spentUsd);
       if (input.ports?.saveContinuationExecution) {
-        input.ports.saveContinuationExecution(latest, { status: 'incomplete', result: nextResult, cost: latest.cost });
+        input.ports.saveContinuationExecution(latest, { status: 'incomplete', result: nextResult, cost });
       } else {
-        updateCronExecutionContinuation(latest.id, { status: 'incomplete', result: nextResult });
-        syncCronServiceCache(latest, nextResult, 'incomplete');
+        updateCronExecutionContinuation(latest.id, { status: 'incomplete', result: nextResult, cost });
+        syncCronServiceCache(latest, nextResult, 'incomplete', cost);
       }
       if (input.ports?.syncPendingReview) input.ports.syncPendingReview(input.executionId, stoppedReplay, stoppedAt);
-      else syncPendingReviewForExecution(input.executionId, { replay: stoppedReplay }, stoppedAt);
+      else syncPendingReviewForExecution(input.executionId, { replay: stoppedReplay, newDenials }, stoppedAt);
     }
     if (input.db) updateApprovalContinuationState(input.db, input.approvalId, { state: 'stopped', executionId: input.executionId, reason }, stoppedAt);
     return { state: 'stopped' as const, replay: stoppedReplay, reason };
@@ -742,7 +761,7 @@ export async function runCronApprovalContinuationTurn(input: {
     ? Math.max(0, scope.remainingBudgetUsd ?? scope.maxRunBudget)
     : undefined;
 
-  let turnOutput: { finalAssistantText: string; messages: Message[]; costUsd: number; notDone: boolean };
+  let turnOutput: { finalAssistantText: string; messages: Message[]; newMessages: Message[]; notDone: boolean };
   try {
     if (input.ports?.runContinuationTurn) {
       const custom = await input.ports.runContinuationTurn({
@@ -754,7 +773,8 @@ export async function runCronApprovalContinuationTurn(input: {
         agentRunOptions,
         remainingBudgetUsd: remainingBudget,
       });
-      turnOutput = { ...custom, notDone: Boolean(custom.notDone) };
+      spentUsd = custom.costUsd;
+      turnOutput = { ...custom, newMessages: [], notDone: Boolean(custom.notDone) };
     } else {
       const { getTaskManager } = await import('../task');
       const tm = getTaskManager();
@@ -796,12 +816,7 @@ export async function runCronApprovalContinuationTurn(input: {
         const turnMessages = orchestrator.getMessages();
         const newTurnMessages = turnMessages.filter((m) => !preTurnMessageIds.has(m.id));
         const lastAssistant = [...newTurnMessages].reverse().find((m) => m.role === 'assistant');
-        turnOutput = {
-          finalAssistantText: lastAssistant?.content.trim() ?? '',
-          messages: turnMessages,
-          costUsd: costMeter.getCostUsd(),
-          notDone: terminal.verdict.notDone,
-        };
+        turnOutput = { finalAssistantText: lastAssistant?.content.trim() ?? '', messages: turnMessages, newMessages: newTurnMessages, notDone: false };
       } finally {
         try {
           leaveEventReply?.();
@@ -809,9 +824,12 @@ export async function runCronApprovalContinuationTurn(input: {
           await tm.whenAgentEventsSettled(input.sessionId);
           tm.releaseSettledSession(input.sessionId);
         } finally {
+          spentUsd = costMeter.getCostUsd();
           terminal.release();
         }
       }
+      // The verdict lands while the turn's last events settle, so it is only final here.
+      turnOutput.notDone = terminal.verdict.notDone;
     }
   } catch (error) {
     logger.warn('Continuation turn failed', { executionId: input.executionId, approvalId: input.approvalId, error: error instanceof Error ? error.message : String(error) });
@@ -819,13 +837,14 @@ export async function runCronApprovalContinuationTurn(input: {
   }
 
   const newDenials = takeUnattendedApprovalDenials(input.sessionId);
-  const nextRemainingBudget = remainingBudget !== undefined
-    ? Math.max(0, Math.round((remainingBudget - turnOutput.costUsd) * 1e6) / 1e6)
-    : undefined;
   const summaryText = turnOutput.finalAssistantText
     ? truncateSummaryAtBoundary(turnOutput.finalAssistantText.split(/\r?\n/, 1)[0].trim(), CONTINUATION_SUMMARY_MAX_CHARS)
     : undefined;
-  const continuationFinished = !turnOutput.notDone && newDenials.length === 0;
+  const artifactContext: CronRunArtifactContext = { messages: turnOutput.messages, workingDirectory: scope.workingDirectory };
+  const digest = filterReadOnlyCronArtifacts(parseCronRunDigest(turnOutput.finalAssistantText), artifactContext);
+  // Same rule as a live run: a refused step with nothing produced is not a finished one.
+  const refusedSteps = deriveCronPermissionDenied(turnOutput.newMessages, digest.artifacts.length > 0);
+  const continuationFinished = !turnOutput.notDone && !digest.notDone && !refusedSteps && newDenials.length === 0;
   const finishedReplay: DeniedApprovalReplayResult = {
     ...input.stepReplay,
     status: continuationFinished ? 'succeeded' : 'failed',
@@ -839,16 +858,14 @@ export async function runCronApprovalContinuationTurn(input: {
     existingResult: latestExecution.result,
     replay: finishedReplay,
     finalAssistantText: turnOutput.finalAssistantText,
+    digest,
     messages: turnOutput.messages,
-    workingDirectory: scope.workingDirectory,
+    refusedSteps,
     newDenials,
-    addedCostUsd: turnOutput.costUsd,
+    addedCostUsd: spentUsd,
     continuationFinished,
-    remainingBudgetUsd: nextRemainingBudget,
   });
-  const nextCost = turnOutput.costUsd > 0
-    ? Math.round(((latestExecution.cost ?? 0) + turnOutput.costUsd) * 1e6) / 1e6
-    : latestExecution.cost;
+  const nextCost = addCronRunCostUsd(latestExecution.cost, spentUsd);
   const doneAt = nowFn();
 
   if (input.ports?.saveContinuationExecution) {

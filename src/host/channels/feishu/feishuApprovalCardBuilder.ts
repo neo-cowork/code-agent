@@ -475,7 +475,8 @@ export function resolveFeishuApprovalCardPatch(input: {
       };
     }
     if (state === 'stopped') {
-      const reasonText = resolveStopReasonCopy(reason, input.locale);
+      // The turn ended with its own account of what is missing: that beats a generic error line.
+      const reasonText = (reason === 'continuation_failed' && summary?.trim()) || resolveStopReasonCopy(reason, input.locale);
       const body = copy.continuationStopped
         .replace('{label}', () => label)
         .replace('{reason}', () => reasonText);
