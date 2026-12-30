@@ -16,6 +16,27 @@ function isBridge(file: string, specifier: string) {
   return resolve(dirname(file), path) === resolve(bridge);
 }
 
+// Fold only module paths. Script arguments must remain a single literal.
+function modulePath(node: ts.Node): string | undefined {
+  if (ts.isStringLiteralLike(node)) return node.text;
+  if (ts.isParenthesizedExpression(node)) return modulePath(node.expression);
+  if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.PlusToken) {
+    const left = modulePath(node.left);
+    const right = modulePath(node.right);
+    if (left !== undefined && right !== undefined) return left + right;
+  }
+  if (ts.isTemplateExpression(node)) {
+    let value = node.head.text;
+    for (const span of node.templateSpans) {
+      const part = modulePath(span.expression);
+      if (part === undefined) return;
+      value += part + span.literal.text;
+    }
+    return value;
+  }
+  return undefined;
+}
+
 function callsIn({ file, text }: Input) {
   const source = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true);
   const calls: string[] = [];
@@ -35,8 +56,10 @@ function callsIn({ file, text }: Input) {
       bindings.add(entry);
       declarations.add(node.name);
     }
-    if (ts.isStringLiteralLike(node) && node.text.includes('pythonBridge') && isBridge(file, node.text)) {
-      const parent = node.parent;
+    const parent = node.parent;
+    const path = ts.isStringLiteralLike(node) ? node.text
+      : parent && (ts.isCallExpression(parent) || ts.isVariableDeclaration(parent)) ? modulePath(node) : undefined;
+    if (path?.includes('pythonBridge') && isBridge(file, path)) {
       if (ts.isImportDeclaration(parent) && parent.moduleSpecifier === node) {
         const imports = parent.importClause?.namedBindings;
         if (imports && ts.isNamespaceImport(imports)) {
@@ -226,6 +249,26 @@ describe('bridge scanner', () => {
     expect(() => alongsideValid(module('unrelated'))).not.toThrow();
     expect(() => alongsideValid(module('@host/tools/utils/pythonBridge'))).toThrow(load + '(path)');
   });
+
+  for (const load of ['import', 'require']) {
+    it.each(['name', '"demo-meeting-asr.py"'])(`rejects assembled ${load} before run(%s)`, arg => {
+      const loader = (path: string) => ({
+        file: 'src/host/tools/modules/network/loader.ts',
+        text: `async function load(name: string) {
+          const {executePythonScript: run} = await ${load}(${path});
+          await run(${arg}, []);
+        }`,
+      });
+      expect(() => alongsideValid(loader('"../../utils/" + "unrelated"'))).not.toThrow();
+      for (const path of [
+        '"../../utils/" + "pythonBridge"',
+        '"@host/tools/" + ("utils/python" + "Bridge")',
+        '`../../utils/${"pythonBridge"}`',
+      ]) {
+        expect(() => alongsideValid(loader(path))).toThrow(`loader.ts:2: unsupported Python bridge use: ${load}(${path})`);
+      }
+    });
+  }
 
   it.each(['executePythonScript', 'alias'])('checks bridge-local %s calls', callee => {
     const local = (arg: string) => ({
