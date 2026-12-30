@@ -35,6 +35,7 @@
     "gates:fast": "node scripts/gates-fast.mjs",
     "gates:local": "node scripts/gates-local.mjs",
     "check:agent-event-schema": "node scripts/ci/agent-event-schema-gate.mjs",
+    "check:e2e-spec-routing": "node scripts/ci/check-e2e-spec-routing.mjs",
     "check:visual-shotbase-baselines": "node scripts/ci/visual-shotbase-baseline-gate.mjs",
     "check:snapshot-replay-sync": "node scripts/ci/snapshot-replay-sync-gate.mjs",
     "acceptance:request-replay": "npx tsx packages/internal/evaluation-center/scripts/acceptance/request-replay-smoke.ts",

@@ -224,6 +224,11 @@ const gates = [
     args: ['run', 'check:visual-shotbase-baselines'],
   },
   {
+    ci: 'swarm-ci / smoke / E2E spec routing & zero-orphan gate',
+    command: 'node',
+    args: ['scripts/ci/check-e2e-spec-routing.mjs'],
+  },
+  {
     ci: '本工单新增，local-only（未接入 CI workflow，见 2026-08-01 脚本报错路径先失明 REPORT 遗留项）',
     command: 'node',
     args: ['scripts/shell-fail-loud-lint.mjs'],
