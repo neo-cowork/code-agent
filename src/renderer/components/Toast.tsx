@@ -282,7 +282,7 @@ export const ToastContainer: React.FC = () => {
       {toasts.map((t) => (
         <div
           key={t.id}
-          className={`pointer-events-auto shrink-0 flex items-start gap-2 px-3 py-2.5 elevation-l3 popover-enter rounded-2xl ${COLOR_MAP[t.type]}`}
+          className={`pointer-events-auto shrink-0 flex items-start gap-2 px-3 py-2.5 elevation-l3 animate-fade-in rounded-2xl ${COLOR_MAP[t.type]}`}
           role="alert"
         >
           <span className="text-sm font-bold shrink-0 mt-0.5">{ICON_MAP[t.type]}</span>
