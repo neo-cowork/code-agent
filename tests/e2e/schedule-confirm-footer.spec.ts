@@ -1,4 +1,5 @@
-import { expect, test, type Locator, type Page } from './fixtures/axeTest';
+import { expect, scanA11y, test, type Locator, type Page } from './fixtures/axeTest';
+type AxeTestInfo = Parameters<typeof scanA11y>[1];
 import fs from 'node:fs';
 import path from 'node:path';
 import { chatInputZh } from '../../src/renderer/i18n/chatInput';
@@ -239,7 +240,13 @@ interface Scenario {
   withCalendarBanner: boolean;
 }
 
-async function verifyScenarioOnOpenCard(page: Page, card: Locator, scenario: Scenario): Promise<void> {
+async function verifyScenarioOnOpenCard(
+  page: Page,
+  card: Locator,
+  scenario: Scenario,
+  testInfo: AxeTestInfo,
+  options: { isReusedCard: boolean },
+): Promise<void> {
   await page.setViewportSize(scenario.viewport);
   const headerClose = card.locator('> div:first-child button').first();
   const toggle = card.getByRole('switch');
@@ -247,15 +254,15 @@ async function verifyScenarioOnOpenCard(page: Page, card: Locator, scenario: Sce
   const cancel = card.locator('[data-schedule-confirm-cancel]');
   const body = card.locator('[data-schedule-confirm-body]');
 
-  await card.evaluate((el) => {
-    el.scrollTop = 0;
-  });
-  await body.evaluate((el) => {
-    el.scrollTop = 0;
-  });
-  if ((await toggle.getAttribute('aria-checked')) === 'true') {
+  if (options.isReusedCard) {
+    await card.evaluate((el) => {
+      el.scrollTop = 0;
+    });
+    await body.evaluate((el) => {
+      el.scrollTop = 0;
+    });
+    await expect(toggle).toHaveAttribute('aria-checked', 'true');
     await toggle.click();
-    await expect(toggle).toHaveAttribute('aria-checked', 'false');
   }
 
   await saveShot(page, `schedule-confirm-${scenario.id}.png`);
@@ -420,13 +427,18 @@ async function verifyScenarioOnOpenCard(page: Page, card: Locator, scenario: Sce
     expect(composerPlusMulti.insideViewport && composerPlusMulti.centerHit,
       `${scenario.id}: composer toolbar button clipped under multiline composer`).toBe(true);
 
+    await scanA11y(page, testInfo, { scanName: scenario.id });
+
     // Clear multiline composer input before subsequent viewport steps.
     await input.fill('');
     await expect(input).toHaveAttribute('data-plain-text', '');
+    return;
   }
+
+  await scanA11y(page, testInfo, { scanName: scenario.id });
 }
 
-test('calendar-banner viewports (1440x900, 1200x800, 960x640 multiline, 1024x420 short-window fallback): sticky footer stays unclipped and operable', async ({ page }) => {
+test('calendar-banner viewports (1440x900, 1200x800, 960x640 multiline, 1024x420 short-window fallback): sticky footer stays unclipped and operable', async ({ page }, testInfo) => {
   const card = await openScheduleConfirmCard(
     page,
     { width: 1440, height: 900 },
@@ -457,8 +469,9 @@ test('calendar-banner viewports (1440x900, 1200x800, 960x640 multiline, 1024x420
       testMultilineComposer: true,
     },
   ] satisfies Scenario[]) {
+    const isReusedCard = scenario.id !== '1440x900-calendar-banner';
     await test.step(scenario.id, async () => {
-      await verifyScenarioOnOpenCard(page, card, scenario);
+      await verifyScenarioOnOpenCard(page, card, scenario, testInfo, { isReusedCard });
     });
   }
 
@@ -475,10 +488,9 @@ test('calendar-banner viewports (1440x900, 1200x800, 960x640 multiline, 1024x420
     await body.evaluate((el) => {
       el.scrollTop = 0;
     });
-    if ((await toggle.getAttribute('aria-checked')) === 'true') {
-      await toggle.click();
-      await expect(toggle).toHaveAttribute('aria-checked', 'false');
-    }
+    await expect(toggle).toHaveAttribute('aria-checked', 'true');
+    await toggle.click();
+    await expect(toggle).toHaveAttribute('aria-checked', 'false');
 
     await page.setViewportSize({ width: 1024, height: 420 });
     await expect(card).toBeVisible();
@@ -505,21 +517,28 @@ test('calendar-banner viewports (1440x900, 1200x800, 960x640 multiline, 1024x420
     await expect(toggle).toHaveAttribute('aria-checked', 'false');
     await toggle.click();
     await expect(toggle).toHaveAttribute('aria-checked', 'true');
+    await scanA11y(page, testInfo, { scanName: '1024x420-short-window-fallback' });
   });
 });
 
-test('960x640-no-banner: sticky footer toggle and primary actions stay 100% unclipped and hit-testable', async ({ page }) => {
+test('960x640-no-banner: sticky footer toggle and primary actions stay 100% unclipped and hit-testable', async ({ page }, testInfo) => {
   const card = await openScheduleConfirmCard(
     page,
     { width: 960, height: 640 },
     DRAFT_NO_BANNER,
     false,
   );
-  await verifyScenarioOnOpenCard(page, card, {
-    id: '960x640-no-banner',
-    viewport: { width: 960, height: 640 },
-    withCalendarBanner: false,
-    expectScrollableBody: true,
-    testMultilineComposer: false,
-  });
+  await verifyScenarioOnOpenCard(
+    page,
+    card,
+    {
+      id: '960x640-no-banner',
+      viewport: { width: 960, height: 640 },
+      withCalendarBanner: false,
+      expectScrollableBody: true,
+      testMultilineComposer: false,
+    },
+    testInfo,
+    { isReusedCard: false },
+  );
 });

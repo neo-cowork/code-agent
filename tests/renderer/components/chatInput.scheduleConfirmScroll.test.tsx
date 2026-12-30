@@ -1,9 +1,12 @@
 // @vitest-environment jsdom
 import React from 'react';
-import { render, waitFor } from '@testing-library/react';
+import { fireEvent, render, waitFor } from '@testing-library/react';
 import { expect, it, vi } from 'vitest';
 import { ScheduleConfirmCard } from '../../../src/renderer/components/features/chat/ChatInput/ScheduleConfirmCard';
 import { normalizeScheduleDraft } from '../../../src/renderer/components/features/chat/ChatInput/scheduleConfirm';
+import { UndoToast } from '../../../src/renderer/components/primitives/UndoToast';
+import { SessionContextMenu } from '../../../src/renderer/components/features/sidebar/SessionContextMenu';
+import { SidebarProjectDrawer } from '../../../src/renderer/components/features/sidebar/SidebarProjectDrawer';
 
 vi.mock('../../../src/renderer/hooks/useI18n', async () => {
   const { zh } = await import('../../../src/renderer/i18n/zh');
@@ -60,4 +63,62 @@ it('keeps the mail confirmation actions outside the viewport-bounded body', asyn
   expect(footer?.contains(toggle)).toBe(true);
   expect(footer?.contains(submit)).toBe(true);
   expect(footer?.contains(cancel)).toBe(true);
+});
+
+it('portals UndoToast, SessionContextMenu, and SidebarProjectDrawer to document.body outside collapsed inert sidebar', () => {
+  const onUndo = vi.fn();
+  const onMenuAction = vi.fn();
+  const onCloseDrawer = vi.fn();
+
+  const { container } = render(
+    <div data-testid="collapsed-sidebar" aria-hidden="true" inert>
+      <UndoToast message="已删除 1 个会话" onUndo={onUndo} onDismiss={vi.fn()} />
+      <SessionContextMenu
+        x={20}
+        y={40}
+        items={[{ label: '归档会话', icon: <span>A</span>, onClick: onMenuAction }]}
+        onClose={vi.fn()}
+      />
+      <SidebarProjectDrawer
+        title="code-agent"
+        summaryLine="repo/code-agent"
+        paths={['/tmp/wt']}
+        onClose={onCloseDrawer}
+        onOpenSession={vi.fn()}
+        summary={{
+          displayName: 'code-agent',
+          sessionCount: 1,
+          unfinishedCount: 0,
+          needsInputCount: 0,
+          pendingApprovalCount: 0,
+          attentionCount: 0,
+          runningCount: 0,
+          reviewIssueCount: 0,
+          artifactCount: 0,
+          goalCount: 0,
+          latestActivityAt: 0,
+        }}
+        sessions={[]}
+      />
+    </div>,
+  );
+
+  const inertSidebar = container.querySelector('[data-testid="collapsed-sidebar"]')!;
+  expect(inertSidebar.children.length).toBe(0);
+
+  const undoBtn = Array.from(document.body.querySelectorAll('button')).find((b) => b.textContent === '撤销');
+  const menuBtn = Array.from(document.body.querySelectorAll('button')).find((b) => b.textContent?.includes('归档会话'));
+  const drawer = Array.from(document.body.querySelectorAll('aside')).find((el) => el.textContent?.includes('code-agent'));
+
+  expect(undoBtn).toBeTruthy();
+  expect(menuBtn).toBeTruthy();
+  expect(drawer).toBeTruthy();
+  expect(inertSidebar.contains(undoBtn!)).toBe(false);
+  expect(inertSidebar.contains(menuBtn!)).toBe(false);
+  expect(inertSidebar.contains(drawer!)).toBe(false);
+
+  fireEvent.click(undoBtn!);
+  fireEvent.click(menuBtn!);
+  expect(onUndo).toHaveBeenCalledTimes(1);
+  expect(onMenuAction).toHaveBeenCalledTimes(1);
 });
