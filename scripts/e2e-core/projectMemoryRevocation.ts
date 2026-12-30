@@ -4,6 +4,7 @@ import { randomUUID, createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { setTimeout as sleep } from 'node:timers/promises';
 import {
   action,
@@ -441,7 +442,7 @@ function dbEvidence(db: DbSnapshot, sessionId: string) {
   return { ids, events, permissions, tools, final, errors };
 }
 
-function dispatchEvidence(
+export function dispatchEvidence(
   payloads: string,
   previous: Set<string>,
   start: number,
@@ -741,10 +742,12 @@ async function main() {
   assert(mode === '--realrun-bin' && arg === '--case' && process.argv[5] === 'weekly-revoke');
   await real(root);
 }
-main().then(
-  () => process.exit(0),
-  (error) => {
-    console.error(process.argv[2] === '--realrun-bin' ? 'weekly-revoke failed; inspect private run files' : error);
-    process.exit(1);
-  },
-);
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  main().then(
+    () => process.exit(0),
+    (error) => {
+      console.error(process.argv[2] === '--realrun-bin' ? 'weekly-revoke failed; inspect private run files' : error);
+      process.exit(1);
+    },
+  );
+}

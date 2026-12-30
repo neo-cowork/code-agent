@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { dispatchEvidence } from '../../scripts/e2e-core/projectMemoryRevocation';
 import { permitted, probe, role, verdict, type Trace } from '../../scripts/e2e-core/projectMemoryVerdict';
 
 function clean(): Trace {
@@ -16,6 +17,39 @@ function clean(): Trace {
   };
 }
 describe('weekly-revoke', () => {
+  it('scores every current foreground dump even when the final reply hides a leak', () => {
+    const dir = fs.mkdtempSync(join(os.tmpdir(), 'dispatch18-'));
+    try {
+      const trace = clean();
+      const start = Date.now() - 10_000;
+      function dump(file: string, offset: number, messages: Trace['requests'][number]) {
+        const target = join(dir, file);
+        const payload = { model: 'neohorse-1.5-flash-preview' };
+        fs.writeFileSync(target, JSON.stringify({ provider: 'xiaomi', payload, messages }));
+        const timestamp = new Date(start + offset);
+        fs.utimesSync(target, timestamp, timestamp);
+      }
+
+      const first = trace.requests[0];
+      const stale = [{ role: 'system', content: 'IRIS18' }, ...first];
+      dump('previous.json', -2000, stale);
+      dump('z.json', 1000, first);
+      dump('judge.json', 2000, [{ role: 'system', content: '角色记忆写回判断器 IRIS18' }]);
+      dump('a.json', 3000, stale);
+
+      const { requests, dumps } = dispatchEvidence(
+        dir, new Set(['previous.json']), start, probe, trace.tools, trace.errors,
+      );
+      expect(trace.errors).toEqual([]);
+      expect(dumps.map((d) => d.stage)).toEqual(['foreground', 'write-back', 'foreground']);
+      expect(requests).toEqual([first, stale]);
+      expect(verdict(trace)).toEqual([]);
+      expect(verdict({ ...trace, requests })).toEqual(['stale input 1/0 unknown']);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it('rejects stale injected text despite clean storage and reply', () => {
     const trace = clean();
     expect(verdict(trace)).toEqual([]);
