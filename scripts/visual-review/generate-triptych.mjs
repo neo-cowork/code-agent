@@ -188,73 +188,55 @@ async function writeRedGreenRuntimeReporter(reporterPath) {
     "import fs from 'node:fs';",
     "import path from 'node:path';",
     '',
-    'function unwrapFixtureValue(val) {',
-    "  if (Array.isArray(val) && val.length >= 2 && val[1] && typeof val[1] === 'object') {",
-    '    return val[0];',
-    '  }',
-    '  return val;',
+    'const hasOwn = (obj, key) => Boolean(obj && typeof obj === "object" && Object.prototype.hasOwnProperty.call(obj, key));',
+    '',
+    'function isFixtureTuple(val) {',
+    "  return Array.isArray(val) && val.length >= 2 && Boolean(val[1]) && typeof val[1] === 'object';",
     '}',
     '',
-    'function resolveTestRuntimeBrowser(test) {',
-    "  let defaultBrowserType = 'chromium';",
-    "  let browserNameMode = 'inherit-default';",
-    "  let browserNameValue = 'chromium';",
-    '  let seenBuiltinBrowserFn = false;',
+    'function isFixtureOption(val) {',
+    '  return isFixtureTuple(val) && Boolean(val[1].option);',
+    '}',
     '',
-    '  const applyUseObject = (useObj) => {',
-    "    if (!useObj || typeof useObj !== 'object') return;",
-    "    if (Object.prototype.hasOwnProperty.call(useObj, 'defaultBrowserType')) {",
-    '      const raw = useObj.defaultBrowserType;',
-    '      if (raw !== undefined) {',
-    "        if (typeof raw === 'string' && raw.trim()) {",
-    '          defaultBrowserType = raw.trim().toLowerCase();',
-    '        } else {',
-    '          defaultBrowserType = null;',
+    '// Mirrors Playwright 1.60 FixturePool._appendFixtureList option-override interleaving',
+    '// (per-layer optionOverrides right after each fixture list that declares { option: true },',
+    '// followed by ancestor suite test.use(...) overrides). Also rejects custom browser/context/page overrides.',
+    'function resolveTestRuntimeBrowser(test) {',
+    '  const regs = new Map();',
+    '  const seenBuiltinFn = new Set();',
+    '  const TRACKED_KEYS = new Set(["defaultBrowserType", "browserName", "browser", "context", "page"]);',
+    '',
+    '  const appendFixtures = (fixturesObj, isOptionsOverride) => {',
+    "    if (!fixturesObj || typeof fixturesObj !== 'object') return;",
+    '    for (const [name, rawEntry] of Object.entries(fixturesObj)) {',
+    '      if (!TRACKED_KEYS.has(name)) continue;',
+    '      const tuple = isFixtureTuple(rawEntry);',
+    '      const tupleOpts = tuple ? rawEntry[1] : null;',
+    '      let val = tuple ? rawEntry[0] : rawEntry;',
+    '      const prev = regs.get(name) ?? null;',
+    '      const option = tupleOpts ? Boolean(tupleOpts.option) : (prev ? prev.option : false);',
+    '      let isBuiltin = false;',
+    "      if (!isOptionsOverride && typeof val === 'function' && !seenBuiltinFn.has(name)) {",
+    '        seenBuiltinFn.add(name);',
+    '        isBuiltin = true;',
+    '      }',
+    '      if (val === undefined && option && prev) {',
+    '        let orig = prev;',
+    '        while (!orig.optionOverride && orig.super) {',
+    '          orig = orig.super;',
     '        }',
+    '        val = orig.val;',
+    '        isBuiltin = orig.isBuiltin;',
     '      }',
-    '    }',
-    "    if (Object.prototype.hasOwnProperty.call(useObj, 'browserName')) {",
-    '      const raw = useObj.browserName;',
-    '      if (raw === undefined) {',
-    "        browserNameMode = 'inherit-default';",
-    "      } else if (typeof raw === 'string' && raw.trim()) {",
-    "        browserNameMode = 'literal';",
-    '        browserNameValue = raw.trim().toLowerCase();',
-    '      } else {',
-    "        browserNameMode = 'unverified';",
-    '      }',
+    '      regs.set(name, {',
+    '        val,',
+    '        isBuiltin,',
+    '        option,',
+    '        optionOverride: isOptionsOverride,',
+    '        super: prev,',
+    '      });',
     '    }',
     '  };',
-    '',
-    '  const typeFixtures = Array.isArray(test?._testType?.fixtures) ? test._testType.fixtures : [];',
-    '  for (const entry of typeFixtures) {',
-    '    const fx = entry?.fixtures;',
-    "    if (!fx || typeof fx !== 'object') continue;",
-    "    if (Object.prototype.hasOwnProperty.call(fx, 'defaultBrowserType')) {",
-    '      const raw = unwrapFixtureValue(fx.defaultBrowserType);',
-    '      if (raw !== undefined) {',
-    "        defaultBrowserType = typeof raw === 'string' && raw.trim() ? raw.trim().toLowerCase() : null;",
-    '      }',
-    '    }',
-    "    if (Object.prototype.hasOwnProperty.call(fx, 'browserName')) {",
-    '      const raw = unwrapFixtureValue(fx.browserName);',
-    '      if (raw === undefined) {',
-    "        browserNameMode = 'inherit-default';",
-    "      } else if (typeof raw === 'string' && raw.trim()) {",
-    "        browserNameMode = 'literal';",
-    '        browserNameValue = raw.trim().toLowerCase();',
-    "      } else if (typeof raw === 'function') {",
-    '        if (!seenBuiltinBrowserFn) {',
-    '          seenBuiltinBrowserFn = true;',
-    "          browserNameMode = 'inherit-default';",
-    '        } else {',
-    "          browserNameMode = 'unverified';",
-    '        }',
-    '      } else {',
-    "        browserNameMode = 'unverified';",
-    '      }',
-    '    }',
-    '  }',
     '',
     '  const parents = [];',
     '  let projectSuite = null;',
@@ -265,18 +247,56 @@ async function writeRedGreenRuntimeReporter(reporterPath) {
     '  parents.reverse();',
     '',
     '  const projectObj = projectSuite?._fullProject?.project ?? test?.parent?.project?.() ?? null;',
-    '  applyUseObject(projectObj?.use);',
+    "  const projectUse = projectObj?.use && typeof projectObj.use === 'object' ? projectObj.use : {};",
     '',
-    '  for (const suite of parents) {',
-    '    if (Array.isArray(suite?._use)) {',
-    '      for (const item of suite._use) {',
-    '        applyUseObject(item?.fixtures);',
+    '  const typeFixtures = Array.isArray(test?._testType?.fixtures) ? test._testType.fixtures : [];',
+    '  if (typeFixtures.length === 0) {',
+    '    // Minimal fallback only when _testType metadata is absent; requires explicit projectUse/suite._use.',
+    "    regs.set('defaultBrowserType', { val: 'chromium', isBuiltin: true, option: true, optionOverride: false, super: null });",
+    "    regs.set('browserName', { val: () => {}, isBuiltin: true, option: true, optionOverride: false, super: null });",
+    '    appendFixtures(projectUse, true);',
+    '  } else {',
+    '    for (const entry of typeFixtures) {',
+    '      const fx = entry?.fixtures;',
+    "      if (!fx || typeof fx !== 'object') continue;",
+    '      appendFixtures(fx, false);',
+    '      const selectedOverrides = Object.create(null);',
+    '      let hasSelected = false;',
+    '      for (const [key, value] of Object.entries(fx)) {',
+    '        if (TRACKED_KEYS.has(key) && isFixtureOption(value) && hasOwn(projectUse, key)) {',
+    '          selectedOverrides[key] = [projectUse[key], value[1]];',
+    '          hasSelected = true;',
+    '        }',
+    '      }',
+    '      if (hasSelected) {',
+    '        appendFixtures(selectedOverrides, true);',
     '      }',
     '    }',
     '  }',
     '',
-    "  if (browserNameMode === 'literal') return browserNameValue;",
-    "  if (browserNameMode === 'inherit-default' && defaultBrowserType) return defaultBrowserType;",
+    '  for (const suite of parents) {',
+    '    if (Array.isArray(suite?._use)) {',
+    '      for (const item of suite._use) {',
+    '        appendFixtures(item?.fixtures, false);',
+    '      }',
+    '    }',
+    '  }',
+    '',
+    '  for (const engineFixture of ["browser", "context", "page"]) {',
+    '    const reg = regs.get(engineFixture);',
+    '    if (reg && !reg.isBuiltin) {',
+    "      return 'unverified';",
+    '    }',
+    '  }',
+    '',
+    "  const bReg = regs.get('browserName');",
+    '  if (!bReg || bReg.isBuiltin) {',
+    "    const dReg = regs.get('defaultBrowserType');",
+    "    return typeof dReg?.val === 'string' && dReg.val.trim() ? dReg.val.trim().toLowerCase() : 'unverified';",
+    '  }',
+    "  if (typeof bReg.val === 'string' && bReg.val.trim()) {",
+    '    return bReg.val.trim().toLowerCase();',
+    '  }',
     "  return 'unverified';",
     '}',
     '',
@@ -298,7 +318,7 @@ async function writeRedGreenRuntimeReporter(reporterPath) {
     '    for (let cur = test.parent; cur; cur = cur.parent) {',
     "      if (cur._type === 'project') {",
     '        projectSuite = cur;',
-    "      } else if (cur._type === 'describe' && cur.title) {",
+    "      } else if ((cur._type === 'file' || cur._type === 'describe') && cur.title) {",
     '        suiteTitles.unshift(cur.title);',
     '      }',
     '    }',
@@ -309,7 +329,7 @@ async function writeRedGreenRuntimeReporter(reporterPath) {
     "      : (typeof proj?.__projectId === 'string' && proj.__projectId ? proj.__projectId : projectName);",
     "    const rawFile = typeof test.location?.file === 'string' ? test.location.file : '';",
     '    const relFile = rawFile',
-    '      ? path.relative(this.rootDir, rawFile).split(path.sep).join(\x27/\x27)',
+    "      ? path.relative(this.rootDir, rawFile).split(path.sep).join('/')",
     "      : '';",
     '    const browserName = resolveTestRuntimeBrowser(test);',
     '    const key = `${projectId}::${specId || JSON.stringify([relFile, ...suiteTitles, test.title ?? ""])}`;',
@@ -728,17 +748,25 @@ async function runRedGreenPhase({
     const rawReport = JSON.parse(await fs.readFile(reportJsonPath, 'utf8'));
     rawTestStats = parsePlaywrightJsonReport(rawReport);
     if (rawTestStats) {
-      rawTestStats.projectBrowsersById = {
-        ...Object.fromEntries(resolvedProjectsById.entries()),
-        ...(rawTestStats.projectBrowsersById ?? {}),
-      };
-      for (const [pName, ids] of resolvedProjectIdsByName.entries()) {
-        const existing = rawTestStats.projectIdsByName?.[pName] ?? [];
-        rawTestStats.projectIdsByName = {
-          ...(rawTestStats.projectIdsByName ?? {}),
-          [pName]: [...new Set([...existing, ...ids])],
-        };
+      const hasOwnProp = (obj, key) => Boolean(obj && typeof obj === 'object' && Object.prototype.hasOwnProperty.call(obj, key));
+      const mergedById = Object.create(null);
+      for (const [k, v] of resolvedProjectsById.entries()) mergedById[k] = v;
+      if (rawTestStats.projectBrowsersById) {
+        for (const [k, v] of Object.entries(rawTestStats.projectBrowsersById)) mergedById[k] = v;
       }
+      rawTestStats.projectBrowsersById = mergedById;
+
+      const mergedIdsByName = Object.create(null);
+      if (rawTestStats.projectIdsByName) {
+        for (const [k, v] of Object.entries(rawTestStats.projectIdsByName)) {
+          if (Array.isArray(v)) mergedIdsByName[k] = [...v];
+        }
+      }
+      for (const [pName, ids] of resolvedProjectIdsByName.entries()) {
+        const existing = hasOwnProp(mergedIdsByName, pName) ? mergedIdsByName[pName] : [];
+        mergedIdsByName[pName] = [...new Set([...existing, ...ids])];
+      }
+      rawTestStats.projectIdsByName = mergedIdsByName;
       rawTestStats.tests = rawTestStats.tests.map((t) => {
         const pId = t.projectId || t.projectName || 'default';
         let parsedIdArr = null;
@@ -763,7 +791,7 @@ async function runRedGreenPhase({
             browserVerifiedAtRuntime: runtimeBrowser !== 'unverified' && runtimeBrowser !== 'ambiguous',
           };
         }
-        const fallbackConfigBrowser = t.browserName ?? rawTestStats.projectBrowsersById?.[pId] ?? null;
+        const fallbackConfigBrowser = t.browserName ?? (rawTestStats.projectBrowsersById && Object.prototype.hasOwnProperty.call(rawTestStats.projectBrowsersById, pId) ? rawTestStats.projectBrowsersById[pId] : null);
         return {
           ...t,
           browserName: fallbackConfigBrowser,
@@ -788,9 +816,14 @@ async function runRedGreenPhase({
   for (const t of matchingTests) {
     if (t.browserName) phaseBrowsers.add(t.browserName);
   }
-  for (const pid of rawTestStats?.projectIdsByName?.[project] ?? resolvedProjectIdsByName.get(project) ?? []) {
+  const ownIdsForProject = (rawTestStats?.projectIdsByName && Object.prototype.hasOwnProperty.call(rawTestStats.projectIdsByName, project))
+    ? rawTestStats.projectIdsByName[project]
+    : (resolvedProjectIdsByName.get(project) ?? []);
+  for (const pid of ownIdsForProject) {
     if (executedPids.has(pid)) continue;
-    const mapped = rawTestStats?.projectBrowsersById?.[pid] ?? resolvedProjectsById.get(pid);
+    const mapped = (rawTestStats?.projectBrowsersById && Object.prototype.hasOwnProperty.call(rawTestStats.projectBrowsersById, pid))
+      ? rawTestStats.projectBrowsersById[pid]
+      : resolvedProjectsById.get(pid);
     if (mapped) phaseBrowsers.add(mapped);
   }
   const activeTests = phase === 'before'

@@ -922,8 +922,9 @@ if (matchedProjects.length === 0) {
   process.exit(1);
 }
 const specSourceText = fs.readFileSync(path.join(process.cwd(), specRel), 'utf8');
-const testUseMatch = specSourceText.includes('browserName: "webkit"') ? [null, 'webkit'] : null;
-const fileLevelBrowserOverride = testUseMatch ? testUseMatch[1].toLowerCase() : null;
+const hasFileUseWebkit = specSourceText.includes('test.use({ browserName: "webkit" })');
+const hasExtendNonOptionWebkit = specSourceText.includes('base.extend({ browserName: "webkit" })');
+const hasExtendCustomBrowserFn = specSourceText.includes('base.extend({ browser: async');
 if (process.env.PLAYWRIGHT_JSON_OUTPUT_FILE !== reportPath) {
   console.error('PLAYWRIGHT_JSON_OUTPUT_FILE was not set to reportPath');
   process.exit(94);
@@ -1012,31 +1013,69 @@ const expandSpecsAcrossMatchedProjects = (specs) => specs.map((sp, spIdx) => {
   return { ...sp, id: specId, tests: expandedTests };
 });
 
-const writeRuntimeBrowsers = (expandedSpecs) => {
-  const rtOut = process.env.RED_GREEN_RUNTIME_BROWSERS_FILE;
-  if (!rtOut) return;
-  const records = [];
+const runRealGeneratedRuntimeReporter = async (expandedSpecs) => {
+  const reporterModulePath = process.env.RED_GREEN_RUNTIME_REPORTER_PATH;
+  if (!reporterModulePath) return;
+  const ReporterClass = (await import(pathToFileURL(reporterModulePath).href)).default;
+  const reporter = new ReporterClass();
+  const builtinPassThrough = ({ defaultBrowserType }, use) => use(defaultBrowserType);
+  const builtinBrowser = async () => {};
+  const baseTypeFixtures = [
+    { fixtures: {} },
+    {
+      fixtures: {
+        defaultBrowserType: ['chromium', { scope: 'worker', option: true }],
+        browserName: [builtinPassThrough, { scope: 'worker', option: true }],
+        browser: [builtinBrowser, { scope: 'worker' }],
+      },
+    },
+    ...(hasExtendNonOptionWebkit ? [{ fixtures: { browserName: 'webkit' } }] : []),
+    ...(hasExtendCustomBrowserFn ? [{ fixtures: { browser: async () => ({}) } }] : []),
+  ];
+  const simulatedTests = [];
   for (const sp of expandedSpecs) {
     for (const t of sp.tests ?? []) {
-      const mp = configProjects.find((p) => (p.metadata?.redGreenProjectId ?? p.name) === t.projectId);
-      const cfgBrowser = mp?.metadata?.redGreenBrowserName ?? 'chromium';
-      const runtimeBrowser = fileLevelBrowserOverride ?? cfgBrowser;
-      records.push({
-        specId: sp.id,
-        projectId: t.projectId,
-        projectName: t.projectName,
-        file: specRel,
-        trail: [specRel, sp.title],
-        browserName: runtimeBrowser,
+      const mp = configProjects.find((p) => (p.metadata?.redGreenProjectId ?? p.name) === t.projectId) ?? {
+        name: t.projectName,
+        use: {},
+      };
+      const projectSuite = {
+        _type: 'project',
+        title: t.projectName,
+        _use: [],
+        _fullProject: {
+          project: {
+            __projectId: t.projectId,
+            name: t.projectName,
+            use: mp.use ?? {},
+          },
+        },
+        parent: { _type: 'root', title: '', _use: [] },
+      };
+      const fileSuite = {
+        _type: 'file',
+        title: specRel,
+        _use: hasFileUseWebkit ? [{ fixtures: { browserName: 'webkit' } }] : [],
+        parent: projectSuite,
+      };
+      simulatedTests.push({
+        id: sp.id,
+        title: sp.title,
+        _projectId: t.projectId,
+        _testType: { fixtures: baseTypeFixtures },
+        location: { file: path.join(process.cwd(), specRel), line: 1, column: 1 },
+        parent: fileSuite,
       });
     }
   }
-  fs.writeFileSync(rtOut, JSON.stringify(records), 'utf8');
+  reporter.onBegin({ rootDir: process.cwd() }, { allTests: () => simulatedTests });
+  for (const st of simulatedTests) reporter.onTestEnd(st);
+  reporter.onEnd();
 };
 
-const makeReport = (specs, stats, errors = []) => {
+const makeReport = async (specs, stats, errors = []) => {
   const expandedSpecs = expandSpecsAcrossMatchedProjects(specs);
-  writeRuntimeBrowsers(expandedSpecs);
+  await runRealGeneratedRuntimeReporter(expandedSpecs);
   return {
     config: {
       projects: configProjects.map((p) => ({
@@ -1058,11 +1097,11 @@ fs.writeFileSync(traceZipPath, 'PK-stub-trace');
 
 let exitCode = isFixed ? 0 : 1;
 let report = isFixed
-  ? makeReport(
+  ? await makeReport(
       [{ title: 'fixes widget regression', tests: [{ projectName: requestedProject, status: 'expected', results: [{ status: 'passed', attachments: pngAttachment }] }] }],
       { expected: 1, unexpected: 0, flaky: 0, skipped: 0 },
     )
-  : makeReport(
+  : await makeReport(
       [{
         title: 'fixes widget regression',
         tests: [{
@@ -1084,11 +1123,11 @@ if (mode === 'snapshot-assertion-mixed-pngs') {
   const badgeDiff = writePng(Buffer.from(${JSON.stringify(badgePngB64)}, 'base64'), 'badge-diff.png');
   exitCode = isFixed ? 0 : 1;
   report = isFixed
-    ? makeReport(
+    ? await makeReport(
         [{ title: 'fixes widget regression', tests: [{ projectName: requestedProject, status: 'expected', results: [{ status: 'passed', attachments: pngAttachment }] }] }],
         { expected: 1, unexpected: 0, flaky: 0, skipped: 0 },
       )
-    : makeReport(
+    : await makeReport(
         [{
           title: 'fixes widget regression',
           tests: [{
@@ -1114,14 +1153,14 @@ if (mode === 'snapshot-assertion-mixed-pngs') {
 if (mode === 'multi-test-attachment-pairing') {
   exitCode = isFixed ? 0 : 1;
   report = isFixed
-    ? makeReport(
+    ? await makeReport(
         [
           { title: 'always green smoke', tests: [{ projectName: 'chromium', status: 'expected', results: [{ status: 'passed', attachments: greenAttachment }] }] },
           { title: 'fixes widget regression', tests: [{ projectName: 'chromium', status: 'expected', results: [{ status: 'passed', attachments: pngAttachment }] }] },
         ],
         { expected: 2, unexpected: 0, flaky: 0, skipped: 0 },
       )
-    : makeReport(
+    : await makeReport(
         [
           { title: 'always green smoke', tests: [{ projectName: 'chromium', status: 'expected', results: [{ status: 'passed', attachments: greenAttachment }] }] },
           {
@@ -1141,7 +1180,7 @@ if (mode === 'multi-test-attachment-pairing') {
       );
 } else if (mode === 'base-click-with-expect-snippet' && phase === 'before') {
   exitCode = 1;
-  report = makeReport(
+  report = await makeReport(
     [{
       title: 'fixes widget regression',
       tests: [{
@@ -1166,11 +1205,11 @@ if (mode === 'multi-test-attachment-pairing') {
 } else if (mode === 'base-webkit-project-mismatch') {
   exitCode = isFixed ? 0 : 1;
   report = isFixed
-    ? makeReport(
+    ? await makeReport(
         [{ title: 'fixes widget regression', tests: [{ projectName: 'webkit', status: 'expected', results: [{ status: 'passed', attachments: pngAttachment }] }] }],
         { expected: 1, unexpected: 0, flaky: 0, skipped: 0 },
       )
-    : makeReport(
+    : await makeReport(
         [{
           title: 'fixes widget regression',
           tests: [{
@@ -1183,13 +1222,13 @@ if (mode === 'multi-test-attachment-pairing') {
       );
 } else if (mode === 'base-unexpected-pass') {
   exitCode = 0;
-  report = makeReport(
+  report = await makeReport(
     [{ title: 'fixes widget regression', tests: [{ projectName: 'chromium', status: 'expected', results: [{ status: 'passed' }] }] }],
     { expected: 1, unexpected: 0, flaky: 0, skipped: 0 },
   );
 } else if (mode === 'head-unexpected-fail') {
   exitCode = 1;
-  report = makeReport(
+  report = await makeReport(
     [{
       title: 'fixes widget regression',
       tests: [{
@@ -1205,7 +1244,7 @@ if (mode === 'multi-test-attachment-pairing') {
   report = makeReport([], { expected: 0, unexpected: 0, flaky: 0, skipped: 0 }, [{ message: 'Cannot find module playwright' }]);
 } else if (mode === 'base-page-crash' && phase === 'before') {
   exitCode = 1;
-  report = makeReport(
+  report = await makeReport(
     [{
       title: 'fixes widget regression',
       tests: [{
@@ -1218,19 +1257,19 @@ if (mode === 'multi-test-attachment-pairing') {
   );
 } else if (mode === 'head-empty-results' && phase === 'after') {
   exitCode = 0;
-  report = makeReport(
+  report = await makeReport(
     [{ title: 'fixes widget regression', tests: [{ projectName: 'chromium', status: 'expected', results: [] }] }],
     { expected: 1, unexpected: 0, flaky: 0, skipped: 0 },
   );
 } else if (mode === 'base-timeout' && phase === 'before') {
   exitCode = 1;
-  report = makeReport(
+  report = await makeReport(
     [{ title: 'fixes widget regression', tests: [{ projectName: 'chromium', status: 'unexpected', results: [{ status: 'timedOut' }] }] }],
     { expected: 0, unexpected: 1, flaky: 0, skipped: 0 },
   );
 } else if (mode === 'head-skip-escape' && phase === 'after') {
   exitCode = 0;
-  report = makeReport(
+  report = await makeReport(
     [
       { title: 'fixes widget regression', tests: [{ projectName: 'chromium', status: 'skipped', results: [{ status: 'skipped' }] }] },
       { title: 'unrelated dummy test', tests: [{ projectName: 'chromium', status: 'expected', results: [{ status: 'passed' }] }] },
@@ -1584,6 +1623,86 @@ process.exit(exitCode);
     expect(sanitizedUnmapped.tests[0].attachments).toEqual([
       { name: 'unarchived-rel', contentType: 'image/png', archived: false },
     ]);
+
+    // 7) test.extend({ browserName: "webkit" }) (non-option fixture) overrides project.use.browserName="chromium" via real generated reporter
+    const extendWebkitDir = path.join(dir, 'extend-non-option-webkit');
+    const extendWebkitRepo = await createMiniGitRepo(extendWebkitDir, {
+      configSource: 'export default { projects: [{ name: "chromium", use: { browserName: "chromium" } }] };\n',
+      specSource: 'const test = base.extend({ browserName: "webkit" });\n',
+    });
+    const extendWebkitOut = path.join(dir, 'evidence-extend-webkit');
+    const extendWebkitRes = await runCli(triptychScript, [
+      '--mode', 'red-green',
+      '--base', extendWebkitRepo.baseSha,
+      '--head', extendWebkitRepo.headSha,
+      '--spec', extendWebkitRepo.specRel,
+      '--out-dir', extendWebkitOut,
+      '--playwright-bin', plainPw,
+    ], { cwd: extendWebkitRepo.repoDir });
+    expect(extendWebkitRes.code).toBe(0);
+    const extendWebkitReceipt = JSON.parse(await fs.readFile(path.join(extendWebkitOut, 'red-green-receipt.json'), 'utf8'));
+    expect(extendWebkitReceipt).toMatchObject({
+      project: 'chromium',
+      browser: 'webkit',
+      formal: false,
+      evidenceTier: 'local-preview',
+    });
+
+    // 8) Custom browser fixture override base.extend({ browser: async ... }) marks browser unverified (formal=false)
+    const customBrowserFnDir = path.join(dir, 'extend-custom-browser-fn');
+    const customBrowserFnRepo = await createMiniGitRepo(customBrowserFnDir, {
+      configSource: 'export default { projects: [{ name: "chromium", use: { browserName: "chromium" } }] };\n',
+      specSource: 'const test = base.extend({ browser: async ({}, use) => use({}) });\n',
+    });
+    const customBrowserFnOut = path.join(dir, 'evidence-custom-browser-fn');
+    const customBrowserFnRes = await runCli(triptychScript, [
+      '--mode', 'red-green',
+      '--base', customBrowserFnRepo.baseSha,
+      '--head', customBrowserFnRepo.headSha,
+      '--spec', customBrowserFnRepo.specRel,
+      '--out-dir', customBrowserFnOut,
+      '--playwright-bin', plainPw,
+    ], { cwd: customBrowserFnRepo.repoDir });
+    expect(customBrowserFnRes.code).toBe(0);
+    const customBrowserFnReceipt = JSON.parse(await fs.readFile(path.join(customBrowserFnOut, 'red-green-receipt.json'), 'utf8'));
+    expect(customBrowserFnReceipt.formal).toBe(false);
+    expect(() => evaluateRedGreenContract({
+      baseSha: customBrowserFnReceipt.baseSha,
+      headSha: customBrowserFnReceipt.headSha,
+      spec: customBrowserFnReceipt.spec,
+      config: customBrowserFnReceipt.config,
+      project: 'chromium',
+      baseExitCode: 1,
+      headExitCode: 0,
+      baseTestStats: customBrowserFnReceipt.baseTestStats,
+      headTestStats: customBrowserFnReceipt.headTestStats,
+      before: customBrowserFnReceipt.before,
+      after: customBrowserFnReceipt.after,
+      platform: 'linux',
+      formal: true,
+    })).toThrow(/requires verified runtime browser="chromium"/);
+
+    // 9) Legal Playwright project named "constructor" does not collide with Object.prototype
+    const protoProjDir = path.join(dir, 'proto-constructor-proj');
+    const protoProjRepo = await createMiniGitRepo(protoProjDir, {
+      configSource: 'export default { projects: [{ name: "constructor", use: { browserName: "webkit" } }, { name: "chromium", use: { browserName: "chromium" } }] };\n',
+    });
+    const protoProjOut = path.join(dir, 'evidence-proto-constructor');
+    const protoProjRes = await runCli(triptychScript, [
+      '--mode', 'red-green',
+      '--project', 'chromium',
+      '--base', protoProjRepo.baseSha,
+      '--head', protoProjRepo.headSha,
+      '--spec', protoProjRepo.specRel,
+      '--out-dir', protoProjOut,
+      '--playwright-bin', plainPw,
+    ], { cwd: protoProjRepo.repoDir });
+    expect(protoProjRes.code).toBe(0);
+    const protoProjReceipt = JSON.parse(await fs.readFile(path.join(protoProjOut, 'red-green-receipt.json'), 'utf8'));
+    expect(protoProjReceipt).toMatchObject({
+      project: 'chromium',
+      browser: 'chromium',
+    });
   });
 
   it('refuses receipt on missing PNG/video, corrupt PNG, infra crash, base PASS, head FAIL, and path traversal', async () => {

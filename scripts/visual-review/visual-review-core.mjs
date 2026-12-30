@@ -1067,8 +1067,11 @@ export function parsePlaywrightJsonReport(report) {
   let flaky = Number.isFinite(report.stats?.flaky) ? report.stats.flaky : 0;
   let skipped = Number.isFinite(report.stats?.skipped) ? report.stats.skipped : 0;
 
-  const projectBrowsersById = {};
-  const projectIdsByName = {};
+  const hasOwn = (obj, key) => Boolean(obj && typeof obj === 'object' && Object.prototype.hasOwnProperty.call(obj, key));
+  const ownGet = (obj, key) => (hasOwn(obj, key) ? obj[key] : undefined);
+
+  const projectBrowsersById = Object.create(null);
+  const projectIdsByName = Object.create(null);
   if (Array.isArray(report.config?.projects)) {
     const usedFallbackIds = new Set();
     const totalProjects = report.config.projects.length;
@@ -1093,7 +1096,7 @@ export function parsePlaywrightJsonReport(report) {
         usedFallbackIds.add(pId);
       }
       const nameKey = pName || 'default';
-      if (!projectIdsByName[nameKey]) projectIdsByName[nameKey] = [];
+      if (!hasOwn(projectIdsByName, nameKey)) projectIdsByName[nameKey] = [];
       if (!projectIdsByName[nameKey].includes(pId)) {
         projectIdsByName[nameKey].push(pId);
       }
@@ -1106,9 +1109,9 @@ export function parsePlaywrightJsonReport(report) {
     }
   }
 
-  const projectBrowsers = {};
+  const projectBrowsers = Object.create(null);
   for (const [pName, ids] of Object.entries(projectIdsByName)) {
-    const browsers = [...new Set(ids.map((id) => projectBrowsersById[id]).filter(Boolean))];
+    const browsers = [...new Set(ids.map((id) => ownGet(projectBrowsersById, id)).filter(Boolean))];
     if (browsers.length === 1) {
       projectBrowsers[pName] = browsers[0];
     } else if (browsers.length > 1) {
@@ -1133,19 +1136,23 @@ export function parsePlaywrightJsonReport(report) {
             const rawProjectId = typeof test?.projectId === 'string' && test.projectId
               ? test.projectId
               : '';
-            const matchingIds = projectIdsByName[projectName] ?? [];
+            const matchingIds = Array.isArray(ownGet(projectIdsByName, projectName))
+              ? ownGet(projectIdsByName, projectName)
+              : [];
             const projectId = rawProjectId || (matchingIds.length === 1 ? matchingIds[0] : projectName);
             const explicitBrowser = typeof test?.browserName === 'string' && test.browserName.trim()
               ? test.browserName.trim().toLowerCase()
               : null;
             let browserName = explicitBrowser;
             if (!browserName) {
-              if (rawProjectId && projectBrowsersById[rawProjectId]) {
-                browserName = projectBrowsersById[rawProjectId];
-              } else if (matchingIds.length === 1 && projectBrowsersById[matchingIds[0]]) {
-                browserName = projectBrowsersById[matchingIds[0]];
+              const byRawPid = rawProjectId ? ownGet(projectBrowsersById, rawProjectId) : undefined;
+              const bySinglePid = matchingIds.length === 1 ? ownGet(projectBrowsersById, matchingIds[0]) : undefined;
+              if (typeof byRawPid === 'string' && byRawPid) {
+                browserName = byRawPid;
+              } else if (typeof bySinglePid === 'string' && bySinglePid) {
+                browserName = bySinglePid;
               } else if (matchingIds.length > 1) {
-                const candidateBrowsers = [...new Set(matchingIds.map((id) => projectBrowsersById[id]).filter(Boolean))];
+                const candidateBrowsers = [...new Set(matchingIds.map((id) => ownGet(projectBrowsersById, id)).filter(Boolean))];
                 browserName = candidateBrowsers.length > 1 ? 'ambiguous' : (candidateBrowsers[0] ?? null);
               }
             }
@@ -1341,10 +1348,16 @@ function summarizePhaseBrowserIdentity(requiredTests, allTests, statsObj, expect
 
   // For any matching projectId that had 0 executed test entries (e.g. duplicate project filtered by testMatch),
   // still include its configured browser so duplicate-project conflicts never slip through silently.
-  const projectIds = statsObj?.projectIdsByName?.[expectedProject] ?? [];
+  const ownLookup = (obj, key) => (
+    obj && typeof obj === 'object' && Object.prototype.hasOwnProperty.call(obj, key)
+      ? obj[key]
+      : undefined
+  );
+  const rawProjectIds = ownLookup(statsObj?.projectIdsByName, expectedProject);
+  const projectIds = Array.isArray(rawProjectIds) ? rawProjectIds : [];
   for (const pid of projectIds) {
     if (executedProjectIds.has(pid)) continue;
-    const mapped = statsObj?.projectBrowsersById?.[pid];
+    const mapped = ownLookup(statsObj?.projectBrowsersById, pid);
     if (typeof mapped === 'string' && mapped.trim()) {
       const norm = mapped.trim().toLowerCase();
       if (norm === 'ambiguous' || norm === 'unverified') {
@@ -1356,7 +1369,7 @@ function summarizePhaseBrowserIdentity(requiredTests, allTests, statsObj, expect
   }
 
   if (projectIds.length === 0 && projectTests.length === 0) {
-    const legacyMapped = statsObj?.projectBrowsers?.[expectedProject];
+    const legacyMapped = ownLookup(statsObj?.projectBrowsers, expectedProject);
     if (typeof legacyMapped === 'string' && legacyMapped.trim()) {
       const norm = legacyMapped.trim().toLowerCase();
       if (norm === 'ambiguous' || norm === 'unverified') {
