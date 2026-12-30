@@ -274,6 +274,43 @@ describe('delegated shell time limit', () => {
     expect(sendMessage).not.toHaveBeenCalled();
   });
 
+  function startLogged(displayed: string) {
+    writeFileSync(join(workspace, 'weekly.sh'), '#!/bin/sh\nsleep 10\n', { mode: 0o700 });
+    return launch(first().id, 200, 'sh ./weekly.sh', displayed);
+  }
+  function inFlight(name: string, command?: string) {
+    manager.emit('agent', sessionId, { type: 'tool_call_start', data: { id: 'now', name, arguments: command ? { command } : {} } }, first().id);
+  }
+
+  // Real run: the helper kept the script's output in a log and read that log while it waited. The status said "in progress".
+  it.each([
+    ['./weekly.sh', 'Bash', 'sleep 570; echo "=== progress ==="; wc -l < weekly.log; tail -3 weekly.log'],
+    ['./weekly.sh > weekly.log 2>&1', 'Bash', 'sleep 570; wc -l < "weekly.log"'],
+    ['./weekly.sh >> logs/weekly.log', 'Bash', 'ps -eo pid,etime,comm | grep -E "weekly\\.sh|sleep 6" | head -5'],
+    ['./weekly.sh > /dev/null 2>&1', 'Bash', "cd . && file ./weekly.sh; echo 'exit; code' $?"],
+    ['./weekly.sh', 'read_file', undefined],
+    ['./weekly.sh', 'TaskManager', undefined],
+  ])('knows that %s stopped while the helper only looks with %s: %s', async (displayed, name, command) => {
+    const id = first().id;
+    await expired(startLogged(displayed));
+    inFlight(name, command);
+    expect((await query()).output).toContain('Nothing is running');
+    expect(await retryFromNotice('backup-run-2', 'Weekly backup again', '在后台重新运行 ./weekly.sh，跑完汇报。')).toMatchObject({ outcome: 'accepted' });
+    expect(center.active(sessionId)).toMatchObject([{ submissionKey: 'backup-run-2', status: 'running' }]);
+    expect(center.list(sessionId).find((task) => task.id === id)?.status).toBe('cancelled');
+    expect(manager.startBackgroundTask.mock.calls[1][2]).toContain(`Use Bash once with command "${displayed}" in the current workspace`);
+  });
+
+  it.each([
+    'wc -l < weekly.log > count.txt', 'tail -3 weekly.log | tee copy.txt', 'cat << EOF > note.txt\nls\nEOF', 'cat <(rm weekly.log)',
+    'echo "$HOME"; rm "weekly.log"', 'echo "\\\\$(rm weekly.log)"', 'echo "exit: $?"; rm "weekly.log"', "echo it\\'s; rm 'weekly.log'", '"rm" weekly.log', 'echo "a\nb"; rm "weekly.log"',
+  ])('still protects a helper that is in the middle of: %s', async (command) => {
+    await expired(startLogged('./weekly.sh'));
+    inFlight('Bash', command);
+    expect((await query()).output).not.toContain('Nothing is running');
+    expect(manager.cancelBackgroundTask).not.toHaveBeenCalled();
+  });
+
   it.each(['Run report.sh again.', 'Run my-weekly.sh again.', 'Run weekly.sh.bak again.', 'Run archive/weekly.sh again.', 'Send the weekly report again.', 'Compare it with https://example.com/weekly.sh first.'])(
     'leaves other work alone when the re-run turn drafts: %s', async (plan) => {
       mkdirSync(join(workspace, 'archive'));

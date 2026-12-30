@@ -17,16 +17,28 @@ import type { SessionTaskSlotLedger } from './sessionTaskSlotLedger';
 
 interface Launch {
   running: boolean;
-  script?: { command: string; cwd: string };
+  script?: { command: string; file: string; cwd: string };
   limitMs?: number;
 }
 
 function isProgressPoll(command: string): boolean {
   // Recognize only simple observations. Substitutions, file writes and unknown
   // stages may have side effects and must not be interrupted to admit a retry.
-  return command.replace(/(?:\d?>\s*\/dev\/null(?=$|[\s;&|])|2>&1)/g, '').split(/&&|[;|\n]/).every((part) =>
-    !part.trim() || /^(?:sleep|ps|pgrep|ls|stat|du|df|pwd|wc|tail|head|cat|grep|date|test|echo)(?:\s+[^&><`$()]*)?$/.test(part.trim()));
+  // Quoted text is one word, whatever it holds. A quote left over means the pairing is unclear.
+  const plain = command.replaceAll('$?', '_').replace(/\\.|'[^'\n]*'|"(?:[^"$`\\\n]|\\.)*"/g, '_')
+    .replace(/\d?>\s*\/dev\/null(?=$|[\s;&|])|2>&1|<\s*[^\s;&|<>`$()]+/g, ''); // Reading a file is an observation too.
+  return !/["']/.test(plain) && plain.split(/&&|[;|\n]/).every((part) =>
+    !part.trim() || /^(?:sleep|ps|pgrep|ls|stat|file|du|df|cd|pwd|wc|tail|head|cat|grep|date|test|echo)(?:\s+[^&><`$()]*)?$/.test(part.trim()));
 }
+
+// Used for a finished step and for one still in flight: both ask whether the helper did more than look.
+function onlyLooks(tool: string, command: string | undefined): boolean {
+  return READ_ONLY_TOOLS.has(tool) || SESSION_PLANNING_STATE_TOOLS.has(tool) || tool === 'Process'
+    || (command !== undefined && isProgressPoll(command));
+}
+
+// "./name", also with its output kept in a log.
+const OWN_SCRIPT = /^(\.\/[\w.-]+)(?:[ \t]+(?:\d?>&\d|[\d&]?>{1,2}[ \t]*[\w./~-]+))*$/;
 
 // Longest path worth reading back from a mention. It also bounds the lookups below.
 const LONGEST_PATH = 1024;
@@ -89,9 +101,8 @@ export class DelegatedCommands {
     const launch: Launch = { running: state?.status === 'running' };
     // Bash retains the normalized command separately from the sandbox launcher.
     const command = state?.displayCommand ?? state?.command;
-    if (state && command && /^\.\/[\w.-]+$/.test(command) && command !== './..' && command !== './.') {
-      launch.script = { command, cwd: state.cwd };
-    }
+    const file = command && OWN_SCRIPT.exec(command)?.[1];
+    if (state && file && file !== './..' && file !== './.') launch.script = { command, file, cwd: state.cwd };
     const previous = this.stoppedByLimit(taskId);
     commands.set(shellId, launch);
     if (launch.running) this.running.set(shellId, { launch, taskId, refresh });
@@ -114,10 +125,9 @@ export class DelegatedCommands {
   // request to redo delivered work or interrupt the helper between edits. This holds
   // for the whole assignment, also for work done before the command was launched.
   noteForegroundWork(id: string, tool: string | undefined, command: string | undefined): void {
-    if (!tool || READ_ONLY_TOOLS.has(tool) || SESSION_PLANNING_STATE_TOOLS.has(tool) || tool === 'Process') return;
     // Unknown tools may send, submit or change data. Only known observations
     // and a shell result with no foreground command are safe to ignore.
-    if (command ? isProgressPoll(command) : isBashToolName(tool)) return;
+    if (!tool || onlyLooks(tool, command) || (!command && isBashToolName(tool))) return;
     this.foregroundWork.add(id);
   }
 
@@ -152,9 +162,7 @@ export class DelegatedCommands {
     if (!commandLimitMs) return { ...task };
     if (task.status === 'running') {
       for (const [id, tool] of tools) {
-        if (!id.startsWith(task.id + ':') || /^(?:Process|Read|Glob|Grep|ListDirectory)$/i.test(tool)) continue;
-        const command = commands.get(id);
-        if (!command || !isProgressPoll(command)) return { ...task };
+        if (id.startsWith(task.id + ':') && !onlyLooks(tool, commands.get(id))) return { ...task };
       }
     }
     return { ...task, commandLimitMs };
@@ -193,7 +201,7 @@ export class DelegatedCommands {
       if (!old.commandLimitMs || old.workspaceScope.primaryRoot !== root) return [];
       const commands = this.launches.get(old.id);
       const script = commands && [...commands.values()].at(-1)?.script;
-      if (script?.cwd !== root || !namesScript(plan, root, script.command)) return [];
+      if (script?.cwd !== root || !namesScript(plan, root, script.file)) return [];
       return [{ old, script }];
     });
     // Several attempts of one assignment are still one command.

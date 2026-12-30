@@ -54,6 +54,8 @@ Status checks distinguish a helper doing foreground work from one polling
 for progress. The full response retains terminal results. Both full and
 repeated answers identify an outstanding approval alongside the command
 timeout. Cards use structured outcome flags to keep command details private.
+Reading a log with "wc -l < file", quoted text with a separator in it and a
+read-only tool still in flight count as looking, not as foreground work.
 
 The host compares a queued or running retry against the draft's original
 output targets, even when the displayed plan only contains the user's
@@ -82,7 +84,8 @@ name no longer reach its users or the saved result text.
 
 A re-run draft is matched to the stopped script by its file name, with or
 without "./" and even when the draft misremembers the folder. The helper then
-gets the recorded command instead of the draft's spelling. A path to another
+gets the recorded command instead of the draft's spelling. A script whose
+output was sent to a log is matched as well and keeps that log. A path to another
 existing script, a longer file name or an extensionless bare word does not
 match. Two stopped scripts in one draft are not resolved by guessing.
 Approval of the recorded command and denial work as before.
