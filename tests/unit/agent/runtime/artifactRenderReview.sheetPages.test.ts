@@ -259,7 +259,8 @@ describe('applyDeliverableCloseGates：表格按整表一页出图', () => {
     expect(toReport).toContain('图表、图片或形状盖住了单元格里的文字或数字');
     expect(normal).toContain('右对齐的数字或日期紧挨着下一列左对齐的文字，而每个字都完整');
     expect(normal).toContain('两列之间没有竖线');
-    expect(normal).toContain('说不出具体缺了什么，就不要报告');
+    expect(toReport).toContain('一句话写到图表边上就断了，后半句看不到，也算被盖住');
+    expect(normal).toContain('每个字、每句话都完整，就不要报告');
     expect(docPrompt).toContain('你是文档版面审查员');
     expect(docPrompt).not.toContain('表格的正常样子');
   });

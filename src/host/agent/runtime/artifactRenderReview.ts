@@ -193,7 +193,7 @@ severity: high（严重影响观看）| medium（明显缺陷）| low（微调�
   if (kind === 'xlsx') {
     return `你是表格版面审查员。请看这张「${kind}」第 ${pageNumber} 张工作表的渲染图。按这个顺序检查，只报告让人读不到或读错内容的问题：
 1. overflow：单元格里的字缺了一截、数字显示成 ####、长句被右边的单元格挡住后半句
-2. overlap：图表、图片或形状盖住了单元格里的文字或数字
+2. overlap：图表、图片或形状盖住了单元格里的文字或数字。一句话写到图表边上就断了，后半句看不到，也算被盖住
 3. cramped：行高太小，字的上下被切掉
 4. low_contrast：文字与底色对比过低、难以阅读
 5. template_residue：占位框/示例水印/中文缺字方块(□)残留
@@ -203,12 +203,12 @@ severity: high（严重影响观看）| medium（明显缺陷）| low（微调�
 - 没有网格线、网格线很淡，或两列之间没有竖线
 - 表格或图表旁边有空白
 
-报告 overflow 或 overlap 前，先确认是哪个单元格、缺了或被盖住了哪些字。说不出具体缺了什么，就不要报告。
+报告 overflow 或 overlap 前，先确认字在哪里断掉或被盖住。每个字、每句话都完整，就不要报告。
 
 只返回 JSON，不要其他文字：
 {"passed": true, "issues": []}
 或
-{"passed": false, "issues": [{"kind": "overlap", "description": "写出哪个单元格、哪些字看不到，不要照抄本说明", "severity": "high"}]}
+{"passed": false, "issues": [{"kind": "overlap", "description": "写出哪句话或哪个数字在哪里断掉，不要照抄本说明", "severity": "high"}]}
 kind 只能是 overflow | overlap | cramped | low_contrast | template_residue
 severity: high（内容读不到）| medium（明显难看）| low（微调）`;
   }
