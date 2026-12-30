@@ -130,7 +130,7 @@ describe('calendar_create_event start_local/end_local through ToolExecutor.execu
       expect(request.details).not.toHaveProperty('start_local');
       expect(request.details).not.toHaveProperty('end_local');
       const preview = (request.details as { preview?: { diff?: string } }).preview;
-      expect(preview?.diff).toContain(`Start: ${new Date(startMs).toLocaleString('zh-CN', { timeZone: zone })}`);
+      expect(preview?.diff).toContain(`开始: ${new Date(startMs).toLocaleString('zh-CN', { timeZone: zone })}`);
       return true;
     });
     mocks.connectorExecute.mockResolvedValue(eventData('Weekly sync', startMs, endMs ?? startMs + 1_800_000));
@@ -153,7 +153,7 @@ describe('calendar_create_event start_local/end_local through ToolExecutor.execu
       return false;
     });
     await executor(requestPermission).execute('calendar_create_event', { title: 'Weekly sync', start_local: '2026-11-16 15:00' }, { sessionId: `cal-${++session}` });
-    expect(diff).toContain('Start: 2026/11/16 15:00:00');
+    expect(diff).toContain('开始: 2026/11/16 15:00:00');
   });
 
   it('rejects a nonexistent DST-gap time (2026-03-08 02:30 America/Los_Angeles) before the card', async () => {
@@ -304,8 +304,8 @@ describe('calendar_create_event notes', () => {
       { sessionId: `cal-${++session}` },
     );
     expect(result).toMatchObject({ success: true });
-    expect(diff).toContain(`Notes: ${notes}`);
-    expect(diff).toContain('Start: 2026/11/16 15:00:00');
+    expect(diff).toContain(`备注: ${notes}`);
+    expect(diff).toContain('开始: 2026/11/16 15:00:00');
     expect(mocks.connectorExecute).toHaveBeenCalledWith('create_event', { title: '周会', start_ms: startMs, notes });
   });
 

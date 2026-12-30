@@ -35,7 +35,16 @@ const NOUNS: Record<string, { zh: string; one: string; many: string }> = {
 };
 
 // 已知写类工具的参数名 → 用户语言。不认识的参数只显示值，不露英文键（N-APPROVAL-CARD…-NAMES 取舍）。
+const SHEET_OPERATIONS: Record<string, { zh: string; en: string }> = {
+  formula: { zh: '写入内容', en: 'Write content' },
+  format: { zh: '调整格式', en: 'Change formatting' },
+  merge: { zh: '合并单元格', en: 'Merge cells' },
+  picture: { zh: '插入图片', en: 'Insert a picture' },
+};
+
 const PARAM_LABELS: Record<string, { zh: string; en: string }> = {
+  rangeData: SHEET_OPERATIONS.formula,
+  range_data: SHEET_OPERATIONS.formula,
   start_time: { zh: '开始时间', en: 'Start time' },
   end_time: { zh: '结束时间', en: 'End time' },
   summary: { zh: '标题', en: 'Title' },
@@ -59,12 +68,6 @@ const PARAM_LABELS: Record<string, { zh: string; en: string }> = {
 };
 
 const SHEET_OPERATION_PREFIX = 'cell_operation_type_';
-const SHEET_OPERATIONS: Record<string, { zh: string; en: string }> = {
-  formula: { zh: '写入内容', en: 'Write content' },
-  format: { zh: '调整格式', en: 'Change formatting' },
-  merge: { zh: '合并单元格', en: 'Merge cells' },
-  picture: { zh: '插入图片', en: 'Insert a picture' },
-};
 
 /** `cell_operation_type_merge` and `merge` are the same online-sheet operation. */
 export function sheetOperationCode(value: string): string {

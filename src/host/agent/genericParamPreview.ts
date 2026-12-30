@@ -70,7 +70,8 @@ export function describeParamValue(key: string, value: unknown, locale: HostUiLo
     const entries = (isList ? node.map((item): [string, unknown] => [name, item]) : Object.entries(node))
       .filter(([childKey, child]) => {
         if (!isShown(childKey, child)) return false;
-        if (!isList && !allowStructuredArgumentKeys && !isSensitiveLogKey(childKey)) {
+        const hasSheetOp = typeof child === 'string' && Boolean(sheetOperationLabel(childKey, child, locale));
+        if (!isList && !allowStructuredArgumentKeys && !isSensitiveLogKey(childKey) && !hasSheetOp) {
           return Boolean(findToolParamLabel(childKey, locale) ?? catalogConnectorParamLabel(childKey, locale));
         }
         return true;
@@ -87,11 +88,12 @@ export function describeParamValue(key: string, value: unknown, locale: HostUiLo
       }
       const text = render(childKey, child, depth + 1, secretValue && childKey === 'value', left);
       if (!text) continue;
+      const hasSheetOp = typeof child === 'string' && Boolean(sheetOperationLabel(childKey, child, locale));
       const registeredChildLabel = findToolParamLabel(childKey, locale) ?? catalogConnectorParamLabel(childKey, locale);
       const label = isList
         ? undefined
         : registeredChildLabel ?? (allowStructuredArgumentKeys ? cleanPreviewText(childKey) : undefined);
-      if (!isList && !label) continue;
+      if (!isList && !label && !hasSheetOp) continue;
       const shown = !isList && typeof child === 'object' ? copy.group(text) : text;
       parts.push(label ? copy.labelled(label, shown) : shown);
       left -= shown.length;

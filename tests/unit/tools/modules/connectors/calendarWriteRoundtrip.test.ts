@@ -38,8 +38,6 @@ import { calendarDeleteEventModule } from '../../../../../src/host/tools/modules
 import { calendarModule } from '../../../../../src/host/tools/modules/connectors/calendar';
 import { undoCalendarDelete } from '../../../../../src/host/tools/modules/connectors/calendarUndo';
 import { calendarApprovalDetails } from '../../../../../src/host/tools/modules/connectors/calendarApprovalDetails';
-import { decorateApprovalRequest } from '../../../../../src/host/tools/approvalRequestDetails';
-import { getConfirmationGate } from '../../../../../src/host/agent/confirmationGate';
 import { useDarwinPlatform } from '../../../connectors/fakeCalendarBridge';
 
 useDarwinPlatform();

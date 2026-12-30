@@ -742,23 +742,23 @@ function DetailItem({ label, value, isPath, abbreviatePath, fullPathOverride, pa
           })()
         : presentApprovalPath(value, locale, pathDisplay, pathContext))
     : visibleValue;
-  const expandedFullPath = isPath
+  const expandedTargetText = isPath
     ? redactCredentialText(fullPathOverride !== undefined ? fullPathOverride : redactedValue)
     : redactedValue;
-  const canExpandFullPath = Boolean(isPath && fullPathText !== expandedFullPath);
+  const canExpandFullPath = Boolean(isPath && fullPathText !== expandedTargetText);
   // 工作区 ./、家目录 ~/、上传/临时位置词与批量图保持简写 title 不泄露私有根前缀；
   // 其余外部路径（如 /etc/ssh/sshd_config vs /tmp/ssh/sshd_config）折叠态保留已脱敏完整路径 title 便于悬停区分。
   const isExternalShortenedPath = Boolean(
     isPath
     && fullPathOverride === undefined
     && !placedUploadOrTemp
-    && fullPathText !== expandedFullPath
+    && fullPathText !== expandedTargetText
     && !fullPathText.startsWith('./')
     && !fullPathText.startsWith('.\\')
     && !fullPathText.startsWith('~/')
     && !fullPathText.startsWith('~\\'),
   );
-  const pathTitle = isExternalShortenedPath ? expandedFullPath : fullPathText;
+  const pathTitle = isExternalShortenedPath ? expandedTargetText : fullPathText;
   const rawDisplayValue = isCode && pathContext && !revealed ? formatApprovalCommand(fullPathText, pathContext) : fullPathText;
 
   const lines = rawDisplayValue.split('\n');
@@ -820,7 +820,7 @@ function DetailItem({ label, value, isPath, abbreviatePath, fullPathOverride, pa
               className={`mt-1 p-2 rounded bg-zinc-900/70 border border-zinc-700/70 font-mono text-xs text-zinc-300 break-all ${preserveWhitespace ? 'whitespace-pre-wrap' : ''}`}
               data-testid="permission-path-full"
             >
-              {expandedFullPath}
+              {expandedTargetText}
             </div>
           )}
         </div>
