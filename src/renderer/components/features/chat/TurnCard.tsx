@@ -487,7 +487,7 @@ export const TurnCard: React.FC<TurnCardProps> = ({
               activeSegmentId={activeThinkingSegmentId}
               hasNonThinkingContentAfterThinking={hasNonThinkingContentAfterThinking}
               turnEndTime={turn.endTime} pendingSinceMs={pendingThinkingSince} parkedSpans={parkedSpans}
-              contentMode={policy.thinkingDigestContent} turnNodes={turn.nodes} sessionId={sessionId} isStreamingTurn={isStreaming}
+              contentMode={policy.thinkingDigestContent} turnNodes={turn.nodes} hasTurnToolCalls={turn.hasRawToolCalls} sessionId={sessionId} isStreamingTurn={isStreaming}
             />}
             {displayNodes.map((d, i) => {
               if (folded && (d.kind === 'tool_group' || !foldedView.middleIds.has(d.node.id))) return null;

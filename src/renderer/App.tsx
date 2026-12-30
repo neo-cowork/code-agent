@@ -43,6 +43,8 @@ import { useDisclosure } from './hooks/useDisclosure';
 import { useMemoryEvents } from './hooks/useMemoryEvents';
 import { MemoryLearningProvider } from './components/features/memory';
 import { ToastContainer } from './components/Toast';
+import { MeetingReminderSlot } from './components/MeetingReminderSlot';
+import { NotificationEnvStatusBar } from './components/NotificationEnvStatusBar';
 import { ProviderStatusNotice } from './components/ProviderStatusNotice';
 import { SessionExpiredNotice } from './components/SessionExpiredNotice';
 import { SettingsShell } from './components/features/settings/SettingsShell';
@@ -102,6 +104,7 @@ import { useShellLanguage } from './hooks/useShellLanguage';
 import { useDesktopPresence } from './hooks/useDesktopPresence';
 import { useI18n } from './hooks/useI18n';
 import { useCronOsNotification } from './hooks/useCronOsNotification';
+import { retainMeetingSync } from './stores/meetingSessionStore';
 import { openNotificationSession } from './utils/openNotificationSession';
 import { isSecondaryPageActive } from './utils/secondaryPageActive';
 import { InternalFeatureWorkspaceRegistration, PluginUiActivationPolicyBootstrap, ShellOverlaySlotHost, WorkspacePageSlotHost } from './slots/productSlotHosts';
@@ -593,6 +596,7 @@ export const App: React.FC = () => {
   });
 
   useCronOsNotification(t.cronCenter, openNotificationSession);
+  useEffect(() => retainMeetingSync(), []);
 
   const hasOpenSessionTask = sessionTasks.some((task) => isOpenTaskStatus(task.status));
   const hasOpenTodo = todos.some((todo) => todo.status !== 'completed');
@@ -719,6 +723,7 @@ export const App: React.FC = () => {
     <ErrorBoundary>
       <MemoryLearningProvider>
       <ToastContainer />
+      <MeetingReminderSlot />
       <ProviderStatusNotice /><BudgetAlertNotice />
       <VoiceBudgetAlertNotice />
       <CompanionPairRequestCard />
@@ -833,6 +838,7 @@ export const App: React.FC = () => {
                             通顶、tab 条贴窗口最顶（WorkBuddy）；右栏开关仍在顶栏右端那组，
                             两态同一行同一槽位（2026-07-27 房规：纵向不跳、顶栏单点可达）。 */}
                         <TitleBar />
+                        <NotificationEnvStatusBar />
                         {modelSetupPending && !showSettings && (
                           <ModelSetupPendingBanner
                             settingsOpen={showSettings}

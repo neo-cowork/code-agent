@@ -6,6 +6,9 @@ import { create } from 'zustand';
 
 export type ToastType = 'success' | 'error' | 'info' | 'warning';
 
+/** 固定角落短反馈 Toast 的标准驻留时长（3 秒）。环境故障与待办计数不得进此槽位。 */
+import { SHORT_FEEDBACK_TOAST_MS } from '../components/toastReserve';
+
 export interface ToastAction {
   label: string;
   onClick: () => void;
@@ -76,7 +79,7 @@ export function dedupeRepeatedListItems(message: string): string {
 
 export const useToastStore = create<ToastStore>((set) => ({
   toasts: [],
-  addToast: (type, message, duration = 4000, action, dedupeKey) => {
+  addToast: (type, message, duration = SHORT_FEEDBACK_TOAST_MS, action, dedupeKey) => {
     const normalizedMessage = dedupeRepeatedListItems(message);
     let resolvedId = `toast-${++nextId}`;
     set((state) => {
@@ -121,17 +124,17 @@ export const useToastStore = create<ToastStore>((set) => ({
 
 /** Convenience function for showing toasts (can be called from non-React code) */
 export const toast = {
-  success: (msg: string, duration?: number, action?: ToastAction, dedupeKey?: string) =>
+  success: (msg: string, duration = SHORT_FEEDBACK_TOAST_MS, action?: ToastAction, dedupeKey?: string) =>
     useToastStore.getState().addToast('success', msg, duration, action, dedupeKey),
   // action 可选：信任门这类「原地可修」的失败给一个动作按钮，别让用户跑到别处去解决
-  error: (msg: string, action?: ToastAction, duration = 6000, dedupeKey?: string) =>
+  error: (msg: string, action?: ToastAction, duration = SHORT_FEEDBACK_TOAST_MS, dedupeKey?: string) =>
     useToastStore.getState().addToast('error', msg, duration, action, dedupeKey),
-  info: (msg: string, duration?: number, dedupeKey?: string) =>
+  info: (msg: string, duration = SHORT_FEEDBACK_TOAST_MS, dedupeKey?: string) =>
     useToastStore.getState().addToast('info', msg, duration, undefined, dedupeKey),
-  warning: (msg: string, action?: ToastAction, duration = 5000, dedupeKey?: string) =>
+  warning: (msg: string, action?: ToastAction, duration = SHORT_FEEDBACK_TOAST_MS, dedupeKey?: string) =>
     useToastStore.getState().addToast('warning', msg, duration, action, dedupeKey),
   /** Typed entry used by the old uiStore.showToast call shape. Renders here, not in uiStore. */
-  show: (type: ToastType, message: string, duration = 5000): string => {
+  show: (type: ToastType, message: string, duration = SHORT_FEEDBACK_TOAST_MS): string => {
     if (type === 'error') return toast.error(message, undefined, duration);
     if (type === 'warning') return toast.warning(message, undefined, duration);
     if (type === 'info') return toast.info(message, duration);

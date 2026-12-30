@@ -661,6 +661,8 @@ export interface NotificationShowEvent {
   tool?: string;
   /** 撤回事件：按 dedupeKey 撤掉 renderer 侧「离开期间的提醒」队列里那条 needs-input；不弹任何 OS 通知。 */
   retract?: boolean;
+  /** 会前日历提醒关联的日历事件身份与开始时间（仅走渲染端消息，不落日志）。 */
+  meetingReminder?: { id: string; startAtMs?: number };
 }
 
 export type MCPEventType = 'connection_errors' | 'server_connected' | 'server_disconnected' | 'capabilities_changed';
@@ -766,6 +768,7 @@ export interface IpcEventHandlers {
   [IPC_CHANNELS.STATUS_CONTEXT_UPDATE]: (event: { percent: number }) => void;
   [IPC_CHANNELS.STATUS_GIT_UPDATE]: (event: { branch: string | null; changes: { staged: number; unstaged: number; untracked: number } | null }) => void;
   [IPC_CHANNELS.MANAGED_BROWSER_SESSION_CHANGED]: (event: ManagedBrowserSessionChangedEvent) => void;
+  [IPC_CHANNELS.MEETING_STATUS_CHANGED]: (status: import('../contract/audioCapture').MeetingSessionStatus) => void;
   [IPC_CHANNELS.SURFACE_LIVE_FRAME]: (frame: SurfaceLiveFrameV1) => void;
   [IPC_CHANNELS.TERMINAL_OUTPUT]: (event: { sessionId: string; data: string }) => void;
   [IPC_CHANNELS.TERMINAL_REVEAL]: (event: { sessionId: string }) => void;

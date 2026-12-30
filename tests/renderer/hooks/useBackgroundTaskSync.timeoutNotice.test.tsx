@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { useBackgroundTaskSync } from '../../../src/renderer/hooks/useBackgroundTaskSync';
 import { toast, useToastStore } from '../../../src/renderer/hooks/useToast';
 import { ToastContainer } from '../../../src/renderer/components/Toast';
+import { SHORT_FEEDBACK_TOAST_MS } from '../../../src/renderer/components/toastReserve';
 import { useMessageActionStore } from '../../../src/renderer/stores/messageActionStore';
 import { en } from '../../../src/renderer/i18n/en';
 import type { TaskNotification } from '../../../src/shared/contract/backgroundTask';
@@ -55,14 +56,14 @@ describe('timeout notice with real toast store, sender store and ToastContainer'
     store.toasts.forEach(({ id }) => store.removeToast(id));
     vi.useRealTimers();
   });
-  it('persists beyond 10 and 60 seconds while a plain error expires at six seconds', async () => {
+  it('persists beyond 10 and 60 seconds while a plain error expires after its own default time', async () => {
     await mount([notification, { ...notification, id: 'duplicate' }]);
     act(() => { toast.error('Plain error'); });
-    act(() => { vi.advanceTimersByTime(5999); });
+    act(() => { vi.advanceTimersByTime(SHORT_FEEDBACK_TOAST_MS - 1); });
     expect(screen.getByText('Plain error')).toBeTruthy();
     act(() => { vi.advanceTimersByTime(1); });
     expect(screen.queryByText('Plain error')).toBeNull();
-    act(() => { vi.advanceTimersByTime(4100); });
+    act(() => { vi.advanceTimersByTime(10_000); });
     expect(button()).toBeTruthy();
     act(() => { vi.advanceTimersByTime(50_000); });
     expect(screen.getAllByRole('alert')).toHaveLength(1);
@@ -78,7 +79,7 @@ describe('timeout notice with real toast store, sender store and ToastContainer'
     expect(send).not.toHaveBeenCalled();
     expect(screen.getAllByText(en.chat.taskTimeoutRerunWrongSession)).toHaveLength(1);
     expect(warn).toHaveBeenCalledWith('Re-run skipped', { reason: 'wrong_session' });
-    act(() => { vi.advanceTimersByTime(4000); });
+    act(() => { vi.advanceTimersByTime(SHORT_FEEDBACK_TOAST_MS); });
     expect(screen.queryByText(en.chat.taskTimeoutRerunWrongSession)).toBeNull();
     session.currentSessionId = 'original';
     ui.rerender(<Page />);
