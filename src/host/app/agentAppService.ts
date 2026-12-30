@@ -825,6 +825,12 @@ export class AgentAppServiceImpl implements AgentApplicationService {
         : envelope.context?.workingDirectory ?? effectiveWorkingDirectory ?? orchestrator?.getWorkingDirectory(),
     );
 
+    const foreground = isSessionCommandCenterTurn({
+      prompt: envelope.content,
+      hasGoal: Boolean((envelope.options as AppServiceRunOptions | undefined)?.goal),
+    });
+    if (foreground) await refreshDeniedNativeConnectors(envelope.content);
+
     await this.emitConnectorRequired(tm, resolvedSessionId, envelope.options as AppServiceRunOptions | undefined, envelope.context);
     const workbenchOptions = withMissingAttachmentTurnSystemContext(
       withWorkbenchTurnSystemContext(
@@ -847,12 +853,7 @@ export class AgentAppServiceImpl implements AgentApplicationService {
       thinkingEnabled: envelope.thinkingEnabled ?? true,
       ...(envelope.effortLevel !== undefined ? { effortLevel: envelope.effortLevel } : {}),
     };
-    const foreground = isSessionCommandCenterTurn({
-      prompt: envelope.content,
-      hasGoal: Boolean(optionsWithTurnSettings.goal),
-    });
     const history = foreground ? await getSessionManager().getMessages(resolvedSessionId) : [];
-    if (foreground) await refreshDeniedNativeConnectors(envelope.content);
     const options = foreground
       ? withSessionCommandCenterBrain(
         {
@@ -1092,6 +1093,11 @@ export class AgentAppServiceImpl implements AgentApplicationService {
       resolvedSessionId,
       envelope.context?.workingDirectory ?? effectiveWorkingDirectory ?? orchestrator?.getWorkingDirectory(),
     );
+    const foreground = isSessionCommandCenterTurn({
+      prompt: envelope.content,
+      hasGoal: Boolean((envelope.options as AppServiceRunOptions | undefined)?.goal),
+    });
+    if (foreground) await refreshDeniedNativeConnectors(envelope.content);
     await this.emitConnectorRequired(tm, resolvedSessionId, envelope.options as AppServiceRunOptions | undefined, envelope.context);
     const workbenchOptions = withMissingAttachmentTurnSystemContext(
       withWorkbenchTurnSystemContext(
@@ -1107,12 +1113,7 @@ export class AgentAppServiceImpl implements AgentApplicationService {
         workingDirectory: envelope.context?.workingDirectory ?? effectiveWorkingDirectory ?? orchestrator?.getWorkingDirectory(),
       },
     );
-    const foreground = isSessionCommandCenterTurn({
-      prompt: envelope.content,
-      hasGoal: Boolean(workbenchOptions?.goal),
-    });
     const history = foreground ? await getSessionManager().getMessages(resolvedSessionId) : [];
-    if (foreground) await refreshDeniedNativeConnectors(envelope.content);
     const options = foreground
       ? withSessionCommandCenterBrain(
         {
