@@ -43,11 +43,11 @@ function menuPath(sentence: string) {
 }
 
 function independentAccount(text: string, located: boolean) {
-  return text.split('\n').map(line => line.split(/(?<=[。！？!?])|(?<=\.)(?=\s)/u).map(part => {
+  return text.split('\n').map(line => line.split(/(?<=[。！？!?][）」』”"]?)|(?<=\.[)”"]?)(?=\s)/u).map(part => {
     if (driverTrace.test(part) || visualCue.test(part) || coordinates.test(part)) return '';
     if (click.test(part)) return located ? '' : menuPath(part.trim());
     return located && direction.test(part) ? '' : part;
-  }).join('').trim()).join('\n').trim();
+  }).join('').trim()).filter(line => !line || /[\p{L}\p{N}]/u.test(line)).join('\n').trim();
 }
 
 export function settleMissingScreenMark(terminal: Terminal, messages: readonly Message[], ui: 'zh' | 'en'): Terminal {

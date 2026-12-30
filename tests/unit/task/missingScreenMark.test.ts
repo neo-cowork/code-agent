@@ -139,3 +139,9 @@ it('keeps an existing sensitive receipt instead of reintroducing the helper’s 
   expect(result.data.sensitiveStepReport).toMatch(/亲手完成了付款|completed the payment yourself/);
   expect(JSON.stringify(result.data)).not.toMatch(/I made|marker there/);
 });
+
+it('does not leave a closing parenthesis from a discarded mark sentence', () => {
+  const result = run('备忘录已打开。\n\n（高亮标记没有成功显示，请自己点那个按钮。）', undefined, '请指出登录按钮');
+  expect(result.data.rawDetail).toBe('备忘录已打开。');
+  expect(result.data.sensitiveStepReport).toBe(zh + '\n\n备忘录已打开。');
+});
