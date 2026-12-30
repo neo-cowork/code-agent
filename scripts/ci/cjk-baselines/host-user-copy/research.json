@@ -1,0 +1,10 @@
+{
+  "files": {
+    "src/host/research/deepResearchMode.ts": 2,
+    "src/host/research/progressiveLoop.ts": 1,
+    "src/host/research/reportGenerator.ts": 1,
+    "src/host/research/researchExecutor.ts": 3,
+    "src/host/research/researchPlanner.ts": 10,
+    "src/host/research/semanticResearchOrchestrator.ts": 1
+  }
+}

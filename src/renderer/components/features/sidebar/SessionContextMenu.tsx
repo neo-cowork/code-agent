@@ -2,7 +2,12 @@
 // SessionContextMenu - 会话右键上下文菜单
 // ============================================================================
 
-import React, { useEffect, useRef, useCallback } from 'react';
+import React, { useSyncExternalStore, useEffect, useRef, useCallback } from 'react';
+import { createPortal } from 'react-dom';
+
+const subscribeNoop = () => () => {};
+const useClientPortalReady = () => useSyncExternalStore(subscribeNoop, () => typeof document !== 'undefined', () => false);
+
 import { Z_LAYERS } from '../../../styles/zLayers';
 
 export interface ContextMenuItem {
@@ -89,7 +94,7 @@ export const SessionContextMenu: React.FC<SessionContextMenuProps> = ({
     });
   }, [adjustedPosition]);
 
-  return (
+  const tree = (
     <div
       ref={menuRef}
       className="fixed min-w-[160px] py-1 elevation-l2 popover-enter rounded-lg"
@@ -117,4 +122,6 @@ export const SessionContextMenu: React.FC<SessionContextMenuProps> = ({
       ))}
     </div>
   );
+
+  return useClientPortalReady() ? createPortal(tree, document.body) : tree;
 };

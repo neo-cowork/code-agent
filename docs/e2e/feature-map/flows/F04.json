@@ -1,0 +1,19 @@
+{
+  "id": "F04",
+  "title": "查看日程",
+  "index": {
+    "prompt": "「我这周日程怎么样」",
+    "surface": "shell",
+    "automation": "none",
+    "evidence": "真机批"
+  },
+  "card": {
+    "preconditions": "surface shell；专属日历（`NEO_E2E_CALENDAR`）已完全访问授权；已配置模型；本周有若干事件。",
+    "steps": "1. 说「我这周日程怎么样」。",
+    "selectors": "`testid:chat-composer-textarea` @ `src/renderer/components/features/chat/ChatInput/InputArea.tsx`；`testid:turn-run-header` @ `src/renderer/components/features/chat/TurnCard.tsx`。",
+    "expectedUi": "不弹审批（只读）；回复按天列出事件，数量与系统日历一致。",
+    "observable": "`tool_execution_events.tool_name='calendar'` complete success；无对应 `permission_decisions` 的 deny。",
+    "failureLooksLike": "读日历也弹写入审批；漏事件；回复里出现英文内部状态词。",
+    "proof": "真机批。"
+  }
+}

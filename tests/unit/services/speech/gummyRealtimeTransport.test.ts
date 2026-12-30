@@ -1,10 +1,11 @@
-import { EventEmitter } from 'node:events';
+import { VOICE_UPSTREAM_CONNECT_TIMEOUT_MS } from '../../../../src/shared/constants/voice';
+import { EventEmitter, getEventListeners } from 'node:events';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 class FakeUpstream extends EventEmitter {
   static OPEN = 1;
   static CONNECTING = 0;
-  readyState = 1;
+  readyState = autoOpen ? 1 : 0;
   sent: Array<{ data: string | Buffer; options?: { binary?: boolean } }> = [];
 
   send(data: string | Buffer, options?: { binary?: boolean }) {
@@ -16,8 +17,23 @@ class FakeUpstream extends EventEmitter {
     this.emit('close');
   }
 
+  termination?: Promise<number>;
+
   terminate() {
-    this.readyState = 3;
+    if (this.readyState !== FakeUpstream.CONNECTING) {
+      this.close();
+      return;
+    }
+    this.readyState = 2;
+    this.termination = Promise.resolve().then(() => {
+      const listeners = this.listenerCount('error');
+      try {
+        this.emit('error', new Error('WebSocket was closed before the connection was established'));
+        return listeners;
+      } finally {
+        this.close();
+      }
+    });
   }
 }
 
@@ -189,6 +205,7 @@ describe('Gummy realtime transport', () => {
 
     await expect(connecting).rejects.toThrow('Gummy realtime connection cancelled');
     expect(terminate).toHaveBeenCalledTimes(1);
+    await expect(upstream.termination).resolves.toBe(1);
   });
 
   it('上游建立与释放日志用同一个 stream id 配对', async () => {
@@ -209,5 +226,85 @@ describe('Gummy realtime transport', () => {
       'upstream connection released',
       expect.objectContaining({ streamId: 'stream-log-pair' }),
     );
+  });
+});
+
+describe('Gummy handshake', () => {
+  beforeEach(() => {
+    upstreams.length = 0;
+    autoOpen = false;
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    return () => { vi.useRealTimers(); };
+  });
+
+  function options() {
+    return { apiKey: 'test-key', streamId: 'handshake', onTranscript: vi.fn(), onError: vi.fn() };
+  }
+
+  it.each(['abort', 'timeout'])('handshake %s consumes delayed error until close', async (winner) => {
+    const controller = new AbortController();
+    const opts = options();
+    const rejected = vi.fn();
+    const result = connectGummyRealtime({ ...opts, signal: controller.signal }).catch(rejected);
+    const ws = upstreams[0];
+    const terminate = vi.spyOn(ws, 'terminate');
+    vi.advanceTimersByTime(VOICE_UPSTREAM_CONNECT_TIMEOUT_MS - 1);
+    if (winner === 'abort') controller.abort();
+    vi.advanceTimersByTime(1);
+    controller.abort();
+    controller.abort();
+    expect(ws.listenerCount('open')).toBe(0);
+    expect(getEventListeners(controller.signal, 'abort')).toHaveLength(0);
+    expect(vi.getTimerCount()).toBe(0);
+    await expect(ws.termination).resolves.toBe(1);
+    await result;
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(terminate).toHaveBeenCalledTimes(1);
+    expect(rejected).toHaveBeenCalledTimes(1);
+    expect(rejected).toHaveBeenCalledWith(new Error(
+      winner === 'abort' ? 'Gummy realtime connection cancelled' : 'SPEECH_NO_CHANNEL',
+    ));
+    expect(ws.readyState).toBe(3);
+    expect(ws.eventNames()).toEqual([]);
+    expect(ws.sent).toEqual([]);
+    expect(opts.onError).not.toHaveBeenCalled();
+    expect(opts.onTranscript).not.toHaveBeenCalled();
+  });
+
+  it('pre-aborted signal rejects without a socket or timer', async () => {
+    const signal = AbortSignal.abort();
+    await expect(connectGummyRealtime({ ...options(), signal })).rejects.toThrow('Gummy realtime connection cancelled');
+    expect(upstreams).toHaveLength(0);
+    expect(getEventListeners(signal, 'abort')).toHaveLength(0);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('rejects the original connection error without starting a stream', async () => {
+    const opts = options();
+    const result = connectGummyRealtime(opts);
+    const ws = upstreams[0];
+    const error = new Error('upgrade failed');
+    ws.readyState = 2;
+    ws.emit('error', error);
+    await expect(result).rejects.toBe(error);
+    expect(opts.onError).not.toHaveBeenCalled();
+    expect(ws.sent).toEqual([]);
+    expect(ws.readyState).toBe(3);
+    expect(ws.eventNames()).toEqual([]);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('reports a socket error immediately following open exactly once', async () => {
+    const opts = options();
+    const result = connectGummyRealtime(opts);
+    const ws = upstreams[0];
+    ws.readyState = FakeUpstream.OPEN;
+    ws.emit('open');
+    ws.emit('error', new Error('stream reset'));
+    await result;
+    expect(opts.onError).toHaveBeenCalledExactlyOnceWith('SPEECH_NO_CHANNEL', 'stream reset');
+    expect(ws.readyState).toBe(3);
+    expect(ws.sent).toEqual([]);
+    expect(vi.getTimerCount()).toBe(0);
   });
 });

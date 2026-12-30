@@ -135,7 +135,17 @@ function cacheDirectoryName(browser) {
   return `${browser.name.replaceAll('-', '_')}-${browser.revision}`;
 }
 
-function readCheckedBrowsers(cwd, cacheDir, browserMode) {
+function hasWebkitLauncher(directoryPath, platform) {
+  const launcher = path.join(directoryPath, platform === 'win32' ? 'Playwright.exe' : 'pw_run.sh');
+  try {
+    fs.accessSync(launcher, fs.constants.X_OK);
+    return fs.statSync(launcher).isFile();
+  } catch {
+    return false;
+  }
+}
+
+function readCheckedBrowsers(cwd, cacheDir, browserMode, platform) {
   const browsersJsonPath = path.join(cwd, 'node_modules', 'playwright-core', 'browsers.json');
   const browsersJson = safeReadJson(browsersJsonPath);
   const installedDirectories = fs.existsSync(cacheDir)
@@ -147,7 +157,7 @@ function readCheckedBrowsers(cwd, cacheDir, browserMode) {
   const browserEntries = Array.isArray(browsersJson?.browsers) ? browsersJson.browsers : [];
   const checkedNames = browserMode === 'all'
     ? new Set(browserEntries.filter((entry) => entry.installByDefault).map((entry) => entry.name))
-    : CHECKED_BROWSER_NAMES;
+    : browserMode === 'webkit' ? new Set(['webkit']) : CHECKED_BROWSER_NAMES;
 
   return {
     browsersJsonPath,
@@ -159,7 +169,8 @@ function readCheckedBrowsers(cwd, cacheDir, browserMode) {
         const directoryName = cacheDirectoryName(entry);
         const directoryPath = path.join(cacheDir, directoryName);
         const directoryExists = fs.existsSync(directoryPath);
-        const complete = fs.existsSync(path.join(directoryPath, 'INSTALLATION_COMPLETE'));
+        const complete = fs.existsSync(path.join(directoryPath, 'INSTALLATION_COMPLETE'))
+          && (entry.name !== 'webkit' || hasWebkitLauncher(directoryPath, platform));
         return {
           name: entry.name,
           revision: entry.revision,
@@ -212,7 +223,7 @@ function resolveSystemChromeExecutable({ env = process.env, platform = process.p
 function detectConfigChannel(cwd, configPath) {
   if (!configPath) return null;
   const resolvedConfigPath = path.resolve(cwd, configPath);
-  let text = '';
+  let text;
   try {
     text = fs.readFileSync(resolvedConfigPath, 'utf8');
   } catch {
@@ -243,13 +254,24 @@ function detectConfigChannel(cwd, configPath) {
   };
 }
 
-function detectBrowserMode({ cwd, env, platform, channel, config }) {
+function detectBrowserMode({ cwd, env, platform, channel, config, browser }) {
   const envChannel = env.E2E_BROWSER_CHANNEL ?? null;
   const selectedChannel = channel ?? envChannel;
   const normalizedSelectedChannel = selectedChannel?.toLowerCase();
   const configChannel = detectConfigChannel(cwd, config);
   const systemChrome = resolveSystemChromeExecutable({ env, platform });
 
+  if (browser === 'webkit') {
+    return {
+      usesSystemChrome: false,
+      state: 'playwright-bundled',
+      reason: 'WebKit uses the bundled browser regardless of the Chromium channel',
+      selectedChannel: null,
+      envChannel,
+      config: configChannel,
+      systemChrome,
+    };
+  }
   if (normalizedSelectedChannel && CHROME_CHANNELS.has(normalizedSelectedChannel)) {
     return {
       usesSystemChrome: true,
@@ -317,7 +339,9 @@ function buildRecommendations(report) {
   if (report.browserMode.usesSystemChrome === true) {
     recommendations.push('This run is configured for system Chrome; bundled Chromium download should not be required.');
   } else if (missingBrowsers.length > 0) {
-    recommendations.push(`Bundled browser cache is missing or partial for: ${missingBrowsers.join(', ')}. Use system Chrome when the spec supports it, or run npx playwright install chromium once for this Playwright version.`);
+    const install = report.args.browser === 'webkit' ? 'npx playwright install webkit'
+      : report.args.browser === 'all' ? 'npx playwright install' : 'npx playwright install chromium';
+    recommendations.push(`Bundled browser cache is missing or partial for: ${missingBrowsers.join(', ')}. Run ${install} once for this Playwright version.`);
   }
 
   if (report.browserMode.usesSystemChrome === true && !report.browserMode.systemChrome.available) {
@@ -349,12 +373,13 @@ export function collectBrowserRuntimeDiagnostics({
   const browserCache = {
     ...cacheDir,
     exists: fs.existsSync(cacheDir.path),
-    ...readCheckedBrowsers(cwd, cacheDir.path, parsedArgs.browser),
+    ...readCheckedBrowsers(cwd, cacheDir.path, parsedArgs.browser, platform),
   };
   const browserMode = detectBrowserMode({
     cwd,
     env,
     platform,
+    browser: parsedArgs.browser,
     channel: parsedArgs.channel,
     config: parsedArgs.config,
   });
@@ -419,7 +444,7 @@ export function formatBrowserRuntimeDiagnostics(report) {
 }
 
 function usage() {
-  return `Usage: node scripts/verify-browser-runtime.mjs [--config <path>] [--channel <chrome>] [--browser chromium|all] [--json] [--require-system-chrome]
+  return `Usage: node scripts/verify-browser-runtime.mjs [--config <path>] [--channel <chrome>] [--browser chromium|webkit|all] [--json] [--require-system-chrome]
 
 Prints local Playwright package, browser cache, system Chrome, and node_modules reuse state.
 `;
