@@ -159,7 +159,7 @@ describe('source notes from the first read to the close', () => {
   it('does not let a contradiction close the run, then closes once the file is corrected', async () => {
     quickTask.mockImplementation(async (prompt: string) => {
       const wrong = /^(F\d+): .*失败.*$/m.exec(prompt);
-      return { success: true, content: prompt.includes('还没做') && wrong ? `${wrong[1]} | 失败 | 不合 | 材料没有说它失败` : '无' };
+      return { success: true, content: prompt.includes('说其中哪一件已经失败') && wrong ? `${wrong[1]} | 失败 | 甲` : '无' };
     });
     const run = start(BUILTIN);
     await run.use('Read', { file_path: 'weekly.md' });
@@ -175,7 +175,7 @@ describe('source notes from the first read to the close', () => {
   it('sends an unchanged line back once, and stops after two rounds however the line is reworded', async () => {
     quickTask.mockImplementation(async (prompt: string) => {
       const wrong = /^(F\d+): .*失败.*$/m.exec(prompt);
-      return { success: true, content: prompt.includes('还没做') && wrong ? `${wrong[1]} | 失败 | 不合 | 材料没有说它失败` : '无' };
+      return { success: true, content: prompt.includes('说其中哪一件已经失败') && wrong ? `${wrong[1]} | 失败 | 甲` : '无' };
     });
     const unchanged = start(BUILTIN);
     await unchanged.use('Read', { file_path: 'weekly.md' });

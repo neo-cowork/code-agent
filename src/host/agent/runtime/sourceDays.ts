@@ -74,16 +74,52 @@ export function dayRange(written: string, meaning: DateMeaning | null, base: num
 
 export const daysOverlap = (left: DayRange, right: DayRange): boolean => Math.max(left.from, right.from) <= Math.min(left.to, right.to);
 
-const WRITTEN_WEEKDAY = `(?<![/、至到~～—–=-]\\s?)(?:下|本|这)?(?:周|星期|礼拜)[一二三四五六日天]|(?<!=\\s?)\\b(?:${EN_WEEKDAYS.join('|')})(?:s|nes|rs|ur)?(?:day)?\\b`;
+const WEEKDAY_NAME = `(?:下|本|这)?(?:周|星期|礼拜)[一二三四五六日天]|\\b(?:${EN_WEEKDAYS.join('|')})(?:s|nes|rs|ur)?(?:day)?\\b`;
+/** “周三/周四（12-16）”说的是两天，不拿后一个去配。 */
+const WRITTEN_WEEKDAY = `(?<![/、至到~～—–=-]\\s?)(?:${WEEKDAY_NAME})`;
 /** “周三 10-12 点”是钟点，不是 10 月 12 日。 */
 const WRITTEN_DAY = `(?:\\d{4}\\s*[-年]\\s*)?\\d{1,2}\\s*[-月]\\s*\\d{1,2}(?!\\d|\\s*(?:[:：点时人条个份天项]|[ap]m\\b))(?:\\s*[日号])?|\\b(?:${EN_MONTHS.join('|')})[a-z]*\\.?\\s+\\d{1,2}(?:st|nd|rd|th)?(?!\\d)`;
-/** 周几和日期紧挨着写、说的是同一天的几种样子：“周二（12-15）”“周四才能导完（2026-12-17）”“Tue, Dec 15”“12 月 15 日（周二）”。 */
-const DAY_PAIRS = [
-  `(?<weekday>${WRITTEN_WEEKDAY})[^\\s，,。.；;、（()）|为日]{0,8}\\s*[（(]\\s*(?:最早|即|约)?\\s*(?<day>${WRITTEN_DAY})\\s*(?=[）)])`,
-  `(?<weekday>${WRITTEN_WEEKDAY})[*_]*,?\\s*(?<day>${WRITTEN_DAY})`,
-  `(?<day>${WRITTEN_DAY})[*_]*\\s*[（(]\\s*(?<weekday>${WRITTEN_WEEKDAY})\\s*(?=[）),，；;])`,
-  `(?<day>${WRITTEN_DAY})[*_]*\\s*(?<weekday>${WRITTEN_WEEKDAY})(?=[，,。.；;、（()）|*_“”"]|\\s(?!\\s*[=\\d])|$)`,
+/** 用括号括在一起，说的就是同一天：“周二（12-15）”“周四才能导完（2026-12-17）”“12 月 15 日（周二）”。 */
+const BRACKETED_PAIRS = [
+  `(?<weekday>${WRITTEN_WEEKDAY})(?:(?!${WEEKDAY_NAME})[^\\s，,。.；;、（()）|/为日]){0,8}\\s*[（(]\\s*(?:最早|即|约)?\\s*(?<day>${WRITTEN_DAY})\\s*(?=[）)])`,
+  `(?<day>${WRITTEN_DAY})[*_]*\\s*[（(]\\s*(?<weekday>${WRITTEN_WEEKDAY})\\s*(?=[）)]|[,，；;](?!\\s*(?:then|and|和)?\\s*(?:${WEEKDAY_NAME})))`,
 ].map((pattern) => new RegExp(pattern, 'giu'));
+
+const DAY_OR_WEEKDAY_RE = new RegExp(`(?<day>${WRITTEN_DAY})|(?<weekday>${WEEKDAY_NAME})`, 'giu');
+/** 前一个和后一个还算连着写的，中间只有标点，最多一个连接词。 */
+const LINK_RE = /^[^\p{L}\p{N}]{0,4}(?:is|are|and|to|then|是|为|即|和|至|到)?[^\p{L}\p{N}]{0,4}$/iu;
+/** 紧挨着写：“Tue, Dec 15”“12-15 周二”。 */
+const SIDE_BY_SIDE_RE = /^[*_]*,?\s*$/u;
+/** “12-11 周一补齐样例”里的周一是后半句的，后面要断开才算和前面的日期一对。 */
+const BREAK_AFTER_RE = /^(?:[，,。.；;、（()）|*_“”"]|\s|$)/u;
+
+interface WrittenDay { text: string; at: number; end: number; isWeekday: boolean }
+
+/**
+ * 没有括号的，周几和日期可能一路连着写：“12-15 Tue, 12-16 Wed”。从头两个两个地配，第一个是哪种就按哪种顺序，
+ * 不能拿 Tue 去配后面的 12-16（en/r46-research-control 第 3 行因此白退一次）。
+ * 多出一个的，去掉头一个或者去掉末一个能全配上，就算写对了；两个周几、两个日期挨在一起的，看不出谁配谁，不判。
+ */
+function pairsInRuns(text: string, fits: (weekday: string, day: string) => boolean): Array<{ weekday: string; day: string }> {
+  const runs: WrittenDay[][] = [];
+  for (const { 0: said, index: at, groups } of text.matchAll(DAY_OR_WEEKDAY_RE)) {
+    const one = { text: said, at, end: at + said.length, isWeekday: groups?.weekday !== undefined };
+    const last = runs.at(-1)?.at(-1);
+    if (last && LINK_RE.test(text.slice(last.end, at))) runs.at(-1)?.push(one); else runs.push([one]);
+  }
+  return runs.flatMap((run) => {
+    if (run.some((one, index) => one.isWeekday === run[index + 1]?.isWeekday)) return [];
+    const pairsFrom = (start: number) => run.flatMap((first, index) => {
+      const second = run[index + 1];
+      if (!second || index < start || (index - start) % 2 === 1) return [];
+      const [weekday, day] = first.isWeekday ? [first.text, second.text] : [second.text, first.text];
+      const together = SIDE_BY_SIDE_RE.test(text.slice(first.end, second.at)) && (first.isWeekday || BREAK_AFTER_RE.test(text.slice(second.end)));
+      return [{ weekday, day, together }];
+    });
+    if (run.length % 2 === 1 && pairsFrom(1).every(({ weekday, day }) => fits(weekday, day))) return [];
+    return pairsFrom(0).filter(({ together }) => together);
+  });
+}
 
 export interface MisnamedDay {
   weekday: string;
@@ -96,11 +132,14 @@ export interface MisnamedDay {
 
 /** 写在一起、说的是同一天，可是那天不是那个周几。只看日历，不管材料说的是哪天。 */
 export function misnamedDays(text: string, base: number): MisnamedDay[] {
-  return DAY_PAIRS.flatMap((pattern) => [...text.matchAll(pattern)]).flatMap(({ groups }) => {
-    const { weekday: name = '', day: written = '' } = groups ?? {};
+  const check = (name: string, written: string): MisnamedDay | undefined => {
     const day = calendarDay(written, base);
     const target = weekday(name, base);
-    if (day === undefined || weekdayOf(day) === weekdayOf(target ?? base)) return [];
-    return [{ weekday: name, day: written.trim(), actual: weekdayName(day, 'zh'), ...(target === undefined ? {} : { meant: isoDay(target) }) }];
-  });
+    if (day === undefined || weekdayOf(day) === weekdayOf(target ?? base)) return undefined;
+    return { weekday: name, day: written.trim(), actual: weekdayName(day, 'zh'), ...(target === undefined ? {} : { meant: isoDay(target) }) };
+  };
+  const bracketed = BRACKETED_PAIRS.flatMap((pattern) => [...text.matchAll(pattern)])
+    .map(({ groups }) => ({ weekday: groups?.weekday ?? '', day: groups?.day ?? '' }));
+  return [...bracketed, ...pairsInRuns(text, (name, day) => check(name, day) === undefined)]
+    .flatMap(({ weekday: name, day }) => check(name, day) ?? []);
 }

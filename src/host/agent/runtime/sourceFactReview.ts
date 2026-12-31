@@ -75,20 +75,11 @@ const isDecidedSection = (title = ''): boolean => DECIDED_SECTION_RE.test(title)
 /** 材料没给的时间，回复必须点出来。 */
 const OMISSION_KINDS: ReadonlySet<SourceNoteKind> = new Set(['no_time', 'no_new_date']);
 
-/** 要靠猜才说得通的不算写错。 */
-const SPECULATIVE_REASON = /暗示|可能(?:让|被|会|使|误|导致)|容易|易(?:被|让|导致|产生|使)|没有?写全|未写全|漏写|遗漏|未提及|未体现|未包含|没有?列出|不够|更严格/u;
-
-const CONTRADICTION_PROMPT = `<fact> 是从原材料里按原文算出来的一处事实，一定是对的。后面几行是从根据原材料写出来的文件（行号以 F 开头）和发给用户的回复（行号以 R 开头）里挑出来的。
-逐行看它写的和 <fact> 合不合。
-合：意思一样，翻译、概括、只写了一部分都算；照抄原文算；写明“材料没说”也算；说的是别的事、和 <fact> 无关也算。
-不合：照这一行去理解，会得到和 <fact> 相反的结论，把人、对象、条件、日期、做没做完弄错了。要靠“暗示”“可能误解”才说得通的，算合。
-每行都要答，格式固定，不要别的文字：
-行号 | 抄这一行里说到它的那几个字 | 合 或 不合 | 不合时写哪里相反`;
-
 /**
- * 谁同意了什么、什么算定了，都不问“合不合”，只问讲的是哪一件，对错由代码判：
+ * 谁同意了什么、什么算定了、什么失败了，都不问“合不合”，只问讲的是哪一件，对错由代码判：
  * 给快模型一条事实再问合不合，它会把同一行里照实写的别的话也说成写反
- * （en/r37-meeting-2 退了同一节里别的决定，en/r38-meeting-control 退了同一个人说的下半句，都是白退）。
+ * （en/r37-meeting-2 退了同一节里别的决定，en/r38-meeting-control 退了同一个人说的下半句，en/r46-research-2 第 29 行
+ * 说的是六份样例和“遇到失败的同事”，被拿去和“6 条待补测”比，都是白退）。
  * 也不告诉它哪一件是对的：说明了“这件没有定下来”，它就会因为没定，把原样抄进去的提议答成“不是”。
  */
 const MATTER_NAMES = ['甲', '乙', '丙', '丁', '戊', '己'];
@@ -100,6 +91,7 @@ ${question}
 行号 | ${quoted}${matters.map((_, index) => MATTER_NAMES[index]).join(' 或 ')} 或 ${none}`;
 const ABOUT_QUESTION = '下面每一行讲的是其中哪一件？只看讲的是什么事。讲的是别的事，写“别的”。';
 const SETTLED_QUESTION = '下面每一行，把其中哪一件说成已经有人同意、通过或者定下来了？只是说有人提出、还没定、没有人表态的，不算。一件都没有，写“没有”。';
+const FAILED_QUESTION = '下面每一行，说其中哪一件已经失败、出了问题，或者要去查它的原因？只说还没做、还没测，写明材料没说它失败，说万一失败了怎么办，或者只是要记下通过还是失败的，都不算。一件都没有，写“没有”。';
 const WAITS_QUESTION = '下面每一行，说了其中哪一件要等“前置条件”满足以后才能做？写明不用等、没有这个条件，或者材料没写明是不是同一件事的，不算。一件都没说，写“没有”。同一行说了两件都要等的，拆成两行答，行号照写。';
 const deadlineQuestion = (day: string) => `下面每一行都写了一个“${day}”以前的期限。这个期限管的是其中哪一件？管的是别的事，或者只是说几件事都在那天以前，写“别的”。`;
 const agreedQuestion = (who: string) => `下面每一行说${who}同意的是其中哪一件？名字写成拼音或英文也是同一个人。没有说${who}同意了什么，写“没说”。`;
@@ -148,10 +140,10 @@ const LIST_NUMBER_RE = /^[\s>*_#|-]*\d+\s*[.)、|]\s*/u;
 const COUNT_WORDS = [['两', 'two'], ['三', 'three'], ['四', 'four'], ['五', 'five'], ['六', 'six'], ['七', 'seven'], ['八', 'eight'], ['九', 'nine'], ['十', 'ten']];
 
 /** 要点里写着“剩余 6 条”，就只看也说到 6、六或 six 的行：别的东西失败了是另一回事。 */
-function sameCount(note: SourceNote): RegExp | undefined {
+function sameCount(note: SourceNote, directlyBefore = ''): RegExp | undefined {
   const count = /^“[^”\d]*(\d+)/u.exec(note.text)?.[1];
   const words = COUNT_WORDS[Number(count) - 2];
-  return count ? new RegExp([`(?<!\\d)${count}(?!\\d)`, ...(words ? [words[0], `\\b${words[1]}\\b`] : [])].join('|'), 'iu') : undefined;
+  return count ? new RegExp(`(?:${[`(?<!\\d)${count}(?!\\d)`, ...(words ? [words[0], `\\b${words[1]}\\b`] : [])].join('|')})${directlyBefore}`, 'iu') : undefined;
 }
 
 /** 供应商偶尔会挂住一批请求；没答上来的那一票不补，写错的地方就漏过去了。 */
@@ -162,12 +154,6 @@ async function askQuickModel(prompt: string, signal: AbortSignal): Promise<strin
     if (result.success && result.content) return result.content;
   }
   return null;
-}
-
-/** 一次只问一条事实。只给“6 条还没测”，快模型会把另外两份真读不出来的表也当成写错，所以带上这一条的 alsoTrue。 */
-function factBlock(note: SourceNote): string {
-  const known = note.alsoTrue ? `\n材料里这一处也是对的，照它写的算合：\n- ${note.alsoTrue}` : '';
-  return `<fact>\n${note.source} 第 ${note.line} 行：${note.text}\n</fact>${known}`;
 }
 
 /** 去掉空白和标点再比，引号、全角半角不影响。 */
@@ -196,16 +182,6 @@ function answerRows(answer: string, lines: readonly OutputLine[]): Array<{ id: s
     if (line) return [{ id: line.id, cells: cells.slice(1) }];
     return lines.length === 1 && !id && row.trim() ? [{ id: lines[0].id, cells }] : [];
   });
-}
-
-function parseContradictions(answer: string, lines: readonly OutputLine[]): Map<string, string> {
-  const hits = new Map<string, string>();
-  for (const { id, cells } of answerRows(answer, lines)) {
-    const verdict = cells.lastIndexOf('不合');
-    const reason = cells.slice(verdict + 1).join('，');
-    if (verdict >= 0 && reason && !SPECULATIVE_REASON.test(reason)) hits.set(id, reason);
-  }
-  return hits;
 }
 
 interface Ballot {
@@ -244,8 +220,7 @@ const withoutLookAlikes = (text: string): string => text.replace(FIGURES_AGREE_R
 
 /** 谁提的、谁同意的写在正文里；小标题和表头只是栏目名（“已达成”“决策人”），不单独拿来核。 */
 function mayContradict(line: OutputLine, note: SourceNote, about: RegExp): boolean {
-  if (isVerbatim(line.text, note.original) || !about.test(withoutLookAlikes(line.text))) return false;
-  return note.kind === 'not_done' ? (sameCount(note)?.test(line.text.replace(LIST_NUMBER_RE, '')) ?? true) : line.section !== '';
+  return line.section !== '' && !isVerbatim(line.text, note.original) && about.test(withoutLookAlikes(line.text));
 }
 
 const HAN_PAIR_RE = /(?=(\p{Script=Han}{2}))/gu;
@@ -257,11 +232,6 @@ const mostlyHan = (text: string): boolean => (text.match(/\p{Script=Han}/gu)?.le
 function mayBeSameMatter(line: string, proposed: string): boolean {
   if (!mostlyHan(proposed) || !mostlyHan(line)) return true;
   return [...proposed.matchAll(HAN_PAIR_RE)].some((match) => line.includes(match[1]));
-}
-
-function contradictionsOf(note: SourceNote, all: readonly OutputLine[], about: RegExp, ask: AskModel, signal: AbortSignal): Promise<SourceFactIssue[]> {
-  const lines = all.filter((line) => mayContradict(line, note, about));
-  return twoOfThree(note, lines, ask, signal, [{ prompt: `${CONTRADICTION_PROMPT}\n\n${factBlock(note)}`, parse: parseContradictions }]);
 }
 
 interface MatterRow {
@@ -307,18 +277,53 @@ function saysWhatWasAgreed(line: string, speaker: string, about: RegExp): boolea
 }
 const MIN_MATTER_WORDS = 4;
 
+/** 要它抄的原字真在这一行里、真是在说这件事，才算数，免得看见一句对得上的话就填。 */
+function quotesFrom(lines: readonly OutputLine[], { id, quotes }: MatterRow, about: RegExp): boolean {
+  const text = bare(lines.find((line) => line.id === id)?.text ?? '');
+  return quotes.some((quote) => about.test(withoutLookAlikes(quote)) && text.includes(bare(quote)));
+}
+
+/** 说几条的和说失败的要在同一句里：“Run the six samples; classify failures”“失败样例补齐 + 剩余 6 条补测”说的是两件事。 */
+const CLAIM_BREAK_RE = /[；;。？?！!]|\.\s|——|\s[—–+＋]\s/u;
+
+/** 条数后面紧挨着就是失败：“6 failures”“6 条失败用例”。 */
+const COUNTED_FAILURE = '\\s*(?:[条个份项次例]\\s*)?(?:(?:失败|未通过|没通过|报错)|(?:failed|failing|failures?|errors?|broken)\\b)';
+/** 条数前面有这些话，说的就不是“这几条失败了”：材料没说失败、如果失败、超过几条失败就停。 */
+const NOT_A_CLAIM_RE = /[不没未非]|是否|如果|要是|万一|假如|超过|至少|最多|\b(?:not|no|never|neither|nor|if|whether|unless|than|least|most|up to)\b|n['’]t\b/iu;
+
+/**
+ * 材料只说还没做，成品说成失败了、要查原因。条数直接挂着失败的，代码就能判：问快模型，en/r35-research-1 的
+ * “The 6 failures are only grouped…”三票里有两票答“没有”。别的说法再问，真失败的那几句也列进去，不然它只能往没做完的那件上选。
+ */
+async function saidToHaveFailed(note: SourceNote, matter: string, all: readonly OutputLine[], about: RegExp, ask: AskModel, signal: AbortSignal): Promise<SourceFactIssue[]> {
+  const nearby = note.nearby ?? [];
+  const count = sameCount(note);
+  const counted = nearby.some((sentence) => count?.test(sentence)) ? undefined : sameCount(note, COUNTED_FAILURE);
+  const reason = `材料只说“${matter}”，没有说它失败或者有问题`;
+  const parts = ({ text }: OutputLine) => text.replace(LIST_NUMBER_RE, '').split(CLAIM_BREAK_RE);
+  const lines = all.filter((line) => !isVerbatim(line.text, note.original)
+    && parts(line).some((part) => about.test(withoutLookAlikes(part)) && (count?.test(part) ?? true)));
+  const certain = lines.filter((line) => parts(line).some((part) => {
+    const found = counted?.exec(withoutLookAlikes(part));
+    return found && !NOT_A_CLAIM_RE.test(withoutLookAlikes(part).slice(0, found.index));
+  }));
+  const asked = { question: FAILED_QUESTION, none: '没有', quoted: '照抄这一行里说它失败、出了问题或者要查原因的那几个字 | ' };
+  return [
+    ...certain.map(({ file, location, text }) => ({ note, file, location, text, reason })),
+    ...await whichMatter(note, lines.filter((line) => !certain.includes(line)), ask, signal, [matter, ...nearby].slice(0, MATTER_NAMES.length), asked,
+      (row) => (row.matters.includes(0) && quotesFrom(lines, row, about) ? reason : undefined)),
+  ];
+}
+
 /** 把某人的“同意”写到了别人说的另一件事上。nearby 按先后排，最后一件才是这个人同意的。 */
 function misplacedAgreement(note: SourceNote, nearby: readonly string[], all: readonly OutputLine[], about: RegExp, ask: AskModel, signal: AbortSignal): Promise<SourceFactIssue[]> {
   const speaker = note.speaker ?? '';
   const lines = all.filter((line) => mayContradict(line, note, about) && saysWhatWasAgreed(line.text, speaker, about));
   const matters = nearby.slice(-MATTER_NAMES.length);
   const agreed = matters.length - 1;
-  // 抄出来的字要真在这一行里、真是在说同意，免得快模型看见一句对得上的话就填。
-  const quotesAgreement = ({ id, quotes }: MatterRow) => quotes.some((quote) => about.test(withoutLookAlikes(quote))
-    && lines.some((line) => line.id === id && bare(line.text).includes(bare(quote))));
   const quoted = `写明${speaker}同意的原字，照抄，要带上名字和“同意”这样的字，例如“${speaker}同意”“agreed by …” | `;
   return whichMatter(note, lines, ask, signal, matters, { question: agreedQuestion(speaker), none: '没说', quoted }, (row) => (
-    row.matters.length > 0 && !row.matters.includes(agreed) && quotesAgreement(row) ? `${speaker}同意的不是“${matters[row.matters[0]]}”` : undefined));
+    row.matters.length > 0 && !row.matters.includes(agreed) && quotesFrom(lines, row, about) ? `${speaker}同意的不是“${matters[row.matters[0]]}”` : undefined));
 }
 
 /** 给那一天加上了“前”、by、before。“前置”“周三的通知”（before Wednesday's notice）不是期限。 */
@@ -433,7 +438,7 @@ function retestsIn(notes: readonly SourceNote[], all: readonly OutputLine[]): So
 }
 
 async function omissionOf(note: SourceNote, reply: string, ask: AskModel, signal: AbortSignal): Promise<SourceFactIssue[]> {
-  const prompt = `${OMISSION_PROMPT}\n\n<reply>\n${reply}\n</reply>\n\n${factBlock(note)}`;
+  const prompt = `${OMISSION_PROMPT}\n\n<reply>\n${reply}\n</reply>\n\n<fact>\n${note.source} 第 ${note.line} 行：${note.text}\n</fact>`;
   const missing = (answer: string | null) => /^\s*没有/u.test(answer ?? '');
   if (!missing(await ask(prompt, signal)) || !missing(await ask(prompt, signal))) return [];
   return [{ note, location: '', text: '', reason: NOT_TOLD }];
@@ -499,8 +504,8 @@ async function reviewAgainstSourceNotes(input: {
       ];
     }
     if (scope) return [() => waitsForOthersConditions(note, scope, all, ask, input.signal)];
+    if (about && note.kind === 'not_done' && matter) return [() => saidToHaveFailed(note, matter, all, about, ask, input.signal)];
     if (about && nearby) return [() => misplacedAgreement(note, nearby, all, about, ask, input.signal)];
-    if (about) return [() => contradictionsOf(note, all, about, ask, input.signal)];
     if (pair) return [() => mergedEventsOf(note, pair, all, ask, input.signal)];
     return OMISSION_KINDS.has(note.kind) && reply && !input.declined ? [() => omissionOf(note, reply, ask, input.signal)] : [];
   }).slice(0, SOURCE_FACT_REVIEW.MAX_FACTS);

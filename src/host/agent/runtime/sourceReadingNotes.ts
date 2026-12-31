@@ -33,9 +33,9 @@ export interface SourceNote {
   speaker?: string;
   /** look_alike 才有：带条件的那句，和另一份材料里带日期的那句 */
   pair?: { conditional: string; dated: string; date: string };
-  /** proposal 才有：提出来的那一句 */
+  /** proposal 才有：提出来的那一句；not_done 才有：没做完的那一句 */
   matter?: string;
-  /** 只给收尾核对用：挨着这一条的几句别人的话，按先后排。agreement 是这句“同意”之前的，最后一句就是被同意的；proposal 是提出来以后的 */
+  /** 只给收尾核对用：挨着这一条的几句别人的话，按先后排。agreement 是这句“同意”之前的，最后一句就是被同意的；proposal 是提出来以后的；not_done 是别的材料里说到失败的 */
   nearby?: string[];
   /** prerequisite 才有，只给收尾核对用：named 是材料点了名要等前置条件的几步；elsewhere 是没说要等、又容易被说成在等的，day 是它自己的日子 */
   scope?: { named: string[]; elsewhere: Array<{ said: string; day?: string }> };
@@ -47,8 +47,6 @@ export interface SourceNote {
   followers?: { who: string[]; people: string[] };
   /** calendar 才有，只给收尾核对用：材料自己的日期，和材料原文就配错的周几（照抄的不算写错） */
   calendar?: { base: number; misnamed: MisnamedDay[] };
-  /** 只给收尾核对用：材料里和这一条挨得很近、但同样是对的事，成品照着写不能算写反 */
-  alsoTrue?: string;
 }
 
 interface SourceLine {
@@ -420,9 +418,10 @@ export function exactDayNotes(source: SourceText, sources: readonly SourceText[]
 }
 
 function statusNotes(copy: NoteCopy, lines: readonly SourceLine[], others: readonly SourceText[]): DraftNote[] {
-  const failure = others.flatMap((other) => parseLines(other.text).flatMap((entry) =>
-    sentences(entry.body).filter((sentence) => FAILED_RE.test(sentence) && !IF_RE.test(sentence))
-      .map((sentence) => ({ name: other.name, line: entry.line, sentence, word: '' })))).at(0);
+  // 说到失败的话都收着，收尾核对时和没做完的这几条并排列出来；只在“如果”里说的不算真失败。
+  const failures = others.flatMap((other) => parseLines(other.text).flatMap((entry) => sentences(entry.body)
+    .filter((sentence) => FAILED_RE.test(sentence)).map((sentence) => ({ name: other.name, line: entry.line, sentence, word: '' }))));
+  const failure = failures.find(({ sentence }) => !IF_RE.test(sentence));
   // 同一份材料里也写着失败：分不清说的是不是同一批，这一类整个不写。
   if (lines.some((entry) => sentences(entry.body).some((sentence) => FAILED_RE.test(sentence) && !IF_RE.test(sentence)))) return [];
   const retested = [...lines, ...others.flatMap(({ text }) => parseLines(text))].some(({ body }) => RETEST_RE.test(body));
@@ -433,7 +432,7 @@ function statusNotes(copy: NoteCopy, lines: readonly SourceLine[], others: reado
     return [{
       kind: 'not_done', line: entry.line, untested,
       text: copy.notDone(quote(clause), untested) + (failure ? copy.failedElsewhere(failure, quote(failure.sentence)) : ''),
-      alsoTrue: failure && `${failure.name} 第 ${failure.line} 行${quote(failure.sentence)}确实没成功。写有东西失败、读不出来，没有说就是上面这几条的，都对；失败和这几条并列写成两件事，也对。`,
+      matter: clause, nearby: failures.map(({ sentence }) => sentence),
     }];
   }));
 }
@@ -451,7 +450,7 @@ function missingTimeNotes(copy: NoteCopy, lines: readonly SourceLine[], sources:
   }));
 }
 
-type DraftNote = Pick<SourceNote, 'kind' | 'line' | 'text' | 'pair' | 'matter' | 'nearby' | 'scope' | 'calendar' | 'untested' | 'followers' | 'alsoTrue'>;
+type DraftNote = Pick<SourceNote, 'kind' | 'line' | 'text' | 'pair' | 'matter' | 'nearby' | 'scope' | 'calendar' | 'untested' | 'followers'>;
 
 interface NoteCopy {
   agreement(who: string, word: string, previous: string, said: string, name: string, conditional: boolean): string;

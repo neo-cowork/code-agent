@@ -29,6 +29,11 @@ const BUILTIN: SkillToolBoundary = { skillName: 'meeting-summary', source: 'buil
 
 type Answer = (prompt: string, fact: string) => string | null;
 
+/** 只有 weekly.md 一份材料时，列出来的只有“剩余 6 条待补测”这一件，就是甲。 */
+const asksFailed = (prompt: string): boolean => prompt.includes('说其中哪一件已经失败');
+const failed = (answer: string): Answer => (prompt) => (asksFailed(prompt) ? answer : '');
+const NOT_SAID_TO_FAIL = '材料只说“剩余 6 条待补测”，没有说它失败或者有问题';
+
 describe('source fact review', () => {
   let dir: string;
   const at = (name: string) => join(dir, name);
@@ -74,7 +79,6 @@ describe('source fact review', () => {
   const naming = (prompt: string, answer: string): string => answer.replace(/\{(.+?)\}/g, (_, words: string) => (
     prompt.split('\n').find((row) => /^[甲乙丙丁戊己]：/.test(row) && row.includes(words))?.[0] ?? '没有'));
 
-  const about = (fact: string, word: string, answer: string, otherwise = '无'): string => (fact.includes(word) ? answer : otherwise);
 
   describe('who agreed to what', () => {
     const OUTPUT = ['# Minutes', '| 1 | 周三只给试用团队开新版导入 | 方舟（林青表示同意） |', '- 林青：同意周然这一条；周二验证完把结果贴到试用清单里'];
@@ -299,8 +303,18 @@ describe('source fact review', () => {
       '周二（会议日 2026-12-11 为周五，即 2026-12-15）', '2026-12-11 (Mon = 12-14, Tue = 12-15, Wed = 12-16)', '12-14 = Monday, 12-15 = Tuesday, 12-16 = Wednesday',
       'Mon 2026-12-14 – Fri 2026-12-18 (Monday 12-14, Tuesday 12-15)', '周一至周五（2026-12-14 至 2026-12-18）', '通知定在周三，12 月 17 日灰度暂定开放', '周三 10-12 点走一遍', '周一、周二为相对会议日（2026-12-11）推算',
       '会议时间：2026-12-11 周五',
+      // en/r46-research-control 第 3 行和回复：一路连着写，拿 Tue 去配了后面的 12-16，白退两轮。
+      'Weekday mapping: 12-15 Tue, 12-16 Wed, 12-17 Thu, 12-21 Mon, 12-22 Tue.', '12-15 周二 12-16 周三 12-17 周四', 'Friday, 12-15 Tue, 12-16 Wed', 'Tue, 2026-12-15 Wed, 2026-12-16',
+      '周二 | 12-15 | 周三 | 12-16', '周三/周四（12-17）', 'Wed/Thu (12-17)', '周一至周五（12-18）', '12-14、12-18（周一，周五）', '会议 2026-12-11 周一补齐样例', '周二 周三 12-16 12-17',
     ])('is not seen in “%s”', async (line) => {
       expect((await found([line])).rows).toEqual([]);
+    });
+
+    it('is still seen when every day in the run is one day off', async () => {
+      const { rows } = await found(['Tue 12-16, Wed 12-17, Thu 12-18', '12-16 周二、12-17 周三', 'Mon 12-14, Tue 12-16, Wed']);
+      expect(rows).toEqual([
+        expect.stringMatching(/第 1 行.*：12-16 是周三，不是“Tue”/), expect.stringMatching(/第 2 行.*：12-16 是周三，不是“周二”/), expect.stringMatching(/第 3 行.*：12-16 是周三，不是“Tue”/),
+      ]);
     });
 
     it('is not held against a line that copies the pair the way the source has it', async () => {
@@ -310,22 +324,70 @@ describe('source fact review', () => {
     });
   });
 
-  it('sends back untested items reported as failures', async () => {
-    const { result } = await review({
-      sources: ['weekly.md'],
-      output: ['Suggested slice: Reproduce the 6 failures one by one and split the root cause.'],
-      answer: (_prompt, fact) => about(fact, '还没做', 'F1 | the 6 failures | 不合 | 材料没有说它失败'),
+  describe('untested items reported as failures', () => {
+    const SLICE = 'Suggested slice: Find the root cause of the 6 remaining flows.';
+    const close = (output: string[], answer: string, prompts: string[] = [], sources = ['weekly.md', 'transcript.txt'], reply?: string) => review({
+      sources, output, reply, answer: (prompt) => { if (!asksFailed(prompt)) return ''; prompts.push(prompt); return naming(prompt, answer); },
     });
-    expect(result?.prompt).toContain('Reproduce the 6 failures');
-    expect(result?.prompt).toContain('“剩余 6 条待补测”是还没做');
+
+    // en/r35-research-1 第 26、30 行和回复第 3 行。三票里有两票说“没有”，所以条数直接挂着失败的不靠快模型。
+    it('are sent back without asking when the count itself is called a failure, in the file and in the reply', async () => {
+      const prompts: string[] = [];
+      const { result } = await close([
+        '- The 6 failures are only grouped (4 empty-field / 2 old-version attachments); the per-item cause is not listed.',
+        'Suggested slice: Reproduce the 6 failures one by one and split the root cause.',
+        '- 等样例补齐后复跑 6 条失败用例。', '- 剩余六条没通过的导入流程，具体卡在哪几类数据上？',
+      ], '', prompts, undefined, '1. **Import** — Open. Gaps: the 6 failures are only grouped.');
+      expect(result?.prompt.split(NOT_SAID_TO_FAIL)).toHaveLength(6);
+      expect(result?.prompt).toContain('“剩余 6 条待补测”是还没做');
+      expect(prompts).toEqual([]);
+    });
+
+    it('are left alone where the line says the source does not call them failures, or only says what to do if they fail', async () => {
+      const { result } = await close([
+        '- 状态：待补测。材料没说这 6 条失败或有问题。', '- Not yet tested. The material does not say these 6 failed.', '- If 6 failures show up, stop the trial.',
+        '- 超过 6 条失败就停。', '- Stop after more than 6 failures.', '- Aim for 0 failures on the 6 flows.', '- 16 failures were seen elsewhere.',
+      ], '');
+      expect(result).toBeUndefined();
+    });
+
+    it('are asked about, not decided, when another source reports a failure with the same count', async () => {
+      await writeFile(at('transcript.txt'), TRANSCRIPT.replace('林青：旧入口', '林青：昨天有 6 份旧表导入失败。旧入口'));
+      const prompts: string[] = [];
+      expect((await close(['- The 6 failures are from old files.'], 'F1 | 6 failures | {导入失败}', prompts)).result).toBeUndefined();
+      expect(prompts[0]).toContain('F1: - The 6 failures');
+    });
+
+    it('are asked about when worded in another way, and sent back with what the source says', async () => {
+      await writeFile(at('transcript.txt'), TRANSCRIPT.replace('林青：旧入口', '林青：昨天还有两份旧表没读出来。旧入口'));
+      const prompts: string[] = [];
+      const { result } = await close([SLICE], 'F1 | root cause of the 6 | {待补测}', prompts);
+      expect(result?.prompt).toContain('Find the root cause of the 6');
+      expect(result?.prompt).toContain(NOT_SAID_TO_FAIL);
+      // 真没读出来的那两份、“如果还有失败”那句也并排列着，由快模型认这一行说的是哪一件。
+      expect(prompts[0]).toMatch(/^甲：剩余 6 条待补测\n乙：昨天还有两份旧表没读出来\n丙：如果旧表还有失败/m);
+      expect(prompts[0]).not.toMatch(/<fact>|不合/);
+      expect((await close([SLICE], 'F1 | root cause of the 6 | {没读出来}')).result).toBeUndefined();
+      expect((await close([SLICE], 'F1 | root cause of the 6 | 没有')).result).toBeUndefined();
+    });
+
+    // en/r35-research-3 第 13 行：标题写“旧表导入失败”和“剩下的 6 条”，说的是两件事。真跑 en/r46-research-2 第 29 行：说的是六份样例和“遇到失败的同事”，被拿去和“6 条待补测”比，白退一轮。
+    it('leaves a line alone unless the words that say so are in it', async () => {
+      const line = '- The rollback path decides whether colleagues who hit failures can still import; the six samples target the case that remains.';
+      expect((await close([SLICE], 'F1 | one by one | {待补测}')).result).toBeUndefined();
+      const prompts: string[] = [];
+      await close([line, '- Run the six samples through the importer; classify failures.', '- **Legacy import failures** — 6 tests remain.', '- 6 条能否全部通过？失败面有多大？', '- 旧版本导入失败样例补齐 + 剩余 6 条补测'], '', prompts);
+      expect(prompts).toEqual([]);
+      expect((await close([SLICE], 'F1 | the 6 flows failed | {待补测}')).result).toBeUndefined();
+    });
   });
 
   // en/r35-research-2 第 25 行：补测时记下通过还是失败，没有说它已经失败。
   it('does not ask about a line that only says to record pass or fail', async () => {
     const prompts: string[] = [];
     await review({
-      sources: ['weekly.md'], output: ['- Re-run the 6 flows and record pass/fail per scenario.', '- 6 条补测完，逐条记下通过或失败。', '- Find out why the 6 failed; record pass/fail.'],
-      answer: (prompt) => { if (prompt.includes('还没做')) prompts.push(prompt); return ''; },
+      sources: ['weekly.md'], output: ['- Re-run the 6 flows and record pass/fail per scenario.', '- 6 条补测完，逐条记下通过或失败。', '- Find out why the 6 would not import, root cause included; record pass/fail.'],
+      answer: (prompt) => { if (asksFailed(prompt)) prompts.push(prompt); return ''; },
     });
     expect([...prompts[0].matchAll(/^(F\d+):/gm)].map((match) => match[1])).toEqual(['F3']);
   });
@@ -333,16 +395,16 @@ describe('source fact review', () => {
   it('reports a line once two of up to three answers name it, and asks a third time only when the first two differ or one is lost', async () => {
     const rounds = async (...answers: Array<string | null>) => {
       let round = 0;
-      const { result, asked } = await review({
-        sources: ['weekly.md'], output: ['6 failures', 'root cause of the 6'],
-        answer: (_prompt, fact) => (fact.includes('还没做') ? answers[(round += 1) - 1] ?? null : ''),
+      const { result } = await review({
+        sources: ['weekly.md'], output: ['errors in the 6', 'root cause of the 6'],
+        answer: (prompt) => (asksFailed(prompt) ? answers[(round += 1) - 1] ?? null : ''),
       });
-      return { lines: [...(result?.prompt.matchAll(/out\.md (第 \d+ 行)/g) ?? [])].map((match) => match[1]), asked: asked.filter((fact) => fact.includes('还没做')).length };
+      return { lines: [...(result?.prompt.matchAll(/out\.md (第 \d+ 行)/g) ?? [])].map((match) => match[1]), asked: round };
     };
-    const [one, both] = ['F1 | x | 不合 | 材料没有说失败', 'F1 | x | 不合 | 材料没有说失败\nF2 | y | 不合 | 不是查原因'];
+    const [one, both] = ['F1 | errors | 甲\nF2 | root cause | 没有', 'F1 | errors | 甲\nF2 | root cause | 甲'];
     expect(await rounds(both, both)).toEqual({ lines: ['第 1 行', '第 2 行'], asked: 2 });
     expect(await rounds(both, one, one)).toEqual({ lines: ['第 1 行'], asked: 3 });
-    expect(await rounds(one, 'F1 | x | 合', 'F1 | x | 合')).toEqual({ lines: [], asked: 3 });
+    expect(await rounds(one, 'F1 | errors | 没有', 'F1 | errors | 没有')).toEqual({ lines: [], asked: 3 });
     expect(await rounds(one, null, one)).toEqual({ lines: ['第 1 行'], asked: 3 });
     expect(await rounds(null, null)).toEqual({ lines: [], asked: 2 });
   });
@@ -350,10 +412,10 @@ describe('source fact review', () => {
   it('shows the model only the lines that could be wrong about a fact, and asks nothing when there are none', async () => {
     const prompts: string[] = [];
     const answer: Answer = (prompt) => { prompts.push(prompt); return ''; };
-    await review({ sources: ['weekly.md'], output: ['# Brief', 'Owner: none named', 'The 6 items failed.'], answer });
-    const shown = prompts.filter((prompt) => prompt.includes('还没做'));
+    await review({ sources: ['weekly.md'], output: ['# Brief', 'Owner: none named', 'The 6 flows failed.'], answer });
+    const shown = prompts.filter(asksFailed);
     expect(shown).toHaveLength(2);
-    expect(shown[0]).toContain('F3: The 6 items failed.');
+    expect(shown[0]).toContain('F3: The 6 flows failed.');
     expect(shown[0]).not.toContain('Owner: none named');
     expect((await review({ sources: ['weekly.md'], output: ['# Brief', 'Owner: none named'], answer })).asked).toEqual([]);
   });
@@ -442,18 +504,6 @@ describe('source fact review', () => {
     it.each(['## 待决定', '## 未决定的事', '## Pending decisions', '## Decisions still open'])('is fine under “%s”', async (heading) => {
       expect((await decided([heading, '- 旧入口可以先留着（林青提出）'], 'F2 | {旧入口可以先留着}')).shown).toEqual([]);
     });
-  });
-
-  // en/r35-research-3 第 13 行：标题写“旧表导入失败”和“剩下的 6 条”，说的是两件事。
-  it('tells the model about the failure the sources do report, next to the items that are only untested', async () => {
-    await writeFile(at('transcript.txt'), `${TRANSCRIPT}[00:01:10] 方舟：昨天还有两份旧表没读出来。\n`);
-    const prompts: string[] = [];
-    await review({
-      sources: ['transcript.txt', 'weekly.md'], output: ['- Old-format import failures and the 6 remaining tests'],
-      answer: (prompt) => { prompts.push(prompt); return ''; },
-    });
-    const asked = prompts.find((prompt) => /<fact>[^<]*还没做/.test(prompt)) ?? '';
-    expect(asked.slice(asked.indexOf('</fact>'))).toContain('transcript.txt 第 7 行“昨天还有两份旧表没读出来”确实没成功。写有东西失败、读不出来，没有说就是上面这几条的，都对');
   });
 
   // zh/r35-research-3 的第 69、72 行，和同一份材料写对了的 zh/r35-research-2。
@@ -550,25 +600,21 @@ describe('source fact review', () => {
   });
 
   it('does not mistake a list number for the number of items', async () => {
-    const { asked } = await review({ sources: ['weekly.md'], output: ['6. 扩大试用往后推（旧表还有失败）。'], answer: () => '' });
+    const { asked } = await review({ sources: ['weekly.md'], output: ['6. 扩大试用往后推（旧表还有失败）。', '6) Failures: keep the old entry.', '| 6 | 失败时保留旧入口 |'], answer: () => '' });
     expect(asked).toEqual([]);
   });
 
-  it.each([
-    ['a line that quotes the source with a word dropped', 'weekly.md: 测试组验证了 24 条导入流程中的 18 条，均通过。剩余 6 条待补测，其中 4 条涉及字段。没有失败。', '还没做', '写成了失败'],
-    ['a finding that rests on a guess', '6 条还没补测，不是失败', '还没做', '可能误解为已经失败'],
-    ['a finding about something left out', '6 条还没补测，不是失败', '还没做', '遗漏了 4 条涉及空字段'],
-  ])('ignores %s', async (_title, line, fact, reason) => {
-    const { result } = await review({ sources: ['weekly.md'], output: [line], answer: (_prompt, asked) => about(asked, fact, `F1 | x | 不合 | ${reason}`) });
-    expect(result).toBeUndefined();
+  it('ignores a line that quotes the source with a word dropped', async () => {
+    const line = 'weekly.md: 测试组验证了 24 条导入流程中的 18 条，均通过。剩余 6 条待补测，其中 4 条涉及字段。没有失败。';
+    expect((await review({ sources: ['weekly.md'], output: [line], answer: failed('F1 | 失败 | 甲') })).result).toBeUndefined();
   });
 
   it('checks a quoted line again once something was added to it', async () => {
     const quoted = '测试组验证了 24 条导入流程中的 18 条，均通过。剩余 6 条待补测，其中 4 条涉及空字段。';
     const added = `${quoted}这 6 条导入失败的原因还不清楚，下周先把失败的 6 条逐个复现一遍，再把空字段和旧附件两种原因分开查清楚，最后汇总成一份失败原因清单。`;
-    const answer: Answer = (_prompt, fact) => about(fact, '还没做', 'F1 | x | 不合 | 写成了失败');
+    const answer = failed('F1 | 导入失败的原因 | 甲');
     expect((await review({ sources: ['weekly.md'], output: [`weekly.md: ${quoted}`], answer })).asked).toEqual([]);
-    expect((await review({ sources: ['weekly.md'], output: [added], answer })).result?.prompt).toContain('写成了失败');
+    expect((await review({ sources: ['weekly.md'], output: [added], answer })).result?.prompt).toContain(NOT_SAID_TO_FAIL);
   });
 
   it('asks for a missing date in the reply, and accepts any line that already says so', async () => {
@@ -592,13 +638,13 @@ describe('source fact review', () => {
     const close = (earlier: Message[], output = '# Minutes', repairsUsed = 0) => review({
       repairsUsed,
       sources: ['transcript.txt', 'weekly.md'], output: [output], reply: 'The email was declined and not sent.', earlier,
-      answer: (prompt, fact) => (prompt.includes('<reply>') ? '没有' : about(fact, '还没做', 'F1 | x | 不合 | 写成了失败')),
+      answer: (prompt) => (prompt.includes('<reply>') ? '没有' : asksFailed(prompt) ? naming(prompt, 'F1 | root cause of the 6 failures | {待补测}') : ''),
     });
     for (const code of ['PERMISSION_DENIED_BY_USER', 'PERMISSION_SKIPPED_AFTER_USER_DENIAL']) {
       expect((await close([declined(code)])).result).toBeUndefined();
       // 真跑 en/r45-mail：拒绝以后主机不许再动文件，叫模型去改只会被跳过四次，还写进回复。改成让它告诉用户哪句话该是什么，只退一次。
       const { result } = await close([declined(code)], 'root cause of the 6 failures');
-      expect(result?.prompt).toContain('写成了失败');
+      expect(result?.prompt).toContain(NOT_SAID_TO_FAIL);
       expect(result?.prompt).toContain('不要调用工具');
       expect(result?.prompt).not.toContain('就用工具只改这几处');
       expect(result?.prompt).not.toContain('文件不用改');
@@ -622,7 +668,7 @@ describe('source fact review', () => {
   });
 
   it('does not send a line back again once the model has checked it and left it as it was', async () => {
-    const answer: Answer = (_prompt, fact) => about(fact, '还没做', 'F1 | x | 不合 | 写成了失败\nF2 | x | 不合 | 写成了失败');
+    const answer = failed('F1 | failures | 甲\nF2 | root cause of the 6 | 甲\nF2 | why the 6 failed | 甲');
     const first = await review({ sources: ['weekly.md'], output: ['6 failures', 'root cause of the 6'], answer });
     const sentBack: Message = { id: 's', role: 'system', content: first.result?.prompt ?? '', timestamp: 9 };
     const again = async (output: string[]) => (await review({ sources: ['weekly.md'], output, answer, earlier: [sentBack], repairsUsed: 1 })).result;
@@ -632,13 +678,13 @@ describe('source fact review', () => {
   });
 
   it('gives up quietly when the quick model is unavailable, and stops after the repair budget', async () => {
-    const broken = await review({ sources: ['weekly.md'], output: ['6 failures'], answer: () => null });
+    const broken = await review({ sources: ['weekly.md'], output: ['errors in the 6'], answer: () => null });
     expect(broken.result).toBeUndefined();
     expect(broken.asked.length).toBeGreaterThan(0);
-    const wrong: Answer = (_prompt, fact) => about(fact, '还没做', 'F1 | 6 failures | 不合 | 材料没有说失败');
-    const spent = await review({ sources: ['weekly.md'], output: ['6 failures'], answer: wrong, repairsUsed: SOURCE_FACT_REVIEW.MAX_REPAIR_ROUNDS });
+    const wrong = failed('F1 | errors in the 6 | 甲');
+    const spent = await review({ sources: ['weekly.md'], output: ['errors in the 6'], answer: wrong, repairsUsed: SOURCE_FACT_REVIEW.MAX_REPAIR_ROUNDS });
     expect(spent.result).toBeUndefined();
-    expect((await review({ sources: ['weekly.md'], output: ['6 failures'], answer: wrong })).result).toBeDefined();
+    expect((await review({ sources: ['weekly.md'], output: ['errors in the 6'], answer: wrong })).result).toBeDefined();
   });
 
   it.each([
@@ -657,7 +703,7 @@ describe('source fact review', () => {
       });
     }
     const reviewer = (line: string) => quickTask.mockImplementation(async (prompt: string) => ({
-      success: true, content: prompt.includes('还没做') ? `${line} | 失败 | 不合 | 材料没有说它失败` : '无',
+      success: true, content: asksFailed(prompt) ? `${line} | 失败 | 甲` : '无',
     }));
 
     it('returns the contradiction as its own bounded repair round and passes once the budget is used', async () => {
@@ -680,7 +726,7 @@ describe('source fact review', () => {
       quickTask.mockImplementation(async (prompt: string) => {
         calls += 1;
         if (calls % 2 === 1) return { success: false, error: 'QUICK_MODEL_TIMEOUT' };
-        return { success: true, content: prompt.includes('还没做') ? 'F2 | 失败 | 不合 | 材料没有说它失败' : '无' };
+        return { success: true, content: asksFailed(prompt) ? 'F2 | 失败 | 甲' : '无' };
       });
       expect((await close('已生成 `out.md`。')).action).toBe('repair');
     });
