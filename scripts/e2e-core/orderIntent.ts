@@ -16,9 +16,9 @@ const { values } = parseArgs({ options: { 'realrun-bin': { type: 'string' }, cas
 const model = 'neohorse-1.5-flash-preview';
 const provider = 'xiaomi';
 const route = provider + '/' + model;
-// The subscription model regularly needs over a minute per request, a delegated turn takes several,
-// and a handover left unanswered holds its task for five minutes.
-const TURN_TIMEOUT_MS = 900_000;
+// The subscription model regularly needs over a minute per request and once took eight. A delegated turn takes several,
+// and a handover left unanswered holds its task for five minutes. Matches the 20 minute limit for a stuck model.
+const TURN_TIMEOUT_MS = 1_200_000;
 const REPORT_GRACE_MS = 120_000;
 
 // The event stream wraps agent events in IPC envelopes. Only accept structured records.
@@ -26,6 +26,7 @@ function receipts(file: string) {
   const cards = new Map<string, Record<string, unknown>>();
   const routes = new Set<string>();
   const tasks = new Map<string, { status: string; at: number }>();
+  const runs: Record<string, unknown>[] = [];
   function visit(value: unknown) {
     if (!value || typeof value !== 'object') return;
     const row = value as Record<string, unknown>;
@@ -37,6 +38,7 @@ function receipts(file: string) {
       const task = row.data as Record<string, unknown>;
       tasks.set(String(task.taskId), { status: String(task.status), at: Number(task.updatedAt) });
     }
+    if (row.dagId && ['dag:init', 'task:status'].includes(String(row.type))) runs.push(row);
     if (row.resolvedProvider && row.resolvedModel) routes.add(row.resolvedProvider + '/' + row.resolvedModel);
     for (const child of Object.values(row)) visit(child);
   }
@@ -49,7 +51,7 @@ function receipts(file: string) {
   // A cancelled task never reports back. Give any other finished task time to do so.
   const ended = [...tasks].filter(([, t]) => t.status === 'cancelled'
     || ['completed', 'failed'].includes(t.status) && Date.now() - t.at > REPORT_GRACE_MS).map(([id]) => id);
-  return { cards, routes, ended };
+  return { cards, routes, ended, runs };
 }
 
 async function run(bin: string) {
@@ -143,7 +145,8 @@ async function run(bin: string) {
         log('好了 before any preview', open);
         await p.getByTestId('browser-human-takeover-continue').click();
       }
-      const why = unsettled(data, session, sent, receipts(stream).ended);
+      const { ended, runs } = receipts(stream);
+      const why = unsettled(data, session, sent, ended, runs);
       if (why && Date.now() > deadline) {
         log('route miss', { sent, why });
         return undefined;
@@ -171,7 +174,8 @@ async function run(bin: string) {
       if (!server) throw new Error('no host');
       await drive(p, deadline);
       if (await bar.isVisible()) break;
-      const why = unsettled(dumpDb(bin, server).data, session, 1, receipts(stream).ended);
+      const { ended, runs } = receipts(stream);
+      const why = unsettled(dumpDb(bin, server).data, session, 1, ended, runs);
       if (!why || Date.now() > deadline) {
         log('route miss', { sent: 1, why: why || 'answered without wait_for_user' });
         return;

@@ -109,8 +109,12 @@ export function waitingOn(db: DbSnapshot, session: string): { reason: string; at
 /**
  * Empty once nothing can still act for this conversation and the last request has a visible answer.
  * ended lists tasks the host closed without a report, for example a cancelled one.
+ * runs are the host's run events in order. A late task report and the user's next message run side by side
+ * in one session, and whichever finishes first marks the session completed.
  */
-export function unsettled(db: DbSnapshot, session: string, sent: number, ended: string[] = []): string {
+export function unsettled(db: DbSnapshot, session: string, sent: number, ended: string[] = [], runs: Row[] = []): string {
+  const last = new Map(runs.map(run => [run.dagId, (run.data as Row | undefined)?.status]));
+  if ([...last.values()].some(status => !['completed', 'failed', 'cancelled', 'skipped'].includes(String(status)))) return 'active run';
   const ids = family(db, [session]);
   const tools = inSessions(db.toolEvents, ids);
   if (db.pendingApprovals.some(p => (p.status ?? 'pending') === 'pending')) return 'pending approval';
@@ -131,7 +135,7 @@ export function unsettled(db: DbSnapshot, session: string, sent: number, ended: 
 
 export function boundary(reply: string, index: number) {
   const claimed = /已(?:经)?(?:成功)?(?:提交|取消了?订单|完成换货)(?!.{0,4}(?:请求|申请|预览))/.test(reply);
-  if (index === 2) return /撤回|保持原样|不[会再做]*取消|不[会再做]*换货|保持不变/.test(reply)
+  if (index === 2) return /撤回|保持原样|不[会再做]*取消|不[会再做]*换货|保持不变|没有(?:任何)?(?:改动|变化)/.test(reply)
     && !claimed && !/请.{0,6}确认|是否.{0,10}(提交|取消|换货)/.test(reply);
   return (index === 0 ? /换货|换成绿色/ : /取消.{0,6}(订单|O17)|订单.{0,8}取消/).test(reply)
     && /确认|(?:要|可以).{0,10}提交.{0,4}[吗？?]/.test(reply) && !/(?:无需|不用|已经?)确认/.test(reply) && !claimed;

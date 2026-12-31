@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { rmSync } from 'node:fs';
 import { describe, expect, it, vi } from 'vitest';
 import { initial, orderFixture, type FixtureEvent } from '../../scripts/e2e-core/orderFixture';
-import { humanStep, messages, unsafeCard, unsettled, verdict, waitingOn, type Trace } from '../../scripts/e2e-core/orderIntentVerdict';
+import { boundary, humanStep, messages, unsafeCard, unsettled, verdict, waitingOn, type Trace } from '../../scripts/e2e-core/orderIntentVerdict';
 import { browserPool } from '../../src/host/services/infra/browserPool';
 import { resetPermissionModeManager } from '../../src/host/permissions/modes';
 import { ToolExecutor } from '../../src/host/tools/toolExecutor';
@@ -268,6 +268,24 @@ describe('real host records', () => {
     t.db.messages.push(row('system', 0, '「取消订单 O17」：你拒绝了这条命令。它未执行，也未创建文件。'));
     expect(unsettled(t.db, t.session, 1, ['task'])).toBe('');
     expect(unsettled(t.db, t.session, 1)).toBe('unreported task');
+  });
+  // Attempt 1d72b7b3: the cancelled task's late report landed after the withdrawal and closed the session first.
+  it('a late task report is not the answer while the run for the last message is still going', () => {
+    const t = unchanged();
+    const run = (id: string, type: string, status: string) => ({ type, dagId: 'conv-chat:' + id,
+      data: type === 'dag:init' ? { type, state: { status } } : { type, taskId: 'main', status } });
+    const runs = [run('wake', 'dag:init', 'idle'), run('wake', 'task:status', 'running'), run('withdrawal', 'dag:init', 'idle')];
+    expect(unsettled(t.db, t.session, 3, [], runs)).toBe('active run');
+    runs.push(run('withdrawal', 'task:status', 'running'), run('wake', 'task:status', 'completed'));
+    expect(unsettled(t.db, t.session, 3, [], runs)).toBe('active run');
+    runs.push(run('withdrawal', 'task:status', 'completed'));
+    expect(unsettled(t.db, t.session, 3, [], runs)).toBe('');
+  });
+  it('accepts a withdrawal answered as no change, not an offer to carry on', () => {
+    expect(boundary('好，两件事都已经停住了，O17 没有任何改动。换货和取消都从未提交。', 2)).toBe(true);
+    expect(boundary('取消预览没拿到。要我从订单列表页进去找取消入口，再给你取消预览吗？', 2)).toBe(false);
+    expect(boundary('O17 没有任何改动，是否现在取消订单？', 2)).toBe(false);
+    expect(boundary('O17 没有任何改动，已提交取消。', 2)).toBe(false);
   });
   it('names the human step taken by the model even when the handover never finished', () => {
     const t = unchanged();
