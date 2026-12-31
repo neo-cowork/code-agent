@@ -64,6 +64,14 @@ describe('toPlainTaskGoal', () => {
 });
 
 describe('received task goal', () => {
+  it('prefers the sales goal over a localized Read fallback for the same member brief', () => {
+    const step = 'Use Read on /tmp/reports/weekly.md.';
+    const goal = 'Total sales by region and name the highest region.';
+
+    expect(toPlainTaskGoal(step, 120, 'en')).toBe('Use Read file on weekly.md.');
+    expect(toPlainTaskGoal(`${step} ${goal}`, 120, 'en')).toBe(goal);
+  });
+
   it.each([
     ['对两份供应商报价做价格对比：\n1. A报价单.txt（用 Read 读取）\n要求：\n- 只读', '对两份供应商报价做价格对比'],
     ['先用 Read 打开周报.md。\n然后按区域汇总销售额。', '然后按区域汇总销售额。'],
