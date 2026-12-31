@@ -53,7 +53,8 @@ vi.mock('../../../src/host/services/infra/logger', () => ({
   }),
 }));
 
-import { parseVerdict, resolveReviewModelConfig, runReviewGate, REVIEW_SYSTEM_PROMPT } from '../../../src/host/agent/goalReviewGate';
+import { parseVerdict, resolveReviewModelConfig, runReviewGate } from '../../../src/host/agent/goalReviewGate';
+import { REVIEW_SYSTEM_PROMPT } from '../../../src/host/prompts/goalReview';
 import type { Message, ModelConfig, ToolCall } from '../../../src/shared/contract';
 import { ArtifactState } from '../../../src/host/agent/runtime/artifactState';
 import { GoalModeController, buildGoalContract } from '../../../src/host/agent/goalModeController';
@@ -522,12 +523,13 @@ describe('runReviewGate（闸2 派发）', () => {
       success: true,
       output: '条件满足。\nVERDICT: PASS',
       iterations: 2,
-      toolsUsed: ['read_file'],
+      toolsUsed: ['Read'],
     });
 
     const result = await runReviewGate('代码无重复逻辑', '重构 utils', deps);
 
     expect(result.pass).toBe(true);
+    expect(executorState.execute.mock.calls[0][1].availableTools).toEqual(['Read', 'Grep', 'Glob', 'ListDirectory']);
     // 派发用的 modelConfig 是降级后的主 run 模型
     const [, , context] = executorState.execute.mock.calls[0];
     expect(context.modelConfig.provider).toBe('zhipu');
@@ -580,7 +582,7 @@ describe('runReviewGate（infra 故障降级链：auth/4xx 不许伪装成评审
         success: true,
         output: '条件满足，证据充分。\nVERDICT: PASS',
         iterations: 2,
-        toolsUsed: ['read_file'],
+        toolsUsed: ['Read'],
       });
 
     const result = await runReviewGate('代码无重复逻辑', '重构 utils', deps);
@@ -661,7 +663,7 @@ describe('runReviewGate（infra 故障降级链：auth/4xx 不许伪装成评审
         success: true,
         output: '条件满足。\nVERDICT: PASS',
         iterations: 2,
-        toolsUsed: ['read_file'],
+        toolsUsed: ['Read'],
       });
 
     const result = await runReviewGate('代码无重复逻辑', '重构 utils', deps);

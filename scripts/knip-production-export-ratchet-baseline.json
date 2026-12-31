@@ -637,11 +637,6 @@
       "kind": "export"
     },
     {
-      "file": "src/host/agent/goalReviewGate.ts",
-      "name": "REVIEW_SYSTEM_PROMPT",
-      "kind": "export"
-    },
-    {
       "file": "src/host/agent/hybrid/coreAgents.ts",
       "name": "getAgent",
       "kind": "export"
