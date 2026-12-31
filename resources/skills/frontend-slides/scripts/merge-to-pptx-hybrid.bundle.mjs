@@ -15362,6 +15362,26 @@ function printPageText(pages) {
     if (data?.footnote) console.log(`   (${data.footnote})`);
   });
 }
+var MONTHS = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
+var DAY = new RegExp(`(\\d{1,2})\\s*\u6708\\s*(\\d{1,2})\\s*[\u65E5\u53F7]|\\b(${MONTHS.join("|")})[a-z]*\\.?\\s+(\\d{1,2})\\b|\\b\\d{4}-(\\d{2})-(\\d{2})\\b`, "gi");
+var TENTATIVE = /暂定|tentativ/i;
+function daysIn(text) {
+  return String(text || "").split(/[，,；;。\n]|\.\s/).flatMap((clause) => [...clause.matchAll(DAY)].map((match) => ({
+    day: match[3] ? `${MONTHS.indexOf(match[3].toLowerCase()) + 1}-${Number(match[4])}` : `${Number(match[1] || match[5])}-${Number(match[2] || match[6])}`,
+    written: match[0],
+    tentative: TENTATIVE.test(clause)
+  })));
+}
+function printTitlesToFix(pages) {
+  const tentative = new Set(pages.flatMap((data) => [data?.title, data?.subtitle, ...data?.bullets || [], data?.footnote]).flatMap(daysIn).filter((entry) => entry.tentative).map((entry) => entry.day));
+  pages.forEach((data, position) => {
+    const heading = [data?.title, data?.subtitle].flatMap(daysIn);
+    const kept = new Set(heading.filter((entry) => entry.tentative).map((entry) => entry.day));
+    const lost = heading.find((entry) => tentative.has(entry.day) && !kept.has(entry.day));
+    if (lost) console.log(`
+Title to fix on page ${position + 1}: "${[data.title, data.subtitle].filter(Boolean).join(" | ")}" gives ${lost.written} as a settled date, but this deck says the date is tentative. Say so in the title, or leave the date out of it, then run this command again.`);
+  });
+}
 async function createHybridPptx({ images, slidesData, outputPath, textOnly, theme }) {
   const pptx = new PptxGenJS();
   pptx.layout = "LAYOUT_16x9";
@@ -15388,6 +15408,7 @@ async function createHybridPptx({ images, slidesData, outputPath, textOnly, them
 Created (text-only): ${outputPath}`);
     console.log(`Total slides: ${pages.length}`);
     printPageText(pages);
+    printTitlesToFix(pages);
     return;
   }
   for (const slide of images) {
@@ -15406,7 +15427,9 @@ Created (text-only): ${outputPath}`);
 Created (hybrid): ${outputPath}`);
   console.log(`Total slides: ${images.length}`);
   console.log(`Slides with text overlay: ${dataMap.size}`);
-  printPageText(images.map((slide) => dataMap.get(slide.index)));
+  const merged = images.map((slide) => dataMap.get(slide.index));
+  printPageText(merged);
+  printTitlesToFix(merged);
 }
 async function main() {
   const { dir, output, textOnly, themeName } = parseArgs();

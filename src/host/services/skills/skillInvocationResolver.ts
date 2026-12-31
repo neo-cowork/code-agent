@@ -38,13 +38,17 @@ const BUILTIN_TRUTHFUL_REPLY_GUIDANCE =
 const BUILTIN_SOURCE_TIMING_GUIDANCE =
   '\n\nTiming from the sources, in the file and in the reply: timing tied to an event ("after the check passes", "once the draft is signed") is stated timing. '
   + 'Write it in the source\'s own terms, never as missing, and never as a date or clock time the source does not give; if only the exact time is open, say only that. '
-  + 'Keep the qualifier of every date or day (before, by, on, after, no later than, tentatively): "before the 8th" is a limit, not "on the 8th". '
+  + 'Keep the qualifier of every date or day (before, by, on, after, not until, no later than, tentatively): "before the 8th" is a limit, not "on the 8th"; "not until the 8th" is the earliest day, never "by the 8th". '
   // 演示稿页面写的是“某日前”，回复缩成“某人 12/8”，还把两个人的待办说成了两个前置条件。
   + 'Shortening keeps it too: in parentheses, a heading or a one-line summary write "Lee: by the 8th", never "Lee (the 8th)" or "Lee 12/8". '
-  + 'When you mention conditions or prerequisites, name the ones the source gives; what follows "two prerequisites" is those two, and an owner\'s task goes in its own sentence. A prerequisite has a date only if the source gives it one; do not lend it the day of a related task. '
+  + 'When you mention conditions or prerequisites, name the ones the source gives; what follows "two prerequisites" is those two, each with the completion date the source gives that condition itself, or "no completion date given". '
+  + 'A related task is not the condition ("draft written" is not "draft approved"): an owner\'s task and its day go in their own sentence, and that day is never the date, limit or progress of the condition. '
   + 'Add no qualifier the source does not have: a task the source puts on a day, with no limit word, is written "Friday: send the draft" or "send the draft on Friday", and writing "by Friday" is an error. '
-  + 'Report a date conflict only when no date can satisfy both statements, or when a source contradicts itself; a planned day that falls before a deadline agrees with that deadline, and a planned day agrees with "after X" as long as X can be done by then. '
-  + 'Owners and deadlines the sources really do not give are still marked as pending, real conflicts are still reported, '
+  + 'Report a date conflict only when no date can satisfy both statements, or when a source contradicts itself; a planned day that falls before a deadline agrees with that deadline. '
+  // 旧例子写“条件能在那天之前满足就算一致”，等于叫模型替条件找日子，它就把两个人待办的日子当成了条件的日子。
+  + 'Something planned for a day that also waits for X ("send on Friday", "send once X is done") is neither a conflict nor a promise: write both, and say it goes ahead that day only if X is done. '
+  + 'If the source gives X no completion date, say so and stop there; do not work out whether X will be done in time. Only when the source itself puts X after that day is it a conflict. '
+  + 'Owners and deadlines the sources really do not give are still marked as pending; something postponed without a new date has a pending date too, listed with the condition for postponing it. Real conflicts are still reported, '
   + 'and when the sources do not say whether two events are the same one, say that instead of calling it a conflict or an inconsistency. '
   // 收紧上一句时矫枉过正：同一个人同一项工作的两个日期对不上，也被写成“没说是不是同一件”。
   + 'That last case is only for events the sources name differently: two statements about the same person doing the same work are about one task, and if no date fits both, that is a conflict you report, quoting both.';

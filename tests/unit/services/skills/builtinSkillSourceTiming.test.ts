@@ -38,12 +38,25 @@ describe('timing and date limits taken from the sources', () => {
     'qualifier rule: a limit stays a limit, and a day inside it is no conflict: %s',
     async (prompt) => {
       const block = await delivered(prompt);
-      expect(block).toContain('Keep the qualifier of every date or day (before, by, on, after, no later than, tentatively)');
+      expect(block).toContain('Keep the qualifier of every date or day (before, by, on, after, not until, no later than, tentatively)');
+      // 真跑出来的第八处：“周四才能导完”在小结里写成了“周四前”。
+      expect(block).toContain('"not until the 8th" is the earliest day, never "by the 8th"');
       expect(block).toContain('Add no qualifier the source does not have');
       expect(block).toContain('writing "by Friday" is an error');
       expect(block).toContain('Report a date conflict only when no date can satisfy both statements, or when a source contradicts itself');
       expect(block).toContain('a planned day that falls before a deadline agrees with that deadline');
-      expect(block).toContain('a planned day agrees with "after X" as long as X can be done by then');
+    },
+  );
+
+  // 真跑出来的第七处：旧例子叫模型判断“条件能不能在那天之前满足”，四份简报就把两个人待办的日子当成了条件的日子。
+  it.each([MINUTES, RESEARCH, '/ppt make a deck', '/xlsx summarize sales.xlsx'])(
+    'a planned day that waits for a condition is conditional, without working out whether the condition will be met in time: %s',
+    async (prompt) => {
+      const block = await delivered(prompt);
+      expect(block).toContain('is neither a conflict nor a promise: write both, and say it goes ahead that day only if X is done');
+      expect(block).toContain('If the source gives X no completion date, say so and stop there; do not work out whether X will be done in time');
+      expect(block).toContain('Only when the source itself puts X after that day is it a conflict');
+      expect(block).not.toContain('as long as X can be done by then');
     },
   );
 
@@ -51,7 +64,10 @@ describe('timing and date limits taken from the sources', () => {
     'absent information stays pending and real conflicts stay reported: %s',
     async (prompt) => {
       const block = await delivered(prompt);
-      expect(block).toContain('Owners and deadlines the sources really do not give are still marked as pending, real conflicts are still reported');
+      expect(block).toContain('Owners and deadlines the sources really do not give are still marked as pending');
+      expect(block).toContain('Real conflicts are still reported');
+      // 真跑出来的第九处：扩大试用“先往后推”没给新日期，两份纪要的待定行和回复都没列。
+      expect(block).toContain('something postponed without a new date has a pending date too, listed with the condition for postponing it');
       expect(block).toContain('when the sources do not say whether two events are the same one, say that instead of calling it a conflict or an inconsistency');
     },
   );
@@ -73,9 +89,10 @@ describe('timing and date limits taken from the sources', () => {
       const block = await delivered(prompt);
       expect(block).toContain('Shortening keeps it too: in parentheses, a heading or a one-line summary');
       expect(block).toContain('name the ones the source gives');
-      expect(block).toContain('an owner\'s task goes in its own sentence');
-      // 真跑出来的第五处：两个前置条件被说成“安排在周一和周二”，那是两个人待办的日子。
-      expect(block).toContain('A prerequisite has a date only if the source gives it one; do not lend it the day of a related task');
+      // 真跑出来的第五处：两个前置条件被说成“安排在周一和周二”，那是两个人待办的日子。只写“不要借”压不住，改成每个条件写自己的日期。
+      expect(block).toContain('each with the completion date the source gives that condition itself, or "no completion date given"');
+      expect(block).toContain('A related task is not the condition');
+      expect(block).toContain('that day is never the date, limit or progress of the condition');
     },
   );
 
@@ -95,16 +112,30 @@ describe('timing and date limits taken from the sources', () => {
     expect(pages).toContain('页面上没有的说法不写');
   });
 
+  // 真跑出来的第十处：第 3 页标题写成“某日前的两个前置条件”，丢了“暂定”，还把灰度日期变成了条件的期限。
+  it('the deck skill keeps the limit words of a date in slide titles and builds no deadline out of a condition and a date', async () => {
+    const title = lineOf(await delivered('/ppt make a deck'), '标题要写成结论句');
+    expect(title).toContain('就把来源的限定词（暂定、某日前、之后）一起写上；写不下就不在标题里写日期');
+    expect(title).toContain('条件和日期也不拼成来源没有的期限');
+  });
+
+  it('the deck skill has a title fixed and merged again when the merge script names it', async () => {
+    const pages = lineOf(await delivered('/ppt make a deck'), '合成脚本的输出末尾');
+    expect(pages).toContain('输出里有 `Title to fix on page` 开头的行');
+    expect(pages).toContain('用同一条命令重新合成一次');
+  });
+
   it('the minutes skill files event-relative timing under the deadline and marks only what is absent as pending', async () => {
     const block = await delivered(MINUTES);
-    expect(lineOf(block, '| A1 |')).toContain('{来源写的时间，含“某事完成后”这类 / 待定（来源未定）}');
+    expect(lineOf(block, '| A1 |')).toContain('{来源写的时间，连同“某天前”“某天才能”“某事完成后”这类说法 / 待定（来源未定）}');
     const event = lineOf(block, '- 时间跟着一件事走的');
     expect(event).toContain('算来源写了时间，照原话写进“截止”');
     expect(event).toContain('不标待定，也不换算成来源没有的日期或时刻');
     expect(event).toContain('只缺具体时刻就只说缺具体时刻');
     expect(event).toContain('"讨论中""未解决问题""待补充"和回复里提到它也一样，不说成没有时间');
     const limit = lineOf(block, '- 日期带的限定词');
-    expect(limit).toContain('照抄');
+    expect(limit).toContain('照抄，TL;DR 和“截止”一栏也一样');
+    expect(limit).toContain('“某天才能做完”是最早那天，写“某天才能完成”，不写成“某天前”');
     expect(limit).toContain('没有哪一天能同时满足两处说法，或者来源自相矛盾，才写成冲突');
     // 真没写的照旧标待定，两处原有规则都还在。
     expect(lineOf(block, '- 来源没说的截止时间')).toContain('"待定（来源未定）"');
@@ -112,6 +143,7 @@ describe('timing and date limits taken from the sources', () => {
     expect(lineOf(block, '- 来源没点名的负责人')).toContain('"待指定"');
     expect(lineOf(block, '纪要末尾加一行')).toContain('跟着一件事走的时间不算没写');
     expect(lineOf(block, '纪要末尾加一行')).toContain('"讨论中""未解决问题"里没给的时间、没点名的跟进人也算');
+    expect(lineOf(block, '纪要末尾加一行')).toContain('来源说推迟、往后放却没给新日期的事，不论写在哪一节，新日期也算，连同推迟的条件一起写');
     expect(lineOf(block, '纪要末尾加一行')).toContain('写着"待定""待指定""未指定"的格子都要列进来');
     // 真没写的截止和真冲突，回复里也要说，不能只留在文件里。
     expect(lineOf(block, '回复用用户的语言列出')).toMatch(/这一行的全部待定项，一件不少.*来源自相矛盾的地方也点明/);
@@ -121,11 +153,14 @@ describe('timing and date limits taken from the sources', () => {
 
   it('the research skill checks the limit words of each date and compares two dates before calling them a conflict', async () => {
     const block = await delivered(RESEARCH);
-    expect(lineOf(block, '6. 写成文件的 brief')).toContain('日期带的限定词（前、当天、之后、最晚、暂定）和它出自哪份材料也要对上');
+    expect(lineOf(block, '6. 写成文件的 brief')).toContain('日期带的限定词（前、当天、之后、最早、最晚、暂定）和它出自哪份材料也要对上');
     const compare = lineOf(block, '两处时间说法不同');
     expect(compare).toContain('先看有没有一天能同时满足');
     expect(compare).toContain('有就是一致，两处都照原话写，不列为冲突或待定');
-    expect(compare).toContain('一处写“条件满足后再做”，另一处写了计划哪天做，而条件可以在那天之前满足');
+    expect(compare).toContain('一处写“条件满足后再做”，另一处写了计划哪天做，也不是冲突：两处照写，写明到那天条件满足了才做');
+    expect(compare).toContain('每个条件单独写一行：条件的原话，加上材料给这个条件本身写的完成日期，没给就写“材料没写完成日期”，到此为止，不推算来不来得及');
+    expect(compare).toContain('待办的日子只写在那项待办自己的行里，不说成条件的日期、期限或上限');
+    expect(compare).not.toContain('而条件可以在那天之前满足');
     expect(compare).toContain('没有，或者同一份材料自相矛盾，才写成冲突');
     expect(compare).toContain('两件事是不是同一件，材料没写就写“材料没写明是不是同一件”');
     // 真跑出来的第四处：没写明是不是同一件，brief 的风险一栏却写“时点不一致”。
@@ -141,7 +176,7 @@ describe('timing and date limits taken from the sources', () => {
     for (const prompt of [MINUTES, RESEARCH, '/ppt make a deck']) {
       const block = await delivered(prompt);
       expect(block).toContain('Timing from the sources');
-      const rules = [block.slice(block.indexOf('Timing from the sources')), lineOf(block, '- 时间跟着一件事走的'), lineOf(block, '- 日期带的限定词'), lineOf(block, '两处时间说法不同'), lineOf(block, '汇报里提到某一页的日期'), lineOf(block, '合成脚本的输出末尾')].join('\n');
+      const rules = [block.slice(block.indexOf('Timing from the sources')), lineOf(block, '- 时间跟着一件事走的'), lineOf(block, '- 日期带的限定词'), lineOf(block, '两处时间说法不同'), lineOf(block, '标题要写成结论句'), lineOf(block, '汇报里提到某一页的日期'), lineOf(block, '合成脚本的输出末尾')].join('\n');
       expect(rules).not.toMatch(/\d{4}-\d{2}-\d{2}|\d+\s*月\s*\d+\s*日|\b(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\.?\s+\d/);
     }
   });

@@ -367,6 +367,35 @@ describe('frontend-slides packaged merge scripts', () => {
     for (const text of ['六项里完成四项', '本周', '两项待补测', '说明等测试结束后校对', '来源：周报']) expect(xml).toContain(text);
   });
 
+  // 真跑出来的：第 3 页正文写灰度日期暂定，标题却写成“某日前的两个前置条件”，暂定丢了。
+  it.each([
+    ['English title drops it', 'Launch: Two Checks Before Mar 9', ['Launch date is tentatively March 9', 'Lee: samples by Mar 7'], 2, 'Mar 9'],
+    ['Chinese title drops it', '两项检查做完后，3 月 9 日上线', ['上线日期暂定 3 月 9 日，检查做完再发通知'], 2, '3 月 9 日'],
+    ['only the footnote says tentative', '3 月 9 日上线', ['两项检查待完成'], 2, '3 月 9 日', '3月9日为暂定日期'],
+    ['title keeps it', '上线暂定 3 月 9 日，两项检查做完再发通知', ['上线日期暂定 3 月 9 日'], 0],
+    ['title keeps it in English', 'Launch tentatively Mar 9, gated on two checks', ['Launch date is tentatively March 9'], 0],
+    ['title without a date', '上线前还有两项检查', ['上线日期暂定 3 月 9 日'], 0],
+    ['another date in the title', '3 月 7 日前补齐样例', ['上线日期暂定 3 月 9 日', '3 月 7 日前补齐样例'], 0],
+    ['a settled date', '3 月 9 日上线', ['3 月 9 日上线，两项检查已完成'], 0],
+    ['a ratio is not a date', '测试完成 3/9', ['上线日期暂定 3 月 9 日'], 0],
+  ] as Array<[string, string, string[], number, string?, string?]>)('names the title that states a tentative date as settled: %s', (_name, title, bullets, page, written, footnote = '') => {
+    const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'frontend-slides-title-date-'));
+    const scriptDir = copyPackagedScripts(outside);
+    const deckDir = path.join(outside, 'deck');
+    fs.mkdirSync(deckDir);
+    const pages = JSON.parse(slides(2));
+    pages[1] = { ...pages[1], title, subtitle: '', bullets, footnote };
+    fs.writeFileSync(path.join(deckDir, 'slides.json'), JSON.stringify(pages, null, 2), 'utf8');
+
+    const result = runNode(path.join(scriptDir, 'merge-to-pptx-hybrid.mjs'), [deckDir, '--text-only'], scriptDir);
+    expect(result.status, `${result.stdout}\n${result.stderr}`).toBe(0);
+    const named = result.stdout.split('\n').filter((line) => line.startsWith('Title to fix on page'));
+    if (!page) return expect(named).toEqual([]);
+    expect(named).toHaveLength(1);
+    expect(named[0]).toContain(`Title to fix on page ${page}: "${title}" gives ${written} as a settled date`);
+    expect(named[0]).toContain('Say so in the title, or leave the date out of it, then run this command again.');
+  });
+
   it('keeps the deck folder as the output location when the request names no file', () => {
     const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'frontend-slides-unnamed-output-'));
     const scriptDir = copyPackagedScripts(outside);

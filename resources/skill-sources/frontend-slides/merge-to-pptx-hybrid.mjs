@@ -340,6 +340,31 @@ function printPageText(pages) {
   });
 }
 
+const MONTHS = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
+const DAY = new RegExp(`(\\d{1,2})\\s*月\\s*(\\d{1,2})\\s*[日号]|\\b(${MONTHS.join('|')})[a-z]*\\.?\\s+(\\d{1,2})\\b|\\b\\d{4}-(\\d{2})-(\\d{2})\\b`, 'gi');
+const TENTATIVE = /暂定|tentativ/i;
+
+// 一段文字里提到的日期，按小句看它有没有带“暂定”。
+function daysIn(text) {
+  return String(text || '').split(/[，,；;。\n]|\.\s/).flatMap((clause) => [...clause.matchAll(DAY)].map((match) => ({
+    day: match[3] ? `${MONTHS.indexOf(match[3].toLowerCase()) + 1}-${Number(match[4])}` : `${Number(match[1] || match[5])}-${Number(match[2] || match[6])}`,
+    written: match[0],
+    tentative: TENTATIVE.test(clause),
+  })));
+}
+
+// 标题要短，“暂定”最容易在这里丢，读的人会把暂定的日子当成定死的。同一套稿子里别处写了暂定，标题没写，就点名。
+function printTitlesToFix(pages) {
+  const tentative = new Set(pages.flatMap((data) => [data?.title, data?.subtitle, ...(data?.bullets || []), data?.footnote])
+    .flatMap(daysIn).filter((entry) => entry.tentative).map((entry) => entry.day));
+  pages.forEach((data, position) => {
+    const heading = [data?.title, data?.subtitle].flatMap(daysIn);
+    const kept = new Set(heading.filter((entry) => entry.tentative).map((entry) => entry.day));
+    const lost = heading.find((entry) => tentative.has(entry.day) && !kept.has(entry.day));
+    if (lost) console.log(`\nTitle to fix on page ${position + 1}: "${[data.title, data.subtitle].filter(Boolean).join(' | ')}" gives ${lost.written} as a settled date, but this deck says the date is tentative. Say so in the title, or leave the date out of it, then run this command again.`);
+  });
+}
+
 async function createHybridPptx({ images, slidesData, outputPath, textOnly, theme }) {
   const pptx = new PptxGenJS();
   pptx.layout = 'LAYOUT_16x9';
@@ -369,6 +394,7 @@ async function createHybridPptx({ images, slidesData, outputPath, textOnly, them
     console.log(`\nCreated (text-only): ${outputPath}`);
     console.log(`Total slides: ${pages.length}`);
     printPageText(pages);
+    printTitlesToFix(pages);
     return;
   }
 
@@ -391,7 +417,9 @@ async function createHybridPptx({ images, slidesData, outputPath, textOnly, them
   console.log(`\nCreated (hybrid): ${outputPath}`);
   console.log(`Total slides: ${images.length}`);
   console.log(`Slides with text overlay: ${dataMap.size}`);
-  printPageText(images.map((slide) => dataMap.get(slide.index)));
+  const merged = images.map((slide) => dataMap.get(slide.index));
+  printPageText(merged);
+  printTitlesToFix(merged);
 }
 
 async function main() {
