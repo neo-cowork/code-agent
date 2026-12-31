@@ -1,7 +1,9 @@
 import { wrapWithTurnSystemContext } from '../../../src/shared/utils/turnScaffold';
 import { normalizeInferenceOptions } from '../../../src/host/model/modelRouterInferenceOptions';
 import { describe, expect, it, vi } from 'vitest';
-import { DEFAULT_MODELS, PROVIDER_FALLBACK_CHAIN, SCNET_FALLBACK_TARGET } from '../../../src/shared/constants';
+import { DEFAULT_MODELS, PROVIDER_FALLBACK_CHAIN } from '../../../src/shared/constants';
+
+const SCNET_FALLBACK_TARGET = PROVIDER_FALLBACK_CHAIN.xiaomi!.at(-1)!;
 import type { ModelMessage } from '../../../src/host/model/types';
 import {
   classifyProviderFallbackReason,

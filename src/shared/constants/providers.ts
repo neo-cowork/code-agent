@@ -433,9 +433,9 @@ export const SEARCH_SOURCE_CATALOG: SearchSourceCatalogEntry[] = [
  * 超算互联网 SCNet：用户以动态 custom provider 注册，不进内置 PROVIDER_REGISTRY。
  * 只作为自动降级链的最后一档；未在 models.providers 配 baseUrl 或没有 key 时跳过。
  */
-export const SCNET_CUSTOM_PROVIDER_ID = 'custom-scnet';
-export const SCNET_FALLBACK_MODEL = 'GLM-5.3-Flash';
-export const SCNET_FALLBACK_TARGET = {
+const SCNET_CUSTOM_PROVIDER_ID = 'custom-scnet';
+const SCNET_FALLBACK_MODEL = 'GLM-5.3-Flash';
+const SCNET_FALLBACK_TARGET = {
   provider: SCNET_CUSTOM_PROVIDER_ID,
   model: SCNET_FALLBACK_MODEL,
 } as const;

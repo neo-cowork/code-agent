@@ -15,7 +15,11 @@ import path from 'node:path';
 import type { ContextAssemblyCtx } from '../../../src/host/agent/runtime/contextAssembly/shared';
 import type { ModelConfig } from '../../../src/shared/contract';
 import type { ModelMessage } from '../../../src/host/agent/loopTypes';
-import { DEFAULT_MODELS, SCNET_CUSTOM_PROVIDER_ID, SCNET_FALLBACK_MODEL } from '../../../src/shared/constants';
+import { DEFAULT_MODELS, PROVIDER_FALLBACK_CHAIN } from '../../../src/shared/constants';
+
+const SCNET_FALLBACK_TARGET = PROVIDER_FALLBACK_CHAIN.xiaomi!.at(-1)!;
+const SCNET_CUSTOM_PROVIDER_ID = SCNET_FALLBACK_TARGET.provider;
+const SCNET_FALLBACK_MODEL = SCNET_FALLBACK_TARGET.model;
 import { TurnState } from '../../../src/host/agent/runtime/turnState';
 import { RunStatsState } from '../../../src/host/agent/runtime/runStatsState';
 
