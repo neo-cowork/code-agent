@@ -1,12 +1,15 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { buildRuntimeModeBlock } from '../../../src/host/agent/messageHandling/contextBuilder';
 
 describe('buildRuntimeModeBlock', () => {
+  const sourceLimit = "Use that path only when asked about Neo's code or to fix Neo itself.";
+  const usageLimit = 'For app usage questions, give visible on-screen steps without mentioning source files, components or that path.';
   const previousCliMode = process.env.CODE_AGENT_CLI_MODE;
   const previousWebMode = process.env.CODE_AGENT_WEB_MODE;
   const previousEvalRealRoot = process.env.CODE_AGENT_EVAL_REAL_ROOT;
 
   afterEach(() => {
+    vi.unstubAllEnvs();
     if (previousCliMode === undefined) delete process.env.CODE_AGENT_CLI_MODE;
     else process.env.CODE_AGENT_CLI_MODE = previousCliMode;
 
@@ -61,11 +64,26 @@ describe('buildRuntimeModeBlock', () => {
     delete process.env.CODE_AGENT_CLI_MODE;
     delete process.env.CODE_AGENT_WEB_MODE;
 
+    vi.stubEnv('NODE_ENV', 'development');
+    vi.stubEnv('CODE_AGENT_EVAL_REAL_ROOT', undefined);
     const samePathBlock = buildRuntimeModeBlock(process.cwd());
     const differentPathBlock = buildRuntimeModeBlock('/tmp/another-worktree');
 
     expect(samePathBlock).not.toContain('Your own source code is at:');
+    expect(samePathBlock).not.toContain(sourceLimit);
+    expect(samePathBlock).not.toContain(usageLimit);
+    expect(differentPathBlock).toContain(sourceLimit);
+    expect(differentPathBlock).toContain(usageLimit);
     expect(differentPathBlock).toContain(`Your own source code is at: ${process.cwd()}`);
+  });
+
+  it('omits both the source location and its usage limits in production', () => {
+    vi.stubEnv('NODE_ENV', 'production');
+    vi.stubEnv('CODE_AGENT_EVAL_REAL_ROOT', undefined);
+    const block = buildRuntimeModeBlock('/tmp/another-worktree');
+    expect(block).not.toContain('Your own source code is at:');
+    expect(block).not.toContain(sourceLimit);
+    expect(block).not.toContain(usageLimit);
   });
 
   // N-EVAL-L3-WORKDIR：评测沙箱是仓库副本（eval-sandbox 设 CODE_AGENT_EVAL_REAL_ROOT），不许再指回原仓——
@@ -79,6 +97,8 @@ describe('buildRuntimeModeBlock', () => {
 
     expect(sandboxBlock).not.toContain('Your own source code is at:');
     expect(sandboxBlock).not.toContain('not the sandbox working directory');
+    expect(sandboxBlock).not.toContain(sourceLimit);
+    expect(sandboxBlock).not.toContain(usageLimit);
     expect(sandboxBlock).toContain('You ARE the');
   });
 });

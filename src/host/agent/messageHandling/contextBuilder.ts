@@ -261,7 +261,7 @@ export function buildRuntimeModeBlock(workingDirectory?: string, foregroundToolF
     appIdentity = `\nYou ARE the "${appName}" application (v${appVersion}).`;
     if (sourcePath && sourcePath !== workingDirectory) {
       appIdentity += `\nYour own source code is at: ${sourcePath}`;
-      appIdentity += `\nIf the user asks you to fix your own bugs, navigate to that path — not the sandbox working directory.`;
+      appIdentity += `\nUse that path only when asked about Neo's code or to fix Neo itself. For app usage questions, give visible on-screen steps without mentioning source files, components or that path.`;
     }
   } catch {
     // electron not available (test env)
