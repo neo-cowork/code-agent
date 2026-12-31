@@ -87,12 +87,12 @@ const CONTRADICTION_PROMPT = `<fact> 是从原材料里按原文算出来的一�
  * 也不告诉它哪一件是对的：说明了“这件没有定下来”，它就会因为没定，把原样抄进去的提议答成“不是”。
  */
 const MATTER_NAMES = ['甲', '乙', '丙', '丁', '戊', '己'];
-const mattersPrompt = (matters: readonly string[], question: string, none: string) => `会上先后说到这几件事：
+const mattersPrompt = (matters: readonly string[], question: string, none: string, quoted = '') => `会上说到这几件事：
 ${matters.map((matter, index) => `${MATTER_NAMES[index]}：${matter}`).join('\n')}
 ${question}
 换了说法、翻译成别的语言、只写了一部分，都算同一件；带条件和不带条件的是两件。不止一件就都写上。
-每行都要答，格式固定，不要别的文字：
-行号 | ${matters.map((_, index) => MATTER_NAMES[index]).join(' 或 ')} 或 ${none}`;
+每行都要答，格式固定，不要别的文字，行号只写每行开头冒号前面的编号：
+行号 | ${quoted}${matters.map((_, index) => MATTER_NAMES[index]).join(' 或 ')} 或 ${none}`;
 const ABOUT_QUESTION = '下面每一行讲的是其中哪一件？只看讲的是什么事。讲的是别的事，写“别的”。';
 const SETTLED_QUESTION = '下面每一行，把其中哪一件说成已经有人同意、通过或者定下来了？只是说有人提出、还没定、没有人表态的，不算。一件都没有，写“没有”。';
 const agreedQuestion = (who: string) => `下面每一行说${who}同意的是其中哪一件？名字写成拼音或英文也是同一个人。没有说${who}同意了什么，写“没说”。`;
@@ -175,44 +175,67 @@ function isVerbatim(line: string, original: string): boolean {
   return pairs.filter((pair) => written.includes(pair)).length / pairs.length >= SOURCE_FACT_REVIEW.QUOTE_SIMILARITY;
 }
 
-/** “行号 | 抄的几个字 | 判断”，一行一格格拆开。 */
-function verdictRows(answer: string): string[][] {
-  return answer.split('\n').map((row) => row.split('|').map((cell) => cell.trim())).filter((cells) => cells.length >= 2);
+/**
+ * “行号 | 抄的几个字 | 判断”，一行一格格拆开，cells 不含行号。快模型写行号不守规矩：
+ * 会写成 1、2、3，会把后面的字一起抄上（“F9: 1 | …”），只有一行时会干脆不写。
+ */
+function answerRows(answer: string, lines: readonly OutputLine[]): Array<{ id: string; cells: string[] }> {
+  return answer.split('\n').flatMap((row) => {
+    const cells = row.split('|').map((cell) => cell.trim());
+    const [, id, place] = /^([FR]\d+)(?!\d)|^(\d+)$/u.exec(cells[0]) ?? [];
+    const line = id ? lines.find((one) => one.id === id) : lines[Number(place) - 1];
+    if (line) return [{ id: line.id, cells: cells.slice(1) }];
+    return lines.length === 1 && !id && row.trim() ? [{ id: lines[0].id, cells }] : [];
+  });
 }
 
-function parseContradictions(answer: string): Map<string, string> {
+function parseContradictions(answer: string, lines: readonly OutputLine[]): Map<string, string> {
   const hits = new Map<string, string>();
-  for (const cells of verdictRows(answer)) {
+  for (const { id, cells } of answerRows(answer, lines)) {
     const verdict = cells.lastIndexOf('不合');
     const reason = cells.slice(verdict + 1).join('，');
-    if (verdict >= 1 && reason && !SPECULATIVE_REASON.test(reason)) hits.set(cells[0], reason);
+    if (verdict >= 0 && reason && !SPECULATIVE_REASON.test(reason)) hits.set(id, reason);
   }
   return hits;
 }
 
-/** 三取二：前两次都答了而且一致，就不问第三次；两次都没答上来，多半是用不了，也不再问。 */
+interface Ballot {
+  prompt: string;
+  parse: (answer: string, lines: readonly OutputLine[]) => Map<string, string>;
+}
+
+/** 三取二：前两次都答了而且一致，就不问第三次；两次都没答上来，多半是用不了，也不再问。sameReason：两票要说的是同一处错才算。 */
 async function twoOfThree(
   note: SourceNote, lines: readonly OutputLine[], ask: AskModel, signal: AbortSignal,
-  prompt: string, parse: (answer: string) => Map<string, string>,
+  [one, two = one, three = one]: readonly Ballot[], sameReason = false,
 ): Promise<SourceFactIssue[]> {
   if (lines.length === 0) return [];
-  const full = `${prompt}\n\n${lines.map((line) => `${line.id}: ${line.shown ?? line.text}`).join('\n')}`;
-  const vote = async () => {
-    const answer = await ask(full, signal);
-    return { answered: answer !== null, found: parse(answer ?? '') };
+  const listed = lines.map((line) => `${line.id}: ${line.shown ?? line.text}`).join('\n');
+  const vote = async ({ prompt, parse }: Ballot) => {
+    const answer = await ask(`${prompt}\n\n${listed}`, signal);
+    return { answered: answer !== null, found: parse(answer ?? '', lines) };
   };
-  const votes = await Promise.all([vote(), vote()]);
+  const votes = await Promise.all([vote(one), vote(two)]);
   const [first, second] = votes;
-  if (first.answered !== second.answered || lines.some(({ id }) => first.found.has(id) !== second.found.has(id))) votes.push(await vote());
+  const differ = ({ id }: OutputLine) => (sameReason ? first.found.get(id) !== second.found.get(id) : first.found.has(id) !== second.found.has(id));
+  if (first.answered !== second.answered || lines.some(differ)) votes.push(await vote(three));
   return lines.flatMap((line) => {
     const reasons = votes.flatMap(({ found }) => found.get(line.id) ?? []);
-    return reasons.length >= 2 ? [{ note, file: line.file, location: line.location, text: line.text, reason: reasons[0] }] : [];
+    const reason = reasons.find((said, index) => reasons.some((other, place) => place > index && (!sameReason || other === said)));
+    return reason === undefined ? [] : [{ note, file: line.file, location: line.location, text: line.text, reason }];
   });
 }
 
+/** 英文的 agree 也说“两处日期一致”“和周报对得上”，那不是谁同意了什么（en/r39-research-2 第 29 行因此白退两轮）。 */
+const FIGURES_AGREE_RE = /\b(?:[Dd]ates?|[Dd]ays?|[Tt]imes?|[Tt]imings?|[Ss]ources?|[Ss]tatements?|[Mm]aterials?|[Dd]ocuments?|[Ff]iles?|[Rr]eports?|[Ff]igures?|[Nn]umbers?|[Tt]wo|[Bb]oth|[Tt]hey|[Tt]hese|[Tt]his|[Tt]hat|[Ii]t|which)\b(?:\s+[a-z][\w-]*){0,3}\s+agrees?\b(?!["”'’])|\bagrees?\s+with\s+(?:the\s+)?(?:weekly|transcript|report|source|document|dates?|other|before|\d)/gu;
+/** “记下通过/失败”（pass/fail）说的是要记哪一栏，不是说它失败了（en/r35-research-2 第 25 行，离线重放时被退过）。 */
+const PASS_OR_FAIL_RE = /\bpass(?:ed|es)?\s*(?:\/|or)\s*fail(?:ed|s|ure)?\b|(?:通过|成功)\s*(?:\/|或|还是)\s*(?:失败|未通过|没通过)/giu;
+/** 去掉字面相同、说的是别的意思的词，再看这一行有没有在说同意、失败。 */
+const withoutLookAlikes = (text: string): string => text.replace(FIGURES_AGREE_RE, ' ').replace(PASS_OR_FAIL_RE, ' ');
+
 /** 谁提的、谁同意的写在正文里；小标题和表头只是栏目名（“已达成”“决策人”），不单独拿来核。 */
 function mayContradict(line: OutputLine, note: SourceNote, about: RegExp): boolean {
-  if (isVerbatim(line.text, note.original) || !about.test(line.text)) return false;
+  if (isVerbatim(line.text, note.original) || !about.test(withoutLookAlikes(line.text))) return false;
   return note.kind === 'not_done' ? (sameCount(note)?.test(line.text.replace(LIST_NUMBER_RE, '')) ?? true) : line.section !== '';
 }
 
@@ -229,13 +252,42 @@ function mayBeSameMatter(line: string, proposed: string): boolean {
 
 function contradictionsOf(note: SourceNote, all: readonly OutputLine[], about: RegExp, ask: AskModel, signal: AbortSignal): Promise<SourceFactIssue[]> {
   const lines = all.filter((line) => mayContradict(line, note, about));
-  return twoOfThree(note, lines, ask, signal, `${CONTRADICTION_PROMPT}\n\n${factBlock(note)}`, parseContradictions);
+  return twoOfThree(note, lines, ask, signal, [{ prompt: `${CONTRADICTION_PROMPT}\n\n${factBlock(note)}`, parse: parseContradictions }]);
 }
 
-/** 每一行答的是哪几件，写成 matters 的下标。只有一行时，快模型有时只写“甲”，不写行号。 */
-function matterRows(answer: string, lines: readonly OutputLine[]): Array<{ id: string; matters: number[] }> {
-  const rows = lines.length === 1 && !answer.includes('|') ? [[lines[0].id, answer]] : verdictRows(answer);
-  return rows.map(([id, named]) => ({ id, matters: MATTER_NAMES.flatMap((name, index) => (named.includes(name) ? [index] : [])) }));
+interface MatterRow {
+  id: string;
+  /** 要它从这一行里抄的原字；抄了表格行的，会分成几格。 */
+  quotes: string[];
+  /** 答的是哪几件，matters 的下标。 */
+  matters: number[];
+}
+
+/** order 是这一票里几件事的排法。 */
+function matterRows(answer: string, lines: readonly OutputLine[], order: readonly number[]): MatterRow[] {
+  return answerRows(answer, lines).map(({ id, cells }) => ({
+    id, quotes: cells.slice(0, -1),
+    matters: order.filter((_, place) => cells.at(-1)?.includes(MATTER_NAMES[place])).sort((left, right) => left - right),
+  }));
+}
+
+/**
+ * 问每一行讲的是哪一件，wrong 判对错。同一个问题原样再问一遍，答案几乎不会变，算不得第二票：
+ * 第二票把几件事倒过来列，第三票从中间列起，几票指着同一件才算数。
+ */
+function whichMatter(
+  note: SourceNote, lines: readonly OutputLine[], ask: AskModel, signal: AbortSignal, matters: readonly string[],
+  asked: { question: string; none: string; quoted?: string }, wrong: (row: MatterRow) => string | undefined,
+): Promise<SourceFactIssue[]> {
+  const inOrder = matters.map((_, index) => index);
+  const middle = Math.floor(matters.length / 2);
+  return twoOfThree(note, lines, ask, signal, [inOrder, [...inOrder].reverse(), [...inOrder.slice(middle), ...inOrder.slice(0, middle)]].map((order) => ({
+    prompt: mattersPrompt(order.map((index) => matters[index]), asked.question, asked.none, asked.quoted),
+    parse: (answer: string) => new Map(matterRows(answer, lines, order).flatMap((row) => {
+      const reason = wrong(row);
+      return reason ? [[row.id, reason] as const] : [];
+    })),
+  })), true);
 }
 
 /** 行里点了这个人的名，又说了是什么事，才看得出同意写错没有。语言不同时名字认不出来，照样去问。 */
@@ -252,9 +304,12 @@ function misplacedAgreement(note: SourceNote, nearby: readonly string[], all: re
   const lines = all.filter((line) => mayContradict(line, note, about) && saysWhatWasAgreed(line.text, speaker, about));
   const matters = nearby.slice(-MATTER_NAMES.length);
   const agreed = matters.length - 1;
-  return twoOfThree(note, lines, ask, signal, mattersPrompt(matters, agreedQuestion(speaker), '没说'), (answer) => new Map(matterRows(answer, lines)
-    .filter((row) => row.matters.length > 0 && !row.matters.includes(agreed))
-    .map((row) => [row.id, `${speaker}同意的不是“${matters[row.matters[0]]}”`])));
+  // 抄出来的字要真在这一行里、真是在说同意，免得快模型看见一句对得上的话就填。
+  const quotesAgreement = ({ id, quotes }: MatterRow) => quotes.some((quote) => about.test(withoutLookAlikes(quote))
+    && lines.some((line) => line.id === id && bare(line.text).includes(bare(quote))));
+  const quoted = `写明${speaker}同意的原字，照抄，要带上名字和“同意”这样的字，例如“${speaker}同意”“agreed by …” | `;
+  return whichMatter(note, lines, ask, signal, matters, { question: agreedQuestion(speaker), none: '没说', quoted }, (row) => (
+    row.matters.length > 0 && !row.matters.includes(agreed) && quotesAgreement(row) ? `${speaker}同意的不是“${matters[row.matters[0]]}”` : undefined));
 }
 
 /** 第一件是没有人接话的提议，后面是别人接下来说的几件：真定下来的那件也得列出来，不然快模型只能往提议上选。 */
@@ -265,24 +320,25 @@ function proposalAnd(note: SourceNote, proposed: string): string[] {
 /** 只有人提、没有人接话的事，被说成大家同意了或者定了。 */
 function saidToBeSettled(note: SourceNote, proposed: string, all: readonly OutputLine[], about: RegExp, ask: AskModel, signal: AbortSignal): Promise<SourceFactIssue[]> {
   const lines = all.filter((line) => mayContradict(line, note, about) && mayBeSameMatter(line.text, proposed));
-  return twoOfThree(note, lines, ask, signal, mattersPrompt(proposalAnd(note, proposed), SETTLED_QUESTION, '没有'), (answer) => new Map(matterRows(answer, lines)
-    .filter((row) => row.matters.includes(0)).map((row) => [row.id, '只是有人提出来，没有人表态，这里说成已经同意或者定了'])));
+  return whichMatter(note, lines, ask, signal, proposalAnd(note, proposed), { question: SETTLED_QUESTION, none: '没有' },
+    (row) => (row.matters.includes(0) ? '只是有人提出来，没有人表态，这里说成已经同意或者定了' : undefined));
 }
 
 /** 只有人提、没有人接话的事，被列成了决定。 */
 function listedAsDecided(note: SourceNote, proposed: string, all: readonly OutputLine[], ask: AskModel, signal: AbortSignal): Promise<SourceFactIssue[]> {
   const lines = all.filter((line) => isDecidedSection(line.section) && /\p{L}/u.test(line.text) && mayBeSameMatter(line.text, proposed))
     .map((line) => ({ ...line, shown: line.text.replace(LIST_NUMBER_RE, '') }));
-  return twoOfThree(note, lines, ask, signal, mattersPrompt(proposalAnd(note, proposed), ABOUT_QUESTION, '别的'), (answer) => new Map(matterRows(answer, lines)
-    .filter((row) => row.matters.includes(0)).map((row) => [row.id, '只是有人提出来，没有人表态，写在这一节等于说它已经定了'])));
+  return whichMatter(note, lines, ask, signal, proposalAnd(note, proposed), { question: ABOUT_QUESTION, none: '别的' },
+    (row) => (row.matters.includes(0) ? '只是有人提出来，没有人表态，写在这一节等于说它已经定了' : undefined));
 }
 
 function mergedEventsOf(note: SourceNote, pair: NonNullable<SourceNote['pair']>, all: readonly OutputLine[], ask: AskModel, signal: AbortSignal): Promise<SourceFactIssue[]> {
   const day = sameDay(pair.date);
   const lines = day ? all.filter((line) => day.test(line.text) && line.text.split(SENTENCE_BREAK_RE)
     .some((part) => CONDITION_RE.test(part) && (day.test(part) || THAT_DAY_RE.test(part)))) : [];
-  return twoOfThree(note, lines, ask, signal, mergedPrompt(pair), (answer) => new Map(verdictRows(answer)
-    .filter((cells) => cells.at(-1) === '有').map((cells) => [cells[0], '把材料里分开写的两件事合成了一件，日期和条件借到了一起'])));
+  const parse = (answer: string) => new Map(answerRows(answer, lines)
+    .filter(({ cells }) => cells.at(-1) === '有').map(({ id }) => [id, '把材料里分开写的两件事合成了一件，日期和条件借到了一起']));
+  return twoOfThree(note, lines, ask, signal, [{ prompt: mergedPrompt(pair), parse }]);
 }
 
 async function omissionOf(note: SourceNote, reply: string, ask: AskModel, signal: AbortSignal): Promise<SourceFactIssue[]> {
@@ -357,15 +413,21 @@ async function reviewAgainstSourceNotes(input: {
   });
 }
 
+/** 退回里写明了“本来就对的不要动”：同一行退过一次、模型对过材料还是原样，就不再退第二次。 */
+function leftAsItWas(issue: SourceFactIssue, messages: readonly Message[]): boolean {
+  return issue.text !== '' && messages.some(({ content }) => content.includes(CHECK_TAG) && content.includes(quoted(issue)));
+}
+const CHECK_TAG = '<source-fact-check>';
+/** 只引原文，不带行号：改了上面的行，下面没动的行号会变。 */
+const quoted = (issue: SourceFactIssue): string => `“${issue.text.slice(0, 120)}”`;
+
 function repairPrompt(issues: readonly SourceFactIssue[]): string {
   const rows = issues.slice(0, SOURCE_FACT_REVIEW.MAX_REPORTED).map((issue, index) => {
-    const where = issue.text
-      ? `${issue.file ? basename(issue.file) : '回复'} ${issue.location}“${issue.text.slice(0, 120)}”`
-      : '回复';
+    const where = issue.text ? `${issue.file ? basename(issue.file) : '回复'} ${issue.location}${quoted(issue)}` : '回复';
     return `${index + 1}. ${where}：${issue.reason}。\n   原材料 ${issue.note.source} 第 ${issue.note.line} 行：${issue.note.text}`;
   });
   return [
-    '<source-fact-check>',
+    CHECK_TAG,
     '收尾前拿原材料核对，下面几处和原材料对不上：',
     ...rows,
     '先回去看原材料那一行。真写错了，就用工具只改这几处和文件里同样的说法，保存好；本来就对的不要动，也不要顺手改别处。',
@@ -398,12 +460,13 @@ export async function runSourceFactReview(input: {
     })))).filter((file) => file.lines.length > 0);
     if (files.length === 0) return undefined;
     const deadline = AbortSignal.timeout(SOURCE_FACT_REVIEW.TIMEOUT_MS);
-    const issues = await reviewAgainstSourceNotes({
+    const found = await reviewAgainstSourceNotes({
       notes, files, reply: input.finalText, ask: input.ask,
       signal: input.abortSignal ? AbortSignal.any([input.abortSignal, deadline]) : deadline,
     });
+    const issues = found.filter((issue) => !leftAsItWas(issue, input.messages));
     logger.info('[SourceFactReview] finished', {
-      facts: notes.length, files: files.map((file) => basename(file.path)), durationMs: Date.now() - startedAt, repairsUsed: input.repairsUsed,
+      facts: notes.length, files: files.map((file) => basename(file.path)), durationMs: Date.now() - startedAt, repairsUsed: input.repairsUsed, leftAsItWas: found.length - issues.length,
       issues: issues.map((issue) => `${issue.note.source}:${issue.note.line} ${issue.note.kind} -> ${issue.file ? basename(issue.file) : 'reply'} ${issue.location}: ${issue.reason}`),
     });
     if (issues.length === 0 || input.repairsUsed >= SOURCE_FACT_REVIEW.MAX_REPAIR_ROUNDS || input.abortSignal?.aborted) return undefined;

@@ -102,7 +102,10 @@ describe('source notes from the first read to the close', () => {
     const assembly = {
       generateId: vi.fn(() => `m-${ctx.messages.length + 1}`),
       addAndPersistMessage: vi.fn(async (message: Message) => { ctx.messages.push(message); }),
-      injectSystemMessage: vi.fn((text: string, tag?: string) => { injected.push([text, tag]); }),
+      injectSystemMessage: vi.fn((text: string, tag?: string) => {
+        injected.push([text, tag]);
+        ctx.messages.push({ id: `m-${ctx.messages.length + 1}`, role: 'system', content: text, timestamp: Date.now() });
+      }),
       pushPersistentSystemContext: vi.fn(), stripInternalFormatMimicry: vi.fn((value: string) => value), flushHookMessageBuffer: vi.fn(),
       updateContextHealth: vi.fn(), checkAndAutoCompress: vi.fn(), maybeInjectThinking: vi.fn(), getCurrentAttachments: vi.fn(() => []),
       formatArtifactRepairToolResultContent: vi.fn((_result: unknown, output: string) => output),
@@ -169,17 +172,25 @@ describe('source notes from the first read to the close', () => {
     expect(run.injected).toHaveLength(1);
   });
 
-  it('sends the same contradiction back twice at most, then lets the run end', async () => {
+  it('sends an unchanged line back once, and stops after two rounds however the line is reworded', async () => {
     quickTask.mockImplementation(async (prompt: string) => {
       const wrong = /^(F\d+): .*失败.*$/m.exec(prompt);
       return { success: true, content: prompt.includes('还没做') && wrong ? `${wrong[1]} | 失败 | 不合 | 材料没有说它失败` : '无' };
     });
-    const run = start(BUILTIN);
-    await run.use('Read', { file_path: 'weekly.md' });
-    await run.use('Write', { file_path: 'brief.md', content: '# 简报\n\n6 条导入测试失败，先查原因。\n' });
+    const unchanged = start(BUILTIN);
+    await unchanged.use('Read', { file_path: 'weekly.md' });
+    await unchanged.use('Write', { file_path: 'brief.md', content: '# 简报\n\n6 条导入测试失败，先查原因。\n' });
+    expect([await unchanged.reply('已生成 `brief.md`。'), await unchanged.reply('已生成 `brief.md`。')]).toEqual(['continue', 'break']);
+    expect(unchanged.injected).toHaveLength(1);
+
+    const reworded = start(BUILTIN);
+    await reworded.use('Read', { file_path: 'weekly.md' });
     const closes = [];
-    for (let round = 0; round < 3; round += 1) closes.push(await run.reply('已生成 `brief.md`。'));
+    for (const line of ['6 条导入测试失败，先查原因。', '6 条导入测试失败了，要查。', '导入测试有 6 条失败。']) {
+      await reworded.use('Write', { file_path: 'brief.md', content: `# 简报\n\n${line}\n` });
+      closes.push(await reworded.reply('已生成 `brief.md`。'));
+    }
     expect(closes).toEqual(['continue', 'continue', 'break']);
-    expect(run.injected).toHaveLength(2);
+    expect(reworded.injected).toHaveLength(2);
   });
 });
