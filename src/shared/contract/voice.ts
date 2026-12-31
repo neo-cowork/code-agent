@@ -457,6 +457,8 @@ export type VoiceTransportHandle =
       injectItemWithAck?: (text: string) => Promise<void>;
       /** 上游已创建回复、但尚未发出对应 response.done。注入前用它避开 active response 窗口。 */
       isResponding(): boolean;
+      /** Resolve the provisional VAD pause after the host classifies this utterance. */
+      resolveExactSpeech?: (candidateId: string, interrupted: boolean) => void;
     })
   /** Renderer 直连上游（OpenAI Realtime 等 WebRTC 形态），媒体不经 Host。 */
   | (VoiceTransportHandleBase & {

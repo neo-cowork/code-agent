@@ -29,6 +29,40 @@ export class ExactSpeech {
   private readonly matched = new Set<string>();
   private readonly counts = new Map<string, number>();
 
+  // A VAD edge can precede response.created. Keep the pause across bind and
+  // defer the terminal events together so persistence still sees final before done.
+  private pausedFor?: string;
+  private deferredFinal?: () => void;
+  private deferredDone?: () => void;
+
+  pause(candidateId: string, awaitingCreate: boolean) {
+    if (awaitingCreate || this.pending.size) this.pausedFor = candidateId;
+  }
+
+  get paused() { return this.pausedFor !== undefined; }
+
+  resolve(interrupted: boolean, candidateId?: string) {
+    if (!this.paused || (candidateId && candidateId !== this.pausedFor)) return false;
+    this.pausedFor = undefined;
+    const final = this.deferredFinal;
+    const done = this.deferredDone;
+    this.deferredFinal = this.deferredDone = undefined;
+    if (interrupted) {
+      for (const id of this.pending.keys()) this.finish(id, undefined, true);
+    } else final?.();
+    done?.();
+    return true;
+  }
+
+  transcript(id: string, transcript: string, send: (line: string) => void) {
+    const check = () => {
+      const text = this.finish(id, transcript);
+      if (text) send(text);
+    };
+    if (this.paused && this.pending.has(id)) this.deferredFinal ??= check;
+    else check();
+  }
+
   constructor(
     private readonly release: (audio: Buffer) => void,
     private readonly reject: (workItemId: string, interrupted: boolean) => void,
@@ -73,8 +107,13 @@ export class ExactSpeech {
     this.reject(workItemId, interrupted);
   }
 
-  done(id: string, itemId?: string) {
-    this.finish(id);
-    if (itemId && this.discarded.has(id)) this.remove(itemId);
+  done(id: string, itemId: string | undefined, send: () => void) {
+    const complete = () => {
+      this.finish(id);
+      if (itemId && this.discarded.has(id)) this.remove(itemId);
+      send();
+    };
+    if (this.paused && this.pending.has(id)) this.deferredDone ??= complete;
+    else complete();
   }
 }

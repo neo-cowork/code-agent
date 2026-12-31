@@ -591,7 +591,7 @@ export function createRealtimeTransport(profile: RealtimeVoiceProviderProfile): 
           const responseId = responseIdOf(event, 'legacy-response');
           const narrationId = pendingInjectionNarrationId;
           activeResponseId = responseId;
-          armResponseProgressWatchdog(responseId);
+          if (!exact.paused) armResponseProgressWatchdog(responseId);
           if (narrationId && pendingExactLine) {
             exact.bind(responseId, narrationId, pendingExactLine);
             if (interruptedBeforeCreate) exact.finish(responseId, undefined, true);
@@ -688,8 +688,8 @@ export function createRealtimeTransport(profile: RealtimeVoiceProviderProfile): 
             const transcript = typeof event.transcript === 'string' ? event.transcript : '';
             const held = heldXmlResponses.get(responseId);
             if (exact.owns(responseId)) {
-              const text = exact.finish(responseId, transcript);
-              if (text) onEvent({ type: 'assistant.transcript', text, done: true, responseId, itemId });
+              exact.transcript(responseId, transcript, text =>
+                onEvent({ type: 'assistant.transcript', text, done: true, responseId, itemId }));
             } else if (held || mayBeVoiceXmlFallback(transcript)) {
               unclassifiedAudioByResponse.delete(responseId);
               const parsed = parseVoiceXmlToolFallback(transcript || held?.transcript || '', registeredTools);
@@ -784,9 +784,8 @@ export function createRealtimeTransport(profile: RealtimeVoiceProviderProfile): 
           ttfaPerceivedMs = undefined;
           speechStartedAt = Date.now();
           currentCandidateId = `turn-${turn}`;
+          exact.pause(currentCandidateId, Boolean(pendingExactLine));
           onEvent({ type: 'speech.started', candidateId: currentCandidateId });
-          if (pendingExactLine) interruptedBeforeCreate = true;
-          exact.finish(activeResponseId, undefined, true);
           break;
         case 'input_audio_buffer.speech_stopped':
           speechStoppedAt = Date.now();
@@ -854,7 +853,7 @@ export function createRealtimeTransport(profile: RealtimeVoiceProviderProfile): 
               rawUsage: event.response?.usage,
             });
           }
-          exact.done(responseId, responseItemIds.get(responseId));
+          const itemId = responseItemIds.get(responseId);
           if (responseId === activeResponseId) activeResponseId = '';
           for (const frame of unclassifiedAudioByResponse.get(responseId) ?? []) onAudio(frame);
           unclassifiedAudioByResponse.delete(responseId);
@@ -864,13 +863,14 @@ export function createRealtimeTransport(profile: RealtimeVoiceProviderProfile): 
           pendingInjectionAt = null;
           updateSessionToolChoice('auto');
           if (responseId) {
-            onEvent({
-              type: 'response.done',
+            const done = {
+              type: 'response.done' as const,
               responseId,
               ...(ttfaModelMs !== undefined ? { ttfaModelMs } : {}),
               ...(ttfaPerceivedMs !== undefined ? { ttfaPerceivedMs } : {}),
               ...(usage ? { usage } : {}),
-            });
+            };
+            exact.done(responseId, itemId, () => onEvent(done));
           }
           const xmlCall = pendingXmlCalls.get(responseId);
           if (xmlCall) {
@@ -1036,9 +1036,17 @@ export function createRealtimeTransport(profile: RealtimeVoiceProviderProfile): 
         return ack ?? Promise.reject(new Error('voice injection was not sent'));
       },
       isResponding() {
-        return Boolean(activeResponseId || responseCreateInFlight);
+        return Boolean(activeResponseId || responseCreateInFlight || exact.paused);
+      },
+      resolveExactSpeech(candidateId, interrupted) {
+        if (!exact.resolve(interrupted, candidateId)) return;
+        if (interrupted) {
+          if (pendingExactLine) interruptedBeforeCreate = true;
+        } else if (activeResponseId) armResponseProgressWatchdog(activeResponseId);
+        else if (pendingExactLine) armResponseWatchdog();
       },
       interrupt() {
+        if (exact.resolve(true) && pendingExactLine) interruptedBeforeCreate = true;
         if (ws.readyState !== WebSocket.OPEN || !activeResponseId) return null;
         const responseId = activeResponseId;
         exact.finish(responseId, undefined, true);

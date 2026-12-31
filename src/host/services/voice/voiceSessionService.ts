@@ -10,7 +10,7 @@ import { CLOSING_QUESTIONS } from '../../../shared/constants/jevTurnQuestions';
 
 import { scheduleVoiceDriverPreparation } from './voiceDriverPreparation';
 import type { WebSocket as WsSocket } from 'ws';
-import { isRetiredQwenCallSelection, VOICE_DOWNSTREAM_SAMPLE_RATE, VOICE_END_CALL_GOODBYE_TIMEOUT_MS, VOICE_HANGUP_REACTION_WINDOW_MS, VOICE_INBOUND_AUDIO_STARTUP_TIMEOUT_MS, VOICE_RECONNECT_GRACE_MS, VOICE_SESSION_MAX_DURATION_MS, VOICE_TEARDOWN_DRAIN_MS, VOICE_WS_CLOSE_TERMINAL } from '../../../shared/constants/voice';
+import { isRetiredQwenCallSelection, VOICE_DOWNSTREAM_SAMPLE_RATE, VOICE_INTERRUPT_JEV_TIMEOUT_MS, VOICE_END_CALL_GOODBYE_TIMEOUT_MS, VOICE_HANGUP_REACTION_WINDOW_MS, VOICE_INBOUND_AUDIO_STARTUP_TIMEOUT_MS, VOICE_RECONNECT_GRACE_MS, VOICE_SESSION_MAX_DURATION_MS, VOICE_TEARDOWN_DRAIN_MS, VOICE_WS_CLOSE_TERMINAL } from '../../../shared/constants/voice';
 import {
   REALTIME_VOICE_PROVIDER_PROFILES,
   resolveRealtimeVoiceSelection,
@@ -188,6 +188,9 @@ async function teardown(reason: string): Promise<void> {
   const session = active;
   if (!session) return;
   session.ending = true;
+  if (session.upstream.kind === 'relay' && session.interruption.currentCandidateId) {
+    session.upstream.resolveExactSpeech?.(session.interruption.currentCandidateId, true);
+  }
   session.releaseDriverPreparation?.();
   endVoiceQuestionSession(session.neoSessionId);
   settleNarrationsForTeardown(session);
@@ -530,6 +533,22 @@ async function connectAndBind(
       pendingHangupNearMiss = false;
     },
   });
+  let exactCandidateId: string | undefined;
+  const settleExactTurn = (candidateId: string) => {
+    if (active?.id !== id || candidateId !== exactCandidateId || active.upstream.kind !== 'relay') return;
+    const candidate = active.interruption.candidates.get(candidateId);
+    if (!candidate) return;
+    // A judgeable final starts an asynchronous decision. A positive verdict
+    // interrupts immediately. Recheck non-interrupts after the judge budget.
+    if (candidate.judging) {
+      candidate.finalGraceTimer = setTimeout(() => settleExactTurn(candidateId), VOICE_INTERRUPT_JEV_TIMEOUT_MS);
+      return;
+    }
+    exactCandidateId = undefined;
+    const interrupted = candidate.classification === 'true_interrupt' || candidate.responseRequested;
+    active.upstream.resolveExactSpeech?.(candidateId, interrupted);
+    if (!interrupted && active?.id === id) flushNarrationQueue(active);
+  };
   let upstream: VoiceTransportHandle;
   try {
     upstream = await resolveVoiceTransport(profile).connect({
@@ -567,6 +586,7 @@ async function connectAndBind(
             if (stale) clearFalseInterruptionWindow(stale);
             active.interruption.candidates.delete(oldest);
           }
+          exactCandidateId = active.narration.inFlight?.narration.workItemId.endsWith(':early-stop') ? candidateId : undefined;
           markNarrationUserTurn(active);
         } else if (active?.id === id && event.type === 'speech.stopped') {
           const candidateId = event.candidateId ?? active.interruption.currentCandidateId;
@@ -587,6 +607,7 @@ async function connectAndBind(
                 ...(candidateId ? { candidateId } : {}),
                 classificationSource: 'empty-text-fallback',
               });
+              if (candidateId) settleExactTurn(candidateId);
             }, 1_200);
           }
         }
@@ -620,6 +641,11 @@ async function connectAndBind(
               itemId: event.itemId,
             });
             if (event.itemId && transcriptCandidate) transcriptCandidate.candidate.itemId ??= event.itemId;
+            // Buffered speech is inaudible to the renderer. It still needs the
+            // playback semantic gate (background vs. speech addressed to Neo).
+            if (transcriptCandidate && transcriptCandidate.candidateId === exactCandidateId) {
+              transcriptCandidate.candidate.assistantPlaying = true;
+            }
             if (!voiceQuestionConsumed) {
               const revision = userTurnRevision;
               evaluateInterrupt((session) => active?.id === session.id, active, event.text, event.done ? 'final' : 'partial', {
@@ -633,6 +659,7 @@ async function connectAndBind(
                 },
               });
             }
+            if (event.done && transcriptCandidate) settleExactTurn(transcriptCandidate.candidateId);
             if (event.done && event.itemId) {
               const candidate = findVoiceInterruptCandidateByItemId(active.interruption, event.itemId)?.candidate;
               const classification = candidate?.classification;

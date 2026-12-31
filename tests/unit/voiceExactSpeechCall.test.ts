@@ -324,7 +324,7 @@ async function replay(mode: 'opened' | 'english' | 'stopped' = 'opened') {
     expect(audio, 'held until comparison').toEqual([]);
     expect(captions()).toEqual([]);
     await tick(468);
-    if (interrupt) emit('input_audio_buffer.speech_started');
+    if (interrupt) vad();
     if (transcript) emit('response.audio_transcript.done', { response_id, transcript });
     frame(response_id, response_id + '3');
     if (audio.length) client.emit('message', Buffer.from(JSON.stringify({ type: 'narration.playback_started', narrationId })), false);
@@ -334,7 +334,7 @@ async function replay(mode: 'opened' | 'english' | 'stopped' = 'opened') {
     } } });
     await tick(0);
     const checked = harness.logs.filter(l => l.msg === 'voice exact speech checked').at(-1);
-    console.info(checked?.msg, JSON.stringify(checked?.data));
+    if (checked) console.info(checked.msg, JSON.stringify(checked.data));
     console.info(JSON.stringify({ response_id, transcript, injections: injections(), created: events.filter(e => e.type === 'response.created'),
       checks: checks(), audio, captions: captions(), saved: saved(), launches: harness.launch.mock.calls.length }));
   }
@@ -419,10 +419,14 @@ it.each([
   expect(r.audio).toEqual([]);
   expect(r.captions()).toEqual([]);
   expect(r.saved()).toEqual([]);
-  if (kind === 'interrupt') r.user('等等，别说了', 'stop');
-  expect(r.audio).toEqual([]);
-  expect(r.captions()).toEqual([]);
-  expect(r.saved()).toEqual([]);
+  if (kind === 'interrupt') {
+    expect(r.checks()).toEqual([]);
+    r.user('等等，别说了', 'stop');
+    expect(r.audio).toEqual([]);
+    expect(r.captions()).toEqual([]);
+    expect(r.saved()).toEqual([]);
+    console.info('voice exact speech checked', JSON.stringify(r.checks()[0]));
+  }
   expect(r.checks()).toMatchObject([{ outcome }]);
   expect(harness.logs.filter(l => l.msg === 'voice tool output')).toEqual([]);
   expect(r.injections().length).toBe(kind === 'interrupt' ? 1 : 2);
@@ -506,7 +510,9 @@ it.each(['before create', 'held audio', 'TV verdict'])('resumes after noise duri
   expect(r.captions()).toEqual([opened]);
   expect(r.saved()).toEqual([opened]);
   expect(r.checks()).toMatchObject([{ attempt: 1, outcome: 'matched' }]);
-  r.playback();
+  if (timing === 'TV verdict') {
+    expect(harness.logs.find(l => l.msg === 'voice interrupt judged')?.data?.classification).toBe('background');
+  }
   const { offerVoiceQuestion } = await import('../../src/host/services/voice/voiceQuestionBridge');
   expect(offerVoiceQuestion({
     id: 'later', sessionId: session, timestamp: Date.now(),
@@ -514,6 +520,8 @@ it.each(['before create', 'held audio', 'TV verdict'])('resumes after noise duri
       { label: '甲', description: '第一份' }, { label: '乙', description: '第二份' },
     ] }],
   }, vi.fn())).toBe(true);
+  expect(r.injections()).toEqual([r.prompt]);
+  r.playback();
   expect(r.injections()).toEqual([r.prompt, expect.stringContaining('选哪份')]);
   console.info(JSON.stringify({ timing, audio: r.audio, saved: r.saved(), injections: r.injections(), checks: r.checks() }));
 });
@@ -528,4 +536,16 @@ it('unblocks a mismatch retry after empty VAD without a new user turn', async ()
   await r.answer('retry', opened);
   expect(r.audio).toEqual(['retry1', 'retry2', 'retry3']);
   expect(r.saved()).toEqual([opened]);
+});
+
+it('restores the stalled-response watchdog after noise clears', async () => {
+  const r = await replay();
+  r.emit('response.created', { response: { id: 'stall' } });
+  r.frame('stall', 'held');
+  r.vad();
+  r.emit('input_audio_buffer.speech_stopped');
+  await tick(14000);
+  expect(r.checks()).toMatchObject([{ outcome: 'no_transcript' }]);
+  expect(r.injections()).toEqual([r.prompt, r.prompt]);
+  expect(r.audio).toEqual([]);
 });
