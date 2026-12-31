@@ -8,6 +8,8 @@
 //    侧栏设置入口红点呈现，关闭一次后重复拒权与刷新页面均不再弹窗轰炸。
 // 3. 会议提醒通知与短反馈 Toast 彻底分槽，不混入 Toast 堆栈。
 // 4. App 内回前台摘要走 Policy B：一次性摘要，看过即清，再次离焦回前台不重弹。
+// 5. 后台任务超时的常驻提醒在聊天列里占一行：等 11 秒、切到别的会话、点出提示、切回来，
+//    都不压住消息文字；回到原会话点一次只发一条请求。
 // ============================================================================
 
 import path from 'node:path';
@@ -484,4 +486,138 @@ test.describe('Notification semantic triage (Wave 1 #9)', () => {
     }
     expect(geom!.chatInputSelfHit, 'ChatInput must remain directly hit-testable').toBe(true);
   });
+});
+
+/** Overlap of every open notice with every line of message text, measured on the text itself and not its box. */
+async function coveredMessageText(page: Page): Promise<{ lines: number; covered: string[] }> {
+  return page.evaluate(() => {
+    const alerts = [...document.querySelectorAll('[role="alert"]')].map((el) => el.getBoundingClientRect());
+    const covered: string[] = [];
+    let lines = 0;
+    const view = document.querySelector('[data-testid="virtuoso-scroller"]')?.getBoundingClientRect();
+    if (!view) return { lines, covered };
+    for (const turn of document.querySelectorAll('[data-trace-turn-id]')) {
+      const walker = document.createTreeWalker(turn, NodeFilter.SHOW_TEXT);
+      while (walker.nextNode()) {
+        const text = walker.currentNode.textContent?.trim();
+        if (!text) continue;
+        const range = document.createRange();
+        range.selectNodeContents(walker.currentNode);
+        for (const line of range.getClientRects()) {
+          // Text scrolled out of the list is cut off there, so only its visible part can be covered.
+          const top = Math.max(line.top, view.top);
+          const bottom = Math.min(line.bottom, view.bottom);
+          if (line.width === 0 || bottom <= top) continue;
+          lines += 1;
+          for (const alert of alerts) {
+            const width = Math.min(line.right, alert.right) - Math.max(line.left, alert.left);
+            const height = Math.min(bottom, alert.bottom) - Math.max(top, alert.top);
+            if (width > 0 && height > 0) covered.push(`${text} ${Math.round(width)}x${Math.round(height)}`);
+          }
+        }
+      }
+    }
+    return { lines, covered };
+  });
+}
+
+test.describe('Time-limit notice keeps the conversation readable', () => {
+  for (const copy of [{
+    language: 'zh',
+    question: '项目文档的备份和照片整理现在都还在后台运行吗？',
+    otherQuestion: '请把这周的项目周报总结成三点，发给我看看。',
+    rerun: '重新运行',
+    wrongSession: '请回到原来的会话再点重新运行。',
+    rerunPrompt: '刚才那个因运行太久被停止的后台任务，请帮我在后台重新运行一次。',
+  }, {
+    language: 'en',
+    question: 'Are the document backup and photo sorting still running?',
+    otherQuestion: 'Summarize this week\u2019s project report in three points.',
+    rerun: 'Re-run',
+    wrongSession: 'Go back to the original conversation and click Re-run again.',
+    rerunPrompt: 'The background task that was just stopped for running too long: please run it again in the background.',
+  }]) {
+    const { language, question, otherQuestion } = copy;
+    test(`${language}: 1440x900, after 11 seconds, in another conversation and on return`, async ({ page, request }) => {
+      await page.addInitScript(() => localStorage.setItem('code-agent-theme', 'light'));
+      // The settings response decides the language, so change it only for this page and not on the shared server.
+      await page.route('**/api/domain/settings/get', async (route) => {
+        const response = await route.fetch();
+        const body = await response.json();
+        body.data = { ...body.data, ui: { ...body.data?.ui, language } };
+        await route.fulfill({ response, json: body });
+      });
+      await page.setViewportSize({ width: 1440, height: 900 });
+      await page.goto('/');
+      await expect(page.locator('.h-screen')).toBeVisible({ timeout: 20_000 });
+      const headers = { Authorization: `Bearer ${await readWebToken(page)}` };
+      const ids: string[] = [];
+      for (const [index, content] of [question, otherQuestion].entries()) {
+        const created = await request.post('/api/sessions', { data: { title: content.slice(0, 12) }, headers });
+        expect(created.ok(), await created.text()).toBe(true);
+        const id = (await created.json()).data.id as string;
+        const seeded = await request.post('/api/dev/seed-messages', {
+          data: { sessionId: id, messages: [{ id: `notice-${language}-${index}`, role: 'user', content, timestamp: Date.now() }] },
+          headers,
+        });
+        expect(seeded.ok(), await seeded.text()).toBe(true);
+        ids.push(id);
+      }
+      const [original, other] = ids;
+      let delivered = false;
+      await page.route('**/api/domain/backgroundTasks/drainNotifications', async (route) => {
+        const mine = !delivered && (route.request().postData() ?? '').includes(original);
+        delivered ||= mine;
+        await route.fulfill({ json: { success: true, data: mine ? [{
+          id: 'event', taskId: 'shell:backup', sessionId: original, type: 'task_failed', title: 'backup', message: '',
+          createdAt: Date.now(), payload: { reason: 'timeout', maxRuntimeMs: 1_800_000 },
+        }] : [] } });
+      });
+      const runs: Array<{ sessionId?: string; prompt?: string }> = [];
+      await page.route('**/api/run', async (route) => {
+        runs.push(route.request().postDataJSON());
+        await route.fulfill({ contentType: 'text/event-stream', body: '' });
+      });
+      await page.reload();
+      const skip = page.getByRole('button', { name: /跳过，稍后在设置里配置|Skip for now, set up later/ });
+      await skip.waitFor({ state: 'visible', timeout: 8_000 }).catch(() => {});
+      if (await skip.isVisible().catch(() => false)) await skip.click();
+
+      const open = async (id: string, text: string) => {
+        await page.locator(`[data-session-id="${id}"]`).first().click();
+        await expect(page.locator('[data-trace-turn-id]').getByText(text)).toBeVisible({ timeout: 15_000 });
+      };
+      const rerun = page.getByRole('alert').getByRole('button', { name: copy.rerun, exact: true });
+      const readable = async (where: string) => {
+        await expect(rerun).toHaveCount(1);
+        await expect(rerun).toBeInViewport();
+        const { lines, covered } = await coveredMessageText(page);
+        expect(lines, `${where}: message text on screen`).toBeGreaterThan(0);
+        expect(covered, where).toEqual([]);
+        await maybeCapture(page, `notice-${language}-${where}`);
+      };
+
+      await open(original, question);
+      await expect(rerun).toBeVisible({ timeout: 15_000 });
+      await page.waitForTimeout(11_000);
+      await readable('late');
+
+      await open(other, otherQuestion);
+      await readable('other');
+      await rerun.click();
+      await expect(page.getByText(copy.wrongSession)).toBeVisible();
+      await readable('hint');
+      expect(runs).toEqual([]);
+
+      await open(original, question);
+      await readable('return');
+      await rerun.click();
+      await expect(rerun).toHaveCount(0);
+      await expect.poll(() => runs.length).toBe(1);
+      await page.waitForTimeout(1_000);
+      expect(runs.map(({ sessionId, prompt }) => ({ sessionId, prompt }))).toEqual([
+        { sessionId: original, prompt: copy.rerunPrompt },
+      ]);
+    });
+  }
 });

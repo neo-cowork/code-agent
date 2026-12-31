@@ -50,7 +50,7 @@ function showTimeoutNotification(notification: TaskNotification, minutes: number
         }
         if (useSessionStore.getState().currentSessionId !== sessionId) {
           logger.warn('Re-run skipped', { reason: 'wrong_session' });
-          toast.info(t.chat.taskTimeoutRerunWrongSession, undefined, 'timeout-wrong-session');
+          toast.info(t.chat.taskTimeoutRerunWrongSession, undefined, 'timeout-wrong-session', 'chat');
           return;
         }
         used = true;
@@ -66,7 +66,7 @@ function showTimeoutNotification(notification: TaskNotification, minutes: number
         }
         show();
       },
-    }, 0, dedupeKey);
+    }, 0, dedupeKey, 'chat');
   };
   show();
 }

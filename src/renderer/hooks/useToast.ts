@@ -16,6 +16,12 @@ export interface ToastAction {
   keepOpen?: boolean;
 }
 
+/**
+ * 'chat': a row in the chat column that takes its own space, for a notice the user may leave open.
+ * Without a chat column on screen it falls back to the corner, where every other toast goes.
+ */
+type ToastPlacement = 'chat';
+
 export interface Toast {
   id: string;
   type: ToastType;
@@ -25,11 +31,16 @@ export interface Toast {
   action?: ToastAction;
   /** 可选去重键：相同 dedupeKey 的新提示会原地替换旧提示并重置计时，避免叠加重复警告 */
   dedupeKey?: string;
+  placement?: ToastPlacement;
 }
 
 interface ToastStore {
   toasts: Toast[];
-  addToast: (type: ToastType, message: string, duration?: number, action?: ToastAction, dedupeKey?: string) => string;
+  /** True while the chat column shows its notice row (see ChatNoticeRow in components/Toast.tsx). */
+  chatRowMounted: boolean;
+  addToast: (
+    type: ToastType, message: string, duration?: number, action?: ToastAction, dedupeKey?: string, placement?: ToastPlacement,
+  ) => string;
   removeToast: (id: string) => void;
 }
 
@@ -79,7 +90,8 @@ export function dedupeRepeatedListItems(message: string): string {
 
 export const useToastStore = create<ToastStore>((set) => ({
   toasts: [],
-  addToast: (type, message, duration = SHORT_FEEDBACK_TOAST_MS, action, dedupeKey) => {
+  chatRowMounted: false,
+  addToast: (type, message, duration = SHORT_FEEDBACK_TOAST_MS, action, dedupeKey, placement) => {
     const normalizedMessage = dedupeRepeatedListItems(message);
     let resolvedId = `toast-${++nextId}`;
     set((state) => {
@@ -90,14 +102,14 @@ export const useToastStore = create<ToastStore>((set) => ({
           clearToastTimer(existing.id);
           resolvedId = existing.id;
           const next = [...state.toasts];
-          next[existingIndex] = { id: resolvedId, type, message: normalizedMessage, duration, action, dedupeKey };
+          next[existingIndex] = { id: resolvedId, type, message: normalizedMessage, duration, action, dedupeKey, placement };
           return { toasts: next };
         }
       }
       return {
         toasts: [
           ...state.toasts,
-          { id: resolvedId, type, message: normalizedMessage, duration, action, ...(dedupeKey ? { dedupeKey } : {}) },
+          { id: resolvedId, type, message: normalizedMessage, duration, action, ...(dedupeKey ? { dedupeKey } : {}), ...(placement ? { placement } : {}) },
         ],
       };
     });
@@ -127,10 +139,11 @@ export const toast = {
   success: (msg: string, duration = SHORT_FEEDBACK_TOAST_MS, action?: ToastAction, dedupeKey?: string) =>
     useToastStore.getState().addToast('success', msg, duration, action, dedupeKey),
   // action 可选：信任门这类「原地可修」的失败给一个动作按钮，别让用户跑到别处去解决
-  error: (msg: string, action?: ToastAction, duration = SHORT_FEEDBACK_TOAST_MS, dedupeKey?: string) =>
-    useToastStore.getState().addToast('error', msg, duration, action, dedupeKey),
-  info: (msg: string, duration = SHORT_FEEDBACK_TOAST_MS, dedupeKey?: string) =>
-    useToastStore.getState().addToast('info', msg, duration, undefined, dedupeKey),
+  error: (
+    msg: string, action?: ToastAction, duration = SHORT_FEEDBACK_TOAST_MS, dedupeKey?: string, placement?: ToastPlacement,
+  ) => useToastStore.getState().addToast('error', msg, duration, action, dedupeKey, placement),
+  info: (msg: string, duration = SHORT_FEEDBACK_TOAST_MS, dedupeKey?: string, placement?: ToastPlacement) =>
+    useToastStore.getState().addToast('info', msg, duration, undefined, dedupeKey, placement),
   warning: (msg: string, action?: ToastAction, duration = SHORT_FEEDBACK_TOAST_MS, dedupeKey?: string) =>
     useToastStore.getState().addToast('warning', msg, duration, action, dedupeKey),
   /** Typed entry used by the old uiStore.showToast call shape. Renders here, not in uiStore. */
