@@ -1,3 +1,4 @@
+import { projectTurns } from '../../../../src/renderer/hooks/useTurnProjection';
 import { resumeSurvivingParkedApproval } from '../../../../src/host/agent/parkedApprovalResume';
 import { computeLedgerArgsSurvival } from '../../../../src/host/agent/parkedApprovalSurvival';
 import { hydrateApprovalGatesAtBoot } from '../../../../src/host/agent/parkedApprovalHydration';
@@ -273,6 +274,7 @@ describe('lost background approval restart closure (real file-backed SQLite)', (
   const broadcast = vi.fn();
   async function parkApproval() {
     await seedChild('waiting');
+    sessions.addMessage(SESSION, { id: 'review-request', role: 'user', content: 'Review', timestamp: 1021 });
     const args = { command: 'echo reviewed' };
     sessions.addMessage(SESSION, {
       id: 'assistant', role: 'assistant', content: '', timestamp: 1022,
@@ -324,6 +326,9 @@ describe('lost background approval restart closure (real file-backed SQLite)', (
       metadata: { backgroundTaskResult: { status: expected } },
     });
     expect(messages()[0].content).not.toContain('[cwd:');
+    const visible = projectTurns(sessions.getMessages(SESSION), SESSION, false).turns
+      .flatMap(turn => turn.nodes).filter(node => node.messageId === messages()[0].id);
+    expect(visible.map(node => node.content)).toEqual([expect.stringContaining(text)]);
     expect(messages()[0].metadata?.backgroundTaskInterrupted).toBeUndefined();
     expect(broadcast).toHaveBeenCalledWith(SESSION, expect.objectContaining({ id: messages()[0].id }));
     expect(existsSync(file())).toBe(false);

@@ -352,6 +352,12 @@ async function writeDeferredTerminalResultMessage(
     `session-task-result-${marker.taskId}`,
     locale,
   );
+  // An ordinary system result is internal. No foreground run wakes to
+  // summarize this step, so deliver its sanitized summary as the one reply.
+  if (marker.approvalId && message.metadata?.backgroundTaskResult) {
+    message.role = 'assistant';
+    message.content = message.metadata.backgroundTaskResult.summary;
+  }
   await getSessionManager().addMessageToSession(marker.sessionId, message);
   if (marker.approvalId) {
     try {
