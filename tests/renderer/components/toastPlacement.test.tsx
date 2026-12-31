@@ -4,7 +4,7 @@
 // 真滚动）由 web 构建的 Playwright 证据页证明（N-FIX-TOAST-COVERS-LAST-MESSAGE-ACTIONS ②）。
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { ToastContainer } from '../../../src/renderer/components/Toast';
+import { ChatNoticeRow, ToastContainer } from '../../../src/renderer/components/Toast';
 import { setToastReserve } from '../../../src/renderer/components/toastReserve';
 import { SaaSConnectorFeedback } from '../../../src/renderer/components/features/settings/sections/SaaSConnectorFeedback';
 import { useToastStore } from '../../../src/renderer/hooks/useToast';
@@ -119,6 +119,26 @@ describe('toast placement keeps page-header actions clear', () => {
     expect(undo).toHaveBeenCalledOnce();
     expect(screen.queryByText('Expert deleted')).toBeNull();
     expect(screen.getByText('Could not save changes')).toBeTruthy();
+  });
+
+  it('drops corner toasts below a notice row in the chat column, so its buttons stay clickable', () => {
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      const isRow = this.getAttribute('data-testid') === 'chat-notice-row';
+      return DOMRect.fromRect(isRow ? { x: 240, y: 48, width: 1200, height: 35 } : {});
+    });
+    render(<><ToastContainer /><ChatNoticeRow /></>);
+    act(() => { useToastStore.getState().addToast('success', 'Saved', 0); });
+    const corner = screen.getByTestId('toast-container');
+    expect(corner.style.top).toBe('');
+
+    let notice = '';
+    act(() => { notice = useToastStore.getState().addToast('error', 'Stopped', 0, undefined, 'stopped', 'chat'); });
+    expect(screen.getByTestId('chat-notice-row').textContent).toBe('Stopped');
+    expect(corner.textContent).toBe('Saved');
+    expect(corner.style.top).toBe('91px');
+
+    act(() => { useToastStore.getState().removeToast(notice); });
+    expect(corner.style.top).toBe('');
   });
 
   it.each(['info', 'success'] as const)('anchors connector %s feedback in the same position', (kind) => {
