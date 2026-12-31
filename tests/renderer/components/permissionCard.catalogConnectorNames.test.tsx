@@ -51,14 +51,14 @@ describe('catalog connector write approval preview', () => {
   beforeEach(() => { state.language = 'zh'; });
   afterEach(cleanup);
 
-  it.each(['zh', 'en'] as const)('shows catalog name + action, no raw names (%s)', (language) => {
+  it.each(['zh', 'en'] as const)('shows catalog name + action, allowlisted fields only, no raw names or unknown params (%s)', (language) => {
     state.language = language;
     const request = hostShapedRequest();
     const { container } = render(<RequestDetails request={request} />);
     const text = [container.textContent, describeApproval(request, language === 'zh' ? zh : en, language).question].join('\n');
     expect(text).toContain(language === 'zh' ? '开始时间' : 'Start time');
     expect(text).toContain('weekly sync');
-    expect(text).toContain('happy'); // 未知参数只留值
+    expect(text).not.toContain('happy'); // 未登记未知参数（mood）走硬白名单屏蔽，不再透传
     expect(text).not.toMatch(/mcp__|lark|start_time|end_time|mood/i);
     expect(text).not.toMatch(/start time/); // 机械去下划线的泄露形态（en 标签是首字母大写的 Start time）
   });
