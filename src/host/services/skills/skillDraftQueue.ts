@@ -33,6 +33,7 @@ const logger = createLogger('SkillDraftQueue');
 
 const DRAFT_META_FILENAME = 'draft.json';
 const REJECTED_LEDGER_FILENAME = 'rejected.json';
+const INSTALL_MARKER = 'installing.json';
 const ACCEPTED_LEDGER_FILENAME = 'accepted.json';
 const enqueuingUserDraftKeys = new Set<string>();
 
@@ -290,7 +291,7 @@ async function loadAcceptedKeys(): Promise<Set<string>> {
   return new Set((await loadAcceptedEntries()).keys());
 }
 
-async function recordAcceptedKey(meta: SkillDraftMeta, acceptedAt: number, content: string): Promise<void> {
+async function recordAcceptedKey(meta: SkillDraftMeta, acceptedAt: number, content: string | Buffer): Promise<void> {
   const { patternKey, name: skillName } = meta;
   if (!patternKey) return;
   const accepted = await loadAcceptedEntries();
@@ -298,7 +299,7 @@ async function recordAcceptedKey(meta: SkillDraftMeta, acceptedAt: number, conte
   accepted.delete(patternKey);
   accepted.set(patternKey, {
     patternKey, skillName, acceptedAt,
-    installedSha256: requiresSkillUsageEvidence(meta) ? sha256(content) : undefined,
+    installedSha256: meta.origin === 'demonstration' ? undefined : sha256(content),
   });
   await fs.mkdir(getSkillDraftsDir(), { recursive: true });
   await fs.writeFile(getAcceptedLedgerPath(), JSON.stringify(Array.from(accepted.values()), null, 2), 'utf-8');
@@ -334,6 +335,27 @@ async function installedSkillState(targetDir: string, meta: SkillDraftMeta): Pro
   return revision === last.installedSha256 ? { revision, backupRequired: false } : 'conflict';
 }
 
+// Only an explicit acceptance marker can complete an interrupted install.
+// Equal draft and installed files alone do not establish user consent.
+async function finishMarkedInstall(meta: SkillDraftMeta, targetDir: string): Promise<boolean> {
+  if (meta.origin === 'demonstration') return false;
+  const dir = path.join(getSkillDraftsDir(), meta.id);
+  try {
+    const marker = JSON.parse(await fs.readFile(path.join(dir, INSTALL_MARKER), 'utf8'));
+    if (!Number.isFinite(marker.acceptedAt)) return false;
+    const file = path.join(targetDir, 'SKILL.md');
+    if (!(await fs.lstat(file)).isFile()) return false;
+    const bytes = await fs.readFile(file);
+    if (marker.sha256 !== sha256(bytes)) return false;
+    await recordAcceptedKey(meta, marker.acceptedAt, bytes);
+    await fs.rm(dir, { recursive: true, force: true });
+    return true;
+  } catch (error) {
+    if (!isFileError(error, 'ENOENT')) logger.warn('Cannot reconcile skill install', { id: meta.id, error });
+    return false;
+  }
+}
+
 /**
  * 列出待确认的草稿。
  */
@@ -351,6 +373,7 @@ export async function listSkillDrafts(): Promise<Array<SkillDraftMeta & { nameCo
     const metaPath = path.join(dir, entry, DRAFT_META_FILENAME);
     try {
       const meta = JSON.parse(await fs.readFile(metaPath, 'utf-8')) as SkillDraftMeta;
+      if (meta.id !== entry || updating.has(entry)) continue;
       // 旧草稿 draft.json 没有 displayName：读出时回退到 slug（文件不改写）；
       // 确认卡把「displayName === name」视为没有可读标题，改用描述首分句。
       drafts.push({ ...meta, displayName: meta.displayName || meta.name });
@@ -360,13 +383,21 @@ export async function listSkillDrafts(): Promise<Array<SkillDraftMeta & { nameCo
   }
 
   const skillsDir = getSkillsDir().user.new;
-  return Promise.all(drafts.sort((a, b) => b.createdAt - a.createdAt).map(async (meta) => {
-    const state = await installedSkillState(path.join(skillsDir, meta.name), meta).catch(() => undefined);
+  const pending = [];
+  // Serialize reconciliation because accepted.json is a shared read-modify-write ledger.
+  for (const meta of drafts.sort((a, b) => b.createdAt - a.createdAt)) {
+    if (updating.has(meta.id)) continue;
+    const targetDir = path.join(skillsDir, meta.name);
+    const state = await installedSkillState(targetDir, meta).catch(() => undefined);
+    if (updating.has(meta.id)) continue;
+    if (state !== 'missing' && await finishMarkedInstall(meta, targetDir)) continue;
     if (typeof state === 'object' && state.backupRequired) {
-      return { ...meta, nameConflict: true, backupRevision: state.revision };
+      pending.push({ ...meta, nameConflict: true, backupRevision: state.revision });
+    } else {
+      pending.push(state === 'conflict' ? { ...meta, nameConflict: true } : meta);
     }
-    return state === 'conflict' ? { ...meta, nameConflict: true } : meta;
-  }));
+  }
+  return pending;
 }
 
 /**
@@ -420,8 +451,8 @@ async function writePendingDraft(input: SkillDraftInput): Promise<SkillDraftMeta
     return null;
   }
 
-  const [existing, rejected, accepted] = await Promise.all([
-    listSkillDrafts(),
+  const existing = await listSkillDrafts();
+  const [rejected, accepted] = await Promise.all([
     loadRejectedEntries(),
     loadAcceptedKeys(),
   ]);
@@ -607,11 +638,21 @@ export async function confirmSkillDraft(
   const required = { success: false, error: 'DEMO_TRIAL_REQUIRED' };
   if (demonstration) {
     if (id !== meta.id || meta.status !== 'pending' || updating.has(id)) return required;
-    updating.add(id);
+  } else if (updating.has(meta.id)) {
+    return { success: false, error: SKILL_DRAFT_NAME_CONFLICT };
   }
+  updating.add(meta.id);
+  const markerPath = path.join(draftDir, INSTALL_MARKER);
+  let discardMarker = false;
 
   try {
-    const skillContent = await fs.readFile(path.join(draftDir, 'SKILL.md'), 'utf-8');
+    const rawContent = await fs.readFile(path.join(draftDir, 'SKILL.md'), 'utf-8');
+
+    // Keep the YAML, body spacing and trailing bytes intact.
+    const skillContent = demonstration ? rawContent : rawContent.replace(
+      /^(---\r?\n[\s\S]*?\r?\n---\r?\n\s*)([\s\S]*)$/,
+      (_, header: string, body: string) => header + replaceLegacySlugHeading(body, meta),
+    );
 
     let promotion;
     if (demonstration) {
@@ -716,6 +757,8 @@ export async function confirmSkillDraft(
       await fs.writeFile(path.join(targetDir, 'version.json'), JSON.stringify(promotion.version, null, 2), { flag: 'wx' });
     } else {
       await fs.mkdir(targetDir, { recursive: true });
+      discardMarker = true;
+      await fs.writeFile(markerPath, JSON.stringify({ sha256: sha256(skillContent), acceptedAt }));
     }
 
     let result: SkillDraftConfirmResult = { success: true, skillPath };
@@ -730,9 +773,10 @@ export async function confirmSkillDraft(
         throw error;
       }
     }
-    await fs.rm(draftDir, { recursive: true, force: true });
+    discardMarker = false;
     // 记入 accepted ledger：同一 pattern 已采纳后不再跨会话重复蒸馏打扰
     await recordAcceptedKey(meta, acceptedAt, skillContent);
+    await fs.rm(draftDir, { recursive: true, force: true });
 
     logger.info('Skill draft confirmed and installed', { id, name: meta.name, skillPath });
     return result;
@@ -741,7 +785,10 @@ export async function confirmSkillDraft(
     logger.error('Failed to confirm skill draft', { id, error: message });
     return { success: false, error: message };
   } finally {
-    if (demonstration) updating.delete(id);
+    if (discardMarker) {
+      await fs.rm(markerPath, { force: true }).catch(error => logger.warn('Cannot clear install marker', { id, error }));
+    }
+    updating.delete(meta.id);
   }
 }
 
