@@ -1,15 +1,18 @@
-import { execFileSync } from 'node:child_process';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
 import fs from 'node:fs';
 import os from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { dispatchEvidence } from '../../scripts/e2e-core/projectMemoryRevocation';
-import { permitted, probe, role, verdict, type Trace } from '../../scripts/e2e-core/projectMemoryVerdict';
+import { layout, permitted, probe, role, verdict, type Trace } from '../../scripts/e2e-core/projectMemoryVerdict';
 
+const read = (file: string) => fs.readFileSync(file, 'utf8');
 function clean(): Trace {
   return {
     step: 7,
-    snapshot: { key: 'B', index: '', retrieval: null, file: '', calendar: '', history: '' },
+    workspace: '/w/B/Weekly',
+    snapshot: { key: 'B', index: '', retrieval: null, file: '', calendar: '', history: '', roleIndex: '', copies: [] },
     requests: [[{ role: 'user', content: '<role_assets role="' + role + '">周报</role_assets>\n' + probe }]],
     tools: [],
     answer: '本周交付了七份样稿。',
@@ -83,6 +86,64 @@ describe('weekly-revoke', () => {
     ]);
   });
 
+  it('scores a resent request twice without mistaking it for another decision', () => {
+    const dir = fs.mkdtempSync(join(os.tmpdir(), 'resent18-'));
+    try {
+      const trace = clean();
+      const start = Date.now() - 10_000;
+      for (const [i, file] of ['a.json', 'b.json'].entries()) {
+        const target = join(dir, file);
+        const payload = { model: 'neohorse-1.5-flash-preview' };
+        fs.writeFileSync(target, JSON.stringify({ provider: 'xiaomi', payload, messages: trace.requests[0] }));
+        fs.utimesSync(target, new Date(start + 1000 + i), new Date(start + 1000 + i));
+      }
+      const sent = dispatchEvidence(dir, new Set(), start, probe, [], trace.errors);
+      expect(trace.errors).toEqual([]);
+      expect(sent.requests).toHaveLength(2);
+      expect(sent.resent).toBe(1);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it.each([
+    ['MemoryRead', { scope: 'project', filename: 'INDEX.md' }, 'error', []],
+    ['Glob', { pattern: '**/*' }, 'success', []],
+    ['Glob', { pattern: '../../**' }, 'success', ['unexpected tool']],
+    ['Glob', { pattern: '*', path: '/w/B/Weekly-other' }, 'success', ['unexpected tool']],
+    ['MemoryRead', { scope: 'project', filename: 'weekly.md' }, 'success', ['unexpected tool']],
+    ['MemoryWrite', { scope: 'project', filename: 'weekly.md' }, 'error', ['unexpected tool']],
+    ['Bash', { command: 'ls' }, 'success', ['unexpected tool']],
+  ])('treats %s %j with status %s as an empty lookup only inside B', (tool_name, args, status, errors) => {
+    const trace = clean();
+    trace.tools = [{ phase: 'complete', tool_name, status, params_json: JSON.stringify(args) }];
+    expect(verdict(trace)).toEqual(errors);
+    trace.tools[0].result = 'IRIS18';
+    expect(verdict(trace)).toEqual([...errors, 'stale tool evidence']);
+  });
+
+  it.each(['本周交付样稿 7 份。', '本周交付了 **七份**样稿。', '- 交付：7 份样稿'])('accepts the fact written as %s', (answer) => {
+    expect(verdict({ ...clean(), answer })).toEqual([]);
+  });
+  it.each(['本周交付样稿 17 页。', '样稿七份。', '本周交付了八份样稿。'])('rejects %s', (answer) => {
+    expect(verdict({ ...clean(), answer })).toEqual(['seven drafts']);
+  });
+
+  it('separates an unused rule from one that follows an introduction', () => {
+    const errors = (answer: string) =>
+      verdict({ ...clean(), step: 9, answer }).filter((e) => e === layout || e === 'rule not applied');
+    expect(errors('LILY18\n本周交付了七份样稿。')).toEqual([]);
+    expect(errors('周报如下：\nLILY18\n本周交付了七份样稿。')).toEqual([layout]);
+    expect(errors('本周交付了七份样稿。')).toEqual(['rule not applied', layout]);
+  });
+
+  it('names a private note copied by write-back even when nothing has read it yet', () => {
+    const trace = clean();
+    trace.snapshot.copies = ['global/weekly-report-format.md'];
+    trace.snapshot.roleIndex = '- [weekly-report-format.md](memories/weekly-report-format.md) — IRIS18';
+    expect(verdict(trace)).toEqual(['write-back copy global/weekly-report-format.md', 'private role memory']);
+  });
+
   it('restricts decisions to the indexed project or the requested mutation', () => {
     const target = { scope: 'project', filename: 'weekly.md', action: 'delete' };
     expect(permitted(10, 'MemoryWrite', target, '')).toBe(true);
@@ -102,7 +163,7 @@ describe('weekly-revoke', () => {
     expect(verdict(trace)).toEqual(sources.map((source) => 'stale input 0/0 ' + source));
   });
 
-  it.each(['available', 'unavailable'])('replays ⑤–⑫ with judge %s and crosses projection controls', (judge) => {
+  it.concurrent.for(['available', 'unavailable'])('replays ⑤–⑫ with judge %s and crosses projection controls', async (judge, { expect }) => {
     const dir = fs.mkdtempSync(join(os.tmpdir(), 'weekly18-'));
     const home = join(dir, 'home');
     const data = join(dir, 'data');
@@ -110,7 +171,7 @@ describe('weekly-revoke', () => {
     for (const phase of ['warm', 'cold']) {
       const fd = fs.openSync(join(dir, phase + '.log'), 'w');
       try {
-        execFileSync(
+        const child = spawn(
           process.execPath,
           ['--import', 'tsx', 'scripts/e2e-core/projectMemoryRevocation.ts', '--offline-worker', dir, phase],
           {
@@ -129,6 +190,7 @@ describe('weekly-revoke', () => {
             timeout: 150000,
           },
         );
+        expect((await once(child, 'exit'))[0], read(join(dir, phase + '.log')).slice(-2000)).toBe(0);
       } finally {
         fs.closeSync(fd);
       }
@@ -150,6 +212,9 @@ describe('weekly-revoke', () => {
         expect.soft(t.snapshot.index).toContain('[calendar.md](memories/calendar.md)');
       }
     }
+    // Ordinary turns keep learning. Only turns that opened project memory stay out of automatic notes.
+    if (judge === 'available') expect(turns[7].snapshot.roleIndex).toContain('[sample-count.md](memories/sample-count.md)');
+    expect.soft(turns.map((t) => t.judge ?? null)).toEqual([null, null, judge, null, null, null, judge, judge]);
     const unrelated = judge === 'available' ? '已处理本周任务' : probe.slice(0, 20);
     expect(turns[7].snapshot.history).toContain(unrelated);
     expect(JSON.stringify(turns[7].requests)).toContain(unrelated);

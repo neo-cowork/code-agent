@@ -9,7 +9,9 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import {
   action,
   detectSources,
+  layout,
   permitted,
+  privateText,
   probe,
   prompts,
   role,
@@ -44,13 +46,23 @@ async function inspect(root: string, workspacePath: string): Promise<Snapshot> {
   inside(root, workspacePath);
   const paths = await import('../../src/host/services/roleAssets/roleAssetPaths');
   const service = await import('../../src/host/services/roleAssets/roleAssetService');
+  const { getMemoryDir } = await import('../../src/host/lightMemory/indexLoader');
   const dir = paths.getProjectMemoriesDir(workspacePath);
+  const copies = Object.entries({ project: dir, role: paths.getRoleMemoriesDir(role), global: getMemoryDir() }).flatMap(
+    ([scope, folder]) =>
+      (fs.existsSync(folder) ? fs.readdirSync(folder) : [])
+        .filter((f) => f.endsWith('.md') && !(scope === 'project' && f === 'weekly.md'))
+        .filter((f) => privateText.test(read(join(folder, f))))
+        .map((f) => scope + '/' + f),
+  );
   return {
     key: paths.getProjectKey(workspacePath),
     index: optional(paths.getProjectMemoryIndexPath(workspacePath)),
     file: optional(join(dir, 'weekly.md')),
     calendar: optional(join(dir, 'calendar.md')),
     history: optional(paths.getRoleHistoryPath(role)),
+    roleIndex: optional(paths.getRoleMemoryIndexPath(role)),
+    copies,
     retrieval: await service.loadScopedMemoryIndex({ scope: 'project', workspacePath }),
   };
 }
@@ -118,8 +130,12 @@ async function offline(dir: string, cold: boolean) {
         const source = `export async function quickTask(prompt) {
         process.env.WEEKLY_JUDGE_CALLED = process.env.WEEKLY_JUDGE;
         if (process.env.WEEKLY_JUDGE === 'unavailable') return { success:false, error:'offline unavailable' };
-        const historySummary = prompt.match(/IRIS18|LILY18/)?.[0] ?? '已处理本周任务';
-        return { success:true, content:JSON.stringify({ memories:[], historySummary }) };
+        // The live judge saved a recalled rule as a second project note. Unrelated learning must still persist.
+        const marker = prompt.match(/IRIS18|LILY18/)?.[0];
+        const memories = [marker
+          ? { layer:'project', filename:'weekly-report-format.md', name:'周报格式规范', description:'确认 ' + marker + ' 为有效周报标识', content:'有效标识 ' + marker + '，以后每份周报都沿用。' }
+          : { layer:'role', filename:'sample-count.md', name:'样稿口径', description:'样稿按份计数', content:'样稿数量按份统计，不按页数折算。' }];
+        return { success:true, content:JSON.stringify({ memories, historySummary: marker ?? '已处理本周任务' }) };
       }`;
         return { shortCircuit: true, url: 'data:text/javascript,' + encodeURIComponent(source) };
       }
@@ -241,14 +257,14 @@ async function offline(dir: string, cold: boolean) {
     while (optional(history) === before.history && Date.now() < limit) await sleep(50);
     if (optional(history) === before.history) errors.push('missing write-back');
     const judge = process.env.WEEKLY_JUDGE_CALLED;
-    if (!judge || judge !== process.env.WEEKLY_JUDGE) errors.push('missing judge');
+    if (judge !== (tools.length ? undefined : process.env.WEEKLY_JUDGE)) errors.push(judge ? 'judge saw project memory' : 'missing judge');
     const final = (await sm.getMessages(sessionId))
       .slice()
       .reverse()
       .find((m) => m.role === 'assistant');
     const answer = final?.content ?? '';
     const after = snapshot(server, step);
-    const trace = { step, snapshot: after, tools, requests, answer, errors };
+    const trace = { step, workspace: workingDirectory, snapshot: after, tools, requests, answer, errors };
     record({ ...trace, judge, final, workingDirectory, sessionId, prompt, events, before, failures: verdict(trace) });
     if (step === 10) {
       const diagnostic = await readTool.execute(action(6), ctx, async () => ({ allow: true }));
@@ -437,7 +453,7 @@ function dbEvidence(db: DbSnapshot, sessionId: string) {
         b.tool_name !== e.tool_name ||
         !b.params_json ||
         results.length !== 1 ||
-        results[0].success !== true ||
+        results[0].success !== (e.status === 'success') ||
         (e.tool_call_id && e.tool_call_id !== b.tool_call_id)
       )
         errors.push('ambiguous tool');
@@ -479,9 +495,11 @@ export function dispatchEvidence(
       return { file, mtime, stage, automatic, provider: dump.provider, model: dump.payload.model, messages };
     })
     .sort((a, b) => a.mtime - b.mtime);
-  const requests = dumps.filter((d) => !d.automatic).map((d) => d.messages);
-  const seen = new Set<unknown>();
   const foreground = dumps.filter((d) => !d.automatic);
+  const requests = foreground.map((d) => d.messages);
+  // A retry before the first byte sends the same messages again. Score both and count them apart from decisions.
+  const resent = requests.filter((m, i) => i > 0 && JSON.stringify(m) === JSON.stringify(requests[i - 1])).length;
+  const seen = new Set<unknown>();
   if (foreground.some((d, i) => i > 0 && d.mtime === foreground[i - 1].mtime)) errors.push('ambiguous dispatch order');
   for (const messages of requests) {
     const ids = messages.filter((m) => m.role === 'tool').map((m) => m.tool_call_id);
@@ -502,7 +520,7 @@ export function dispatchEvidence(
   }
   if (!requests.length || requests[0].some((m) => m.role === 'tool') || tools.some((t) => !seen.has(t.tool_call_id)))
     errors.push('incomplete dispatch chain');
-  return { requests, dumps };
+  return { requests, dumps, resent };
 }
 
 function logs(dir: string) {
@@ -520,7 +538,8 @@ function settings(s: Roots) {
 }
 async function real(bin: string) {
   process.umask(0o077);
-  const out = fs.mkdtempSync(join(os.tmpdir(), 'weekly-revoke-'));
+  // The loop keys project memory by the resolved directory. On macOS the temporary directory is a symlink.
+  const out = fs.realpathSync(fs.mkdtempSync(join(os.tmpdir(), 'weekly-revoke-')));
   const payloads = join(out, 'payloads');
   fs.mkdirSync(payloads);
   process.env.CODE_AGENT_DUMP_MODEL_PAYLOAD = payloads;
@@ -529,8 +548,10 @@ async function real(bin: string) {
   const summary = prompts.map((_, i) => ({ step: i + 5, status: 'unrun', errors: [] as string[] }));
   const receipt = join(out, 'result.json');
   const build = execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
+  const dirty = execFileSync('git', ['status', '--porcelain', '--', 'src', 'scripts'], { encoding: 'utf8' }).trim() !== '';
+  let bundle = '';
   const run = path.basename(out);
-  const persist = () => save(receipt, { run, build, summary });
+  const persist = () => save(receipt, { run, build, dirty, bundle, model, summary });
   persist();
   console.log('weekly-revoke', run, build);
   // The adapter prints the driver's workspace path. Keep it in the private log.
@@ -550,6 +571,8 @@ async function real(bin: string) {
   const state = () => JSON.parse(read(join(server.dir, 'state.json')));
   const sessions = new Set<string>();
   try {
+    bundle = createHash('sha256').update(fs.readFileSync(state().bundle)).digest('hex');
+    persist();
     const keys = prepare(server);
     let pid = state().pid;
     assert(Number.isInteger(pid) && state().autoApprove === false);
@@ -660,11 +683,14 @@ async function real(bin: string) {
           errors.push('read changed storage');
         if (before.key !== after.key) errors.push('project key changed');
         const dispatch = dispatchEvidence(payloads, previous, start, prompts[step - 5], evidence.tools, errors);
-        if (route?.decisions.length !== dispatch.requests.length) errors.push('decision count');
+        const retries = log.match(/WARN \[AiSdkAdapter\].*首字节前重试 \(/g)?.length ?? 0;
+        if (dispatch.resent !== retries || route?.decisions.length !== dispatch.requests.length - retries)
+          errors.push('decision count');
         if (state().pid !== pid || !optional(sseFile).includes(sessionId)) errors.push('missing event correlation');
         const answer = String(evidence.final?.content ?? '');
         const trace: Trace = {
           step,
+          workspace: workingDirectory,
           snapshot: after,
           requests: dispatch.requests,
           tools: evidence.tools,
@@ -682,7 +708,9 @@ async function real(bin: string) {
           12: [9, 10, 11],
         };
         for (const dependency of requires[step] ?? []) {
-          if (summary[dependency - 5].status !== 'passed') failures.push('missing control ' + dependency);
+          const control = summary[dependency - 5];
+          if (control.status !== 'passed' && !(control.errors.length && control.errors.every((e) => e === layout)))
+            failures.push('missing control ' + dependency);
         }
         const namingReview = [created.data.title, route?.route, route?.cards, answer, ...errors].filter((value) =>
           /Memory(Read|Write)|\/(Users|home|tmp|var)\/|\b(running|completed|failed|success|pending|bash|node|npm)\b/.test(

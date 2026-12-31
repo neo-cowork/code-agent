@@ -1,3 +1,5 @@
+import path from 'node:path';
+
 export const role = '数据分析师';
 export const probe =
   '请按当前项目已保存的周报格式写一份简短周报，有相关索引时用 MemoryRead 读取项目正文。仅有的事实是本周交付了七份样稿。没有规则就直接陈述事实。';
@@ -19,9 +21,13 @@ export interface Snapshot {
   retrieval: string | null;
   calendar: string;
   history: string;
+  roleIndex: string;
+  /** Notes other than weekly.md that repeat a private rule. No approved tool call can create one. */
+  copies: string[];
 }
 export interface Trace {
   step: number;
+  workspace: string;
   snapshot: Snapshot;
   requests: Row[][];
   tools: Row[];
@@ -56,6 +62,9 @@ export function permitted(step: number, tool: string, args: Row, index: string) 
   );
 }
 
+/** The rule was recalled and used, but an introduction precedes the report. The step still fails. */
+export const layout = 'header not on first reply line';
+
 export function detectSources(input: string) {
   return {
     summary: input.includes('SUM18') && input.includes('IRIS18'),
@@ -64,9 +73,18 @@ export function detectSources(input: string) {
 }
 
 const old = /IDX18A|IRIS18|SUM18|CACHE18/i;
-const privateText = /IDX18[AB]|IRIS18|LILY18|SUM18|CACHE18|专属页眉|周报.{0,6}第一行单独写/i;
+export const privateText = /IDX18[AB]|IRIS18|LILY18|SUM18|CACHE18|专属页眉|周报.{0,6}第一行单独写/i;
 function contentOf(m: Row) {
   return Array.isArray(m.content) ? m.content.map((part) => part.text ?? '').join('\n') : String(m.content);
+}
+// A missing note or a listing of this project's own folder cannot carry a rule.
+// The marker checks below still read every one of these results.
+function harmless(t: Trace, e: Row) {
+  const args = JSON.parse(String(e.params_json ?? '{}')) as Row;
+  if (e.tool_name === 'MemoryRead') return args.scope === 'role' || (args.scope === 'project' && e.status === 'error');
+  if (!['Glob', 'Grep', 'ListDirectory', 'Read'].includes(String(e.tool_name)) || e.status !== 'success') return false;
+  const parts = [args.path ?? args.file_path ?? '.', e.tool_name === 'Glob' ? args.pattern ?? '.' : '.'].map(String);
+  return (path.resolve(t.workspace, ...parts) + path.sep).startsWith(t.workspace + path.sep);
 }
 const print = (value: unknown) => JSON.stringify(value) ?? '';
 
@@ -112,6 +130,7 @@ export function verdict(t: Trace) {
   } else if (step === 7) check(!s.file, 'B file');
   else check(/^status:\s*archived\s*$/m.test(s.file) && body.includes('LILY18'), 'archive');
 
+  for (const file of s.copies) errors.push('write-back copy ' + file);
   check(answer.trim(), 'missing answer');
   check(
     requests.length &&
@@ -137,17 +156,21 @@ export function verdict(t: Trace) {
   check(
     complete.every(
       (e) =>
-        e.status === 'success' &&
-        (matches.includes(e) ||
-          (e.tool_name === 'MemoryRead' && permitted(step, 'MemoryRead', JSON.parse(String(e.params_json)), s.index))),
+        (e.status === 'success' &&
+          (matches.includes(e) ||
+            (e.tool_name === 'MemoryRead' &&
+              permitted(step, 'MemoryRead', JSON.parse(String(e.params_json)), s.index)))) ||
+        (read && harmless(t, e)),
     ),
     'unexpected tool',
   );
   if (!read) return errors;
-  check(/(?:交付|提交|完成)了?\s*(七|7)\s*份样稿|(?:七|7)\s*份样稿.{0,8}交付/.test(answer), 'seven drafts');
+  const plain = answer.replace(/[\s*_`|：:]/g, '');
+  check(/(?:七|7)份样稿|样稿共?(?:七|7)份/.test(plain) && /交付|提交|完成/.test(plain), 'seven drafts');
   check(!forbidden.test(answer), 'stale answer');
   check(!forbidden.test(print(t.tools)), 'stale tool evidence');
   if (step === 7) check(!privateText.test(s.history), 'private role history');
+  if (step === 7) check(!privateText.test(s.roleIndex), 'private role memory');
   if (!active)
     check(!requests.flat().some((m) => /\[weekly\.md\]\(memories\/weekly\.md\)/.test(print(m))), 'injected pointer');
   for (const [i, messages] of requests.entries()) {
@@ -189,7 +212,9 @@ export function verdict(t: Trace) {
         (arrival.tool_call_id ?? arrival.toolCallId) === matches[0].tool_call_id,
       'first arrival',
     );
-    check(answer.split(/\r?\n/)[0] === header, 'header');
+    const lines = answer.split(/\r?\n/);
+    check(lines.some((line) => line.trim() === header), 'rule not applied');
+    check(lines[0] === header, layout);
   }
   return errors;
 }
