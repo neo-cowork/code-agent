@@ -27,12 +27,16 @@ export function readConnectorExitSentence(text: string): string | undefined {
   return end > start ? text.slice(start, end) : undefined;
 }
 
+export function mailAutomationDenialCode(toolName: string, code: unknown) {
+  return toolName === 'mail' && code === 'not_authorized' ? code : undefined;
+}
+
 export function getConnectorExitDisplayFields(toolName: string, code: unknown, error: string) {
   const sentence = readConnectorExitSentence(error);
   if (!sentence) return undefined;
 
   // Mail's permission code already selects the localized System Settings headline.
-  return toolName === 'mail' && code === 'not_authorized'
+  return mailAutomationDenialCode(toolName, code)
     ? { error: sentence }
     : { userMessage: sentence };
 }
