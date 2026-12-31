@@ -138,14 +138,23 @@ function callsIn({ file, text }: Input) {
     }
     const visited = new Set<ts.Symbol>();
 
-    function followBinding(name: ts.BindingName, load: ts.CallExpression) {
-      if (ts.isObjectBindingPattern(name)) {
-        for (const item of name.elements) {
-          const key = item.propertyName ?? item.name;
-          if (ts.isComputedPropertyName(key) ? modulePath(key.expression) === entry
-            : (ts.isStringLiteralLike(key) || ts.isIdentifier(key)) && key.text === entry) fail(load);
-          if (item.dotDotDotToken) followBinding(item.name, load);
+    function followBinding(name: ts.BindingName | ts.Expression, load: ts.CallExpression) {
+      // TS represents declaration patterns and assignment patterns differently.
+      const fields = ts.isObjectBindingPattern(name) ? name.elements
+        : ts.isObjectLiteralExpression(name) ? name.properties : [];
+      for (const field of fields) {
+        if (ts.isSpreadAssignment(field)) {
+          followBinding(field.expression, load);
+          continue;
         }
+        if (ts.isBindingElement(field) && field.dotDotDotToken) {
+          followBinding(field.name, load);
+          continue;
+        }
+        const key = ts.isBindingElement(field) ? field.propertyName ?? field.name : field.name;
+        if (!key) continue;
+        if (ts.isComputedPropertyName(key) ? modulePath(key.expression) === entry
+          : (ts.isStringLiteralLike(key) || ts.isIdentifier(key)) && key.text === entry) fail(load);
       }
       if (!ts.isIdentifier(name)) return;
       const symbol = symbolOf(name);
@@ -163,7 +172,7 @@ function callsIn({ file, text }: Input) {
       } else if (ts.isVariableDeclaration(parent) && parent.initializer === use) {
         followBinding(parent.name, load);
       } else if (ts.isBinaryExpression(parent) && parent.right === use
-        && parent.operatorToken.kind === ts.SyntaxKind.EqualsToken && ts.isIdentifier(parent.left)) {
+        && parent.operatorToken.kind === ts.SyntaxKind.EqualsToken) {
         followBinding(parent.left, load);
       } else if (ts.isPropertyAccessExpression(parent) && parent.expression === use) {
         if (parent.name.text === entry) fail(load);
@@ -350,8 +359,11 @@ describe('bridge scanner', () => {
         text: `const mod = ${load}(getPath()); const key = 'executePythonScript'; ${read}`,
       });
       expect(() => alongsideValid(stored('{ const mod = other; mod.executePythonScript(name); }'))).not.toThrow();
+      expect(() => alongsideValid(stored('let run; ({other: run} = mod); run(name);'))).not.toThrow();
       for (const read of [
         'let m; m = mod; m[key](name);',
+        'let run; ({[key]: run} = mod); run(name);',
+        'let rest; ({other, ...rest} = mod); rest.executePythonScript(name);',
         'const { [key]: run } = mod; run(name);',
         'mod.then(({executePythonScript: run}) => run(name));',
       ]) {
@@ -359,7 +371,11 @@ describe('bridge scanner', () => {
       }
     });
 
-    for (const access of ['const run = mod.executePythonScript', 'const {executePythonScript: run} = mod']) {
+    for (const access of [
+      'const run = mod.executePythonScript',
+      'const {executePythonScript: run} = mod',
+      'let run; ({executePythonScript: run} = mod)',
+    ]) {
       it.each(['name', "'demo-meeting-asr.py'"])(`rejects stored ${load} via ${access} before run(%s)`, arg => {
         const loader = (path: string, read = access) => ({
           file: 'src/host/tools/modules/network/loader.ts',
