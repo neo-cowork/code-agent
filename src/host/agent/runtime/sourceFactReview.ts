@@ -21,7 +21,7 @@ import { readDeliverableText } from './deliverablePlaceholderScan';
 import { EN_MONTHS, misnamedDays, type MisnamedDay } from './sourceDays';
 import { currentMessages } from './documentEvidenceBoundary';
 import { collectTurnSourceNotes } from './sourceNotesAttachment';
-import type { SourceNote, SourceNoteKind } from './sourceReadingNotes';
+import { RETEST_RE, type SourceNote, type SourceNoteKind } from './sourceReadingNotes';
 
 const logger = createLogger('SourceFactReview');
 
@@ -35,6 +35,8 @@ interface OutputLine {
   text: string;
   /** 这一行归在哪个小标题下；小标题和表头是栏目名，不是陈述，这一项是空串 */
   section?: string;
+  /** 表格行里“跟进人”那一格写的是什么 */
+  followUp?: string;
   /** 给模型看的写法，和原文不一样时才有 */
   shown?: string;
 }
@@ -400,6 +402,36 @@ function misnamedDaysIn(notes: readonly SourceNote[], all: readonly OutputLine[]
     })));
 }
 
+const FOLLOW_UP_COLUMN_RE = /跟进人|\bfollow[- ]?up\b/iu;
+/** 任务表也可能有“跟进人”，那里写的是领任务的人，不归这条管。 */
+const PROBLEM_COLUMN_RE = /问题|风险|\b(?:issues?|problems?|risks?)\b/iu;
+const UNASSIGNED_RE = /[未无没待不]|^[^\p{L}]*$|\b(?:no|not|none|nobody|un\w+|pending|tbd|open|to be)\b/iu;
+const cellsOf = (row: string): string[] => row.trim().replace(/^\||\|$/g, '').split('|').map((cell) => cell.trim());
+
+const notTheFollower = (name = ''): string => `材料里“${name}”没有说要跟进这件事`;
+
+/** “跟进人”一栏填了记录里没有说要跟进的人。名字写成拼音的对不上号，只有谁都没认下来时才能判。 */
+function misnamedFollowersIn(notes: readonly SourceNote[], all: readonly OutputLine[]): SourceFactIssue[] {
+  return notes.flatMap((note) => {
+    const { who, people } = note.followers ?? {};
+    if (!who || !people) return [];
+    return all.filter(({ followUp }) => followUp && !UNASSIGNED_RE.test(followUp)
+      && (who.length === 0 || people.some((name) => followUp.includes(name) && !who.includes(name))))
+      .map((line) => ({ note, file: line.file, location: line.location, text: line.text, reason: notTheFollower(line.followUp) }));
+  });
+}
+const AFTER_A_FAILURE_RE = /失败|读不?出|修|\b(?:fail\w*|fix\w*|(?:un)?read(?:able)?)\b/iu;
+const retested = (word: string): string => `“${word}”是测过了再测一遍，材料说的是还没测`;
+
+/** “待补测”译成 retest，读的人会以为测过一遍、没通过。失败了、修好再测的是另一回事。 */
+function retestsIn(notes: readonly SourceNote[], all: readonly OutputLine[]): SourceFactIssue[] {
+  return notes.flatMap((note) => (note.untested ? all : []).flatMap((line) => {
+    const word = line.text.replace(LIST_NUMBER_RE, '').split(SENTENCE_BREAK_RE)
+      .flatMap((part) => (!AFTER_A_FAILURE_RE.test(part) && sameCount(note)?.test(part) ? RETEST_RE.exec(part)?.[0] ?? [] : [])).at(0);
+    return word ? [{ note, file: line.file, location: line.location, text: line.text, reason: retested(word) }] : [];
+  }));
+}
+
 async function omissionOf(note: SourceNote, reply: string, ask: AskModel, signal: AbortSignal): Promise<SourceFactIssue[]> {
   const prompt = `${OMISSION_PROMPT}\n\n<reply>\n${reply}\n</reply>\n\n${factBlock(note)}`;
   const missing = (answer: string | null) => /^\s*没有/u.test(answer ?? '');
@@ -432,15 +464,19 @@ async function reviewAgainstSourceNotes(input: {
 }): Promise<SourceFactIssue[]> {
   const ask = input.ask ?? askQuickModel;
   const all: OutputLine[] = [];
-  const add = (prefix: string, raw: string, location: string, extra: Pick<OutputLine, 'file' | 'section'> = {}) => {
+  const add = (prefix: string, raw: string, location: string, extra: Pick<OutputLine, 'file' | 'section' | 'followUp'> = {}) => {
     if (raw.trim()) all.push({ id: `${prefix}${all.length + 1}`, location, text: raw.trim(), ...extra });
   };
   for (const file of input.files) {
     let section: string | undefined;
+    let followUpColumn = -1;
     for (const [index, line] of file.lines.entries()) {
       const heading = HEADING_RE.exec(line.text.trim())?.[1];
       const columnNames = TABLE_RULE_RE.test(file.lines[index + 1]?.text ?? '');
-      add('F', line.text, line.location, { file: file.path, section: heading || columnNames ? '' : section });
+      if (columnNames) followUpColumn = PROBLEM_COLUMN_RE.test(line.text) ? cellsOf(line.text).findIndex((name) => FOLLOW_UP_COLUMN_RE.test(name)) : -1;
+      else if (!line.text.includes('|')) followUpColumn = -1;
+      const followUp = columnNames || followUpColumn < 0 ? undefined : cellsOf(line.text)[followUpColumn];
+      add('F', line.text, line.location, { file: file.path, section: heading || columnNames ? '' : section, followUp });
       section = heading ?? section;
     }
   }
@@ -468,7 +504,8 @@ async function reviewAgainstSourceNotes(input: {
     if (pair) return [() => mergedEventsOf(note, pair, all, ask, input.signal)];
     return OMISSION_KINDS.has(note.kind) && reply && !input.declined ? [() => omissionOf(note, reply, ask, input.signal)] : [];
   }).slice(0, SOURCE_FACT_REVIEW.MAX_FACTS);
-  const issues = [...misnamedDaysIn(input.notes, all), ...(await runLimited(jobs, SOURCE_FACT_REVIEW.CONCURRENCY)).flat()];
+  const certain = [misnamedDaysIn, misnamedFollowersIn, retestsIn].flatMap((check) => check(input.notes, all));
+  const issues = [...certain, ...(await runLimited(jobs, SOURCE_FACT_REVIEW.CONCURRENCY)).flat()];
   // 同一行可能同时和几条要点对不上，只报一次。
   const seen = new Set<string>();
   return issues.filter((issue) => {
@@ -496,7 +533,21 @@ function stoppedByUser(messages: readonly Message[]): boolean {
   }) ?? false;
 }
 
-function repairPrompt(issues: readonly SourceFactIssue[]): string {
+const FIX_AND_REWRITE = [
+  '先回去看原材料那一行。真写错了，就用工具只改这几处和文件里同样的说法，保存好；本来就对的不要动，也不要顺手改别处。',
+  '然后重新写完整的回复，回复里同样的说法一起改对。这次核对用户看不到，回复里不要提它，也不要写查了哪一行、改没改。',
+];
+/** 只有回复写错了。 */
+const REWRITE_ONLY = [
+  '这几处都在回复里，文件不用改。先回去看原材料那一行，再重新写完整的回复（做了什么、关键结果、文件在哪），把这几处改对，不要只写修了什么。这次核对用户看不到，回复里不要提它。',
+];
+/** 用户拒绝以后主机不许这一轮再动文件：en/r45-mail 叫它改，它连试四次都被跳过，还把这些写进了回复。 */
+const TELL_THE_USER = [
+  '用户刚拒绝了一步，这一轮不能再用工具，文件改不了。不要调用工具，重新写回复，最多两句：',
+  '第一句照旧说拒绝的那一步没有做；文件里真写错了的，第二句直接告诉用户哪个文件的哪句话有误、按原材料应该是什么。回复自己写错的直接写对。不要提这次核对，也不要写试过改文件。',
+];
+
+function repairPrompt(issues: readonly SourceFactIssue[], whatToDo: readonly string[]): string {
   const rows = issues.slice(0, SOURCE_FACT_REVIEW.MAX_REPORTED).map((issue, index) => {
     const where = issue.text ? `${issue.file ? basename(issue.file) : '回复'} ${issue.location}${quoted(issue)}` : '回复';
     return `${index + 1}. ${where}：${issue.reason}。\n   原材料 ${issue.note.source} 第 ${issue.note.line} 行：${issue.note.text}`;
@@ -505,8 +556,7 @@ function repairPrompt(issues: readonly SourceFactIssue[]): string {
     CHECK_TAG,
     '收尾前拿原材料核对，下面几处和原材料对不上：',
     ...rows,
-    '先回去看原材料那一行。真写错了，就用工具只改这几处和文件里同样的说法，保存好；本来就对的不要动，也不要顺手改别处。',
-    '然后重新写完整的回复，回复里同样的说法一起改对。这次核对用户看不到，回复里不要提它，也不要写查了哪一行、改没改。',
+    ...whatToDo,
     '</source-fact-check>',
   ].join('\n');
 }
@@ -534,9 +584,11 @@ export async function runSourceFactReview(input: {
       path, lines: await readDeliverableText(path),
     })))).filter((file) => file.lines.length > 0);
     if (files.length === 0) return undefined;
+    const declined = stoppedByUser(input.messages);
+    if (declined && input.repairsUsed > 0) return undefined;
     const deadline = AbortSignal.timeout(SOURCE_FACT_REVIEW.TIMEOUT_MS);
     const found = await reviewAgainstSourceNotes({
-      notes, files, reply: input.finalText, declined: stoppedByUser(input.messages), ask: input.ask,
+      notes, files, reply: input.finalText, declined, ask: input.ask,
       signal: input.abortSignal ? AbortSignal.any([input.abortSignal, deadline]) : deadline,
     });
     const issues = found.filter((issue) => !leftAsItWas(issue, input.messages));
@@ -545,7 +597,8 @@ export async function runSourceFactReview(input: {
       issues: issues.map((issue) => `${issue.note.source}:${issue.note.line} ${issue.note.kind} -> ${issue.file ? basename(issue.file) : 'reply'} ${issue.location}: ${issue.reason}`),
     });
     if (issues.length === 0 || input.repairsUsed >= SOURCE_FACT_REVIEW.MAX_REPAIR_ROUNDS || input.abortSignal?.aborted) return undefined;
-    return { prompt: repairPrompt(issues), files: [...new Set(issues.flatMap((issue) => (issue.file ? [issue.file] : [])))] };
+    const toFix = declined ? [] : [...new Set(issues.flatMap((issue) => issue.file ?? []))];
+    return { prompt: repairPrompt(issues, declined ? TELL_THE_USER : toFix.length > 0 ? FIX_AND_REWRITE : REWRITE_ONLY), files: toFix };
   } catch (error) {
     logger.warn('[SourceFactReview] skipped', { error: error instanceof Error ? error.message : String(error) });
     return undefined;

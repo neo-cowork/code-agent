@@ -82,6 +82,9 @@ describe('facts taken from a weekly report', () => {
     const [note] = only(weekly, 'not_done', [transcript]);
     expect(note).toContain('“剩余 6 条待补测”是还没做，这份材料没有说它失败');
     expect(note).toContain('说没成功的是 transcript.txt 第 3 行“昨天还有两份旧表没读出来，今天得定试用范围”，材料没说和这里是不是同一批');
+    expect(note).toContain('没测过的不叫“复测”，英文写 not yet tested，不写 retest');
+    const again = TRIAL_WEEKLY.replace('剩余 6 条待补测', '剩余 6 条修好后要复测，其余 2 条待补测');
+    expect(only({ name: 'weekly.md', text: again }, 'not_done').join()).not.toContain('不写 retest');
     const failed = TRIAL_WEEKLY.replace('剩余 6 条待补测', '剩余 6 条测试失败');
     expect(only({ name: 'weekly.md', text: failed }, 'not_done')).toEqual([]);
     const both = TRIAL_WEEKLY.replace('均通过', '其中 2 条失败');
@@ -201,6 +204,35 @@ describe('which date a weekday is', () => {
     expect(only(dated('# 计划', '许宁周二导完测试库。'), 'calendar')).toEqual([]);
     expect(only(dated('# 计划｜2026-12-11', '清单已经核对过。'), 'calendar')).toEqual([]);
     expect(only(dated('# 计划｜2026-12-11', '原来约的是周三。', '许宁周五导完测试库。'), 'calendar')).toEqual([]);
+  });
+});
+
+// en/r45-meeting-2 第 41 行：两份旧表没读出来，没有人说要跟进，纪要把跟进人填成了领了补样例的周然。
+describe('who follows up an open problem', () => {
+  const talk = (...lines: string[]) => ({ name: 'talk.txt', text: ['采购系统切换讨论｜2026-12-11', '', ...lines].join('\n') });
+  const PROBLEM = '[00:01:12] 许宁：旧系统导出的合同编号有几条对不上，原因没查清。';
+
+  it('says nobody took it when nobody did, however close a task is', () => {
+    expect(only(transcript, 'followers')).toEqual([
+      '“昨天还有两份旧表没读出来，今天得定试用范围”这样没解决的问题，这份记录里没有人说由谁跟进。没人认下来的，跟进人写“未指定”，并列进待定；提过它的人、领了相关待办的人，都不算它的跟进人。',
+    ]);
+  });
+
+  it('names the one person who did take it on', () => {
+    expect(only(talk(PROBLEM, '[00:01:20] 罗川：这个问题我来跟。', '[00:01:25] 许宁：好。'), 'followers'))
+      .toEqual([expect.stringContaining('说了要跟进的只有 罗川 “这个问题我来跟”，别的都没有人说由谁跟进')]);
+    const sync = { name: 'sync.txt', text: 'Sync, 2026-12-11\n\n[09:00] Priya: Two invoices failed to load.\n[09:01] Marcus: I will look into it.\n[09:02] Priya: Good.\n' };
+    expect(only(sync, 'followers')).toEqual([expect.stringContaining('is an open problem. The only follow-up anyone took on is Marcus “I will look into it”; for the rest nobody says who follows up.')]);
+  });
+
+  it.each(['我来处理。', '我去修一下。', "I'll fix it tomorrow.", 'I can take this.'])('counts "%s" as taking it on', (said) => {
+    expect(only(talk(PROBLEM, `[00:01:20] 罗川：${said}`, '[00:01:25] 许宁：好。'), 'followers')).toEqual([expect.stringContaining('说了要跟进的只有 罗川')]);
+  });
+
+  it('stays out of it when somebody names another person, when nothing is open, and in a report without speakers', () => {
+    expect(only(talk(PROBLEM, '[00:01:20] 罗川：这个问题由唐薇跟进。', '[00:01:25] 许宁：好。'), 'followers')).toEqual([]);
+    expect(only(talk('[00:01:12] 许宁：清单核对过了。', '[00:01:20] 罗川：行。', '[00:01:25] 许宁：如果导入失败，就先停。'), 'followers')).toEqual([]);
+    expect(only(weekly, 'followers')).toEqual([]);
   });
 });
 

@@ -20,7 +20,7 @@ export interface SourceText {
 
 export type SourceNoteKind =
   | 'agreement' | 'proposal' | 'arrangement' | 'prerequisite' | 'event_timing' | 'undated' | 'look_alike'
-  | 'calendar' | 'date' | 'exact_day' | 'same_work' | 'settled' | 'not_done' | 'no_time' | 'follow_up' | 'no_new_date';
+  | 'calendar' | 'followers' | 'date' | 'exact_day' | 'same_work' | 'settled' | 'not_done' | 'no_time' | 'follow_up' | 'no_new_date';
 
 export interface SourceNote {
   kind: SourceNoteKind;
@@ -41,6 +41,10 @@ export interface SourceNote {
   scope?: { named: string[]; elsewhere: Array<{ said: string; day?: string }> };
   /** exact_day 才有：材料怎么写的、是哪一天；nearby 里前 count 件是那天做的，后面是别的日子的 */
   exactDay?: { written: string; date: string; count: number };
+  /** not_done 才有：说的是还没测，材料里也没有说过要重测 */
+  untested?: boolean;
+  /** followers 才有，只给收尾核对用：who 是自己说了要跟进的人，people 是记录里说过话的人 */
+  followers?: { who: string[]; people: string[] };
   /** calendar 才有，只给收尾核对用：材料自己的日期，和材料原文就配错的周几（照抄的不算写错） */
   calendar?: { base: number; misnamed: MisnamedDay[] };
   /** 只给收尾核对用：材料里和这一条挨得很近、但同样是对的事，成品照着写不能算写反 */
@@ -89,11 +93,17 @@ const DATE_RE = new RegExp(`${DAY}|\\b(?:${EN_DAY})\\b`, 'iu');
 
 /** 还没做的状态。同一句里另写了失败的不算，那就是材料自己说失败了。 */
 const NOT_DONE_RE = /待(?:补测|测试?|核对|核实|确认|复核|验证|审批|处理)|(?:还没有?|尚未|未)(?:测|完成|开始|确认|核对|验证|处理|定)|\b(?:pending|not yet \w+|untested|to be (?:tested|confirmed|reviewed)|outstanding)\b/iu;
+/** 测过了再测一遍。 */
+export const RETEST_RE = /\bre-?test(?:s|ed|ing)?\b|复测|重测|重新测/iu;
 const FAILED_RE = /失败|未通过|没通过|不通过|报错|没读出来|\bfail(?:s|ed|ure|ures|ing)?\b/iu;
 
 const TAKES_TASK_RE = /我来(?!说|讲|看看)\S|我(?:负责|安排|跟进)|由\s*\S{1,12}?(?:负责|安排|跟进|处理|牵头)|\bi(?:'ll| will| can take)\b|\bassigned to\b/iu;
 /** 盯一个还没弄清的问题，和有交付时间的待办不是一回事：读的时候照样提醒，收尾不要求回复专门说它没给时间。 */
 const FOLLOW_UP_RE = /(?:跟(?:进|踪|一下)?|盯(?:着|一下)?)[。.!！\s]*$|\b(?:follow(?:ing)? up|look(?:ing)? into|keep an eye)\b/iu;
+/** 说到要跟进、去查、去解决的话；自己认下来的才知道是谁。 */
+const FOLLOWING_RE = /跟(?:进|踪|一下)|[来去会]跟|盯|[来去]查|我查|排查|处理|解决|修[复好一]|[来去]修|\b(?:follow(?:ing)? up|look(?:ing)? into|keep an eye|chase|fix|resolve|handle|sort|investigate|debug|take care|take (?:it|this|that)|on it)\b/iu;
+/** 会上摆出来、当场没有解决的事。 */
+const PROBLEM_RE = /对不上|没查清|查不出|原因不明|没弄清|\b(?:mismatch|do(?:es)? not match|unexplained)\b/iu;
 const POSTPONE_RE = /往后推|推迟|延后|延期|顺延|\b(?:postpone[ds]?|push(?:ed)? back|defer(?:red)?)\b/iu;
 
 /** “这个问题我来跟”自己没说是哪个问题，要把前一句带上才看得懂。 */
@@ -227,6 +237,23 @@ function settledNotes(copy: NoteCopy, lines: readonly SourceLine[]): DraftNote[]
       .map((turn) => ({ line: turn.line, said: sentences(turn.body)[0] })).filter(({ said }) => sharedMatter(matter, said)).slice(0, 1)
       .map(({ line, said }) => ({ kind: 'settled' as const, line: entry.line, text: copy.settled(quote(open), entry.speaker ?? '', line, quote(said)) }));
   });
+}
+
+/**
+ * 没解决的问题由谁跟进，只看有没有人自己认下来。领了相关待办的人常被顺手填进“跟进人”，待定项里就少了这一条
+ * （en/r45-meeting-2 把两份没读出来的旧表算给了周然，r30–r33 的纪要也多是这样）。别人点名的说法拿不准，整条不写。
+ */
+function followerNotes(copy: NoteCopy, lines: readonly SourceLine[]): DraftNote[] {
+  const said = lines.filter((entry) => entry.speaker).flatMap((entry) => sentences(entry.body).map((sentence) => ({ entry, sentence })));
+  const open = said.find(({ sentence }) => (FAILED_RE.test(sentence) || PROBLEM_RE.test(sentence)) && !IF_RE.test(sentence));
+  const taken = said.filter(({ sentence }) => FOLLOWING_RE.test(sentence));
+  if (!open || taken.some(({ sentence }) => !/我(?!们)|\bi\b/iu.test(sentence))) return [];
+  const unique = (names: Array<string | undefined>) => [...new Set(names.flatMap((name) => name ?? []))];
+  const who = unique(taken.map(({ entry }) => entry.speaker));
+  return [{
+    kind: 'followers', line: open.entry.line, followers: { who, people: unique(said.map(({ entry }) => entry.speaker)) },
+    text: copy.followers(quote(open.sentence), taken.map(({ entry, sentence }) => `${entry.speaker} ${quote(sentence)}`)),
+  }];
 }
 
 /** 两份材料叫法相近的事：一处带条件，一处带日期。单独成一条，不埋在别的要点后面。 */
@@ -398,12 +425,14 @@ function statusNotes(copy: NoteCopy, lines: readonly SourceLine[], others: reado
       .map((sentence) => ({ name: other.name, line: entry.line, sentence, word: '' })))).at(0);
   // 同一份材料里也写着失败：分不清说的是不是同一批，这一类整个不写。
   if (lines.some((entry) => sentences(entry.body).some((sentence) => FAILED_RE.test(sentence) && !IF_RE.test(sentence)))) return [];
+  const retested = [...lines, ...others.flatMap(({ text }) => parseLines(text))].some(({ body }) => RETEST_RE.test(body));
   return lines.flatMap((entry) => sentences(entry.body).flatMap((sentence): DraftNote[] => {
     if (!NOT_DONE_RE.test(sentence) || FAILED_RE.test(sentence)) return [];
     const clause = clauses(sentence).find((part) => NOT_DONE_RE.test(part)) ?? sentence;
+    const untested = !retested && /测|\btest/iu.test(clause);
     return [{
-      kind: 'not_done', line: entry.line,
-      text: copy.notDone(quote(clause)) + (failure ? copy.failedElsewhere(failure, quote(failure.sentence)) : ''),
+      kind: 'not_done', line: entry.line, untested,
+      text: copy.notDone(quote(clause), untested) + (failure ? copy.failedElsewhere(failure, quote(failure.sentence)) : ''),
       alsoTrue: failure && `${failure.name} 第 ${failure.line} 行${quote(failure.sentence)}确实没成功。写有东西失败、读不出来，没有说就是上面这几条的，都对；失败和这几条并列写成两件事，也对。`,
     }];
   }));
@@ -422,7 +451,7 @@ function missingTimeNotes(copy: NoteCopy, lines: readonly SourceLine[], sources:
   }));
 }
 
-type DraftNote = Pick<SourceNote, 'kind' | 'line' | 'text' | 'pair' | 'matter' | 'nearby' | 'scope' | 'calendar' | 'alsoTrue'>;
+type DraftNote = Pick<SourceNote, 'kind' | 'line' | 'text' | 'pair' | 'matter' | 'nearby' | 'scope' | 'calendar' | 'untested' | 'followers' | 'alsoTrue'>;
 
 interface NoteCopy {
   agreement(who: string, word: string, previous: string, said: string, name: string, conditional: boolean): string;
@@ -433,11 +462,12 @@ interface NoteCopy {
   undated(said: string, date: string): string;
   lookAlike(conditional: string, mention: OtherMention, said: string): string;
   date(said: string, meaning: DateMeaning): string;
+  followers(problem: string, taken: readonly string[]): string;
   oneDay(written: string, day: number, isWeekday: boolean): string;
   calendar(base: number, days: readonly string[]): string;
   sameWork(here: DatedWork, there: DatedWork, word: string, fits: boolean): string;
   settled(said: string, who: string, line: number, answer: string): string;
-  notDone(said: string): string;
+  notDone(said: string, untested: boolean): string;
   failedElsewhere(mention: OtherMention, said: string): string;
   noTime(said: string, about?: string): string;
   noNewDate(said: string): string;
@@ -459,13 +489,14 @@ const ZH_COPY: NoteCopy = {
     earliest: '是最早那天，英文写 not until',
     tentative: '还没定死，每次提到都带“暂定”，英文写 tentatively',
   }[meaning]}。`,
+  followers: (problem, taken) => `${problem}这样没解决的问题，${taken.length > 0 ? `说了要跟进的只有 ${taken.join('、')}，别的都` : '这份记录里'}没有人说由谁跟进。没人认下来的，跟进人写“未指定”，并列进待定；提过它的人、领了相关待办的人，都不算它的跟进人。`,
   oneDay: (written, day, isWeekday) => `“${written}”是${isWeekday ? ` ${isoDay(day)}` : weekdayName(day, 'zh')}`,
   calendar: (base, days) => `材料的日期是 ${isoDay(base)}（${weekdayName(base, 'zh')}）。按它算，${days.join('，')}。周几和日期要写在一起就照这里，不要自己数。`,
   sameWork: (here, there, word, fits) => `${quote(here.said)}和 ${there.source} 第 ${there.line} 行${quote(there.said)}都是${here.person}的事，都说到“${word}”。${
     [here, there].map(({ day, range }) => (range.resolved ? `按材料上的日期算，“${day}”是 ${range.resolved}。` : '')).join('')}${
     fits ? '两处对得上，不是冲突。' : '没有哪一天能同时满足这两处。说的是同一项工作，就是日期冲突：文件和回复都写明两处对不上，两处原话都列出来。'}`,
   settled: (said, who, line, answer) => `${said}说的是开会当场要定的事，不是会后的待办。${who}在第 ${line} 行接着定了：${answer}。照定下来的结果写，不要再写成要定、还没定。`,
-  notDone: (said) => `${said}是还没做，这份材料没有说它失败或有问题。写成“还没测/还没做”，下一步是把它做完，不是查原因。`,
+  notDone: (said, untested) => `${said}是还没做，这份材料没有说它失败或有问题。写成“还没测/还没做”，下一步是把它做完，不是查原因。${untested ? '没测过的不叫“复测”，英文写 not yet tested，不写 retest。' : ''}`,
   failedElsewhere: (mention, said) => `说没成功的是 ${mention.name} 第 ${mention.line} 行${said}，材料没说和这里是不是同一批。`,
   noTime: (said, about) => `${said}${about ? `（说的是${about}）` : ''}没有写时间。别处也没写的话，文件和回复都要说没给时间。`,
   exactDay: (who, said, day) => `${who} 说的是${said}，日子就是“${day}”那天，没有“前”`,
@@ -487,13 +518,14 @@ const EN_COPY: NoteCopy = {
     earliest: 'that is the earliest day, so write "not until"',
     tentative: 'not final, so write "tentatively" every time you mention it',
   }[meaning]}.`,
+  followers: (problem, taken) => `${problem} is an open problem. ${taken.length > 0 ? `The only follow-up anyone took on is ${taken.join(', ')}; for the rest` : 'In this record'} nobody says who follows up. Where nobody took it on, write "not assigned" as the follow-up owner and list it as pending; raising it, or taking a related task, does not make someone its follow-up owner.`,
   oneDay: (written, day, isWeekday) => `"${written}" is ${isWeekday ? isoDay(day) : weekdayName(day, 'en')}`,
   calendar: (base, days) => `the source is dated ${isoDay(base)} (${weekdayName(base, 'en')}). Counting from it, ${days.join(', ')}. When you write a weekday together with a date, take it from here; do not count it yourself.`,
   sameWork: (here, there, word, fits) => `${quote(here.said)} and ${there.source} line ${there.line}, ${quote(there.said)}, are both about ${here.person} and mention "${word}".${
     [here, there].map(({ day, range }) => (range.resolved ? ` Counting from the date on the source, "${day}" is ${range.resolved}.` : '')).join('')} ${
     fits ? 'The two fit together; this is not a conflict.' : 'No single day satisfies both. If they are the same work, this is a date conflict: say in the file and in the reply that the two do not match, and quote both.'}`,
   settled: (said, who, line, answer) => `${said} was to be settled in that meeting; it is not work left for later. ${who} settled it in line ${line}: ${answer}. Write the outcome, and do not list it as still to be decided.`,
-  notDone: (said) => `${said} has not been done yet; this source does not say it failed or has a problem. The next step is to do it, not to find a cause.`,
+  notDone: (said, untested) => `${said} has not been done yet; this source does not say it failed or has a problem. The next step is to do it, not to find a cause.${untested ? ' What has not been tested is "not yet tested", never a "retest".' : ''}`,
   failedElsewhere: (mention, said) => ` What did not work is in ${mention.name} line ${mention.line}, ${said}; the sources do not say whether it is the same set.`,
   noTime: (said, about) => `${said}${about ? ` (about ${about})` : ''} gives no time. If no other place gives one either, say so in the file and in the reply.`,
   exactDay: (who, said, day) => `${who} said ${said}; the day is ${day} itself, not before it.`,
@@ -524,6 +556,7 @@ export function buildSourceReadingNotes(source: SourceText, others: readonly Sou
     ...calendarNotes(copy, source),
     ...agreementNotes(copy, lines),
     ...settledNotes(copy, lines),
+    ...followerNotes(copy, lines),
     ...conditionNotes(copy, lines, comparable),
     ...dateNotes(copy, lines),
     ...sameWorkNotes(copy, source, comparable),

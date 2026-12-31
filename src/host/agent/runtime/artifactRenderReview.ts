@@ -945,7 +945,7 @@ export function deliveryRepairReminder(gate: DeliverableCloseGateResult): (() =>
   const checked = gate.files.map((file) => ({ file, version: savedVersion(file) }));
   return () => {
     if (gate.kind === 'source' && checked.length === 0) {
-      return `${prompt}\n这是你上一次收尾时的检查结果，那次回复已经撤下，用户没有看到。这几处都在回复里，文件不用改；现在重新写完整的回复（做了什么、关键结果、文件在哪），不要只写修了什么。`;
+      return `${prompt}\n这是你上一次收尾时的检查结果，那次回复已经撤下，用户没有看到。`;
     }
     if (checked.length > 0 && checked.every(({ file, version }) => savedVersion(file) !== version)) {
       const names = checked.map(({ file }) => `\`${path.basename(file)}\``).join('、');

@@ -228,6 +228,52 @@ describe('source fact review', () => {
     });
   });
 
+  // en/r35-ppt-1、r35-ppt-3、r45-ppt-3 第 2 页和回复：“剩余 6 条待补测”写成了 pending retest。
+  it('sends back untested items written as a retest, and leaves a retest after a fix alone', async () => {
+    const { result } = await review({ sources: ['weekly.md'], answer: () => '', output: [
+      '- 6 flows still pending retest: 4 involve empty fields', '- 剩余 6 条尚未复测', '- The six re-tests have no owner yet.',
+      '- 6 flows are not yet tested', '- If any of the 6 flows fails, fix it and retest.', '- Retest the two old tables that could not be read.', '6. Retest plan: not in the source',
+    ], reply: '6 flows pending retest.' });
+    const rows = (result?.prompt ?? '').split('\n').filter((row) => /^\d+\. /.test(row));
+    expect(rows).toEqual([
+      expect.stringMatching(/out\.md 第 1 行.*：“retest”是测过了再测一遍，材料说的是还没测。$/),
+      expect.stringMatching(/out\.md 第 2 行.*：“复测”是测过了再测一遍/),
+      expect.stringMatching(/out\.md 第 3 行.*：“re-tests”是测过了再测一遍/),
+      expect.stringMatching(/回复 第 1 行.*：“retest”是测过了再测一遍/),
+    ]);
+  });
+
+  it('does not judge a retest when the source itself speaks of one', async () => {
+    await writeFile(at('weekly.md'), WEEKLY.replace('剩余 6 条待补测', '剩余 6 条待测试，上次没过的 2 条要复测'));
+    const { result } = await review({ sources: ['weekly.md'], answer: () => '', output: ['- 6 flows pending retest'] });
+    expect(result).toBeUndefined();
+  });
+
+  // en/r45-meeting-2 第 41 行；r33 以前的纪要多是这样填的，待定行和回复也就少了这一项。
+  describe('a follow-up owner nobody named', () => {
+    const table = (...rows: string[]) => ['## 未解决问题 / 风险', '| # | 问题 | 涉及方 | 跟进人 |', '|---|------|--------|--------|', ...rows, '', '| # | 事项 | 谁在跟 |', '|---|---|---|', '| D1 | 旧入口 | 周然 |', '', '| 任务 | 跟进人 |', '|---|---|', '| 补齐六份样例 | 周然 |'];
+    const PROBLEM = '| O1 | 截至开会仍有两份旧表没读出来 | 周然 |';
+    const named = async (output: string[], talk?: string) => {
+      if (talk) await writeFile(at('transcript.txt'), talk);
+      const { result } = await review({ sources: ['transcript.txt'], output, answer: () => '' });
+      return (result?.prompt ?? '').split('\n').filter((row) => row.includes('没有说要跟进'));
+    };
+    const OPEN = TRANSCRIPT.replace('林青：旧入口', '林青：昨天还有两份旧表没读出来。旧入口');
+
+    it('is sent back without asking the model, and a cell that says nobody is left alone', async () => {
+      expect(await named(table(`${PROBLEM} 周然（补样例） |`, `${PROBLEM} 未指定 |`, `${PROBLEM} — |`), OPEN)).toEqual([
+        expect.stringMatching(/out\.md 第 4 行.*：材料里“周然（补样例）”没有说要跟进这件事。$/),
+      ]);
+      expect(await named(table(`${PROBLEM} Zhou Ran |`, `${PROBLEM} not assigned |`))).toHaveLength(1);
+    });
+
+    it('is told apart from the person who did take it on, and is not looked for when the source has no open problem', async () => {
+      expect(await named(table(`${PROBLEM} 周然 |`, `${PROBLEM} 方舟（“这个问题我来跟”） |`, `${PROBLEM} Fang Zhou |`), `${OPEN}[00:01:20] 方舟：旧表这个问题我来跟。\n`))
+        .toEqual([expect.stringContaining('材料里“周然”没有说要跟进这件事')]);
+      expect(await named(table(`${PROBLEM} 周然 |`), TRANSCRIPT)).toEqual([]);
+    });
+  });
+
   // zh/r43-meeting-control 第 28、29 行；同类的错更早出过三次（en/r4-research、zh/r9-research、en/r12-research）。
   describe('a weekday and a date that do not belong together', () => {
     const found = async (output: string[], reply = 'Saved.', sources = ['transcript.txt']) => {
@@ -543,14 +589,25 @@ describe('source fact review', () => {
       toolResults: [{ toolCallId: 'mail', success: false, error: 'denied', metadata: { hostReason: { code } } }],
     });
     const later: Message = { id: 't-later', role: 'tool', content: '', timestamp: 6, toolResults: [{ toolCallId: 'read', success: true, output: 'ok' }] };
-    const close = (earlier: Message[], output = '# Minutes') => review({
+    const close = (earlier: Message[], output = '# Minutes', repairsUsed = 0) => review({
+      repairsUsed,
       sources: ['transcript.txt', 'weekly.md'], output: [output], reply: 'The email was declined and not sent.', earlier,
       answer: (prompt, fact) => (prompt.includes('<reply>') ? '没有' : about(fact, '还没做', 'F1 | x | 不合 | 写成了失败')),
     });
     for (const code of ['PERMISSION_DENIED_BY_USER', 'PERMISSION_SKIPPED_AFTER_USER_DENIAL']) {
       expect((await close([declined(code)])).result).toBeUndefined();
-      expect((await close([declined(code)], 'root cause of the 6 failures')).result?.prompt).toContain('写成了失败');
+      // 真跑 en/r45-mail：拒绝以后主机不许再动文件，叫模型去改只会被跳过四次，还写进回复。改成让它告诉用户哪句话该是什么，只退一次。
+      const { result } = await close([declined(code)], 'root cause of the 6 failures');
+      expect(result?.prompt).toContain('写成了失败');
+      expect(result?.prompt).toContain('不要调用工具');
+      expect(result?.prompt).not.toContain('就用工具只改这几处');
+      expect(result?.prompt).not.toContain('文件不用改');
+      expect(result?.files).toEqual([]);
+      expect(await close([declined(code)], 'root cause of the 6 failures', 1)).toEqual({ result: undefined, asked: [] });
     }
+    const working = await close([], 'root cause of the 6 failures', 1);
+    expect(working.result?.prompt).toContain('就用工具只改这几处');
+    expect(working.result?.files).toEqual([at('out.md')]);
     // 拒绝之后又接着干了活，或者根本不是用户拒绝的，照常核。
     expect((await close([declined('PERMISSION_DENIED_BY_USER'), later])).result?.prompt).toContain('回复没有告诉用户这件事没给时间');
     expect((await close([declined('PERMISSION_DENIED_TIMEOUT')])).result?.prompt).toContain('回复没有告诉用户这件事没给时间');
