@@ -23,25 +23,30 @@ interface Launch {
   limitMs?: number;
 }
 
-const isOption = (arg: string): boolean => arg.startsWith('-');
+// Known from its text alone. A variable, which the parser writes as "${name}", or a brace list can turn into an option.
+const isPlain = (arg: string): boolean => !/^(?:\$(?!\{(?:HOME|PWD)\}\/)|\{)/.test(arg);
+const isOperand = (arg: string): boolean => isPlain(arg) && !arg.startsWith('-');
 
-// Programs that only look, whatever they are given.
-const LOOKS = new Set(['sleep', 'ps', 'pgrep', 'lsof', 'uptime', 'date', 'ls', 'stat', 'file', 'du', 'df', 'cd', 'pwd', 'realpath', 'readlink',
+// Programs that cannot change files or run something else, whatever they are given.
+const LOOKS = new Set(['sleep', 'ps', 'pgrep', 'lsof', 'uptime', 'ls', 'stat', 'du', 'df', 'cd', 'pwd', 'realpath', 'readlink',
   'basename', 'dirname', 'which', 'cat', 'head', 'tail', 'wc', 'nl', 'cut', 'tr', 'grep', 'egrep', 'fgrep', 'diff', 'cmp', 'jq',
   'test', '[', '[[', 'echo', 'printf', 'seq', 'true', 'false', ':', 'break', 'continue', 'exit']);
 const GIT_LOOKS = new Set(['status', 'log', 'diff', 'show', 'rev-parse', 'rev-list', 'ls-files', 'ls-tree', 'blame', 'describe', 'shortlog']);
 
-// These can also write, delete or run something. Only the calls accepted here look.
+// These can also write, delete or run something, some without any option ("uniq in out"). Only the calls accepted here look.
 const LOOKS_WHEN = new Map<string, (args: string[]) => boolean>([
-  ['sed', ([mode, script, ...files]) => mode === '-n' && !files.some(isOption)
+  ['date', (args) => args.every((arg) => /^(?:\+|-[uR]$)/.test(arg))],
+  ['file', (args) => !args.some((arg) => /^-(?:-co|\w*C)/.test(arg))],
+  ['sed', ([mode, script, ...files]) => mode === '-n' && files.every(isOperand)
     && Boolean(script?.split(';').every((step) => /^\s*(?:[\d$]+(?:,[\d$]+)?|\/[^/\\]*\/)p\s*$/.test(step)))],
-  ['awk', (args) => !args.some((arg) => /[>|]|system|getline|^-(?!F)/.test(arg))],
-  ['find', (args) => !args.some((arg) => /^-(?:exec|ok|delete|fls|fprint)/.test(arg))],
-  ['rg', (args) => !args.some((arg) => /^--(?:pre|hostname-bin)/.test(arg))],
-  ['git', ([command, ...args]) => GIT_LOOKS.has(command) && !args.some((arg) => /^--(?:ou|ext|textconv)/.test(arg))],
-  ['sort', (args) => !args.some((arg) => /^-(?:-o|-co|[^-]*o)/.test(arg))],
-  ['uniq', (args) => args.filter((arg) => !isOption(arg)).length < 2],
-  ['tar', ([mode, ...names]) => /^-?t[vzjJf]*$/.test(mode ?? '') && !names.some(isOption)],
+  ['awk', (args) => !args.some((arg) => /[>|@]|system|getline|^\{?-(?!F)|\$\{/.test(arg))],
+  ['find', (args) => args.every((arg) => isPlain(arg) && !/^-(?:exec|ok|delete|fls|fprint)/.test(arg))],
+  ['rg', (args) => args.every((arg) => isPlain(arg) && !/^--(?:pre|hostname-bin)/.test(arg))],
+  ['git', ([command, ...args]) => GIT_LOOKS.has(command) && args.every((arg) => isPlain(arg) && !/^--(?:ou|ext|textc)/.test(arg))],
+  ['sort', (args) => args.every((arg) => isOperand(arg) || /^-[bcCdfghiMmnrRsuVz]*(?:[kt].*)?$/.test(arg))],
+  // "-" is a file name too: "uniq - out" writes.
+  ['uniq', (args) => /^(?:-[cdDiuz]+(?: |$))*[\w./~-]*$/.test(args.join(' '))],
+  ['tar', ([mode, ...names]) => /^-?t[vzjJf]*$/.test(mode ?? '') && names.every(isOperand)],
   ['kill', ([signal]) => signal === '-0'],
 ]);
 // Words that open a step of a loop or a condition. The command behind them decides.
@@ -65,8 +70,7 @@ function isProgressPoll(command: string): boolean {
     const [program, ...args] = words.slice(start);
     if (program === 'for') return args[1] === 'in';
     if (program === 'done' || program === 'fi') return args.length === 0;
-    // A bare variable can hold an option.
-    return LOOKS.has(program) || (LOOKS_WHEN.get(program)?.(args) === true && !args.some((arg) => /^\$\{?\w+\}?$/.test(arg)));
+    return LOOKS.has(program) || LOOKS_WHEN.get(program)?.(args) === true;
   });
 }
 

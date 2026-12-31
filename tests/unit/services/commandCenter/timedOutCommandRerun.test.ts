@@ -296,6 +296,7 @@ describe('delegated shell time limit', () => {
     ['prints two lines of a listing', './weekly.sh', "ls backup | wc -l; ls -la weekly.tar.gz 2>&1 | tail -1; ls reports/*.md | sed -n '30,31p'"],
     ['asks git whether this is a repository', './weekly.sh', 'pwd; echo "--- git? ---"; git rev-parse --is-inside-work-tree 2>&1 | head -1'],
     ['lists files with rg', './weekly.sh', "ls -la . && rg --files -g '*' -g '!.git' | head -50"],
+    ['counts repeated lines', './weekly.sh', "sort weekly.log | uniq -c | sort -rnk1 | awk '{print $1, $NF}' | head; date +%T"],
     ['looks for the script with find', './weekly.sh', "ls -la ~/backup 2>&1; echo '--- find:'; find . -maxdepth 2 -name weekly.sh 2>/dev/null | head"],
     ['checks several folders in a loop', './weekly.sh', 'for p in ~/work "~/work/out"; do if [ -e "$p" ]; then echo "EXISTS: $p"; else echo "NO: $p"; fi; done'],
     ['polls in a loop until the process is gone', './weekly.sh', 'for i in $(seq 1 60); do pgrep -f weekly.sh || break; echo "files: $(find backup -type f | wc -l)"; sleep 10; done'],
@@ -361,14 +362,22 @@ describe('delegated shell time limit', () => {
     // The same programs that look can also write, delete or run something.
     "sed -n '1,3w copy.txt' weekly.log", "sed -i '' 's/a/b/' weekly.log", "sed -n '1p' -i weekly.log", 'git branch -D old', 'git diff --output=weekly.diff', 'git -c core.pager=./x log',
     'find . -name "*.tmp" -delete', 'find . "-exec" rm {} +', 'find . -fprint list.txt', 'for x in -delete; do find . $x; done', 'rg --pre ./weekly.sh a', 'sort -o weekly.log weekly.log', 'uniq weekly.log short.log',
+    // Here nothing looks like an option or a redirect, yet a file is written.
+    'sort weekly.log | uniq - short.log', 'uniq -c - short.log', 'uniq *.log', 'sort {-o,short.log} weekly.log', 'file -C -m rules', 'date 123123592026',
+    'tar -tf weekly.tar.gz --to-command=./x', 'awk \'BEGIN { f = "sys" "tem"; @f("rm weekly.log") }\'',
     'tar -xzf weekly.tar.gz', "awk '{ print > \"copy.txt\" }' weekly.log", 'kill 4242',
     'for f in *.log; do rm "$f"; done', 'if test -f weekly.log; then rm weekly.log; fi', 'while pgrep weekly; do sleep 5; done > watch.log', 'echo "size: $(rm weekly.log | wc -l)"', 'ls `rm weekly.log`', 'ls & rm weekly.log', '(ls; rm weekly.log)', 'make report',
   ])('still protects a helper that is in the middle of: %s', async (command) => {
     await expired(startLogged('./weekly.sh'));
-    inFlight('Bash', command);
+    const done = inFlight('Bash', command);
     expect((await query()).output).not.toContain('Nothing is running');
+    expect(getBackgroundTaskLedger().getTask(first().id)?.title).toBe('Weekly backup');
     expect(await delegate()).toMatchObject({ outcome: 'reused' });
+    expect(await retryFromNotice('backup', 'Weekly backup', 'Run ./weekly.sh again.')).toMatchObject({ outcome: 'reused' });
     expect(manager.cancelBackgroundTask).not.toHaveBeenCalled();
+    expect(manager.startBackgroundTask).toHaveBeenCalledOnce();
+    done();
+    expect((await query()).output).toContain('Nothing is running');
   });
 
   // The queue behind the old helper must never start beside a run that could not be stopped.
