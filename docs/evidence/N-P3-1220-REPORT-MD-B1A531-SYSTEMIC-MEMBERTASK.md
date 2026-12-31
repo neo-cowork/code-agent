@@ -195,3 +195,113 @@ NOT_RUN mq-focus.py / mini
 - Cloud 没有 mini 运行器、模型配置和 mq-focus.py。按 Cloud 交付规则保留未验项。真实运行缺失不能判定为未复现。以 B 上实际组件可重复展示完整说明为修改依据。重启一致性仍待真实运行。
 - 文件名中的汉字不单独决定说明语言。保留英文普通动词。只有无描述性标题的来源启用标签兜底。显示时先保留图片标签，最后使用 displayTaskText。自然语言筛选依赖句式，无法穷举未注册工具或所有命令语法。
 - 测试路径 /Users/example/ws 是任务书指定的虚构示例。未修改提示、工具定义、输出、工作台、流程或基线。
+
+## 验收条件对照 · PR #5544 返修
+
+收据 403de590-912d-463d-89bc-96e5b23cd175。起点 9687a903305909db62f3eb6870edd9dc5c504984，测试提交 R = 0bdb6d8318b5a2de3ec1e201a506f4e65fccef5a。下列 5544-* 为 R 的 Cloud 日志文件名兼运行 ID，行号含空行。Node v24.22.3，Vitest 5.1.2 直接加载源码。原条款全文及原测量保留在上文。
+
+> Add a hermetic vitest test covering every listed path and a reverse mutation that turns that test red. Keep the test focused on the listed paths, paste the raw red lines in the evidence file, and use the delivery command in the Build environment section after the fix.
+
+### 通过
+
+- [x] ④ / 返修唯一目标 `src/shared/utils/plainTaskGoal.ts:89–107`。新增 `tests/unit/shared/plainTaskGoal.test.ts:67–73` 直接调用真实提取器，无模型、网络、文件读取或 UI。英文、上限 120，输入 `Use Read on /tmp/reports/weekly.md.` 时预期且得到 `Use Read file on weekly.md.`。追加空格与 `Total sales by region and name the highest region.` 后，预期且得到完整的第二句。5544-before:17、5544-after:17。原表移至 75–109 行。
+- [x] ⑤ R 复跑原双语三来源矩阵及六文件回归，输入和预期沿用上方 ⑤，结果见 5544-green 和 5544-reg。⑥ 原三项变异保留，本轮另做一次仅针对上述文件的负控。
+
+## 反向变异
+
+### 返修负控 · 预期失败
+
+R 的提取器第 104 行由 `fallback = labeled;` 临时改为 `return labeled;`，模拟工具步骤抢先返回。用 cp 备份与恢复，恢复后 git diff --exit-code 对该文件返回 0。三次同命令，14:34:28–14:34:31 UTC，每次选择 1 例，另 38 例由 -t 过滤。变异时仅第二个断言失败，恢复后通过。
+
+```text
+npx vitest run --maxWorkers=2 tests/unit/shared/plainTaskGoal.test.ts -t 'prefers the sales goal' --reporter=verbose
+5544-before:17,54-56
+ ✓ tests/unit/shared/plainTaskGoal.test.ts > received task goal > prefers the sales goal over a localized Read fallback for the same member brief 9ms
+ Test Files  1 passed (1)
+      Tests  1 passed | 38 skipped (39)
+   Start at  14:34:28
+
+5544-red:57-63,74-76
+ FAIL  tests/unit/shared/plainTaskGoal.test.ts > received task goal > prefers the sales goal over a localized Read fallback for the same member brief
+AssertionError: expected 'Use Read file on weekly.md.' to be 'Total sales by region and name the hi…' // Object.is equality
+
+Expected: "Total sales by region and name the highest region."
+Received: "Use Read file on weekly.md."
+
+ ❯ tests/unit/shared/plainTaskGoal.test.ts:72:59
+ Test Files  1 failed (1)
+      Tests  1 failed | 38 skipped (39)
+   Start at  14:34:30
+
+5544-after:17,54-56
+ ✓ tests/unit/shared/plainTaskGoal.test.ts > received task goal > prefers the sales goal over a localized Read fallback for the same member brief 7ms
+ Test Files  1 passed (1)
+      Tests  1 passed | 38 skipped (39)
+   Start at  14:34:31
+
+```
+
+## Acceptance self-check · 返修
+
+### 环境失败已恢复
+
+`npm ci --replace-registry-host=always` 的 ONNX 安装步骤失败，5544-ci.log:17 为 `npm error Error: getaddrinfo EAI_AGAIN api.nuget.org`。按仓库配置执行 `npm ci --ignore-scripts --replace-registry-host=always && npm run rebuild-native:system && npm rebuild node-pty keytar`，5544-install:17,22 为 `[rebuild-native-system] better-sqlite3 Node-API smoke passed on v24.22.3` 和 `rebuilt dependencies successfully`。
+
+### 公共检查通过
+
+R 预期各命令退出 0，实际全部为 0。exit 行由运行脚本记录。完整两组共 260 通过，0 失败，0 跳过。
+
+```text
+npm run typecheck
+5544-type:2-3,5
+> code-agent@0.35.0 typecheck
+> node node_modules/typescript7/bin/tsc --noEmit
+exit=0
+
+npx eslint src/shared/utils/plainTaskGoal.ts src/renderer/components/features/expert/MemberConversationView.tsx tests/unit/shared/plainTaskGoal.test.ts tests/renderer/sessionTask/memberViewDispatchedGoal.test.tsx
+5544-lint:1
+exit=0
+
+node scripts/check-design-system.mjs
+5544-design:65-66
+✓ 设计系统门通过
+exit=0
+
+node scripts/check-copy.mjs
+5544-copy:1,5,7-8
+[check-copy] 扫描 1797 个文件
+[check-copy] [tool-schema-cjk] scanned 159 schemas
+[check-copy] ✓ 文案门通过
+exit=0
+
+npx tsx scripts/check-prompt-gate-evidence.ts --receipt-path
+5544-receipt:1-2
+docs/eval/prompt-receipts/b723dc476b23baf5f0a3562d3795bcfd64db2208dfd0308e98711ba003d81623.json
+exit=0
+
+npx vitest run --maxWorkers=2 tests/unit/shared/plainTaskGoal.test.ts tests/renderer/sessionTask/memberViewDispatchedGoal.test.tsx
+5544-green:5-8,10
+ Test Files  2 passed (2)
+      Tests  65 passed (65)
+   Start at  14:34:43
+   Duration  10.51s (transform 56%, import 19%, environment 16%, tests 7%, setup 1%)
+exit=0
+
+npx vitest run --maxWorkers=2 tests/renderer/components/memberConversationView.test.tsx tests/renderer/components/memberConversationView.duration.test.tsx tests/renderer/components/memberConversationView.standby.test.tsx tests/renderer/components/internalTextExitMatrix.test.tsx tests/renderer/components/teamRecordPanel.test.tsx tests/unit/services/commandCenter/relayedInputArchive.test.ts
+5544-reg:5-8,13
+ Test Files  6 passed (6)
+      Tests  195 passed (195)
+   Start at  14:34:54
+   Duration  42.67s (transform 54%, import 23%, tests 12%, environment 11%)
+exit=0
+
+```
+
+### 未运行
+
+- [ ] ①–③ / 2fed1706b7335591。R 无 mini 狗粮实跑，双语每场景 0/2，无新模型、截图、SSE、数据库或重启记录。原固定输入比较见 49–64 行，分母每组 4 个 section。UI naming defects: 本轮未观察真实界面。
+- [ ] R 的父提交 9687a9033 上在仓库根目录执行上文同一私有输入探针一次，5544-probe（控制台第 1 行）输出 `MISSING`。NOT_RUN gates:fast / private-inputs / mini。下游须核验交付 HEAD。mq-focus.py 仍需 mini。队列按需执行提示门和提交回执。CI 仅证明明确执行的项目。
+
+## 任务书缺什么、我假设了什么
+
+返修只指出共享提取器的测试登记缺口。保留原模型变更说明，未改生产代码、提示或工作流。R 对 F 的 `git diff --exit-code 27da9ac5e HEAD -- src tests/e2e package-lock.json` 返回 0。本次仅新增单测和证据，无受影响的 UI 或交互改动，未重跑浏览器套件。上方 34/34 仅属 F。原 PR 可合并，无需合入 main。收据登记仍由收集器判定。
