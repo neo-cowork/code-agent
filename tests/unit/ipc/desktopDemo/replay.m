@@ -104,6 +104,7 @@ int main(void) {
             if ([row[@"otherApp"] boolValue]) demo.inactive = YES;
             if ([row[@"otherWindow"] boolValue]) app[@"AXFocusedWindow"] = @{@"AXRole":@"AXWindow", @"AXDocument":file};
             if (row[@"front"]) app[@"AXFocusedWindow"] = row[@"front"];
+            if (row[@"frontPanel"]) app[@"AXFocusedWindow"] = attachParent(row[@"frontPanel"], window);
             if (row[@"restore"]) app[@"AXFocusedWindow"] = window;
             NSMutableDictionary *node = row[@"node"] ? [row[@"node"] mutableCopy] : nil;
             if (node) {

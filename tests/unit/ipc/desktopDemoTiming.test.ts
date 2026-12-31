@@ -46,7 +46,7 @@ if (process.platform === 'darwin') describe('Excel AX timing', () => {
     const result = JSON.parse(execFileSync(join(root, 'replay'), {
       input: JSON.stringify(events), encoding: 'utf8',
     })) as DesktopSnapshot & { lines: string[]; reply: DesktopSnapshot; unfinished: boolean };
-    console.log(JSON.stringify({ events, result }));
+    if (process.env.NEO_AX_FIXTURE_TRACE) console.log(JSON.stringify({ events, result }));
     return result;
   };
   beforeAll(async () => {
@@ -148,6 +148,56 @@ if (process.platform === 'darwin') describe('Excel AX timing', () => {
     expect(replay([initial, { ...check, focus }, stop]).reply).toMatchObject({ steps: [], gaps: [] });
   });
 
+  const tick = { event: 'check', wait: 0.2 };
+  it('G1 preserves held edits across read failures and subsequent typing', () => {
+    const editor90 = { ...editor, node: { ...editor.node, AXValue: '90' } };
+    const move4 = { ...move, node: { ...move.node, AXValue: 'E4' } };
+    for (const failure of [
+      { ...tick, appFailure: 'AXFocusedWindow' },
+      { ...tick, focus: { ...grid.node, failure: 'AXSubrole' } },
+      { ...editor, node: { ...editor.node, failure: 'AXIdentifier' } },
+      { ...move, node: { ...move.node, failure: 'AXValue' } },
+      { ...editor, foreign: true },
+    ]) {
+      for (const recovery of [[], [grid]]) {
+        const result = replay([...typing, move, failure, ...recovery, editor90, grid, move4, stop]);
+        expect(result.gaps).toContain('value-in-doubt');
+        expect(result.steps).not.toContainEqual(cell);
+      }
+    }
+    expect(replay([...typing, { ...tick, appFailure: 'AXFocusedWindow' }, editor, grid, move, stop]).reply)
+      .toMatchObject(clean);
+  });
+  it('G2 cancels Esc on sustained live grid focus without a grid notification', () => {
+    const checks = Array(10).fill({ ...tick, focus: grid.node, liveBox: 'E2' });
+    for (const after of [[{ ...move, focus: grid.node }], [move, grid]]) {
+      expect(replay([...typing, ...checks, ...after, stop]).reply).toMatchObject({ steps: [], gaps: [] });
+    }
+  });
+  it('G3 keeps the verified save panel across the first copy deadline', () => {
+    for (const wait of [1, 2.5]) {
+      const second = { ...panel, frontPanel: panel.node, wait };
+      expect(replay([initial, panel, { ...grid, copy: 'copy.xlsx' }, second, { ...tick, wait: 3 },
+        { ...grid, restore: true, copy: 'copy2.xlsx' }, stop]).reply).toMatchObject({
+        reason: 'done', steps: [copy, { kind: 'copy', fileName: 'copy2.xlsx' }], gaps: [],
+      });
+    }
+  });
+  it('G4 rejects stale editor text on unreadable front during copy grace', () => {
+    const first = { ...editor, node: { ...editor.node, AXValue: '8' } };
+    const result = replay([initial, panel, { ...grid, copy: 'copy.xlsx' }, initial, first,
+      { ...editor, appFailure: 'AXFocusedWindow' }, grid, move, stop]);
+    expect(result.reply).toMatchObject({ steps: [copy], gaps: ['value-in-doubt'] });
+  });
+  it('G5 tolerates transient panel parent read errors', () => {
+    const busy = { ...panel, node: { ...panel.node, failure: 'AXParent' } };
+    expect(replay([initial, busy, panel, ...save, stop]).reply).toMatchObject({ reason: 'done', steps: [copy] });
+  });
+  it('G6 never forgets an expired live move when the next notification returns to E2', () => {
+    const result = replay([...late, back, stop]);
+    expect(result.reply).toMatchObject({ steps: [], gaps: ['late-commit'] });
+  });
+
   const requests: string[] = [];
   async function synthesize(events: readonly unknown[], gaps: string[], steps: unknown[]) {
     const windowId = randomUUID();
@@ -195,6 +245,6 @@ if (process.platform === 'darwin') describe('Excel AX timing', () => {
     expect(requests.slice(before)).not.toContain('/v1/demo/open');
     const confirm = await confirmSkillDraft(draftId);
     expect(confirm).toEqual({ success: false, error: 'DEMO_RECORDING_GAPS' });
-    console.log(JSON.stringify({ reason, trial, requests: requests.slice(before), confirm }));
+    if (process.env.NEO_AX_FIXTURE_TRACE) console.log(JSON.stringify({ reason, trial, requests: requests.slice(before), confirm }));
   });
 });
