@@ -387,3 +387,157 @@ python3: can't open file '~/work/fleet-console/mini/bin/mq-focus.py': [Errno 2] 
 - R1 仓库根目录执行一次私有输入探针，控制台 r1-probe:1 输出 `MISSING`。NOT_RUN gates:fast / private-inputs / mini。下游在交付 HEAD 补验。
 - 本轮只追加证据。原跨目录原因是详情在 MemberConversationView 渲染，提取器在 shared 复用。git diff --exit-code 27da9ac5e HEAD -- src tests/e2e package-lock.json 返回 0（r1-unchanged:2），无受影响的交互变更，未重跑 Playwright。历史 34/34 仅属 F。
 - 无新模型可见变更。仅解析回执路径，提示门及回执由队列处理。未引用 CI 作为本轮实跑证明。
+
+## Rework r2 (2026-12-31)
+
+2fed1706b7335591 [①] measure · G1 受阻，G2 组件与提取器通过。保留上文 11–15、26–34 行验收原文。启动时 fetch 的 origin/main 为 8e6f23b708908177c4bf321951ed49ab6f7b8437。PR #5544 从 1ca398f45bf370fa0060e66cbe664862953a11e0 继续，未合并 main。以下运行 ID 为本席 /tmp/member-r2/ 下的日志文件名，冒号后为原始行号。Vitest 直接加载源码。
+
+## 真实运行
+
+### 未运行 · G1
+
+本轮排在原修复写成之后。启动时逐项 test -e，原始输出前八行如下。
+
+```text
+MISSING neo-realrun.mjs
+MISSING mq-focus.py
+MISSING REALRUN-RECIPE.md
+MISSING WEB-SHOT-RECIPE.md
+MISSING 季度销售.xlsx
+MISSING 项目周报.md
+MISSING realrun-dev-model
+MISSING .env
+```
+
+| 条款 | 12 月 31 日 r2 计划输入和预期 | 实际 |
+|---|---|---|
+| [ ] ① | 上述 main 原版，双文件与②中英文原提示，核对原始 task 与详情中的工具名及整段说明 | 0/2，未构建本轮基线，无法判定复现 |
+| [ ] ② | 修复版 0bafddc02，沿用①输入，查看详情应显示姓名与按区域汇总销售额的目标 | 0/2，无 SSE 和页面文本 |
+| [ ] ③ | 同一修复版，双文件与③双语原提示，分别查看风险和销售目标，同目录重启应一致 | 0/2，成员页 0/4，重启 0/2，无 dispatched_task 行 |
+
+无可用模型或提供方配置，未调用 xiaomi。没有执行 start、send、restart，无运行 ID、审批卡、重试、原始派活或可逐行引用的实机记录。前后可比实机页面为 0，泄漏率和实机收益均不可计算。
+
+## Screenshot self-check
+
+- [ ] 未进入真实会话，无法确认语言标签、可见姓名、详情入口、截图或重启一致性。
+- UI naming defects: 无真实观察，不能判断工作台卡片是否泄漏。
+
+## Siblings
+
+MemberConversationView.tsx:569–570、698 分别接收节点、delegate_task 与存档说明，293 行显示目标。三路均以组件测试覆盖。useRunWorkbenchModel.ts:499 仍读取原文，按范围仅记录。
+
+## 验收条件对照
+
+### 通过 · G2
+
+- [x] ④ tests/unit/shared/plainTaskGoal.test.ts:76–93。三个新增输入依次期望并得到「汇总各区域销售额」「按区域汇总销售额并指出最高的区域」「Total sales by region and name the highest region.」。原报价对比引导句仍得到「对两份供应商报价做价格对比」。原八项均通过。
+- [x] ⑤ tests/renderer/sessionTask/memberViewDispatchedGoal.test.tsx:83–97、113–147。两种语言 × 三来源 × 两种新增输入。步骤后有目标时精确显示姓名和销售目标，只有工具步骤时节点和存档显示本地化标签，委派仅标题。原四种状态与回归保留。
+- [x] ⑥ 原渲染负控见 66–108 行。r2 仅改提取器，新增负控见下。
+
+同输入窗口 21:03:41–21:04:19 UTC。旧版 fb331d465ce962ccb5624850c46134906c056283（只加测试）到修复版 0bafddc0291bbd8838993ea25eab923000474de0，错误显示空泛引导句的组件由 12/12 降到 0/12，新增单测由 3/3 错误降到 0/3。下列 green 和 restored 的文件内容与修复提交相同。此分母仅限固定样例。
+
+## 反向变异
+
+同一命令 `npx vitest run --maxWorkers=2 tests/unit/shared/plainTaskGoal.test.ts tests/renderer/sessionTask/memberViewDispatchedGoal.test.tsx`。red 为修前，green 为修后。用 cp 将 old 备份覆盖 src/shared/utils/plainTaskGoal.ts 得到 reverse，再用 fixed 备份恢复，cmp 相同后得到 restored。两次红均为预期失败。
+
+```text
+red:42 AssertionError: expected '收到的任务调研员请按以下步骤执行' to be '收到的任务调研员按区域汇总销售额并指出最高的区域' // Object.is equality
+red:58 AssertionError: expected '收到的任务调研员请按以下步骤执行' to be '收到的任务调研员用 读取文件 找出风险。' // Object.is equality
+red:74 AssertionError: expected '收到的任务Analyst请按以下步骤执行' to be '收到的任务Analyst按区域汇总销售额并指出最高的区域' // Object.is equality
+red:90 AssertionError: expected '收到的任务Analyst请按以下步骤执行' to be '收到的任务Analyst用 读取文件 找出风险。' // Object.is equality
+red:106 AssertionError: expected '收到的任务Sales请按以下步骤执行' to be '收到的任务Sales按区域汇总销售额并指出最高的区域' // Object.is equality
+red:122 AssertionError: expected '收到的任务Sales请按以下步骤执行' to be '收到的任务Sales' // Object.is equality
+red:138 AssertionError: expected 'Received taskResearcherFollow these s…' to be 'Received taskResearcherTotal sales by…' // Object.is equality
+red:154 AssertionError: expected 'Received taskResearcherFollow these s…' to be 'Received taskResearcherUse Work on a …' // Object.is equality
+red:170 AssertionError: expected 'Received taskAnalystFollow these step…' to be 'Received taskAnalystTotal sales by re…' // Object.is equality
+red:186 AssertionError: expected 'Received taskAnalystFollow these step…' to be 'Received taskAnalystUse Work on a spr…' // Object.is equality
+red:202 AssertionError: expected 'Received taskSalesFollow these steps …' to be 'Received taskSalesTotal sales by regi…' // Object.is equality
+red:218 AssertionError: expected 'Received taskSalesFollow these steps …' to be 'Received taskSales' // Object.is equality
+red:236 AssertionError: expected '请完成以下任务' to be '汇总各区域销售额' // Object.is equality
+red:255 AssertionError: expected '请按以下步骤执行' to be '按区域汇总销售额并指出最高的区域' // Object.is equality
+red:274 AssertionError: expected 'Follow these steps exactly' to be 'Total sales by region and name the hi…' // Object.is equality
+red:290  Test Files  2 failed (2)
+red:291       Tests  15 failed | 65 passed (80)
+red:292    Start at  21:03:41
+green:5  Test Files  2 passed (2)
+green:6       Tests  80 passed (80)
+green:7    Start at  21:04:05
+reverse:42 AssertionError: expected '收到的任务调研员请按以下步骤执行' to be '收到的任务调研员按区域汇总销售额并指出最高的区域' // Object.is equality
+reverse:58 AssertionError: expected '收到的任务调研员请按以下步骤执行' to be '收到的任务调研员用 读取文件 找出风险。' // Object.is equality
+reverse:74 AssertionError: expected '收到的任务Analyst请按以下步骤执行' to be '收到的任务Analyst按区域汇总销售额并指出最高的区域' // Object.is equality
+reverse:90 AssertionError: expected '收到的任务Analyst请按以下步骤执行' to be '收到的任务Analyst用 读取文件 找出风险。' // Object.is equality
+reverse:106 AssertionError: expected '收到的任务Sales请按以下步骤执行' to be '收到的任务Sales按区域汇总销售额并指出最高的区域' // Object.is equality
+reverse:122 AssertionError: expected '收到的任务Sales请按以下步骤执行' to be '收到的任务Sales' // Object.is equality
+reverse:138 AssertionError: expected 'Received taskResearcherFollow these s…' to be 'Received taskResearcherTotal sales by…' // Object.is equality
+reverse:154 AssertionError: expected 'Received taskResearcherFollow these s…' to be 'Received taskResearcherUse Work on a …' // Object.is equality
+reverse:170 AssertionError: expected 'Received taskAnalystFollow these step…' to be 'Received taskAnalystTotal sales by re…' // Object.is equality
+reverse:186 AssertionError: expected 'Received taskAnalystFollow these step…' to be 'Received taskAnalystUse Work on a spr…' // Object.is equality
+reverse:202 AssertionError: expected 'Received taskSalesFollow these steps …' to be 'Received taskSalesTotal sales by regi…' // Object.is equality
+reverse:218 AssertionError: expected 'Received taskSalesFollow these steps …' to be 'Received taskSales' // Object.is equality
+reverse:236 AssertionError: expected '请完成以下任务' to be '汇总各区域销售额' // Object.is equality
+reverse:255 AssertionError: expected '请按以下步骤执行' to be '按区域汇总销售额并指出最高的区域' // Object.is equality
+reverse:274 AssertionError: expected 'Follow these steps exactly' to be 'Total sales by region and name the hi…' // Object.is equality
+reverse:290  Test Files  2 failed (2)
+reverse:291       Tests  15 failed | 65 passed (80)
+reverse:292    Start at  21:04:10
+restored:5  Test Files  2 passed (2)
+restored:6       Tests  80 passed (80)
+restored:7    Start at  21:04:15
+```
+
+## Acceptance self-check
+
+### 环境错误已恢复
+
+npm ci --replace-registry-host=always 的 ONNX 安装失败，/tmp/r2-install:17 为 `npm error Error: getaddrinfo EAI_AGAIN api.nuget.org`。第一次 Vitest 未启动（startup:4，`Error [ERR_MODULE_NOT_FOUND]: Cannot find package 'vite'`）。按 .agents/environment.json 使用 npm ci --ignore-scripts --replace-registry-host=always，再运行 npm run rebuild-native:system 和 npm rebuild node-pty keytar。native:7、12 输出如下。
+
+```text
+[rebuild-native-system] better-sqlite3 Node-API smoke passed on v24.22.3
+rebuilt dependencies successfully
+```
+
+### 未运行
+
+- 仓库根目录按任务书执行一次 resolveAnswerSideRoot 探针，probe:1 为 MISSING。NOT_RUN gates:fast / private-inputs / mini。交付 HEAD 待下游补验。
+- mini 检查未能启动，focus:1（家目录缩写）。
+
+```text
+python3 -I ~/work/fleet-console/mini/bin/mq-focus.py tests/unit/shared tests/renderer/sessionTask tests/unit/shared/plainTaskGoal.test.ts tests/renderer/sessionTask/memberViewDispatchedGoal.test.tsx
+python3: can't open file '~/work/fleet-console/mini/bin/mq-focus.py': [Errno 2] No such file or directory
+```
+
+### Cloud 本地检查
+
+0bafddc02，以下命令均要求退出 0。回归为原六文件，未编辑。CI 只证明实际执行的 job，本节不引用 CI。
+
+```text
+npm run typecheck
+type:3 > node node_modules/typescript7/bin/tsc --noEmit
+type:5 exit=0
+npx vitest run --maxWorkers=2 tests/renderer/components/memberConversationView.test.tsx tests/renderer/components/memberConversationView.duration.test.tsx tests/renderer/components/memberConversationView.standby.test.tsx tests/renderer/components/internalTextExitMatrix.test.tsx tests/renderer/components/teamRecordPanel.test.tsx tests/unit/services/commandCenter/relayedInputArchive.test.ts
+regression:5  Test Files  6 passed (6)
+regression:6       Tests  195 passed (195)
+regression:10 exit=0
+npx eslint src/shared/utils/plainTaskGoal.ts tests/unit/shared/plainTaskGoal.test.ts tests/renderer/sessionTask/memberViewDispatchedGoal.test.tsx
+lint:1 exit=0
+node scripts/check-design-system.mjs
+design:65 ✓ 设计系统门通过
+design:66 exit=0
+node scripts/check-copy.mjs
+copy:7 [check-copy] ✓ 文案门通过
+copy:8 exit=0
+npx tsx scripts/check-prompt-gate-evidence.ts --receipt-path
+receipt:1 docs/eval/prompt-receipts/b723dc476b23baf5f0a3562d3795bcfd64db2208dfd0308e98711ba003d81623.json
+receipt:2 exit=0
+npm run verify:browser-runtime && npm run test:swarm:e2e
+browser:597 Running 34 tests using 1 worker
+browser:2720   34 passed (10.0m)
+browser:2724 Scans: 39; rules with violations: 5; violating nodes: 495.
+browser:2735 exit=0
+```
+
+Playwright 运行 ID browser，端口 22188。沿用本文件 163 行环境，临时 Chromium 148.0.7778.0 与隔离字体，E2E_DISABLE_VIDEO=1。诊断提示浏览器缓存不完整并缺少 ffmpeg。34 项通过，0 失败，0 跳过。axe 报告的五类问题仍在。恢复套件写出的两张工作台截图，未改基线。Vitest 共 275 通过，0 失败，0 跳过。
+
+## 任务书缺什么、我假设了什么
+
+本席缺 mini 依赖，按 Cloud 施工环境保留 G2 修复并标记 G1 受阻。跨稳定性目录的原因是成员详情在 renderer 渲染并共用 shared 提取器。仅过滤整行匹配的中英文通用引导语，保留含实际作业的冒号句。其他措辞仍可能漏判。没有修改模型输入、存储、提示、版本或回执，队列负责提示门和最终绑定。
