@@ -263,14 +263,14 @@ describe('deliverablePlaceholderScan context rules (md, docx, pptx)', () => {
   ];
   const POINTER_LINE = '待定：会议信息的地点/形式、主持；D1 旧入口是否保留的跟进人；D2 扩大试用的跟进人，以及往后推的新日期（推迟条件：旧表还有失败）；O1 两份旧表读取问题的跟进人；待补充里的会议具体时刻、试用团队名单、六份样例是否覆盖那两份旧表。';
 
-  /** 同一份内容写成三种成品。「待补充」一节放 section，后面另起一节放 line。 */
+  /** 同一份内容写成三种成品。「待补充」一节放 section，后面另起一节放 line。加粗记号只写进 Markdown。 */
   async function writeAll(name: string, section: string[], line: string, heading = '待补充'): Promise<string[]> {
     await fs.writeFile(path.join(workRoot, `${name}.md`), [`## ${heading}`, ...section.map((item) => `- ${item}`), '', '## 汇总', '', line, ''].join('\n'));
     await writeDocx(path.join(workRoot, `${name}.docx`), [
       { text: heading, heading: HeadingLevel.HEADING_2 }, ...section.map((text) => ({ text })),
-      { text: '汇总', heading: HeadingLevel.HEADING_2 }, { text: line },
+      { text: '汇总', heading: HeadingLevel.HEADING_2 }, { text: line.replaceAll('**', '') },
     ]);
-    await writePptx(path.join(workRoot, `${name}.pptx`), [[heading, ...section], ['汇总', line]]);
+    await writePptx(path.join(workRoot, `${name}.pptx`), [[heading, ...section], ['汇总', line.replaceAll('**', '')]]);
     return ['md', 'docx', 'pptx'].map((extension) => `${name}.${extension}`);
   }
 
@@ -366,6 +366,68 @@ describe('deliverablePlaceholderScan context rules (md, docx, pptx)', () => {
     it('needs the document itself to say what is being completed', async () => {
       await fs.writeFile(path.join(workRoot, 'unsaid.md'), '# 简报\n\n状态：进行中（样例待补齐）\n');
       expect(await verdicts(['unsaid.md'])).toEqual({ '.md': flagged('样例待补齐') });
+    });
+  });
+
+  // 真跑 zh/r41-research-1：三个方向末尾各有一行「**待补信息**：…」，写清了材料缺什么，仍被当成占位退回重写。
+  describe('a label that names what is missing', () => {
+    it.each([
+      '**待补信息**：材料没写这 6 条补测由谁负责，也没写完成日期。',
+      '**待补信息**：旧入口最终留不留，材料没写决定人和日期；扩大试用往后推，材料没给新日期；"客服负责人确认新版回退指引"没写具体日期。',
+      '**待补信息**：灰度日期只是暂定；"两个前置条件都满足后再发通知"没有日期；工单升级说明和新手指南的校对只写了"导入测试结束后"，没有具体日期，也没写校对负责人。',
+      '待补充的事项（会后确认）：培训由唐薇安排，来源没给时间',
+      '待补充：参会名单、会议地点',
+      '待补信息：无',
+      '材料缺口与待补信息 — the sources give no date for the training',
+      '其余待补信息都列在各方向末尾。',
+      '待补事项共 7 项，每项写明了来源行。',
+      '状态：已拆题，待补充范围与判据。',
+    ])('passes in md, docx and pptx when something is written after it: %s', async (line) => {
+      expect(await verdicts(await writeAll('label', FILLED_SECTION, line))).toEqual({ '.md': CLEAN, '.docx': CLEAN, '.pptx': CLEAN });
+    });
+
+    it.each([
+      ['nothing after it', '待补信息：', '待补信息'],
+      ['no colon and nothing after it', '**待补信息**', '待补信息'],
+      ['only a marker after it', '待补信息：待补充', '待补信息'],
+      ['only an English marker after it', '待补信息：TODO', '待补信息'],
+      ['only a bracketed marker after it', '**待补信息**：【待补】', '待补信息'],
+      ['the label standing where a value belongs', '结论：待补信息', '结论：待补信息'],
+      ['an unfilled value with the reason behind it', '结论：待补信息——来源没写', '结论：待补信息'],
+      ['the label in scaffold brackets', '结论见【待补信息】', '【待补信息】'],
+      ['a bare marker telling what to put here', '待补充：结论', '待补充：结论'],
+      ['a bare marker telling which figures to put here', '待补：Q3 数据', '待补：Q3'],
+      ['a real marker in the next sentence', '待补信息：材料没写由谁负责；结论：【待补】', '【待补】'],
+      ['a status that is only the marker', '状态：待补充说明', '待补充说明'],
+    ])('stays red in md, docx and pptx with %s', async (_title, line, fragment) => {
+      const bad = flagged(fragment);
+      expect(await verdicts(await writeAll('label-marker', FILLED_SECTION, line))).toEqual({ '.md': bad, '.docx': bad, '.pptx': bad });
+    });
+
+    it.each([
+      ['a real marker further down that list', '**待补信息**：\n- 材料没写由谁负责\n- 负责人：【待补】', 'red', '【待补】'],
+      ['a list under the label', '**待补信息**：\n\n- 材料没写由谁负责\n- 完成日期也没写', 'clean', ''],
+      ['a list under a bold bare label', '**待补充**\n- 参会名单来源未记录', 'clean', ''],
+      ['a nested list', '- **待补信息**：\n  - 材料没写由谁负责\n- 下一步：周五发版', 'clean', ''],
+      ['a heading that ends with it', '### 材料缺口与待补信息\n- 材料没写由谁负责', 'clean', ''],
+      ['a table column with something in it', '| 方向 | 待补信息 |\n|---|---|\n| 导入 | 材料没写由谁负责 |', 'clean', ''],
+      ['a two-cell row', '| 负责人 | 周然 |\n| 待补信息 | 完成日期没写 |', 'clean', ''],
+      ['a list of markers only', '**待补信息**：\n- 【待补内容】\n- TODO', 'red', '待补信息'],
+      ['entries of the same list, not its own', '- 负责人：周然\n- **待补充**\n- 截止：周一', 'red', '待补充'],
+      ['the next field, not its content', '**待补信息**：\n**下一步**：和负责人确认。', 'red', '待补信息'],
+      ['a heading with nothing under it', '### 材料缺口与待补信息\n\n### 下一步\n- 周五发版', 'red', '待补信息'],
+      ['a table column left empty', '| 方向 | 待补信息 |\n|---|---|\n| 导入 | - |', 'red', '待补信息'],
+      ['a cell that holds the marker as its value', '| 方向 | 结论 | 截止 |\n|---|---|---|\n| 导入 | 待补内容 | 周一 |', 'red', '待补内容'],
+    ])('reads what stands under it in Markdown: %s (%#)', async (_title, body, verdict, fragment) => {
+      await fs.writeFile(path.join(workRoot, 'below.md'), `# 简报\n\n${body}\n`);
+      expect(await verdicts(['below.md'])).toEqual({ '.md': verdict === 'clean' ? CLEAN : flagged(fragment) });
+    });
+
+    it('does not take a label for a section title in the middle of a slide', async () => {
+      await writePptx(path.join(workRoot, 'title.pptx'), [['待补信息', '材料没写由谁负责']]);
+      await writePptx(path.join(workRoot, 'value.pptx'), [['项目进展', '结论', '待补内容', '周五发版，周一复盘']]);
+      expect(await verdicts(['title.pptx'])).toEqual({ '.pptx': CLEAN });
+      expect(await verdicts(['value.pptx'])).toEqual({ '.pptx': flagged('待补内容') });
     });
   });
 

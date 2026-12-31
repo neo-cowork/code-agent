@@ -159,10 +159,13 @@ const NAMED_PENDING_PHRASE_RE =
  *   · filledSections —— 已经填了内容的「待补充」类章节。正文里指路指到它（待补充里的会议时刻、
  *     已在“待补充”里标注、详见「待补充」）是在说那一节；没有这样的章节，或者那一节是空的，照旧拦。
  *   · text —— 全文。写着要「补齐六份样例」的文件里，「样例待补齐」说的是这件事还没做完。
+ *   · below —— 下面的各段。「待补信息：」独占一行时，内容写在下面的列表里。
  */
 interface DocumentContext {
   filledSections: ReadonlySet<string>;
   text: string;
+  /** 这一段下面的各段：标签独占一行、内容写在下面时要往下看。 */
+  below?: () => readonly TextSegment[];
 }
 
 const PENDING_WORD_RE = /待补(?:充|齐|全)?/u;
@@ -193,6 +196,72 @@ function namesUnfinishedWork(before: string, rest: string, context: DocumentCont
   return ends && thing !== undefined && new RegExp(`(?<!待)补齐[^\\n，,。；;]{0,12}${thing}`, 'u').test(context.text);
 }
 
+/**
+ * 「待补信息」「待补充的事项」是给还缺的东西起的名字，和「待补充」一节同一个意思：后面写了缺什么就是正文
+ * （真跑 zh/r41-research-1：「**待补信息**：材料没写这 6 条补测由谁负责」）。它落在填值的位置（结论：待补充内容、
+ * 【待补内容】）或者后面是空的、只有标记，照旧是占位。
+ */
+const PENDING_LABEL_SOURCE = '待补(?:充|齐|全)?的?(?:信息|内容|事项|项(?!目)|清单|材料|资料|数据|问题|缺口|要点|说明)';
+const PENDING_LABEL_RE = new RegExp(`^${PENDING_LABEL_SOURCE}$`, 'u');
+const LABEL_CELL_RE = new RegExp(`^${PENDING_LABEL_SOURCE}[*_]{0,3}\\s*(?:\\||$)`, 'u');
+/** 单独的「待补充」要站在一句话的开头才像标签；「处理意见待补充」是没填的值。 */
+const LABEL_START_RE = /(?:^|[\s。；;>•·|、/／&与和及]|\d[.、)）])[*_]{0,3}$/u;
+const VALUE_POSITION_RE = /[：:【[{]\s*[*_]{0,3}$/u;
+const LABEL_LINE_RE = new RegExp(`^(${PENDING_LABEL_SOURCE}|待补(?:充|齐|全)?)([*_]{0,3})(?:\\s*[（(][^（()）]{1,40}[)）])?[*_]{0,3}\\s*([:：—–]*)[*_]{0,3}\\s*(.*)$`, 'su');
+/** 句子里提到这些缺口：「待补信息都列在方向三」「待补事项共 7 项」。 */
+const LABEL_IN_PROSE_RE = new RegExp(`^${PENDING_LABEL_SOURCE}[*_"”」]{0,3}\\s*(?:如下|共|有|见|都|均|已|需|须|要|由|仍|还|和|与|及|里|中|列|是|包括|应|会)`, 'u');
+/** 「待补充：结论」是在说这里要填什么；说出哪样没写、还没定，或者列出几样，才是正文。 */
+const SAYS_WHAT_IS_MISSING_RE = /[没未无缺、]|不(?:明|详|清|全)|待(?:确认|定)|需[^，,。；;]{0,12}(?:确认|核实)|\b(?:not|no|unknown|missing|unclear|unspecified)\b/iu;
+const LIST_ITEM_RE = /^(\s*)(?:[-*+•·]|\d+[.)、])\s+/;
+const FIELD_LINE_RE = /^\s*[*_]{0,3}[^：:]{1,12}[*_]{0,3}[：:]/u;
+
+const isWritten = (text: string): boolean => /^(?:无|没有)[。.]?$/u.test(text.trim()) || hasRealSectionContent(text, 'substring');
+
+/**
+ * 标签下面紧跟着的列表（或冒号后的下一段）里有没有写出内容；碰到下一个标题、下一个字段就停。
+ * 标签自己是列表项时只看它的下一级，同一级的是别的条目。
+ */
+function writtenBelow(before: string, below: readonly TextSegment[], colon: boolean): boolean {
+  const indent = LIST_ITEM_RE.exec(before)?.[1].length ?? -1;
+  const lines = below.filter((segment) => segment.text.trim());
+  const end = lines.findIndex((segment) => segment.headingLevel !== undefined || (LIST_ITEM_RE.exec(segment.text)?.[1].length ?? -1) <= indent);
+  const items = end < 0 ? lines : lines.slice(0, end);
+  if (items.length > 0) return items.some((item) => isWritten(item.text.replace(LIST_ITEM_RE, '')));
+  const next = lines[0];
+  return colon && indent < 0 && next !== undefined && next.headingLevel === undefined && !FIELD_LINE_RE.test(next.text) && isWritten(next.text);
+}
+
+/** 表格里的标签：表头那一格看下面同一列写没写，两格一行的看右边那格。 */
+function labelsWrittenCells(before: string, rest: string, below: readonly TextSegment[]): boolean {
+  const cells = (row: string) => row.trim().replace(/^\||\|$/g, '').split('|').map((cell) => cell.trim());
+  const row = cells(before + rest);
+  const column = cells(`${before}#`).length - 1;
+  if (/^\s*\|?[\s:|-]*-[\s:|-]*$/.test(below[0]?.text ?? '')) {
+    const end = below.findIndex((segment) => !segment.text.includes('|'));
+    return below.slice(1, end < 0 ? undefined : end).some((segment) => isWritten(cells(segment.text)[column] ?? ''));
+  }
+  return row.length === 2 && column === 0 && isWritten(row[1]);
+}
+
+function labelsWrittenGap(before: string, rest: string, below: () => readonly TextSegment[]): boolean {
+  if ((before + rest).includes('|') && LABEL_CELL_RE.test(rest) && labelsWrittenCells(before, rest, below())) return true;
+  if (LABEL_IN_PROSE_RE.test(rest)) return !/[：:]\s*$/.test(rest) || writtenBelow(before, below(), true);
+  const [, label, closing, colon, content] = LABEL_LINE_RE.exec(rest) ?? [];
+  if (!label || VALUE_POSITION_RE.test(before)) return false;
+  const named = PENDING_LABEL_RE.test(label);
+  if (!named && !LABEL_START_RE.test(before)) return false;
+  if (!content) return (colon || closing) !== '' && writtenBelow(before, below(), colon !== '');
+  const clause = content.split(/[；;。|]/u)[0];
+  return colon !== '' && isWritten(clause) && (named || SAYS_WHAT_IS_MISSING_RE.test(clause));
+}
+
+/** 状态栏里前面已经写了进展，后面的「待补充范围与判据」说的是还差哪一步（真跑 en/r4-research）。 */
+const STATUS_AFTER_PROGRESS_RE = /(?:状态|进展|进度|status)[*_\s]*[:：]\s*[*_]{0,3}[^：:|]*\p{Script=Han}[^：:|]*[，,；;、]\s*$/iu;
+const NAMES_NEXT_STEP_RE = /^待补[充齐全]\p{Script=Han}{2}/u;
+
+/** 「材料缺口与待补信息」「风险与待补充」：标题以它收尾，下面写了内容就是一节。 */
+const HEADING_ENDS_WITH_LABEL_RE = new RegExp(`(?:${PENDING_LABEL_SOURCE}|[与和及、/／&]\\s*待补(?:充|齐|全))[*_]{0,3}$`, 'u');
+
 const PENDING_SECTION_HEADING_RE =
   /^(?:(?:待办|待补齐|待补充|待确认|待定|后续待办|未决事项|开放事项|TODO|TBD|Open\s+Items|Next\s+Steps)(?:事项|清单)?(?:\s*[/／·|、&与和]\s*(?:待办|待补齐|待补充|待确认|待定|后续待办|未决事项|开放事项|事项|清单|TODO|TBD|Open\s+Items))?)$/i;
 
@@ -214,7 +283,7 @@ function withoutHeadingGloss(heading: string): string {
 
 function isPendingSectionHeadingText(raw: string): boolean {
   const candidate = normalizePendingHeadingCandidate(raw);
-  return candidate.length > 0 && PENDING_SECTION_HEADING_RE.test(candidate);
+  return PENDING_SECTION_HEADING_RE.test(candidate) || PENDING_LABEL_RE.test(candidate);
 }
 
 /**
@@ -230,6 +299,8 @@ function findPlaceholderMatchIndex(text: string, patternSource: string, context?
       const rest = text.slice(index);
       if (PROGRESS_PENDING_PHRASE_RE.test(rest) || NAMED_PENDING_PHRASE_RE.test(rest)) continue;
       const before = text.slice(0, index);
+      if (STATUS_AFTER_PROGRESS_RE.test(before) && NAMES_NEXT_STEP_RE.test(rest)) continue;
+      if (labelsWrittenGap(before, rest, context?.below ?? (() => []))) continue;
       if (context && (pointsAtFilledSection(before, rest, context) || namesUnfinishedWork(before, rest, context))) continue;
     }
     return index;
@@ -348,7 +419,8 @@ function isExemptPendingHeading(
 ): boolean {
   const segment = segments[index];
   if (!segment.headingLevel || !segment.headingText) return false;
-  if (!isPendingSectionHeadingText(withoutHeadingGloss(segment.headingText))) return false;
+  const heading = withoutHeadingGloss(segment.headingText);
+  if (!isPendingSectionHeadingText(heading) && !HEADING_ENDS_WITH_LABEL_RE.test(heading)) return false;
   for (let next = index + 1; next < segments.length; next += 1) {
     const candidate = segments[next];
     if (candidate.headingLevel !== undefined && candidate.headingLevel <= segment.headingLevel) {
@@ -378,7 +450,7 @@ function collectHits(segments: readonly TextSegment[]): DeliverablePlaceholderHi
   for (let i = 0; i < segments.length; i += 1) {
     const segment = segments[i];
     if (isExemptPendingHeading(segments, i, 'substring')) continue;
-    const index = findPlaceholderMatchIndex(segment.text, PLACEHOLDER_TEXT_PATTERN_SOURCE, context);
+    const index = findPlaceholderMatchIndex(segment.text, PLACEHOLDER_TEXT_PATTERN_SOURCE, { ...context, below: () => segments.slice(i + 1) });
     if (index < 0) continue;
     hits.push({ location: segment.location, locationEn: segment.locationEn, fragment: fragmentAround(segment.text, index) });
     if (hits.length >= MAX_HITS_PER_FILE) break;
@@ -401,7 +473,7 @@ function collectMdtxtHits(segments: readonly TextSegment[]): DeliverablePlacehol
   for (let i = 0; i < segments.length; i += 1) {
     const segment = segments[i];
     if (isExemptPendingHeading(segments, i, 'mdtxt')) continue;
-    const index = mdTxtLineHitIndex(segment.text, context);
+    const index = mdTxtLineHitIndex(segment.text, { ...context, below: () => segments.slice(i + 1) });
     if (index < 0) continue;
     hits.push({ location: segment.location, locationEn: segment.locationEn, fragment: fragmentAround(segment.text, index) });
     if (hits.length >= MAX_HITS_PER_FILE) break;
@@ -626,7 +698,8 @@ async function extractPptxSegments(buffer: Buffer): Promise<TextSegment[]> {
     const xml = await zip.files[name].async('string');
     const runs = [...xml.matchAll(/<a:t\b[^>]*>([\s\S]*?)<\/a:t>/g)].map((run) => decodeXmlEntities(run[1]));
     const invalidBackground = /<p:spTree\b[^>]*>(?:(?!<\/p:spTree>)[\s\S])*?<p:bg\b/.test(xml);
-    const filled = runs.map((run, i) => isPendingSectionHeadingText(run)
+    // 「待补内容」这类名字只有当页标题才算一节；写在别的文本框里多半是没填的值。
+    const filled = runs.map((run, i) => (isPendingSectionHeadingText(run) && (i === 0 || PENDING_SECTION_HEADING_RE.test(normalizePendingHeadingCandidate(run))))
       && runs.slice(i + 1).some((item) => hasRealSectionContent(item, 'substring')));
     if (invalidBackground || runs.length) slides.push({
       page: Number(match[1]), text: runs.map((run, i) => (filled[i] ? '待办' : run)).join(' '),

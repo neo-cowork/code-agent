@@ -447,6 +447,26 @@ describe('source fact review', () => {
     expect((await omission('R3')).result).toBeUndefined();
   });
 
+  // 真跑 en/r41-mail：用户拒绝发信后模型按主机的要求只写一句话，又被退回去补“推迟没给新日期”。
+  it('leaves the one closing sentence alone when the user declined a step, but still sends back what is written wrong', async () => {
+    const declined = (code: string): Message => ({
+      id: 't-mail', role: 'tool', content: '', timestamp: 5,
+      toolResults: [{ toolCallId: 'mail', success: false, error: 'denied', metadata: { hostReason: { code } } }],
+    });
+    const later: Message = { id: 't-later', role: 'tool', content: '', timestamp: 6, toolResults: [{ toolCallId: 'read', success: true, output: 'ok' }] };
+    const close = (earlier: Message[], output = '# Minutes') => review({
+      sources: ['transcript.txt', 'weekly.md'], output: [output], reply: 'The email was declined and not sent.', earlier,
+      answer: (prompt, fact) => (prompt.includes('<reply>') ? '没有' : about(fact, '还没做', 'F1 | x | 不合 | 写成了失败')),
+    });
+    for (const code of ['PERMISSION_DENIED_BY_USER', 'PERMISSION_SKIPPED_AFTER_USER_DENIAL']) {
+      expect((await close([declined(code)])).result).toBeUndefined();
+      expect((await close([declined(code)], 'root cause of the 6 failures')).result?.prompt).toContain('写成了失败');
+    }
+    // 拒绝之后又接着干了活，或者根本不是用户拒绝的，照常核。
+    expect((await close([declined('PERMISSION_DENIED_BY_USER'), later])).result?.prompt).toContain('回复没有告诉用户这件事没给时间');
+    expect((await close([declined('PERMISSION_DENIED_TIMEOUT')])).result?.prompt).toContain('回复没有告诉用户这件事没给时间');
+  });
+
   // r35 中英文两份对照纪要：“这个问题我来跟”没有截止可言，回复没提不算漏。
   it('does not ask the reply to mention that following up an open problem has no date', async () => {
     await writeFile(at('transcript.txt'), '周会｜2026-12-11\n\n[00:00:05] 唐薇：有几条合同编号对不上。\n[00:00:12] 罗川：这个问题我来跟。\n');

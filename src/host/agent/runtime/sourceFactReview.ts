@@ -12,12 +12,14 @@
 import { basename, extname } from 'node:path';
 import type { Message } from '../../../shared/contract';
 import type { SkillToolBoundary } from '../../../shared/contract/agentSkill';
+import { HostReasonCode } from '../../../shared/contract/permission';
 import { SOURCE_FACT_REVIEW } from '../../../shared/constants';
 import { quickTask } from '../../model/quickModel';
 import { truncateForOutbound } from '../../security/outboundSecretMask';
 import { createLogger } from '../../services/infra/logger';
 import { readDeliverableText } from './deliverablePlaceholderScan';
 import { EN_MONTHS } from './sourceDays';
+import { currentMessages } from './documentEvidenceBoundary';
 import { collectTurnSourceNotes } from './sourceNotesAttachment';
 import type { SourceNote, SourceNoteKind } from './sourceReadingNotes';
 
@@ -384,6 +386,8 @@ async function reviewAgainstSourceNotes(input: {
   notes: readonly SourceNote[];
   files: ReadonlyArray<{ path: string; lines: ReadonlyArray<{ location: string; text: string }> }>;
   reply: string;
+  /** 这一轮是用户拒绝了某一步才停下来的 */
+  declined: boolean;
   signal: AbortSignal;
   ask?: AskModel;
 }): Promise<SourceFactIssue[]> {
@@ -422,7 +426,7 @@ async function reviewAgainstSourceNotes(input: {
     if (about && nearby) return [() => misplacedAgreement(note, nearby, all, about, ask, input.signal)];
     if (about) return [() => contradictionsOf(note, all, about, ask, input.signal)];
     if (pair) return [() => mergedEventsOf(note, pair, all, ask, input.signal)];
-    return OMISSION_KINDS.has(note.kind) && reply ? [() => omissionOf(note, reply, ask, input.signal)] : [];
+    return OMISSION_KINDS.has(note.kind) && reply && !input.declined ? [() => omissionOf(note, reply, ask, input.signal)] : [];
   }).slice(0, SOURCE_FACT_REVIEW.MAX_FACTS);
   const issues = (await runLimited(jobs, SOURCE_FACT_REVIEW.CONCURRENCY)).flat();
   // 同一行可能同时和几条要点对不上，只报一次。
@@ -442,6 +446,15 @@ function leftAsItWas(issue: SourceFactIssue, messages: readonly Message[]): bool
 const CHECK_TAG = '<source-fact-check>';
 /** 只引原文，不带行号：改了上面的行，下面没动的行号会变。 */
 const quoted = (issue: SourceFactIssue): string => `“${truncateForOutbound(issue.text, 120)}”`;
+
+/** 用户拒绝某一步、这一轮就此停下时，主机要求模型只用一句话收尾，不能再嫌回复没把缺的日期说全。写错的照样退回。 */
+function stoppedByUser(messages: readonly Message[]): boolean {
+  const last = [...currentMessages(messages)].reverse().find((message) => message.toolResults?.length);
+  return last?.toolResults?.some(({ metadata }) => {
+    const code = (metadata?.hostReason as { code?: unknown } | undefined)?.code;
+    return code === HostReasonCode.PermissionDeniedByUser || code === HostReasonCode.PermissionSkippedAfterUserDenial;
+  }) ?? false;
+}
 
 function repairPrompt(issues: readonly SourceFactIssue[]): string {
   const rows = issues.slice(0, SOURCE_FACT_REVIEW.MAX_REPORTED).map((issue, index) => {
@@ -483,7 +496,7 @@ export async function runSourceFactReview(input: {
     if (files.length === 0) return undefined;
     const deadline = AbortSignal.timeout(SOURCE_FACT_REVIEW.TIMEOUT_MS);
     const found = await reviewAgainstSourceNotes({
-      notes, files, reply: input.finalText, ask: input.ask,
+      notes, files, reply: input.finalText, declined: stoppedByUser(input.messages), ask: input.ask,
       signal: input.abortSignal ? AbortSignal.any([input.abortSignal, deadline]) : deadline,
     });
     const issues = found.filter((issue) => !leftAsItWas(issue, input.messages));
