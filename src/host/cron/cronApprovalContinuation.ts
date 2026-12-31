@@ -527,7 +527,12 @@ export async function registerBusySessionContinuationRunner(sessionId: string, a
   const offRunIdle = tm.onRunIdle?.(onRunIdle);
   cleanup = () => { for (const name of events) tm.off?.(name, onEvent); offRunIdle?.(); };
   settledRunWaiters.set(approvalId, async () => { if (dispatched) return; finish(); await runner(); });
-  dispatchOnce();
+  // A continuation sends its turn without the task manager, so its end raises none of the events above.
+  const retryAfterOwnTurn = () => {
+    dispatchOnce();
+    if (!dispatched) void sessionQueues.get(sessionId)?.then(retryAfterOwnTurn, retryAfterOwnTurn);
+  };
+  retryAfterOwnTurn();
 }
 
 function hydrateContinuationOrchestrator(

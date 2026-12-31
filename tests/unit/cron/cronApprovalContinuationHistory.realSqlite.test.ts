@@ -1055,6 +1055,64 @@ describe('N-CRON-APPROVAL-PARK-RESUME-CONTINUE G1 — Persisted history hydratio
     return { execution: loadCronExecutionById(executionId)!, claim: getApprovalContinuation(db, approvalId)!, approvalId };
   }
 
+  /** A Write in the same session that waited its 30 minutes without an answer. */
+  function parkTimedOutWrite(sessionId: string, orchestrator: MockSessionOrchestrator, name: string): string {
+    const approvalId = `perm-${name}`;
+    const toolCallId = `tc-${name}`;
+    const args = { file_path: path.join(makeTempDir(), `${name}.md`), content: name };
+    const survival = computeLedgerArgsSurvival('Write', args);
+    const at = Date.now();
+    appendAndPersist(sessionId, orchestrator, {
+      id: `a-${name}`, role: 'assistant', content: '', timestamp: at, toolCalls: [{ id: toolCallId, name: 'Write', arguments: args }],
+    });
+    repo.insert({
+      id: approvalId, kind: 'tool_approval', coordinatorId: sessionId, agentId: null, agentName: null, submittedAt: at,
+      payload: { tool: 'Write', sessionId, argsRef: { sessionId, toolCallId }, argsFingerprint: survival.argsFingerprint, ledgerFaithful: survival.ledgerFaithful },
+    });
+    const feedback = `${UNATTENDED_APPROVAL_TIMEOUT_CODE}: timed out`;
+    repo.resolve({ id: approvalId, status: 'rejected', feedback, resolvedAt: at });
+    appendAndPersist(sessionId, orchestrator, {
+      id: `t-${name}`, role: 'tool', content: feedback, timestamp: at, toolResults: [{ toolCallId, success: false, error: feedback }],
+    });
+    noteUnattendedApprovalDenial(sessionId, { approvalId, tool: 'Write', requestedAt: at, code: UNATTENDED_APPROVAL_TIMEOUT_CODE });
+    return approvalId;
+  }
+
+  /**
+   * Found in the live run: the card said "waiting for this run to finish" for good. The task manager
+   * does not run a continuation, so its end raises none of the manager's events, and the registry
+   * reports the run as gone while the agent is still finishing.
+   */
+  it('G1.5 approvals given while an earlier one is still being continued start one after another as soon as it is over', async () => {
+    const waiting: string[] = [];
+    const tapped: string[] = [];
+    const { execution } = await approveAfterTimeout('queue', async ({ sessionId, orchestrator, turnIndex }) => {
+      harness.orderLog.push(`continuation ${turnIndex - 1}`);
+      if (turnIndex === 2) {
+        for (const name of ['second', 'third']) {
+          const approvalId = parkTimedOutWrite(sessionId, orchestrator, name);
+          waiting.push(approvalId);
+          tapped.push((await replayDeniedApproval({ approvalId, sessionId, source: 'feishu', detach: true })).status);
+        }
+      }
+      appendAndPersist(sessionId, orchestrator, {
+        id: `queue-final-${turnIndex}`, role: 'assistant', content: `第 ${turnIndex - 1} 次接着做完了。`, timestamp: Date.now(),
+      });
+      for (const listener of [...harness.runIdleListeners]) listener();
+    });
+
+    expect(tapped).toEqual(['queued', 'queued']);
+    await vi.waitFor(() => {
+      expect(waiting.map((approvalId) => getApprovalContinuation(db, approvalId)?.state)).toEqual(['finished', 'finished']);
+    });
+    expect(harness.orderLog).toEqual([
+      'blocked_step:Write', 'continuation 1', 'blocked_step:Write', 'continuation 2', 'blocked_step:Write', 'continuation 3',
+    ]);
+    expect(harness.toolExecutions.slice(1).map((step) => step.args.content)).toEqual(['second', 'third']);
+    expect(loadCronExecutionById(execution.id)?.status).toBe('completed');
+    expect(harness.runIdleListeners.size).toBe(0);
+  });
+
   it.each([
     ['the not-done verdict arrives while events settle', false],
     ['the user refuses the remaining step', true],

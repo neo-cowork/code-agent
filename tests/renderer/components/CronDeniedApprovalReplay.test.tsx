@@ -427,11 +427,11 @@ describe('run list line after the late approval is answered', () => {
   }];
 
   it.each([
-    ['zh', '可在详情中批准后补跑', {
+    ['zh', '可在详情中批准并接着做', {
       declined: '已生成部分报告；有步骤未获批准（等批准超时，没有人处理）。',
       continuing: '你已批准，正在接着做。', failed: '你批准后接着做了，但没有做完。',
     }],
-    ['en', 'can be re-run after you approve it', {
+    ['en', 'Approve it in the details to continue', {
       declined: 'Partial report ready; a step was not approved (nobody approved it in time).',
       continuing: 'You approved the step; the task is continuing.', failed: 'The task continued after you approved the step, but did not finish.',
     }],
@@ -457,6 +457,34 @@ describe('run list line after the late approval is answered', () => {
     // One of two steps answered: the other can still be approved, so the offer stays.
     const second = { ...BASH_DENIAL, approvalId: 'perm-unattended-2' };
     expect(rowText({ unattendedApprovalDenials: [BASH_DENIAL, second], deniedApprovalReplays: answered('declined') })).toContain(offer);
+  });
+
+  // Found in the live run: the continuation waited 30 minutes for another approval, and the row of the
+  // unfinished run kept asking for the approval the user had already given.
+  it.each([
+    ['zh', '你已批准，正在接着做。'],
+    ['en', 'You approved the step; the task is continuing.'],
+  ] as const)('does not ask again for the approval while an unfinished run is being continued (%s)', (language, continuing) => {
+    useAppStore.setState({ language });
+    const report = '摘要没有写成，请在有人时重新批准写入。';
+    const rowText = (replays: unknown[]): string => {
+      cleanup();
+      return render(
+        <CronExecutionList
+          executions={[makeExecution({
+            status: 'incomplete',
+            result: { digest: { summary: report, notDone: true, artifacts: [] }, unattendedApprovalDenials: [BASH_DENIAL], deniedApprovalReplays: replays },
+          })]}
+          selectedExecutionId={null}
+          onSelectExecution={() => undefined}
+        />,
+      ).container.textContent ?? '';
+    };
+
+    expect(rowText([])).toContain(report);
+    expect(rowText(answered('declined'))).toContain(report);
+    expect(rowText(answered('continuing'))).toContain(continuing);
+    expect(rowText(answered('continuing'))).not.toContain(report);
   });
 });
 
