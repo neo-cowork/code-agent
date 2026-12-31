@@ -2,6 +2,7 @@ import type { PendingApprovalRecord } from '../../../shared/contract/pendingAppr
 import type { PendingApprovalRepository } from '../core/repositories/PendingApprovalRepository';
 import type { Message } from '../../../shared/contract';
 import { hasConsistentParkedApprovalRef, parseParkedApprovalPayload } from '../../agent/parkedApprovalSurvival';
+import { cleanDisplayText } from '../../agent/workspacePathDisplay';
 import { redactSecrets } from '../../security/secretRedaction';
 import { createLogger } from '../infra/logger';
 
@@ -23,7 +24,7 @@ export function parkedTaskIdentity(row: PendingApprovalRecord) {
 export type ParkedTaskDecision = 'executed' | 'already_present' | 'not_executed' | 'declined' | 'closed' | 'user_did_it' | 'failed';
 
 export function parkedTaskResult(
-  locale: 'zh' | 'en', decision: ParkedTaskDecision, row: PendingApprovalRecord, messages?: Message[] | null,
+  locale: 'zh' | 'en', decision: ParkedTaskDecision, row: PendingApprovalRecord, messages?: Message[] | null, workspaceRoot?: string,
 ) {
   const en = locale === 'en';
   if (decision === 'closed' || decision === 'declined' || decision === 'user_did_it') {
@@ -47,7 +48,8 @@ export function parkedTaskResult(
       ? (en ? 'This step already had a result and was not repeated.' : '这一步已有结果，未重复执行。')
       : (en ? 'The approved step ran after restart. The original task did not continue.' : '重启后已执行获批的这一步。原任务未继续运行。');
   const detail = success ? result.output : result.userMessage ?? result.error ?? result.output;
-  const summary = typeof detail === 'string' && detail.trim() ? notice + '\n' + redactSecrets(detail.trim()) : notice;
+  const display = detail && cleanDisplayText(redactSecrets(detail), workspaceRoot);
+  const summary = display ? notice + '\n' + display : notice;
   return { status: success ? 'completed' as const : 'failed' as const, summary, ...(!success ? { detail: summary } : {}) };
 }
 

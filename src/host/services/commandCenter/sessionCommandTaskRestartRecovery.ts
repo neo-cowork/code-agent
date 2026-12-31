@@ -510,7 +510,7 @@ async function settleParkedTask(
     } catch (error) {
       logger.warn('Could not read settled tool result', { reason: 'parked_result_read_failed', requestId: row.id, error });
     }
-    const result = parkedTaskResult(locale, decision, row, messages);
+    const result = parkedTaskResult(locale, decision, row, messages, marker.workingDirectory);
     marker.terminal = { ...result, settledAt: Date.now() };
     fs.writeFileSync(file, JSON.stringify(marker));
     try {

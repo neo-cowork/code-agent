@@ -306,7 +306,7 @@ describe('lost background approval restart closure (real file-backed SQLite)', (
     expect(existsSync(file())).toBe(true);
     expect(messages()).toEqual([]);
     expect(status()).toBeUndefined();
-    const executeTool = vi.fn(async () => success ? { success, output: text } : { success, error: text });
+    const executeTool = vi.fn(async () => success ? { success, output: `[cwd: /tmp/fixture/workspace]\n${text}` } : { success, error: text });
     const click = () => resumeSurvivingParkedApproval({
       requestId: 'approval', now, response,
       ports: {
@@ -323,6 +323,7 @@ describe('lost background approval restart closure (real file-backed SQLite)', (
       id: 'session-task-result-delete-task', content: expect.stringContaining(text),
       metadata: { backgroundTaskResult: { status: expected } },
     });
+    expect(messages()[0].content).not.toContain('[cwd:');
     expect(messages()[0].metadata?.backgroundTaskInterrupted).toBeUndefined();
     expect(broadcast).toHaveBeenCalledWith(SESSION, expect.objectContaining({ id: messages()[0].id }));
     expect(existsSync(file())).toBe(false);
