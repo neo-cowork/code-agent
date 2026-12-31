@@ -15,7 +15,9 @@ import JSZip from 'jszip';
 import { ARTIFACT_RENDER_REVIEW } from '../../../shared/constants/agent';
 import type { Message } from '../../../shared/contract';
 import type { ContextInjectionSource } from '../../../shared/contract/contextView';
+import type { SkillToolBoundary } from '../../../shared/contract/agentSkill';
 import { createLogger } from '../../services/infra/logger';
+import { runSourceFactReview } from './sourceFactReview';
 import {
   isLibreOfficeAvailable,
   convertOfficeToPdf,
@@ -918,7 +920,7 @@ export type DeliverableCloseGateResult =
   | { action: 'pass'; content: string; replaced?: true; exhaustedContentFindings?: DeliverableMissing[]; otherMissing?: DeliverableMissing[] }
   | {
     action: 'repair';
-    kind: 'disk' | 'visual';
+    kind: 'disk' | 'visual' | 'source';
     prompt: string;
     tag: ContextInjectionSource;
     logMessage: string;
@@ -942,6 +944,9 @@ export function deliveryRepairReminder(gate: DeliverableCloseGateResult): (() =>
   const { prompt } = gate;
   const checked = gate.files.map((file) => ({ file, version: savedVersion(file) }));
   return () => {
+    if (gate.kind === 'source' && checked.length === 0) {
+      return `${prompt}\n这是你上一次收尾时的检查结果，那次回复已经撤下，用户没有看到。这几处都在回复里，文件不用改；现在重新写完整的回复（做了什么、关键结果、文件在哪），不要只写修了什么。`;
+    }
     if (checked.length > 0 && checked.every(({ file, version }) => savedVersion(file) !== version)) {
       const names = checked.map(({ file }) => `\`${path.basename(file)}\``).join('、');
       return `上一次收尾时的检查结果说的是当时的文件。${names} 在那之后已经重新保存过，那份结果没有跟着更新，不能用来判断现在的文件。提到的几条都改过了，就现在重新写完整的交付说明（做了什么、关键结果、文件在哪）收尾，系统会重新检查；还有没改的，先改完再收尾。那次回复已经撤下，用户没有看到，不要只写修了什么。`;
@@ -959,6 +964,9 @@ export async function applyDeliverableCloseGates(input: {
   finalText: string;
   diskRepairsUsed: number;
   visualRepairsUsed: number;
+  sourceRepairsUsed?: number;
+  /** 当前内置技能的边界：只有它写的成品才拿原材料核对 */
+  skillToolBoundary?: SkillToolBoundary;
   nudgeManager?: { getModifiedFilesSince(timestamp: number): string[] };
   artifact?: {
     setRenderReview?(stamp: ArtifactRenderReviewStamp): void;
@@ -1028,6 +1036,17 @@ export async function applyDeliverableCloseGates(input: {
       tag: 'artifact-render-review',
       logMessage: '[ArtifactRenderReview] visual issues, bounded repair round fed back',
       files: uniquePaths(visual.stamp.issues.filter((issue) => needsRevision([issue])).map((issue) => issue.file)),
+    };
+  }
+  const sourceReview = disk.exhaustedContentFindings?.length ? undefined : await runSourceFactReview({
+    messages: input.messages, workingDirectory: input.workingDirectory, boundary: input.skillToolBoundary,
+    deliverables: collectDeliverableClaims(input).map((claim) => claim.resolved),
+    finalText: visual.content, repairsUsed: input.sourceRepairsUsed ?? 0, abortSignal: input.abortSignal,
+  });
+  if (sourceReview) {
+    return {
+      action: 'repair', kind: 'source', prompt: sourceReview.prompt, tag: 'source-fact-check', files: sourceReview.files,
+      logMessage: '[SourceFactReview] output contradicts its sources, bounded repair round fed back',
     };
   }
   const exhausted = disk.exhaustedContentFindings;

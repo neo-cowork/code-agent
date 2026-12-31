@@ -10,6 +10,7 @@ import { emitBatchTerminatedToolResult, emitForceFinalSkippedToolResult } from '
 import { mintDelegatedTurnOrigin, mintUserTurnOrigin } from '../messageOrigin';
 import { spawnNamingRequestForTurn } from '../spawnDisplayNamePolicy';
 import { attachDocumentOrigin, describeDocumentEvidenceProblems, documentClaimPreflight } from './documentEvidenceBoundary';
+import { attachSourceReadingNotes } from './sourceNotesAttachment';
 // ============================================================================
 // ToolExecutionEngine — Tool execution with hooks, circuit breaker, content verification
 // Extracted from AgentLoop
@@ -966,6 +967,7 @@ export class ToolExecutionEngine {
 
       let preservedToolResult = markFileEvidenceResult(toolCall, toolResult);
       preservedToolResult = await attachDocumentOrigin(toolCall, preservedToolResult, this.ctx.messages, this.ctx.workingDirectory);
+      preservedToolResult = await attachSourceReadingNotes(toolCall, preservedToolResult, this.ctx.messages, this.ctx.workingDirectory, this.ctx.turn.skillToolBoundary);
 
       const delivered = await lifecycle.after(toolCall, preservedToolResult, result.result);
       if (delivered !== preservedToolResult) {

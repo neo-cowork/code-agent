@@ -94,6 +94,7 @@ export const CONTEXT_INJECTION_SOURCES = [
   'deliverables-gate',
   'deliverable-disk-check',
   'artifact-render-review',
+  'source-fact-check',
   'preflight-guard',
   'research-mode',
   'adaptive-thinking',

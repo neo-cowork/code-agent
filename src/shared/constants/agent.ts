@@ -279,6 +279,28 @@ export const WORKFLOW_ANTI_LOOP = {
 } as const;
 
 /** Generator-Critic 交付前自动验证配置（GAP-013） */
+/** 收尾前拿原材料要点核对成品和回复（sourceFactReview.ts） */
+export const SOURCE_FACT_REVIEW = {
+  /** 对不上时最多退回修几轮；用完照常交付并留日志 */
+  MAX_REPAIR_ROUNDS: 2,
+  /** 一次收尾最多核多少条要点（每条 1 次快模型调用，点到问题再加 1 次） */
+  MAX_FACTS: 24,
+  CONCURRENCY: 4,
+  /** 整个核对的总时限，到点就用已经核完的结果 */
+  TIMEOUT_MS: 60_000,
+  MAX_OUTPUT_TOKENS: 1_200,
+  /** 成品加回复超过这个长度就不核，避免把长文档整份反复发出去 */
+  MAX_OUTPUT_CHARS: 40_000,
+  MAX_FILES: 3,
+  MAX_REPORTED: 8,
+  /** 照抄原文的行，除原文外最多还能带这么多字（文件名、时间戳、说话人） */
+  MAX_QUOTE_MARGIN_CHARS: 40,
+  /** 单次提问的上限：一次没回来就当弃权，不拖住整轮 */
+  CALL_TIMEOUT_MS: 20_000,
+  /** 原文里相邻两字有这么大比例出现在这一行里，就算照抄 */
+  QUOTE_SIMILARITY: 0.85,
+} as const;
+
 export const DELIVERY_CRITIC = {
   /** 触发 critic 的最小修改文件数（修改 ≥N 个文件的 run 才值得花一次子代理审查） */
   FILE_THRESHOLD: 3,

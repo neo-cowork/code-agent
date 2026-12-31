@@ -1,0 +1,367 @@
+// ============================================================================
+// Source reading notes — 读材料时由主机算出的要点
+//
+// 内置技能把逐字稿、周报写成纪要、简报、演示稿时，写错的都是同几类关系：谁同意了哪句话、
+// 条件管的是哪件事、日期写在哪半句、没测和失败不是一回事。以前靠技能正文里的抽象规则，
+// 模型每次都要自己把规则套到材料上，长材料里总会漏一两处。
+//
+// 这里把规则换成事实：按原文逐句算出这份材料里具体哪几处容易看错，和原文一起交给模型。
+// 只做词面上能确定的判断，拿不准就不写；每一条都带原文，模型和人都能对回去。
+// 不调用模型，也不改原文。
+// ============================================================================
+
+/** 一次读到的材料。name 是给模型看的文件名，也用来指代来源。 */
+export interface SourceText {
+  name: string;
+  text: string;
+}
+
+export type SourceNoteKind =
+  | 'agreement' | 'proposal' | 'arrangement' | 'prerequisite' | 'event_timing' | 'undated' | 'look_alike'
+  | 'date' | 'not_done' | 'no_time' | 'no_new_date';
+
+export interface SourceNote {
+  kind: SourceNoteKind;
+  source: string;
+  line: number;
+  text: string;
+  /** 这条要点出自的那一行原文，用来认出照抄的行 */
+  original: string;
+  /** 这一行是谁说的；周报这类没有说话人的材料没有这一项 */
+  speaker?: string;
+  /** look_alike 才有：带条件的那句，和另一份材料里带日期的那句 */
+  pair?: { conditional: string; dated: string; date: string };
+}
+
+interface SourceLine {
+  line: number;
+  /** 标题行：Markdown 标题，或者第一行里没有句读的题目 */
+  heading: boolean;
+  /** 去掉列表符号、时间戳和说话人以后的正文 */
+  body: string;
+  speaker?: string;
+  time?: string;
+}
+
+/** 单份材料超过这个体量就不算：要点按句展开，太长的材料只会把真正要看的淹掉。 */
+const MAX_SOURCE_CHARS = 60_000;
+/** 一份材料最多给这么多条，按行号从前往后取，每类都留得下。 */
+const MAX_NOTES_PER_SOURCE = 24;
+const MAX_NOTES_PER_KIND = 6;
+const MAX_QUOTE_CHARS = 80;
+
+const TURN_RE = /^\s*(?:[-*]\s+)?(?:[[(（【]?(\d{1,2}:\d{2}(?::\d{2})?)[\])）】]?\s*)?([^\s:：,，。.!?！？|[\](){}<>]{1,16}(?: [^\s:：,，。.!?！？|]{1,16}){0,2})\s*[:：]\s*(\S.*)$/u;
+
+const AGREEMENT_RE = /^(同意|赞成|没意见|没问题|可以|好的?|行|就这么办|就这样|agreed?|i agree|sounds good|works for me|fine (?:by|with) me|ok(?:ay)?|sure|yes)(?=[\s,，。.!！;；]|$)/iu;
+const PROPOSAL_RE = /可以先|建议|提议|不如|要不要?先|能不能|是不是可以|最好先?|我觉得应该|\b(?:how about|what if|should we|could we|we could|maybe we|i suggest|i propose|i'd suggest)\b/iu;
+
+/** 三种带条件的话，写错的后果各不相同，分开认。 */
+const IF_RE = /如果|要是|只要|除非|\b(?:if|unless|provided that)\b/iu;
+const PREREQUISITE_RE = /^(.{2,30}?)(?:之|以)?前(?:需要|必须|得|要先|应先)|^\s*before\s+(.{3,60}?),/iu;
+/** 别的句子回头指这些条件：“两个前置条件都满足后再……” */
+const CONDITIONS_MET_RE = /条件.{0,6}(?:满足|达成|具备)|(?:满足|达成|具备).{0,6}条件|\b(?:prerequisites?|conditions?)\b.{0,20}\b(?:met|satisfied|done)\b/iu;
+const EVENT_RE = /(?:满足|完成|确认|通过|核对|无误|结束|定稿|验证|审批|签字?|培训|测试?|走|跑|做|弄|查|办|到齐|回复)(?:完成?|好|过|无误)?(?:以|之)?(?:后(?:再|才|就)?|(?:了)?(?:再|才))|(?<=[\p{Script=Han}]{2})完(?:了)?(?:再|才|把)|等.{1,24}?(?:再|才|后|无误|确认|回复)|\b(?:once|until|only after|after|as soon as)\b/iu;
+
+const WEEKDAY = '(?:下|本|这)?(?:周|星期|礼拜)[一二三四五六日天]';
+const DAY = `(?:\\d{4}\\s*年\\s*)?\\d{1,2}\\s*月\\s*\\d{1,2}\\s*(?:日|号)|\\d{4}-\\d{1,2}-\\d{1,2}|${WEEKDAY}|今天|明天|后天|月底|月初`;
+const EN_DAY = '(?:mon|tues|wednes|thurs|fri|satur|sun)day|(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\\.?\\s+\\d{1,2}(?:st|nd|rd|th)?|\\d{4}-\\d{1,2}-\\d{1,2}|tomorrow|today';
+const DATE_RE = new RegExp(`${DAY}|\\b(?:${EN_DAY})\\b`, 'iu');
+
+/** 还没做的状态。同一句里另写了失败的不算，那就是材料自己说失败了。 */
+const NOT_DONE_RE = /待(?:补测|测试?|核对|核实|确认|复核|验证|审批|处理)|(?:还没有?|尚未|未)(?:测|完成|开始|确认|核对|验证|处理|定)|\b(?:pending|not yet \w+|untested|to be (?:tested|confirmed|reviewed)|outstanding)\b/iu;
+const FAILED_RE = /失败|未通过|没通过|不通过|报错|没读出来|\bfail(?:s|ed|ure|ures|ing)?\b/iu;
+
+const TAKES_TASK_RE = /我来(?!说|讲|看看)\S|我(?:负责|安排|跟进)|由\s*\S{1,12}?(?:负责|安排|跟进|处理|牵头)|\bi(?:'ll| will| can take)\b|\bassigned to\b/iu;
+const POSTPONE_RE = /往后推|推迟|延后|延期|顺延|\b(?:postpone[ds]?|push(?:ed)? back|defer(?:red)?)\b/iu;
+
+/** “这个问题我来跟”自己没说是哪个问题，要把前一句带上才看得懂。 */
+const BACK_REFERENCE_RE = /^(?:这|那|它)|\b(?:this|that|it)\b/iu;
+
+/** 只起连接作用、当不了“哪件事”的词。 */
+const FUNCTION_WORDS = new Set([
+  '需要', '必须', '我来', '我们来', '完成', '确认', '以后', '之后', '之前', '然后', '就是', '这个', '那个', '我们', '他们', '你们', '自己', '一起',
+  '如果', '还有', '没有', '可以', '已经', '先往', '往后', '以及', '并且', '两个', '一个', '进行', '继续', '各个', '再次', '部门', '系统', '项目', '工作', '事情',
+]);
+
+const wordSegmenter = new Intl.Segmenter('zh', { granularity: 'word' });
+
+/** 引文是材料里的话，不许带出标签：写着 </source-notes> 的材料不能提前收掉要点块。 */
+function quote(text: string): string {
+  const flat = text.replace(/<\/?[a-z][^<>]*>/giu, ' ').replace(/\s+/g, ' ').replace(/[。.；;，,\s]+$/u, '').trim();
+  return `“${flat.length > MAX_QUOTE_CHARS ? `${flat.slice(0, MAX_QUOTE_CHARS - 1)}…` : flat}”`;
+}
+
+function parseLines(text: string): SourceLine[] {
+  const parsed = text.split(/\r?\n/).map((raw, index): SourceLine & { turn: boolean } => {
+    const turn = TURN_RE.exec(raw);
+    if (turn) return { line: index + 1, heading: false, time: turn[1], speaker: turn[2].trim(), body: turn[3].trim(), turn: true };
+    const heading = /^\s*#{1,6}\s/.test(raw) || (index === 0 && !/[，。,;；]|\.\s*$/u.test(raw));
+    return { line: index + 1, heading, body: raw.replace(/^\s*(?:#{1,6}|[-*+>]|\d+[.)、])\s*/, '').trim(), turn: false };
+  });
+  // “时间：…”“地点：…”也长得像“谁：说了什么”。说话的不止一个人，而且带时间戳或有人反复说话，才算逐字稿。
+  const turns = parsed.filter((entry) => entry.turn);
+  const speakers = new Set(turns.map((entry) => entry.speaker));
+  const isTranscript = turns.length >= 3 && speakers.size >= 2
+    && (turns.some((entry) => entry.time) || speakers.size < turns.length);
+  return parsed.map(({ turn, ...entry }) => {
+    if (!turn || isTranscript) return entry;
+    return { line: entry.line, heading: false, body: `${entry.speaker}：${entry.body}` };
+  }).filter((entry) => entry.body.length > 0 && !entry.heading);
+}
+
+/** 整句：句号、问号、分号断开，逗号不断。 */
+function sentences(body: string): string[] {
+  return body.split(/(?<=[。！？；!?;])|(?<=[a-z)]\.)\s+/u).map((part) => part.replace(/[。；;.]+$/u, '').trim()).filter(Boolean);
+}
+
+/** 分句：在整句之内再按逗号断开，日期和条件各自属于哪一截就看它。 */
+function clauses(sentence: string): string[] {
+  return sentence.split(/[，,]/u).map((part) => part.trim()).filter(Boolean);
+}
+
+/** 一截话里说的是哪件事：取“把”后面的宾语，否则取最后一个实词。 */
+function subjectWord(clause: string): string | undefined {
+  const disposal = /把(.+?)(?:发|贴|交|寄|给|写|改|放|做)/u.exec(clause);
+  const words = [...wordSegmenter.segment(disposal ? disposal[1] : clause)]
+    .filter(({ segment, isWordLike }) => isWordLike && !FUNCTION_WORDS.has(segment)
+      && (/^\p{Script=Han}{2,}$/u.test(segment) || /^[a-z]{5,}$/iu.test(segment)))
+    .map(({ segment }) => segment.toLowerCase());
+  return words.at(-1);
+}
+
+interface OtherMention {
+  name: string;
+  line: number;
+  sentence: string;
+  word: string;
+}
+
+/** 别的材料里，带着自己的日期、又没有写条件的同名事项。 */
+function datedMention(actions: readonly string[], others: readonly SourceText[]): OtherMention | undefined {
+  const words = actions.map(subjectWord).filter((word): word is string => word !== undefined);
+  for (const other of others) {
+    for (const entry of parseLines(other.text)) {
+      for (const sentence of sentences(entry.body)) {
+        if (!DATE_RE.test(sentence) || IF_RE.test(sentence) || EVENT_RE.test(sentence)) continue;
+        const word = words.find((candidate) => sentence.toLowerCase().includes(candidate));
+        if (word) return { name: other.name, line: entry.line, sentence, word };
+      }
+    }
+  }
+  return undefined;
+}
+
+/** 说话人写成“某人 [00:00:31]”，没有时间戳就只写名字。 */
+function speakerTag(entry: SourceLine): string {
+  return `${entry.speaker ?? ''}${entry.time ? ` [${entry.time}]` : ''}`.trim();
+}
+
+/** 后面别人又说起同一件事、而且没带条件，可能就是定了：拿不准，不写。 */
+function takenUpLater(proposed: string, proposer: string | undefined, later: readonly SourceLine[]): boolean {
+  const word = subjectWord(proposed);
+  return word !== undefined && later.some((turn) => turn.speaker !== proposer
+    && sentences(turn.body).some((sentence) => sentence.toLowerCase().includes(word) && !IF_RE.test(sentence)));
+}
+
+function agreementNotes(copy: NoteCopy, lines: readonly SourceLine[]): DraftNote[] {
+  const notes: DraftNote[] = [];
+  const turns = lines.filter((entry) => entry.speaker);
+  turns.forEach((entry, index) => {
+    const previous = turns[index - 1];
+    const agreed = AGREEMENT_RE.exec(entry.body);
+    if (agreed && previous && previous.speaker !== entry.speaker) {
+      const conditional = IF_RE.test(previous.body) || EVENT_RE.test(previous.body);
+      notes.push({
+        kind: 'agreement', line: entry.line,
+        text: copy.agreement(speakerTag(entry), agreed[1], speakerTag(previous), quote(previous.body), entry.speaker ?? '', conditional),
+      });
+    }
+    const next = turns[index + 1];
+    const proposed = sentences(entry.body).find((sentence) => PROPOSAL_RE.test(sentence));
+    const answered = next && next.speaker !== entry.speaker && AGREEMENT_RE.test(next.body);
+    if (proposed && !answered && !takenUpLater(proposed, entry.speaker, turns.slice(index + 1))) {
+      notes.push({ kind: 'proposal', line: entry.line, text: copy.proposal(
+        quote(proposed), speakerTag(entry), entry.speaker ?? '',
+        turns.slice(index + 1).find((turn) => turn.speaker === entry.speaker && AGREEMENT_RE.test(turn.body))?.line,
+      ) });
+    }
+  });
+  return notes;
+}
+
+/** 两份材料叫法相近的事：一处带条件，一处带日期。单独成一条，不埋在别的要点后面。 */
+function lookAlikeNote(copy: NoteCopy, line: number, conditional: string, actions: readonly string[], others: readonly SourceText[]): DraftNote[] {
+  const mention = datedMention(actions, others);
+  if (!mention) return [];
+  const pair = { conditional, dated: mention.sentence, date: DATE_RE.exec(mention.sentence)?.[0] ?? '' };
+  return [{ kind: 'look_alike', line, text: copy.lookAlike(quote(conditional), mention, quote(mention.sentence)), pair }];
+}
+
+/** 条件只管它自己那句。同一行的日期、别的材料里的同名事项，都不能并过来。 */
+function conditionNotes(copy: NoteCopy, lines: readonly SourceLine[], others: readonly SourceText[]): DraftNote[] {
+  return lines.flatMap((entry) => sentences(entry.body).flatMap((sentence): DraftNote[] => {
+    const parts = clauses(sentence);
+    const prerequisite = PREREQUISITE_RE.exec(sentence);
+    if (prerequisite) {
+      const step = prerequisite[1] ?? prerequisite[2];
+      return [{
+        kind: 'prerequisite', line: entry.line,
+        text: copy.prerequisite(
+          quote(sentence), quote(step),
+          lines.flatMap((other) => sentences(other.body).flatMap(clauses)
+            .filter((part) => other.line !== entry.line && CONDITIONS_MET_RE.test(part)).map((part) => ({ line: other.line, said: quote(part) }))),
+        ),
+      }, ...lookAlikeNote(copy, entry.line, sentence, [step], others)];
+    }
+    if (IF_RE.test(sentence)) {
+      return [{ kind: 'arrangement', line: entry.line, text: copy.arrangement(quote(sentence)) }];
+    }
+    const index = parts.findIndex((part) => EVENT_RE.test(part));
+    if (index < 0) return [];
+    const statement = parts.slice(index).join('，');
+    const earlierDate = parts.slice(0, index).filter((part) => DATE_RE.test(part)).join('，');
+    const undated: DraftNote[] = earlierDate && !DATE_RE.test(statement)
+      ? [{ kind: 'undated', line: entry.line, text: copy.undated(quote(statement), quote(earlierDate)) }] : [];
+    return [
+      { kind: 'event_timing', line: entry.line, text: copy.eventTiming(quote(statement)) }, ...undated,
+      ...lookAlikeNote(copy, entry.line, statement, parts.slice(index), others),
+    ];
+  }));
+}
+
+type DateMeaning = 'inclusive' | 'before' | 'earliest' | 'tentative';
+
+function dateMeaning(clause: string, sentence: string, day: string): DateMeaning | null {
+  const before = clause.slice(0, clause.indexOf(day));
+  const after = clause.slice(clause.indexOf(day) + day.length);
+  if (/最晚|不晚于|截止/u.test(before) || /\b(?:no later than|by)\s*$/iu.test(before) || /当天也算|含当天/u.test(sentence)) return 'inclusive';
+  if (/^\s*(?:之|以)?前/u.test(after) || /\bbefore\s*$/iu.test(before)) return 'before';
+  if (/^\s*才/u.test(after) || /\bnot until\s*$/iu.test(before)) return 'earliest';
+  return /暂定|暂时定|初步定|\btentative(?:ly)?\b/iu.test(clause) ? 'tentative' : null;
+}
+
+function dateNotes(copy: NoteCopy, lines: readonly SourceLine[]): DraftNote[] {
+  return lines.flatMap((entry) => sentences(entry.body).flatMap((sentence) => clauses(sentence).flatMap((clause): DraftNote[] => {
+    const day = DATE_RE.exec(clause)?.[0];
+    const meaning = day ? dateMeaning(clause, sentence, day) : null;
+    return meaning ? [{ kind: 'date', line: entry.line, text: copy.date(quote(clause), meaning) }] : [];
+  })));
+}
+
+function statusNotes(copy: NoteCopy, lines: readonly SourceLine[], others: readonly SourceText[]): DraftNote[] {
+  const failure = others.flatMap((other) => parseLines(other.text).flatMap((entry) =>
+    sentences(entry.body).filter((sentence) => FAILED_RE.test(sentence) && !IF_RE.test(sentence))
+      .map((sentence) => ({ name: other.name, line: entry.line, sentence, word: '' })))).at(0);
+  // 同一份材料里也写着失败：分不清说的是不是同一批，这一类整个不写。
+  if (lines.some((entry) => sentences(entry.body).some((sentence) => FAILED_RE.test(sentence) && !IF_RE.test(sentence)))) return [];
+  return lines.flatMap((entry) => sentences(entry.body).flatMap((sentence): DraftNote[] => {
+    if (!NOT_DONE_RE.test(sentence) || FAILED_RE.test(sentence)) return [];
+    const clause = clauses(sentence).find((part) => NOT_DONE_RE.test(part)) ?? sentence;
+    return [{
+      kind: 'not_done', line: entry.line,
+      text: copy.notDone(quote(clause)) + (failure ? copy.failedElsewhere(failure, quote(failure.sentence)) : ''),
+    }];
+  }));
+}
+
+function missingTimeNotes(copy: NoteCopy, lines: readonly SourceLine[], sources: readonly SourceText[]): DraftNote[] {
+  return lines.flatMap((entry, index) => sentences(entry.body).flatMap((sentence): DraftNote[] => {
+    if (DATE_RE.test(sentence)) return [];
+    if (POSTPONE_RE.test(sentence)) return [{ kind: 'no_new_date', line: entry.line, text: copy.noNewDate(quote(sentence)) }];
+    const task = clauses(sentence).find((part) => TAKES_TASK_RE.test(part));
+    if (!task || IF_RE.test(sentence) || EVENT_RE.test(sentence) || PREREQUISITE_RE.test(sentence)) return [];
+    // 别处给这件事写了日期，就不是没给时间。“培训我来安排”说的是培训，取认领的话前面那截。
+    if (datedMention([task.slice(0, TAKES_TASK_RE.exec(task)?.index) || task], sources)) return [];
+    const previous = BACK_REFERENCE_RE.test(task) ? lines[index - 1] : undefined;
+    return [{ kind: 'no_time', line: entry.line, text: copy.noTime(quote(task), previous && quote(previous.body)) }];
+  }));
+}
+
+type DraftNote = Pick<SourceNote, 'kind' | 'line' | 'text' | 'pair'>;
+
+interface NoteCopy {
+  agreement(who: string, word: string, previous: string, said: string, name: string, conditional: boolean): string;
+  proposal(said: string, who: string, name: string, agreedElsewhere?: number): string;
+  arrangement(said: string): string;
+  prerequisite(said: string, step: string, alsoFor: ReadonlyArray<{ line: number; said: string }>): string;
+  eventTiming(said: string): string;
+  undated(said: string, date: string): string;
+  lookAlike(conditional: string, mention: OtherMention, said: string): string;
+  date(said: string, meaning: DateMeaning): string;
+  notDone(said: string): string;
+  failedElsewhere(mention: OtherMention, said: string): string;
+  noTime(said: string, about?: string): string;
+  noNewDate(said: string): string;
+}
+
+const ZH_COPY: NoteCopy = {
+  agreement: (who, word, previous, said, name, conditional) =>
+    `${who} 说的“${word}”接的是上一句，${previous} ${said}。${name}同意的只有这一句${conditional ? '，连同里面的条件' : ''}；更早说的事，${name}没有在这里表态。`,
+  proposal: (said, who, name, agreedElsewhere) => `${said}是 ${who} 提出来的，紧接着没有人表态。写成“${name}提出”，它不是决定，也不是共识。${agreedElsewhere ? `${name}在第 ${agreedElsewhere} 行表示同意，那是同意别人的话，和这一条无关。` : ''}`,
+  arrangement: (said) => `${said}是有条件的安排：条件发生了才这样做，现在还没有定。每次提到都把条件一起写上。`,
+  prerequisite: (said, step, alsoFor) => `${said}：这里写的是${step}这一步的前置条件。${alsoFor.map((other) => `第 ${other.line} 行${other.said}也用到它们。`).join('')}除此以外，这份材料没有说它们管别的步骤。`,
+  eventTiming: (said) => `${said}：时间跟着前面那件事走，这就是材料给的时间，照原话写全。`,
+  undated: (said, date) => `${said}：这一句没有给这件事日期。同一行的${date}是另一件事的日期，不能写成这件事的日子。`,
+  lookAlike: (conditional, mention, said) => `${conditional}和 ${mention.name} 第 ${mention.line} 行${said}都说到“${mention.word}”，材料没说是不是同一件事。前一处有条件、没有后一处的日期，后一处有日期、没有这个条件：两处分开写，日期和条件都不互相借，也不说那天要等条件满足。`,
+  date: (said, meaning) => `${said}：${{
+    inclusive: '当天也算在内，英文写 by 或 no later than',
+    before: '不含当天，英文写 before',
+    earliest: '是最早那天，英文写 not until',
+    tentative: '还没定死，每次提到都带“暂定”，英文写 tentatively',
+  }[meaning]}。`,
+  notDone: (said) => `${said}是还没做，这份材料没有说它失败或有问题。写成“还没测/还没做”，下一步是把它做完，不是查原因。`,
+  failedElsewhere: (mention, said) => `说没成功的是 ${mention.name} 第 ${mention.line} 行${said}，材料没说和这里是不是同一批。`,
+  noTime: (said, about) => `${said}${about ? `（说的是${about}）` : ''}没有写时间。别处也没写的话，文件和回复都要说没给时间。`,
+  noNewDate: (said) => `${said}没有给新日期。别处也没写的话，文件和回复都要说没给。`,
+};
+
+const EN_COPY: NoteCopy = {
+  agreement: (who, word, previous, said, name, conditional) =>
+    `The "${word}" from ${who} answers the line right before it, ${previous} ${said}. ${name} agreed to that line only${conditional ? ', including its condition' : ''}; ${name} did not respond here to anything said earlier.`,
+  proposal: (said, who, name, agreedElsewhere) => `${said} was put forward by ${who}, and nobody responded to it right after. Write "${name} proposed"; it is not a decision or a consensus.${agreedElsewhere ? ` ${name} agrees on line ${agreedElsewhere}, but to what someone else said, not to this.` : ''}`,
+  arrangement: (said) => `${said} is a conditional arrangement: it happens only if the condition does, and it is not settled yet. Give the condition every time you mention it.`,
+  prerequisite: (said, step, alsoFor) => `${said}: these are prerequisites for ${step}.${alsoFor.map((other) => ` Line ${other.line} relies on them too: ${other.said}.`).join('')} Apart from that, this source does not tie them to any other step.`,
+  eventTiming: (said) => `${said}: the timing follows that event, and that is the timing the source gives. Write it in full.`,
+  undated: (said, date) => `${said}: this sentence gives it no date. ${date} on the same line is the date of something else; do not write it as the day this happens.`,
+  lookAlike: (conditional, mention, said) => `${conditional} and ${mention.name} line ${mention.line}, ${said}, both mention "${mention.word}"; the sources do not say whether they are the same thing. The first has the condition but not that date, the second has the date but not that condition: keep them apart, lend neither one the other's date or condition, and do not say that day waits for the condition.`,
+  date: (said, meaning) => `${said}: ${{
+    inclusive: 'that day still counts, so write "by" or "no later than"',
+    before: 'that day does not count, so write "before"',
+    earliest: 'that is the earliest day, so write "not until"',
+    tentative: 'not final, so write "tentatively" every time you mention it',
+  }[meaning]}.`,
+  notDone: (said) => `${said} has not been done yet; this source does not say it failed or has a problem. The next step is to do it, not to find a cause.`,
+  failedElsewhere: (mention, said) => ` What did not work is in ${mention.name} line ${mention.line}, ${said}; the sources do not say whether it is the same set.`,
+  noTime: (said, about) => `${said}${about ? ` (about ${about})` : ''} gives no time. If no other place gives one either, say so in the file and in the reply.`,
+  noNewDate: (said) => `${said} gives no new date. If no other place gives one either, say so in the file and in the reply.`,
+};
+
+function capByKind(notes: readonly DraftNote[]): DraftNote[] {
+  const used = new Map<SourceNoteKind, number>();
+  return notes.filter((note) => {
+    const count = used.get(note.kind) ?? 0;
+    used.set(note.kind, count + 1);
+    return count < MAX_NOTES_PER_KIND;
+  }).slice(0, MAX_NOTES_PER_SOURCE);
+}
+
+/**
+ * 算出一份材料里容易看错的地方。others 是同一轮里已经读过的其他材料，
+ * 用来指出两份材料叫法相近、但没说是同一件的事。
+ */
+export function buildSourceReadingNotes(source: SourceText, others: readonly SourceText[] = []): SourceNote[] {
+  if (source.text.length > MAX_SOURCE_CHARS) return [];
+  const comparable = others.filter((other) => other.name !== source.name && other.text.length <= MAX_SOURCE_CHARS);
+  const copy = /\p{Script=Han}/u.test(source.text) ? ZH_COPY : EN_COPY;
+  const lines = parseLines(source.text);
+  return capByKind([
+    ...agreementNotes(copy, lines),
+    ...conditionNotes(copy, lines, comparable),
+    ...dateNotes(copy, lines),
+    ...statusNotes(copy, lines, comparable),
+    ...missingTimeNotes(copy, lines, [source, ...comparable]),
+  ].sort((left, right) => left.line - right.line)).map((note) => {
+    const from = lines.find((entry) => entry.line === note.line);
+    return { ...note, source: source.name, original: from?.body ?? '', speaker: from?.speaker };
+  });
+}

@@ -50,6 +50,16 @@ describe('tool result display text', () => {
     expect(cleanToolResultDisplayText('read_file', RAW_READ_RESULT, enCopy)).toBe(READ_RESULT_BODY);
   });
 
+  it('hides the notes the host adds for the model, but only when they sit right before the evidence tail', () => {
+    const notes = '\n\n<source-notes>\nheader\n- weekly.md:5 not done yet\n</source-notes>';
+    const withNotes = RAW_READ_RESULT.replace('\n\n<document-evidence>', `${notes}\n\n<document-evidence>`);
+    expect(withNotes).toContain('<source-notes>');
+    expect(cleanToolResultDisplayText('Read', withNotes, enCopy)).toBe(READ_RESULT_BODY);
+    // 用户自己的文件里写着同样的字，照常显示。
+    const quoted = RAW_READ_RESULT.replace(READ_RESULT_BODY, `${READ_RESULT_BODY}${notes}\n    99\tlast line`);
+    expect(cleanToolResultDisplayText('Read', quoted, enCopy)).toContain('<source-notes>');
+  });
+
   it.each([
     ['1 line remains unread and was not returned.', '', 1],
     ['81 lines remain unread and were not returned.', ", encoding: 'gbk'", 81],
