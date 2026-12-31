@@ -470,26 +470,44 @@ const cases = [
   { leg: 'missing', request: both, inputs: [], outputs: pair, writes: [actions], expected: [] },
   { leg: 'complete', request: both, inputs: [], outputs: pair, writes: [actions, pdf], expected: [actions, pdf] },
 ];
+const bothZh = '做一份 CSV 和一份 PDF，CSV 存为 actions.csv';
+const variants = [
+  { ...cases[0], leg: 'separate-zh', request: '用 camera.jpg 另做一张商品展示图' },
+  { ...cases[0], leg: 'produce-zh', request: '用 camera.jpg 出一张商品展示图' },
+  { ...cases[0], leg: 'turn', request: 'Turn camera.jpg into a product showcase image' },
+  { ...cases[0], leg: 'use', request: 'Use camera.jpg for a new showcase image' },
+  { ...cases[1], leg: 'overwrite-zh', request: '把 camera.jpg 缩小后直接覆盖原图 camera.jpg' },
+  { ...cases[1], leg: 'edit-zh', request: '把 camera.jpg 调亮一点，直接改原图' },
+  { ...cases[1], leg: 'overwrite', request: 'Make camera.jpg brighter and overwrite the original' },
+  { ...cases[2], leg: 'dual-zh', request: '生成两份 CSV：notes.csv 和 meeting-actions.csv' },
+  { ...cases[2], leg: 'save-zh', request: '把行动项分别存成 notes.csv 和 meeting-actions.csv' },
+  { ...cases[2], leg: 'dual-absent' },
+  { ...cases[3], leg: 'convert-zh', request: '把 notes.csv 转成 meeting-actions.csv，保留原文件' },
+  { ...cases[3], leg: 'from', request: 'Create meeting-actions.csv from notes.csv' },
+  { ...cases[5], leg: 'missing-zh', request: bothZh },
+  { ...cases[6], leg: 'complete-zh', request: bothZh },
+];
 const originalCsv = 'owner,action\nAlex,Send draft\n';
 const changedCsv = 'action,owner\nSend draft,Alex\n';
 const oldCsv = 'action,owner\nOld task,Avery\n';
 const digest = (value: string | Buffer) => createHash('sha256').update(value).digest('hex');
 
 describe.each([true, false])('delegate_task empty final bound=%s', bound => {
-  it.each(cases)('$leg', async ({ leg, request, inputs, outputs, writes, expected }) => {
+  it.each(bound ? cases : [...cases, ...variants])('$leg', async ({ leg, request, inputs, outputs, writes, expected }) => {
     host.workspace = mkdtempSync(join(tmpdir(), 'intent-'));
     const pathOf = (name: string) => join(host.workspace, name);
+    const multiFormat = request === both || request === bothZh;
     const photo = writes.includes(camera);
-    const names = photo ? [camera] : request === both ? [actions, pdf] : [notes, meeting];
+    const names = photo ? [camera] : multiFormat ? [actions, pdf] : [notes, meeting];
     const hashes = () => Object.fromEntries(names.map(name => [name,
       existsSync(pathOf(name)) ? digest(readFileSync(pathOf(name))) : null]));
     if (photo) writeFileSync(pathOf(camera), readFileSync('tests/fixtures/background-output/camera.jpg'));
-    else if (request !== both) writeFileSync(pathOf(notes), originalCsv);
+    else if (!multiFormat && leg !== 'dual-absent') writeFileSync(pathOf(notes), originalCsv);
     if (leg === 'stale') writeFileSync(pathOf(meeting), oldCsv);
     const before = hashes();
     expect(before).toEqual(photo ? { [camera]: '188ce69a86f99be96b029929f40d8895e6b1b062b3d7ed851f9508188f119060' }
-      : request === both ? { [actions]: null, [pdf]: null }
-        : { [notes]: digest(originalCsv), [meeting]: leg === 'stale' ? digest(oldCsv) : null });
+      : multiFormat ? { [actions]: null, [pdf]: null }
+        : { [notes]: leg === 'dual-absent' ? null : digest(originalCsv), [meeting]: leg === 'stale' ? digest(oldCsv) : null });
 
     const timestamp = Date.now() - 1;
     host.toolMessages = [{ id: 'request', role: 'user', content: request, timestamp }];
@@ -507,19 +525,19 @@ describe.each([true, false])('delegate_task empty final bound=%s', bound => {
     }
     host.duringRun = () => {
       writeFileSync(pathOf(writes[0]), photo ? readFileSync('tests/fixtures/background-output/edited.jpg')
-        : request === both ? originalCsv : changedCsv);
+        : multiFormat ? originalCsv : changedCsv);
       if (writes.includes(pdf)) writeFileSync(pathOf(pdf), readFileSync('tests/fixtures/folder-attachment/scan-contract.pdf'));
       // Linux can stamp a synchronous write with the previous clock tick.
       // Stamp only the simulated producer writes, never the pre-staged source or stale target.
       const writtenAt = new Date();
       for (const name of writes) utimesSync(pathOf(name), writtenAt, writtenAt);
     };
-    const files = bound ? expected : leg === 'stale' ? [] : writes.slice(0, 1);
+    const files = expected;
     const status = files.length ? 'completed' : 'failed';
     const result = await project(status, bound ? { outputs, inputs } : {});
     const after = hashes();
     expect(after).toEqual(photo ? { [camera]: '3bb9a064a79d834361b7e688d3368bad04d06f49835500e098488af5135b6b94' }
-      : request === both ? { [actions]: digest(originalCsv), [pdf]: writes.includes(pdf)
+      : multiFormat ? { [actions]: digest(originalCsv), [pdf]: writes.includes(pdf)
         ? '62ff74f885576e9b39e6855cdae10ba7963361249dc6f940100ed3a36e84a54b' : null }
         : { ...before, [writes[0]]: digest(changedCsv) });
     expect(host.toolMessages[0].content).toBe(buildDelegatedTaskPrompt(request, request));
@@ -540,7 +558,7 @@ describe.each([true, false])('delegate_task empty final bound=%s', bound => {
     const checks = host.logger.info.mock.calls.map(call => call[1]).filter(data => data?.event === 'deliverable_slot_check');
     expect(checks).toHaveLength(bound ? outputs.length : 0);
     if (!bound) expect(host.logger.info).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({ event: 'deliverable_binding_absent' }));
-    if (process.env.NEO_OUTPUT_EVIDENCE) process.stdout.write(JSON.stringify({ leg, bound, before, after, checks, event: result.event.type,
+    if (process.env.NEO_OUTPUT_EVIDENCE) process.stdout.write(JSON.stringify({ leg, request, bound, before, after, checks, event: result.event.type,
       requestedWrite: (result.event.data as { requestedWrite?: { files: { path: string }[] } }).requestedWrite?.files.map(file => basename(file.path)),
       status: result.stored.status, refs: result.stored.outputRefs.map(ref => ref.label), card: result.parentChat }) + '\n');
   });
