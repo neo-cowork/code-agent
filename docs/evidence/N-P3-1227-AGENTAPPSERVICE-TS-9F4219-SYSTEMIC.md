@@ -321,3 +321,90 @@ eslint.config.js:246,265,274 的 1000 有效行规则和既有豁免未动。age
 - 云端未挂载 mini 工具与订阅，按云端交付规则提交草稿。无私人数据取回。没有把独立的 Web 或 SQLite 测试当作实机替代。
 - 无开放数据库和已开放但读取失败分开处理，前者保持已有死宿主测试行为。缺少安全目录仍按原策略关闭。编辑输入按 Web 既有规则跳过原参数恢复；不改变授权、配对、云审批、wake、cron、飞书、文案或注册方式。
 - 保留同步测试替身，主机调用在 src/host/ipc/agent.ipc.ts:109–125,189–192,425–430 统一等待，src/host/app/agentAppService.ts:1051–1070 保留未处理异常。src/host/agent/parkedApprovalResume.ts:74–80,114–145,260–270 只在认领前读异常时返回 retry。认领后异常不自动重放。
+
+## Rework r2 (2026-12-30)
+
+本轮运行 ID 为 R2-5525，测试版本 `febccaf0b906fc6d593809c4c798839daaf00d22`，Node v24.22.3。起点为 #5525 分支尖端，本次 fetch 的 origin/main 为 `0dd143418be72a8025b55912eb501e9d93a4c43b`。未合并主线，仅追加证据。原验收引文、用例输入、预期、观察值和自检保留在本文件第 7–322 行。
+
+### 未运行 · G1 / ② d4bc44c099b43a34 / ④
+
+两轮窗口分别为上次云端验收和本次 R2。每轮计划 ZH、EN 各一次，实际启动 0/2 → 0/2。执行成功率和重复写入率均无样本。第 40 行的主机读数不能证明 Web 重启体验。
+
+| 运行 ID | 输入 | 预期 | 观察 |
+| --- | --- | --- | --- |
+| R2-5525-ZH | 第 142 行原提示，独立中文实例 | 重启后同会话同请求，点一次「允许一次」，Web 返回 resumed=executed，原文下仅新增一行 Review complete | NOT_RUN，未发起会话 |
+| R2-5525-EN | 第 143 行原提示，独立英文实例 | 同样恢复，点一次 Allow once，响应和文件预期同上 | NOT_RUN，未发起会话 |
+
+R2-5525-ENV，按题定位置用 `test -r` 检查工具和配置，并只判断 XIAOMI_API_KEY 是否设置。原始输出 `/tmp/5525-env:1–6` 如下。
+
+```text
+missing mq-focus.py
+missing neo-realrun.mjs
+missing REALRUN-RECIPE.md
+missing realrun-dev-model
+missing .env
+unset
+```
+
+目标 xiaomi / neohorse-1.5-flash-preview 未解析。两种语言均无工作区、文件、delegate_task 或 Bash 调用、permission_request、pending_approvals 行、卡片、决定、原始回复、截图或文件差异。无可审查的名称、状态、错误或泄漏。未采用替代路由、付费回退或自动审批。G1 保持开放。
+
+- [ ] ②、④ 待具备指定订阅和工具的 mini 执行。mq-focus.py 未运行。
+- [ ] NOT_RUN gates:fast / private-inputs / mini。按第 305 行命令在根目录探测一次，R2-5525-P 标准输出第 1 行为 `MISSING`。交付 HEAD 仍需下游验证。
+- [ ] 最终 HEAD 的 CI 和队列按需生成的 prompt receipt 待核。CI 仅证明实际执行的任务。未改模型输入、界面或交互，未跑 Playwright 或全仓门。
+
+### 通过 · ① 79eff5f9ed7281ca / ③ / ⑤
+
+R2-5525-tests 沿用①、③原输入及断言。预期两条注册路由等待实际决定，读失败保留 pending 且零派发，重试一次只执行一次。实测 32/32 主机案例通过。Web 分类及渲染分别验证，未连接真实订阅。⑤ 保留第 60–135 行 M1、M2 红绿记录，本轮没有进一步修复，未重复变异。
+
+| 本轮原始文件 /tmp/5525-tests 行号（按文件名筛选） | 通过数 |
+| --- | --- |
+| agent.parkedApproval.realSqlite 6182–7152，agent.domain.ipc 7254–7263 | 32 + 10 |
+| parkedApprovalResume 5894–5985，recoveredRun 159–3591，wakeRejoin 515–5784 | 19 + 27 + 34 |
+| parkedApprovalResumeDelivery 7361–7364，parkedApprovalStorageFailure 7439–7440 | 4 + 2 |
+| decisionSlot.parkedApprovals 7153–7173，cronApprovalBridge 5816–6011 | 21 + 6 |
+
+本地共 155 通过，0 失败，0 跳过。证据档位为 static-contract、hermetic-protocol、fault-injection。与上轮分开计数。
+
+```sh
+npm run typecheck
+npx vitest run --maxWorkers=2 tests/unit/ipc/agent.parkedApproval.realSqlite.test.ts tests/unit/ipc/agent.domain.ipc.test.ts tests/unit/agent/parkedApprovalResume.test.ts tests/unit/agent/parkedApprovalResume.recoveredRun.realSqlite.test.ts tests/unit/web/parkedApprovalResumeDelivery.test.ts tests/unit/web/parkedApprovalStorageFailure.test.ts tests/renderer/components/decisionSlot.parkedApprovals.test.tsx tests/unit/cron/cronApprovalBridge.test.ts tests/unit/agent/wakeRejoin.realSqlite.test.ts --reporter=verbose
+npx eslint $(git diff --name-only origin/main...HEAD -- '*.ts')
+node scripts/host-chinese-error-ratchet.mjs
+node scripts/attention-budget-ratchet.mjs
+PROMPT_RECEIPTS=1 npx tsx scripts/check-prompt-gate-evidence.ts --receipt-path
+npm run build:renderer
+```
+
+预期均退出 0。以下按顺序摘自 `/tmp/5525-` 前缀的 type:1–5、lint:1、host:1–5、attention:1–5、receipt:1–2、tests:7442–7445,7451、renderer:366–367。
+
+```text
+
+> code-agent@0.35.0 typecheck
+> node node_modules/typescript7/bin/tsc --noEmit
+
+type exit 0
+lint exit 0
+[host-chinese-error-ratchet] 扫描 607 个 host 源文件
+[host-chinese-error-ratchet] 中文 error 字面量 current=138 baseline=146
+[host-chinese-error-ratchet] 同步通道桥出站 send 调用 5 个，内联中文 current=0 baseline=0
+[host-chinese-error-ratchet] ✓ 低于基线 8 个；由队列基线单统一处理，单卡未删中文 error 文案时不要改动基线
+host exit 0
+[attention-budget-ratchet] 扫描 22 个命中文件、114 个 injectSystemMessage/injectAdvisoryTailMessage 调用
+[attention-budget-ratchet] 本地无守卫静态注入总量 current=86 baseline=86
+[attention-budget-ratchet] 实时语音条件路径 current=103 baseline=103 tolerance=±10%
+[attention-budget-ratchet] ✓ 注入点计数、无守卫静态总量与语音固定开销均未超基线
+attention exit 0
+docs/eval/prompt-receipts/b723dc476b23baf5f0a3562d3795bcfd64db2208dfd0308e98711ba003d81623.json
+receipt exit 0
+ Test Files  9 passed (9)
+      Tests  155 passed (155)
+   Start at  00:53:48
+   Duration  335.77s (transform 64%, import 27%, tests 8%, environment 1%)
+tests exit 0
+✓ built in 33.50s
+renderer exit 0
+```
+
+### 失败与诊断
+
+无失败用例。初次 npm ci 镜像请求失败，npm debug 日志 2026-12-31T00_48_34_982Z-debug-0.log:2726 为 `2725 http fetch GET 403 https://registry.npmmirror.com/wmf/-/wmf-1.0.2.tgz 2702ms (cache skip)`。终止该安装后按 .agents/environment.json 使用 `npm ci --ignore-scripts --replace-registry-host=always --no-audit` 和 `npm run rebuild-native:system`，/tmp/5525-install:10,17 为 `added 1347 packages in 3m` 和 `[rebuild-native-system] better-sqlite3 Node-API smoke passed on v24.22.3`。/tmp/5525-tests:770–774 的 wake-session 遥测记录报 `TELEMETRY_SESSION_INSERT_FAILED`、`The database connection is not open`，/tmp/5525-renderer:359–364 有大包和动态导入警告。未改动这些范围外的代码。
