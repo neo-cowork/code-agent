@@ -270,3 +270,74 @@ Pending full fast gate on delivered HEAD, mini focus wrapper, both mini Web tria
 ## 任务书缺什么、我假设了什么
 
 The cloud overrides govern delivery. No mini inputs or dispatcher here. I used the permitted draft route and kept the Chinese-only wording. The stability lane exception for src/host/services/commandCenter/delegationGuidance.ts is necessary because both delegated entry points receive that shared instruction. Regression scope includes the command center, skill resolution, Bash, denial and report/header suites. No changes to workflow files, permissions, sandbox logic, status projection, deliverable checks or the Excel bridge. Evidence classes are static-contract, hermetic-protocol and fault-injection. Real-runtime is outstanding.
+
+## Collector rework for PR #5554
+
+Receipt `bec787e7-f263-4da6-98dd-74d683bf6387`. Run group `5554`, Linux Node v24.22.3, tested commit `ef7d6d0c73952067cafaebfd614fb89c67412115` on the requested `bcef7573f227929ad41aa4eec9454c055312cfd7` tip. Fetched main remains `8e6f23b708908177c4bf321951ed49ab6f7b8437`. Only the test and this appended evidence differ from the prior submission. Log names below are cloud-local run IDs with original line numbers. Excerpts are retained here.
+
+### Passed · 7445dc36bc2dbe58 [③] hermetic-protocol and fault-injection
+
+`tests/unit/tools/modules/shell/managedPythonEnv.test.ts:88–107` exercises both listed files in one test. `src/host/services/commandCenter/delegationGuidance.ts:131,143` receives the draft `Use python3 and pip install to create a PPT` with the exact user request 「把 sales-rr58.xlsx 做成 10 页 PPT」. The test extracts the quoted interpreter from the real prompt and uses it in a stdin command importing openpyxl and pptx. `src/host/tools/modules/shell/managedPythonEnv.ts:91–119,49–56` handles the command in an isolated data directory. Expected and observed on restoration: `"$NEO_PYTHON"`, pending through the next event loop turn, no refusal after the injected installer writes its fixture, exact managed path injected, one installer call. No model, package download or child process in this case.
+
+## 反向变异
+
+Both expected failures below used the same test and command as the restored pass. The nine other cases were filtered by name. For 5554-rule I deleted the interpreter sentence at delegationGuidance.ts:131. After copying back the backups, for 5554-wait I made waitForManagedPython return null immediately at managedPythonEnv.ts:95. Both files were restored from copies again before 5554-green. The working tree had no production diff.
+
+```text
+npx vitest run tests/unit/tools/modules/shell/managedPythonEnv.test.ts -t 'interpreter named by delegated workbook guidance' --reporter verbose
+/tmp/5554-rule:4: × tests/unit/tools/modules/shell/managedPythonEnv.test.ts > applyManagedPython (unit) > waits for first install of the interpreter named by delegated workbook guidance 20ms
+/tmp/5554-rule:19:AssertionError: expected undefined to be '"$NEO_PYTHON"' // Object.is equality
+/tmp/5554-rule:27: ❯ tests/unit/tools/modules/shell/managedPythonEnv.test.ts:91:25
+/tmp/5554-rule:39:      Tests  1 failed | 9 skipped (10)
+/tmp/5554-wait:4: × tests/unit/tools/modules/shell/managedPythonEnv.test.ts > applyManagedPython (unit) > waits for first install of the interpreter named by delegated workbook guidance 23ms
+/tmp/5554-wait:19:AssertionError: expected null to be 'still waiting' // Object.is equality
+/tmp/5554-wait:27: ❯ tests/unit/tools/modules/shell/managedPythonEnv.test.ts:99:51
+/tmp/5554-wait:39:      Tests  1 failed | 9 skipped (10)
+/tmp/5554-green:4: ✓ tests/unit/tools/modules/shell/managedPythonEnv.test.ts > applyManagedPython (unit) > waits for first install of the interpreter named by delegated workbook guidance 16ms
+/tmp/5554-green:16:      Tests  1 passed | 9 skipped (10)
+```
+
+### Public checks on the restored tree
+
+Initial bootstrap saw HTTP 403 from registry.npmmirror.com and was stopped. The repository registry override recovered with `npm ci --replace-registry-host=always --ignore-scripts --no-audit` and `npm run rebuild-native:system`. The single private input probe used the command recorded above. /tmp/5554-probe:1 returned `MISSING`.
+
+```text
+npm run typecheck
+npx vitest run tests/unit/tools/modules/shell/managedPythonEnv.test.ts tests/unit/services/commandCenter/delegatedWorkbookDeck.test.ts tests/unit/tools/modules/shell/bash.managedPythonWait.test.ts tests/unit/tools/toolExecutor.goalDenial.test.ts tests/unit/tools/toolExecutor.crossToolDenial.test.ts tests/unit/security/denialRegistry.test.ts tests/unit/task/deliveredTaskReportFailure.test.ts tests/renderer/hooks/overviewRunHeader.childTerminal.test.ts tests/unit/services/skills/delegatedPromptSkillAliasGate.test.ts --reporter verbose
+npx eslint $(git diff --name-only origin/main...HEAD -- '*.ts')
+node scripts/host-chinese-error-ratchet.mjs
+node scripts/attention-budget-ratchet.mjs
+npm run -s check:snapshot-replay-sync
+npx tsx scripts/check-prompt-gate-evidence.ts --receipt-path
+/tmp/5554-tests:1164: ✓ tests/unit/tools/toolExecutor.goalDenial.test.ts > same-goal denial at the ToolExecutor ask boundary > keeps managed Python approval sticky after an outside write denial until a new message 258ms
+/tmp/5554-tests:10894: ✓ tests/unit/task/deliveredTaskReportFailure.test.ts > the task result decides the session status when its report turn fails > completed task + model_error report settles as completed and keeps the note 112ms
+/tmp/5554-tests:11266: ✓ tests/unit/task/deliveredTaskReportFailure.test.ts > the task result decides the session status when its report turn fails > missing requested files stay failed after a model_error report 62ms
+/tmp/5554-tests:11267: ✓ tests/unit/task/deliveredTaskReportFailure.test.ts > the task result decides the session status when its report turn fails > missing requested files stay failed after a no_output report 59ms
+/tmp/5554-tests:11350: ✓ tests/renderer/hooks/overviewRunHeader.childTerminal.test.ts > task header takes the terminal of the background work this turn handed off > ③ a single running delegated task keeps the header live with no child count, then completed switches terminal 1ms
+/tmp/5554-tests:11686: ✓ tests/unit/tools/modules/shell/managedPythonEnv.test.ts > applyManagedPython (unit) > waits for first install of the interpreter named by delegated workbook guidance 13ms
+/tmp/5554-tests:49502: Test Files  9 passed (9)
+/tmp/5554-tests:49503:      Tests  398 passed (398)
+/tmp/5554-tests:49505:   Duration  66.83s (transform 44%, tests 35%, import 20%)
+/tmp/5554-type:2:> code-agent@0.35.0 typecheck
+/tmp/5554-type:3:> node node_modules/typescript7/bin/tsc --noEmit
+/tmp/5554-host:1:[host-chinese-error-ratchet] 扫描 607 个 host 源文件
+/tmp/5554-host:2:[host-chinese-error-ratchet] 中文 error 字面量 current=138 baseline=146
+/tmp/5554-host:3:[host-chinese-error-ratchet] 同步通道桥出站 send 调用 5 个，内联中文 current=0 baseline=0
+/tmp/5554-host:4:[host-chinese-error-ratchet] ✓ 低于基线 8 个；由队列基线单统一处理，单卡未删中文 error 文案时不要改动基线
+/tmp/5554-attention:1:[attention-budget-ratchet] 扫描 22 个命中文件、114 个 injectSystemMessage/injectAdvisoryTailMessage 调用
+/tmp/5554-attention:2:[attention-budget-ratchet] 本地无守卫静态注入总量 current=86 baseline=86
+/tmp/5554-attention:3:[attention-budget-ratchet] 实时语音条件路径 current=103 baseline=103 tolerance=±10%
+/tmp/5554-attention:4:[attention-budget-ratchet] ✓ 注入点计数、无守卫静态总量与语音固定开销均未超基线
+/tmp/5554-sync:1:[snapshot-replay-sync-gate] ✓ 快照基线与模型可见行为面同步（base=8e6f23b708，敏感变更 0 个，快照变更 0 个（渲染 0，持久 0），用例 8 条，三层旁路 write-file 齐全）
+/tmp/5554-path:1:docs/eval/prompt-receipts/b723dc476b23baf5f0a3562d3795bcfd64db2208dfd0308e98711ba003d81623.json
+```
+
+All seven commands exited 0. ESLint emitted no output (/tmp/5554-lint, zero bytes). Vitest passed 398/398 across nine files with zero skips, including 292 report cases in this run. The receipt path was resolved only. No remaining public failures. No affected Playwright suite for this test-only change.
+
+### Acceptance self-check for the rework
+
+- [x] 7445dc36bc2dbe58 [③] Same hermetic test fails on each independent mutation and passes after restoration. No production edits.
+- [x] 23fc338fd66439ca [②] Denial, report, missing file and header tests passed. The original instruction audit still applies.
+- [ ] 1e208599d6e5f9f0 [①] and 22dbd61cf2aca6e6 [④] Both mini runs remain unrun (0/2). No live API request, model response, before/after measurement or evidence of the 20-minute target.
+- [ ] ② Live header sampling and permission receipts, ③ SSE, database read-back, file checks, install trace and screenshots remain pending on mini.
+- [ ] NOT_RUN gates:fast / private-inputs / mini. Mini focus wrapper, queue prompt gate and receipt, and CI remain pending on the delivered HEAD. CI proves only explicit job requirements.
