@@ -128,6 +128,11 @@ const WORKBOOK_SOURCE = /\.xlsx?\b|\bexcel\b|工作簿/iu;
 const WORKBOOK_DECK_RULE = 'When converting a workbook to a presentation, unless the user specifies a different method or additional outputs, '
   + 'read the source read-only and write only the final .pptx to the requested destination. '
   + 'Keep all intermediate work in memory. Do not create script files, temporary files or slide directories. '
+  + 'For Python, run "$NEO_PYTHON" with openpyxl and python-pptx already included. '
+  + 'First use may take a few minutes. The command waits automatically. '
+  + 'Do not use system Python, run pip, search for interpreters or packages, or probe folders for write access. '
+  + 'Write nothing outside the task folder, including /tmp. This overrides python3 or pip in the drafted plan. '
+  + 'A method specified by the user takes precedence. '
   + 'For Python, pass code via standard input (a quoted heredoc) and use openpyxl and python-pptx in memory. '
   + 'Reopen the saved presentation to verify the requested slide count before reporting its location.';
 
