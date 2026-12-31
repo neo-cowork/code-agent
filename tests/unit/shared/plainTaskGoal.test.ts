@@ -87,3 +87,15 @@ describe('received task goal', () => {
     expect(toPlainTaskGoal(brief, 120, 'zh')).toMatch(/^用 [\u3400-\u9fff]+ 核对周报。$/);
   });
 });
+
+it.each([
+  ['Open https://example.org/docs/a_b?q=two for review.', 'Open https://example.org/docs/a_b?q=two for review.'],
+  ['Use Read on notes.md.', 'Use Read file on notes.md.'],
+  ['Use read_file on notes.md.', 'Use Read file on notes.md.'],
+  ['Use Read with filePath: report.md.', ''],
+  ['Use Bash to run cat report.md.', ''],
+  ['Use CustomLookup to check totals.', ''],
+  ['Use ExcelAutomate with rawParameter.', ''],
+])('keeps member fallback safe for %s', (brief, expected) => {
+  expect(toPlainTaskGoal(brief, 120, 'en')).toBe(expected);
+});
