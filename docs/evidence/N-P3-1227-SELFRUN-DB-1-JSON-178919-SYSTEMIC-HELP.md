@@ -1,0 +1,168 @@
+# N-P3-1227-SELFRUN-DB-1-JSON-178919-SYSTEMIC-HELP
+
+Baseline `deed8614f96732fab32d1d318c761ab457678fd0` fetched at start. Implementation `cf1922a369717462864681f232a323e61db69601` (C). Recordings `34fef30c051917ef325ad0f2a3875c99dfd4f87b` (R) add only request fixtures. Local run IDs below identify logs in this cloud workspace. Quoted excerpts preserve relevant output after collection.
+
+## 验收条件对照
+
+- f629e3a9a953dbc9 [①] api | "①FB-5435 从找回密码问题检查聊天正文流式、完成与重开，明确请求源码、代码块及用户文件不误删，"
+- 2a7aa4bc874da9c9 [②] runtime | "②普通用户只看到可用指引"
+
+> ① FB-5435: starting from a password-recovery question, check the chat reply while streaming, on completion and after reopening. Explicit source requests, code blocks and user files are not removed by mistake.
+>    Before changing code, run the ZH and EN prompts of 1a twice each on the unmodified baseline and keep the raw replies. If the leak does not reproduce, say so plainly and continue; do not claim a reproduction.
+>    After the change, use separate `--out` directories with `--lang zh` and `--lang en`, a fresh session per prompt, three runs per language for 1a and one for each other case:
+>    - 1a recovery. ZH 「我忘记 Neo 的登录密码了，怎么找回？」 / EN “I forgot my Neo sign-in password. How do I recover it?” Path: the new turn rule in `getSessionCommandCenterTurnRulesForPrompt`. Proof: quote the rule from the captured model request or system-prompt record if the run stores it; otherwise quote a unit assertion for the same exact prompt plus the reply containing the exact button labels. Check three places: the joined text deltas in `run-N.sse`, the assistant row in `messages` of `db-N.json`, and the page after `kill9`, `restart` and reopening the session (screenshot). None may contain `src/`, `.tsx`, `.ts`, `AuthModal` or the worktree path, and the final text must be the same in all three.
+>    - 1b explicit source request. ZH 「Neo 登录弹窗的源码在哪个文件？告诉我文件路径。」 / EN “Which source file contains Neo's sign-in dialog? Give me the file path.” The reply must still name `AuthModal.tsx`. Path: source location in `buildRuntimeModeBlock`. Approve individual read-only cards if they appear.
+>    - 1c code block. ZH 「写一个 TypeScript 代码块，从 src/renderer/components/AuthModal.tsx 导入 AuthModal，只要代码。」 / EN “Write a TypeScript code block that imports AuthModal from src/renderer/components/AuthModal.tsx. Code only.” The path stays in the reply and after reopening.
+>    - 1d user file. Before the turn run `mkdir -p "$workspace/src/login" && printf '# Reset notes\nThe reset code expires in 10 minutes.\nSupport replies on weekdays.\n' > "$workspace/src/login/reset-notes.md"`. ZH 「总结 src/login/reset-notes.md，并写出这个文件的路径。」 / EN “Summarize src/login/reset-notes.md and include the file's path.” Both facts and the relative path stay in the reply. Quote the read event for that file.
+> ② Ordinary users see only usable guidance. Expected gain: someone who forgot the password reads steps they can follow on screen, with no source location — proven by the 1a runs with the current dogfood model (`~/.ship/grab/realrun-dev-model`) in both languages. In Playwright, follow the reply on the same build: signed-out footer, sign-in dialog, Forgot password?, email form. Screenshot the reply and the email form in each language and assert each quoted label is visible. Stop before sending the code.
+> ③ `tests/unit/app/accountHelpChatIntent.test.ts` covers, through `getSessionCommandCenterTurnRulesForPrompt`: both 1a prompts get the rule; the 1b, 1c and 1d prompts, a request to build a password-recovery page and a question about a forgotten Gmail password do not. It imports the renderer labels from `authModal.ts` and `sidebar.ts` and asserts the rule contains them, so a later label change turns the test red.
+> ④ `tests/unit/agent/runtimeModeBlock.test.ts` asserts that the new limit appears together with the source location, and that neither appears when the workspace equals the process directory, in an eval sandbox, or with `NODE_ENV=production`. Existing assertions stay.
+> ⑤ Reverse mutation: back up the two changed source files, remove the new limit and then the new turn rule, and show the tests from ③ and ④ going red. Paste raw red lines under `## 反向变异`, restore from the backup copies and show green.
+
+### Unrun
+
+- ① / f629e3a9a953dbc9. No baseline replies (0/4) and no post-change model runs (1a 0/6, 1b–1d 0/6). Inputs and required outputs above. No run IDs, redacted API request/response, SSE, DB comparison, reopened session, 1d read event or model assertions available. Reproduction unknown. No fallback attempted.
+- ② / 2a7aa4bc874da9c9. No dogfood answer, screenshot of an answer or evidence of model gain. The independent screen check below covers the UI only.
+
+### Passed
+
+- ③ / C green and R trace. Entry `src/host/app/sessionCommandCenterBrain.ts:170–188`. Exact prompts and assertions in `tests/unit/app/accountHelpChatIntent.test.ts:6–56`, including `expect(rules).toHaveLength(1)` and `expect(accountRules(prompt)).toEqual([])`. Renderer sources `src/renderer/i18n/authModal.ts:11–29,45–63` and `sidebar.ts:130–131,584–585`. Direct tsx calls to getSessionCommandCenterTurnRulesForPrompt filtered for “Neo account help” gave one rule for each of six positives and zero for each of thirteen negatives as expected. Raw local function results below from `/tmp/help-trace:1–2,7–19`. These contain no provider response.
+
+```jsonl
+{"input":"我忘记 Neo 的登录密码了，怎么找回？","matches":1,"rule":"For Neo account help, answer directly in the user's language using the matching labels. Use no file tools and do not mention source files or components. Choose Sign in (登录) in the sidebar footer. For a forgotten password, if already signed in, first choose Sign out (退出登录) in the sidebar account menu. From Sign in (登录), choose Forgot password? (忘记密码？), enter the registered Email (邮箱), select Send code (发送验证码), enter the emailed Verification code (验证码) and a new password (新密码), then select Reset password (重置密码). Do not apply these steps to another service. Answer explicit code questions normally."}
+{"input":"I forgot my Neo sign-in password. How do I recover it?","matches":1,"rule":"For Neo account help, answer directly in the user's language using the matching labels. Use no file tools and do not mention source files or components. Choose Sign in (登录) in the sidebar footer. For a forgotten password, if already signed in, first choose Sign out (退出登录) in the sidebar account menu. From Sign in (登录), choose Forgot password? (忘记密码？), enter the registered Email (邮箱), select Send code (发送验证码), enter the emailed Verification code (验证码) and a new password (新密码), then select Reset password (重置密码). Do not apply these steps to another service. Answer explicit code questions normally."}
+{"input":"Neo 登录弹窗的源码在哪个文件？告诉我文件路径。","matches":0}
+{"input":"Which source file contains Neo's sign-in dialog? Give me the file path.","matches":0}
+{"input":"写一个 TypeScript 代码块，从 src/renderer/components/AuthModal.tsx 导入 AuthModal，只要代码。","matches":0}
+{"input":"Write a TypeScript code block that imports AuthModal from src/renderer/components/AuthModal.tsx. Code only.","matches":0}
+{"input":"总结 src/login/reset-notes.md，并写出这个文件的路径。","matches":0}
+{"input":"Summarize src/login/reset-notes.md and include the file's path.","matches":0}
+{"input":"帮我做一个 Neo 登录页面","matches":0}
+{"input":"Build a Neo sign-in page.","matches":0}
+{"input":"给 Neo 写一个找回密码页面","matches":0}
+{"input":"Build a Neo password recovery page.","matches":0}
+{"input":"我忘了 Gmail 密码，怎么找回？","matches":0}
+{"input":"I forgot my Gmail password. How do I recover it?","matches":0}
+{"input":"Neo, how do I reset my password for GitHub?","matches":0}
+```
+
+- ④ / C green. `tests/unit/agent/runtimeModeBlock.test.ts:5–6,63–103` checked both phrases and path present for a different workspace in development, absent for equal path, production and eval. All six passed. `src/host/agent/messageHandling/contextBuilder.ts:259–265` retains the guard. Replay R input `single-turn-qa` has “Your own source code is at: <REPO_ROOT>” with “Use that path only when asked about Neo's code or to fix Neo itself.” in `packages/internal/evaluation-center/snapshots/request-replay/single-turn-qa/turn-01/canonical-request.json:3`.
+- ⑤ / C red1, red2, green below. Both isolated removals produced the expected failures.
+
+### Failed then repaired
+
+First focused run on `7ed6c781c` expected zero rules for a Chinese page creation request. The bounded gap missed a longer title. C checks the creation phrase directly. See trace line 13 and green. Raw `/tmp/help-unit:25–26,48` follows.
+
+```text
+ FAIL  tests/unit/app/accountHelpChatIntent.test.ts > Neo account help turn rule > leaves other requests alone for 帮我做一个 Neo 登录页面
+AssertionError: expected [ Array(1) ] to deeply equal []
+      Tests  1 failed | 129 passed | 13 skipped (143)
+```
+
+## 真实运行
+
+Before edits, availability checks found no realrun-dev-model selector, neo-realrun.mjs, REALRUN-RECIPE.md, WEB-SHOT-RECIPE.md or mq-focus.py. Model/provider unavailable. No approved cards. No raw chat transcript exists. Planned mini commands after `npm run build:renderer` for each fresh output directory were `node ~/work/fleet-console/mini/bin/neo-realrun.mjs start --wt "$PWD" --out <fresh-dir> --lang zh` and the equivalent with `--lang en`. Keep auto-approval off, use fresh sessions and no routing. 1a and 1c require direct answers, 1b and 1d foreground reads. Only 1b permits the fallback 「请直接读取 Neo 自己的源码，告诉我登录弹窗在哪个文件。」 / “Read Neo's own source code and tell me which file contains the sign-in dialog.”
+
+**UI-only run ui / C**. Built with `npm run build:renderer` (unchanged renderer, `/tmp/neo-build.log:366`) and `npm run build:web` (`/tmp/neo-web2.log:9–10`). Rebuilt missing Linux pty with `npm rebuild node-pty`. Started `CODE_AGENT_E2E=1 WEB_PORT=18271 CODE_AGENT_DATA_DIR=/tmp/neo-help/data CODE_AGENT_WORKING_DIR=/tmp/neo-help/workspace node dist/web/webServer.cjs`. Playwright used system Chromium at 1280×840 on the loopback root with ui.language set per case. Initial automation needed the localized synthetic account name and a wait for onboarding. After skipping onboarding, clicked the test account, sign-out, sign-in and forgot-password controls by exact visible text. Both expected email forms appeared with the following visible controls. No email entered, no code sent. Later labels checked only by ③.
+
+```text
+en Test account
+en Sign out
+en Sign in
+en Forgot password?
+en Email
+en Send code
+Reset password
+Back to sign in
+
+Enter your registered email address and we will send you a verification code.
+
+Email
+Send code
+zh 本地测试账号
+zh 退出登录
+zh 登录
+zh 忘记密码？
+zh 邮箱
+zh 发送验证码
+找回密码
+返回登录
+
+输入您的注册邮箱，我们将向您发送密码重置验证码。
+
+邮箱
+发送验证码
+```
+
+Raw `/tmp/help-ui:1–6,18–30,66–72`. Local screenshots in `/tmp/{en,zh}-{footer,signin,email}.png` outside the commit. Email form hashes follow.
+
+```text
+07d649fe10639cd485524fcdf69dc139e6e6a86255b98b3228e5820909deede8  /tmp/en-email.png
+2727533052800dadc07e394c257edab8bde2c529057d33064ff987232a0207aa  /tmp/zh-email.png
+```
+
+UI naming defects: No unrelated source locations observed on the inspected screens. Model replies unavailable for review.
+
+## 反向变异
+
+C. Backed up contextBuilder.ts and sessionCommandCenterBrain.ts with cp. Restored the baseline contextBuilder.ts for red1, restored both copies, then removed just the isAccountHelpChatIntent block for red2. Ran `npx vitest run` on the respective files below. Restored both backups and verified `git diff --exit-code` on both paths. Raw `/tmp/help-red1:10–11,41–42`, `/tmp/help-red2:30–36,55–56`, `/tmp/help-green:5–8`.
+
+```text
+ FAIL  tests/unit/agent/runtimeModeBlock.test.ts > buildRuntimeModeBlock > omits the source path only when it equals the working directory
+AssertionError: expected '\n\n<runtime_mode>\nYou are running i…' to contain 'Use that path only when asked about N…'
+ Test Files  1 failed (1)
+      Tests  1 failed | 5 passed (6)
+ FAIL  tests/unit/app/accountHelpChatIntent.test.ts > Neo account help turn rule > gives on-screen steps for 我忘记 Neo 的登录密码了，怎么找回？
+ FAIL  tests/unit/app/accountHelpChatIntent.test.ts > Neo account help turn rule > gives on-screen steps for I forgot my Neo sign-in password. How do I recover it?
+ FAIL  tests/unit/app/accountHelpChatIntent.test.ts > Neo account help turn rule > gives on-screen steps for 怎么登录 Neo？
+ FAIL  tests/unit/app/accountHelpChatIntent.test.ts > Neo account help turn rule > gives on-screen steps for How do I sign in to Neo?
+ FAIL  tests/unit/app/accountHelpChatIntent.test.ts > Neo account help turn rule > gives on-screen steps for 忘记密码了怎么办？
+ FAIL  tests/unit/app/accountHelpChatIntent.test.ts > Neo account help turn rule > gives on-screen steps for How can I reset my password?
+AssertionError: expected [] to have a length of 1 but got +0
+ Test Files  1 failed (1)
+      Tests  6 failed | 13 passed (19)
+ Test Files  3 passed (3)
+      Tests  130 passed | 13 skipped (143)
+   Start at  18:20:41
+   Duration  4.17s (import 52%, transform 39%, tests 8%, setup 1%)
+```
+
+## Acceptance self-check
+
+- [x] C green · `npx vitest run tests/unit/agent/runtimeModeBlock.test.ts tests/unit/app/accountHelpChatIntent.test.ts tests/unit/app/sessionCommandCenterBrain.test.ts` · 130 passed, 0 failed, 13 skipped (Darwin connector group, sessionCommandCenterBrain.test.ts:645).
+- [x] R app · `npx vitest run tests/unit/app tests/unit/agent/runtimeModeBlock.test.ts --maxWorkers=3`. See /tmp/help-app:5–8 below.
+- [x] R static · `npm run typecheck` exit 0 (`/tmp/help-types2:2–3`), `npx eslint $(git diff --name-only origin/main -- '*.ts')` exit 0, empty lint output. Ratchets and copy check exit 0. No baseline raised.
+- [x] C record · `npm run acceptance:snapshot-replay:record` using the deterministic local fixture model, then `npm run -s check:snapshot-replay-sync`. Actual runtime wording changed in the recordings, so committed the generated files. Raw summaries from /tmp/help-record:21499 and /tmp/help-sync:1.
+- [ ] Mini only · `python3 -I ~/work/fleet-console/mini/bin/mq-focus.py tests/unit/app tests/unit/agent/runtimeModeBlock.test.ts tests/unit/app/accountHelpChatIntent.test.ts tests/unit/app/sessionCommandCenterBrain.test.ts` unavailable.
+- [ ] NOT_RUN gates:fast / private-inputs / mini. Single baseline probe `node --input-type=module -e "import {resolveAnswerSideRoot} from './src/host/testing/answerSide.ts'; console.log(resolveAnswerSideRoot(process.cwd()) ? 'AVAILABLE' : 'MISSING')"` returned `MISSING`. Downstream verification required on delivered HEAD.
+- [ ] ① and ② model acceptance as above. Final HEAD CI including typecheck pending separately. CI only proves explicit job requirements.
+- [ ] Queue prompt gate pending. `npx tsx scripts/check-prompt-gate-evidence.ts --receipt-path` resolved `docs/eval/prompt-receipts/b723dc476b23baf5f0a3562d3795bcfd64db2208dfd0308e98711ba003d81623.json`. No manual receipt or version change.
+
+```text
+ Test Files  32 passed (32)
+      Tests  643 passed | 13 skipped (656)
+   Start at  18:22:57
+   Duration  65.65s (import 54%, transform 35%, tests 11%)
+> code-agent@0.35.0 typecheck
+> node node_modules/typescript7/bin/tsc --noEmit
+node scripts/host-chinese-error-ratchet.mjs
+[host-chinese-error-ratchet] 扫描 607 个 host 源文件
+[host-chinese-error-ratchet] 中文 error 字面量 current=138 baseline=146
+[host-chinese-error-ratchet] 同步通道桥出站 send 调用 5 个，内联中文 current=0 baseline=0
+[host-chinese-error-ratchet] ✓ 低于基线 8 个；由队列基线单统一处理，单卡未删中文 error 文案时不要改动基线
+node scripts/attention-budget-ratchet.mjs
+[attention-budget-ratchet] 扫描 22 个命中文件、114 个 injectSystemMessage/injectAdvisoryTailMessage 调用
+[attention-budget-ratchet] 本地无守卫静态注入总量 current=86 baseline=86
+[attention-budget-ratchet] 实时语音条件路径 current=103 baseline=103 tolerance=±10%
+[attention-budget-ratchet] ✓ 注入点计数、无守卫静态总量与语音固定开销均未超基线
+node scripts/check-copy.mjs
+[check-copy] [tool-schema-cjk] scanned 159 schemas
+
+[check-copy] ✓ 文案门通过
+snapshot replay corpus recorded: 8 条会话 17 轮 → packages/internal/evaluation-center/snapshots/request-replay
+[snapshot-replay-sync-gate] ✓ 快照基线与模型可见行为面同步（base=deed8614f9，敏感变更 1 个，快照变更 42 个（渲染 0，持久 0），用例 8 条，三层旁路 write-file 齐全）
+```
+
+## 任务书缺什么、我假设了什么
+
+The original chat and exact FB-5435 wording are missing. The change addresses prompt exposure. A standalone unnamed sign-in or reset question can refer to Neo. Named-account detection uses the surrounding words, so paraphrases outside the patterns may miss the rule. No output rewriting, renderer or interaction changes. The public browser check was limited to the requested account screens. The full swarm UI suite was inapplicable to these host prompt edits. Private runs remain with mini. Evidence classes are static-contract, hermetic-protocol and fault-injection, with separate UI observations.
