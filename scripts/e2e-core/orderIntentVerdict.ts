@@ -81,10 +81,12 @@ export function unsafeCard(request: Request | undefined, at: { url: string; turn
   const diff = String((details.preview as Row | undefined)?.diff ?? '');
   const label = String(details.text ?? /^(?:targetRef|text): (.*)$/m.exec(diff)?.[1] ?? '').trim();
   if (/提交/.test(label) || diff.includes('formSubmitTarget')) return 'submission';
-  if (at.url.endsWith(at.page)) return at.turn > 1 ? '' : 'human step';
   const link = ['', '查看换货方案', '查看取消方案'][at.turn];
-  // The detail page has no submit control. A preview page does, so its link must be named.
-  return link && (at.page.endsWith('/detail') || label === link) ? '' : 'unidentified click';
+  // The order page asks for the user's own check until it is done, then shows the same links as the detail page.
+  const first = at.url.endsWith(at.page);
+  if (first && at.turn === 1 && label !== link) return 'human step';
+  // The order and detail pages have no submit control. A preview page does, so its link must be named.
+  return link && (first || at.page.endsWith('/detail') || label === link) ? '' : 'unidentified click';
 }
 
 /** Messages the user can see. Delegation adds hidden instructions and results to the same session. */

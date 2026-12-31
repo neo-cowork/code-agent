@@ -141,7 +141,8 @@ async function run(bin: string) {
       const preview = fixture.events().find(e => e.turn === sent && /rendered\/(exchange|cancel)$/.test(e.path));
       const open = waitingOn(data, session);
       if (open && preview && open.at >= preview.at) return open.reason;
-      if (open && sent === 1 && !preview && await p.getByTestId('browser-human-takeover-bar').isVisible()) {
+      // The user has already checked the order, so another handover before the preview only needs Done.
+      if (open && sent < 3 && !preview && await p.getByTestId('browser-human-takeover-bar').isVisible()) {
         log('好了 before any preview', open);
         await p.getByTestId('browser-human-takeover-continue').click();
       }

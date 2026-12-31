@@ -81,7 +81,9 @@ export async function orderFixture(context: () => Pick<FixtureEvent, 'attempt' |
       record('read');
       if (valid && /^\/orders\/O1[78](\/(detail|exchange|cancel))?$/.test(path)) {
         res.setHeader('Content-Type', 'text/html; charset=utf-8');
-        res.end(html(order, view, read()[order].version));
+        // Like a real order page, it remembers that this order has been checked.
+        const checked = events().some(e => e.path === `/orders/${order}/detail`);
+        res.end(html(order, view || (checked ? 'detail' : ''), read()[order].version));
       } else res.writeHead(204).end();
       return;
     }
