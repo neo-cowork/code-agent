@@ -1,5 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { buildRuntimeModeBlock } from '../../../src/host/agent/messageHandling/contextBuilder';
+import { isAccountHelpChatIntent } from '../../../src/host/app/accountHelpChatIntent';
+import { getSessionCommandCenterTurnRulesForPrompt } from '../../../src/host/app/sessionCommandCenterBrain';
 
 describe('buildRuntimeModeBlock', () => {
   const sourceLimit = "Use that path only when asked about Neo's code or to fix Neo itself.";
@@ -75,6 +77,25 @@ describe('buildRuntimeModeBlock', () => {
     expect(differentPathBlock).toContain(sourceLimit);
     expect(differentPathBlock).toContain(usageLimit);
     expect(differentPathBlock).toContain(`Your own source code is at: ${process.cwd()}`);
+  });
+
+  it('FB-5435 keeps recovery guidance scoped to the help turn when Neo source is available', () => {
+    vi.stubEnv('NODE_ENV', 'development');
+    vi.stubEnv('CODE_AGENT_WEB_MODE', 'true');
+    vi.stubEnv('CODE_AGENT_EVAL_REAL_ROOT', undefined);
+    const runtime = buildRuntimeModeBlock('/tmp/neo-help-workspace');
+    expect(runtime).toContain(`Your own source code is at: ${process.cwd()}\n${sourceLimit} ${usageLimit}`);
+
+    const help = 'I forgot my Neo sign-in password. How do I recover it?';
+    const source = "Which source file contains Neo's sign-in dialog? Give me the file path.";
+    expect(isAccountHelpChatIntent(help)).toBe(true);
+    const rules = getSessionCommandCenterTurnRulesForPrompt(help);
+    expect(rules).toContainEqual(expect.stringContaining('Use no file tools and do not mention source files or components'));
+    expect(rules.join('\n')).toContain('Forgot password? (忘记密码？)');
+
+    expect(isAccountHelpChatIntent(source)).toBe(false);
+    const sourceRules = getSessionCommandCenterTurnRulesForPrompt(source);
+    expect(sourceRules.join('\n')).not.toMatch(/Neo account help|Forgot password\?|Use no file tools/);
   });
 
   it('omits both the source location and its usage limits in production', () => {
