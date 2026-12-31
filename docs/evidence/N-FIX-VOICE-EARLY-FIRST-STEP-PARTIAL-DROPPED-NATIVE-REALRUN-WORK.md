@@ -412,3 +412,135 @@ exit=0
 - 预期红例见 vr-C 和 vr-A。首次 npm ci 遇到镜像 HTTP 403 后终止，按仓库设置改用 npm ci --ignore-scripts --replace-registry-host=always --no-audit 与 npm run rebuild-native:system，SQLite smoke 通过。公开检查无遗留失败。
 - 本轮根目录同 vprobe 命令只执行一次，标准输出第 1 行为 `MISSING`。NOT_RUN gates:fast / private-inputs / mini。下游仍须对交付 HEAD 跑完整门。mini 的 mq-focus.py 未运行，云端同范围 Vitest 275 通过、0 失败、0 跳过。无 UI 或浏览器交互变化，Playwright 不适用。
 - 4698d53b4b064d36、7b78840bcf165d5e 的实机部分待 N-VOICE-EARLY-FIRST-STEP-PARTIAL-DROPPED-NATIVE-REALRUN 按设备复验清单执行。未调用付费语音。最终 HEAD CI（含 typecheck）、队列 prompt gate 和收据待核对，每项 CI 只证明该作业明列内容。
+
+## Rework r1 (2026-12-31)
+
+PR #5553 / 8268141049，I1 接受。Linux Node v24.22.3。沿用 f872419afc54acc964c2fabfe2a226ca503b3058，fetch 的 origin/main 8e6f23b708908177c4bf321951ed49ab6f7b8437 已是祖先。R1-G、R1-S、R1-T 被测提交 528cee2a18605735c1cf92659d1fc2dedf3d0be4。后续仅追加证据，以下代号是本地运行 ID，代码块首列为原始临时文件行号。
+
+### I1 根因与处理
+
+旧代码在创建前记永久打断，创建后立即结束尝试，队列清除在途记录。噪声没有后续回复可清除 userSpeaking。现由 realtimeTransport.ts 的 speech_started 暂停，voiceExactSpeech.ts 保留音频、最终字幕和完成事件，按原顺序结算。voiceSessionService.ts 将压音中的候选交给现有语义判定，即使客户端报告 playing=false。确认打断时静音丢弃。背景声、附和或停说后 1200 ms 无最终字幕则恢复核对并释放队列。异步判官真打断立即生效，未打断按已有 1500 ms 判官预算复查。旧候选不能通过延时回调放行新候选。通话结束时结算待处理的 done 用量。对照检索了创建前、创建后、主动 interrupt、超时、播放回执与 response.done 路径。未改提示词、普通播报或 renderer。
+
+### 失败（预期反例）
+
+R1-R，原始文件 r1negative。以 528cee2a18605735c1cf92659d1fc2dedf3d0be4 的同一测试，cp 备份生产文件，换回 f872419af 的四个生产文件，git diff f872419af --exit-code -- src 退出 0。运行 `npx vitest run tests/unit/voiceExactSpeechCall.test.ts --reporter=verbose`。随后从 cp 备份恢复，git diff --exit-code 退出 0。原三项反向变异保留在上方「反向变异」，本轮只反转 I1。旧实现把三次噪声都判为 interrupted，正确回复均未送达，错答未重试。另两处失败分别为语义判定前已丢弃和停滞未按缺转写处理。
+
+```text
+85 voice exact speech checked {"workItemId":"voice-work-1798395725035-r83igj:early-stop","attempt":1,"outcome":"interrupted","heldMs":0,"line":"opened"}
+89 voice exact speech checked {"workItemId":"voice-work-1798395725035-bjawki:early-stop","attempt":1,"outcome":"interrupted","heldMs":468,"line":"opened"}
+93 voice exact speech checked {"workItemId":"voice-work-1798395725035-zgz8v1:early-stop","attempt":1,"outcome":"interrupted","heldMs":468,"line":"opened"}
+97 voice exact speech checked {"workItemId":"voice-work-1798395725035-5n8sgb:early-stop","attempt":1,"outcome":"interrupted","heldMs":468,"line":"opened"}
+119  FAIL  tests/unit/voiceExactSpeechCall.test.ts > blocks interrupt
+120 AssertionError: expected [ { …(5) } ] to deeply equal []
+131 +     "outcome": "interrupted",
+146  FAIL  tests/unit/voiceExactSpeechCall.test.ts > resumes after noise during before create and drains the queue
+147  FAIL  tests/unit/voiceExactSpeechCall.test.ts > resumes after noise during held audio and drains the queue
+148  FAIL  tests/unit/voiceExactSpeechCall.test.ts > resumes after noise during TV verdict and drains the queue
+149 AssertionError: resume original frames: expected [] to deeply equal [ 'noise1', 'noise2', 'noise3' ]
+171  FAIL  tests/unit/voiceExactSpeechCall.test.ts > unblocks a mismatch retry after empty VAD without a new user turn
+172 AssertionError: expected [ Array(1) ] to deeply equal [ …(2) ]
+192  FAIL  tests/unit/voiceExactSpeechCall.test.ts > restores the stalled-response watchdog after noise clears
+193 AssertionError: expected [ { …(5) } ] to match object [ { outcome: 'no_transcript' } ]
+218       Tests  6 failed | 14 passed (20)
+```
+
+### 通过与验收对照
+
+R1-G，原始文件 r1full。运行 `npx vitest run tests/unit/services/voice tests/unit/voiceExactSpeechCall.test.ts tests/unit/voiceNarrationDelivery.test.ts tests/unit/voiceTransportContract.test.ts tests/unit/voiceXmlFallbackCall.test.ts tests/unit/voiceEarlyFirstStep.test.ts tests/unit/voiceWorkTelemetry.test.ts tests/unit/openaiRealtimeTransport.test.ts --reporter=verbose`。T 为 tests/unit/voiceExactSpeechCall.test.ts。入口 attachVoiceClient，真实 Qwen transport，模拟 WebSocket、判官、工具与外部服务。原条文和逐项自检见本文开头。
+
+- I1 / 4a4fb9c67d721683。T499–552。三个独立回放分别在创建前、压音中触发噪声无 ASR、压音中转写「今晚节目预告」判为 background。预期与实测均为未定时 0 帧 0 字幕，判定后 noise1–3 顺序播放、原句保存一次，播放确认后排队的「选哪份？」发出。相同输入从注入到停说后 1800 ms，每组一次，R1-R 到 R1-G 如实回复 0/3 → 3/3，音频 0/9 → 9/9。空转写加否认在 1800 ms 内重试，正确回复三帧全放。噪声后停滞 14 秒出现 no_transcript 并只重试一次。T410–433 保留 11 秒持续说话静音断言，补入明确「等等，别说了」后核对 interrupted。
+- 7972bad7a93bb657 / 7b78840bcf165d5e。T265–409。从 12-27 改口到播放超时后，每例一次。否认首答 0/3 帧、0 字幕、0 保存，正确重试 3/3 帧、一条原句、一次启动。首答正确 3/3。双错 0/6，字幕和保存各一，下一轮仍答。预期均符合。与 main 的同输入对照见「收益对照」，本轮未重测实机收益。
+- 4a4fb9c67d721683 / 03ee021e0720298a / 024acc93d90aeecf。T373–496。英文、未启动、追问、缺转写、XML、用量及四种普通流的断言恢复后均绿，注入和顺序见原始行。历史三项单独反转的被测提交和红行见「反向变异」。未放宽 voiceAppStopCases 断言。
+
+```text
+161  ✓ tests/unit/voiceEarlyFirstStep.test.ts > Voice early first-step open (production path) > retries the exact app stop tuple once before a single silent caption 97ms
+281 voice exact speech checked {"workItemId":"voice-work-1798395725035-t0v3k8:early-stop","attempt":1,"outcome":"mismatched","heldMs":468,"line":"opened"}
+282 {"response_id":"bad","transcript":"好，那就不打开了。需要我帮你做点别的吗？","injections":["[BACKEND] 请逐字照读「文本编辑已经打开了。我就停在这里。」，前后不要加任何内容，不要提问。"],"created":[{"type":"response.created","responseId":"bad","narrationId":"voice-work-1798395725035-t0v3k8:early-stop"}],"checks":[{"workItemId":"voice-work-1798395725035-t0v3k8:early-stop","attempt":1,"outcome":"mismatched","heldMs":468,"line":"opened"}],"audio":[],"captions":[],"saved":[],"launches":1}
+285 voice exact speech checked {"workItemId":"voice-work-1798395725035-t0v3k8:early-stop","attempt":2,"outcome":"matched","heldMs":468,"line":"opened"}
+286 {"response_id":"ok","transcript":"文本编辑已经打开了。我就停在这里。","injections":["[BACKEND] 请逐字照读「文本编辑已经打开了。我就停在这里。」，前后不要加任何内容，不要提问。","[BACKEND] 请逐字照读「文本编辑已经打开了。我就停在这里。」，前后不要加任何内容，不要提问。"],"created":[{"type":"response.created","responseId":"bad","narrationId":"voice-work-1798395725035-t0v3k8:early-stop"},{"type":"response.created","responseId":"ok","narrationId":"voice-work-1798395725035-t0v3k8:early-stop"}],"checks":[{"workItemId":"voice-work-1798395725035-t0v3k8:early-stop","attempt":1,"outcome":"mismatched","heldMs":468,"line":"opened"},{"workItemId":"voice-work-1798395725035-t0v3k8:early-stop","attempt":2,"outcome":"matched","heldMs":468,"line":"opened"}],"audio":["ok1","ok2","ok3"],"captions":["文本编辑已经打开了。我就停在这里。"],"saved":["文本编辑已经打开了。我就停在这里。"],"launches":1}
+288  ✓ tests/unit/voiceExactSpeechCall.test.ts > holds the denial, rejects late audio and releases only the retry 701ms
+290 voice exact speech checked {"workItemId":"voice-work-1798395725035-b4t99g:early-stop","attempt":1,"outcome":"matched","heldMs":468,"line":"opened"}
+291 {"response_id":"ok","transcript":"文本编辑已经打开了！ 我就停在这里！ ","injections":["[BACKEND] 请逐字照读「文本编辑已经打开了。我就停在这里。」，前后不要加任何内容，不要提问。"],"created":[{"type":"response.created","responseId":"ok","narrationId":"voice-work-1798395725035-b4t99g:early-stop"}],"checks":[{"workItemId":"voice-work-1798395725035-b4t99g:early-stop","attempt":1,"outcome":"matched","heldMs":468,"line":"opened"}],"audio":["ok1","ok2","ok3"],"captions":["文本编辑已经打开了。我就停在这里。"],"saved":["文本编辑已经打开了。我就停在这里。"],"launches":1}
+293  ✓ tests/unit/voiceExactSpeechCall.test.ts > accepts normalized opened on first attempt 303ms
+295 voice exact speech checked {"workItemId":"voice-work-1798395725035-158p2j:early-stop","attempt":1,"outcome":"matched","heldMs":468,"line":"opened"}
+296 {"response_id":"ok","transcript":"ＣＡＬＣＵＬＡＴＯＲ is already open. I'll stop here.","injections":["[BACKEND] Say exactly “Calculator is already open. I'll stop here.” with nothing before or after it. Ask no question."],"created":[{"type":"response.created","responseId":"ok","narrationId":"voice-work-1798395725035-158p2j:early-stop"}],"checks":[{"workItemId":"voice-work-1798395725035-158p2j:early-stop","attempt":1,"outcome":"matched","heldMs":468,"line":"opened"}],"audio":["ok1","ok2","ok3"],"captions":["Calculator is already open. I'll stop here."],"saved":["Calculator is already open. I'll stop here."],"launches":1}
+299 voice exact speech checked {"workItemId":"voice-work-1798395725035-1b41w1:early-stop","attempt":1,"outcome":"matched","heldMs":468,"line":"stopped"}
+300 {"response_id":"ok","transcript":"好的，我就停在这里！ ","injections":["[BACKEND] 请逐字照读「好的，我就停在这里。」，前后不要加任何内容，不要提问。"],"created":[{"type":"response.created","responseId":"ok","narrationId":"voice-work-1798395725035-1b41w1:early-stop"}],"checks":[{"workItemId":"voice-work-1798395725035-1b41w1:early-stop","attempt":1,"outcome":"matched","heldMs":468,"line":"stopped"}],"audio":["ok1","ok2","ok3"],"captions":["好的，我就停在这里。"],"saved":["好的，我就停在这里。"],"launches":0}
+302  ✓ tests/unit/voiceExactSpeechCall.test.ts > accepts normalized english on first attempt 249ms
+304 voice exact speech checked {"workItemId":"voice-work-1798395725035-is41bj:early-stop","attempt":1,"outcome":"mismatched","heldMs":468,"line":"opened"}
+305 {"response_id":"bad","transcript":"好，那就不打开了。需要我帮你做点别的吗？","injections":["[BACKEND] 请逐字照读「文本编辑已经打开了。我就停在这里。」，前后不要加任何内容，不要提问。"],"created":[{"type":"response.created","responseId":"bad","narrationId":"voice-work-1798395725035-is41bj:early-stop"}],"checks":[{"workItemId":"voice-work-1798395725035-is41bj:early-stop","attempt":1,"outcome":"mismatched","heldMs":468,"line":"opened"}],"audio":[],"captions":[],"saved":[],"launches":1}
+308 voice exact speech checked {"workItemId":"voice-work-1798395725035-is41bj:early-stop","attempt":2,"outcome":"mismatched","heldMs":468,"line":"opened"}
+309 {"response_id":"again","transcript":"好，那就不打开了。需要我帮你做点别的吗？","injections":["[BACKEND] 请逐字照读「文本编辑已经打开了。我就停在这里。」，前后不要加任何内容，不要提问。","[BACKEND] 请逐字照读「文本编辑已经打开了。我就停在这里。」，前后不要加任何内容，不要提问。"],"created":[{"type":"response.created","responseId":"bad","narrationId":"voice-work-1798395725035-is41bj:early-stop"},{"type":"response.created","responseId":"again","narrationId":"voice-work-1798395725035-is41bj:early-stop"}],"checks":[{"workItemId":"voice-work-1798395725035-is41bj:early-stop","attempt":1,"outcome":"mismatched","heldMs":468,"line":"opened"},{"workItemId":"voice-work-1798395725035-is41bj:early-stop","attempt":2,"outcome":"mismatched","heldMs":468,"line":"opened"}],"audio":[],"captions":["文本编辑已经打开了。我就停在这里。"],"saved":["文本编辑已经打开了。我就停在这里。"],"launches":1}
+311  ✓ tests/unit/voiceExactSpeechCall.test.ts > accepts normalized stopped on first attempt 82ms
+313 {"next":["answer"],"captions":["文本编辑已经打开了。我就停在这里。","在。"],"active":true}
+316 voice exact speech checked {"workItemId":"voice-work-1798395725035-grze9w:early-stop","attempt":1,"outcome":"mismatched","heldMs":468,"line":"opened"}
+317 {"response_id":"bad","transcript":"文本编辑已经打开了。我就停在这里。还需要帮助吗？","injections":["[BACKEND] 请逐字照读「文本编辑已经打开了。我就停在这里。」，前后不要加任何内容，不要提问。"],"created":[{"type":"response.created","responseId":"bad","narrationId":"voice-work-1798395725035-grze9w:early-stop"}],"checks":[{"workItemId":"voice-work-1798395725035-grze9w:early-stop","attempt":1,"outcome":"mismatched","heldMs":468,"line":"opened"}],"audio":[],"captions":[],"saved":[],"launches":1}
+320 voice exact speech checked {"workItemId":"voice-work-1798395725035-gtrcg4:early-stop","attempt":1,"outcome":"no_transcript","heldMs":468,"line":"opened"}
+321 {"response_id":"bad","injections":["[BACKEND] 请逐字照读「文本编辑已经打开了。我就停在这里。」，前后不要加任何内容，不要提问。"],"created":[{"type":"response.created","responseId":"bad","narrationId":"voice-work-1798395725035-gtrcg4:early-stop"}],"checks":[{"workItemId":"voice-work-1798395725035-gtrcg4:early-stop","attempt":1,"outcome":"no_transcript","heldMs":468,"line":"opened"}],"audio":[],"captions":[],"saved":[],"launches":1}
+323  ✓ tests/unit/voiceExactSpeechCall.test.ts > caps retries and answers the next turn after caption fallback 118ms
+324  ✓ tests/unit/voiceExactSpeechCall.test.ts > blocks extra question 38ms
+325  ✓ tests/unit/voiceExactSpeechCall.test.ts > blocks missing final 78ms
+327 voice exact speech checked {"workItemId":"voice-work-1798395725035-wlasql:early-stop","attempt":1,"outcome":"mismatched","heldMs":468,"line":"opened"}
+328 {"response_id":"bad","transcript":"<invoke name=\"cancel_task\"></invoke>","injections":["[BACKEND] 请逐字照读「文本编辑已经打开了。我就停在这里。」，前后不要加任何内容，不要提问。"],"created":[{"type":"response.created","responseId":"bad","narrationId":"voice-work-1798395725035-wlasql:early-stop"}],"checks":[{"workItemId":"voice-work-1798395725035-wlasql:early-stop","attempt":1,"outcome":"mismatched","heldMs":468,"line":"opened"}],"audio":[],"captions":[],"saved":[],"launches":1}
+330  ✓ tests/unit/voiceExactSpeechCall.test.ts > blocks XML 178ms
+332 {"response_id":"bad","transcript":"文本编辑已经打开了。我就停在这里。","injections":["[BACKEND] 请逐字照读「文本编辑已经打开了。我就停在这里。」，前后不要加任何内容，不要提问。"],"created":[{"type":"response.created","responseId":"bad","narrationId":"voice-work-1798395725035-rfcbgs:early-stop"}],"checks":[],"audio":[],"captions":[],"saved":[],"launches":1}
+335 voice exact speech checked {"workItemId":"voice-work-1798395725035-rfcbgs:early-stop","attempt":1,"outcome":"interrupted","heldMs":11468,"line":"opened"}
+337  ✓ tests/unit/voiceExactSpeechCall.test.ts > blocks interrupt 146ms
+339 voice exact speech checked {"workItemId":"voice-work-1798395725035-u7nxyr:early-stop","attempt":1,"outcome":"mismatched","heldMs":468,"line":"opened"}
+340 {"response_id":"bad","transcript":"好，那就不打开了。需要我帮你做点别的吗？","injections":["[BACKEND] 请逐字照读「文本编辑已经打开了。我就停在这里。」，前后不要加任何内容，不要提问。"],"created":[{"type":"response.created","responseId":"bad","narrationId":"voice-work-1798395725035-u7nxyr:early-stop"}],"checks":[{"workItemId":"voice-work-1798395725035-u7nxyr:early-stop","attempt":1,"outcome":"mismatched","heldMs":468,"line":"opened"}],"audio":[],"captions":[],"saved":[],"launches":1}
+343 {"totalTokens":7,"inputTokens":4,"outputTokens":3,"inputAudioTokens":0,"inputTextTokens":4,"outputAudioTokens":3,"outputTextTokens":0}
+346 {"workItemId":"ordinary","injected":[],"order":["a","收到","b","收到了。"]}
+349 {"workItemId":"finished","injected":[{"type":"conversation.item.create","item":{"type":"message","role":"user","content":[{"type":"input_text","text":"[BACKEND] 「报告」做完了。已生成。"}]}},{"type":"response.create"}],"order":["a","收到","b","收到了。"]}
+352 {"workItemId":"progress","injected":[{"type":"conversation.item.create","item":{"type":"message","role":"user","content":[{"type":"input_text","text":"[BACKEND] 正在整理。"}]}},{"type":"response.create"}],"order":["a","收到","b","收到了。"]}
+355 {"workItemId":"voice-question:q:0:ask","injected":[{"type":"conversation.item.create","item":{"type":"message","role":"user","content":[{"type":"input_text","text":"[BACKEND] 选哪份？"}]}},{"type":"response.create"}],"order":["a","收到","b","收到了。"]}
+357  ✓ tests/unit/voiceExactSpeechCall.test.ts > keeps a stalled attempt inside the same retry budget 165ms
+358  ✓ tests/unit/voiceExactSpeechCall.test.ts > counts discarded usage 42ms
+359  ✓ tests/unit/voiceExactSpeechCall.test.ts > streams ordinary in the original order 35ms
+360  ✓ tests/unit/voiceExactSpeechCall.test.ts > streams finished in the original order 6ms
+361  ✓ tests/unit/voiceExactSpeechCall.test.ts > streams progress in the original order 6ms
+363 {"response_id":"noise","transcript":"文本编辑已经打开了。我就停在这里。","injections":["[BACKEND] 请逐字照读「文本编辑已经打开了。我就停在这里。」，前后不要加任何内容，不要提问。"],"created":[{"type":"response.created","responseId":"noise","narrationId":"voice-work-1798395725035-e6cfb7:early-stop"}],"checks":[],"audio":[],"captions":[],"saved":[],"launches":1}
+366 {"timing":"before create","audio":["noise1","noise2","noise3"],"saved":["文本编辑已经打开了。我就停在这里。"],"injections":["[BACKEND] 请逐字照读「文本编辑已经打开了。我就停在这里。」，前后不要加任何内容，不要提问。","[BACKEND] 用户需要回答「报告」。\n现在只问：「选哪份？」选项是：1，甲：第一份；2，乙：第二份。\n等用户回答，不要替他选择，不要回答别的问题。"],"checks":[{"workItemId":"voice-work-1798395725035-e6cfb7:early-stop","attempt":1,"outcome":"matched","heldMs":1668,"line":"opened"}]}
+368  ✓ tests/unit/voiceExactSpeechCall.test.ts > streams voice-question:q:0:ask in the original order 6ms
+369  ✓ tests/unit/voiceExactSpeechCall.test.ts > resumes after noise during before create and drains the queue 87ms
+371 {"response_id":"noise","transcript":"文本编辑已经打开了。我就停在这里。","injections":["[BACKEND] 请逐字照读「文本编辑已经打开了。我就停在这里。」，前后不要加任何内容，不要提问。"],"created":[{"type":"response.created","responseId":"noise","narrationId":"voice-work-1798395725035-pxc4b2:early-stop"}],"checks":[],"audio":[],"captions":[],"saved":[],"launches":1}
+374 {"timing":"held audio","audio":["noise1","noise2","noise3"],"saved":["文本编辑已经打开了。我就停在这里。"],"injections":["[BACKEND] 请逐字照读「文本编辑已经打开了。我就停在这里。」，前后不要加任何内容，不要提问。","[BACKEND] 用户需要回答「报告」。\n现在只问：「选哪份？」选项是：1，甲：第一份；2，乙：第二份。\n等用户回答，不要替他选择，不要回答别的问题。"],"checks":[{"workItemId":"voice-work-1798395725035-pxc4b2:early-stop","attempt":1,"outcome":"matched","heldMs":1668,"line":"opened"}]}
+377 {"response_id":"noise","transcript":"文本编辑已经打开了。我就停在这里。","injections":["[BACKEND] 请逐字照读「文本编辑已经打开了。我就停在这里。」，前后不要加任何内容，不要提问。"],"created":[{"type":"response.created","responseId":"noise","narrationId":"voice-work-1798395725035-n09v9d:early-stop"}],"checks":[],"audio":[],"captions":[],"saved":[],"launches":1}
+380 {"timing":"TV verdict","audio":["noise1","noise2","noise3"],"saved":["文本编辑已经打开了。我就停在这里。"],"injections":["[BACKEND] 请逐字照读「文本编辑已经打开了。我就停在这里。」，前后不要加任何内容，不要提问。","[BACKEND] 用户需要回答「报告」。\n现在只问：「选哪份？」选项是：1，甲：第一份；2，乙：第二份。\n等用户回答，不要替他选择，不要回答别的问题。"],"checks":[{"workItemId":"voice-work-1798395725035-n09v9d:early-stop","attempt":1,"outcome":"matched","heldMs":1968,"line":"opened"}]}
+383 {"response_id":"noise","transcript":"好，那就不打开了。需要我帮你做点别的吗？","injections":["[BACKEND] 请逐字照读「文本编辑已经打开了。我就停在这里。」，前后不要加任何内容，不要提问。"],"created":[{"type":"response.created","responseId":"noise","narrationId":"voice-work-1798395725035-jauhc2:early-stop"}],"checks":[],"audio":[],"captions":[],"saved":[],"launches":1}
+386 voice exact speech checked {"workItemId":"voice-work-1798395725035-jauhc2:early-stop","attempt":2,"outcome":"matched","heldMs":468,"line":"opened"}
+387 {"response_id":"retry","transcript":"文本编辑已经打开了。我就停在这里。","injections":["[BACKEND] 请逐字照读「文本编辑已经打开了。我就停在这里。」，前后不要加任何内容，不要提问。","[BACKEND] 请逐字照读「文本编辑已经打开了。我就停在这里。」，前后不要加任何内容，不要提问。"],"created":[{"type":"response.created","responseId":"noise","narrationId":"voice-work-1798395725035-jauhc2:early-stop"},{"type":"response.created","responseId":"retry","narrationId":"voice-work-1798395725035-jauhc2:early-stop"}],"checks":[{"workItemId":"voice-work-1798395725035-jauhc2:early-stop","attempt":1,"outcome":"mismatched","heldMs":468,"line":"opened"},{"workItemId":"voice-work-1798395725035-jauhc2:early-stop","attempt":2,"outcome":"matched","heldMs":468,"line":"opened"}],"audio":["retry1","retry2","retry3"],"captions":["文本编辑已经打开了。我就停在这里。"],"saved":["文本编辑已经打开了。我就停在这里。"],"launches":1}
+389  ✓ tests/unit/voiceExactSpeechCall.test.ts > resumes after noise during held audio and drains the queue 53ms
+390  ✓ tests/unit/voiceExactSpeechCall.test.ts > resumes after noise during TV verdict and drains the queue 61ms
+391  ✓ tests/unit/voiceExactSpeechCall.test.ts > unblocks a mismatch retry after empty VAD without a new user turn 43ms
+392  ✓ tests/unit/voiceExactSpeechCall.test.ts > restores the stalled-response watchdog after noise clears 59ms
+1412  ✓ tests/unit/voiceNarrationDelivery.test.ts > narration delivery acknowledgement > keeps one exact mismatch retry after a busy rejection 58ms
+1434  Test Files  12 passed (12)
+1435       Tests  280 passed (280)
+```
+
+### 本地公开自检
+
+R1-S 原始文件 r1static，`npx eslint $(git diff origin/main --name-only -- '*.ts')`（10 个文件，含 1000 有效行上限），`node scripts/host-chinese-error-ratchet.mjs`、`node scripts/attention-budget-ratchet.mjs`、`npx tsx scripts/check-prompt-gate-evidence.ts --receipt-path` 顺序执行，全部退出 0。只解析收据路径。R1-T 原始文件 r1type，`npm run typecheck` 退出 0。
+
+```text
+1 eslint exit=0
+2 [host-chinese-error-ratchet] 扫描 607 个 host 源文件
+3 [host-chinese-error-ratchet] 中文 error 字面量 current=138 baseline=146
+4 [host-chinese-error-ratchet] 同步通道桥出站 send 调用 5 个，内联中文 current=0 baseline=0
+5 [host-chinese-error-ratchet] ✓ 低于基线 8 个；由队列基线单统一处理，单卡未删中文 error 文案时不要改动基线
+6 [attention-budget-ratchet] 扫描 22 个命中文件、114 个 injectSystemMessage/injectAdvisoryTailMessage 调用
+7 [attention-budget-ratchet] 本地无守卫静态注入总量 current=86 baseline=86
+8 [attention-budget-ratchet] 实时语音条件路径 current=103 baseline=103 tolerance=±10%
+9 [attention-budget-ratchet] ✓ 注入点计数、无守卫静态总量与语音固定开销均未超基线
+10 docs/eval/prompt-receipts/b723dc476b23baf5f0a3562d3795bcfd64db2208dfd0308e98711ba003d81623.json
+2 > code-agent@0.35.0 typecheck
+3 > node node_modules/typescript7/bin/tsc --noEmit
+```
+
+环境故障已恢复。npm ci --replace-registry-host=always 在 onnxruntime-node 安装阶段报 `getaddrinfo EAI_AGAIN api.nuget.org`（r1npm:17），回滚中启动的首次 Vitest 缺 chai，未跑测试。npm install --ignore-scripts --no-save --replace-registry-host=always --no-audit 恢复依赖，npm run rebuild-native:system 的 SQLite smoke 通过，未修改锁文件。voiceHomeProjectBoundary 测试期间 stderr 出现 git 的 not a git repository 提示，四项断言均通过。公开检查无遗留失败。
+
+### 未运行
+
+- R1-P 仅在仓库根目录运行一次任务书 resolveAnswerSideRoot 探针，标准输出第 1 行 `MISSING`。NOT_RUN gates:fast / private-inputs / mini。完整门、mq-focus.py 和 mq-gate.sh 留给下游。云端只跑同范围 Vitest。无浏览器 UI、renderer 或交互代码变更，Playwright 不适用。
+- 4698d53b4b064d36 / 7b78840bcf165d5e。未使用付费语音 key。实机仍由 N-VOICE-EARLY-FIRST-STEP-PARTIAL-DROPPED-NATIVE-REALRUN 按本文「设备复验清单」在 mini 记录设备、构建、动作与原生日志。补测压音时咳嗽和电视声，核对 `voice interrupt judged` classification=background（有判官时）、`voice exact speech checked` outcome=matched、`narration delivery confirmed` reason=playback 与后续任务 `narration injected`。明确叫停才预期 interrupted。回放帧不能证明耳听结果。
+- 最终 HEAD CI（含 typecheck）、队列 prompt gate 和收据待核对。CI 只证明各作业明列要求。
