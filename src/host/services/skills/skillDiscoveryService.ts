@@ -2,6 +2,7 @@
 // Skill Discovery Service - Agent Skills Standard
 // ============================================================================
 
+import { recoverUserSkills } from './installedSkillUpdate';
 import * as fs from 'fs/promises';
 import * as path from 'path';
 import type { ParsedSkill, SkillSource } from '../../../shared/contract/agentSkill';
@@ -240,6 +241,7 @@ class SkillDiscoveryService {
         optInEnv: INCLUDE_CLAUDE_LEGACY_SKILLS_ENV,
       });
     }
+    await recoverUserSkills(skillsDirs.user.new);
     await this.scanDirectory(skillsDirs.user.new, 'user');
 
     // 3. 加载远程库 Skills

@@ -5,7 +5,7 @@
 // 严禁自动入库：只有用户通过 IPC 确认后才移入 skills 目录。
 // ============================================================================
 
-import { createHash } from 'node:crypto';
+import { isFileError, recoverInstalledSkill, sha256, updateInstalledSkill, type InstalledRevision } from './installedSkillUpdate';
 import { demoReadiness, passedDesktopTrial, type DemoDraft, type DemoTrial } from '../../../shared/contract/demoDraft';
 import { demoBody, editDemo } from '../surfaceExecution/demoDraft';
 import * as fs from 'fs/promises';
@@ -308,16 +308,8 @@ function requiresSkillUsageEvidence(meta: SkillDraftMeta): boolean {
   return meta.origin !== 'user-described' && meta.origin !== 'demonstration';
 }
 
-function isFileError(error: unknown, code: string): boolean {
-  return (error as NodeJS.ErrnoException | undefined)?.code === code;
-}
-
-interface InstalledRevision {
-  revision: string;
-  backupRequired: boolean;
-}
-
 async function installedSkillState(targetDir: string, meta: SkillDraftMeta): Promise<'missing' | 'conflict' | InstalledRevision> {
+  await recoverInstalledSkill(targetDir);
   const stat = await fs.lstat(path.join(targetDir, 'SKILL.md')).catch((error: unknown) => {
     if (isFileError(error, 'ENOENT')) return null;
     throw error;
@@ -528,10 +520,6 @@ export async function pendingDemo(id: string, sessionId: string, edits?: DemoDra
   });
 }
 
-function sha256(raw: string | Buffer) {
-  return createHash('sha256').update(raw).digest('hex');
-}
-
 export function trialPendingDemo(id: string, sessionId: string,
   run: (draft: DemoDraft, dir: string) => Promise<DemoTrial>) {
   return withPendingDemo(id, sessionId, async (draft, dir, _meta, raw) => {
@@ -596,57 +584,6 @@ export async function readSkillDraftBody(id: string): Promise<string | null> {
     return replaceLegacySlugHeading(draft.promptContent, meta);
   } catch {
     return null;
-  }
-}
-
-async function publishExclusive(source: string, target: string): Promise<void> {
-  try {
-    await fs.link(source, target);
-  } catch (error) {
-    if (!isFileError(error, 'ENOTSUP') && !isFileError(error, 'EPERM')) throw error;
-    if (!(await fs.lstat(source)).isFile()) throw error;
-    await fs.copyFile(source, target, fs.constants.COPYFILE_EXCL);
-  }
-}
-
-// Claim the actual file before checking it. Neither publish nor rollback may
-// overwrite a save that appeared at the original path during the operation.
-async function updateInstalledSkill(skillPath: string, content: string, expected: InstalledRevision): Promise<SkillDraftConfirmResult> {
-  const conflict = { success: false, error: SKILL_DRAFT_NAME_CONFLICT };
-  const dir = await fs.mkdtemp(path.join(path.dirname(skillPath), 'backup-'));
-  const original = path.join(dir, 'original.md');
-  const replacement = path.join(dir, 'replacement.tmp');
-  let held = false;
-  let published = false;
-  try {
-    await fs.writeFile(replacement, content, { flag: 'wx' });
-    await fs.rename(skillPath, original);
-    held = true;
-    if (!(await fs.lstat(original)).isFile() || sha256(await fs.readFile(original)) !== expected.revision) {
-      return conflict;
-    }
-    await publishExclusive(replacement, skillPath);
-    published = true;
-    return expected.backupRequired ? { success: true, skillPath, backupPath: original } : { success: true, skillPath };
-  } catch (error) {
-    if (isFileError(error, 'EEXIST') || isFileError(error, 'ENOENT')) return conflict;
-    throw error;
-  } finally {
-    if (held && !published) {
-      // A second save wins the path. Keep the displaced version in the backup
-      // directory in that case, and on any other failure to restore it.
-      try {
-        await publishExclusive(original, skillPath);
-        held = false;
-      } catch (error) {
-        if (!isFileError(error, 'EEXIST')) logger.error('Could not restore skill, backup retained', { error });
-      }
-    }
-    await fs.rm(replacement, { force: true });
-    if (!held || (published && !expected.backupRequired)) {
-      await fs.rm(original, { force: true });
-      await fs.rmdir(dir);
-    }
   }
 }
 
