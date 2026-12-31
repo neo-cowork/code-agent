@@ -492,7 +492,9 @@ describe('OverviewRunHeader 细进度线', () => {
     let storedStatus: 'completed' | 'error' = 'completed';
     let messages: Message[] = [];
     let skippedStep = false;
+    let handedOver = false;
     beforeEach(() => {
+      handedOver = false;
       sessionStatus = 'idle';
       storedStatus = 'completed';
       messages = [];
@@ -514,7 +516,11 @@ describe('OverviewRunHeader 细进度线', () => {
           turnId: 'turn-1', turnNumber: 1, status: 'completed', startTime: START, endTime: START + 22_000,
           nodes: [
             { id: 'u-1', type: 'user', content: 'Back up the project files', timestamp: START },
-            ...helpers.map((task, index) => ({ id: `n-${index}`, type: 'tool_call' as const, content: '', timestamp: START + 1_000 + index, toolCall: {
+            ...helpers.map((task, index) => ({ id: `n-${index}`, type: 'tool_call' as const, content: '', timestamp: START + 1_000 + index, toolCall: handedOver ? {
+              // The host stopped Neo's own command and gave the work to a helper. That step never starts, so the live page keeps its streaming mark.
+              id: `own_${index}`, name: 'Bash', args: { command: './backup.sh' }, success: false, result: 'HANDED_OFF_TO_BACKGROUND', _streaming: true,
+              metadata: { skipped: true, bounced: true, code: 'HANDED_OFF_TO_BACKGROUND', handoffTaskToolCallId: task.toolCallId },
+            } : {
               id: task.toolCallId!, name: 'delegate_task', args: { title: task.title, prompt: 'Run ./backup.sh' }, success: true, result: 'Handed over',
             } })),
             // The host skips a look at the files while Neo reports. The page keeps such a step as unfinished.
@@ -528,7 +534,7 @@ describe('OverviewRunHeader 细进度线', () => {
       const tasks = buildLedgerTaskRecords(helpers, 'session-a', language);
       setRun(state, tasks);
       render(<><OverviewRunHeader /><TaskDashboardSummary tasks={tasks} run={state} /></>);
-      return screen.getByTestId('overview-run-header-phase').textContent;
+      return screen.queryByTestId('overview-run-header-phase')?.textContent;
     }
 
     it('gives the time limit in the header and on the row, with no next step meant for unknown errors', async () => {
@@ -550,6 +556,27 @@ describe('OverviewRunHeader 细进度线', () => {
 
     it('gives the time limit when the other helper of the same request finished', async () => {
       expect(await show(helper(1), helper(2, { status: 'completed', failure: undefined, metadata: {} }))).toBe(words.limit);
+    });
+
+    describe('when the host moved the step to the background, before any reload', () => {
+      beforeEach(() => { handedOver = true; });
+
+      it.each(['completed', 'error'] as const)('gives the time limit (session %s)', async (status) => {
+        storedStatus = status;
+        sessionStatus = status === 'error' ? 'error' : 'idle';
+        expect(await show(helper(1))).toBe(words.limit);
+        expect(screen.getByTestId('overview-run-header').getAttribute('data-run-status')).toBe('blocked');
+      });
+
+      it('keeps the general words when the helper failed for another reason', async () => {
+        expect(await show(helper(1, ownFailure))).toBe(words.unknown);
+      });
+
+      it('stays live, with no outcome, while the helper works', async () => {
+        await show(helper(1, { status: 'running', failure: undefined, metadata: {} }));
+        expect(screen.getByTestId('overview-run-header').getAttribute('data-run-status')).toBe('running');
+        expect(screen.getByTestId('overview-run-header').textContent).not.toContain(words.limit);
+      });
     });
 
     describe('once the host has marked the session as failed', () => {
