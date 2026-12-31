@@ -632,3 +632,32 @@ Tried outside the repository with the gate's own gitleaks arguments and a copy o
 - `npm run -s acceptance:snapshot-replay`: 8 sessions, 17 turns byte-identical. `npm run -s acceptance:request-replay`: passed. `npm run -s check:snapshot-replay-sync`: passed (1 sensitive change, 1 snapshot change).
 - `npx eslint` on the nine changed `.ts` files: exit 0. `host-chinese-error-ratchet` and `attention-budget-ratchet`: exit 0.
 - `npm run typecheck`: not run locally in this round (the queue allows one local run per ticket and r3 used it); CI runs it on the final HEAD.
+
+## Rework r5 (2026-12-30)
+
+Follow-up to r4 after main's fix for the receipt false positive (#5532, `4e59dd7832`) landed. This round only syncs with main and reruns the checks; no product code, test, prompt note or receipt was edited.
+
+### Result
+
+The secret-scan check that was red in r4 now exits 0. `origin/main` at `9fdfd36d14` was merged in `6e46b983e8` with no conflict.
+
+```
+$ node scripts/ci/gitleaks-gate.mjs --base 9fdfd36d149e5ced03d0fdf3ab73d39e6d02dbd6 --head 6e46b983e861b3e43f4023d3a44900e2c832dfea --trusted-ref 9fdfd36d149e5ced03d0fdf3ab73d39e6d02dbd6
+exit=0
+```
+
+The r4 statement "the PR cannot land until main exempts the receipt digest field" is resolved by #5532.
+
+### What the merge touched in this ticket's files
+
+- Main's #5531 changed `src/host/services/roleAssets/roleFirstWake.ts` in the suggestion-block parsing (shared fence helper). It did not touch `FIRST_WAKE_PROMPT_CONNECTED` or `runFirstWake`'s language selection; the merge was automatic.
+- The ticket's own patch is unchanged: `git patch-id --stable` over `src/host/prompts/roleWakeReplyLanguage.ts`, `src/host/services/roleAssets`, `tests/unit/services/roleAssets` and `docs/prompt-changes` against `origin/main` still starts with `7e7ae90049c3`, the same value as at the tested `440f5126cc`.
+- The receipt resolved by `npx tsx scripts/check-prompt-gate-evidence.ts --receipt-path` is still the one kept in r4, and `npx tsx scripts/check-prompt-gate-evidence.ts` prints `Prompt gate evidence gate passed.`
+- The English rule produced at `6e46b983e8` is the exact ending of the wake prompts stored by the r3 English real runs (cadence and event); the baseline instance's prompt does not end with it.
+
+### Checks at `6e46b983e8`
+
+- `npx vitest run --maxWorkers=2` on the six files of the r4 note plus `tests/unit/shared/firstWakeSuggestionsFence.test.ts` and `tests/scripts/gitleaksGate.test.ts`: 8 files, 302 passed, 0 failed, 0 skipped. Per file: roleProactivity 76, roleFirstWake 50, roleWakeFindWork 88, roleWakePreflight 5, rolesIpc 54, replyLanguageGate 3, firstWakeSuggestionsFence 12, gitleaksGate 14.
+- `npx eslint` on the nine changed `.ts` files: exit 0. `host-chinese-error-ratchet` and `attention-budget-ratchet`: exit 0. `npm run -s check:snapshot-replay-sync`: passed.
+- The three real runs and the reverse mutations were not repeated: they stand for `440f5126cc`, and the commits since then are merges of main, derived-file commits and this evidence file.
+- `npm run typecheck`: left to CI on the final HEAD.
