@@ -275,6 +275,7 @@ export class DelegatedCommands {
     const ended = this.endedByLimit(task, status, detail);
     if (!ended) return;
     task.outcome = undefined;
+    task.commandLimitMs = ended.row.commandLimitMs;
     task.stopped = { content: ended.reason, kind: 'error' };
     return { status: ended.row.status, detail: ended.row.detail, modelNote: undefined };
   }

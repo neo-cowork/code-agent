@@ -39,7 +39,7 @@ import { relayedInputMetadata } from './relayedInput';
 import { BackgroundShellHold } from './backgroundShellHold';
 import { SessionTaskWaitHold } from './sessionTaskWaitHold';
 import { clearSessionCommandTaskMarker, markSessionCommandTaskRunning } from './sessionCommandTaskRestartRecovery';
-import { handleTerminalProjectionFailure, projectTerminalResult } from './terminalResultProjection';
+import { handleTerminalProjectionFailure, noteLimitAfterHelper, projectTerminalResult } from './terminalResultProjection';
 import { getConfigService } from '../core/configService';
 import { formatSessionCommandTaskIdleFailure, formatSessionTaskApprovalWaitFailure } from '../../../shared/i18n/sessionTaskSlot';
 import { SESSION_COMMAND_TASK_IDLE_TIMEOUT_MS, resolveSessionCommandTaskIdleTimeoutMs } from '../../../shared/constants/sessionCommandCenter';
@@ -884,7 +884,7 @@ export class SessionCommandCenter {
     this.toolNamesByCallId.delete(mapKey);
     this.shellCommandsByCallId.delete(mapKey);
     // The command can outlive its helper. Its row still learns why it ended.
-    this.shellHold.noteToolCallEnd(task.id, result, () => this.projectTask(task));
+    this.shellHold.noteToolCallEnd(task.id, result, () => { this.projectTask(task); noteLimitAfterHelper(task, this.shellHold.commands); });
 
     if (result.success) {
       const progress = withSuccessfulToolCall(task.progress, result, tool);

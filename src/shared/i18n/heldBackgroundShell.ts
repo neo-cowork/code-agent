@@ -11,6 +11,8 @@ const copy = {
     // The old helper may have reported its unfinished run in the very turn that starts the new one.
     rerunGuidance: '用户要的重跑已经安排好了。本轮里如果还有这项任务没有完成的通知，它说的就是到时限停止的上一次，不要再单独汇报，也不要问用户要不要重跑。'
       + '用一两句话说明：上一次到达运行时限后停止了，现在已经重新开始（或已排队），完成后会报告结果。',
+    // The helper that watched the command often reports that it "stopped by itself", and Neo repeats that.
+    limitReport: '这个任务停下的原因是已知的：它的命令到了运行时限，被自动停止。汇报的第一句就说明这个原因。不要说它自己停了、异常中止或卡住，也不要提出去查原因或排查脚本。上面的任务汇报与此不一致时，以这一条为准。下一步可以说：需要的话能重新运行。',
     unchanged: '状态没有变化。',
     timeout: (minutes: number) => `命令已达到运行时限（${minutesZh(minutes)}），已停止。此任务没有命令在运行。`,
     // The helper went on after its command was stopped.
@@ -38,6 +40,7 @@ const copy = {
       + ' The previous command stopped at its time limit and is not running.',
     rerunGuidance: 'The re-run the user asked for is arranged. If this turn also holds a notice that this task did not finish, that notice is about the previous run, which stopped at the time limit: do not report it separately and do not ask whether to run it again. '
       + 'Say in one or two sentences that the previous run stopped at its time limit, that it has been started again (or is queued), and that you will report when it finishes.',
+    limitReport: 'Why this task stopped is known: its command reached the run time limit and was stopped automatically. Give that reason in the first sentence of the report. Do not say that it stopped by itself, aborted or got stuck, and do not offer to look into the cause or the script. Where the task report above differs, this takes precedence. The next step to mention is that it can be run again if the user wants.',
     unchanged: 'Status unchanged.',
     timeout: (minutes: number) => `The command stopped at the time limit (${minutesEn(minutes)}). Nothing is running in the background for this command.`,
     stoppedEarlier: (minutes: number, again: boolean) => `The earlier command stopped at the time limit (${minutesEn(minutes)}). `

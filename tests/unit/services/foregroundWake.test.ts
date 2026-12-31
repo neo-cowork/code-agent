@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { SESSION_TASK_UNVERIFIED_REPORT_LEAD } from '../../../src/shared/i18n/sessionTaskClosingCopy';
+import { getHeldBackgroundShellCopy } from '../../../src/shared/i18n/heldBackgroundShell';
 import type { AgentEvent } from '../../../src/shared/contract';
 import type { SessionCommandTask } from '../../../src/host/services/commandCenter/sessionCommandCenter';
 import {
@@ -689,6 +690,25 @@ describe('foreground task-result wake', () => {
     expect(prompt).toContain('用户自己写过的命令可以点名');
     expect(prompt).toContain('不要原样引用 agent_ 开头的内部编号');
     expect(prompt).toContain('改动在分支里时只写分支名');
+  });
+
+  it.each(['zh', 'en'] as const)('tells the wake turn that the time limit is why the command stopped, whatever the helper wrote (%s)', async (locale) => {
+    const limitReport = getHeldBackgroundShellCopy(locale).limitReport;
+    async function prompt(overrides: Partial<SessionCommandTask>) {
+      sendMessage.mockClear();
+      const content = locale === 'zh' ? '在后台备份项目文件' : 'Back up the project files in the background';
+      const wake = createForegroundWake(dependencies({
+        loadSession: vi.fn(async () => ({ ...session, messages: [{ id: 'user-1', role: 'user' as const, content, timestamp: 1 }] })),
+      }));
+      await wake({ ...task(crypto.randomUUID()), resultText: 'It stopped on its own.', ...overrides }, 'failed');
+      expect(sendMessage).toHaveBeenCalledOnce();
+      return sendMessage.mock.calls[0][0] as string;
+    }
+    const stopped = await prompt({ commandLimitMs: 1_800_000 });
+    expect(stopped).toContain(limitReport);
+    expect(stopped.indexOf(limitReport)).toBeGreaterThan(stopped.indexOf('It stopped on its own.'));
+    expect(await prompt({ commandLimitMs: 1_800_000, resultDisplayText: 'It stopped on its own.' })).toContain(limitReport);
+    expect(await prompt({})).not.toContain(limitReport);
   });
 
   it('falls back to the 240-char summary when the task has no resultText (legacy shape)', async () => {

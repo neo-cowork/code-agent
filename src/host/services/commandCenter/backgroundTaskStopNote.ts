@@ -31,6 +31,8 @@ export async function recordBackgroundTaskStopNote(
   title: string,
   content: string,
   detail: NonNullable<MessageMetadata['backgroundTaskStopped']>,
+  /** Sets a second note of the same task apart. The id alone decides whether a note is new or a retry. */
+  part = '',
 ): Promise<void> {
   const label = buildStopNoteLabel(title);
   const line = resolveSessionTaskResultLocale() === 'en' ? `"${label}": ${content}` : `「${label}」：${content}`;
@@ -38,7 +40,7 @@ export async function recordBackgroundTaskStopNote(
     import('../infra/sessionManager'), import('../../task/TaskManager'),
   ]);
   const message: Message = {
-    id: `background-task-stopped-${detail.taskId}`,
+    id: `background-task-stopped-${detail.taskId}${part}`,
     role: 'system',
     content: line,
     timestamp: Date.now(),

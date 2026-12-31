@@ -998,7 +998,7 @@ describe('delegated shell time limit', () => {
 
         const [task, status] = projected.mock.calls[0];
         expect(status).toBe('failed');
-        expect(task).toMatchObject({ status: 'failed', stopped: { content: limit, kind: 'error' } });
+        expect(task).toMatchObject({ status: 'failed', commandLimitMs: 200, stopped: { content: limit, kind: 'error' } });
         // The chat line, the wake of the main conversation and the expanded row all read these.
         for (const text of [task.resultText, task.detail, row(id).metadata?.resultMarkdown]) {
           expect(text).toMatch(new RegExp(`^${limit.replace(/[()]/g, '\\$&')}\n\n[^]*needs attention`));
@@ -1035,6 +1035,65 @@ describe('delegated shell time limit', () => {
       manager.emit('task_cancelled', { type: 'task_cancelled', sessionId, data: { taskId: id } });
       expect(row(id).status).toBe('cancelled');
       expect(row(id).metadata).not.toHaveProperty('commandTimedOut');
+    });
+
+    describe('a helper that ends while its command is still running', () => {
+      const added = () => vi.spyOn(getSessionManager(), 'addMessageToSession').mockResolvedValue(undefined);
+      const quiet = () => new Promise((resolve) => setTimeout(resolve, 50));
+      function end(id: string, how: 'cancelled' | 'completed' | 'failed') {
+        if (how === 'cancelled') manager.emit('task_cancelled', { type: 'task_cancelled', sessionId, data: { taskId: id, detail: 'You declined this step.' } });
+        // Any later step means that the helper no longer waits for its command.
+        else { tool(id, undefined, 'Process', { action: 'poll' }); settle(how === 'failed' ? 'task_error' : 'task_completed', id); }
+      }
+
+      it.each((['zh', 'en'] as const).flatMap((locale) => (['cancelled', 'completed', 'failed'] as const).map((how) => [locale, how] as const)))(
+        'tells the chat once when the time limit ends that command (%s, %s)', async (locale, how) => {
+          language = locale;
+          const notes = added();
+          const id = await assignScript();
+          const shell = launch(id, 400, 'sh ./weekly.sh', './weekly.sh');
+          end(id, how);
+          expect(row(id).status).toBe(how);
+          expect(notes).not.toHaveBeenCalled();
+          await expired(shell);
+          await vi.waitFor(() => expect(notes).toHaveBeenCalledOnce());
+          expect(notes.mock.calls[0]).toEqual([sessionId, expect.objectContaining({
+            id: `background-task-stopped-${id}-limit`, role: 'system',
+            content: expect.stringMatching(locale === 'zh' ? /^「.+」：/ : /^".+": /),
+            metadata: { backgroundTaskStopped: { taskId: id, kind: how === 'cancelled' ? 'cancelled' : 'error', keepInTranscript: true } },
+          })]);
+          expect(notes.mock.calls[0][1].content).toContain(getHeldBackgroundShellCopy(locale).timeout(400 / 60_000));
+        });
+
+      it('says nothing more when the user stopped the command', async () => {
+        const notes = added();
+        const id = await assignScript();
+        const shell = launch(id, 5_000, 'sh ./weekly.sh', './weekly.sh');
+        end(id, 'cancelled');
+        killBackgroundTask(shell);
+        await vi.waitFor(() => expect(getBackgroundTask(shell)?.status).not.toBe('running'));
+        await quiet();
+        expect(notes).not.toHaveBeenCalled();
+      });
+
+      it('leaves a helper that is still working when the limit comes to its own report', async () => {
+        const notes = added();
+        const id = await assignScript();
+        await expired(launch(id, 200, 'sh ./weekly.sh', './weekly.sh'));
+        settle('task_completed', id, 'done');
+        await quiet();
+        expect(notes).not.toHaveBeenCalled();
+      });
+
+      it('adds no note for a helper that a re-run has replaced', async () => {
+        const notes = added();
+        const id = await assignScript();
+        await expired(launch(id, 200, 'sh ./weekly.sh', './weekly.sh'));
+        expect(await retryFromNotice('again', 'Weekly archive', 'Run ./weekly.sh in the background again.', 'weekly')).toMatchObject({ outcome: 'accepted' });
+        expect(row(id).status).toBe('cancelled');
+        await quiet();
+        expect(notes).not.toHaveBeenCalled();
+      });
     });
 
     it('corrects the row of a helper that left before its command hit the limit', async () => {

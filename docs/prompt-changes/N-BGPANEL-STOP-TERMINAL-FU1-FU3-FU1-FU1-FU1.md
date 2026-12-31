@@ -156,3 +156,11 @@ Neo is told that nothing has been started and to call delegate_task now. If the
 next reply starts nothing either, it reaches the user with one sentence in front
 of it that says so. Other questions, helper turns, and a click that found the
 command already running again are not affected.
+
+The reason was in the notice that wakes the main conversation, but the helper's
+own report followed it. In two rehearsals the helper wrote that the backup
+"stopped on its own" or "ended abnormally", and Neo repeated that and offered to
+find out where the script hangs. For a task that its command's time limit ended,
+the notice now closes with one more rule in the reply language: the reason is
+known, give it in the first sentence, do not offer to look into the cause, and
+mention that the task can be run again. Notices of other tasks are unchanged.
