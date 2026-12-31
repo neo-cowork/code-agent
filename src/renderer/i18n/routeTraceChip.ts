@@ -86,6 +86,7 @@ export interface RouteTraceChipCopy {
   mcpBridge: string;
   retryable: string;
   needsAttention: string;
+  modelSwitchedLabel: string;
 }
 
 export const routeTraceChipZh: RouteTraceChipCopy = {
@@ -266,6 +267,7 @@ export const routeTraceChipZh: RouteTraceChipCopy = {
   mcpBridge: '外部工具桥接',
   retryable: '可重试',
   needsAttention: '需处理',
+  modelSwitchedLabel: '模型切换',
 };
 
 export const routeTraceChipEn: RouteTraceChipCopy = {
@@ -446,4 +448,5 @@ export const routeTraceChipEn: RouteTraceChipCopy = {
   mcpBridge: 'External tool bridge',
   retryable: 'Retryable',
   needsAttention: 'Action needed',
+  modelSwitchedLabel: 'Model switched',
 };

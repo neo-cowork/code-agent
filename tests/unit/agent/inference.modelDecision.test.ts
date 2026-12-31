@@ -269,7 +269,45 @@ describe('resolveMainChatModelDecision — model_decision 事件发射（ADR-019
       resolvedProvider: 'moonshot',
       resolvedModel: 'kimi-k2.5',
       reason: 'fallback-availability',
+      fallbackKind: 'availability',
       fallbackFrom: `zhipu/${DEFAULT_MODELS.quick}`,
+    });
+  });
+
+  it('adaptive + 任务策略目标 provider 缺 key → 发射带 fallbackKind: availability 的回退决策', () => {
+    mockGetApiKey.mockImplementation((provider: string) => (provider === 'openai' ? null : 'main-key'));
+    mockGetSettings.mockReturnValue({
+      models: {
+        taskStrategy: {
+          mode: 'manual',
+          defaultProfile: 'fast',
+          profiles: {
+            fast: { provider: 'openai', model: 'gpt-4o' },
+            main: { provider: 'xiaomi', model: 'mimo-v2.5-pro' },
+            deep: { provider: 'xiaomi', model: 'mimo-v2.5-pro' },
+            vision: { provider: 'xiaomi', model: 'mimo-v2.5-pro' },
+          },
+          fallback: { enabled: true, preferSameProvider: true, allowCrossProvider: true },
+          rules: [],
+        },
+      },
+    });
+    const ctx = makeCtx();
+    const result = resolveMainChatModelDecision(
+      ctx,
+      SIMPLE_MESSAGES,
+      makeConfig({ provider: 'xiaomi', model: 'mimo-v2.5-pro', adaptive: true }),
+    );
+
+    expect(result).toBeNull();
+    const events = getDecisionEvents(ctx);
+    expect(events).toHaveLength(1);
+    expect(events[0].data).toMatchObject({
+      resolvedProvider: 'xiaomi',
+      resolvedModel: 'mimo-v2.5-pro',
+      reason: 'fallback-availability',
+      fallbackKind: 'availability',
+      fallbackFrom: 'openai/gpt-4o',
     });
   });
 

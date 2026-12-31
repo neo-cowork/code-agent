@@ -2,7 +2,6 @@ import React, { useState } from 'react';
 import { AlertTriangle, ChevronDown, ChevronRight, GitBranch } from 'lucide-react';
 import type {
   ModelDecisionEventData,
-  ModelDecisionReason,
   ModelExternalEngineSnapshot,
 } from '@shared/contract';
 import { resolveModelDecisionReason } from '@shared/contract/modelDecision';
@@ -35,10 +34,23 @@ export function shouldRenderModelDecisionChip(decision: ModelDecisionEventData):
   return decision.reason !== 'default-model' && decision.reason !== 'user-selected';
 }
 
-function getToneClass(reason: ModelDecisionReason): string {
+function resolveChipPresentation(
+  decision: ModelDecisionEventData,
+  routeCopy: RouteTraceCopy,
+  chipCopy: RouteTraceChipCopy,
+): { label: string; isAvailabilityWarning: boolean } {
+  const reason = resolveModelDecisionReason(decision);
+  const isUnprovenFallback = reason === 'fallback-availability' && decision.fallbackKind !== 'availability';
+  return {
+    label: isUnprovenFallback ? chipCopy.modelSwitchedLabel : routeCopy.reasons[reason],
+    isAvailabilityWarning: reason === 'fallback-availability' && !isUnprovenFallback,
+  };
+}
+
+function getToneClass(isAvailabilityWarning: boolean): string {
   // 收敛为两档：正常路由一律中性灰，仅降级/兜底用单一警示色，
   // 避免一个 chip 覆盖 6 种饱和色和正文/diff 抢注意力。
-  if (reason === 'fallback-availability') {
+  if (isAvailabilityWarning) {
     return 'border-badge-warning/25 bg-amber-500/[0.08] text-badge-warning';
   }
   return 'border-border-muted bg-surface-subtle text-zinc-400';
@@ -55,6 +67,18 @@ function formatRouteProvider(
   return sourceLabel && sourceLabel !== provider
     ? resolveProviderLabel(provider, sourceLabel, language)
     : resolveProviderIdLabel(provider, providerNames, language);
+}
+
+function formatSummaryProvider(
+  provider: string,
+  identity: ModelDecisionEventData['providerIdentity'],
+  language: Language,
+  providerNames: ProviderDisplayNames,
+): string {
+  const formatted = formatRouteProvider(provider, identity, language, providerNames);
+  return formatted !== provider
+    ? formatted
+    : resolveProviderLabel(provider, providerNames[provider], language);
 }
 
 type RouteTraceCopy = Translations['rendererHumanPipe']['routeTrace'];
@@ -82,7 +106,7 @@ function formatFallbackEndpointLabel(
   language: Language,
   providerNames: ProviderDisplayNames,
 ): string {
-  const provider = formatRouteProvider(endpoint.provider, decision.providerIdentity, language, providerNames);
+  const provider = formatSummaryProvider(endpoint.provider, decision.providerIdentity, language, providerNames);
   return endpoint.model ? `${provider}/${endpoint.model}` : provider;
 }
 
@@ -451,11 +475,21 @@ export const RouteTraceChip: React.FC<{
   const identity = decision.providerIdentity;
   const requested = `${formatRouteProvider(decision.requestedProvider, identity, language, providerNames)}/${decision.requestedModel}`;
   const resolved = `${formatRouteProvider(decision.resolvedProvider, identity, language, providerNames)}/${decision.resolvedModel}`;
+  const summaryRequested = `${formatSummaryProvider(decision.requestedProvider, identity, language, providerNames)}/${decision.requestedModel}`;
+  const summaryResolved = `${formatSummaryProvider(decision.resolvedProvider, identity, language, providerNames)}/${decision.resolvedModel}`;
   const changed = decision.requestedProvider !== decision.resolvedProvider
     || decision.requestedModel !== decision.resolvedModel;
-  const reason = resolveModelDecisionReason(decision);
-  const label = routeCopy.reasons[reason];
-  const summary = resolveRouteSummary(decision, routeCopy, chipCopy, language, providerNames, requested, resolved, changed);
+  const { label, isAvailabilityWarning } = resolveChipPresentation(decision, routeCopy, chipCopy);
+  const summary = resolveRouteSummary(
+    decision,
+    routeCopy,
+    chipCopy,
+    language,
+    providerNames,
+    summaryRequested,
+    summaryResolved,
+    changed,
+  );
   const capabilityLabels = decision.capabilityNeeds?.map((need) => chipCopy.capabilityLabels[need]).join(' / ');
   const complexityScore = formatComplexityScore(decision.complexityScore, chipCopy);
   const providerHealth = formatProviderHealth(decision, language, providerNames, chipCopy);
@@ -477,7 +511,7 @@ export const RouteTraceChip: React.FC<{
     <div className="max-w-full min-w-0">
       <button
         type="button"
-        className={`inline-flex max-w-full items-center gap-1.5 rounded-md border px-2 py-1 text-[11px] leading-none transition-colors hover:border-border-hover ${getToneClass(reason)}`}
+        className={`inline-flex max-w-full items-center gap-1.5 rounded-md border px-2 py-1 text-[11px] leading-none transition-colors hover:border-border-hover ${getToneClass(isAvailabilityWarning)}`}
         title={summary}
         aria-expanded={expanded}
         onClick={() => setExpanded((value) => !value)}
@@ -486,7 +520,7 @@ export const RouteTraceChip: React.FC<{
         {expanded
           ? <ChevronDown className="h-3 w-3 shrink-0 opacity-70" />
           : <ChevronRight className="h-3 w-3 shrink-0 opacity-70" />}
-        {reason === 'fallback-availability'
+        {isAvailabilityWarning
           ? <AlertTriangle className="h-3 w-3 shrink-0" />
           : <GitBranch className="h-3 w-3 shrink-0" />}
         <span className="shrink-0">{label}</span>

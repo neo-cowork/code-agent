@@ -256,6 +256,7 @@ export function resolveMainChatModelDecision(
           resolvedProvider: config.provider,
           resolvedModel: config.model,
           reason: 'fallback-availability',
+          fallbackKind: 'availability',
           fallbackFrom: `${adapted.provider}/${adapted.model}`,
           strategyReason: `${decision.strategyReason || '任务策略目标模型不可用'}；${adapted.provider} 未配置 API Key，回退到当前模型`,
         };

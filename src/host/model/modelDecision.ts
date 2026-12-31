@@ -548,6 +548,7 @@ export function resolveModelDecision(input: ModelDecisionInput): ModelDecisionRe
           config: requestedConfig,
           decision: {
             ...buildDecision('fallback-availability', requestedConfig.provider, requestedConfig.model, complexity),
+            fallbackKind: 'availability',
             fallbackFrom: `${vision.provider}/${vision.model}`,
           },
         };
