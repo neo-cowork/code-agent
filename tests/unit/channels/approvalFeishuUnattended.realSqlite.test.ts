@@ -2296,6 +2296,49 @@ describe('N-CRON-APPROVAL-PARK-RESUME-IMCARD: unattended Feishu approval cards &
       expect(shown[1]).toContain('通过数 18 已写完');
     });
 
+    // Feishu was unreachable when the 30 minutes ran out, so the card never got its timeout state; the
+    // step was then approved late in the app, which also turns its ledger row into "approved".
+    it('still shows the continuation on a card that never got its timeout update', async () => {
+      const acc = await addFeishuAccount();
+      confirmFeishuDmRow(acc.id, acc.config as FeishuChannelConfig, DM_CHAT_1, OWNER_OPEN_ID);
+      insertCronJob('job-missed-patch', '每日周报');
+      insertSession('sess-missed-patch', '每日周报', { kind: 'cron', id: 'job-missed-patch', name: '每日周报' });
+      insertPendingApproval('apv-missed-patch', 'sess-missed-patch', { tool: 'Write', scheduledTaskName: '每日周报' });
+      approvalParkEvents.emit('parked', { id: 'apv-missed-patch', sessionId: 'sess-missed-patch', tool: 'Write' });
+      await vi.waitFor(() => expect(harness.sentCards).toHaveLength(1));
+
+      const shown: string[] = [];
+      let online = false;
+      harness.patchHandler = async (args) => {
+        shown.push(extractCardText(JSON.parse(args.data.content) as Record<string, unknown>));
+        return online ? { code: 0 } : { code: 99991400, msg: 'offline' };
+      };
+      harness.repo!.resolve({
+        id: 'apv-missed-patch',
+        status: 'rejected',
+        feedback: `${UNATTENDED_APPROVAL_TIMEOUT_CODE}: timed out after 30 minutes`,
+        resolvedAt: Date.now(),
+      });
+      approvalParkEvents.emit('resolved', { id: 'apv-missed-patch', sessionId: 'sess-missed-patch', status: 'rejected' });
+      await vi.waitFor(() => expect(shown).toHaveLength(1));
+
+      const { claimApprovalContinuation, updateApprovalContinuationState } = await import('../../../src/host/cron/cronApprovalContinuation');
+      claimApprovalContinuation(harness.db!, {
+        approvalId: 'apv-missed-patch', executionId: 'exec-missed-patch', sessionId: 'sess-missed-patch',
+        answer: 'continue', state: 'running', source: 'app',
+      });
+      expect(harness.repo!.claimTimedOutDenialForReplay({
+        id: 'apv-missed-patch', feedback: 'approved late', resolvedAt: Date.now(),
+      })).toBe(1);
+      await vi.waitFor(() => expect(shown).toHaveLength(2));
+      online = true;
+      await relay.reconcileOpenCards();
+      expect(shown.at(-1)).toContain('正在执行并接着完成剩余步骤');
+      updateApprovalContinuationState(harness.db!, 'apv-missed-patch', { state: 'finished', summary: '通过数 18 已写完' });
+      await vi.waitFor(() => expect(shown.at(-1)).toContain('已批准并接着做完'));
+      expect(shown.at(-1)).toContain('通过数 18 已写完');
+    });
+
     it('draft_saved card gets two buttons; No thanks declines continuation while keeping the mail draft', async () => {
       const acc = await addFeishuAccount();
       confirmFeishuDmRow(acc.id, acc.config as FeishuChannelConfig, DM_CHAT_1, OWNER_OPEN_ID);

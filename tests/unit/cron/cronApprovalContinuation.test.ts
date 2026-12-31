@@ -555,6 +555,47 @@ describe('N-CRON-APPROVAL-PARK-RESUME-CONTINUE ② ③ ④', () => {
     expect(reviewText).not.toContain('保存这一步没有通过');
   });
 
+  // Found live: the link of the file written next to the task folder pointed into the task folder.
+  it('②.1c the run and its review entry list each file once, at the place where it was written', async () => {
+    const root = makeTempDir();
+    const dir = path.join(root, 'workspace');
+    const digestFile = path.join(root, 'share-a', 'weekly-digest.md');
+    fs.mkdirSync(dir);
+    const seeded = await seedTimedOutRun({ service: new CronService(), workingDirectory: dir, args: { file_path: digestFile, content: 'summary' } });
+    const stored = loadCronExecutionById(seeded.execution.id)!.result as Record<string, unknown>;
+    state.db!.prepare('UPDATE cron_executions SET result = ? WHERE id = ?').run(JSON.stringify({
+      ...stored, digest: { artifacts: ['pass-count.txt'], notDone: true, summary: '摘要没有保存。', fullSummary: '摘要没有保存。' },
+    }), seeded.execution.id);
+    const id = 'cron:' + seeded.job.id;
+    const config = { pendingReview: { resultSessionId: seeded.sessionId, executionId: seeded.execution.id, at: Date.now(), digest: { artifactCount: 1, notDone: true } } };
+    state.db!.prepare('INSERT INTO session_automations (id, config_json, updated_at) VALUES (?, ?, ?)').run(id, JSON.stringify(config), Date.now());
+    state.pendingReviewRecords = [{ id, config }];
+
+    await replayDeniedApproval({
+      executionId: seeded.execution.id, approvalId: seeded.approvalId, source: 'app',
+      ports: {
+        db: state.db, repo: state.repo!, loadExecution: loadCronExecutionById, now: () => 1_764_000_000_000,
+        saveExecutionResult: (exec, next) => {
+          state.db!.prepare('UPDATE cron_executions SET result = ? WHERE id = ?').run(JSON.stringify(next), exec.id);
+        },
+        loadMessages: (sid) => state.messagesBySession.get(sid) ?? [], resolveWorkingDirectory: () => dir,
+        executeTool: vi.fn(async () => ({ success: true, output: 'wrote weekly-digest.md' })),
+        runContinuationTurn: vi.fn(async () => ({
+          finalAssistantText: `<cron_summary>\n两个文件都写好了。\nartifact: share-a/weekly-digest.md\nartifact: ${path.join(dir, 'pass-count.txt')}\n</cron_summary>`,
+          costUsd: 0, messages: state.messagesBySession.get(seeded.sessionId) ?? [],
+        })),
+      },
+    });
+
+    const result = loadCronExecutionById(seeded.execution.id)!.result as { digest: { artifacts: string[] } };
+    expect(result.digest.artifacts).toEqual(['pass-count.txt', digestFile]);
+    const review = (JSON.parse((state.db!.prepare('SELECT config_json FROM session_automations WHERE id = ?').get(id) as { config_json: string }).config_json) as {
+      pendingReview: { digest: { artifactCount: number; artifacts: unknown } };
+    }).pendingReview;
+    expect(review.digest.artifactCount).toBe(2);
+    expect(review.digest.artifacts).toEqual([path.join(dir, 'pass-count.txt'), digestFile].map((file) => ({ path: file, openable: true })));
+  });
+
   it('②.2 keeps original run scope even after the job is edited to a wider scope', async () => {
     const dir = makeTempDir();
     const service = new CronService();

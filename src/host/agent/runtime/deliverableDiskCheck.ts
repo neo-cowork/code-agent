@@ -17,7 +17,7 @@
 import { statSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import os from 'node:os';
-import { extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { extname, isAbsolute, relative, resolve, sep } from 'node:path';
 import { TURN_OUTCOME } from '../../../shared/constants/agent';
 import { EXTERNAL_WATCH } from '../../../shared/constants/feishu';
 import { CRON_AGENT_SNAPSHOT } from '../../../shared/constants/memory';
@@ -32,6 +32,7 @@ import type { DeclaredDeliverables } from './artifactState';
 import type { RunStartFileEvidence, WorkspaceSnapshot } from '../workspaceSnapshot';
 import { findMarkdownResidue } from '../../tools/modules/network/docxMarkdownResidue';
 import { currentMessages } from './documentEvidenceBoundary';
+import { normalizeDeliverablePath, normalizeNfc, resolveClaimedPath } from './deliverablePath';
 import { collectProducedPathsThisRun, namedCreatedFormat, namedRequestedFileWrittenThisTurn, verifyRequestedWrites } from './deliverableProducedFiles';
 import { extractUserRequest } from '../../../shared/utils/turnScaffold';
 import { isBackgroundWakeMessage } from './backgroundWakeMessage';
@@ -56,6 +57,8 @@ import {
   type PlaceholderScanInput,
   type DeliverablePlaceholderHit,
 } from './deliverablePlaceholderScan';
+
+export { normalizeDeliverablePath };
 
 const logger = createLogger('DeliverableDiskCheck');
 
@@ -119,10 +122,6 @@ export interface DeliverableDiskCheckResult {
 }
 
 /** NFC 归一化后的路径分段比对：macOS 盘上可能是 NFD，声称串一般是 NFC。 */
-function normalizeNfc(value: string): string {
-  return value.normalize('NFC');
-}
-
 function pathSegments(value: string): string[] {
   return normalizeNfc(value).split(/[\\/]+/).filter(Boolean);
 }
@@ -217,23 +216,6 @@ function activeRequestAnchorTimestamp(messages: readonly Message[]): number {
   return lastUserTimestamp(messages);
 }
 
-/** 与 postLaunchSignals.expandUserPath 同口径展开 ~——模型写 ~/Desktop/x.md 并声称时，不展开会误判 not_on_disk。 */
-function expandUserPath(raw: string): string {
-  if (raw === '~') return os.homedir();
-  if (raw.startsWith('~/')) return join(os.homedir(), raw.slice(2));
-  return raw;
-}
-
-/**
- * 声称路径归一化（~ 展开 + 相对 resolve + NFC）。turnOutcomeStamp 的「本 run 真碰过」
- * 文件集合用同一把尺，否则同一文件以 ~/... 或 NFD/NFC 两种形态出现时，
- * 落盘核对通过但 claimsDeliveredThisRun 为假，误记 self_claimed（ai-review #2007 Nit）。
- */
-export function normalizeDeliverablePath(raw: string, workingDirectory: string): string {
-  const expanded = expandUserPath(raw.trim());
-  return normalizeNfc(isAbsolute(expanded) ? expanded : resolve(workingDirectory, expanded));
-}
-
 /** 本 run 最终回复正文：最后一条可见 assistant 文本。 */
 function finalReplyText(messages: readonly Message[]): string {
   const finalMessage = [...currentMessages(messages)]
@@ -303,21 +285,6 @@ function userApprovedWrittenPaths(messages: readonly Message[], workingDirectory
   }
   approvedStepFiles.forEach(add);
   return paths;
-}
-
-/**
- * 回复里的相对名字先对到本 run 真写出的文件，对不上才按工作目录根 resolve：
- * 真文件可能在子目录（`x.ts` → src/sub/x.ts），也可能在工作目录之外（`share/x.md` → ~/reports/share/x.md）。
- * 带目录的名字要求整段目录一致。两种分隔符按同一种比：win32 上 resolve 产出反斜杠路径
- * （ai-review #2007 第六轮 Important）。
- */
-function resolveClaimedPath(claimed: string, touchedFiles: readonly string[], workingDirectory: string): string {
-  const resolved = normalizeDeliverablePath(claimed, workingDirectory);
-  const slashed = (value: string) => normalizeNfc(value).replace(/\\/g, '/');
-  const relativeName = slashed(claimed).replace(/^(?:\.\/)+/, '');
-  if (isAbsolute(expandUserPath(claimed)) || /^[A-Za-z]:\//.test(relativeName)) return resolved;
-  if (relativeName.includes('/') && touchedFiles.includes(resolved)) return resolved;
-  return touchedFiles.find((file) => slashed(file).endsWith(`/${relativeName}`)) ?? resolved;
 }
 
 /**

@@ -14,7 +14,7 @@ import type {
   UnattendedApprovalDenial,
 } from '../../shared/contract/cron';
 import type { Message } from '../../shared/contract/message';
-import type { CronUrgency } from '../../shared/contract/sessionAutomation';
+import type { CronUrgency, SessionAutomationConfig } from '../../shared/contract/sessionAutomation';
 import { readDeniedApprovalReplays, readUnattendedApprovalDenials } from '../../shared/cronDeniedApprovalReplay';
 import { parseCronRunDigest } from '../../shared/cronRunDigest';
 import { addCronRunCostUsd } from '../../shared/cronRunLedger';
@@ -344,7 +344,7 @@ function syncPendingReviewForExecution(
   patch: {
     replay?: DeniedApprovalReplayResult;
     newDenials?: readonly UnattendedApprovalDenial[];
-    digest?: { artifactCount: number; summaryLine?: string; summaryText?: string; notDone?: true };
+    digest?: NonNullable<SessionAutomationConfig['pendingReview']>['digest'];
     clearPermissionDenied?: boolean;
     urgency?: CronUrgency;
   },

@@ -1,12 +1,14 @@
 // ============================================================================
 // What a late-approval continuation writes back into the run record it belongs to.
 // ============================================================================
+import path from 'node:path';
 import type {
   DeniedApprovalReplayResult,
   UnattendedApprovalDenial,
 } from '../../shared/contract/cron';
 import type { Message } from '../../shared/contract/message';
 import type { CronPermissionDeniedMarker, CronUrgency } from '../../shared/contract/sessionAutomation';
+import { resolveCronArtifactsForReview } from '../../shared/cronArtifactPath';
 import {
   readCronRunReports,
   readDeniedApprovalReplays,
@@ -96,7 +98,13 @@ export function mergeContinuationIntoExecutionResult(input: {
   const existingArtifacts = Array.isArray(existingDigest?.artifacts)
     ? existingDigest.artifacts.filter((a): a is string => typeof a === 'string')
     : [];
-  const mergedArtifacts = [...new Set([...existingArtifacts, ...input.digest.artifacts])];
+  // The report before the approval may name a file relative to the task folder, the one after it in full.
+  const workingDirectory = readContinuationScope(base)?.workingDirectory;
+  const listed = new Set<string>();
+  const mergedArtifacts = [...existingArtifacts, ...input.digest.artifacts].filter((name) => {
+    const file = path.resolve(workingDirectory ?? '.', name);
+    return !listed.has(file) && listed.add(file);
+  });
   // The report from before the approval still says the step was not done and nothing was made, so it is
   // kept apart from the outcome, with the files it could name.
   const storedReports = readCronRunReports(base);
@@ -141,11 +149,14 @@ export function mergeContinuationIntoExecutionResult(input: {
   const nextStatus: 'completed' | 'incomplete' = !continuationNotDone && !isIncompleteCronResult(nextResult) ? 'completed' : 'incomplete';
   const summaryText = readCronDigestReason(nextDigest);
   const summaryLine = summaryText ? truncateSummaryAtBoundary(summaryText.split(/\r?\n/, 1)[0].trim(), 120) : undefined;
+  // Same shape as the entry a live run writes: without the files it shows a count that opens nothing.
+  const reviewFiles = resolveCronArtifactsForReview(mergedArtifacts, workingDirectory);
   return {
     nextResult,
     nextStatus,
     reviewDigest: {
-      artifactCount: mergedArtifacts.length,
+      artifactCount: reviewFiles.length || mergedArtifacts.length,
+      ...(reviewFiles.length > 0 ? { artifacts: reviewFiles } : {}),
       ...(summaryLine ? { summaryLine } : {}),
       ...(summaryText && summaryText !== summaryLine ? { summaryText } : {}),
       ...(nextStatus === 'incomplete' ? { notDone: true as const } : {}),

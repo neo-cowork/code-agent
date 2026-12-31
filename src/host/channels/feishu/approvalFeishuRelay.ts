@@ -576,8 +576,8 @@ export class ApprovalFeishuRelay {
 
     this.patching.add(approvalId);
     try {
-      const hasContinuationTable = (outcome === 'timeout' || outcome === 'draft_saved' || card.finalState !== null)
-        && Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'cron_approval_continuations'").get());
+      // Looked up for every outcome: a late approval also turns the ledger row into a plain "approved".
+      const hasContinuationTable = Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'cron_approval_continuations'").get());
       const continuation = hasContinuationTable
         ? (await import('../../cron/cronApprovalContinuation')).getApprovalContinuation(db, approvalId)
         : null;
