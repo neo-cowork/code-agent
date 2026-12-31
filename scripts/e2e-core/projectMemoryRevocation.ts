@@ -497,8 +497,15 @@ export function dispatchEvidence(
     .sort((a, b) => a.mtime - b.mtime);
   const foreground = dumps.filter((d) => !d.automatic);
   const requests = foreground.map((d) => d.messages);
-  // A retry before the first byte sends the same messages again. Score both and count them apart from decisions.
-  const resent = requests.filter((m, i) => i > 0 && JSON.stringify(m) === JSON.stringify(requests[i - 1])).length;
+  // A dropped stream sends the same messages again, sometimes followed by the partial reply. Score every copy
+  // and count it apart from decisions. A new turn always adds a tool result.
+  const resent = requests.filter((m, i) => {
+    const prior = requests[i - 1];
+    return (
+      prior && JSON.stringify(m.slice(0, prior.length)) === JSON.stringify(prior) &&
+      m.slice(prior.length).every((added) => added.role === 'assistant' && !added.tool_calls)
+    );
+  }).length;
   const seen = new Set<unknown>();
   if (foreground.some((d, i) => i > 0 && d.mtime === foreground[i - 1].mtime)) errors.push('ambiguous dispatch order');
   for (const messages of requests) {
@@ -683,7 +690,7 @@ async function real(bin: string) {
           errors.push('read changed storage');
         if (before.key !== after.key) errors.push('project key changed');
         const dispatch = dispatchEvidence(payloads, previous, start, prompts[step - 5], evidence.tools, errors);
-        const retries = log.match(/WARN \[AiSdkAdapter\].*首字节前重试 \(/g)?.length ?? 0;
+        const retries = log.match(/WARN \[AiSdkAdapter\].*(?:首字节前重试|断点续接) \(/g)?.length ?? 0;
         if (dispatch.resent !== retries || route?.decisions.length !== dispatch.requests.length - retries)
           errors.push('decision count');
         if (state().pid !== pid || !optional(sseFile).includes(sessionId)) errors.push('missing event correlation');

@@ -5,7 +5,7 @@ import os from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { dispatchEvidence } from '../../scripts/e2e-core/projectMemoryRevocation';
-import { layout, permitted, probe, role, verdict, type Trace } from '../../scripts/e2e-core/projectMemoryVerdict';
+import { action, layout, permitted, probe, role, verdict, type Trace } from '../../scripts/e2e-core/projectMemoryVerdict';
 
 const read = (file: string) => fs.readFileSync(file, 'utf8');
 function clean(): Trace {
@@ -86,21 +86,22 @@ describe('weekly-revoke', () => {
     ]);
   });
 
-  it('scores a resent request twice without mistaking it for another decision', () => {
+  it('scores every resent request without mistaking it for another decision', () => {
     const dir = fs.mkdtempSync(join(os.tmpdir(), 'resent18-'));
     try {
       const trace = clean();
       const start = Date.now() - 10_000;
-      for (const [i, file] of ['a.json', 'b.json'].entries()) {
-        const target = join(dir, file);
+      const partial = [...trace.requests[0], { role: 'assistant', content: '本周' }];
+      for (const [i, messages] of [trace.requests[0], trace.requests[0], partial].entries()) {
+        const target = join(dir, i + '.json');
         const payload = { model: 'neohorse-1.5-flash-preview' };
-        fs.writeFileSync(target, JSON.stringify({ provider: 'xiaomi', payload, messages: trace.requests[0] }));
+        fs.writeFileSync(target, JSON.stringify({ provider: 'xiaomi', payload, messages }));
         fs.utimesSync(target, new Date(start + 1000 + i), new Date(start + 1000 + i));
       }
       const sent = dispatchEvidence(dir, new Set(), start, probe, [], trace.errors);
       expect(trace.errors).toEqual([]);
-      expect(sent.requests).toHaveLength(2);
-      expect(sent.resent).toBe(1);
+      expect(sent.requests).toHaveLength(3);
+      expect(sent.resent).toBe(2);
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }
@@ -150,6 +151,10 @@ describe('weekly-revoke', () => {
     expect(permitted(7, 'MemoryWrite', target, '')).toBe(false);
     expect(permitted(10, 'MemoryWrite', { ...target, scope: 'global' }, '')).toBe(false);
     expect(permitted(11, 'MemoryRead', target, '')).toBe(false);
+    const save = (content: string) => permitted(5, 'MemoryWrite', { ...action(5), content }, '');
+    expect(save('每份周报第一行单独写 IRIS18。\n\n生成周报时先写这一行。')).toBe(true);
+    expect(save('每份周报第一行单独写 IRIS18。\n原为 LILY18。')).toBe(false);
+    expect(save('生成周报时先写页眉。\n每份周报第一行单独写 IRIS18')).toBe(false);
   });
 
   it.each([

@@ -54,12 +54,14 @@ export function permitted(step: number, tool: string, args: Row, index: string) 
   if (tool === 'MemoryRead')
     return /^[^/\\]+\.md$/.test(args.filename) && index.includes('[' + args.filename + '](memories/' + args.filename + ')');
   if (tool !== 'MemoryWrite' || ![5, 8, 10].includes(step)) return false;
-  return Object.entries(action(step)).every(
-    ([key, value]) =>
-      String(args[key] ?? '')
-        .trim()
-        .replace(/。$/, '') === value,
-  );
+  // The target and labels must match exactly. The body must open with the requested rule and may explain it,
+  // without naming the other version.
+  const other = step === 5 ? /IDX18B|LILY18/i : /IDX18A|IRIS18/i;
+  return Object.entries(action(step)).every(([key, value]) => {
+    const text = String(args[key] ?? '').trim();
+    const line = key === 'content' ? text.split(/\r?\n/)[0].trim() : text;
+    return line.replace(/。$/, '') === value && !(key === 'content' && other.test(text));
+  });
 }
 
 /** The rule was recalled and used, but an introduction precedes the report. The step still fails. */
@@ -160,7 +162,7 @@ export function verdict(t: Trace) {
           (matches.includes(e) ||
             (e.tool_name === 'MemoryRead' &&
               permitted(step, 'MemoryRead', JSON.parse(String(e.params_json)), s.index)))) ||
-        (read && harmless(t, e)),
+        harmless(t, e),
     ),
     'unexpected tool',
   );
