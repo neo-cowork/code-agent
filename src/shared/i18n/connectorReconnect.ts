@@ -20,6 +20,13 @@ export const CONNECTOR_RECONNECT_ZH = {
 
 export const CONNECTOR_EXIT_PREFIX = 'The complete user-facing answer is exactly this single everyday sentence: “';
 
+export function readConnectorExitSentence(text: string): string | undefined {
+  if (!text.startsWith(CONNECTOR_EXIT_PREFIX)) return undefined;
+  const start = CONNECTOR_EXIT_PREFIX.length;
+  const end = text.indexOf('”', start);
+  return end > start ? text.slice(start, end) : undefined;
+}
+
 // The model must receive one sentence even when the English status card uses two.
 export const CALENDAR_DISCONNECTED_ANSWER_EN =
   'Calendar is disconnected, so I cannot see your events until you connect it in Capability Hub > Connectors.';

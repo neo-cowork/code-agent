@@ -1,4 +1,4 @@
-import { CONNECTOR_EXIT_PREFIX } from '../../shared/i18n/connectorReconnect';
+import { readConnectorExitSentence } from '../../shared/i18n/connectorReconnect';
 import { stripCalendarListUids, stripReminderRowIds } from '../../shared/utils/connectorReceiptText';
 import { stripCalendarReceiptUid } from '../../shared/utils/calendarReceiptText';
 import { interpolate } from '../i18n/interpolate';
@@ -278,10 +278,9 @@ export function cleanToolResultDisplayText(
   if (HELPER_RESULT_TOOL_NAMES.has(normalizedName)) return cleanHelperResult(text, normalizedName);
   let cleaned = text;
 
-  if (CONNECTOR_READ_TOOL_NAMES.has(normalizedName) && text.startsWith(CONNECTOR_EXIT_PREFIX)) {
-    const rest = text.slice(CONNECTOR_EXIT_PREFIX.length);
-    const closeQuote = /”/.exec(rest);
-    if (closeQuote && closeQuote.index > 0) return rest.slice(0, closeQuote.index);
+  if (CONNECTOR_READ_TOOL_NAMES.has(normalizedName)) {
+    const sentence = readConnectorExitSentence(text);
+    if (sentence) return sentence;
   }
   if (normalizedName === 'calendar') return stripCalendarListUids(text);
   if (REMINDER_TOOL_NAMES.has(normalizedName)) return stripReminderRowIds(text);
