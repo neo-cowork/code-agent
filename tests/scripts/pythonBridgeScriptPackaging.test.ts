@@ -22,18 +22,22 @@ function modulePathResolver(source: ts.SourceFile) {
   let checker: ts.TypeChecker | undefined;
   const values = new Map<ts.Node, string | undefined>();
 
+  function symbolOf(node: ts.Identifier) {
+    if (!checker) {
+      const options = { noLib: true, noResolve: true, types: [] };
+      const host = ts.createCompilerHost(options);
+      host.getSourceFile = file => resolve(file) === resolve(source.fileName) ? source : undefined;
+      checker = ts.createProgram([source.fileName], options, host).getTypeChecker();
+    }
+    return checker.getSymbolAtLocation(node);
+  }
+
   function modulePath(node: ts.Node, followConstants = true): string | undefined {
     if (ts.isStringLiteralLike(node)) return node.text;
     if (ts.isParenthesizedExpression(node) || ts.isAsExpression(node) || ts.isSatisfiesExpression(node)
       || ts.isNonNullExpression(node) || ts.isTypeAssertionExpression(node)) return modulePath(node.expression, followConstants);
     if (followConstants && ts.isIdentifier(node)) {
-      if (!checker) {
-        const options = { noLib: true, noResolve: true, types: [] };
-        const host = ts.createCompilerHost(options);
-        host.getSourceFile = file => resolve(file) === resolve(source.fileName) ? source : undefined;
-        checker = ts.createProgram([source.fileName], options, host).getTypeChecker();
-      }
-      const decl = checker.getSymbolAtLocation(node)?.valueDeclaration;
+      const decl = symbolOf(node)?.valueDeclaration;
       if (!decl || !ts.isVariableDeclaration(decl) || !decl.initializer
         || !ts.isVariableDeclarationList(decl.parent) || !(decl.parent.flags & ts.NodeFlags.Const)) return;
       if (!values.has(decl)) {
@@ -59,12 +63,13 @@ function modulePathResolver(source: ts.SourceFile) {
     return undefined;
   }
 
-  return modulePath;
+  return { modulePath, symbolOf };
 }
 
 function callsIn({ file, text }: Input) {
   const source = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true);
-  const modulePath = modulePathResolver(source);
+  const { modulePath, symbolOf } = modulePathResolver(source);
+  const unknownLoads: ts.CallExpression[] = [];
   const calls: string[] = [];
   const bindings = new Set<string>();
   const specifiers = new Set<string>();
@@ -89,14 +94,7 @@ function callsIn({ file, text }: Input) {
         || (ts.isIdentifier(node.expression) && node.expression.text === 'require'))) {
       const path = modulePath(node.arguments[0]);
       if (path !== undefined && isBridge(file, path)) fail(node);
-      if (path === undefined) {
-        let use: ts.Node = node;
-        while (ts.isAwaitExpression(use.parent) || ts.isParenthesizedExpression(use.parent)) use = use.parent;
-        const target = use.parent;
-        if ((ts.isPropertyAccessExpression(target) && target.name.text === entry)
-          || (ts.isVariableDeclaration(target) && ts.isObjectBindingPattern(target.name)
-            && target.name.elements.some(item => (item.propertyName ?? item.name).getText() === entry))) fail(node);
-      }
+      if (path === undefined) unknownLoads.push(node);
     }
     const path = ts.isStringLiteralLike(node) ? node.text
       : parent && (ts.isCallExpression(parent) || ts.isVariableDeclaration(parent)) ? modulePath(node, false) : undefined;
@@ -126,6 +124,60 @@ function callsIn({ file, text }: Input) {
     ts.forEachChild(node, collect);
   }
   collect(source);
+
+  // Unknown plugins and native modules are legitimate. Follow each unresolved
+  // namespace by symbol, and reject access to the bridge at its original loader.
+  if (unknownLoads.length) {
+    const uses = new Map<ts.Symbol, ts.Identifier[]>();
+    for (const id of references) {
+      const symbol = symbolOf(id);
+      if (!symbol) continue;
+      const group = uses.get(symbol) ?? [];
+      group.push(id);
+      uses.set(symbol, group);
+    }
+    const visited = new Set<ts.Symbol>();
+
+    function followBinding(name: ts.BindingName, load: ts.CallExpression) {
+      if (ts.isObjectBindingPattern(name)) {
+        for (const item of name.elements) {
+          const key = item.propertyName ?? item.name;
+          if (ts.isComputedPropertyName(key) ? modulePath(key.expression) === entry
+            : (ts.isStringLiteralLike(key) || ts.isIdentifier(key)) && key.text === entry) fail(load);
+          if (item.dotDotDotToken) followBinding(item.name, load);
+        }
+      }
+      if (!ts.isIdentifier(name)) return;
+      const symbol = symbolOf(name);
+      if (!symbol || visited.has(symbol)) return;
+      visited.add(symbol);
+      for (const id of uses.get(symbol) ?? []) followModule(id, load);
+    }
+
+    function followModule(use: ts.Node, load: ts.CallExpression) {
+      const parent = use.parent;
+      if (ts.isAwaitExpression(parent) || ts.isParenthesizedExpression(parent) || ts.isAsExpression(parent)
+        || ts.isSatisfiesExpression(parent) || ts.isNonNullExpression(parent) || ts.isTypeAssertionExpression(parent)
+        || ts.isConditionalExpression(parent)) {
+        followModule(parent, load);
+      } else if (ts.isVariableDeclaration(parent) && parent.initializer === use) {
+        followBinding(parent.name, load);
+      } else if (ts.isBinaryExpression(parent) && parent.right === use
+        && parent.operatorToken.kind === ts.SyntaxKind.EqualsToken && ts.isIdentifier(parent.left)) {
+        followBinding(parent.left, load);
+      } else if (ts.isPropertyAccessExpression(parent) && parent.expression === use) {
+        if (parent.name.text === entry) fail(load);
+        if (parent.name.text === 'then' && ts.isCallExpression(parent.parent)) {
+          const callback = parent.parent.arguments[0];
+          if (callback && (ts.isArrowFunction(callback) || ts.isFunctionExpression(callback))
+            && callback.parameters[0]) followBinding(callback.parameters[0].name, load);
+        }
+      } else if (ts.isElementAccessExpression(parent) && parent.expression === use
+        && modulePath(parent.argumentExpression) === entry) fail(load);
+    }
+
+    for (const load of unknownLoads) followModule(load, load);
+  }
 
   // Resolve aliases before checking uses, including closures above the const declaration.
   // Treat ambiguous uses conservatively rather than losing an escaped function.
@@ -292,6 +344,42 @@ describe('bridge scanner', () => {
   });
 
   for (const load of ['import', 'require']) {
+    it(`checks computed reads, reassignment and scope of stored ${load} modules`, () => {
+      const stored = (read: string) => ({
+        file: 'src/host/loader.ts',
+        text: `const mod = ${load}(getPath()); const key = 'executePythonScript'; ${read}`,
+      });
+      expect(() => alongsideValid(stored('{ const mod = other; mod.executePythonScript(name); }'))).not.toThrow();
+      for (const read of [
+        'let m; m = mod; m[key](name);',
+        'const { [key]: run } = mod; run(name);',
+        'mod.then(({executePythonScript: run}) => run(name));',
+      ]) {
+        expect(() => alongsideValid(stored(read))).toThrow(`loader.ts:1: unsupported Python bridge use: ${load}(getPath())`);
+      }
+    });
+
+    for (const access of ['const run = mod.executePythonScript', 'const {executePythonScript: run} = mod']) {
+      it.each(['name', "'demo-meeting-asr.py'"])(`rejects stored ${load} via ${access} before run(%s)`, arg => {
+        const loader = (path: string, read = access) => ({
+          file: 'src/host/tools/modules/network/loader.ts',
+          text: `async function load(name: string) {
+            const dir = '../../utils/';
+            const mod = ${load === 'import' ? 'await ' : ''}${load}(${path});
+            ${read};
+            return run(${arg}, []);
+          }`,
+        });
+        expect(() => alongsideValid(loader("'unrelated'"))).not.toThrow();
+        expect(() => alongsideValid(loader('resolvePlugin()', 'const run = mod.other'))).not.toThrow();
+        const path = "dir.concat('pythonBridge')";
+        expect(() => alongsideValid(loader(path)))
+          .toThrow(`loader.ts:3: unsupported Python bridge use: ${load}(${path})`);
+        expect(() => alongsideValid(loader('getPath()', 'const copy = mod; ' + access.replace('mod', 'copy'))))
+          .toThrow(`loader.ts:3: unsupported Python bridge use: ${load}(getPath())`);
+      });
+    }
+
     for (const path of ["dir + 'pythonBridge'", '`${dir}pythonBridge`']) {
       it.each(['name', "'demo-meeting-asr.py'"])(`rejects ${load}(${path}) before run(%s)`, arg => {
         const loader = (dir: string) => ({
