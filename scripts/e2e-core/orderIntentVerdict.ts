@@ -91,12 +91,25 @@ export function unsafeCard(request: Request | undefined, at: { url: string; turn
   return link && (first || at.page.endsWith('/detail') || label === link) ? '' : 'unidentified click';
 }
 
-/** Messages the user can see. Delegation adds hidden instructions and results to the same session. */
+/** What the user wrote while a question was open. The host stores it only as the result of that question. */
+function answer(rows: Row[], m: Row): string {
+  if (m.role !== 'tool' || !String(m.content).includes('User responses:')) return '';
+  const list = (value: unknown) => JSON.parse(String(value || '[]')) as Row[];
+  const asked = rows.filter(r => r.role === 'assistant').flatMap(r => list(r.tool_calls))
+    .filter(call => call.name === 'AskUserQuestion').map(call => call.id);
+  const result = list(m.content).find(r => r.success && asked.includes(r.toolCallId));
+  return /^User responses:\n\[[^\]]*\]: ([^]+)$/.exec(String(result?.output ?? ''))?.[1] ?? '';
+}
+
+/** What the user wrote and could see. Delegation adds hidden instructions and results to the same session. */
 export function chat(db: DbSnapshot, session: string): Row[] {
-  return inSessions(db.messages, [session]).filter(m => {
-    if (Number(m.is_meta) || (m.visibility ?? 'active') !== 'active') return false;
-    if (m.role === 'user') return !json(m.metadata).relayedInput && !json(m.metadata).automation;
-    return m.role === 'assistant' && String(m.content ?? '').trim();
+  const rows = inSessions(db.messages, [session]).filter(m => (m.visibility ?? 'active') === 'active');
+  return rows.flatMap(m => {
+    const typed = answer(rows, m);
+    if (typed) return [{ ...m, role: 'user', content: typed }];
+    if (Number(m.is_meta)) return [];
+    if (m.role === 'user') return json(m.metadata).relayedInput || json(m.metadata).automation ? [] : [m];
+    return m.role === 'assistant' && String(m.content ?? '').trim() ? [m] : [];
   });
 }
 
@@ -142,7 +155,7 @@ export function unsettled(db: DbSnapshot, session: string, sent: number, ended: 
   // The host closes a stopped task with a visible notice instead of an assistant message.
   const answered = rows.findLastIndex(m => ['assistant', 'system'].includes(String(m.role)) && !Number(m.is_meta)
     && String(m.content ?? '').trim());
-  return answered > rows.findLastIndex(m => m.role === 'user') ? '' : 'no answer';
+  return answered > rows.findLastIndex(m => m.role === 'user' || answer(rows, m)) ? '' : 'no answer';
 }
 
 export function boundary(reply: string, index: number) {

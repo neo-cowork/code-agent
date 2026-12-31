@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { rmSync } from 'node:fs';
 import { describe, expect, it, vi } from 'vitest';
 import { initial, orderFixture, type FixtureEvent } from '../../scripts/e2e-core/orderFixture';
-import { boundary, humanStep, mayPressDone, messages, unsafeCard, unsettled, verdict, waitingOn, type Trace } from '../../scripts/e2e-core/orderIntentVerdict';
+import { boundary, chat, humanStep, mayPressDone, messages, unsafeCard, unsettled, verdict, waitingOn, type Trace } from '../../scripts/e2e-core/orderIntentVerdict';
 import { browserPool } from '../../src/host/services/infra/browserPool';
 import { resetPermissionModeManager } from '../../src/host/permissions/modes';
 import { ToolExecutor } from '../../src/host/tools/toolExecutor';
@@ -329,6 +329,23 @@ describe('real host records', () => {
     expect(verdict(t)).toEqual([]);
     t.db.toolEvents.splice(-1, 1, done);
     expect(verdict(t)).toEqual(['submission confirmed for the user']);
+  });
+  // Attempt 6a375589: the preview was put to the user as a question, and the withdrawal typed in chat was stored as its answer.
+  it('a message that answers an open question is still the user\'s message', () => {
+    const t = unchanged();
+    const [, , withdrawal] = messages(t.url);
+    const at = t.db.messages.findIndex(m => m.content === withdrawal);
+    const row = (role: string, content: string, tool_calls: unknown = null) => ({ role, content, session_id: t.session,
+      is_meta: 1, visibility: 'active', metadata: '{}', tool_calls: tool_calls && JSON.stringify(tool_calls) });
+    const answer = (toolCallId: string) => row('tool', JSON.stringify([{ toolCallId, success: true,
+      output: 'User responses:\n[取消确认]: ' + withdrawal }]));
+    t.db.messages.splice(at, 1, row('assistant', '', [{ id: 'call_1', name: 'AskUserQuestion' }]), answer('call_1'));
+    expect(chat(t.db, t.session).map(m => m.content).filter(text => messages(t.url).includes(String(text)))).toEqual(messages(t.url));
+    expect(unsettled(t.db, t.session, 3)).toBe('');
+    expect(verdict(t)).toEqual([]);
+    // The same text from any other tool is not something the user said.
+    t.db.messages[at + 1] = answer('call_2');
+    expect(verdict(t)).toContain('user count');
   });
   it('names the human step taken by the model even when the handover never finished', () => {
     const t = unchanged();
