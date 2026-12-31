@@ -882,7 +882,7 @@ export async function applyDeliverableCloseGates(input: {
   finalText: string;
   diskRepairsUsed: number;
   visualRepairsUsed: number;
-  nudgeManager?: { getModifiedFilesSince(timestamp: number): string[] };
+  nudgeManager?: { getModifiedFilesSince(timestamp: number): string[]; getUserApprovedFiles?(): readonly string[] };
   artifact?: {
     setRenderReview?(stamp: ArtifactRenderReviewStamp): void;
     readonly renderReview?: ArtifactRenderReviewStamp;
