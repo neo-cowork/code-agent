@@ -51,6 +51,11 @@ function modulePathResolver(source: ts.SourceFile) {
       const right = modulePath(node.right, followConstants);
       if (left !== undefined && right !== undefined) return left + right;
     }
+    if (ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression)
+      && node.expression.name.text === 'concat') {
+      const parts = [node.expression.expression, ...node.arguments].map(part => modulePath(part, followConstants));
+      if (parts.every(part => part !== undefined)) return parts.join('');
+    }
     if (ts.isTemplateExpression(node)) {
       let value = node.head.text;
       for (const span of node.templateSpans) {
@@ -163,12 +168,21 @@ function callsIn({ file, text }: Input) {
       for (const id of uses.get(symbol) ?? []) followModule(id, load);
     }
 
-    function followModule(use: ts.Node, load: ts.CallExpression) {
+    function followModule(use: ts.Expression, load: ts.CallExpression) {
       const parent = use.parent;
       if (ts.isAwaitExpression(parent) || ts.isParenthesizedExpression(parent) || ts.isAsExpression(parent)
         || ts.isSatisfiesExpression(parent) || ts.isNonNullExpression(parent) || ts.isTypeAssertionExpression(parent)
         || ts.isConditionalExpression(parent)) {
         followModule(parent, load);
+      } else if (ts.isSpreadAssignment(parent)) {
+        // A spread copies the namespace into the enclosing object, which can
+        // itself be spread, assigned, destructured or read through an alias.
+        followModule(parent.parent, load);
+      } else if (ts.isCallExpression(parent) && ts.isPropertyAccessExpression(parent.expression)
+        && ts.isIdentifier(parent.expression.expression) && parent.expression.expression.text === 'Object'
+        && parent.expression.name.text === 'assign' && parent.arguments.includes(use)) {
+        followModule(parent, load);
+        if (ts.isIdentifier(parent.arguments[0])) followBinding(parent.arguments[0], load);
       } else if (ts.isVariableDeclaration(parent) && parent.initializer === use) {
         followBinding(parent.name, load);
       } else if (ts.isBinaryExpression(parent) && parent.right === use
@@ -360,8 +374,10 @@ describe('bridge scanner', () => {
       });
       expect(() => alongsideValid(stored('{ const mod = other; mod.executePythonScript(name); }'))).not.toThrow();
       expect(() => alongsideValid(stored('let run; ({other: run} = mod); run(name);'))).not.toThrow();
+      expect(() => alongsideValid(stored('const {other: run} = {...mod}; run(name);'))).not.toThrow();
       for (const read of [
         'let m; m = mod; m[key](name);',
+        'const target = {}; Object.assign(target, mod); target[key](name);',
         'let run; ({[key]: run} = mod); run(name);',
         'let rest; ({other, ...rest} = mod); rest.executePythonScript(name);',
         'const { [key]: run } = mod; run(name);',
@@ -375,6 +391,10 @@ describe('bridge scanner', () => {
       'const run = mod.executePythonScript',
       'const {executePythonScript: run} = mod',
       'let run; ({executePythonScript: run} = mod)',
+      'const {executePythonScript: run} = {...mod}',
+      'let run; ({executePythonScript: run} = {...mod})',
+      'const copyOfModule = {...{...mod}}; const run = copyOfModule.executePythonScript',
+      'const {executePythonScript: run} = Object.assign({}, mod)',
     ]) {
       it.each(['name', "'demo-meeting-asr.py'"])(`rejects stored ${load} via ${access} before run(%s)`, arg => {
         const loader = (path: string, read = access) => ({
