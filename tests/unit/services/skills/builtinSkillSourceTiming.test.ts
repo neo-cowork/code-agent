@@ -67,7 +67,9 @@ describe('writing from source files', () => {
 
   it('the minutes template asks who decided, not who agreed, and keeps proposals out of the decisions', async () => {
     const block = await delivered(MINUTES);
-    expect(block).toContain('{来源里拍板这件事的人；只提议的写“某人提出” / 来源未点名}');
+    expect(block).toContain('{来源里拍板这件事的人；只有人提议、没人定的放到“讨论中” / 来源未点名}');
+    expect(block).toContain('- 定下的：{谁定了什么；没有就删掉这一行}');
+    expect(block).not.toContain('- 共识：');
     expect(block).not.toContain('明确同意这件事的人');
     expect(lineOf(block, '- 一个人表示同意')).toMatch(/只算同意他接的那句话，连同那句话里的条件.*没有人回应的，写"某人提出"，不写成已通过或共识/);
     expect(lineOf(block, '- 每个人只对来源交给他的那件事负责')).toContain('来源没点名谁跟进就写"未指定"');

@@ -168,4 +168,18 @@ describe('source notes from the first read to the close', () => {
     expect(await run.reply('已生成 `brief.md`。')).toBe('break');
     expect(run.injected).toHaveLength(1);
   });
+
+  it('sends the same contradiction back twice at most, then lets the run end', async () => {
+    quickTask.mockImplementation(async (prompt: string) => {
+      const wrong = /^(F\d+): .*失败.*$/m.exec(prompt);
+      return { success: true, content: prompt.includes('还没做') && wrong ? `${wrong[1]} | 失败 | 不合 | 材料没有说它失败` : '无' };
+    });
+    const run = start(BUILTIN);
+    await run.use('Read', { file_path: 'weekly.md' });
+    await run.use('Write', { file_path: 'brief.md', content: '# 简报\n\n6 条导入测试失败，先查原因。\n' });
+    const closes = [];
+    for (let round = 0; round < 3; round += 1) closes.push(await run.reply('已生成 `brief.md`。'));
+    expect(closes).toEqual(['continue', 'continue', 'break']);
+    expect(run.injected).toHaveLength(2);
+  });
 });

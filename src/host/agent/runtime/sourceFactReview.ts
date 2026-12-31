@@ -2,7 +2,7 @@
 // Source fact review — 收尾前拿算出来的要点去核成品和回复
 //
 // 要点（sourceReadingNotes.ts）是按原文逐句算出来的，一定是对的。这里对每一条单独问快模型一个
-// 很窄的问题：成品和回复里哪一行和这条要点相反。点到的再问一次，两次都点到同一行才算数。
+// 很窄的问题：成品和回复里哪一行和这条要点相反。问两次，答得不一样再问第三次，两次点到同一行才算数。
 // 对不上就按有界补轮退回去改；快模型用不了、超时、答得不成形，都直接放行并留日志，不拦交付。
 //
 // 为什么不整份通读：同一个模型整份核对时会一直推理到输出上限，或者漏掉一半；
@@ -29,9 +29,13 @@ interface OutputLine {
   file?: string;
   location: string;
   text: string;
+  /** 这一行归在哪个小标题下；小标题自己的这一项是空串 */
+  section?: string;
+  /** 给模型看的写法，和原文不一样时才有 */
+  shown?: string;
 }
 
-export interface SourceFactIssue {
+interface SourceFactIssue {
   note: SourceNote;
   /** 文件绝对路径；回复里的问题没有这一项 */
   file?: string;
@@ -54,6 +58,10 @@ const REVIEWED_LINES: Partial<Record<SourceNoteKind, RegExp>> = {
   proposal: /同意|赞成|认可|共识|拍板|已(?:达成|通过|决定|定)|\b(?:agree\w*|consensus|approv\w*|accept\w*|decid\w*|decisions?|settled)\b/iu,
   not_done: /失败|没通过|未通过|出错|报错|原因|复现|\b(?:fail\w*|errors?|broken|root causes?|reproduc\w*|diagnos\w*)\b/iu,
 };
+const HEADING_RE = /^#{1,6}\s+(\S.*)$/u;
+/** 放进这种小节就等于说它定了：决策表里直接写“保留旧入口”，行里不会再有“同意”“共识”这类词。 */
+const DECIDED_SECTION_RE = /已(?:达成|决定|定)|决策|决定|定下|\b(?:decisions?|decided|agreed|settled)\b/iu;
+
 /** 材料没给的时间，回复必须点出来。 */
 const OMISSION_KINDS: ReadonlySet<SourceNoteKind> = new Set(['no_time', 'no_new_date']);
 
@@ -119,7 +127,8 @@ async function askQuickModel(prompt: string, signal: AbortSignal): Promise<strin
 }
 
 function factBlock(note: SourceNote): string {
-  return `<fact>\n${note.source} 第 ${note.line} 行：${note.text}\n</fact>`;
+  const own = note.ownWords ? `\n${note.speaker}自己还说过${note.ownWords}。成品里写${note.speaker}说了、提出了、要做这些，算合。` : '';
+  return `<fact>\n${note.source} 第 ${note.line} 行：${note.text}${own}\n</fact>`;
 }
 
 /** 去掉空白和标点再比，引号、全角半角不影响。 */
@@ -158,7 +167,7 @@ async function twoOfThree(
   prompt: string, parse: (answer: string) => Map<string, string>,
 ): Promise<SourceFactIssue[]> {
   if (lines.length === 0) return [];
-  const full = `${prompt}\n\n${lines.map((line) => `${line.id}: ${line.text}`).join('\n')}`;
+  const full = `${prompt}\n\n${lines.map((line) => `${line.id}: ${line.shown ?? line.text}`).join('\n')}`;
   const vote = async () => {
     const answer = await ask(full, signal);
     return { answered: answer !== null, found: parse(answer ?? '') };
@@ -172,9 +181,20 @@ async function twoOfThree(
   });
 }
 
+const listedAsDecided = (line: OutputLine): boolean => DECIDED_SECTION_RE.test(line.section ?? '') && /\p{L}/u.test(line.text);
+
+/** 谁提的、谁同意的写在正文里；小标题只是栏目名（“已达成”），不单独拿来核。 */
+function mayContradict(line: OutputLine, note: SourceNote, about: RegExp): boolean {
+  if (note.kind === 'not_done') {
+    return about.test(line.text) && (sameCount(note)?.test(line.text.replace(LIST_NUMBER_RE, '')) ?? true) && !isVerbatim(line.text, note.original);
+  }
+  if (line.section === '') return false;
+  return (note.kind === 'proposal' && listedAsDecided(line)) || (about.test(line.text) && !isVerbatim(line.text, note.original));
+}
+
 function contradictionsOf(note: SourceNote, all: readonly OutputLine[], about: RegExp, ask: AskModel, signal: AbortSignal): Promise<SourceFactIssue[]> {
-  const count = note.kind === 'not_done' ? sameCount(note) : undefined;
-  const lines = all.filter((line) => about.test(line.text) && (!count || count.test(line.text.replace(LIST_NUMBER_RE, ''))) && !isVerbatim(line.text, note.original));
+  const lines = all.filter((line) => mayContradict(line, note, about))
+    .map((line) => (note.kind === 'proposal' && listedAsDecided(line) ? { ...line, shown: `（写在“${line.section}”一节）${line.text}` } : line));
   const byId = new Map(lines.map((line) => [line.id, line]));
   return twoOfThree(note, lines, ask, signal, `${CONTRADICTION_PROMPT}\n\n${factBlock(note)}`, (answer) => parseContradictions(answer, byId, note));
 }
@@ -208,7 +228,7 @@ async function runLimited<T>(jobs: ReadonlyArray<() => Promise<T>>, limit: numbe
 }
 
 /** 逐条要点核对。files 是已经核过存在的成品；返回两次都点到的问题。 */
-export async function reviewAgainstSourceNotes(input: {
+async function reviewAgainstSourceNotes(input: {
   notes: readonly SourceNote[];
   files: ReadonlyArray<{ path: string; lines: ReadonlyArray<{ location: string; text: string }> }>;
   reply: string;
@@ -217,10 +237,17 @@ export async function reviewAgainstSourceNotes(input: {
 }): Promise<SourceFactIssue[]> {
   const ask = input.ask ?? askQuickModel;
   const all: OutputLine[] = [];
-  const add = (prefix: string, text: string, location: string, file?: string) => {
-    if (text.trim()) all.push({ id: `${prefix}${all.length + 1}`, file, location, text: text.trim() });
+  const add = (prefix: string, raw: string, location: string, extra: Pick<OutputLine, 'file' | 'section'> = {}) => {
+    if (raw.trim()) all.push({ id: `${prefix}${all.length + 1}`, location, text: raw.trim(), ...extra });
   };
-  for (const file of input.files) for (const line of file.lines) add('F', line.text, line.location, file.path);
+  for (const file of input.files) {
+    let section: string | undefined;
+    for (const line of file.lines) {
+      const heading = HEADING_RE.exec(line.text.trim())?.[1];
+      add('F', line.text, line.location, { file: file.path, section: heading ? '' : section });
+      section = heading ?? section;
+    }
+  }
   const fileLines = all.length;
   input.reply.split('\n').forEach((text, index) => add('R', text, `第 ${index + 1} 行`));
   if (all.reduce((total, line) => total + line.text.length, 0) > SOURCE_FACT_REVIEW.MAX_OUTPUT_CHARS) return [];
@@ -256,7 +283,7 @@ function repairPrompt(issues: readonly SourceFactIssue[]): string {
     '收尾前拿原材料核对，下面几处和原材料对不上：',
     ...rows,
     '先回去看原材料那一行。真写错了，就用工具只改这几处和文件里同样的说法，保存好；本来就对的不要动，也不要顺手改别处。',
-    '然后重新写完整的回复，回复里同样的说法一起改对。',
+    '然后重新写完整的回复，回复里同样的说法一起改对。这次核对用户看不到，回复里不要提它，也不要写查了哪一行、改没改。',
     '</source-fact-check>',
   ].join('\n');
 }

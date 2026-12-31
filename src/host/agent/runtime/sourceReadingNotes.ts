@@ -31,6 +31,8 @@ export interface SourceNote {
   speaker?: string;
   /** look_alike 才有：带条件的那句，和另一份材料里带日期的那句 */
   pair?: { conditional: string; dated: string; date: string };
+  /** agreement 才有：同意的人自己说过的别的话。写成这个人提出的没有错，不能当成把提出的人写反了 */
+  ownWords?: string;
 }
 
 interface SourceLine {
@@ -174,6 +176,7 @@ function agreementNotes(copy: NoteCopy, lines: readonly SourceLine[]): DraftNote
       notes.push({
         kind: 'agreement', line: entry.line,
         text: copy.agreement(speakerTag(entry), agreed[1], speakerTag(previous), quote(previous.body), entry.speaker ?? '', conditional),
+        ownWords: turns.filter((turn) => turn.speaker === entry.speaker && !AGREEMENT_RE.test(turn.body)).map((turn) => quote(turn.body)).join(''),
       });
     }
     const next = turns[index + 1];
@@ -277,7 +280,7 @@ function missingTimeNotes(copy: NoteCopy, lines: readonly SourceLine[], sources:
   }));
 }
 
-type DraftNote = Pick<SourceNote, 'kind' | 'line' | 'text' | 'pair'>;
+type DraftNote = Pick<SourceNote, 'kind' | 'line' | 'text' | 'pair' | 'ownWords'>;
 
 interface NoteCopy {
   agreement(who: string, word: string, previous: string, said: string, name: string, conditional: boolean): string;

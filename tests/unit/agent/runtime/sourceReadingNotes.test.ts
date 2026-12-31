@@ -77,6 +77,8 @@ describe('facts taken from a weekly report', () => {
     expect(only({ name: 'weekly.md', text: failed }, 'not_done')).toEqual([]);
     const both = TRIAL_WEEKLY.replace('均通过', '其中 2 条失败');
     expect(only({ name: 'weekly.md', text: both }, 'not_done')).toEqual([]);
+    const hypothetical = '# 周报\n\n- 如果导入失败，待确认是否回退。\n';
+    expect(only({ name: 'plan.md', text: hypothetical }, 'not_done')).toEqual([]);
   });
 
   it('keeps the notice, the rollout date and the notice in the other source apart', () => {

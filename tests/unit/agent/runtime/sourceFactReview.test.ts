@@ -15,7 +15,7 @@ import { applyDeliverableCloseGates, deliveryRepairReminder } from '../../../../
 
 const TRANSCRIPT = `云桥项目试用讨论｜2026-12-11
 
-[00:00:31] 林青：旧入口可以先留着。
+[00:00:31] 林青：旧入口可以先留着。我周二按回退指引走一遍。
 [00:00:43] 方舟：那周三只给试用团队开，原来全员开放的安排取消。我周三发通知和反馈表。
 [00:00:56] 周然：如果旧表还有失败，就保留旧入口，扩大试用先往后推。
 [00:01:04] 林青：同意。
@@ -83,6 +83,7 @@ describe('source fact review', () => {
     expect(result?.prompt).toContain('out.md 第 2 行“| 1 | 周三只给试用团队开新版导入 | 方舟（林青表示同意） |”：林青同意的是周然那句');
     expect(result?.prompt).toContain('回复 第 1 行“One confirmed decision');
     expect(result?.prompt).toContain('原材料 transcript.txt 第 6 行：林青 [00:01:04] 说的“同意”接的是上一句，周然 [00:00:56]');
+    expect(result?.prompt).toContain('这次核对用户看不到，回复里不要提它');
   });
 
   it('sends back untested items reported as failures', async () => {
@@ -121,6 +122,30 @@ describe('source fact review', () => {
     expect(shown[0]).toContain('F3: The 6 items failed.');
     expect(shown[0]).not.toContain('Owner: none named');
     expect((await review({ sources: ['weekly.md'], output: ['# Brief', 'Owner: none named'], answer })).asked).toEqual([]);
+  });
+
+  // en/r36s-research-1 第 37 行写的是对的，被当成“把提出的人写反了”退回去两次。
+  it('tells the model what the agreeing person said on their own account', async () => {
+    const prompts: string[] = [];
+    await review({
+      sources: ['transcript.txt'], output: ['- Lin Qing proposed keeping the old entry; it is not a decision or consensus.'],
+      answer: (prompt) => { prompts.push(prompt); return ''; },
+    });
+    expect(prompts.find((prompt) => prompt.includes('说的“同意”'))).toContain('林青自己还说过“旧入口可以先留着。我周二按回退指引走一遍”。成品里写林青说了、提出了、要做这些，算合。');
+  });
+
+  // 和 en/r35-meeting-3 第 20 行同一类，只是行里没有 accepted 这类词。
+  it('checks a bare proposal in the decision table, and leaves the section titles alone', async () => {
+    const prompts: string[] = [];
+    const { result } = await review({
+      sources: ['transcript.txt'],
+      output: ['## 已达成（来源明确说定了的）', '|---|---|', '| 2 | 旧入口可以先留着 | 林青 |', '## 讨论中', '| D1 | 旧入口可以先留着 | 林青 |'],
+      answer: (prompt, fact) => { prompts.push(prompt); return about(fact, '提出来的', 'F3 | 旧入口可以先留着 | 不合 | 没有人表态，不是决定'); },
+    });
+    const shown = prompts.filter((prompt) => prompt.includes('提出来的'));
+    expect(shown[0]).toContain('F3: （写在“已达成（来源明确说定了的）”一节）| 2 | 旧入口可以先留着 | 林青 |');
+    for (const absent of ['F1:', 'F2:', 'F4:', 'F5:']) expect(shown[0]).not.toContain(absent);
+    expect(result?.prompt).toContain('out.md 第 3 行“| 2 | 旧入口可以先留着 | 林青 |”：没有人表态，不是决定');
   });
 
   // zh/r35-research-3 的第 69、72 行，和同一份材料写对了的 zh/r35-research-2。

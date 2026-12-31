@@ -283,7 +283,7 @@ export const WORKFLOW_ANTI_LOOP = {
 export const SOURCE_FACT_REVIEW = {
   /** 对不上时最多退回修几轮；用完照常交付并留日志 */
   MAX_REPAIR_ROUNDS: 2,
-  /** 一次收尾最多核多少条要点（每条 1 次快模型调用，点到问题再加 1 次） */
+  /** 一次收尾最多核多少条要点（每条问快模型 2 次，答得不一样再加 1 次） */
   MAX_FACTS: 24,
   CONCURRENCY: 4,
   /** 整个核对的总时限，到点就用已经核完的结果 */
@@ -296,7 +296,7 @@ export const SOURCE_FACT_REVIEW = {
   /** 照抄原文的行，除原文外最多还能带这么多字（文件名、时间戳、说话人） */
   MAX_QUOTE_MARGIN_CHARS: 40,
   /** 单次提问的上限：一次没回来就当弃权，不拖住整轮 */
-  CALL_TIMEOUT_MS: 20_000,
+  CALL_TIMEOUT_MS: 10_000,
   /** 原文里相邻两字有这么大比例出现在这一行里，就算照抄 */
   QUOTE_SIMILARITY: 0.85,
 } as const;
