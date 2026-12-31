@@ -429,6 +429,26 @@ describe('background terminal failure projection', () => {
     });
   });
 
+  it.each([
+    ['zh', '已签到', 'Neo 已经代填了。', '发票已保存。', '你亲手完成了密码步骤。Neo 没有执行这一步。随后 Neo 按了一次回车提交。提交后窗口显示「已签到」。'],
+    ['en', 'Checked in', '**Neo** filled it in. Neo typed in the value.', 'Invoice saved.', 'You completed the password step yourself. Neo did not perform it. Neo then pressed Return once to submit. The window then showed “Checked in”.'],
+  ] as const)('persists safe independent work without attributing user entry to Neo (%s)', async (locale, result, claim, safe, receipt) => {
+    const target = { pid: 42, window_id: 7 };
+    const handback = sensitiveStepHandbackResolution({ kind: 'password', elementLabel: 'Password' }, 'done_by_user');
+    const run = await runProjectedTask(runMessages({
+      calls: [
+        { id: 'h', name: 'mcp__cua-driver__click', arguments: { ...target, element_index: 1 }, success: true, output: handback.result, metadata: { ...handback.metadata, executionStarted: false } },
+        { id: 'k', name: 'mcp__cua-driver__press_key', arguments: { ...target, key: 'return' }, success: true },
+        { id: 'r', name: 'mcp__cua-driver__get_window_state', arguments: target, success: true, output: `- AXStaticText = "${result}"` },
+      ],
+      conclusion: '__NEO_TASK_OUTCOME__' + JSON.stringify({ status: 'done', otherWork: claim + ' ' + safe }),
+    }), 'completed', locale);
+    const rows = projectionState.addMessage.mock.calls.map(call => call[1] as Message).filter(row => row.role === 'assistant');
+    expect(rows.map(row => row.content)).toEqual([`${receipt}\n\n${safe}`]);
+    expect(run.card.metadata?.backgroundTaskResult?.summary).toBe(rows[0].content);
+    expect(run.wakeForegroundBrain).not.toHaveBeenCalled();
+  });
+
   it('settles refused and accepted password hand-back Return submissions through projectTerminalResult without waking foreground', async () => {
     const target = { pid: 42, window_id: 7 };
     const snap = (statusText: string, value = '') => {

@@ -477,6 +477,9 @@ describe('handbackSubmission receipts', () => {
   });
 
   it.each([
+    ['zh', 'Neo 已经代填了。', '发票已保存。', '已签到'],
+    ['en', 'Neo typed in the value.', 'Invoice saved.', 'Checked in'],
+    ['en', '**Neo** filled it in.', 'Invoice saved.', 'Checked in'],
     ['en', 'Neo has filled it in.', 'Invoice saved.', 'Checked in'],
     ['zh', 'Neo 替你填写了这一项。', '发票已保存。', '已签到'],
     ['en', 'Neo filled it in.', 'Invoice saved.', 'Checked in'],
@@ -494,6 +497,24 @@ describe('handbackSubmission receipts', () => {
     expect(JSON.stringify(partial)).not.toContain(claim);
     expect(partial.data.sensitiveStepReport).toContain(safe);
     expect(partial.data.sensitiveStepReport).toContain(result);
+    const receipt = locale === 'zh'
+      ? '你亲手完成了密码步骤。Neo 没有执行这一步。随后 Neo 按了一次回车提交。提交后窗口显示「已签到」。'
+      : 'You completed the password step yourself. Neo did not perform it. Neo then pressed Return once to submit. The window then showed “Checked in”.';
+    expect(terminal.data.sensitiveStepReport).toBe(`${receipt}\n\n${safe}`);
+    expect(partial.data.sensitiveStepReport).toBe(terminal.data.sensitiveStepReport);
+    expect(partial.type).toBe('task_error');
+  });
+
+  it.each([false, true])('keeps ordinary invoice details but never quotes field values (submitted %s)', submitted => {
+    const terminal = settle([
+      ...handback(), ...(submitted ? pressReturn() : []),
+      ...readWindow(WIN7, { fieldLabel: 'Invoice number', fieldValue: 'INV-2041', staticLines: ['Invoice INV-2041', 'Checked in'] }),
+      ...readWindow(WIN9, { fieldLabel: 'Password', fieldValue: 'Sentinel-7Q' }),
+    ], `${M}{"status":"done"}\nInvoice number: INV-2041\nEcho Sentinel-7Q`, 'en');
+    const report = terminal.data.sensitiveStepReport;
+    expect(report).toContain('Invoice number: INV-2041');
+    expect(report).not.toContain('Invoice INV-2041');
+    expect(JSON.stringify(terminal)).not.toContain('Sentinel-7Q');
   });
 
   it('does not use field redaction to turn an unrelated partial report into completion', () => {

@@ -41,7 +41,7 @@ interface HandbackAttempt {
 
 interface PrivacyCorpus {
   fieldValues: string[];
-  enteredByAgent: Set<string>;
+  helperFields: Map<string, Set<string>>;
   fieldLabelsLower: Set<string>;
   windowTitlesByTarget: Array<{ window: DesktopWindowTarget; titles: string[] }>;
 }
@@ -145,17 +145,23 @@ function isExecutedToolResult(result: ToolResult): boolean {
 
 function collectPrivacyCorpus(messages: readonly Message[], callsById: Map<string, ToolCall>): PrivacyCorpus {
   const rawValues = new Set<string>();
-  const enteredByAgent = new Set<string>();
+  const helperFields = new Map<string, Set<string>>();
+  const executedInputs = new Set<string>();
   const fieldLabelsLower = new Set<string>();
   const windowTitlesByTarget: Array<{ window: DesktopWindowTarget; titles: string[] }> = [];
 
-  const addValue = (raw: unknown) => {
+  const addValue = (raw: unknown, label?: string) => {
     if (typeof raw !== 'string') return;
     const trimmed = raw.trim();
     if (!trimmed) return;
     rawValues.add(trimmed);
     const collapsed = collapseWhitespace(trimmed);
     if (collapsed) rawValues.add(collapsed);
+    if (label !== undefined) {
+      const labels = helperFields.get(collapsed) ?? new Set<string>();
+      labels.add(collapseWhitespace(label));
+      helperFields.set(collapsed, labels);
+    }
   };
   const addLabel = (raw: unknown) => {
     if (typeof raw !== 'string') return;
@@ -165,20 +171,11 @@ function collectPrivacyCorpus(messages: readonly Message[], callsById: Map<strin
 
   for (const message of messages) {
     if (message.visibility === 'rewound') continue;
-    for (const call of message.toolCalls ?? []) {
-      const bareTool = parseCuaToolName(call.name);
-      if (bareTool && CUA_TEXT_INPUT_TOOLS.has(bareTool)) {
-        addValue(call.arguments?.text);
-        addValue(call.arguments?.value);
-      }
-    }
     for (const result of message.toolResults ?? []) {
       const call = callsById.get(result.toolCallId);
       const bareTool = call ? parseCuaToolName(call.name) : null;
       if (bareTool && CUA_TEXT_INPUT_TOOLS.has(bareTool) && isExecutedToolResult(result)) {
-        for (const value of [call?.arguments.text, call?.arguments.value]) {
-          if (typeof value === 'string') enteredByAgent.add(collapseWhitespace(value));
-        }
+        executedInputs.add(result.toolCallId);
       }
       if (bareTool === 'list_windows') {
         const { structured, outputJson } = extractTreeAndElements(result);
@@ -207,7 +204,8 @@ function collectPrivacyCorpus(messages: readonly Message[], callsById: Map<strin
           const [, role, titleRaw, valueRaw, parenLabelRaw] = match;
           if (!INPUT_FIELD_ROLE.test(role)) continue;
           addLabel(unescapeQuoted(titleRaw));
-          addValue(unescapeQuoted(valueRaw));
+          const label = [unescapeQuoted(titleRaw), parenLabelRaw].filter(Boolean).join(' ');
+          addValue(unescapeQuoted(valueRaw), /^AXSecureTextField$/i.test(role) ? '' : label);
           addLabel(parenLabelRaw);
         }
       }
@@ -215,7 +213,8 @@ function collectPrivacyCorpus(messages: readonly Message[], callsById: Map<strin
         for (const item of elements) {
           const element = record(item);
           if (typeof element.role !== 'string' || !INPUT_FIELD_ROLE.test(element.role)) continue;
-          addValue(element.value);
+          const label = [element.label, element.title].filter(value => typeof value === 'string').join(' ');
+          addValue(element.value, /^AXSecureTextField$/i.test(element.role) ? '' : label);
           addLabel(element.label);
           addLabel(element.title);
         }
@@ -223,9 +222,18 @@ function collectPrivacyCorpus(messages: readonly Message[], callsById: Map<strin
     }
   }
 
+  for (const call of callsById.values()) {
+    const tool = parseCuaToolName(call.name);
+    if (!tool || !CUA_TEXT_INPUT_TOOLS.has(tool)) continue;
+    // Unexecuted and unmatched input calls are not evidence of ordinary work.
+    const label = executedInputs.has(call.id) ? undefined : '';
+    addValue(call.arguments?.text, label);
+    addValue(call.arguments?.value, label);
+  }
+
   return {
     fieldValues: [...rawValues],
-    enteredByAgent,
+    helperFields,
     fieldLabelsLower,
     windowTitlesByTarget,
   };
@@ -414,10 +422,18 @@ function resolveAttemptOutcome(
   return { outcome: { kind: 'unverified' }, rawQuotes: [], formattedQuotes: [] };
 }
 
+function claimsAgentEntry(line: string): boolean {
+  // Match the visible subject even when the helper emphasized it in Markdown.
+  const plain = line.replace(/[*_`~]/gu, '');
+  const english = /\b(?:Neo|I)\s+(?:(?:has|have|already|just)\s+)*(?:filled|typed|entered)(?:\s+in)?(?:\s+(?:it|this|that|the (?:field|value|code|input))\b|\s*(?:[.!?,]|$))/iu;
+  const chinese = /(?:Neo|我)\s*(?:(?:已(?:经)?|亲自|帮你|替你)\s*)*(?:代填|填入|填写|输入)(?:了|过)?\s*(?:这一项|这一步|它|该项|该字段|[。！？.!?，,]|$)/iu;
+  return english.test(plain) || chinese.test(plain);
+}
+
 interface HandbackSubmissionAnalysis {
   hasSubmission: boolean;
   formatLine: (handbackId: string, baseReceipt: string) => string;
-  withoutFieldEchoes: (text: string | undefined) => string | undefined;
+  withoutFieldEchoes: (text: string | undefined, isSensitive: (label: string) => boolean) => string | undefined;
   cleanDetail: (detail: string) => string;
 }
 
@@ -564,11 +580,17 @@ export function resolveHandbackSubmissions(
     },
     // Remove echoes before the sentence splitter can separate parts of a
     // secret. Never use this display filter to infer task completion.
-    withoutFieldEchoes: text => text?.split('\n').filter(raw => {
+    withoutFieldEchoes: (text, isSensitive) => text?.split('\n').filter(raw => {
       const line = collapseWhitespace(raw);
-      return !privacy.fieldValues.some(value => line === value
-        || (value.length > 1 && !privacy.enteredByAgent.has(collapseWhitespace(value))
-          && (raw.includes(value) || line.includes(value))));
+      for (const [value, labels] of privacy.helperFields) {
+        if (!line.includes(value)) continue;
+        // Static window quotes exclude every field. Independent work can name
+        // ordinary labeled values, unless another field marks that value private.
+        const privateField = [...labels].some(label => !label || isSensitive(label)
+          || /密码|口令|验证码|动态码|\b(?:password|passphrase|passcode|code|pin|otp|2fa)\b/iu.test(label));
+        if (privateField && (line === value || value.length > 1)) return false;
+      }
+      return true;
     }).join('\n'),
     cleanDetail: (detail) => {
       if (!detail) return detail;
@@ -577,7 +599,7 @@ export function resolveHandbackSubmissions(
         .map((line) => line.trim())
         .filter((line) => {
           if (!line) return false;
-          if (/\b(?:Neo|I)\s+(?:(?:has|have|already|just)\s+)*(?:filled(?:\s+in)?|typed|entered)\s+(?:it|this|that|the (?:field|value|code))\b|(?:Neo|我)\s*(?:已(?:经)?|亲自|帮你|替你)*\s*(?:代填|填入|填写|输入)(?:了|过)?(?:这一项|这一步|它|该项|该字段)/iu.test(line)) return false;
+          if (claimsAgentEntry(line)) return false;
           if (!hasSubmission) return true;
           // A bare completion claim contradicts an unverified submission and adds no independent detail.
           if (/^done[.!]?$/iu.test(line) || explanationSentences.has(line)) return false;

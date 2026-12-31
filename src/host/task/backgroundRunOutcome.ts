@@ -123,7 +123,7 @@ function resolveSensitiveStepReport(messages: readonly Message[], locale: Sessio
   const isSensitive = (text: string) => [...sensitiveTopics].some((topic) => topic.test(text))
     || [...sensitiveLabels].some((label) => text.toLowerCase().includes(label));
   const cleanDetail = (text: string | undefined) => submissions.cleanDetail(
-    cleanIndependentReport(submissions.withoutFieldEchoes(text), isSensitive),
+    cleanIndependentReport(submissions.withoutFieldEchoes(text, isSensitive), isSensitive),
   );
   return {
     receipt: lines.join('\n\n'),

@@ -499,7 +499,13 @@ describe('指挥台任务：宿主重启后的收口', () => {
     await vi.waitFor(() => expect(fs.existsSync(markerFile)).toBe(false));
   });
 
-  it('带回车提交与同窗结果的交回回执在重启后逐字保留且只补写一条', async () => {
+  it.each([
+    ['zh', '你亲手完成了密码步骤。Neo 没有执行这一步。随后 Neo 按了一次回车提交。提交后窗口显示「口令未通过」。'],
+    ['zh', '你亲手完成了密码步骤。Neo 没有执行这一步。随后 Neo 按了一次回车提交。提交后窗口显示「已签到」。\n\n发票已保存。'],
+    ['en', 'You completed the password step yourself. Neo did not perform it. Neo then pressed Return once to submit. The window then showed “Checked in”.\n\nInvoice saved.'],
+  ] as const)('带回车提交与同窗结果的交回回执在重启后逐字保留且只补写一条 (%s, %s)', async (language, receipt) => {
+    uiLanguage.value = language;
+    const unfinished = language === 'zh' ? '这项请求尚未全部完成。' : 'The full request is still unfinished.';
     coreDb.createSessionWithId('session-handback-restart', {
       title: 'handback-restart', userId: 'u1', modelConfig: { provider: 'zhipu', model: 'glm-5' },
     });
@@ -515,14 +521,13 @@ describe('指挥台任务：宿主重启后的收口', () => {
     if (spawned.outcome === 'requires_choice') throw new Error('unexpected admission result');
     const taskId = spawned.task.id;
     const markerFile = path.join(tmpDir, 'session-command-running', `${encodeURIComponent(taskId)}.json`);
-    const receipt = '你亲手完成了密码步骤。Neo 没有执行这一步。随后 Neo 按了一次回车提交。提交后窗口显示「口令未通过」。';
 
     manager.emit('task_error', {
       type: 'task_error',
       sessionId: 'session-handback-restart',
       data: {
         taskId,
-        error: '这项请求尚未全部完成。',
+        error: unfinished,
         sensitiveStepReport: receipt,
         outcome: { status: 'partial' },
       },
@@ -546,11 +551,11 @@ describe('指挥台任务：宿主重启后的收口', () => {
     await vi.waitFor(async () => expect((await assistantRows()).length).toBe(1));
     const [reply] = await assistantRows();
     expect(reply.role).toBe('assistant');
-    expect(reply.content).toBe(`${receipt}\n\n这项请求尚未全部完成。`);
+    expect(reply.content).toBe(`${receipt}\n\n${unfinished}`);
     await vi.waitFor(() => expect(fs.existsSync(markerFile)).toBe(false));
 
     await restartHost();
     expect(await assistantRows()).toHaveLength(1);
-    expect((await assistantRows())[0].content).toBe(`${receipt}\n\n这项请求尚未全部完成。`);
+    expect((await assistantRows())[0].content).toBe(`${receipt}\n\n${unfinished}`);
   });
 });
