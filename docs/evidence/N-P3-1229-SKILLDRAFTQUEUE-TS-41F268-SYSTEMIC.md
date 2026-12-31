@@ -379,3 +379,90 @@ docs/eval/prompt-receipts/b723dc476b23baf5f0a3562d3795bcfd64db2208dfd0308e98711b
 ## Siblings
 
 gitDownloader.ts 和 marketplace backups 不在本次改动或验收范围。
+
+
+## 返修 e7852254-6566-47fb-abac-78b3c8063fe8
+
+从 PR #5551 的 `20b724421358754509e1256719d97a29457b41e0` 续作，起始 origin/main 仍为 B。被测树 R 为 `810f997537a78e2b9980f08b4f1df1ceabbd98cb`，Node v24.22.3。单例与变异使用提交前的同一测试内容。下文 41 前缀为本轮运行 ID 和日志文件名，冒号后为原始行号。
+
+### 验收条件对照（沿用上文条款原文）
+
+- 68925058adad5907 [①] runtime，1、3–7 见 41full。FB-5279 的旧标题、FB-6390 的 W1 和 W2 在主机回归中均未复现。新增 `tests/unit/services/skills/skillDraftInterruptedUpdate.test.ts:195–216` 通过 confirmSkillDraft 执行带个人编辑的备份更新，发布后挂起 rm，重载模块。预期与实测一致，SkillDiscoveryService.initialize 读到 Weekly brief new，首次列草稿之前已清除临时文件，旧稿和发布字节均保留。listSkillDrafts 返回 []，账本时间与 installing.json 相同，摘要与发布文件相同。
+- 5fd17cea439e4dbd [②] measure，2 仍待 mini。沿用 H 的同窗口主机读数 B 0/4、F 4/4，未追加 UI 样本。新增 W2 用例每次仅运行一个场景，从发布到重开首次列表。逐个去掉下列行为时各通过 0/1，恢复后通过 1/1。8 的新增负控如下。
+
+## 反向变异
+
+本轮追加，以下日志对应返修收据 e7852254-6566-47fb-abac-78b3c8063fe8。
+
+`NO_COLOR=1 npx vitest run tests/unit/services/skills/skillDraftInterruptedUpdate.test.ts -t 'W2 discovery' --reporter=verbose`
+
+分别删除 src/host/services/skills 下的一行，每次用 cp 保存并通过 EXIT trap 从备份还原。41D 删除 skillDiscoveryService.ts:244 的 recoverUserSkills，41U 删除 installedSkillUpdate.ts:44 的 rm(replacement)，均预期清理断言失败。41Q 删除 skillDraftQueue.ts:395 的 finishMarkedInstall 判断，预期残留冲突卡。三次均如期失败。git diff --exit-code -- src/host/services/skills 返回 0 后运行 41green。12 个未选用例由 -t 过滤。
+
+```text
+41D:21: FAIL  tests/unit/services/skills/skillDraftInterruptedUpdate.test.ts > W2 discovery cleans the published backup before the queue records acceptance
+41D:22:AssertionError: expected [ 'original.md', 'replacement.tmp' ] to deeply equal [ 'original.md' ]
+41D:32: ❯ tests/unit/services/skills/skillDraftInterruptedUpdate.test.ts:206:36
+41D:43: Test Files  1 failed (1)
+41D:44:      Tests  1 failed | 12 skipped (13)
+41U:21: FAIL  tests/unit/services/skills/skillDraftInterruptedUpdate.test.ts > W2 discovery cleans the published backup before the queue records acceptance
+41U:22:AssertionError: expected [ 'original.md', 'replacement.tmp' ] to deeply equal [ 'original.md' ]
+41U:32: ❯ tests/unit/services/skills/skillDraftInterruptedUpdate.test.ts:206:36
+41U:43: Test Files  1 failed (1)
+41U:44:      Tests  1 failed | 12 skipped (13)
+41Q:21: FAIL  tests/unit/services/skills/skillDraftInterruptedUpdate.test.ts > W2 discovery cleans the published backup before the queue records acceptance
+41Q:22:AssertionError: expected [ { …(13) } ] to deeply equal []
+41Q:36:+     "nameConflict": true,
+41Q:46: ❯ tests/unit/services/skills/skillDraftInterruptedUpdate.test.ts:211:35
+41Q:57: Test Files  1 failed (1)
+41Q:58:      Tests  1 failed | 12 skipped (13)
+41green:16: ✓ tests/unit/services/skills/skillDraftInterruptedUpdate.test.ts > W2 discovery cleans the published backup before the queue records acceptance 968ms
+41green:18: Test Files  1 passed (1)
+41green:19:      Tests  1 passed | 12 skipped (13)
+```
+
+### 通过与未运行（返修自检）
+
+- [x] 同上文 F-full 五条命令，外加 `npx tsx scripts/check-prompt-gate-evidence.ts --receipt-path`。ESLint 无输出。指定四个文件通过 116/116，41full:686–690 为已有 frontend-slides 沙箱跳过项。
+- [x] 三个生产文件各自的变异均被同一测试捕获，无生产差异、无断言放宽。仅新增测试和证据，未改提示词，未改 UI，Playwright 不适用。
+- [ ] NOT_RUN gates:fast / private-inputs / mini。与上文相同的根目录探测本轮仅一次，41probe:1 `MISSING`。下游仍需在交付 HEAD 跑完整门。mq-focus.py、中英文 R1–R3 截图、API 和模型事件待 mini。最终 HEAD 的 CI 另计，仅证明所跑任务。
+- 环境记录：首次 npm ci 的 onnxruntime-node 安装报 `getaddrinfo EAI_AGAIN api.nuget.org`，依赖缺失时 Vitest 启动报 `Cannot find package 'vite'`。按 .agents/environment.json 使用 npm ci --ignore-scripts --replace-registry-host=always 和 npm run rebuild-native:system 后 SQLite smoke 通过。
+
+```text
+41results:1:type=0
+41results:2:lint=0
+41results:3:chinese=0
+41results:4:budget=0
+41results:5:receipt=0
+41results:6:full=0
+41type:2:> code-agent@0.35.0 typecheck
+41type:3:> node node_modules/typescript7/bin/tsc --noEmit
+41chinese:1:[host-chinese-error-ratchet] 扫描 607 个 host 源文件
+41chinese:2:[host-chinese-error-ratchet] 中文 error 字面量 current=138 baseline=146
+41chinese:3:[host-chinese-error-ratchet] 同步通道桥出站 send 调用 5 个，内联中文 current=0 baseline=0
+41chinese:4:[host-chinese-error-ratchet] ✓ 低于基线 8 个；由队列基线单统一处理，单卡未删中文 error 文案时不要改动基线
+41budget:1:[attention-budget-ratchet] 扫描 22 个命中文件、114 个 injectSystemMessage/injectAdvisoryTailMessage 调用
+41budget:2:[attention-budget-ratchet] 本地无守卫静态注入总量 current=86 baseline=86
+41budget:3:[attention-budget-ratchet] 实时语音条件路径 current=103 baseline=103 tolerance=±10%
+41budget:4:[attention-budget-ratchet] ✓ 注入点计数、无守卫静态总量与语音固定开销均未超基线
+41receipt:1:docs/eval/prompt-receipts/b723dc476b23baf5f0a3562d3795bcfd64db2208dfd0308e98711ba003d81623.json
+41full:30: ✓ tests/unit/services/skills/skillDraftQueue.test.ts > skillDraftQueue > displayName (human title separate from the slug id) > installs legacy title: review 17ms
+41full:31: ✓ tests/unit/services/skills/skillDraftQueue.test.ts > skillDraftQueue > displayName (human title separate from the slug id) > installs legacy title: telemetry 16ms
+41full:32: ✓ tests/unit/services/skills/skillDraftQueue.test.ts > skillDraftQueue > displayName (human title separate from the slug id) > installs legacy title: empty 18ms
+41full:33: ✓ tests/unit/services/skills/skillDraftQueue.test.ts > skillDraftQueue > displayName (human title separate from the slug id) > installs legacy title: user-described 12ms
+41full:34: ✓ tests/unit/services/skills/skillDraftQueue.test.ts > skillDraftQueue > displayName (human title separate from the slug id) > installs legacy title: custom 11ms
+41full:1335: ✓ tests/unit/services/skills/skillDraftInterruptedUpdate.test.ts > W1 restores original via discovery 741ms
+41full:1337: ✓ tests/unit/services/skills/skillDraftInterruptedUpdate.test.ts > W1 restores original via list 193ms
+41full:1338: ✓ tests/unit/services/skills/skillDraftInterruptedUpdate.test.ts > W1 restores original via edited 341ms
+41full:1339: ✓ tests/unit/services/skills/skillDraftInterruptedUpdate.test.ts > W2 reconciles published 169ms
+41full:1340: ✓ tests/unit/services/skills/skillDraftInterruptedUpdate.test.ts > W2 reconciles ledger 192ms
+41full:1341: ✓ tests/unit/services/skills/skillDraftInterruptedUpdate.test.ts > W2 reconciles first 185ms
+41full:1342: ✓ tests/unit/services/skills/skillDraftInterruptedUpdate.test.ts > W2 reconciles backup 170ms
+41full:1343: ✓ tests/unit/services/skills/skillDraftInterruptedUpdate.test.ts > keeps a post-crash save, the original and the mismatched draft 165ms
+41full:1344: ✓ tests/unit/services/skills/skillDraftInterruptedUpdate.test.ts > discovery and listing leave a live update alone 104ms
+41full:1345: ✓ tests/unit/services/skills/skillDraftInterruptedUpdate.test.ts > leaves a deleted skill with a finished backup alone 11ms
+41full:1346: ✓ tests/unit/services/skills/skillDraftInterruptedUpdate.test.ts > retains both files on restore failure and retries on the next read 180ms
+41full:1347: ✓ tests/unit/services/skills/skillDraftInterruptedUpdate.test.ts > ignores a symlink posing as an interrupted backup 11ms
+41full:1348: ✓ tests/unit/services/skills/skillDraftInterruptedUpdate.test.ts > W2 discovery cleans the published backup before the queue records acceptance 148ms
+41full:2498: Test Files  53 passed (53)
+41full:2499:      Tests  549 passed | 5 skipped (554)
+```
