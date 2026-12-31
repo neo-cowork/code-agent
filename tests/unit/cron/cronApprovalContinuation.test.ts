@@ -138,6 +138,7 @@ vi.mock('../../../src/host/tools/toolExecutor', () => ({
 import { INTERACTION_TIMEOUTS } from '../../../src/shared/constants/timeouts';
 import {
   readDeniedApprovalReplays,
+  readLateApprovalStage,
   readUnattendedApprovalDenials,
   splitCronRunReports,
   UNATTENDED_APPROVAL_TIMEOUT_CODE,
@@ -219,6 +220,8 @@ async function seedTimedOutRun(options: {
   toolCallId?: string;
   allowedPersonalSkillIds?: string[];
   extraMessagesBefore?: Message[];
+  /** Runs after the step timed out, while the original run is still going. */
+  beforeRunEnds?: (approvalId: string) => void | Promise<void>;
 }) {
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
   const sessionId = 'cron-cont-session';
@@ -254,6 +257,8 @@ async function seedTimedOutRun(options: {
         details: { filePath: typeof args.file_path === 'string' ? args.file_path : undefined },
         sessionId,
       });
+      const timedOut = state.db!.prepare("SELECT id FROM pending_approvals WHERE status = 'rejected'").get() as { id: string };
+      await options.beforeRunEnds?.(timedOut.id);
 
       const msgs: Message[] = [
         ...(options.extraMessagesBefore ?? []),
@@ -720,6 +725,29 @@ describe('N-CRON-APPROVAL-PARK-RESUME-CONTINUE ② ③ ④', () => {
     });
     expect(executeTool).toHaveBeenCalledTimes(1);
     expect(runContinuationTurn).toHaveBeenCalledTimes(1);
+  });
+
+  it('②.5b keeps "No thanks" given before the run ended, so the finished run no longer offers approval', async () => {
+    const dir = makeTempDir();
+    const service = new CronService();
+    const seeded = await seedTimedOutRun({
+      service,
+      workingDirectory: dir,
+      beforeRunEnds: (approvalId) => {
+        expect(declineLateApprovalContinuation({
+          approvalId, sessionId: 'cron-cont-session', tool: 'Write', source: 'feishu',
+        }).outcome).toBe('declined');
+      },
+    });
+
+    const listed = service.getJobExecutions(seeded.job.id, 5).find((item) => item.id === seeded.execution.id);
+    for (const result of [seeded.execution.result, listed?.result]) {
+      expect(readDeniedApprovalReplays(result)).toMatchObject([
+        { approvalId: seeded.approvalId, tool: 'Write', status: 'declined', continuationState: 'declined' },
+      ]);
+      expect(readLateApprovalStage(result)).toBe('declined');
+    }
+    expect(getApprovalContinuation(state.db!, seeded.approvalId)).toMatchObject({ answer: 'declined', state: 'declined' });
   });
 
   it('②.6 refuses to run when original run failed, was cancelled, or was interrupted', async () => {

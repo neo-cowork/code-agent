@@ -3,8 +3,10 @@ import { IPC_CHANNELS } from '../../shared/ipc';
 import { broadcastToRenderer } from '../platform/windowBridge';
 import { getDatabase } from '../services/core/databaseService';
 import { resolveCronEventActionMode } from '../../shared/cronEventActionMode';
+import { readDeniedApprovalReplays } from '../../shared/cronDeniedApprovalReplay';
 import { minimumIntervalSecondsForLocation } from './cronExecutionPolicy';
 import {
+  isRecord,
   normalizeCronExecutionRow,
   parseCronExecutionTrigger,
   parseCronPushNote,
@@ -200,10 +202,24 @@ export async function deleteCronJob(jobId: string): Promise<void> {
   }
 }
 
+/**
+ * A late approval can be answered before its run ends. That answer is on the stored row only, and the run's
+ * own result knows nothing of it: saving over it would offer a declined step for approval again.
+ */
+function keepEarlyApprovalAnswers(execution: CronJobExecution): void {
+  if (!isRecord(execution.result)) return;
+  const stored = readDeniedApprovalReplays(loadCronExecutionById(execution.id)?.result);
+  if (stored.length === 0) return;
+  const answered = new Set(stored.map((replay) => replay.approvalId));
+  const own = readDeniedApprovalReplays(execution.result).filter((replay) => !answered.has(replay.approvalId));
+  execution.result = { ...execution.result, deniedApprovalReplays: [...own, ...stored] };
+}
+
 export async function saveCronExecution(execution: CronJobExecution, cloudManualRunId?: string, scheduledStart = false): Promise<void> {
   try {
     const db = getDatabase().getDb();
     if (!db) return;
+    keepEarlyApprovalAnswers(execution);
     const writeExecution = () => db.prepare(`
       INSERT OR REPLACE INTO cron_executions
       (id, job_id, session_id, status, scheduled_at, started_at, completed_at, duration, result, error, retry_attempt, exit_code, trigger_json, cost_usd, flat_fee, push_note)

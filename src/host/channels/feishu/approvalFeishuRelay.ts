@@ -165,6 +165,7 @@ function errorText(err: unknown): string {
 export class ApprovalFeishuRelay {
   private readonly cards = new Map<string, ApprovalCardRecord>();
   private readonly patching = new Set<string>();
+  private readonly patchAgain = new Set<string>();
   private readonly inFlightResumes = new Set<string>();
   private started = false;
   private flushing = false;
@@ -560,7 +561,10 @@ export class ApprovalFeishuRelay {
   }
 
   private async patchCardFromLedger(approvalId: string, preloaded?: FeishuApprovalCardRow): Promise<void> {
-    if (this.patching.has(approvalId)) return;
+    if (this.patching.has(approvalId)) {
+      this.patchAgain.add(approvalId);
+      return;
+    }
     const db = tryGetRelayDb();
     if (!db) return;
     const card = preloaded ?? getFeishuApprovalCard(db, approvalId);
@@ -615,6 +619,8 @@ export class ApprovalFeishuRelay {
       }
     } finally {
       this.patching.delete(approvalId);
+      // The state moved on while Feishu was taking this update: show the newer one now, not at the next timer.
+      if (this.patchAgain.delete(approvalId)) await this.syncCardWithLedger(approvalId);
     }
   }
 

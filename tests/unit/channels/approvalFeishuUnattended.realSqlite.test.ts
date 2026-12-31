@@ -2257,6 +2257,45 @@ describe('N-CRON-APPROVAL-PARK-RESUME-IMCARD: unattended Feishu approval cards &
       expect(repeatRes?.toast?.content).toBe(FEISHU_APPROVAL_CARD_TEXT.zh.toastAlreadyHandled);
     });
 
+    it('shows the outcome at once when the work ends while Feishu is still taking the previous card update', async () => {
+      const acc = await addFeishuAccount();
+      confirmFeishuDmRow(acc.id, acc.config as FeishuChannelConfig, DM_CHAT_1, OWNER_OPEN_ID);
+      insertCronJob('job-slow-patch', '每日周报');
+      insertSession('sess-slow-patch', '每日周报', { kind: 'cron', id: 'job-slow-patch', name: '每日周报' });
+      insertPendingApproval('apv-slow-patch', 'sess-slow-patch', { tool: 'Write', scheduledTaskName: '每日周报' });
+      approvalParkEvents.emit('parked', { id: 'apv-slow-patch', sessionId: 'sess-slow-patch', tool: 'Write' });
+      await vi.waitFor(() => expect(harness.sentCards).toHaveLength(1));
+      harness.repo!.resolve({
+        id: 'apv-slow-patch',
+        status: 'rejected',
+        feedback: `${UNATTENDED_APPROVAL_TIMEOUT_CODE}: timed out after 30 minutes`,
+        resolvedAt: Date.now(),
+      });
+      approvalParkEvents.emit('resolved', { id: 'apv-slow-patch', sessionId: 'sess-slow-patch', status: 'rejected' });
+      await vi.waitFor(() => expect(harness.patchedCards).toHaveLength(1));
+
+      const shown: string[] = [];
+      let feishuAnswers = () => {};
+      harness.patchHandler = async (args) => {
+        shown.push(extractCardText(JSON.parse(args.data.content) as Record<string, unknown>));
+        if (shown.length === 1) await new Promise<void>((resolve) => { feishuAnswers = resolve; });
+        return { code: 0 };
+      };
+      const { claimApprovalContinuation, updateApprovalContinuationState } = await import('../../../src/host/cron/cronApprovalContinuation');
+      claimApprovalContinuation(harness.db!, {
+        approvalId: 'apv-slow-patch', executionId: 'exec-slow-patch', sessionId: 'sess-slow-patch',
+        answer: 'continue', state: 'running', source: 'app',
+      });
+      await vi.waitFor(() => expect(shown).toHaveLength(1));
+      expect(shown[0]).toContain('正在执行并接着完成剩余步骤');
+      updateApprovalContinuationState(harness.db!, 'apv-slow-patch', { state: 'finished', summary: '通过数 18 已写完' });
+      feishuAnswers();
+
+      await vi.waitFor(() => expect(shown).toHaveLength(2));
+      expect(shown[1]).toContain('已批准并接着做完');
+      expect(shown[1]).toContain('通过数 18 已写完');
+    });
+
     it('draft_saved card gets two buttons; No thanks declines continuation while keeping the mail draft', async () => {
       const acc = await addFeishuAccount();
       confirmFeishuDmRow(acc.id, acc.config as FeishuChannelConfig, DM_CHAT_1, OWNER_OPEN_ID);
