@@ -665,7 +665,10 @@ async function connectAndBind(
             // retry or the next question narration.
             flushNarrationQueue(active);
           }
-          else if (event.type === 'response.done' && !cancelledResponse) flushNarrationQueue(active);
+          else if (event.type === 'response.done' && !cancelledResponse) {
+            const earlyStop = event.responseId && narrationResponses.get(event.responseId)?.narrationId.endsWith(':early-stop');
+            if (!earlyStop || !active.narration.userSpeaking) flushNarrationQueue(active);
+          }
           else if (event.type === 'injection.rejected') {
             const text = handleNarrationInjectionRejected(active, event.message, event.narrationId, event.reason);
             if (text) {

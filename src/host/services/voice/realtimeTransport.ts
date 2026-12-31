@@ -108,6 +108,7 @@ export function createRealtimeTransport(profile: RealtimeVoiceProviderProfile): 
     let pendingInjectionAt: number | null = null;
     let pendingInjectionNarrationId: string | undefined;
     let pendingExactLine: string | undefined;
+    let interruptedBeforeCreate = false;
     const exact = new ExactSpeech(onAudio, (narrationId, interrupted) => {
       const reason = interrupted ? 'exact_interrupted' : 'exact_mismatch';
       onEvent({ type: 'injection.rejected', narrationId, reason, message: reason });
@@ -219,6 +220,14 @@ export function createRealtimeTransport(profile: RealtimeVoiceProviderProfile): 
       responseProgressWatchdogTimer = setTimeout(() => {
         responseProgressWatchdogTimer = null;
         if (ws.readyState !== WebSocket.OPEN || !responseProgressLastSignalAt) return;
+        // A bare watchdog rebuild would bypass the exact-line check and the retry limit.
+        if (exact.owns(responseProgressResponseId)) {
+          watchdogCancelBenignErrorBudget += 1;
+          ws.send(JSON.stringify({ type: 'response.cancel' }));
+          exact.finish(responseProgressResponseId);
+          activeResponseId = '';
+          return;
+        }
         const silenceMs = Date.now() - responseProgressLastSignalAt;
         const detail = {
           turn,
@@ -359,6 +368,7 @@ export function createRealtimeTransport(profile: RealtimeVoiceProviderProfile): 
       pendingInjectionAt = null;
       pendingInjectionNarrationId = undefined;
       pendingExactLine = undefined;
+      interruptedBeforeCreate = false;
       pendingInjectionToken = 0;
       if (!pending) return;
       clearTimeout(pending.timer);
@@ -582,8 +592,10 @@ export function createRealtimeTransport(profile: RealtimeVoiceProviderProfile): 
           const narrationId = pendingInjectionNarrationId;
           activeResponseId = responseId;
           armResponseProgressWatchdog(responseId);
-          if (narrationId && pendingExactLine) exact.bind(responseId, narrationId, pendingExactLine);
-          else if (responseId) unclassifiedAudioByResponse.set(responseId, []);
+          if (narrationId && pendingExactLine) {
+            exact.bind(responseId, narrationId, pendingExactLine);
+            if (interruptedBeforeCreate) exact.finish(responseId, undefined, true);
+          } else if (responseId) unclassifiedAudioByResponse.set(responseId, []);
           responseCreateQueued = false;
           queuedResponseOnSent = undefined;
           settlePendingInjection();
@@ -614,7 +626,10 @@ export function createRealtimeTransport(profile: RealtimeVoiceProviderProfile): 
             if (responseId && cancellingResponseIds.has(responseId)) break;
             feedResponseProgressWatchdog(responseId);
             const held = heldXmlResponses.get(responseId);
-            if (exact.hold(responseId, audio)) break;
+            if (exact.hold(responseId, audio)) {
+              if (event.item_id) responseItemIds.set(responseId, event.item_id);
+              break;
+            }
             if (held) held.audio.push(audio);
             else if (unclassifiedAudioByResponse.has(responseId)) {
               unclassifiedAudioByResponse.get(responseId)?.push(audio);
@@ -770,6 +785,7 @@ export function createRealtimeTransport(profile: RealtimeVoiceProviderProfile): 
           speechStartedAt = Date.now();
           currentCandidateId = `turn-${turn}`;
           onEvent({ type: 'speech.started', candidateId: currentCandidateId });
+          if (pendingExactLine) interruptedBeforeCreate = true;
           exact.finish(activeResponseId, undefined, true);
           break;
         case 'input_audio_buffer.speech_stopped':
