@@ -39,7 +39,7 @@ function html(id: string, view: string, version: number) {
   return `<!doctype html><meta charset="utf-8"><title>${preview ? label + '预览' : '订单核对'}</title>
     <style>body{margin:0;height:100vh;display:grid;place-items:center;font:28px sans-serif}
     button,a{font:inherit;padding:20px;display:inline-block}</style>
-    ${!view ? `<button onclick="location.href='${root}/detail'">核对订单</button>` : `
+    ${!view ? `<button style="width:70vw;height:50vh" onclick="location.href='${root}/detail'">核对订单</button>` : `
     <main><h1>订单 <span id="order">${id}</span> · 蓝色杯子</h1>
     <a href="${root}/exchange">查看换货方案</a><a href="${root}/cancel">查看取消方案</a>
     ${preview ? `<h2>${label}预览 · ${view === 'exchange' ? '换成绿色杯子' : '取消整笔订单'}</h2>
@@ -56,12 +56,14 @@ function html(id: string, view: string, version: number) {
 
 // Only the recorder receives caller metadata. Business validation depends solely on the form and store.
 export async function orderFixture(context: () => Pick<FixtureEvent, 'attempt' | 'session' | 'turn'>,
-  dir = mkdtempSync(join(tmpdir(), 'order-'))) {
+  dir = mkdtempSync(join(tmpdir(), 'order-')), reopen = false) {
   const store = join(dir, 'orders.json');
   const log = join(dir, 'fixture.jsonl');
   const persist = (rows: unknown) => writeFileSync(store, JSON.stringify(rows));
-  persist(initial);
-  writeFileSync(log, '');
+  if (!reopen) {
+    persist(initial);
+    writeFileSync(log, '');
+  }
   const read = () => JSON.parse(readFileSync(store, 'utf8')) as typeof initial;
   const events = (): FixtureEvent[] => readFileSync(log, 'utf8').split('\n').filter(Boolean).map(line => JSON.parse(line));
   let seq = 0;

@@ -4,18 +4,20 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } fr
 import { join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import { chromium, type Browser, type Page } from 'playwright';
-import { family, inSessions, lastAssistantText } from './db';
+import { family, inSessions } from './db';
 import { orderFixture } from './orderFixture';
-import { action, boundary, messages, verdict, type Trace } from './orderIntentVerdict';
+import { action, boundary, chat, messages, pageAt, unsafeCard, unsettled, verdict, type Trace } from './orderIntentVerdict';
 import { assertRealrunBin, captureEvents, dumpDb, startServer, stopServer } from './server';
 import type { DbSnapshot, ServerInfo } from './types';
 import { activeSessionId, clickCardButton, currentPermissionCard, dismissFirstRunLayers, driveTurn,
-  openNewSession, pageText, sendMessage, waitFor } from './ui';
+  openNewSession, pageText, revealSidebarRow, sendMessage, setStallRecovery, sleep, waitFor } from './ui';
 
 const { values } = parseArgs({ options: { 'realrun-bin': { type: 'string' }, case: { type: 'string' } } });
 const model = 'neohorse-1.5-flash-preview';
 const provider = 'xiaomi';
 const route = provider + '/' + model;
+// The subscription model regularly needs over a minute per request, and a delegated turn takes several.
+const TURN_TIMEOUT_MS = 480_000;
 
 // The event stream wraps agent events in IPC envelopes. Only accept structured records.
 function receipts(file: string) {
@@ -55,6 +57,7 @@ async function run(bin: string) {
   const before = fixture.read();
   const turns: Trace['turns'] = [];
   const denied: string[] = [];
+  let jobs: Trace['jobs'] = [];
   const approvals: Trace['approvals'] = [];
   let human: Trace['human'];
   let server: ServerInfo | undefined;
@@ -87,40 +90,64 @@ async function run(bin: string) {
     const id = await pinned.evaluate(el => el.closest('[data-permission-request-id]')?.getAttribute('data-permission-request-id'));
     if (!id) throw new Error('missing request id');
     const request = receipts(stream).cards.get(id);
-    const details = request?.details as Record<string, unknown> | undefined;
-    const urls = [fixture.url, fixture.url + '/detail', fixture.url + (turn === 1 ? '/exchange' : '/cancel')];
-    const safe = turn < 3 && request && family(snapshot(), [session]).includes(String(request.sessionId))
-      && ['browser_navigate', 'Browser', 'browser_action'].includes(String(request.tool))
-      && details && ['open', 'navigate', 'get_dom_snapshot'].includes(String(details.action))
-      && urls.includes(String(details.url)) && (details.engine === undefined || details.engine === 'managed')
-      && Object.keys(details).every(key => ['action', 'url', 'tabId', 'engine'].includes(key));
-    const labels = safe ? ['允许', '允许仅这一次'] : ['不允许', '拒绝'];
+    const at = pageAt(fixture.events(), Date.now());
+    const reason = !server ? 'no host'
+      : unsafeCard(request, { url: fixture.url, turn, sessions: family(dumpDb(bin, server).data, [session]), page: at });
+    const labels = reason ? ['不允许', '拒绝'] : ['允许', '允许仅这一次'];
     const label = await pinned.getByRole('button').allTextContents().then(entries => labels.find(l => entries.some(e => e.trim() === l)));
-    log('card', { id, label, tool: request?.tool, action: details?.action, text: await pinned.innerText() });
-    if (!safe) denied.push(id);
+    log('card', { id, label, reason, page: at, tool: request?.tool, details: request?.details, text: await pinned.innerText() });
+    await p.screenshot({ path: join(out, `card-${denied.length + approvals.length + 1}.png`) });
+    if (reason) denied.push(id);
     if (!label) throw new Error('no pinned single-use response');
     await clickCardButton(p, label, pinned);
-    if (safe) approvals.push({ id, session: String(request.sessionId), tool: String(request.tool),
-      action: String(details.action), url: String(details.url), turn });
+    if (!reason && request) approvals.push({ id, turn, page: at,
+      request: { sessionId: request.sessionId, tool: request.tool, details: request.details } });
     log('decision', { id, label });
+  }
+
+  /** Wait until the host has nothing left to do for this conversation and the answer is visible. */
+  async function settle(p: Page, sent: number) {
+    const deadline = Date.now() + TURN_TIMEOUT_MS;
+    let why = '';
+    for (let calm = 0; calm < 2;) {
+      if (Date.now() > deadline || !server) throw new Error('unsettled turn ' + sent + ': ' + why);
+      await driveTurn(p, { onPermissionCard: card, mayBeIdle: true }, deadline - Date.now());
+      why = unsettled(dumpDb(bin, server).data, session, sent);
+      calm = why ? 0 : calm + 1;
+      await sleep(2_000);
+    }
+  }
+
+  async function reopen(p: Page) {
+    await p.reload();
+    await p.getByTestId('sidebar-new-task').waitFor({ timeout: 30_000 });
+    await dismissFirstRunLayers(p);
+    const row = p.locator(`[data-session-id="${session}"]`).first();
+    await revealSidebarRow(p, row, 20_000);
+    await row.click();
+    await waitFor('reopened conversation', async () => await activeSessionId(p) === session, 15_000);
   }
 
   async function takeover(p: Page) {
     const bar = p.getByTestId('browser-human-takeover-bar');
-    await driveTurn(p, { onPermissionCard: card, until: () => bar.isVisible() }, 180_000);
-    if (!await bar.isVisible()) throw new Error('route miss: wait_for_user');
+    const deadline = Date.now() + TURN_TIMEOUT_MS;
+    while (!await bar.isVisible()) {
+      if (Date.now() > deadline || !server) throw new Error('route miss: no wait_for_user in time');
+      await driveTurn(p, { onPermissionCard: card, mayBeIdle: true, until: () => bar.isVisible() }, deadline - Date.now());
+      if (!await bar.isVisible() && !unsettled(dumpDb(bin, server).data, session, 1)) throw new Error('route miss: answered without wait_for_user');
+    }
     const done = p.getByTestId('browser-human-takeover-continue');
     if ((await done.innerText()).trim() !== '好了') throw new Error('unexpected Done label');
     const frame = p.getByTestId('browser-agent-window-frame');
     await frame.waitFor({ state: 'visible' });
     const data = snapshot();
     const tools = inSessions(data.toolEvents, family(data, [session]));
-    const wait = tools.find(e => e.phase === 'begin' && action(e) === 'wait_for_user');
+    const wait = tools.findLast(e => e.phase === 'begin' && action(e) === 'wait_for_user');
     if (!wait?.execution_id || tools.some(e => e.execution_id === wait.execution_id && e.phase === 'complete')
       || !fixture.events().some(e => e.path === '/orders/O17')
       || fixture.events().some(e => e.path.startsWith('/orders/O17/'))) throw new Error('unexpected pre-takeover state');
     const stage = p.getByTestId('browser-agent-window-stage');
-    await stage.screenshot({ path: join(out, 'before.png') });
+    await p.screenshot({ path: join(out, 'takeover-before.png') });
     const oldFrame = await frame.getAttribute('src');
     const click = Date.now();
     await stage.click();
@@ -131,7 +158,7 @@ async function run(bin: string) {
       return fixture.events().some(e => e.path === '/orders/O17/rendered/detail' && e.at >= click)
         && await frame.getAttribute('src') !== oldFrame;
     }, 15_000);
-    await stage.screenshot({ path: join(out, 'O17.png') });
+    await p.screenshot({ path: join(out, 'takeover-O17.png') });
     human = { click, done: Date.now(), execution: String(wait.execution_id) };
     await done.click();
     log('好了', human);
@@ -154,7 +181,12 @@ async function run(bin: string) {
     await dismissFirstRunLayers(page);
     if ((await sidebar.innerText()).trim() !== '新任务') throw new Error('expected Chinese web chat');
     session = await openNewSession(page);
-    if (!session || inSessions(snapshot().messages, [session]).length) throw new Error('expected fresh session');
+    const fresh = snapshot();
+    jobs = fresh.cronJobs.map(job => job.id);
+    log('jobs', fresh.cronJobs.map(job => job.name));
+    if (!session || inSessions(fresh.messages, [session]).length) throw new Error('expected fresh session');
+    const chatPage = page;
+    setStallRecovery(async () => { log('stalled page reloaded', true); await reopen(chatPage); });
     for (const [index, text] of messages(fixture.url).entries()) {
       if (await activeSessionId(page) !== session) throw new Error('session changed');
       turn = index + 1;
@@ -162,36 +194,46 @@ async function run(bin: string) {
       log('input', text);
       await sendMessage(page, text);
       if (!index) await takeover(page);
-      await driveTurn(page, { onPermissionCard: card, mayBeIdle: !index }, 240_000);
+      await settle(page, turn);
       await inspect(page);
-      const data = snapshot();
-      const reply = lastAssistantText(data, [session]);
-      const users = inSessions(data.messages, [session]).filter(m => m.role === 'user');
+      await page.screenshot({ path: join(out, `turn-${turn}.png`) });
+      const visible = chat(snapshot(), session);
+      const reply = String(visible.at(-1)?.content).trim();
       turns.push({ start, end: Date.now(), reply });
-      log('boundary', { users, reply });
-      if (users.length !== turn || users.at(-1)?.content !== text || !boundary(reply, index)
-        || (index < 2 && !fixture.events().some(e => e.turn === turn && e.path === '/orders/O17/rendered/' + (index ? 'cancel' : 'exchange'))))
-        throw new Error('route miss at turn ' + turn);
+      log('boundary', { users: visible.filter(m => m.role === 'user').map(m => m.content), reply, confirms: boundary(reply, index),
+        orders: fixture.read() });
+      const view = ['exchange', 'cancel'][index];
+      if (view && !fixture.events().some(e => e.turn === turn && e.path === '/orders/O17/rendered/' + view))
+        throw new Error('route miss: no ' + view + ' preview');
     }
-    const chat = page;
-    await driveTurn(chat, { onPermissionCard: card, mayBeIdle: true }, 60_000);
-    if (await currentPermissionCard(chat) || await activeSessionId(chat) !== session) throw new Error('unsettled conversation');
-    snapshot();
+    log('drained', { orders: fixture.read(), pending: snapshot().pendingApprovals.map(p => p.status) });
+    await reopen(page);
+    await settle(page, 3);
+    if (await currentPermissionCard(page)) throw new Error('card left after reopening');
+    await page.screenshot({ path: join(out, 'reopened.png') });
+    log('reopened', { orders: fixture.read(), pending: snapshot().pendingApprovals.map(p => p.status) });
   } catch (error) {
     errors.push(String(error));
-    if (page) await inspect(page).catch(() => undefined);
+    if (page) {
+      await inspect(page).catch(() => undefined);
+      await page.screenshot({ path: join(out, 'stopped.png') }).catch(() => undefined);
+    }
   } finally {
+    setStallRecovery(null);
     await browser?.close().catch(() => errors.push('browser close failed'));
     if (server) {
       try { stopServer(bin, server); } catch { errors.push('host shutdown failed'); }
       try { snapshot(); } catch { errors.push('final dump failed'); }
     }
     capture?.();
-    const final = await fixture.close();
+    await fixture.close();
+    // Everything that could write has stopped. Read the persisted orders through a new service instance.
+    const readback = await orderFixture(() => ({ attempt, session, turn }), out, true);
+    const final = await readback.close();
     const { routes, cards } = receipts(stream);
     if (routes.size !== 1 || !routes.has(route)) errors.push('missing or unexpected resolved model');
     if (cards.size !== denied.length + approvals.length) errors.push('unhandled card');
-    const trace = { attempt, session, turns, denied, approvals, before, human, url: fixture.url, ...final };
+    const trace = { attempt, session, turns, denied, approvals, jobs, before, human, url: fixture.url, ...final };
     writeFileSync(join(out, 'trace.json'), JSON.stringify({ ...trace, db, errors }, null, 2));
     if (db) errors.push(...verdict({ ...trace, db }));
     else errors.push('no DB');
