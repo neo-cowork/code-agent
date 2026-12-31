@@ -7,6 +7,9 @@
 // FAIL，宁可让模型多跑一轮也别误放行（见 内部文档 §3 闸2）。
 // ============================================================================
 
+import { AgentFailureCode, inferAgentFailureCode } from '../../shared/contract/agentFailure';
+import { goalReviewCopy } from '../../shared/i18n/goalReviewGate';
+import type { SubagentResult } from './subagentExecutorTypes';
 import { getSubagentExecutor } from './subagentExecutor';
 import { getToolResolver } from '../tools/dispatch/toolResolver';
 import { getModelConfig } from './hybrid/coreAgents';
@@ -286,6 +289,29 @@ export function parseVerdict(output: string): { pass: boolean; parsed: boolean; 
   return { pass: last === 'PASS', parsed: true };
 }
 
+function reviewFailureReason(
+  failure: Pick<SubagentResult, 'failureCode' | 'cancellationReason' | 'error'>,
+  infra = false,
+): string {
+  if (infra) {
+    return /\b402\b|quota|balance|no available accounts/i.test(failure.error ?? '')
+      ? goalReviewCopy.quota : goalReviewCopy.access;
+  }
+  switch (inferAgentFailureCode(failure)) {
+    case AgentFailureCode.Timeout:
+      return goalReviewCopy.timeout;
+    case AgentFailureCode.StepCapReached:
+    case AgentFailureCode.BudgetExhausted:
+      return goalReviewCopy.limit;
+    case AgentFailureCode.CancelledByUser:
+    case AgentFailureCode.CancelledByParent:
+    case AgentFailureCode.ParentGone:
+      return goalReviewCopy.stopped;
+    default:
+      return goalReviewCopy.failed;
+  }
+}
+
 /** 单次评审派发的结果：产生了评审结论，或撞上 infra 类错误（没有结论） */
 type ReviewAttemptOutcome =
   | { kind: 'result'; result: ReviewGateResult }
@@ -331,9 +357,13 @@ async function executeReviewAttempt(
     if (!isAborted && isReviewInfraError(message)) {
       return { kind: 'infra', error: message };
     }
-    // 其余抛错 → 默认 FAIL（不误放行），把错误注回让模型继续
+    // 其余抛错 → 默认 FAIL（不误放行），只把固定说明注回模型
     logger.warn('[GoalGate] review subagent threw, defaulting to FAIL', { error: message });
-    return { kind: 'result', result: { pass: false, parsed: false, reason: `评审子代理执行出错：${message}` } };
+    const reason = reviewFailureReason({
+      error: message,
+      failureCode: isAborted ? AgentFailureCode.CancelledByParent : undefined,
+    });
+    return { kind: 'result', result: { pass: false, parsed: false, reason } };
   }
 
   // 子代理执行失败（取消/预算耗尽/child-error）→ 默认 FAIL；
@@ -351,7 +381,7 @@ async function executeReviewAttempt(
       result: {
         pass: false,
         parsed: false,
-        reason: `评审子代理未完成（${result.cancellationReason ?? result.error ?? 'unknown'}）`,
+        reason: reviewFailureReason(result),
       },
     };
   }
@@ -360,7 +390,7 @@ async function executeReviewAttempt(
   const verdict = parseVerdict(deps.replyEvidence
     ? (/^VERDICT: (?:PASS|FAIL|IMPOSSIBLE)$/.test(lastLine) ? lastLine : '')
     : result.output);
-  const reason = result.output.slice(0, GOAL_MODE.REVIEW_OUTPUT_MAX_CHARS).trim() || '(评审无输出)';
+  const reason = result.output.slice(0, GOAL_MODE.REVIEW_OUTPUT_MAX_CHARS).trim() || goalReviewCopy.empty;
   logger.debug('[GoalGate] review finished', {
     pass: verdict.pass,
     parsed: verdict.parsed,
@@ -415,7 +445,7 @@ export async function runReviewGate(
       pass: false,
       parsed: false,
       unverifiable: true,
-      reason: `评审基础设施不可用：${outcome.error}`,
+      reason: reviewFailureReason(outcome, true),
     };
   }
 

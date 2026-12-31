@@ -6,6 +6,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const executorState = vi.hoisted(() => ({
   execute: vi.fn(),
+  warn: vi.fn(),
 }));
 
 const providerResolutionState = vi.hoisted(() => ({
@@ -46,7 +47,7 @@ vi.mock('../../../src/host/model/providerHealthMonitor', () => ({
 vi.mock('../../../src/host/services/infra/logger', () => ({
   createLogger: () => ({
     info: vi.fn(),
-    warn: vi.fn(),
+    warn: executorState.warn,
     error: vi.fn(),
     debug: vi.fn(),
   }),
@@ -72,6 +73,52 @@ const deps = {
   sessionId: 'session-1',
   parentModelConfig,
 };
+
+describe('review failure copy', () => {
+  const access = '评审没能运行：评审用的模型没有通过账号验证，请检查模型设置里的密钥。';
+  const quota = '评审没能运行：评审用的模型额度不足，请检查模型设置或稍后再试。';
+  const unfinished = '评审没有做完，这次没有得出结论：';
+  const limit = unfinished + '用完了允许的步数或用量。';
+  const stopped = unfinished + '中途被停止。';
+  const failed = unfinished + '评审过程出错。';
+  const raw = 'spawn missing-tool ENOENT /tmp/work/report.md';
+
+  beforeEach(() => {
+    executorState.warn.mockClear();
+    executorState.execute.mockReset();
+    providerResolutionState.resolveProviderApiKey.mockReturnValue('');
+  });
+
+  it.each([
+    ['401', new Error('401 Invalid API Key'), access],
+    ['402', { error: '402 Payment Required' }, quota],
+    ['no available accounts', { error: 'no available accounts' }, quota],
+    ['timeout', new Error('timed out ' + raw), unfinished + '等太久没有回应。'],
+    ['step cap', { failureCode: 'step-cap-reached', cancellationReason: 'child-error', error: raw }, limit],
+    ['budget', { cancellationReason: 'budget-exceeded', error: raw }, limit],
+    ['user cancel', { cancellationReason: 'user-cancel', error: raw }, stopped],
+    ['parent gone', { cancellationReason: 'parent-gone', error: raw }, stopped],
+    ['AbortError', Object.assign(new Error('forbidden ' + raw), { name: 'AbortError' }), stopped],
+    ['unknown throw', new Error(raw), failed],
+    ['unknown failed result', { cancellationReason: 'child-error', error: raw }, failed],
+  ] as const)('%s', async (_, cause, expected) => {
+    const error = cause instanceof Error ? cause.message : cause.error;
+    if (cause instanceof Error) executorState.execute.mockRejectedValue(cause);
+    else executorState.execute.mockResolvedValue({ success: false, ...cause });
+
+    const result = await runReviewGate('check', 'goal', deps);
+    expect(result.reason).toBe(expected);
+    expect(result.reason).not.toContain(error);
+    expect(executorState.warn).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({ error }));
+  });
+
+  it('empty output', async () => {
+    executorState.execute.mockResolvedValue({ success: true, output: '   ' });
+    const result = await runReviewGate('check', 'goal', deps);
+    expect(result.reason).toBe('评审没有给出内容。');
+    expect(result.reason).not.toContain('(评审无输出)');
+  });
+});
 
 describe('reply evidence from gate 0 through the real reviewer prompt builder', () => {
   const phrase = 'Copper orchard';
@@ -512,7 +559,8 @@ describe('runReviewGate（闸2 派发）', () => {
     expect(result.pass).toBe(false);
     expect(result.parsed).toBe(false);
     expect(result.unverifiable).toBeUndefined();
-    expect(result.reason).toContain('unexpected internal state');
+    expect(result.reason).toBe('评审没有做完，这次没有得出结论：评审过程出错。');
+    expect(executorState.warn).toHaveBeenCalledWith(expect.any(String), { error: 'unexpected internal state' });
     expect(executorState.execute).toHaveBeenCalledTimes(1);
   });
 });
@@ -565,7 +613,7 @@ describe('runReviewGate（infra 故障降级链：auth/4xx 不许伪装成评审
     expect(result.unverifiable).toBeUndefined();
   });
 
-  it('双模型都 infra 失败 → unverifiable（不许按评审 FAIL 处理），reason 带真实错误', async () => {
+  it('双模型都 infra 失败 → unverifiable（不许按评审 FAIL 处理），真实错误只写日志', async () => {
     providerResolutionState.resolveProviderApiKey.mockReturnValue('sk-xiaomi-expired');
     executorState.execute
       .mockRejectedValueOnce(new Error('Invalid API Key'))
@@ -576,7 +624,8 @@ describe('runReviewGate（infra 故障降级链：auth/4xx 不许伪装成评审
     expect(result.pass).toBe(false);
     expect(result.parsed).toBe(false);
     expect(result.unverifiable).toBe(true);
-    expect(result.reason).toContain('401 Unauthorized');
+    expect(result.reason).toBe('评审没能运行：评审用的模型没有通过账号验证，请检查模型设置里的密钥。');
+    expect(executorState.warn).toHaveBeenCalledWith(expect.any(String), { error: '401 Unauthorized' });
     expect(executorState.execute).toHaveBeenCalledTimes(2);
   });
 
