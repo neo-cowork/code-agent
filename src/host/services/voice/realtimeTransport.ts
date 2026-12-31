@@ -29,6 +29,7 @@ import {
 } from './realtimeSessionConfig';
 import { createLogger } from '../infra/logger';
 import { recordVoiceToolCall, recordVoiceWatchdogTakeover } from './voiceTelemetry';
+import { ExactSpeech } from './voiceExactSpeech';
 import { mayBeVoiceXmlFallback, parseVoiceXmlToolFallback, validateVoiceToolArguments } from './voiceXmlToolFallback';
 import { createAssistantItemDeletionQueue } from './assistantContextSanitizer';
 import { resamplePcm16Mono } from './realtimeAudioResample';
@@ -106,6 +107,11 @@ export function createRealtimeTransport(profile: RealtimeVoiceProviderProfile): 
     let sessionToolChoice: 'auto' | 'required' = 'auto';
     let pendingInjectionAt: number | null = null;
     let pendingInjectionNarrationId: string | undefined;
+    let pendingExactLine: string | undefined;
+    const exact = new ExactSpeech(onAudio, (narrationId, interrupted) => {
+      const reason = interrupted ? 'exact_interrupted' : 'exact_mismatch';
+      onEvent({ type: 'injection.rejected', narrationId, reason, message: reason });
+    }, itemId => queuedAssistantItemDeletions.queue(itemId, () => {}));
     let pendingInjectionToken = 0;
     let injectionSequence = 0;
     let pendingInjectionAck: {
@@ -352,6 +358,7 @@ export function createRealtimeTransport(profile: RealtimeVoiceProviderProfile): 
       pendingInjectionAck = null;
       pendingInjectionAt = null;
       pendingInjectionNarrationId = undefined;
+      pendingExactLine = undefined;
       pendingInjectionToken = 0;
       if (!pending) return;
       clearTimeout(pending.timer);
@@ -361,10 +368,16 @@ export function createRealtimeTransport(profile: RealtimeVoiceProviderProfile): 
     const rejectPendingInjection = (message: string): void => {
       settlePendingInjection(new Error(message));
     };
+    const flushAssistantDeletions = () => {
+      queuedAssistantItemDeletions.flush((itemId) => {
+        ws.send(JSON.stringify({ type: 'conversation.item.delete', item_id: itemId }));
+      });
+    };
     const sendInjectedItem = (
       text: string,
       waitForAck: boolean,
       narrationId?: string,
+      exactLine?: string,
     ): Promise<void> | undefined => {
       if (ws.readyState !== WebSocket.OPEN) {
         if (waitForAck) return Promise.reject(new Error('voice upstream is not open'));
@@ -384,6 +397,7 @@ export function createRealtimeTransport(profile: RealtimeVoiceProviderProfile): 
 
       pendingInjectionAt = Date.now();
       pendingInjectionNarrationId = narrationId;
+      pendingExactLine = exactLine;
       const injectionToken = pendingInjectionToken = ++injectionSequence;
       let ack: Promise<void> | undefined;
       if (waitForAck) {
@@ -404,6 +418,7 @@ export function createRealtimeTransport(profile: RealtimeVoiceProviderProfile): 
       }
 
       try {
+        if (exactLine) flushAssistantDeletions();
         ws.send(JSON.stringify({
           type: 'conversation.item.create',
           item: { type: 'message', role: 'user', content: [{ type: 'input_text', text }] },
@@ -434,9 +449,7 @@ export function createRealtimeTransport(profile: RealtimeVoiceProviderProfile): 
         ws.send(JSON.stringify({ type: 'conversation.item.delete', item_id: itemId }));
       }
       cancellingResponseItemIds.clear();
-      queuedAssistantItemDeletions.flush((itemId) => {
-        ws.send(JSON.stringify({ type: 'conversation.item.delete', item_id: itemId }));
-      });
+      flushAssistantDeletions();
       ws.send(JSON.stringify({
         type: 'response.create',
         ...(sentResponseInstructions
@@ -569,7 +582,8 @@ export function createRealtimeTransport(profile: RealtimeVoiceProviderProfile): 
           const narrationId = pendingInjectionNarrationId;
           activeResponseId = responseId;
           armResponseProgressWatchdog(responseId);
-          if (responseId) unclassifiedAudioByResponse.set(responseId, []);
+          if (narrationId && pendingExactLine) exact.bind(responseId, narrationId, pendingExactLine);
+          else if (responseId) unclassifiedAudioByResponse.set(responseId, []);
           responseCreateQueued = false;
           queuedResponseOnSent = undefined;
           settlePendingInjection();
@@ -600,6 +614,7 @@ export function createRealtimeTransport(profile: RealtimeVoiceProviderProfile): 
             if (responseId && cancellingResponseIds.has(responseId)) break;
             feedResponseProgressWatchdog(responseId);
             const held = heldXmlResponses.get(responseId);
+            if (exact.hold(responseId, audio)) break;
             if (held) held.audio.push(audio);
             else if (unclassifiedAudioByResponse.has(responseId)) {
               unclassifiedAudioByResponse.get(responseId)?.push(audio);
@@ -615,6 +630,7 @@ export function createRealtimeTransport(profile: RealtimeVoiceProviderProfile): 
             if (responseId) {
               const itemId = responseItemIds.get(responseId) ?? event.item_id;
               if (itemId && !responseItemIds.has(responseId)) responseItemIds.set(responseId, itemId);
+              if (exact.owns(responseId)) break;
               const existing = heldXmlResponses.get(responseId);
               const combined = `${existing?.transcript ?? ''}${event.delta}`;
               if (existing || mayBeVoiceXmlFallback(combined)) {
@@ -656,7 +672,10 @@ export function createRealtimeTransport(profile: RealtimeVoiceProviderProfile): 
             if (itemId && !responseItemIds.has(responseId)) responseItemIds.set(responseId, itemId);
             const transcript = typeof event.transcript === 'string' ? event.transcript : '';
             const held = heldXmlResponses.get(responseId);
-            if (held || mayBeVoiceXmlFallback(transcript)) {
+            if (exact.owns(responseId)) {
+              const text = exact.finish(responseId, transcript);
+              if (text) onEvent({ type: 'assistant.transcript', text, done: true, responseId, itemId });
+            } else if (held || mayBeVoiceXmlFallback(transcript)) {
               unclassifiedAudioByResponse.delete(responseId);
               const parsed = parseVoiceXmlToolFallback(transcript || held?.transcript || '', registeredTools);
               heldXmlResponses.delete(responseId);
@@ -751,6 +770,7 @@ export function createRealtimeTransport(profile: RealtimeVoiceProviderProfile): 
           speechStartedAt = Date.now();
           currentCandidateId = `turn-${turn}`;
           onEvent({ type: 'speech.started', candidateId: currentCandidateId });
+          exact.finish(activeResponseId, undefined, true);
           break;
         case 'input_audio_buffer.speech_stopped':
           speechStoppedAt = Date.now();
@@ -793,6 +813,7 @@ export function createRealtimeTransport(profile: RealtimeVoiceProviderProfile): 
         case 'response.function_call_arguments.done':
           if (onToolCall && typeof event.call_id === 'string' && typeof event.name === 'string') {
             const responseId = responseIdOf(event, activeResponseId || 'legacy-response');
+            if (exact.owns(responseId)) break;
             void handleToolCall(
               event.call_id,
               event.name,
@@ -817,6 +838,7 @@ export function createRealtimeTransport(profile: RealtimeVoiceProviderProfile): 
               rawUsage: event.response?.usage,
             });
           }
+          exact.done(responseId, responseItemIds.get(responseId));
           if (responseId === activeResponseId) activeResponseId = '';
           for (const frame of unclassifiedAudioByResponse.get(responseId) ?? []) onAudio(frame);
           unclassifiedAudioByResponse.delete(responseId);
@@ -986,12 +1008,12 @@ export function createRealtimeTransport(profile: RealtimeVoiceProviderProfile): 
       queueAssistantItemDeletion(itemId: string, onDeleted: () => void) {
         return ws.readyState === WebSocket.OPEN && queuedAssistantItemDeletions.queue(itemId, onDeleted);
       },
-      injectItem(text: string, narrationId?: string) {
+      injectItem(text: string, narrationId?: string, exactLine?: string) {
         // 与工具结果回灌同一套路：写进对话项后必须再发一次 response.create，
         // 否则模型收下了也不开口（handleToolCall 顶注是同一条踩坑）。
         // narration 继续使用这个 fire-and-forget 入口；用户文字走下面的 ack 入口，
         // 被拒时才能可靠回到 durable queue。
-        sendInjectedItem(text, false, narrationId);
+        sendInjectedItem(text, false, narrationId, exactLine);
       },
       injectItemWithAck(text: string) {
         const ack = sendInjectedItem(text, true);
@@ -1003,6 +1025,7 @@ export function createRealtimeTransport(profile: RealtimeVoiceProviderProfile): 
       interrupt() {
         if (ws.readyState !== WebSocket.OPEN || !activeResponseId) return null;
         const responseId = activeResponseId;
+        exact.finish(responseId, undefined, true);
         cancellingResponseIds.add(responseId);
         // 攒着待分类的音频也作废：之后任何一处冲刷都不该再把旧回答放出去
         unclassifiedAudioByResponse.delete(responseId);

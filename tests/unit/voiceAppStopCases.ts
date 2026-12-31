@@ -25,6 +25,9 @@ const zh = '请打开计算器，我想自己算一下这个月一共花了多�
 const opened = '计算器已经打开了。我就停在这里。';
 const neutral = '好的，我就停在这里。';
 const english = "Calculator is already open. I'll stop here.";
+const exact = (line: string) => line === english || line === 'I stopped there.'
+  ? `[BACKEND] Say exactly “${line}” with nothing before or after it. Ask no question.`
+  : `[BACKEND] 请逐字照读「${line}」，前后不要加任何内容，不要提问。`;
 const cases = [
   ['parallel-implicit', zh, '哎，等等，先不用算了，别的也别做了。', 'Calculator', '计算器', opened],
   ['parallel-next', zh, '哎，等等，先不用算了，别的也别做了。', 'Calculator', '计算器', opened],
@@ -167,7 +170,7 @@ export function registerAppStopCases(h: Harness, start: () => Promise<{
       console.info(JSON.stringify({ id, tools: tools(), stops: h.cancelIds, relay, windows }));
       expect(tools()).toEqual([]);
       expect(h.cancelIds).toEqual([]);
-      expect(relay).toEqual([['[BACKEND] ' + expected, work + ':early-stop']]);
+      expect(relay).toEqual([[exact(expected), work + ':early-stop', expected]]);
       expect(relay[0][0]).not.toContain('不打开了');
     }
     if (parallel) {
@@ -185,7 +188,7 @@ export function registerAppStopCases(h: Harness, start: () => Promise<{
       const explicit = id === 'parallel-explicit';
       const reply = id === 'parallel-implicit' ? await cancel(responseId) : undefined;
       onEvent({ type: 'response.done', responseId });
-      expect(relay).toEqual([['[BACKEND] ' + opened, work + ':early-stop']]);
+      expect(relay).toEqual([[exact(opened), work + ':early-stop', opened]]);
       playback(relay[0][1]);
       expect(h.logs.some(l => l.msg === 'narration delivery confirmed'
         && l.data?.workItemId === work + ':early-stop' && l.data.reason === 'playback')).toBe(true);
@@ -216,7 +219,7 @@ export function registerAppStopCases(h: Harness, start: () => Promise<{
       expect(h.toolCalls).toMatchObject([{ toolName: 'mcp__cua-driver__launch_app', params: { name: app } }]);
       expect(windows).toEqual(['Finder', app]);
       expect(windows).toEqual(atCorrection);
-      expect(relay).toEqual([['[BACKEND] ' + opened, work + ':early-stop']]);
+      expect(relay).toEqual([[exact(opened), work + ':early-stop', opened]]);
       return;
     }
     const ack = expected ? playback(relay[0]?.[1]) : undefined;
@@ -256,7 +259,7 @@ export function registerAppStopCases(h: Harness, start: () => Promise<{
     expect(windows).toEqual(noLaunch || id === 'failed' ? before : ['Finder', app]);
     if (openedCheck) expect(atCorrection).toEqual(windows);
     if (!expected) return expect(relay).toEqual([]);
-    expect(relay).toEqual([['[BACKEND] ' + expected, work + ':early-stop']]);
+    expect(relay).toEqual([[exact(expected), work + ':early-stop', expected]]);
     expect(confirmed?.data).toMatchObject({ workItemId: ack?.narrationId, reason: 'playback' });
     expect(late).toBe(expected);
   });

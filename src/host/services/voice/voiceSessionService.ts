@@ -666,7 +666,14 @@ async function connectAndBind(
             flushNarrationQueue(active);
           }
           else if (event.type === 'response.done' && !cancelledResponse) flushNarrationQueue(active);
-          else if (event.type === 'injection.rejected') handleNarrationInjectionRejected(active, event.message);
+          else if (event.type === 'injection.rejected') {
+            const text = handleNarrationInjectionRejected(active, event.message, event.narrationId, event.reason);
+            if (text) {
+              send(clientRef.current, { type: 'assistant.transcript', text, done: true });
+              active.lastAssistantText = text;
+              void persistTranscript(neoSessionId, id, 'assistant', text, transcriptCounter, transcriptMerge);
+            }
+          }
         }
         if (event.type === 'user.transcript' && event.done) {
           if (!suppressUserFragment) {

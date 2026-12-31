@@ -282,7 +282,7 @@ export type VoiceEvent =
    */
   | { type: 'recording'; active: boolean }
   /** Host 注入的 narration 在 response.create 确认窗内被上游拒绝；通话本身仍然存活。 */
-  | { type: 'injection.rejected'; message: string }
+  | { type: 'injection.rejected'; message: string; narrationId?: string; reason?: 'exact_mismatch' | 'exact_interrupted' }
   /** 语音派出的任务状态。Active Work 条消费（批 B），host 侧同时用它计通话摘要的 workItemCount。 */
   | { type: 'work.upsert'; item: VoiceWorkItem }
   /**
@@ -449,7 +449,7 @@ export type VoiceTransportHandle =
        * 「刚发生了什么」，塞进 instructions 会让它变成永久人设的一部分，下一轮还在。
        * 角色用 user 而不是 assistant——模型只会顺着自己说过的话往下说，不会去转述它。
       */
-      injectItem(text: string, narrationId?: string): void;
+      injectItem(text: string, narrationId?: string, exactLine?: string): void;
       /**
        * 注入一条外部用户文字并等待上游确认 response.create 已被接受。
        * 只有 relay transport 提供这个确认面；拒绝或挂断会 reject，调用方必须回退，不能丢话。
