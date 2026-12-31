@@ -739,7 +739,7 @@ Passed 494, failed 0, skipped 0 in the focused suite. Offline 16/16 turns and 8/
 
 Ran on the mini. Real service steps ⑤–⑫ all executed. The first run found a real leak that the offline replays could not show. It is fixed and the final run is clean at every read.
 
-- **Tested commit** `4606c743a1e72ef1501f12e0554989a3a391f0a3`, clean tree. Server bundle sha256 `d34fafd420d142d7715194e445ebb22e4ec3767c021d8841e7a684f95ad633eb`. The commit after it changes only this file.
+- **Tested commit** `4606c743a1e72ef1501f12e0554989a3a391f0a3`, clean tree. Server bundle sha256 `d34fafd420d142d7715194e445ebb22e4ec3767c021d8841e7a684f95ad633eb`. Later commits change only this file and the timeout argument of one test (`d53b1fa3e`).
 - **Model** xiaomi `neohorse-1.5-flash-preview`, `https://tokenrhythm.studio/v1`. Every `model_decision` and dispatched payload names it.
 - **Inputs** the eight prompts in `prompts`, scripts/e2e-core/projectMemoryVerdict.ts, verbatim from the brief. Role 数据分析师 pinned per request. No prompt retries.
 - **Original files** `~/work/out/N-QA26-18-MEMORY/r4/run1` to `run4`. Each step has `N.json` (route, before and after storage, tool rows, payloads, final DB row, failures), `N.sse`, `N.log`, `N.cards.json` and `payloads/`. A search for the provider key and all four service tokens found no hits.
@@ -822,7 +822,7 @@ Green `r4/green-all.log` and `r4/green-integration.log`.
 ```text
  Test Files  8 passed (8)
       Tests  186 passed (186)
-tests/integration/projectMemoryRevocation.test.ts at 4606c743a
+tests/integration/projectMemoryRevocation.test.ts at d53b1fa3e
       Tests  29 passed (29)
 ```
 
@@ -1001,10 +1001,11 @@ UI naming defects: the approval card preview shows `操作: write`, `详情: pro
 
 | Check | Result |
 |---|---|
-| tests/integration/projectMemoryRevocation.test.ts at `4606c743a` | 29 passed, 0 failed, 0 skipped |
+| tests/integration/projectMemoryRevocation.test.ts at `d53b1fa3e` | 29 passed, 0 failed, 0 skipped |
 | `mq-focus.py` with the brief's list | 33 files, 486 passed, 0 failed |
 | Affected write-back, wake, member and foreground files at `5a48904ca` | 8 files, 186 passed, 0 failed |
 | `npm run typecheck` at `4606c743a` | exit 0 |
+| `node scripts/tsc-tests-ratchet.mjs` at `d53b1fa3e` | current=0 baseline=0. The first precheck CI had found 3 errors in the new test, now fixed |
 | eslint on 11 changed files | exit 0 |
 | host-chinese-error and attention-budget ratchets | exit 0 |
 
