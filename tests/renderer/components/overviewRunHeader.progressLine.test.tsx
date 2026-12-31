@@ -15,6 +15,7 @@ import type { RunUiState, RunUiStatus } from '../../../src/renderer/types/runWor
 import { buildRunUiState } from '../../../src/renderer/utils/runWorkbenchProjection';
 import { BACKGROUND_TASK_DELETE_INCOMPLETE } from '../../../src/shared/constants';
 import type { Task } from '../../../src/shared/contract/backgroundTask';
+import type { Message } from '../../../src/shared/contract';
 import { getHeldBackgroundShellCopy } from '../../../src/shared/i18n/heldBackgroundShell';
 
 const runModel = vi.hoisted(() => ({ current: null as unknown, language: 'zh' }));
@@ -486,7 +487,24 @@ describe('OverviewRunHeader 细进度线', () => {
     });
     const ownFailure = { failure: { message: 'rsync: disk full' }, metadata: {} };
 
+    // The host marks the session as failed after such a stop, in the live task state and in the stored session.
+    let sessionStatus: 'idle' | 'error' = 'idle';
+    let storedStatus: 'completed' | 'error' = 'completed';
+    let messages: Message[] = [];
+    let skippedStep = false;
+    beforeEach(() => {
+      sessionStatus = 'idle';
+      storedStatus = 'completed';
+      messages = [];
+      skippedStep = false;
+    });
+    afterEach(() => useSessionStore.setState({ currentSessionId: null, sessions: [], messages: [] }));
+
     async function show(...helpers: Task[]) {
+      useSessionStore.setState({
+        currentSessionId: 'session-a', messages,
+        sessions: [{ id: 'session-a', title: 'Weekly backup', status: storedStatus } as never],
+      });
       const { buildLedgerTaskRecords } = await vi.importActual<typeof import('../../../src/renderer/hooks/useRunWorkbenchModel')>(
         '../../../src/renderer/hooks/useRunWorkbenchModel',
       );
@@ -499,9 +517,13 @@ describe('OverviewRunHeader 细进度线', () => {
             ...helpers.map((task, index) => ({ id: `n-${index}`, type: 'tool_call' as const, content: '', timestamp: START + 1_000 + index, toolCall: {
               id: task.toolCallId!, name: 'delegate_task', args: { title: task.title, prompt: 'Run ./backup.sh' }, success: true, result: 'Handed over',
             } })),
+            // The host skips a look at the files while Neo reports. The page keeps such a step as unfinished.
+            ...(skippedStep ? [{ id: 'n-skipped', type: 'tool_call' as const, content: '', timestamp: START + 21_000, toolCall: {
+              id: 'call_look', name: 'Bash', args: { command: 'ls backup' }, success: false, result: 'Not run', _streaming: true,
+            } }] : []),
           ],
         }] },
-        sessionId: 'session-a', sessionStatus: 'idle', language, backgroundTasks: helpers,
+        sessionId: 'session-a', sessionStatus, language, backgroundTasks: helpers,
       });
       const tasks = buildLedgerTaskRecords(helpers, 'session-a', language);
       setRun(state, tasks);
@@ -528,6 +550,44 @@ describe('OverviewRunHeader 细进度线', () => {
 
     it('gives the time limit when the other helper of the same request finished', async () => {
       expect(await show(helper(1), helper(2, { status: 'completed', failure: undefined, metadata: {} }))).toBe(words.limit);
+    });
+
+    describe('once the host has marked the session as failed', () => {
+      beforeEach(() => { sessionStatus = storedStatus = 'error'; });
+
+      it('still gives the time limit, with the tone of a failure', async () => {
+        expect(await show(helper(1))).toBe(words.limit);
+        expect(screen.getByTestId('overview-run-header').getAttribute('data-run-status')).toBe('blocked');
+        expect(screen.getByTestId('overview-run-header-dot').getAttribute('data-tone')).toBe('error');
+      });
+
+      it.each(['idle', 'error'] as const)('still gives it when Neo skipped a step while reporting (live state %s)', async (live) => {
+        sessionStatus = live;
+        skippedStep = true;
+        expect(await show(helper(1))).toBe(words.limit);
+        expect(screen.getByTestId('overview-run-header').getAttribute('data-run-status')).toBe('blocked');
+      });
+
+      it('gives it before the stored session has caught up with the live state', async () => {
+        storedStatus = 'completed';
+        expect(await show(helper(1))).toBe(words.limit);
+      });
+
+      it('keeps the general words when the helper failed for another reason', async () => {
+        expect(await show(helper(1, ownFailure))).toBe(words.unknown);
+      });
+
+      it('keeps the general words when the helper finished and the session failed by itself', async () => {
+        expect(await show(helper(1, { status: 'completed', failure: undefined, metadata: {} }))).toBe(words.unknown);
+      });
+
+      it('keeps the general words when the request itself failed', async () => {
+        messages = [
+          { id: 'u-1', role: 'user', content: 'Back up the project files', timestamp: START },
+          { id: 'a-1', role: 'assistant', content: 'The request failed', timestamp: START + 1, metadata: { agentError: { message: 'offline' } } } as Message,
+        ];
+        expect(await show(helper(1))).toBe(words.unknown);
+      });
     });
   });
 

@@ -67,7 +67,10 @@ export interface OverviewRunHeaderModel {
 
 export function buildOverviewRunHeaderModel(args: {
   run: RunUiState;
+  /** 主请求自己失败（agentError / 定时运行失败） */
   primaryFailed?: boolean;
+  /** 宿主把会话记成 error。原因可能只是交给后台的命令到了运行时限 */
+  sessionFailed?: boolean;
   backgroundChildren?: number;
   backgroundBrowserTakeover?: boolean;
   sessionTitle?: string | null;
@@ -89,24 +92,29 @@ export function buildOverviewRunHeaderModel(args: {
   // 拿状态判存在会给从没跑过的会话摆一条「已完成」表头。
   if (!args.run.identity.turnId) return null;
 
-  const settledIdle = args.runtimeSettledIdle === true && (args.run.endedAt !== undefined || args.primaryFailed === true);
+  // 后台命令到时限后，会话也会记成 error。请求本身没有出错时，结局仍说时限，不说「发生错误」。
+  // 汇报时被宿主跳过的步骤会一直停在 using_tools，所以会话已记 error 时不看本轮停在哪一步。
+  const endedAtLimit = !args.primaryFailed && args.run.delegatedTerminal === 'failed-command-timeout'
+    && (args.run.status === 'completed' || args.run.status === 'blocked' || (args.sessionFailed === true && args.run.status !== 'cancelled'));
+  const primaryFailed = args.primaryFailed === true || (args.sessionFailed === true && !endedAtLimit);
+  const settledIdle = args.runtimeSettledIdle === true && (args.run.endedAt !== undefined || primaryFailed);
   // 后台账本只接续已收线的父回合，不能盖掉当前审批或工具进度；主请求已失败且无活跃后台子任务时不再维持运行态（NEO-028 / NEO-052）。
   const idleProgress = settledIdle && isLiveRunStatus(args.run.status) && args.run.status !== 'waiting_approval';
   const pendingAfterSettlement = Boolean(
     args.run.delegatedPending
-    && !args.primaryFailed
+    && !primaryFailed
     && (args.run.status === 'completed' || idleProgress),
   );
   const liveChildren = (args.backgroundChildren ?? 0) > 0 || pendingAfterSettlement;
   // 父 run「已完成」只是派出去了：本轮交给后台的活全部结束且失败/取消时，表头报它的结局。
-  const delegated = !liveChildren && !args.primaryFailed && args.run.status === 'completed'
+  const delegated = !liveChildren && !primaryFailed && (args.run.status === 'completed' || endedAtLimit)
     ? args.run.delegatedTerminal : undefined;
   const takeover = delegated === 'waiting-user-action'
     || (!delegated && args.backgroundBrowserTakeover && !liveChildren
       && (args.run.status === 'completed' || args.run.status === 'blocked'));
   const projected = takeover ? 'completed'
     : liveChildren ? 'running'
-      : args.primaryFailed && args.run.status !== 'cancelled' ? 'blocked'
+      : primaryFailed && args.run.status !== 'cancelled' ? 'blocked'
         : delegated ? (delegated === 'cancelled-by-user' ? 'cancelled' : 'blocked')
           : args.run.status;
   // 悬空工具不再让表头秒表继续走。活着的后台子节点除外。
@@ -137,7 +145,7 @@ export function buildOverviewRunHeaderModel(args: {
     title,
     subtitle,
     // 完成/异常态不摆当前动作句（异常态由 outcome 人话结局顶替）
-    phase: !takeover && !args.primaryFailed && (tone === 'live' || tone === 'waiting')
+    phase: !takeover && !primaryFailed && (tone === 'live' || tone === 'waiting')
       ? (!parentEndedWithLiveChild && args.run.phase && args.run.phase !== title ? args.run.phase : null)
       : null,
     status,
