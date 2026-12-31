@@ -30,6 +30,7 @@ import {
   MediaAssetLightbox,
 } from './MediaAssetControls';
 import { stripThinkMarkup } from '@shared/modelMarkupStrip';
+import { stripExplicitFirstWakeSuggestionsFences } from '@shared/utils/firstWakeSuggestionsFence';
 import {
   updateStreamingMarkdownBlockState,
   type StreamingMarkdownBlockState,
@@ -468,7 +469,7 @@ const SYSTEM_TAG_PATTERNS = [
  * Filter out system-injected tags that shouldn't be shown to users
  */
 export function filterSystemTags(text: string): string {
-  let filtered = stripThinkMarkup(text);
+  let filtered = stripExplicitFirstWakeSuggestionsFences(stripThinkMarkup(text));
   for (const pattern of SYSTEM_TAG_PATTERNS) {
     filtered = filtered.replace(pattern, '');
   }
