@@ -16,29 +16,55 @@ function isBridge(file: string, specifier: string) {
   return resolve(dirname(file), path) === resolve(bridge);
 }
 
-// Fold only module paths. Script arguments must remain a single literal.
-function modulePath(node: ts.Node): string | undefined {
-  if (ts.isStringLiteralLike(node)) return node.text;
-  if (ts.isParenthesizedExpression(node)) return modulePath(node.expression);
-  if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.PlusToken) {
-    const left = modulePath(node.left);
-    const right = modulePath(node.right);
-    if (left !== undefined && right !== undefined) return left + right;
-  }
-  if (ts.isTemplateExpression(node)) {
-    let value = node.head.text;
-    for (const span of node.templateSpans) {
-      const part = modulePath(span.expression);
-      if (part === undefined) return;
-      value += part + span.literal.text;
+// Bind only the file being scanned, and only when a loader needs a local symbol.
+// This respects block scope and forward references without reading imports or running code.
+function modulePathResolver(source: ts.SourceFile) {
+  let checker: ts.TypeChecker | undefined;
+  const values = new Map<ts.Node, string | undefined>();
+
+  function modulePath(node: ts.Node, followConstants = true): string | undefined {
+    if (ts.isStringLiteralLike(node)) return node.text;
+    if (ts.isParenthesizedExpression(node) || ts.isAsExpression(node) || ts.isSatisfiesExpression(node)
+      || ts.isNonNullExpression(node) || ts.isTypeAssertionExpression(node)) return modulePath(node.expression, followConstants);
+    if (followConstants && ts.isIdentifier(node)) {
+      if (!checker) {
+        const options = { noLib: true, noResolve: true, types: [] };
+        const host = ts.createCompilerHost(options);
+        host.getSourceFile = file => resolve(file) === resolve(source.fileName) ? source : undefined;
+        checker = ts.createProgram([source.fileName], options, host).getTypeChecker();
+      }
+      const decl = checker.getSymbolAtLocation(node)?.valueDeclaration;
+      if (!decl || !ts.isVariableDeclaration(decl) || !decl.initializer
+        || !ts.isVariableDeclarationList(decl.parent) || !(decl.parent.flags & ts.NodeFlags.Const)) return;
+      if (!values.has(decl)) {
+        values.set(decl, undefined); // break cycles
+        values.set(decl, modulePath(decl.initializer));
+      }
+      return values.get(decl);
     }
-    return value;
+    if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.PlusToken) {
+      const left = modulePath(node.left, followConstants);
+      const right = modulePath(node.right, followConstants);
+      if (left !== undefined && right !== undefined) return left + right;
+    }
+    if (ts.isTemplateExpression(node)) {
+      let value = node.head.text;
+      for (const span of node.templateSpans) {
+        const part = modulePath(span.expression, followConstants);
+        if (part === undefined) return;
+        value += part + span.literal.text;
+      }
+      return value;
+    }
+    return undefined;
   }
-  return undefined;
+
+  return modulePath;
 }
 
 function callsIn({ file, text }: Input) {
   const source = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true);
+  const modulePath = modulePathResolver(source);
   const calls: string[] = [];
   const bindings = new Set<string>();
   const specifiers = new Set<string>();
@@ -57,8 +83,23 @@ function callsIn({ file, text }: Input) {
       declarations.add(node.name);
     }
     const parent = node.parent;
+    // Only fold loader arguments. A script name must still be a single literal.
+    if (ts.isCallExpression(node) && node.arguments.length
+      && (node.expression.kind === ts.SyntaxKind.ImportKeyword
+        || (ts.isIdentifier(node.expression) && node.expression.text === 'require'))) {
+      const path = modulePath(node.arguments[0]);
+      if (path !== undefined && isBridge(file, path)) fail(node);
+      if (path === undefined) {
+        let use: ts.Node = node;
+        while (ts.isAwaitExpression(use.parent) || ts.isParenthesizedExpression(use.parent)) use = use.parent;
+        const target = use.parent;
+        if ((ts.isPropertyAccessExpression(target) && target.name.text === entry)
+          || (ts.isVariableDeclaration(target) && ts.isObjectBindingPattern(target.name)
+            && target.name.elements.some(item => (item.propertyName ?? item.name).getText() === entry))) fail(node);
+      }
+    }
     const path = ts.isStringLiteralLike(node) ? node.text
-      : parent && (ts.isCallExpression(parent) || ts.isVariableDeclaration(parent)) ? modulePath(node) : undefined;
+      : parent && (ts.isCallExpression(parent) || ts.isVariableDeclaration(parent)) ? modulePath(node, false) : undefined;
     if (path?.includes('pythonBridge') && isBridge(file, path)) {
       if (ts.isImportDeclaration(parent) && parent.moduleSpecifier === node) {
         const imports = parent.importClause?.namedBindings;
@@ -251,6 +292,47 @@ describe('bridge scanner', () => {
   });
 
   for (const load of ['import', 'require']) {
+    for (const path of ["dir + 'pythonBridge'", '`${dir}pythonBridge`']) {
+      it.each(['name', "'demo-meeting-asr.py'"])(`rejects ${load}(${path}) before run(%s)`, arg => {
+        const loader = (dir: string) => ({
+          file: 'src/host/tools/modules/network/loader.ts',
+          text: `async function load(name: string) {
+            const dir = '${dir}';
+            const {executePythonScript: run} = ${load === 'import' ? 'await ' : ''}${load}(${path});
+            run(${arg}, []);
+          }`,
+        });
+        expect(() => alongsideValid(loader('../../other/'))).not.toThrow();
+        expect(() => alongsideValid(loader('../../utils/')))
+          .toThrow(`loader.ts:3: unsupported Python bridge use: ${load}(${path})`);
+      });
+    }
+
+    it(`rejects unresolved bridge destructuring in ${load} even with cyclic constants`, () => {
+      const other = {
+        file: 'src/host/loader.ts',
+        text: `const a = b; const b = a; const {executePythonScript: run} = await ${load}(a); run(name);`,
+      };
+      expect(() => alongsideValid(other)).toThrow(`loader.ts:1: unsupported Python bridge use: ${load}(a)`);
+    });
+
+    it(`resolves scoped and chained constants in ${load} without executing code`, () => {
+      const loader = (base: string) => ({
+        file: 'src/host/tools/modules/network/loader.ts',
+        text: `const dir = '../../other/';
+          const leaf = 'python' + 'Bridge';
+          async function load() {
+            const {executePythonScript: run} = await ${load}(dir + leaf);
+            run(name, []);
+          }
+          const root = '${base}' as const;
+          const prefix = root;
+          { const dir = prefix + 'utils/'; const mod = ${load}(dir + leaf); }`,
+      });
+      expect(() => alongsideValid(loader('../elsewhere/'))).not.toThrow();
+      expect(() => alongsideValid(loader('../../'))).toThrow(`loader.ts:9: unsupported Python bridge use: ${load}(dir + leaf)`);
+    });
+
     it.each(['name', '"demo-meeting-asr.py"'])(`rejects assembled ${load} before run(%s)`, arg => {
       const loader = (path: string) => ({
         file: 'src/host/tools/modules/network/loader.ts',
