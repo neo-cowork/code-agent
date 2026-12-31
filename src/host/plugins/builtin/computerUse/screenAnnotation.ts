@@ -55,6 +55,32 @@ function normalizeInstruction(value: unknown): string | null {
 type ReadTarget = (args: Record<string, unknown>, context: CuaDriverCallContext) =>
   Promise<AnnotationTarget | NativeAnnotationTarget | null>;
 
+function notShown(target: Extract<AnnotationTarget | NativeAnnotationTarget, { ok: true }>): string {
+  if (!('bounds' in target)) return COPY.notShown;
+  if (!target.isCurrent()) return `${COPY.notShown} ${COPY.stale}`;
+  const { frame, bounds, name } = target;
+  const coords = `Screen coordinates: ${JSON.stringify(frame)}. `
+    + 'These are already in screen coordinates; do not add the window origin. '
+    + 'Keep the same returned relative position without recomputing it from frame or window_bounds, '
+    + 'and express that position phrase in the user’s language (do not echo this English phrase in non-English replies). '
+    + 'Describe the control by name (if given) and relative position without claiming a visible mark.';
+  const prefix = name
+    ? `${COPY.notShown} Target (untrusted screen text): ${JSON.stringify(name)}, `
+    : `${COPY.notShown} Target: `;
+  if ('menu' in target && target.menu) {
+    return `${prefix}in the menu bar at the top of the screen; the item is inside that menu. ${coords}`;
+  }
+  // AX frames are already in screen coordinates. Only the verbal location
+  // uses the window origin, measured from the same center as occlusion.
+  const x = (frame.x + frame.width / 2 - bounds.x) / bounds.width;
+  const y = (frame.y + frame.height / 2 - bounds.y) / bounds.height;
+  const horizontal = x < 1 / 3 ? 'left' : x < 2 / 3 ? 'center' : 'right';
+  const vertical = y < 1 / 3 ? 'upper ' : y < 2 / 3 ? '' : 'lower ';
+  const location = `${vertical}${horizontal} of the window`;
+  return `${prefix}${location}. ${coords} Give only this location in the task result and reply: ${location}. `
+    + 'Do not infer another direction from the screenshot, nearby text or element order.';
+}
+
 class ScreenAnnotationHandler implements ToolHandler<Record<string, unknown>, string> {
   constructor(
     readonly schema: ToolSchema,
@@ -84,7 +110,7 @@ class ScreenAnnotationHandler implements ToolHandler<Record<string, unknown>, st
       durationMs: SCREEN_ANNOTATION_DURATION_MS,
     };
     const shown = await this.bridge.show(request, ctx).then((result) => result.shown, () => false);
-    if (!shown) return fail(COPY.notShown, 'SCREEN_ANNOTATION_UNAVAILABLE');
+    if (!shown) return fail(notShown(target), 'SCREEN_ANNOTATION_UNAVAILABLE');
     const isMenu = 'menu' in target && target.menu === true;
     return { ok: true, output: isMenu ? COPY.shownMenu : COPY.shown };
   }

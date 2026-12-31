@@ -374,9 +374,10 @@ export function createOsPendingNotificationTracker() {
       if (dedupeKey) settledKeys.delete(dedupeKey);
     },
 
-    onAppBackground(): OsPendingBannerCommand[] {
+    onAppBackground(onlyBannerId?: string): OsPendingBannerCommand[] {
       const commands: OsPendingBannerCommand[] = [];
       for (const group of bySession.values()) {
+        if (onlyBannerId !== undefined && group.bannerId !== onlyBannerId) continue;
         const count = group.events.length;
         if (count === 0) continue;
         // 同条数已在途（如 blur + visibilitychange 连续双触发）时合流跳过，避免重复投递并作废首个在途 deliverySeq。

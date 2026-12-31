@@ -326,7 +326,7 @@ describe('ThinkingDigestBanner — steps mode (Acceptance ①②③)', () => {
   });
 
   it.each(['zh', 'en'] as const)(
-    '② turns with no tool call or only attempt_completion show seconds only, no button, no arrow, and no English-reasoning note (%s)',
+    '② turns with only attempt_completion stay static without a button, while pure-thinking tool-free turns render a sanitized expandable button (%s)',
     (language) => {
       setupStore(language, 'standard');
       const onlyInternal = makeTurn(
@@ -346,6 +346,23 @@ describe('ThinkingDigestBanner — steps mode (Acceptance ①②③)', () => {
       expect(banner1.textContent).not.toContain('推理原文为英文');
       first.unmount();
 
+      // Also verify real projectTurns path where attempt_completion is dropped from turn.nodes during projection.
+      const projectedOnlyInternal = render(
+        <TurnCard
+          turn={projectStepTurn([{
+            name: 'attempt_completion',
+            arguments: {},
+            result: { success: true, output: 'ok' },
+          }])}
+          sessionId={SESSION_ID}
+        />,
+      );
+      const projectedBanner = screen.getByTestId('thinking-digest');
+      expect(projectedBanner.querySelector('button')).toBeNull();
+      expect(projectedBanner.querySelector('svg.lucide-chevron-right, svg.lucide-chevron-down')).toBeNull();
+      expect(projectedBanner.textContent).toMatch(language === 'zh' ? /^已思考 \d+ 秒$/ : /^Thought for \d+s$/);
+      projectedOnlyInternal.unmount();
+
       const noCalls = makeTurn(
         [
           { id: 'r-1', type: 'assistant_text', content: 'Hi!', timestamp: BASE_TIME, reasoning: LEAKY_REASONING } as TraceNode,
@@ -355,9 +372,173 @@ describe('ThinkingDigestBanner — steps mode (Acceptance ①②③)', () => {
 
       render(<TurnCard turn={noCalls} />);
       const banner2 = screen.getByTestId('thinking-digest');
-      expect(banner2.querySelector('button')).toBeNull();
-      expect(banner2.querySelector('svg.lucide-chevron-right, svg.lucide-chevron-down')).toBeNull();
-      expect(banner2.textContent).toBe(language === 'zh' ? '已思考 3 秒' : 'Thought for 3s');
+      const toggle2 = banner2.querySelector('button') as HTMLButtonElement;
+      expect(toggle2).not.toBeNull();
+      expect(toggle2.getAttribute('aria-expanded')).toBe('false');
+      expect(toggle2.textContent).toBe(language === 'zh' ? '已思考 3 秒' : 'Thought for 3s');
+      expect(toggle2.textContent).not.toContain('推理原文为英文');
+      const content2 = banner2.querySelector('.thinking-digest-content') as HTMLElement;
+      expect(content2.getAttribute('aria-hidden')).toBe('true');
+      fireEvent.click(toggle2);
+      expect(toggle2.getAttribute('aria-expanded')).toBe('true');
+      expect(content2.getAttribute('aria-hidden')).toBe('false');
+      expect(content2.textContent).toContain('I need to review the contract carefully');
+      for (const token of [
+        'lane_key',
+        'short_name',
+        'submission_key',
+        'attempt_completion',
+        'evidence.commands',
+        'test -s weekly-summary.md',
+        '!open',
+      ]) {
+        expect(content2.textContent).not.toContain(token);
+      }
+      fireEvent.click(toggle2);
+      expect(toggle2.getAttribute('aria-expanded')).toBe('false');
+      expect(content2.getAttribute('aria-hidden')).toBe('true');
+    },
+  );
+
+  it.each(['zh', 'en'] as const)(
+    '② pure-thinking fallback strips adjacent/blank-separated/unclosed JSON fences before line compaction and falls back to static when all lines are internal (%s)',
+    (language) => {
+      setupStore(language, 'standard');
+      const onlyInternalLines = makeTurn(
+        [
+          {
+            id: 'r-only-internal',
+            type: 'assistant_text',
+            content: 'Done.',
+            timestamp: BASE_TIME,
+            reasoning: 'Also check attempt_completion, evidence.commands, test -s weekly-summary.md, and !open.',
+          } as TraceNode,
+        ],
+        { status: 'completed', endTime: BASE_TIME + 3_000 },
+      );
+      const internalOnly = render(<TurnCard turn={onlyInternalLines} />);
+      const bannerInternalOnly = screen.getByTestId('thinking-digest');
+      expect(bannerInternalOnly.querySelector('button')).toBeNull();
+      expect(bannerInternalOnly.textContent).toBe(language === 'zh' ? '已思考 3 秒' : 'Thought for 3s');
+      internalOnly.unmount();
+
+      // Full original isolatedPatternsReasoning fixture (in-string backticks, leading blank line inside unmarked JSON array, and unclosed ```json object)
+      const isolatedPatternsReasoning = [
+        'I will open the summary and test - verify the wording carefully.',
+        'Link format [report.pdf](!open:report.pdf) should not leak.',
+        'Use `!open` for the report.',
+        '使用!open:report.pdf',
+        'Streaming partial command: test -s',
+        'Inline backtick command: Run `test -s` now.',
+        'Parenthesized command: ("test -s")',
+        'Full check: test -s weekly-summary.md',
+        'Call attempt_completion now.',
+        'Inspect evidence.commands before finishing.',
+        'Track lane_key for this run.',
+        'Assign short_name to the worker.',
+        'Store submission_key in memory.',
+        '```json',
+        '{',
+        '  "example": "```",',
+        '  "commands": ["ls report.pdf"]',
+        '}',
+        '```',
+        'Reviewing next section.',
+        '```',
+        '',
+        '[',
+        '  "wc -c report.pdf"',
+        ']',
+        '```',
+        'Reviewing final section.',
+        '```json',
+        '{"unclosed_stream": "tail_leak_marker"',
+      ].join('\n');
+      const isolatedTurn = makeTurn(
+        [
+          {
+            id: 'r-isolated',
+            type: 'assistant_text',
+            content: 'Summary ready.',
+            timestamp: BASE_TIME,
+            reasoning: isolatedPatternsReasoning,
+          } as TraceNode,
+        ],
+        { status: 'completed', endTime: BASE_TIME + 3_000 },
+      );
+      const isolatedView = render(<TurnCard turn={isolatedTurn} />);
+      const isolatedBanner = screen.getByTestId('thinking-digest');
+      const isolatedToggle = isolatedBanner.querySelector('button') as HTMLButtonElement;
+      expect(isolatedToggle).not.toBeNull();
+      fireEvent.click(isolatedToggle);
+      const isolatedContent = isolatedBanner.querySelector('.thinking-digest-content') as HTMLElement;
+      expect(isolatedContent.textContent).toContain('I will open the summary and test - verify the wording carefully.');
+      for (const leaked of [
+        '!open',
+        'test -s',
+        'attempt_completion',
+        'evidence.commands',
+        'lane_key',
+        'short_name',
+        'submission_key',
+        'ls report.pdf',
+        'wc -c report.pdf',
+        'tail_leak_marker',
+      ]) {
+        expect(isolatedContent.textContent).not.toContain(leaked);
+      }
+      isolatedView.unmount();
+
+      // Separate dedicated fixture for adjacent fences, blank-separated fences, tilde fences, and unclosed unmarked JSON array
+      const adjacentFenceReasoning = [
+        '```text',
+        'Checking the report',
+        '```',
+        '```',
+        '["wc -c adjacent.pdf"]',
+        '```',
+        '```text',
+        'Checking second block',
+        '```',
+        '',
+        '```',
+        '["du -sh blank-sep.pdf"]',
+        '```',
+        '~~~json',
+        '{"commands": ["ls tilde.pdf"]}',
+        '~~~',
+        '```',
+        '["unclosed -c tail_array_leak"]',
+      ].join('\n');
+      const adjacentTurn = makeTurn(
+        [
+          {
+            id: 'r-adjacent',
+            type: 'assistant_text',
+            content: 'Summary ready.',
+            timestamp: BASE_TIME,
+            reasoning: adjacentFenceReasoning,
+          } as TraceNode,
+        ],
+        { status: 'completed', endTime: BASE_TIME + 3_000 },
+      );
+      const adjacentView = render(<TurnCard turn={adjacentTurn} />);
+      const adjacentBanner = screen.getByTestId('thinking-digest');
+      const adjacentToggle = adjacentBanner.querySelector('button') as HTMLButtonElement;
+      expect(adjacentToggle).not.toBeNull();
+      fireEvent.click(adjacentToggle);
+      const adjacentContent = adjacentBanner.querySelector('.thinking-digest-content') as HTMLElement;
+      expect(adjacentContent.textContent).toContain('Checking the report');
+      expect(adjacentContent.textContent).toContain('Checking second block');
+      for (const leaked of [
+        'wc -c adjacent.pdf',
+        'du -sh blank-sep.pdf',
+        'ls tilde.pdf',
+        'tail_array_leak',
+      ]) {
+        expect(adjacentContent.textContent).not.toContain(leaked);
+      }
+      adjacentView.unmount();
     },
   );
 

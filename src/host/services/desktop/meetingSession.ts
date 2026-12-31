@@ -35,6 +35,7 @@ export class MeetingSession {
   private lastEnded: MeetingRecord | null = null;
   /** 静音从这里起算：开始/继续的时刻，或最后一段人声的结束 */
   private silenceSinceMs = 0;
+  private lastSilenceWarning = false;
   private lastTickMs = 0;
   private timer: ReturnType<typeof setInterval> | null = null;
   private recovered = false;
@@ -45,7 +46,13 @@ export class MeetingSession {
     private readonly now: () => number = Date.now,
     /** 会结束了（任何原因）：会议页据此自动出纪要（N-MEETING-PAGE） */
     private readonly onEnded: (record: MeetingRecord) => void = () => {},
+    /** 会议状态发生跃迁（开始/暂停/继续/结束/静音提醒变化）：宿主据此主动推送给渲染层 */
+    private readonly onStatusChange: (status: MeetingSessionStatus) => void = () => {},
   ) {}
+
+  private notifyStatusChange(): void {
+    this.onStatusChange(this.status());
+  }
 
   private recover(): void {
     if (this.recovered) return;
@@ -74,9 +81,11 @@ export class MeetingSession {
       endReason: null,
     };
     this.silenceSinceMs = now;
+    this.lastSilenceWarning = false;
     this.lastTickMs = now;
     this.store.save(this.current, now);
     this.timer = setInterval(() => this.tick(), MEETING_SESSION_LIMITS.TICK_MS);
+    this.notifyStatusChange();
     return this.status();
   }
 
@@ -84,7 +93,9 @@ export class MeetingSession {
     if (this.current?.state !== 'recording') return this.status();
     this.capture.stop();
     this.current = { ...this.current, state: 'paused' };
+    this.lastSilenceWarning = false;
     this.store.save(this.current, this.now());
+    this.notifyStatusChange();
     return this.status();
   }
 
@@ -94,7 +105,9 @@ export class MeetingSession {
     const now = this.now();
     this.current = { ...this.current, state: 'recording' };
     this.silenceSinceMs = now; // 暂停期间不算静音
+    this.lastSilenceWarning = false;
     this.store.save(this.current, now);
+    this.notifyStatusChange();
     return this.status();
   }
 
@@ -106,8 +119,10 @@ export class MeetingSession {
     if (this.capture.isCapturing()) this.capture.stop();
     this.lastEnded = { ...this.current, state: 'ended', endedAtMs, endReason: reason };
     this.current = null;
+    this.lastSilenceWarning = false;
     this.store.save(this.lastEnded, this.now());
     this.onEnded(this.lastEnded);
+    this.notifyStatusChange();
     return this.status();
   }
 
@@ -141,6 +156,11 @@ export class MeetingSession {
     if (now - this.silenceSinceMs >= MEETING_SESSION_LIMITS.SILENCE_END_MS) {
       this.end('silence');
       return;
+    }
+    const nextSilenceWarning = now - this.silenceSinceMs >= MEETING_SESSION_LIMITS.SILENCE_WARN_MS;
+    if (nextSilenceWarning !== this.lastSilenceWarning) {
+      this.lastSilenceWarning = nextSilenceWarning;
+      this.notifyStatusChange();
     }
     this.store.save(cur, now); // 心跳：进程意外退出时，下次启动按这个时刻收尾
   }

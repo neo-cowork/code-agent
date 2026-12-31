@@ -38,6 +38,8 @@ export interface AgentMessage {
   /** Monotonic sequence within one Agent Team tree. */
   seq?: number;
   teamRevision?: number;
+  /** The user named this member to take over the revision. */
+  teamAssigned?: true;
   type: AgentMessageType;
   /** 展示用路由标签（ADR-067：安全/路由消费方一律读 origin，不许读它）。 */
   from: string;
@@ -45,6 +47,14 @@ export interface AgentMessage {
   timestamp: number;
   /** 宿主在入队点铸造的来源信封；缺失时消费方从严视同 peer-agent。 */
   origin?: AgentMessageOrigin;
+}
+
+/**
+ * The host sets the flag when the user names this member. Message text never counts, and neither does a
+ * flag on a message that is not from the user.
+ */
+export function isTeamAssignment(message: AgentMessage): boolean {
+  return message.teamAssigned === true && message.origin?.senderKind === 'user';
 }
 
 /** Create a text message (backward compatible shorthand) */

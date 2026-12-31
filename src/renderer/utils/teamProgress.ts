@@ -1,6 +1,6 @@
 import { teamWakeCopy } from '@shared/i18n/teamWake';
 import type { TeamPost, TeamRecordPage } from '@shared/contract/teamRecord';
-import type { Translations } from '../i18n';
+import type { Language, Translations } from '../i18n';
 import type { AgentRow } from './agentRows';
 import { agentRoleLabel } from './agentRoleLabel';
 import { languages } from '../i18n';
@@ -15,6 +15,42 @@ interface Deliverable {
   /** Recipients that accepted the current version or completed their own task without returning it. */
   cleared: string[];
   done: boolean;
+}
+
+/** The scope a member was last named to take over, or undefined while the original task still stands. */
+export function currentAssignment(posts: TeamPost[] | undefined, memberId: string): string | undefined {
+  return posts?.findLast(post => post.kind === 'assign' && post.assignment && post.audience.includes(memberId))?.assignment;
+}
+
+/** Told about a new scope but not working on anything yet. False once the team is over. */
+export function hasUnstartedRevision(members: TeamRecordPage['members'], memberId: string, status?: string): boolean {
+  return (status === 'pending' || status === 'ready') && Boolean(members?.some(member => member.memberId === memberId && member.status === 'prepared' && member.revision > 0));
+}
+
+export interface WaitingMember {
+  id: string;
+  name: string;
+  explicitName?: string;
+}
+
+/** Everyone who works, labelled and numbered as in the stall hint. Observers have no number. */
+export function rosterNames(roster: TeamRecordPage['members'], language: Language): Map<string, string> {
+  return new Map((roster ?? []).filter(member => member.status !== 'observing')
+    .map((member, index) => [member.memberId, teamWakeCopy[language].member(member.role ?? '', index + 1, member.explicitName)]));
+}
+
+/** Members the host still holds for the user to name. */
+export function waitingMembers(roster: TeamRecordPage['members'], language: Language): WaitingMember[] {
+  const names = rosterNames(roster, language);
+  return (roster ?? []).flatMap(({ memberId, explicitName, assignable }) => {
+    const name = names.get(memberId);
+    return assignable && name ? [{ id: memberId, explicitName, name }] : [];
+  });
+}
+
+/** Waiting members come first. The live list has lost them after a reload. */
+export function withWaitingMembers<T extends { id: string; name: string }>(live: T[], waiting: WaitingMember[]): Array<T | WaitingMember> {
+  return waiting.length ? [...waiting, ...live.filter(agent => !waiting.some(member => member.id === agent.id))] : live;
 }
 
 export function teamProgress(rows: AgentRow[], storageId: string, posts: TeamPost[], t: Translations, roster?: TeamRecordPage['members']) {
@@ -86,6 +122,8 @@ export function teamProgress(rows: AgentRow[], storageId: string, posts: TeamPos
   // take precedence, including multiple tasks delivered to the same owner.
   for (const post of posts) {
     if (post.memberId) last.set(post.memberId, post);
+    // Hearing about a new scope assigns nothing and leaves submitted work as it was.
+    if (post.kind === 'revise') continue;
     const task: Deliverable = tasks.get(post.taskId) ?? { id: post.taskId, returns: [], cleared: [], done: false };
     task.stream = post.workstreamId;
     if (post.kind === 'assign') task.owner = post.audience.length === 1 ? post.audience[0] : undefined;

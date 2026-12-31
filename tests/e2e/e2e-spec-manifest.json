@@ -3,20 +3,16 @@
   "description": "Single source of truth for every tracked tests/**/*.spec.ts file. Verified by scripts/ci/check-e2e-spec-routing.mjs.",
   "wave1Note": "Wave 1 new E2E specs (e.g. geometry-guard.spec.ts, permission-allowlist.spec.ts, notification-triage.spec.ts, schedule-confirm-footer.spec.ts) only need 1 entry each in `specs` (bucket `pr-required`, plus wired into package.json test:swarm:e2e when ciStatus is `wired`) to pass this gate.",
   "ratchets": {
-    "maxQuarantineCount": 5,
-    "maxDeprecatedCount": 5,
-    "maxAxeExemptE2eSpecs": 1,
-    "minAxeCoveredE2eSpecs": 51,
+    "maxQuarantineCount": 1,
+    "maxDeprecatedCount": 0,
+    "maxAxeExemptE2eSpecs": 0,
+    "minAxeCoveredE2eSpecs": 58,
     "minWiredCiSpecs": 6
   },
   "legacyUnwiredBaseline": [
-    "tests/channels/channelMessage.spec.ts",
-    "tests/design-custom-image-model.spec.ts",
-    "tests/design-undo-redo.spec.ts",
     "tests/e2e/app.spec.ts",
     "tests/e2e/approval-command-card.spec.ts",
     "tests/e2e/approval-compact-action-summary.spec.ts",
-    "tests/e2e/capability-productization.spec.ts",
     "tests/e2e/chat-return-blank-log.spec.ts",
     "tests/e2e/chat-short-content-top-align.spec.ts",
     "tests/e2e/composer-plus-submenu-narrow.spec.ts",
@@ -61,7 +57,6 @@
     "tests/e2e/welcome-card-draft.spec.ts",
     "tests/share-link-panel-visual.spec.ts",
     "tests/turn-feedback-why-visual.spec.ts",
-    "tests/ui.spec.ts",
     "tests/wake-rationale-visual.spec.ts"
   ],
   "buckets": [
@@ -563,6 +558,54 @@
       "reason": "Three-lane notification triage (in-app toast/slot/env-bar + OS notification routing + single-fire return summary) E2E guard"
     },
     {
+      "path": "tests/e2e/thinking-collapse.spec.ts",
+      "bucket": "pr-required",
+      "ciStatus": "wired",
+      "entry": {
+        "workflow": ".github/workflows/swarm-ci.yml",
+        "job": "full",
+        "npmScript": "test:swarm:e2e",
+        "config": "tests/e2e/playwright.e2e.config.ts"
+      },
+      "reason": "Pure-thinking tool-free ThinkingDigestBanner collapsed default and interactive expand/re-collapse regression guard"
+    },
+    {
+      "path": "tests/e2e/meeting-sync.spec.ts",
+      "bucket": "pr-required",
+      "ciStatus": "wired",
+      "entry": {
+        "workflow": ".github/workflows/swarm-ci.yml",
+        "job": "full",
+        "npmScript": "test:swarm:e2e",
+        "config": "tests/e2e/playwright.e2e.config.ts"
+      },
+      "reason": "Session-scoped MeetingBar lifecycle, calendar end reconciliation, and multi-session isolation guard"
+    },
+    {
+      "path": "tests/e2e/runtime-error-guard.spec.ts",
+      "bucket": "pr-required",
+      "ciStatus": "wired",
+      "entry": {
+        "workflow": ".github/workflows/swarm-ci.yml",
+        "job": "full",
+        "npmScript": "test:swarm:e2e",
+        "config": "tests/e2e/playwright.e2e.config.ts"
+      },
+      "reason": "Automatic axeTest runtimeErrorSensor zero-error gate for pageerror, console.error, and /api/** 5xx with scoped negative-control proof and --sensor-json summary export"
+    },
+    {
+      "path": "tests/e2e/permission-allowlist.spec.ts",
+      "bucket": "pr-required",
+      "ciStatus": "wired",
+      "entry": {
+        "workflow": ".github/workflows/swarm-ci.yml",
+        "job": "full",
+        "npmScript": "test:swarm:e2e",
+        "config": "tests/e2e/playwright.e2e.config.ts"
+      },
+      "reason": "PermissionDialog allowlist presentation, calendar write preview, and humanized path approval E2E guard"
+    },
+    {
       "path": "tests/e2e/cross-tab-same-session-live-turn.spec.ts",
       "bucket": "pr-local-model",
       "ciStatus": "planned",
@@ -652,13 +695,15 @@
     },
     {
       "path": "tests/e2e/design-canvas-interactions.spec.ts",
-      "bucket": "quarantine-fix",
-      "ciStatus": "quarantined",
+      "bucket": "pr-ui-tiered",
+      "ciStatus": "planned",
       "entry": {
+        "targetWorkflow": ".github/workflows/swarm-ci.yml",
         "npmScript": "acceptance:design-canvas-browser",
         "config": "tests/e2e/playwright.e2e.config.ts"
       },
-      "brokenReason": "Stale selectors design-workspace and design-import-image-input no longer exist in src/ (replaced by design-canvas-tab)"
+      "domain": "workbench/design",
+      "reason": "Design canvas tab mount, side panel toggle, and camera wheel/pan gestures"
     },
     {
       "path": "tests/e2e/model-strategy-recommendation.spec.ts",
@@ -668,84 +713,41 @@
         "npmScript": "test:e2e:model-strategy",
         "config": "tests/e2e/playwright.system-chrome.config.ts"
       },
-      "brokenReason": "Stale testid model-strategy-recommendation has 0 matches in src/ and hardcodes macOS Chrome CDP path"
+      "brokenReason": "model-strategy-recommendation UI strip was removed in PR #2472 (9806829a8a) and spec hardcodes macOS Chrome CDP; kept quarantined only until scripts/acceptance/model-strategy-summary.ts and its unit test drop test:e2e:model-strategy"
     },
     {
       "path": "tests/e2e/voice-ux-display.spec.ts",
-      "bucket": "quarantine-fix",
-      "ciStatus": "quarantined",
+      "bucket": "pr-ui-tiered",
+      "ciStatus": "planned",
       "entry": {
+        "targetWorkflow": ".github/workflows/swarm-ci.yml",
         "config": "tests/e2e/playwright.e2e.config.ts"
       },
-      "brokenReason": "openSettings() clicks unauthenticated missing button '用户菜单'; needs ControlOrMeta+Comma shortcut"
+      "domain": "voice",
+      "reason": "Voice task artifact card, subtitle/voice model/cost empty-state human copy verification"
     },
     {
       "path": "tests/e2e/voice-prevgen-cut.spec.ts",
-      "bucket": "quarantine-fix",
-      "ciStatus": "quarantined",
+      "bucket": "pr-ui-tiered",
+      "ciStatus": "planned",
       "entry": {
+        "targetWorkflow": ".github/workflows/swarm-ci.yml",
         "config": "tests/e2e/playwright.e2e.config.ts"
       },
-      "brokenReason": "openVoiceModelSettings() else-branch clicks missing button '用户菜单'; needs ControlOrMeta+Comma shortcut"
+      "domain": "voice",
+      "reason": "Voice conversation model and voice list restricted to Qwen3.5 family whitelist"
     },
     {
       "path": "tests/e2e/cronGeometry/featuredHeader.spec.ts",
-      "bucket": "quarantine-fix",
-      "ciStatus": "quarantined",
-      "axeExempt": true,
-      "axeExemptReason": "Subdirectory spec still imports @playwright/test directly; tracked for Step 2.2 migration to ../fixtures/axeTest",
+      "bucket": "pr-ui-tiered",
+      "ciStatus": "planned",
       "entry": {
+        "targetWorkflow": ".github/workflows/swarm-ci.yml",
         "config": "tests/e2e/playwright.e2e.config.ts"
       },
-      "brokenReason": "Nested spec bypasses fixtures/axeTest and geometrySensor; migrate to ../fixtures/axeTest in Step 2.2"
-    },
-    {
-      "path": "tests/e2e/capability-productization.spec.ts",
-      "bucket": "deprecated-delete",
-      "ciStatus": "deprecated",
-      "entry": {
-        "config": "tests/e2e/playwright.e2e.config.ts"
-      },
-      "reason": "Early P2-1/P2-2 transitional spec superseded by app.spec.ts and roles-tab-panel.spec.ts; writes relative screenshots/capprod-*.png; 0 refs in repo"
-    },
-    {
-      "path": "tests/ui.spec.ts",
-      "bucket": "deprecated-delete",
-      "ciStatus": "deprecated",
-      "entry": {
-        "config": "playwright.config.ts"
-      },
-      "reason": "Legacy 2026-05 root spec targeting removed Terminal Noir UI; 0 refs in package.json/workflows"
-    },
-    {
-      "path": "tests/channels/channelMessage.spec.ts",
-      "bucket": "deprecated-delete",
-      "ciStatus": "deprecated",
-      "entry": {
-        "config": "playwright.config.ts"
-      },
-      "reason": "Legacy 2026-05 spec targeting removed textarea placeholder; 0 refs in package.json/workflows"
-    },
-    {
-      "path": "tests/design-custom-image-model.spec.ts",
-      "bucket": "deprecated-delete",
-      "ciStatus": "deprecated",
-      "entry": {
-        "config": "playwright.config.ts"
-      },
-      "reason": "Legacy 2026-06 root design spec; 0 refs in package.json/workflows"
-    },
-    {
-      "path": "tests/design-undo-redo.spec.ts",
-      "bucket": "deprecated-delete",
-      "ciStatus": "deprecated",
-      "entry": {
-        "config": "playwright.config.ts"
-      },
-      "reason": "Legacy 2026-06 root design spec; 0 refs in package.json/workflows"
+      "domain": "cron/automation",
+      "reason": "Featured templates stay above fully visible system maintenance job detail header (zh/en)"
     }
   ],
-  "legacyAxeExemptBaseline": [
-    "tests/e2e/cronGeometry/featuredHeader.spec.ts"
-  ]
+  "legacyAxeExemptBaseline": []
 }
