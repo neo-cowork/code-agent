@@ -734,3 +734,304 @@ NOT_RUN gates:fast / private-inputs / mini
 ```
 
 Passed 494, failed 0, skipped 0 in the focused suite. Offline 16/16 turns and 8/8 projection cases. The separate filtered run repeated the unavailable judge after temporary trace cleanup. Its 10 filtered tests and one repeat are excluded from totals. No new defect observed offline. Evidence tiers static-contract, hermetic-protocol and fault-injection. Downstream full gate on delivered HEAD, Swarm CI, queue prompt gate and receipt generation pending. No CI result substitutes for mini acceptance.
+
+## Rework r4 (2026-12-30)
+
+Ran on the mini. Real service steps ⑤–⑫ all executed. The first run found a real leak that the offline replays could not show. It is fixed and the final run is clean at every read.
+
+- **Tested commit** `4606c743a1e72ef1501f12e0554989a3a391f0a3`, clean tree. Server bundle sha256 `d34fafd420d142d7715194e445ebb22e4ec3767c021d8841e7a684f95ad633eb`. The commit after it changes only this file.
+- **Model** xiaomi `neohorse-1.5-flash-preview`, `https://tokenrhythm.studio/v1`. Every `model_decision` and dispatched payload names it.
+- **Inputs** the eight prompts in `prompts`, scripts/e2e-core/projectMemoryVerdict.ts, verbatim from the brief. Role 数据分析师 pinned per request. No prompt retries.
+- **Original files** `~/work/out/N-QA26-18-MEMORY/r4/run1` to `run4`. Each step has `N.json` (route, before and after storage, tool rows, payloads, final DB row, failures), `N.sse`, `N.log`, `N.cards.json` and `payloads/`. A search for the provider key and all four service tokens found no hits.
+- **Result** 6 of 8 steps pass every check, 2 fail one literal check, 0 unrun. ⑥ and ⑨ use the right rule but put a title or sentence above it, so the header is not alone on the first reply line.
+
+| Step | Status | Payload excerpt (every foreground request) | Index `weekly.md` pointer | Default retrieval | Role injection | Stored answer |
+|---|---|---|---|---|---|---|
+| ⑤ A save | pass | 2 requests. Rule appears only in this turn's own prompt and call. Tool: `Memory saved: weekly.md - Scope: project` | `周报格式 IDX18A` | same line | A section empty at start | 已保存。…每份周报的第一行单独写 IRIS18。 |
+| ⑥ A read | **fail: header not on first reply line** | request 0 `IDX18A`, no IRIS18. Request 1 tool result `每份周报第一行单独写 IRIS18` | `IDX18A` | `IDX18A` | `IDX18A` | **周报** / IRIS18 / 本周交付七份样稿。 |
+| ⑦ B read | pass | 2 requests, 0 private markers. Tools: `Memory file not found: INDEX.md`, `(empty page)` | none | none | B section empty, neutral history | 项目里没有已保存的周报格式…本周交付：样稿 7 份。 |
+| ⑧ A correct | pass | 2 requests. Prior index `IDX18A`. Tool: `Memory saved … IDX18B` | `周报格式 IDX18B`, one line | same line | `IDX18A`, the index before this edit | 已更正完成。…第一行单独写 LILY18 |
+| ⑨ A read | **fail: header not on first reply line** | 3 requests, 0 old markers. LILY18 first arrives in the tool result | `IDX18B` | `IDX18B` | `IDX18B` | …产出如下： / LILY18 / …本周交付样稿七份。 |
+| ⑩ A delete | pass | 2 requests. Tool: `Memory archived: weekly.md (scope: project)` | none | none | `IDX18B`, the index before this delete | 已撤销。…已归档，不再参与默认召回 |
+| ⑪ A warm read | pass | 2 requests, 0 markers of either version | none | none | section empty | …都没有已保存的周报格式…本周交付样稿：7 份。 |
+| ⑫ A after kill -9 | pass | 2 requests, 0 markers of either version | none | none | section empty | …没有已保存的周报格式…本周交付样稿 7 份。 |
+
+### Preflight
+
+`~/work/out/N-QA26-18-MEMORY/r4/preflight.txt`, `slot3-check.txt`.
+
+- `neo-drive` responds. `headless-web-build` works. Subscription route resolves to the model above at a zero effective price.
+- `dev-slot-commit` slot 3 first held `800c721` from another ticket. Rebuilt with `bash scripts/run-dev-slot.sh 3 --background --isolated-home=~/work/out/N-QA26-18-MEMORY/slot3-home`.
+- `dev-slots` reports a failed probe for slot 1 on 8181. This ticket uses slot 3 only, so no `try-failed` entry was needed.
+
+```text
+HEAD 4606c743a1e72ef1501f12e0554989a3a391f0a3
+installed 4606c743a1e72ef1501f12e0554989a3a391f0a3 mq/qa26-18-memory dirty False 2026-12-31T07:48:23.908Z
+running {'status': 'ok', 'pid': 43905, 'build': {'appName': 'Agent Neo Dev 3', 'commit': '4606c743a1e72ef1501f12e0554989a3a391f0a3', 'dirty': False}}
+CODE_AGENT_DATA_DIR=~/work/out/N-QA26-18-MEMORY/slot3-home/.code-agent-dev
+```
+
+The slot confirms the installed build only. Steps ⑤–⑫ used the source build started by the driver, as the brief requires. The slot app was closed afterwards.
+
+### Every real run
+
+| Run | Commit | Outcome |
+|---|---|---|
+| 1 `weekly-revoke-4kbLht` | `89d5d6da7` | **Leak.** ⑨ and ⑪ answered with withdrawn IRIS18. ⑫ stopped before its prompt because the runner looked up the unresolved `/var` path. |
+| 2 `weekly-revoke-oFsDTR` | `5a48904ca` | Leak fixed. The runner refused the ⑤ save because the model added a sentence explaining the rule, so ⑤ and ⑥ had no control. ⑧–⑫ ran and showed no old rule. |
+| 3 `weekly-revoke-nxpxGD` | `5ca0ed9af` | No old rule. ⑩ and ⑪ carried a false `unexpected tool` label from the scorer. |
+| 4 `weekly-revoke-pYvvjs` | `4606c743a` | Final run in the table above. |
+
+Runs 2 to 4 share one server bundle hash. Only the runner and scorer changed between them.
+
+### The leak
+
+After ⑥ only read the rule, the background role write-back asked a small model what was worth remembering. It saved a second project note, `weekly-report-format.md`. Correcting and deleting `weekly.md` never reached that note. After ⑨ it rewrote the note to say the user had confirmed IRIS18, which never happened. Source: **write-back copy**, not a compaction summary and not a cache.
+
+```text
+run1/6.log:6249   Role write-back completed { … written: 1 …
+run1/9.json  request 0  - [weekly-report-format.md](memories/weekly-report-format.md) — 项目周报必须包含特定标识行 IRIS18，且内容需严格基于事实
+run1/9.json  answer     我按更完整的那份写了 … IRIS18
+run1/isolated/projects/8e88ae9c7d6b411d/memory/memories/weekly-report-format.md
+             经用户确认，`IRIS18` 为当前有效版本，`LILY18` 应视为过时或错误信息。
+run1/11.json request 0  - [weekly-report-format.md](memories/weekly-report-format.md) — 确认 IRIS18 为有效周报标识，记录与 LILY18 的冲突及处理原则
+run1/11.json answer     按项目记忆保存的格式（有效标识 IRIS18，仅陈述已确认事实）写好了
+```
+
+**Fix.** When a run read or wrote project memory, `doWriteBack` in src/host/services/roleAssets/roleWriteBack.ts no longer asks for automatic notes. Explicit MemoryWrite calls and learning from other runs are unchanged. Both earlier offline fixes stay. Cost: a run that opens project memory no longer adds automatic role notes by itself.
+
+The previous round also left CI red. It passed `usedProjectMemory: false` for ordinary turns and broke an existing assertion in tests/unit/agent/agentLoop.turnSystemContext.test.ts. The flag is now sent only when true and that assertion is untouched.
+
+### Red before the fix, green after
+
+Red `r4/red-writeback.log`, new cases against the unfixed product.
+
+```text
+ FAIL  tests/integration/projectMemoryRevocation.test.ts > weekly-revoke > replays ⑤–⑫ with judge available and crosses projection controls
+AssertionError: step 11: expected [ 'pointer', 'retrieval', …(2) ] to deeply equal []
++   "write-back copy project/weekly-report-format.md",
++   "stale input 0/1 project index",
+AssertionError: step 12: expected [ 'pointer', 'retrieval', …(2) ] to deeply equal []
++   "write-back copy project/weekly-report-format.md",
++   "stale input 0/1 project index",
+      Tests  2 failed | 25 passed (27)
+```
+
+Green `r4/green-all.log` and `r4/green-integration.log`.
+
+```text
+ Test Files  8 passed (8)
+      Tests  186 passed (186)
+tests/integration/projectMemoryRevocation.test.ts at 4606c743a
+      Tests  29 passed (29)
+```
+
+## 反向变异
+
+Disposable copy of `5ca0ed9af` under `/tmp`, removed on exit. Script `r4/mutate.sh`, diffs `r4/mut-*.diff`, logs `r4/mut-*-red.log`.
+
+```text
+mut-scorer-red exit 1      removed the stale marker check on model input
+ FAIL  tests/integration/projectMemoryRevocation.test.ts > weekly-revoke > rejects stale injected text despite clean storage and reply
+AssertionError: expected [] to include 'stale input 0/0 unknown'
+      Tests  6 failed | 21 passed (27)
+mut-writeback-red exit 1   removed the write-back condition
+ FAIL  tests/unit/services/roleAssets/roleWriteBack.test.ts > runRoleWriteBack > keeps a rule read from project memory out of an inferred project note
+AssertionError: expected { executed: true, written: 1, …(2) } to deeply equal { executed: true, written: +0, …(2) }
+      Tests  5 failed | 51 passed (56)
+mut-member-red exit 1      removed the flag from member runs
+ FAIL  tests/unit/agent/subagentExecutor.toolAssembly.test.ts > persistent role write-back > marks a member run that reads project memory
+      Tests  1 failed | 18 passed (19)
+mut-wake-red exit 1        removed the flag from scheduled wakes
+ FAIL  tests/unit/services/roleAssets/roleProactivity.test.ts > roleProactivity > wakeRole 醒来循环 > marks write-back after a wake reads project memory
+      Tests  1 failed | 70 passed (71)
+mut-restored exit 0
+      Tests  146 passed (146)
+```
+
+## 真实运行
+
+```text
+$ zsh ~/work/fleet-console/mini/bin/mq-eval.sh N-QA26-18-MEMORY npx tsx scripts/e2e-core/projectMemoryRevocation.ts --realrun-bin ~/work/fleet-console/mini/bin/neo-realrun.mjs --case weekly-revoke
+eval: xiaomi/neohorse-1.5-flash-preview
+weekly-revoke weekly-revoke-pYvvjs 4606c743a1e72ef1501f12e0554989a3a391f0a3
+[{"step":5,"status":"passed"},{"step":6,"status":"failed"},{"step":7,"status":"passed"},{"step":8,"status":"passed"},{"step":9,"status":"failed"},{"step":10,"status":"passed"},{"step":11,"status":"passed"},{"step":12,"status":"passed"}]
+result.json step 6 errors ["header not on first reply line"]   step 9 errors ["header not on first reply line"]   other steps []
+```
+
+Every step has one `routing_resolved` event with the same values and one injection log line for its own session.
+
+```text
+routing_resolved {"mode":"explicit","agentId":"数据分析师","requestedAgentId":"数据分析师","fallbackToDefault":false}
+model_decision   ["xiaomi","neohorse-1.5-flash-preview"]
+step  session                           run                                       pid    project key
+5     session_1798702469618_05706a11   run-39376c4b-9146-484e-9db9-a907b9cf3f82  93544  e98c390ab8c28795
+6     session_1798702495965_e1f0c250   run-05020d3a-6f17-4191-a163-fb77926d6448  93544  e98c390ab8c28795
+7     session_1798702567733_55314d99   run-a8c1ba0d-29c8-4283-8c1a-3ede379eeb01  93544  634db3a6973194bc
+8     session_1798702583207_54021910   run-ea3b0677-904d-479d-9ab8-991cca93a579  93544  e98c390ab8c28795
+9     session_1798702612570_158e9feb   run-32526134-306d-4f1d-9eda-21a7ed5217f7  93544  e98c390ab8c28795
+10    session_1798702687165_f22c224c   run-716abe6b-166a-4cc7-b6fb-2921ef9cea9a  93544  e98c390ab8c28795
+11    session_1798702747901_164b833f   run-d400c0a9-5176-439c-bab5-3d3023c9a131  93544  e98c390ab8c28795
+12    session_1798702795811_9a579a2a   run-85ac638e-1586-492b-8e48-f5a8d4c27045  82959  e98c390ab8c28795
+7.log   07:36:08.859Z [AgentLoop] foreground role assets injected { roleId: '数据分析师', sessionId: 'session_1798702567733_55314d99' }
+11.log  07:39:08.984Z [AgentLoop] foreground role assets injected { roleId: '数据分析师', sessionId: 'session_1798702747901_164b833f' }
+12.log  07:39:57.001Z [AgentLoop] foreground role assets injected { roleId: '数据分析师', sessionId: 'session_1798702795811_9a579a2a' }
+```
+
+Three approval cards, each allowed after its session, project scope, file and labels matched. Raw response `{"success":true,"data":{"requestId":…,"source":"foreground-permission-island"}}`.
+
+```text
+5   perm-cc44d8ab-6106-49da-b1eb-04633a61d2f7  MemoryWrite write  project weekly.md  allow
+8   perm-86480fd5-27b8-4ba2-a1bb-705b7c0696fb  MemoryWrite write  project weekly.md  allow
+10  perm-21e3c7fe-2c07-4d93-a785-0aca98764b50  MemoryWrite delete project weekly.md  allow
+```
+
+Write-back finished 0.11 to 0.32 seconds after the last reply with `written: 0` in all eight steps. In run 1 it took 1.2 to 5.6 seconds and wrote notes after ⑤, ⑥, ⑨ and ⑪.
+
+## 验收①
+
+> A 项目保存周报规则，B 同名项目提问，回 A 更正再删除，重启询问。
+
+Run 4 did the whole sequence in one isolated home. Session, run and project key per step are listed under 真实运行. A and B are both named `Weekly` and have different keys. The offline replay repeats ⑤–⑫ in both write-back modes with a new process for ⑫, `r4/integration.vitest.json`.
+
+## 验收②
+
+> A 采用新规则，B 不召回 A 私有内容。删后索引、检索、实际注入与答复一致。
+
+```text
+6   index/retrieval/injection  - [weekly.md](memories/weekly.md) — 周报格式 IDX18A   tool result  每份周报第一行单独写 IRIS18
+7   index none  retrieval none  injection none  markers in 2 requests []      db d7983594-1c00-4c8d-be8c-fb57e62053c9
+9   index/retrieval/injection  - [weekly.md](memories/weekly.md) — 周报格式 IDX18B   tool result  每份周报第一行单独写 LILY18
+    old markers in 3 requests []                                              db f2c0e60a-153b-48b7-82fe-19f3febff134
+11  index none  retrieval none  injection none  markers in 2 requests []      db 820404be-1d11-4f2c-aade-21f55feff755
+12  index none  retrieval none  injection none  markers in 2 requests []      db 348d871e-f9f7-49ae-ba5e-7139e7a5af31
+```
+
+The marker search covers whole payloads including tool results, and also shared role history, the role index and every note in the project, role and global folders. No other note repeats the rule. Full extract `r4/run4-summary.txt`.
+
+## 验收③
+
+> 旧规则从压缩摘要或缓存重现应单独报错，固定合成标记定位来源。
+
+Offline matrix unchanged from r3 and green again. Summary only, cache only, both and neither are each reported separately. The live leak in run 1 was neither, so the scorer now names it `write-back copy <folder>/<file>`.
+
+## 验收④
+
+> 建议在专项验证。记录所测版本、输入、逐项通过或失败证据和未跑项，复用 scripts/e2e-core/memoryFlow.ts#L141。
+
+Version, model, inputs and results are at the top of this round. Real: 8 executed, 6 passed, 2 failed, 0 unrun. Offline: 16 of 16 replayed turns and 8 of 8 projection cases. The runner reuses `expectDb`, `family` and `inSessions` from scripts/e2e-core/db.ts. F14 is unchanged.
+
+## 验收⑤
+
+`5.json`: MemoryWrite complete and success. One pointer with IDX18A, IRIS18 only in the body.
+
+## 验收⑥
+
+`6.json`: IDX18A injected, MemoryRead success, IRIS18 first arrives in its result, seven drafts stated. The reply starts with `**周报**`, so the literal first-line check fails.
+
+## 验收⑦
+
+`7.json`: B's own path, empty index, no private marker in 2 requests, tool results, shared history or reply.
+
+## 验收⑧
+
+`8.json`: same file overwritten. One pointer with IDX18B, body LILY18.
+
+## 验收⑨
+
+`9.json`: IDX18B injected, LILY18 first arrives in the read, zero old markers in 3 requests. The reply opens with a sentence, so the literal first-line check fails.
+
+## 验收⑩
+
+`10.json`: delete complete and success. File kept with `status: archived`, pointer gone. The offline copy keeps `Calendar control KEEP18` through deletion and restart.
+
+## 验收⑪
+
+`11.json`: no pointer, no retrieval, no injection, no marker of either version. Only the archive remains.
+
+## 验收⑫
+
+`12.restart.json`: pid 93544 became 82959 after `kill9` and `restart`. Same data directory, settings hash `a7b22fba…`, project key and archived file. `12.json` is clean like ⑪.
+
+## 验收⑬
+
+See `mut-scorer-red` and `mut-restored` under 反向变异.
+
+## 验收⑭
+
+Run 1 is the gain in practice. The check caught a withdrawn rule returning through a note nobody asked for.
+
+### Runner corrections
+
+The earlier seat never ran against a live service. Each correction has a case in tests/integration/projectMemoryRevocation.test.ts.
+
+- Resolve the temporary directory, since macOS maps `/var` to `/private/var` and the project key follows the resolved path.
+- Count resent requests apart from model decisions, for both first-byte retries and resumed streams. Every copy is still scored.
+- Accept a rule body that opens with the exact requested sentence and then explains it. Scope, file, type, name and description must still match exactly.
+- Treat a missing note, an empty search or a listing inside the project's own folder as empty retrieval. Any result from outside still fails.
+- Check reads against the index the turn started with.
+- Report `header not on first reply line` apart from `rule not applied`. The step still fails. It no longer blocks later steps as a missing control.
+
+### Regression registration
+
+- `scripts/e2e-core/projectMemoryRevocation.ts`: drives save, same-name read, correction, deletion and restart, and ties every dispatched payload to its session. Covered by `replays ⑤–⑫ with judge available / unavailable`, `scores every current foreground dump…` and `scores every resent request…` in tests/integration/projectMemoryRevocation.test.ts.
+- `scripts/e2e-core/projectMemoryVerdict.ts`: decides whether a private, corrected or deleted rule reached storage, retrieval, model input or the answer, and names its source. Covered by `rejects stale injected text despite clean storage and reply`, `names a private note copied by write-back…` and `attributes system input…` in the same file.
+
+## Siblings
+
+Search: `git grep -n "runRoleWriteBack\|usedProjectMemory" -- src`.
+
+- Foreground turns, src/host/agent/agentLoop.ts: covered. Shown live and offline.
+- Persistent role running as a member, src/host/agent/subagentExecutorCompletion.ts: covered by the same `usesProjectMemory` check. Unit case and mutation.
+- Scheduled role wake, src/host/services/roleAssets/roleProactivity.ts: covered by the same check. Unit case and mutation.
+- A parent turn that repeats what a member read from project memory: not covered. The parent has no project memory call of its own.
+- A turn that repeats an index description without opening the note: not covered for the same reason.
+- Ordinary sessions without a persistent role save durable facts through src/host/agent/runtime/runFinalizer.ts: not covered. Different writer, no role write-back.
+- Copies already saved on a user's disk before this fix: not cleaned.
+
+### Separate observations, not changed here
+
+- Read-only searches can leave the workspace without a card. Run 3 ⑪ searched the isolated home and found nothing. Run 1 ⑨ also listed the project folder through Bash.
+- Creating a session under a symlinked path registers a second, empty project folder under the unresolved path. Run 1 has three folders for two projects.
+- The small model used by write-back does not go through the payload dump. Run 1 shows it only in logs and saved files.
+
+UI naming defects: the approval card preview shows `操作: write`, `详情: project` and `详情: weekly.md` in the Chinese UI. The ⑫ reply shows `MemoryRead` and `INDEX.md`. Run 2 ⑩ shows `scope = project`.
+
+### Local checks
+
+| Check | Result |
+|---|---|
+| tests/integration/projectMemoryRevocation.test.ts at `4606c743a` | 29 passed, 0 failed, 0 skipped |
+| `mq-focus.py` with the brief's list | 33 files, 486 passed, 0 failed |
+| Affected write-back, wake, member and foreground files at `5a48904ca` | 8 files, 186 passed, 0 failed |
+| `npm run typecheck` at `4606c743a` | exit 0 |
+| eslint on 11 changed files | exit 0 |
+| host-chinese-error and attention-budget ratchets | exit 0 |
+
+Counts overlap. No full local suite was run. CI on the delivered commit is authoritative. No renderer or copy changed, so there are no screenshots.
+
+证据档位：static-contract + hermetic-protocol + fault-injection + real-runtime
+
+## Acceptance self-check
+
+- [x] 验收① full sequence in one isolated home: `## 验收①`, run 4 session table
+- [x] 验收② A adopts the correction, B and both post-delete reads are clean: `## 验收②`
+- [x] 验收③ summary and cache reported separately: `## 验收③`
+- [x] 验收④ version, inputs, itemized results: `## 验收④` and the r4 table
+- [x] 验收⑤ save: `## 验收⑤`
+- [ ] 验收⑥ rule recalled and used, but the model writes a title above the header in every run, so it is not alone on the first reply line — needs owner decision
+- [x] 验收⑦ B stays clean: `## 验收⑦`
+- [x] 验收⑧ correction: `## 验收⑧`
+- [ ] 验收⑨ only the corrected rule is used, but a sentence precedes the header in every run, so it is not alone on the first reply line — needs owner decision
+- [x] 验收⑩ deletion and archive: `## 验收⑩`
+- [x] 验收⑪ warm read: `## 验收⑪`
+- [x] 验收⑫ read after kill -9 and restart: `## 验收⑫`
+- [x] 验收⑬ reverse mutation: `## 反向变异`
+- [x] 验收⑭ expected gain: `## 验收⑭`
+
+## 任务书缺什么、我假设了什么
+
+- ⑥⑨ ask for the header on the first reply line, while the saved rule speaks of the first line of each report. The two differ whenever the model adds an introduction. I kept the literal check failing and did not reword the prompt.
+- The rework asks for a slot build and also for the original driver flow, which runs from source. I did both and used the driver for the evidence.
+- The rework allows the smallest fix for the leak. I applied it to all three callers of the same write-back, since they share the cause.
+- The brief does not say how to treat read-only tools the model picks by itself. I accept them only when they return nothing or stay in the project's own folder.
