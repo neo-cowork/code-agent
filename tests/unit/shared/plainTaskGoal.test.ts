@@ -62,3 +62,28 @@ describe('toPlainTaskGoal', () => {
     expect(goal.endsWith('…')).toBe(true);
   });
 });
+
+describe('received task goal', () => {
+  it.each([
+    ['对两份供应商报价做价格对比：\n1. A报价单.txt（用 Read 读取）\n要求：\n- 只读', '对两份供应商报价做价格对比'],
+    ['先用 Read 打开周报.md。\n然后按区域汇总销售额。', '然后按区域汇总销售额。'],
+    ['Use ReadDocument to read a.md. The document-reading capability registered in this workspace is named Read. Summarize the report in three lines.', 'Summarize the report in three lines.'],
+    ['You are a data analyst.\nWorking directory: /Users/example/ws\nTotal the sales by region.', 'Total the sales by region.'],
+    ['Shorten the second point in /Users/example/ws/brief.md to one sentence.', 'Shorten the second point in brief.md to one sentence.'],
+    ['Read the weekly report and list three risks.', 'Read the weekly report and list three risks.'],
+    ['Write a summary of notes/brief.md.', 'Write a summary of notes/brief.md.'],
+    ['Open http://127.0.0.1:8000/a/b for the user.', 'Open http://127.0.0.1:8000/a/b for the user.'],
+    ['Requirements:\nWorkspace: /tmp/ws\nReview C:\\data\\reports\\', 'Review reports'],
+    ['Read 项目周报.md and list risks.', 'Read 项目周报.md and list risks.'],
+    ['Use the Read tool. Name the highest region.', 'Name the highest region.'],
+    ['你是一名助理。\n工作目录：/tmp/ws\n核对销售额。', '核对销售额。'],
+  ])('extracts %s', (brief, expected) => {
+    expect(toPlainTaskGoal(brief)).toBe(expected);
+  });
+
+  it.each(['Read', 'Write', 'Edit', 'Bash', 'Grep', 'Glob'])('labels %s only for a member without a clean goal', tool => {
+    const brief = '用 ' + tool + ' 核对周报。';
+    expect(toPlainTaskGoal(brief)).toBe('');
+    expect(toPlainTaskGoal(brief, 120, 'zh')).toMatch(/^用 [\u3400-\u9fff]+ 核对周报。$/);
+  });
+});
