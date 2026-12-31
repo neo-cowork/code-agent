@@ -1,18 +1,12 @@
 import type { Message } from '@shared/contract';
-import { readConnectorExitSentence } from '@shared/i18n/connectorReconnect';
+import { getConnectorExitDisplayFields } from '@shared/i18n/connectorReconnect';
 
 type StoredResult = NonNullable<Message['toolResults']>[number];
 
 function recoverUserMessage(name: string, result: StoredResult): StoredResult {
   if (result.success !== false || result.userMessage !== undefined || !result.error) return result;
-  const sentence = readConnectorExitSentence(result.error);
-  if (!sentence) return result;
-
-  // Mail's permission code already selects the localized System Settings headline.
-  if (name === 'mail' && result.metadata?.code === 'not_authorized') {
-    return { ...result, error: sentence };
-  }
-  return { ...result, userMessage: sentence };
+  const fields = getConnectorExitDisplayFields(name, result.metadata?.code, result.error);
+  return fields ? { ...result, ...fields } : result;
 }
 
 /**

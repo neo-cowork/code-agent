@@ -27,6 +27,16 @@ export function readConnectorExitSentence(text: string): string | undefined {
   return end > start ? text.slice(start, end) : undefined;
 }
 
+export function getConnectorExitDisplayFields(toolName: string, code: unknown, error: string) {
+  const sentence = readConnectorExitSentence(error);
+  if (!sentence) return undefined;
+
+  // Mail's permission code already selects the localized System Settings headline.
+  return toolName === 'mail' && code === 'not_authorized'
+    ? { error: sentence }
+    : { userMessage: sentence };
+}
+
 // The model must receive one sentence even when the English status card uses two.
 export const CALENDAR_DISCONNECTED_ANSWER_EN =
   'Calendar is disconnected, so I cannot see your events until you connect it in Capability Hub > Connectors.';
