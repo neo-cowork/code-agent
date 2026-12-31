@@ -123,3 +123,17 @@ same applies when the host settles the task because the helper left the command
 running. A helper that delivered files, did other work, or answered beside a
 command its assignment never named keeps its own result. Reading a log with
 Blob or task_output counts as looking, not as foreground work.
+In a status answer about such a finished task the limit appears once, in the
+row, and the helper's report follows it.
+
+A helper may also go on after its command was stopped, for example by starting
+the same script again. Its task is then simply "in progress", and in a real run
+Neo answered a click on Re-run with "it is still running and was not stopped".
+The status row, the short repeated answer and the reuse receipt now add that
+the earlier command stopped at its limit, and either that the helper has
+started it again and this is the new run, or that the helper is working on
+other steps. The model guidance says not to call the earlier command running
+and, when it was started again, not to start another one. A click whose draft
+names the same script finds that run, whatever key, title or lane the draft
+chose. "The same script" is the recorded script and folder, with or without a
+log file. Nothing changes for a task none of whose commands hit a limit.

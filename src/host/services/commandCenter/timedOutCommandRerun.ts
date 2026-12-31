@@ -18,8 +18,16 @@ import type { SessionCommandTask, SpawnSessionTaskInput, SpawnSessionTaskResult 
 import { resolveSessionTaskResultLocale } from './sessionTaskResultLocale';
 import type { SessionTaskSlotLedger } from './sessionTaskSlotLedger';
 
+/** A command of this task that its time limit ended while the helper went on. `again`: the helper has launched it anew. */
+export interface EarlierStop {
+  limitMs: number;
+  again: boolean;
+}
+
 interface Launch {
   running: boolean;
+  /** What tells one command from another: the script it runs, else its text. */
+  work?: string;
   script?: { command: string; file: string; cwd: string };
   limitMs?: number;
 }
@@ -156,6 +164,7 @@ export class DelegatedCommands {
     const command = state?.displayCommand ?? state?.command;
     const file = command && OWN_SCRIPT.exec(command)?.[1];
     if (state && file && file !== './..' && file !== './.') launch.script = { command, file, cwd: state.cwd };
+    launch.work = JSON.stringify([state?.cwd, launch.script?.file ?? command]);
     const previous = this.stoppedByLimit(taskId);
     commands.set(shellId, launch);
     if (launch.running) this.running.set(shellId, { launch, taskId, refresh });
@@ -201,6 +210,8 @@ export class DelegatedCommands {
   findDuplicate(tasks: SessionCommandTask[], input: SpawnSessionTaskInput): SessionCommandTask | undefined {
     // One click is one re-run, however many drafts the turn makes for it.
     const old = input.timeoutRerun ? this.findStopped(input, tasks)?.old : undefined;
+    // Its own helper has already started the command again.
+    if (old?.earlierStop) return old;
     const rerun = old && tasks.find((task) => (task.status === 'running' || task.status === 'queued') && !task.commandLimitMs
       && this.retryPlans.get(task.id)?.original === this.originalPlan(old));
     if (rerun) return rerun;
@@ -217,7 +228,19 @@ export class DelegatedCommands {
   // in flight without turning a progress poll into a second live backup.
   snapshot(task: SessionCommandTask): SessionCommandTask {
     const commandLimitMs = this.idleLimit(task);
-    return { ...task, ...(commandLimitMs && { commandLimitMs }) };
+    if (commandLimitMs) return { ...task, commandLimitMs };
+    const earlierStop = this.earlierStop(task);
+    return { ...task, ...(earlierStop && { earlierStop }) };
+  }
+
+  /** "In progress" alone would read as if the stopped command had never stopped. */
+  private earlierStop(task: SessionCommandTask): EarlierStop | undefined {
+    if (task.status !== 'running') return;
+    const commands = [...this.launches.get(task.id)?.values() ?? []];
+    const at = commands.findLastIndex((command) => command.limitMs);
+    const stopped = at < 0 ? undefined : commands[at];
+    if (!stopped?.limitMs) return;
+    return { limitMs: stopped.limitMs, again: commands.slice(at + 1).some((command) => command.work === stopped.work) };
   }
 
   private idleLimit(task: SessionCommandTask): number | undefined {
@@ -283,7 +306,7 @@ export class DelegatedCommands {
     // A foreground handoff can generate both a different key and a different lane.
     // Match an explicit executable in this project only.
     const candidates = history.flatMap((old) => {
-      if (!old.commandLimitMs || old.workspaceScope.primaryRoot !== root) return [];
+      if (!(old.commandLimitMs || old.earlierStop?.again) || old.workspaceScope.primaryRoot !== root) return [];
       const commands = this.launches.get(old.id);
       const script = commands && [...commands.values()].at(-1)?.script;
       if (script?.cwd !== root || !namesScript(plan, root, script.file)) return [];

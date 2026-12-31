@@ -1,3 +1,6 @@
+const minutesZh = (minutes: number) => `${minutes < 1 ? '不到 1' : Number(minutes.toFixed(2))} 分钟`;
+const minutesEn = (minutes: number) => minutes < 1 ? 'under 1 minute' : minutes === 1 ? '1 minute' : `${Number(minutes.toFixed(2))} minutes`;
+
 const copy = {
   zh: {
     rerunRequest: '刚才那个因运行太久被停止的后台任务，请帮我在后台重新运行一次。',
@@ -6,7 +9,13 @@ const copy = {
     rerun: (name: string, queued: boolean) => (queued ? `已安排「${name}」重新运行，会自动开始。` : `「${name}」已重新开始，尚未完成；完成后会在这里告诉你结果。`)
       + '上一次的命令已达到运行时限并停止，没有在运行。',
     unchanged: '状态没有变化。',
-    timeout: (minutes: number) => `命令已达到运行时限（${minutes < 1 ? '不到 1' : Number(minutes.toFixed(2))} 分钟），已停止。此任务没有命令在运行。`,
+    timeout: (minutes: number) => `命令已达到运行时限（${minutesZh(minutes)}），已停止。此任务没有命令在运行。`,
+    // The helper went on after its command was stopped.
+    stoppedEarlier: (minutes: number, again: boolean) => `之前的命令已达到运行时限（${minutesZh(minutes)}）并停止。`
+      + (again ? '助手随后重新启动了它，现在进行的是新的一次。' : '它没有在运行，助手还在处理其他步骤。'),
+    stoppedEarlierGuidance: (again: boolean) => '不要说之前的命令仍在运行，也不要说它没有停止过。'
+      + (again ? '用户问起或要求重跑时，请说明：上一次到达运行时限后停止了，助手已经重新启动，新的一次完成后会报告结果。不要再启动一次。' : '')
+      + '不要在回复中提及工具名、命令、路径或运行标识。',
     timeoutGuidance: (tool: string) => `用户要求重跑已达时限的命令时，请调用 ${tool} 重新委派，拿到回执后才能说已经重新开始。不要在回复中提及工具名、命令、路径或运行标识。`,
     rerunRequested: (tool: string) => `用户刚刚要求重跑。本轮还没有调用过 ${tool} 的话，就还没有重新开始，请现在调用。`,
     stopped: '后台协作者启动了命令，随后按你的要求停止。',
@@ -23,7 +32,12 @@ const copy = {
       : `"${name}" has started again and is not finished yet; I will report the result here when it is done.`)
       + ' The previous command stopped at its time limit and is not running.',
     unchanged: 'Status unchanged.',
-    timeout: (minutes: number) => `The command stopped at the time limit (${minutes < 1 ? 'under 1 minute' : minutes === 1 ? '1 minute' : `${Number(minutes.toFixed(2))} minutes`}). Nothing is running in the background for this command.`,
+    timeout: (minutes: number) => `The command stopped at the time limit (${minutesEn(minutes)}). Nothing is running in the background for this command.`,
+    stoppedEarlier: (minutes: number, again: boolean) => `The earlier command stopped at the time limit (${minutesEn(minutes)}). `
+      + (again ? 'The helper has started it again since, and this is the new run.' : 'It is not running, and the helper is still working on other steps.'),
+    stoppedEarlierGuidance: (again: boolean) => 'Never say that the earlier command is still running or that it never stopped. '
+      + (again ? 'If the user asks about it or requests a re-run, say that the previous run stopped at its time limit, that the helper has already started it again, and that you will report when the new run finishes. Do not start another one. ' : '')
+      + 'Keep tool names, commands, paths and run identifiers out of the reply.',
     timeoutGuidance: (tool: string) => `If the user requests a re-run of a command that reached its limit, call ${tool} again, and say it has started only after that call returns its receipt. Keep tool names, commands, paths and run identifiers out of the reply.`,
     rerunRequested: (tool: string) => `The user has just asked for that re-run. Unless ${tool} was already called for it in this turn, nothing has been started yet: call it now. `,
     stopped: 'The background helper launched the command. It was then stopped at your request.',

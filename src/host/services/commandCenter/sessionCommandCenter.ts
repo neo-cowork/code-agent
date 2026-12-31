@@ -51,6 +51,7 @@ import { clearAllBackgroundRunScreenshotDemotions, collectBackgroundTaskDelivera
 import { isBuiltInScreenshotAnalysisResult, screenshotTaskReport, trackScreenshotCall, type ScreenshotTaskState } from '../desktop/screenshotReport';
 import { appendBashStep, bashStepFromProgress, withSuccessfulToolCall, withToolCallOutcome } from '../../agent/bashStepOutcome';
 import { closePlanningTasksForHandoff, pendingDraftLeftovers, linkPlanningTasksToHandoff } from './sessionWorkHandoff';
+import type { EarlierStop } from './timedOutCommandRerun';
 
 import { resolveRunUserRuleContext, type RunUserRuleContext } from '../../permissions/runPolicySnapshot';
 
@@ -83,7 +84,7 @@ export interface SessionCommandTask extends ScreenshotTaskState, Pick<Task, 'lef
   resultText?: string;
   resultDisplayText?: string; // Public result when the model result carries private execution details.
   desktopVerification?: 'unverified';
-  commandLimitMs?: number; rerunsStoppedCommand?: true; // 第二项：这件任务是超时命令的重跑
+  commandLimitMs?: number; rerunsStoppedCommand?: true; earlierStop?: EarlierStop; // 后两项：这件任务是超时命令的重跑；助手自己的命令到过时限，但它还在继续
   sensitiveStepReport?: string;
   browserTakeoverWaiting?: true;
   browserTakeoverServiceKey?: string;

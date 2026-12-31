@@ -975,6 +975,10 @@ describe('delegated shell time limit', () => {
         expect(row(id)).toMatchObject({ status: 'failed', metadata: { commandTimedOut: true } });
         expect(row(id).failure?.outcome).toBeUndefined();
         expect(backgroundTaskFailureCopy(row(id), t)).toBe(t.sessionTaskPresentation.commandTimedOut);
+        // The status answer gives the limit once, then the helper's own words.
+        const answer = (await query()).output;
+        expect(answer.split(limit)).toHaveLength(2);
+        expect(answer).toMatch(/needs attention/);
         // The stopped task is still the one a click runs again.
         expect(await retryFromNotice('again', 'Run again', 'Run ./weekly.sh again.', 'rerun')).toMatchObject({ outcome: 'accepted' });
       });
@@ -1011,6 +1015,74 @@ describe('delegated shell time limit', () => {
       await expired(shell);
       expect(row(id)).toMatchObject({ status: 'failed', metadata: { commandTimedOut: true } });
       expect(row(id).metadata?.resultMarkdown).toContain('time limit');
+    });
+  });
+
+  describe('a helper that goes on after its command hit the limit', () => {
+    const copy = () => getHeldBackgroundShellCopy(language);
+    const stopped = (again: boolean) => copy().stoppedEarlier(200 / 60_000, again);
+    const visible = async () => {
+      const spy = vi.spyOn(getSessionManager(), 'getMessages').mockResolvedValue([{ id: 'one-turn', role: 'user', content: rerun, timestamp: Date.now() }]);
+      try {
+        const { output, meta } = await query();
+        return { output, model: modelVisibleToolOutput({ output, metadata: meta }) };
+      } finally {
+        spy.mockRestore();
+      }
+    };
+
+    it.each(['zh', 'en'] as const)('says in %s that the earlier run stopped and that a new one has started, and starts no third', async (locale) => {
+      language = locale;
+      const id = first().id;
+      await expired(startScript());
+      const again = launch(id, 20_000, 'sleep 20', './weekly.sh > weekly.log 2>&1');
+      const { output, model } = await visible();
+      expect(output).toContain(stopped(true));
+      expect(output).not.toContain(copy().timeout(200 / 60_000));
+      expect(model).toContain(copy().stoppedEarlierGuidance(true));
+      expect(model).not.toContain('delegate_task');
+      // The short answer to a second check in the same turn keeps the fact.
+      expect((await visible()).output).toContain(stopped(true));
+
+      // A click whose draft has a new key, title and lane still finds the run the helper started.
+      const receipt = await noticeReceipt('fresh', 'Run it once more', 'Run ./weekly.sh in the background.', 'other');
+      expect(receipt.meta).toMatchObject({ sessionTask: { outcome: 'reused' }, modelGuidance: copy().stoppedEarlierGuidance(true) });
+      expect(receipt.output).toContain(stopped(true));
+      expect(manager.startBackgroundTask).toHaveBeenCalledOnce();
+      expect(manager.cancelBackgroundTask).not.toHaveBeenCalled();
+      expect(getBackgroundTask(again)?.status).toBe('running');
+    });
+
+    it.each(['zh', 'en'] as const)('says in %s that the command stopped while the helper does something else', async (locale) => {
+      language = locale;
+      await expired(startScript());
+      launch(first().id, 20_000, 'sleep 20', './report.sh');
+      const { output, model } = await visible();
+      expect(output).toContain(stopped(false));
+      expect(output).not.toContain(stopped(true));
+      expect(model).toContain(copy().stoppedEarlierGuidance(false));
+    });
+
+    it('says it too while the helper is in the middle of a step of its own', async () => {
+      await expired(startScript());
+      manager.emit('agent', sessionId, { type: 'tool_call_start', data: { id: 'edit', name: 'Edit', arguments: { file_path: 'notes.md' } } }, first().id);
+      expect((await visible()).output).toContain(stopped(false));
+    });
+
+    it('goes back to the plain limit when the new run hits it as well', async () => {
+      const id = first().id;
+      await expired(startScript());
+      await expired(launch(id, 200, 'sh ./weekly.sh', './weekly.sh'));
+      const { output } = await visible();
+      expect(output).toContain(copy().timeout(200 / 60_000));
+      expect(output).not.toContain(stopped(true));
+    });
+
+    it('says nothing about a limit for a command that never hit one', async () => {
+      launch(first().id, 20_000, 'sleep 20', './weekly.sh');
+      const { output, model } = await visible();
+      expect(output).not.toMatch(/time limit|运行时限/);
+      expect(model).not.toMatch(/time limit|运行时限/);
     });
   });
 
@@ -1142,13 +1214,11 @@ describe('delegated shell time limit', () => {
 
   it.each([
     ['the pool is full of other live work', recordedDraft, 'settled'],
-    ['the helper launched the command again', recordedDraft, 'relaunched'],
     ['the draft names other work', 'Run report.sh again.', 'open'],
   ])('still asks and ends nothing when %s', async (_, plan, helper) => {
     const id = first().id;
     await expired(startScript());
     if (helper === 'settled') { tool(id); complete(id); }
-    if (helper === 'relaunched') launch(id, 20_000, 'sh ./weekly.sh', './weekly.sh');
     await occupyFromOtherSessions(helper === 'settled' ? 4 : 3);
     const starts = manager.startBackgroundTask.mock.calls.length;
     expect(await retryFromNotice('rerun-a', 'Run again', plan, 'rerun')).toMatchObject({ outcome: 'declined' });
@@ -1156,6 +1226,20 @@ describe('delegated shell time limit', () => {
     expect(manager.cancelBackgroundTask).not.toHaveBeenCalled();
     expect(manager.startBackgroundTask).toHaveBeenCalledTimes(starts);
     expect(first().status).toBe(helper === 'settled' ? 'failed' : 'running');
+    expect(getSessionTaskConcurrencyPool().runningCount()).toBe(4);
+  });
+
+  it('asks nothing, ends nothing and starts nothing in a full pool when the helper launched the command again', async () => {
+    const id = first().id;
+    await expired(startScript());
+    launch(id, 20_000, 'sh ./weekly.sh', './weekly.sh');
+    await occupyFromOtherSessions(3);
+    const starts = manager.startBackgroundTask.mock.calls.length;
+    expect(await retryFromNotice('rerun-a', 'Run again', recordedDraft, 'rerun')).toMatchObject({ outcome: 'reused' });
+    expect(promptUserInChat).not.toHaveBeenCalled();
+    expect(manager.cancelBackgroundTask).not.toHaveBeenCalled();
+    expect(manager.startBackgroundTask).toHaveBeenCalledTimes(starts);
+    expect(first().status).toBe('running');
     expect(getSessionTaskConcurrencyPool().runningCount()).toBe(4);
   });
 

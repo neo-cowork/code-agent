@@ -385,6 +385,8 @@ function backgroundTaskResumeHint(
     // 原始 message 仍留在 task.failure 里供排错，不在这一行露出。
     const { reason, category, nextStep } = backgroundFailureReason(task.failure.message, language, t);
     if (nextStep) return { hint: reason, failureNextStep: nextStep };
+    // 到运行时限是已知原因，不套「未知错误」的下一步。
+    if (task.metadata?.commandTimedOut === true) return { hint: reason ?? backgroundTaskFailureCopy(task, t) ?? undefined };
     if (reason) return { hint: reason, failureCategory: category };
     return { blockedCategory: category, failureCategory: category };
   }

@@ -42,8 +42,10 @@ import { formatBackgroundSubagentRows } from './backgroundSubagentTaskRows';
 import {
   commandTimeoutGuidance,
   commandTimeoutRow,
+  earlierStopNote,
   dropTaskStatusRecordIfIdle,
   recordTaskStatusAnswer,
+  resultAfterTimeout,
   shouldReturnTaskStatusUnchangedHint,
   taskStatusUnchangedHint,
 } from './taskStatusDedupe';
@@ -151,7 +153,8 @@ export function describeDelegateTaskResult(
   if (task.rerunsStoppedCommand && (result.outcome === 'queued' || result.outcome === 'started')) {
     return getHeldBackgroundShellCopy(locale).rerun(task.shortName, result.outcome === 'queued') + approvalReceipt(task.options, locale);
   }
-  return formatDelegateTaskReceipt(locale, {
+  const earlier = earlierStopNote(task, locale);
+  return (earlier ? earlier + (locale === 'zh' ? '' : ' ') : '') + formatDelegateTaskReceipt(locale, {
     outcome: result.outcome,
     shortName: task.shortName,
     status: task.status,
@@ -628,10 +631,14 @@ export async function executeTaskStatus(
     if (timeout) {
       // Keep terminal results in the model response. Never copy raw command output into the card.
       const terminal = task.status === 'failed' || task.status === 'cancelled' || task.status === 'completed';
-      const outcome = terminal && resultText ? `\n${resultText}` : '';
+      const rest = terminal && resultAfterTimeout(task, resultText);
+      const outcome = rest ? `\n${rest}` : '';
       return `${label} ${task.shortName} — ${timeout}${outcome}`;
     }
-    return `${label} ${task.shortName}：${sessionTaskStatusLabel(awaitingApproval.has(task.id) ? 'awaiting_approval' : task.status)}${resultText ? `：${resultText}` : ''}`;
+    const status = `${label} ${task.shortName}：${sessionTaskStatusLabel(awaitingApproval.has(task.id) ? 'awaiting_approval' : task.status)}`;
+    const earlier = earlierStopNote(task);
+    if (earlier) return `${status} · ${earlier}${resultText ? `\n${resultText}` : ''}`;
+    return `${status}${resultText ? `：${resultText}` : ''}`;
   });
   const roots = tasks.filter((task) => !task.commandLimitMs).map((task) => task.workspaceScope.primaryRoot);
   const modelGuidance = commandTimeoutGuidance(tasks, tasks.some((task) => task.commandLimitMs) && await clickedRerun(session, ctx));

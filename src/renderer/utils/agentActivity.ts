@@ -46,7 +46,10 @@ export function duplicateManagedProcessRows(tasks: readonly Task[]): Set<Task> {
       const process = step.callId && processesByCall.get(JSON.stringify([helper.sessionId, step.callId]));
       if (!process) continue;
       // Keep ownership and retry controls on the helper if the process failed to run.
-      if (process.status === 'failed') duplicates.add(process);
+      // A process its time limit ended says why only on its own row once the helper has gone on.
+      if (process.status === 'failed') {
+        if (process.metadata?.commandTimedOut !== true || helper.metadata?.commandTimedOut === true) duplicates.add(process);
+      }
       // A later step can need approval or a separate stop action while the process keeps running.
       // A helper whose command hit its time limit reports no current step. An earlier process does not stand for it.
       else if (helper.status === 'completed' || (helper.metadata?.commandTimedOut !== true && (!helper.progress?.lastToolStep?.callId

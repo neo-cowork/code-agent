@@ -128,6 +128,19 @@ describe('buildAgentRows 三源合并去重', () => {
     expect(buildAgentRows({ members: [], nodes: [], tasks: [helper, early, stopped] }).map((row) => row.key)).toEqual([helper.id, early.id]);
   });
 
+  it.each(['running', 'completed'] as const)('keeps the row of a command its time limit ended when the helper went on and is %s', (status) => {
+    const helper = task({
+      id: 'helper-task', source: 'session_command_center', title: '备份', status,
+      progress: { bashSteps: [{ callId: 'backup', command: './weekly.sh' }, { callId: 'again', command: './weekly.sh' }], lastToolStep: { tool: 'Process', callId: 'poll', at: 1 } },
+    });
+    const stopped = task({ id: 'shell:backup', source: 'shell', title: '运行备份', toolCallId: 'backup', status: 'failed', metadata: { commandTimedOut: true } });
+    const keys = (...tasks: Task[]) => buildAgentRows({ members: [], nodes: [], tasks }).map((row) => row.key);
+    expect(keys(helper, stopped)).toContain(stopped.id);
+    // The wrap-up row of the helper already says it, and an ordinary failure stays with its helper.
+    expect(keys({ ...helper, metadata: { commandTimedOut: true } }, stopped)).not.toContain(stopped.id);
+    expect(keys(helper, { ...stopped, metadata: {} })).not.toContain(stopped.id);
+  });
+
   it('members 成 expert 行：状态映射、standby 不可停、running 可停', () => {
     const rows = buildAgentRows({
       members: [
