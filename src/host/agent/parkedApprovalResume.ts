@@ -15,6 +15,7 @@
 // 认领后、结果落盘前崩溃：行已是 approved，后续点击按非候选直接返回，永不二次执行。
 // ============================================================================
 
+import { resolveParkedTask } from '../services/commandCenter/parkedTaskResult';
 import type { Message, PermissionResponse } from '../../shared/contract';
 import { isApprovePermissionResponse } from '../../shared/contract/permission';
 import type { PendingApprovalRecord } from '../../shared/contract/pendingApproval';
@@ -142,6 +143,12 @@ export async function resumeSurvivingParkedApproval(input: {
   // 行已收口（执行过 / 已有结果 / 拒绝 / 作废）且该会话没有别的待批行：run 不会再被推进，
   // 把 waiting 的 root run 收成 cancelled，别让会话永远投影成 running。不续跑（A′）。
   if (outcome.handled && outcome.status !== 'lost_race' && outcome.status !== 'retry') {
+    if (row) {
+      const decision = outcome.status !== 'denied' ? outcome.status
+        : input.response === 'user_did_it' ? 'user_did_it'
+          : isApprovePermissionResponse(input.response) ? 'failed' : 'declined';
+      await resolveParkedTask(ports.repo, row, decision, id => ports.loadMessages(id));
+    }
     await closeRunAfterOutcome(ports, input.requestId, now);
   }
   return outcome;

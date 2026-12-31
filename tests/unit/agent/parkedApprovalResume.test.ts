@@ -130,6 +130,15 @@ describe('parked approval resume from message ledger', () => {
     });
   }
 
+  it('preserves an actual failed tool result through competing approval replies', async () => {
+    seedSurvivorRow();
+    const ports = resultPorts({ success: false, error: 'disk full' });
+    await Promise.all([resume('allow', ports), resume('allow', ports)]);
+    expect(executions).toBe(1);
+    expect(persistedMessages).toHaveLength(1);
+    expect(persistedMessages[0].toolResults).toMatchObject([{ success: false, error: 'disk full' }]);
+  });
+
   it('批准：从台账执行一次，结果消息落回原会话（稳定 id），行收口 approved', async () => {
     seedSurvivorRow();
 

@@ -6,6 +6,8 @@
 // 启动时剩下的标记 = 上个进程没来得及收尾的任务，补一条与正常终态同形的失败消息。
 // 选文件而不是扩账本 store：账本 store 只认终态行，加「运行中」行要动 schema 与查询面，
 // 而这里只需要「进程死了还剩谁」一个事实；每任务一个文件也避开并发读改写。
+import type { PendingApprovalRecord } from '../../../shared/contract/pendingApproval';
+import { holdParkedTask, parkedTaskIdentity, parkedTaskResult, type ParkedTaskDecision } from './parkedTaskResult';
 import type { RequestedOutputs } from '../../task/requestedOutputSlots';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -42,6 +44,7 @@ interface RunningMarker {
   shortName: string;
   createdAt: number;
   startedAt: number;
+  approvalId?: string;
   permissionRoleId?: string;
   workingDirectory?: string;
   /**
@@ -342,16 +345,22 @@ async function writeDeferredTerminalResultMessage(
   const resultText = terminal.hasRawDetail || terminal.sensitiveStepReport || (terminal.status === 'failed' && terminal.resultDisplayText === undefined)
     ? terminal.resultText ?? terminal.summary
     : terminal.resultDisplayText ?? terminal.resultText ?? terminal.summary;
-  await getSessionManager().addMessageToSession(
-    marker.sessionId,
-    buildSessionTaskResultMessage(
-      { id: marker.taskId, shortName: marker.shortName, desktopVerification: terminal.desktopVerification, browserTakeoverWaiting: terminal.browserTakeoverWaiting, resultDisplayText, workingDirectory },
-      terminal.status,
-      resultText,
-      `session-task-result-${marker.taskId}`,
-      locale,
-    ),
+  const message = buildSessionTaskResultMessage(
+    { id: marker.taskId, shortName: marker.shortName, desktopVerification: terminal.desktopVerification, browserTakeoverWaiting: terminal.browserTakeoverWaiting, resultDisplayText, workingDirectory },
+    terminal.status,
+    resultText,
+    `session-task-result-${marker.taskId}`,
+    locale,
   );
+  await getSessionManager().addMessageToSession(marker.sessionId, message);
+  if (marker.approvalId) {
+    try {
+      const { getTaskManager } = await import('../../task/TaskManager');
+      getTaskManager().broadcastPersistedMessage(marker.sessionId, message);
+    } catch (error) {
+      logger.warn('Could not broadcast persisted result', { reason: 'parked_broadcast_failed', error });
+    }
+  }
   if (terminal.sensitiveStepReport) {
     const cleanReport = normalizeBackgroundTaskReportText(terminal.sensitiveStepReport, workingDirectory) ?? terminal.sensitiveStepReport;
     await getSessionManager().addMessageToSession(marker.sessionId, buildSensitiveStepTaskReply(
@@ -436,7 +445,7 @@ async function recoverDeferredTerminalResult(
       sessionId: marker.sessionId,
       message: error instanceof Error ? error.message : String(error),
     });
-    fs.rmSync(file, { force: true });
+    if (!marker.approvalId) fs.rmSync(file, { force: true });
     return;
   }
   fs.rmSync(file, { force: true });
@@ -482,8 +491,44 @@ function deferInterruptedMessageUntilAccessible(input: {
   }).start();
 }
 
+// Only markers explicitly held by the startup sweep belong to the restart
+// path. In-process approvals still belong to the live command center.
+async function settleParkedTask(
+  row: PendingApprovalRecord, decision: ParkedTaskDecision, load?: (sessionId: string) => Message[] | null,
+): Promise<void> {
+  const owner = parkedTaskIdentity(row);
+  if (!owner) return;
+  try {
+    const file = sessionCommandMarkerPath(owner.taskId);
+    if (!fs.existsSync(file)) return;
+    const marker = JSON.parse(fs.readFileSync(file, 'utf8')) as RunningMarker;
+    if (marker.terminal || marker.approvalId !== row.id || marker.taskId !== owner.taskId || marker.sessionId !== owner.sessionId) return;
+    const locale = resolveLocale();
+    let messages: Message[] | null = null;
+    try {
+      messages = load?.(owner.sessionId) ?? null;
+    } catch (error) {
+      logger.warn('Could not read settled tool result', { reason: 'parked_result_read_failed', requestId: row.id, error });
+    }
+    const result = parkedTaskResult(locale, decision, row, messages);
+    marker.terminal = { ...result, settledAt: Date.now() };
+    fs.writeFileSync(file, JSON.stringify(marker));
+    try {
+      const database = getDatabase();
+      await closeInterruptedCommandTaskChild(
+        database.getDurableRunRepository(), database.getPendingApprovalRepo(), owner.sessionId, owner.taskId, Date.now(),
+      );
+    } catch (error) {
+      logger.warn('Child closure unavailable', { reason: 'parked_child_unavailable', requestId: row.id, error });
+    }
+    await recoverDeferredTerminalResult(getBackgroundTaskLedger(), file, marker, locale);
+  } catch (error) {
+    logger.warn('Could not settle restarted command', { reason: 'parked_task_settle_failed', requestId: row.id, error });
+  }
+}
+
 /**
- * 启动期（DB 就绪后）调用：每个遗留标记补一条 failed 的 [任务结果] 消息 + 账本终态行，再删标记。
+ * 启动期（DB 就绪后）调用：待批任务保留标记，已结算的补投真实结果，其他任务报告中断。
  * 幂等：消息 id 由 taskId 派生（重复写走 addMessage 的幂等分支），标记删了第二次启动什么都不写。
  * 会话对当前 owner 不可读（登录恢复窗口）时：账本行照写（它不经过会话可达性检查），
  * 标记保留并重试，绝不像旧代码那样直接删掉。返回本次补写成功的任务数。
@@ -537,6 +582,34 @@ export async function recoverInterruptedSessionCommandTasks(): Promise<number> {
       // settle 已收口的任务：重启恢复补投真实结局，绝不走中断分支（会把 completed 改写成 failed）。
       await recoverDeferredTerminalResult(ledger, file, marker, locale);
       continue;
+    }
+    // Hydration runs after this sweep. It will either restore the card or
+    // settle it as closed, including expired or unavailable arguments.
+    try {
+      const approvals = getDatabase().getPendingApprovalRepo();
+      const pending = approvals.listByKindAndStatus('tool_approval', 'pending').find(row => {
+        const owner = parkedTaskIdentity(row);
+        return owner?.taskId === marker.taskId && owner.sessionId === marker.sessionId;
+      });
+      if (pending) {
+        holdParkedTask(approvals, pending.id, settleParkedTask);
+        marker.approvalId = pending.id;
+        fs.writeFileSync(file, JSON.stringify(marker));
+        continue;
+      }
+      if (marker.approvalId) {
+        const settled = approvals.getById(marker.approvalId);
+        if (settled?.status === 'approved' || settled?.status === 'rejected') {
+          // A crash after the atomic claim may have left a result but no report.
+          // Only read the ledger. Never dispatch the tool again.
+          const decision = settled.status === 'approved' ? 'already_present'
+            : settled.feedback === 'rejected by user after restart' ? 'declined' : 'closed';
+          await settleParkedTask(settled, decision, id => getDatabase().getMessages(id));
+          continue;
+        }
+      }
+    } catch (error) {
+      logger.warn('Could not match pending task approval', { reason: 'parked_task_lookup_failed', taskId: marker.taskId, error });
     }
     // 账本终态行不依赖会话可读：无论消息写成写不成都先落，别让侧栏永远「运行中」。
     writeInterruptedLedgerRow(ledger, marker, text);

@@ -1,4 +1,9 @@
-import { mkdtempSync, realpathSync, rmSync } from 'node:fs';
+import { resumeSurvivingParkedApproval } from '../../../../src/host/agent/parkedApprovalResume';
+import { computeLedgerArgsSurvival } from '../../../../src/host/agent/parkedApprovalSurvival';
+import { hydrateApprovalGatesAtBoot } from '../../../../src/host/agent/parkedApprovalHydration';
+import { sessionCommandMarkerPath } from '../../../../src/host/services/commandCenter/sessionCommandTaskMarker';
+import { INTERACTION_TIMEOUTS } from '../../../../src/shared/constants';
+import { existsSync, mkdtempSync, realpathSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -260,6 +265,93 @@ describe('lost background approval restart closure (real file-backed SQLite)', (
     expect(await runs.get('delete-task')).toMatchObject({ status: 'cancelled', terminal: { reason: 'approval_lost_on_restart' } });
     expect(await latestProjection()).toEqual({ status: 'interrupted' });
     await recovery.shutdown();
+  });
+
+  const file = () => sessionCommandMarkerPath('delete-task');
+  const messages = () => sessions.getMessages(SESSION).filter(m => m.metadata?.backgroundTaskResult);
+  const status = () => db.prepare("SELECT status FROM background_task_terminal_tasks WHERE id='delete-task'").get();
+  const broadcast = vi.fn();
+  async function parkApproval() {
+    await seedChild('waiting');
+    const args = { command: 'echo reviewed' };
+    sessions.addMessage(SESSION, {
+      id: 'assistant', role: 'assistant', content: '', timestamp: 1022,
+      toolCalls: [{ id: 'review', name: 'Bash', arguments: args }],
+    });
+    approvals.insert({
+      id: 'approval', kind: 'tool_approval', agentId: 'delete-task', agentName: null, coordinatorId: SESSION,
+      submittedAt: 1023, payload: {
+        sessionId: SESSION, nativeRunId: 'delete-task', requestedAt: 1023, tool: 'Bash',
+        toolCallId: 'review', argsRef: { sessionId: SESSION, toolCallId: 'review' },
+        ...computeLedgerArgsSurvival('Bash', args),
+      },
+    });
+    restart();
+    now = 1200;
+    broadcast.mockClear();
+    vi.spyOn(await import('../../../../src/host/task/TaskManager'), 'getTaskManager')
+      .mockReturnValue({ broadcastPersistedMessage: broadcast } as never);
+    await recoverInterruptedSessionCommandTasks();
+  }
+
+  it.each([
+    ['allow', true, 'completed', 'reviewed once'],
+    ['allow', false, 'failed', 'disk full'],
+    ['deny', false, 'cancelled', 'declined'],
+  ] as const)('two boots and competing %s clicks give one %s tool outcome and a %s report', async (response, success, expected, text) => {
+    await parkApproval();
+    restart();
+    await recoverInterruptedSessionCommandTasks();
+    expect(approvals.getById('approval')?.status).toBe('pending');
+    expect(existsSync(file())).toBe(true);
+    expect(messages()).toEqual([]);
+    expect(status()).toBeUndefined();
+    const executeTool = vi.fn(async () => success ? { success, output: text } : { success, error: text });
+    const click = () => resumeSurvivingParkedApproval({
+      requestId: 'approval', now, response,
+      ports: {
+        repo: approvals, durableRunRepository: runs, loadMessages: id => sessions.getMessages(id),
+        resolveWorkingDirectory: () => dir, now: () => now, executeTool,
+        persistToolMessage: async (id, message) => { sessions.addMessage(id, message); },
+      },
+    });
+    await Promise.all([click(), click()]);
+    expect(executeTool).toHaveBeenCalledTimes(response === 'allow' ? 1 : 0);
+    expect(status()).toEqual({ status: expected });
+    expect(messages()).toHaveLength(1);
+    expect(messages()[0]).toMatchObject({
+      id: 'session-task-result-delete-task', content: expect.stringContaining(text),
+      metadata: { backgroundTaskResult: { status: expected } },
+    });
+    expect(messages()[0].metadata?.backgroundTaskInterrupted).toBeUndefined();
+    expect(broadcast).toHaveBeenCalledWith(SESSION, expect.objectContaining({ id: messages()[0].id }));
+    expect(existsSync(file())).toBe(false);
+    expect((await runs.get('delete-task'))?.status).toBe('cancelled');
+  });
+
+  it.each(['expired', 'missing directory', 'later expiry'])('closes without execution on %s', async reason => {
+    await parkApproval();
+    if (reason === 'expired') now += INTERACTION_TIMEOUTS.PARKED_APPROVAL;
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const hydration = hydrateApprovalGatesAtBoot(approvals, now, {
+        durableRunRepository: runs, loadSessionMessages: id => sessions.getMessages(id),
+        resolveWorkingDirectory: () => reason === 'missing directory' ? null : dir,
+        persistToolMessage: async (id, message) => { sessions.addMessage(id, message); },
+      });
+      if (reason === 'later expiry') {
+        expect(hydration.survived).toBe(1);
+        now += INTERACTION_TIMEOUTS.PARKED_APPROVAL;
+        await vi.advanceTimersByTimeAsync(INTERACTION_TIMEOUTS.PARKED_APPROVAL);
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+    await vi.waitFor(() => expect(status()).toEqual({ status: 'cancelled' }));
+    expect(approvals.getById('approval')?.status).toBe('rejected');
+    expect(messages()).toHaveLength(1);
+    expect(messages()[0].content).toContain('not executed');
+    expect(existsSync(file())).toBe(false);
   });
 
   it('child (c) surviving pending tool approval preserves waiting child and marker', async () => {
