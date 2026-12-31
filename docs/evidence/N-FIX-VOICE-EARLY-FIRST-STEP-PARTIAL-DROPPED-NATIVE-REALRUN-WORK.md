@@ -187,6 +187,60 @@ vgreen 318–318, 337–337, 1403–1406
    Duration  36.01s (import 53%, transform 31%, tests 15%, setup 1%)
 ```
 
+### 返修反向变异 1dd6105d-12af-444e-aa47-0cc9343e26be
+
+本节及文末返修记录使用 Linux Node v24.22.3，基于 PR #5553 原头 e7ec0af28b8f83b90424dabf07afec5a2f82f4a1，测试提交 86bf11916ec087b6667e210b5f892f1ab398240a，origin/main 仍为 B。各运行 ID 对应同名临时原始文件，摘录标明行号。未改变生产行为。
+
+`npx vitest run tests/unit/voiceEarlyFirstStep.test.ts tests/unit/voiceNarrationDelivery.test.ts -t 'retries the exact app stop tuple|keeps one exact mismatch retry' --reporter=verbose`
+
+- vr-initial 两项通过。vr-C 只把 `src/shared/constants/voice.ts:510` 的 VOICE_EXACT_SPEECH_MAX_RETRIES 从 1 调成 2。第二次不符应返回原句，实得 undefined。越过两倍播放确认超时后应仍只有两次注入，实得四次。
+- vr-A 只从 `tests/unit/voiceAppStopCases.ts:33` 英文期望中去掉 Ask no question.，模拟测试夹具与生产协议漂移。实际注入仍含该约束，首个三参数断言失败。独立队列用例仍绿。
+- 每次变异后用 cp 从独立备份还原并 cmp 两文件，最后 git diff --exit-code 通过。vr-green 同一命令和断言恢复通过。141 项由 -t 过滤，完整定向运行见 vr-full。
+
+vr-initial 4,86,151,152
+
+```text
+ ✓ tests/unit/voiceNarrationDelivery.test.ts > narration delivery acknowledgement > keeps one exact mismatch retry after a busy rejection 39ms
+ ✓ tests/unit/voiceEarlyFirstStep.test.ts > Voice early first-step open (production path) > retries the exact app stop tuple once before a single silent caption 166ms
+ Test Files  2 passed (2)
+      Tests  2 passed | 141 skipped (143)
+```
+
+vr-C 155,156,179,189,190,198,209,210
+
+```text
+ FAIL  tests/unit/voiceEarlyFirstStep.test.ts > Voice early first-step open (production path) > retries the exact app stop tuple once before a single silent caption
+AssertionError: expected [ [ …(3) ], [ …(3) ], [ …(3) ], …(1) ] to deeply equal [ [ …(3) ], [ …(3) ] ]
+ ❯ tests/unit/voiceAppStopCases.ts:80:45
+ FAIL  tests/unit/voiceNarrationDelivery.test.ts > narration delivery acknowledgement > keeps one exact mismatch retry after a busy rejection
+AssertionError: expected undefined to be '好的，我就停在这里。' // Object.is equality
+ ❯ tests/unit/voiceNarrationDelivery.test.ts:85:24
+ Test Files  2 failed (2)
+      Tests  2 failed | 141 skipped (143)
+```
+
+vr-A 4,154,155,162,163,169,180,181
+
+```text
+ ✓ tests/unit/voiceNarrationDelivery.test.ts > narration delivery acknowledgement > keeps one exact mismatch retry after a busy rejection 9ms
+ FAIL  tests/unit/voiceEarlyFirstStep.test.ts > Voice early first-step open (production path) > retries the exact app stop tuple once before a single silent caption
+AssertionError: expected [ [ …(3) ] ] to deeply equal [ [ …(3) ] ]
+-     "[BACKEND] Say exactly “Calculator is already open. I'll stop here.” with nothing before or after it.",
++     "[BACKEND] Say exactly “Calculator is already open. I'll stop here.” with nothing before or after it. Ask no question.",
+ ❯ tests/unit/voiceAppStopCases.ts:73:45
+ Test Files  1 failed | 1 passed (2)
+      Tests  1 failed | 1 passed | 141 skipped (143)
+```
+
+vr-green 4,86,151,152
+
+```text
+ ✓ tests/unit/voiceNarrationDelivery.test.ts > narration delivery acknowledgement > keeps one exact mismatch retry after a busy rejection 12ms
+ ✓ tests/unit/voiceEarlyFirstStep.test.ts > Voice early first-step open (production path) > retries the exact app stop tuple once before a single silent caption 120ms
+ Test Files  2 passed (2)
+      Tests  2 passed | 141 skipped (143)
+```
+
 ## 收益对照
 
 B 和 A 在相同 T282–305 入口、模拟时钟、成功回执、用户字幕与否认句下测量首个 response.created 至其 response.done。每版一通、一个首答、三帧，两个在 final 前、一个在后。预期拒绝整句。B 错音帧 3/3、错误字幕事件 2 个（增量及最终）、错误消息 1/1。A 分别为 0/3、0、0/1。两边启动均一次。随后 G302–308 的正确重试放行 3/3 帧，正确字幕和消息各一条。这里只计算标记帧，无法由此推算真实语音错误率或端到端延迟。
@@ -286,3 +340,75 @@ N-VOICE-EARLY-FIRST-STEP-PARTIAL-DROPPED-NATIVE-REALRUN 负责真实桌面通话
 - 语言按 VOICE_APP_STOP 英文停止句或 opened 后缀识别，其他使用中文。允许规范化差异后，字幕及存储统一用宿主原句。转写与音频是否一致依赖上游，未独立识别 PCM。
 - heldMs 从首帧到判定，G 的 468 ms 为模拟时间。重试复用现有退避，计数按叙述对象独立于普通拒绝。卡住时避免 watchdog 裸重建绕过检查，已丢弃的 response ID 在本通话保留以挡迟帧。回放的 WebSocket、裁判、启动工具和外部存储为替身，持久化只检查写入边界。
 - 其他可能被改写的固定文案仅列举，未修改。包括 cancel_task 工具结果、delegate_task 工具结果、停止报告和问题提示。
+
+## 返修验收补录
+
+本轮只增加两个独立用例和证据，既有断言未动。测试提交、基线和两个预期失败见上方返修反向变异。原测量窗口与分母保留，没有新增设备读数。
+
+### 通过
+
+- 7972bad7a93bb657、03ee021e0720298a、024acc93d90aeecf。由 `tests/unit/voiceEarlyFirstStep.test.ts:552` 注册 `tests/unit/voiceAppStopCases.ts:55–83`。模拟 Calculator 启动成功，输入 Open Calculator, actually, stop.，连续两次 exact_mismatch。预期与实测均为同一英文指令、同一 :early-stop ID、同一裸原句共注入两次，首次无字幕，第二次后等 10 秒只有一条最终原句字幕，工具仅调用一次。vr-full:165。
+- 024acc93d90aeecf。队列入口 `tests/unit/voiceNarrationDelivery.test.ts:72–88`，先 busy 再连续两次不符。预期与实测均为 busy 后重发，仍有 `src/shared/constants/voice.ts:510` 规定的一次改口重试，第二次不符返回「好的，我就停在这里。」，总注入 3 次，超时后不增加。vr-full:1380。
+- 7972bad7a93bb657、7b78840bcf165d5e 的原错误句、首答和双错回放见 vr-full:292,297,319。4a4fb9c67d721683 的英文、停止、追问、缺转写、XML、打断、超时及用量见 vr-full:298,318,320,329,334,354–356。03ee021e0720298a 的四类原顺序见 vr-full:357–360。输入和断言沿用 G，均符合预期。
+
+`npx vitest run tests/unit/services/voice tests/unit/voiceExactSpeechCall.test.ts tests/unit/voiceNarrationDelivery.test.ts tests/unit/voiceTransportContract.test.ts tests/unit/voiceXmlFallbackCall.test.ts tests/unit/voiceEarlyFirstStep.test.ts tests/unit/voiceWorkTelemetry.test.ts tests/unit/openaiRealtimeTransport.test.ts --reporter=verbose`
+
+vr-full 165,292,297,298,318,319,320,329,334,354,355,356,357,358,359,360,1380,1405,1406
+
+```text
+ ✓ tests/unit/voiceEarlyFirstStep.test.ts > Voice early first-step open (production path) > retries the exact app stop tuple once before a single silent caption 11ms
+ ✓ tests/unit/voiceExactSpeechCall.test.ts > holds the denial, rejects late audio and releases only the retry 320ms
+ ✓ tests/unit/voiceExactSpeechCall.test.ts > accepts normalized opened on first attempt 74ms
+ ✓ tests/unit/voiceExactSpeechCall.test.ts > accepts normalized english on first attempt 79ms
+ ✓ tests/unit/voiceExactSpeechCall.test.ts > accepts normalized stopped on first attempt 57ms
+ ✓ tests/unit/voiceExactSpeechCall.test.ts > caps retries and answers the next turn after caption fallback 49ms
+ ✓ tests/unit/voiceExactSpeechCall.test.ts > blocks extra question 30ms
+ ✓ tests/unit/voiceExactSpeechCall.test.ts > blocks missing final 34ms
+ ✓ tests/unit/voiceExactSpeechCall.test.ts > blocks XML 93ms
+ ✓ tests/unit/voiceExactSpeechCall.test.ts > blocks interrupt 106ms
+ ✓ tests/unit/voiceExactSpeechCall.test.ts > keeps a stalled attempt inside the same retry budget 29ms
+ ✓ tests/unit/voiceExactSpeechCall.test.ts > counts discarded usage 21ms
+ ✓ tests/unit/voiceExactSpeechCall.test.ts > streams ordinary in the original order 2ms
+ ✓ tests/unit/voiceExactSpeechCall.test.ts > streams finished in the original order 2ms
+ ✓ tests/unit/voiceExactSpeechCall.test.ts > streams progress in the original order 2ms
+ ✓ tests/unit/voiceExactSpeechCall.test.ts > streams voice-question:q:0:ask in the original order 2ms
+ ✓ tests/unit/voiceNarrationDelivery.test.ts > narration delivery acknowledgement > keeps one exact mismatch retry after a busy rejection 12ms
+ Test Files  12 passed (12)
+      Tests  275 passed (275)
+```
+
+以下公开检查全部退出 0。10 个 TS 文件通过含 1000 有效行上限的 ESLint。仅解析收据路径。
+
+vr-static 1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23
+
+```text
+npx eslint src/host/services/voice/realtimeTransport.ts src/host/services/voice/voiceExactSpeech.ts src/host/services/voice/voiceNarrationQueue.ts src/host/services/voice/voiceSessionService.ts src/host/services/voice/voiceTelemetry.ts src/shared/constants/voice.ts src/shared/contract/voice.ts tests/unit/voiceAppStopCases.ts tests/unit/voiceExactSpeechCall.test.ts tests/unit/voiceNarrationDelivery.test.ts
+exit=0
+node scripts/host-chinese-error-ratchet.mjs
+[host-chinese-error-ratchet] 扫描 607 个 host 源文件
+[host-chinese-error-ratchet] 中文 error 字面量 current=138 baseline=146
+[host-chinese-error-ratchet] 同步通道桥出站 send 调用 5 个，内联中文 current=0 baseline=0
+[host-chinese-error-ratchet] ✓ 低于基线 8 个；由队列基线单统一处理，单卡未删中文 error 文案时不要改动基线
+exit=0
+node scripts/attention-budget-ratchet.mjs
+[attention-budget-ratchet] 扫描 22 个命中文件、114 个 injectSystemMessage/injectAdvisoryTailMessage 调用
+[attention-budget-ratchet] 本地无守卫静态注入总量 current=86 baseline=86
+[attention-budget-ratchet] 实时语音条件路径 current=103 baseline=103 tolerance=±10%
+[attention-budget-ratchet] ✓ 注入点计数、无守卫静态总量与语音固定开销均未超基线
+exit=0
+npx tsx scripts/check-prompt-gate-evidence.ts --receipt-path
+docs/eval/prompt-receipts/b723dc476b23baf5f0a3562d3795bcfd64db2208dfd0308e98711ba003d81623.json
+exit=0
+npm run typecheck
+
+> code-agent@0.35.0 typecheck
+> node node_modules/typescript7/bin/tsc --noEmit
+
+exit=0
+```
+
+### 失败与未运行
+
+- 预期红例见 vr-C 和 vr-A。首次 npm ci 遇到镜像 HTTP 403 后终止，按仓库设置改用 npm ci --ignore-scripts --replace-registry-host=always --no-audit 与 npm run rebuild-native:system，SQLite smoke 通过。公开检查无遗留失败。
+- 本轮根目录同 vprobe 命令只执行一次，标准输出第 1 行为 `MISSING`。NOT_RUN gates:fast / private-inputs / mini。下游仍须对交付 HEAD 跑完整门。mini 的 mq-focus.py 未运行，云端同范围 Vitest 275 通过、0 失败、0 跳过。无 UI 或浏览器交互变化，Playwright 不适用。
+- 4698d53b4b064d36、7b78840bcf165d5e 的实机部分待 N-VOICE-EARLY-FIRST-STEP-PARTIAL-DROPPED-NATIVE-REALRUN 按设备复验清单执行。未调用付费语音。最终 HEAD CI（含 typecheck）、队列 prompt gate 和收据待核对，每项 CI 只证明该作业明列内容。
