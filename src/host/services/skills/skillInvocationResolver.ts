@@ -38,6 +38,7 @@ const BUILTIN_TRUTHFUL_REPLY_GUIDANCE =
 const BUILTIN_SOURCE_TIMING_GUIDANCE =
   '\n\nTiming from the sources, in the file and in the reply: timing tied to an event ("after the check passes", "once the draft is signed") is stated timing. '
   + 'Write it in the source\'s own terms, never as missing, and never as a date or clock time the source does not give; if only the exact time is open, say only that. '
+  + 'When the source gives a day and an event together ("on Friday, once it is signed"), keep both wherever you give the time, in a table cell, a list or the reply. '
   // 英文把“某日前”写成 by，当天也算进去了，比原文松。旧例子里写的就是 by。
   + 'Keep the qualifier of every date or day (before, by, on, after, not until, no later than, tentatively): "before the 8th" is a limit, not "on the 8th", and not "by the 8th" either, because that lets the 8th itself count; '
   + 'write "by" or "no later than" only when the source includes the day. "Not until the 8th" is the earliest day, never "by the 8th". '
@@ -49,14 +50,14 @@ const BUILTIN_SOURCE_TIMING_GUIDANCE =
   + 'Report a date conflict only when no date can satisfy both statements, or when a source contradicts itself; a planned day that falls before a deadline agrees with that deadline. '
   // 一份简报拿“暂定哪天上线”当成发通知的日子，和计划发通知的那天比，又比出一个假冲突；另两份把条件扩到了材料没说的步骤。
   + 'A date belongs only to the event the source gives it to: "launch tentatively on the 9th, print the badges once the list is final" dates the launch and gives the badges no date, so badges planned for the 8th fit it. '
-  + 'Compare two dates only when both are dates of the same event; a condition without a date has no day to clash with. A condition works the same way: it holds only for the step the source ties it to, and risks, implications and next steps neither extend it to another step nor add a dependency the source does not state. '
+  + 'Compare two dates only when both are dates of the same event; a condition without a date has no day to clash with. A condition works the same way: it holds only for the step the source ties it to, and in risks, implications and next steps write that one step decides, gates or waits for another only where the source says so, quoting it and using its name for the step. '
   // 旧例子写“条件能在那天之前满足就算一致”，等于叫模型替条件找日子，它就把两个人待办的日子当成了条件的日子。
   + 'Something planned for a day that also waits for X ("send on Friday", "send once X is done") is neither a conflict nor a promise: write both, and say it goes ahead that day only if X is done. '
   + 'If the source gives X no completion date, say so and stop there; do not work out whether X will be done in time. Only when the source itself puts X after that day is it a conflict. '
   + 'People own only what the source gives them: taking a task does not make someone the follow-up owner of a related open issue, and raising, proposing or discussing something does not make someone its decision maker or follow-up owner. '
   + 'Keep the assignments the source does make; where it names nobody for that role, write "not assigned" in the table, the pending list and the reply. '
   + 'Owners and deadlines the sources really do not give are still marked as pending; something postponed without a new date has a pending date too, listed with the condition for postponing it. Real conflicts are still reported, '
-  + 'and when the sources do not say whether two events are the same one, say that instead of calling it a conflict or an inconsistency. '
+  + 'and when the sources do not say whether two events are the same one, say that and stop there, without calling it a conflict or an inconsistency and without working out what would follow if they were the same. '
   // 收紧上一句时矫枉过正：同一个人同一项工作的两个日期对不上，也被写成“没说是不是同一件”。
   + 'That last case is only for events the sources name differently: two statements about the same person doing the same work are about one task, and if no date fits both, that is a conflict you report, quoting both.';
 

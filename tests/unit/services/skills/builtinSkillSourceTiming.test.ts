@@ -31,6 +31,8 @@ describe('timing and date limits taken from the sources', () => {
       expect(block).toMatch(/timing tied to an event \([^)]*\) is stated timing/);
       expect(block).toContain('Write it in the source\'s own terms, never as missing, and never as a date or clock time the source does not give');
       expect(block).toContain('if only the exact time is open, say only that');
+      // 真跑出来的第十四处：贴结果的截止只写了“周二”，回复就丢了“验证完”。
+      expect(block).toContain('When the source gives a day and an event together ("on Friday, once it is signed"), keep both wherever you give the time, in a table cell, a list or the reply');
     },
   );
 
@@ -71,7 +73,7 @@ describe('timing and date limits taken from the sources', () => {
       expect(block).toContain('Real conflicts are still reported');
       // 真跑出来的第九处：扩大试用“先往后推”没给新日期，两份纪要的待定行和回复都没列。
       expect(block).toContain('something postponed without a new date has a pending date too, listed with the condition for postponing it');
-      expect(block).toContain('when the sources do not say whether two events are the same one, say that instead of calling it a conflict or an inconsistency');
+      expect(block).toContain('when the sources do not say whether two events are the same one, say that and stop there, without calling it a conflict or an inconsistency and without working out what would follow if they were the same');
     },
   );
 
@@ -82,7 +84,7 @@ describe('timing and date limits taken from the sources', () => {
       const block = await delivered(prompt);
       expect(block).toContain('A date belongs only to the event the source gives it to');
       expect(block).toContain('Compare two dates only when both are dates of the same event; a condition without a date has no day to clash with');
-      expect(block).toContain('it holds only for the step the source ties it to, and risks, implications and next steps neither extend it to another step nor add a dependency the source does not state');
+      expect(block).toContain('it holds only for the step the source ties it to, and in risks, implications and next steps write that one step decides, gates or waits for another only where the source says so, quoting it and using its name for the step');
     },
   );
 
@@ -157,6 +159,7 @@ describe('timing and date limits taken from the sources', () => {
     expect(event).toContain('算来源写了时间，照原话写进“截止”');
     expect(event).toContain('不标待定，也不换算成来源没有的日期或时刻');
     expect(event).toContain('只缺具体时刻就只说缺具体时刻');
+    expect(event).toContain('签和寄分成两条待办，寄的“截止”写全（"周五签完后"），不写成只有"周五"，回复也一样');
     expect(event).toContain('"讨论中""未解决问题""待补充"和回复里提到它也一样，不说成没有时间');
     const limit = lineOf(block, '- 日期带的限定词');
     expect(limit).toContain('照抄，TL;DR 和“截止”一栏也一样');
@@ -176,12 +179,12 @@ describe('timing and date limits taken from the sources', () => {
     expect(lineOf(block, '纪要末尾加一行')).toContain('跟着一件事走的时间不算没写');
     expect(lineOf(block, '纪要末尾加一行')).toContain('"讨论中""未解决问题"里没给的时间、没点名的跟进人也算');
     expect(lineOf(block, '纪要末尾加一行')).toContain('来源说推迟、往后放却没给新日期的事，不论写在哪一节，新日期也算，连同推迟的条件一起写');
-    expect(lineOf(block, '纪要末尾加一行')).toContain('写着"待定""待指定""未指定"的格子都要列进来');
+    expect(lineOf(block, '纪要末尾加一行')).toContain('写着"待定""待指定""未指定"的格子都要列进来，一格一项，带上行号，一格不漏');
     // 真没写的截止和真冲突，回复里也要说，不能只留在文件里。
-    expect(lineOf(block, '回复用用户的语言列出')).toMatch(/这一行的全部待定项，一件不少.*来源自相矛盾的地方也点明/);
+    expect(lineOf(block, '回复用用户的语言列出')).toMatch(/这一行的全部待定项，一件不少，跟进人未指定的每一项都点名是哪件事.*来源自相矛盾的地方也点明/);
     // 回复照搬文件里的截止：来源只说哪天做，不能说成“不晚于那天”。
-    expect(lineOf(block, '回复里提到待办时间')).toContain('照搬"截止"一栏，不加来源没有的限定词');
-    expect(lineOf(block, '回复里提到待办时间')).toContain('来源说"某日前"，英文写 before，不写 by');
+    expect(lineOf(block, '回复里写待办就一条一行')).toContain('写事项、负责人和"截止"一栏的原文，不把两条并成一句，不加来源没有的限定词');
+    expect(lineOf(block, '回复里写待办就一条一行')).toContain('来源说"某日前"，英文写 before，不写 by');
   });
 
   it('the research skill checks the limit words of each date and compares two dates before calling them a conflict', async () => {
@@ -191,7 +194,10 @@ describe('timing and date limits taken from the sources', () => {
     const compare = lineOf(block, '两处时间说法不同');
     expect(compare).toContain('先看两个日期写的是不是同一件事，不拿一件事的日期去比另一件事');
     expect(compare).toContain('是同一件事，再看有没有一天能同时满足');
-    expect(compare).toContain('条件只管材料说它管的那一步，产品含义、风险和下一步里也一样，不扩到别的步骤，不补材料没写的先后依赖');
+    // 真跑出来的第十五处：产品含义写“兜底是否成立决定能不能开放试用”，相关待办写成“测试的前置工作”，材料都没这么说。
+    expect(compare).toContain('条件不挪到别的步骤上用');
+    expect(compare).toContain('先在材料里找到把甲和乙说在一起的那句话，照它写，乙用那句话里的叫法；找不到这样一句，就只写甲本身的情况，不说它影响哪一步，也不排先后');
+    expect(compare).toContain('这些核对要求是给你用的，不抄进正文');
     expect(compare).toContain('有就是一致，两处都照原话写，不列为冲突或待定');
     expect(compare).toContain('一处写“条件满足后再做”，另一处写了计划哪天做，也不是冲突：两处照写，写明到那天条件满足了才做');
     expect(compare).toContain('每个条件单独写一行：条件的原话，加上材料给这个条件本身写的完成日期，没给就写“材料没写完成日期”，到此为止，不推算来不来得及');
@@ -200,10 +206,9 @@ describe('timing and date limits taken from the sources', () => {
     expect(compare).toContain('没有，或者同一份材料自相矛盾，才写成冲突');
     expect(compare).toContain('两件事是不是同一件，材料没写就写“材料没写明是不是同一件”');
     // 真跑出来的第四处：没写明是不是同一件，brief 的风险一栏却写“时点不一致”。
-    expect(compare).toContain('标题和状态栏也不写成冲突，不写成“时点不一致”“以哪份为准”');
+    expect(compare).toContain('到此为止，不推想“如果是同一件”会怎样；标题和状态栏也不写成冲突，不写成“日期对不上”“时点不一致”“以哪份为准”');
     expect(compare).toContain('这条只用于两处叫法不同的事');
     expect(compare).toContain('两处写的是同一个人做同一项工作，就是同一件事，没有哪一天能同时满足就写成冲突，两处原话都列出来');
-    expect(compare).toContain('只有两处都给它写了日期、又没有哪一天能同时满足时，才补一句“如果是同一件，日期对不上”；有一处只写了条件、没写日期，就没有对不上的日期，不补这一句');
     // 真没写的照旧算缺口。
     expect(lineOf(block, '7. 收尾回复')).toContain('只把真正没写的细节算作缺口');
   });
