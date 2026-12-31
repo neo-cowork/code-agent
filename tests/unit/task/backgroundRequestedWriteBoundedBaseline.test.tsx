@@ -18,6 +18,12 @@ import React from 'react';
 import { cleanup, render } from '@testing-library/react';
 import type { Message, ToolCall } from '../../../src/shared/contract';
 import type { Task } from '../../../src/shared/contract/backgroundTask';
+import { captureWorkspaceSnapshot } from '../../../src/host/agent/workspaceSnapshot';
+import { requestedFormatMentions } from '../../../src/host/agent/runtime/deliverableDiskCheck';
+import { asksToRewrite } from '../../../src/host/agent/runtime/gluedFileNames';
+import { analyzeRequestedOutputs } from '../../../src/host/agent/runtime/requestedOutputs';
+import { checkBackgroundWrites } from '../../../src/host/task/requestedOutputSlots';
+import { checkUndeclaredWrites } from '../../../src/host/task/undeclaredBackgroundWrites';
 import type { TaskManagerEvent } from '../../../src/host/task/taskManagerTypes';
 
 const host = vi.hoisted(() => ({
@@ -491,6 +497,41 @@ const originalCsv = 'owner,action\nAlex,Send draft\n';
 const changedCsv = 'action,owner\nSend draft,Alex\n';
 const oldCsv = 'action,owner\nOld task,Avery\n';
 const digest = (value: string | Buffer) => createHash('sha256').update(value).digest('hex');
+
+describe('undeclared receipt decisions on disk', () => {
+  it.each([
+    { request: 'Turn camera.jpg into a product showcase image', name: camera, reason: 'unrequested_rewrite' },
+    { request: '把 camera.jpg 缩小后直接覆盖原图 camera.jpg', name: camera, reason: 'explicit_edit' },
+    { request: both, name: actions, reason: 'missing_format' },
+  ])('$reason', ({ request, name, reason }) => {
+    host.workspace = mkdtempSync(join(tmpdir(), 'undeclared-'));
+    const path = join(host.workspace, name);
+    const photo = name === camera;
+    if (photo) writeFileSync(path, readFileSync('tests/fixtures/background-output/camera.jpg'));
+    const runBaseline = captureWorkspaceSnapshot(host.workspace);
+    const timestamp = Date.now() - 100;
+    const messages: Message[] = [
+      { id: 'u', role: 'user', content: request, timestamp },
+      { id: 'a', role: 'assistant', content: '', timestamp,
+        toolCalls: [{ id: 'w', name: 'Write', arguments: { file_path: path } }] },
+      { id: 'r', role: 'tool', content: '', timestamp,
+        toolResults: [{ toolCallId: 'w', success: true, metadata: { outputPath: path } }] },
+    ];
+    writeFileSync(path, photo ? readFileSync('tests/fixtures/background-output/edited.jpg') : originalCsv);
+    const input = { messages, workingDirectory: host.workspace, delegatedRequest: request, runBaseline, finalText: '' };
+    if (photo) {
+      expect(asksToRewrite(request, name, [name], analyzeRequestedOutputs(request))).toBe(reason === 'explicit_edit');
+    } else {
+      expect(requestedFormatMentions(request).map(item => item.format)).toContain('pdf');
+    }
+    const decision = checkUndeclaredWrites(input, [{ id: name, path, start: photo ? 'present' : 'absent' }], timestamp);
+    expect(decision.reason).toBe(reason);
+    const receipt = checkBackgroundWrites(input, undefined, timestamp);
+    expect(receipt).toEqual(decision.receipt);
+    if (reason === 'explicit_edit') expect(receipt?.files.map(file => file.path)).toEqual([path]);
+    else expect(receipt).toBeUndefined();
+  });
+});
 
 describe.each([true, false])('delegate_task empty final bound=%s', bound => {
   it.each(bound ? cases : [...cases, ...variants])('$leg', async ({ leg, request, inputs, outputs, writes, expected }) => {
