@@ -59,12 +59,10 @@ describe('facts taken from a transcript', () => {
 
   it('names what “this” refers to when somebody takes a task without a time', () => {
     const text = '周会\n\n[00:00:05] 唐薇：有几条合同编号对不上，原因没查清。\n[00:00:12] 罗川：这个问题我来跟。\n[00:00:20] 唐薇：各部门的培训我来安排。\n[00:00:31] 罗川：周五我来发通知。\n';
-    const notes = only({ name: 'talk.txt', text }, 'no_time');
-    expect(notes).toHaveLength(2);
-    expect(notes[0]).toContain('“这个问题我来跟”（说的是“有几条合同编号对不上，原因没查清”）没有写时间');
-    expect(notes[1]).toContain('“各部门的培训我来安排”没有写时间');
+    expect(only({ name: 'talk.txt', text }, 'follow_up')).toEqual([expect.stringContaining('“这个问题我来跟”（说的是“有几条合同编号对不上，原因没查清”）没有写时间')]);
+    expect(only({ name: 'talk.txt', text }, 'no_time')).toEqual([expect.stringContaining('“各部门的培训我来安排”没有写时间')]);
     const dated = [{ name: 'plan.md', text: '# 计划\n\n- 12 月 18 日做各部门培训。\n' }];
-    expect(only({ name: 'talk.txt', text }, 'no_time', dated)).toHaveLength(1);
+    expect(only({ name: 'talk.txt', text }, 'no_time', dated)).toEqual([]);
   });
 });
 

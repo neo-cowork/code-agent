@@ -29,7 +29,7 @@ interface OutputLine {
   file?: string;
   location: string;
   text: string;
-  /** 这一行归在哪个小标题下；小标题自己的这一项是空串 */
+  /** 这一行归在哪个小标题下；小标题和表头是栏目名，不是陈述，这一项是空串 */
   section?: string;
   /** 给模型看的写法，和原文不一样时才有 */
   shown?: string;
@@ -58,6 +58,9 @@ const REVIEWED_LINES: Partial<Record<SourceNoteKind, RegExp>> = {
   proposal: /同意|赞成|认可|共识|拍板|已(?:达成|通过|决定|定)|\b(?:agree\w*|consensus|approv\w*|accept\w*|decid\w*|decisions?|settled)\b/iu,
   not_done: /失败|没通过|未通过|出错|报错|原因|复现|\b(?:fail\w*|errors?|broken|root causes?|reproduc\w*|diagnos\w*)\b/iu,
 };
+const PEOPLE_KINDS: ReadonlySet<SourceNoteKind> = new Set(['agreement', 'proposal']);
+
+const TABLE_RULE_RE = /^\s*\|?(?:\s*:?-{3,}:?\s*\|?)+\s*$/u;
 const HEADING_RE = /^#{1,6}\s+(\S.*)$/u;
 /** 放进这种小节就等于说它定了：决策表里直接写“保留旧入口”，行里不会再有“同意”“共识”这类词。 */
 const DECIDED_SECTION_RE = /已(?:达成|决定|定)|决策|决定|定下|\b(?:decisions?|decided|agreed|settled)\b/iu;
@@ -120,15 +123,28 @@ function sameCount(note: SourceNote): RegExp | undefined {
   return count ? new RegExp([`(?<!\\d)${count}(?!\\d)`, ...(words ? [words[0], `\\b${words[1]}\\b`] : [])].join('|'), 'iu') : undefined;
 }
 
+/** 供应商偶尔会挂住一批请求；没答上来的那一票不补，写错的地方就漏过去了。 */
 async function askQuickModel(prompt: string, signal: AbortSignal): Promise<string | null> {
-  const limited = AbortSignal.any([signal, AbortSignal.timeout(SOURCE_FACT_REVIEW.CALL_TIMEOUT_MS)]);
-  const result = await quickTask(prompt, SOURCE_FACT_REVIEW.MAX_OUTPUT_TOKENS, limited, { literalText: true });
-  return result.success ? result.content ?? null : null;
+  for (let attempt = 0; attempt < SOURCE_FACT_REVIEW.CALL_ATTEMPTS && !signal.aborted; attempt += 1) {
+    const limited = AbortSignal.any([signal, AbortSignal.timeout(SOURCE_FACT_REVIEW.CALL_TIMEOUT_MS)]);
+    const result = await quickTask(prompt, SOURCE_FACT_REVIEW.MAX_OUTPUT_TOKENS, limited, { literalText: true });
+    if (result.success && result.content) return result.content;
+  }
+  return null;
 }
 
-function factBlock(note: SourceNote): string {
-  const own = note.ownWords ? `\n${note.speaker}自己还说过${note.ownWords}。成品里写${note.speaker}说了、提出了、要做这些，算合。` : '';
-  return `<fact>\n${note.source} 第 ${note.line} 行：${note.text}${own}\n</fact>`;
+/**
+ * 一次只问一条事实，但挨得近的事实互相牵连：只给“林青同意周然那句”，快模型会把写对了的
+ * “林青自己的提议没有人回应”也当成写反；只给“6 条还没测”，会把另外两份真读不出来的表也当成写错。
+ * 所以谁提的、谁同意的几条互相带上，再带上这一条的 alsoTrue。
+ */
+function factBlock(note: SourceNote, notes: readonly SourceNote[] = []): string {
+  const related = PEOPLE_KINDS.has(note.kind)
+    ? notes.filter((other) => other !== note && other.source === note.source && PEOPLE_KINDS.has(other.kind)).map((other) => `- ${other.text}`)
+    : [];
+  if (note.alsoTrue) related.push(`- ${note.alsoTrue}`);
+  const known = related.length > 0 ? `\n材料里这几处也是对的，照它们写的算合：\n${related.join('\n')}` : '';
+  return `<fact>\n${note.source} 第 ${note.line} 行：${note.text}\n</fact>${known}`;
 }
 
 /** 去掉空白和标点再比，引号、全角半角不影响。 */
@@ -183,7 +199,7 @@ async function twoOfThree(
 
 const listedAsDecided = (line: OutputLine): boolean => DECIDED_SECTION_RE.test(line.section ?? '') && /\p{L}/u.test(line.text);
 
-/** 谁提的、谁同意的写在正文里；小标题只是栏目名（“已达成”），不单独拿来核。 */
+/** 谁提的、谁同意的写在正文里；小标题和表头只是栏目名（“已达成”“决策人”），不单独拿来核。 */
 function mayContradict(line: OutputLine, note: SourceNote, about: RegExp): boolean {
   if (note.kind === 'not_done') {
     return about.test(line.text) && (sameCount(note)?.test(line.text.replace(LIST_NUMBER_RE, '')) ?? true) && !isVerbatim(line.text, note.original);
@@ -192,11 +208,11 @@ function mayContradict(line: OutputLine, note: SourceNote, about: RegExp): boole
   return (note.kind === 'proposal' && listedAsDecided(line)) || (about.test(line.text) && !isVerbatim(line.text, note.original));
 }
 
-function contradictionsOf(note: SourceNote, all: readonly OutputLine[], about: RegExp, ask: AskModel, signal: AbortSignal): Promise<SourceFactIssue[]> {
+function contradictionsOf(note: SourceNote, notes: readonly SourceNote[], all: readonly OutputLine[], about: RegExp, ask: AskModel, signal: AbortSignal): Promise<SourceFactIssue[]> {
   const lines = all.filter((line) => mayContradict(line, note, about))
-    .map((line) => (note.kind === 'proposal' && listedAsDecided(line) ? { ...line, shown: `（写在“${line.section}”一节）${line.text}` } : line));
+    .map((line) => (note.kind === 'proposal' && listedAsDecided(line) ? { ...line, shown: `（写在“${line.section}”一节，等于说这件事已经定了）${line.text}` } : line));
   const byId = new Map(lines.map((line) => [line.id, line]));
-  return twoOfThree(note, lines, ask, signal, `${CONTRADICTION_PROMPT}\n\n${factBlock(note)}`, (answer) => parseContradictions(answer, byId, note));
+  return twoOfThree(note, lines, ask, signal, `${CONTRADICTION_PROMPT}\n\n${factBlock(note, notes)}`, (answer) => parseContradictions(answer, byId, note));
 }
 
 function mergedEventsOf(note: SourceNote, pair: NonNullable<SourceNote['pair']>, all: readonly OutputLine[], ask: AskModel, signal: AbortSignal): Promise<SourceFactIssue[]> {
@@ -242,9 +258,10 @@ async function reviewAgainstSourceNotes(input: {
   };
   for (const file of input.files) {
     let section: string | undefined;
-    for (const line of file.lines) {
+    for (const [index, line] of file.lines.entries()) {
       const heading = HEADING_RE.exec(line.text.trim())?.[1];
-      add('F', line.text, line.location, { file: file.path, section: heading ? '' : section });
+      const columnNames = TABLE_RULE_RE.test(file.lines[index + 1]?.text ?? '');
+      add('F', line.text, line.location, { file: file.path, section: heading || columnNames ? '' : section });
       section = heading ?? section;
     }
   }
@@ -255,7 +272,7 @@ async function reviewAgainstSourceNotes(input: {
 
   const jobs = input.notes.flatMap((note) => {
     const about = REVIEWED_LINES[note.kind];
-    if (about) return [() => contradictionsOf(note, all, about, ask, input.signal)];
+    if (about) return [() => contradictionsOf(note, input.notes, all, about, ask, input.signal)];
     const { pair } = note;
     if (pair) return [() => mergedEventsOf(note, pair, all, ask, input.signal)];
     return OMISSION_KINDS.has(note.kind) && reply ? [() => omissionOf(note, reply, ask, input.signal)] : [];

@@ -125,13 +125,20 @@ describe('source fact review', () => {
   });
 
   // en/r36s-research-1 第 37 行写的是对的，被当成“把提出的人写反了”退回去两次。
-  it('tells the model what the agreeing person said on their own account', async () => {
+  // en/r36-meeting-1 第 13 行同理：写了“林青自己的提议没有人接话”，被当成漏了林青的“同意”。
+  it('gives the model the other facts about the same people, so a line that states them is not read as a contradiction', async () => {
     const prompts: string[] = [];
     await review({
       sources: ['transcript.txt'], output: ['- Lin Qing proposed keeping the old entry; it is not a decision or consensus.'],
       answer: (prompt) => { prompts.push(prompt); return ''; },
     });
-    expect(prompts.find((prompt) => prompt.includes('说的“同意”'))).toContain('林青自己还说过“旧入口可以先留着。我周二按回退指引走一遍”。成品里写林青说了、提出了、要做这些，算合。');
+    const agreement = prompts.find((prompt) => /<fact>[^<]*说的“同意”/.test(prompt)) ?? '';
+    const known = agreement.slice(agreement.indexOf('</fact>'));
+    expect(known).toContain('这几处也是对的，照它们写的算合：');
+    expect(known).toContain('“旧入口可以先留着”是 林青 [00:00:31] 提出来的，紧接着没有人表态');
+    expect(known).toContain('林青自己还说过“旧入口可以先留着。我周二按回退指引走一遍”');
+    const proposal = prompts.find((prompt) => /<fact>[^<]*提出来的/.test(prompt)) ?? '';
+    expect(proposal.slice(proposal.indexOf('</fact>'))).toContain('说的“同意”接的是上一句');
   });
 
   // 和 en/r35-meeting-3 第 20 行同一类，只是行里没有 accepted 这类词。
@@ -139,13 +146,25 @@ describe('source fact review', () => {
     const prompts: string[] = [];
     const { result } = await review({
       sources: ['transcript.txt'],
-      output: ['## 已达成（来源明确说定了的）', '|---|---|', '| 2 | 旧入口可以先留着 | 林青 |', '## 讨论中', '| D1 | 旧入口可以先留着 | 林青 |'],
-      answer: (prompt, fact) => { prompts.push(prompt); return about(fact, '提出来的', 'F3 | 旧入口可以先留着 | 不合 | 没有人表态，不是决定'); },
+      output: ['## 已达成（来源明确说定了的）', '| # | 决策内容 | 决策人 |', '|---|---|---|', '| 2 | 旧入口可以先留着 | 林青 |', '## 讨论中', '| D1 | 旧入口可以先留着 | 林青 |'],
+      answer: (prompt, fact) => { prompts.push(prompt); return about(fact, '提出来的', 'F4 | 旧入口可以先留着 | 不合 | 没有人表态，不是决定'); },
     });
-    const shown = prompts.filter((prompt) => prompt.includes('提出来的'));
-    expect(shown[0]).toContain('F3: （写在“已达成（来源明确说定了的）”一节）| 2 | 旧入口可以先留着 | 林青 |');
-    for (const absent of ['F1:', 'F2:', 'F4:', 'F5:']) expect(shown[0]).not.toContain(absent);
-    expect(result?.prompt).toContain('out.md 第 3 行“| 2 | 旧入口可以先留着 | 林青 |”：没有人表态，不是决定');
+    const shown = prompts.filter((prompt) => /<fact>[^<]*提出来的/.test(prompt));
+    expect(shown[0]).toContain('F4: （写在“已达成（来源明确说定了的）”一节，等于说这件事已经定了）| 2 | 旧入口可以先留着 | 林青 |');
+    for (const absent of ['F1:', 'F2:', 'F3:', 'F5:', 'F6:']) expect(shown[0]).not.toContain(absent);
+    expect(result?.prompt).toContain('out.md 第 4 行“| 2 | 旧入口可以先留着 | 林青 |”：没有人表态，不是决定');
+  });
+
+  // en/r35-research-3 第 13 行：标题写“旧表导入失败”和“剩下的 6 条”，说的是两件事。
+  it('tells the model about the failure the sources do report, next to the items that are only untested', async () => {
+    await writeFile(at('transcript.txt'), `${TRANSCRIPT}[00:01:10] 方舟：昨天还有两份旧表没读出来。\n`);
+    const prompts: string[] = [];
+    await review({
+      sources: ['transcript.txt', 'weekly.md'], output: ['- Old-format import failures and the 6 remaining tests'],
+      answer: (prompt) => { prompts.push(prompt); return ''; },
+    });
+    const asked = prompts.find((prompt) => /<fact>[^<]*还没做/.test(prompt)) ?? '';
+    expect(asked.slice(asked.indexOf('</fact>'))).toContain('transcript.txt 第 7 行“昨天还有两份旧表没读出来”确实没成功。写有东西失败、读不出来，没有说就是上面这几条的，都对');
   });
 
   // zh/r35-research-3 的第 69、72 行，和同一份材料写对了的 zh/r35-research-2。
@@ -210,6 +229,14 @@ describe('source fact review', () => {
     expect((await omission('R3')).result).toBeUndefined();
   });
 
+  // r35 中英文两份对照纪要：“这个问题我来跟”没有截止可言，回复没提不算漏。
+  it('does not ask the reply to mention that following up an open problem has no date', async () => {
+    await writeFile(at('transcript.txt'), '周会｜2026-12-11\n\n[00:00:05] 唐薇：有几条合同编号对不上。\n[00:00:12] 罗川：这个问题我来跟。\n');
+    expect((await review({ sources: ['transcript.txt'], output: ['# Minutes'], answer: () => '没有' })).asked).toEqual([]);
+    await writeFile(at('transcript.txt'), '周会｜2026-12-11\n\n[00:00:05] 唐薇：各部门的培训我来安排。\n');
+    expect((await review({ sources: ['transcript.txt'], output: ['# Minutes'], answer: () => '没有' })).result?.prompt).toContain('回复没有告诉用户这件事没给时间');
+  });
+
   it('gives up quietly when the quick model is unavailable, and stops after the repair budget', async () => {
     const broken = await review({ sources: ['weekly.md'], output: ['6 failures'], answer: () => null });
     expect(broken.result).toBeUndefined();
@@ -252,6 +279,16 @@ describe('source fact review', () => {
       const gate = await close('已生成 `out.md`，其中 6 条测试失败。');
       expect(gate).toMatchObject({ action: 'repair', kind: 'source', files: [] });
       expect(deliveryRepairReminder(gate)?.()).toContain('这几处都在回复里，文件不用改');
+    });
+
+    it('asks again when one call is lost, so a dropped answer does not hide the contradiction', async () => {
+      let calls = 0;
+      quickTask.mockImplementation(async (prompt: string) => {
+        calls += 1;
+        if (calls % 2 === 1) return { success: false, error: 'QUICK_MODEL_TIMEOUT' };
+        return { success: true, content: prompt.includes('还没做') ? 'F2 | 失败 | 不合 | 材料没有说它失败' : '无' };
+      });
+      expect((await close('已生成 `out.md`。')).action).toBe('repair');
     });
 
     it('lets the run finish when the quick model fails', async () => {

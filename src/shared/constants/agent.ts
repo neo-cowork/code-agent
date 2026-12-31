@@ -297,6 +297,8 @@ export const SOURCE_FACT_REVIEW = {
   MAX_QUOTE_MARGIN_CHARS: 40,
   /** 单次提问的上限：一次没回来就当弃权，不拖住整轮 */
   CALL_TIMEOUT_MS: 10_000,
+  /** 单次提问没答上来时一共试几次 */
+  CALL_ATTEMPTS: 2,
   /** 原文里相邻两字有这么大比例出现在这一行里，就算照抄 */
   QUOTE_SIMILARITY: 0.85,
 } as const;

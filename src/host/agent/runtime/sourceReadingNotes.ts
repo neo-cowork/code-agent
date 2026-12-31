@@ -18,7 +18,7 @@ export interface SourceText {
 
 export type SourceNoteKind =
   | 'agreement' | 'proposal' | 'arrangement' | 'prerequisite' | 'event_timing' | 'undated' | 'look_alike'
-  | 'date' | 'not_done' | 'no_time' | 'no_new_date';
+  | 'date' | 'not_done' | 'no_time' | 'follow_up' | 'no_new_date';
 
 export interface SourceNote {
   kind: SourceNoteKind;
@@ -31,8 +31,8 @@ export interface SourceNote {
   speaker?: string;
   /** look_alike 才有：带条件的那句，和另一份材料里带日期的那句 */
   pair?: { conditional: string; dated: string; date: string };
-  /** agreement 才有：同意的人自己说过的别的话。写成这个人提出的没有错，不能当成把提出的人写反了 */
-  ownWords?: string;
+  /** 只给收尾核对用：材料里和这一条挨得很近、但同样是对的事，成品照着写不能算写反 */
+  alsoTrue?: string;
 }
 
 interface SourceLine {
@@ -74,6 +74,8 @@ const NOT_DONE_RE = /待(?:补测|测试?|核对|核实|确认|复核|验证|审
 const FAILED_RE = /失败|未通过|没通过|不通过|报错|没读出来|\bfail(?:s|ed|ure|ures|ing)?\b/iu;
 
 const TAKES_TASK_RE = /我来(?!说|讲|看看)\S|我(?:负责|安排|跟进)|由\s*\S{1,12}?(?:负责|安排|跟进|处理|牵头)|\bi(?:'ll| will| can take)\b|\bassigned to\b/iu;
+/** 盯一个还没弄清的问题，和有交付时间的待办不是一回事：读的时候照样提醒，收尾不要求回复专门说它没给时间。 */
+const FOLLOW_UP_RE = /(?:跟(?:进|踪|一下)?|盯(?:着|一下)?)[。.!！\s]*$|\b(?:follow(?:ing)? up|look(?:ing)? into|keep an eye)\b/iu;
 const POSTPONE_RE = /往后推|推迟|延后|延期|顺延|\b(?:postpone[ds]?|push(?:ed)? back|defer(?:red)?)\b/iu;
 
 /** “这个问题我来跟”自己没说是哪个问题，要把前一句带上才看得懂。 */
@@ -165,6 +167,11 @@ function takenUpLater(proposed: string, proposer: string | undefined, later: rea
     && sentences(turn.body).some((sentence) => sentence.toLowerCase().includes(word) && !IF_RE.test(sentence)));
 }
 
+function alsoSaid(entry: SourceLine, turns: readonly SourceLine[]): string | undefined {
+  const own = turns.filter((turn) => turn.speaker === entry.speaker && !AGREEMENT_RE.test(turn.body)).map((turn) => quote(turn.body)).join('');
+  return own ? `${entry.speaker}自己还说过${own}。写${entry.speaker}说了、提出了、要做这些，都对。` : undefined;
+}
+
 function agreementNotes(copy: NoteCopy, lines: readonly SourceLine[]): DraftNote[] {
   const notes: DraftNote[] = [];
   const turns = lines.filter((entry) => entry.speaker);
@@ -176,7 +183,7 @@ function agreementNotes(copy: NoteCopy, lines: readonly SourceLine[]): DraftNote
       notes.push({
         kind: 'agreement', line: entry.line,
         text: copy.agreement(speakerTag(entry), agreed[1], speakerTag(previous), quote(previous.body), entry.speaker ?? '', conditional),
-        ownWords: turns.filter((turn) => turn.speaker === entry.speaker && !AGREEMENT_RE.test(turn.body)).map((turn) => quote(turn.body)).join(''),
+        alsoTrue: alsoSaid(entry, turns),
       });
     }
     const next = turns[index + 1];
@@ -263,6 +270,7 @@ function statusNotes(copy: NoteCopy, lines: readonly SourceLine[], others: reado
     return [{
       kind: 'not_done', line: entry.line,
       text: copy.notDone(quote(clause)) + (failure ? copy.failedElsewhere(failure, quote(failure.sentence)) : ''),
+      alsoTrue: failure && `${failure.name} 第 ${failure.line} 行${quote(failure.sentence)}确实没成功。写有东西失败、读不出来，没有说就是上面这几条的，都对；失败和这几条并列写成两件事，也对。`,
     }];
   }));
 }
@@ -276,11 +284,11 @@ function missingTimeNotes(copy: NoteCopy, lines: readonly SourceLine[], sources:
     // 别处给这件事写了日期，就不是没给时间。“培训我来安排”说的是培训，取认领的话前面那截。
     if (datedMention([task.slice(0, TAKES_TASK_RE.exec(task)?.index) || task], sources)) return [];
     const previous = BACK_REFERENCE_RE.test(task) ? lines[index - 1] : undefined;
-    return [{ kind: 'no_time', line: entry.line, text: copy.noTime(quote(task), previous && quote(previous.body)) }];
+    return [{ kind: FOLLOW_UP_RE.test(task) ? 'follow_up' : 'no_time', line: entry.line, text: copy.noTime(quote(task), previous && quote(previous.body)) }];
   }));
 }
 
-type DraftNote = Pick<SourceNote, 'kind' | 'line' | 'text' | 'pair' | 'ownWords'>;
+type DraftNote = Pick<SourceNote, 'kind' | 'line' | 'text' | 'pair' | 'alsoTrue'>;
 
 interface NoteCopy {
   agreement(who: string, word: string, previous: string, said: string, name: string, conditional: boolean): string;
