@@ -558,7 +558,8 @@ describe.each([true, false])('delegate_task empty final bound=%s', bound => {
     const checks = host.logger.info.mock.calls.map(call => call[1]).filter(data => data?.event === 'deliverable_slot_check');
     expect(checks).toHaveLength(bound ? outputs.length : 0);
     if (!bound) expect(host.logger.info).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({ event: 'deliverable_binding_absent' }));
-    if (process.env.NEO_OUTPUT_EVIDENCE) process.stdout.write(JSON.stringify({ leg, request, bound, before, after, checks, event: result.event.type,
+    const decision = host.logger.info.mock.calls.find(call => call[1]?.event === 'deliverable_undeclared_check')?.[1];
+    if (process.env.NEO_OUTPUT_EVIDENCE) process.stdout.write(JSON.stringify({ leg, request, bound, decision, before, after, checks, event: result.event.type,
       requestedWrite: (result.event.data as { requestedWrite?: { files: { path: string }[] } }).requestedWrite?.files.map(file => basename(file.path)),
       status: result.stored.status, refs: result.stored.outputRefs.map(ref => ref.label), card: result.parentChat }) + '\n');
   });

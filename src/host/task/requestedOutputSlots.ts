@@ -3,6 +3,7 @@ import { basename, extname, relative, resolve, sep } from 'node:path';
 import { appendRequestedNoneProduced, runTouchedPathValues } from '../agent/runtime/deliverableDiskCheck';
 import { stateAtRunStart } from '../agent/runtime/deliverableProducedFiles';
 import { isPathWithinRoot } from '../runtime/workspaceScope';
+import { checkUndeclaredWrites } from './undeclaredBackgroundWrites';
 import { createLogger } from '../services/infra/logger';
 
 const logger = createLogger('RequestedOutputSlots');
@@ -143,7 +144,18 @@ function candidates(input: Check, binding: RequestedOutputs, since: number) {
 export function checkBackgroundWrites(input: Check, binding?: RequestedOutputs, since?: number) {
   if (!binding) {
     logger.info('close-out: no requested output binding', { event: 'deliverable_binding_absent', taskId: input.taskId });
-    return appendRequestedNoneProduced({ claims: [], missing: [], evidenceRefs: [] }, input).requestedWrite;
+    let available: ReturnType<typeof candidates> | undefined;
+    try {
+      // Match verifyRequestedWrites' 50 ms allowance for coarse filesystem timestamps.
+      if (since) available = candidates(input, { inputs: [], outputs: [] }, since - 50);
+    } catch {
+      // An unreadable workspace cannot establish delivery.
+    }
+    const { reason, receipt } = checkUndeclaredWrites(input, available, since);
+    logger.info('close-out: undeclared outputs', {
+      event: 'deliverable_undeclared_check', taskId: input.taskId, outcome: receipt?.outcome ?? 'unverified', reason,
+    });
+    return receipt;
   }
   if (binding.readOnly && binding.outputs.length === 0) {
     logger.info('close-out: skipped requested output check for read-only task', {
