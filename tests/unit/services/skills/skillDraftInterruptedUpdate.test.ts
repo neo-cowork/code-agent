@@ -191,3 +191,26 @@ it('ignores a symlink posing as an interrupted backup', async () => {
   await expect(fs.stat(target())).rejects.toMatchObject({ code: 'ENOENT' });
   expect(await fs.readdir(other)).toEqual(['original.md', 'replacement.tmp']);
 });
+
+it('W2 discovery cleans the published backup before the queue records acceptance', async () => {
+  const { backup, before, draft, ledger } = await interrupt('backup');
+  const published = await fs.readFile(target());
+  const marker = path.join(root, 'skill-drafts', draft.id, 'installing.json');
+  const { acceptedAt } = JSON.parse(await fs.readFile(marker, 'utf8'));
+  expect(acceptedAt).toBeGreaterThan(0);
+  expect(await fs.readdir(backup)).toContain('replacement.tmp');
+
+  vi.resetModules();
+  expect(await discover()).toMatchObject({ description: 'Weekly brief new' });
+  // Check cleanup before listing can recover the same folder.
+  expect(await fs.readdir(backup)).toEqual(['original.md']);
+  expect(await fs.readFile(path.join(backup, 'original.md'))).toEqual(before);
+  expect(await fs.readFile(target())).toEqual(published);
+
+  const { listSkillDrafts } = await queue();
+  expect(await listSkillDrafts()).toEqual([]);
+  expect(JSON.parse(await fs.readFile(ledger, 'utf8'))).toContainEqual({
+    patternKey: 'new', skillName: name, acceptedAt,
+    installedSha256: createHash('sha256').update(published).digest('hex'),
+  });
+});
