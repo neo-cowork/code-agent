@@ -302,6 +302,18 @@ describe('SessionCommandCenter holds settle while the child own background shell
     expect(h.woken[0].resultText).toBe('后台命令已结束，但没有成功完成。没有输出内容。');
   });
 
+  it('says that the held shell stopped at its time limit', async () => {
+    const h = current = await harness();
+    const shellId = startShell('echo copied; sleep 30', 300);
+    h.callBash(shellId, 'call-bg');
+    h.complete('The command is running.');
+    expect(h.status()).toBe('running');
+    await waitFor(() => h.woken.length === 1);
+    expect(h.woken[0].status).toBe('failed');
+    expect(h.woken[0].resultText).toBe('命令已达到运行时限（不到 1 分钟），已停止。此任务没有命令在运行。\n停止前的输出\ncopied');
+    expect(getBackgroundTaskLedger().getTask(h.task.id)).toMatchObject({ status: 'failed', metadata: { commandTimedOut: true } });
+  });
+
   it.each(LAUNCH_SENTENCES)('defers a launch-only ending (%s) and wakes with the shell result', async (sentence) => {
     const h = current = await harness();
     const shellId = startShell('sleep 1; echo BG-RR50-DONE-1');

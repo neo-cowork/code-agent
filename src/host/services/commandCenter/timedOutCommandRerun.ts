@@ -12,6 +12,7 @@ import { getHeldBackgroundShellCopy, isTimeoutRerunRequest } from '../../../shar
 import type { TaskManager } from '../../task/TaskManager';
 import type { ToolCall } from '../../../shared/contract/tool';
 import { getBackgroundTask, onBackgroundTaskLifecycleEvent } from '../../tools/modules/shell/backgroundTaskSources';
+import { describeTimeLimit } from '../../tools/modules/shell/timeLimitNote';
 import { findRunningSameDeliverable } from './sessionWorkHandoff';
 import type { SessionCommandTask, SpawnSessionTaskInput, SpawnSessionTaskResult } from './sessionCommandCenter';
 import { resolveSessionTaskResultLocale } from './sessionTaskResultLocale';
@@ -74,10 +75,13 @@ function isProgressPoll(command: string): boolean {
   });
 }
 
+// Every action of these reads. Helpers open the log of a command with them.
+const READERS = new Set(['Blob', 'task_output']);
+
 // Unknown tools may send, submit or change data. Only known observations and
 // a shell call with no foreground command are safe to ignore.
 function onlyLooks(tool: string, args: Record<string, unknown> = {}): boolean {
-  return READ_ONLY_TOOLS.has(tool) || SESSION_PLANNING_STATE_TOOLS.has(tool)
+  return READ_ONLY_TOOLS.has(tool) || READERS.has(tool) || SESSION_PLANNING_STATE_TOOLS.has(tool)
     || (tool === 'Process' && PROCESS_OBSERVATION_REASONS.has(String(args.action)))
     || (isBashToolName(tool) && (typeof args.command !== 'string' || isProgressPoll(args.command)));
 }
@@ -226,9 +230,38 @@ export class DelegatedCommands {
   display(task: SessionCommandTask): SessionCommandTask {
     const commandLimitMs = this.idleLimit(task);
     if (!commandLimitMs) return task;
-    if (!isOpen(task)) return this.superseded.has(task) ? { ...task, commandLimitMs } : task;
+    if (!isOpen(task)) return this.superseded.has(task) ? { ...task, commandLimitMs } : { ...task, ...this.endedByLimit(task, task.status, task.detail)?.row };
     const title = getHeldBackgroundShellCopy(resolveSessionTaskResultLocale()).finishing;
     return { ...task, title, shortName: title, commandLimitMs, progress: task.progress && { ...task.progress, lastToolStep: undefined } };
+  }
+
+  /**
+   * The command was the task's only work and its time limit ended it, so the limit is what the task ends with.
+   * Helpers call this "done" (it ran, here is how it went), "partial" or "failed", and none of those says why it stopped.
+   */
+  private endedByLimit(task: SessionCommandTask, status: SessionCommandTask['status'], detail: string | undefined) {
+    const commandLimitMs = this.stoppedByLimit(task.id);
+    if (!commandLimitMs || status === 'cancelled' || !this.onlyRanCommand(task)) return;
+    const reason = describeTimeLimit(commandLimitMs, resolveSessionTaskResultLocale());
+    const row = { status: 'failed' as const, commandLimitMs, detail: detail?.includes(reason) ? detail : [reason, detail].filter(Boolean).join('\n\n') };
+    return { reason, row };
+  }
+
+  /** What such a task settles with. The chat line, the stop note and the wake of the main conversation all read it. */
+  settleAtLimit(task: SessionCommandTask, status: SessionCommandTask['status'], detail: string | undefined) {
+    const ended = this.endedByLimit(task, status, detail);
+    if (!ended) return;
+    task.outcome = undefined;
+    task.stopped = { content: ended.reason, kind: 'error' };
+    return { status: ended.row.status, detail: ended.row.detail, modelNote: undefined };
+  }
+
+  private onlyRanCommand(task: SessionCommandTask): boolean {
+    if (task.verdict || task.leftoverPaths?.length || task.screenshotReport || task.browserTakeoverWaiting) return false;
+    if (task.deliverableArtifacts?.length || this.foregroundWork.has(task.id)) return false;
+    // "done" can also be an answer given beside a supporting command, unless the assignment names that very command.
+    const script = [...this.launches.get(task.id)?.values() ?? []].at(-1)?.script;
+    return task.outcome?.status !== 'done' || Boolean(script && namesScript(this.originalPlan(task), script.cwd, script.file));
   }
 
   // Retries can have retries. Carry the first assignment forward, never a

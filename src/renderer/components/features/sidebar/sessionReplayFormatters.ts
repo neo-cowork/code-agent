@@ -226,7 +226,8 @@ function formatTaskStatus(task: Task, labels: SessionReplayLabels): string {
     case 'completed':
       return d.completed;
     case 'failed': {
-      const failure = shellBackgroundTaskFailureCopy(task, labels)
+      const failure = (task.metadata?.commandTimedOut === true ? labels.commandTimedOut : null)
+        ?? shellBackgroundTaskFailureCopy(task, labels)
         ?? (task.failure?.message ? truncateContent(task.failure.message, 48) : null);
       return failure ? d.failedPrefix.replace('{message}', () => failure) : d.failed;
     }

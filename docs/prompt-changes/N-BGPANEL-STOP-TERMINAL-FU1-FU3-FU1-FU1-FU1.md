@@ -105,3 +105,21 @@ run again, and that the previous command stopped and is not running. The
 ordinary receipt was relayed as "will start once the earlier task finishes"
 and "still running", although only the old helper was wrapping up. Receipts for
 other queued or started work are unchanged.
+
+A helper that watched the command used to read only "Status: failed", so it
+reported an unexplained failure and Neo suggested finding out why the script
+exits. When the time limit ended a command, every Process and task_output
+result that shows its status now adds a "Reason:" line next to it: output,
+poll, log and the lists. The sentence is the one task_status already uses, in
+the UI language, and the minutes come from the command's own record. A command
+that failed by itself, was stopped by the user or is still running reads as
+before.
+
+A helper may call such a run "done", because it ran the command and reported
+how it ended. If running that command was its whole assignment, the limit is
+now the result: the task ends as failed, and the text that reaches the main
+conversation opens with the limit, followed by the helper's own report. The
+same applies when the host settles the task because the helper left the command
+running. A helper that delivered files, did other work, or answered beside a
+command its assignment never named keeps its own result. Reading a log with
+Blob or task_output counts as looking, not as foreground work.

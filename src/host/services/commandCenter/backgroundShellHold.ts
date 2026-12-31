@@ -7,6 +7,7 @@ import {
   getBackgroundTask,
   onBackgroundTaskLifecycleEvent,
 } from '../../tools/modules/shell/backgroundTaskSources';
+import { timeLimitNote } from '../../tools/modules/shell/timeLimitNote';
 import { resolveSessionTaskResultLocale } from './sessionTaskResultLocale';
 
 /**
@@ -61,9 +62,12 @@ function describeTerminalShell(
 ): BackgroundShellHoldRelease {
   const state = getBackgroundTask(shellId);
   const output = tailOutput((state?.output ?? []).join(''));
+  const locale = resolveSessionTaskResultLocale();
+  const copy = getHeldBackgroundShellCopy(locale);
+  const outputNote = output ? `\n${copy.output}\n${output}` : '';
+  const limitNote = timeLimitNote(state, locale);
+  if (limitNote) return { note: `${limitNote}${outputNote}`, exited: true };
   if (terminal?.stoppedByUser) {
-    const copy = getHeldBackgroundShellCopy(resolveSessionTaskResultLocale());
-    const outputNote = output ? `\n${copy.output}\n${output}` : '';
     return {
       note: `${copy.stopped}${outputNote}`,
       exited: true,

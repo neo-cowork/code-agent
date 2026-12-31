@@ -16,6 +16,7 @@
 
 import { getHeldBackgroundShellCopy } from '../../../../shared/i18n/heldBackgroundShell';
 import { resolveSessionTaskResultLocale } from '../../../services/commandCenter/sessionTaskResultLocale';
+import { describeTimeLimit } from '../shell/timeLimitNote';
 import type { AgentTreeNode } from '../../../../shared/contract/agentTree';
 import type { SessionCommandTask } from '../../../services/commandCenter/sessionCommandCenter';
 import {
@@ -67,7 +68,7 @@ function signatureOf(tasks: SessionCommandTask[], subagents: AgentTreeNode[], aw
 
 export function commandTimeoutRow(task: SessionCommandTask, locale = resolveSessionTaskResultLocale(), awaiting = false): string | undefined {
   if (!task.commandLimitMs) return;
-  const timeout = getHeldBackgroundShellCopy(locale).timeout(task.commandLimitMs / 60_000);
+  const timeout = describeTimeLimit(task.commandLimitMs, locale);
   const state = awaiting ? 'awaiting_approval' : isTerminalStatus(task.status) ? task.status : undefined;
   return state ? sessionTaskStatusLabel(state, locale) + ' · ' + timeout : timeout;
 }

@@ -882,7 +882,8 @@ export class SessionCommandCenter {
     const tool = this.toolNamesByCallId.get(mapKey) ?? task.progress?.lastToolStep?.tool;
     this.toolNamesByCallId.delete(mapKey);
     this.shellCommandsByCallId.delete(mapKey);
-    this.shellHold.noteToolCallEnd(task.id, result, () => this.projectProgress(task));
+    // The command can outlive its helper. Its row still learns why it ended.
+    this.shellHold.noteToolCallEnd(task.id, result, () => this.projectTask(task));
 
     if (result.success) {
       const progress = withSuccessfulToolCall(task.progress, result, tool);
@@ -941,6 +942,8 @@ export class SessionCommandCenter {
       detail = task.screenshotReport.content;
       modelNote = undefined;
     }
+    const ended = this.shellHold.commands.settleAtLimit(task, status, detail);
+    if (ended) ({ status, detail, modelNote } = ended);
     const trackedDelete = hasApprovedRmSettlementTargets(task.sessionId, task.id);
     const { leftoverPaths, deletedPaths, deletePrivacyFolder } = takeApprovedRmLeftovers(task.sessionId, task.id, 'delegated', checkDelete, true);
     const settlement = resolveBackgroundRunSettlement({

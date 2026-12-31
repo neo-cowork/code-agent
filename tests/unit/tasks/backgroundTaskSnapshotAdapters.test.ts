@@ -37,6 +37,9 @@ import {
   type BackgroundTaskLifecycleEvent,
   type PtySessionLifecycleEvent,
 } from '../../../src/host/tools/modules/shell/backgroundTaskSources';
+import { backgroundTaskFailureCopy } from '../../../src/renderer/utils/agentFailureCopy';
+import { en } from '../../../src/renderer/i18n/en';
+import { zh } from '../../../src/renderer/i18n/zh';
 
 describe('backgroundTaskSnapshotAdapters', () => {
   beforeEach(() => {
@@ -338,6 +341,21 @@ describe('backgroundTaskSnapshotAdapters', () => {
     } finally {
       db.close();
     }
+  });
+
+  it.each([['zh', zh], ['en', en]] as const)('says in %s that a command ended at its time limit, and only then', (_, t) => {
+    const ledger = new BackgroundTaskLedger();
+    const reason = (record: { timedOut?: boolean; stoppedByRequest?: boolean }) => {
+      const shared = { status: 'failed' as const, command: './backup.sh', cwd: '/repo', startTime: 1_000, endTime: 2_000, duration: 1_000,
+        maxRuntime: 1_800_000, ...record };
+      syncShellTaskSnapshotToLedger({ ...shared, taskId: 'backup', outputFile: '/tmp/backup.log' }, ledger);
+      syncPtySessionSnapshotToLedger({ ...shared, sessionId: 'backup', args: [], cols: 80, rows: 24, outputFile: '/tmp/backup.log' }, ledger);
+      return ['shell:backup', 'pty:backup'].map((id) => ledger.getTask(id)!)
+        .map((task) => (task.status === 'failed' ? backgroundTaskFailureCopy(task, t) : task.status));
+    };
+    expect(reason({ timedOut: true })).toEqual(Array(2).fill(t.sessionTaskPresentation.commandTimedOut));
+    expect(reason({})).toEqual(Array(2).fill(t.backgroundPanel.shellCommandFailed));
+    expect(reason({ timedOut: true, stoppedByRequest: true })).toEqual(['cancelled', 'cancelled']);
   });
 
   it('maps stopped shell snapshots to cancelled with displayCommand and task_cancelled notification', () => {

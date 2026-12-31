@@ -251,6 +251,28 @@ describe('processModule structured result metadata', () => {
     if (result.ok) expect(result.output).toContain('沙盒拒绝：/Users/tester/x');
   });
 
+  it.each([
+    ['a waiting poll', { action: 'poll', block: true }, 'Status: failed\nReason: '],
+    ['a poll', { action: 'poll' }, 'Status: failed\nReason: '],
+    ['the log', { action: 'log' }, 'Log for PTY session pty-1:\nReason: '],
+    ['the list', { action: 'list' }, ' | '],
+  ] as const)('%s of a terminal session gives the time limit from its record', async (_, args, lead) => {
+    const session = { sessionId: 'pty-1', status: 'failed', command: './backup.sh', args: [], cwd: '/tmp/project', duration: 1_800_000, cols: 80, rows: 24 };
+    const output = { status: 'failed', output: 'copied', exitCode: 143, duration: 1_800_000 };
+    isPtySessionIdMock.mockReturnValue(true);
+    getAllBackgroundTasksMock.mockReturnValue([]);
+    getPtySessionOutputMock.mockResolvedValue(output);
+    pollPtySessionMock.mockReturnValue({ success: true, status: 'failed', data: 'copied', exitCode: 143 });
+    getPtySessionLogMock.mockReturnValue({ success: true, log: 'copied' });
+    const read = async (record: object) => {
+      getAllPtySessionsMock.mockReturnValue([{ ...session, ...record }]);
+      const result = await (await processModule.createHandler()).execute({ ...args, session_id: 'pty-1' }, makeCtx(), allowAll);
+      return result.ok ? result.output : result.error;
+    };
+    expect(await read({ timedOut: true, maxRuntime: 1_800_000 })).toContain(`${lead}命令已达到运行时限（30 分钟），已停止。`);
+    expect(await read({})).not.toMatch(/Reason:|运行时限/);
+  });
+
   it('poll appends the sandbox denial path for a failed background task', async () => {
     isTaskIdMock.mockReturnValue(true);
     getTaskOutputMock.mockResolvedValue({

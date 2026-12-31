@@ -1,3 +1,5 @@
+import { getHeldBackgroundShellCopy } from '../../../../src/shared/i18n/heldBackgroundShell';
+import { backgroundTaskFailureCopy } from '../../../../src/renderer/utils/agentFailureCopy';
 import { getApplicationRunRegistry } from '../../../../src/host/app/applicationRunRegistry';
 import { beginRunUserRuleContext, endRunPolicy } from '../../../../src/host/permissions/runPolicySnapshot';
 import { getSessionManager } from '../../../../src/host/services/infra/sessionManager';
@@ -565,7 +567,7 @@ describe('delegated shell time limit', () => {
     if (queued) {
       tool(first().id);
       complete(first().id);
-      expect(first().status).toBe('completed');
+      expect(first().status).toBe('failed');
       expect(await delegate('busy', 'Another job')).toMatchObject({ outcome: 'accepted' });
       launch(center.active(sessionId)[0].id, 20_000);
     }
@@ -754,7 +756,7 @@ describe('delegated shell time limit', () => {
         tool(id);
         complete(id);
         await vi.waitFor(() => expect(projected).toHaveBeenCalledOnce());
-        expect(first().status).toBe('completed');
+        expect(first().status).toBe('failed');
         const other = registry.start({ sessionId: crypto.randomUUID(), workspace });
         registry.unregister(other.context.runId);
         await new Promise<void>((resolve) => setImmediate(resolve));
@@ -934,6 +936,84 @@ describe('delegated shell time limit', () => {
     expect(manager.startBackgroundTask).toHaveBeenCalledTimes(2);
   });
 
+  describe('a helper that ends by itself after its command hit the limit', () => {
+    const report = 'It ran for about 30 minutes and ended in a failed state. The script itself needs attention.';
+    const outcomes = [
+      ['task_completed', 'done'], ['task_completed', undefined], ['task_error', 'partial'], ['task_error', 'failed'],
+    ] as const;
+    async function assignScript(key = 'weekly') {
+      expect(await delegate(key, 'Weekly archive', key, 'Run ./weekly.sh in the background and report how it ends.')).toMatchObject({ outcome: 'accepted' });
+      writeFileSync(join(workspace, 'weekly.sh'), '#!/bin/sh\nsleep 10\n', { mode: 0o700 });
+      return center.active(sessionId).at(-1)!.id;
+    }
+    function settle(type: 'task_completed' | 'task_error', taskId: string, status?: string) {
+      manager.emit(type, { type, sessionId, data: { taskId, ...(type === 'task_error' ? { error: report } : { conclusion: report }),
+        ...(status && { outcome: { status, reason: 'It ran and ended in a failed state.' } }) } });
+    }
+    const row = (id: string) => getBackgroundTaskLedger().getTask(id)!;
+
+    it.each((['zh', 'en'] as const).flatMap((locale) => outcomes.map((outcome) => [locale, ...outcome] as const)))(
+      'gives the limit as the reason in %s, also when it reports %s with %s', async (locale, type, outcome) => {
+        language = locale;
+        const t = { zh, en }[locale];
+        const limit = getHeldBackgroundShellCopy(locale).timeout(200 / 60_000);
+        const id = await assignScript();
+        await expired(launch(id, 200, 'sh ./weekly.sh', './weekly.sh'));
+        tool(id, undefined, 'Process', { action: 'output' });
+        tool(id, undefined, 'Blob', { action: 'read_text', file_path: 'weekly.log' });
+        tool(id, undefined, 'task_output', { task_id: 'weekly' });
+        settle(type, id, outcome);
+        await vi.waitFor(() => expect(projected).toHaveBeenCalledOnce());
+
+        const [task, status] = projected.mock.calls[0];
+        expect(status).toBe('failed');
+        expect(task).toMatchObject({ status: 'failed', stopped: { content: limit, kind: 'error' } });
+        // The chat line, the wake of the main conversation and the expanded row all read these.
+        for (const text of [task.resultText, task.detail, row(id).metadata?.resultMarkdown]) {
+          expect(text).toMatch(new RegExp(`^${limit.replace(/[()]/g, '\\$&')}\n\n[^]*needs attention`));
+        }
+        expect(row(id)).toMatchObject({ status: 'failed', metadata: { commandTimedOut: true } });
+        expect(row(id).failure?.outcome).toBeUndefined();
+        expect(backgroundTaskFailureCopy(row(id), t)).toBe(t.sessionTaskPresentation.commandTimedOut);
+        // The stopped task is still the one a click runs again.
+        expect(await retryFromNotice('again', 'Run again', 'Run ./weekly.sh again.', 'rerun')).toMatchObject({ outcome: 'accepted' });
+      });
+
+    it('keeps the result of a helper that did more than run the command', async () => {
+      const id = await assignScript();
+      tool(id, undefined, 'Write', { file_path: 'summary.md' });
+      await expired(launch(id, 200, 'sh ./weekly.sh', './weekly.sh'));
+      settle('task_completed', id, 'done');
+      expect(row(id)).toMatchObject({ status: 'completed', metadata: { resultMarkdown: report } });
+      expect(row(id).metadata).not.toHaveProperty('commandTimedOut');
+    });
+
+    it('keeps an answer given beside a command that the assignment never named', async () => {
+      await expired(launch(first().id, 200, 'sh -c "sleep 10"', './preview.sh'));
+      settle('task_completed', first().id, 'done');
+      expect(row(first().id)).toMatchObject({ status: 'completed', metadata: { resultMarkdown: report } });
+    });
+
+    it('leaves a task the user stopped as stopped', async () => {
+      const id = await assignScript();
+      await expired(launch(id, 200, 'sh ./weekly.sh', './weekly.sh'));
+      manager.emit('task_cancelled', { type: 'task_cancelled', sessionId, data: { taskId: id } });
+      expect(row(id).status).toBe('cancelled');
+      expect(row(id).metadata).not.toHaveProperty('commandTimedOut');
+    });
+
+    it('corrects the row of a helper that left before its command hit the limit', async () => {
+      const id = await assignScript();
+      const shell = launch(id, 500, 'sh ./weekly.sh', './weekly.sh');
+      tool(id, undefined, 'Process', { action: 'poll' });
+      settle('task_completed', id, 'done');
+      expect(row(id).status).toBe('completed');
+      await expired(shell);
+      expect(row(id)).toMatchObject({ status: 'failed', metadata: { commandTimedOut: true } });
+      expect(row(id).metadata?.resultMarkdown).toContain('time limit');
+    });
+  });
+
   it('new key with same title replaces the stopped helper ahead of queued work', async () => {
     const shell = launch(first().id);
     expect(await delegate('other', 'Budget review')).toMatchObject({ outcome: 'queued' });
@@ -1035,7 +1115,7 @@ describe('delegated shell time limit', () => {
     expect(manager.startBackgroundTask).toHaveBeenCalledTimes(4);
     finish();
     expect(await retry).toMatchObject({ outcome: 'accepted' });
-    expect(first().status).toBe('completed');
+    expect(first().status).toBe('failed');
     expect(manager.cancelBackgroundTask).not.toHaveBeenCalled();
     expect(promptUserInChat).not.toHaveBeenCalled();
     expect(manager.startBackgroundTask).toHaveBeenCalledTimes(5);
@@ -1061,21 +1141,21 @@ describe('delegated shell time limit', () => {
   });
 
   it.each([
-    ['the pool is full of other live work', recordedDraft, 'completed'],
+    ['the pool is full of other live work', recordedDraft, 'settled'],
     ['the helper launched the command again', recordedDraft, 'relaunched'],
     ['the draft names other work', 'Run report.sh again.', 'open'],
   ])('still asks and ends nothing when %s', async (_, plan, helper) => {
     const id = first().id;
     await expired(startScript());
-    if (helper === 'completed') { tool(id); complete(id); }
+    if (helper === 'settled') { tool(id); complete(id); }
     if (helper === 'relaunched') launch(id, 20_000, 'sh ./weekly.sh', './weekly.sh');
-    await occupyFromOtherSessions(helper === 'completed' ? 4 : 3);
+    await occupyFromOtherSessions(helper === 'settled' ? 4 : 3);
     const starts = manager.startBackgroundTask.mock.calls.length;
     expect(await retryFromNotice('rerun-a', 'Run again', plan, 'rerun')).toMatchObject({ outcome: 'declined' });
     expect(promptUserInChat).toHaveBeenCalledOnce();
     expect(manager.cancelBackgroundTask).not.toHaveBeenCalled();
     expect(manager.startBackgroundTask).toHaveBeenCalledTimes(starts);
-    expect(first().status).toBe(helper === 'completed' ? 'completed' : 'running');
+    expect(first().status).toBe(helper === 'settled' ? 'failed' : 'running');
     expect(getSessionTaskConcurrencyPool().runningCount()).toBe(4);
   });
 
