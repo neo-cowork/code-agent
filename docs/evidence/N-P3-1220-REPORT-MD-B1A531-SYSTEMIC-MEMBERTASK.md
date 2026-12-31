@@ -305,3 +305,85 @@ exit=0
 ## 任务书缺什么、我假设了什么
 
 返修只指出共享提取器的测试登记缺口。保留原模型变更说明，未改生产代码、提示或工作流。R 对 F 的 `git diff --exit-code 27da9ac5e HEAD -- src tests/e2e package-lock.json` 返回 0。本次仅新增单测和证据，无受影响的 UI 或交互改动，未重跑浏览器套件。上方 34/34 仅属 F。原 PR 可合并，无需合入 main。收据登记仍由收集器判定。
+
+## Rework r1 (2026-12-31)
+
+G1 · 2fed1706b7335591 [①] measure 未解决。①–⑥ 原文见本文件 12–15、26–35 行。此次 fetch 后从 PR #5544 的 723d5d734d4b3822999c458df209a6bbc396190b（R1）继续，未合入 main。新基线 B1 为 deed8614f96732fab32d1d318c761ab457678fd0。以下 r1-* 兼作 Cloud 运行 ID 和临时日志文件名，行号含空行。时间为 UTC。
+
+### 真实运行 · 未运行
+
+先核对分支、启动 npm ci、检查 mini 依赖和私有输入，再构建 B1。启动前检查的控制台摘录（r1-preflight:1–11，仅记录可用性）如下。
+
+```text
+MISSING neo-realrun.mjs
+MISSING mq-focus.py
+MISSING REALRUN-RECIPE.md
+MISSING WEB-SHOT-RECIPE.md
+MISSING 季度销售.xlsx
+MISSING 项目周报.md
+MISSING realrun-dev-model
+MISSING .env
+XIAOMI_API_KEY false
+XIAOMI_API_URL false
+XIAOMI_MODEL false
+```
+
+B1 使用 git archive origin/main 解至 /tmp 临时目录，复用相同锁文件的依赖，退出时清理。npm run build:renderer 预期成功，r1-baseline:1,367–368 实测如下。
+
+```text
+Thu Dec 31 18:17:37 UTC 2026
+✓ built in 13.39s
+exit=0
+```
+
+未能读取当前狗粮模型，未调用任务书提到的 xiaomi。无 start、send、restart，未产生工作区、审批卡或重试。缺少可比的真实输入，无法判断是否复现。下表分母为 12 月 31 日本轮计划场次，每项 zh、en 各一次。实际可对比的 section 均为 0，泄漏率与收益不可计算。
+
+| 条款 | 输入与预期 | 实际与缺失证据 |
+|---|---|---|
+| [ ] ① B1 | 双文件和②双语原提示，逐字对照派活与详情 | 0/2，无真实 run ID、SSE 或页面文本 |
+| [ ] ② R1 | 同输入，点击查看详情，名称和一个按区域汇总销售额的目标，无工具名、绝对路径或要求列表 | 0/2，无修复版实跑、spawn_agent.task 或截图 |
+| [ ] ③ R1 | 双文件和③双语原提示，分别查看风险与销售两页，同目录重启复核 | 0/2，兄弟页 0/4，重启 0/2，无 dispatched_task 行或截图 |
+
+截图自检未运行，无法核对语言标签、姓名或正文。UI naming defects: 无可观察的模型运行界面，工作台卡片待查。原组件读数（49–64 行）只适用于当时的固定输入。
+
+### Acceptance self-check · 通过
+
+R1 复跑本文件 255–290 行所列命令，均预期退出 0，实测如下。④ 原表及新增销售目标用例，⑤ 双语三来源四种状态和六文件回归，输入与期望见 26–38、207–208 行。合计 260 通过，0 失败，0 跳过。⑥ 保留 66–108、210–243 行负控和恢复记录，本轮无新修复。
+
+```text
+r1-type:4,6
+> node node_modules/typescript7/bin/tsc --noEmit
+exit=0
+r1-lint:2
+exit=0
+r1-design:66–67
+✓ 设计系统门通过
+exit=0
+r1-copy:8–9
+[check-copy] ✓ 文案门通过
+exit=0
+r1-receipt:2–3
+docs/eval/prompt-receipts/b723dc476b23baf5f0a3562d3795bcfd64db2208dfd0308e98711ba003d81623.json
+exit=0
+r1-targeted:6–8,11
+ Test Files  2 passed (2)
+      Tests  65 passed (65)
+   Start at  18:18:42
+exit=0
+r1-regression:6–8,11
+ Test Files  6 passed (6)
+      Tests  195 passed (195)
+   Start at  18:18:57
+exit=0
+```
+
+### 启动失败与未运行的检查
+
+- mini 专用脚本启动失败，检查未执行。R1 控制台 r1-focus:1（家目录缩写）。
+```text
+python3 -I ~/work/fleet-console/mini/bin/mq-focus.py tests/unit/shared tests/renderer/sessionTask tests/unit/shared/plainTaskGoal.test.ts tests/renderer/sessionTask/memberViewDispatchedGoal.test.tsx
+python3: can't open file '~/work/fleet-console/mini/bin/mq-focus.py': [Errno 2] No such file or directory
+```
+- R1 仓库根目录执行一次私有输入探针，控制台 r1-probe:1 输出 `MISSING`。NOT_RUN gates:fast / private-inputs / mini。下游在交付 HEAD 补验。
+- 本轮只追加证据。原跨目录原因是详情在 MemberConversationView 渲染，提取器在 shared 复用。git diff --exit-code 27da9ac5e HEAD -- src tests/e2e package-lock.json 返回 0（r1-unchanged:2），无受影响的交互变更，未重跑 Playwright。历史 34/34 仅属 F。
+- 无新模型可见变更。仅解析回执路径，提示门及回执由队列处理。未引用 CI 作为本轮实跑证明。
