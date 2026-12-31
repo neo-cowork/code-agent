@@ -678,7 +678,7 @@ export class CronService implements Disposable {
     return merged;
   }
 
-  syncCachedExecutionResult(execution: CronJobExecution, result: unknown): void { patchCachedCronExecutionResult(this.executions, execution, result); }
+  syncCachedExecutionResult(execution: CronJobExecution, result: unknown, status?: CronJobExecution['status'], cost?: number): void { patchCachedCronExecutionResult(this.executions, execution, result, status, cost); }
   syncCachedExecutionSettlement(execution: Pick<CronJobExecution, 'id' | 'jobId'>, patch: Parameters<typeof patchCachedCronExecutionSettlement>[2]): void { patchCachedCronExecutionSettlement(this.executions, execution, patch); }
 
   /**

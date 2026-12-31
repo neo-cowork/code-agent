@@ -34,6 +34,7 @@ type MailArgs = Record<string, unknown> & {
 
 interface DraftPayload {
   tool: typeof MAIL_SEND;
+  approvalId?: string;
   args: MailArgs;
   argsFingerprint: string;
   attachmentFingerprints: string[];
@@ -64,6 +65,7 @@ function parseDraft(payloadJson: string): DraftPayload | null {
   try {
     const draft = JSON.parse(payloadJson) as Partial<DraftPayload> | null;
     if (draft?.tool !== MAIL_SEND || !isMailArgs(draft.args)
+      || (draft.approvalId !== undefined && typeof draft.approvalId !== 'string')
       || typeof draft.sessionId !== 'string' || typeof draft.revision !== 'string'
       || typeof draft.attachmentBase !== 'string' || !isStringList(draft.attachmentFingerprints)
       || typeof draft.argsFingerprint !== 'string' || typeof draft.needsReconfirm !== 'boolean'
@@ -136,6 +138,7 @@ export async function prepareOutboundDraft(
     const createdAt = Date.now();
     const draft: DraftPayload = {
       tool: MAIL_SEND,
+      approvalId: requestId,
       args,
       argsFingerprint,
       attachmentFingerprints: digests,
@@ -159,6 +162,28 @@ export async function prepareOutboundDraft(
     logger.warn('Unattended mail draft could not be prepared', { requestId, reason: failure });
     return undefined;
   }
+}
+
+export function findPendingOutboundDraftByApprovalId(
+  approvalId: string,
+  now = Date.now(),
+): { id: string; revision: string; needsReconfirm: boolean; sessionId: string; approvalId: string } | null {
+  const db = getDatabase();
+  const repo = db.getPendingApprovalRepo();
+  repo.expireOutboundDrafts(now - INTERACTION_TIMEOUTS.OUTBOUND_DRAFT_RETENTION, now);
+  for (const row of repo.listByKindAndStatus('outbound_draft', 'pending')) {
+    const draft = parseDraft(row.payloadJson);
+    if (draft?.approvalId === approvalId && draft.sessionId === row.coordinatorId) {
+      return {
+        id: row.id,
+        revision: draft.revision,
+        needsReconfirm: draft.needsReconfirm,
+        sessionId: draft.sessionId,
+        approvalId,
+      };
+    }
+  }
+  return null;
 }
 
 export function listOutboundDrafts(now = Date.now()): OutboundDraftInboxItem[] {
@@ -191,6 +216,11 @@ export async function resolveOutboundDraft(
   action: 'send' | 'discard',
   revision?: string,
   now = Date.now(),
+  options?: {
+    source?: 'app' | 'feishu' | 'mail_draft';
+    detachContinuation?: boolean;
+    continuationPorts?: import('../cron/cronApprovalContinuation').RunContinuationTurnPorts;
+  },
 ): Promise<OutboundDraftActionCode> {
   const db = getDatabase();
   const repo = db.getPendingApprovalRepo();
@@ -205,9 +235,30 @@ export async function resolveOutboundDraft(
     repo.transitionOutboundDraft(row, 'rejected', code, 'null', now) ? code : 'OUTBOUND_DRAFT_CLOSED'
   );
   if (now - row.submittedAt >= INTERACTION_TIMEOUTS.OUTBOUND_DRAFT_RETENTION) return close('OUTBOUND_DRAFT_EXPIRED');
-  if (action === 'discard') return close('OUTBOUND_DRAFT_DISCARDED');
 
   const draft = parseDraft(row.payloadJson);
+  if (action === 'discard') {
+    const code = close('OUTBOUND_DRAFT_DISCARDED');
+    if (code === 'OUTBOUND_DRAFT_DISCARDED' && draft?.approvalId) {
+      try {
+        const { declineLateApprovalContinuation } = await import('../cron/cronApprovalContinuation');
+        declineLateApprovalContinuation({
+          approvalId: draft.approvalId,
+          sessionId: draft.sessionId,
+          tool: MAIL_SEND,
+          source: options?.source ?? 'mail_draft',
+          now,
+        });
+      } catch (err) {
+        logger.warn('Failed to record declined continuation on draft discard', {
+          draftId: id,
+          error: err instanceof Error ? err.message : String(err),
+        });
+      }
+    }
+    return code;
+  }
+
   if (!draft) return close('OUTBOUND_DRAFT_SEND_FAILED');
   if (draft.revision !== revision) return 'OUTBOUND_DRAFT_RECONFIRM';
   if (row.coordinatorId !== draft.sessionId) return close('OUTBOUND_DRAFT_SEND_FAILED');
@@ -269,6 +320,26 @@ export async function resolveOutboundDraft(
       logger.warn('Outbound draft execution threw', { draftId: id });
     }
     repo.transitionOutboundDraft({ ...claim, feedback: SEND_CLAIMED, payloadJson: 'null' }, 'approved', code, 'null', Date.now());
+    if (code === 'OUTBOUND_DRAFT_SENT' && draft.approvalId) {
+      try {
+        const { continueAfterOutboundDraftSent } = await import('../cron/cronApprovalContinuation');
+        await continueAfterOutboundDraftSent({
+          approvalId: draft.approvalId,
+          sessionId: draft.sessionId,
+          subject: args.subject,
+          source: options?.source ?? 'mail_draft',
+          detach: options?.detachContinuation ?? true,
+          now: sendAt,
+          ports: options?.continuationPorts,
+        });
+      } catch (err) {
+        logger.warn('Failed to trigger continuation after outbound draft send', {
+          draftId: id,
+          approvalId: draft.approvalId,
+          error: err instanceof Error ? err.message : String(err),
+        });
+      }
+    }
     return code;
   } finally {
     if (staging) await rm(staging, { recursive: true, force: true }).catch(() => {

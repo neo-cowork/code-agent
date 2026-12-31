@@ -606,12 +606,12 @@ export class FeishuChannel extends BaseChannelPlugin {
    * 把已发出的交互卡片原地更新成一段纯文本卡片（B3：审批 resolved 后去掉按钮、显示结论）。
    * 用 im.message.patch 更新 interactive 消息，避免旧卡片按钮继续可点（点了也幂等 no-op）。
    */
-  async updateCard(messageId: string, text: string): Promise<SendMessageResult> {
+  async updateCard(messageId: string, text: string, buttons?: FeishuCardButton[]): Promise<SendMessageResult> {
     if (!this.client) {
       return { success: false, error: 'Channel not connected' };
     }
     try {
-      const card = this.buildCardContent(text);
+      const card = this.buildCardContent(text, buttons);
       const response = await this.client.im.message.patch({
         path: { message_id: messageId },
         data: { content: JSON.stringify(card) },
