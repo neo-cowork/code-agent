@@ -8,6 +8,7 @@ import type { ToolContext, ToolModule } from '../../../../../src/host/protocol/t
 import { bindBackgroundTaskUiLanguage } from '../../../../../src/host/config/backgroundTaskLocale';
 import { processModule } from '../../../../../src/host/tools/modules/shell/process';
 import { taskOutputModule } from '../../../../../src/host/tools/modules/shell/taskOutput';
+import { timeLimitNote } from '../../../../../src/host/tools/modules/shell/timeLimitNote';
 import { getBackgroundTask, killBackgroundTask, startBackgroundTask } from '../../../../../src/host/tools/shell/backgroundTasks';
 
 const REASON = {
@@ -68,6 +69,12 @@ describe('the reason a stopped command gives to the helper that watches it', () 
     bindBackgroundTaskUiLanguage(() => 'zh');
     vi.unstubAllEnvs();
     rmSync(workspace, { recursive: true, force: true });
+  });
+
+  it('says nothing between the limit and the exit, while the command still runs', () => {
+    const record = { timedOut: true, maxRuntime: 90_000 };
+    expect(timeLimitNote({ ...record, status: 'running' }, 'en')).toBeUndefined();
+    expect(timeLimitNote({ ...record, status: 'failed' }, 'en')).toContain(REASON.en.recorded);
   });
 
   describe.each(['zh', 'en'] as const)('in %s', (locale) => {
