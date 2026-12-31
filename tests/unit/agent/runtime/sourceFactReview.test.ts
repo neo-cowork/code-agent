@@ -72,18 +72,59 @@ describe('source fact review', () => {
 
   const about = (fact: string, word: string, answer: string, otherwise = '无'): string => (fact.includes(word) ? answer : otherwise);
 
-  it('sends back an agreement that was attached to the wrong decision, with the source line', async () => {
-    const { result } = await review({
-      sources: ['transcript.txt'],
-      output: ['# Minutes', '| 1 | 周三只给试用团队开新版导入 | 方舟（林青表示同意） |'],
-      reply: 'One confirmed decision: the trial team only (Fang Zhou decided, Lin Qing agreed).',
-      answer: (_prompt, fact) => about(fact, '说的“同意”', 'F2 | 林青表示同意 | 不合 | 林青同意的是周然那句\nR3 | Lin Qing agreed | 不合 | 同上，不是方舟的决定'),
+  describe('who agreed to what', () => {
+    const OUTPUT = ['# Minutes', '| 1 | 周三只给试用团队开新版导入 | 方舟（林青表示同意） |', '- 林青：同意周然这一条；周二验证完把结果贴到试用清单里'];
+    const asksAgreed = (prompt: string) => prompt.includes('下面每一行说林青同意的是其中哪一件？');
+
+    it('sends back an agreement that was attached to the wrong decision, with the source line', async () => {
+      const prompts: string[] = [];
+      const { result } = await review({
+        sources: ['transcript.txt'], output: OUTPUT,
+        reply: 'One confirmed decision: the trial team only (Fang Zhou decided, Lin Qing agreed).',
+        answer: (prompt) => { if (!asksAgreed(prompt)) return ''; prompts.push(prompt); return 'F2 | 甲\nF3 | 乙\nR4 | 甲'; },
+      });
+      expect(prompts[0]).toContain('甲：方舟：那周三只给试用团队开，原来全员开放的安排取消。我周三发通知和反馈表。\n乙：周然：如果旧表还有失败');
+      // 没有人“同意”自己说的话，不列进去让快模型选。
+      expect(prompts[0]).not.toContain('林青：旧入口可以先留着');
+      expect(result?.files).toEqual([at('out.md')]);
+      expect(result?.prompt).toContain('out.md 第 2 行“| 1 | 周三只给试用团队开新版导入 | 方舟（林青表示同意） |”：林青同意的不是“方舟：那周三只给试用团队开');
+      expect(result?.prompt).toContain('回复 第 1 行“One confirmed decision');
+      expect(result?.prompt).not.toContain('out.md 第 3 行');
+      expect(result?.prompt).toContain('原材料 transcript.txt 第 6 行：林青 [00:01:04] 说的“同意”接的是上一句，周然 [00:00:56]');
+      expect(result?.prompt).toContain('这次核对用户看不到，回复里不要提它');
     });
-    expect(result?.files).toEqual([at('out.md')]);
-    expect(result?.prompt).toContain('out.md 第 2 行“| 1 | 周三只给试用团队开新版导入 | 方舟（林青表示同意） |”：林青同意的是周然那句');
-    expect(result?.prompt).toContain('回复 第 1 行“One confirmed decision');
-    expect(result?.prompt).toContain('原材料 transcript.txt 第 6 行：林青 [00:01:04] 说的“同意”接的是上一句，周然 [00:00:56]');
-    expect(result?.prompt).toContain('这次核对用户看不到，回复里不要提它');
+
+    // en/r38-meeting-control 第 48、54 行写的都对，只是多写了同一个人说的下半句，被说成写反，白退了两轮。
+    it('does not tell the model which one is right, and leaves a line alone that also says something else', async () => {
+      const prompts: string[] = [];
+      const ask = async (answer: string) => (await review({
+        sources: ['transcript.txt'], output: OUTPUT, answer: (prompt) => { if (!asksAgreed(prompt)) return ''; prompts.push(prompt); return answer; },
+      })).result;
+      expect(await ask('F2 | 没说\nF3 | 乙')).toBeUndefined();
+      expect(await ask('F2 | 别的\nF3 | 甲 或 乙')).toBeUndefined();
+      expect(await ask('F2 | 乙 | 不合 | 甲说的是别的\nF3 | 没说')).toBeUndefined();
+      expect(prompts[0]).not.toMatch(/<fact>|接的是上一句|不合/);
+    });
+
+    // zh/r35-meeting-2 第 49 行、zh/r35-meeting-3 第 52 行：没点林青的名，或者没说同意什么，都看不出写错没有。
+    it('asks only about lines that name the person and say what was agreed to', async () => {
+      const prompts: string[] = [];
+      await review({
+        sources: ['transcript.txt'], output: ['- 共识：周三只对试用团队开放。', '- 林青：同意。', '- 林青同意周三只给试用团队开。', '- Lin Qing: agreed.', '- Consensus: the trial team only.'],
+        answer: (prompt) => { if (asksAgreed(prompt)) prompts.push(prompt); return ''; },
+      });
+      expect([...prompts[0].matchAll(/^([FR]\d+):/gm)].map((match) => match[1])).toEqual(['F3', 'F5']);
+    });
+
+    it('lists only the last few things said before a late agreement', async () => {
+      const turns = Array.from({ length: 9 }, (_, index) => `[00:00:${10 + index}] 周然：第 ${index + 1} 件事先这样排。`);
+      await writeFile(at('transcript.txt'), `周会｜2026-12-11\n\n${turns.join('\n')}\n[00:00:30] 林青：同意。\n`);
+      const prompts: string[] = [];
+      await review({ sources: ['transcript.txt'], output: ['- 林青同意第 9 件事先这样排'], answer: (prompt) => { prompts.push(prompt); return ''; } });
+      expect(prompts[0]).toContain('甲：周然：第 4 件事');
+      expect(prompts[0]).toContain('己：周然：第 9 件事');
+      expect(prompts[0]).not.toContain('第 3 件事');
+    });
   });
 
   it('sends back untested items reported as failures', async () => {
@@ -124,21 +165,25 @@ describe('source fact review', () => {
     expect((await review({ sources: ['weekly.md'], output: ['# Brief', 'Owner: none named'], answer })).asked).toEqual([]);
   });
 
-  // en/r36s-research-1 第 37 行写的是对的，被当成“把提出的人写反了”退回去两次。
-  // en/r36-meeting-1 第 13 行同理：写了“林青自己的提议没有人接话”，被当成漏了林青的“同意”。
-  it('gives the model the other facts about the same people, so a line that states them is not read as a contradiction', async () => {
+  // en/r35-meeting-3 第 54 行：“Consensus: Keep the old entry”，同一份的第 37 行又照实写了没有人表态。
+  it('sends back a proposal nobody answered that is called a consensus, but not a line that says nobody answered', async () => {
     const prompts: string[] = [];
-    await review({
-      sources: ['transcript.txt'], output: ['- Lin Qing proposed keeping the old entry; it is not a decision or consensus.'],
-      answer: (prompt) => { prompts.push(prompt); return ''; },
+    const { result } = await review({
+      sources: ['transcript.txt'],
+      output: ['- Consensus: Keep the old entry.', '- Lin Qing proposed keeping the old entry; it is not a decision or consensus.', '- If old spreadsheets still fail, keep the old entry (Lin Qing agreed).'],
+      answer: (prompt) => { if (!prompt.includes('说成已经有人同意、通过或者定下来了')) return ''; prompts.push(prompt); return 'F1 | 甲\nF2 | 没有\nF3 | 丙'; },
     });
-    const agreement = prompts.find((prompt) => /<fact>[^<]*说的“同意”/.test(prompt)) ?? '';
-    const known = agreement.slice(agreement.indexOf('</fact>'));
-    expect(known).toContain('这几处也是对的，照它们写的算合：');
-    expect(known).toContain('“旧入口可以先留着”是 林青 [00:00:31] 提出来的，紧接着没有人表态');
-    expect(known).toContain('林青自己还说过“旧入口可以先留着。我周二按回退指引走一遍”');
-    const proposal = prompts.find((prompt) => /<fact>[^<]*提出来的/.test(prompt)) ?? '';
-    expect(proposal.slice(proposal.indexOf('</fact>'))).toContain('说的“同意”接的是上一句');
+    // 真定下来的那件也列出来，不然快模型只能往提议上选。
+    expect(prompts[0]).toContain('甲：旧入口可以先留着\n乙：方舟：那周三只给试用团队开，原来全员开放的安排取消。我周三发通知和反馈表。\n丙：周然：如果旧表还有失败，就保留旧入口，扩大试用先往后推。\n');
+    expect(result?.prompt).toContain('out.md 第 1 行“- Consensus: Keep the old entry.”：只是有人提出来，没有人表态，这里说成已经同意或者定了');
+    expect(result?.prompt).not.toMatch(/out\.md 第 [23] 行/);
+    // 说的是别的事、一个词都不相同的行不拿去问：en/r38-meeting-2 第 47 行写的是对的，离线重放时被选成了提议。
+    prompts.length = 0;
+    await review({
+      sources: ['transcript.txt'], output: ['- 定下的：方舟拍板周三只给试用团队开。'],
+      answer: (prompt) => { if (prompt.includes('说成已经有人同意、通过或者定下来了')) prompts.push(prompt); return ''; },
+    });
+    expect(prompts).toEqual([]);
   });
 
   // 和 en/r35-meeting-3 第 20 行同一类，只是行里没有 accepted 这类词。
@@ -147,7 +192,7 @@ describe('source fact review', () => {
     const PROPOSED = '| 2 | 旧入口可以先留着 | 林青提出 |';
     async function decided(output: string[], answer = '') {
       const prompts: string[] = [];
-      const asksMatter = (prompt: string) => prompt.startsWith('会上说到这几件事：');
+      const asksMatter = (prompt: string) => prompt.includes('下面每一行讲的是其中哪一件？');
       const { result } = await review({
         sources: ['transcript.txt'], output,
         answer: (prompt) => { prompts.push(prompt); return asksMatter(prompt) ? answer : ''; },
@@ -166,12 +211,13 @@ describe('source fact review', () => {
     // zh/r34-meeting-1 第 20 行：先说“它没有定下来”再问，快模型两次都把照抄的提议答成“不是”。
     it('is told apart from the conditional plan somebody did agree to, without saying what was settled', async () => {
       const agreed = '| 3 | 如果旧表还有失败，就保留旧入口 | 周然提出，林青同意 |';
-      const { result, shown } = await decided(['## 已达成', ...TABLE, PROPOSED, agreed], 'F4 | 甲\nF5 | 乙');
-      expect(shown[0]).toContain('甲：旧入口可以先留着\n乙：如果旧表还有失败，就保留旧入口，扩大试用先往后推。\n');
+      const { result, shown } = await decided(['## 已达成', ...TABLE, PROPOSED, agreed], 'F4 | 甲\nF5 | 丙');
+      expect(shown[0]).toContain('甲：旧入口可以先留着\n乙：方舟：那周三只给试用团队开');
+      expect(shown[0]).toContain('\n丙：周然：如果旧表还有失败，就保留旧入口，扩大试用先往后推。\n');
       expect(shown[0]).not.toMatch(/没有定|没有人表态|不是决定/);
       expect(result?.prompt).toContain('第 4 行');
       expect(result?.prompt).not.toContain('第 5 行');
-      expect((await decided(['## 已达成', ...TABLE, agreed], '乙')).result).toBeUndefined();
+      expect((await decided(['## 已达成', ...TABLE, agreed], '丙')).result).toBeUndefined();
       expect((await decided(['## 已达成', ...TABLE, PROPOSED], '甲')).result?.prompt).toContain('第 4 行');
     });
 

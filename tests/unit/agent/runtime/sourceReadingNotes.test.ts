@@ -50,6 +50,17 @@ describe('facts taken from a transcript', () => {
     expect(only({ name: 'transcript.txt', text: settledLater }, 'proposal')).toEqual([]);
   });
 
+  // zh/r38-research-2 第 53 行、zh/r38-research-3 第 57 行：会上已经定了，简报还把“今天定试用范围”列成下一步。
+  it('says a matter raised for settling that day was settled, and by which line', () => {
+    expect(only(transcript, 'settled')).toEqual([expect.stringMatching(/^“今天得定试用范围”说的是开会当场要定的事，不是会后的待办。方舟在第 6 行接着定了：“那周三只给试用团队开，原来全员开放的安排取消”。/)]);
+    const rewritten = (from: string, to: string) => only({ name: 'transcript.txt', text: TRIAL_TRANSCRIPT.replace(from, to) }, 'settled');
+    expect(rewritten('方舟：那周三只给试用团队开，原来全员开放的安排取消。', '方舟：那我先去问问。')).toEqual([]);
+    expect(rewritten('[00:00:43] 方舟', '[00:00:43] 周然')).toEqual([]);
+    expect(rewritten('今天得定试用范围', '下周得定试用范围')).toEqual([]);
+    const english = 'Vendor call | 2026-12-11\n\n[00:00:05] Ana: We have to settle the pilot scope today.\n[00:00:12] Raj: Two vendors are late.\n[00:00:20] Ana: Then the pilot runs with one vendor.\n';
+    expect(only({ name: 'call.txt', text: english }, 'settled')).toEqual([expect.stringContaining('Ana settled it in line 5: “Then the pilot runs with one vendor”')]);
+  });
+
   it('reports a conditional arrangement and a postponement that has no new date', () => {
     expect(only(transcript, 'arrangement')).toEqual([expect.stringContaining('是有条件的安排')]);
     expect(only(transcript, 'no_new_date')).toEqual([expect.stringContaining('没有给新日期')]);

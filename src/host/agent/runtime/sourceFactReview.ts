@@ -59,7 +59,6 @@ const REVIEWED_LINES: Partial<Record<SourceNoteKind, RegExp>> = {
   proposal: /同意|赞成|认可|共识|拍板|已(?:达成|通过|决定|定)|\b(?:agree\w*|consensus|approv\w*|accept\w*|decid\w*|decisions?|settled)\b/iu,
   not_done: /失败|没通过|未通过|出错|报错|原因|复现|\b(?:fail\w*|errors?|broken|root causes?|reproduc\w*|diagnos\w*)\b/iu,
 };
-const PEOPLE_KINDS: ReadonlySet<SourceNoteKind> = new Set(['agreement', 'proposal']);
 
 const TABLE_RULE_RE = /^\s*\|?(?:\s*:?-{3,}:?\s*\|?)+\s*$/u;
 const HEADING_RE = /^#{1,6}\s+(\S.*)$/u;
@@ -82,17 +81,21 @@ const CONTRADICTION_PROMPT = `<fact> 是从原材料里按原文算出来的一�
 行号 | 抄这一行里说到它的那几个字 | 合 或 不合 | 不合时写哪里相反`;
 
 /**
- * 写在“已达成”一节的行另外问，只问讲的是哪件事，不提定没定：
- * 用上面那种问法，快模型把同一节里别的决定也说成和提议相反（en/r37-meeting-2，白退了一轮）；
- * 先说明“它没有定下来”再问，它又会因为没定，把原样抄进去的提议答成“不是”。
+ * 谁同意了什么、什么算定了，都不问“合不合”，只问讲的是哪一件，对错由代码判：
+ * 给快模型一条事实再问合不合，它会把同一行里照实写的别的话也说成写反
+ * （en/r37-meeting-2 退了同一节里别的决定，en/r38-meeting-control 退了同一个人说的下半句，都是白退）。
+ * 也不告诉它哪一件是对的：说明了“这件没有定下来”，它就会因为没定，把原样抄进去的提议答成“不是”。
  */
-const matterPrompt = (matters: readonly string[]) => `会上说到这几件事：
-${matters.map((matter, index) => `${MATTER_NAMES[index]}：${matter}`).join('\n')}
-下面每一行讲的是其中哪一件？只看讲的是什么事，换了说法、翻译成别的语言都算同一件；带条件和不带条件的是两件。
-两件都讲到了，就都写上。讲的是别的事，写“别的”。
-每行都要答，格式固定，不要别的文字：
-行号 | ${matters.map((_, index) => MATTER_NAMES[index]).join(' 或 ')} 或 别的`;
 const MATTER_NAMES = ['甲', '乙', '丙', '丁', '戊', '己'];
+const mattersPrompt = (matters: readonly string[], question: string, none: string) => `会上先后说到这几件事：
+${matters.map((matter, index) => `${MATTER_NAMES[index]}：${matter}`).join('\n')}
+${question}
+换了说法、翻译成别的语言、只写了一部分，都算同一件；带条件和不带条件的是两件。不止一件就都写上。
+每行都要答，格式固定，不要别的文字：
+行号 | ${matters.map((_, index) => MATTER_NAMES[index]).join(' 或 ')} 或 ${none}`;
+const ABOUT_QUESTION = '下面每一行讲的是其中哪一件？只看讲的是什么事。讲的是别的事，写“别的”。';
+const SETTLED_QUESTION = '下面每一行，把其中哪一件说成已经有人同意、通过或者定下来了？只是说有人提出、还没定、没有人表态的，不算。一件都没有，写“没有”。';
+const agreedQuestion = (who: string) => `下面每一行说${who}同意的是其中哪一件？名字写成拼音或英文也是同一个人。没有说${who}同意了什么，写“没说”。`;
 
 const OMISSION_PROMPT = `<fact> 是从原材料里按原文算出来的一处事实，一定是对的。<reply> 是发给用户的回复，每行开头是行号。
 找出 <reply> 里有没有哪一行告诉了用户：这件事的时间（或新日期）材料里没有、还没定。用任何说法、任何语言都算，比如“时间没写”“待定”“no date given”，列在待定清单里也算，和别的事合在一起说也算。只提到这件事、没说时间没定的，不算。
@@ -152,17 +155,9 @@ async function askQuickModel(prompt: string, signal: AbortSignal): Promise<strin
   return null;
 }
 
-/**
- * 一次只问一条事实，但挨得近的事实互相牵连：只给“林青同意周然那句”，快模型会把写对了的
- * “林青自己的提议没有人回应”也当成写反；只给“6 条还没测”，会把另外两份真读不出来的表也当成写错。
- * 所以谁提的、谁同意的几条互相带上，再带上这一条的 alsoTrue。
- */
-function factBlock(note: SourceNote, notes: readonly SourceNote[] = []): string {
-  const related = PEOPLE_KINDS.has(note.kind)
-    ? notes.filter((other) => other !== note && other.source === note.source && PEOPLE_KINDS.has(other.kind)).map((other) => `- ${other.text}`)
-    : [];
-  if (note.alsoTrue) related.push(`- ${note.alsoTrue}`);
-  const known = related.length > 0 ? `\n材料里这几处也是对的，照它们写的算合：\n${related.join('\n')}` : '';
+/** 一次只问一条事实。只给“6 条还没测”，快模型会把另外两份真读不出来的表也当成写错，所以带上这一条的 alsoTrue。 */
+function factBlock(note: SourceNote): string {
+  const known = note.alsoTrue ? `\n材料里这一处也是对的，照它写的算合：\n- ${note.alsoTrue}` : '';
   return `<fact>\n${note.source} 第 ${note.line} 行：${note.text}\n</fact>${known}`;
 }
 
@@ -185,17 +180,12 @@ function verdictRows(answer: string): string[][] {
   return answer.split('\n').map((row) => row.split('|').map((cell) => cell.trim())).filter((cells) => cells.length >= 2);
 }
 
-function parseContradictions(answer: string, lines: ReadonlyMap<string, OutputLine>, note: SourceNote): Map<string, string> {
+function parseContradictions(answer: string): Map<string, string> {
   const hits = new Map<string, string>();
   for (const cells of verdictRows(answer)) {
     const verdict = cells.lastIndexOf('不合');
-    const line = lines.get(cells[0] ?? '');
-    if (!line || verdict < 1) continue;
     const reason = cells.slice(verdict + 1).join('，');
-    if (!reason || SPECULATIVE_REASON.test(reason) ) continue;
-    // 提出的人后来同意了别的话，那是另一条要点管的。
-    if (note.kind === 'proposal' && note.speaker && new RegExp(`${note.speaker}[^，,。；;]{0,6}同意|${note.speaker}[^,.;]{0,12}\\bagree`, 'iu').test(line.text)) continue;
-    hits.set(line.id, reason);
+    if (verdict >= 1 && reason && !SPECULATIVE_REASON.test(reason)) hits.set(cells[0], reason);
   }
   return hits;
 }
@@ -226,12 +216,6 @@ function mayContradict(line: OutputLine, note: SourceNote, about: RegExp): boole
   return note.kind === 'not_done' ? (sameCount(note)?.test(line.text.replace(LIST_NUMBER_RE, '')) ?? true) : line.section !== '';
 }
 
-function contradictionsOf(note: SourceNote, notes: readonly SourceNote[], all: readonly OutputLine[], about: RegExp, ask: AskModel, signal: AbortSignal): Promise<SourceFactIssue[]> {
-  const lines = all.filter((line) => mayContradict(line, note, about));
-  const byId = new Map(lines.map((line) => [line.id, line]));
-  return twoOfThree(note, lines, ask, signal, `${CONTRADICTION_PROMPT}\n\n${factBlock(note, notes)}`, (answer) => parseContradictions(answer, byId, note));
-}
-
 const HAN_PAIR_RE = /(?=(\p{Script=Han}{2}))/gu;
 
 /** 以哪种文字为主：英文行里括注的中文人名不算。 */
@@ -243,16 +227,54 @@ function mayBeSameMatter(line: string, proposed: string): boolean {
   return [...proposed.matchAll(HAN_PAIR_RE)].some((match) => line.includes(match[1]));
 }
 
+function contradictionsOf(note: SourceNote, all: readonly OutputLine[], about: RegExp, ask: AskModel, signal: AbortSignal): Promise<SourceFactIssue[]> {
+  const lines = all.filter((line) => mayContradict(line, note, about));
+  return twoOfThree(note, lines, ask, signal, `${CONTRADICTION_PROMPT}\n\n${factBlock(note)}`, parseContradictions);
+}
+
+/** 每一行答的是哪几件，写成 matters 的下标。只有一行时，快模型有时只写“甲”，不写行号。 */
+function matterRows(answer: string, lines: readonly OutputLine[]): Array<{ id: string; matters: number[] }> {
+  const rows = lines.length === 1 && !answer.includes('|') ? [[lines[0].id, answer]] : verdictRows(answer);
+  return rows.map(([id, named]) => ({ id, matters: MATTER_NAMES.flatMap((name, index) => (named.includes(name) ? [index] : [])) }));
+}
+
+/** 行里点了这个人的名，又说了是什么事，才看得出同意写错没有。语言不同时名字认不出来，照样去问。 */
+function saysWhatWasAgreed(line: string, speaker: string, about: RegExp): boolean {
+  if (mostlyHan(line) === mostlyHan(speaker) && !line.toLowerCase().includes(speaker.toLowerCase())) return false;
+  const rest = line.replaceAll(speaker, ' ').replace(about, ' ');
+  return (rest.match(/\p{Script=Han}|[a-z]+/giu)?.length ?? 0) >= MIN_MATTER_WORDS;
+}
+const MIN_MATTER_WORDS = 4;
+
+/** 把某人的“同意”写到了别人说的另一件事上。nearby 按先后排，最后一件才是这个人同意的。 */
+function misplacedAgreement(note: SourceNote, nearby: readonly string[], all: readonly OutputLine[], about: RegExp, ask: AskModel, signal: AbortSignal): Promise<SourceFactIssue[]> {
+  const speaker = note.speaker ?? '';
+  const lines = all.filter((line) => mayContradict(line, note, about) && saysWhatWasAgreed(line.text, speaker, about));
+  const matters = nearby.slice(-MATTER_NAMES.length);
+  const agreed = matters.length - 1;
+  return twoOfThree(note, lines, ask, signal, mattersPrompt(matters, agreedQuestion(speaker), '没说'), (answer) => new Map(matterRows(answer, lines)
+    .filter((row) => row.matters.length > 0 && !row.matters.includes(agreed))
+    .map((row) => [row.id, `${speaker}同意的不是“${matters[row.matters[0]]}”`])));
+}
+
+/** 第一件是没有人接话的提议，后面是别人接下来说的几件：真定下来的那件也得列出来，不然快模型只能往提议上选。 */
+function proposalAnd(note: SourceNote, proposed: string): string[] {
+  return [proposed, ...(note.nearby ?? [])].slice(0, MATTER_NAMES.length);
+}
+
+/** 只有人提、没有人接话的事，被说成大家同意了或者定了。 */
+function saidToBeSettled(note: SourceNote, proposed: string, all: readonly OutputLine[], about: RegExp, ask: AskModel, signal: AbortSignal): Promise<SourceFactIssue[]> {
+  const lines = all.filter((line) => mayContradict(line, note, about) && mayBeSameMatter(line.text, proposed));
+  return twoOfThree(note, lines, ask, signal, mattersPrompt(proposalAnd(note, proposed), SETTLED_QUESTION, '没有'), (answer) => new Map(matterRows(answer, lines)
+    .filter((row) => row.matters.includes(0)).map((row) => [row.id, '只是有人提出来，没有人表态，这里说成已经同意或者定了'])));
+}
+
 /** 只有人提、没有人接话的事，被列成了决定。 */
-function listedAsDecided(note: SourceNote, proposed: string, notes: readonly SourceNote[], all: readonly OutputLine[], ask: AskModel, signal: AbortSignal): Promise<SourceFactIssue[]> {
+function listedAsDecided(note: SourceNote, proposed: string, all: readonly OutputLine[], ask: AskModel, signal: AbortSignal): Promise<SourceFactIssue[]> {
   const lines = all.filter((line) => isDecidedSection(line.section) && /\p{L}/u.test(line.text) && mayBeSameMatter(line.text, proposed))
     .map((line) => ({ ...line, shown: line.text.replace(LIST_NUMBER_RE, '') }));
-  const others = notes.filter((other) => other !== note && other.source === note.source).flatMap(({ matter }) => matter ?? []);
-  const matters = [...new Set([proposed, ...others])].slice(0, MATTER_NAMES.length);
-  // 只有一行时，快模型有时只写“甲”，不写行号。
-  const rows = (answer: string) => (lines.length === 1 && !answer.includes('|') ? [[lines[0].id, answer]] : verdictRows(answer));
-  return twoOfThree(note, lines, ask, signal, matterPrompt(matters), (answer) => new Map(rows(answer)
-    .filter((cells) => cells[1].includes(MATTER_NAMES[0])).map((cells) => [cells[0], '只是有人提出来，没有人表态，写在这一节等于说它已经定了'])));
+  return twoOfThree(note, lines, ask, signal, mattersPrompt(proposalAnd(note, proposed), ABOUT_QUESTION, '别的'), (answer) => new Map(matterRows(answer, lines)
+    .filter((row) => row.matters.includes(0)).map((row) => [row.id, '只是有人提出来，没有人表态，写在这一节等于说它已经定了'])));
 }
 
 function mergedEventsOf(note: SourceNote, pair: NonNullable<SourceNote['pair']>, all: readonly OutputLine[], ask: AskModel, signal: AbortSignal): Promise<SourceFactIssue[]> {
@@ -312,14 +334,15 @@ async function reviewAgainstSourceNotes(input: {
 
   const jobs = input.notes.flatMap((note) => {
     const about = REVIEWED_LINES[note.kind];
-    const { pair } = note;
-    const proposed = note.kind === 'proposal' ? note.matter : undefined;
-    if (about) {
+    const { pair, matter, nearby } = note;
+    if (about && note.kind === 'proposal' && matter) {
       return [
-        () => contradictionsOf(note, input.notes, all, about, ask, input.signal),
-        ...(proposed ? [() => listedAsDecided(note, proposed, input.notes, all, ask, input.signal)] : []),
+        () => saidToBeSettled(note, matter, all, about, ask, input.signal),
+        () => listedAsDecided(note, matter, all, ask, input.signal),
       ];
     }
+    if (about && nearby) return [() => misplacedAgreement(note, nearby, all, about, ask, input.signal)];
+    if (about) return [() => contradictionsOf(note, all, about, ask, input.signal)];
     if (pair) return [() => mergedEventsOf(note, pair, all, ask, input.signal)];
     return OMISSION_KINDS.has(note.kind) && reply ? [() => omissionOf(note, reply, ask, input.signal)] : [];
   }).slice(0, SOURCE_FACT_REVIEW.MAX_FACTS);
