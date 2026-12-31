@@ -15353,6 +15353,15 @@ function addTextContent(slide, data, isCover, theme, imageMode = false) {
     });
   }
 }
+function printPageText(pages) {
+  console.log("\nText on each page:");
+  pages.forEach((data, position) => {
+    const heading = [data?.title, data?.subtitle].filter(Boolean).join(" | ");
+    console.log(`${position + 1}. ${heading || "(image only)"}`);
+    for (const bullet of data?.bullets || []) console.log(`   - ${bullet}`);
+    if (data?.footnote) console.log(`   (${data.footnote})`);
+  });
+}
 async function createHybridPptx({ images, slidesData, outputPath, textOnly, theme }) {
   const pptx = new PptxGenJS();
   pptx.layout = "LAYOUT_16x9";
@@ -15378,6 +15387,7 @@ async function createHybridPptx({ images, slidesData, outputPath, textOnly, them
     console.log(`
 Created (text-only): ${outputPath}`);
     console.log(`Total slides: ${pages.length}`);
+    printPageText(pages);
     return;
   }
   for (const slide of images) {
@@ -15396,6 +15406,7 @@ Created (text-only): ${outputPath}`);
 Created (hybrid): ${outputPath}`);
   console.log(`Total slides: ${images.length}`);
   console.log(`Slides with text overlay: ${dataMap.size}`);
+  printPageText(images.map((slide) => dataMap.get(slide.index)));
 }
 async function main() {
   const { dir, output, textOnly, themeName } = parseArgs();

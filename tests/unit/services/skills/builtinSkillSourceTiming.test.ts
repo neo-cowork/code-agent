@@ -56,6 +56,16 @@ describe('timing and date limits taken from the sources', () => {
     },
   );
 
+  // 真跑出来的第六处：同一个人同一项工作，一处写某日前、一处写更晚的一天，被写成“没说是不是同一件，不算冲突”。
+  it.each([MINUTES, RESEARCH, '/ppt make a deck', '/xlsx summarize sales.xlsx'])(
+    'two dates for the same work of the same person that no day satisfies are a conflict to report: %s',
+    async (prompt) => {
+      const block = await delivered(prompt);
+      expect(block).toContain('That last case is only for events the sources name differently');
+      expect(block).toContain('two statements about the same person doing the same work are about one task, and if no date fits both, that is a conflict you report, quoting both');
+    },
+  );
+
   // 真跑出来的第三处：演示稿页面写“某日前”，回复缩成“某人 12/8”，还把两个人的待办写成了两个前置条件。
   it.each([MINUTES, RESEARCH, '/ppt make a deck', '/xlsx summarize sales.xlsx'])(
     'a shortened date keeps its limit, and prerequisites are the ones the source gives: %s',
@@ -64,6 +74,8 @@ describe('timing and date limits taken from the sources', () => {
       expect(block).toContain('Shortening keeps it too: in parentheses, a heading or a one-line summary');
       expect(block).toContain('name the ones the source gives');
       expect(block).toContain('an owner\'s task goes in its own sentence');
+      // 真跑出来的第五处：两个前置条件被说成“安排在周一和周二”，那是两个人待办的日子。
+      expect(block).toContain('A prerequisite has a date only if the source gives it one; do not lend it the day of a related task');
     },
   );
 
@@ -73,6 +85,14 @@ describe('timing and date limits taken from the sources', () => {
     expect(report).toContain('日期带“前”“之后”“暂定”这类限定词的一起写');
     expect(report).toContain('放进括号或缩写成数字也不省');
     expect(report).toContain('前置条件只写页面上列为前置条件的那几个');
+  });
+
+  it('the deck skill describes pages from the text the merge script printed, not from memory', async () => {
+    const pages = lineOf(await delivered('/ppt make a deck'), '合成脚本的输出末尾');
+    expect(pages).toContain('`Text on each page`');
+    expect(pages).toContain('封面算第 1 页，页标题用那里的');
+    expect(pages).toContain('不另起标题');
+    expect(pages).toContain('页面上没有的说法不写');
   });
 
   it('the minutes skill files event-relative timing under the deadline and marks only what is absent as pending', async () => {
@@ -92,6 +112,7 @@ describe('timing and date limits taken from the sources', () => {
     expect(lineOf(block, '- 来源没点名的负责人')).toContain('"待指定"');
     expect(lineOf(block, '纪要末尾加一行')).toContain('跟着一件事走的时间不算没写');
     expect(lineOf(block, '纪要末尾加一行')).toContain('"讨论中""未解决问题"里没给的时间、没点名的跟进人也算');
+    expect(lineOf(block, '纪要末尾加一行')).toContain('写着"待定""待指定""未指定"的格子都要列进来');
     // 真没写的截止和真冲突，回复里也要说，不能只留在文件里。
     expect(lineOf(block, '回复用用户的语言列出')).toMatch(/这一行的全部待定项，一件不少.*来源自相矛盾的地方也点明/);
     // 回复照搬文件里的截止：来源只说哪天做，不能说成“不晚于那天”。
@@ -108,7 +129,9 @@ describe('timing and date limits taken from the sources', () => {
     expect(compare).toContain('没有，或者同一份材料自相矛盾，才写成冲突');
     expect(compare).toContain('两件事是不是同一件，材料没写就写“材料没写明是不是同一件”');
     // 真跑出来的第四处：没写明是不是同一件，brief 的风险一栏却写“时点不一致”。
-    expect(compare).toContain('不写成“时点不一致”“以哪份为准”');
+    expect(compare).toContain('标题和状态栏也不写成冲突，不写成“时点不一致”“以哪份为准”');
+    expect(compare).toContain('这条只用于两处叫法不同的事');
+    expect(compare).toContain('两处写的是同一个人做同一项工作，就是同一件事，没有哪一天能同时满足就写成冲突，两处原话都列出来');
     expect(compare).toContain('没有哪一天能同时满足两处时，才补一句“如果是同一件，日期对不上”');
     // 真没写的照旧算缺口。
     expect(lineOf(block, '7. 收尾回复')).toContain('只把真正没写的细节算作缺口');
@@ -118,7 +141,7 @@ describe('timing and date limits taken from the sources', () => {
     for (const prompt of [MINUTES, RESEARCH, '/ppt make a deck']) {
       const block = await delivered(prompt);
       expect(block).toContain('Timing from the sources');
-      const rules = [block.slice(block.indexOf('Timing from the sources')), lineOf(block, '- 时间跟着一件事走的'), lineOf(block, '- 日期带的限定词'), lineOf(block, '两处时间说法不同'), lineOf(block, '汇报里提到某一页的日期')].join('\n');
+      const rules = [block.slice(block.indexOf('Timing from the sources')), lineOf(block, '- 时间跟着一件事走的'), lineOf(block, '- 日期带的限定词'), lineOf(block, '两处时间说法不同'), lineOf(block, '汇报里提到某一页的日期'), lineOf(block, '合成脚本的输出末尾')].join('\n');
       expect(rules).not.toMatch(/\d{4}-\d{2}-\d{2}|\d+\s*月\s*\d+\s*日|\b(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\.?\s+\d/);
     }
   });

@@ -337,6 +337,36 @@ describe('frontend-slides packaged merge scripts', () => {
     expect(fs.existsSync(path.join(deckDir, 'progress.pptx'))).toBe(false);
   });
 
+  // 写进 slides.json 的内容在对话历史里会被截短，模型收尾时看不到自己写的页标题，真跑里编出过成品上没有的标题。
+  it.each([
+    ['text-only deck', ['--text-only'], false],
+    ['deck with a background image', [], true],
+  ])('prints the text that went onto each page, numbered by page: %s', (_name, flags, withImages) => {
+    const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'frontend-slides-page-text-'));
+    const scriptDir = copyPackagedScripts(outside);
+    const deckDir = path.join(outside, 'deck');
+    fs.mkdirSync(deckDir);
+    const pages = JSON.parse(slides(2));
+    pages[1] = { ...pages[1], title: '六项里完成四项', subtitle: '本周', bullets: ['两项待补测', '说明等测试结束后校对'], footnote: '来源：周报' };
+    fs.writeFileSync(path.join(deckDir, 'slides.json'), JSON.stringify([...pages].reverse(), null, 2), 'utf8');
+    if (withImages) for (const page of ['01', '02', '03']) fs.writeFileSync(path.join(deckDir, `${page}-slide-x.png`), ONE_PIXEL_PNG);
+
+    const result = runNode(path.join(scriptDir, 'merge-to-pptx-hybrid.mjs'), [deckDir, ...flags], scriptDir);
+    expect(result.status, `${result.stdout}\n${result.stderr}`).toBe(0);
+    const printed = result.stdout.split('Text on each page:\n')[1]?.trimEnd().split('\n');
+    expect(printed).toEqual([
+      '1. 第 1 页结论 | 纯文字兜底',
+      '2. 六项里完成四项 | 本周',
+      '   - 两项待补测',
+      '   - 说明等测试结束后校对',
+      '   (来源：周报)',
+      ...(withImages ? ['3. (image only)'] : []),
+    ]);
+    // 打印的就是成品那一页上的字，不是另一份说法。
+    const xml = slideXml(path.join(deckDir, 'deck.pptx'), 2);
+    for (const text of ['六项里完成四项', '本周', '两项待补测', '说明等测试结束后校对', '来源：周报']) expect(xml).toContain(text);
+  });
+
   it('keeps the deck folder as the output location when the request names no file', () => {
     const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'frontend-slides-unnamed-output-'));
     const scriptDir = copyPackagedScripts(outside);

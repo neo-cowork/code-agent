@@ -41,11 +41,13 @@ const BUILTIN_SOURCE_TIMING_GUIDANCE =
   + 'Keep the qualifier of every date or day (before, by, on, after, no later than, tentatively): "before the 8th" is a limit, not "on the 8th". '
   // 演示稿页面写的是“某日前”，回复缩成“某人 12/8”，还把两个人的待办说成了两个前置条件。
   + 'Shortening keeps it too: in parentheses, a heading or a one-line summary write "Lee: by the 8th", never "Lee (the 8th)" or "Lee 12/8". '
-  + 'When you mention conditions or prerequisites, name the ones the source gives; what follows "two prerequisites" is those two, and an owner\'s task goes in its own sentence. '
+  + 'When you mention conditions or prerequisites, name the ones the source gives; what follows "two prerequisites" is those two, and an owner\'s task goes in its own sentence. A prerequisite has a date only if the source gives it one; do not lend it the day of a related task. '
   + 'Add no qualifier the source does not have: a task the source puts on a day, with no limit word, is written "Friday: send the draft" or "send the draft on Friday", and writing "by Friday" is an error. '
   + 'Report a date conflict only when no date can satisfy both statements, or when a source contradicts itself; a planned day that falls before a deadline agrees with that deadline, and a planned day agrees with "after X" as long as X can be done by then. '
   + 'Owners and deadlines the sources really do not give are still marked as pending, real conflicts are still reported, '
-  + 'and when the sources do not say whether two events are the same one, say that instead of calling it a conflict or an inconsistency.';
+  + 'and when the sources do not say whether two events are the same one, say that instead of calling it a conflict or an inconsistency. '
+  // 收紧上一句时矫枉过正：同一个人同一项工作的两个日期对不上，也被写成“没说是不是同一件”。
+  + 'That last case is only for events the sources name differently: two statements about the same person doing the same work are about one task, and if no date fits both, that is a conflict you report, quoting both.';
 
 /** 技能的 allowed-tools 里两种写法都有。 */
 const FILE_WRITE_TOOLS: ReadonlySet<string> = new Set(['Write', 'write_file']);
