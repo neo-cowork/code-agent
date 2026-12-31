@@ -345,3 +345,132 @@ node ~/work/fleet-console/mini/bin/neo-realrun.mjs start --wt "$PWD" --out "$OUT
 ## 任务书缺什么、我假设了什么
 
 Cloud instructions supersede mini paths. Used the repo's local E2E account and built web server with hot updates off. Screenshots are Cloud-local, with a separate P31227.zip in shared downloads containing the walkthrough, raw DOM and images. No screenshots or private server logs committed. Non-web checks use only the platform seam and props. No native or model-runtime claim. The two existing credential strings were preserved independently of description selection. The gain measures correct comparisons on this screen, with no estimate of saved tickets.
+
+## Rework
+
+Run R1227 on Linux, Node v24.22.3. Fetched feature tip db1d178802b154b44aedfe6b812198e19010a93c (red) and origin/main c9dd0d65742d5f816a89375be1627b1f2d303779. Kept the PR tip as instructed by the final rework rules. No merge was needed. Green build = that tip plus the four-file source/test diff (git diff | git hash-object --stdin = a0d1bd98a79923e2c326857a1b53f9cdb3f7614a). Only this evidence follows. Raw excerpts below use run-local filenames and 1-based lines under /tmp/R1227.
+
+### Failed before repair
+
+`npx vitest run tests/unit/security/rendererTokenBoundary.test.ts` scans the repository. Expected no unregistered or stale hits. Observed four in the last case (red2:10–11,18–21,36).
+
+~~~text
+ FAIL  tests/unit/security/rendererTokenBoundary.test.ts > renderer 凭据边界门（静态契约） > 真实仓库：命中全部登记（无未登记、无陈旧、无空 reason），provider 客户端零引入
+AssertionError: expected [ …(4) ] to deeply equal []
++   "src/renderer/i18n/mcpDiscoverCatalog.ts:21 规则A：凭据形状成员名「secretInNextStep」未登记 allowlist",
++   "src/renderer/i18n/mcpDiscoverCatalog.ts:54 规则A：凭据形状成员名「secretInNextStep」未登记 allowlist",
++   "allowlist 陈旧条目：src/renderer/i18n/enSettingsModels.ts「secretInNextStep」已无对应命中",
++   "allowlist 陈旧条目：src/renderer/i18n/zhSettingsModels.ts「secretInNextStep」已无对应命中",
+      Tests  1 failed | 8 passed (9)
+~~~
+
+The extraction moved both secretInNextStep definitions. The scanner registers file and name together (tests/unit/security/rendererTokenBoundary.test.ts:166,220). Restored the original strings to enSettingsModels.ts:707 and zhSettingsModels.ts:709 by composing the shared grid in each dictionary. McpDiscoverTab.tsx:153 still reads labels.grid.secretInNextStep. No scanner, registration, assertion, catalog payload, prompt or baseline changed.
+
+Setup failures excluded from test totals. npm ci --replace-registry-host=always hit “Error: getaddrinfo EAI_AGAIN api.nuget.org” in onnxruntime-node, leaving an incomplete install (ERR_MODULE_NOT_FOUND before Vitest). Recovered with the repository Cloud bootstrap `npm ci --ignore-scripts --replace-registry-host=always --prefer-offline && npm run rebuild-native:system`. First browser startup failed before tests (browser:111,129). `npm rebuild node-pty` restored the missing native module (pty:2).
+
+~~~text
+[WebServer] Error: Failed to load native module: pty.node, checked: build/Release, build/Debug, prebuilds/linux-x64: Error: Cannot find module './prebuilds/linux-x64//pty.node'
+Error: Process from config.webServer was not able to start. Exit code: 1
+rebuilt dependencies successfully
+~~~
+
+### Passed before commit
+
+- ① be21b1149e777514 / ⑥ FB-2417. Shelf lines 278–319 click Notion details on raw and parent-localized input. Expected and observed matching “Read and write Notion pages and databases” and “读写 Notion 页面和数据库” in web, restricted and enabled states. Custom descriptions and setup checks passed. Enabled coverage uses the component seam.
+- ① FB-6140 / ⑥. Shelf lines 322–340 click Fetch → Context7 → Firecrawl → Notion → Task Master. The added Context7 row uses the built-in pair (src/shared/constants/mcpCatalog.ts:530–533). Expected and observed 1 tool, 2 tools, 26 tools and the install hint twice, with matching list lengths and Chinese labels including 1 个工具 and 2 个工具. McpDiscoverTab.tsx:67,244 still uses the shared lookup and interpolatePlural.
+- ② 786b753373d5eb48 / ③–⑤ and ⑦ retain the P31227 windows, 6/8 → 8/8, screenshots, DOM and mutation results above. R1227 adds four two-row checks across two languages × two catalog inputs within the same shelf suite. No new comparison window, mutation or connector setup claimed.
+
+Commands and raw summaries (targeted:5–6, locales:5–6, catalog:5–6, typecheck:2–3, testtypes:1–2, copy:1–7, results:1–11). 209 unit tests passed, 0 failed or skipped. All eleven commands exited 0. ESLint produced no output.
+
+~~~sh
+npx vitest run tests/unit/security/rendererTokenBoundary.test.ts tests/renderer/components/mcpDiscoverTab.shelf.test.tsx
+npx vitest run tests/renderer/i18n
+npx vitest run tests/renderer/utils/catalogText.test.ts
+npm run typecheck
+node scripts/tsc-tests-ratchet.mjs
+node scripts/check-copy.mjs
+npx eslint src/renderer/components/features/settings/tabs/McpDiscoverTab.tsx src/renderer/i18n/mcpDiscoverCatalog.ts src/renderer/i18n/enSettingsModels.ts src/renderer/i18n/zhSettingsModels.ts tests/renderer/components/mcpDiscoverTab.shelf.test.tsx
+node scripts/host-chinese-error-ratchet.mjs
+node scripts/attention-budget-ratchet.mjs
+node scripts/check-design-system.mjs
+npx tsx scripts/check-prompt-gate-evidence.ts --receipt-path
+~~~
+
+~~~text
+ Test Files  2 passed (2)
+      Tests  51 passed (51)
+ Test Files  25 passed (25)
+      Tests  151 passed (151)
+ Test Files  1 passed (1)
+      Tests  7 passed (7)
+
+> code-agent@0.35.0 typecheck
+> node node_modules/typescript7/bin/tsc --noEmit
+
+[tsc-tests-ratchet] tests+scripts TypeScript errors current=0 baseline=0 delta=0
+[tsc-tests-ratchet] ✓ 等于基线，通过（未新增）
+[check-copy] 扫描 1797 个文件
+[check-copy] = [pressure-word] 守住基线 0，通过（未新增）
+[check-copy] = [ellipsis] 守住基线 0，通过（未新增）
+[check-copy] = [jargon] 0/4 处，逐词上限通过：幂等=0/0, 协同空间=0/0, 序列化=0/0, 反序列化=0/0, 单一真源=0/0, 落库=0/0, 死锁=0/0, 脏数据=0/0, AX candidates=0/0, cookie value=0/0, provider-reported=0/0, 参数预览=0/0, axPath=0/3, Tool Call=0/1, tool call=0/0, 转正=0/0, workspace=0/0, Light Memory=0/0, DB 记忆=0/0, INDEX.md=0/0, 暴露给 agent=0/0, 落卡=0/0, Knowledge Inbox=0/0
+[check-copy] [tool-schema-cjk] scanned 159 schemas
+
+[check-copy] ✓ 文案门通过
+[host-chinese-error-ratchet] 扫描 607 个 host 源文件
+[host-chinese-error-ratchet] 中文 error 字面量 current=138 baseline=146
+[host-chinese-error-ratchet] 同步通道桥出站 send 调用 5 个，内联中文 current=0 baseline=0
+[host-chinese-error-ratchet] ✓ 低于基线 8 个；由队列基线单统一处理，单卡未删中文 error 文案时不要改动基线
+[attention-budget-ratchet] 扫描 22 个命中文件、114 个 injectSystemMessage/injectAdvisoryTailMessage 调用
+[attention-budget-ratchet] 本地无守卫静态注入总量 current=86 baseline=86
+[attention-budget-ratchet] 实时语音条件路径 current=103 baseline=103 tolerance=±10%
+[attention-budget-ratchet] ✓ 注入点计数、无守卫静态总量与语音固定开销均未超基线
+✓ 设计系统门通过
+docs/eval/prompt-receipts/b723dc476b23baf5f0a3562d3795bcfd64db2208dfd0308e98711ba003d81623.json
+targeted 0
+locales 0
+typecheck 0
+testtypes 0
+copy 0
+eslint 0
+host-chinese-error-ratchet 0
+attention-budget-ratchet 0
+check-design-system 0
+receipt 0
+catalog 0
+~~~
+
+### Browser failure and restored green run
+
+Tested code committed as e17d4ec9b4fa241c0be4e1ae8570aece9e032689. Used P31227's temporary Chromium 148.0.7778.0 and isolated font selection, system ffmpeg and the repository Playwright web build. Preflight reported the partial browser cache. No mock replacement of assertions or snapshot updates. Restored the two generated workbench PNGs.
+
+`npm run verify:browser-runtime && npm run test:swarm:e2e` (browser2:627,3276–3283,3327–3328,3361–3363). One unrelated chat scroll test missed its visibility and dispatch windows. Raw excerpts with terminal colors removed follow.
+
+~~~text
+  1) [chromium] › tests/e2e/chat-long-session-entry-wheel.spec.ts:232:3 › 长会话列表挂载前上翻，揭示后保留位置（骨架屏未显示）
+    Error: expect(locator).toBeVisible() failed
+    Locator:  locator('[data-testid="virtuoso-scroller"] [data-trace-turn-id]').first()
+    Expected: visible
+    Received: hidden
+    Timeout:  5000ms
+    Expected: false
+    Received: true
+  1 failed
+    [chromium] › tests/e2e/chat-long-session-entry-wheel.spec.ts:232:3 › 长会话列表挂载前上翻，揭示后保留位置（骨架屏未显示）
+  33 passed (21.8m)
+~~~
+
+`export E2E_SKIP_BUILD=1 E2E_DISABLE_VIDEO=1; npm run verify:browser-runtime && npm run test:swarm:e2e -- --trace on-first-retry` reused the same build and reduced recording overhead. Expected unmounted scroller with gap ≥600. Observed null and 1201 (browser3:596,1703,1705,2791,2795). Exit 0, no failures or skips. Accessibility findings remain open outside this ticket.
+
+~~~text
+Running 34 tests using 1 worker
+loading scrollerAtDispatch=null receiver=DIV.relative.flex-1.min-h-0.overflow-hidden.mr-[calc(var(--scrollbar-size)*-1)] gap=1201
+  ✓   4 [chromium] › tests/e2e/chat-long-session-entry-wheel.spec.ts:232:3 › 长会话列表挂载前上翻，揭示后保留位置（骨架屏未显示） (41.2s)
+  34 passed (12.2m)
+Scans: 39; rules with violations: 5; violating nodes: 499.
+~~~
+
+### Acceptance self-check for rework
+
+- [x] Boundary hits 4 → 0 on the same scanner. FB-2417 and FB-6140 pass the shelf matrix. Line counts from wc -l are 978 enSettingsModels, 980 zhSettingsModels, 63 mcpDiscoverCatalog, 264 McpDiscoverTab and 404 shelf. git diff --check passed.
+- [x] Local public results above cover this rework. P31227's original red/green controls and built-web observations remain tied to their own builds.
+- [ ] Root probe once using the exact command in “Unrun and pending” returned MISSING. NOT_RUN gates:fast / private-inputs / mini. Full downstream gate, mini-only wrappers, final HEAD CI and applicable queue prompt gate remain pending. No receipt or version edits.
