@@ -367,9 +367,7 @@ describe('skillDraftQueue', () => {
       if (variant === 'empty') expect(body).not.toContain(`# ${slug}`);
       if (variant === 'custom' || variant === 'user-described') expect(installed).toBe(md);
       const ledger = JSON.parse(await fs.readFile(path.join(getSkillDraftsDir(), 'accepted.json'), 'utf8'));
-      if (variant !== 'user-described') {
-        expect(ledger[0].installedSha256).toBe(createHash('sha256').update(installed).digest('hex'));
-      }
+      expect(ledger[0].installedSha256).toBe(createHash('sha256').update(installed).digest('hex'));
     });
 
     it('reads a legacy draft (no displayName, slug H1) without throwing and never previews the slug', async () => {
@@ -641,6 +639,7 @@ describe('skillDraftQueue', () => {
         await rename(from, to);
       });
       const result = await confirmSkillDraft(next.id);
+      await expect(fs.stat(path.join(getSkillDraftsDir(), next.id, 'installing.json'))).rejects.toMatchObject({ code: 'ENOENT' });
       expect(await fs.readFile(target)).toEqual(saved);
       expect(result).toEqual({ success: false, error: 'SKILL_DRAFT_NAME_CONFLICT' });
       expect(await listSkillDrafts()).toMatchObject([{ id: next.id, nameConflict: true, status: 'pending' }]);

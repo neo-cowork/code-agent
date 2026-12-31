@@ -310,7 +310,7 @@ function requiresSkillUsageEvidence(meta: SkillDraftMeta): boolean {
 }
 
 async function installedSkillState(targetDir: string, meta: SkillDraftMeta): Promise<'missing' | 'conflict' | InstalledRevision> {
-  await recoverInstalledSkill(targetDir);
+  if (!await recoverInstalledSkill(targetDir)) return 'conflict';
   const stat = await fs.lstat(path.join(targetDir, 'SKILL.md')).catch((error: unknown) => {
     if (isFileError(error, 'ENOENT')) return null;
     throw error;
@@ -341,7 +341,9 @@ async function finishMarkedInstall(meta: SkillDraftMeta, targetDir: string): Pro
   if (meta.origin === 'demonstration') return false;
   const dir = path.join(getSkillDraftsDir(), meta.id);
   try {
-    const marker = JSON.parse(await fs.readFile(path.join(dir, INSTALL_MARKER), 'utf8'));
+    const marker = JSON.parse(await fs.readFile(path.join(dir, INSTALL_MARKER), 'utf8')) as {
+      acceptedAt: number; sha256: string;
+    };
     if (!Number.isFinite(marker.acceptedAt)) return false;
     const file = path.join(targetDir, 'SKILL.md');
     if (!(await fs.lstat(file)).isFile()) return false;
@@ -786,7 +788,7 @@ export async function confirmSkillDraft(
     return { success: false, error: message };
   } finally {
     if (discardMarker) {
-      await fs.rm(markerPath, { force: true }).catch(error => logger.warn('Cannot clear install marker', { id, error }));
+      await fs.rm(markerPath, { force: true }).catch((error: unknown) => logger.warn('Cannot clear install marker', { id, error }));
     }
     updating.delete(meta.id);
   }

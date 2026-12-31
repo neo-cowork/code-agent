@@ -64,20 +64,20 @@ async function seed(patternKey: string) {
   }))!;
 }
 
-async function interrupt(stop: 'link' | 'published' | 'ledger' | 'first' | 'backup' | 'edited') {
+async function interrupt(stop: 'link' | 'published' | 'ledger' | 'first' | 'backup') {
   const { confirmSkillDraft, getSkillDraftsDir, listSkillDrafts } = await queue();
   const ledger = path.join(getSkillDraftsDir(), 'accepted.json');
   if (stop !== 'first') {
     const old = await seed('old');
     expect((await confirmSkillDraft(old.id)).success).toBe(true);
-    if (stop === 'backup' || stop === 'edited') {
+    if (stop === 'backup') {
       await fs.writeFile(ledger, JSON.stringify([{ patternKey: 'old', skillName: name, acceptedAt: 1 }]));
       await fs.appendFile(target(), '\r\nPersonal edit\r\n');
     }
   }
   const before = stop === 'first' ? null : await fs.readFile(target());
   const draft = await seed('new');
-  const approval = before && (stop === 'backup' || stop === 'edited')
+  const approval = before && (stop === 'backup')
     ? { backupAndReplace: createHash('sha256').update(before).digest('hex') } : undefined;
   const disk = await vi.importActual<typeof fs>('fs/promises');
   const parked = Promise.withResolvers<void>();
@@ -86,7 +86,7 @@ async function interrupt(stop: 'link' | 'published' | 'ledger' | 'first' | 'back
     return new Promise<never>(() => {});
   }
   vi.mocked(fs.link).mockImplementation((src, dst) =>
-    (stop === 'link' || stop === 'edited') && dst === target() ? stall() : disk.link(src, dst));
+    (stop === 'link') && dst === target() ? stall() : disk.link(src, dst));
   vi.mocked(fs.rm).mockImplementation((file, opts) => {
     if (stop === 'ledger' && file === path.join(getSkillDraftsDir(), draft.id)) return stall();
     if ((stop === 'published' || stop === 'backup') && String(file).endsWith('replacement.tmp')) return stall();
@@ -103,7 +103,10 @@ async function interrupt(stop: 'link' | 'published' | 'ledger' | 'first' | 'back
 }
 
 it.each(['discovery', 'list', 'edited'])('W1 restores original via %s', async mode => {
-  const { before, draft, backup } = await interrupt(mode === 'edited' ? 'edited' : 'link');
+  const { before, draft, backup } = await interrupt('link');
+  const original = path.join(backup, 'original.md');
+  if (mode === 'edited') await fs.appendFile(original, '\r\nUnlisted edit\r\n');
+  const expected = mode === 'edited' ? await fs.readFile(original) : before;
   vi.resetModules();
   const { listSkillDrafts, confirmSkillDraft } = await queue();
   if (mode === 'list') {
@@ -111,7 +114,7 @@ it.each(['discovery', 'list', 'edited'])('W1 restores original via %s', async mo
     expect(await fs.readFile(target())).toEqual(before);
   }
   expect(await discover()).toBeDefined();
-  expect(await fs.readFile(target())).toEqual(before);
+  expect(await fs.readFile(target())).toEqual(expected);
   await expect(fs.stat(path.join(backup, 'replacement.tmp'))).rejects.toMatchObject({ code: 'ENOENT' });
   const [card] = await listSkillDrafts();
   expect(card.id).toBe(draft.id);
@@ -164,4 +167,27 @@ it('leaves a deleted skill with a finished backup alone', async () => {
   await discover();
   await expect(fs.stat(target())).rejects.toMatchObject({ code: 'ENOENT' });
   expect(await fs.readFile(path.join(backup, 'original.md'), 'utf8')).toBe('Finished');
+});
+
+it('retains both files on restore failure and retries on the next read', async () => {
+  const { before, backup, draft } = await interrupt('link');
+  vi.resetModules();
+  const { confirmSkillDraft, listSkillDrafts } = await queue();
+  vi.mocked(fs.link).mockRejectedValueOnce(Object.assign(new Error('restore denied'), { code: 'EACCES' }));
+  expect((await confirmSkillDraft(draft.id)).success).toBe(false);
+  expect(await fs.readdir(backup)).toEqual(['original.md', 'replacement.tmp']);
+  expect((await listSkillDrafts())[0].nameConflict).toBeFalsy();
+  expect(await fs.readFile(target())).toEqual(before);
+});
+
+it('ignores a symlink posing as an interrupted backup', async () => {
+  const other = path.join(root, 'other');
+  await fs.mkdir(other);
+  await fs.mkdir(folder(), { recursive: true });
+  await fs.writeFile(path.join(other, 'original.md'), 'Outside');
+  await fs.writeFile(path.join(other, 'replacement.tmp'), 'Pending');
+  await fs.symlink(other, path.join(folder(), 'backup-link'), 'dir');
+  await discover();
+  await expect(fs.stat(target())).rejects.toMatchObject({ code: 'ENOENT' });
+  expect(await fs.readdir(other)).toEqual(['original.md', 'replacement.tmp']);
 });

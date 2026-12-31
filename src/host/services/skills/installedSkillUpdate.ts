@@ -6,7 +6,7 @@ import { createLogger } from '../infra/logger';
 
 const logger = createLogger('InstalledSkillUpdate');
 const updating = new Set<string>();
-const recovering = new Map<string, Promise<void>>();
+const recovering = new Map<string, Promise<boolean>>();
 
 async function statIfPresent(file: string) {
   try {
@@ -22,10 +22,10 @@ async function recoverBackup(dir: string, target: string) {
   const original = path.join(dir, 'original.md');
   let step = 'inspect replacement';
   try {
-    if (!(await statIfPresent(replacement))?.isFile()) return;
+    if (!(await statIfPresent(replacement))?.isFile()) return true;
     step = 'inspect original';
     const saved = await statIfPresent(original);
-    if (saved && !saved.isFile()) return;
+    if (saved && !saved.isFile()) throw new Error('Invalid original file');
     step = 'inspect installed skill';
     const current = await statIfPresent(target);
     if (!current) {
@@ -44,30 +44,35 @@ async function recoverBackup(dir: string, target: string) {
     await fs.rm(replacement);
     step = 'remove empty backup';
     if (!(await fs.readdir(dir)).length) await fs.rmdir(dir);
+    return true;
   } catch (error) {
     logger.warn('Skill update recovery failed', { dir, step, error });
+    return false;
   }
 }
 
 async function scanBackups(folder: string) {
-  if (!(await statIfPresent(folder))?.isDirectory()) return;
+  if (!(await statIfPresent(folder))?.isDirectory()) return true;
+  let complete = true;
   for (const entry of await fs.readdir(folder, { withFileTypes: true })) {
     if (entry.isDirectory() && entry.name.startsWith('backup-')) {
-      await recoverBackup(path.join(folder, entry.name), path.join(folder, 'SKILL.md'));
+      if (!await recoverBackup(path.join(folder, entry.name), path.join(folder, 'SKILL.md'))) complete = false;
     }
   }
+  return complete;
 }
 
 export async function recoverInstalledSkill(folder: string) {
   const key = path.resolve(folder);
-  if (updating.has(key)) return;
+  if (updating.has(key)) return false;
   const pending = recovering.get(key);
   if (pending) return pending;
-  const recovery = scanBackups(key).catch(error => {
+  const recovery = scanBackups(key).catch((error: unknown) => {
     logger.warn('Cannot scan skill backups', { folder, error });
+    return false;
   }).finally(() => recovering.delete(key));
   recovering.set(key, recovery);
-  await recovery;
+  return recovery;
 }
 
 export async function recoverUserSkills(root: string) {
@@ -100,9 +105,11 @@ export interface InstalledRevision {
   revision: string;
   backupRequired: boolean;
 }
+
 export function sha256(raw: string | Buffer) {
   return createHash('sha256').update(raw).digest('hex');
 }
+
 async function publishExclusive(source: string, target: string): Promise<void> {
   try {
     await fs.link(source, target);
