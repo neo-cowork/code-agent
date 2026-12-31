@@ -147,6 +147,10 @@ function collectPrivacyCorpus(messages: readonly Message[], callsById: Map<strin
   const rawValues = new Set<string>();
   const helperFields = new Map<string, Set<string>>();
   const executedInputs = new Set<string>();
+  const inputTargets = new Map<string, DesktopWindowTarget>();
+  const typed = new Map<string, DesktopWindowTarget[]>();
+  const wasTypedHere = (value: unknown, target: DesktopWindowTarget | undefined) =>
+    typeof value === 'string' && typed.get(value)?.some(window => sameDesktopWindow(window, target));
   const fieldLabelsLower = new Set<string>();
   const windowTitlesByTarget: Array<{ window: DesktopWindowTarget; titles: string[] }> = [];
 
@@ -174,8 +178,18 @@ function collectPrivacyCorpus(messages: readonly Message[], callsById: Map<strin
     for (const result of message.toolResults ?? []) {
       const call = callsById.get(result.toolCallId);
       const bareTool = call ? parseCuaToolName(call.name) : null;
-      if (bareTool && CUA_TEXT_INPUT_TOOLS.has(bareTool) && isExecutedToolResult(result)) {
-        executedInputs.add(result.toolCallId);
+      if (call && bareTool && CUA_TEXT_INPUT_TOOLS.has(bareTool)) {
+        const target = desktopWindowTarget(call, result);
+        if (target) inputTargets.set(call.id, target);
+        if (!isExecutedToolResult(result)) continue;
+        executedInputs.add(call.id);
+        for (const value of [call.arguments?.text, call.arguments?.value]) {
+          if (!target || typeof value !== 'string') continue;
+          const windows = typed.get(value) ?? [];
+          windows.push(target);
+          typed.set(value, windows);
+        }
+        continue;
       }
       if (bareTool === 'list_windows') {
         const { structured, outputJson } = extractTreeAndElements(result);
@@ -195,7 +209,14 @@ function collectPrivacyCorpus(messages: readonly Message[], callsById: Map<strin
         }
         continue;
       }
-      if (!bareTool || !CUA_READONLY_TOOLS.has(bareTool)) continue;
+      if (!call || !bareTool || !CUA_READONLY_TOOLS.has(bareTool)) continue;
+      const target = desktopWindowTarget(call, result);
+      const addField = (value: unknown, role: string, label: string) => {
+        // An unlabeled ordinary control can echo Neo's own successful edit.
+        // Secure controls and sensitive labels always take precedence.
+        const ordinaryEcho = !label.trim() && wasTypedHere(value, target);
+        addValue(value, /^AXSecureTextField$/i.test(role) ? '' : ordinaryEcho ? undefined : label);
+      };
       const { treeMarkdown, elements } = extractTreeAndElements(result);
       if (treeMarkdown) {
         for (const row of treeMarkdown.split('\n')) {
@@ -205,7 +226,7 @@ function collectPrivacyCorpus(messages: readonly Message[], callsById: Map<strin
           if (!INPUT_FIELD_ROLE.test(role)) continue;
           addLabel(unescapeQuoted(titleRaw));
           const label = [unescapeQuoted(titleRaw), parenLabelRaw].filter(Boolean).join(' ');
-          addValue(unescapeQuoted(valueRaw), /^AXSecureTextField$/i.test(role) ? '' : label);
+          addField(unescapeQuoted(valueRaw), role, label);
           addLabel(parenLabelRaw);
         }
       }
@@ -214,7 +235,7 @@ function collectPrivacyCorpus(messages: readonly Message[], callsById: Map<strin
           const element = record(item);
           if (typeof element.role !== 'string' || !INPUT_FIELD_ROLE.test(element.role)) continue;
           const label = [element.label, element.title].filter(value => typeof value === 'string').join(' ');
-          addValue(element.value, /^AXSecureTextField$/i.test(element.role) ? '' : label);
+          addField(element.value, element.role, label);
           addLabel(element.label);
           addLabel(element.title);
         }
@@ -225,10 +246,11 @@ function collectPrivacyCorpus(messages: readonly Message[], callsById: Map<strin
   for (const call of callsById.values()) {
     const tool = parseCuaToolName(call.name);
     if (!tool || !CUA_TEXT_INPUT_TOOLS.has(tool)) continue;
-    // Unexecuted and unmatched input calls are not evidence of ordinary work.
-    const label = executedInputs.has(call.id) ? undefined : '';
-    addValue(call.arguments?.text, label);
-    addValue(call.arguments?.value, label);
+    // A failed attempt must not invalidate an identical successful retry.
+    const target = inputTargets.get(call.id);
+    for (const value of [call.arguments?.text, call.arguments?.value]) {
+      addValue(value, executedInputs.has(call.id) || wasTypedHere(value, target) ? undefined : '');
+    }
   }
 
   return {
@@ -245,7 +267,10 @@ function parseWindowRead(call: ToolCall, result: ToolResult): ParsedWindowRead {
     return { usable: false, truncated: false, windowTitles: [], staticTexts: [] };
   }
 
+  const partialTree = /AX tree truncated at \d+ nodes?/iu;
   const truncated = structured.truncated === true
+    || partialTree.test(rawOutput) || partialTree.test(treeMarkdown ?? '')
+    || call.arguments?.max_elements !== undefined || call.arguments?.max_depth !== undefined
     || outputJson.truncated === true
     || result.metadata?.truncated === true
     || rawOutput.includes(OUTPUT_TRUNCATED_MARKER)
@@ -425,11 +450,12 @@ function resolveAttemptOutcome(
 function claimsAgentEntry(line: string): boolean {
   // Match the visible subject even when the helper emphasized it in Markdown.
   const plain = line.replace(/[*_`~]/gu, '');
-  // Match the action separately from its auxiliaries and timing. Require an
-  // implicit or generic object so a named result (e.g. invoice number) survives.
-  const english = /\b(?:Neo|I)\s+(?:(?:did|do|does|has|have|had|already|just|now|\w+ly)\s+)*(?:fill(?:ed)?|typed?|enter(?:ed)?)(?:\s+in)?(?:\s+(?:it|this|that|the (?:field|value|code|input))\b|\s*(?:[.!?,]|$))/iu;
-  const chinese = /(?:Neo|我)\s*(?:(?:刚才?|已(?:经)?|亲自|帮你|替你|随后|现在|自动|手动)\s*)*(?:代填|填入|填写|输入)(?:了|过)?\s*(?:这一项|这一步|它|该项|该字段|[。！？.!?，,]|$)/iu;
-  return english.test(plain) || chinese.test(plain);
+  // Actor and action can appear in either order, with arbitrary modifiers.
+  // Keep actions on named objects such as "entered the invoice number".
+  const actor = /\b(?:Neo|I|me)\b|我/iu;
+  const english = /\b(?:fill(?:ed|ing)?|typ(?:e|ed|ing)|enter(?:ed|ing)?)(?:\s+in)?(?:\s+(?:it|this|that|the (?:field|value|code|input)|by)\b|\s*(?:[.!?,]|$))/iu;
+  const chinese = /(?:代填|填入|填写|输入)(?:了|过|的)?\s*(?:这一项|这一步|它|该项|该字段|[。！？.!?，,]|$)/u;
+  return actor.test(plain) && (english.test(plain) || chinese.test(plain));
 }
 
 interface HandbackSubmissionAnalysis {

@@ -542,7 +542,7 @@ describe('指挥台任务：宿主重启后的收口', () => {
         ] },
       ],
       finalText: '__NEO_TASK_OUTCOME__' + JSON.stringify({
-        status: 'partial', remainingWork: true, reason: language === 'zh' ? 'Neo 刚刚代填了。' : 'Neo did type it.',
+        status: 'partial', remainingWork: true, reason: language === 'zh' ? 'Neo 刚刚代填了。这一项是 Neo 代填的。' : 'Neo did type it. It was typed in by Neo.',
         otherWork: language === 'en' ? 'Invoice saved.' : result === '已签到' ? '发票已保存。' : undefined,
       }),
     });

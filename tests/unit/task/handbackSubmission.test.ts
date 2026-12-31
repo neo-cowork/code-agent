@@ -283,6 +283,20 @@ describe('handbackSubmission receipts', () => {
       expect(terminal.data.sensitiveStepReport).toBe(expectedReceipt);
     });
 
+    it.each([
+      ['driver warning', {}, '⚠️  AX tree truncated at 10 nodes'],
+      ['element limit', { max_elements: 10 }, ''],
+      ['depth limit', { max_depth: 2 }, ''],
+    ] as const)('does not infer unchanged text from a partial tree (%s)', (_, args, warning) => {
+      const terminal = settle([
+        ...readWindow(WIN7, { staticLines: ['Waiting'] }), ...handback(), ...pressReturn(),
+        ...makeStep('mcp__cua-driver__get_window_state', { ...WIN7, ...args }, {
+          output: `- AXStaticText = "Waiting"\n${warning}`,
+        }),
+      ], M + '{"status":"done"}', locale);
+      expect(terminal.data.sensitiveStepReport).toBe(expectedReceipt);
+    });
+
     it('truncated read without new text', () => {
       const messages = [
         ...readWindow(WIN7, { staticLines: ['Waiting for passphrase'] }),
@@ -477,6 +491,10 @@ describe('handbackSubmission receipts', () => {
   });
 
   it.each([
+    ['zh', '这一项是 Neo 代填的。', '发票已保存。', '已签到'],
+    ['en', 'It was typed in by Neo.', 'Invoice saved.', 'Checked in'],
+    ['zh', '这一项由我负责输入。', '发票已保存。', '已签到'],
+    ['en', 'I personally entered it.', 'Invoice saved.', 'Checked in'],
     ['zh', 'Neo 刚刚代填了。', '发票已保存。', '已签到'],
     ['en', 'Neo did type it.', 'Invoice saved.', 'Checked in'],
     ['zh', '我刚才已经输入了。', 'Neo 刚刚填写了发票号码。', '已签到'],
@@ -519,6 +537,24 @@ describe('handbackSubmission receipts', () => {
     expect(report).toContain('Invoice number: INV-2041');
     expect(report).not.toContain('Invoice INV-2041');
     expect(JSON.stringify(terminal)).not.toContain('Sentinel-7Q');
+  });
+
+  it('keeps a successful retry in ordinary work without exposing secure or unrelated inputs', () => {
+    const args = { ...WIN7, text: 'Berlin' };
+    const calls = [
+      ...makeStep('mcp__cua-driver__type_text', args, { success: false }),
+      ...makeStep('mcp__cua-driver__type_text', args),
+    ];
+    for (const [target, role, visible] of [
+      [WIN7, 'AXTextField', true], [WIN7, 'AXSecureTextField', false], [OTHER_PID, 'AXTextField', false],
+    ] as const) {
+      const terminal = settle([
+        ...calls, ...makeStep('mcp__cua-driver__get_window_state', target, { output: `- [1] ${role} = "Berlin"` }),
+        ...handback(),
+      ], M + '{"status":"done"}\nBooked Berlin for Jan 12.', 'en');
+      expect(terminal.data.sensitiveStepReport).toBe('You completed the password step yourself. Neo did not perform it.'
+        + (visible ? '\n\nBooked Berlin for Jan 12.' : ''));
+    }
   });
 
   it('does not use field redaction to turn an unrelated partial report into completion', () => {
