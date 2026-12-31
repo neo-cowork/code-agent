@@ -967,7 +967,7 @@ export async function applyDeliverableCloseGates(input: {
   sourceRepairsUsed?: number;
   /** 当前内置技能的边界：只有它写的成品才拿原材料核对 */
   skillToolBoundary?: SkillToolBoundary;
-  nudgeManager?: { getModifiedFilesSince(timestamp: number): string[] };
+  nudgeManager?: { getModifiedFilesSince(timestamp: number): string[]; getUserApprovedFiles?(): readonly string[] };
   artifact?: {
     setRenderReview?(stamp: ArtifactRenderReviewStamp): void;
     readonly renderReview?: ArtifactRenderReviewStamp;

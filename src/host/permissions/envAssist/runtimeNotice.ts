@@ -193,6 +193,19 @@ function kickInstall(reason: string): void {
   );
 }
 
+async function writeBackgroundNotice(next: EnvAssistNotice): Promise<boolean> {
+  try {
+    await writeRuntimeNotice(next);
+    return true;
+  } catch (error) {
+    logger.warn('Runtime card write failed', {
+      reason: 'write_failed', noticeId: next.id, phase: next.phase,
+      error: error instanceof Error ? error.message : String(error),
+    });
+    return false;
+  }
+}
+
 /** No progress for the whole stall window: say so and hand the user the one button (same rule as the waiter). */
 async function stallOut(): Promise<void> {
   const waiting = [...followers.values()].filter((follower) => follower.notice.phase === 'fixing');
@@ -200,7 +213,7 @@ async function stallOut(): Promise<void> {
   for (const { notice, changedAt } of waiting) {
     const target = notice.target?.id ?? RUNTIME_TARGET;
     logger.warn('LibreOffice install made no progress; asking the user', { noticeId: notice.id, stallMs: ENV_RESUME_RUNTIME_STALL_MS, since: changedAt });
-    await writeRuntimeNotice({
+    await writeBackgroundNotice({
       ...notice, phase: 'needs_user', sentenceKey: `env.sentence.${target}Stalled`, action: { kind: 'recheck', labelKey: `env.retry.${target}` },
       progress: undefined, sentenceParams: undefined, updatedAt: Date.now(),
     });
@@ -224,17 +237,18 @@ async function publishTick(): Promise<void> {
     // An install that died with its process (kill -9 mid-download): a card still waiting is the user asking for it again.
     if (state.phase === 'missing' && !kickRequested) { kickRequested = true; kickInstall('card_still_waiting'); }
     for (const [id, follower] of [...followers]) {
+      if (followers.get(id) !== follower) continue;
       const { notice } = follower;
       const next = nextCopy(notice, { now, state });
+      if (next.phase === 'fixing' && next.progress?.percent === notice.progress?.percent) continue;
+      // Keep the last saved copy and the existing stall deadline on failure.
+      if (!await writeBackgroundNotice(next) || followers.get(id) !== follower) continue;
       if (next.phase !== 'fixing') {
         followers.delete(id);
-        await writeRuntimeNotice(next);
-        continue;
+      } else {
+        followers.set(id, { notice: next, changedAt: now });
+        rearmStall();
       }
-      if (next.progress?.percent === notice.progress?.percent) continue;
-      followers.set(id, { notice: next, changedAt: now });
-      rearmStall();
-      await writeRuntimeNotice(next);
     }
   } finally { publishing = false; }
   if (followers.size > 0) {

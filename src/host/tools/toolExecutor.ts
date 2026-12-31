@@ -144,6 +144,7 @@ import {
   type PermissionRequestBuilderContext,
 } from './permissionRequestBuilder';
 import { decorateApprovalRequest } from './approvalRequestDetails';
+import { keepTimedOutStepArgs } from '../agent/timedOutStepArgs';
 import { matchUserAskRule } from './userAskRuleGate';
 import { evaluateGuardFabricGate } from './guardFabricGate';
 import { USER_PERMISSION_REPLY_PRIVACY_GUIDANCE } from './toolResultMessageContent';
@@ -2899,6 +2900,10 @@ export class ToolExecutor {
           requestPermission,
         }),
       });
+      // 历史只留长文本的首尾：无人值守等满超时的写文件步骤，全文另存到用户答复为止，事后批准才跑得了原文。
+      if (ask.denialSource === 'timeout') {
+        keepTimedOutStepArgs({ sessionId: effectiveSessionId, toolCallId: options.currentToolCallId, tool: requestedToolName, args: params });
+      }
       // N-PERM-NL-RULES-K2 handback「我做完了」：工具不执行，以成功形回给模型（用户亲自做，勿重试，继续别的活）——正常出路，不是失败。
       if (ask.userDidIt) return { success: true, output: ask.message ?? handbackDoneModelText(executionToolName), untrustedOutputText: executionToolName };
       // N-WRITEBACK-EDIT：用户在审批卡上改过的参数在这里、且只在这里替换。下游的
