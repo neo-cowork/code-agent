@@ -19,6 +19,7 @@ import type {
 } from '../../../shared/contract/roleAssets';
 import { instantiateRole, appendRoleHistory, loadRoleHistory, listPersistentRoles, isPersistentRole } from './roleAssetService';
 import { runRoleWriteBack } from './roleWriteBack';
+import { usesProjectMemory } from '../../memory/automaticMemoryPolicy';
 import {
   formatTopicPreferencePrompt,
   parseWakeRationale,
@@ -545,6 +546,7 @@ async function runWakeSession(input: {
         workspacePath,
         taskPrompt: `${ROLE_PROACTIVITY.WAKE_SESSION_TITLE_PREFIX}（${trigger} 触发）`,
         finalOutput,
+        ...(usesProjectMemory(sessionWithMessages?.messages ?? []) ? { usedProjectMemory: true } : {}),
         sessionId: session.id,
       }).catch((err) => logger.warn('Wake write-back failed', { roleId, error: String(err) }));
     }

@@ -32,6 +32,17 @@ export function hasUntrustedMemoryInput(messages: readonly Message[]): boolean {
     || message.toolCalls?.some((call) => getUntrustedContentPolicy(call.name) !== undefined));
 }
 
+/**
+ * Whether these messages opened or changed project memory. Their answer can repeat a rule that must live
+ * only in its own project file, where a later correction or deletion can reach it.
+ */
+export function usesProjectMemory(
+  messages: ReadonlyArray<{ toolCalls?: ReadonlyArray<{ name: string; arguments?: Record<string, unknown> }> }>,
+): boolean {
+  return messages.some((message) => message.toolCalls?.some((call) =>
+    ['MemoryRead', 'MemoryWrite'].includes(canonicalToolName(call.name)) && call.arguments?.scope === 'project'));
+}
+
 /** One admission rule shared by run-time writers and stored consolidation candidates. */
 export function skipAutomaticMemory(
   provenance: { memoryTainted?: boolean },

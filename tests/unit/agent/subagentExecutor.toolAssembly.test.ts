@@ -245,6 +245,7 @@ vi.mock('../../../src/host/agent/spawnGuard', () => ({
 
 import { SubagentExecutor } from '../../../src/host/agent/subagentExecutor';
 import { MCPClient } from '../../../src/host/mcp/mcpClient';
+import { runRoleWriteBack } from '../../../src/host/services/roleAssets';
 
 function makeDefinition(name: string): ToolDefinition {
   return {
@@ -729,5 +730,23 @@ describe('出口闸：角色硬边界对通配展开后的具体名收口（N-SU
     expect(result.failureCode).toBeUndefined();
     expect(mocks.toolDefinitionSnapshots[0]).toEqual([]);
     expect(mocks.inference).toHaveBeenCalledTimes(1); // 真的跑了，不是 fail-loud 早退
+  });
+});
+
+describe('persistent role write-back', () => {
+  it.each([['project', true], ['role', undefined]])('marks a member run that reads %s memory', async (scope, used) => {
+    mocks.responses.push({
+      type: 'tool_use', content: '', usage: { inputTokens: 1, outputTokens: 1 },
+      toolCalls: [{ id: 'read-1', name: 'MemoryRead', arguments: { scope, filename: 'weekly.md' } }],
+    }, textResponse('周报写好了。'));
+    const { request } = createHarness({
+      roleId: '研究员', availableTools: ['MemoryRead'], getDefinition: (name) => makeDefinition(name),
+    });
+
+    const result = await new SubagentExecutor().execute(request);
+
+    expect(result.success).toBe(true);
+    expect(runRoleWriteBack).toHaveBeenCalledOnce();
+    expect(vi.mocked(runRoleWriteBack).mock.calls[0][0].usedProjectMemory).toBe(used);
   });
 });

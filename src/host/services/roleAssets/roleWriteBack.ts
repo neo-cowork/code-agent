@@ -56,7 +56,7 @@ export interface WriteBackInput {
   taskPrompt: string;
   /** 实例的最终输出 */
   finalOutput: string;
-  /** Project tool inputs and outputs must stay out of shared role history. */
+  /** The run opened or changed project memory. Its content must stay out of shared history and automatic notes. */
   usedProjectMemory?: boolean;
   /** 实例产出的产物（履历用） */
   artifacts?: Array<{ label: string; ref?: string }>;
@@ -126,7 +126,9 @@ export async function runRoleWriteBack(input: WriteBackInput): Promise<WriteBack
 
 async function doWriteBack(input: WriteBackInput, firstWakeIntro: boolean): Promise<WriteBackResult> {
   // 1. 模型自判断（quick model）
-  const judgment = await judgeWriteBack(input);
+  // A note inferred from a project rule is a second copy. Correcting or deleting the rule never reaches it,
+  // so the old rule returns in the next session. Explicit MemoryWrite calls still save what the user asked for.
+  const judgment = input.usedProjectMemory ? null : await judgeWriteBack(input);
 
   // 2. write gate
   const existingRole = await listScopedMemories({ scope: 'role', roleId: input.roleId });

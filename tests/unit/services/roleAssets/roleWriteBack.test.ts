@@ -222,6 +222,31 @@ describe('runRoleWriteBack', () => {
     expect(roleMemories.length).toBe(0);
   });
 
+  it.each(['project', 'role', 'global'])('keeps a rule read from project memory out of an inferred %s note', async (layer) => {
+    await ensureRoleAssetDirs('研究员');
+    const workspacePath = path.join(mockConfigDir.dir, 'ws');
+    mockQuickTask.mockResolvedValue({
+      success: true,
+      content: JSON.stringify({
+        memories: [{ layer, filename: 'weekly-format.md', name: '周报格式', description: '标识 IRIS18', content: '每份周报都沿用 IRIS18 标识。' }],
+        historySummary: '沿用 IRIS18 写了周报',
+      }),
+    });
+
+    const result = await runRoleWriteBack({
+      roleId: '研究员', workspacePath, taskPrompt: '写周报', finalOutput: 'IRIS18', usedProjectMemory: true,
+    });
+
+    expect(result).toEqual({ executed: true, written: 0, rejected: 0, historyAppended: true });
+    expect(mockQuickTask).not.toHaveBeenCalled();
+    expect(await listScopedMemories({ scope: 'project', workspacePath })).toEqual([]);
+    expect(await listScopedMemories({ scope: 'role', roleId: '研究员' })).toEqual([]);
+    await expect(fs.access(path.join(mockConfigDir.dir, 'memory', 'weekly-format.md'))).rejects.toThrow();
+    const history = (await loadRoleHistory('研究员')).join('\n');
+    expect(history).toContain('已处理项目记忆请求。');
+    expect(history).not.toContain('IRIS18');
+  });
+
   it('routes global-layer memories to light memory dir', async () => {
     await ensureRoleAssetDirs('研究员');
     mockQuickTask.mockResolvedValue({

@@ -322,6 +322,20 @@ describe('roleProactivity', () => {
   // 醒来循环（设计 §3 八步）
 
   describe('wakeRole 醒来循环', () => {
+    it.each([['project', true], ['role', undefined]])('marks write-back after a wake reads %s memory', async (scope, used) => {
+      await seedProductHistory(RESEARCHER);
+      primeWakeRun('suggest');
+      const session = await mockSessionManager.getSession();
+      session.messages[1].toolCalls = [{ id: 'c1', name: 'MemoryRead', arguments: { scope, filename: 'weekly.md' } }];
+      mockSessionManager.getSession.mockResolvedValue(session);
+
+      await wakeRole(RESEARCHER, 'cadence');
+
+      expect(mockRunRoleWriteBack).toHaveBeenCalledOnce();
+      const [input] = mockRunRoleWriteBack.mock.calls[0] as unknown as [{ usedProjectMemory?: boolean }];
+      expect(input.usedProjectMemory).toBe(used);
+    });
+
     describe('realtime desktop output through notificationService', () => {
       beforeEach(() => {
         vi.stubEnv('CODE_AGENT_NOTIFICATION_DRY_RUN', '1');
