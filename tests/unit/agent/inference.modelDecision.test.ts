@@ -15,7 +15,7 @@ import path from 'node:path';
 import type { ContextAssemblyCtx } from '../../../src/host/agent/runtime/contextAssembly/shared';
 import type { ModelConfig } from '../../../src/shared/contract';
 import type { ModelMessage } from '../../../src/host/agent/loopTypes';
-import { DEFAULT_MODELS } from '../../../src/shared/constants';
+import { DEFAULT_MODELS, SCNET_CUSTOM_PROVIDER_ID, SCNET_FALLBACK_MODEL } from '../../../src/shared/constants';
 import { TurnState } from '../../../src/host/agent/runtime/turnState';
 import { RunStatsState } from '../../../src/host/agent/runtime/runStatsState';
 
@@ -478,6 +478,12 @@ describe('runAiSdkInferenceWithProviderFallback — AI SDK 普通 provider fallb
           status: 'skipped',
           reason: 'missing_api_key',
         },
+        {
+          provider: SCNET_CUSTOM_PROVIDER_ID,
+          model: SCNET_FALLBACK_MODEL,
+          status: 'skipped',
+          reason: 'provider_not_configured',
+        },
       ],
       tried: [
         {
@@ -493,6 +499,125 @@ describe('runAiSdkInferenceWithProviderFallback — AI SDK 普通 provider fallb
       ],
     });
     expect(mockInferenceViaAiSdk).toHaveBeenCalledTimes(1);
+  });
+
+  it('skips unconfigured custom-scnet at the end of the xiaomi chain', async () => {
+    const primaryError = new Error('Xiaomi API error: 503 Service Unavailable');
+    mockInferenceViaAiSdk.mockRejectedValue(primaryError);
+    mockGetApiKey.mockImplementation((provider: string) => (
+      provider === 'xiaomi' || provider === SCNET_CUSTOM_PROVIDER_ID ? 'scnet-or-main-key' : null
+    ));
+    mockGetSettings.mockReturnValue({ models: { providers: {} } });
+
+    let caught: unknown;
+    try {
+      await runAiSdkInferenceWithProviderFallback(
+        SIMPLE_MESSAGES,
+        [],
+        makeConfig({ provider: 'xiaomi', model: 'mimo-v2.5-pro', adaptive: true }),
+      );
+    } catch (err) {
+      caught = err;
+    }
+
+    expect(caught).toBe(primaryError);
+    expect((caught as { modelFallback?: { skipped?: Array<{ provider: string; reason: string }> } }).modelFallback?.skipped)
+      .toEqual(expect.arrayContaining([
+        expect.objectContaining({
+          provider: SCNET_CUSTOM_PROVIDER_ID,
+          model: SCNET_FALLBACK_MODEL,
+          status: 'skipped',
+          reason: 'provider_not_configured',
+        }),
+      ]));
+    expect(mockInferenceViaAiSdk.mock.calls.every((call) => call[2]?.provider !== SCNET_CUSTOM_PROVIDER_ID)).toBe(true);
+  });
+
+  it('skips configured custom-scnet when the API key is missing', async () => {
+    const primaryError = new Error('Xiaomi API error: 503 Service Unavailable');
+    mockInferenceViaAiSdk.mockRejectedValue(primaryError);
+    mockGetApiKey.mockImplementation((provider: string) => (provider === 'xiaomi' ? 'main-key' : null));
+    mockGetSettings.mockReturnValue({
+      models: {
+        providers: {
+          [SCNET_CUSTOM_PROVIDER_ID]: {
+            baseUrl: 'https://api.scnet.cn/api/llm/v1',
+            protocol: 'openai',
+          },
+        },
+      },
+    });
+
+    let caught: unknown;
+    try {
+      await runAiSdkInferenceWithProviderFallback(
+        SIMPLE_MESSAGES,
+        [],
+        makeConfig({ provider: 'xiaomi', model: 'mimo-v2.5-pro', adaptive: true }),
+      );
+    } catch (err) {
+      caught = err;
+    }
+
+    expect(caught).toBe(primaryError);
+    expect((caught as { modelFallback?: { skipped?: Array<{ provider: string; reason: string }> } }).modelFallback?.skipped)
+      .toEqual(expect.arrayContaining([
+        expect.objectContaining({
+          provider: SCNET_CUSTOM_PROVIDER_ID,
+          model: SCNET_FALLBACK_MODEL,
+          status: 'skipped',
+          reason: 'missing_api_key',
+        }),
+      ]));
+    expect(mockInferenceViaAiSdk.mock.calls.every((call) => call[2]?.provider !== SCNET_CUSTOM_PROVIDER_ID)).toBe(true);
+  });
+
+  it('uses custom-scnet only after earlier xiaomi fallbacks are unavailable', async () => {
+    const primaryError = new Error('Xiaomi API error: 503 Service Unavailable');
+    mockInferenceViaAiSdk
+      .mockRejectedValueOnce(primaryError)
+      .mockRejectedValueOnce(new Error('zhipu unavailable'))
+      .mockRejectedValueOnce(new Error('openai unavailable'))
+      .mockRejectedValueOnce(new Error('moonshot unavailable'))
+      .mockRejectedValueOnce(new Error('deepseek unavailable'))
+      .mockResolvedValueOnce({ type: 'text', content: 'scnet fallback ok', finishReason: 'stop' });
+    mockGetApiKey.mockReturnValue('configured-key');
+    mockGetSettings.mockReturnValue({
+      models: {
+        providers: {
+          [SCNET_CUSTOM_PROVIDER_ID]: {
+            baseUrl: 'https://api.scnet.cn/api/llm/v1',
+            protocol: 'openai',
+          },
+        },
+      },
+    });
+
+    const response = await runAiSdkInferenceWithProviderFallback(
+      SIMPLE_MESSAGES,
+      [],
+      makeConfig({ provider: 'xiaomi', model: 'mimo-v2.5-pro', adaptive: true }),
+    );
+
+    expect(mockInferenceViaAiSdk.mock.calls.map((call) => call[2]?.provider)).toEqual([
+      'xiaomi',
+      'zhipu',
+      'openai',
+      'moonshot',
+      'deepseek',
+      SCNET_CUSTOM_PROVIDER_ID,
+    ]);
+    expect(mockInferenceViaAiSdk.mock.calls[5][2]).toMatchObject({
+      provider: SCNET_CUSTOM_PROVIDER_ID,
+      model: SCNET_FALLBACK_MODEL,
+      baseUrl: 'https://api.scnet.cn/api/llm/v1',
+      protocol: 'openai',
+    });
+    expect(response).toMatchObject({
+      content: 'scnet fallback ok',
+      actualProvider: SCNET_CUSTOM_PROVIDER_ID,
+      actualModel: SCNET_FALLBACK_MODEL,
+    });
   });
 
   it.each([
