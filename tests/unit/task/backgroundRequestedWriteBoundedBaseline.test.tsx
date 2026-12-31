@@ -477,7 +477,11 @@ const cases = [
   { leg: 'complete', request: both, inputs: [], outputs: pair, writes: [actions, pdf], expected: [actions, pdf] },
 ];
 const bothZh = '做一份 CSV 和一份 PDF，CSV 存为 actions.csv';
+const png = 'camera-product-showcase.png';
 const variants = [
+  { ...cases[5], leg: 'partial-plan', request: 'Make two CSV files', plan: 'Save actions.csv.' },
+  { ...cases[5], leg: 'partial-image', request: 'Generate two PNG images.', writes: [png] },
+  { ...cases[5], leg: 'single-image', request: 'Generate a PNG image.', writes: [png], expected: [png] },
   { ...cases[5], leg: 'count-only', request: 'Make two CSV files' },
   { ...cases[5], leg: 'count-only-zh', request: '生成两份 CSV' },
   { ...cases[0], leg: 'separate-zh', request: '用 camera.jpg 另做一张商品展示图' },
@@ -536,19 +540,22 @@ describe('undeclared receipt decisions on disk', () => {
 });
 
 describe.each([true, false])('delegate_task empty final bound=%s', bound => {
-  it.each(bound ? cases : [...cases, ...variants])('$leg', async ({ leg, request, inputs, outputs, writes, expected }) => {
+  it.each(bound ? cases : [...cases, ...variants])('$leg', async scenario => {
+    const { leg, request, inputs, outputs, writes, expected } = scenario;
+    const plan = 'plan' in scenario && typeof scenario.plan === 'string' ? scenario.plan : request;
+    const image = writes.includes(png) ? readFileSync('resources/icon.png') : undefined;
     host.workspace = mkdtempSync(join(tmpdir(), 'intent-'));
     const pathOf = (name: string) => join(host.workspace, name);
     const actionsFixture = writes.includes(actions);
     const photo = writes.includes(camera);
-    const names = photo ? [camera] : actionsFixture ? [actions, pdf] : [notes, meeting];
+    const names = image ? [png] : photo ? [camera] : actionsFixture ? [actions, pdf] : [notes, meeting];
     const hashes = () => Object.fromEntries(names.map(name => [name,
       existsSync(pathOf(name)) ? digest(readFileSync(pathOf(name))) : null]));
     if (photo) writeFileSync(pathOf(camera), readFileSync('tests/fixtures/background-output/camera.jpg'));
-    else if (!actionsFixture && leg !== 'dual-absent') writeFileSync(pathOf(notes), originalCsv);
+    else if (!image && !actionsFixture && leg !== 'dual-absent') writeFileSync(pathOf(notes), originalCsv);
     if (leg === 'stale') writeFileSync(pathOf(meeting), oldCsv);
     const before = hashes();
-    expect(before).toEqual(photo ? { [camera]: '188ce69a86f99be96b029929f40d8895e6b1b062b3d7ed851f9508188f119060' }
+    expect(before).toEqual(image ? { [png]: null } : photo ? { [camera]: '188ce69a86f99be96b029929f40d8895e6b1b062b3d7ed851f9508188f119060' }
       : actionsFixture ? { [actions]: null, [pdf]: null }
         : { [notes]: leg === 'dual-absent' ? null : digest(originalCsv), [meeting]: leg === 'stale' ? digest(oldCsv) : null });
 
@@ -556,9 +563,9 @@ describe.each([true, false])('delegate_task empty final bound=%s', bound => {
     host.toolMessages = [{ id: 'request', role: 'user', content: request, timestamp }];
     for (const name of writes) {
       const path = pathOf(name);
-      const tool = name === pdf ? 'pdf_generate' : photo ? 'image_generate' : 'Write';
-      const metadata = name === pdf ? { filePath: path } : photo
-        ? { outputPath: path, artifact: { kind: 'image', sourceTool: tool, name, path, mimeType: 'image/jpeg' } }
+      const tool = name === pdf ? 'pdf_generate' : photo || image ? 'image_generate' : 'Write';
+      const metadata = name === pdf ? { filePath: path } : photo || image
+        ? { outputPath: path, artifact: { kind: 'image', sourceTool: tool, name, path, mimeType: image ? 'image/png' : 'image/jpeg' } }
         : { outputPath: path };
       host.toolMessages.push(
         { id: 'c' + name, role: 'assistant', content: '', timestamp,
@@ -567,8 +574,8 @@ describe.each([true, false])('delegate_task empty final bound=%s', bound => {
       );
     }
     host.duringRun = () => {
-      writeFileSync(pathOf(writes[0]), photo ? readFileSync('tests/fixtures/background-output/edited.jpg')
-        : actionsFixture ? originalCsv : changedCsv);
+      writeFileSync(pathOf(writes[0]), image ?? (photo ? readFileSync('tests/fixtures/background-output/edited.jpg')
+        : actionsFixture ? originalCsv : changedCsv));
       if (writes.includes(pdf)) writeFileSync(pathOf(pdf), readFileSync('tests/fixtures/folder-attachment/scan-contract.pdf'));
       // Linux can stamp a synchronous write with the previous clock tick.
       // Stamp only the simulated producer writes, never the pre-staged source or stale target.
@@ -577,18 +584,18 @@ describe.each([true, false])('delegate_task empty final bound=%s', bound => {
     };
     const files = expected;
     const status = files.length ? 'completed' : 'failed';
-    const result = await project(status, bound ? { outputs, inputs } : {});
+    const result = await project(status, bound ? { outputs, inputs } : { prompt: plan });
     const after = hashes();
-    expect(after).toEqual(photo ? { [camera]: '3bb9a064a79d834361b7e688d3368bad04d06f49835500e098488af5135b6b94' }
+    expect(after).toEqual(image ? { [png]: digest(image) } : photo ? { [camera]: '3bb9a064a79d834361b7e688d3368bad04d06f49835500e098488af5135b6b94' }
       : actionsFixture ? { [actions]: digest(originalCsv), [pdf]: writes.includes(pdf)
         ? '62ff74f885576e9b39e6855cdae10ba7963361249dc6f940100ed3a36e84a54b' : null }
         : { ...before, [writes[0]]: digest(changedCsv) });
-    expect(host.toolMessages[0].content).toBe(buildDelegatedTaskPrompt(request, request));
+    expect(host.toolMessages[0].content).toBe(buildDelegatedTaskPrompt(plan, request));
     expect(host.final?.content).toBe('');
     expect(result.event.type).toBe('task_completed');
     const checks = host.logger.info.mock.calls.map(call => call[1]).filter(data => data?.event === 'deliverable_slot_check');
     const decision = host.logger.info.mock.calls.find(call => call[1]?.event === 'deliverable_undeclared_check')?.[1];
-    if (process.env.NEO_OUTPUT_EVIDENCE) process.stdout.write(JSON.stringify({ leg, request, bound, decision, before, after, checks, event: result.event.type,
+    if (process.env.NEO_OUTPUT_EVIDENCE) process.stdout.write(JSON.stringify({ leg, request, plan, bound, decision, before, after, checks, event: result.event.type,
       requestedWrite: (result.event.data as { requestedWrite?: { files: { path: string }[] } }).requestedWrite?.files.map(file => basename(file.path)) ?? null,
       status: result.stored.status, refs: result.stored.outputRefs.map(ref => ref.label), headline: result.headline, card: result.parentChat }) + '\n');
     expect(result.row.status, leg).toBe(status);
