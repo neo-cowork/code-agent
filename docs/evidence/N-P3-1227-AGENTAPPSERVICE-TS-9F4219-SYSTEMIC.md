@@ -408,3 +408,84 @@ renderer exit 0
 ### 失败与诊断
 
 无失败用例。初次 npm ci 镜像请求失败，npm debug 日志 2026-12-31T00_48_34_982Z-debug-0.log:2726 为 `2725 http fetch GET 403 https://registry.npmmirror.com/wmf/-/wmf-1.0.2.tgz 2702ms (cache skip)`。终止该安装后按 .agents/environment.json 使用 `npm ci --ignore-scripts --replace-registry-host=always --no-audit` 和 `npm run rebuild-native:system`，/tmp/5525-install:10,17 为 `added 1347 packages in 3m` 和 `[rebuild-native-system] better-sqlite3 Node-API smoke passed on v24.22.3`。/tmp/5525-tests:770–774 的 wake-session 遥测记录报 `TELEMETRY_SESSION_INSERT_FAILED`、`The database connection is not open`，/tmp/5525-renderer:359–364 有大包和动态导入警告。未改动这些范围外的代码。
+
+## Rework r3 (2026-12-30)
+
+**G1 未闭环。** R3-5525 在 PR #5525 指定的 `b17f8ee18f152a4f55122d9c8edc9c20f9678db9` 上执行，Node v24.22.3。仅追加本节，沿用第 7–58 行原条款、输入和第 310–323 行自检。本轮未改程序、测试或模型输入。
+
+### 未运行 · ② d4bc44c099b43a34 / ④
+
+R3-5525-preflight 在启动前用 `test -r` 核对指定 runner、聚焦脚本、配方、订阅和模型配置，仅检查环境变量是否存在。预期能使用 mini 和指定订阅。当前仅连接 Linux Cloud，无可用 mini 执行入口。`/tmp/r3-5525-preflight:1–7` 原文如下。
+
+```text
+neo-realrun.mjs MISSING
+mq-focus.py MISSING
+REALRUN-RECIPE.md MISSING
+realrun-dev-model MISSING
+.env MISSING
+XIAOMI_API_KEY unset
+mini/fleet/realrun env names []
+```
+
+| 实例 / 原始输入 | 预期 | 观察 |
+| --- | --- | --- |
+| R3-5525-ZH，第 142 行 | 同一会话和请求恢复后点一次允许一次，Web 返回 `resumed=executed`，原文后仅新增一行 Review complete | NOT_RUN，未启动 |
+| R3-5525-EN，第 143 行 | 同上，点一次 Allow once | NOT_RUN，未启动 |
+
+- [ ] 从首次 dump 到重启后单次审批及文件核对，计划 2 个实例，启动 0，完成 0，失败 0，未运行 2。没有可计算的 Web 前后读数。第 40 行主机对照数据单列。
+- [ ] 第 146–159 行命令未执行。xiaomi / neohorse-1.5-flash-preview 未解析，无替代路由或付费回退。无会话、报告、delegate_task、Bash、permission_request、pending_approvals、卡片、点击、决定、原始 Web 应答、截图或文件差异。无法审查语言、名称、状态、错误或内部信息泄漏。
+- [ ] mq-focus.py 和三目录聚焦检查待 mini。R3-5525-P 按第 305 行命令仅探测一次，stdout 第 1 行 `MISSING`。NOT_RUN gates:fast / private-inputs / mini。交付 HEAD 仍需下游验证。CI 只计实际作业，队列按需生成 receipt。未改界面或交互，未跑 Playwright。
+
+### 失败与恢复
+
+以下日志均以 `/tmp/r3-5525-` 为前缀。初次 `npm ci --replace-registry-host=always` 在 onnxruntime-node 安装期间退出 1（ci.log:10–17）。安装未完成时提前启动的 attention 检查也退出 1（attention:5）。
+
+```text
+npm error Error: getaddrinfo EAI_AGAIN api.nuget.org
+Error: Cannot find package '/workspace/code-agent/node_modules/gpt-tokenizer/index.js' imported from /workspace/code-agent/scripts/attention-budget-ratchet.mjs
+```
+
+按 Cloud 配置使用 `npm ci --ignore-scripts --replace-registry-host=always --no-audit` 和 `npm run rebuild-native:system`。bootstrap:10–11 为 `added 1347 packages in 59s`、`bootstrap exit 0`，native:7 为 `[rebuild-native-system] better-sqlite3 Node-API smoke passed on v24.22.3`。依赖就绪后重跑 attention。
+
+### 通过 · ① 79eff5f9ed7281ca / ③ / ⑤ 历史对照
+
+R3-5525-tests 执行第 370 行完整命令。①、③ 的入口、输入、预期与实测见第 17–32、46 行。本轮相同断言全部通过。legacy 和 domain 各 3 个缺主场景在释放执行器前均无应答（0/6）。首次查询失败时均可重试（2/2），仓储、行、消息读失败到手动重试结束，均由 pending、零派发到只写一次（6/6）。⑤ 沿用第 60–135 行变异失败和恢复结果，本轮没有进一步修复，未重复变异。
+
+| R3-5525-tests 原始文件 /tmp/r3-5525-tests 按测试文件筛选 | 行范围 | 通过 |
+| --- | --- | --- |
+| agent.parkedApproval.realSqlite / agent.domain.ipc | 6172–7169 / 7250–7259 | 32 / 10 |
+| parkedApprovalResume / recoveredRun / wakeRejoin | 5904–5955 / 164–3730 / 575–5777 | 19 / 27 / 34 |
+| parkedApprovalResumeDelivery / parkedApprovalStorageFailure | 7364–7367 / 7435–7436 | 4 / 2 |
+| decisionSlot.parkedApprovals / cronApprovalBridge | 6390–6796 / 5975–6007 | 21 / 6 |
+
+本地 155 通过，0 失败，0 跳过。证据档位为 static-contract、hermetic-protocol、fault-injection。tests:797–801 仍记录 wake-session 的 TELEMETRY_SESSION_INSERT_FAILED，renderer:359–364 提示大包和无效动态导入。未改动范围外代码。
+
+R3-5525 各检查命令见第 369–375 行，预期与实测退出码均为 0。以下摘录按顺序来自 type:1–5、tests:7438–7441,7447、lint:1、host:1–5、attention2:1–5、receipt:1–2、renderer:366–367。
+
+```text
+
+> code-agent@0.35.0 typecheck
+> node node_modules/typescript7/bin/tsc --noEmit
+
+type exit 0
+ Test Files  9 passed (9)
+      Tests  155 passed (155)
+   Start at  05:09:34
+   Duration  179.28s (transform 52%, import 34%, tests 12%, environment 1%)
+tests exit 0
+lint exit 0
+[host-chinese-error-ratchet] 扫描 607 个 host 源文件
+[host-chinese-error-ratchet] 中文 error 字面量 current=138 baseline=146
+[host-chinese-error-ratchet] 同步通道桥出站 send 调用 5 个，内联中文 current=0 baseline=0
+[host-chinese-error-ratchet] ✓ 低于基线 8 个；由队列基线单统一处理，单卡未删中文 error 文案时不要改动基线
+host exit 0
+[attention-budget-ratchet] 扫描 22 个命中文件、114 个 injectSystemMessage/injectAdvisoryTailMessage 调用
+[attention-budget-ratchet] 本地无守卫静态注入总量 current=86 baseline=86
+[attention-budget-ratchet] 实时语音条件路径 current=103 baseline=103 tolerance=±10%
+[attention-budget-ratchet] ✓ 注入点计数、无守卫静态总量与语音固定开销均未超基线
+attention2 exit 0
+docs/eval/prompt-receipts/b723dc476b23baf5f0a3562d3795bcfd64db2208dfd0308e98711ba003d81623.json
+receipt exit 0
+✓ built in 27.78s
+renderer exit 0
+```
