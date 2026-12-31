@@ -474,3 +474,107 @@ Scans: 39; rules with violations: 5; violating nodes: 499.
 - [x] Boundary hits 4 → 0 on the same scanner. FB-2417 and FB-6140 pass the shelf matrix. Line counts from wc -l are 978 enSettingsModels, 980 zhSettingsModels, 63 mcpDiscoverCatalog, 264 McpDiscoverTab and 404 shelf. git diff --check passed.
 - [x] Local public results above cover this rework. P31227's original red/green controls and built-web observations remain tied to their own builds.
 - [ ] Root probe once using the exact command in “Unrun and pending” returned MISSING. NOT_RUN gates:fast / private-inputs / mini. Full downstream gate, mini-only wrappers, final HEAD CI and applicable queue prompt gate remain pending. No receipt or version edits.
+
+## Rework r2 (2026-12-31)
+
+### G1 · ②–⑤ · artifact handoff
+
+[Download P31227.zip](N-P3-1227-MCPDISCOVERTAB-TSX-CE8FF6-SYSTEMIC/P31227.zip) from the PR commit using **Download raw file**. The old shared-download archive was unavailable in this Cloud workspace and the repository Actions lookup found zero artifacts named P31227. These are fresh P31227-r2 runs. The original P31227 results, ⑥ platform matrix, ⑦ [反向变异](#反向变异) and R1227 boundary repair retain their original build IDs. Only evidence changed.
+
+The archive contains 20 unedited PNGs, four raw DOM logs, the executed Playwright script and launcher, and `manifest.tsv:2–21` in table order. Each row binds a PNG digest to its commit, built index digest, locale, assertion line and observed text. From a checkout of the PR commit the collector can also run
+
+```sh
+git show HEAD:docs/evidence/N-P3-1227-MCPDISCOVERTAB-TSX-CE8FF6-SYSTEMIC/P31227.zip > /tmp/P31227.zip
+sha256sum /tmp/P31227.zip
+unzip -t /tmp/P31227.zip
+unzip -p /tmp/P31227.zip manifest.tsv
+```
+
+SHA256 `37e83e53ea66ad7318486ada4739de698cab708887d48dac3be36198c55a3f4c` (4,795,123 bytes). Local ZIP readback with Python zipfile and Pillow, checking every manifest row against the decoded capture and its JSONL record
+
+```text
+PASS 20/20 PNG decoded 1500x1800, CRC, SHA256, DOM, rows, disabled linkage, approvals off
+```
+
+### 真实运行 · P31227-r2
+
+- Before A, original fetched baseline `5e93f362183445a24df849e563716443e7aee5f2`, built index SHA256 `ede0f7aa5a9f4b8f48de7fd25a79179d452636fc5471149658953e1a2c7ee8e6`. UTC 11:21:08.123–11:21:31.140.
+- After B, PR tip `c7ada70a555802ab02195858666f8aa077aeb424`, built index SHA256 `3e8bae7bc5d564846906ba62c9182e723de3c1c95f96633780ab2810bc7ce3ee`. UTC 11:21:41.843–11:22:01.633. Windows cover first navigation through last dialog assertion on 2026-12-31.
+- Shared unchanged web host built on B, SHA256 `87b7f6193f0631ff3be855cd600f0b5a282917e805faf83ac579e981196e2a27`. Each run's dom.jsonl:1 includes the served response hash, which varies with per-session HTML injection (src/web/routes/static.ts:78–137). No response HTML or credentials included.
+
+```sh
+# A in a temporary git archive with linked dependencies and EXIT cleanup
+git archive 5e93f3621 | tar xf - -C "$tmp"
+ln -s "$PWD/node_modules" "$tmp/node_modules"
+(cd "$tmp" && npm run build:renderer)
+mv "$tmp/dist/renderer" dist/before
+# B in the branch checkout
+npm run build:web
+npm run build:renderer
+sha256sum dist/{before,renderer}/index.html dist/web/webServer.cjs
+bash ~/P31227-r2/run before after
+# run:20–28 per fresh locale under isolated HOME and data directories
+CODE_AGENT_E2E=1 CODE_AGENT_DISABLE_RENDERER_HOT_UPDATE=1 WEB_PORT=18928 node dist/web/webServer.cjs
+NODE_PATH=$PWD/node_modules node "$out/shots.cjs" "$phase" "$lang" "$d"
+```
+
+Chromium 156.0.8078.79, local web test account. No provider/model, chat, connector login, add or enable. Zero cards approved. Each dom.jsonl:7 records read/write/execute/network auto-approval false. Browser and server stopped after every pass. No injected catalog. Run ID equals P31227-r2 plus phase/locale below. Line 1 verifies 能力中心 → 连接器 or Capability Hub → Connectors before opening details. Lines 2–6 record built-in cards, 查看详情 / View details accessible names, dialog, disabled action and linked reason, heading and actual list items. See shots.cjs:15–51 for pre-capture assertions, clicks and close/reopen.
+
+| Item | Capture | Raw assertion | Observed text (rows for counts) |
+|---|---|---|---|
+| ③ | `~/P31227-r2/before/zh/card.png` | `before/zh/dom.jsonl:2` | 读写 Notion 页面和数据库 |
+| ③ | `~/P31227-r2/before/zh/1.png` | `before/zh/dom.jsonl:3` | 读写 Notion 页面和数据库 |
+| ④ | `~/P31227-r2/before/zh/2.png` | `before/zh/dom.jsonl:4` | 1 个工具 (1) |
+| ⑤ | `~/P31227-r2/before/zh/3.png` | `before/zh/dom.jsonl:5` | 26 个工具 (26) |
+| ⑤ | `~/P31227-r2/before/zh/4.png` | `before/zh/dom.jsonl:6` | 安装后可见 (0) |
+| ③ | `~/P31227-r2/before/en/card.png` | `before/en/dom.jsonl:2` | Read and write Notion pages and databases |
+| ③ | `~/P31227-r2/before/en/1.png` | `before/en/dom.jsonl:3` | Read and edit Notion pages and databases |
+| ④ | `~/P31227-r2/before/en/2.png` | `before/en/dom.jsonl:4` | 1 tools (1) |
+| ⑤ | `~/P31227-r2/before/en/3.png` | `before/en/dom.jsonl:5` | 26 tools (26) |
+| ⑤ | `~/P31227-r2/before/en/4.png` | `before/en/dom.jsonl:6` | Visible after install (0) |
+| ③ | `~/P31227-r2/after/zh/card.png` | `after/zh/dom.jsonl:2` | 读写 Notion 页面和数据库 |
+| ③ | `~/P31227-r2/after/zh/1.png` | `after/zh/dom.jsonl:3` | 读写 Notion 页面和数据库 |
+| ④ | `~/P31227-r2/after/zh/2.png` | `after/zh/dom.jsonl:4` | 1 个工具 (1) |
+| ⑤ | `~/P31227-r2/after/zh/3.png` | `after/zh/dom.jsonl:5` | 26 个工具 (26) |
+| ⑤ | `~/P31227-r2/after/zh/4.png` | `after/zh/dom.jsonl:6` | 安装后可见 (0) |
+| ③ | `~/P31227-r2/after/en/card.png` | `after/en/dom.jsonl:2` | Read and write Notion pages and databases |
+| ③ | `~/P31227-r2/after/en/1.png` | `after/en/dom.jsonl:3` | Read and write Notion pages and databases |
+| ④ | `~/P31227-r2/after/en/2.png` | `after/en/dom.jsonl:4` | 1 tool (1) |
+| ⑤ | `~/P31227-r2/after/en/3.png` | `after/en/dom.jsonl:5` | 26 tools (26) |
+| ⑤ | `~/P31227-r2/after/en/4.png` | `after/en/dom.jsonl:6` | Visible after install (0) |
+
+### Failed on A · ① be21b1149e777514
+
+- FB-2417, before/en/dom.jsonl:2–3,6. Expected the card's “Read and write Notion pages and databases” on each open. Disabled details read “Read and edit Notion pages and databases”. The reported enabled parent-localized Chinese leak remained stale per ⑥. Web exercises the disabled branch.
+- FB-6140, before/en/dom.jsonl:4. Expected “1 tool” for the single fetch row. Observed “1 tools”. The row description was already English.
+- Bootstrap initially failed with `npm error Error: getaddrinfo EAI_AGAIN api.nuget.org` in onnxruntime-node. A premature build reported `sh: 1: vite: not found`. Recovered with the repository environment recipe `npm ci --ignore-scripts --replace-registry-host=always`, `npm run rebuild-native:system` and `npm rebuild node-pty`. Both renderer builds then passed (7.49s and 5.91s).
+
+### Passed · Acceptance self-check · ② 786b753373d5eb48
+
+- Four checks per locale and build, first visits only. Notion agreement 1/2 → 2/2, Fetch 1/2 → 2/2, Firecrawl and unknown hint 4/4 → 4/4. Total 6/8 → 8/8. No inference about future ticket volume.
+- ③ Inspected all four card/reopen pairs. On B, `mcp-discover-card-notion` and `mcp-discover-detail-notion` match the canonical strings in the table. Both builds link `mcp-discover-add-disabled-reason-notion` to the disabled action with “请在桌面版里添加，这里只能查看” / “Please add it in the desktop app. This page is view-only.”
+- ④ All four Fetch dialogs show a single row in `mcp-discover-tools-fetch`. B has the expected singular in English and unchanged Chinese spacing.
+- ⑤ Checked all four Firecrawl and final Notion pairs. `mcp-discover-tools-firecrawl` shows all 26 rows through firecrawl_monitor_check. `mcp-discover-tools-notion` shows only the localized install hint. No drift from the built-in fixtures. All 20 target regions were readable and in frame.
+
+### UI naming defects
+
+The earlier UI naming inventory at lines 156–160 still applies to the technical terms and identifiers. Each 2.png shows UVX and fetch. Each 3.png exposes the 26 firecrawl_* names listed verbatim in the corresponding dom.jsonl:5. Chinese includes key, markdown, URL, LLM and diff. English Notion shows OAuth authorization. Card pages have empty online-service loading placeholders, Mac mail instructions on Linux, and the English sidebar mixes “No expeditions yet” with “Start a new task”. Test account/Admin and 本地测试账号/管理员 are fixtures. No active task or agent, raw command, path, state code, exception or unintended Chinese in English details. The desktop restriction is expected. No unrelated UI changes.
+
+### Local checks and unrun work
+
+P31227-r2 on B, local raw summaries from /tmp/r2types:2–3 (exit 0) and /tmp/r2tests:5–8 (exit 0)
+
+```text
+npm run typecheck
+> code-agent@0.35.0 typecheck
+> node node_modules/typescript7/bin/tsc --noEmit
+npx vitest run --maxWorkers=2 tests/renderer/components/mcpDiscoverTab.shelf.test.tsx tests/renderer/utils/catalogText.test.ts
+ Test Files  2 passed (2)
+      Tests  49 passed (49)
+   Start at  11:21:17
+   Duration  8.58s (transform 55%, tests 20%, environment 12%, import 12%)
+```
+
+- [x] Four built-web runs, 20 captures, 49 tests passed, zero failed or skipped. Evidence-only r2 retains previous static checks, full Playwright and mutation results. No renderer, test, model or prompt changes this round.
+- [ ] Repository-root resolveAnswerSideRoot(process.cwd()) probe returned MISSING. NOT_RUN gates:fast / private-inputs / mini
+- [ ] Downstream full gate, mini-only wrappers and final HEAD CI pending. Only explicit CI job requirements count. Collector-side acknowledgement remains external.
