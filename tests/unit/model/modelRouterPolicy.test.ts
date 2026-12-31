@@ -255,6 +255,22 @@ describe('modelRouterPolicy', () => {
       expect(isFallbackTargetConfigured(SCNET_FALLBACK_TARGET.provider, {
         [SCNET_FALLBACK_TARGET.provider]: { baseUrl: 'https://api.scnet.cn/api/llm/v1' },
       })).toBe(true);
+      expect(isFallbackTargetConfigured(SCNET_FALLBACK_TARGET.provider, {
+        [SCNET_FALLBACK_TARGET.provider]: {
+          enabled: true,
+          protocol: 'openai',
+          proxyMode: 'direct',
+          baseUrl: 'https://api.scnet.cn/api/llm/v1',
+          billingMode: 'payg',
+          maxConcurrent: 1,
+          icon: 'custom',
+          model: 'GLM-5.3-Flash',
+          models: {
+            'GLM-5.3-Flash': { enabled: true },
+            'SCNet-Max': { enabled: true },
+          },
+        },
+      })).toBe(true);
     });
   });
 });

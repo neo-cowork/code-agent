@@ -130,6 +130,22 @@ import { withTransientRetry } from '../../../src/host/model/providers/retryStrat
 // --------------------------------------------------------------------------
 
 const SIMPLE_MESSAGES: ModelMessage[] = [{ role: 'user', content: '你好' }];
+
+/** Matches the deployed custom-* provider entries (model + models map, not defaultModel). */
+const DEPLOYED_SCNET_PROVIDER = {
+  enabled: true,
+  protocol: 'openai' as const,
+  proxyMode: 'direct' as const,
+  baseUrl: 'https://api.scnet.cn/api/llm/v1',
+  billingMode: 'payg' as const,
+  maxConcurrent: 1,
+  icon: 'custom',
+  model: 'GLM-5.3-Flash',
+  models: {
+    'GLM-5.3-Flash': { enabled: true },
+    'SCNet-Max': { enabled: true },
+  },
+};
 const COMPLEX_MESSAGES: ModelMessage[] = [{
   role: 'user',
   content: '帮我重构这个项目的认证模块，需要考虑架构设计和向后兼容，涉及 auth.ts、session.ts、middleware.ts 三个文件的迁移，' +
@@ -540,10 +556,7 @@ describe('runAiSdkInferenceWithProviderFallback — AI SDK 普通 provider fallb
     mockGetSettings.mockReturnValue({
       models: {
         providers: {
-          [SCNET_CUSTOM_PROVIDER_ID]: {
-            baseUrl: 'https://api.scnet.cn/api/llm/v1',
-            protocol: 'openai',
-          },
+          [SCNET_CUSTOM_PROVIDER_ID]: DEPLOYED_SCNET_PROVIDER,
         },
       },
     });
@@ -585,10 +598,7 @@ describe('runAiSdkInferenceWithProviderFallback — AI SDK 普通 provider fallb
     mockGetSettings.mockReturnValue({
       models: {
         providers: {
-          [SCNET_CUSTOM_PROVIDER_ID]: {
-            baseUrl: 'https://api.scnet.cn/api/llm/v1',
-            protocol: 'openai',
-          },
+          [SCNET_CUSTOM_PROVIDER_ID]: DEPLOYED_SCNET_PROVIDER,
         },
       },
     });

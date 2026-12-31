@@ -3,6 +3,7 @@ import { stripAppshotBlocks } from '../../shared/contract/appshot';
 import { extractUserRequest } from '../../shared/utils/turnScaffold';
 import { PROVIDER_FALLBACK_CHAIN } from '../../shared/constants';
 import type { ModelProvider } from '../../shared/contract';
+import type { ModelProviderSettings } from '../../shared/contract/settings';
 import { isDynamicCustomProviderId } from '../../shared/modelRuntime';
 import { needsArtifactTaskBrief } from '../prompts/artifactGeneration';
 import { getConfigService } from '../services/core/configService';
@@ -79,7 +80,7 @@ export function resolveBaseFallbackChain(provider: string): ProviderFallbackTarg
  */
 export function isFallbackTargetConfigured(
   provider: string,
-  providers?: Record<string, { baseUrl?: string } | undefined>,
+  providers?: Record<string, Partial<ModelProviderSettings> | undefined>,
 ): boolean {
   if (!isDynamicCustomProviderId(provider)) return true;
   try {
