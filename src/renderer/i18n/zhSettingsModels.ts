@@ -702,7 +702,13 @@ const v = getSettingsVocabulary('zh'); export const zhSettingsModels = {
         body: 'Neo 启动时会连接部分已启用的外部工具服务，其他服务会在首次需要使用时连接。',
       },
       oauthConsent: { ...oauthConsentZh },
-      discover: mcpDiscoverZh,
+      discover: {
+        ...mcpDiscoverZh,
+        grid: {
+          ...mcpDiscoverZh.grid,
+          secretInNextStep: '下一步会打开安全配置面板，密钥使用密码型输入并保存到本机安全存储。',
+        },
+      },
       editor: {
         title: '添加 MCP 服务器',
         add: '添加',

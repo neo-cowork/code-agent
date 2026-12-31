@@ -700,7 +700,13 @@ export const enSettingsModels = {
         body: 'Neo connects to some enabled external services at startup. It connects to others when it first needs them.',
       },
       oauthConsent: { ...oauthConsentEn },
-      discover: mcpDiscoverEn,
+      discover: {
+        ...mcpDiscoverEn,
+        grid: {
+          ...mcpDiscoverEn.grid,
+          secretInNextStep: 'The next step opens a secure setup panel. Secrets use password fields and are saved to secure storage on this device.',
+        },
+      },
       editor: {
         title: 'Add MCP server',
         add: 'Add',

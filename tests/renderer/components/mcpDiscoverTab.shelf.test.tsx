@@ -327,6 +327,7 @@ describe('McpDiscoverTab unified grid cards', () => {
         renderDiscover({ catalog: { ...base, servers } });
         for (const [id, count, english, chinese] of [
           ['fetch', 1, '1 tool', '1 个工具'],
+          ['context7', 2, '2 tools', '2 个工具'],
           ['firecrawl', 26, '26 tools', '26 个工具'],
           ['notion', 0, 'Visible after install', '安装后可见'],
           ['task_master', 0, 'Visible after install', '安装后可见'],
