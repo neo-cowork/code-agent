@@ -481,7 +481,15 @@ const png = 'camera-product-showcase.png';
 const variants = [
   { ...cases[5], leg: 'partial-plan', request: 'Make two CSV files', plan: 'Save actions.csv.' },
   { ...cases[5], leg: 'partial-image', request: 'Generate two PNG images.', writes: [png] },
-  { ...cases[5], leg: 'single-image', request: 'Generate a PNG image.', writes: [png], expected: [png] },
+  { ...cases[5], leg: 'single-image', request: 'Generate a PNG image.', writes: [png] },
+  { ...cases[5], leg: 'cat-dog', request: 'Generate a PNG image of a cat and a PNG image of a dog.', writes: [png] },
+  { ...cases[5], leg: 'two-images-zh', request: '生成图片文件两张：一张首页图，一张封面图', writes: [png] },
+  { ...cases[5], leg: 'pages', request: 'Generate PNG images for the home page and the settings page.', writes: [png] },
+  { ...cases[5], leg: 'one-named-zh', request: '生成两份 CSV，其中一份叫 actions.csv' },
+  { ...cases[5], leg: 'one-named', request: 'Create two CSV files, one of them named actions.csv' },
+  { ...cases[5], leg: 'named-alone', request: 'Create actions.csv' },
+  { ...cases[3], leg: 'plan-only', request: 'Convert notes.csv to CSV', plan: 'Convert notes.csv to meeting-actions.csv', expected: [] },
+  { ...cases[3], leg: 'missing-second', request: 'Export notes.csv to meeting-actions.csv and owners.csv', expected: [] },
   { ...cases[5], leg: 'count-only', request: 'Make two CSV files' },
   { ...cases[5], leg: 'count-only-zh', request: '生成两份 CSV' },
   { ...cases[0], leg: 'separate-zh', request: '用 camera.jpg 另做一张商品展示图' },
@@ -497,7 +505,7 @@ const variants = [
   { ...cases[3], leg: 'convert-zh', request: '把 notes.csv 转成 meeting-actions.csv，保留原文件' },
   { ...cases[3], leg: 'from', request: 'Create meeting-actions.csv from notes.csv' },
   { ...cases[5], leg: 'missing-zh', request: bothZh },
-  { ...cases[6], leg: 'complete-zh', request: bothZh },
+  { ...cases[6], leg: 'complete-zh', request: bothZh, expected: [] },
 ];
 const originalCsv = 'owner,action\nAlex,Send draft\n';
 const changedCsv = 'action,owner\nSend draft,Alex\n';
@@ -582,7 +590,7 @@ describe.each([true, false])('delegate_task empty final bound=%s', bound => {
       const writtenAt = new Date();
       for (const name of writes) utimesSync(pathOf(name), writtenAt, writtenAt);
     };
-    const files = expected;
+    const files = !bound && leg === 'complete' ? [] : expected;
     const status = files.length ? 'completed' : 'failed';
     const result = await project(status, bound ? { outputs, inputs } : { prompt: plan });
     const after = hashes();
