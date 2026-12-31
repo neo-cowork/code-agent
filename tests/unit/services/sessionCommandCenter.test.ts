@@ -1055,6 +1055,52 @@ describe('SessionCommandCenter', () => {
       expect.soft(read()?.startedAt, status).toBe(epoch);
     });
 
+    it('projects the queued task launch through failure, continued work and completion', async () => {
+      const first = await center.spawn(input(1, 'report'));
+      if (first.outcome !== 'started') throw new Error('expected occupied slot');
+      tick();
+      const queued = await center.spawn({ ...input(2, 'report'), queueWhenFull: true });
+      if (queued.outcome !== 'queued') throw new Error('expected queued task');
+      const taskId = queued.task.id;
+      const createdAt = Date.now();
+      const task = () => center.list(sessionId).find(row => row.id === taskId);
+      const row = () => getBackgroundTaskLedger().getTask(taskId);
+      tick();
+      const startedAt = Date.now();
+      manager.emitTask({ type: 'task_completed', sessionId, data: { taskId: first.task.id, conclusion: 'done' } });
+      await vi.waitFor(() => expect(row()?.status).toBe('running'));
+      const checkTimes = () => {
+        const times = { createdAt, startedAt, updatedAt: Date.now() };
+        expect(task(), 'SessionCommandCenter').toMatchObject(times);
+        expect(row(), 'projectSessionCommandTask').toMatchObject(times);
+      };
+      checkTimes();
+
+      const startStep = (toolCallId: string, toolIndex: number) => {
+        tick();
+        manager.emitAgent(sessionId, {
+          type: 'task_progress',
+          data: { turnId: 'turn-1', phase: 'tool_running', tool: 'Read', toolIndex, toolTotal: 2, toolCallId },
+        }, taskId);
+      };
+      startStep('missing', 0);
+      tick();
+      manager.emitAgent(sessionId, {
+        type: 'tool_call_end', data: { toolCallId: 'missing', success: false, error: 'File missing' },
+      }, taskId);
+      expect(row()?.progress?.failedToolCalls).toBe(1);
+      checkTimes();
+      startStep('retry', 1);
+      expect(row()?.progress?.toolSteps).toBe(2);
+      checkTimes();
+
+      tick();
+      manager.emitTask({ type: 'task_completed', sessionId, data: { taskId, conclusion: 'done' } });
+      await vi.waitFor(() => expect(row()?.status).toBe('completed'));
+      expect(row()?.completedAt).toBe(Date.now());
+      checkTimes();
+    });
+
     it.each([true, false])('excludes queue time with cancelBeforeLaunch=%s', async (cancelBeforeLaunch) => {
       const first = await center.spawn(input(1, 'report'));
       if (first.outcome !== 'started') throw new Error('expected immediate launch');
