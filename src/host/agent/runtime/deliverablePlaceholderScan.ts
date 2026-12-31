@@ -129,6 +129,8 @@ interface TextSegment extends Pick<DeliverablePlaceholderHit, 'location' | 'loca
   headingLevel?: number;
   headingText?: string;
   text: string;
+  /** 演示页里已经填了内容的待补充类小标题（整页并成一段，标题本身不留在 text 里） */
+  filledSections?: string[];
 }
 
 /** 抽出的可扫内容：kind 决定命中判据（形态分层见模块头）。 */
@@ -143,7 +145,7 @@ type ScannableContent =
  * 属于普通业务文本而非未填占位；仅跳过该次匹配并继续扫描同行/同页其余文本。
  */
 const PROGRESS_PENDING_PHRASE_RE =
-  /^待补(?:测|录|发|交|签|考|办|缴|报|寄|贴|偿|课|修|焊|漆|种|苗|货|仓|单|票|卡|领|打|印|拍|扫|传|核|审|查|验)/;
+  /^待补(?:测|证|录|发|交|签|考|办|缴|报|寄|贴|偿|课|修|焊|漆|种|苗|货|仓|单|票|卡|领|打|印|拍|扫|传|核|审|查|验)/;
 
 /**
  * 说清楚了要补什么的句子（真跑 zh/r25-research：「周报里待补的是「6 条流程」」）同样是业务文本。
@@ -151,6 +153,45 @@ const PROGRESS_PENDING_PHRASE_RE =
  */
 const NAMED_PENDING_PHRASE_RE =
   /^待补的(?:是[ \t]*[：:]?[ \t]*[^\s，,。.；;、：:!！?？…）)\]】}—-]|[ \t]*\d+[ \t]*\p{Script=Han})/u;
+
+/**
+ * 一处「待补…」是不是占位，有时要看文件别处怎么写：
+ *   · filledSections —— 已经填了内容的「待补充」类章节。正文里指路指到它（待补充里的会议时刻、
+ *     已在“待补充”里标注、详见「待补充」）是在说那一节；没有这样的章节，或者那一节是空的，照旧拦。
+ *   · text —— 全文。写着要「补齐六份样例」的文件里，「样例待补齐」说的是这件事还没做完。
+ */
+interface DocumentContext {
+  filledSections: ReadonlySet<string>;
+  text: string;
+}
+
+const PENDING_WORD_RE = /待补(?:充|齐|全)?/u;
+const CLOSING_MARKS = `["'”’」』》）)*_\`]{0,3}`;
+/** 章节名后面接的是方位（里、中的、这一节的），才是在说那一节。「待补充里程碑」「待补充内容」不是。 */
+const SECTION_LOCATION_RE = new RegExp(
+  `^(?:事项|清单)?${CLOSING_MARKS}\\s*(?:里(?!程)|[中内](?=[的列提所写记标])|[这那该]?一?(?:章节|小节|部分|节|栏)(?=[里中内的所，,。；;、]|$)|(?:section|list)\\b)`, 'iu',
+);
+/** 前面是「详见」「列在」这类指路的话，后面章节名就要收住，不能再接别的字。 */
+const POINTER_BEFORE_RE = /(?:[详参另请]见|(?:^|[\s，,。；;：:（(])见|[列写放记归标]在|归入|移到|\b(?:see|under|in)(?:\s+the)?)\s*["'“‘「『《（(#*_`]{0,4}\s*$/iu;
+const POINTER_END_RE = new RegExp(`^(?:事项|清单)?${CLOSING_MARKS}\\s*(?:[这那该]?一?(?:章节|小节|部分|节|栏))?(?=[\\s，,。；;、：:）)]|$)`, 'u');
+
+function pointsAtFilledSection(before: string, rest: string, context: DocumentContext): boolean {
+  const word = PENDING_WORD_RE.exec(rest)?.[0] ?? '';
+  // 【待补充】、[待补]、{{待补}} 是脚手架写法，不当章节名的引号。
+  if (!context.filledSections.has(word) || /[【[{]\s*$/u.test(before)) return false;
+  const after = rest.slice(word.length);
+  return SECTION_LOCATION_RE.test(after) || (POINTER_BEFORE_RE.test(before) && POINTER_END_RE.test(after));
+}
+
+/** 「剩 6 条待补」「样例待补齐」「尚待补齐与验证」：说的是哪件事还没做完，不是这里没填。 */
+function namesUnfinishedWork(before: string, rest: string, context: DocumentContext): boolean {
+  const ends = /^待补(?:齐)?(?=[\s，,。；;、（(）)]|$)/u.test(rest);
+  if (ends && /(?:\d+|[一二两三四五六七八九十]+)\s*[条份个项张处家笔组批套次件]\s*$/u.test(before)) return true;
+  if (!rest.startsWith('待补齐')) return false;
+  if (/^待补齐(?:与|和|并|及|、)(?:验证|确认|核对|核实|复核|测试|验收)/u.test(rest)) return true;
+  const thing = /(\p{Script=Han}{2})$/u.exec(before)?.[1];
+  return ends && thing !== undefined && new RegExp(`(?<!待)补齐[^\\n，,。；;]{0,12}${thing}`, 'u').test(context.text);
+}
 
 const PENDING_SECTION_HEADING_RE =
   /^(?:(?:待办|待补齐|待补充|待确认|待定|后续待办|未决事项|开放事项|TODO|TBD|Open\s+Items|Next\s+Steps)(?:事项|清单)?(?:\s*[/／·|、&与和]\s*(?:待办|待补齐|待补充|待确认|待定|后续待办|未决事项|开放事项|事项|清单|TODO|TBD|Open\s+Items))?)$/i;
@@ -165,16 +206,22 @@ function normalizePendingHeadingCandidate(raw: string): string {
     .trim();
 }
 
+/** 标题后面的括注（待补充（To be confirmed）、待补充（会后确认））不算标题正文；括注自己带占位标记的不剥。 */
+function withoutHeadingGloss(heading: string): string {
+  const gloss = /^(.+?)\s*[（(]([^（()）]{1,60})[)）]$/u.exec(heading.trim());
+  return gloss && !new RegExp(PLACEHOLDER_UNAMBIGUOUS_TEXT_SOURCE, 'i').test(gloss[2]) ? gloss[1] : heading;
+}
+
 function isPendingSectionHeadingText(raw: string): boolean {
   const candidate = normalizePendingHeadingCandidate(raw);
   return candidate.length > 0 && PENDING_SECTION_HEADING_RE.test(candidate);
 }
 
 /**
- * 扫描文本中首个真正的占位命中：遇到「待补」后紧跟真实进度动词（待补测等）或写明了补什么时
- * 仅跳过这一处匹配，继续扫描同行/同页的后续文本。
+ * 扫描文本中首个真正的占位命中：遇到「待补」后紧跟真实进度动词（待补测等）、写明了补什么，
+ * 或者结合全文（context）看是在指路、在说没做完的事，仅跳过这一处匹配，继续扫描同行/同页的后续文本。
  */
-function findPlaceholderMatchIndex(text: string, patternSource: string): number {
+function findPlaceholderMatchIndex(text: string, patternSource: string, context?: DocumentContext): number {
   const globalPattern = new RegExp(patternSource, 'gi');
   for (const match of text.matchAll(globalPattern)) {
     const index = match.index ?? -1;
@@ -182,6 +229,8 @@ function findPlaceholderMatchIndex(text: string, patternSource: string): number 
     if (match[0].startsWith('待补')) {
       const rest = text.slice(index);
       if (PROGRESS_PENDING_PHRASE_RE.test(rest) || NAMED_PENDING_PHRASE_RE.test(rest)) continue;
+      const before = text.slice(0, index);
+      if (context && (pointsAtFilledSection(before, rest, context) || namesUnfinishedWork(before, rest, context))) continue;
     }
     return index;
   }
@@ -299,7 +348,7 @@ function isExemptPendingHeading(
 ): boolean {
   const segment = segments[index];
   if (!segment.headingLevel || !segment.headingText) return false;
-  if (!isPendingSectionHeadingText(segment.headingText)) return false;
+  if (!isPendingSectionHeadingText(withoutHeadingGloss(segment.headingText))) return false;
   for (let next = index + 1; next < segments.length; next += 1) {
     const candidate = segments[next];
     if (candidate.headingLevel !== undefined && candidate.headingLevel <= segment.headingLevel) {
@@ -312,12 +361,24 @@ function isExemptPendingHeading(
   return false;
 }
 
+function documentContext(segments: readonly TextSegment[], mode: 'mdtxt' | 'substring'): DocumentContext {
+  const headings = segments.flatMap((segment, index) => [
+    ...(segment.filledSections ?? []),
+    ...(isExemptPendingHeading(segments, index, mode) ? [segment.headingText ?? ''] : []),
+  ]);
+  return {
+    filledSections: new Set(headings.flatMap((heading) => PENDING_WORD_RE.exec(heading)?.[0] ?? [])),
+    text: segments.map((segment) => segment.text).join('\n'),
+  };
+}
+
 function collectHits(segments: readonly TextSegment[]): DeliverablePlaceholderHit[] {
   const hits: DeliverablePlaceholderHit[] = [];
+  const context = documentContext(segments, 'substring');
   for (let i = 0; i < segments.length; i += 1) {
     const segment = segments[i];
     if (isExemptPendingHeading(segments, i, 'substring')) continue;
-    const index = findPlaceholderMatchIndex(segment.text, PLACEHOLDER_TEXT_PATTERN_SOURCE);
+    const index = findPlaceholderMatchIndex(segment.text, PLACEHOLDER_TEXT_PATTERN_SOURCE, context);
     if (index < 0) continue;
     hits.push({ location: segment.location, locationEn: segment.locationEn, fragment: fragmentAround(segment.text, index) });
     if (hits.length >= MAX_HITS_PER_FILE) break;
@@ -326,8 +387,8 @@ function collectHits(segments: readonly TextSegment[]): DeliverablePlaceholderHi
 }
 
 /** md/txt 行判据：无歧义词族 substring 命中，或裸英文单词的脚手架形态。返回命中锚点。 */
-function mdTxtLineHitIndex(line: string): number {
-  const unambiguous = findPlaceholderMatchIndex(line, PLACEHOLDER_UNAMBIGUOUS_TEXT_SOURCE);
+function mdTxtLineHitIndex(line: string, context?: DocumentContext): number {
+  const unambiguous = findPlaceholderMatchIndex(line, PLACEHOLDER_UNAMBIGUOUS_TEXT_SOURCE, context);
   if (unambiguous >= 0) return unambiguous;
   const bracketed = line.search(BRACKETED_BARE_WORD_PATTERN);
   if (bracketed >= 0) return bracketed;
@@ -336,10 +397,11 @@ function mdTxtLineHitIndex(line: string): number {
 
 function collectMdtxtHits(segments: readonly TextSegment[]): DeliverablePlaceholderHit[] {
   const hits: DeliverablePlaceholderHit[] = [];
+  const context = documentContext(segments, 'mdtxt');
   for (let i = 0; i < segments.length; i += 1) {
     const segment = segments[i];
     if (isExemptPendingHeading(segments, i, 'mdtxt')) continue;
-    const index = mdTxtLineHitIndex(segment.text);
+    const index = mdTxtLineHitIndex(segment.text, context);
     if (index < 0) continue;
     hits.push({ location: segment.location, locationEn: segment.locationEn, fragment: fragmentAround(segment.text, index) });
     if (hits.length >= MAX_HITS_PER_FILE) break;
@@ -557,20 +619,22 @@ function decodeXmlEntities(value: string): string {
 async function extractPptxSegments(buffer: Buffer): Promise<TextSegment[]> {
   const { default: JSZip } = await import('jszip');
   const zip = await JSZip.loadAsync(buffer);
-  const slides: Array<{ page: number; text: string; invalidBackground: boolean }> = [];
+  const slides: Array<{ page: number; text: string; invalidBackground: boolean; filledSections: string[] }> = [];
   for (const name of Object.keys(zip.files)) {
     const match = /^ppt\/slides\/slide(\d+)\.xml$/.exec(name);
     if (!match) continue;
     const xml = await zip.files[name].async('string');
     const runs = [...xml.matchAll(/<a:t\b[^>]*>([\s\S]*?)<\/a:t>/g)].map((run) => decodeXmlEntities(run[1]));
     const invalidBackground = /<p:spTree\b[^>]*>(?:(?!<\/p:spTree>)[\s\S])*?<p:bg\b/.test(xml);
-    if (invalidBackground || runs.length) slides.push({ page: Number(match[1]), text: runs.map((run, i) =>
-      isPendingSectionHeadingText(run)
-      && runs.slice(i + 1).some((item) => hasRealSectionContent(item, 'substring'))
-        ? '待办' : run).join(' '), invalidBackground });
+    const filled = runs.map((run, i) => isPendingSectionHeadingText(run)
+      && runs.slice(i + 1).some((item) => hasRealSectionContent(item, 'substring')));
+    if (invalidBackground || runs.length) slides.push({
+      page: Number(match[1]), text: runs.map((run, i) => (filled[i] ? '待办' : run)).join(' '),
+      invalidBackground, filledSections: runs.filter((_, i) => filled[i]),
+    });
   }
   slides.sort((left, right) => left.page - right.page);
-  return slides.map((slide) => ({ location: `第 ${slide.page} 页`, locationEn: `slide ${slide.page}`, text: slide.text, invalidBackground: slide.invalidBackground }));
+  return slides.map((slide) => ({ location: `第 ${slide.page} 页`, locationEn: `slide ${slide.page}`, text: slide.text, invalidBackground: slide.invalidBackground, filledSections: slide.filledSections }));
 }
 
 /**
@@ -641,6 +705,18 @@ async function extractContent(path: string, extension: string): Promise<Scannabl
       return { kind: 'substring', segments: await extractPptxSegments(await readFile(path)) };
     default:
       return null;
+  }
+}
+
+/** 按段读出 md/txt/docx/pptx 的正文，读不出来就是空。收尾核对原材料时用，和占位扫描同一套读取器。 */
+export async function readDeliverableText(path: string): Promise<Array<{ location: string; text: string }>> {
+  try {
+    const content = await withExtractionTimeout(extractContent(path, path.slice(path.lastIndexOf('.') + 1).toLowerCase()));
+    if (!content || !('segments' in content)) return [];
+    return content.segments.map(({ location, text }) => ({ location, text }));
+  } catch (error) {
+    logger.warn('deliverable text could not be read back', { path, error: error instanceof Error ? error.message : String(error) });
+    return [];
   }
 }
 

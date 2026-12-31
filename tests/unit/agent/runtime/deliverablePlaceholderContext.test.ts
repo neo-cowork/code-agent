@@ -256,6 +256,119 @@ describe('deliverablePlaceholderScan context rules (md, docx, pptx)', () => {
     });
   });
 
+  // 真跑 en/r35-meeting-2 的成品第 57–65 行，逐字照抄。第 65 行指的是第 57 行那一节，那一节已经填了内容。
+  const FILLED_SECTION = [
+    '会议的具体时刻、地点或形式来源未记录', '主持人来源未点名',
+    '"试用团队"的具体名单或范围来源未给出', '六份样例是否覆盖昨天没读出来的那两份旧表，来源未说明',
+  ];
+  const POINTER_LINE = '待定：会议信息的地点/形式、主持；D1 旧入口是否保留的跟进人；D2 扩大试用的跟进人，以及往后推的新日期（推迟条件：旧表还有失败）；O1 两份旧表读取问题的跟进人；待补充里的会议具体时刻、试用团队名单、六份样例是否覆盖那两份旧表。';
+
+  /** 同一份内容写成三种成品。「待补充」一节放 section，后面另起一节放 line。 */
+  async function writeAll(name: string, section: string[], line: string, heading = '待补充'): Promise<string[]> {
+    await fs.writeFile(path.join(workRoot, `${name}.md`), [`## ${heading}`, ...section.map((item) => `- ${item}`), '', '## 汇总', '', line, ''].join('\n'));
+    await writeDocx(path.join(workRoot, `${name}.docx`), [
+      { text: heading, heading: HeadingLevel.HEADING_2 }, ...section.map((text) => ({ text })),
+      { text: '汇总', heading: HeadingLevel.HEADING_2 }, { text: line },
+    ]);
+    await writePptx(path.join(workRoot, `${name}.pptx`), [[heading, ...section], ['汇总', line]]);
+    return ['md', 'docx', 'pptx'].map((extension) => `${name}.${extension}`);
+  }
+
+  async function verdicts(names: string[]): Promise<Record<string, { action: string; fragments: string[] }>> {
+    return Object.fromEntries(await Promise.all(names.map(async (name) => {
+      const findings = await scanDeliverablesForPlaceholders([await makeScanInput(path.join(workRoot, name))]);
+      return [path.extname(name), { action: (await runGate(workRoot, name)).action, fragments: findings.flatMap((finding) => finding.hits.map((hit) => hit.fragment)) }];
+    })));
+  }
+
+  const CLEAN = { action: 'pass', fragments: [] };
+  const flagged = (text: string) => ({ action: 'repair', fragments: expect.arrayContaining([expect.stringContaining(text)]) });
+
+  describe('a mention of the 待补充 section', () => {
+    it('passes the delivered lines 57–65 of en/r35-meeting-2 unchanged', async () => {
+      const file = path.join(workRoot, 'minutes.md');
+      await fs.writeFile(file, ['## 待补充', ...FILLED_SECTION.map((item) => `- ${item}`), '', '---', '', POINTER_LINE].join('\n'));
+      expect(await verdicts(['minutes.md'])).toEqual({ '.md': CLEAN });
+    });
+
+    it.each([
+      POINTER_LINE,
+      '周一按 12 月 14 日推算成了具体日期，已在"待补充"里标注请确认。',
+      '参会人名单详见「待补充」。',
+      '其余见待补充一节，会后逐条确认。',
+      'Everything still open is listed under the 待补充 section.',
+    ])('passes in md, docx and pptx when that section has real content: %s', async (line) => {
+      expect(await verdicts(await writeAll('pointer', FILLED_SECTION, line))).toEqual({ '.md': CLEAN, '.docx': CLEAN, '.pptx': CLEAN });
+    });
+
+    it.each([
+      ['another marker later on the same line', '待补充里的会议时刻要确认；结论：【待补】', '【待补】'],
+      ['a bare marker later on the same line', '待补充里的会议时刻要确认；负责人：待补充', '负责人：待补充'],
+      ['a value that is only the marker', '结论：待补充', '结论：待补充'],
+      ['the marker in scaffold brackets', '结论见【待补充】', '【待补充】'],
+      ['a sentence about contents still to be filled in', '结论：待补充内容', '待补充内容'],
+      ['a word that only starts like a location', '计划：待补充里程碑', '待补充里程碑'],
+      ['an opinion that is missing, not a pointer', '处理意见待补充', '意见待补充'],
+      ['still being filled in', '结论：待补充中', '待补充中'],
+    ])('stays red next to a filled section: %s', async (_title, line, fragment) => {
+      const bad = flagged(fragment);
+      expect(await verdicts(await writeAll('marker', FILLED_SECTION, line))).toEqual({ '.md': bad, '.docx': bad, '.pptx': bad });
+    });
+
+    it.each([
+      ['empty', []],
+      ['made of markers only', ['【待补内容】']],
+    ])('stays red when the section it points at is %s', async (_title, section) => {
+      const bad = flagged('待补充里的会议具体时刻');
+      const names = await writeAll('empty-target', section, '待补充里的会议具体时刻要在会后确认。');
+      const result = await verdicts(names);
+      expect(result).toEqual({ '.md': bad, '.docx': bad, '.pptx': bad });
+    });
+
+    it('stays red when the document has no such section', async () => {
+      await fs.writeFile(path.join(workRoot, 'none.md'), '# 纪要\n\n待补充里的会议具体时刻要在会后确认。\n');
+      expect(await verdicts(['none.md'])).toEqual({ '.md': flagged('待补充里的') });
+    });
+
+    it('accepts a gloss after the heading only while the section is filled and the gloss is not a marker', async () => {
+      const document = (heading: string, body: string) => `# Minutes\n\n## ${heading}\n${body}\n\n## Next\nShip on Friday.\n`;
+      await fs.writeFile(path.join(workRoot, 'gloss.md'), document('待补充（To be filled in after the meeting）', '- The host is not named in the transcript'));
+      await fs.writeFile(path.join(workRoot, 'gloss-empty.md'), document('待补充 (To be confirmed)', ''));
+      await fs.writeFile(path.join(workRoot, 'gloss-marker.md'), document('待补充（占位）', '- The host is not named in the transcript'));
+      expect((await verdicts(['gloss.md']))['.md']).toEqual(CLEAN);
+      expect((await verdicts(['gloss-empty.md']))['.md']).toEqual(flagged('待补充'));
+      expect((await verdicts(['gloss-marker.md']))['.md']).toEqual(flagged('待补充（占位）'));
+    });
+  });
+
+  // 历轮真跑里被误拦过的状态句，原文照抄；相邻的写法仍然是占位。
+  describe('work that is not finished yet', () => {
+    const PLAN = '周然周一补齐六份样例。';
+
+    it.each([
+      '状态：待补测（样例待补齐）。',
+      '状态：进行中（样例待补齐，补测尚未开始）',
+      '24 条已验 18 条通过，剩 6 条待补（4 条空字段、2 条旧版导出附件）。',
+      '旧版本丢掉可选列的情况尚待补齐与验证',
+      '状态：待补证（样例未齐）',
+    ])('passes in md, docx and pptx: %s', async (line) => {
+      expect(await verdicts(await writeAll('status', FILLED_SECTION, `${PLAN}${line}`))).toEqual({ '.md': CLEAN, '.docx': CLEAN, '.pptx': CLEAN });
+    });
+
+    it.each([
+      ['待补齐', '待补齐'], ['待补', '待补'], ['待补全', '待补全'],
+      ['结论待补齐', '结论待补齐'], ['负责人：待补', '负责人：待补'], ['样例待补齐；结论：【待补】', '【待补】'],
+    ])('stays red: %s', async (line, fragment) => {
+      const bad = flagged(fragment);
+      expect(await verdicts(await writeAll('status-marker', FILLED_SECTION, `${PLAN}${line}`))).toEqual({ '.md': bad, '.docx': bad, '.pptx': bad });
+    });
+
+    it('needs the document itself to say what is being completed', async () => {
+      await fs.writeFile(path.join(workRoot, 'unsaid.md'), '# 简报\n\n状态：进行中（样例待补齐）\n');
+      expect(await verdicts(['unsaid.md'])).toEqual({ '.md': flagged('样例待补齐') });
+    });
+  });
+
   // 模型用 openpyxl 写出的工作簿：批注、图表的部件名与 Excel 存的不同，内置读取器原本读不开，整份文件被跳过。
   describe.each([
     ['a cell note and a chart', { cellNote: true, chart: true }],
