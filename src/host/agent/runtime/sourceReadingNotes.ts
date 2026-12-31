@@ -10,7 +10,7 @@
 // 不调用模型，也不改原文。
 // ============================================================================
 
-import { daysOverlap, dayRange, documentDay, isoDay, type DateMeaning, type DayRange } from './sourceDays';
+import { daysOverlap, dayRange, documentDay, isoDay, misnamedDays, weekdayName, type DateMeaning, type DayRange, type MisnamedDay } from './sourceDays';
 
 /** 一次读到的材料。name 是给模型看的文件名，也用来指代来源。 */
 export interface SourceText {
@@ -20,7 +20,7 @@ export interface SourceText {
 
 export type SourceNoteKind =
   | 'agreement' | 'proposal' | 'arrangement' | 'prerequisite' | 'event_timing' | 'undated' | 'look_alike'
-  | 'date' | 'exact_day' | 'same_work' | 'settled' | 'not_done' | 'no_time' | 'follow_up' | 'no_new_date';
+  | 'calendar' | 'date' | 'exact_day' | 'same_work' | 'settled' | 'not_done' | 'no_time' | 'follow_up' | 'no_new_date';
 
 export interface SourceNote {
   kind: SourceNoteKind;
@@ -41,6 +41,8 @@ export interface SourceNote {
   scope?: { named: string[]; elsewhere: Array<{ said: string; day?: string }> };
   /** exact_day 才有：材料怎么写的、是哪一天；nearby 里前 count 件是那天做的，后面是别的日子的 */
   exactDay?: { written: string; date: string; count: number };
+  /** calendar 才有，只给收尾核对用：材料自己的日期，和材料原文就配错的周几（照抄的不算写错） */
+  calendar?: { base: number; misnamed: MisnamedDay[] };
   /** 只给收尾核对用：材料里和这一条挨得很近、但同样是对的事，成品照着写不能算写反 */
   alsoTrue?: string;
 }
@@ -61,6 +63,7 @@ const MAX_SOURCE_CHARS = 60_000;
 const MAX_NOTES_PER_SOURCE = 24;
 const MAX_NOTES_PER_KIND = 6;
 const MAX_QUOTE_CHARS = 80;
+const MAX_CALENDAR_DAYS = 8;
 
 const TURN_RE = /^\s*(?:[-*]\s+)?(?:[[(（【]?(\d{1,2}:\d{2}(?::\d{2})?)[\])）】]?\s*)?([^\s:：,，。.!?！？|[\](){}<>]{1,16}(?: [^\s:：,，。.!?！？|]{1,16}){0,2})\s*[:：]\s*(\S.*)$/u;
 
@@ -343,6 +346,26 @@ function dateNotes(copy: NoteCopy, lines: readonly SourceLine[]): DraftNote[] {
   })));
 }
 
+/** 每一截写了日子、又算得出是哪天的话。已经过去的安排不算。 */
+function datedClauses(text: string, base: number) {
+  return parseLines(text).flatMap((entry) => sentences(entry.body).flatMap((sentence) => clauses(sentence)
+    .filter((said) => !PAST_RE.test(said)).flatMap((said) => {
+      const day = DATE_RE.exec(said)?.[0];
+      const range = day ? dayRange(day, null, base) : undefined;
+      return day && range ? [{ entry, sentence, said, day, on: range.from, isWeekday: range.resolved !== undefined }] : [];
+    })));
+}
+
+/** 会上说“周二”，纪要要写日期；让模型自己数，会数错一天（zh/r43-meeting-control 把周二写成 12-16）。 */
+function calendarNotes(copy: NoteCopy, source: SourceText): DraftNote[] {
+  const base = documentDay(source.text);
+  if (base === undefined) return [];
+  const days = new Map(datedClauses(source.text, base).map(({ day, on, isWeekday }) => [day, copy.oneDay(day, on, isWeekday)]));
+  if (days.size === 0) return [];
+  const line = source.text.split(/\r?\n/).findIndex((raw) => raw.trim()) + 1;
+  return [{ kind: 'calendar', line, text: copy.calendar(base, [...days.values()].slice(0, MAX_CALENDAR_DAYS)), calendar: { base, misnamed: misnamedDays(source.text, base) } }];
+}
+
 /**
  * 材料写的是“周一”做，没有“前”；成品写成“周一前”，就把日子提早了。只给收尾核对用，不写进读取结果：多数时候不会写错。
  * 哪份材料里给这一天带过“前”“最晚”这类词，这一天就不算。
@@ -350,12 +373,8 @@ function dateNotes(copy: NoteCopy, lines: readonly SourceLine[]): DraftNote[] {
 export function exactDayNotes(source: SourceText, sources: readonly SourceText[]): SourceNote[] {
   const own = documentDay(source.text);
   if (own === undefined || source.text.length > MAX_SOURCE_CHARS) return [];
-  const dated = (text: string, base: number) => parseLines(text).flatMap((entry) => sentences(entry.body).flatMap((sentence) => clauses(sentence)
-    .filter((said) => !PAST_RE.test(said)).flatMap((said) => {
-      const day = DATE_RE.exec(said)?.[0];
-      const on = day ? dayRange(day, null, base)?.from : undefined;
-      return day && on !== undefined ? [{ entry, said, day, on, exact: dateMeaning(said, sentence, day) === null && !IF_RE.test(sentence) }] : [];
-    })));
+  const dated = (text: string, base: number) => datedClauses(text, base)
+    .map((one) => ({ ...one, exact: dateMeaning(one.said, one.sentence, one.day) === null && !IF_RE.test(one.sentence) }));
   // 另一份材料没写自己是哪天的，就借这一份的日期认它的“12 月 15 日前”，宁可少核一天。
   const limited = new Set(sources.flatMap(({ text }) => dated(text, documentDay(text) ?? own)).filter(({ exact }) => !exact).map(({ on }) => on));
   const here = dated(source.text, own);
@@ -403,7 +422,7 @@ function missingTimeNotes(copy: NoteCopy, lines: readonly SourceLine[], sources:
   }));
 }
 
-type DraftNote = Pick<SourceNote, 'kind' | 'line' | 'text' | 'pair' | 'matter' | 'nearby' | 'scope' | 'alsoTrue'>;
+type DraftNote = Pick<SourceNote, 'kind' | 'line' | 'text' | 'pair' | 'matter' | 'nearby' | 'scope' | 'calendar' | 'alsoTrue'>;
 
 interface NoteCopy {
   agreement(who: string, word: string, previous: string, said: string, name: string, conditional: boolean): string;
@@ -414,6 +433,8 @@ interface NoteCopy {
   undated(said: string, date: string): string;
   lookAlike(conditional: string, mention: OtherMention, said: string): string;
   date(said: string, meaning: DateMeaning): string;
+  oneDay(written: string, day: number, isWeekday: boolean): string;
+  calendar(base: number, days: readonly string[]): string;
   sameWork(here: DatedWork, there: DatedWork, word: string, fits: boolean): string;
   settled(said: string, who: string, line: number, answer: string): string;
   notDone(said: string): string;
@@ -438,6 +459,8 @@ const ZH_COPY: NoteCopy = {
     earliest: '是最早那天，英文写 not until',
     tentative: '还没定死，每次提到都带“暂定”，英文写 tentatively',
   }[meaning]}。`,
+  oneDay: (written, day, isWeekday) => `“${written}”是${isWeekday ? ` ${isoDay(day)}` : weekdayName(day, 'zh')}`,
+  calendar: (base, days) => `材料的日期是 ${isoDay(base)}（${weekdayName(base, 'zh')}）。按它算，${days.join('，')}。周几和日期要写在一起就照这里，不要自己数。`,
   sameWork: (here, there, word, fits) => `${quote(here.said)}和 ${there.source} 第 ${there.line} 行${quote(there.said)}都是${here.person}的事，都说到“${word}”。${
     [here, there].map(({ day, range }) => (range.resolved ? `按材料上的日期算，“${day}”是 ${range.resolved}。` : '')).join('')}${
     fits ? '两处对得上，不是冲突。' : '没有哪一天能同时满足这两处。说的是同一项工作，就是日期冲突：文件和回复都写明两处对不上，两处原话都列出来。'}`,
@@ -464,6 +487,8 @@ const EN_COPY: NoteCopy = {
     earliest: 'that is the earliest day, so write "not until"',
     tentative: 'not final, so write "tentatively" every time you mention it',
   }[meaning]}.`,
+  oneDay: (written, day, isWeekday) => `"${written}" is ${isWeekday ? isoDay(day) : weekdayName(day, 'en')}`,
+  calendar: (base, days) => `the source is dated ${isoDay(base)} (${weekdayName(base, 'en')}). Counting from it, ${days.join(', ')}. When you write a weekday together with a date, take it from here; do not count it yourself.`,
   sameWork: (here, there, word, fits) => `${quote(here.said)} and ${there.source} line ${there.line}, ${quote(there.said)}, are both about ${here.person} and mention "${word}".${
     [here, there].map(({ day, range }) => (range.resolved ? ` Counting from the date on the source, "${day}" is ${range.resolved}.` : '')).join('')} ${
     fits ? 'The two fit together; this is not a conflict.' : 'No single day satisfies both. If they are the same work, this is a date conflict: say in the file and in the reply that the two do not match, and quote both.'}`,
@@ -496,6 +521,7 @@ export function buildSourceReadingNotes(source: SourceText, others: readonly Sou
   const copy = copyFor(source.text);
   const lines = parseLines(source.text);
   return capByKind([
+    ...calendarNotes(copy, source),
     ...agreementNotes(copy, lines),
     ...settledNotes(copy, lines),
     ...conditionNotes(copy, lines, comparable),

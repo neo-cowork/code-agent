@@ -186,6 +186,24 @@ describe('the same work dated in two sources', () => {
   });
 });
 
+// zh/r43-meeting-control：12 月 11 日周五开的会，纪要把“周二”写成 2026-12-16、“周四”写成 2026-12-18，都晚了一天。
+describe('which date a weekday is', () => {
+  const dated = (title: string, ...lines: string[]) => ({ name: 'plan.md', text: [title, '', ...lines.map((line) => `- ${line}`)].join('\n') });
+
+  it('is worked out for the model, both ways, once for each day the source names', () => {
+    expect(only(transcript, 'calendar')).toEqual(['材料的日期是 2026-12-11（周五）。按它算，“周一”是 2026-12-14，“周二”是 2026-12-15，“周三”是 2026-12-16。周几和日期要写在一起就照这里，不要自己数。']);
+    expect(only(weekly, 'calendar')).toEqual([expect.stringContaining('“12 月 15 日”是周二，“12 月 16 日”是周三，“12 月 17 日”是周四。')]);
+    expect(only(dated('# Weekly report 2026-12-11', 'Priya ships the tracker on Tuesday.', 'The review is on December 17.'), 'calendar'))
+      .toEqual([expect.stringMatching(/dated 2026-12-11 \(Friday\)\. Counting from it, "Tuesday" is 2026-12-15, "December 17" is Thursday\./)]);
+  });
+
+  it('stays out of it when the source has no date, names no day still to come, or only the weekday it was written on', () => {
+    expect(only(dated('# 计划', '许宁周二导完测试库。'), 'calendar')).toEqual([]);
+    expect(only(dated('# 计划｜2026-12-11', '清单已经核对过。'), 'calendar')).toEqual([]);
+    expect(only(dated('# 计划｜2026-12-11', '原来约的是周三。', '许宁周五导完测试库。'), 'calendar')).toEqual([]);
+  });
+});
+
 describe('other material', () => {
   it('works on an English transcript with different people and topics', () => {
     const text = `Hiring sync

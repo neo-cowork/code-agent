@@ -228,6 +228,42 @@ describe('source fact review', () => {
     });
   });
 
+  // zh/r43-meeting-control 第 28、29 行；同类的错更早出过三次（en/r4-research、zh/r9-research、en/r12-research）。
+  describe('a weekday and a date that do not belong together', () => {
+    const found = async (output: string[], reply = 'Saved.', sources = ['transcript.txt']) => {
+      const { result } = await review({ sources, output, reply, answer: () => '' });
+      return { rows: (result?.prompt ?? '').split('\n').filter((row) => / 是周.，不是/.test(row)), prompt: result?.prompt ?? '' };
+    };
+
+    it('is sent back with the right date, in the file and in the reply, without asking the model', async () => {
+      const { rows, prompt } = await found(
+        ['| A1 | 按回退指引走一遍 | 林青 | 周二（2026-12-16） |', '| A2 | 发通知 | 方舟 | 周三（2026-12-16） |', '- 灰度 12 月 17 日（周三）开放', '- 样例周一才能补齐（最早 12-15）'],
+        'Lin Qing walks the guide on Tue, Dec 16; the notice goes out Wednesday (2026-12-16).',
+      );
+      expect(rows).toEqual([
+        expect.stringContaining('out.md 第 1 行“| A1 | 按回退指引走一遍 | 林青 | 周二（2026-12-16） |”：2026-12-16 是周三，不是“周二”；按材料日期算，“周二”是 2026-12-15。'),
+        expect.stringMatching(/out\.md 第 3 行.*：12 月 17 日 是周四，不是“周三”；按材料日期算，“周三”是 2026-12-16。/),
+        expect.stringMatching(/out\.md 第 4 行.*：12-15 是周二，不是“周一”；按材料日期算，“周一”是 2026-12-14。/),
+        expect.stringMatching(/回复 第 1 行.*：Dec 16 是周三，不是“Tue”；按材料日期算，“Tue”是 2026-12-15。/),
+      ]);
+      expect(prompt).toContain('原材料 transcript.txt 第 1 行：材料的日期是 2026-12-11（周五）。');
+    });
+
+    it.each([
+      '周二（会议日 2026-12-11 为周五，即 2026-12-15）', '2026-12-11 (Mon = 12-14, Tue = 12-15, Wed = 12-16)', '12-14 = Monday, 12-15 = Tuesday, 12-16 = Wednesday',
+      'Mon 2026-12-14 – Fri 2026-12-18 (Monday 12-14, Tuesday 12-15)', '周一至周五（2026-12-14 至 2026-12-18）', '通知定在周三，12 月 17 日灰度暂定开放', '周三 10-12 点走一遍', '周一、周二为相对会议日（2026-12-11）推算',
+      '会议时间：2026-12-11 周五',
+    ])('is not seen in “%s”', async (line) => {
+      expect((await found([line])).rows).toEqual([]);
+    });
+
+    it('is not held against a line that copies the pair the way the source has it', async () => {
+      await writeFile(at('weekly.md'), '# 云桥项目周报 2026-12-11\n\n- 通知定在 12 月 17 日（周三）发。\n');
+      expect((await found(['- 通知 12 月 17 日（周三）发'], undefined, ['weekly.md'])).rows).toEqual([]);
+      expect((await found(['- 通知 12 月 18 日（周三）发'], undefined, ['weekly.md'])).rows).toHaveLength(1);
+    });
+  });
+
   it('sends back untested items reported as failures', async () => {
     const { result } = await review({
       sources: ['weekly.md'],

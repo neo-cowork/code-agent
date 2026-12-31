@@ -18,7 +18,7 @@ import { quickTask } from '../../model/quickModel';
 import { truncateForOutbound } from '../../security/outboundSecretMask';
 import { createLogger } from '../../services/infra/logger';
 import { readDeliverableText } from './deliverablePlaceholderScan';
-import { EN_MONTHS } from './sourceDays';
+import { EN_MONTHS, misnamedDays } from './sourceDays';
 import { currentMessages } from './documentEvidenceBoundary';
 import { collectTurnSourceNotes } from './sourceNotesAttachment';
 import type { SourceNote, SourceNoteKind } from './sourceReadingNotes';
@@ -384,6 +384,19 @@ function waitsForOthersConditions(note: SourceNote, { named, elsewhere }: NonNul
   });
 }
 
+/** 周几和日期配不上，日历就能判，不问模型。材料原文就配错的，照抄不算。 */
+function misnamedDaysIn(notes: readonly SourceNote[], all: readonly OutputLine[]): SourceFactIssue[] {
+  const dated = notes.flatMap((note) => (note.calendar ? [{ note, ...note.calendar }] : []));
+  if (dated.length === 0) return [];
+  const inSource = dated.flatMap(({ misnamed }) => misnamed);
+  return all.flatMap((line) => misnamedDays(line.text, dated[0].base)
+    .filter(({ weekday, day }) => !inSource.some((one) => one.weekday === weekday && one.day === day))
+    .map(({ weekday, day, actual, meant }) => ({
+      note: (dated.find(({ note }) => note.text.includes(weekday)) ?? dated[0]).note,
+      file: line.file, location: line.location, text: line.text, reason: `${day} 是${actual}，不是“${weekday}”${meant ? `；按材料日期算，“${weekday}”是 ${meant}` : ''}`,
+    })));
+}
+
 async function omissionOf(note: SourceNote, reply: string, ask: AskModel, signal: AbortSignal): Promise<SourceFactIssue[]> {
   const prompt = `${OMISSION_PROMPT}\n\n<reply>\n${reply}\n</reply>\n\n${factBlock(note)}`;
   const missing = (answer: string | null) => /^\s*没有/u.test(answer ?? '');
@@ -452,7 +465,7 @@ async function reviewAgainstSourceNotes(input: {
     if (pair) return [() => mergedEventsOf(note, pair, all, ask, input.signal)];
     return OMISSION_KINDS.has(note.kind) && reply && !input.declined ? [() => omissionOf(note, reply, ask, input.signal)] : [];
   }).slice(0, SOURCE_FACT_REVIEW.MAX_FACTS);
-  const issues = (await runLimited(jobs, SOURCE_FACT_REVIEW.CONCURRENCY)).flat();
+  const issues = [...misnamedDaysIn(input.notes, all), ...(await runLimited(jobs, SOURCE_FACT_REVIEW.CONCURRENCY)).flat()];
   // 同一行可能同时和几条要点对不上，只报一次。
   const seen = new Set<string>();
   return issues.filter((issue) => {
