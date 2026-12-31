@@ -48,6 +48,13 @@ async function readWebToken(page: Page): Promise<string> {
   return token;
 }
 
+/** The same token without opening the app, so a test can prepare the server before the only page load. */
+async function fetchWebToken(request: APIRequestContext): Promise<string> {
+  const match = /window\.__CODE_AGENT_TOKEN__=("(?:[^"\\]|\\.)*")/.exec(await (await request.get('/')).text());
+  expect(match, 'window.__CODE_AGENT_TOKEN__ missing').toBeTruthy();
+  return JSON.parse(match![1]) as string;
+}
+
 async function emitNotification(
   request: APIRequestContext,
   token: string,
@@ -522,6 +529,15 @@ async function coveredMessageText(page: Page): Promise<{ lines: number; covered:
 }
 
 test.describe('Time-limit notice keeps the conversation readable', () => {
+  // The whole suite shares one server, so conversations left here would show up in the specs that run next.
+  const created: Array<{ id: string; headers: Record<string, string> }> = [];
+  test.afterAll(async ({ request }) => {
+    for (const { id, headers } of created.splice(0)) {
+      const removed = await request.delete(`/api/sessions/${id}`, { headers });
+      expect(removed.ok(), `DELETE /api/sessions/${id} failed: ${removed.status()}`).toBe(true);
+    }
+  });
+
   for (const copy of [{
     language: 'zh',
     question: '项目文档的备份和照片整理现在都还在后台运行吗？',
@@ -548,16 +564,15 @@ test.describe('Time-limit notice keeps the conversation readable', () => {
         await route.fulfill({ response, json: body });
       });
       await page.setViewportSize({ width: 1440, height: 900 });
-      await page.goto('/');
-      await expect(page.locator('.h-screen')).toBeVisible({ timeout: 20_000 });
-      const headers = { Authorization: `Bearer ${await readWebToken(page)}` };
+      const headers = { Authorization: `Bearer ${await fetchWebToken(request)}` };
       const ids: string[] = [];
-      for (const [index, content] of [question, otherQuestion].entries()) {
-        const created = await request.post('/api/sessions', { data: { title: content.slice(0, 12) }, headers });
-        expect(created.ok(), await created.text()).toBe(true);
-        const id = (await created.json()).data.id as string;
+      for (const content of [question, otherQuestion]) {
+        const response = await request.post('/api/sessions', { data: { title: content.slice(0, 12) }, headers });
+        expect(response.ok(), await response.text()).toBe(true);
+        const id = (await response.json()).data.id as string;
+        created.push({ id, headers });
         const seeded = await request.post('/api/dev/seed-messages', {
-          data: { sessionId: id, messages: [{ id: `notice-${language}-${index}`, role: 'user', content, timestamp: Date.now() }] },
+          data: { sessionId: id, messages: [{ id: `${id}-question`, role: 'user', content, timestamp: Date.now() }] },
           headers,
         });
         expect(seeded.ok(), await seeded.text()).toBe(true);
@@ -578,7 +593,7 @@ test.describe('Time-limit notice keeps the conversation readable', () => {
         runs.push(route.request().postDataJSON());
         await route.fulfill({ contentType: 'text/event-stream', body: '' });
       });
-      await page.reload();
+      await page.goto('/');
       const skip = page.getByRole('button', { name: /跳过，稍后在设置里配置|Skip for now, set up later/ });
       await skip.waitFor({ state: 'visible', timeout: 8_000 }).catch(() => {});
       if (await skip.isVisible().catch(() => false)) await skip.click();
