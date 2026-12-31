@@ -96,6 +96,14 @@
    - `/research-brief-and-split` 要写“谁决定谁、谁等谁”，先在材料里找到把两件事说在一起的那句话，照它写；找不到就只写这件事本身。原因：r34 中文第 1 份 brief 写“兜底是否成立决定能不能给试用团队开放”，中文第 3 份把相关待办写成测试和确认的“前置工作”，材料都没这么说。上一版写的是“不扩到别的步骤”，仍然有两份越界。
    - 材料没写明两件事是不是同一件时，只写没写明，不再推想“如果是同一件会怎样”。第 12 条里那句“如果是同一件，日期对不上”删掉。原因：r34 中文第 1 份 brief 又用这个句式把发通知的日子和灰度日期放在一起比。去掉以后两个日期照样各写各的，读的人看得到。
 
+16. **r35 一轮之后换做法：不再往技能正文里加规则（`sourceReadingNotes.ts`、`sourceNotesAttachment.ts`、`sourceFactReview.ts`、`skillInvocationResolver.ts`、`builtinSkillsData.ts`）**
+   - 共同原因：第 12–15 条每轮都在同一段里加规则，共用段涨到 4,284 字符，模型每次都要自己把抽象规则套到材料上，总会漏一两处；产品里也没有一步拿原材料核对成品。r35 英文第 1 份 brief 把“待补测”写成失败、英文第 2 份纪要把“同意”接到了错的决定上、中文第 3 份 brief 把一份材料的条件套到另一份材料的通知上，都是这么漏的。
+   - 读材料时附要点（模型可见）：会写文件的内置技能用 Read 读 `.md`、`.txt` 材料时，主机按原文逐句算出容易看错的地方，放在原文后面的 `<source-notes>` 里，每条带文件名、行号和原话。包括：“同意”接的是哪一句、谁提的事没有人接话、条件管哪一步、时间跟着哪件事、同一行的日期属于哪件事、两份材料里叫法相近的两件事、日期限定词、还没做不等于失败、没给时间或没给新日期。不调用模型，拿不准就不写。界面和会话搜索不显示这一段；本轮自己写出来的文件、用户自装的技能、普通聊天都不附。
+   - 收尾核对（退回时模型可见）：成品过了落盘和视觉检查以后，由代码按要点挑出可能写反的行，逐条问快模型，三次里两次点到同一行才退回，最多退回两轮。退回的要求以 `<source-fact-check>` 开头，写明成品哪一行、原材料哪一行。只有回复写错时，只要求重写回复。快模型用不了、超时就放行并留日志。
+   - 共用段从 4,284 字符减到 2,009，只留六条原则和“附了要点就逐条对”，并有字数上限的测试。`/research-brief-and-split` 第 6、7 步和“证据优先级”后面那一大段同样减短。
+   - `/meeting-summary` 决策表的“决策人”原来写的是“拍板或明确同意这件事的人”，等于叫模型把说“同意”的人填进来，改成只填拍板的人；处理原则加一条：同意只算同意他接的那句话，连同条件。
+   - 不改提示词文字的一处：落盘检查不再把指向“待补充”一节的话（“待补充里的会议具体时刻”“已在“待补充”里标注”“详见「待补充」”）当成占位，前提是那一节真有内容。同类的还有文件自己写明要补齐的东西（“样例待补齐”）、写着数量的“剩 6 条待补”。空的那一节、只写着标记的那一节、同一行后面真的占位照样退回。原因：r35 英文第 2 份纪要因为这一句被退回重写；r28、r29、r32、r33 也各有同类误拦。
+
 ## 关联回归与提示门回执
 
 - 单测覆盖：`tests/unit/services/skills/builtinSkillScratchGuidance.test.ts`、`tests/security/skillTempWriteRedirect.test.ts`、`tests/unit/tools/modules/network/excelGenerate.test.ts`、`tests/unit/tools/modules/network/readXlsx.test.ts`、`tests/unit/tools/modules/excel/excelAutomate.test.ts`、`tests/unit/tools/modules/excel/workbookCharts.test.ts`、`tests/unit/tools/fullAccessOfficeSkillsPaths.hermetic.test.ts`；第 5–8 条另见 `tests/unit/services/skills/frontendSlidesMerge.test.ts`、`tests/unit/tools/modules/network/xlsxCellView.test.ts`、`tests/unit/tools/modules/network/readXlsx.openpyxl.test.ts`、`tests/unit/agent/runtime/artifactRenderReview.sheetPages.test.ts`、`tests/unit/agent/runtime/deliverablePlaceholderContext.test.ts`、`tests/unit/agent/runtime/requestedOutputs.skillScratch.test.ts`；第 12–15 条见 `tests/unit/services/skills/builtinSkillSourceTiming.test.ts` 和 `tests/unit/services/skills/frontendSlidesMerge.test.ts`；第 11 条见 `tests/unit/services/skills/builtinSkillScratchGuidance.test.ts` 和 `tests/unit/agent/runtime/deliverablePlaceholderContext.test.ts`；第 9 条见 `tests/unit/tools/modules/planning/taskManager.test.ts`、`tests/unit/services/planningTaskStore.tree.test.ts`、`tests/unit/tools/modules/excel/workbookHeaders.test.ts`、`tests/unit/tools/excel/excelEdit.test.ts`、`tests/unit/ipc/settings.excelJson.ipc.test.ts`。

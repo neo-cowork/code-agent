@@ -107,9 +107,8 @@ describe('built-in skill shared ./.work/ scratch guidance', () => {
     const { block } = await buildSkillInvocationContext(resolved!, '/tmp/skill-work');
     const step = block.split('\n').find((line) => line.startsWith('7. 收尾回复')) ?? '';
     expect(step).toContain('每个方向的结论、状态和待定事项用 brief 的原话，不加 brief 里没有的判断');
-    expect(step).toContain('brief 列了几件待定就说几件。写“没有”“没写”之前，先在 brief 和材料里找这件事');
+    expect(step).toContain('brief 列了几件待定就说几件。写“没有”“没写”之前先在材料里找一遍');
     expect(step).toContain('已经给出的条件、日期、负责人照样写出，只把真正没写的细节算作缺口');
-    expect(step).toContain('brief 里也这样分开写');
   });
 
   // 真跑 zh/r21-research：逐字稿和第 10 行都写“周一补齐六份样例”，同一份 brief 的第 12 行写成了“周日”。
@@ -117,8 +116,8 @@ describe('built-in skill shared ./.work/ scratch guidance', () => {
     const resolved = resolveSkillInvocationFromSkills('/research-brief-and-split split open questions into brief.md', ALL_BUILTIN_SKILLS);
     const { block } = await buildSkillInvocationContext(resolved!, '/tmp/skill-work');
     expect(block).toContain('保存后重读一遍');
-    expect(block).toMatch(/每个日期、星期、人名和数字逐个对照它引用的那一行原文/);
-    expect(block).toContain('有一处对不上，就先不写收尾回复，直接用 Write 把改好的全文重新保存；全部对上才收尾');
+    expect(block).toMatch(/每个日期、星期、人名、数字和它引用的那一行原文逐个对上/);
+    expect(block).toContain('有一处对不上，就先用 Write 把改好的全文重新保存，再写收尾回复');
   });
 
   it('includes recalculated-value and source-row-coverage guidance in the built-in xlsx skill', async () => {
