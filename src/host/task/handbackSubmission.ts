@@ -307,10 +307,10 @@ function containsFieldValue(raw: string, collapsed: string, fieldValues: readonl
 }
 
 type CuaHandbackSubmissionOutcome =
-  | { kind: 'new_text'; quotes: readonly string[] }
+  | { kind: 'newText'; quotes: readonly string[] }
   | { kind: 'unchanged'; quotes: readonly string[] }
   | { kind: 'unverified' }
-  | { kind: 'wrong_window' };
+  | { kind: 'wrongWindow' };
 
 function formatCuaHandbackSubmissionSuffix(
   locale: SessionTaskResultStatusWordLocale,
@@ -318,7 +318,7 @@ function formatCuaHandbackSubmissionSuffix(
   outcome: CuaHandbackSubmissionOutcome,
 ): string {
   const copy = CUA_HANDBACK_SUBMISSION_COPY[locale];
-  if (outcome.kind === 'wrong_window') return copy.wrong_window;
+  if (outcome.kind === 'wrongWindow') return copy.wrongWindow;
   const result = outcome.kind === 'unverified'
     ? copy.unverified
     : copy[outcome.kind](locale === 'zh'
@@ -370,7 +370,7 @@ function resolveAttemptOutcome(
 ): { outcome: CuaHandbackSubmissionOutcome; rawQuotes: string[]; formattedQuotes: string[] } | undefined {
   if (attempt.sameWindowSubmissions === 0) {
     if (attempt.otherWindowReturns > 0) {
-      return { outcome: { kind: 'wrong_window' }, rawQuotes: [], formattedQuotes: [] };
+      return { outcome: { kind: 'wrongWindow' }, rawQuotes: [], formattedQuotes: [] };
     }
     return undefined;
   }
@@ -387,7 +387,7 @@ function resolveAttemptOutcome(
     const formattedQuotes = selected.map(sanitizeQuote).filter(Boolean);
     if (formattedQuotes.length > 0) {
       return {
-        outcome: { kind: 'new_text', quotes: formattedQuotes },
+        outcome: { kind: 'newText', quotes: formattedQuotes },
         rawQuotes: selected,
         formattedQuotes,
       };

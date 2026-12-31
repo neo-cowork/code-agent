@@ -83,20 +83,20 @@ export function formatCuaSensitiveStepReport(
 
 export const CUA_HANDBACK_SUBMISSION_COPY = {
   en: {
-    wrong_window: 'Neo pressed Return in a different window, so this step was not confirmed as submitted. Please check that window.',
+    wrongWindow: 'Neo pressed Return in a different window, so this step was not confirmed as submitted. Please check that window.',
     submitted: (count: number) => count === 1
       ? 'Neo then pressed Return once to submit.'
       : `Neo then pressed Return ${count} times to submit.`,
-    new_text: (quoted: string) => `The window then showed ${quoted}.`,
+    newText: (quoted: string) => `The window then showed ${quoted}.`,
     unchanged: (quoted: string) => `The window text did not change. It still shows ${quoted}.`,
     unverified: 'Neo could not verify the result. Please check that window.',
   },
   zh: {
-    wrong_window: 'Neo 的回车按到了另一个窗口，没有确认这一步已提交，请看一眼那个窗口。',
+    wrongWindow: 'Neo 的回车按到了另一个窗口，没有确认这一步已提交，请看一眼那个窗口。',
     submitted: (count: number) => count === 1
       ? '随后 Neo 按了一次回车提交。'
       : `随后 Neo 按了 ${count} 次回车提交。`,
-    new_text: (quoted: string) => `提交后窗口显示${quoted}。`,
+    newText: (quoted: string) => `提交后窗口显示${quoted}。`,
     unchanged: (quoted: string) => `提交后窗口文字没有变化，仍显示${quoted}。`,
     unverified: 'Neo 没有核实到提交结果，请看一眼那个窗口。',
   },
