@@ -9,6 +9,7 @@ import { synthesizeDemo } from '../../../../src/host/services/surfaceExecution/d
 import { demoReadiness } from '../../../../src/shared/contract/demoDraft';
 import type { DemoStep, DemoAction, DemoState } from '../../../../src/shared/contract/demoObservation';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { createHash } from 'node:crypto';
 import { writeFileSync } from 'fs';
 import * as fs from 'fs/promises';
 import * as path from 'path';
@@ -347,6 +348,29 @@ describe('skillDraftQueue', () => {
       await fs.writeFile(path.join(draftDir, 'SKILL.md'), skillMd, 'utf-8');
       return draftDir;
     }
+
+    it.each(['review', 'telemetry', 'empty', 'user-described', 'custom'])('installs legacy title: %s', async variant => {
+      const telemetry = variant === 'telemetry';
+      const name = telemetry ? 'source-change-workflow' : slug;
+      const origin = telemetry ? 'telemetry-distilled' : variant === 'user-described' ? variant : 'llm-review';
+      const md = telemetry ? legacyTelemetrySkillMd : variant === 'custom'
+        ? legacyReviewSkillMd.replace(`# ${slug}`, '# My own heading') : legacyReviewSkillMd;
+      const description = variant === 'empty' ? '' : telemetry ? '自动蒸馏的源码变更工作流' : zhDescription;
+      await writeLegacyDraft('old', { name, description, origin, patternKey: variant }, md);
+      const preview = (await readSkillDraftBody('old'))!;
+      const result = await confirmSkillDraft('old');
+      expect(result.success).toBe(true);
+      const installed = await fs.readFile(path.join(mockConfigDir.dir, 'skills', name, 'SKILL.md'), 'utf8');
+      const [header, body] = installed.split('\n---\n');
+      expect(header).toBe(md.split('\n---\n')[0]);
+      expect(body.trim()).toBe(preview);
+      if (variant === 'empty') expect(body).not.toContain(`# ${slug}`);
+      if (variant === 'custom' || variant === 'user-described') expect(installed).toBe(md);
+      const ledger = JSON.parse(await fs.readFile(path.join(getSkillDraftsDir(), 'accepted.json'), 'utf8'));
+      if (variant !== 'user-described') {
+        expect(ledger[0].installedSha256).toBe(createHash('sha256').update(installed).digest('hex'));
+      }
+    });
 
     it('reads a legacy draft (no displayName, slug H1) without throwing and never previews the slug', async () => {
       const id = `${slug}-1717300000000`;
