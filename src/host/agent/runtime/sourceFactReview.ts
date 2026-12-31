@@ -18,7 +18,7 @@ import { quickTask } from '../../model/quickModel';
 import { truncateForOutbound } from '../../security/outboundSecretMask';
 import { createLogger } from '../../services/infra/logger';
 import { readDeliverableText } from './deliverablePlaceholderScan';
-import { EN_MONTHS, misnamedDays } from './sourceDays';
+import { EN_MONTHS, misnamedDays, type MisnamedDay } from './sourceDays';
 import { currentMessages } from './documentEvidenceBoundary';
 import { collectTurnSourceNotes } from './sourceNotesAttachment';
 import type { SourceNote, SourceNoteKind } from './sourceReadingNotes';
@@ -384,16 +384,19 @@ function waitsForOthersConditions(note: SourceNote, { named, elsewhere }: NonNul
   });
 }
 
+const misnamed = ({ weekday, day, actual, meant }: MisnamedDay): string => (
+  `${day} 是${actual}，不是“${weekday}”${meant ? `；按材料日期算，“${weekday}”是 ${meant}` : ''}`);
+
 /** 周几和日期配不上，日历就能判，不问模型。材料原文就配错的，照抄不算。 */
 function misnamedDaysIn(notes: readonly SourceNote[], all: readonly OutputLine[]): SourceFactIssue[] {
   const dated = notes.flatMap((note) => (note.calendar ? [{ note, ...note.calendar }] : []));
   if (dated.length === 0) return [];
-  const inSource = dated.flatMap(({ misnamed }) => misnamed);
+  const inSource = dated.flatMap((source) => source.misnamed);
   return all.flatMap((line) => misnamedDays(line.text, dated[0].base)
     .filter(({ weekday, day }) => !inSource.some((one) => one.weekday === weekday && one.day === day))
-    .map(({ weekday, day, actual, meant }) => ({
-      note: (dated.find(({ note }) => note.text.includes(weekday)) ?? dated[0]).note,
-      file: line.file, location: line.location, text: line.text, reason: `${day} 是${actual}，不是“${weekday}”${meant ? `；按材料日期算，“${weekday}”是 ${meant}` : ''}`,
+    .map((wrong) => ({
+      note: (dated.find(({ note }) => note.text.includes(wrong.weekday)) ?? dated[0]).note,
+      file: line.file, location: line.location, text: line.text, reason: misnamed(wrong),
     })));
 }
 
