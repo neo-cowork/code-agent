@@ -1,15 +1,27 @@
 // ============================================================================
 // MeetingBar —「记这场会」录制条（N-MEETING-SESSION）：输入框上方，L3 上下文层，组件自闸。
 // 记录中：计时 · 暂停 · 结束；静音到提醒线变提醒文案；自动结束后告诉用户为什么结束。
+// 同步策略：经 meetingSessionStore 引用计数控制器共享单条 Host 推送订阅与收敛轮询，
+// 多实例挂载无重复订阅/轮询且卸载不误清 composerNoticeStore 槽位；
+// lastEnded/error/dismiss 严格按当前会话隔离。
 // ============================================================================
 
 import React, { useEffect, useState } from 'react';
 import { CircleStop, Mic, Pause, Play } from 'lucide-react';
-import { MEETING_SESSION_LIMITS, RENDERER_POLLING } from '@shared/constants';
-import { useMeetingSessionStore } from '../../../../stores/meetingSessionStore';
+import { MEETING_SESSION_LIMITS } from '@shared/constants';
+import {
+  registerMeetingBarSession,
+  releaseMeetingBarSlotClaim,
+  retainMeetingSync,
+  selectVisibleLastEnded,
+  selectVisibleMeetingError,
+  setMeetingBarSlotClaim,
+  unregisterMeetingBarSession,
+  useMeetingSessionStore,
+} from '../../../../stores/meetingSessionStore';
 import { useAppStore } from '../../../../stores/appStore';
+import { useSessionStore } from '../../../../stores/sessionStore';
 import { useI18n } from '../../../../hooks/useI18n';
-import { useRegisterComposerSlotOccupant } from '../../../../stores/composerNoticeStore';
 
 const MIN = 60_000;
 
@@ -21,44 +33,106 @@ function formatElapsed(ms: number): string {
   return h > 0 ? `${h}:${pad(m)}:${pad(total % 60)}` : `${pad(m)}:${pad(total % 60)}`;
 }
 
+function isDocumentCurrentlyVisible(): boolean {
+  if (typeof document === 'undefined') return true;
+  return document.visibilityState !== 'hidden';
+}
+
 const barButton = 'flex items-center gap-1 rounded-md px-2 py-0.5 hover:bg-white/10 disabled:opacity-50';
 
-export const MeetingBar: React.FC = () => {
+export interface MeetingBarProps {
+  /** 可选覆盖当前会话 ID（缺省从 sessionStore 读取，供单测精准验证会话隔离） */
+  sessionId?: string | null;
+}
+
+export const MeetingBar: React.FC<MeetingBarProps> = ({ sessionId }) => {
   const { t } = useI18n();
   const text = t.meetingBar;
-  const { status, busy, error, dismissedEndedId, refresh, start, pause, resume, stop, dismiss, dismissUpcoming } = useMeetingSessionStore();
+  const storeSessionId = useSessionStore((s) => s.currentSessionId);
+  const effectiveSessionId = sessionId !== undefined ? sessionId : storeSessionId;
+  const [instanceId] = useState(() => Symbol('meeting-bar'));
+
+  const status = useMeetingSessionStore((s) => s.status);
+  const busy = useMeetingSessionStore((s) => s.busy);
+  const error = useMeetingSessionStore((s) => s.error);
+  const errorSessionId = useMeetingSessionStore((s) => s.errorSessionId);
+  const dismissedEndedId = useMeetingSessionStore((s) => s.dismissedEndedId);
+  const endedSessionById = useMeetingSessionStore((s) => s.endedSessionById);
+  const activeSessionId = useMeetingSessionStore((s) => s.activeSessionId);
+  const start = useMeetingSessionStore((s) => s.start);
+  const pause = useMeetingSessionStore((s) => s.pause);
+  const resume = useMeetingSessionStore((s) => s.resume);
+  const stop = useMeetingSessionStore((s) => s.stop);
+  const dismiss = useMeetingSessionStore((s) => s.dismiss);
+  const dismissUpcoming = useMeetingSessionStore((s) => s.dismissUpcoming);
+
   const openSettingsTab = useAppStore((s) => s.openSettingsTab);
   const openMeetingPage = useAppStore((s) => s.openMeetingPage);
   const current = status?.current ?? null;
-  const [now, setNow] = useState(() => Date.now());
-
-  // 有会在进行时快轮询（静音提醒/自动结束要及时反映），没有时退到慢心跳：会议不一定从 + 菜单开始
-  //（Neo 重开后恢复、日历提醒点开始），录制条要能自己发现
   const active = Boolean(current);
+
+  const [now, setNow] = useState(() => Date.now());
+  const [isVisible, setIsVisible] = useState(isDocumentCurrentlyVisible);
+
+  // 同步当前会话 ID，双实例卸载其一时自动恢复存活实例的 activeSessionId
   useEffect(() => {
-    void refresh();
-    const poll = setInterval(() => void refresh(), active ? RENDERER_POLLING.MEETING_STATUS : RENDERER_POLLING.MAX_BACKOFF);
-    return () => clearInterval(poll);
-  }, [active, refresh]);
+    registerMeetingBarSession(instanceId, effectiveSessionId);
+  }, [effectiveSessionId, instanceId]);
+
+  // 引用计数加入共享 Host 推送订阅与收敛轮询（多实例不重复订阅/双倍轮询，全卸载必清理）
+  useEffect(() => retainMeetingSync(), []);
+
+  // 仅用于暂停/恢复本地 1s 计时显示
   useEffect(() => {
-    if (!active) return;
+    if (typeof document === 'undefined') return;
+    const handleVisibilityChange = () => {
+      const nextVisible = document.visibilityState !== 'hidden';
+      setIsVisible(nextVisible);
+      if (nextVisible && useMeetingSessionStore.getState().status?.current) {
+        setNow(Date.now());
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    return () => document.removeEventListener('visibilitychange', handleVisibilityChange);
+  }, []);
+
+  // 录制计时每秒刷新（仅进行中且前台可见时运行）
+  useEffect(() => {
+    if (!active || !isVisible) return;
+    setNow(Date.now());
     const tick = setInterval(() => setNow(Date.now()), 1000);
     return () => clearInterval(tick);
-  }, [active]);
+  }, [active, isVisible]);
 
-  const ended = status?.lastEnded;
-  const endedVisible = Boolean(ended && ended.id !== dismissedEndedId && ended.endReason);
-  // 自闸占用者自报活跃态：停住任务的原因行据此让位，不与录制条叠成多行。
-  useRegisterComposerSlotOccupant('meeting-status', Boolean(error) || active || endedVisible);
+  const visibleError = selectVisibleMeetingError(
+    { error, errorSessionId, activeSessionId },
+    effectiveSessionId,
+  );
+  const visibleEnded = selectVisibleLastEnded(
+    { status, dismissedEndedId, endedSessionById, activeSessionId },
+    effectiveSessionId,
+  );
+  const endedVisible = Boolean(visibleEnded);
+  const slotOccupied = Boolean(visibleError) || active || endedVisible;
 
-  if (error) {
+  // 多实例安全槽位汇总：任一挂载实例占用即保持 true，卸载本实例只释放本实例声明
+  useEffect(() => {
+    setMeetingBarSlotClaim(instanceId, slotOccupied);
+  }, [instanceId, slotOccupied]);
+
+  useEffect(() => () => {
+    releaseMeetingBarSlotClaim(instanceId);
+    unregisterMeetingBarSession(instanceId);
+  }, [instanceId]);
+
+  if (visibleError) {
     return (
-      <div className="px-3 pb-2">
+      <div className="px-3 pb-2" data-testid="meeting-error">
         <div className="flex items-center gap-2 whitespace-nowrap rounded-lg border border-badge-warning/30 bg-badge-warning/10 px-3 py-1.5 text-xs text-badge-warning">
           <Mic size={13} className="shrink-0" />
           <span className="min-w-0 flex-1 truncate">{text.startFailed}</span>
-          <button type="button" className={barButton} onClick={() => { dismiss(); openSettingsTab('openchronicle'); }}>{text.openSettings}</button>
-          <button type="button" className={barButton} onClick={dismiss}>{text.dismiss}</button>
+          <button type="button" className={barButton} onClick={() => { dismiss(effectiveSessionId); openSettingsTab('openchronicle'); }}>{text.openSettings}</button>
+          <button type="button" className={barButton} onClick={() => dismiss(effectiveSessionId)}>{text.dismiss}</button>
         </div>
       </div>
     );
@@ -72,8 +146,8 @@ export const MeetingBar: React.FC = () => {
           <span className="min-w-0 flex-1 truncate">
             {text.upcoming.replace('{title}', status.upcoming.title)} · {text.upcomingConsent}
           </span>
-          <button type="button" className={barButton} disabled={busy} onClick={() => void start()}>{text.upcomingStart}</button>
-          <button type="button" className={barButton} disabled={busy} onClick={() => void dismissUpcoming()}>{text.dismiss}</button>
+          <button type="button" className={barButton} disabled={busy} onClick={() => void start(effectiveSessionId)}>{text.upcomingStart}</button>
+          <button type="button" className={barButton} disabled={busy} onClick={() => void dismissUpcoming(effectiveSessionId)}>{text.dismiss}</button>
         </div>
       </div>
     );
@@ -81,18 +155,17 @@ export const MeetingBar: React.FC = () => {
 
   if (!current) {
     // 手动结束也提示：散会后从这里进会议页看纪要（N-MEETING-PAGE）
-    // endedVisible 已含这两项判断，这里重复写只为让 TS 收窄 ended / endReason 的类型
-    if (!ended || !endedVisible || !ended.endReason) return null;
-    const msg = text.ended[ended.endReason]
+    if (!visibleEnded?.endReason) return null;
+    const msg = text.ended[visibleEnded.endReason]
       .replace('{minutes}', String(MEETING_SESSION_LIMITS.SILENCE_END_MS / MIN))
       .replace('{hours}', String(MEETING_SESSION_LIMITS.MAX_DURATION_MS / (60 * MIN)));
     return (
-      <div className="px-3 pb-2">
+      <div className="px-3 pb-2" data-testid="meeting-ended">
         <div className="flex items-center gap-2 whitespace-nowrap rounded-lg border border-zinc-600/40 bg-zinc-800/60 px-3 py-1.5 text-xs text-zinc-300">
           <Mic size={13} className="shrink-0 text-zinc-400" />
-          <span className="min-w-0 flex-1 truncate">{ended.title} · {msg}</span>
-          <button type="button" className={barButton} data-testid="meeting-bar-open-page" onClick={() => { dismiss(); openMeetingPage(ended.id); }}>{t.library.meetings.openPage}</button>
-          <button type="button" className={barButton} onClick={dismiss}>{text.dismiss}</button>
+          <span className="min-w-0 flex-1 truncate">{visibleEnded.title} · {msg}</span>
+          <button type="button" className={barButton} data-testid="meeting-bar-open-page" onClick={() => { dismiss(effectiveSessionId); openMeetingPage(visibleEnded.id); }}>{t.library.meetings.openPage}</button>
+          <button type="button" className={barButton} onClick={() => dismiss(effectiveSessionId)}>{text.dismiss}</button>
         </div>
       </div>
     );
@@ -110,11 +183,11 @@ export const MeetingBar: React.FC = () => {
         <span className="min-w-0 flex-1 truncate opacity-80">
           {warn ? text.silenceWarning.replace('{minutes}', String(silenceMin)).replace('{remain}', String(remainMin)) : current.title}
         </span>
-        <button type="button" className={barButton} disabled={busy} onClick={() => void (paused ? resume() : pause())}>
+        <button type="button" className={barButton} disabled={busy} onClick={() => void (paused ? resume(effectiveSessionId) : pause(effectiveSessionId))}>
           {paused ? <Play size={12} /> : <Pause size={12} />}
           {paused ? text.resume : text.pause}
         </button>
-        <button type="button" className={barButton} disabled={busy} onClick={() => void stop()}>
+        <button type="button" className={barButton} disabled={busy} onClick={() => void stop(effectiveSessionId)}>
           <CircleStop size={12} />
           {text.stop}
         </button>

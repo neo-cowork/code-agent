@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { CreateCronJobDefinition, CronJobDefinition } from '../../../src/shared/contract/cron';
 import { CRON_AGENT_TYPES } from '../../../src/shared/constants';
 import { cronCenterEn, cronCenterZh } from '../../../src/renderer/i18n/cronCenter';
+import * as projectClient from '../../../src/renderer/services/projectClient';
 import type { UpdateCronJobInput } from '../../../src/renderer/services/cronClient';
 
 vi.mock('../../../src/renderer/hooks/useMcpServerStates', () => ({
@@ -79,6 +80,52 @@ afterEach(() => {
 });
 
 describe('manual cron agent action fields', () => {
+  it.each(['change', 'clear', 'deleted', 'archived', 'failed', 'loading'] as const)(
+    'round trips the archive selection through editor save (%s)', async (operation) => {
+      const job = agentJob();
+      if (job.action.type !== 'agent') throw new Error('Expected agent action');
+      job.action.libraryProjectId = 'first';
+      const first = { id: 'first', name: 'Paper Exhibition', status: 'active' as const, createdAt: 1, updatedAt: 1 };
+      const second = { ...first, id: 'second', name: 'Materials' };
+      const list = vi.spyOn(projectClient, 'listProjects');
+      if (operation === 'failed') list.mockRejectedValue(new Error('list failed'));
+      else if (operation === 'loading') list.mockReturnValue(new Promise(() => {}));
+      else list.mockResolvedValue([
+        second,
+        ...(operation === 'deleted' ? [] : [{ ...first, status: operation === 'archived' ? 'archived' as const : 'active' as const }]),
+      ]);
+      try {
+        const updateJob = vi.fn(async (_id: string, input: UpdateCronJobInput) => ({ ...job, ...input }));
+        useCronStore.setState({ updateJob });
+        openActionTab(job);
+        const select = screen.getByRole<HTMLSelectElement>('combobox', { name: '产出归档到' });
+        const labels = {
+          change: 'Paper Exhibition',
+          clear: 'Paper Exhibition',
+          deleted: '找不到原项目，可以在「编辑」中重新选择。',
+          archived: 'Paper Exhibition（已归档）',
+          failed: '所选项目（名称暂时读不到）',
+          loading: '所选项目（名称暂时读不到）',
+        };
+        await within(select).findByRole('option', { name: labels[operation] });
+        expect(select.value).toBe('first');
+        const expected = operation === 'change' ? 'second' : operation === 'clear' ? undefined : 'first';
+        if (operation === 'change' || operation === 'clear') {
+          fireEvent.change(select, { target: { value: expected ?? '' } });
+        } else {
+          fireEvent.click(screen.getByText('基本设置'));
+          fireEvent.change(controlForLabel('任务名称'), { target: { value: '每日整理更新' } });
+        }
+        fireEvent.click(screen.getByText('保存修改'));
+        fireEvent.click(await screen.findByTestId('cron-pending-routine-confirm'));
+        await waitFor(() => expect(updateJob).toHaveBeenCalledTimes(1));
+        expect(updateJob.mock.calls[0]?.[1].action).toMatchObject({ libraryProjectId: expected });
+      } finally {
+        list.mockRestore();
+      }
+    },
+  );
+
   it('shows and saves an agent prompt raw while the display layer masks it elsewhere', async () => {
     const rawPrompt = 'back up notes --password=hunter2xyz';
     const job = agentJob();

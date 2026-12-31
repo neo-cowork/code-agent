@@ -17,8 +17,10 @@ import type { Connector, ConnectorExecutionResult, ConnectorStatus } from '../ba
 import { createLogger } from '../../services/infra/logger';
 import { AUTOMATION_BUNDLE_IDS } from '../../../shared/constants/envAssist';
 import type { NativeConnectorDetailCode } from '../../../shared/ipc';
+import type { ProbeResult } from '../../permissions/envAssist/probes/types';
 import { appleScriptFailureLogDetail, describeAppleScriptFailure } from './appleScriptFailure';
 import { NATIVE_APP_NAMES } from './appNames';
+import { readAutomationAnswer, readPassiveAutomationStatus, resetPassiveAutomationTarget } from './passiveAutomation';
 import {
   escapeAppleScriptString,
   runAppleScript as runAppleScriptForTarget,
@@ -30,9 +32,110 @@ type PhotosStatusCode = Extract<NativeConnectorDetailCode,
   'unchecked' | 'ready' | 'photos_failed' | 'photos_unavailable' | 'awaiting_permission' | 'timeout'>;
 
 let photosStatusCode: PhotosStatusCode = 'unchecked';
+let photosErrorCode: ConnectorStatus['errorCode'];
+let photosCheckedAt: number | undefined;
+let photosGrantUnconfirmed = false;
+let photosTimeoutWhileGranted = false;
+let photosStateEpoch = 0;
+
+function clearPhotosReadinessState(): void {
+  photosStatusCode = 'unchecked';
+  photosErrorCode = undefined;
+  photosCheckedAt = undefined;
+  photosGrantUnconfirmed = false;
+  photosTimeoutWhileGranted = false;
+  photosStateEpoch += 1;
+}
+
+function markPhotosReadReady(): void {
+  photosStatusCode = 'ready';
+  photosErrorCode = undefined;
+  photosCheckedAt = Date.now();
+  photosGrantUnconfirmed = false;
+  photosTimeoutWhileGranted = false;
+  photosStateEpoch += 1;
+}
+
+function recordPhotosScriptFailure(err: unknown, passiveBefore?: string): { code: ReturnType<typeof describeAppleScriptFailure>['code']; message: string } {
+  const { code, message } = describeAppleScriptFailure(NATIVE_APP_NAMES.photos, err);
+  photosStatusCode = code === 'awaiting_permission' || code === 'timeout' ? code
+    : code === 'not_authorized' ? 'photos_failed' : 'photos_unavailable';
+  photosErrorCode = code === 'not_authorized' ? 'not_authorized' : undefined;
+  photosCheckedAt = Date.now();
+  photosGrantUnconfirmed = false;
+  photosTimeoutWhileGranted = code === 'timeout' && passiveBefore === 'granted';
+  photosStateEpoch += 1;
+  return { code, message };
+}
+
+export function getPhotosStateEpoch(): number {
+  return photosStateEpoch;
+}
 
 export function resetPhotosConnectorReadiness(): void {
-  photosStatusCode = 'unchecked';
+  clearPhotosReadinessState();
+  resetPassiveAutomationTarget(AUTOMATION_BUNDLE_IDS.photos);
+}
+
+export function applyPhotosPassiveAutomationStatus(
+  status: ProbeResult['status'],
+  options?: { promoteUnchecked?: boolean; expectedEpoch?: number; clearFailedOnInconclusive?: boolean },
+): boolean {
+  if (options?.expectedEpoch !== undefined && photosStateEpoch !== options.expectedEpoch) {
+    return false;
+  }
+  if (status === 'denied') {
+    if (photosStatusCode !== 'photos_failed' || photosErrorCode !== 'not_authorized') {
+      photosCheckedAt = Date.now();
+    }
+    photosStatusCode = 'photos_failed';
+    photosErrorCode = 'not_authorized';
+    photosGrantUnconfirmed = false;
+    photosTimeoutWhileGranted = false;
+    photosStateEpoch += 1;
+  } else if (status === 'undecided') {
+    photosTimeoutWhileGranted = false;
+    if (photosStatusCode === 'ready' || (photosStatusCode === 'photos_failed' && photosErrorCode === 'not_authorized')) {
+      clearPhotosReadinessState();
+    }
+  } else if (status === 'not_running' || status === 'unavailable') {
+    if (
+      options?.clearFailedOnInconclusive === true
+      && (
+        photosStatusCode === 'awaiting_permission'
+        || (photosStatusCode === 'photos_failed' && photosErrorCode === 'not_authorized')
+      )
+    ) {
+      clearPhotosReadinessState();
+    } else if (status === 'not_running') {
+      const nextUnconfirmed = photosStatusCode === 'ready';
+      if (photosGrantUnconfirmed !== nextUnconfirmed) {
+        photosGrantUnconfirmed = nextUnconfirmed;
+        photosStateEpoch += 1;
+      }
+    }
+  } else if (status === 'granted') {
+    photosGrantUnconfirmed = false;
+    if (
+      (options?.promoteUnchecked && photosStatusCode === 'unchecked')
+      || photosStatusCode === 'awaiting_permission'
+      || (photosStatusCode === 'photos_failed' && photosErrorCode === 'not_authorized')
+      || (photosStatusCode === 'timeout' && !photosTimeoutWhileGranted)
+    ) {
+      markPhotosReadReady();
+    } else if (photosStatusCode === 'ready') {
+      // Only an authoritative ready -> ready confirmation advances the epoch; a no-op passive
+      // granted while still unchecked must not abort an in-flight probe_access / repair_permissions.
+      photosStateEpoch += 1;
+    }
+  }
+  return true;
+}
+
+async function syncPhotosPassiveAuthorization(): Promise<void> {
+  const startEpoch = photosStateEpoch;
+  const status = await readPassiveAutomationStatus(AUTOMATION_BUNDLE_IDS.photos);
+  applyPhotosPassiveAutomationStatus(status, { expectedEpoch: startEpoch });
 }
 
 function runAppleScript(lines: string[]): Promise<string> {
@@ -45,15 +148,46 @@ function buildPhotosStatus(capabilities: string[]): ConnectorStatus {
       connected: false,
       readiness: 'unavailable',
       detailCode: 'platform_unsupported',
+      actions: [],
+      capabilities,
+    };
+  }
+  if (photosStatusCode === 'ready' && !photosGrantUnconfirmed) {
+    return {
+      connected: true,
+      readiness: 'ready',
+      checkedAt: photosCheckedAt,
+      detailCode: 'ready',
+      actions: ['disconnect', 'remove'],
+      capabilities,
+    };
+  }
+  if (photosStatusCode === 'unchecked' || (photosStatusCode === 'ready' && photosGrantUnconfirmed)) {
+    return {
+      connected: false,
+      readiness: 'unchecked',
+      detailCode: 'unchecked',
+      actions: ['repair_permissions', 'disconnect', 'remove'],
+      capabilities,
+    };
+  }
+  if (photosStatusCode === 'photos_unavailable') {
+    return {
+      connected: false,
+      readiness: 'unavailable',
+      checkedAt: photosCheckedAt,
+      detailCode: 'photos_unavailable',
+      actions: ['repair_permissions', 'disconnect', 'remove'],
       capabilities,
     };
   }
   return {
-    connected: photosStatusCode === 'ready',
-    readiness: photosStatusCode === 'ready' || photosStatusCode === 'unchecked'
-      ? photosStatusCode
-      : photosStatusCode === 'photos_unavailable' ? 'unavailable' : 'failed',
+    connected: false,
+    readiness: 'failed',
+    ...(photosErrorCode ? { errorCode: photosErrorCode } : {}),
+    checkedAt: photosCheckedAt,
     detailCode: photosStatusCode,
+    actions: ['repair_permissions', 'disconnect', 'remove'],
     capabilities,
   };
 }
@@ -75,28 +209,92 @@ interface MediaItemInfo {
   height: number | null;
 }
 
-async function probePhotosAccess(): Promise<string | undefined> {
+async function probePhotosAccess(options?: { signal?: AbortSignal }): Promise<string | undefined> {
   // 简单的 access probe：调一次 count of every album。
   // 如果用户没授权，AppleScript 会抛错被 catch 标记 failed。
+  if (options?.signal?.aborted) return undefined;
+  const startEpoch = photosStateEpoch;
+  const passiveBeforeProbe = process.platform === 'darwin'
+    ? await readAutomationAnswer(AUTOMATION_BUNDLE_IDS.photos)
+    : undefined;
+  if (options?.signal?.aborted || photosStateEpoch !== startEpoch) return undefined;
   try {
     const output = await runAppleScript([
       'tell application "Photos"',
       '  return count of every album',
       'end tell',
     ]);
+    if (options?.signal?.aborted || photosStateEpoch !== startEpoch) return undefined;
     const n = parseInt(output.trim(), 10);
     if (!Number.isFinite(n)) {
       photosStatusCode = 'photos_failed';
+      photosErrorCode = undefined;
+      photosCheckedAt = Date.now();
+      photosGrantUnconfirmed = false;
+      photosTimeoutWhileGranted = false;
+      photosStateEpoch += 1;
       return describeAppleScriptFailure(NATIVE_APP_NAMES.photos, undefined).message;
     }
-    photosStatusCode = 'ready';
+    markPhotosReadReady();
     return undefined;
   } catch (err) {
-    const { code, message } = describeAppleScriptFailure(NATIVE_APP_NAMES.photos, err);
-    photosStatusCode = code === 'awaiting_permission' || code === 'timeout' ? code
-      : code === 'not_authorized' ? 'photos_failed' : 'photos_unavailable';
+    if (options?.signal?.aborted || photosStateEpoch !== startEpoch) return undefined;
+    const { code, message } = recordPhotosScriptFailure(err, passiveBeforeProbe);
     logger.warn('Photos access probe failed', { code, detail: appleScriptFailureLogDetail(err) });
     return message;
+  }
+}
+
+async function runFreshPhotosProbe(options?: { signal?: AbortSignal }): Promise<{ status: ConnectorStatus; failure?: string }> {
+  if (options?.signal?.aborted) {
+    return { status: buildPhotosStatus(photosConnector.capabilities) };
+  }
+  resetPhotosConnectorReadiness();
+  const failure = process.platform === 'darwin' ? await probePhotosAccess(options) : undefined;
+  return { status: buildPhotosStatus(photosConnector.capabilities), failure };
+}
+
+/**
+ * Purely passive retry refresh for Photos (never launches Photos.app or prompts):
+ * - granted -> ready
+ * - denied -> keep failed/not_authorized
+ * - undecided or inconclusive (-600 not_running / unavailable) -> clear stale failed cache back to unchecked
+ *   so workbenchTurnContext unblocks photo_archive and the actual tool execution performs the fresh probe.
+ */
+export async function refreshPhotosConnectorAuthorization(options?: {
+  signal?: AbortSignal;
+}): Promise<ConnectorStatus> {
+  if (process.platform !== 'darwin' || options?.signal?.aborted) {
+    return buildPhotosStatus(photosConnector.capabilities);
+  }
+  const startEpoch = photosStateEpoch;
+  const passive = await readPassiveAutomationStatus(AUTOMATION_BUNDLE_IDS.photos);
+  if (options?.signal?.aborted) {
+    return buildPhotosStatus(photosConnector.capabilities);
+  }
+  applyPhotosPassiveAutomationStatus(passive, {
+    expectedEpoch: startEpoch,
+    clearFailedOnInconclusive: true,
+  });
+  return buildPhotosStatus(photosConnector.capabilities);
+}
+
+async function withPhotosPermissionTracking<T>(operation: () => Promise<T>): Promise<T> {
+  const startEpoch = photosStateEpoch;
+  try {
+    const result = await operation();
+    if (photosStateEpoch === startEpoch) {
+      markPhotosReadReady();
+    }
+    return result;
+  } catch (err) {
+    if (photosStateEpoch === startEpoch) {
+      const { code } = describeAppleScriptFailure(NATIVE_APP_NAMES.photos, err);
+      if (code === 'not_authorized' || code === 'awaiting_permission') {
+        recordPhotosScriptFailure(err);
+      }
+    }
+    throw err;
   }
 }
 
@@ -286,6 +484,7 @@ export const photosConnector: Connector = {
     return buildPhotosStatus(this.capabilities);
   },
   async getStatus(): Promise<ConnectorStatus> {
+    if (process.platform === 'darwin') await syncPhotosPassiveAuthorization();
     return buildPhotosStatus(this.capabilities);
   },
   async execute(action: string, payload: Record<string, unknown>): Promise<ConnectorExecutionResult> {
@@ -294,11 +493,12 @@ export const photosConnector: Connector = {
         return { data: await this.getStatus() };
       case 'probe_access':
       case 'repair_permissions': {
-        if (action === 'repair_permissions') resetPhotosConnectorReadiness();
-        const failure = await probePhotosAccess();
+        const { status, failure } = await runFreshPhotosProbe();
         return {
-          data: await this.getStatus(),
-          summary: failure ?? (action === 'probe_access' ? 'Photos 自动化权限可用' : 'Photos 权限修复检查通过'),
+          data: status,
+          summary: failure ?? (status.readiness === 'ready'
+            ? (action === 'probe_access' ? 'Photos 自动化权限可用' : 'Photos 权限修复检查通过')
+            : 'Photos 权限检查状态已更新，请重新确认'),
         };
       }
       case 'disconnect':
@@ -309,21 +509,21 @@ export const photosConnector: Connector = {
           summary: action === 'disconnect' ? 'Photos connector 已断开。' : 'Photos connector 已移除。',
         };
       case 'list_albums': {
-        const albums = await listAlbums();
+        const albums = await withPhotosPermissionTracking(() => listAlbums());
         return {
           data: albums,
           summary: `Photos 共 ${albums.length} 个相册`,
         };
       }
       case 'list_photos': {
-        const photos = await listPhotosInAlbum(payload);
+        const photos = await withPhotosPermissionTracking(() => listPhotosInAlbum(payload));
         return {
           data: photos,
           summary: `相册 "${payload.album}" 返回 ${photos.length} 张照片元数据`,
         };
       }
       case 'export_photos': {
-        const result = await exportPhotos(payload);
+        const result = await withPhotosPermissionTracking(() => exportPhotos(payload));
         return {
           data: result,
           summary: `导出 ${result.count} 张照片到 ${result.exportDir}`,

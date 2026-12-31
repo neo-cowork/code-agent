@@ -1,34 +1,40 @@
 // @vitest-environment jsdom
-import { act, cleanup, renderHook, waitFor } from '@testing-library/react';
+import React from 'react';
+import { NotificationEnvStatusBar } from '../../../src/renderer/components/NotificationEnvStatusBar';
+import { useMeetingSessionStore } from '../../../src/renderer/stores/meetingSessionStore';
+import { MEETING_SESSION_LIMITS } from '../../../src/shared/constants';
+import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { IPC_CHANNELS, IPC_DOMAINS, type NotificationShowEvent } from '../../../src/shared/ipc';
 import { useCronOsNotification } from '../../../src/renderer/hooks/useCronOsNotification';
 import { postOsNotification } from '../../../src/renderer/utils/osNotification';
 import { useToastStore } from '../../../src/renderer/hooks/useToast';
+import {
+  selectShowNotificationDeniedBanner,
+  selectShowNotificationSettingsDot,
+  useNotificationEnvFaultStore,
+} from '../../../src/renderer/stores/notificationEnvFaultStore';
+import { useMeetingReminderNoticeStore } from '../../../src/renderer/stores/meetingReminderNoticeStore';
 import { cronCenterZh } from '../../../src/renderer/i18n/cronCenter';
-import * as nativeDesktopModule from '../../../src/renderer/services/nativeDesktop';
 import { useAppStore } from '../../../src/renderer/stores/appStore';
 import { useSessionStore } from '../../../src/renderer/stores/sessionStore';
 import { useWorkbenchFocusStore } from '../../../src/renderer/stores/workbenchFocusStore';
 
-// Real hook, OS notification utility, and toast store. Fake the Tauri and host transports.
-// reason 用 Rust 壳的真实形状（native_notification.rs:482 把 UNErrorDomain 详情拼在前缀后面）。
 const denialReason = 'UNUserNotificationCenter authorization request failed: UNErrorDomain 1 Notifications are not allowed';
 const denial = { backend: 'unc', ok: false, reason: denialReason };
 const denialReport = { mode: 'tauri', backend: 'unc', granted: false, dispatched: false, error: denialReason };
 const successReport = { mode: 'tauri', backend: 'unc', dispatched: true };
 const viewAction = { label: '查看', onClick: expect.any(Function) };
-const deniedNoticeToast = {
-  type: 'error',
-  message: '系统通知已被关闭，任务提醒不会弹出',
-  duration: 0,
-  action: { label: '去开启', onClick: expect.any(Function) },
-};
 let uncResult: { backend: string; ok: boolean; reason?: string } = denial;
 let show: ((event: NotificationShowEvent) => void) | undefined;
 
 const invoke = vi.fn(async (command: string, _args?: Record<string, unknown>, _options?: unknown) => {
   if (command === 'post_system_notification') return uncResult;
+  if (command === 'desktop_get_permission_status') return {
+    schemaVersion: 1, checkedAtMs: Date.now(), platform: 'macos',
+    permissions: [{ kind: 'notifications', label: 'Notifications', status: 'denied', required: false }],
+    summary: { granted: 0, denied: 1, unknown: 0, unsupported: 0, wrongBundleId: 0, needsRestart: 0 },
+  };
   if (command === 'desktop_open_system_settings') return true;
   if (command === 'plugin:event|listen') return 1;
   if (command === 'plugin:event|unlisten' || command === 'plugin:notification|register_listener'
@@ -56,7 +62,10 @@ beforeEach(() => {
   vi.clearAllMocks();
   uncResult = denial;
   show = undefined;
+  useMeetingSessionStore.setState({ status: null });
   useToastStore.setState({ toasts: [] });
+  useMeetingReminderNoticeStore.getState().clear();
+  useNotificationEnvFaultStore.getState().resetForTest();
   Object.assign(window, {
     __TAURI_INTERNALS__: { invoke, transformCallback: () => 1 },
     __TAURI_EVENT_PLUGIN_INTERNALS__: { unregisterListener: vi.fn() },
@@ -82,18 +91,20 @@ afterEach(() => {
   cleanup();
   vi.useRealTimers();
   vi.restoreAllMocks();
+  useMeetingReminderNoticeStore.getState().clear();
+  useNotificationEnvFaultStore.getState().resetForTest();
   for (const key of ['__TAURI_INTERNALS__', '__TAURI_EVENT_PLUGIN_INTERNALS__', 'codeAgentAPI', 'domainAPI']) {
     Reflect.deleteProperty(window, key);
   }
 });
 
-// 「已提示过系统通知被关」是 osNotification 的模块级状态，跨用例存活。每个用例先真发一条
-// 成功 UNC（与产线同一复位路径）把它复位，保证各用例从同一状态出发。
 async function resetDeniedNoticeBySuccessfulSend() {
   uncResult = { backend: 'unc', ok: true };
   await act(async () => { await postOsNotification({ title: '权限探针', body: '复位' }, { urgent: true }); });
   uncResult = denial;
   useToastStore.setState({ toasts: [] });
+  useMeetingReminderNoticeStore.getState().clear();
+  useNotificationEnvFaultStore.getState().resetForTest();
 }
 
 async function mount() {
@@ -127,80 +138,158 @@ function focusWindow() {
 }
 
 describe('UNC authorization denial through useCronOsNotification', () => {
-  it('(a) shows a sticky info toast for an unfocused task completion', async () => {
+  it('(a) routes denial env fault to status bar + settings dot (never Toast) while keeping completion fallback', async () => {
     await mount();
     await deliver(completion, { ...denialReport, fallbackToast: true });
     expect(useToastStore.getState().toasts).toMatchObject([
       { type: 'info', message: '任务完成 - 周报: 周报已生成', duration: 0, action: viewAction },
-      deniedNoticeToast,
     ]);
+    expect(selectShowNotificationDeniedBanner(useNotificationEnvFaultStore.getState())).toBe(true);
+    expect(selectShowNotificationSettingsDot(useNotificationEnvFaultStore.getState())).toBe(true);
   });
 
-  it('(b) shows a sticky info toast for a focused, visible meeting reminder', async () => {
+  it('routes a real denial through the status bar action to the native notifications pane', async () => {
+    await mount();
+    await deliver(completion, { ...denialReport, fallbackToast: true });
+    expect(selectShowNotificationDeniedBanner(useNotificationEnvFaultStore.getState())).toBe(true);
+    await act(async () => { render(<NotificationEnvStatusBar />); });
+    fireEvent.click(screen.getByRole('button', { name: '去开启' }));
+    expect(invoke).toHaveBeenCalledWith('desktop_open_system_settings', { request: { kind: 'notifications' } });
+    expect(screen.queryByTestId('notification-env-status-bar')).toBeNull();
+    expect(selectShowNotificationSettingsDot(useNotificationEnvFaultStore.getState())).toBe(true);
+  });
+
+  it('(b) routes focused, visible meeting reminder into MeetingReminderSlot (separate from Toast)', async () => {
     vi.mocked(document.hasFocus).mockReturnValue(true);
     await mount();
     await deliver(meeting, { ...denialReport, fallbackToast: true });
-    expect(useToastStore.getState().toasts).toMatchObject([
-      { type: 'info', message: '会议即将开始: 项目周会', duration: 0, action: viewAction },
-      deniedNoticeToast,
-    ]);
+    expect(useToastStore.getState().toasts).toEqual([]);
+    expect(useMeetingReminderNoticeStore.getState().notice).toMatchObject({
+      id: 'meeting',
+      title: '会议即将开始',
+      body: '项目周会',
+      action: viewAction,
+    });
+    expect(selectShowNotificationDeniedBanner(useNotificationEnvFaultStore.getState())).toBe(true);
+    expect(selectShowNotificationSettingsDot(useNotificationEnvFaultStore.getState())).toBe(true);
   });
 
-  it('(c) shows a warning for an unfocused meeting reminder only on return', async () => {
+  it('(c) routes an unfocused meeting reminder to MeetingReminderSlot on return (never regular Toast)', async () => {
     await mount();
     await deliver(meeting, denialReport);
-    expect(useToastStore.getState().toasts).toMatchObject([deniedNoticeToast]);
+    expect(useToastStore.getState().toasts).toEqual([]);
+    expect(useMeetingReminderNoticeStore.getState().notice).toBeNull();
+    expect(selectShowNotificationDeniedBanner(useNotificationEnvFaultStore.getState())).toBe(true);
 
     focusWindow();
-    expect(useToastStore.getState().toasts).toMatchObject([
-      deniedNoticeToast,
-      { type: 'warning', message: '会议即将开始: 项目周会', duration: 10_000, action: viewAction },
-    ]);
+    expect(useToastStore.getState().toasts).toEqual([]);
+    expect(useMeetingReminderNoticeStore.getState().notice).toMatchObject({
+      id: 'meeting',
+      title: '会议即将开始',
+      body: '项目周会',
+      action: viewAction,
+    });
   });
 
-  it('(d) shows a ten-second error toast immediately for a focused, visible task failure', async () => {
+  it('discards a background reminder after sleep even before suspended timers resume', async () => {
+    await mount();
+    await deliver(meeting, denialReport);
+    vi.setSystemTime(Date.now() + 3 * 60 * 60 * 1000);
+    focusWindow();
+    expect(useMeetingReminderNoticeStore.getState().notice).toBeNull();
+    expect(useToastStore.getState().toasts).toEqual([]);
+  });
+
+  it('accepts a new reminder after an old empty snapshot, then honors a fresh empty snapshot', async () => {
+    await mount();
+    const empty = { current: null, silenceMs: 0, silenceWarning: false, lastEnded: null, upcoming: null };
+    useMeetingSessionStore.setState({ status: empty });
+    await deliver(meeting, denialReport);
+    focusWindow();
+    expect(useMeetingReminderNoticeStore.getState().notice?.id).toBe(meeting.id);
+    useMeetingSessionStore.setState({ status: { ...empty } });
+    expect(useMeetingReminderNoticeStore.getState().notice).toBeNull();
+  });
+
+  it('expires the visible reminder by the host calendar deadline', async () => {
+    await mount();
+    useMeetingSessionStore.setState({ status: {
+      current: null, silenceMs: 0, silenceWarning: false, lastEnded: null,
+      upcoming: { id: 'weekly', title: meeting.body, startAtMs: Date.now() + 1000 },
+    } });
+    await deliver(meeting, denialReport);
+    vi.advanceTimersByTime(1000);
+    focusWindow();
+    expect(useMeetingReminderNoticeStore.getState().notice?.id).toBe(meeting.id);
+    vi.advanceTimersByTime(MEETING_SESSION_LIMITS.CALENDAR_LEAD_MS);
+    expect(useMeetingReminderNoticeStore.getState().notice).toBeNull();
+  });
+
+  it.each(['start', 'dismiss'])('clears visible and queued reminders on meeting %s', async (action) => {
+    await mount();
+    const status = {
+      current: null, silenceMs: 0, silenceWarning: false, lastEnded: null,
+      upcoming: { id: 'weekly', title: meeting.body, startAtMs: Date.now() + 60_000 },
+    };
+    const next = action === 'dismiss' ? { ...status, upcoming: null } : {
+      ...status,
+      current: { id: 'recording', title: meeting.body, state: 'recording' as const, startedAtMs: Date.now(), endedAtMs: null, endReason: null },
+    };
+    useMeetingSessionStore.setState({ status });
+    await deliver(meeting, denialReport);
+    useMeetingSessionStore.setState({ status: next });
+    focusWindow();
+    expect(useMeetingReminderNoticeStore.getState().notice).toBeNull();
+
+    useMeetingSessionStore.setState({ status });
+    await deliver(meeting, { ...denialReport, fallbackToast: true });
+    expect(useMeetingReminderNoticeStore.getState().notice?.id).toBe(meeting.id);
+    useMeetingSessionStore.setState({ status: next });
+    expect(useMeetingReminderNoticeStore.getState().notice).toBeNull();
+  });
+
+  it('(d) shows a 3-second error toast immediately for a focused, visible task failure and marks env fault separately', async () => {
     vi.mocked(document.hasFocus).mockReturnValue(true);
     await mount();
     await deliver(failure, { ...denialReport, toastShown: true });
     expect(useToastStore.getState().toasts).toMatchObject([
-      { type: 'error', message: '任务失败 - 周报: 周报生成失败', duration: 10_000, action: viewAction },
-      deniedNoticeToast,
+      { type: 'error', message: '任务失败 - 周报: 周报生成失败', duration: 3_000, action: viewAction },
     ]);
+    expect(selectShowNotificationDeniedBanner(useNotificationEnvFaultStore.getState())).toBe(true);
   });
 
-  it('(d) shows a ten-second error toast for an unfocused task failure only on return', async () => {
+  it('(d) shows a 3-second error toast for an unfocused task failure only on return', async () => {
     await mount();
     await deliver(failure, denialReport);
-    expect(useToastStore.getState().toasts).toMatchObject([deniedNoticeToast]);
+    expect(useToastStore.getState().toasts).toEqual([]);
+    expect(selectShowNotificationDeniedBanner(useNotificationEnvFaultStore.getState())).toBe(true);
 
     focusWindow();
     expect(useToastStore.getState().toasts).toMatchObject([
-      deniedNoticeToast,
-      { type: 'error', message: '任务失败 - 周报: 周报生成失败', duration: 10_000, action: viewAction },
+      { type: 'error', message: '任务失败 - 周报: 周报生成失败', duration: 3_000, action: viewAction },
     ]);
   });
 
-  it('(e) replaces the previous fallback toast with the latest one', async () => {
+  it('(e) replaces the previous fallback toast with the latest one without stacking denied notices', async () => {
     await mount();
     await deliver(completion, { ...denialReport, fallbackToast: true });
     const first = useToastStore.getState().toasts;
-    expect(first).toHaveLength(2);
+    expect(first).toHaveLength(1);
 
     await deliver({ ...completion, id: 'next-completion', body: '新版周报已生成' }, {
       ...denialReport, fallbackToast: true,
     });
     const latest = useToastStore.getState().toasts;
-    // 事件 toast 换成最新一条；「去开启」提示原样保留
-    expect(latest).toMatchObject([deniedNoticeToast, { message: '任务完成 - 周报: 新版周报已生成' }]);
-    expect(latest[1].id).not.toBe(first[0].id);
-    expect(latest[0].id).toBe(first[1].id);
+    expect(latest).toMatchObject([{ message: '任务完成 - 周报: 新版周报已生成' }]);
+    expect(latest[0].id).not.toBe(first[0].id);
+    expect(selectShowNotificationDeniedBanner(useNotificationEnvFaultStore.getState())).toBe(true);
   });
 
   it('(f) keeps the fallback toast after 60 seconds until closed', async () => {
     await mount();
     await deliver(completion, { ...denialReport, fallbackToast: true });
     const initial = useToastStore.getState().toasts;
-    expect(initial).toHaveLength(2);
+    expect(initial).toHaveLength(1);
 
     vi.advanceTimersByTime(60_000);
     expect(useToastStore.getState().toasts).toEqual(initial);
@@ -209,54 +298,50 @@ describe('UNC authorization denial through useCronOsNotification', () => {
     expect(useToastStore.getState().toasts).toEqual([]);
   });
 
-  it('(g) repeated denials keep exactly one denial notice while it is open', async () => {
+  it('(g) repeated denials keep env-fault status bar single and never push a denied Toast', async () => {
     await mount();
     await deliver(completion, { ...denialReport, fallbackToast: true });
-    const firstNotice = useToastStore.getState().toasts.find((t) => t.type === 'error')!;
+    await deliver({ ...completion, id: 'next-completion', body: '第二版周报已生成' }, {
+      ...denialReport, fallbackToast: true,
+    });
+    expect(useToastStore.getState().toasts.filter((t) => t.type === 'error')).toHaveLength(0);
+    expect(selectShowNotificationDeniedBanner(useNotificationEnvFaultStore.getState())).toBe(true);
+    expect(selectShowNotificationSettingsDot(useNotificationEnvFaultStore.getState())).toBe(true);
+  });
+
+  it('(h) does not re-show the persistent status bar once dismissed, while keeping Settings red dot lit', async () => {
+    await mount();
+    await deliver(completion, { ...denialReport, fallbackToast: true });
+    useNotificationEnvFaultStore.getState().dismissBanner();
 
     await deliver({ ...completion, id: 'next-completion', body: '第二版周报已生成' }, {
       ...denialReport, fallbackToast: true,
     });
-    const errors = useToastStore.getState().toasts.filter((t) => t.type === 'error');
-    expect(errors).toHaveLength(1);
-    expect(errors[0].id).toBe(firstNotice.id);
+    expect(selectShowNotificationDeniedBanner(useNotificationEnvFaultStore.getState())).toBe(false);
+    expect(selectShowNotificationSettingsDot(useNotificationEnvFaultStore.getState())).toBe(true);
+    expect(useToastStore.getState().toasts).toMatchObject([
+      { type: 'info', message: '任务完成 - 周报: 第二版周报已生成' },
+    ]);
   });
 
-  it('(h) does not re-show the notice the user already closed', async () => {
+  it('(i) clears env-fault state on a successful UNC send and allows one-time status bar again if later denied', async () => {
     await mount();
     await deliver(completion, { ...denialReport, fallbackToast: true });
-    const notice = useToastStore.getState().toasts.find((t) => t.type === 'error')!;
-    useToastStore.getState().removeToast(notice.id);
-
-    await deliver({ ...completion, id: 'next-completion', body: '第二版周报已生成' }, {
-      ...denialReport, fallbackToast: true,
-    });
-    const toasts = useToastStore.getState().toasts;
-    expect(toasts).toHaveLength(1);
-    expect(toasts[0]).toMatchObject({ type: 'info', message: '任务完成 - 周报: 第二版周报已生成' });
-  });
-
-  it('(i) shows the notice again only after a successful UNC send', async () => {
-    await mount();
-    await deliver(completion, { ...denialReport, fallbackToast: true });
-    expect(useToastStore.getState().toasts.some((t) => t.type === 'error')).toBe(true);
+    useNotificationEnvFaultStore.getState().dismissBanner();
+    expect(selectShowNotificationSettingsDot(useNotificationEnvFaultStore.getState())).toBe(true);
 
     uncResult = { backend: 'unc', ok: true };
     await deliver({ ...completion, id: 'recovered' }, successReport);
-    // 成功发送：提示撤下，只剩事件自己的 fallback toast
-    expect(useToastStore.getState().toasts).toMatchObject([
-      { type: 'info', message: '任务完成 - 周报: 周报已生成' },
-    ]);
+    expect(selectShowNotificationDeniedBanner(useNotificationEnvFaultStore.getState())).toBe(false);
+    expect(selectShowNotificationSettingsDot(useNotificationEnvFaultStore.getState())).toBe(false);
 
     uncResult = denial;
     await deliver({ ...completion, id: 'denied-again' }, { ...denialReport, fallbackToast: true });
-    expect(useToastStore.getState().toasts).toMatchObject([
-      { type: 'info', message: '任务完成 - 周报: 周报已生成' },
-      deniedNoticeToast,
-    ]);
+    expect(selectShowNotificationDeniedBanner(useNotificationEnvFaultStore.getState())).toBe(true);
+    expect(selectShowNotificationSettingsDot(useNotificationEnvFaultStore.getState())).toBe(true);
   });
 
-  it('(j) shows no notice for a non-authorization failure reason', async () => {
+  it('(j) sets no env-fault state for a non-authorization failure reason', async () => {
     await mount();
     uncResult = { backend: 'unc', ok: false, reason: 'UNUserNotificationCenter authorization timed out' };
     await deliver(completion, {
@@ -265,18 +350,8 @@ describe('UNC authorization denial through useCronOsNotification', () => {
     expect(useToastStore.getState().toasts).toMatchObject([
       { type: 'info', message: '任务完成 - 周报: 周报已生成', duration: 0, action: viewAction },
     ]);
-  });
-
-  it('(k) notice action opens Notifications settings and removes the notice', async () => {
-    const openSettings = vi.spyOn(nativeDesktopModule, 'openNativeDesktopSystemSettings');
-    await mount();
-    await deliver(completion, { ...denialReport, fallbackToast: true });
-    const notice = useToastStore.getState().toasts.find((t) => t.type === 'error')!;
-
-    await act(async () => { notice.action!.onClick(); });
-    expect(openSettings).toHaveBeenCalledWith('notifications');
-    expect(invoke).toHaveBeenCalledWith('desktop_open_system_settings', { request: { kind: 'notifications' } });
-    expect(useToastStore.getState().toasts.some((t) => t.id === notice.id)).toBe(false);
+    expect(selectShowNotificationDeniedBanner(useNotificationEnvFaultStore.getState())).toBe(false);
+    expect(selectShowNotificationSettingsDot(useNotificationEnvFaultStore.getState())).toBe(false);
   });
 });
 
@@ -290,6 +365,7 @@ describe('ordinary chat notifications', () => {
     vi.mocked(document.hasFocus).mockReturnValue(true);
     window.dispatchEvent(new Event('focus'));
     expect(useToastStore.getState().toasts).toEqual([]);
+    expect(selectShowNotificationDeniedBanner(useNotificationEnvFaultStore.getState())).toBe(false);
   });
 
   it('only shows successful results from other conversations in the composer', async () => {

@@ -148,19 +148,23 @@ describe('UNC real notification chain', () => {
     trace(`PATH_B pending=${pending} openCronCenterRuns=${openRuns.mock.calls.length}`, onOpenSession);
   });
 
-  it('⑦ foreground failure retains the toast alongside the UNC banner request', async () => {
+  it('⑦ foreground failure retains the 3s short-feedback toast alongside the UNC banner request', async () => {
     vi.mocked(document.hasFocus).mockReturnValue(true);
     const onOpenSession = await mount();
-    await deliver({ id: 'failure', title: '任务未完成', body: '请查看', sessionId: 'S2', urgent: true, failure: true, jobId: 'job-2' });
+    act(() => show!({ id: 'failure', title: '任务未完成', body: '请查看', sessionId: 'S2', urgent: true, failure: true, jobId: 'job-2' }));
+    await waitFor(() => expect(domainInvoke).toHaveBeenCalledWith(IPC_DOMAINS.NOTIFICATION,
+      'reportClientDelivery', expect.any(Object)));
     expect(invoke).toHaveBeenCalledWith('post_system_notification', {
       id: 'failure', title: '任务未完成', body: '请查看', sessionId: 'S2', failure: true, jobId: 'job-2',
     });
     expect(useToastStore.getState().toasts).toEqual([expect.objectContaining({
-      type: 'error', message: '任务未完成: 请查看', action: expect.objectContaining({ label: '查看' }),
+      type: 'error', message: '任务未完成: 请查看', duration: 3_000, action: expect.objectContaining({ label: '查看' }),
     })]);
     expect(domainInvoke).toHaveBeenCalledWith(IPC_DOMAINS.NOTIFICATION, 'reportClientDelivery', {
       mode: 'tauri', backend: 'unc', dispatched: true, urgent: true, toastShown: true,
     });
+    await act(async () => { await vi.advanceTimersByTimeAsync(3_000); });
+    expect(useToastStore.getState().toasts).toHaveLength(0);
     trace('FOREGROUND_FAILURE_TOAST_AND_BANNER_REQUEST', onOpenSession);
   });
 

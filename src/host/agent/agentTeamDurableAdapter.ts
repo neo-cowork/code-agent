@@ -14,6 +14,7 @@ import {
 } from '../telemetry/runTraceContext';
 import type { AgentTask, AgentTaskResult } from './parallelAgentCoordinatorTypes';
 import type { GraphCheckpoint } from '../orchestration';
+import { TEAM_ASSIGNMENT_TEXT_LIMIT } from '../../shared/constants/teamCheck';
 import {
   AGENT_TEAM_CHECKPOINT_SCHEMA_VERSION,
   type AgentTeamCheckpointNode,
@@ -55,6 +56,11 @@ function resultRef(runId: string, taskId: string, result: AgentTaskResult): stri
 }
 
 const TERMINAL_NODE_STATUSES = new Set(['completed', 'failed', 'cancelled', 'blocked']);
+
+function assignmentText(body: string): string {
+  const text = body.trim();
+  return text.length > TEAM_ASSIGNMENT_TEXT_LIMIT ? text.slice(0, TEAM_ASSIGNMENT_TEXT_LIMIT - 1) + '…' : text;
+}
 
 /** External engines run one prompt to the end and never drain the Team mailbox. */
 function readsMailbox(task?: AgentTask): boolean {
@@ -352,8 +358,8 @@ class Controller implements AgentTeamDurableController {
       );
     }
     const wait = node.definition?.waitFor;
-    if ((wait === 'input' && !this.state.mailbox.pending.some(m => m.agentId === node.id && m.origin?.senderKind === 'user' && !m.revision))
-      || ((wait === 'assignment' || (wait === 'handoff' && !node.dependsOn.length)) && !node.revision)) {
+    if (!node.assigned && ((wait === 'input' && !this.state.mailbox.pending.some(m => m.agentId === node.id && m.origin?.senderKind === 'user' && !m.revision))
+      || wait === 'assignment' || (wait === 'handoff' && !node.dependsOn.length))) {
       throw new Error('TEAM_INPUT_REQUIRED');
     }
     node.status = 'dispatched';
@@ -471,7 +477,7 @@ class Controller implements AgentTeamDurableController {
     }
   }
 
-  async revise(id: string, body: string, now = Date.now()): Promise<AgentTeamMailboxMessage[]> {
+  async revise(id: string, body: string, assignees: readonly string[] = [], now = Date.now()): Promise<AgentTeamMailboxMessage[]> {
     this.assertMutable();
     const { revisions, taskGraph, pendingApprovalRefs } = this.state;
     if (!id || !body.trim() || !revisions || revisions.includes(id) || this.state.cancelled || !pendingApprovalRefs.length
@@ -479,14 +485,25 @@ class Controller implements AgentTeamDurableController {
     const recipients = taskGraph.filter(n => !TERMINAL_NODE_STATUSES.has(n.status) && n.definition?.waitFor !== 'observe'
       && (!n.definition?.check || (n.definition.division && n.definition.check.kind === 'author')) && readsMailbox(n.definition));
     if (!recipients.length) return [];
+    if (assignees.some(member => !recipients.some(n => n.id === member))) {
+      logger.warn('Team assignment names a member who cannot take it', { runId: this.scope.runId });
+    }
     const revision = revisions.push(id);
+    const receipts: TeamHandoff[] = [];
     const messages = recipients.map(node => {
       node.revision = revision;
-      return this.queue(node.id, body, 'user', 'text', now, {
+      const message = this.queue(node.id, body, 'user', 'text', now, {
         senderKind: 'user', sessionId: this.scope.sessionId, runId: this.scope.runId,
       }, revision);
+      // A member id carries its session and run, so an exact match on the approved roster is the identity check.
+      if (assignees.includes(node.id)) {
+        node.assigned = revision;
+        message.assigned = true;
+        receipts.push({ kind: 'assign', taskId: node.id, revision, assignment: assignmentText(body) });
+      } else receipts.push({ kind: 'revise', taskId: node.id, revision });
+      return message;
     });
-    await this.persist('running', [{ kind: 'revise', revision, audience: recipients.map(n => n.id) }]);
+    await this.persist('running', receipts);
     return messages;
   }
 

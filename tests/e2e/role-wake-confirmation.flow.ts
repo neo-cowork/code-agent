@@ -1,5 +1,5 @@
 import type { Locator } from '@playwright/test';
-import { expect, test } from './fixtures/axeTest';
+import { allowExpectedRuntimeErrors, expect, test } from './fixtures/axeTest';
 import { dismissFirstRunDialogs } from './firstRunDialogs';
 
 test('cadence to confirmed persistent role via the actual proposal and draft routes', { tag: '@role-wake' }, async ({ page, request }, info) => {
@@ -53,8 +53,18 @@ test('cadence to confirmed persistent role via the actual proposal and draft rou
     status: 500, json: { success: false, error: { code: 'INTERNAL_ERROR', message: 'temporarily unavailable' } },
   }), { times: 1 });
   const accept = proposal.getByRole('button', { name: '接受', exact: true });
-  await accept.click();
-  await expect(page.getByText(/^新建会话失败/)).toBeVisible();
+  await allowExpectedRuntimeErrors(
+    page,
+    {
+      reason: 'role-wake-confirmation intentionally fails first /api/domain/session/create with HTTP 500 to verify proposal survival',
+      failedApiResponses: [/\/api\/domain\/session\/create/],
+      consoleErrors: [/session\/create|temporarily unavailable|INTERNAL_ERROR|新建会话失败/],
+    },
+    async () => {
+      await accept.click();
+      await expect(page.getByText(/^新建会话失败/)).toBeVisible();
+    },
+  );
   await expect(accept).toBeEnabled();
   await expect(proposal).toContainText(name);
   await expect(composer).toHaveCount(0);

@@ -181,6 +181,8 @@ export interface AgentRunOptions {
   historyVisibility?: 'visible' | 'meta';
   /** 只隐藏触发本轮的输入消息；本轮 assistant/tool 输出仍按正常可见语义落库。 */
   inputHistoryVisibility?: 'visible' | 'meta';
+  /** Files a step wrote after the user approved it late. This turn finishes that work, so they count as its own. */
+  approvedStepFiles?: readonly string[];
   /** 遥测轮来源标记（显式区分真实用户与后台任务/委派/唤醒/元轮）。 */
   telemetryTurnSource?: import('../../shared/contract/telemetry').TelemetryTurnSource;
   /** 当前 run 禁用的工具名。用于后台/无人值守场景屏蔽交互工具。 */

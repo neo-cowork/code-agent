@@ -85,7 +85,7 @@ export async function publishEnvAssistToolNotice(input: {
   const pane = nativePermissionPane(notice);
   const target = notice.target?.id;
   let attendedRefusal: string | undefined;
-  if (pane && (target === 'calendar' || target === 'mail' || target === 'reminders')) {
+  if (pane && (target === 'calendar' || isNativeAutomationTarget(target))) {
     const settingsAvailable = canOpenEnvSettings();
     const grantAvailable = await canRequestEnvGrant(awaitingAutomation);
     const bridge = grantAvailable ? nativeToolPassiveBridge() : null;

@@ -161,7 +161,9 @@ function PermissionEnvAssistCard({ notice }: { notice: EnvAssistNotice }): React
               : notice.sentenceKey === 'env.sentence.loginExpiredRetry' ? interpolate(t.env.login.expiredRetry, { name: loginName }) : ''
     : rawSentence.includes('{percent}') ? rawSentence.replace('{percent}', formatPercent(notice)) : rawSentence);
   const deniedNative = notice.sentenceKey === 'env.sentence.calendarDenied'
-    || notice.sentenceKey === 'env.sentence.mailDenied' || notice.sentenceKey === 'env.sentence.remindersDenied';
+    || notice.sentenceKey === 'env.sentence.mailDenied'
+    || notice.sentenceKey === 'env.sentence.remindersDenied'
+    || notice.sentenceKey === 'env.sentence.photosDenied';
   const parked = useEnvCardResumesAutomatically(notice) && !isLogin && !modelCopy && Boolean(sentence)
     && !(deniedNative && !notice.parkedToolCallId);
   const autoResumeSuffix = !parked

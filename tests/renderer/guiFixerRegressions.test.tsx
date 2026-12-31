@@ -46,23 +46,27 @@ describe('NEO-008: toast deduplication by dedupeKey', () => {
   });
 });
 
-describe('NEO-026: ToastContainer avoids bottom-center when DecisionSlot or workbench focus is active', () => {
-  it('moves to top safe area when a bottom decision card is expanded', () => {
+describe('NEO-026: ToastContainer stays pinned in top-right safe corner regardless of DecisionSlot or workbench focus', () => {
+  it('always anchors in top-right corner and never floats in bottom-center', () => {
     render(<ToastContainer />);
     act(() => {
       toast.warning('有 3 条提醒需要你处理', undefined, 0);
     });
     const alert = screen.getByRole('alert');
-    expect(alert.parentElement?.classList.contains('bottom-32')).toBe(true);
+    expect(alert.parentElement?.classList.contains('top-14')).toBe(true);
+    expect(alert.parentElement?.classList.contains('right-4')).toBe(true);
+    expect(alert.parentElement?.classList.contains('bottom-32')).toBe(false);
+    expect(alert.parentElement?.classList.contains('left-1/2')).toBe(false);
 
     act(() => {
       setToastBottomObstruction('test-slot', true);
     });
     expect(alert.parentElement?.classList.contains('top-14')).toBe(true);
+    expect(alert.parentElement?.classList.contains('right-4')).toBe(true);
     expect(alert.parentElement?.classList.contains('bottom-32')).toBe(false);
   });
 
-  it('moves to top safe area when workbench is in fullscreen focus mode', () => {
+  it('stays in top-right safe corner when workbench is in fullscreen focus mode', () => {
     useWorkbenchFocusStore.setState({ workbenchFocused: true });
     render(<ToastContainer />);
     act(() => {
@@ -70,6 +74,7 @@ describe('NEO-026: ToastContainer avoids bottom-center when DecisionSlot or work
     });
     const alert = screen.getByRole('alert');
     expect(alert.parentElement?.classList.contains('top-14')).toBe(true);
+    expect(alert.parentElement?.classList.contains('right-4')).toBe(true);
   });
 });
 

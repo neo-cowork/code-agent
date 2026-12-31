@@ -2,6 +2,7 @@
 // Test Runner - Execute test cases against the agent
 // ============================================================================
 
+import { COMMON_JS_CASE, runInCommonJsWorkspace } from './commonJsCaseWorkspace';
 import { blindPrompt, isExcelBlindSetup, runBlindVariant, type GradeArtifact } from './excel59196';
 import { exec } from 'child_process';
 import { promisify } from 'util';
@@ -136,7 +137,9 @@ export class TestRunner {
     testCase: TestCase,
     fallback?: TestExecutionContext,
   ): Promise<TestResult> {
-    if (!this.isolatedExecutionFactory || isExcelBlindSetup(testCase)) return this.runSingleTest(testCase, fallback);
+    if (!this.isolatedExecutionFactory || isExcelBlindSetup(testCase) || testCase.id === COMMON_JS_CASE) {
+      return this.runSingleTest(testCase, fallback);
+    }
     const context = await this.isolatedExecutionFactory();
     try {
       return await this.runSingleTest(testCase, context);
@@ -630,6 +633,18 @@ export class TestRunner {
         (isolated, grade) => this.runSingleTest(request, isolated, grade),
       ));
     }
+    if (testCase.id === COMMON_JS_CASE && testCase.answerSide !== 'missing') {
+      return runInCommonJsWorkspace(
+        context.workingDirectory, this.agentFactory, this.isolatedExecutionFactory,
+        bound => this.runBoundTest(testCase, bound, gradeArtifact),
+      );
+    }
+    return this.runBoundTest(testCase, context, gradeArtifact);
+  }
+
+  private async runBoundTest(
+    testCase: TestCase, context: TestExecutionContext, gradeArtifact?: GradeArtifact,
+  ): Promise<TestResult> {
     const { agent, workingDirectory } = context;
     const startTime = Date.now();
     const result: TestResult = {

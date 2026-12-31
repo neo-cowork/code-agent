@@ -307,6 +307,17 @@ export function listPendingFeishuApprovalCards(
   return rows.map(mapRow);
 }
 
+const NON_FINAL_CARD_STATES = new Set([
+  'timeout_actionable',
+  'draft_saved_actionable',
+  'continuation_waiting',
+  'continuation_running',
+]);
+
+export function isFeishuApprovalCardFinalState(finalState: string | null): boolean {
+  return finalState !== null && !NON_FINAL_CARD_STATES.has(finalState);
+}
+
 export function listOpenSentFeishuApprovalCards(
   db: Database.Database,
   now: number = Date.now(),
@@ -315,7 +326,13 @@ export function listOpenSentFeishuApprovalCards(
   const rows = db
     .prepare(`
       SELECT * FROM feishu_approval_cards
-       WHERE send_state = 'sent' AND final_state IS NULL AND message_id IS NOT NULL AND created_at > ?
+       WHERE send_state = 'sent'
+         AND (
+           final_state IS NULL
+           OR final_state IN ('timeout_actionable', 'draft_saved_actionable', 'continuation_waiting', 'continuation_running')
+         )
+         AND message_id IS NOT NULL
+         AND created_at > ?
        ORDER BY created_at ASC
     `)
     .all(now - INTERACTION_TIMEOUTS.FEISHU_CARD_PATCH_WINDOW_MS) as RawCardRow[];
