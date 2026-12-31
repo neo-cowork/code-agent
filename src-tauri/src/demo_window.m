@@ -2,12 +2,14 @@
 // one run loop, replay on its own. Only immutable summaries cross to the bridge
 // or AppKit.
 #import <Cocoa/Cocoa.h>
+#import <os/log.h>
 #import <ApplicationServices/ApplicationServices.h>
 
 // Missing optional attributes are normal. A failed AX transaction cannot
 // establish focus, identity or permission to inspect the event's value.
 static _Thread_local BOOL readFailed;
 static const NSTimeInterval maxReadGap = 5;
+static const NSTimeInterval copySettleLimit = 2;
 static const NSTimeInterval saveCompletionLimit = 30;
 
 static id attr(id element, NSString *key) {
@@ -168,11 +170,12 @@ static void answer(NSDictionary *args, NSDictionary *result) {
     AXObserverRef _observer;
     NSString *_recording, *_file, *_state, *_reason, *_sheet, *_address, *_tab;
     NSString *_initialLayout, *_unresolvedLayout, *_switchEvent;
+    NSString *_ownershipFailure;
     NSDictionary *_edit;
     NSMutableArray *_steps, *_gaps;
     NSTimeInterval _deadline, _lastRead, _silence, _saveUntil, _returnUntil;
-    BOOL _zh, _readLogged, _doubt, _starting, _returnedToCell;
-    NSTimeInterval _retryUntil;
+    BOOL _zh, _readLogged, _doubt, _starting, _returnedToCell, _moved;
+    NSTimeInterval _retryUntil, _settleUntil;
     // Main-thread only
     NSPanel *_panel;
     NSString *_displayId;
@@ -293,8 +296,22 @@ static void answer(NSDictionary *args, NSDictionary *result) {
     return YES;
 }
 
+- (void)diagnostic:(NSString *)line {
+    os_log(OS_LOG_DEFAULT, "%{public}s", line.UTF8String);
+}
+
+- (void)trace:(NSString *)exit reason:(NSString *)why event:(NSString *)event role:(NSString *)role {
+    NSArray *events = @[@"AXFocusedWindowChanged", @"AXFocusedUIElementChanged", @"AXValueChanged",
+        @"AXSheetCreated", @"AXTitleChanged", @"AXUIElementDestroyed", @"initial", @"check", @"done"];
+    NSArray *roles = @[@"AXButton", @"AXTextArea", @"AXTextField", @"AXLayoutArea", @"AXSheet", @"AXDialog", @"AXWindow"];
+    [self diagnostic:[NSString stringWithFormat:@"excel-demo %@ event=%@ role=%@ reason=%@ wait=%@ grid=%d",
+        exit, event && [events containsObject:event] ? event : @"other",
+        role && [roles containsObject:role] ? role : @"other", why,
+        !_returnUntil ? @"never" : now() > _returnUntil ? @"expired" : @"open", _returnUntil != 0]];
+}
+
 - (void)noteGap:(NSString *)reason event:(NSString *)event role:(NSString *)role {
-    NSLog(@"excel-demo dropped event=%@ role=%@ reason=%@", event ?: @"-", role.length ? role : @"-", reason);
+    [self trace:@"dropped" reason:reason event:event role:role];
     if (!_gaps) _gaps = [NSMutableArray array];
     if (![_gaps containsObject:reason]) {
         [_gaps addObject:reason];
@@ -317,7 +334,7 @@ static void answer(NSDictionary *args, NSDictionary *result) {
     _box = nil;
     _address = _tab = nil;
     if (!keepSheet) _sheet = _initialLayout = nil;
-    _saveUntil = _returnUntil = _retryUntil = 0;
+    _settleUntil = _saveUntil = _returnUntil = _retryUntil = 0;
     _starting = NO;
 }
 
@@ -325,12 +342,31 @@ static void answer(NSDictionary *args, NSDictionary *result) {
     [self resetInputKeepingSheet:NO];
 }
 
-- (BOOL)atEditAddress {
+- (NSString *)liveAddress {
     BOOL panel = NO;
     readFailed = NO;
     if (!_box || ![_address isEqual:_edit[@"address"]] || secure(_box) || readFailed ||
-        ![self owns:_box panel:&panel] || panel || readFailed) return NO;
-    return [_address isEqual:text(_box, @"AXValue")] && !readFailed;
+        ![self owns:_box panel:&panel] || panel || readFailed) return nil;
+    NSString *value = text(_box, @"AXValue");
+    return !readFailed && isAddress(value) ? value : nil;
+}
+
+- (BOOL)atEditAddress {
+    return [_address isEqual:[self liveAddress]];
+}
+
+- (void)commitEdit {
+    [_steps addObject:_edit];
+    _edit = nil;
+    _returnUntil = 0;
+    [self display];
+}
+
+- (void)settleReturn:(NSString *)event role:(NSString *)role {
+    // A live move rules out Esc but does not replace the notification.
+    NSString *live = _edit ? [self liveAddress] : nil;
+    if (!live || [live isEqual:_address]) [self finishEntry:event role:role switched:NO];
+    else _returnedToCell = NO;
 }
 
 // Excel need not notify the Name Box on Esc. Keep the normal Return window
@@ -338,7 +374,7 @@ static void answer(NSDictionary *args, NSDictionary *result) {
 // a verified switch the Name Box already belongs to the destination sheet.
 - (void)finishEntry:(NSString *)event role:(NSString *)role switched:(BOOL)switched {
     if (!_edit && !_doubt) return;
-    BOOL cancelled = _edit && _returnUntil && _returnedToCell &&
+    BOOL cancelled = _edit && !_moved && _returnUntil && _returnedToCell &&
         (switched || [self atEditAddress]);
     if (!cancelled) {
         BOOL late = _returnUntil && now() > _returnUntil;
@@ -412,6 +448,7 @@ static void answer(NSDictionary *args, NSDictionary *result) {
 
 // AXWindow on a child can skip its sheet. Walk AXParent for panels.
 - (BOOL)owns:(id)node panel:(BOOL *)panel {
+    _ownershipFailure = @"unverified-panel";
     BOOL needsSaveParent = NO, save = NO;
     for (int i = 0; i < 32 && node; ++i) {
         if ([node isEqual:_window]) {
@@ -422,7 +459,7 @@ static void answer(NSDictionary *args, NSDictionary *result) {
         NSString *role = text(node, @"AXRole");
         BOOL dialog = [role isEqual:@"AXDialog"] ||
             ([role isEqual:@"AXWindow"] && [text(node, @"AXSubrole") isEqual:@"AXDialog"]);
-        if ([role isEqual:@"AXWindow"] && !dialog) return NO;
+        if ([role isEqual:@"AXWindow"] && !dialog) { _ownershipFailure = @"other-window"; return NO; }
         if ([role isEqual:@"AXSheet"] || dialog) {
             if ([role isEqual:@"AXSheet"] && [text(node, @"AXIdentifier") isEqual:@"save-panel"]) {
                 save = YES;
@@ -431,6 +468,7 @@ static void answer(NSDictionary *args, NSDictionary *result) {
         }
         node = attr(node, @"AXParent");
     }
+    _ownershipFailure = node ? @"chain-too-deep" : @"missing-parent";
     if (!node) readFailed = YES;
     return NO;
 }
@@ -533,7 +571,16 @@ static BOOL mayBeEditor(id node) {
     readFailed = NO;
     id front = attr(_app, @"AXFocusedWindow");
     if (![self frontmost]) { [self end:@"left-app"]; return; }
-    if (!front || focusMissing || readFailed) {
+    BOOL settling = _settleUntil && now() < _settleUntil;
+    if (_settleUntil && ![front isEqual:_window]) {
+        NSString *url = text(front, @"AXDocument");
+        if (settling && (!url.length || [url isEqual:_file])) return;
+        [self trace:@"front" reason:url.length ? @"other-window" : @"unidentified" event:event role:text(front, @"AXRole")];
+        [self end:@"left-window"];
+        return;
+    }
+    if (!settling) _settleUntil = 0;
+    if (!front || readFailed) {
         NSArray *windows = attr(_app, @"AXWindows");
         if (windows && ![windows containsObject:_window]) [self end:@"closed"];
         else [self unreadable:node event:event];
@@ -543,9 +590,12 @@ static BOOL mayBeEditor(id node) {
     if (![self owns:front panel:&panel]) {
         if (readFailed) { [self unreadable:node event:event]; return; }
         NSArray *windows = attr(_app, @"AXWindows");
-        [self end:windows && ![windows containsObject:_window] ? @"closed" : @"left-window"];
+        if (windows && ![windows containsObject:_window]) { [self end:@"closed"]; return; }
+        [self trace:@"front" reason:_ownershipFailure event:event role:text(front, @"AXRole")];
+        [self end:@"left-window"];
         return;
     }
+    if (focusMissing) { [self unreadable:node event:event]; return; }
     if (nodeUnreadable || focusUnreadable) {
         readFailed = NO;
         NSString *file = document(_window);
@@ -556,6 +606,7 @@ static BOOL mayBeEditor(id node) {
             if (_edit || _doubt) [self noteGap:_doubt ? @"value-in-doubt" : @"unfinished-entry" event:event role:@"-"];
             [self resetInputKeepingSheet:YES];
             _file = file;
+            _settleUntil = now() + copySettleLimit;
             [_steps addObject:@{@"kind":@"copy", @"fileName":basenameOf(file)}];
             [self display];
             return;
@@ -580,7 +631,17 @@ static BOOL mayBeEditor(id node) {
         [role isEqual:@"AXButton"] || [role isEqual:@"AXLayoutArea"] || [role isEqual:@"AXSheet"] ||
         [role isEqual:@"AXDialog"] || [role isEqual:@"AXWindow"];
     if (relevant && ![self owns:node panel:&panel]) {
-        if (readFailed) [self unreadable:node event:event]; else [self end:@"left-window"];
+        [self trace:@"control" reason:_ownershipFailure event:event role:role];
+        if ([role isEqual:@"AXSheet"] || [role isEqual:@"AXDialog"] || [role isEqual:@"AXWindow"]) {
+            if (!settling) [self end:@"left-window"];
+        } else if ([role isEqual:@"AXLayoutArea"]) {
+            [self unreadableGrid:event];
+        } else if (mayBeEditor(node) || [self isNameBox:node event:event]) {
+            _edit = nil;
+            _doubt = YES;
+            _returnUntil = 0;
+            _address = nil;
+        }
         return;
     }
     readFailed = NO;
@@ -596,14 +657,27 @@ static BOOL mayBeEditor(id node) {
         if (_edit || _doubt) [self noteGap:_doubt ? @"value-in-doubt" : @"unfinished-entry" event:event role:role];
         [self resetInputKeepingSheet:YES];
         _file = file;
+        _settleUntil = now() + copySettleLimit;
         [_steps addObject:@{@"kind":@"copy", @"fileName":basenameOf(file)}];
         [self display];
         return;
     }
+    if (!panel && [event isEqual:@"check"] && _sheet && [text(focus, @"AXRole") isEqual:@"AXLayoutArea"]) {
+        BOOL inPanel = NO;
+        NSString *layout = text(focus, @"AXDescription");
+        if (layout.length && !tabMatches(_sheet, layout) && [self owns:focus panel:&inPanel] && !inPanel && !readFailed) {
+            if (!_unresolvedLayout) {
+                _unresolvedLayout = layout;
+                _switchEvent = event;
+            }
+            [self finishEntry:event role:@"AXLayoutArea" switched:NO];
+            _address = nil;
+        }
+    }
     BOOL expired = _returnUntil && now() > _returnUntil;
     if (expired && ![role isEqual:@"AXLayoutArea"] &&
         !([role isEqual:@"AXTextField"] && [event isEqual:@"AXValueChanged"])) {
-        [self finishEntry:event role:role switched:NO];
+        [self settleReturn:event role:role];
     }
     if (panel || !relevant) return;
 
@@ -657,8 +731,10 @@ static BOOL mayBeEditor(id node) {
         if (!sheet || changed) {
             [self finishEntry:event role:role switched:sheet && changed];
             _address = nil;
+        } else if (_edit && _moved) {
+            [self commitEdit];
         } else if (expired) {
-            [self finishEntry:event role:role switched:NO];
+            [self settleReturn:event role:role];
         } else if (_edit || _doubt) {
             if (!_returnUntil) {
                 _returnUntil = now() + 0.5;
@@ -692,7 +768,7 @@ static BOOL mayBeEditor(id node) {
             return;
         }
         // Return moves the Name Box. Esc without a move never commits and is not a gap.
-        if ([address isEqual:_address]) {
+        if ([address isEqual:_address] && !(_edit && _moved)) {
             _edit = nil;
             _doubt = NO;
             _returnUntil = 0;
@@ -706,18 +782,26 @@ static BOOL mayBeEditor(id node) {
             BOOL sameBox = [node isEqual:_box] || [attr(node, @"AXParent") isEqual:_box] ||
                 ([text(_box, @"AXRole") isEqual:@"AXComboBox"] && !secure(_box) && !readFailed &&
                  [address isEqual:text(_box, @"AXValue")] && !readFailed);
-            if (_returnUntil && now() <= _returnUntil && sameBox) {
-                [_steps addObject:_edit];
-                [self display];
+            if (!sameBox) {
+                [self noteGap:@"unknown-address" event:event role:role];
+                _edit = nil;
+                _returnUntil = 0;
             } else {
-                [self noteGap:sameBox ? @"late-commit" : @"unknown-address" event:event role:role];
+                _moved = YES;
+                BOOL inPanel = NO;
+                readFailed = NO;
+                if (_returnUntil || ([text(focus, @"AXRole") isEqual:@"AXLayoutArea"] &&
+                    [self owns:focus panel:&inPanel] && !inPanel &&
+                    tabMatches(_sheet, text(focus, @"AXDescription")) && !readFailed && !_unresolvedLayout)) {
+                    [self commitEdit];
+                }
             }
-            _edit = nil;
-            _returnUntil = 0;
         }
         _box = node;
         _address = address;
     } else if ([role isEqual:@"AXTextArea"] && [identifier isEqual:@"XLIncellEditor"]) {
+        if (_edit && (_moved || _returnUntil)) [self finishEntry:event role:role switched:NO];
+        _moved = NO;
         _saveUntil = 0;
         readFailed = NO;
         BOOL boxUnsafe = !_box || secure(_box) || readFailed;
@@ -756,7 +840,10 @@ static BOOL mayBeEditor(id node) {
     _reason = nil;
     id front = attr(_app, @"AXFocusedWindow");
     if (!focus || !front || readFailed) { [self unreadable:nil event:nil]; return; }
-    if (![front isEqual:_window] || ![self frontmost]) { [self end:@"left-window"]; return; }
+    if (![front isEqual:_window] || ![self frontmost]) {
+        [self trace:@"start" reason:[self frontmost] ? @"other-window" : @"other-app" event:@"initial" role:text(front, @"AXRole")];
+        [self end:@"left-window"]; return;
+    }
     NSString *file = document(_window);
     if (readFailed) { [self unreadable:nil event:nil]; return; }
     if (![_file isEqual:file]) { [self end:@"changed-file"]; return; }
