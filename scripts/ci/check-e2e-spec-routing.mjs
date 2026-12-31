@@ -108,18 +108,13 @@ export const FROZEN_LEGACY_UNWIRED_SPECS = new Set([
   // realrun-only (opt-in)
   'tests/e2e/goal-mode.spec.ts',
   'tests/e2e/slash-commands.spec.ts',
-  // quarantine-fix (quarantined)
+  // pr-ui-tiered (repaired from quarantine-fix, still unwired)
   'tests/e2e/cronGeometry/featuredHeader.spec.ts',
   'tests/e2e/design-canvas-interactions.spec.ts',
-  'tests/e2e/model-strategy-recommendation.spec.ts',
   'tests/e2e/voice-prevgen-cut.spec.ts',
   'tests/e2e/voice-ux-display.spec.ts',
-  // deprecated-delete (deprecated)
-  'tests/channels/channelMessage.spec.ts',
-  'tests/design-custom-image-model.spec.ts',
-  'tests/design-undo-redo.spec.ts',
-  'tests/e2e/capability-productization.spec.ts',
-  'tests/ui.spec.ts',
+  // quarantine-fix (quarantined)
+  'tests/e2e/model-strategy-recommendation.spec.ts',
 ]);
 
 /**
@@ -127,9 +122,7 @@ export const FROZEN_LEGACY_UNWIRED_SPECS = new Set([
  * permitted; adding new axeExempt paths or swapping exemptions onto existing
  * specs is strictly forbidden.
  */
-export const FROZEN_LEGACY_AXE_EXEMPT_SPECS = new Set([
-  'tests/e2e/cronGeometry/featuredHeader.spec.ts',
-]);
+export const FROZEN_LEGACY_AXE_EXEMPT_SPECS = new Set([]);
 
 const DEFAULT_REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const MANIFEST_REL_PATH = 'tests/e2e/e2e-spec-manifest.json';
@@ -247,7 +240,7 @@ export function discoverSpecFiles(repoRoot) {
   try {
     const out = execFileSync(
       'git',
-      ['ls-files', '--cached', '--others', '--exclude-standard', '-z', 'tests/*.spec.ts', 'tests/**\/*.spec.ts'],
+      ['ls-files', '--cached', '--others', '--exclude-standard', '-z', 'tests/*.spec.ts', 'tests/**/*.spec.ts'],
       { cwd: repoRoot, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] },
     );
     return [...new Set(out.split('\0').filter((f) => f.endsWith('.spec.ts') && fs.existsSync(path.join(repoRoot, f))))].sort();
@@ -503,7 +496,7 @@ export function extractWorkflowJobText(workflowSource, jobName) {
       inJobs = false;
       continue;
     }
-    const jobHeader = stripped.match(/^  ([A-Za-z0-9_-]+):\s*$/);
+    const jobHeader = stripped.match(/^ {2}([A-Za-z0-9_-]+):\s*$/);
     if (jobHeader) {
       if (inTargetJob) break;
       if (jobHeader[1] === jobName) {

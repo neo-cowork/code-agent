@@ -1,0 +1,236 @@
+{
+  "schemaVersion": 1,
+  "suiteVersion": "2026-12-31",
+  "title": "Skydive Golden UI/UX Regression Suite",
+  "description": "Fixed-SHA bilingual (zh + en) golden regression suite covering 6 historical Skydive real-run failures, 6 reachable multi-state overlays, and the 9-step macOS packaged real-device acceptance task.",
+  "locales": ["zh", "en"],
+  "videoRequired": true,
+  "specConfigs": {
+    "defaultConfig": "tests/e2e/playwright.e2e.config.ts",
+    "defaultProject": "chromium",
+    "overrides": {
+      "tests/e2e/geometry-sensor.regressions.spec.ts": {
+        "config": "tests/e2e/playwright.geometry.config.ts",
+        "project": null
+      }
+    }
+  },
+  "gates": {
+    "deterministic": [
+      "runtimeErrorSensor",
+      "geometrySensor",
+      "axeAutoScan",
+      "E2E_RECORD_VIDEO=1"
+    ],
+    "vlm": {
+      "evaluatorScript": "scripts/visual-review/review-images-with-codex.mjs",
+      "calibrationRunner": "scripts/visual-review/run-calibration-suite.mjs",
+      "calibrationManifest": "scripts/visual-review/calibration-examples/calibration-manifest.json",
+      "rubricItems": 15,
+      "reasoningEffort": "high",
+      "crossFamilyRequired": true,
+      "glmForbidden": true
+    }
+  },
+  "failureScenarios": [
+    {
+      "id": "skydive-01-photos-tcc-auth-resume",
+      "name": "Photos 授权卡 / 拒权切设置 / Retry 绕旧缓存续跑",
+      "defectFamily": "photos-tcc-auth-resume",
+      "locales": ["zh", "en"],
+      "webE2eLocales": [],
+      "videoRequired": true,
+      "specs": [],
+      "unitTests": [
+        "tests/unit/host/permissions/envAssist/photosPermissionResume.test.ts",
+        "tests/unit/host/permissions/envAssist/photosParkedWriteResume.test.ts"
+      ],
+      "calibrationIds": [
+        "01-photos-tcc-missing-auth-card",
+        "02-photos-fallback-raw-shell-card",
+        "03-photos-retry-stale-denied-attribution"
+      ],
+      "packagedStepIds": ["pkg-06-photos-tcc-auth-card-retry-resume"],
+      "gates": ["deterministic-contract", "vlm-vr01-vr06", "macos-packaged-tcc"],
+      "expectedOutcome": "Photos TCC 未授权时弹原生授权卡（不退化无沙箱 Bash 审批卡），系统赋权后 Retry 绕过旧缓存续跑且写操作仍经人工确认。"
+    },
+    {
+      "id": "skydive-02-excel-sheet-switch-no-zero-step",
+      "name": "Excel 切 Sheet 不 0 步中断演示录制",
+      "defectFamily": "demo-recording-zero-step-abort",
+      "locales": ["zh", "en"],
+      "webE2eLocales": ["zh"],
+      "videoRequired": true,
+      "specs": ["tests/e2e/meeting-sync.spec.ts"],
+      "unitTests": [],
+      "calibrationIds": ["04-excel-sheet-switch-zero-step-abort"],
+      "packagedStepIds": ["pkg-09-lid-sleep-meeting-push-and-thinking-expand"],
+      "gates": ["runtimeErrorSensor", "geometrySensor", "vlm-vr14"],
+      "expectedOutcome": "同一目标应用内切 Sheet/切文档不触发 0 步仅放弃的残留录屏中断条。"
+    },
+    {
+      "id": "skydive-03-pdf-session-no-cross-session-bar",
+      "name": "PDF 会话不跨会话残留 Excel 0 步条 / 结束条",
+      "defectFamily": "cross-session-transient-bar-leak",
+      "locales": ["zh", "en"],
+      "webE2eLocales": ["zh"],
+      "videoRequired": true,
+      "specs": [
+        "tests/e2e/folder-pdf-attachment.spec.ts",
+        "tests/e2e/meeting-sync.spec.ts"
+      ],
+      "unitTests": [],
+      "calibrationIds": ["05-pdf-cross-session-bar-leak"],
+      "packagedStepIds": ["pkg-09-lid-sleep-meeting-push-and-thinking-expand"],
+      "gates": ["runtimeErrorSensor", "geometrySensor", "vlm-vr14"],
+      "expectedOutcome": "切换到 PDF 问答会话后，输入框上方不残留其他会话的录制结束条或 0 步演示条。"
+    },
+    {
+      "id": "skydive-04-thinking-collapse-and-role-wake-fence",
+      "name": "纯思考折叠展开 + 角色首醒不裸露 JSON 围栏",
+      "defectFamily": "thinking-collapse-and-wake-fence",
+      "locales": ["zh", "en"],
+      "webE2eLocales": ["zh"],
+      "videoRequired": true,
+      "specs": ["tests/e2e/thinking-collapse.spec.ts"],
+      "unitTests": [],
+      "calibrationIds": [
+        "06-thinking-wake-raw-json-and-en-leak",
+        "07-thinking-collapsed-no-affordance"
+      ],
+      "packagedStepIds": ["pkg-09-lid-sleep-meeting-push-and-thinking-expand"],
+      "gates": ["runtimeErrorSensor", "geometrySensor", "axeAutoScan", "vlm-vr06"],
+      "expectedOutcome": "纯思考轮“已思考 N 秒”具备真实可点击展开/折叠按钮（aria-expanded 切换且正文高度 > 0），首醒正文不裸露 first_wake_suggestions 原始围栏或英文 denied-by-user。"
+    },
+    {
+      "id": "skydive-05-notify-triage-policy-ab-fu1",
+      "name": "通知分流 + 合并横幅 Policy A/B + FU1 前台审批横幅",
+      "defectFamily": "notification-triage-and-merged-banner",
+      "locales": ["zh", "en"],
+      "webE2eLocales": ["zh"],
+      "videoRequired": true,
+      "specs": ["tests/e2e/notification-triage.spec.ts"],
+      "unitTests": [],
+      "calibrationIds": [
+        "08-notify-merged-banner-premature-vanish",
+        "09-toast-center-stack-occlusion",
+        "10-toast-center-config-key-leak"
+      ],
+      "packagedStepIds": [
+        "pkg-02-unc-policy-a-same-id-replace-retract",
+        "pkg-03-fu1-foreground-cross-session-banner-jump",
+        "pkg-04-wkwebview-focus-residue-finder-switch",
+        "pkg-05-os-notify-settings-deeplink-recovery"
+      ],
+      "gates": ["runtimeErrorSensor", "geometrySensor", "vlm-vr14", "vlm-vr15"],
+      "expectedOutcome": "右上角 Toast 不遮挡流式行、不外露内部配置键；多条待审批按 Policy A/B 原地覆盖与归 0 撤回；跨会话待审批前台不误压并支持点击回跳。"
+    },
+    {
+      "id": "skydive-06-permission-allowlist-no-leak",
+      "name": "审批卡硬白名单（无 detail / 英文日历键 / UID 泄漏与路径简写展开）",
+      "defectFamily": "permission-card-field-leak",
+      "locales": ["zh", "en"],
+      "webE2eLocales": ["zh", "en"],
+      "videoRequired": true,
+      "specs": ["tests/e2e/permission-allowlist.spec.ts"],
+      "unitTests": [],
+      "calibrationIds": ["02-photos-fallback-raw-shell-card"],
+      "packagedStepIds": [
+        "pkg-07-eventkit-calendar-write-chinese-no-uid",
+        "pkg-08-feishu-mcp-connector-approval-bilingual"
+      ],
+      "gates": ["runtimeErrorSensor", "geometrySensor", "axeAutoScan", "vlm-vr01", "vlm-vr06"],
+      "expectedOutcome": "审批卡仅展示白名单人话字段，隐去内部 UID/detail/英文日历键，外发消息正文可见且长路径默认简写可展开。"
+    }
+  ],
+  "multiStateMatrices": [
+    {
+      "id": "matrix-01-960x640-confirm-footer-banner-4line",
+      "name": "960×640 最小窗 + ScheduleConfirmCard sticky footer + 日历横幅 + 4 行输入",
+      "viewport": { "width": 960, "height": 640 },
+      "locales": ["zh", "en"],
+      "webE2eLocales": ["zh"],
+      "videoRequired": true,
+      "specs": [
+        "tests/e2e/schedule-confirm-footer.spec.ts",
+        "tests/e2e/geometry-guard.spec.ts"
+      ],
+      "calibrationManifest": null,
+      "gates": ["runtimeErrorSensor", "geometrySensor", "axeAutoScan", "vlm-vr02", "vlm-vr13"]
+    },
+    {
+      "id": "matrix-02-960x640-collapsed-sidebar-dual-bars-toast",
+      "name": "960×640 折叠侧栏 + 顶部双状态条（通知关闭+模型待接入）+ 右上角 Toast + 左上 MeetingReminderSlot",
+      "viewport": { "width": 960, "height": 640 },
+      "locales": ["zh", "en"],
+      "webE2eLocales": ["zh"],
+      "videoRequired": true,
+      "specs": [
+        "tests/e2e/notification-triage.spec.ts",
+        "tests/e2e/geometry-sensor.regressions.spec.ts"
+      ],
+      "calibrationManifest": null,
+      "gates": ["runtimeErrorSensor", "geometrySensor", "axeAutoScan", "vlm-vr13", "vlm-vr14"]
+    },
+    {
+      "id": "matrix-03-recording-meeting-bar-with-approval-card",
+      "name": "录制中 MeetingBar + 审批卡同屏",
+      "viewport": { "width": 1280, "height": 800 },
+      "locales": ["zh", "en"],
+      "webE2eLocales": ["zh"],
+      "videoRequired": true,
+      "specs": [
+        "tests/e2e/meeting-sync.spec.ts",
+        "tests/e2e/permission-allowlist.spec.ts"
+      ],
+      "calibrationManifest": null,
+      "gates": ["runtimeErrorSensor", "geometrySensor", "vlm-vr01", "vlm-vr13", "vlm-vr14"]
+    },
+    {
+      "id": "matrix-04-sidebar-session-switch-isolation",
+      "name": "侧栏切会话 A↔B（结束条与未决角标隔离）",
+      "viewport": { "width": 1280, "height": 800 },
+      "locales": ["zh", "en"],
+      "webE2eLocales": ["zh"],
+      "videoRequired": true,
+      "specs": [
+        "tests/e2e/meeting-sync.spec.ts",
+        "tests/e2e/notification-triage.spec.ts"
+      ],
+      "calibrationManifest": null,
+      "gates": ["runtimeErrorSensor", "geometrySensor", "vlm-vr03", "vlm-vr14"]
+    },
+    {
+      "id": "matrix-05-member-input-bar-geometry-zero-error",
+      "name": "成员子视图 MemberInputBar 几何与运行期零报错",
+      "viewport": { "width": 1280, "height": 800 },
+      "locales": ["zh", "en"],
+      "webE2eLocales": ["zh"],
+      "videoRequired": true,
+      "specs": [
+        "tests/e2e/member-input.spec.ts",
+        "tests/e2e/runtime-error-guard.spec.ts"
+      ],
+      "calibrationManifest": null,
+      "gates": ["runtimeErrorSensor", "geometrySensor", "axeAutoScan", "vlm-vr13"]
+    },
+    {
+      "id": "matrix-06-calibration-11-blind-vr15",
+      "name": "校准库 11 图 VR-01..VR-15 盲测回归",
+      "viewport": null,
+      "locales": ["zh", "en"],
+      "webE2eLocales": [],
+      "videoRequired": false,
+      "specs": [],
+      "calibrationManifest": "scripts/visual-review/calibration-examples/calibration-manifest.json",
+      "gates": ["vlm-calibration-11-blind", "zero-false-positive", "vr14-vr15-extension-recall"]
+    }
+  ],
+  "packagedAcceptanceTask": {
+    "id": "macos-packaged-acceptance-v1",
+    "manifestFile": "packaged-acceptance-task.json",
+    "requiredSteps": 9,
+    "locales": ["zh", "en"],
+    "ownerLaunchMode": "local-manual-interactive-or-cli"
+  }
+}
