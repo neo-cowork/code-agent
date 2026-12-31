@@ -61,8 +61,9 @@ vi.mock('../../../src/host/agent/agentOrchestrator', () => ({
       ...host.toolMessages,
       { id: 'assistant-final', role: 'assistant', content: host.replies.shift() ?? '', timestamp: Date.now() },
     ];
-    sendMessage = vi.fn(async (prompt: string) => {
+    sendMessage = vi.fn(async (prompt: string, _attachments: unknown, _options: unknown, metadata: Message['metadata']) => {
       this.messages[0].content = prompt;
+      this.messages[0].metadata = metadata;
       host.duringRun?.();
       host.final = this.messages.at(-1);
     });
@@ -192,8 +193,8 @@ function renderParentChat(task: Task, rows: Message[]): { text: string; headline
   return text;
 }
 
-async function project(expectedStatus: 'completed' | 'failed', args?: Record<string, unknown>): Promise<Projection> {
-  host.replies = [''];
+async function project(expectedStatus: 'completed' | 'failed', args?: Record<string, unknown>, reply = ''): Promise<Projection> {
+  host.replies = [reply];
   host.wake.mockReset();
   const manager = new TaskManager({ maxConcurrentTasks: 1 });
   manager.initialize({ configService: {} as never, onAgentEvent: vi.fn() });
@@ -547,6 +548,20 @@ describe('undeclared receipt decisions on disk', () => {
   });
 });
 
+it('keeps a non-empty delegated conclusion without a file receipt', async () => {
+  host.workspace = mkdtempSync(join(tmpdir(), 'conclusion-'));
+  const prompt = 'Summarize the meeting.';
+  host.toolMessages = [{ id: 'request', role: 'user', content: prompt, timestamp: Date.now() }];
+  const result = await project('completed', { prompt }, 'The team agreed to send the draft on Friday.');
+  expect(result.event.type).toBe('task_completed');
+  expect(result.event.data).not.toHaveProperty('requestedWrite');
+  expect(result.row.status).toBe('completed');
+  expect(result.stored.outputRefs).toEqual([]);
+  expect(result.headline).toContain('已完成');
+  expect(result.parentChat).not.toContain('重试');
+  expect(host.logger.info).not.toHaveBeenCalledWith(expect.any(String), expect.objectContaining({ event: 'deliverable_binding_absent' }));
+});
+
 describe.each([true, false])('delegate_task empty final bound=%s', bound => {
   it.each(bound ? cases : [...cases, ...variants])('$leg', async scenario => {
     const { leg, request, inputs, outputs, writes, expected } = scenario;
@@ -599,6 +614,7 @@ describe.each([true, false])('delegate_task empty final bound=%s', bound => {
         ? '62ff74f885576e9b39e6855cdae10ba7963361249dc6f940100ed3a36e84a54b' : null }
         : { ...before, [writes[0]]: digest(changedCsv) });
     expect(host.toolMessages[0].content).toBe(buildDelegatedTaskPrompt(plan, request));
+    expect(host.toolMessages[0].metadata?.relayedInput?.source).toBe('delegated-task');
     expect(host.final?.content).toBe('');
     expect(result.event.type).toBe('task_completed');
     const checks = host.logger.info.mock.calls.map(call => call[1]).filter(data => data?.event === 'deliverable_slot_check');
