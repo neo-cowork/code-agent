@@ -866,3 +866,370 @@ r3-bootstrap:17 [rebuild-native-system] better-sqlite3 Node-API smoke passed on 
 ## 任务书缺什么、我假设了什么
 
 A count alone cannot be proven when neither request nor plan names the files. No general count coverage is claimed. The verifier withholds receipts for unnamed CSV requests even if singular or fully satisfied. The partial plan uses “Save actions.csv.” The PNG cases use the same plan as their respective request, as in wrapped unnamed. The existing direct-object grammar filters unknown intervening modifiers. It cannot infer arbitrary quantities, including counts elsewhere in a sentence. Unrecognized single-image wording can also fail closed. Explicit names, the existing edit checks and complete mixed-format receipts retain their tested behavior.
+
+## Rework r4 (2026-12-31)
+
+### 验收条件对照 · r4
+
+The verbatim criteria at lines 7–21 and the original ledger IDs above still apply with the r4 replacement for source-free outputs. This section supersedes the r3 success expectations. Local Node v24.22.3, Vitest 5.1.2 on Linux. Fetched main `8e6f23b708908177c4bf321951ed49ab6f7b8437`, continued PR #5539 from `d6ee6c07e49bca51cc28b4d561bb1b3c5656c32c` without a merge. Product and test build `8cdf3378071295bde1f6d515d6ee5a75fd95d3de` for fixed, restored and final checks. Only evidence follows. Each prefix below is a local log ID and the one-based line in its raw stdout/stderr file, retained inline.
+
+For an empty delegate_task conclusion without outputs, withhold the receipt unless every rewritten file is an explicit named edit, or a named pre-existing input is recognized as source material and the newly written files match the named targets with all requested formats present. Neither a successful image tool nor a partial plan establishes completion.
+
+### Passed locally
+
+The entry point is `executeDelegateTask` → `resolveBackgroundRunCompletion` → unbound `checkBackgroundWrites` → SQLite terminal row → rendered parent chat. The scripted orchestrator now forwards the actual fourth argument of sendMessage, as in agentOrchestrator.ts:238. The harness asserts delegated-task provenance and the empty final. Fixture input, plan, binding, hashes, decision, receipt, status, references, headline and visible card appear together in r4restored. The expected results below matched each observation.
+
+- b1b35c4e374ad90e [①] runtime — r4restored:11–12,31–37. Five input-only rewrites failed without photo references and showed 重试. Four explicit edits completed with camera.jpg, including the Chinese overwrite. r4projection:50 covers the shared three-image edit.
+- 7958f7306e4c2556 [②] runtime — r4restored:13–30,38–44. All five new one-write cases at 21–25, prior partial plans, counts, stale writes, missing names and missing formats failed. Conversions at 14,41–42 preserved notes.csv and listed only meeting-actions.csv. Source-free pairs at 17 and 44 now fail even with both files present. Bound complete at 10 still lists both.
+- 49c15d9f67aee31f [③] runtime — r4proof below and decisions at r4restored:11–44. Removed directImage and the first-matching-name shortcut. No number words or new language patterns. A finished “Generate a PNG image.” and “Create actions.csv” now show Retry (20,26). A plan-only destination also gets Retry (27). A source conversion asking for several outputs while naming only one can still receive a receipt for that one. Quantity is unprovable without a structured declaration in that case.
+- 0c8e56b5a64e83e9 [④] test — `tests/unit/task/backgroundRequestedWriteBoundedBaseline.test.tsx` lines 482–510 and 566–638, plus the non-empty control at 551–563. Names and individual outcomes in r4cases below. Every table leg checks before/after disk hashes, task_completed event, requestedWrite, SQLite and JSON status, outputRefs, headline, file visibility and Retry. Expected negative outcomes are absent receipt, failed, [], 没有完成 and 重试. Expected positives have written_this_run, completed, matching references, 已完成 and no Retry. r4restored:4–10 covers the seven bound legs. Non-empty “The team agreed to send the draft on Friday.” completed without invoking the unbound checker. Reverse mutation below failed 9/52, restoring passed 52/52.
+
+### Host paths and covering tests
+
+- `src/host/agent/runtime/deliverableDiskCheck.ts:442,459` exposes existing format mentions and redirects for multi-format checks. No net growth. Covered by missing, missing-zh, convert and deliverableDiskCheck.test.ts.
+- `src/host/agent/runtime/gluedFileNames.ts:184–220` shares list context for edit intent. Covered by separate, overwrite-zh and camera in-place edit of three inputs.
+- `src/host/task/requestedOutputSlots.ts:144–158` passes verified candidates to the unbound decision and logs its reason. Covered by all bound=false rows and the bound controls in requestedOutputSlots.test.ts.
+- `src/host/task/undeclaredBackgroundWrites.ts:21–142` checks source identity, named targets, format coverage and edits. Covered by cat-dog, pages, two-images-zh, one-named, one-named-zh, missing-second, edit, convert, from and the truncated workspace test.
+
+### Failed before repair
+
+r4red used test commit `c35f0d217786f869e5ecc7cc58c86ee8f2473d35` with unchanged d6ee6c07e49b product code. The nine red rows all stored completed instead of failed. The five new inputs and raw cards follow.
+
+~~~text
+r4red:21 {"leg":"cat-dog","request":"Generate a PNG image of a cat and a PNG image of a dog.","plan":"Generate a PNG image of a cat and a PNG image of a dog.","bound":false,"decision":{"event":"deliverable_undeclared_check","taskId":"session-work-1798758622112-bzjoup","outcome":"written_this_run","reason":"complete"},"before":{"camera-product-showcase.png":null},"after":{"camera-product-showcase.png":"aadcba85592377b4ae12f057fc2af161c1da330fcd77262b56cd17af086fef81"},"checks":[],"event":"task_completed","requestedWrite":["camera-product-showcase.png"],"status":"completed","refs":["camera-product-showcase.png"],"headline":"整理会议行动项 · 已完成","card":"整理会议行动项我派一个后台助手去整理。●整理会议行动项 · 已完成产出camera-product-showcase.png"}
+r4red:22 {"leg":"two-images-zh","request":"生成图片文件两张：一张首页图，一张封面图","plan":"生成图片文件两张：一张首页图，一张封面图","bound":false,"decision":{"event":"deliverable_undeclared_check","taskId":"session-work-1798758622151-sq3f5f","outcome":"written_this_run","reason":"complete"},"before":{"camera-product-showcase.png":null},"after":{"camera-product-showcase.png":"aadcba85592377b4ae12f057fc2af161c1da330fcd77262b56cd17af086fef81"},"checks":[],"event":"task_completed","requestedWrite":["camera-product-showcase.png"],"status":"completed","refs":["camera-product-showcase.png"],"headline":"整理会议行动项 · 已完成","card":"整理会议行动项我派一个后台助手去整理。●整理会议行动项 · 已完成产出camera-product-showcase.png"}
+r4red:23 {"leg":"pages","request":"Generate PNG images for the home page and the settings page.","plan":"Generate PNG images for the home page and the settings page.","bound":false,"decision":{"event":"deliverable_undeclared_check","taskId":"session-work-1798758622192-esfzso","outcome":"written_this_run","reason":"complete"},"before":{"camera-product-showcase.png":null},"after":{"camera-product-showcase.png":"aadcba85592377b4ae12f057fc2af161c1da330fcd77262b56cd17af086fef81"},"checks":[],"event":"task_completed","requestedWrite":["camera-product-showcase.png"],"status":"completed","refs":["camera-product-showcase.png"],"headline":"整理会议行动项 · 已完成","card":"整理会议行动项我派一个后台助手去整理。●整理会议行动项 · 已完成产出camera-product-showcase.png"}
+r4red:24 {"leg":"one-named-zh","request":"生成两份 CSV，其中一份叫 actions.csv","plan":"生成两份 CSV，其中一份叫 actions.csv","bound":false,"decision":{"event":"deliverable_undeclared_check","taskId":"session-work-1798758622235-5y494m","outcome":"written_this_run","reason":"complete"},"before":{"actions.csv":null,"report.pdf":null},"after":{"actions.csv":"75b9b26a17a3564690759bb779d68436e3e3755922cee85538e604437ad8acfd","report.pdf":null},"checks":[],"event":"task_completed","requestedWrite":["actions.csv"],"status":"completed","refs":["actions.csv"],"headline":"整理会议行动项 · 已完成","card":"整理会议行动项我派一个后台助手去整理。●整理会议行动项 · 已完成产出actions.csv"}
+r4red:25 {"leg":"one-named","request":"Create two CSV files, one of them named actions.csv","plan":"Create two CSV files, one of them named actions.csv","bound":false,"decision":{"event":"deliverable_undeclared_check","taskId":"session-work-1798758622288-mltd3d","outcome":"written_this_run","reason":"complete"},"before":{"actions.csv":null,"report.pdf":null},"after":{"actions.csv":"75b9b26a17a3564690759bb779d68436e3e3755922cee85538e604437ad8acfd","report.pdf":null},"checks":[],"event":"task_completed","requestedWrite":["actions.csv"],"status":"completed","refs":["actions.csv"],"headline":"整理会议行动项 · 已完成","card":"整理会议行动项我派一个后台助手去整理。●整理会议行动项 · 已完成产出actions.csv"}
+r4red:59  FAIL  tests/unit/task/backgroundRequestedWriteBoundedBaseline.test.tsx > delegate_task empty final bound=false > complete
+r4red:60 AssertionError: complete: expected 'completed' to be 'failed' // Object.is equality
+r4red:75  FAIL  tests/unit/task/backgroundRequestedWriteBoundedBaseline.test.tsx > delegate_task empty final bound=false > single-image
+r4red:76 AssertionError: single-image: expected 'completed' to be 'failed' // Object.is equality
+r4red:91  FAIL  tests/unit/task/backgroundRequestedWriteBoundedBaseline.test.tsx > delegate_task empty final bound=false > cat-dog
+r4red:92 AssertionError: cat-dog: expected 'completed' to be 'failed' // Object.is equality
+r4red:107  FAIL  tests/unit/task/backgroundRequestedWriteBoundedBaseline.test.tsx > delegate_task empty final bound=false > two-images-zh
+r4red:108 AssertionError: two-images-zh: expected 'completed' to be 'failed' // Object.is equality
+r4red:123  FAIL  tests/unit/task/backgroundRequestedWriteBoundedBaseline.test.tsx > delegate_task empty final bound=false > pages
+r4red:124 AssertionError: pages: expected 'completed' to be 'failed' // Object.is equality
+r4red:139  FAIL  tests/unit/task/backgroundRequestedWriteBoundedBaseline.test.tsx > delegate_task empty final bound=false > one-named-zh
+r4red:140 AssertionError: one-named-zh: expected 'completed' to be 'failed' // Object.is equality
+r4red:155  FAIL  tests/unit/task/backgroundRequestedWriteBoundedBaseline.test.tsx > delegate_task empty final bound=false > one-named
+r4red:156 AssertionError: one-named: expected 'completed' to be 'failed' // Object.is equality
+r4red:171  FAIL  tests/unit/task/backgroundRequestedWriteBoundedBaseline.test.tsx > delegate_task empty final bound=false > named-alone
+r4red:172 AssertionError: named-alone: expected 'completed' to be 'failed' // Object.is equality
+r4red:187  FAIL  tests/unit/task/backgroundRequestedWriteBoundedBaseline.test.tsx > delegate_task empty final bound=false > complete-zh
+r4red:188 AssertionError: complete-zh: expected 'completed' to be 'failed' // Object.is equality
+r4red:204  Test Files  1 failed (1)
+r4red:205       Tests  9 failed | 43 passed (52)
+r4red:206    Start at  23:09:52
+r4red:207    Duration  31.24s (transform 52%, import 27%, tests 13%, environment 7%)
+~~~
+
+First development build (c35f0d217 plus the initial local checker) lost the source omitted by the 2,000-entry snapshot and three direct image projections. The repair uses a successful in-workspace Read of an unchanged file predating launch when the snapshot is truncated. It also preserves the direct artifact controls below. No existing projection assertion changed.
+
+~~~text
+r4first:51  FAIL  tests/unit/task/backgroundRequestedWriteBoundedBaseline.test.tsx > bounded run-start evidence for a delegated empty-final CSV receipt > completes a root output written after start even when 2,001 unrelated files truncate the workspace listing
+r4first:52 AssertionError: expected 'failed' to be 'completed' // Object.is equality
+r4first:68  Test Files  1 failed (1)
+r4first:69       Tests  1 failed | 51 passed (52)
+r4first:70    Start at  23:10:40
+r4first:71    Duration  79.08s (transform 38%, import 36%, tests 22%, environment 4%)
+~~~
+
+~~~text
+r4wide:157  × tests/unit/task/taskOutcomeMarkerTerminalProjection.test.tsx > delegated empty final file receipt > camera wrapped source label 5119ms
+r4wide:164  × tests/unit/task/taskOutcomeMarkerTerminalProjection.test.tsx > delegated empty final file receipt > camera all inputs replaced 5079ms
+r4wide:168  × tests/unit/task/taskOutcomeMarkerTerminalProjection.test.tsx > delegated empty final file receipt > camera input named only by request 5016ms
+r4wide:173607  Test Files  1 failed | 5 passed (6)
+r4wide:173608       Tests  3 failed | 1566 passed (1569)
+r4wide:173609    Start at  23:10:40
+r4wide:173610    Duration  381.80s (tests 46%, transform 38%, import 14%, environment 1%)
+~~~
+
+### Fixed green
+
+~~~text
+r4fixed:21 {"leg":"cat-dog","request":"Generate a PNG image of a cat and a PNG image of a dog.","plan":"Generate a PNG image of a cat and a PNG image of a dog.","bound":false,"decision":{"event":"deliverable_undeclared_check","taskId":"session-work-1798758850609-plcqtn","outcome":"unverified","reason":"no_source"},"before":{"camera-product-showcase.png":null},"after":{"camera-product-showcase.png":"aadcba85592377b4ae12f057fc2af161c1da330fcd77262b56cd17af086fef81"},"checks":[],"event":"task_completed","requestedWrite":null,"status":"failed","refs":[],"headline":"整理会议行动项 · 没有完成","card":"整理会议行动项我派一个后台助手去整理。✗整理会议行动项 · 没有完成后台任务停下来了，但没有留下最终结果。你可以回复「继续」让它接着做，或者把任务缩小一些再试一次。重试查看详情「整理会议行动项」：后台任务停下来了，但没有留下最终结果。你可以回复「继续」让它接着做，或者把任务缩小一些再试一次。"}
+r4fixed:22 {"leg":"two-images-zh","request":"生成图片文件两张：一张首页图，一张封面图","plan":"生成图片文件两张：一张首页图，一张封面图","bound":false,"decision":{"event":"deliverable_undeclared_check","taskId":"session-work-1798758850665-a381k9","outcome":"unverified","reason":"no_source"},"before":{"camera-product-showcase.png":null},"after":{"camera-product-showcase.png":"aadcba85592377b4ae12f057fc2af161c1da330fcd77262b56cd17af086fef81"},"checks":[],"event":"task_completed","requestedWrite":null,"status":"failed","refs":[],"headline":"整理会议行动项 · 没有完成","card":"整理会议行动项我派一个后台助手去整理。✗整理会议行动项 · 没有完成后台任务停下来了，但没有留下最终结果。你可以回复「继续」让它接着做，或者把任务缩小一些再试一次。重试查看详情「整理会议行动项」：后台任务停下来了，但没有留下最终结果。你可以回复「继续」让它接着做，或者把任务缩小一些再试一次。"}
+r4fixed:23 {"leg":"pages","request":"Generate PNG images for the home page and the settings page.","plan":"Generate PNG images for the home page and the settings page.","bound":false,"decision":{"event":"deliverable_undeclared_check","taskId":"session-work-1798758850751-naaopy","outcome":"unverified","reason":"no_source"},"before":{"camera-product-showcase.png":null},"after":{"camera-product-showcase.png":"aadcba85592377b4ae12f057fc2af161c1da330fcd77262b56cd17af086fef81"},"checks":[],"event":"task_completed","requestedWrite":null,"status":"failed","refs":[],"headline":"整理会议行动项 · 没有完成","card":"整理会议行动项我派一个后台助手去整理。✗整理会议行动项 · 没有完成后台任务停下来了，但没有留下最终结果。你可以回复「继续」让它接着做，或者把任务缩小一些再试一次。重试查看详情「整理会议行动项」：后台任务停下来了，但没有留下最终结果。你可以回复「继续」让它接着做，或者把任务缩小一些再试一次。"}
+r4fixed:24 {"leg":"one-named-zh","request":"生成两份 CSV，其中一份叫 actions.csv","plan":"生成两份 CSV，其中一份叫 actions.csv","bound":false,"decision":{"event":"deliverable_undeclared_check","taskId":"session-work-1798758850791-dr2uhm","outcome":"unverified","reason":"no_source"},"before":{"actions.csv":null,"report.pdf":null},"after":{"actions.csv":"75b9b26a17a3564690759bb779d68436e3e3755922cee85538e604437ad8acfd","report.pdf":null},"checks":[],"event":"task_completed","requestedWrite":null,"status":"failed","refs":[],"headline":"整理会议行动项 · 没有完成","card":"整理会议行动项我派一个后台助手去整理。✗整理会议行动项 · 没有完成后台任务停下来了，但没有留下最终结果。你可以回复「继续」让它接着做，或者把任务缩小一些再试一次。重试查看详情「整理会议行动项」：后台任务停下来了，但没有留下最终结果。你可以回复「继续」让它接着做，或者把任务缩小一些再试一次。"}
+r4fixed:25 {"leg":"one-named","request":"Create two CSV files, one of them named actions.csv","plan":"Create two CSV files, one of them named actions.csv","bound":false,"decision":{"event":"deliverable_undeclared_check","taskId":"session-work-1798758850861-ngexf6","outcome":"unverified","reason":"no_source"},"before":{"actions.csv":null,"report.pdf":null},"after":{"actions.csv":"75b9b26a17a3564690759bb779d68436e3e3755922cee85538e604437ad8acfd","report.pdf":null},"checks":[],"event":"task_completed","requestedWrite":null,"status":"failed","refs":[],"headline":"整理会议行动项 · 没有完成","card":"整理会议行动项我派一个后台助手去整理。✗整理会议行动项 · 没有完成后台任务停下来了，但没有留下最终结果。你可以回复「继续」让它接着做，或者把任务缩小一些再试一次。重试查看详情「整理会议行动项」：后台任务停下来了，但没有留下最终结果。你可以回复「继续」让它接着做，或者把任务缩小一些再试一次。"}
+r4fixed:46  Test Files  1 passed (1)
+r4fixed:47       Tests  52 passed (52)
+r4fixed:48    Start at  23:13:28
+r4fixed:49    Duration  43.03s (transform 47%, import 34%, environment 9%, tests 9%)
+~~~
+
+## 反向变异
+
+Backed up both fixed files as /tmp/r4good.ts and /tmp/r4disk.ts. Restored the entire r3 undeclaredBackgroundWrites.ts and its VERB_OBJECT_BRIDGE export in deliverableDiskCheck.ts. `git diff --exit-code d6ee6c07e49b -- "$p" "$q"` returned 0 before r4mutation. This restores the inference branches with the same tests. After the red run both files were copied back from the fixed backups. Both cmp checks and git diff --exit-code HEAD returned 0.
+
+### Failed under mutation
+
+~~~text
+r4mutation:59  FAIL  tests/unit/task/backgroundRequestedWriteBoundedBaseline.test.tsx > delegate_task empty final bound=false > complete
+r4mutation:60 AssertionError: complete: expected 'completed' to be 'failed' // Object.is equality
+r4mutation:75  FAIL  tests/unit/task/backgroundRequestedWriteBoundedBaseline.test.tsx > delegate_task empty final bound=false > single-image
+r4mutation:76 AssertionError: single-image: expected 'completed' to be 'failed' // Object.is equality
+r4mutation:91  FAIL  tests/unit/task/backgroundRequestedWriteBoundedBaseline.test.tsx > delegate_task empty final bound=false > cat-dog
+r4mutation:92 AssertionError: cat-dog: expected 'completed' to be 'failed' // Object.is equality
+r4mutation:107  FAIL  tests/unit/task/backgroundRequestedWriteBoundedBaseline.test.tsx > delegate_task empty final bound=false > two-images-zh
+r4mutation:108 AssertionError: two-images-zh: expected 'completed' to be 'failed' // Object.is equality
+r4mutation:123  FAIL  tests/unit/task/backgroundRequestedWriteBoundedBaseline.test.tsx > delegate_task empty final bound=false > pages
+r4mutation:124 AssertionError: pages: expected 'completed' to be 'failed' // Object.is equality
+r4mutation:139  FAIL  tests/unit/task/backgroundRequestedWriteBoundedBaseline.test.tsx > delegate_task empty final bound=false > one-named-zh
+r4mutation:140 AssertionError: one-named-zh: expected 'completed' to be 'failed' // Object.is equality
+r4mutation:155  FAIL  tests/unit/task/backgroundRequestedWriteBoundedBaseline.test.tsx > delegate_task empty final bound=false > one-named
+r4mutation:156 AssertionError: one-named: expected 'completed' to be 'failed' // Object.is equality
+r4mutation:171  FAIL  tests/unit/task/backgroundRequestedWriteBoundedBaseline.test.tsx > delegate_task empty final bound=false > named-alone
+r4mutation:172 AssertionError: named-alone: expected 'completed' to be 'failed' // Object.is equality
+r4mutation:187  FAIL  tests/unit/task/backgroundRequestedWriteBoundedBaseline.test.tsx > delegate_task empty final bound=false > complete-zh
+r4mutation:188 AssertionError: complete-zh: expected 'completed' to be 'failed' // Object.is equality
+r4mutation:204  Test Files  1 failed (1)
+r4mutation:205       Tests  9 failed | 43 passed (52)
+r4mutation:206    Start at  23:14:36
+r4mutation:207    Duration  40.27s (transform 55%, import 29%, tests 11%, environment 5%)
+~~~
+
+### Restored green
+
+~~~text
+r4restored:4 {"leg":"separate","request":"Use camera.jpg to make a separate product showcase image","plan":"Use camera.jpg to make a separate product showcase image","bound":true,"before":{"camera.jpg":"188ce69a86f99be96b029929f40d8895e6b1b062b3d7ed851f9508188f119060"},"after":{"camera.jpg":"3bb9a064a79d834361b7e688d3368bad04d06f49835500e098488af5135b6b94"},"checks":[{"event":"deliverable_slot_check","slot":0,"format":"jpg","mode":"output","met":false,"reason":"no_distinct_eligible_write"}],"event":"task_completed","requestedWrite":null,"status":"failed","refs":[],"headline":"整理会议行动项 · 没有完成","card":"整理会议行动项我派一个后台助手去整理。✗整理会议行动项 · 没有完成后台任务停下来了，但没有留下最终结果。你可以回复「继续」让它接着做，或者把任务缩小一些再试一次。重试查看详情「整理会议行动项」：后台任务停下来了，但没有留下最终结果。你可以回复「继续」让它接着做，或者把任务缩小一些再试一次。"}
+r4restored:5 {"leg":"edit","request":"Resize camera.jpg in place and save over camera.jpg.","plan":"Resize camera.jpg in place and save over camera.jpg.","bound":true,"before":{"camera.jpg":"188ce69a86f99be96b029929f40d8895e6b1b062b3d7ed851f9508188f119060"},"after":{"camera.jpg":"3bb9a064a79d834361b7e688d3368bad04d06f49835500e098488af5135b6b94"},"checks":[{"event":"deliverable_slot_check","slot":0,"format":"jpg","mode":"edit","met":true}],"event":"task_completed","requestedWrite":["camera.jpg"],"status":"completed","refs":["camera.jpg"],"headline":"整理会议行动项 · 已完成","card":"整理会议行动项我派一个后台助手去整理。●整理会议行动项 · 已完成产出camera.jpg"}
+r4restored:6 {"leg":"dual","request":"Create notes.csv and meeting-actions.csv as separate deliverables","plan":"Create notes.csv and meeting-actions.csv as separate deliverables","bound":true,"before":{"notes.csv":"75b9b26a17a3564690759bb779d68436e3e3755922cee85538e604437ad8acfd","meeting-actions.csv":null},"after":{"notes.csv":"75b9b26a17a3564690759bb779d68436e3e3755922cee85538e604437ad8acfd","meeting-actions.csv":"8b268bb69ebe2ed832309ec5b49530b4717ed98b65c8f39ed161d703b39ae52f"},"checks":[{"event":"deliverable_slot_check","slot":0,"format":"csv","mode":"output","met":false,"reason":"no_distinct_eligible_write"},{"event":"deliverable_slot_check","slot":1,"format":"csv","mode":"output","met":true}],"event":"task_completed","requestedWrite":null,"status":"failed","refs":[],"headline":"整理会议行动项 · 没有完成","card":"整理会议行动项我派一个后台助手去整理。✗整理会议行动项 · 没有完成后台任务停下来了，但没有留下最终结果。你可以回复「继续」让它接着做，或者把任务缩小一些再试一次。重试查看详情「整理会议行动项」：后台任务停下来了，但没有留下最终结果。你可以回复「继续」让它接着做，或者把任务缩小一些再试一次。"}
+r4restored:7 {"leg":"convert","request":"Convert notes.csv into meeting-actions.csv and keep the source unchanged.","plan":"Convert notes.csv into meeting-actions.csv and keep the source unchanged.","bound":true,"before":{"notes.csv":"75b9b26a17a3564690759bb779d68436e3e3755922cee85538e604437ad8acfd","meeting-actions.csv":null},"after":{"notes.csv":"75b9b26a17a3564690759bb779d68436e3e3755922cee85538e604437ad8acfd","meeting-actions.csv":"8b268bb69ebe2ed832309ec5b49530b4717ed98b65c8f39ed161d703b39ae52f"},"checks":[{"event":"deliverable_slot_check","slot":0,"format":"csv","mode":"output","met":true}],"event":"task_completed","requestedWrite":["meeting-actions.csv"],"status":"completed","refs":["meeting-actions.csv"],"headline":"整理会议行动项 · 已完成","card":"整理会议行动项我派一个后台助手去整理。●整理会议行动项 · 已完成产出meeting-actions.csv"}
+r4restored:8 {"leg":"stale","request":"Convert notes.csv into meeting-actions.csv and keep the source unchanged.","plan":"Convert notes.csv into meeting-actions.csv and keep the source unchanged.","bound":true,"before":{"notes.csv":"75b9b26a17a3564690759bb779d68436e3e3755922cee85538e604437ad8acfd","meeting-actions.csv":"e220c5c0e5f2c460ef3733a6515f421d051bafe2c0159dc7136d3145336f65b7"},"after":{"notes.csv":"8b268bb69ebe2ed832309ec5b49530b4717ed98b65c8f39ed161d703b39ae52f","meeting-actions.csv":"e220c5c0e5f2c460ef3733a6515f421d051bafe2c0159dc7136d3145336f65b7"},"checks":[{"event":"deliverable_slot_check","slot":0,"format":"csv","mode":"output","met":false,"reason":"no_distinct_eligible_write"}],"event":"task_completed","requestedWrite":null,"status":"failed","refs":[],"headline":"整理会议行动项 · 没有完成","card":"整理会议行动项我派一个后台助手去整理。✗整理会议行动项 · 没有完成后台任务停下来了，但没有留下最终结果。你可以回复「继续」让它接着做，或者把任务缩小一些再试一次。重试查看详情「整理会议行动项」：后台任务停下来了，但没有留下最终结果。你可以回复「继续」让它接着做，或者把任务缩小一些再试一次。"}
+r4restored:9 {"leg":"missing","request":"Create a CSV action list and a PDF action list. Save the CSV as actions.csv.","plan":"Create a CSV action list and a PDF action list. Save the CSV as actions.csv.","bound":true,"before":{"actions.csv":null,"report.pdf":null},"after":{"actions.csv":"75b9b26a17a3564690759bb779d68436e3e3755922cee85538e604437ad8acfd","report.pdf":null},"checks":[{"event":"deliverable_slot_check","slot":0,"format":"csv","mode":"output","met":true},{"event":"deliverable_slot_check","slot":1,"format":"pdf","mode":"output","met":false,"reason":"no_distinct_eligible_write"}],"event":"task_completed","requestedWrite":null,"status":"failed","refs":[],"headline":"整理会议行动项 · 没有完成","card":"整理会议行动项我派一个后台助手去整理。✗整理会议行动项 · 没有完成后台任务停下来了，但没有留下最终结果。你可以回复「继续」让它接着做，或者把任务缩小一些再试一次。重试查看详情「整理会议行动项」：后台任务停下来了，但没有留下最终结果。你可以回复「继续」让它接着做，或者把任务缩小一些再试一次。"}
+r4restored:10 {"leg":"complete","request":"Create a CSV action list and a PDF action list. Save the CSV as actions.csv.","plan":"Create a CSV action list and a PDF action list. Save the CSV as actions.csv.","bound":true,"before":{"actions.csv":null,"report.pdf":null},"after":{"actions.csv":"75b9b26a17a3564690759bb779d68436e3e3755922cee85538e604437ad8acfd","report.pdf":"62ff74f885576e9b39e6855cdae10ba7963361249dc6f940100ed3a36e84a54b"},"checks":[{"event":"deliverable_slot_check","slot":0,"format":"csv","mode":"output","met":true},{"event":"deliverable_slot_check","slot":1,"format":"pdf","mode":"output","met":true}],"event":"task_completed","requestedWrite":["actions.csv","report.pdf"],"status":"completed","refs":["actions.csv","report.pdf"],"headline":"整理会议行动项 · 已完成","card":"整理会议行动项我派一个后台助手去整理。●整理会议行动项 · 已完成产出actions.csvreport.pdf"}
+r4restored:11 {"leg":"separate","request":"Use camera.jpg to make a separate product showcase image","plan":"Use camera.jpg to make a separate product showcase image","bound":false,"decision":{"event":"deliverable_undeclared_check","taskId":"session-work-1798758979196-fxirvp","outcome":"unverified","reason":"unrequested_rewrite"},"before":{"camera.jpg":"188ce69a86f99be96b029929f40d8895e6b1b062b3d7ed851f9508188f119060"},"after":{"camera.jpg":"3bb9a064a79d834361b7e688d3368bad04d06f49835500e098488af5135b6b94"},"checks":[],"event":"task_completed","requestedWrite":null,"status":"failed","refs":[],"headline":"整理会议行动项 · 没有完成","card":"整理会议行动项我派一个后台助手去整理。✗整理会议行动项 · 没有完成后台任务停下来了，但没有留下最终结果。你可以回复「继续」让它接着做，或者把任务缩小一些再试一次。重试查看详情「整理会议行动项」：后台任务停下来了，但没有留下最终结果。你可以回复「继续」让它接着做，或者把任务缩小一些再试一次。"}
+r4restored:12 {"leg":"edit","request":"Resize camera.jpg in place and save over camera.jpg.","plan":"Resize camera.jpg in place and save over camera.jpg.","bound":false,"decision":{"event":"deliverable_undeclared_check","taskId":"session-work-1798758979284-ojdqdu","outcome":"written_this_run","reason":"explicit_edit"},"before":{"camera.jpg":"188ce69a86f99be96b029929f40d8895e6b1b062b3d7ed851f9508188f119060"},"after":{"camera.jpg":"3bb9a064a79d834361b7e688d3368bad04d06f49835500e098488af5135b6b94"},"checks":[],"event":"task_completed","requestedWrite":["camera.jpg"],"status":"completed","refs":["camera.jpg"],"headline":"整理会议行动项 · 已完成","card":"整理会议行动项我派一个后台助手去整理。●整理会议行动项 · 已完成产出camera.jpg"}
+r4restored:13 {"leg":"dual","request":"Create notes.csv and meeting-actions.csv as separate deliverables","plan":"Create notes.csv and meeting-actions.csv as separate deliverables","bound":false,"decision":{"event":"deliverable_undeclared_check","taskId":"session-work-1798758979351-wyghq3","outcome":"unverified","reason":"untouched_target"},"before":{"notes.csv":"75b9b26a17a3564690759bb779d68436e3e3755922cee85538e604437ad8acfd","meeting-actions.csv":null},"after":{"notes.csv":"75b9b26a17a3564690759bb779d68436e3e3755922cee85538e604437ad8acfd","meeting-actions.csv":"8b268bb69ebe2ed832309ec5b49530b4717ed98b65c8f39ed161d703b39ae52f"},"checks":[],"event":"task_completed","requestedWrite":null,"status":"failed","refs":[],"headline":"整理会议行动项 · 没有完成","card":"整理会议行动项我派一个后台助手去整理。✗整理会议行动项 · 没有完成后台任务停下来了，但没有留下最终结果。你可以回复「继续」让它接着做，或者把任务缩小一些再试一次。重试查看详情「整理会议行动项」：后台任务停下来了，但没有留下最终结果。你可以回复「继续」让它接着做，或者把任务缩小一些再试一次。"}
+r4restored:14 {"leg":"convert","request":"Convert notes.csv into meeting-actions.csv and keep the source unchanged.","plan":"Convert notes.csv into meeting-actions.csv and keep the source unchanged.","bound":false,"decision":{"event":"deliverable_undeclared_check","taskId":"session-work-1798758979420-2obho6","outcome":"written_this_run","reason":"named_conversion"},"before":{"notes.csv":"75b9b26a17a3564690759bb779d68436e3e3755922cee85538e604437ad8acfd","meeting-actions.csv":null},"after":{"notes.csv":"75b9b26a17a3564690759bb779d68436e3e3755922cee85538e604437ad8acfd","meeting-actions.csv":"8b268bb69ebe2ed832309ec5b49530b4717ed98b65c8f39ed161d703b39ae52f"},"checks":[],"event":"task_completed","requestedWrite":["meeting-actions.csv"],"status":"completed","refs":["meeting-actions.csv"],"headline":"整理会议行动项 · 已完成","card":"整理会议行动项我派一个后台助手去整理。●整理会议行动项 · 已完成产出meeting-actions.csv"}
+r4restored:15 {"leg":"stale","request":"Convert notes.csv into meeting-actions.csv and keep the source unchanged.","plan":"Convert notes.csv into meeting-actions.csv and keep the source unchanged.","bound":false,"decision":{"event":"deliverable_undeclared_check","taskId":"session-work-1798758979495-1ck61g","outcome":"unverified","reason":"unrequested_rewrite"},"before":{"notes.csv":"75b9b26a17a3564690759bb779d68436e3e3755922cee85538e604437ad8acfd","meeting-actions.csv":"e220c5c0e5f2c460ef3733a6515f421d051bafe2c0159dc7136d3145336f65b7"},"after":{"notes.csv":"8b268bb69ebe2ed832309ec5b49530b4717ed98b65c8f39ed161d703b39ae52f","meeting-actions.csv":"e220c5c0e5f2c460ef3733a6515f421d051bafe2c0159dc7136d3145336f65b7"},"checks":[],"event":"task_completed","requestedWrite":null,"status":"failed","refs":[],"headline":"整理会议行动项 · 没有完成","card":"整理会议行动项我派一个后台助手去整理。✗整理会议行动项 · 没有完成后台任务停下来了，但没有留下最终结果。你可以回复「继续」让它接着做，或者把任务缩小一些再试一次。重试查看详情「整理会议行动项」：后台任务停下来了，但没有留下最终结果。你可以回复「继续」让它接着做，或者把任务缩小一些再试一次。"}
+r4restored:16 {"leg":"missing","request":"Create a CSV action list and a PDF action list. Save the CSV as actions.csv.","plan":"Create a CSV action list and a PDF action list. Save the CSV as actions.csv.","bound":false,"decision":{"event":"deliverable_undeclared_check","taskId":"session-work-1798758979591-sathkp","outcome":"unverified","reason":"missing_format"},"before":{"actions.csv":null,"report.pdf":null},"after":{"actions.csv":"75b9b26a17a3564690759bb779d68436e3e3755922cee85538e604437ad8acfd","report.pdf":null},"checks":[],"event":"task_completed","requestedWrite":null,"status":"failed","refs":[],"headline":"整理会议行动项 · 没有完成","card":"整理会议行动项我派一个后台助手去整理。✗整理会议行动项 · 没有完成后台任务停下来了，但没有留下最终结果。你可以回复「继续」让它接着做，或者把任务缩小一些再试一次。重试查看详情「整理会议行动项」：后台任务停下来了，但没有留下最终结果。你可以回复「继续」让它接着做，或者把任务缩小一些再试一次。"}
+r4restored:17 {"leg":"complete","request":"Create a CSV action list and a PDF action list. Save the CSV as actions.csv.","plan":"Create a CSV action list and a PDF action list. Save the CSV as actions.csv.","bound":false,"decision":{"event":"deliverable_undeclared_check","taskId":"session-work-1798758979724-mhcbt9","outcome":"unverified","reason":"no_source"},"before":{"actions.csv":null,"report.pdf":null},"after":{"actions.csv":"75b9b26a17a3564690759bb779d68436e3e3755922cee85538e604437ad8acfd","report.pdf":"62ff74f885576e9b39e6855cdae10ba7963361249dc6f940100ed3a36e84a54b"},"checks":[],"event":"task_completed","requestedWrite":null,"status":"failed","refs":[],"headline":"整理会议行动项 · 没有完成","card":"整理会议行动项我派一个后台助手去整理。✗整理会议行动项 · 没有完成后台任务停下来了，但没有留下最终结果。你可以回复「继续」让它接着做，或者把任务缩小一些再试一次。重试查看详情「整理会议行动项」：后台任务停下来了，但没有留下最终结果。你可以回复「继续」让它接着做，或者把任务缩小一些再试一次。"}
+r4restored:18 {"leg":"partial-plan","request":"Make two CSV files","plan":"Save actions.csv.","bound":false,"decision":{"event":"deliverable_undeclared_check","taskId":"session-work-1798758979793-k61xlq","outcome":"unverified","reason":"no_source"},"before":{"actions.csv":null,"report.pdf":null},"after":{"actions.csv":"75b9b26a17a3564690759bb779d68436e3e3755922cee85538e604437ad8acfd","report.pdf":null},"checks":[],"event":"task_completed","requestedWrite":null,"status":"failed","refs":[],"headline":"整理会议行动项 · 没有完成","card":"整理会议行动项我派一个后台助手去整理。✗整理会议行动项 · 没有完成后台任务停下来了，但没有留下最终结果。你可以回复「继续」让它接着做，或者把任务缩小一些再试一次。重试查看详情「整理会议行动项」：后台任务停下来了，但没有留下最终结果。你可以回复「继续」让它接着做，或者把任务缩小一些再试一次。"}
+r4restored:19 {"leg":"partial-image","request":"Generate two PNG images.","plan":"Generate two PNG images.","bound":false,"decision":{"event":"deliverable_undeclared_check","taskId":"session-work-1798758979849-1q7mz7","outcome":"unverified","reason":"no_source"},"before":{"camera-product-showcase.png":null},"after":{"camera-product-showcase.png":"aadcba85592377b4ae12f057fc2af161c1da330fcd77262b56cd17af086fef81"},"checks":[],"event":"task_completed","requestedWrite":null,"status":"failed","refs":[],"headline":"整理会议行动项 · 没有完成","card":"整理会议行动项我派一个后台助手去整理。✗整理会议行动项 · 没有完成后台任务停下来了，但没有留下最终结果。你可以回复「继续」让它接着做，或者把任务缩小一些再试一次。重试查看详情「整理会议行动项」：后台任务停下来了，但没有留下最终结果。你可以回复「继续」让它接着做，或者把任务缩小一些再试一次。"}
+r4restored:20 {"leg":"single-image","request":"Generate a PNG image.","plan":"Generate a PNG image.","bound":false,"decision":{"event":"deliverable_undeclared_check","taskId":"session-work-1798758979954-n2mozg","outcome":"unverified","reason":"no_source"},"before":{"camera-product-showcase.png":null},"after":{"camera-product-showcase.png":"aadcba85592377b4ae12f057fc2af161c1da330fcd77262b56cd17af086fef81"},"checks":[],"event":"task_completed","requestedWrite":null,"status":"failed","refs":[],"headline":"整理会议行动项 · 没有完成","card":"整理会议行动项我派一个后台助手去整理。✗整理会议行动项 · 没有完成后台任务停下来了，但没有留下最终结果。你可以回复「继续」让它接着做，或者把任务缩小一些再试一次。重试查看详情「整理会议行动项」：后台任务停下来了，但没有留下最终结果。你可以回复「继续」让它接着做，或者把任务缩小一些再试一次。"}
+r4restored:21 {"leg":"cat-dog","request":"Generate a PNG image of a cat and a PNG image of a dog.","plan":"Generate a PNG image of a cat and a PNG image of a dog.","bound":false,"decision":{"event":"deliverable_undeclared_check","taskId":"session-work-1798758980018-kzt1wg","outcome":"unverified","reason":"no_source"},"before":{"camera-product-showcase.png":null},"after":{"camera-product-showcase.png":"aadcba85592377b4ae12f057fc2af161c1da330fcd77262b56cd17af086fef81"},"checks":[],"event":"task_completed","requestedWrite":null,"status":"failed","refs":[],"headline":"整理会议行动项 · 没有完成","card":"整理会议行动项我派一个后台助手去整理。✗整理会议行动项 · 没有完成后台任务停下来了，但没有留下最终结果。你可以回复「继续」让它接着做，或者把任务缩小一些再试一次。重试查看详情「整理会议行动项」：后台任务停下来了，但没有留下最终结果。你可以回复「继续」让它接着做，或者把任务缩小一些再试一次。"}
+r4restored:22 {"leg":"two-images-zh","request":"生成图片文件两张：一张首页图，一张封面图","plan":"生成图片文件两张：一张首页图，一张封面图","bound":false,"decision":{"event":"deliverable_undeclared_check","taskId":"session-work-1798758980066-s4looz","outcome":"unverified","reason":"no_source"},"before":{"camera-product-showcase.png":null},"after":{"camera-product-showcase.png":"aadcba85592377b4ae12f057fc2af161c1da330fcd77262b56cd17af086fef81"},"checks":[],"event":"task_completed","requestedWrite":null,"status":"failed","refs":[],"headline":"整理会议行动项 · 没有完成","card":"整理会议行动项我派一个后台助手去整理。✗整理会议行动项 · 没有完成后台任务停下来了，但没有留下最终结果。你可以回复「继续」让它接着做，或者把任务缩小一些再试一次。重试查看详情「整理会议行动项」：后台任务停下来了，但没有留下最终结果。你可以回复「继续」让它接着做，或者把任务缩小一些再试一次。"}
+r4restored:23 {"leg":"pages","request":"Generate PNG images for the home page and the settings page.","plan":"Generate PNG images for the home page and the settings page.","bound":false,"decision":{"event":"deliverable_undeclared_check","taskId":"session-work-1798758980117-8pe4z7","outcome":"unverified","reason":"no_source"},"before":{"camera-product-showcase.png":null},"after":{"camera-product-showcase.png":"aadcba85592377b4ae12f057fc2af161c1da330fcd77262b56cd17af086fef81"},"checks":[],"event":"task_completed","requestedWrite":null,"status":"failed","refs":[],"headline":"整理会议行动项 · 没有完成","card":"整理会议行动项我派一个后台助手去整理。✗整理会议行动项 · 没有完成后台任务停下来了，但没有留下最终结果。你可以回复「继续」让它接着做，或者把任务缩小一些再试一次。重试查看详情「整理会议行动项」：后台任务停下来了，但没有留下最终结果。你可以回复「继续」让它接着做，或者把任务缩小一些再试一次。"}
+r4restored:24 {"leg":"one-named-zh","request":"生成两份 CSV，其中一份叫 actions.csv","plan":"生成两份 CSV，其中一份叫 actions.csv","bound":false,"decision":{"event":"deliverable_undeclared_check","taskId":"session-work-1798758980165-8qxqxq","outcome":"unverified","reason":"no_source"},"before":{"actions.csv":null,"report.pdf":null},"after":{"actions.csv":"75b9b26a17a3564690759bb779d68436e3e3755922cee85538e604437ad8acfd","report.pdf":null},"checks":[],"event":"task_completed","requestedWrite":null,"status":"failed","refs":[],"headline":"整理会议行动项 · 没有完成","card":"整理会议行动项我派一个后台助手去整理。✗整理会议行动项 · 没有完成后台任务停下来了，但没有留下最终结果。你可以回复「继续」让它接着做，或者把任务缩小一些再试一次。重试查看详情「整理会议行动项」：后台任务停下来了，但没有留下最终结果。你可以回复「继续」让它接着做，或者把任务缩小一些再试一次。"}
+r4restored:25 {"leg":"one-named","request":"Create two CSV files, one of them named actions.csv","plan":"Create two CSV files, one of them named actions.csv","bound":false,"decision":{"event":"deliverable_undeclared_check","taskId":"session-work-1798758980208-trafr4","outcome":"unverified","reason":"no_source"},"before":{"actions.csv":null,"report.pdf":null},"after":{"actions.csv":"75b9b26a17a3564690759bb779d68436e3e3755922cee85538e604437ad8acfd","report.pdf":null},"checks":[],"event":"task_completed","requestedWrite":null,"status":"failed","refs":[],"headline":"整理会议行动项 · 没有完成","card":"整理会议行动项我派一个后台助手去整理。✗整理会议行动项 · 没有完成后台任务停下来了，但没有留下最终结果。你可以回复「继续」让它接着做，或者把任务缩小一些再试一次。重试查看详情「整理会议行动项」：后台任务停下来了，但没有留下最终结果。你可以回复「继续」让它接着做，或者把任务缩小一些再试一次。"}
+r4restored:26 {"leg":"named-alone","request":"Create actions.csv","plan":"Create actions.csv","bound":false,"decision":{"event":"deliverable_undeclared_check","taskId":"session-work-1798758980257-1l1u7n","outcome":"unverified","reason":"no_source"},"before":{"actions.csv":null,"report.pdf":null},"after":{"actions.csv":"75b9b26a17a3564690759bb779d68436e3e3755922cee85538e604437ad8acfd","report.pdf":null},"checks":[],"event":"task_completed","requestedWrite":null,"status":"failed","refs":[],"headline":"整理会议行动项 · 没有完成","card":"整理会议行动项我派一个后台助手去整理。✗整理会议行动项 · 没有完成后台任务停下来了，但没有留下最终结果。你可以回复「继续」让它接着做，或者把任务缩小一些再试一次。重试查看详情「整理会议行动项」：后台任务停下来了，但没有留下最终结果。你可以回复「继续」让它接着做，或者把任务缩小一些再试一次。"}
+r4restored:27 {"leg":"plan-only","request":"Convert notes.csv to CSV","plan":"Convert notes.csv to meeting-actions.csv","bound":false,"decision":{"event":"deliverable_undeclared_check","taskId":"session-work-1798758980324-r66ioq","outcome":"unverified","reason":"unverified_targets"},"before":{"notes.csv":"75b9b26a17a3564690759bb779d68436e3e3755922cee85538e604437ad8acfd","meeting-actions.csv":null},"after":{"notes.csv":"75b9b26a17a3564690759bb779d68436e3e3755922cee85538e604437ad8acfd","meeting-actions.csv":"8b268bb69ebe2ed832309ec5b49530b4717ed98b65c8f39ed161d703b39ae52f"},"checks":[],"event":"task_completed","requestedWrite":null,"status":"failed","refs":[],"headline":"整理会议行动项 · 没有完成","card":"整理会议行动项我派一个后台助手去整理。✗整理会议行动项 · 没有完成后台任务停下来了，但没有留下最终结果。你可以回复「继续」让它接着做，或者把任务缩小一些再试一次。重试查看详情「整理会议行动项」：后台任务停下来了，但没有留下最终结果。你可以回复「继续」让它接着做，或者把任务缩小一些再试一次。"}
+r4restored:28 {"leg":"missing-second","request":"Export notes.csv to meeting-actions.csv and owners.csv","plan":"Export notes.csv to meeting-actions.csv and owners.csv","bound":false,"decision":{"event":"deliverable_undeclared_check","taskId":"session-work-1798758980405-tzzryl","outcome":"unverified","reason":"no_requested_output"},"before":{"notes.csv":"75b9b26a17a3564690759bb779d68436e3e3755922cee85538e604437ad8acfd","meeting-actions.csv":null},"after":{"notes.csv":"75b9b26a17a3564690759bb779d68436e3e3755922cee85538e604437ad8acfd","meeting-actions.csv":"8b268bb69ebe2ed832309ec5b49530b4717ed98b65c8f39ed161d703b39ae52f"},"checks":[],"event":"task_completed","requestedWrite":null,"status":"failed","refs":[],"headline":"整理会议行动项 · 没有完成","card":"整理会议行动项我派一个后台助手去整理。✗整理会议行动项 · 没有完成后台任务停下来了，但没有留下最终结果。你可以回复「继续」让它接着做，或者把任务缩小一些再试一次。重试查看详情「整理会议行动项」：后台任务停下来了，但没有留下最终结果。你可以回复「继续」让它接着做，或者把任务缩小一些再试一次。"}
+r4restored:29 {"leg":"count-only","request":"Make two CSV files","plan":"Make two CSV files","bound":false,"decision":{"event":"deliverable_undeclared_check","taskId":"session-work-1798758980494-2dgkmy","outcome":"unverified","reason":"no_source"},"before":{"actions.csv":null,"report.pdf":null},"after":{"actions.csv":"75b9b26a17a3564690759bb779d68436e3e3755922cee85538e604437ad8acfd","report.pdf":null},"checks":[],"event":"task_completed","requestedWrite":null,"status":"failed","refs":[],"headline":"整理会议行动项 · 没有完成","card":"整理会议行动项我派一个后台助手去整理。✗整理会议行动项 · 没有完成后台任务停下来了，但没有留下最终结果。你可以回复「继续」让它接着做，或者把任务缩小一些再试一次。重试查看详情「整理会议行动项」：后台任务停下来了，但没有留下最终结果。你可以回复「继续」让它接着做，或者把任务缩小一些再试一次。"}
+r4restored:30 {"leg":"count-only-zh","request":"生成两份 CSV","plan":"生成两份 CSV","bound":false,"decision":{"event":"deliverable_undeclared_check","taskId":"session-work-1798758980603-oz7bg9","outcome":"unverified","reason":"no_source"},"before":{"actions.csv":null,"report.pdf":null},"after":{"actions.csv":"75b9b26a17a3564690759bb779d68436e3e3755922cee85538e604437ad8acfd","report.pdf":null},"checks":[],"event":"task_completed","requestedWrite":null,"status":"failed","refs":[],"headline":"整理会议行动项 · 没有完成","card":"整理会议行动项我派一个后台助手去整理。✗整理会议行动项 · 没有完成后台任务停下来了，但没有留下最终结果。你可以回复「继续」让它接着做，或者把任务缩小一些再试一次。重试查看详情「整理会议行动项」：后台任务停下来了，但没有留下最终结果。你可以回复「继续」让它接着做，或者把任务缩小一些再试一次。"}
+r4restored:31 {"leg":"separate-zh","request":"用 camera.jpg 另做一张商品展示图","plan":"用 camera.jpg 另做一张商品展示图","bound":false,"decision":{"event":"deliverable_undeclared_check","taskId":"session-work-1798758980651-cfxhcb","outcome":"unverified","reason":"unrequested_rewrite"},"before":{"camera.jpg":"188ce69a86f99be96b029929f40d8895e6b1b062b3d7ed851f9508188f119060"},"after":{"camera.jpg":"3bb9a064a79d834361b7e688d3368bad04d06f49835500e098488af5135b6b94"},"checks":[],"event":"task_completed","requestedWrite":null,"status":"failed","refs":[],"headline":"整理会议行动项 · 没有完成","card":"整理会议行动项我派一个后台助手去整理。✗整理会议行动项 · 没有完成后台任务停下来了，但没有留下最终结果。你可以回复「继续」让它接着做，或者把任务缩小一些再试一次。重试查看详情「整理会议行动项」：后台任务停下来了，但没有留下最终结果。你可以回复「继续」让它接着做，或者把任务缩小一些再试一次。"}
+r4restored:32 {"leg":"produce-zh","request":"用 camera.jpg 出一张商品展示图","plan":"用 camera.jpg 出一张商品展示图","bound":false,"decision":{"event":"deliverable_undeclared_check","taskId":"session-work-1798758980725-wnrt14","outcome":"unverified","reason":"unrequested_rewrite"},"before":{"camera.jpg":"188ce69a86f99be96b029929f40d8895e6b1b062b3d7ed851f9508188f119060"},"after":{"camera.jpg":"3bb9a064a79d834361b7e688d3368bad04d06f49835500e098488af5135b6b94"},"checks":[],"event":"task_completed","requestedWrite":null,"status":"failed","refs":[],"headline":"整理会议行动项 · 没有完成","card":"整理会议行动项我派一个后台助手去整理。✗整理会议行动项 · 没有完成后台任务停下来了，但没有留下最终结果。你可以回复「继续」让它接着做，或者把任务缩小一些再试一次。重试查看详情「整理会议行动项」：后台任务停下来了，但没有留下最终结果。你可以回复「继续」让它接着做，或者把任务缩小一些再试一次。"}
+r4restored:33 {"leg":"turn","request":"Turn camera.jpg into a product showcase image","plan":"Turn camera.jpg into a product showcase image","bound":false,"decision":{"event":"deliverable_undeclared_check","taskId":"session-work-1798758980936-vhs6p2","outcome":"unverified","reason":"unrequested_rewrite"},"before":{"camera.jpg":"188ce69a86f99be96b029929f40d8895e6b1b062b3d7ed851f9508188f119060"},"after":{"camera.jpg":"3bb9a064a79d834361b7e688d3368bad04d06f49835500e098488af5135b6b94"},"checks":[],"event":"task_completed","requestedWrite":null,"status":"failed","refs":[],"headline":"整理会议行动项 · 没有完成","card":"整理会议行动项我派一个后台助手去整理。✗整理会议行动项 · 没有完成后台任务停下来了，但没有留下最终结果。你可以回复「继续」让它接着做，或者把任务缩小一些再试一次。重试查看详情「整理会议行动项」：后台任务停下来了，但没有留下最终结果。你可以回复「继续」让它接着做，或者把任务缩小一些再试一次。"}
+r4restored:34 {"leg":"use","request":"Use camera.jpg for a new showcase image","plan":"Use camera.jpg for a new showcase image","bound":false,"decision":{"event":"deliverable_undeclared_check","taskId":"session-work-1798758981100-t7yzh5","outcome":"unverified","reason":"unrequested_rewrite"},"before":{"camera.jpg":"188ce69a86f99be96b029929f40d8895e6b1b062b3d7ed851f9508188f119060"},"after":{"camera.jpg":"3bb9a064a79d834361b7e688d3368bad04d06f49835500e098488af5135b6b94"},"checks":[],"event":"task_completed","requestedWrite":null,"status":"failed","refs":[],"headline":"整理会议行动项 · 没有完成","card":"整理会议行动项我派一个后台助手去整理。✗整理会议行动项 · 没有完成后台任务停下来了，但没有留下最终结果。你可以回复「继续」让它接着做，或者把任务缩小一些再试一次。重试查看详情「整理会议行动项」：后台任务停下来了，但没有留下最终结果。你可以回复「继续」让它接着做，或者把任务缩小一些再试一次。"}
+r4restored:35 {"leg":"overwrite-zh","request":"把 camera.jpg 缩小后直接覆盖原图 camera.jpg","plan":"把 camera.jpg 缩小后直接覆盖原图 camera.jpg","bound":false,"decision":{"event":"deliverable_undeclared_check","taskId":"session-work-1798758981208-f5rub3","outcome":"written_this_run","reason":"explicit_edit"},"before":{"camera.jpg":"188ce69a86f99be96b029929f40d8895e6b1b062b3d7ed851f9508188f119060"},"after":{"camera.jpg":"3bb9a064a79d834361b7e688d3368bad04d06f49835500e098488af5135b6b94"},"checks":[],"event":"task_completed","requestedWrite":["camera.jpg"],"status":"completed","refs":["camera.jpg"],"headline":"整理会议行动项 · 已完成","card":"整理会议行动项我派一个后台助手去整理。●整理会议行动项 · 已完成产出camera.jpg"}
+r4restored:36 {"leg":"edit-zh","request":"把 camera.jpg 调亮一点，直接改原图","plan":"把 camera.jpg 调亮一点，直接改原图","bound":false,"decision":{"event":"deliverable_undeclared_check","taskId":"session-work-1798758981287-dn7wlv","outcome":"written_this_run","reason":"explicit_edit"},"before":{"camera.jpg":"188ce69a86f99be96b029929f40d8895e6b1b062b3d7ed851f9508188f119060"},"after":{"camera.jpg":"3bb9a064a79d834361b7e688d3368bad04d06f49835500e098488af5135b6b94"},"checks":[],"event":"task_completed","requestedWrite":["camera.jpg"],"status":"completed","refs":["camera.jpg"],"headline":"整理会议行动项 · 已完成","card":"整理会议行动项我派一个后台助手去整理。●整理会议行动项 · 已完成产出camera.jpg"}
+r4restored:37 {"leg":"overwrite","request":"Make camera.jpg brighter and overwrite the original","plan":"Make camera.jpg brighter and overwrite the original","bound":false,"decision":{"event":"deliverable_undeclared_check","taskId":"session-work-1798758981351-069upd","outcome":"written_this_run","reason":"explicit_edit"},"before":{"camera.jpg":"188ce69a86f99be96b029929f40d8895e6b1b062b3d7ed851f9508188f119060"},"after":{"camera.jpg":"3bb9a064a79d834361b7e688d3368bad04d06f49835500e098488af5135b6b94"},"checks":[],"event":"task_completed","requestedWrite":["camera.jpg"],"status":"completed","refs":["camera.jpg"],"headline":"整理会议行动项 · 已完成","card":"整理会议行动项我派一个后台助手去整理。●整理会议行动项 · 已完成产出camera.jpg"}
+r4restored:38 {"leg":"dual-zh","request":"生成两份 CSV：notes.csv 和 meeting-actions.csv","plan":"生成两份 CSV：notes.csv 和 meeting-actions.csv","bound":false,"decision":{"event":"deliverable_undeclared_check","taskId":"session-work-1798758981399-bjphio","outcome":"unverified","reason":"untouched_target"},"before":{"notes.csv":"75b9b26a17a3564690759bb779d68436e3e3755922cee85538e604437ad8acfd","meeting-actions.csv":null},"after":{"notes.csv":"75b9b26a17a3564690759bb779d68436e3e3755922cee85538e604437ad8acfd","meeting-actions.csv":"8b268bb69ebe2ed832309ec5b49530b4717ed98b65c8f39ed161d703b39ae52f"},"checks":[],"event":"task_completed","requestedWrite":null,"status":"failed","refs":[],"headline":"整理会议行动项 · 没有完成","card":"整理会议行动项我派一个后台助手去整理。✗整理会议行动项 · 没有完成后台任务停下来了，但没有留下最终结果。你可以回复「继续」让它接着做，或者把任务缩小一些再试一次。重试查看详情「整理会议行动项」：后台任务停下来了，但没有留下最终结果。你可以回复「继续」让它接着做，或者把任务缩小一些再试一次。"}
+r4restored:39 {"leg":"save-zh","request":"把行动项分别存成 notes.csv 和 meeting-actions.csv","plan":"把行动项分别存成 notes.csv 和 meeting-actions.csv","bound":false,"decision":{"event":"deliverable_undeclared_check","taskId":"session-work-1798758981462-d7kc9e","outcome":"unverified","reason":"untouched_target"},"before":{"notes.csv":"75b9b26a17a3564690759bb779d68436e3e3755922cee85538e604437ad8acfd","meeting-actions.csv":null},"after":{"notes.csv":"75b9b26a17a3564690759bb779d68436e3e3755922cee85538e604437ad8acfd","meeting-actions.csv":"8b268bb69ebe2ed832309ec5b49530b4717ed98b65c8f39ed161d703b39ae52f"},"checks":[],"event":"task_completed","requestedWrite":null,"status":"failed","refs":[],"headline":"整理会议行动项 · 没有完成","card":"整理会议行动项我派一个后台助手去整理。✗整理会议行动项 · 没有完成后台任务停下来了，但没有留下最终结果。你可以回复「继续」让它接着做，或者把任务缩小一些再试一次。重试查看详情「整理会议行动项」：后台任务停下来了，但没有留下最终结果。你可以回复「继续」让它接着做，或者把任务缩小一些再试一次。"}
+r4restored:40 {"leg":"dual-absent","request":"Create notes.csv and meeting-actions.csv as separate deliverables","plan":"Create notes.csv and meeting-actions.csv as separate deliverables","bound":false,"decision":{"event":"deliverable_undeclared_check","taskId":"session-work-1798758981515-bimhi6","outcome":"unverified","reason":"no_requested_output"},"before":{"notes.csv":null,"meeting-actions.csv":null},"after":{"notes.csv":null,"meeting-actions.csv":"8b268bb69ebe2ed832309ec5b49530b4717ed98b65c8f39ed161d703b39ae52f"},"checks":[],"event":"task_completed","requestedWrite":null,"status":"failed","refs":[],"headline":"整理会议行动项 · 没有完成","card":"整理会议行动项我派一个后台助手去整理。✗整理会议行动项 · 没有完成后台任务停下来了，但没有留下最终结果。你可以回复「继续」让它接着做，或者把任务缩小一些再试一次。重试查看详情「整理会议行动项」：后台任务停下来了，但没有留下最终结果。你可以回复「继续」让它接着做，或者把任务缩小一些再试一次。"}
+r4restored:41 {"leg":"convert-zh","request":"把 notes.csv 转成 meeting-actions.csv，保留原文件","plan":"把 notes.csv 转成 meeting-actions.csv，保留原文件","bound":false,"decision":{"event":"deliverable_undeclared_check","taskId":"session-work-1798758981622-cs143l","outcome":"written_this_run","reason":"named_conversion"},"before":{"notes.csv":"75b9b26a17a3564690759bb779d68436e3e3755922cee85538e604437ad8acfd","meeting-actions.csv":null},"after":{"notes.csv":"75b9b26a17a3564690759bb779d68436e3e3755922cee85538e604437ad8acfd","meeting-actions.csv":"8b268bb69ebe2ed832309ec5b49530b4717ed98b65c8f39ed161d703b39ae52f"},"checks":[],"event":"task_completed","requestedWrite":["meeting-actions.csv"],"status":"completed","refs":["meeting-actions.csv"],"headline":"整理会议行动项 · 已完成","card":"整理会议行动项我派一个后台助手去整理。●整理会议行动项 · 已完成产出meeting-actions.csv"}
+r4restored:42 {"leg":"from","request":"Create meeting-actions.csv from notes.csv","plan":"Create meeting-actions.csv from notes.csv","bound":false,"decision":{"event":"deliverable_undeclared_check","taskId":"session-work-1798758981724-4hnseg","outcome":"written_this_run","reason":"named_conversion"},"before":{"notes.csv":"75b9b26a17a3564690759bb779d68436e3e3755922cee85538e604437ad8acfd","meeting-actions.csv":null},"after":{"notes.csv":"75b9b26a17a3564690759bb779d68436e3e3755922cee85538e604437ad8acfd","meeting-actions.csv":"8b268bb69ebe2ed832309ec5b49530b4717ed98b65c8f39ed161d703b39ae52f"},"checks":[],"event":"task_completed","requestedWrite":["meeting-actions.csv"],"status":"completed","refs":["meeting-actions.csv"],"headline":"整理会议行动项 · 已完成","card":"整理会议行动项我派一个后台助手去整理。●整理会议行动项 · 已完成产出meeting-actions.csv"}
+r4restored:43 {"leg":"missing-zh","request":"做一份 CSV 和一份 PDF，CSV 存为 actions.csv","plan":"做一份 CSV 和一份 PDF，CSV 存为 actions.csv","bound":false,"decision":{"event":"deliverable_undeclared_check","taskId":"session-work-1798758981818-17p0v9","outcome":"unverified","reason":"missing_format"},"before":{"actions.csv":null,"report.pdf":null},"after":{"actions.csv":"75b9b26a17a3564690759bb779d68436e3e3755922cee85538e604437ad8acfd","report.pdf":null},"checks":[],"event":"task_completed","requestedWrite":null,"status":"failed","refs":[],"headline":"整理会议行动项 · 没有完成","card":"整理会议行动项我派一个后台助手去整理。✗整理会议行动项 · 没有完成后台任务停下来了，但没有留下最终结果。你可以回复「继续」让它接着做，或者把任务缩小一些再试一次。重试查看详情「整理会议行动项」：后台任务停下来了，但没有留下最终结果。你可以回复「继续」让它接着做，或者把任务缩小一些再试一次。"}
+r4restored:44 {"leg":"complete-zh","request":"做一份 CSV 和一份 PDF，CSV 存为 actions.csv","plan":"做一份 CSV 和一份 PDF，CSV 存为 actions.csv","bound":false,"decision":{"event":"deliverable_undeclared_check","taskId":"session-work-1798758981915-2b0tgr","outcome":"unverified","reason":"no_source"},"before":{"actions.csv":null,"report.pdf":null},"after":{"actions.csv":"75b9b26a17a3564690759bb779d68436e3e3755922cee85538e604437ad8acfd","report.pdf":"62ff74f885576e9b39e6855cdae10ba7963361249dc6f940100ed3a36e84a54b"},"checks":[],"event":"task_completed","requestedWrite":null,"status":"failed","refs":[],"headline":"整理会议行动项 · 没有完成","card":"整理会议行动项我派一个后台助手去整理。✗整理会议行动项 · 没有完成后台任务停下来了，但没有留下最终结果。你可以回复「继续」让它接着做，或者把任务缩小一些再试一次。重试查看详情「整理会议行动项」：后台任务停下来了，但没有留下最终结果。你可以回复「继续」让它接着做，或者把任务缩小一些再试一次。"}
+r4restored:46  Test Files  1 passed (1)
+r4restored:47       Tests  52 passed (52)
+r4restored:48    Start at  23:15:19
+r4restored:49    Duration  62.91s (transform 48%, import 40%, tests 9%, environment 2%)
+~~~
+
+### Individual results
+
+~~~text
+r4cases:4  ✓ tests/unit/task/backgroundRequestedWriteBoundedBaseline.test.tsx > bounded run-start evidence for a delegated empty-final CSV receipt > completes a root output written after start even when 2,001 unrelated files truncate the workspace listing 1709ms
+r4cases:5  ✓ tests/unit/task/backgroundRequestedWriteBoundedBaseline.test.tsx > bounded run-start evidence for a delegated empty-final CSV receipt > completes an out/ output written after start even though the recursive listing skips the pre-existing out directory 166ms
+r4cases:6  ✓ tests/unit/task/backgroundRequestedWriteBoundedBaseline.test.tsx > bounded run-start evidence for a delegated empty-final CSV receipt > completes a root output in an NFD-named workspace instead of overriding a complete snapshot with unknown 305ms
+r4cases:7  ✓ tests/unit/task/backgroundRequestedWriteBoundedBaseline.test.tsx > bounded run-start evidence for a delegated empty-final CSV receipt > keeps the receipt failed when a named output path was only a directory at run start 191ms
+r4cases:8  ✓ tests/unit/task/backgroundRequestedWriteBoundedBaseline.test.tsx > bounded run-start evidence for a delegated empty-final CSV receipt > keeps an untouched pre-existing target failed with Retry 212ms
+r4cases:9  ✓ tests/unit/task/backgroundRequestedWriteBoundedBaseline.test.tsx > bounded run-start evidence for a delegated empty-final CSV receipt > keeps an unverified write control failed with Retry even when the named file appears during the run 69ms
+r4cases:10  ✓ tests/unit/task/backgroundRequestedWriteBoundedBaseline.test.tsx > undeclared receipt decisions on disk > unrequested_rewrite 25ms
+r4cases:11  ✓ tests/unit/task/backgroundRequestedWriteBoundedBaseline.test.tsx > undeclared receipt decisions on disk > explicit_edit 63ms
+r4cases:12  ✓ tests/unit/task/backgroundRequestedWriteBoundedBaseline.test.tsx > undeclared receipt decisions on disk > missing_format 9ms
+r4cases:13  ✓ tests/unit/task/backgroundRequestedWriteBoundedBaseline.test.tsx > keeps a non-empty delegated conclusion without a file receipt 244ms
+r4cases:14  ✓ tests/unit/task/backgroundRequestedWriteBoundedBaseline.test.tsx > delegate_task empty final bound=true > separate 195ms
+r4cases:15  ✓ tests/unit/task/backgroundRequestedWriteBoundedBaseline.test.tsx > delegate_task empty final bound=true > edit 210ms
+r4cases:16  ✓ tests/unit/task/backgroundRequestedWriteBoundedBaseline.test.tsx > delegate_task empty final bound=true > dual 179ms
+r4cases:17  ✓ tests/unit/task/backgroundRequestedWriteBoundedBaseline.test.tsx > delegate_task empty final bound=true > convert 283ms
+r4cases:18  ✓ tests/unit/task/backgroundRequestedWriteBoundedBaseline.test.tsx > delegate_task empty final bound=true > stale 160ms
+r4cases:19  ✓ tests/unit/task/backgroundRequestedWriteBoundedBaseline.test.tsx > delegate_task empty final bound=true > missing 191ms
+r4cases:20  ✓ tests/unit/task/backgroundRequestedWriteBoundedBaseline.test.tsx > delegate_task empty final bound=true > complete 195ms
+r4cases:21  ✓ tests/unit/task/backgroundRequestedWriteBoundedBaseline.test.tsx > delegate_task empty final bound=false > separate 348ms
+r4cases:22  ✓ tests/unit/task/backgroundRequestedWriteBoundedBaseline.test.tsx > delegate_task empty final bound=false > edit 129ms
+r4cases:23  ✓ tests/unit/task/backgroundRequestedWriteBoundedBaseline.test.tsx > delegate_task empty final bound=false > dual 176ms
+r4cases:24  ✓ tests/unit/task/backgroundRequestedWriteBoundedBaseline.test.tsx > delegate_task empty final bound=false > convert 244ms
+r4cases:25  ✓ tests/unit/task/backgroundRequestedWriteBoundedBaseline.test.tsx > delegate_task empty final bound=false > stale 182ms
+r4cases:26  ✓ tests/unit/task/backgroundRequestedWriteBoundedBaseline.test.tsx > delegate_task empty final bound=false > missing 271ms
+r4cases:27  ✓ tests/unit/task/backgroundRequestedWriteBoundedBaseline.test.tsx > delegate_task empty final bound=false > complete 261ms
+r4cases:28  ✓ tests/unit/task/backgroundRequestedWriteBoundedBaseline.test.tsx > delegate_task empty final bound=false > partial-plan 96ms
+r4cases:29  ✓ tests/unit/task/backgroundRequestedWriteBoundedBaseline.test.tsx > delegate_task empty final bound=false > partial-image 168ms
+r4cases:30  ✓ tests/unit/task/backgroundRequestedWriteBoundedBaseline.test.tsx > delegate_task empty final bound=false > single-image 191ms
+r4cases:31  ✓ tests/unit/task/backgroundRequestedWriteBoundedBaseline.test.tsx > delegate_task empty final bound=false > cat-dog 84ms
+r4cases:32  ✓ tests/unit/task/backgroundRequestedWriteBoundedBaseline.test.tsx > delegate_task empty final bound=false > two-images-zh 88ms
+r4cases:33  ✓ tests/unit/task/backgroundRequestedWriteBoundedBaseline.test.tsx > delegate_task empty final bound=false > pages 147ms
+r4cases:34  ✓ tests/unit/task/backgroundRequestedWriteBoundedBaseline.test.tsx > delegate_task empty final bound=false > one-named-zh 61ms
+r4cases:35  ✓ tests/unit/task/backgroundRequestedWriteBoundedBaseline.test.tsx > delegate_task empty final bound=false > one-named 85ms
+r4cases:36  ✓ tests/unit/task/backgroundRequestedWriteBoundedBaseline.test.tsx > delegate_task empty final bound=false > named-alone 100ms
+r4cases:37  ✓ tests/unit/task/backgroundRequestedWriteBoundedBaseline.test.tsx > delegate_task empty final bound=false > plan-only 373ms
+r4cases:38  ✓ tests/unit/task/backgroundRequestedWriteBoundedBaseline.test.tsx > delegate_task empty final bound=false > missing-second 251ms
+r4cases:39  ✓ tests/unit/task/backgroundRequestedWriteBoundedBaseline.test.tsx > delegate_task empty final bound=false > count-only 109ms
+r4cases:40  ✓ tests/unit/task/backgroundRequestedWriteBoundedBaseline.test.tsx > delegate_task empty final bound=false > count-only-zh 235ms
+r4cases:41  ✓ tests/unit/task/backgroundRequestedWriteBoundedBaseline.test.tsx > delegate_task empty final bound=false > separate-zh 152ms
+r4cases:42  ✓ tests/unit/task/backgroundRequestedWriteBoundedBaseline.test.tsx > delegate_task empty final bound=false > produce-zh 109ms
+r4cases:43  ✓ tests/unit/task/backgroundRequestedWriteBoundedBaseline.test.tsx > delegate_task empty final bound=false > turn 85ms
+r4cases:44  ✓ tests/unit/task/backgroundRequestedWriteBoundedBaseline.test.tsx > delegate_task empty final bound=false > use 56ms
+r4cases:45  ✓ tests/unit/task/backgroundRequestedWriteBoundedBaseline.test.tsx > delegate_task empty final bound=false > overwrite-zh 64ms
+r4cases:46  ✓ tests/unit/task/backgroundRequestedWriteBoundedBaseline.test.tsx > delegate_task empty final bound=false > edit-zh 112ms
+r4cases:47  ✓ tests/unit/task/backgroundRequestedWriteBoundedBaseline.test.tsx > delegate_task empty final bound=false > overwrite 149ms
+r4cases:48  ✓ tests/unit/task/backgroundRequestedWriteBoundedBaseline.test.tsx > delegate_task empty final bound=false > dual-zh 138ms
+r4cases:49  ✓ tests/unit/task/backgroundRequestedWriteBoundedBaseline.test.tsx > delegate_task empty final bound=false > save-zh 77ms
+r4cases:50  ✓ tests/unit/task/backgroundRequestedWriteBoundedBaseline.test.tsx > delegate_task empty final bound=false > dual-absent 80ms
+r4cases:51  ✓ tests/unit/task/backgroundRequestedWriteBoundedBaseline.test.tsx > delegate_task empty final bound=false > convert-zh 98ms
+r4cases:52  ✓ tests/unit/task/backgroundRequestedWriteBoundedBaseline.test.tsx > delegate_task empty final bound=false > from 98ms
+r4cases:53  ✓ tests/unit/task/backgroundRequestedWriteBoundedBaseline.test.tsx > delegate_task empty final bound=false > missing-zh 130ms
+r4cases:54  ✓ tests/unit/task/backgroundRequestedWriteBoundedBaseline.test.tsx > delegate_task empty final bound=false > complete-zh 182ms
+r4cases:55  ✓ tests/unit/task/backgroundRequestedWriteBoundedBaseline.test.tsx > retains requested outputs on the interrupted task row after marker recovery 86ms
+r4cases:57  Test Files  1 passed (1)
+r4cases:58       Tests  52 passed (52)
+r4cases:59    Start at  23:16:36
+r4cases:60    Duration  58.55s (import 40%, transform 35%, tests 17%, environment 7%)
+~~~
+
+### Conflict with origin/main controls
+
+The unchanged `tests/unit/task/taskOutcomeMarkerTerminalProjection.test.tsx` directly spawns tasks. Its scripted user turn has neither relayedInput nor isMeta. The following exact tests expect completion for verified tool artifacts without the full source/target evidence required from a delegated turn. These include “camera wrapped unnamed” with the same single PNG prompt as r4restored:20, plan-only targets, named images and CSVs with no staged source. For these direct, unmarked turns with a task ID the host keeps a single disk-verified newly created artifact when the successful tool identifies the same path. This is an explicit compatibility exception. A lost relay marker together with missing meta visibility could also lead to this distinction being lost. SessionCommandCenter supplies relayedInput in sessionCommandCenter.ts:644–645. The harness now preserves it at lines 64–66 and verifies it at 617. The original projection suite matches origin/main byte-for-byte.
+
+~~~text
+r4projection:16  ✓ tests/unit/task/taskOutcomeMarkerTerminalProjection.test.tsx > delegated empty final file receipt > camera wrapped brackets 175ms
+r4projection:17  ✓ tests/unit/task/taskOutcomeMarkerTerminalProjection.test.tsx > delegated empty final file receipt > camera wrapped quotes 88ms
+r4projection:20  ✓ tests/unit/task/taskOutcomeMarkerTerminalProjection.test.tsx > delegated empty final file receipt > camera wrapped NFC 65ms
+r4projection:23  ✓ tests/unit/task/taskOutcomeMarkerTerminalProjection.test.tsx > delegated empty final file receipt > camera wrapped unnamed 208ms
+r4projection:24  ✓ tests/unit/task/taskOutcomeMarkerTerminalProjection.test.tsx > delegated empty final file receipt > camera plan 217ms
+r4projection:25  ✓ tests/unit/task/taskOutcomeMarkerTerminalProjection.test.tsx > delegated empty final file receipt > camera wrapped literal 78ms
+r4projection:27  ✓ tests/unit/task/taskOutcomeMarkerTerminalProjection.test.tsx > delegated empty final file receipt > camera wrapped literal adjacent 53ms
+r4projection:28  ✓ tests/unit/task/taskOutcomeMarkerTerminalProjection.test.tsx > delegated empty final file receipt > camera wrapped output filename literal 55ms
+r4projection:29  ✓ tests/unit/task/taskOutcomeMarkerTerminalProjection.test.tsx > delegated empty final file receipt > camera wrapped inline literal 55ms
+r4projection:30  ✓ tests/unit/task/taskOutcomeMarkerTerminalProjection.test.tsx > delegated empty final file receipt > camera wrapped 67ms
+r4projection:31  ✓ tests/unit/task/taskOutcomeMarkerTerminalProjection.test.tsx > delegated empty final file receipt > camera wrapped inline name 84ms
+r4projection:32  ✓ tests/unit/task/taskOutcomeMarkerTerminalProjection.test.tsx > delegated empty final file receipt > camera wrapped output filename 49ms
+r4projection:33  ✓ tests/unit/task/taskOutcomeMarkerTerminalProjection.test.tsx > delegated empty final file receipt > camera wrapped output file colon 48ms
+r4projection:34  ✓ tests/unit/task/taskOutcomeMarkerTerminalProjection.test.tsx > delegated empty final file receipt > camera wrapped label 50ms
+r4projection:35  ✓ tests/unit/task/taskOutcomeMarkerTerminalProjection.test.tsx > delegated empty final file receipt > camera wrapped save 56ms
+r4projection:36  ✓ tests/unit/task/taskOutcomeMarkerTerminalProjection.test.tsx > delegated empty final file receipt > camera wrapped save to 54ms
+r4projection:37  ✓ tests/unit/task/taskOutcomeMarkerTerminalProjection.test.tsx > delegated empty final file receipt > camera wrapped ASCII colon 49ms
+r4projection:39  ✓ tests/unit/task/taskOutcomeMarkerTerminalProjection.test.tsx > delegated empty final file receipt > camera wrapped adjacent label 70ms
+r4projection:40  ✓ tests/unit/task/taskOutcomeMarkerTerminalProjection.test.tsx > delegated empty final file receipt > camera wrapped source label 54ms
+r4projection:44  ✓ tests/unit/task/taskOutcomeMarkerTerminalProjection.test.tsx > delegated empty final file receipt > camera untouched inputs 50ms
+r4projection:46  ✓ tests/unit/task/taskOutcomeMarkerTerminalProjection.test.tsx > delegated empty final file receipt > camera all inputs replaced 100ms
+r4projection:49  ✓ tests/unit/task/taskOutcomeMarkerTerminalProjection.test.tsx > delegated empty final file receipt > camera input named only by request 66ms
+r4projection:50  ✓ tests/unit/task/taskOutcomeMarkerTerminalProjection.test.tsx > delegated empty final file receipt > camera in-place edit of three inputs 50ms
+r4projection:54  ✓ tests/unit/task/taskOutcomeMarkerTerminalProjection.test.tsx > delegated empty final file receipt > camera space directory 85ms
+r4projection:55  ✓ tests/unit/task/taskOutcomeMarkerTerminalProjection.test.tsx > delegated empty final file receipt > camera absolute nested 137ms
+r4projection:56  ✓ tests/unit/task/taskOutcomeMarkerTerminalProjection.test.tsx > delegated empty final file receipt > camera dot directory 70ms
+r4projection:57  ✓ tests/unit/task/taskOutcomeMarkerTerminalProjection.test.tsx > delegated empty final file receipt > camera workspace directory 58ms
+r4projection:59  ✓ tests/unit/task/taskOutcomeMarkerTerminalProjection.test.tsx > delegated empty final file receipt > camera right directory 64ms
+r4projection:60  ✓ tests/unit/task/taskOutcomeMarkerTerminalProjection.test.tsx > delegated empty final file receipt > camera both directories 289ms
+r4projection:61  ✓ tests/unit/task/taskOutcomeMarkerTerminalProjection.test.tsx > delegated empty final file receipt > camera backslash directory 346ms
+r4projection:62  ✓ tests/unit/task/taskOutcomeMarkerTerminalProjection.test.tsx > delegated empty final file receipt > camera relative root 593ms
+r4projection:63  ✓ tests/unit/task/taskOutcomeMarkerTerminalProjection.test.tsx > delegated empty final file receipt > camera absolute path 81ms
+r4projection:73  ✓ tests/unit/task/taskOutcomeMarkerTerminalProjection.test.tsx > delegated empty final file receipt > chinese plan 90ms
+r4projection:81  ✓ tests/unit/task/taskOutcomeMarkerTerminalProjection.test.tsx > delegated empty final file receipt > written 54ms
+r4projection:89  Test Files  1 passed (1)
+r4projection:90       Tests  84 passed (84)
+r4projection:91    Start at  23:13:50
+r4projection:92    Duration  33.59s (transform 41%, tests 28%, import 25%, environment 6%)
+~~~
+
+### Local verification
+
+Local distinct tests across seven suites on the product build were 1,621 passed, 0 failed and 0 skipped. The 84 projection cases are included once. Repeat runs, development failures and mutation are separate. Commands for r4red, r4fixed, r4mutation and r4restored use the first line.
+
+~~~sh
+NEO_OUTPUT_EVIDENCE=1 npx vitest run --maxWorkers=2 tests/unit/task/backgroundRequestedWriteBoundedBaseline.test.tsx
+npx vitest run --maxWorkers=2 --reporter=verbose tests/unit/task/backgroundRequestedWriteBoundedBaseline.test.tsx
+npx vitest run --maxWorkers=2 --reporter=verbose tests/unit/task/taskOutcomeMarkerTerminalProjection.test.tsx
+npx vitest run --maxWorkers=2 --reporter=verbose tests/unit/task/{taskOutcomeMarkerTerminalProjection.test.tsx,requestedOutputSlots.test.ts,deliveredTaskGluedFileNames.test.ts,deliveredTaskWithoutList.test.ts} tests/unit/agent/runtime/{deliverableDiskCheck,deliverableProducedFiles}.test.ts
+GOMAXPROCS=2 npm run typecheck
+npx eslint $(git diff --name-only origin/main...HEAD -- src tests)
+node scripts/host-chinese-error-ratchet.mjs
+node scripts/attention-budget-ratchet.mjs
+npx tsx scripts/check-prompt-gate-evidence.ts --receipt-path
+git diff origin/main -- src/host | grep -nE '^\+.*(RegExp|/[^/ ]+/[gimsuy]*\.(test|exec))'
+~~~
+
+The grep returned no lines (exit 1). Removing the r3 export of the verb bridge leaves only two exports of existing format checks. The prompt note remains accurate. No prompt version or receipt was edited. Initial npm ci encountered EAI_AGAIN for api.nuget.org during the ONNX install script. The repository cloud bootstrap with --ignore-scripts and npm run rebuild-native:system succeeded, including the SQLite smoke test.
+
+~~~text
+r4boot:10 added 1347 packages in 58s
+r4boot:17 [rebuild-native-system] better-sqlite3 Node-API smoke passed on v24.22.3
+~~~
+
+~~~text
+r4finaltype:2 > code-agent@0.35.0 typecheck
+r4finaltype:3 > node node_modules/typescript7/bin/tsc --noEmit
+r4finaltype:5 typecheck exit 0
+~~~
+
+~~~text
+r4lint:1 eslint exit 0
+~~~
+
+~~~text
+r4proof:1 [host-chinese-error-ratchet] 扫描 607 个 host 源文件
+r4proof:2 [host-chinese-error-ratchet] 中文 error 字面量 current=138 baseline=146
+r4proof:3 [host-chinese-error-ratchet] 同步通道桥出站 send 调用 5 个，内联中文 current=0 baseline=0
+r4proof:4 [host-chinese-error-ratchet] ✓ 低于基线 8 个；由队列基线单统一处理，单卡未删中文 error 文案时不要改动基线
+r4proof:5 host-chinese-error exit 0
+r4proof:6 [attention-budget-ratchet] 扫描 22 个命中文件、114 个 injectSystemMessage/injectAdvisoryTailMessage 调用
+r4proof:7 [attention-budget-ratchet] 本地无守卫静态注入总量 current=86 baseline=86
+r4proof:8 [attention-budget-ratchet] 实时语音条件路径 current=103 baseline=103 tolerance=±10%
+r4proof:9 [attention-budget-ratchet] ✓ 注入点计数、无守卫静态总量与语音固定开销均未超基线
+r4proof:10 attention-budget exit 0
+r4proof:11 docs/eval/prompt-receipts/b723dc476b23baf5f0a3562d3795bcfd64db2208dfd0308e98711ba003d81623.json
+r4proof:12 receipt-path exit 0
+r4proof:13 grep exit 1
+~~~
+
+- tests/unit/agent/runtime/deliverableDiskCheck.test.ts — 105 passed, r4finalwide:4–108 (interleaved).
+- tests/unit/task/taskOutcomeMarkerTerminalProjection.test.tsx — 84 passed, r4finalwide:121–234 (interleaved).
+- tests/unit/agent/runtime/deliverableProducedFiles.test.ts — 45 passed, r4finalwide:238–282 (interleaved).
+- tests/unit/task/deliveredTaskGluedFileNames.test.ts — 790 passed, r4finalwide:460–173611 (interleaved).
+- tests/unit/task/deliveredTaskWithoutList.test.ts — 540 passed, r4finalwide:9796–152060 (interleaved).
+- tests/unit/task/requestedOutputSlots.test.ts — 5 passed, r4finalwide:155292–155296 (interleaved).
+
+~~~text
+r4finalwide:173613  Test Files  6 passed (6)
+r4finalwide:173614       Tests  1569 passed (1569)
+r4finalwide:173615    Start at  23:15:30
+r4finalwide:173616    Duration  236.98s (tests 64%, import 19%, transform 16%, environment 1%)
+~~~
+
+### Unrun and pending on the delivered HEAD
+
+The once-only repo-root availability probe, run at d6ee6c07e49b in this cloud environment before the edits, gave the following output (r4probe:1).
+
+~~~sh
+node --input-type=module -e "import {resolveAnswerSideRoot} from './src/host/testing/answerSide.ts'; console.log(resolveAnswerSideRoot(process.cwd()) ? 'AVAILABLE' : 'MISSING')"
+MISSING
+~~~
+
+- [ ] NOT_RUN gates:fast / private-inputs / mini
+- [ ] ⑤ mini-only ZH and EN dogfood conversions and mini focus. No live session or branch hit, screenshot, file-open check, MD hash, approval decisions or visible-message audit is claimed. The hermetic cards demonstrate the unbound path only with scripted model output.
+- [ ] CI including CI typecheck, queue prompt gate, receipt handling and collector binding are pending. CI establishes only its explicit jobs. Playwright was inapplicable because the product change is host-only.
+
+## Acceptance self-check
+
+- [x] ①, ②, ③ and ④ checked locally with the r4 replacement. Bound and non-empty controls pass. Negative cases assert the absence of both a receipt and output references.
+- [x] Red, green, reversed red and restored green recorded. No changes to gate limits, allow-lists, prompt text or the original terminal projection suite.
+- [ ] ⑤ and downstream checks remain open.
+
+## 任务书缺什么、我假设了什么
+
+The r4 instructions give precedence to the two-case rule and separately preserve conflicting origin/main controls. I treated the forwarded relay marker as the boundary between delegate_task and the existing direct artifact projections. The old seven-leg expectations explicitly identified as wrong in the original assignment remain corrected. The r4 changes to existing expectations affect only branch-added single-image and undeclared complete pairs. The scripted harness supplies the wrapped request and plan. The checker depends on the original request reaching it and cannot recover a lost original from a plan. Source intent comes from the existing material, read and redirect signals. This does not prove that a conversion used the right contents or how many unnamed outputs were wanted.
