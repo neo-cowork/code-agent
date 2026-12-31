@@ -600,7 +600,6 @@ static BOOL mayBeEditor(id node) {
     id front = attr(_app, @"AXFocusedWindow");
     if (![self frontmost]) { [self end:@"left-app"]; return; }
     BOOL settling = _settleUntil && now() < _settleUntil;
-    BOOL expiredSettle = _settleUntil && !settling;
     BOOL owned = front && [self owns:front panel:&panel] && !readFailed;
     if (_settleUntil && !owned) {
         NSString *url = text(front, @"AXDocument");
@@ -652,7 +651,7 @@ static BOOL mayBeEditor(id node) {
     if (relevant && ![self owns:node panel:&panel]) {
         [self trace:@"control" reason:_ownershipFailure event:event role:role];
         if ([role isEqual:@"AXSheet"] || [role isEqual:@"AXDialog"] || [role isEqual:@"AXWindow"]) {
-            if (readFailed && (!expiredSettle || [_ownershipFailure isEqual:@"read-error"])) [self unreadable:node event:event];
+            if (readFailed) [self unreadable:node event:event];
             else if (!settling) [self end:@"left-window"];
         } else if ([role isEqual:@"AXLayoutArea"]) {
             [self unreadableGrid:event];
@@ -781,10 +780,12 @@ static BOOL mayBeEditor(id node) {
             _address = nil;
             return;
         }
-        // Return moves the Name Box. Esc without a move never commits and is not a gap.
-        if ([address isEqual:_address] && _edit && _liveMoved) {
+        // Grid read failures invalidate the current selection, not the edited cell.
+        // Esc followed by a move within the open wait still looks like Return.
+        BOOL original = [address isEqual:(_edit ? _edit[@"address"] : _address)];
+        if (original && _edit && _liveMoved) {
             [self finishEntry:event role:role switched:NO];
-        } else if ([address isEqual:_address] && !(_edit && _moved)) {
+        } else if (original && !(_edit && _moved)) {
             _edit = nil;
             _doubt = NO;
             _returnUntil = 0;

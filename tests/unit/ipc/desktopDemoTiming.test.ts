@@ -88,7 +88,9 @@ if (process.platform === 'darwin') describe('Excel AX timing', () => {
   it('bounds closing panel and unidentified front grace after copy', () => {
     for (const event of [closing, unknown, { event: 'check', appFailure: 'AXFocusedWindow' }]) {
       expect(replay([initial, ...save, event])).toMatchObject({ state: 'recording', steps: [copy], gaps: [] });
-      expect(replay([initial, ...save, { ...event, wait: 2.1 }]).reason).toBe('left-window');
+      const after = replay([initial, ...save, { ...event, wait: 2.1 }]);
+      if (event === closing) expect(after).toMatchObject({ state: 'recording', steps: [copy], gaps: [] });
+      else expect(after.reason).toBe('left-window');
     }
   });
   it.each([
@@ -146,6 +148,18 @@ if (process.platform === 'darwin') describe('Excel AX timing', () => {
     expect(replay([initial, missed, next, stop]).reply).toMatchObject({ steps: [sheet], gaps: [] });
     const focus = { ...grid.node, AXDescription: 'Book, 销售明细, changed' };
     expect(replay([initial, { ...check, focus }, stop]).reply).toMatchObject({ steps: [], gaps: [] });
+  });
+
+  it('R2 continues after a detached closing panel on either side of the settle check', () => {
+    for (const elapsed of [[...Array(9).fill(tick), { ...closing, wait: 0.25 }], [...Array(11).fill(tick), { ...closing, wait: 0.1 }]]) {
+      expect(replay([initial, panel, { ...grid, copy: 'copy.xlsx' }, ...elapsed, tick, tick, tick, stop]).reply)
+        .toMatchObject({ reason: 'done', steps: [copy], gaps: [] });
+    }
+  });
+  it('R2 never treats the original address after grid read failure as a move', () => {
+    for (const busy of [{ ...grid, node: { ...grid.node, failure: 'AXDescription' } }, { ...grid, detached: true }]) {
+      expect(replay([...typing, busy, back, grid, stop]).reply).toMatchObject({ reason: 'done', steps: [] });
+    }
   });
 
   const tick = { event: 'check', wait: 0.2 };
