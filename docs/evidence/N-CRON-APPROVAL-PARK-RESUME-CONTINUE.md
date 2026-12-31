@@ -2052,13 +2052,24 @@ vitest, sessionOriginRestart.realSqlite                Test Files    1 passed (1
 circular imports in src/host                           0 (maximum 0)
 eslint on the changed files                            0 errors
 check-copy, host-chinese-error, check-hardcoded-models, check-design-system   passed
-npm run typecheck                                      CI 待核 (the one local run of this ticket was used in r3: exit 0)
-queue gate (mq-gate.sh --check) on c213f95bfd          every local step passed, 13 test files with 358 tests among them; no CI pre-check in this run
+npm run typecheck                                      passed on CI for this commit (the one local run of this ticket was used in r3: exit 0)
+queue gate (mq-gate.sh --check) on c213f95bfd          every local step passed, 13 test files with 358 tests among them; CI pre-check passed, see below
 ```
 
-The groups share a few files. Counted once each: 402 files, 8,234 passed, 0 failed. This is the affected set, not the whole suite; the PR's CI owns the full run.
+The groups share a few files. Counted once each: 402 files, 8,234 passed, 0 failed. This is the affected set on this machine.
 
-The queue gate ran without its CI pre-check on this commit: `main` has changed the workflow file since the branch took it in, and the gate then falls back to this machine. The pre-check did run on `2f5bca3457`, the commit before the last two fixes: Swarm CI passed in 1,119 s.
+**The whole suite, on CI, for the installed build.** The queue gate sent `c213f95bfd` to Swarm CI before delivery (run 52930232135, head `c213f95bfd71e1d8695b8d94597e22536a52f882`, 08:19 to 08:37 UTC). Every job that ran was green:
+
+```text
+npm run typecheck, tests and scripts type check, vercel-api type check      success, 0 errors
+knip (dead exports, production, reachability, dependencies), eslint ratchet  success
+copy, a11y, design-system, Chinese-error, architecture and security gates    success
+unit + renderer vitest, six shards   5,493 files passed, 12 skipped   71,734 tests passed, 291 skipped, 0 failed
+swarm e2e suite                      34 passed
+Linux sandbox, node-pty build        success
+```
+
+Job list and the count of each shard: `r6/checks/ci-precheck-c213.txt`, `r6/checks/ci-precheck-c213-counts.txt`. The same gate also ran on the evidence commit `8525452f9d` and ended with exit 0, its Swarm CI run 52947641565 green (1,258 s); the commit after that one only corrects this text. The PR's own CI and the review by another model come after the push, which is not part of this delivery.
 
 Two tests outside this ticket failed once under load:
 
@@ -3858,8 +3869,8 @@ The ticket belongs to the unattended lane. The changes in this round are in the 
 - The ticket allows the pairing card and the Writes to the share folders and says to deny anything else. Every other card was turned down in Feishu, with request ID, session, target and decision in `raw/denied-others.txt`. Five more cards came from the regular daily runs described under `## 验收⑥` and were turned down as well.
 - "At least 40 minutes after it parked" is counted from the time the approval was stored (`submitted_at`), not from the start of the task.
 - "The app" in ⑥ and ⑦ is the page that the installed slot 2 app serves, opened in a headless browser, with its real buttons. The Feishu taps are in the installed Feishu client.
-- The ticket allows one local typecheck across all rounds, and r3 used it (exit 0). For the commits of this round the type check is CI 待核.
-- The full test suite was not started on this machine, as the ticket asks. The affected groups are listed under `### Checks on the final code`.
+- The ticket allows one local typecheck across all rounds, and r3 used it (exit 0). For the final build of this round it ran on CI (`### Checks on the final code`).
+- The full test suite was not started on this machine, as the ticket asks. The affected groups ran here and the whole suite ran on CI, both listed under `### Checks on the final code`.
 
 ### Known limitations and follow-ups
 
@@ -3882,4 +3893,4 @@ The ticket belongs to the unattended lane. The changes in this round are in the 
 - [x] 验收⑤ 反向变异：(a) 到 (e) 在最终代码上重跑，红行与恢复后的绿行在 `## 反向变异`，另加 10 个破坏点
 - [x] 验收⑥ 中文真跑 (a) 到 (d)：四例都有原始记录，(d) 为真实退出重开；另有未收尾时批准、未收尾时放弃、续跑里再次超时三例
 - [x] 验收⑦ 英文复跑 (a) 与 (d)：卡片、运行详情和待过目入口都有中英文截图与语言核对
-- [x] 验收⑧ 既有测试通过：402 个文件 8,234 项通过，0 失败；交付组首跑有一项与本单无关的浏览器计时用例失败，负载下单跑也失败过一次，随后单跑 3 次与整组复跑均通过；本轮只改了本单自己测试里的两处期望文案（缺陷 25）
+- [x] 验收⑧ 既有测试通过：本机受影响组 402 个文件 8,234 项通过，0 失败；CI 在同一提交上跑完全量，71,734 项通过，0 失败；交付组首跑有一项与本单无关的浏览器计时用例失败，负载下单跑也失败过一次，随后单跑 3 次与整组复跑均通过；本轮只改了本单自己测试里的两处期望文案（缺陷 25）
