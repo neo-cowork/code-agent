@@ -17,6 +17,7 @@ vi.mock('../../../../../src/host/runtime/pythonEnv/ensure', () => ({
   ensurePythonEnv: vi.fn(),
 }));
 
+import { buildDelegatedTaskPrompt } from '../../../../../src/host/services/commandCenter/delegationGuidance';
 import { ensurePythonEnv } from '../../../../../src/host/runtime/pythonEnv/ensure';
 import { offlineError } from '../../../../../src/host/runtime/pythonEnv/errors';
 import { resolvePythonRoot } from '../../../../../src/host/runtime/pythonEnv/layout';
@@ -82,6 +83,27 @@ describe('applyManagedPython (unit)', () => {
     resetPythonState(resolvePythonRoot());
     vi.unstubAllEnvs();
     fs.rmSync(dataDir, { recursive: true, force: true });
+  });
+
+  it('waits for first install of the interpreter named by delegated workbook guidance', async () => {
+    const prompt = buildDelegatedTaskPrompt('Use python3 and pip install to create a PPT', '把 sales-rr58.xlsx 做成 10 页 PPT');
+    const interpreter = prompt.match(/For Python, run (\S+)/)?.[1];
+    expect(interpreter).toBe('"$NEO_PYTHON"');
+    const command = `${interpreter} - <<'PY'\nimport openpyxl, pptx\nPY`;
+    const root = resolvePythonRoot();
+    let finish!: (result: Awaited<ReturnType<typeof ensurePythonEnv>>) => void;
+    ensurePythonEnvMock.mockReturnValue(new Promise(resolve => { finish = resolve; }));
+
+    const ready = waitForManagedPython(command, new AbortController().signal);
+    const nextTurn = new Promise(resolve => setImmediate(resolve, 'still waiting'));
+    expect(await Promise.race([ready, nextTurn])).toBe('still waiting');
+    const pythonPath = installManagedPython(root);
+    finish({ ok: true, root, pythonPath, reused: false });
+    expect(await ready).toBeNull();
+    const env: Record<string, string> = {};
+    expect(applyManagedPython(env, command)).toBeNull();
+    expect(env.NEO_PYTHON).toBe(pythonPath);
+    expect(ensurePythonEnvMock).toHaveBeenCalledTimes(1);
   });
 
   it('one caller stopping leaves the shared installation available to another Bash call', async () => {
