@@ -52,6 +52,7 @@ import { applyGroundTruthGate } from './groundTruthGate';
 import { applyDesktopActionClaimGate, collectRecentUserTexts } from './desktopActionClaimGate';
 import { messagesOfCurrentTask, NO_ACTION_REPAIR_PROMPT, shouldSendBackForAction } from '../../task/noActionClaim';
 import { applyBrowserKeepClaimGate, collectBrowserEngines } from './browserKeepClaimGate';
+import { applyTimeoutRerunGate } from './timeoutRerunGate';
 import { isLikelyIncompleteStopText } from './incompleteStopDetector';
 import { finishHiddenWakeNoop, isTerminalWakeNoop as isTerminalWakeNoopCall } from './hiddenWakeNoop';
 import { extractArtifactFilePathFromMessages } from './artifactPathExtractor';
@@ -117,6 +118,14 @@ export class MessageProcessor {
     private runFinalizer: RunFinalizer,
     private toolEngine: ToolExecutionEngine,
   ) {}
+
+  /** A rejected text may already be visible. Take back only this turn's draft before the next attempt. */
+  private retractDraft(): void {
+    const turnId = this.ctx.turn.currentTurnId;
+    if (turnId && this.ctx.historyVisibility !== 'meta') this.ctx.onEvent({
+      type: 'message_delta', data: { role: 'assistant', path: 'content', op: 'replace', text: '', turnId, messageId: turnId, deltaSeq: this.ctx.turn.nextMessageDeltaSeq() },
+    });
+  }
 
   /**
    * Detect text-described tool calls and force-execute them.
@@ -461,18 +470,21 @@ export class MessageProcessor {
     // 后台任务按执行记录核对，所有动作都管；按桌面词判的那道只留给其他 run：它加在最前面的提示会把
     // 结局标记挤出第一行。退回一次后仍没动手的，由 backgroundRunOutcome 在交付时标明。
     const taskMessages = this.ctx.auxiliaryRun ? messagesOfCurrentTask(this.ctx.messages) : undefined;
-    if (
-      taskMessages && !isForcedFinalTextPass && iterations < this.ctx.maxIterations && this.guardState.noActionRetryCount < 1
+    const canSendBack = !isForcedFinalTextPass && iterations < this.ctx.maxIterations && this.guardState.noActionRetryCount < 1;
+    const rerunGate = await applyTimeoutRerunGate(this.ctx, strippedContent, canSendBack);
+    if (rerunGate.prompt || (
+      taskMessages && canSendBack
       && shouldSendBackForAction(taskMessages, { id: '', role: 'assistant', content: strippedContent, timestamp: Date.now(), responsesOutput: response.responsesOutput, modelDecision: response.runtimeDiagnostics?.modelDecision })
-    ) {
+    )) {
       this.guardState.noActionRetryCount += 1;
-      logger.warn('[NoActionClaimGate] sending back a background task that reported done without any successful action', { sessionId: this.ctx.sessionId });
-      this.contextAssembly.injectSystemMessage(NO_ACTION_REPAIR_PROMPT, 'no-action-guard');
+      logger.warn(`[NoActionClaimGate] sending back ${rerunGate.prompt ? 'an answer to a re-run click that started nothing' : 'a background task that reported done without any successful action'}`, { sessionId: this.ctx.sessionId });
+      if (rerunGate.prompt) this.retractDraft();
+      this.contextAssembly.injectSystemMessage(rerunGate.prompt ?? NO_ACTION_REPAIR_PROMPT, 'no-action-guard');
       return 'continue';
     }
     const desktopClaimGate = taskMessages ? { action: 'none' as const, content: strippedContent, reason: undefined } : applyDesktopActionClaimGate({
       recentUserMessages: collectRecentUserTexts(this.ctx.messages),
-      assistantContent: strippedContent,
+      assistantContent: rerunGate.content,
       toolCallCount: this.ctx.stats.totalToolCallCount,
       iterations,
       hasDesktopEvidence: hasAppshotEvidence,
@@ -547,11 +559,7 @@ export class MessageProcessor {
       if (gate.action === 'repair') {
         if (gate.kind === 'disk') this.guardState.deliverableRepairCount += 1; else this.guardState.artifactRenderRepairCount += 1;
         logger.warn(gate.logMessage, { sessionId: this.ctx.sessionId, ...(gate.missing ? { missing: gate.missing } : {}), ...(gate.items ? { items: gate.items } : {}) });
-        // The rejected text may already be visible. Retract only this turn's draft before retrying.
-        const turnId = this.ctx.turn.currentTurnId;
-        if (turnId && this.ctx.historyVisibility !== 'meta') this.ctx.onEvent({
-          type: 'message_delta', data: { role: 'assistant', path: 'content', op: 'replace', text: '', turnId, messageId: turnId, deltaSeq: this.ctx.turn.nextMessageDeltaSeq() },
-        });
+        this.retractDraft();
         this.contextAssembly.injectSystemMessage(gate.prompt, gate.tag);
         return 'continue';
       }
@@ -580,7 +588,7 @@ export class MessageProcessor {
       delete assistantMessage.responsesOutput;
     }
     // Replay prioritizes parts. Never reintroduce rejected text or a stripped proposal tail.
-    if ((merged !== deliverableCheckedContent || deliverableCheckedContent !== gated.content || handoffTail.found || roleOpenStrip.removedLine) && assistantMessage.contentParts?.length) assistantMessage.contentParts = [{ type: 'text', text: assistantMessage.content }];
+    if ((merged !== deliverableCheckedContent || rerunGate.content !== strippedContent || deliverableCheckedContent !== gated.content || handoffTail.found || roleOpenStrip.removedLine) && assistantMessage.contentParts?.length) assistantMessage.contentParts = [{ type: 'text', text: assistantMessage.content }];
 
     // forced-final 落盘正文为空（原文仅内部格式标记，被 stripInternalFormatMimicry 清掉）
     // 不算交付（ai-review R2 #2005）：不落空消息、不清 reason，保持循环尾部

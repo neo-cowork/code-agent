@@ -216,7 +216,9 @@ function delegateTaskReceipt(
         ?? (result.task.options?.confirmBeforeRun
         ? '交接时只说明任务状态和需要批准才能执行。不要承诺弹卡或让用户等卡，只有该任务已有待批请求时才能提示查看审批卡。聊天确认不算批准。'
         : '交接说明只说已开始或已排队。审批卡出没出由后台那次调用决定：'
-        + '不要让用户去等或确认一张还没出现的审批卡。') + (pptSample ? ' ' + pptSampleReceipt(pptSample) : ''),
+        + '不要让用户去等或确认一张还没出现的审批卡。')
+        + (result.task.rerunsStoppedCommand ? ' ' + getHeldBackgroundShellCopy(resolveSessionTaskResultLocale()).rerunGuidance : '')
+        + (pptSample ? ' ' + pptSampleReceipt(pptSample) : ''),
     },
   };
 }
@@ -580,16 +582,15 @@ export async function executeCancelTask(
   return { ok: true, output: `${verb}「${result.task.shortName}」；只有后台结果回来后才能说它已经停下。` };
 }
 
-/** Whether this turn answers a click on the notice. A status check alone does not run anything again. */
-async function clickedRerun(session: string, ctx: ToolContext): Promise<boolean> {
-  if (!ctx.sourceMessageId) return false;
+/** The click on the notice that this turn answers. A status check or a reply alone does not run anything again. */
+export async function clickedRerun(session: string, sourceMessageId: string | undefined, logger?: Pick<ToolContext['logger'], 'warn'>) {
+  if (!sourceMessageId) return;
   try {
-    const source = (await getSessionManager().getMessages(session)).find((message) => message.id === ctx.sourceMessageId);
-    return source?.role === 'user' && !source.isMeta && source.visibility !== 'rewound'
-      && isTimeoutRerunRequest(stripTelemetryRecoveryNoticeOrResidue(source.content));
+    const source = (await getSessionManager().getMessages(session)).find((message) => message.id === sourceMessageId);
+    if (source?.role === 'user' && !source.isMeta && source.visibility !== 'rewound'
+      && isTimeoutRerunRequest(stripTelemetryRecoveryNoticeOrResidue(source.content))) return source;
   } catch (error) {
-    ctx.logger?.warn('Status check could not read the original request', { reason: 'source-request-unavailable', error: String(error) });
-    return false;
+    logger?.warn('Could not read the original request', { reason: 'source-request-unavailable', error: String(error) });
   }
 }
 
@@ -641,7 +642,7 @@ export async function executeTaskStatus(
     return `${status}${resultText ? `：${resultText}` : ''}`;
   });
   const roots = tasks.filter((task) => !task.commandLimitMs).map((task) => task.workspaceScope.primaryRoot);
-  const modelGuidance = commandTimeoutGuidance(tasks, tasks.some((task) => task.commandLimitMs) && await clickedRerun(session, ctx));
+  const modelGuidance = commandTimeoutGuidance(tasks, tasks.some((task) => task.commandLimitMs) && Boolean(await clickedRerun(session, ctx.sourceMessageId, ctx.logger)));
   const result: ToolResult<string> = {
     ok: true,
     output: [...taskRows, ...formatBackgroundSubagentRows(backgroundSubagents, snapshot.generatedAt, tasks.some((task) => task.status === 'running'), awaitingApproval)].join('\n'),

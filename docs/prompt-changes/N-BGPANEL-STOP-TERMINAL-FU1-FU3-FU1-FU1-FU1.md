@@ -137,3 +137,22 @@ and, when it was started again, not to start another one. A click whose draft
 names the same script finds that run, whatever key, title or lane the draft
 chose. "The same script" is the recorded script and folder, with or without a
 log file. Nothing changes for a task none of whose commands hit a limit.
+
+The old helper can end just before the click. Neo is then already answering the
+notice that the task did not finish, and the click joins that turn. In two real
+runs Neo started the backup again and, in the same turn, read out the old notice
+and asked whether to run it again. The receipt of a matched re-run now carries
+model guidance: such a notice is about the previous run, so do not report it
+separately or ask again, but say that the previous run stopped at its limit,
+that it has been started again or is queued, and that the result will follow.
+Receipts of other work do not get it.
+
+In a third real run Neo answered the click with "Handed off, the backup run has
+been restarted" and called nothing, so the backup never ran again. The words of
+a reply cannot be trusted here, so the host now checks the turn itself. If a
+click is answered while the command is still stopped, delegate_task was not
+called and no task was created since the click, the reply is taken back once and
+Neo is told that nothing has been started and to call delegate_task now. If the
+next reply starts nothing either, it reaches the user with one sentence in front
+of it that says so. Other questions, helper turns, and a click that found the
+command already running again are not affected.

@@ -26,6 +26,7 @@ import { getBackgroundTaskLedger, resetBackgroundTaskLedgerForTest } from '../..
 import { installBackgroundTaskEventAdapters, resetBackgroundTaskEventAdaptersForTest } from '../../../../src/host/task/backgroundTaskSnapshotAdapters';
 import { executeDelegateTask, executeTaskStatus } from '../../../../src/host/tools/modules/commandCenter/sessionCommandCenter';
 import { cleanupCompletedTasks, getBackgroundTask, killBackgroundTask, startBackgroundTask } from '../../../../src/host/tools/shell/backgroundTasks';
+import { applyTimeoutRerunGate } from '../../../../src/host/agent/runtime/timeoutRerunGate';
 import { promptUserInChat } from '../../../../src/host/tools/utils/userQuestionPrompt';
 import { turnJudgeReady, readTurnSignals } from '../../../../src/host/model/jevTurnSignals';
 
@@ -250,6 +251,31 @@ describe('delegated shell time limit', () => {
     } finally {
       messages.mockRestore();
     }
+  });
+
+  // Real run: Neo checked nothing, answered "Handed off, the backup run has been restarted", and the backup never ran again.
+  it('sends back an answer to a click until the stopped command really runs again', async () => {
+    const answer = async (click = Date.now()) => {
+      const turn = [{ id: 'click', role: 'user' as const, content: rerun, timestamp: click }];
+      const spy = vi.spyOn(getSessionManager(), 'getMessages').mockResolvedValue(turn);
+      try {
+        return await applyTimeoutRerunGate({ foregroundToolFace: true, sessionId, messages: turn }, 'It has been restarted.', true);
+      } finally {
+        spy.mockRestore();
+      }
+    };
+    const shell = startScript();
+    expect((await answer()).prompt).toBeUndefined();
+    await expired(shell);
+    complete(first().id);
+    await vi.waitFor(() => expect(first().status).toBe('failed'));
+    expect((await answer()).prompt).toContain('Call delegate_task now');
+    const click = Date.now();
+    await retryFromNotice('fresh', 'Backup again', 'Run ./weekly.sh in the background.');
+    expect(manager.startBackgroundTask).toHaveBeenCalledTimes(2);
+    expect((await answer(click)).prompt).toBeUndefined();
+    // The same words once more, while that run goes on: "it is already running" is a true answer.
+    expect((await answer(Date.now() + 1_000)).prompt).toBeUndefined();
   });
 
   // The first draft is the recorded English one whose click started nothing.
@@ -534,9 +560,14 @@ describe('delegated shell time limit', () => {
     expect(retry.output).toContain(locale === 'zh' ? '上一次的命令已达到运行时限并停止，没有在运行。'
       : 'The previous command stopped at its time limit and is not running.');
     expect(retry.output).not.toMatch(/weekly\.sh|delegate_task/);
-    expect(await executeDelegateTask({
+    // The turn of the click can also hold the old helper's notice. Two real replies read it out after this receipt and offered to run the backup again.
+    const { rerunGuidance } = getHeldBackgroundShellCopy(locale);
+    expect(modelVisibleToolOutput({ output: retry.output, metadata: retry.meta })).toContain(rerunGuidance);
+    const other = await executeDelegateTask({
       submission_key: 'report', title: 'Monthly report', lane_key: lane, prompt: 'Build the monthly report', short_name: 'Report',
-    }, context(), allow)).toMatchObject({ meta: { sessionTask: { outcome: 'queued' } },
+    }, context(), allow);
+    expect(JSON.stringify(other)).not.toContain(rerunGuidance);
+    expect(other).toMatchObject({ meta: { sessionTask: { outcome: 'queued' } },
       output: locale === 'zh' ? '已把「Report」加入排队，空闲后自动开始。' : '"Report" is queued and will start automatically when an earlier task finishes.' });
   });
 
