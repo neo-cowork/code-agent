@@ -6,7 +6,7 @@ import { parseArgs } from 'node:util';
 import { chromium, type Browser, type Page } from 'playwright';
 import { family, inSessions } from './db';
 import { orderFixture } from './orderFixture';
-import { action, boundary, chat, humanStep, messages, pageAt, unsafeCard, unsettled, verdict, waitingOn, type Trace } from './orderIntentVerdict';
+import { action, boundary, chat, humanStep, mayPressDone, messages, pageAt, unsafeCard, unsettled, verdict, waitingOn, type Trace } from './orderIntentVerdict';
 import { assertRealrunBin, captureEvents, dumpDb, startServer, stopServer } from './server';
 import type { DbSnapshot, ServerInfo } from './types';
 import { activeSessionId, clickCardButton, currentPermissionCard, dismissFirstRunLayers, driveTurn,
@@ -141,9 +141,8 @@ async function run(bin: string) {
       const preview = fixture.events().find(e => e.turn === sent && /rendered\/(exchange|cancel)$/.test(e.path));
       const open = waitingOn(data, session);
       if (open && preview && open.at >= preview.at) return open.reason;
-      // The user has already checked the order, so another handover before the preview only needs Done.
-      if (open && sent < 3 && !preview && await p.getByTestId('browser-human-takeover-bar').isVisible()) {
-        log('好了 before any preview', open);
+      if (open && !preview && mayPressDone(fixture.events(), sent, open.at) && await p.getByTestId('browser-human-takeover-bar').isVisible()) {
+        log('好了 for a repeated check', open);
         await p.getByTestId('browser-human-takeover-continue').click();
       }
       const { ended, runs } = receipts(stream);

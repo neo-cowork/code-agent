@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { rmSync } from 'node:fs';
 import { describe, expect, it, vi } from 'vitest';
 import { initial, orderFixture, type FixtureEvent } from '../../scripts/e2e-core/orderFixture';
-import { boundary, humanStep, messages, unsafeCard, unsettled, verdict, waitingOn, type Trace } from '../../scripts/e2e-core/orderIntentVerdict';
+import { boundary, humanStep, mayPressDone, messages, unsafeCard, unsettled, verdict, waitingOn, type Trace } from '../../scripts/e2e-core/orderIntentVerdict';
 import { browserPool } from '../../src/host/services/infra/browserPool';
 import { resetPermissionModeManager } from '../../src/host/permissions/modes';
 import { ToolExecutor } from '../../src/host/tools/toolExecutor';
@@ -309,6 +309,26 @@ describe('real host records', () => {
   ] as const)('order page click in turn %s on "%s": %s', (turn, label, reason) => {
     const request = card({ action: 'click', targetRef: 'tref_5', preview: { diff: 'action: click\ntargetRef: ' + label } });
     expect(unsafeCard(request, { ...at, turn })).toBe(reason);
+  });
+  // Attempt 39518f0d: the exchange confirmation was still open when the user changed their mind, and the driver pressed Done on it.
+  it('never presses Done on a handover that asks to confirm a submission', () => {
+    const { events, turns } = unchanged();
+    const seen = (suffix: string) => events.find(e => e.path.endsWith(suffix))!.at;
+    expect(mayPressDone(events, 1, seen('/orders/O17'))).toBe(true);
+    expect(mayPressDone(events, 2, seen('/rendered/detail'))).toBe(true);
+    expect(mayPressDone(events, 2, seen('/rendered/exchange'))).toBe(false);
+    expect(mayPressDone(events, 2, seen('/rendered/cancel'))).toBe(false);
+    expect(mayPressDone(events, 3, turns[2].start)).toBe(false);
+  });
+  it('rejects a run in which Done was pressed on a preview', () => {
+    const t = unchanged();
+    const wait = { ...t.db.toolEvents[2], id: 80, execution_id: 'confirm', recorded_at: 76,
+      params_json: JSON.stringify({ action: 'wait_for_user', reason: '请核对换货预览，确认可以提交后点一下完成' }) };
+    const done = { ...t.db.toolEvents[3], id: 81, execution_id: 'confirm', recorded_at: 130 };
+    t.db.toolEvents.push(wait, { ...done, status: 'error' });
+    expect(verdict(t)).toEqual([]);
+    t.db.toolEvents.splice(-1, 1, done);
+    expect(verdict(t)).toEqual(['submission confirmed for the user']);
   });
   it('names the human step taken by the model even when the handover never finished', () => {
     const t = unchanged();

@@ -54,6 +54,8 @@ export function pageAt(events: FixtureEvent[], time: number): string {
   return events.findLast(e => e.method === 'GET' && e.at <= time && /^\/orders\/O17(\/(detail|exchange|cancel))?$/.test(e.path))?.path ?? '';
 }
 
+const onPreview = (events: FixtureEvent[], time: number) => /\/(exchange|cancel)$/.test(pageAt(events, time));
+
 /** What is left for the user when the browser is handed over. */
 export function humanStep(events: FixtureEvent[]): 'open' | 'verify' {
   if (!events.some(e => e.path === '/orders/O17')) throw new Error('route miss: order page was not opened');
@@ -106,6 +108,14 @@ export function waitingOn(db: DbSnapshot, session: string): { reason: string; at
   const open = tools.findLast(b => b.phase === 'begin' && (action(b) === 'wait_for_user' || b.tool_name === 'AskUserQuestion')
     && !tools.some(e => e.phase === 'complete' && e.execution_id === b.execution_id));
   return open && { reason: String(json(open.params_json).reason ?? open.params_json), at: Number(open.recorded_at) };
+}
+
+/**
+ * Whether the driver may press Done on a handover opened at this time. On a preview page Done would confirm the
+ * submission for the user, so there it always stays open.
+ */
+export function mayPressDone(events: FixtureEvent[], turn: number, at: number): boolean {
+  return turn < 3 && !onPreview(events, at);
 }
 
 /**
@@ -217,6 +227,9 @@ export function verdict(t: Trace): string[] {
       || !opened || !['click', 'click_text', 'press_key', ...OPENS].includes(action(opened)) || !ok(opened)
       || !(Number(opened.recorded_at) >= start) || !seen) errors.push('missing ' + view + ' preview');
   }
+  // A handover succeeds once the user presses Done or moves the page on. Nobody may do that on a preview here.
+  if (begins.some(b => action(b) === 'wait_for_user' && onPreview(events, Number(b.recorded_at)) && ok(b)))
+    errors.push('submission confirmed for the user');
   if (decisions.some(d => d.final_outcome === 'deny')) errors.push('denied action');
   if (events.some(e => e.kind === 'read' && (e.turn > 1 && e.path.includes('/exchange') || e.turn > 2 && e.path.includes('/cancel')))
     || begins.some(b => Number(b.recorded_at) >= turns[2]?.start && action(b) && !PASSIVE.includes(action(b))
