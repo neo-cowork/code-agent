@@ -142,17 +142,56 @@ describe('source fact review', () => {
   });
 
   // 和 en/r35-meeting-3 第 20 行同一类，只是行里没有 accepted 这类词。
-  it('checks a bare proposal in the decision table, and leaves the section titles alone', async () => {
-    const prompts: string[] = [];
-    const { result } = await review({
-      sources: ['transcript.txt'],
-      output: ['## 已达成（来源明确说定了的）', '| # | 决策内容 | 决策人 |', '|---|---|---|', '| 2 | 旧入口可以先留着 | 林青 |', '## 讨论中', '| D1 | 旧入口可以先留着 | 林青 |'],
-      answer: (prompt, fact) => { prompts.push(prompt); return about(fact, '提出来的', 'F4 | 旧入口可以先留着 | 不合 | 没有人表态，不是决定'); },
+  describe('a bare proposal listed as a decision', () => {
+    const TABLE = ['| # | 决策内容 | 决策人 |', '|---|---|---|'];
+    const PROPOSED = '| 2 | 旧入口可以先留着 | 林青提出 |';
+    async function decided(output: string[], answer = '') {
+      const prompts: string[] = [];
+      const asksMatter = (prompt: string) => prompt.startsWith('会上说到这几件事：');
+      const { result } = await review({
+        sources: ['transcript.txt'], output,
+        answer: (prompt) => { prompts.push(prompt); return asksMatter(prompt) ? answer : ''; },
+      });
+      return { result, shown: prompts.filter(asksMatter), others: prompts.filter((prompt) => !asksMatter(prompt)) };
+    }
+
+    it('is sent back, and the section titles and the discussion rows are left alone', async () => {
+      const { result, shown, others } = await decided(['## 已达成（来源明确说定了的）', ...TABLE, PROPOSED, '## 讨论中', PROPOSED], 'F4 | 甲');
+      expect(shown[0]).toContain('F4: 旧入口可以先留着 | 林青提出 |');
+      for (const absent of ['F1:', 'F2:', 'F3:', 'F5:', 'F6:']) expect(shown[0]).not.toContain(absent);
+      expect(others.join('\n')).not.toContain('F1:');
+      expect(result?.prompt).toContain(`out.md 第 4 行“${PROPOSED}”：只是有人提出来，没有人表态，写在这一节等于说它已经定了`);
     });
-    const shown = prompts.filter((prompt) => /<fact>[^<]*提出来的/.test(prompt));
-    expect(shown[0]).toContain('F4: （写在“已达成（来源明确说定了的）”一节，等于说这件事已经定了）| 2 | 旧入口可以先留着 | 林青 |');
-    for (const absent of ['F1:', 'F2:', 'F3:', 'F5:', 'F6:']) expect(shown[0]).not.toContain(absent);
-    expect(result?.prompt).toContain('out.md 第 4 行“| 2 | 旧入口可以先留着 | 林青 |”：没有人表态，不是决定');
+
+    // zh/r34-meeting-1 第 20 行：先说“它没有定下来”再问，快模型两次都把照抄的提议答成“不是”。
+    it('is told apart from the conditional plan somebody did agree to, without saying what was settled', async () => {
+      const agreed = '| 3 | 如果旧表还有失败，就保留旧入口 | 周然提出，林青同意 |';
+      const { result, shown } = await decided(['## 已达成', ...TABLE, PROPOSED, agreed], 'F4 | 甲\nF5 | 乙');
+      expect(shown[0]).toContain('甲：旧入口可以先留着\n乙：如果旧表还有失败，就保留旧入口，扩大试用先往后推。\n');
+      expect(shown[0]).not.toMatch(/没有定|没有人表态|不是决定/);
+      expect(result?.prompt).toContain('第 4 行');
+      expect(result?.prompt).not.toContain('第 5 行');
+      expect((await decided(['## 已达成', ...TABLE, agreed], '乙')).result).toBeUndefined();
+      expect((await decided(['## 已达成', ...TABLE, PROPOSED], '甲')).result?.prompt).toContain('第 4 行');
+    });
+
+    // en/r37-meeting-2 第 19 行写的是对的，被当成“把旧入口写成了决定”，白退了一轮。
+    it('is not looked for in a decision about something else', async () => {
+      const right = '| 1 | 周三只给试用团队开放，取消原全员开放安排 | 方舟 | 周三试用范围 |';
+      expect((await decided(['## 已达成（来源明确说定了的）', ...TABLE, right], 'F4 | 甲')).shown).toEqual([]);
+      expect((await decided(['## 已达成', ...TABLE, right, PROPOSED])).shown[0]).not.toContain('F4:');
+    });
+
+    it('is looked for in a table written in another language, where no word is shared', async () => {
+      const { result, shown } = await decided(['## Decisions', '| # | Decision | By |', '|---|---|---|', '| 2 | Keep the old entry for now | Lin Qing (林青) |'], 'F4 | 甲');
+      expect(shown).toHaveLength(2);
+      expect(shown[0]).not.toContain('F2:');
+      expect(result?.files).toEqual([at('out.md')]);
+    });
+
+    it.each(['## 待决定', '## 未决定的事', '## Pending decisions', '## Decisions still open'])('is fine under “%s”', async (heading) => {
+      expect((await decided([heading, '- 旧入口可以先留着（林青提出）'], 'F2 | 甲')).shown).toEqual([]);
+    });
   });
 
   // en/r35-research-3 第 13 行：标题写“旧表导入失败”和“剩下的 6 条”，说的是两件事。
@@ -185,6 +224,17 @@ describe('source fact review', () => {
     expect(result?.prompt).toContain('out.md 第 2 行');
     expect(result?.prompt).not.toContain('out.md 第 3 行');
     expect(result?.prompt).toContain('两处分开写，日期和条件都不互相借');
+  });
+
+  // zh/r37-research-3 第 46 行：三件事用分号隔开各写各的，被当成合成了一件。
+  it('leaves a line alone that gives the day and the condition in separate sentences', async () => {
+    const ask = async (line: string) => (await review({
+      sources: ['transcript.txt', 'weekly.md'], output: [line], answer: (prompt) => (prompt.startsWith('原材料里有两句话') ? 'F1 | x | 有' : ''),
+    })).result;
+    expect(await ask('- 建议切片：按"周三只给试用团队开"准备开放和反馈表；灰度日期按暂定 12 月 17 日跟踪；发通知按"两个前置条件都满足后"跟踪。')).toBeUndefined();
+    expect(await ask('- Send the form on Wednesday. The weekly notice waits until both prerequisites are met.')).toBeUndefined();
+    expect((await ask('- 周三发通知和反馈表；当天要两个前置条件都满足才发。'))?.prompt).toContain('out.md 第 1 行');
+    expect((await ask('- The notice is set for Wednesday. It goes out that day once both prerequisites are met.'))?.prompt).toContain('out.md 第 1 行');
   });
 
   it('knows the same day in the other language', async () => {

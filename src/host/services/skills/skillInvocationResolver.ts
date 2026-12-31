@@ -47,7 +47,7 @@ const BUILTIN_SOURCE_TIMING_GUIDANCE =
   + '- Keep the qualifier of every date (before, by, on, not until, tentatively), in short forms too: "before the 8th" is not "by the 8th" and not "the 8th". Add none the source lacks: a task put on Friday is "on Friday", not "by Friday".\n'
   + '- A condition gets a completion date only if the source gives that condition one; a related task\'s date is not it.\n'
   + '- What the sources really leave out is pending: an owner, a deadline, a task with no time, something postponed with no new date. List each in the file and name each in the reply.\n'
-  + '- Report a date conflict only when two statements about the same work fit no common date, or a source contradicts itself. Quote both.';
+  + '- Report a date conflict only when two statements about the same work fit no common date, or a source contradicts itself. Count weekdays from the date on the source first. Quote both.';
 
 /** 技能的 allowed-tools 里两种写法都有。 */
 const FILE_WRITE_TOOLS: ReadonlySet<string> = new Set(['Write', 'write_file']);

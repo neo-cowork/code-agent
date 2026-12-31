@@ -16,6 +16,7 @@ import { SOURCE_FACT_REVIEW } from '../../../shared/constants';
 import { quickTask } from '../../model/quickModel';
 import { createLogger } from '../../services/infra/logger';
 import { readDeliverableText } from './deliverablePlaceholderScan';
+import { EN_MONTHS } from './sourceDays';
 import { collectTurnSourceNotes } from './sourceNotesAttachment';
 import type { SourceNote, SourceNoteKind } from './sourceReadingNotes';
 
@@ -64,6 +65,8 @@ const TABLE_RULE_RE = /^\s*\|?(?:\s*:?-{3,}:?\s*\|?)+\s*$/u;
 const HEADING_RE = /^#{1,6}\s+(\S.*)$/u;
 /** 放进这种小节就等于说它定了：决策表里直接写“保留旧入口”，行里不会再有“同意”“共识”这类词。 */
 const DECIDED_SECTION_RE = /已(?:达成|决定|定)|决策|决定|定下|\b(?:decisions?|decided|agreed|settled)\b/iu;
+const UNDECIDED_SECTION_RE = /[未待没]|讨论|\b(?:not|pending|open|needed|to be)\b/iu;
+const isDecidedSection = (title = ''): boolean => DECIDED_SECTION_RE.test(title) && !UNDECIDED_SECTION_RE.test(title);
 
 /** 材料没给的时间，回复必须点出来。 */
 const OMISSION_KINDS: ReadonlySet<SourceNoteKind> = new Set(['no_time', 'no_new_date']);
@@ -78,6 +81,19 @@ const CONTRADICTION_PROMPT = `<fact> 是从原材料里按原文算出来的一�
 每行都要答，格式固定，不要别的文字：
 行号 | 抄这一行里说到它的那几个字 | 合 或 不合 | 不合时写哪里相反`;
 
+/**
+ * 写在“已达成”一节的行另外问，只问讲的是哪件事，不提定没定：
+ * 用上面那种问法，快模型把同一节里别的决定也说成和提议相反（en/r37-meeting-2，白退了一轮）；
+ * 先说明“它没有定下来”再问，它又会因为没定，把原样抄进去的提议答成“不是”。
+ */
+const matterPrompt = (matters: readonly string[]) => `会上说到这几件事：
+${matters.map((matter, index) => `${MATTER_NAMES[index]}：${matter}`).join('\n')}
+下面每一行讲的是其中哪一件？只看讲的是什么事，换了说法、翻译成别的语言都算同一件；带条件和不带条件的是两件。
+两件都讲到了，就都写上。讲的是别的事，写“别的”。
+每行都要答，格式固定，不要别的文字：
+行号 | ${matters.map((_, index) => MATTER_NAMES[index]).join(' 或 ')} 或 别的`;
+const MATTER_NAMES = ['甲', '乙', '丙', '丁', '戊', '己'];
+
 const OMISSION_PROMPT = `<fact> 是从原材料里按原文算出来的一处事实，一定是对的。<reply> 是发给用户的回复，每行开头是行号。
 找出 <reply> 里有没有哪一行告诉了用户：这件事的时间（或新日期）材料里没有、还没定。用任何说法、任何语言都算，比如“时间没写”“待定”“no date given”，列在待定清单里也算，和别的事合在一起说也算。只提到这件事、没说时间没定的，不算。
 有这样的行，只写那一行的行号。
@@ -85,7 +101,11 @@ const OMISSION_PROMPT = `<fact> 是从原材料里按原文算出来的一处事
 
 const CONDITION_RE = /条件|满足|[完好后]再|[之以]后|无误|\b(?:prerequisites?|conditions?|once|until|after|when|only if)\b/iu;
 
-/** 两件叫法相近的事被合成了一件。只问同时写着那天和条件的行。 */
+/** 用分号、句号隔开的几句各说各的，不算合在一起；后一句说“当天”“that day”，才是接着前一句那天说。 */
+const SENTENCE_BREAK_RE = /[；;。]|\.\s/u;
+const THAT_DAY_RE = /当天|当日|那天|同一天|\b(?:that|the same) day\b/iu;
+
+/** 两件叫法相近的事被合成了一件。只问同一句里既有那天又有条件的行。 */
 const mergedPrompt = ({ conditional, dated, date }: NonNullable<SourceNote['pair']>) => `原材料里有两句话，叫法相近，没有说是不是同一件事：
 甲：${conditional}
 乙：${dated}
@@ -96,7 +116,6 @@ const mergedPrompt = ({ conditional, dated, date }: NonNullable<SourceNote['pair
 每行都要答，格式固定，不要别的文字：
 行号 | 抄下合在一起的那几个字 | 有 或 没有`;
 
-const EN_MONTHS = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
 const WEEKDAYS = [['一', 'mon'], ['二', 'tue'], ['三', 'wed'], ['四', 'thu'], ['五', 'fri'], ['六', 'sat'], ['[日天]', 'sun']];
 
 /** 同一天在成品里的几种写法：周三和 Wednesday，12 月 17 日、12-17、12/17 和 Dec 17。 */
@@ -161,10 +180,14 @@ function isVerbatim(line: string, original: string): boolean {
   return pairs.filter((pair) => written.includes(pair)).length / pairs.length >= SOURCE_FACT_REVIEW.QUOTE_SIMILARITY;
 }
 
+/** “行号 | 抄的几个字 | 判断”，一行一格格拆开。 */
+function verdictRows(answer: string): string[][] {
+  return answer.split('\n').map((row) => row.split('|').map((cell) => cell.trim())).filter((cells) => cells.length >= 2);
+}
+
 function parseContradictions(answer: string, lines: ReadonlyMap<string, OutputLine>, note: SourceNote): Map<string, string> {
   const hits = new Map<string, string>();
-  for (const row of answer.split('\n')) {
-    const cells = row.split('|').map((cell) => cell.trim());
+  for (const cells of verdictRows(answer)) {
     const verdict = cells.lastIndexOf('不合');
     const line = lines.get(cells[0] ?? '');
     if (!line || verdict < 1) continue;
@@ -197,30 +220,47 @@ async function twoOfThree(
   });
 }
 
-const listedAsDecided = (line: OutputLine): boolean => DECIDED_SECTION_RE.test(line.section ?? '') && /\p{L}/u.test(line.text);
-
 /** 谁提的、谁同意的写在正文里；小标题和表头只是栏目名（“已达成”“决策人”），不单独拿来核。 */
 function mayContradict(line: OutputLine, note: SourceNote, about: RegExp): boolean {
-  if (note.kind === 'not_done') {
-    return about.test(line.text) && (sameCount(note)?.test(line.text.replace(LIST_NUMBER_RE, '')) ?? true) && !isVerbatim(line.text, note.original);
-  }
-  if (line.section === '') return false;
-  return (note.kind === 'proposal' && listedAsDecided(line)) || (about.test(line.text) && !isVerbatim(line.text, note.original));
+  if (isVerbatim(line.text, note.original) || !about.test(line.text)) return false;
+  return note.kind === 'not_done' ? (sameCount(note)?.test(line.text.replace(LIST_NUMBER_RE, '')) ?? true) : line.section !== '';
 }
 
 function contradictionsOf(note: SourceNote, notes: readonly SourceNote[], all: readonly OutputLine[], about: RegExp, ask: AskModel, signal: AbortSignal): Promise<SourceFactIssue[]> {
-  const lines = all.filter((line) => mayContradict(line, note, about))
-    .map((line) => (note.kind === 'proposal' && listedAsDecided(line) ? { ...line, shown: `（写在“${line.section}”一节，等于说这件事已经定了）${line.text}` } : line));
+  const lines = all.filter((line) => mayContradict(line, note, about));
   const byId = new Map(lines.map((line) => [line.id, line]));
   return twoOfThree(note, lines, ask, signal, `${CONTRADICTION_PROMPT}\n\n${factBlock(note, notes)}`, (answer) => parseContradictions(answer, byId, note));
 }
 
+const HAN_PAIR_RE = /(?=(\p{Script=Han}{2}))/gu;
+
+/** 以哪种文字为主：英文行里括注的中文人名不算。 */
+const mostlyHan = (text: string): boolean => (text.match(/\p{Script=Han}/gu)?.length ?? 0) >= (text.match(/[a-z]/giu)?.length ?? 0);
+
+/** 两边都是中文时，说的是同一件事就总有两个连着的字相同；语言不同就看不出来，照样去问。 */
+function mayBeSameMatter(line: string, proposed: string): boolean {
+  if (!mostlyHan(proposed) || !mostlyHan(line)) return true;
+  return [...proposed.matchAll(HAN_PAIR_RE)].some((match) => line.includes(match[1]));
+}
+
+/** 只有人提、没有人接话的事，被列成了决定。 */
+function listedAsDecided(note: SourceNote, proposed: string, notes: readonly SourceNote[], all: readonly OutputLine[], ask: AskModel, signal: AbortSignal): Promise<SourceFactIssue[]> {
+  const lines = all.filter((line) => isDecidedSection(line.section) && /\p{L}/u.test(line.text) && mayBeSameMatter(line.text, proposed))
+    .map((line) => ({ ...line, shown: line.text.replace(LIST_NUMBER_RE, '') }));
+  const others = notes.filter((other) => other !== note && other.source === note.source).flatMap(({ matter }) => matter ?? []);
+  const matters = [...new Set([proposed, ...others])].slice(0, MATTER_NAMES.length);
+  // 只有一行时，快模型有时只写“甲”，不写行号。
+  const rows = (answer: string) => (lines.length === 1 && !answer.includes('|') ? [[lines[0].id, answer]] : verdictRows(answer));
+  return twoOfThree(note, lines, ask, signal, matterPrompt(matters), (answer) => new Map(rows(answer)
+    .filter((cells) => cells[1].includes(MATTER_NAMES[0])).map((cells) => [cells[0], '只是有人提出来，没有人表态，写在这一节等于说它已经定了'])));
+}
+
 function mergedEventsOf(note: SourceNote, pair: NonNullable<SourceNote['pair']>, all: readonly OutputLine[], ask: AskModel, signal: AbortSignal): Promise<SourceFactIssue[]> {
   const day = sameDay(pair.date);
-  const lines = day ? all.filter((line) => day.test(line.text) && CONDITION_RE.test(line.text)) : [];
-  return twoOfThree(note, lines, ask, signal, mergedPrompt(pair), (answer) => new Map(answer.split('\n')
-    .map((row) => row.split('|').map((cell) => cell.trim()))
-    .flatMap((cells) => (cells.length >= 2 && cells.at(-1) === '有' ? [[cells[0], '把材料里分开写的两件事合成了一件，日期和条件借到了一起'] as const] : []))));
+  const lines = day ? all.filter((line) => day.test(line.text) && line.text.split(SENTENCE_BREAK_RE)
+    .some((part) => CONDITION_RE.test(part) && (day.test(part) || THAT_DAY_RE.test(part)))) : [];
+  return twoOfThree(note, lines, ask, signal, mergedPrompt(pair), (answer) => new Map(verdictRows(answer)
+    .filter((cells) => cells.at(-1) === '有').map((cells) => [cells[0], '把材料里分开写的两件事合成了一件，日期和条件借到了一起'])));
 }
 
 async function omissionOf(note: SourceNote, reply: string, ask: AskModel, signal: AbortSignal): Promise<SourceFactIssue[]> {
@@ -272,8 +312,14 @@ async function reviewAgainstSourceNotes(input: {
 
   const jobs = input.notes.flatMap((note) => {
     const about = REVIEWED_LINES[note.kind];
-    if (about) return [() => contradictionsOf(note, input.notes, all, about, ask, input.signal)];
     const { pair } = note;
+    const proposed = note.kind === 'proposal' ? note.matter : undefined;
+    if (about) {
+      return [
+        () => contradictionsOf(note, input.notes, all, about, ask, input.signal),
+        ...(proposed ? [() => listedAsDecided(note, proposed, input.notes, all, ask, input.signal)] : []),
+      ];
+    }
     if (pair) return [() => mergedEventsOf(note, pair, all, ask, input.signal)];
     return OMISSION_KINDS.has(note.kind) && reply ? [() => omissionOf(note, reply, ask, input.signal)] : [];
   }).slice(0, SOURCE_FACT_REVIEW.MAX_FACTS);

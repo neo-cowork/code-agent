@@ -49,7 +49,7 @@ describe('writing from source files', () => {
     expect(guidance).toContain('only if the source gives that condition one');
     // 真缺的、真冲突的照样要报
     expect(guidance).toMatch(/really leave out is pending: an owner, a deadline, a task with no time, something postponed with no new date\. List each in the file and name each in the reply/);
-    expect(guidance).toContain('Report a date conflict only when two statements about the same work fit no common date, or a source contradicts itself');
+    expect(guidance).toContain('Report a date conflict only when two statements about the same work fit no common date, or a source contradicts itself. Count weekdays from the date on the source first');
     expect(guidance).toContain('do not say whether they mean the same event, say just that; it is not a conflict');
   });
 

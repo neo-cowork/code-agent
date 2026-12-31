@@ -10,6 +10,8 @@
 // 不调用模型，也不改原文。
 // ============================================================================
 
+import { daysOverlap, dayRange, documentDay, type DateMeaning, type DayRange } from './sourceDays';
+
 /** 一次读到的材料。name 是给模型看的文件名，也用来指代来源。 */
 export interface SourceText {
   name: string;
@@ -18,7 +20,7 @@ export interface SourceText {
 
 export type SourceNoteKind =
   | 'agreement' | 'proposal' | 'arrangement' | 'prerequisite' | 'event_timing' | 'undated' | 'look_alike'
-  | 'date' | 'not_done' | 'no_time' | 'follow_up' | 'no_new_date';
+  | 'date' | 'same_work' | 'not_done' | 'no_time' | 'follow_up' | 'no_new_date';
 
 export interface SourceNote {
   kind: SourceNoteKind;
@@ -31,6 +33,8 @@ export interface SourceNote {
   speaker?: string;
   /** look_alike 才有：带条件的那句，和另一份材料里带日期的那句 */
   pair?: { conditional: string; dated: string; date: string };
+  /** proposal 和 agreement 才有：提出来的那一句，或者被同意的那一句 */
+  matter?: string;
   /** 只给收尾核对用：材料里和这一条挨得很近、但同样是对的事，成品照着写不能算写反 */
   alsoTrue?: string;
 }
@@ -181,7 +185,7 @@ function agreementNotes(copy: NoteCopy, lines: readonly SourceLine[]): DraftNote
     if (agreed && previous && previous.speaker !== entry.speaker) {
       const conditional = IF_RE.test(previous.body) || EVENT_RE.test(previous.body);
       notes.push({
-        kind: 'agreement', line: entry.line,
+        kind: 'agreement', line: entry.line, matter: previous.body,
         text: copy.agreement(speakerTag(entry), agreed[1], speakerTag(previous), quote(previous.body), entry.speaker ?? '', conditional),
         alsoTrue: alsoSaid(entry, turns),
       });
@@ -190,7 +194,7 @@ function agreementNotes(copy: NoteCopy, lines: readonly SourceLine[]): DraftNote
     const proposed = sentences(entry.body).find((sentence) => PROPOSAL_RE.test(sentence));
     const answered = next && next.speaker !== entry.speaker && AGREEMENT_RE.test(next.body);
     if (proposed && !answered && !takenUpLater(proposed, entry.speaker, turns.slice(index + 1))) {
-      notes.push({ kind: 'proposal', line: entry.line, text: copy.proposal(
+      notes.push({ kind: 'proposal', line: entry.line, matter: proposed, text: copy.proposal(
         quote(proposed), speakerTag(entry), entry.speaker ?? '',
         turns.slice(index + 1).find((turn) => turn.speaker === entry.speaker && AGREEMENT_RE.test(turn.body))?.line,
       ) });
@@ -239,8 +243,6 @@ function conditionNotes(copy: NoteCopy, lines: readonly SourceLine[], others: re
   }));
 }
 
-type DateMeaning = 'inclusive' | 'before' | 'earliest' | 'tentative';
-
 function dateMeaning(clause: string, sentence: string, day: string): DateMeaning | null {
   const before = clause.slice(0, clause.indexOf(day));
   const after = clause.slice(clause.indexOf(day) + day.length);
@@ -248,6 +250,54 @@ function dateMeaning(clause: string, sentence: string, day: string): DateMeaning
   if (/^\s*(?:之|以)?前/u.test(after) || /\bbefore\s*$/iu.test(before)) return 'before';
   if (/^\s*才/u.test(after) || /\bnot until\s*$/iu.test(before)) return 'earliest';
   return /暂定|暂时定|初步定|\btentative(?:ly)?\b/iu.test(clause) ? 'tentative' : null;
+}
+
+/** 说的是已经过去的安排，不是还要做的事。 */
+const PAST_RE = /昨天|原来|原本|原定|上(?:周|个?月)|\b(?:yesterday|originally|last (?:week|month))\b/iu;
+
+interface DatedWork {
+  source: string;
+  line: number;
+  person: string;
+  said: string;
+  day: string;
+  range: DayRange;
+}
+
+/** 写明了是谁、哪天做的事。逐字稿里要说话人说“我”，周报里要以这个人的名字开头。 */
+function datedWork(source: SourceText, people: ReadonlySet<string>): DatedWork[] {
+  const base = documentDay(source.text);
+  if (base === undefined) return [];
+  return parseLines(source.text).flatMap((entry) => sentences(entry.body).filter((sentence) => !IF_RE.test(sentence) && !PAST_RE.test(sentence))
+    .flatMap((sentence) => clauses(sentence).flatMap((said): DatedWork[] => {
+      const day = DATE_RE.exec(said)?.[0];
+      const person = entry.speaker && /我(?!们)|\bi\b/iu.test(said) ? entry.speaker : [...people].find((name) => said.startsWith(name));
+      const range = day && person ? dayRange(day, dateMeaning(said, sentence, day), base) : undefined;
+      return day && person && range ? [{ source: source.name, line: entry.line, person, said, day, range }] : [];
+    })));
+}
+
+/** 两处都说到的那件东西：最长的一段相同的话。只有“完成”“需要”这类词相同的，看不出是一件事。 */
+function sharedMatter(left: DatedWork, right: DatedWork): string | undefined {
+  const [a, b] = [left, right].map(({ said, day, person }) => said.replace(day, ' ').replace(person, ' ').toLowerCase());
+  for (let length = Math.min(a.length, b.length, MAX_QUOTE_CHARS); length >= 2; length -= 1) {
+    for (let start = a.length - length; start >= 0; start -= 1) {
+      const run = a.slice(start, start + length);
+      if (/^\p{Script=Han}+$/u.test(run) && b.includes(run) && !FUNCTION_WORDS.has(run)) return run.replace(/^[把将](?=..)/u, '');
+    }
+  }
+  const words = new Set(b.match(/\b[a-z]{5,}\b/gu));
+  return a.match(/\b[a-z]{5,}\b/gu)?.filter((word) => words.has(word) && !FUNCTION_WORDS.has(word)).sort((one, other) => other.length - one.length)[0];
+}
+
+/** 同一个人的同一件事在两份材料里各有日子：对不对得上由这里算好，不留给模型去数周几。 */
+function sameWorkNotes(copy: NoteCopy, source: SourceText, others: readonly SourceText[]): DraftNote[] {
+  const people = new Set([source, ...others].flatMap(({ text }) => parseLines(text).flatMap(({ speaker }) => speaker ?? [])));
+  const elsewhere = others.flatMap((other) => datedWork(other, people));
+  return datedWork(source, people).flatMap((here) => elsewhere.filter(({ person }) => person === here.person).flatMap((there): DraftNote[] => {
+    const word = sharedMatter(here, there);
+    return word ? [{ kind: 'same_work', line: here.line, text: copy.sameWork(here, there, word, daysOverlap(here.range, there.range)) }] : [];
+  }));
 }
 
 function dateNotes(copy: NoteCopy, lines: readonly SourceLine[]): DraftNote[] {
@@ -288,7 +338,7 @@ function missingTimeNotes(copy: NoteCopy, lines: readonly SourceLine[], sources:
   }));
 }
 
-type DraftNote = Pick<SourceNote, 'kind' | 'line' | 'text' | 'pair' | 'alsoTrue'>;
+type DraftNote = Pick<SourceNote, 'kind' | 'line' | 'text' | 'pair' | 'matter' | 'alsoTrue'>;
 
 interface NoteCopy {
   agreement(who: string, word: string, previous: string, said: string, name: string, conditional: boolean): string;
@@ -299,6 +349,7 @@ interface NoteCopy {
   undated(said: string, date: string): string;
   lookAlike(conditional: string, mention: OtherMention, said: string): string;
   date(said: string, meaning: DateMeaning): string;
+  sameWork(here: DatedWork, there: DatedWork, word: string, fits: boolean): string;
   notDone(said: string): string;
   failedElsewhere(mention: OtherMention, said: string): string;
   noTime(said: string, about?: string): string;
@@ -320,6 +371,9 @@ const ZH_COPY: NoteCopy = {
     earliest: '是最早那天，英文写 not until',
     tentative: '还没定死，每次提到都带“暂定”，英文写 tentatively',
   }[meaning]}。`,
+  sameWork: (here, there, word, fits) => `${quote(here.said)}和 ${there.source} 第 ${there.line} 行${quote(there.said)}都是${here.person}的事，都说到“${word}”。${
+    [here, there].map(({ day, range }) => (range.resolved ? `按材料上的日期算，“${day}”是 ${range.resolved}。` : '')).join('')}${
+    fits ? '两处对得上，不是冲突。' : '没有哪一天能同时满足这两处。说的是同一项工作，就是日期冲突：文件和回复都写明两处对不上，两处原话都列出来。'}`,
   notDone: (said) => `${said}是还没做，这份材料没有说它失败或有问题。写成“还没测/还没做”，下一步是把它做完，不是查原因。`,
   failedElsewhere: (mention, said) => `说没成功的是 ${mention.name} 第 ${mention.line} 行${said}，材料没说和这里是不是同一批。`,
   noTime: (said, about) => `${said}${about ? `（说的是${about}）` : ''}没有写时间。别处也没写的话，文件和回复都要说没给时间。`,
@@ -341,6 +395,9 @@ const EN_COPY: NoteCopy = {
     earliest: 'that is the earliest day, so write "not until"',
     tentative: 'not final, so write "tentatively" every time you mention it',
   }[meaning]}.`,
+  sameWork: (here, there, word, fits) => `${quote(here.said)} and ${there.source} line ${there.line}, ${quote(there.said)}, are both about ${here.person} and mention "${word}".${
+    [here, there].map(({ day, range }) => (range.resolved ? ` Counting from the date on the source, "${day}" is ${range.resolved}.` : '')).join('')} ${
+    fits ? 'The two fit together; this is not a conflict.' : 'No single day satisfies both. If they are the same work, this is a date conflict: say in the file and in the reply that the two do not match, and quote both.'}`,
   notDone: (said) => `${said} has not been done yet; this source does not say it failed or has a problem. The next step is to do it, not to find a cause.`,
   failedElsewhere: (mention, said) => ` What did not work is in ${mention.name} line ${mention.line}, ${said}; the sources do not say whether it is the same set.`,
   noTime: (said, about) => `${said}${about ? ` (about ${about})` : ''} gives no time. If no other place gives one either, say so in the file and in the reply.`,
@@ -369,6 +426,7 @@ export function buildSourceReadingNotes(source: SourceText, others: readonly Sou
     ...agreementNotes(copy, lines),
     ...conditionNotes(copy, lines, comparable),
     ...dateNotes(copy, lines),
+    ...sameWorkNotes(copy, source, comparable),
     ...statusNotes(copy, lines, comparable),
     ...missingTimeNotes(copy, lines, [source, ...comparable]),
   ].sort((left, right) => left.line - right.line)).map((note) => {

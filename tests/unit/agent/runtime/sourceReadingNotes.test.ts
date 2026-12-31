@@ -108,6 +108,63 @@ describe('facts taken from a weekly report', () => {
   });
 });
 
+// zh/r37-research-control：周报写许宁 12 月 15 日前导完，会上说周四才能导完，简报写成“材料也没说是否一致”。
+describe('the same work dated in two sources', () => {
+  const PLAN = '# 采购系统切换周报｜2026-12-07 至 2026-12-11\n\n- 唐薇在 12 月 16 日前发出清洗好的清单。\n- 许宁在 12 月 15 日前完成测试库导入，清单核对无误后再发停用说明。\n';
+  const talk = (...lines: string[]) => ({ name: 'talk.txt', text: ['采购系统切换讨论｜2026-12-11', '', ...lines, '[00:09:00] 罗川：行。', '[00:09:05] 许宁：好。', '[00:09:10] 唐薇：散会。'].join('\n') });
+  const sameWork = (line: string, plan = PLAN) => only(talk(line), 'same_work', [{ name: 'plan.md', text: plan }]);
+
+  it('works out the weekday and says that no day satisfies both', () => {
+    expect(sameWork('[00:00:21] 许宁：好。测试库我周四才能导完。')).toEqual([
+      '“测试库我周四才能导完”和 plan.md 第 4 行“许宁在 12 月 15 日前完成测试库导入”都是许宁的事，都说到“测试库”。按材料上的日期算，“周四”是 2026-12-17。没有哪一天能同时满足这两处。说的是同一项工作，就是日期冲突：文件和回复都写明两处对不上，两处原话都列出来。',
+    ]);
+  });
+
+  it('says so when the two fit, whichever file is read first', () => {
+    for (const notes of [only(transcript, 'same_work', [weekly]), only(weekly, 'same_work', [transcript])]) {
+      expect(notes).toEqual([
+        expect.stringMatching(/都是周然的事，都说到“样例”。按材料上的日期算，“周一”是 2026-12-14。两处对得上，不是冲突。$/),
+        expect.stringMatching(/都是林青的事，都说到“回退指引”。按材料上的日期算，“周二”是 2026-12-15。两处对得上，不是冲突。$/),
+      ]);
+    }
+  });
+
+  it.each([
+    ['the last day itself is not “before” it', '测试库我下周二导完。', '没有哪一天能同时满足'],
+    ['the day before it is', '测试库我下周一导完。', '两处对得上'],
+    ['a full date needs no working out', '测试库我 12 月 16 日导完。', '没有哪一天能同时满足'],
+  ])('%s', (_title, said, verdict) => {
+    expect(sameWork(`[00:00:21] 许宁：${said}`)).toEqual([expect.stringContaining(verdict)]);
+  });
+
+  it('counts across the turn of the year', () => {
+    const plan = '# 计划｜2026-12-30\n\n- 许宁在 1 月 5 日前完成测试库导入。\n';
+    const source = { name: 'talk.txt', text: '会议｜2026-12-30\n\n[00:01] 许宁：测试库我周四导完。\n[00:02] 罗川：行。\n[00:03] 许宁：好。\n' };
+    expect(only(source, 'same_work', [{ name: 'plan.md', text: plan }])).toEqual([expect.stringMatching(/“周四”是 2026-12-31。两处对得上/)]);
+  });
+
+  it.each([
+    ['another person', '[00:00:21] 唐薇：测试库我周四才能导完。'],
+    ['another matter', '[00:00:21] 许宁：停车证我周四才能拿到。'],
+    ['a plan that depends on something', '[00:00:21] 许宁：如果清单晚了，测试库我周四才能导完。'],
+    ['a plan that was already dropped', '[00:00:21] 许宁：测试库我原来说周四导完。'],
+    ['a tentative day', '[00:00:21] 许宁：测试库我暂定周四导完。'],
+    ['the weekday of the meeting itself', '[00:00:21] 许宁：测试库我周五导完。'],
+  ])('says nothing about %s', (_title, line) => {
+    expect(sameWork(line)).toEqual([]);
+  });
+
+  it('says nothing when a source carries no date of its own', () => {
+    expect(sameWork('[00:00:21] 许宁：测试库我周四才能导完。', PLAN.replace('｜2026-12-07 至 2026-12-11', ''))).toEqual([]);
+  });
+
+  it('works on English sources', () => {
+    const plan = { name: 'plan.md', text: '# Weekly report 2026-12-07 to 2026-12-11\n\n- Priya finishes the tracker import before December 15.\n' };
+    const source = { name: 'sync.txt', text: 'Sync, 2026-12-11\n\n[09:00] Priya: I can not finish the tracker import until Thursday.\n[09:01] Marcus: Fine.\n[09:02] Priya: Good.\n' };
+    expect(only(source, 'same_work', [plan])).toEqual([expect.stringMatching(/both about Priya and mention "tracker"\. Counting from the date on the source, "Thursday" is 2026-12-17\. No single day satisfies both\./)]);
+  });
+});
+
 describe('other material', () => {
   it('works on an English transcript with different people and topics', () => {
     const text = `Hiring sync
