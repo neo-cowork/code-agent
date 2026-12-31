@@ -1,0 +1,200 @@
+import { execFileSync } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { desktopDemoRoutes as routes } from '../../../src/host/ipc/workspaceDesktopDemo.ipc';
+import { confirmSkillDraft } from '../../../src/host/services/skills/skillDraftQueue';
+import type { DesktopSnapshot } from '../../../src/shared/contract/desktopDemo';
+import type { DemoDraft } from '../../../src/shared/contract/demoDraft';
+
+vi.mock('../../../src/host/permissions/envAssist/shellBridge/client', async original => {
+  const lib = await original<typeof import('../../../src/host/permissions/envAssist/shellBridge/client')>();
+  return { ...lib, resolveShellBridgeClientFromEnv: () => lib.resolveShellBridgeClientFromEnv({
+    CODE_AGENT_ENV_ASSIST_BRIDGE_URL: 'http://127.0.0.1:4567',
+    CODE_AGENT_ENV_ASSIST_BRIDGE_TOKEN: 'fixture',
+  }, 'darwin') };
+});
+
+const focused = 'AXFocusedUIElementChanged';
+const changed = 'AXValueChanged';
+const grid = { event: focused, node: { AXRole: 'AXLayoutArea', AXDescription: 'Book,销售明细,used' } };
+const next = { event: focused, node: { ...grid.node, AXDescription: 'Book,汇总,used' } };
+const initial = { ...grid, selection: 'E2' };
+const editor = { event: focused, node: { AXRole: 'AXTextArea', AXIdentifier: 'XLIncellEditor', AXValue: '85' } };
+const typing = [initial, editor];
+const move = { event: changed, node: { AXRole: 'AXTextField', AXValue: 'E3' } };
+const back = { ...move, node: { ...move.node, AXValue: 'E2' } };
+const button = { event: focused, foreign: true, node: { AXRole: 'AXButton', AXIdentifier: '汇总' } };
+const check = { event: 'check', wait: 0.6 };
+const late = [...typing, grid, { ...check, liveBox: 'E3' }];
+const missed = { ...check, focus: next.node };
+const panel = { event: 'AXSheetCreated', node: { AXRole: 'AXSheet', AXIdentifier: 'save-panel' } };
+const save = [panel, { ...next, copy: 'copy.xlsx' }];
+const closing = { ...panel, detached: true };
+const unknown = { event: 'AXFocusedWindowChanged', front: { AXRole: 'AXWindow' } };
+const stop = { op: 'stop', recordingId: 'fixture' };
+const cell = { kind: 'cell', address: 'E2', sheet: '销售明细', value: '85' };
+const sheet = { kind: 'sheet', sheet: '汇总' };
+const copy = { kind: 'copy', fileName: 'copy.xlsx' };
+const clean = { steps: [cell], gaps: [] };
+
+if (process.platform === 'darwin') describe('Excel AX timing', () => {
+  let root: string;
+  const replay = (events: unknown[]) => {
+    const result = JSON.parse(execFileSync(join(root, 'replay'), {
+      input: JSON.stringify(events), encoding: 'utf8',
+    })) as DesktopSnapshot & { lines: string[]; reply: DesktopSnapshot; unfinished: boolean };
+    console.log(JSON.stringify({ events, result }));
+    return result;
+  };
+  beforeAll(async () => {
+    root = await mkdtemp(join(tmpdir(), 'excel-timing-'));
+    vi.stubEnv('CODE_AGENT_CU_LOCK_PATH', join(root, 'desktop.lock'));
+    vi.stubEnv('CODE_AGENT_DATA_DIR', root);
+    execFileSync('clang', ['-fobjc-arc', '-framework', 'Cocoa', '-framework', 'ApplicationServices',
+      'tests/unit/ipc/desktopDemo/replay.m', '-o', join(root, 'replay')]);
+  }, 30_000);
+  afterAll(async () => {
+    vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
+    await rm(root, { recursive: true, force: true });
+  });
+
+  it('holds Name Box first through duplicate and return to the original address', () => {
+    expect(replay([...typing, move, move])).toMatchObject({ steps: [], unfinished: true });
+    for (const moves of [[move], [move, move], [move, back]]) {
+      expect(replay([...typing, ...moves, grid, stop]).reply).toMatchObject(clean);
+    }
+    expect(replay([...typing, move, { ...check, focus: grid.node }, stop]).reply).toMatchObject(clean);
+    expect(replay([...typing, { ...move, focus: grid.node }, stop]).reply).toMatchObject(clean);
+  });
+  it('accepts a late notification after an expired check', () => {
+    expect(replay(late)).toMatchObject({ steps: [], unfinished: true, gaps: [] });
+    expect(replay([...late, check, move, stop]).reply).toMatchObject(clean);
+    expect(replay([...typing, grid, { ...check, boxFailure: 'AXValue' }]).gaps).toEqual(['late-commit']);
+  });
+  it.each([
+    ['mouse', [...typing, move, grid, button, next]],
+    ['keyboard', [...late, move, next]],
+  ] as const)('%s records cell sheet copy until Done and creates three draft steps', async (_, events) => {
+    const sequence = [...events, ...save, closing, unknown, { ...check, restore: true, wait: 2.1 }];
+    expect(replay(sequence)).toMatchObject({ state: 'recording', gaps: [], steps: [cell, sheet, copy] });
+    const { draft, input } = await synthesize(sequence.slice(1), [], [cell, sheet, copy]);
+    expect(draft.steps).toHaveLength(3);
+    await routes.desktopDiscard({}, input);
+  });
+  it('bounds closing panel and unidentified front grace after copy', () => {
+    for (const event of [closing, unknown, { event: 'check', appFailure: 'AXFocusedWindow' }]) {
+      expect(replay([initial, ...save, event])).toMatchObject({ state: 'recording', steps: [copy], gaps: [] });
+      expect(replay([initial, ...save, { ...event, wait: 2.1 }]).reason).toBe('left-window');
+    }
+  });
+  it.each([
+    ['left-app', { ...check, otherApp: true }],
+    ['left-window', { ...unknown, front: { AXRole: 'AXWindow', AXDocument: 'file:///a/other.xlsx' } }],
+  ] as const)('stops %s during recording and immediately after copy', (reason, event) => {
+    for (const prefix of [[initial], [initial, ...save]]) {
+      expect(replay([...prefix, event])).toMatchObject({ state: 'stopped', reason });
+    }
+  });
+  it('diagnoses start front control and late exits using fixed codes only', () => {
+    const lines = [
+      ...replay([{ ...initial, begin: true, otherWindow: true }]).lines,
+      ...replay([{ ...initial, begin: true, front: { AXRole: '销售明细 E2 E3 85 report.xlsx copy.xlsx' } }]).lines,
+      ...replay([...typing, grid, { ...unknown, event: 'report.xlsx' }]).lines,
+      ...replay([initial, { ...panel, node: { AXRole: 'AXDialog' } }]).lines,
+      ...replay([initial, { ...button, depth: 33 }]).lines,
+      ...replay([...typing, grid, { ...check, boxFailure: 'AXValue' }]).lines,
+    ];
+    expect(lines).toEqual([
+      'excel-demo start event=initial role=AXWindow reason=other-window wait=never grid=0',
+      'excel-demo start event=initial role=other reason=other-window wait=never grid=0',
+      'excel-demo front event=other role=AXWindow reason=other-window wait=open grid=1',
+      'excel-demo dropped event=other role=other reason=unfinished-entry wait=never grid=0',
+      'excel-demo control event=AXSheetCreated role=AXDialog reason=unverified-panel wait=never grid=0',
+      'excel-demo control event=AXFocusedUIElementChanged role=AXButton reason=chain-too-deep wait=never grid=0',
+      'excel-demo dropped event=check role=other reason=late-commit wait=expired grid=1',
+    ]);
+    expect(lines.join(' ')).not.toMatch(/销售明细|汇总|E2|E3|85|report|copy|xlsx|file:|\/a\//);
+  });
+  it('ignores detached controls and never accepts their data', () => {
+    for (const event of [button, { ...button, detached: true }, { ...button, depth: 33 }]) {
+      expect(replay([initial, event, next, stop]).reply).toMatchObject({ reason: 'done', steps: [sheet], gaps: [] });
+    }
+    for (const event of [editor, move, next]) {
+      const result = replay([...typing, { ...event, foreign: true }, stop]);
+      expect(result).toMatchObject({ reason: 'done', steps: [] });
+      expect(result.gaps).toContain(event === next ? 'unknown-sheet' : 'value-in-doubt');
+    }
+  });
+  it('keeps an unproven edit as a gap across every boundary', () => {
+    for (const boundary of [[], [next], save, [editor]]) {
+      expect(replay([...typing, move, ...boundary, stop]).gaps).toContain('unfinished-entry');
+      expect(replay([...late, ...boundary, stop]).gaps).toContain('late-commit');
+    }
+  });
+  it('recognizes Esc with or without a Name Box event', () => {
+    for (const events of [[back], [check]]) {
+      expect(replay([...typing, grid, ...events, stop]).reply).toMatchObject({ steps: [], gaps: [] });
+    }
+  });
+  it('resolves a check only on grid notification and ignores used range changes', () => {
+    expect(replay([initial, missed]).steps).toEqual([]);
+    expect(replay([initial, missed, stop]).gaps).toEqual(['unknown-sheet']);
+    expect(replay([initial, missed, next, stop]).reply).toMatchObject({ steps: [sheet], gaps: [] });
+    const focus = { ...grid.node, AXDescription: 'Book, 销售明细, changed' };
+    expect(replay([initial, { ...check, focus }, stop]).reply).toMatchObject({ steps: [], gaps: [] });
+  });
+
+  const requests: string[] = [];
+  async function synthesize(events: readonly unknown[], gaps: string[], steps: unknown[]) {
+    const windowId = randomUUID();
+    const session = { conversationId: randomUUID() };
+    let reply: unknown;
+    vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+      const path = new URL(url).pathname;
+      requests.push(path);
+      const args = JSON.parse(String(init.body));
+      switch (path) {
+        case '/v1/passive/accessibility': return Response.json({ trusted: true });
+        case '/v1/demo/list': reply = { windows: [{ title: 'Book', fileName: 'report.xlsx', windowId }] }; break;
+        case '/v1/demo/start':
+          reply = { state: 'recording', reason: '', steps: [], gaps: [], recordingId: args.recordingId };
+          break;
+        case '/v1/demo/stop':
+          reply = replay([{ ...initial, recordingId: args.recordingId }, ...events, { ...stop, recordingId: args.recordingId }]).reply;
+          break;
+        case '/v1/demo/result': return Response.json(reply);
+        default: throw new Error(path);
+      }
+      return Response.json({ ticket: randomUUID() });
+    });
+    await routes.desktopList({}, session);
+    const { recordingId } = await routes.desktopStart({}, { ...session, windowId }) as DesktopSnapshot;
+    const key = { ...session, recordingId };
+    expect(await routes.desktopFinish({}, key)).toMatchObject({ reason: 'done', steps, gaps });
+    const input = { ...key, language: 'en' };
+    const { draft } = await routes.desktopSynthesize({}, input) as { draft: DemoDraft };
+    return { draft, input, session };
+  }
+
+  it.each([
+    ['missed switch', [missed], 'unknown-sheet'],
+    ['unknown destination', [{ ...next, tabs: [] }], 'unknown-sheet'],
+    ['unproven edit', [editor, move], 'unfinished-entry'],
+    ['unreadable value', [{ ...editor, node: { ...editor.node, failure: 'AXValue' } }], 'value-in-doubt'],
+  ] as const)('blocks trial and enabling after %s', async (_, events, reason) => {
+    const { draft, input, session } = await synthesize([...events, ...save], [reason], [copy]);
+    expect(draft.hasGaps).toBe(true);
+    const { draftId } = await routes.desktopSave({}, { ...input, draft }) as { draftId: string };
+    const before = requests.length;
+    const trial = await routes.desktopReplayTrial({}, { ...session, draftId, values: [[]], workbook: 'report.xlsx' });
+    expect(trial).toMatchObject({ passed: false, error: 'DEMO_NOT_READY' });
+    expect(requests.slice(before)).not.toContain('/v1/demo/open');
+    const confirm = await confirmSkillDraft(draftId);
+    expect(confirm).toEqual({ success: false, error: 'DEMO_RECORDING_GAPS' });
+    console.log(JSON.stringify({ reason, trial, requests: requests.slice(before), confirm }));
+  });
+});

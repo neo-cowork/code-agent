@@ -355,6 +355,14 @@ static void answer(NSDictionary *args, NSDictionary *result) {
     return [_address isEqual:[self liveAddress]];
 }
 
+- (BOOL)focusedOnSheet:(id)focus {
+    BOOL inPanel = NO;
+    readFailed = NO;
+    return !_unresolvedLayout && [text(focus, @"AXRole") isEqual:@"AXLayoutArea"] &&
+        [self owns:focus panel:&inPanel] && !inPanel &&
+        tabMatches(_sheet, text(focus, @"AXDescription")) && !readFailed;
+}
+
 - (void)commitEdit {
     [_steps addObject:_edit];
     _edit = nil;
@@ -674,6 +682,9 @@ static BOOL mayBeEditor(id node) {
             _address = nil;
         }
     }
+    if (!panel && _edit && _moved && [event isEqual:@"check"] && [self focusedOnSheet:focus]) {
+        [self commitEdit];
+    }
     BOOL expired = _returnUntil && now() > _returnUntil;
     if (expired && ![role isEqual:@"AXLayoutArea"] &&
         !([role isEqual:@"AXTextField"] && [event isEqual:@"AXValueChanged"])) {
@@ -788,13 +799,7 @@ static BOOL mayBeEditor(id node) {
                 _returnUntil = 0;
             } else {
                 _moved = YES;
-                BOOL inPanel = NO;
-                readFailed = NO;
-                if (_returnUntil || ([text(focus, @"AXRole") isEqual:@"AXLayoutArea"] &&
-                    [self owns:focus panel:&inPanel] && !inPanel &&
-                    tabMatches(_sheet, text(focus, @"AXDescription")) && !readFailed && !_unresolvedLayout)) {
-                    [self commitEdit];
-                }
+                if (_returnUntil || [self focusedOnSheet:focus]) [self commitEdit];
             }
         }
         _box = node;

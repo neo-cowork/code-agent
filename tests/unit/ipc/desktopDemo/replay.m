@@ -15,10 +15,12 @@ static double advance;
 #import "../../../../src-tauri/src/demo_window.m"
 
 @interface Replay : NeoExcelDemo
+@property (strong) NSMutableArray *lines;
 @property BOOL detached, inactive, attached;
 @property (copy) NSString *displayReason;
 @end
 @implementation Replay
+- (void)diagnostic:(NSString *)line { [self.lines addObject:line]; }
 - (void)display { self.displayReason = [self valueForKey:@"reason"]; }
 - (BOOL)frontmost { return !self.inactive; }
 - (BOOL)attach { self.attached = YES; return YES; }
@@ -44,6 +46,7 @@ int main(void) {
         NSData *input = NSFileHandle.fileHandleWithStandardInput.readDataToEndOfFile;
         NSArray *events = [NSJSONSerialization JSONObjectWithData:input options:0 error:nil];
         Replay *demo = [Replay new];
+        demo.lines = [NSMutableArray array];
         demo.attached = YES;
         NSString *file = @"file:///a/report.xlsx";
         NSMutableDictionary *window = [@{@"AXRole":@"AXWindow", @"AXDocument":file,
@@ -76,6 +79,7 @@ int main(void) {
                 break;
             }
             advance += [row[@"wait"] doubleValue];
+            if (row[@"liveBox"]) box[@"AXValue"] = row[@"liveBox"];
             if (row[@"boxFailure"]) box[@"failure"] = row[@"boxFailure"];
             app[@"failure"] = row[@"appFailure"];
             window[@"failure"] = row[@"fileFailure"];
@@ -99,6 +103,8 @@ int main(void) {
             }
             if ([row[@"otherApp"] boolValue]) demo.inactive = YES;
             if ([row[@"otherWindow"] boolValue]) app[@"AXFocusedWindow"] = @{@"AXRole":@"AXWindow", @"AXDocument":file};
+            if (row[@"front"]) app[@"AXFocusedWindow"] = row[@"front"];
+            if (row[@"restore"]) app[@"AXFocusedWindow"] = window;
             NSMutableDictionary *node = row[@"node"] ? [row[@"node"] mutableCopy] : nil;
             if (node) {
                 if ([node[@"AXRole"] isEqual:@"AXWindow"] && !node[@"AXSubrole"]) node = window;
@@ -111,6 +117,9 @@ int main(void) {
                         [row[@"foreign"] boolValue] ? @{@"AXRole":@"AXWindow"} : window;
                 }
             }
+            if (row[@"detached"]) [node removeObjectForKey:@"AXParent"];
+            for (int i = 0; i < [row[@"depth"] intValue]; i++)
+                node[@"AXParent"] = @{@"AXRole":@"AXGroup", @"AXParent":node[@"AXParent"]};
             if (row[@"copy"]) window[@"AXDocument"] = [NSURL fileURLWithPath:[@"/a/" stringByAppendingString:row[@"copy"]]].absoluteString;
             if (row[@"focus"]) {
                 NSMutableDictionary *focusNode = attachParent(row[@"focus"], window);
@@ -128,7 +137,7 @@ int main(void) {
         }
         NSData *json = [NSJSONSerialization dataWithJSONObject:@{
             @"state":[demo valueForKey:@"state"], @"reason":[demo valueForKey:@"reason"] ?: @"",
-            @"displayReason":demo.displayReason ?: @"", @"reply":reply ?: NSNull.null,
+            @"lines":demo.lines, @"displayReason":demo.displayReason ?: @"", @"reply":reply ?: NSNull.null,
             @"steps":[demo valueForKey:@"steps"] ?: @[], @"gaps":[demo valueForKey:@"gaps"] ?: @[],
             @"detached":@(demo.detached), @"unfinished":[demo valueForKey:@"edit"] ? @YES : @NO
         } options:0 error:nil];
