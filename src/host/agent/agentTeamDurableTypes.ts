@@ -40,7 +40,10 @@ export interface AgentTeamCheckpointNode {
   definition?: AgentTask;
   received?: number;
   applied?: number;
+  /** Latest revision this member received. Receiving one never starts a waiting member. */
   revision?: number;
+  /** Latest revision that named this member to take over. */
+  assigned?: number;
   /** Set on recovery when nobody can start this member any more. It stays parked for review. */
   unreachable?: true;
 }
@@ -55,6 +58,7 @@ export interface AgentTeamMailboxMessage {
   body: string;
   origin?: AgentMessageOrigin;
   revision?: number;
+  assigned?: true;
   createdAt: number;
 }
 
@@ -109,8 +113,9 @@ export type TeamReview = {
 };
 
 export type TeamHandoff =
-  | { kind: 'assign' | 'submit' | 'block' | 'cancel'; taskId: string; revision?: number; correction?: boolean }
-  | { kind: 'revise'; revision: number; audience: string[] }
+  | { kind: 'assign' | 'submit' | 'block' | 'cancel'; taskId: string; correction?: boolean }
+  /** One member's receipt of a revision. The scope is public only for a member named to take it over. */
+  | { kind: 'revise' | 'assign'; taskId: string; revision: number; assignment?: string }
   | { kind: 'checked'; reviewerId: string; taskId: string; round: number }
   | TeamReview;
 
@@ -135,7 +140,8 @@ export interface AgentTeamDurableController {
   ): Promise<void>;
   prepareMemberResume?(taskId: string, followUpMessage: string, now?: number): Promise<void>;
   markNodeTerminal(task: AgentTask, result: AgentTaskResult, now?: number): Promise<void>;
-  revise?(id: string, body: string, now?: number): Promise<AgentTeamMailboxMessage[]>;
+  /** Every member present receives the revision. Only assignees on the approved roster may start on it. */
+  revise?(id: string, body: string, assignees?: readonly string[], now?: number): Promise<AgentTeamMailboxMessage[]>;
   enqueueMessage(agentId: string, body: string, from?: string, type?: string, now?: number, origin?: AgentTeamMailboxMessage['origin']): Promise<AgentTeamMailboxMessage>;
   consumeMessages(agentId: string, now?: number, ids?: string[]): Promise<AgentTeamMailboxMessage[]>;
   cancel(reason: string, now?: number): Promise<void>;

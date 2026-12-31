@@ -135,7 +135,7 @@ describe('NotificationPermissionRow', () => {
     }
   });
 
-  it('dismisses the sticky deniedNotice toast when NotificationPermissionRow refreshes permission to granted', async () => {
+  it('clears the env-fault status bar and settings dot when NotificationPermissionRow refreshes permission to granted (never uses Toast)', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     const focusSpy = vi.spyOn(document, 'hasFocus').mockReturnValue(false);
     const originalHiddenDescriptor = Object.getOwnPropertyDescriptor(document, 'hidden');
@@ -143,8 +143,14 @@ describe('NotificationPermissionRow', () => {
       '../../../../src/renderer/utils/osNotification',
     );
     const { useToastStore } = await import('../../../../src/renderer/hooks/useToast');
+    const {
+      selectShowNotificationDeniedBanner,
+      selectShowNotificationSettingsDot,
+      useNotificationEnvFaultStore,
+    } = await import('../../../../src/renderer/stores/notificationEnvFaultStore');
     try {
       useToastStore.setState({ toasts: [] });
+      useNotificationEnvFaultStore.getState().resetForTest();
       Object.defineProperty(document, 'hidden', { configurable: true, value: false });
       Object.assign(window, {
         __TAURI_INTERNALS__: {
@@ -164,15 +170,13 @@ describe('NotificationPermissionRow', () => {
       getOsNotificationPermissionSnapshot.mockImplementation(actualOsNotification.getOsNotificationPermissionSnapshot);
 
       await actualOsNotification.postOsNotification({ title: 'Task finished', body: 'Weekly report ready' });
-      expect(
-        useToastStore.getState().toasts.some((t) => t.type === 'error' && t.message.includes('System notifications are turned off')),
-      ).toBe(true);
+      expect(useToastStore.getState().toasts.some((t) => t.type === 'error')).toBe(false);
+      expect(selectShowNotificationDeniedBanner(useNotificationEnvFaultStore.getState())).toBe(true);
+      expect(selectShowNotificationSettingsDot(useNotificationEnvFaultStore.getState())).toBe(true);
 
       render(<NotificationPermissionRow />);
       await screen.findByText('Off in macOS');
-      expect(
-        useToastStore.getState().toasts.some((t) => t.type === 'error' && t.message.includes('System notifications are turned off')),
-      ).toBe(true);
+      expect(selectShowNotificationSettingsDot(useNotificationEnvFaultStore.getState())).toBe(true);
 
       getNativeDesktopPermissionStatus.mockResolvedValue({
         platform: 'macos',
@@ -182,12 +186,14 @@ describe('NotificationPermissionRow', () => {
 
       expect(await screen.findByText('On')).toBeTruthy();
       await waitFor(() => {
-        expect(useToastStore.getState().toasts.some((t) => t.type === 'error')).toBe(false);
+        expect(selectShowNotificationSettingsDot(useNotificationEnvFaultStore.getState())).toBe(false);
+        expect(selectShowNotificationDeniedBanner(useNotificationEnvFaultStore.getState())).toBe(false);
       });
     } finally {
       warn.mockRestore();
       focusSpy.mockRestore();
       useToastStore.setState({ toasts: [] });
+      useNotificationEnvFaultStore.getState().resetForTest();
       Reflect.deleteProperty(window, '__TAURI_INTERNALS__');
       Reflect.deleteProperty(window, 'domainAPI');
       if (originalHiddenDescriptor) {

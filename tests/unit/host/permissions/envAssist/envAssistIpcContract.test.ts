@@ -141,7 +141,7 @@ describe('envAssist IPC contract (hermetic-protocol, fake bridges)', () => {
     const fake = new NativeFake(-1744);
     registerEnvAssistHandlers({
       available: () => true, open: vi.fn(async () => true), passiveBridge: fake.passive, grantBridge: fake.grant,
-      findNotice: async () => notice('automation', 'perm_automation', 'request_grant', { target: { id: 'photos', labelKey: 'env.target.photos' } }),
+      findNotice: async () => notice('automation', 'perm_automation', 'request_grant', { target: { id: 'notes', labelKey: 'env.target.notes' } }),
     });
     const res = await handler!({} as never, { action: 'act', payload: { noticeId: 'n-automation-request_grant', actionKind: 'request_grant', payload: { pane: 'automation' } } });
     expect(res).toMatchObject({ data: { status: 'rejected' } });

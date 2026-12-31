@@ -66,6 +66,18 @@ import { projectTurns } from '../../../src/renderer/hooks/useTurnProjection';
 
 const RESERVE = '--toast-reserve';
 
+function expectTopRightCorner(element: HTMLElement) {
+  expect(element.classList.contains('fixed')).toBe(true);
+  expect(element.classList.contains('top-14')).toBe(true);
+  expect(element.classList.contains('right-4')).toBe(true);
+  expect(element.classList.contains('max-w-sm')).toBe(true);
+  expect(element.classList.contains('left-1/2')).toBe(false);
+  expect(element.classList.contains('-translate-x-1/2')).toBe(false);
+  expect(element.classList.contains('bottom-32')).toBe(false);
+  expect(element.getAttribute('data-toast-slot')).toBe('corner');
+  expect(element.style.zIndex).toBe(String(Z_LAYERS.toast));
+}
+
 function expectBottomCenter(element: HTMLElement) {
   expect(element.classList.contains('fixed')).toBe(true);
   expect(element.classList.contains('bottom-32')).toBe(true);
@@ -95,7 +107,7 @@ describe('toast placement keeps page-header actions clear', () => {
 
     const cards = screen.getAllByRole('alert');
     const container = cards[0].parentElement!;
-    expectBottomCenter(container);
+    expectTopRightCorner(container);
     expect(container.classList.contains('pointer-events-none')).toBe(true);
     expect(cards.map((card) => card.textContent)).toEqual(['Expert deletedUndo', 'Could not save changes']);
     for (const card of cards) {
@@ -115,34 +127,23 @@ describe('toast placement keeps page-header actions clear', () => {
   });
 });
 
-describe('toast reserve contract (toast yields to the chat list)', () => {
-  it('publishes --toast-reserve from real geometry while a toast shows and clears it after removal', () => {
+describe('toast reserve contract (corner toast keeps --toast-reserve at 0 while chat list consumer remains compatible)', () => {
+  it('keeps --toast-reserve at 0px when corner toasts show, update, or unmount', () => {
     vi.stubGlobal('innerHeight', 768);
     render(<ToastContainer />);
     expect(document.documentElement.style.getPropertyValue(RESERVE)).toBe('0px');
 
     act(() => {
       useToastStore.getState().addToast('warning', 'Upload slowed down', 0);
-    });
-    // jsdom 无布局：栈顶/视口高都量不出真值，按实现同源的方式喂确定性几何
-    // （栈顶 600、视口底 768 → 占位 168px）。
-    const container = screen.getByRole('alert').parentElement!;
-    vi.spyOn(container, 'getBoundingClientRect').mockReturnValue({ top: 600 } as DOMRect);
-    act(() => {
       useToastStore.getState().addToast('error', 'Could not save changes', 0);
     });
-    expect(document.documentElement.style.getPropertyValue(RESERVE)).toBe('168px');
+    expect(document.documentElement.style.getPropertyValue(RESERVE)).toBe('0px');
 
     act(() => {
       for (const t of useToastStore.getState().toasts) useToastStore.getState().removeToast(t.id);
     });
     expect(document.documentElement.style.getPropertyValue(RESERVE)).toBe('0px');
 
-    // 卸载也要归零：页面切走不留残余占位
-    act(() => {
-      useToastStore.getState().addToast('info', 'Still here', 0);
-    });
-    expect(document.documentElement.style.getPropertyValue(RESERVE)).not.toBe('0px');
     cleanup();
     expect(document.documentElement.style.getPropertyValue(RESERVE)).toBe('0px');
   });

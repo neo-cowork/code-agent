@@ -139,6 +139,7 @@ export function applyStreamingMessageDeltasToProjection(
     };
     const nextTurn: TraceTurn = {
       ...targetTurn,
+      ...(targetTurn.hasRawToolCalls || message.toolCalls?.length ? { hasRawToolCalls: true } : {}),
       nodes: [...targetTurn.nodes, syntheticNode],
     };
     turns = turns.map((turn, index) => index === targetTurnIndex ? nextTurn : turn);
