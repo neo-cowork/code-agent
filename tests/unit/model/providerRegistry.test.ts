@@ -13,6 +13,7 @@ import {
   PROVIDER_FALLBACK_CHAIN,
 } from '../../../src/shared/constants';
 import type { ModelCapability, ModelProvider } from '../../../src/shared/contract';
+import { isDynamicCustomProviderId } from '../../../src/shared/modelRuntime';
 
 describe('ProviderRegistry', () => {
   // --------------------------------------------------------------------------
@@ -273,6 +274,9 @@ describe('ProviderRegistry', () => {
       const missing: string[] = [];
       for (const [source, chain] of Object.entries(PROVIDER_FALLBACK_CHAIN)) {
         for (const fallback of chain) {
+          if (isDynamicCustomProviderId(fallback.provider)) {
+            continue;
+          }
           const provider = PROVIDER_REGISTRY[fallback.provider];
           if (!provider) {
             missing.push(`${source} → ${fallback.provider} (provider not found)`);

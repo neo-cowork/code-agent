@@ -22,9 +22,16 @@ interface ApprovalResolvedEvent {
   status: 'approved' | 'rejected' | 'expired';
 }
 
+interface ApprovalContinuationEvent {
+  approvalId: string;
+  sessionId: string | null;
+  state: 'waiting_for_run' | 'running' | 'finished' | 'stopped' | 'declined';
+}
+
 interface ApprovalParkEventMap {
   parked: [ApprovalParkedEvent];
   resolved: [ApprovalResolvedEvent];
+  continuation: [ApprovalContinuationEvent];
 }
 
 // ponytail: 一个进程级 EventEmitter 足够；B3 落地前不需要持久化订阅表。

@@ -125,8 +125,10 @@ export class NudgeManager {
   // ── Shared detector ──
   private antiPatternDetector: AntiPatternDetector;
 
-  constructor() {
+  /** @param approvedStepFiles written by a step the user approved just before this run started */
+  constructor(private readonly approvedStepFiles: readonly string[] = []) {
     this.antiPatternDetector = new AntiPatternDetector();
+    approvedStepFiles.forEach((filePath) => this.trackModifiedFile(filePath));
   }
 
   // ──────────────────────────────────────────────────────────────────────────
@@ -217,6 +219,11 @@ export class NudgeManager {
     return [...this.modifiedFiles.entries()]
       .filter(([, trackedAt]) => trackedAt >= timestamp)
       .map(([filePath]) => filePath);
+  }
+
+  /** The user approved exactly this content, so leftovers in it never start a rewrite. */
+  getUserApprovedFiles(): readonly string[] {
+    return this.approvedStepFiles;
   }
 
   /**
