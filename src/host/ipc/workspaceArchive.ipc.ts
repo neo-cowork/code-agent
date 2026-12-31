@@ -13,6 +13,7 @@ import type {
 } from '../../shared/contract/artifactLocator';
 import { extractPresentationSlideText } from '../../shared/ooxml/presentationPackageIndex';
 import { app } from '../platform';
+import { checkItemPreview } from '../services/commandCenter/sessionItems';
 import { createLogger } from '../services/infra/logger';
 import { getLibreOfficeState } from '../runtime/libreOffice/state';
 import type { LibreOfficeState } from '../runtime/libreOffice/types';
@@ -224,6 +225,8 @@ export async function handleExportBundle(
     // resolveBundlePath 对相对路径无 base 直接抛错（fail-loud，不进 skipped）
     const resolvedPath = resolveBundleSourcePath(file, workingDirectory);
     try {
+      // A relative path only names its file once it is joined to the working directory.
+      checkItemPreview(resolvedPath);
       const data = await fs.readFile(resolvedPath);
       const stat = await fs.stat(resolvedPath);
       const entryName = uniqueEntryName(sanitizeZipEntryName(file.name || resolvedPath), usedNames);

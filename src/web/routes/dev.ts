@@ -1,3 +1,4 @@
+import { checkItemPreview } from '../../host/services/commandCenter/sessionItems';
 // ============================================================================
 // Dev API Routes — dev/exec-tool, dev/smoke/office, workspace/file
 // ============================================================================
@@ -481,6 +482,10 @@ export function createDevRouter(deps: DevRouterDeps): Router {
     }
 
     const resolvedPath = path.resolve(requestedPath);
+    try { checkItemPreview(resolvedPath); } catch {
+      res.status(404).json({ error: 'not_found' });
+      return;
+    }
     let sessionWorkingDirectories: string[] = [];
     if (deps.resolveSessionWorkingDirectories) {
       try {

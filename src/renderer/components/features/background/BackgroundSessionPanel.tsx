@@ -12,6 +12,7 @@ import { getDisplaySessionTitle } from '../../../utils/sessionPresentation';
 // Stop/Clear 与切前台按钮是兄弟节点，不嵌套（button 里套 button 是非法 HTML）。
 
 import React from 'react';
+import { SessionItemCards } from './SessionItemCards';
 import { useSessionStore } from '../../../stores/sessionStore';
 import { Play, CheckCircle, CircleStop, Hand, XCircle, Loader2, ChevronDown, ChevronUp, Square, Trash2 } from 'lucide-react';
 import { getDeleteIncompleteText } from '@shared/i18n/deleteIncomplete';
@@ -250,7 +251,9 @@ const BackgroundSessionItem: React.FC<BackgroundSessionItemProps> = ({
   );
 };
 
-export const BackgroundSessionPanel: React.FC = () => {
+export const BackgroundSessionPanel: React.FC = () => <><SessionRuns /><SessionItemCards /></>;
+
+const SessionRuns: React.FC = () => {
   const { backgroundSessions, moveToForeground, stopBackgroundSession, dismissBackgroundSession } = useSessionStore();
   const { t, language } = useI18n();
   const liveSessions = useSessionStore((state) => state.sessions);

@@ -25,6 +25,7 @@ import type { IPCResponse } from '../../shared/ipc';
 import type { RawDomainRouteHandlers } from '../../shared/ipc/domainRoutes';
 import { LibrarySchemas, type LibraryDomainRequest } from '../../shared/ipc/schemas/library';
 import { defineDomainRoutes, installDomainRoutes } from './domainRoutes/registry';
+import { checkItemPreview } from '../services/commandCenter/sessionItems';
 import { getLibraryService } from '../services/library/libraryService';
 import type { LibraryItem, LibraryItemCreateRequest, LibraryListOptions } from '../../shared/contract/library';
 import { createLogger } from '../services/infra/logger';
@@ -107,6 +108,7 @@ const libraryHandlers: RawDomainRouteHandlers<LibraryDomainRequest, void> = {
     const errors: Array<{ path: string; message: string }> = [];
     for (const sourcePath of valid) {
       try {
+        checkItemPreview(sourcePath);
         items.push(await svc.importFile({ projectId, sourcePath, tags, sourceSessionId }));
       } catch (error) {
         errors.push({ path: sourcePath, message: error instanceof Error ? error.message : String(error) });

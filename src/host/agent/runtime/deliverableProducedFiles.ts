@@ -26,7 +26,7 @@ import { canonicalizeWorkspacePath } from '../../runtime/workspaceScope';
 import { isUnlistedInSnapshot, type RunStartFileEvidence, type RunStartPathProbeState, type WorkspaceSnapshot } from '../workspaceSnapshot';
 import { isBackgroundWakeMessage } from './backgroundWakeMessage';
 import { currentMessages } from './documentEvidenceBoundary';
-import { isSubstituteOrProcessFileForRequest } from './requestedOutputs';
+import { contractFormatExtensions, isSubstituteOrProcessFileForRequest } from './requestedOutputs';
 import { extractUserRequest } from '../../../shared/utils/turnScaffold';
 import { createLogger } from '../../services/infra/logger';
 
@@ -192,7 +192,9 @@ export async function collectReplyFileArtifacts(input: ProducedFileInput & {
  * 只看存在不够：上一轮留下的同名旧文件会盖掉「这轮没交付」，用户以为文件已更新。
  */
 export function namedRequestedFileWrittenThisTurn(text: string, workingDirectory: string, format: string, turnStartedAt: number): boolean {
-  const extension = format === 'image' ? 'png|jpe?g' : format === 'video' ? 'mp4|mov|webm' : format === 'pptx' ? 'pptx|ppt' : format;
+  // Longest first, so `docx` is not read as `doc`.
+  const extension = contractFormatExtensions(format).sort((a, b) => b.length - a.length)
+    .map(name => name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|');
   const re = new RegExp(String.raw`([^\s"'「」]+\.(?:${extension}))`, 'gi');
   const root = resolve(workingDirectory);
   for (const match of text.matchAll(re)) {
