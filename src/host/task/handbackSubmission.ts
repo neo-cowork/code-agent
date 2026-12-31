@@ -1,8 +1,7 @@
 import type { Message, ToolCall, ToolResult } from '../../shared/contract';
 import {
   CUA_TEXT_INPUT_TOOLS,
-  formatCuaHandbackSubmissionSuffix,
-  type CuaHandbackSubmissionOutcome,
+  CUA_HANDBACK_SUBMISSION_COPY,
 } from '../../shared/constants/cuaSensitiveStep';
 import type { SessionTaskResultStatusWordLocale } from '../../shared/constants/sessionCommandCenter';
 import { desktopVerification } from '../../shared/i18n/desktopVerification';
@@ -305,6 +304,27 @@ function parseWindowRead(call: ToolCall, result: ToolResult): ParsedWindowRead {
 
 function containsFieldValue(raw: string, collapsed: string, fieldValues: readonly string[]): boolean {
   return fieldValues.some((value) => raw.includes(value) || collapsed.includes(value));
+}
+
+type CuaHandbackSubmissionOutcome =
+  | { kind: 'new_text'; quotes: readonly string[] }
+  | { kind: 'unchanged'; quotes: readonly string[] }
+  | { kind: 'unverified' }
+  | { kind: 'wrong_window' };
+
+function formatCuaHandbackSubmissionSuffix(
+  locale: SessionTaskResultStatusWordLocale,
+  submissionCount: number,
+  outcome: CuaHandbackSubmissionOutcome,
+): string {
+  const copy = CUA_HANDBACK_SUBMISSION_COPY[locale];
+  if (outcome.kind === 'wrong_window') return copy.wrong_window;
+  const result = outcome.kind === 'unverified'
+    ? copy.unverified
+    : copy[outcome.kind](locale === 'zh'
+      ? outcome.quotes.map((quote) => `「${quote}」`).join('、')
+      : outcome.quotes.map((quote) => `“${quote}”`).join(', '));
+  return [copy.submitted(submissionCount), result].join(locale === 'zh' ? '' : ' ');
 }
 
 function sanitizeQuote(collapsed: string): string {

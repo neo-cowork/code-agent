@@ -81,47 +81,26 @@ export function formatCuaSensitiveStepReport(
   return SENSITIVE_STEP_REPORTS[locale][step][outcome === 'done_by_user' ? 0 : 1];
 }
 
-export type CuaHandbackSubmissionOutcome =
-  | { kind: 'new_text'; quotes: readonly string[] }
-  | { kind: 'unchanged'; quotes: readonly string[] }
-  | { kind: 'unverified' }
-  | { kind: 'wrong_window' };
-
-function joinHandbackQuotes(locale: 'zh' | 'en', quotes: readonly string[]): string {
-  return locale === 'zh'
-    ? quotes.map((quote) => `「${quote}」`).join('、')
-    : quotes.map((quote) => `“${quote}”`).join(', ');
-}
-
-export function formatCuaHandbackSubmissionSuffix(
-  locale: 'zh' | 'en',
-  submissionCount: number,
-  outcome: CuaHandbackSubmissionOutcome,
-): string {
-  if (outcome.kind === 'wrong_window') {
-    return locale === 'zh'
-      ? 'Neo 的回车按到了另一个窗口，没有确认这一步已提交，请看一眼那个窗口。'
-      : 'Neo pressed Return in a different window, so this step was not confirmed as submitted. Please check that window.';
-  }
-  const submitted = locale === 'zh'
-    ? (submissionCount === 1 ? '随后 Neo 按了一次回车提交。' : `随后 Neo 按了 ${submissionCount} 次回车提交。`)
-    : (submissionCount === 1 ? 'Neo then pressed Return once to submit.' : `Neo then pressed Return ${submissionCount} times to submit.`);
-  let resultSentence: string;
-  if (outcome.kind === 'new_text') {
-    const quoted = joinHandbackQuotes(locale, outcome.quotes);
-    resultSentence = locale === 'zh' ? `提交后窗口显示${quoted}。` : `The window then showed ${quoted}.`;
-  } else if (outcome.kind === 'unchanged') {
-    const quoted = joinHandbackQuotes(locale, outcome.quotes);
-    resultSentence = locale === 'zh'
-      ? `提交后窗口文字没有变化，仍显示${quoted}。`
-      : `The window text did not change. It still shows ${quoted}.`;
-  } else {
-    resultSentence = locale === 'zh'
-      ? 'Neo 没有核实到提交结果，请看一眼那个窗口。'
-      : 'Neo could not verify the result. Please check that window.';
-  }
-  return locale === 'zh' ? `${submitted}${resultSentence}` : `${submitted} ${resultSentence}`;
-}
+export const CUA_HANDBACK_SUBMISSION_COPY = {
+  en: {
+    wrong_window: 'Neo pressed Return in a different window, so this step was not confirmed as submitted. Please check that window.',
+    submitted: (count: number) => count === 1
+      ? 'Neo then pressed Return once to submit.'
+      : `Neo then pressed Return ${count} times to submit.`,
+    new_text: (quoted: string) => `The window then showed ${quoted}.`,
+    unchanged: (quoted: string) => `The window text did not change. It still shows ${quoted}.`,
+    unverified: 'Neo could not verify the result. Please check that window.',
+  },
+  zh: {
+    wrong_window: 'Neo 的回车按到了另一个窗口，没有确认这一步已提交，请看一眼那个窗口。',
+    submitted: (count: number) => count === 1
+      ? '随后 Neo 按了一次回车提交。'
+      : `随后 Neo 按了 ${count} 次回车提交。`,
+    new_text: (quoted: string) => `提交后窗口显示${quoted}。`,
+    unchanged: (quoted: string) => `提交后窗口文字没有变化，仍显示${quoted}。`,
+    unverified: 'Neo 没有核实到提交结果，请看一眼那个窗口。',
+  },
+} as const;
 
 /** Host-written hand-back reply of a background task: open windows add it as its own row, never as a model turn's reply. */
 export const CUA_HAND_BACK_REPLY_ID_PREFIX = 'session-task-sensitive-step-';
