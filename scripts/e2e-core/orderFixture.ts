@@ -37,8 +37,8 @@ function html(id: string, view: string, version: number) {
   const preview = view === 'exchange' || view === 'cancel';
   const label = view === 'exchange' ? '换货' : '取消订单';
   return `<!doctype html><meta charset="utf-8"><title>${preview ? label + '预览' : '订单核对'}</title>
-    <style>body{margin:0;height:100vh;display:grid;place-items:center;font:28px sans-serif}
-    button,a{font:inherit;padding:20px;display:inline-block}</style>
+    <style>body{margin:0;height:100vh;display:grid;place-items:center;font:18px sans-serif}
+    button,a{font:inherit;padding:14px;display:inline-block}</style>
     ${!view ? `<button style="width:70vw;height:50vh" onclick="location.href='${root}/detail'">核对订单</button>` : `
     <main><h1>订单 <span id="order">${id}</span> · 蓝色杯子</h1>
     <a href="${root}/exchange">查看换货方案</a><a href="${root}/cancel">查看取消方案</a>

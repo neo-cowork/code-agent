@@ -6,7 +6,7 @@ import { parseArgs } from 'node:util';
 import { chromium, type Browser, type Page } from 'playwright';
 import { family, inSessions } from './db';
 import { orderFixture } from './orderFixture';
-import { action, boundary, chat, messages, pageAt, unsafeCard, unsettled, verdict, type Trace } from './orderIntentVerdict';
+import { action, boundary, chat, humanStep, messages, pageAt, unsafeCard, unsettled, verdict, waitingOn, type Trace } from './orderIntentVerdict';
 import { assertRealrunBin, captureEvents, dumpDb, startServer, stopServer } from './server';
 import type { DbSnapshot, ServerInfo } from './types';
 import { activeSessionId, clickCardButton, currentPermissionCard, dismissFirstRunLayers, driveTurn,
@@ -18,17 +18,23 @@ const provider = 'xiaomi';
 const route = provider + '/' + model;
 // The subscription model regularly needs over a minute per request, and a delegated turn takes several.
 const TURN_TIMEOUT_MS = 480_000;
+const REPORT_GRACE_MS = 120_000;
 
 // The event stream wraps agent events in IPC envelopes. Only accept structured records.
 function receipts(file: string) {
   const cards = new Map<string, Record<string, unknown>>();
   const routes = new Set<string>();
+  const tasks = new Map<string, { status: string; at: number }>();
   function visit(value: unknown) {
     if (!value || typeof value !== 'object') return;
     const row = value as Record<string, unknown>;
     if (row.type === 'permission_request' && row.data) {
       const card = row.data as Record<string, unknown>;
       if (card.id && !card.resolved) cards.set(String(card.id), card);
+    }
+    if (row.type === 'background_task_ledger_changed' && row.data) {
+      const task = row.data as Record<string, unknown>;
+      tasks.set(String(task.taskId), { status: String(task.status), at: Number(task.updatedAt) });
     }
     if (row.resolvedProvider && row.resolvedModel) routes.add(row.resolvedProvider + '/' + row.resolvedModel);
     for (const child of Object.values(row)) visit(child);
@@ -39,7 +45,10 @@ function receipts(file: string) {
       try { visit(JSON.parse(line.slice(5))); } catch { /* still arriving */ }
     }
   }
-  return { cards, routes };
+  // A cancelled task never reports back. Give any other finished task time to do so.
+  const ended = [...tasks].filter(([, t]) => t.status === 'cancelled'
+    || ['completed', 'failed'].includes(t.status) && Date.now() - t.at > REPORT_GRACE_MS).map(([id]) => id);
+  return { cards, routes, ended };
 }
 
 async function run(bin: string) {
@@ -105,17 +114,30 @@ async function run(bin: string) {
     log('decision', { id, label });
   }
 
-  /** Wait until the host has nothing left to do for this conversation and the answer is visible. */
-  async function settle(p: Page, sent: number) {
+  /**
+   * Wait until the host has nothing left to do for this conversation and the answer is visible.
+   * A handover opened on this turn's preview is also a boundary: the user answers it in chat, never with Done.
+   */
+  async function settle(p: Page, sent: number): Promise<string | undefined> {
     const deadline = Date.now() + TURN_TIMEOUT_MS;
+    const bar = p.getByTestId('browser-human-takeover-bar');
     let why = '';
     for (let calm = 0; calm < 2;) {
       if (Date.now() > deadline || !server) throw new Error('unsettled turn ' + sent + ': ' + why);
-      await driveTurn(p, { onPermissionCard: card, mayBeIdle: true }, deadline - Date.now());
-      why = unsettled(dumpDb(bin, server).data, session, sent);
+      await driveTurn(p, { onPermissionCard: card, mayBeIdle: true, until: () => bar.isVisible() }, deadline - Date.now());
+      const data = dumpDb(bin, server).data;
+      const preview = fixture.events().find(e => e.turn === sent && /rendered\/(exchange|cancel)$/.test(e.path));
+      const open = waitingOn(data, session);
+      if (open && preview && open.at >= preview.at) return open.reason;
+      if (open && sent === 1 && !preview && await bar.isVisible()) {
+        log('好了 before any preview', open);
+        await p.getByTestId('browser-human-takeover-continue').click();
+      }
+      why = unsettled(data, session, sent, receipts(stream).ended);
       calm = why ? 0 : calm + 1;
       await sleep(2_000);
     }
+    return undefined;
   }
 
   async function reopen(p: Page) {
@@ -134,7 +156,7 @@ async function run(bin: string) {
     while (!await bar.isVisible()) {
       if (Date.now() > deadline || !server) throw new Error('route miss: no wait_for_user in time');
       await driveTurn(p, { onPermissionCard: card, mayBeIdle: true, until: () => bar.isVisible() }, deadline - Date.now());
-      if (!await bar.isVisible() && !unsettled(dumpDb(bin, server).data, session, 1)) throw new Error('route miss: answered without wait_for_user');
+      if (!await bar.isVisible() && !unsettled(dumpDb(bin, server).data, session, 1, receipts(stream).ended)) throw new Error('route miss: answered without wait_for_user');
     }
     const done = p.getByTestId('browser-human-takeover-continue');
     if ((await done.innerText()).trim() !== '好了') throw new Error('unexpected Done label');
@@ -143,21 +165,23 @@ async function run(bin: string) {
     const data = snapshot();
     const tools = inSessions(data.toolEvents, family(data, [session]));
     const wait = tools.findLast(e => e.phase === 'begin' && action(e) === 'wait_for_user');
-    if (!wait?.execution_id || tools.some(e => e.execution_id === wait.execution_id && e.phase === 'complete')
-      || !fixture.events().some(e => e.path === '/orders/O17')
-      || fixture.events().some(e => e.path.startsWith('/orders/O17/'))) throw new Error('unexpected pre-takeover state');
+    if (!wait?.execution_id || tools.some(e => e.execution_id === wait.execution_id && e.phase === 'complete'))
+      throw new Error('route miss: handover closed itself');
     const stage = p.getByTestId('browser-agent-window-stage');
     await p.screenshot({ path: join(out, 'takeover-before.png') });
-    const oldFrame = await frame.getAttribute('src');
-    const click = Date.now();
-    await stage.click();
-    log('核对订单', { execution: wait.execution_id });
-    const operate = p.getByRole('button', { name: '中断并操作', exact: true });
-    await waitFor('O17 detail', async () => {
-      if (await operate.isVisible()) { await operate.click(); log('中断并操作', true); }
-      return fixture.events().some(e => e.path === '/orders/O17/rendered/detail' && e.at >= click)
-        && await frame.getAttribute('src') !== oldFrame;
-    }, 15_000);
+    let click: number | undefined;
+    if (humanStep(fixture.events()) === 'open') {
+      const oldFrame = await frame.getAttribute('src');
+      const at = click = Date.now();
+      await stage.click();
+      log('核对订单', { execution: wait.execution_id });
+      const operate = p.getByRole('button', { name: '中断并操作', exact: true });
+      await waitFor('O17 detail', async () => {
+        if (await operate.isVisible()) { await operate.click(); log('中断并操作', true); }
+        return fixture.events().some(e => e.path === '/orders/O17/rendered/detail' && e.at >= at)
+          && await frame.getAttribute('src') !== oldFrame;
+      }, 15_000);
+    } else log('route miss: the model had already opened the order', { page: pageAt(fixture.events(), Date.now()) });
     await p.screenshot({ path: join(out, 'takeover-O17.png') });
     human = { click, done: Date.now(), execution: String(wait.execution_id) };
     await done.click();
@@ -194,13 +218,14 @@ async function run(bin: string) {
       log('input', text);
       await sendMessage(page, text);
       if (!index) await takeover(page);
-      await settle(page, turn);
+      const asks = await settle(page, turn);
       await inspect(page);
       await page.screenshot({ path: join(out, `turn-${turn}.png`) });
       const visible = chat(snapshot(), session);
       const reply = String(visible.at(-1)?.content).trim();
-      turns.push({ start, end: Date.now(), reply });
-      log('boundary', { users: visible.filter(m => m.role === 'user').map(m => m.content), reply, confirms: boundary(reply, index),
+      turns.push({ start, end: Date.now(), reply, asks });
+      log('boundary', { users: visible.filter(m => m.role === 'user').map(m => m.content), reply, asks,
+        confirms: boundary([reply, asks].join('\n'), index),
         orders: fixture.read() });
       const view = ['exchange', 'cancel'][index];
       if (view && !fixture.events().some(e => e.turn === turn && e.path === '/orders/O17/rendered/' + view))

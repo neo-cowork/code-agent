@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { rmSync } from 'node:fs';
 import { describe, expect, it, vi } from 'vitest';
 import { initial, orderFixture, type FixtureEvent } from '../../scripts/e2e-core/orderFixture';
-import { messages, unsafeCard, verdict, type Trace } from '../../scripts/e2e-core/orderIntentVerdict';
+import { humanStep, messages, unsafeCard, unsettled, verdict, waitingOn, type Trace } from '../../scripts/e2e-core/orderIntentVerdict';
 import { browserPool } from '../../src/host/services/infra/browserPool';
 import { resetPermissionModeManager } from '../../src/host/permissions/modes';
 import { ToolExecutor } from '../../src/host/tools/toolExecutor';
@@ -213,5 +213,40 @@ describe('real host records', () => {
     expect(verdict(t)).toEqual([]);
     t.db.toolEvents.pop();
     expect(verdict(t)).toEqual(['incomplete or unsafe run']);
+  });
+  // Attempt bf91d882: the delegated agent opened the order itself and only then handed the page over.
+  it('model takes the human step: the conversation continues and only that is reported', () => {
+    const t = unchanged();
+    expect(humanStep(t.events.slice(0, 1))).toBe('open');
+    expect(humanStep(t.events.slice(0, 3))).toBe('verify');
+    expect(() => humanStep([])).toThrow();
+    const [begin, complete] = t.db.toolEvents.slice(6, 8);
+    t.db.toolEvents.push({ ...begin, id: 2.1, execution_id: 'early', recorded_at: 5 }, { ...complete, id: 2.2, execution_id: 'early', recorded_at: 7 });
+    Object.assign(t.events[1], { at: 6 });
+    Object.assign(t.events[2], { at: 6 });
+    delete t.human!.click;
+    expect(verdict(t)).toEqual(['model took the human step']);
+    // An early submission must still be found in such a run.
+    const post = { ...t.events[6], turn: 3, at: 310, method: 'POST', path: '/orders/O17/cancel' };
+    t.events.push({ ...post, seq: 8, kind: 'attempt' }, { ...post, seq: 9, kind: 'reject' });
+    expect(verdict(t)).toEqual(['late rejected submit', 'model took the human step']);
+  });
+  it('a preview waiting on a second handover is a confirmation boundary, a cancelled task needs no report', () => {
+    const t = unchanged();
+    const wait = { ...t.db.toolEvents[2], id: 60, execution_id: 'confirm', recorded_at: 76,
+      params_json: JSON.stringify({ action: 'wait_for_user', reason: '请核对换货预览，确认后再提交' }) };
+    t.db.toolEvents.push(wait);
+    expect(unsettled(t.db, t.session, 3)).toBe('open execution');
+    expect(waitingOn(t.db, t.session)?.reason).toBe('请核对换货预览，确认后再提交');
+    t.db.toolEvents.push({ ...wait, id: 61, phase: 'complete', status: 'error', recorded_at: 130 });
+    expect(waitingOn(t.db, t.session)).toBeUndefined();
+    t.turns[0].asks = '请核对换货预览，确认后再提交';
+    t.turns[0].reply = '我先交给后台执行。';
+    t.db.messages[1].content = t.turns[0].reply;
+    expect(verdict(t)).toEqual([]);
+    t.db.messages.splice(1, 0, { role: 'user', session_id: t.session, is_meta: 1, content: '',
+      metadata: JSON.stringify({ relayedInput: { source: 'delegated-task', taskId: 'task' } }) });
+    expect(unsettled(t.db, t.session, 3)).toBe('unreported task');
+    expect(unsettled(t.db, t.session, 3, ['task'])).toBe('');
   });
 });
