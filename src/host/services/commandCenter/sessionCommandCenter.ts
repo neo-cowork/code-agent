@@ -58,7 +58,7 @@ const logger = createLogger('SessionCommandCenter');
 
 type SessionCommandTaskStatus = 'queued' | 'running' | 'cancelling' | 'completed' | 'failed' | 'cancelled';
 
-export interface SessionCommandTask extends ScreenshotTaskState, Pick<Task, 'leftoverPaths' | 'deletePrivacyFolder'> {
+export interface SessionCommandTask extends ScreenshotTaskState, Pick<Task, 'startedAt' | 'leftoverPaths' | 'deletePrivacyFolder'> {
   id: string;
   sessionId: string;
   title: string;
@@ -618,6 +618,7 @@ export class SessionCommandCenter {
   private launch(task: SessionCommandTask): void {
     task.status = 'running';
     task.updatedAt = Date.now();
+    task.startedAt = task.updatedAt;
     this.projectTask(task);
     const delegatedUserRuleContext = this.userRuleContexts.get(task) ?? {};
     this.userRuleContexts.set(task, { roleId: delegatedUserRuleContext.roleId });
@@ -874,8 +875,7 @@ export class SessionCommandCenter {
       const progress = withSuccessfulToolCall(task.progress, result, tool);
       if (progress !== task.progress) {
         task.progress = progress;
-        // 只发布进度、不挪 updatedAt：账本把 running 任务的 startedAt 记成 updatedAt
-        // （sessionCommandTaskProjection），挪了就把开始时刻改成结果到达的时刻。
+        // 成功时只发布进度，保留上次更新时刻。开始时刻由 launch 单独记录。
         this.projectTask(task);
       }
       return;
