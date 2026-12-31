@@ -242,3 +242,140 @@ No model ID, commands executed against a model, sessions, routing, approval deci
 Both reports concern the session command center. This justifies the host service edit outside the stable lane. Regression scope includes task admission, queue release, tool results, GUI disclosure, terminal projection and task_status dedupe. The ledger merge rule, historical data, restart markers, replay UI and hints are unchanged. One counted assignment added in the center. The pre-launch spawn projection at sessionCommandCenter.ts:321-323 still precedes immediate launch. The ledger can supply its running fallback there (backgroundTaskLedger.ts:79). The launch projection then supplies the explicit timestamp. No change to admission order.
 
 The default npm install script hit `getaddrinfo EAI_AGAIN api.nuget.org` in onnxruntime-node. Used the repo cloud setup with `npm ci --ignore-scripts --replace-registry-host=always` at root and under vercel-api, then `npm run rebuild-native:system` (Node-API smoke passed). The initial test harness used fake timers and waitFor moved the clock during settlement. Removed timer mocking in the new block and retained explicit vi.setSystemTime steps. The comparable runs use the corrected clock. The missing mini wrapper was replaced locally by direct Vitest over the same paths for public coverage only. No private fixtures fetched or invented. Queue owns prompt gate execution and receipt creation.
+
+## Rework e0afe2a9-70f9-44fd-8dad-5925c9225f89
+
+PR #5550 continued from 33175a261d009a23e3eb584178f1ffe314e1ab0c. Fetched main remains B above. Build W = 759fe9070942cc3607ee8b4f803c7c1779ba9ec8, Linux Node v24.22.3, Vitest 5.1.2. Only the test changed in W. Run IDs below use the file names in /tmp/r5550 with original line numbers. This appendix supplements the verbatim criteria above.
+
+### 反向变异 — failed controls for ① / ②, items 1, 2, 3 and 7
+
+For P, C and G ran `npx vitest run tests/unit/services/sessionCommandCenter.test.ts -t "ledger launch time"`. Backed up both source files with cp before P, restored both from those copies between mutations and after C. Verified git diff --exit-code on both before G.
+
+Input at tests/unit/services/sessionCommandCenter.test.ts:1058-1102 uses spawn to occupy a slot, queue a second report at +1 s and release at +2 s. A Read starts at +3 s and fails at +4 s. Another step starts at +5 s and the task completes at +6 s. The center snapshot and ledger must both retain +2 s while updatedAt reaches +4, +5 and +6 s. No external files or model needed.
+
+P = W with src/host/services/commandCenter/sessionCommandTaskProjection.ts:28 reverted to `startedAt: task.status === 'running' ? task.updatedAt : undefined`. Expected the projection assertion to fail. Observed +2000 ms drift after failure.
+
+~~~text
+/tmp/r5550/P
+304: FAIL  tests/unit/services/sessionCommandCenter.test.ts > SessionCommandCenter > ledger launch time > projects the queued task launch through failure, continued work and completion
+305:AssertionError: projectSessionCommandTask: expected { …(24) } to match object { createdAt: 1798156801000, …(2) }
+306:(36 matching properties omitted from actual)
+308:- Expected
+309:+ Received
+311:  {
+312:    "createdAt": 1798156801000,
+313:-   "startedAt": 1798156802000,
+314:+   "startedAt": 1798156804000,
+315:    "updatedAt": 1798156804000,
+316:  }
+330: Test Files  1 failed (1)
+331:      Tests  4 failed | 2 passed | 53 skipped (59)
+~~~
+
+C = W with `task.startedAt = task.updatedAt` inserted after src/host/services/commandCenter/sessionCommandCenter.ts:885 in applyToolCallEnd. Expected the center assertion to fail. Observed +2000 ms drift after failure.
+
+~~~text
+/tmp/r5550/C
+216: FAIL  tests/unit/services/sessionCommandCenter.test.ts > SessionCommandCenter > ledger launch time > projects the queued task launch through failure, continued work and completion
+217:AssertionError: SessionCommandCenter: expected { …(21) } to match object { createdAt: 1798156801000, …(2) }
+218:(27 matching properties omitted from actual)
+220:- Expected
+221:+ Received
+223:  {
+224:    "createdAt": 1798156801000,
+225:-   "startedAt": 1798156802000,
+226:+   "startedAt": 1798156804000,
+227:    "updatedAt": 1798156804000,
+228:  }
+242: Test Files  1 failed (1)
+243:      Tests  4 failed | 2 passed | 53 skipped (59)
+~~~
+
+### Initial public suite failure
+
+U0 ran the U command below without the §8 cloud settings. Bash returned ok=false for the DOCX and PPTX fixture generators at terminalResultProjection.artifacts.test.ts:58,76. U repeats all cases with `CI=true CODE_AGENT_KEYCHAIN_DISABLED=1 CODE_AGENT_SKIP_CLOUD_SESSION_LIST=1 OS_SANDBOX_ENABLED=false` per AGENTS.md §8. No code or assertions changed.
+
+~~~text
+/tmp/r5550/U0
+63: FAIL  tests/unit/services/commandCenter/terminalResultProjection.artifacts.test.ts > projectTerminalResult carries background-run file artifacts > puts the .docx written by a Bash step on backgroundTaskResult.artifacts
+64:AssertionError: expected false to be true // Object.is equality
+82: FAIL  tests/unit/services/commandCenter/terminalResultProjection.artifacts.test.ts > projectTerminalResult carries background-run file artifacts > puts the .pptx written by a Bash step on backgroundTaskResult.artifacts
+83:AssertionError: expected false to be true // Object.is equality
+102: Test Files  1 failed | 26 passed (27)
+103:      Tests  2 failed | 325 passed (327)
+111:exit=1
+~~~
+
+### Passed on restored W
+
+- 282d2d6ebcb1f23f [①] FB-6247 reproduced on B (R above). W retains the shared launch and projectSessionCommandTask fix. G passes all six, including the new continued-work case.
+- 25cc2deaee76666c [②] Same queued failure checkpoint (+2 to +4 s), one task per build. Incorrect ledger starts P 1/1 → G 0/1. Incorrect center starts C 1/1 → G 0/1. Each control passed 2/6 vs restored 6/6 over the same selection. This measures regression coverage only.
+
+~~~text
+/tmp/r5550/G
+5: Test Files  1 passed (1)
+6:      Tests  6 passed | 53 skipped (59)
+~~~
+
+- 282d2d6ebcb1f23f [①] FB-4726, item 4(a). Same full/hint/hint and fresh-message expectations as B, unchanged dedupe block. D passed on W. No dedupe edit.
+- D ran `npx vitest run tests/unit/services/sessionCommandCenter.test.ts -t "task_status same-request dedupe"`. U ran `npx vitest run tests/unit/services/commandCenter tests/unit/services/sessionCommandCenter.test.ts`. Expected all selected tests to pass. Filtered tests in D and G ran in U.
+
+~~~text
+/tmp/r5550/D
+5: Test Files  1 passed (1)
+6:      Tests  9 passed | 50 skipped (59)
+10:exit=0
+~~~
+~~~text
+/tmp/r5550/U
+5: Test Files  27 passed (27)
+6:      Tests  327 passed (327)
+14:exit=0
+~~~
+
+Expected exit 0 for T (npm run typecheck), L (npx eslint on the two source files and test above), H (node scripts/host-chinese-error-ratchet.mjs), J (node scripts/attention-budget-ratchet.mjs), R (npx tsx scripts/check-prompt-gate-evidence.ts --receipt-path).
+
+~~~text
+/tmp/r5550/T
+2:> code-agent@0.35.0 typecheck
+3:> node node_modules/typescript7/bin/tsc --noEmit
+5:exit=0
+~~~
+~~~text
+/tmp/r5550/L
+1:exit=0
+~~~
+~~~text
+/tmp/r5550/H
+1:[host-chinese-error-ratchet] 扫描 607 个 host 源文件
+2:[host-chinese-error-ratchet] 中文 error 字面量 current=138 baseline=146
+3:[host-chinese-error-ratchet] 同步通道桥出站 send 调用 5 个，内联中文 current=0 baseline=0
+4:[host-chinese-error-ratchet] ✓ 低于基线 8 个；由队列基线单统一处理，单卡未删中文 error 文案时不要改动基线
+5:exit=0
+~~~
+~~~text
+/tmp/r5550/J
+1:[attention-budget-ratchet] 扫描 22 个命中文件、114 个 injectSystemMessage/injectAdvisoryTailMessage 调用
+2:[attention-budget-ratchet] 本地无守卫静态注入总量 current=86 baseline=86
+3:[attention-budget-ratchet] 实时语音条件路径 current=103 baseline=103 tolerance=±10%
+4:[attention-budget-ratchet] ✓ 注入点计数、无守卫静态总量与语音固定开销均未超基线
+5:exit=0
+~~~
+~~~text
+/tmp/r5550/R
+1:docs/eval/prompt-receipts/b723dc476b23baf5f0a3562d3795bcfd64db2208dfd0308e98711ba003d81623.json
+2:exit=0
+~~~
+
+### Unrun on W and delivery self-check
+
+Probe Q ran once from the repository root. Expected AVAILABLE or MISSING from `node --input-type=module -e "import {resolveAnswerSideRoot} from './src/host/testing/answerSide.ts'; console.log(resolveAnswerSideRoot(process.cwd()) ? 'AVAILABLE' : 'MISSING')"`.
+
+~~~text
+/tmp/r5550/Q
+1:MISSING
+~~~
+
+- [x] Items 3, 4(a), 7 and public checks. No UI or interaction change requiring Playwright. Default npm ci hit EAI_AGAIN for api.nuget.org again. Repository cloud bootstrap with scripts disabled and native rebuild passed.
+- [ ] NOT_RUN gates:fast / private-inputs / mini. Full gate and mq-focus.py pending on delivered HEAD. Queue owns prompt evaluation and receipt.
+- [ ] Items 1 and 2 runtime proof, 4(b), 5 and 6 pending on mini. No A/B sessions or model, SSE, approvals, DB/restart samples or UI naming inspection in this rework. No runtime denominator or CI credit.
