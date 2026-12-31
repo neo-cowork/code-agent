@@ -1,0 +1,552 @@
+import type { Message, ToolCall, ToolResult } from '../../shared/contract';
+import {
+  CUA_TEXT_INPUT_TOOLS,
+  formatCuaHandbackSubmissionSuffix,
+  type CuaHandbackSubmissionOutcome,
+} from '../../shared/constants/cuaSensitiveStep';
+import type { SessionTaskResultStatusWordLocale } from '../../shared/constants/sessionCommandCenter';
+import { desktopVerification } from '../../shared/i18n/desktopVerification';
+import { CUA_READONLY_TOOLS } from '../mcp/cuaSessionLock';
+import { parseCuaToolName } from '../permissions/cuaAppTarget';
+import {
+  desktopWindowTarget,
+  sameDesktopWindow,
+  type DesktopWindowTarget,
+} from './desktopVerification';
+
+const WINDOW_READ_TOOLS = new Set(['get_window_state', 'get_accessibility_tree']);
+const OUTPUT_TRUNCATED_MARKER = '[Output truncated:';
+const MAX_QUOTES = 3;
+const MAX_QUOTE_CHARS = 80;
+
+const INPUT_FIELD_ROLE = /^ax(?:text(?:field|area)|securetextfield|combobox|searchfield)$/i;
+const STATIC_TEXT_ROLE = /^axstatictext$/i;
+const WINDOW_ROLE = /^axwindow$/i;
+const TREE_ROW = /^\s*-\s+(?:\[\d+\]\s+)?(AX[A-Za-z0-9_]+)(?:\s+"((?:[^"\\]|\\.)*)")?(?:\s+=\s*"((?:[^"\\]|\\.)*)")?(?:\s+\(([^()]*)\))?(?:\s+\[.*\])?\s*$/;
+
+interface ParsedWindowRead {
+  usable: boolean;
+  truncated: boolean;
+  windowTitles: string[];
+  staticTexts: string[];
+}
+
+interface HandbackAttempt {
+  handbackId: string;
+  window: DesktopWindowTarget | undefined;
+  beforeRead: ParsedWindowRead | undefined;
+  sameWindowSubmissions: number;
+  otherWindowReturns: number;
+  afterRead: ParsedWindowRead | undefined;
+  changeAfterLastSubmission: boolean;
+}
+
+interface PrivacyCorpus {
+  fieldValues: string[];
+  fieldLabelsLower: Set<string>;
+  windowTitlesByTarget: Array<{ window: DesktopWindowTarget; titles: string[] }>;
+}
+
+function record(value: unknown): Record<string, unknown> {
+  return value && typeof value === 'object' ? (value as Record<string, unknown>) : {};
+}
+
+function unescapeQuoted(value: string | undefined): string {
+  if (!value) return '';
+  return value.replace(/\\(["\\])/g, '$1');
+}
+
+function collapseWhitespace(value: string): string {
+  return value.replace(/\s+/gu, ' ').trim();
+}
+
+function firstNonEmptyString(...values: unknown[]): string {
+  for (const value of values) {
+    if (typeof value === 'string' && value.trim()) return value;
+  }
+  return '';
+}
+
+function tryParseJsonRecord(raw: string): Record<string, unknown> {
+  if (!raw.trimStart().startsWith('{')) return {};
+  try {
+    return record(JSON.parse(raw));
+  } catch {
+    return {};
+  }
+}
+
+function hasAxTreeRows(text: string): boolean {
+  return /^\s*-\s+(?:\[\d+\]\s+)?AX[A-Za-z0-9_]+\b/m.test(text);
+}
+
+function extractTreeAndElements(result: ToolResult): {
+  rawOutput: string;
+  structured: Record<string, unknown>;
+  outputJson: Record<string, unknown>;
+  treeMarkdown: string | undefined;
+  elements: unknown[] | undefined;
+} {
+  const rawOutput = typeof result.output === 'string' ? result.output : '';
+  const structured = record(result.metadata?.mcpStructuredContent);
+  const outputJson = tryParseJsonRecord(rawOutput);
+  const treeMarkdown = typeof structured.tree_markdown === 'string'
+    ? structured.tree_markdown
+    : typeof outputJson.tree_markdown === 'string'
+      ? outputJson.tree_markdown
+      : hasAxTreeRows(rawOutput)
+        ? rawOutput
+        : undefined;
+  const elements = Array.isArray(structured.elements)
+    ? structured.elements
+    : Array.isArray(outputJson.elements)
+      ? outputJson.elements
+      : undefined;
+  return { rawOutput, structured, outputJson, treeMarkdown, elements };
+}
+
+function isReturnKeyToken(value: unknown): boolean {
+  if (typeof value !== 'string') return false;
+  const normalized = value.trim().toLowerCase();
+  return normalized === 'return' || normalized === 'enter';
+}
+
+function hasNoModifiers(modifiers: unknown): boolean {
+  if (modifiers === undefined || modifiers === null) return true;
+  return Array.isArray(modifiers) && modifiers.length === 0;
+}
+
+function isPlainReturnSubmissionCall(bareTool: string, args: Record<string, unknown> | undefined): boolean {
+  if (!args) return false;
+  if (!hasNoModifiers(args.modifiers)) return false;
+  if (bareTool === 'press_key') {
+    return isReturnKeyToken(args.key);
+  }
+  if (bareTool === 'hotkey') {
+    const rawKeys = args.keys;
+    if (typeof rawKeys === 'string') return isReturnKeyToken(rawKeys);
+    if (Array.isArray(rawKeys)) return rawKeys.length === 1 && isReturnKeyToken(rawKeys[0]);
+    return false;
+  }
+  return false;
+}
+
+function isExecutedToolResult(result: ToolResult): boolean {
+  return result.success === true
+    && result.metadata?.executionStarted !== false
+    && result.metadata?.code !== 'SENSITIVE_STEP_HANDBACK'
+    && result.metadata?.skipped !== true
+    && !result.metadata?.cancellationReason
+    && result.metadata?.cancelled !== true
+    && result.metadata?.code !== 'CANCELLED'
+    && result.metadata?.declined !== true
+    && !['declined', 'skipped', 'cancelled', 'canceled', 'denied'].includes(String(result.metadata?.outcome))
+    && !result.metadata?.denialSource;
+}
+
+function collectPrivacyCorpus(messages: readonly Message[], callsById: Map<string, ToolCall>): PrivacyCorpus {
+  const rawValues = new Set<string>();
+  const fieldLabelsLower = new Set<string>();
+  const windowTitlesByTarget: Array<{ window: DesktopWindowTarget; titles: string[] }> = [];
+
+  const addValue = (raw: unknown) => {
+    if (typeof raw !== 'string') return;
+    const trimmed = raw.trim();
+    if (!trimmed) return;
+    rawValues.add(trimmed);
+    const collapsed = collapseWhitespace(trimmed);
+    if (collapsed) rawValues.add(collapsed);
+  };
+  const addLabel = (raw: unknown) => {
+    if (typeof raw !== 'string') return;
+    const collapsed = collapseWhitespace(raw);
+    if (collapsed) fieldLabelsLower.add(collapsed.toLowerCase());
+  };
+
+  for (const message of messages) {
+    if (message.visibility === 'rewound') continue;
+    for (const call of message.toolCalls ?? []) {
+      const bareTool = parseCuaToolName(call.name);
+      if (bareTool && CUA_TEXT_INPUT_TOOLS.has(bareTool)) {
+        addValue(call.arguments?.text);
+        addValue(call.arguments?.value);
+      }
+    }
+    for (const result of message.toolResults ?? []) {
+      const call = callsById.get(result.toolCallId);
+      const bareTool = call ? parseCuaToolName(call.name) : null;
+      if (bareTool === 'list_windows') {
+        const { structured, outputJson } = extractTreeAndElements(result);
+        const windows = Array.isArray(structured.windows)
+          ? structured.windows
+          : Array.isArray(outputJson.windows)
+            ? outputJson.windows
+            : [];
+        for (const item of windows) {
+          const entry = record(item);
+          const id = typeof entry.window_id === 'number' ? entry.window_id : undefined;
+          const pid = typeof entry.pid === 'number' ? entry.pid : undefined;
+          const title = typeof entry.title === 'string' ? collapseWhitespace(entry.title) : '';
+          if (id && id > 0 && Number.isSafeInteger(id) && title) {
+            windowTitlesByTarget.push({ window: { id, ...(pid && pid > 0 ? { pid } : {}) }, titles: [title] });
+          }
+        }
+        continue;
+      }
+      if (!bareTool || !CUA_READONLY_TOOLS.has(bareTool)) continue;
+      const { treeMarkdown, elements } = extractTreeAndElements(result);
+      if (treeMarkdown) {
+        for (const row of treeMarkdown.split('\n')) {
+          const match = TREE_ROW.exec(row);
+          if (!match) continue;
+          const [, role, titleRaw, valueRaw, parenLabelRaw] = match;
+          if (!INPUT_FIELD_ROLE.test(role)) continue;
+          addLabel(unescapeQuoted(titleRaw));
+          if (!valueRaw) addValue(unescapeQuoted(titleRaw));
+          addValue(unescapeQuoted(valueRaw));
+          addLabel(parenLabelRaw);
+        }
+      }
+      if (elements) {
+        for (const item of elements) {
+          const element = record(item);
+          if (typeof element.role !== 'string' || !INPUT_FIELD_ROLE.test(element.role)) continue;
+          addValue(element.value);
+          addLabel(element.label);
+          addLabel(element.title);
+        }
+      }
+    }
+  }
+
+  return {
+    fieldValues: [...rawValues],
+    fieldLabelsLower,
+    windowTitlesByTarget,
+  };
+}
+
+function parseWindowRead(call: ToolCall, result: ToolResult): ParsedWindowRead {
+  const { rawOutput, structured, outputJson, treeMarkdown, elements } = extractTreeAndElements(result);
+  if (!treeMarkdown && !elements) {
+    return { usable: false, truncated: false, windowTitles: [], staticTexts: [] };
+  }
+
+  const truncated = structured.truncated === true
+    || outputJson.truncated === true
+    || result.metadata?.truncated === true
+    || rawOutput.includes(OUTPUT_TRUNCATED_MARKER)
+    || (typeof treeMarkdown === 'string' && treeMarkdown.includes(OUTPUT_TRUNCATED_MARKER))
+    || (typeof call.arguments?.query === 'string' && call.arguments.query.trim().length > 0);
+
+  const windowTitles: string[] = [];
+  const addWindowTitle = (raw: unknown) => {
+    if (typeof raw !== 'string') return;
+    const collapsed = collapseWhitespace(raw);
+    if (collapsed && !windowTitles.includes(collapsed)) windowTitles.push(collapsed);
+  };
+  addWindowTitle(structured.window_title);
+  addWindowTitle(structured.title);
+  addWindowTitle(record(structured.window).title);
+  addWindowTitle(outputJson.window_title);
+  addWindowTitle(outputJson.title);
+  addWindowTitle(record(outputJson.window).title);
+
+  const staticTexts: string[] = [];
+  const seenStatic = new Set<string>();
+  const addStaticText = (raw: string) => {
+    const collapsed = collapseWhitespace(raw);
+    if (!collapsed || seenStatic.has(collapsed)) return;
+    seenStatic.add(collapsed);
+    staticTexts.push(raw);
+  };
+
+  if (treeMarkdown) {
+    for (const row of treeMarkdown.split('\n')) {
+      const match = TREE_ROW.exec(row);
+      if (!match) continue;
+      const [, role, titleRaw, valueRaw, parenLabelRaw] = match;
+      if (WINDOW_ROLE.test(role)) {
+        addWindowTitle(unescapeQuoted(titleRaw));
+        addWindowTitle(unescapeQuoted(valueRaw));
+        addWindowTitle(parenLabelRaw);
+        continue;
+      }
+      if (!STATIC_TEXT_ROLE.test(role)) continue;
+      const text = firstNonEmptyString(unescapeQuoted(valueRaw), unescapeQuoted(titleRaw), parenLabelRaw);
+      if (text) addStaticText(text);
+    }
+  }
+
+  if (elements) {
+    for (const item of elements) {
+      const element = record(item);
+      if (typeof element.role !== 'string') continue;
+      if (WINDOW_ROLE.test(element.role)) {
+        addWindowTitle(element.title);
+        addWindowTitle(element.label);
+        addWindowTitle(element.value);
+        continue;
+      }
+      if (!STATIC_TEXT_ROLE.test(element.role)) continue;
+      const text = firstNonEmptyString(element.value, element.title, element.label);
+      if (text) addStaticText(text);
+    }
+  }
+
+  return { usable: true, truncated, windowTitles, staticTexts };
+}
+
+function containsFieldValue(raw: string, collapsed: string, fieldValues: readonly string[]): boolean {
+  return fieldValues.some((value) => raw.includes(value) || collapsed.includes(value));
+}
+
+function sanitizeQuote(collapsed: string): string {
+  const neutralized = collapsed.replace(/([\\`*_~[\]<>])/g, '\\$1');
+  const chars = Array.from(neutralized);
+  if (chars.length <= MAX_QUOTE_CHARS) return neutralized;
+  let clipped = chars.slice(0, MAX_QUOTE_CHARS - 1).join('');
+  if (clipped.endsWith('\\') && !clipped.endsWith('\\\\')) clipped = clipped.slice(0, -1);
+  return `${clipped}…`;
+}
+
+function cleanStaticLines(
+  read: ParsedWindowRead | undefined,
+  window: DesktopWindowTarget | undefined,
+  privacy: PrivacyCorpus,
+): string[] {
+  if (!read?.usable) return [];
+  const titles = new Set(read.windowTitles);
+  if (window) {
+    for (const entry of privacy.windowTitlesByTarget) {
+      if (sameDesktopWindow(window, entry.window)) {
+        for (const title of entry.titles) titles.add(title);
+      }
+    }
+  }
+  const lines: string[] = [];
+  const seen = new Set<string>();
+  for (const raw of read.staticTexts) {
+    const collapsed = collapseWhitespace(raw);
+    if (!collapsed || seen.has(collapsed)) continue;
+    if (titles.has(collapsed)) continue;
+    if (privacy.fieldLabelsLower.has(collapsed.toLowerCase())) continue;
+    if (containsFieldValue(raw, collapsed, privacy.fieldValues)) continue;
+    seen.add(collapsed);
+    lines.push(collapsed);
+  }
+  return lines;
+}
+
+function resolveAttemptOutcome(
+  attempt: HandbackAttempt,
+  privacy: PrivacyCorpus,
+): { outcome: CuaHandbackSubmissionOutcome; rawQuotes: string[]; formattedQuotes: string[] } | undefined {
+  if (attempt.sameWindowSubmissions === 0) {
+    if (attempt.otherWindowReturns > 0) {
+      return { outcome: { kind: 'wrong_window' }, rawQuotes: [], formattedQuotes: [] };
+    }
+    return undefined;
+  }
+  const afterRead = attempt.afterRead;
+  if (!afterRead?.usable) {
+    return { outcome: { kind: 'unverified' }, rawQuotes: [], formattedQuotes: [] };
+  }
+  const beforeLines = new Set(cleanStaticLines(attempt.beforeRead, attempt.window, privacy));
+  const afterLines = cleanStaticLines(afterRead, attempt.window, privacy);
+  const newLines = afterLines.filter((line) => !beforeLines.has(line));
+
+  if (newLines.length > 0) {
+    const selected = newLines.slice(0, MAX_QUOTES);
+    const formattedQuotes = selected.map(sanitizeQuote).filter(Boolean);
+    if (formattedQuotes.length > 0) {
+      return {
+        outcome: { kind: 'new_text', quotes: formattedQuotes },
+        rawQuotes: selected,
+        formattedQuotes,
+      };
+    }
+  }
+
+  if (!afterRead.truncated && afterLines.length > 0 && afterLines.length <= MAX_QUOTES) {
+    const formattedQuotes = afterLines.map(sanitizeQuote).filter(Boolean);
+    if (formattedQuotes.length > 0) {
+      return {
+        outcome: { kind: 'unchanged', quotes: formattedQuotes },
+        rawQuotes: afterLines,
+        formattedQuotes,
+      };
+    }
+  }
+
+  return { outcome: { kind: 'unverified' }, rawQuotes: [], formattedQuotes: [] };
+}
+
+interface HandbackSubmissionAnalysis {
+  hasSubmission: boolean;
+  formatLine: (handbackId: string, baseReceipt: string) => string;
+  hasFieldValue: (text: string) => boolean;
+  cleanDetail: (detail: string) => string;
+}
+
+export function resolveHandbackSubmissions(
+  messages: readonly Message[],
+  locale: SessionTaskResultStatusWordLocale,
+): HandbackSubmissionAnalysis {
+  if (!messages.some(message => message.toolResults?.some(result => result.metadata?.code === 'SENSITIVE_STEP_HANDBACK'))) {
+    return { hasSubmission: false, formatLine: (_, base) => base, hasFieldValue: () => false, cleanDetail: detail => detail };
+  }
+  const callsById = new Map<string, ToolCall>();
+  for (const message of messages) {
+    if (message.visibility === 'rewound') continue;
+    for (const call of message.toolCalls ?? []) {
+      callsById.set(call.id, call);
+    }
+  }
+
+  const processed = new Set<string>();
+  const attempts: HandbackAttempt[] = [];
+  const reads: Array<{ window: DesktopWindowTarget; read: ParsedWindowRead }> = [];
+  let current: HandbackAttempt | undefined;
+
+  const latestReadFor = (window: DesktopWindowTarget | undefined): ParsedWindowRead | undefined => {
+    if (!window) return undefined;
+    for (let i = reads.length - 1; i >= 0; i -= 1) {
+      if (sameDesktopWindow(reads[i].window, window)) return reads[i].read;
+    }
+    return undefined;
+  };
+
+  for (const message of messages) {
+    if (message.visibility === 'rewound') continue;
+    for (const result of message.toolResults ?? []) {
+      if (processed.has(result.toolCallId)) continue;
+      processed.add(result.toolCallId);
+      const { code, outcome, executionStarted } = result.metadata ?? {};
+      if (code === 'SENSITIVE_STEP_HANDBACK') current = undefined;
+      const call = callsById.get(result.toolCallId);
+
+      if (
+        result.success
+        && code === 'SENSITIVE_STEP_HANDBACK'
+        && executionStarted === false
+        && (outcome === 'done_by_user' || outcome === 'skipped')
+      ) {
+        const targetWindow = call
+          ? desktopWindowTarget(call, result)
+          : desktopWindowTarget({ id: result.toolCallId, name: '', arguments: {} }, result);
+        current = {
+          handbackId: result.toolCallId,
+          window: targetWindow,
+          beforeRead: undefined,
+          sameWindowSubmissions: 0,
+          otherWindowReturns: 0,
+          afterRead: undefined,
+          changeAfterLastSubmission: false,
+        };
+        attempts.push(current);
+        continue;
+      }
+
+      if (!call) continue;
+      const bareTool = parseCuaToolName(call.name);
+      if (!bareTool) continue;
+
+      if (WINDOW_READ_TOOLS.has(bareTool)) {
+        if (isExecutedToolResult(result) && !result.metadata?.modelGuidanceReplacesOutput) {
+          const readWindow = desktopWindowTarget(call, result);
+          const parsed = parseWindowRead(call, result);
+          if (readWindow) {
+            reads.push({ window: readWindow, read: parsed });
+            if (
+              current
+              && current.sameWindowSubmissions > 0
+              && !current.changeAfterLastSubmission
+              && sameDesktopWindow(current.window, readWindow)
+            ) {
+              current.afterRead = parsed;
+            }
+          }
+        }
+        continue;
+      }
+
+      if ((bareTool === 'press_key' || bareTool === 'hotkey') && isPlainReturnSubmissionCall(bareTool, call.arguments)) {
+        if (!isExecutedToolResult(result)) continue;
+        if (!current) continue;
+        const returnWindow = desktopWindowTarget(call, result);
+        if (sameDesktopWindow(current.window, returnWindow)) {
+          current.beforeRead = latestReadFor(current.window);
+          current.sameWindowSubmissions += 1;
+          current.afterRead = undefined;
+          current.changeAfterLastSubmission = false;
+        } else {
+          if (current.window && returnWindow) {
+            current.otherWindowReturns += 1;
+          }
+          if (current.sameWindowSubmissions > 0) {
+            current.changeAfterLastSubmission = true;
+          }
+        }
+        continue;
+      }
+
+      if (!CUA_READONLY_TOOLS.has(bareTool) && isExecutedToolResult(result)) {
+        if (current && current.sameWindowSubmissions > 0) {
+          current.changeAfterLastSubmission = true;
+        }
+      }
+    }
+  }
+
+  // Collect across the entire run before selecting any quotes. A later field
+  // observation can rule out text that an earlier attempt appeared to show.
+  const privacy = collectPrivacyCorpus(messages, callsById);
+  const suffixByHandbackId = new Map<string, string>();
+  const quoteLines = new Set<string>();
+  let hasSubmission = false;
+
+  for (const attempt of attempts) {
+    const resolved = resolveAttemptOutcome(attempt, privacy);
+    if (!resolved) continue;
+    hasSubmission = true;
+    suffixByHandbackId.set(
+      attempt.handbackId,
+      formatCuaHandbackSubmissionSuffix(locale, attempt.sameWindowSubmissions, resolved.outcome),
+    );
+    for (const quote of resolved.rawQuotes) quoteLines.add(quote);
+    for (const quote of resolved.formattedQuotes) quoteLines.add(quote);
+  }
+
+  const explanationSentences = new Set(
+    desktopVerification[locale].explanation
+      .split(/\n+|(?<=[。！？])|(?<=[.!?])\s+/u)
+      .map((sentence) => sentence.trim())
+      .filter(Boolean),
+  );
+  const gap = locale === 'zh' ? '' : ' ';
+
+  return {
+    hasSubmission,
+    formatLine: (handbackId, baseReceipt) => {
+      const suffix = suffixByHandbackId.get(handbackId);
+      return suffix ? `${baseReceipt}${gap}${suffix}` : baseReceipt;
+    },
+    hasFieldValue: (text) => hasSubmission && containsFieldValue(text, collapseWhitespace(text), privacy.fieldValues),
+    cleanDetail: (detail) => {
+      if (!hasSubmission || !detail) return detail;
+      return detail
+        .split('\n')
+        .map((line) => line.trim())
+        .filter((line) => {
+          if (!line) return false;
+          // A bare completion claim contradicts an unverified submission and adds no independent detail.
+          if (/^done[.!]?$/iu.test(line) || explanationSentences.has(line)) return false;
+          const collapsed = collapseWhitespace(line);
+          if (quoteLines.has(line) || quoteLines.has(collapsed)) return false;
+          return true;
+        })
+        .join('\n');
+    },
+  };
+}

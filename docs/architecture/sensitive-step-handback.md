@@ -148,6 +148,12 @@ SENSITIVE_STEP_SKIPPED_BY_USER — I did NOT perform this step. The user chose t
 
 **注入扫描只看 `{label}`**：模板里的「重新读窗口、不要重试」是 Neo 写给模型的话，语义扫描（`scanWithJevInjection`）会把它当成注入指令，让后续审批卡误挂提示。所以 `ToolExecutor` 返回回话时用 `untrustedOutputText` 单独交出 `{label}`，扫描只读这一段；`{label}` 来自外部窗口，夹带指令时照样告警。这个字段只由 `ToolExecutor` 写，工具、MCP 和插件的结果带不进来，照抄模板原文的外部结果仍按全文扫描。
 
+**后台任务回执中的回车提交与同窗核验（`src/host/task/handbackSubmission.ts`）**：后台 run 按每个 `SENSITIVE_STEP_HANDBACK` 结果（覆盖全部 kind 及 `done_by_user` / `skipped`）切分尝试，严格按调用 ID 配对并按结果顺序读取工具回执，绝不信任助手正文或驱动成功文案。
+
+- **提交判定**：同一次尝试内，成功执行（非失败/跳过/拒绝/取消，且 `executionStarted !== false`）、无修饰键、按键恰好为 `Return` / `Enter` 的 `press_key` 或 `hotkey`，且落在同一窗口（复用 `desktopVerification.ts:desktopWindowTarget` / `sameDesktopWindow`，同 `window_id`，双方均已知 `pid` 时同 `pid`）计为一次提交；按提交次数追加「随后 Neo 按了一次回车提交。」/ `Neo then pressed Return once to submit.`（多次带次数）。若回车只按到了另一个窗口，则追加异窗未确认提示；无回车时不追加任何句子，原回执保持逐字节不变。
+- **同窗核验与隐私边界**：取最后一次同窗提交之后、下一次桌面变更之前的最后一次同窗可读快照，与提交前该窗最后一次快照比对；**只读 `AXStaticText` 行或元素**，丢弃窗口标题，绝不引用任何输入框的 label / value 或本 run 中包含任意输入框 value 的静态文本；折叠空白、单条引用截断至 80 字符并转义 Markdown。有新增文字时按窗口顺序最多引用 3 条；无新增且非截断、静态行不超过 3 条时说明文字未变并引用现显文字；无可用读取、读了异窗、截断且无新增或未变行数超过 3 条时提示未能核实、请看一眼该窗口。
+- **终态与去重**：有回车提交即计为独立工作（`hasIndependentWork = true`），不再把助手关于结果的 `partial` / `failed` 报告改写为 `done`；存在提交行时，从助手独立说明里移除 `desktopVerification[locale].explanation` 原句及与引用完全相等的行，避免自相矛盾或重复，同时保持 `desktopVerification` 标记及既有规则不变。
+
 ## 6. 无人值守 / 云端行为（Unattended / cloud）
 
 以下全部为**代码实证**（2026-11-03 main，非猜测）：

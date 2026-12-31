@@ -59,6 +59,7 @@ export function auxiliaryRunSystemContext(locale: SessionTaskResultStatusWordLoc
 
 import { extractTaskOutcome } from './taskOutcomeMarkerStrip';
 import { claimsDoneWithoutAction } from './noActionClaim';
+import { resolveHandbackSubmissions } from './handbackSubmission';
 import { resolveRunTerminalConclusion } from './runTerminalConclusion';
 
 export { stripTaskOutcomeMarker };
@@ -83,6 +84,7 @@ function cleanIndependentReport(text: string | undefined, isSensitive: (text: st
 }
 
 function resolveSensitiveStepReport(messages: readonly Message[], locale: SessionTaskResultStatusWordLocale) {
+  const submissions = resolveHandbackSubmissions(messages, locale);
   const seen = new Set<string>();
   const lines: string[] = [];
   const clickCalls = new Set<string>();
@@ -90,7 +92,7 @@ function resolveSensitiveStepReport(messages: readonly Message[], locale: Sessio
   const sensitiveLabels = new Set<string>();
   const sensitiveTopics = new Set<RegExp>();
   let onlyCompletedHandbacks = true;
-  let hasIndependentWork = false;
+  let hasIndependentWork = submissions.hasSubmission;
   for (const message of messages) {
     for (const call of message.toolCalls ?? []) {
       const name = parseCuaToolName(call.name);
@@ -114,16 +116,18 @@ function resolveSensitiveStepReport(messages: readonly Message[], locale: Sessio
       const topic = sensitiveStepKind === 'payment' || sensitiveStepKind === 'password' || sensitiveStepKind === 'verification_code'
         ? sensitiveStepKind : 'generic';
       sensitiveTopics.add(SENSITIVE_REPORT_TOPICS[topic]);
-      lines.push(formatCuaSensitiveStepReport(locale, sensitiveStepKind, outcome));
+      lines.push(submissions.formatLine(result.toolCallId, formatCuaSensitiveStepReport(locale, sensitiveStepKind, outcome)));
     }
   }
   if (!lines.length) return undefined;
   const isSensitive = (text: string) => [...sensitiveTopics].some((topic) => topic.test(text))
-    || [...sensitiveLabels].some((label) => text.toLowerCase().includes(label));
+    || [...sensitiveLabels].some((label) => text.toLowerCase().includes(label))
+    || submissions.hasFieldValue(text);
   return {
     receipt: lines.join('\n\n'),
     clickedLabels: [...clickedLabels].filter((label) => cleanIndependentReport(label, isSensitive) === label),
     isSensitive,
+    cleanDetail: submissions.cleanDetail,
     onlyCompletedHandbacks,
     canSettleAsCompleted: onlyCompletedHandbacks && !hasIndependentWork,
   };
@@ -448,8 +452,8 @@ export function resolveBackgroundRunTerminal(input: {
     ...reported, text: fileFacts.proven(reported.text), otherWork: fileFacts.proven(reported.otherWork) || undefined,
     outcome: reported.outcome && { ...reported.outcome, reason: fileFacts.proven(reported.outcome.reason) || undefined },
   } : reported;
-  const independentDetail = handback && cleanIndependentReport(parsed.otherWork ?? parsed.text, handback.isSensitive);
-  const unfinishedDetail = handback && parsed.remainingWork && cleanIndependentReport(parsed.outcome?.reason, handback.isSensitive);
+  const independentDetail = handback?.cleanDetail(cleanIndependentReport(parsed.otherWork ?? parsed.text, handback.isSensitive));
+  const unfinishedDetail = handback && parsed.remainingWork && handback.cleanDetail(cleanIndependentReport(parsed.outcome?.reason, handback.isSensitive));
   const clickDetails = handback?.clickedLabels
     .filter((label) => !independentDetail?.toLowerCase().includes(label.toLowerCase()))
     .map((label) => locale === 'zh' ? `Neo 已点选「${label}」。` : `Neo selected “${label}”.`);

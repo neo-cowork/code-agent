@@ -498,4 +498,59 @@ describe('指挥台任务：宿主重启后的收口', () => {
     expect((rows[0].metadata as { backgroundTaskInterrupted?: unknown }).backgroundTaskInterrupted).toBeUndefined();
     await vi.waitFor(() => expect(fs.existsSync(markerFile)).toBe(false));
   });
+
+  it('带回车提交与同窗结果的交回回执在重启后逐字保留且只补写一条', async () => {
+    coreDb.createSessionWithId('session-handback-restart', {
+      title: 'handback-restart', userId: 'u1', modelConfig: { provider: 'zhipu', model: 'glm-5' },
+    });
+    const manager = new HangingTaskManager();
+    const center = new SessionCommandCenter(manager as unknown as TaskManager, {
+      wakeForegroundBrain: vi.fn().mockResolvedValue(undefined),
+    });
+    const spawned = await center.spawn({
+      sessionId: 'session-handback-restart', title: '后台签到', shortName: '签到',
+      laneKey: 'lane-hb', submissionKey: 'sub-hb', prompt: 'check in',
+      workspaceScope: createWorkspaceScope('p', [{ sourceId: 's', path: tmpDir, role: 'primary', access: 'read_write' }]),
+    });
+    if (spawned.outcome === 'requires_choice') throw new Error('unexpected admission result');
+    const taskId = spawned.task.id;
+    const markerFile = path.join(tmpDir, 'session-command-running', `${encodeURIComponent(taskId)}.json`);
+    const receipt = '你亲手完成了密码步骤。Neo 没有执行这一步。随后 Neo 按了一次回车提交。提交后窗口显示「口令未通过」。';
+
+    manager.emit('task_error', {
+      type: 'task_error',
+      sessionId: 'session-handback-restart',
+      data: {
+        taskId,
+        error: '这项请求尚未全部完成。',
+        sensitiveStepReport: receipt,
+        outcome: { status: 'partial' },
+      },
+    });
+    await vi.waitFor(() => {
+      expect(fs.existsSync(markerFile)).toBe(true);
+      expect(JSON.parse(fs.readFileSync(markerFile, 'utf8')).terminal).toMatchObject({
+        status: 'failed',
+        sensitiveStepReport: receipt,
+      });
+    });
+
+    await restartHost();
+
+    const assistantRows = async () => {
+      const session = await getSessionManager().getSession('session-handback-restart', 100);
+      return (session?.messages ?? []).filter((m) => m.id === `session-task-sensitive-step-${taskId}`);
+    };
+    authHarness.user = { id: 'u1' };
+    for (const callback of [...authHarness.callbacks]) callback(authHarness.user, 'authenticated');
+    await vi.waitFor(async () => expect((await assistantRows()).length).toBe(1));
+    const [reply] = await assistantRows();
+    expect(reply.role).toBe('assistant');
+    expect(reply.content).toBe(`${receipt}\n\n这项请求尚未全部完成。`);
+    await vi.waitFor(() => expect(fs.existsSync(markerFile)).toBe(false));
+
+    await restartHost();
+    expect(await assistantRows()).toHaveLength(1);
+    expect((await assistantRows())[0].content).toBe(`${receipt}\n\n这项请求尚未全部完成。`);
+  });
 });

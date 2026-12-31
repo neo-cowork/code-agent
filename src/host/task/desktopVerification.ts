@@ -11,7 +11,9 @@ function record(value: unknown): Record<string, unknown> {
   return value && typeof value === 'object' ? value as Record<string, unknown> : {};
 }
 
-function target(call: ToolCall, result: ToolResult) {
+export type DesktopWindowTarget = { id: number; pid?: number };
+
+export function desktopWindowTarget(call: ToolCall, result: ToolResult): DesktopWindowTarget | undefined {
   const structured = record(result.metadata?.mcpStructuredContent);
   let output: Record<string, unknown> = {};
   if (typeof result.output === 'string' && result.output.trimStart().startsWith('{')) {
@@ -34,6 +36,14 @@ function target(call: ToolCall, result: ToolResult) {
   return { id, pid };
 }
 
+export function sameDesktopWindow(
+  a: DesktopWindowTarget | undefined,
+  b: DesktopWindowTarget | undefined,
+): boolean {
+  if (!a || a.id !== b?.id) return false;
+  return a.pid === undefined || b.pid === undefined || a.pid === b.pid;
+}
+
 // Whole element values and labels of a structured window state; a plain-text state is one value.
 function observedValues(result: ToolResult, text: string, labels = true): string[] {
   const { elements, tree_markdown: tree } = record(result.metadata?.mcpStructuredContent);
@@ -53,7 +63,7 @@ function observedValues(result: ToolResult, text: string, labels = true): string
 
 export interface DesktopWrite {
   id: string;
-  window: ReturnType<typeof target>;
+  window: DesktopWindowTarget | undefined;
   observation?: { id: string; values: string[] };
   /** Results that finished before this write, so they cannot describe its effect. */
   before: ToolResult[];
@@ -90,19 +100,19 @@ export function desktopWrite(messages: readonly Message[]): DesktopWrite | undef
       calls.delete(call.id);
       const name = call.name.slice(prefix.length);
       if (!CUA_READONLY_TOOLS.has(name)) {
-        const window = target(call, result);
+        const window = desktopWindowTarget(call, result);
         write = result.success && result.metadata?.code !== 'SENSITIVE_STEP_HANDBACK' && !result.metadata?.cancellationReason
           ? { id: call.id, window, before: [...read] } : undefined;
         continue;
       }
       if (!observations.has(name) || !result.success || result.metadata?.modelGuidanceReplacesOutput) continue;
-      const seen = target(call, result);
+      const seen = desktopWindowTarget(call, result);
       if (!seen) continue;
       if (typeof result.output !== 'string' || result.metadata?.code === 'SENSITIVE_STEP_HANDBACK') continue;
       const text = result.output.trim();
       if (!text || /^\[Image: [^\]]+\]$/i.test(text) || /^(ok|success|null|true|\{\}|\[\])$/i.test(text)) continue;
       read.push(result);
-      if (seen.id !== write?.window?.id || (seen.pid && write.window.pid && seen.pid !== write.window.pid)) continue;
+      if (!write || !sameDesktopWindow(seen, write.window)) continue;
       write.observation = { id: call.id, values: observedValues(result, text) };
     }
   }

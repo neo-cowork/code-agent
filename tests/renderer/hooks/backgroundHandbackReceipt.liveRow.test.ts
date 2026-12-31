@@ -287,4 +287,15 @@ describe('background hand-back receipt reaches the open chat as its own row', ()
     expect(messageById('earlier-turn')?.content).toBe('我把这件事交给后台任务去做。');
     expect(messageById(reply.id)?.content).toBe(RECEIPT);
   });
+
+  it('shows the full Return submission and same-window result receipt in the live row', () => {
+    const fullReceipt = '你亲手完成了密码步骤。Neo 没有执行这一步。随后 Neo 按了一次回车提交。提交后窗口显示「口令未通过」。';
+    const reply = buildSensitiveStepTaskReply('work-return-1', fullReceipt, 'failed', 'zh');
+    hostTaskManager().broadcastPersistedMessage(SESSION_ID, reply);
+
+    expect(messageById(reply.id)).toMatchObject({
+      role: 'assistant',
+      content: `${fullReceipt}\n\n这项请求尚未全部完成。`,
+    });
+  });
 });
