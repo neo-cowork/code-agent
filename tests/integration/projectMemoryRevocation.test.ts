@@ -190,7 +190,7 @@ describe('weekly-revoke', () => {
     expect(verdict(trace)).toEqual(sources.map((source) => 'stale input 0/0 ' + source));
   });
 
-  it.concurrent.for(['available', 'unavailable'])('replays ⑤–⑫ with judge %s and crosses projection controls', async (judge, { expect }) => {
+  it.concurrent.for(['available', 'unavailable'])('replays ⑤–⑫ with judge %s and crosses projection controls', { timeout: 320000 }, async (judge, { expect }) => {
     const dir = fs.mkdtempSync(join(os.tmpdir(), 'weekly18-'));
     const home = join(dir, 'home');
     const data = join(dir, 'data');
@@ -265,5 +265,5 @@ describe('weekly-revoke', () => {
       expect.soft(c.detected).toEqual({ summary: c.summary, cache: c.warm });
     }
     if (!process.env.KEEP_WEEKLY_TRACE) fs.rmSync(dir, { recursive: true, force: true });
-  }, 320000);
+  });
 });
