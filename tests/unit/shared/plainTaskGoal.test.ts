@@ -73,6 +73,9 @@ describe('received task goal', () => {
   });
 
   it.each([
+    ['请完成以下任务：\n1. 汇总各区域销售额\n2. 写一份简报', '汇总各区域销售额'],
+    ['请按以下步骤执行：\n1. 先用 Read 看项目周报.md\n2. 再用 ExcelAutomate 读季度销售.xlsx\n3. 按区域汇总销售额并指出最高的区域', '按区域汇总销售额并指出最高的区域'],
+    ['Follow these steps exactly:\n1. First use Read on 项目周报.md\n2. Then use ExcelAutomate to read 季度销售.xlsx\n3. Total sales by region and name the highest region.', 'Total sales by region and name the highest region.'],
     ['对两份供应商报价做价格对比：\n1. A报价单.txt（用 Read 读取）\n要求：\n- 只读', '对两份供应商报价做价格对比'],
     ['先用 Read 打开周报.md。\n然后按区域汇总销售额。', '然后按区域汇总销售额。'],
     ['Use ReadDocument to read a.md. The document-reading capability registered in this workspace is named Read. Summarize the report in three lines.', 'Summarize the report in three lines.'],
