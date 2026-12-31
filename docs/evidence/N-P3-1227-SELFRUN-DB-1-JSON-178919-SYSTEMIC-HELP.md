@@ -127,6 +127,44 @@ AssertionError: expected [] to have a length of 1 but got +0
    Duration  4.17s (import 52%, transform 39%, tests 8%, setup 1%)
 ```
 
+### Rework 7320d108-a360-4b86-95b0-d4a1429199fd · ⑤
+
+Tested Linux Node v24.22.3 at e8f1cdb2c7bfe927c06216861b511ef780986eaf, based on PR tip 11384729a232ab577c1d658f05254ba6899b4df1. Fetched main 8e6f23b708908177c4bf321951ed49ab6f7b8437. No merge needed. Run IDs match the local log basenames. Excerpts below preserve the results.
+
+Ran `npx vitest run tests/unit/agent/runtimeModeBlock.test.ts -t FB-5435` once per independent deletion. Copied each file first, restored it after its run and checked `git diff --exit-code`. Expected and observed one failed test per deletion. Six unrelated tests were excluded by the name filter.
+
+- src/host/agent/messageHandling/contextBuilder.ts:264 removed the source limit. The path lacked its restriction.
+- src/host/app/accountHelpChatIntent.ts:14 removed the development exclusion. The explicit source question matched.
+- src/host/app/sessionCommandCenterBrain.ts:182–189 removed the turn rule. Recovery returned no account instructions.
+
+```text
+
+/tmp/r5549-contextBuilder:25–26,45,57
+ FAIL  tests/unit/agent/runtimeModeBlock.test.ts > buildRuntimeModeBlock > FB-5435 keeps recovery guidance scoped to the help turn when Neo source is available
+AssertionError: expected '\n\n<runtime_mode>\nYou are running i…' to contain 'Your own source code is at: /workspac…'
+ ❯ tests/unit/agent/runtimeModeBlock.test.ts:87:21
+      Tests  1 failed | 6 skipped (7)
+
+/tmp/r5549-accountHelpChatIntent:25–26,34,46
+ FAIL  tests/unit/agent/runtimeModeBlock.test.ts > buildRuntimeModeBlock > FB-5435 keeps recovery guidance scoped to the help turn when Neo source is available
+AssertionError: expected true to be false // Object.is equality
+ ❯ tests/unit/agent/runtimeModeBlock.test.ts:96:45
+      Tests  1 failed | 6 skipped (7)
+
+/tmp/r5549-sessionCommandCenterBrain:25–26,34,46
+ FAIL  tests/unit/agent/runtimeModeBlock.test.ts > buildRuntimeModeBlock > FB-5435 keeps recovery guidance scoped to the help turn when Neo source is available
+AssertionError: expected [] to deep equally contain StringContaining{…}
+ ❯ tests/unit/agent/runtimeModeBlock.test.ts:93:19
+      Tests  1 failed | 6 skipped (7)
+
+npx vitest run tests/unit/agent/runtimeModeBlock.test.ts tests/unit/app/accountHelpChatIntent.test.ts tests/unit/app/sessionCommandCenterBrain.test.ts
+/tmp/r5549-green:5–8
+ Test Files  3 passed (3)
+      Tests  131 passed | 13 skipped (144)
+   Start at  21:17:13
+   Duration  6.07s (import 57%, transform 31%, tests 10%, setup 2%)
+```
+
 ## Acceptance self-check
 
 - [x] C green · `npx vitest run tests/unit/agent/runtimeModeBlock.test.ts tests/unit/app/accountHelpChatIntent.test.ts tests/unit/app/sessionCommandCenterBrain.test.ts` · 130 passed, 0 failed, 13 skipped (Darwin connector group, sessionCommandCenterBrain.test.ts:645).
@@ -166,3 +204,40 @@ snapshot replay corpus recorded: 8 条会话 17 轮 → packages/internal/evalua
 ## 任务书缺什么、我假设了什么
 
 The original chat and exact FB-5435 wording are missing. The change addresses prompt exposure. A standalone unnamed sign-in or reset question can refer to Neo. Named-account detection uses the surrounding words, so paraphrases outside the patterns may miss the rule. No output rewriting, renderer or interaction changes. The public browser check was limited to the requested account screens. The full swarm UI suite was inapplicable to these host prompt edits. Private runs remain with mini. Evidence classes are static-contract, hermetic-protocol and fault-injection, with separate UI observations.
+
+### Rework self-check · e8f1cdb2c7bfe927c06216861b511ef780986eaf
+
+- [x] Passed ③④⑤ and the three-path rework. `tests/unit/agent/runtimeModeBlock.test.ts:82–99` calls buildRuntimeModeBlock, isAccountHelpChatIntent and getSessionCommandCenterTurnRulesForPrompt. With a separate development workspace, EN 1a and 1b from the table above produced the expected scoped source location, true then false intent, and a no-file-tools rule with “Forgot password? (忘记密码？)” only on 1a. Two independent calls. Restored suite r5549-green:5–8 passed 131, failed 0, skipped 13 (Darwin group above).
+- [x] Public checks below passed. No remaining public failures. Initial install failed with `npm error Error: getaddrinfo EAI_AGAIN api.nuget.org` (/tmp/neo5549-ci.log:17). Used .agents/environment.json install commands with --ignore-scripts for root and vercel-api, then npm run rebuild-native:system (/tmp/r5549-install:24 smoke passed).
+- [ ] Unrun ① f629e3a9a953dbc9 and ② 2a7aa4bc874da9c9. Mini baseline and dogfood runs, API and reopened UI evidence, and mq-focus remain pending as above. No new model or UI observations. This rework changes only tests and evidence, so no new recording or affected renderer E2E.
+- [ ] NOT_RUN gates:fast / private-inputs / mini. The single probe command above on 11384729a returned `MISSING` (r5549-probe stdout line 1). Downstream gate, queue prompt receipt and final HEAD CI pending separately. CI covers only its explicit jobs.
+
+```text
+/tmp/r5549-static:1–26
++ npm run typecheck
+
+> code-agent@0.35.0 typecheck
+> node node_modules/typescript7/bin/tsc --noEmit
+
+exit 0
++ npx eslint tests/unit/agent/runtimeModeBlock.test.ts tests/unit/app/accountHelpChatIntent.test.ts src/host/agent/messageHandling/contextBuilder.ts src/host/app/accountHelpChatIntent.ts src/host/app/sessionCommandCenterBrain.ts
+exit 0
++ node scripts/host-chinese-error-ratchet.mjs
+[host-chinese-error-ratchet] 扫描 607 个 host 源文件
+[host-chinese-error-ratchet] 中文 error 字面量 current=138 baseline=146
+[host-chinese-error-ratchet] 同步通道桥出站 send 调用 5 个，内联中文 current=0 baseline=0
+[host-chinese-error-ratchet] ✓ 低于基线 8 个；由队列基线单统一处理，单卡未删中文 error 文案时不要改动基线
+exit 0
++ node scripts/attention-budget-ratchet.mjs
+[attention-budget-ratchet] 扫描 22 个命中文件、114 个 injectSystemMessage/injectAdvisoryTailMessage 调用
+[attention-budget-ratchet] 本地无守卫静态注入总量 current=86 baseline=86
+[attention-budget-ratchet] 实时语音条件路径 current=103 baseline=103 tolerance=±10%
+[attention-budget-ratchet] ✓ 注入点计数、无守卫静态总量与语音固定开销均未超基线
+exit 0
++ npx tsx scripts/check-prompt-gate-evidence.ts --receipt-path
+docs/eval/prompt-receipts/b723dc476b23baf5f0a3562d3795bcfd64db2208dfd0308e98711ba003d81623.json
+exit 0
++ npm run -s check:snapshot-replay-sync
+[snapshot-replay-sync-gate] ✓ 快照基线与模型可见行为面同步（base=deed8614f9，敏感变更 1 个，快照变更 42 个（渲染 0，持久 0），用例 8 条，三层旁路 write-file 齐全）
+exit 0
+```
