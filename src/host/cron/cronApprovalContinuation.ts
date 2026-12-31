@@ -133,6 +133,13 @@ export function getApprovalContinuation(db: Database.Database, approvalId: strin
   return row ? mapContinuationRow(row) : null;
 }
 
+/** Was this step put up for approval by a continuation that is still going? The run lists it only once that turn ends. */
+export function isParkedByRunningContinuation(db: Database.Database, sessionId: string, parkedAt: number): boolean {
+  ensureTable(db);
+  return db.prepare("SELECT 1 FROM cron_approval_continuations WHERE session_id = ? AND state = 'running' AND created_at <= ?")
+    .get(sessionId, parkedAt) !== undefined;
+}
+
 export function claimApprovalContinuation(
   db: Database.Database,
   input: {

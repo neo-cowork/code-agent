@@ -48,6 +48,7 @@ import {
   enqueueCronApprovalContinuation,
   getApprovalContinuation,
   isCronContinuationSessionBusy,
+  isParkedByRunningContinuation,
   persistReplayStateOnExecution,
   registerBusySessionContinuationRunner,
   registerWaitingContinuationRunner,
@@ -522,16 +523,16 @@ export async function replayDeniedApproval(input: {
     return { status: 'unavailable', reason: 'run_ended' };
   }
 
-  const isRunning = execution.status === 'running';
-  if (!isRunning) {
-    const denials = readUnattendedApprovalDenials(execution.result);
-    if (!denials.some((denial) => denial.approvalId === approvalId)) {
-      return { status: 'unavailable', reason: 'not_found' };
-    }
-  }
-
   const row = ports.repo.getById(approvalId);
   if (row?.kind !== 'tool_approval') {
+    return { status: 'unavailable', reason: 'not_found' };
+  }
+
+  const isRunning = execution.status === 'running';
+  const belongsToRun = isRunning
+    || readUnattendedApprovalDenials(execution.result).some((denial) => denial.approvalId === approvalId)
+    || Boolean(db && execution.sessionId && isParkedByRunningContinuation(db, execution.sessionId, row.submittedAt));
+  if (!belongsToRun) {
     return { status: 'unavailable', reason: 'not_found' };
   }
 

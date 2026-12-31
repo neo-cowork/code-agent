@@ -324,6 +324,42 @@ async function seedTimedOutRun(options: {
   };
 }
 
+/** A second step of the same session that waited its 30 minutes and was turned down. */
+function addSecondTimedOutStep(sessionId: string, dir: string): string {
+  const approvalId = 'perm-second-step';
+  const args = { file_path: path.join(dir, 'second.md'), content: 'two' };
+  const survival = computeLedgerArgsSurvival('Write', args);
+  state.repo!.insert({
+    id: approvalId,
+    kind: 'tool_approval',
+    coordinatorId: sessionId,
+    agentId: null,
+    agentName: null,
+    submittedAt: Date.now(),
+    payload: {
+      tool: 'Write',
+      sessionId,
+      argsRef: { sessionId, toolCallId: 'tc-cont-2' },
+      argsFingerprint: survival.argsFingerprint,
+      ledgerFaithful: survival.ledgerFaithful,
+    },
+  });
+  state.repo!.resolve({
+    id: approvalId,
+    status: 'rejected',
+    feedback: `${UNATTENDED_APPROVAL_TIMEOUT_CODE}: timed out`,
+    resolvedAt: Date.now(),
+  });
+  state.messagesBySession.set(sessionId, [...state.messagesBySession.get(sessionId) ?? [], {
+    id: 'msg-assist-2',
+    role: 'assistant',
+    content: '',
+    timestamp: Date.now(),
+    toolCalls: [{ id: 'tc-cont-2', name: 'Write', arguments: args }],
+  }]);
+  return approvalId;
+}
+
 describe('N-CRON-APPROVAL-PARK-RESUME-CONTINUE ② ③ ④', () => {
   beforeEach(() => {
     state.db = new Database(':memory:');
@@ -786,41 +822,7 @@ describe('N-CRON-APPROVAL-PARK-RESUME-CONTINUE ② ③ ④', () => {
     const service = new CronService();
     const seeded = await seedTimedOutRun({ service, workingDirectory: dir });
 
-    // Seed a second timed-out approval in the same run/session.
-    const args2 = { file_path: path.join(dir, 'second.md'), content: 'two' };
-    const survival2 = computeLedgerArgsSurvival('Write', args2);
-    const approvalId2 = 'perm-second-step';
-    state.repo!.insert({
-      id: approvalId2,
-      kind: 'tool_approval',
-      coordinatorId: seeded.sessionId,
-      agentId: null,
-      agentName: null,
-      submittedAt: Date.now(),
-      payload: {
-        tool: 'Write',
-        sessionId: seeded.sessionId,
-        argsRef: { sessionId: seeded.sessionId, toolCallId: 'tc-cont-2' },
-        argsFingerprint: survival2.argsFingerprint,
-        ledgerFaithful: survival2.ledgerFaithful,
-      },
-    });
-    state.repo!.resolve({
-      id: approvalId2,
-      status: 'rejected',
-      feedback: `${UNATTENDED_APPROVAL_TIMEOUT_CODE}: timed out`,
-      resolvedAt: Date.now(),
-    });
-    const msgs = state.messagesBySession.get(seeded.sessionId) ?? [];
-    msgs.push({
-      id: 'msg-assist-2',
-      role: 'assistant',
-      content: '',
-      timestamp: Date.now(),
-      toolCalls: [{ id: 'tc-cont-2', name: 'Write', arguments: args2 }],
-    });
-    state.messagesBySession.set(seeded.sessionId, msgs);
-
+    const approvalId2 = addSecondTimedOutStep(seeded.sessionId, dir);
     const execNow = loadCronExecutionById(seeded.execution.id)!;
     const execResult = execNow.result as Record<string, unknown>;
     execResult.unattendedApprovalDenials = [
@@ -1002,6 +1004,72 @@ describe('N-CRON-APPROVAL-PARK-RESUME-CONTINUE ② ③ ④', () => {
     const denials = readUnattendedApprovalDenials(updated.result);
     expect(denials.map((d) => d.approvalId)).toContain('perm-nested-timeout-2');
     expect(readContinuationScope(updated.result)).not.toBeNull();
+  });
+
+  it('②.9b keeps an approval tapped while an earlier one is still being continued, then runs it next', async () => {
+    const dir = makeTempDir();
+    const service = new CronService();
+    const seeded = await seedTimedOutRun({ service, workingDirectory: dir });
+    const events: string[] = [];
+    let secondId = '';
+    let tapped: Awaited<ReturnType<typeof replayDeniedApproval>> | undefined;
+    const ports = {
+      db: state.db,
+      repo: state.repo!,
+      loadExecution: loadCronExecutionById,
+      saveExecutionResult: (exec: CronJobExecution, next: unknown) => {
+        state.db!.prepare('UPDATE cron_executions SET result = ? WHERE id = ?').run(JSON.stringify(next), exec.id);
+      },
+      loadMessages: (sid: string) => state.messagesBySession.get(sid) ?? [],
+      resolveWorkingDirectory: () => dir,
+      executeTool: async (call: { toolCallId: string }) => {
+        events.push(`step:${call.toolCallId}`);
+        return { success: true, output: 'ok' };
+      },
+      runContinuationTurn: async () => {
+        if (secondId) {
+          events.push('second continued');
+          return { finalAssistantText: '两步都做完了。', messages: [], costUsd: 0 };
+        }
+        secondId = addSecondTimedOutStep(seeded.sessionId, dir);
+        noteUnattendedApprovalDenial(seeded.sessionId, {
+          approvalId: secondId, tool: 'Write', requestedAt: Date.now(), code: UNATTENDED_APPROVAL_TIMEOUT_CODE,
+        });
+        // The Feishu card already offers the step, but the run lists it only once this turn is over.
+        tapped = await replayDeniedApproval({
+          approvalId: secondId, sessionId: seeded.sessionId, source: 'feishu', detach: true, ports,
+        });
+        events.push('first turn over');
+        return { finalAssistantText: '第二步还没批准。', messages: [], costUsd: 0 };
+      },
+      now: () => Date.now(),
+    };
+
+    await replayDeniedApproval({ executionId: seeded.execution.id, approvalId: seeded.approvalId, ports });
+
+    expect(tapped?.status).toBe('continuing');
+    await vi.waitFor(() => {
+      expect(getApprovalContinuation(state.db!, secondId)).toMatchObject({ source: 'feishu', state: 'finished' });
+    });
+    expect(events).toEqual([`step:${seeded.toolCallId}`, 'first turn over', 'step:tc-cont-2', 'second continued']);
+    const run = loadCronExecutionById(seeded.execution.id)!;
+    expect(readDeniedApprovalReplays(run.result).find((item) => item.approvalId === secondId)).toMatchObject({ status: 'succeeded' });
+    expect(run.status).toBe('completed');
+  });
+
+  it('②.9c still refuses a timed-out step that is not on the run\'s list and came before the continuation', async () => {
+    const dir = makeTempDir();
+    const service = new CronService();
+    const seeded = await seedTimedOutRun({ service, workingDirectory: dir });
+    const strayId = addSecondTimedOutStep(seeded.sessionId, dir);
+    expect(claimApprovalContinuation(state.db!, {
+      approvalId: seeded.approvalId, executionId: seeded.execution.id, sessionId: seeded.sessionId,
+      answer: 'continue', state: 'running', source: 'app',
+    }, Date.now() + 60_000).claimed).toBe(true);
+
+    await expect(replayDeniedApproval({ approvalId: strayId, sessionId: seeded.sessionId, source: 'feishu' }))
+      .resolves.toMatchObject({ status: 'unavailable', reason: 'not_found' });
+    expect(getApprovalContinuation(state.db!, strayId)).toBeNull();
   });
 
   it('③ once-only: concurrent app + Feishu taps execute at most once; app after No thanks executes nothing', async () => {
