@@ -38,7 +38,6 @@ interface HandbackAttempt {
   sameWindowSubmissions: number;
   otherWindowReturns: number;
   afterRead: ParsedWindowRead | undefined;
-  changeAfterLastSubmission: boolean;
 }
 
 interface PrivacyCorpus {
@@ -368,7 +367,13 @@ function resolveAttemptOutcome(
     }
   }
 
-  if (!afterRead.truncated && afterLines.length > 0 && afterLines.length <= MAX_QUOTES) {
+  // Filtering is for display only. A hidden addition, deletion or reorder
+  // invalidates the assertion that the window text did not change.
+  const before = attempt.beforeRead;
+  if (before?.usable && !before.truncated && !afterRead.truncated
+    && afterLines.length > 0 && afterLines.length <= MAX_QUOTES
+    && before.staticTexts.length === afterRead.staticTexts.length
+    && before.staticTexts.every((line, i) => collapseWhitespace(line) === collapseWhitespace(afterRead.staticTexts[i]))) {
     const formattedQuotes = afterLines.map(sanitizeQuote).filter(Boolean);
     if (formattedQuotes.length > 0) {
       return {
@@ -442,7 +447,6 @@ export function resolveHandbackSubmissions(
           sameWindowSubmissions: 0,
           otherWindowReturns: 0,
           afterRead: undefined,
-          changeAfterLastSubmission: false,
         };
         attempts.push(current);
         continue;
@@ -461,7 +465,6 @@ export function resolveHandbackSubmissions(
             if (
               current
               && current.sameWindowSubmissions > 0
-              && !current.changeAfterLastSubmission
               && sameDesktopWindow(current.window, readWindow)
             ) {
               current.afterRead = parsed;
@@ -475,26 +478,26 @@ export function resolveHandbackSubmissions(
         if (!isExecutedToolResult(result)) continue;
         if (!current) continue;
         const returnWindow = desktopWindowTarget(call, result);
-        if (sameDesktopWindow(current.window, returnWindow)) {
+        if (returnWindow && sameDesktopWindow(current.window, returnWindow)) {
+          // A missing PID on the hand-back must not bridge two known processes.
+          if (returnWindow.pid !== undefined) current.window = returnWindow;
           current.beforeRead = latestReadFor(current.window);
           current.sameWindowSubmissions += 1;
           current.afterRead = undefined;
-          current.changeAfterLastSubmission = false;
         } else {
           if (current.window && returnWindow) {
             current.otherWindowReturns += 1;
           }
-          if (current.sameWindowSubmissions > 0) {
-            current.changeAfterLastSubmission = true;
-          }
+          if (current.sameWindowSubmissions > 0) current = undefined;
         }
         continue;
       }
 
       if (!CUA_READONLY_TOOLS.has(bareTool) && isExecutedToolResult(result)) {
-        if (current && current.sameWindowSubmissions > 0) {
-          current.changeAfterLastSubmission = true;
-        }
+        // A subsequent interaction (for example typing a search query) can
+        // submit something else, even in the same window. Keep the completed
+        // observation, but never attach the new interaction to this receipt.
+        current = undefined;
       }
     }
   }
@@ -532,14 +535,22 @@ export function resolveHandbackSubmissions(
       const suffix = suffixByHandbackId.get(handbackId);
       return suffix ? `${baseReceipt}${gap}${suffix}` : baseReceipt;
     },
-    hasFieldValue: (text) => hasSubmission && containsFieldValue(text, collapseWhitespace(text), privacy.fieldValues),
+    hasFieldValue: (text) => {
+      const line = collapseWhitespace(text);
+      // Preserve incidental matches in independent prose (a quantity of 1
+      // inside a date, for example). Window quotes always use strict filtering.
+      return privacy.fieldValues.some(value => line === value
+        || (value.length > 1 && (text.includes(value) || line.includes(value))));
+    },
     cleanDetail: (detail) => {
-      if (!hasSubmission || !detail) return detail;
+      if (!detail) return detail;
       return detail
         .split('\n')
         .map((line) => line.trim())
         .filter((line) => {
           if (!line) return false;
+          if (/\b(?:Neo|I)\s+(?:have\s+|already\s+)?(?:filled(?:\s+in)?|typed|entered)\s+(?:it|this|that|the (?:field|value|code))\b|(?:Neo|我)\s*(?:已(?:经)?|亲自|帮你)?\s*(?:代填|填入|填写|输入)(?:了|过)?(?:这一项|这一步|它|该项|该字段)/iu.test(line)) return false;
+          if (!hasSubmission) return true;
           // A bare completion claim contradicts an unverified submission and adds no independent detail.
           if (/^done[.!]?$/iu.test(line) || explanationSentences.has(line)) return false;
           const collapsed = collapseWhitespace(line);

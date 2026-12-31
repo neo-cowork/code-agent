@@ -415,6 +415,79 @@ describe('handbackSubmission receipts', () => {
     );
   });
 
+  it.each([['removed', ['Status']], ['private addition', ['Status', 'Waiting', 'Paid 100']]] as const)(
+    'does not claim unchanged on %s', (_, after) => {
+      const terminal = settle([
+        ...readWindow(WIN7, { staticLines: ['Status', 'Waiting'] }),
+        ...handback(), ...pressReturn(),
+        ...readWindow(WIN7, { fieldValue: '100', staticLines: [...after] }),
+      ], `${M}{"status":"done"}`, 'en');
+      expect(terminal.data.sensitiveStepReport).toBe(
+        'You completed the password step yourself. Neo did not perform it. Neo then pressed Return once to submit. Neo could not verify the result. Please check that window.',
+      );
+    },
+  );
+
+  it('keeps an independent date despite a single-digit field, while excluding the window echo', () => {
+    const terminal = settle([
+      ...handback(), ...pressReturn(),
+      ...readWindow(WIN7, { fieldValue: '1', staticLines: ['Count 1', 'Booked'] }),
+    ], `${M}{"status":"done"}\n预约时间是 1 月 12 日 10:30。\n1`, 'zh');
+    expect(terminal.data.sensitiveStepReport).toBe(
+      '你亲手完成了密码步骤。Neo 没有执行这一步。随后 Neo 按了一次回车提交。提交后窗口显示「Booked」。\n\n预约时间是 1 月 12 日 10:30。',
+    );
+  });
+
+  it('keeps a subsequent search separate, but a rejected edit does not interrupt submission', () => {
+    for (const target of [WIN7, WIN9]) {
+      const terminal = settle([
+        ...handback(), ...makeStep('mcp__cua-driver__type_text', { ...target, text: 'order' }),
+        ...pressReturn(target),
+      ], `${M}{"status":"partial","reason":"Password"}`, 'en');
+      expect(terminal.data.sensitiveStepReport).toBe('You completed the password step yourself. Neo did not perform it.');
+      expect(terminal.type).toBe('task_completed');
+    }
+    const receipt = settle([
+      ...handback(), ...makeStep('mcp__cua-driver__click', WIN9, { metadata: { executionStarted: false } }),
+      ...pressReturn(), ...readWindow(WIN7, { staticLines: ['Checked in'] }),
+    ], `${M}{"status":"done"}`, 'en');
+    expect(receipt.data.sensitiveStepReport).toContain('The window then showed “Checked in”.');
+  });
+
+  it('binds before and after reads to the Return PID when the hand-back only knows the window ID', () => {
+    for (const target of [WIN7, OTHER_PID]) {
+      const terminal = settle([
+        ...readWindow(OTHER_PID, { staticLines: ['Received'] }),
+        ...handback({ window_id: 7 }), ...pressReturn(WIN7),
+        ...readWindow(target, { staticLines: ['Received'] }),
+      ], `${M}{"status":"done"}`, 'en');
+      expect(terminal.data.sensitiveStepReport).toBe(
+        'You completed the password step yourself. Neo did not perform it. Neo then pressed Return once to submit. '
+        + (target === WIN7 ? 'The window then showed “Received”.' : 'Neo could not verify the result. Please check that window.'),
+      );
+    }
+  });
+
+  it.each(['skipped', 'done_by_user'] as const)('protects field values without Return for %s', (outcome) => {
+    const terminal = settle([
+      ...readWindow(WIN7, { fieldValue: 'Sentinel-7Q' }), ...handback(WIN7, { outcome }),
+    ], `${M}{"status":"done"}\nSentinel-7Q\nInvoice saved.`, 'en');
+    expect(JSON.stringify(terminal)).not.toContain('Sentinel-7Q');
+    expect(terminal.data.sensitiveStepReport).toContain('Invoice saved.');
+  });
+
+  it.each([
+    ['en', 'Neo filled it in.', 'Invoice saved.', 'Checked in'],
+    ['zh', 'Neo 代填了这一项。', '发票已保存。', '已签到'],
+  ] as const)('removes contradictory attribution but preserves independent work in %s', (locale, claim, safe, result) => {
+    const terminal = settle([
+      ...handback(), ...pressReturn(), ...readWindow(WIN7, { staticLines: [result] }),
+    ], `${M}{"status":"done"}\n${claim}\n${safe}`, locale);
+    expect(JSON.stringify(terminal)).not.toContain(claim);
+    expect(terminal.data.sensitiveStepReport).toContain(safe);
+    expect(terminal.data.sensitiveStepReport).toContain(result);
+  });
+
   it('privacy: never leaks Sentinel-7Q from input field values or static text containing it, and never quotes field labels', () => {
     for (const locale of ['en', 'zh'] as const) {
       const messages = [
