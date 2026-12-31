@@ -1769,3 +1769,65 @@ UI naming defects:
 - [x] 验收⑥ 中文真跑 (a) 到 (d)：四例都有原始记录，(d) 为真实退出重开
 - [x] 验收⑦ 英文复跑 (a) 与 (d)：en a 实测间隔 40.4 分钟，双击只产生一次回调和一次执行；(d) 真实退出重开后在应用内批准并做完，两种语言的卡片、运行详情和待过目入口都有截图与语言核对
 - [x] 验收⑧ 既有测试通过：402 个文件 8,207 项通过，0 失败；本轮改动的断言共三行，都在本单自己加的测试里，已写明原因
+
+- **证据档位**：`static-contract` + `hermetic-protocol` + `fault-injection`（`real-runtime` 未运行，待授权 mini 使用 `feishu-test-app` 与当前 dogfood 模型真机验收）
+
+## Rework r4 (2026-12-30, cloud round, web screenshots)
+
+> Note added in Rework r6: this round ran in a Linux cloud container and started from `4c87bf0a`, the last pushed commit. It did not have the commits or the live records of Rework r3 above, so its remark that the live cases were not run describes that container only. Its eight screenshots show the screens as they were on `4c87bf0a`; the screens of the final code are listed in Rework r3 and Rework r6.
+
+- **Base tip**: `4c87bf0a367c56187ca7f9775377d856d6a35c94` on `mq/cron-approval-park-resume-continue` (PR #5486; all 24 active CI checks on `4c87bf0a` passed)
+- **Gap addressed**: Rework notice 「证据缺件：改了界面（`src/renderer`）但证据档没引用任何存在且非空的截图（`.png`）」. Built the production web server (`npm run build:web`) and renderer bundle (`npm run build:renderer`), launched isolated `dist/web/webServer.cjs` instances (`CODE_AGENT_DISABLE_RENDERER_HOT_UPDATE=1`, `CODE_AGENT_KEYCHAIN_DISABLED=1`, `CODE_AGENT_SKIP_CLOUD_SESSION_LIST=1`, `OS_SANDBOX_ENABLED=false`) in headless Chromium (`1440×900`, Playwright 1.60.0 / Chromium 1223), walked the real user path (Sidebar → Automations → Run history → Review Inbox & Run Details) in both Chinese (`zh`) and English (`en`), verified interactive `OutboundDraftCard` discard via live `resolveOutboundDraft` IPC, visually inspected all 8 PNG captures, and committed them under `docs/evidence/N-CRON-APPROVAL-PARK-RESUME-CONTINUE/`.
+- **Code changes**: None (`src/` and `tests/` untouched; only evidence screenshots and this evidence document added).
+
+### Web-Build UI Screenshots (`1440×900`, Headless Chromium, 0 page errors, 0 console errors)
+
+| # | Locale | Surface & State | Committed Screenshot Path | Link | Size / SHA-256 | Verified UI & Copy Inspection |
+|---|---|---|---|---|---|---|
+| 1 | `zh` | Review Inbox (`AutomationReviewInbox`: `DeniedApprovalReplaySection` + `OutboundDraftCard`) | `docs/evidence/N-CRON-APPROVAL-PARK-RESUME-CONTINUE/01-review-inbox-zh.png` | [01-review-inbox-zh.png](N-CRON-APPROVAL-PARK-RESUME-CONTINUE/01-review-inbox-zh.png) | 149,493 B · `af1dfa4446d7c5048bb523277a0e48a6601782a2abed6dfeeedc7cd6129d2f43` | Shows `1 个操作等你确认` → `邮件草稿待发送` (`发送` / `丢弃`, `收件人 team@example.com`, subject & body) and `1 条待过目` → `每日项目周报摘要` (`今日必办`, `未完成`) → `有 1 条审批没批，批准后可接着做`, `需要你批准的一步：写入文件「weekly-digest.md」`, `批准前核对要执行的内容`, and primary CTA `批准并接着做`. Live click on `丢弃` invoked `resolveOutboundDraft` and removed the draft card cleanly. |
+| 2 | `zh` | Run Detail (`CronExecutionDetail` — pending approval after 30-min timeout) | `docs/evidence/N-CRON-APPROVAL-PARK-RESUME-CONTINUE/02-run-detail-pending-zh.png` | [02-run-detail-pending-zh.png](N-CRON-APPROVAL-PARK-RESUME-CONTINUE/02-run-detail-pending-zh.png) | 169,000 B · `7d71aef65476f58038955aebfa376e4a99b3e20ea8735686f748275cfec696ed` | Selecting the timed-out run row shows `未完成`, full run summary, `有 1 条审批没批，批准后可接着做`, `需要你批准的一步：写入文件「weekly-digest.md」`, folded `批准前核对要执行的内容`, and `批准并接着做` button. |
+| 3 | `zh` | Run Detail (`CronExecutionDetail` — continuation finished) | `docs/evidence/N-CRON-APPROVAL-PARK-RESUME-CONTINUE/03-run-detail-finished-zh.png` | [03-run-detail-finished-zh.png](N-CRON-APPROVAL-PARK-RESUME-CONTINUE/03-run-detail-finished-zh.png) | 169,353 B · `5171285da8343056c298add1ecf3d0105e82fc2d78a7f9710fc036617563ec40` | Selecting the continued run row shows `完成`, merged summary, `生成的文件` (`weekly-digest.md`, `pass-count-b.txt`), `继续执行结果`, `写入文件「weekly-digest.md」`, green badge `已接着做完`, continuation outcome text, and folded `查看技术详情`. |
+| 4 | `zh` | Run Detail (`CronExecutionDetail` — declined via Feishu "不用了") | `docs/evidence/N-CRON-APPROVAL-PARK-RESUME-CONTINUE/04-run-detail-declined-zh.png` | [04-run-detail-declined-zh.png](N-CRON-APPROVAL-PARK-RESUME-CONTINUE/04-run-detail-declined-zh.png) | 159,960 B · `78bfa67cfcb764f9b415dd1b6feb1f7791bd750cdaf8bc834761acf280d1a104` | Selecting the Feishu-declined run row shows `未完成`, summary, `继续执行结果`, `写入文件「weekly-digest.md」`, neutral badge `已放弃接着做`, and `approveButtons=0` (app no longer offers approval). |
+| 5 | `en` | Review Inbox (`AutomationReviewInbox`: `DeniedApprovalReplaySection` + `OutboundDraftCard`) | `docs/evidence/N-CRON-APPROVAL-PARK-RESUME-CONTINUE/05-review-inbox-en.png` | [05-review-inbox-en.png](N-CRON-APPROVAL-PARK-RESUME-CONTINUE/05-review-inbox-en.png) | 144,469 B · `4f28bf06d6f5c3a0214537855f02acb435c5a841817f86629351c68e4eb817e2` | Shows `1 action waiting for you to confirm` → `Email draft ready for review` (`Send` / `Discard`, `To team@example.com`, subject & body) and `1 to review` → `Daily Weekly Report Summary` (`Must do today`, `Incomplete`) → `One approval was not given; approve to continue`, `Step that needs your approval: Write file "weekly-digest.md"`, `Check what will run before approving`, and `Approve and continue`. Zero stray Chinese strings. |
+| 6 | `en` | Run Detail (`CronExecutionDetail` — pending approval after 30-min timeout) | `docs/evidence/N-CRON-APPROVAL-PARK-RESUME-CONTINUE/06-run-detail-pending-en.png` | [06-run-detail-pending-en.png](N-CRON-APPROVAL-PARK-RESUME-CONTINUE/06-run-detail-pending-en.png) | 161,897 B · `ac22e5d1a44ff2f5ef108da2b092887f28066a81914d201dc8e95dec5aeae2d4` | Shows `Incomplete`, full run summary, `One approval was not given; approve to continue`, `Step that needs your approval: Write file "weekly-digest.md"`, `Check what will run before approving`, and `Approve and continue`. |
+| 7 | `en` | Run Detail (`CronExecutionDetail` — continuation finished) | `docs/evidence/N-CRON-APPROVAL-PARK-RESUME-CONTINUE/07-run-detail-finished-en.png` | [07-run-detail-finished-en.png](N-CRON-APPROVAL-PARK-RESUME-CONTINUE/07-run-detail-finished-en.png) | 159,189 B · `4d29e1df0b0f254e3303f7a1d2507a843e43ac25fdb59da4ab100346bd0f58f4` | Shows `Done`, merged summary, `Generated files` (`weekly-digest.md`, `pass-count-b.txt`), `Continuation results`, `Write file "weekly-digest.md"`, green badge `Continued and finished`, continuation outcome text, and folded `Technical details`. |
+| 8 | `en` | Run Detail (`CronExecutionDetail` — declined via Feishu "No thanks") | `docs/evidence/N-CRON-APPROVAL-PARK-RESUME-CONTINUE/08-run-detail-declined-en.png` | [08-run-detail-declined-en.png](N-CRON-APPROVAL-PARK-RESUME-CONTINUE/08-run-detail-declined-en.png) | 152,319 B · `c19d24c2232292d9b0db64fdeb830c9ab6a079c32eb9c2af78944b53d587596d` | Shows `Incomplete`, summary, `Continuation results`, `Write file "weekly-digest.md"`, neutral badge `Declined`, and `approveButtons=0`. |
+
+- **UI naming defects**: None across all 8 inspected screenshots (`01`–`08`). No raw commands, no internal tool names (`Write`, `mail_send`, `Bash`), no absolute home paths, no raw English internal statuses (`waiting_for_run`, `continuing`, `declined`), and clean bilingual separation (`zh` shots contain only brand `Neo`, `$0.00`, email `team@example.com`, and data filenames; `en` shots contain zero Chinese characters).
+- **Honest scope note**: These 8 screenshots verify all modified `src/renderer/` surfaces (`DeniedApprovalReplaySection.tsx`, `OutboundDraftCard.tsx`, `cronDeniedReplay.ts`) rendered on the real built web server (`dist/web/webServer.cjs`) + built renderer (`dist/renderer`) with real SQLite tables and real IPC routes. The mini-only live 40-minute Feishu private-chat + Xiaomi dogfood model runs (`①` expected gain, `⑥(a)–(d)` including real `kill9` + `restart`, and `⑦` live Feishu card screenshots) remain **UNRUN** in this Linux cloud container pending execution on the authorized mini.
+
+### Rework r4 Verification Results (2026-12-30)
+
+- **Web & renderer build**: `npm run build:web && npm run build:renderer`: **PASSED** (`dist/web/webServer.cjs` + `dist/renderer` built cleanly in 15.71s).
+- **Playwright browser runtime & bilingual web-build capture**:
+  - `node scripts/verify-browser-runtime.mjs --config tests/e2e/playwright.e2e.config.ts`: **PASSED** (`playwright 1.60.0`, `chromium-1223` installed).
+  - Headless Chromium bilingual user-path walkthrough (`zh` & `en`, 8 screenshots + live `OutboundDraftCard` Discard IPC check): **PASSED** (`pageErrors: 0`, `consoleErrors: 0`).
+- **Targeted unit, SDK, hermetic E2E & renderer tests (`npx vitest run --maxWorkers=2 ...`)**: **12/12 files passed, 272/272 tests passed, 0 failed, 0 skipped**:
+  - `tests/unit/cron/cronApprovalContinuationHistory.realSqlite.test.ts` (4/4)
+  - `tests/unit/cron/cronApprovalContinuationEndToEnd.realSqlite.test.ts` (3/3)
+  - `tests/unit/cron/cronApprovalContinuation.test.ts` (11/11)
+  - `tests/unit/cron/cronReplayDeniedApproval.test.ts` (8/8)
+  - `tests/unit/cron/cronApprovalBridge.test.ts` (6/6)
+  - `tests/unit/channels/approvalFeishuRelay.test.ts` (16/16)
+  - `tests/unit/channels/approvalFeishuUnattended.realSqlite.test.ts` (98/98)
+  - `tests/unit/permissions/unattendedOutboundDraft.test.ts` (7/7)
+  - `tests/unit/permissions/sessionOriginRestart.realSqlite.test.ts` (3/3)
+  - `tests/renderer/components/CronDeniedApprovalReplay.test.tsx` (14/14)
+  - `tests/renderer/components/cronUnattendedBashParkPresentation.test.tsx` (15/15)
+  - `tests/renderer/components/AutomationReviewInbox.test.tsx` (87/87)
+- **Static, typecheck & schema gates**:
+  - `npm run typecheck`: **PASSED** (0 errors)
+  - `node scripts/tsc-tests-ratchet.mjs`: **PASSED** (`current=0 baseline=0 delta=0`)
+  - `node scripts/knip-ratchet.mjs`: **PASSED** (exit 0, 0 new dead exports)
+  - `node scripts/check-copy.mjs`: **PASSED** (`[check-copy] ✓ 文案门通过`)
+  - `node scripts/host-chinese-error-ratchet.mjs`: **PASSED** (`current=138 baseline=146`, sync bridge `0/0`)
+  - `node scripts/attention-budget-ratchet.mjs`: **PASSED** (`current=86 baseline=86`, realtime voice `103/103`)
+  - `node scripts/check-design-system.mjs`: **PASSED** (`✓ 设计系统门通过`)
+  - `npm run -s check:snapshot-replay-sync`: **PASSED** (`base=804be35c65`, `敏感变更 0 个，快照变更 0 个`)
+  - `node scripts/ci/agent-event-schema-gate.mjs`: **PASSED** (`committed schema matches AgentEventEnvelopeSchema`)
+  - `npx tsx scripts/internal-sdk-hash.ts --check`: **PASSED** (`host=888db8e6 renderer=44557f56`)
+  - `npx tsx scripts/check-prompt-gate-evidence.ts`: **PASSED** (`Prompt gate evidence gate passed.`)
+- **Private inputs / fast gate**:
+  - Probe: `node --input-type=module -e "import {resolveAnswerSideRoot} from './src/host/testing/answerSide.ts'; console.log(resolveAnswerSideRoot(process.cwd()) ? 'AVAILABLE' : 'MISSING')"` → `MISSING`
+  - Status: `NOT_RUN gates:fast / private-inputs / mini`
+- **证据档位**：`static-contract` + `hermetic-protocol` + `fault-injection`（含 Web 构建实测 Chromium 双语界面截图与交互校验；`real-runtime` 40 分钟飞书真机 + dogfood 模型验收未运行，待授权 mini 执行）
