@@ -287,18 +287,22 @@ describe('delegated shell time limit', () => {
     return (success = true) => manager.emit('agent', sessionId, { type: 'tool_call_end', data: { toolCallId: 'now', success, output: 'ok' } }, id);
   }
 
-  // Real run: the helper kept the script's output in a log and read that log while it waited. The status said "in progress".
+  // Real runs: while the command was already stopped, the helper was in the middle of one of these, and the status said "in progress".
   it.each([
-    ['./weekly.sh', 'Bash', 'sleep 570; echo "=== progress ==="; wc -l < weekly.log; tail -3 weekly.log'],
-    ['./weekly.sh > weekly.log 2>&1', 'Bash', 'sleep 570; wc -l < "weekly.log"'],
-    ['./weekly.sh >> logs/weekly.log', 'Bash', 'ps -eo pid,etime,comm | grep -E "weekly\\.sh|sleep 6" | head -5'],
-    ['./weekly.sh > /dev/null 2>&1', 'Bash', "cd . && file ./weekly.sh; echo 'exit; code' $?"],
-    ['./weekly.sh', 'read_file', undefined],
-    ['./weekly.sh', 'TaskManager', undefined],
-  ])('knows that %s stopped while the helper only looks with %s: %s', async (displayed, name, command) => {
+    ['waits and reads the log', './weekly.sh', 'sleep 570; echo "=== progress ==="; wc -l < weekly.log; tail -3 weekly.log'],
+    ['reads a log with a quoted name', './weekly.sh > weekly.log 2>&1', 'sleep 570; wc -l < "weekly.log"'],
+    ['filters the process list', './weekly.sh >> logs/weekly.log', 'ps -eo pid,etime,comm | grep -E "weekly\\.sh|sleep 6" | head -5'],
+    ['prints an exit code after a quoted semicolon', './weekly.sh > /dev/null 2>&1', "cd . && file ./weekly.sh; echo 'exit; code' $?"],
+    ['prints two lines of a listing', './weekly.sh', "ls backup | wc -l; ls -la weekly.tar.gz 2>&1 | tail -1; ls reports/*.md | sed -n '30,31p'"],
+    ['asks git whether this is a repository', './weekly.sh', 'pwd; echo "--- git? ---"; git rev-parse --is-inside-work-tree 2>&1 | head -1'],
+    ['lists files with rg', './weekly.sh', "ls -la . && rg --files -g '*' -g '!.git' | head -50"],
+    ['looks for the script with find', './weekly.sh', "ls -la ~/backup 2>&1; echo '--- find:'; find . -maxdepth 2 -name weekly.sh 2>/dev/null | head"],
+    ['checks several folders in a loop', './weekly.sh', 'for p in ~/work "~/work/out"; do if [ -e "$p" ]; then echo "EXISTS: $p"; else echo "NO: $p"; fi; done'],
+    ['polls in a loop until the process is gone', './weekly.sh', 'for i in $(seq 1 60); do pgrep -f weekly.sh || break; echo "files: $(find backup -type f | wc -l)"; sleep 10; done'],
+  ])('knows that the command stopped while the helper only looks: %s', async (_, displayed, command) => {
     const id = first().id;
     await expired(startLogged(displayed));
-    inFlight(name, command);
+    inFlight('Bash', command);
     expect((await query()).output).toContain('Nothing is running');
     expect(await retryFromNotice('backup-run-2', 'Weekly backup again', '在后台重新运行 ./weekly.sh，跑完汇报。')).toMatchObject({ outcome: 'accepted' });
     expect(center.active(sessionId)).toMatchObject([{ submissionKey: 'backup-run-2', status: 'running' }]);
@@ -306,14 +310,109 @@ describe('delegated shell time limit', () => {
     expect(manager.startBackgroundTask.mock.calls[1][2]).toContain(`Use Bash once with command "${displayed}" in the current workspace`);
   });
 
+  it.each(['read_file', 'TaskManager'])('knows that the command stopped while the helper only looks with %s', async (name) => {
+    await expired(startLogged('./weekly.sh'));
+    inFlight(name);
+    expect((await query()).output).toContain('Nothing is running');
+  });
+
+  // The look starts before the limit and is still going when the user asks and clicks.
+  it.each(['zh', 'en'] as const)('a look that spans the limit never brings back "in progress", real work does (%s)', async (locale) => {
+    language = locale;
+    const id = first().id;
+    const row = () => getBackgroundTaskLedger().getTask(id);
+    const [label, stopped] = locale === 'zh' ? ['命令已超时停止', '此任务没有命令在运行'] : ['command timed out', 'Nothing is running'];
+    // Only the model reads an ordinary row. It is written in Chinese for both languages.
+    const active = /进行中|in progress/;
+    const shell = startLogged('./weekly.sh');
+    const seen = inFlight('Bash', "ls backup | wc -l; ls reports/*.md | sed -n '30,31p'");
+    expect((await query()).output).toMatch(active);
+    await expired(shell);
+    for (const answer of [await query(), await query()]) {
+      expect(answer.output).toContain(stopped);
+      expect(answer.output).not.toMatch(active);
+      expect(row()?.title).toContain(label);
+    }
+    seen();
+    const edited = inFlight('Edit');
+    expect((await query()).output).toMatch(active);
+    expect(row()?.title).toBe('Weekly backup');
+    edited(false);
+    expect((await query()).output).toContain(stopped);
+    expect(row()?.title).toContain(label);
+  });
+
+  it.each(['during the look', 'after the look'])('one click with the same key starts one replacement %s', async (when) => {
+    const shell = startLogged('./weekly.sh');
+    const seen = inFlight('Bash', "ls reports/*.md | sed -n '30,31p'");
+    await expired(shell);
+    if (when === 'after the look') seen();
+    expect(await retryFromNotice('backup', 'Weekly backup', 'Run ./weekly.sh again.')).toMatchObject({ outcome: 'accepted' });
+    expect(await retryFromNotice('backup', 'Weekly backup', 'Run ./weekly.sh again.')).toMatchObject({ outcome: 'reused' });
+    expect(manager.startBackgroundTask).toHaveBeenCalledTimes(2);
+    expect(manager.cancelBackgroundTask).toHaveBeenCalledOnce();
+  });
+
   it.each([
     'wc -l < weekly.log > count.txt', 'tail -3 weekly.log | tee copy.txt', 'cat << EOF > note.txt\nls\nEOF', 'cat <(rm weekly.log)',
     'echo "$HOME"; rm "weekly.log"', 'echo "\\\\$(rm weekly.log)"', 'echo "exit: $?"; rm "weekly.log"', "echo it\\'s; rm 'weekly.log'", '"rm" weekly.log', 'echo "a\nb"; rm "weekly.log"',
+    // The quote opens on one line and closes on the next.
+    'echo "a\nls "; rm "weekly.log"', "echo 'a\nls '; rm 'weekly.log'",
+    // The same programs that look can also write, delete or run something.
+    "sed -n '1,3w copy.txt' weekly.log", "sed -i '' 's/a/b/' weekly.log", "sed -n '1p' -i weekly.log", 'git branch -D old', 'git diff --output=weekly.diff', 'git -c core.pager=./x log',
+    'find . -name "*.tmp" -delete', 'find . "-exec" rm {} +', 'find . -fprint list.txt', 'for x in -delete; do find . $x; done', 'rg --pre ./weekly.sh a', 'sort -o weekly.log weekly.log', 'uniq weekly.log short.log',
+    'tar -xzf weekly.tar.gz', "awk '{ print > \"copy.txt\" }' weekly.log", 'kill 4242',
+    'for f in *.log; do rm "$f"; done', 'if test -f weekly.log; then rm weekly.log; fi', 'while pgrep weekly; do sleep 5; done > watch.log', 'echo "size: $(rm weekly.log | wc -l)"', 'ls `rm weekly.log`', 'ls & rm weekly.log', '(ls; rm weekly.log)', 'make report',
   ])('still protects a helper that is in the middle of: %s', async (command) => {
     await expired(startLogged('./weekly.sh'));
     inFlight('Bash', command);
     expect((await query()).output).not.toContain('Nothing is running');
+    expect(await delegate()).toMatchObject({ outcome: 'reused' });
     expect(manager.cancelBackgroundTask).not.toHaveBeenCalled();
+  });
+
+  // The queue behind the old helper must never start beside a run that could not be stopped.
+  it('a click changes nothing when the old helper cannot be stopped, and the next click still works', async () => {
+    await expired(startScript());
+    const id = first().id;
+    expect(await delegate('review', 'Review the budget', 'files', 'Review the budget')).toMatchObject({ outcome: 'queued' });
+    manager.cancelBackgroundTask.mockRejectedValueOnce(new Error('abort failed'));
+    await expect(retryFromNotice('backup', 'Weekly backup', 'Run ./weekly.sh again.')).rejects.toThrow();
+    expect(first()).toMatchObject({ id, status: 'running' });
+    expect(manager.startBackgroundTask).toHaveBeenCalledOnce();
+    expect((await query()).output).toContain('Nothing is running');
+    expect(await retryFromNotice('backup', 'Weekly backup', 'Run ./weekly.sh again.')).toMatchObject({ outcome: 'accepted' });
+    expect(center.active(sessionId).map(({ submissionKey, attempt, status }) => [submissionKey, attempt, status]))
+      .toEqual([['review', 1, 'queued'], ['backup', 2, 'running']]);
+    expect(manager.startBackgroundTask).toHaveBeenCalledTimes(2);
+  });
+
+  it('a helper that could not be stopped is an ordinary task again: cancelling it later says so', async () => {
+    await expired(startScript());
+    const id = first().id;
+    manager.cancelBackgroundTask.mockRejectedValueOnce(new Error('abort failed'));
+    await expect(retryFromNotice('backup', 'Weekly backup', 'Run ./weekly.sh again.')).rejects.toThrow();
+    manager.emit('task_cancelled', { type: 'task_cancelled', sessionId, data: { taskId: id, detail: 'You stopped it.' } });
+    await vi.waitFor(() => expect(projected).toHaveBeenCalledOnce());
+    expect(first()).toMatchObject({ status: 'cancelled', detail: 'You stopped it.' });
+  });
+
+  it('keeps the time-limit reason when the ended run reports first, and two clicks at once start one re-run', async () => {
+    await expired(startScript());
+    const id = first().id;
+    let stopped = () => {};
+    manager.cancelBackgroundTask.mockImplementation(() => new Promise<boolean>((resolve) => { stopped = () => resolve(true); }));
+    const clicks = [retryFromNotice('backup', 'Weekly backup', 'Run ./weekly.sh again.'), retryFromNotice('again', 'Backup again', 'Run ./weekly.sh again.', 'other')];
+    await vi.waitFor(() => expect(manager.cancelBackgroundTask).toHaveBeenCalledOnce());
+    expect(first().status).toBe('running');
+    expect(manager.startBackgroundTask).toHaveBeenCalledOnce();
+    manager.emit('task_cancelled', { type: 'task_cancelled', sessionId, data: { taskId: id } });
+    stopped();
+    expect((await Promise.all(clicks)).map((receipt) => (receipt as { outcome: string }).outcome).sort()).toEqual(['accepted', 'reused']);
+    expect(center.list(sessionId).find((task) => task.id === id)).toMatchObject({ status: 'cancelled', detail: expect.stringContaining('time limit') });
+    expect(projected).not.toHaveBeenCalled();
+    expect(manager.cancelBackgroundTask).toHaveBeenCalledOnce();
+    expect(manager.startBackgroundTask).toHaveBeenCalledTimes(2);
   });
 
   // Process both watches and drives a running program. Typing into it or ending it is work, like an edit.

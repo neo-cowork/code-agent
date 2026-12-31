@@ -737,9 +737,9 @@ export class SessionCommandCenter {
     }
     if (event.type === 'task_cancelled') {
       if (!TERMINAL.has(task.status) && typeof data?.conclusion === 'string' && data.conclusion.trim()) task.conclusion = data.conclusion;
-      await this.settle(task, 'cancelled', data?.cancellationReason === 'approval-withdrawn'
+      await this.settle(task, 'cancelled', this.shellHold.commands.supersededDetail(task) ?? (data?.cancellationReason === 'approval-withdrawn'
         ? getBackgroundApprovalWithdrawalText(resolveSessionTaskResultLocale())
-        : typeof data?.detail === 'string' ? data.detail : '任务已取消。',
+        : typeof data?.detail === 'string' ? data.detail : '任务已取消。'),
         // A declined tool carries a detail from resolveBackgroundRunCompletion. Manual stops do not.
         undefined, !!task.pendingDraftPath && typeof data?.detail === 'string' && !data.cancellationReason);
     }

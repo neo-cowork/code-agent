@@ -3,6 +3,7 @@ import { homedir } from 'node:os';
 import { basename, dirname, resolve } from 'node:path';
 import { PROCESS_OBSERVATION_REASONS, READ_ONLY_TOOLS, SESSION_PLANNING_STATE_TOOLS } from '../../tools/permissionClassifier';
 import { isBashToolName } from '../../tools/toolNames';
+import { parseShellCommand } from '../../security/commandParse';
 import { BASH } from '../../../shared/constants';
 import { buildDelegatedTaskPrompt, delegatedPlanText } from './delegationGuidance';
 import { getConfiguredApplicationRunRegistry } from '../../app/applicationRunRegistry';
@@ -22,14 +23,51 @@ interface Launch {
   limitMs?: number;
 }
 
+const isOption = (arg: string): boolean => arg.startsWith('-');
+
+// Programs that only look, whatever they are given.
+const LOOKS = new Set(['sleep', 'ps', 'pgrep', 'lsof', 'uptime', 'date', 'ls', 'stat', 'file', 'du', 'df', 'cd', 'pwd', 'realpath', 'readlink',
+  'basename', 'dirname', 'which', 'cat', 'head', 'tail', 'wc', 'nl', 'cut', 'tr', 'grep', 'egrep', 'fgrep', 'diff', 'cmp', 'jq',
+  'test', '[', '[[', 'echo', 'printf', 'seq', 'true', 'false', ':', 'break', 'continue', 'exit']);
+const GIT_LOOKS = new Set(['status', 'log', 'diff', 'show', 'rev-parse', 'rev-list', 'ls-files', 'ls-tree', 'blame', 'describe', 'shortlog']);
+
+// These can also write, delete or run something. Only the calls accepted here look.
+const LOOKS_WHEN = new Map<string, (args: string[]) => boolean>([
+  ['sed', ([mode, script, ...files]) => mode === '-n' && !files.some(isOption)
+    && Boolean(script?.split(';').every((step) => /^\s*(?:[\d$]+(?:,[\d$]+)?|\/[^/\\]*\/)p\s*$/.test(step)))],
+  ['awk', (args) => !args.some((arg) => /[>|]|system|getline|^-(?!F)/.test(arg))],
+  ['find', (args) => !args.some((arg) => /^-(?:exec|ok|delete|fls|fprint)/.test(arg))],
+  ['rg', (args) => !args.some((arg) => /^--(?:pre|hostname-bin)/.test(arg))],
+  ['git', ([command, ...args]) => GIT_LOOKS.has(command) && !args.some((arg) => /^--(?:ou|ext|textconv)/.test(arg))],
+  ['sort', (args) => !args.some((arg) => /^-(?:-o|-co|[^-]*o)/.test(arg))],
+  ['uniq', (args) => args.filter((arg) => !isOption(arg)).length < 2],
+  ['tar', ([mode, ...names]) => /^-?t[vzjJf]*$/.test(mode ?? '') && !names.some(isOption)],
+  ['kill', ([signal]) => signal === '-0'],
+]);
+// Words that open a step of a loop or a condition. The command behind them decides.
+const STEP_WORDS = new Set(['if', 'elif', 'then', 'else', 'while', 'until', 'do', '!']);
+
+const SUBSTITUTION = /\$\(([^()`]*)\)/;
+
+/** A foreground command that only watches. Whatever cannot be read with certainty counts as work and is never cut off for a re-run. */
 function isProgressPoll(command: string): boolean {
-  // Recognize only simple observations. Substitutions, file writes and unknown
-  // stages may have side effects and must not be interrupted to admit a retry.
-  // Quoted text is one word, whatever it holds. A quote left over means the pairing is unclear.
-  const plain = command.replaceAll('$?', '_').replace(/\\.|'[^'\n]*'|"(?:[^"$`\\\n]|\\.)*"/g, '_')
-    .replace(/\d?>\s*\/dev\/null(?=$|[\s;&|])|2>&1|<\s*[^\s;&|<>`$()]+/g, ''); // Reading a file is an observation too.
-  return !/["']/.test(plain) && plain.split(/&&|[;|\n]/).every((part) =>
-    !part.trim() || /^(?:sleep|ps|pgrep|ls|stat|file|du|df|cd|pwd|wc|tail|head|cat|grep|date|test|echo)(?:\s+[^&><`$()]*)?$/.test(part.trim()));
+  // "$(…)" runs a command of its own. Judge the innermost one first and leave a variable in its place.
+  let text = command;
+  for (let inner = SUBSTITUTION.exec(text); inner; inner = SUBSTITUTION.exec(text)) {
+    if (!isProgressPoll(inner[1])) return false;
+    text = text.slice(0, inner.index) + '$_' + text.slice(inner.index + inner[0].length);
+  }
+  const { segments, parsingFailed, trailingOperator } = parseShellCommand(text);
+  return !parsingFailed && !trailingOperator && segments.every(({ words, redirects }) => {
+    if (!redirects.every(({ path, uncertain }) => path === '/dev/null' && !uncertain)) return false;
+    const start = words.findIndex((word) => !STEP_WORDS.has(word));
+    if (start < 0) return true;
+    const [program, ...args] = words.slice(start);
+    if (program === 'for') return args[1] === 'in';
+    if (program === 'done' || program === 'fi') return args.length === 0;
+    // A bare variable can hold an option.
+    return LOOKS.has(program) || (LOOKS_WHEN.get(program)?.(args) === true && !args.some((arg) => /^\$\{?\w+\}?$/.test(arg)));
+  });
 }
 
 // Unknown tools may send, submit or change data. Only known observations and
@@ -42,6 +80,8 @@ function onlyLooks(tool: string, args: Record<string, unknown> = {}): boolean {
 
 // "./name", also with its output kept in a log.
 const OWN_SCRIPT = /^(\.\/[\w.-]+)(?:[ \t]+(?:\d?>&\d|[\d&]?>{1,2}[ \t]*[\w./~-]+))*$/;
+
+const isOpen = (task: SessionCommandTask): boolean => task.status === 'running' || task.status === 'cancelling';
 
 // Longest path worth reading back from a mention. It also bounds the lookups below.
 const LONGEST_PATH = 1024;
@@ -182,7 +222,7 @@ export class DelegatedCommands {
   display(task: SessionCommandTask): SessionCommandTask {
     const commandLimitMs = this.idleLimit(task);
     if (!commandLimitMs) return task;
-    if (task.status !== 'running' && task.status !== 'cancelling') return this.superseded.has(task) ? { ...task, commandLimitMs } : task;
+    if (!isOpen(task)) return this.superseded.has(task) ? { ...task, commandLimitMs } : task;
     const title = getHeldBackgroundShellCopy(resolveSessionTaskResultLocale()).finishing;
     return { ...task, title, shortName: title, commandLimitMs, progress: task.progress && { ...task.progress, lastToolStep: undefined } };
   }
@@ -288,31 +328,42 @@ export class DelegatedCommands {
     return this.superseded.has(task);
   }
 
+  /** What a helper ended for a re-run says about itself, also when its own run reports the stop first. */
+  supersededDetail(task: SessionCommandTask): string | undefined {
+    return this.superseded.has(task) ? getHeldBackgroundShellCopy(resolveSessionTaskResultLocale()).limitReached : undefined;
+  }
+
   async restart(
     task: SessionCommandTask,
     ledger: SessionTaskSlotLedger,
-    settle: (detail: string) => Promise<void>,
+    settle: (detail?: string) => Promise<void>,
     manager: TaskManager,
     spawn: () => Promise<SpawnSessionTaskResult>,
     launch: (taskId: string) => void,
   ): Promise<SpawnSessionTaskResult> {
     ledger.holdDrain();
     try {
-      const check = this.checks.get(task.id);
-      if (check) {
-        // The terminal event owns this result. Re-enter admission after its synchronous slot settlement.
-        await check;
-      } else {
-        this.superseded.add(task);
-        const settlement = settle(getHeldBackgroundShellCopy(resolveSessionTaskResultLocale()).limitReached);
-        // A missing run has already finished. Let cancellation errors abort admission.
-        if (task.status === 'cancelled') await manager.cancelBackgroundTask(task.id, 'idle-reaped');
-        await settlement;
-        if (task.status === 'running' || task.status === 'cancelling') throw new Error('TASK_SETTLEMENT_UNAVAILABLE');
-      }
+      // A final result check owns the result. Otherwise end the helper here. A second click waits for the first one's stop.
+      await (this.checks.get(task.id) ?? this.trackCheck(task.id, this.endHelper(task, settle, manager)));
       return await spawn();
     } finally {
       for (const slot of ledger.releaseDrain()) launch(slot.workItemId);
+    }
+  }
+
+  // Stop the run before closing its task. When the stop fails, the old task keeps its slot, its rights and its
+  // status, so nothing queued behind it can start beside a run that may still be alive.
+  private async endHelper(task: SessionCommandTask, settle: (detail?: string) => Promise<void>, manager: TaskManager): Promise<boolean> {
+    this.superseded.add(task);
+    try {
+      // False means that the run has already finished.
+      await manager.cancelBackgroundTask(task.id, 'idle-reaped');
+      await settle(this.supersededDetail(task));
+      if (isOpen(task)) throw new Error('TASK_SETTLEMENT_UNAVAILABLE');
+      return true;
+    } catch (error) {
+      if (isOpen(task)) this.superseded.delete(task);
+      throw error;
     }
   }
 

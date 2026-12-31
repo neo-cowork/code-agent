@@ -32,6 +32,9 @@ helper ends first, whatever key, title or lane the draft chose. The re-run then
 takes the freed slot under the normal limits, so its receipt says "started
 again" instead of "set to run again" unless other live work holds the lane or
 the pool. A second draft of the same click gets the existing reuse receipt.
+The helper's run is stopped before its task is closed. If the stop fails, the
+call fails, the old task keeps its slot and status, and nothing queued behind
+it starts.
 A completed task's reported deliverable can coexist with the stop of a
 supporting command.
 
@@ -56,6 +59,10 @@ repeated answers identify an outstanding approval alongside the command
 timeout. Cards use structured outcome flags to keep command details private.
 Reading a log with "wc -l < file", quoted text with a separator in it and a
 read-only tool still in flight count as looking, not as foreground work.
+So do printing lines with "sed -n", listing with find or rg, reading git
+history and a loop that only waits and looks. The arguments decide, not the
+program: "sed -n 'w file'", "find -delete", "git branch -D" or any command the
+shell parser cannot read with certainty still count as work.
 Typing into another program or ending it through Process counts as work. The
 status answer and the task row read the same record of calls in flight, so
 they never disagree about whether only the wrap-up is left.
