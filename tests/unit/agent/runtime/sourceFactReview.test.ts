@@ -1,5 +1,5 @@
 // 收尾前拿要点核成品和回复。成品行、回复行都是真跑里写错的原句；快模型换成照原始回答的桩。
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, rm, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -52,7 +52,7 @@ describe('source fact review', () => {
       { id: `t-${id}`, role: 'tool', content: '', timestamp: 3, toolResults: [{ toolCallId: id, success: true, output: 'ok' }] },
     ];
     return [
-      { id: 'u', role: 'user', content: '整理成文件', timestamp: 1 },
+      { id: 'u', role: 'user', content: '整理成文件', timestamp: Date.now() },
       ...sources.flatMap((file, index) => call(`r${index}`, 'Read', file)), ...call('w', 'Write', output),
     ];
   }
@@ -524,6 +524,20 @@ describe('source fact review', () => {
     expect(result?.prompt).toContain('out.md 第 2 行');
     expect(result?.prompt).not.toContain('out.md 第 3 行');
     expect(result?.prompt).toContain('两处分开写，日期和条件都不互相借');
+  });
+
+  // 真跑 zh/r48-ppt-1：提纲是子任务写的，工具记录里只有读、没有写，被当成第二份材料；照抄周报的一页因此被退回，改掉了标题。
+  it('does not take an outline made during the turn for a second source', async () => {
+    const copied = '灰度开放前需要完成剩余 6 条导入测试 | 周然在 12 月 15 日前补齐旧版样例 | 两个前置条件都满足后再发通知';
+    await writeFile(at('weekly.md'), `${WEEKLY}- 灰度开放前需要完成剩余 6 条导入测试，并由客服负责人确认新版回退指引。\n`);
+    await writeFile(at('outline.md'), '# 提纲\n\n- 说清灰度开放的两个前置条件与两位负责人的时间点（12 月 15 日前、12 月 16 日前），并强调灰度日期是暂定、发通知没有日期。\n');
+    const sentBack = async () => (await review({
+      sources: ['weekly.md', 'outline.md'], output: [`- ${copied}`], answer: (prompt) => (prompt.startsWith('原材料里有两句话') ? 'F1 | 再发通知 | 有' : ''),
+    })).result;
+    expect(await sentBack()).toBeDefined();
+    const later = new Date(Date.now() + 60_000);
+    await utimes(at('outline.md'), later, later);
+    expect(await sentBack()).toBeUndefined();
   });
 
   // zh/r37-research-3 第 46 行：三件事用分号隔开各写各的，被当成合成了一件。

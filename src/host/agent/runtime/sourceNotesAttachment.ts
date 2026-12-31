@@ -20,6 +20,8 @@ const PROSE_EXTENSIONS = new Set(['.md', '.txt']);
 const READ_NAMES = /^(?:Read|read_file)$/i;
 const MUTATION_NAMES = /^(?:Write|write_file|Append|Edit|edit_file|MultiEdit)$/i;
 const MAX_SOURCE_BYTES = 256 * 1024;
+/** 文件时间和消息时间不是同一处记的，差一点点不算后来才写的。 */
+const SAME_MOMENT_MS = 1000;
 
 const HEADER = '按这份材料的原文逐句算出来的要点，写文件和回复时照着写。要点本身不要提，也不要抄进文件：';
 
@@ -28,9 +30,14 @@ function prosePath(call: ToolCall, cwd: string): string | undefined {
   return typeof raw === 'string' && PROSE_EXTENSIONS.has(extname(raw).toLowerCase()) ? resolve(cwd, raw) : undefined;
 }
 
-async function readSource(path: string): Promise<SourceText | undefined> {
+/**
+ * since 是用户这一轮发话的时间，在那以后才有或才改过的文件是做出来的，不是材料：命令和子任务写的文件，
+ * 工具记录里看不出来（zh/r48-ppt-1 把子任务写的提纲当成第二份材料，照抄周报的一页因此被退回重做）。
+ */
+async function readSource(path: string, since: number): Promise<SourceText | undefined> {
   try {
-    if ((await stat(path)).size > MAX_SOURCE_BYTES) return undefined;
+    const { size, mtimeMs, birthtimeMs } = await stat(path);
+    if (size > MAX_SOURCE_BYTES || Math.max(mtimeMs, birthtimeMs) > since + SAME_MOMENT_MS) return undefined;
     return { name: basename(path), text: await readFile(path, 'utf8') };
   } catch {
     return undefined;
@@ -42,6 +49,8 @@ function writesFromSources(boundary: SkillToolBoundary | undefined): boolean {
   return boundary?.source === 'builtin'
     && boundary.allowedTools.some((tool) => isBashToolName(tool) || MUTATION_NAMES.test(tool));
 }
+
+const startOf = (turn: readonly Message[]): number => (turn[0]?.role === 'user' ? turn[0].timestamp : Infinity);
 
 interface TurnSource {
   path: string;
@@ -63,7 +72,7 @@ async function turnSources(messages: readonly Message[], cwd: string): Promise<{
   for (const { id, path } of pathsOf(READ_NAMES)) {
     if (!written.has(path)) read.set(path, read.get(path) === true || finished.has(id));
   }
-  const loaded = await Promise.all([...read].map(async ([path, shown]) => ({ path, shown, source: await readSource(path) })));
+  const loaded = await Promise.all([...read].map(async ([path, shown]) => ({ path, shown, source: await readSource(path, startOf(turn)) })));
   return { written, sources: loaded.flatMap(({ source, ...entry }) => (source ? [{ ...entry, source }] : [])) };
 }
 
@@ -87,7 +96,7 @@ export async function attachSourceReadingNotes(
   const target = prosePath(call, cwd);
   if (!target) return result;
   const { written, sources } = await turnSources(messages, cwd);
-  const source = written.has(target) ? undefined : await readSource(target);
+  const source = written.has(target) ? undefined : await readSource(target, startOf(currentMessages(messages)));
   if (!source) return result;
 
   const others = sources.filter((entry) => entry.path !== target);

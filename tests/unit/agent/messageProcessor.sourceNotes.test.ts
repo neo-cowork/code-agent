@@ -1,6 +1,6 @@
 // 从读材料到收尾走一遍真实链路：真 ToolExecutionEngine、真 MessageProcessor，只有工具本体和快模型是桩。
 // 证明两件事：模型读到的结果里带着算好的要点；写反了的成品收不了尾，改好以后能正常结束。
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -154,6 +154,19 @@ describe('source notes from the first read to the close', () => {
     const run = start(BUILTIN);
     await run.use('Write', { file_path: 'brief.md', content: '剩余 6 条待补测。\n第二行：剩余 2 条待补测。\n' });
     expect(await run.use('Read', { file_path: 'brief.md' })).not.toContain('<source-notes>');
+  });
+
+  // 命令和子任务写的文件，这一轮的工具记录里没有“写”，只能看时间。
+  it('adds nothing to a file that appeared or changed after the request, and does not pair it with the material', async () => {
+    const run = start(BUILTIN);
+    expect(await run.use('Read', { file_path: 'weekly.md' })).toContain('<source-notes>');
+    await writeFile(join(dir, 'outline.md'), TRANSCRIPT);
+    const later = new Date(Date.now() + 60_000);
+    await utimes(join(dir, 'outline.md'), later, later);
+    expect(await run.use('Read', { file_path: 'outline.md' })).not.toContain('<source-notes>');
+    expect(await run.use('Read', { file_path: 'transcript.txt' })).not.toContain('outline.md');
+    await utimes(join(dir, 'weekly.md'), later, later);
+    expect(await run.use('Read', { file_path: 'weekly.md' })).not.toContain('<source-notes>');
   });
 
   it('does not let a contradiction close the run, then closes once the file is corrected', async () => {
