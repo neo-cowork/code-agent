@@ -477,6 +477,8 @@ describe('handbackSubmission receipts', () => {
   });
 
   it.each([
+    ['en', 'Neo has filled it in.', 'Invoice saved.', 'Checked in'],
+    ['zh', 'Neo 替你填写了这一项。', '发票已保存。', '已签到'],
     ['en', 'Neo filled it in.', 'Invoice saved.', 'Checked in'],
     ['zh', 'Neo 代填了这一项。', '发票已保存。', '已签到'],
   ] as const)('removes contradictory attribution but preserves independent work in %s', (locale, claim, safe, result) => {
@@ -486,6 +488,43 @@ describe('handbackSubmission receipts', () => {
     expect(JSON.stringify(terminal)).not.toContain(claim);
     expect(terminal.data.sensitiveStepReport).toContain(safe);
     expect(terminal.data.sensitiveStepReport).toContain(result);
+    const partial = settle([
+      ...handback(), ...pressReturn(), ...readWindow(WIN7, { staticLines: [result] }),
+    ], M + JSON.stringify({ status: 'partial', otherWork: claim + ' ' + safe, remainingWork: true, reason: claim }), locale);
+    expect(JSON.stringify(partial)).not.toContain(claim);
+    expect(partial.data.sensitiveStepReport).toContain(safe);
+    expect(partial.data.sensitiveStepReport).toContain(result);
+  });
+
+  it('does not use field redaction to turn an unrelated partial report into completion', () => {
+    const messages = [
+      ...makeStep('mcp__cua-driver__type_text', { ...WIN7, text: 'Berlin' }),
+      ...readWindow(WIN7, { fieldLabel: 'City', fieldValue: 'Berlin' }),
+      ...handback(),
+    ];
+    const partial = settle(messages, `${M}{"status":"partial","reason":"Berlin had no free slots"}\nBerlin had no free slots.`, 'en');
+    expect(partial.type).toBe('task_error');
+    expect(partial.data.sensitiveStepReport).toContain('Berlin had no free slots.');
+    const done = settle(messages, `${M}{"status":"done"}\nBooked Berlin for Jan 12.`, 'en');
+    expect(done.data.sensitiveStepReport).toContain('Booked Berlin for Jan 12.');
+  });
+
+  it('keeps a field echo private with a nested accessibility label and no elements', () => {
+    const tree = '- [1] AXTextField = "Sentinel-7Q" (Code (required)) [actions=[confirm]]\n  - AXStaticText = "Echo Sentinel-7Q"';
+    const terminal = settle([
+      ...handback(), ...pressReturn(),
+      ...makeStep('mcp__cua-driver__get_window_state', WIN7, { output: tree }),
+    ], `${M}{"status":"partial"}`, 'en');
+    expect(JSON.stringify(terminal)).not.toContain('Sentinel-7Q');
+  });
+
+  it('filters a field echo before sentence splitting without losing other lines', () => {
+    const value = 'Sentinel-7Q！Blue9';
+    const terminal = settle([
+      ...handback(), ...pressReturn(), ...readWindow(WIN7, { fieldValue: value, staticLines: ['Received'] }),
+    ], `${M}{"status":"done"}\n${value}\nInvoice saved.`, 'en');
+    expect(JSON.stringify(terminal)).not.toMatch(/Sentinel-7Q|Blue9/);
+    expect(terminal.data.sensitiveStepReport).toContain('Invoice saved.');
   });
 
   it('privacy: never leaks Sentinel-7Q from input field values or static text containing it, and never quotes field labels', () => {

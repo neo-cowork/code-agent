@@ -141,6 +141,17 @@ const server = new Server(
   { capabilities: { tools: {} } },
 );
 
+// The optional AX fixture needs typed targets just like get_window_state.
+// Without these declarations the model sends strings, which the host rejects.
+function treeActionProperties(name) {
+  if ((name !== 'click' && name !== 'press_key') || typeof readDynamicState()?.treeMarkdown !== 'string') return {};
+  return {
+    pid: { type: 'integer' },
+    window_id: { type: 'integer' },
+    ...(name === 'click' ? { element_index: { type: 'integer' } } : {}),
+  };
+}
+
 server.setRequestHandler('tools/list', async () => ({
   tools: ALL_TOOLS.map((name) => ({
     name,
@@ -155,7 +166,7 @@ server.setRequestHandler('tools/list', async () => ({
           include_screenshot: { type: 'boolean' },
         },
         required: ['pid', 'window_id'],
-      } : { properties: {} }),
+      } : { properties: treeActionProperties(name) }),
       additionalProperties: true,
     },
   })),

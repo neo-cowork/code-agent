@@ -121,13 +121,15 @@ function resolveSensitiveStepReport(messages: readonly Message[], locale: Sessio
   }
   if (!lines.length) return undefined;
   const isSensitive = (text: string) => [...sensitiveTopics].some((topic) => topic.test(text))
-    || [...sensitiveLabels].some((label) => text.toLowerCase().includes(label))
-    || submissions.hasFieldValue(text);
+    || [...sensitiveLabels].some((label) => text.toLowerCase().includes(label));
+  const cleanDetail = (text: string | undefined) => submissions.cleanDetail(
+    cleanIndependentReport(submissions.withoutFieldEchoes(text), isSensitive),
+  );
   return {
     receipt: lines.join('\n\n'),
-    clickedLabels: [...clickedLabels].filter((label) => cleanIndependentReport(label, isSensitive) === label),
+    clickedLabels: [...clickedLabels].filter((label) => cleanDetail(label) === label),
     isSensitive,
-    cleanDetail: submissions.cleanDetail,
+    cleanDetail,
     onlyCompletedHandbacks,
     canSettleAsCompleted: onlyCompletedHandbacks && !hasIndependentWork,
   };
@@ -452,8 +454,8 @@ export function resolveBackgroundRunTerminal(input: {
     ...reported, text: fileFacts.proven(reported.text), otherWork: fileFacts.proven(reported.otherWork) || undefined,
     outcome: reported.outcome && { ...reported.outcome, reason: fileFacts.proven(reported.outcome.reason) || undefined },
   } : reported;
-  const independentDetail = handback?.cleanDetail(cleanIndependentReport(parsed.otherWork ?? parsed.text, handback.isSensitive));
-  const unfinishedDetail = handback && parsed.remainingWork && handback.cleanDetail(cleanIndependentReport(parsed.outcome?.reason, handback.isSensitive));
+  const independentDetail = handback?.cleanDetail(parsed.otherWork ?? parsed.text);
+  const unfinishedDetail = handback && parsed.remainingWork && handback.cleanDetail(parsed.outcome?.reason);
   const clickDetails = handback?.clickedLabels
     .filter((label) => !independentDetail?.toLowerCase().includes(label.toLowerCase()))
     .map((label) => locale === 'zh' ? `Neo 已点选「${label}」。` : `Neo selected “${label}”.`);

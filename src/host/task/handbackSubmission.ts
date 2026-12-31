@@ -22,7 +22,7 @@ const MAX_QUOTE_CHARS = 80;
 const INPUT_FIELD_ROLE = /^ax(?:text(?:field|area)|securetextfield|combobox|searchfield)$/i;
 const STATIC_TEXT_ROLE = /^axstatictext$/i;
 const WINDOW_ROLE = /^axwindow$/i;
-const TREE_ROW = /^\s*-\s+(?:\[\d+\]\s+)?(AX[A-Za-z0-9_]+)(?:\s+"((?:[^"\\]|\\.)*)")?(?:\s+=\s*"((?:[^"\\]|\\.)*)")?(?:\s+\(([^()]*)\))?(?:\s+\[.*\])?\s*$/;
+const TREE_ROW = /^\s*-\s+(?:\[\d+\]\s+)?(AX[A-Za-z0-9_]+)(?:\s+"((?:[^"\\]|\\.)*)")?(?:\s+=\s*"((?:[^"\\]|\\.)*)")?(?:\s+\(([^\n]*)\))?(?:\s+\[.*\])?\s*$/;
 
 interface ParsedWindowRead {
   usable: boolean;
@@ -42,6 +42,7 @@ interface HandbackAttempt {
 
 interface PrivacyCorpus {
   fieldValues: string[];
+  enteredByAgent: Set<string>;
   fieldLabelsLower: Set<string>;
   windowTitlesByTarget: Array<{ window: DesktopWindowTarget; titles: string[] }>;
 }
@@ -145,6 +146,7 @@ function isExecutedToolResult(result: ToolResult): boolean {
 
 function collectPrivacyCorpus(messages: readonly Message[], callsById: Map<string, ToolCall>): PrivacyCorpus {
   const rawValues = new Set<string>();
+  const enteredByAgent = new Set<string>();
   const fieldLabelsLower = new Set<string>();
   const windowTitlesByTarget: Array<{ window: DesktopWindowTarget; titles: string[] }> = [];
 
@@ -174,6 +176,11 @@ function collectPrivacyCorpus(messages: readonly Message[], callsById: Map<strin
     for (const result of message.toolResults ?? []) {
       const call = callsById.get(result.toolCallId);
       const bareTool = call ? parseCuaToolName(call.name) : null;
+      if (bareTool && CUA_TEXT_INPUT_TOOLS.has(bareTool) && isExecutedToolResult(result)) {
+        for (const value of [call?.arguments.text, call?.arguments.value]) {
+          if (typeof value === 'string') enteredByAgent.add(collapseWhitespace(value));
+        }
+      }
       if (bareTool === 'list_windows') {
         const { structured, outputJson } = extractTreeAndElements(result);
         const windows = Array.isArray(structured.windows)
@@ -201,7 +208,6 @@ function collectPrivacyCorpus(messages: readonly Message[], callsById: Map<strin
           const [, role, titleRaw, valueRaw, parenLabelRaw] = match;
           if (!INPUT_FIELD_ROLE.test(role)) continue;
           addLabel(unescapeQuoted(titleRaw));
-          if (!valueRaw) addValue(unescapeQuoted(titleRaw));
           addValue(unescapeQuoted(valueRaw));
           addLabel(parenLabelRaw);
         }
@@ -220,6 +226,7 @@ function collectPrivacyCorpus(messages: readonly Message[], callsById: Map<strin
 
   return {
     fieldValues: [...rawValues],
+    enteredByAgent,
     fieldLabelsLower,
     windowTitlesByTarget,
   };
@@ -390,7 +397,7 @@ function resolveAttemptOutcome(
 interface HandbackSubmissionAnalysis {
   hasSubmission: boolean;
   formatLine: (handbackId: string, baseReceipt: string) => string;
-  hasFieldValue: (text: string) => boolean;
+  withoutFieldEchoes: (text: string | undefined) => string | undefined;
   cleanDetail: (detail: string) => string;
 }
 
@@ -399,7 +406,7 @@ export function resolveHandbackSubmissions(
   locale: SessionTaskResultStatusWordLocale,
 ): HandbackSubmissionAnalysis {
   if (!messages.some(message => message.toolResults?.some(result => result.metadata?.code === 'SENSITIVE_STEP_HANDBACK'))) {
-    return { hasSubmission: false, formatLine: (_, base) => base, hasFieldValue: () => false, cleanDetail: detail => detail };
+    return { hasSubmission: false, formatLine: (_, base) => base, withoutFieldEchoes: text => text, cleanDetail: detail => detail };
   }
   const callsById = new Map<string, ToolCall>();
   for (const message of messages) {
@@ -535,13 +542,14 @@ export function resolveHandbackSubmissions(
       const suffix = suffixByHandbackId.get(handbackId);
       return suffix ? `${baseReceipt}${gap}${suffix}` : baseReceipt;
     },
-    hasFieldValue: (text) => {
-      const line = collapseWhitespace(text);
-      // Preserve incidental matches in independent prose (a quantity of 1
-      // inside a date, for example). Window quotes always use strict filtering.
-      return privacy.fieldValues.some(value => line === value
-        || (value.length > 1 && (text.includes(value) || line.includes(value))));
-    },
+    // Remove echoes before the sentence splitter can separate parts of a
+    // secret. Never use this display filter to infer task completion.
+    withoutFieldEchoes: text => text?.split('\n').filter(raw => {
+      const line = collapseWhitespace(raw);
+      return !privacy.fieldValues.some(value => line === value
+        || (value.length > 1 && !privacy.enteredByAgent.has(collapseWhitespace(value))
+          && (raw.includes(value) || line.includes(value))));
+    }).join('\n'),
     cleanDetail: (detail) => {
       if (!detail) return detail;
       return detail
@@ -549,7 +557,7 @@ export function resolveHandbackSubmissions(
         .map((line) => line.trim())
         .filter((line) => {
           if (!line) return false;
-          if (/\b(?:Neo|I)\s+(?:have\s+|already\s+)?(?:filled(?:\s+in)?|typed|entered)\s+(?:it|this|that|the (?:field|value|code))\b|(?:Neo|我)\s*(?:已(?:经)?|亲自|帮你)?\s*(?:代填|填入|填写|输入)(?:了|过)?(?:这一项|这一步|它|该项|该字段)/iu.test(line)) return false;
+          if (/\b(?:Neo|I)\s+(?:(?:has|have|already|just)\s+)*(?:filled(?:\s+in)?|typed|entered)\s+(?:it|this|that|the (?:field|value|code))\b|(?:Neo|我)\s*(?:已(?:经)?|亲自|帮你|替你)*\s*(?:代填|填入|填写|输入)(?:了|过)?(?:这一项|这一步|它|该项|该字段)/iu.test(line)) return false;
           if (!hasSubmission) return true;
           // A bare completion claim contradicts an unverified submission and adds no independent detail.
           if (/^done[.!]?$/iu.test(line) || explanationSentences.has(line)) return false;
