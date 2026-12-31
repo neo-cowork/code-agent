@@ -1,7 +1,7 @@
 // ============================================================================
 // Deliverable Disk Check — 交付物落盘核对（issue #1998 产物幻觉闭环）
 //
-// 任务收尾时对「声称交付」的文件做落盘核对：存在且非空才认。声称来源两路：
+// 任务收尾时对「声称交付」的文件做落盘核对：存在且非空，新产出还须本轮写过。声称来源两路：
 //   1. declare_deliverables 写入的 declaredDeliverables（本 run 内声明的才算，
 //      会话级旧声明不记本轮账——与 turnOutcomeStamp 的 run 域纪律同一把尺）；
 //   2. 最终回复正文里的交付物声称（claim 动词 + 路径 token；词表与
@@ -32,6 +32,7 @@ import type { DeclaredDeliverables } from './artifactState';
 import type { RunStartFileEvidence, WorkspaceSnapshot } from '../workspaceSnapshot';
 import { findMarkdownResidue } from '../../tools/modules/network/docxMarkdownResidue';
 import { currentMessages } from './documentEvidenceBoundary';
+import { collectExistingProductionClaims, createOlderClaimEvaluator, extractClaimedDeliverablePaths, requestTurn } from './deliverableFreshness';
 import { collectProducedPathsThisRun, namedCreatedFormat, namedRequestedFileWrittenThisTurn, verifyRequestedWrites } from './deliverableProducedFiles';
 import { extractUserRequest } from '../../../shared/utils/turnScaffold';
 import { isBackgroundWakeMessage } from './backgroundWakeMessage';
@@ -59,37 +60,6 @@ import {
 
 const logger = createLogger('DeliverableDiskCheck');
 
-/** 声称产物的动词；词表与 postLaunchSignals.CLAIM_VERB_PATTERN 同源，另补「已交付/交付了」。 */
-const CLAIM_VERB_PATTERN = /已(?:写入|创建|生成|保存|落盘|交付)|写到|保存到|生成了|交付了|created|wrote|written to|saved to|generated/i;
-
-/**
- * 引号/反引号包住的路径（容忍空格与中文——「已保存为 `周报 最终版.md`」这种形状只有
- * 引号形态抓得到，裸 token 正则被空格截断）。
- */
-const QUOTED_PATH_PATTERN = /[`"'「『]([^`"'」』\n]{1,200}\.[A-Za-z0-9]{1,8})[`"'」』]/g;
-const OPEN_LINK_PATH_PATTERN = /\[([^\]\n]{1,200}\.[A-Za-z0-9]{1,8})\]\(!open\)/g;
-
-/** 裸路径 token：字符集带 CJK（\w 不含汉字），仍要求有分隔符或 ~/./.. 开头才算路径。 */
-const BARE_PATH_TOKEN_PATTERN = /(?:~|\.{1,2})?(?:[\w.\\/-]|[\u4e00-\u9fff])*[\w\u4e00-\u9fff-]\.[A-Za-z0-9]{1,8}/g;
-
-/**
- * 引号候选无路径形状时的兜底：扩展名须是真交付物类型（网页/文档/表格/演示/媒体/压缩包）。
- * 没有这条，`console.log`/`v2.1`/`Node.js`/`Vue.js` 这类引号标识符都会被抽成交付物声称
- * （ai-review #2007 Important）：误判缺失 → 白跑补轮、修复提示诱导模型在工作区造出
- * console.log 垃圾文件、预算用尽后 final 被追加错误的「未交付」说明。
- */
-const DELIVERABLE_BARE_EXTENSIONS = new Set([
-  'html', 'htm', 'md', 'txt', 'csv', 'pdf', 'json', 'zip', 'ts',
-  'png', 'jpg', 'jpeg', 'gif', 'svg', 'webp',
-  'mp4', 'mov', 'webm', 'mp3', 'wav', 'pptx', 'docx', 'xlsx',
-]);
-
-/** 删除/改写语境的子句不抽交付物——「已删除旧的 `x.ts`」里的路径不该被勒令复活。 */
-const DELETION_CLAUSE_PATTERN = /删除|移除|删掉|重命名|deleted?|removed?|renamed?/i;
-
-/** 子句边界：声称动词的管辖范围到句/逗号为止，不能按全文闸（一句「已创建」不该给整段贴标签）。 */
-const CLAUSE_BOUNDARY = /[。！？；!?\n，,、；;]/;
-
 export interface DeliverableClaim {
   /** 模型写的原始路径 */
   claimed: string;
@@ -104,7 +74,7 @@ type DeliverableMissingKind = 'not_on_disk' | 'empty' | 'placeholder' | 'markdow
 export interface DeliverableMissing {
   claim: DeliverableClaim;
   kind: DeliverableMissingKind;
-  /** kind === 'none_produced' 时使用的规范格式名（此时 claim 不是文件路径）。 */
+  /** kind === 'none_produced' 时使用的规范格式名。 */
   requestedFormat?: string;
   /** kind === 'placeholder' 时的命中定位（行/页 + 片段 ≤60 字） */
   placeholderHits?: readonly DeliverablePlaceholderHit[];
@@ -131,54 +101,6 @@ function pathSegments(value: string): string[] {
 function referencesInputMaterials(value: string): boolean {
   const segments = pathSegments(value);
   return TURN_OUTCOME.INPUT_MATERIALS_DIR_NAMES.some((name) => segments.includes(normalizeNfc(name)));
-}
-
-function looksLikeBarePath(token: string): boolean {
-  return token.includes('/') || token.includes('\\') || token.startsWith('.') || token.startsWith('~');
-}
-
-/** Windows 盘符绝对路径前缀——裸 token 正则不含 ':'，先整段摘出来保住盘符（第六轮 Nit）。 */
-const WINDOWS_DRIVE_PATH_PATTERN = /[A-Za-z]:[\\/][\w.\\/\u4e00-\u9fff -]*[\w\u4e00-\u9fff-]\.[A-Za-z0-9]{1,8}/g;
-
-/**
- * 从最终回复正文抽取「声称交付」的文件路径。
- * 先剥 URL 与 host:port 链接（以扩展名结尾的链接不是本地交付物，抽出来只会误判
- * not_on_disk）和闭合代码围栏（构建日志/命令回显里的 written to 不是交付声称；
- * 未闭合围栏不剥，免得一路吞到正文结尾把后面的真声称漏掉），再按**子句**闸：
- * 只有含声称动词、且非删除/改写语境的子句才抽——全文闸会让一句「已创建」把
- * 整段里的 `console.log`/`v2.1` 都贴成交付物（ai-review #2007 Important）。
- */
-function extractClaimedDeliverablePaths(text: string): string[] {
-  const prose = text
-    .replace(/[a-zA-Z][a-zA-Z0-9+.-]*:\/\/\S+/g, ' ')
-    // host:port 链接（localhost:5173/index.html）；要字母打头，10:30 这种时间形状不吃。
-    .replace(/[a-zA-Z][\w.-]*:\d+\S*/g, ' ')
-    .replace(/```[\s\S]*?```/g, '\n')
-    .replace(OPEN_LINK_PATH_PATTERN, '`$1`')
-    // 交付动词与紧随其后的文件位置常被逗号隔开，其他子句仍保持独立。
-    .replace(/[，,]\s*(?=(?:(?:文件|文档|产物)(?:位置|路径|在|为|：|:)|保存在))/g, ' ');
-  const found: string[] = [];
-  for (const clause of prose.split(CLAUSE_BOUNDARY)) {
-    if (!CLAIM_VERB_PATTERN.test(clause) || DELETION_CLAUSE_PATTERN.test(clause)) continue;
-    const windowsPaths: string[] = [];
-    const clauseWithoutDrivePaths = clause.replace(WINDOWS_DRIVE_PATH_PATTERN, (match) => {
-      windowsPaths.push(match);
-      return ' ';
-    });
-    found.push(...windowsPaths);
-    for (const match of clauseWithoutDrivePaths.matchAll(QUOTED_PATH_PATTERN)) {
-      const candidate = match[1].trim();
-      if (!candidate || candidate.includes('\n')) continue;
-      const extension = candidate.slice(candidate.lastIndexOf('.') + 1).toLowerCase();
-      if (looksLikeBarePath(candidate) || DELIVERABLE_BARE_EXTENSIONS.has(extension)) found.push(candidate);
-    }
-    for (const match of clauseWithoutDrivePaths.matchAll(BARE_PATH_TOKEN_PATTERN)) {
-      // `//host/path` 是 URL 剥剩的协议相对形态，不是本地路径。
-      if (match[0].startsWith('//')) continue;
-      if (looksLikeBarePath(match[0])) found.push(match[0]);
-    }
-  }
-  return [...new Set(found.map(normalizeNfc))].filter((candidate) => !referencesInputMaterials(candidate));
 }
 
 function lastUserTimestamp(messages: readonly Message[]): number {
@@ -596,7 +518,7 @@ const WRITE_EDIT_BASH_TOOLS = new Set([
  * 本 run 是否有产出类动作。两条线任一：成功配对的产物工具调用；
  * 或任一成功工具结果报了 outputPath/changedFiles——PPT/设计/图片/音视频等产物生成
  * 工具不靠写入族名字，靠结果元数据报产出（ai-review #2007 第六轮 Nit）。
- * 推断声称只在这种 run 里核对：动词表里的「保存到/写到/saved to/written to」可出现在
+ * 无产出动作时只核对明确的新文件请求：动词表里的「保存到/写到/saved to/written to」可出现在
  * 假设/讲解语境，纯问答 run 的示例文件名不该触发补轮、更不该诱导模型造出未请求的文件
  * （ai-review #2007 第五轮 Important）。
  */
@@ -731,8 +653,11 @@ export function collectDeliverableClaims(input: {
     for (const artifact of declared.finalArtifacts) push(artifact, 'declared');
   }
 
-  if (runHasProducingActivity(input.messages)) {
-    for (const candidate of extractClaimedDeliverablePaths(finalText)) push(candidate, 'inferred');
+  // 没有产出动作的轮次：只在产出请求里核对回复，且只认完成口吻（「保存到 x」也用来讲解代码做了什么）。
+  const active = runHasProducingActivity(input.messages);
+  const turn = requestTurn(input.messages, input.workingDirectory);
+  if (active || turn?.production) {
+    for (const candidate of extractClaimedDeliverablePaths(finalText, active ? undefined : 'completed')) push(candidate, 'inferred');
   }
 
   // 第三来源：本 run 真写出的可扫描文件，与回复措辞无关；排在最后，MAX_DELIVERABLE_CLAIMS
@@ -740,6 +665,21 @@ export function collectDeliverableClaims(input: {
   for (const raw of runTouchedPathValues(input.messages, input.nudgeManager, reported)) {
     if (!isPlaceholderScannablePath(raw.trim()) || referencesInputMaterials(raw)) continue;
     push(raw, 'written');
+  }
+  // 产出请求里，下面两种现存文件也进账，供新旧核对：完成口吻说到、但没用声称动词的（已导出为 x、x 写好了）；
+  // 请求点名要存成它、回复提到了它的（保存为 x →「新周报在 x」）。排在本轮写入之后，同一文件以写入来源为准。
+  // 不存在的不进：那一支仍归「要的文件没产出」的核对管。
+  if (turn?.production) {
+    const { candidates, spared } = collectExistingProductionClaims({
+      ...input, finalText, turnText: turn.text,
+      normalizePath: (raw) => normalizeDeliverablePath(raw, input.workingDirectory),
+      touchedPaths: runTouchedPathValues(input.messages, undefined, [], true),
+      claimedPaths: claims.map((claim) => claim.resolved),
+    });
+    if (spared.size > 0) {
+      logger.info('file in the reply of a run without fresh output was not taken as a delivery', { event: 'deliverable_presented_file_spared', files: Object.fromEntries(spared) });
+    }
+    for (const candidate of candidates) push(candidate, 'inferred');
   }
   return claims;
 }
@@ -768,12 +708,19 @@ async function docxHasMarkdownResidue(filePath: string): Promise<boolean> {
 export async function checkDeliverablesOnDisk(
   claims: readonly DeliverableClaim[],
   workingDirectory: string,
-  options?: { messages?: readonly Message[] },
+  options?: { messages?: readonly Message[]; finalText?: string; nudgeManager?: NudgeModifiedFiles },
 ): Promise<DeliverableDiskCheckResult> {
   const evidenceRefs: EvidenceRef[] = [];
   const missing: DeliverableMissing[] = [];
   const seenRefs = new Set<string>();
   const scanned: PlaceholderScanInput[] = [];
+  const messages = options?.messages ?? [];
+  const olderCheck = createOlderClaimEvaluator({
+    messages, workingDirectory, reply: options?.finalText ?? finalReplyText(messages),
+    claimedPaths: claims.map((item) => item.resolved), nudgeManager: options?.nudgeManager,
+    normalizePath: (raw) => normalizeDeliverablePath(raw, workingDirectory),
+    getTouchedPaths: (includeNudge) => runTouchedPathValues(messages, includeNudge ? options?.nudgeManager : undefined, [], true),
+  });
   let readbackBytes = 0;
   // written 来源的文件可能已被后续脚本删掉/为空：静默跳过，也不进返回的 claims 账。
   const skippedWritten = new Set<DeliverableClaim>();
@@ -796,6 +743,16 @@ export async function checkDeliverablesOnDisk(
       if (claim.source === 'written') skippedWritten.add(claim);
       else missing.push({ claim, kind: 'empty' });
       continue;
+    }
+    if (olderCheck && stat.stat.mtimeMs < olderCheck.since && claim.source !== 'written') {
+      const accepted = olderCheck.acceptReason(claim);
+      if (!accepted) {
+        const format = requestedDeliverableFormat(messages);
+        missing.push({ claim, kind: 'none_produced', requestedFormat: format && claim.claimed.toLowerCase().endsWith(`.${format}`) ? format : 'file' });
+        continue;
+      }
+      logger.info('claimed file predates this turn and was accepted', { event: 'deliverable_older_file_accepted', path: claim.resolved, reason: accepted });
+      if (accepted === 'uncertain_reference' || accepted === 'input_file') { skippedWritten.add(claim); continue; }
     }
     let boundary: ReturnType<typeof inspectFileEvidenceBoundary>;
     try {
@@ -971,13 +928,13 @@ function sanitizeNoteFragment(fragment: string): string {
 }
 
 /**
- * 用户可见说明里的文件显示名：相对路径/裸文件名原样；绝对、`~`、盘符路径改成工作区相对路径，
+ * 用户可见说明里的文件显示名：相对路径/裸文件名原样；绝对、`~`、盘符及含 `..` 段的路径改成工作区相对路径，
  * 工作区外只留文件名——不外露机器目录结构。
  */
 function noteDisplayName(claim: { claimed: string; resolved: string }, workingDirectory: string): string {
-  if (!/^(?:[/\\~]|[A-Za-z]:[\\/])/.test(claim.claimed)) return claim.claimed;
-  const rel = relative(workingDirectory, claim.resolved);
-  if (rel && !rel.startsWith('..') && !isAbsolute(rel) && !/^[A-Za-z]:/.test(rel)) return rel.replace(/\\/g, '/');
+  if (!/^(?:[/\\~]|[A-Za-z]:[\\/])/.test(claim.claimed) && !claim.claimed.split(/[\\/]/).includes('..')) return claim.claimed;
+  const rel = relative(workingDirectory, claim.resolved.replace(/\\/g, '/')).replace(/\\/g, '/');
+  if (rel && rel !== '..' && !rel.startsWith('../') && !isAbsolute(rel) && !/^[A-Za-z]:/.test(rel)) return rel;
   return claim.resolved.split(/[\\/]/).filter(Boolean).pop() ?? claim.claimed;
 }
 
@@ -1090,17 +1047,27 @@ function appendMissingNamedRequestedOutputs(
     turnStartedAt: turnStartedAt > 0 ? turnStartedAt : undefined, hasProducingAction, requestedOutputs: input.requestedOutputs,
   });
   if (missingNamed.length === 0) return check;
-  const alreadyMissing = new Set(check.missing.map((item) => item.claim.resolved));
-  const extraMissing: DeliverableMissing[] = [];
+  const upgradeToNotOnDisk = check.evidenceRefs.length > 0 && succeededNonBashWrite(input.messages);
+  const missing = [...check.missing];
+  const byResolved = new Map(missing.map((item, i) => [item.claim.resolved, i]));
+  const staleNames = new Set(missing.filter((item) => item.kind === 'none_produced').map((item) => normalizeNfc(item.claim.resolved.split(/[\\/]/).pop() ?? '')));
+  let changed = false;
   for (const name of missingNamed) {
     const resolved = normalizeDeliverablePath(name, input.workingDirectory);
-    if (alreadyMissing.has(resolved)) continue;
-    alreadyMissing.add(resolved);
-    extraMissing.push({ claim: { claimed: name, resolved, source: 'inferred' }, kind: 'not_on_disk' });
+    const existing = byResolved.get(resolved);
+    if (existing !== undefined) {
+      if (upgradeToNotOnDisk && missing[existing].kind === 'none_produced') {
+        missing[existing] = { claim: missing[existing].claim, kind: 'not_on_disk' };
+        changed = true;
+      }
+      continue;
+    }
+    if (!/[\\/]/.test(name) && staleNames.has(normalizeNfc(name))) continue;
+    byResolved.set(resolved, missing.length);
+    missing.push({ claim: { claimed: name, resolved, source: 'inferred' }, kind: 'not_on_disk' });
+    changed = true;
   }
-  return extraMissing.length > 0
-    ? { ...check, missing: [...check.missing, ...extraMissing] }
-    : check;
+  return changed ? { ...check, missing } : check;
 }
 
 /**
@@ -1264,7 +1231,7 @@ export async function runDeliverableDiskCheckGate(input: {
     nudgeManager: input.nudgeManager,
   });
   const check = appendRequestedNoneProduced(
-    await checkDeliverablesOnDisk(claims, input.workingDirectory, { messages: input.messages }),
+    await checkDeliverablesOnDisk(claims, input.workingDirectory, input),
     {
       messages: input.messages,
       workingDirectory: input.workingDirectory,

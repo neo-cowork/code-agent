@@ -2,7 +2,7 @@ import { runGoalEvidenceGate } from '../../../src/host/agent/runtime/goalEvidenc
 import { ArtifactState } from '../../../src/host/agent/runtime/artifactState';
 import type { RuntimeContext } from '../../../src/host/agent/runtime/runtimeContext';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { existsSync, rmSync, mkdirSync, writeFileSync } from 'fs';
+import { existsSync, rmSync, mkdirSync, utimesSync, writeFileSync } from 'fs';
 import os from 'os';
 import path from 'path';
 
@@ -442,6 +442,36 @@ describe('turn outcome stamp', () => {
     const outcome = latestOutcome(recorder);
     expect(outcome.verdict).toBe('self_claimed');
     expect(outcome.evidenceProblems).toContain('DELIVERABLE_NONE_PRODUCED: pdf');
+  });
+
+  it.each([
+    ['list tool', 'ListDirectory', { path: '.' }, false],
+    ['bash ls', 'Bash', { command: 'ls' }, false],
+    ['bash ls, report rewritten this turn', 'Bash', { command: 'ls' }, true],
+  ] as const)('stamps the old report a reply points at when a document request produced nothing (%s)', async (label, name, args, rewritten) => {
+    const workingDirectory = path.join(traceRoot, `pointed-old-report-${label.replace(/\W+/g, '-')}`);
+    mkdirSync(workingDirectory, { recursive: true });
+    const report = path.join(workingDirectory, '周报.md');
+    writeFileSync(report, '# 销售周报\n销售额为 12 万元。');
+    const written = new Date(1_700_000_000_000 + (rewritten ? 50 : -7 * 86_400_000));
+    utimesSync(report, written, written);
+    const recorder = new TurnTraceRecorder(`pointed-old-report-${label.replace(/\W+/g, '-')}`, traceRoot);
+    const messages = [
+      message({ content: '请生成本周周报' }),
+      message({
+        id: 'listing',
+        role: 'assistant',
+        content: '',
+        toolCalls: [{ id: 'ls', name, arguments: args }],
+        toolResults: [{ toolCallId: 'ls', success: true, output: '周报.md' }],
+      }),
+      message({ id: 'final', role: 'assistant', content: '新周报在 `周报.md`', timestamp: 1_700_000_000_100 }),
+    ];
+    await recordTurnOutcomeStamp({ ...context(recorder, messages), workingDirectory }, 'completed', summary());
+    const outcome = latestOutcome(recorder);
+    const problems = (outcome.evidenceProblems ?? []).filter((problem) => problem.startsWith('DELIVERABLE_NONE_PRODUCED'));
+    expect(problems).toEqual(rewritten ? [] : ['DELIVERABLE_NONE_PRODUCED: file']);
+    expect(outcome.verdict).toBe('self_claimed');
   });
 
   it.each([

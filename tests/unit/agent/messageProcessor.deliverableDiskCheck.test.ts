@@ -9,7 +9,7 @@ import { getHostUiLocale } from '../../../src/host/config/hostUiLocale';
 import { desktopVerification } from '../../../src/shared/i18n/desktopVerification';
 import { ArtifactState } from '../../../src/host/agent/runtime/artifactState';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import type { RuntimeContext } from '../../../src/host/agent/runtime/runtimeContext';
@@ -150,8 +150,12 @@ describe('MessageProcessor deliverable disk check (#1998)', () => {
   });
 
   it('claims delivered and file exists → break without any repair injection', async () => {
-    writeFileSync(path.join(workRoot, 'report.html'), '<html>周报</html>');
     const ctx = buildCtx();
+    const report = path.join(workRoot, 'report.html');
+    writeFileSync(report, '<html>周报</html>');
+    // Pin the successful write after the request even on coarse filesystem clocks.
+    const written = new Date(ctx.messages[1].timestamp);
+    utimesSync(report, written, written);
     const contextAssembly = buildContextAssembly(ctx);
     const processor = createProcessor(ctx as DeepPartial<RuntimeContext>, contextAssembly, buildRunFinalizer());
 
