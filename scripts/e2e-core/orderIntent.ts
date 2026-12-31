@@ -119,9 +119,10 @@ async function run(bin: string) {
 
   /** One look at the page. A question or a slow turn is the model's route, not a reason to stop the run. */
   async function drive(p: Page, deadline: number) {
-    const bar = p.getByTestId('browser-human-takeover-bar');
+    // The host is waiting for the user, either with the page handed over or with a question.
+    const waiting = p.getByTestId('browser-human-takeover-bar').or(p.getByTestId('user-question-card')).first();
     try {
-      await driveTurn(p, { onPermissionCard: card, mayBeIdle: true, until: () => bar.isVisible() }, deadline - Date.now());
+      await driveTurn(p, { onPermissionCard: card, mayBeIdle: true, until: () => waiting.isVisible() }, deadline - Date.now());
     } catch (error) {
       if (!/AskUserQuestion|等待回合收尾超时/.test(String(error))) throw error;
       log('waiting', String(error));
