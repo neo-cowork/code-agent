@@ -42,6 +42,7 @@ import { createFileArtifact, createVirtualArtifact } from '../../artifacts/artif
 import { commandReportedFileArtifacts } from '../../artifacts/commandProducedFiles';
 import { findChangedOfficeFiles, snapshotOfficeFiles } from './newOfficeFiles';
 import { guardFolder, type LostFileGuard } from '../../../services/checkpoint/lostFileService';
+import { waitForManagedPython } from './managedPythonEnv';
 import { createEvalSafeShellEnv } from './evalSafeShellEnv';
 import { parkMissingRuntime } from '../../../agent/runtime/runtimeMissingTurn';
 import { truncateMiddleErrorAware } from '../../../utils/truncate';
@@ -144,7 +145,7 @@ function detectHeredocTruncation(command: string): { ok: true } | { ok: false; r
       ok: false,
       reason:
         `❌ heredoc 不完整: 缺少脚本内容和结束符 ${delimiter}。\n` +
-        `请改用 write_file 将脚本写入文件，然后用 bash 执行: python3 <文件路径>`,
+        `Supply the full script on standard input with its closing delimiter.`,
     };
   }
   const body = command.substring(bodyStartIdx + 1);
@@ -155,7 +156,7 @@ function detectHeredocTruncation(command: string): { ok: true } | { ok: false; r
       ok: false,
       reason:
         `❌ heredoc 内容被截断（仅 ${bodyContent.trim().length} 字符）。\n` +
-        `长脚本请改用 write_file 写入文件，然后用 bash 执行: python3 <文件路径>`,
+        `Supply the full script on standard input with its closing delimiter.`,
     };
   }
   return { ok: true };
@@ -523,7 +524,7 @@ class BashHandler implements ToolHandler<Record<string, unknown>, string> {
           meta: buildSandboxMeta(sandboxDecision),
         };
       }
-      const childEnv = createEvalSafeShellEnv(undefined, workingDirectory, ctx.logger, {
+      const childEnv = await waitForManagedPython(normalizedCommand, ctx.abortSignal) ?? createEvalSafeShellEnv(undefined, workingDirectory, ctx.logger, {
         allowNetwork,
         command: normalizedCommand,
       });
@@ -677,7 +678,7 @@ Use process_kill to terminate the session.`;
           meta: buildSandboxMeta(sandboxDecision),
         };
       }
-      const childEnv = createEvalSafeShellEnv(undefined, workingDirectory, ctx.logger, {
+      const childEnv = await waitForManagedPython(normalizedCommand, ctx.abortSignal) ?? createEvalSafeShellEnv(undefined, workingDirectory, ctx.logger, {
         allowNetwork,
         command: normalizedCommand,
       });
@@ -820,7 +821,7 @@ Use Process tool with action="kill", task_id="${result.taskId}" to terminate if 
       };
     }
 
-    const childEnvFg = createEvalSafeShellEnv({
+    const childEnvFg = await waitForManagedPython(commandForExecution, ctx.abortSignal) ?? createEvalSafeShellEnv({
       PATH: shellPathDiagnostics.path,
     }, workingDirectory, ctx.logger, {
       allowNetwork: allowNetworkFg,

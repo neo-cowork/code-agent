@@ -29,7 +29,7 @@ import {
   setInflight,
   setInstallPercent,
 } from '../../../../../src/host/runtime/pythonEnv/state';
-import { applyManagedPython } from '../../../../../src/host/tools/modules/shell/managedPythonEnv';
+import { applyManagedPython, waitForManagedPython } from '../../../../../src/host/tools/modules/shell/managedPythonEnv';
 import { createEvalSafeShellEnv } from '../../../../../src/host/tools/modules/shell/evalSafeShellEnv';
 
 const ensurePythonEnvMock = vi.mocked(ensurePythonEnv);
@@ -82,6 +82,31 @@ describe('applyManagedPython (unit)', () => {
     resetPythonState(resolvePythonRoot());
     vi.unstubAllEnvs();
     fs.rmSync(dataDir, { recursive: true, force: true });
+  });
+
+  it('one caller stopping leaves the shared installation available to another Bash call', async () => {
+    const root = resolvePythonRoot();
+    const stop = new AbortController();
+    let finish!: () => void;
+    const pending = new Promise<Awaited<ReturnType<typeof ensurePythonEnv>>>((resolve) => {
+      finish = () => {
+        const pythonPath = installManagedPython(root);
+        clearInflight(root);
+        resolve({ ok: true, root, pythonPath, reused: false });
+      };
+    });
+    setInflight(root, pending);
+    ensurePythonEnvMock.mockReturnValue(pending);
+    const first = waitForManagedPython('"$NEO_PYTHON" a.py', stop.signal);
+    const second = waitForManagedPython('"$NEO_PYTHON" b.py', new AbortController().signal);
+    stop.abort();
+    expect(await first).toMatchObject({ code: 'ABORTED' });
+    finish();
+    expect(await second).toBeNull();
+    const env: Record<string, string> = {};
+    expect(applyManagedPython(env, '"$NEO_PYTHON" b.py')).toBeNull();
+    expect(env.NEO_PYTHON).toBe(getManagedPythonPath());
+    expect(ensurePythonEnvMock).toHaveBeenCalledTimes(2);
   });
 
   it('installed ⇒ sets NEO_PYTHON to the managed interpreter path and returns null', () => {

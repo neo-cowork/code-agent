@@ -147,6 +147,17 @@ describe('same-goal denial at the ToolExecutor ask boundary', () => {
   }
   const options = { sessionId: 'goal-session', sourceMessageId: 'user-1' };
 
+  it('keeps managed Python approval sticky after an outside write denial until a new message', async () => {
+    const { tool, getHumanPrompts } = executor();
+    const denied = await tool.execute('Bash', { command: 'echo probe > /tmp/rr58_probe.txt && rm /tmp/rr58_probe.txt' }, options);
+    expect(denied.metadata?.hostReason).toMatchObject({ code: HostReasonCode.PermissionDeniedByUser });
+    const script = { command: '"$NEO_PYTHON" deck.py > ../outside.log' };
+    expect((await tool.execute('Bash', script, options)).error).toBe(bashSkipText);
+    expect(getHumanPrompts()).toBe(1);
+    await tool.execute('Bash', script, { ...options, sourceMessageId: 'user-2' });
+    expect(getHumanPrompts()).toBe(2);
+  });
+
   it('pins English model guidance and zh/en user summaries through execute', async () => {
     const { tool } = executor();
     const result = await tool.execute('Bash', { command: 'find . -name draft -delete' }, options);
