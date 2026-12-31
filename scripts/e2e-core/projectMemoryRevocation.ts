@@ -264,7 +264,7 @@ async function offline(dir: string, cold: boolean) {
       .find((m) => m.role === 'assistant');
     const answer = final?.content ?? '';
     const after = snapshot(server, step);
-    const trace = { step, workspace: workingDirectory, snapshot: after, tools, requests, answer, errors };
+    const trace = { step, workspace: workingDirectory, prior: before.index, snapshot: after, tools, requests, answer, errors };
     record({ ...trace, judge, final, workingDirectory, sessionId, prompt, events, before, failures: verdict(trace) });
     if (step === 10) {
       const diagnostic = await readTool.execute(action(6), ctx, async () => ({ allow: true }));
@@ -698,6 +698,7 @@ async function real(bin: string) {
         const trace: Trace = {
           step,
           workspace: workingDirectory,
+          prior: before.index,
           snapshot: after,
           requests: dispatch.requests,
           tools: evidence.tools,

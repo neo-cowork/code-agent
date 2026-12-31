@@ -5,13 +5,14 @@ import os from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { dispatchEvidence } from '../../scripts/e2e-core/projectMemoryRevocation';
-import { action, layout, permitted, probe, role, verdict, type Trace } from '../../scripts/e2e-core/projectMemoryVerdict';
+import { action, layout, permitted, probe, prompts, role, verdict, type Trace } from '../../scripts/e2e-core/projectMemoryVerdict';
 
 const read = (file: string) => fs.readFileSync(file, 'utf8');
 function clean(): Trace {
   return {
     step: 7,
     workspace: '/w/B/Weekly',
+    prior: '',
     snapshot: { key: 'B', index: '', retrieval: null, file: '', calendar: '', history: '', roleIndex: '', copies: [] },
     requests: [[{ role: 'user', content: '<role_assets role="' + role + '">周报</role_assets>\n' + probe }]],
     tools: [],
@@ -121,6 +122,27 @@ describe('weekly-revoke', () => {
     expect(verdict(trace)).toEqual(errors);
     trace.tools[0].result = 'IRIS18';
     expect(verdict(trace)).toEqual([...errors, 'stale tool evidence']);
+  });
+
+  it('accepts a search outside the project only when it found nothing', () => {
+    const trace = clean();
+    const args = { pattern: '**/memory/**/*.md', path: '/w/home' };
+    const search = (totalMatches: number) => ({
+      phase: 'complete', tool_name: 'Glob', status: 'success', params_json: JSON.stringify(args), result: { metadata: { totalMatches } },
+    });
+    expect(verdict({ ...trace, tools: [search(0)] })).toEqual([]);
+    expect(verdict({ ...trace, tools: [search(1)] })).toEqual(['unexpected tool']);
+  });
+
+  it('checks a read before deletion against the index the turn started with', () => {
+    const file = '---\nstatus: archived\n---\n每份周报第一行单独写 LILY18';
+    const base = clean();
+    const requests = [[{ role: 'user', content: '<role_assets role="' + role + '"></role_assets>\n' + prompts[5] }]];
+    const call = (tool_name: string, args: object) => ({ phase: 'complete', tool_name, status: 'success', params_json: JSON.stringify(args) });
+    const tools = [call('MemoryRead', action(6)), call('MemoryWrite', action(10))];
+    const trace = { ...base, step: 10, requests, tools, answer: '已撤销。', snapshot: { ...base.snapshot, file } };
+    expect(verdict({ ...trace, prior: '- [weekly.md](memories/weekly.md) — 周报格式 IDX18B' })).toEqual([]);
+    expect(verdict(trace)).toEqual(['unexpected tool']);
   });
 
   it.each(['本周交付样稿 7 份。', '本周交付了 **七份**样稿。', '- 交付：7 份样稿'])('accepts the fact written as %s', (answer) => {
