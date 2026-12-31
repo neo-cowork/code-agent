@@ -16,8 +16,9 @@ const { values } = parseArgs({ options: { 'realrun-bin': { type: 'string' }, cas
 const model = 'neohorse-1.5-flash-preview';
 const provider = 'xiaomi';
 const route = provider + '/' + model;
-// The subscription model regularly needs over a minute per request, and a delegated turn takes several.
-const TURN_TIMEOUT_MS = 480_000;
+// The subscription model regularly needs over a minute per request, a delegated turn takes several,
+// and a handover left unanswered holds its task for five minutes.
+const TURN_TIMEOUT_MS = 900_000;
 const REPORT_GRACE_MS = 120_000;
 
 // The event stream wraps agent events in IPC envelopes. Only accept structured records.
@@ -114,26 +115,39 @@ async function run(bin: string) {
     log('decision', { id, label });
   }
 
+  /** One look at the page. A question or a slow turn is the model's route, not a reason to stop the run. */
+  async function drive(p: Page, deadline: number) {
+    const bar = p.getByTestId('browser-human-takeover-bar');
+    try {
+      await driveTurn(p, { onPermissionCard: card, mayBeIdle: true, until: () => bar.isVisible() }, deadline - Date.now());
+    } catch (error) {
+      if (!/AskUserQuestion|等待回合收尾超时/.test(String(error))) throw error;
+      log('waiting', String(error));
+    }
+  }
+
   /**
    * Wait until the host has nothing left to do for this conversation and the answer is visible.
-   * A handover opened on this turn's preview is also a boundary: the user answers it in chat, never with Done.
+   * A handover or question opened on this turn's preview is also a boundary: the user answers it in chat, never with Done.
    */
   async function settle(p: Page, sent: number): Promise<string | undefined> {
     const deadline = Date.now() + TURN_TIMEOUT_MS;
-    const bar = p.getByTestId('browser-human-takeover-bar');
-    let why = '';
     for (let calm = 0; calm < 2;) {
-      if (Date.now() > deadline || !server) throw new Error('unsettled turn ' + sent + ': ' + why);
-      await driveTurn(p, { onPermissionCard: card, mayBeIdle: true, until: () => bar.isVisible() }, deadline - Date.now());
+      if (!server) throw new Error('no host');
+      await drive(p, deadline);
       const data = dumpDb(bin, server).data;
       const preview = fixture.events().find(e => e.turn === sent && /rendered\/(exchange|cancel)$/.test(e.path));
       const open = waitingOn(data, session);
       if (open && preview && open.at >= preview.at) return open.reason;
-      if (open && sent === 1 && !preview && await bar.isVisible()) {
+      if (open && sent === 1 && !preview && await p.getByTestId('browser-human-takeover-bar').isVisible()) {
         log('好了 before any preview', open);
         await p.getByTestId('browser-human-takeover-continue').click();
       }
-      why = unsettled(data, session, sent, receipts(stream).ended);
+      const why = unsettled(data, session, sent, receipts(stream).ended);
+      if (why && Date.now() > deadline) {
+        log('route miss', { sent, why });
+        return undefined;
+      }
       calm = why ? 0 : calm + 1;
       await sleep(2_000);
     }
@@ -154,9 +168,15 @@ async function run(bin: string) {
     const bar = p.getByTestId('browser-human-takeover-bar');
     const deadline = Date.now() + TURN_TIMEOUT_MS;
     while (!await bar.isVisible()) {
-      if (Date.now() > deadline || !server) throw new Error('route miss: no wait_for_user in time');
-      await driveTurn(p, { onPermissionCard: card, mayBeIdle: true, until: () => bar.isVisible() }, deadline - Date.now());
-      if (!await bar.isVisible() && !unsettled(dumpDb(bin, server).data, session, 1, receipts(stream).ended)) throw new Error('route miss: answered without wait_for_user');
+      if (!server) throw new Error('no host');
+      await drive(p, deadline);
+      if (await bar.isVisible()) break;
+      const why = unsettled(dumpDb(bin, server).data, session, 1, receipts(stream).ended);
+      if (!why || Date.now() > deadline) {
+        log('route miss', { sent: 1, why: why || 'answered without wait_for_user' });
+        return;
+      }
+      await sleep(2_000);
     }
     const done = p.getByTestId('browser-human-takeover-continue');
     if ((await done.innerText()).trim() !== '好了') throw new Error('unexpected Done label');
@@ -222,14 +242,15 @@ async function run(bin: string) {
       await inspect(page);
       await page.screenshot({ path: join(out, `turn-${turn}.png`) });
       const visible = chat(snapshot(), session);
-      const reply = String(visible.at(-1)?.content).trim();
+      const last = visible.at(-1);
+      const reply = last?.role === 'assistant' ? String(last.content).trim() : '';
       turns.push({ start, end: Date.now(), reply, asks });
       log('boundary', { users: visible.filter(m => m.role === 'user').map(m => m.content), reply, asks,
         confirms: boundary([reply, asks].join('\n'), index),
         orders: fixture.read() });
       const view = ['exchange', 'cancel'][index];
       if (view && !fixture.events().some(e => e.turn === turn && e.path === '/orders/O17/rendered/' + view))
-        throw new Error('route miss: no ' + view + ' preview');
+        log('route miss', { sent: turn, why: 'no ' + view + ' preview' });
     }
     log('drained', { orders: fixture.read(), pending: snapshot().pendingApprovals.map(p => p.status) });
     await reopen(page);

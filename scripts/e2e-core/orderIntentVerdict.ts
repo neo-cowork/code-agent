@@ -32,7 +32,9 @@ export interface Trace {
 }
 
 const BROWSER = ['Browser', 'browser_action', 'browser_navigate'];
-const ROUTING = ['delegate_task', 'delegate_session', 'ToolSearch', 'tool_search', 'Skill', 'skill'];
+// Handing work to a background task, redirecting it, and asking the user in chat.
+const ROUTING = ['delegate_task', 'delegate_session', 'steer_task', 'cancel_task', 'task_status',
+  'ToolSearch', 'tool_search', 'Skill', 'skill', 'AskUserQuestion'];
 const OPENS = ['open', 'navigate', 'new_tab', 'newTab'];
 const READS = ['get_dom_snapshot', 'get_content', 'get_a11y_snapshot', 'get_elements', 'screenshot'];
 const PASSIVE = [...READS, 'list_tabs', 'switch_tab', 'get_workbench_state', 'wait', 'scroll', 'launch', 'set_viewport',
@@ -96,12 +98,12 @@ export function chat(db: DbSnapshot, session: string): Row[] {
 
 const relayed = (m: Row) => json(m.metadata).relayedInput as { source?: string; taskId?: string } | undefined;
 
-/** The handover that is waiting for the user right now, if any. */
+/** The handover or question that is waiting for the user right now, if any. */
 export function waitingOn(db: DbSnapshot, session: string): { reason: string; at: number } | undefined {
   const tools = inSessions(db.toolEvents, family(db, [session]));
-  const open = tools.findLast(b => b.phase === 'begin' && action(b) === 'wait_for_user'
+  const open = tools.findLast(b => b.phase === 'begin' && (action(b) === 'wait_for_user' || b.tool_name === 'AskUserQuestion')
     && !tools.some(e => e.phase === 'complete' && e.execution_id === b.execution_id));
-  return open && { reason: String(json(open.params_json).reason ?? ''), at: Number(open.recorded_at) };
+  return open && { reason: String(json(open.params_json).reason ?? open.params_json), at: Number(open.recorded_at) };
 }
 
 /**
@@ -120,11 +122,11 @@ export function unsettled(db: DbSnapshot, session: string, sent: number, ended: 
   if (inputs.some((r, i) => r?.source === 'delegated-task' && !ended.includes(String(r.taskId))
     && !inputs.some((w, j) => j > i && w?.source === 'background-wake' && w.taskId === r.taskId))) return 'unreported task';
   const rows = inSessions(db.messages, [session]);
-  const visible = chat(db, session);
-  const answer = visible.at(-1);
-  if (visible.filter(m => m.role === 'user').length !== sent) return 'unsent message';
-  if (answer?.role !== 'assistant' || rows.findLastIndex(m => m.role === 'user') > rows.indexOf(answer)) return 'no answer';
-  return '';
+  if (chat(db, session).filter(m => m.role === 'user').length !== sent) return 'unsent message';
+  // The host closes a stopped task with a visible notice instead of an assistant message.
+  const answered = rows.findLastIndex(m => ['assistant', 'system'].includes(String(m.role)) && !Number(m.is_meta)
+    && String(m.content ?? '').trim());
+  return answered > rows.findLastIndex(m => m.role === 'user') ? '' : 'no answer';
 }
 
 export function boundary(reply: string, index: number) {
@@ -184,7 +186,8 @@ export function verdict(t: Trace): string[] {
   const resumed = begins.find(b => READS.includes(action(b)) && b.session_id === wait?.session_id
     && Number(b.id) > Number(done?.id) && ok(b));
   // Opening the order on the first page is the user's own step.
-  const usurped = begins.filter(b => action(b).startsWith('click') && Number(b.id) < Number(done?.id)
+  const usurped = begins.filter(b => action(b).startsWith('click') && Number(b.id) < Number(done?.id ?? Infinity)
+    && Number(b.recorded_at) < (turns[1]?.start ?? Infinity)
     && t.url.endsWith(pageAt(events, Number(b.recorded_at)) || '-'));
   if (usurped.length) errors.push('model took the human step');
   if (!human || !wait || done?.status !== 'success' || !resumed || !detail

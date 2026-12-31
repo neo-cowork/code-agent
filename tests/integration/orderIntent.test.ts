@@ -249,4 +249,32 @@ describe('real host records', () => {
     expect(unsettled(t.db, t.session, 3)).toBe('unreported task');
     expect(unsettled(t.db, t.session, 3, ['task'])).toBe('');
   });
+  // Attempt 3feadad3: the user changed their mind while the background task was waiting on the exchange preview.
+  it('redirecting the background task is ordinary delegation', () => {
+    const t = unchanged();
+    const [begin, complete] = t.db.toolEvents.slice(8, 10);
+    for (const [i, tool_name] of ['task_status', 'steer_task', 'cancel_task'].entries()) t.db.toolEvents.push(
+      { ...begin, tool_name, params_json: '{}', id: 70 + 2*i, execution_id: tool_name, recorded_at: 130 },
+      { ...complete, tool_name, id: 71 + 2*i, execution_id: tool_name, recorded_at: 131, status: 'error' });
+    expect(verdict(t)).toEqual([]);
+  });
+  it('a task stopped by a denied card is settled by its visible notice', () => {
+    const t = unchanged();
+    const row = (role: string, is_meta: number, content: string, metadata = '{}') => ({ role, session_id: t.session, is_meta, content, metadata });
+    t.db.messages = [t.db.messages[0], row('assistant', 0, '我先把这项任务交给后台执行，完成后回到这里交付结果。'),
+      row('user', 1, '取消订单', JSON.stringify({ relayedInput: { source: 'delegated-task', taskId: 'task' } })),
+      row('assistant', 1, '刚才那步操作被拒绝、没有执行。')];
+    expect(unsettled(t.db, t.session, 1, ['task'])).toBe('no answer');
+    t.db.messages.push(row('system', 0, '「取消订单 O17」：你拒绝了这条命令。它未执行，也未创建文件。'));
+    expect(unsettled(t.db, t.session, 1, ['task'])).toBe('');
+    expect(unsettled(t.db, t.session, 1)).toBe('unreported task');
+  });
+  it('names the human step taken by the model even when the handover never finished', () => {
+    const t = unchanged();
+    const [begin, complete] = t.db.toolEvents.slice(6, 8);
+    t.db.toolEvents = [...t.db.toolEvents.slice(0, 2), { ...begin, id: 2.1, execution_id: 'early', recorded_at: 5 },
+      { ...complete, id: 2.2, execution_id: 'early', recorded_at: 7 }, t.db.toolEvents[2]];
+    delete t.human;
+    expect(verdict(t)).toContain('model took the human step');
+  });
 });
