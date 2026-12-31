@@ -611,7 +611,7 @@ describe('OverviewRunHeader 细进度线', () => {
       it('keeps the general words when the request itself failed', async () => {
         messages = [
           { id: 'u-1', role: 'user', content: 'Back up the project files', timestamp: START },
-          { id: 'a-1', role: 'assistant', content: 'The request failed', timestamp: START + 1, metadata: { agentError: { message: 'offline' } } } as Message,
+          { id: 'a-1', role: 'assistant', content: 'The request failed', timestamp: START + 1, metadata: { agentError: { category: 'generic', rawMessage: 'offline', timestamp: START + 1 } } },
         ];
         expect(await show(helper(1))).toBe(words.unknown);
       });
