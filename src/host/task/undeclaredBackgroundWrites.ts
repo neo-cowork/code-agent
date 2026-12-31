@@ -2,6 +2,8 @@ import { basename, extname } from 'node:path';
 import {
   appendRequestedNoneProduced, FORMAT_REDIRECT, requestedFormatMentions, type DeliverableDiskCheckResult,
 } from '../agent/runtime/deliverableDiskCheck';
+import { currentMessages } from '../agent/runtime/documentEvidenceBoundary';
+import { collectDeliverableFileArtifacts } from '../tools/artifacts/collectDeliverableFileArtifacts';
 import { verifyRequestedWrites } from '../agent/runtime/deliverableProducedFiles';
 import { asksToRewrite, isMaterialFor, isOnlyRead } from '../agent/runtime/gluedFileNames';
 import { analyzeRequestedOutputs } from '../agent/runtime/requestedOutputs';
@@ -86,5 +88,19 @@ export function checkUndeclaredWrites(input: Check, writes?: Write[], since?: nu
     for (const file of matched) files.set(file.path, file);
   }
   if (!files.size || (edit && files.size !== writes.length)) return { reason: 'missing_name' };
+  // A format match alone cannot establish how many files were requested.
+  // Only count names on verified outputs, never an untouched source.
+  const targets = [...files.keys()];
+  const plan = input.delegatedPlan?.normalize('NFC') ?? '';
+  if (!edit && !targets.some(path => request.includes(nameOf(path)) || plan.includes(nameOf(path)))) {
+    // An unnamed generated image can still carry a structured deliverable.
+    // A generic write receipt only establishes that a path changed.
+    const results = currentMessages(input.messages).flatMap(message => message.toolResults ?? []);
+    const artifacts = collectDeliverableFileArtifacts(results.filter(result => result.success));
+    if (!targets.every(path => formatOf(path) === 'image'
+      && artifacts.some(artifact => artifact.kind === 'image' && artifact.path === path))) {
+      return { reason: 'unverified_output_count' };
+    }
+  }
   return { reason: edit ? 'explicit_edit' : 'complete', receipt: { outcome: 'written_this_run', files: [...files.values()] } };
 }
