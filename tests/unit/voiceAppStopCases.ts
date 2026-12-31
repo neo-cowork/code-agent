@@ -1,4 +1,8 @@
 import { expect, it, onTestFinished, vi, type Mock } from 'vitest';
+import {
+  VOICE_NARRATION_PLAYBACK_ACK_TIMEOUT_MS,
+  VOICE_NARRATION_RETRY_BASE_MS,
+} from '../../src/shared/constants/voice';
 import type { EventEmitter } from 'events';
 import type { VoiceEvent, VoiceTransport } from '../../src/shared/contract/voice';
 import type { AgentEvent } from '../../src/shared/contract/agent';
@@ -48,6 +52,36 @@ export function registerAppStopCases(h: Harness, start: () => Promise<{
   onEvent: (event: VoiceEvent) => void;
   onToolCall: NonNullable<Parameters<VoiceTransport['connect']>[0]['onToolCall']>;
 }>, grant: (name: string) => void) {
+  it('retries the exact app stop tuple once before a single silent caption', async () => {
+    grant('Calculator');
+    h.launch = name => ({ success: true, output: name });
+    onTestFinished(() => { h.launch = null; });
+    const { onEvent, ws } = await start();
+    const candidateId = 'retry-stop';
+    onEvent({ type: 'speech.started', candidateId });
+    onEvent({ type: 'user.transcript', candidateId, text: 'Open Calculator', done: false });
+    await vi.advanceTimersByTimeAsync(500);
+    onEvent({ type: 'speech.stopped', candidateId, durationMs: 500 });
+    onEvent({ type: 'user.transcript', candidateId, text: 'Open Calculator, actually, stop.', done: true });
+    await vi.advanceTimersByTimeAsync(100);
+
+    const work = h.logs.find(l => l.msg === 'voice early first step dispatched')?.data?.workItemId;
+    const narrationId = work + ':early-stop';
+    const tuple = [exact(english), narrationId, english];
+    const reject = () => onEvent({ type: 'injection.rejected', narrationId, reason: 'exact_mismatch', message: 'rewrite' });
+    const captions = () => ws.sent.filter(e => e.type === 'assistant.transcript');
+    expect(h.upstreamInjectItem.mock.calls).toEqual([tuple]);
+    reject();
+    await vi.advanceTimersByTimeAsync(VOICE_NARRATION_RETRY_BASE_MS);
+    expect(h.upstreamInjectItem.mock.calls).toEqual([tuple, tuple]);
+    expect(captions()).toEqual([]);
+    reject();
+    await vi.advanceTimersByTimeAsync(VOICE_NARRATION_PLAYBACK_ACK_TIMEOUT_MS * 2);
+    expect(h.upstreamInjectItem.mock.calls).toEqual([tuple, tuple]);
+    expect(captions()).toEqual([{ type: 'assistant.transcript', text: english, done: true }]);
+    expect(h.toolCalls).toHaveLength(1);
+  });
+
   it('misheard final after TextEdit returns confirmed open to XML cancel', async () => {
     grant('TextEdit');
     const windows = ['Finder'];
