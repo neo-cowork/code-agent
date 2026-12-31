@@ -90,6 +90,25 @@ describe.each([
     expect(poll).toEqual(makePoll());
   });
 
+  it('replaces a stale poll with the unconfirmed write in both summary and details', () => {
+    state.language = locale;
+    const poll = makePoll();
+    const result = taskResult('unverified', 3);
+    result.metadata!.backgroundTaskResult!.unconfirmedWrite = true;
+    state.messages = [pollMessage(poll), result, taskResult('completed', 4)];
+    const view = render(<ToolCallDisplay toolCall={poll} index={0} total={1} />);
+    const row = screen.getByTestId('tool-call-row-task_status');
+    const expected = locale === 'zh' ? '未确认' : 'Unconfirmed';
+    expect(row.textContent).toContain(`${shortName}${separator}${expected}`);
+    fireEvent.click(row);
+    expect(row.getAttribute('aria-expanded')).toBe('true');
+    // Opening details replaces the collapsed summary.
+    expect(row.textContent).not.toContain(expected);
+    expect(view.container.textContent).toContain(expected);
+    for (const stale of [running, detail, failed, completed]) expect(view.container.textContent).not.toContain(stale);
+    expect(poll).toEqual(makePoll());
+  });
+
   it.each([
     { scenario: 'no later result', before: [], after: [] },
     { scenario: 'a different task', before: [], after: [taskResult('completed', 3, 'Other task')] },

@@ -71,6 +71,8 @@ type HostConnectorCopy = {
     updated: string;
     deleted: string;
     createFailed: string;
+    createUnconfirmed: string;
+    createUncertain: string;
     updateFailed: string;
     deleteFailed: string;
     time: string;
@@ -83,6 +85,12 @@ type HostConnectorCopy = {
     days: readonly string[];
     timeContext: (time: string, context: string[]) => string;
     unconfirmed: string;
+    partialCreated: (list: string, title: string, reasons: readonly string[]) => string;
+    partialMissingTime: string;
+    partialMissingNotes: string;
+    partialTimeMismatch: string;
+    partialNotesMismatch: string;
+    uncertainCreated: string;
     read: ReadReceiptCopy;
   };
   approvals: Record<
@@ -170,6 +178,8 @@ const copy: Record<Locale, HostConnectorCopy> = {
       updated: '已更新提醒',
       deleted: '已删除提醒',
       createFailed: '创建提醒失败',
+      createUnconfirmed: '创建提醒未确认',
+      createUncertain: '创建提醒结果不确定',
       updateFailed: '更新提醒失败',
       deleteFailed: '删除提醒失败',
       time: '提醒时间',
@@ -181,7 +191,13 @@ const copy: Record<Locale, HostConnectorCopy> = {
       overdue: '（已过点）',
       days: ['今天', '明天', '后天'],
       timeContext: (time, context) => `${time}（${context.join('，')}）`,
-      unconfirmed: '请先查看提醒事项，确认提醒是否已保存，再决定是否重试。',
+      unconfirmed: '创建结果未确认：未能核对提醒事项列表，请先在提醒事项中查看是否已保存，不要盲目重试。',
+      partialCreated: (list, title, reasons) => `创建结果未完全确认：提醒事项「${list}」中已存在同名提醒「${title}」（${reasons.join('、')}）。请先在提醒事项中查看并确认，不要重复创建或直接重试。`,
+      partialMissingTime: '缺少提醒时间',
+      partialMissingNotes: '缺少备注',
+      partialTimeMismatch: '提醒时间不一致',
+      partialNotesMismatch: '备注不一致',
+      uncertainCreated: '创建结果尚不确定：当前列表暂未读到这条提醒，但写入可能稍后才生效。请先查看提醒事项，确认是否已保存，不要盲目重试。',
       read: {
         collections: '可用提醒列表',
         items: '提醒事项',
@@ -297,6 +313,8 @@ const copy: Record<Locale, HostConnectorCopy> = {
       updated: 'Reminder updated',
       deleted: 'Reminder deleted',
       createFailed: 'Could not create reminder',
+      createUnconfirmed: 'Reminder creation unconfirmed',
+      createUncertain: 'Reminder creation uncertain',
       updateFailed: 'Could not update reminder',
       deleteFailed: 'Could not delete reminder',
       time: 'Reminder time',
@@ -308,7 +326,13 @@ const copy: Record<Locale, HostConnectorCopy> = {
       overdue: ' (past due)',
       days: ['Today', 'Tomorrow', 'Day after tomorrow'],
       timeContext: (time, context) => `${time} (${context.join(', ')})`,
-      unconfirmed: 'Check Reminders to see whether the reminder was saved before retrying.',
+      unconfirmed: 'Creation result is unconfirmed: check Reminders first to see whether the reminder was saved, and do not retry blindly.',
+      partialCreated: (list, title, reasons) => `Creation could not be fully confirmed: a reminder named "${title}" already exists in "${list}" (${reasons.join(', ')}). Check Reminders before making changes; do not retry or create a duplicate.`,
+      partialMissingTime: 'missing reminder time',
+      partialMissingNotes: 'missing notes',
+      partialTimeMismatch: 'reminder time differs',
+      partialNotesMismatch: 'notes differ',
+      uncertainCreated: 'Creation outcome is uncertain: the reminder is not visible in the list yet, but the write may still finish late. Check Reminders before retrying; do not retry blindly.',
       read: {
         collections: 'Available reminder lists',
         items: 'Reminders',

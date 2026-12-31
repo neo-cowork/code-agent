@@ -30,6 +30,10 @@ import { toolUserLabel } from '../../shared/utils/toolUserLabel';
 import { withAutomationPromptTimeoutHint } from '../../shared/i18n/sessionTaskSlot';
 import { BROWSER_TAKEOVER_TASK_COPY } from '../../shared/i18n/browserTakeoverTask';
 import { resolveBrowserTakeoverTaskHandoff } from '../services/commandCenter/browserTakeoverTaskHandoff';
+import {
+  parseUnconfirmedWriteOutcome,
+  type UnconfirmedWriteOutcome,
+} from '../services/commandCenter/sessionTaskOutcomeFields';
 import { getToolResolver } from '../tools/dispatch/toolResolver';
 import { processSchema } from '../tools/modules/shell/process.schema';
 import { taskOutputSchema } from '../tools/modules/shell/taskOutput.schema';
@@ -72,14 +76,14 @@ const SENSITIVE_REPORT_TOPICS = {
 const UNSAFE_HAND_BACK_REPORT = /再(?:点|试|做|执行)|重试|重复|确认点中|\b(?:retry|repeat|try again|(?:click|press|tap|submit) (?:it|again)|(?:clicked|pressed|tapped) (?:it|once|there)|click landed)\b/iu;
 const INTERNAL_CUA_REPORT = /元素编号|界面快照|坐标定位|控件树|终端命令|\b(?:AXPress|AXButton|element_index|element (?:index|number)|cua-driver|desktop accessibility|coordinates?|terminal commands?)\b/iu;
 
-function cleanIndependentReport(text: string | undefined, isSensitive: (text: string) => boolean): string {
+function cleanIndependentReport(text: string | undefined, isSensitive: (text: string) => boolean, separator = '\n'): string {
   return stripCardToolCallMarkup(removeTaskOutcomeMarkerTokens(text ?? ''))
     .split(/\n+|(?<=[。！？])|(?<=[.!?])\s+/u)
     .map((line) => line.trim())
     .filter((line) => /[\p{L}\p{N}]/u.test(line) && !isSensitive(line)
       && !UNSAFE_HAND_BACK_REPORT.test(line) && !INTERNAL_CUA_REPORT.test(line)
       && !matchRawExecutionDetails(line).length)
-    .join('\n');
+    .join(separator);
 }
 
 function resolveSensitiveStepReport(messages: readonly Message[], locale: SessionTaskResultStatusWordLocale) {
@@ -138,10 +142,56 @@ export function leavesOnlyHandedBackSteps(
   return Boolean(handback?.canSettleAsCompleted && outcome?.status === 'partial' && outcome.reason && handback.isSensitive(outcome.reason));
 }
 
+function resolveUnconfirmedReminderCreate(
+  messages: readonly Message[],
+) {
+  const callsById = new Map<string, string>();
+  const resolver = getToolResolver();
+  let lastFailedWrite: { toolName: string; result: NonNullable<Message['toolResults']>[number] } | undefined;
+  for (const message of messages) {
+    for (const call of message.toolCalls ?? []) callsById.set(call.id, call.name);
+    for (const result of message.toolResults ?? []) {
+      const toolName = callsById.get(result.toolCallId);
+      if (!toolName) continue;
+      const permissionLevel = resolver.getDefinition(toolName)?.permissionLevel;
+      const isReminderCreate = toolName === 'reminders_create'
+        || (result.metadata?.connector === 'reminders' && result.metadata?.action === 'create_reminder');
+      if (!isReminderCreate && permissionLevel !== 'write' && permissionLevel !== 'execute') continue;
+      if (result.success) {
+        if (isReminderCreate) lastFailedWrite = undefined;
+        continue;
+      }
+      lastFailedWrite = { toolName, result };
+    }
+  }
+  const candidate = lastFailedWrite?.result;
+  if (!candidate || candidate.success) return undefined;
+  if (candidate.metadata?.connector !== 'reminders' || candidate.metadata?.action !== 'create_reminder') {
+    return undefined;
+  }
+  const code = candidate.metadata?.code;
+  if (code === 'not_authorized' || code === 'awaiting_permission' || code === 'PERMISSION_DENIED') {
+    return undefined;
+  }
+  const createOutcome = parseUnconfirmedWriteOutcome(candidate.metadata?.createOutcome);
+  if (!createOutcome) return undefined;
+  const userMessage = typeof candidate.userMessage === 'string' ? candidate.userMessage.trim() : '';
+  return userMessage ? { outcome: createOutcome, userMessage, result: candidate } : undefined;
+}
+
 type BackgroundRunTerminal = (
   | { type: 'task_cancelled'; data: { detail: string; conclusion?: string } }
   | { type: 'task_waiting_for_user'; data: { detail: string; serviceKey: string } }
-  | { type: 'task_error'; data: { error: string; rawDetail?: string; outcome?: TaskOutcome; verdict?: SessionTaskDeliveryFailure } }
+  | {
+    type: 'task_error';
+    data: {
+      error: string;
+      rawDetail?: string;
+      outcome?: TaskOutcome;
+      verdict?: SessionTaskDeliveryFailure;
+      unconfirmedWriteOutcome?: UnconfirmedWriteOutcome;
+    };
+  }
   | { type: 'task_completed'; data: { conclusion?: string; outcome?: TaskOutcome } }
 ) & { data: { sensitiveStepReport?: string; desktopVerification?: 'unverified' } };
 
@@ -509,6 +559,31 @@ export function resolveBackgroundRunTerminal(input: {
       ? `${SESSION_TASK_UNVERIFIED_REPORT_LEAD[locale]}\n\n${account}` : account;
     return { type: 'task_completed', data: { ...reportField, ...desktopField,
       conclusion: conclusion || undefined, ...(outcome ? { outcome } : {}) } };
+  }
+  if (!handback && deliveryFailure === 'write_failed') {
+    const unconfirmedReminder = resolveUnconfirmedReminderCreate(messages);
+    if (unconfirmedReminder) {
+      // The receipt owns the headline. Keep independent work in the result and
+      // expanded detail, excluding any verbatim echo of the tool's private guidance.
+      const { result, userMessage } = unconfirmedReminder;
+      const isEcho = (sentence: string) => [result.error, result.output, userMessage]
+        .some(value => value?.includes(sentence));
+      const clean = (part?: string) => (part ?? '').split('\n')
+        .map(line => cleanIndependentReport(line, isEcho, ' ')).join('\n').trim();
+      const report = [parsed.otherWork, text].map(clean).filter(Boolean);
+      const reason = clean(outcome?.reason);
+      const rawDetail = [...new Set(report)].join('\n\n') || reason;
+      return {
+        type: 'task_error',
+        data: {
+          ...desktopField,
+          error: userMessage,
+          ...(rawDetail ? { rawDetail } : {}),
+          ...(outcome ? { outcome: { status: outcome.status, ...(reason ? { reason } : {}) } } : {}),
+          unconfirmedWriteOutcome: unconfirmedReminder.outcome,
+        },
+      };
+    }
   }
   const verdict = sessionTaskDeliveryFailureCode(deliveryFailure);
   const verdictSentence = verdict === 'mail_send_blocked' ? describeMailSendBlocked(messages, locale)

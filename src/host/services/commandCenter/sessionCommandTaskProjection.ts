@@ -1,9 +1,13 @@
-import { BACKGROUND_TASK_BROWSER_TAKEOVER, BACKGROUND_TASK_DELETE_INCOMPLETE } from '../../../shared/constants';
+import {
+  BACKGROUND_TASK_BROWSER_TAKEOVER,
+  BACKGROUND_TASK_DELETE_INCOMPLETE,
+  BACKGROUND_TASK_WRITE_UNCONFIRMED,
+} from '../../../shared/constants';
 import { AgentFailureCode } from '../../../shared/contract/agentFailure';
 import { getBackgroundTaskLedger } from '../../task/backgroundTaskLedger';
 import { createLogger } from '../infra/logger';
 import type { SessionCommandTask } from './sessionCommandCenter';
-import { composeExpandedDetailText } from './sessionTaskOutcomeFields';
+import { composeExpandedDetailText, readTaskUnconfirmedWriteOutcome } from './sessionTaskOutcomeFields';
 
 const logger = createLogger('SessionCommandCenter');
 
@@ -11,6 +15,7 @@ export function projectSessionCommandTask(task: SessionCommandTask, terminal: bo
   try {
     let reason = 'session_command_task_failed';
     if (task.leftoverPaths) reason = BACKGROUND_TASK_DELETE_INCOMPLETE;
+    else if (readTaskUnconfirmedWriteOutcome(task)) reason = BACKGROUND_TASK_WRITE_UNCONFIRMED;
     else if (task.stopped?.kind === 'step_cap') reason = AgentFailureCode.StepCapReached;
     getBackgroundTaskLedger().upsertTask({
       id: task.id,

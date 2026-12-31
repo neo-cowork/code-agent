@@ -21,6 +21,7 @@ vi.mock('../../../../../src/host/connectors', () => ({
 
 import { remindersCreateModule } from '../../../../../src/host/tools/modules/connectors/remindersCreate';
 import { formatConnectorTime } from '../../../../../src/host/tools/modules/connectors/connectorTime';
+import { getConfigService } from '../../../../../src/host/services/core/configService';
 
 function makeLogger(): Logger {
   return { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() };
@@ -61,7 +62,7 @@ beforeEach(() => {
   getMock.mockReturnValue({ execute: execMock });
 });
 
-afterEach(() => { vi.useRealTimers(); vi.unstubAllEnvs(); });
+afterEach(() => { vi.restoreAllMocks(); vi.useRealTimers(); vi.unstubAllEnvs(); });
 
 describe('remindersCreateModule (native)', () => {
   describe('schema', () => {
@@ -150,7 +151,7 @@ describe('remindersCreateModule (native)', () => {
       }
     });
 
-    it('sanitizes osascript failure and adds no-Bash/osascript guidance when nothing was created', async () => {
+    it('sanitizes osascript timeout and reports uncertain outcome without retry-once guidance when list is empty', async () => {
       const osascriptError = Object.assign(
         new Error('Command failed: osascript -e \'tell application "Reminders" to make new reminder\''),
         { killed: true, signal: 'SIGTERM' },
@@ -165,9 +166,20 @@ describe('remindersCreateModule (native)', () => {
       if (!result.ok) {
         expect(result.error).not.toContain('osascript -e');
         expect(result.error).not.toContain('make new reminder');
-        expect(result.error).toContain('Nothing was created.');
+        expect(result.error).not.toContain('Nothing was created.');
+        expect(result.error).not.toMatch(/at most retry reminders_create once/i);
+        expect(result.error).toContain('创建结果尚不确定');
+        expect(result.error).toMatch(/写入可能稍后才生效/);
+        expect(result.error).toMatch(/do not retry reminders_create blindly/i);
         expect(result.error).toMatch(/do not work around this by running osascript|Bash/i);
-        expect(result.error).toMatch(/at most retry reminders_create once/i);
+        const artifact = result.meta?.artifact as { name?: string; preview?: string } | undefined;
+        expect(artifact?.name).toBe('创建提醒结果不确定：Ship PR');
+        expect(artifact?.name).not.toContain('创建提醒失败');
+        expect(artifact?.preview).toContain('创建提醒结果不确定：Ship PR');
+        expect(artifact?.preview).toContain('创建结果尚不确定');
+        expect(artifact?.preview).toContain('写入可能稍后才生效');
+        expect(artifact?.preview).toContain('不要盲目重试');
+        expect(artifact?.preview).not.toContain('创建提醒失败');
       }
       expect(ctx.logger.warn).toHaveBeenCalledWith(
         'reminders_create osascript failed',
@@ -276,10 +288,14 @@ describe('remindersCreateModule (native)', () => {
         expect(result.error).toMatch(/check the Reminders list/i);
         expect(result.error).toMatch(/Do not work around this by running osascript/i);
         expect(result.error).not.toContain('osascript -e');
+        const artifact = result.meta?.artifact as { name?: string; preview?: string } | undefined;
+        expect(artifact?.name).toBe('创建提醒未确认：Ship PR');
+        expect(artifact?.preview).toContain('创建提醒未确认：Ship PR');
+        expect(artifact?.preview).not.toContain('创建提醒失败');
       }
     });
 
-    it('returns ok:false Nothing was created when reconcile list_reminders finds no matching item', async () => {
+    it('returns ok:false uncertain outcome when timeout reconcile list_reminders finds no matching item', async () => {
       const osascriptError = Object.assign(
         new Error('Command failed: osascript -e \'tell application "Reminders" to make new reminder\''),
         { killed: true, signal: 'SIGTERM' },
@@ -296,8 +312,188 @@ describe('remindersCreateModule (native)', () => {
       const result = await run(validArgs);
       expect(result.ok).toBe(false);
       if (!result.ok) {
-        expect(result.error).toContain('Nothing was created.');
+        expect(result.error).not.toContain('Nothing was created.');
+        expect(result.error).not.toMatch(/at most retry reminders_create once/i);
+        expect(result.error).toContain('创建结果尚不确定');
+        expect(result.error).toMatch(/do not retry reminders_create blindly/i);
         expect(result.error).toMatch(/Do not work around this by running osascript/i);
+        const artifact = result.meta?.artifact as { name?: string; preview?: string } | undefined;
+        expect(artifact?.name).toBe('创建提醒结果不确定：Ship PR');
+        expect(artifact?.preview).toContain('创建提醒结果不确定：Ship PR');
+        expect(artifact?.preview).not.toContain('创建提醒失败');
+      }
+    });
+
+    it('does not turn a confirmed non-timeout failure into a partial write for an older namesake', async () => {
+      execMock.mockRejectedValueOnce(Object.assign(new Error('Command failed: osascript'), {
+        stderr: 'Reminders got an error: unknown failure (-10000)',
+      })).mockResolvedValueOnce({ data: [{ id: 'older', list: 'Work', title: 'Ship PR', completed: false }] });
+      const result = await run({ ...validArgs, notes: 'new report', remind_at_ms: 1_800_000_000_000 });
+      expect(result.ok).toBe(false);
+      if (!result.ok) {
+        expect(result.meta?.createOutcome).toBeUndefined();
+        expect(result.error).toContain('Nothing was created.');
+      }
+    });
+
+    it('returns ok:false Nothing was created on non-timeout failure when reconcile finds no matching item', async () => {
+      const osascriptError = Object.assign(
+        new Error('Command failed: osascript -e \'tell application "Reminders" to make new reminder\''),
+        { stderr: 'Reminders got an error: unknown failure (-10000)' },
+      );
+      execMock
+        .mockRejectedValueOnce(osascriptError)
+        .mockResolvedValueOnce({ data: [] });
+
+      const result = await run(validArgs);
+      expect(result.ok).toBe(false);
+      if (!result.ok) {
+        expect(result.error).toContain('Nothing was created.');
+        expect(result.error).toMatch(/at most retry reminders_create once/i);
+        expect(result.error).toMatch(/Do not work around this by running osascript/i);
+        const artifact = result.meta?.artifact as { name?: string; preview?: string } | undefined;
+        expect(artifact?.name).toBe('创建提醒失败：Ship PR');
+      }
+    });
+
+    it.each([
+      ['zh', { remindAtMs: null, notes: undefined }, ['缺少提醒时间', '缺少备注'], '创建结果未完全确认', '不要重复创建或直接重试', '创建提醒未确认：Ship PR', '创建提醒失败'],
+      ['en', { remindAtMs: null, notes: undefined }, ['missing reminder time', 'missing notes'], 'Creation could not be fully confirmed', 'do not retry or create a duplicate', 'Reminder creation unconfirmed: Ship PR', 'Could not create reminder'],
+      ['zh', { remindAtMs: null, notes: 'bring Q3 slides' }, ['缺少提醒时间'], '创建结果未完全确认', '不要重复创建或直接重试', '创建提醒未确认：Ship PR', '创建提醒失败'],
+      ['en', { remindAtMs: 1_800_000_000_000, notes: '' }, ['missing notes'], 'Creation could not be fully confirmed', 'do not retry or create a duplicate', 'Reminder creation unconfirmed: Ship PR', 'Could not create reminder'],
+    ] as const)('reports partial same-title reminder in %s without Nothing was created (%j)', async (locale, partialFields, expectedReasons, heading, noRetry, expectedArtifactName, forbiddenFailurePrefix) => {
+      const config = getConfigService();
+      const orig = config.getSettings.bind(config);
+      vi.spyOn(config, 'getSettings').mockImplementation(() => ({
+        ...orig(),
+        ui: { ...orig().ui, language: locale },
+      }));
+      const remindAtMs = 1_800_000_000_000;
+      const osascriptError = Object.assign(
+        new Error('Command failed: osascript -e \'tell application "Reminders" to make new reminder\''),
+        { killed: true, signal: 'SIGTERM' },
+      );
+      execMock
+        .mockRejectedValueOnce(osascriptError)
+        .mockResolvedValueOnce({
+          data: [
+            {
+              id: 'r-partial',
+              list: 'Work',
+              title: 'Ship PR',
+              completed: false,
+              ...partialFields,
+            },
+          ],
+        });
+
+      const result = await run({
+        list: 'Work',
+        title: 'Ship PR',
+        notes: 'bring Q3 slides',
+        remind_at_ms: remindAtMs,
+      });
+      expect(result.ok).toBe(false);
+      if (!result.ok) {
+        expect(result.error).not.toContain('Nothing was created.');
+        expect(result.error).not.toMatch(/at most retry reminders_create once/i);
+        expect(result.error).not.toMatch(/Please try again later|请稍后重试/i);
+        expect(result.error).toContain(heading);
+        expect(result.error).toContain(noRetry);
+        expect(result.error).toContain('Work');
+        expect(result.error).toContain('Ship PR');
+        expect(result.userMessage).toContain(heading);
+        expect(result.userMessage).toContain(noRetry);
+        const artifact = result.meta?.artifact as { name?: string; preview?: string } | undefined;
+        expect(artifact?.name).toBe(expectedArtifactName);
+        expect(artifact?.name).not.toContain(forbiddenFailurePrefix);
+        expect(artifact?.preview).toContain(expectedArtifactName);
+        expect(artifact?.preview).toContain(heading);
+        expect(artifact?.preview).toContain('Work');
+        expect(artifact?.preview).toContain('Ship PR');
+        expect(artifact?.preview).toContain(noRetry);
+        expect(artifact?.preview).not.toContain(forbiddenFailurePrefix);
+        expect(artifact?.preview).not.toContain('Nothing was created');
+        for (const reason of expectedReasons) {
+          expect(result.error).toContain(reason);
+          expect(result.userMessage).toContain(reason);
+          expect(artifact?.preview).toContain(reason);
+        }
+        if (locale === 'en') {
+          expect(result.error).not.toMatch(/\p{Script=Han}/u);
+          expect(result.userMessage).not.toMatch(/\p{Script=Han}/u);
+          expect(artifact?.name).not.toMatch(/\p{Script=Han}/u);
+          expect(artifact?.preview).not.toMatch(/\p{Script=Han}/u);
+        }
+      }
+      expect(execMock.mock.calls.filter((call) => call[0] === 'create_reminder')).toHaveLength(1);
+      expect(execMock.mock.calls.filter((call) => call[0] === 'list_reminders')).toHaveLength(1);
+    });
+
+    it('reports uncertain timeout outcome in English without Nothing was created or Han chars', async () => {
+      const config = getConfigService();
+      const orig = config.getSettings.bind(config);
+      vi.spyOn(config, 'getSettings').mockImplementation(() => ({
+        ...orig(),
+        ui: { ...orig().ui, language: 'en' },
+      }));
+      const osascriptError = Object.assign(
+        new Error('Command failed: osascript -e \'tell application "Reminders" to make new reminder\''),
+        { killed: true, signal: 'SIGTERM' },
+      );
+      execMock
+        .mockRejectedValueOnce(osascriptError)
+        .mockResolvedValueOnce({ data: [] });
+
+      const result = await run({ ...validArgs, remind_at_ms: 1_800_000_000_000 });
+      expect(result.ok).toBe(false);
+      if (!result.ok) {
+        expect(result.error).not.toContain('Nothing was created.');
+        expect(result.error).not.toMatch(/at most retry reminders_create once/i);
+        expect(result.error).not.toMatch(/Please try again later/i);
+        expect(result.error).toContain('Creation outcome is uncertain');
+        expect(result.error).toContain('may still finish late');
+        expect(result.error).toMatch(/do not retry blindly/i);
+        expect(result.userMessage).toContain('Creation outcome is uncertain');
+        const artifact = result.meta?.artifact as { name?: string; preview?: string } | undefined;
+        expect(artifact?.name).toBe('Reminder creation uncertain: Ship PR');
+        expect(artifact?.name).not.toContain('Could not create reminder');
+        expect(artifact?.preview).toContain('Reminder creation uncertain: Ship PR');
+        expect(artifact?.preview).toContain('Creation outcome is uncertain');
+        expect(artifact?.preview).toContain('may still finish late');
+        expect(artifact?.preview).toMatch(/do not retry blindly/i);
+        expect(artifact?.preview).not.toContain('Could not create reminder');
+        expect(artifact?.preview).not.toContain('Nothing was created');
+        expect(result.error).not.toMatch(/\p{Script=Han}/u);
+        expect(result.userMessage).not.toMatch(/\p{Script=Han}/u);
+        expect(artifact?.name).not.toMatch(/\p{Script=Han}/u);
+        expect(artifact?.preview).not.toMatch(/\p{Script=Han}/u);
+      }
+    });
+
+    it('prefers a missing-field same-title partial item over a mismatched-time item', async () => {
+      const remindAtMs = 1_800_000_000_000;
+      const osascriptError = Object.assign(
+        new Error('Command failed: osascript -e \'tell application "Reminders" to make new reminder\''),
+        { killed: true, signal: 'SIGTERM' },
+      );
+      execMock
+        .mockRejectedValueOnce(osascriptError)
+        .mockResolvedValueOnce({
+          data: [
+            { id: 'r-diff', list: 'Work', title: 'Ship PR', completed: false, remindAtMs: remindAtMs + 3_600_000 },
+            { id: 'r-missing', list: 'Work', title: 'Ship PR', completed: false, remindAtMs: null },
+          ],
+        });
+
+      const result = await run({ list: 'Work', title: 'Ship PR', remind_at_ms: remindAtMs });
+      expect(result.ok).toBe(false);
+      if (!result.ok) {
+        expect(result.error).toContain('缺少提醒时间');
+        expect(result.error).not.toContain('Nothing was created.');
+        const artifact = result.meta?.artifact as { name?: string; preview?: string } | undefined;
+        expect(artifact?.name).toBe('创建提醒未确认：Ship PR');
+        expect(artifact?.preview).toContain('缺少提醒时间');
       }
     });
 
@@ -324,6 +520,45 @@ describe('remindersCreateModule (native)', () => {
         expect(result.error).toMatch(/check the Reminders list/i);
         expect(result.error).toMatch(/Do not work around this by running osascript/i);
         expect(result.error).not.toContain('Nothing was created.');
+        expect(result.meta?.createOutcome).toBe('unconfirmed');
+        expect(result.userMessage).toContain('创建结果未确认');
+        expect(result.userMessage).toContain('提醒事项');
+        const artifact = result.meta?.artifact as { name?: string; preview?: string } | undefined;
+        expect(artifact?.name).toBe('创建提醒未确认：Ship PR');
+        expect(artifact?.preview).toContain('创建提醒未确认：Ship PR');
+        expect(artifact?.preview).toContain('创建结果未确认');
+        expect(artifact?.preview).not.toContain('创建提醒失败');
+      }
+    });
+
+    it('returns English unconfirmed userMessage and createOutcome=unconfirmed when reconcile list fails after timeout', async () => {
+      const config = getConfigService();
+      const orig = config.getSettings.bind(config);
+      vi.spyOn(config, 'getSettings').mockImplementation(() => ({
+        ...orig(),
+        ui: { ...orig().ui, language: 'en' },
+      }));
+      const osascriptError = Object.assign(
+        new Error('Command failed: osascript -e \'tell application "Reminders" to make new reminder\''),
+        { killed: true, signal: 'SIGTERM' },
+      );
+      execMock
+        .mockRejectedValueOnce(osascriptError)
+        .mockRejectedValueOnce(osascriptError);
+
+      const result = await run({ ...validArgs, remind_at_ms: 1_800_000_000_000, notes: 'attach deck' });
+      expect(result.ok).toBe(false);
+      if (!result.ok) {
+        expect(result.meta?.createOutcome).toBe('unconfirmed');
+        expect(result.userMessage).toContain('Creation result is unconfirmed');
+        expect(result.userMessage).toContain('check Reminders first');
+        expect(result.userMessage).toContain('do not retry blindly');
+        expect(result.userMessage).not.toMatch(/\p{Script=Han}/u);
+        const artifact = result.meta?.artifact as { name?: string; preview?: string } | undefined;
+        expect(artifact?.name).toBe('Reminder creation unconfirmed: Ship PR');
+        expect(artifact?.preview).toContain('Creation result is unconfirmed');
+        expect(artifact?.preview).not.toContain('Could not create reminder');
+        expect(artifact?.preview).not.toMatch(/\p{Script=Han}/u);
       }
     });
   });

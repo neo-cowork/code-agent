@@ -1,8 +1,9 @@
 import { CloudBudgetNotice } from '../../CloudBudgetNotice';
 import React from 'react';
 import { RotateCcw } from 'lucide-react';
+import { containsCjk } from '@shared/containsCjk';
 import { classifyAgentError } from '@shared/utils/agentErrorClassification';
-import type { Translations } from '../../../../../i18n';
+import { languages, type Translations } from '../../../../../i18n';
 import { useI18n } from '../../../../../hooks/useI18n';
 import { useAppStore } from '../../../../../stores/appStore';
 import { useBackgroundTaskStore } from '../../../../../stores/backgroundTaskStore';
@@ -41,7 +42,9 @@ export function DelegationHeader({ presentation }: { presentation: DelegationPre
       ? t.chat.delegationReceipt.headlines.waitingApproval
       : presentation.outcomeKey
         ? t.outcomeWords[presentation.outcomeKey].assistant.label
-        : t.chat.delegationReceipt.headlines[presentation.state];
+        : presentation.unconfirmedWrite
+          ? t.chat.delegationReceipt.headlines.unconfirmed
+          : t.chat.delegationReceipt.headlines[presentation.state];
   const [prefix, suffix = ''] = template.replace('{n}', String(cloudQueuePosition)).split('{name}');
   const shownTitle = headlineDisplayTitle(presentation.title, suffix);
   const headline = `${prefix}${shownTitle}${suffix}`;
@@ -62,7 +65,14 @@ function useTargetSessionAvailable(targetSessionId: string | undefined): boolean
   return Boolean(targetSessionId) && (listed || hasOlder || !settled);
 }
 
-function receiptFailureCopy({ state, failureCode, failure }: DelegationPresentation, t: Translations) {
+function receiptFailureCopy({ state, failureCode, failure, unconfirmedWrite }: DelegationPresentation, t: Translations) {
+  if (unconfirmedWrite) {
+    const trimmed = failure?.trim();
+    if (!trimmed || (t === languages.en && containsCjk(trimmed))) {
+      return t.chat.delegationReceipt.unconfirmedDetail;
+    }
+    return trimmed;
+  }
   if (state !== 'failed') return failure;
   if (!failureCode && failure && classifyAgentError({ message: failure })?.category === 'rate_limited') {
     return t.agentError.shortReasons.rate_limited;
@@ -158,7 +168,10 @@ export function DelegationReceipt({ presentation }: { presentation: DelegationPr
         </div>
       )}
       {failure && (
-        <div className="line-clamp-2 break-words text-badge-danger" data-testid="delegation-failure">
+        <div
+          className={`line-clamp-2 break-words ${presentation.unconfirmedWrite ? 'text-badge-warning' : 'text-badge-danger'}`}
+          data-testid="delegation-failure"
+        >
           {failure}
         </div>
       )}

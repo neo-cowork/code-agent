@@ -23,6 +23,7 @@ import { useLocalizeRole } from '../../../hooks/useLocalizeRole';
 import { interpolate, interpolatePlural } from '../../../i18n/interpolate';
 import type { SwarmAgentState } from '@shared/contract/swarm';
 import type { SwarmRunAgentRecord } from '@shared/contract/swarmTrace';
+import { BACKGROUND_TASK_WRITE_UNCONFIRMED } from '@shared/constants';
 import { isAgentFailureCode } from '@shared/contract/agentFailure';
 import { readPersistedTeamLead, teamRecipeMemberKey } from '@shared/contract/teamRecipe';
 import { useSwarmStore } from '../../../stores/swarmStore';
@@ -339,6 +340,8 @@ export const SessionMemberBar: React.FC<{ sessionId: string | null }> = ({ sessi
       : text.panel.status[row.status] === t.outcomeWords[outcome].badge.label).length)
       .replace('{status}', t.outcomeWords[outcome].badge.label)
     : null;
+  const allUnconfirmedWrites = failed.length > 0
+    && failed.every((row) => row.task?.failure?.reason === BACKGROUND_TASK_WRITE_UNCONFIRMED);
   const summary = standby
     ? interpolatePlural(text.collapsedStandby, rows.length)
     : collapsedFailedReasonEntry
@@ -350,7 +353,11 @@ export const SessionMemberBar: React.FC<{ sessionId: string | null }> = ({ sessi
           : waiting.length > 0
             ? interpolatePlural(text.collapsedWaiting, waiting.length)
             : failed.length > 0
-              ? `${interpolatePlural(text.collapsedFailed, failed.length)} · ${failed[0].displayName ?? failed[0].name}`
+              ? `${
+                  allUnconfirmedWrites
+                    ? interpolatePlural(text.collapsedOutcome, failed.length).replace('{status}', t.chat.delegationReceipt.unconfirmed)
+                    : interpolatePlural(text.collapsedFailed, failed.length)
+                } · ${failed[0].displayName ?? failed[0].name}`
               : cancelled.length > 0
                 ? `${interpolatePlural(text.collapsedCancelled, cancelled.length)} · ${cancelled[0].displayName ?? cancelled[0].name}`
                 : interpolatePlural(text.collapsedDone, rows.length);

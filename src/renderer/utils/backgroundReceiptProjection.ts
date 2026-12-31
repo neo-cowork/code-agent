@@ -78,7 +78,7 @@ export function projectBackgroundReceipts(
       if (stopped || receipt?.state === 'completed') {
         turnsWithTerminalDelegation.add(turn.turnId);
       }
-      if (stopped && receipt?.failure) {
+      if (stopped && !receipt?.unconfirmedWrite && receipt?.failure) {
         const normalizedFailure = normalizeForDedup(receipt.failure);
         if (normalizedFailure.length >= 8) terminalFailureNormalizedTexts.add(normalizedFailure);
       }

@@ -8,7 +8,11 @@ import type { ToolCall } from '@shared/contract';
 import { resolveAgentNodeOutcomeKey, type OutcomeKey } from '../../../../../i18n/outcomeWords';
 import { languages, type Translations } from '../../../../../i18n';
 import { useAppStore } from '../../../../../stores/appStore';
-import { BACKGROUND_TASK_BROWSER_TAKEOVER, BACKGROUND_TASK_DELETE_INCOMPLETE } from '@shared/constants';
+import {
+  BACKGROUND_TASK_BROWSER_TAKEOVER,
+  BACKGROUND_TASK_DELETE_INCOMPLETE,
+  BACKGROUND_TASK_WRITE_UNCONFIRMED,
+} from '@shared/constants';
 import { agentFailureReason, backgroundTaskFailureCopy, deleteIncompleteFileNames } from '../../../../../utils/agentFailureCopy';
 import { isToolInterruptionPlaceholder } from '../../../../../utils/toolExecutionPresentation';
 import {
@@ -55,6 +59,8 @@ export interface DelegationPresentation {
   /** 失败回执「重试」草稿里的任务标题（来自派发时的任务描述，不是角色名）。 */
   retryTitle?: string;
   retryUnavailable?: boolean;
+  /** External write timed out with partial or uncertain outcome: show unconfirmed state instead of failure/retry. */
+  unconfirmedWrite?: boolean;
   /** 终态时间戳，用于区分重试前后的回执。 */
   endedAt?: number;
 }
@@ -141,7 +147,7 @@ export function toDelegationDisplayToolCall(
   storedToolCall: ToolCall,
   t: Translations,
   /** 子代理节点/任务的实时状态：交接回执落库后不会改写，终态时用它收口，避免「已完成」旁还写着「工作中」。 */
-  presentation?: Pick<DelegationPresentation, 'state' | 'outcomeKey'> | null,
+  presentation?: Pick<DelegationPresentation, 'state' | 'outcomeKey' | 'unconfirmedWrite'> | null,
 ): ToolCall {
   if (!RESULT_TOOLS.has(storedToolCall.name)
     && storedToolCall.result?.metadata?.artifactRole !== 'multiagent-result') return storedToolCall;
@@ -161,8 +167,10 @@ export function toDelegationDisplayToolCall(
           ? ''
           : presentation.outcomeKey
             ? t.outcomeWords[presentation.outcomeKey].badge.label
-            : presentation.state === 'declined' || presentation.state === 'queued' || presentation.state === 'awaitingStart'
-              ? '' : t.chat.delegationReceipt[presentation.state];
+            : presentation.unconfirmedWrite
+              ? t.chat.delegationReceipt.unconfirmed
+              : presentation.state === 'declined' || presentation.state === 'queued' || presentation.state === 'awaitingStart'
+                ? '' : t.chat.delegationReceipt[presentation.state];
       } else {
         output = toolCall.name === 'wait_agent' ? waitReport(output, t) : reportBody(output);
       }
@@ -219,6 +227,7 @@ function taskStepCount(task: Task): number | undefined {
 function fromTask(task: Task, t: Translations): DelegationPresentation {
   const incomplete = task.failure?.reason === BACKGROUND_TASK_DELETE_INCOMPLETE;
   const takeover = task.failure?.reason === BACKGROUND_TASK_BROWSER_TAKEOVER;
+  const unconfirmedWrite = task.failure?.reason === BACKGROUND_TASK_WRITE_UNCONFIRMED;
   const terminal = isTaskTerminalStatus(task.status);
   const queuedTitle = task.status === 'queued' ? backgroundTaskLabels([task], t).get(task.id) : undefined;
   const state: DelegationReceiptState = takeover || !terminal
@@ -247,9 +256,10 @@ function fromTask(task: Task, t: Translations): DelegationPresentation {
     }),
     failure: state === 'failed' ? backgroundTaskFailureCopy(task, t) ?? undefined : undefined,
     memberId: task.id,
-    retryUnavailable: task.failure?.verdict === 'directory_no_project',
+    retryUnavailable: task.failure?.verdict === 'directory_no_project' || unconfirmedWrite,
+    ...(unconfirmedWrite ? { unconfirmedWrite: true } : {}),
     endedAt: state === 'failed' || state === 'cancelled' ? task.completedAt ?? task.updatedAt : undefined,
-    toolFailure: !takeover && !incomplete && isLastToolFailureVisible(task.status) ? task.progress?.lastToolFailure : undefined,
+    toolFailure: !takeover && !incomplete && !unconfirmedWrite && isLastToolFailureVisible(task.status) ? task.progress?.lastToolFailure : undefined,
   };
 }
 

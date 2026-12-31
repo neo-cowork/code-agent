@@ -17,6 +17,17 @@ import { describeSubagentStopReason } from '../../agent/subagentFailureReason';
 import { formatSessionTaskCancelledClosing, formatSessionTaskDeliveryFailure, isSessionTaskCommandFailedDetail } from '../../../shared/constants/sessionCommandCenter';
 import { SESSION_TASK_UNVERIFIED_REPORT_LEAD } from '../../../shared/i18n/sessionTaskClosingCopy';
 import { resolveSessionTaskResultLocale } from './sessionTaskResultLocale';
+import { getHostConnectorCopy } from '../../../shared/i18n/hostConnectorCopy';
+
+function isUnconfirmedReminderCreateDetail(detail: string): boolean {
+  for (const locale of ['zh', 'en'] as const) {
+    const copy = getHostConnectorCopy(locale).reminders;
+    if (detail === copy.unconfirmed || detail === copy.uncertainCreated) return true;
+    const partialLead = copy.partialCreated('', '', []).split(locale === 'zh' ? '：' : ':')[0];
+    if (partialLead && detail.startsWith(`${partialLead}${locale === 'zh' ? '：' : ':'}`)) return true;
+  }
+  return false;
+}
 
 type StoppedTaskStatus = 'completed' | 'failed' | 'cancelled';
 
@@ -163,7 +174,7 @@ export function resolveStoppedTaskOutcome(input: {
   const isTerminalDeliveryFailure = (['approval_timeout', 'repair_exhausted', 'mail_send_blocked'] as const).some((reason) => (
     (['zh', 'en'] as const).some((locale) => formatSessionTaskDeliveryFailure(reason, locale, detail) === detail)
   ));
-  if (input.hostWritten || isTerminalDeliveryFailure || isSessionTaskCommandFailedDetail(detail)) return { status: 'failed', detail, notice: detail, kind: 'error' };
+  if (input.hostWritten || isTerminalDeliveryFailure || isSessionTaskCommandFailedDetail(detail) || isUnconfirmedReminderCreateDetail(detail)) return { status: 'failed', detail, notice: detail, kind: 'error' };
   const code = inferAgentFailureCode({ error: detail, defaultCode: AgentFailureCode.Unknown });
   const reason = describeSubagentStopReason(detail || '执行失败', code, sentActions);
   const failedDetail = input.lastUrl ? `${reason}${formatLastPage(input.lastUrl, sentActions?.locale)}` : reason;

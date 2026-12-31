@@ -364,6 +364,7 @@ async function createReminder(payload: Record<string, unknown>): Promise<Reminde
   const title = typeof payload.title === 'string' ? payload.title.trim() : '';
   const notes = typeof payload.notes === 'string' ? payload.notes.trim() : '';
   const remindAtMs = typeof payload.remind_at_ms === 'number' ? payload.remind_at_ms : undefined;
+  const hasRemindAt = typeof remindAtMs === 'number' && Number.isFinite(remindAtMs);
 
   if (!title) {
     throw new Error('title is required for create_reminder');
@@ -376,8 +377,16 @@ async function createReminder(payload: Record<string, unknown>): Promise<Reminde
     ...sharedAppleScriptHandlers(),
   ];
 
-  if (typeof remindAtMs === 'number' && Number.isFinite(remindAtMs)) {
+  if (hasRemindAt) {
     lines.push(...buildAppleScriptDateVar('remindDate', remindAtMs));
+  }
+
+  const properties: string[] = [`name:"${escapeAppleScriptString(title)}"`];
+  if (notes) {
+    properties.push(`body:"${escapeAppleScriptString(notes)}"`);
+  }
+  if (hasRemindAt) {
+    properties.push('remind me date:remindDate');
   }
 
   lines.push(
@@ -385,18 +394,30 @@ async function createReminder(payload: Record<string, unknown>): Promise<Reminde
     ...(listName
       ? [`tell list "${escapeAppleScriptString(listName)}"`]
       : ['set targetList to default list', 'tell targetList']),
-    `set newReminder to make new reminder with properties {name:"${escapeAppleScriptString(title)}"}`,
+    `set newReminder to make new reminder with properties {${properties.join(', ')}}`,
   );
 
   if (notes) {
-    lines.push(`set body of newReminder to "${escapeAppleScriptString(notes)}"`);
+    lines.push(
+      'try',
+      'set storedBody to body of newReminder',
+      `if storedBody is missing value or (storedBody as text) is "" then set body of newReminder to "${escapeAppleScriptString(notes)}"`,
+      'end try',
+    );
   }
-  if (typeof remindAtMs === 'number' && Number.isFinite(remindAtMs)) {
-    lines.push('set remind me date of newReminder to remindDate');
+  if (hasRemindAt) {
+    lines.push(
+      'set rawRemindDate to remind me date of newReminder',
+      'if rawRemindDate is missing value then',
+      'set remind me date of newReminder to remindDate',
+      'set rawRemindDate to remind me date of newReminder',
+      'end if',
+    );
+  } else {
+    lines.push('set rawRemindDate to remind me date of newReminder');
   }
 
   lines.push(
-    'set rawRemindDate to remind me date of newReminder',
     `return (id of newReminder as text) & "|" & ${listName ? `(my sanitizeText("${escapeAppleScriptString(listName)}"))` : '(my sanitizeText(name of targetList))'} & "|" & (my sanitizeText(name of newReminder)) & "|" & (completed of newReminder as text) & "|" & (my isoDateText(rawRemindDate))`,
     'end tell',
     'end tell'
