@@ -107,6 +107,16 @@ describe('facts taken from a weekly report', () => {
     expect(only(weekly, 'prerequisite')[0]).toContain('这里写的是“灰度开放”这一步的前置条件。第 11 行“两个前置条件都满足后再发通知”也用到它们。除此以外，这份材料没有说它们管别的步骤');
     const alone = { name: 'weekly.md', text: TRIAL_WEEKLY.replace('，两个前置条件都满足后再发通知', '') };
     expect(only(alone, 'prerequisite')[0]).toContain('这一步的前置条件。除此以外');
+    // 收尾核对用：没点名的，是另一份材料里叫法相近、写了日期的，和自己另有条件的安排。
+    const scope = (others: Array<{ name: string; text: string }>) => buildSourceReadingNotes(weekly, others).find((note) => note.kind === 'prerequisite')?.scope;
+    expect(scope([transcript])).toEqual({
+      named: ['灰度开放', '两个前置条件都满足后再发通知'],
+      elsewhere: [
+        { said: '那周三只给试用团队开，原来全员开放的安排取消', day: '周三' }, { said: '我周三发通知和反馈表', day: '周三' },
+        { said: '如果旧表还有失败，就保留旧入口，扩大试用先往后推' },
+      ],
+    });
+    expect(scope([])?.elsewhere).toEqual([]);
   });
 
   it('reads date qualifiers', () => {

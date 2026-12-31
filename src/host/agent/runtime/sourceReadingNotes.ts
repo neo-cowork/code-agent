@@ -37,6 +37,8 @@ export interface SourceNote {
   matter?: string;
   /** 只给收尾核对用：挨着这一条的几句别人的话，按先后排。agreement 是这句“同意”之前的，最后一句就是被同意的；proposal 是提出来以后的 */
   nearby?: string[];
+  /** prerequisite 才有，只给收尾核对用：named 是材料点了名要等前置条件的几步；elsewhere 是没说要等、又容易被说成在等的，day 是它自己的日子 */
+  scope?: { named: string[]; elsewhere: Array<{ said: string; day?: string }> };
   /** exact_day 才有：材料怎么写的、是哪一天；nearby 里前 count 件是那天做的，后面是别的日子的 */
   exactDay?: { written: string; date: string; count: number };
   /** 只给收尾核对用：材料里和这一条挨得很近、但同样是对的事，成品照着写不能算写反 */
@@ -232,6 +234,16 @@ function lookAlikeNote(copy: NoteCopy, line: number, conditional: string, action
   return [{ kind: 'look_alike', line, text: copy.lookAlike(quote(conditional), mention, quote(mention.sentence)), pair }];
 }
 
+/** 材料没说要等前置条件、又容易被说成在等的：另一份材料里叫法相近、写了日期的，和自己另有条件的安排。 */
+function notNamed(named: readonly string[], lines: readonly SourceLine[], others: readonly SourceText[]): Array<{ said: string; day?: string }> {
+  const dated = new Set(named.flatMap((step) => datedMention([step], others)?.sentence ?? []));
+  const everyLine = [...lines, ...others.flatMap((other) => parseLines(other.text))];
+  return [
+    ...[...dated].map((said) => ({ said, day: DATE_RE.exec(said)?.[0] })),
+    ...everyLine.flatMap((entry) => sentences(entry.body)).filter((sentence) => IF_RE.test(sentence)).map((said) => ({ said })),
+  ];
+}
+
 /** 条件只管它自己那句。同一行的日期、别的材料里的同名事项，都不能并过来。 */
 function conditionNotes(copy: NoteCopy, lines: readonly SourceLine[], others: readonly SourceText[]): DraftNote[] {
   return lines.flatMap((entry) => sentences(entry.body).flatMap((sentence): DraftNote[] => {
@@ -239,13 +251,13 @@ function conditionNotes(copy: NoteCopy, lines: readonly SourceLine[], others: re
     const prerequisite = PREREQUISITE_RE.exec(sentence);
     if (prerequisite) {
       const step = prerequisite[1] ?? prerequisite[2];
+      const alsoFor = lines.filter((other) => other.line !== entry.line).flatMap((other) => sentences(other.body).flatMap(clauses)
+        .filter((part) => CONDITIONS_MET_RE.test(part)).map((said) => ({ line: other.line, said })));
+      const named = [step, ...alsoFor.map(({ said }) => said)];
       return [{
         kind: 'prerequisite', line: entry.line,
-        text: copy.prerequisite(
-          quote(sentence), quote(step),
-          lines.flatMap((other) => sentences(other.body).flatMap(clauses)
-            .filter((part) => other.line !== entry.line && CONDITIONS_MET_RE.test(part)).map((part) => ({ line: other.line, said: quote(part) }))),
-        ),
+        text: copy.prerequisite(quote(sentence), quote(step), alsoFor.map((other) => ({ ...other, said: quote(other.said) }))),
+        scope: { named, elsewhere: notNamed(named, lines, others) },
       }, ...lookAlikeNote(copy, entry.line, sentence, [step], others)];
     }
     if (IF_RE.test(sentence)) {
@@ -391,7 +403,7 @@ function missingTimeNotes(copy: NoteCopy, lines: readonly SourceLine[], sources:
   }));
 }
 
-type DraftNote = Pick<SourceNote, 'kind' | 'line' | 'text' | 'pair' | 'matter' | 'nearby' | 'alsoTrue'>;
+type DraftNote = Pick<SourceNote, 'kind' | 'line' | 'text' | 'pair' | 'matter' | 'nearby' | 'scope' | 'alsoTrue'>;
 
 interface NoteCopy {
   agreement(who: string, word: string, previous: string, said: string, name: string, conditional: boolean): string;

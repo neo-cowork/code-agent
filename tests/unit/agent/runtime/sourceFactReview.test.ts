@@ -405,6 +405,59 @@ describe('source fact review', () => {
     expect((await ask('- The notice is set for Wednesday. It goes out that day once both prerequisites are met.'))?.prompt).toContain('out.md 第 1 行');
   });
 
+  // zh/r42-research-3 第 60 行和回复第 5 行：前置条件只管灰度开放和它的通知，被说成扩大试用也在等。行里没有写哪一天。
+  describe('prerequisites put on a step the source does not name', () => {
+    const LINE = '- **状态**：范围已定，通知与扩大试用待前置条件';
+    const asksWaits = (prompt: string) => prompt.includes('要等“前置条件”满足以后才能做');
+    beforeEach(async () => { await writeFile(at('weekly.md'), `${WEEKLY}- 灰度开放前需要完成剩余 6 条导入测试，并由客服负责人确认新版回退指引。\n`); });
+
+    async function waits(output: string[], answer: string, options: { sources?: string[]; reply?: string } = {}) {
+      const prompts: string[] = [];
+      const { result } = await review({
+        sources: options.sources ?? ['weekly.md', 'transcript.txt'], output, reply: options.reply,
+        answer: (prompt) => { if (!asksWaits(prompt)) return ''; prompts.push(prompt); return naming(prompt, answer); },
+      });
+      return { prompt: result?.prompt, prompts };
+    }
+
+    it('is sent back in the file and in the reply, in either language, and the named step is left alone', async () => {
+      const { prompt, prompts } = await waits(
+        ['# 拆题', LINE, '- 灰度通知要等两个前置条件都满足'],
+        'F2 | 通知 | {再发通知}\nF2 | 扩大试用 | {扩大试用先往后推}\nF3 | 灰度通知 | {再发通知}\nR4 | the trial expansion | {扩大试用先往后推}',
+        { reply: 'Scope settled; the notice and the trial expansion wait for the prerequisites.' },
+      );
+      expect(prompts[0]).toContain('甲：灰度开放\n乙：两个前置条件都满足后再发通知\n丙：那周三只给试用团队开，原来全员开放的安排取消\n丁：我周三发通知和反馈表\n戊：如果旧表还有失败，就保留旧入口，扩大试用先往后推\n');
+      expect(prompt).toContain(`out.md 第 2 行“${LINE}”：材料没有说“如果旧表还有失败，就保留旧入口，扩大试用先往后推”要等这些前置条件`);
+      expect(prompt).toContain('回复 第 1 行“Scope settled');
+      expect(prompt).not.toContain('out.md 第 3 行');
+      expect(prompt).toContain('除此以外，这份材料没有说它们管别的步骤');
+    });
+
+    // zh/r32-research-1 第 39 行：离线重放时被误退过，扩大试用等的是自己的条件。
+    it('is not seen where the two stand in separate sentences, or where the model quotes words that are not there', async () => {
+      const separate = ['- 风险：扩大试用要等旧表不再失败；前置条件没齐就不发通知。'];
+      expect((await waits(separate, 'F1 | 扩大试用 | {扩大试用先往后推}\nF1 | 发通知 | {再发通知}')).prompt).toBeUndefined();
+      expect((await waits([LINE], 'F1 | 推迟开放 | {扩大试用先往后推}')).prompt).toBeUndefined();
+      expect((await waits([LINE], 'F1 | 通知 | {再发通知}')).prompt).toBeUndefined();
+    });
+
+    // 离线重放时快模型两次把灰度的“发通知”认成周三那次：两件叫法一样，行里没写周三就分不出来。
+    it('counts a matter with its own day only where that day stands in the same sentence', async () => {
+      const answer = 'F1 | 发通知 | {我周三发通知}\nF2 | 发通知 | {我周三发通知}\nF3 | 发通知 | {我周三发通知}';
+      const { prompt } = await waits(['- 灰度通知和扩大试用不同：前置条件都满足后再发通知', '- 周三试用开放；前置条件都满足后再发通知，扩大试用另说', '- 前置条件满足后，方舟周三发通知和反馈表'], answer);
+      expect(prompt).toContain('out.md 第 3 行“- 前置条件满足后，方舟周三发通知和反馈表”：材料没有说“我周三发通知和反馈表”要等这些前置条件');
+      expect(prompt).not.toMatch(/out\.md 第 [12] 行/);
+    });
+
+    it('is asked only about statements that name prerequisites next to something else, and only when the sources have something else', async () => {
+      const lines = ['## 试用开放的前置条件', '- 前置条件：完成剩余 6 条导入测试', '- 旧表还有失败就保留旧入口，扩大试用往后推', '- 两个条件齐了再扩大试用'];
+      const { prompts } = await waits(lines, '');
+      expect(prompts[0]).toContain('F4: - 两个条件齐了再扩大试用');
+      expect(prompts[0]).not.toMatch(/F[123]:/);
+      expect((await waits([LINE], '', { sources: ['weekly.md'] })).prompts).toEqual([]);
+    });
+  });
+
   it('knows the same day in the other language', async () => {
     const line = '- Notice: planned on Wednesday, goes ahead that day only if both prerequisites are met.';
     const { result } = await review({

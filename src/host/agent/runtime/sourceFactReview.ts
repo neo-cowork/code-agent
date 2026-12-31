@@ -53,8 +53,8 @@ const REVIEWED_EXTENSIONS = new Set(['.md', '.txt', '.docx', '.pptx']);
 /**
  * 写反了会让人做错事的几类，和每一类要看的行：行里得有这类话才可能写反。
  * 先由代码把行挑出来再问，模型只判断、不用自己在整份成品里找；整份一起问时，同一处错三次里会漏一次。
- * look_alike 另有自己的问法（mergedPrompt）。其余几类只在读材料时提示：date、arrangement 由技能规则管；
- * prerequisite、event_timing 问出来多半是误报，写错的由 look_alike 点到；undated（日期写到了旁边那件事上）
+ * look_alike、prerequisite 另有自己的问法（mergedPrompt、WAITS_QUESTION）。其余几类只在读材料时提示：date、arrangement 由技能规则管；
+ * event_timing 问出来多半是误报，写错的由 look_alike 点到；undated（日期写到了旁边那件事上）
  * 试过三种问法，要么漏，要么把同一行里分开写的两件事也算成写错。
  */
 const REVIEWED_LINES: Partial<Record<SourceNoteKind, RegExp>> = {
@@ -98,6 +98,7 @@ ${question}
 行号 | ${quoted}${matters.map((_, index) => MATTER_NAMES[index]).join(' 或 ')} 或 ${none}`;
 const ABOUT_QUESTION = '下面每一行讲的是其中哪一件？只看讲的是什么事。讲的是别的事，写“别的”。';
 const SETTLED_QUESTION = '下面每一行，把其中哪一件说成已经有人同意、通过或者定下来了？只是说有人提出、还没定、没有人表态的，不算。一件都没有，写“没有”。';
+const WAITS_QUESTION = '下面每一行，说了其中哪一件要等“前置条件”满足以后才能做？写明不用等、没有这个条件，或者材料没写明是不是同一件事的，不算。一件都没说，写“没有”。同一行说了两件都要等的，拆成两行答，行号照写。';
 const deadlineQuestion = (day: string) => `下面每一行都写了一个“${day}”以前的期限。这个期限管的是其中哪一件？管的是别的事，或者只是说几件事都在那天以前，写“别的”。`;
 const agreedQuestion = (who: string) => `下面每一行说${who}同意的是其中哪一件？名字写成拼音或英文也是同一个人。没有说${who}同意了什么，写“没说”。`;
 
@@ -361,6 +362,28 @@ function mergedEventsOf(note: SourceNote, pair: NonNullable<SourceNote['pair']>,
   return twoOfThree(note, lines, ask, signal, [{ prompt: mergedPrompt(pair), parse }]);
 }
 
+const PREREQUISITE_WORD_RE = /前置|先决|[两二三几\d]\s*[个项]\s*条件|\b(?:prerequisit\w*|preconditions?|(?:both|two|three) conditions)\b/iu;
+
+/**
+ * 前置条件只管材料点了名的那几步。说别的事也在等它们，就是把条件挪了地方（zh/r42-research-3 第 60 行“通知与扩大试用待前置条件”）。
+ * 写了日子的那几件，叫法和点了名的几乎一样，快模型分不清是哪一个“通知”：同一句里真写着那一天才算。
+ */
+function waitsForOthersConditions(note: SourceNote, { named, elsewhere }: NonNullable<SourceNote['scope']>, all: readonly OutputLine[], ask: AskModel, signal: AbortSignal): Promise<SourceFactIssue[]> {
+  const others = elsewhere.slice(0, Math.max(0, MATTER_NAMES.length - named.length)).map(({ said, day }) => ({ said, onDay: day === undefined ? /^/u : sameDay(day) ?? /(?!)/u }));
+  // “扩大试用要等旧表不再失败；前置条件没齐就不发通知”：等的是自己的条件，和前置条件不在一句里，不算。
+  const waiting = (text: string, onDay: RegExp, quote = '') => text.split(SENTENCE_BREAK_RE)
+    .some((part) => PREREQUISITE_WORD_RE.test(part) && onDay.test(part) && bare(part).includes(bare(quote)));
+  const lines = all.filter((line) => line.section !== '' && !isVerbatim(line.text, note.original)
+    && others.some(({ said, onDay }) => waiting(line.text, onDay) && mayBeSameMatter(line.text, said)));
+  const asked = { question: WAITS_QUESTION, none: '没有', quoted: '照抄这一行里要等的是什么事，英文行就抄英文 | ' };
+  return whichMatter(note, lines, ask, signal, [...named, ...others.map(({ said }) => said)], asked, ({ id, quotes, matters }) => {
+    const text = lines.find((line) => line.id === id)?.text ?? '';
+    const moved = matters.flatMap((matter) => others[matter - named.length] ?? [])
+      .find(({ onDay }) => quotes.some((quote) => bare(quote) !== '' && waiting(text, onDay, quote)));
+    return moved && `材料没有说“${moved.said}”要等这些前置条件`;
+  });
+}
+
 async function omissionOf(note: SourceNote, reply: string, ask: AskModel, signal: AbortSignal): Promise<SourceFactIssue[]> {
   const prompt = `${OMISSION_PROMPT}\n\n<reply>\n${reply}\n</reply>\n\n${factBlock(note)}`;
   const missing = (answer: string | null) => /^\s*没有/u.test(answer ?? '');
@@ -412,7 +435,7 @@ async function reviewAgainstSourceNotes(input: {
 
   const jobs = input.notes.flatMap((note) => {
     const about = REVIEWED_LINES[note.kind];
-    const { pair, matter, nearby, exactDay } = note;
+    const { pair, matter, nearby, scope, exactDay } = note;
     if (exactDay) {
       const lines = all.filter((line) => beforeThatDay(exactDay).test(line.text));
       return lines.length > 0 ? [() => movedEarlier(note, exactDay, lines, ask, input.signal)] : [];
@@ -423,6 +446,7 @@ async function reviewAgainstSourceNotes(input: {
         () => listedAsDecided(note, matter, all, ask, input.signal),
       ];
     }
+    if (scope) return [() => waitsForOthersConditions(note, scope, all, ask, input.signal)];
     if (about && nearby) return [() => misplacedAgreement(note, nearby, all, about, ask, input.signal)];
     if (about) return [() => contradictionsOf(note, all, about, ask, input.signal)];
     if (pair) return [() => mergedEventsOf(note, pair, all, ask, input.signal)];
