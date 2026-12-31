@@ -183,6 +183,51 @@ describe('source fact review', () => {
     });
   });
 
+  // zh/r40-meeting-2 第 11、25、50 行：会上说“我周一补齐”，纪要写成“周一前（2026-12-14 前）”。
+  describe('a day given exactly, written as a deadline before it', () => {
+    async function asked(output: string[], answer = '', options: { sources?: string[]; reply?: string } = {}) {
+      const prompts: string[] = [];
+      const { result } = await review({
+        sources: options.sources ?? ['transcript.txt'], output, reply: options.reply,
+        answer: (prompt) => { if (!prompt.includes('以前的期限')) return ''; prompts.push(prompt); return naming(prompt, answer); },
+      });
+      return { result, prompts, lines: [...(prompts[0] ?? '').matchAll(/^([FR]\d+):/gm)].map((match) => match[1]) };
+    }
+
+    it('is sent back in the file and in a reply written in another language', async () => {
+      const { result, prompts, lines } = await asked(
+        ['| A1 | 按回退指引走一遍 | 林青 | 周二前（2026-12-15 前） |', '周三前分头推进：林青周二走回退指引。', '| A2 | 发通知 | 方舟 | 周三（2026-12-16） |'],
+        'F1 | {按回退指引走一遍}\nR4 | {按回退指引走一遍}', { reply: 'Lin Qing walks the guide before Tuesday.' },
+      );
+      expect(lines).toEqual(['F1', 'R4']);
+      expect(prompts[0]).toContain('甲：林青：我周二按回退指引走一遍\n乙：方舟：那周三只给试用团队开\n丙：方舟：我周三发通知和反馈表\n');
+      expect(result?.prompt).toContain('out.md 第 1 行“| A1 | 按回退指引走一遍 | 林青 | 周二前（2026-12-15 前） |”：材料写的就是“周二”那天，这里写成了那天以前');
+      expect(result?.prompt).toContain('回复 第 1 行');
+      expect(result?.prompt).toContain('原材料 transcript.txt 第 3 行：林青 [00:00:31] 说的是“我周二按回退指引走一遍”，日子就是“周二”那天，没有“前”');
+    });
+
+    it('is not seen in a sentence that only says several things happen before that day', async () => {
+      const summary = ['周三前分头推进：林青周二走回退指引，方舟周三发通知。'];
+      const { result, lines } = await asked(summary, 'F1 | {按回退指引走一遍} {我周三发通知}');
+      expect(lines).toEqual(['F1']);
+      expect(result).toBeUndefined();
+      expect((await asked(summary, 'F1 | 别的')).result).toBeUndefined();
+      expect((await asked(summary, 'F1 | {我周三发通知}')).result).toBeDefined();
+    });
+
+    it.each([
+      '周三（2026-12-16）发通知', '周三前置条件要先齐', '通知在周三，会前一天发样例', 'Fang Zhou sends the notice on Wednesday.', "Ready before Wednesday's notice goes out.", 'Everything is done by month-end.',
+    ])('is not asked about “%s”', async (line) => {
+      expect((await asked([line])).lines).toEqual([]);
+    });
+
+    it('is not asked about when one of the sources does put a limit on that day', async () => {
+      await writeFile(at('weekly.md'), `${WEEKLY}- 林青在 12 月 15 日前复核回退指引。\n`);
+      expect((await asked(['林青周二前（12 月 15 日前）复核回退指引'], '', { sources: ['transcript.txt', 'weekly.md'] })).lines).toEqual([]);
+      expect((await asked(['林青周二前（12 月 15 日前）复核回退指引'])).lines).toEqual(['F1']);
+    });
+  });
+
   it('sends back untested items reported as failures', async () => {
     const { result } = await review({
       sources: ['weekly.md'],

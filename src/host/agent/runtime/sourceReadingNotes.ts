@@ -10,7 +10,7 @@
 // 不调用模型，也不改原文。
 // ============================================================================
 
-import { daysOverlap, dayRange, documentDay, type DateMeaning, type DayRange } from './sourceDays';
+import { daysOverlap, dayRange, documentDay, isoDay, type DateMeaning, type DayRange } from './sourceDays';
 
 /** 一次读到的材料。name 是给模型看的文件名，也用来指代来源。 */
 export interface SourceText {
@@ -20,7 +20,7 @@ export interface SourceText {
 
 export type SourceNoteKind =
   | 'agreement' | 'proposal' | 'arrangement' | 'prerequisite' | 'event_timing' | 'undated' | 'look_alike'
-  | 'date' | 'same_work' | 'settled' | 'not_done' | 'no_time' | 'follow_up' | 'no_new_date';
+  | 'date' | 'exact_day' | 'same_work' | 'settled' | 'not_done' | 'no_time' | 'follow_up' | 'no_new_date';
 
 export interface SourceNote {
   kind: SourceNoteKind;
@@ -37,6 +37,8 @@ export interface SourceNote {
   matter?: string;
   /** 只给收尾核对用：挨着这一条的几句别人的话，按先后排。agreement 是这句“同意”之前的，最后一句就是被同意的；proposal 是提出来以后的 */
   nearby?: string[];
+  /** exact_day 才有：材料怎么写的、是哪一天；nearby 里前 count 件是那天做的，后面是别的日子的 */
+  exactDay?: { written: string; date: string; count: number };
   /** 只给收尾核对用：材料里和这一条挨得很近、但同样是对的事，成品照着写不能算写反 */
   alsoTrue?: string;
 }
@@ -329,6 +331,36 @@ function dateNotes(copy: NoteCopy, lines: readonly SourceLine[]): DraftNote[] {
   })));
 }
 
+/**
+ * 材料写的是“周一”做，没有“前”；成品写成“周一前”，就把日子提早了。只给收尾核对用，不写进读取结果：多数时候不会写错。
+ * 哪份材料里给这一天带过“前”“最晚”这类词，这一天就不算。
+ */
+export function exactDayNotes(source: SourceText, sources: readonly SourceText[]): SourceNote[] {
+  const own = documentDay(source.text);
+  if (own === undefined || source.text.length > MAX_SOURCE_CHARS) return [];
+  const dated = (text: string, base: number) => parseLines(text).flatMap((entry) => sentences(entry.body).flatMap((sentence) => clauses(sentence)
+    .filter((said) => !PAST_RE.test(said)).flatMap((said) => {
+      const day = DATE_RE.exec(said)?.[0];
+      const on = day ? dayRange(day, null, base)?.from : undefined;
+      return day && on !== undefined ? [{ entry, said, day, on, exact: dateMeaning(said, sentence, day) === null && !IF_RE.test(sentence) }] : [];
+    })));
+  // 另一份材料没写自己是哪天的，就借这一份的日期认它的“12 月 15 日前”，宁可少核一天。
+  const limited = new Set(sources.flatMap(({ text }) => dated(text, documentDay(text) ?? own)).filter(({ exact }) => !exact).map(({ on }) => on));
+  const here = dated(source.text, own);
+  const copy = copyFor(source.text);
+  const days = new Set(here.filter(({ exact, on }) => exact && !limited.has(on)).map(({ on }) => on));
+  return [...days].map((on): SourceNote => {
+    const that = here.filter((one) => one.on === on);
+    const [{ entry, said, day }] = that;
+    return {
+      kind: 'exact_day', source: source.name, line: entry.line, original: entry.body, speaker: entry.speaker,
+      text: copy.exactDay(speakerTag(entry), quote(said), day),
+      nearby: [...that, ...here.filter((one) => one.on !== on)].map((one) => `${one.entry.speaker ? `${one.entry.speaker}：` : ''}${one.said}`),
+      exactDay: { written: day, date: isoDay(on), count: that.length },
+    };
+  });
+}
+
 function statusNotes(copy: NoteCopy, lines: readonly SourceLine[], others: readonly SourceText[]): DraftNote[] {
   const failure = others.flatMap((other) => parseLines(other.text).flatMap((entry) =>
     sentences(entry.body).filter((sentence) => FAILED_RE.test(sentence) && !IF_RE.test(sentence))
@@ -376,6 +408,7 @@ interface NoteCopy {
   failedElsewhere(mention: OtherMention, said: string): string;
   noTime(said: string, about?: string): string;
   noNewDate(said: string): string;
+  exactDay(who: string, said: string, day: string): string;
 }
 
 const ZH_COPY: NoteCopy = {
@@ -400,6 +433,7 @@ const ZH_COPY: NoteCopy = {
   notDone: (said) => `${said}是还没做，这份材料没有说它失败或有问题。写成“还没测/还没做”，下一步是把它做完，不是查原因。`,
   failedElsewhere: (mention, said) => `说没成功的是 ${mention.name} 第 ${mention.line} 行${said}，材料没说和这里是不是同一批。`,
   noTime: (said, about) => `${said}${about ? `（说的是${about}）` : ''}没有写时间。别处也没写的话，文件和回复都要说没给时间。`,
+  exactDay: (who, said, day) => `${who} 说的是${said}，日子就是“${day}”那天，没有“前”`,
   noNewDate: (said) => `${said}没有给新日期。别处也没写的话，文件和回复都要说没给。`,
 };
 
@@ -425,8 +459,11 @@ const EN_COPY: NoteCopy = {
   notDone: (said) => `${said} has not been done yet; this source does not say it failed or has a problem. The next step is to do it, not to find a cause.`,
   failedElsewhere: (mention, said) => ` What did not work is in ${mention.name} line ${mention.line}, ${said}; the sources do not say whether it is the same set.`,
   noTime: (said, about) => `${said}${about ? ` (about ${about})` : ''} gives no time. If no other place gives one either, say so in the file and in the reply.`,
+  exactDay: (who, said, day) => `${who} said ${said}; the day is ${day} itself, not before it.`,
   noNewDate: (said) => `${said} gives no new date. If no other place gives one either, say so in the file and in the reply.`,
 };
+
+const copyFor = (text: string): NoteCopy => (/\p{Script=Han}/u.test(text) ? ZH_COPY : EN_COPY);
 
 function capByKind(notes: readonly DraftNote[]): DraftNote[] {
   const used = new Map<SourceNoteKind, number>();
@@ -444,7 +481,7 @@ function capByKind(notes: readonly DraftNote[]): DraftNote[] {
 export function buildSourceReadingNotes(source: SourceText, others: readonly SourceText[] = []): SourceNote[] {
   if (source.text.length > MAX_SOURCE_CHARS) return [];
   const comparable = others.filter((other) => other.name !== source.name && other.text.length <= MAX_SOURCE_CHARS);
-  const copy = /\p{Script=Han}/u.test(source.text) ? ZH_COPY : EN_COPY;
+  const copy = copyFor(source.text);
   const lines = parseLines(source.text);
   return capByKind([
     ...agreementNotes(copy, lines),

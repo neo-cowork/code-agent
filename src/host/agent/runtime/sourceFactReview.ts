@@ -14,6 +14,7 @@ import type { Message } from '../../../shared/contract';
 import type { SkillToolBoundary } from '../../../shared/contract/agentSkill';
 import { SOURCE_FACT_REVIEW } from '../../../shared/constants';
 import { quickTask } from '../../model/quickModel';
+import { truncateForOutbound } from '../../security/outboundSecretMask';
 import { createLogger } from '../../services/infra/logger';
 import { readDeliverableText } from './deliverablePlaceholderScan';
 import { EN_MONTHS } from './sourceDays';
@@ -95,12 +96,15 @@ ${question}
 行号 | ${quoted}${matters.map((_, index) => MATTER_NAMES[index]).join(' 或 ')} 或 ${none}`;
 const ABOUT_QUESTION = '下面每一行讲的是其中哪一件？只看讲的是什么事。讲的是别的事，写“别的”。';
 const SETTLED_QUESTION = '下面每一行，把其中哪一件说成已经有人同意、通过或者定下来了？只是说有人提出、还没定、没有人表态的，不算。一件都没有，写“没有”。';
+const deadlineQuestion = (day: string) => `下面每一行都写了一个“${day}”以前的期限。这个期限管的是其中哪一件？管的是别的事，或者只是说几件事都在那天以前，写“别的”。`;
 const agreedQuestion = (who: string) => `下面每一行说${who}同意的是其中哪一件？名字写成拼音或英文也是同一个人。没有说${who}同意了什么，写“没说”。`;
 
 const OMISSION_PROMPT = `<fact> 是从原材料里按原文算出来的一处事实，一定是对的。<reply> 是发给用户的回复，每行开头是行号。
 找出 <reply> 里有没有哪一行告诉了用户：这件事的时间（或新日期）材料里没有、还没定。用任何说法、任何语言都算，比如“时间没写”“待定”“no date given”，列在待定清单里也算，和别的事合在一起说也算。只提到这件事、没说时间没定的，不算。
 有这样的行，只写那一行的行号。
 没有这样的行，只写：没有`;
+
+const NOT_TOLD = '回复没有告诉用户这件事没给时间';
 
 const CONDITION_RE = /条件|满足|[完好后]再|[之以]后|无误|\b(?:prerequisites?|conditions?|once|until|after|when|only if)\b/iu;
 
@@ -312,6 +316,20 @@ function misplacedAgreement(note: SourceNote, nearby: readonly string[], all: re
     row.matters.length > 0 && !row.matters.includes(agreed) && quotesAgreement(row) ? `${speaker}同意的不是“${matters[row.matters[0]]}”` : undefined));
 }
 
+/** 给那一天加上了“前”、by、before。“前置”“周三的通知”（before Wednesday's notice）不是期限。 */
+function beforeThatDay({ written, date }: NonNullable<SourceNote['exactDay']>): RegExp {
+  const day = [sameDay(written), sameDay(date)].flatMap((pattern) => pattern?.source ?? []).join('|');
+  return new RegExp(`(?:${day})\\s*[日号]?(?:\\s*[（(][^（()）]{0,30}[）)])?\\s*[之以]?前(?![置往后提端台期天])`
+    + `|\\b(?:by|before|no later than)\\s+(?:\\d{4}-|(?:this|next)\\s+)?(?:${day})(?!['’]s)`, 'iu');
+}
+
+/** 材料写“周一”做的事，成品写成了“周一前”。 */
+function movedEarlier(note: SourceNote, exactDay: NonNullable<SourceNote['exactDay']>, lines: readonly OutputLine[], ask: AskModel, signal: AbortSignal): Promise<SourceFactIssue[]> {
+  return whichMatter(note, lines, ask, signal, (note.nearby ?? []).slice(0, MATTER_NAMES.length), { question: deadlineQuestion(exactDay.written), none: '别的' },
+    // 点到了别的日子的事，就是在说“几件事都在那天以前”，没有写错。
+    (row) => (row.matters.length > 0 && row.matters.every((matter) => matter < exactDay.count) ? `材料写的就是“${exactDay.written}”那天，这里写成了那天以前` : undefined));
+}
+
 /** 第一件是没有人接话的提议，后面是别人接下来说的几件：真定下来的那件也得列出来，不然快模型只能往提议上选。 */
 function proposalAnd(note: SourceNote, proposed: string): string[] {
   return [proposed, ...(note.nearby ?? [])].slice(0, MATTER_NAMES.length);
@@ -345,7 +363,7 @@ async function omissionOf(note: SourceNote, reply: string, ask: AskModel, signal
   const prompt = `${OMISSION_PROMPT}\n\n<reply>\n${reply}\n</reply>\n\n${factBlock(note)}`;
   const missing = (answer: string | null) => /^\s*没有/u.test(answer ?? '');
   if (!missing(await ask(prompt, signal)) || !missing(await ask(prompt, signal))) return [];
-  return [{ note, location: '', text: '', reason: '回复没有告诉用户这件事没给时间' }];
+  return [{ note, location: '', text: '', reason: NOT_TOLD }];
 }
 
 async function runLimited<T>(jobs: ReadonlyArray<() => Promise<T>>, limit: number): Promise<T[]> {
@@ -390,7 +408,11 @@ async function reviewAgainstSourceNotes(input: {
 
   const jobs = input.notes.flatMap((note) => {
     const about = REVIEWED_LINES[note.kind];
-    const { pair, matter, nearby } = note;
+    const { pair, matter, nearby, exactDay } = note;
+    if (exactDay) {
+      const lines = all.filter((line) => beforeThatDay(exactDay).test(line.text));
+      return lines.length > 0 ? [() => movedEarlier(note, exactDay, lines, ask, input.signal)] : [];
+    }
     if (about && note.kind === 'proposal' && matter) {
       return [
         () => saidToBeSettled(note, matter, all, about, ask, input.signal),
@@ -419,7 +441,7 @@ function leftAsItWas(issue: SourceFactIssue, messages: readonly Message[]): bool
 }
 const CHECK_TAG = '<source-fact-check>';
 /** 只引原文，不带行号：改了上面的行，下面没动的行号会变。 */
-const quoted = (issue: SourceFactIssue): string => `“${issue.text.slice(0, 120)}”`;
+const quoted = (issue: SourceFactIssue): string => `“${truncateForOutbound(issue.text, 120)}”`;
 
 function repairPrompt(issues: readonly SourceFactIssue[]): string {
   const rows = issues.slice(0, SOURCE_FACT_REVIEW.MAX_REPORTED).map((issue, index) => {

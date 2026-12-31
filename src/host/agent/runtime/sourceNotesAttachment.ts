@@ -12,7 +12,7 @@ import type { SkillToolBoundary } from '../../../shared/contract/agentSkill';
 import { isBashToolName } from '../../tools/toolNames';
 import { createLogger } from '../../services/infra/logger';
 import { currentMessages } from './documentEvidenceBoundary';
-import { buildSourceReadingNotes, type SourceNote, type SourceText } from './sourceReadingNotes';
+import { buildSourceReadingNotes, exactDayNotes, type SourceNote, type SourceText } from './sourceReadingNotes';
 
 const logger = createLogger('SourceReadingNotes');
 
@@ -73,7 +73,7 @@ export async function collectTurnSourceNotes(
 ): Promise<SourceNote[]> {
   if (!writesFromSources(boundary)) return [];
   const sources = (await turnSources(messages, cwd)).sources.map((entry) => entry.source);
-  return sources.flatMap((source) => buildSourceReadingNotes(source, sources.filter((other) => other !== source)));
+  return sources.flatMap((source) => [...buildSourceReadingNotes(source, sources.filter((other) => other !== source)), ...exactDayNotes(source, sources)]);
 }
 
 export async function attachSourceReadingNotes(

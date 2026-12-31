@@ -22,7 +22,7 @@ const EN_WEEKDAYS = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'];
 const ZH_WEEKDAYS = '一二三四五六日';
 
 const dayNumber = (year: number, month: number, day: number): number => Date.UTC(year, month - 1, day) / DAY_MS;
-const isoDay = (day: number): string => new Date(day * DAY_MS).toISOString().slice(0, 10);
+export const isoDay = (day: number): string => new Date(day * DAY_MS).toISOString().slice(0, 10);
 /** 周一是 0。1970-01-01 是周四。 */
 const weekdayOf = (day: number): number => (day + 3) % 7;
 
