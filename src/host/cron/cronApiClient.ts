@@ -16,6 +16,7 @@ export interface CronApiRun {
   action: 'started' | 'finished';
   ts: number;
   runId?: string;
+  sessionId?: string;
   runAtMs?: number;
   durationMs?: number;
   status?: 'ok' | 'error' | 'skipped';
@@ -287,6 +288,7 @@ function normalizeRun(value: unknown): CronApiRun | null {
     action,
     ts,
     runId: typeof value.runId === 'string' ? value.runId : undefined,
+    sessionId: typeof value.sessionId === 'string' && isUuid(value.sessionId) ? value.sessionId : undefined,
     runAtMs: typeof value.runAtMs === 'number' ? value.runAtMs : undefined,
     durationMs: typeof value.durationMs === 'number' ? value.durationMs : undefined,
     status: value.status === 'ok' || value.status === 'error' || value.status === 'skipped'

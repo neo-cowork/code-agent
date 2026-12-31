@@ -2,6 +2,10 @@ import { createHash } from 'node:crypto';
 import type { CronJobDefinition } from '../../shared/contract/cron';
 import type { ParkedApprovalInboxItem } from '../../shared/contract/pendingApproval';
 import type { PermissionRequest } from '../../shared/contract/permission';
+import type {
+  CronPermissionDeniedMarker,
+  CronPermissionDeniedReason,
+} from '../../shared/contract/sessionAutomation';
 import { PARKED_APPROVAL_VOIDED_RETENTION_MS } from '../../shared/constants/pendingApproval';
 import { approvalParkEvents } from '../agent/approvalParkEvents';
 import type { PendingApprovalRepository } from '../services/core/repositories/PendingApprovalRepository';
@@ -27,6 +31,7 @@ interface PendingCloudApproval extends ParkedCloudApproval {
   scopeIsCurrent: () => boolean;
   timer?: ReturnType<typeof setTimeout>;
   inFlight?: AbortController;
+  inFlightDone?: Promise<void>;
   confirmed?: 'approved' | 'rejected';
 }
 
@@ -134,6 +139,31 @@ export class CronApprovalBridge {
     approvalParkEvents.emit('parked', { id, sessionId, tool: item.tool, riskClass: item.riskClass });
   }
 
+  async readDeniedMarker(runId: string): Promise<CronPermissionDeniedMarker | undefined> {
+    while (true) {
+      const waiting = [...pending.values()].flatMap((entry) => (
+        entry.owner === this && entry.runId === runId && entry.inFlightDone ? [entry.inFlightDone] : []
+      ));
+      if (waiting.length === 0) break;
+      await Promise.all(waiting);
+    }
+
+    const rows = getDatabase().getPendingApprovalRepo().listByKindAndStatus(KIND, 'rejected');
+    const steps: CronPermissionDeniedMarker['steps'] = [];
+    for (const row of rows) {
+      const saved = readParkedApproval(row.payloadJson);
+      if (saved?.runId !== runId) continue;
+      const tool = cloudApprovalDisplayTool(saved.item.tool);
+      const reason: CronPermissionDeniedReason = row.feedback === EXPIRED
+        ? 'timeout'
+        : row.feedback === null
+          ? 'user'
+          : 'other';
+      steps.push({ tool, summary: tool, reason });
+    }
+    return steps.length > 0 ? { count: steps.length, steps } : undefined;
+  }
+
   stop(): void {
     for (const [id, entry] of pending) {
       if (entry.owner !== this) continue;
@@ -195,7 +225,10 @@ export async function respondToCloudCronApproval(
 
   const status = response === 'allow' ? 'approved' : 'rejected';
   const controller = new AbortController();
+  let finishInFlight!: () => void;
+  const inFlightDone = new Promise<void>((resolve) => { finishInFlight = resolve; });
   entry.inFlight = controller;
+  entry.inFlightDone = inFlightDone;
   try {
     if (entry.item.sessionId && !getDatabase().getSession(entry.item.sessionId)) return 'stale';
     if (entry.confirmed) {
@@ -216,5 +249,7 @@ export async function respondToCloudCronApproval(
     return pending.get(requestId) === entry ? 'retryable' : 'stale';
   } finally {
     entry.inFlight = undefined;
+    entry.inFlightDone = undefined;
+    finishInFlight();
   }
 }

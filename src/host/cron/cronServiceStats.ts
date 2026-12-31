@@ -6,15 +6,25 @@
 // ============================================================================
 
 import type { CronJobDefinition, CronJobExecution, CronServiceStats } from '../../shared/contract/cron';
+import { isCronPermissionDeniedMarker } from '../../shared/cronPermissionDenied';
 import { isIncompleteCronResult } from '../../shared/cronRunDigest';
 import { isCronJobRunnable } from '../../shared/utils/cronLoginWallPause';
+
+function isCloudPermissionDenied(execution: CronJobExecution): boolean {
+  const result = execution.result;
+  return execution.runsOn === 'cloud'
+    && typeof result === 'object' && result !== null && !Array.isArray(result)
+    && isCronPermissionDeniedMarker((result as { permissionDenied?: unknown }).permissionDenied);
+}
 
 export function buildCronServiceStats(
   definitions: CronJobDefinition[],
   executions: CronJobExecution[],
 ): CronServiceStats {
   const completedExecutions = executions.filter((e) => e.status === 'completed');
-  const successfulOutcomes = completedExecutions.filter((e) => e.runsOn === 'cloud' || !isIncompleteCronResult(e.result)).length;
+  const successfulOutcomes = completedExecutions.filter(
+    (e) => (e.runsOn === 'cloud' ? !isCloudPermissionDenied(e) : !isIncompleteCronResult(e.result)),
+  ).length;
   const incomplete = executions.filter((e) => e.status === 'incomplete').length;
   // The scheduler finished these runs, but they earned no outcome success.
   const successfulExecutions = completedExecutions.length + incomplete;
