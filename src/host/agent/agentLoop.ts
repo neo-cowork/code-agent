@@ -258,7 +258,7 @@ export class AgentLoop {
             auditIntervalMultiplier: scaffoldProfile.auditNudgeIntervalMultiplier,
           })
           : undefined,
-      nudgeManager: new NudgeManager(),
+      nudgeManager: new NudgeManager(config.approvedStepFiles),
       hookManager: config.hookManager,
       planningService: config.planningService,
       inferenceOptions: config.foregroundToolFace === true

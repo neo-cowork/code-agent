@@ -77,15 +77,18 @@ describe.skipIf(process.platform === 'win32')('esbuild artifact executable modes
     // Artifact modes only need the bundled key set, so the child gets an empty home.
     const home = mkdtempSync(path.join(os.tmpdir(), 'esbuild-artifact-home-'));
     try {
-      execFileSync(
-        process.execPath,
-        ['node_modules/tsx/dist/cli.mjs', 'esbuild.config.ts', 'cli', 'web', 'mcp', 'bridge', 'test-runner'],
-        {
-          cwd: repoRoot,
-          stdio: 'pipe',
-          env: { ...process.env, HOME: home, USERPROFILE: home },
-        },
-      );
+      // Build one target per child process to lower peak esbuild memory pressure vs. concurrent builds in esbuild.config.ts.
+      for (const target of ['cli', 'web', 'mcp', 'bridge', 'test-runner']) {
+        execFileSync(
+          process.execPath,
+          ['node_modules/tsx/dist/cli.mjs', 'esbuild.config.ts', target],
+          {
+            cwd: repoRoot,
+            stdio: 'pipe',
+            env: { ...process.env, HOME: home, USERPROFILE: home },
+          },
+        );
+      }
     } finally {
       rmSync(home, { recursive: true, force: true });
     }

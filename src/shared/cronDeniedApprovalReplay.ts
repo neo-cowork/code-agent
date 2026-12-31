@@ -41,14 +41,25 @@ export function isReplayableUnattendedDenial(
     && !isExcludedDeniedReplayTool(denial.tool);
 }
 
+const VALID_REPLAY_STATUSES = new Set([
+  'waiting_for_run',
+  'continuing',
+  'succeeded',
+  'failed',
+  'declined',
+]);
+
 function isDeniedApprovalReplayResult(value: unknown): value is DeniedApprovalReplayResult {
   if (!isRecord(value)) return false;
   if (typeof value.approvalId !== 'string' || !value.approvalId.trim()) return false;
   if (typeof value.tool !== 'string' || !value.tool.trim()) return false;
-  if (value.status !== 'succeeded' && value.status !== 'failed') return false;
+  if (typeof value.status !== 'string' || !VALID_REPLAY_STATUSES.has(value.status)) return false;
   if (typeof value.executedAt !== 'number' || !Number.isFinite(value.executedAt)) return false;
   if (value.output !== undefined && typeof value.output !== 'string') return false;
   if (value.error !== undefined && typeof value.error !== 'string') return false;
+  if (value.continuationState !== undefined && typeof value.continuationState !== 'string') return false;
+  if (value.continuationSummary !== undefined && typeof value.continuationSummary !== 'string') return false;
+  if (value.continuationReason !== undefined && typeof value.continuationReason !== 'string') return false;
   return true;
 }
 
@@ -60,4 +71,34 @@ export function readUnattendedApprovalDenials(result: unknown): UnattendedApprov
 export function readDeniedApprovalReplays(result: unknown): DeniedApprovalReplayResult[] {
   if (!isRecord(result) || !Array.isArray(result.deniedApprovalReplays)) return [];
   return result.deniedApprovalReplays.filter(isDeniedApprovalReplayResult);
+}
+
+/** A run with a late approval has more than one report: what each one said and the files it could name. */
+export interface CronRunReport {
+  text: string;
+  artifacts: string[];
+}
+
+/** Oldest first: the report from before the approval, then one per continuation that wrote its own. */
+export function readCronRunReports(result: unknown): CronRunReport[] {
+  if (!isRecord(result) || !Array.isArray(result.continuationReports)) return [];
+  return result.continuationReports.filter((item): item is CronRunReport => isRecord(item)
+    && typeof item.text === 'string' && Array.isArray(item.artifacts)
+    && item.artifacts.every((artifact) => typeof artifact === 'string'));
+}
+
+/** Without a current report the last continuation ended before it could write one. */
+export function splitCronRunReports(result: unknown): { earlier: CronRunReport[]; current?: CronRunReport } {
+  const reports = readCronRunReports(result);
+  return reports.length > 1 ? { earlier: reports.slice(0, -1), current: reports.at(-1) } : { earlier: reports };
+}
+
+/** Where the steps that timed out stand: 'open' while the user can still approve one of them. */
+export function readLateApprovalStage(result: unknown): 'open' | 'declined' | 'continuing' | 'unfinished' {
+  const replayable = readUnattendedApprovalDenials(result).filter(isReplayableUnattendedDenial);
+  const replays = readDeniedApprovalReplays(result);
+  const answers = replayable.map((denial) => replays.find((replay) => replay.approvalId === denial.approvalId));
+  if (answers.length === 0 || answers.includes(undefined)) return 'open';
+  if (answers.some((answer) => answer?.status === 'continuing' || answer?.status === 'waiting_for_run')) return 'continuing';
+  return answers.some((answer) => answer?.status === 'declined') ? 'declined' : 'unfinished';
 }

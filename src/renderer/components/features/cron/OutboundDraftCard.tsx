@@ -3,6 +3,7 @@ import type { OutboundDraftInboxItem } from '@shared/contract/pendingApproval';
 import { useI18n } from '../../../hooks/useI18n';
 import { toast } from '../../../hooks/useToast';
 import { sessionAutomationClient } from '../../../services/sessionAutomationClient';
+import { useCronStore } from '../../../stores/cronStore';
 import { getDisplaySessionTitle } from '../../../utils/sessionPresentation';
 import { Button } from '../../primitives/Button';
 
@@ -16,6 +17,9 @@ export function OutboundDraftCard({ draft, onChange }: { draft: OutboundDraftInb
     try {
       const code = await sessionAutomationClient.resolveOutboundDraft(draft.id, decision, draft.revision);
       toast.info(copy.outcomes[code]);
+      if (code === 'OUTBOUND_DRAFT_SENT' || code === 'OUTBOUND_DRAFT_DISCARDED') {
+        void useCronStore.getState().loadRecentExecutions();
+      }
     } catch {
       toast.error(copy.actionFailed);
     } finally {
