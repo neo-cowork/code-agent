@@ -425,8 +425,10 @@ function resolveAttemptOutcome(
 function claimsAgentEntry(line: string): boolean {
   // Match the visible subject even when the helper emphasized it in Markdown.
   const plain = line.replace(/[*_`~]/gu, '');
-  const english = /\b(?:Neo|I)\s+(?:(?:has|have|already|just)\s+)*(?:filled|typed|entered)(?:\s+in)?(?:\s+(?:it|this|that|the (?:field|value|code|input))\b|\s*(?:[.!?,]|$))/iu;
-  const chinese = /(?:Neo|我)\s*(?:(?:已(?:经)?|亲自|帮你|替你)\s*)*(?:代填|填入|填写|输入)(?:了|过)?\s*(?:这一项|这一步|它|该项|该字段|[。！？.!?，,]|$)/iu;
+  // Match the action separately from its auxiliaries and timing. Require an
+  // implicit or generic object so a named result (e.g. invoice number) survives.
+  const english = /\b(?:Neo|I)\s+(?:(?:did|do|does|has|have|had|already|just|now|\w+ly)\s+)*(?:fill(?:ed)?|typed?|enter(?:ed)?)(?:\s+in)?(?:\s+(?:it|this|that|the (?:field|value|code|input))\b|\s*(?:[.!?,]|$))/iu;
+  const chinese = /(?:Neo|我)\s*(?:(?:刚才?|已(?:经)?|亲自|帮你|替你|随后|现在|自动|手动)\s*)*(?:代填|填入|填写|输入)(?:了|过)?\s*(?:这一项|这一步|它|该项|该字段|[。！？.!?，,]|$)/iu;
   return english.test(plain) || chinese.test(plain);
 }
 

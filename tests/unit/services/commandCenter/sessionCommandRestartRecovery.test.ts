@@ -30,6 +30,8 @@ import {
 import { SqliteBackgroundTaskStore } from '../../../../src/host/task/backgroundTaskStore';
 import { createWorkspaceScope } from '../../../../src/host/runtime/workspaceScope';
 import { runStartupSweeps } from '../../../../src/web/startupSweeps';
+import { resolveBackgroundRunTerminal } from '../../../../src/host/task/backgroundRunOutcome';
+import { sensitiveStepHandbackResolution } from '../../../../src/host/permissions/cuaSensitiveStep';
 import type { TaskManager } from '../../../../src/host/task/TaskManager';
 import { BACKGROUND_TASK_BROWSER_TAKEOVER } from '../../../../src/shared/constants';
 import type { AgentEvent, Message } from '../../../../src/shared/contract';
@@ -500,10 +502,10 @@ describe('指挥台任务：宿主重启后的收口', () => {
   });
 
   it.each([
-    ['zh', '你亲手完成了密码步骤。Neo 没有执行这一步。随后 Neo 按了一次回车提交。提交后窗口显示「口令未通过」。'],
-    ['zh', '你亲手完成了密码步骤。Neo 没有执行这一步。随后 Neo 按了一次回车提交。提交后窗口显示「已签到」。\n\n发票已保存。'],
-    ['en', 'You completed the password step yourself. Neo did not perform it. Neo then pressed Return once to submit. The window then showed “Checked in”.\n\nInvoice saved.'],
-  ] as const)('带回车提交与同窗结果的交回回执在重启后逐字保留且只补写一条 (%s, %s)', async (language, receipt) => {
+    ['zh', '口令未通过', '你亲手完成了密码步骤。Neo 没有执行这一步。随后 Neo 按了一次回车提交。提交后窗口显示「口令未通过」。'],
+    ['zh', '已签到', '你亲手完成了密码步骤。Neo 没有执行这一步。随后 Neo 按了一次回车提交。提交后窗口显示「已签到」。\n\n发票已保存。'],
+    ['en', 'Checked in', 'You completed the password step yourself. Neo did not perform it. Neo then pressed Return once to submit. The window then showed “Checked in”.\n\nInvoice saved.'],
+  ] as const)('带回车提交与同窗结果的交回回执在重启后逐字保留且只补写一条 (%s, %s)', async (language, result, receipt) => {
     uiLanguage.value = language;
     const unfinished = language === 'zh' ? '这项请求尚未全部完成。' : 'The full request is still unfinished.';
     coreDb.createSessionWithId('session-handback-restart', {
@@ -522,13 +524,37 @@ describe('指挥台任务：宿主重启后的收口', () => {
     const taskId = spawned.task.id;
     const markerFile = path.join(tmpDir, 'session-command-running', `${encodeURIComponent(taskId)}.json`);
 
+    // Replay the helper reason through the real terminal before deferring the row.
+    const target = { pid: 42, window_id: 7 };
+    const handback = sensitiveStepHandbackResolution({ kind: 'password', elementLabel: 'Password' }, 'done_by_user');
+    const terminal = resolveBackgroundRunTerminal({
+      locale: language, artifactCount: 0, workingDirectory: undefined,
+      messages: [
+        { id: 'a', role: 'assistant', timestamp: 1, content: '', toolCalls: [
+          { id: 'h', name: 'mcp__cua-driver__click', arguments: { ...target, element_index: 1 } },
+          { id: 'k', name: 'mcp__cua-driver__press_key', arguments: { ...target, key: 'return' } },
+          { id: 'r', name: 'mcp__cua-driver__get_window_state', arguments: target },
+        ] },
+        { id: 't', role: 'tool', timestamp: 2, content: '', toolResults: [
+          { toolCallId: 'h', success: true, output: handback.result, metadata: { ...handback.metadata, executionStarted: false } },
+          { toolCallId: 'k', success: true, output: 'ok' },
+          { toolCallId: 'r', success: true, output: `- AXStaticText = "${result}"` },
+        ] },
+      ],
+      finalText: '__NEO_TASK_OUTCOME__' + JSON.stringify({
+        status: 'partial', remainingWork: true, reason: language === 'zh' ? 'Neo 刚刚代填了。' : 'Neo did type it.',
+        otherWork: language === 'en' ? 'Invoice saved.' : result === '已签到' ? '发票已保存。' : undefined,
+      }),
+    });
+    expect(terminal.type).toBe('task_error');
+    expect(terminal.data.sensitiveStepReport).toBe(receipt);
     manager.emit('task_error', {
       type: 'task_error',
       sessionId: 'session-handback-restart',
       data: {
         taskId,
         error: unfinished,
-        sensitiveStepReport: receipt,
+        sensitiveStepReport: terminal.data.sensitiveStepReport,
         outcome: { status: 'partial' },
       },
     });

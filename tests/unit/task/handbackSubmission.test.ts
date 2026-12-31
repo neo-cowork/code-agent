@@ -477,6 +477,10 @@ describe('handbackSubmission receipts', () => {
   });
 
   it.each([
+    ['zh', 'Neo 刚刚代填了。', '发票已保存。', '已签到'],
+    ['en', 'Neo did type it.', 'Invoice saved.', 'Checked in'],
+    ['zh', '我刚才已经输入了。', 'Neo 刚刚填写了发票号码。', '已签到'],
+    ['en', 'I did just fill it in.', 'Neo did enter the invoice number.', 'Checked in'],
     ['zh', 'Neo 已经代填了。', '发票已保存。', '已签到'],
     ['en', 'Neo typed in the value.', 'Invoice saved.', 'Checked in'],
     ['en', '**Neo** filled it in.', 'Invoice saved.', 'Checked in'],

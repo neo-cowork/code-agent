@@ -430,8 +430,8 @@ describe('background terminal failure projection', () => {
   });
 
   it.each([
-    ['zh', '已签到', 'Neo 已经代填了。', '发票已保存。', '你亲手完成了密码步骤。Neo 没有执行这一步。随后 Neo 按了一次回车提交。提交后窗口显示「已签到」。'],
-    ['en', 'Checked in', '**Neo** filled it in. Neo typed in the value.', 'Invoice saved.', 'You completed the password step yourself. Neo did not perform it. Neo then pressed Return once to submit. The window then showed “Checked in”.'],
+    ['zh', '已签到', 'Neo 已经代填了。 Neo 刚刚代填了。', '发票已保存。', '你亲手完成了密码步骤。Neo 没有执行这一步。随后 Neo 按了一次回车提交。提交后窗口显示「已签到」。'],
+    ['en', 'Checked in', '**Neo** filled it in. Neo typed in the value. Neo did type it.', 'Invoice saved.', 'You completed the password step yourself. Neo did not perform it. Neo then pressed Return once to submit. The window then showed “Checked in”.'],
   ] as const)('persists safe independent work without attributing user entry to Neo (%s)', async (locale, result, claim, safe, receipt) => {
     const target = { pid: 42, window_id: 7 };
     const handback = sensitiveStepHandbackResolution({ kind: 'password', elementLabel: 'Password' }, 'done_by_user');
