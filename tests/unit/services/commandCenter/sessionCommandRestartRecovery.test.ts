@@ -49,11 +49,11 @@ vi.mock('../../../../src/host/services/core', async (importOriginal) => ({
     if (!coreDatabase.current) throw new Error('core database unavailable');
     return coreDatabase.current;
   },
-  getConfigService: () => ({ getSettings: () => ({ ui: { language: uiLanguage.value } }) }),
+  getConfigService: () => ({ onSettingsUpdated: vi.fn(), getSettings: () => ({ ui: { language: uiLanguage.value } }) }),
 }));
 vi.mock('../../../../src/host/services/core/configService', async (importOriginal) => ({
   ...(await importOriginal<Record<string, unknown>>()),
-  getConfigService: () => ({ getSettings: () => ({ ui: { language: uiLanguage.value } }) }),
+  getConfigService: () => ({ onSettingsUpdated: vi.fn(), getSettings: () => ({ ui: { language: uiLanguage.value } }) }),
 }));
 vi.mock('../../../../src/host/services/auth/authService', () => ({
   getAuthService: () => ({
