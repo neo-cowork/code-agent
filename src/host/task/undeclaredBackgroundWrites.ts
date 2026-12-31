@@ -1,6 +1,6 @@
 import { basename, extname } from 'node:path';
 import {
-  appendRequestedNoneProduced, FORMAT_REDIRECT, requestedFormatMentions, type DeliverableDiskCheckResult,
+  appendRequestedNoneProduced, FORMAT_REDIRECT, requestedFormatMentions, VERB_OBJECT_BRIDGE, type DeliverableDiskCheckResult,
 } from '../agent/runtime/deliverableDiskCheck';
 import { currentMessages } from '../agent/runtime/documentEvidenceBoundary';
 import { collectDeliverableFileArtifacts } from '../tools/artifacts/collectDeliverableFileArtifacts';
@@ -43,7 +43,8 @@ export function checkUndeclaredWrites(input: Check, writes?: Write[], since?: nu
   // Mask filenames longest first. Keep only output extensions so a format in
   // a filename stem cannot create an obligation or hide a source redirect.
   const extensions = new Set(names.map(name => extname(name).toLowerCase()));
-  const old = [...oldNames(input)].filter(name => request.includes(name) && !names.includes(name));
+  const namedAtStart = [...oldNames(input)].filter(name => request.includes(name));
+  const old = namedAtStart.filter(name => !names.includes(name));
   let words = request;
   for (const name of [...names, ...old].sort((a, b) => b.length - a.length)) {
     if (!words.includes(name)) continue;
@@ -91,15 +92,23 @@ export function checkUndeclaredWrites(input: Check, writes?: Write[], since?: nu
   // A format match alone cannot establish how many files were requested.
   // Only count names on verified outputs, never an untouched source.
   const targets = [...files.keys()];
-  const plan = input.delegatedPlan?.normalize('NFC') ?? '';
-  if (!edit && !targets.some(path => request.includes(nameOf(path)) || plan.includes(nameOf(path)))) {
-    // An unnamed generated image can still carry a structured deliverable.
-    // A generic write receipt only establishes that a path changed.
+  if (!edit && !targets.some(path => request.includes(nameOf(path)))) {
+    // A plan can name an image made from known inputs. It cannot turn an
+    // unspecified set of outputs into a single obligation.
+    const [target] = targets;
+    const plannedConversion = namedAtStart.some(name => formatOf(name) === 'image')
+      && input.delegatedPlan?.normalize('NFC').includes(nameOf(target));
+    // For an unnamed image, reuse the disk checker's direct-object grammar.
+    // Reject unparsed modifiers between the producing verb and the format.
+    const first = mentions[0];
+    const directImage = first?.format === 'image' && VERB_OBJECT_BRIDGE.test(words.slice(0, first.index));
+    if (targets.length !== 1 || formatOf(target) !== 'image' || !(plannedConversion || directImage)) {
+      return { reason: 'unverified_output_count' };
+    }
     const results = currentMessages(input.messages).flatMap(message => message.toolResults ?? []);
     const artifacts = collectDeliverableFileArtifacts(results.filter(result => result.success));
-    if (!targets.every(path => formatOf(path) === 'image'
-      && artifacts.some(artifact => artifact.kind === 'image' && artifact.path === path))) {
-      return { reason: 'unverified_output_count' };
+    if (!artifacts.some(artifact => artifact.kind === 'image' && artifact.path === target)) {
+      return { reason: 'no_image_artifact' };
     }
   }
   return { reason: edit ? 'explicit_edit' : 'complete', receipt: { outcome: 'written_this_run', files: [...files.values()] } };

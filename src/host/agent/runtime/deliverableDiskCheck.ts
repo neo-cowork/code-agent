@@ -454,7 +454,7 @@ export function requestedFormatMentions(text: string): FormatMention[] {
 }
 
 /** 动词与格式词之间只隔连接成分（导出成一份 Excel、导出到 out.csv、export to pdf）：格式词就是这个动词的宾语。 */
-const VERB_OBJECT_BRIDGE = new RegExp(`^(?:${REQUESTED_DELIVERABLE_VERB_PATTERN.source})[\\s\\p{P}]*(?:(?:出|成|为|到|至|一份|一个|一张|一套|to|into|as|a|an|the|some|new|named|called)\\s*)*$`, 'iu');
+export const VERB_OBJECT_BRIDGE = new RegExp(`^(?:${REQUESTED_DELIVERABLE_VERB_PATTERN.source})[\\s\\p{P}]*(?:(?:出|成|为|到|至|一份|一个|一张|一套|to|into|as|a|an|the|some|new|named|called)\\s*)*$`, 'iu');
 /** 两个格式词之间只隔指向词（data.csv 导出成 Excel、export data.csv to PDF）：前一个是来源，后一个才是要的。 */
 export const FORMAT_REDIRECT = /^[\s\p{P}]*(?:转成|转为|转换成|转换为|变成|做成|改成|另存为|命名为|成|为|到|至|to|into|as)(?:\s*(?:一份|一个|an|a|the|some))?[\s\p{P}]*$/u;
 
