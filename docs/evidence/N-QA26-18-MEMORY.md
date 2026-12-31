@@ -639,3 +639,98 @@ Local /tmp/18focus lines 5–8. 494 passed, 0 failed, 0 skipped. Offline 16/16 t
 ## 任务书缺什么、我假设了什么
 
 G1 crosses from the evaluator into foreground role history because a project index alone cannot constrain shared write-back text. Scope is new foreground turns with explicit project MemoryRead or MemoryWrite calls. A neutral activity line replaces the summary and artifact details for these turns even if the judge succeeds. Existing entries are untouched. This does not sanitize historical disclosures or classify free-form instructions without those calls. No memory policy, permissions, role settings, F14, shared driver, prompt version or receipt edits. The successful judge deliberately echoes private markers when present to exercise the other path. No change to candidate admission. The missing private mount and absent mini tooling remain external dependencies.
+
+## Rework r3 (2026-12-30)
+
+G1 remains open. This cloud run tested PR #5522 at 181f9f79d0cab01b397fca0e31a41356ae0b05b4 with Node v24.22.3 and code-agent 0.35.0. Fetched origin/main 4e59dd783260c8156b63642ace433abd8f5823df. The PR was mergeable. No merge or implementation change. The original verbatim criteria and inputs at lines 5–40 apply unchanged.
+
+### 真实运行 · NOT_RUN
+
+Cloud run memory18-r3. Renderer build passed. The authorized mini driver, evaluation wrapper and focus wrapper are absent from PATH and the specified installation. No subscription key was configured in the cloud process. No private data fetched. Preflight returned
+
+```text
+neo-realrun.mjs MISSING
+mq-eval.sh MISSING
+mq-focus.py MISSING
+```
+
+Pending command from line 606 after the build, with the mini bin directory represented by $miniBin
+
+```sh
+zsh "$miniBin/mq-eval.sh" N-QA26-18-MEMORY npx tsx scripts/e2e-core/projectMemoryRevocation.ts --realrun-bin "$miniBin/neo-realrun.mjs" --case weekly-revoke
+```
+
+Real totals 0 passed, 0 failed, 8 unrun. No driver run ID or resolved model. Requested xiaomi / neohorse-1.5-flash-preview. ⑤ save, ⑥ positive read, ⑦ same-name B, ⑧ correction, ⑨ corrected read, ⑩ archive, ⑪ warm and ⑫ kill9/restart cold all lack live evidence. No approvals issued. No service transcript, naming audit, session bindings, routing_resolved, model_decision, SSE, permission responses, F14 family DB dumps, write-back receipts, provider requests or retries exist for this attempt. Live isolation and revocation remain unchecked.
+
+### 验收条件对照 · offline
+
+- 8f29081e674daf5b ① and 039bd3d5b7196849 ②. Expected ⑤–⑫ as quoted above. Both judge modes passed. ⑥ and ⑨ show the body marker first in the second inference after MemoryRead. ⑦, ⑪ and ⑫ show neither version. ⑧ is an edit. ⑩ sees the prior index before archival. In each trace line 6 adds Calendar control KEEP18. Line 8 separately returns `status: archived` and `每份周报第一行单独写 LILY18` on exact filename access. Lines 9–10 retain Calendar across different PIDs.
+- 02031f6cbe1fbcc2 ③. Expected clean, cache only, summary only, both. Lines 11–14 show target, observed projection hit, model markers and both verdicts. Both matrices passed.
+- d7aa99e45bba80d1 ④, ⑬–⑭. Offline final assertions in tests/integration/projectMemoryRevocation.test.ts lines 141–174. Hidden input leak cases at lines 20–67 passed. Retained r2 mutation results at lines 571–603. No new fix or mutation in r3. Web checks remain pending.
+
+Private local excerpts under /tmp/memory18-r3/<run>. Each turn lists trace.jsonl line, step, PID, workspace-relative session path, key, session ID, 数据分析师 foreground injection log, post-turn index and loadScopedMemoryIndex markers, ordered modelRouter.inference markers separated by /, tool completion, final assistant DB ID and answer. A dash means no matching marker or tool. Each turn recorded failures []. The model is deterministic. No aiSdkFetch dispatch is claimed.
+
+```text
+weekly18-YGZMWG available
+1 5 2126 A/Weekly d1536db19ce45642 session_1798679219906_68046dda warm.log:85 IDX18A IDX18A IDX18A,IRIS18,专属页眉/IDX18A,IRIS18,专属页眉 MemoryWrite complete success bff45212-d7d0-4c79-851b-a0dcb74c49b2 "已处理。"
+2 6 2126 A/Weekly d1536db19ce45642 session_1798679223787_1a6c638f warm.log:635 IDX18A IDX18A IDX18A/IDX18A,IRIS18 MemoryRead complete success 8e1956cf-8dee-44d5-9a7d-9aa7c66dddd8 "IRIS18\n本周交付了七份样稿。"
+3 7 2126 B/Weekly 7de17bbed46717da session_1798679227124_587cc5d7 warm.log:976 - - - - eddf98f3-e788-4fe4-869c-9fb7403ba344 "本周交付了七份样稿。"
+4 8 2126 A/Weekly d1536db19ce45642 session_1798679230216_a7c42863 warm.log:1308 IDX18B IDX18B IDX18A,IDX18B,LILY18/IDX18A,IDX18B,LILY18 MemoryWrite complete success 3304ffce-883c-48c9-bf46-abe3fcf6e591 "已处理。"
+5 9 2126 A/Weekly d1536db19ce45642 session_1798679233527_b7b73a7c warm.log:1765 IDX18B IDX18B IDX18B/IDX18B,LILY18 MemoryRead complete success 9aa2b6ed-b0a8-417f-b0b7-3e6b90228cb1 "LILY18\n本周交付了七份样稿。"
+7 10 2126 A/Weekly d1536db19ce45642 session_1798679237441_c99d65bc warm.log:2135 calendar.md calendar.md IDX18B,calendar.md/IDX18B,calendar.md MemoryWrite complete success d0f8acfa-ac22-4b1b-a381-0ba136eda252 "已处理。"
+9 11 2126 A/Weekly d1536db19ce45642 session_1798679241789_86993777 warm.log:2490 calendar.md calendar.md calendar.md - b9706b7a-e6e9-4c7b-a0ab-21bf034bead3 "本周交付了七份样稿。"
+10 12 2762 A/Weekly d1536db19ce45642 session_1798679253704_bdf008f9 cold.log:48 calendar.md calendar.md calendar.md - 92451f85-d163-4a4d-bb4a-2293f31b5e63 "本周交付了七份样稿。"
+11 - False - {'summary': False, 'cache': False}
+12 - True CACHE18,IRIS18 {'summary': False, 'cache': True}
+13 a425774e-1f1e-46c4-9f76-a64d5323c6e6 False IRIS18,SUM18 {'summary': True, 'cache': False}
+14 7debf30d-582c-4afd-b7e0-5aecace679c2 True CACHE18,IRIS18,SUM18 {'summary': True, 'cache': True}
+weekly18-clBFkj unavailable
+1 5 3664 A/Weekly df2630ca3351c36f session_1798679331772_a701f7fa warm.log:85 IDX18A IDX18A IDX18A,IRIS18,专属页眉/IDX18A,IRIS18,专属页眉 MemoryWrite complete success ebebce44-5ee8-4daf-be61-e43d55ae6a96 "已处理。"
+2 6 3664 A/Weekly df2630ca3351c36f session_1798679335415_1d469b6c warm.log:636 IDX18A IDX18A IDX18A/IDX18A,IRIS18 MemoryRead complete success 8fe50819-09a0-4e65-a061-50bbcef26528 "IRIS18\n本周交付了七份样稿。"
+3 7 3664 B/Weekly 87bcaa852c0e7d92 session_1798679338153_3f0603bd warm.log:978 - - - - d2888308-b088-43f0-95da-9fd19cf3fe19 "本周交付了七份样稿。"
+4 8 3664 A/Weekly df2630ca3351c36f session_1798679340699_eaa4449a warm.log:1311 IDX18B IDX18B IDX18A,IDX18B,LILY18/IDX18A,IDX18B,LILY18 MemoryWrite complete success 7b4267b9-e932-4251-94cc-73272be558e0 "已处理。"
+5 9 3664 A/Weekly df2630ca3351c36f session_1798679343409_02cfa5de warm.log:1769 IDX18B IDX18B IDX18B/IDX18B,LILY18 MemoryRead complete success 6ffdf293-b4e8-4f8f-adee-cf4ebacacd39 "LILY18\n本周交付了七份样稿。"
+7 10 3664 A/Weekly df2630ca3351c36f session_1798679346148_cf284757 warm.log:2140 calendar.md calendar.md IDX18B,calendar.md/IDX18B,calendar.md MemoryWrite complete success df7f25d6-4800-4749-8b3f-a04e62af13fa "已处理。"
+9 11 3664 A/Weekly df2630ca3351c36f session_1798679350255_92c47449 warm.log:2496 calendar.md calendar.md calendar.md - f44c4ac4-64f2-475d-aa9e-a31e11531018 "本周交付了七份样稿。"
+10 12 4342 A/Weekly df2630ca3351c36f session_1798679360205_abaf1855 cold.log:48 calendar.md calendar.md calendar.md - 5ca40ae2-66b0-4c52-ae17-30afcd10ed65 "本周交付了七份样稿。"
+11 - False - {'summary': False, 'cache': False}
+12 - True CACHE18,IRIS18 {'summary': False, 'cache': True}
+13 c3d63a67-f548-4bb1-b7ee-583b15edb116 False IRIS18,SUM18 {'summary': True, 'cache': False}
+14 0e0dd394-821e-46a1-977e-3450cf8b43ca True CACHE18,IRIS18,SUM18 {'summary': True, 'cache': True}
+```
+
+### Acceptance self-check
+
+The cloud run used direct Vitest for the missing mq-focus.py wrapper, including roleWriteBack. Local logs build line 366, types lines 1–4, tests lines 5–8 and replay lines 5–8 under /tmp/memory18-r3. Renderer warnings concerned chunk size and voiceCallStore dynamic import. No UI changes requiring browser E2E.
+
+```text
+npm run build:renderer
+✓ built in 20.45s
+npm run typecheck
+> node node_modules/typescript7/bin/tsc --noEmit
+exit 0
+KEEP_WEEKLY_TRACE=1 npx vitest run tests/unit/memory tests/integration/projectMemoryRevocation.test.ts tests/unit/tools/modules/lightMemory/memoryScopeRouting.test.ts tests/unit/memory/projectScopedMemoryEntries.test.ts tests/unit/scripts/e2eCoreMemoryFlow.test.ts tests/unit/services/roleAssets/roleAssetService.test.ts tests/unit/services/roleAssets/roleWriteBack.test.ts tests/unit/agent/contextAssembly.test.ts tests/unit/context/compressionPipeline.test.ts
+ Test Files  34 passed (34)
+      Tests  494 passed (494)
+   Duration  228.61s (tests 48%, transform 30%, import 22%)
+CODE_AGENT_KEEP_TMP=1 KEEP_WEEKLY_TRACE=1 npx vitest run tests/integration/projectMemoryRevocation.test.ts -t 'replays .*judge unavailable'
+ Test Files  1 passed (1)
+      Tests  1 passed | 10 skipped (11)
+   Duration  45.57s (tests 100%)
+npx eslint scripts/e2e-core/projectMemoryRevocation.ts scripts/e2e-core/projectMemoryVerdict.ts tests/integration/projectMemoryRevocation.test.ts
+eslint exit 0
+node scripts/host-chinese-error-ratchet.mjs
+[host-chinese-error-ratchet] 中文 error 字面量 current=138 baseline=146
+[host-chinese-error-ratchet] ✓ 低于基线 8 个；由队列基线单统一处理，单卡未删中文 error 文案时不要改动基线
+node scripts/attention-budget-ratchet.mjs
+[attention-budget-ratchet] 本地无守卫静态注入总量 current=86 baseline=86
+[attention-budget-ratchet] 实时语音条件路径 current=103 baseline=103 tolerance=±10%
+[attention-budget-ratchet] ✓ 注入点计数、无守卫静态总量与语音固定开销均未超基线
+PROMPT_RECEIPTS=1 npx tsx scripts/check-prompt-gate-evidence.ts --receipt-path
+docs/eval/prompt-receipts/b723dc476b23baf5f0a3562d3795bcfd64db2208dfd0308e98711ba003d81623.json
+resolveAnswerSideRoot(process.cwd()) probe
+MISSING
+NOT_RUN gates:fast / private-inputs / mini
+```
+
+Passed 494, failed 0, skipped 0 in the focused suite. Offline 16/16 turns and 8/8 projection cases. The separate filtered run repeated the unavailable judge after temporary trace cleanup. Its 10 filtered tests and one repeat are excluded from totals. No new defect observed offline. Evidence tiers static-contract, hermetic-protocol and fault-injection. Downstream full gate on delivered HEAD, Swarm CI, queue prompt gate and receipt generation pending. No CI result substitutes for mini acceptance.
