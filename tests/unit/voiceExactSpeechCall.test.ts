@@ -46,6 +46,7 @@ const harness = vi.hoisted(() => ({
   listeners: new Set<(event: FakeTaskEvent) => void>(),
   observers: new Set<Observer>(),
   backgroundRuns: new Map(),
+  speechKind: 'to_assistant',
   saved: vi.fn(),
   usage: vi.fn(),
   launch: vi.fn(async ({ name }: { name: string }) => {
@@ -102,7 +103,7 @@ vi.mock('../../src/host/model/providers/typesafeProvider', () => ({
       };
     }
     if ('speech_kind' in questions) {
-      return { speech_kind: { choice: 'to_assistant', confidence: 0.95 } };
+      return { speech_kind: { choice: harness.speechKind, confidence: 0.95 } };
     }
     const candidates = (state.candidates ?? {}) as Record<string, { kind: string; label: string }>;
     const entries = Object.entries(candidates);
@@ -266,6 +267,7 @@ async function replay(mode: 'opened' | 'english' | 'stopped' = 'opened') {
   vi.setSystemTime(1798395725035);
   vi.stubEnv('CODE_AGENT_VOICE_EARLY_FIRST_STEP', '1');
   vi.stubEnv('DASHSCOPE_API_KEY', undefined);
+  harness.speechKind = 'to_assistant';
   harness.logs.length = 0;
   harness.saved.mockClear();
   harness.launch.mockClear();
@@ -336,7 +338,16 @@ async function replay(mode: 'opened' | 'english' | 'stopped' = 'opened') {
     console.info(JSON.stringify({ response_id, transcript, injections: injections(), created: events.filter(e => e.type === 'response.created'),
       checks: checks(), audio, captions: captions(), saved: saved(), launches: harness.launch.mock.calls.length }));
   }
-  return { id, answer, checks, audio, captions, saved, injections, prompt, frame, emit, frames, user, line };
+  const playback = () => client.emit('message', Buffer.from(JSON.stringify({ type: 'narration.playback_started', narrationId })), false);
+  const vad = () => {
+    emit('input_audio_buffer.speech_started');
+    const candidate = events.at(-1);
+    if (candidate?.type !== 'speech.started') throw new Error('expected VAD');
+    client.emit('message', Buffer.from(JSON.stringify({
+      type: 'interrupt.playback', candidateId: candidate.candidateId, playing: false, playedMs: 0, queuedMs: 0,
+    })), false);
+  };
+  return { id, vad, playback, answer, checks, audio, captions, saved, injections, prompt, frame, emit, frames, user, line };
 }
 
 it('holds the denial, rejects late audio and releases only the retry', async () => {
@@ -408,6 +419,10 @@ it.each([
   expect(r.audio).toEqual([]);
   expect(r.captions()).toEqual([]);
   expect(r.saved()).toEqual([]);
+  if (kind === 'interrupt') r.user('等等，别说了', 'stop');
+  expect(r.audio).toEqual([]);
+  expect(r.captions()).toEqual([]);
+  expect(r.saved()).toEqual([]);
   expect(r.checks()).toMatchObject([{ outcome }]);
   expect(harness.logs.filter(l => l.msg === 'voice tool output')).toEqual([]);
   expect(r.injections().length).toBe(kind === 'interrupt' ? 1 : 2);
@@ -475,4 +490,42 @@ it.each([
   expect(order).toEqual(['a', '收到', 'b', '收到了。']);
   console.info(JSON.stringify({ workItemId, injected, order }));
   await upstream.close();
+});
+
+it.each(['before create', 'held audio', 'TV verdict'])('resumes after noise during %s and drains the queue', async timing => {
+  const r = await replay();
+  harness.speechKind = 'not_to_assistant';
+  if (timing === 'before create') r.vad();
+  await r.answer('noise', opened, timing !== 'before create');
+  expect(r.audio).toEqual([]);
+  expect(r.captions()).toEqual([]);
+  if (timing === 'TV verdict') r.user('今晚节目预告', 'tv');
+  else r.emit('input_audio_buffer.speech_stopped');
+  await tick(1800);
+  expect(r.audio, 'resume original frames').toEqual(['noise1', 'noise2', 'noise3']);
+  expect(r.captions()).toEqual([opened]);
+  expect(r.saved()).toEqual([opened]);
+  expect(r.checks()).toMatchObject([{ attempt: 1, outcome: 'matched' }]);
+  r.playback();
+  const { offerVoiceQuestion } = await import('../../src/host/services/voice/voiceQuestionBridge');
+  expect(offerVoiceQuestion({
+    id: 'later', sessionId: session, timestamp: Date.now(),
+    questions: [{ header: '报告', question: '选哪份？', options: [
+      { label: '甲', description: '第一份' }, { label: '乙', description: '第二份' },
+    ] }],
+  }, vi.fn())).toBe(true);
+  expect(r.injections()).toEqual([r.prompt, expect.stringContaining('选哪份')]);
+  console.info(JSON.stringify({ timing, audio: r.audio, saved: r.saved(), injections: r.injections(), checks: r.checks() }));
+});
+
+it('unblocks a mismatch retry after empty VAD without a new user turn', async () => {
+  const r = await replay();
+  await r.answer('noise', denial, true);
+  r.user('', 'cough');
+  await tick(1800);
+  expect(r.injections()).toEqual([r.prompt, r.prompt]);
+  expect(r.audio).toEqual([]);
+  await r.answer('retry', opened);
+  expect(r.audio).toEqual(['retry1', 'retry2', 'retry3']);
+  expect(r.saved()).toEqual([opened]);
 });
