@@ -71,7 +71,9 @@ function startScriptedProvider(workspace: string): Promise<{
   let agentTurnCount = 0;
   const server = createServer((request, response) => {
     let body = '';
-    request.on('data', (chunk) => { body += chunk; });
+    // 逐块转字符串会把跨分块边界的汉字解成乱码，误报前缀不一致；按 UTF-8 流解码。
+    request.setEncoding('utf8');
+    request.on('data', (chunk: string) => { body += chunk; });
     request.on('end', () => {
       const parsed = JSON.parse(body) as WireRequest;
       // 非 agent-loop 调用（复杂度判定等 quick-model 探测：无 tools、非流式）：
