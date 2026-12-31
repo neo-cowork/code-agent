@@ -430,9 +430,21 @@ export const SEARCH_SOURCE_CATALOG: SearchSourceCatalogEntry[] = [
 // ============================================================================
 
 /**
+ * 超算互联网 SCNet：用户以动态 custom provider 注册，不进内置 PROVIDER_REGISTRY。
+ * 只作为自动降级链的最后一档；未在 models.providers 配 baseUrl 或没有 key 时跳过。
+ */
+const SCNET_CUSTOM_PROVIDER_ID = 'custom-scnet';
+const SCNET_FALLBACK_MODEL = 'GLM-5.3-Flash';
+const SCNET_FALLBACK_TARGET = {
+  provider: SCNET_CUSTOM_PROVIDER_ID,
+  model: SCNET_FALLBACK_MODEL,
+} as const;
+
+/**
  * 跨 Provider 降级链
  * 当主 Provider 瞬态重试耗尽后，按顺序尝试下一个 Provider
  * Key = 起始 provider, Value = 降级顺序（不含自身）
+ * SCNet 固定挂在每条链末尾，不改变既有条目的相对顺序。
  */
 export const PROVIDER_FALLBACK_CHAIN: Record<string, Array<{ provider: string; model: string }>> = {
   longcat: [
@@ -440,32 +452,39 @@ export const PROVIDER_FALLBACK_CHAIN: Record<string, Array<{ provider: string; m
     { provider: 'openai', model: 'gpt-5.4-mini' },
     { provider: 'moonshot', model: DEFAULT_MODELS.compact },
     { provider: 'deepseek', model: 'deepseek-flash' },
+    SCNET_FALLBACK_TARGET,
   ],
   xiaomi: [
     { provider: 'zhipu', model: 'glm-4.7-flash' },
     { provider: 'openai', model: 'gpt-5.4-mini' },
     { provider: 'moonshot', model: DEFAULT_MODELS.compact },
     { provider: 'deepseek', model: 'deepseek-flash' },
+    SCNET_FALLBACK_TARGET,
   ],
   moonshot: [
     { provider: 'deepseek', model: 'deepseek-flash' },
+    SCNET_FALLBACK_TARGET,
   ],
   deepseek: [
     { provider: 'moonshot', model: DEFAULT_MODELS.compact },
+    SCNET_FALLBACK_TARGET,
   ],
   claude: [
     { provider: 'zhipu', model: 'glm-4.7-flash' },
     { provider: 'openai', model: 'gpt-5.4-mini' },
     { provider: 'moonshot', model: DEFAULT_MODELS.compact },
     { provider: 'deepseek', model: 'deepseek-flash' },
+    SCNET_FALLBACK_TARGET,
   ],
   openai: [
     { provider: 'zhipu', model: 'glm-4.7-flash' },
     { provider: 'moonshot', model: DEFAULT_MODELS.compact },
     { provider: 'deepseek', model: 'deepseek-flash' },
+    SCNET_FALLBACK_TARGET,
   ],
   zhipu: [
     { provider: 'moonshot', model: DEFAULT_MODELS.compact },
     { provider: 'deepseek', model: 'deepseek-flash' },
+    SCNET_FALLBACK_TARGET,
   ],
 };
