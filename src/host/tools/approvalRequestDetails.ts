@@ -107,9 +107,11 @@ export async function decorateApprovalRequest(
   delete permissionRequest.details.calendarApprovalSnapshotFields;
   delete permissionRequest.details.calendarApprovalOriginal;
   if (executionToolName.startsWith('calendar_')) {
-    const { calendarApprovalDetails, calendarUpdateNoChangeError } = await import('./modules/connectors/calendarApprovalDetails');
+    const { calendarApprovalDetails, calendarUpdateMissingStart, calendarUpdateNoChangeError } = await import('./modules/connectors/calendarApprovalDetails');
     const noChangeError = executionToolName === 'calendar_update_event' ? calendarUpdateNoChangeError(params) : null;
     if (noChangeError) return { kind: 'early', result: { success: false, error: noChangeError, metadata: { code: 'INVALID_ARGS' } } };
+    const missingStart = executionToolName === 'calendar_update_event' ? calendarUpdateMissingStart(params) : null;
+    if (missingStart) return { kind: 'early', result: { success: false, ...missingStart, metadata: { code: 'INVALID_ARGS' } } };
     try {
       const enriched = await calendarApprovalDetails(executionToolName, params);
       Object.assign(permissionRequest.details, enriched);

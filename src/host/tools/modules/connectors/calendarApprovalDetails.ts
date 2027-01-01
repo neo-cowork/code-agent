@@ -6,6 +6,8 @@
 //   另带一份改之前的原值（calendarApprovalOriginal），卡片据此显示「旧值 → 新值」。
 // 取不到（未授权、桥不通）就什么都不补，卡片照常出，只是少几行；
 // 改 / 删的目标日程找不到（not_found）则抛出该 CalendarFailure，调用方据此不弹卡、直接把失败还给模型。
+import { getHostConnectorCopy } from '../../../../shared/i18n/hostConnectorCopy';
+import { getHostUiLocale } from '../../../config/hostUiLocale';
 import { getConnectorRegistry } from '../../../connectors';
 import { isCalendarFailure } from '../../../connectors/native/calendar';
 
@@ -18,6 +20,15 @@ export function calendarUpdateNoChangeError(args: Record<string, unknown>): stri
   if (hasChange) return null;
   return 'calendar_update_event changed nothing: pass at least one of title, start_local or start_ms, '
     + 'end_local or end_ms, or location. Unrecognised fields are ignored.';
+}
+
+/** Native update_event refuses an end without a start, so refuse it before anyone is asked to approve it. */
+export function calendarUpdateMissingStart(args: Record<string, unknown>): { error: string; userMessage: string } | null {
+  if (!Number.isFinite(args.end_ms) || Number.isFinite(args.start_ms)) return null;
+  return {
+    error: 'start_ms is required when end_ms is provided',
+    userMessage: getHostConnectorCopy(getHostUiLocale()).calendar.failureDetails.missing_start_for_end,
+  };
 }
 
 export async function calendarApprovalDetails(toolName: string, params: Record<string, unknown>): Promise<Record<string, unknown>> {

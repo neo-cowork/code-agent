@@ -22,6 +22,7 @@ import { resetProtocolRegistry } from '../../../src/host/tools/protocolRegistry'
 import { resetCalendarConnectorReadiness } from '../../../src/host/connectors/native/calendar';
 import { PermissionCard } from '../../../src/renderer/components/PermissionDialog/PermissionCard';
 import { useAppStore } from '../../../src/renderer/stores/appStore';
+import * as hostLocale from '../../../src/host/config/hostUiLocale';
 import type { PermissionRequest } from '../../../src/shared/contract';
 import { useDarwinPlatform } from '../../unit/connectors/fakeCalendarBridge';
 
@@ -118,6 +119,30 @@ describe.each(['zh', 'en'] as const)('calendar update card in %s', (language) =>
     approve(language);
     expect((await result).success).toBe(true);
     expect(invoke.mock.calls[0]).toHaveLength(4);
+    expect(writes()).toEqual([{ op: 'update', eventId: UID, startMs: at(2, 10), endMs: at(2, 10, 20) }]);
+  });
+
+  it('AC-1: an end without a start is refused before any card, so the first card shows the start once and both end times', async () => {
+    seed();
+    useAppStore.setState({ language });
+    vi.spyOn(hostLocale, 'getHostUiLocale').mockReturnValue(language);
+    const requestPermission = vi.fn<ToolExecutorConfig['requestPermission']>().mockResolvedValue(false);
+    const executor = new ToolExecutor({ workingDirectory: os.tmpdir(), requestPermission, forcePermissionHandler: true });
+    executor.setAuditEnabled(false);
+    const refused = await executor.execute('calendar_update_event',
+      { calendar: 'Work', event_uid: UID, end_ms: at(2, 10, 20) }, { sessionId: `end-only-${language}` });
+    expect(requestPermission).not.toHaveBeenCalled();
+    expect(refused).toMatchObject({
+      success: false, error: 'start_ms is required when end_ms is provided', metadata: { code: 'INVALID_ARGS' },
+      userMessage: language === 'zh' ? '修改结束时间时，请同时填写开始时间。' : 'Provide a start time when changing the end time.',
+    });
+    expect(writes()).toEqual([]);
+
+    const { result } = await update(language, { start_ms: at(2, 10), end_ms: at(2, 10, 20) });
+    expect(text('writeback-view-start_ms')).toBe(`2027/01/02 10:00${TOMORROW[language]}`);
+    expect(text('writeback-view-end_ms-old')).toBe('2027/01/02 10:15');
+    approve(language);
+    expect((await result).success).toBe(true);
     expect(writes()).toEqual([{ op: 'update', eventId: UID, startMs: at(2, 10), endMs: at(2, 10, 20) }]);
   });
 
