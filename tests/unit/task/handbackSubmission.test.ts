@@ -576,6 +576,10 @@ describe('handbackSubmission receipts', () => {
         [...typed(), ...makeStep('mcp__cua-driver__get_window_state', WIN9, { output: `- [1] AXSecureTextField = "INV-2041" (${label})` })],
         // A field without a name cannot be named.
         [...typed(), ...makeStep('mcp__cua-driver__get_window_state', WIN9, { output: '- [1] AXTextField = "INV-2041"' })],
+        // The field already held that value before Neo typed it, so the later read does not show Neo's entry.
+        [...readWindow(WIN9, { fieldLabel: label, fieldValue: 'INV-2041' }), ...typed(), ...readWindow(WIN9, { fieldLabel: label, fieldValue: 'INV-2041' })],
+        // The entry was aimed at another numbered element of that window.
+        [...makeStep('mcp__cua-driver__set_value', { ...WIN9, element_index: 5, value: 'INV-2041' }), ...readWindow(WIN9, { fieldLabel: label, fieldValue: 'INV-2041' })],
       ]) {
         for (const source of HELPER_TEXT_SOURCES) {
           const terminal = settle([...before, ...passwordRun()], helperFinalText(source, ENTRY_CLAIMS[locale][1]), locale);
@@ -583,6 +587,15 @@ describe('handbackSubmission receipts', () => {
           expect(JSON.stringify(terminal)).not.toMatch(/发票|invoice|INV-/iu);
         }
       }
+    });
+
+    it('writes the invoice line for an entry aimed at that numbered element', () => {
+      const label = locale === 'zh' ? '发票号' : 'Invoice number';
+      const terminal = settle([
+        ...makeStep('mcp__cua-driver__set_value', { ...WIN9, element_index: 1, value: 'INV-2041' }),
+        ...readWindow(WIN9, { fieldLabel: label, fieldValue: 'INV-2041' }), ...passwordRun(),
+      ], helperFinalText('body', NONSENSE[locale]), locale);
+      expect(terminal.data.sensitiveStepReport).toBe(`${PASSWORD_RECEIPT[locale]}\n\n${INVOICE_LINE[locale]}`);
     });
 
     it('never writes a line for the handed-back field, a password field or a field the hand-back named', () => {

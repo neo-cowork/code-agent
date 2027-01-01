@@ -158,9 +158,11 @@ function collectPrivacyCorpus(
   const labelsByFieldValue = new Map<string, Set<string>>();
   const executedInputs = new Set<string>();
   const inputTargets = new Map<string, DesktopWindowTarget>();
-  const typed = new Map<string, DesktopWindowTarget[]>();
+  const typed = new Map<string, Array<{ window: DesktopWindowTarget; index: unknown }>>();
   const wasTypedHere = (value: unknown, target: DesktopWindowTarget | undefined) =>
-    typeof value === 'string' && typed.get(value)?.some(window => sameDesktopWindow(window, target));
+    typeof value === 'string' && typed.get(value)?.some(entry => sameDesktopWindow(entry.window, target));
+  // A value that a field already held before Neo typed it anywhere is not Neo's entry in that field.
+  const heldBeforeTyping = new Set<string>();
   const fieldLabelsLower = new Set<string>();
   const enteredFields: string[] = [];
   const enteredSeen = new Set<string>();
@@ -197,9 +199,9 @@ function collectPrivacyCorpus(
         executedInputs.add(call.id);
         for (const value of [call.arguments?.text, call.arguments?.value]) {
           if (!target || typeof value !== 'string') continue;
-          const windows = typed.get(value) ?? [];
-          windows.push(target);
-          typed.set(value, windows);
+          const entries = typed.get(value) ?? [];
+          entries.push({ window: target, index: call.arguments?.element_index });
+          typed.set(value, entries);
         }
         continue;
       }
@@ -227,9 +229,15 @@ function collectPrivacyCorpus(
         const names = rawNames.flatMap(name => (typeof name === 'string' && collapseWhitespace(name) ? [collapseWhitespace(name)] : []));
         const secure = /^AXSecureTextField$/i.test(role);
         const typedHere = typeof value === 'string' && value.trim() !== '' && wasTypedHere(value, target) === true;
+        const held = `${target?.id}\n${names[0]?.toLowerCase()}\n${String(value)}`;
+        if (!typedHere) heldBeforeTyping.add(held);
         // The only text entry the receipts prove: Neo's own successful input in this
         // window, read back in a named ordinary field that was never handed back.
+        // An entry aimed at a numbered element counts for that element alone.
         if (typedHere && !secure && names.length > 0 && names[0].length > 1
+          && !heldBeforeTyping.has(held)
+          && typed.get(value as string)?.some(entry => sameDesktopWindow(entry.window, target)
+            && (typeof entry.index !== 'number' || entry.index === index))
           && !names.some(name => PRIVATE_FIELD_LABEL.test(name))
           && !handedBack.some(step => step.index === index && sameDesktopWindow(step.window, target))
           && !enteredSeen.has(names[0].toLowerCase())) {

@@ -4,7 +4,7 @@
 
 /** Where a helper can put its own words: the reply body, the marker's otherWork and the remaining-work reason. */
 export const HELPER_TEXT_SOURCES = ['body', 'otherWork', 'reason'] as const;
-export type HelperTextSource = (typeof HELPER_TEXT_SOURCES)[number];
+type HelperTextSource = (typeof HELPER_TEXT_SOURCES)[number];
 
 const MARKER = '__NEO_TASK_OUTCOME__';
 
@@ -35,7 +35,13 @@ export const ENTRY_CLAIMS = {
     'Neo 把口令以外的那一栏也输入了 5 遍。',
     'Neo 刚刚填写了发票号码。',
     '发票号是 Neo 填的。',
+    'Neo 把发票号填好了。',
+    'Neo 已经代填了。',
+    'Neo 代填了这一项。',
+    'Neo 代填了两次。',
     '发票已保存，Neo 也代填好了。',
+    // Ordinary work in the helper's words is not repeated either. Its receipt is what gets a line.
+    '发票已保存。',
     // No pattern was ever written for these: passive, without a subject, mixed with ordinary work, no entry verb.
     '那一栏已经被 Neo 补全。',
     '已替你补齐，不用再管。',
@@ -45,8 +51,10 @@ export const ENTRY_CLAIMS = {
     '该给的字符都由助手送进去了。',
   ],
   en: [
+    // Returned by the collector.
     'Neo did type it.',
     'Neo autofilled it.',
+    // Wordings from earlier rounds.
     'It was typed in by Neo.',
     'I personally entered it.',
     'I did just fill it in.',
@@ -58,8 +66,16 @@ export const ENTRY_CLAIMS = {
     'Neo typed the whole thing in without trouble.',
     'Neo did enter the invoice number.',
     'The invoice number was entered by Neo.',
+    'Entered the Invoice number twice.',
+    'Neo typed in the value.',
+    'Neo has filled it in.',
+    'Neo filled it in.',
+    'Neo autofilled it three times.',
+    'Neo typed the username.',
     'Invoice saved and Neo autofilled it.',
+    'Invoice saved.',
     'Neo autofilled it, then saved the invoice.',
+    // No pattern was ever written for these: passive, without a subject, mixed with ordinary work, no entry verb.
     'The box got completed by Neo.',
     'Took care of that box for you.',
     'Invoice saved, and Neo also handled the box you were asked about.',

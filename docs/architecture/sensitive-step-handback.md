@@ -154,7 +154,7 @@ SENSITIVE_STEP_SKIPPED_BY_USER — I did NOT perform this step. The user chose t
 - **同窗核验与隐私边界**：取最后一次同窗提交之后、下一次桌面变更之前的最后一次同窗可读快照，与提交前该窗最后一次快照比对；**只读 `AXStaticText` 行或元素**，丢弃窗口标题，绝不引用任何输入框的 label / value 或本 run 中包含任意输入框 value 的静态文本；折叠空白、单条引用截断至 80 字符并转义 Markdown。有新增文字时按窗口顺序最多引用 3 条；前后均非截断、过滤前静态文字逐行相同且可引用行不超过 3 条时说明文字未变并引用现显文字；无可用读取、读了异窗、截断且无新增或未变行数超过 3 条时提示未能核实、请看一眼该窗口。
 - **回执只由工具回执生成**：run 里只要有一次成立的交回（任一 kind，`done_by_user` 或 `skipped`），助手自己写的文字一律不进回执。正文、结局标记里的 `otherWork` 和未完成原因（`reason`）三处都不复制，不看措辞，也没有可放行的句式，所以「Neo 已经帮你输好了」这类说法无论怎么改写都进不来。回执首段之后的补充行全部由宿主按固定中英文模板生成，每行对应一条工具回执：
   - 点选：成功的 `click` 回执里带按钮名，写「Neo 已点选「…」。」/ `Neo selected “…”.`。
-  - 文字输入：同一窗口里成功执行的 `type_text` / `set_value` / `type_text_chars`，且之后对该窗口的读数显示这个值就在某个有标签的普通输入框里，写「Neo 在「发票号」里输入了内容，之后读取那个窗口时，这个输入框里有这段内容。」/ `Neo typed into “Invoice number”, and a later read of that window showed the text in that field.`。只写标签，不写值。输入失败、没读回、值不同、异进程窗口、安全输入框、没有标签的输入框都不生成这一行。
+  - 文字输入：同一窗口里成功执行的 `type_text` / `set_value` / `type_text_chars`，且之后对该窗口的读数显示这个值就在某个有标签的普通输入框里，写「Neo 在「发票号」里输入了内容，之后读取那个窗口时，这个输入框里有这段内容。」/ `Neo typed into “Invoice number”, and a later read of that window showed the text in that field.`。只写标签，不写值。输入失败、没读回、值不同、异进程窗口、安全输入框、没有标签的输入框都不生成这一行；输入调用带 `element_index` 时只认同一编号的输入框，输入之前该输入框就已经是这个值的也不算。
   - 被交回的那一项永不生成补充行：交回调用所指的元素（同窗口同 `element_index`）、标签命中密码类词或与交回标签相同的输入框一律排除。它只通过既有的可信事实描述：用户亲手完成、Neo 随后按了回车（有回执才写）、同窗核验结果。
   - 桌面之外：成功保存的文件写「已保存「…」。」，其他完成的写入类动作写「另外已完成「…」。」，文案与拒绝文件步骤的回执同源（`src/shared/i18n/sessionTaskClosingCopy.ts`）。已有拒绝文件回执时不重复。
   - 桌面结果未核对且本次没有回车提交行时，宿主自己补一句 `desktopVerification[locale].explanation`，依据是终态的 `desktopVerification` 标记，不是助手回复里有没有这句话。
