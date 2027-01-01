@@ -137,7 +137,16 @@ test('点会话回到聊天区，二级页让位', async ({ page, geometrySensor
   const newTaskBtn = page.getByTestId('sidebar-new-task');
   await expect(newTaskBtn).toBeVisible({ timeout: 15_000 });
   await newTaskBtn.click();
-  const activeSession = page.locator('[data-current-session-id]').first();
+  const chat = page.locator('[data-current-session-id]').first();
+  await expect(chat).toBeVisible({ timeout: 15_000 });
+
+  // A new task can be an unlisted draft. Open a listed home and remember its
+  // sidebar row before the secondary page unmounts ChatView.
+  await page.getByTestId('sidebar-capability-roster').click();
+  await page.getByTestId('roster-page').getByRole('button', { name: /万卷/ }).click();
+  await expect(chat).toHaveAttribute('data-current-session-id', /.+/);
+  const home = await chat.getAttribute('data-current-session-id');
+  const activeSession = page.getByTestId(`sidebar-session-${home}`);
   await expect(activeSession).toBeVisible({ timeout: 15_000 });
 
   await page.getByTestId('sidebar-capability-hub').click();
@@ -146,6 +155,7 @@ test('点会话回到聊天区，二级页让位', async ({ page, geometrySensor
 
   // 点的是**当前**会话（switchSession 早退分支）——照样必须回得来
   await activeSession.click();
+  await expect(chat).toHaveAttribute('data-current-session-id', home!);
   await expect(page.getByTestId('capability-hub-page')).toHaveCount(0, { timeout: 10_000 });
   await expect(page.locator('[data-chat-input]')).toBeVisible({ timeout: 10_000 });
 });
