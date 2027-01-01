@@ -6,7 +6,49 @@
 - d00863680b049ccd [①] runtime | "合并的反馈：FB-2179, FB-2239, FB-2361, FB-2364, FB-2380, FB-2381, FB-2458, FB-2601；逐条对照现状，已不复现的写明，仍在的在共用处一次修掉"
 - fec5ccb5485759cf [②] measure | "Expected gain: 同一屏幕/工具/代码路径的 P3 一次修完，不再逐条立单"
 
-## 返修复验（2027-01-01 UTC）
+## PR #5564 中文模板返修（2027-01-01 UTC）
+
+上一版 `4b253eac7410d4715b6f00e618f43e9be4104dc2` 的 [Swarm smoke 53105397297 / 164447426547](https://github.com/neo-cowork/code-agent/actions/runs/53105397297/job/164447426547) 第 26 步 Renderer CJK expanded ratchet 失败。GitHub API 同版检查快照（本节运行 ID 均在 `.reports/p3/cjk/`）ci-old:1–26 共 21 项成功、4 项跳过、1 项失败。六个 Vitest 分片和 Swarm full 成功。smoke-old:25–43 显示普通 CJK 门通过，扩展门后续检查跳过。日志下载返回 403，以下红行来自同一提交本地执行。
+
+修复提交 `d16cb43d7b1d518e69c6c97cada6c784fc0b3a7b`。仅在 `src/renderer/i18n/envAssist.ts:42,106` 增加中英文模板，`src/renderer/components/PermissionDialog/WritebackFields.tsx:84–94,240` 使用现有 interpolate。日期计算、编辑态、测试、基线和容差均未改动。
+
+|输入与预期|实测和原始行号|
+|---|---|
+|原组件含全角括号，基线允许新增 0 条|旧版 red:3 命中 1 条，退出 1。移入词典后 green:17,20 两门均退出 0|
+|纽约 2026-03-07 23:30，3 月 6–10 日每天 15:00 / 16:00 两行，横跨夏令时|unit:4–5，中文两行依次无后缀、（今天）、（明天）、（后天）、无后缀。英文两行依次无后缀、` (today)`、` (tomorrow)`、` (in 2 days)`、无后缀。20 个字段全部精确匹配，断言见 tests/renderer/components/permissionCard.writebackEdit.test.tsx:187–213|
+|真实组件、审批编辑和提醒更新回归|unit:109–110,326–327 三文件 95 通过、0 失败、0 跳过|
+|类型、静态规则及文案门|types:5、eslint:1、check-copy:7、check-design-system:65、host-chinese-error-ratchet:4、attention-budget-ratchet:4 均通过|
+|重建 web 和 renderer，日历审批中英文、亮暗快照与完整浏览器套件|swarm:2405,2533,2767,2785,2831 全部 34 项首轮通过，0 失败、0 跳过。2835 的 axe 记录单列，39 次扫描有 5 类、503 个节点命中|
+
+```sh
+node scripts/ci/renderer-cjk-expanded-ratchet.mjs
+npm run lint:renderer-cjk-literal-ratchet
+TZ=America/New_York npx vitest run tests/renderer/components/permissionCard.writebackEdit.test.tsx tests/renderer/components/permissionCard.reminderUpdate.test.tsx tests/renderer/components/envAssistCard.test.tsx --reporter=verbose
+GOMAXPROCS=2 npm run typecheck
+npx eslint src/renderer/components/PermissionDialog/WritebackFields.tsx src/renderer/i18n/envAssist.ts
+# 使用下节已验证的 Chromium 148 与 Liberation Sans 2.1.5 环境
+npm run verify:browser-runtime && npm run test:swarm:e2e
+```
+
+```text
+[renderer-cjk-expanded-ratchet] ✗ src/renderer/components/PermissionDialog/WritebackFields.tsx:93:32 [formattedDatetime] `${absolute}（${relative}）` current=1 > baseline=0 请移入 src/renderer/i18n/
+[renderer-cjk-literal-ratchet] ✓ 等于基线，通过（未新增）
+[renderer-cjk-expanded-ratchet] ✓ 30 条与基线一致
+ ✓ tests/renderer/components/permissionCard.writebackEdit.test.tsx > PermissionCard · mail_send 改一改再发 > labels both local calendar rows across spring DST (zh) 255ms
+ ✓ tests/renderer/components/permissionCard.writebackEdit.test.tsx > PermissionCard · mail_send 改一改再发 > labels both local calendar rows across spring DST (en) 271ms
+ Test Files  3 passed (3)
+      Tests  95 passed (95)
+  ✓  17 [chromium] › tests/e2e/permission-allowlist.spec.ts:264:3 › 日历审批预览双语本地化且有 title 时隐藏 UID + 多行 delegate_session 不丢行 · zh (11.8s)
+  ✓  19 [chromium] › tests/e2e/permission-allowlist.spec.ts:264:3 › 日历审批预览双语本地化且有 title 时隐藏 UID + 多行 delegate_session 不丢行 · en (16.9s)
+  ✓  30 [chromium] › tests/e2e/visual-shotbase.spec.ts:165:3 › 危险命令审批卡 · light (39.1s)
+  ✓  31 [chromium] › tests/e2e/visual-shotbase.spec.ts:165:3 › 危险命令审批卡 · dark (41.5s)
+  34 passed (18.4m)
+Scans: 39; rules with violations: 5; violating nodes: 503.
+```
+
+本轮不重复启动 mini。私有 gates:fast 和②③④由 mini 办理，结果须绑定最新交付版本。上版 CI 仅用于失败归因，新 HEAD 以新运行的各 job 为准。
+
+## 首次返修复验（2027-01-01 UTC）
 
 复验提交 `6a213678adca57e1001b47a9291f3f6e38d86997`。本轮仅更新本文。复验运行 ID 对应本机 `.reports/p3/rework/<ID>`。下文的初次失败保留作对照。
 
@@ -307,7 +349,7 @@ FONTCONFIG_FILE="$PWD/.reports/p3/fonts.conf" E2E_SKIP_BUILD=1 E2E_DISABLE_VIDEO
 
 ## Acceptance self-check
 
-- [x] 公开检查已通过，浏览器 33 通过、1 重试通过。私有输入与真机验收待补。
+- [x] 最新本地公开检查已通过，浏览器 34 项首轮通过。私有输入与真机验收待补。
 
 - [x] ① 八项逐条核对，FB-2601 仅模拟覆盖。原生限制见上。
 - [ ] ② 迟授权真实回复与增益。
