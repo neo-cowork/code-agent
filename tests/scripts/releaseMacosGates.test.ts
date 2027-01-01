@@ -1180,6 +1180,9 @@ describe('macOS release fail-closed gates', () => {
     // （release.yml 的 "Fetch sidecars (windows-msvc)" / "Prepare bundled Node"）。
     // 增删任何一项都要连带核对那一步，别只改这里让门变绿。
     const WINDOWS_SIDECARS = [
+      '../scripts/xlwings_bridge.py',
+      '../scripts/excel_recalc.py',
+      '../scripts/pdf_tools.py',
       '../scripts/pii/gliner_onnx_runner.py',
       '../scripts/pii/setup-gliner-pii.mjs',
       '../scripts/rtk.exe',

@@ -177,7 +177,7 @@ async function writeRuntimeNotice(next: EnvAssistNotice, options: { retry?: bool
   watchOfflineRuntimeCard(next);
 }
 
-interface Follower { notice: EnvAssistNotice; changedAt: number; writeFailed?: boolean }
+interface Follower { notice: EnvAssistNotice; changedAt: number; writes: { failed: boolean } }
 const followers = new Map<string, Follower>();
 let tick: ReturnType<typeof setTimeout> | undefined;
 let stallTimer: ReturnType<typeof setTimeout> | undefined;
@@ -193,17 +193,18 @@ function kickInstall(reason: string): void {
   );
 }
 
-async function tryCardWrite(follower: Follower, next: EnvAssistNotice): Promise<boolean> {
+async function writeBackgroundNotice(follower: Follower, next: EnvAssistNotice): Promise<boolean> {
   try {
     await writeRuntimeNotice(next);
+    follower.writes.failed = false;
     return true;
   } catch (error) {
-    if (!follower.writeFailed) {
+    if (!follower.writes.failed) {
       logger.warn('Runtime card write failed', {
         reason: 'write_failed', noticeId: next.id, phase: next.phase,
         error: error instanceof Error ? error.message : String(error),
       });
-      follower.writeFailed = true;
+      follower.writes.failed = true;
     }
     return false;
   }
@@ -221,7 +222,7 @@ async function stallOut(): Promise<void> {
     const { notice, changedAt } = follower;
     const target = notice.target?.id ?? RUNTIME_TARGET;
     logger.warn('LibreOffice install made no progress; asking the user', { noticeId: notice.id, stallMs: ENV_RESUME_RUNTIME_STALL_MS, since: changedAt });
-    await tryCardWrite(follower, {
+    await writeBackgroundNotice(follower, {
       ...notice, phase: 'needs_user', sentenceKey: `env.sentence.${target}Stalled`, action: { kind: 'recheck', labelKey: `env.retry.${target}` },
       progress: undefined, sentenceParams: undefined, updatedAt: Date.now(),
     });
@@ -245,16 +246,16 @@ async function publishTick(): Promise<void> {
     // An install that died with its process (kill -9 mid-download): a card still waiting is the user asking for it again.
     if (state.phase === 'missing' && !kickRequested) { kickRequested = true; kickInstall('card_still_waiting'); }
     for (const [id, follower] of [...followers]) {
+      if (followers.get(id) !== follower) continue;
       const { notice } = follower;
       const next = nextCopy(notice, { now, state });
-      if (followers.get(id) !== follower) continue;
       if (next.phase === 'fixing' && next.progress?.percent === notice.progress?.percent) continue;
-      // Only a committed copy advances the cursor or renews the stall window.
-      if (!await tryCardWrite(follower, next)) continue;
-      if (followers.get(id) !== follower) continue; // stalled or replaced during the write
-      if (next.phase !== 'fixing') followers.delete(id);
-      else {
-        followers.set(id, { notice: next, changedAt: now });
+      // Keep the last saved copy and the existing stall deadline on failure.
+      if (!await writeBackgroundNotice(follower, next) || followers.get(id) !== follower) continue;
+      if (next.phase !== 'fixing') {
+        followers.delete(id);
+      } else {
+        followers.set(id, { notice: next, changedAt: now, writes: follower.writes });
         rearmStall();
       }
     }
@@ -274,7 +275,9 @@ function scheduleTick(): void {
 /** Keep a "preparing" card current while the install runs. Idempotent per card. */
 export function followRuntimeInstall(notice: EnvAssistNotice): void {
   if (notice.phase !== 'fixing') return;
-  followers.set(notice.id, { notice, changedAt: Date.now() });
+  // A re-follow can replace the card while its previous write is still pending.
+  const previous = followers.get(notice.id);
+  followers.set(notice.id, { notice, changedAt: Date.now(), writes: previous?.writes ?? { failed: false } });
   if (!stallTimer) rearmStall();
   if (tick === undefined && !publishing) {
     scheduleTick();
