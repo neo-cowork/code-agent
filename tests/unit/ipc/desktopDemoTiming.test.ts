@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { desktopDemoRoutes as routes } from '../../../src/host/ipc/workspaceDesktopDemo.ipc';
+import { synthesizeDemo } from '../../../src/host/services/surfaceExecution/demoDraft';
 import { confirmSkillDraft } from '../../../src/host/services/skills/skillDraftQueue';
 import type { DesktopSnapshot } from '../../../src/shared/contract/desktopDemo';
 import type { DemoDraft } from '../../../src/shared/contract/demoDraft';
@@ -35,12 +36,26 @@ const save = [panel, { ...next, copy: 'copy.xlsx' }];
 const closing = { ...panel, detached: true };
 const unknown = { event: 'AXFocusedWindowChanged', front: { AXRole: 'AXWindow' } };
 const stop = { op: 'stop', recordingId: 'fixture' };
-const cell = { kind: 'cell', address: 'E2', sheet: '销售明细', value: '85' };
-const sheet = { kind: 'sheet', sheet: '汇总' };
-const copy = { kind: 'copy', fileName: 'copy.xlsx' };
+const cell = { kind: 'cell' as const, address: 'E2', sheet: '销售明细', value: '85' };
+const sheet = { kind: 'sheet' as const, sheet: '汇总' };
+const copy = { kind: 'copy' as const, fileName: 'copy.xlsx' };
 const clean = { steps: [cell], gaps: [] };
 
-describe.runIf(process.platform === 'darwin')('Excel AX timing', () => {
+it('preserves Excel targets and flags a missed switch in the host draft', () => {
+  const source = { appId: 'com.microsoft.Excel', fileName: 'report.xlsx' } as const;
+  const complete = synthesizeDemo({ source, steps: [cell, sheet, copy], gaps: [] }, 'en');
+  expect(complete.hasGaps).toBeFalsy();
+  expect(complete.steps).toMatchObject([
+    { kind: 'cell', desktopTarget: { sheet: '销售明细', address: 'E2' }, value: { candidate: '85' } },
+    { kind: 'sheet', desktopTarget: { sheet: '汇总' } },
+    { kind: 'copy', desktopTarget: { fileName: 'copy.xlsx' } },
+  ]);
+  const incomplete = synthesizeDemo({ source, steps: [cell, copy], gaps: ['unknown-sheet'] }, 'en');
+  expect(incomplete.hasGaps).toBe(true);
+  expect(incomplete.steps.map(step => step.kind)).toEqual(['cell', 'copy']);
+});
+
+if (process.platform === 'darwin') describe('Excel AX timing', () => {
   let root: string;
   const replay = (events: unknown[]) => {
     const result = JSON.parse(execFileSync(join(root, 'replay'), {
