@@ -128,9 +128,76 @@ export function detectVoiceReceptionAmbiguity(text: string): VoiceReceptionAmbig
   return undefined;
 }
 
-export function buildVoiceTurnPrompt(latest: string): string | undefined {
+type ControlMood = 'order' | 'denied' | 'unclear';
+interface VoiceControl {
+  stopBlocked: boolean;
+  reply?: 'denied' | 'unclear';
+  order?: string;
+  status: boolean;
+}
+
+const controlVerb = /(停掉|停止|取消|终止|中止|停)|改成|改为|调整为?|补充|追加/u;
+
+function controlMood(prefix: string, clause: string): ControlMood {
+  if (/(?:他|她|对方|别人|有人|刚才|之前|听|没|没有)说|如果|假如|假设|要是|是否|是不是|有没有|为什么|为何|怎么|何时|什么时候/u.test(prefix)) return 'denied';
+  if (/(?:能不能|可不可以|要不要|能否)/u.test(prefix)) return 'unclear';
+  const negatives = prefix.match(/不要|不用|无需|不必|不许|不能|禁止|别|勿|没|不/gu);
+  if (negatives) return negatives.length > 1 ? 'unclear' : 'denied';
+  if (/(?:能|可以)(?:请你)?帮我/u.test(prefix) && /吗[？?]?$/u.test(clause)) return 'order';
+  if (/(?:吗|么|呢|没有|了没|对吧|[？?])$/u.test(clause)) return 'denied';
+  return 'order';
+}
+
+const statusQuestion = /进度|怎么样|怎样了|什么状态|好了吗|做完了吗/u;
+
+function independentRequest(clause: string): boolean {
+  if (/^(?:请|麻烦你)?(?:继续|接着|照常|照旧|谢谢|辛苦|好的|不用|不要|别)/u.test(clause)) return false;
+  return /帮我|给我|查|搜|写|生成|制作|打开|创建|派发|调用|使用|翻译|安排|提醒|发给|整理|预订/u.test(clause);
+}
+
+export function judgeVoiceControl(text: string): VoiceControl {
+  const result: VoiceControl = { stopBlocked: false, status: false };
+  if (!controlVerb.test(text)) return result;
+  // Keep question marks for mood. ASR may omit the break before a
+  // correction or between a denied stop and a fresh change instruction.
+  const clauses = text.trim()
+    .replace(/^(不是[^，,。！？?]+?)是(?=停|取消|终止|中止)/u, '$1，是')
+    .replace(/(停掉|停止|取消|终止|中止|停)(?=改成|改为|调整|追加|补充)/gu, '$1，')
+    .replace(/(说)[，,:：]\s*(?=停|取消|终止|中止|改|调整|追加|补充)/gu, '$1')
+    .split(/[，,。！!；;、\n]+|(?<=[？?])|但是|不过|然而|而是/u);
+  let stopOrder = false;
+  let anotherRequest = false;
+  let held: VoiceControl['reply'];
+  for (const raw of clauses) {
+    const clause = raw.replace(/\s+/gu, '');
+    const verb = controlVerb.exec(clause);
+    if (!verb) {
+      if (statusQuestion.test(clause)) result.status = true;
+      else if (independentRequest(clause)) anotherRequest = true;
+      continue;
+    }
+    const mood = controlMood(clause.slice(0, verb.index), clause);
+    if (mood === 'order') {
+      result.order ??= raw.trim();
+      if (verb[1]) stopOrder = true;
+    } else {
+      if (verb[1]) result.stopBlocked = true;
+      if (held !== 'unclear') held = mood;
+    }
+  }
+  if (stopOrder) result.stopBlocked = false;
+  if (!anotherRequest && !result.order && held) result.reply = held;
+  return result;
+}
+
+export function voiceControlReply(reply: 'denied' | 'unclear'): string {
+  return reply === 'unclear' ? '只问一个简短问题，确认用户的意图。' : '只回答用户，不追问。需要核实进度时可调用 task_status。';
+}
+
+export function buildVoiceTurnPrompt(latest: string, control = judgeVoiceControl(latest)): string | undefined {
   const text = latest.trim();
   if (!text) return undefined;
+  if (control.reply) return '用户最新一句话：' + text + '\n本轮不得停止、改动或新建任务。' + voiceControlReply(control.reply);
   const base = `只回应并严格执行用户最新一句话，不要继续被取消回复的目标或内容。\n用户最新一句话：${text}`;
   if (!detectVoiceReceptionAmbiguity(text)) return base;
   return `${base}\n接待信号：这句命中高歧义截断形态，可能没说完或存在多个合理任务。`
@@ -162,11 +229,15 @@ function explicitTarget(prefix: string): string | undefined {
  * Qwen Omni Realtime 的 tool_choice 只支持 auto/none，无法用 required 约束控制轮。
  * 明确的改项、状态和取消语句在 Host 侧直接落到窄工具；只有已绑定说话轮的单一网址命令可以直接派新任务。
  */
-export function resolveVoiceActionRoute(text: string, utteranceId?: string): VoiceActionRoute | undefined {
-  const normalized = text.trim().toLowerCase().replace(/[\s_-]+/g, '');
+export function resolveVoiceActionRoute(text: string, utteranceId?: string, control = judgeVoiceControl(text)): VoiceActionRoute | undefined {
+  if (!control.order && controlVerb.test(text)) {
+    return control.status ? { toolName: 'task_status', rawArguments: '{}' } : undefined;
+  }
+  const instruction = control.order ?? text.trim();
+  const normalized = instruction.toLowerCase().replace(/[\s_-]+/g, '');
   if (!normalized) return undefined;
 
-  const url = utteranceId && explicitVoiceWebOpen(text);
+  const url = !control.order && utteranceId && explicitVoiceWebOpen(text);
   if (url) {
     const copy = VOICE_WEB_OPEN[getHostUiLocale()];
     return {
@@ -183,11 +254,12 @@ export function resolveVoiceActionRoute(text: string, utteranceId?: string): Voi
 
   const steer = /^(.*?)(?:那件|这件|任务|活).{0,16}(?:继续)?(?:改成|改为|调整为|补充|追加)/u.exec(normalized)
     ?? /^(.*?)(?:继续|顺便|再).{0,8}(?:改成|改为|调整|补充|追加)/u.exec(normalized);
-  if (steer) {
-    const target = explicitTarget(steer[1] ?? '');
+  // Bare redirect after a denied stop has no implicit target.
+  if (steer || (control.stopBlocked && /^(?:改成|改为|调整|补充|追加)/u.test(normalized))) {
+    const target = explicitTarget(steer?.[1] ?? '');
     return {
       toolName: 'steer_task',
-      rawArguments: JSON.stringify({ instruction: text.trim(), ...(target ? { target } : {}) }),
+      rawArguments: JSON.stringify({ instruction, ...(target ? { target } : {}) }),
     };
   }
 
@@ -195,7 +267,7 @@ export function resolveVoiceActionRoute(text: string, utteranceId?: string): Voi
     return { toolName: 'task_status', rawArguments: '{}' };
   }
 
-  const cancel = /(?:停掉|停止|取消)(.*)$/u.exec(normalized);
+  const cancel = /(?:停掉|停止|取消|终止|中止|停)(.*)$/u.exec(normalized);
   if (cancel && /(?:一个|这件|那件|任务|活)/u.test(cancel[1] ?? '')) {
     const target = explicitTarget((cancel[1] ?? '').replace(/^(?:一个|这件|那件)/u, '').replace(/(?:任务|活)$/u, ''));
     return { toolName: 'cancel_task', rawArguments: JSON.stringify(target ? { target } : {}) };
@@ -204,8 +276,9 @@ export function resolveVoiceActionRoute(text: string, utteranceId?: string): Voi
   return undefined;
 }
 
-export function requiresVoiceActionTool(text: string): boolean {
-  if (resolveVoiceActionRoute(text)) return true;
+export function requiresVoiceActionTool(text: string, control = judgeVoiceControl(text)): boolean {
+  if (resolveVoiceActionRoute(text, undefined, control)) return true;
+  if (control.reply) return false;
   const normalized = text.trim().toLowerCase().replace(/[\s_-]+/g, '');
   if (!normalized) return false;
   // 这里匹配的是 normalized 形态（已去掉空格/下划线/连字符并小写），所以工具改名时
