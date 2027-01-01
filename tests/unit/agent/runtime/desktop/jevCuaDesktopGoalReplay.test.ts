@@ -640,3 +640,38 @@ if (useModels) {
     }
   }, 120_000);
 }
+
+const searchLine = '在文末追加一行。点击搜索框，输入这一行：活动安排.txt';
+const destinationCases = [
+  ['reported query', searchLine],
+  ['next row', '在文末追加一行。点击搜索框。\n输入这一行：「周三交报告」'],
+  ['quoted query', '在文末追加一行。点击搜索框；键入这一行“周三交报告”'],
+  ['malformed query', '在文末追加一行。点击搜索框，输入这一行：「周三交报告'],
+  ['malformed body', '在文末追加一行。回到正文，输入这一行：「周三交报告'],
+  ['query containing instructions', '在文末追加一行。点击搜索框，输入这一行：在文末追加「甲」'],
+];
+
+it.each(destinationCases)('RR273 destination %s without source', async (_name, task) => {
+  expectMissing(await runFixture('RR273', { task, mockJudge: true }));
+});
+
+it.each(destinationCases)('RR273 destination %s with source', async (_name, task) => {
+  expectAppend(await runFixture('RR273', { task, source: true, mockJudge: true }), rrLine);
+});
+
+it.each([
+  ['filename as body', '在文末追加一行。点击正文，输入这一行：活动安排.txt', '活动安排.txt'],
+  ['return after search', searchLine + '\n回到正文，输入这一行：周三交报告。', '周三交报告。'],
+  ['same row return', '在文末追加一行。点击搜索框，输入这一行「甲」。点击正文，输入「乙」。', '乙'],
+])('RR273 destination %s', async (_name, task, line) => {
+  expectAppend(await runFixture('RR273', { task, mockJudge: true }), line);
+});
+
+it('RR273 destination search alone stays on the ordinary route', async () => {
+  const task = '点击搜索框，输入这一行：活动安排.txt';
+  const { driver, payload, quickType } = await runFixture('RR273', { task, mockJudge: true, fault: 'ambiguous' });
+  expect(quickType).toHaveBeenCalledTimes(1);
+  expect(driver.approvals).toHaveLength(1);
+  expect(driver.actions).toHaveLength(1);
+  expect(payload.verified_outcome).not.toBe('document_append');
+});
