@@ -174,7 +174,7 @@ static void answer(NSDictionary *args, NSDictionary *result) {
     NSDictionary *_edit;
     NSMutableArray *_steps, *_gaps;
     NSTimeInterval _deadline, _lastRead, _silence, _saveUntil, _returnUntil;
-    BOOL _zh, _readLogged, _doubt, _starting, _returnedToCell, _moved, _liveMoved, _gridSeen;
+    BOOL _zh, _readLogged, _doubt, _starting, _returnedToCell, _moved, _liveMoved, _gridSeen, _settleVerified;
     NSTimeInterval _retryUntil, _settleUntil;
     // Main-thread only
     NSPanel *_panel;
@@ -563,6 +563,7 @@ static BOOL mayBeEditor(id node) {
         if (_edit || _doubt) [self noteGap:_doubt ? @"value-in-doubt" : @"unfinished-entry" event:event role:role];
         [self resetInputKeepingSheet:YES];
         _file = file;
+        _settleVerified = NO;
         _settleUntil = now() + copySettleLimit;
         [_steps addObject:@{@"kind":@"copy", @"fileName":basenameOf(file)}];
         [self display];
@@ -602,16 +603,22 @@ static BOOL mayBeEditor(id node) {
     BOOL settling = _settleUntil && now() < _settleUntil;
     BOOL owned = front && [self owns:front panel:&panel] && !readFailed;
     if (_settleUntil && !owned) {
+        // After a verified return, a transient AX failure gets the usual bounded retry.
+        BOOL retry = !settling && _settleVerified && readFailed;
         NSString *url = text(front, @"AXDocument");
-        if (settling && (!url.length || [url isEqual:_file])) {
-            if (_edit || mayBeEditor(node) || [text(node, @"AXRole") isEqual:@"AXLayoutArea"])
-                [self unreadable:node event:event];
+        if ((settling || retry) && (!url.length || [url isEqual:_file])) {
+            if (retry) _settleUntil = 0;
+            _settleVerified = NO;
+            // Ignore a known grid returning from Save. Keep uncertainty for other grids and edits.
+            if (retry || _edit || mayBeEditor(node) || [text(node, @"AXRole") isEqual:@"AXLayoutArea"])
+                [self unreadable:(!nodeUnreadable && [self focusedOnSheet:node]) ? nil : node event:event];
             return;
         }
         [self trace:@"front" reason:url.length ? @"other-window" : @"unidentified" event:event role:text(front, @"AXRole")];
         [self end:@"left-window"];
         return;
     }
+    _settleVerified = settling && owned;
     if (!settling) _settleUntil = 0;
     if (!front || readFailed) {
         NSArray *windows = attr(_app, @"AXWindows");

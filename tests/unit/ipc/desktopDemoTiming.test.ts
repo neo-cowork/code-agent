@@ -163,6 +163,28 @@ describe.runIf(process.platform === 'darwin')('Excel AX timing', () => {
   });
 
   const tick = { event: 'check', wait: 0.2 };
+  const saved = [initial, panel, { ...grid, copy: 'copy.xlsx' }];
+  it('ignores a verified same-sheet grid behind a temporarily unknown front after copy', () => {
+    for (const event of [{ ...grid, front: unknown.front }, { ...grid, appFailure: 'AXFocusedWindow' }]) {
+      expect(replay([...saved, event, { ...tick, restore: true }, stop]).reply)
+        .toMatchObject({ reason: 'done', steps: [copy], gaps: [] });
+    }
+    for (const event of [next, { ...grid, foreign: true }, { ...grid, node: { ...grid.node, failure: 'AXDescription' } }]) {
+      expect(replay([...saved, { ...event, front: unknown.front }, { ...tick, restore: true }, stop]).gaps)
+        .toEqual(['unknown-sheet']);
+    }
+  });
+  it('retries a transient front read at expiry after the workbook returned', () => {
+    const recovered = [...saved, unknown, { ...tick, restore: true, wait: 1.9 }];
+    for (const failure of [{ appFailure: 'AXFocusedWindow' }, { frontPanel: { ...panel.node, failure: 'AXParent' } }]) {
+      const busy = { ...tick, ...failure };
+      expect(replay([...recovered, busy, { ...tick, restore: true }, next, stop]).reply)
+        .toMatchObject({ reason: 'done', steps: [copy, sheet], gaps: [] });
+      expect(replay([...recovered, busy, { ...busy, wait: 5.1 }]).reason).toBe('interrupted');
+    }
+    expect(replay([...recovered, { ...unknown, wait: 0.2 }]).reason).toBe('left-window');
+    expect(replay([...saved, unknown, { ...tick, wait: 2.1 }]).reason).toBe('left-window');
+  });
   it('G1 preserves held edits across read failures and subsequent typing', () => {
     const editor90 = { ...editor, node: { ...editor.node, AXValue: '90' } };
     const move4 = { ...move, node: { ...move.node, AXValue: 'E4' } };
