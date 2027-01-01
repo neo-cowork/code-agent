@@ -310,7 +310,7 @@ export function resolveVoiceActionRoute(text: string, utteranceId?: string, cont
   }
 
   const cancel = /(?:停掉|停止|取消|终止|中止|停)(.*)$/u.exec(normalized);
-  if (cancel && /^(?:一个|这件|那件)|(?:任务|活)(?:吧|啊|了|吗)?[？?]?$/u.test(cancel[1])) {
+  if (cancel && /^(?:一个|这件|那件)|任务|活(?:吧|啊|了|吗)?[？?]?$/u.test(cancel[1])) {
     const name = cancel[1].replace(/^(?:一个|这件|那件)/u, '').replace(/(?:任务|活)$/u, '');
     const target = explicitTarget(name);
     if (name && !target) return undefined;
