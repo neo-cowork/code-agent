@@ -161,3 +161,21 @@ npm error A complete log of this run can be found in: ~/.npm/_logs/2027-01-01T06
 exit=1
 + git grep -F @ui-tars/sdk -- package.json package-lock.json src scripts tests
 exit=1
+R3 cold install and audit
+cold f686e46ed411bc7356cddc64e17319091fcf693a 2027-01-01T13:21:18Z
++ npm ci --ignore-scripts --cache <empty>
+
+added 1307 packages in 19s
+exit=0
++ npm audit --omit=dev --json --registry=https://registry.npmjs.org
+exit=0
+{"info":0,"low":0,"moderate":0,"high":0,"critical":0,"total":0}
++ npm audit  --json --registry=https://registry.npmjs.org
+exit=1
+{"info":0,"low":9,"moderate":31,"high":0,"critical":0,"total":40}
++ npm audit --audit-level=high --json --registry=https://registry.npmjs.org
+exit=0
+{"info":0,"low":9,"moderate":31,"high":0,"critical":0,"total":40}
++ npm audit --omit=dev --audit-level=high --json --registry=https://registry.npmjs.org
+exit=0
+{"info":0,"low":0,"moderate":0,"high":0,"critical":0,"total":0}

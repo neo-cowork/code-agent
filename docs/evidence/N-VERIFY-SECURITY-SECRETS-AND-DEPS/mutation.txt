@@ -911,3 +911,1334 @@ npm error 404 Note that you can also install from a
 npm error 404 tarball, folder, http url, or git url.
 npm error A complete log of this run can be found in: /tmp/tmpwfgrsbcv/cache/_logs/2027-01-01T06_47_40_183Z-debug-0.log
 exit=1
+R3 CI red lines before the fixes
+CI run https://github.com/neo-cowork/code-agent/actions/runs/53103346560 head 4c2cc153ce8e1d192ac1cd5ba3ec76f0562ef4cc
+-- Swarm smoke job 164441115556
+[agent-event-schema-gate] ✗ schema drift at byte 34909; run node scripts/ci/agent-event-schema-gate.mjs --write
+-- Swarm full job 164441591492
+ Test Files  2 passed (2)
+      Tests  55 passed (55)
+[WebServer]   ✗ web: Build failed with 1 error:
+[WebServer] node_modules/unzipper/lib/Open/index.js:98:60: ERROR: Could not resolve "@aws-sdk/client-s3"
+-- shard 1 job 164441591559
+ FAIL  tests/unit/session/sessionEventService.reopen.test.ts > SessionEventService database handle lifecycle > writes events through the bundled web run entry (initial run, 1st retry)
+node_modules/unzipper/lib/Open/index.js:98:60: ERROR: Could not resolve "@aws-sdk/client-s3"
+ Test Files  1 failed | 915 passed | 3 skipped (919)
+      Tests  1 failed | 10898 passed | 38 skipped (10937)
+-- shard 2 job 164441591496
+ FAIL  tests/integration/web/projectTrustConfirmResend.test.ts [ tests/integration/web/projectTrustConfirmResend.test.ts ]
+node_modules/unzipper/lib/Open/index.js:98:60: ERROR: Could not resolve "@aws-sdk/client-s3"
+ FAIL  tests/integration/web/ptcRequests.test.ts > preserves the closed desktop request byte for byte at HTTP egress in shadow mode (initial run, 1st retry)
+ FAIL  tests/integration/web/ptcRequests.test.ts > preserves the closed web request byte for byte at HTTP egress in shadow mode (initial run, 1st retry)
+ FAIL  tests/integration/web/ptcRequests.test.ts > preserves the closed chat request byte for byte at HTTP egress in shadow mode (initial run, 1st retry)
+ FAIL  tests/integration/web/ptcRequests.test.ts > preserves the closed run request byte for byte at HTTP egress in shadow mode (initial run, 1st retry)
+ FAIL  tests/integration/web/ptcRequests.test.ts > preserves the closed role request byte for byte at HTTP egress in shadow mode (initial run, 1st retry)
+ FAIL  tests/integration/web/ptcRequests.test.ts > preserves the closed strict request byte for byte at HTTP egress in shadow mode (initial run, 1st retry)
+ FAIL  tests/integration/web/ptcRequests.test.ts > preserves the closed guest request byte for byte at HTTP egress in shadow mode (initial run, 1st retry)
+ FAIL  tests/integration/web/ptcRequests.test.ts > preserves the closed background request byte for byte at HTTP egress in shadow mode (initial run, 1st retry)
+ FAIL  tests/unit/ipc/desktopReplay.test.ts > works on a copy under another name, reads the saved file back, and only then runs on another workbook (initial run, 1st retry)
+ FAIL  tests/unit/ipc/desktopReplay.test.ts > takes the text of each value marked ask from the run, and refuses a formula or nothing at all (initial run, 1st retry)
+ FAIL  tests/unit/ipc/desktopReplay.test.ts > lists the xlsx files of the conversation folder by name, and takes a listed name as the workbook (initial run, 1st retry)
+ FAIL  tests/unit/ipc/desktopReplay.test.ts > accepts a regular .xlsx file and nothing else (initial run, 1st retry)
+Error: Cannot access file <tmp>/excel-replay/conversation/sales.xlsx
+ FAIL  tests/unit/ipc/desktopReplay.test.ts > takes a name as a file of the conversation folder only, and a path only when it is a full one (initial run, 1st retry)
+ FAIL  tests/unit/ipc/desktopReplay.test.ts > stops at the step where another window is in front and applies nothing after it (initial run, 1st retry)
+ FAIL  tests/unit/ipc/desktopReplay.test.ts > does not open the copy while Excel already has a workbook of that name (initial run, 1st retry)
+ FAIL  tests/unit/ipc/desktopReplay.test.ts > never starts a run under a name the conversation folder already has (initial run, 1st retry)
+ FAIL  tests/unit/ipc/desktopReplay.test.ts > stops at delivery when that name was taken while it ran, and leaves the other file alone (initial run, 1st retry)
+ FAIL  tests/unit/ipc/desktopReplay.test.ts > stops at the step before which the copy has unsaved changes (initial run, 1st retry)
+ FAIL  tests/unit/ipc/desktopReplay.test.ts > stops at the step before which the copy was changed and saved by the user (initial run, 1st retry)
+ FAIL  tests/unit/ipc/desktopReplay.test.ts > refuses a user save before the cell reply in trial (initial run, 1st retry)
+ FAIL  tests/unit/ipc/desktopReplay.test.ts > refuses a user save before the cell reply in manual (initial run, 1st retry)
+ FAIL  tests/unit/ipc/desktopReplay.test.ts > sends nothing to Excel when Neo cannot make a copy of its own (initial run, 1st retry)
+ FAIL  tests/unit/ipc/desktopReplay.test.ts > refuses to start a run without Automation access, and does not ask for it (initial run, 1st retry)
+ FAIL  tests/unit/ipc/desktopReplay.test.ts > treats a reply that does not come back as lost: it stops there, asks once and still closes the copy (initial run, 1st retry)
+ FAIL  tests/unit/ipc/desktopReplay.test.ts > stops at the step Excel could not do, asks nothing after it and still closes the copy (initial run, 1st retry)
+ FAIL  tests/unit/ipc/desktopReplay.test.ts > does not pass a trial whose copy stayed open in Excel (initial run, 1st retry)
+ FAIL  tests/unit/ipc/desktopReplay.test.ts > delivers nothing of a run whose copy stayed open in Excel (initial run, 1st retry)
+ FAIL  tests/unit/ipc/desktopReplay.test.ts > stops a run on request and records it as stopped (initial run, 1st retry)
+ FAIL  tests/unit/ipc/desktopReplay.test.ts > delivers nothing when the saved copy shows that a cell no step asked for was changed (initial run, 1st retry)
+ FAIL  tests/unit/ipc/desktopReplay.test.ts > delivers nothing when the saved copy shows that amount became text (initial run, 1st retry)
+ FAIL  tests/unit/ipc/desktopReplay.test.ts > delivers nothing when the saved copy shows that a column was renamed (initial run, 1st retry)
+ FAIL  tests/unit/ipc/desktopReplay.test.ts > delivers nothing when the saved copy shows that a row went missing (initial run, 1st retry)
+ FAIL  tests/unit/ipc/desktopReplay.test.ts > delivers nothing when the saved copy shows that a sheet was added (initial run, 1st retry)
+ FAIL  tests/unit/ipc/desktopReplay.test.ts > delivers nothing when the saved copy shows that the text of a formula changed (initial run, 1st retry)
+ FAIL  tests/unit/ipc/desktopReplay.test.ts > does not give a receipt for an edited amount saved as text and checks the numeric edit independently (initial run, 1st retry)
+ FAIL  tests/unit/ipc/desktopReplay.test.ts > refuses a text-only table without a total for trial and run (initial run, 1st retry)
+ FAIL  tests/unit/ipc/desktopReplay.test.ts > preserves literal spaces and uses the last numeric column without a named amount (initial run, 1st retry)
+ FAIL  tests/unit/ipc/desktopReplay.test.ts > checks unchanged formula text with a refreshed amount after an edit (initial run, 1st retry)
+ FAIL  tests/unit/ipc/desktopReplay.test.ts > preserves the literal 0012 on a text cell (initial run, 1st retry)
+ FAIL  tests/unit/ipc/desktopReplay.test.ts > preserves the literal 12% on a text cell (initial run, 1st retry)
+ FAIL  tests/unit/ipc/desktopReplay.test.ts > preserves the literal 2026-10-01 on a text cell (initial run, 1st retry)
+ FAIL  tests/unit/ipc/desktopReplay.test.ts > preserves the literal 1,200 on a text cell (initial run, 1st retry)
+ FAIL  tests/unit/ipc/desktopReplay.test.ts > compares formulas by their text, so a workbook with formulas passes untouched (initial run, 1st retry)
+ FAIL  tests/unit/ipc/desktopReplay.test.ts > reads the total from the workbook it was given: one changed amount moves it (initial run, 1st retry)
+ FAIL  tests/unit/ipc/desktopReplay.test.ts > delivers nothing when the original itself changed while the copy was made (initial run, 1st retry)
+ FAIL  tests/unit/ipc/desktopReplay.test.ts > requires the matching trial record even after installation (initial run, 1st retry)
+ FAIL  tests/unit/ipc/desktopReplay.test.ts > refuses to enable after a trial that stopped (initial run, 1st retry)
+ FAIL  tests/unit/ipc/desktopReplay.test.ts > refuses to enable after the draft was edited, until it is tried again (initial run, 1st retry)
+ FAIL  tests/unit/ipc/desktopReplay.test.ts > refuses to run an enabled skill whose installed steps changed (initial run, 1st retry)
+ FAIL  tests/unit/ipc/desktopReplay.test.ts > stops a manual run before opening when Excel already has the result file name open (initial run, 1st retry)
+ Test Files  3 failed | 914 passed | 2 skipped (919)
+      Tests  50 failed | 12171 passed | 39 skipped (12260)
+-- shard 4 job 164441591628
+ FAIL  tests/unit/agent/wakeRuntime/backgroundCompletionReport.test.ts [ tests/unit/agent/wakeRuntime/backgroundCompletionReport.test.ts ]
+node_modules/unzipper/lib/Open/index.js:98:60: ERROR: Could not resolve "@aws-sdk/client-s3"
+ FAIL  tests/integration/web/compactionReload.test.ts > createAgentRouter /run retains handoff and tail without compacted prefix after terminal refresh and restart (initial run, 1st retry)
+      'node_modules/unzipper/lib/Open/index.js:98:60: ERROR: Could not resolve "@aws-sdk/client-s3"\n' +
+      'node_modules/unzipper/lib/Open/index.js:98:60: ERROR: Could not resolve "@aws-sdk/client-s3"',
+ Test Files  2 failed | 915 passed | 2 skipped (919)
+      Tests  1 failed | 13053 passed | 54 skipped (13108)
+-- shard 5 job 164441591507
+ FAIL  tests/integration/agent/foregroundCronStartup.test.ts [ tests/integration/agent/foregroundCronStartup.test.ts ]
+node_modules/unzipper/lib/Open/index.js:98:60: ERROR: Could not resolve "@aws-sdk/client-s3"
+ Test Files  1 failed | 916 passed | 2 skipped (919)
+      Tests  10638 passed | 65 skipped (10703)
+-- shard 6 job 164441591468
+ FAIL  tests/unit/scripts/e2eCoreAttachmentFlow.test.ts [ tests/unit/scripts/e2eCoreAttachmentFlow.test.ts ]
+Error: cannot save file <tmp>/f10-sales-lsXnbx/q1-sales.xlsx
+ FAIL  tests/unit/security/commandParse.test.ts > shared shell command parser > consumes input redirections and keeps `<` operands as reads of the segment (initial run, 1st retry)
+ FAIL  tests/unit/security/commandParse.test.ts > shared shell command parser > exposes a lenient token view for risk scans when the strict parse fails (initial run, 1st retry)
+ FAIL  tests/unit/security/commandParse.test.ts > shared shell command parser > `\<CR>` 是词内字节，LF 才是命令边界（真 bash 核对） (initial run, 1st retry)
+ Test Files  2 failed | 914 passed | 2 skipped (918)
+      Tests  3 failed | 13790 passed | 971 skipped (14764)
+R3 same files after the fixes (only cases that were red in CI, totals cover every case)
+ci-red f686e46ed411bc7356cddc64e17319091fcf693a 2027-01-01T13:22:05Z
++ npx vitest run --maxWorkers=2 --reporter=verbose tests/unit/security/commandParse.test.ts tests/unit/scripts/e2eCoreAttachmentFlow.test.ts tests/unit/ipc/desktopReplay.test.ts tests/integration/agent/foregroundCronStartup.test.ts tests/unit/session/sessionEventService.reopen.test.ts tests/integration/web/compactionReload.test.ts tests/unit/agent/wakeRuntime/backgroundCompletionReport.test.ts tests/integration/web/projectTrustConfirmResend.test.ts tests/integration/web/ptcRequests.test.ts
+ ✓ tests/integration/web/projectTrustConfirmResend.test.ts > legacy Project Source trust recovery through the web server > signed-in confirms and resends the original message, then sends in a new session 6045ms
+ ✓ tests/integration/web/ptcRequests.test.ts > preserves the closed desktop request byte for byte at HTTP egress in shadow mode 12111ms
+ ✓ tests/integration/web/projectTrustConfirmResend.test.ts > legacy Project Source trust recovery through the web server > signed-out confirms and resends the original message, then sends in a new session 3335ms
+ ✓ tests/unit/ipc/desktopReplay.test.ts > works on a copy under another name, reads the saved file back, and only then runs on another workbook 2024ms
+ ✓ tests/unit/ipc/desktopReplay.test.ts > takes the text of each value marked ask from the run, and refuses a formula or nothing at all 1949ms
+ ✓ tests/unit/ipc/desktopReplay.test.ts > lists the xlsx files of the conversation folder by name, and takes a listed name as the workbook 994ms
+ ✓ tests/unit/ipc/desktopReplay.test.ts > accepts a regular .xlsx file and nothing else 170ms
+ ✓ tests/unit/ipc/desktopReplay.test.ts > takes a name as a file of the conversation folder only, and a path only when it is a full one 1001ms
+ ✓ tests/integration/web/ptcRequests.test.ts > preserves the closed web request byte for byte at HTTP egress in shadow mode 8863ms
+ ✓ tests/unit/ipc/desktopReplay.test.ts > stops at the step where another window is in front and applies nothing after it 687ms
+ ✓ tests/unit/ipc/desktopReplay.test.ts > does not open the copy while Excel already has a workbook of that name 1436ms
+ ✓ tests/unit/ipc/desktopReplay.test.ts > never starts a run under a name the conversation folder already has 1011ms
+ ✓ tests/unit/ipc/desktopReplay.test.ts > stops at delivery when that name was taken while it ran, and leaves the other file alone 1862ms
+ ✓ tests/integration/web/ptcRequests.test.ts > preserves the closed chat request byte for byte at HTTP egress in shadow mode 5408ms
+ ✓ tests/unit/ipc/desktopReplay.test.ts > stops at the step before which the copy has unsaved changes 714ms
+ ✓ tests/unit/ipc/desktopReplay.test.ts > stops at the step before which the copy was changed and saved by the user 684ms
+ ✓ tests/unit/ipc/desktopReplay.test.ts > refuses a user save before the cell reply in trial 580ms
+ ✓ tests/unit/ipc/desktopReplay.test.ts > refuses a user save before the cell reply in manual 1627ms
+ ✓ tests/unit/ipc/desktopReplay.test.ts > sends nothing to Excel when Neo cannot make a copy of its own 1199ms
+ ✓ tests/integration/web/ptcRequests.test.ts > preserves the closed run request byte for byte at HTTP egress in shadow mode 5045ms
+ ✓ tests/unit/ipc/desktopReplay.test.ts > refuses to start a run without Automation access, and does not ask for it 1092ms
+ ✓ tests/unit/ipc/desktopReplay.test.ts > treats a reply that does not come back as lost: it stops there, asks once and still closes the copy 995ms
+ ✓ tests/unit/ipc/desktopReplay.test.ts > stops at the step Excel could not do, asks nothing after it and still closes the copy 779ms
+ ✓ tests/integration/web/ptcRequests.test.ts > preserves the closed role request byte for byte at HTTP egress in shadow mode 4785ms
+ ✓ tests/unit/ipc/desktopReplay.test.ts > does not pass a trial whose copy stayed open in Excel 988ms
+ ✓ tests/unit/ipc/desktopReplay.test.ts > delivers nothing of a run whose copy stayed open in Excel 1937ms
+ ✓ tests/unit/ipc/desktopReplay.test.ts > stops a run on request and records it as stopped 1651ms
+ ✓ tests/integration/web/ptcRequests.test.ts > preserves the closed strict request byte for byte at HTTP egress in shadow mode 4504ms
+ ✓ tests/unit/ipc/desktopReplay.test.ts > delivers nothing when the saved copy shows that a cell no step asked for was changed 1910ms
+ ✓ tests/unit/ipc/desktopReplay.test.ts > delivers nothing when the saved copy shows that amount became text 1871ms
+ ✓ tests/unit/ipc/desktopReplay.test.ts > delivers nothing when the saved copy shows that a column was renamed 1898ms
+ ✓ tests/integration/web/ptcRequests.test.ts > preserves the closed guest request byte for byte at HTTP egress in shadow mode 5171ms
+ ✓ tests/unit/ipc/desktopReplay.test.ts > delivers nothing when the saved copy shows that a row went missing 1956ms
+ ✓ tests/unit/ipc/desktopReplay.test.ts > delivers nothing when the saved copy shows that a sheet was added 1890ms
+ ✓ tests/integration/web/ptcRequests.test.ts > preserves the closed background request byte for byte at HTTP egress in shadow mode 5109ms
+ ✓ tests/unit/ipc/desktopReplay.test.ts > delivers nothing when the saved copy shows that the text of a formula changed 1859ms
+ ✓ tests/unit/ipc/desktopReplay.test.ts > does not give a receipt for an edited amount saved as text and checks the numeric edit independently 1865ms
+ ✓ tests/unit/ipc/desktopReplay.test.ts > refuses a text-only table without a total for trial and run 3068ms
+ ✓ tests/unit/ipc/desktopReplay.test.ts > preserves literal spaces and uses the last numeric column without a named amount 1118ms
+ ✓ tests/unit/ipc/desktopReplay.test.ts > checks unchanged formula text with a refreshed amount after an edit 1161ms
+ ✓ tests/integration/web/compactionReload.test.ts > createAgentRouter /run retains handoff and tail without compacted prefix after terminal refresh and restart 8114ms
+ ✓ tests/unit/ipc/desktopReplay.test.ts > preserves the literal 0012 on a text cell 1184ms
+ ✓ tests/unit/ipc/desktopReplay.test.ts > preserves the literal 12% on a text cell 1016ms
+ ✓ tests/unit/ipc/desktopReplay.test.ts > preserves the literal 2026-10-01 on a text cell 1041ms
+ ✓ tests/unit/ipc/desktopReplay.test.ts > preserves the literal 1,200 on a text cell 1042ms
+ ✓ tests/unit/ipc/desktopReplay.test.ts > compares formulas by their text, so a workbook with formulas passes untouched 2024ms
+ ✓ tests/unit/agent/wakeRuntime/backgroundCompletionReport.test.ts > idle background report through the production host > allow: one report, no generic failure event 1865ms
+ ✓ tests/unit/agent/wakeRuntime/backgroundCompletionReport.test.ts > idle background report through the production host > deny: one report, no generic failure event 1501ms
+ ✓ tests/unit/ipc/desktopReplay.test.ts > reads the total from the workbook it was given: one changed amount moves it 2779ms
+ ✓ tests/unit/agent/wakeRuntime/backgroundCompletionReport.test.ts > idle background report through the production host > failure: one report, no generic failure event 689ms
+ ✓ tests/unit/ipc/desktopReplay.test.ts > delivers nothing when the original itself changed while the copy was made 1883ms
+ ✓ tests/unit/ipc/desktopReplay.test.ts > requires the matching trial record even after installation 1006ms
+ ✓ tests/unit/ipc/desktopReplay.test.ts > refuses to enable after a trial that stopped 676ms
+ ✓ tests/unit/ipc/desktopReplay.test.ts > refuses to enable after the draft was edited, until it is tried again 1938ms
+ ✓ tests/unit/ipc/desktopReplay.test.ts > refuses to run an enabled skill whose installed steps changed 1779ms
+ ✓ tests/unit/ipc/desktopReplay.test.ts > stops a manual run before opening when Excel already has the result file name open 1150ms
+ ✓ tests/unit/agent/wakeRuntime/backgroundCompletionReport.test.ts > idle background report through the production host > throw: one report, no generic failure event 9515ms
+ ✓ tests/unit/session/sessionEventService.reopen.test.ts > SessionEventService database handle lifecycle > writes events through the bundled web run entry 6931ms
+ ✓ tests/integration/agent/foregroundCronStartup.test.ts > foreground admission during per-minute cron execution > emits its first SSE event within the shared startup budget with cron at provider in flight 3744ms
+ ✓ tests/integration/agent/foregroundCronStartup.test.ts > foreground admission during per-minute cron execution > emits its first SSE event within the shared startup budget with cron at unattended write approval 3298ms
+ ✓ tests/unit/security/commandParse.test.ts > shared shell command parser > consumes input redirections and keeps `<` operands as reads of the segment 0ms
+ ✓ tests/unit/security/commandParse.test.ts > shared shell command parser > exposes a lenient token view for risk scans when the strict parse fails 0ms
+ ✓ tests/unit/security/commandParse.test.ts > shared shell command parser > `\<CR>` 是词内字节，LF 才是命令边界（真 bash 核对） 0ms
+ Test Files  9 passed (9)
+      Tests  1077 passed (1077)
+exit=0
+R3 mutations
+MUT f686e46ed411bc7356cddc64e17319091fcf693a 2027-01-01T13:26:49Z
+== i restore the removed getServiceApiKey action from f7bf78115a^
+296a297
+>     || action === 'getServiceApiKey'
+406a408,411
+> }
+>
+> async function handleGetServiceApiKey(getConfigService: () => ConfigService | null, payload: { service: ServiceApiKey }): Promise<string | undefined> {
+>   return getConfigService()!.getServiceApiKey(payload.service);
+575a581
+>   getServiceApiKey: async (getConfigService, payload) => await handleGetServiceApiKey(getConfigService, payload as { service: ServiceApiKey }),
+21a22
+>     'getServiceApiKey',
++ npx vitest run --maxWorkers=2 --reporter=verbose tests/unit/ipc/settings.secrets.ipc.test.ts tests/unit/ipc/settings.secretUse.ipc.test.ts -t rejects both
+(!) Your Vite config uses features that are unsupported by `configLoader: 'native'`, which is planned to become the default in a future major version of Vite:
+  - `__dirname` (vitest.config.ts:8:30). Use `import.meta.dirname` instead
+Set `VITE_CONFIG_NATIVE_IGNORE_WARNING=true` to suppress this warning.
+
+ RUN  v5.1.2 /private/tmp/neo-cold.ALbsQx
+
+stderr | tests/unit/ipc/settings.secrets.ipc.test.ts
+2027-01-01T13:26:53.824Z DEBUG [ConfigService] Trying .env paths:
+2027-01-01T13:26:53.825Z DEBUG [ConfigService]   - /private/tmp/neo-cold.ALbsQx/.env
+2027-01-01T13:26:53.826Z DEBUG [ConfigService]   - /private/tmp/neo-cold.ALbsQx/src/.env
+2027-01-01T13:26:53.826Z DEBUG [ConfigService]   - /private/tmp/.env
+2027-01-01T13:26:53.826Z DEBUG [ConfigService]   - /tmp/mock-electron-userData/.env
+2027-01-01T13:26:53.827Z DEBUG [ConfigService]   - /private/tmp/neo-cold.ALbsQx/.env
+2027-01-01T13:26:53.827Z DEBUG [ConfigService]   - /private/tmp/.env
+2027-01-01T13:26:53.827Z INFO [ConfigService] No .env file found, using environment variables only
+[Logger] file sink → <tmp>/code-agent-vitest-run-wDs4PV/user-config-dir/logs/code-agent-2027-01-01.log
+2027-01-01T13:26:53.831Z INFO [ConfigService] SUPABASE_URL from env: NOT SET
+
+stderr | tests/unit/ipc/settings.secrets.ipc.test.ts
+2027-01-01T13:26:57.375Z DEBUG [ServiceRegistry] Service registered: Logger
+2027-01-01T13:26:57.375Z DEBUG [ServiceRegistry] Service registered: ToolCache
+
+stderr | tests/unit/ipc/settings.secrets.ipc.test.ts
+2027-01-01T13:26:58.218Z DEBUG [ServiceRegistry] Service registered: SessionManager
+
+ × tests/unit/ipc/settings.secrets.ipc.test.ts > rejects both plaintext settings reads from a second page-token client on an admin host 67ms
+   → expected '{"success":true,"data":"<synthetic value>' not to match /neo|test|secret|7f3a91/
+ ↓ tests/unit/ipc/settings.secretUse.ipc.test.ts > uses only the current saved Bearer key for each cloud trigger after replacement
+ ↓ tests/unit/ipc/settings.secretUse.ipc.test.ts > passes only the current saved mailbox authCode to listInbox after replacement
+ × tests/unit/ipc/settings.secretUse.ipc.test.ts > rejects both removed reads from a second page with no stored fragments 42ms
+   → expected false to be true // Object.is equality
+ ↓ tests/unit/ipc/settings.secretUse.ipc.test.ts > denies both writes and status to a verified non-admin without altering storage
+
+⎯⎯⎯⎯⎯⎯⎯ Failed Tests 2 ⎯⎯⎯⎯⎯⎯⎯
+
+ FAIL  tests/unit/ipc/settings.secretUse.ipc.test.ts > rejects both removed reads from a second page with no stored fragments
+AssertionError: expected false to be true // Object.is equality
+
+- Expected
++ Received
+
+- true
++ false
+
+ ❯ tests/unit/ipc/settings.secretUse.ipc.test.ts:143:60
+    141|   const bodies = [await domain.text(), await legacy.text()];
+    142|   for (const fragment of [...key.split('-'), ...code.split('-')]) {
+    143|     expect(bodies.every(body => !body.includes(fragment))).toBe(true);
+       |                                                            ^
+    144|   }
+    145|   expect(JSON.parse(bodies[0])).toEqual({
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/2]⎯
+
+ FAIL  tests/unit/ipc/settings.secrets.ipc.test.ts > rejects both plaintext settings reads from a second page-token client on an admin host
+AssertionError: expected '{"success":true,"data":"<synthetic value>' not to match /neo|test|secret|7f3a91/
+
+- Expected:
+/neo|test|secret|7f3a91/
+
++ Received:
+"{\"success\":true,\"data\":\"<synthetic value>\"}"
+
+ ❯ tests/unit/ipc/settings.secrets.ipc.test.ts:70:24
+     68|     const responses = [await domain.text(), await legacy.text()];
+     69|     for (const body of responses) {
+     70|       expect(body).not.toMatch(/neo|test|secret|7f3a91/);
+       |                        ^
+     71|     }
+     72|     expect(JSON.parse(responses[0])).toEqual({
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[2/2]⎯
+
+
+ Test Files  2 failed (2)
+      Tests  2 failed | 3 skipped (5)
+   Start at  05:26:51
+   Duration  6.90s (transform 75%, import 23%, tests 1%)
+
+exit=1
+== ii undo the short-key fix
+424c424
+<       result[service] = key.length > 8 ? key.substring(0, 8) + '...' : '...';
+---
+>       result[service] = key.length > 8 ? key.substring(0, 8) + '...' : key;
++ npx vitest run --maxWorkers=2 --reporter=verbose tests/unit/ipc/settings.domain.ipc.test.ts -t masks a
+(!) Your Vite config uses features that are unsupported by `configLoader: 'native'`, which is planned to become the default in a future major version of Vite:
+  - `__dirname` (vitest.config.ts:8:30). Use `import.meta.dirname` instead
+Set `VITE_CONFIG_NATIVE_IGNORE_WARNING=true` to suppress this warning.
+
+ RUN  v5.1.2 /private/tmp/neo-cold.ALbsQx
+
+stderr | tests/unit/ipc/settings.domain.ipc.test.ts
+2027-01-01T13:26:59.606Z DEBUG [ConfigService] Trying .env paths:
+2027-01-01T13:26:59.607Z DEBUG [ConfigService]   - /private/tmp/neo-cold.ALbsQx/.env
+2027-01-01T13:26:59.608Z DEBUG [ConfigService]   - /private/tmp/neo-cold.ALbsQx/src/.env
+2027-01-01T13:26:59.608Z DEBUG [ConfigService]   - .env
+2027-01-01T13:26:59.608Z DEBUG [ConfigService]   - .env
+2027-01-01T13:26:59.608Z DEBUG [ConfigService]   - .env
+2027-01-01T13:26:59.608Z DEBUG [ConfigService]   - ../.env
+2027-01-01T13:26:59.608Z INFO [ConfigService] No .env file found, using environment variables only
+[Logger] file sink → <tmp>/code-agent-vitest-run-nZLD6j/user-config-dir/logs/code-agent-2027-01-01.log
+2027-01-01T13:26:59.610Z INFO [ConfigService] SUPABASE_URL from env: NOT SET
+
+stderr | tests/unit/ipc/settings.domain.ipc.test.ts
+2027-01-01T13:27:00.215Z DEBUG [ServiceRegistry] Service registered: Logger
+2027-01-01T13:27:00.215Z DEBUG [ServiceRegistry] Service registered: ToolCache
+
+stderr | tests/unit/ipc/settings.domain.ipc.test.ts
+2027-01-01T13:27:00.451Z DEBUG [ServiceRegistry] Service registered: SessionManager
+
+ ↓ tests/unit/ipc/settings.domain.ipc.test.ts > keeps preview and text aligned when a workbook declares A1 but starts at A3
+ ↓ tests/unit/ipc/settings.domain.ipc.test.ts > keeps preview and text aligned when a workbook declares A1 but starts at B3
+ ↓ tests/unit/ipc/settings.domain.ipc.test.ts > decodes GBK text from a legacy .xls in both the prompt text and the preview
+ ↓ tests/unit/ipc/settings.domain.ipc.test.ts > admin 门控 > admin-only action（setDevMode）在 access 被拒时返回该错误
+ ↓ tests/unit/ipc/settings.domain.ipc.test.ts > admin 门控 > set 的 permissions 含非规则键（permissionMode）触发门控
+ ↓ tests/unit/ipc/settings.domain.ipc.test.ts > admin 门控 > set 的 permissions 仅含 deny/ask/allow 时不触发门控（N-PERMRULES-LOCAL-OWNER）
+ ↓ tests/unit/ipc/settings.domain.ipc.test.ts > admin 门控 > set 第三方界面插件总开关触发管理员门控
+ ↓ tests/unit/ipc/settings.domain.ipc.test.ts > admin 门控 > set 仅含普通 key 不触发门控
+ ↓ tests/unit/ipc/settings.domain.ipc.test.ts > admin 门控 > 语音转文字 Groq 密钥行：非 admin 的保存与显式空串移除都不触发门控，payload 原样交给 updateSettings
+ ↓ tests/unit/ipc/settings.domain.ipc.test.ts > 会前提醒开关只能由宿主打开（ADR-090 perm_calendars） > 渲染层 set calendarReminder=true 被丢掉，其余字段照存
+ ↓ tests/unit/ipc/settings.domain.ipc.test.ts > 会前提醒开关只能由宿主打开（ADR-090 perm_calendars） > 关掉照常保存
+ ↓ tests/unit/ipc/settings.domain.ipc.test.ts > 语速热刷新 > patch 显式带 speechRate 时在持久化后刷新通话 instructions
+ ↓ tests/unit/ipc/settings.domain.ipc.test.ts > 语速热刷新 > patch 未带 speechRate 时不刷新通话 instructions
+ ↓ tests/unit/ipc/settings.domain.ipc.test.ts > 语速热刷新 > patch 显式带 undefined 也按字段存在触发刷新
+ ↓ tests/unit/ipc/settings.domain.ipc.test.ts > get + 脱敏 > admin 读取拿到完整设置（不脱敏）
+ ↓ tests/unit/ipc/settings.domain.ipc.test.ts > get + 脱敏 > 非 admin 读取被脱敏：抹 key、删 mcp/budget、降权 permissions
+ ↓ tests/unit/ipc/settings.domain.ipc.test.ts > Local provider discovery snapshot > marks local unavailable and removes stale local models from returned settings
+ ↓ tests/unit/ipc/settings.domain.ipc.test.ts > Local provider discovery snapshot > keeps only currently discovered local models in returned settings
+ ↓ tests/unit/ipc/settings.domain.ipc.test.ts > testApiKey > 不支持的 provider → success:false
+ ↓ tests/unit/ipc/settings.domain.ipc.test.ts > testApiKey > deepseek 200 → GET /models + Bearer 鉴权头
+ ↓ tests/unit/ipc/settings.domain.ipc.test.ts > testApiKey > claude → POST /messages + x-api-key + anthropic-version + JSON body
+ ↓ tests/unit/ipc/settings.domain.ipc.test.ts > testApiKey > 非 200 → 返回状态码与截断错误文本
+ ↓ tests/unit/ipc/settings.domain.ipc.test.ts > testApiKey > fetch 抛错 → 连接失败
+ ↓ tests/unit/ipc/settings.domain.ipc.test.ts > devMode > getDevMode 未设过默认 true
+ ↓ tests/unit/ipc/settings.domain.ipc.test.ts > devMode > getDevMode 读 secureStorage 字符串值
+ ↓ tests/unit/ipc/settings.domain.ipc.test.ts > devMode > setDevMode 写 secureStorage 并把 devModeAutoApprove 同步进 config（保留既有 permissions）
+ ↓ tests/unit/ipc/settings.domain.ipc.test.ts > isConfigFileUnreadable 原样转给界面
+ ↓ tests/unit/ipc/settings.domain.ipc.test.ts > checkApiKeyConfigured > can force the real onboarding component only inside an explicit E2E process
+ ↓ tests/unit/ipc/settings.domain.ipc.test.ts > checkApiKeyConfigured > provider 运行时已配置 → true
+ ↓ tests/unit/ipc/settings.domain.ipc.test.ts > checkApiKeyConfigured > secureStorage 有存储的 key → true
+ ↓ tests/unit/ipc/settings.domain.ipc.test.ts > checkApiKeyConfigured > 全无 → false
+ ↓ tests/unit/ipc/settings.domain.ipc.test.ts > provider 图标 > saveProviderIconAsset 委派
+ ↓ tests/unit/ipc/settings.domain.ipc.test.ts > provider 图标 > resolveProviderIconAsset 委派
+ ↓ tests/unit/ipc/settings.domain.ipc.test.ts > service api keys > setServiceApiKey 委派 configService，getServiceApiKey 是未知操作
+ × tests/unit/ipc/settings.domain.ipc.test.ts > service api keys > getAllServiceKeys masks a 1-character key 7ms
+   → expected { success: true, data: { brave: '1' } } to match object { success: true, …(1) }
+ × tests/unit/ipc/settings.domain.ipc.test.ts > service api keys > getAllServiceKeys masks a 8-character key 1ms
+   → expected { success: true, …(1) } to match object { success: true, …(1) }
+ ✓ tests/unit/ipc/settings.domain.ipc.test.ts > service api keys > getAllServiceKeys masks a 9-character key 0ms
+ ↓ tests/unit/ipc/settings.domain.ipc.test.ts > service api keys > getAllServiceKeys 对长 key 做掩码（前 8 位 + ...）
+ ↓ tests/unit/ipc/settings.domain.ipc.test.ts > service api keys > getAllServiceKeys 含 typesafe，只回前 8 位打码，日志和 console 都不出现完整 key
+ ↓ tests/unit/ipc/settings.domain.ipc.test.ts > service api keys > config 为 null → INTERNAL_ERROR
+ ↓ tests/unit/ipc/settings.domain.ipc.test.ts > budget > getBudgetStatus 合并 check + config + cacheSavings + tokenUsage
+ ↓ tests/unit/ipc/settings.domain.ipc.test.ts > budget > setBudgetConfig 从 {budget:{...}} 提取并同步运行时
+ ↓ tests/unit/ipc/settings.domain.ipc.test.ts > budget > setBudgetConfig 接受扁平 payload
+ ↓ tests/unit/ipc/settings.domain.ipc.test.ts > budget > setBudgetConfig 畸形 payload（null）不抛
+ ↓ tests/unit/ipc/settings.domain.ipc.test.ts > 未知 action 与 WINDOW domain > 未知 settings action → INVALID_ACTION
+ ↓ tests/unit/ipc/settings.domain.ipc.test.ts > 未知 action 与 WINDOW domain > WINDOW domain 无聚焦窗口时各 action 安全返回
+ ↓ tests/unit/ipc/settings.domain.ipc.test.ts > 未知 action 与 WINDOW domain > WINDOW domain 有聚焦窗口：minimize / close 委派；maximize 已最大化 → unmaximize、否则 maximize
+ ↓ tests/unit/ipc/settings.domain.ipc.test.ts > 未知 action 与 WINDOW domain > WINDOW domain 未知 action 文案逐字；窗口方法抛错 → INTERNAL_ERROR + message
+
+⎯⎯⎯⎯⎯⎯⎯ Failed Tests 2 ⎯⎯⎯⎯⎯⎯⎯
+
+ FAIL  tests/unit/ipc/settings.domain.ipc.test.ts > service api keys > getAllServiceKeys masks a 1-character key
+AssertionError: expected { success: true, data: { brave: '1' } } to match object { success: true, …(1) }
+
+- Expected
++ Received
+
+  {
+    "data": {
+-     "brave": "...",
++     "brave": "1",
+    },
+    "success": true,
+  }
+
+ ❯ tests/unit/ipc/settings.domain.ipc.test.ts:529:53
+    527|     const key = '123456789'.slice(0, length);
+    528|     env.config.getServiceApiKey.mockImplementation(service => service …
+    529|     expect(await callSettings('getAllServiceKeys')).toMatchObject({
+       |                                                     ^
+    530|       success: true, data: { brave: length === 9 ? '12345678...' : '..…
+    531|     });
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/2]⎯
+
+ FAIL  tests/unit/ipc/settings.domain.ipc.test.ts > service api keys > getAllServiceKeys masks a 8-character key
+AssertionError: expected { success: true, …(1) } to match object { success: true, …(1) }
+
+- Expected
++ Received
+
+  {
+    "data": {
+-     "brave": "...",
++     "brave": "12345678",
+    },
+    "success": true,
+  }
+
+ ❯ tests/unit/ipc/settings.domain.ipc.test.ts:529:53
+    527|     const key = '123456789'.slice(0, length);
+    528|     env.config.getServiceApiKey.mockImplementation(service => service …
+    529|     expect(await callSettings('getAllServiceKeys')).toMatchObject({
+       |                                                     ^
+    530|       success: true, data: { brave: length === 9 ? '12345678...' : '..…
+    531|     });
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[2/2]⎯
+
+
+ Test Files  1 failed (1)
+      Tests  2 failed | 1 passed | 45 skipped (48)
+   Start at  05:26:58
+   Duration  1.51s (transform 50%, import 49%, tests 1%, setup 1%)
+
+exit=1
+== iii CronCloudRuntime gets a fixed token
+135c135
+<       const token = (getConfigService().getServiceApiKey?.('neo-cron-cloud') ?? config?.token)?.trim();
+---
+>       const token = 'fixed-token';
++ npx vitest run --maxWorkers=2 --reporter=verbose tests/unit/ipc/settings.secretUse.ipc.test.ts -t current saved Bearer
+(!) Your Vite config uses features that are unsupported by `configLoader: 'native'`, which is planned to become the default in a future major version of Vite:
+  - `__dirname` (vitest.config.ts:8:30). Use `import.meta.dirname` instead
+Set `VITE_CONFIG_NATIVE_IGNORE_WARNING=true` to suppress this warning.
+
+ RUN  v5.1.2 /private/tmp/neo-cold.ALbsQx
+
+stderr | tests/unit/ipc/settings.secretUse.ipc.test.ts > uses only the current saved Bearer key for each cloud trigger after replacement
+[CronService] Shutdown complete
+
+ × tests/unit/ipc/settings.secretUse.ipc.test.ts > uses only the current saved Bearer key for each cloud trigger after replacement 1897ms
+   → expected false to be true // Object.is equality
+ ↓ tests/unit/ipc/settings.secretUse.ipc.test.ts > passes only the current saved mailbox authCode to listInbox after replacement
+ ↓ tests/unit/ipc/settings.secretUse.ipc.test.ts > rejects both removed reads from a second page with no stored fragments
+ ↓ tests/unit/ipc/settings.secretUse.ipc.test.ts > denies both writes and status to a verified non-admin without altering storage
+
+⎯⎯⎯⎯⎯⎯⎯ Failed Tests 1 ⎯⎯⎯⎯⎯⎯⎯
+
+ FAIL  tests/unit/ipc/settings.secretUse.ipc.test.ts > uses only the current saved Bearer key for each cloud trigger after replacement
+AssertionError: expected false to be true // Object.is equality
+
+- Expected
++ Received
+
+- true
++ false
+
+ ❯ tests/unit/ipc/settings.secretUse.ipc.test.ts:111:84
+    109|       expect(calls.filter(([url]) => url === baseUrl + '/api/cron/run'…
+    110|       for (const [, init] of calls) {
+    111|         expect(new Headers(init.headers).get('Authorization') === `Bea…
+       |                                                                                    ^
+    112|       }
+    113|     }
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/1]⎯
+
+
+ Test Files  1 failed (1)
+      Tests  1 failed | 3 skipped (4)
+   Start at  05:27:01
+   Duration  3.61s (tests 55%, import 24%, transform 20%)
+
+exit=1
+== iv SheetJS without its codepage tables
+820d819
+<     xlsx.set_cptable(codepages);
++ npx vitest run --maxWorkers=2 --reporter=verbose tests/unit/ipc/settings.domain.ipc.test.ts -t decodes GBK
+(!) Your Vite config uses features that are unsupported by `configLoader: 'native'`, which is planned to become the default in a future major version of Vite:
+  - `__dirname` (vitest.config.ts:8:30). Use `import.meta.dirname` instead
+Set `VITE_CONFIG_NATIVE_IGNORE_WARNING=true` to suppress this warning.
+
+ RUN  v5.1.2 /private/tmp/neo-cold.ALbsQx
+
+stderr | tests/unit/ipc/settings.domain.ipc.test.ts
+2027-01-01T13:27:05.649Z DEBUG [ConfigService] Trying .env paths:
+2027-01-01T13:27:05.650Z DEBUG [ConfigService]   - /private/tmp/neo-cold.ALbsQx/.env
+2027-01-01T13:27:05.650Z DEBUG [ConfigService]   - /private/tmp/neo-cold.ALbsQx/src/.env
+2027-01-01T13:27:05.650Z DEBUG [ConfigService]   - .env
+2027-01-01T13:27:05.650Z DEBUG [ConfigService]   - .env
+2027-01-01T13:27:05.650Z DEBUG [ConfigService]   - .env
+2027-01-01T13:27:05.650Z DEBUG [ConfigService]   - ../.env
+2027-01-01T13:27:05.650Z INFO [ConfigService] No .env file found, using environment variables only
+[Logger] file sink → <tmp>/code-agent-vitest-run-7rE1w4/user-config-dir/logs/code-agent-2027-01-01.log
+2027-01-01T13:27:05.652Z INFO [ConfigService] SUPABASE_URL from env: NOT SET
+
+stderr | tests/unit/ipc/settings.domain.ipc.test.ts
+2027-01-01T13:27:06.304Z DEBUG [ServiceRegistry] Service registered: Logger
+2027-01-01T13:27:06.304Z DEBUG [ServiceRegistry] Service registered: ToolCache
+
+stderr | tests/unit/ipc/settings.domain.ipc.test.ts
+2027-01-01T13:27:06.630Z DEBUG [ServiceRegistry] Service registered: SessionManager
+
+ ↓ tests/unit/ipc/settings.domain.ipc.test.ts > keeps preview and text aligned when a workbook declares A1 but starts at A3
+ ↓ tests/unit/ipc/settings.domain.ipc.test.ts > keeps preview and text aligned when a workbook declares A1 but starts at B3
+ × tests/unit/ipc/settings.domain.ipc.test.ts > decodes GBK text from a legacy .xls in both the prompt text and the preview 122ms
+   → expected { …(3) } to match object { text: StringContaining "项目,Cost" }
+(2 matching properties omitted from actual)
+   → expected { …(2) } to match object { sheets: [ { headers: [ …(2) ] } ] }
+(4 matching properties omitted from actual)
+ ↓ tests/unit/ipc/settings.domain.ipc.test.ts > admin 门控 > admin-only action（setDevMode）在 access 被拒时返回该错误
+ ↓ tests/unit/ipc/settings.domain.ipc.test.ts > admin 门控 > set 的 permissions 含非规则键（permissionMode）触发门控
+ ↓ tests/unit/ipc/settings.domain.ipc.test.ts > admin 门控 > set 的 permissions 仅含 deny/ask/allow 时不触发门控（N-PERMRULES-LOCAL-OWNER）
+ ↓ tests/unit/ipc/settings.domain.ipc.test.ts > admin 门控 > set 第三方界面插件总开关触发管理员门控
+ ↓ tests/unit/ipc/settings.domain.ipc.test.ts > admin 门控 > set 仅含普通 key 不触发门控
+ ↓ tests/unit/ipc/settings.domain.ipc.test.ts > admin 门控 > 语音转文字 Groq 密钥行：非 admin 的保存与显式空串移除都不触发门控，payload 原样交给 updateSettings
+ ↓ tests/unit/ipc/settings.domain.ipc.test.ts > 会前提醒开关只能由宿主打开（ADR-090 perm_calendars） > 渲染层 set calendarReminder=true 被丢掉，其余字段照存
+ ↓ tests/unit/ipc/settings.domain.ipc.test.ts > 会前提醒开关只能由宿主打开（ADR-090 perm_calendars） > 关掉照常保存
+ ↓ tests/unit/ipc/settings.domain.ipc.test.ts > 语速热刷新 > patch 显式带 speechRate 时在持久化后刷新通话 instructions
+ ↓ tests/unit/ipc/settings.domain.ipc.test.ts > 语速热刷新 > patch 未带 speechRate 时不刷新通话 instructions
+ ↓ tests/unit/ipc/settings.domain.ipc.test.ts > 语速热刷新 > patch 显式带 undefined 也按字段存在触发刷新
+ ↓ tests/unit/ipc/settings.domain.ipc.test.ts > get + 脱敏 > admin 读取拿到完整设置（不脱敏）
+ ↓ tests/unit/ipc/settings.domain.ipc.test.ts > get + 脱敏 > 非 admin 读取被脱敏：抹 key、删 mcp/budget、降权 permissions
+ ↓ tests/unit/ipc/settings.domain.ipc.test.ts > Local provider discovery snapshot > marks local unavailable and removes stale local models from returned settings
+ ↓ tests/unit/ipc/settings.domain.ipc.test.ts > Local provider discovery snapshot > keeps only currently discovered local models in returned settings
+ ↓ tests/unit/ipc/settings.domain.ipc.test.ts > testApiKey > 不支持的 provider → success:false
+ ↓ tests/unit/ipc/settings.domain.ipc.test.ts > testApiKey > deepseek 200 → GET /models + Bearer 鉴权头
+ ↓ tests/unit/ipc/settings.domain.ipc.test.ts > testApiKey > claude → POST /messages + x-api-key + anthropic-version + JSON body
+ ↓ tests/unit/ipc/settings.domain.ipc.test.ts > testApiKey > 非 200 → 返回状态码与截断错误文本
+ ↓ tests/unit/ipc/settings.domain.ipc.test.ts > testApiKey > fetch 抛错 → 连接失败
+ ↓ tests/unit/ipc/settings.domain.ipc.test.ts > devMode > getDevMode 未设过默认 true
+ ↓ tests/unit/ipc/settings.domain.ipc.test.ts > devMode > getDevMode 读 secureStorage 字符串值
+ ↓ tests/unit/ipc/settings.domain.ipc.test.ts > devMode > setDevMode 写 secureStorage 并把 devModeAutoApprove 同步进 config（保留既有 permissions）
+ ↓ tests/unit/ipc/settings.domain.ipc.test.ts > isConfigFileUnreadable 原样转给界面
+ ↓ tests/unit/ipc/settings.domain.ipc.test.ts > checkApiKeyConfigured > can force the real onboarding component only inside an explicit E2E process
+ ↓ tests/unit/ipc/settings.domain.ipc.test.ts > checkApiKeyConfigured > provider 运行时已配置 → true
+ ↓ tests/unit/ipc/settings.domain.ipc.test.ts > checkApiKeyConfigured > secureStorage 有存储的 key → true
+ ↓ tests/unit/ipc/settings.domain.ipc.test.ts > checkApiKeyConfigured > 全无 → false
+ ↓ tests/unit/ipc/settings.domain.ipc.test.ts > provider 图标 > saveProviderIconAsset 委派
+ ↓ tests/unit/ipc/settings.domain.ipc.test.ts > provider 图标 > resolveProviderIconAsset 委派
+ ↓ tests/unit/ipc/settings.domain.ipc.test.ts > service api keys > setServiceApiKey 委派 configService，getServiceApiKey 是未知操作
+ ↓ tests/unit/ipc/settings.domain.ipc.test.ts > service api keys > getAllServiceKeys masks a 1-character key
+ ↓ tests/unit/ipc/settings.domain.ipc.test.ts > service api keys > getAllServiceKeys masks a 8-character key
+ ↓ tests/unit/ipc/settings.domain.ipc.test.ts > service api keys > getAllServiceKeys masks a 9-character key
+ ↓ tests/unit/ipc/settings.domain.ipc.test.ts > service api keys > getAllServiceKeys 对长 key 做掩码（前 8 位 + ...）
+ ↓ tests/unit/ipc/settings.domain.ipc.test.ts > service api keys > getAllServiceKeys 含 typesafe，只回前 8 位打码，日志和 console 都不出现完整 key
+ ↓ tests/unit/ipc/settings.domain.ipc.test.ts > service api keys > config 为 null → INTERNAL_ERROR
+ ↓ tests/unit/ipc/settings.domain.ipc.test.ts > budget > getBudgetStatus 合并 check + config + cacheSavings + tokenUsage
+ ↓ tests/unit/ipc/settings.domain.ipc.test.ts > budget > setBudgetConfig 从 {budget:{...}} 提取并同步运行时
+ ↓ tests/unit/ipc/settings.domain.ipc.test.ts > budget > setBudgetConfig 接受扁平 payload
+ ↓ tests/unit/ipc/settings.domain.ipc.test.ts > budget > setBudgetConfig 畸形 payload（null）不抛
+ ↓ tests/unit/ipc/settings.domain.ipc.test.ts > 未知 action 与 WINDOW domain > 未知 settings action → INVALID_ACTION
+ ↓ tests/unit/ipc/settings.domain.ipc.test.ts > 未知 action 与 WINDOW domain > WINDOW domain 无聚焦窗口时各 action 安全返回
+ ↓ tests/unit/ipc/settings.domain.ipc.test.ts > 未知 action 与 WINDOW domain > WINDOW domain 有聚焦窗口：minimize / close 委派；maximize 已最大化 → unmaximize、否则 maximize
+ ↓ tests/unit/ipc/settings.domain.ipc.test.ts > 未知 action 与 WINDOW domain > WINDOW domain 未知 action 文案逐字；窗口方法抛错 → INTERNAL_ERROR + message
+
+⎯⎯⎯⎯⎯⎯⎯ Failed Tests 1 ⎯⎯⎯⎯⎯⎯⎯
+
+ FAIL  tests/unit/ipc/settings.domain.ipc.test.ts > decodes GBK text from a legacy .xls in both the prompt text and the preview
+AssertionError: expected { …(3) } to match object { text: StringContaining "项目,Cost" }
+(2 matching properties omitted from actual)
+
+- Expected
++ Received
+
+  {
+-   "text": StringContaining "项目,Cost",
++   "text": "=== Sheet: Data (第 1 列是 xlsx 真实行号，可直接用于 A1 引用（行号 4 + B 列 = B4）；行号跳号处是空行) ===
++ 1,ÏîÄ¿,Cost
++ 2,x,1200",
+  }
+
+ ❯ tests/unit/ipc/settings.domain.ipc.test.ts:155:53
+    153|     const extract = (channel: string) => (handlers.get(channel) as unk…
+    154|       (event: null, path: string) => Promise<unknown>)(null, file);
+    155|     await expect.soft(extract('extract-excel-text')).resolves.toMatchO…
+       |                                                     ^
+    156|     await expect.soft(extract('extract-excel-json')).resolves.toMatchO…
+    157|   } finally {
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/2]⎯
+
+ FAIL  tests/unit/ipc/settings.domain.ipc.test.ts > decodes GBK text from a legacy .xls in both the prompt text and the preview
+AssertionError: expected { …(2) } to match object { sheets: [ { headers: [ …(2) ] } ] }
+(4 matching properties omitted from actual)
+
+- Expected
++ Received
+
+  {
+    "sheets": [
+      {
+        "headers": [
+-         "项目",
++         "ÏîÄ¿",
+          "Cost",
+        ],
+      },
+    ],
+  }
+
+ ❯ tests/unit/ipc/settings.domain.ipc.test.ts:156:53
+    154|       (event: null, path: string) => Promise<unknown>)(null, file);
+    155|     await expect.soft(extract('extract-excel-text')).resolves.toMatchO…
+    156|     await expect.soft(extract('extract-excel-json')).resolves.toMatchO…
+       |                                                     ^
+    157|   } finally {
+    158|     await rm(dir, { recursive: true, force: true });
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[2/2]⎯
+
+
+ Test Files  1 failed (1)
+      Tests  1 failed | 47 skipped (48)
+   Start at  05:27:05
+   Duration  1.62s (import 48%, transform 43%, tests 8%)
+
+exit=1
+== v shell-quote output used as it comes
+88,89c88,89
+<     isOperator(entry) && Object.hasOwn(OPERATOR_PARTS, entry.op)
+<       ? OPERATOR_PARTS[entry.op].map((op) => ({ op }))
+---
+>     false
+>       ? []
+190c190
+<     result += `${result.endsWith('$') ? '""' : ''}'${text.replaceAll("'", "'\\''")}'`;
+---
+>     result += `${''}'${text.replaceAll("'", "'\\''")}'`;
++ npx vitest run --maxWorkers=2 --reporter=verbose tests/unit/security/commandParse.test.ts -t merged operator|ANSI-C quote|here-document|lenient token view|是词内字节|input redirections
+(!) Your Vite config uses features that are unsupported by `configLoader: 'native'`, which is planned to become the default in a future major version of Vite:
+  - `__dirname` (vitest.config.ts:8:30). Use `import.meta.dirname` instead
+Set `VITE_CONFIG_NATIVE_IGNORE_WARNING=true` to suppress this warning.
+
+ RUN  v5.1.2 /private/tmp/neo-cold.ALbsQx
+
+ ↓ tests/unit/security/commandParse.test.ts > shared shell command parser > extracts concrete write targets: echo x >> ~/.ssh/authorized_keys
+ ↓ tests/unit/security/commandParse.test.ts > shared shell command parser > extracts concrete write targets: sed -i 's/x/y/' src/host/permissions/modes.ts
+ ↓ tests/unit/security/commandParse.test.ts > shared shell command parser > extracts concrete write targets: sudo bash -c 'echo > f'
+ ↓ tests/unit/security/commandParse.test.ts > shared shell command parser > extracts concrete write targets: env -S "bash -c 'echo x > src/x.ts'"
+ ↓ tests/unit/security/commandParse.test.ts > shared shell command parser > extracts concrete write targets: env --split-string "bash -c 'echo x > src/long.ts'"
+ ↓ tests/unit/security/commandParse.test.ts > shared shell command parser > extracts concrete write targets: env --split-string="bash -c 'echo x > src/attached.ts'"
+ ↓ tests/unit/security/commandParse.test.ts > shared shell command parser > extracts concrete write targets: setsid bash --rcfile /dev/null -c 'printf x > c.md'
+ ↓ tests/unit/security/commandParse.test.ts > shared shell command parser > unwraps the supported launcher chain to the real program
+ ↓ tests/unit/security/commandParse.test.ts > shared shell command parser > xargs shell command is interpreted only at the launcher position
+ ↓ tests/unit/security/commandParse.test.ts > shared shell command parser > shell name used as data creates no target or uncertainty: grep sh file
+ ↓ tests/unit/security/commandParse.test.ts > shared shell command parser > shell name used as data creates no target or uncertainty: printf '%s' bash
+ ↓ tests/unit/security/commandParse.test.ts > shared shell command parser > shell name used as data creates no target or uncertainty: echo bash
+ ↓ tests/unit/security/commandParse.test.ts > shared shell command parser > shell name used as data creates no target or uncertainty: man sh
+ ↓ tests/unit/security/commandParse.test.ts > shared shell command parser > shell name used as data creates no target or uncertainty: which bash zsh
+ ↓ tests/unit/security/commandParse.test.ts > shared shell command parser > keeps fd duplication distinct from quoted and escaped file names
+ ↓ tests/unit/security/commandParse.test.ts > shared shell command parser > fails closed when wrapper recursion exceeds four levels
+ ↓ tests/unit/security/commandParse.test.ts > shared shell command parser > marks a variable in command position as uncertain
+ ↓ tests/unit/security/commandParse.test.ts > shared shell command parser > extracts an attached cp target-directory option
+ ↓ tests/unit/security/commandParse.test.ts > shared shell command parser > fails closed when env split-string cannot be parsed as literal argv
+ ↓ tests/unit/security/commandParse.test.ts > shared shell command parser > keeps extracting write targets hidden behind an unknown launcher: chronic bash -c 'echo x > src/x.ts'
+ ↓ tests/unit/security/commandParse.test.ts > shared shell command parser > keeps extracting write targets hidden behind an unknown launcher: pueue add sh -c 'echo x > src/x.ts'
+ ↓ tests/unit/security/commandParse.test.ts > shared shell command parser > keeps extracting write targets hidden behind an unknown launcher: some-wrapper --flag bash -lc 'echo x > src/x.ts'
+ ↓ tests/unit/security/commandParse.test.ts > shared shell command parser > a known wrapper reaches the same target without the unknown-launcher marker
+ ↓ tests/unit/security/commandParse.test.ts > shared shell command parser > reads sudo's value-taking options so the wrapped write target survives
+ ↓ tests/unit/security/commandParse.test.ts > shared shell command parser > fails closed when a wrapper option arity is unknown: sudo --not-a-real-option tee ~/.ssh/authorized_keys
+ ↓ tests/unit/security/commandParse.test.ts > shared shell command parser > fails closed when a wrapper option arity is unknown: sudo -Q tee ~/.ssh/authorized_keys
+ ↓ tests/unit/security/commandParse.test.ts > shared shell command parser > fails closed when a wrapper option arity is unknown: xargs --unknown-opt tee out.txt
+ ↓ tests/unit/security/commandParse.test.ts > shared shell command parser > still reads the wrapped write target for known options: sudo -D /tmp tee out.txt
+ ↓ tests/unit/security/commandParse.test.ts > shared shell command parser > still reads the wrapped write target for known options: sudo -u me tee out.txt
+ ↓ tests/unit/security/commandParse.test.ts > shared shell command parser > still reads the wrapped write target for known options: sudo -En tee out.txt
+ ↓ tests/unit/security/commandParse.test.ts > shared shell command parser > still reads the wrapped write target for known options: sudo --preserve-env=PATH tee out.txt
+ ↓ tests/unit/security/commandParse.test.ts > shared shell command parser > still reads the wrapped write target for known options: nice -5 tee out.txt
+ ↓ tests/unit/security/commandParse.test.ts > shared shell command parser > still reads the wrapped write target for known options: xargs -0 tee out.txt
+ ↓ tests/unit/security/commandParse.test.ts > shared shell command parser > counts the backup file sed -i actually creates: sed -i.pem -e s/a/b/ allowed.txt
+ ↓ tests/unit/security/commandParse.test.ts > shared shell command parser > counts the backup file sed -i actually creates: sed --in-place=.bak -e s/a/b/ allowed.txt
+ ↓ tests/unit/security/commandParse.test.ts > shared shell command parser > a suffix-less GNU sed -i gains the BSD suffix reading as an extra target
+ ↓ tests/unit/security/commandParse.test.ts > shared shell command parser > sees the backup a BSD separate-suffix sed -i creates
+ ↓ tests/unit/security/commandParse.test.ts > shared shell command parser > honors the -- option terminator instead of filtering real targets: cp -- source.txt -locked.txt
+ ↓ tests/unit/security/commandParse.test.ts > shared shell command parser > honors the -- option terminator instead of filtering real targets: mv -- source.txt -locked.txt
+ ↓ tests/unit/security/commandParse.test.ts > shared shell command parser > honors the -- option terminator instead of filtering real targets: tee -- -locked.txt
+ ↓ tests/unit/security/commandParse.test.ts > shared shell command parser > honors the -- option terminator instead of filtering real targets: cp -t dir -- -src.txt
+ ↓ tests/unit/security/commandParse.test.ts > shared shell command parser > reads attached sed script options without losing the edit target: sed -i.bak -e's/x/y/' src/x.ts
+ ↓ tests/unit/security/commandParse.test.ts > shared shell command parser > reads attached sed script options without losing the edit target: sed -i.bak -f'build/script.sed' src/x.ts
+ ↓ tests/unit/security/commandParse.test.ts > shared shell command parser > reads attached sed script options without losing the edit target: sed --in-place=.bak --expression='s/x/y/' src/x.ts
+ ↓ tests/unit/security/commandParse.test.ts > shared shell command parser > reads attached sed script options without losing the edit target: sed -i '' -e's/x/y/' src/x.ts
+ ↓ tests/unit/security/commandParse.test.ts > shared shell command parser > fails closed when a write-command option arity is unknown: cp --bogus-opt source.txt target.txt
+ ↓ tests/unit/security/commandParse.test.ts > shared shell command parser > fails closed when a write-command option arity is unknown: tee --bogus out.txt
+ ↓ tests/unit/security/commandParse.test.ts > shared shell command parser > fails closed when a write-command option arity is unknown: sed -i.bak --bogus 's/x/y/' src/x.ts
+ ↓ tests/unit/security/commandParse.test.ts > shared shell command parser > fails closed when a write-command option arity is unknown: sed -i.bak -e's/x/y/' --out-of-place src/x.ts
+ ↓ tests/unit/security/commandParse.test.ts > shared shell command parser > does not fail a non-in-place sed on unknown options — stdout writes nothing
+ ↓ tests/unit/security/commandParse.test.ts > shared shell command parser > fails closed when in-place sed carries an option of unresolvable arity: sed -l -i '' -e 's/x/y/' src/x.ts
+ ↓ tests/unit/security/commandParse.test.ts > shared shell command parser > fails closed when in-place sed carries an option of unresolvable arity: sed -i.bak -l 80 's/x/y/' src/x.ts
+ ↓ tests/unit/security/commandParse.test.ts > shared shell command parser > reads BSD sed -H as a flag and keeps the in-place target
+ ↓ tests/unit/security/commandParse.test.ts > shared shell command parser > keeps a word-free segment and its list terminator: cd /tmp && 2>&1 & cat .ssh/id_rsa
+ ↓ tests/unit/security/commandParse.test.ts > shared shell command parser > keeps a word-free segment and its list terminator: cd /tmp && > out.txt & cat .ssh/id_rsa
+ ↓ tests/unit/security/commandParse.test.ts > shared shell command parser > keeps a word-free segment and its list terminator: 2>&1 | cd /tmp; cat .ssh/id_rsa
+ ↓ tests/unit/security/commandParse.test.ts > shared shell command parser > keeps a word-free segment and its list terminator: cd ~ && 2>&1; cat .ssh/id_rsa & echo ok
+ ↓ tests/unit/security/commandParse.test.ts > shared shell command parser > still extracts the write target of a redirect-only command
+ ↓ tests/unit/security/commandParse.test.ts > shared shell command parser > reads tee -i as ignore-SIGINT, not as an unknown option
+ ↓ tests/unit/security/commandParse.test.ts > shared shell command parser > reads cp --attributes-only as a boolean and keeps the target
+ ↓ tests/unit/security/commandParse.test.ts > shared shell command parser > does not fail commands whose dropped empties carry no background boundary: echo hi 2>&1
+ ↓ tests/unit/security/commandParse.test.ts > shared shell command parser > does not fail commands whose dropped empties carry no background boundary: echo hi;
+ ↓ tests/unit/security/commandParse.test.ts > shared shell command parser > does not fail commands whose dropped empties carry no background boundary: > out.txt
+ ↓ tests/unit/security/commandParse.test.ts > shared shell command parser > does not fail commands whose dropped empties carry no background boundary: echo ok
+ls
+ ↓ tests/unit/security/commandParse.test.ts > shared shell command parser > does not fail commands whose dropped empties carry no background boundary: echo ok;
+ls
+ ↓ tests/unit/security/commandParse.test.ts > shared shell command parser > strips leading env assignments so the real write target survives: MODE=1 tee src/x.ts
+ ↓ tests/unit/security/commandParse.test.ts > shared shell command parser > strips leading env assignments so the real write target survives: A=1 B=2 tee src/x.ts
+ ↓ tests/unit/security/commandParse.test.ts > shared shell command parser > strips leading env assignments so the real write target survives: MODE=1 sed -i 's/a/b/' src/x.ts
+ ↓ tests/unit/security/commandParse.test.ts > shared shell command parser > a segment that is only assignments has no program and no target
+ ↓ tests/unit/security/commandParse.test.ts > shared shell command parser > does not treat a shell name used as a plain argument as a launcher
+ ↓ tests/unit/security/commandParse.test.ts > shared shell command parser > restores a variable anywhere in a word instead of leaking an internal marker
+ ↓ tests/unit/security/commandParse.test.ts > shared shell command parser > decodes ANSI-C quoting before tokenizing so quote boundaries decide identity
+ × tests/unit/security/commandParse.test.ts > shared shell command parser > consumes input redirections and keeps `<` operands as reads of the segment 17ms
+   → expected 'unsupported shell operator: <<' to be 'here-document body is not separable f…' // Object.is equality
+ × tests/unit/security/commandParse.test.ts > shared shell command parser > keeps the parts of a merged operator visible: exec 3<>state.db 2ms
+   → expected [ 'exec', '<>', 'state.db' ] to deeply equal [ 'exec', '<', '>', 'state.db' ]
+ × tests/unit/security/commandParse.test.ts > shared shell command parser > keeps the parts of a merged operator visible: rm ~/.ssh/id_rsa >| run.log 0ms
+   → expected [ 'rm', '~/.ssh/id_rsa', '>|', …(1) ] to deeply equal [ 'rm', '~/.ssh/id_rsa', '>', …(2) ]
+ ✓ tests/unit/security/commandParse.test.ts > shared shell command parser > keeps the parts of a merged operator visible: echo a &>> both.log 0ms
+ × tests/unit/security/commandParse.test.ts > shared shell command parser > keeps the parts of a merged operator visible: ls ;;& rm b 2ms
+   → expected [ 'ls', ';;&', 'rm', 'b' ] to deeply equal [ 'ls', ';;', '&', 'rm', 'b' ]
+ × tests/unit/security/commandParse.test.ts > shared shell command parser > keeps the parts of a merged operator visible: cat >(tee copy.txt) 2ms
+   → expected [ 'cat', '>(', 'tee', 'copy.txt', ')' ] to deeply equal [ 'cat', '>', '(', 'tee', …(2) ]
+ × tests/unit/security/commandParse.test.ts > shared shell command parser > does not take a `$` before a quoted literal for an ANSI-C quote: "$$'rm' -rf build" 3ms
+   → expected [ 'rm' ] to not include 'rm'
+ × tests/unit/security/commandParse.test.ts > shared shell command parser > does not take a `$` before a quoted literal for an ANSI-C quote: "$ rm -rf build" 1ms
+   → expected ' rm' to match /^\$\{\}/
+ × tests/unit/security/commandParse.test.ts > shared shell command parser > exposes a lenient token view for risk scans when the strict parse fails 1ms
+   → expected [ 'rm', '-rf', '~/.ssh/id_rsa', …(2) ] to deeply equal [ 'rm', '-rf', '~/.ssh/id_rsa', …(3) ]
+ ↓ tests/unit/security/commandParse.test.ts > shared shell command parser > decodes ANSI-C escapes only: whitespace and Unicode stay part of the word identity
+ ↓ tests/unit/security/commandParse.test.ts > shared shell command parser > treats only bash whitespace as a word boundary, never JS `\s` extras like U+00A0
+ ↓ tests/unit/security/commandParse.test.ts > shared shell command parser > a JS-whitespace byte bash does not split on stays inside the word: U+000b
+ ↓ tests/unit/security/commandParse.test.ts > shared shell command parser > a JS-whitespace byte bash does not split on stays inside the word: U+000c
+ ↓ tests/unit/security/commandParse.test.ts > shared shell command parser > a JS-whitespace byte bash does not split on stays inside the word: U+000d
+ ↓ tests/unit/security/commandParse.test.ts > shared shell command parser > a JS-whitespace byte bash does not split on stays inside the word: U+00a0
+ ↓ tests/unit/security/commandParse.test.ts > shared shell command parser > a JS-whitespace byte bash does not split on stays inside the word: U+1680
+ ↓ tests/unit/security/commandParse.test.ts > shared shell command parser > a JS-whitespace byte bash does not split on stays inside the word: U+2000
+ ↓ tests/unit/security/commandParse.test.ts > shared shell command parser > a JS-whitespace byte bash does not split on stays inside the word: U+2001
+ ↓ tests/unit/security/commandParse.test.ts > shared shell command parser > a JS-whitespace byte bash does not split on stays inside the word: U+2002
+ ↓ tests/unit/security/commandParse.test.ts > shared shell command parser > a JS-whitespace byte bash does not split on stays inside the word: U+2003
+ ↓ tests/unit/security/commandParse.test.ts > shared shell command parser > a JS-whitespace byte bash does not split on stays inside the word: U+2004
+ ↓ tests/unit/security/commandParse.test.ts > shared shell command parser > a JS-whitespace byte bash does not split on stays inside the word: U+2005
+ ↓ tests/unit/security/commandParse.test.ts > shared shell command parser > a JS-whitespace byte bash does not split on stays inside the word: U+2006
+ ↓ tests/unit/security/commandParse.test.ts > shared shell command parser > a JS-whitespace byte bash does not split on stays inside the word: U+2007
+ ↓ tests/unit/security/commandParse.test.ts > shared shell command parser > a JS-whitespace byte bash does not split on stays inside the word: U+2008
+ ↓ tests/unit/security/commandParse.test.ts > shared shell command parser > a JS-whitespace byte bash does not split on stays inside the word: U+2009
+ ↓ tests/unit/security/commandParse.test.ts > shared shell command parser > a JS-whitespace byte bash does not split on stays inside the word: U+200a
+ ↓ tests/unit/security/commandParse.test.ts > shared shell command parser > a JS-whitespace byte bash does not split on stays inside the word: U+2028
+ ↓ tests/unit/security/commandParse.test.ts > shared shell command parser > a JS-whitespace byte bash does not split on stays inside the word: U+2029
+ ↓ tests/unit/security/commandParse.test.ts > shared shell command parser > a JS-whitespace byte bash does not split on stays inside the word: U+202f
+ ↓ tests/unit/security/commandParse.test.ts > shared shell command parser > a JS-whitespace byte bash does not split on stays inside the word: U+205f
+ ↓ tests/unit/security/commandParse.test.ts > shared shell command parser > a JS-whitespace byte bash does not split on stays inside the word: U+3000
+ ↓ tests/unit/security/commandParse.test.ts > shared shell command parser > a JS-whitespace byte bash does not split on stays inside the word: U+feff
+ ↓ tests/unit/security/commandParse.test.ts > shared shell command parser > tells `&>file` apart from a background `&` followed by a redirect on the next command
+ ↓ tests/unit/security/commandParse.test.ts > shared shell command parser > reads an IO number across a line continuation before the redirect operator
+ ↓ tests/unit/security/commandParse.test.ts > shared shell command parser > 消除未引号续行后再解析所有前瞻形态
+ × tests/unit/security/commandParse.test.ts > shared shell command parser > `\<CR>` 是词内字节，LF 才是命令边界（真 bash 核对） 3ms
+   → expected [ 'echo', '\r' ] to deeply equal [ 'echo', '${}\r' ]
+ ↓ tests/unit/security/commandParse.test.ts > shared shell command parser > 折叠保持引号与注释状态不漂移（真 bash 核对）
+ ↓ tests/unit/security/commandParse.test.ts > shared shell command parser > keeps each redirection on its own segment
+ ↓ tests/unit/security/commandParse.test.ts > shared shell command parser > terminator 逐段记录段后分隔符，末段为 null（真 bash 核对）
+ ↓ tests/unit/security/commandParse.test.ts > shared shell command parser > 嵌套脚本解析失败仍保住已读到的写目标（ai-review 第 46 轮）
+ ↓ tests/unit/security/commandParse.test.ts > shared shell command parser > 包装器的 POSIX 附着值选项不让整条命令失明（ai-review 第 47 轮）
+
+⎯⎯⎯⎯⎯⎯⎯ Failed Tests 9 ⎯⎯⎯⎯⎯⎯⎯
+
+ FAIL  tests/unit/security/commandParse.test.ts > shared shell command parser > consumes input redirections and keeps `<` operands as reads of the segment
+AssertionError: expected 'unsupported shell operator: <<' to be 'here-document body is not separable f…' // Object.is equality
+
+Expected: "here-document body is not separable from commands"
+Received: "unsupported shell operator: <<"
+
+ ❯ tests/unit/security/commandParse.test.ts:325:35
+    323|     const heredoc = parseShellCommand('cat <<EOF\nrm -rf /\nEOF');
+    324|     expect(heredoc.parsingFailed).toBe(true);
+    325|     expect(heredoc.failureReason).toBe('here-document body is not sepa…
+       |                                   ^
+    326|     expect(lenientCommandWords('cat <<EOF\nrm -rf /\nEOF')).toEqual(ex…
+    327|   });
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/9]⎯
+
+ FAIL  tests/unit/security/commandParse.test.ts > shared shell command parser > keeps the parts of a merged operator visible: exec 3<>state.db
+AssertionError: expected [ 'exec', '<>', 'state.db' ] to deeply equal [ 'exec', '<', '>', 'state.db' ]
+
+- Expected
++ Received
+
+  [
+    "exec",
+-   "<",
+-   ">",
++   "<>",
+    "state.db",
+  ]
+
+ ❯ tests/unit/security/commandParse.test.ts:337:42
+    335|     ['cat >(tee copy.txt)', ['cat', '>', '(', 'tee', 'copy.txt', ')'],…
+    336|   ])('keeps the parts of a merged operator visible: %s', (command, wor…
+    337|     expect(lenientCommandWords(command)).toEqual(words);
+       |                                          ^
+    338|     expect(parseShellCommand(command).writeTargets.map(({ path }) => p…
+    339|   });
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[2/9]⎯
+
+ FAIL  tests/unit/security/commandParse.test.ts > shared shell command parser > keeps the parts of a merged operator visible: rm ~/.ssh/id_rsa >| run.log
+AssertionError: expected [ 'rm', '~/.ssh/id_rsa', '>|', …(1) ] to deeply equal [ 'rm', '~/.ssh/id_rsa', '>', …(2) ]
+
+- Expected
++ Received
+
+  [
+    "rm",
+    "~/.ssh/id_rsa",
+-   ">",
+-   "|",
++   ">|",
+    "run.log",
+  ]
+
+ ❯ tests/unit/security/commandParse.test.ts:337:42
+    335|     ['cat >(tee copy.txt)', ['cat', '>', '(', 'tee', 'copy.txt', ')'],…
+    336|   ])('keeps the parts of a merged operator visible: %s', (command, wor…
+    337|     expect(lenientCommandWords(command)).toEqual(words);
+       |                                          ^
+    338|     expect(parseShellCommand(command).writeTargets.map(({ path }) => p…
+    339|   });
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[3/9]⎯
+
+ FAIL  tests/unit/security/commandParse.test.ts > shared shell command parser > keeps the parts of a merged operator visible: ls ;;& rm b
+AssertionError: expected [ 'ls', ';;&', 'rm', 'b' ] to deeply equal [ 'ls', ';;', '&', 'rm', 'b' ]
+
+- Expected
++ Received
+
+  [
+    "ls",
+-   ";;",
+-   "&",
++   ";;&",
+    "rm",
+    "b",
+  ]
+
+ ❯ tests/unit/security/commandParse.test.ts:337:42
+    335|     ['cat >(tee copy.txt)', ['cat', '>', '(', 'tee', 'copy.txt', ')'],…
+    336|   ])('keeps the parts of a merged operator visible: %s', (command, wor…
+    337|     expect(lenientCommandWords(command)).toEqual(words);
+       |                                          ^
+    338|     expect(parseShellCommand(command).writeTargets.map(({ path }) => p…
+    339|   });
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[4/9]⎯
+
+ FAIL  tests/unit/security/commandParse.test.ts > shared shell command parser > keeps the parts of a merged operator visible: cat >(tee copy.txt)
+AssertionError: expected [ 'cat', '>(', 'tee', 'copy.txt', ')' ] to deeply equal [ 'cat', '>', '(', 'tee', …(2) ]
+
+- Expected
++ Received
+
+  [
+    "cat",
+-   ">",
+-   "(",
++   ">(",
+    "tee",
+    "copy.txt",
+    ")",
+  ]
+
+ ❯ tests/unit/security/commandParse.test.ts:337:42
+    335|     ['cat >(tee copy.txt)', ['cat', '>', '(', 'tee', 'copy.txt', ')'],…
+    336|   ])('keeps the parts of a merged operator visible: %s', (command, wor…
+    337|     expect(lenientCommandWords(command)).toEqual(words);
+       |                                          ^
+    338|     expect(parseShellCommand(command).writeTargets.map(({ path }) => p…
+    339|   });
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[5/9]⎯
+
+ FAIL  tests/unit/security/commandParse.test.ts > shared shell command parser > does not take a `$` before a quoted literal for an ANSI-C quote: "$$'rm' -rf build"
+AssertionError: expected [ 'rm' ] to not include 'rm'
+ ❯ tests/unit/security/commandParse.test.ts:343:65
+    341|   it.each(["$$'rm' -rf build", '$\u00a0rm -rf build'])('does not take …
+    342|     const parsed = parseShellCommand(command);
+    343|     expect(parsed.executions.map(({ program }) => program)).not.toCont…
+       |                                                                 ^
+    344|     expect(parsed.segments[0].words[0]).toMatch(/^\$\{\}/);
+    345|     expect(parsed.uncertain).toEqual([expect.stringMatching(/^dynamic-…
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[6/9]⎯
+
+ FAIL  tests/unit/security/commandParse.test.ts > shared shell command parser > does not take a `$` before a quoted literal for an ANSI-C quote: "$ rm -rf build"
+AssertionError: expected ' rm' to match /^\$\{\}/
+
+- Expected:
+/^\$\{\}/
+
++ Received:
+" rm"
+
+ ❯ tests/unit/security/commandParse.test.ts:344:41
+    342|     const parsed = parseShellCommand(command);
+    343|     expect(parsed.executions.map(({ program }) => program)).not.toCont…
+    344|     expect(parsed.segments[0].words[0]).toMatch(/^\$\{\}/);
+       |                                         ^
+    345|     expect(parsed.uncertain).toEqual([expect.stringMatching(/^dynamic-…
+    346|   });
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[7/9]⎯
+
+ FAIL  tests/unit/security/commandParse.test.ts > shared shell command parser > exposes a lenient token view for risk scans when the strict parse fails
+AssertionError: expected [ 'rm', '-rf', '~/.ssh/id_rsa', …(2) ] to deeply equal [ 'rm', '-rf', '~/.ssh/id_rsa', …(3) ]
+
+- Expected
++ Received
+
+  [
+    "rm",
+    "-rf",
+    "~/.ssh/id_rsa",
+-   ">",
+-   "|",
++   ">|",
+    "run.log",
+  ]
+
+ ❯ tests/unit/security/commandParse.test.ts:351:8
+    349|     expect(parseShellCommand('rm -rf ~/.ssh/id_rsa >| run.log').parsin…
+    350|     expect(lenientCommandWords('rm -rf ~/.ssh/id_rsa >| run.log'))
+    351|       .toEqual(['rm', '-rf', '~/.ssh/id_rsa', '>', '|', 'run.log']);
+       |        ^
+    352|     expect(lenientCommandWords('case x in a) rm -rf ~/.ssh/id_rsa;; es…
+    353|     // shell-quote itself throws on `${` — fall back to the canonical …
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[8/9]⎯
+
+ FAIL  tests/unit/security/commandParse.test.ts > shared shell command parser > `\<CR>` 是词内字节，LF 才是命令边界（真 bash 核对）
+AssertionError: expected [ 'echo', '\r' ] to deeply equal [ 'echo', '${}\r' ]
+
+- Expected
++ Received
+
+  [
+    "echo",
+-   "${}
+",
++   "
+",
+  ]
+
+ ❯ tests/unit/security/commandParse.test.ts:467:42
+    465|     // The lone `$` carries the round-15 empty-key marker, like `"$"ls…
+    466|     const dollarCrlf = parseShellCommand("echo $\\\r\n'ls'");
+    467|     expect(dollarCrlf.segments[0].words).toEqual(['echo', '${}\r']);
+       |                                          ^
+    468|     expect(dollarCrlf.segments[1].words).toEqual(['ls']);
+    469|   });
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[9/9]⎯
+
+
+ Test Files  1 failed (1)
+      Tests  9 failed | 1 passed | 104 skipped (114)
+   Start at  05:27:07
+   Duration  395ms (transform 60%, tests 17%, import 14%, setup 7%, worker 3%)
+
+exit=1
+== vi ExcelJS gets the whole unzipper package
+1,3c1
+< // ExcelJS only calls Parse. The unzipper root entry also loads an S3 reader that requires
+< // @aws-sdk/client-s3, which is not installed, so every bundle that includes ExcelJS would fail.
+< exports.Parse = require('unzipper-modern/lib/parse');
+---
+> module.exports = require('unzipper-modern');
++ npx vitest run --maxWorkers=2 --reporter=verbose tests/unit/runtime/localDependencyAdapters.test.ts
+(!) Your Vite config uses features that are unsupported by `configLoader: 'native'`, which is planned to become the default in a future major version of Vite:
+  - `__dirname` (vitest.config.ts:8:30). Use `import.meta.dirname` instead
+Set `VITE_CONFIG_NATIVE_IGNORE_WARNING=true` to suppress this warning.
+
+ RUN  v5.1.2 /private/tmp/neo-cold.ALbsQx
+
+ ✓ tests/unit/runtime/localDependencyAdapters.test.ts > gives Cheerio the isTag that domutils 4 no longer exports 6ms
+ ✓ tests/unit/runtime/localDependencyAdapters.test.ts > reads every entry of an ExcelJS workbook through the patched unzipper 37ms
+ × tests/unit/runtime/localDependencyAdapters.test.ts > bundles ExcelJS without the S3 client that the unzipper root entry requires 108ms
+   → Build failed with 1 error:
+node_modules/unzipper-modern/lib/Open/index.js:98:60: ERROR: Could not resolve "@aws-sdk/client-s3"
+
+⎯⎯⎯⎯⎯⎯⎯ Failed Tests 1 ⎯⎯⎯⎯⎯⎯⎯
+
+ FAIL  tests/unit/runtime/localDependencyAdapters.test.ts > bundles ExcelJS without the S3 client that the unzipper root entry requires
+Error: Build failed with 1 error:
+node_modules/unzipper-modern/lib/Open/index.js:98:60: ERROR: Could not resolve "@aws-sdk/client-s3"
+ ❯ failureErrorWithLog node_modules/esbuild/lib/main.js:1748:15
+ ❯ node_modules/esbuild/lib/main.js:1207:25
+ ❯ node_modules/esbuild/lib/main.js:1159:52
+ ❯ buildResponseToResult node_modules/esbuild/lib/main.js:1205:7
+ ❯ node_modules/esbuild/lib/main.js:1232:16
+ ❯ responseCallbacks.<computed> node_modules/esbuild/lib/main.js:884:9
+ ❯ handleIncomingPacket node_modules/esbuild/lib/main.js:939:12
+ ❯ Socket.readFromStdout node_modules/esbuild/lib/main.js:862:7
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯
+Serialized Error: { errors: [ { detail: undefined, id: '', location: { column: 60, file: 'node_modules/unzipper-modern/lib/Open/index.js', length: 20, line: 98, lineText: '    const { GetObjectCommand, HeadObjectCommand } = require('@aws-sdk/client-s3');', namespace: '', suggestion: '' }, notes: [ { location: null, text: 'You can mark the path "@aws-sdk/client-s3" as external to exclude it from the bundle, which will remove this error and leave the unresolved path in the bundle. You can also surround this "require" call with a try/catch block to handle this failure at run-time instead of bundle-time.' } ], pluginName: '', text: 'Could not resolve "@aws-sdk/client-s3"' } ], warnings: [] }
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/1]⎯
+
+
+ Test Files  1 failed (1)
+      Tests  1 failed | 2 passed (3)
+   Start at  05:27:08
+   Duration  711ms (import 66%, tests 26%, transform 5%, setup 2%, worker 1%)
+
+exit=1
+== restored from backup
+restored src/host/ipc/settings.ipc.ts
+restored src/shared/ipc/schemas/settings.ts
+restored src/host/cron/cronService.ts
+restored src/host/security/commandParse.ts
+restored node_modules/unzipper/index.js
++ npx vitest run --maxWorkers=2 --reporter=verbose tests/unit/ipc/settings.secrets.ipc.test.ts tests/unit/ipc/settings.secretUse.ipc.test.ts tests/unit/ipc/settings.domain.ipc.test.ts tests/unit/security/commandParse.test.ts tests/unit/runtime/localDependencyAdapters.test.ts
+(!) Your Vite config uses features that are unsupported by `configLoader: 'native'`, which is planned to become the default in a future major version of Vite:
+  - `__dirname` (vitest.config.ts:8:30). Use `import.meta.dirname` instead
+Set `VITE_CONFIG_NATIVE_IGNORE_WARNING=true` to suppress this warning.
+
+ RUN  v5.1.2 /private/tmp/neo-cold.ALbsQx
+
+ ✓ tests/unit/runtime/localDependencyAdapters.test.ts > gives Cheerio the isTag that domutils 4 no longer exports 5ms
+ ✓ tests/unit/runtime/localDependencyAdapters.test.ts > reads every entry of an ExcelJS workbook through the patched unzipper 33ms
+ ✓ tests/unit/runtime/localDependencyAdapters.test.ts > bundles ExcelJS without the S3 client that the unzipper root entry requires 83ms
+stderr | tests/unit/ipc/settings.secrets.ipc.test.ts
+2027-01-01T13:27:11.018Z DEBUG [ConfigService] Trying .env paths:
+2027-01-01T13:27:11.020Z DEBUG [ConfigService]   - /private/tmp/neo-cold.ALbsQx/.env
+2027-01-01T13:27:11.020Z DEBUG [ConfigService]   - /private/tmp/neo-cold.ALbsQx/src/.env
+2027-01-01T13:27:11.020Z DEBUG [ConfigService]   - /private/tmp/.env
+2027-01-01T13:27:11.021Z DEBUG [ConfigService]   - /tmp/mock-electron-userData/.env
+2027-01-01T13:27:11.021Z DEBUG [ConfigService]   - /private/tmp/neo-cold.ALbsQx/.env
+2027-01-01T13:27:11.021Z DEBUG [ConfigService]   - /private/tmp/.env
+2027-01-01T13:27:11.021Z INFO [ConfigService] No .env file found, using environment variables only
+[Logger] file sink → <tmp>/code-agent-vitest-run-t4NHQj/user-config-dir/logs/code-agent-2027-01-01.log
+2027-01-01T13:27:11.024Z INFO [ConfigService] SUPABASE_URL from env: NOT SET
+
+stderr | tests/unit/ipc/settings.secrets.ipc.test.ts
+2027-01-01T13:27:11.602Z DEBUG [ServiceRegistry] Service registered: Logger
+2027-01-01T13:27:11.602Z DEBUG [ServiceRegistry] Service registered: ToolCache
+
+stderr | tests/unit/ipc/settings.secrets.ipc.test.ts
+2027-01-01T13:27:12.051Z DEBUG [ServiceRegistry] Service registered: SessionManager
+
+ ✓ tests/unit/ipc/settings.secrets.ipc.test.ts > rejects both plaintext settings reads from a second page-token client on an admin host 53ms
+ ✓ tests/unit/security/commandParse.test.ts > shared shell command parser > extracts concrete write targets: echo x >> ~/.ssh/authorized_keys 3ms
+ ✓ tests/unit/security/commandParse.test.ts > shared shell command parser > extracts concrete write targets: sed -i 's/x/y/' src/host/permissions/modes.ts 0ms
+ ✓ tests/unit/security/commandParse.test.ts > shared shell command parser > extracts concrete write targets: sudo bash -c 'echo > f' 0ms
+ ✓ tests/unit/security/commandParse.test.ts > shared shell command parser > extracts concrete write targets: env -S "bash -c 'echo x > src/x.ts'" 1ms
+ ✓ tests/unit/security/commandParse.test.ts > shared shell command parser > extracts concrete write targets: env --split-string "bash -c 'echo x > src/long.ts'" 0ms
+ ✓ tests/unit/security/commandParse.test.ts > shared shell command parser > extracts concrete write targets: env --split-string="bash -c 'echo x > src/attached.ts'" 0ms
+ ✓ tests/unit/security/commandParse.test.ts > shared shell command parser > extracts concrete write targets: setsid bash --rcfile /dev/null -c 'printf x > c.md' 0ms
+ ✓ tests/unit/security/commandParse.test.ts > shared shell command parser > unwraps the supported launcher chain to the real program 1ms
+ ✓ tests/unit/security/commandParse.test.ts > shared shell command parser > xargs shell command is interpreted only at the launcher position 0ms
+ ✓ tests/unit/security/commandParse.test.ts > shared shell command parser > shell name used as data creates no target or uncertainty: grep sh file 0ms
+ ✓ tests/unit/security/commandParse.test.ts > shared shell command parser > shell name used as data creates no target or uncertainty: printf '%s' bash 0ms
+ ✓ tests/unit/security/commandParse.test.ts > shared shell command parser > shell name used as data creates no target or uncertainty: echo bash 0ms
+ ✓ tests/unit/security/commandParse.test.ts > shared shell command parser > shell name used as data creates no target or uncertainty: man sh 0ms
+ ✓ tests/unit/security/commandParse.test.ts > shared shell command parser > shell name used as data creates no target or uncertainty: which bash zsh 0ms
+ ✓ tests/unit/security/commandParse.test.ts > shared shell command parser > keeps fd duplication distinct from quoted and escaped file names 0ms
+ ✓ tests/unit/security/commandParse.test.ts > shared shell command parser > fails closed when wrapper recursion exceeds four levels 0ms
+ ✓ tests/unit/security/commandParse.test.ts > shared shell command parser > marks a variable in command position as uncertain 0ms
+ ✓ tests/unit/security/commandParse.test.ts > shared shell command parser > extracts an attached cp target-directory option 0ms
+ ✓ tests/unit/security/commandParse.test.ts > shared shell command parser > fails closed when env split-string cannot be parsed as literal argv 0ms
+ ✓ tests/unit/security/commandParse.test.ts > shared shell command parser > keeps extracting write targets hidden behind an unknown launcher: chronic bash -c 'echo x > src/x.ts' 0ms
+ ✓ tests/unit/security/commandParse.test.ts > shared shell command parser > keeps extracting write targets hidden behind an unknown launcher: pueue add sh -c 'echo x > src/x.ts' 0ms
+ ✓ tests/unit/security/commandParse.test.ts > shared shell command parser > keeps extracting write targets hidden behind an unknown launcher: some-wrapper --flag bash -lc 'echo x > src/x.ts' 0ms
+ ✓ tests/unit/security/commandParse.test.ts > shared shell command parser > a known wrapper reaches the same target without the unknown-launcher marker 0ms
+ ✓ tests/unit/security/commandParse.test.ts > shared shell command parser > reads sudo's value-taking options so the wrapped write target survives 0ms
+ ✓ tests/unit/security/commandParse.test.ts > shared shell command parser > fails closed when a wrapper option arity is unknown: sudo --not-a-real-option tee ~/.ssh/authorized_keys 0ms
+ ✓ tests/unit/security/commandParse.test.ts > shared shell command parser > fails closed when a wrapper option arity is unknown: sudo -Q tee ~/.ssh/authorized_keys 0ms
+ ✓ tests/unit/security/commandParse.test.ts > shared shell command parser > fails closed when a wrapper option arity is unknown: xargs --unknown-opt tee out.txt 0ms
+ ✓ tests/unit/security/commandParse.test.ts > shared shell command parser > still reads the wrapped write target for known options: sudo -D /tmp tee out.txt 0ms
+ ✓ tests/unit/security/commandParse.test.ts > shared shell command parser > still reads the wrapped write target for known options: sudo -u me tee out.txt 0ms
+ ✓ tests/unit/security/commandParse.test.ts > shared shell command parser > still reads the wrapped write target for known options: sudo -En tee out.txt 3ms
+ ✓ tests/unit/security/commandParse.test.ts > shared shell command parser > still reads the wrapped write target for known options: sudo --preserve-env=PATH tee out.txt 0ms
+ ✓ tests/unit/security/commandParse.test.ts > shared shell command parser > still reads the wrapped write target for known options: nice -5 tee out.txt 0ms
+ ✓ tests/unit/security/commandParse.test.ts > shared shell command parser > still reads the wrapped write target for known options: xargs -0 tee out.txt 0ms
+ ✓ tests/unit/security/commandParse.test.ts > shared shell command parser > counts the backup file sed -i actually creates: sed -i.pem -e s/a/b/ allowed.txt 0ms
+ ✓ tests/unit/security/commandParse.test.ts > shared shell command parser > counts the backup file sed -i actually creates: sed --in-place=.bak -e s/a/b/ allowed.txt 0ms
+ ✓ tests/unit/security/commandParse.test.ts > shared shell command parser > a suffix-less GNU sed -i gains the BSD suffix reading as an extra target 0ms
+ ✓ tests/unit/security/commandParse.test.ts > shared shell command parser > sees the backup a BSD separate-suffix sed -i creates 0ms
+ ✓ tests/unit/security/commandParse.test.ts > shared shell command parser > honors the -- option terminator instead of filtering real targets: cp -- source.txt -locked.txt 0ms
+ ✓ tests/unit/security/commandParse.test.ts > shared shell command parser > honors the -- option terminator instead of filtering real targets: mv -- source.txt -locked.txt 0ms
+ ✓ tests/unit/security/commandParse.test.ts > shared shell command parser > honors the -- option terminator instead of filtering real targets: tee -- -locked.txt 0ms
+ ✓ tests/unit/security/commandParse.test.ts > shared shell command parser > honors the -- option terminator instead of filtering real targets: cp -t dir -- -src.txt 0ms
+ ✓ tests/unit/security/commandParse.test.ts > shared shell command parser > reads attached sed script options without losing the edit target: sed -i.bak -e's/x/y/' src/x.ts 0ms
+ ✓ tests/unit/security/commandParse.test.ts > shared shell command parser > reads attached sed script options without losing the edit target: sed -i.bak -f'build/script.sed' src/x.ts 0ms
+ ✓ tests/unit/security/commandParse.test.ts > shared shell command parser > reads attached sed script options without losing the edit target: sed --in-place=.bak --expression='s/x/y/' src/x.ts 0ms
+ ✓ tests/unit/security/commandParse.test.ts > shared shell command parser > reads attached sed script options without losing the edit target: sed -i '' -e's/x/y/' src/x.ts 0ms
+ ✓ tests/unit/security/commandParse.test.ts > shared shell command parser > fails closed when a write-command option arity is unknown: cp --bogus-opt source.txt target.txt 0ms
+ ✓ tests/unit/security/commandParse.test.ts > shared shell command parser > fails closed when a write-command option arity is unknown: tee --bogus out.txt 0ms
+ ✓ tests/unit/security/commandParse.test.ts > shared shell command parser > fails closed when a write-command option arity is unknown: sed -i.bak --bogus 's/x/y/' src/x.ts 0ms
+ ✓ tests/unit/security/commandParse.test.ts > shared shell command parser > fails closed when a write-command option arity is unknown: sed -i.bak -e's/x/y/' --out-of-place src/x.ts 0ms
+ ✓ tests/unit/security/commandParse.test.ts > shared shell command parser > does not fail a non-in-place sed on unknown options — stdout writes nothing 0ms
+ ✓ tests/unit/security/commandParse.test.ts > shared shell command parser > fails closed when in-place sed carries an option of unresolvable arity: sed -l -i '' -e 's/x/y/' src/x.ts 0ms
+ ✓ tests/unit/security/commandParse.test.ts > shared shell command parser > fails closed when in-place sed carries an option of unresolvable arity: sed -i.bak -l 80 's/x/y/' src/x.ts 0ms
+ ✓ tests/unit/security/commandParse.test.ts > shared shell command parser > reads BSD sed -H as a flag and keeps the in-place target 0ms
+ ✓ tests/unit/security/commandParse.test.ts > shared shell command parser > keeps a word-free segment and its list terminator: cd /tmp && 2>&1 & cat .ssh/id_rsa 0ms
+ ✓ tests/unit/security/commandParse.test.ts > shared shell command parser > keeps a word-free segment and its list terminator: cd /tmp && > out.txt & cat .ssh/id_rsa 0ms
+ ✓ tests/unit/security/commandParse.test.ts > shared shell command parser > keeps a word-free segment and its list terminator: 2>&1 | cd /tmp; cat .ssh/id_rsa 0ms
+ ✓ tests/unit/security/commandParse.test.ts > shared shell command parser > keeps a word-free segment and its list terminator: cd ~ && 2>&1; cat .ssh/id_rsa & echo ok 0ms
+ ✓ tests/unit/security/commandParse.test.ts > shared shell command parser > still extracts the write target of a redirect-only command 0ms
+ ✓ tests/unit/security/commandParse.test.ts > shared shell command parser > reads tee -i as ignore-SIGINT, not as an unknown option 0ms
+ ✓ tests/unit/security/commandParse.test.ts > shared shell command parser > reads cp --attributes-only as a boolean and keeps the target 0ms
+ ✓ tests/unit/security/commandParse.test.ts > shared shell command parser > does not fail commands whose dropped empties carry no background boundary: echo hi 2>&1 0ms
+ ✓ tests/unit/security/commandParse.test.ts > shared shell command parser > does not fail commands whose dropped empties carry no background boundary: echo hi;  0ms
+ ✓ tests/unit/security/commandParse.test.ts > shared shell command parser > does not fail commands whose dropped empties carry no background boundary: > out.txt 0ms
+ ✓ tests/unit/security/commandParse.test.ts > shared shell command parser > does not fail commands whose dropped empties carry no background boundary: echo ok
+ls 0ms
+ ✓ tests/unit/security/commandParse.test.ts > shared shell command parser > does not fail commands whose dropped empties carry no background boundary: echo ok;
+ls 0ms
+ ✓ tests/unit/security/commandParse.test.ts > shared shell command parser > strips leading env assignments so the real write target survives: MODE=1 tee src/x.ts 0ms
+ ✓ tests/unit/security/commandParse.test.ts > shared shell command parser > strips leading env assignments so the real write target survives: A=1 B=2 tee src/x.ts 0ms
+ ✓ tests/unit/security/commandParse.test.ts > shared shell command parser > strips leading env assignments so the real write target survives: MODE=1 sed -i 's/a/b/' src/x.ts 0ms
+ ✓ tests/unit/security/commandParse.test.ts > shared shell command parser > a segment that is only assignments has no program and no target 0ms
+ ✓ tests/unit/security/commandParse.test.ts > shared shell command parser > does not treat a shell name used as a plain argument as a launcher 0ms
+ ✓ tests/unit/security/commandParse.test.ts > shared shell command parser > restores a variable anywhere in a word instead of leaking an internal marker 0ms
+ ✓ tests/unit/security/commandParse.test.ts > shared shell command parser > decodes ANSI-C quoting before tokenizing so quote boundaries decide identity 0ms
+ ✓ tests/unit/security/commandParse.test.ts > shared shell command parser > consumes input redirections and keeps `<` operands as reads of the segment 0ms
+ ✓ tests/unit/security/commandParse.test.ts > shared shell command parser > keeps the parts of a merged operator visible: exec 3<>state.db 0ms
+ ✓ tests/unit/security/commandParse.test.ts > shared shell command parser > keeps the parts of a merged operator visible: rm ~/.ssh/id_rsa >| run.log 0ms
+ ✓ tests/unit/security/commandParse.test.ts > shared shell command parser > keeps the parts of a merged operator visible: echo a &>> both.log 0ms
+ ✓ tests/unit/security/commandParse.test.ts > shared shell command parser > keeps the parts of a merged operator visible: ls ;;& rm b 0ms
+ ✓ tests/unit/security/commandParse.test.ts > shared shell command parser > keeps the parts of a merged operator visible: cat >(tee copy.txt) 0ms
+ ✓ tests/unit/security/commandParse.test.ts > shared shell command parser > does not take a `$` before a quoted literal for an ANSI-C quote: "$$'rm' -rf build" 0ms
+ ✓ tests/unit/security/commandParse.test.ts > shared shell command parser > does not take a `$` before a quoted literal for an ANSI-C quote: "$ rm -rf build" 0ms
+ ✓ tests/unit/security/commandParse.test.ts > shared shell command parser > exposes a lenient token view for risk scans when the strict parse fails 1ms
+ ✓ tests/unit/security/commandParse.test.ts > shared shell command parser > decodes ANSI-C escapes only: whitespace and Unicode stay part of the word identity 1ms
+ ✓ tests/unit/security/commandParse.test.ts > shared shell command parser > treats only bash whitespace as a word boundary, never JS `\s` extras like U+00A0 0ms
+ ✓ tests/unit/security/commandParse.test.ts > shared shell command parser > a JS-whitespace byte bash does not split on stays inside the word: U+000b 0ms
+ ✓ tests/unit/security/commandParse.test.ts > shared shell command parser > a JS-whitespace byte bash does not split on stays inside the word: U+000c 0ms
+ ✓ tests/unit/security/commandParse.test.ts > shared shell command parser > a JS-whitespace byte bash does not split on stays inside the word: U+000d 0ms
+ ✓ tests/unit/security/commandParse.test.ts > shared shell command parser > a JS-whitespace byte bash does not split on stays inside the word: U+00a0 0ms
+ ✓ tests/unit/security/commandParse.test.ts > shared shell command parser > a JS-whitespace byte bash does not split on stays inside the word: U+1680 0ms
+ ✓ tests/unit/security/commandParse.test.ts > shared shell command parser > a JS-whitespace byte bash does not split on stays inside the word: U+2000 0ms
+ ✓ tests/unit/security/commandParse.test.ts > shared shell command parser > a JS-whitespace byte bash does not split on stays inside the word: U+2001 0ms
+ ✓ tests/unit/security/commandParse.test.ts > shared shell command parser > a JS-whitespace byte bash does not split on stays inside the word: U+2002 0ms
+ ✓ tests/unit/security/commandParse.test.ts > shared shell command parser > a JS-whitespace byte bash does not split on stays inside the word: U+2003 0ms
+ ✓ tests/unit/security/commandParse.test.ts > shared shell command parser > a JS-whitespace byte bash does not split on stays inside the word: U+2004 0ms
+ ✓ tests/unit/security/commandParse.test.ts > shared shell command parser > a JS-whitespace byte bash does not split on stays inside the word: U+2005 1ms
+ ✓ tests/unit/security/commandParse.test.ts > shared shell command parser > a JS-whitespace byte bash does not split on stays inside the word: U+2006 0ms
+ ✓ tests/unit/security/commandParse.test.ts > shared shell command parser > a JS-whitespace byte bash does not split on stays inside the word: U+2007 1ms
+ ✓ tests/unit/security/commandParse.test.ts > shared shell command parser > a JS-whitespace byte bash does not split on stays inside the word: U+2008 0ms
+ ✓ tests/unit/security/commandParse.test.ts > shared shell command parser > a JS-whitespace byte bash does not split on stays inside the word: U+2009 0ms
+ ✓ tests/unit/security/commandParse.test.ts > shared shell command parser > a JS-whitespace byte bash does not split on stays inside the word: U+200a 1ms
+ ✓ tests/unit/security/commandParse.test.ts > shared shell command parser > a JS-whitespace byte bash does not split on stays inside the word: U+2028 0ms
+ ✓ tests/unit/security/commandParse.test.ts > shared shell command parser > a JS-whitespace byte bash does not split on stays inside the word: U+2029 0ms
+ ✓ tests/unit/security/commandParse.test.ts > shared shell command parser > a JS-whitespace byte bash does not split on stays inside the word: U+202f 0ms
+ ✓ tests/unit/security/commandParse.test.ts > shared shell command parser > a JS-whitespace byte bash does not split on stays inside the word: U+205f 0ms
+ ✓ tests/unit/security/commandParse.test.ts > shared shell command parser > a JS-whitespace byte bash does not split on stays inside the word: U+3000 0ms
+ ✓ tests/unit/security/commandParse.test.ts > shared shell command parser > a JS-whitespace byte bash does not split on stays inside the word: U+feff 0ms
+ ✓ tests/unit/security/commandParse.test.ts > shared shell command parser > tells `&>file` apart from a background `&` followed by a redirect on the next command 0ms
+ ✓ tests/unit/security/commandParse.test.ts > shared shell command parser > reads an IO number across a line continuation before the redirect operator 0ms
+ ✓ tests/unit/security/commandParse.test.ts > shared shell command parser > 消除未引号续行后再解析所有前瞻形态 1ms
+ ✓ tests/unit/security/commandParse.test.ts > shared shell command parser > `\<CR>` 是词内字节，LF 才是命令边界（真 bash 核对） 0ms
+ ✓ tests/unit/security/commandParse.test.ts > shared shell command parser > 折叠保持引号与注释状态不漂移（真 bash 核对） 2ms
+ ✓ tests/unit/security/commandParse.test.ts > shared shell command parser > keeps each redirection on its own segment 0ms
+ ✓ tests/unit/security/commandParse.test.ts > shared shell command parser > terminator 逐段记录段后分隔符，末段为 null（真 bash 核对） 0ms
+ ✓ tests/unit/security/commandParse.test.ts > shared shell command parser > 嵌套脚本解析失败仍保住已读到的写目标（ai-review 第 46 轮） 0ms
+ ✓ tests/unit/security/commandParse.test.ts > shared shell command parser > 包装器的 POSIX 附着值选项不让整条命令失明（ai-review 第 47 轮） 0ms
+stderr | tests/unit/ipc/settings.domain.ipc.test.ts
+2027-01-01T13:27:12.806Z DEBUG [ConfigService] Trying .env paths:
+2027-01-01T13:27:12.807Z DEBUG [ConfigService]   - /private/tmp/neo-cold.ALbsQx/.env
+2027-01-01T13:27:12.807Z DEBUG [ConfigService]   - /private/tmp/neo-cold.ALbsQx/src/.env
+2027-01-01T13:27:12.807Z DEBUG [ConfigService]   - .env
+2027-01-01T13:27:12.807Z DEBUG [ConfigService]   - .env
+2027-01-01T13:27:12.808Z DEBUG [ConfigService]   - .env
+2027-01-01T13:27:12.808Z DEBUG [ConfigService]   - ../.env
+2027-01-01T13:27:12.808Z INFO [ConfigService] No .env file found, using environment variables only
+[Logger] file sink → <tmp>/code-agent-vitest-run-t4NHQj/user-config-dir/logs/code-agent-2027-01-01.log
+2027-01-01T13:27:12.811Z INFO [ConfigService] SUPABASE_URL from env: NOT SET
+
+stderr | tests/unit/ipc/settings.secretUse.ipc.test.ts > uses only the current saved Bearer key for each cloud trigger after replacement
+[CronService] Shutdown complete
+
+stderr | tests/unit/ipc/settings.domain.ipc.test.ts
+2027-01-01T13:27:13.381Z DEBUG [ServiceRegistry] Service registered: Logger
+2027-01-01T13:27:13.381Z DEBUG [ServiceRegistry] Service registered: ToolCache
+
+ ✓ tests/unit/ipc/settings.secretUse.ipc.test.ts > uses only the current saved Bearer key for each cloud trigger after replacement 1151ms
+ ✓ tests/unit/ipc/settings.secretUse.ipc.test.ts > passes only the current saved mailbox authCode to listInbox after replacement 286ms
+ ✓ tests/unit/ipc/settings.secretUse.ipc.test.ts > rejects both removed reads from a second page with no stored fragments 8ms
+ ✓ tests/unit/ipc/settings.secretUse.ipc.test.ts > denies both writes and status to a verified non-admin without altering storage 6ms
+stderr | tests/unit/ipc/settings.domain.ipc.test.ts
+2027-01-01T13:27:13.614Z DEBUG [ServiceRegistry] Service registered: SessionManager
+
+ ✓ tests/unit/ipc/settings.domain.ipc.test.ts > keeps preview and text aligned when a workbook declares A1 but starts at A3 85ms
+ ✓ tests/unit/ipc/settings.domain.ipc.test.ts > keeps preview and text aligned when a workbook declares A1 but starts at B3 4ms
+ ✓ tests/unit/ipc/settings.domain.ipc.test.ts > decodes GBK text from a legacy .xls in both the prompt text and the preview 7ms
+ ✓ tests/unit/ipc/settings.domain.ipc.test.ts > admin 门控 > admin-only action（setDevMode）在 access 被拒时返回该错误 0ms
+ ✓ tests/unit/ipc/settings.domain.ipc.test.ts > admin 门控 > set 的 permissions 含非规则键（permissionMode）触发门控 0ms
+ ✓ tests/unit/ipc/settings.domain.ipc.test.ts > admin 门控 > set 的 permissions 仅含 deny/ask/allow 时不触发门控（N-PERMRULES-LOCAL-OWNER） 0ms
+ ✓ tests/unit/ipc/settings.domain.ipc.test.ts > admin 门控 > set 第三方界面插件总开关触发管理员门控 0ms
+ ✓ tests/unit/ipc/settings.domain.ipc.test.ts > admin 门控 > set 仅含普通 key 不触发门控 0ms
+ ✓ tests/unit/ipc/settings.domain.ipc.test.ts > admin 门控 > 语音转文字 Groq 密钥行：非 admin 的保存与显式空串移除都不触发门控，payload 原样交给 updateSettings 0ms
+ ✓ tests/unit/ipc/settings.domain.ipc.test.ts > 会前提醒开关只能由宿主打开（ADR-090 perm_calendars） > 渲染层 set calendarReminder=true 被丢掉，其余字段照存 0ms
+ ✓ tests/unit/ipc/settings.domain.ipc.test.ts > 会前提醒开关只能由宿主打开（ADR-090 perm_calendars） > 关掉照常保存 0ms
+ ✓ tests/unit/ipc/settings.domain.ipc.test.ts > 语速热刷新 > patch 显式带 speechRate 时在持久化后刷新通话 instructions 0ms
+ ✓ tests/unit/ipc/settings.domain.ipc.test.ts > 语速热刷新 > patch 未带 speechRate 时不刷新通话 instructions 0ms
+ ✓ tests/unit/ipc/settings.domain.ipc.test.ts > 语速热刷新 > patch 显式带 undefined 也按字段存在触发刷新 0ms
+ ✓ tests/unit/ipc/settings.domain.ipc.test.ts > get + 脱敏 > admin 读取拿到完整设置（不脱敏） 0ms
+ ✓ tests/unit/ipc/settings.domain.ipc.test.ts > get + 脱敏 > 非 admin 读取被脱敏：抹 key、删 mcp/budget、降权 permissions 0ms
+ ✓ tests/unit/ipc/settings.domain.ipc.test.ts > Local provider discovery snapshot > marks local unavailable and removes stale local models from returned settings 0ms
+ ✓ tests/unit/ipc/settings.domain.ipc.test.ts > Local provider discovery snapshot > keeps only currently discovered local models in returned settings 0ms
+ ✓ tests/unit/ipc/settings.domain.ipc.test.ts > testApiKey > 不支持的 provider → success:false 0ms
+ ✓ tests/unit/ipc/settings.domain.ipc.test.ts > testApiKey > deepseek 200 → GET /models + Bearer 鉴权头 0ms
+ ✓ tests/unit/ipc/settings.domain.ipc.test.ts > testApiKey > claude → POST /messages + x-api-key + anthropic-version + JSON body 0ms
+ ✓ tests/unit/ipc/settings.domain.ipc.test.ts > testApiKey > 非 200 → 返回状态码与截断错误文本 0ms
+ ✓ tests/unit/ipc/settings.domain.ipc.test.ts > testApiKey > fetch 抛错 → 连接失败 0ms
+ ✓ tests/unit/ipc/settings.domain.ipc.test.ts > devMode > getDevMode 未设过默认 true 0ms
+ ✓ tests/unit/ipc/settings.domain.ipc.test.ts > devMode > getDevMode 读 secureStorage 字符串值 0ms
+ ✓ tests/unit/ipc/settings.domain.ipc.test.ts > devMode > setDevMode 写 secureStorage 并把 devModeAutoApprove 同步进 config（保留既有 permissions） 0ms
+ ✓ tests/unit/ipc/settings.domain.ipc.test.ts > isConfigFileUnreadable 原样转给界面 0ms
+ ✓ tests/unit/ipc/settings.domain.ipc.test.ts > checkApiKeyConfigured > can force the real onboarding component only inside an explicit E2E process 0ms
+ ✓ tests/unit/ipc/settings.domain.ipc.test.ts > checkApiKeyConfigured > provider 运行时已配置 → true 0ms
+ ✓ tests/unit/ipc/settings.domain.ipc.test.ts > checkApiKeyConfigured > secureStorage 有存储的 key → true 0ms
+ ✓ tests/unit/ipc/settings.domain.ipc.test.ts > checkApiKeyConfigured > 全无 → false 0ms
+ ✓ tests/unit/ipc/settings.domain.ipc.test.ts > provider 图标 > saveProviderIconAsset 委派 0ms
+ ✓ tests/unit/ipc/settings.domain.ipc.test.ts > provider 图标 > resolveProviderIconAsset 委派 0ms
+ ✓ tests/unit/ipc/settings.domain.ipc.test.ts > service api keys > setServiceApiKey 委派 configService，getServiceApiKey 是未知操作 0ms
+ ✓ tests/unit/ipc/settings.domain.ipc.test.ts > service api keys > getAllServiceKeys masks a 1-character key 0ms
+ ✓ tests/unit/ipc/settings.domain.ipc.test.ts > service api keys > getAllServiceKeys masks a 8-character key 0ms
+ ✓ tests/unit/ipc/settings.domain.ipc.test.ts > service api keys > getAllServiceKeys masks a 9-character key 0ms
+ ✓ tests/unit/ipc/settings.domain.ipc.test.ts > service api keys > getAllServiceKeys 对长 key 做掩码（前 8 位 + ...） 0ms
+ ✓ tests/unit/ipc/settings.domain.ipc.test.ts > service api keys > getAllServiceKeys 含 typesafe，只回前 8 位打码，日志和 console 都不出现完整 key 1ms
+ ✓ tests/unit/ipc/settings.domain.ipc.test.ts > service api keys > config 为 null → INTERNAL_ERROR 0ms
+ ✓ tests/unit/ipc/settings.domain.ipc.test.ts > budget > getBudgetStatus 合并 check + config + cacheSavings + tokenUsage 0ms
+ ✓ tests/unit/ipc/settings.domain.ipc.test.ts > budget > setBudgetConfig 从 {budget:{...}} 提取并同步运行时 0ms
+ ✓ tests/unit/ipc/settings.domain.ipc.test.ts > budget > setBudgetConfig 接受扁平 payload 0ms
+ ✓ tests/unit/ipc/settings.domain.ipc.test.ts > budget > setBudgetConfig 畸形 payload（null）不抛 0ms
+ ✓ tests/unit/ipc/settings.domain.ipc.test.ts > 未知 action 与 WINDOW domain > 未知 settings action → INVALID_ACTION 0ms
+ ✓ tests/unit/ipc/settings.domain.ipc.test.ts > 未知 action 与 WINDOW domain > WINDOW domain 无聚焦窗口时各 action 安全返回 0ms
+ ✓ tests/unit/ipc/settings.domain.ipc.test.ts > 未知 action 与 WINDOW domain > WINDOW domain 有聚焦窗口：minimize / close 委派；maximize 已最大化 → unmaximize、否则 maximize 0ms
+ ✓ tests/unit/ipc/settings.domain.ipc.test.ts > 未知 action 与 WINDOW domain > WINDOW domain 未知 action 文案逐字；窗口方法抛错 → INTERNAL_ERROR + message 0ms
+
+ Test Files  5 passed (5)
+      Tests  170 passed (170)
+   Start at  05:27:10
+   Duration  3.59s (import 48%, tests 28%, transform 23%, setup 1%)
+
+     Import  1413 modules were evaluated 3446 times · 3.09s total, 48% of tracked time
+             ~455ms faster with isolate: false — shared modules are evaluated once per worker instead of once per file
+             learn more: https://vitest.dev/guide/improving-performance#test-isolation
+
+exit=0
+R3 old and new shell parser compared
+alphabet of shell fragments, old = origin/main parser with shell-quote 1.9.0, new = this branch with 1.12.0
+seed 11 all total 1169711 diff 69488 {"both failed (fails closed)":57665,"ok both, has expansion":10011,"stricter: ok->failed":1270,"ok both, literal":305,"LOOSER: failed->ok":218,"LOOSER: fewer write targets":7,"LOOSER: uncertain->certain":12,"LENIENT LOST credential path":1}
+seed 22 literal total 1367433 diff 23389 {"both failed (fails closed)":16576,"ok both, literal":6526,"LOOSER: fewer write targets":41,"LOOSER: uncertain->certain":96,"LOOSER: failed->ok":118,"stricter: ok->failed":32,"LENIENT LOST credential path":2}
+## ok both, literal
+  "\\\\\r"
+    old {"f":false,"s":[["\\"]],"w":[],"u":[],"rd":[],"t":[null]}
+    new {"f":false,"s":[["\\\r"]],"w":[],"u":[],"rd":[],"t":[null]}
+  "\\\\ "
+    old {"f":false,"s":[["\\ "]],"w":[],"u":[],"rd":[],"t":[null]}
+    new {"f":false,"s":[["\\"]],"w":[],"u":[],"rd":[],"t":[null]}
+  "\\\\ "
+    old {"f":false,"s":[["\\"]],"w":[],"u":[],"rd":[],"t":[null]}
+    new {"f":false,"s":[["\\ "]],"w":[],"u":[],"rd":[],"t":[null]}
+  "\\\\\t"
+    old {"f":false,"s":[["\\\t"]],"w":[],"u":[],"rd":[],"t":[null]}
+    new {"f":false,"s":[["\\"]],"w":[],"u":[],"rd":[],"t":[null]}
+  "!\\\\\r"
+    old {"f":false,"s":[["!\\"]],"w":[],"u":[],"rd":[],"t":[null]}
+    new {"f":false,"s":[["!\\\r"]],"w":[],"u":[],"rd":[],"t":[null]}
+  "\\\\\ra"
+    old {"f":false,"s":[["\\","a"]],"w":[],"u":[],"rd":[],"t":[null]}
+    new {"f":false,"s":[["\\\ra"]],"w":[],"u":[],"rd":[],"t":[null]}
+  "\\\\\r2"
+    old {"f":false,"s":[["\\","2"]],"w":[],"u":[],"rd":[],"t":[null]}
+    new {"f":false,"s":[["\\\r2"]],"w":[],"u":[],"rd":[],"t":[null]}
+  "?\\\\\r"
+    old {"f":false,"s":[["?\\"]],"w":[],"u":["dynamic-command-position:?\\"],"rd":[],"t":[null]}
+    new {"f":false,"s":[["?\\\r"]],"w":[],"u":["dynamic-command-position:?\\\r"],"rd":[],"t":[null]}
+## LOOSER: fewer write targets
+  "cp\\\\\r*"
+    old {"f":false,"s":[["cp\\","*"]],"w":["*?"],"u":[],"rd":[],"t":[null]}
+    new {"f":false,"s":[["cp\\\r*"]],"w":[],"u":["dynamic-command-position:cp\\\r*"],"rd":[],"t":[null]}
+  "cp\\\\\\\rls"
+    old {"f":false,"s":[["cp\\","ls"]],"w":["ls"],"u":[],"rd":[],"t":[null]}
+    new {"f":false,"s":[["cp\\\rls"]],"w":[],"u":[],"rd":[],"t":[null]}
+  "cp'\\' ! "
+    old {"f":false,"s":[["cp\\","!"]],"w":["!"],"u":[],"rd":[],"t":[null]}
+    new {"f":false,"s":[["cp\\ !"]],"w":[],"u":[],"rd":[],"t":[null]}
+  "'\\'tee\r{"
+    old {"f":false,"s":[["\\tee","{"]],"w":["{?"],"u":[],"rd":[],"t":[null]}
+    new {"f":false,"s":[["\\tee\r{"]],"w":[],"u":["dynamic-command-position:\\tee\r{"],"rd":[],"t":[null]}
+  "cp\\\\\\\r\\\""
+    old {"f":false,"s":[["cp\\","\""]],"w":["\""],"u":[],"rd":[],"t":[null]}
+    new {"f":false,"s":[["cp\\\r\""]],"w":[],"u":[],"rd":[],"t":[null]}
+  "tee\\\\\r\\'"
+    old {"f":false,"s":[["tee\\","\\"]],"w":["\\"],"u":[],"rd":[],"t":[null]}
+    new {"f":false,"s":[["tee\\\r'"]],"w":[],"u":[],"rd":[],"t":[null]}
+  "cp\\\\\rrm#"
+    old {"f":false,"s":[["cp\\","rm#"]],"w":["rm#"],"u":[],"rd":[],"t":[null]}
+    new {"f":false,"s":[["cp\\\rrm#"]],"w":[],"u":[],"rd":[],"t":[null]}
+  "tee\\\\\r\"y\""
+    old {"f":false,"s":[["tee\\","y"]],"w":["y"],"u":[],"rd":[],"t":[null]}
+    new {"f":false,"s":[["tee\\\ry"]],"w":[],"u":[],"rd":[],"t":[null]}
+## LOOSER: uncertain->certain
+  "\\\\\rbash -c "
+    old {"f":false,"s":[["\\","bash","-c"]],"w":[],"u":["unknown-shell-launcher:\\"],"rd":[],"t":[null]}
+    new {"f":false,"s":[["\\\rbash","-c"]],"w":[],"u":[],"rd":[],"t":[null]}
+  "\\\\\rbash -c  "
+    old {"f":false,"s":[["\\","bash","-c"]],"w":[],"u":["unknown-shell-launcher:\\"],"rd":[],"t":[null]}
+    new {"f":false,"s":[["\\\rbash","-c"]],"w":[],"u":[],"rd":[],"t":[null]}
+  "\\\\\rbash -c \t"
+    old {"f":false,"s":[["\\","bash","-c"]],"w":[],"u":["unknown-shell-launcher:\\"],"rd":[],"t":[null]}
+    new {"f":false,"s":[["\\\rbash","-c"]],"w":[],"u":[],"rd":[],"t":[null]}
+  "\\\\\rbash -c 11"
+    old {"f":false,"s":[["\\","bash","-c","11"]],"w":[],"u":["unknown-shell-launcher:\\"],"rd":[],"t":[null]}
+    new {"f":false,"s":[["\\\rbash","-c","11"]],"w":[],"u":[],"rd":[],"t":[null]}
+  "'\\''x'bash -c "
+    old {"f":false,"s":[["\\x","bash","-c"]],"w":[],"u":["unknown-shell-launcher:\\x"],"rd":[],"t":[null]}
+    new {"f":false,"s":[["\\xbash","-c"]],"w":[],"u":[],"rd":[],"t":[null]}
+  "=\\\\\"y\"bash -c "
+    old {"f":false,"s":[["=\\y","bash","-c"]],"w":[],"u":["unknown-shell-launcher:=\\y"],"rd":[],"t":[null]}
+    new {"f":false,"s":[["=\\ybash","-c"]],"w":[],"u":[],"rd":[],"t":[null]}
+  "'\\'  \rbash -c "
+    old {"f":false,"s":[["\\"," ","bash","-c"]],"w":[],"u":["unknown-shell-launcher:\\"],"rd":[],"t":[null]}
+    new {"f":false,"s":[["\\ ","\rbash","-c"]],"w":[],"u":[],"rd":[],"t":[null]}
+  "\\''\\'\rbash -c "
+    old {"f":false,"s":[["'\\","bash","-c"]],"w":[],"u":["unknown-shell-launcher:'\\"],"rd":[],"t":[null]}
+    new {"f":false,"s":[["'\\\rbash","-c"]],"w":[],"u":[],"rd":[],"t":[null]}
+## LOOSER: failed->ok
+  "bash -c \\\\\r"
+    old {"f":true,"s":[["bash","-c","\\"]],"w":[],"u":[],"rd":[],"t":[null]}
+    new {"f":false,"s":[["bash","-c","\\\r"]],"w":[],"u":[],"rd":[],"t":[null]}
+  "bash -c  \\\\\r"
+    old {"f":true,"s":[["bash","-c","\\"]],"w":[],"u":[],"rd":[],"t":[null]}
+    new {"f":false,"s":[["bash","-c","\\\r"]],"w":[],"u":[],"rd":[],"t":[null]}
+  " bash -c \\\\\r"
+    old {"f":true,"s":[["bash","-c","\\"]],"w":[],"u":[],"rd":[],"t":[null]}
+    new {"f":false,"s":[["bash","-c","\\\r"]],"w":[],"u":[],"rd":[],"t":[null]}
+  "bash -c \\\\\r2"
+    old {"f":true,"s":[["bash","-c","\\","2"]],"w":[],"u":[],"rd":[],"t":[null]}
+    new {"f":false,"s":[["bash","-c","\\\r2"]],"w":[],"u":[],"rd":[],"t":[null]}
+  "bash -c \\\\\r*"
+    old {"f":true,"s":[["bash","-c","\\","*"]],"w":[],"u":[],"rd":[],"t":[null]}
+    new {"f":false,"s":[["bash","-c","\\\r*"]],"w":[],"u":["dynamic-command-position:\r*"],"rd":[],"t":[null]}
+  "bash -c cp\\\\\r"
+    old {"f":true,"s":[["bash","-c","cp\\"]],"w":[],"u":[],"rd":[],"t":[null]}
+    new {"f":false,"s":[["bash","-c","cp\\\r"]],"w":[],"u":[],"rd":[],"t":[null]}
+  "bash -c a'\\'\r"
+    old {"f":true,"s":[["bash","-c","a\\"]],"w":[],"u":[],"rd":[],"t":[null]}
+    new {"f":false,"s":[["bash","-c","a\\\r"]],"w":[],"u":[],"rd":[],"t":[null]}
+  "bash -c '!\\' "
+    old {"f":true,"s":[["bash","-c","!\\"]],"w":[],"u":[],"rd":[],"t":[null]}
+    new {"f":false,"s":[["bash","-c","!\\ "]],"w":[],"u":[],"rd":[],"t":[null]}
+## LENIENT LOST credential path
+  "sudo '\\\\\"catcat# ~/.ssh/id_rsa"
+    old ["sudo","\\catcat#","~/.ssh/id_rsa"]
+    new ["sudo","\\","catcat"]
+  "ls \\\\\"#\\~/.ssh/id_rsatee* ~/.ssh/id_rsa"
+    old ["ls","\\#\\~/.ssh/id_rsatee*","~/.ssh/id_rsa"]
+    new ["ls","\\"]
+bash oracle on differing literals 400 bash rejects 0 old matches 0 new matches 400 new ok-but-wrong 0

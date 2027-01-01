@@ -868,3 +868,191 @@ stderr | tests/unit/ipc/settings.excelJson.ipc.test.ts
              learn more: https://vitest.dev/guide/improving-performance#test-isolation
 
 exit=0
+R3 deps
+deps f686e46ed411bc7356cddc64e17319091fcf693a 2027-01-01T13:21:18Z
++ npx vitest run --maxWorkers=2 --reporter=verbose tests/unit/runtime/sharpRuntime.test.ts tests/unit/tools/modules/network/imageProcess.test.ts tests/unit/tools/modules/network/imageProcess.specialInputs.test.ts tests/unit/services/desktop/visionAnalysisService.prepare.test.ts tests/unit/services/screenshotPrivacyRedactor.test.ts tests/unit/main/services/media/imageConsistency.test.ts tests/unit/agent/subagentResultImages.test.ts tests/unit/audioVadRuntimeShape.test.ts tests/unit/voiceSpeakerEmbedding.test.ts tests/unit/services/desktop/desktopAudioCapture.x64.test.ts tests/unit/services/desktop/desktopAudioCapture.serialVad.test.ts tests/unit/ipc/desktop.audioVadThrow.chain.test.ts
+[heavy] local vitest elapsed=0.0s
+(!) Your Vite config uses features that are unsupported by `configLoader: 'native'`, which is planned to become the default in a future major version of Vite:
+  - `__dirname` (vitest.config.ts:8:30). Use `import.meta.dirname` instead
+Set `VITE_CONFIG_NATIVE_IGNORE_WARNING=true` to suppress this warning.
+
+ RUN  v5.1.2 ~/work/wt/N-VERIFY-SECURITY-SECRETS-AND-DEPS
+
+ ✓ tests/unit/services/desktop/desktopAudioCapture.serialVad.test.ts > 音频采集：一路数据包逐个过 VAD > 数据包一次到一大批时，VAD 推理也不并发 265ms
+ ✓ tests/unit/services/desktop/desktopAudioCapture.serialVad.test.ts > 音频采集：一路数据包逐个过 VAD > 送进模型的每块前面拼着上一块的最后 64 个样本（Silero v5 16kHz 用法） 55ms
+ ✓ tests/unit/services/desktop/desktopAudioCapture.serialVad.test.ts > 停止录音时收尾正在说的那段（N-MEETING-SESSION） > 说到一半就停：这段照样存成录音交去转写，不随停止丢掉 207ms
+ ✓ tests/unit/services/desktop/desktopAudioCapture.serialVad.test.ts > 停止录音时收尾正在说的那段（N-MEETING-SESSION） > 收尾只交够最短时长的段，太短的（误触）不交 1ms
+ ✓ tests/unit/services/desktop/desktopAudioCapture.serialVad.test.ts > VAD 开口补白 > 段落开头带上开口前 200ms 的样本，跨了好几块也不丢 6ms
+ ✓ tests/unit/services/desktop/desktopAudioCapture.serialVad.test.ts > VAD 开口补白 > 长句超过 15 秒切分时，切在最安静那块的开头，不被段首补白带偏 21ms
+ ✓ tests/unit/agent/subagentResultImages.test.ts > subagent result images > omits truncated images on every projection 18ms
+ ✓ tests/unit/agent/subagentResultImages.test.ts > subagent result images > omits corrupt images on every projection 106ms
+ ✓ tests/unit/agent/subagentResultImages.test.ts > subagent result images > omits excess bytes images on every projection 117ms
+ ✓ tests/unit/agent/subagentResultImages.test.ts > subagent result images > omits excess width images on every projection 33ms
+ ✓ tests/unit/agent/subagentResultImages.test.ts > subagent result images > collects changed files and tool artifacts, rejects escapes and fake images, and rechecks before loading vision bytes 19ms
+ ✓ tests/unit/agent/subagentResultImages.test.ts > subagent result images > collects a managed screenshot from the current session and rejects sibling session screenshots 5ms
+ ✓ tests/unit/audioVadRuntimeShape.test.ts > loadOrtRuntimeForModule 的运行时形状判据 > InferenceSession 是 class（onnxruntime-node 的真实形态）→ 认得出来 1033ms
+ ✓ tests/unit/audioVadRuntimeShape.test.ts > loadOrtRuntimeForModule 的运行时形状判据 > InferenceSession 是普通对象 → 同样认得出来（不为修 class 而破坏原形态） 5ms
+stderr | tests/unit/services/desktop/visionAnalysisService.prepare.test.ts
+2027-01-01T13:21:23.212Z DEBUG [ConfigService] Trying .env paths:
+2027-01-01T13:21:23.214Z DEBUG [ConfigService]   - ~/work/wt/N-VERIFY-SECURITY-SECRETS-AND-DEPS/.env
+2027-01-01T13:21:23.215Z DEBUG [ConfigService]   - ~/work/wt/N-VERIFY-SECURITY-SECRETS-AND-DEPS/src/.env
+2027-01-01T13:21:23.215Z DEBUG [ConfigService]   - ~/work/wt/.env
+2027-01-01T13:21:23.215Z DEBUG [ConfigService]   - /tmp/mock-electron-userData/.env
+2027-01-01T13:21:23.217Z DEBUG [ConfigService]   - ~/work/wt/N-VERIFY-SECURITY-SECRETS-AND-DEPS/.env
+2027-01-01T13:21:23.217Z DEBUG [ConfigService]   - ~/work/wt/.env
+2027-01-01T13:21:23.217Z INFO [ConfigService] No .env file found, using environment variables only
+[Logger] file sink → <tmp>/code-agent-vitest-run-q63Ve2/user-config-dir/logs/code-agent-2027-01-01.log
+2027-01-01T13:21:23.220Z INFO [ConfigService] SUPABASE_URL from env: NOT SET
+
+stderr | tests/unit/services/screenshotPrivacyRedactor.test.ts > screenshotPrivacyRedactor > detects text that should trigger screenshot pixel redaction
+2027-01-01T13:21:23.598Z DEBUG [SensitiveDetector] Sensitive detection complete { textLength: 33, matchCount: 0, types: [] }
+2027-01-01T13:21:23.600Z DEBUG [LogMasker] Text masked {
+  originalLength: 33,
+  maskedLength: 33,
+  maskCount: 0,
+  truncated: false
+}
+2027-01-01T13:21:23.601Z DEBUG [SensitiveDetector] Sensitive detection complete { textLength: 22, matchCount: 0, types: [] }
+2027-01-01T13:21:23.601Z DEBUG [LogMasker] Text masked {
+  originalLength: 22,
+  maskedLength: 22,
+  maskCount: 0,
+  truncated: false
+}
+
+stderr | tests/unit/services/screenshotPrivacyRedactor.test.ts > screenshotPrivacyRedactor > uses OCR/text regions as local screenshot redaction candidates
+2027-01-01T13:21:23.641Z DEBUG [SensitiveDetector] Sensitive detection complete { textLength: 14, matchCount: 0, types: [] }
+2027-01-01T13:21:23.642Z DEBUG [LogMasker] Text masked {
+  originalLength: 14,
+  maskedLength: 14,
+  maskCount: 0,
+  truncated: false
+}
+2027-01-01T13:21:23.642Z DEBUG [SensitiveDetector] Sensitive detection complete { textLength: 24, matchCount: 0, types: [] }
+2027-01-01T13:21:23.642Z DEBUG [LogMasker] Text masked {
+  originalLength: 24,
+  maskedLength: 24,
+  maskCount: 0,
+  truncated: false
+}
+
+ ✓ tests/unit/services/screenshotPrivacyRedactor.test.ts > screenshotPrivacyRedactor > detects text that should trigger screenshot pixel redaction 12ms
+ ✓ tests/unit/services/screenshotPrivacyRedactor.test.ts > screenshotPrivacyRedactor > blurs only the requested screenshot region 33ms
+ ✓ tests/unit/services/screenshotPrivacyRedactor.test.ts > screenshotPrivacyRedactor > uses OCR/text regions as local screenshot redaction candidates 4ms
+ ✓ tests/unit/services/screenshotPrivacyRedactor.test.ts > screenshotPrivacyRedactor > supports normalized OCR regions for local pixel redaction 14ms
+ ✓ tests/unit/services/screenshotPrivacyRedactor.test.ts > screenshotPrivacyRedactor > supports full-frame blur for sensitive screenshot fallback 11ms
+ ✓ tests/unit/main/services/media/imageConsistency.test.ts > diffOutsideMask — 仅在 mask 留区(黑)逐像素比较 > 未选区域完全相同（只改了选区）→ passed=true, maxDelta=0, changedPixels=0 3ms
+ ✓ tests/unit/main/services/media/imageConsistency.test.ts > diffOutsideMask — 仅在 mask 留区(黑)逐像素比较 > 未选区域被改且超过 ε → passed=false 且统计到越界像素 0ms
+ ✓ tests/unit/main/services/media/imageConsistency.test.ts > diffOutsideMask — 仅在 mask 留区(黑)逐像素比较 > 未选区域改动在 ε 内（如重压缩噪声）→ passed=true 0ms
+ ✓ tests/unit/main/services/media/imageConsistency.test.ts > diffOutsideMask — 仅在 mask 留区(黑)逐像素比较 > mask 全白（整图皆编辑区）→ keepPixels=0, passed=true（无可越界区） 0ms
+ ✓ tests/unit/main/services/media/imageConsistency.test.ts > compositeRegionLock — 留区贴回原图，逐像素一致 > 留区(黑)逐像素 == 原图，编辑区(白) == 模型输出 2ms
+ ✓ tests/unit/main/services/media/imageConsistency.test.ts > buildDiffOverlay — 越界像素标红作证据 > 留区越界处标红 (255,0,0)，输出 RGBA 0ms
+ ✓ tests/unit/main/services/media/imageConsistency.test.ts > runRegionLockGate — sharp 端到端 > 模型守住未选区 → status=clean，finalPng 即模型输出 7ms
+ ✓ tests/unit/main/services/media/imageConsistency.test.ts > runRegionLockGate — sharp 端到端 > 模型越界改了未选区 → status=locked，finalPng 留区逐像素回原图，产出 diffPng 9ms
+ ✓ tests/unit/main/services/media/imageConsistency.test.ts > runRegionLockGate — sharp 端到端 > 模型返回尺寸不一致 → 自动 resize 对齐，dimensionMatched=false 仍可合成 10ms
+ ✓ tests/unit/main/services/media/imageConsistency.test.ts > runRegionLockGate — sharp 端到端 > clean 路径输出始终是合法 PNG（模型返回 JPEG 也重编码） 9ms
+ ✓ tests/unit/main/services/media/imageConsistency.test.ts > runRegionLockGate — sharp 端到端 > 1x1 图（最小边界）clean 路径正确 6ms
+ ✓ tests/unit/main/services/media/imageConsistency.test.ts > runRegionLockGate — sharp 端到端 > 2x2 池化小图 locked 路径：留区逐像素回原图（多解码无别名串扰） 9ms
+ ✓ tests/unit/main/services/media/imageConsistency.test.ts > runRegionLockGate — sharp 端到端 > mask 全黑（无编辑区）+ 模型漂移 → locked 还原整张原图 15ms
+ ✓ tests/unit/main/services/media/imageConsistency.test.ts > ensureRegionLockEnforceable > sharp 可用：无论是否严格都返回 true（继续跑闸） 0ms
+ ✓ tests/unit/main/services/media/imageConsistency.test.ts > ensureRegionLockEnforceable > sharp 不可用 + 非严格：返回 false（best-effort 降级，不抛错） 0ms
+ ✓ tests/unit/main/services/media/imageConsistency.test.ts > ensureRegionLockEnforceable > sharp 不可用 + 严格：抛错（拒绝产出未保证产物，付费前拦截） 0ms
+ ✓ tests/unit/main/services/media/imageConsistency.test.ts > onRegionLockGateError > 非严格：静默返回（调用方降级写模型原图） 0ms
+ ✓ tests/unit/main/services/media/imageConsistency.test.ts > onRegionLockGateError > 严格：抛错且链上 cause 0ms
+ ✓ tests/unit/tools/modules/network/imageProcess.specialInputs.test.ts > image_process special inputs > converts a real SVG to PNG by default 11ms
+ ✓ tests/unit/tools/modules/network/imageProcess.specialInputs.test.ts > image_process special inputs > returns promptly when an svg tag never closes 4ms
+ ✓ tests/unit/tools/modules/network/imageProcess.specialInputs.test.ts > image_process special inputs > counts only real external hrefs outside comments and data urls 5ms
+ ✓ tests/unit/tools/modules/network/imageProcess.specialInputs.test.ts > image_process special inputs > ignores an SVG image pointing to a neighboring red PNG 4ms
+ ✓ tests/unit/tools/modules/network/imageProcess.specialInputs.test.ts > image_process special inputs > returns recovery guidance and removes partial output after an injected sips failure 2ms
+ ✓ tests/unit/services/desktop/desktopAudioCapture.x64.test.ts > 桌面环境音采集缺少 VAD runtime > darwin/x64 明确说明永久能力边界，并在采集启动前返回 45ms
+ ✓ tests/unit/services/desktop/desktopAudioCapture.x64.test.ts > 桌面环境音采集缺少 VAD runtime > 其他架构缺 runtime 时不声称等待组件准备 1ms
+ ✓ tests/unit/runtime/sharpRuntime.test.ts > sharpRuntime > loads Sharp from an active managed runtime asset 5ms
+ ✓ tests/unit/runtime/sharpRuntime.test.ts > sharpRuntime > reports a missing package when no managed or bundled module exists 2ms
+ ✓ tests/unit/services/desktop/visionAnalysisService.prepare.test.ts > prepareImageForVision > Retina 截图按 scaleFactor 降到逻辑点空间（未超 cap 不再额外缩） 37ms
+ ✓ tests/unit/voiceSpeakerEmbedding.test.ts > speakerEmbedding 前置缺失的可观测性 > 模型缺失 → 返回 null 且 warn 出「模型未下载」，不是静默 2ms
+ ✓ tests/unit/voiceSpeakerEmbedding.test.ts > speakerEmbedding 前置缺失的可观测性 > 模型在但 ONNX 运行时缺失 → 返回 null 且 warn 指明是运行时（真机首轮的形态） 2ms
+ ✓ tests/unit/voiceSpeakerEmbedding.test.ts > speakerEmbedding 前置缺失的可观测性 > 两样齐备 → 不再报缺失（正例，证明上面的 warn 不是恒发） 1ms
+ ✓ tests/unit/voiceSpeakerEmbedding.test.ts > speakerEmbedding 前置缺失的可观测性 > 状态查询如实分别报告两个前置（设置页据此决定显示下载还是不可用） 2ms
+ ✓ tests/unit/voiceSpeakerEmbedding.test.ts > speakerEmbedding 前置缺失的可观测性 > 只在显式准备声纹时按需请求 onnxruntime-vad，缺失不阻断基础通话链 3ms
+ ✓ tests/unit/voiceSpeakerEmbedding.test.ts > speakerEmbedding 前置缺失的可观测性 > 完整且体积+SHA256 匹配的模型文件 → modelReady: true，重复轮询命中内存缓存 1ms
+ ✓ tests/unit/voiceSpeakerEmbedding.test.ts > speakerEmbedding 前置缺失的可观测性 > 截断文件（前半段）→ modelReady: false 1ms
+ ✓ tests/unit/voiceSpeakerEmbedding.test.ts > speakerEmbedding 前置缺失的可观测性 > 空文件（0 字节）→ modelReady: false 1ms
+ ✓ tests/unit/voiceSpeakerEmbedding.test.ts > speakerEmbedding 前置缺失的可观测性 > 同尺寸错误内容文件（篡改件）→ modelReady: false 1ms
+ ✓ tests/unit/voiceSpeakerEmbedding.test.ts > speakerEmbedding 前置缺失的可观测性 > 随包资源回退路径同样走体积+SHA256 校验，损坏回退件不算就绪且不会被删 3ms
+ ✓ tests/unit/voiceSpeakerEmbedding.test.ts > speakerEmbedding 前置缺失的可观测性 > createSpeakerEmbedder 遇到损坏模型文件 → warn 写明模型文件校验失败（modelState 为 invalid，不是缺失） 2ms
+ ✓ tests/unit/voiceSpeakerEmbedding.test.ts > speakerEmbedding 前置缺失的可观测性 > prepareVoiceprintPrerequisites 遇到损坏模型文件 → 先删除损坏件再重新下载并落盘通过校验 2ms
+ ✓ tests/unit/services/desktop/visionAnalysisService.prepare.test.ts > prepareImageForVision > 逻辑尺寸仍超 MAX_EDGE_PX 时继续等比降采样，analyzed 从输出文件回读 77ms
+ ✓ tests/unit/services/desktop/visionAnalysisService.prepare.test.ts > prepareImageForVision > 非 Retina（scaleFactor=1）且未超 cap → 不 resize，原图直发 6ms
+ ✓ tests/unit/services/desktop/visionAnalysisService.prepare.test.ts > prepareImageForVision > 文件完全读不出来 → 抛错（交给调用方 catch） 2ms
+ ✓ tests/unit/services/desktop/visionAnalysisService.prepare.test.ts > prepareImageForVision 字节上限与 sharp 失败契约 > 未降采样的原图超过 MAX_BYTES → 抛错带上限值，不返回任何字节 165ms
+ ✓ tests/unit/ipc/desktop.audioVadThrow.chain.test.ts > DESKTOP startAudioCapture -> real desktopAudioCapture -> throwing VAD leaf > call 1 fails AUDIO_START_FAILED/voice_detection_missing; call 2 fails again with a fresh VAD init (>=2 loads), never already-capturing success 54ms
+ ✓ tests/unit/tools/modules/network/imageProcess.test.ts > image_process — schema > declares correct name and category 5ms
+ ✓ tests/unit/tools/modules/network/imageProcess.test.ts > image_process — schema > requires action and can fallback input_path from current image attachments 1ms
+ ✓ tests/unit/tools/modules/network/imageProcess.test.ts > image_process — schema > declares 4 actions 0ms
+ ✓ tests/unit/tools/modules/network/imageProcess.test.ts > image_process — execute > happy path convert returns metadata 9ms
+ ✓ tests/unit/tools/modules/network/imageProcess.test.ts > image_process — execute > resolves a relative output_path against workingDir for both write and event 2ms
+ ✓ tests/unit/tools/modules/network/imageProcess.test.ts > image_process — execute > falls back to the current image attachment when input_path is omitted 1ms
+ ✓ tests/unit/tools/modules/network/imageProcess.test.ts > image_process — execute > returns a short failure when image_process has no input image 1ms
+ ✓ tests/unit/tools/modules/network/imageProcess.test.ts > image_process — execute > compress action with quality 1ms
+ ✓ tests/unit/tools/modules/network/imageProcess.test.ts > image_process — execute > resize action with dimensions 1ms
+ ✓ tests/unit/tools/modules/network/imageProcess.test.ts > image_process — execute > 请求尺寸与 fit-inside 实际尺寸不一致时 fail-loud，禁止输出成功文案 0ms
+ ✓ tests/unit/tools/modules/network/imageProcess.test.ts > image_process — execute > upscale action uses lanczos kernel 0ms
+ ✓ tests/unit/tools/modules/network/imageProcess.test.ts > image_process — execute > rejects when canUseTool denies 0ms
+ ✓ tests/unit/tools/modules/network/imageProcess.test.ts > image_process — execute > rejects pre-aborted signal 0ms
+ ✓ tests/unit/tools/modules/network/imageProcess.test.ts > image_process — execute > rejects missing input_path 0ms
+ ✓ tests/unit/tools/modules/network/imageProcess.test.ts > image_process — execute > rejects invalid action 0ms
+ ✓ tests/unit/tools/modules/network/imageProcess.test.ts > image_process — execute > rejects non-existent file 0ms
+ ✓ tests/unit/tools/modules/network/imageProcess.test.ts > image_process — execute > rejects unsupported input format 0ms
+ ✓ tests/unit/tools/modules/network/imageProcess.test.ts > image_process — execute > rejects convert without format 0ms
+ ✓ tests/unit/tools/modules/network/imageProcess.test.ts > image_process — execute > rejects resize without dimensions 0ms
+ ✓ tests/unit/tools/modules/network/imageProcess.test.ts > image_process — execute > emits onProgress 4ms
+ ✓ tests/unit/services/desktop/visionAnalysisService.prepare.test.ts > prepareImageForVision 字节上限与 sharp 失败契约 > 降采样后仍超 MAX_BYTES → 抛错且不留泄漏的 temp 文件 1300ms
+ ✓ tests/unit/services/desktop/visionAnalysisService.prepare.test.ts > prepareImageForVision 字节上限与 sharp 失败契约 > sharp 运行时不可用 → 抛错声明图片未发送，不回退读原始字节 4ms
+ ✓ tests/unit/services/desktop/visionAnalysisService.prepare.test.ts > prepareImageForVision 字节上限与 sharp 失败契约 > sharp 步骤抛错 → 错误点名 sharp 失败且图片未发送，不回退原始字节 3ms
+
+ Test Files  12 passed (12)
+      Tests  87 passed (87)
+   Start at  05:21:20
+   Duration  6.16s (tests 39%, transform 33%, import 25%, setup 2%, worker 1%)
+
+    Isolate  12 workers spawned · ~150ms startup each (spawn + environment, per file)
+             at least ~751ms faster with isolate: false — reuses workers across files instead of one per file
+
+exit=0
+R3 security and neighbours
+security f686e46ed411bc7356cddc64e17319091fcf693a 2027-01-01T13:22:05Z
++ npx vitest run --maxWorkers=2 tests/security tests/unit/runtime/localDependencyAdapters.test.ts tests/unit/ipc/settings.excelJson.ipc.test.ts tests/unit/ipc/settings.attachmentExtract.ipc.test.ts tests/unit/ipc/sheetContextRowNumber.test.ts tests/unit/shared/sheetLocalityRoundtrip.test.ts tests/unit/tools/modules/network/readXlsx.test.ts tests/unit/tools/modules/network/excelGenerate.test.ts tests/unit/host/artifactLocatorGuard.test.ts tests/unit/testing/excel59196.test.ts
+[heavy] local vitest elapsed=195.7s
+(!) Your Vite config uses features that are unsupported by `configLoader: 'native'`, which is planned to become the default in a future major version of Vite:
+  - `__dirname` (vitest.config.ts:8:30). Use `import.meta.dirname` instead
+Set `VITE_CONFIG_NATIVE_IGNORE_WARNING=true` to suppress this warning.
+
+ RUN  v5.1.2 ~/work/wt/N-VERIFY-SECURITY-SECRETS-AND-DEPS
+
+
+ Test Files  29 passed (29)
+      Tests  754 passed (754)
+   Start at  05:25:22
+   Duration  13.98s (import 54%, tests 25%, transform 19%, setup 1%)
+
+     Import  1579 modules were evaluated 18035 times · 13.65s total, 54% of tracked time
+             ~5.70s faster with isolate: false — shared modules are evaluated once per worker instead of once per file
+             learn more: https://vitest.dev/guide/improving-performance#test-isolation
+
+exit=0
+R3 script tests that read the changed install files
+config-tests f686e46ed411bc7356cddc64e17319091fcf693a 2027-01-01T13:26:49Z
+[heavy] local vitest elapsed=152.4s
+(!) Your Vite config uses features that are unsupported by `configLoader: 'native'`, which is planned to become the default in a future major version of Vite:
+  - `__dirname` (vitest.config.ts:8:30). Use `import.meta.dirname` instead
+Set `VITE_CONFIG_NATIVE_IGNORE_WARNING=true` to suppress this warning.
+
+ RUN  v5.1.2 ~/work/wt/N-VERIFY-SECURITY-SECRETS-AND-DEPS
+
+
+ Test Files  7 passed (7)
+      Tests  123 passed (123)
+   Start at  05:29:22
+   Duration  83.51s (tests 99%)
+
+exit=0

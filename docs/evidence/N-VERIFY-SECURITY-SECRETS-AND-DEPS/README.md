@@ -1,5 +1,35 @@
 # N-VERIFY-SECURITY-SECRETS-AND-DEPS
 
+## 最终复验 R3
+
+基线 `90f3b550e1`（已合并的 `origin/main`），实测代码 `f686e46ed411bc7356cddc64e17319091fcf693a`，Darwin arm64，Node 24。本节取代下文 R2 的测试、审计、页面和变异结果。六张 PNG 已换成本提交的新图，旧图在 `4c2cc153ce` 可查。
+
+|条款|结果|文件与行|
+|---|---|---|
+|①a/b|6 文件 89/89，退出 0。替换后只用新值、两个旧读口拒绝、非管理员三项拒绝|settings-tests.txt:884–1160，用例 989、1005–1008|
+|①c|两值先存后探，旧读口分别 INVALID_ACTION 与 404，两值命中 0 次|settings-live.txt:346–357|
+|①d|中英文各一实例，未配、保存、更换三态，两次保存均 200，重载后状态与页面一致|settings-live.txt:297–346，脚本 365–432，zh/en-1..3 PNG|
+|②a|空缓存 `npm ci` 退出 0。生产审计全 0。全量 high 0、critical 0，仍有 31 中 9 低，默认退出 1|deps-graph.txt:164–181，版本与 SDK 搜索 deps-runtime.txt:160–258|
+|②b|12 文件 87/87，退出 0|deps-tests.txt:871–1021|
+|②c|onnxruntime-node 1.31.1 真实推理 0.04426267743110657|deps-runtime.txt:250–253|
+|③|见下。安全与相邻 29 文件 754/754，安装文件相关脚本测试 7 文件 123/123|mutation.txt:914–1073，deps-tests.txt:1022–1058|
+|④|三个题定变异红 2、2、1。三个新增变异红 1、9、1。从备份恢复后 170/170|mutation.txt:1074–2132|
+
+### R2 的 CI 为什么红，怎么修
+
+CI 53103346560（`4c2cc153ce`）有 7 个任务失败，四个原因都来自全量依赖升级。升级不能撤：四个包的旧版都有 high 或 critical 公告。
+
+- **unzipper 0.12.5** 的总入口引用未安装的 `@aws-sdk/client-s3`，所有包含 ExcelJS 的宿主打包都失败。ExcelJS 只用 `Parse`，由 `packages/internal/exceljs-unzipper` 只导出它。
+- **SheetJS 0.20.3** 改走 ESM 入口，不带代码页表，也不自带文件读写。前者是用户可见的退化：旧版 `.xls` 的 GBK 中文会变成乱码，CI 没有用例覆盖。宿主两个读取入口现在共用 `loadXlsx` 补上代码页。测试夹具改用 buffer 写文件。
+- **shell-quote 1.12.0** 把 `<>`、`>|`、`&>` 等合并成一个操作符，并自行解码 `$'…'`。不适配时 `$$'rm'` 会被认成 `rm`，`3<>f` 的写入目标会丢失。`commandParse.ts` 拆回原来的部分，并隔开 `$` 与自加的引号。约 250 万条随机命令对比新旧解析器，抽出 400 条两者不同的字面命令交给真实 bash 判定，旧版对 0 条，新版对 400 条（mutation.txt:2133–2244）。其余差异含展开或语法错误，未逐条判定。
+- **zod 4.6.7** 把 `anyOf [string, null]` 写成 `type: ["string","null"]`，含义相同，用 `--write` 重新生成事件 schema。
+
+`tests/unit/runtime/localDependencyAdapters.test.ts` 覆盖两个本地适配包，也是依赖门要求的真实消费方。
+
+### 归档处理
+
+新增日志只做了这些改动：家目录改为 `~`、系统临时根改为 `<tmp>`、合成值和访问令牌改为标签、实跑工具自带密钥的 8 位状态改为 `<driver key status>`、去掉颜色码和行尾空格、回车写成 `\r`。mutation.txt:914–1073 是摘录，只列 CI 红行与这些用例的转绿行，`e2eCoreAttachmentFlow` 只列总数。CI 红行另把随机目录名归一。`git diff --stat f686e46ed4 HEAD` 只含本目录。未重跑 Whisper，未验真机，未构建 Docker 镜像。
+
 ## 最终复验 R2
 
 基线 `b680df65f82239e9b0f1f491e816e5ff0b735e58`，实测代码 `ee5bfa518fe8bd27c87091f8fca4d6da578d466e`。以下结果取代下文返工首轮的安装、测试和审计结果。旧页面、旧变异和下载例外仍按原运行归档。

@@ -157,3 +157,117 @@ Done! Native module at: dist/native/better-sqlite3/
 Restored +x on node-pty spawn-helper(s)
 onnxruntime-node 1.31.1 /private/tmp/neo-check.4jRx6QWf/tree/node_modules/avr-vad/dist/silero_vad_v5.onnx
 silence output 0.04426267743110657
+R3 cold tree versions, inference, web bundle
+runtime f686e46ed411bc7356cddc64e17319091fcf693a 2027-01-01T13:22:05Z cold tree
++ npm ls sharp onnxruntime-node adm-zip unzipper unzipper-modern domutils xlsx shell-quote zod --all
+code-agent@0.35.0 /private/tmp/neo-cold.ALbsQx
+├─┬ @agentclientprotocol/sdk@2.12.0
+│ └── zod@4.6.7 deduped
+├─┬ @ai-sdk/anthropic@4.0.36
+│ ├─┬ @ai-sdk/provider-utils@5.0.25
+│ │ └── zod@4.6.7 deduped
+│ └── zod@4.6.7 deduped
+├─┬ @ai-sdk/deepseek@3.0.26
+│ └── zod@4.6.7 deduped
+├─┬ @ai-sdk/google@4.0.39
+│ └── zod@4.6.7 deduped
+├─┬ @ai-sdk/openai-compatible@3.0.28
+│ └── zod@4.6.7 deduped
+├─┬ @anthropic-ai/sdk@1.18.0
+│ └── zod@4.6.7 deduped
+├─┬ @modelcontextprotocol/client@2.6.0
+│ └── zod@4.6.7 deduped
+├─┬ @modelcontextprotocol/core@2.6.0
+│ └── zod@4.6.7 deduped
+├─┬ @modelcontextprotocol/server@2.6.0
+│ └── zod@4.6.7 deduped
+├─┬ @openrouter/ai-sdk-provider@3.0.0
+│ └── zod@4.6.7 deduped
+├─┬ ai@7.0.58
+│ ├─┬ @ai-sdk/gateway@4.0.46
+│ │ └── zod@4.6.7 deduped
+│ └── zod@4.6.7 deduped
+├─┬ avr-vad@1.0.10
+│ └── onnxruntime-node@1.31.1 deduped
+├─┬ cheerio@1.2.0
+│ ├─┬ cheerio-select@2.1.0
+│ │ ├─┬ css-select@5.2.2
+│ │ │ └── domutils@npm:@neo/cheerio-domutils@3.2.2 deduped
+│ │ └── domutils@npm:@neo/cheerio-domutils@3.2.2 deduped
+│ ├── domutils@npm:@neo/cheerio-domutils@3.2.2 deduped
+│ └─┬ htmlparser2@10.1.0
+│   └── domutils@npm:@neo/cheerio-domutils@3.2.2 deduped
+├─┬ concurrently@10.1.0
+│ └── shell-quote@1.12.0 deduped
+├── domutils@npm:@neo/cheerio-domutils@3.2.2
+├─┬ exceljs@4.4.0
+│ └── unzipper@npm:@neo/exceljs-unzipper@0.10.14 deduped
+├─┬ marked-terminal@8.0.1
+│ └─┬ terminal-image@5.0.1
+│   └─┬ jimp@1.7.0
+│     ├─┬ @jimp/plugin-blit@1.7.0
+│     │ └── zod@4.6.7 deduped
+│     ├─┬ @jimp/plugin-circle@1.7.0
+│     │ └── zod@4.6.7 deduped
+│     ├─┬ @jimp/plugin-color@1.7.0
+│     │ └── zod@4.6.7 deduped
+│     ├─┬ @jimp/plugin-contain@1.7.0
+│     │ └── zod@4.6.7 deduped
+│     ├─┬ @jimp/plugin-cover@1.7.0
+│     │ └── zod@4.6.7 deduped
+│     ├─┬ @jimp/plugin-crop@1.7.0
+│     │ └── zod@4.6.7 deduped
+│     ├─┬ @jimp/plugin-displace@1.7.0
+│     │ └── zod@4.6.7 deduped
+│     ├─┬ @jimp/plugin-fisheye@1.7.0
+│     │ └── zod@4.6.7 deduped
+│     ├─┬ @jimp/plugin-flip@1.7.0
+│     │ └── zod@4.6.7 deduped
+│     ├─┬ @jimp/plugin-mask@1.7.0
+│     │ └── zod@4.6.7 deduped
+│     ├─┬ @jimp/plugin-print@1.7.0
+│     │ └── zod@4.6.7 deduped
+│     ├─┬ @jimp/plugin-quantize@1.7.0
+│     │ └── zod@4.6.7 deduped
+│     ├─┬ @jimp/plugin-resize@1.7.0
+│     │ └── zod@4.6.7 deduped
+│     ├─┬ @jimp/plugin-rotate@1.7.0
+│     │ └── zod@4.6.7 deduped
+│     ├─┬ @jimp/plugin-threshold@1.7.0
+│     │ └── zod@4.6.7 deduped
+│     └─┬ @jimp/types@1.7.0
+│       └── zod@4.6.7 deduped
+├─┬ onnxruntime-node@1.31.1
+│ └── adm-zip@0.6.1
+├── sharp@0.35.6
+├── shell-quote@1.12.0
+├─┬ unzipper@npm:@neo/exceljs-unzipper@0.10.14
+│ └── unzipper-modern@npm:unzipper@0.12.5
+├── xlsx@0.20.3
+└── zod@4.6.7
+
+exit=0
++ npx tsx vad-probe.ts
+onnxruntime-node 1.31.1 /private/tmp/neo-cold.ALbsQx/node_modules/avr-vad/dist/silero_vad_v5.onnx
+silence output 0.04426267743110657
+exit=0
+sharp 0.35.6
+onnxruntime-node 1.31.1
+adm-zip 0.6.1
++ git grep -F @ui-tars/sdk -- package.json package-lock.json src scripts tests
+exit=1
++ npm run build:web
+
+> code-agent@0.35.0 build:web
+> npm_config_cache=/tmp/code-agent-npm-cache npx tsx esbuild.config.ts web
+
+Building 1 target(s)...
+Generated src/host/agent/runtime/game/generatedSkillContent.ts is up to date (3 skill(s))
+  ✓ Control plane public keys → dist/web/control-plane-public-keys.json (2 key(s))
+✓ no dev fault injection in release resources/artifacts
+  ✓ Web Server → dist/web/webServer.bundle.cjs (2626ms)
+Done.
+exit=0
++ node scripts/ci/agent-event-schema-gate.mjs
+[agent-event-schema-gate] ✓ committed schema matches AgentEventEnvelopeSchema
+exit=0
