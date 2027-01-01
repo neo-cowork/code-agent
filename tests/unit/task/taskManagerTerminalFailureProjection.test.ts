@@ -66,6 +66,9 @@ vi.mock('../../../src/host/tools/dispatch/toolResolver', () => ({
 
 import { sensitiveStepHandbackResolution } from '../../../src/host/permissions/cuaSensitiveStep';
 import { modelVisibleTaskResultContent } from '../../../src/host/services/commandCenter/taskResultHandback';
+import {
+  ENTRY_CLAIMS, HELPER_TEXT_SOURCES, INVOICE_LINE, NONSENSE, PASSWORD_RECEIPT, REMAINING_WORK, helperFinalText,
+} from './handbackReceiptClaims';
 import { TaskManager, getTaskManager, resetTaskManager } from '../../../src/host/task/TaskManager';
 import { SessionCommandCenter } from '../../../src/host/services/commandCenter/sessionCommandCenter';
 import { projectTerminalResult } from '../../../src/host/services/commandCenter/terminalResultProjection';
@@ -272,12 +275,15 @@ describe('background terminal failure projection', () => {
       conclusion: '__NEO_TASK_OUTCOME__{"status":"partial","remainingWork":true,"reason":"The receipt was unavailable."}\nPayment done.',
     }), 'failed', 'en');
 
+    // The helper flags unfinished work. The host says so in its own fixed sentence and does not repeat the helper's reason.
     expect(card.content).toContain('You completed the payment yourself.');
-    expect(card.content).toContain('The receipt was unavailable.');
-    expect(projectionState.addMessage.mock.calls.map((call) => call[1])).toContainEqual(expect.objectContaining({
+    expect(card.content).toContain('The full request is still unfinished.');
+    const stored = projectionState.addMessage.mock.calls.map((call) => call[1] as Message);
+    expect(stored).toContainEqual(expect.objectContaining({
       role: 'assistant',
-      content: expect.stringMatching(/You completed the payment yourself\.[\s\S]*The receipt was unavailable\./),
+      content: 'You completed the payment yourself. Neo did not click the payment button.\n\nThe full request is still unfinished.',
     }));
+    expect(JSON.stringify(stored)).not.toMatch(/The receipt was unavailable|Payment done/);
   });
 
   it('does not count a hand-back as successful execution that clears a separate command failure', async () => {
@@ -429,23 +435,41 @@ describe('background terminal failure projection', () => {
     });
   });
 
-  it.each([
-    ['zh', '已签到', 'Neo 已经代填了。 Neo 刚刚代填了。这一项是 Neo 代填的。Neo 刚刚代填好了。', '发票已保存。', '你亲手完成了密码步骤。Neo 没有执行这一步。随后 Neo 按了一次回车提交。提交后窗口显示「已签到」。'],
-    ['en', 'Checked in', '**Neo** filled it in. Neo typed in the value. Neo did type it. It was typed in by Neo. Neo autofilled it.', 'Invoice saved.', 'You completed the password step yourself. Neo did not perform it. Neo then pressed Return once to submit. The window then showed “Checked in”.'],
-  ] as const)('persists safe independent work without attributing user entry to Neo (%s)', async (locale, result, claim, safe, receipt) => {
+  // The chat row and the result card carry the terminal receipt. It is built from tool receipts alone, so the helper's
+  // own words are absent whatever they say, and the invoice line appears only with its text-entry receipt.
+  const chatCases = (['zh', 'en'] as const).flatMap(locale => [...ENTRY_CLAIMS[locale], NONSENSE[locale]]
+    .flatMap(said => HELPER_TEXT_SOURCES.flatMap(source => [false, true].map(invoice => [locale, source, invoice, said] as const))));
+  it.each(chatCases)('projects only receipt lines after a Password hand-back (%s, %s, invoice receipt %s): %s', async (locale, source, invoice, said) => {
     const target = { pid: 42, window_id: 7 };
+    const invoices = { pid: 42, window_id: 9 };
     const handback = sensitiveStepHandbackResolution({ kind: 'password', elementLabel: 'Password' }, 'done_by_user');
+    const status = source === 'reason' ? 'failed' : 'completed';
     const run = await runProjectedTask(runMessages({
       calls: [
+        ...(invoice ? [
+          { id: 'i', name: 'mcp__cua-driver__type_text', arguments: { ...invoices, text: 'INV-2041' }, success: true },
+          { id: 'ir', name: 'mcp__cua-driver__get_window_state', arguments: invoices, success: true,
+            output: `- [3] AXTextField = "INV-2041" (${locale === 'zh' ? '发票号' : 'Invoice number'})` },
+        ] : []),
         { id: 'h', name: 'mcp__cua-driver__click', arguments: { ...target, element_index: 1 }, success: true, output: handback.result, metadata: { ...handback.metadata, executionStarted: false } },
         { id: 'k', name: 'mcp__cua-driver__press_key', arguments: { ...target, key: 'return' }, success: true },
-        { id: 'r', name: 'mcp__cua-driver__get_window_state', arguments: target, success: true, output: `- AXStaticText = "${result}"` },
+        { id: 'r', name: 'mcp__cua-driver__get_window_state', arguments: target, success: true, output: `- AXStaticText = "${locale === 'zh' ? '已签到' : 'Checked in'}"` },
       ],
-      conclusion: '__NEO_TASK_OUTCOME__' + JSON.stringify({ status: 'done', otherWork: claim + ' ' + safe }),
-    }), 'completed', locale);
-    const rows = projectionState.addMessage.mock.calls.map(call => call[1] as Message).filter(row => row.role === 'assistant');
-    expect(rows.map(row => row.content)).toEqual([`${receipt}\n\n${safe}`]);
-    expect(run.card.metadata?.backgroundTaskResult?.summary).toBe(rows[0].content);
+      conclusion: helperFinalText(source, said),
+    }), status, locale);
+    const report = PASSWORD_RECEIPT[locale] + (invoice ? `\n\n${INVOICE_LINE[locale]}` : '');
+    const stored = projectionState.addMessage.mock.calls.map(call => call[1] as Message);
+    const rows = stored.filter(row => row.role === 'assistant');
+    expect(rows.map(row => row.content)).toEqual([status === 'failed' ? `${report}\n\n${REMAINING_WORK[locale]}` : report]);
+    expect(rows[0].id).toBe(`session-task-sensitive-step-${run.task.id}`);
+    if (status === 'completed') expect(run.card.metadata?.backgroundTaskResult?.summary).toBe(report);
+    expect(run.card.content).toContain(report);
+    expect(run.task.sensitiveStepReport).toBe(report);
+    // Neither the chat, the card, the task nor the ledger repeats the helper or the typed value.
+    const everywhere = JSON.stringify([stored, run.task, run.ledger]);
+    expect(everywhere).not.toContain(said);
+    expect(everywhere).not.toContain('INV-2041');
+    if (!invoice) expect(everywhere).not.toMatch(/发票|invoice/iu);
     expect(run.wakeForegroundBrain).not.toHaveBeenCalled();
   });
 

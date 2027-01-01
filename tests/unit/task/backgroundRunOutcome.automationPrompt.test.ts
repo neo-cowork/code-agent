@@ -77,8 +77,10 @@ describe('resolveBackgroundRunTerminal automation prompt parent reason', () => {
     expect(terminal.type).toBe('task_error');
     if (terminal.type === 'task_error') {
       expect(terminal.data.error).toContain(getSystemPromptHint('en'));
-      expect(terminal.data.sensitiveStepReport).toContain('You completed the payment yourself.');
-      expect(terminal.data.sensitiveStepReport).toContain('Notes were unavailable');
+      // The receipt is the host's. The unfinished work is stated by the fixed sentence, not in the helper's words.
+      expect(terminal.data.sensitiveStepReport).toBe('You completed the payment yourself. Neo did not click the payment button.');
+      expect(terminal.data.error).toContain('The full request is still unfinished.');
+      expect(JSON.stringify(terminal)).not.toMatch(/Notes were unavailable|Payment done/);
       expect(terminal.data.rawDetail ?? '').not.toContain(terminal.data.sensitiveStepReport);
     }
   });
