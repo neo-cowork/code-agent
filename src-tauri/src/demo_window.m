@@ -34,9 +34,7 @@ static NSString *document(id window) {
     return url;
 }
 
-static NSString *basenameOf(NSString *url) {
-    return [NSURL URLWithString:url].lastPathComponent;
-}
+static NSString *basenameOf(NSString *url) { return [NSURL URLWithString:url].lastPathComponent; }
 
 static BOOL secure(id node) {
     if (!node) return NO;
@@ -73,7 +71,24 @@ static NSString *cellValue(id grid, NSString *address, BOOL selected) {
     return error == kAXErrorSuccess && [result isKindOfClass:NSString.class] ? result : nil;
 }
 
-typedef NS_ENUM(NSInteger, Outcome) { Unproven, Unchanged, Changed };
+typedef NS_ENUM(NSInteger, Match) { Other, Rounded, Same };
+
+// Excel may add grouping, a currency sign or zeros to what was typed, or hide
+// decimals. Any other difference, even a formula's own result, proves nothing.
+static Match compare(NSString *value, NSString *typed) {
+    NSCharacterSet *added = [NSCharacterSet characterSetWithCharactersInString:@", $€£¥￥"];
+    double number[2];
+    for (int i = 0; i < 2; ++i) {
+        NSScanner *scan = [NSScanner scannerWithString:[[i ? typed : value
+            componentsSeparatedByCharactersInSet:added] componentsJoinedByString:@""]];
+        if (![scan scanDouble:&number[i]] || !scan.atEnd) return [value isEqual:typed] ? Same : Other;
+    }
+    NSRange point = [value rangeOfString:@"."];
+    double hidden = pow(10, point.length ? -(double)(value.length - NSMaxRange(point)) : 0) / 2;
+    return number[0] == number[1] ? Same : fabs(number[0] - number[1]) <= hidden ? Rounded : Other;
+}
+
+typedef NS_ENUM(NSInteger, Outcome) { Unproven, Unchanged, Changed, Landed };
 
 // An arbitrary Excel toolbar button isn't a tab. Intersect identifiers
 // with the active layout's delimited metadata; never use localized labels,
@@ -375,9 +390,7 @@ static void answer(NSDictionary *args, NSDictionary *result) {
     return !readFailed && isAddress(value) ? value : nil;
 }
 
-- (BOOL)atEditAddress {
-    return [_address isEqual:[self liveAddress]];
-}
+- (BOOL)atEditAddress { return [_address isEqual:[self liveAddress]]; }
 
 - (BOOL)focusedOnSheet:(id)focus {
     BOOL inPanel = NO;
@@ -409,15 +422,17 @@ static void answer(NSDictionary *args, NSDictionary *result) {
     if (readFailed) return Unproven;
     if (onSheet && ((_edit && _moved) || ![self typing])) _after = cellValue(_grid, _edit ? _edit[@"address"] : _address, NO);
     if (!_after || !_before || !(_after.length + _before.length)) return Unproven;
-    return [_after isEqual:_before] ? Unchanged : Changed;
+    Match match = _edit ? compare(_after, _edit[@"value"]) : Other;
+    if ([_after isEqual:_before]) return match == Rounded ? Unproven : Unchanged;
+    return match == Same ? Landed : Changed;
 }
 
 // The editor has closed. Esc and a quick move send the same notifications as
-// Return, so the cell decides: changed is a step, unchanged was cancelled, and
-// anything else is a gap.
+// Return, so the cell decides: the typed text is a step, the old value means it
+// was cancelled, and anything else, such as a refreshed cell, is a gap.
 - (void)settleEdit:(NSString *)event role:(NSString *)role {
     Outcome outcome = [self outcome];
-    BOOL commit = outcome == Changed && _edit;
+    BOOL commit = outcome == Landed;
     if (commit) [_steps addObject:_edit];
     else {
         [self trace:@"cell" reason:@[@"unproven", @"unchanged", @"changed"][outcome] event:event role:role];
@@ -470,13 +485,9 @@ static void answer(NSDictionary *args, NSDictionary *result) {
     _file = nil;
 }
 
-- (BOOL)active {
-    return [_state isEqual:@"recording"] || [_state isEqual:@"paused"];
-}
+- (BOOL)active { return [_state isEqual:@"recording"] || [_state isEqual:@"paused"]; }
 
-- (BOOL)frontmost {
-    return NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier == _excel.processIdentifier;
-}
+- (BOOL)frontmost { return NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier == _excel.processIdentifier; }
 
 - (BOOL)windowClosed {
     NSArray *windows = attr(_app, @"AXWindows");
@@ -608,18 +619,16 @@ static BOOL mayBeEditor(id node) {
 }
 
 - (BOOL)documentChanged:(NSString *)file event:(NSString *)event role:(NSString *)role {
-    if (![_file isEqual:file]) {
-        if (!file || _saveUntil < now()) { [self end:@"changed-file"]; return YES; }
-        if (_edit || _doubt) [self noteGap:_doubt ? @"value-in-doubt" : @"unfinished-entry" event:event role:role];
-        [self resetInputKeepingSheet:YES];
-        _file = file;
-        _settleVerified = NO;
-        _settleUntil = now() + copySettleLimit;
-        [_steps addObject:@{@"kind":@"copy", @"fileName":basenameOf(file)}];
-        [self display];
-        return YES;
-    }
-    return NO;
+    if ([_file isEqual:file]) return NO;
+    if (!file || _saveUntil < now()) { [self end:@"changed-file"]; return YES; }
+    if (_edit || _doubt) [self noteGap:_doubt ? @"value-in-doubt" : @"unfinished-entry" event:event role:role];
+    [self resetInputKeepingSheet:YES];
+    _file = file;
+    _settleVerified = NO;
+    _settleUntil = now() + copySettleLimit;
+    [_steps addObject:@{@"kind":@"copy", @"fileName":basenameOf(file)}];
+    [self display];
+    return YES;
 }
 
 - (void)handle:(id)node event:(NSString *)event {
@@ -715,10 +724,7 @@ static BOOL mayBeEditor(id node) {
         BOOL inPanel = NO;
         NSString *layout = text(focus, @"AXDescription");
         if (layout.length && !tabMatches(_sheet, layout) && [self owns:focus panel:&inPanel] && !inPanel && !readFailed) {
-            if (!_unresolvedLayout) {
-                _unresolvedLayout = layout;
-                _switchEvent = event;
-            }
+            if (!_unresolvedLayout) { _unresolvedLayout = layout; _switchEvent = event; }
             [self finishEntry:event role:@"AXLayoutArea" switched:NO];
             _address = nil;
         }
@@ -765,14 +771,9 @@ static BOOL mayBeEditor(id node) {
         if (_unresolvedLayout.length && ![_unresolvedLayout isEqual:layout] && !tabMatches(sheet, _unresolvedLayout)) {
             [self dropUnresolvedSwitch];
         }
-        if (sheet) {
-            _initialLayout = _unresolvedLayout = _switchEvent = nil;
-        } else if (changed) {
-            _unresolvedLayout = layout;
-            _switchEvent = event;
-        } else if (!_initialLayout) {
-            _initialLayout = layout;
-        }
+        if (sheet) _initialLayout = _unresolvedLayout = _switchEvent = nil;
+        else if (changed) { _unresolvedLayout = layout; _switchEvent = event; }
+        else if (!_initialLayout) _initialLayout = layout;
         if (!sheet || changed) {
             [self finishEntry:event role:role switched:sheet != nil];
             _address = nil;

@@ -338,6 +338,30 @@ if (process.platform === 'darwin') describe('Excel AX timing', () => {
       expect(replay([...typing, kept, ...after, stop]).reply).toMatchObject({ steps, gaps: [] });
     }
   });
+  // With esc the fixture never lands the text, so cells alone says what E2 shows afterwards.
+  it('records the typed text only if the cell then shows it', () => {
+    const shown = (value: string, E2: string, [first, ...rest]: readonly object[]) => replay([
+      initial, { ...editor, node: { ...editor.node, AXValue: value } }, { ...first, esc: true, cells: { E2 } }, ...rest, stop,
+    ]);
+    const orders = [[grid, move], [live], [move, grid], [grid, { ...check, liveBox: 'E3' }, move]];
+    for (const order of orders) {
+      const refreshed = shown('85', '81', order);
+      expect(refreshed.reply).toMatchObject({ steps: [], gaps: ['value-in-doubt'] });
+      expect(refreshed.lines.join(' ')).toContain('reason=changed');
+      expect(refreshed.lines.join(' ')).not.toMatch(/E2|E3|80|81|85/);
+      expect(shown('85', '80', order).reply).toMatchObject({ steps: [], gaps: [] });
+      expect(shown('85', '85', order).reply).toMatchObject(clean);
+    }
+    for (const [value, E2] of [['85', '85.00'], ['85', '¥ 85.00'], ['1234.5', '$1,234.50'], ['-3', '-3.0'], ['abc', 'abc']]) {
+      expect(shown(value, E2, orders[0]).reply).toMatchObject({ steps: [{ ...cell, value }], gaps: [] });
+    }
+    for (const [value, E2] of [['85', '85%'], ['85', '850'], ['85', ''], ['85', '#REF!'], ['abc', 'ABC'], ['=40+45', '85'], ['80.46', '80.5'], ['80.4', '80']]) {
+      expect(shown(value, E2, orders[0]).reply).toMatchObject({ steps: [], gaps: ['value-in-doubt'] });
+    }
+    for (const value of ['81', '80.6', '80.0', 'abc', '=1']) {
+      expect(shown(value, '80', orders[0]).reply).toMatchObject({ steps: [], gaps: [] });
+    }
+  });
   it('compares against the value the cell held when typing began', () => {
     const pasted = { ...check, cells: { E2: '90' } };
     for (const refresh of [pasted, { ...grid, cells: { E2: '90' } }]) {
@@ -389,6 +413,7 @@ if (process.platform === 'darwin') describe('Excel AX timing', () => {
     ['unknown destination', [{ ...next, tabs: [] }], 'unknown-sheet'],
     ['unproven edit', [editor, move], 'unfinished-entry'],
     ['cell without a reading', [editor, { ...grid, esc: true, cellFailure: 'AXCellForColumnAndRow' }, arrow], 'value-in-doubt'],
+    ['cell refreshed after Esc', [editor, { ...grid, esc: true, cells: { E2: '81' } }, arrow], 'value-in-doubt'],
     ['unreadable value', [{ ...editor, node: { ...editor.node, failure: 'AXValue' } }], 'value-in-doubt'],
   ] as const)('blocks trial and enabling after %s', async (_, events, reason) => {
     const { draft, input, session } = await synthesize([...events, ...save], [reason], [copy]);
