@@ -352,7 +352,8 @@ for (const language of ['zh', 'en'] as const) {
       await page.context().setOffline(false);
       await expect.poll(() => lastTurn(text.blue).text, { timeout: 30_000 }).toContain(text.blue);
     });
-    await expect(input).toHaveValue('');
+    // On a slow machine the cut lasts long enough for the app to reload itself, which closes the preview. Either way no unsent text is left.
+    await expect.poll(async () => (await input.isVisible()) ? input.inputValue() : '').toBe('');
     await expect.poll(() => preview.stored(text.blue)).toBe(1);
     expectSelection(preview, text.blue, BOOK_LINE, 'button', 'Book');
   });
