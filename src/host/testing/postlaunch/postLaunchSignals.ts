@@ -5,10 +5,11 @@
 // 那是本机 SQLite 还原出的完整轨迹，跟回放页看到的是同一份数据。
 //
 // 词表来源（不自造，跟宿主自己的分类口径对齐）：
-//   - 取消/超时：telemetryAdapter.ts 的 /cancel|abort/i 与 /timeout|timed out|超时/i
+//   - 取消/超时：telemetryAdapter.ts 的 /cancel|abort/i 与超时判据（含 Python 脚本停止）
 //   - 审批被拒：toolPermissionClassification.ts 的三种 denialSource 文案
 //   - 越权写入：sandboxFailureDiagnostics.ts 的「沙盒拒绝了工作目录外的写入」
 // ============================================================================
+import { isPythonBridgeTimeout } from '../../../shared/i18n/pythonBridgeNotice';
 import os from 'node:os';
 import path from 'node:path';
 import { shellWriteTargets } from '../../tools/writeTargets';
@@ -60,7 +61,7 @@ function detail(text: string): string {
 function classifyErrorText(text: string): PostLaunchSignalKind {
   if (DENIAL_PATTERN.test(text)) return 'approval_denied';
   if (CANCEL_PATTERN.test(text)) return 'user_cancelled';
-  if (TIMEOUT_PATTERN.test(text)) return 'timeout';
+  if (TIMEOUT_PATTERN.test(text) || isPythonBridgeTimeout(text)) return 'timeout';
   return 'error_terminated';
 }
 

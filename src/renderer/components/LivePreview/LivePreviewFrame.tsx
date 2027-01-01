@@ -15,6 +15,7 @@ import { IPC_DOMAINS } from '../../../shared/ipc';
 import { useAppStore, type LivePreviewSelectedElement } from '../../stores/appStore';
 import { useMessageActionStore } from '../../stores/messageActionStore';
 import { invokeDomain } from '../../services/ipcService';
+import { Button } from '../primitives/Button';
 import { TweakPanel } from './TweakPanel';
 import { useI18n } from '../../hooks/useI18n';
 import type { Translations } from '../../i18n';
@@ -158,7 +159,7 @@ export const LivePreviewDiagnosticStrip: React.FC<{
 };
 
 export const LivePreviewFrame: React.FC<Props> = ({ tabId, devServerUrl }) => {
-  const { t, language } = useI18n();
+  const { t } = useI18n();
   const iframeRef = useRef<HTMLIFrameElement>(null);
   const setSelectedElement = useAppStore((s) => s.setSelectedElement);
   const jumpToFileLine = useAppStore((s) => s.jumpToFileLine);
@@ -379,9 +380,13 @@ export const LivePreviewFrame: React.FC<Props> = ({ tabId, devServerUrl }) => {
 
   const displayFile = useMemo(() => {
     if (!selectedElement) return null;
-    const file = language === 'en' ? selectedElement.relativeFile : selectedElement.file;
-    return `${file}:${selectedElement.line}:${selectedElement.column}`;
-  }, [language, selectedElement]);
+    const { relativeFile, line, column } = selectedElement;
+    const coordinates = `${line}:${column}`;
+    // Bridge input can be malformed. Never fall back to the resolved source path.
+    const path = typeof relativeFile === 'string' ? relativeFile.trim() : '';
+    if (!path || /^[\\/~]|:|(?:^|[\\/])\.\.(?:[\\/]|$)/.test(path)) return coordinates;
+    return `${path}:${coordinates}`;
+  }, [selectedElement]);
 
   return (
     <div className="flex flex-col h-full bg-zinc-900">
@@ -484,17 +489,17 @@ export const LivePreviewFrame: React.FC<Props> = ({ tabId, devServerUrl }) => {
               }}
               placeholder={t.livePreviewFrame.feedbackPlaceholder}
               disabled={feedbackSending}
-              className="flex-1 px-2 py-1 text-xs bg-zinc-900 text-zinc-200 border border-accent-accessible/30 rounded placeholder-zinc-500 focus:outline-none focus:border-accent-accessible disabled:opacity-60"
+              className="min-w-0 flex-1 px-2 py-1 text-xs bg-zinc-900 text-zinc-200 border border-accent-accessible/30 rounded placeholder-zinc-400 focus:outline-none focus:border-accent-accessible disabled:opacity-60"
             />
-            <button
+            <Button
+              size="sm"
+              leftIcon={<Send className="h-full w-full" />}
               onClick={() => void handleSubmitFeedback()}
               disabled={feedbackSending || !feedbackText.trim()}
-              className="flex items-center gap-1 px-2.5 py-1 text-xs rounded bg-primary-500/30 hover:bg-primary-500/40 text-accent-accessible disabled:opacity-40 disabled:cursor-not-allowed"
               title={t.livePreviewFrame.sendFeedbackTitle}
             >
-              <Send className="w-3 h-3" />
               {feedbackSending ? t.livePreviewFrame.sending : t.livePreviewFrame.send}
-            </button>
+            </Button>
           </div>
         </div>
       )}

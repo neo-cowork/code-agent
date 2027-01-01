@@ -26,6 +26,7 @@ export const parkedApprovalInboxZh = {
     reconfirm: '请重新核对收件人、邮件内容和附件，再点发送。',
     actionFailed: '无法处理这封草稿，请稍后再试。',
     outcomes: {
+      OUTBOUND_DRAFT_HANDED_OFF: '已交给「邮件」应用，尚未确认发出。请查看发件箱和已发送。',
       OUTBOUND_DRAFT_SENT: '邮件已发送。',
       OUTBOUND_DRAFT_DISCARDED: '邮件草稿已丢弃。',
       OUTBOUND_DRAFT_EXPIRED: '这封邮件草稿已过期。',
@@ -63,6 +64,7 @@ export const parkedApprovalInboxEn = {
     reconfirm: 'Review the recipients, message, and attachments, then select Send again.',
     actionFailed: 'Could not process this draft. Try again shortly.',
     outcomes: {
+      OUTBOUND_DRAFT_HANDED_OFF: 'Handed to the Mail app, not yet confirmed as sent. Check Outbox and Sent.',
       OUTBOUND_DRAFT_SENT: 'Email sent.',
       OUTBOUND_DRAFT_DISCARDED: 'Email draft discarded.',
       OUTBOUND_DRAFT_EXPIRED: 'This email draft has expired.',
