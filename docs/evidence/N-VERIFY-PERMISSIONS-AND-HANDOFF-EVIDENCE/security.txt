@@ -1,0 +1,12 @@
+
+ RUN  v5.1.2 /workspace/code-agent
+
+
+ Test Files  20 passed (20)
+      Tests  636 passed (636)
+   Start at  04:05:40
+   Duration  44.18s (import 58%, transform 27%, tests 14%, setup 2%)
+
+     Import  1509 modules were evaluated 12071 times · 45.48s total, 58% of tracked time
+             ~17.34s faster with isolate: false — shared modules are evaluated once per worker instead of once per file
+             learn more: https://vitest.dev/guide/improving-performance#test-isolation
