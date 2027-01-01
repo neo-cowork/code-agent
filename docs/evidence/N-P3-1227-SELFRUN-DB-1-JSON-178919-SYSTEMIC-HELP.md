@@ -241,3 +241,127 @@ exit 0
 [snapshot-replay-sync-gate] ✓ 快照基线与模型可见行为面同步（base=deed8614f9，敏感变更 1 个，快照变更 42 个（渲染 0，持久 0），用例 8 条，三层旁路 write-file 齐全）
 exit 0
 ```
+
+## Rework r1 (2026-12-31)
+
+Cloud G2a · Node v24.22.3, Linux, Vitest 5.1.2. Started at PR #5549 tip 62b3d0f35c8dd9e3c5cf5627e8a50580e2f09fc0. Test-only build f82c606647e074e482dedb7299cb760de2026b1d (R1-red) retains that matcher. Restored source build e9a8ff7fa8a7d7bd147c51d2c46b538b84a23bd1 (R1-green) includes the trigger change and prompt note. Log IDs below are local to this run. The original criteria and quotations above still apply.
+
+### 反向变异 · failed controls
+
+R1-red ran `npx vitest run --maxWorkers=2 tests/unit/app/accountHelpChatIntent.test.ts` before the source edit. Expected one rule per recovery question. All eight additional prompts returned zero. R1-mut repeated the same command with the original matcher copied from /tmp/g2a-before.ts after saving the fix to /tmp/g2a-fixed.ts. Same failures, exit 1. Restored with `cp /tmp/g2a-fixed.ts src/host/app/accountHelpChatIntent.ts` and verified with cmp before R1-green. Raw /tmp/g2a-red and /tmp/g2a-mut lines 32–40, 59–60
+
+```text
+ FAIL  tests/unit/app/accountHelpChatIntent.test.ts > Neo account help turn rule > gives on-screen steps for 我登录不上 Neo 了，密码忘了
+ FAIL  tests/unit/app/accountHelpChatIntent.test.ts > Neo account help turn rule > gives on-screen steps for 登录密码忘了，在哪里重置？
+ FAIL  tests/unit/app/accountHelpChatIntent.test.ts > Neo account help turn rule > gives on-screen steps for 我登不进 Neo，忘记密码了
+ FAIL  tests/unit/app/accountHelpChatIntent.test.ts > Neo account help turn rule > gives on-screen steps for 密码忘了，怎么才能找回？
+ FAIL  tests/unit/app/accountHelpChatIntent.test.ts > Neo account help turn rule > gives on-screen steps for I forgot my password. How do I recover it?
+ FAIL  tests/unit/app/accountHelpChatIntent.test.ts > Neo account help turn rule > gives on-screen steps for I forgot my Neo password and never got the code
+ FAIL  tests/unit/app/accountHelpChatIntent.test.ts > Neo account help turn rule > gives on-screen steps for I lost my login password. Where can I reset it?
+ FAIL  tests/unit/app/accountHelpChatIntent.test.ts > Neo account help turn rule > gives on-screen steps for I forgot my Neo password and didn't receive a verification code.
+AssertionError: expected [] to have a length of 1 but got +0
+ Test Files  1 failed (1)
+      Tests  8 failed | 24 passed (32)
+```
+
+### Passed · G2a, ③, ④ and restored ⑤
+
+R1-green ran `npx vitest run --maxWorkers=2 tests/unit/agent/runtimeModeBlock.test.ts tests/unit/app/accountHelpChatIntent.test.ts tests/unit/app/sessionCommandCenterBrain.test.ts --reporter=verbose`. Entry point `getSessionCommandCenterTurnRulesForPrompt`, input and assertion in tests/unit/app/accountHelpChatIntent.test.ts:6–45,48–69. All 14 positives produced exactly one account-help rule with both languages' renderer labels. All 18 negatives produced zero, including the mixed program and verification code question. Rule text unchanged at src/host/app/sessionCommandCenterBrain.ts:182–188. Runtime inclusion and omission assertions at tests/unit/agent/runtimeModeBlock.test.ts:74–123 passed. The 13 Darwin-only connector skips are declared at tests/unit/app/sessionCommandCenterBrain.test.ts:645. The original independent limit and rule deletion results remain under 反向变异 above.
+
+Raw /tmp/g2a-green:37–40,502–536
+
+```text
+ ✓ tests/unit/agent/runtimeModeBlock.test.ts > buildRuntimeModeBlock > omits the source path only when it equals the working directory 2ms
+ ✓ tests/unit/agent/runtimeModeBlock.test.ts > buildRuntimeModeBlock > FB-5435 keeps recovery guidance scoped to the help turn when Neo source is available 47ms
+ ✓ tests/unit/agent/runtimeModeBlock.test.ts > buildRuntimeModeBlock > omits both the source location and its usage limits in production 2ms
+ ✓ tests/unit/agent/runtimeModeBlock.test.ts > buildRuntimeModeBlock > inside an eval sandbox (CODE_AGENT_EVAL_REAL_ROOT set) never points the model back at the original repo 1ms
+ ✓ tests/unit/app/accountHelpChatIntent.test.ts > Neo account help turn rule > gives on-screen steps for 我忘记 Neo 的登录密码了，怎么找回？ 126ms
+ ✓ tests/unit/app/accountHelpChatIntent.test.ts > Neo account help turn rule > gives on-screen steps for I forgot my Neo sign-in password. How do I recover it? 49ms
+ ✓ tests/unit/app/accountHelpChatIntent.test.ts > Neo account help turn rule > gives on-screen steps for 我登录不上 Neo 了，密码忘了 32ms
+ ✓ tests/unit/app/accountHelpChatIntent.test.ts > Neo account help turn rule > gives on-screen steps for 登录密码忘了，在哪里重置？ 7ms
+ ✓ tests/unit/app/accountHelpChatIntent.test.ts > Neo account help turn rule > gives on-screen steps for 我登不进 Neo，忘记密码了 20ms
+ ✓ tests/unit/app/accountHelpChatIntent.test.ts > Neo account help turn rule > gives on-screen steps for 密码忘了，怎么才能找回？ 10ms
+ ✓ tests/unit/app/accountHelpChatIntent.test.ts > Neo account help turn rule > gives on-screen steps for I forgot my password. How do I recover it? 19ms
+ ✓ tests/unit/app/accountHelpChatIntent.test.ts > Neo account help turn rule > gives on-screen steps for I forgot my Neo password and never got the code 16ms
+ ✓ tests/unit/app/accountHelpChatIntent.test.ts > Neo account help turn rule > gives on-screen steps for I lost my login password. Where can I reset it? 10ms
+ ✓ tests/unit/app/accountHelpChatIntent.test.ts > Neo account help turn rule > gives on-screen steps for I forgot my Neo password and didn't receive a verification code. 15ms
+ ✓ tests/unit/app/accountHelpChatIntent.test.ts > Neo account help turn rule > gives on-screen steps for 怎么登录 Neo？ 6ms
+ ✓ tests/unit/app/accountHelpChatIntent.test.ts > Neo account help turn rule > gives on-screen steps for How do I sign in to Neo? 7ms
+ ✓ tests/unit/app/accountHelpChatIntent.test.ts > Neo account help turn rule > gives on-screen steps for 忘记密码了怎么办？ 23ms
+ ✓ tests/unit/app/accountHelpChatIntent.test.ts > Neo account help turn rule > gives on-screen steps for How can I reset my password? 19ms
+ ✓ tests/unit/app/accountHelpChatIntent.test.ts > Neo account help turn rule > leaves other requests alone for Neo 登录弹窗的源码在哪个文件？告诉我文件路径。 55ms
+ ✓ tests/unit/app/accountHelpChatIntent.test.ts > Neo account help turn rule > leaves other requests alone for Which source file contains Neo's sign-in dialog? Give me the file path. 13ms
+ ✓ tests/unit/app/accountHelpChatIntent.test.ts > Neo account help turn rule > leaves other requests alone for 写一个 TypeScript 代码块，从 src/renderer/components/AuthModal.tsx 导入 AuthModal，只要代码。 33ms
+ ✓ tests/unit/app/accountHelpChatIntent.test.ts > Neo account help turn rule > leaves other requests alone for Write a TypeScript code block that imports AuthModal from src/renderer/components/AuthModal.tsx. Code only. 55ms
+ ✓ tests/unit/app/accountHelpChatIntent.test.ts > Neo account help turn rule > leaves other requests alone for 总结 src/login/reset-notes.md，并写出这个文件的路径。 17ms
+ ✓ tests/unit/app/accountHelpChatIntent.test.ts > Neo account help turn rule > leaves other requests alone for Summarize src/login/reset-notes.md and include the file's path. 7ms
+ ✓ tests/unit/app/accountHelpChatIntent.test.ts > Neo account help turn rule > leaves other requests alone for 帮我做一个 Neo 登录页面 6ms
+ ✓ tests/unit/app/accountHelpChatIntent.test.ts > Neo account help turn rule > leaves other requests alone for Build a Neo sign-in page. 4ms
+ ✓ tests/unit/app/accountHelpChatIntent.test.ts > Neo account help turn rule > leaves other requests alone for Where is the code for Neo sign-in? 1ms
+ ✓ tests/unit/app/accountHelpChatIntent.test.ts > Neo account help turn rule > leaves other requests alone for Show the code that sends a verification code for Neo sign-in. 3ms
+ ✓ tests/unit/app/accountHelpChatIntent.test.ts > Neo account help turn rule > leaves other requests alone for Show me the code that resets my Neo password. 1ms
+ ✓ tests/unit/app/accountHelpChatIntent.test.ts > Neo account help turn rule > leaves other requests alone for I forgot my password. How do I recover it on GitHub? 7ms
+ ✓ tests/unit/app/accountHelpChatIntent.test.ts > Neo account help turn rule > leaves other requests alone for 我登录不上 Gmail 了，密码忘了 2ms
+ ✓ tests/unit/app/accountHelpChatIntent.test.ts > Neo account help turn rule > leaves other requests alone for 给 Neo 写一个找回密码页面 3ms
+ ✓ tests/unit/app/accountHelpChatIntent.test.ts > Neo account help turn rule > leaves other requests alone for Build a Neo password recovery page. 4ms
+ ✓ tests/unit/app/accountHelpChatIntent.test.ts > Neo account help turn rule > leaves other requests alone for 我忘了 Gmail 密码，怎么找回？ 28ms
+ ✓ tests/unit/app/accountHelpChatIntent.test.ts > Neo account help turn rule > leaves other requests alone for I forgot my Gmail password. How do I recover it? 5ms
+ ✓ tests/unit/app/accountHelpChatIntent.test.ts > Neo account help turn rule > leaves other requests alone for Neo, how do I reset my password for GitHub? 5ms
+
+ Test Files  3 passed (3)
+      Tests  144 passed | 13 skipped (157)
+```
+
+### Public checks · R1-green
+
+Raw /tmp/g2a-static:1–23
+
+```text
++ npm run typecheck
+
+> code-agent@0.35.0 typecheck
+> node node_modules/typescript7/bin/tsc --noEmit
+
+exit 0
++ npx eslint src/host/app/accountHelpChatIntent.ts tests/unit/app/accountHelpChatIntent.test.ts
+exit 0
++ node scripts/host-chinese-error-ratchet.mjs
+[host-chinese-error-ratchet] 扫描 607 个 host 源文件
+[host-chinese-error-ratchet] 中文 error 字面量 current=138 baseline=146
+[host-chinese-error-ratchet] 同步通道桥出站 send 调用 5 个，内联中文 current=0 baseline=0
+[host-chinese-error-ratchet] ✓ 低于基线 8 个；由队列基线单统一处理，单卡未删中文 error 文案时不要改动基线
+exit 0
++ node scripts/attention-budget-ratchet.mjs
+[attention-budget-ratchet] 扫描 22 个命中文件、114 个 injectSystemMessage/injectAdvisoryTailMessage 调用
+[attention-budget-ratchet] 本地无守卫静态注入总量 current=86 baseline=86
+[attention-budget-ratchet] 实时语音条件路径 current=103 baseline=103 tolerance=±10%
+[attention-budget-ratchet] ✓ 注入点计数、无守卫静态总量与语音固定开销均未超基线
+exit 0
++ npx tsx scripts/check-prompt-gate-evidence.ts --receipt-path
+docs/eval/prompt-receipts/b723dc476b23baf5f0a3562d3795bcfd64db2208dfd0308e98711ba003d81623.json
+exit 0
+```
+
+R1-record failed at /tmp/g2a-record:10358 with “Failed to load native module: pty.node” after the script-free install. Ran `npm rebuild node-pty`, then `npm run acceptance:snapshot-replay:record` and `npm run -s check:snapshot-replay-sync`. R1-record2 self-verified all sessions. The 42 changed files matched the previous recordings after normalizing calendar fields, hashes and blob order. Committed the recordings in 461e3f083e84c7e602856aab4fec916fe835f90c as required. Replay does not exercise the dogfood answers.
+
+Raw /tmp/g2a-record2:21507 and /tmp/g2a-sync:1
+
+```text
+snapshot replay corpus recorded: 8 条会话 17 轮 → packages/internal/evaluation-center/snapshots/request-replay
+[snapshot-replay-sync-gate] ✓ 快照基线与模型可见行为面同步（base=deed8614f9，敏感变更 1 个，快照变更 42 个（渲染 0，持久 0），用例 8 条，三层旁路 write-file 齐全）
+```
+
+### Acceptance self-check · unrun
+
+- [ ] f629e3a9a953dbc9 [①] api | "①FB-5435 从找回密码问题检查聊天正文流式、完成与重开，明确请求源码、代码块及用户文件不误删，" — G1 pending on mini. Baseline deed8614f96732fab32d1d318c761ab457678fd0 0/4. Delivered build 1a 0/6 and 1b–1d 0/6. Inputs and expectations are quoted under 验收条件对照. No model request, response, read event, joined deltas, DB row, restart or reopened page exists for comparison. Reproduction unknown.
+- [ ] 2a7aa4bc874da9c9 [②] runtime | "②普通用户只看到可用指引" — G2a passed at the rule entry point. G2b pending on mini. No dogfood model or provider run, reply screenshot or matching email form walk for this build. No cards approved or email sent.
+- [x] ③ and ④ passed. ⑤ previous independent mutations retained and G2a negative control restored above.
+- [ ] NOT_RUN gates:fast / private-inputs / mini — one repository-root resolveAnswerSideRoot probe before editing returned `MISSING` (stdout line 1). Downstream fast gate, mq-focus, dogfood matrix and screenshot inspection required on delivered HEAD. Queue prompt gate and final HEAD CI including typecheck pending separately. CI covers only its explicit jobs.
+
+### 截图自查
+
+No new screenshots or visible copy to inspect. UI naming defects: unassessed.
+
+### 任务书缺什么、我假设了什么
+
+The cloud round covers only the host matcher, tests and related documentation and replay. No renderer or interaction changes required browser E2E. The earlier UI-only walk cannot establish the text a user receives. Generic follow-ups stay anchored to the whole prompt to exclude other services. Only delivery and verification phrases are exempt from the English code guard. No prompt version or receipt edits. Default npm ci hit `getaddrinfo EAI_AGAIN api.nuget.org` during ONNX installation. Used the repository cloud bootstrap with --ignore-scripts and npm run rebuild-native:system. SQLite smoke passed.
