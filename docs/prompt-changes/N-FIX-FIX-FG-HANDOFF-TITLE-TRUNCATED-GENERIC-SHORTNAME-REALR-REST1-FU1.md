@@ -19,3 +19,5 @@ That fallback now also reads the rest of the request before it narrows anything.
 A full classifier answer is used as before, with one veto. When another file has no action of its own, as in `删掉 ~/a.txt，然后 会议.txt`, it shares the deletion before it, and the full request stays in the ordinary handoff even if the answers name one deletion. The text sent to the classifier is unchanged.
 
 Text printed by `echo` and output sent to `/dev/null` are no longer read as file targets. A read-only look such as `ls` at another file that the request names does not make the target ambiguous. Two real runs with the original wordings had lost the deletion-only plan that way.
+
+At foreground handoff, a complete classifier answer proposes a single removal. The host checks the ordered file operations before using that plan. An unresolved follow-up or an unmatched command effect keeps the verbatim request in the ordinary plan. Independent work stays in the original request context. The classifier questions, prompt templates and approval rules are unchanged.

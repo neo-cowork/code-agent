@@ -17,7 +17,7 @@ import { isForegroundExcelNonReadParams } from '../../tools/runPolicyBounceText'
 import type { CanUseToolFn, ToolContext } from '../../protocol/tools';
 import { sealBouncedToolCalls } from './bouncedToolCallSeal';
 import type { ContextAssembly } from './contextAssembly';
-import { foregroundDraftDeletion } from './foregroundDraftDeletion';
+import { foregroundDraftDeletion, scopeDeletionHandoff } from './foregroundDraftDeletion';
 import { isReadOnlyShellCheck } from './foregroundReadOnlyCheck';
 import { describeDeniedShellCalls } from './foregroundShellDenial';
 import { isWriteBlockedDuringPlanExitFallback } from './planExitFallback';
@@ -344,7 +344,8 @@ async function handOffInThisTurn(ctx: RuntimeContext, handedOffCalls: readonly T
       ? (await import('../../services/surfaceExecution/keptBrowserRegistry')).getKeptBrowserRegistry().getParkedAlive(ctx.sessionId)
       : null;
     let earlierRequest = '';
-    const deletion = await foregroundDraftDeletion(userText, handedOffCalls);
+    const proposal = await foregroundDraftDeletion(userText, handedOffCalls);
+    const deletion = scopeDeletionHandoff(userText, proposal);
     let plan = deletion?.plan ?? userText;
     if (parked && isShortResumeReply(userText)) {
       const earlier = ctx.messages.findLast((message) => (

@@ -70,14 +70,18 @@ function isNamedAlone(request: string, name: string): boolean {
     && !/^(?:[\w/-]|\.\w)/u.test(request.slice(start + name.length));
 }
 
-/** Every file the command touches. A look at another file the request names does not add a target. */
-function operands(command: string, request: string): string[] | undefined {
+/** Preserve command order. A named relative input must still match a read in the request. */
+function operands(command: string, request: string) {
   const parsed = parseShellCommand(command);
   if (parsed.parsingFailed || parsed.trailingOperator || parsed.uncertain.length) return;
   const paths: string[] = [];
+  const effects: Operation[] = [];
   for (const { words, reads, redirects } of parsed.segments) {
     if (reads.length || redirects.some(({ path }) => path !== '/dev/null')) return;
     if (PRINTS_TEXT.test(words[0])) continue;
+    const read = ONLY_LOOKS.test(words[0]);
+    if (!read && !['rm', '/bin/rm', '/usr/bin/rm'].includes(words[0])) return;
+    const files: string[] = [];
     let options = true;
     for (const word of words.slice(1)) {
       if (options && word === '--') {
@@ -87,10 +91,13 @@ function operands(command: string, request: string): string[] | undefined {
       if (options && /^--?[\w-]+$/u.test(word)) continue;
       const path = absolutePath(word);
       if (path) paths.push(path);
-      else if (!ONLY_LOOKS.test(words[0]) || !isNamedAlone(request, word)) return;
+      else if (!read || !isNamedAlone(request, word)) return;
+      files.push(path ?? word);
     }
+    if (!files.length) return;
+    effects.push({ kind: read ? 'read' : 'remove', files });
   }
-  return paths;
+  return { paths, effects };
 }
 
 const TARGET = String.raw`[“「]?\[TARGET\][”」]?`;
@@ -114,10 +121,9 @@ const NAME = new RegExp([
   '“[^”[]*”', '「[^」[]*」', '"[^"[]*"', String.raw`\x60[^\x60[]*\x60`, String.raw`(?<!\w)'[^'[]*'`,
   String.raw`(?<!${NAME_CHAR})${NAME_CHAR}*(?:\.[a-z\d]{1,8}(?![a-z\d])|/${NAME_CHAR}*)`,
 ].join('|'), 'giu');
-const NAME_LIST = /\[OTHER\](?:\s*(?:\band\b|和|与|以及|、)\s*\[OTHER\])+/giu;
 const CLAUSE_BREAK = /[，。；：！？,;:!?\n]|\.(?=\s|$)|\b(?:and|then|but|or)\b|然后|最后|随后|接着|之后|以后|后(?!台)|再|并且?|而且|同时|另外/iu;
 
-const FILE = String.raw`\[(?:TARGET|OTHER)\]`;
+const FILE = String.raw`\[OTHER\]`;
 const EN_LEAD = String.raw`(?:(?:please|also|next|now|finally)\s+)*`;
 const EN_USE = String.raw`(?:(?:have|take)\s+a\s+(?:quick\s+)?)?look\s+at|read|open|view|show|check|review|inspect|summari[sz]e|translate|explain|analy[sz]e|compare|describe`;
 const EN_MAKE = 'write|save|create|update|edit';
@@ -137,50 +143,85 @@ const ZH_LOOK = `${ZH_USE}(?:一?[下眼遍])?`;
 const ZH_MAKE = '(?:写[入到进]|保存到|更新|修改|编辑|创建|新建|生成)(?!的)';
 const ZH_NAMED = String.raw`\s*(?:工作区)?${ZH_FILE}${FILE}`;
 /** What may stand beside the deletion: a clause made only of its own known action, the files it names and result details. */
-const KEEPS_FILES = [
-  String.raw`${EN_LEAD}(?:${EN_USE})\s+${EN_FILE}${FILE}(?:\s+with\s+${EN_FILE}${FILE})?${EN_DETAIL}(?:${EN_INTO})?(?:\s+(?:please|now|first))*`,
-  String.raw`${EN_LEAD}(?:${EN_MAKE})(?:\s+${EN_FILE}${FILE}|${EN_DETAIL}${EN_INTO})`,
-  String.raw`${EN_LEAD}(?:${EN_USE}|${EN_MAKE}|tell|report|confirm|let me know)${EN_DETAIL}(?:(?:\s+(?:when|once|after|that|whether))?\s+${EN_DONE})?`,
+const FOLLOW_UP = [
+  String.raw`(?:keep\s+\[OTHER\]|email\s+\[OTHER\]\s+to\s+\w+|把\s*\[OTHER\]\s*发给\s*\w+)`,
+  String.raw`${EN_LEAD}(?:${EN_USE})\s+${EN_FILE}${FILE}(?:\s+with\s+${EN_FILE}${FILE})?${EN_DETAIL}(?<output>${EN_INTO})?(?:\s+(?:please|now|first))*`,
+  String.raw`${EN_LEAD}(?:${EN_MAKE})(?<output>\s+${EN_FILE}${FILE}|${EN_DETAIL}${EN_INTO})`,
+  String.raw`${EN_LEAD}(?:${EN_USE}|tell|report|confirm|let me know)${EN_DETAIL}(?:(?:\s+(?:when|once|after|that|whether))?\s+${EN_DONE})?`,
   String.raw`(?:when|once|after)\s+${EN_DONE}`,
-  String.raw`${ZH_NEXT}(?:${ZH_LOOK}${ZH_NAMED}|[把将]${ZH_NAMED}\s*${ZH_USE}${ZH_DETAIL})(?:\s*(?:${ZH_USE}${ZH_DETAIL})?\s*${ZH_MAKE}${ZH_NAMED})?(?:\s*${ZH_USE})?${ZH_DETAIL}`,
-  String.raw`${ZH_NEXT}(?:[把将]${ZH_DETAIL}\s*)?(?:${ZH_USE}${ZH_DETAIL}\s*)?${ZH_MAKE}${ZH_NAMED}`,
-  String.raw`${ZH_NEXT}(?:${ZH_USE}|${ZH_MAKE}|告诉|汇报|报告|通知|确认|说明(?!文件|文档|书))${ZH_DETAIL}`,
+  String.raw`${ZH_NEXT}(?:${ZH_LOOK}${ZH_NAMED}|[把将]${ZH_NAMED}\s*${ZH_USE}${ZH_DETAIL})(?<output>\s*(?:${ZH_USE}${ZH_DETAIL})?\s*${ZH_MAKE}${ZH_NAMED})?(?:\s*${ZH_USE})?${ZH_DETAIL}`,
+  String.raw`${ZH_NEXT}(?:[把将]${ZH_DETAIL}\s*)?(?:${ZH_USE}${ZH_DETAIL}\s*)?${ZH_MAKE}(?<output>${ZH_NAMED})`,
+  String.raw`${ZH_NEXT}(?:${ZH_USE}|告诉|汇报|报告|通知|确认|说明(?!文件|文档|书))${ZH_DETAIL}`,
   '等(?:它|这个|后台|任务|都|全部|读取|整理|总结)*(?:完成|结束)了?',
   String.raw`(?:hi|hello|please|thanks|thank you|你好|谢谢你?|辛苦了)`,
 ].map(wholeClause);
-const clausesOf = (text: string) => text.replace(NAME, markOther).replace(NAME_LIST, '[OTHER]').split(CLAUSE_BREAK)
-  .map(clause => clause.trim()).filter(Boolean);
-
-/** Words that hold no action, so a file beside nothing else shares the action before it. */
-const NO_ACTION = /\[(?:OTHER|UNCLEAR)\]|\b(?:please|also|too|as well|the|my|that|this|old|other|copy|file)\b|还有|以及|文件|草稿|[把将也都和与的请]/giu;
-const LISTED_TOGETHER = /\]\s*(?:和|与|及|以及|跟|、|&|plus)?\s*\[/iu;
-/** 读notes.md is a verb and a file. 总结.txt is only a file. */
 const GLUED_USE = new RegExp(`${ZH_USE}(?=[a-z])`, 'giu');
-
-/** Whether another file has no action but the deletion. The sentence itself shows this, so no answer overrides it. */
-function sharesDeletion(marked: string): boolean {
-  let deleting = true;
-  return clausesOf(marked.replace(GLUED_USE, '$& ')).some(clause => {
-    if (clause.includes(MARKER)) {
-      deleting = true;
-      return LISTED_TOGETHER.test(clause);
-    }
-    if (/[\p{L}\p{N}]/u.test(clause.replace(NO_ACTION, ''))) deleting = false;
-    return deleting && /\[(?:OTHER|UNCLEAR)\]/u.test(clause);
-  });
-}
-
 const IT_IS_GONE = /\b(?:it|that)\b.*\b(?:gone|deleted|removed)\b/iu;
+const REFERENCE = /\[REF(\d+)\]/gu;
+const REFERENCE_LIST = /\[REF\d+\](?:\s*(?:\band\b|和|与|以及|、|,|，)\s*\[REF\d+\])+/giu;
 
-/**
- * Without a full classifier answer, the rest of the request may only hold parts that clearly are no deletion.
- * A file with no action of its own inherits the one before it, and an unknown action may delete, so neither passes.
- */
-function restKeepsFiles(rest: string[]): boolean {
-  const clauses = rest.flatMap(clausesOf);
-  // Beside another file, "it is gone" may be about that file.
-  if (clauses.some(clause => clause.includes('[OTHER]')) && clauses.some(clause => IT_IS_GONE.test(clause))) return false;
-  return clauses.every(clause => KEEPS_FILES.some(kept => kept.test(clause)));
+type Operation = {
+  kind: 'remove' | 'read' | 'write' | 'context' | 'unresolved';
+  files: string[];
+};
+
+/** Keep each concrete operand locally, including each occurrence in a list.
+ * Only the grammar sees placeholders. A matched prefix never consumes a trailing action. */
+function requestedOperations(request: string, target: string, classified: boolean): Operation[] {
+  if (/\[(?:REF\d+|OTHER|UNCLEAR)\]/u.test(request)) return [];
+  const names: string[] = [];
+  const reference = (raw: string) => {
+    const value = raw.replace(/^["'“「\x60]|["'”」\x60]$/gu, '');
+    const path = absolutePath(value);
+    if (RUNS_ON.test(value) || (!path && /[/\\*?$\[\]]/u.test(value))) return '[UNCLEAR]';
+    const index = names.length;
+    names.push(path ?? value);
+    return '[REF' + index + ']';
+  };
+  const text = markTarget(request, target, reference)
+    .replace(/\s+/gu, blank => blank.includes('\n') ? '\n' : ' ')
+    .replace(GLUED_USE, '$& ').replace(NAME, reference);
+  const clauses = text.replace(REFERENCE_LIST, list => Array.from(list.matchAll(REFERENCE), m => m[0]).join('+'))
+    .split(CLAUSE_BREAK).map(part => part.trim()).filter(Boolean);
+  // A single idiomatic request can span punctuation. The classifier does
+  // not resolve sequences or additional file references.
+  if (classified && !names.length && !text.includes('[UNCLEAR]') && text.split(MARKER).length === 2
+    && !clauses.some(part => PLAIN_ORDER.some(order => order.test(part)))
+    && !/\b(?:and|then|but|or)\b|然后|再|随后|并|[;；]/iu.test(text)) {
+    return [{ kind: 'remove', files: [target] }];
+  }
+  const operations: Operation[] = [];
+  for (const part of clauses) {
+    const files = Array.from(part.matchAll(REFERENCE), match => names[Number(match[1])]);
+    const clause = part.replace(REFERENCE, '[OTHER]').replace(/\[OTHER\](?:\+\[OTHER\])+/gu, '[OTHER]');
+    if (clause.includes(MARKER)) {
+      const single = !files.length && !clause.includes('[UNCLEAR]') && clause.split(MARKER).length === 2;
+      const direct = PLAIN_ORDER.some(order => order.test(clause));
+      if (single && direct) {
+        operations.push({ kind: 'remove', files: [target] });
+        continue;
+      }
+      return [{ kind: 'unresolved', files }];
+    }
+    if (names.length && IT_IS_GONE.test(clause)) return [{ kind: 'unresolved', files }];
+    let match: RegExpExecArray | null = null;
+    for (const rule of FOLLOW_UP) {
+      match = rule.exec(clause);
+      if (match) break;
+    }
+    if (!match) return [{ kind: 'unresolved', files }];
+    if (match.groups?.output) {
+      const output = files.pop();
+      if (!output || /\[REF\d+\]\+\[REF\d+\]$/u.test(part)) {
+        return [{ kind: 'unresolved', files }];
+      }
+      if (files.length) operations.push({ kind: 'read', files });
+      operations.push({ kind: 'write', files: [output] });
+    } else {
+      operations.push({ kind: files.length ? 'read' : 'context', files });
+    }
+  }
+  return operations;
 }
 
 function localRejection(marked: string, clause: string) {
@@ -197,7 +238,6 @@ function localRejection(marked: string, clause: string) {
   const action = (parts[order] ?? '').trim();
   if (/\[OTHER\]|[,，、\n]|\b(?:and|or)\b|和|或|以及/iu.test(action)) return 'several deletions';
   if (!PLAIN_ORDER.some(plain => plain.test(action))) return 'not a deletion';
-  if (!restKeepsFiles(parts.filter((_, index) => index !== order))) return 'unclear other part';
 }
 
 function unbound(reason: string) {
@@ -230,8 +270,9 @@ export async function foregroundDraftDeletion(request: string, calls: readonly T
   const call = calls[0];
   if (calls.length !== 1 || !isBashToolName(call.name) || typeof call.arguments.command !== 'string'
     || request.includes(MARKER)) return unbound('no shared path');
-  const paths = operands(call.arguments.command, request);
-  if (!paths) return unbound('conflicting target');
+  const command = operands(call.arguments.command, request);
+  if (!command) return unbound('conflicting target');
+  const { paths, effects } = command;
   if (!paths.length) return unbound('no shared path');
 
   const mentions = Array.from(request.matchAll(LITERAL), ({ 0: raw, 2: quoted, index }) => {
@@ -265,12 +306,39 @@ export async function foregroundDraftDeletion(request: string, calls: readonly T
   const { deleteMarked, deleteOther } = await readTurnSignals('user', marked, FILE_DELETION_QUESTIONS);
   // One space or line break for a whole run, so a wall of blanks cannot slow the local rules.
   const local = markTarget(request, target, markOther).replace(/\s+/gu, blank => (blank.includes('\n') ? '\n' : ' '));
-  if (deleteOther || sharesDeletion(local)) return unbound('several deletions');
+  if (deleteOther) return unbound('several deletions');
   if (deleteMarked === false) return unbound('not a deletion');
   const classified = deleteMarked === true && deleteOther === false;
   if (!classified) {
     const reason = localRejection(local, clause);
     if (reason) return unbound(reason);
+  }
+  return { target, clause, effects, classified };
+}
+
+/** Compare the proposed child with the entire request at admission. The host
+ * keeps the original request for independent work. Only the removal enters the child. */
+export function scopeDeletionHandoff(request: string, proposal: Awaited<ReturnType<typeof foregroundDraftDeletion>>) {
+  if (!proposal) return;
+  const { target, clause, effects, classified } = proposal;
+  const operations = requestedOperations(request, target, classified);
+  const removals = operations.filter(op => op.kind === 'remove');
+  if (removals.length !== 1 || removals[0].files[0] !== target
+    || operations.some(op => op.kind === 'unresolved' || (op.kind !== 'remove' && op.files.includes(target)))) {
+    return unbound('several deletions');
+  }
+  // The refused call can be a probe or a subsequence of the requested work.
+  // Consume each matched occurrence once, in order. A write destination is
+  // never evidence for a read, nor may the parent directory be removed.
+  const requested = operations.flatMap(({ kind, files }) => files.map(file => ({ kind, file })));
+  let next = 0;
+  for (const effect of effects) {
+    for (const file of effect.files) {
+      if (effect.kind === 'read' && (file === target || file === dirname(target))) continue;
+      while (next < requested.length && (requested[next].kind !== effect.kind || requested[next].file !== file)) next++;
+      if (next === requested.length) return unbound('conflicting target');
+      next++;
+    }
   }
   logger.info('Foreground deletion bound', { reason: classified ? 'classifier' : 'fallback' });
 

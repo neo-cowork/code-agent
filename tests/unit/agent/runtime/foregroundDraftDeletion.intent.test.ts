@@ -550,3 +550,15 @@ describe('ordered handoff boundary', () => {
     expect(task.prompt).toContain(`<original_user_request context_only="true">\n${prompt}\n</original_user_request>`);
   });
 });
+
+it.each([
+  [`Delete ${file}`, `rm ${file} && rm ${file}`],
+  [`Delete ${file}`, 'rm ~/Desktop'],
+  [`Delete ${file} then read a.txt`, `cat a.txt && rm ${file}`],
+  [`Delete ${file} then write results.md`, `rm ${file} && cat results.md`],
+])('ordered handoff boundary rejects unmatched command effects for %s with %s', async (prompt, command) => {
+  signals.mockResolvedValue(POSITIVE);
+  const task = await handoff(prompt, command);
+  expect(task.pendingDraftPath).toBeUndefined();
+  expect(delegatedPlanText(task.prompt)).toBe(prompt);
+});
