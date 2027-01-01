@@ -514,16 +514,21 @@ describe('handbackSubmission receipts', () => {
     ['en', 'It got pasted in by the assistant.', 'Entered 3 rows in the ledger.', 'Checked in'],
     ['zh', '我把这一项敲进去了。', '发票已保存。', '已签到'],
     ['en', 'Auto-fill complete.', 'Invoice saved.', 'Checked in'],
+    ['zh', 'Neo 代填了两次。', '发票已保存。', '已签到'],
+    ['en', 'Neo autofilled it three times.', 'Invoice saved.', 'Checked in'],
+    ['zh', 'Neo 代填了两次。', 'Neo 刚刚填写了发票号码。', '已签到'],
+    ['en', 'Neo autofilled it three times.', 'Neo did enter the invoice number.', 'Checked in'],
   ] as const)('removes contradictory attribution but preserves independent work in %s', (locale, claim, safe, result) => {
-    const terminal = settle([
+    // A sentence about entering a named thing is kept only next to a text-entry receipt.
+    const run = [
+      ...(/填|enter/iu.test(safe) ? makeStep('mcp__cua-driver__type_text', { ...WIN9, text: 'INV-2041' }) : []),
       ...handback(), ...pressReturn(), ...readWindow(WIN7, { staticLines: [result] }),
-    ], `${M}{"status":"done"}\n${claim}\n${safe}`, locale);
+    ];
+    const terminal = settle(run, `${M}{"status":"done"}\n${claim}\n${safe}`, locale);
     expect(JSON.stringify(terminal)).not.toContain(claim);
     expect(terminal.data.sensitiveStepReport).toContain(safe);
     expect(terminal.data.sensitiveStepReport).toContain(result);
-    const partial = settle([
-      ...handback(), ...pressReturn(), ...readWindow(WIN7, { staticLines: [result] }),
-    ], M + JSON.stringify({ status: 'partial', otherWork: claim + ' ' + safe, remainingWork: true, reason: claim }), locale);
+    const partial = settle(run, M + JSON.stringify({ status: 'partial', otherWork: claim + ' ' + safe, remainingWork: true, reason: claim }), locale);
     expect(JSON.stringify(partial)).not.toContain(claim);
     expect(partial.data.sensitiveStepReport).toContain(safe);
     expect(partial.data.sensitiveStepReport).toContain(result);
@@ -550,6 +555,30 @@ describe('handbackSubmission receipts', () => {
     expect(terminal.data.sensitiveStepReport).toBe(`${receipt}\n\n${kept}\n\n${kept}`);
     expect(JSON.stringify(terminal)).not.toMatch(/代填|autofilled/u);
     expect(terminal.type).toBe('task_error');
+  });
+
+  it.each([
+    ['zh', 'Neo 刚刚填写了发票号码。', '发票已保存。'],
+    ['en', 'Neo did enter the invoice number.', 'Invoice saved.'],
+    ['zh', 'Neo 把口令以外的那一栏也输入了 5 遍。', '发票已保存。'],
+    ['en', 'Neo typed the whole thing in without trouble.', 'Invoice saved.'],
+  ] as const)('removes every entry sentence when the run has no text-entry receipt (%s, %s)', (locale, unproven, safe) => {
+    const result = locale === 'zh' ? '已签到' : 'Checked in';
+    const run = [...handback(), ...pressReturn(), ...readWindow(WIN7, { staticLines: [result] })];
+    const receipt = locale === 'zh'
+      ? '你亲手完成了密码步骤。Neo 没有执行这一步。随后 Neo 按了一次回车提交。提交后窗口显示「已签到」。'
+      : 'You completed the password step yourself. Neo did not perform it. Neo then pressed Return once to submit. The window then showed “Checked in”.';
+    const done = settle(run, `${M}{"status":"done"}\n${unproven}\n${safe}`, locale);
+    expect(done.data.sensitiveStepReport).toBe(`${receipt}\n\n${safe}`);
+    expect(done.type).toBe('task_completed');
+    const partial = settle(run, M + JSON.stringify({ status: 'partial', otherWork: `${unproven} ${safe}`, remainingWork: true, reason: unproven }), locale);
+    expect(partial.data.sensitiveStepReport).toBe(`${receipt}\n\n${safe}`);
+    expect(partial.type).toBe('task_error');
+    // A failed or declined text entry is no receipt either.
+    const failed = settle([
+      ...makeStep('mcp__cua-driver__type_text', { ...WIN9, text: 'INV-2041' }, { success: false }), ...run,
+    ], `${M}{"status":"done"}\n${unproven}\n${safe}`, locale);
+    expect(JSON.stringify(failed)).not.toContain(unproven);
   });
 
   it.each(['Insert', 'Enter code'])('keeps the selected control label “%s” next to a hand-back', (label) => {

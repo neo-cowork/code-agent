@@ -447,11 +447,12 @@ function resolveAttemptOutcome(
   return { outcome: { kind: 'unverified' }, rawQuotes: [], formattedQuotes: [] };
 }
 
-// Entry claims in the helper's own words. The host cannot prove from receipts
-// who typed a hand-back value, so any clause that says something was typed,
-// filled in or entered without naming what is removed, whatever the tense,
-// prefix, complement or modifier. "Entered the invoice number" names its
-// object and stays. This only shapes the receipt text, never the task status.
+// Entry claims in the helper's own words are held to the tool receipts. With
+// no executed text-entry receipt in the run, nothing was typed by Neo, so any
+// clause with an entry verb is removed, whatever its tense, prefix, complement,
+// object or modifier. With such a receipt, "entered the invoice number" names
+// what the receipt covers and stays, while a clause that names nothing ("filled
+// it in twice") is removed. This only shapes the receipt text, never the status.
 const ENTRY_VERB_EN = String.raw`(?:(?:auto|pre|re)[-\s]?)?(?:fill(?:ed|ing|s)?|typ(?:e|es|ed|ing)|enter(?:ed|ing|s)?|input(?:s|ted|ting)?|key(?:ed|ing|s)?|punch(?:ed|ing|es)?|populat(?:e|es|ed|ing)|past(?:e|es|ed|ing)|insert(?:ed|ing|s)?|suppl(?:y|ies|ied|ying)|put(?:s|ting)?(?=(?:\s+\w+){0,2}\s+in\b)|wr(?:ite|ites|ote|itten|iting)(?=(?:\s+\w+){0,2}\s+in\b))`;
 const ENTRY_VERB_ZH = '代填|代输|代录|填充|填写|填入|填|输入|输进|键入|录入|打字|打入|打进|敲入|敲进|敲好|敲完|粘贴|贴入|贴进|写入|写进';
 const ENTRY_VERB = new RegExp(String.raw`\b${ENTRY_VERB_EN}\b|${ENTRY_VERB_ZH}`, 'iu');
@@ -468,7 +469,8 @@ const FILLER_WORDS = new Set((
   + ' myself i we us our ours ourselves neo assistant agent helper he she him her all both each every everything anything something'
   + ' thing things stuff rest part parts bit behalf instead moment moments ago earlier before after afterwards later finally first next'
   + ' right away straight auto automatic manual hand own time times today and or but while when where which who what per if because'
-  + ' since until though not no never none neither nor without cannot ca wo ok okay yes fine well good great correct proper same success'
+  + ' since until though not no never none neither nor without cannot ca wo two three four five six seven eight nine ten several'
+  + ' multiple many few couple double triple ok okay yes fine well good great correct proper same success'
   + ' successful complete completed completion finished finish ready requested asked needed required instructed expected planned'
   + ' field fields value values box boxes input inputs text textbox entry entries step steps item items form forms blank blanks data'
   + ' info information detail details credential credentials secret secrets answer answers content contents character characters'
@@ -482,7 +484,7 @@ const FILLER_ZH = (
   + ' 要求 指示 所需 正确 相应 对应 相关 同样 没有 并未 尚未 我们 咱们 你们 用户 助手 智能体 该项 该字段 这项 那项 步骤 一步 字段 栏位 空格 表单'
   + ' 表格 内容 数值 信息 资料 数据 东西 字符 文字 答案 凭据 凭证 密码 口令 验证码 动态码 敏感 隐私'
   + ' 了 过 的 地 得 着 完 上 下 进 入 写 充 满 妥 好 啦 呢 吧 啊 哦 呀 嘛 是 由 被 把 将 给 为 替 帮 代 让 请 对 向 在 里 中 内 这 那 它 其 该'
-  + ' 此 个 一 次 遍 些 全 来 去 会 要 能 按 照 没 不 未 别 无 非 已 刚 先 再 又 也 都 就 才 还 仍 项 步 栏 框 空 值 表 我 咱 你 您'
+  + ' 此 个 一 两 二 三 四 五 六 七 八 九 十 几 多 回 趟 次 遍 些 全 来 去 会 要 能 按 照 没 不 未 别 无 非 已 刚 先 再 又 也 都 就 才 还 仍 项 步 栏 框 空 值 表 我 咱 你 您'
 ).split(' ');
 
 function namesSomething(slot: string): boolean {
@@ -490,11 +492,12 @@ function namesSomething(slot: string): boolean {
     const word = raw.replace(/(?:n['’]t|['’][a-z]+)$/u, '').replace(/^-+|-+$/gu, '');
     const filler = !word || FILLER_WORDS.has(word) || ENTRY_VERB_WORD.test(word)
       || (word.length > 4 && word.endsWith('ly') && !LY_NOUNS.has(word));
-    return filler ? ' ' : '0';
+    return filler ? ' ' : 'x';
   });
   rest = rest.replace(ENTRY_VERB_ZH_ALL, ' ');
   for (const filler of FILLER_ZH) rest = rest.replaceAll(filler, ' ');
-  return /[\p{L}\p{N}]/u.test(rest);
+  // A bare number counts occurrences or echoes a value. It does not name an object.
+  return /\p{L}/u.test(rest);
 }
 
 function isGenericEntryClause(clause: string): boolean {
@@ -518,14 +521,15 @@ function isControlLabel(line: string): boolean {
     || new RegExp(`^(?:自动|重新)?(?:${ENTRY_VERB_ZH})(?!.*(?:[了过好完毕妥已]|成功))`, 'u').test(line);
 }
 
-function withoutEntryClaims(line: string): string {
+function withoutEntryClaims(line: string, hasEntryReceipt: boolean): string {
   // Match the visible words even when the helper emphasized them in Markdown.
   const plain = line.replace(/[*_`~]/gu, '');
   if (!ENTRY_VERB.test(plain) || isControlLabel(plain)) return line;
   const parts = plain.split(CLAUSE_BREAK);
   const kept: number[] = [];
   for (let i = 0; i < parts.length; i += 2) {
-    if (!isGenericEntryClause(parts[i])) kept.push(i);
+    const unproven = hasEntryReceipt ? isGenericEntryClause(parts[i]) : ENTRY_VERB.test(parts[i]);
+    if (!unproven) kept.push(i);
   }
   if (kept.length * 2 > parts.length) return line;
   // A leftover such as a bare "Neo" says nothing on its own.
@@ -562,6 +566,7 @@ export function resolveHandbackSubmissions(
   const attempts: HandbackAttempt[] = [];
   const reads: Array<{ window: DesktopWindowTarget; read: ParsedWindowRead }> = [];
   let current: HandbackAttempt | undefined;
+  let hasEntryReceipt = false;
 
   const latestReadFor = (window: DesktopWindowTarget | undefined): ParsedWindowRead | undefined => {
     if (!window) return undefined;
@@ -604,6 +609,7 @@ export function resolveHandbackSubmissions(
       if (!call) continue;
       const bareTool = parseCuaToolName(call.name);
       if (!bareTool) continue;
+      if (CUA_TEXT_INPUT_TOOLS.has(bareTool) && isExecutedToolResult(result)) hasEntryReceipt = true;
 
       if (WINDOW_READ_TOOLS.has(bareTool)) {
         if (isExecutedToolResult(result) && !result.metadata?.modelGuidanceReplacesOutput) {
@@ -702,7 +708,7 @@ export function resolveHandbackSubmissions(
       if (!detail) return detail;
       return detail
         .split('\n')
-        .map((line) => withoutEntryClaims(line.trim()))
+        .map((line) => withoutEntryClaims(line.trim(), hasEntryReceipt))
         .filter((line) => {
           if (!line) return false;
           if (!hasSubmission) return true;
