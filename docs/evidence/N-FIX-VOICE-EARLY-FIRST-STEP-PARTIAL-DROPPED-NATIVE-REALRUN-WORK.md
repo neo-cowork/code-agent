@@ -744,3 +744,27 @@ repair-type 为 `npm run typecheck`，repair-static 依次为 `npx eslint $(git 
 
 - repair-probe 在合并提交仓库根目录仅运行一次任务指定 resolveAnswerSideRoot 探针，stdout 第 1 行 `MISSING`。NOT_RUN gates:fast / private-inputs / mini。完整门、mq-focus、mq-gate 留给下游。相对本轮 main 无 UI、renderer 或浏览器交互改动，Playwright 不适用。
 - 交付 HEAD 的 CI、队列 prompt gate 与收据仍待核对。CI 仅证明各作业明确要求，未据此判定业务验收完成。未使用付费语音服务。真实设备、构建、听感、日志仍由 N-VOICE-EARLY-FIRST-STEP-PARTIAL-DROPPED-NATIVE-REALRUN 复验。
+
+## Rework r3 (2027-01-01)
+
+起点 origin/main 1ef987ee812762167a38cfdbb06fac2236edee98（#5553 已合入）。用例提交 691a39d1f7，修复提交 3059012d50。本节取代 Rework r2 中“到期恢复播报”的判断。
+
+### 根因
+
+r2 为避免持续噪声卡住队列，规定压住音频满 15000 ms 后，只要没有判成打断就恢复播音。没有判定不等于用户说完了，所以用户一直在说话时 Neo 会抢话。按“没有用户说完的证据就放音”这个同一原因排查，还有四个入口：上一句的转写晚到时用户已开始说下一句；停口 1200 ms 但已听到字、最终转写未到；最终转写到了但判官不可用且规则只给出 unverified；宿主请求这句话之前用户已经又开口。
+
+### 处理
+
+- 放音只剩两种情况：停口后没有听到任何字，或最终转写被判为背景声、附和、短碎片。此外一律不放音。
+- 满 15000 ms 或最终转写没有可用判定时，丢弃压住的音频，用字幕显示并保存一次宿主原句，不重试，丢弃原因记为 exact_speech_withheld。
+- 用户还在说时队列不放行其他播报，停口后再放行。到期后用户的话按普通一轮回答。
+- 重试退避期间的噪声、上游漏建回答且反复触发 VAD 两种情况，停口后都能继续送达。
+- 注入措辞、系统提示、普通播报和 renderer 未改。
+
+### 取舍
+
+持续背景噪声里用户只看到字幕，听不到这句话。相比盖住用户说话，选择静音。`voice exact speech checked` 的 outcome 仍只用任务书规定的四个值，到期和无判定记为 interrupted，由 `narration dropped` 的 reason 区分。
+
+### 复验日志
+
+N-VOICE-EARLY-FIRST-STEP-PARTIAL-DROPPED-NATIVE-REALRUN 在「设备复验清单」之外加测：压住这句话时连续说话 20 秒以上。预期没有这句话的声音，`voice exact speech checked` outcome=interrupted，`narration dropped` reason=exact_speech_withheld，字幕和保存各一次，说完后正常回答。本轮未使用付费语音 key，未做真实通话。
