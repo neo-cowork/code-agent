@@ -6,7 +6,7 @@ vi.unmock('better-sqlite3');
 import * as continuation from '../../../../src/host/app/durableRunContinuation';
 import { harness, databasePorts } from './envResumeHarness';
 import { registerEnvResumeContinuer, armEnvResumeOnPark } from '../../../../src/host/runtime/envResumeWaiter';
-import { ENV_RESUME_SLOW_INTERVAL_MS, ENV_RESUME_TIMEOUT_MS, ENV_RESUME_POLL_INTERVAL_MS } from '../../../../src/shared/constants/envResume';
+import { OFFLINE_RESUME_TIMEOUT_MS, ENV_RESUME_SLOW_INTERVAL_MS, ENV_RESUME_TIMEOUT_MS, ENV_RESUME_POLL_INTERVAL_MS } from '../../../../src/shared/constants/envResume';
 import { mapDurableRunView, projectDurableRunToSessionPayload } from '../../../../src/host/app/durableRunReadService';
 import { assertRunEnvelope, withRunInterruptMetadata } from '../../../../src/shared/contract/durableRun';
 
@@ -90,6 +90,27 @@ describe('environment parks through production engine, finalizer, registry and c
     f.green();
     await f.continueRun();
     expect((await f.repository.get('env-run'))?.status).toBe('completed');
+  });
+
+  it('keeps offline probes five seconds apart until the original ten-minute deadline', async () => {
+    const f = await setup();
+    const probe = vi.fn(async () => 'red' as const);
+    f.wire(probe);
+    expect(OFFLINE_RESUME_TIMEOUT_MS).toBe(600_000);
+    armEnvResumeOnPark({
+      runId: 'env-run', sessionId: 'env-session',
+      envBlocked: {
+        class: 'offline', target: 'network', provider: 'test', endpoint: 'https://example.invalid',
+        deadlineAt: Date.now() + OFFLINE_RESUME_TIMEOUT_MS,
+      },
+    });
+    await vi.advanceTimersByTimeAsync(4_999);
+    expect(probe).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(595_000);
+    expect(probe).toHaveBeenCalledTimes(119);
+    expect(warn).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(warn).toHaveBeenCalledWith('Environment auto-continue stopped', expect.objectContaining({ reason: 'timeout' }));
   });
 
   it('never re-executes a sideEffect tool; the model receives an interrupted result', async () => {
