@@ -623,7 +623,7 @@ export const TaskWorkspaceOverview: React.FC = () => {
             <div className="mt-1" data-testid="overview-receipts-list">
               <ReceiptRows items={workspaceReceiptItems.map((item) => ({
                 id: item.id,
-                status: item.status === 'failed' ? 'failed' : 'succeeded',
+                status: item.receipt?.status ?? (item.status === 'failed' ? 'failed' : 'succeeded'),
                 summary: item.title,
                 detail: item.content?.text || item.content?.summary,
                 sourceTool: item.subtitle || item.source.label || '',
