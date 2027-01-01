@@ -516,3 +516,37 @@ it.each([
   expect((await handoff(prompt, `rm ${file}`)).pendingDraftPath).toBeUndefined();
   expect(performance.now() - started).toBeLessThan(1000);
 });
+
+describe('ordered handoff boundary', () => {
+  it.each([
+    '删掉 ~/Desktop/temp-draft.txt，然后把 b.txt 读一遍就扔',
+    `Delete ${file}, then read "old notes.txt". Toss it afterwards.`,
+    `Delete ${file}, then read b.txt and archive the other one`,
+    `Delete ${file}, then read b.txt and update it`,
+    `Delete ${file}, then write ${file}`,
+    `Delete ${file}, then read a.txt and b.txt and discard the first one`,
+    `删掉 ${file}，然后读取 b.txt 写入 c.txt，最后处理掉原件`,
+  ])('preserves every operation for %s', async prompt => {
+    signals.mockResolvedValue(POSITIVE);
+    const task = await handoff(prompt, `rm ${file}`);
+    expect(signals).toHaveBeenCalled();
+    expect.soft(delegatedPlanText(task.prompt)).toBe(prompt);
+    expect.soft(task.pendingDraftPath).toBeUndefined();
+    expect(task.shortName).not.toBe('Delete file');
+  });
+
+  it.each([
+    [`Delete ${file}`, file, target],
+    [`Delete ${file}, then read b.txt`, file, target],
+    [`删掉 ${file}，然后把 b.txt 读一遍`, file, target],
+    ['Delete "~/Desktop/old notes.txt"', '"$HOME/Desktop/old notes.txt"', '/tmp/intent-home/Desktop/old notes.txt'],
+    [`Delete ${file}, then read "old notes.txt" and write three points to result.md`, file, target],
+  ])('scopes a resolved removal and retains context for %s', async (prompt, operand, path) => {
+    signals.mockResolvedValue(POSITIVE);
+    const task = await handoff(prompt, `rm ${operand}`);
+    expect(task.pendingDraftPath).toBe(path);
+    expect(task.shortName).toBe('Delete file');
+    expect(delegatedPlanText(task.prompt)).toBe(`Delete only the file at "${path}". Stop if refused or unsuccessful. Verify that the file is gone.`);
+    expect(task.prompt).toContain(`<original_user_request context_only="true">\n${prompt}\n</original_user_request>`);
+  });
+});
