@@ -6185,6 +6185,54 @@ describe('createAgentRouter', () => {
     }));
   });
 
+  it('reuses only the refused claim on a colliding retry and settles it once', async () => {
+    await closeServer();
+    setDbAvailable(true);
+    const { planSessionWorkDirectory } = await import('../../../src/host/config/sessionWorkDirectory');
+    const conclusions = await import('../../../src/host/task/runTerminalConclusion');
+    const sessionId = 'colliding-retry';
+    const title = '季度总结报告';
+    // Another session owns the unsuffixed name without having created it on disk.
+    const occupied = await planSessionWorkDirectory({ sessionTitle: title });
+    const original = await planSessionWorkDirectory({ sessionTitle: '原始计划' });
+    let workingDirectory = original;
+    await startAgentApi({
+      tryGetSessionManager: async () => ({
+        getMessages: async () => [],
+        getSession: async () => ({ id: sessionId, title, workingDirectory }),
+        updateSession: async (_id: string, patch: { workingDirectory?: string }) => {
+          if (patch.workingDirectory) workingDirectory = patch.workingDirectory;
+        },
+      }),
+    });
+    const post = () => fetch(`${baseUrl}/api/run`, {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ sessionId, prompt: '补充数据' }),
+    });
+    const verdict = vi.spyOn(conclusions, 'resolveStoredRunTerminalConclusion');
+    try {
+      const active = runRegistry.start({ sessionId, workspace: original });
+      try {
+        const refused = await post();
+        expect(refused.status).toBe(409);
+        expect(await refused.json()).toMatchObject({ code: 'RUN_SESSION_CONFLICT' });
+        expect(workingDirectory).toBe(original);
+        expect(verdict).not.toHaveBeenCalled();
+      } finally {
+        runRegistry.unregister(active.context.runId);
+      }
+      mockCreateAgentLoop.mockImplementationOnce(() => ({ run: vi.fn(async () => undefined), cancel: mockCancel }));
+      const retry = await post();
+      expect(retry.status).toBe(200);
+      expect(await retry.text()).toContain('event: agent_complete');
+      expect(workingDirectory).toBe(`${occupied}-2`);
+      expect(createCLIAgent).toHaveBeenCalledWith(expect.objectContaining({ project: workingDirectory }));
+      expect(verdict.mock.calls).toEqual([[sessionId, expect.any(String)]]);
+    } finally {
+      verdict.mockRestore();
+    }
+  });
+
   it.each(['busy', 'limited', 'write failure', 'external busy'])(
     'releases a refused folder replan and commits only after registration (%s)', async (scenario) => {
       await closeServer();
