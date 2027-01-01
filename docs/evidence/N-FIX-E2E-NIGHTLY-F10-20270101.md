@@ -1,0 +1,69 @@
+# N-FIX-E2E-NIGHTLY-F10-20270101：F10 夜跑失败定位与 neohorse-1.6-flash 登记
+
+日期：2027-01-01。夜跑基线：`eae109018`。
+
+## 结论
+
+F10 第 3 步「读回复。」第 3 次失败属于**模型分支**：夜跑被测模型 `neohorse-1.5-flash-preview`
+在运行途中被中继下架。不是产品改坏了这条路径，也不是脚本落后于界面改动。
+
+夜跑修复类型：修产品
+
+## 三次尝试与下架时刻（UTC）
+
+| 尝试 | 会话创建 | 事件流末条时间戳 | 结果 | 与 14:17:52 的关系 |
+|---|---|---|---|---|
+| 1 | 14:15:49 | 14:16:41 | 通过 | 之前结束 |
+| 2 | 14:16:50 | 14:17:27 | 通过 | 之前结束 |
+| 3 | 14:17:38 | 14:17:52 | 失败 | 后台任务的模型调用撞上下架 |
+
+- 第 3 次事件流里有 `error` 事件：`code: RUN_FAILED`、`httpStatus: 400`、模型 `neohorse-1.5-flash-preview`。
+- 服务日志自 14:17:52 起出现 HTTP 400 `MODEL_CALL_FAILED`。
+- 截图：前台已读到 `q1-sales.xlsx`，交给后台任务后界面显示「运行失败」卡。
+- 三次结果不一致的原因是时间点落在下架前后，与时序竞态、隔离残留、机器负载无关。
+
+## 兼容开关决定（`neohorse-1.6-flash`）
+
+探针直连中继 `/v1/chat/completions`，脱敏请求与响应存于工单产物目录
+`~/work/out/N-FIX-E2E-NIGHTLY-F10-20270101/probe/`（不入库）。
+
+| 开关 / 名单 | 探针文件 | 观察 | 决定 |
+|---|---|---|---|
+| `thinkingOffViaReasoningEffort` | `c-thinking-disabled-{1,2,3}`、`c-disabled-effort-none-{1,2,3}` | 单发 `thinking.type=disabled` 仍有 163 / 114 / 147 推理 token；加 `reasoning_effort:"none"` 后为 0 | 加 |
+| `QUICK_LANE_NO_REASONING_EFFORT_MODELS` | `q-short16-disabled-{1,2,3}`、`q-short16-none-{1,2,3}` | 16 token 预算下只关 thinking：正文空、`finish=length`；加 none 后正常回答 | 加 |
+| `CUSTOM_NO_REASONING_EFFORT_MODELS` | `d-effort-{high-1,max,minimal,low,medium,xhigh}` | high / max / minimal 回 400；low / medium / xhigh 回 200 | 加 |
+| `QUICK_LANE_THINKING_OFF_MODELS` | `c-effort-none-no-thinking-field-{1,2,3}`、`q-short16-disabled-*` | `thinking` 字段对推理无影响，单发 none 即为 0 推理 | 不加 |
+| `singleSystemMessage` | `b-two-system-{1,2,3}`、`b-two-system-interleaved`、`b-two-system-stream-large-{1,2,3}` | 两条 system 指令都被遵守（含流式、带工具、约 1 万 token） | 不加 |
+| `describeThinkTags` | `g2-*`（同题各 6 次，带与不带该提示） | 缺陷复现，但带提示没有改善（见下） | 不加 |
+| 工具调用 / 图片 | `e-tool-call*`、`f-image-{1,2}` | 工具往返正常；红蓝图识别正确 | `MODEL_FEATURES` = tool、vision、reasoning |
+
+`thinking` 档位保持 `{ kind: 'none' }`（与 1.5 相同）：主链路不发 `reasoning_effort`，避免 `high` 触发 400。
+
+## 已知限制（本单未解决）
+
+1. 用户消息含字面 `<think>` / `</think>` 时，1.6 的回复常常为空、从半句开始或混入推理文字。
+   中继把输出里第一个闭合标签之前的内容当作推理。现有 `describeThinkTags` 提示对 1.6 无改善
+   （`g2-*`），所以没有挂。需要另开单决定处理办法（例如发送前改写标签）。
+2. 夜跑的模型切换不在本单范围：本单只登记模型。夜跑仍按其进程环境与价格门选模型，
+   价格门只放行零价模型，按量付费的 1.6 会被它拒绝。需要负责人另行改夜跑配置与价格门。
+3. `scripts/acceptance/handoff.eval.ts` 仍要求 1.5 的 id，未改。
+4. `neohorse-1.5-flash-preview` 的登记原样保留（已保存的用户设置会引用它）。
+
+## 跨泳道说明与回归范围
+
+本泳道归属 `scripts/`、`.github/`、`tests/scripts/`、`tests/security/`。修复必须落在
+`src/shared/constants` 与 `src/host/model`，因为夜跑要换用的模型在产品里没有任何登记
+（上下文窗口、输出上限、显示名、价格、兼容开关）。`scripts/e2e-core/` 未改。
+
+回归范围：`tests/unit/model`、显示名、模型目录、价格基线、力度档基线、F10 脚本单测、`tests/scripts`。
+另改了清单外的 `tests/unit/agent/effortControls.golden{,.test}.ts`：任何新注册模型都必须录入该基线。
+
+## 验证方式
+
+在同一提交上连跑两轮：
+
+```bash
+NEO_REALRUN_PROVIDER=xiaomi XIAOMI_MODEL=neohorse-1.6-flash npm run test:e2e:core -- --only F10 --out <轮次目录>
+```
+
+各轮结果记录在工单证据档与 PR 说明中。合入后由下一次夜跑复核。
