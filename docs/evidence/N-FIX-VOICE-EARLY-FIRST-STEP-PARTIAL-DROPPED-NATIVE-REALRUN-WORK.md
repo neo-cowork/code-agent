@@ -544,3 +544,103 @@ R1-S 原始文件 r1static，`npx eslint $(git diff origin/main --name-only -- '
 - R1-P 仅在仓库根目录运行一次任务书 resolveAnswerSideRoot 探针，标准输出第 1 行 `MISSING`。NOT_RUN gates:fast / private-inputs / mini。完整门、mq-focus.py 和 mq-gate.sh 留给下游。云端只跑同范围 Vitest。无浏览器 UI、renderer 或交互代码变更，Playwright 不适用。
 - 4698d53b4b064d36 / 7b78840bcf165d5e。未使用付费语音 key。实机仍由 N-VOICE-EARLY-FIRST-STEP-PARTIAL-DROPPED-NATIVE-REALRUN 按本文「设备复验清单」在 mini 记录设备、构建、动作与原生日志。补测压音时咳嗽和电视声，核对 `voice interrupt judged` classification=background（有判官时）、`voice exact speech checked` outcome=matched、`narration delivery confirmed` reason=playback 与后续任务 `narration injected`。明确叫停才预期 interrupted。回放帧不能证明耳听结果。
 - 最终 HEAD CI（含 typecheck）、队列 prompt gate 和收据待核对。CI 只证明各作业明列要求。
+
+## Rework r2 (2026-12-31)
+
+PR #5553 / 8269163152，接受 I2。Linux Node v24.22.3。起点 4e86f10d3550c16dd467e873e16b0efbb5191873，开工 fetch 的 origin/main 8e6f23b708908177c4bf321951ed49ab6f7b8437 已是祖先。以下 R2-R 为只加测试的 a660698f40a09dc3f53251af06249127e4b170c4，R2-G、R2-S、R2-T 均为 300908592deee5ed0a8831eab7451a3f7ed34a6a。之后只追加证据。运行 ID 为本地标识，摘录首列为原始临时文件行号。
+
+### I2 根因和判断
+
+每次 speech_started 都替换暂停候选，旧候选的结算被忽略，没有 speech_stopped 就没有空文本兜底。response.done 和最终字幕一起被扣住，isResponding 使播放确认定时器不断续期。核对 realtimeTransport.ts:787,873,1038–1052、voiceExactSpeech.ts:38–60、voiceNarrationQueue.ts:218–229 和所有清除 inFlight 的路径。
+
+任务未指定秒数。沿用 src/shared/constants/voice.ts:214 的 15000 ms 误打断上限，保留 11000 ms 后明确叫停的保护。voiceSessionService.ts:537–555,594–601 从本次暂停首个 VAD 起只设一个期限，后续候选只换身份。确认打断仍丢弃。到期仍无明确打断或响应请求时，即使判官尚未返回也按当前证据恢复原核对流程。若真实用户持续说话却一直没有可用判定，达到上限可能恢复播报，需在实机检验。正常提前结算清除定时器。voiceNarrationQueue.ts:232–235,248,279,488,496,524,542 在送达、重试、丢弃、挂断和撤销时一并清理。注入措辞、模型、renderer 未变。
+
+### 失败（反向变异与恢复）
+
+R2-R，r2red。以原 PR 生产代码加同一组回归测试运行 `npx vitest run tests/unit/voiceExactSpeechCall.test.ts -t 'continuous VAD|repeated VAD' --reporter=verbose`。20 项因筛选未跑。两个场景在截止点都没有音频。从 cp 备份恢复两个修复文件，再跑 R2-G 全范围，断言位置相同。
+
+```text
+25 stdout | tests/unit/voiceExactSpeechCall.test.ts > resumes after noise during continuous VAD and drains the queue
+26 {"response_id":"noise","transcript":"文本编辑已经打开了。我就停在这里。","injections":["[BACKEND] 请逐字照读「文本编辑已经打开了。我就停在这里。」，前后不要加任何内容，不要提问。"],"created":[{"type":"response.created","responseId":"noise","narrationId":"voice-work-1798395725035-8estf3:early-stop"}],"checks":[],"audio":[],"captions":[],"saved":[],"launches":1}
+28 stdout | tests/unit/voiceExactSpeechCall.test.ts > resumes after noise during repeated VAD and drains the queue
+29 {"response_id":"noise","transcript":"文本编辑已经打开了。我就停在这里。","injections":["[BACKEND] 请逐字照读「文本编辑已经打开了。我就停在这里。」，前后不要加任何内容，不要提问。"],"created":[{"type":"response.created","responseId":"noise","narrationId":"voice-work-1798395725035-5of8qb:early-stop"}],"checks":[],"audio":[],"captions":[],"saved":[],"launches":1}
+40  FAIL  tests/unit/voiceExactSpeechCall.test.ts > resumes after noise during continuous VAD and drains the queue
+41  FAIL  tests/unit/voiceExactSpeechCall.test.ts > resumes after noise during repeated VAD and drains the queue
+42 AssertionError: resume original frames: expected [] to deeply equal [ 'noise1', 'noise2', 'noise3' ]
+54  ❯ tests/unit/voiceExactSpeechCall.test.ts:521:45
+65  Test Files  1 failed (1)
+66       Tests  2 failed | 20 skipped (22)
+```
+
+### 通过与 Acceptance self-check
+
+R2-G，r2full。运行 `npx vitest run tests/unit/services/voice tests/unit/voiceExactSpeechCall.test.ts tests/unit/voiceNarrationDelivery.test.ts tests/unit/voiceTransportContract.test.ts tests/unit/voiceXmlFallbackCall.test.ts tests/unit/voiceEarlyFirstStep.test.ts tests/unit/voiceWorkTelemetry.test.ts tests/unit/openaiRealtimeTransport.test.ts --reporter=verbose`。T 为 tests/unit/voiceExactSpeechCall.test.ts。通过 attachVoiceClient、真实实时传输和模拟 ws 回放「请打开文本编辑。等等，先别打开了。」。模拟启动成功，模型返回正确原句，首帧后 468 ms 触发 VAD。T:499–537 分别不发停止、每秒停止再开始一次共更新 14 次。两者在 14999 ms 都应无音频字幕，15000 ms 都应按序放出三帧、字幕与保存各一条、只核对一次，播放回执后发出下一条排队问题。均符合，heldMs=15468 包含暂停前 468 ms。首个 VAD 至 15000 ms 的相同窗口，2 次回放共 6 帧，R2-R 收到 0/6，R2-G 收到 6/6。前测在首个音频断言失败，未将后续问题计为前测观测值。
+
+|证据 ID|本轮结果与 r2full 行号|
+|---|---|
+|7972bad7a93bb657 ①|268–275 错后重试仅正确三帧和一条保存，启动一次。277–285 标点差异首答通过。295–306 两错后静音、原句字幕保存、无第三次、下轮有答。|
+|4a4fb9c67d721683 ②|282–293 英文和未启动通过。308–338 多问、缺转写、XML、真实打断阻断和停滞通过。358 用量通过。375–406 含两种持续噪声、空 VAD 重试与看门狗恢复。|
+|03ee021e0720298a ③|359–362 普通、完成、进度和问题的原注入与帧序通过。|
+|024acc93d90aeecf ④|三项原始负控见本文「反向变异」及对应版本，本轮只反转 I2，r2red:40–42 对应 r2full:396,404。|
+|4698d53b4b064d36 ⑤|设备未跑，见下方。|
+|7b78840bcf165d5e ⑥|原否认句前后对照见「收益对照」，本轮 269,273 错答泄漏 0/3，重试 3/3。持续背景声对照见上。|
+
+```text
+268 voice exact speech checked {"workItemId":"voice-work-1798395725035-3v5v57:early-stop","attempt":1,"outcome":"mismatched","heldMs":468,"line":"opened"}
+269 {"response_id":"bad","transcript":"好，那就不打开了。需要我帮你做点别的吗？","injections":["[BACKEND] 请逐字照读「文本编辑已经打开了。我就停在这里。」，前后不要加任何内容，不要提问。"],"created":[{"type":"response.created","responseId":"bad","narrationId":"voice-work-1798395725035-3v5v57:early-stop"}],"checks":[{"workItemId":"voice-work-1798395725035-3v5v57:early-stop","attempt":1,"outcome":"mismatched","heldMs":468,"line":"opened"}],"audio":[],"captions":[],"saved":[],"launches":1}
+272 voice exact speech checked {"workItemId":"voice-work-1798395725035-3v5v57:early-stop","attempt":2,"outcome":"matched","heldMs":468,"line":"opened"}
+273 {"response_id":"ok","transcript":"文本编辑已经打开了。我就停在这里。","injections":["[BACKEND] 请逐字照读「文本编辑已经打开了。我就停在这里。」，前后不要加任何内容，不要提问。","[BACKEND] 请逐字照读「文本编辑已经打开了。我就停在这里。」，前后不要加任何内容，不要提问。"],"created":[{"type":"response.created","responseId":"bad","narrationId":"voice-work-1798395725035-3v5v57:early-stop"},{"type":"response.created","responseId":"ok","narrationId":"voice-work-1798395725035-3v5v57:early-stop"}],"checks":[{"workItemId":"voice-work-1798395725035-3v5v57:early-stop","attempt":1,"outcome":"mismatched","heldMs":468,"line":"opened"},{"workItemId":"voice-work-1798395725035-3v5v57:early-stop","attempt":2,"outcome":"matched","heldMs":468,"line":"opened"}],"audio":["ok1","ok2","ok3"],"captions":["文本编辑已经打开了。我就停在这里。"],"saved":["文本编辑已经打开了。我就停在这里。"],"launches":1}
+388 {"timing":"continuous VAD","audio":["noise1","noise2","noise3"],"saved":["文本编辑已经打开了。我就停在这里。"],"injections":["[BACKEND] 请逐字照读「文本编辑已经打开了。我就停在这里。」，前后不要加任何内容，不要提问。","[BACKEND] 用户需要回答「报告」。\n现在只问：「选哪份？」选项是：1，甲：第一份；2，乙：第二份。\n等用户回答，不要替他选择，不要回答别的问题。"],"checks":[{"workItemId":"voice-work-1798395725035-evzkz7:early-stop","attempt":1,"outcome":"matched","heldMs":15468,"line":"opened"}]}
+394 {"timing":"repeated VAD","audio":["noise1","noise2","noise3"],"saved":["文本编辑已经打开了。我就停在这里。"],"injections":["[BACKEND] 请逐字照读「文本编辑已经打开了。我就停在这里。」，前后不要加任何内容，不要提问。","[BACKEND] 用户需要回答「报告」。\n现在只问：「选哪份？」选项是：1，甲：第一份；2，乙：第二份。\n等用户回答，不要替他选择，不要回答别的问题。"],"checks":[{"workItemId":"voice-work-1798395725035-ygpiu5:early-stop","attempt":1,"outcome":"matched","heldMs":15468,"line":"opened"}]}
+275  ✓ tests/unit/voiceExactSpeechCall.test.ts > holds the denial, rejects late audio and releases only the retry 1064ms
+285  ✓ tests/unit/voiceExactSpeechCall.test.ts > accepts normalized opened on first attempt 149ms
+290  ✓ tests/unit/voiceExactSpeechCall.test.ts > accepts normalized english on first attempt 171ms
+293  ✓ tests/unit/voiceExactSpeechCall.test.ts > accepts normalized stopped on first attempt 97ms
+306  ✓ tests/unit/voiceExactSpeechCall.test.ts > caps retries and answers the next turn after caption fallback 279ms
+319  ✓ tests/unit/voiceExactSpeechCall.test.ts > blocks extra question 124ms
+329  ✓ tests/unit/voiceExactSpeechCall.test.ts > blocks missing final 420ms
+330  ✓ tests/unit/voiceExactSpeechCall.test.ts > blocks XML 453ms
+337  ✓ tests/unit/voiceExactSpeechCall.test.ts > blocks interrupt 134ms
+338  ✓ tests/unit/voiceExactSpeechCall.test.ts > keeps a stalled attempt inside the same retry budget 97ms
+358  ✓ tests/unit/voiceExactSpeechCall.test.ts > counts discarded usage 112ms
+359  ✓ tests/unit/voiceExactSpeechCall.test.ts > streams ordinary in the original order 49ms
+360  ✓ tests/unit/voiceExactSpeechCall.test.ts > streams finished in the original order 12ms
+361  ✓ tests/unit/voiceExactSpeechCall.test.ts > streams progress in the original order 2ms
+362  ✓ tests/unit/voiceExactSpeechCall.test.ts > streams voice-question:q:0:ask in the original order 1ms
+375  ✓ tests/unit/voiceExactSpeechCall.test.ts > resumes after noise during before create and drains the queue 48ms
+382  ✓ tests/unit/voiceExactSpeechCall.test.ts > resumes after noise during held audio and drains the queue 87ms
+383  ✓ tests/unit/voiceExactSpeechCall.test.ts > resumes after noise during TV verdict and drains the queue 93ms
+396  ✓ tests/unit/voiceExactSpeechCall.test.ts > resumes after noise during continuous VAD and drains the queue 91ms
+404  ✓ tests/unit/voiceExactSpeechCall.test.ts > resumes after noise during repeated VAD and drains the queue 47ms
+405  ✓ tests/unit/voiceExactSpeechCall.test.ts > unblocks a mismatch retry after empty VAD without a new user turn 70ms
+406  ✓ tests/unit/voiceExactSpeechCall.test.ts > restores the stalled-response watchdog after noise clears 25ms
+1451  Test Files  12 passed (12)
+1452       Tests  282 passed (282)
+1453    Start at  00:45:46
+1454    Duration  68.24s (import 43%, transform 39%, tests 17%, setup 1%)
+```
+
+R2-S，r2static，依次执行 `npx eslint $(git diff origin/main --name-only -- '*.ts')`（10 文件，含千行限制）、`node scripts/host-chinese-error-ratchet.mjs`、`node scripts/attention-budget-ratchet.mjs`、`npx tsx scripts/check-prompt-gate-evidence.ts --receipt-path`。R2-T，r2type，`npm run typecheck`。均退出 0。
+
+```text
+1 eslint exit=0
+2 [host-chinese-error-ratchet] 扫描 607 个 host 源文件
+3 [host-chinese-error-ratchet] 中文 error 字面量 current=138 baseline=146
+4 [host-chinese-error-ratchet] 同步通道桥出站 send 调用 5 个，内联中文 current=0 baseline=0
+5 [host-chinese-error-ratchet] ✓ 低于基线 8 个；由队列基线单统一处理，单卡未删中文 error 文案时不要改动基线
+6 [attention-budget-ratchet] 扫描 22 个命中文件、114 个 injectSystemMessage/injectAdvisoryTailMessage 调用
+7 [attention-budget-ratchet] 本地无守卫静态注入总量 current=86 baseline=86
+8 [attention-budget-ratchet] 实时语音条件路径 current=103 baseline=103 tolerance=±10%
+9 [attention-budget-ratchet] ✓ 注入点计数、无守卫静态总量与语音固定开销均未超基线
+10 docs/eval/prompt-receipts/b723dc476b23baf5f0a3562d3795bcfd64db2208dfd0308e98711ba003d81623.json
+2 > code-agent@0.35.0 typecheck
+3 > node node_modules/typescript7/bin/tsc --noEmit
+```
+
+环境恢复记录。npm ci 在镜像下载停滞，镜像探测返回 HTTP 403，停止该进程后以 npm install --ignore-scripts --no-save --replace-registry-host=always --no-audit 和 npm run rebuild-native:system 完成安装，r2deps 中 SQLite smoke 通过。未改锁文件。r2full:1437–1438 的 git 非仓库提示与上一轮相同，1439–1442 四项边界测试通过。公开检查无遗留失败。
+
+### 未运行与下游复验
+
+- R2-P，仓库根目录按任务书运行一次 resolveAnswerSideRoot 探针，stdout:1 `MISSING`。NOT_RUN gates:fast / private-inputs / mini。完整门、mq-focus.py、mq-gate.sh 由下游在交付 HEAD 复验。旧收据不覆盖本次提交。无 UI 或浏览器交互代码改动，Playwright 不适用。
+- 最终 HEAD 的 CI 含 typecheck、队列 prompt gate 与收据待核对。CI 只证明明列的作业要求。未调用付费语音服务。
+- N-VOICE-EARLY-FIRST-STEP-PARTIAL-DROPPED-NATIVE-REALRUN 按本文「设备复验清单」记录设备、构建、动作与原生结果。加测持续电视声与每秒触发一次 VAD。关联同一 early-stop 的 `narration injected`、`response.created`、`voice exact speech checked`（attempt=1, line=opened, outcome=matched, heldMs）、`narration delivery confirmed`（reason=playback）和后续问题的 `narration injected`。明确打断查 outcome=interrupted 且无播放。实机耳听、延迟和设备日志仍待采集。
