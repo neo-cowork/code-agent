@@ -153,11 +153,13 @@ function taskControl(clause: string): RegExpExecArray | null {
   return verb;
 }
 
-const reportOrCondition = /(?:他|她|对方|别人|有人|刚才|之前|听|没|没有)(?:刚才)?说|转述|提到|如果|假如|假设|要是/u;
+const reportFrame = /(?:他|她|对方|别人|有人|老板|同事|客户)(?:刚才)?(?:说|告诉我|要求)|(?:刚才|之前|听|没|没有)说|转述|提到/u;
+const condition = /如果|假如|假设|要是/u;
+const ownOrder = /^我(?:现在)?(?:要你|让你|要求你|说)/u;
 const questionPrefix = /是否|是不是|有没有|为什么|为何|怎么|何时|什么时候|谁|为啥/u;
 
 function controlMood(prefix: string, clause: string): ControlMood {
-  if (reportOrCondition.test(prefix) || questionPrefix.test(prefix)) return 'denied';
+  if (condition.test(prefix) || questionPrefix.test(prefix)) return 'denied';
   if (/(?:能不能|可不可以|要不要|能否)/u.test(prefix)) return 'unclear';
   const negatives = prefix.match(/不要|不用|无需|不必|不许|不能|禁止|别|勿|没|不/gu);
   if (negatives && negatives.length > 1) return 'unclear';
@@ -185,14 +187,14 @@ export function judgeVoiceControl(text: string): VoiceControl {
   // Keep question marks for mood. ASR may omit the break before a
   // correction or between a denied stop and a fresh change instruction.
   const clauses = text.trim()
-    .replace(/^(不是[^，,。！？?]+?)是(?=停|取消|终止|中止)/u, '$1，是')
+    .replace(/(?:^|(?<=[，,。！？?、；;]))(不是[^，,。！？?]+?)是(?=停|取消|终止|中止)/u, '$1，是')
     .replace(/(停掉|停止|取消|终止|中止|停)(?=改成|改为|调整|追加|补充)/gu, '$1，')
     .replace(/((?:停掉|停止|取消|终止|中止|停)[^，,。！？?、；;]*?任务)\s*(?=停|取消|中止|终止|改成|改为|调整|追加|补充)/gu, '$1，')
-    // A pause before a modal still introduces the reported clause, including
-    // targets between the modal and verb (她说，想把…改成…). Keep contrast breaks.
-    .replace(/(说)\s*[，,:：]\s*(?=[“「"]?(?:要|想|打算|需要|应该|可以|能|得|停|取消|终止|中止|改|调整|追加|补充))/gu, '$1')
+    .replace(/(说|告诉我|要求|转述|提到)[：:\s]+/gu, '$1，')
     .split(/[，,。！!；;、\n]+|(?<=[？?])|但是?|不过|然而|而是/u)
     .filter(part => part.trim());
+  let reporting = false;
+  let correcting = false;
   let extendingSteer = false;
   let stopOrder = false;
   let anotherRequest = false;
@@ -200,6 +202,15 @@ export function judgeVoiceControl(text: string): VoiceControl {
   for (const raw of clauses) {
     const clause = raw.replace(/\s+/gu, '');
     const verb = taskControl(clause);
+    // A pause in reported speech doesn't transfer the floor to the caller.
+    // Only an explicit personal order or 不是…，是… ends that scope.
+    if (ownOrder.test(clause) || (correcting && clause.startsWith('是'))) reporting = false;
+    if (reportFrame.test(clause.slice(0, verb?.index))) reporting = true;
+    correcting = clause.startsWith('不是');
+    if (reporting && !verb) {
+      extendingSteer = false;
+      continue;
+    }
     if (!verb) {
       if (extendingSteer && !statusQuestion.test(clause) && !/^(?:另|再帮|帮我|请帮|请查|查一下|谢谢|辛苦|继续做)|[？?]$/u.test(clause)) {
         result.steerInstruction += '，' + raw.trim();
@@ -210,8 +221,8 @@ export function judgeVoiceControl(text: string): VoiceControl {
       else if (independentRequest(clause)) anotherRequest = true;
       continue;
     }
-    const mood = controlMood(clause.slice(0, verb.index), clause);
-    if (!reportOrCondition.test(clause) && statusQuestion.test(clause.slice(verb.index))) result.status = true;
+    const mood = reporting ? 'denied' : controlMood(clause.slice(0, verb.index), clause);
+    if (!reporting && !condition.test(clause) && statusQuestion.test(clause.slice(verb.index))) result.status = true;
     if (extendingSteer && mood === 'order' && !verb[1] && verb.index === 0) {
       result.steerInstruction += '，' + raw.trim();
       continue;
