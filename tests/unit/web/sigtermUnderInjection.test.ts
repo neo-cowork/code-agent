@@ -9,6 +9,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
+import { readPidFile } from '../../helpers/pidFile';
 
 const GRACE_MS = 3_000;
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -60,10 +61,13 @@ describe('SIGTERM while a fault is being injected', () => {
       stdio: 'ignore',
     });
     fs.mkdirSync(path.join(tmp, 'work'), { recursive: true });
-    const ready = await waitFor(() => fs.existsSync(readyFile), 90_000);
+    // 等文件里真有 pid，而不是等文件存在：writeFileSync 先建空文件再落内容，读到 '' 时 Number('') 是 0，
+    // 而 kill(0, 'SIGTERM') 打的是本进程组——整条 CI 作业被 143 带走、日志里一条失败用例都没有
+    let readyPid: number | null = null;
+    const ready = await waitFor(() => (readyPid = readPidFile(readyFile)) !== null, 90_000);
     expect(ready, 'harness never reported ready').toBe(true);
     // 夹具写进去的是真正跑代码的 node 进程 pid（tsx 外面还有一层包装进程）
-    const serverPid = Number(fs.readFileSync(readyFile, 'utf8'));
+    const serverPid = readyPid as number;
     extraPids.push(serverPid);
     return { serverPid };
   }
@@ -93,8 +97,10 @@ describe('SIGTERM while a fault is being injected', () => {
     fs.writeFileSync(path.join(shimDir, 'typescript-language-server'), `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(stub)}\n`, { mode: 0o755 });
     try {
       const { serverPid } = await startHarness('lsp-pending', { PATH: `${shimDir}${path.delimiter}${process.env.PATH ?? ''}` });
-      expect(await waitFor(() => fs.existsSync(stubPidFile), 30_000), 'stub never started').toBe(true);
-      const stubPid = Number(fs.readFileSync(stubPidFile, 'utf8'));
+      // 同 ready 文件：pid 文件为空时 afterEach 会对 0 补 SIGKILL，同样打到本进程组
+      let startedPid: number | null = null;
+      expect(await waitFor(() => (startedPid = readPidFile(stubPidFile)) !== null, 30_000), 'stub never started').toBe(true);
+      const stubPid = startedPid as number;
       extraPids.push(stubPid);
       await sleep(500);   // 让 initialize 请求真正挂在管道上
       expect(await sigtermLatency('lsp-pending', serverPid)).toBeLessThanOrEqual(GRACE_MS);
