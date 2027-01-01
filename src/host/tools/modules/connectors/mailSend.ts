@@ -260,9 +260,10 @@ async function executeMailSend(
     };
     const delivery = { sent: sent.sent, deliveryState: sent.deliveryState };
     ctx.logger.debug('mail_send', { subject: sent.subject, toCount: sent.to.length });
-    const output = sentOutput({ sent: handoff.summary }, separator, {
+    const preview = sentOutput({ sent: handoff.summary }, separator, {
       ...sent, attachments: sent.attachments.map(file => path.basename(file)),
-    }) + '\n' + handoff.guidance;
+    });
+    const output = [preview, handoff.guidance].join('\n');
 
     return {
       ok: true,
@@ -285,7 +286,7 @@ async function executeMailSend(
           name: `${handoff.summary}${separator}${sent.subject}`,
           mimeType: 'text/markdown',
           contentLength: output.length,
-          preview: output.slice(0, 500),
+          preview: preview.slice(0, 500),
           metadata: {
             connector: 'mail',
             action: 'send_message',
