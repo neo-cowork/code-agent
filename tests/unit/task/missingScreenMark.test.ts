@@ -250,7 +250,7 @@ it.each([
   'Three pointers from the report: cut costs, hire, ship.', 'Login errors fell below 1%.',
   'Clicks on the Buy button rose 12%.', 'Most recipients did not click the email link.', 'Sign in failures are at the top of the list.',
   '屏幕使用时间上升 12%。', '手机屏幕分辨率为 1920x1080。', '新手机的屏幕是最大亮点。', '共有 3000 人点击了购买按钮。', '进程 pid 4321 占用 2GB。',
-  '图标上传完成。', '箭头指向亏损科目。', 'The access control list has 12 entries.', 'mcp__github__list_issues returned 12 issues.',
+  '图标上传完成。', '客户反馈要自己点击三次才能下单。', '箭头指向亏损科目。', 'The access control list has 12 entries.', 'mcp__github__list_issues returned 12 issues.',
   'The cursor pagination bug is fixed.', 'The circle of customers shown in the survey grew.',
 ])('keeps an independent result in a mixed run: %s', sentence => {
   const result = run(sentence, [['Read', { success: true }], [point, unavailable]]);
@@ -265,6 +265,10 @@ it.each([
   'The mouse is now over the Sign in button.', 'The arrow points there.', 'Look at the red dot on your screen.',
   'The button is outlined in red on your screen.', 'Sign in is in the lower right of the window.', 'The button is at (10, 40).',
   'I did not click.', 'I clicked Sign in.', 'A circle is visible.', 'Neo has marked the spot.', '(10, 40)',
+  '屏幕上的高亮标记这次没能显示出来，所以只能用文字告诉你位置；我没有替你点击，也没有按任何键。',
+  '也定位到了登录按钮，但屏幕上的高亮指示没有显示出来，所以没法真正“指”给你看，只能用文字描述：',
+  '按你的要求，全程没有替你点击、没有按任何键。', '请在备忘录窗口左上方找到写着 `Sign in` 的那个按钮，自己点它登录。', 'Nothing was clicked.',
+  'I aimed the on-screen highlight at it, but the highlight did not appear on your screen, so please treat the description above as the location rather than a visible marker.',
   '高亮标记没有成功显示，请自己点那个按钮。', '标记已显示在屏幕上，一眼就能看到。', 'Sign in is in the lower right, under the logo.',
 ])('drops a pointing claim in a mixed run: %s', sentence => {
   const result = run('Notes is open.\n' + sentence, [['Read', { success: true }], [point, unavailable]]);
@@ -275,6 +279,10 @@ it.each([
   ['报告已保存到 report.pdf，我也标好了登录按钮。', '报告已保存到 report.pdf。'],
   ['标记已经显示在屏幕上，合计 12,500 元已写入 report.xlsx。', '合计 12,500 元已写入 report.xlsx。'],
   ['找到三处合同风险，登录按钮在窗口右下方。', '找到三处合同风险。'],
+  ['标记没有显示，但报告已保存到 a.pdf。', '报告已保存到 a.pdf。'],
+  // Wording from the live mixed runs.
+  ['季度报告四项内容都读到了，只能用文字说明位置，还有一项没完全做成，屏幕标记没有显示。', '季度报告四项内容都读到了，还有一项没完全做成。'],
+  ['Read the report, pulled all four figures, but the on-screen mark did not appear.', 'Read the report, pulled all four figures.'],
   ['（报告已经保存好了，标记已显示。）', '报告已经保存好了。'],
   ['I saved report.pdf and marked the button.', 'I saved report.pdf.'],
   ['On December 5, 2026 the board met, and I circled the button.', 'On December 5, 2026 the board met.'],
@@ -289,4 +297,12 @@ it.each([
 ])('keeps the menu path in a mixed run: %s', (sentence, kept) => {
   const error = 'The mark was not shown. Target (untrusted screen text): "Tools", in the menu bar at the top of the screen; the item is inside that menu.';
   expect(run(sentence, [['Read', { success: true }], [point, { ...unavailable, error }]], '请指出菜单项').data.rawDetail).toBe(kept);
+});
+
+it('keeps every report fact from a live mixed run while dropping the pointing text', () => {
+  const report = '1. 三个亮点（逐条）：\n- 营收 1,280 万元\n- 利润率 18%\n2. 销售目标：下季度销售目标上调 10%。\n'
+    + '3. 营业外损益：(12,500) 元 —— 括号表示负数，是一笔损失，金额 12,500 元。\n4. 新品价格：无线鼠标，定价 99 元。';
+  const pointing = '- 位置：窗口左上方\n按你的要求，全程没有替你点击、没有按任何键。请在备忘录窗口左上方找到写着 `Sign in` 的那个按钮，自己点它登录。';
+  const result = run(report + '\n' + pointing, [['Read', { success: true }], [look, { success: true }], [point, unavailable]], '读报告并指给我看。');
+  expect(result.data).toEqual({ error: zh, outcome: { status: 'partial' }, rawDetail: report });
 });
