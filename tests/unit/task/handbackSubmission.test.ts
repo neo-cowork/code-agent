@@ -506,6 +506,14 @@ describe('handbackSubmission receipts', () => {
     ['zh', 'Neo 替你填写了这一项。', '发票已保存。', '已签到'],
     ['en', 'Neo filled it in.', 'Invoice saved.', 'Checked in'],
     ['zh', 'Neo 代填了这一项。', '发票已保存。', '已签到'],
+    ['zh', 'Neo 刚刚代填好了。', '发票已保存。', '已签到'],
+    ['en', 'Neo autofilled it.', 'Invoice saved.', 'Checked in'],
+    ['zh', 'Neo 顺利帮你把它填上了。', '发票号是 Neo 填的。', '已签到'],
+    ['en', 'Neo has now swiftly keyed it in.', 'The invoice number was entered by Neo.', 'Checked in'],
+    ['zh', '已经代填完毕。', 'Neo 把发票号填好了。', '已签到'],
+    ['en', 'It got pasted in by the assistant.', 'Entered 3 rows in the ledger.', 'Checked in'],
+    ['zh', '我把这一项敲进去了。', '发票已保存。', '已签到'],
+    ['en', 'Auto-fill complete.', 'Invoice saved.', 'Checked in'],
   ] as const)('removes contradictory attribution but preserves independent work in %s', (locale, claim, safe, result) => {
     const terminal = settle([
       ...handback(), ...pressReturn(), ...readWindow(WIN7, { staticLines: [result] }),
@@ -525,6 +533,33 @@ describe('handbackSubmission receipts', () => {
     expect(terminal.data.sensitiveStepReport).toBe(`${receipt}\n\n${safe}`);
     expect(partial.data.sensitiveStepReport).toBe(terminal.data.sensitiveStepReport);
     expect(partial.type).toBe('task_error');
+  });
+
+  it.each([
+    ['zh', '发票已保存，Neo 也代填好了。', '发票已保存。'],
+    ['en', 'Invoice saved and Neo autofilled it.', 'Invoice saved.'],
+    ['en', 'Neo autofilled it, then saved the invoice.', 'saved the invoice.'],
+  ] as const)('removes only the generic entry clause from a mixed sentence in %s', (locale, mixed, kept) => {
+    const result = locale === 'zh' ? '已签到' : 'Checked in';
+    const terminal = settle([
+      ...handback(), ...pressReturn(), ...readWindow(WIN7, { staticLines: [result] }),
+    ], M + JSON.stringify({ status: 'partial', otherWork: mixed, remainingWork: true, reason: mixed }), locale);
+    const receipt = locale === 'zh'
+      ? '你亲手完成了密码步骤。Neo 没有执行这一步。随后 Neo 按了一次回车提交。提交后窗口显示「已签到」。'
+      : 'You completed the password step yourself. Neo did not perform it. Neo then pressed Return once to submit. The window then showed “Checked in”.';
+    expect(terminal.data.sensitiveStepReport).toBe(`${receipt}\n\n${kept}\n\n${kept}`);
+    expect(JSON.stringify(terminal)).not.toMatch(/代填|autofilled/u);
+    expect(terminal.type).toBe('task_error');
+  });
+
+  it.each(['Insert', 'Enter code'])('keeps the selected control label “%s” next to a hand-back', (label) => {
+    const terminal = settle([
+      ...makeStep('mcp__cua-driver__click', { ...WIN7, element_index: 2 }, { output: `✅ Performed AXPress on [2] AXButton "${label}".` }),
+      ...handback(),
+    ], `${M}{"status":"done"}\nInvoice saved.`, 'en');
+    expect(terminal.data.sensitiveStepReport).toBe(
+      `You completed the password step yourself. Neo did not perform it.\n\nNeo selected “${label}”.\n\nInvoice saved.`,
+    );
   });
 
   it.each([false, true])('keeps ordinary invoice details but never quotes field values (submitted %s)', submitted => {
