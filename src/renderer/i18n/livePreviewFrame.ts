@@ -39,7 +39,7 @@ const frameEn: typeof frameZh = {
   openSourceTitle: 'Open the source file at this line in the editor',
   openSource: 'Open source code',
   clearSelection: 'Clear',
-  feedbackPlaceholder: 'Describe what to change for this element, then press Enter',
+  feedbackPlaceholder: 'Describe a change · Enter to send',
   sendFeedbackTitle: 'Send this change request for the selected element',
   sending: 'Sending',
   send: 'Send',
