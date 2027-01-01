@@ -112,6 +112,24 @@ describe.each(['zh', 'en'] as const)('%s received task', (locale) => {
     useMemberViewStore.setState({ viewingMemberId: null });
   });
 
+  it('uses the matching call ID for lookup without displaying it', async () => {
+    language = locale;
+    const toolCallId = 'call_privateLookup7F3';
+    const title = locale === 'zh' ? '销售汇总' : 'Sales summary';
+    useMemberViewStore.setState({ viewingMemberId: TASK.id });
+    useBackgroundTaskStore.setState({ tasks: [{ ...TASK, toolCallId, title, source: 'delegate_task' }] });
+    useSessionStore.setState({ messages: [{ ...DELEGATING_TURN, toolCalls: [
+      { id: 'call_otherTask', name: 'delegate_task', arguments: { prompt: 'Check inventory.' } },
+      { id: toolCallId, name: 'delegate_task', arguments: { title, prompt: example.steps } },
+    ] }] });
+
+    render(<MemberConversationView sessionId={TASK.sessionId} />);
+    const section = await screen.findByTestId('member-dispatched-task');
+    expect(screen.getByTestId('member-dispatched-goal').textContent).toBe(example.stepsGoal);
+    expect(section.textContent).not.toContain(toolCallId);
+    expect(section.textContent).toBe(copy.receivedTask + title + example.stepsGoal);
+  });
+
   describe.each(['node', 'stored', 'delegate_task'])('%s', (source) => {
     it.each([
       ['generic intro', example.steps.replace(/^[^\n]+/, example.intro), example.stepsGoal],
