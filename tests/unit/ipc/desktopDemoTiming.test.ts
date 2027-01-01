@@ -185,6 +185,16 @@ describe.runIf(process.platform === 'darwin')('Excel AX timing', () => {
     expect(replay([...recovered, { ...unknown, wait: 0.2 }]).reason).toBe('left-window');
     expect(replay([...saved, unknown, { ...tick, wait: 2.1 }]).reason).toBe('left-window');
   });
+  it('retains the verified return across consecutive AX failures spanning the deadline', () => {
+    const prefix = [...saved, { ...tick, wait: 1.7 }];
+    for (const failure of [{ appFailure: 'AXFocusedWindow' }, { frontPanel: { ...panel.node, failure: 'AXParent' } }]) {
+      const busy = { ...tick, ...failure };
+      expect(replay([...prefix, busy, busy, { ...tick, restore: true }, next, stop]).reply)
+        .toMatchObject({ reason: 'done', steps: [copy, sheet], gaps: [] });
+    }
+    const lost = { ...unknown, wait: 0.2 };
+    expect(replay([...prefix, lost, { ...tick, appFailure: 'AXFocusedWindow' }]).reason).toBe('left-window');
+  });
   it('G1 preserves held edits across read failures and subsequent typing', () => {
     const editor90 = { ...editor, node: { ...editor.node, AXValue: '90' } };
     const move4 = { ...move, node: { ...move.node, AXValue: 'E4' } };

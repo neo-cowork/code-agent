@@ -604,11 +604,11 @@ static BOOL mayBeEditor(id node) {
     BOOL owned = front && [self owns:front panel:&panel] && !readFailed;
     if (_settleUntil && !owned) {
         // After a verified return, a transient AX failure gets the usual bounded retry.
-        BOOL retry = !settling && _settleVerified && readFailed;
+        if (!readFailed) _settleVerified = NO;
+        BOOL retry = !settling && _settleVerified;
         NSString *url = text(front, @"AXDocument");
         if ((settling || retry) && (!url.length || [url isEqual:_file])) {
             if (retry) _settleUntil = 0;
-            _settleVerified = NO;
             // Ignore a known grid returning from Save. Keep uncertainty for other grids and edits.
             if (retry || _edit || mayBeEditor(node) || [text(node, @"AXRole") isEqual:@"AXLayoutArea"])
                 [self unreadable:(!nodeUnreadable && [self focusedOnSheet:node]) ? nil : node event:event];
