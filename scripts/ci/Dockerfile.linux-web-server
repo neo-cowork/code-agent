@@ -6,6 +6,7 @@ RUN apt-get update \
 
 WORKDIR /app
 COPY package.json package-lock.json .npmrc ./
+COPY packages/internal/cheerio-domutils/ ./packages/internal/cheerio-domutils/
 COPY scripts/rebuild-native-system.sh ./scripts/rebuild-native-system.sh
 
 RUN --mount=type=cache,target=/root/.npm npm ci
