@@ -31,6 +31,18 @@ async function waitFor(check: () => boolean, timeoutMs: number): Promise<boolean
   return check();
 }
 
+/** 等到 pid 文件里真有 pid，超时返回 null。只等文件存在不够：writeFileSync 先建空文件再落内容，
+ *  读到 '' 时 Number('') 是 0，而 kill(0, …) 打的是本进程组——整条 CI 作业被 143 带走、日志里一条失败用例都没有。 */
+async function waitForPid(file: string, timeoutMs: number): Promise<number | null> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const pid = readPidFile(file);
+    if (pid !== null) return pid;
+    await sleep(25);
+  }
+  return readPidFile(file);
+}
+
 describe('SIGTERM while a fault is being injected', () => {
   let tmp: string;
   let child: ChildProcess | null = null;
@@ -61,10 +73,8 @@ describe('SIGTERM while a fault is being injected', () => {
       stdio: 'ignore',
     });
     fs.mkdirSync(path.join(tmp, 'work'), { recursive: true });
-    // 等文件里真有 pid，而不是等文件存在：writeFileSync 先建空文件再落内容，读到 '' 时 Number('') 是 0，
-    // 而 kill(0, 'SIGTERM') 打的是本进程组——整条 CI 作业被 143 带走、日志里一条失败用例都没有
-    let readyPid: number | null = null;
-    const ready = await waitFor(() => (readyPid = readPidFile(readyFile)) !== null, 90_000);
+    const readyPid = await waitForPid(readyFile, 90_000);
+    const ready = readyPid !== null;
     expect(ready, 'harness never reported ready').toBe(true);
     // 夹具写进去的是真正跑代码的 node 进程 pid（tsx 外面还有一层包装进程）
     const serverPid = readyPid as number;
@@ -98,8 +108,8 @@ describe('SIGTERM while a fault is being injected', () => {
     try {
       const { serverPid } = await startHarness('lsp-pending', { PATH: `${shimDir}${path.delimiter}${process.env.PATH ?? ''}` });
       // 同 ready 文件：pid 文件为空时 afterEach 会对 0 补 SIGKILL，同样打到本进程组
-      let startedPid: number | null = null;
-      expect(await waitFor(() => (startedPid = readPidFile(stubPidFile)) !== null, 30_000), 'stub never started').toBe(true);
+      const startedPid = await waitForPid(stubPidFile, 30_000);
+      expect(startedPid !== null, 'stub never started').toBe(true);
       const stubPid = startedPid as number;
       extraPids.push(stubPid);
       await sleep(500);   // 让 initialize 请求真正挂在管道上
