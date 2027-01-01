@@ -409,7 +409,7 @@ describe('background subagent completion banner timing', () => {
     expect(loggerIncludes('Notification folded into digest', { count: 3 })).toBe(true);
   });
 
-  it('budgets the report wake and preserves six helper names under a long shared title', async () => {
+  it('budgets the report wake and counts six helpers under a long shared title', async () => {
     const sessionId = 'weekly-wake';
     const title = 'Weekly'.repeat(10);
     sessionManagerHarness.getSession.mockResolvedValue({ id: sessionId, title, origin: { kind: 'manual' }, messages: [] });
@@ -434,8 +434,8 @@ describe('background subagent completion banner timing', () => {
     expect(digest).toMatchObject({ type: 'digest', title: '6 more notifications', sessionIds: [sessionId] });
     expect(digest?.body.length).toBeLessThanOrEqual(320);
     const rows = digest?.body.split('\n') ?? [];
-    expect(rows[0]).toBe('6 notifications:');
-    expect(rows.slice(1).map(row => row.split('·').at(-1))).toEqual(names.slice(1));
+    expect(rows[0]).toBe('3 notifications (3 more not shown):');
+    expect(rows.slice(1).map(row => row.split('·').at(-1))).toEqual(names.slice(1, 4));
     expect(loggerIncludes('Notification folded into digest', { count: 6 })).toBe(true);
   });
 

@@ -3,7 +3,7 @@ import { spawn } from 'node:child_process';
 import { NeedsInputNativeFallback } from './needsInputNativeFallback';
 import type { ApprovalNotificationContext } from '../../../shared/i18n/approvalNotification';
 import { roleWakeFallbackBody } from '../../../shared/i18n/roleWakeNotificationCopy';
-import { parseScheduledJobName } from '../../../shared/i18n/cronNotificationTitle';
+import { layoutNotificationDigest } from './notificationDigestLayout';
 import { notificationSessionTitle } from '../../../shared/notificationSessionTitle';
 // ============================================================================
 // Notification Service
@@ -224,35 +224,6 @@ interface BudgetedNotification extends NotificationBudgetItem {
   enqueuedAt?: number;
 }
 
-// The native card fits roughly four lines. Only pair adjacent, short successes.
-// Keep exceptional titles intact and in order, including their status.
-function compactScheduledDigest(
-  items: BudgetedNotification[], titles: string[], locale: NotificationDigestLocale,
-): string | undefined {
-  if (items.length < 3 || items.some(item => !item.delivery.jobId || item.helperSuffix)) return;
-  const names = titles.map(title => parseScheduledJobName(title));
-  if (names.some(name => !name) || new Set(names).size !== names.length) return;
-  const rows = titles.map((title, i) => items[i].plainScheduledCompletion ? names[i]! : title);
-  if (items.some(item => !item.plainScheduledCompletion) && items.length <= 4) return;
-  const separator = locale === 'zh' ? '、' : ', ';
-  const lines: string[] = [];
-  for (let i = 0; i < rows.length; i++) {
-    const needsSpace = lines.length + rows.length - i > 4;
-    if (needsSpace && items[i].plainScheduledCompletion && items[i + 1]?.plainScheduledCompletion
-      && !rows[i].includes(separator) && !rows[i + 1].includes(separator)) {
-      const pair = rows[i] + separator + rows[i + 1];
-      if (pair.length <= 19) {
-        lines.push(pair);
-        i++;
-        continue;
-      }
-    }
-    lines.push(rows[i]);
-  }
-  const body = lines.join('\n');
-  return body.length <= 320 ? body : undefined;
-}
-
 class NotificationService implements Disposable {
   private enabled: boolean = true;
   private disposed = false;
@@ -456,57 +427,17 @@ class NotificationService implements Disposable {
     const locale = readNotificationLocale();
     const text = getNotificationDigestText(locale);
     const sessionIds = [...new Set(items.map((item) => item.sessionId).filter(Boolean))];
-    const unique = new Map<string, { suffix?: string; count: number }>();
-    for (const item of items) {
-      const title = sanitizeNotificationText(copyFor(item, locale).title, 120, { omitIds: true });
-      if (!title) continue;
-      const group = unique.get(title);
-      if (group) {
-        group.count++;
-        group.suffix ??= item.helperSuffix;
-      } else {
-        unique.set(title, { suffix: item.helperSuffix, count: 1 });
-      }
-    }
-    // Share the banner's 320 characters across rows so a long title cannot hide later rows.
-    if (!unique.size) {
+    const layout = layoutNotificationDigest(items.map(item => ({
+      title: copyFor(item, locale).title,
+      helperSuffix: item.helperSuffix,
+      plainScheduledCompletion: item.plainScheduledCompletion,
+      needsAttention: item.needsAttention,
+    })), locale);
+    if (!layout) {
       for (const item of items) logger.info('Notification dropped', { notificationId: item.id, reason: 'empty-digest' });
       return false;
     }
-    const groups = Array.from(unique, ([title, { suffix, count }]) => ({
-      title, suffix, count, marker: suffix && count > 1 ? text.multiplicity(count) : '',
-    }));
-    const available = 320 - text.body([], items.length).length;
-    const rowLimit = Math.floor((available + 1) / groups.length) - 1;
-    const titles: string[] = [];
-    const visible = new Set<string>();
-    let shown = 0;
-    for (const { title, suffix, count, marker } of groups) {
-      const limit = rowLimit - marker.length;
-      if (limit < 2) break;
-      const fitted = fitNotificationTitle(title, limit, suffix);
-      const row = fitted + marker;
-      if (visible.has(row) || (suffix && !fitted.endsWith(suffix))) break;
-      visible.add(row);
-      titles.push(row);
-      shown += count;
-    }
-    // If fitting obscures distinct tasks, reserve the overflow hint before accepting each intact row.
-    if (shown < items.length) {
-      titles.length = 0;
-      shown = 0;
-      for (const { title, count, marker } of groups) {
-        const next = shown + count;
-        const row = title + marker;
-        if (text.body([...titles, row], next, items.length - next).length > 320) break;
-        titles.push(row);
-        shown = next;
-      }
-    }
-    const omitted = items.length - shown;
-    const compact = !omitted && titles.length === items.length
-      ? compactScheduledDigest(items, groups.map(group => group.title), locale) : undefined;
-    const body = compact ?? text.body(titles, shown, omitted);
+    const { body, omitted } = layout;
     const digestNotificationId = `notification_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
     logger.info('Notification folded into digest', {
       reason: 'budget-digest', count: items.length, ...(omitted ? { omitted } : {}),
@@ -519,7 +450,7 @@ class NotificationService implements Disposable {
       type: 'digest',
       sessionId: '',
       title: text.title(items.length),
-      body: !omitted && groups.length === 1 && !groups[0].suffix ? body.replace('\n', ' ') : body,
+      body,
       delivery: { sessionIds },
     }, 'digest', sessionIds.at(-1));
     return true;
