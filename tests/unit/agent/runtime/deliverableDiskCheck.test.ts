@@ -265,6 +265,31 @@ describe('collectDeliverableClaims', () => {
     expect(claims[0].resolved.endsWith('x.ts')).toBe(true);
     expect(claims[0].resolved).not.toBe(path.join(workRoot, 'x.ts'));
   });
+
+  // Found live: a task wrote the file into a shared folder next to its own, the reply named it
+  // `share-d/weekly-digest.md`, and the check said the file did not exist.
+  it.each([
+    ['share-d/weekly-digest.md', 'share-d/weekly-digest.md'],
+    ['./share-d/weekly-digest.md', 'share-d/weekly-digest.md'],
+    ['old/weekly-digest.md', 'workspace/old/weekly-digest.md'],
+    ['share-d/copy.md', 'workspace/share-d/copy.md'],
+  ])('resolves the partly written path %s to %s', (named, expected) => {
+    const workspace = path.join(workRoot, 'workspace');
+    const messages = [message(), producingActivity('write-1', path.join(workRoot, 'share-d/weekly-digest.md'))];
+    const [claim] = collectDeliverableClaims({ messages, workingDirectory: workspace, finalText: `已写入 \`${named}\`。` });
+    expect(claim).toEqual({ claimed: named, resolved: path.join(workRoot, expected), source: 'inferred' });
+  });
+
+  it('prefers the file inside the task folder when both were written', () => {
+    const workspace = path.join(workRoot, 'workspace');
+    const messages = [
+      message(),
+      producingActivity('write-1', path.join(workRoot, 'share/a.md')),
+      producingActivity('write-2', path.join(workspace, 'share/a.md')),
+    ];
+    const [claim] = collectDeliverableClaims({ messages, workingDirectory: workspace, finalText: '已写入 `share/a.md`。' });
+    expect(claim.resolved).toBe(path.join(workspace, 'share/a.md'));
+  });
 });
 
 describe('checkDeliverablesOnDisk', () => {

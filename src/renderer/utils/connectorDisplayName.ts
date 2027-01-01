@@ -1,3 +1,4 @@
+import { catalogConnectorDisplayName } from '@shared/utils/catalogConnectorToolLabel';
 import { CLI_CONNECTOR_DESCRIPTORS } from '@shared/constants/cliConnectorDescriptors';
 import { defaultLanguage, languages, type Language } from '../i18n';
 
@@ -16,8 +17,9 @@ export function connectorDisplayName(
     return lang === 'en' ? cli.displayNameEn || cli.displayName : cli.displayName;
   }
   const labels = languages[lang].receiptPresentation.humanToolLabels;
-  const catalogName = labels.catalogConnectors[connectorId]
-    ?? (labels.connectors as Record<string, string>)[connectorId];
-  if (catalogName) return catalogName;
-  return nativeStatuses.find((item) => item.id === connectorId)?.label || connectorId;
+  const localName = Object.hasOwn(labels.connectors, connectorId)
+    ? (labels.connectors as Record<string, string>)[connectorId]
+    : undefined;
+  return catalogConnectorDisplayName(connectorId, lang,
+    localName || nativeStatuses.find((item) => item.id === connectorId)?.label || connectorId);
 }

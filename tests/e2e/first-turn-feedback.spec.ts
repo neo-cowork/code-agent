@@ -1,5 +1,5 @@
 import path from 'node:path';
-import { expect, test, type Route } from './fixtures/axeTest';
+import { allowExpectedRuntimeErrors, expect, test, type Route } from './fixtures/axeTest';
 import { dismissFirstRunDialogs } from './firstRunDialogs';
 
 test('排队发送只按真实事件推进发送、启动、等待模型和首 token', async ({ page, request }) => {
@@ -113,12 +113,21 @@ test('排队发送只按真实事件推进发送、启动、等待模型和首 t
   // 同步点：发送链（settings → getEffectiveModel → sendMessage → POST /api/run）真正走到
   // /api/run 处理器后才放行；裸读 heldRunRoute 会在占位 paint 与 fetch 完成之间踩竞态。
   await expect.poll(() => heldRunRoute !== null).toBe(true);
-  await heldRunRoute!.fulfill({
-    status: 409,
-    contentType: 'application/json',
-    body: JSON.stringify({ error: { code: 'SESSION_BUSY', message: 'session is settling' } }),
-  });
-  await expect(placeholder).toHaveText('已排队，正在启动…');
+  await allowExpectedRuntimeErrors(
+    page,
+    {
+      reason: 'first-turn-feedback intentionally returns HTTP 409 SESSION_BUSY to verify queued placeholder',
+      consoleErrors: [/409/, /SESSION_BUSY/],
+    },
+    async () => {
+      await heldRunRoute!.fulfill({
+        status: 409,
+        contentType: 'application/json',
+        body: JSON.stringify({ error: { code: 'SESSION_BUSY', message: 'session is settling' } }),
+      });
+      await expect(placeholder).toHaveText('已排队，正在启动…');
+    },
+  );
   await expect(page.locator('[data-testid="assistant-send-placeholder"]')).toHaveCount(1);
   if (screenshotDir) {
     await page.screenshot({

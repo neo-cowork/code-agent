@@ -1,8 +1,9 @@
 // ============================================================================
 // 内置本机连接器审批卡（memory-kv / code-index 等进程内 MCP）：
-// 按动作给出明确标题、「只在本机运行，不联网。」后果行，以及连接器 / 操作 / 参数详情行。
+// 按动作给出明确标题、「只在本机运行，不联网。」后果行，以及连接器 / 操作 / 白名单参数详情行。
 // ============================================================================
 
+import { filterAllowlistedGenericPreview } from '@shared/i18n/toolParamLabels';
 import type { Language } from '../../i18n';
 import { localConnectorApprovalEn, localConnectorApprovalZh } from '../../i18n/localConnectorApproval';
 import type { PermissionRequest } from './types';
@@ -31,32 +32,20 @@ export function describeLocalConnectorApproval(
   }
 }
 
-function parseGenericPreviewRows(diff: string | undefined): Array<{ label: string; value: string }> {
-  const rows: Array<{ label: string; value: string }> = [];
-  for (const line of (diff ?? '').split('\n')) {
-    if (/^\s/u.test(line) && rows.length > 0) {
-      const text = line.trim();
-      if (text) rows[rows.length - 1].value += `\n${text}`;
-      continue;
-    }
-    const at = line.indexOf(':');
-    if (at < 0) continue;
-    const label = line.slice(0, at).trim();
-    const value = line.slice(at + 1).trim();
-    if (!label || !value) continue;
-    rows.push({ label, value });
-  }
-  return rows;
+export interface LocalConnectorDetailRow {
+  label: string;
+  value: string;
+  isPath?: boolean;
 }
 
 export function localConnectorDetailRows(
   request: PermissionRequest,
   language: Language,
-): Array<{ label: string; value: string }> {
+): LocalConnectorDetailRow[] {
   const local = request.details.localConnector;
   if (!local) return [];
   const copy = copyFor(language);
-  const rows: Array<{ label: string; value: string }> = [
+  const rows: LocalConnectorDetailRow[] = [
     {
       label: copy.connectorLabel,
       value: copy.connectorValue.replace('{connector}', () => local.serverId),
@@ -71,7 +60,18 @@ export function localConnectorDetailRows(
     rows.push({ label: copy.actionLabel, value: actionText });
   }
   if (request.details.preview?.type === 'generic') {
-    rows.push(...parseGenericPreviewRows(request.details.preview.diff));
+    const allowlisted = filterAllowlistedGenericPreview(
+      request.details.preview.diff,
+      language === 'en' ? 'en' : 'zh',
+      {
+        summary: request.details.preview.summary,
+        hasTitleContext: Boolean(request.details.title),
+        tool: request.tool,
+      },
+    );
+    for (const row of allowlisted) {
+      rows.push({ label: row.label, value: row.value, isPath: row.isPath });
+    }
   }
   return rows;
 }

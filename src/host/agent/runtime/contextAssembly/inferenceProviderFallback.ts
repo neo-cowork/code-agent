@@ -10,7 +10,7 @@ import type { StreamCallback, InferenceOptions, ModelResponse as RouterModelResp
 import type { ModelConfig, ModelProvider } from '../../../../shared/contract/model';
 import type { ModelDecisionEventData, ModelFallbackInfo, ModelFallbackTraceStep } from '../../../../shared/contract/modelDecision';
 import { buildModelProviderIdentity } from '../../../model/modelDecision';
-import { classifyProviderFallbackReason, formatFallbackReason, getFallbackChainForRequest, type ProviderFallbackCategory } from '../../../model/modelRouterPolicy';
+import { classifyProviderFallbackReason, formatFallbackReason, getFallbackChainForRequest, getFallbackProviderConnection, isFallbackTargetConfigured, type ProviderFallbackCategory } from '../../../model/modelRouterPolicy';
 import { getProviderHealthMonitor } from '../../../model/providerHealthMonitor';
 import { pickCapacitySwap, type CapacitySwap } from '../../../model/modelCapacity';
 import { describeFallbackError, isFallbackEligible, isQuotaWaitSuspendError } from '../../../model/providers/retryStrategy';
@@ -368,6 +368,18 @@ async function runWithErrorFallback(
         continue;
       }
 
+      if (!isFallbackTargetConfigured(fallback.provider)) {
+        fallbackSkipped.push(fallbackTraceStep(
+          fallback.provider,
+          fallback.model,
+          'skipped',
+          'provider_not_configured',
+          fallbackCategory,
+          `${fallback.provider} is not configured`,
+        ));
+        continue;
+      }
+
       const fallbackApiKey = getConfigService().getApiKey(fallbackProvider);
       if (!fallbackApiKey) {
         fallbackSkipped.push(fallbackTraceStep(
@@ -381,7 +393,7 @@ async function runWithErrorFallback(
         continue;
       }
 
-      const fallbackSettings = getProviderSettingsForFallback(fallbackProvider);
+      const fallbackSettings = getFallbackProviderConnection(fallbackProvider) ?? getProviderSettingsForFallback(fallbackProvider);
       const fallbackConfig: ModelConfig = {
         ...config,
         provider: fallbackProvider,

@@ -112,6 +112,18 @@ describe('e2eLocalAgentModel', () => {
     expect(proposal.content).toContain(JSON.stringify([{
       kind: 'create_role', title, draft: { name, responsibilities, initialRoutine },
     }]));
+    expect(proposal.content).toContain('<decision>');
+    const chat = respond(`<new_role_suggestion> wake_proposals ${evidence}`);
+    // In a chat the case for the role is in the block, so the host can leave it out with the card.
+    const [answer, block] = (chat.content ?? '').split('\n```wake_proposals\n');
+    const [item] = JSON.parse(block.replace('```', '')) as Array<{ reason: string }>;
+    expect(item).toEqual({ kind: 'create_role', title, reason: expect.any(String), draft: { name, responsibilities, initialRoutine } });
+    expect(proposal.content).toContain(item.reason);
+    expect(answer).toBeTruthy();
+    expect(answer).not.toContain(item.reason);
+    expect(chat.content).not.toContain('<decision>');
+    const blockOnly = locale === 'zh' ? '只写建议' : 'Suggestion only';
+    expect(respond(`<new_role_suggestion> wake_proposals ${evidence} ${blockOnly}`).content).toMatch(/^```wake_proposals\n/);
     const prompt = `${name} ${friday}`;
     expect(respond(prompt).toolCalls).toMatchObject([{
       name: 'propose_role', arguments: { roleId: name, description: friday },

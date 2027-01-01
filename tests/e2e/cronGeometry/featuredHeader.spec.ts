@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test';
+import { expect, test } from '../fixtures/axeTest';
 import { dismissFirstRunDialogs } from '../firstRunDialogs';
 
 test.describe.configure({ mode: 'serial' });
@@ -25,7 +25,15 @@ for (const language of ['zh', 'en'] as const) {
     await skip.waitFor({ state: 'visible', timeout: 5_000 }).catch(() => undefined);
     if (await skip.isVisible()) await skip.click();
     const name = language === 'zh' ? '记忆整理' : 'Memory cleanup';
-    await page.getByRole('button', { name: new RegExp(name) }).first().click();
+    const targetJobBtn = page.getByRole('button', { name: new RegExp(name) }).first();
+    if (!(await targetJobBtn.isVisible().catch(() => false))) {
+      const maintenanceToggle = page.getByRole('button', {
+        name: language === 'zh' ? /^系统自动维护/ : /^System maintenance/i,
+      }).first();
+      await maintenanceToggle.waitFor({ state: 'visible', timeout: 10_000 });
+      await maintenanceToggle.click();
+    }
+    await targetJobBtn.click();
     const heading = page.getByRole('heading', { name, exact: true });
     await expect(heading).toBeVisible();
     const geometry = await heading.evaluate((element) => {
@@ -45,7 +53,7 @@ for (const language of ['zh', 'en'] as const) {
     });
     console.log(`${language} geometry ${JSON.stringify(geometry)}`);
     expect(geometry.featured.bottom, 'featured.bottom <= detailRoot.top').toBeLessThanOrEqual(geometry.detailRoot.top);
-    expect(geometry.buttons).toHaveLength(4);
+    expect(geometry.buttons).toHaveLength(2);
     for (const box of [geometry.header, geometry.title, ...geometry.buttons]) {
       expect(box.width).toBeGreaterThan(0);
       expect(box.height).toBeGreaterThan(0);
@@ -55,6 +63,6 @@ for (const language of ['zh', 'en'] as const) {
       expect(box.right).toBeLessThanOrEqual(geometry.viewport.width);
     }
     expect(geometry.buttons.map((button) => button.text)).toEqual(language === 'zh'
-      ? ['编辑', '停用', '手动触发', '删除'] : ['Edit', 'Disable', 'Run now', 'Delete']);
+      ? ['停用', '手动触发'] : ['Disable', 'Run now']);
   });
 }

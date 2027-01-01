@@ -5,7 +5,8 @@
 
 import React, { useMemo } from 'react';
 import { resolveCronArtifactsForReview } from '@shared/cronArtifactPath';
-import { splitCronRunMessage } from '@shared/cronRunMessage';
+import { splitCronRunReports } from '@shared/cronDeniedApprovalReplay';
+import { readableCronRunText, splitCronRunMessage } from '@shared/cronRunMessage';
 import { useCronStore } from '../../../../stores/cronStore';
 import { useAppStore } from '../../../../stores/appStore';
 import { useSessionStore } from '../../../../stores/sessionStore';
@@ -48,17 +49,17 @@ function useRunWorkingDirectory(sessionId: string | undefined): string | undefin
 }
 
 const CronRunSummaryCard: React.FC<{
+  title: string;
   text: string;
   artifacts: ReturnType<typeof resolveCronArtifactsForReview>;
   renderSlice: (text: string) => React.ReactNode;
-}> = ({ text, artifacts, renderSlice }) => {
-  const { t } = useI18n();
+}> = ({ title, text, artifacts, renderSlice }) => {
   return (
     <div
       className="mt-2 rounded-lg border border-zinc-800 bg-zinc-950/40 px-3 py-2"
       data-testid="cron-run-summary"
     >
-      <div className="text-[11px] font-medium text-zinc-400">{t.cronCenter.runSummaryTitle}</div>
+      <div className="text-[11px] font-medium text-zinc-400">{title}</div>
       {text ? <div className="mt-1">{renderSlice(text)}</div> : null}
       {artifacts.length > 0 && <CronArtifactRows artifacts={artifacts} />}
     </div>
@@ -70,6 +71,7 @@ export const CronRunMessageFrame: React.FC<{
   sessionId?: string;
   renderSlice: (text: string) => React.ReactNode;
 }> = ({ source, sessionId, renderSlice }) => {
+  const { t } = useI18n();
   const cwd = useRunWorkingDirectory(sessionId);
   const session = useSessionStore((state) => state.sessions.find((item) => item.id === (sessionId || state.currentSessionId)));
   const execution = useCronStore((state) => session?.origin?.id
@@ -90,6 +92,11 @@ export const CronRunMessageFrame: React.FC<{
   const storedArtifacts = storedDigest && typeof storedDigest === 'object' && 'artifacts' in storedDigest
     && Array.isArray(storedDigest.artifacts) && storedDigest.artifacts.every((item: unknown) => typeof item === 'string')
     ? storedDigest.artifacts as string[] : undefined;
+  // A report from before a late approval keeps the files it could name, not the ones made after it.
+  const earlierReport = useMemo(() => {
+    const text = readableCronRunText(source);
+    return text ? splitCronRunReports(result).earlier.find((report) => readableCronRunText(report.text) === text) : undefined;
+  }, [source, result]);
   const segments = useMemo(() => splitCronRunMessage(source), [source]);
   return (
     <>
@@ -103,9 +110,10 @@ export const CronRunMessageFrame: React.FC<{
           return (
             <CronRunSummaryCard
               key={`summary-${index}`}
+              title={earlierReport ? t.cronDeniedReplay.earlierReport : t.cronCenter.runSummaryTitle}
               text={disposition ?? (recorded.loading ? '' : segment.text)}
               artifacts={resolveCronArtifactsForReview(
-                storedArtifacts ?? (session?.sourceRunId && !executionsLoaded ? [] : segment.artifacts), cwd,
+                earlierReport?.artifacts ?? storedArtifacts ?? (session?.sourceRunId && !executionsLoaded ? [] : segment.artifacts), cwd,
               )}
               renderSlice={renderSlice}
             />

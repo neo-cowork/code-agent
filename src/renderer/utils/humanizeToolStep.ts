@@ -20,7 +20,7 @@ import { storedDescriptionUsableInUi } from './storedToolDescriptionLanguage';
 // ============================================================================
 
 import { isSemanticToolUIEnabled } from './featureFlags';
-import { formatDisplayPath } from './displayPath';
+import { formatDisplayPath, literalStepTargets } from './displayPath';
 import type { Translations } from '../i18n';
 import type { OfficeToolKind } from '../i18n/toolStepVerbs';
 import type { ToolCallTargetContext, ToolStepLabelKey, ToolStepStatus } from '@shared/contract';
@@ -266,12 +266,12 @@ export function toolNameForDetail(name: string): string {
 type GenericActionKind = 'query' | 'create' | 'update' | 'delete' | 'operate';
 type GenericActionDomain = 'browser' | 'computer' | 'mcp' | 'tool';
 
-function classifyGenericAction(value: string): GenericActionKind {
+function classifyGenericAction(value: string, domain: GenericActionDomain): GenericActionKind {
   const normalized = value.trim().toLowerCase();
   if (/(?:^|_)(?:list|get|read|search|query|check|inspect|observe|find)(?:_|$)/u.test(normalized)) return 'query';
   if (/(?:^|_)(?:create|add|new|insert|send|post|write)(?:_|$)/u.test(normalized)) return 'create';
   if (/(?:^|_)(?:update|edit|set|change|rename|move)(?:_|$)/u.test(normalized)) return 'update';
-  if (/(?:^|_)(?:clear|delete|remove|close|kill|drop)(?:_|$)/u.test(normalized)) return 'delete';
+  if (/(?:^|_)(?:clear|delete|remove|kill|drop)(?:_|$)/u.test(normalized) || ((domain === 'browser' || domain === 'computer') && /(?:^|_)close(?:_|$)/u.test(normalized))) return 'delete';
   return 'operate';
 }
 
@@ -315,7 +315,7 @@ function buildDomainActionSentence(
   t: Translations,
   domainLabel?: string,
 ): string {
-  const kind = classifyGenericAction(actionValue);
+  const kind = classifyGenericAction(actionValue, domain);
   const template = t.toolStepHumanize.domainActions[status][domain][kind];
   if (domain === 'computer' && status === 'running' && kind === 'operate') {
     const app = lastComputerApp(args);
@@ -540,7 +540,7 @@ export function humanizeToolStep(...args: Parameters<typeof buildToolStep>): str
     : notRun || skipped
     ? `${t.toolStepHumanize.notRunPrefix} · ${buildToolStep(args[0], args[1], t, args[3], actionStatus, args[5], args[6])}`
     : buildToolStep(...args);
-  return humanizeInternalText(step, language).text;
+  return humanizeInternalText(step, language, { preserveToolLiterals: literalStepTargets(args[1]) }).text;
 }
 
 /**
@@ -573,6 +573,9 @@ function buildToolStep(
   stepLabel?: ToolStepLabelKey,
   renderContext: { notRun?: boolean; skipped?: boolean; handedOff?: boolean; handoffTask?: HandoffTaskOutcome; helperOutcomes?: HelperOutcome[]; connectorPrefixRendered?: boolean; delegationReceipt?: ReturnType<typeof parseDelegateSessionReceipt>; resultMetadata?: Record<string, unknown> } = {},
 ): string {
+  if (name === 'mail_send' && status === 'completed' && renderContext.resultMetadata?.deliveryState === 'handed_off') {
+    return t.receiptPresentation.mailHandoff;
+  }
   const memory = memoryActionForTool(name, args);
   if (memory === 'read') return t.memorySource.read[status];
   if (memory === 'delete') return t.toolStepHumanize.domainActions[status].tool.delete;

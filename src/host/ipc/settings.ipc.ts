@@ -421,7 +421,7 @@ async function handleGetAllServiceKeys(
     const key = configService.getServiceApiKey(service);
     if (key) {
       // Mask API key for display (show first 8 chars only)
-      result[service] = key.length > 8 ? key.substring(0, 8) + '...' : key;
+      result[service] = key.length > 8 ? key.substring(0, 8) + '...' : '...';
     }
   }
 
