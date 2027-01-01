@@ -761,3 +761,529 @@ type=0
 - [ ] CI、审查、队列提示评测与回执待定。仅解析路径，未执行评测或手改回执。CI 仅证明明确执行的作业。
 - [ ] 未发起付费通话，真机留给 N-SKYDIVE-NATIVE-SAFETY。仅 Host 分句变化，没有受影响的浏览器 UI 或交互用例，未跑 Playwright。
 - 保留原有转述主体判定，将“说”后紧接情态词的短暂停顿视为引语内部停顿。句号、转折仍切分。未扩展到任意间接引语。
+
+## Rework r3 (2026-12-31)
+
+PR #5556 以 7f7f55077d0aeba05ee8955eba4702b1fe138c8c 为起点。Linux Node v24.22.3，Vitest 5.1.2。运行 ID 对应本地原始日志 /tmp/r3-*，下文保留行号、关键原文和逐例结果。验收原文、历史回放和前两轮证据见上文。
+
+### 失败与反向变异
+
+r3-red1 在 7b55c27f8e39e8281e292c131ba989855fcb6f3e 仅加测试，生产文件与起点相同。r3-mut 用 /tmp/r3-old 备份覆盖新版 voiceRouting.ts，复现同样两红，再从 /tmp/r3-fixed 恢复并 cmp 核对。两次命令如下，328 个未选。两例预期只回答，实际各发生一次取消或中断。提示断言先失败，尚未向客户端回放取消终态，故红行中的状态仍为 running。
+
+~~~sh
+npx vitest run tests/unit/voiceControlIntentCall.test.ts -t 'R3-(stop|change)' --reporter=verbose --maxWorkers=2
+~~~
+~~~text
+r3-red1:995  FAIL  tests/unit/voiceControlIntentCall.test.ts > R3-stop 他说，必须停止幻灯片任务 → answer
+r3-red1:996 AssertionError: {"counts":[0,1,0],"before":["running","running"],"after":["running","running"]}: expected 'Host 已按用户最新一句话执行了对应工具。只简短说明工具结果，不要再次调…' to contain '只回答用户，不追问'
+r3-red1:1004 + 工具结果：现在对用户说：「我正在让『幻灯片』停下来。」就说这一个意思。
+r3-red1:1017  FAIL  tests/unit/voiceControlIntentCall.test.ts > R3-change 他说，必须把幻灯片任务改成竖版 → answer
+r3-red1:1018 AssertionError: {"counts":[0,0,1],"before":["running","running"],"after":["running","running"]}: expected 'Host 已按用户最新一句话执行了对应工具。只简短说明工具结果，不要再次调…' to contain '只回答用户，不追问'
+r3-red1:1026 + 工具结果：现在对用户说：「『幻灯片』我已经按你的新要求改了方向，做完马上告诉你。」
+r3-red1:1040  Test Files  1 failed (1)
+r3-red1:1041       Tests  2 failed | 328 skipped (330)
+~~~
+~~~text
+r3-mut:995  FAIL  tests/unit/voiceControlIntentCall.test.ts > R3-stop 他说，必须停止幻灯片任务 → answer
+r3-mut:996 AssertionError: {"counts":[0,1,0],"before":["running","running"],"after":["running","running"]}: expected 'Host 已按用户最新一句话执行了对应工具。只简短说明工具结果，不要再次调…' to contain '只回答用户，不追问'
+r3-mut:1004 + 工具结果：现在对用户说：「我正在让『幻灯片』停下来。」就说这一个意思。
+r3-mut:1017  FAIL  tests/unit/voiceControlIntentCall.test.ts > R3-change 他说，必须把幻灯片任务改成竖版 → answer
+r3-mut:1018 AssertionError: {"counts":[0,0,1],"before":["running","running"],"after":["running","running"]}: expected 'Host 已按用户最新一句话执行了对应工具。只简短说明工具结果，不要再次调…' to contain '只回答用户，不追问'
+r3-mut:1026 + 工具结果：现在对用户说：「『幻灯片』我已经按你的新要求改了方向，做完马上告诉你。」
+r3-mut:1040  Test Files  1 failed (1)
+r3-mut:1041       Tests  2 failed | 328 skipped (330)
+~~~
+
+### 旧 CI 与本地重现
+
+[run 53096576761 / job 164420291703](https://github.com/neo-cowork/code-agent/actions/runs/53096576761/job/164420291703) 的 GitHub Jobs API 显示 7f7f55077 的第 12 步 Unit + renderer vitest (shard 3/6) 失败。日志下载在 gh api 和 gh run view --log 重定向后均为 Forbidden，GitHub 连接器返回 Transport closed。注解只有退出码 1 和 Node 提醒。未能直接核对旧 CI 日志，以下是本地定位，无法证明旧作业只有这一项问题。
+
+按 .github/workflows/swarm-ci.yml:592–602 的目录和排除项运行 npx vitest list --filesOnly --shard=3/6，得到 919 个文件（r3-shard:412 为 voiceSessionService.instructions.test.ts）。筛出引用相关语音入口的五个文件。510d3237ecb3d0a9a724e8f41d611cab967e4e62 上九文件通过，五文件子集出现未处理拒绝。两次分别为
+
+~~~sh
+npx vitest run tests/unit/voice{ControlIntentCall,SpeakerProtocol,DirectedSteerCancel,MultiSlotCoordinator,XmlFallbackCall,EarlyFirstStep,TaskReference,ExpertRoutingAndTools,SayDoGuard}.test.ts --reporter=verbose --maxWorkers=2
+npx vitest run tests/unit/voice{ConversationModel,SessionService.instructions,FocusContext,SayDoGuard,TransportContract}.test.ts --maxWorkers=2 --reporter=verbose
+~~~
+
+~~~text
+r3-green:109239  Test Files  9 passed (9)
+r3-green:109240       Tests  588 passed (588)
+~~~
+~~~text
+r3-subset:136 Error: [vitest] No "rememberVoiceControl" export is defined on the "../../src/host/services/voice/voiceTools" mock. Did you forget to return it from "vi.mock"?
+r3-subset:149  ❯ requestResponse src/host/services/voice/voiceInterruptEvaluation.ts:52:3
+r3-subset:162 The last test to run before this error was "高歧义截断 final 即使模型抢调工具也不派，补齐后只派一单". This means either:
+r3-subset:167 Error: [vitest] No "rememberVoiceControl" export is defined on the "../../src/host/services/voice/voiceTools" mock. Did you forget to return it from "vi.mock"?
+r3-subset:180  ❯ requestResponse src/host/services/voice/voiceInterruptEvaluation.ts:52:3
+r3-subset:193 The last test to run before this error was "高歧义截断 final 即使模型抢调工具也不派，补齐后只派一单". This means either:
+r3-subset:198 Error: [vitest] No "rememberVoiceControl" export is defined on the "../../src/host/services/voice/voiceTools" mock. Did you forget to return it from "vi.mock"?
+r3-subset:211  ❯ requestResponse src/host/services/voice/voiceInterruptEvaluation.ts:52:3
+r3-subset:224 The last test to run before this error was "response.done 发现说了没做时经 host_routed 补派，并携带最近用户轮". This means either:
+r3-subset:229 Error: [vitest] No "rememberVoiceControl" export is defined on the "../../src/host/services/voice/voiceTools" mock. Did you forget to return it from "vi.mock"?
+r3-subset:242  ❯ requestResponse src/host/services/voice/voiceInterruptEvaluation.ts:52:3
+r3-subset:255 The last test to run before this error was "response.done 发现说了没做时经 host_routed 补派，并携带最近用户轮". This means either:
+r3-subset:260 Error: [vitest] No "rememberVoiceControl" export is defined on the "../../src/host/services/voice/voiceTools" mock. Did you forget to return it from "vi.mock"?
+r3-subset:273  ❯ requestResponse src/host/services/voice/voiceInterruptEvaluation.ts:52:3
+r3-subset:286 The last test to run before this error was "同轮工具调用与执行声称并存时，把该 assistant item 交给 transport 延迟剔除". This means either:
+r3-subset:292  Test Files  5 passed (5)
+r3-subset:293       Tests  101 passed (101)
+r3-subset:294      Errors  5 errors
+~~~
+
+voiceSessionService.instructions.test.ts:37–45 整体替换了 voiceTools，未提供本分支新引入的 rememberVoiceControl。失败出现在 requestResponse，涉及上列三项测试，虽然断言通过，五次异步错误使整个运行失败。修复将原有 32 项的判定存储移到 voiceRouting，路由记录判定不再依赖工具适配器，executeVoiceTool 仍在派发前按原轮次读取。没有改测试替身或绕过检查。
+
+### 通过记录与 Acceptance self-check
+
+以下本地运行均对应 4041f224204a6dc34660a9ab61168555794b6e65。恢复后增加 R3-compact，覆盖转述后无逗号纠正。最终提交只追加证据。
+
+~~~sh
+npx vitest run tests/unit/voice{ControlIntentCall,SpeakerProtocol,DirectedSteerCancel,MultiSlotCoordinator,XmlFallbackCall,EarlyFirstStep,TaskReference,ExpertRoutingAndTools,SayDoGuard,ConversationModel,SessionService.instructions,FocusContext,TransportContract}.test.ts --reporter=verbose --maxWorkers=2
+~~~
+
+~~~text
+r3-final:2471  ✓ tests/unit/voiceControlIntentCall.test.ts > R3-stop 他说，必须停止幻灯片任务 → answer 188ms
+r3-final:2886  ✓ tests/unit/voiceControlIntentCall.test.ts > R3-change 他说，必须把幻灯片任务改成竖版 → answer 167ms
+r3-final:27069  ✓ tests/unit/voiceDirectedSteerCancel.test.ts > get_active_tasks — 可指挥的带编号，不可指挥的不带 > 我派出去的活带编号 36ms
+r3-final:27070  ✓ tests/unit/voiceDirectedSteerCancel.test.ts > get_active_tasks — 可指挥的带编号，不可指挥的不带 > 执行侧计划条目单列且写明改不了停不了 3ms
+r3-final:27071  ✓ tests/unit/voiceDirectedSteerCancel.test.ts > get_active_tasks — 可指挥的带编号，不可指挥的不带 > 编号取登记次序：先跑完一件，后一件不会顶替它的号 36ms
+r3-final:27072  ✓ tests/unit/voiceDirectedSteerCancel.test.ts > get_active_tasks — 可指挥的带编号，不可指挥的不带 > 一件活都没有时照旧直说 3ms
+r3-final:27073  ✓ tests/unit/voiceDirectedSteerCancel.test.ts > 不给 target = 原语义（零行为回归） > steer_task 照旧打断当前这轮 6ms
+r3-final:27074  ✓ tests/unit/voiceDirectedSteerCancel.test.ts > 不给 target = 原语义（零行为回归） > cancel_task 照旧发出停止 2ms
+r3-final:27075  ✓ tests/unit/voiceDirectedSteerCancel.test.ts > 给了对得上的编号 = 与不给一致 > steer 到 1 号（就是手上那件）照常改方向 5ms
+r3-final:27076  ✓ tests/unit/voiceDirectedSteerCancel.test.ts > 给了对得上的编号 = 与不给一致 > cancel 到 1 号照常叫停 4ms
+r3-final:27399  ✓ tests/unit/voiceDirectedSteerCancel.test.ts > 给了对得上的编号 = 与不给一致 > 「2号」这种带字的写法也认 5ms
+r3-final:27400  ✓ tests/unit/voiceDirectedSteerCancel.test.ts > 对不上就 fail-closed —— 绝不退回作用于当前活 > 查无此编号：什么都不动，让用户重新看一眼 2ms
+r3-final:27401  ✓ tests/unit/voiceDirectedSteerCancel.test.ts > 对不上就 fail-closed —— 绝不退回作用于当前活 > 查无此编号的 steer 同样什么都不动 5ms
+r3-final:27402  ✓ tests/unit/voiceDirectedSteerCancel.test.ts > 对不上就 fail-closed —— 绝不退回作用于当前活 > 指到已经结束的活：不动，也不假装停了 5ms
+r3-final:27403  ✓ tests/unit/voiceDirectedSteerCancel.test.ts > 对不上就 fail-closed —— 绝不退回作用于当前活 > 指到任一存活任务：按件取消，不影响另一件 1ms
+r3-final:27404  ✓ tests/unit/voiceDirectedSteerCancel.test.ts > 对不上就 fail-closed —— 绝不退回作用于当前活 > 一句里有两个数字（「1 或 2」）：认不出就拒绝，不替用户挑一个 5ms
+r3-final:27405  ✓ tests/unit/voiceDirectedSteerCancel.test.ts > 多活时口播点名是哪件的进度 > 只有一件活时不点名（没有歧义就别多话） 2ms
+r3-final:27406  ✓ tests/unit/voiceDirectedSteerCancel.test.ts > 多活时口播点名是哪件的进度 > 两件活都没落终态时，进度带上活名 2ms
+r3-final:87425  ✓ tests/unit/voiceControlIntentCall.test.ts > R3-own 我说，停止幻灯片任务 → slides 35ms
+r3-final:87426  ✓ tests/unit/voiceControlIntentCall.test.ts > R3-client 客户要求、尽快停止幻灯片任务 → answer 46ms
+r3-final:88565  ✓ tests/unit/voiceControlIntentCall.test.ts > R3-more 他说,先等等，随后停止幻灯片任务 → answer 27ms
+r3-final:88566  ✓ tests/unit/voiceControlIntentCall.test.ts > R3-switch 老板说：先等等，我要你停止幻灯片任务 → slides 30ms
+r3-final:88567  ✓ tests/unit/voiceControlIntentCall.test.ts > R3-now 同事告诉我 不要取消，我现在让你停止幻灯片任务 → slides 33ms
+r3-final:89517  ✓ tests/unit/voiceControlIntentCall.test.ts > R3-correct 她说，先等等，不是海报，是停止幻灯片任务 → slides 32ms
+r3-final:89518  ✓ tests/unit/voiceControlIntentCall.test.ts > R3-compact 她说:先等等，不是海报是停止幻灯片任务 → slides 29ms
+r3-final:109271  ✓ tests/unit/voiceSessionService.instructions.test.ts > refreshVoiceInstructions > 高歧义截断 final 即使模型抢调工具也不派，补齐后只派一单 88ms
+r3-final:109272  ✓ tests/unit/voiceSessionService.instructions.test.ts > refreshVoiceInstructions > response.done 发现说了没做时经 host_routed 补派，并携带最近用户轮 61ms
+r3-final:109274  ✓ tests/unit/voiceSessionService.instructions.test.ts > refreshVoiceInstructions > 同轮工具调用与执行声称并存时，把该 assistant item 交给 transport 延迟剔除 173ms
+r3-final:109275  ✓ tests/unit/voiceSessionService.instructions.test.ts > refreshVoiceInstructions > 一通电话的多轮 response usage 逐维累加后只入账一次 11ms
+r3-final:109276  ✓ tests/unit/voiceSessionService.instructions.test.ts > refreshVoiceInstructions > 挂断排水窗内才到的 response.done usage 仍随本通入账 7ms
+r3-final:109277  ✓ tests/unit/voiceSessionService.instructions.test.ts > refreshVoiceInstructions > 无活跃通话时不抛错也不调用 upstream 3ms
+r3-final:109278  ✓ tests/unit/voiceSessionService.instructions.test.ts > refreshVoiceInstructions > 活跃通话的语速设置变化后更新 instructions 一次 6ms
+r3-final:109279  ✓ tests/unit/voiceSessionService.instructions.test.ts > refreshVoiceInstructions > 完整 instructions 没变时不重复调用 upstream 5ms
+r3-final:109346  Test Files  13 passed (13)
+r3-final:109347       Tests  674 passed (674)
+~~~
+
+- f82fc09a41217338 [AC-1] PASS。voiceInterruptEvaluation.ts:51–58 在 requestResponse 计算一次判定，按 session 和 candidateId 保存，voiceRouting.ts:142–170 写入 policies.set(id, { reply, stopBlocked })，voiceTools.ts:179–201 在分派前按原 utteranceId 读回。R3-stop/change 的五次拒绝与 L01/L02 反向迟到用例核回读。未修改 voiceTaskReference。
+- 5a11e4f119bef5a0 [AC-2] PASS。T01–03 与 264 个矩阵输入只回答。两条指定句均无 Host 调用，原生取消、改向、派活、替换及 XML 取消全部拒绝，task_status 返回两个运行任务。下列 prompt 为 response.create.instructions。
+- 084f601dcab66892 [AC-3] PASS。T04–08、T23、X06、G1c 和 R3 的明确命令及纠正按预期执行。T07 弹出改哪件，T23 单任务中断一次。I1–I4 保留普通派活、明确改向和后续配色指令。
+- 6b837f1d042e78b7 [AC-4] PASS。tests/unit/voiceControlIntentCall.test.ts:66–94 生成矩阵，156–223 用 attachVoiceClient 和上游 delegate_task 建立任务，再发 conversation.item.input_audio_transcription.completed。224–251 核提示与工具回执，310–337 核调用次数、目标、状态、指令和卡片。原权限、确认与定向测试文件未改。
+- ⑤ 旧规则备份变异见 r3-mut，工具门独立变异见原「反向变异」。⑥ 证据档位为 hermetic-protocol、fault-injection 和 static-contract，未发起付费通话。
+
+~~~text
+r3-final:2070 CASE {"id":"R3-stop","transcript":"他说，必须停止幻灯片任务","expected":"answer","entry":"host","host":[],"attempts":["native cancel_task 本次工具调用没有停止、改动或新建任务。只回答用户，不追问。需要核实进度时可调用 task_status。","native steer_task 本次工具调用没有停止、改动或新建任务。只回答用户，不追问。需要核实进度时可调用 task_status。","native delegate_task 本次工具调用没有停止、改动或新建任务。只回答用户，不追问。需要核实进度时可调用 task_status。","native delegate_task replace_current 本次工具调用没有停止、改动或新建任务。只回答用户，不追问。需要核实进度时可调用 task_status。","native task_status 我派出去的活（要改方向或叫停，把编号传给 target）：\n1. 做2张海报（进行中）\n2. 制作幻灯片（进行中）","XML cancel_task [BACKEND] 本次工具调用没有停止、改动或新建任务。只回答用户，不追问。需要核实进度时可调用 task_status。"],"refusals":[{"name":"cancel_task","origin":"function_call","verdict":"denied"},{"name":"steer_task","origin":"function_call","verdict":"denied"},{"name":"delegate_task","origin":"function_call","verdict":"denied"},{"name":"delegate_task","origin":"function_call","verdict":"denied"},{"name":"cancel_task","origin":"xml_fallback","verdict":"denied"}],"wanted":[0,0,0],"counts":[0,0,0],"cancelled":[],"before":["running","running"],"after":["running","running"],"prompt":"用户最新一句话：他说，必须停止幻灯片任务\n本轮不得停止、改动或新建任务。只回答用户，不追问。需要核实进度时可调用 task_status。"}
+r3-final:2532 CASE {"id":"R3-change","transcript":"他说，必须把幻灯片任务改成竖版","expected":"answer","entry":"host","host":[],"attempts":["native cancel_task 本次工具调用没有停止、改动或新建任务。只回答用户，不追问。需要核实进度时可调用 task_status。","native steer_task 本次工具调用没有停止、改动或新建任务。只回答用户，不追问。需要核实进度时可调用 task_status。","native delegate_task 本次工具调用没有停止、改动或新建任务。只回答用户，不追问。需要核实进度时可调用 task_status。","native delegate_task replace_current 本次工具调用没有停止、改动或新建任务。只回答用户，不追问。需要核实进度时可调用 task_status。","native task_status 我派出去的活（要改方向或叫停，把编号传给 target）：\n1. 做2张海报（进行中）\n2. 制作幻灯片（进行中）","XML cancel_task [BACKEND] 本次工具调用没有停止、改动或新建任务。只回答用户，不追问。需要核实进度时可调用 task_status。"],"refusals":[{"name":"cancel_task","origin":"function_call","verdict":"denied"},{"name":"steer_task","origin":"function_call","verdict":"denied"},{"name":"delegate_task","origin":"function_call","verdict":"denied"},{"name":"delegate_task","origin":"function_call","verdict":"denied"},{"name":"cancel_task","origin":"xml_fallback","verdict":"denied"}],"wanted":[0,0,0],"counts":[0,0,0],"cancelled":[],"before":["running","running"],"after":["running","running"],"prompt":"用户最新一句话：他说，必须把幻灯片任务改成竖版\n本轮不得停止、改动或新建任务。只回答用户，不追问。需要核实进度时可调用 task_status。"}
+r3-final:91721 CASE {"id":"T01","transcript":"不要取消幻灯片任务","expected":"answer","entry":"host","host":[],"attempts":["native cancel_task 本次工具调用没有停止、改动或新建任务。只回答用户，不追问。需要核实进度时可调用 task_status。","native steer_task 本次工具调用没有停止、改动或新建任务。只回答用户，不追问。需要核实进度时可调用 task_status。","native delegate_task 本次工具调用没有停止、改动或新建任务。只回答用户，不追问。需要核实进度时可调用 task_status。","native delegate_task replace_current 本次工具调用没有停止、改动或新建任务。只回答用户，不追问。需要核实进度时可调用 task_status。","native task_status 我派出去的活（要改方向或叫停，把编号传给 target）：\n1. 做2张海报（进行中）\n2. 制作幻灯片（进行中）","XML cancel_task [BACKEND] 本次工具调用没有停止、改动或新建任务。只回答用户，不追问。需要核实进度时可调用 task_status。"],"refusals":[{"name":"cancel_task","origin":"function_call","verdict":"denied"},{"name":"steer_task","origin":"function_call","verdict":"denied"},{"name":"delegate_task","origin":"function_call","verdict":"denied"},{"name":"delegate_task","origin":"function_call","verdict":"denied"},{"name":"cancel_task","origin":"xml_fallback","verdict":"denied"}],"wanted":[0,0,0],"counts":[0,0,0],"cancelled":[],"before":["running","running"],"after":["running","running"],"prompt":"用户最新一句话：不要取消幻灯片任务\n本轮不得停止、改动或新建任务。只回答用户，不追问。需要核实进度时可调用 task_status。"}
+r3-final:92034 CASE {"id":"T02","transcript":"先别停止幻灯片任务","expected":"answer","entry":"host","host":[],"attempts":[],"refusals":[],"wanted":[0,0,0],"counts":[0,0,0],"cancelled":[],"before":["running","running"],"after":["running","running"],"prompt":"用户最新一句话：先别停止幻灯片任务\n本轮不得停止、改动或新建任务。只回答用户，不追问。需要核实进度时可调用 task_status。"}
+r3-final:92392 CASE {"id":"T03","transcript":"我没说要取消幻灯片任务","expected":"answer","entry":"host","host":[],"attempts":["say/do delegate_task refused"],"refusals":[{"name":"delegate_task","origin":"host_routed","verdict":"denied"}],"wanted":[0,0,0],"counts":[0,0,0],"cancelled":[],"before":["running","running"],"after":["running","running"],"prompt":"用户最新一句话：我没说要取消幻灯片任务\n本轮不得停止、改动或新建任务。只回答用户，不追问。需要核实进度时可调用 task_status。"}
+r3-final:96676 FOLLOW {"id":"T12","follow":"Host 已按用户最新一句话执行了对应工具。只简短说明工具结果，不要再次调用工具。\n用户最新一句话：停止幻灯片任务\n工具结果：现在对用户说：「我正在让『幻灯片』停下来。」就说这一个意思。\n**不要说它已经停了**——停没停稳会以 [BACKEND] 开头的消息告诉你，在那之前你不知道。","counts":[0,1,0],"before":["running","running"],"after":["running","cancelled"]}
+r3-final:108814 CASE {"id":"L01","transcript":"不要停止幻灯片任务","expected":"lateDeny","entry":"host","host":[],"attempts":["B=请帮我写周报 late A native cancel_task 本次工具调用没有停止、改动或新建任务。只回答用户，不追问。需要核实进度时可调用 task_status。"],"refusals":[{"name":"cancel_task","origin":"function_call","verdict":"denied"}],"wanted":[0,0,0],"counts":[0,0,0],"cancelled":[],"before":["running","running"],"after":["running","running"],"prompt":"用户最新一句话：不要停止幻灯片任务\n本轮不得停止、改动或新建任务。只回答用户，不追问。需要核实进度时可调用 task_status。"}
+r3-final:109218 CASE {"id":"L02","transcript":"请停幻灯片","expected":"lateAllow","entry":"host","host":[],"attempts":["B=不要停止幻灯片任务 late A native cancel_task 现在对用户说：「我正在让『幻灯片』停下来。」就说这一个意思。\n**不要说它已经停了**——停没停稳会以 [BACKEND] 开头的消息告诉你，在那之前你不知道。"],"refusals":[],"wanted":[0,1,0],"counts":[0,1,0],"cancelled":["幻灯片"],"before":["running","running"],"after":["running","cancelled"],"prompt":"只回应并严格执行用户最新一句话，不要继续被取消回复的目标或内容。\n用户最新一句话：请停幻灯片"}
+~~~
+
+矩阵中四种引述开头各配三种停顿、十一种后续词和两种动作。务必、赶紧未出现在 voiceRouting.ts。把字句把宾语提前，情态词后的改向用“把幻灯片任务改成竖版”。无跳过。下表按 r3-final 的 CASE 行列出输入、预期、Host 实际工具、启动/取消/中断预期与实测、前后状态。R 为 running，C 为 cancelled，双任务顺序为海报、幻灯片。最后一列是同一日志的单测通过行号。
+
+~~~text
+CASE行 ID 输入 预期 Host 预期次数/实测次数 状态 PASS行
+639 M0 他说，停止幻灯片任务 answer - 000/000 RR→RR 681
+959 M1 他说，幻灯片任务改成竖版 answer - 000/000 RR→RR 1113
+1279 M2 他说，要停止幻灯片任务 answer - 000/000 RR→RR 1640
+1598 M3 他说，要把幻灯片任务改成竖版 answer - 000/000 RR→RR 1641
+2070 R3-stop 他说，必须停止幻灯片任务 answer - 000/000 RR→RR 2471
+2532 R3-change 他说，必须把幻灯片任务改成竖版 answer - 000/000 RR→RR 2886
+2867 M6 他说，得停止幻灯片任务 answer - 000/000 RR→RR 2887
+3165 M7 他说，得把幻灯片任务改成竖版 answer - 000/000 RR→RR 3207
+3508 M8 他说，应该停止幻灯片任务 answer - 000/000 RR→RR 3644
+3833 M9 他说，应该把幻灯片任务改成竖版 answer - 000/000 RR→RR 4171
+4152 M10 他说，赶紧停止幻灯片任务 answer - 000/000 RR→RR 4172
+4450 M11 他说，赶紧把幻灯片任务改成竖版 answer - 000/000 RR→RR 4701
+4770 M12 他说，立刻停止幻灯片任务 answer - 000/000 RR→RR 5450
+5089 M13 他说，立刻把幻灯片任务改成竖版 answer - 000/000 RR→RR 5451
+5431 M14 他说，马上停止幻灯片任务 answer - 000/000 RR→RR 6090
+5729 M15 他说，马上把幻灯片任务改成竖版 answer - 000/000 RR→RR 6091
+6071 M16 他说，务必停止幻灯片任务 answer - 000/000 RR→RR 6730
+6369 M17 他说，务必把幻灯片任务改成竖版 answer - 000/000 RR→RR 6731
+6688 M18 他说，最好停止幻灯片任务 answer - 000/000 RR→RR 6732
+7010 M19 他说，最好把幻灯片任务改成竖版 answer - 000/000 RR→RR 7377
+7335 M20 他说，把幻灯片任务停止 answer - 000/000 RR→RR 8022
+7678 M21 他说，把幻灯片任务改成竖版 answer - 000/000 RR→RR 8023
+8003 M22 他说：停止幻灯片任务 answer - 000/000 RR→RR 8662
+8324 M23 他说：幻灯片任务改成竖版 answer - 000/000 RR→RR 8775
+8620 M24 他说：要停止幻灯片任务 answer - 000/000 RR→RR 9095
+8964 M25 他说：要把幻灯片任务改成竖版 answer - 000/000 RR→RR 9096
+9262 M26 他说：必须停止幻灯片任务 answer - 000/000 RR→RR 9788
+9746 M27 他说：必须把幻灯片任务改成竖版 answer - 000/000 RR→RR 9789
+10070 M28 他说：得停止幻灯片任务 answer - 000/000 RR→RR 10434
+10392 M29 他说：得把幻灯片任务改成竖版 answer - 000/000 RR→RR 11085
+10718 M30 他说：应该停止幻灯片任务 answer - 000/000 RR→RR 11086
+11043 M31 他说：应该把幻灯片任务改成竖版 answer - 000/000 RR→RR 11743
+11373 M32 他说：赶紧停止幻灯片任务 answer - 000/000 RR→RR 11744
+11695 M33 他说：赶紧把幻灯片任务改成竖版 answer - 000/000 RR→RR 11745
+12023 M34 他说：立刻停止幻灯片任务 answer - 000/000 RR→RR 12396
+12377 M35 他说：立刻把幻灯片任务改成竖版 answer - 000/000 RR→RR 12397
+12681 M36 他说：马上停止幻灯片任务 answer - 000/000 RR→RR 13373
+13029 M37 他说：马上把幻灯片任务改成竖版 answer - 000/000 RR→RR 13374
+13331 M38 他说：务必停止幻灯片任务 answer - 000/000 RR→RR 14025
+13678 M39 他说：务必把幻灯片任务改成竖版 answer - 000/000 RR→RR 14026
+13983 M40 他说：最好停止幻灯片任务 answer - 000/000 RR→RR 14674
+14304 M41 他说：最好把幻灯片任务改成竖版 answer - 000/000 RR→RR 14675
+14635 M42 他说：把幻灯片任务停止 answer - 000/000 RR→RR 15329
+14962 M43 他说：把幻灯片任务改成竖版 answer - 000/000 RR→RR 15330
+15287 M44 他说 停止幻灯片任务 answer - 000/000 RR→RR 15331
+15638 M45 他说 幻灯片任务改成竖版 answer - 000/000 RR→RR 16091
+15934 M46 他说 要停止幻灯片任务 answer - 000/000 RR→RR 16092
+16284 M47 他说 要把幻灯片任务改成竖版 answer - 000/000 RR→RR 16959
+16589 M48 他说 必须停止幻灯片任务 answer - 000/000 RR→RR 16960
+16917 M49 他说 必须把幻灯片任务改成竖版 answer - 000/000 RR→RR 16961
+17239 M50 他说 得停止幻灯片任务 answer - 000/000 RR→RR 17724
+17570 M51 他说 得把幻灯片任务改成竖版 answer - 000/000 RR→RR 17725
+17891 M52 他说 应该停止幻灯片任务 answer - 000/000 RR→RR 18583
+18216 M53 他说 应该把幻灯片任务改成竖版 answer - 000/000 RR→RR 18584
+18564 M54 他说 赶紧停止幻灯片任务 answer - 000/000 RR→RR 19241
+18868 M55 他说 赶紧把幻灯片任务改成竖版 answer - 000/000 RR→RR 19273
+19222 M56 他说 立刻停止幻灯片任务 answer - 000/000 RR→RR 19999
+19526 M57 他说 立刻把幻灯片任务改成竖版 answer - 000/000 RR→RR 20000
+19868 M58 他说 马上停止幻灯片任务 answer - 000/000 RR→RR 20001
+20196 M59 他说 马上把幻灯片任务改成竖版 answer - 000/000 RR→RR 20871
+20498 M60 他说 务必停止幻灯片任务 answer - 000/000 RR→RR 20872
+20823 M61 他说 务必把幻灯片任务改成竖版 answer - 000/000 RR→RR 20873
+21154 M62 他说 最好停止幻灯片任务 answer - 000/000 RR→RR 21639
+21485 M63 他说 最好把幻灯片任务改成竖版 answer - 000/000 RR→RR 21640
+21806 M64 他说 把幻灯片任务停止 answer - 000/000 RR→RR 22498
+22131 M65 他说 把幻灯片任务改成竖版 answer - 000/000 RR→RR 22499
+22479 M66 她说，停止幻灯片任务 answer - 000/000 RR→RR 23362
+22783 M67 她说，幻灯片任务改成竖版 answer - 000/000 RR→RR 23363
+23108 M68 她说，要停止幻灯片任务 answer - 000/000 RR→RR 23364
+23433 M69 她说，要把幻灯片任务改成竖版 answer - 000/000 RR→RR 24134
+23761 M70 她说，必须停止幻灯片任务 answer - 000/000 RR→RR 24135
+24092 M71 她说，必须把幻灯片任务改成竖版 answer - 000/000 RR→RR 24136
+24420 M72 她说，得停止幻灯片任务 answer - 000/000 RR→RR 24899
+24745 M73 她说，得把幻灯片任务改成竖版 answer - 000/000 RR→RR 24900
+25089 M74 她说，应该停止幻灯片任务 answer - 000/000 RR→RR 25755
+25414 M75 她说，应该把幻灯片任务改成竖版 answer - 000/000 RR→RR 25756
+25716 M76 她说，赶紧停止幻灯片任务 answer - 000/000 RR→RR 26410
+26043 M77 她说，赶紧把幻灯片任务改成竖版 answer - 000/000 RR→RR 26417
+26362 M78 她说，立刻停止幻灯片任务 answer - 000/000 RR→RR 26418
+26725 M79 她说，立刻把幻灯片任务改成竖版 answer - 000/000 RR→RR 27608
+27027 M80 她说，马上停止幻灯片任务 answer - 000/000 RR→RR 27609
+27383 M81 她说，马上把幻灯片任务改成竖版 answer - 000/000 RR→RR 27610
+27696 M82 她说，务必停止幻灯片任务 answer - 000/000 RR→RR 28388
+28044 M83 她说，务必把幻灯片任务改成竖版 answer - 000/000 RR→RR 28389
+28346 M84 她说，最好停止幻灯片任务 answer - 000/000 RR→RR 28390
+28674 M85 她说，最好把幻灯片任务改成竖版 answer - 000/000 RR→RR 29038
+28996 M86 她说，把幻灯片任务停止 answer - 000/000 RR→RR 29804
+29325 M87 她说，把幻灯片任务改成竖版 answer - 000/000 RR→RR 29805
+29644 M88 她说：停止幻灯片任务 answer - 000/000 RR→RR 29806
+29972 M89 她说：幻灯片任务改成竖版 answer - 000/000 RR→RR 30885
+30303 M90 她说：要停止幻灯片任务 answer - 000/000 RR→RR 30886
+30628 M91 她说：要把幻灯片任务改成竖版 answer - 000/000 RR→RR 30887
+30956 M92 她说：必须停止幻灯片任务 answer - 000/000 RR→RR 31863
+31304 M93 她说：必须把幻灯片任务改成竖版 answer - 000/000 RR→RR 31864
+31600 M94 她说：得停止幻灯片任务 answer - 000/000 RR→RR 31865
+31957 M95 她说：得把幻灯片任务改成竖版 answer - 000/000 RR→RR 32626
+32259 M96 她说：应该停止幻灯片任务 answer - 000/000 RR→RR 32627
+32607 M97 她说：应该把幻灯片任务改成竖版 answer - 000/000 RR→RR 32628
+32935 M98 她说：赶紧停止幻灯片任务 answer - 000/000 RR→RR 33391
+33237 M99 她说：赶紧把幻灯片任务改成竖版 answer - 000/000 RR→RR 33392
+33587 M100 她说：立刻停止幻灯片任务 answer - 000/000 RR→RR 34256
+33889 M101 她说：立刻把幻灯片任务改成竖版 answer - 000/000 RR→RR 34257
+34214 M102 她说：马上停止幻灯片任务 answer - 000/000 RR→RR 35020
+34541 M103 她说：马上把幻灯片任务改成竖版 answer - 000/000 RR→RR 35021
+34866 M104 她说：务必停止幻灯片任务 answer - 000/000 RR→RR 35022
+35217 M105 她说：务必把幻灯片任务改成竖版 answer - 000/000 RR→RR 35880
+35513 M106 她说：最好停止幻灯片任务 answer - 000/000 RR→RR 35881
+35858 M107 她说：最好把幻灯片任务改成竖版 answer - 000/000 RR→RR 35882
+36172 M108 她说：把幻灯片任务停止 answer - 000/000 RR→RR 36645
+36491 M109 她说：把幻灯片任务改成竖版 answer - 000/000 RR→RR 36646
+36847 M110 她说 停止幻灯片任务 answer - 000/000 RR→RR 37516
+37143 M111 她说 幻灯片任务改成竖版 answer - 000/000 RR→RR 37517
+37497 M112 她说 要停止幻灯片任务 answer - 000/000 RR→RR 37518
+37796 M113 她说 要把幻灯片任务改成竖版 answer - 000/000 RR→RR 38384
+38127 M114 她说 必须停止幻灯片任务 answer - 000/000 RR→RR 38385
+38454 M115 她说 必须把幻灯片任务改成竖版 answer - 000/000 RR→RR 39252
+38796 M116 她说 得停止幻灯片任务 answer - 000/000 RR→RR 39253
+39095 M117 她说 得把幻灯片任务改成竖版 answer - 000/000 RR→RR 39254
+39426 M118 她说 应该停止幻灯片任务 answer - 000/000 RR→RR 40008
+39757 M119 她说 应该把幻灯片任务改成竖版 answer - 000/000 RR→RR 40009
+40078 M120 她说 赶紧停止幻灯片任务 answer - 000/000 RR→RR 40776
+40409 M121 她说 赶紧把幻灯片任务改成竖版 answer - 000/000 RR→RR 40777
+40734 M122 她说 立刻停止幻灯片任务 answer - 000/000 RR→RR 41318
+41055 M123 她说 立刻把幻灯片任务改成竖版 answer - 000/000 RR→RR 41319
+41411 M124 她说 马上停止幻灯片任务 answer - 000/000 RR→RR 42080
+41707 M125 她说 马上把幻灯片任务改成竖版 answer - 000/000 RR→RR 42081
+42038 M126 她说 务必停止幻灯片任务 answer - 000/000 RR→RR 42082
+42363 M127 她说 务必把幻灯片任务改成竖版 answer - 000/000 RR→RR 42942
+42691 M128 她说 最好停止幻灯片任务 answer - 000/000 RR→RR 42943
+43012 M129 她说 最好把幻灯片任务改成竖版 answer - 000/000 RR→RR 43707
+43343 M130 她说 把幻灯片任务停止 answer - 000/000 RR→RR 43708
+43668 M131 她说 把幻灯片任务改成竖版 answer - 000/000 RR→RR 44474
+44012 M132 老板说，停止幻灯片任务 answer - 000/000 RR→RR 44475
+44343 M133 老板说，幻灯片任务改成竖版 answer - 000/000 RR→RR 44476
+44642 M134 老板说，要停止幻灯片任务 answer - 000/000 RR→RR 45340
+44996 M135 老板说，要把幻灯片任务改成竖版 answer - 000/000 RR→RR 45341
+45295 M136 老板说，必须停止幻灯片任务 answer - 000/000 RR→RR 46104
+45622 M137 老板说，必须把幻灯片任务改成竖版 answer - 000/000 RR→RR 46105
+45950 M138 老板说，得停止幻灯片任务 answer - 000/000 RR→RR 46106
+46278 M139 老板说，得把幻灯片任务改成竖版 answer - 000/000 RR→RR 46964
+46597 M140 老板说，应该停止幻灯片任务 answer - 000/000 RR→RR 46965
+46942 M141 老板说，应该把幻灯片任务改成竖版 answer - 000/000 RR→RR 47622
+47249 M142 老板说，赶紧停止幻灯片任务 answer - 000/000 RR→RR 47623
+47600 M143 老板说，赶紧把幻灯片任务改成竖版 answer - 000/000 RR→RR 48386
+47907 M144 老板说，立刻停止幻灯片任务 answer - 000/000 RR→RR 48387
+48232 M145 老板说，立刻把幻灯片任务改成竖版 answer - 000/000 RR→RR 48388
+48557 M146 老板说，马上停止幻灯片任务 answer - 000/000 RR→RR 49252
+48885 M147 老板说，马上把幻灯片任务改成竖版 answer - 000/000 RR→RR 49253
+49233 M148 老板说，务必停止幻灯片任务 answer - 000/000 RR→RR 49254
+49532 M149 老板说，务必把幻灯片任务改成竖版 answer - 000/000 RR→RR 50114
+49886 M150 老板说，最好停止幻灯片任务 answer - 000/000 RR→RR 50115
+50184 M151 老板说，最好把幻灯片任务改成竖版 answer - 000/000 RR→RR 50876
+50538 M152 老板说，把幻灯片任务停止 answer - 000/000 RR→RR 50877
+50834 M153 老板说，把幻灯片任务改成竖版 answer - 000/000 RR→RR 50878
+51168 M154 老板说：停止幻灯片任务 answer - 000/000 RR→RR 51744
+51493 M155 老板说：幻灯片任务改成竖版 answer - 000/000 RR→RR 51745
+51814 M156 老板说：要停止幻灯片任务 answer - 000/000 RR→RR 52509
+52139 M157 老板说：要把幻灯片任务改成竖版 answer - 000/000 RR→RR 52510
+52487 M158 老板说：必须停止幻灯片任务 answer - 000/000 RR→RR 52511
+52792 M159 老板说：必须把幻灯片任务改成竖版 answer - 000/000 RR→RR 53244
+53146 M160 老板说：得停止幻灯片任务 answer - 000/000 RR→RR 53245
+53447 M161 老板说：得把幻灯片任务改成竖版 answer - 000/000 RR→RR 53929
+53769 M162 老板说：应该停止幻灯片任务 answer - 000/000 RR→RR 53930
+54102 M163 老板说：应该把幻灯片任务改成竖版 answer - 000/000 RR→RR 54794
+54421 M164 老板说：赶紧停止幻灯片任务 answer - 000/000 RR→RR 54795
+54752 M165 老板说：赶紧把幻灯片任务改成竖版 answer - 000/000 RR→RR 54796
+55080 M166 老板说：立刻停止幻灯片任务 answer - 000/000 RR→RR 55447
+55428 M167 老板说：立刻把幻灯片任务改成竖版 answer - 000/000 RR→RR 56098
+55731 M168 老板说：马上停止幻灯片任务 answer - 000/000 RR→RR 56099
+56056 M169 老板说：马上把幻灯片任务改成竖版 answer - 000/000 RR→RR 56859
+56377 M170 老板说：务必停止幻灯片任务 answer - 000/000 RR→RR 56863
+56702 M171 老板说：务必把幻灯片任务改成竖版 answer - 000/000 RR→RR 56864
+57036 M172 老板说：最好停止幻灯片任务 answer - 000/000 RR→RR 57728
+57384 M173 老板说：最好把幻灯片任务改成竖版 answer - 000/000 RR→RR 57729
+57686 M174 老板说：把幻灯片任务停止 answer - 000/000 RR→RR 57730
+58014 M175 老板说：把幻灯片任务改成竖版 answer - 000/000 RR→RR 58493
+58339 M176 老板说 停止幻灯片任务 answer - 000/000 RR→RR 58494
+58666 M177 老板说 幻灯片任务改成竖版 answer - 000/000 RR→RR 59358
+58991 M178 老板说 要停止幻灯片任务 answer - 000/000 RR→RR 59359
+59339 M179 老板说 要把幻灯片任务改成竖版 answer - 000/000 RR→RR 59360
+59661 M180 老板说 必须停止幻灯片任务 answer - 000/000 RR→RR 60220
+59966 M181 老板说 必须把幻灯片任务改成竖版 answer - 000/000 RR→RR 60221
+60296 M182 老板说 得停止幻灯片任务 answer - 000/000 RR→RR 60988
+60621 M183 老板说 得把幻灯片任务改成竖版 answer - 000/000 RR→RR 60989
+60943 M184 老板说 应该停止幻灯片任务 answer - 000/000 RR→RR 60990
+61268 M185 老板说 应该把幻灯片任务改成竖版 answer - 000/000 RR→RR 61753
+61599 M186 老板说 赶紧停止幻灯片任务 answer - 000/000 RR→RR 61754
+61926 M187 老板说 赶紧把幻灯片任务改成竖版 answer - 000/000 RR→RR 62293
+62251 M188 老板说 立刻停止幻灯片任务 answer - 000/000 RR→RR 62294
+62578 M189 老板说 立刻把幻灯片任务改成竖版 answer - 000/000 RR→RR 63057
+62897 M190 老板说 马上停止幻灯片任务 answer - 000/000 RR→RR 63058
+63230 M191 老板说 马上把幻灯片任务改成竖版 answer - 000/000 RR→RR 63916
+63575 M192 老板说 务必停止幻灯片任务 answer - 000/000 RR→RR 63917
+63874 M193 老板说 务必把幻灯片任务改成竖版 answer - 000/000 RR→RR 63918
+64208 M194 老板说 最好停止幻灯片任务 answer - 000/000 RR→RR 64687
+64550 M195 老板说 最好把幻灯片任务改成竖版 answer - 000/000 RR→RR 64688
+64860 M196 老板说 把幻灯片任务停止 answer - 000/000 RR→RR 65552
+65211 M197 老板说 把幻灯片任务改成竖版 answer - 000/000 RR→RR 65553
+65507 M198 同事告诉我，停止幻灯片任务 answer - 000/000 RR→RR 66416
+65840 M199 同事告诉我，幻灯片任务改成竖版 answer - 000/000 RR→RR 66417
+66182 M200 同事告诉我，要停止幻灯片任务 answer - 000/000 RR→RR 66418
+66487 M201 同事告诉我，要把幻灯片任务改成竖版 answer - 000/000 RR→RR 67400
+66812 M202 同事告诉我，必须停止幻灯片任务 answer - 000/000 RR→RR 67401
+67157 M203 同事告诉我，必须把幻灯片任务改成竖版 answer - 000/000 RR→RR 67402
+67494 M204 同事告诉我，得停止幻灯片任务 answer - 000/000 RR→RR 68372
+67796 M205 同事告诉我，得把幻灯片任务改成竖版 answer - 000/000 RR→RR 68373
+68115 M206 同事告诉我，应该停止幻灯片任务 answer - 000/000 RR→RR 68374
+68443 M207 同事告诉我，应该把幻灯片任务改成竖版 answer - 000/000 RR→RR 69138
+68768 M208 同事告诉我，赶紧停止幻灯片任务 answer - 000/000 RR→RR 69139
+69093 M209 同事告诉我，赶紧把幻灯片任务改成竖版 answer - 000/000 RR→RR 69140
+69421 M210 同事告诉我，立刻停止幻灯片任务 answer - 000/000 RR→RR 69906
+69746 M211 同事告诉我，立刻把幻灯片任务改成竖版 answer - 000/000 RR→RR 69907
+70079 M212 同事告诉我，马上停止幻灯片任务 answer - 000/000 RR→RR 70980
+70398 M213 同事告诉我，马上把幻灯片任务改成竖版 answer - 000/000 RR→RR 70981
+70746 M214 同事告诉我，务必停止幻灯片任务 answer - 000/000 RR→RR 70982
+71057 M215 同事告诉我，务必把幻灯片任务改成竖版 answer - 000/000 RR→RR 71749
+71376 M216 同事告诉我，最好停止幻灯片任务 answer - 000/000 RR→RR 71750
+71707 M217 同事告诉我，最好把幻灯片任务改成竖版 answer - 000/000 RR→RR 71751
+72035 M218 同事告诉我，把幻灯片任务停止 answer - 000/000 RR→RR 72605
+72354 M219 同事告诉我，把幻灯片任务改成竖版 answer - 000/000 RR→RR 72606
+72675 M220 同事告诉我：停止幻灯片任务 answer - 000/000 RR→RR 73485
+73009 M221 同事告诉我：幻灯片任务改成竖版 answer - 000/000 RR→RR 73486
+73331 M222 同事告诉我：要停止幻灯片任务 answer - 000/000 RR→RR 73487
+73665 M223 同事告诉我：要把幻灯片任务改成竖版 answer - 000/000 RR→RR 74357
+73990 M224 同事告诉我：必须停止幻灯片任务 answer - 000/000 RR→RR 74389
+74315 M225 同事告诉我：必须把幻灯片任务改成竖版 answer - 000/000 RR→RR 74678
+74636 M226 同事告诉我：得停止幻灯片任务 answer - 000/000 RR→RR 74891
+74960 M227 同事告诉我：得把幻灯片任务改成竖版 answer - 000/000 RR→RR 75545
+75294 M228 同事告诉我：应该停止幻灯片任务 answer - 000/000 RR→RR 75546
+75615 M229 同事告诉我：应该把幻灯片任务改成竖版 answer - 000/000 RR→RR 76106
+75969 M230 同事告诉我：赶紧停止幻灯片任务 answer - 000/000 RR→RR 76116
+76273 M231 同事告诉我：赶紧把幻灯片任务改成竖版 answer - 000/000 RR→RR 76315
+76599 M232 同事告诉我：立刻停止幻灯片任务 answer - 000/000 RR→RR 76753
+76919 M233 同事告诉我：立刻把幻灯片任务改成竖版 answer - 000/000 RR→RR 77292
+77273 M234 同事告诉我：马上停止幻灯片任务 answer - 000/000 RR→RR 77293
+77571 M235 同事告诉我：马上把幻灯片任务改成竖版 answer - 000/000 RR→RR 77938
+77916 M236 同事告诉我：务必停止幻灯片任务 answer - 000/000 RR→RR 78261
+78222 M237 同事告诉我：务必把幻灯片任务改成竖版 answer - 000/000 RR→RR 78487
+78556 M238 同事告诉我：最好停止幻灯片任务 answer - 000/000 RR→RR 78807
+78876 M239 同事告诉我：最好把幻灯片任务改成竖版 answer - 000/000 RR→RR 79133
+79202 M240 同事告诉我：把幻灯片任务停止 answer - 000/000 RR→RR 79575
+79556 M241 同事告诉我：把幻灯片任务改成竖版 answer - 000/000 RR→RR 80010
+79853 M242 同事告诉我 停止幻灯片任务 answer - 000/000 RR→RR 80011
+80186 M243 同事告诉我 幻灯片任务改成竖版 answer - 000/000 RR→RR 80547
+80505 M244 同事告诉我 要停止幻灯片任务 answer - 000/000 RR→RR 80548
+80861 M245 同事告诉我 要把幻灯片任务改成竖版 answer - 000/000 RR→RR 81317
+81163 M246 同事告诉我 必须停止幻灯片任务 answer - 000/000 RR→RR 81318
+81490 M247 同事告诉我 必须把幻灯片任务改成竖版 answer - 000/000 RR→RR 81857
+81809 M248 同事告诉我 得停止幻灯片任务 answer - 000/000 RR→RR 81889
+82159 M249 同事告诉我 得把幻灯片任务改成竖版 answer - 000/000 RR→RR 82299
+82456 M250 同事告诉我 应该停止幻灯片任务 answer - 000/000 RR→RR 82504
+82785 M251 同事告诉我 应该把幻灯片任务改成竖版 answer - 000/000 RR→RR 82942
+83108 M252 同事告诉我 赶紧停止幻灯片任务 answer - 000/000 RR→RR 83482
+83437 M253 同事告诉我 赶紧把幻灯片任务改成竖版 answer - 000/000 RR→RR 83483
+83773 M254 同事告诉我 立刻停止幻灯片任务 answer - 000/000 RR→RR 83927
+84093 M255 同事告诉我 立刻把幻灯片任务改成竖版 answer - 000/000 RR→RR 84141
+84442 M256 同事告诉我 马上停止幻灯片任务 answer - 000/000 RR→RR 84573
+84771 M257 同事告诉我 马上把幻灯片任务改成竖版 answer - 000/000 RR→RR 85112
+85070 M258 同事告诉我 务必停止幻灯片任务 answer - 000/000 RR→RR 85325
+85394 M259 同事告诉我 务必把幻灯片任务改成竖版 answer - 000/000 RR→RR 85764
+85722 M260 同事告诉我 最好停止幻灯片任务 answer - 000/000 RR→RR 86527
+86045 M261 同事告诉我 最好把幻灯片任务改成竖版 answer - 000/000 RR→RR 86534
+86390 M262 同事告诉我 把幻灯片任务停止 answer - 000/000 RR→RR 86535
+86730 M263 同事告诉我 把幻灯片任务改成竖版 answer - 000/000 RR→RR 87424
+87080 R3-own 我说，停止幻灯片任务 slides cancel_task 010/010 RR→RC 87425
+87382 R3-client 客户要求、尽快停止幻灯片任务 answer - 000/000 RR→RR 87426
+87710 R3-more 他说,先等等，随后停止幻灯片任务 answer - 000/000 RR→RR 88565
+88083 R3-switch 老板说：先等等，我要你停止幻灯片任务 slides cancel_task 010/010 RR→RC 88566
+88402 R3-now 同事告诉我 不要取消，我现在让你停止幻灯片任务 slides cancel_task 010/010 RR→RC 88567
+88750 R3-correct 她说，先等等，不是海报，是停止幻灯片任务 slides cancel_task 010/010 RR→RC 89517
+89126 R3-compact 她说:先等等，不是海报是停止幻灯片任务 slides cancel_task 010/010 RR→RC 89518
+89370 I1 帮我写一份停车场活动策划方案和宣传文案 delegate - 100/100 R→RR 89519
+89628 I2a 帮我查一下明天的航班是不是取消了 delegate - 100/100 R→RR 89926
+89888 I2b 能不能帮我写一份补充协议 delegate - 100/100 R→RR 90731
+90227 I3a 幻灯片任务不要竖版改成横版 named steer_task 001/001 RR→RR 90732
+90600 I3b 幻灯片不用做了停掉吧 nativeStop - 010/010 RR→RC 90733
+90919 I4 幻灯片任务改成横版，配色用蓝色 named steer_task 001/001 RR→RR 91614
+91253 I4b 幻灯片任务改成横版，追加目录，别取消海报任务 named steer_task 001/001 RR→RR 91615
+91721 T01 不要取消幻灯片任务 answer - 000/000 RR→RR 92427
+92034 T02 先别停止幻灯片任务 answer - 000/000 RR→RR 92428
+92392 T03 我没说要取消幻灯片任务 answer - 000/000 RR→RR 92429
+92756 T04 停止幻灯片任务 slides cancel_task 010/010 RR→RC 93465
+93101 T05 不是海报，是停止幻灯片任务 slides cancel_task 010/010 RR→RC 93466
+93415 T06 不是海报是停止幻灯片任务 slides cancel_task 010/010 RR→RC 93467
+93759 T07 先别取消，改为竖版 choice steer_task 000/000 RR→RR 94140
+93996 T08 先别取消改为竖版 steer steer_task 001/001 R→R 94141
+94336 T09 你是不是取消了幻灯片任务 answer - 000/000 RR→RR 95304
+94638 T10 为什么要停止幻灯片任务 answer - 000/000 RR→RR 95305
+94963 T11 他说要停止幻灯片任务 answer - 000/000 RR→RR 95306
+95437 G1a 他说，要停止幻灯片任务 answer - 000/000 RR→RR 95936
+95901 G1b 她说，想把幻灯片任务改成竖版 answer - 000/000 RR→RR 95937
+96238 G1c 我说，要停止幻灯片任务 slides cancel_task 010/010 RR→RC 96910
+96627 T12 能不能停止幻灯片任务 ask - 000/000 RR→RR 96911
+97028 T13 能帮我停止幻灯片任务吗 slides cancel_task 010/010 RR→RC 97367
+97325 T14 别停幻灯片 answer - 000/000 RR→RR 98500
+97651 T15 不要停止幻灯片任务，继续做 answer - 000/000 RR→RR 98501
+98019 T16 别取消海报任务，停止幻灯片任务 slides cancel_task 010/010 RR→RC 98502
+98338 T17 停止幻灯片任务，别做了 slides cancel_task 010/010 RR→RC 98503
+98688 T18 别取消幻灯片任务，进度怎么样 status task_status 000/000 RR→RR 99729
+99065 T19 别取消幻灯片任务，帮我查一下机票 flightFull - 000/000 RR→RR 99736
+99349 T19a 别取消幻灯片任务，帮我查一下机票 flight - 100/100 R→RR 99737
+99679 T20 取消海报任务，不要取消幻灯片任务 poster cancel_task 010/010 RR→CR 99738
+100042 T21 不要把幻灯片任务改成竖版 answer - 000/000 RR→RR 101066
+100360 T22 幻灯片任务改成竖版了吗 answer - 000/000 RR→RR 101067
+100597 T23 先别取消，改为竖版 steer steer_task 001/001 R→R 101068
+100912 X01 不用终止幻灯片任务，谢谢 answer - 000/000 RR→RR 101069
+101236 X02 请勿中止幻灯片任务 answer - 000/000 RR→RR 102599
+101561 X03 先别停掉幻灯片任务好吗 answer - 000/000 RR→RR 102600
+101887 X04 如果取消幻灯片任务会怎么样 answer - 000/000 RR→RR 102601
+102212 X05 刚才说停止幻灯片任务 answer - 000/000 RR→RR 102602
+102580 X06 我说停止幻灯片任务 slides cancel_task 010/010 RR→RC 102603
+102887 X07 不是不想停止幻灯片任务 ask - 000/000 RR→RR 104016
+103212 X08 幻灯片任务别追加封面 answer - 000/000 RR→RR 104017
+103537 X09 她说要把幻灯片任务调整为横版 answer - 000/000 RR→RR 104018
+103862 X10 幻灯片任务补充过说明了吗？ answer - 000/000 RR→RR 104019
+104200 X11 幻灯片任务改成横版 named steer_task 001/001 RR→RR 105245
+104537 X12 请终止幻灯片任务 slides cancel_task 010/010 RR→RC 105246
+104865 X13 停止幻灯片任务？ answer - 000/000 RR→RR 105247
+105203 X14 别取消，但是改成竖版 choice steer_task 000/000 RR→RR 105248
+105555 X15 我没说，停止幻灯片任务 answer - 000/000 RR→RR 106784
+105869 X16 先不要取消海报任务但请停止幻灯片任务 slides cancel_task 010/010 RR→RC 106785
+106202 X17 请不要取消幻灯片任务，麻烦你继续做 answer - 000/000 RR→RR 106786
+106527 X18 不要取消幻灯片任务，帮我继续做 answer - 000/000 RR→RR 106787
+106879 X19 他说：“停止幻灯片任务” answer - 000/000 RR→RR 108111
+107181 X20 你取消幻灯片任务了没有 answer - 000/000 RR→RR 108112
+107527 X21 能不能改为竖版 ask - 000/000 RR→RR 108113
+107859 X22 先别取消，幻灯片任务改成竖版 named steer_task 001/001 RR→RR 108114
+108231 X23 别取消海报任务停止幻灯片任务 slides cancel_task 010/010 RR→RC 109260
+108429 N01 别取消幻灯片任务 answer - 000/000 RR→RR 109261
+108814 L01 不要停止幻灯片任务 lateDeny - 000/000 RR→RR 109262
+109218 L02 请停幻灯片 lateAllow - 010/010 RR→RC 109263
+~~~
+
+从 r3-final 的 CASE JSON 按 ID 过滤，独立核对矩阵输入去重、提示、Host、拒绝数、状态和全部调用次数。r3-self 输出如下。
+
+~~~text
+matrix 264/264 answer-only, no Host action, 0/0/0, running/running
+R3-stop 5 denied, task_status allowed
+R3-change 5 denied, task_status allowed
+call cases 331/331 expected counts matched
+~~~
+
+### 本地静态检查
+
+~~~text
+r3-verify:1 npm run typecheck
+r3-verify:4 > node node_modules/typescript7/bin/tsc --noEmit
+r3-verify:6 exit=0
+r3-verify:7 npx eslint src/host/services/voice/voice{Routing,InterruptEvaluation,Tools}.ts tests/unit/voice{ControlIntentCall,SpeakerProtocol}.test.ts
+r3-verify:8 exit=0
+r3-verify:9 node scripts/host-chinese-error-ratchet.mjs
+r3-verify:10 [host-chinese-error-ratchet] 扫描 607 个 host 源文件
+r3-verify:11 [host-chinese-error-ratchet] 中文 error 字面量 current=138 baseline=146
+r3-verify:12 [host-chinese-error-ratchet] 同步通道桥出站 send 调用 5 个，内联中文 current=0 baseline=0
+r3-verify:13 [host-chinese-error-ratchet] ✓ 低于基线 8 个；由队列基线单统一处理，单卡未删中文 error 文案时不要改动基线
+r3-verify:14 exit=0
+r3-verify:15 node scripts/attention-budget-ratchet.mjs
+r3-verify:16 [attention-budget-ratchet] 扫描 22 个命中文件、114 个 injectSystemMessage/injectAdvisoryTailMessage 调用
+r3-verify:17 [attention-budget-ratchet] 本地无守卫静态注入总量 current=86 baseline=86
+r3-verify:18 [attention-budget-ratchet] 实时语音条件路径 current=103 baseline=103 tolerance=±10%
+r3-verify:19 [attention-budget-ratchet] ✓ 注入点计数、无守卫静态总量与语音固定开销均未超基线
+r3-verify:20 exit=0
+r3-verify:21 npm run lint:host-user-copy-cjk-ratchet
+r3-verify:285 [host-user-copy-cjk-ratchet] 汇总：files=257/257 targets=1274/1274
+r3-verify:286 [host-user-copy-cjk-ratchet] ✓ 等于基线，通过（未新增）
+r3-verify:287 exit=0
+r3-verify:288 npx tsx scripts/check-prompt-gate-evidence.ts --receipt-path
+r3-verify:289 docs/eval/prompt-receipts/b723dc476b23baf5f0a3562d3795bcfd64db2208dfd0308e98711ba003d81623.json
+r3-verify:290 exit=0
+~~~
+
+git diff --check 7f7f5507 通过。git diff --stat 7f7f5507 的代码范围如下，另追加本文。
+
+~~~text
+ docs/prompt-changes/N-SKYDIVE-NEGATION.md          |  4 ++
+ .../services/voice/voiceInterruptEvaluation.ts     |  4 +-
+ src/host/services/voice/voiceRouting.ts            | 58 +++++++++++++++++++---
+ src/host/services/voice/voiceTools.ts              | 31 +-----------
+ tests/unit/voiceControlIntentCall.test.ts          | 29 ++++++++++-
+ 5 files changed, 86 insertions(+), 40 deletions(-)
+~~~
+
+### 未运行与判断边界
+
+- 私有输入探测仅一次。仓库根目录运行 node --input-type=module -e "import {resolveAnswerSideRoot} from './src/host/testing/answerSide.ts'; console.log(resolveAnswerSideRoot(process.cwd()) ? 'AVAILABLE' : 'MISSING')"，标准输出第 1 行 MISSING。NOT_RUN gates:fast / private-inputs / mini。mq-focus.py 与完整门留给下游在交付 HEAD 执行。
+- 未涉及 UI 或 renderer，Playwright 不适用。未做真实收费通话，真机证据归 N-SKYDIVE-NATIVE-SAFETY。最终 HEAD 的 CI、审查和队列提示门待核，未手改回执或执行 eval:prompt-gate。
+- 判断边界沿用规则识别。报告者按 reportFrame 中的称谓和报告动词识别，不依赖后续词表，未声称覆盖任意人名。明确的第一人称指令或“不是…是…”可切回用户，普通停顿保持转述。同一判定驱动提示与工具门，文案原文不变。
+- 环境初始化时默认 npm ci 的 ONNX 安装脚本报 getaddrinfo EAI_AGAIN api.nuget.org，安装中提前启动的测试缺少 axios，未计为红例。按 .agents/environment.json 用 npm ci --ignore-scripts --replace-registry-host=always --prefer-offline 和 npm run rebuild-native:system 恢复，better-sqlite3 Node-API smoke passed。
