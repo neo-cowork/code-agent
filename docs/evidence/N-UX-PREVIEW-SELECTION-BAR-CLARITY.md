@@ -446,3 +446,77 @@ UI naming defects: Same as M at line 77. No new UI changes in R1.
 
 - [ ] NOT_RUN gates:fast / private-inputs / mini — same root probe as line 330, stdout line 1 returned MISSING once on R1-red. Downstream private gate, mini focus, queue self-check and Swarm CI remain pending on delivery. Prior receipts do not cover R1.
 - [ ] No separate workbench E2E rerun for this JSON-only correction. Original renderer E2E results and accessibility findings are at lines 313–321. Full suites and native platform testing remain outside this run.
+
+## Rework r2 (Gitleaks PR diff gate)
+
+### Failed · R2-CI and R2-red
+
+PR #5481 head 00e6212c9c491eae724881f83a99ed408d7e020b, [run 53121304979, job 164496962442](https://github.com/neo-cowork/code-agent/actions/runs/53121304979/job/164496962442).
+`gh run view 53121304979 --repo neo-cowork/code-agent --job 164496962442 --log-failed` returned Forbidden on the log redirect. GitHub fetch_workflow_job_logs returned the full log. Step “Gitleaks diff & sensitivity-marker gate” expected exit 0. The filename repeats the matched digest, so both are redacted. The file is the sole prompt receipt added by upstream commit 8758cfd3f0a8500cc17fa57dcdd618c42db75d12 (#5496), line 3, field evaluationKey. This is a generated evaluation identifier. No live credential was identified.
+
+```text
+2027-01-01T09:47:01.5380179Z HEAD is now at 67e0fd84e Merge 00e6212c9c491eae724881f83a99ed408d7e020b into eebc3657e437fddbb97a542bac6eb6b8737d416d
+2027-01-01T09:47:05.4253874Z ##[group]Run BASE_SHA="559e078aaef1655620b533eeff78db8095b53f43"
+2027-01-01T09:47:06.3152656Z sensitive-scan-blocked: generic-api-key docs/eval/prompt-receipts/[REDACTED].json:3
+2027-01-01T09:47:06.3233027Z ##[error]Process completed with exit code 1.
+```
+
+The branch lacked this job. After git fetch origin, git show origin/main:.github/workflows/security.yml at c8f20224cd442683ef09eab9581a6f20b0f7b290 lines 48–54 gives the command below. scripts/ci/gitleaks-gate.mjs:245–328,377 scans added lines in the final BASE_SHA...HEAD diff with sensitivity markers and gitleaks dir --redact --config using the trusted base .gitleaks.toml. No per-commit scan or check-sensitive-hashes.mjs in this job. The script blob matches the failed checkout.
+
+Local R2-red used the fetched refs/pull/5481/merge in a detached worktree. The event base predates both #5496 and the upstream receipt classification fix #5532 (4e59dd783). The event diff included 652 files. The same base against the feature tip alone passed with six files.
+
+```text
+bash scripts/security/install-gitleaks.sh /tmp/r2/bin
+install-gitleaks: 8.30.1 linux_x64 -> /tmp/r2/bin/gitleaks
+export PATH=/tmp/r2/bin:$PATH
+cd /tmp/r2/merge
+git rev-parse HEAD
+67e0fd84e99016cb8e30f4e7caac648900b94243
+BASE_SHA=559e078aaef1655620b533eeff78db8095b53f43
+node scripts/ci/gitleaks-gate.mjs --base "$BASE_SHA" --head HEAD --trusted-ref "$BASE_SHA"
+sensitive-scan-blocked: generic-api-key docs/eval/prompt-receipts/[REDACTED].json:3
+exit=1
+```
+
+### Passed · R2-green
+
+Controlled comparison on that identical checkout using its actual first parent (six files, success is silent).
+
+```text
+BASE_SHA=eebc3657e437fddbb97a542bac6eb6b8737d416d
+node scripts/ci/gitleaks-gate.mjs --base "$BASE_SHA" --head HEAD --trusted-ref "$BASE_SHA"
+exit=0
+```
+
+The historical range remains red. No branch content introduced the finding. R2 records the diagnosis and requests a fresh synchronization event by updating this evidence only. No changes to receipts, rules, workflows, tests, prompts or product code. A green local comparison does not establish the new CI result.
+
+### Acceptance self-check · R2-local
+
+Unchanged 00e6212c9 code and tests, Node v24.22.3. R2-local public checks passed. Bootstrap recovered from a stalled npm ci with the repository registry replacement and native rebuild. Raw Vitest summary (/tmp/r2/tests:5–8), no failed or skipped tests.
+
+```text
+PREVIEW_PROOF=/tmp/r2/proof npx vitest run --maxWorkers=2 tests/renderer/components/livePreviewSelectionBar.test.tsx tests/renderer/components/livePreviewAndCanvasI18n.test.tsx tests/renderer/components/handWrittenPillNowrapRatchet.test.ts tests/renderer/components/livePreviewFrame.browserMode.test.tsx tests/renderer/stores/composerStore.test.ts
+ Test Files  5 passed (5)
+      Tests  52 passed (52)
+   Start at  10:11:45
+   Duration  33.51s (tests 57%, transform 29%, import 9%, environment 5%)
+npm run typecheck
+> node node_modules/typescript7/bin/tsc --noEmit
+exit=0
+npx eslint src/renderer/components/LivePreview/LivePreviewFrame.tsx src/renderer/i18n/livePreviewFrame.ts tests/renderer/components/livePreviewSelectionBar.test.tsx
+✖ 4 problems (0 errors, 4 warnings)
+node scripts/check-copy.mjs
+[check-copy] ✓ 文案门通过
+node scripts/check-design-system.mjs
+✓ 设计系统门通过
+node scripts/host-chinese-error-ratchet.mjs
+[host-chinese-error-ratchet] ✓ 低于基线 8 个；由队列基线单统一处理，单卡未删中文 error 文案时不要改动基线
+node scripts/attention-budget-ratchet.mjs
+[attention-budget-ratchet] ✓ 注入点计数、无守卫静态总量与语音固定开销均未超基线
+```
+
+①–⑧ and the original mutation records above remain in force. For ③–⑦ all four Chromium tests at livePreviewSelectionBar.test.tsx:166–299 passed. R2 PNGs at /tmp/r2/proof/{zh-390,zh-900,en-390,en-900}.png matched the embedded originals at lines 137–149 byte for byte (10329, 10925, 8843, 9229 bytes respectively). No model calls or approved cards. UI naming defects: no new differences.
+
+### Unrun or pending · R2
+
+Probe resolveAnswerSideRoot(process.cwd()) returned MISSING. NOT_RUN gates:fast / private-inputs / mini. Mini focus and mq-gate remain downstream. No new UI or interaction change in R2, so no additional Swarm E2E or mutation run. Fresh Gitleaks PR diff gate and full CI pending at commit time. Earlier receipts do not cover this commit.
