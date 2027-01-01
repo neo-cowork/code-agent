@@ -486,3 +486,269 @@ stderr | tests/unit/ipc/settings.domain.ipc.test.ts
              learn more: https://vitest.dev/guide/improving-performance#test-isolation
 
 exit=0
+Recheck: clean install on b46ef9c6b36a4c249d2c9798b8ebc31061d2e499
+warning: --depth is ignored in local clones; use file:// instead.
+b46ef9c6b36a4c249d2c9798b8ebc31061d2e499
+npm warn deprecated node-domexception@1.0.0: Use your platform's native DOMException instead
+npm warn deprecated lodash.isequal@4.5.0: This package is deprecated. Use require('node:util').isDeepStrictEqual instead.
+npm warn deprecated inflight@1.0.6: This module is not supported, and leaks memory. Do not use it. Check out lru-cache if you want a good and tested way to coalesce async requests by a key value, which is much more comprehensive and powerful.
+npm warn deprecated glob@7.2.3: Glob versions prior to v9 are no longer supported
+npm warn deprecated glob@7.2.3: Glob versions prior to v9 are no longer supported
+
+added 1305 packages in 17s
+
+351 packages are looking for funding
+  run `npm fund` for details
+code-agent@0.35.0 /private/tmp/neo-check.IugqpalS/tree
+├─┬ avr-vad@1.0.10
+│ └── onnxruntime-node@1.31.1 deduped
+├─┬ cheerio@1.2.0
+│ ├─┬ cheerio-select@2.1.0
+│ │ ├─┬ css-select@5.2.2
+│ │ │ └── domutils@4.1.2 deduped
+│ │ └── domutils@4.1.2 deduped
+│ ├── domutils@4.1.2 overridden
+│ ├─┬ htmlparser2@10.1.0
+│ │ └── domutils@4.1.2 deduped
+│ ├─┬ parse5-htmlparser2-tree-adapter@7.1.0
+│ │ └── parse5@8.1.1 deduped
+│ ├─┬ parse5-parser-stream@7.1.2
+│ │ └── parse5@8.1.1 deduped
+│ └── parse5@8.1.1 overridden
+├─┬ exceljs@4.4.0
+│ └── unzipper@0.12.5 overridden
+├── image-size@2.4.0
+├─┬ jsdom@31.0.1
+│ ├─┬ parse5-parser-stream@8.1.1
+│ │ └── parse5@8.1.1 deduped
+│ └── parse5@8.1.1 deduped
+├─┬ onnxruntime-node@1.31.1
+│ └── adm-zip@0.6.1
+├─┬ pptxgenjs@4.0.1
+│ └── image-size@2.4.0 deduped
+├─┬ rehype-katex@7.0.1
+│ └─┬ hast-util-from-html-isomorphic@2.0.0
+│   └─┬ hast-util-from-html@2.0.3
+│     └── parse5@8.1.1 deduped
+├── sharp@0.35.6
+├─┬ streamdown@2.5.0
+│ └─┬ rehype-raw@7.0.0
+│   └─┬ hast-util-raw@9.1.0
+│     └── parse5@8.1.1 deduped
+└── xlsx@0.20.3
+
+/private/tmp/neo-check.IugqpalS/tree/node_modules/css-select/lib/compile.js:75
+        var parent = adapter.isTag(e) && adapter.getParent(e);
+                             ^
+
+TypeError: adapter.isTag is not a function
+    at /private/tmp/neo-check.IugqpalS/tree/node_modules/css-select/lib/compile.js:75:30
+    at Array.every (<anonymous>)
+    at absolutize (/private/tmp/neo-check.IugqpalS/tree/node_modules/css-select/lib/compile.js:74:83)
+    at compileToken (/private/tmp/neo-check.IugqpalS/tree/node_modules/css-select/lib/compile.js:102:9)
+    at addAdapter (/private/tmp/neo-check.IugqpalS/tree/node_modules/css-select/lib/index.js:55:16)
+    at findElements (/private/tmp/neo-check.IugqpalS/tree/node_modules/cheerio-select/lib/index.js:287:48)
+    at Object.select (/private/tmp/neo-check.IugqpalS/tree/node_modules/cheerio-select/lib/index.js:197:22)
+    at LoadedCheerio._findBySelector (/private/tmp/neo-check.IugqpalS/tree/node_modules/cheerio/dist/commonjs/api/traversing.js:125:30)
+    at LoadedCheerio.find (/private/tmp/neo-check.IugqpalS/tree/node_modules/cheerio/dist/commonjs/api/traversing.js:98:17)
+    at initialize (/private/tmp/neo-check.IugqpalS/tree/node_modules/cheerio/dist/commonjs/load.js:138:34)
+
+Node.js v24.22.3
+Intermediate Cheerio compatibility trial on b46ef9c6b3 plus local adapter, before Excel coordinate correction
+(!) Your Vite config uses features that are unsupported by `configLoader: 'native'`, which is planned to become the default in a future major version of Vite:
+  - `__dirname` (vitest.config.ts:8:30). Use `import.meta.dirname` instead
+Set `VITE_CONFIG_NATIVE_IGNORE_WARNING=true` to suppress this warning.
+
+ RUN  v5.1.2 /private/tmp/neo-check.vDvlIN54/tree
+
+ ✓ tests/unit/tools/network/htmlUtils.test.ts > HTML Utilities > smartHtmlToText > noise removal > should remove nav elements 8ms
+ ✓ tests/unit/tools/network/htmlUtils.test.ts > HTML Utilities > smartHtmlToText > noise removal > should remove footer elements 1ms
+ ✓ tests/unit/tools/network/htmlUtils.test.ts > HTML Utilities > smartHtmlToText > noise removal > should remove script and style tags 1ms
+ ✓ tests/unit/tools/network/htmlUtils.test.ts > HTML Utilities > smartHtmlToText > noise removal > should remove sidebar elements 1ms
+ ✓ tests/unit/tools/network/htmlUtils.test.ts > HTML Utilities > smartHtmlToText > noise removal > should remove ad elements 1ms
+ ✓ tests/unit/tools/network/htmlUtils.test.ts > HTML Utilities > smartHtmlToText > noise removal > should remove cookie notices 1ms
+ ✓ tests/unit/tools/network/htmlUtils.test.ts > HTML Utilities > smartHtmlToText > content priority > should prioritize main element content 1ms
+ ✓ tests/unit/tools/network/htmlUtils.test.ts > HTML Utilities > smartHtmlToText > content priority > should prioritize article element 1ms
+ ✓ tests/unit/tools/network/htmlUtils.test.ts > HTML Utilities > smartHtmlToText > content priority > should fall back to body if no content area found 1ms
+ ✓ tests/unit/tools/network/htmlUtils.test.ts > HTML Utilities > smartHtmlToText > semantic structure preservation > should convert headings to markdown 2ms
+ ✓ tests/unit/tools/network/htmlUtils.test.ts > HTML Utilities > smartHtmlToText > semantic structure preservation > should convert list items to markdown 1ms
+ ✓ tests/unit/tools/network/htmlUtils.test.ts > HTML Utilities > smartHtmlToText > semantic structure preservation > should wrap code blocks in markdown fences 1ms
+ ✓ tests/unit/tools/network/htmlUtils.test.ts > HTML Utilities > smartHtmlToText > semantic structure preservation > should wrap inline code in backticks 1ms
+ ✓ tests/unit/tools/network/htmlUtils.test.ts > HTML Utilities > smartHtmlToText > semantic structure preservation > should not double-wrap code inside pre 1ms
+ ✓ tests/unit/tools/network/htmlUtils.test.ts > HTML Utilities > smartHtmlToText > semantic structure preservation > should extract table data 1ms
+ ✓ tests/unit/tools/network/htmlUtils.test.ts > HTML Utilities > smartHtmlToText > semantic structure preservation > should convert links to markdown 1ms
+ ✓ tests/unit/tools/network/htmlUtils.test.ts > HTML Utilities > smartHtmlToText > semantic structure preservation > should handle links without http href as plain text 0ms
+ ✓ tests/unit/tools/network/htmlUtils.test.ts > HTML Utilities > smartHtmlToText > semantic structure preservation > should handle blockquotes 1ms
+ ✓ tests/unit/tools/network/htmlUtils.test.ts > HTML Utilities > smartHtmlToText > baseUrl — relative link resolution > should resolve relative links when baseUrl is provided 0ms
+ ✓ tests/unit/tools/network/htmlUtils.test.ts > HTML Utilities > smartHtmlToText > baseUrl — relative link resolution > should resolve relative links with path 1ms
+ ✓ tests/unit/tools/network/htmlUtils.test.ts > HTML Utilities > smartHtmlToText > baseUrl — relative link resolution > should keep absolute links unchanged with baseUrl 0ms
+ ✓ tests/unit/tools/network/htmlUtils.test.ts > HTML Utilities > smartHtmlToText > baseUrl — relative link resolution > should treat relative links as plain text without baseUrl 0ms
+ ✓ tests/unit/tools/network/htmlUtils.test.ts > HTML Utilities > smartHtmlToText > inline text merging > should merge inline text within a paragraph 1ms
+ ✓ tests/unit/tools/network/htmlUtils.test.ts > HTML Utilities > smartHtmlToText > blockquote prefix > should prefix blockquote content with > 0ms
+ ✓ tests/unit/tools/network/htmlUtils.test.ts > HTML Utilities > smartHtmlToText > blockquote prefix > should handle nested blockquote content 0ms
+ ✓ tests/unit/tools/network/htmlUtils.test.ts > HTML Utilities > smartHtmlToText > li nesting > should not duplicate text from nested lists 1ms
+ ✓ tests/unit/tools/network/htmlUtils.test.ts > HTML Utilities > smartHtmlToText > edge cases > should handle empty HTML 0ms
+ ✓ tests/unit/tools/network/htmlUtils.test.ts > HTML Utilities > smartHtmlToText > edge cases > should handle plain text (no HTML tags) 1ms
+ ✓ tests/unit/tools/network/htmlUtils.test.ts > HTML Utilities > smartHtmlToText > edge cases > should collapse excessive newlines 1ms
+ ✓ tests/unit/tools/network/htmlUtils.test.ts > HTML Utilities > smartTruncate > should return text unchanged if within limit 0ms
+ ✓ tests/unit/tools/network/htmlUtils.test.ts > HTML Utilities > smartTruncate > should truncate at paragraph boundary 0ms
+ ✓ tests/unit/tools/network/htmlUtils.test.ts > HTML Utilities > smartTruncate > should fall back to newline boundary 0ms
+ ✓ tests/unit/tools/network/htmlUtils.test.ts > HTML Utilities > smartTruncate > should hard cut as last resort 0ms
+ ✓ tests/unit/tools/network/htmlUtils.test.ts > HTML Utilities > smartTruncate > should handle exact limit 0ms
+ ✓ tests/unit/tools/network/htmlUtils.test.ts > HTML Utilities > buildExtractionPrompt > should include user prompt 0ms
+ ✓ tests/unit/tools/network/htmlUtils.test.ts > HTML Utilities > buildExtractionPrompt > should include raw content 0ms
+ ✓ tests/unit/tools/network/htmlUtils.test.ts > HTML Utilities > buildExtractionPrompt > should truncate very long content at 30K chars 0ms
+ ✓ tests/unit/tools/network/htmlUtils.test.ts > HTML Utilities > buildExtractionPrompt > should not truncate content under 30K 0ms
+ ✓ tests/unit/tools/network/htmlUtils.test.ts > HTML Utilities > buildExtractionPrompt > should include maxChars instruction 0ms
+ ✓ tests/unit/tools/network/htmlUtils.test.ts > HTML Utilities > buildExtractionPrompt > should use default maxChars of 8000 0ms
+ ✓ tests/unit/tools/network/htmlUtils.test.ts > HTML Utilities > fallbackHtmlToText > should remove script tags and content 0ms
+ ✓ tests/unit/tools/network/htmlUtils.test.ts > HTML Utilities > fallbackHtmlToText > should remove style tags and content 0ms
+ ✓ tests/unit/tools/network/htmlUtils.test.ts > HTML Utilities > fallbackHtmlToText > should convert block elements to newlines 0ms
+ ✓ tests/unit/tools/network/htmlUtils.test.ts > HTML Utilities > fallbackHtmlToText > should convert br to newline 0ms
+ ✓ tests/unit/tools/network/htmlUtils.test.ts > HTML Utilities > fallbackHtmlToText > should strip remaining HTML tags 0ms
+ ✓ tests/unit/tools/network/htmlUtils.test.ts > HTML Utilities > fallbackHtmlToText > should decode HTML entities 0ms
+ ✓ tests/unit/tools/network/htmlUtils.test.ts > HTML Utilities > fallbackHtmlToText > should collapse multiple blank lines 0ms
+ ✓ tests/unit/tools/network/htmlUtils.test.ts > HTML Utilities > fallbackHtmlToText > should handle empty input 0ms
+ ✓ tests/unit/tools/network/htmlUtils-complex.test.ts > HTML Utils - Complex Scenarios > real-world page structures > should extract content from a documentation page with sidebar 11ms
+ ✓ tests/unit/tools/network/htmlUtils-complex.test.ts > HTML Utils - Complex Scenarios > real-world page structures > should handle blog post with social widgets 4ms
+ ✓ tests/unit/tools/network/htmlUtils-complex.test.ts > HTML Utils - Complex Scenarios > real-world page structures > should handle data table extraction 3ms
+ ✓ tests/unit/tools/network/htmlUtils-complex.test.ts > HTML Utils - Complex Scenarios > deeply nested structures > should handle deeply nested divs 5ms
+ ✓ tests/unit/tools/network/htmlUtils-complex.test.ts > HTML Utils - Complex Scenarios > deeply nested structures > should handle nested lists 1ms
+ ✓ tests/unit/tools/network/htmlUtils-complex.test.ts > HTML Utils - Complex Scenarios > deeply nested structures > should handle content in role="main" selector 1ms
+ ✓ tests/unit/tools/network/htmlUtils-complex.test.ts > HTML Utils - Complex Scenarios > malformed HTML > should handle unclosed tags 1ms
+ ✓ tests/unit/tools/network/htmlUtils-complex.test.ts > HTML Utils - Complex Scenarios > malformed HTML > should handle mismatched tags 1ms
+ ✓ tests/unit/tools/network/htmlUtils-complex.test.ts > HTML Utils - Complex Scenarios > malformed HTML > should handle HTML fragments (no body tag) 1ms
+ ✓ tests/unit/tools/network/htmlUtils-complex.test.ts > HTML Utils - Complex Scenarios > malformed HTML > should handle only text content 1ms
+ ✓ tests/unit/tools/network/htmlUtils-complex.test.ts > HTML Utils - Complex Scenarios > mixed content types > should handle interspersed code and prose 1ms
+ ✓ tests/unit/tools/network/htmlUtils-complex.test.ts > HTML Utils - Complex Scenarios > mixed content types > should handle mixed internal and external links 2ms
+ ✓ tests/unit/tools/network/htmlUtils-complex.test.ts > HTML Utils - Complex Scenarios > smartTruncate edge cases > should handle text with only single newlines (no paragraph breaks) 0ms
+ ✓ tests/unit/tools/network/htmlUtils-complex.test.ts > HTML Utils - Complex Scenarios > smartTruncate edge cases > should handle paragraph break at exactly 50% boundary 0ms
+ ✓ tests/unit/tools/network/htmlUtils-complex.test.ts > HTML Utils - Complex Scenarios > smartTruncate edge cases > should handle single character input exceeding maxChars 0ms
+ ✓ tests/unit/tools/network/htmlUtils-complex.test.ts > HTML Utils - Complex Scenarios > smartTruncate edge cases > should handle text with trailing whitespace 0ms
+ ✓ tests/unit/tools/network/htmlUtils-complex.test.ts > HTML Utils - Complex Scenarios > fallbackHtmlToText edge cases > should handle nested script tags 1ms
+ ✓ tests/unit/tools/network/htmlUtils-complex.test.ts > HTML Utils - Complex Scenarios > fallbackHtmlToText edge cases > should handle multiple HTML entity types 0ms
+ ✓ tests/unit/tools/network/htmlUtils-complex.test.ts > HTML Utils - Complex Scenarios > fallbackHtmlToText edge cases > should handle self-closing br variants 0ms
+ ✓ tests/unit/tools/network/htmlUtils-complex.test.ts > HTML Utils - Complex Scenarios > fallbackHtmlToText edge cases > should handle heading-level block elements 0ms
+ ✓ tests/unit/tools/network/htmlUtils-complex.test.ts > HTML Utils - Complex Scenarios > fallbackHtmlToText edge cases > should handle deeply nested inline elements 0ms
+ ✓ tests/unit/tools/network/htmlUtils-complex.test.ts > HTML Utils - Complex Scenarios > performance > should handle large HTML document without timeout 25ms
+ ✓ tests/unit/tools/network/htmlUtils-complex.test.ts > HTML Utils - Complex Scenarios > performance > should handle large table without timeout 6ms
+stderr | tests/unit/tools/modules/network/readXlsx.nsRels.test.ts > read_xlsx ns-prefixed rels (#1995) > end-to-end: ns1:Relationships 的 xlsx 读出内容，不再 FS_ERROR
+2027-01-01T06:31:43.292Z INFO [DataFingerprint] [DataFingerprint] Recorded: ns1-rels.xlsx:Sheet1 (1 rows, 2 cols)
+[Logger] file sink → <tmp>/code-agent-vitest-run-hM3CHu/user-config-dir/logs/code-agent-2027-01-01.log
+
+ ✓ tests/unit/tools/modules/network/readXlsx.test.ts > readXlsxModule (native) > schema > has correct metadata 2ms
+ ✓ tests/unit/tools/modules/network/readXlsx.test.ts > readXlsxModule (native) > validation & errors > rejects missing file_path 1ms
+ ✓ tests/unit/tools/modules/network/readXlsx.test.ts > readXlsxModule (native) > validation & errors > rejects invalid format 0ms
+ ✓ tests/unit/tools/modules/network/readXlsx.test.ts > readXlsxModule (native) > validation & errors > returns PERMISSION_DENIED when canUseTool denies 0ms
+ ✓ tests/unit/tools/modules/network/readXlsx.test.ts > readXlsxModule (native) > validation & errors > returns ABORTED when signal aborted 0ms
+ ✓ tests/unit/tools/modules/network/readXlsx.test.ts > readXlsxModule (native) > validation & errors > returns ENOENT when file missing 1ms
+ ✓ tests/unit/tools/modules/network/readXlsx.test.ts > readXlsxModule (native) > validation & errors > rejects non-xlsx/xls extension 0ms
+ ✓ tests/unit/tools/modules/network/readXlsx.test.ts > readXlsxModule (native) > formats > table format produces markdown table 3ms
+ ✓ tests/unit/tools/modules/network/readXlsx.test.ts > readXlsxModule (native) > formats > json format returns JSON array 1ms
+ ✓ tests/unit/tools/modules/network/readXlsx.test.ts > readXlsxModule (native) > formats > csv format returns comma-separated values 1ms
+ ✓ tests/unit/tools/modules/network/readXlsx.test.ts > readXlsxModule (native) > sheet selection > selects sheet by name 0ms
+ ✓ tests/unit/tools/modules/network/readXlsx.test.ts > readXlsxModule (native) > sheet selection > selects sheet by index 0ms
+ ✓ tests/unit/tools/modules/network/readXlsx.test.ts > readXlsxModule (native) > sheet selection > returns INVALID_ARGS when sheet name not found 0ms
+ ✓ tests/unit/tools/modules/network/readXlsx.test.ts > readXlsxModule (native) > sheet selection > defaults to first worksheet when sheet omitted 0ms
+ ✓ tests/unit/tools/modules/network/readXlsx.test.ts > readXlsxModule (native) > row truncation & metadata > respects max_rows 0ms
+ ✓ tests/unit/tools/modules/network/readXlsx.test.ts > readXlsxModule (native) > row truncation & metadata > records data fingerprint 1ms
+ ✓ tests/unit/tools/modules/network/readXlsx.test.ts > readXlsxModule (native) > row truncation & metadata > wraps ExcelJS errors as FS_ERROR 0ms
+ ✓ tests/unit/tools/modules/network/readXlsx.test.ts > readXlsxModule (native) > onProgress > emits starting progress 1ms
+ ✓ tests/unit/tools/modules/network/readXlsx.test.ts > readXlsxModule (native) > inputSchema validation (regression for the 2026-09-18 night run) > sheet 传工作表名（string）通过校验 0ms
+ ✓ tests/unit/tools/modules/network/readXlsx.test.ts > readXlsxModule (native) > inputSchema validation (regression for the 2026-09-18 night run) > sheet 传工作表索引（number）通过校验 0ms
+ ✓ tests/unit/tools/modules/network/readXlsx.test.ts > readXlsxModule (native) > inputSchema validation (regression for the 2026-09-18 night run) > sheet_name（未识别参数名）被拒，不再静默回落第一个工作表 0ms
+stderr | tests/unit/tools/modules/network/readXlsx.nsRels.test.ts > read_xlsx ns-prefixed rels (#1995) > 对照组：无前缀的同一夹具本就能读（确认夹具本身合法）
+2027-01-01T06:31:43.311Z INFO [DataFingerprint] [DataFingerprint] Recorded: plain-rels.xlsx:Sheet1 (1 rows, 2 cols)
+
+ ✓ tests/unit/tools/modules/network/readXlsx.nsRels.test.ts > read_xlsx ns-prefixed rels (#1995) > end-to-end: ns1:Relationships 的 xlsx 读出内容，不再 FS_ERROR 49ms
+ ✓ tests/unit/tools/modules/network/readXlsx.nsRels.test.ts > read_xlsx ns-prefixed rels (#1995) > 对照组：无前缀的同一夹具本就能读（确认夹具本身合法） 16ms
+ ✓ tests/unit/tools/modules/network/readXlsx.nsRels.test.ts > read_xlsx ns-prefixed rels (#1995) > isNsPrefixedRelationshipsError 只命中带前缀 Relationships 的 parseOpen 错误 1ms
+ ✓ tests/unit/tools/modules/network/readXlsx.nsRels.test.ts > read_xlsx ns-prefixed rels (#1995) > normalizeXlsxRelationshipsNamespaces 重写 zip 内所有 .rels 部件 9ms
+ ✓ tests/unit/tools/modules/network/readXlsx.nsRels.test.ts > read_xlsx ns-prefixed rels (#1995) > normalizeXlsxRelationshipsNamespaces 对无前缀文件不改写 rels 内容 8ms
+ ✓ tests/unit/services/infra/keptPageResources.test.ts > stores the snapshot on overBudget without logging addresses 18ms
+ ✓ tests/unit/services/infra/keptPageResources.test.ts > stores the snapshot on readFailed without logging addresses 2ms
+ ✓ tests/unit/services/infra/keptPageResources.test.ts > stores the snapshot on timedOut without logging addresses 2ms
+stderr | tests/unit/ipc/settings.excelJson.ipc.test.ts
+2027-01-01T06:31:44.153Z DEBUG [ConfigService] Trying .env paths:
+2027-01-01T06:31:44.154Z DEBUG [ConfigService]   - /private/tmp/neo-check.vDvlIN54/tree/.env
+2027-01-01T06:31:44.155Z DEBUG [ConfigService]   - /private/tmp/neo-check.vDvlIN54/tree/src/.env
+2027-01-01T06:31:44.155Z DEBUG [ConfigService]   - /private/tmp/neo-check.vDvlIN54/.env
+2027-01-01T06:31:44.155Z DEBUG [ConfigService]   - /tmp/mock-electron-userData/.env
+2027-01-01T06:31:44.155Z DEBUG [ConfigService]   - /private/tmp/neo-check.vDvlIN54/tree/.env
+2027-01-01T06:31:44.155Z DEBUG [ConfigService]   - /private/tmp/neo-check.vDvlIN54/.env
+2027-01-01T06:31:44.155Z INFO [ConfigService] No .env file found, using environment variables only
+[Logger] file sink → <tmp>/code-agent-vitest-run-hM3CHu/user-config-dir/logs/code-agent-2027-01-01.log
+2027-01-01T06:31:44.157Z INFO [ConfigService] SUPABASE_URL from env: NOT SET
+
+ ✓ tests/unit/tools/modules/network/readXlsx.material.test.ts > read_xlsx source artifact role > marks the workbook as material on each of four reads, leaving zero deliverable outputs 97ms
+stderr | tests/unit/ipc/settings.excelJson.ipc.test.ts
+2027-01-01T06:31:46.189Z DEBUG [ServiceRegistry] Service registered: Logger
+2027-01-01T06:31:46.189Z DEBUG [ServiceRegistry] Service registered: ToolCache
+
+stderr | tests/unit/ipc/settings.excelJson.ipc.test.ts
+2027-01-01T06:31:47.053Z DEBUG [ServiceRegistry] Service registered: SessionManager
+
+ ✓ tests/unit/ipc/settings.excelJson.ipc.test.ts > extract-excel-json 行坐标与真实 xlsx 对齐 > 中间空行必须保留，否则后续行的 A1 引用会左移 17ms
+ ✓ tests/unit/ipc/settings.excelJson.ipc.test.ts > extract-excel-json 行坐标与真实 xlsx 对齐 > 尾部虚高的 !ref 不会灌进一堆空行，且不破坏对齐 5ms
+ ✓ tests/unit/ipc/settings.excelJson.ipc.test.ts > extract-excel-json 行坐标与真实 xlsx 对齐 > 多 sheet 时每张表都带真实表名（DocEdit 靠它定位，缺省会落到第一张表） 4ms
+ ✓ tests/unit/ipc/settings.excelJson.ipc.test.ts > extract-excel-json preview headers > returns a single cell as data 4ms
+ ✓ tests/unit/ipc/settings.excelJson.ipc.test.ts > extract-excel-json preview headers > renders the full width of a single row, including columns after Z 5ms
+ ✓ tests/unit/ipc/settings.excelJson.ipc.test.ts > extract-excel-json preview headers > keeps an empty first cell from shifting the number into column A 5ms
+ ✓ tests/unit/ipc/settings.excelJson.ipc.test.ts > extract-excel-json preview headers > stringifies numeric and missing headers in place on a multi-row sheet 4ms
+ × tests/unit/ipc/settings.excelJson.ipc.test.ts > extract-excel-json preview headers > preserves an empty sheet and uses the real columns on an offset headerless sheet 11ms
+   → expected { name: 'Sheet1', headers: [], …(2) } to deeply equal { name: 'Sheet1', …(5) }
+ ✓ tests/unit/ipc/settings.excelJson.ipc.test.ts > extract-excel-json preview headers > maps a headerless data row to the first row of the used range 1ms
+
+⎯⎯⎯⎯⎯⎯⎯ Failed Tests 1 ⎯⎯⎯⎯⎯⎯⎯
+
+ FAIL  tests/unit/ipc/settings.excelJson.ipc.test.ts > extract-excel-json preview headers > preserves an empty sheet and uses the real columns on an offset headerless sheet
+AssertionError: expected { name: 'Sheet1', headers: [], …(2) } to deeply equal { name: 'Sheet1', …(5) }
+
+- Expected
++ Received
+
+  {
+-   "headerless": true,
+-   "headers": [
+-     "B",
+-     "C",
+-   ],
++   "headers": [],
+    "name": "Sheet1",
+-   "rangeStart": {
+-     "column": 1,
+-     "row": 2,
+-   },
+-   "rowCount": 1,
++   "rowCount": 2,
+    "rows": [
++     [],
+      [
++       undefined,
+        "Fee",
+        1200,
+      ],
+    ],
+  }
+
+ ❯ tests/unit/ipc/settings.excelJson.ipc.test.ts:159:19
+    157|     const offset = await writeWorkbook('offset.xlsx', { Sheet1: [[], […
+    158|     const { sheets: [sheet] } = await extract(offset);
+    159|     expect(sheet).toEqual({
+       |                   ^
+    160|       name: 'Sheet1', headers: ['B', 'C'], rows: [['Fee', 1200]], rowC…
+    161|       rangeStart: { row: 2, column: 1 }, headerless: true,
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/1]⎯
+
+
+ Test Files  1 failed | 6 passed (7)
+      Tests  1 failed | 109 passed (110)
+   Start at  22:31:40
+   Duration  6.97s (transform 65%, import 30%, tests 4%, setup 1%)
+
+     Import  1041 modules were evaluated 2501 times · 3.20s total, 30% of tracked time
+             ~639ms faster with isolate: false — shared modules are evaluated once per worker instead of once per file
+             learn more: https://vitest.dev/guide/improving-performance#test-isolation
+
+exit=1
