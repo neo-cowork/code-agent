@@ -286,6 +286,8 @@ it.each([
   // Wording from the live mixed runs.
   ['季度报告四项内容都读到了，只能用文字说明位置，还有一项没完全做成，屏幕标记没有显示。', '季度报告四项内容都读到了，还有一项没完全做成。'],
   ['Read the report, pulled all four figures, but the on-screen mark did not appear.', 'Read the report, pulled all four figures.'],
+  ['The Notes window titled "Notes Sign In" was found, and I pointed once at its sign-in control.', 'The Notes window titled "Notes Sign In" was found.'],
+  ['I found your Notes window, but I did not click the button, or change anything in it.', 'I found your Notes window.'],
   ['（报告已经保存好了，标记已显示。）', '报告已经保存好了。'],
   ['I saved report.pdf and marked the button.', 'I saved report.pdf.'],
   ['On December 5, 2026 the board met, and I circled the button.', 'On December 5, 2026 the board met.'],

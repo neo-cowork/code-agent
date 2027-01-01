@@ -48,7 +48,7 @@ type PointedTarget = { position: string; name?: string };
 // Mixed runs also report other work, so a sentence stays unless it is about the pointing.
 // The cues below count only next to the pointed control or a screen reference. The `bare`
 // patterns are complete claims ("I marked it.") that name no other object.
-const screenRef = /窗口(?!期)|菜单栏|按钮|控件|屏幕|弹[窗框]|对话框|工具栏|登录入口|\b(?:button|menu bar|on[- ]screen|(?:the|this|that|your)\s+(?:[\w“”"'-]+\s+){0,2}(?:window|control|screen|dialog|toolbar))\b/iu;
+const screenRef = /窗口(?!期)|菜单栏|按钮|控件|屏幕|弹[窗框]|对话框|工具栏|登录入口|\b(?:button|menu bar|on[- ]screen|(?:the|this|that|your|its)\s+(?:[\w“”"'-]+\s+){0,2}(?:window|control|screen|dialog|toolbar))\b/iu;
 const screenCue = /标[记注]|(?<![目指商图投招中达])标[出好](?!现)|[圈框][出好住]|[红黄蓝绿白黑橙紫]色?的?[小圆]*[点圈框]|圆[点圈]|箭头|高亮|光标|鼠标|浮层|亮起|指[向到给着]|\b(?:mark(?:ed|ers?|ing|s)?|highlight\w*|circl(?:e[ds]?|ing)|arrows?|cursor|mouse|pointers?|point(?:s|ed|ing)|overlay|crosshairs?|outlined?|spotlight\w*|dots?|ring)\b/iu;
 const screenPlace = /[左右][上下方侧边]|[上下][方侧边]|[顶底][部端]|正?中央|正中|居中|菜单栏|\b(?:(?:upper|lower|top|bottom)[- ](?:left|right|cent(?:er|re))|(?:in|at|on|to|near) the (?:(?:far|very) )?(?:top|bottom|left|right|cent(?:er|re)|middle|corner)(?! of (?!the (?:window|screen|dialog)))|menu bar|above|below)\b/iu;
 const screenPoint = /\b[xy]["']?\s*[:=]\s*-?\d|[(（[]\s*-?\d+(?:\.\d+)?\s*[,，](?!\d{3}[)）\]])\s*-?\d+(?:\.\d+)?\s*[)）\]]|(?:在|位于|\bat)\s*[(（[]\s*-?\d+\s*[,，]/iu;
@@ -88,7 +88,7 @@ function aboutPointing(clause: string, target: PointedTarget | undefined): boole
 
 // One sentence can report a result and the pointing ("The report is saved, and I marked
 // the button."). Keep clauses that stand alone without the part being removed.
-const dependentClause = /^(?:如果|要|当|所以|因此|因为|只能|只好|也[没不]|按[你您]|再|然后|以便|这样|即可|一眼|很|点|它|(?:就)?在.{0,6}$)|(?:的话|时|后|之前|[看找][到见]它?了?|[那这][里儿个])$|就(?:能|可以|行|好)|^(?:if|when|once|after|before|to|so|as|because|since|just|which|where|with|it|that|this|is|are|was)\b|^(?:in|at|on|under|above|below|next|near|beside)\b(?!.*\d)(?:\s+\S+){0,5}$|\byou(?:['’]ll| can| should)\b|\b(?:(?:see|find|miss) it|there|here)$/iu;
+const dependentClause = /^(?:如果|要|当|所以|因此|因为|只能|只好|也[没不]|按[你您]|再|然后|以便|这样|即可|一眼|很|点|它|(?:就)?在.{0,6}$)|(?:的话|时|后|之前|[看找][到见]它?了?|[那这][里儿个])$|就(?:能|可以|行|好)|^(?:if|when|once|after|before|or|to|so|as|because|since|just|which|where|with|it|that|this|is|are|was)\b|^(?:in|at|on|under|above|below|next|near|beside)\b(?!.*\d)(?:\s+\S+){0,5}$|\byou(?:['’]ll| can| should)\b|\b(?:(?:see|find|miss) it|there|here)$/iu;
 
 function mixedAccount(sentence: string, target: PointedTarget | undefined): string {
   const clauses = sentence.split(/(?<=[，；])|(?<=[,;])\s+(?!\d)|\s+(?=(?:and|but|then)\s)/u)
