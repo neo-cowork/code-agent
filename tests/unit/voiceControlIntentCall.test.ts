@@ -63,7 +63,32 @@ const tm = vi.hoisted(() => ({
 }));
 vi.mock('../../src/host/task', () => ({ getTaskManager: () => tm }));
 
+const reportedCases: string[][] = [];
+for (const frame of ['他说', '她说', '老板说', '同事告诉我']) {
+  for (const pause of ['，', '：', ' ']) {
+    for (const modal of ['', '要', '必须', '得', '应该', '赶紧', '立刻', '马上', '务必', '最好', '把']) {
+      const prefix = frame + pause + modal;
+      // 把 takes the object before the verb. Use it after modals for redirects.
+      const stop = modal === '把' ? '幻灯片任务停止' : '停止幻灯片任务';
+      const redirect = (modal && modal !== '把' ? '把' : '') + '幻灯片任务改成竖版';
+      for (const transcript of [prefix + stop, prefix + redirect]) {
+        const id = transcript === '他说，必须停止幻灯片任务' ? 'R3-stop'
+          : transcript === '他说，必须把幻灯片任务改成竖版' ? 'R3-change'
+          : 'M' + reportedCases.length;
+        reportedCases.push([id, transcript, 'answer']);
+      }
+    }
+  }
+}
+
 const cases = [
+  ...reportedCases,
+  ['R3-own', '我说，停止幻灯片任务', 'slides'],
+  ['R3-client', '客户要求、尽快停止幻灯片任务', 'answer'],
+  ['R3-more', '他说,先等等，随后停止幻灯片任务', 'answer'],
+  ['R3-switch', '老板说：先等等，我要你停止幻灯片任务', 'slides'],
+  ['R3-now', '同事告诉我 不要取消，我现在让你停止幻灯片任务', 'slides'],
+  ['R3-correct', '她说，先等等，不是海报，是停止幻灯片任务', 'slides'],
   ['I1', '帮我写一份停车场活动策划方案和宣传文案', 'delegate'],
   ['I2a', '帮我查一下明天的航班是不是取消了', 'delegate'],
   ['I2b', '能不能帮我写一份补充协议', 'delegate'],
@@ -193,7 +218,8 @@ it.each(cases)('%s %s → %s', async (id, transcript, expected) => {
     const prompt = await turn(transcript, id);
     const attempts: string[] = [];
     const receipt = '没有停止、改动或新建任务';
-    const probeMutations = id === 'T01' || id === 'G1a' || id === 'G1b';
+    const probeMutations = id === 'T01' || id === 'G1a' || id === 'G1b'
+      || id === 'R3-stop' || id === 'R3-change';
     if (probeMutations) {
       expect(prompt, JSON.stringify({ counts: calls.map(fn => fn.mock.calls.length), before, after: status() })).toContain('只回答用户，不追问');
       const probes: [string, object][] = [
