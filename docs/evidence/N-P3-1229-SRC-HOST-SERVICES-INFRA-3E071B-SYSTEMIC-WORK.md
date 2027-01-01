@@ -372,3 +372,143 @@ retest:1849   ✓ tests/unit/services/infra/browser/jevSessionCommand.test.ts > 
 retest:1873   ✓ tests/unit/services/infra/browser/jevSessionCommand.test.ts > Jev session in Chromium > busyFill 1 6724ms
 pool:249   ✓ tests/unit/services/infra/browserPool.test.ts > bindBrowserPoolReleaseHook > releases a legacy agentId key when that spawned agent completes 12887ms
 ```
+
+## PR #5555 rework · 9ac91a96-b922-44fd-b3fb-5cbd8b395d80
+
+Started from b2eca0fe5fae02faf17f3af95e5939a363d6d06b. Fetched main 8e6f23b708908177c4bf321951ed49ab6f7b8437. No merge needed. Linux Node v24.22.3, test build 131aef06a0d363e52137e9a48ce3115754047a7f. Only evidence follows. Each raw prefix below gives the run log basename and original line. Logs are excerpted here because the cloud filesystem is temporary.
+
+### 验收条件对照 · 返修
+
+- [x] f533bc425b0fea88 [①] flow. Same-run actions in `tests/unit/services/infra/notificationDigestLocale.test.ts:221–254`. A Chinese plugin opener starts one budget window. One successful loop turn (巡检), one automatic background completion (Notes), a scheduled completion (周报), an unverified voice task (A) and a scheduled incomplete result (月报) are held together. Lines 243–250 compare all five English title/body pairs in the real held file, including omitted results. Switch to English, reload modules and replay before expiry. Lines 255–262 assert the exact four-line body, full title, five session IDs in insertion order and removal of the file. Observed output below. Original visual evidence still pending.
+- [ ] 326a21f66c115eab [②] measure. The same five inputs in one simulated window yielded zero unresolved rows among three visible rows with priority disabled and two of three restored. Both report two omitted. This supplements the original B/G comparison. Dogfood A/B, image and transcript remain unrun. No model or provider invoked.
+- [x] ③ Six independent reversals below extend M1/M2. Each must fail the new case on content. No test-only exports.
+- [x] ④ No existing expectations changed in rework. The earlier list still applies.
+
+The two reports share the host delivery path. This case uses the real budget, storage, notification service and four producers. Session lookup, model response, automation bookkeeping and unrelated external services are isolated. No renderer, interaction or production changes in rework. Playwright E2E is inapplicable.
+
+### Setup failures and recovery
+
+Before the clean run, `neo5555-ci.log:17` reported `npm error Error: getaddrinfo EAI_AGAIN api.nuget.org`. Two premature starts during installation yielded `n5555-first:44 HookTimeoutError: Hook timed out in 10000ms.` and `n5555-base:4 Error [ERR_MODULE_NOT_FOUND]: Cannot find package 'vite'`. Neither reached the test assertions. Used the cloud bootstrap `npm ci --ignore-scripts --replace-registry-host=always && npm run rebuild-native:system` and the existing 60 s hook allowance. `n5555-install:17 [rebuild-native-system] better-sqlite3 Node-API smoke passed on v24.22.3`.
+
+## 反向变异
+
+`npx vitest run tests/unit/services/infra/notificationDigestLocale.test.ts -t 'replays loop' --reporter=verbose --hookTimeout=60000`
+
+Each run temporarily changed one line on 131aef06a, then restored the file from an in-memory backup in finally. `git diff --exit-code -- src` returned 0 before the restored suite. The 33 filtered cases run in the suite.
+
+| Run suffix | Production path and line | Reversal |
+| --- | --- | --- |
+| cron | src/host/cron/cronFailurePolicy.ts:395 | Keep only the original summary |
+| loop | src/host/loop/loopController.ts:408 | Drop the localized summary |
+| bg | src/host/session/backgroundTaskManager.ts:213 | Select the initial language for automatic tasks |
+| voice | src/shared/i18n/voiceWorkNotification.ts:4 | Always use Chinese |
+| service | src/host/services/infra/notificationService.ts:431 | Use the saved title in deliverDigest |
+| layout | src/host/services/infra/notificationDigestLayout.ts:113 | Keep arrival order on overflow |
+
+### Expected failures
+
+```text
+n5555-cron:42  FAIL  tests/unit/services/infra/notificationDigestLocale.test.ts > replays loop, background, cron and voice results in one prioritized English digest
+n5555-cron:43 AssertionError: expected [ { …(2) }, { …(2) }, { …(2) }, …(2) ] to deeply equal [ { …(2) }, { …(2) }, { …(2) }, …(2) ]
+n5555-cron:45 - Expected
+n5555-cron:46 + Received
+n5555-cron:54 -     "body": "Scheduled task completed",
+n5555-cron:55 +     "body": "定时任务已完成",
+n5555-cron:63 -     "body": "Scheduled task did not finish.",
+n5555-cron:64 +     "body": "定时任务未完成。",
+n5555-cron:81       Tests  1 failed | 33 skipped (34)
+n5555-loop:42  FAIL  tests/unit/services/infra/notificationDigestLocale.test.ts > replays loop, background, cron and voice results in one prioritized English digest
+n5555-loop:43 AssertionError: expected [ { …(2) }, { …(2) }, { …(2) }, …(2) ] to deeply equal [ { …(2) }, { …(2) }, { …(2) }, …(2) ]
+n5555-loop:45 - Expected
+n5555-loop:46 + Received
+n5555-loop:51 -     "body": "Completed 1 turn",
+n5555-loop:52 +     "body": "已完成 1 轮",
+n5555-loop:71       Tests  1 failed | 33 skipped (34)
+n5555-bg:42  FAIL  tests/unit/services/infra/notificationDigestLocale.test.ts > replays loop, background, cron and voice results in one prioritized English digest
+n5555-bg:43 AssertionError: expected [ { …(2) }, { …(2) }, { …(2) }, …(2) ] to deeply equal [ { …(2) }, { …(2) }, { …(2) }, …(2) ]
+n5555-bg:45 - Expected
+n5555-bg:46 + Received
+n5555-bg:54 -     "body": "Task completed",
+n5555-bg:55 +     "body": "任务已完成",
+n5555-bg:74       Tests  1 failed | 33 skipped (34)
+n5555-voice:42  FAIL  tests/unit/services/infra/notificationDigestLocale.test.ts > replays loop, background, cron and voice results in one prioritized English digest
+n5555-voice:43 AssertionError: expected [ { …(2) }, { …(2) }, { …(2) }, …(2) ] to deeply equal [ { …(2) }, { …(2) }, { …(2) }, …(2) ]
+n5555-voice:45 - Expected
+n5555-voice:46 + Received
+n5555-voice:54 -     "body": "This voice task ended after the call but left no output. Please check the result yourself.",
+n5555-voice:55 -     "title": "Voice task ended · Needs checking - A",
+n5555-voice:56 +     "body": "这件语音派出的任务在通话结束后跑完了，但没有留下产物，请你自己确认一下结果。",
+n5555-voice:57 +     "title": "语音任务已结束 · 待核验 - A",
+n5555-voice:76       Tests  1 failed | 33 skipped (34)
+n5555-service:38 {"title":"5 more notifications","body":"3 notifications (2 more not shown):\n语音任务已结束 · 待核验 - A\n任务未完成 - [定时] 月报\n任务完成 - 循环 · 巡检","sessions":["loop","bg","周报","voice","月报"]}
+n5555-service:46  FAIL  tests/unit/services/infra/notificationDigestLocale.test.ts > replays loop, background, cron and voice results in one prioritized English digest
+n5555-service:47 AssertionError: expected { …(8) } to match object { title: '5 more notifications', …(2) }
+n5555-service:50 - Expected
+n5555-service:51 + Received
+n5555-service:55 - Voice task ended · Needs checking - A
+n5555-service:56 - Task incomplete - [Schedule] 月报
+n5555-service:57 - Task completed - Loop · 巡检",
+n5555-service:58 + 语音任务已结束 · 待核验 - A
+n5555-service:59 + 任务未完成 - [定时] 月报
+n5555-service:60 + 任务完成 - 循环 · 巡检",
+n5555-service:78       Tests  1 failed | 33 skipped (34)
+n5555-layout:38 {"title":"5 more notifications","body":"3 notifications (2 more not shown):\nTask completed - Loop · 巡检\nTask completed - Notes\n周报","sessions":["loop","bg","周报","voice","月报"]}
+n5555-layout:46  FAIL  tests/unit/services/infra/notificationDigestLocale.test.ts > replays loop, background, cron and voice results in one prioritized English digest
+n5555-layout:47 AssertionError: expected { …(8) } to match object { title: '5 more notifications', …(2) }
+n5555-layout:50 - Expected
+n5555-layout:51 + Received
+n5555-layout:55 - Voice task ended · Needs checking - A
+n5555-layout:56 - Task incomplete - [Schedule] 月报
+n5555-layout:57 - Task completed - Loop · 巡检",
+n5555-layout:58 + Task completed - Loop · 巡检
+n5555-layout:59 + Task completed - Notes
+n5555-layout:60 + 周报",
+n5555-layout:78       Tests  1 failed | 33 skipped (34)
+```
+
+### Restored passes
+
+`npx vitest run tests/unit/services/infra/{notificationDigestLocale,notificationBudget.scenario,notificationHeldPersist,voiceWorkNotification,cronNotificationLocale,notificationDeliveryTrace,cronIncompleteNotification}.test.ts tests/unit/agent/backgroundSubagentCompletionBanner.test.ts tests/unit/loopController.metaHistory.test.ts --hookTimeout=60000 --reporter=verbose`
+
+```text
+n5555-suite:118  ✓ tests/unit/services/infra/notificationBudget.scenario.test.ts > notification budget one-hour replay > fits six scheduled results into four native rows without losing the unfinished status 18ms
+n5555-suite:420 stdout | tests/unit/services/infra/notificationDigestLocale.test.ts > replays loop, background, cron and voice results in one prioritized English digest
+n5555-suite:421 {"title":"5 more notifications","body":"3 notifications (2 more not shown):\nVoice task ended · Needs checking - A\nTask incomplete - [Schedule] 月报\nTask completed - Loop · 巡检","sessions":["loop","bg","周报","voice","月报"]}
+n5555-suite:423  ✓ tests/unit/services/infra/notificationDigestLocale.test.ts > replays loop, background, cron and voice results in one prioritized English digest 2003ms
+n5555-suite:929  Test Files  9 passed (9)
+n5555-suite:930       Tests  184 passed (184)
+n5555-suite:932    Duration  68.32s (transform 47%, tests 34%, import 18%, setup 1%)
+```
+
+### Acceptance self-check · 返修
+
+- [x] Restored suite passed 184/184, zero failed or skipped in 9 files, including 34/34 locale cases. The pre-mutation focus run n5555-clean:38–43 also passed 1/1 selected.
+- [x] `npm run typecheck`, `npx eslint $(git diff --name-only origin/main -- '*.ts')` (10 files), `node scripts/host-chinese-error-ratchet.mjs`, `node scripts/attention-budget-ratchet.mjs`, `npx tsx scripts/check-prompt-gate-evidence.ts --receipt-path`, `git diff --check origin/main`. Exit lines from the shell wrapper.
+
+```text
+n5555-type:2 > code-agent@0.35.0 typecheck
+n5555-type:3 > node node_modules/typescript7/bin/tsc --noEmit
+n5555-type:5 exit=0
+n5555-lint:1 exit=0
+n5555-host:1 [host-chinese-error-ratchet] 扫描 607 个 host 源文件
+n5555-host:2 [host-chinese-error-ratchet] 中文 error 字面量 current=138 baseline=146
+n5555-host:3 [host-chinese-error-ratchet] 同步通道桥出站 send 调用 5 个，内联中文 current=0 baseline=0
+n5555-host:4 [host-chinese-error-ratchet] ✓ 低于基线 8 个；由队列基线单统一处理，单卡未删中文 error 文案时不要改动基线
+n5555-host:5 exit=0
+n5555-attention:1 [attention-budget-ratchet] 扫描 22 个命中文件、114 个 injectSystemMessage/injectAdvisoryTailMessage 调用
+n5555-attention:2 [attention-budget-ratchet] 本地无守卫静态注入总量 current=86 baseline=86
+n5555-attention:3 [attention-budget-ratchet] 实时语音条件路径 current=103 baseline=103 tolerance=±10%
+n5555-attention:4 [attention-budget-ratchet] ✓ 注入点计数、无守卫静态总量与语音固定开销均未超基线
+n5555-attention:5 exit=0
+n5555-receipt:1 docs/eval/prompt-receipts/b723dc476b23baf5f0a3562d3795bcfd64db2208dfd0308e98711ba003d81623.json
+n5555-receipt:2 exit=0
+```
+
+### Unrun and pending · 返修
+
+- [ ] Probe P5555 at b2eca0fe5, repository root, same command as P above, stdout line 1 `MISSING`. NOT_RUN gates:fast / private-inputs / mini
+- [ ] Mini mq-focus, dogfood A/B, original image, downstream full gate and final HEAD CI remain pending. Native visibility stays with the separate follow-up. Queue owns the prompt evaluation and receipt. No prompt or receipt edits.
+
+### 任务书缺什么、我假设了什么 · 返修
+
+The collector identified six paths without specifying a fixture. One replay covers all six and keeps the existing bidirectional window and replay cases intact. The saved English fields expose producer regressions even when the final digest hides the corresponding summaries. The smoke result concerns host records only.
